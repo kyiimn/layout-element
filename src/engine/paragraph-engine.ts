@@ -4000,11 +4000,32 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * model.getOffsetFromPoint(absLeft + 10, absTop + 999); // { textOffset: 4 }
    * ```
    */
+  /**
+   * 라인 끝 주차 offset(plain, 프레임 로컬)을 반환한다 — walk range endOffset.
+   * endOfBlock 라인에서 `\n`이 실제로 존재하면 그 위치(= 마지막 가시 글자 뒤
+   * 주차 offset)다. 히트테스트가 말미 글자 우측(라인 끝 주차)을 매핑할 때
+   * 소비한다 — cc 공간은 "G 우측"과 "X 좌측"을 구분할 수 없어(같은 cc 값)
+   * plain 변환을 일괄 적용하면 `\n`을 지나쳐 다음 라인 시작으로 매핑된다.
+   *
+   * @param columnIdx - 컬럼 인덱스
+   * @param lineIdx - 라인 인덱스
+   * @returns 라인 끝 주차 offset(프레임 로컬 plain). `\n`이 없는 라인이면 null.
+   * @throws 없음
+   */
+  private _lineEndPlainOffset(columnIdx: number, lineIdx: number): number | null {
+    const range = this.cursorLineRanges[columnIdx]?.[lineIdx];
+    if (!range) return null;
+    const absIdx = this._contentFrom + range.endOffset;
+    const plain = this.plainText;
+    if (absIdx >= plain.length || plain[absIdx] !== '\n') return null;
+    return range.endOffset;
+  }
+
   public getOffsetFromPoint(xMm: number, yMm: number): CursorPosition | null {
-    const strict = this._getOffsetFromPointStrict(xMm, yMm);
-    const ccOffset = strict !== null ? strict.textOffset : this._getOffsetFromPointNearest(xMm, yMm)?.textOffset;
-    if (ccOffset === undefined) return null;
-    return { textOffset: this._ccOffsetToPlain(ccOffset) };
+    // 반환값은 plain(프레임 로컬) — 라인 끝 주차는 walk endOffset(plain)을
+    // 직접 반환하므로 일괄 cc 변환을 적용하면 이중 변환이 된다.
+    return this._getOffsetFromPointStrict(xMm, yMm)
+      ?? this._getOffsetFromPointNearest(xMm, yMm);
   }
 
   /**
@@ -4121,11 +4142,13 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
               for (let i = 0; i < charOffsets.length; i++) {
                 const rawIdx = stripStart + i;
                 const hang = hangs?.[rawIdx];
-                const charRight = hang !== undefined
-                  ? charOffsets[i] + this.getCharWidths(part.content[rawIdx]!, part.inlineStyles?.[rawIdx]).swidth
-                  : i + 1 < charOffsets.length
-                    ? charOffsets[i + 1]
-                    : part.width;
+                const charSwidth = this.getCharWidths(part.content[rawIdx]!, part.inlineStyles?.[rawIdx]).swidth;
+                // 말미 글자의 히트 셀 우측 경계도 잉크 폭 — part.width면 중심이
+                // 컬럼 중앙으로 밀려 말미 글자 우측 빈공간 클릭이 글자 "앞"으로
+                // 매핑된다 (파트 우측 빈공간 = 라인 끝 계약 위반).
+                const charRight = hang !== undefined || i + 1 >= charOffsets.length
+                  ? charOffsets[i] + charSwidth
+                  : charOffsets[i + 1];
                 const charCenter = (charOffsets[i] + charRight) / 2;
                 if (partRelX < charCenter) {
                   offsetInPart = i;
@@ -4134,7 +4157,16 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
                 offsetInPart = i + 1;
               }
 
-              return { textOffset: globalOffset + stripStart + offsetInPart };
+              // 말미 글자 우측 클릭 + 엔터 라인(\n 실재) → 라인 끝 주차 offset
+              // (plain 직접 반환 — cc 공간은 이 경계와 다음 라인 첫 글자 좌측을
+              // 구분할 수 없어 일괄 변환이 \n을 지나친다). 호출부가 이미 plain이므로
+              // getOffsetFromPoint는 변환 없이 통과한다.
+              const pastTerminal = offsetInPart >= charOffsets.length && p === ln.parts.length - 1;
+              if (pastTerminal && ln.endOfBlock) {
+                const lineEnd = this._lineEndPlainOffset(ci, li);
+                if (lineEnd !== null) return { textOffset: lineEnd };
+              }
+              return { textOffset: this._ccOffsetToPlain(globalOffset + stripStart + offsetInPart) };
             }
           }
 
@@ -4255,7 +4287,14 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           if (ci === columnIdx && li === lineIdx) {
             const inPart = this._offsetInPartFromX(part, ln, p, relLineX);
             if (inPart !== null) {
-              return { textOffset: globalOffset + inPart };
+              // 말미 글자 우측 + 엔터 라인(\n 실재) → 라인 끝 주차 offset
+              // (plain 직접 반환 — strict와 동일 경계 규칙).
+              const pastTerminal = inPart >= part.content.length && p === ln.parts.length - 1;
+              if (pastTerminal && ln.endOfBlock) {
+                const lineEnd = this._lineEndPlainOffset(ci, li);
+                if (lineEnd !== null) return { textOffset: lineEnd };
+              }
+              return { textOffset: this._ccOffsetToPlain(globalOffset + inPart) };
             }
           }
           globalOffset += part.content.length;
@@ -4289,12 +4328,18 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       accumulated += part.content.length;
     }
     if (firstPartLeft === Infinity) {
-      return { textOffset: lineStartOffset };
+      return { textOffset: this._ccOffsetToPlain(lineStartOffset) };
     }
     if (relLineX >= lastPartRight) {
-      return { textOffset: lineStartOffset + lastPartStartOffset + lastPartStripEnd };
+      // 파트 우측 빈공간 — 엔터 라인(\n 실재)이면 라인 끝 주차 offset
+      // (plain 직접 반환), 그 외는 cc 변환.
+      if (line.endOfBlock) {
+        const lineEnd = this._lineEndPlainOffset(columnIdx, lineIdx);
+        if (lineEnd !== null) return { textOffset: lineEnd };
+      }
+      return { textOffset: this._ccOffsetToPlain(lineStartOffset + lastPartStartOffset + lastPartStripEnd) };
     }
-    return { textOffset: lineStartOffset };
+    return { textOffset: this._ccOffsetToPlain(lineStartOffset) };
   }
 
   /**
@@ -4339,11 +4384,12 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     for (let i = 0; i < charOffsets.length; i++) {
       const rawIdx = stripStart + i;
       const hang = hangs?.[rawIdx];
-      const charRight = hang !== undefined
-        ? charOffsets[i] + this.getCharWidths(part.content[rawIdx]!, part.inlineStyles?.[rawIdx]).swidth
-        : i + 1 < charOffsets.length
-          ? charOffsets[i + 1]
-          : part.width;
+      const charSwidth = this.getCharWidths(part.content[rawIdx]!, part.inlineStyles?.[rawIdx]).swidth;
+      // 말미 글자의 히트 셀 우측 경계도 잉크 폭 — part.width면 중심이 컬럼
+      // 중앙으로 밀려 말미 글자 우측 빈공간 클릭이 글자 "앞"으로 매핑된다.
+      const charRight = hang !== undefined || i + 1 >= charOffsets.length
+        ? charOffsets[i] + charSwidth
+        : charOffsets[i + 1];
       const charCenter = (charOffsets[i] + charRight) / 2;
       if (partRelX < charCenter) {
         offsetInPart = i;
