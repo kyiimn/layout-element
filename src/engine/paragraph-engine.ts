@@ -3890,7 +3890,11 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
                 } else if (strippedIdx + 1 < charOffsets.length) {
                   charWidth = charOffsets[strippedIdx + 1] - charOffsets[strippedIdx];
                 } else {
-                  charWidth = part.width - charOffsets[strippedIdx];
+                  // 파트 말미 글자: atEndOfChar 커서 주차가 소비하는 우측 경계는
+                  // 글자 잉크 폭(swidth)이다 — part.width 잔여는 커서를 파트
+                  // 여백 끝(짧은 마지막 라인에서 화면 밖)으로 밀어낸다.
+                  // strip 분기(:3880)와 동일 규칙.
+                  charWidth = this.getCharWidths(part.content[localIdx]!, part.inlineStyles?.[localIdx]).swidth;
                 }
               }
             }

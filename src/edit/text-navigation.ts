@@ -147,6 +147,9 @@ export function navigateArrowLeft(ctx: NavContext): void {
 export function navigateArrowRight(ctx: NavContext): void {
   const { hasShortcut, isShift, offset, content } = ctx;
   let targetRight: number;
+  // 소속 전환 마킹 — 착지 bias 재계산이 targetRight-1(이전 라인 말미)을 참조해
+  // targetAtLineEnd 참 → 전환이 'end'로 되돌아가 무한 no-op가 되었었다.
+  let lineEndParkingConverted = false;
   if (hasShortcut) {
     targetRight = findWordEnd(content, offset);
   } else if (isShift) {
@@ -161,7 +164,9 @@ export function navigateArrowRight(ctx: NavContext): void {
     const atLineEnd = lineBounds && offset === lineBounds.end;
     const atLastChar = lineBounds && offset === lineBounds.end - 1;
     if (ctx.cursor.bias === 'end' && atLineEnd) {
+      // 라인 끝 주차 → 다음 라인 시작 소속 전환 (offset 불변, bias 'start').
       targetRight = offset;
+      lineEndParkingConverted = true;
     } else if (atLastChar) {
       targetRight = offset + 1;
     } else {
@@ -170,10 +175,14 @@ export function navigateArrowRight(ctx: NavContext): void {
   }
   // 오버플로(숨김) 라인 진입 금지: 착지가 maxVisibleCursorOffset 경계에
   // 도달/초과하면 경계로 되돌린다 — 경계 밖 배치는 숨김 라인의 span
-  // placement를 참조하므로 커서 렌더 폴백이 깨진다.
+  // placement를 참조하므로 커서 렌더 폴백이 깨진다. 경계에서의 'end' 주차는
+  // 소속 전환 금지다 — 전환하면 커서가 숨김 라인 시작을 참조한다 (클램프 계약:
+  // 경계에서 bias 'end' 주차 유지).
   const maxOffset = ctx.cursorMaxOffset();
-  if (maxOffset !== null && targetRight >= maxOffset) {
+  const clamped = maxOffset !== null && targetRight >= maxOffset;
+  if (clamped) {
     targetRight = maxOffset;
+    lineEndParkingConverted = false;
   }
   if (isShift) {
     ctx.extendSelection(targetRight);
@@ -181,10 +190,11 @@ export function navigateArrowRight(ctx: NavContext): void {
     ctx.releasePendingOnCursorMove();
     ctx.cursor.offset = targetRight;
     // ArrowRight bias: 제자리 이동(라인 끝 주차)이면 'end' 유지, 실제 이동 중
-    // 라인 끝 문자 우측 착지면 'end', 그 외 'start'.
+    // 라인 끝 문자 우측 착지면 'end', 그 외 'start'. 라인 끝 주차 → 다음 라인
+    // 소속 전환(bias 'start')은 위 마킹이 소유한다.
     const lineBounds2 = targetRight > 0 ? ctx.mapper.findVisualLineBounds(targetRight - 1) : null;
     const targetAtLineEnd = lineBounds2 && targetRight === lineBounds2.end;
-    ctx.cursor.bias = targetAtLineEnd ? 'end' : 'start';
+    ctx.cursor.bias = lineEndParkingConverted || !targetAtLineEnd ? 'start' : 'end';
     ctx.cursor.selection = null;
     // 스레드 경계: 커서가 이 프레임 coverage를 벗어났으면 소유 프레임으로
     // 이관한다. 이관되면 이 컨트롤러는 blur 상태가 되므로 갱신을 마친다.

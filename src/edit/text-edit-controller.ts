@@ -2066,6 +2066,11 @@ export class TextEditController {
       return { type: "insert", text: "", newOffset: cursorOffset, deletedText: "" };
     }
 
+    // prefix/suffix greedy 스캔 후, 순수 삽입(removed 비어 있음)에서 greedy
+    // prefix가 caret을 초과하면 caret으로 재분할한다 — caret은 삽입 지점의
+    // 단일 소스이며, 동일 글자 런("ddddddd")의 caret 삽입이 greedy prefix로
+    // 런 끝에 귀속되는 결함을 막는다. replace/delete(removed 존재)는
+    // IME·선택 영역 귀속이 greedy 분할에 의존하므로 건드리지 않는다.
     const minLen = Math.min(before.length, after.length);
     let prefix = 0;
     while (prefix < minLen && before[prefix] === after[prefix]) prefix++;
@@ -2077,6 +2082,19 @@ export class TextEditController {
       before[before.length - 1 - suffix] === after[after.length - 1 - suffix]
     ) {
       suffix++;
+    }
+
+    const removed0 = before.slice(prefix, before.length - suffix);
+    if (removed0.length === 0 && prefix > cursorOffset) {
+      prefix = Math.min(cursorOffset, minLen);
+      suffix = 0;
+      while (
+        suffix < before.length - prefix &&
+        suffix < after.length - prefix &&
+        before[before.length - 1 - suffix] === after[after.length - 1 - suffix]
+      ) {
+        suffix++;
+      }
     }
 
     const removed = before.slice(prefix, before.length - suffix);
