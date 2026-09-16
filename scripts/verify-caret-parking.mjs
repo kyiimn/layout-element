@@ -474,6 +474,110 @@ const r = await page.evaluate(async () => {
     await raf2();
   }
 
+  // ── 21. 엔터 라인 빈공간 클릭 — 라인 끝 주차 매핑 + 렌더 ──
+  // 결함 1: 엔진 히트테스트 말미 글자의 히트 셀 우측 경계가 part.width(컬럼
+  // 자유 여백)였다 — 중심이 컬럼 중앙으로 밀려 말미 글자 바로 오른쪽 빈공간
+  // 클릭이 말미 글자 "앞"으로 매핑됐다 (INTERACTION_LAYER §4.2 위반:
+  // 파트 우측 빈공간 = 해당 라인의 마지막 글자 뒤).
+  // 결함 2: 매핑 offset이 개행(\n) 위치일 때 same-line 가드가 phantom
+  // placement를 폐기해 개행 뒤 첫 글자 좌측(다음 라인)에 그려졌다 — 클릭한
+  // "엔터 라인의 마지막"이 아닌 다음 라인 시작에 커서가 그려졌다.
+  {
+    const savedContent = p.data.content;
+    const model = p.model;
+    model.textContent = 'ABCDEFG\nXYZ';
+    p.flushRender();
+    await raf2();
+    await raf2();
+    const c = em.focusedController;
+    const mapper = c._mapper;
+    const model_ = p.model;
+    const engine = p.engine;
+    const paraRect = p.getBoundingClientRect();
+    const scale = em.scale || 1;
+    const ppm = window.bench.getPage?.()?.ppm ?? 3.78;
+    const parentAbs = engine.data.parentAbsRect;
+    const col = p.querySelectorAll('x-layout-column')[0];
+    const lineDivs = Array.from(col.shadowRoot.children).filter(el => el.tagName === 'DIV');
+    // A: 라인0(G, 말미 글자)의 시각 rect 우측 + 5mm → 기대 매핑 7, 렌더 라인0
+    const gSpan = Array.from(col.shadowRoot.querySelectorAll('span[data-source-offset]')).find(s => s.innerText === 'G');
+    const gRect = gSpan.getBoundingClientRect();
+    const clickX = (gRect.right - paraRect.left) / scale + 5;
+    const clickY = (gRect.top + gRect.height / 2 - paraRect.top) / scale;
+    const xMm = clickX / ppm + parentAbs.absLeft;
+    const yMm = clickY / ppm + parentAbs.absTop;
+    const mapped = engine.getOffsetFromPoint(xMm, yMm);
+    // 커서 렌더: 매핑 offset(7)에 배치 → 라인0에 그려져야 한다 (G 우측)
+    c._cursorModel.offset = mapped ? mapped.textOffset : -1;
+    c._cursorModel.selection = null;
+    c._cursorModel.bias = 'start';
+    c._textarea.setSelectionRange(c._cursorModel.offset, c._cursorModel.offset);
+    c._updateCursorPosition();
+    c._textarea.focus();
+    await raf2();
+    const gInkRight = (() => { const r = mapper.getCharRect(6); return r ? Math.round((r.left + r.width) * 100) / 100 : null; })();
+    const line0Top = mapper.getLineRect(0, 0)?.top;
+    push('21. 엔터 라인 빈공간 클릭 — 매핑 = 라인 끝 주차 offset (\\n 위치)',
+      mapped?.textOffset === 7, `mapped=${mapped?.textOffset}, expected=7`);
+    push('21b. 엔터 라인 빈공간 클릭 커서 렌더 — 라인0 말미 글자 우측',
+      Math.abs(c._cursorEl.top - line0Top) < 2 && Math.abs(c._cursorEl.left - gInkRight) < 2,
+      `left=${c._cursorEl.left}, gRight=${gInkRight}, top=${c._cursorEl.top}, line0Top=${line0Top}`);
+    model.textContent = savedContent;
+    p.flushRender();
+    await raf2();
+    await raf2();
+  }
+
+  // ── 22. 엔터 라인 말미 연속 타이핑 — optimistic span 라인 플래시 금지 ──
+  // 결함: 연속 타이핑으로 직전 글자가 아직 렌더 전일 때, 말미 글자 뒤 삽입의
+  // placement 키가 개행을 건너 다음 라인 첫 글자 span과 겹쳐 optimistic span
+  // (및 그 rect를 따르는 커서)이 다음 라인에 1프레임 나타났다가 커밋에 복귀했다.
+  // 픽스: 삽입 글자 바로 뒤가 \n이면 같은 라인의 마지막 렌더된 글자로 재앵커
+  // (atEndOfChar) — optimistic span이 삽입 라인에 머문다.
+  {
+    const savedContent = p.data.content;
+    const model = p.model;
+    model.textContent = 'AAAAAAAAAAAA\nXYZ';
+    p.flushRender();
+    await raf2();
+    await raf2();
+    const c = em.focusedController;
+    const mapper = c._mapper;
+    const cursorEl = c._cursorEl;
+    const log = [];
+    const origUpdate = c._updateCursorPosition.bind(c);
+    c._updateCursorPosition = function() {
+      origUpdate();
+      log.push({ top: Math.round(cursorEl.top * 100) / 100, left: Math.round(cursorEl.left * 100) / 100, opt: !!c._optimisticSpan });
+    };
+    c._cursorModel.offset = 12;
+    c._cursorModel.selection = null;
+    c._cursorModel.bias = 'start';
+    c._textarea.value = 'AAAAAAAAAAAA\nXYZ';
+    c._textarea.setSelectionRange(12, 12);
+    c._updateCursorPosition();
+    c._textarea.focus();
+    await raf2();
+    await raf2();
+    log.length = 0;
+    for (const [ch, off] of [['h', 13], ['i', 14]]) {
+      const v = c._textarea.value;
+      c._textarea.value = v.slice(0, off - 1) + ch + v.slice(off - 1);
+      c._textarea.setSelectionRange(off, off);
+      c._textarea.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: ch, inputType: 'insertText' }));
+    }
+    await new Promise(r2 => setTimeout(r2, 150));
+    const line1Top = mapper.getLineRect(0, 1)?.top;
+    const dropped = log.some(x => Math.abs(x.top - line1Top) < 2);
+    push('22. 엔터 라인 말미 연속 타이핑 — optimistic 커서 라인 이탈 금지',
+      !dropped && log.length >= 2, `log=${JSON.stringify(log)}, line1Top=${line1Top}`);
+    c._updateCursorPosition = origUpdate;
+    model.textContent = savedContent;
+    p.flushRender();
+    await raf2();
+    await raf2();
+  }
+
   if (em.focusedController) em.focusedController.blur();
   return out;
 });
