@@ -148,6 +148,23 @@ export const DEFAULT_PARAGRAPH_RENDER_MODE: 'dom' | 'canvas' = 'canvas';
  */
 export const DEFAULT_CANVAS_DRAW_MODE: 'fillText' | 'glyph' = 'glyph';
 
+/**
+ * 문단 편집 표면 모드 기본값 (TEXT_ENGINE.md §28.1 canvasEditing 계약).
+ *
+ * 편집 표면(DOM span 트리 ↔ canvas drawList)은 런타임 토글이 아닌 **빌드 시점
+ * 상수**로 결정한다 — 호스트는 이 값을 코드 수정으로 바꾸며, 한 빌드 안에서
+ * 표면이 섞이지 않는다 (일관된 편집 UX 계약).
+ *
+ * `true`(기본): **canvas 편집 모드** — 포커스 문단도 canvas drawList로 편집.
+ * optimistic span은 스킵(rAF 엔진 커밋으로 대체 — 1프레임 지연 수용), 조합은
+ * 엔진 즉시 커밋 설계라 본문 갭 없음, 조합 밑줄은 엔진 rect 기반 overlay로
+ * 그린다. EDITING_TEXT.md §6.8 참조.
+ * `false` (레거시): 기존 하이브리드 계약 — 포커스 문단만 DOM span 트리로 편집
+ * (optimistic span·조합 span 밑줄 등 DOM 전용 메커니즘 활성). 호스트가 DOM
+ * 편집 역학(optimistic 즉시 피드백)을 유지해야 하면 이 값으로 되돌린다.
+ */
+export const DEFAULT_CANVAS_EDITING: boolean = true;
+
 /** 테이블 보더 레이어 z-index. 셀 배경 위, 셀 컨텐츠(box) 아래. */
 export const Z_INDEX_TABLE_BORDER = 99990;
 

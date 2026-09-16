@@ -4,7 +4,7 @@ import { ColorRegistry, FontLoader } from "@/resource";
 import { InheritStyle, ParagraphData, ParagraphOverlapMode, ParagraphStyle, RenderCompleteEventDetail, TextInlineData, TextStyle } from "@/types";
 import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay } from "@/utils";
 import { checkOverlapMm } from "@/engine";
-import { DEFAULT_PARAGRAPH_RENDER_MODE, DEFAULT_CANVAS_DRAW_MODE, Z_INDEX_TEXTAREA } from "@/constants/defaults";
+import { DEFAULT_PARAGRAPH_RENDER_MODE, DEFAULT_CANVAS_DRAW_MODE, DEFAULT_CANVAS_EDITING, Z_INDEX_TEXTAREA } from "@/constants/defaults";
 import { LayoutBoxElement } from "./box.element";
 import { LayoutImageElement } from "./image.element";
 import { LayoutColumnElement } from "./column.element";
@@ -51,6 +51,18 @@ export class LayoutParagraphElement extends HTMLElement {
    * 하이브리드 계약(§6): 포커스 문단은 항상 'dom'.
    */
   private _renderMode: 'dom' | 'canvas' = DEFAULT_PARAGRAPH_RENDER_MODE;
+
+  /**
+   * canvas 편집 모드 — `DEFAULT_CANVAS_EDITING` 상수로 빌드 시점에 결정된다.
+   *
+   * 편집 표면은 런타임 토글이 아닌 빌드 시점 상수 계약이다 (한 빌드 안에서
+   * 표면이 섞이지 않는다). 기본 `true`는 **canvas 편집 모드** — 포커스 문단도
+   * canvas로 편집하며 컨트롤러가 DOM 전용 메커니즘(optimistic span·조합 span
+   * 밑줄)을 건너뛰고 엔진 rect 기반 조합 밑줄 overlay로 대체한다. 상수가
+   * `false`(레거시)면 기존 하이브리드 계약(포커스 문단 DOM 복귀)이 활성된다.
+   * 읽기 전용 — 런타임 setter는 존재하지 않는다.
+   */
+  private readonly _canvasEditing: boolean = DEFAULT_CANVAS_EDITING;
 
   /** 히트 레이어 DOM 요소 — shadow root에 상시 존재한다 (EDITING_TEXT.md §5.0). */
   private _hitLayer: HTMLDivElement | null = null;
@@ -493,8 +505,9 @@ export class LayoutParagraphElement extends HTMLElement {
 
     // 하이브리드 계약(§6): 편집 세션 소유 문단만 DOM — 컨트롤러 인스턴스는
     // blur 후에도 남으므로 포커스 보유 여부로 판정한다 (optimistic span·조합
-    // temp span은 DOM 전용 메커니즘).
-    const effectiveMode: 'dom' | 'canvas' = this._editController?.isFocused ? 'dom' : this._renderMode;
+    // temp span은 DOM 전용 메커니즘). canvasEditing=true면 포커스 문단도
+    // canvas로 편집한다 — 컨트롤러가 DOM 전용 메커니즘을 건너뛴다(§28.1 계약 확장).
+    const effectiveMode = this.effectiveEditMode;
 
     if (effectiveMode === 'canvas') {
       this._renderCanvas();
@@ -1280,6 +1293,31 @@ export class LayoutParagraphElement extends HTMLElement {
   /** 렌더 모드 (기본 'dom'). */
   get renderMode(): 'dom' | 'canvas' {
     return this._renderMode;
+  }
+
+  /**
+   * canvas 편집 모드 여부 — `DEFAULT_CANVAS_EDITING` 상수의 읽기 전용 노출.
+   *
+   * 편집 표면은 빌드 시점 상수 계약이므로 setter는 존재하지 않는다. 런타임에
+   * 표면을 바꾸는 것은 계약 위반이다 — 호스트는 상수를 코드 수정으로 바꾼다.
+   *
+   * @returns canvas 편집 모드 사용 여부
+   */
+  get canvasEditing(): boolean {
+    return this._canvasEditing;
+  }
+
+  /**
+   * 현재 유효 편집 모드 — 컨트롤러가 DOM 전용 메커니즘을 건너뛸지 판정하는
+   * 단일 관문. 기본 상수(`DEFAULT_CANVAS_EDITING = true`)에서 포커스 문단도
+   * canvas를 반환한다. 상수가 `false`(레거시)일 때만 하이브리드 게이트
+   * (`isFocused ? 'dom' : renderMode`)로 수렴한다.
+   *
+   * @returns `'canvas'` — canvas 편집 (기본) / `'dom'` — DOM span 트리 편집 (레거시 상수)
+   */
+  get effectiveEditMode(): 'dom' | 'canvas' {
+    if (this._renderMode === 'canvas' && this._canvasEditing) return 'canvas';
+    return this._editController?.isFocused ? 'dom' : this._renderMode;
   }
 
   /**
