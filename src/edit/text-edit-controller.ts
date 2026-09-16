@@ -126,6 +126,9 @@ export class TextEditController {
    */
   private _pendingNextStyle: Partial<TextInlineStyle> | undefined = undefined;
 
+  /** 타이핑 커밋(postRender)에서 라인 끝 주차 bias를 확정하기 위한 대기 플래그. */
+  private _pendingTypingBoundary: boolean = false;
+
   /** postRender의 커서/선택 배치 지연 rAF 핸들 (강제 리플로우 회피). */
   private _cursorSelectionRafId: number | null = null;
   private _lastMouseX: number = 0;
@@ -464,6 +467,13 @@ export class TextEditController {
     // 다음 입력 프레임에서 2차 리플로우가 겹쳐 오히려 느려진다(실측: 6.4→14.6ms).
     // 대량(스타일 주입 수백 개): dirty 위 rect 읽기가 강제 리플로우를 유발하므로
     // (실측: fontSize 주입 18ms) 다음 프레임으로 지연해 clean layout에서 읽는다.
+    if (this._pendingTypingBoundary) {
+      this._pendingTypingBoundary = false;
+      const pe = this._mapper.getCursorPlacement(this._cursorModel.offset, true);
+      if (pe && pe.sourceOffset === this._cursorModel.offset - 1 && pe.atEndOfChar) {
+        this._cursorModel.bias = 'end';
+      }
+    }
     if (restyledSpans > POST_RENDER_DEFER_THRESHOLD) {
       this._scheduleCursorSelectionUpdate();
     } else {
@@ -1750,7 +1760,8 @@ export class TextEditController {
       this._textarea.value = after;
       this._textarea.setSelectionRange(newOffset, newOffset);
       this._cursorModel.offset = newOffset;
-      this._cursorModel.bias = 'start';
+      this._pendingTypingBoundary = true;
+      this._cursorModel.bias = this._typingBoundaryBias(newOffset);
       this._cursorModel.selection = null;
 
       if (insertedCount === 1) {
@@ -1785,7 +1796,8 @@ export class TextEditController {
     );
     this._runMap = runMapFromContent(model.textContent);
     this._cursorModel.offset = newOffset;
-    this._cursorModel.bias = 'start';
+    this._pendingTypingBoundary = true;
+    this._cursorModel.bias = this._typingBoundaryBias(newOffset);
 
     if (change.type === "insert" && change.text.length === 1) {
       this._optimisticSpanUpdate(newOffset - 1, change.text);
@@ -2057,6 +2069,26 @@ export class TextEditController {
     this._compositionUnderlineApplied = false;
   }
 
+  /**
+   * 타이핑이 라인 끝 경계에 착지했을 때의 커서 소유권(bias)을 결정한다.
+   *
+   * 입력 후 캐럿은 입력된 글자 바로 뒤(글자의 라인)에 그려져야 한다 — 새 글자가
+   * 라인의 마지막 가시 글자가 되어 커서가 라인 끝 경계(소프트 래핑 경계·`\n`
+   * 위치)에 놓이면 소유권은 입력된 글자의 라인('end')이고, 렌더가 라인 끝
+   * 주차(phantom end placement, 말미 글자 우측)로 수렴한다. blanket 'start'면
+   * same-line 가드가 phantom을 폐기해 글자는 원래 라인에 그려지고 커서만 다음
+   * 라인 첫 글자 좌측에 그려지는 플래시가 발생한다.
+   *
+   * @param newOffset - 새 커서 offset
+   * @returns 라인 끝 주차 착지면 'end', 그 외 'start'
+   * @throws 없음
+   */
+  private _typingBoundaryBias(newOffset: number): 'start' | 'end' {
+    const pe = this._mapper.getCursorPlacement(newOffset, true);
+    if (pe && pe.sourceOffset === newOffset - 1 && pe.atEndOfChar) return 'end';
+    return 'start';
+  }
+
   private _computeTextChange(
     before: string,
     after: string,
@@ -2143,13 +2175,38 @@ export class TextEditController {
     }
 
     const span = this._mapper.getSpanByOffset(placement.sourceOffset);
-    if (!span) return;
+
+    // 삽입된 글자가 엔터 라인(\n) 바로 앞이면(말미 타이핑) placement 키가
+    // 개행을 건너 다음 라인 첫 글자 span과 겹친다 — 그 span을 앵커로 쓰면
+    // optimistic span(및 그 rect를 따르는 커서)이 다음 라인에 1프레임
+    // 플래시된다. 같은 라인의 마지막 렌더된 글자로 재앵커해 뒤에 삽입한다.
+    let anchorSpan = span;
+    let anchorPlacement = placement;
+    if (span && plainText[sourceOffset + 1] === '\n') {
+      let off = sourceOffset - 1;
+      let fallback: HTMLSpanElement | null = null;
+      while (off >= 0) {
+        const s = this._mapper.getSpanByOffset(off);
+        if (s) {
+          fallback = s;
+          break;
+        }
+        off--;
+      }
+      if (fallback) {
+        anchorSpan = fallback;
+        anchorPlacement = { sourceOffset: off, atEndOfChar: true };
+      }
+    }
+    const useSpan = anchorSpan;
+    const usePlacement = anchorPlacement;
+    if (!useSpan) return;
 
     // 우측/중앙 정렬 또는 Right Indent Tab이 포함된 라인에서는 optimistic span을
     // 생성하지 않는다. _shiftFollowingSpans/_computeTempSpanLeft은 좌측 정렬 가정
     // (오른쪽 밀어내기)으로 설계되어 방향이 반전된다. 대신 디바운스 렌더(같은 rAF
     // 프레임)에 맡긴다.
-    const lineInfo = this._mapper.getLineInfoBySourceOffset(placement.sourceOffset);
+    const lineInfo = this._mapper.getLineInfoBySourceOffset(usePlacement.sourceOffset);
     const cursorLine = lineInfo
       ? this._paragraph.model.columnContents[lineInfo.columnIndex]?.[lineInfo.lineIndex]
       : null;
@@ -2158,16 +2215,16 @@ export class TextEditController {
       || cursorLine?.parts.some((part) => part.content.includes("\t"))) return;
 
     const newSpan = this._createOptimisticSpan(char, sourceOffset, optimisticStyle);
-    const leftMm = this._computeTempSpanLeft(span, placement.atEndOfChar);
+    const leftMm = this._computeTempSpanLeft(useSpan, usePlacement.atEndOfChar);
     if (leftMm !== undefined) {
       newSpan.style.position = 'absolute';
       newSpan.style.left = `${leftMm}mm`;
       newSpan.style.top = this._getOptimisticTopMm(sourceOffset, optimisticStyle);
     }
-    if (placement.atEndOfChar) {
-      span.after(newSpan);
+    if (usePlacement.atEndOfChar) {
+      useSpan.after(newSpan);
     } else {
-      span.before(newSpan);
+      useSpan.before(newSpan);
     }
     // 후속 span들을 임시 span 폭만큼 밀어냄
     const widthMm = this._computeTempSpanWidthMm(char, optimisticStyle);
@@ -2633,7 +2690,11 @@ export class TextEditController {
         offsetLine.columnIndex === placementLine.columnIndex &&
         offsetLine.lineIndex === placementLine.lineIndex;
       const placementMoved = placement.sourceOffset !== offset;
-      if (!sameLine || (placementMoved && placement.atEndOfChar)) {
+      // offset 자체가 개행(\n) 위치면 phantom end placement가 클릭·주차 대상
+      // 위치(말미 글자 우측) 그 자체다 — 폴백하면 개행 뒤 첫 글자 좌측(다음
+      // 라인)으로 밀려 "엔터 라인의 마지막" 클릭·주차 계약이 깨진다.
+      const enterBoundary = this._paragraph.model?.plainText[offset] === '\n';
+      if ((!sameLine || (placementMoved && placement.atEndOfChar)) && !enterBoundary) {
         const defaultPlacement = this._mapper.getCursorPlacement(offset, false);
         // default placement도 구멍 채우기 패스에서 이전 라인 끝을 참조하는 케이스
         // (leading space 라인 시작)가 있다 — placement 소속이 offset 소속과 다르면
