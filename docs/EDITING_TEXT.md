@@ -171,6 +171,15 @@ paragraph.editableText = false;
 - **lock**: 조상 box 중 하나라도 `lock`이 `true`이면 더블클릭이 무시된다.
 
 > **더블클릭 진입 계약**: 레이아웃 편집 모드에서도 paragraph 더블클릭으로 텍스트 편집 모드 진입이 가능하다 — mousedown `preventDefault()`와 무관하게 Chromium은 click/dblclick을 정상 생성한다 (CDP 신뢰 이벤트 검증). 텍스트 편집 진입 시 `textEditMode = true`가 `layoutEditMode = false`를 자동 수행하므로 모드 상호 배타는 유지된다. `lock`이 `true`인 조상 box 아래의 더블클릭은 무시된다.
+>
+> **소유 규율 (컨트롤러 존재 기준)**: 컨트롤러가 존재하는 문단의 클릭/dblclick은
+> `TextEditController`가 소유한다(자체 핸들러가 focus를 수유) — LSC 진입 경로는
+> `paragraph.editController` 존재 가드로 컨트롤러 부재 문단만 수행한다. 진입 경로에서
+> `focusParagraph` 재호출은 컨트롤러 destroy/재생성으로 편집 세션(IME 조합·pending
+> 스타일·커서)을 파괴한다 — 금지 (RULES §2.10, `verify-interaction-parity.mjs` S7이
+> 회귀 방어). 히트 레이어는 문단 rect 내부 이벤트만 흡수하므로 LSC document
+> capture(미포커스 진입·이미지 dblclick·우클릭)는 무수정으로 동작한다 — 레이어 이벤트도
+> composedPath에 paragraph 호스트가 포함되기 때문이다 (§5.0).
 
 ### 2.2.1 텍스트 편집 모드에서 단일 클릭으로 포커스 이동
 
@@ -456,7 +465,7 @@ type CurrentStyle = {
 
 ### 3.5.1 엔진 쿼리 경로 전환 완료 (구 `useEngineCoordinateQueries` — 소거됨)
 
-`TextEditCoordinateMapper`는 CANVAS_RENDERING.md 단계 0에서 도입한 기능 플래그
+`TextEditCoordinateMapper`는 TEXT_ENGINE.md §28 (구 TEXT_ENGINE.md §28 (구 CANVAS_RENDERING.md 단계 0))에서 도입한 기능 플래그
 `useEngineCoordinateQueries`(정적 프로퍼티)로 `getCharRect()`/`getCursorPlacement()`의
 동작 경로를 전환했다(기본값 `false` → 2026-09-15 `true` 전환 → 2026-09-16 **플래그
 소거**). 전환 완료 후 런타임 토글 사용례가 전수 확인상 0건이었으므로(감사 후보 C),
@@ -468,16 +477,24 @@ walk는 제거되었다 — `getCharRect()`/`getCursorPlacement()`는
 |----|---------------------------|
 | `getCharRect()` | `ParagraphEngine.getCharRect()` 엔진 쿼리 기반. 엔진이 mm 단위로 직접 계산한 결과를 `ppm`으로 변환하여 반환. DOM 의존성 없음. |
 | `getCursorPlacement()` | `ParagraphEngine.getCursorPlacement()` 엔진 쿼리 기반 (phantom end 계약 — §6). DOM 배치 맵은 제거됨. |
-| `getOffsetFromPoint()`/`getNearestOffsetFromPoint()` | `renderMode === 'canvas'` 또는 `interactionLayer === true`(기본값)면 엔진 히트테스트(`getOffsetFromPoint`), 레이어 OFF + dom 모드면 DOM span 순회 경로. |
+| `getOffsetFromPoint()`/`getNearestOffsetFromPoint()` | **엔진 히트테스트 단일 경로** — 인터랙션 레이어 상시 활성(2026-09-16 상시화 소거)으로 렌더 모드 무관히 엔진 `getOffsetFromPoint`를 소비한다. 구 DOM span 순회 경로는 소거됨. |
+| `getTextRange()` | 엔진 `getSelectionRects` 단일 경로 (DOM span 순회 제거). |
+| `getTextContent()` | `model.plainText` 슬라이스 단일 소스 (span은 배치 산출물일 뿐 텍스트 소스가 아님). |
 
 - **제거된 것**: `useEngineCoordinateQueries` 플래그, `_sourceToPlacement`/`_lineEndPlacements`
   배치 맵, `_rebuildMappings`의 placement walk(각 라인 parts 순회 — rebuild 비용
   O(parts) → O(lines) 감소), `sourceOffsetFallback`/`_stripSpaces` 헬퍼.
+- **레이어 상시화 소거(2026-09-16 후속)로 추가 제거**: 매퍼 DOM span 순회
+  히트테스트/선택 rect 경로, `_getLineDivOfSpan`/`_getColumnSpans`/`_findColumnIndexByOffset`
+  헬퍼, 컨트롤러 `_getSourceOffsetFromEvent` span 직독 + `retargetInteractionLayer()`,
+  `interactionLayer` 토글(세터는 no-op 호환성 유지 — 레이어는 항상 활성).
 - **유지된 것**: `_lineRanges`(엔진 `cursorLineRanges`의 story 절대 변환 캐시 —
-  라인 소속 판정의 단일 소스), `_spanCache`/`_columnSpansCache`(DOM span 조회 캐시
-  — interactionLayer OFF + dom 모드의 span 순회 경로가 소비).
+  라인 소속 판정의 단일 소스), `_spanCache`+`getSpanByOffset`(optimistic span 앵커
+  조회 전용 — 히트테스트 아님), `getLineRect`/`getFirstColumnRect`(커서 폴백 rect
+  — dom 모드 라인 div 기준).
 - **mapper의 남은 책임**: 라인 경계 캐시(`_rebuildMappings` — 엔진 ranges의
-  +contentFrom 변환) + DOM span 조회. 배치(placement) 판정은 엔진이 단일 소유한다.
+  +contentFrom 변환) + optimistic span 앵커용 span 조회. 배치 판정·히트테스트·선택
+  rect는 엔진이 단일 소유한다.
 
 - `anchor`는 선택이 시작된 위치, `focus`는 선택이 끝난 위치이다.
 - 역방향 드래그(아래에서 위로)라면 `anchor.textOffset > focus.textOffset`이 될 수 있다.
@@ -1413,20 +1430,75 @@ paragraph가 오버플로된 경우(마지막 컬럼에 배치되지 못한 라�
 
 ## 5. 마우스 상호작용
 
+> **5.0 문단 히트 레이어 — 이벤트 단일 소유 계약 (2026-09-16 상시화)**
+>
+> 문단의 모든 마우스 인터랙션은 **shadow root의 투명 히트 레이어**가 단일 소유한다.
+> 레이어는 `interactionLayer` 토글의 패리티 비교용 과도 장치 시절을 거쳐 2026-09-16
+> **상시화 소거**로 확정됐다 — 레이어가 유일 경로이며 세터는 no-op 호환만 남는다.
+>
+> **히트 레이어 구조** (`LayoutParagraphElement._updateInteractionLayer`, `data-interaction-layer` 속성):
+>
+> | 속성 | 값 | 근거 |
+> |---|---|---|
+> | 위치 | shadow root (light DOM이 렌더 모드 교체 대상이므로) | §3.2 구조 |
+> | `inset` | `-1px` — 문단 rect 경계선 클릭(0높이 span의 y)이 document 히트를 건너뛰는 것 방어 (실측: dy=0 실패, +0.5 정상) | 3중 방어의 1 |
+> | `pointer-events` | `auto` — 유일 히트 표면 | |
+> | `z-index` | `Z_INDEX_TEXTAREA` (textarea와 동일 — textarea는 클릭 불요, focus는 컨트롤러 소유) | |
+> | `aria-hidden` | `true` (스크린리더 배제 — 히트 전용) | |
+> | mousedown 핸들러 | `event.preventDefault()` **만** — 네이티브 focus 이동 원천 차단. `stopPropagation()` 금지 — LSC capture·박스 선택 등 소유 규율이 흘러야 한다 | |
+>
+> **렌더 서피스 무전력화** — `pointer-events`는 상속되지 않아 `:host`만으로 불충분하다:
+> - `::slotted(x-layout-column) { pointer-events: none }` (paragraph `_applyStyle` rule) +
+>   column `pointerEventsNone` 속성 → column shadow 내부 `:host, * { pointer-events: none }`
+>   (line/part/span 전체 무전력화 — 실측: span 히트 잔존 사례)
+> - canvas `pointerEvents = 'none'` (`:host` rule 반영)
+> - 렌더 후 재보장 — diff 경로의 기존 컬럼도 `render()`마다 동기화
+>
+> **컨트롤러 리스너 등록 대상** — `click`/`mousedown`/`dblclick`은 히트 레이어에
+> 등록된다(생성 시점 `interactionLayerElement ?? paragraph` — 렌더 교체와 무관).
+> `mousemove`/`mouseup`은 document(드래그 종결 수집 — 레이어 밖 mouseup 포함).
+> 구 `retargetInteractionLayer`는 토글 소거로 제거되었다.
+>
+> **조용한 전환(quiet swap) 계약**: dom↔canvas 전환이 제스처 시퀀스 도중 이벤트 표면을
+> 건드리지 않는다 — (1) 히트 타깃 불변(레이어 상시 존재), (2) 네이티브 focus 진입 차단
+> (preventDefault — focus는 컨트롤러 `focus()`만 소유), (3) 커서/selection 오버레이는
+> shadow 소유라 light DOM 스왑과 무관, (4) 렌더 서피스 pointer-events는 영구 `none`.
+> 결함 D(미포커스 진입 focus 소실 경쟁)의 구조적 해소. 근본 원인 재확정: blur의 근원은
+> LSC 진입 경로의 `focusParagraph` 재호출 → 컨트롤러 destroy/재생성이었다 —
+> `focusParagraph` 파괴적 재생성 금지 + LSC 소유 규율은 **컨트롤러 존재 여부** 기준
+> (RULES §2.10 참조).
+>
+> **매핑 단일 경로**: 클릭 좌표→오프셋은 **엔진 히트테스트** 단일 구현만 존재한다 —
+> `mapper.getNearestOffsetFromPoint` → 엔진 `getOffsetFromPoint(xMm, yMm)`
+> (strict containment + nearest 폴백 + cc→plain 정규화). 구 span 직독 경로와
+> 모드 분기(`_isCanvasMode`)는 소거되었다 — 렌더 모드 무관히 동일 코드가 실행되는
+> 것이 패리티의 구조적 보장이다. 좌표 변환은 레이아웃 네이티브(장평 보정 금지 —
+> b238066, RULES §2.10). **히트 레이어의 소비자 제외**: box hover(`[hovered]`)는
+> box 자신 리스너 — 레이어가 문단 rect를 덮어도 유지된다(S13 실측). 이미지
+> dblclick·마키·셀 선택은 문단 rect 밖 또는 LSC capture 소유 — 무변경.
+
 `TextEditController`는 단락 요소에서 발생하는 마우스 이벤트를 처리한다. `_onClick`, `_onMouseDown`, `_onMouseMove`, `_onMouseUp`, `_onDoubleClick`, `_onTripleClick` 메서드가 담당한다.
 
 | 동작 | 동작 |
 |------|------|
-| 문자 span 한 번 클릭 | 클릭한 위치의 중점을 기준으로 커서 배치(왼쪽/오른쪽 결정) |
-| 후행 공백 한 번 클릭 | 해당 행의 마지막 문자 뒤에 커서 배치 |
-| 선행 공백 한 번 클릭 | 해당 행의 첫 번째 문자 앞에 커서 배치 |
-| 빈 공간 한 번 클릭 | 가장 가까운 텍스트 위치로 커서 배치 |
+| 문자 위치 한 번 클릭 | 글자 중심(mid-point) 기준으로 커서 배치(왼쪽/오른쪽 결정 — 엔진 strict 파트 히트) |
+| 후행 공백 / 파트 우측 빈공간 한 번 클릭 | 해당 행의 마지막 문자 뒤(라인 끝) |
+| 선행 공백 / 파트 좌측 빈공간 한 번 클릭 | 해당 행의 첫 번째 문자 앞(라인 시작) |
+| 행간 / 문단 하단 | y에 가장 가까운 visible 라인으로 스냅(nearest 폴백) |
+| 오버플로(숨김) 라인 | 매핑 금지 — visible 라인으로 클램프 |
+| 빈 공간 한 번 클릭 | 가장 가까운 텍스트 위치로 커서 배치(nearest 스냅) |
 | `Shift` + 클릭 | 클릭한 위치까지 선택 영역 확장 |
 | 더블 클릭 | 클릭한 위치의 단어 선택 |
 | 트리플 클릭 | 단락 전체 텍스트 선택 |
 | 마우스 드래그 | `mousedown` 위치를 anchor로, 마우스 위치를 focus로 하는 선택 영역 생성 |
 | 드래그 중 마우스 이동 | `requestAnimationFrame`과 저장된 최신 좌표를 사용해 빠른 이동에도 선택 영역이 정확히 따라간다. `_onMouseMove`는 `clientX`/`clientY`를 즉시 저장하고, 실제 계산은 `requestAnimationFrame` 콜백에서 수행한다. |
-| `MouseUp` | 드래그 상태를 종료하고 문서 전체의 `mousemove` 리스너를 제거한다. `_wasDragged === true`이면 `EditManager._suppressLayoutClick()`로 후속 `click` 이벤트를 소비하여 `LayoutSelectionController._onClick`이 텍스트 선택을 가로채지 못하도록 한다. |
+| `MouseUp` | 드래그 상태를 종료하고 문서 전체의 `mousemove` 리스너를 제거한다. `_wasDragged === true`이면 `EditManager._suppressLayoutClick()`으로 후속 `click` 이벤트를 소비하여 `LayoutSelectionController._onClick`이 텍스트 선택을 가로채지 못하도록 한다. |
+| 문단 rect 밖 클릭 | 무시 (rect 내부 가드 — 레이어 밖은 LSC·박스 선택 소유) |
+
+**행동 규격 원칙**: 위 표는 현행 코드 = 규격이다 — 문서 서술과 코드가 어긋나면 코드를
+따르고 이 표를 갱신한다. 회귀 방어는 `verify-interaction-parity.mjs`(21항목 — dom/canvas
+양 모드 동일 시나리오를 CDP 신뢰 이벤트로 실행해 focused/cursor/selection을 직접 비교,
+±1 허용: 장평 시각 rect 미차) + `verify-caret-parking.mjs` + `verify-ime.mjs`.
 
 ### 5.1 클릭 이벤트 흐름
 
@@ -1435,9 +1507,11 @@ paragraph가 오버플로된 경우(마지막 컬럼에 배치되지 못한 라�
 1. 방금 드래그가 끝난 상태라면(`_wasDragged`) 무시하고 플래그를 해제한다.
 2. 클릭 카운트를 증가시키고, 300ms 타이머 후 카운트를 초기화한다.
 3. 클릭 카운트가 3 이상이면 `_onTripleClick(event)`를 호출하고 종료한다.
-4. `_getSourceOffsetFromEvent(event)`를 호출해 `composedPath`에서 `data-offset` 속성을 가진 `HTMLSpanElement`를 찾는다.
-   - span이 있으면 span의 중점을 계산. 클릭 위치가 중점 오른쪽이면 `sourceOffset + 1`, 왼쪽이면 `sourceOffset`을 반환.
-   - span이 없으면 null을 반환.
+4. `_getSourceOffsetFromEvent(event)`를 호출해 클릭 오프셋을 얻는다 — **엔진 히트테스트
+   단일 경로**(`mapper.getNearestOffsetFromPoint` → 엔진 `getOffsetFromPoint`)다.
+   구 `composedPath`에서 span을 직접 파싱하는 경로는 히트 레이어 상시화 소거(§5.0)로
+   제거되었다 — 렌더 서피스가 `pointer-events: none`이라 span 히트가 구조적으로
+   불가능하며, span mid-point ±1 규칙은 엔진의 글자 중심 규칙과 동일 시맨틱이다.
 5. 반환된 offset이 null이 아니면:
    - `Shift`가 눌려 있으면 `_extendSelection(sourceOffset)`.
    - 아니면 `_cursorModel.offset`과 `textarea` 선택 영역을 설정.
@@ -1449,12 +1523,12 @@ paragraph가 오버플로된 경우(마지막 컬럼에 배치되지 못한 라�
 `_getSourceOffsetFromEvent()`가 null을 반환하면 `_onClick`은 다음을 수행한다.
 
 1. 클릭이 단락 rect 내부인지 확인.
-2. `this._mapper.getNearestOffsetFromPoint(clientX, clientY)`를 호출.
-3. `getNearestOffsetFromPoint`는 먼저 `getCharOffsetFromPoint`로 정확한 span 위를 시도한다.
-4. 실패하면 가장 가까운 컬럼, 가장 가까운 행, 가장 가까운 span 순서로 후행/선행 공백 검사를 한다.
-5. 후행 공백: `x >= rightmostRight`이면 마지막 글자 뒤(`rightmostSource + 1`).
-6. 선행 공백: `x <= leftmostLeft`이면 첫 글자 앞(`leftmostSource`).
-7. 일반: span 중점 기준으로 offset 결정.
+2. `this._mapper.getNearestOffsetFromPoint(clientX, clientY)`를 호출 — 엔진
+   `getOffsetFromPoint`의 strict 히트 미스 시 nearest 폴백(라인/컬럼 스냅 + 라인 끝
+   주차 매핑 `_lineEndPlainOffset`)이 동일 함수 내에서 수행된다.
+3. 반환은 cc 공간 → `_ccOffsetToPlain`으로 plain 정규화 후 + `contentFrom`으로
+   story 절대 변환해 반환한다. (구 DOM span 순회 폴백 — 컬럼/라인/span 탐색 — 은
+   히트 레이어 상시화 소거로 제거되었다.)
 
 ### 5.3 드래그 선택
 
@@ -1498,19 +1572,20 @@ paragraph가 오버플로된 경우(마지막 컬럼에 배치되지 못한 라�
 
 `_onClick`에서 클릭 카운트가 3에 도달하면 `_onTripleClick(event)`를 호출한다. `_onTripleClick`은 `event.preventDefault()` 후 `_selectAll()`을 호출해 단락 전체를 선택한다. `_selectAll()` 내부에서 `selectionStart` + `selectionEnd` 이벤트가 발생한다.
 
-### 5.6 `_onMouseDown`의 두 경로
+### 5.6 `_onMouseDown`의 매핑 경로
 
-`_onMouseDown`은 `_getSourceOffsetFromEvent` 결과에 따라 두 경로로 분기한다.
-
-1. span 직접 클릭: `_getSourceOffsetFromEvent`가 성공. `event.preventDefault()`로 기본 브라우저 선택을 막고 `_selectionAnchor`를 sourceOffset으로 설정.
-2. 빈 공간 클릭: `_getSourceOffsetFromEvent`가 null. 단락 rect 내부이면 `getNearestOffsetFromPoint`로 폴백 offset을 얻고, 동일하게 `_selectionAnchor`를 설정.
+`_onMouseDown`은 `_getSourceOffsetFromEvent`로 매핑 오프셋을 얻는다 — **엔진
+히트테스트 단일 경로**다(§5.0, §5.1 단계 4). 구 "span 직접 클릭 vs 빈공간 폴백"의
+2분기는 히트 레이어 상시화 소거로 소멸했다: 전 클릭이 `getNearestOffsetFromPoint`를
+통과하고, 글자 위는 엔진 strict 파트 히트, 빈공간은 nearest 폴백이 동일 함수 내
+연속으로 처리한다.
 
 ```mermaid
 flowchart TD
-    A[mousedown] --> B{span 직접?}
-    B -->|Yes| C["event.preventDefault()"]
-    C --> D["_selectionAnchor = sourceOffset"]
-    B -->|No| E["getNearestOffsetFromPoint"]
+    A[mousedown — 히트 레이어 hit] --> B["event.preventDefault() (레이어 핸들러 — 네이티브 focus 차단)"]
+    B --> C["_getSourceOffsetFromEvent — 엔진 히트테스트"]
+    C -->|오프셋 취득| D["_selectionAnchor = sourceOffset"]
+    C -->|null — 빈공간| E["rect 내부 가드 → getNearestOffsetFromPoint"]
     E --> F["targetOffset 획득"]
     F --> G["_selectionAnchor = targetOffset"]
     D --> H["mousemove 리스너 등록"]

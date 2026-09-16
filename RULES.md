@@ -238,7 +238,7 @@ containerLineCount = floor(editableHeight / lineHeight) + 1
 
 ### 2.10 클릭→포커스 진입 경로 — 단일 소유 규율 (2026-09-16 감사)
 
-클릭으로 문단이 포커스되는 경로는 3개이며, **각자 소유하는 클릭이 정해져 있다** (INTERACTION_LAYER.md §3.2):
+클릭으로 문단이 포커스되는 경로는 3개이며, **각자 소유하는 클릭이 정해져 있다** (EDITING_TEXT.md §5.0 — 문단 히트 레이어 단일 소유 계약):
 
 | 진입 경로 | 소유자 | 소유 클릭 |
 |---|---|---|
@@ -254,7 +254,7 @@ containerLineCount = floor(editableHeight / lineHeight) + 1
 - **새 진입 경로를 만들지 않는다.** 클릭이 포커스로 이어지는 새 핸들러를 element에
   추가하는 대신 위 3경로 중 소유자에 로직을 추가한다. 경로가 늘어나면 "어느 핸들러가
   먼저/나중에 focus를 소유하는가"의 경합이 재발한다 (6510297 이전 결함 D — 네이티브
-  focus와 컨트롤러 focus의 경쟁, INTERACTION_LAYER.md §5).
+  focus와 컨트롤러 focus의 경쟁, EDITING_TEXT.md §5.0).
 - **조용한 전환 계약 유지**: 히트 레이어 mousedown은 `preventDefault()`로 네이티브
   focus 이동을 원천 차단한다 (focus는 컨트롤러 `focus()`만 소유). `stopPropagation()`
   호출 금지 — LSC capture·박스 선택 등 기존 소유 규율이 흘러야 한다.
@@ -411,7 +411,8 @@ containerLineCount = floor(editableHeight / lineHeight) + 1
 
 > LO Writer 2025 실측 근거: 문단 라인 캐시의 eviction+재생성 분기가 메모리
 > 절감보다 비쌌다 (1000p 실측 — 라인 LRU를 통째로 제거하고 프레임 직접 소유로
-> 전환, `PAGE_STRUCTURE_PERF_AUDIT.md` §5.3 참조).
+> 전환 — 구 PAGE_STRUCTURE_PERF_AUDIT.md §5.3 LO Writer 리서치에서 도출,
+> 문서는 2026-09-16 흡수 후 제거).
 
 - `ParagraphEngine._layoutCache`는 **소유형**으로 유지한다 — 메모리 재검증 분기보다
   캐시 생존이 싸다. 대형 문서 지원을 명분으로 LRU/용량 상한 축출 정책을

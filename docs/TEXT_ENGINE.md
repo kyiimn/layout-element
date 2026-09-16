@@ -2333,3 +2333,94 @@ first-claim-wins)/**printPostData 패리티**(seam print 판·contentAbsRect 범
 스토리 문자 동일성·getCharRect 좌표 일치·R8 로컬 오프셋=story[contentFrom]) 및
 `npx tsx scripts/verify-threading-browser.mjs` (17항목 — 초기 로드 3계층 일치/
 타이핑 전파 seam/테두리 tail 분기/round-trip 체인 동등, 브라우저 실측).
+
+---
+
+## 28. 문단 canvas 렌더 (기본 사양 — 2026-09-15 구현 완료, 문서 흡수 통합)
+
+> 문단 렌더는 **canvas가 기본**이다. 구 `CANVAS_RENDERING.md`의 설계·구현·리스크
+> 계약을 이 섹션으로 흡수 통합했다(문서 제거 — 2026-09-16 기본 사양 흡수).
+
+### 28.1 렌더 모드와 하이브리드 게이트
+
+- `LayoutParagraphElement.renderMode`(`'dom' | 'canvas'`) — 기본 `'canvas'`
+  (`DEFAULT_PARAGRAPH_RENDER_MODE`, constants/defaults.ts). 호스트가 명시적
+  `'dom'` 설정 시 DOM span 트리를 유지한다.
+- **하이브리드 게이트 (영구 아키텍처)**: `effectiveMode = isFocused ? 'dom' :
+  renderMode` — 포커스 문단만 DOM, 비-포커스 문단은 canvas. 근거:
+  (a) optimistic span·조합 temp span은 DOM 전용 메커니즘(커밋 전 텍스트는 엔진이
+  배치하지 않는다 — decoRects 불가), (b) 포커스 문단이 DOM이면 위 결함이 구조적으로
+  소멸, (c) 비-포커스 문단(타이핑 핫패스의 96% 재스타일 대상, L-2 실측)이 canvas가
+  되면 성능 목표 달성. **포커스 전환**: `_onFocus`가 canvas 문단에
+  `markStructureChangedAndRender()`(DOM 복귀) 예약, `_onBlur`가 `flushRender()`
+  (canvas 복귀). 검증: `verify-remount-canvas.mjs`(9항목).
+- `render()`의 light DOM 교체는 `x-layout-column[] ↔ x-layout-canvas` 스왑이다 —
+  히트 레이어·커서·selection 오버레이·textarea는 shadow root 소유라 스왑과 무관
+  (EDITING_TEXT.md §5.0 조용한 전환 계약).
+
+### 28.2 드로잉 명령 모델 (`src/engine/paragraph-canvas.ts`)
+
+- `DrawCommand`(char/deco 유니온, mm 단위) + `buildParagraphDrawList` 순수 함수
+  (Node 검증 가능) + `ParagraphEngine.drawList` 해시 게이트 캐시 게터
+  (`_computeLayoutInputHash` 히트 → O(1), `resetIncrementalState`에서 무효화).
+- **runStyleRef 설계(§28 캐시 stale 방어)**: DrawCommand는 굵기·색상을 **내장하지
+  않는다** — live `inlineStyle` + 문단 폴백 참조만 보유하고 페인트 시점에 해석한다.
+  굵기/색상 주입은 레이아웃 해시 무영향이라 drawList 캐시가 stale 히트해도 페인트가
+  최신 스타일을 해석한다 — stale 페인트가 구조적으로 불가능.
+- 공백·탭 드로잉 생략, 오버플로 게이팅(print와 동일).
+- **drawMode**(`'fillText' | 'glyph'`, 기본 `'glyph'`): §28.3의 메트릭 불일치
+  리스크의 B안 — opentype 글리프 Path2D로 배치와 동일 소스 페인트. `drawMode`
+  스위칭으로 A/B 병행, 폴백 폰트(글리프 없음)는 fillText로 자동 폴백.
+
+### 28.3 리스크 레지스터 (영구 계약)
+
+| 리스크 | 방어 |
+| --- | --- |
+| **드로잉 캐시 stale (굵기/색상)** | runStyleRef + 페인트 시점 해석 — 구조적으로 stale 불가 |
+| fillText 메트릭 ≠ opentype advanceWidth → 배치 어긋남 | glyph path 경로(§28.2 B안) + `_charWidthMmFromFont`가 opentype 소유라 드로잉도 동일 소스 |
+| 폰트 로드 전 그리기 (폴백 폰트 페인트) | 폰트별 `FontFace.loaded` 게이트 — `document.fonts.ready`는 1회 해석이라 후행 폰트를 커버하지 못한다 |
+| **canvas 메모리·DPR** | (a) DPR 캡 ≤2, (b) backing store는 로컬 px + 호스트 scale은 CSS transform(DOM 경로와 동일 컴포지팅), (c) `matchMedia('(resolution)')` 변경 시만 재페인트, (d) parkPage 언마운트 시 canvas 해제 |
+| **걸침 클립** | 걸침 ON 문단의 canvas 경계를 행두 돌출량(`-swidth`)만큼 확장 (bleed) |
+| 조합(IME) 중 재그리기 지연 | 하이브리드(포커스 DOM)로 구조적 소멸 — 조합은 항상 DOM 경로 |
+| DPR·transform: scale 흐림 | canvas 해상도 = mm×ppm×devicePixelRatio, `EditManager.scale` 계약 적용 |
+| **이벤트 계약 소실** | canvas 모드에서도 `render-complete`/`render-error` 동일 발화 + `:host` inset 오버플로 표시 유지 |
+| 접근성(스크린리더·검색) | canvas 문단 a11y 히든 텍스트 레이어 병기(`div[aria-hidden="false"]`) + DOM 모드 폴백 |
+| 워커·오프스크린 유혹 | **Web Worker 재시도 금지** (PERFORMANCE §11.1) — paint는 메인 스레드 |
+
+### 28.4 Oracle 리뷰 금지 6건 (영구)
+
+1. DrawCommand에 굵기/색상 내장 + 레이아웃 해시만 캐시 무효화 — §28.2 runStyleRef
+   위반 (stale 페인트 재발).
+2. baseline을 DOM rect bottom에서 역산 — 엔진 게터(`getCharBaselineMm`/명령 내장
+   baseline)만 소비 (단일 소스 위반 — RULES §3).
+3. 커밋 전 텍스트(IME 조합·optimistic)를 decoRects/columnContents로 시각화 —
+   불가능. 포커스 문단은 DOM(§28.1 영구).
+4. 좌표 공식 분기 — canvas 드로잉은 엔진 게터(printPostData/charOffsets/decoRects)
+   만 소비한다. 새 좌표 계산 추가 = 단일 소스 붕괴.
+5. DOM span 트리 제거 — DOM은 상시 참조 구현(`verify-canvas-parity`의 비교 기준) +
+   편집 표면 + 접근성 폴백. 철거는 시기상조이자 구조적 비목표.
+6. `verify-canvas-parity` FAIL 상태에서의 다음 작업 진행.
+
+### 28.5 검증망
+
+| 스크립트 | 소유 |
+| --- | --- |
+| `verify-canvas-drawlist.mjs` (31항목, Node DOM-free) | drawList 순수 함수·캐시 게이트·runStyleRef |
+| `verify-canvas-parity.mjs` (31항목) | DOM↔canvas 렌더·클릭 매핑·선택 rect 패리티 (DOM = 상시 참조 구현) |
+| `verify-remount-canvas.mjs` (9항목) | 가상화 재부착 × 하이브리드 게이트 |
+| `benchmark-browser.mjs` 8f | canvas 모드 성능 실측 (타이핑 p95 0.5ms — DOM과 동등 이하) |
+
+### 28.6 체인 분할 (스레드 성능의 구조 레버 — 구현 완료)
+
+문단 canvas 전환의 성능 근거였던 페이지 구조 감사의 마지막 구조 레버. **옵션 B
+(자동 감지 분할) 구현 완료(2026-09-15)**: `src/engine/auto-thread-splitter.ts`
+(`collectAutoThreadChains` — group-article 감지 → body 프레임을 `contentUid`(기사
+UID) 우선·박스 id 폴백 그룹핑키로 기사별 체인 조립, 순수 함수 DOM-free) +
+`DocumentEngine._ensureAutoThreads()`(`layout()` 진입 시 materialize — **명시적
+threads 존재 시 정책 OFF**, 기존 동작 byte-identical). 감지 근거는 Place Gun이
+기사 주입 시 기록하는 `role === 'group-article'` + `contentUid` — UI 워크플로에서
+주입된 기사가 자동으로 스레딩된다. story 무발명(`content: undefined` → head
+`textContent` 폴백), materialize-once identity(writeback 대상 객체 재사용), 보수
+게이트 5종(≥2프레임/기존 threads 제외/id 없는 문단 제외/빈 기사 제외/독립 콘텐츠
+보호). 검증: `verify-chain-split.mjs`(33항목) + threading/virtualization/dom-diff
+전수 PASS. 스레드 체인 데이터 계약은 §26/§27 참조.
