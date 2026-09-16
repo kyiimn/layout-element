@@ -981,12 +981,17 @@ console.log('\n[11] 엔터 후 개행 뒤 텍스트 클릭 매핑 — 0높이 �
     const lineEls = [...col.shadowRoot.children].filter(c2 => c2.tagName === 'DIV');
     const visibleLineEls = lineEls.filter(l2 => l2.style.display !== 'none');
     // 라인 1(개행 뒤 블록 첫 라인) 첫 span의 소스 오프셋(로컬→절대)
-    const line1 = visibleLineEls[1];
+     const line1 = visibleLineEls[1];
     const spans = [...line1.querySelectorAll('span[data-source-offset]:not([data-temporary])')];
     const s = spans[0];
     const sr = s.getBoundingClientRect();
     const m = ctl._mapper;
-    const mapped = m.getNearestOffsetFromPoint(sr.left + 1, sr.top + sr.height / 2);
+    // 0폭(leading space) span은 rect 폭이 0.25px급 미세 폭이라 +1px 클릭이 다음
+    // 글자 중심을 넘어간다 (실측: 스페이스 폭 0.066mm≈0.25px, +1px → 다음 글자
+    // 영역 → 매핑 +1). span 좌측 +0.05px로 중심 이내 클릭을 보장한다 — 기대값은
+    // span 소속 오프셋(첫 글자)이다.
+    const clickX = sr.left + 0.05;
+    const mapped = m.getNearestOffsetFromPoint(clickX, sr.top + sr.height / 2);
     const expectAbs = Number(s.dataset.sourceOffset) + pe.contentFrom;
     // 커서 좌표 정합: 엔터 후 커서(개행 다음)의 px 좌표가 라인 1에 그려지는지
     const cursorElTop = ctl._cursorEl.top;
@@ -1055,7 +1060,10 @@ console.log('\n[13] 엔터 후 커서 +1 불일치 — 절대 위치 기준 (라
     // 매핑(클릭)도 절대 기준으로 정합해야 함
     const m = ctl._mapper;
     const sr = firstSpan.getBoundingClientRect();
-    const mapped = m.getNearestOffsetFromPoint(sr.left + 1, sr.top + sr.height / 2);
+    // 0폭(leading space) span은 rect 폭이 0.25px급 미세 폭이라 +1px 클릭이 다음
+    // 글자 중심을 넘어간다 (실측: 스페이스 폭 0.066mm≈0.25px, +1px → 다음 글자
+    // 영역 → 매핑 +1). span 좌측 +0.05px로 중심 이내 클릭을 보장한다.
+    const mapped = m.getNearestOffsetFromPoint(sr.left + 0.05, sr.top + sr.height / 2);
     return {
       newlineAt: plain[insertAt],
       firstVisibleStoryChar: plain[firstAbs],

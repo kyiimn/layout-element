@@ -2222,6 +2222,28 @@ flush 중 파생 relayout이 유실될 수 있는 경로는 없다 — (a) 파�
   커밋 후 마이크로태스크에서 재확인한다 (스레드 재배치 flush 이후).
   IME 조합 중에는 이관하지 않는다. 검증: `verify-threading-browser.mjs` [7].
   **잔여**: 프레임을 넘는 selection 확장(Shift+Arrow)은 미지원.
+- **프레임 내 개행 후 클릭 매핑 정합 (3중 방어, 2026-09-16)**: 개행(엔터)으로
+  라인이 쪼개진 스레드 프레임에서 클릭→커서가 어긋나는 3종 결함의 수정 기록.
+  (a) **`_endOfBlockNewlinePlainIdx` 절대 인덱싱**: cc→plain 역변환(`_ccOffsetToPlain`)
+  의 `\n` 위치 판정이 프레임 로컬 인덱스를 story 절대 plain에 그대로 인덱싱해
+  contentFrom > 0 프레임에서 개행 보정 누락 — 개행 뒤 라인1 첫 글자 클릭이
+  이전 라인 개행 위치(plain -1)로 매핑된다. `_ccShiftFor`/`_cursorLineWalk`와
+  동일한 `+contentFrom` 절대 인덱싱으로 수정 (결과값은 프레임 로컬 유지 —
+  getOffsetFromPoint 계약). (b) **라인 경계 클릭의 다음 라인 편입**:
+  `_getOffsetFromPointStrict`의 라인 밴드 판정(`relY ∈ [yStart, yEnd)`)은 개행
+  뒤 라인의 0높이 leading-space span 중심(=라인 경계) 클릭을 이전 라인으로
+  귀속한다 — 경계(±0.15mm ≈ 0.5px 변환 오차) 클릭을 다음 라인으로 편입하고
+  편입 라인의 yStart도 동일 폭으로 느슨히 수신(relaxedStart)한다. 편입 없이는
+  경계값이 어느 밴드에도 속하지 않아 null → nearest 폴백이 이전 라인 개행
+  위치를 반환하는 연쇄가 재발한다. (c) **컨트롤러 폴백 rect 게이트 스냅 허용**:
+  Chromium 클릭 좌표는 정수 **floor** 스냅(실측: 클릭 y=525.875 → clientY 525,
+  오차 ≤1px)이고 문단 rect 경계가 소수면 폴백 판정(`clientY >= rect.top`)이
+  배제돼 컨트롤러 진입 자체가 실패한다 — `HALF_PX_CLICK_TOLERANCE = 1px`로
+  rect 게이트를 확장한다(레이어 히트 표면이 수신한 클릭만 도달하므로 문단 밖
+  흡수 없음). 레이어는 `inset: -1px`로 확장돼 경계 클릭의 히트 표면을
+  보장한다. 검증: `verify-threading-browser.mjs` [8]/[9]/[11]/[13] +
+  브라우저 실측 (thread1-frame2 엔터 후 클릭 1117 → 1118, thread2-frame2
+  라인1 첫 span 클릭 1677 → 1680).
 - **테이블 셀 프레임**: `findEngineById`가 셀 내부도 순회하므로 배치는
   동작하고, **행 삭제(라벨 시프트) 후 체인·identity 유지는
   `verify-threading.mjs` [18]이 검증한다** (prevCellBoxEnginesById 재사용).

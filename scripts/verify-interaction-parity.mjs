@@ -9,6 +9,10 @@
  * - S7 미포커스 dblclick (결함 D — focus 소실 경쟁 + 결함 C — 워드 선택 사멸)
  * - S3~S5 빈공간 클릭 (결함 A — nearest 폴백 부재)
  * - S11 멀티블록 클릭 (결함 B — cc↔plain 오프셋 공간 불일치)
+ * - S12 개행 누적 드래그 (결함 E — getSelectionRects plain→cc 변환 누락으로
+ *   selection mask가 `\n` 수만큼 뒤 글자에 그려짐. selection 모델은 정상,
+ *   canvas 모드 엔진 경로의 화면 mask만 방어 대상 — dom 모드는 span walk라
+ *   원래 정상)
  *
  * 판정 원칙 (조사문서 §3):
  * - 동일 시나리오를 dom/canvas 양 모드에서 실행해 상태(focused/cursor/selection)
@@ -342,6 +346,92 @@ async function runInBothModes(name, action, compare) {
         `dom=${dom[13]} canvas=${canvas[13]}`);
       check(`${name} — plain 26 정합`, dom[26] === 26 && canvas[26] === 26,
         `dom=${dom[26]} canvas=${canvas[26]}`);
+    },
+  );
+}
+
+// ═══ S12. 개행 누적 드래그 → selection mask 정합 (결함 E 방어) ═══
+{
+  // 개행 3개 누적 문서로 교체 — getSelectionRects의 plain→cc 변환 누락으로
+  // mask가 `\n` 수만큼 뒤 글자에 그려지던 결함(2026-09-16 실측: "ABC\n\n\n
+  // DEFGHIJKLMN"의 D..H 드래그 → mask가 G..J에 그려짐)의 회귀 방어.
+  await page.evaluate(async () => {
+    const raf2 = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const paraBox = window.bench.getParaBox();
+    const p = paraBox.querySelector('x-layout-paragraph');
+    const d = p.data;
+    d.content = 'ABC\n\n\nDEFGHIJKLMN';
+    p.data = d;
+    p.column = 1;
+    paraBox.height = 24;
+    await raf2();
+    window.bench.getParaBox().querySelector('x-layout-paragraph').scrollIntoView({ block: 'center' });
+  });
+  await waitMs(150);
+
+  // 기대 좌표는 엔진 getCharRect(plain) 기준 — span 부재(canvas 모드)와 무관하게
+  // 동일 기준으로 양 모드 mask를 판정한다.
+  const S12 = await page.evaluate(() => {
+    const p = window.bench.getParaBox().querySelector('x-layout-paragraph');
+    const engine = p.engine;
+    const em = window.bench.getEditManager();
+    const ppm = p._findPageElement().engine.ppm;
+    const scale = em.scale || 1;
+    const abs = engine.data.parentAbsRect;
+    const r = p.getBoundingClientRect();
+    const local = (mm) => (mm - abs.absLeft) * ppm;
+    const toVp = (xMm, yMm) => ({ x: r.left + (xMm - abs.absLeft) * ppm * scale, y: r.top + (yMm - abs.absTop) * ppm * scale });
+    const rd = engine.getCharRect(6);  // D — 선택 시작 글자
+    const rh = engine.getCharRect(10); // H — 제외 경계 글자
+    const from = toVp(rd.left + rd.width * 0.3, rd.top + rd.height / 2);
+    const to = toVp(rh.left + rh.width * 0.5, rh.top + rh.height / 2);
+    return {
+      dragFrom: from,
+      dragTo: to,
+      expectLeftLocal: local(rd.left),
+      expectRightLocal: local(rh.left),
+    };
+  });
+
+  await runInBothModes(
+    'S12 개행 누적 드래그 선택',
+    async () => {
+      await page.mouse.move(S12.dragFrom.x, S12.dragFrom.y);
+      await page.mouse.down();
+      await page.mouse.move((S12.dragFrom.x + S12.dragTo.x) / 2, S12.dragFrom.y, { steps: 5 });
+      await page.mouse.move(S12.dragTo.x, S12.dragTo.y, { steps: 5 });
+      await page.mouse.up();
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      return await page.evaluate(() => {
+        const em = window.bench.getEditManager();
+        const c = em._focusedController;
+        if (!c) return { sel: null, mask: [] };
+        const sel = c._cursorModel.selection
+          ? (() => { const n = c._cursorModel.selection.normalized(); return { s: n.start.textOffset, e: n.end.textOffset }; })()
+          : null;
+        const selEl = c._selectionEl;
+        const mask = selEl && selEl.shadowRoot
+          ? Array.from(selEl.shadowRoot.querySelectorAll('div'))
+              .map((d) => ({ l: parseFloat(d.style.left), w: parseFloat(d.style.width) }))
+              .filter((r) => Number.isFinite(r.l) && Number.isFinite(r.w))
+          : [];
+        return { sel, mask };
+      });
+    },
+    (name, dom, canvas) => {
+      check(`${name} — selection {6,10} 형성(양 모드 ±1)`,
+        dom.sel && canvas.sel
+          && Math.abs(dom.sel.s - 6) <= 1 && Math.abs(dom.sel.e - 10) <= 1
+          && Math.abs(canvas.sel.s - 6) <= 1 && Math.abs(canvas.sel.e - 10) <= 1,
+        `dom=${JSON.stringify(dom.sel)} canvas=${JSON.stringify(canvas.sel)}`);
+      // mask 좌측이 D(선택 첫 글자)에서 시작해 H(제외 경계) 좌측에서 끝나는지 —
+      // 구결함은 G(=D+`\n` 3개)에서 시작했다. ±2px: 장평 0.88 시각 스케일 여유.
+      const maskOk = (r) => r.mask.length > 0
+        && Math.abs(r.mask[0].l - S12.expectLeftLocal) <= 2
+        && Math.abs(r.mask[0].l + r.mask[0].w - S12.expectRightLocal) <= 2;
+      check(`${name} — mask D 시작(결함 E 방어 — 구결함은 G 시작)`,
+        maskOk(dom) && maskOk(canvas),
+        `dom=${JSON.stringify(dom.mask)} canvas=${JSON.stringify(canvas.mask)} expect L=${S12.expectLeftLocal.toFixed(1)} R=${S12.expectRightLocal.toFixed(1)}`);
     },
   );
 }

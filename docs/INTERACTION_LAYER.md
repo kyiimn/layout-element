@@ -400,8 +400,9 @@ overlap-inline-fontsize 18P·print-image-overlap 18P·interaction-parity 18P —
 | S9 트리플 | 전체 선택 동일 |
 | S10 드래그 | selection 범위 동일 |
 | S11 멀티블록 `\n` 뒤 클릭 | plain offset 정합 (**결함 B 재현**) — 양 모드 cursor === plain |
+| S12 개행 누적 드래그 | mask가 첫 글자 시작 (**결함 E 재현** — `getSelectionRects` plain→cc 변환 누락, 엔진 수정 2026-09-16) — 양 모드 mask 좌측 === 선택 첫 글자 |
 
-종료 기준: 11 시나리오 전부 양 모드 동일 + 기존 전수 회귀 ALL PASS.
+종료 기준: 12 시나리오 전부 양 모드 동일 + 기존 전수 회귀 ALL PASS.
 
 ---
 
@@ -416,6 +417,7 @@ overlap-inline-fontsize 18P·print-image-overlap 18P·interaction-parity 18P —
 | textarea가 레이어 아래에서 클릭 불가로 focus 안정화 | 레이어 핸들러가 `focus()`를 소유 호출하므로 문제없음 — verify-pending-style(포커스 복원 시나리오)가 방어 |
 | 결함 D가 레이어로도 소멸 안 함 | 단계 2가 첫 관문 — FAIL 시 대체 가설 재조사 (조사문서 §4-D 함정 기록 승계) |
 | a11y(스크린리더) | 레이어는 `aria-hidden="true"` — 히트 전용. 텍스트 a11y는 기존 경로(span 텍스트/canvas a11y 레이어) 유지 |
+| **문단 rect 경계선 클릭의 히트·폴백 누수 (결함 E 방어 계열, 2026-09-16 보강)** | 개행 뒤 0높이 leading-space span의 중심은 문단 rect 경계에 정확히 걸린다 — 이 좌표의 클릭은 (1) Chromium document 히트가 layer를 건너뛸 수 있고 (2) 컨트롤러 폴백 rect 게이트가 floor 스냅 오차(≤1px)로 배제될 수 있다. 방어: 레이어 `inset: -1px` 확장(히트 표면 보장) + 컨트롤러 폴백 rect 게이트 1px 허용(`HALF_PX_CLICK_TOLERANCE`) + 엔진 라인 귀속의 경계 클릭 다음 라인 편입(TEXT_ENGINE.md §26.7 3중 방어 기록 참조). 레이어 밖(문단 rect + 1px 밖) 클릭은 기존 소유 규율(LSC·박스 선택) 유지 |
 
 ---
 

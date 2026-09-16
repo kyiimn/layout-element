@@ -21,6 +21,19 @@ import { ColorRegistry } from "@/resource/color-registry";
 const POST_RENDER_DEFER_THRESHOLD = 8;
 
 /**
+ * 폴백 클릭 rect 판정의 외곽 허용치(px). 클릭 좌표는 Chromium이 정수로
+ * 내림(실측: 클릭 y=525.875 → clientY=525 — 반올림이 아닌 floor, 오차
+ * 최대 1px), 문단 rect 경계가 소수(예: rect.top=525.875)면 스냅된 clientY가
+ * rect 밖으로 떨어져 폴백이 배제된다. 개행으로 쪼개진 라인의 0높이
+ * leading-space span은 정확히 rect.top 경계에 걸리므로 이 상태에서 컨트롤러
+ * 진입이 통째로 실패한다 (thread1-frame2 엔터 후 경계 클릭 실측: gateTop
+ * false → focused null). 1px는 floor 스냅 오차의 상한이다 — 레이어 표면
+ * (inset -1px 확장)이 히트를 수신한 클릭만 이 폴백에 도달하므로 외곽 1px
+ * 허용은 문단 밖 클릭을 흡수하지 않는다.
+ */
+const HALF_PX_CLICK_TOLERANCE = 1;
+
+/**
  * 커서 위치에서 유효한 스타일 정보.
  * 단락의 TextStyle/ParagraphStyle과 상속 스타일(InheritStyle)을 병합하고,
  * 커서가 위치한 인라인 런의 TextInlineStyle로 오버라이드한 결과.
@@ -589,8 +602,8 @@ export class TextEditController {
       if (
         event.clientX >= rect.left &&
         event.clientX <= rect.right &&
-        event.clientY >= rect.top &&
-        event.clientY <= rect.bottom
+        event.clientY >= rect.top - HALF_PX_CLICK_TOLERANCE &&
+        event.clientY <= rect.bottom + HALF_PX_CLICK_TOLERANCE
       ) {
         const content = this._paragraph.model?.textContent;
         if (content !== undefined) {
@@ -690,8 +703,8 @@ export class TextEditController {
       if (
         event.clientX >= rect.left &&
         event.clientX <= rect.right &&
-        event.clientY >= rect.top &&
-        event.clientY <= rect.bottom
+        event.clientY >= rect.top - HALF_PX_CLICK_TOLERANCE &&
+        event.clientY <= rect.bottom + HALF_PX_CLICK_TOLERANCE
       ) {
         const content = this._paragraph.model?.textContent;
         if (content !== undefined) {

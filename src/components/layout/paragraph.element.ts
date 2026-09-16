@@ -615,9 +615,15 @@ export class LayoutParagraphElement extends HTMLElement {
   private _updateInteractionLayer(): void {
     if (this._interactionLayer && !this._hitLayer) {
       const layer = document.createElement('div');
+      // inset을 1px 확장한다 — 문단 rect 경계선(라인 top 경계·0높이 span의 y)에
+      // 정확히 걸린 클릭에서 document-level 히트가 layer를 건너뛰고 paragraph
+      // 호스트로 샌다 (실측: shadowRoot.elementFromPoint는 LAYER, document
+      // elementsFromPoint는 X-LAYOUT-PARAGRAPH — 경계 좌표에서만 재현).
+      // 컨트롤러 진입 자체가 실패해 포커스가 설정되지 않는다 (실측: dy=0 실패,
+      // dy=+0.5 정상). 확장은 표시 요소가 아니라 투명 히트 표면이라 시각 영향 없다.
       layer.style.cssText = [
         'position: absolute',
-        'inset: 0',
+        'inset: -1px',
         'pointer-events: auto',
         'background: transparent',
         `z-index: ${Z_INDEX_TEXTAREA}`,

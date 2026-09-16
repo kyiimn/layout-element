@@ -4044,11 +4044,30 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
     let lineIdx = -1;
     let cumulativeTopMm = 0;
+    // 게이트로 다음 라인으로 편입된 경우 그 라인의 yStart를 0.15mm(변환 오차
+    // 흡수) 느슨히 수신한다 — relY가 경계에서 미세 아래(예: 4.799901 < yStart
+    // 4.8)라도 편입 라인에 귀속되어야 null(귀속 실패 → nearest 폴백 → 이전
+    // 라인 개행 위치)이 되지 않는다.
+    let relaxedStart = false;
     for (let li = 0; li < column.length; li++) {
       const lineH = column[li]?.lineHeight ?? this._lineHeight;
       const yStart = alignOffsetMm + cumulativeTopMm;
       const yEnd = yStart + lineH;
-      if (relY >= yStart && relY < yEnd) {
+      const effectiveStart = relaxedStart ? yStart - 0.15 : yStart;
+      if (relY >= effectiveStart && relY < yEnd) {
+        // 라인 경계(±0.15mm ≈ 0.5px 변환 오차)에 걸린 클릭은 다음 라인으로
+        // 편입한다 — 개행으로 쪼개진 다음 블록의 leading space span은 0높이라
+        // rect 중심이 라인 경계와 동일해야 하지만 px→mm 변환 부동소수로 미세
+        // 아래(실측: 4.8mm 경계에 4.799901)로 계산되고, 이전 라인 귀속되면
+        // 커서가 개행 위치로 -N 어긋난다 (실측: thread2-frame2 엔터 후 라인1
+        // 첫 span 클릭 → strict 0 반환, 정답 3). DOM 경로의 라인 div 포함
+        // 판정([top, bottom))과 동일 소유 방향이다 — 경계 위쪽(경계 - 0.15mm
+        // 초과)은 이전 라인 소유를 유지해 라인 내부 하단 클릭 정합을 보존한다.
+        if (relY >= yEnd - 0.15 && relY < yEnd && li < column.length - 1) {
+          cumulativeTopMm += lineH;
+          relaxedStart = true;
+          continue;
+        }
         lineIdx = li;
         break;
       }
@@ -4415,6 +4434,57 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   }
 
   /**
+   * plain 공간 오프셋 이전(엄격)에 소비된 `\n` 개수를 반환한다 — 선택 rect
+   * 경계의 plain→cc 변환용.
+   *
+   * `_ccShiftFor`(커서 주차용)와 게이트가 다르다. 주차는 "라인 끝 경계
+   * offset이 마지막 글자 뒤에 주차"되어야 하므로 오프셋이 속한 라인 자신의
+   * `\n`까지 포함해 세지만(포함 게이트), 선택 경계 [start, end)는 "start
+   * 글자부터 end 미만까지의 글자"이므로 경계 위치보다 **엄격히 앞선** `\n`만
+   * 소비된 것이다. 포함 게이트를 선택에 쓰면 라인 중간 offset마다 1글자씩
+   * 뒤로 밀린다 — 실측: plain "ABC\n\n\nDEFGHIJKLMN"의 [6,10)이 cc 워크
+   * 6..10 = G,H,I,J로 그려짐(D,E,F,G가 정답).
+   *
+   * `\n` 위치 판정은 walk `endOffset`(소비 시 \n 위치 계약) + 실제 `\n`
+   * 존재 재확인을 따른다 — `_ccShiftFor`와 동일 구조로, 스레드 프레임에서는
+   * `_contentFrom`을 더한 절대 인덱싱으로 plain을 읽는다(입력은 프레임
+   * 로컬). 텍스트 끝 trailing `\n`의 endOffset 계약 어긋남(감산 조건 불충족)
+   * 는 part 길이 클램핑이 흡수한다(범위 초과 cc는 rect를 만들지 않음).
+   *
+   * @param plainOffset - plain 공간(프레임 로컬) 오프셋
+   * @returns 이 오프셋보다 엄격히 앞선 위치에서 레이아웃이 소비한 `\n` 개수
+   * @throws 없음
+   * @example
+   * ```ts
+   * // plain "ABC\n\n\nDEFGHIJKLMN" — cc 공간은 "ABCDEFGHIJKLMN"(0..13)
+   * model._ccNewlinesBefore(3);  // 0  (자기 라인의 \n@3은 미포함 — 엄격)
+   * model._ccNewlinesBefore(6);  // 3  (\n@3,4,5 소비) → cc 3 = D
+   * model._ccNewlinesBefore(10); // 3  → cc 7 = H의 다음 경계(제외)
+   * ```
+   */
+  private _ccNewlinesBefore(plainOffset: number): number {
+    const ranges = this._cursorLineWalk().ranges;
+    const plain = this.plainText;
+    let shift = 0;
+    for (const column of ranges) {
+      for (const range of column) {
+        // 라인 소속 이전이면 이후 라인의 \n도 전부 plainOffset 이후다
+        // (startOffset 단조 증가) — 조기 종료.
+        if (plainOffset <= range.startOffset) return shift;
+        if (range.endOfBlock) {
+          // range.endOffset은 소비 시 \n 위치(프레임 로컬) — plain 절대
+          // 인덱싱에는 contentFrom을 더한다 (비-스레드는 contentFrom 0 항등).
+          const absIdx = this._contentFrom + range.endOffset;
+          if (absIdx < plain.length && plain[absIdx] === '\n' && plainOffset > range.endOffset) {
+            shift++;
+          }
+        }
+      }
+    }
+    return shift;
+  }
+
+  /**
    * columnContents(cc) 공간 오프셋을 plain 공간 오프셋으로 변환한다 —
    * `_ccShiftFor`의 역함수. cc 워크는 endOfBlock 라인의 `\n`을 소비하지
    * 않으므로, cc offset이 어떤 `\n`을 "지나쳤는지"를 라인별 cc 누적
@@ -4427,7 +4497,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * +1 어긋남 — 실측: plain 13 클릭 → cc 12 매핑).
    *
    * @param ccOffset - cc 공간(파트 합산) 오프셋
-   * @returns plain 공간 오프셋
+   * @returns plain 공간 오프셋 (프레임 로컬 — 호출자 getOffsetFromPoint 계약)
    * @throws 없음
    * @example
    * ```ts
@@ -4464,17 +4534,25 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * endOfBlock 라인의 `\n` plain 인덱스를 조회한다. cc 누적값과 지나친
    * `\n` 수(shift)에서 plain 인덱스를 복원한다.
    *
-   * @param accLine - 이 라인의 cc 시작(누적 배치 길이)
+   * 인덱스 공간: accLine/lineLen은 프레임 로컬 cc 누적이므로 복원값도
+   * 프레임 로컬 plain 인덱스다 — story plain 인덱싱에는 `_contentFrom`을
+   * 더해 절대 공간으로 읽는다 (비-스레드는 contentFrom 0 항등). 절대
+   * 인덱싱 누락 시 contentFrom > 0 프레임에서 개행 뒤 클릭 매핑이 -1
+   * 어긋난다 (실측: thread1-frame2 엔터 후 라인1 첫 글자 클릭 → cc 5 →
+   * plain 5 반환, 정답 6).
+   *
+   * @param accLine - 이 라인의 cc 시작(누적 배치 길이, 프레임 로컬)
    * @param lineLen - 이 라인의 cc 길이(파트 합산)
    * @param shift - 이 라인 이전에 지나친 `\n` 수
-   * @returns `\n`의 plain 인덱스 또는 null (`\n`이 없는 endOfBlock)
+   * @returns `\n`의 plain 인덱스(프레임 로컬) 또는 null (`\n`이 없는 endOfBlock)
    * @throws 없음
    */
   private _endOfBlockNewlinePlainIdx(accLine: number, lineLen: number, shift: number): number | null {
     const plain = this.plainText;
     // 라인의 cc 끝에 shift를 더하면 plain 공간에서의 라인 끝(\n 위치)이다
     const candidate = accLine + lineLen + shift;
-    return candidate < plain.length && plain[candidate] === '\n' ? candidate : null;
+    const absIdx = this._contentFrom + candidate;
+    return absIdx < plain.length && plain[absIdx] === '\n' ? candidate : null;
   }
 
   /**
@@ -4537,6 +4615,12 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * `columnLeftOffset`, 런별 분리 높이는 `_getCharVerticalOffset`로 산출한다 —
    * 좌표 공식 재유도 금지(§10). rect x 좌표는 지면 절대 mm(getCharRect와 동일).
    *
+   * 오프셋 공간: 입력은 plain(커서 모델·textarea 계약)이고 파트 합산 walk는
+   * cc 공간(endOfBlock마다 `\n` 미소비)이다 — 진입에서 `_ccNewlinesBefore`
+   * 엄격 시프트로 양 경계를 cc로 변환한다. 커서 주차용 포함 게이트
+   * (`_ccShiftFor`)를 선택에 쓰면 라인 중간 offset마다 +1 뒤로 밀린다
+   * (실측: "ABC\n\n\nDEFGHIJKLMN"의 [6,10)이 G,H,I,J에 그려짐 — 정답 D,E,F,G).
+   *
    * @param start - 시작 오프셋 (plain 공간, 포함)
    * @param end - 끝 오프셋 (plain 공간, 제외)
    * @returns 선택 rect 배열 (지면 절대 mm). 빈 범위면 빈 배열.
@@ -4544,6 +4628,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    */
   public getSelectionRects(start: number, end: number): MmRect[] {
     if (start >= end || !this._columnContents) return [];
+    const ccStart = start - this._ccNewlinesBefore(start);
+    const ccEnd = end - this._ccNewlinesBefore(end);
     const rects: MmRect[] = [];
     const baseFontSizeMm = this.fontSize;
     const columnHeightMm = this._inheritStyle?.parentHeight ?? 0;
@@ -4569,9 +4655,9 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           partStartMm += part.left;
           const partLen = part.content.length;
           const partEnd = offset + partLen;
-          if (partLen > 0 && partEnd > start && offset < end) {
-            const selStartInPart = Math.max(0, start - offset);
-            const selEndInPart = Math.min(partLen, end - offset);
+          if (partLen > 0 && partEnd > ccStart && offset < ccEnd) {
+            const selStartInPart = Math.max(0, ccStart - offset);
+            const selEndInPart = Math.min(partLen, ccEnd - offset);
             const { stripStart, stripEnd } = this._computeStripRange(part, line, p);
             const charOffsets = part.charOffsets;
 
