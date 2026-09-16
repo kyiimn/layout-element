@@ -318,6 +318,162 @@ const r = await page.evaluate(async () => {
       `first=${JSON.stringify(endEvents)}, repeat=${JSON.stringify(repeatEvents)}`);
   }
 
+  // ── 17. 동일 글자 런 caret 삽입 귀속 — "ddddddd" 앞에서 'd' 타이핑 ──
+  // 결함: _computeTextChange의 prefix greedy 스캔이 동일 글자 런을 삼켜
+  // caret 0 삽입이 런 끝(prefix 7, newOffset 8)으로 귀속됐다. caret은
+  // 삽입 지점의 단일 소스다 — suffix 우선 스캔 + caret 경계 prefix.
+  const originalContent = p.data.content;
+  {
+    em.focusParagraph(p);
+    const c = em.focusedController;
+    const model = p.model;
+    model.textContent = 'ddddddd';
+    c._runMap = c._runMap; // runMap은 타이핑 경로에서 재추출된다
+    c._textarea.value = 'ddddddd';
+    c._cursorModel.offset = 0;
+    c._cursorModel.selection = null;
+    c._cursorModel.bias = 'start';
+    c._textarea.setSelectionRange(0, 0);
+    c._updateCursorPosition();
+    const ta = c._textarea;
+    ta.focus();
+    // caret 0 삽입: before="ddddddd" → after="dddddddd"
+    const before = ta.value;
+    ta.value = 'd' + before;
+    ta.setSelectionRange(1, 1);
+    c._textarea.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: 'd', inputType: 'insertText' }));
+    await raf2();
+    await raf2();
+    const off = c._cursorModel.offset;
+    const plain = model.plainText;
+    push('17. 동일 글자 런 caret 삽입 — newOffset=caret+1 (런 끝 귀속 금지)',
+      plain === 'dddddddd' && off === 1,
+      `off=${off}, plain="${plain}"`);
+    // caret 4(중간) 삽입도 검증 — 같은 결함 클래스
+    p.flushRender();
+    await raf2();
+    model.textContent = 'ddddddd';
+    c._textarea.value = 'ddddddd';
+    c._cursorModel.offset = 4;
+    c._cursorModel.selection = null;
+    c._cursorModel.bias = 'start';
+    c._textarea.setSelectionRange(4, 4);
+    c._updateCursorPosition();
+    const midBefore = ta.value;
+    ta.value = midBefore.slice(0, 4) + 'd' + midBefore.slice(4);
+    ta.setSelectionRange(5, 5);
+    const probePreDispatch = { off: c._cursorModel.offset, ta: ta.value, modelPlain: model.plainText, modelTC: typeof model.textContent === 'string' ? model.textContent : JSON.stringify(model.textContent) };
+    ta.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: 'd', inputType: 'insertText' }));
+    const probePostDispatch = { off: c._cursorModel.offset, ta: ta.value, modelPlain: model.plainText, modelTC: typeof model.textContent === 'string' ? model.textContent : JSON.stringify(model.textContent) };
+    await raf2();
+    await raf2();
+    push('17b. 동일 글자 런 중간 caret 삽입 — newOffset=caret+1',
+      c._cursorModel.offset === 5 && model.plainText === 'dddddddd',
+      `off=${c._cursorModel.offset}, plain="${model.plainText}", ta="${ta.value}", pre=${JSON.stringify(probePreDispatch)}, post=${JSON.stringify(probePostDispatch)}`);
+
+    // 시나리오 17/17b가 model.textContent를 교체했다 — 이후 시나리오(18/19)의
+    // lineInfo는 원본 텍스트 기준이므로 원상 복구 + 커밋 강제.
+    model.textContent = originalContent;
+    c._textarea.value = model.plainText;
+    c._cursorModel.offset = 0;
+    c._cursorModel.bias = 'start';
+    c._textarea.setSelectionRange(0, 0);
+    p.flushRender();
+    await raf2();
+    await raf2();
+  }
+
+  // ── 18. 문단 마지막 라인 End 주차 — 커서 px = 마지막 가시 글자 우측 ──
+  // 결함: getCharRect 파트 말미 글자 폭이 part.width 잔여(컬럼 여백)를
+  // 반환해 atEndOfChar 커서가 화면 밖(1402px)으로 이탈했다. 커서 우측
+  // 경계는 글자 잉크 폭(swidth)이다 — strip 분기와 동일 규칙.
+  {
+    em.focusParagraph(p);
+    const c = em.focusedController;
+    const model = p.model;
+    const mapper = c._mapper;
+    const walk = model.cursorLineRanges[0];
+    const last = walk[walk.length - 1];
+    const lv = last.lastVisible;
+    const lvRect = c._mapper.getCharRect(lv);
+    const expected = lvRect.left + lvRect.width;
+    c._cursorModel.offset = model.plainText.length;
+    c._cursorModel.selection = null;
+    c._cursorModel.bias = 'end';
+    c._textarea.setSelectionRange(c._cursorModel.offset, c._cursorModel.offset);
+    c._updateCursorPosition();
+    c._textarea.focus();
+    await raf2();
+    push('18. 마지막 라인 End 주차 — 커서 left = 마지막 글자 우측 (part.width 잔여 금지)',
+      Math.abs(c._cursorEl.left - expected) < 2,
+      `left=${c._cursorEl.left}, expected=${expected}, rectW=${lvRect.width}`);
+  }
+
+  // ── 19. 라인 끝 주차에서 ArrowRight — 다음 라인 소속 전환 ──
+  // 결함: bias 'end' + atLineEnd 분기가 targetRight = offset으로 끝나고
+  // 착지 bias 재계산이 targetAtLineEnd(이전 라인 말미 참조)를 다시 'end'로
+  // 되돌려 무한 no-op였다. 계약: 1회차 소속 전환(offset 불변, bias 'start'),
+  // 2회차 다음 라인 첫 글자.
+  {
+    em.focusParagraph(p);
+    const c = em.focusedController;
+    const mapper = c._mapper;
+    const ta = c._textarea;
+    const line0 = lineInfo[0];
+    const line1 = lineInfo[1];
+    c._cursorModel.offset = line0.start;
+    c._cursorModel.selection = null;
+    c._cursorModel.bias = 'start';
+    ta.setSelectionRange(line0.start, line0.start);
+    c._updateCursorPosition();
+    ta.focus();
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+    await raf2();
+    const parked = { off: c._cursorModel.offset, bias: c._cursorModel.bias, left: c._cursorEl.left };
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    await raf2();
+    const conv = { off: c._cursorModel.offset, bias: c._cursorModel.bias, left: c._cursorEl.left };
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    await raf2();
+    const next = { off: c._cursorModel.offset, bias: c._cursorModel.bias, left: c._cursorEl.left };
+    push('19. 라인 끝 주차 → ArrowRight 1회 — 소속 전환 (offset 유지, bias start)',
+      conv.off === parked.off && conv.bias === 'start', `parked=${JSON.stringify(parked)}, conv=${JSON.stringify(conv)}`);
+    push('19b. ArrowRight 2회 — 다음 라인 진입',
+      next.off >= line1.start, `next=${JSON.stringify(next)}, line1Start=${line1.start}`);
+  }
+
+  // ── 20. 엔터 라인 getCharRect 정합 — plain↔cc 공간 보정 게이트 ──
+  // 결함: _ccShiftFor가 라인 내부 오프셋(자기 라인의 \n 이전)까지 자기 라인의
+  // \n을 보정 카운트해 endOfBlock 라인의 첫 글자 이후 전부가 한 글자 뒤 rect를
+  // 반환했다 (커서가 D-E 사이에 있는데 D 앞에 그려짐). 이 시나리오는 그 게이트를
+  // 잠근다 — getCharRect(k)가 k번째 글자 자신의 rect를 반환해야 한다.
+  {
+    const savedContent = p.data.content;
+    const model = p.model;
+    model.textContent = 'ABCDEFG\nXYZ';
+    p.flushRender();
+    await raf2();
+    await raf2();
+    const mapper = em.focusedController._mapper;
+    const rows = [];
+    for (let k = 0; k < model.plainText.length; k++) {
+      if (model.plainText[k] === '\n') continue;
+      const rect = mapper.getCharRect(k);
+      rows.push({ k, ch: model.plainText[k], left: rect ? Math.round(rect.left * 100) / 100 : null });
+    }
+    const a = rows.find(r2 => r2.k === 0), b = rows.find(r2 => r2.k === 1);
+    const e = rows.find(r2 => r2.k === 4);
+    const x = rows.find(r2 => r2.k === 8), y = rows.find(r2 => r2.k === 9), z = rows.find(r2 => r2.k === 10);
+    const mono0 = e.left > b.left && b.left > a.left;
+    const mono1 = z.left > y.left && y.left > x.left;
+    push('20. 엔터 라인 getCharRect — 라인 내부는 자기 \n 보정 없음 (1글자 뒤 rect 금지)',
+      mono0 && mono1, `rows=${JSON.stringify(rows)}`);
+    model.textContent = savedContent;
+    p.flushRender();
+    await raf2();
+    await raf2();
+  }
+
   if (em.focusedController) em.focusedController.blur();
   return out;
 });
