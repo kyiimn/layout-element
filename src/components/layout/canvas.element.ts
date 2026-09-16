@@ -1,5 +1,5 @@
 /**
- * `<x-layout-canvas>` — 문단 단위 canvas 텍스트 렌더러 (CANVAS_RENDERING.md 단계 2).
+ * `<x-layout-canvas>` — 문단 단위 canvas 텍스트 렌더러 (TEXT_ENGINE.md §28 (구 CANVAS_RENDERING.md 단계 2)).
  *
  * `ParagraphEngine.drawList`(mm 단위 드로잉 명령)를 `<canvas>` 1장으로 페인트한다.
  * 엔진-우선 계약:
@@ -192,11 +192,11 @@ export class LayoutCanvasElement extends HTMLElement {
 
   private _engine: ParagraphEngine | null = null;
 
-  /** 히트 가능 여부 — 인터랙션 레이어 계약(INTERACTION_LAYER.md §3.1)에서 소유자가 설정한다. */
+  /** 히트 가능 여부 — 인터랙션 레이어 계약(EDITING_TEXT.md §5.0)에서 소유자가 설정한다. */
   private _pointerEvents: 'auto' | 'none' = 'auto';
 
   /**
-   * 텍스트 드로잉 방식 (CANVAS_RENDERING.md §4.1 A안/B안).
+   * 텍스트 드로잉 방식 (TEXT_ENGINE.md §28.2 drawMode (구 TEXT_ENGINE.md §28.2 (구 CANVAS_RENDERING.md §4.1))).
    * - `'fillText'`(기본): 브라우저 래스터라이저에 위임 — 힌팅·서브픽셀을
    *   얻지만 DOM 렌더와 래스터화 차이가 남을 수 있다.
    * - `'glyph'`: opentype.js 글리프 경로를 Path2D로 fill — 배치(advanceWidth)와
@@ -248,7 +248,7 @@ export class LayoutCanvasElement extends HTMLElement {
   }
 
   /**
-   * canvas 히트 가능 여부 — 인터랙션 레이어 계약(INTERACTION_LAYER.md §3.1)의
+   * canvas 히트 가능 여부 — 인터랙션 레이어 계약(EDITING_TEXT.md §5.0)의
    * 표시 전용화. `'none'`이면 canvas가 마우스 이벤트를 가로채지 않고 문단
    * shadow root의 히트 레이어가 단일 소유한다(조용한 전환 계약).
    *
@@ -286,7 +286,7 @@ export class LayoutCanvasElement extends HTMLElement {
       this._styleEl.sheet.deleteRule(0);
     }
     if (this._styleEl.sheet) {
-      // 인터랙션 레이어 계약(INTERACTION_LAYER.md §3.1): canvas는 표시 전용 —
+      // 인터랙션 레이어 계약(EDITING_TEXT.md §5.0): canvas는 표시 전용 —
       // 히트는 문단 shadow root의 레이어가 단일 소유한다.
       const pe = this._pointerEvents === 'none' ? ' pointer-events: none;' : '';
       this._styleEl.sheet.insertRule(`:host { display: block; position: relative; overflow: visible;${pe} }`, 0);
@@ -383,7 +383,7 @@ export class LayoutCanvasElement extends HTMLElement {
 
   /**
    * glyph 모드: opentype.js 글리프 경로(Path2D)로 글자를 fill한다
-   * (CANVAS_RENDERING.md §4.1 B안).
+   * (TEXT_ENGINE.md §28.2 (구 TEXT_ENGINE.md §28.2 (구 TEXT_ENGINE.md §28.2 (구 CANVAS_RENDERING.md §4.1) B안))).
    *
    * - 경로는 **unitsPerEm 좌표계**로 글리프당 1개 캐시(glyphPathOf) — 페인트가
    *   `ctx.scale(fontSizePx / unitsPerEm)`으로 변환한다. 배치(advanceWidth)와

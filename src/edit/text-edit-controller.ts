@@ -169,10 +169,10 @@ export class TextEditController {
     shadowRoot.appendChild(this._cursorEl);
     shadowRoot.appendChild(this._selectionEl);
 
-    // 인터랙션 레이어 계약(INTERACTION_LAYER.md §3.2): 레이어 활성 문단은
-    // 레이어가 유일한 마우스 히트 표면이므로 컨트롤러 리스너도 레이어에
-    // 등록한다 — 타깃이 렌더 모드와 무관하게 고정된다(조용한 전환 계약).
-    // 레이어 미활성이면 기존 동작(호스트 버블 등록)을 유지한다.
+    // 인터랙션 레이어 계약(EDITING_TEXT.md §5.0): 컨트롤러 마우스 리스너는
+    // 히트 레이어에 등록한다 — 타깃이 렌더 모드와 무관하게 고정된다(조용한
+    // 전환 계약). 레이어는 connectedCallback에서 먼저 생성되므로 이 시점에
+    // 존재한다(이론상 null 불가 — 폴백만 호스트).
     this._interactionTarget =
       (paragraph.interactionLayerElement ?? paragraph) as HTMLElement;
     this._interactionTarget.addEventListener("click", this._handleClick);
@@ -240,7 +240,7 @@ export class TextEditController {
 
   /**
    * 이 컨트롤러가 편집 세션을 소유 중인지 (textarea 포커스 보유).
-   * 하이브리드 게이트(CANVAS_RENDERING.md §6)가 소비한다 — 컨트롤러 존재만으로는
+   * 하이브리드 게이트(TEXT_ENGINE.md §28.1 — 구 CANVAS_RENDERING.md §6)가 소비한다 — 컨트롤러 존재만으로는
    * 편집 중이 아니다(edit 생성 후 blur해도 인스턴스는 남는다).
    *
    * @returns 포커스 보유 여부
@@ -341,37 +341,13 @@ export class TextEditController {
   }
 
   /**
-   * 마우스 리스너 등록 대상을 현재 히트 표면으로 재동기화한다 —
-   * 레이어 토글(paragraph.interactionLayer 세터)이 소비한다. 컨트롤러 수명과
-   * 독립적으로 토글될 수 있으므로 생성 시점 스냅샷만으로는 불충분하다.
-   *
-   * @returns void
-   * @throws 없음
-   */
-  retargetInteractionLayer(): void {
-    const next =
-      (this._paragraph.interactionLayerElement ?? this._paragraph) as HTMLElement;
-    if (next === this._interactionTarget) return;
-    if (this._interactionTarget) {
-      this._interactionTarget.removeEventListener("click", this._handleClick);
-      this._interactionTarget.removeEventListener("mousedown", this._handleMouseDown);
-      this._interactionTarget.removeEventListener("dblclick", this._handleDoubleClick);
-    }
-    this._interactionTarget = next;
-    next.addEventListener("click", this._handleClick);
-    next.addEventListener("mousedown", this._handleMouseDown);
-    next.addEventListener("dblclick", this._handleDoubleClick);
-  }
-
-  /**
    * 편집기를 제거하고 모든 이벤트 리스너를 해제한다.
    */
   destroy(): void {
     this._manager._unregister(this);
 
-    // 등록 대상은 생성 시점의 히트 표면(레이어 또는 호스트)과 동일해야 한다 —
-    // 레이어 토글은 컨트롤러 수명과 독립적으로 일어날 수 있으므로 생성 시점
-    // 스냅샷을 필드로 보관한다.
+    // 등록 대상은 생성 시점 히트 표면(레이어, 폴백 호스트)과 동일해야 한다 —
+    // 생성 시점 스냅샷을 필드로 보관한다.
     (this._interactionTarget ?? this._paragraph).removeEventListener("click", this._handleClick);
     (this._interactionTarget ?? this._paragraph).removeEventListener("mousedown", this._handleMouseDown);
     (this._interactionTarget ?? this._paragraph).removeEventListener("dblclick", this._handleDoubleClick);
@@ -661,45 +637,12 @@ export class TextEditController {
   }
 
   private _getSourceOffsetFromEvent(event: MouseEvent): number | null {
-    // 인터랙션 레이어 계약(INTERACTION_LAYER.md §4): 레이어 활성 문단은 렌더
-    // 서피스가 pointer-events: none이라 span이 히트될 수 없다 — 전 클릭이
-    // 엔진 매핑(getNearestOffsetFromPoint)으로 단일화된다.
-    if (this._interactionTarget !== this._paragraph) return null;
-
-    const path = event.composedPath();
-    let targetSpan: HTMLSpanElement | null = null;
-
-    for (const node of path) {
-      if (node instanceof HTMLSpanElement && node.dataset.offset !== undefined) {
-        targetSpan = node;
-        break;
-      }
-    }
-
-    if (!targetSpan) return null;
-
-    if (targetSpan.innerText === ' ') return null;
-
-    const sourceOffset = parseInt(targetSpan.dataset.sourceOffset ?? '', 10);
-    if (Number.isNaN(sourceOffset)) return null;
-
-    // 렌더 span의 data-source-offset은 프레임 로컬이다 — 스레드 프레임은
-    // story 절대 공간으로 변환한다 (mapper 좌표계 통일 계약, RULES §1.10).
-    const model = this._paragraph.model;
-    const absoluteOffset = model?.isThreadFrame
-      ? sourceOffset + model.contentFrom
-      : sourceOffset;
-
-    const spanRect = targetSpan.getBoundingClientRect();
-    const midpoint = spanRect.left + spanRect.width / 2;
-    if (event.clientX >= midpoint) {
-      const content = this._paragraph.model?.textContent as string | undefined;
-      if (content !== undefined && absoluteOffset < content.length) {
-        return absoluteOffset + 1;
-      }
-    }
-
-    return absoluteOffset;
+    // 인터랙션 레이어 계약(EDITING_TEXT.md §5.0): 렌더 서피스가
+    // pointer-events: none이라 span이 히트될 수 없다 — 전 클릭이 엔진
+    // 매핑(getNearestOffsetFromPoint) 단일 경로다. 구 span 직독 경로는
+    // 레이어 상시화 소거(2026-09-16)로 제거되었다.
+    const nearest = this._mapper.getNearestOffsetFromPoint(event.clientX, event.clientY);
+    return nearest ? nearest.textOffset : null;
   }
 
   private _onMouseDown(event: MouseEvent): void {

@@ -97,7 +97,7 @@ export class LayoutColumnElement extends HTMLElement {
   private _cachedColStyleKey: string = '';
 
   /**
-   * 히트 불가 여부 — 인터랙션 레이어 계약(INTERACTION_LAYER.md §3.1)에서
+   * 히트 불가 여부 — 인터랙션 레이어 계약(EDITING_TEXT.md §5.0)에서
    * 소유자(paragraph)가 설정한다. `true`면 column shadow 전체(line/part/span)가
    * 히트 테스트에서 제외되어 마우스 이벤트가 문단 히트 레이어로 수렴한다.
    */
@@ -725,7 +725,7 @@ export class LayoutColumnElement extends HTMLElement {
       const rule = styleEl.sheet.cssRules[0] as CSSStyleRule;
       rule.style.cssText = '';
       Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(rule.style, colStyle);
-      // 인터랙션 레이어 계약(INTERACTION_LAYER.md §3.1): 렌더 서피스는 표시
+      // 인터랙션 레이어 계약(EDITING_TEXT.md §5.0): 렌더 서피스는 표시
       // 전용 — pointer-events는 상속되지 않아 `:host`만으로는 불충분하며,
       // shadow 내부의 line/part/span 전부를 무전력화해야 히트가 문단 레이어로
       // 수렴한다.
@@ -1015,9 +1015,8 @@ export class LayoutColumnElement extends HTMLElement {
   get type() { return 'column' as const; }
 
   /**
-   * 히트 불가 여부를 설정한다 — 인터랙션 레이어 계약(INTERACTION_LAYER.md
-   * §3.1). 토글 시 스타일 캐시를 무효화해 다음 renderText에서 rule을
-   * 재반영한다.
+   * 히트 불가 여부를 설정한다 — 인터랙션 레이어 계약(EDITING_TEXT.md §5.0).
+   * 설정 시 스타일 캐시를 무효화해 다음 renderText에서 rule을 재반영한다.
    *
    * @param value - true면 column shadow 전체 히트 불가
    */

@@ -298,133 +298,40 @@ export class TextEditCoordinateMapper {
   }
 
   /**
-   * 뷰포트 좌표(x, y) 위치의 문자에 해당하는 소스 오프셋을 반환한다.
-   * canvas 모드 문단은 엔진 `getOffsetFromPoint`로 매핑한다(span 트리 부재 —
-   * 클라이언트 px를 문단 로컬 mm로 환산해 엔진에 전달한다).
+   * 뷰포트 좌표(x, y) 위치의 문자에 해당하는 소스 오프셋을 반환한다 —
+   * 엔진 `getOffsetFromPoint` 단일 경로 (클라이언트 px를 문단 로컬 mm로
+   * 환산해 엔진에 전달한다). 구 DOM span 순회 경로는 인터랙션 레이어
+   * 상시화 소거(2026-09-16)로 제거되었다 — 렌더 모드 무관히 히트가
+   * 레이어로 수렴하고 매핑은 엔진 히트테스트 단일 경로다
+   * (EDITING_TEXT.md §5.0).
    *
    * @param x - 뷰포트 x 좌표
    * @param y - 뷰포트 y 좌표
    * @returns CursorPosition 또는 null
    */
    getCharOffsetFromPoint(x: number, y: number): CursorPosition | null {
-    if (this._isCanvasMode()) {
-      return this._getOffsetFromPointEngine(x, y);
-    }
-    const columns = this._getAllColumns();
+    return this._getOffsetFromPointEngine(x, y);
+  }
 
-    // y 범위에 있는 컬럼들 중 x에 가장 가까운 컬럼 찾기
-    let bestColumn: LayoutColumnElement | null = null;
-    let bestColumnDist = Infinity;
-    for (const column of columns) {
-      if (!column.shadowRoot) continue;
-      const columnRect = column.getBoundingClientRect();
-      if (y < columnRect.top || y > columnRect.bottom) continue;
 
-      let dist: number;
-      if (x < columnRect.left) {
-        dist = columnRect.left - x;
-      } else if (x > columnRect.right) {
-        dist = x - columnRect.right;
-      } else {
-        dist = 0;
-      }
-      if (dist < bestColumnDist) {
-        bestColumnDist = dist;
-        bestColumn = column;
-      }
-    }
-    if (!bestColumn || !bestColumn.shadowRoot) return null;
-
-    const columnShadow = bestColumn.shadowRoot;
-    const lineEls = Array.from(columnShadow.children).filter(
-      (child): child is HTMLDivElement => child.tagName === 'DIV',
-    );
-
-    // y에 가장 가까운 라인 div 찾기.
-    // 우선 "y가 라인 div rect [top, top+height) 내부"인 라인을 찾는다 —
-    // leading space 공백 span은 height=0으로 라인 top 경계에만 걸려 중심이
-    // 라인 경계와 일치한다. 이 상태에서 중심 거리 판정은 이전/현재 라인이
-    // 동률(dist 동일)이 되어 위 라인을 반환하고, 개행 뒤 텍스트 클릭이
-    // 한 라인 앞 오프셋으로 매핑된다 (사용자 보고: 엔터 후 커서 +1 불일치).
-    // 포함 판정을 우선하면 경계상 공백 글자 클릭도 소속 라인에 귀속된다.
-    // 포함 라인이 없을 때만(컬럼 상하 여백 등) 중심 거리 폴백을 쓴다.
-    let closestLineEl: HTMLDivElement | null = null;
-    let closestLineIndex = -1;
-    for (let i = 0; i < lineEls.length; i++) {
-      const lineRect = lineEls[i].getBoundingClientRect();
-      if (y >= lineRect.top && y < lineRect.bottom) {
-        closestLineEl = lineEls[i];
-        closestLineIndex = i;
-        break;
-      }
-    }
-    if (!closestLineEl) {
-      let closestLineDist = Infinity;
-      for (let i = 0; i < lineEls.length; i++) {
-        const lineRect = lineEls[i].getBoundingClientRect();
-        const lineCenterY = lineRect.top + lineRect.height / 2;
-        const dist = Math.abs(y - lineCenterY);
-        if (dist < closestLineDist) {
-          closestLineDist = dist;
-          closestLineEl = lineEls[i];
-          closestLineIndex = i;
-        }
-      }
-    }
-    if (!closestLineEl) return null;
-
-    // 해당 라인의 span들 수집 — DOM 조상 귀속 (span → part div → line div).
-    // 하단 앵커(bottom anchor) 때문에 큰 폰트 span의 top/bottom은 라인 div의
-    // top/bottom과 모두 다르다(윗라인 침범 + 높이 fontSize). rect 기반 매칭은
-    // 특정 크기의 span을 누락하므로, 엔진이 만든 DOM 구조로 라인 소속을 판별한다.
-    const allSpans = this._getColumnSpans(bestColumn);
-    const lineSpans: HTMLSpanElement[] = [];
-    for (const span of allSpans) {
-      if (this._getLineDivOfSpan(span, bestColumn) === closestLineEl) {
-        lineSpans.push(span);
-      }
-    }
-
-    // 빈 라인: 라인 시작 offset 반환
-    if (lineSpans.length === 0) {
-      const columnIdx = this._getAllColumns().indexOf(bestColumn);
-      const lineStart = this.getLineStartSourceOffset(columnIdx, closestLineIndex);
-      if (lineStart !== null) {
-        return { textOffset: lineStart };
-      }
-      return null;
-    }
-
-    // x에 가장 가까운 span 찾기
-    let bestSpan = lineSpans[0];
-    let bestDist = Infinity;
-    for (const span of lineSpans) {
-      const spanRect = span.getBoundingClientRect();
-      const spanCenterX = spanRect.left + spanRect.width / 2;
-      const dist = Math.abs(x - spanCenterX);
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestSpan = span;
-      }
-    }
-
-    const bestSpanRect = bestSpan.getBoundingClientRect();
-    const srcOff = parseInt(bestSpan.dataset.sourceOffset ?? '', 10);
-    if (Number.isNaN(srcOff)) return null;
-
-    // span srcOff는 렌더 로컬 — story 절대로 변환해 반환한다.
-    const absOff = srcOff + this._contentFrom;
-
-    // span 중심 기준 좌/우 결정
-    const isRightSide = x > bestSpanRect.left + bestSpanRect.width / 2;
-    return { textOffset: isRightSide ? absOff + 1 : absOff };
+  /**
+   * start부터 end까지(끝 제외)의 선택 사각형 배열을 반환한다 — 엔진
+   * `getSelectionRects`(walk 기반 라인별 rect 산출, §4.4 계약) 단일 경로.
+   * 구 DOM span 순회 경로는 인터랙션 레이어 상시화 소거(2026-09-16)로
+   * 제거되었다 — dom 모드에서도 히트·rect가 엔진 계약으로 수렴한다.
+   *
+   * @param startOffset - 시작 source 오프셋
+   * @param endOffset - 끝 source 오프셋
+   * @returns Rect 배열
+   */
+  getTextRange(startOffset: number, endOffset: number): { top: number; left: number; width: number; height: number }[] {
+    if (startOffset >= endOffset) return [];
+    return this._getTextRangeFromEngine(startOffset, endOffset);
   }
 
   /**
-   * 뷰포트 좌표(x, y)에서 가장 가까운 텍스트 위치를 반환한다.
-   *
-   * `getCharOffsetFromPoint`와 동일한 로직을 사용한다.
-   * 빈 공간, 라인 간 간격, 빈 라인 등 모든 경우를 처리한다.
+   * 뷰포트 좌표에서 가장 가까운 텍스트 위치를 반환한다.
+   * `getCharOffsetFromPoint`와 동일 로직(엔진 히트테스트)을 위임한다.
    *
    * @param x - 뷰포트 x 좌표
    * @param y - 뷰포트 y 좌표
@@ -435,22 +342,9 @@ export class TextEditCoordinateMapper {
   }
 
   /**
-   * 이 문단이 엔진 쿼리 매핑 경로를 써야 하는지 판정한다 — canvas 렌더 모드
-   * 또는 인터랙션 레이어 활성(INTERACTION_LAYER.md §4: 레이어 문단은 렌더
-   * 모드와 무관하게 span 히트가 없어 엔진 쿼리 단일 경로다).
-   */
-  private _isCanvasMode(): boolean {
-    const el = this._paragraph as unknown as {
-      renderMode?: 'dom' | 'canvas';
-      interactionLayer?: boolean;
-    };
-    return el.renderMode === 'canvas' || el.interactionLayer === true;
-  }
-
-  /**
    * canvas 모드 클릭 매핑 — 엔진 `getOffsetFromPoint`(지면 절대 mm)로 조회한다.
    * 클라이언트 px를 문단 로컬 mm로 환산해 전달하고, 결과는 story 절대 오프셋으로
-   * 변환해 반환한다.
+   * 변환해 반환한다. 레이어 상시화로 전 문단의 단일 경로다(렌더 모드 무관).
    *
    * @param x - 뷰포트 x 좌표
    * @param y - 뷰포트 y 좌표
@@ -478,8 +372,7 @@ export class TextEditCoordinateMapper {
   }
 
   /**
-   * canvas 모드 선택 rect — 엔진 `getSelectionRects`(mm)를 paragraph local
-   * 픽셀로 변환해 반환한다.
+   * 엔진 `getSelectionRects`(mm)를 paragraph local 픽셀로 변환해 반환한다.
    *
    * @param startOffset - story 절대 시작 오프셋
    * @param endOffset - story 절대 끝 오프셋 (제외)
@@ -504,134 +397,21 @@ export class TextEditCoordinateMapper {
   }
 
   /**
-   * start부터 end까지(끝 제외)의 선택 사각형 배열을 반환한다.
+   * start부터 end까지(끝 제외)의 소스 텍스트를 반환한다 — model.plainText
+   * 슬라이스 단일 소스. 구 DOM span 순회 경로는 인터랙션 레이어 상시화
+   * 소거(2026-09-16)로 제거되었다 — span은 배치 렌더 산출물이지 텍스트의
+   * 소스가 아니며(strip 규칙·\n 공백이 span에 부정확히 매핑됨), 편집 커서
+   * 공간(plain)의 단일 소스는 model이다.
    *
-   * canvas 모드 문단은 엔진 `getSelectionRects`(walk 기반 라인별 rect 산출,
-   * §4.4 선택 rect 산출 계약 준수)로 대체한다 — span 트리가 없어 span 순회
-   * 경로는 사용 불가.
-   *
-   * @param startOffset - 시작 source 오프셋
-   * @param endOffset - 끝 source 오프셋
-   * @returns Rect 배열
-   */
-  getTextRange(startOffset: number, endOffset: number): { top: number; left: number; width: number; height: number }[] {
-    if (startOffset >= endOffset) return [];
-
-    if (this._isCanvasMode()) {
-      return this._getTextRangeFromEngine(startOffset, endOffset);
-    }
-
-    const columns = this._getAllColumns();
-    const paraRect = this._paragraph.getBoundingClientRect();
-    const scale = this._manager.scale;
-    const ranges: { top: number; left: number; width: number; height: number }[] = [];
-
-    for (let columnIndex = 0; columnIndex < columns.length; columnIndex++) {
-      const column = columns[columnIndex];
-      if (!column.shadowRoot) continue;
-
-      const spans = this._getColumnSpans(column);
-
-      let currentRow: { top: number; left: number; right: number; height: number } | null = null;
-
-      for (const span of spans) {
-        const srcOff = parseInt(span.dataset.sourceOffset ?? '', 10);
-        if (Number.isNaN(srcOff)) continue;
-        const absOff = srcOff + this._contentFrom;
-
-        if (absOff < startOffset || absOff >= endOffset) {
-          if (currentRow) {
-            ranges.push({
-              top: currentRow.top,
-              left: currentRow.left,
-              width: currentRow.right - currentRow.left,
-              height: currentRow.height,
-            });
-            currentRow = null;
-          }
-          continue;
-        }
-
-        const spanRect = span.getBoundingClientRect();
-        if (spanRect.height <= 1) continue;
-
-        const localTop = (spanRect.top - paraRect.top) / scale;
-        const localLeft = (spanRect.left - paraRect.left) / scale;
-        const localRight = (spanRect.right - paraRect.left) / scale;
-        const localHeight = spanRect.height / scale;
-
-        // top 기준 그룹핑: 같은 라인 내 크기가 다른 런(하단 앵커로 top이 다름)은
-        // 분리된 rect로 유지되어 각 크기의 실제 영역을 하이라이트한다.
-        // 인접 라인 간 top 우연 일치는 불가능하다 (라인 간격 lineHeight > 침범 깊이).
-        if (currentRow && Math.round(currentRow.top) === Math.round(localTop)) {
-          currentRow.right = localRight;
-        } else {
-          if (currentRow) {
-            ranges.push({
-              top: currentRow.top,
-              left: currentRow.left,
-              width: currentRow.right - currentRow.left,
-              height: currentRow.height,
-            });
-          }
-          currentRow = { top: localTop, left: localLeft, right: localRight, height: localHeight };
-        }
-      }
-
-      if (currentRow) {
-        ranges.push({
-          top: currentRow.top,
-          left: currentRow.left,
-          width: currentRow.right - currentRow.left,
-          height: currentRow.height,
-        });
-      }
-    }
-
-    return ranges;
-  }
-
-  /**
-   * start부터 end까지(끝 제외)의 소스 텍스트를 반환한다.
    * @param startOffset - 시작 source 오프셋
    * @param endOffset - 끝 source 오프셋
    * @returns 텍스트
    */
   getTextContent(startOffset: number, endOffset: number): string {
     if (startOffset >= endOffset) return '';
-
     const model = this._paragraph.model;
     if (!model) return '';
-
-    const columns = this._getAllColumns();
-    let result = '';
-    let lastSourceOffset = startOffset - 1;
-
-    for (let columnIndex = 0; columnIndex < columns.length; columnIndex++) {
-      const column = columns[columnIndex];
-      if (!column.shadowRoot) continue;
-
-      const spans = this._getColumnSpans(column);
-
-      for (const span of spans) {
-        const srcOff = parseInt(span.dataset.sourceOffset ?? '', 10);
-        if (Number.isNaN(srcOff)) continue;
-        const absOff = srcOff + this._contentFrom;
-
-        if (absOff < startOffset || absOff >= endOffset) continue;
-
-        result += model.plainText[absOff] ?? span.innerText;
-        lastSourceOffset = absOff;
-      }
-    }
-
-    if (lastSourceOffset < endOffset - 1) {
-      for (let gap = lastSourceOffset + 1; gap < endOffset; gap++) {
-        result += model.plainText[gap] ?? '\n';
-      }
-    }
-
-    return result;
+    return model.plainText.slice(startOffset, endOffset);
   }
 
   /**
@@ -689,35 +469,16 @@ export class TextEditCoordinateMapper {
     };
   }
 
-  /**
-   * span이 소속된 line div를 반환한다.
-   *
-   * 컬럼 shadow DOM 구조는 `line div > part div > span`이므로 span의
-   * shadow 직계 조상(line div)을 찾는다. rect 기반 라인 판별과 달리
-   * 어떤 fontSize의 span이든 정확히 한 라인에 귀속된다.
-   *
-   * @param span - 대상 span
-   * @param column - span이 속한 컬럼 요소
-   * @returns line div 또는 null
-   */
-  private _getLineDivOfSpan(span: HTMLSpanElement, column: LayoutColumnElement): HTMLDivElement | null {
-    const shadow = column.shadowRoot;
-    if (!shadow) return null;
-    let el: Element | null = span.parentElement;
-    while (el && el.parentElement && !(el.parentElement instanceof ShadowRoot)) {
-      el = el.parentElement;
-    }
-    return el instanceof HTMLDivElement ? el : null;
-  }
-
   private _getAllColumns(): LayoutColumnElement[] {
     return Array.from(this._paragraph.querySelectorAll('x-layout-column'));
   }
 
   /**
-   * 주어진 source 오프셋에 해당하는 문자 `span` 요소를 반환한다.
-   * 임시 span은 제외한다. `_lineRanges`로 binary search로 컬럼을 찾아 해당 컬럼만 검색한다.
-   * @param sourceOffset - 소스 오프셋
+   * 주어진 source 오프셋에 해당하는 문자 `span` 요소를 반환한다 —
+   * optimistic span 앵커 조회 전용(히트테스트 아님). 컬럼 소속은
+   * `getLineInfoBySourceOffset`(엔진 라인 경계 단일 소스)으로 판정한다.
+   *
+   * @param sourceOffset - story 절대 소스 오프셋
    * @returns span 요소 또는 null
    */
   getSpanByOffset(sourceOffset: number): HTMLSpanElement | null {
@@ -725,11 +486,11 @@ export class TextEditCoordinateMapper {
       return this._spanCache.get(sourceOffset)!;
     }
 
-    const columnIndex = this._findColumnIndexByOffset(sourceOffset);
-    if (columnIndex === null) return null;
+    const lineInfo = this.getLineInfoBySourceOffset(sourceOffset);
+    if (lineInfo === null) return null;
 
     const columns = this._getAllColumns();
-    const column = columns[columnIndex];
+    const column = columns[lineInfo.columnIndex];
     if (!column || !column.shadowRoot) return null;
 
     // span의 data-source-offset은 렌더 로컬 오프셋이다 (contentFrom 기준).
@@ -741,49 +502,6 @@ export class TextEditCoordinateMapper {
 
     this._spanCache.set(sourceOffset, span);
     return span;
-  }
-
-  /**
-   * `_lineRanges`에서 source offset이 속한 컬럼 인덱스를 binary search로 찾는다.
-   * @param sourceOffset - 찾을 source offset
-   * @returns 컬럼 인덱스 또는 null
-   */
-  private _findColumnIndexByOffset(sourceOffset: number): number | null {
-    let low = 0;
-    let high = this._lineRanges.length - 1;
-
-    while (low <= high) {
-      const mid = Math.floor((low + high) / 2);
-      const column = this._lineRanges[mid];
-      const isLast = mid === this._lineRanges.length - 1;
-      // 컬럼 범위: 첫 라인 startOffset ~ 마지막 라인 endOffset
-      const colStart = column.length > 0 ? column[0].startOffset : Infinity;
-      const colEnd = column.length > 0 ? column[column.length - 1].endOffset : -Infinity;
-
-      if (sourceOffset < colStart) {
-        high = mid - 1;
-      } else if (isLast ? sourceOffset > colEnd : sourceOffset >= colEnd) {
-        low = mid + 1;
-      } else {
-        return mid;
-      }
-    }
-    return null;
-  }
-
-  private _getColumnSpans(column: LayoutColumnElement): HTMLSpanElement[] {
-    const cached = this._columnSpansCache.get(column);
-    if (cached) return cached;
-
-    const spans: HTMLSpanElement[] = [];
-    if (column.shadowRoot) {
-      column.shadowRoot.querySelectorAll<HTMLSpanElement>(
-        'span[data-source-offset]:not([data-temporary])',
-      ).forEach(span => spans.push(span));
-    }
-
-    this._columnSpansCache.set(column, spans);
-    return spans;
   }
 }
 

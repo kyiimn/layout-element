@@ -4,7 +4,7 @@ import { ColorRegistry, FontLoader } from "@/resource";
 import { InheritStyle, ParagraphData, ParagraphOverlapMode, ParagraphStyle, RenderCompleteEventDetail, TextInlineData, TextStyle } from "@/types";
 import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay } from "@/utils";
 import { checkOverlapMm } from "@/engine";
-import { DEFAULT_PARAGRAPH_RENDER_MODE, DEFAULT_CANVAS_DRAW_MODE, DEFAULT_PARAGRAPH_INTERACTION_LAYER, Z_INDEX_TEXTAREA } from "@/constants/defaults";
+import { DEFAULT_PARAGRAPH_RENDER_MODE, DEFAULT_CANVAS_DRAW_MODE, Z_INDEX_TEXTAREA } from "@/constants/defaults";
 import { LayoutBoxElement } from "./box.element";
 import { LayoutImageElement } from "./image.element";
 import { LayoutColumnElement } from "./column.element";
@@ -52,15 +52,7 @@ export class LayoutParagraphElement extends HTMLElement {
    */
   private _renderMode: 'dom' | 'canvas' = DEFAULT_PARAGRAPH_RENDER_MODE;
 
-  /**
-   * 텍스트 인터랙션 레이어 활성화 (INTERACTION_LAYER.md §3.1).
-   * `true`면 shadow root에 히트 레이어(div)를 두고 렌더 서피스를
-   * pointer-events: none으로 무전력화한다 — 마우스 이벤트의 히트 타깃이
-   * 렌더 모드와 무관하게 항상 레이어가 된다(조용한 전환 계약).
-   */
-  private _interactionLayer: boolean = DEFAULT_PARAGRAPH_INTERACTION_LAYER;
-
-  /** 히트 레이어 DOM 요소 — `_interactionLayer === true`일 때만 존재한다. */
+  /** 히트 레이어 DOM 요소 — shadow root에 상시 존재한다 (EDITING_TEXT.md §5.0). */
   private _hitLayer: HTMLDivElement | null = null;
 
   /** canvas 내부 드로잉 방식 (`x-layout-canvas.drawMode` 위임 보존 값). */
@@ -369,17 +361,13 @@ export class LayoutParagraphElement extends HTMLElement {
         this._shadowRoot.appendChild(document.createElement('slot'));
       }
     }
-    // 인터랙션 레이어 계약(INTERACTION_LAYER.md §3.1): 렌더 서피스는 표시
-    // 전용 — 히트는 shadow root의 레이어가 단일 소유한다. flag OFF면
-    // rule이 존재하지 않아 기존 동작(span 직접 히트)이 byte-identical 유지된다.
-    const interactionLayerOn = this._interactionLayer;
+    // 인터랙션 레이어 계약(EDITING_TEXT.md §5.0): 렌더 서피스는 표시
+    // 전용 — 히트는 shadow root의 레이어가 단일 소유한다 (레이어는 상시 활성).
     const slottedRule = Array.from(styleEl!.sheet!.cssRules).find(
       (r) => r instanceof CSSStyleRule && r.selectorText === '::slotted(x-layout-column)',
     ) as CSSStyleRule | undefined;
-    if (interactionLayerOn && !slottedRule) {
+    if (!slottedRule) {
       styleEl!.sheet!.insertRule('::slotted(x-layout-column) { pointer-events: none; }', 1);
-    } else if (!interactionLayerOn && slottedRule) {
-      styleEl!.sheet!.deleteRule(Array.from(styleEl!.sheet!.cssRules).indexOf(slottedRule));
     }
     const hostRule = styleEl!.sheet!.cssRules[0] as CSSStyleRule;
     Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(
@@ -530,7 +518,7 @@ export class LayoutParagraphElement extends HTMLElement {
         const columnEl = document.createElement('x-layout-column') as LayoutColumnElement;
         columnEl.index = i;
         // 인터랙션 레이어 계약 — 신규 컬럼도 표시 전용화를 승계한다.
-        (columnEl as LayoutColumnElement & { pointerEventsNone: boolean }).pointerEventsNone = this._interactionLayer;
+        (columnEl as LayoutColumnElement & { pointerEventsNone: boolean }).pointerEventsNone = true;
 
         this.appendChild(columnEl);
         columnEl.renderText();
@@ -543,7 +531,7 @@ export class LayoutParagraphElement extends HTMLElement {
         for (let i = 0; i < columnContents.length; i++) {
           const columnEl = document.createElement('x-layout-column') as LayoutColumnElement;
           columnEl.index = i;
-          (columnEl as LayoutColumnElement & { pointerEventsNone: boolean }).pointerEventsNone = this._interactionLayer;
+          (columnEl as LayoutColumnElement & { pointerEventsNone: boolean }).pointerEventsNone = true;
           this.appendChild(columnEl);
         }
       } else {
@@ -565,11 +553,9 @@ export class LayoutParagraphElement extends HTMLElement {
     // 인터랙션 레이어 계약 — 렌더 후 컬럼 무전력화를 재보장한다. diff 경로는
     // 기존 컬럼을 재사용하므로 생성 시점 승계만으로는 불충분하고(connectedCallback
     // 시점엔 컬럼이 아직 없음), 렌더마다 동기화해야 히트가 레이어로 수렴한다.
-    if (this._interactionLayer) {
-      const colElsForPE = this.querySelectorAll('x-layout-column') as NodeListOf<LayoutColumnElement>;
-      for (let i = 0; i < colElsForPE.length; i++) {
-        (colElsForPE[i] as LayoutColumnElement & { pointerEventsNone: boolean }).pointerEventsNone = true;
-      }
+    const colElsForPE = this.querySelectorAll('x-layout-column') as NodeListOf<LayoutColumnElement>;
+    for (let i = 0; i < colElsForPE.length; i++) {
+      (colElsForPE[i] as LayoutColumnElement & { pointerEventsNone: boolean }).pointerEventsNone = true;
     }
 
     this.dispatchEvent(new CustomEvent('render-complete', {
@@ -593,7 +579,7 @@ export class LayoutParagraphElement extends HTMLElement {
     }
     canvasEl.engine = this._model ?? null;
     canvasEl.drawMode = this._drawMode;
-    canvasEl.pointerEvents = this._interactionLayer ? 'none' : 'auto';
+    canvasEl.pointerEvents = 'none';
     canvasEl.paint();
     if (this._editController) {
       this._editController.postRender(false, 0);
@@ -601,19 +587,31 @@ export class LayoutParagraphElement extends HTMLElement {
   }
 
   /**
-   * 히트 레이어 DOM을 flag 상태와 동기화한다 (INTERACTION_LAYER.md §3.1).
+   * 히트 레이어 DOM을 동기화한다 (EDITING_TEXT.md §5.0).
    *
-   * 레이어는 렌더 모드와 무관하게 **상시 존재**해야 한다 — dom↔canvas 전환
+   * 레이어는 렌더 모드와 무관하게 **상시 존재**한다 — dom↔canvas 전환
+   * (render()의 light DOM 교체)이 이벤트 표면을 건드리지 않는 것이 조용한
+   * 전환 계약(§5.0)의 핵심이므로, 렌더가 아닌 이 메서드가 소유한다.
+   * 컨트롤러가 레이어에 부착한 리스너 보존을 위해 기존 요소를 재사용하고,
+   * 없을 때만 생성한다.
+   *
+   * @returns void
+   * @throws 없음
+   */
+  /**
+   * 히트 레이어 DOM을 동기화한다 (EDITING_TEXT.md §5.0).
+   *
+   * 레이어는 렌더 모드와 무관하게 **상시 존재**한다 — dom↔canvas 전환
    * (render()의 light DOM 교체)이 이벤트 표면을 건드리지 않는 것이 조용한
    * 전환 계약(§5)의 핵심이므로, 렌더가 아닌 이 메서드가 소유한다.
    * 컨트롤러가 레이어에 부착한 리스너 보존을 위해 기존 요소를 재사용하고,
-   * 속성 토글 시에만 생성/제거한다.
+   * 없을 때만 생성한다.
    *
    * @returns void
    * @throws 없음
    */
   private _updateInteractionLayer(): void {
-    if (this._interactionLayer && !this._hitLayer) {
+    if (!this._hitLayer) {
       const layer = document.createElement('div');
       // inset을 1px 확장한다 — 문단 rect 경계선(라인 top 경계·0높이 span의 y)에
       // 정확히 걸린 클릭에서 document-level 히트가 layer를 건너뛰고 paragraph
@@ -631,7 +629,7 @@ export class LayoutParagraphElement extends HTMLElement {
       ].join(';');
       layer.setAttribute('aria-hidden', 'true');
       layer.setAttribute('data-interaction-layer', '');
-      // 조용한 전환 계약(INTERACTION_LAYER.md §5.2-2): mousedown의 네이티브
+      // 조용한 전환 계약(EDITING_TEXT.md §5.0): mousedown의 네이티브
       // 기본 동작(focus 이동·텍스트 선택 시작)을 원천 차단한다 — 편집 세션의
       // focus는 컨트롤러 focus()(textarea)만이 소유하며, 컨트롤러 부재 상태
       // (미포커스 진입 첫 mousedown)에서도 이 차단이 유지되어야 결함 D의
@@ -640,35 +638,31 @@ export class LayoutParagraphElement extends HTMLElement {
       layer.addEventListener('mousedown', (event) => event.preventDefault());
       this._shadowRoot.appendChild(layer);
       this._hitLayer = layer;
-    } else if (!this._interactionLayer && this._hitLayer) {
-      this._hitLayer.remove();
-      this._hitLayer = null;
     }
     // 캔버스 무전력화 — 기존 요소와 이후 렌더가 생성하는 요소 모두 커버하기
     // 위해 속성을 보존하고 _renderCanvas가 신규 생성 시 이 값을 적용한다.
     const canvasEl = this.querySelector('x-layout-canvas') as LayoutCanvasElement | null;
-    if (canvasEl) canvasEl.pointerEvents = this._interactionLayer ? 'none' : 'auto';
+    if (canvasEl) canvasEl.pointerEvents = 'none';
     // 컬럼 무전력화 — pointer-events는 상속되지 않아 column shadow 내부의
     // line/part/span까지 무전력화해야 히트가 레이어로 수렴한다 (실측: span 히트).
     const colEls = this.querySelectorAll('x-layout-column') as NodeListOf<LayoutColumnElement>;
     for (let i = 0; i < colEls.length; i++) {
-      (colEls[i] as LayoutColumnElement & { pointerEventsNone: boolean }).pointerEventsNone = this._interactionLayer;
+      (colEls[i] as LayoutColumnElement & { pointerEventsNone: boolean }).pointerEventsNone = true;
     }
   }
 
   /**
-   * 텍스트 인터랙션 레이어 활성 여부를 반환한다 (기본
-   * `DEFAULT_PARAGRAPH_INTERACTION_LAYER`).
+   * 텍스트 인터랙션 레이어 — 레이어는 항상 활성이므로 항상 true.
    *
-   * @returns 레이어 활성 여부
+   * @returns 항상 true
    */
   get interactionLayer(): boolean {
-    return this._interactionLayer;
+    return true;
   }
 
   /**
    * 히트 레이어 DOM 요소를 반환한다 — 컨트롤러가 이벤트 등록 대상을
-   * 결정할 때 소비한다. 레이어 미활성이면 null.
+   * 결정할 때 소비한다. 렌더 교체 시점에는 생성 전일 수 있다(null).
    *
    * @returns 히트 레이어 또는 null
    */
@@ -677,25 +671,19 @@ export class LayoutParagraphElement extends HTMLElement {
   }
 
   /**
-   * 텍스트 인터랙션 레이어를 토글한다 (INTERACTION_LAYER.md §6 단계 1).
+   * 텍스트 인터랙션 레이어 세터 — 레이어는 항상 활성(소거됨).
    *
-   * `true`: 렌더 서피스 pointer-events 무전력화 + shadow root 히트 레이어
-   * 부착 — 마우스 이벤트 타깃이 렌더 모드와 무관하게 레이어로 고정되고,
-   * 매핑이 엔진 히트테스트 단일 경로로 수렴한다.
-   * `false`: 기존 동작(렌더 서피스 직접 히트) 복원.
+   * 구 비교용 토글이던 세터는 호환성 보존을 위해 no-op으로 남긴다 —
+   * 레이어는 완전 대체 목적으로 개발됐고 토글은 dom/canvas 패리티 비교용
+   * 과도 장치였다(2026-09-16 소거, 호스트 사용례 전수 0건). 외부에서
+   * false를 대입해도 레이어는 유지된다 — 히트 표면 단일화가 계약이다.
    *
-   * @param value - 레이어 활성 여부
+   * @param value - 무시된다
+   * @returns void
+   * @throws 없음
    */
   set interactionLayer(value: boolean) {
-    if (this._interactionLayer === value) return;
-    this._interactionLayer = value;
-    this._updateInteractionLayer();
-    this._applyStyle();
-    // 컨트롤러가 이미 존재하면 등록 대상을 새 히트 표면으로 재동기화한다 —
-    // 토글 이전에 생성된 컨트롤러는 구 표면(호스트)에 리스너가 남아 레이어가
-    // 히트를 흡수하는 순간 이벤트를 놓친다.
-    this._editController?.retargetInteractionLayer();
-    this.markStructureChangedAndRender();
+    void value;
   }
 
   /**
@@ -1298,7 +1286,7 @@ export class LayoutParagraphElement extends HTMLElement {
    * canvas 내부 텍스트 드로잉 방식 전환 — `x-layout-canvas.drawMode` 위임.
    * `'fillText'`(기본)는 브라우저 래스터라이저, `'glyph'`은 opentype.js 글리프
    * 경로(Path2D)로 그린다 — 배치와 래스터화가 동일 폰트 소스에서 수렴해
-   * 인쇄 패리티에 유리하다 (CANVAS_RENDERING.md §4.1 B안).
+   * 인쇄 패리티에 유리하다 (TEXT_ENGINE.md §28.2 (구 TEXT_ENGINE.md §28.2 (구 TEXT_ENGINE.md §28.2 (구 CANVAS_RENDERING.md §4.1) B안))).
    * canvas 모드가 아닌 문단(renderMode='dom'/편집 포커스)에는 무효이며, 값은
    * 보존되어 canvas 복귀 시 적용된다.
    */

@@ -127,7 +127,7 @@ export const Z_INDEX_ROLE_AD = 91000;
 export const Z_INDEX_ROLE_HEADER = 91001;
 
 /**
- * 문단 렌더 모드 기본값 (CANVAS_RENDERING.md 단계 5 — canvas 기본값화).
+ * 문단 렌더 모드 기본값 (TEXT_ENGINE.md §28.1 (구 CANVAS_RENDERING.md 단계 5) — canvas 기본값화).
  *
  * `'canvas'`: 비-포커스 문단은 드로잉 명령 1장으로 렌더 — 글자 span 수와
  * 무관하게 페인트 비용이 정산된다. 하이브리드 계약(§6)에 따라 편집 포커스
@@ -137,18 +137,7 @@ export const Z_INDEX_ROLE_HEADER = 91001;
 export const DEFAULT_PARAGRAPH_RENDER_MODE: 'dom' | 'canvas' = 'canvas';
 
 /**
- * 문단 텍스트 인터랙션 레이어 기본값 (INTERACTION_LAYER.md 단계 5 기본값화).
- *
- * `true`: 렌더 서피스(span 트리/canvas)를 pointer-events: none으로 표시
- * 전용화하고, 문단 shadow root의 투명 히트 레이어(div)가 마우스 이벤트를
- * 단일 소유한다 — dom/canvas 양 모드가 동일한 이벤트 표면과 엔진 매핑
- * 경로를 사용하며, 전환 시 이벤트 타깃이 변하지 않는다(조용한 전환 계약).
- * `false`: 기존 동작(렌더 서피스 직접 히트) — 참조 구현으로 유지.
- */
-export const DEFAULT_PARAGRAPH_INTERACTION_LAYER = true;
-
-/**
- * canvas 내부 텍스트 드로잉 방식 기본값 (CANVAS_RENDERING.md §3.3 B안 기본화).
+ * canvas 내부 텍스트 드로잉 방식 기본값 (TEXT_ENGINE.md §28.2 (구 CANVAS_RENDERING.md §3.3 B안 기본화)).
  *
  * `'glyph'`: opentype.js 글리프 경로(Path2D)로 fill — 배치(advanceWidth)와
  * 래스터화(글리프 윤곽)가 동일 폰트 소스에서 수렴한다. 인쇄(printPostData)와
