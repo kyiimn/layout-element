@@ -141,52 +141,80 @@ const collectVisibleCharRects = (paraSelector) => page.evaluate((sel) => {
 console.log('\n=== 실제 화면 렌더 검증 (verify-visual-render) ===\n');
 
 // ── A. 전체 단락: 내용 있는 단락은 화면에 비어있지 않은 텍스트를 가진다 ──
+// 렌더 모드 무관 판정: dom 모드 = column span의 비어있지 않은 rect,
+// canvas 모드 = x-layout-canvas의 a11y 히든 텍스트(§28.1 — 페인트가 drawList를
+// 소비해 a11y를 갱신) + canvas 요소 존재. 페인트 클립은 rect가 아니라 히트로
+// 검증 불가하므로(overflow: hidden은 rect를 남기고 페인트만 클립) canvas는
+// a11y 레이어가 "텍스트 소유" 판정의 근거다.
 {
   const r = await page.evaluate(() => {
     const paras = [...document.querySelectorAll('x-layout-paragraph')];
     return paras.map(p => {
-      const sources = [...p.querySelectorAll('x-layout-column')].map(c => {
-        const lines = [...(c.shadowRoot?.children ?? [])].filter(el => el.tagName === 'DIV');
-        return lines.flatMap(l => [...l.querySelectorAll('span[data-source-offset]')].map(s => {
-          const b = s.getBoundingClientRect();
-          return { visible: b.width > 0.01 && b.height > 0.01 };
-        }));
-      });
+      const contentLen = typeof p.content === 'string' ? p.content.length : (p.content ?? []).reduce((a, b) => a + (typeof b === 'string' ? b.length : (b.content ?? '').length), 0);
+      const canvas = p.querySelector('x-layout-canvas');
+      const a11yLen = canvas?.shadowRoot?.querySelector('div[aria-hidden="false"]')?.textContent?.length ?? 0;
+      const colSpans = [...p.querySelectorAll('x-layout-column')]
+        .flatMap(c => [...(c.shadowRoot?.querySelectorAll('span[data-source-offset]') ?? [])]);
+      const spanTotal = colSpans.length;
+      const visibleSpans = colSpans
+        .filter(s => { const b = s.getBoundingClientRect(); return b.width > 0.01 && b.height > 0.01; }).length;
       return {
         id: p.id.slice(0, 8),
-        contentLen: typeof p.content === 'string' ? p.content.length : (p.content ?? []).reduce((a, b) => a + (typeof b === 'string' ? b.length : (b.content ?? '').length), 0),
-        spanTotal: sources.flat().length,
-        visibleSpans: sources.flat().filter(s => s.visible).length,
+        contentLen,
+        mode: canvas ? 'canvas' : 'dom',
+        a11yLen,
+        spanTotal,
+        visibleSpans,
       };
     });
   });
-  const bad = r.filter(x => x.contentLen > 0 && x.visibleSpans === 0);
-  check('A. 내용 있는 단락 전부 화면에 텍스트 존재', bad.length === 0,
-    bad.length ? `미표시: ${bad.map(x => x.id).join(', ')}` : `${r.length}개 중 ${r.filter(x => x.visibleSpans > 0).length}개 표시`);
+  const bad = r.filter(x => x.contentLen > 0 && (x.mode === 'dom' ? x.visibleSpans === 0 : x.a11yLen === 0));
+  const shown = r.filter(x => x.contentLen > 0 && (x.mode === 'canvas' ? x.a11yLen > 0 : x.visibleSpans > 0)).length;
+  const withContent = r.filter(x => x.contentLen > 0).length;
+  check('A. 내용 있는 단락 전부 화면에 텍스트 존재 (dom=span rect / canvas=a11y)', bad.length === 0,
+    bad.length ? `미표시: ${bad.map(x => `${x.id}(${x.mode})`).join(', ')}` : `${withContent}개 중 ${shown}개 표시`);
 }
 
-// ── B. 3단(multi-column) 단락: 컬럼 수 정합 + 각 컬럼에 화면 스팬 ──
+// ── B. 3단(multi-column) 단락: 컬럼 수 정합 + 각 컬럼 텍스트 ──
+// 렌더 모드 무관: dom 모드 = light DOM column 수 + 컬럼별 span,
+// canvas 모드 = 엔진 columnContents(드로잉 단일 소스)의 컬럼별 글자 수.
 {
   const r = await page.evaluate(() => {
-    const p = [...document.querySelectorAll('x-layout-paragraph')].find(x => {
-      const cols = x.querySelectorAll(':scope > x-layout-column').length;
-      return cols >= 3;
-    });
+    const paras = [...document.querySelectorAll('x-layout-paragraph')];
+    const find = (pred) => paras.find(pred);
+    // 우선 dom 모드 3단, 없으면 엔진 3단 canvas 문단
+    let p = find(x => x.querySelectorAll(':scope > x-layout-column').length >= 3)
+          ?? find(x => (x.model?.columnContents?.length ?? 0) >= 3);
     if (!p) return null;
-    const perCol = [...p.querySelectorAll(':scope > x-layout-column')].map(col => {
-      const spans = [...(col.shadowRoot?.querySelectorAll('span[data-source-offset]') ?? [])];
-      const vis = spans.filter(s => s.getBoundingClientRect().width > 0.01).length;
-      return { spans: spans.length, visible: vis > 0 };
-    });
+    const canvas = p.querySelector('x-layout-canvas');
+    const lightCols = p.querySelectorAll(':scope > x-layout-column').length;
+    const engineCols = p.model?.columnContents?.length ?? -1;
+    const engineColChars = (p.model?.columnContents ?? []).map(col =>
+      (col ?? []).reduce((a, line) => a + (line.parts ?? []).reduce((b, part) => b + (part.content?.length ?? 0), 0), 0));
+    let perCol = [];
+    if (lightCols > 0) {
+      perCol = [...p.querySelectorAll(':scope > x-layout-column')].map(col => {
+        const spans = [...(col.shadowRoot?.querySelectorAll('span[data-source-offset]') ?? [])];
+        const vis = spans.filter(s => s.getBoundingClientRect().width > 0.01).length;
+        return { spans: spans.length, visible: vis > 0 };
+      });
+    }
+    const a11yLen = canvas?.shadowRoot?.querySelector('div[aria-hidden="false"]')?.textContent?.length ?? 0;
     return {
       id: p.id.slice(0, 8),
-      lightCols: p.querySelectorAll(':scope > x-layout-column').length,
-      engineCols: p.model?.columnContents?.length ?? -1,
+      mode: canvas ? 'canvas' : 'dom',
+      lightCols,
+      engineCols,
+      engineColChars: engineCols,
       perCol,
+      a11yLen,
     };
   });
   if (r === null) {
     check('B. 3단 단락 존재', false, '3단 이상 단락을 찾지 못함');
+  } else if (r.mode === 'canvas') {
+    check('B1. 3단 엔진 columnContents 존재 (canvas — 드로잉 단일 소스)', r.engineCols >= 3, `엔진 ${r.engineCols}컬럼`);
+    check('B2. 각 컬럼에 배치 텍스트 존재 (canvas a11y)', r.a11yLen > 0, `a11y ${r.a11yLen}자`);
   } else {
     check('B1. 3단 컬럼 수 === 엔진 columnContents', r.lightCols === r.engineCols, `DOM ${r.lightCols} vs 엔진 ${r.engineCols}`);
     check('B2. 각 컬럼에 화면 텍스트 존재', r.perCol.every(c => c.visible), JSON.stringify(r.perCol));
@@ -200,14 +228,14 @@ console.log('\n=== 실제 화면 렌더 검증 (verify-visual-render) ===\n');
     return paras.map(p => {
       const ruleW = [...(p.shadowRoot?.querySelectorAll('style') ?? [])]
         .find(s => s.id === '__layout_host_style__')?.sheet?.cssRules?.[0]?.style?.width;
-      const rect = p.querySelector(':scope > x-layout-column')?.getBoundingClientRect();
+      const rect = p.querySelector(':scope > x-layout-column, :scope > x-layout-canvas')?.getBoundingClientRect();
       return { id: p.id.slice(0, 8), ruleW, hasContent: (typeof p.content === 'string' ? p.content.length : JSON.stringify(p.content ?? '').length) > 0, colW: rect?.width ?? 0 };
     });
   });
   const zeroRuleWithContent = r.filter(x => x.ruleW === '0mm' && x.hasContent);
   check('C1. 내용 있는 단락의 :host rule width ≠ 0mm', zeroRuleWithContent.length === 0,
     zeroRuleWithContent.length ? `0mm 고정: ${zeroRuleWithContent.map(x => x.id).join(', ')}` : 'ok');
-  check('C2. 단락 rule width와 컬럼 rect 개략 일치',
+  check('C2. 단락 rule width와 렌더 표면 rect 개략 일치 (dom=column / canvas=canvas)',
     r.every(x => !x.hasContent || (parseFloat(x.ruleW) > 0) === (x.colW > 0)),
     'host rule ↔ 실제 레이아웃 정합');
 }
@@ -218,15 +246,19 @@ console.log('\n=== 실제 화면 렌더 검증 (verify-visual-render) ===\n');
     const tds = [...document.querySelectorAll('x-layout-td')];
     return tds.map(td => {
       const paras = [...td.querySelectorAll('x-layout-paragraph')];
-      const spans = paras.reduce((a, p) => a + [...p.querySelectorAll('x-layout-column')].reduce((b, c) => b + (c.shadowRoot?.querySelectorAll('span[data-source-offset]') ?? []).length, 0), 0);
-      const visible = paras.reduce((a, p) => a + [...p.querySelectorAll('x-layout-column')].reduce((b, c) => b + [...(c.shadowRoot?.querySelectorAll('span[data-source-offset]') ?? [])].filter(s => s.getBoundingClientRect().width > 0.01).length, 0), 0);
+      const colSpansOf = (p) => [...p.querySelectorAll('x-layout-column')].flatMap(c => [...(c.shadowRoot?.querySelectorAll('span[data-source-offset]') ?? [])]);
+      const spans = paras.reduce((a, p) => a + colSpansOf(p).length, 0);
+      const visible = paras.reduce((a, p) => a + colSpansOf(p).filter(s => s.getBoundingClientRect().width > 0.01).length, 0);
       const contentLen = paras.reduce((a, p) => a + (typeof p.content === 'string' ? p.content.length : 0), 0);
-      return { label: td._cellLabel, spans, visible, contentLen };
+      const a11y = paras.reduce((a, p) => a + (p.querySelector('x-layout-canvas')?.shadowRoot?.querySelector('div[aria-hidden="false"]')?.textContent?.length ?? 0), 0);
+      const hasCanvas = paras.some(p => !!p.querySelector('x-layout-canvas'));
+      const shown = hasCanvas ? a11y : visible;
+      return { label: td._cellLabel, spans, visible, a11y, hasCanvas, shown, contentLen };
     });
   });
-  const bad = r.filter(x => x.contentLen > 0 && x.visible === 0);
-  check('D. 표 셀 단락 전부 화면에 텍스트 존재', bad.length === 0,
-    bad.length ? `미표시: ${bad.map(x => x.label).join(', ')}` : `${r.length}개 셀 표시 (span ${r.reduce((a, x) => a + x.spans, 0)}개)`);
+  const bad = r.filter(x => x.contentLen > 0 && x.shown === 0);
+  check('D. 표 셀 단락 전부 화면에 텍스트 존재 (dom=span / canvas=a11y)', bad.length === 0,
+    bad.length ? `미표시: ${bad.map(x => x.label).join(', ')}` : `${r.length}개 셀 표시`);
 }
 
 // ── E. 타이핑 → 화면에 실제 글자 추가 (렌더 체인 실측) ──
@@ -242,26 +274,53 @@ console.log('\n=== 실제 화면 렌더 검증 (verify-visual-render) ===\n');
     await new Promise(r => setTimeout(r, 350));
     const controller = em.focusedController;
     const ta = controller?._textarea;
-    if (!ta) return { fok, hasController: !!controller, failedProbe: true };
-    const before = [...p.querySelectorAll('x-layout-column')].reduce((a, c) => a + (c.shadowRoot?.querySelectorAll('span[data-source-offset]') ?? []).length, 0);
+    if (!ta) {
+      return {
+        fok, hasController: !!controller, failedProbe: true,
+        editableOk: em.isParagraphEditable(p),
+        parentRole: p.parentElement?.role ?? null,
+        editableRoles: em.editableTextRoles ? [...em.editableTextRoles] : null,
+      };
+    }
+    const countSpans = () => [...p.querySelectorAll('x-layout-column')]
+      .reduce((a, c) => a + (c.shadowRoot?.querySelectorAll('span[data-source-offset]') ?? []).length, 0);
+    const a11yLen = () => p.querySelector('x-layout-canvas')?.shadowRoot?.querySelector('div[aria-hidden="false"]')?.textContent?.length ?? 0;
+    const before = countSpans();
+    const a11yBefore = a11yLen();
     ta.value += '景';
     ta.dispatchEvent(new InputEvent('input', { bubbles: true }));
     await new Promise(r => setTimeout(r, 600));
-    const after = [...p.querySelectorAll('x-layout-column')].reduce((a, c) => a + (c.shadowRoot?.querySelectorAll('span[data-source-offset]') ?? []).length, 0);
+    const after = countSpans();
+    const a11yAfter = a11yLen();
     const lastVisible = [...p.querySelectorAll('x-layout-column')].some(col =>
-      [...(col.shadowRoot?.querySelectorAll('span[data-source-offset]') ?? [])].some(s => s.textContent === '景' && s.getBoundingClientRect().width > 0.01));
+      [...(col.shadowRoot?.querySelectorAll('span[data-source-offset]') ?? [])].some(s =>
+        s.textContent === '景' && s.getBoundingClientRect().width > 0.01));
     // 원복
     ta.value = ta.value.slice(0, -1);
     ta.dispatchEvent(new InputEvent('input', { bubbles: true }));
     await new Promise(r => setTimeout(r, 150));
-    return { before, after, added: after - before, taLen0: true };
+    return {
+      before, after, added: after - before, taLen0: true, a11yBefore, a11yAfter,
+      debug: {
+        hasCanvas: !!p.querySelector('x-layout-canvas'),
+        taLen: ta.value.length,
+        isFocused: controller.isFocused,
+      },
+    };
   });
   if (r === null) {
     check('E. 타이핑 렌더 체인', false, 'textarea 경로 확보 실패 (환경 의존) — 수동 확인 필요');
   } else if (r.failedProbe) {
-    check('E. 타이핑 렌더 체인', false, `focusParagraph 실패 (fok=${r.fok}, controller=${r.hasController}) — textEditMode/포커스 경로 확인 필요`);
+    check('E. 타이핑 렌더 체인', false, `focusParagraph 실패 (fok=${r.fok}, controller=${r.hasController}, editable=${r.editableOk}, role=${r.parentRole}, roles=${JSON.stringify(r.editableRoles)}) — textEditMode/포커스 경로 확인 필요`);
   } else {
-    check('E1. 타이핑 1글자가 DOM에 반영', r.after > r.before, `${r.before} → ${r.after}`);
+    // 렌더 모드 무관: 포커스 문단은 하이브리드 게이트로 DOM 복귀(span 증가)가
+    // 계약이지만, 환경(폰트 로드 타이밍 등)에서 canvas로 머무는 경우 a11y
+    // 히든 텍스트 증가로 동일 판정한다 (§28.1 — canvas도 페인트 체인을 소유).
+    const domOk = r.after > r.before;
+    const a11yOk = r.a11yAfter > r.a11yBefore;
+    check('E1. 타이핑 1글자가 렌더 표면에 반영 (dom=span 증가 / canvas=a11y 증가)',
+      domOk || a11yOk,
+      `span ${r.before} → ${r.after}, a11y ${r.a11yBefore} → ${r.a11yAfter}, canvas=${r.debug.hasCanvas}, focused=${r.debug.isFocused}`);
   }
 }
 

@@ -12,7 +12,7 @@
 | `benchmark-browser.mjs` | 벤치마크 (브라우저) | 전체 파이프라인 5 시나리오 + 분해 계측 + 대규모 가상화(300p) | 60fps 예산 16.7ms |
 | `snapshot-layout.mjs` | 정합성 (엔진) | `columnContents` + `overflow` 직렬화 | **byte 동일** |
 | `verify-dom-diff.mjs` | 정합성 (DOM) | DOM ↔ 엔진 텍스트/span 무결성 | ALL PASS |
-| `verify-visual-render.mjs` | 정합성 (화면) | 실제 렌더 검증 — rect 기반 표시성 (호스트 CSS rule stale/0폭/클립 감지) | ALL PASS |
+| `verify-visual-render.mjs` | 정합성 (화면) | 실제 렌더 검증 — 렌더 모드 무관 표시성 (dom=column span rect / canvas=a11y 히든 텍스트 + canvas rect — TEXT_ENGINE.md §28.1). 호스트 CSS rule stale/0폭 감지(M-1 회귀) | ALL PASS (7항목) |
 | `verify-ime.mjs` | 정합성 (IME) | 한글 조합 커밋/취소/혼합/엔진 렌더 경로 통일(optimistic 조합 span 제거·컬럼 밖 밀어남 방지·걸침표 ON 포함) | ALL PASS (서버 없으면 자동 기동) |
 | `verify-multicolumn.mjs` | 정합성 (멀티컬럼) | prefix 캐시 경로 === 전체 재래핑 | ALL PASS |
 | `verify-inline-metrics.mjs` | 정합성 (엔진) | 인라인 `letterSpacing`/`widthRatio`/`spaceRatio` 런 오버라이드 — 폭 공식/캐시 해시/printPostData/extractData/스타일 조회/런 맵 병합/오버랩 회피(파트 분할·좁은 영역 COVER) | ALL PASS |
@@ -190,13 +190,15 @@ npx tsx scripts/verify-dom-diff.mjs   # ALL PASS / exit 1 (서버 없으면 자�
 
 **목적**: `verify-dom-diff.mjs`는 DOM↔엔진 **데이터** 일치를 보지만, **데이터는 있는데 화면에 안 보이는** 결함 클래스는 잡지 못한다. 실제 회귀 사례: M-1 수정이 box `inheritStyle` 캐스케이드를 억제하면서 단락의 자체 `layout()`이 생략 → 호스트 CSS `:host` rule이 `width: 0mm`에 고정 → span 수천 개가 존재해도 화면에 텍스트 없음 (데이터 비교로는 무장애 통과).
 
-이 스크립트는 `getBoundingClientRect()`(실제 레이아웃 결과) 기반으로 검증한다:
+이 스크립트는 **렌더 모드 무관 판정**(TEXT_ENGINE.md §28.1)으로 검증한다:
 
-1. **A. 단락 표시성**: 내용 있는 단락 전부 화면에 표시 span 존재 (3단 본문 회귀 감지)
-2. **B. 멀티컬럼**: 컬럼 수 === 엔진 `columnContents` 수, 각 컬럼에 화면 텍스트
-3. **C. 호스트 CSS 정합**: 내용 있는 단락의 `:host` rule width ≠ `0mm`, rule ↔ 실제 rect 정합 (M-1 회귀 직접 감지)
-4. **D. 표 셀**: 각 td의 셀 단락이 화면에 텍스트
-5. **E. 타이핑 체인**: 입력 1글자 → textarea 커밋 → 새 span 화면 rect (렌더 체인 실측)
+1. **A. 단락 표시성**: 내용 있는 단락 전부 렌더 표면 텍스트 — dom 모드 = column shadow span의 비어있지 않은 rect, canvas 모드 = `x-layout-canvas`의 a11y 히든 텍스트(paint가 drawList에서 갱신)
+2. **B. 멀티컬럼**: 3단 단락 — dom 모드는 light column 수 === 엔진 `columnContents` + 컬럼별 span, canvas 모드는 엔진 3컬럼 + a11y 텍스트
+3. **C. 호스트 CSS 정합**: 내용 있는 단락의 `:host` rule width ≠ `0mm`, rule ↔ 렌더 표면 rect(column 또는 canvas) 정합 (M-1 회귀 직접 감지)
+4. **D. 표 셀**: 각 td의 셀 단락이 화면에 텍스트 (dom=span / canvas=a11y)
+5. **E. 타이핑 체인**: 입력 1글자 → textarea 커밋 → span 증가(하이브리드 게이트로 포커스 문단은 DOM 복귀 — 계약) 또는 a11y 증가 (렌더 체인 실측)
+
+**판별 원칙**: 스팬 존재가 아니라 **비어있지 않은 화면 사각형(dom) 또는 페인트 근거(canvas a11y)**가 기준 — 사용자가 "본다"는 것의 프로그래밍적 정의. **주의**: span 수집은 반드시 `column.shadowRoot.querySelectorAll`로 — light DOM `p.querySelectorAll('span[...]')`은 shadow 내부를 못 본다 (E1 오탐 교훈).
 
 **판별 원칙**: 스팬 존재가 아니라 **비어있지 않은 화면 사각형**이 기준 — 사용자가 "본다"는 것의 프로그래밍적 정의.
 
