@@ -1,7 +1,7 @@
 /**
  * ParagraphEngine canvas 드로잉 명령 빌더 — 모듈 함수.
  *
- * CANVAS_RENDERING.md §3.2 수정 설계: DrawCommand는 굵기·색상을 내장하지
+ * TEXT_ENGINE.md §28.2 (구 CANVAS_RENDERING.md §3.2): DrawCommand는 굵기·색상을 내장하지
  * 않고 `runStyleRef`(live inlineStyles 참조)를 보유한다 — 폰트/색상은
  * 페인트 시점에 해석하며 구조적으로 stale 불가능하다. 좌표는 printPostData와
  * 동일 워크(charOffsets 소비·strip 규칙·탭 스킵·오버플로 게이팅)로 mm

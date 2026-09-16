@@ -2459,7 +2459,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   /**
    * 글자의 baseline y 오프셋 (라인 top 기준, mm) — canvas fillText 소비용.
    *
-   * CANVAS_RENDERING.md §4.1 계약: paint가 DOM rect bottom에서 역산하는 것은
+   * TEXT_ENGINE.md §28.4 금지 2 (구 TEXT_ENGINE.md §28.2 (구 CANVAS_RENDERING.md §4.1)): paint가 DOM rect bottom에서 역산하는 것은
    * 엔진 게터 밖의 새 좌표 공식이므로 금지 — baseline은 엔진이 opentype
    * ascender(`getParsedFont().ascender / unitsPerEm`)에서 산출해 제공한다.
    * 하단 앵커 렌더와 동일한 글자 상자(top = lineTop + verticalOffset, 높이 =
