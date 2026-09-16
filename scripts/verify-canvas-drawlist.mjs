@@ -1,6 +1,6 @@
 /**
  * canvas 드로잉 명령 빌더(`buildParagraphDrawList`/`ParagraphEngine.drawList`)
- * Node 검증 — DOM-free (CANVAS_RENDERING.md 단계 1).
+ * Node 검증 — DOM-free (TEXT_ENGINE.md §28.2 (구 CANVAS_RENDERING.md 단계 1)).
  *
  * 검증 항목:
  * 1. 명령 목록 구조 — char 명령은 공백·탭 제외, mm 좌표 유지

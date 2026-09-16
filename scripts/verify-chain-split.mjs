@@ -1,7 +1,8 @@
 /**
  * 자동 체인 분할 (옵션 B) 정합성 검증 (Node, DOM-free).
  *
- * 감사 `PAGE_STRUCTURE_PERF_AUDIT.md` §6.7.5 검증 계획의 엔진 항목을 소유한다.
+ * 체인 분할(옵션 B)의 엔진 검증 항목을 소유한다 (TEXT_ENGINE.md §28.6 —
+ * 구 PAGE_STRUCTURE_PERF_AUDIT.md §6.7.5 검증 계획의 흡수처).
  *
  * 검증 항목:
  *  1. group-article N개 문서에서 자동 분할 = 기사별 프레임 그룹 (N체인)

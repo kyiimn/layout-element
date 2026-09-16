@@ -46,7 +46,7 @@
 | `verify-remount-canvas.mjs` | 정합성 (브라우저) | 가상화 재부착 × canvas 렌더 모드 — 재부착(unpark) 문단 canvas 기본값 유지 + 하이브리드 계약(포커스→즉시 DOM 복귀, 타이핑 커밋, blur→canvas 복귀) + 커서 저장·복원. 배경 결함: 포커스 전환이 render() 게이트 입력을 바꿔도 렌더가 예약되지 않아 재부착 문단 포커스 시 canvas에 머물러 편집 불가 — `_onFocus`에서 canvas 문단 포커스 진입 시 DOM 복귀 렌더 예약으로 수정 | ALL PASS (9항목, 서버 없으면 자동 기동) |
 | `verify-edit-manager-introspect.mjs` | 정합성 (브라우저) | EditManager introspect 로직 핀 — placeGun 상태 머신(load/unload/reorder/remove/pause × getter × placeGunChange 페이로드)/reorder RangeError 경계/unload 거듭 호출 이벤트 횟수/threadFrameCoverage 소속 판정(coverage 내부 이관 없음/경계점 방향 편입/클램프). **edit-manager-introspect 추출 전후 실행** | ALL PASS (22항목, 서버 없으면 자동 기동) |
 | `verify-text-click-focus.mjs` | 정합성 (브라우저) | 텍스트편집모드 클릭-포커스 — 미포커스 paragraph 단일 클릭 → 즉시 포커스 이동(focusedParagraph·text-focused 속성) + 클릭 위치 커서 설정(±1 mid-point 규칙). 더블클릭 진입 불필요 계약의 회귀 방어 | ALL PASS (4항목, 서버 없으면 자동 기동) |
-| `verify-interaction-parity.mjs` | 정합성 (브라우저) | 인터랙션 레이어 패리티(`docs/INTERACTION_LAYER.md` §8) — `interactionLayer=true` 문단이 dom/canvas 양 렌더 모드에서 동일 UX: 미포커스 클릭 진입/빈공간 nearest/빠른 dblclick(포커스 유지+워드 선택)/드래그/트리플/Shift+클릭/멀티블록 `\n` 뒤 클릭 매핑(S11, 결함 B 방어)/개행 누적 드래그 mask(S12, 결함 E 방어)/레이어 pointer-events 구조. 감사 결함 A·B·C·D의 재현 시나리오를 회귀 방어로 포함 | ALL PASS (20항목, 서버 없으면 자동 기동) |
+| `verify-interaction-parity.mjs` | 정합성 (브라우저) | 인터랙션 레이어 패리티(`docs/EDITING_TEXT.md` §5.0) — 문단(레이어 상시 활성)이 dom/canvas 양 렌더 모드에서 동일 UX: 미포커스 클릭 진입/빈공간 nearest/빠른 dblclick(포커스 유지+워드 선택)/드래그/트리플/Shift+클릭/멀티블록 `\n` 뒤 클릭 매핑(S11, 결함 B 방어)/개행 누적 드래그 mask(S12, 결함 E 방어)/**box hover 흡수 금지(S13 — 레이어가 문단 rect를 덮어도 box mouseenter는 유지)**/레이어 pointer-events 구조. 감사 결함 A~E의 재현 시나리오를 회귀 방어로 포함. **레이어 상시화(2026-09-16 토글 소거)의 회귀 방어망** | ALL PASS (21항목, 서버 없으면 자동 기동) |
 | `verify-obfuscated.mjs` | 정합성 (빌드) | 난독화 IIFE 번들 로딩 | ALL PASS |
 | `obfuscate.mjs` | 빌드 | IIFE 번들 난독화 | build 완료 |
 
@@ -610,7 +610,7 @@ npx tsx scripts/verify-story-reference-refresh.mjs   # 30항목 ALL PASS
 
 ### `verify-chain-split.mjs` — 자동 체인 분할 (옵션 B, 엔진)
 
-**목적**: `collectAutoThreadChains`(src/engine/auto-thread-splitter.ts) + `DocumentEngine._ensureAutoThreads()`의 정합성. 호스트가 `threads`를 명시하지 않은 문서에서 `group-article` 박스 감지로 기사별 체인을 자동 조립하는 기능의 전 계약을 검증한다. 상세 설계·구현 기록은 `docs/PAGE_STRUCTURE_PERF_AUDIT.md` §6.7.5-a.
+**목적**: `collectAutoThreadChains`(src/engine/auto-thread-splitter.ts) + `DocumentEngine._ensureAutoThreads()`의 정합성. 호스트가 `threads`를 명시하지 않은 문서에서 `group-article` 박스 감지로 기사별 체인을 자동 조립하는 기능의 전 계약을 검증한다. 상세 계약은 `docs/TEXT_ENGINE.md` §28.6 (구 PAGE_STRUCTURE_PERF_AUDIT.md §6.7.5-a — 흡수 통합).
 
 검증 항목 (33항목, 8그룹):
 1. **N체인 생성** — group-article N개 → 기사별 N체인, contentUid 그룹핑([p1,p1b] 결합), story 무발명(`content: undefined` → head `textContent` 폴백)

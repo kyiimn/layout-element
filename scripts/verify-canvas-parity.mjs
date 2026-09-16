@@ -1,5 +1,5 @@
 /**
- * DOM vs canvas 렌더 패리티 검증 (CANVAS_RENDERING.md 단계 2 — §7).
+ * DOM vs canvas 렌더 패리티 검증 (TEXT_ENGINE.md §28 (구 CANVAS_RENDERING.md 단계 2) — §7).
  *
  * 동일 문서를 DOM 경로와 canvas 경로로 렌더하고 글자 rect를 비교한다.
  * 판정: 글자 rect 오차 ≤1px, 텍스트 내용 동일. canvas 모드의 부가 계약도

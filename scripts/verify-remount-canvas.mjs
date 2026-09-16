@@ -2,7 +2,7 @@
  * 가상화 재부착 × canvas 렌더 모드 정합성 (브라우저).
  *
  * 재부착(unpark) 문단은 canvas 기본값을 유지하되, 하이브리드 계약
- * (CANVAS_RENDERING.md §6)에 따라 포커스 진입 시 DOM으로 복귀하고 blur 시
+ * (TEXT_ENGINE.md §28.1 — 구 CANVAS_RENDERING.md §6)에 따라 포커스 진입 시 DOM으로 복귀하고 blur 시
  * canvas로 돌아가는 전 계약을 검증한다.
  *
  * 배경 결함 (2026-09-15 수정): 포커스 전환은 render() 게이트 입력

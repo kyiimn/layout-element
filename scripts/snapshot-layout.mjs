@@ -68,7 +68,7 @@ function snapshotCase(text, columns) {
   }]);
   const paraEngine = engine.childBoxEngines[0].childEngines[0];
   paraEngine.layoutText();
-  // canvas 드로잉 명령 목록 (CANVAS_RENDERING.md 단계 1) — runStyleRef는
+  // canvas 드로잉 명령 목록 (TEXT_ENGINE.md §28.2 (구 CANVAS_RENDERING.md 단계 1)) — runStyleRef는
   // 참조라 직렬화 불가하므로 좌표·글자·폰트 크기·hangs만 직렬화한다.
   // printPostData 좌표와의 패리티는 verify-canvas-drawlist.mjs가 소유.
   const dl = paraEngine.drawList;

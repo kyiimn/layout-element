@@ -174,7 +174,7 @@ try {
   printResult('8e. 300p 문서 타이핑 — 입력 동기', stats(typed.inputTimes));
   printResult('8e. 300p 타이핑 rAF 델타', stats(typed.frameDeltas));
 
-  // 8f. canvas 모드 실측 (CANVAS_RENDERING.md 단계 4) — DOM 경로 대비
+  // 8f. canvas 모드 실측 (TEXT_ENGINE.md §28.5 (구 CANVAS_RENDERING.md 단계 4)) — DOM 경로 대비
   // 8f-1. 윈도우 3p의 비-포커스 문단을 canvas로 전환 후 타이핑
   console.log('\n=== 8f. canvas 모드 실측 (문단 한정, 하이브리드) ===\n');
   const canvasBuild = await page.evaluate(() => window.bench.large.canvasSwitch());

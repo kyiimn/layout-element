@@ -1,9 +1,9 @@
 /**
- * 인터랙션 레이어 패리티 검증 (INTERACTION_LAYER.md §8).
+ * 인터랙션 레이어 패리티 검증 (EDITING_TEXT.md §5.0).
  *
- * 문단 텍스트 인터랙션 레이어(`interactionLayer = true`)가 dom/canvas 양 렌더
- * 모드에서 동일한 UX를 보장하는지 검증한다 — 레이어가 마우스 이벤트를 단일
- * 소유하고 매핑이 엔진 히트테스트로 단일화되는 계약(§4)의 회귀 방어.
+ * 문단 텍스트 인터랙션 레이어(상시 활성)가 dom/canvas 양 렌더 모드에서 동일한
+ * UX를 보장하는지 검증한다 — 레이어가 마우스 이벤트를 단일 소유하고 매핑이
+ * 엔진 히트테스트로 단일화되는 계약(EDITING_TEXT.md §5.0)의 회귀 방어.
  *
  * 감사(2026-09-16)에서 발견된 결함 4건의 재현 시나리오를 포함한다:
  * - S7 미포커스 dblclick (결함 D — focus 소실 경쟁 + 결함 C — 워드 선택 사멸)
@@ -14,13 +14,13 @@
  *   canvas 모드 엔진 경로의 화면 mask만 방어 대상 — dom 모드는 span walk라
  *   원래 정상)
  *
- * 판정 원칙 (조사문서 §3):
+ * 판정 원칙:
  * - 동일 시나리오를 dom/canvas 양 모드에서 실행해 상태(focused/cursor/selection)
  *   을 직접 비교한다 — 레이어의 목적은 모드 무관 UX 동일성이다.
  * - ±1 허용: DOM span의 getBoundingClientRect는 장평 scale(0.88)이 반영된
  *   시각 rect라 엔진 배치 rect와 미세 차이가 있다.
  *
- * 함정 (조사문서 §3 승계):
+ * 함정 (조사 교훈 승계 — 구 INTERACTION_LAYER.md 조사 패스에서 실측):
  * - 컨트롤러 클릭 카운터 300ms — 시나리오 간 400ms 이상 대기.
  * - bench 문단 가장자리 offset 0 글자는 뷰포트 밖일 수 있음 — 해당 좌표
  *   시나리오 회피.
@@ -103,7 +103,7 @@ await page.evaluate(async () => {
   p.column = 1;
   paraBox.height = 30;
   em.textEditMode = true;
-  p.interactionLayer = true;
+  // interactionLayer는 상시 활성(2026-09-16 상시화 소거) — 토글 대입 제거.
   await raf2();
   window.bench.getParaBox().querySelector('x-layout-paragraph').scrollIntoView({ block: 'center' });
 });
@@ -491,6 +491,43 @@ async function runInBothModes(name, action, compare) {
         `dom=${JSON.stringify(dom.sel)} canvas=${JSON.stringify(canvas.sel)}`);
     },
   );
+}
+
+// ═══ S13. box hover — 레이어가 box hover 피드백을 흡수하지 않는다 ═══
+// (2026-09-16 상시화 소거 리스크 실측의 정식 편입: box의 mouseenter/leave는
+// 요소 자신 리스너 — 레이어가 문단 rect를 덮어도 hover는 유지되어야 한다)
+{
+  const hover = await page.evaluate(async () => {
+    const em = window.bench.getEditManager();
+    if (em.focusedParagraph) em.blurParagraph();
+    // 선행 시나리오(S10~S12 드래그)가 남긴 box selected/text-focused를 정리 —
+    // hover는 '선택되지 않은 요소만' 표시된다 (EDITING_LAYOUT.md 호버 규칙 2).
+    const box = window.bench.getParaBox();
+    box.removeAttribute('selected');
+    box.removeAttribute('text-focused');
+    const p = box.querySelector('x-layout-paragraph');
+    const rect = p.getBoundingClientRect();
+    return { x: rect.left + rect.width * 0.3, y: rect.top + rect.height * 0.2 };
+  });
+  // 문단을 뷰포트 내부로 스크롤(벤치 문단은 좌측 밖일 수 있음 — 실측 left=-61) 후
+  // 멀리 떨어진 지점에서 문단 위로 진입 — mouseenter 발화 → [hovered] 설정
+  const pos = await page.evaluate(() => {
+    window.bench.getParaBox().querySelector('x-layout-paragraph').scrollIntoView({ block: 'center' });
+    const p = window.bench.getParaBox().querySelector('x-layout-paragraph');
+    const rect = p.getBoundingClientRect();
+    return { x: rect.left + rect.width * 0.3, y: rect.top + rect.height * 0.2 };
+  });
+  await page.mouse.move(5, 5);
+  await page.mouse.move(pos.x, pos.y, { steps: 5 });
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const hoveredOn = await page.evaluate(() => window.bench.getParaBox().hasAttribute('hovered'));
+  // 문단 밖으로 이탈 — mouseleave → hover 해제
+  await page.mouse.move(5, 5);
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const hoveredOffAfter = await page.evaluate(() => window.bench.getParaBox().hasAttribute('hovered'));
+  check('S13 box hover — 문단 위 진입 시 hover + 이탈 시 해제',
+    hoveredOn === true && hoveredOffAfter === false,
+    `on=${hoveredOn} off=${hoveredOffAfter}`);
 }
 
 // ═══ 레이어 구조 검증 (렌더 모드 무관 — 현재 모드의 서피스 기준) ═══

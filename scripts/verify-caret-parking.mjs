@@ -28,7 +28,7 @@
  * 이벤트 시퀀스 핀닝:
  * 15. Home/End 반복 입력 시 cursorMove/styleChange 발화 횟수·순서 고정
  *
- * scale≠1 좌표 provenance (CANVAS_RENDERING.md 단계 0 — Oracle 리뷰):
+ * scale≠1 좌표 provenance (TEXT_ENGINE.md §28 (구 TEXT_ENGINE.md §28 (구 CANVAS_RENDERING.md 단계 0)) — Oracle 리뷰):
  * 16. scale 0.5/1.5에서 DOM 경로(getCharRect scale 나눗셈)와 엔진 경로
  *     (useEngineCoordinateQueries=true, mm×ppm)가 동일한 커서 px 좌표를 산출하는지.
  *     ppm은 document.body에 직접 부착한 100mm div로 측정되므로(scale 변환 밖)
@@ -477,7 +477,7 @@ const r = await page.evaluate(async () => {
   // ── 21. 엔터 라인 빈공간 클릭 — 라인 끝 주차 매핑 + 렌더 ──
   // 결함 1: 엔진 히트테스트 말미 글자의 히트 셀 우측 경계가 part.width(컬럼
   // 자유 여백)였다 — 중심이 컬럼 중앙으로 밀려 말미 글자 바로 오른쪽 빈공간
-  // 클릭이 말미 글자 "앞"으로 매핑됐다 (INTERACTION_LAYER §4.2 위반:
+  // 클릭이 말미 글자 "앞"으로 매핑됐다 (EDITING_TEXT §5.0 히트 규격 위반:
   // 파트 우측 빈공간 = 해당 라인의 마지막 글자 뒤).
   // 결함 2: 매핑 offset이 개행(\n) 위치일 때 same-line 가드가 phantom
   // placement를 폐기해 개행 뒤 첫 글자 좌측(다음 라인)에 그려졌다 — 클릭한
@@ -586,7 +586,7 @@ for (const chk of r.checks) {
   check(chk.name, chk.ok, chk.detail ?? '');
 }
 
-// ── 16. scale≠1 좌표 provenance (CANVAS_RENDERING.md 단계 0, Oracle 리뷰) ──
+// ── 16. scale≠1 좌표 provenance (TEXT_ENGINE.md §28 (구 TEXT_ENGINE.md §28 (구 CANVAS_RENDERING.md 단계 0)), Oracle 리뷰) ──
 // ppm은 document.body에 직접 부착한 100mm div로 측정(스케일 변환 밖)되므로
 // 엔진 경로(getCharRect mm×ppm)의 local px는 scale 불변. DOM 경로는
 // getBoundingClientRect를 EditManager.scale로 나눠 동일 local px를 재현한다.

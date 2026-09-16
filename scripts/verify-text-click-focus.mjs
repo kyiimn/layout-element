@@ -11,7 +11,7 @@
  * 4. 커서가 유효 source offset에 설정 (0..plainText.length)
  * 5. 다른 paragraph 클릭 → 포커스 이동 + 이전 포커스 해제
  *
- * 입력 수단: CDP 신뢰 이벤트(page.mouse.*) — 인터랙션 레이어(INTERACTION_LAYER.md)
+ * 입력 수단: CDP 신뢰 이벤트(page.mouse.*) — 인터랙션 레이어(EDITING_TEXT.md §5.0)
  * 계약 하의 실제 사용자 경로다. 합성 dispatchEvent(span 직접 타깃)는 레이어 계약
  * 밖의 입력이므로 사용하지 않는다.
  *
