@@ -4421,12 +4421,11 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
         // walk 공간 = plain 공간 (endOffset은 \n 위치) — walk의 startOffset으로
         // 대상 오프셋이 이 라인 이전인지 판정한다.
         if (plainOffset < range.startOffset) return shift;
-        if (range.endOfBlock && plainOffset > range.startOffset) {
-          // 대상 오프셋이 이 endOfBlock 라인의 \n 이후면 이 라인의 \n이
-          // cc 공간에서 소비되지 않아 보정 대상이다.
-          // range.endOffset은 프레임 로컬(0 = contentFrom 글자)이므로
-          // plain[] 절대 인덱싱에는 contentFrom을 더해야 한다.
-          // 비-스레드 문단(contentFrom=0)에서는 항등이므로 기존 동작 유지.
+        // 이 라인의 \n은 대상 오프셋이 그 \n **엄격히 이후**일 때만 보정한다 —
+        // 라인 내부(startOffset < plainOffset ≤ endOffset)는 \n을 아직 지나치지
+        // 않았다. startOffset 게이트면 라인 내부 전체 +1 보정 → getCharRect가
+        // 한 글자 뒤 rect를 반환 (엔터 라인 커서 1글자 뒤 그림 결함).
+        if (range.endOfBlock && plainOffset > range.endOffset) {
           const absIdx = this._contentFrom + range.endOffset;
           if (absIdx < plain.length && plain[absIdx] === '\n') {
             shift++;
