@@ -486,6 +486,24 @@ Node에서도 검증한다.
   이미 엔진에 위임하므로(mapper:563 → engine.getOffsetFromPoint) 오늘
   동작한다. 단계 2 산출물로 즉시 출하 가능하며, 단계 3은 그 후
   비-포커스 클릭 매핑을 포함해 정교화한다.
+  > ⚠️ **정정 (2026-09-16 실측 감사 — "오늘 동작한다" 기각)** — 위 주장의
+  > 전제(엔진 히트테스트가 DOM 경로와 동등한 클릭 매핑을 제공한다)를
+  > Playwright CDP 클릭 코퍼스(DOM vs canvas 패리티 실측)로 검증한 결과
+  > **4건의 인터랙션 결함**이 확인됐다: (A) 엔진 `getOffsetFromPoint`에
+  > nearest 폴백 부재 — 캔버스 모드 빈공간(마지막 라인 뒤·문단 하단) 클릭 시
+  > 커서가 offset 0으로 폭주, (B) 히트테스트 반환 오프셋 공간 불일치(cc↔plain)
+  > — `\n` 뒤 클릭이 블록마다 +1 어긋남, (C) LSC 문서 capture dblclick이
+  > **포커스 문단도 무조건 차단** — 워드 선택이 DOM 모드까지 포함해 전역
+  > 사멸(§5.4 계약 위반), (D) 미포커스 문단 진입 시 브라우저 네이티브 focus
+  > 이동과의 경쟁으로 focused 소실(빠른 더블클릭 재현 — 근본 원인은
+  > 미포획). 결함 상세·재현 방법론·수정본(검증 후 롤백, patch 동봉):
+  > `docs/notes/CANVAS_HYBRID_INTERACTION_INVESTIGATION_2026-09-16.md`.
+  > 차기 방향(사용자 결정): 문단 단위 **투명 히트 레이어 오버레이** — 렌더
+  > 서피스(span/canvas) `pointer-events: none` + 히트 레이어가 이벤트를
+  > 단일 소유하여 모드 분기와 focus 경쟁을 구조적으로 제거.
+  > **설계 확정본: `docs/INTERACTION_LAYER.md`** (구조·행동 계약표·조용한
+  > 전환 계약·단계별 구현 계획·검증 게이트 포함 — 본 §6의 인터랙션 계약은
+  > 그 문서가 소유한다).
 - **포커스 전환 프레임의 커서 연속성**: DOM↔canvas 교체 프레임에
   `getSpanByOffset`가 null을 반환하면 커서 폴백 체인(`getLineRect`/
   `getFirstColumnRect`, controller:2554-2589)도 DOM 기반이므로 커서가

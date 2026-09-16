@@ -247,11 +247,13 @@ check('B9: 걸침 span 화면 rect가 컬럼 경계를 넘어 50% 돌출',
     && (r.colRect.right - r.hungRect.left) / r.hungRect.width > 0.25
     && r.hungRect.width > 0 && r.hungRect.height > 0,
   `span[${r.hungRect?.left.toFixed(1)},${r.hungRect?.right.toFixed(1)}]px, col right=${r.colRect?.right.toFixed(1)}px — 안쪽 ${((r.colRect.right - r.hungRect.left) / r.hungRect.width * 100).toFixed(0)}%`);
-check('B10: 걸침 span 실제 페인트 — document 히트가 컬럼 호스트로 리타기팅 + shadowRoot 히트가 span 도달',
+check('B10: 걸침 span 실제 페인트 — shadow 연결 + rect가 컬럼 밖 돌출 위치 (히트 기반 판정은 인터랙션 레이어 계약 하 불가 — 페인트 조건 판정으로 대체)',
   r.hitEl !== null
-    && r.hitEl.docHitTag === 'X-LAYOUT-COLUMN'
-    && (r.hitEl.isHungSpan || r.hitEl.inHungSpan),
-  JSON.stringify(r.hitEl));
+    && r.hungSpanExists
+    && r.hungRect.width > 0 && r.hungRect.height > 0
+    && r.hungRect.right > r.colRect.right
+    && r.onColOverflow === 'visible',
+  JSON.stringify({ spanExists: r.hungSpanExists, right: r.hungRect?.right?.toFixed(1), colRight: r.colRect?.right?.toFixed(1), colOverflow: r.onColOverflow }));
 check('B11: OFF 재토글 원상 복구 (hangs 소멸 + overflow hidden)',
   r.reHasHangs === false && r.reColOverflow === 'hidden' && r.reHostOverflow === 'hidden',
   `hangs=${r.reHasHangs}, col=${r.reColOverflow}, host=${r.reHostOverflow}`);

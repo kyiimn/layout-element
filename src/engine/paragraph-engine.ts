@@ -3961,11 +3961,58 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   /**
    * mm 좌표에 가장 가까운 source offset을 반환한다.
    *
+   * 2단계 조회다:
+   * 1. **strict containment** — 클릭 지점이 컬럼/라인/파트 히트 범위(걸침 돌출
+   *    포함) 안에 있을 때 정확한 글자 중심 매핑을 반환한다. 기존 동작 그대로다.
+   * 2. **nearest 폴백** — strict가 놓친 지점(라인 사이 행간, 마지막 라인 뒤
+   *    여백, 마지막 라인 파트 우측 빈 공간, 문단 하단 여백)에서 DOM 경로
+   *    (`getCharOffsetFromPoint`의 라인 밴드 중심 거리 스냅)와 동일한
+   *    사용자 경험을 제공한다. 캔버스 모드 문단은 span 트리가 없어 이 엔진
+   *    쿼리가 유일한 클릭 매핑 경로이므로, 폴백 부재는 빈 공간 클릭 시
+   *    커서가 offset 0으로 폭주하는 UX 결함이 된다 (실측: DOM nearest=31,
+   *    캔버스 strict=null → 커서 0).
+   *
+   * 폴백 규칙 (DOM `getCharOffsetFromPoint` 시맨틱 재현):
+   * - x는 먼저 컬럼 히트 범위로 클램프(걸침 돌출 포함), y는 **visible 라인
+   *   밴드**로 클램프한다 — 오버플로 라인은 DOM이 `display:none`(span 부재),
+   *   canvas가 드로잉 생략이므로 매핑 대상이 아니다. 문단 높이 위·아래는
+   *   각각 첫/마지막 visible 라인으로 스냅한다.
+   * - 스냅된 라인의 파트들 중 클램프된 x를 히트하는 파트가 있으면 그 파트의
+   *   글자 중심 매핑을 반환하고, 없으면 라인 끝(마지막 파트의 stripEnd) 또는
+   *   라인 시작(첫 파트의 stripStart)에 x 위치가 따라 배치된다.
+   * - 빈 라인(파트 없음/내용 없음)은 라인 시작 offset을 반환한다 (DOM 동일).
+   * - 컨텐츠가 전혀 없는 문단은 null을 유지한다 — 클릭으로 커서를 놓을
+   *   곳이 없다.
+   *
    * @param xMm - 지면 기준 절대 X (mm)
    * @param yMm - 지면 기준 절대 Y (mm)
    * @returns `{ textOffset: number }` 또는 null
+   * @throws 없음
+   * @example
+   * ```ts
+   * const model = ParagraphEngine.create({ content: "가나다라", ... });
+   * model.layoutStructure(); model.layoutText();
+   * // 마지막 라인 뒤 하단 여백 클릭 → DOM과 동일하게 마지막 visible 글자 뒤
+   * model.getOffsetFromPoint(absLeft + 10, absTop + 999); // { textOffset: 4 }
+   * ```
    */
   public getOffsetFromPoint(xMm: number, yMm: number): CursorPosition | null {
+    const strict = this._getOffsetFromPointStrict(xMm, yMm);
+    const ccOffset = strict !== null ? strict.textOffset : this._getOffsetFromPointNearest(xMm, yMm)?.textOffset;
+    if (ccOffset === undefined) return null;
+    return { textOffset: this._ccOffsetToPlain(ccOffset) };
+  }
+
+  /**
+   * strict containment 히트테스트 — 컬럼/라인/파트 밴드 내부 클릭의 정확 매핑.
+   * `getOffsetFromPoint`의 1단계. 기존 로직에서 분리만 했다 (동작 byte-identical).
+   *
+   * @param xMm - 지면 기준 절대 X (mm)
+   * @param yMm - 지면 기준 절대 Y (mm)
+   * @returns `{ textOffset: number }` 또는 null
+   * @throws 없음
+   */
+  private _getOffsetFromPointStrict(xMm: number, yMm: number): CursorPosition | null {
     const relX = xMm - this._data.parentAbsRect.absLeft;
     const relY = yMm - this._data.parentAbsRect.absTop;
 
@@ -4077,6 +4124,214 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   }
 
   /**
+   * nearest 히트테스트 폴백 — strict containment가 놓친 지점(행간, 라인 뒤
+   * 여백, 문단 하단)의 클릭을 DOM 경로와 동일한 "가장 가까운 텍스트 위치"로
+   * 매핑한다. `getOffsetFromPoint`의 2단계 (캔버스 모드 유일 경로).
+   *
+   * DOM `getCharOffsetFromPoint` 시맨틱 재현:
+   * 1. x 컬럼 스냅 — 컬럼 히트 범위(걸침 돌출 포함) 밖의 x는 가장 가까운
+   *    컬럼으로 클램프한다. 컬럼 사이 gap은 **오른쪽 컬럼이 우선**이다
+   *    (DOM 루프의 `dist < bestDist` 동률 유지 규칙과 동일).
+   * 2. y visible 라인 스냅 — visible 라인 밴드 중 중심 거리가 가장 가까운
+   *    라인으로 클램프한다. 오버플로 라인은 매핑 대상에서 제외한다 (DOM
+   *    `display:none`·canvas 드로잉 생략과 정합).
+   * 3. 라인 내 x 매핑 — 스냅된 라인의 파트들에서 strict와 동일한 글자 중심
+   *    규칙으로 offset을 산출한다. 파트 히트 범위 밖(파트 우측 빈 공간,
+   *    leading 영역)이면 라인의 마지막/첫 배치 offset 경계로 클램프한다.
+   *
+   * 컨텐츠가 전혀 없는 문단(첫 visible 라인도 배치 내용 없음)은 null —
+   * DOM 경로도 span이 없어 null을 반환하는 지점이다.
+   *
+   * @param xMm - 지면 기준 절대 X (mm)
+   * @param yMm - 지면 기준 절대 Y (mm)
+   * @returns `{ textOffset: number }` 또는 null
+   * @throws 없음
+   * @example
+   * ```ts
+   * // "가나다" (한 라인) + 클릭이 파트 우측 10mm 빈 공간 → 라인 끝 3
+   * model.getOffsetFromPoint(absLeft + partRight + 10, absTop + lineH / 2);
+   * // { textOffset: 3 }
+   * ```
+   */
+  private _getOffsetFromPointNearest(xMm: number, yMm: number): CursorPosition | null {
+    if (this._columnContents.length === 0) return null;
+    const relX = xMm - this._data.parentAbsRect.absLeft;
+    const relY = yMm - this._data.parentAbsRect.absTop;
+
+    // ── 1. x 컬럼 스냅 (DOM getCharOffsetFromPoint 컬럼 선택 규칙) ──
+    const hangExtents = this._computeHangExtents();
+    let columnIdx = -1;
+    let columnLeftMm = 0;
+    let bestDist = Infinity;
+    for (let c = 0; c < this._columnWidths.length; c++) {
+      const xStart = this.columnLeftOffset(c);
+      const xEnd = xStart + this._columnWidths[c];
+      const isLastColumn = c === this._columnWidths.length - 1;
+      const ext = hangExtents[c] ?? { left: 0, right: 0 };
+      // strict와 동일 히트 범위(걸침 포함)로 포함 판정 우선, 밖이면 거리 계산
+      if (relX >= xStart - ext.left && (isLastColumn ? relX <= xEnd + ext.right : relX < xEnd + ext.right)) {
+        columnIdx = c;
+        columnLeftMm = xStart;
+        bestDist = -1; // 포함 — 이후 컬럼은 거리 무관 대체 금지
+        break;
+      }
+      const dist = relX < xStart ? xStart - relX : relX - xEnd;
+      if (dist < bestDist) {
+        bestDist = dist;
+        columnIdx = c;
+        columnLeftMm = xStart;
+      }
+    }
+    if (columnIdx < 0) return null;
+    const column = this._columnContents[columnIdx];
+    if (!column || column.length === 0) return null;
+
+    // ── 2. y visible 라인 스냅 ──
+    const baseFontSizeMm = this.fontSize;
+    const columnHeightMm = this._inheritStyle?.parentHeight ?? 0;
+    const effectiveColumnHeightMm = columnHeightMm > 0
+      ? columnHeightMm + (this._lineHeight - baseFontSizeMm)
+      : 0;
+    const alignOffsetMm = this._computeAlignOffsetMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm);
+
+    // visible 라인 판별 — renderText/column.element의 overflow 판정과 동일 산식:
+    // 누적 높이 + lineHeight > effectiveColumnHeight + 1e-6 이면 overflow
+    let lineIdx = -1;
+    let bestLineDist = Infinity;
+    let cumulativeTopMm = 0;
+    for (let li = 0; li < column.length; li++) {
+      const lineH = column[li]?.lineHeight ?? this._lineHeight;
+      const yStart = alignOffsetMm + cumulativeTopMm;
+      const yEnd = yStart + lineH;
+      const isOverflow = effectiveColumnHeightMm > 0 && cumulativeTopMm + lineH > effectiveColumnHeightMm + 1e-6;
+      cumulativeTopMm += lineH;
+      if (isOverflow) continue; // 오버플로 라인은 매핑 대상 아님 (DOM도 span 부재)
+      const center = (yStart + yEnd) / 2;
+      const dist = Math.abs(relY - center);
+      if (dist < bestLineDist) {
+        bestLineDist = dist;
+        lineIdx = li;
+      }
+    }
+    if (lineIdx < 0) return null;
+    const line = column[lineIdx];
+
+    // ── 3. 라인 내 x 매핑 — 파트 히트(걸침 포함) → 글자 중심, 밖 → 경계 클램프 ──
+    const relLineX = relX - columnLeftMm;
+
+    // 3a. 파트 히트 범위(strict와 동일 확장) 안이면 글자 중심 규칙
+    let globalOffset = 0;
+    for (let ci = 0; ci < this._columnContents.length; ci++) {
+      const col = this._columnContents[ci];
+      for (let li = 0; li < col.length; li++) {
+        const ln = col[li];
+        for (let p = 0; p < ln.parts.length; p++) {
+          const part = ln.parts[p];
+          if (part.content.length === 0) continue;
+
+          if (ci === columnIdx && li === lineIdx) {
+            const inPart = this._offsetInPartFromX(part, ln, p, relLineX);
+            if (inPart !== null) {
+              return { textOffset: globalOffset + inPart };
+            }
+          }
+          globalOffset += part.content.length;
+        }
+      }
+    }
+
+    // 3b. 파트 밖 — 타깃 라인의 첫 파트 시작점/마지막 파트 끝점 기준 경계 클램프.
+    // 파트가 전부 빈 라인이면 라인 시작 offset (DOM 빈 라인 규칙).
+    let lineStartOffset = 0;
+    for (let ci = 0; ci < this._columnContents.length; ci++) {
+      const col = this._columnContents[ci];
+      for (let li = 0; li < col.length; li++) {
+        if (ci === columnIdx && li === lineIdx) continue;
+        for (const part of col[li].parts) lineStartOffset += part.content.length;
+      }
+    }
+    let firstPartLeft = Infinity;
+    let lastPartRight = -Infinity;
+    let lastPartStartOffset = 0;
+    let lastPartStripEnd = 0;
+    let accumulated = 0;
+    for (let p = 0; p < line.parts.length; p++) {
+      const part = line.parts[p];
+      if (part.content.length === 0) continue;
+      const { stripEnd } = this._computeStripRange(part, line, p);
+      firstPartLeft = Math.min(firstPartLeft, part.left);
+      lastPartRight = Math.max(lastPartRight, part.left + part.width);
+      lastPartStartOffset = accumulated;
+      lastPartStripEnd = stripEnd;
+      accumulated += part.content.length;
+    }
+    if (firstPartLeft === Infinity) {
+      return { textOffset: lineStartOffset };
+    }
+    if (relLineX >= lastPartRight) {
+      return { textOffset: lineStartOffset + lastPartStartOffset + lastPartStripEnd };
+    }
+    return { textOffset: lineStartOffset };
+  }
+
+  /**
+   * 파트 히트 범위(걸침 돌출 포함) 안의 x를 글자 중심 규칙으로 파트 내
+   * offset에 매핑한다. `_getOffsetFromPointNearest` 3a 단계가 소비한다 —
+   * strict 히트테스트의 파트 내 매핑 로직과 동일하다 (걸침 확장 포함).
+   * 반환값은 cc 공간(파트 합산)의 파트 시작 기준 offset이므로 호출자가
+   * 파트 배치 시작 global offset을 가산해야 한다.
+   *
+   * @param part - 배치 파트
+   * @param line - 소속 라인
+   * @param partIdx - 라인 내 파트 인덱스
+   * @param relLineX - 컬럼 기준 x (mm)
+   * @returns 파트 내 offset 또는 null (히트 범위 밖)
+   * @throws 없음
+   */
+  private _offsetInPartFromX(part: TextPartData, line: TextLineData, partIdx: number, relLineX: number): number | null {
+    const { stripStart, stripEnd } = this._computeStripRange(part, line, partIdx);
+    const hangs = part.hangs;
+    let hangLeftMm = 0;
+    let hangRightMm = 0;
+    if (hangs !== undefined) {
+      if (hangs[stripStart] === "start") {
+        hangLeftMm = this.getCharWidths(part.content[stripStart]!, part.inlineStyles?.[stripStart]).swidth;
+      }
+      let firstHangOfRun = true;
+      for (let k = stripEnd - 1; k >= stripStart && hangs[k] === "end"; k--) {
+        const w = this.getCharWidths(part.content[k]!, part.inlineStyles?.[k]).swidth;
+        hangRightMm += firstHangOfRun ? w * 0.5 : w;
+        firstHangOfRun = false;
+      }
+    }
+    const partLeft = part.left - hangLeftMm;
+    const partRight = part.left + part.width + hangRightMm;
+    if (relLineX < partLeft || relLineX > partRight) return null;
+
+    const charOffsets = part.charOffsets;
+    if (!charOffsets || charOffsets.length === 0) return null;
+
+    const partRelX = relLineX - part.left;
+    let offsetInPart = 0;
+    for (let i = 0; i < charOffsets.length; i++) {
+      const rawIdx = stripStart + i;
+      const hang = hangs?.[rawIdx];
+      const charRight = hang !== undefined
+        ? charOffsets[i] + this.getCharWidths(part.content[rawIdx]!, part.inlineStyles?.[rawIdx]).swidth
+        : i + 1 < charOffsets.length
+          ? charOffsets[i + 1]
+          : part.width;
+      const charCenter = (charOffsets[i] + charRight) / 2;
+      if (partRelX < charCenter) {
+        offsetInPart = i;
+        break;
+      }
+      offsetInPart = i + 1;
+    }
+    return stripStart + offsetInPart;
+  }
+
+  /**
    * 특정 source offset의 커서 배치 정보를 반환한다.
    *
    * 라인 소속 판정은 `cursorLineRanges`(엔진 라인 경계 walk 단일 소스,
@@ -4157,6 +4412,69 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       }
     }
     return shift;
+  }
+
+  /**
+   * columnContents(cc) 공간 오프셋을 plain 공간 오프셋으로 변환한다 —
+   * `_ccShiftFor`의 역함수. cc 워크는 endOfBlock 라인의 `\n`을 소비하지
+   * 않으므로, cc offset이 어떤 `\n`을 "지나쳤는지"를 라인별 cc 누적
+   * 길이와 비교해 보정한다.
+   *
+   * 히트테스트(`getOffsetFromPoint`)의 반환값은 파트 합산(cc) 공간이지만
+   * 편집 커서 계약은 plain 공간이다 — `getCharRect` 입력이 plain(내부에서
+   * `_ccShiftFor`로 cc 보정)인 것과 대칭을 이루어, 매핑 결과도 plain으로
+   * 정규화해야 클릭→커서가 어긋나지 않는다 (멀티블록 문단에서 `\n`마다
+   * +1 어긋남 — 실측: plain 13 클릭 → cc 12 매핑).
+   *
+   * @param ccOffset - cc 공간(파트 합산) 오프셋
+   * @returns plain 공간 오프셋
+   * @throws 없음
+   * @example
+   * ```ts
+   * // "가나다\n라마바" — cc: "가나다라마바"(0..5), plain: 0..6
+   * model._ccOffsetToPlain(3); // 3 ("라" 앞 — 첫 블록 내부)
+   * model._ccOffsetToPlain(5); // 6 ("바" 뒤 = 두 번째 \n 지나침)
+   * ```
+   */
+  private _ccOffsetToPlain(ccOffset: number): number {
+    const plain = this.plainText;
+    if (plain.indexOf('\n') === -1) return ccOffset;
+    let shift = 0;
+    let acc = 0;
+    for (const column of this._columnContents) {
+      for (const line of column) {
+        const lineLen = line.parts.reduce((a, part) => a + part.content.length, 0);
+        const ccEnd = acc + lineLen;
+        if (line.endOfBlock) {
+          // 이 라인의 \n 위치(plain 로컬) — walk endOffset과 동일 규칙.
+          const newlinePlainIdx = this._endOfBlockNewlinePlainIdx(acc, lineLen, shift);
+          if (newlinePlainIdx !== null && ccOffset >= ccEnd) {
+            shift++;
+          } else if (newlinePlainIdx === null && ccOffset >= ccEnd) {
+            // \n이 없는 endOfBlock(텍스트 끝) — 보정 없음
+          }
+        }
+        acc = ccEnd;
+      }
+    }
+    return ccOffset + shift;
+  }
+
+  /**
+   * endOfBlock 라인의 `\n` plain 인덱스를 조회한다. cc 누적값과 지나친
+   * `\n` 수(shift)에서 plain 인덱스를 복원한다.
+   *
+   * @param accLine - 이 라인의 cc 시작(누적 배치 길이)
+   * @param lineLen - 이 라인의 cc 길이(파트 합산)
+   * @param shift - 이 라인 이전에 지나친 `\n` 수
+   * @returns `\n`의 plain 인덱스 또는 null (`\n`이 없는 endOfBlock)
+   * @throws 없음
+   */
+  private _endOfBlockNewlinePlainIdx(accLine: number, lineLen: number, shift: number): number | null {
+    const plain = this.plainText;
+    // 라인의 cc 끝에 shift를 더하면 plain 공간에서의 라인 끝(\n 위치)이다
+    const candidate = accLine + lineLen + shift;
+    return candidate < plain.length && plain[candidate] === '\n' ? candidate : null;
   }
 
   /**

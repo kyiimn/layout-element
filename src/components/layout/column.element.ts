@@ -95,6 +95,13 @@ export class LayoutColumnElement extends HTMLElement {
   private _index?: number;
   private _shadowRoot: ShadowRoot;
   private _cachedColStyleKey: string = '';
+
+  /**
+   * 히트 불가 여부 — 인터랙션 레이어 계약(INTERACTION_LAYER.md §3.1)에서
+   * 소유자(paragraph)가 설정한다. `true`면 column shadow 전체(line/part/span)가
+   * 히트 테스트에서 제외되어 마우스 이벤트가 문단 히트 레이어로 수렴한다.
+   */
+  private _pointerEventsNone: boolean = false;
   /** 직전 renderText에서 실제 스타일이 재적용된 span 수 (postRender 지연 판정용). */
   private _lastRestyledCount: number = 0;
 
@@ -718,6 +725,14 @@ export class LayoutColumnElement extends HTMLElement {
       const rule = styleEl.sheet.cssRules[0] as CSSStyleRule;
       rule.style.cssText = '';
       Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(rule.style, colStyle);
+      // 인터랙션 레이어 계약(INTERACTION_LAYER.md §3.1): 렌더 서피스는 표시
+      // 전용 — pointer-events는 상속되지 않아 `:host`만으로는 불충분하며,
+      // shadow 내부의 line/part/span 전부를 무전력화해야 히트가 문단 레이어로
+      // 수렴한다.
+      if (this._pointerEventsNone) {
+        styleEl.sheet.insertRule(':host { pointer-events: none; }', 1);
+        styleEl.sheet.insertRule('* { pointer-events: none; }', 2);
+      }
     }
 
     // Remove data-temporary spans (created by TextEditController) before collecting existing lines
@@ -998,6 +1013,40 @@ export class LayoutColumnElement extends HTMLElement {
   get index() { return this._index; }
   get zIndex() { return 0; }
   get type() { return 'column' as const; }
+
+  /**
+   * 히트 불가 여부를 설정한다 — 인터랙션 레이어 계약(INTERACTION_LAYER.md
+   * §3.1). 토글 시 스타일 캐시를 무효화해 다음 renderText에서 rule을
+   * 재반영한다.
+   *
+   * @param value - true면 column shadow 전체 히트 불가
+   */
+  set pointerEventsNone(value: boolean) {
+    if (this._pointerEventsNone === value) return;
+    this._pointerEventsNone = value;
+    this._cachedColStyleKey = '';
+    // 스타일 재생성이 다음 renderText에서 일어나지만, 토글 즉시 반영이 필요한
+    // 경우를 위해 연결 상태에서 직접 재적용한다.
+    const styleEl = this._shadowRoot?.querySelector<HTMLStyleElement>(`style#${HOST_STYLE_ID}`);
+    if (styleEl?.sheet) {
+      const hasRule = Array.from(styleEl.sheet.cssRules).some(
+        (r): r is CSSStyleRule => r instanceof CSSStyleRule && r.selectorText === '*',
+      );
+      if (value && !hasRule) {
+        styleEl.sheet.insertRule(':host { pointer-events: none; }', 1);
+        styleEl.sheet.insertRule('* { pointer-events: none; }', 2);
+      } else if (!value) {
+        for (let i = styleEl.sheet.cssRules.length - 1; i >= 0; i--) {
+          const r = styleEl.sheet.cssRules[i];
+          if (r instanceof CSSStyleRule && (r.selectorText === '*' || r.selectorText === ':host')) {
+            if (r.style.pointerEvents === 'none') styleEl.sheet.deleteRule(i);
+          }
+        }
+      }
+    }
+  }
+
+  get pointerEventsNone(): boolean { return this._pointerEventsNone; }
 
   /**
    * 직전 renderText에서 스타일이 재적용된 span 수.

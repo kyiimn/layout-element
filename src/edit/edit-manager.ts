@@ -1194,6 +1194,13 @@ export class EditManager {
 
     let controller = this._findControllerByParagraph(paragraph);
     if (!controller) {
+      // 컨트롤러 인덱스(Set)에 없어도 문단에 실제 연결된 컨트롤러가 있으면
+      // 그것을 소유한다 — destroy/재생성은 편집 세션(IME 조합·pending 스타일·
+      // 커서)을 파괴하고 네이티브 blur를 유발한다 (실측: 미포커스 문단 빠른
+      // dblclick에서 focused 소실 — 인덱스 누락 판정이 이 경로를 탔다).
+      controller = paragraph.editController;
+    }
+    if (!controller) {
       paragraph.editableText = false;
       paragraph.editableText = true;
       controller = this._findControllerByParagraph(paragraph);

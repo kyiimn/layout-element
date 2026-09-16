@@ -50,6 +50,12 @@ export class TextEditController {
 
   private _cursorModel: CursorModel = { offset: 0, bias: 'start', selection: null };
 
+  /**
+   * 마우스 리스너 등록 대상 — 생성 시점 히트 표면 스냅샷 (레이어 또는 호스트).
+   * destroy()가 동일 대상을 해제해야 리스너가 누출되지 않는다.
+   */
+  private _interactionTarget: HTMLElement | null = null;
+
 
   private _handleClick: (event: MouseEvent) => void;
   private _handleFocus: () => void;
@@ -146,9 +152,15 @@ export class TextEditController {
     shadowRoot.appendChild(this._cursorEl);
     shadowRoot.appendChild(this._selectionEl);
 
-    paragraph.addEventListener("click", this._handleClick);
-    paragraph.addEventListener("mousedown", this._handleMouseDown);
-    paragraph.addEventListener("dblclick", this._handleDoubleClick);
+    // 인터랙션 레이어 계약(INTERACTION_LAYER.md §3.2): 레이어 활성 문단은
+    // 레이어가 유일한 마우스 히트 표면이므로 컨트롤러 리스너도 레이어에
+    // 등록한다 — 타깃이 렌더 모드와 무관하게 고정된다(조용한 전환 계약).
+    // 레이어 미활성이면 기존 동작(호스트 버블 등록)을 유지한다.
+    this._interactionTarget =
+      (paragraph.interactionLayerElement ?? paragraph) as HTMLElement;
+    this._interactionTarget.addEventListener("click", this._handleClick);
+    this._interactionTarget.addEventListener("mousedown", this._handleMouseDown);
+    this._interactionTarget.addEventListener("dblclick", this._handleDoubleClick);
     document.addEventListener("mouseup", this._handleMouseUp);
 
     this._textarea.addEventListener("focus", this._handleFocus);
@@ -312,14 +324,40 @@ export class TextEditController {
   }
 
   /**
+   * 마우스 리스너 등록 대상을 현재 히트 표면으로 재동기화한다 —
+   * 레이어 토글(paragraph.interactionLayer 세터)이 소비한다. 컨트롤러 수명과
+   * 독립적으로 토글될 수 있으므로 생성 시점 스냅샷만으로는 불충분하다.
+   *
+   * @returns void
+   * @throws 없음
+   */
+  retargetInteractionLayer(): void {
+    const next =
+      (this._paragraph.interactionLayerElement ?? this._paragraph) as HTMLElement;
+    if (next === this._interactionTarget) return;
+    if (this._interactionTarget) {
+      this._interactionTarget.removeEventListener("click", this._handleClick);
+      this._interactionTarget.removeEventListener("mousedown", this._handleMouseDown);
+      this._interactionTarget.removeEventListener("dblclick", this._handleDoubleClick);
+    }
+    this._interactionTarget = next;
+    next.addEventListener("click", this._handleClick);
+    next.addEventListener("mousedown", this._handleMouseDown);
+    next.addEventListener("dblclick", this._handleDoubleClick);
+  }
+
+  /**
    * 편집기를 제거하고 모든 이벤트 리스너를 해제한다.
    */
   destroy(): void {
     this._manager._unregister(this);
 
-    this._paragraph.removeEventListener("click", this._handleClick);
-    this._paragraph.removeEventListener("mousedown", this._handleMouseDown);
-    this._paragraph.removeEventListener("dblclick", this._handleDoubleClick);
+    // 등록 대상은 생성 시점의 히트 표면(레이어 또는 호스트)과 동일해야 한다 —
+    // 레이어 토글은 컨트롤러 수명과 독립적으로 일어날 수 있으므로 생성 시점
+    // 스냅샷을 필드로 보관한다.
+    (this._interactionTarget ?? this._paragraph).removeEventListener("click", this._handleClick);
+    (this._interactionTarget ?? this._paragraph).removeEventListener("mousedown", this._handleMouseDown);
+    (this._interactionTarget ?? this._paragraph).removeEventListener("dblclick", this._handleDoubleClick);
     document.removeEventListener("mouseup", this._handleMouseUp);
     document.removeEventListener("mousemove", this._handleMouseMove);
 
@@ -599,6 +637,11 @@ export class TextEditController {
   }
 
   private _getSourceOffsetFromEvent(event: MouseEvent): number | null {
+    // 인터랙션 레이어 계약(INTERACTION_LAYER.md §4): 레이어 활성 문단은 렌더
+    // 서피스가 pointer-events: none이라 span이 히트될 수 없다 — 전 클릭이
+    // 엔진 매핑(getNearestOffsetFromPoint)으로 단일화된다.
+    if (this._interactionTarget !== this._paragraph) return null;
+
     const path = event.composedPath();
     let targetSpan: HTMLSpanElement | null = null;
 
@@ -767,7 +810,13 @@ export class TextEditController {
   private _onDoubleClick(event: MouseEvent): void {
     event.preventDefault();
 
-    const sourceOffset = this._getSourceOffsetFromEvent(event);
+    let sourceOffset = this._getSourceOffsetFromEvent(event);
+    // 인터랙션 레이어 경로(span 부재) 또는 빈공간 더블클릭 — 매핑을 엔진
+    // 쿼리로 폴백한다. 미포커스 진입 시퀀스에서도 워드 선택이 성립한다.
+    if (sourceOffset === null) {
+      const nearest = this._mapper.getNearestOffsetFromPoint(event.clientX, event.clientY);
+      sourceOffset = nearest ? nearest.textOffset : null;
+    }
     if (sourceOffset === null) return;
 
     const model = this._paragraph.model;

@@ -615,12 +615,16 @@ export class TextEditCoordinateMapper {
   }
 
   /**
-   * 이 문단이 canvas 렌더 모드인지 판정한다 — span 트리가 없으므로
-   * span 순회 기반 API(getCharOffsetFromPoint 등)는 엔진 쿼리로 분기한다.
+   * 이 문단이 엔진 쿼리 매핑 경로를 써야 하는지 판정한다 — canvas 렌더 모드
+   * 또는 인터랙션 레이어 활성(INTERACTION_LAYER.md §4: 레이어 문단은 렌더
+   * 모드와 무관하게 span 히트가 없어 엔진 쿼리 단일 경로다).
    */
   private _isCanvasMode(): boolean {
-    const el = this._paragraph as unknown as { renderMode?: 'dom' | 'canvas' };
-    return el.renderMode === 'canvas';
+    const el = this._paragraph as unknown as {
+      renderMode?: 'dom' | 'canvas';
+      interactionLayer?: boolean;
+    };
+    return el.renderMode === 'canvas' || el.interactionLayer === true;
   }
 
   /**

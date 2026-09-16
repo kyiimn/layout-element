@@ -46,6 +46,7 @@
 | `verify-remount-canvas.mjs` | 정합성 (브라우저) | 가상화 재부착 × canvas 렌더 모드 — 재부착(unpark) 문단 canvas 기본값 유지 + 하이브리드 계약(포커스→즉시 DOM 복귀, 타이핑 커밋, blur→canvas 복귀) + 커서 저장·복원. 배경 결함: 포커스 전환이 render() 게이트 입력을 바꿔도 렌더가 예약되지 않아 재부착 문단 포커스 시 canvas에 머물러 편집 불가 — `_onFocus`에서 canvas 문단 포커스 진입 시 DOM 복귀 렌더 예약으로 수정 | ALL PASS (9항목, 서버 없으면 자동 기동) |
 | `verify-edit-manager-introspect.mjs` | 정합성 (브라우저) | EditManager introspect 로직 핀 — placeGun 상태 머신(load/unload/reorder/remove/pause × getter × placeGunChange 페이로드)/reorder RangeError 경계/unload 거듭 호출 이벤트 횟수/threadFrameCoverage 소속 판정(coverage 내부 이관 없음/경계점 방향 편입/클램프). **edit-manager-introspect 추출 전후 실행** | ALL PASS (22항목, 서버 없으면 자동 기동) |
 | `verify-text-click-focus.mjs` | 정합성 (브라우저) | 텍스트편집모드 클릭-포커스 — 미포커스 paragraph 단일 클릭 → 즉시 포커스 이동(focusedParagraph·text-focused 속성) + 클릭 위치 커서 설정(±1 mid-point 규칙). 더블클릭 진입 불필요 계약의 회귀 방어 | ALL PASS (4항목, 서버 없으면 자동 기동) |
+| `verify-interaction-parity.mjs` | 정합성 (브라우저) | 인터랙션 레이어 패리티(`docs/INTERACTION_LAYER.md` §8) — `interactionLayer=true` 문단이 dom/canvas 양 렌더 모드에서 동일 UX: 미포커스 클릭 진입/빈공간 nearest/빠른 dblclick(포커스 유지+워드 선택)/드래그/트리플/Shift+클릭/멀티블록 plain 매핑/레이어 pointer-events 구조. 감사 결함 A·B·C·D의 재현 시나리오를 회귀 방어로 포함 | ALL PASS (18항목, 서버 없으면 자동 기동) |
 | `verify-obfuscated.mjs` | 정합성 (빌드) | 난독화 IIFE 번들 로딩 | ALL PASS |
 | `obfuscate.mjs` | 빌드 | IIFE 번들 난독화 | build 완료 |
 

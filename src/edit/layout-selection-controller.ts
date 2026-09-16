@@ -128,6 +128,31 @@ export class LayoutSelectionController {
     if (manager.textEditMode && manager.focusedParagraph) return;
     if (event.button !== 0) return;
 
+    // 텍스트 편집 모드 진입은 mousedown에서 수행한다 — 인터랙션 레이어 계약
+    // 하의 mousedown preventDefault(레이어·컨트롤러)가 Chromium에서 click
+    // 이벤트 생성 자체를 억제하므로(실측: md+mu만 관찰, click 미생성),
+    // click 의존 진입(§2.2.1)은 사멸한다. 컨트롤러가 있는 문단은 컨트롤러의
+    // mousedown 핸들러가 focus를 수유하므로 여기서는 컨트롤러 부재 문단만
+    // 진입 처리한다(editableText=false → focusParagraph가 활성화).
+    if (manager.textEditMode && !manager.focusedParagraph) {
+      const paragraph = this._findParagraphFromEvent(event);
+      if (paragraph && manager.isParagraphEditable(paragraph)) {
+        if (!paragraph.editController) {
+          manager.focusParagraph(paragraph);
+          const controller = manager.focusedController;
+          if (controller) {
+            const offset = controller.getOffsetFromPoint(event.clientX, event.clientY);
+            if (offset !== null) {
+              controller.setCursor({ textOffset: offset });
+            }
+          }
+        }
+        // 컨트롤러가 있는 문단은 컨트롤러 mousedown 핸들러가 소유한다
+        // (버블 단계) — 이후 click 의존 처리가 필요 없다.
+        return;
+      }
+    }
+
     for (const el of event.composedPath()) {
       if (el instanceof HTMLElement && el.classList.contains('table-resize-handle')) {
         return;
@@ -137,6 +162,20 @@ export class LayoutSelectionController {
     const path = event.composedPath();
     const tableEl = path.find((el) => el instanceof LayoutTableElement) as LayoutTableElement | undefined;
     if (tableEl) {
+      // 텍스트 편집 모드에서는 셀 내부 문단 편집(텍스트 컨트롤러)이 우선이다 —
+      // 셀 드래그로 이벤트를 소유하면 stopImmediatePropagation으로 컨트롤러
+      // mousedown·focus 진입이 사멸한다 (실측: index.html 셀 내부 문단 클릭,
+      // 레이어 ON/OFF 양쪽에서 재현). 셀 블록 선택·레이블 드래그는 텍스트
+      // 편집 모드 해제 시에만 동작한다.
+      // 주의: _findParagraphFromEvent는 selectable box 검사로 셀 내부 문단을
+      // 놓칠 수 있어 composedPath에서 직접 탐색한다.
+      if (manager.textEditMode) {
+        const tdPara = path.find((el): el is LayoutParagraphElement => {
+          if (el instanceof LayoutParagraphElement) return true;
+          return el instanceof Element && el.localName === 'x-layout-paragraph';
+        });
+        if (tdPara && manager.isParagraphEditable(tdPara)) return;
+      }
       const kc = tableEl.keyboardController;
 
       const tdElForDrag = path.find((el) => el instanceof LayoutTableCellElement) as LayoutTableCellElement | undefined;
@@ -763,6 +802,12 @@ export class LayoutSelectionController {
     if (manager.textEditMode) {
       const paragraph = this._findParagraphFromEvent(event);
       if (paragraph && manager.isParagraphEditable(paragraph)) {
+        // 편집 컨트롤러가 존재하는 문단의 클릭은 컨트롤러가 소유한다
+        // (_onMouseDown/_onClick — 커서 이동·드래그, 자체 핸들러가 focus를
+        // 수유한다). 진입 경로의 focusParagraph 재호출은 컨트롤러 인덱스
+        // 불일치 시 destroy/재생성으로 편집 세션 focus를 파괴한다 (실측:
+        // 미포커스 문단 빠른 dblclick에서 focused 소실).
+        if (paragraph.editController) return;
         event.stopPropagation();
         manager.focusParagraph(paragraph);
         const controller = manager.focusedController;
@@ -841,6 +886,13 @@ export class LayoutSelectionController {
 
     const paragraph = this._findParagraphFromEvent(event);
     if (!paragraph) return;
+
+    // 편집 컨트롤러가 존재하는 문단의 dblclick은 컨트롤러가 소유한다
+    // (`TextEditController._onDoubleClick` — 워드 선택, 미포커스라도 자체
+    // 핸들러가 focus를 수유한다). capture에서 stopPropagation하면 워드 선택이
+    // 사멸한다 (실측: 미포커스 문단 빠른 dblclick에서 워드 선택 미발화).
+    // LSC 진입 경로는 컨트롤러가 없는 문단(editableText=false)만 수행한다.
+    if (paragraph.editController) return;
 
     event.stopPropagation();
     event.preventDefault();

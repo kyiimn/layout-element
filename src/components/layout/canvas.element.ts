@@ -192,6 +192,9 @@ export class LayoutCanvasElement extends HTMLElement {
 
   private _engine: ParagraphEngine | null = null;
 
+  /** 히트 가능 여부 — 인터랙션 레이어 계약(INTERACTION_LAYER.md §3.1)에서 소유자가 설정한다. */
+  private _pointerEvents: 'auto' | 'none' = 'auto';
+
   /**
    * 텍스트 드로잉 방식 (CANVAS_RENDERING.md §4.1 A안/B안).
    * - `'fillText'`(기본): 브라우저 래스터라이저에 위임 — 힌팅·서브픽셀을
@@ -244,6 +247,24 @@ export class LayoutCanvasElement extends HTMLElement {
     return this._engine;
   }
 
+  /**
+   * canvas 히트 가능 여부 — 인터랙션 레이어 계약(INTERACTION_LAYER.md §3.1)의
+   * 표시 전용화. `'none'`이면 canvas가 마우스 이벤트를 가로채지 않고 문단
+   * shadow root의 히트 레이어가 단일 소유한다(조용한 전환 계약).
+   *
+   * @param value - `'auto'`(기존 동작) 또는 `'none'`(표시 전용)
+   */
+  set pointerEvents(value: 'auto' | 'none') {
+    if (this._pointerEvents === value) return;
+    this._pointerEvents = value;
+    this._styleEl.dataset.key = '';
+    this._applyHostStyle();
+  }
+
+  get pointerEvents(): 'auto' | 'none' {
+    return this._pointerEvents;
+  }
+
   /** 텍스트 드로잉 방식 전환 — 변경 시 즉시 재페인트한다. */
   set drawMode(mode: 'fillText' | 'glyph') {
     if (this._drawMode === mode) return;
@@ -256,7 +277,7 @@ export class LayoutCanvasElement extends HTMLElement {
   }
 
   private _applyHostStyle(): void {
-    const key = JSON.stringify({ w: this.parentElement?.clientWidth ?? 0 });
+    const key = JSON.stringify({ w: this.parentElement?.clientWidth ?? 0, pe: this._pointerEvents });
     if (this._styleEl.dataset.key === key && this._styleEl.sheet && this._styleEl.sheet.cssRules.length > 0) {
       return;
     }
@@ -265,7 +286,10 @@ export class LayoutCanvasElement extends HTMLElement {
       this._styleEl.sheet.deleteRule(0);
     }
     if (this._styleEl.sheet) {
-      this._styleEl.sheet.insertRule(':host { display: block; position: relative; overflow: visible; }', 0);
+      // 인터랙션 레이어 계약(INTERACTION_LAYER.md §3.1): canvas는 표시 전용 —
+      // 히트는 문단 shadow root의 레이어가 단일 소유한다.
+      const pe = this._pointerEvents === 'none' ? ' pointer-events: none;' : '';
+      this._styleEl.sheet.insertRule(`:host { display: block; position: relative; overflow: visible;${pe} }`, 0);
     }
   }
 
