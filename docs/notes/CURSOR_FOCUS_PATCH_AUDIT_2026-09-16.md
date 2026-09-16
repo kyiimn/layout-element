@@ -292,7 +292,7 @@ paragraph 클릭 (호스트에 합류한 버블)
 > → 필요 시 코퍼스 신규 시나리오 추가 → 문서 갱신, 순서로 진행한다. `npm run build`와
 > snapshot-layout byte-identical도 리팩터링 작업의 기본 게이트다.
 
-### 후보 A — `_updateCursorPosition` 배치 리졸버 재구성 (난이도: 높음, 가치: 최대)
+### 후보 A — `_updateCursorPosition` 배치 리졸버 재구성 (난이도: 높음, 가치: 최대) — **완료 (2026-09-16 후속 세션)**
 
 - **대상**: text-edit-controller.ts `_updateCursorPosition` (§3.2의 6겹 계단).
 - **방향**: 겹3~4(same-line 가드 + default 재가드)를 **bias 소유권 판정**으로 환원 —
@@ -303,8 +303,14 @@ paragraph 클릭 (호스트에 합류한 버블)
   경로는 코퍼스 밖 시나리오. 리팩터링 전 `verify-ime.mjs`도 기준선에 포함할 것.
 - **완료 판정**: 코퍼스 전항목 동일 결과(px 좌표 상등) + tsc 클린 + 기존 주석의 결함
   서술은 계약 서술(RULES §2.9-1)으로 대체.
+- **실행 기록 (후속 세션)**: 겹3~4 → `_resolveBiasedPlacement(offset, bias)` 순수
+  리졸버 환원 + 겹5~6 → `_applyCursorFallbackPlacement` 렌더링 정책 분리 + 확정 배치
+  렌더 → `_renderCursorAtPlacement`. 겹1(optimistic span)은 렌더 정책으로 유지.
+  검증: caret-parking **37항목 ALL PASS**(px 상등) + verify-ime ALL PASS + snapshot
+  **byte-identical** + `npx tsc --noEmit` 클린. EDITING_TEXT.md §4(커서 렌더 항목)가
+  리졸버 계약으로 갱신됨.
 
-### 후보 B — cc 변환 4함수 통합 (난이도: 중간)
+### 후보 B — cc 변환 4함수 통합 (난이도: 중간) — **완료 (2026-09-16 후속 세션)**
 
 - **대상**: `_ccShiftFor` / `_ccNewlinesBefore` / `_ccOffsetToPlain` /
   `_endOfBlockNewlinePlainIdx` (§3.3).
@@ -314,8 +320,17 @@ paragraph 클릭 (호스트에 합류한 버블)
   (`gate: 'strict' | 'inclusive'`)이 계약을 대신 서술해야 한다 (RULES §2.9-2).
 - **완료 판정**: verify-caret-parking + verify-threading(115항목 — `_ccShiftFor` 계약
   시나리오 다수 포함) 동일 통과 + snapshot byte-identical.
+- **실행 기록 (후속 세션)**: `\n` 경과 판정 코어 `_ccNewlinesPassedBefore(plainOffset,
+  gate: 'inclusive' | 'strict')` 신설 — 조기 종료 게이트만 파라미터로 분기, `\n` 경과
+  판정(`endOfBlock && offset > endOffset` + `plain[contentFrom+endOffset] === '\n'`)
+  은 단일 소스. `_ccShiftFor` = inclusive, `_ccNewlinesBefore` = strict 소비자로
+  재작성 (toggle proof `@example`은 코어로 이동, 2함수 JSDoc은 게이트 계약 포인터
+  유지). `_ccOffsetToPlain`/`_endOfBlockNewlinePlainIdx`는 cc 누적/역방향 복원으로
+  walk 순회 구조가 달라 **통합 배제** — 대신 JSDoc에 코어 상호 참조 + 게이트 방향
+  계약 명시. 검증: caret-parking 37 + threading 115 + snapshot byte-identical + tsc
+  클린.
 
-### 후보 C — 매퍼 죽은 경로 실헄재거 (난이도: 낮음, 판단 필요)
+### 후보 C — 매퍼 죽은 경로 실헄재거 (난이도: 낮음, 판단 필요) — **완료 (2026-09-16 후속 세션)**
 
 - **대상**: `useEngineCoordinateQueries`(기본 true)에 의해 죽은 DOM 레거시:
   `_sourceToPlacement`/`_lineEndPlacements` 맵 + `_rebuildMappings`의 맵 구축 비용 +
@@ -325,6 +340,22 @@ paragraph 클릭 (호스트에 합류한 버블)
   runtime 토글하는 사용례가 있는지 먼저 전수 확인** (grep: `useEngineCoordinateQueries` —
   감사 시점 src 내 매핑 파일 자신 외 사용처 없음, verify 스크립트 코멘트 1건).
 - **완료 판정**: 전체 verify 스크립트 전량 통과 + 번들 크기 감소 확인.
+- **실행 기록 (후속 세션)**: 런타임 토글 사용례 전수 확인 — src/examples/scripts에서
+  **0건** (정의+가드+문서만 존재) → **플래그 완전 제거** 판정. 제거 대상:
+  `useEngineCoordinateQueries` 플래그 + `_sourceToPlacement`/`_lineEndPlacements`
+  배치 맵 + `_rebuildMappings`의 placement walk(구멍 채우기 패스 포함) +
+  `sourceOffsetFallback`/`_stripSpaces` 헬퍼. 유지 판단: `_lineRanges`/`_contentFrom`
+  (엔진 경로 소비), DOM span 순회 경로(`getCharOffsetFromPoint`/`getTextRange`의
+  `_isCanvasMode()` 거짓 분기 — `interactionLayer = false` 공개 API 계약("기존 동작
+  복원")의 서비스 대상으로 구조적으로 죽지 않음). `_rebuildMappings`는 라인 경계
+  캐시(+contentFrom 변환)만 소유로 축소. 검증: caret-parking 37 + threading 115 +
+  interaction-parity 20 + ime + click-focus + overflow-clamp 24 + pending-style 31 +
+  canvas-parity 31 + dom-diff + multicolumn + threading-browser + virtualization +
+  progressive + remount-canvas + page-reorder-parked + style-revert + engine-node 25
+  + snapshot byte-identical + tsc 클린 + obfuscated 통과. 번들: IIFE 770,232→768,149
+  (−2,083B), React 661,498→658,700 (−2,798B). 문서: EDITING_TEXT §3.5.1 전환
+  (플래그 문서 → 소거 기록), §3.3 단계 5 계약 갱신, API.md 엔진 쿼리 API 단일 경로
+  명시, PERFORMANCE.md §9 표 갱신.
 
 ### 후보 D — 문서 갱신 자동화는 하지 않는다
 
@@ -339,14 +370,14 @@ lint/CI 강제는 이 저장소의 검증 방식(수동 verify 스크립트)과 
 |---|---|
 | `npx tsc --noEmit` | 클린 (rc=0) |
 | `verify-caret-parking.mjs` | **ALL PASS (37 checks)** — End/Home/Arrow 이동×px 좌표+bias, 타이핑 귀속 [17/17b], End 주차 swidth [18], ArrowRight 소속 전환 [19/19b], 엔터 라인 getCharRect [20], 빈공간 클릭 주차 매핑 [21/21b], 말미 연속 타이핑 라인 이탈 금지 [22], scale 0.5/1.5 무관 [16] |
-| `verify-interaction-parity.mjs` | **ALL PASS (20 passed, 0 failed)** — README 기재는 18항목(기록 갱신 필요) |
+| `verify-interaction-parity.mjs` | **ALL PASS (20 passed, 0 failed)** — README 기재 18항목은 후속 세션에서 갱신 완료 |
 | `verify-text-click-focus.mjs` | ALL PASS (단일 문단 환경 — 2문단 시나리오 SKIP) |
 | `verify-overflow-cursor-clamp.mjs` | ALL PASS (24 checks) |
 | `verify-threading.mjs` | ALL PASS (115 passed) |
 
-**주의**: scripts/README.md의 caret-parking 행은 여전히 "34항목"으로 기재되어 있다
-(실제 37항목 — 4d8ef45에서 갱신 누락, README 본문 갱신은 후보 작업과 무관하게
-독립적으로 수정 가능). interaction-parity 행도 18→20항목 갱신 필요.
+**주의(해소됨)**: scripts/README.md의 caret-parking 행(34→37항목)과
+interaction-parity 행(18→20항목, S11/S12 서술 추가)은 2026-09-16 후속 세션에서
+실측 재확인(양 스크립트 ALL PASS) 후 갱신 완료.
 
 ---
 

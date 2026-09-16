@@ -907,7 +907,7 @@ blob URL의 수명은 **호스트 앱의 모듈 레벨 `imageUrlCache`**가 관�
 | 영역 | 메서드 | 문제 |
 |---|---|---|
 | `_getAllColumns()` | `EditCoordinateMapper` | 호출마다 `querySelectorAll('x-layout-column')` 수행 (`text-edit-coordinate-mapper.ts:734-736`) — 8개 호출 지점 (§10 후보) |
-| `getCharRect()` | `EditCoordinateMapper` | 호출마다 `span.getBoundingClientRect()` 수행 (엔진 쿼리 플래그 `useEngineCoordinateQueries`로 전환 가능) |
+| `getCharRect()` | `EditCoordinateMapper` | 엔진 쿼리 단일 경로로 전환 완료 (구 `useEngineCoordinateQueries` 플래그·DOM 배치 맵은 소거됨 — 2026-09-16) |
 | `getCharOffsetFromPoint()` | `EditCoordinateMapper` | binary search 내에서 span마다 `getBoundingClientRect()` 수행 |
 | `getTextRange()` | `EditCoordinateMapper` | 선택 영역 계산 시 span마다 `getBoundingClientRect()` 수행 |
 | `findVisualLineBounds()` | `EditCoordinateMapper` | Home/End 키 처리 시 span마다 `getBoundingClientRect()` 수행 |

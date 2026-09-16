@@ -1245,8 +1245,9 @@ interface ParagraphEngineData {
 - `getOffsetFromPoint(xMm, yMm)`: mm 좌표에서 가장 가까운 오프셋 반환
 - `getCursorPlacement(sourceOffset, preferLineEnd?)`: 커서 배치 정보 반환
 
-이 API는 `TextEditCoordinateMapper.useEngineCoordinateQueries = true`로 활성화 시
-브라우저 텍스트 편집에서도 사용된다 (기본값 `false`, 옵트인 기능 플래그).
+이 API는 브라우저 텍스트 편집의 단일 경로다 — `TextEditCoordinateMapper`의
+구 기능 플래그(`useEngineCoordinateQueries`)와 DOM 배치 맵은 전환 완료 후 소거되었다
+(2026-09-16, EDITING_TEXT.md §3.5.1).
 
 #### `columnContents`
 

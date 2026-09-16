@@ -326,7 +326,7 @@ flowchart LR
 2. `this._optimisticSpan = null` — 낙관적 span 참조 제거. 실제 렌더링된 span으로 대체된다.
 3. 조합 중이 아닌 경우 `textarea.value`를 `model.textContent`로 동기화.
 4. `_syncTextareaSelection()` — textarea의 선택 영역을 `_cursorModel` 상태에 맞춘다.
-5. `_updateCursorPosition()` — 커서를 새 DOM 위치에 재배치. `getCursorPlacement(offset, preferLineEnd=true)`를 통해 커서 배치 정보(`sourceOffset`, `atEndOfChar`)를 얻는다. `_sourceToPlacement` 맵은 `_rebuildMappings()`에서 모든 source offset에 대해 채워진다 — 가시 문자는 `atEndOfChar: false`, trailing space는 `atEndOfChar: true` + 누적 스페이스 폭, `\n` 위치는 `atEndOfChar: true`, 매핑 구멍(빈 줄 등)은 역방향으로 가장 가까운 placement로 채워진다. 단, `\n` 바로 다음 위치(새 라인 시작)는 line rect 폴백으로 처리된다. `endOfBlock`에서 `textContent`에 실제 `\n`이 있을 때만 `sourceOffset++`를 수행하여 phantom offset을 방지한다. **phantom end placement**: trailing space 없이 끝나는 라인의 마지막 가시 문자 다음 offset(= 다음 라인 첫 글자 offset)은 `_lineEndPlacements`에 별도 저장되며, `preferLineEnd=true`로 조회 시 우선 반환되어 커서가 라인 끝 문자의 오른쪽에 배치된다. bias가 `'start'`(다음 라인 시작 소속)이고 same-line 가드가 phantom placement의 이전 라인 참조를 검출하면 `preferLineEnd=false` 폴백으로 다음 라인 첫 글자의 왼쪽에 배치한다 (RULES §2.4 — bias가 소유권을 판정). `getCursorPlacement()`가 null을 반환하는 경우(빈 줄 시작, offset=0 등) line rect 또는 first column rect로 폴백한다. **height≈0 span(공백 문자) 처리**: `getCharRect(placement.sourceOffset)`의 `rect.height <= 1`이면 `useFallback=true`로 전환하여 `_resolveFallbackTop()`으로 커서 top을 결정한다. `_resolveFallbackTop`은 (1) 인접 가시 문자의 `rect.top`, (2) `getLineRect()`의 라인 div top, (3) span 자체 `rect.top`, (4) `getFirstColumnRect().top` 순서로 폴백한다. `rect.top - cursorHeight`를 사용하지 않는다 — 라인 끝 스페이스에서 위 라인으로 커서가 올라가는 버그를 방지.
+5. `_updateCursorPosition()` — 커서를 새 DOM 위치에 재배치. `getCursorPlacement(offset, preferLineEnd=true)`를 통해 커서 배치 정보(`sourceOffset`, `atEndOfChar`)를 얻는다. **배치 판정은 `ParagraphEngine.getCursorPlacement` 엔진 쿼리 단일 경로다** — 구 DOM 배치 맵(`_sourceToPlacement`/`_lineEndPlacements`, 매핑 구멍 채우기 패스 포함)은 엔진 쿼리 전환 완료 후 소거되었다(§3.5.1). `\n` 바로 다음 위치(새 라인 시작) 등 매핑이 없는 위치는 null을 반환해 line rect 폴백으로 처리된다. **phantom end placement**: trailing space 없이 끝나는 라인의 마지막 가시 문자 다음 offset(= 다음 라인 첫 글자 offset)은 엔진이 phantom end placement(이전 라인 마지막 가시 문자, `atEndOfChar: true`)로 반환하며, `preferLineEnd=true` 조회 시 우선 적용되어 커서가 라인 끝 문자의 오른쪽에 배치된다. bias가 `'start'`(다음 라인 시작 소속)이고 same-line 가드가 phantom placement의 이전 라인 참조를 검출하면 `preferLineEnd=false` 폴백으로 다음 라인 첫 글자의 왼쪽에 배치한다 (RULES §2.4 — bias가 소유권을 판정). `getCursorPlacement()`가 null을 반환하는 경우(빈 줄 시작, offset=0 등) line rect 또는 first column rect로 폴백한다. **height≈0 span(공백 문자) 처리**: `getCharRect(placement.sourceOffset)`의 `rect.height <= 1`이면 `useFallback=true`로 전환하여 `_resolveFallbackTop()`으로 커서 top을 결정한다. `_resolveFallbackTop`은 (1) 인접 가시 문자의 `rect.top`, (2) `getLineRect()`의 라인 div top, (3) span 자체 `rect.top`, (4) `getFirstColumnRect().top` 순서로 폴백한다. `rect.top - cursorHeight`를 사용하지 않는다 — 라인 끝 스페이스에서 위 라인으로 커서가 올라가는 버그를 방지.
 6. `_updateSelection()` — 선택 영역을 새 DOM 위치에 재배치.
 - 조합 중이면 `_applyCompositionUnderline()`로 조합 범위 span에 underline/breakline 장식(`_applyOptimisticDecorations` — 엔진 mm rect 규칙, 색상도 엔진과 동일 4단계 `firstNonEmpty` 체인) 적용. 조합이 종료된 직후면 `_clearCompositionUnderline()`로 임시 장식 div(`div[data-deco-key^="opt-"]`) 제거. CSS `text-decoration`은 사용하지 않는다 — 장식 div 기반이 엔진 mm rect 기하와 일치한다.
 8. `_wasFocused`가 true면 `textarea.focus({ preventScroll: true })`로 포커스 복원. `preventScroll: true`로 스크롤 컨테이너의 좌상단 점프를 방지한다.
@@ -454,18 +454,30 @@ type CurrentStyle = {
 };
 ```
 
-### 3.5.1 `TextEditCoordinateMapper.useEngineCoordinateQueries` (기능 플래그)
+### 3.5.1 엔진 쿼리 경로 전환 완료 (구 `useEngineCoordinateQueries` — 소거됨)
 
-`TextEditCoordinateMapper`는 정적 프로퍼티 `useEngineCoordinateQueries: boolean = false`를 가진다. 이 플래그는 `getCharRect()`의 동작 경로를 전환한다.
+`TextEditCoordinateMapper`는 CANVAS_RENDERING.md 단계 0에서 도입한 기능 플래그
+`useEngineCoordinateQueries`(정적 프로퍼티)로 `getCharRect()`/`getCursorPlacement()`의
+동작 경로를 전환했다(기본값 `false` → 2026-09-15 `true` 전환 → 2026-09-16 **플래그
+소거**). 전환 완료 후 런타임 토글 사용례가 전수 확인상 0건이었으므로(감사 후보 C),
+플래그와 DOM 레거시 배치 맵(`_sourceToPlacement`/`_lineEndPlacements`) 및 placement
+walk는 제거되었다 — `getCharRect()`/`getCursorPlacement()`는
+`ParagraphEngine` 엔진 쿼리 단일 경로다.
 
-| 값 | `getCharRect()` 동작 경로 |
+| API | 현재 경로 |
 |----|---------------------------|
-| `false` (기본값) | DOM `getBoundingClientRect()` 기반. span rect에서 paragraph rect를 빼고 `EditManager.scale`로 나누어 paragraph local coordinate(mm)를 반환. |
-| `true` | `ParagraphEngine.getCharRect()` 엔진 쿼리 기반. 엔진이 mm 단위로 직접 계산한 결과를 `ppm`으로 변환하여 반환. DOM 의존성 없음. |
+| `getCharRect()` | `ParagraphEngine.getCharRect()` 엔진 쿼리 기반. 엔진이 mm 단위로 직접 계산한 결과를 `ppm`으로 변환하여 반환. DOM 의존성 없음. |
+| `getCursorPlacement()` | `ParagraphEngine.getCursorPlacement()` 엔진 쿼리 기반 (phantom end 계약 — §6). DOM 배치 맵은 제거됨. |
+| `getOffsetFromPoint()`/`getNearestOffsetFromPoint()` | `renderMode === 'canvas'` 또는 `interactionLayer === true`(기본값)면 엔진 히트테스트(`getOffsetFromPoint`), 레이어 OFF + dom 모드면 DOM span 순회 경로. |
 
-- **기본값 `false`**: 기존 동작을 유지하여 호환성 보장.
-- **`true`로 전환 시**: `ParagraphEngine.getCharRect()`가 mm 단위로 반환한 결과를 `ppm`으로 나누어 픽셀 좌표로 변환. DOM 측정(`getBoundingClientRect`)을 거치지 않으므로 transform: scale 환경에서의 보정(`EditManager.scale`로 나누기)이 불필요.
-- **적용 범위**: 현재 `getCharRect()`에만 영향. `getTextRange()`, `getFirstColumnRect()`, `getLineRect()` 등 다른 좌표 API는 여전히 DOM 기반.
+- **제거된 것**: `useEngineCoordinateQueries` 플래그, `_sourceToPlacement`/`_lineEndPlacements`
+  배치 맵, `_rebuildMappings`의 placement walk(각 라인 parts 순회 — rebuild 비용
+  O(parts) → O(lines) 감소), `sourceOffsetFallback`/`_stripSpaces` 헬퍼.
+- **유지된 것**: `_lineRanges`(엔진 `cursorLineRanges`의 story 절대 변환 캐시 —
+  라인 소속 판정의 단일 소스), `_spanCache`/`_columnSpansCache`(DOM span 조회 캐시
+  — interactionLayer OFF + dom 모드의 span 순회 경로가 소비).
+- **mapper의 남은 책임**: 라인 경계 캐시(`_rebuildMappings` — 엔진 ranges의
+  +contentFrom 변환) + DOM span 조회. 배치(placement) 판정은 엔진이 단일 소유한다.
 
 - `anchor`는 선택이 시작된 위치, `focus`는 선택이 끝난 위치이다.
 - 역방향 드래그(아래에서 위로)라면 `anchor.textOffset > focus.textOffset`이 될 수 있다.
@@ -1307,7 +1319,7 @@ pending 스타일은 인라인 런으로 삽입되므로 `TextInlineStyle`의 14
     2. `bias === 'start'`면 `_getLogicalLineStart(offset)`으로 라인 시작 offset 계산 후 이동.
     3. 문서 시작 종료: 결과 offset과 현재 offset이 모두 0이면 Home을 무시하고 break.
     4. 착지 후 `bias = 'start'` — 이후 반복 입력은 제자리.
-  - 커서 렌더: `_updateCursorPosition`에서 `bias: 'end'`는 preferLineEnd 기본 조회(phantom end placement, 문자 오른쪽)를 유지하고, `bias: 'start'`는 same-line 가드로 placement의 라인 소속이 offset 소속과 다르면 placement를 폐기하고 default placement(또는 line rect 폴백)로 배치한다 — **커서가 bias 소속 라인에 그려지는 것이 보장된다**. crossed 미리보기(제자리에서 커서가 이웃 라인에 그려지는 현상)를 만들지 않는다 — 커서는 항상 bias 소속 라인에만 그려진다.
+  - 커서 렌더: `_updateCursorPosition`은 배치 판정을 `_resolveBiasedPlacement(offset, bias)` 순수 리졸버로 위임한다 (RULES §2.9-4 소유권 환원). 리졸버는 preferLineEnd 기본 조회(phantom end placement, 문자 오른쪽)를 수행하고 `bias: 'end'`면 그대로 반환하며, `bias: 'start'`면 placement의 라인 소속이 offset 소속과 다를 때 placement를 폐기하고 default placement로 재판정한다 (재판정도 소속 불일치면 null → line rect 폴백). **커서가 bias 소속 라인에 그려지는 것이 보장된다** — crossed 미리보기(제자리에서 커서가 이웃 라인에 그려지는 현상)를 만들지 않는다. offset 자체가 `\n` 위치(엔터 라인 경계)면 bias 'start'여도 phantom을 유지한다 — 이 위치의 소유 라인은 `\n` 라인이며 폴백하면 "엔터 라인의 마지막" 클릭·주차 계약이 깨진다. 리졸버가 확정한 placement의 렌더링은 `_renderCursorAtPlacement`가, 리졸버 null(빈 줄 시작, offset=0 등)의 폴백 체인(IME 조합 시작 → line rect → first column)은 `_applyCursorFallbackPlacement`가 소유한다.
   - `Ctrl`/`Cmd`: 문서 전체 시작/끝으로 이동 (`_findLineStart`/`_findLineEnd`), 주차 없음.
   - `Shift`: bias-blind 선택 영역 확장 (`_getLogicalLineStart`/`_getEndKeyOffset` 사용, `bias` 불변).
   - **오버플로 클램프**: plain/Shift End는 커서가 경계 offset 위에 있을 때 논리 라인이 오버플로 라인이라 그 끝(숨김 영역)을 계산할 수 있다 — 결과가 엔진 경계를 넘으면 경계로 되돌린다. `Ctrl`/`Cmd`+End는 단일 블록 텍스트에서 문서 끝 자체가 숨김 영역이므로 경계로 클램프한다 (§오버플로 라인 커서 클램프).
