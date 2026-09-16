@@ -17,6 +17,7 @@
 
 1. [빠른 시작](#빠른-시작)
 2. [Custom Elements](#custom-elements)
+   - [`<x-layout-document>`](#x-layout-document)
    - [`<x-layout-page>`](#x-layout-page)
    - [`<x-layout-box>`](#x-layout-box)
    - [`<x-layout-paragraph>`](#x-layout-paragraph)
@@ -115,6 +116,67 @@
 `customElements.define`이 호출됩니다. React 환경이 아니라면 `useLayoutElement` 훅이 없으므로
 직접 `<x-layout-page>` 마크업을 사용하세요.
 
+### `<x-layout-document>`
+
+**문서 루트 컨테이너** (다중 페이지 + 스레딩 + park/progressive 소유). 페이지 배열(`DocumentData.pages`), 문서 스레드(`threads`), 전역 스타일 기본값을 정의하고 페이지 간 텍스트 스레딩을 조율합니다. 단일 페이지 레거시 용도로는 `<x-layout-page>`를 직접 루트로 사용할 수 있다 (암묵 문서 엔진 폴백).
+
+#### Class: `LayoutDocumentElement`
+
+```ts
+class LayoutDocumentElement extends HTMLElement
+```
+
+#### 메서드
+
+| 메서드 | 시그니처 | 설명 |
+|---|---|---|
+| `layout()` | `(): void` | DOM 트리/스타일 재구성 + `DocumentEngine` 편입 + 스레드 배치. `connectedCallback`에서 자동 호출. |
+| `render()` | `(): Promise<this \| null>` | 페이지를 비동기 렌더링 (`progressive=true`면 표시 패스를 청크로 펌프). |
+| `parkPage(id)` / `unparkPage(id)` | page와 동일 계약 | 문서 소속 페이지 가상화. |
+| `flushProgressiveLayout()` | `(): void` | 시분할 표시 패스 대기열 동기 소진 (편집 진입 관문). |
+| `appendChildData(child)` | `(child: PageData): LayoutPageElement` | 페이지를 O(1) 추가 (data setter 전체 reconcile 회피). |
+| `removeChildData(id)` | `(id: string): void` | 페이지 제거 (parked 엔트리/플레이스홀더도 정리). |
+| `confirmThreadChain()` | `(): void` | 스레드 체인 재확정 (초기 로드·구조 변경 후). |
+| `requestThreadRelayout(sourceFrameId)` | `(id: string): void` | 스레드 체인 재배치 예약 (microtask 통합 — flush 중 파생 요청은 이월, E-2 계약). |
+| `hasUnsyncedThreadFrames()` | `(): boolean` | 엔진 배치 후 미동기화 프레임 존재 여부. |
+
+#### 데이터 프로퍼티
+
+| 이름 | 타입 | 단위 | 설명 |
+|---|---|---|---|
+| `data` | `DocumentData` | — | 문서 전체 갱신. `pages` 배열 + `threads` + 전역 스타일 기본값. `data` getter는 `engine.extractData`를 반환. |
+| `progressive` (set/get) | `boolean` | — | 시분할 표시 패스 (§11.4 — PERFORMANCE.md). `true`면 페이지 청크 펌프. |
+| `paragraphStyle` / `textStyle` (set) | `ParagraphStyle` / `TextStyle` | — | 문서 전역 기본 스타일 (페이지·박스에서 오버라이드). |
+| `visibleGuide` (set/get) | `boolean` | — | 가이드 컬럼 표시 토글. |
+| `threads` (get) | `ThreadData[] \| undefined` | — | 현재 스레딩 정의. |
+| `width` / `height` (get) | `number` (mm) | — | 문서 기준 용지 크기 (새 페이지 기본값). |
+| `columns` / `gap` (get) | `number \| number[]` | — | 문서 기준 컬럼 그리드 (새 페이지 기본값). |
+| `pageStart` / `spreadPages` (get) | `number` / `boolean` | — | 페이지 시작 번호 / 펼침 표시. |
+| `parkedPageIds` (get) | `string[]` | — | 분리 보관 중인 페이지 id 목록. |
+| `items` (get) | `LayoutPageElement[]` | — | 마운트된 페이지 요소 배열 (parked 제외). |
+
+#### 예제
+
+```ts
+const doc = document.createElement('x-layout-document') as LayoutDocumentElement;
+document.body.appendChild(doc);
+doc.data = {
+  width: 210, height: 297,
+  columns: 6, gap: 3,
+  paragraphStyle: { lineGap: 1.2, textAlign: 'justify' },
+  textStyle: { fontFamily: 'Myoungjo', fontSize: 4 },
+  pages: [
+    { width: 210, height: 297, columns: 6, gap: 3, paragraphStyle: {...}, textStyle: {...}, children: [...] },
+    // ...
+  ],
+  threads: [{ id: 't1', paragraphIds: ['p1', 'p2'], content: '연속 본문...' }],
+};
+```
+
+`DocumentData` 타입 상세는 `src/types/layout/document.type.ts`. 레거시 단일 페이지 입력(`PageData` 직접 주입)은 `normalizeDocumentData()`가 1원소 pages로 래핑한다.
+
+---
+
 ### `<x-layout-page>`
 
 **루트 컨테이너**. 문서 전체의 사이즈, 컬럼 그리드, 기본 스타일을 정의하고 자식 박스 트리를
@@ -155,15 +217,18 @@ class LayoutPageElement extends HTMLElement
 | `flipLayout(options)` | `(options: FlipLayoutOptions): void` | 문서 또는 지정된 박스의 **하위 요소** 배치를 좌우/상하/상하좌우 반전. 엔진의 `PageEngine.flipLayout()`을 호출하여 엔진 트리에서 직접 반전을 수행하고, 반환된 `PageData`를 `data` setter에 적용. `targetId` 지정 시 해당 박스가 root, 생략 시 문서가 root. 반전 전 편집 상태(포커스, 선택)를 해제. |
 | `parkPage(id)` | `(id: string): HTMLDivElement \| null` | 페이지 박스를 DOM에서 분리하고 보관 (DOM 가상화). `data-parked-page` 플레이스홀더로 교체. 엔진 트리에는 유지되므로 스레딩·추출·내보내기가 정상 동작. 반환된 플레이스홀더에 분리 전 footprint 크기를 지정해야 스크롤이 유지된다. |
 | `unparkPage(id)` | `(id: string): LayoutBoxElement \| null` | 보관된 페이지를 플레이스홀더 자리에 복원. `connectedCallback → layout()`으로 기존 엔진에 재연결 (캐시 히트). 비동기 페인트 확정이 필요하면 반환 요소의 `render()`를 호출. |
-| `flushProgressiveLayout()` | `(): void` | 시분할 표시 패스 대기열을 동기 소진 (③′). `progressive` 활성 문서에서 편집(포커스/클릭) 진입 전에 호출하여 커서 좌표계(렌더된 컬럼/span)를 보장. 비활성 문서나 빈 대기열이면 no-op. |
+| `appendChildData(child)` | `(child: BoxData): LayoutBoxElement` | 자식 박스를 O(1) 추가 (`data` setter 전체 reconcile 회피 — 단일 자식 추가 시 중복 렌더링 방지). |
+| `removeChildData(id)` | `(id: string): void` | 자식 박스를 데이터 기반 제거 (엔진 트리 동기화 포함). |
+| `resetPpm()` | `(): void` | ppm 재측정 (브라우저 줌·환경 변화 후). 호스트 `transform: scale`과는 무관 — scale 변경 시 `editManager.setScale()`만 호출. |
+
+> **시분할 표시 패스(`progressive`)와 `flushProgressiveLayout()`은 `<x-layout-document>` 소유다** — 단일 페이지 요소에는 존재하지 않는다. 하단 `<x-layout-document>` 섹션 참조.
 
 #### 데이터 프로퍼티 (setter / getter)
 
 | 이름 | 타입 | 단위 | 설명 |
 |---|---|---|---|
-| `progressive` | `boolean` | — | 시분할 표시 패스 (③′, document 전용). `true`면 초기 로드·풀 리플로우의 표시 패스를 페이지 청크로 펌프 (8ms 예산). `false`/`undefined`는 동기 경로 (byte-identical). |
-| `data` | `PageData` | — | 한 번에 모든 필드 갱신. 자식 박스는 ID 기반 diff로 재구성 (같은 ID는 in-place 업데이트, 새 ID는 생성, 없는 ID는 제거). `data.id`가 `undefined`이면 `data` setter에서 `genUUID()`로 자동 생성. `data` getter는 `engine.extractData`를 반환 (엔진 우선 원칙). |
-| `id` | `string` | — | 요소 고유 식별자. `data` setter에서 `data.id`가 `undefined`이면 `genUUID()`로 자동 할당. 엔진에서 생성된 id는 `_syncEngineIdsToDom()`을 통해 DOM에 write-back. |
+| `data` | `PageData` | — | 한 번에 모든 필드 갱신. 자식 박스는 ID 기반 diff로 재구성 (같은 ID는 in-place 업데이트, 새 ID는 생성, 없는 ID는 제거). `data` getter는 `engine.extractData`를 반환 (엔진 우선 원칙). |
+| `id` | `string` | — | 요소 고유 식별자. 페이지 요소 자신의 id는 `data` setter에서 자동 생성하지 않는다 (자식 박스/문단/이미지는 자동 생성). 엔진에서 생성된 id는 `_syncEngineIdsToDom()`을 통해 DOM에 write-back. |
 | `width` | `number` | mm | 문서 너비. |
 | `height` | `number` | mm | 문서 높이. |
 | `paddingTop` | `number` | mm | 상단 여백. |
@@ -186,9 +251,9 @@ class LayoutPageElement extends HTMLElement
 | `engine` | `PageEngine \| undefined` | 문서 루트 엔진 (ppm, 리소스, 트리 관리). |
 | `editManager` | `EditManager` | 이 문서 요소 전용 `EditManager` 인스턴스. constructor에서 생성되어 요소 생명주기 내내 존재한다. |
 | `visibleGuide` | `boolean` | 가이드 컬럼 표시 여부. |
-| `type` | `'document'` | 타입 리터럴. |
-| `zIndex` | `number` | 항상 0. |
 | `parkedPageIds` | `string[]` | 현재 분리 보관 중인(언마운트된) 페이지 id 목록. |
+| `type` | `'page'` | 타입 리터럴. |
+| `zIndex` | `number` | 항상 0. |
 
 #### 가시성 / 후처리 데이터
 
@@ -237,7 +302,7 @@ doc.flipLayout({ axis: 'horizontal', targetId: 'box-42' });       // box-42의 �
 ```ts
 import { PageMountManager } from 'layout-element';
 
-const manager = new PageMountManager({ document: doc, window: 1 });
+const manager = new PageMountManager({ page: doc, window: 1 });
 manager.attach();
 
 // 편집 중인 페이지는 고정 (포커스된 페이지가 언마운트되면 IME 상태 소실)
@@ -261,7 +326,7 @@ manager.detach();
 
 | API | 설명 |
 |---|---|
-| `new PageMountManager({ document, root?, window?, scale?, onMount?, onUnmount? })` | `window` = 가시 페이지 앞뒤 유지 페이지 수 (기본 1). `root` = 스크롤 컨테이너 (생략 시 뷰포트). 마운트 판정은 인덱스 윈도우 방식이라 `transform: scale` 줌과 무관 (경계 flapping 방지 2px 히스테리시스 + rAF 병합 내장). `scale` = 화면 scale getter (기본 1, 줌 환경은 `() => doc.editManager.scale`) — 플레이스홀더 footprint 환산용. |
+| `new PageMountManager({ page, root?, window?, scale?, onMount?, onUnmount? })` | `page` = 가상화를 적용할 루트 요소 (페이지 요소면 최상위 `x-layout-box`가, 문서 요소면 `x-layout-page`가 마운트 단위). `window` = 가시 페이지 앞뒤 유지 페이지 수 (기본 1). `root` = 스크롤 컨테이너 (생략 시 뷰포트). 마운트 판정은 인덱스 윈도우 방식이라 `transform: scale` 줌과 무관 (경계 flapping 방지 2px 히스테리시스 — IO 배치마다 직접 적용, rAF 의존 없음). `scale` = 화면 scale getter (기본 1, 줌 환경은 `() => doc.editManager.scale`) — 플레이스홀더 footprint 환산용. |
 | `manager.attach()` / `detach()` | 감시 시작/중단. `detach()`은 마운트 상태를 그대로 둔다. |
 | `manager.refresh()` | 문서 구조 재스캔 (호스트가 구조를 바꾼 뒤 호출). |
 | `manager.pin(id)` / `unpin(id)` | 언마운트 제외/해제. |
@@ -454,8 +519,14 @@ class LayoutParagraphElement extends HTMLElement
 | 메서드 | 시그니처 | 설명 |
 |---|---|---|
 | `layout()` | `(): void` | 모델/스타일 갱신. `data` setter에서 자동 호출. |
-| `render()` | `(): void` | 텍스트 래핑 + 컬럼 DOM 갱신. 오버플로우 시 `render-error` 디스패치. |
-| `markStructureChangedAndRender()` | `(): void` | 구조 변경 플래그 설정 후 `render()`. 외부 컨트롤러가 단락을 다시 그릴 때 사용. |
+| `render()` | `(): void` | 텍스트 래핑 + 표면 렌더링. 오버플로우 시 `render-error` 디스패치. 하이브리드 게이트(`effectiveMode = isFocused ? 'dom' : renderMode`)에 따라 canvas 또는 DOM 경로 실행 (TEXT_ENGINE.md §28.1). |
+| `renderForDrag()` | `(): void` | 드래그 중 전용 재렌더 — `_perfStructureChanged`를 세우지 않고 `flushRender()`만 실행 (전체 재생성 회피). |
+| `scheduleRender()` | `(): void` | queueMicrotask 배치 재렌더 (`_renderScheduled` 가드로 병합). |
+| `flushRender()` | `(): void` | 대기 중 배치를 취소하고 즉시 동기 `render()` (Enter/compositionend 등 동기 커서 갱신 경로). |
+| `markStructureChangedAndRender()` | `(): void` | 구조 변경 플래그 설정 후 `render()`. |
+| `markStructureChangedAndFlushRender()` | `(): void` | 구조 변경 플래그 설정 후 즉시 동기 `render()`. |
+| `syncThreadEngine(enginePe)` | `(enginePe: ParagraphEngine): boolean` | 스레드 프레임 문단을 엔진 트리 PE로 교체 (flush 이관). |
+| `getVisibleLineCount()` | `(): { columnIndex, visibleLineCount } \| null` | 텍스트가 실제로 끝나는 단 인덱스와 보이는 라인 수 반환. |
 
 #### 데이터 프로퍼티
 
@@ -466,11 +537,15 @@ class LayoutParagraphElement extends HTMLElement
 | `column` | `number \| number[]` (via `data`) | — | 하위 컬럼 그리드. `undefined`이면 부모 상속. `number`(단수)는 GC가 균등 분할. `number[]`(명시 너비)는 부모 box width 변경 시 비례 조정. |
 | `gap` | `number \| number[]` (via `data`) | mm | 하위 컬럼 간격. 명시 설정 시 고정. 생략 시 부모 상속. |
 | `zIndex` | `number` (via `data`) | — | 렌더링 순서. |
-| `overlapMode` (set) | `ParagraphOverlapMode` | — | 다른 paragraph가 이 paragraph를 감싼 박스를 텍스트 회피 대상으로 취급할지 제어 (`'box'` \| `'none'`). 기본값 `'box'`. `'none'`으로 설정하면 다른 paragraph가 이 박스와 겹쳐도 텍스트를 회피하지 않는다. 변경 시 부모 `requestRerenderAffectedParagraphs()` 호출. 본문과 시각적으로 겹치되 텍스트 회피가 필요 없는 영역에 사용. |
+| `overlapMode` (set) | `ParagraphOverlapMode` | — | 다른 paragraph가 이 paragraph를 감싼 박스를 텍스트 회피 대상으로 취급할지 제어 (`'box'` \| `'none'`). 기본값 `'box'`. `'none'`으로 설정하면 다른 paragraph가 이 박스와 겹쳐도 텍스트를 회피하지 않는다. 변경 시 `markStructureChangedAndRender()` 호출. 본문과 시각적으로 겹치되 텍스트 회피가 필요 없는 영역에 사용. |
+| `renderMode` (set/get) | `'dom' \| 'canvas'` | — | 렌더 표면 모드. 기본 `'canvas'` (`DEFAULT_PARAGRAPH_RENDER_MODE`). **하이브리드 게이트가 영구 아키텍처** — 포커스 문단은 항상 DOM으로 복귀하고 blur 시 canvas로 돌아간다 (`effectiveMode = isFocused ? 'dom' : renderMode`). 명시적 `'dom'` 설정 시 해당 문단은 상시 DOM span 트리. 변경 시 `markStructureChangedAndRender()`. |
+| `drawMode` (set/get) | `'fillText' \| 'glyph'` | — | canvas 내부 텍스트 드로잉 방식 (`x-layout-canvas.drawMode` 위임). 기본 `'glyph'` (opentype 글리프 Path2D — 배치와 동일 소스 페인트). canvas 모드가 아닌 문단(포커스/`renderMode='dom'`)에는 무효이며 값은 보존된다. |
+| `editableText` (get/set) | `boolean` | — | 텍스트 편집 모드. `true` 시 `TextEditController` 생성. getter는 현재 상태 반환. |
+| `editController` (get) | `TextEditController \| null` | — | 현재 편집 컨트롤러 (editableText 해제 시 null). |
+| `interactionLayer` (get/set) | `boolean` | — | 히트 레이어 활성 여부 (기본 `true`). 레이어는 문단 마우스 이벤트의 단일 소유자 — 렌더 모드(dom/canvas)와 무관하게 shadow root에 상시 존재한다 (EDITING_TEXT.md §5.0). `interactionLayerElement` 게터로 실제 레이어 div 조회. |
+| `aiProcessing` (set) | `boolean` | — | AI 처리 중 오버레이 토글. `true` 시 반투명 오버레이 + shimmer/spinner 애니메이션 표시. `pointer-events: auto`로 마우스 이벤트 차단. `data` getter에 포함되지 않는 휘발성 속성 (저장/직렬화 시 제외). `layout()`/`render()` 미호출. |
 | `textStyle` (set) | `TextStyle` | — | 글자 스타일. 변경 시 구조 재계산 + 재렌더링. 기존 값과 같으면 no-op. |
 | `paragraphStyle` (set) | `ParagraphStyle` | — | 문단 스타일. 변경 시 구조 재계산 + 재렌더링. 기존 값과 같으면 no-op. |
-| `editableText` (set) | `boolean` | — | 텍스트 편집 모드. |
-| `aiProcessing` (set) | `boolean` | — | AI 처리 중 오버레이 토글. `true` 시 반투명 오버레이 + shimmer/spinner 애니메이션 표시. `pointer-events: auto`로 마우스 이벤트 차단. `data` getter에 포함되지 않는 휘발성 속성 (저장/직렬화 시 제외). `layout()`/`render()` 미호출. |
 | `inheritStyle` (set) | `InheritStyle \| undefined` | — | 상위 캐스케이드 스타일. |
 
 #### 계산 게터
@@ -783,9 +858,14 @@ class LayoutTableElement extends HTMLElement
 | `layout()` | `(): void` | 그리드 재계산 + 스타일 적용 + 보더 렌더 + 리사이즈 핸들 + 상속 전파. |
 | `render()` | `(): Promise<void>` | 자식 TR의 `render()`를 순차 호출. |
 | `appendChildData(child)` | `(child: TableRowData): LayoutTableRowElement` | 새 TR을 생성하여 추가. |
-| `setBorderOverride(key, edge)` | `(key: string, edge: CellBorderEdge): void` | 보더 엣지 수동 오버라이드. |
-| `clearBorderOverride(key)` | `(key: string): void` | 보더 오버라이드 제거. |
+| `removeChildData(id)` | `(id: string): void` | 행을 데이터 기반 제거 (엔진 트리 동기화 포함). |
+| `setCellBorder(cellEngine, side, face)` | `(cell: TableCellEngine, side: 'top' \| 'right' \| 'bottom' \| 'left', face: BorderFace): void` | 셀의 한 면 보더를 설정 — 테이블이 **면(face) 단위**로 관리(`TableBorderStore`, hFaces/vFaces). Last-write-wins. |
+| `getCellBorder(cellEngine, side)` | `(cell, side): BorderFace \| undefined` | 셀의 면 보더 조회. 병합 셀이 여러 면을 걸치고 값이 섞여 있으면 `undefined`. |
+| `resetCellBorder(cellEngine, side)` | `(cell, side): void` | 셀의 한 면을 기본값으로 리셋. |
+| `refreshBorder()` | `(): void` | TD/TR 속성 변경을 border 레이어에만 반영 (자식 DOM 재구축 없이). |
 | `notifyTablePropertyChange()` | `(): void` | `boxPropertyChange` 이벤트 트리거. |
+
+> **보더 소유권 (면 기반)**: 테이블 보더는 셀이 아닌 **테이블이 면 단위로 관리**한다 — `TableBorderStore`가 `hFaces[line][col]`/`vFaces[row][line]` 배열을 보유하고, 셀의 border getter/setter는 스토어에 위임된다. 위치 규칙: 내부 면은 셀 경계 중심(`y/x - width/2`), 외곽은 안쪽으로만 정렬. 보더 데이터는 `TableData.borders`로 직렬화되며, 구 `TableCellData`의 per-cell border 필드는 제거되었다.
 
 #### 그리드 계산
 
@@ -868,13 +948,13 @@ class LayoutTableCellElement extends HTMLElement
 |---|---|---|
 | `colspan` | `number` | 열 병합 수. |
 | `rowspan` | `number` | 행 병합 수. |
-| `borderTop` | `CellBorderEdge \| undefined` | 상단 보더 엣지. |
-| `borderRight` | `CellBorderEdge \| undefined` | 우측 보더 엣지. |
-| `borderBottom` | `CellBorderEdge \| undefined` | 하단 보더 엣지. |
-| `borderLeft` | `CellBorderEdge \| undefined` | 좌측 보더 엣지. |
+| `borderTopWidth/Color/Style` 등 4면 | `number \| undefined` / `string \| undefined` / `BoxBorderStyle \| undefined` | 셀 경계 보더 — **부모 테이블의 `TableBorderStore`(면 기반)에 위임하는 프록시 게터** (`borderTopWidth`, `borderTopColor`, `borderTopStyle`, 우/하/좌 동일). 셀이 보더를 직접 소유하지 않는다. |
 | `backgroundColor` | `string \| undefined` | 배경색 (ColorRegistry CMYK 이름). |
 | `backgroundOpacity` | `number \| undefined` | 배경색 투명도 (0~1). |
+| `diagonalWidth` | `number` | 대각선 두께 (mm, 0 = 없음). |
+| `diagonalColor` | `string \| undefined` | 대각선 색상 (CMYK 이름). |
 | `diagonals` | `Array<'tl-br' \| 'tr-bl'> \| undefined` | 대각선 방향. |
+| `locked` | `boolean` | 잠금 여부 (조상 box lock 상속 포함). |
 | `paddingTop/Right/Bottom/Left` | `number` | 셀 내부 여백(mm). |
 | `cellLabel` | `string` | 셀 라벨 (예: "A1"). |
 | `cellLabels` | `string[]` | 병합된 전체 셀 라벨 배열. |
@@ -1072,6 +1152,7 @@ class GridCalculatorEngine {
   get columnWidth: number[];          // 각 컬럼의 폭
   get gaps: number[];                 // 컬럼 간 간격
   get lineHeight: number;             // fontSize × lineGap
+  get lineGapMode: 'ratio' | 'fixed' | 'fixed-min';  // 행간 모드 (문서 수준 paragraphStyle에서 결정)
   get editableWidth: number;          // mm
   get editableHeight: number;         // mm (lineHeight의 정수 배로 내림)
   get editableTextHeight: number;     // height - paddingTop - paddingBottom (마지막 라인 fontSize 규칙 반영)
@@ -1163,9 +1244,10 @@ class ParagraphEngine {
   genColumnStyle(idx: number): Partial<CSSStyleDeclaration>;
   genLineStyle(columnIndex?: number, lineIndex?: number): Partial<CSSStyleDeclaration>;
   genPartStyle(): Partial<CSSStyleDeclaration>;
-  genCharStyle: (char: string, inlineStyle?: TextInlineStyle) => Partial<CSSStyleDeclaration>;
+  genCharStyle: (char: string, inlineStyle?: TextInlineStyle, lineMaxFontSize?: number) => Partial<CSSStyleDeclaration>;
   genCharInnerStyle: (inlineStyle?: TextInlineStyle) => Partial<CSSStyleDeclaration>;
-  genCharStyleFlat: (char: string, inlineStyle?: TextInlineStyle) => Partial<CSSStyleDeclaration>;
+  genCharStyleFlat: (char: string, inlineStyle?: TextInlineStyle, lineMaxFontSize?: number) => Partial<CSSStyleDeclaration>;
+  genCharStyleFlatCss: (char: string, inlineStyle?: TextInlineStyle, lineMaxFontSize?: number) => string;  // CSS 문자열 직렬화 (LRU 캐시)
 
   // 문자 폭
   getCharWidths: (char: string, inlineStyle?: TextInlineStyle) => { rawWidth, swidth, widthRatio };
@@ -1174,22 +1256,28 @@ class ParagraphEngine {
   getCharRect(sourceOffset: number): MmRect | null;
   getOffsetFromPoint(xMm: number, yMm: number): CursorPosition | null;
   getCursorPlacement(sourceOffset: number, preferLineEnd?: boolean): CursorPlacement | null;
+  getSelectionRects(startOffset: number, endOffset: number): MmRect[];
+  getLineMaxFontSize(columnIndex: number, lineIndex: number): number;
 
   // 게터
   get data: ParagraphEngineData;
   get inheritStyle: InheritStyle;
-  get textContent: string;
+  get textContent: string | (string | TextInlineData)[];
+  get plainText: string;               // 평문 (참조 단위 캐시)
   get contents: TextInlineData[][];
   get textStyle: TextStyle;
   get paragraphStyle: ParagraphStyle;
   get columnCount: number;
   get columnContents: TextLineData[][];
   get gaps: number[];
-  get lineHeight: number;
+  get baseLineHeight: number;          // 기본 라인 높이 (mm)
   get overflow: number;
   get hasOverflow: boolean;
   get totalChars: number;
   get visibleChars: number;
+  get cursorLineRanges: CursorLineRange[][];  // 라인 경계 단일 소스
+  get cursorLineCount: number;
+  get maxVisibleCursorOffset: number;
   get previousLineCount: number;
   get previousOverflow: number;
   get widthRatio: number;
@@ -1199,11 +1287,16 @@ class ParagraphEngine {
   get scale: number;
   get overlapMode: ParagraphOverlapMode;
   get printPostData: PrintPostData[];
+  get hasLayoutCache: boolean;
+  get hasPendingChanges: boolean;
+  get drawList: ParagraphDrawList;     // canvas 드로잉 명령 (mm — TEXT_ENGINE.md §28.2)
+  get dirty: boolean;
 
   // 세터
   set data(options: ParagraphEngineData): void;
   set inheritStyle(value: InheritStyle): void;
-  set textContent(value: string): void;
+  set textContent(value: string | (string | TextInlineData)[]): void;
+  set caretHint(value: number | undefined): void;  // prefix 캐시 힌트 (타이핑 핫패스)
   set overlapMode(v: ParagraphOverlapMode): void;
   set scale(v: number): void;
 
@@ -1485,7 +1578,10 @@ class ImageEngine {
   static create(data: ImageEngineData): ImageEngine;
 
   get data: ImageEngineData;
-  get rgbaData: RgbaData | null;
+  get extractData: ImageData;              // x/y/width/height는 displayRect 파생값
+  get rgbaData: RgbaData | null;           // 오버랩 판정의 픽셀 진실
+  get displayRect: AbsRect;                // 표시 위치/크기 모드별 단일 소스
+  get contentAbsRect: AbsRect;             // 콘텐츠 영역 절대 rect
   get overlapMode: OverlapMode;
   get overlapPadding: number | { top?, right?, bottom?, left? } | undefined;
   get dpi: number;
@@ -1493,9 +1589,9 @@ class ImageEngine {
   set data(d: ImageEngineData): void;
   set rgbaData(input: RgbaData | null): void;
 
-  computeOverlap(lineRectMm: MmRect, imgRectMm: AbsRect): OverlapResult;
+  computeOverlap(lineRectMm: MmRect): OverlapResult;   // displayRect 기준 — imgRectMm 파라미터 제거
   layout(): { cropRectMm: AbsRect; displayRectMm: AbsRect };
-  buildPrintPostData(absRect: AbsRect, imageData: ImageData): PrintPostData[];
+  buildPrintPostData(absRect: AbsRect): PrintPostData[];
 }
 
 interface RgbaData { data: Uint8Array; width: number; height: number }
@@ -2670,23 +2766,28 @@ postRender(_fullRebuild?: boolean): void;
 
 ### `TextEditCoordinateMapper`
 
-소스 텍스트 오프셋 ↔ 렌더링된 DOM 좌표 간의 양방향 매핑.
+소스 텍스트 오프셋 ↔ 엔진 좌표 간의 매핑. 라인 경계/소속 판정은 **엔진 `cursorLineRanges` 단일 소스**를 캐시(`_lineRanges`)로 소비하고, 히트테스트는 엔진 `getOffsetFromPoint`로 위임한다 (구 `sourceOffset()`/`renderedOffset()` 메서드는 2026-09-16 리팩터링에서 소거되었다).
 
 ```ts
 class TextEditCoordinateMapper {
-  constructor(paragraph: LayoutParagraphElement);
+  constructor(paragraph: LayoutParagraphElement, manager: EditManager);
 
   rebuild(): void;
-  sourceOffset(renderedOffset: number): number | null;
-  renderedOffset(sourceOffset: number): number | null;
+  rebuildMappingsOnly(): void;      // 엔진 columnContents/cursorLineRanges 기반 매핑만 갱신 (span 재쿼리 없음)
+  invalidateSpanCache(): void;      // span 캐시만 정리 (타이핑 핫패스)
+  getLineRect(columnIndex: number, lineIndex: number): { top, left, width, height } | null;
   getCharRect(offset: number): DOMRect | null;
   getCharOffsetFromPoint(x: number, y: number): CursorPosition | null;
   getNearestOffsetFromPoint(x: number, y: number): CursorPosition | null;
   getTextRange(startOffset: number, endOffset: number): { top, left, width, height }[];
   getTextContent(startOffset: number, endOffset: number): string;
   getFirstColumnRect(): { top, left, fontSize } | null;
+  getCursorPlacement(sourceOffset: number): CursorPlacement | null;
+  getLineInfoBySourceOffset(sourceOffset: number): { columnIndex, lineIndex } | null;
+  getLineStartSourceOffset(sourceOffset: number): number | null;
   findVisualLineBounds(sourceOffset: number): { start, end } | null;
   getSpanByOffset(offset: number): HTMLSpanElement | null;
+  get totalLineCount: number;
 }
 ```
 
@@ -2694,29 +2795,18 @@ class TextEditCoordinateMapper {
 
 ```ts
 /**
- * 매퍼를 다시 빌드. `postRender()`에서 호출.
+ * 매퍼를 다시 빌드. `postRender()`(전체 재생성 렌더)에서 호출.
  */
 rebuild(): void;
 ```
 
 ```ts
 /**
- * 렌더링 오프셋 → 소스 오프셋.
- *
- * @param renderedOffset - 화면에 보이는 글자 위치
- * @returns 소스 텍스트의 문자 오프셋 또는 null
+ * 증분 렌더용 매핑 갱신 — 엔진 `columnContents`/`cursorLineRanges` 기반 매핑만
+ * 재구축하고 span 캐시는 `invalidateSpanCache()` 수준으로만 정리한다.
+ * 타이핑 핫패스에서 컬럼별 `querySelectorAll` 재쿼리가 제거된다.
  */
-sourceOffset(renderedOffset: number): number | null;
-```
-
-```ts
-/**
- * 소스 오프셋 → 렌더링 오프셋.
- *
- * @param sourceOffset - 소스 텍스트의 문자 오프셋
- * @returns 화면에 보이는 글자 위치 또는 null
- */
-renderedOffset(sourceOffset: number): number | null;
+rebuildMappingsOnly(): void;
 ```
 
 ```ts
@@ -2784,9 +2874,10 @@ findVisualLineBounds(sourceOffset: number): { start: number; end: number } | nul
 
 ```ts
 /**
- * 렌더링 오프셋에 해당하는 DOM span 요소.
+ * source 오프셋에 해당하는 DOM span 요소 (optimistic span 앵커 조회 전용 — 히트테스트 아님).
+ * 컬럼 소속 판정은 `getLineInfoBySourceOffset`(엔진 라인 경계 단일 소스)으로 수행한다.
  */
-getSpanByOffset(offset: number): HTMLSpanElement | null;
+getSpanByOffset(sourceOffset: number): HTMLSpanElement | null;
 ```
 
 ### `InsertController`
@@ -2999,6 +3090,7 @@ class TableStructureEditor {
 ```ts
 type PageData = {
   id?: string;                         // 고유 식별자 (선택). 미지정 시 data setter에서 genUUID()로 자동 생성.
+  pageNumber?: number;                 // 페이지 번호 (1-based). 문서가 reconcile 시 미지정 페이지에 순서대로 부여.
   width: number;                       // mm (필수)
   height: number;                      // mm (필수)
   paddingTop?: number;                 // 기본 0
@@ -3010,6 +3102,32 @@ type PageData = {
   paragraphStyle: ParagraphStyle;      // 필수
   textStyle: TextStyle;                // 필수
   children?: BoxData[];
+  /** @deprecated 문서 계층(`DocumentData.threads`)으로 이동. 레거시 입력 호환용 — 엔진은 문서 데이터의 threads만 읽는다. */
+  threads?: ThreadData[];
+};
+```
+
+#### `DocumentData`
+
+다중 페이지 문서 데이터. `<x-layout-document>`의 `data` 타입이다.
+
+```ts
+type DocumentData = {
+  id?: string;
+  pages?: PageData[];                  // 페이지 배열. 레거시 단일 페이지 입력은 normalizeDocumentData()가 1원소로 래핑.
+  threads?: ThreadData[];              // 스레딩 정의 (프레임 문단 id는 전 페이지 통틀어 유일).
+  paragraphStyle: ParagraphStyle;      // 문서 전역 기본 문단 스타일 (문서→페이지 상속).
+  textStyle: TextStyle;                // 문서 전역 기본 텍스트 스타일 (문서→페이지 상속).
+  width: number;                       // 문서 기준 용지 너비 (mm) — 새 페이지 기본값.
+  height: number;                      // 문서 기준 용지 높이 (mm) — 새 페이지 기본값.
+  columns: number | number[];          // 문서 기준 컬럼 그리드 — 새 페이지 기본값.
+  gap: number | number[];              // 문서 기준 컬럼 간격 — 새 페이지 기본값.
+  paddingTop?: number;                 // 문서 기준 여백 — 새 페이지 기본값.
+  paddingRight?: number;
+  paddingBottom?: number;
+  paddingLeft?: number;
+  pageStart?: number;                  // 페이지 시작 번호 (기본 1).
+  spreadPages?: boolean;               // 펼침(확면) 표시.
 };
 ```
 
@@ -3098,7 +3216,10 @@ type TextPartData = {
   content: string[];
   left: number;     // mm (오버랩 회피 여백)
   width: number;    // mm
+  charOffsets?: number[];  // 글자별 파트 내 x 오프셋 (mm, 정렬 반영 — _computeCharOffsets 산출)
   inlineStyles?: (TextInlineStyle | undefined)[]; // 글자별 인라인 스타일 (content와 평행)
+  hangs?: ('start' | 'end' | undefined)[];        // 걸침 글자 마킹 (content와 평행 — TEXT_ENGINE.md §23.4)
+  decorationRects?: TextDecorationRect[];          // 밑줄/취소선 rect (파트 로컬 mm — TEXT_ENGINE.md §25.2)
 };
 
 type TextLineData = {
@@ -3107,6 +3228,8 @@ type TextLineData = {
   endOfBlock?: boolean;
   endOfText?: boolean;
   parts: TextPartData[];
+  maxFontSize?: number;   // 이 줄의 최대 폰트 크기 (mm) — 라인 높이 산출 근거
+  lineHeight?: number;    // 이 줄의 높이 (mm) — computeLineHeightMm(lineGap, lineGapMode, maxFontSize)
 };
 ```
 
@@ -3181,6 +3304,8 @@ type TableData = {
    * - 누락 시 콘텐츠 폭을 컬럼 수로 균등 분할.
    */
   colWidths?: number | number[];
+  /** 면(face) 기반 보더 정의 — 셀이 아닌 테이블이 관리. `TableBorderStore`로 로드. */
+  borders?: TableBorders;
   /** 행 데이터. */
   children: TableRowData[];
 };
@@ -3205,26 +3330,17 @@ type TableRowData = {
 자체 `GridCalculatorEngine`(columns=1)를 보유하여 cell 내부를 box 배치 컨텍스트로 동작시킨다.
 
 ```ts
-type CellBorderEdge = {
-  width: number;                                    // 두께(mm)
-  color: string;                                    // ColorRegistry CMYK 이름
-  style?: 'solid' | 'dotted' | 'dashed';            // 기본 'solid'
-};
-
 type TableCellData = {
   type: 'td';
   id?: string;
   colspan?: number;                                 // 열 병합. 기본 1
   rowspan?: number;                                 // 행 병합. 기본 1
-  /** 방향별 보더 엣지 선언. 인접 셀과 공유됨. 테이블 렌더 단계에서 border-collapse로 한 번만 그려짐. */
-  borderTop?: CellBorderEdge;
-  borderRight?: CellBorderEdge;
-  borderBottom?: CellBorderEdge;
-  borderLeft?: CellBorderEdge;
   backgroundColor?: string;                         // ColorRegistry CMYK 이름
   backgroundOpacity?: number;                       // 0~1, 생략 시 1
   /** 대각선. 셀 내부에 그려짐. 복수 지정 가능(X 표시). */
   diagonals?: Array<'tl-br' | 'tr-bl'>;
+  diagonalWidth?: number;                           // 대각선 두께 (mm, 0 = 없음)
+  diagonalColor?: string;                           // 대각선 색상 (CMYK 이름)
   paddingTop?: number;                             // mm, 기본 0
   paddingRight?: number;                            // mm, 기본 0
   paddingBottom?: number;                           // mm, 기본 0
@@ -3233,6 +3349,8 @@ type TableCellData = {
   children: BoxData[];
 };
 ```
+
+> **보더는 TableCellData에 없다**: 테이블 보더는 셀이 아닌 테이블이 면(face) 단위로 관리한다 (`TableData.borders` → `TableBorderStore`의 `hFaces`/`vFaces`). 셀 보더 읽기/쓰기는 `TableElement.setCellBorder/getCellBorder/resetCellBorder` 경유. 구 per-cell `borderTop/Right/Bottom/Left` 필드(`CellBorderEdge`)는 타입에서 제거되었다.
 
 #### `GuideColumnData`
 
@@ -3265,15 +3383,23 @@ type TextStyle = {
   widthRatio?: number;     // 장평, 기본 1
   spaceRatio?: number;     // 공백 최소 너비 (em), 기본 0.5
   indent?: number;         // 문단 첫 줄 들여쓰기 (fontSize 대비 비율, 0.0~1.0), 기본 0
+  underline?: boolean;        // 밑줄 — CSS text-decoration이 아닌 실제 선(rect). 기본 false
+  breakline?: boolean;        // 취소선(중앙선) — 실제 선(rect). 기본 false
+  outline?: number;           // 글자 외곽선 두께 (em). 0이면 없음. 기본 0
+  underlineColor?: string;    // 밑줄 색상 (CMYK 이름). 미지정 시 글자 color
+  breaklineColor?: string;    // 취소선 색상. 미지정 시 글자 color
+  outlineColor?: string;      // 외곽선 색상. 미지정 시 글자 color
 };
 ```
+
+장식 필드(underline/breakline/outline)의 좌표는 엔진이 mm로 산출하는 단일 소스다 — 상세는 `TEXT_ENGINE.md` §25 참조.
 
 #### `ParagraphStyle`
 
 ```ts
 type HangingPunctuationConfig = {
-  lineEnd?: boolean;   // 행말 걸침: 닫기 부호를 줄 우측 밖으로. 기본 false
-  lineStart?: boolean; // 행두 걸침: 열기 부호를 다음 줄 시작 왼쪽 밖으로. 기본 false
+  lineEnd?: boolean | 'always'; // 행말 걸침. true=표준(오버플로우 시), 'always'=강제(들어맞은 부호도 걸침). 기본 false
+  lineStart?: boolean;          // 행두 걸침: 열기 부호를 다음 줄 시작 왼쪽 밖으로. 기본 false
 };
 
 type ParagraphStyle = {
@@ -3314,8 +3440,16 @@ type TextInlineStyle = {
   letterSpacing?: number;  // 자간 (em 단위). 미정의 시 문단 effective 값
   widthRatio?: number;     // 장평 비율. 미정의 시 문단 effective 값
   spaceRatio?: number;     // 공백 최소 너비 비율 (em 단위). 미정의 시 문단 effective 값
+  underline?: boolean;     // 밑줄. 미정의 시 문단 effective 값
+  breakline?: boolean;     // 취소선. 미정의 시 문단 effective 값
+  outline?: number;        // 외곽선 두께 (em). 미정의 시 문단 effective 값
+  underlineColor?: string; // 밑줄 색상 (런 오버라이드)
+  breaklineColor?: string; // 취소선 색상 (런 오버라이드)
+  outlineColor?: string;   // 외곽선 색상 (런 오버라이드)
 };
 ```
+
+`letterSpacing`/`widthRatio`/`spaceRatio`(및 장식 필드)는 런 단위 오버라이드 가능하며, 미정의 시 문단 effective(`TextStyle` → `InheritStyle` → 기본값) 폴백 체인을 따른다 — 모든 폭 소비처(배치/charOffsets/getCharRect/printPostData)가 동일 폴백을 사용한다.
 
 #### `InheritStyle`
 
@@ -3342,6 +3476,7 @@ type PrintPostData<T = BoxData | ImageData | ParagraphData | TableData | TableRo
   data: T;                 // 원본 데이터. data.type이 요소 종류 구분자
   rect: PrintPostDataRect;  // mm 단위
   chars?: PrintPostDataChar[];  // paragraph 전용. 글자별 렌더링 정보
+  decorations?: PrintPostDecoration[];  // paragraph 전용. 밑줄/취소선 세그먼트 (절대 mm — TEXT_ENGINE.md §25.4)
   borderEdges?: PrintPostBorderEdge[];  // table 전용. 보더 엣지 정보 (mm)
   diagonals?: PrintPostDiagonal[];      // td 전용. 셀 대각선 정보 (mm)
 };
@@ -3359,10 +3494,13 @@ type PrintPostDataChar = {
   fontFamily: string;        // CSS font-family
   fontSize: number;          // 폰트 크기 (mm)
   fontWeight: number;        // 폰트 굵기 (예: 400, 700)
+  fontStyle: 'normal' | 'italic';  // 폰트 스타일 — `inlineStyle → textStyle → inheritStyle → 'normal'`
   widthRatio: number;        // 장평 비율 — `inlineStyle → textStyle → inheritStyle → DEFAULT_WIDTH_RATIO` (글자별 런 오버라이드 가능)
   letterSpacing: number;     // 자간 (em 단위) — 동일 폴백 체인 (글자별)
   spaceRatio: number;        // 공백 너비 비율 (em 단위) — 동일 폴백 체인 (글자별)
   color: CMYKColor;           // CMYK 색상 (ColorRegistry에서 색상 명칭으로 조회)
+  outline: number;            // 외곽선 두께 (mm — 인쇄는 em이 아닌 mm로 정규화). 0이면 없음
+  outlineColor: CMYKColor;    // 외곽선 색상 (CMYK)
 };
 ```
 
@@ -3420,12 +3558,15 @@ class SelectionRange {
 #### `InsertMode` / `InsertEventDetail`
 
 ```ts
-type InsertType = 'box' | 'text' | 'paragraph' | 'image';
+type InsertType = 'box' | 'text' | 'paragraph' | 'image' | 'table';
 type InsertPosition = 'absolute' | 'static';
 
 interface InsertMode {
   type: InsertType;
   position: InsertPosition;
+  tableRows?: number;       // type === 'table'일 때만. 기본 3
+  tableCols?: number;       // type === 'table'일 때만. 기본 3
+  tableFillCells?: boolean; // type === 'table'일 때만. 기본 true — false면 빈 셀(children: [])로 생성
 }
 
 interface InsertEventDetail {
@@ -3445,19 +3586,20 @@ interface InsertEventDetail {
 #### `LayoutElement` (EditManager 보조 타입)
 
 ```ts
-type LayoutElement = LayoutBoxElement;
+type LayoutElement = LayoutBoxElement | LayoutTableCellElement;
 ```
 
 #### `PlaceGunItem` / `PlaceGunChangeEventDetail`
 
 ```ts
-type PlaceGunContentType = 'text' | 'image';
-type PlaceGunSubType = 'article' | 'image' | 'ad';
+type PlaceGunContentType = 'text' | 'image' | 'element' | 'style';
+type PlaceGunSubType = 'article' | 'image' | 'ad' | 'element' | 'style';
 
 type ArticleContent = {
   uid: string;       // 기사 고유 식별자
   title: string;     // 기사 제목
   body: string;       // 기사 본문 텍스트
+  byline: string;    // 기자명(검별). 빈 문자열 가능 — 주입 시 본문 맨 뒤에 `\t{byline}`으로 결합
 };
 
 type ImageContent = {
@@ -3472,12 +3614,24 @@ type ImageContent = {
   dpi: number;
 };
 
+type ElementPatternContent = {
+  uid: string;                      // 패턴 고유 식별자
+  boxData: BoxData;                 // 저장된 BoxData 트리 (id 제거, 최상위 left/top=0)
+  position: 'static' | 'absolute';  // 주입 시 클릭 위치 기준 좌표 계산에 사용
+};
+
+type StylePatternContent = {
+  uid: string;                                  // 패턴 고유 식별자
+  textStyle: Partial<TextStyle>;                // 주입 시 클릭 paragraph의 textStyle 덮어쓰기
+  paragraphStyle: Partial<ParagraphStyle>;      // 주입 시 paragraphStyle 덮어쓰기
+};
+
 type PlaceGunItem = {
   contentType: PlaceGunContentType;
   subType: PlaceGunSubType;        // URL 패턴 결정용
   title: string;                    // 패널 표시용 제목
   sourceId: string;                 // 원본 컨텐츠 고유 식별자
-  content: ArticleContent | ImageContent;
+  content: ArticleContent | ImageContent | ElementPatternContent | StylePatternContent;
 };
 
 type PlaceGunChangeEventDetail = {
@@ -3500,19 +3654,26 @@ type PlaceGunChangeEventDetail = {
 | `DEFAULT_FONT_SIZE` | `4` | mm | 글자 크기 기본값. |
 | `DEFAULT_FONT_STYLE` | `'normal'` | — | 폰트 스타일 기본값. |
 | `DEFAULT_FONT_WEIGHT` | `400` | — | 폰트 굵기 기본값. |
-| `DEFAULT_LINE_GAP` | `1.25` | — | `lineHeight = fontSize × lineGap`. |
+| `DEFAULT_LINE_GAP` | `1.25` | — | `lineHeight = fontSize × lineGap` (ratio 모드). |
+| `DEFAULT_LINE_GAP_MODE` | `'ratio'` | — | 행간 계산 모드 기본값. |
+| `DEFAULT_LINE_GAP_FIXED` | `6` | mm | fixed/fixed-min 모드에서 lineGap 생략 시 기본값. |
 | `DEFAULT_IMAGE_DPI` | `72` | DPI | 이미지 기본 해상도. |
 | `DEFAULT_SPACE_RATIO` | `0.5` | em | 공백 최소 너비. |
 | `DEFAULT_LETTER_SPACING` | `-0.1` | em | 자간. |
 | `DEFAULT_WIDTH_RATIO` | `1` | — | 장평 (글자 가로폭 비율). |
 | `DEFAULT_TEXT_ALIGN` | `'justify'` | — | 양쪽 정렬. |
 | `DEFAULT_VERTICAL_ALIGN` | `'top'` | — | 상단 정렬. |
+| `DEFAULT_HANGING_PUNCTUATION` | `false` | — | 걸침표 기본값. |
+| `DEFAULT_WORD_WRAP` | `false` | — | 워드 래핑 기본값. |
+| `DEFAULT_PARAGRAPH_RENDER_MODE` | `'canvas'` | — | 문단 렌더 표면 기본 모드 (TEXT_ENGINE.md §28). |
+| `DEFAULT_CANVAS_DRAW_MODE` | `'glyph'` | — | canvas 텍스트 드로잉 기본 방식 (opentype 글리프 Path2D). |
+| `PARKED_PAGE_ATTR` | `'data-parked-page'` | — | park된 페이지 플레이스홀더 식별 속성. |
 | `Z_INDEX_MAX_LAYOUT` | `90000` | — | 레이아웃 요소 zIndex 최댓값. 90001 이상은 예약 범위. |
 | `Z_INDEX_RESIZE_HANDLE` | `99999` | — | 예약: 리사이즈 핸들. |
 | `Z_INDEX_TYPE_LABEL` | `99998` | — | 예약: 타입 라벨. |
 | `Z_INDEX_INSERT_PREVIEW` | `99997` | — | 예약: 삽입 미리보기 오버레이. |
 | `Z_INDEX_AI_PROCESSING` | `99996` | — | 예약: AI 처리 중 오버레이. |
-| `Z_INDEX_TEXTAREA` | `9999` | — | 예약: 텍스트 편집 textarea (IME 입력). |
+| `Z_INDEX_TEXTAREA` | `9999` | — | 예약: 텍스트 편집 textarea·히트 레이어 (편집 어포던스 — 레이아웃 데이터 아님). |
 | `Z_INDEX_ROLE_AD` | `91000` | — | 역할 고정 z-index: 광고 (ad). |
 | `Z_INDEX_ROLE_HEADER` | `91001` | — | 역할 고정 z-index: 면머리 (header). |
 
@@ -3521,25 +3682,24 @@ type PlaceGunChangeEventDetail = {
 ## Utilities
 
 `@/utils`에서 export되는 함수들. 패키지 진입점(`src/index.ts`)이 `export * from './utils'`로
-재노출하므로 `import { genUUID, checkOverlap } from 'layout-element'`로 직접 가져올 수 있다.
+재노출하므로 `import { genUUID, PageMountManager } from 'layout-element'`로 직접 가져올 수 있다.
 
 > `genRandom`은 `@/utils/random.ts`에 존재하지만 `utils/index.ts`에서 export되지 않으므로
-> 패키지 진입점에서도 사용할 수 없다.
+> 패키지 진입점에서도 사용할 수 없다. 오버랩 판정 유틸은 **엔진 계층**(`@/engine`)에서
+> `checkOverlapMm(a: AbsRect, b: AbsRect)` / `mergeOverlapParts()` / `computeOverlapSizeMm()`로
+> 제공된다 — DOM 요소가 아닌 mm rect 순수 함수다.
 
-### `checkOverlap(base, target)`
+### `checkOverlapMm(a, b)`
 
 ```ts
 /**
- * 두 요소의 mm 기반 사각형이 교차하는지 검사.
+ * 두 mm 사각형이 교차하는지 검사 (순수 함수 — DOM-free).
  *
- * `getBoundingClientRect()`를 호출하지 않으며, `absLeft`/`absTop`/
- * `absWidth`/`absHeight`를 통해 mm 좌표계에서 직접 판정한다.
- *
- * @param baseElement - 기준 요소 (LayoutBoxElement | LayoutParagraphElement)
- * @param targetElement - 대상 요소 (LayoutBoxElement | LayoutParagraphElement)
+ * @param a - AbsRect (absLeft/absTop/absWidth/absHeight)
+ * @param b - AbsRect
  * @returns mm 영역 교차 여부
  */
-const checkOverlap: (base: MmMeasurable, target: MmMeasurable) => boolean;
+export function checkOverlapMm(a: AbsRect, b: AbsRect): boolean;
 ```
 
 ### `mergeOverlapParts(parts)`
@@ -3699,21 +3859,33 @@ doc.data = exampleData;
 
 | 이벤트 | 발생 시점 | 대상 | `detail` |
 |---|---|---|---|
-| `render-error` | 단락 오버플로우 시 | `<x-layout-paragraph>` | `{ id, type: 'text-overflow', overflow: number }` |
+| `render-error` | 단락 오버플로우 시 (스레드 체인은 tail 프레임에서만) | `<x-layout-paragraph>` | `{ id, type: 'text-overflow', overflow: number }` |
+| `render-error` | 그리드 해석 경고 발생 시 | `<x-layout-table>` | `{ type: 'table-grid', warnings: string[] }` |
+| `render-error` | 이미지 로드/그리기 실패 시 | `<x-layout-image>` | `{ id, type: 'image-load-failed' \| 'image-draw-failed', message }` |
+| `render-complete` | 문단 `render()` 완료 후 항상 (canvas/DOM 모드 무관) | `<x-layout-paragraph>` | `RenderCompleteEventDetail` (`{ id, placed, overflow, columnCount, ... }`) |
 | EditManager `focusChange` | 포커스 변경 | `EditManager` | `{ paragraph, controller, previousParagraph, previousController }` |
 | EditManager `textChange` | 텍스트 변경 | `EditManager` | `{ paragraph, controller }` |
-| EditManager `styleChange` | 스타일 변경 | `EditManager` | `{ paragraph, controller, style: CurrentStyle }` — `style`은 커서 위치의 최종 스타일 또는 selection 공통값(상이 필드 생략) |
+| EditManager `styleChange` | 스타일 변경 | `EditManager` | `{ paragraph, controller, style: CurrentStyle, pendingStyle? }` — `style`은 커서 위치의 최종 스타일 또는 selection 공통값(상이 필드 생략), `pendingStyle`은 pending 토글 발화 시 |
 | EditManager `selectionStart` | 선택 시작 | `EditManager` | `{ paragraph, controller }` |
 | EditManager `selectionEnd` | 선택 종료 | `EditManager` | `{ paragraph, controller }` |
 | EditManager `cursorMove` | 커서 이동 | `EditManager` | `{ paragraph, controller }` |
 | EditManager `layoutSelectionChange` | 레이아웃 선택 변경 | `EditManager` | `{ selectedLayouts, previousLayouts, ... }` |
-| EditManager `layoutMove` | 박스 이동 | `EditManager` | `{ layoutElement, previousLeft, left, previousTop, top, canceled }` |
-| EditManager `layoutResize` | 박스 리사이즈 | `EditManager` | `{ layoutElement, previousWidth, width, previousHeight, height }` |
+| EditManager `layoutMove` | 박스 이동 | `EditManager` | `{ layoutElement, previousLeft, left, previousTop, top, canceled, newContainer?, previousContainer? }` |
+| EditManager `layoutResize` | 박스 리사이즈 | `EditManager` | `{ layoutElement, previousWidth, width, previousHeight, height, canceled }` |
+| EditManager `layoutAdd` / `layoutRemove` | 레이아웃 요소 추가/제거 | `EditManager` | `{ layoutAddDetail / layoutRemoveDetail, ... }` |
 | EditManager `insert` | 삽입 완료 | `EditManager` | `InsertEventDetail` (extend with `type`, `paragraph`, `controller`) |
 | EditManager `insertCancel` | 삽입 취소 | `EditManager` | `{ type: 'insertCancel', ... }` |
+| EditManager `modeChange` | 편집 모드 전환 | `EditManager` | `{ previousMode, mode }` (`EditModeState` 스냅샷) |
+| EditManager `boxPropertyChange` | Box 속성 변경 | `EditManager` | `{ boxPropertyDetail: { box, property, oldValue, newValue } }` |
+| EditManager `contextMenu` | 우클릭 | `EditManager` | `{ contextMenuDetail: { element, mouseX, mouseY, selectedLayouts } }` |
+| EditManager `placeGunChange` / `placeGunBefore` / `placeGunAfter` | Place Gun 상태/배치 전후 | `EditManager` | `{ placeGunDetail / placeGunBeforeDetail / placeGunAfterDetail }` |
+| EditManager `cellSelectionChange` | 셀 블록 선택 변경 | `EditManager` | `{ cellSelectionDetail: { selection, selectedCells, source } }` |
+| EditManager `imageMove` / `imageResize` | 이미지 이동/휠 크기 조절 | `EditManager` | `{ imageDetail: ImageMoveResizeEventDetail }` |
+| EditManager `imagePropertyChange` | 이미지 개별 속성 변경 | `EditManager` | `{ imagePropertyDetail: { image, property, oldValue, newValue, source } }` |
 
-이벤트는 모두 `bubbles: true, composed: true` (DOM 표준)이며, Shadow DOM 경계를
-가로질러 전파됩니다.
+전체 23종 EditManager 이벤트의 상세(payload·트리거·재진입 계약)는 [`EDITING_EVENTS.md`](./EDITING_EVENTS.md) 참조.
+
+`render-error`/`render-complete`는 `bubbles: true, composed: true`의 DOM CustomEvent이며, EditManager 이벤트 시스템과 독립적으로 요소의 `addEventListener`로 수신한다.
 
 ---
 

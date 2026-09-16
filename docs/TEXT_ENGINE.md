@@ -73,12 +73,14 @@ flowchart TD
 
 `_layoutTextIntoColumns()`가 전체 래핑을 담당한다. 이 메서드 안에서 다음 작업이 한 번에 이루어진다.
 
-1. `_parseContents()`로 최신 텍스트 반영
-2. 컬럼별 가상 컬럼 생성
-3. 라인 단위로 `_createLineWithParts()` 호출 (오버랩 감지 + 자유 영역 분할 + 파트 생성)
-4. 글자를 `partWidths`와 `_charWidthPx()`로 비교해 배치
-5. 라인 경계(`\n`), 오버플로우, COVER 라인, 무한 루프 방지 처리
-6. 결과를 `_columnContents`에 저장
+1. Skeleton 입력 해시(`_computeLayoutInputHash`) 히트 검사 → 히트 시 캐시된 결과 반환
+2. `_parseContents()`로 최신 텍스트 반영
+3. 컬럼별 가상 컬럼 생성
+4. 라인 단위로 `_createLineWithParts()` 호출 (오버랩 감지 + 자유 영역 분할 + 파트 생성)
+5. 글자를 `partWidths`와 소비 폭(`_charConsumedWidthMm` = raw 폭 × per-run widthRatio + per-run letterSpacing)으로 비교해 배치
+6. 라인 경계(`\n`), 오버플로우, COVER 라인, 무한 루프 방지 처리
+7. 후처리 패스: `_applyHangingPunctuation()` → `_applyLineBreakRules()` → `_computeCharOffsets()` → `_computePerLineHeights()` → `_computeDecorations()`
+8. 결과를 `_columnContents`에 저장 (drawList/printPostData의 단일 소스)
 
 ---
 
@@ -88,7 +90,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    Start([layoutText]) --> Reset[_overlayRects = null<br/>_columnContents = []<br/>_overflow = 0]
+    Start([layoutText]) --> Reset[_overlayRectsMm = null<br/>_columnContents = []<br/>_overflow = 0]
     Reset --> Parse[_parseContents]
     Parse --> Count{columnCount >= 1?}
     Count -->|No| End1[return]
@@ -104,7 +106,7 @@ flowchart TD
     Overflow1 -->|No| NeedLine
     Cover -->|No| PushLine[columnContent.push<br/>lineEl, partEls, partWidths]
     PushLine --> CharLoop{각 문자}
-    CharLoop --> Width[_charWidthPx + letterSpacing]
+    CharLoop --> Width[_charConsumedWidthMm<br/>raw × wr + ls, 탭 0]
     Width --> TryPart[현재 파트에 적용]
     TryPart --> Fits{cumulative + charWidth <= partWidth?}
     Fits -->|Yes| PlaceChar[content.push char]
@@ -141,18 +143,33 @@ flowchart TD
 
 ## 4. 증분 상태와 재생성
 
-`ParagraphEngine`은 증분 렌더링을 지원하지 않는다. 텍스트 내용이 바뀌면 `layoutText()`를 다시 호출해 전체 래핑을 재계산한다.
+`ParagraphEngine`은 Skeleton 입력 해시 캐시(`_layoutCache`)로 배치 재계산을 생략하되, DOM 렌더 입장에서 라인 수 변화 전체 재생성 여부는 `_previousLineCount`/`_previousOverflow` 센티넬로 판단한다. 텍스트 내용이 바뀌면 해시 미스로 `layoutText()`가 전체(또는 prefix 캐시 시 캐럿 이후만) 재래핑한다.
 
 ### 4.1 상태 초기화 (`resetIncrementalState`)
 
-구조 변경 후 전체 재생성을 보장하기 위해 `_previousLineCount`와 `_previousOverflow`를 `-1`로 되돌린다.
+구조 변경 후 전체 재생성을 보장하기 위해 `_previousLineCount`와 `_previousOverflow`를 `-1`로 되돌리고, 배치 파생 캐시를 전부 무효화한다.
 
 ```ts
-public resetIncrementalState() {
-  this._previousLineCount = -1;
-  this._previousOverflow = -1;
+public resetIncrementalState(): void {
+  if (this._renderShapePreserved) {
+    // preserveRenderShapeAcrossReset() 예약이 있으면 라인 수/오버플로우
+    // 센티널만 보존하고 캐시는 무효화한다 (1회성 소비).
+    const { lineCount, overflow } = this._renderShapePreserved;
+    this._previousLineCount = lineCount;
+    this._previousOverflow = overflow;
+    this._renderShapePreserved = null;
+  } else {
+    this._previousLineCount = -1;
+    this._previousOverflow = -1;
+  }
+  this._layoutCache = null;
+  this._overlayRectsMm = null;
+  this._cursorLineWalkCache = null;
+  this._drawListCache = null;
 }
 ```
+
+무효화되는 캐시 4종 — Skeleton(`_layoutCache`), 오버랩 rect(`_overlayRectsMm`), 라인 경계 walk(`_cursorLineWalkCache`), canvas 드로잉 명령(`_drawListCache`)은 동일 무효화 지점을 공유한다.
 
 ### 4.2 `textContent` 변경 흐름
 
@@ -180,11 +197,13 @@ flowchart TD
 
 ### 5.2 `_detectOverlapWithCache()`
 
-`overlayElements`(부모 박스의 오버랩 요소 + 더 높은 zIndex를 가진 형제 박스)를 순회하며 겹침을 계산한다.
+`overlayEngines`(부모 박스의 오버랩 요소 + 더 높은 zIndex를 가진 형제 박스)를 순회하며 겹침을 계산한다.
 
 ```ts
-private _detectOverlapWithCache(lineEl: HTMLElement): { cover: boolean; overlapParts: OverlapParts[] }
+private _detectOverlapWithCache(lineRectMm: MmRect): { cover: boolean; overlapParts: OverlapParts[] }
 ```
+
+엔진은 DOM-free 원칙에 따라 라인 요소가 아닌 **mm rect**를 받는다. 본체는 `src/engine/paragraph-overlap.ts`의 `detectOverlapWithCache` 모듈 함수에 위임하며, `_overlayRectsMm` 캐시만 클래스에 유지된다.
 
 동작:
 
@@ -192,7 +211,7 @@ private _detectOverlapWithCache(lineEl: HTMLElement): { cover: boolean; overlapP
 2. 각 오버랩 요소에 대해 `computeOverlapSizeMm(lineRectMm, el)` 호출
 3. `COVERS`가 하나라도 있으면 `cover = true`
 4. `PART`면 `overlapParts`에 병합
-5. `cover`인 경우 `lineEl.style.width = '0'` 설정, `maxWidth`도 동일하게 설정
+5. COVER 시의 시각적 처리(라인 폭 0)는 DOM 소비처(`LayoutColumnElement.renderText`의 COVER 라인 자식 제거)가 담당한다 — 엔진은 `parts: []` 라인 데이터만 반환한다
 
 이미지 픽셀 탐색이 먼저 수행된다. `computeOverlapSizeMm`가 `COVERS`를 반환해야 기하학적 COVER 판정으로 이어진다. 투명 영역만 겹치면 COVER로 처리되지 않는다.
 
@@ -433,7 +452,7 @@ KS X 1001 완성형 위주로 제작된 한글 폰트는 현대 한글 11,172자
 `_layoutTextIntoColumns()`는 다음 순서로 동작한다.
 
 1. `_parseContents()`로 최신 `_contents` 생성
-2. `_columnContents`, `_overflow`, `_overlayRects` 초기화
+2. `_columnContents`, `_overflow`, `_overlayRectsMm` 초기화
 3. 각 컬럼마다 가상 컬럼 생성
 4. 각 블록의 각 문자에 대해
    - 현재 파트에 배치 가능하면 배치
@@ -642,10 +661,14 @@ export type TextLineData = {
   endOfBlock?: boolean;
   endOfText?: boolean;
   parts: TextPartData[];
+  maxFontSize?: number;   // 이 줄의 최대 폰트 크기 (mm) — 인라인 fontSize 오버라이드 포함 최대값
+  lineHeight?: number;    // 이 줄의 높이 (mm) — computeLineHeightMm(lineGap, lineGapMode, maxFontSize)
 };
 ```
 
 `firstOfBlock`/`endOfBlock`은 독립 블록이 아니라 `\n`으로 구분되는 라인의 시작/끝을 표시하는 플래그이다. `firstOfBlock` 라인의 시작에 문단 indent가 적용된다.
+
+`maxFontSize`/`lineHeight`는 레이아웃 후 `_computePerLineHeights()`가 채운다 — `lineGapMode`(`'ratio'`/`'fixed'`/`'fixed-min'`)에 따라 라인별 높이가 달라진다 (§15.x). 배치 중(레이아웃 과정)에는 아직 채워지지 않는다.
 
 플래그 조합:
 
@@ -666,6 +689,8 @@ export type TextPartData = {
   width: number;         // mm 단위 폭
   charOffsets?: number[]; // 각 글자의 파트 내 x 오프셋 (mm, 정렬 반영)
   inlineStyles?: (TextInlineStyle | undefined)[]; // 글자별 인라인 스타일 (content와 평행한 배열)
+  hangs?: ('start' | 'end' | undefined)[]; // 걸침 글자 마킹 (content와 평행한 raw 인덱스 배열 — §23.4)
+  decorationRects?: TextDecorationRect[];  // 밑줄/취소선 rect (파트 로컬 mm — §25.2)
 };
 ```
 
@@ -721,20 +746,24 @@ type FreeRegion = { start: number; end: number };
 
 ### 10.1 전체 트리
 
+문단 렌더는 **canvas가 기본**이며, 포커스 문단만 DOM span 트리로 복귀하는 하이브리드 게이트를 사용한다 (§28.1). 히트 레이어는 렌더 모드와 무관하게 shadow root에 **상시 존재**한다 (EDITING_TEXT.md §5.0).
+
 ```text
 <x-layout-page>
   └── <x-layout-box>
         └── <x-layout-paragraph>
               ├── #shadow-root
               │     ├── <style>
-              │     ├── <slot>
-              │     └── <x-layout-column>
-              │           ├── #shadow-root
-              │           │     └── <style>
-              │           └── <div>           (line)
-              │                 └── <div>     (part)
-              │                       └── <span>  (char)
-              └── (slot을 통해 박스 자식 접근)
+              │     ├── <div data-interaction-layer>   ← 히트 레이어 (상시, pointer-events: auto, inset: -1px)
+              │     └── (light DOM 표면은 아래 렌더 모드별로 스왑)
+              ├── <x-layout-canvas>                    ← canvas 모드 (기본, 비-포커스)
+              │     └── (drawList → canvas 1장 + a11y 히든 텍스트)
+              └── <x-layout-column>                    ← DOM 모드 (포커스 문단 or renderMode='dom')
+                    ├── #shadow-root
+                    │     └── <style>
+                    └── <div>           (line)
+                          └── <div>     (part)
+                                └── <span>  (char)
 ```
 
 ### 10.2 ASCII 다이어그램
@@ -744,6 +773,7 @@ type FreeRegion = { start: number; end: number };
 │      <x-layout-paragraph>               │
 │  ┌─────────────────────────────────┐    │
 │  │  #shadow-root                   │    │
+│  │  [data-interaction-layer]       │    │  ← 히트 레이어 (편집 히트 단일 소유)
 │  │                                 │    │
 │  │  ┌─────────────────────────┐    │    │
 │  │  │ <x-layout-column>       │    │    │
@@ -765,6 +795,8 @@ legend:
   p    = <div>  (part, inline-flex)
   c    = <span> (char, inline-block)
 ```
+
+canvas 모드에서는 `<x-layout-column>` 트리 전체가 `<x-layout-canvas>` 1개로 교체된다 — line/part/span 노드가 존재하지 않고, 드로잉 명령(`drawList`)이 canvas에 페인트된다. 커서·선택·textarea·히트 레이어는 shadow root 소유라 렌더 모드 스왑과 무관하다.
 
 ---
 
@@ -1038,11 +1070,24 @@ CSS `transform: scale(s)`가 적용된 환경에서 `getBoundingClientRect()`는
 | -------- | ----------- | ------ |
 | `layoutText()` | `void` | 전체 텍스트 래핑 수행. `_columnContents` 생성 |
 | `layoutStructure()` | `void` | 컬럼 폭, 간격, ppm 등 구조 데이터 측정 및 캐싱 |
-| `resetIncrementalState()` | `void` | 증분 렌더링 상태 초기화. `_previousLineCount`, `_previousOverflow`를 -1로 설정 |
+| `resetIncrementalState()` | `void` | 증분 렌더링 상태 초기화. 센티넬 리셋 + 4종 캐시 무효화 (§4.1) |
+| `preserveRenderShapeAcrossReset()` | `void` | 다음 `resetIncrementalState()`가 라인 수/오버플로우 센티넬을 보존하도록 예약 (textAlign-only 변경 등 래핑 무영향 스타일 변경의 diff 렌더링 유지 — PERFORMANCE.md §3.16) |
 | `genColumnStyle(idx)` | `Partial<CSSStyleDeclaration>` | 컬럼 absolute positioning 스타일 |
 | `genLineStyle(...)` | `Partial<CSSStyleDeclaration>` | 줄(line) 스타일 |
 | `genPartStyle(...)` | `Partial<CSSStyleDeclaration>` | 파트(part) 스타일 |
-| `genCharStyle(char: string)` | `Partial<CSSStyleDeclaration>` | 글자(char) 스타일 |
+| `genCharStyle(char, inlineStyle?, lineMaxFontSize?)` | `Partial<CSSStyleDeclaration>` | 글자(char) 외부 span 스타일 |
+| `genCharInnerStyle(inlineStyle?)` | `Partial<CSSStyleDeclaration>` | 글자 내부 span 스타일 (`scale: ${widthRatio * 0.88} 1`) |
+| `genCharStyleFlat(char, inlineStyle?, lineMaxFontSize?)` | `Partial<CSSStyleDeclaration>` | charOffsets 경로 단일 span용 통합 스타일 (outer+inner 병합) |
+| `genCharStyleFlatCss(char, inlineStyle?, lineMaxFontSize?)` | `string` | `genCharStyleFlat`의 CSS 문자열 직렬화 (직렬화 캐시 `_genCharStyleFlatCssCache` LRU 5000) |
+| `getCachedCharFlatStyleTop(...)` | `string` | `genCharStyleFlatCss`와 동일 키로 직렬화 시점의 `top` 값 반환 (캐시 공유 — 먼저 `genCharStyleFlatCss` 호출 필수) |
+| `getCharWidths(char, inlineStyle?)` | `{ rawWidth, swidth, widthRatio }` | 글자 폭 3종 (raw = 원본 메트릭, swidth = 배치 소비 폭) |
+| `getCharRect(sourceOffset)` | `MmRect \| null` | 오프셋의 글자 rect (mm — §13.5 쿼리 API) |
+| `getOffsetFromPoint(xMm, yMm)` | `CursorPosition \| null` | mm 좌표 히트테스트 |
+| `getSelectionRects(start, end)` | `MmRect[]` | 선택 영역 rect 배열 (mm) |
+| `getCursorPlacement(sourceOffset, preferLineEnd?)` | `CursorPlacement \| null` | 커서 배치 정보 (bias 소유 리졸버 연계) |
+| `updateOverlayContext(overlayEngines, parentAbsRect, inheritStyle)` | `void` | 오버랩 문맥만 경량 갱신 — `_layoutCache` 보존 (PERFORMANCE.md §3.12) |
+| `updateThreadContext(ctx)` | `void` | 스레드 프레임 문맥 주입 (`contentFrom`/`isThreadFrame`/`threadTail`) |
+| `refreshStoryReference(value)` | `void` | 스토리 참조 신선화 (스레딩 전용 — dirty/캐시 불변) |
 
 ### 13.3 세터
 
@@ -1064,13 +1109,14 @@ CSS `transform: scale(s)`가 적용된 환경에서 `getBoundingClientRect()`는
 | 게터 | 반환 타입 | 설명 |
 | ------ | ----------- | ------ |
 | `contents` | `TextInlineData[][]` | 라인 × 런 배열 (`\n`으로 분리된 라인별 런 시퀀스) |
+| `plainText` | `string` | 전체 평문 (런 구조 평탄화 — 참조 단위 캐시 `_PLAIN_TEXT_BY_REF`) |
 | `inheritStyle` | `InheritStyle` | 상속 스타일 |
 | `textStyle` | `TextStyle` | 단락 수준 텍스트 스타일 |
 | `paragraphStyle` | `ParagraphStyle` | 단락 레이아웃 스타일 |
 | `columnCount` | `number` | 컬럼 수 |
 | `columnContents` | `TextLineData[][]` | 컬럼별 줄 데이터. 컬럼 요소가 렌더링에 사용 |
 | `gaps` | `number[]` | 컬럼 간 간격(mm) 배열 |
-| `lineHeight` | `number` | 줄 높이(mm) |
+| `baseLineHeight` | `number` | 기본 라인 높이(mm) — `_lineHeight`의 공개 게터 (문단 기본 fontSize × lineGap) |
 | `fontSize` | `number` | 폰트 크기(mm). `textStyle.fontSize` → `inheritStyle.fontSize` → `DEFAULT_FONT_SIZE` 순서. 마지막 라인 높이 규칙에서 사용 |
 | `overflow` | `number` | 오버플로우된 문자 수 (마지막 컬럼에서만 집계) |
 | `hasOverflow` | `boolean` | 오버플로우 발생 여부 (`overflow > 0`) |
@@ -1078,6 +1124,7 @@ CSS `transform: scale(s)`가 적용된 환경에서 `getBoundingClientRect()`는
 | `visibleChars` | `number` | 컬럼 영역 내 visible 문자 수. 오버플로우 라인의 문자 제외. visible 판정은 `effectiveColumnHeight = parentHeight + (lineHeight - fontSize)` 기준. **`_cursorLineWalk()` 단일 walk의 `visibleCount`를 반환** — `maxVisibleCursorOffset`/`cursorLineRanges`와 동일 순회 (구조적 분기 불가) |
 | `maxVisibleCursorOffset` | `number` | 커서가 위치할 수 있는 마지막 source 오프셋 — 첫 오버플로 라인 직전 경계. `_cursorLineWalk()` 단일 walk가 산출 (mapper offset walk와 동일 누적: 파트 content 길이, endOfBlock 뒤 `\n`). 오버플로 없음/배치 전/부모 높이 미설정이면 `-1`. 편집 커서 화살표·End 이동의 클램프 경계로 소비 (`docs/EDITING_TEXT.md` §오버플로 라인 커서 클램프). 스레드 프레임은 프레임 경계 이관이 커서 이동을 소유하므로 소비하지 않는다 |
 | `cursorLineRanges` | `CursorLineRange[][]` | 라인별 source offset 경계 — **라인 경계의 단일 소스** (`docs/ENGINE.md` §2.5 참조). `[columnIndex][lineIndex]` = `{ startOffset, endOffset, firstVisible, lastVisible, endOfBlock }`. `TextEditCoordinateMapper`가 라인 소속 판정·커서 내비게이션에 소비 |
+| `cursorLineCount` | `number` | 전체 라인 수 — `cursorLineRanges` walk에서 산출 |
 | `widthRatio` | `number` | 장평 비율 |
 | `spaceRatio` | `number` | 공백 너비 비율 (em 단위). 기본값: 0.5 |
 | `indent` | `number` | 첫 줄 들여쓰기 비율 (fontSize 대비, 0.0~1.0). 기본값: 0 |
@@ -1085,6 +1132,14 @@ CSS `transform: scale(s)`가 적용된 환경에서 `getBoundingClientRect()`는
 | `textContent` | `string \| (string \| TextInlineData)[]` | 현재 입력 콘텐츠 |
 | `previousLineCount` | `number` | 이전 렌더링 사이클의 총 줄 수 |
 | `previousOverflow` | `number` | 이전 렌더링 사이클의 오버플로우 문자 수 |
+| `hasLayoutCache` | `boolean` | Skeleton 캐시 생존 여부 — ThreadEngine 스킵 판정의 배치 입력 불변 증명 (§26.8) |
+| `hasPendingChanges` | `boolean` | dirty 여부 (`_dirty`) — 텍스트 갱신 후 `layoutText()` 미호출 상태 |
+| `drawList` | `ParagraphDrawList` | canvas 드로잉 명령 목록 (mm 단위 단일 소스 — §28.2). 해시 게이트 캐시 |
+| `overflowContentFrom` | `number` | tail 시작 story plain 오프셋 (tail 없으면 -1) |
+| `overflowContent` | `(string \| TextInlineData)[]` | tail 콘텐츠 (런 경계 보존) |
+| `isThreadFrame` / `isThreadTail` | `boolean` | 스레드 프레임/tail 여부 |
+| `contentFrom` | `number` | 배치 시작 plain 오프셋 (0 = 전체 배치) |
+| `caretHint` | `number \| undefined` | prefix 캐시 힌트 (§3.14 — PERFORMANCE.md) |
 
 ---
 
@@ -1093,20 +1148,25 @@ CSS `transform: scale(s)`가 적용된 환경에서 `getBoundingClientRect()`는
 | 메서드 | 설명 |
 | -------- | ------ |
 | `_initLayoutMetrics()` | 레이아웃 상태 초기화. `_lineHeight` 계산, `_columnContents`/`_overflow` 리셋 |
-| `_initStructureAndMeasureColumns()` | 컬럼 폭/간격/lineHeight 계산, 가상 컬럼 생성 후 ppm 측정 및 제거 |
-| `_parseContents()` | 입력 콘텐츠를 `\n` 단위로 분리하여 `_contents` 생성 |
-| `_layoutTextIntoColumns()` | 메인 래핑 메서드. 라인 생성, 오버랩 적용, 글자 배치를 한 번에 수행. 종료 시 `_applyLineBreakRules()` → `_computeCharOffsets()` 순서로 후처리 호출 |
-| `_createLineWithParts(...)` | 라인 DOM 생성 + 오버랩 감지 + 파트/데이터 생성 |
-| `_createLineElement()` | 줄 DOM 요소 생성 |
-| `_computeFreeRegions(lineWidth, overlapParts)` | 오버랩 영역의 여집합으로 자유 영역 계산 |
-| `_detectOverlapWithCache(lineEl)` | 오버랩 요소와의 겹침 계산. COVER/PART 판정. `_overlayRects` 캐시 사용 |
+| `_initStructureAndMeasureColumns()` | 구조 측정 진입점 (컬럼 폭/간격은 `data` setter가 `_columnWidths`/`_gaps`로 설정) |
+| `_parseContents()` | 입력 콘텐츠를 `\n` 단위로 분리하여 `_contents` 생성. R-T3 정적 공유 캐시(`_PARSED_CONTENTS_BY_REF`)로 체인 프레임 간 파싱 공유 |
+| `_layoutTextIntoColumns()` | 메인 래핑 메서드. 라인 생성, 오버랩 적용, 글자 배치를 한 번에 수행. 종료 시 `_applyHangingPunctuation()` → `_applyLineBreakRules()` → `_computeCharOffsets()` 순서로 후처리 호출 |
+| `_layoutColumnsPass()` | 컬럼 배치 본체 (charLoop + 워드 래핑 eager lookahead + 追い出し) |
+| `_createLineWithParts(...)` | 라인 rect(mm) 구성 + 오버랩 감지 + 파트/데이터 생성 (DOM-free — 라인 요소는 `LayoutColumnElement`가 생성) |
+| `_computeFreeRegions(lineWidth, overlapParts)` | 오버랩 영역의 여집합으로 자유 영역 계산 (`paragraph-overlap.ts` 위임) |
+| `_detectOverlapWithCache(lineRectMm)` | 오버랩 요소와의 겹침 계산. COVER/PART 판정. `_overlayRectsMm` 캐시 사용 |
 | `_charWidthMm(char, inlineStyle?)` | 폰트 메트릭(`glyph.advanceWidth / unitsPerEm * fontSize`)으로 문자 폭을 mm로 직접 계산. `minWidthMm` 바닥값 적용. `Math.round()` 없음 |
-| `_charWidthMmFromFont(char, inlineStyle?, fontSize)` | `FontLoader.getParsedFont()`로 폰트 객체 조회 후 글리프 advance width 계산. 폰트/글리프 누락 시 `null` |
-| `_createPartElement(widthMm, marginLeftMm)` | 파트 DOM 요소 생성. mm 단위 CSS 적용 |
+| `_charWidthMmFromFont(char, inlineStyle?, fontSize)` | `FontLoader.getParsedFont()`로 폰트 객체 조회 후 글리프 advance width 계산. 폰트/글리프 누락 시 `null`. cmap 미등록 한글 음절은 `가` 기준 폭 폴백 (§6.4) |
+| `_charConsumedWidthMm(char, inlineStyle?)` | 배치 소비 폭 (raw × per-run widthRatio + per-run letterSpacing, 탭 0) — 게이트 판정과 배치의 부동소수점 일치 보장 |
 | `_removeTrailingEmptyLine(columnContent)` | 빈 파트만 있는 마지막 줄 제거 |
-| `_applyHangingPunctuation()` | 걸침표(행말/행두) 후처리. 금칙 패스 직전에 실행되며, 교정한 페어 키 집합을 반환한다 (§23 참조) |
+| `_applyHangingPunctuation()` | 걸침표(행말/행두) 후처리. 금칙 패스 직전에 실행되며, 교정한 페어 키 집합을 반환한다 (§23 참조). 본체는 `src/engine/paragraph-hanging.ts`의 `applyHangingPass` 모듈 함수 |
 | `_applyLineBreakRules()` | 한글 조판 금칙문자(행두/행말 금지) 후처리. 인접 줄 경계의 금칙 위반 교정. 걸침 패스가 교정한 페어는 `skipPairs`로 스킵한다 (§22 참조) |
 | `_computeCharOffsets()` | 각 파트의 글자별 x 오프셋(mm)을 `textAlign`에 따라 산출. `_applyLineBreakRules()` 이후에 호출되어 `TextPartData.charOffsets`를 채움. flexbox `justify-content`에 의존하지 않고 렌더링 시 글자 위치를 결정론적으로 결정 (§9.3 참조) |
+| `_computePerLineHeights()` | 라인별 `maxFontSize`/`lineHeight` 산출 (`lineGapMode` 반영) |
+| `_computeDecorations()` | 밑줄/취소선 rect 산출 후처리 패스 (§25.2) |
+| `_cursorLineWalk()` | 라인 경계 단일 walk — `cursorLineRanges`/`visibleChars`/`maxVisibleCursorOffset`의 공통 근원 (`_cursorLineWalkCache` 1회성) |
+| `_computeLayoutInputHash()` | Skeleton/drawList 공용 입력 해시 (PERFORMANCE.md §3.12) |
+| `_computePrefixHash()` | prefix 캐시 해시 (`computePrefixHashKey` — `paragraph-hash.ts` 단일 소스) |
 
 ---
 
@@ -1147,7 +1207,7 @@ this._lineHeight = computeLineHeightMm(lineGap, lineGapMode, fontSize);
 - **스케일업 규칙**(`'fixed-min'`): 라인의 `maxFontSize`가 고정값보다 크면 그 값(maxFontSize 자체)으로 라인이 커진다. 배율을 재적용하지 않는다.
 - **`'fixed'` + `lineGap < fontSize`**: 글자의 행 간 겹침을 허용한다 (InDesign 패리티). 이때 오버랩 회피 rect도 고정 높이를 사용하므로, 고정값을 초과하는 큰 글리프의 시각적 돌출부는 회피 계산에 반영되지 않는다.
 - **`'fixed'` 균일 경로**: 인라인 fontSize 오버라이드가 있어도 모든 라인 높이가 균일(lineGap)하므로 `_layoutColumnsPass`가 항상 균일 경로로 배치한다 (fast-path).
-- **캐시 해시**: `_computeLayoutInputHash`/`_computePrefixHash`에 원시 `lg:`(lineGap)·`lgm:`(mode) 키를 포함한다 — fixed/fixed-min에서 base lineHeight가 결정적이지 않으므로 모드·값 변경 시 stale 캐시 히트를 방어한다. 검증: `scripts/verify-line-gap-mode.mjs` (58항목).
+- **캐시 해시**: `_computeLayoutInputHash`/`_computePrefixHash`에 원시 `lg:`(lineGap)·`lgm:`(mode) 키를 포함한다 — fixed/fixed-min에서 base lineHeight가 결정적이지 않으므로 모드·값 변경 시 stale 캐시 히트를 방어한다. 검증: `scripts/verify-line-gap-mode.mjs` (69항목).
 - **두 층위 소스**: static box 그리드(`GridCalculatorEngine.lineHeight` — `absHeight`, containment, insert 스냅, 가이드 컬럼)는 **문서 수준** `PageData.paragraphStyle`의 모드를 따르고, 문단 텍스트 라인 높이는 문단 effective 스타일의 모드를 따른다 (기존 `lineGap`과 동일 구조).
 - **모드별 lineGap 기본값**: `resolveLineGap()`(`src/engine/line-height.ts`)이 effective 병합 후 기본값을 채운다 — `'ratio'` 생략 시 `DEFAULT_LINE_GAP`(1.25 배율), `'fixed'`/`'fixed-min'` 생략 시 `DEFAULT_LINE_GAP_FIXED`(6mm). 주입/상속값이 있으면 항상 그 값이 모드로 해석된다 (카스케이드 우선). `effectiveParagraphStyle`은 `DEFAULT_PARAGRAPH_STYLE_NO_LINE_GAP` 스키마로 병합(기본값이 먼저 채워지면 생략 판정 불가) 후 보정한다. 검증: `scripts/verify-line-gap-mode.mjs` (69항목).
 - **개별 setter 계약**: `ParagraphEngine.textStyle`/`paragraphStyle` 개별 setter는 `_initLayoutMetrics()`를 호출해 `_lineHeight`를 즉시 재계산한다 (Node.js 엔진 직접 경로에서 stale `_lineHeight` + stale 캐시 히트 방어).
@@ -1413,7 +1473,7 @@ overlay = overlay.filter(i => {
 `_detectOverlapWithCache()`과 `_computeFreeRegions()`는 모두 **물리적 픽셀 좌표**를 기준으로 계산된다.
 
 ```ts
-private _detectOverlapWithCache(lineEl: HTMLElement): { cover: boolean; overlapParts: OverlapParts[] }
+private _detectOverlapWithCache(lineRectMm: MmRect): { cover: boolean; overlapParts: OverlapParts[] }
 private _computeFreeRegions(lineWidth: number, overlapParts: OverlapParts[]): FreeRegion[]
 ```
 
@@ -1550,7 +1610,7 @@ textAlign = 'justify' (space-between)
 
 | 관심사 | 정렬에 영향받는가 | 이유 |
 | :----- | :--------------- | :--- |
-| 오버랩 영역 계산 | 아니오 | `_detectOverlapWithCache()`이 `_overlayRects`의 `DOMRect`로 물리 좌표만 사용 |
+| 오버랩 영역 계산 | 아니오 | `_detectOverlapWithCache()`이 `_overlayRectsMm`의 mm rect로 물리 좌표만 사용 |
 | 자유 영역 분할 | 아니오 | `_computeFreeRegions()`이 기하 여집합만 계산 |
 | 글자 래핑 | 아니오 | `_charWidthMm()`와 `partWidths`는 정렬과 무관 |
 | 글자 배치 순서 | 아니오 | 항상 왼쪽에서 오른쪽으로 추가 |
@@ -1572,14 +1632,16 @@ textAlign = 'justify' (space-between)
 
 | 전략 | 대상 | 효과 |
 |------|------|------|
-| 폰트 메트릭 측정 + LRU 폭 캐시 | `_charWidthMm()` | `glyph.advanceWidth / unitsPerEm * fontSize`로 mm 직접 계산 + `_charWidthCache`(LRU 5000)로 캐싱. DOM 조작 없이 순수 계산, 환경 무관, 재레이아웃 시 폰트 호출 비용 제거 |
+| 폰트 메트릭 측정 + LRU 폭 캐시 | `_charWidthMm()` | `glyph.advanceWidth / unitsPerEm * fontSize`로 mm 직접 계산 + `_charWidthCache`(LRU 5000)로 캐싱 + 2단 캐시(`_charWidthByFontCache` — 폰트/크기 조합 키를 런당 1회 생성, 글자 조회는 단일 문자 키). DOM 조작 없이 순수 계산, 환경 무관, 재레이아웃 시 폰트 호출 비용 제거 |
 | LRU 스타일 캐시 | `genCharStyle()` | `_charOuterStyleCache`를 `Map`에서 `LRU`(5000)로 교체. 안정적 적중률, 성능 cliff 제거 |
+| drawList 해시 게이트 캐시 | `drawList` 게터 | `_computeLayoutInputHash` 히트 시 O(1) — canvas 렌더 모드(기본)에서 매 프레임 드로잉 명령 재구축 생략 (§28.2) |
 | 오버랩 rect 캐시 | `_detectOverlapWithCache()` | `Map`에 오버랩 요소 mm rect 캐싱. 리플로우 0회 (mm 직접 계산) |
 | mm 좌표계 직접 계산 | `_initStructureAndMeasureColumns()` / `_layoutTextIntoColumns()` | mm 좌표로 직접 계산, `PageEngine.ppm` 사용. 강제 리플로우 0회 |
 | key 기반 증분 렌더링 + span 스킵 | `renderText()` | `data-source-offset` key로 span 재사용 + `_skipSpanStyleIfUnchanged()`로 변경 없는 span 스타일 적용 스킵 |
 | 스타일 시트 증분 갱신 | `renderText()` `:host` rule | `_cachedColStyleKey`로 `JSON.stringify` 비교 후 변경 시에만 재구축 |
 | queueMicrotask 배치 렌더링 | `LayoutParagraphElement.render()` | `scheduleRender()` + `queueMicrotask`로 다중 `render()` 호출 통합 |
-| Mapper 캐싱 | `EditCoordinateMapper` | `_columnSpansCache` + 로컬 `spanRects` Map. 드래그 시 프레임당 리플로우 감소 |
+| 하이브리드 canvas 게이트 | `render()` effectiveMode | 비-포커스 문단은 canvas — 타이핑 핫패스의 span diff 루프 소멸 (§28.1) |
+| Mapper 캐싱 | `EditCoordinateMapper` | `_lineRanges`(엔진 cursorLineRanges 캐시) + `_columnSpansCache`. 라인 소속 판정은 엔진 단일 소스 — 히트테스트는 엔진 위임 |
 
 ### 21.2 캐시 생명 주기
 
@@ -1647,14 +1709,13 @@ flowchart TD
 
 | 영역 | 메서드 | 문제 |
 |------|--------|------|
-| `_getAllColumns()` | `EditCoordinateMapper` | 호출마다 `querySelectorAll('x-layout-column')` 수행 |
-| `getCharRect()` | `EditCoordinateMapper` | 호출마다 `span.getBoundingClientRect()` 수행 |
-| `getCharOffsetFromPoint()` | `EditCoordinateMapper` | binary search 내에서 span마다 `getBoundingClientRect()` 수행 |
-| `getTextRange()` | `EditCoordinateMapper` | 선택 영역 계산 시 span마다 `getBoundingClientRect()` 수행 |
-| `findVisualLineBounds()` | `EditCoordinateMapper` | Home/End 키 처리 시 span마다 `getBoundingClientRect()` 수행 |
-| 라인 rect 측정 | `_detectOverlapWithCache()` | `_overlayRectsMm`는 오버랩 요소만 캐싱, 라인 자체의 rect는 라인마다 측정 |
+| `_getAllColumns()` | `EditCoordinateMapper` | 호출마다 `querySelectorAll('x-layout-column')` 수행 (4개 호출 지점 — 히트테스트 경로는 엔진 단일 소스로 소거됨) |
+| `getLineRect()` | `EditCoordinateMapper` | 라인 div GBCR 2회 — 저빈도 경로라 잔존 허용 |
+| 라인 rect 측정 | `_detectOverlapWithCache()` | `_overlayRectsMm`는 오버랩 요소만 캐싱, 라인 자체의 rect는 라인마다 계산 |
 | `getImageData` 캐싱 | `computeOverlapSizeMm()` | 동일 이미지에 대해 라인마다 `getImageData()` 재호출 |
 | `overlayElements` 게터 | `LayoutBoxElement` | 호출마다 오버랩 요소 목록 재계산 |
+
+> 구 `getCharRect`/`getTextRange`/`findVisualLineBounds`의 span마다 GBCR 문제는 2026-09-16 인터랙션 레이어 상시화 리팩터링에서 엔진 쿼리 단일 경로로 소거되었다 (PERFORMANCE.md §9).
 
 ---
 

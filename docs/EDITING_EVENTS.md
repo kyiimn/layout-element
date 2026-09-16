@@ -8,7 +8,7 @@
 
 ## 1. 개요 (Overview)
 
-`EditManager`는 `layout-element`의 **문서 단위 인스턴스**(per-document, 싱글톤 아님)로, 텍스트 편집, 레이아웃 선택, 드래그 이동, 리사이즈, 요소 삽입, Box 속성 변경, 셀 블록 선택 등의 상태 변화를 외부 UI에 알리기 위해 20가지 이벤트 타입을 제공한다. 외부 편집 UI는 `addEventListener`로 이벤트를 수신하여 상태 동기화, undo/redo 스택, 스타일 패널 갱신 등을 수행한다.
+`EditManager`는 `layout-element`의 **문서 단위 인스턴스**(per-document, 싱글톤 아님)로, 텍스트 편집, 레이아웃 선택, 드래그 이동, 리사이즈, 요소 삽입, Box 속성 변경, 이미지 편집, 셀 블록 선택 등의 상태 변화를 외부 UI에 알리기 위해 23가지 이벤트 타입을 제공한다. 외부 편집 UI는 `addEventListener`로 이벤트를 수신하여 상태 동기화, undo/redo 스택, 스타일 패널 갱신 등을 수행한다.
 
 > **참고: 요소 자체 CustomEvent와의 관계**
 >
@@ -48,6 +48,9 @@
   │  ├── _dispatchLayoutAdd(detail: LayoutAddEventDetail)                │
   │  ├── _dispatchLayoutRemove(detail: LayoutRemoveEventDetail)           │
   │  ├── _dispatchBoxPropertyChange(detail: BoxPropertyChangeEventDetail) │
+  │  ├── _dispatchImageMove(detail: ImageMoveResizeEventDetail)           │
+  │  ├── _dispatchImageResize(detail: ImageMoveResizeEventDetail)         │
+  │  ├── _dispatchImagePropertyChange(detail: ImagePropertyChangeEventDetail)│
   │  └── _dispatchModeChange(previousMode)                               │
 └─────────────────────────────────────────────────────────────────────┘
 ```
@@ -135,9 +138,11 @@ React.useEffect(() => {
 | Place Gun 상태 | `_placeGunItems = []`, `_placeGunPaused = false` |
 | 멀티셀렉트 | `_multiSelect = false` |
 | scale | `1` |
+| 스냅/스페이스 | `_snapEnabled = true`, `_spacePressed = false` |
+| 선택 컨트롤러 | `_selectionController.detach()` — 재등록은 `reattachControllers()`로 수행 |
 | 이벤트 리스너 | 제거하지 않음 (React `useEffect` cleanup이 담당) |
 
-`reset()` 종료 시 `modeChange` 이벤트가 발생한다 (`previousMode` = reset 전 모드, `mode` = 모두 비활성화 상태).
+`reset()` 종료 시 `modeChange` 이벤트가 발생한다. 단 `previousMode`는 **reset 전 모드가 아니라 하드코딩된 전체 비활성 스냅샷**(`{ textEditMode: false, layoutEditMode: false, layoutEditType: 'move', imageEditMode: false, insertMode: null }`)이고, `mode`도 동일한 전체 비활성 상태다 — 리스너는 `previousMode`로 "reset 직전 모드"를 복원할 수 없다.
 
 ---
 
@@ -178,9 +183,13 @@ export type EditManagerEventType =
 export interface EditManagerEvent {
   type: EditManagerEventType;
   paragraph: LayoutParagraphElement;
-  controller: TextEditController;
+  controller: TextEditController | null;
   previousParagraph?: LayoutParagraphElement | null;
   previousController?: TextEditController | null;
+  /** 커서/선택 위치의 유효 스타일 (styleChange 이벤트에서만) */
+  style?: CurrentStyle;
+  /** 현재 pending style (pending 토글이 발화한 styleChange에서만) */
+  pendingStyle?: Partial<TextInlineStyle>;
   selectedLayouts?: LayoutElement[];
   previousLayouts?: LayoutElement[];
   layoutElement?: LayoutElement;
@@ -221,6 +230,23 @@ export interface EditManagerEvent {
   placeGunAfterDetail?: PlaceGunAfterEventDetail;
   /** 셀 블록 선택 변경 상세 정보 (cellSelectionChange 이벤트에서만) */
   cellSelectionDetail?: TableCellSelectionChangeDetail;
+  /** 이미지 이동/크기 조절 상세 정보 (imageMove/imageResize 이벤트에서만) */
+  imageDetail?: ImageMoveResizeEventDetail;
+  /** 이미지 속성 변경 상세 정보 (imagePropertyChange 이벤트에서만) */
+  imagePropertyDetail?: ImagePropertyChangeEventDetail;
+}
+```
+
+**`ImageMoveResizeEventDetail`** (`imageMove`/`imageResize` 공용):
+
+```typescript
+export interface ImageMoveResizeEventDetail {
+  image: LayoutImageElement;
+  previousX?: number;  previousY?: number;   // 변경 전 위치 (mm)
+  previousWidth?: number; previousHeight?: number;  // 변경 전 크기 (mm)
+  x?: number;  y?: number;                    // 변경 후 위치 (mm)
+  width?: number; height?: number;            // 변경 후 크기 (mm)
+  canceled?: boolean;                          // ESC 취소 여부
 }
 ```
 
@@ -234,14 +260,15 @@ export type EditManagerEventListener = (event: EditManagerEvent) => void;
 
 ## 4. 이벤트 카테고리
 
-`EditManagerEventType`는 세 가지 카테고리로 분류된다:
+`EditManagerEventType`은 다섯 가지 카테고리로 분류된다:
 
 | 카테고리 | 이벤트 타입 | 발생 주체 |
 |----------|------------|----------|
 | **텍스트 편집** | `focusChange`, `textChange`, `styleChange`, `selectionStart`, `selectionEnd`, `cursorMove` | `TextEditController` |
 | **레이아웃 편집** | `layoutSelectionChange`, `layoutMove`, `layoutResize`, `layoutAdd`, `layoutRemove` | `LayoutEditController`, `LayoutSelectionController`, `InsertController`, `EditManager.selectLayout` |
 | **삽입 모드** | `insert`, `insertCancel` | `InsertController` |
-| **모드 전환** | `modeChange` | `EditManager` (textEditMode/layoutEditMode/insertMode setter) |
+| **이미지 편집** | `imageMove`, `imageResize`, `imagePropertyChange` | `ImageEditController` (`EditManager._dispatchImageMove`/`_dispatchImageResize`/`_dispatchImagePropertyChange`) |
+| **모드 전환** | `modeChange` | `EditManager` (textEditMode/layoutEditMode/imageEditMode/insertMode setter) |
 | **Box 속성 변경** | `boxPropertyChange` | `LayoutBoxElement` (role/contentUid/groupMember/priority/zIndex setter) |
 | **Place Gun** | `placeGunChange`, `placeGunBefore`, `placeGunAfter` | `EditManager` (load/unload/remove/reorder/pause), `PlaceGunController` (click-to-place) |
 | **셀 블록 선택** | `cellSelectionChange` | `TableKeyboardController._updateSelection` (F5/F7/F8/화살표/M/S/ESC, `selectCell` API) |
@@ -287,6 +314,8 @@ manager.addEventListener('focusChange', (event) => {
 
 **주의**: `_releaseFocus`와 `_unregister`에서는 `controller`가 `null`로 전달되어 `event.controller`는 `null`이다. `event.previousController`가 해제된 컨트롤러를, `event.paragraph`가 해제된 단락을 가리킨다. 외부 UI는 `manager.focusedController === null`을 확인하여 포커스가 해제되었음을 감지할 수 있다.
 
+**blur 시 pending textChange 플러시**: `_releaseFocus`는 focusChange 발화 직후 컨트롤러에 미커밋 텍스트 변경(pending)이 있으면 `_consumePendingTextChange()`로 커밋하고 `textChange`를 **한 번 더 발화**한다 (pending style 라이프사이클 — blur 시점에 대기 중 입력이 유실되지 않도록 함). 이후 textChange의 `controller`는 컨트롤러 인스턴스다.
+
 ### 5.2 `textChange`
 
 텍스트 내용이 변경될 때 발생한다 (입력, 삭제, 붙여넣기, 줄바꿈).
@@ -310,7 +339,7 @@ manager.addEventListener('textChange', (event) => {
 
 ### 5.3 `styleChange`
 
-커서 위치가 변경되어 유효 스타일이 달라질 때 발생한다.
+커서 위치가 변경되어 유효 스타일이 달라질 때 발생한다. pending 토글(`togglePendingInlineStyle`/`adjustPendingMetric`)이 발화한 styleChange에는 `pendingStyle` 필드가 추가로 담긴다.
 
 ```typescript
 manager.addEventListener('styleChange', (event) => {
@@ -318,6 +347,10 @@ manager.addEventListener('styleChange', (event) => {
   console.log(event.controller);
   // 편집 UI의 스타일 패널을 새 스타일로 갱신
   updateStylePanel(manager.currentStyle);
+  // pending 스타일이 있으면 툴바 pending 상태 표시
+  if (event.pendingStyle !== undefined) {
+    showPendingIndicator(event.pendingStyle);
+  }
 });
 ```
 
@@ -326,8 +359,10 @@ manager.addEventListener('styleChange', (event) => {
 | `type` | `'styleChange'` | 이벤트 타입 |
 | `paragraph` | `LayoutParagraphElement` | 단락 |
 | `controller` | `TextEditController` | 편집 컨트롤러 |
+| `style?` | `CurrentStyle` | 커서/선택 위치의 유효 스타일 — selection이 없으면 커서 위치 최종 스타일, 있으면 영역 내 공통 필드만 (상이 필드 생략) |
+| `pendingStyle?` | `Partial<TextInlineStyle>` | pending 토글이 발화한 styleChange에서만 제공 — 호스트 툴바는 `style` 대신 이 값을 표시 |
 
-**발생 트리거**: `TextEditController`에서 스타일이 변경될 때 `EditManager._notifyStyleChange(controller)` → `_dispatch('styleChange', controller)`.
+**발생 트리거**: `TextEditController`에서 스타일이 변경될 때 `EditManager._notifyStyleChange(controller)` → `_dispatch('styleChange', controller)`. pending 토글 경로는 `pendingStyle` 페이로드를 포함한다.
 
 ### 5.4 `selectionStart`
 
@@ -756,7 +791,7 @@ interface BoxPropertyChangeEventDetail {
 
 ---
 
-## 9.2 `placeGunChange`
+### 9.2 `placeGunChange`
 
 Place Gun의 장전 항목 리스트나 일시정지 상태가 변경될 때 발생한다. `loadPlaceGun`, `unloadPlaceGun`, `removePlaceGunItem`, `reorderPlaceGunItems`, `setPlaceGunPaused`, 항목 소비(`_consumePlaceGunItem`) 시 `EditManager._dispatchPlaceGunChange`를 통해 발생한다.
 
@@ -798,7 +833,7 @@ interface PlaceGunChangeEventDetail {
 
 ---
 
-## 9.3 `contextMenu`
+### 9.3 `contextMenu`
 
 `contextmenu` DOM 이벤트(우클릭)가 document 내부에서 발생하면 `LayoutSelectionController._onContextMenu`가 처리하여 `contextMenu` 이벤트를 디스패치한다. 이벤트 디스패치 전에 선택 룰이 적용된다.
 
@@ -814,10 +849,10 @@ manager.addEventListener('contextMenu', (event) => {
 | 필드 | 타입 | 설명 |
 |------|------|------|
 | `type` | `'contextMenu'` | 이벤트 타입 |
-| `contextMenuDetail.element` | `LayoutBoxElement \| LayoutPageElement \| null` | 우클릭한 요소 (box, document, 또는 빈 공간 `null`) |
+| `contextMenuDetail.element` | `LayoutBoxElement \| LayoutPageElement \| LayoutTableCellElement \| null` | 우클릭한 요소 (box, document, 테이블 셀, 또는 빈 공간 `null`) |
 | `contextMenuDetail.mouseX` | `number` | 뷰포트 기준 마우스 X 좌표 (clientX) |
 | `contextMenuDetail.mouseY` | `number` | 뷰포트 기준 마우스 Y 좌표 (clientY) |
-| `contextMenuDetail.selectedLayouts` | `LayoutBoxElement[]` | 이벤트 발생 시 선택된 레이아웃 요소들 (선택 갱신 후) |
+| `contextMenuDetail.selectedLayouts` | `(LayoutBoxElement \| LayoutTableCellElement)[]` | 이벤트 발생 시 선택된 레이아웃 요소들 (선택 갱신 후) |
 
 ### 선택 룰
 
@@ -830,7 +865,7 @@ manager.addEventListener('contextMenu', (event) => {
 
 ---
 
-## 9.4 `cellSelectionChange`
+### 9.4 `cellSelectionChange`
 
 셀 블록(F5/F7/F8) 선택 상태가 변경될 때 발생한다. `layoutSelectionChange`와는 독립적으로 동작하며, 셀 블록 메타데이터(mode/anchor/focus/selectMode)와 실제 선택된 TD 요소 배열을 함께 전달한다.
 
@@ -878,13 +913,77 @@ type TableCellSelection = {
 
 ---
 
+### 9.5 이미지 편집 이벤트
+
+이미지 편집 모드(`imageEditMode`)에서 `ImageEditController`가 발생시키는 이벤트 3종이다. `paragraph`와 `controller`는 항상 `null`이며, 상세 정보는 `imageDetail`/`imagePropertyDetail`에 담긴다.
+
+### `imageMove`
+
+포커스된 이미지의 드래그 이동이 완료되거나 ESC로 취소될 때 발생한다 (클릭 수준 이동은 발생하지 않는다).
+
+```typescript
+manager.addEventListener('imageMove', (event) => {
+  const d = event.imageDetail!;
+  console.log(d.image.id, d.previousX, d.previousY, '→', d.x, d.y);
+  if (d.canceled) console.log('이동 취소 (ESC)');
+});
+```
+
+| 필드 | 타입 | 설명 |
+|------|------|------|
+| `imageDetail.image` | `LayoutImageElement` | 이동된 이미지 |
+| `imageDetail.previousX/previousY` | `number` (mm) | 이동 전 위치 |
+| `imageDetail.x/y` | `number` (mm) | 이동 후 위치. ESC 취소 시 원위치 |
+| `imageDetail.canceled` | `boolean` | ESC 취소 여부 |
+
+### `imageResize`
+
+포커스된 이미지의 휠 크기 조절이 발생할 때마다 발생한다.
+
+```typescript
+manager.addEventListener('imageResize', (event) => {
+  const d = event.imageDetail!;
+  console.log(d.image.id, d.previousWidth, d.previousHeight, '→', d.width, d.height);
+});
+```
+
+| 필드 | 타입 | 설명 |
+|------|------|------|
+| `imageDetail.image` | `LayoutImageElement` | 크기가 조절된 이미지 |
+| `imageDetail.previousWidth/previousHeight` | `number` (mm) | 변경 전 크기 |
+| `imageDetail.width/height` | `number` (mm) | 변경 후 크기 |
+
+### `imagePropertyChange`
+
+이미지의 개별 속성(x/y/width/height/objectFit)이 프로그래밍 방식 setter로 변경될 때 발생한다.
+
+```typescript
+manager.addEventListener('imagePropertyChange', (event) => {
+  const d = event.imagePropertyDetail!;
+  console.log(`${d.image.id}: ${d.property} ${d.oldValue} → ${d.newValue} (via ${d.source})`);
+});
+```
+
+| 필드 | 타입 | 설명 |
+|------|------|------|
+| `imagePropertyDetail.image` | `LayoutImageElement` | 속성이 변경된 이미지 |
+| `imagePropertyDetail.property` | `'x' \| 'y' \| 'width' \| 'height' \| 'objectFit'` | 변경된 속성명 |
+| `imagePropertyDetail.oldValue` / `newValue` | `number \| ImageObjectFit \| undefined` | 변경 전/후 값 |
+| `imagePropertyDetail.source` | 변경 원인 식별자 | setter 호출 경로 식별자 |
+
+**진입 경로**: `EditManager.focusImage(target, options?)`이 이미지 편집 모드(`imageEditMode = true`)로 진입시키고, `blurImage()`/ESC가 해제한다. 모드 진입/해제는 `modeChange` 이벤트를 발화한다 (`EditModeState.imageEditMode` 참조). 드래그/휠 조작 자체는 `ImageEditController`가 소유하며 커밋 시점에 위 이벤트를 디스패치한다.
+
+**재진입 보호**: 다른 이벤트 디스패치 중에는 이미지 편집 이벤트가 발생하지 않는다 (`_dispatching` 플래그).
+
+---
+
 ## 10. 모드 전환 이벤트
 
-모드 전환 이벤트는 `EditManager`의 `textEditMode`/`layoutEditMode`/`insertMode` setter에서 모드가 실제로 변경된 후 `_dispatchModeChange()`를 통해 발생한다. `paragraph`와 `controller`는 항상 `null as unknown as ...`이다.
+모드 전환 이벤트는 `EditManager`의 `textEditMode`/`layoutEditMode`/`imageEditMode`/`insertMode` setter에서 모드가 실제로 변경된 후 `_dispatchModeChange()`를 통해 발생한다. `paragraph`와 `controller`는 항상 `null as unknown as ...`이다.
 
 ### 10.1 `modeChange`
 
-편집 모드가 전환될 때 발생한다. `textEditMode`, `layoutEditMode`, `insertMode` 중 하나가 변경되면 발생한다.
+편집 모드가 전환될 때 발생한다. `textEditMode`, `layoutEditMode`, `imageEditMode`, `insertMode` 중 하나가 변경되면 발생한다.
 
 ```typescript
 manager.addEventListener('modeChange', (event) => {
@@ -913,15 +1012,20 @@ interface EditModeState {
 }
 ```
 
+네 모드(text/layout/image/insert)는 동시에 하나만 활성화될 수 있으며, 나머지는 항상 비활성화 상태이다.
+
 **발생 트리거:**
 
 | 트리거 | 호출 경로 |
 |--------|----------|
 | `textEditMode = true/false` | setter → `_dispatchModeChange(prevMode)` |
 | `layoutEditMode = true/false/{ type }` | setter → `_dispatchModeChange(prevMode)` |
+| `imageEditMode = true/false` | setter → 내부적으로 text/layout/insert 비활성화 후 `_dispatchModeChange(prevMode)` |
 | `insertMode = mode/null` | setter → `_dispatchModeChange(prevMode)` |
 | `deactivateAll()` | `textEditMode = false` → setter → `_dispatchModeChange(prevMode)` |
+| `focusImage()` | 이미지 편집 모드 미활성 상태에서 진입 시 `imageEditMode = true` 경유 |
 | paragraph 더블클릭 | `LayoutSelectionController._onDblClick` → `textEditMode = true` → setter → `_dispatchModeChange(prevMode)` |
+| 이미지 더블클릭 | `focusImage()` 경유 → `imageEditMode = true` |
 
 **중간 상태 이벤트 억제**: 모드 setter가 내부적으로 다른 모드 setter를 호출할 때(예: `textEditMode = true`가 `layoutEditMode = false`와 `insertMode = null`을 호출), `_modeChangeSuppressed` 플래그로 중간 상태의 이벤트를 억제한다. 최종적으로 모드가 확정된 후 한 번만 `modeChange` 이벤트가 발생한다.
 
@@ -1003,15 +1107,15 @@ _suppressLayoutClick(): void
 
 ---
 
-## 11. 재진입 보호
+## 12. 재진입 보호
 
-### 11.1 `_dispatching` 플래그
+### 12.1 `_dispatching` 플래그
 
 `EditManager`는 `_dispatching` 플래그로 이벤트 디스패치 중 재진입을 방지한다. 리스너가 이벤트 핸들러 내에서 다시 `EditManager` 상태를 변경하여 또 다른 이벤트를 발생시키려 해도, `_dispatching === true`이면 디스패치가 무시된다.
 
-### 11.2 적용 범위
+### 12.2 적용 범위
 
-모든 디스패처(`_dispatch`, `_dispatchLayoutSelection`, `_dispatchLayoutMove`, `_dispatchLayoutResize`, `_dispatchInsert`, `_dispatchInsertCancel`)가 `if (this._dispatching) return;` 가드로 시작한다.
+모든 디스패처(`_dispatch`, `_dispatchLayoutSelection`, `_dispatchLayoutMove`, `_dispatchLayoutResize`, `_dispatchInsert`, `_dispatchInsertCancel`, `_dispatchImageMove`, `_dispatchImageResize`, `_dispatchImagePropertyChange`)가 `if (this._dispatching) return;` 가드로 시작한다.
 
 ```typescript
 _dispatchInsert(detail: InsertEventDetail): void {
@@ -1029,19 +1133,19 @@ _dispatchInsert(detail: InsertEventDetail): void {
 }
 ```
 
-### 11.3 리스너 예외 격리
+### 12.3 리스너 예외 격리
 
 각 리스너 호출은 개별 `try/catch`로 감싸져 있어, 하나의 리스너에서 예외가 발생해도 다른 리스너와 `EditManager` 상태에 영향을 주지 않는다. 예외는 `console.error(e)`로 출력된다.
 
-### 11.4 리스너 없는 경우
+### 12.4 리스너 없는 경우
 
 등록된 리스너가 없거나 `Set`이 비어 있으면 디스패처는 즉시 return한다 (`if (!listeners || listeners.size === 0) return;`). 이 경우 `_dispatching`은 `true`로 설정되지 않는다.
 
 ---
 
-## 12. 전체 이벤트 발생 흐름
+## 13. 전체 이벤트 발생 흐름
 
-### 12.1 텍스트 편집
+### 13.1 텍스트 편집
 
 ```
 사용자가 단락 클릭
@@ -1072,7 +1176,7 @@ EditManager._notifyTextChange(controller)
             └── 외부 UI: undo 스택 갱신
 ```
 
-### 12.2 레이아웃 선택
+### 13.2 레이아웃 선택
 
 ```
 사용자가 box 클릭
@@ -1092,7 +1196,7 @@ EditManager.selectLayout(box)
         └── _dispatching = false
 ```
 
-### 12.3 레이아웃 드래그 이동
+### 13.3 레이아웃 드래그 이동
 
 ```
 (드래그 완료 - mouseup)
@@ -1119,7 +1223,7 @@ LayoutEditController._onKeyDown(ESC)
         └── layoutMove 리스너 호출 (canceled = true)
 ```
 
-### 12.4 요소 삽입
+### 13.4 요소 삽입
 
 ```
 (드래그 삽입 완료 - mouseup)
@@ -1147,7 +1251,7 @@ window capture 리스너가 click 소비 (stopPropagation + preventDefault)
 
 ---
 
-## 13. 이벤트 요약 표
+## 14. 이벤트 요약 표
 
 | 이벤트 | 카테고리 | payload 핵심 필드 | 발생 조건 |
 |--------|---------|-------------------|-----------|
@@ -1177,7 +1281,7 @@ window capture 리스너가 click 소비 (stopPropagation + preventDefault)
 
 ---
 
-## 14. 핵심 파일
+## 15. 핵심 파일
 
 | 파일 | 역할 |
 |------|------|
@@ -1186,10 +1290,12 @@ window capture 리스너가 click 소비 (stopPropagation + preventDefault)
 | `src/edit/layout-edit-controller.ts` | `LayoutEditController`: `layoutMove`, `layoutResize` 이벤트 발생 (`_dispatchLayoutMove`, `_dispatchLayoutResize` 호출), `layoutAdd`/`layoutRemove` 이벤트 발생 (reparent 시 `_dispatchLayoutAdd`/`_dispatchLayoutRemove` 호출, Alt+드래그 복제 시 `_dispatchLayoutAdd({ source: 'insert' })` 호출), `_suppressLayoutClick` 호출 (드래그/리사이즈 완료 후 클릭 억제) |
 | `src/edit/layout-selection-controller.ts` | `LayoutSelectionController`: `layoutSelectionChange` 간접 발생 (`selectLayout`/`selectLayoutExclusive` 호출). 컨텍스트 메뉴 우클릭 시 `selectLayoutExclusive`로 원자적 단일 선택. 편집 액션(삽입/취소/드래그/리사이즈/Place Gun) 후 click은 `_suppressLayoutClick`의 window capture 리스너가 먼저 소비하여 `_onClick`이 호출되지 않음. 더블클릭 시 텍스트 편집 모드 전환 + 포커스 부여 (`_onDblClick`) |
 | `src/edit/insert-controller.ts` | `InsertController`: `insert`, `insertCancel` 이벤트 발생 (`_dispatchInsert`, `_dispatchInsertCancel` 호출), `layoutAdd` 이벤트 발생 (`_dispatchLayoutAdd` 호출) |
+| `src/edit/image-edit-controller.ts` | `ImageEditController`: 이미지 드래그 이동·휠 리사이즈·속성 변경 처리 — `imageMove`/`imageResize` 커밋 이벤트와 `imagePropertyChange` 이벤트 발생 (`EditManager._dispatchImageMove`/`_dispatchImageResize`/`_dispatchImagePropertyChange` 경유) |
 | `src/edit/place-gun-controller.ts` | `PlaceGunController`: Place Gun 클릭 배치 처리, `_consumePlaceGunItem` 호출로 항목 소비 → `placeGunChange` 간접 발생. 새 요소를 생성하지 않고 기존 paragraph/image에 데이터 주입하므로 `layoutAdd` 이벤트는 발생하지 않음 |
 | `src/types/edit/insert.type.ts` | `InsertEventDetail` 타입 정의 (`insert` 이벤트 payload) |
-| `src/types/edit/layout.type.ts` | `LayoutEditModeConfig`, `LayoutAddEventDetail`, `LayoutRemoveEventDetail`, `EditModeState`, `BoxPropertyChangeEventDetail`, `ContextMenuEventDetail` 타입 정의 |
+| `src/types/edit/layout.type.ts` | `LayoutEditModeConfig`, `LayoutAddEventDetail`, `LayoutRemoveEventDetail`, `EditModeState`, `BoxPropertyChangeEventDetail`, `ContextMenuEventDetail`, `ImagePropertyChangeEventDetail` 타입 정의 |
 | `src/types/edit/place-gun.type.ts` | `PlaceGunItem`, `PlaceGunChangeEventDetail`, `PlaceGunBeforeEventDetail`, `PlaceGunAfterEventDetail` 타입 정의 (`placeGunChange`/`placeGunBefore`/`placeGunAfter` 이벤트 payload) |
+| `src/edit/edit-manager.ts` (타입) | `ImageMoveResizeEventDetail` (`imageMove`/`imageResize` payload) 타입 정의 |
 | `src/components/layout/box.element.ts` | `LayoutBoxElement`: `role`, `contentUid`, `groupMember`, `priority`, `zIndex` setter에서 `boxPropertyChange` 이벤트 발생 |
 | `src/edit/layout-selection-controller.ts` | `LayoutSelectionController`: `contextmenu` 이벤트 리스너 등록 (capture phase), 선택 룰 적용 후 `_dispatchContextMenu` 호출 → `contextMenu` 이벤트 발생 |
 | `src/components/layout/paragraph.element.ts` | `LayoutParagraphElement`: `render()` 완료 후 `render-complete` CustomEvent 디스패치 (항상), 오버플로우 시 `render-error` CustomEvent 디스패치. `EditManager` 이벤트 시스템과 독립적 |
@@ -1197,7 +1303,7 @@ window capture 리스너가 click 소비 (stopPropagation + preventDefault)
 
 ---
 
-## 15. 주의사항
+## 16. 주의사항
 
 - **재진입 금지**: 리스너 내에서 `EditManager` 상태를 변경하여 동일한 이벤트를 다시 발생시키려 하면 무시된다 (`_dispatching` 가드). 다른 타입의 이벤트도 동일 플래그를 공유하므로, 리스너 내에서 다른 이벤트를 발생시키는 것도 차단된다.
 - **예외 격리**: 리스너에서 예외가 발생해도 `console.error`로만 출력되고 다른 리스너나 `EditManager` 상태에는 영향을 주지 않는다.
@@ -1216,9 +1322,9 @@ window capture 리스너가 click 소비 (stopPropagation + preventDefault)
 
 ---
 
-## 16. 사용 예시
+## 17. 사용 예시
 
-### 16.1 텍스트 편집 UI 연동
+### 17.1 텍스트 편집 UI 연동
 
 ```typescript
 const manager = layoutDocEl.editManager;
@@ -1245,7 +1351,7 @@ manager.addEventListener('cursorMove', (event) => {
 });
 ```
 
-### 16.2 레이아웃 편집 UI 연동
+### 17.2 레이아웃 편집 UI 연동
 
 ```typescript
 // 선택 변경 → 속성 패널 표시/숨김
@@ -1286,7 +1392,7 @@ manager.addEventListener('layoutResize', (event) => {
 });
 ```
 
-### 16.3 삽입 모드 UI 연동
+### 17.3 삽입 모드 UI 연동
 
 ```typescript
 // 삽입 완료 → 새 요소 정보 표시 + undo 스택
@@ -1310,7 +1416,7 @@ manager.addEventListener('insertCancel', () => {
 });
 ```
 
-### 16.4 React 통합
+### 17.4 React 통합
 
 ```tsx
 import { useEditManager } from 'layout-element/react';
@@ -1342,7 +1448,7 @@ function EditorPanel() {
 
 `useEditManager` 훅은 마운트 시 리스너를 등록하고 언마운트 시 해제한다. 자세한 훅 API는 `EDITING_TEXT.md`와 `EDITING_LAYOUT.md`를 참조한다.
 
-### 16.5 모드 전환 UI 연동
+### 17.5 모드 전환 UI 연동
 
 ```typescript
 const manager = layoutDocEl.editManager;
@@ -1374,7 +1480,7 @@ manager.addEventListener('modeChange', (event) => {
 });
 ```
 
-### 16.6 Box 속성 변경 UI 연동
+### 17.6 Box 속성 변경 UI 연동
 
 ```typescript
 const manager = layoutDocEl.editManager;
