@@ -1213,14 +1213,14 @@ pending 스타일은 인라인 런으로 삽입되므로 `TextInlineStyle`의 14
   - **ArrowRight**:
     1. `Ctrl`/`Cmd` + ArrowRight: `_findWordEnd()` 호출 (주차 없음).
     2. `Shift` + ArrowRight: `offset + 1`로 선택 확장 (bias-blind).
-    3. 보조키 없음:
-       - `findVisualLineBounds(offset - 1)`로 이전 문자 기준 라인 경계 계산 (이전 문자가 속한 라인의 끝을 구함).
-       - `atLineEnd = offset === lineBounds.end`
-       - `atLastChar = offset === lineBounds.end - 1` (마지막 보이는 문자)
-       - **`bias === 'end'` + `atLineEnd`**: 제자리 (라인 끝 주차 유지). 다음 Right에서 라인을 넘어간다.
-       - **`atLastChar`**: `offset + 1`로 이동(라인 끝), `bias = 'end'` 주차. 커서는 현재 라인 끝에 그려짐.
-       - **그 외**: `offset + 1`로 일반 이동, 착지가 라인 끝 경계면 `bias = 'end'`, 아니면 `'start'`.
-    4. `findVisualLineBounds`가 `null`이면 `offset + 1`로 폴백.
+     3. 보조키 없음:
+        - `findVisualLineBounds(offset - 1)`로 이전 문자 기준 라인 경계 계산 (이전 문자가 속한 라인의 끝을 구함).
+        - `atLineEnd = offset === lineBounds.end`
+        - `atLastChar = offset === lineBounds.end - 1` (마지막 보이는 문자)
+        - **`bias === 'end'` + `atLineEnd`**: 라인 끝 주차에서 다음 라인 소속으로 전환 — `offset` 유지, `bias = 'start'`. 커서가 다음 라인 시작에 그려진다 (1회 누름). 클램프 경계(오버플로 숨김 라인 진입 금지, `cursorMaxOffset`)에서는 예외 — 전환 금지, 'end' 주차 유지 (§오버플로 라인 커서 클램프).
+        - **`atLastChar`**: `offset + 1`로 이동(라인 끝), `bias = 'end'` 주차. 커서는 현재 라인 끝에 그려짐.
+        - **그 외**: `offset + 1`로 일반 이동, 착지가 라인 끝 경계면 `bias = 'end'`, 아니면 `'start'`.
+     4. `findVisualLineBounds`가 `null`이면 `offset + 1`로 폴백.
 
   - **ArrowLeft**:
     1. `Ctrl`/`Cmd` + ArrowLeft: `_findWordStart()` 호출 (주차 없음).
@@ -1237,6 +1237,10 @@ pending 스타일은 인라인 런으로 삽입되므로 `TextInlineStyle`의 14
     - `bias === 'end'`: preferLineEnd 기본 조회(phantom end placement) 유지 — 라인 끝 문자의 오른쪽에 그려짐.
     - `bias === 'start'`: same-line 가드 — preferLineEnd가 반환한 placement의 라인 소속이 offset 소속 라인과 다르면 placement 폐기 → default placement(`atEndOfChar: false`) 또는 line rect 폴백으로 다음 라인 시작에 그려짐. leading space 라인 시작처럼 default placement도 이전 라인을 참조하는 케이스는 line rect 폴백(라인 시작 left)으로 배치.
     - bias가 라인 경계가 아닌 offset이면 어느 쪽이든 일반 placement가 채운다 (렌더 무차별).
+
+  - **파트 말미 글자의 커서 우측 경계 (atEndOfChar)**: 커서 주차(`atEndOfChar: true`)가 소비하는 우측 경계는 파트 말미 글자의 잉크 폭(`getCharWidths(...).swidth`)이다 — `getCharRect`는 파트 말미 글자 폭을 part.width 잔여(컬럼 자유 여백)가 아닌 swidth로 반환한다 (strip 분기와 동일 규칙). part.width 잔여를 쓰면 짧은 마지막 라인의 End 주차 커서가 파트 여백 끝(화면 밖, 실측 1402px)까지 밀려났다. 검증: `scripts/verify-caret-parking.mjs` [18].
+
+  - **plain↔cc 공간 보정 게이트 (`_ccShiftFor`)**: `getCharRect` 입력은 plain(커서 모델) 공간이고 파트 합산 walk는 cc 공간(endOfBlock마다 `\n` 미소비)이다. 이 라인의 `\n`은 대상 오프셋이 그 `\n` **엄격히 이후**일 때만 보정 카운트한다 (게이트 `plainOffset > range.endOffset`) — 라인 내부 오프셋(startOffset < plainOffset ≤ endOffset)은 `\n`을 아직 지나치지 않았다. startOffset 게이트면 라인 내부 전체가 +1 보정되어 엔터 라인의 첫 글자 이후 전부가 한 글자 뒤 글자의 rect를 반환했다 (커서가 D-E 사이에 있는데 D 앞에 그려짐). 마지막 라인(endOfText, `\n` 없음)은 `plain[absIdx] === '\n'` 재확인이 보정을 건너뛴다. 검증: `scripts/verify-caret-parking.mjs` [20].
 
   - **overflow 시 textarea 위치 클램핑**: `_updateCursorPosition()`은 paragraph visible 영역 높이(`getBoundingClientRect().height / scale`)를 구하고, `textarea.style.top`을 `0 ~ visibleHeightPx - 1`로 클램핑한다. 커서 요소(`_cursorEl`)는 overflow 영역에 그대로 표시되지만, textarea(브라우저 스크롤 유발원)만 visible 영역 내에 머물러 `focus()`/`setSelectionRange()` 시 브라우저가 상위 스크롤 컨테이너를 강제 스크롤하는 것을 방지한다.
 
@@ -1986,6 +1990,7 @@ paragraph.render();
 - **`runMapFromContent(content)`**: `model.textContent`에서 런 맵만 추출(O(런 수)). 모든 편집 후 동기화 단일 경로.
 - **`\n` 처리**: 삽입/삭제 텍스트에 `\n`이 포함되어도 엔진 `_parseContents`가 런을 `\n` 기준으로 라인 분할하므로 스플라이스가 그대로 동작한다 (Enter/붙여넣기 줄바꿈).
 - **IME 조합**: `_onCompositionUpdate`는 자모당 이전 조합 범위를 `deleteTextFromInline`으로 지우고 새 조합 텍스트를 `insertTextIntoInline`으로 삽입한 뒤 `runMapFromContent`로 런 맵을 재추출한다. 조합 텍스트도 삽입 위치의 런 스타일을 상속받는다.
+- **동일 글자 런 caret 삽입 귀속**: `_computeTextChange(before, after, cursorOffset)`는 prefix/suffix greedy 스캔으로 편집 델타를 분리한다. 동일 글자가 연속된 텍스트("ddddddd")에서 caret 위치 삽입은 greedy prefix가 런 전체를 삼켜 런 끝으로 귀속되는 함정이 있다 (caret 0에서 'd' 입력 → prefix 7, newOffset 8 — 정답 1). 규칙: greedy 분할 후 순수 삽입(`removed` 비어 있음)에서 prefix가 caret을 초과하면 caret으로 재분할한다 — caret은 삽입 지점의 단일 소스다. replace/delete(`removed` 존재, IME 조합·선택 영역 교체)는 greedy 분할 귀속에 의존하므로 재분할하지 않는다. 검증: `scripts/verify-caret-parking.mjs` [17][17b].
 - **레이어링 규칙 준수**: 스플라이스 로직은 edit 영역(`run-map.ts`)에 존재하며, 엔진은 여전히 완성된 `(string | TextInlineData)[]`만 받는다 (엔진 우선 원칙 §Architecture).
 
 증분 렌더 후 `postRender(fullRebuild=false)`는 `mapper.rebuildMappingsOnly()`로 엔진 기반 매핑만 재구축하고 span 캐시는 무효화만 수행한다 — 컬럼별 `querySelectorAll` 재쿼리가 타이핑 패스에서 제거된다.
