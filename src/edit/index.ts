@@ -1,6 +1,7 @@
 export * from "./text-edit-controller";
 export * from "./text-edit-coordinate-mapper";
 export * from "./edit-manager";
+export * from "./thread-selection";
 export type { NumericInlineMetricField } from "./run-map";
 export * from "./insert-controller";
 export * from "./layout-edit-controller";

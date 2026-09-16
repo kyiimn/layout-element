@@ -961,6 +961,10 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       this.appendChild(parked.element);
     }
     this._parkedPages.delete(id);
+    // 스레드 교차 선택 mask 복원: park 중 mask가 폐기되었어도 선택 상태는
+    // story 절대 좌표(포커스 컨트롤러 SelectionRange)라 소실되지 않는다 —
+    // 재동기(rAF 병합)가 복원된 프레임의 shadow에 mask를 재부착한다.
+    this.editManager?._scheduleThreadMaskSync();
     return parked.element;
   }
 

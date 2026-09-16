@@ -761,9 +761,21 @@ export class TextEditController {
       if (!this._isMouseDown) return;
 
       const result = this._mapper.getNearestOffsetFromPoint(this._lastMouseX, this._lastMouseY);
-      if (result === null) return;
+      let focusOffset: number | null = null;
+      if (result !== null && this._isOwnParagraphPoint(this._lastMouseX, this._lastMouseY)) {
+        focusOffset = result.textOffset;
+      } else if (this._paragraph.model?.isThreadFrame) {
+        // 자기 문단 밖 좌표 — 스레드 프레임만 체인 폴백으로 확장한다.
+        // 엔진 getOffsetFromPoint의 nearest 폴백이 문단 밖에서도 non-null을
+        // 반환하므로(라인 끝 클램프) "result === null" 트리거는 발화하지
+        // 않는다 — rect 게이트가 외부 프레임 좌표를 걸러낸다 (실측: 게이트
+        // 없으면 frame1 드래그가 frame2 위에서 garbage nearest로 수렴).
+        focusOffset = this._mapCrossThreadFocus();
+      } else {
+        focusOffset = result ? result.textOffset : null;
+      }
+      if (focusOffset === null) return;
 
-      const focusOffset = result.textOffset;
       const anchor = this._selectionAnchor ?? this._cursorModel.offset;
       this._cursorModel.selection = SelectionRange.fromOffsets(anchor, focusOffset);
       this._cursorModel.offset = focusOffset;
@@ -776,6 +788,47 @@ export class TextEditController {
       // selectionStart(드래그 시작)와 selectionEnd(마우스 업) 사이의
       // 변경은 통지하지 않고, selectionEnd에서 최종 선택 영역을 전달한다.
     });
+  }
+
+  /**
+   * 뷰포트 좌표가 자기 문단 rect 내부인지 판별한다 (드래그 히트 게이트).
+   *
+   * 엔진 히트테스트의 nearest 폴백이 문단 밖 좌표도 클램프 매핑하기 때문에,
+   * "자기 문단 내부" 판정은 rect 포함으로 수행한다 — 내부 좌표는 기존
+   * mapper 경로 그대로(byte-identical), 외부 좌표만 체인 폴백 후보다.
+   *
+   * @param x - 뷰포트 x 좌표
+   * @param y - 뷰포트 y 좌표
+   * @returns 자기 문단 rect 내부 여부
+   * @throws 없음
+   */
+  private _isOwnParagraphPoint(x: number, y: number): boolean {
+    const rect = this._paragraph.getBoundingClientRect();
+    return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+  }
+
+  /**
+   * 자기 문단 밖 드래그 좌표를 체인 프레임 폴백으로 매핑한다.
+   *
+   * mapper 히트가 null인 좌표(자기 문단 rect 밖)에서만 호출된다 — 같은
+   * 체인의 다른 프레임 위 좌표면 story 오프셋을 반환하고, 체인 밖이면 null
+   * (기존 early return 동작 유지). threadId는 현재 교차 선택의 스레드를
+   * 우선하고 없으면 자기 문단의 소속 조회다. IME 조합 중에는 폴백하지
+   * 않는다 (조합 상태 훼손 방지 — 이관 금지 선례 준용).
+   *
+   * @returns story 절대 focus 오프셋. 폴백 불가면 null.
+   * @throws 없음
+   */
+  private _mapCrossThreadFocus(): number | null {
+    if (this._isComposing) return null;
+    const model = this._paragraph.model;
+    if (!model?.isThreadFrame) return null;
+    const paragraphId = this._paragraph.id ?? '';
+    const threadId = this._manager.threadSelection?.threadId
+      ?? this._manager.findThreadIdByParagraph(paragraphId);
+    if (!threadId) return null;
+    const hit = this._manager.mapPointToThreadOffset(threadId, this._lastMouseX, this._lastMouseY);
+    return hit ? hit.textOffset : null;
   }
 
   private _onMouseUp(_event: MouseEvent): void {
@@ -935,12 +988,14 @@ export class TextEditController {
    * @param isCursorKey - 커서 키 여부 (cursorMove 발화 조건 — 커서 키 경로는 항상 true)
    * @returns 네비게이션 컨텍스트
    */
-  private _navContext(event: KeyboardEvent, isCursorKey: boolean): NavContext {
+  private _navContext(event: KeyboardEvent, isCursorKey: boolean, isShiftOverride?: boolean): NavContext {
     return {
       content: this._textarea.value,
       offset: this._cursorModel.offset,
       hasShortcut: event.ctrlKey || event.metaKey,
-      isShift: event.shiftKey,
+      // 키 hold 교정 값 우선 — repeat keydown의 shiftKey=false 재평가 결함
+      // 방어(사용자 실측: hold 중 경계 이관 후 선택 해제). 미교정이면 원값.
+      isShift: isShiftOverride ?? event.shiftKey,
       cursor: this._cursorModel,
       mapper: this._mapper,
       isThreadFrame: this._paragraph.model?.isThreadFrame ?? false,
@@ -948,6 +1003,7 @@ export class TextEditController {
       extendSelection: (newOffset) => this._extendSelection(newOffset),
       releasePendingOnCursorMove: () => this._releasePendingOnCursorMove(),
       transferCursorAcrossThreadBoundary: (dir) => this._transferCursorAcrossThreadBoundary(dir),
+      extendSelectionAcrossThreadBoundary: (target, dir) => this._extendSelectionAcrossThreadBoundary(target, dir),
       computeVerticalOffset: (dir) => this._computeVerticalOffset(dir),
       threadBoundaryDown: () => this._threadBoundaryDown(),
       threadBoundaryUp: () => this._threadBoundaryUp(),
@@ -1018,25 +1074,29 @@ export class TextEditController {
       return;
     }
 
-    const isShift = event.shiftKey;
     const isCursorKey = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key);
+    const isShiftCorrection = event.repeat && isCursorKey && !event.shiftKey
+      ? this._manager._heldKeyIsShiftExtending(event.key)
+      : false;
+    const isShift = isShiftCorrection ? true : event.shiftKey;
+    this._transferKey = event.key;
 
     switch (event.key) {
       case "ArrowLeft": {
       event.preventDefault();
-      navigateArrowLeft(this._navContext(event, isCursorKey));
+      navigateArrowLeft(this._navContext(event, isCursorKey, isShiftCorrection ? true : undefined));
       break;
     }
     case "ArrowRight": {
       event.preventDefault();
-      navigateArrowRight(this._navContext(event, isCursorKey));
+      navigateArrowRight(this._navContext(event, isCursorKey, isShiftCorrection ? true : undefined));
       break;
     }
     case "ArrowUp":
     case "ArrowDown": {
       event.preventDefault();
       const direction = event.key === "ArrowUp" ? -1 : 1;
-      const transferred = navigateVertical(this._navContext(event, isCursorKey), direction);
+      const transferred = navigateVertical(this._navContext(event, isCursorKey, isShiftCorrection ? true : undefined), direction);
       if (transferred) {
         break;
       }
@@ -1053,7 +1113,7 @@ export class TextEditController {
     }
     case "Home": {
       event.preventDefault();
-      const earlyExit = navigateHome(this._navContext(event, isCursorKey));
+      const earlyExit = navigateHome(this._navContext(event, isCursorKey, isShiftCorrection ? true : undefined));
       if (earlyExit) {
         break;
       }
@@ -1066,7 +1126,7 @@ export class TextEditController {
     }
     case "End": {
       event.preventDefault();
-      navigateEnd(this._navContext(event, isCursorKey));
+      navigateEnd(this._navContext(event, isCursorKey, isShiftCorrection ? true : undefined));
       this._syncTextareaSelection();
       this._updateCursorPosition();
       this._updateSelection();
@@ -1313,6 +1373,7 @@ export class TextEditController {
     this._selectionEl.setRanges([]);
     this._textarea.setSelectionRange(this._cursorModel.offset, this._cursorModel.offset);
     this._updateCursorPosition();
+    this._manager._scheduleThreadMaskSync();
     if (hadSelection) {
       this._manager._notifySelectionEnd(this);
     }
@@ -1345,6 +1406,35 @@ export class TextEditController {
       approachDirection,
     );
   }
+
+  /**
+   * Shift 이동의 프레임 경계 선택 확장 — 목표 오프셋이 현재 프레임 coverage
+   * 내부면 false (컨트롤러 내부 `_extendSelection`이 소유), 밖이면
+   * `EditManager.transferSelectionToOwningThreadFrame`으로 이관+확장한다.
+   *
+   * anchor는 이관 전 컨트롤러의 selection(또는 현재 offset)에서 취득되며
+   * story 절대 좌표라 프레임이 바뀌어도 유효하다. IME 조합 중에는
+   * 확장하지 않는다 (커서 이관 금지 선례 준용).
+   *
+   * @param targetOffset - 확장 목표 story 절대 평문 오프셋
+   * @param direction - 이동 방향 (경계점 소유 판정과 이관 착지에 사용)
+   * @returns 이관+확장이 완료되면 true (호출자는 로컬 갱신 생략)
+   */
+  private _extendSelectionAcrossThreadBoundary(
+    targetOffset: number,
+    direction: 'left' | 'right' | 'up' | 'down',
+  ): boolean {
+    const model = this._paragraph.model;
+    if (!model?.isThreadFrame) return false;
+    if (this._isComposing) return false;
+    // 키 hold 방어 — 이관 시점의 키 컨텍스트를 기록해 이후 repeat keydown의
+    // shiftKey 재평가 결함을 교정할 수 있게 한다.
+    this._manager.recordTransferKeyContext(this._transferKey, true);
+    return this._manager.transferSelectionToOwningThreadFrame(targetOffset, direction);
+  }
+
+  /** 직전 커서 키 keydown의 event.key — 이관 시점 키 컨텍스트 기록용. */
+  private _transferKey: string = '';
 
   /**
    * ArrowDown이 프레임 마지막 라인에서 끝났을 때 넘어갈 story 오프셋.
@@ -3043,12 +3133,14 @@ export class TextEditController {
   private _updateSelection(): void {
     if (!this._cursorModel.selection) {
       this._selectionEl.setRanges([]);
+      this._manager._scheduleThreadMaskSync();
       return;
     }
 
     const { start, end } = this._cursorModel.selection.normalized();
     const ranges = this._mapper.getTextRange(start.textOffset, end.textOffset);
     this._selectionEl.setRanges(ranges);
+    this._manager._scheduleThreadMaskSync();
 
     this._cursorEl.visible = false;
   }
@@ -3204,8 +3296,13 @@ export class TextEditController {
   setSelection(range: SelectionRange): void {
     this._cursorModel.selection = range;
     this._cursorModel.bias = 'start';
+    // 선택의 focus가 커서 위치다 — offset을 갱신하지 않으면 이전 커서 옛값이
+    // 남아 이후 Shift+Arrow가 옛 위치 기준으로 계산된다 (키 hold 반복 이관 시
+    // 이전 프레임 옛값 ± 1이 coverage 밖 목표가 되어 선택 절반 소실 루프).
+    this._cursorModel.offset = range.focus.textOffset;
     this._syncTextareaSelection();
     this._updateSelection();
+    this._updateCursorPosition();
     this._emitStyleChange();
     this._manager._notifyCursorMove(this);
   }

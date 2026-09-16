@@ -48,6 +48,12 @@ export interface NavContext {
   releasePendingOnCursorMove(): boolean;
   /** 스레드 프레임 경계 이관 — 이관되면 true (호출자는 갱신 생략). */
   transferCursorAcrossThreadBoundary(approachDirection: 'left' | 'right' | null): boolean;
+  /**
+   * Shift 이동의 프레임 경계 선택 확장 — anchor를 story 절대로 보존한 채
+   * 소유 프레임으로 포커스를 이관한다. 이관·확장이 완료되면 true (호출자는
+   * 로컬 갱신 생략). 비-스레드 프레임/coverage 내부 목표면 false.
+   */
+  extendSelectionAcrossThreadBoundary(targetOffset: number, direction: 'left' | 'right' | 'up' | 'down'): boolean;
   /** 수직 이동 목표 offset 계산 (ArrowUp/Down). */
   computeVerticalOffset(direction: -1 | 1): number | null;
   /** 스레드 프레임 수직 경계 (ArrowDown — 다음 프레임 시작). */
@@ -110,6 +116,13 @@ export function navigateArrowLeft(ctx: NavContext): void {
     }
   }
   if (isShift) {
+    // 프레임 경계 선택 확장: 목표가 현재 프레임 coverage 밖이면 소유 프레임으로
+    // 이관+확장한다 (anchor story 절대 보존). 완료되면 이 컨트롤러는 blur 상태.
+    if (ctx.isThreadFrame && targetLeft !== offset
+      && ctx.extendSelectionAcrossThreadBoundary(targetLeft, 'left')) {
+      ctx.notifyCursorMove();
+      return;
+    }
     ctx.extendSelection(targetLeft);
   } else {
     ctx.releasePendingOnCursorMove();
@@ -185,6 +198,12 @@ export function navigateArrowRight(ctx: NavContext): void {
     lineEndParkingConverted = false;
   }
   if (isShift) {
+    // 프레임 경계 선택 확장 (ArrowLeft와 대칭 — coverage 밖 목표만 이관).
+    if (ctx.isThreadFrame && targetRight !== offset
+      && ctx.extendSelectionAcrossThreadBoundary(targetRight, 'right')) {
+      ctx.notifyCursorMove();
+      return;
+    }
     ctx.extendSelection(targetRight);
   } else {
     ctx.releasePendingOnCursorMove();
@@ -242,6 +261,29 @@ export function navigateVertical(ctx: NavContext, direction: -1 | 1): boolean {
   // 수직 이동에서 bias는 유지된다 (착지 렌더가 기본 경로(preferLineEnd)로
   // 돌아가 라인 경계 offset이 이웃 라인을 참조하는 것을 방지).
   if (isShift) {
+    // 프레임 경계 선택 확장 (수직): computeVerticalOffset가 null(프레임
+    // 첫/마지막 라인)이면 threadBoundary 목표(이전/다음 프레임 경계 오프셋)로,
+    // 아니면 착지 오프셋으로 소유 프레임 이관+확장을 시도한다. 훅은 coverage
+    // 밖 목표만 이관하고 내부면 false — false면 기존 extendSelection 경로.
+    // x-carry는 미지원 — 착지는 경계 오프셋이다 (v2 계약).
+    if (ctx.isThreadFrame && newOffset === null) {
+      const verticalTarget = direction > 0
+        ? ctx.threadBoundaryDown()
+        : ctx.threadBoundaryUp();
+      if (verticalTarget !== null
+        && ctx.extendSelectionAcrossThreadBoundary(verticalTarget, direction > 0 ? 'down' : 'up')) {
+        ctx.notifyCursorMove();
+        return true;
+      }
+      ctx.extendSelection(offset);
+      ctx.notifyCursorMove();
+      return true;
+    }
+    if (ctx.isThreadFrame
+      && ctx.extendSelectionAcrossThreadBoundary(newOffset ?? offset, direction > 0 ? 'down' : 'up')) {
+      ctx.notifyCursorMove();
+      return true;
+    }
     ctx.extendSelection(newOffset ?? offset);
   } else {
     if (newOffset !== null) {
@@ -290,6 +332,13 @@ export function navigateHome(ctx: NavContext): boolean {
     if (isShift) { ctx.extendSelection(lineStart); } else { ctx.cursor.offset = lineStart; ctx.cursor.selection = null; }
   } else if (isShift) {
     const lineStart = ctx.getLogicalLineStart(offset);
+    // 프레임 경계 선택 확장: 라인 시작이 현재 프레임 contentFrom과 일치하면
+    // 이전 프레임 tail로 확장한다 (coverage 밖 목표만 이관 — 내부면 기존 경로).
+    if (ctx.isThreadFrame && lineStart !== offset
+      && ctx.extendSelectionAcrossThreadBoundary(lineStart, 'left')) {
+      ctx.notifyCursorMove();
+      return true;
+    }
     ctx.extendSelection(lineStart);
   } else {
     // bias 기반 순수 머신 (End case와 대칭):
@@ -341,6 +390,12 @@ export function navigateEnd(ctx: NavContext): void {
     // getLineInfoBySourceOffset가 오버플로 라인을 반환한다).
     const shiftEndMax = ctx.cursorMaxOffset();
     if (shiftEndMax !== null && lineEnd > shiftEndMax) lineEnd = shiftEndMax;
+    // 프레임 경계 선택 확장 (Shift+Home과 대칭 — 다음 프레임 시작으로 확장).
+    if (ctx.isThreadFrame && lineEnd !== offset
+      && ctx.extendSelectionAcrossThreadBoundary(lineEnd, 'right')) {
+      ctx.notifyCursorMove();
+      return;
+    }
     ctx.extendSelection(lineEnd);
   } else {
     // bias 기반 순수 머신 (Home case와 대칭):

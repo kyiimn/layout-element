@@ -13,7 +13,10 @@ import { LayoutEditController } from "./layout-edit-controller";
 import { LayoutSelectionController } from "./layout-selection-controller";
 import { PlaceGunController } from "./place-gun-controller";
 import { threadFrameCoverage, filterTopLevelLayouts } from "./edit-manager-introspect";
-import type { SelectionRange } from "@/types/edit";
+import { clipRangeToFrame, computeThreadSelectionMaskRects, clampOffsetToThreadChain, findThreadByParagraphId, mapPointToThreadFrames, type ThreadFrameHit } from "./thread-selection";
+import type { LayoutSelectionElement } from "@/components/edit/selection.element";
+import { SelectionRange } from "@/types/edit";
+import type { ThreadSelectionState } from "@/types/edit";
 import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, BoxPropertyChangeEventDetail, ContextMenuEventDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail } from "@/types/edit";
 import type { BoxRole } from "@/types/layout";
 import { LayoutImageElement } from "@/components/layout/image.element";
@@ -257,6 +260,50 @@ export class EditManager {
   private _placeGunPaused: boolean = false;
   private _placeGunController: PlaceGunController | null = null;
 
+  /** 스레드 교차 선택 파생 상태 (단일 소스는 포커스 컨트롤러 SelectionRange — RULES §1.10) */
+  private _threadSelection: ThreadSelectionState | null = null;
+
+  /**
+   * 마지막 프레임 경계 이관(커서/선택)의 키 컨텍스트 — 키 hold 자동 반복 중의
+   * shiftKey 재평가 결함 방어용. `recordTransferKeyContext`가 기록하고,
+   * `_heldKeyIsShiftExtending`이 소비한다.
+   */
+  private _lastTransferKeyContext: { key: string; shift: boolean; time: number } | null = null;
+
+  /**
+   * 프레임 경계 이관 시점의 키 컨텍스트를 기록한다 (컨트롤러 _onKeydown 소비).
+   *
+   * @param key - 이관을 유발한 커서 키 (event.key)
+   * @param shift - 이관 시점의 shiftKey
+   * @returns 없음
+   * @throws 없음
+   */
+  recordTransferKeyContext(key: string, shift: boolean): void {
+    this._lastTransferKeyContext = { key, shift, time: Date.now() };
+  }
+
+  /**
+   * 직전 이관이 Shift 확장이었고 현재 repeat keydown이 같은 커서 키의 연속인지
+   * 판정한다 — 키 hold 중 브라우저가 shiftKey=false로 재평가한 keydown을 이관
+   * 시점의 shift 상태로 교정하는 데 소비된다 (시간 창 200ms — repeat 간격
+   * 30~50ms의 여유 상한. Shift를 진짜 뗀 새 누름은 repeat=false라 이 경로가
+   * 발화하지 않는다).
+   *
+   * @param key - 현재 repeat keydown의 커서 키
+   * @returns 교정이 필요하면 true (이관 시점 shift가 true였던 경우)
+   * @throws 없음
+   */
+  _heldKeyIsShiftExtending(key: string): boolean {
+    const ctx = this._lastTransferKeyContext;
+    if (!ctx) return false;
+    if (Date.now() - ctx.time > 200) return false;
+    return ctx.key === key && ctx.shift;
+  }
+  /** mask 재동기 rAF 병합 핸들 */
+  private _threadMaskRafId: number | null = null;
+  /** 타 프레임 mask 요소 레지스트리 (paragraphId → 요소). 포커스 프레임은 컨트롤러 소유로 제외 */
+  private _threadMasks = new Map<string, { el: LayoutSelectionElement; paragraphId: string }>();
+
   /**
    * CSS `transform: scale(s)`이 적용된 환경을 위한 화면 scale 보정 계수.
    * `screenPxToMm()`/`screenDeltaToMm()`이 `originalPpm * scale`을 사용해
@@ -330,6 +377,8 @@ export class EditManager {
       }
       el = el.parentElement;
     }
+    // 독립 페이지 폴백 — document 아래의 page는 위 루프에서 document 호스트를
+    // 발견한다. 이 폴백은 레거시 단일 페이지(문서 없는 루트) 전용이다.
     return (this._pageEl as unknown as { threadEngine?: DocumentEngine }).threadEngine;
   }
 
@@ -490,6 +539,8 @@ export class EditManager {
     * ```
    */
   reset(): void {
+    this.clearThreadSelection();
+
     for (const el of this._selectedLayouts) {
       el.removeAttribute('selected');
       el.removeAttribute('text-focused');
@@ -644,6 +695,11 @@ export class EditManager {
 
       this._lastFocusedBox = null;
       this._focusedController = null;
+      // 스레드 교차 선택 강등: 선택의 단일 소스(포커스 컨트롤러 SelectionRange)가
+      // 사라졌으므로 파생 스냅샷도 소멸시킨다 — getter가 컨트롤러 없이
+      // `_threadSelection` 필드를 폴백 반환해 park된(포커스 소실) 상태에서
+      // 선택이 살아있는 것처럼 보이는 누수를 방지한다.
+      this._threadSelection = null;
       this._dispatch('focusChange', null, previousParagraph, controller);
     }
   }
@@ -687,6 +743,7 @@ export class EditManager {
       (previousController as unknown as { _clearSelection(): void })._clearSelection();
       (previousController as unknown as { _blurInternal(): void })._blurInternal();
     }
+    this._scheduleThreadMaskSync();
 
     if (previousParagraph) {
       this._clearBoxSelectionForParagraph(previousParagraph);
@@ -710,6 +767,7 @@ export class EditManager {
     this._clearBoxSelectionForParagraph(previousParagraph);
     this._focusedController = null;
     this._dispatch('focusChange', null, previousParagraph, controller);
+    this._scheduleThreadMaskSync();
 
     if (controller._consumePendingTextChange()) {
       this._dispatch('textChange', controller);
@@ -723,6 +781,7 @@ export class EditManager {
    */
   _notifyTextChange(controller: TextEditController): void {
     this._dispatch('textChange', controller);
+    this._scheduleThreadMaskSync();
   }
 
   /**
@@ -942,6 +1001,12 @@ export class EditManager {
   applyTextStyle(textPatch: Partial<TextStyle> = {}, paragraphPatch: Partial<ParagraphStyle> = {}): boolean {
     if (this._focusedController) {
       this._focusedController._applyTextStyle(textPatch, paragraphPatch);
+      // 스레드 교차 선택의 문단 스타일 의미론: paragraphPatch(문단 전용 필드)가
+      // 있고 selection이 스레드 체인을 가로지르면, anchor 프레임(포커스 — 위
+      // _applyTextStyle이 이미 처리)을 제외한 "선택이 닿는 타 프레임"에도
+      // 적용한다. 인라인 patch는 story-절대 런 적용(applyStyleToRange)이라
+      // 교차가 이미 성립하므로 타 프레임 라우팅이 불필요하다 (v1 검증 [9]).
+      this._applyThreadParagraphStyleToSiblings(textPatch, paragraphPatch);
       return true;
     }
 
@@ -954,6 +1019,61 @@ export class EditManager {
       }
     }
     return succeeded;
+  }
+
+  /**
+   * 스레드 교차 selection에 paragraphPatch(문단 전용 필드)를 타 프레임에
+   * 전파한다.
+   *
+   * anchor 프레임(포커스 컨트롤러)은 `_applyTextStyle`이 이미 paragraphPatch를
+   * 적용했으므로 이중 적용 금지다 — 이 메서드는 selection이 교차할 때
+   * **anchor 프레임을 제외한 나머지 프레임**에만 `_applyParagraphLevelStyle`을
+   * 수행한다. textPatch의 비인라인 필드(indent)도 동일하게 전파하고,
+   * 인라인 가능 필드는 selection 경로의 의미("그 영역에만 적용")를 유지하기
+   * 위해 전파하지 않는다.
+   *
+   * @param textPatch - 적용된 TextStyle 부분 객체 (indent 전파용)
+   * @param paragraphPatch - 전파할 ParagraphStyle 부분 객체. 비어 있으면 no-op.
+   * @returns 없음
+   * @throws 없음
+   */
+  private _applyThreadParagraphStyleToSiblings(
+    textPatch: Partial<TextStyle>,
+    paragraphPatch: Partial<ParagraphStyle>,
+  ): void {
+    const controller = this._focusedController;
+    if (!controller) return;
+    const selection = controller.selection;
+    if (!selection) return;
+    const { start, end } = selection.normalized();
+    if (start.textOffset >= end.textOffset) return;
+
+    const paragraph = (controller as unknown as { _paragraph: LayoutParagraphElement })._paragraph;
+    const threadId = findThreadByParagraphId(this._threadEngine, paragraph.id ?? '');
+    if (!threadId) return;
+    const engine = this._threadEngine;
+    const thread = (engine?.data.threads ?? []).find(t => t.id === threadId);
+    const frameIds = thread?.paragraphIds ?? [];
+
+    for (const frameId of frameIds) {
+      if (frameId === paragraph.id) continue;
+      const coverage = this._threadFrameCoverage(frameId);
+      const clipped = clipRangeToFrame(coverage, start.textOffset, end.textOffset);
+      if (!clipped) continue;
+      const el = this._pageEl.querySelector('#' + CSS.escape(frameId));
+      if (!(el instanceof LayoutParagraphElement)) continue;
+      // indent(textPatch의 유일한 비인라인 필드)를 paragraphPatch로 합쳐 전파한다 —
+      // indent는 문단 전용이라 인라인 런 적용과 무관하다.
+      const indentPatch: Partial<ParagraphStyle> = {};
+      if (Object.prototype.hasOwnProperty.call(textPatch, 'indent')) {
+        (indentPatch as Record<string, unknown>).indent = textPatch.indent;
+      }
+      const mergedPatch = { ...paragraphPatch, ...indentPatch };
+      if (Object.keys(mergedPatch).length === 0) continue;
+      this._applyParagraphLevelStyle(el, {}, mergedPatch);
+      el.markStructureChangedAndRender();
+    }
+    this._scheduleThreadMaskSync();
   }
 
   /**
@@ -1282,7 +1402,6 @@ export class EditManager {
   /**
    * story 절대 오프셋이 현재 포커스된 스레드 프레임의 visible 영역 밖이면
    * 소유 프레임으로 포커스를 이관한다.
-   *
    * 스레드 프레임의 편집 커서는 story 절대 좌표계를 쓴다 (mapper 통일).
    * 화살표/타이핑으로 커서가 프레임의 visible 영역을 벗어나면 사용자에게
    * 커서가 보이지 않는다 — 이관 대상 프레임을 찾아 같은 story 오프셋으로
@@ -1379,6 +1498,407 @@ export class EditManager {
     }
     this.focusParagraph(targetEl, { cursorOffset: targetOffset });
     return true;
+  }
+
+  /**
+   * Shift+Arrow 선택 확장의 프레임 경계 이관 — anchor를 story 절대로
+   * 보존한 채 focus 오프셋의 소유 프레임으로 포커스를 옮긴다.
+   *
+   * `transferCursorToOwningThreadFrame`과 소유 판정(경계점 방향 소유)을
+   * 공유하지만, 커서 이관과 달리 **selection을 유지·확장**한다 — 이관 전
+   * 컨트롤러의 selection anchor(없으면 현재 offset)를 취득해 대상 프레임
+   * 컨트롤러에 `SelectionRange.fromOffsets(anchor, storyOffset)`로
+   * 재구성한다. story 절대 좌표계 덕분에 anchor는 프레임이 바뀌어도
+   * 그대로 유효하다.
+   *
+   * **overset 클램프**: storyOffset이 체인 어느 프레임 커버리지에도 닿지
+   * 않으면(overset 진입 시도) `clampOffsetToThreadChain`으로 체인
+   * 가장자리로 끌여당겨진다 — 표시되지 않는 구간으로의 확장은 금지다.
+   *
+   * **수직 이동의 x-carry 미지원**: 프레임 경계에서 수직 확장은 이전/다음
+   * 프레임의 경계 오프셋(이전 tail 또는 다음 contentFrom)으로 착지한다 —
+   * 엔진 라인 데이터가 프레임별로 분리되어 x 좌표 이월의 정확성을
+   * 보장할 수 없다 (v2 계약).
+   *
+   * @param storyOffset - 확장할 story 절대 평문 오프셋
+   * @param approachDirection - 이동 방향. 경계점에서의 소유 프레임 판정과
+   *   이관 착지점(좌측=이전 프레임 끝, 우측/하측=다음 프레임 시작)에 사용된다.
+   * @returns 이관+확장이 일어났으면 true. 소유 프레임 유지/이관 불가면 false.
+   * @throws 없음
+   * @example
+   * ```ts
+   * // frame1 끝(coverage end)에서 Shift+ArrowRight — 다음 프레임 시작으로 확장
+   * manager.transferSelectionToOwningThreadFrame(cov1.end + 1, 'right');
+   * ```
+   */
+  transferSelectionToOwningThreadFrame(
+    storyOffset: number,
+    approachDirection: 'left' | 'right' | 'up' | 'down',
+  ): boolean {
+    const current = this.focusedParagraph;
+    const engine = this._threadEngine;
+    if (!engine || !current) return false;
+
+    const threads = engine.data.threads ?? [];
+    const owner = threads.find(t =>
+      (t.paragraphIds ?? []).some(id => id === current.id));
+    if (!owner) return false;
+    const frameIds = owner.paragraphIds ?? [];
+    const currentIdx = frameIds.indexOf(current.id);
+    if (currentIdx < 0) return false;
+
+    const direction: 'left' | 'right' = approachDirection === 'left' || approachDirection === 'up'
+      ? 'left'
+      : 'right';
+
+    // 확장 focus가 현재 프레임 커버리지 내부면 이관 없음 — 일반 Shift 확장은
+    // 컨트롤러 내부 경로(`_extendSelection`)가 소유한다. 이 함수는 coverage
+    // 밖 목표만 이관한다. 경계 공유 오프셋은 방향 소유 판정과 동일하게
+    // 밖 목표로 취급한다 (left → 이전 프레임, right → 다음 프레임).
+    const own = this._threadFrameCoverage(current.id);
+    if (own && storyOffset > own.start && storyOffset < own.end) return false;
+    if (own && storyOffset === own.start && direction === 'right' && currentIdx > 0) return false;
+    if (own && storyOffset === own.end && direction === 'left' && currentIdx < frameIds.length - 1) return false;
+
+    // anchor 취득 — 이관 대상 판정에 실패해도 컨트롤러를 건드리지 않는다.
+    const focusedController = this._focusedController;
+    if (!focusedController) return false;
+    const selection = focusedController.selection;
+
+    // 이관 대상 프레임 판정 — 커서 이관과 동일 규칙(경계점 방향 소유)이되,
+    // 확장은 "목표 오프셋의 소유 프레임"으로 포커스만 옮기고 selection은
+    // anchor + storyOffset으로 재구성된다.
+    let targetId: string | null = null;
+    if (direction === 'left' && currentIdx > 0 && own !== null && storyOffset < own.start) {
+      targetId = frameIds[currentIdx - 1];
+    } else if (direction === 'right' && currentIdx < frameIds.length - 1 && own !== null && storyOffset > own.end) {
+      targetId = frameIds[currentIdx + 1];
+    } else {
+      for (const id of frameIds) {
+        if (id === current.id) continue;
+        const cov = this._threadFrameCoverage(id);
+        if (cov && storyOffset >= cov.start && storyOffset <= cov.end) {
+          targetId = id;
+          break;
+        }
+      }
+    }
+    if (targetId === null || targetId === current.id) return false;
+
+    // overset 클램프 — 목표가 체인 합집합 밖이면 가장자리로 끌어당긴다.
+    const chainCovs = frameIds.map(id => this._threadFrameCoverage(id));
+    const clampedOffset = clampOffsetToThreadChain(chainCovs, storyOffset);
+
+    // anchor 3단 복원 — 키 반복(hold) 환경에서 이전 프레임의 keydown이
+    // 클리어된 상태로 처리되면 컨트롤러 selection이 null일 수 있다. 이때
+    // (1) 현재 selection (2) 마지막 mask 동기 스냅샷(_threadSelection —
+    // 이관 직전 anchor의 유일한 생존본) (3) 커서 offset 순으로 복원해
+    // 교차 선택이 절반 소실되는 것을 방지한다.
+    const finalAnchor = selection?.anchor.textOffset
+      ?? this._threadSelection?.anchor
+      ?? (focusedController as unknown as { cursorOffset: number }).cursorOffset;
+
+    const targetEl = this._pageEl.querySelector('#' + CSS.escape(targetId));
+    if (!(targetEl instanceof LayoutParagraphElement)) return false;
+    if (!targetEl.editableText) {
+      targetEl.editableText = true;
+    }
+    if (!this.focusParagraph(targetEl, {
+      cursorOffset: clampedOffset,
+    })) {
+      return false;
+    }
+    // setSelection을 cursorOffset(=setCursor) 이후에 수행한다 — focusParagraph의
+    // selection 옵션은 setSelection(anchor, focus)만 하고 `CursorModel.offset`을
+    // 갱신하지 않는다. offset이 이전 프레임의 옛값으로 남으면 다음 Shift 키가
+    // coverage 밖 목표(옛값 ± 1)를 계산해 되돌아가는 이관 루프가 생긴다.
+    // (setSelection 자체도 이제 offset을 focus로 갱신하므로 이 이중 갱신은
+    // 방어적 중복이다 — 어느 쪽 계약으로 회귀해도 offset이 최신으로 수렴한다.)
+    const targetController = this._focusedController;
+    targetController?.setSelection(SelectionRange.fromOffsets(finalAnchor, clampedOffset));
+    this._scheduleThreadMaskSync();
+    return true;
+  }
+
+  // ─── Thread Selection ─────────────────────────────────────────
+
+  /**
+   * 스레드 교차 텍스트 선택을 설정한다.
+   *
+   * 스레드 미발견이면 `false`. focus 오프셋의 소유 프레임을 판정해(경계는
+   * 다음 프레임 우선, coverage 밖은 최근접 프레임 가장자리 클램프) 선택을
+   * 적용한다 — 포커스 컨트롤러가 체인 소속이면 그대로 `setSelection`하고,
+   * 아니면 `focusParagraph(프레임요소, { selection })`로 포커스를 옮긴다.
+   * 적용 후 타 프레임 mask를 rAF 재동기한다.
+   *
+   * @param threadId - 대상 스레드 id
+   * @param anchor - 선택 시작 (story 절대 평문 오프셋, 방향 보존)
+   * @param focus - 선택 끝 (story 절대 평문 오프셋, 방향 보존)
+   * @returns 설정 성공 여부. 스레드 미발견이면 false.
+   * @throws 없음
+   * @example
+   * ```ts
+   * manager.setThreadSelection('thread-1', 50, 150); // frame1 시작 ~ frame2 중간
+   * ```
+   */
+  setThreadSelection(threadId: string, anchor: number, focus: number): boolean {
+    const engine = this._threadEngine;
+    if (!engine) return false;
+    const thread = (engine.data.threads ?? []).find(t => t.id === threadId);
+    if (!thread) return false;
+    const frameIds = thread.paragraphIds ?? [];
+
+    // focus 오프셋 소유 프레임 판정: 경계 오프셋은 다음 프레임 우선(이전
+    // 프레임 cov.end == 다음 cov.start). coverage 밖은 최근접 프레임으로
+    // 소유 프레임만 결정한다 — selection은 요청 anchor/focus 그대로 적용되고
+    // mask 클립(`clipRangeToFrame`)이 구간을 절단한다.
+    let ownerFrameId: string | null = null;
+    for (const id of frameIds) {
+      const cov = this._threadFrameCoverage(id);
+      if (cov && focus >= cov.start && focus < cov.end) {
+        ownerFrameId = id;
+        break;
+      }
+    }
+    if (ownerFrameId === null) {
+      if (focus <= (this._threadFrameCoverage(frameIds[0])?.start ?? 0)) {
+        ownerFrameId = frameIds[0];
+      } else {
+        ownerFrameId = frameIds[frameIds.length - 1];
+      }
+    }
+
+    const ownerEl = this._pageEl.querySelector('#' + CSS.escape(ownerFrameId));
+    if (!(ownerEl instanceof LayoutParagraphElement)) return false;
+
+    const focusedController = this._focusedController;
+    const focusedParagraphId = focusedController
+      ? (focusedController as unknown as { _paragraph: LayoutParagraphElement })._paragraph.id
+      : undefined;
+    const focusedInChain = focusedParagraphId !== undefined && focusedParagraphId !== null
+      && frameIds.some(id => id === focusedParagraphId);
+
+    if (focusedInChain && focusedController) {
+      // anchor 방향 보존 — normalized가 아니다 (역방향 드래그 보존 계약).
+      focusedController.setSelection(SelectionRange.fromOffsets(anchor, focus));
+    } else {
+      if (!this.focusParagraph(ownerEl, { selection: SelectionRange.fromOffsets(anchor, focus) })) {
+        return false;
+      }
+    }
+
+    this._scheduleThreadMaskSync();
+    return true;
+  }
+
+  /**
+   * 스레드 교차 선택을 해제한다 — 전 프레임 mask 제거 + 컨트롤러 selection 해제.
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  clearThreadSelection(): void {
+    this._clearThreadMasks();
+    this._threadSelection = null;
+    const controller = this._focusedController;
+    if (controller) {
+      const paragraph = (controller as unknown as { _paragraph: LayoutParagraphElement })._paragraph;
+      const engine = this._threadEngine;
+      if (paragraph.id && findThreadByParagraphId(engine, paragraph.id)) {
+        (controller as unknown as { _clearSelection(): void })._clearSelection();
+      }
+    }
+  }
+
+  /**
+   * 현재 스레드 교차 선택을 반환한다 (파생 뷰).
+   *
+   * 단일 소스는 포커스 컨트롤러의 `SelectionRange`다 — 컨트롤러 selection이
+   * 스레드 프레임 소속이면 `{ threadId, anchor, focus }`를 조립하고 아니면
+   * null. 이중 상태 없음: `_threadSelection` 필드는 mask 동기 중간 스냅샷일
+   * 뿐 진실이 아니다.
+   *
+   * @returns 스레드 교차 선택 상태. 비스레드/선택 없음이면 null.
+   * @throws 없음
+   */
+  get threadSelection(): ThreadSelectionState | null {
+    const controller = this._focusedController;
+    if (!controller) return this._threadSelection;
+    const selection = controller.selection;
+    if (!selection) return null;
+    const paragraph = (controller as unknown as { _paragraph: LayoutParagraphElement })._paragraph;
+    const threadId = findThreadByParagraphId(this._threadEngine, paragraph.id ?? '');
+    if (!threadId) return null;
+    return { threadId, anchor: selection.anchor.textOffset, focus: selection.focus.textOffset };
+  }
+
+  /**
+   * 스레드 체인 프레임 히트테스트 위임 — 클라이언트 좌표를 story 절대
+   * 평문 오프셋으로 매핑한다 (`thread-selection.ts` 순수 유틸 소비).
+   *
+   * @param threadId - 대상 스레드 id
+   * @param clientX - 뷰포트 x 좌표
+   * @param clientY - 뷰포트 y 좌표
+   * @returns 히트 결과. 스레드 미발견/어떤 프레임도 히트하지 않으면 null.
+   * @throws 없음
+   */
+  mapPointToThreadOffset(threadId: string, clientX: number, clientY: number): ThreadFrameHit | null {
+    return mapPointToThreadFrames(this._threadEngine, threadId, this._pageEl, clientX, clientY, this._scale);
+  }
+
+  /**
+   * 문단 id의 소속 스레드 id를 조회한다 (컨트롤러 드래그 폴백용 공개 위임).
+   *
+   * @param paragraphId - 프레임 문단 id
+   * @returns 소속 스레드 id. 비스레드/미발견이면 null.
+   * @throws 없음
+   */
+  findThreadIdByParagraph(paragraphId: string): string | null {
+    return findThreadByParagraphId(this._threadEngine, paragraphId);
+  }
+
+  /**
+   * mask 재동기를 rAF 1회로 병합 예약한다.
+   *
+   * 실행 시점(rAF 콜백)에 컨트롤러 selection을 다시 읽으므로, 편집 → 체인
+   * 재배치 flush가 완료된 이후의 신선한 엔진 상태로 재클립된다. 편집 경로의
+   * 체인 재배치는 마이크로태스크(`requestThreadRelayout` — E-2 계약)에서
+   * 실행되므로, rAF 콜백 진입 직후 예약된 microtask가 남아 있으면 이를
+   * 먼저 소진한다 (rAF 콜백은 microtask drain 이후에 실행되므로 재배치가
+   * 완료된 상태가 보장된다 — E-2 microtask 계약 이후 시점 보장).
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  _scheduleThreadMaskSync(): void {
+    if (this._threadMaskRafId !== null) return;
+    this._threadMaskRafId = requestAnimationFrame(() => {
+      this._threadMaskRafId = null;
+      this._flushProgressiveDisplay();
+      this._syncThreadSelectionMasks();
+    });
+  }
+
+  /**
+   * 타 프레임 mask를 현재 포커스 컨트롤러 selection에서 재동기한다.
+   *
+   * (a) selection 없음/비스레드 → 전 mask 제거.
+   * (b) 스레드 → 체인 각 프레임에 대해 `clipRangeToFrame(threadFrameCoverage)`
+   *     교차가 비면 해당 프레임 mask 제거, 있으면 mask 요소 확보(문단 shadow에
+   *     `<x-layout-selection data-thread-selection>` append — 포커스 프레임은
+   *     컨트롤러가 소유하므로 manager mask 생략) + `computeThreadSelectionMaskRects`
+   *     로 `setRanges`. 연결 해제된 문단은 레지스트리에서 폐기.
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  private _syncThreadSelectionMasks(): void {
+    const controller = this._focusedController;
+    const selection = controller?.selection ?? null;
+    if (!selection) {
+      this._clearThreadMasks();
+      this._threadSelection = null;
+      return;
+    }
+    const paragraph = (controller as unknown as { _paragraph: LayoutParagraphElement })._paragraph;
+    const threadId = findThreadByParagraphId(this._threadEngine, paragraph.id ?? '');
+    if (!threadId) {
+      this._clearThreadMasks();
+      this._threadSelection = null;
+      return;
+    }
+    this._threadSelection = {
+      threadId,
+      anchor: selection.anchor.textOffset,
+      focus: selection.focus.textOffset,
+    };
+    const engine = this._threadEngine;
+    const thread = (engine?.data.threads ?? []).find(t => t.id === threadId);
+    const frameIds = thread?.paragraphIds ?? [];
+    const { start, end } = selection.normalized();
+    const startAbs = start.textOffset;
+    const endAbs = end.textOffset;
+
+    for (const id of frameIds) {
+      if (id === paragraph.id) {
+        // 포커스 프레임은 컨트롤러 mask 단일 소유 — 이전 상태에서 생성된
+        // manager mask(포커스 이관 전 '타 프레임'이었을 때 만들어진 것)를
+        // 제거해 이중 하이라이트를 방지한다.
+        this._disposeThreadMask(id);
+        continue;
+      }
+      const coverage = this._threadFrameCoverage(id);
+      const clipped = clipRangeToFrame(coverage, startAbs, endAbs);
+      if (!clipped) {
+        this._disposeThreadMask(id);
+        continue;
+      }
+      const el = this._pageEl.querySelector('#' + CSS.escape(id));
+      if (!(el instanceof LayoutParagraphElement) || !el.isConnected) {
+        this._disposeThreadMask(id);
+        continue;
+      }
+      const rects = computeThreadSelectionMaskRects(el, clipped.start, clipped.end);
+      if (rects.length === 0) {
+        this._disposeThreadMask(id);
+        continue;
+      }
+      const mask = this._acquireThreadMask(el, id);
+      mask.el.setRanges(rects);
+    }
+  }
+
+  /**
+   * 프레임 문단의 manager mask 요소를 확보한다 (풀 패턴).
+   *
+   * 문단 shadow에 `<x-layout-selection data-thread-selection>`을 append하고
+   * 레지스트리에 등록한다. 기존 요소가 있으면 재사용한다.
+   *
+   * @param paragraph - mask를 부착할 문단 요소
+   * @param paragraphId - 레지스트리 키
+   * @returns 확보된 mask 요소
+   * @throws 없음
+   */
+  private _acquireThreadMask(paragraph: LayoutParagraphElement, paragraphId: string): { el: LayoutSelectionElement; paragraphId: string } {
+    const existing = this._threadMasks.get(paragraphId);
+    if (existing && existing.el.isConnected) return existing;
+    if (existing) existing.el.remove();
+    const el = document.createElement('x-layout-selection') as LayoutSelectionElement;
+    el.setAttribute('data-thread-selection', '');
+    paragraph.shadowRoot?.appendChild(el);
+    const entry = { el, paragraphId };
+    this._threadMasks.set(paragraphId, entry);
+    return entry;
+  }
+
+  /**
+   * 프레임 문단의 manager mask 요소를 제거하고 레지스트리에서 폐기한다.
+   *
+   * @param paragraphId - 레지스트리 키
+   * @returns 없음
+   * @throws 없음
+   */
+  private _disposeThreadMask(paragraphId: string): void {
+    const entry = this._threadMasks.get(paragraphId);
+    if (!entry) return;
+    entry.el.remove();
+    this._threadMasks.delete(paragraphId);
+  }
+
+  /**
+   * 전 manager mask 요소를 제거한다 (clear·비스레드 전환 공용).
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  private _clearThreadMasks(): void {
+    if (this._threadMaskRafId !== null) {
+      cancelAnimationFrame(this._threadMaskRafId);
+      this._threadMaskRafId = null;
+    }
+    for (const id of [...this._threadMasks.keys()]) {
+      this._disposeThreadMask(id);
+    }
   }
 
   /**
