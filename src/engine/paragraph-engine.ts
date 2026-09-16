@@ -4458,7 +4458,49 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   }
 
 
-  private _ccShiftFor(plainOffset: number): number {
+  /**
+   * `\n` 경과 판정 코어 (RULES §2.9-3 — 같은 판정을 2곳에 쓰지 않는다).
+   *
+   * walk 순회하며 "대상 오프셋이 어떤 endOfBlock 라인의 `\n`을 지나쳤는가"의
+   * 단일 소스. 조기 종료 게이트만 `gate` 파라미터가 결정한다:
+   *
+   * - `'inclusive'` — `plainOffset < startOffset`에서 종료. 오프셋이 속한 라인
+   *   자신의 `\n`(위치 = endOffset)까지 소비된 것으로 센다. **커서 주차**용
+   *   (`_ccShiftFor`): 라인 끝 경계 offset은 마지막 글자 뒤에 주차되어야 하므로
+   *   자기 라인의 `\n`을 소비한 것으로 판정한다.
+   * - `'strict'` — `plainOffset <= startOffset`에서 종료. 자기 라인의 `\n`은
+   *   미포함. **선택 경계**용 (`_ccNewlinesBefore`): 경계 [start, end)는 "start
+   *   글자부터 end 미만까지의 글자"이므로 경계 위치보다 엄격히 앞선 `\n`만
+   *   소비된 것이다. 포함 게이트를 선택에 쓰면 라인 중간 offset마다 1글자씩
+   *   뒤로 밀린다 — 실측: plain "ABC\n\n\nDEFGHIJKLMN"의 [6,10)이 cc 워크
+   *   6..10 = G,H,I,J로 그려짐(D,E,F,G가 정답).
+   *
+   * 두 게이트의 차이는 조기 종료 비교 1글자뿐이며, `\n` 경과 판정
+   * (`endOfBlock && plainOffset > range.endOffset` + `plain[contentFrom +
+   * endOffset] === '\n'` 재확인)은 완전히 동일하다. 이 판정이 2곳에 복제되면
+   * 게이트 방향 혼동이 재발한다(감사 §3.1 — c8928dc 3차 재발의 근원). 게이트
+   * 차이는 파라미터 이름이 계약을 대신 서술한다.
+   *
+   * 스레드 프레임: walk `endOffset`은 프레임 로컬이므로 plain 절대 인덱싱에는
+   * `_contentFrom`을 더한다(비-스레드는 contentFrom 0 항등). 텍스트 끝 trailing
+   * `\n`의 endOffset 계약 어긋남(감산 조건 불충족)은 part 길이 클램핑이
+   * 흡수한다(범위 초과 cc는 rect를 만들지 않음).
+   *
+   * @param plainOffset - plain 공간(프레임 로컬) 오프셋
+   * @param gate - `'inclusive'` = 자기 라인 `\n` 포함(커서 주차), `'strict'` = 자기 라인 `\n` 미포함(선택 경계)
+   * @returns 지나친 `\n` 개수 (cc 보정 shift)
+   * @throws 없음
+   * @example
+   * ```ts
+   * // plain "ABC\n\n\nDEFGHIJKLMN" — cc 공간은 "ABCDEFGHIJKLMN"(0..13)
+   * // 커서 주차(포함): 라인 끝 경계가 자기 라인의 \n을 소비
+   * model._ccNewlinesPassedBefore(3, 'inclusive');  // 1 (\n@3 소비) → cc 2 = C
+   * // 선택 경계(엄격): 자기 라인의 \n은 미포함
+   * model._ccNewlinesPassedBefore(3, 'strict');     // 0 (자기 라인의 \n@3은 미포함)
+   * model._ccNewlinesPassedBefore(6, 'strict');     // 3 (\n@3,4,5 소비) → cc 3 = D
+   * ```
+   */
+  private _ccNewlinesPassedBefore(plainOffset: number, gate: 'inclusive' | 'strict'): number {
     const ranges = this._cursorLineWalk().ranges;
     const plain = this.plainText;
     let shift = 0;
@@ -4466,60 +4508,9 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       for (const range of column) {
         // walk 공간 = plain 공간 (endOffset은 \n 위치) — walk의 startOffset으로
         // 대상 오프셋이 이 라인 이전인지 판정한다.
-        if (plainOffset < range.startOffset) return shift;
-        // 이 라인의 \n은 대상 오프셋이 그 \n **엄격히 이후**일 때만 보정한다 —
-        // 라인 내부(startOffset < plainOffset ≤ endOffset)는 \n을 아직 지나치지
-        // 않았다. startOffset 게이트면 라인 내부 전체 +1 보정 → getCharRect가
-        // 한 글자 뒤 rect를 반환 (엔터 라인 커서 1글자 뒤 그림 결함).
-        if (range.endOfBlock && plainOffset > range.endOffset) {
-          const absIdx = this._contentFrom + range.endOffset;
-          if (absIdx < plain.length && plain[absIdx] === '\n') {
-            shift++;
-          }
-        }
-      }
-    }
-    return shift;
-  }
-
-  /**
-   * plain 공간 오프셋 이전(엄격)에 소비된 `\n` 개수를 반환한다 — 선택 rect
-   * 경계의 plain→cc 변환용.
-   *
-   * `_ccShiftFor`(커서 주차용)와 게이트가 다르다. 주차는 "라인 끝 경계
-   * offset이 마지막 글자 뒤에 주차"되어야 하므로 오프셋이 속한 라인 자신의
-   * `\n`까지 포함해 세지만(포함 게이트), 선택 경계 [start, end)는 "start
-   * 글자부터 end 미만까지의 글자"이므로 경계 위치보다 **엄격히 앞선** `\n`만
-   * 소비된 것이다. 포함 게이트를 선택에 쓰면 라인 중간 offset마다 1글자씩
-   * 뒤로 밀린다 — 실측: plain "ABC\n\n\nDEFGHIJKLMN"의 [6,10)이 cc 워크
-   * 6..10 = G,H,I,J로 그려짐(D,E,F,G가 정답).
-   *
-   * `\n` 위치 판정은 walk `endOffset`(소비 시 \n 위치 계약) + 실제 `\n`
-   * 존재 재확인을 따른다 — `_ccShiftFor`와 동일 구조로, 스레드 프레임에서는
-   * `_contentFrom`을 더한 절대 인덱싱으로 plain을 읽는다(입력은 프레임
-   * 로컬). 텍스트 끝 trailing `\n`의 endOffset 계약 어긋남(감산 조건 불충족)
-   * 는 part 길이 클램핑이 흡수한다(범위 초과 cc는 rect를 만들지 않음).
-   *
-   * @param plainOffset - plain 공간(프레임 로컬) 오프셋
-   * @returns 이 오프셋보다 엄격히 앞선 위치에서 레이아웃이 소비한 `\n` 개수
-   * @throws 없음
-   * @example
-   * ```ts
-   * // plain "ABC\n\n\nDEFGHIJKLMN" — cc 공간은 "ABCDEFGHIJKLMN"(0..13)
-   * model._ccNewlinesBefore(3);  // 0  (자기 라인의 \n@3은 미포함 — 엄격)
-   * model._ccNewlinesBefore(6);  // 3  (\n@3,4,5 소비) → cc 3 = D
-   * model._ccNewlinesBefore(10); // 3  → cc 7 = H의 다음 경계(제외)
-   * ```
-   */
-  private _ccNewlinesBefore(plainOffset: number): number {
-    const ranges = this._cursorLineWalk().ranges;
-    const plain = this.plainText;
-    let shift = 0;
-    for (const column of ranges) {
-      for (const range of column) {
-        // 라인 소속 이전이면 이후 라인의 \n도 전부 plainOffset 이후다
-        // (startOffset 단조 증가) — 조기 종료.
-        if (plainOffset <= range.startOffset) return shift;
+        if (gate === 'inclusive'
+          ? plainOffset < range.startOffset
+          : plainOffset <= range.startOffset) return shift;
         if (range.endOfBlock) {
           // range.endOffset은 소비 시 \n 위치(프레임 로컬) — plain 절대
           // 인덱싱에는 contentFrom을 더한다 (비-스레드는 contentFrom 0 항등).
@@ -4533,11 +4524,44 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     return shift;
   }
 
+  private _ccShiftFor(plainOffset: number): number {
+    return this._ccNewlinesPassedBefore(plainOffset, 'inclusive');
+  }
+
+  /**
+   * plain 공간 오프셋 이전(엄격)에 소비된 `\n` 개수를 반환한다 — 선택 rect
+   * 경계의 plain→cc 변환용.
+   *
+   * 판정은 `_ccNewlinesPassedBefore(offset, 'strict')` 코어로 위임한다 —
+   * 게이트 계약(엄격/포함)은 코어 JSDoc이 단일 소유한다 (RULES §2.9-2/§2.9-3).
+   *
+   * @param plainOffset - plain 공간(프레임 로컬) 오프셋
+   * @returns 이 오프셋보다 엄격히 앞선 위치에서 레이아웃이 소비한 `\n` 개수
+   * @throws 없음
+   * @example
+   * ```ts
+   * // plain "ABC\n\n\nDEFGHIJKLMN" — cc 공간은 "ABCDEFGHIJKLMN"(0..13)
+   * model._ccNewlinesBefore(3);  // 0  (자기 라인의 \n@3은 미포함 — 엄격)
+   * model._ccNewlinesBefore(6);  // 3  (\n@3,4,5 소비) → cc 3 = D
+   * model._ccNewlinesBefore(10); // 3  → cc 7 = H의 다음 경계(제외)
+   * ```
+   */
+  private _ccNewlinesBefore(plainOffset: number): number {
+    return this._ccNewlinesPassedBefore(plainOffset, 'strict');
+  }
+
   /**
    * columnContents(cc) 공간 오프셋을 plain 공간 오프셋으로 변환한다 —
    * `_ccShiftFor`의 역함수. cc 워크는 endOfBlock 라인의 `\n`을 소비하지
    * 않으므로, cc offset이 어떤 `\n`을 "지나쳤는지"를 라인별 cc 누적
    * 길이와 비교해 보정한다.
+   *
+   * `\n` 경과 판정(`_ccNewlinesPassedBefore` 코어)과 게이트는 동일하나
+   * 순회 대상이 다르다: 코어는 walk(`_cursorLineWalk`) 기반이고 이 함수는
+   * cc 누적(`_columnContents`) 기반 — cc offset은 "ccEnd 이상" 판정이 필요해
+   * walk 오프셋으로 변환 불가하다 (통합하지 않는 이유). 게이트 방향 계약:
+   * `ccOffset >= ccEnd` = 이 라인의 `\n` **엄격히 이후** 지나침 — `_ccShiftFor`
+   * (inclusive)와 정확히 역방향 변환이다.
    *
    * 히트테스트(`getOffsetFromPoint`)의 반환값은 파트 합산(cc) 공간이지만
    * 편집 커서 계약은 plain 공간이다 — `getCharRect` 입력이 plain(내부에서
@@ -4581,7 +4605,10 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
   /**
    * endOfBlock 라인의 `\n` plain 인덱스를 조회한다. cc 누적값과 지나친
-   * `\n` 수(shift)에서 plain 인덱스를 복원한다.
+   * `\n` 수(shift)에서 plain 인덱스를 복원한다 — `_ccOffsetToPlain`의
+   * 역방향 복원 헬퍼이며, `\n` 위치 판정(`contentFrom + endOffset` 절대
+   * 인덱싱 + 실제 `\n` 재확인)은 `_ccNewlinesPassedBefore` 코어와 동일
+   * 계약을 따른다 (RULES §2.9-3 상호 참조).
    *
    * 인덱스 공간: accLine/lineLen은 프레임 로컬 cc 누적이므로 복원값도
    * 프레임 로컬 plain 인덱스다 — story plain 인덱싱에는 `_contentFrom`을
