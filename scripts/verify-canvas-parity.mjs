@@ -235,7 +235,7 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
     `mismatch=${topMismatch}/${n}`);
 }
 
-// ── D. 하이브리드 게이트 — 편집 포커스 문단은 canvas 모드 설정에도 DOM 유지 ──
+// ── D. 편집 표면 계약 — 편집 표면은 상수(DEFAULT_CANVAS_EDITING)로 결정된다 ──
 {
   const gate = await page.evaluate(async () => {
     const raf2 = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -257,12 +257,21 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
     em.focusedController?.blur();
     await raf2();
     await raf2();
-    return { hasCanvas, hasColumns, mode: p.renderMode };
+    return { hasCanvas, hasColumns, mode: p.renderMode, canvasEditing: p.canvasEditing };
   });
-  check('D1. 편집 포커스 문단 — canvas 요소 없음 (하이브리드 게이트)', gate.hasCanvas === false,
-    `hasCanvas=${gate.hasCanvas}`);
-  check('D2. 편집 포커스 문단 — DOM 컬럼 유지', gate.hasColumns === true,
-    `hasColumns=${gate.hasColumns}`);
+  // canvas 편집 모드(상수 true): 포커스 문단도 canvas 유지가 정답 계약.
+  // 레거시 하이브리드(false): 포커스 문단 DOM 복귀가 정답 계약.
+  if (gate.canvasEditing) {
+    check('D1. 편집 포커스 문단 — canvas 유지 (canvas 편집 계약)', gate.hasCanvas === true,
+      `hasCanvas=${gate.hasCanvas}`);
+    check('D2. 편집 포커스 문단 — 컬럼 span 없음', gate.hasColumns === false,
+      `hasColumns=${gate.hasColumns}`);
+  } else {
+    check('D1. 편집 포커스 문단 — canvas 요소 없음 (하이브리드 게이트)', gate.hasCanvas === false,
+      `hasCanvas=${gate.hasCanvas}`);
+    check('D2. 편집 포커스 문단 — DOM 컬럼 유지', gate.hasColumns === true,
+      `hasColumns=${gate.hasColumns}`);
+  }
 }
 
 // ── E. blur 후 canvas 전환 재확인 (하이브리드 양방향 전환) ──
@@ -738,6 +747,7 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
       focused: em.focusedParagraph === p,
       hasCanvas: !!p.querySelector('x-layout-canvas'),
       hasColumns: p.querySelectorAll('x-layout-column').length > 0,
+      canvasEditing: p.canvasEditing,
       cursorLeft, nearestSpanLeft, nearestSpanChar, nearestSpanOffset,
       cursorCharDist: cursorLeft !== null && nearestSpanLeft !== null
         ? Math.abs(cursorLeft - nearestSpanLeft) : null,
@@ -747,19 +757,36 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
         ? (controller._mapper.getCursorPlacement(controller._cursorModel.offset, true)
           ?? controller._mapper.getCursorPlacement(controller._cursorModel.offset))
         : null,
-      // placement offset의 글자 rect — 커서 위치 정합 판정 소비 (J3)
+      // placement offset의 글자 rect — 커서 위치 정합 판정 소비 (J3).
+      // DOM 모드: span rect. canvas 편집 모드: span이 없다 — mapper getCharRect
+      // (엔진 mm → 문단 로컬 px, getBoundingClientRect와 동일 지면 좌표계)가
+      // 진실 소스다. 비교 기준을 화면 절대 좌표로 통일하기 위해 문단 rect 원점을
+      // 더해 반환한다.
       placedSpan: controller ? (() => {
         const off = controller._cursorModel.offset;
-        const s = spans.find(s2 => Number(s2.dataset.sourceOffset) === off);
-        if (!s) return null;
-        const r = s.getBoundingClientRect();
-        return { left: Number(r.left.toFixed(1)), char: s.textContent };
+        if (p.querySelectorAll('x-layout-column').length > 0) {
+          const s = spans.find(s2 => Number(s2.dataset.sourceOffset) === off);
+          if (!s) return null;
+          const r = s.getBoundingClientRect();
+          return { left: Number(r.left.toFixed(1)), char: s.textContent, src: 'span' };
+        }
+        const mr = controller._mapper.getCharRect(off);
+        if (!mr) return null;
+        const pr = p.getBoundingClientRect();
+        return { left: Number((pr.left + mr.left).toFixed(1)), char: null, src: 'engine' };
       })() : null,
     };
   }, canvasClick);
-  check('J1. canvas 문단 클릭 → 즉시 DOM 전환 (컬럼 생성·canvas 제거)',
-    after.focused && after.hasColumns && !after.hasCanvas,
-    `focused=${after.focused} cols=${after.hasColumns} canvas=${after.hasCanvas}`);
+  // J1: 클릭 진입 표면 계약 — canvas 편집 모드는 canvas 유지, 레거시는 DOM 전환.
+  if (after.canvasEditing) {
+    check('J1. canvas 문단 클릭 → canvas 유지 (canvas 편집 계약)',
+      after.focused && !after.hasColumns && after.hasCanvas,
+      `focused=${after.focused} cols=${after.hasColumns} canvas=${after.hasCanvas}`);
+  } else {
+    check('J1. canvas 문단 클릭 → 즉시 DOM 전환 (컬럼 생성·canvas 제거)',
+      after.focused && after.hasColumns && !after.hasCanvas,
+      `focused=${after.focused} cols=${after.hasColumns} canvas=${after.hasCanvas}`);
+  }
   check('J2. 클릭 위치 커서 — 엔진 매핑과 일치 (±1 mid-point 규칙)',
     expected !== null && after.cursorOffset !== null && Math.abs(after.cursorOffset - expected) <= 1,
     `cursor=${after.cursorOffset} expected=${expected} debug=${JSON.stringify(canvasClickExpected?.debug ?? {})}`);

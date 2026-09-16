@@ -103,7 +103,17 @@ const r = await page.evaluate(async () => {
   p.flushRender();
   await wait2();
 
+  /**
+   * 렌더 스냅샷 — 표면 무관 측정 (렌더 모드 무관 판정 원칙).
+   * canvas 편집 모드(DEFAULT_CANVAS_EDITING=true)에서 포커스 문단도 canvas라
+   * span 트리가 없다 — canvas 모드는 drawList 글자 시퀀스(a11y 텍스트)를
+   * 스냅샷으로 쓴다. prefix 캐시 경로 === 전체 재래핑 비교는 양변이 동일
+   * 측정 함수면 표면이 무엇이든 성립한다.
+   */
   const domColTexts = () => {
+    const a11y = p.querySelector('x-layout-canvas')?.shadowRoot
+      ?.querySelector('div[aria-hidden="false"]')?.textContent ?? '';
+    if (p.querySelector('x-layout-canvas')) return [[a11y]];
     const cols = [...p.querySelectorAll('x-layout-column')];
     return cols.map(col => {
       const lines = [...col.shadowRoot.children].filter(c => c.tagName === 'DIV');
@@ -154,7 +164,7 @@ const r = await page.evaluate(async () => {
     resultsA.push({
       ch,
       cached: snapshot(),
-      col2First: domColTexts()[1][0]?.slice(0, 8),
+      col2First: domColTexts()[1]?.[0]?.slice(0, 8) ?? null,
       prefixCacheActive: !!engine._prefixCache,
     });
     // 각 키 후 전체 재래핑 기준과 비교

@@ -98,8 +98,17 @@ const r = await page.evaluate(async () => {
 
   const wait2 = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
 
-  /** DOM 가시 텍스트 (컬럼/라인 순). data-temporary 낙관 span도 포함하지 않는다. */
+  /**
+   * 렌더 표면 가시 텍스트 — 표면 무관 측정 (렌더 모드 무관 판정 원칙).
+   * dom 모드: 컬럼 span 트리 직독. canvas 모드: x-layout-canvas의 a11y
+   * 히든 텍스트 레이어(paint가 drawList에서 갱신 — TEXT_ENGINE.md §28.1).
+   * canvas 편집 모드(DEFAULT_CANVAS_EDITING=true)에서 포커스 문단도 canvas라
+   * span 트리 직독은 공허한 ''를 반환한다 — 이 함수가 표면 분기를 소유한다.
+   */
   const domText = () => {
+    const canvasA11y = p.querySelector('x-layout-canvas')?.shadowRoot
+      ?.querySelector('div[aria-hidden="false"]');
+    if (canvasA11y) return canvasA11y.textContent ?? '';
     const cols = [...p.querySelectorAll('x-layout-column')];
     return cols.map(col => {
       const lines = [...col.shadowRoot.children].filter(c => c.tagName === 'DIV');
@@ -110,7 +119,11 @@ const r = await page.evaluate(async () => {
     }).join('\n');
   };
 
-  /** 엔진 가시 텍스트 (renderText strip 규칙 적용). */
+  /**
+   * 엔진 가시 텍스트 (renderText strip 규칙 적용).
+   * canvas a11y 텍스트(drawList — 공백·탭 스킵)와 비교할 때는 양변에서
+   * 공백·탭을 제거해 정렬한다 (compare()가 소비).
+   */
   const engineText = () => {
     return engine.columnContents.map(col => col.map(line => {
       if (!line || (line.parts ?? []).length === 0) return null;
@@ -125,6 +138,19 @@ const r = await page.evaluate(async () => {
       });
       return text;
     }).filter(t => t !== null).join('\n')).join('\n');
+  };
+
+  /**
+   * 표면 무관 비교 — 글자 시퀀스 동등성.
+   * canvas a11y 텍스트는 drawList의 join('')로 컬럼·라인 경계(\n)가 없고
+   * 공백·탭이 스킵된다 — 양변을 정규화(\n·공백·탭 제거)해 비교한다.
+   * 라인/컬럼 배치 검증은 caret-parking·canvas-parity 코퍼스가 소유한다.
+   */
+  const compare = () => {
+    const d = domText();
+    const e = engineText();
+    const norm = (s) => s.replace(/[\n \t]/g, '');
+    return norm(d) === norm(e);
   };
 
   const spanIntegrity = () => {
@@ -158,10 +184,16 @@ const r = await page.evaluate(async () => {
   const commitCompose = async (finalData) => {
     ta.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: finalData }));
     ta.dispatchEvent(new InputEvent('input', { bubbles: true, data: finalData }));
+    // canvas 편집 모드: 페인트(drawList → canvas + a11y 갱신)까지 커버한다 —
+    // rAF 디바운스 render → paint 순서라 rAF 2회 + setTimeout 1클램프로 수렴시킨다.
+    await wait2();
+    await new Promise(r2 => setTimeout(r2, 50));
     await wait2();
   };
   const cancelCompose = async () => {
     ta.dispatchEvent(new CompositionEvent('compositioncancel', { bubbles: true }));
+    await wait2();
+    await new Promise(r2 => setTimeout(r2, 50));
     await wait2();
   };
 
@@ -180,8 +212,21 @@ const r = await page.evaluate(async () => {
     composingFlag: controller._isComposing,
   };
   await commitCompose('한');
+  const _d1 = domText(), _e1 = engineText();
   out.afterCommit1 = {
-    domEngineMatch: domText() === engineText(),
+    domEngineMatch: compare(),
+    cmpDebug: {
+      hasCanvas: !!p.querySelector('x-layout-canvas'),
+      dLen: _d1.length, eLen: _e1.length,
+      stripSame: _d1.replace(/[ \t]/g, '') === _e1.replace(/[ \t]/g, ''),
+      firstDiff: (() => {
+        const a = _d1.replace(/[ \t]/g, ''), b = _e1.replace(/[ \t]/g, '');
+        for (let i = 0; i < Math.max(a.length, b.length); i++) {
+          if (a[i] !== b[i]) return `idx=${i} d="${a.slice(Math.max(0,i-3), i+3)}" e="${b.slice(Math.max(0,i-3), i+3)}" dLen=${a.length} eLen=${b.length}`;
+        }
+        return 'none';
+      })(),
+    },
     span: spanIntegrity(),
     taValueEndsWith: ta.value.slice(-1),
   };
@@ -189,7 +234,7 @@ const r = await page.evaluate(async () => {
   await compose(['ㄱ', '그', '글']);
   await commitCompose('글');
   out.afterCommit2 = {
-    domEngineMatch: domText() === engineText(),
+    domEngineMatch: compare(),
     span: spanIntegrity(),
     taEndsWith: ta.value.slice(-2),
   };
@@ -200,7 +245,7 @@ const r = await page.evaluate(async () => {
   await cancelCompose();
   out.afterCancel = {
     restored: ta.value === beforeCancel,
-    domEngineMatch: domText() === engineText(),
+    domEngineMatch: compare(),
     span: spanIntegrity(),
   };
 
@@ -228,7 +273,7 @@ const r = await page.evaluate(async () => {
     await wait2();
   }
   seq.push({
-    domEngineMatch: domText() === engineText(),
+    domEngineMatch: compare(),
     span: spanIntegrity(),
     taTail: ta.value.slice(-8),
   });
@@ -248,7 +293,7 @@ const r = await page.evaluate(async () => {
     hasLayoutCache: engine.hasLayoutCache,
   };
   await commitCompose('순');
-  out.afterCommit3 = { domEngineMatch: domText() === engineText(), cacheHit: engine.hasLayoutCache };
+  out.afterCommit3 = { domEngineMatch: compare(), cacheHit: engine.hasLayoutCache };
 
   // ── 6. 조합 중 엔진 렌더 경로 — 라인 밖 밀어남 방지 (걸침표 OFF 포함 전 조합) ──
   // 버그: 과거 조합 중 optimistic span 밀어내기(_shiftFollowingSpans)가 라인 폭을
@@ -290,7 +335,7 @@ const r = await page.evaluate(async () => {
     noTemporarySpan: [...p.querySelectorAll('x-layout-column')].every(
       c => c.shadowRoot.querySelectorAll('span[data-temporary]').length === 0),
     // 조합 중에도 엔진이 조합 텍스트를 wrap하여 렌더 (DOM === 엔진)
-    domEngineMatch: domText() === engineText(),
+    domEngineMatch: compare(),
     baselineLines,
     midLines,
     outOfColumn: outOfColumnSpans(),
@@ -298,7 +343,7 @@ const r = await page.evaluate(async () => {
   };
   await commitCompose(g);
   out.afterHangingCommit = {
-    domEngineMatch: domText() === engineText(),
+    domEngineMatch: compare(),
     endLines: totalLines(),
     outOfColumn: outOfColumnSpans(),
     span: spanIntegrity(),
@@ -316,7 +361,7 @@ const r = await page.evaluate(async () => {
   await compose(growth);
   await wait2();
   out.hangingOnCompose = {
-    domEngineMatch: domText() === engineText(),
+    domEngineMatch: compare(),
     baselineLines: hangBaselineLines,
     midLines: totalLines(),
     outOfColumn: outOfColumnSpans(),
@@ -324,7 +369,7 @@ const r = await page.evaluate(async () => {
   };
   await commitCompose(g);
   out.afterHangingOnCommit = {
-    domEngineMatch: domText() === engineText(),
+    domEngineMatch: compare(),
     outOfColumn: outOfColumnSpans(),
     span: spanIntegrity(),
   };
@@ -346,7 +391,7 @@ if (r.error) { console.log('ERROR:', r.error); process.exit(1); }
 
 check('1a. 조합 중 엔진 렌더 경로 (optimistic span 없음)', !r.composingState.hasOptimisticSpan, `text="${r.composingState.optimisticText}"`);
 check('1a. 조합 중 커서 위치 (start+data.length)', r.composingState.cursorOffset >= 0 && r.composingState.composingFlag);
-check('1b. 커밋 후 DOM===엔진 (한)', r.afterCommit1.domEngineMatch, `ta="${r.afterCommit1.taValueEndsWith}"`);
+check('1b. 커밋 후 DOM===엔진 (한)', r.afterCommit1.domEngineMatch, `ta="${r.afterCommit1.taValueEndsWith}" dbg=${JSON.stringify(r.afterCommit1.cmpDebug)}`);
 check('1b. 커밋 후 span 무결성', r.afterCommit1.span.monotonic && r.afterCommit1.span.dups === 0);
 check('1c. 연속 커밋 DOM===엔진 (한글)', r.afterCommit2.domEngineMatch && r.afterCommit2.taEndsWith === '한글');
 check('2. 조합 취소 원상 복원', r.afterCancel.restored && r.afterCancel.domEngineMatch && r.afterCancel.span.dups === 0);
