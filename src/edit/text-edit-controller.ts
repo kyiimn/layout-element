@@ -101,6 +101,13 @@ export class TextEditController {
   private _compositionData: string = "";
   /** postRender에서 조합 범위 span에 밑줄을 적용했는지 추적 */
   private _compositionUnderlineApplied: boolean = false;
+  /**
+   * canvas 편집 모드의 조합 밑줄 overlay div (shadow root 소유).
+   * `<x-layout-selection>`과 동일한 절대 배치 패턴 — 렌더 서피스 스왑과
+   * 무관하며 `_renderCompositionOverlay`가 생성·갱신,
+   * `_removeCompositionOverlay`가 제거를 소유한다.
+   */
+  private _compositionOverlayEl: HTMLDivElement | null = null;
 
   private _debounceTimer: number | null = null;
   private _wasFocused: boolean = false;
@@ -250,6 +257,21 @@ export class TextEditController {
   }
 
   /**
+   * 현재 유효 편집 표면이 DOM span 트리인지 — DOM 전용 메커니즘(optimistic
+   * span 생성·조합 span 밑줄·span 밀어내기)의 단일 게이트.
+   *
+   * paragraph의 `effectiveEditMode`를 위임한다. false(canvas 편집 모드)면
+   * 커밋 전 시각 피드백은 `_debouncedRender`의 엔진 drawList 재생성으로
+   * 대체되고, 조합 밑줄은 엔진 rect 기반 overlay(`_renderCompositionOverlay`)
+   * 가 소유한다.
+   *
+   * @returns DOM span 트리 편집이면 true (기본)
+   */
+  private get _domEditing(): boolean {
+    return this._paragraph.effectiveEditMode === 'dom';
+  }
+
+  /**
    * 커서 주차 bias — 라인 경계 offset에서 어느 라인 소속인지.
    * 외부 UI 표시용이며 bias를 변경하려면 `setCursorBias`를 사용한다.
    */
@@ -395,6 +417,7 @@ export class TextEditController {
     }
     this._optimisticSpan = null;
     this._optimisticSpanWidthMm = 0;
+    this._removeCompositionOverlay();
 
     if (this._textarea.parentNode) {
       this._textarea.parentNode.removeChild(this._textarea);
@@ -460,7 +483,14 @@ export class TextEditController {
     }
 
     if (this._isComposing) {
-      this._applyCompositionUnderline();
+      if (this._domEditing) {
+        this._applyCompositionUnderline();
+      } else {
+        // canvas 편집 모드: 조합 본문은 엔진 drawList에 이미 반영되어 있다
+        // (model.textContent 즉시 커밋 설계) — 밑줄 마킹만 엔진 rect 기반
+        // overlay로 그린다.
+        this._renderCompositionOverlay();
+      }
     } else if (this._compositionUnderlineApplied) {
       this._clearCompositionUnderline();
     }
@@ -836,7 +866,8 @@ export class TextEditController {
     // 불가하다 (실측: 재부착 → focusParagraph → hasCanvasEl 유지, 커서 미표시).
     // canvas 모드 문단의 포커스 진입 시 DOM 복귀 렌더를 예약한다 — 구조 변경
     // 플래그로 컬럼 재생성 경로를 강제해 stale canvas 제거를 보장한다.
-    if (this._paragraph.renderMode === 'canvas') {
+    // canvasEditing=true면 편집도 canvas다 — DOM 복귀 예약을 건너뛴다.
+    if (this._paragraph.renderMode === 'canvas' && !this._paragraph.canvasEditing) {
       this._paragraph.markStructureChangedAndRender();
     }
     if (this._cursorModel.selection) {
@@ -886,7 +917,8 @@ export class TextEditController {
     // 텍스트 편집 모드라도 포커스 회수 순간에 canvas 기본값(renderMode)으로
     // 즉시 전환하는 것이 엔진 소유 계약이다 — blur 시점에 즉시 flushRender한다
     // (scheduleRender의 microtask 지연 없이 커밋 후 즉시 전환).
-    if (this._paragraph.renderMode === 'canvas') {
+    // canvasEditing=true면 표면이 항상 canvas라 전환이 없다 — 재렌더 예약만.
+    if (this._paragraph.renderMode === 'canvas' && !this._paragraph.canvasEditing) {
       this._paragraph.markStructureChangedAndRender();
       this._paragraph.flushRender();
     }
@@ -1964,16 +1996,14 @@ export class TextEditController {
 
     const model = this._paragraph.model;
     if (!model) return;
-    const eff = model.effectiveTextStyle;
-    // 조합 런 스타일은 pending 포함 전체 런 스타일이므로, 확정 렌더와 동일 폴백
-    // (런 → 문단 effective)으로 underline/breakline 여부를 판정한다.
+    // 조합 중 밑줄은 **IME 피드백 마커**다 — 런 장식 설정과 무관하게 항상
+    // 그린다 (§6.2 조합 표시 계약). `_applyOptimisticDecorations`에 런 스타일을
+    // 전달하면 underline은 장식색 폴백 체인을 따르고 breakline은 런 설정 ON일
+    // 때만 추가로 그려진다. 조합 밑줄 탐색은 렌더 span(프레임 로컬)과 비교한다
+    // — compositionStart를 로컬로 환산한다 (스레드 프레임).
     const style = getStyleAtOffset(this._runMap, start);
-    const ulOn = (style?.underline ?? eff.underline!) === true;
-    const blOn = (style?.breakline ?? eff.breakline!) === true;
 
     const columns = this._paragraph.querySelectorAll('x-layout-column');
-    // 조합 밑줄 탐색은 렌더 span(프레임 로컬)과 비교한다 — compositionStart를
-    // 로컬로 환산한다 (스레드 프레임).
     const localStart = model?.isThreadFrame
       ? start - model.contentFrom
       : start;
@@ -1984,9 +2014,7 @@ export class TextEditController {
         const offset = parseInt(span.dataset.sourceOffset!, 10);
         if (offset >= localStart && offset < localStart + len) {
           if (span.dataset.temporary === 'true') continue;
-          if (ulOn || blOn) {
-            this._applyOptimisticDecorations(span, span.dataset.lineMaxFs !== undefined ? parseFloat(span.dataset.lineMaxFs) : this._getLineMaxFontSizeAt(offset), style);
-          }
+          this._applyOptimisticDecorations(span, span.dataset.lineMaxFs !== undefined ? parseFloat(span.dataset.lineMaxFs) : this._getLineMaxFontSizeAt(offset), style);
         }
       }
     }
@@ -1999,7 +2027,22 @@ export class TextEditController {
    * renderText의 diff 기반 span 재사용으로 밑줄이 남아 있을 수 있으므로
    * 명시적으로 제거해야 한다.
    */
+  /**
+   * 조합 종료 후 모든 span에서 밑줄 스타일을 제거한다.
+   *
+   * renderText의 diff 기반 span 재사용으로 밑줄이 남아 있을 수 있으므로
+   * 명시적으로 제거해야 한다. canvas 편집 모드의 overlay도 함께 제거한다
+   * (표면 무관 단일 해제 관문 — postRender·compositionend·compositioncancel·
+   * destroy가 모두 이 메서드를 소비한다).
+   *
+   * @returns void
+   * @throws 없음
+   */
   private _clearCompositionUnderline(): void {
+    if (!this._domEditing) {
+      this._removeCompositionOverlay();
+      return;
+    }
     const columns = this._paragraph.querySelectorAll('x-layout-column');
     for (const col of columns) {
       if (!col.shadowRoot) continue;
@@ -2010,6 +2053,116 @@ export class TextEditController {
         }
       }
     }
+    this._removeCompositionOverlay();
+    this._compositionUnderlineApplied = false;
+  }
+
+  /**
+   * canvas 편집 모드의 조합 밑줄 overlay를 shadow root에 생성한다.
+   *
+   * `<x-layout-selection>`과 동일한 shadow 소유 절대 배치 패턴이다 — 렌더
+   * 서피스 스왑과 무관하며, 엔진 rect(mapper getCharRect — mm→px 변환 완료)를
+   * 읽기 전용으로 소비한다. decoRects 조작이 아니다 (§28.4-3 계약 준수).
+   *
+   * @throws 없음 — shadow root 부재 시 아무 것도 하지 않는다
+   */
+  private _ensureCompositionOverlayEl(): void {
+    if (this._compositionOverlayEl) return;
+    const shadowRoot = this._paragraph.shadowRoot;
+    if (!shadowRoot) return;
+    const el = document.createElement('div');
+    el.dataset.compositionOverlay = 'true';
+    el.style.position = 'absolute';
+    el.style.pointerEvents = 'none';
+    el.style.width = '100%';
+    el.style.height = '0';
+    shadowRoot.appendChild(el);
+    this._compositionOverlayEl = el;
+  }
+
+  /** 문단의 ppm을 조회한다 — mm→px 변환 헬퍼 (engine 부재 시 3.78 폴백). */
+  private _getMapperPpm(): number {
+    const pageEl = (this._paragraph as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
+    return pageEl?.engine?.ppm ?? 3.78;
+  }
+
+  /**
+   * 조합 범위의 마커 밑줄 rect를 **엔진 게터**(`getCompositionMarkerRects`)에서
+   * 산출해 overlay div에 그린다.
+   *
+   * 엔진 단일 소스 경로다 — 조합 마커의 기하(라인 하단 원점·두께·색상 폴백·
+   * 트랙 병합)는 `_computeDecorations`와 동일 규칙을 엔진이 소유하고, 이
+   * 메서드는 mm→px 변환과 DOM 배치만 수행한다. 구 구현(getCharRect 재조립)
+   * 은 px top에 lineMaxFs(mm)를 단위 혼용으로 더해 글자 상단 ~30% 위치에 선이
+   * 그려지는 결함을 만들었다(실측: decoTop 3.76px vs 하단 기대 14.88px) —
+   * 컨트롤러 조립 경로 소거로 이 결함 클래스를 구조적으로 방어한다
+   * (RULES §3 엔진 단일 소스).
+   *
+   * **IME 피드백 마커 계약**: underline은 런 장식 설정과 무관하게 항상
+   * 그린다 — 조합 중임을 표시하는 마커다. breakline만 런 스타일 폴백 체인을
+   * 따른다. 마커 색상은 런 underlineColor → 문단 underlineColor → 런 color →
+   * 문단 color 폴백이며 모두 비어 있으면 ColorRegistry 기본색(K100 검정)으로
+   * 렌더된다 (getCSSColor는 미등록 이름에도 항상 hex를 반환한다).
+   *
+   * 좌표계 계약: 엔진 rect는 지면 절대 mm — parentAbsRect 원점을 차감해 문단
+   * 로컬 mm로 만들고 ppm으로 px 변환해 overlay(문단 shadow root 소유)에
+   * 배치한다.
+   *
+   * @throws 없음 — 엔진 부재·미배치 오프셋 시 rect만 생략한다
+   */
+  private _renderCompositionOverlay(): void {
+    this._ensureCompositionOverlayEl();
+    const overlay = this._compositionOverlayEl;
+    if (!overlay) return;
+
+    const start = this._compositionStartOffset;
+    const len = this._compositionData.length;
+    const engine = this._paragraph.engine;
+    if (!engine || len === 0) {
+      overlay.replaceChildren();
+      this._compositionUnderlineApplied = false;
+      return;
+    }
+
+    // 엔진이 조합 범위의 마커 rect(지면 절대 mm)를 산출한다 — underline 강제
+    // 활성·트랙 병합·색상 폴백은 엔진 단일 소스.
+    const markerRects = engine.getCompositionMarkerRects(start, len);
+    if (markerRects.length === 0) {
+      overlay.replaceChildren();
+      this._compositionUnderlineApplied = false;
+      return;
+    }
+
+    const parentAbsRect = engine.data?.parentAbsRect;
+    const ppm = this._getMapperPpm();
+    const absLeft = parentAbsRect?.absLeft ?? 0;
+    const absTop = parentAbsRect?.absTop ?? 0;
+
+    overlay.replaceChildren();
+    for (const rect of markerRects) {
+      const deco = document.createElement('div');
+      deco.dataset.compositionDeco = rect.kind;
+      deco.style.position = 'absolute';
+      deco.style.left = `${(rect.x - absLeft) * ppm}px`;
+      deco.style.top = `${(rect.y - absTop) * ppm}px`;
+      deco.style.width = `${rect.width * ppm}px`;
+      deco.style.height = `${rect.height * ppm}px`;
+      deco.style.backgroundColor = rect.color !== ''
+        ? rect.color
+        : 'currentColor';
+      overlay.appendChild(deco);
+    }
+    this._compositionUnderlineApplied = true;
+  }
+
+  /**
+   * canvas 편집 모드의 조합 밑줄 overlay를 제거한다.
+   *
+   * @throws 없음
+   */
+  private _removeCompositionOverlay(): void {
+    this._compositionOverlayEl?.remove();
+    this._compositionOverlayEl = null;
     this._compositionUnderlineApplied = false;
   }
 
@@ -2089,6 +2242,10 @@ export class TextEditController {
   }
 
   private _optimisticSpanUpdate(sourceOffset: number, char: string): void {
+    // canvas 편집 모드: span 트리가 없다 — 커밋 전 시각 피드백을 건너뛴다.
+    // model.textContent는 이미 갱신되어 _debouncedRender(rAF)가 엔진 drawList
+    // 재생성·페인트로 반영한다 (1프레임 지연 수용 — §28.1 canvasEditing 계약).
+    if (!this._domEditing) return;
     if (this._optimisticSpan && this._optimisticSpan.parentNode) {
       this._shiftFollowingSpans(this._optimisticSpan, -this._optimisticSpanWidthMm);
       this._optimisticSpan.remove();
@@ -2496,6 +2653,7 @@ export class TextEditController {
    * // → 새 라인의 line div 첫 자식으로 '다' span 삽입
    */
   private _insertOptimisticSpanAtLineStart(char: string, sourceOffset: number, inlineStyle?: TextInlineStyle): void {
+    if (!this._domEditing) return;
     const lineInfo = this._mapper.getLineInfoBySourceOffset(sourceOffset);
     if (!lineInfo) return;
 
