@@ -2407,14 +2407,29 @@ first-claim-wins)/**printPostData 패리티**(seam print 판·contentAbsRect 범
 - `LayoutParagraphElement.renderMode`(`'dom' | 'canvas'`) — 기본 `'canvas'`
   (`DEFAULT_PARAGRAPH_RENDER_MODE`, constants/defaults.ts). 호스트가 명시적
   `'dom'` 설정 시 DOM span 트리를 유지한다.
-- **하이브리드 게이트 (영구 아키텍처)**: `effectiveMode = isFocused ? 'dom' :
-  renderMode` — 포커스 문단만 DOM, 비-포커스 문단은 canvas. 근거:
+- **하이브리드 게이트 (레거시 계약 — `DEFAULT_CANVAS_EDITING=false` 설정 시에만 활성)**:
+  `effectiveMode = isFocused ? 'dom' : renderMode` — 포커스 문단만 DOM, 비-포커스
+  문단은 canvas. 근거:
   (a) optimistic span·조합 temp span은 DOM 전용 메커니즘(커밋 전 텍스트는 엔진이
   배치하지 않는다 — decoRects 불가), (b) 포커스 문단이 DOM이면 위 결함이 구조적으로
   소멸, (c) 비-포커스 문단(타이핑 핫패스의 96% 재스타일 대상, L-2 실측)이 canvas가
   되면 성능 목표 달성. **포커스 전환**: `_onFocus`가 canvas 문단에
   `markStructureChangedAndRender()`(DOM 복귀) 예약, `_onBlur`가 `flushRender()`
-  (canvas 복귀). 검증: `verify-remount-canvas.mjs`(9항목).
+  (canvas 복귀). 검증: `verify-remount-canvas.mjs` 시나리오 A.
+- **canvas 편집 모드 (기본 — 2026-09-16 상수 기본값 반전)**:
+  `DEFAULT_CANVAS_EDITING`(`src/constants/defaults.ts`, 기본 `true`) — **편집 표면은
+  빌드 시점 상수 계약**이다. 런타임 토글은 존재하지 않는다(호스트가 상수를 코드
+  수정으로 바꾸며 한 빌드 안에서 표면이 섞이지 않는다). 기본 `true`면 포커스 문단도
+  canvas로 편집한다 (`effectiveEditMode = renderMode === 'canvas' && canvasEditing ?
+  'canvas' : 하이브리드 게이트`). 컨트롤러가 DOM 전용 메커니즘을 건너뛴다: (i)
+  optimistic span 생성 스킵 — 커밋 전 시각 피드백은 `_debouncedRender`(rAF)의 엔진
+  drawList 재생성이 담당(1프레임 지연 수용, 조합은 엔진 커밋 설계라 본문 갭 없음),
+  (ii) 조합 밑줄은 엔진 rect 기반 overlay(`_renderCompositionOverlay` — shadow 소유
+  div, mapper `getCharRect` mm→px 소비 — decoRects 조작 아님), (iii) mapper의 컬럼
+  폴백(`getLineRect`/`getFirstColumnRect`)이 엔진 게터(`genLineStyle`/
+  `columnContents`) 기반으로 동작. 상수 `false`(레거시)로 되돌리면 하이브리드 게이트가
+  활성된다. 검증: `verify-remount-canvas.mjs` 시나리오 B + 전 편집 코퍼스
+  (caret-parking·ime·parity·multicolumn은 상수 true에서 직접 통과).
 - `render()`의 light DOM 교체는 `x-layout-column[] ↔ x-layout-canvas` 스왑이다 —
   히트 레이어·커서·selection 오버레이·textarea는 shadow root 소유라 스왑과 무관
   (EDITING_TEXT.md §5.0 조용한 전환 계약).
@@ -2455,7 +2470,12 @@ first-claim-wins)/**printPostData 패리티**(seam print 판·contentAbsRect 범
 2. baseline을 DOM rect bottom에서 역산 — 엔진 게터(`getCharBaselineMm`/명령 내장
    baseline)만 소비 (단일 소스 위반 — RULES §3).
 3. 커밋 전 텍스트(IME 조합·optimistic)를 decoRects/columnContents로 시각화 —
-   불가능. 포커스 문단은 DOM(§28.1 영구).
+   불가능. **canvas 편집 모드(기본, `DEFAULT_CANVAS_EDITING=true`)에서도 유효**:
+   조합 텍스트는 `model.textContent` 즉시 커밋 설계(EDITING_TEXT.md §6.2)라 엔진이
+   배치한다 — decoRects 시각화 아님. optimistic span은 canvas 편집 모드에서 생성
+   자체를 스킵한다(rAF 엔진 커밋으로 대체 — 1프레임 지연 수용). 조합 밑줄은 엔진
+   rect **읽기 전용 소비** overlay(`_renderCompositionOverlay`)로 그린다 —
+   decoRects 조작·새 좌표 공식 아님.
 4. 좌표 공식 분기 — canvas 드로잉은 엔진 게터(printPostData/charOffsets/decoRects)
    만 소비한다. 새 좌표 계산 추가 = 단일 소스 붕괴.
 5. DOM span 트리 제거 — DOM은 상시 참조 구현(`verify-canvas-parity`의 비교 기준) +

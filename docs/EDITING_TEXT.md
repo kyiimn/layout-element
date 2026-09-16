@@ -1601,6 +1601,8 @@ IME 입력은 `compositionstart` → `compositionupdate` (여러 번) → `compo
 
 **엔진 통합 방식**: 조합 중인 텍스트를 `model.textContent`에 즉시 반영하여 `ParagraphEngine`이 라인 넘침(overflow) 계산과 금칙어 규칙 적용에 조합 글자를 포함하도록 한다. 별도의 임시 조합 span을 사용하지 않고, `scheduleRender()`(microtask)로 엔진 재레이아웃을 즉시 트리거하여 글자 위치 변경(금칙어 규칙 등)을 지연 없이 DOM에 반영한다. 엔진이 렌더링한 결과의 조합 범위 span에 밑줄 스타일을 적용한다.
 
+**IME 피드백 마커 계약**: 조합 중 밑줄은 **런 장식(`underline`) 설정과 무관하게 항상 표시된다** — 조합 중임을 사용자에게 알리는 마커다. 밑줄 색상은 런 `underlineColor` → 문단 `underlineColor` → 런 `color` → 문단 `color` 폴백 체인을 따르며 모두 비어 있으면 ColorRegistry 기본색(K100 검정)으로 그려진다. breakline은 기존 런 스타일 폴백 체인을 유지한다(마커 대상 아님). 조합 확정 시 마커는 제거되며, 확정 텍스트에 밑줄이 필요하면 런 장식 주입(`applyInlineStyle`)이 별도로 필요하다.
+
 ```mermaid
 sequenceDiagram
     participant User as 사용자
@@ -1715,6 +1717,16 @@ sequenceDiagram
 
 - 조합 중인 텍스트를 `model.textContent`에 즉시 반영하여 엔진이 라인 넘침 계산과 금칙어 규칙 적용에 조합 글자를 포함하도록 한다.
 - 조합 중 표시는 **항상 엔진 렌더 경로**다: `compositionupdate`마다 `model.textContent`를 갱신하고 `_debouncedRender()`(rAF 프레임당 1회 병합)로 엔진이 조합 텍스트를 일반 텍스트로 렌더링한다 — 글자 위치 변경(금칙어 규칙, 라인 넘침/wrap)이 즉시 반영되며, 조합 중에도 다음 라인으로 랩되어 라인 밖 밀어남이 없다. 조합 중 optimistic span은 존재하지 않는다 (라인 폭 경계를 모르는 DOM 밀어내기 사이드채널 제거 — § 4.1.5).
+
+### 6.8 canvas 편집 모드에서의 조합 (`DEFAULT_CANVAS_EDITING` — TEXT_ENGINE.md §28.1 기본 계약)
+
+편집 표면은 **빌드 시점 상수**(`src/constants/defaults.ts` — `DEFAULT_CANVAS_EDITING`, 기본 `true`)로 결정된다. 런타임 토글은 존재하지 않으며 호스트가 상수를 코드 수정으로 바꾼다. 기본 `true`(canvas 편집 모드)이면 포커스 문단도 canvas 렌더로 편집하며, 조합은 다음 차이점을 제외하고 §6과 동일하다:
+
+- **조합 본문**: 기존과 동일 — `model.textContent` 즉시 커밋 설계 덕분에 엔진 `drawList`에 조합 텍스트가 포함되어 canvas 페인트에 반영된다 (추가 작업 없음).
+- **조합 밑줄**: DOM span 밑줄(`_applyCompositionUnderline` — span 쿼리·장식 div 삽입) 대신 **엔진 게터 기반 overlay**가 그린다. 엔진 `ParagraphEngine.getCompositionMarkerRects(sourceOffset, length)`가 조합 범위의 마커 rect(지면 절대 mm, `_computeDecorations`와 동일 기하·트랙 병합 규칙, underline 강제 활성)를 단일 소스로 산출하고, 컨트롤러 `_renderCompositionOverlay`는 **mm→px 변환과 shadow overlay 배치만** 수행한다(RULES §3 엔진 단일 소스 — 구 구현의 컨트롤러 조립 경로는 px top에 lineMaxFs(mm)를 단위 혼용으로 더해 글자 상단 ~30%에 선이 그려지는 결함을 만들었다(실측: decoTop 3.76px vs 하단 기대 14.88px) — 조립 경로 소거로 재발 구조적으로 방어). shadow root 소유 절대 배치 div(`<x-layout-selection>`과 동일 패턴). **underline은 IME 피드백 마커로 런 장식 미설정 조합에서도 항상 그려진다**(§6 마커 계약 — DOM 경로와 동일 게이트), breakline은 런 설정 ON일 때만 그려진다. 해제는 `_clearCompositionUnderline`의 표면 무관 단일 관문(`_removeCompositionOverlay`)이 소유한다 — compositionend/cancel/blur/destroy가 모두 이 관문으로 수렴한다.
+- **optimistic span**: canvas 편집 모드에서는 생성 자체를 스킵한다 — 커밋 전 시각 피드백은 `_debouncedRender`의 엔진 drawList 재생성·페인트가 담당하며(rAF 1프레임 지연 수용), 조합은 엔진 커밋 설계라 본문 갭이 없다.
+- **커서/선택**: mapper가 엔진 게터(`getCharRect`/`getOffsetFromPoint`/`cursorLineRanges`) 단일 경로이므로 DOM 모드와 동일 px 좌표로 배치된다. 컬럼 부재 폴백(`getLineRect`/`getFirstColumnRect`)도 엔진 게터(`genLineStyle`/`columnContents`) 기반으로 동작한다.
+- **레거시 전환**: 상수를 `false`로 바꾸면 하이브리드 게이트(포커스 문단 DOM 복귀)가 활성된다 — optimistic span·조합 span 밑줄 등 DOM 전용 메커니즘이 복귀한다. 한 빌드 안에서 표면이 섞이지 않는다.
 - `postRender()`에서 조합 범위 `[_compositionStartOffset, start + _compositionData.length)`의 엔진 렌더링 span에 underline/breakline 장식 선 div를 적용한다 (`_applyOptimisticDecorations` — CSS `text-decoration`이 아닌 엔진 mm rect 규칙).
 - 조합 종료(`compositionend`/`compositioncancel`) 시 `_clearCompositionUnderline()`로 모든 span에서 조합 중 임시 장식 div(`div[data-deco-key^="opt-"]`)를 제거한다.
 - 조합 중에 화살표 키를 누르면, 조합을 시각적으로 취소하고 `textarea` 커서를 조합 시작 위치로 되돌린다.
