@@ -190,7 +190,83 @@ containerLineCount = floor(editableHeight / lineHeight) + 1
 5. 클릭으로 커서 배치 (공백 위, 줄 끝 빈 공간)
 6. IME 조합 (한국어 입력)
 
-회귀의 가장 흔한 원인: **공백 문자의 zero-height span**을 일반 문자와 동일하게 처리.
+회귀의 가장 흔은 원인: **공백 문자의 zero-height span**을 일반 문자와 동일하게 처리.
+
+### 2.9 커서 경계 수정 — 덮붙이기 패치 방지 (2026-09-16 감사)
+
+> 근거: 2026-09-14~16 커서/클릭-포커스 결함 12건이 패치-온-패치로 누적 — `_ccShiftFor`는 3일간 4회
+> 수정(e40f7a9 → c8928dc "3차 재발" → cf7543a가 c8928dc의 게이트를 다시 수정 → c6fcc99),
+> `_updateCursorPosition`은 6겹 폴백 계단(same-line 가드 → default placement 재가드 → line rect →
+> first column → IME 조합 폴백)이 각기 다른 커밋의 결함 설명 주석과 함께 쌓였다. 아래는 동일한
+> 문제(경계 오프셋 계산 어긋남 → 커서 1글자/1라인 어긋남)가 재발하지 않기 위한 작성 규칙이다.
+
+커서가 **오프셋 공간이나 경계 판정**과 어긋나는 결함을 수정할 때:
+
+1. **경계 의미를 먼저 계약으로 적는다.** "이 오프셋은 이 라인의 어디 소속인가"를
+   소유 규칙(bias 계약, `AGENTS.md` — 라인 경계는 두 라인이 공유, 소속은 bias가 소유)으로
+   문서화한 뒤 코드를 고친다. 코드만 고치고 계약을 안 적으면 다음 패치는 계약 없는 코드를
+   다시 패치한다 — cf7543a가 c8928dc를 정확히 이런 방식으로 다시 열었다
+   (`plainOffset > range.startOffset` → `> range.endOffset`, 게이트 의미가 문서에 없었다).
+2. **게이트 조건은 조건식 자체에 의미를 남긴다.** `>` vs `>=`, `startOffset` vs `endOffset`의
+   차이가 "엄격히 이후/포함"의 의미라면, 비교 대상과 함께 주석이 아니라
+   헬퍼 이름(`_ccNewlinesBefore` = 엄격, `_ccShiftFor` = 포함) 또는 검증 예제
+   (`@example`의 `model._ccNewlinesBefore(3); // 0 (자기 라인의 \n@3은 미포함 — 엄격)`)으로
+   차이가 구조에 남아야 한다. 같은 파일에 게이트가 2종 존재하면 반드시 상호 주석 참조
+   (`_ccNewlinesBefore` ↔ `_ccShiftFor` 참조 문구)로 연결한다.
+3. **같은 판정을 2곳에 쓰지 않는다.** "오프셋이 라인 내부인가 / `\n`을 지나쳤는가" 판정이
+   필요하면 `_cursorLineWalk()` 파생 쿼리(`cursorLineRanges`/`getLineInfoBySourceOffset`) 한 곳에서만
+   계산한다. 컨트롤러·매퍼·엔진 3곳에 같은 조건을 복제하면 한 곳만 고쳐지고 둘이 어긋난다
+   (실측: 컨트롤러 `getLineInfoBySourceOffset` 13콜사이트 vs 매퍼 2콜사이트).
+4. **수정은 "게이트 옮기기"가 아니라 원인을 소유권으로 환원한다.** 결함의 근원이
+   "어느 쪽 라인이 이 경계를 소유하는가"이면 bias 모델(`CursorModel {offset, bias}`)로
+   환원해서 고친다. 렌더링 함수(`_updateCursorPosition`)에 라인별 특수 케이스를
+   추가하는 방식(가드 → 재가드 → 예외 → 재예외)으로 쌓지 않는다. `4aabf89`가 보인 올바른
+   방향: bias를 `start`로 박아두던 타이핑 경로를 소유권 판정(`_typingBoundaryBias`)으로
+   환원. 그러나 `_pendingTypingBoundary` 플래그(postRender 지연 확정)는 커밋 시점 계산이
+   불가능한 이유(신선한 레이아웃 필요)가 계약으로 남아 있는 이상 예외 상태로 존재할 수
+   있고, **이 계약은 반드시 문서화된다** (§2.9-6 문서화 의무의 적용례 —
+   `EDITING_TEXT.md` §3.3 `postRender()` 항목).
+5. **커서 내비게이션/배치 관련 코드를 수정한 커밋은 `scripts/verify-caret-parking.mjs`(37항목)을
+   반드시 먼저 돌려 행동 동일성을 증명한 뒤, 신규 시나리오를 코퍼스에 추가한다.**
+   커밋 메시지에 "34P ALL PASS"처럼 실행 결과를 남긴다. 클릭→포커스 파이프라인을 건드린
+   커밋은 `verify-text-click-focus.mjs` + `verify-interaction-parity.mjs`도 동일하게.
+6. **동작을 결정하는 플래그·기능 게이트를 추가한 커밋은 같은 커밋(또는 즉시 후속)에서
+   문서를 갱신한다.** 반례(실측): `_pendingTypingBoundary`·`TextEditCoordinateMapper.useEngineCoordinateQueries`
+   등 실동작 플래그가 소스에만 존재하고 문서에 기록되지 않아, 감사 시점에 동작과 문서의 정합
+   확인이 불가능했다. "AGENTS.md Required Documentation Loading 표의 해당 섹션"을 갱신해야
+   다음 수정자가 문서 기준으로 패치한다.
+
+### 2.10 클릭→포커스 진입 경로 — 단일 소유 규율 (2026-09-16 감사)
+
+클릭으로 문단이 포커스되는 경로는 3개이며, **각자 소유하는 클릭이 정해져 있다** (INTERACTION_LAYER.md §3.2):
+
+| 진입 경로 | 소유자 | 소유 클릭 |
+|---|---|---|
+| 미포커스 문단(컨트롤러 부재) 클릭 | `LayoutSelectionController._onClick` (document capture) | 단일 클릭 → `focusParagraph` + `setCursor` |
+| 포커스 문단(컨트롤러 존재) 클릭 | `TextEditController._onMouseDown/_onClick` | 커서 이동·드래그·워드/라인 선택 |
+| 더블클릭 편집 모드 진입 | `LayoutSelectionController._onDblClick` | 더블클릭 |
+
+위반 금지:
+- **진입 경로에서 `focusParagraph` 재호출 금지**: 컨트롤러가 이미 존재하는 문단을 LSC 진입
+  경로에서 다시 focus하면 컨트롤러 인덱스 불일치 시 destroy/재생성으로 편집 세션 focus가
+  파괴된다 (`paragraph.editController` 존재 가드 — 실측: 미포커스 문단 빠른 dblclick에서
+  focused 소실). 가드 삭제 시 `verify-interaction-parity.mjs` S-시나리오가 잡는다.
+- **새 진입 경로를 만들지 않는다.** 클릭이 포커스로 이어지는 새 핸들러를 element에
+  추가하는 대신 위 3경로 중 소유자에 로직을 추가한다. 경로가 늘어나면 "어느 핸들러가
+  먼저/나중에 focus를 소유하는가"의 경합이 재발한다 (6510297 이전 결함 D — 네이티브
+  focus와 컨트롤러 focus의 경쟁, INTERACTION_LAYER.md §5).
+- **조용한 전환 계약 유지**: 히트 레이어 mousedown은 `preventDefault()`로 네이티브
+  focus 이동을 원천 차단한다 (focus는 컨트롤러 `focus()`만 소유). `stopPropagation()`
+  호출 금지 — LSC capture·박스 선택 등 기존 소유 규율이 흘러야 한다.
+- **매핑은 엔진 히트테스트 단일 경로**: 클릭→오프셋 매핑은
+  `mapper.getOffsetFromPoint` → 엔진 `getOffsetFromPoint`(+ nearest 폴백 + cc→plain 정규화)로
+  단일화한다. span `dataset` 직독(`_getSourceOffsetFromEvent`의 DOM 경로)은 인터랙션 레이어
+  ON 시 구조적으로 도달 불가(렌더 서피스 pointer-events: none)하며, 이 경로가 부활하면
+  dom/canvas 모드 패리티가 깨진다 (b238066 — canvas 매핑에 DOM 보정을 잘못 적용한 사례).
+- **좌표 변환은 레이아웃 네이티브**: 클릭 좌표→엔진 mm 변환에 렌더 표시 보정
+  (widthRatio scale 등)을 적용하지 않는다 — 배치 좌표는 레이아웃 네이티브(b238066 계약:
+  placement 좌표에 장평 보정 금지). DOMRect 기반 계산이 필요하면 mapper의 2단 변환
+  (원점 차감 mm → mm×ppm) 계약을 따른다.
 
 ---
 
