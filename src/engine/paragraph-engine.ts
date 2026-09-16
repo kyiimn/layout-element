@@ -3926,6 +3926,152 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   }
 
   /**
+   * 조합(IME) 범위의 **마커 밑줄 rect 목록**을 산출한다 — canvas 편집 모드
+   * 조합 밑줄 overlay의 엔진 단일 소스 (EDITING_TEXT.md §6.8).
+   *
+   * 런 장식(`decorationRects`)은 런 underline 설정이 ON일 때만 산출되지만,
+   * 조합 마커는 런 설정과 무관하게 항상 그려진다(IME 피드백 마커 계약 —
+   * §6.2). 이 게터는 `_computeDecorations`와 동일 기하 규칙(라인 하단 원점:
+   * y = lineTop + lineMaxFontSize − 두께, 두께 = fontSize × 0.06 최소
+   * 0.12mm, 색상 폴백 체인)을 조합 범위 글자에 적용하고, underline은 **강제
+   * 활성**한다. breakline은 런 설정 ON일 때만 추가된다 (마커 대상 아님).
+   *
+   * 수평 구간은 라인/파트 순회 + plain offset 누적(`getCharRect`와 동일 워크)
+   * 으로 조합 범위와 교차하는 글자를 수집하고, 같은 라인(동일 lineTop)·같은
+   * 색상의 연속 글자를 하나의 rect로 병합한다. 색상이 달라지면 구간을 끊는다
+   * (`_computeDecorations`의 트랙 규칙과 동일).
+   *
+   * 좌표계: **지면 절대 mm** (parentAbsRect 포함 — getCharRect 반환값과 동일).
+   * 소비처(mapper/컨트롤러)가 문단 로컬 px로 변환한다 — 엔진은 mm 단일 소스
+   * 원칙을 유지하고 px 변환·오버레이 조립은 소비처가 소유한다.
+   *
+   * @param sourceOffset - 조합 시작 plain 오프셋 (커서 모델 공간)
+   * @param length - 조합 텍스트 길이
+   * @returns 마커 rect 배열 (underline만 — breakline은 런 설정이 있을 때만
+   *   포함). 배치 전·범위 미배치면 빈 배열.
+   * @throws 없음
+   */
+  public getCompositionMarkerRects(sourceOffset: number, length: number): TextDecorationRect[] {
+    const rects: TextDecorationRect[] = [];
+    if (!this._columnContents || length <= 0) return rects;
+
+    const ccStart = sourceOffset - this._ccShiftFor(sourceOffset);
+    const ccEnd = ccStart + length;
+    const baseFontSizeMm = this.fontSize;
+    const eff = this.effectiveTextStyle;
+    const columnHeightMm = this._inheritStyle?.parentHeight ?? 0;
+    const effectiveColumnHeightMm = columnHeightMm > 0
+      ? columnHeightMm + (this._lineHeight - baseFontSizeMm)
+      : 0;
+
+    let offset = 0;
+    for (let c = 0; c < this._columnContents.length; c++) {
+      const column = this._columnContents[c];
+      const columnLeftMm = this.columnLeftOffset(c);
+      const alignOffsetMm = this._computeAlignOffsetMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm);
+
+      let cumulativeTopMm = 0;
+      for (let li = 0; li < column.length; li++) {
+        const line = column[li];
+        const lineTopMm = this._data.parentAbsRect.absTop + alignOffsetMm + cumulativeTopMm;
+        const lineH = line?.lineHeight ?? this._lineHeight;
+
+        let partStartMm = 0;
+        for (let p = 0; p < line.parts.length; p++) {
+          const part = line.parts[p];
+          if (!part || part.content.length === 0) {
+            // printPostData 동일 워크 — 빈 파트도 left+width를 누적한다
+            // (part.left는 이전 파트 끝에서의 갭이다).
+            if (part) partStartMm += part.left + part.width;
+            continue;
+          }
+          partStartMm += part.left;
+          const partAbsLeftMm = partStartMm;
+          const partLen = part.content.length;
+          const partRangeStart = offset;
+          const partRangeEnd = offset + partLen;
+          offset += partLen;
+          if (ccEnd <= partRangeStart || ccStart >= partRangeEnd) {
+            partStartMm += part.width;
+            continue;
+          }
+
+          const { stripStart, stripEnd } = this._computeStripRange(part, line, p);
+          const lineMaxFs = line.maxFontSize ?? baseFontSizeMm;
+          const charBottomMm = lineMaxFs;
+          type Track = { active: boolean; colorName: string; thickness: number; startMm: number; endMm: number };
+          const tracks: Record<'underline' | 'breakline', Track> = {
+            underline: { active: false, colorName: '', thickness: 0, startMm: 0, endMm: 0 },
+            breakline: { active: false, colorName: '', thickness: 0, startMm: 0, endMm: 0 },
+          };
+          const flushTrack = (kind: 'underline' | 'breakline'): void => {
+            const track = tracks[kind];
+            if (!track.active) return;
+            const yForKind = kind === 'underline'
+              ? charBottomMm - track.thickness
+              : charBottomMm / 2 - track.thickness / 2;
+            rects.push({
+              kind,
+              x: this._data.parentAbsRect.absLeft + columnLeftMm + partAbsLeftMm + track.startMm,
+              y: lineTopMm + yForKind,
+              width: track.endMm - track.startMm,
+              height: track.thickness,
+              color: track.colorName !== '' ? this._resources.colorRegistry.getCSSColor(track.colorName) : '',
+              colorName: track.colorName,
+            });
+            track.active = false;
+          };
+
+          for (let i = stripStart; i < stripEnd; i++) {
+            const plainIdx = partRangeStart + i;
+            if (plainIdx < ccStart || plainIdx >= ccEnd) {
+              flushTrack('underline');
+              flushTrack('breakline');
+              continue;
+            }
+            const inlineStyle = part.inlineStyles?.[i];
+            const fs = inlineStyle?.fontSize ?? baseFontSizeMm;
+            const thickness = Math.max(fs * DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM);
+            const ulColorName = firstNonEmpty(inlineStyle?.underlineColor, eff.underlineColor, inlineStyle?.color, eff.color);
+            const blColorName = firstNonEmpty(inlineStyle?.breaklineColor, eff.breaklineColor, inlineStyle?.color, eff.color);
+            // underline은 조합 마커로 강제 활성 — breakline만 런 설정 폴백.
+            const blOn = (inlineStyle?.breakline ?? eff.breakline!) === true;
+            const charStartMm = this._charOffsetMmAt(part, i - stripStart, stripStart);
+            const charEndMm = charStartMm + this._charSwidthAt(part, i, inlineStyle);
+
+            for (const kind of ['underline', 'breakline'] as const) {
+              const track = tracks[kind];
+              const on = kind === 'underline' ? true : blOn;
+              const colorNameForKind = kind === 'underline' ? ulColorName : blColorName;
+              if (!on) {
+                flushTrack(kind);
+                continue;
+              }
+              if (track.active && colorNameForKind === track.colorName) {
+                track.endMm = charEndMm;
+                track.thickness = Math.max(track.thickness, thickness);
+              } else {
+                flushTrack(kind);
+                track.active = true;
+                track.colorName = colorNameForKind;
+                track.thickness = thickness;
+                track.startMm = charStartMm;
+                track.endMm = charEndMm;
+              }
+            }
+          }
+          flushTrack('underline');
+          flushTrack('breakline');
+
+          partStartMm += part.width;
+        }
+        cumulativeTopMm += lineH;
+      }
+    }
+    return rects;
+  }
+
+  /**
    * 파트의 leading/trailing space strip 범위를 계산한다.
    *
    * `_computeCharOffsets`와 동일한 strip 로직을 적용하여
