@@ -2440,7 +2440,7 @@ first-claim-wins)/**printPostData 패리티**(seam print 판·contentAbsRect 범
 | **드로잉 캐시 stale (굵기/색상)** | runStyleRef + 페인트 시점 해석 — 구조적으로 stale 불가 |
 | fillText 메트릭 ≠ opentype advanceWidth → 배치 어긋남 | glyph path 경로(§28.2 B안) + `_charWidthMmFromFont`가 opentype 소유라 드로잉도 동일 소스 |
 | 폰트 로드 전 그리기 (폴백 폰트 페인트) | 폰트별 `FontFace.loaded` 게이트 — `document.fonts.ready`는 1회 해석이라 후행 폰트를 커버하지 못한다 |
-| **canvas 메모리·DPR** | (a) DPR 캡 ≤2, (b) backing store는 로컬 px + 호스트 scale은 CSS transform(DOM 경로와 동일 컴포지팅), (c) `matchMedia('(resolution)')` 변경 시만 재페인트, (d) parkPage 언마운트 시 canvas 해제 |
+| **canvas 메모리·DPR** | (a) 총 해상도 배율 = 호스트 scale × devicePixelRatio, 총 캡 ≤4 (200% × 레티나 2 커버 — `MAX_DEVICE_PIXEL_RATIO`, canvas.element.ts), (b) backing store는 로컬 px + 호스트 scale은 CSS transform(DOM 경로와 동일 컴포지팅) — paint가 `_findHostScale()`로 EditManager.scale을 덕 타이핑 해석, scale≠1 호스트에서도 배치 등가 해상도 담보(150~200% 확대 흐림 방지), scale 미발견 시 1(기존 동작), (c) `matchMedia('(resolution)')` 변경 시만 재페인트 + `EditManager.setScale()`의 전 문단 `markStructureChangedAndRender()` 경로가 scale 변경 재페인트를 소유, (d) parkPage 언마운트 시 canvas 해제 |
 | **걸침 클립** | 걸침 ON 문단의 canvas 경계를 행두 돌출량(`-swidth`)만큼 확장 (bleed) |
 | 조합(IME) 중 재그리기 지연 | 하이브리드(포커스 DOM)로 구조적 소멸 — 조합은 항상 DOM 경로 |
 | DPR·transform: scale 흐림 | canvas 해상도 = mm×ppm×devicePixelRatio, `EditManager.scale` 계약 적용 |

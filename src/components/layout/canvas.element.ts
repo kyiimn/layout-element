@@ -6,7 +6,8 @@
  * - 좌표는 엔진 게터(drawList)만 소비 — paint 시점에 mm×ppm으로 변환 (§10 금지 5항).
  * - 폰트/색상은 runStyleRef를 페인트 시점에 해석 — stale 불가능 (§3.2 수정 설계).
  * - baseline은 `getCharAscentMm`(opentype ascender 엔진 게터)로 소비 — rect 역산 금지 (§4.1).
- * - DPR 캡 ≤2, backing store는 로컬 px 기준, 호스트 scale은 CSS transform (§8 메모리/DPR).
+ * - 해상도 배율 = 호스트 scale × DPR, 총 캡 ≤4 — backing store는 로컬 px 기준,
+ *   호스트 scale은 CSS transform (§28.3 메모리/DPR).
  * - 행두 걸침의 음수 x 돌출을 위해 좌우 bleed 여백 확보 (§8 걸침 클립).
  * - fillText는 `document.fonts` 폰트 로드 후에만 실행 (폰트별 FontFace.loaded 게이트).
  * - 히든 텍스트 레이어(a11y) 필수 — find-in-page·스크린리더 회복 (§7).
@@ -30,8 +31,14 @@ import { DEFAULT_CANVAS_DRAW_MODE } from "@/constants/defaults";
 
 const HOST_STYLE_ID = '__layout_canvas_style__';
 
-/** DPR 캡 — §8 메모리/DPR 정책 (backing store 과다 방지). */
-const MAX_DEVICE_PIXEL_RATIO = 2;
+/**
+ * DPR 캡 — §28.3 메모리/DPR 정책 (backing store 과다 방지).
+ *
+ * 총 해상도 배율은 `호스트 scale × devicePixelRatio`이며 이 캡은 **총배율**에
+ * 적용된다. 호스트 확대(150~200%) × 레티나(DPR 2)에서도 배치 등가 해상도를
+ * 담보하기 위해 캡 4 — 200% × DPR 2 = 4가 정확히 커버된다.
+ */
+const MAX_DEVICE_PIXEL_RATIO = 4;
 
 /** 걸침 돌출 bleed (mm) — 행두/행말 돌출량 상한 근사(글자 폭 ≤ 라인 폭 전제). */
 const HANG_BLEED_MM = 20;
@@ -320,7 +327,13 @@ export class LayoutCanvasElement extends HTMLElement {
     const pageEl = (this.parentElement as unknown as { _findPageElement?: () => { engine?: { ppm: number } } | null } | null)
       ?._findPageElement?.() ?? this._findPageElement();
     const ppm = pageEl?.engine?.ppm ?? 3.78;
-    const dpr = Math.min(window.devicePixelRatio || 1, MAX_DEVICE_PIXEL_RATIO);
+    const hostScale = this._findHostScale();
+    // 총 해상도 배율 = 호스트 CSS scale × devicePixelRatio (§28.3 DPR·scale 계약).
+    // 호스트 transform: scale(1.5)에서 backing store가 local px × DPR뿐이면
+    // 비트맵이 그대로 1.5배 업스케일되어 흐려진다 — scale을 해상도에 반영하고
+    // 표시 크기는 local px를 유지한다(CSS transform이 표시 확대를 소유 —
+    // DOM 경로와 동일 컴포지팅).
+    const dpr = Math.min((hostScale || 1) * (window.devicePixelRatio || 1), MAX_DEVICE_PIXEL_RATIO);
 
     const parentWidthMm = engine.inheritStyle?.parentWidth ?? 0;
     const parentHeightMm = engine.inheritStyle?.parentHeight ?? 0;
@@ -620,6 +633,29 @@ export class LayoutCanvasElement extends HTMLElement {
       el = el.parentElement;
     }
     return null;
+  }
+
+  /**
+   * 호스트 화면 scale을 상향 순회로 해석한다 (EditManager.scale 덕 타이핑).
+   *
+   * EditManager(`setScale()`로 호스트가 알려준 CSS transform 배율)를 소유한
+   * 루트(page/document)까지 올라가 `scale` 게터 값을 채택한다. instanceof
+   * 순환 참조 회피를 위해 다른 탐색 헬퍼들과 동일한 localName/duck-typing
+   * 패턴을 사용한다. 발견 실패 시 1 (scale 무관 기존 동작) — 독립 루트
+   * 단순 프리뷰에서 동작을 바꾸지 않는다.
+   *
+   * @returns 호스트 화면 scale (기본 1). 0 이하 값은 1로 정규화.
+   * @throws 없음
+   */
+  private _findHostScale(): number {
+    let el: Element | null = this.parentElement;
+    while (el) {
+      const manager = (el as unknown as { editManager?: { scale?: number } }).editManager;
+      const scale = manager?.scale;
+      if (typeof scale === 'number' && scale > 0) return scale;
+      el = el.parentElement;
+    }
+    return 1;
   }
 
   private _findColorRegistry(): ColorRegistry | null {
