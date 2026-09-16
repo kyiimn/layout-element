@@ -9,6 +9,7 @@ import { TextEditCoordinateMapper } from "./text-edit-coordinate-mapper";
 import { EditManager } from "./edit-manager";
 import { DEFAULT_TEXT_ALIGN, Z_INDEX_TEXTAREA, SHORTCUT_BOLD_WEIGHT, SHORTCUT_OUTLINE_THICKNESS, SHORTCUT_MIN_FONT_SIZE, SHORTCUT_MIN_SPACE_RATIO, DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM, TEXT_INLINE_STYLE_FIELDS } from "@/constants";
 import { firstNonEmpty } from "@/engine/paragraph-engine";
+import type { CursorPlacement } from "@/engine/types";
 import { RunMap, inlineToPlain, plainToInline, getStyleAtOffset, applyStyleToRange, normalizeRunMap, normalizeInlineContent, resolvePatchAgainstInherit, stripRunFields, insertTextIntoInline, deleteTextFromInline, runMapFromContent, adjustStyleInRange, NumericInlineMetricField } from "./run-map";
 import { navigateArrowLeft, navigateArrowRight, navigateVertical, navigateHome, navigateEnd, type NavContext } from "./text-navigation";
 import { ColorRegistry } from "@/resource/color-registry";
@@ -2672,112 +2673,201 @@ export class TextEditController {
 
     // 기본 조회에서 preferLineEnd=true: 라인 끝 문자 다음 offset에서 phantom end placement를 우선하여
     // 커서가 라인 끝 문자의 오른쪽에 배치되도록 한다.
-    let placement = this._mapper.getCursorPlacement(offset, true);
-    if (this._cursorModel.bias === 'start' && placement?.atEndOfChar === true) {
-      // bias 'start' same-line 가드: preferLineEnd가 반환한 phantom placement가
-      // 이전 라인을 참조하면(라인 끝 경계 offset = 다음 라인 시작을 preferLineEnd가
-      // 이전 라인 끝으로 채우는 케이스) 커서가 2 라인 위 끝에 그려진다.
-      // bias 'start'는 다음 라인 시작 소속이므로 default placement로 폴백한다.
-      // bias 'end'는 이전 라인 끝 소속이므로 phantom이 정상이다 (가드하지 않음).
-      // 엔진 경로(mapper → engine.getCursorPlacement)는 라인 중간 offset도 lv로
-      // 이동시키므로(라인 끝 주차 시맨틱), 같은 라인이면 phantom이 offset을 가리지
-      // 않는다 — 클릭한 글자(offset)와 placement가 같은 라인인데 sourceOffset이
-      // 다르면 클릭 위치 유지가 우선이다 (verify-canvas-parity 발견 — DOM 경로의
-      // _sourceToPlacement 맵은 중간 offset을 그대로 유지했다).
-      const offsetLine = this._mapper.getLineInfoBySourceOffset(offset);
-      const placementLine = this._mapper.getLineInfoBySourceOffset(placement.sourceOffset);
-      const sameLine = offsetLine !== null && placementLine !== null &&
-        offsetLine.columnIndex === placementLine.columnIndex &&
-        offsetLine.lineIndex === placementLine.lineIndex;
-      const placementMoved = placement.sourceOffset !== offset;
-      // offset 자체가 개행(\n) 위치면 phantom end placement가 클릭·주차 대상
-      // 위치(말미 글자 우측) 그 자체다 — 폴백하면 개행 뒤 첫 글자 좌측(다음
-      // 라인)으로 밀려 "엔터 라인의 마지막" 클릭·주차 계약이 깨진다.
-      const enterBoundary = this._paragraph.model?.plainText[offset] === '\n';
-      if ((!sameLine || (placementMoved && placement.atEndOfChar)) && !enterBoundary) {
-        const defaultPlacement = this._mapper.getCursorPlacement(offset, false);
-        // default placement도 구멍 채우기 패스에서 이전 라인 끝을 참조하는 케이스
-        // (leading space 라인 시작)가 있다 — placement 소속이 offset 소속과 다르면
-        // line rect 폴백으로 떨어뜨린다(placement null).
-        const defaultLine = defaultPlacement
-          ? this._mapper.getLineInfoBySourceOffset(defaultPlacement.sourceOffset)
-          : null;
-        const defaultSameLine = offsetLine !== null && defaultLine !== null &&
-          offsetLine.columnIndex === defaultLine.columnIndex &&
-          offsetLine.lineIndex === defaultLine.lineIndex;
-        placement = defaultSameLine ? defaultPlacement : null;
-      }
-    }
-    if (this._cursorModel.bias === 'end') {
-      // bias 'end': 라인 끝 주차. 기본 placement(phantom end)를 그대로 사용한다.
-      // phantom end placement가 없는 경우(trailing space 있음)는 기본 placement가 이미 atEndOfChar: true.
-    }
+    let placement = this._resolveBiasedPlacement(offset, this._cursorModel.bias);
 
-    // placement가 없는 경우(빈 줄 시작, offset=0 등): line rect 또는 first column rect 사용
+    // placement가 없는 경우(빈 줄 시작, offset=0 등): 폴백 체인(IME 조합 → line rect → first column)
     if (!placement) {
-      // IME 조합 중: 커서 offset이 조합 텍스트 끝을 가리킨다. rAF 커밋 직후
-      // mapper 재구축 전(또는 stale mapper) 상태에서 placement가 없으면 조합 시작
-      // 위치의 placement로 폴백한다 — 커서가 조합 텍스트가 표시될 지점에 머문다.
-      if (this._isComposing && this._compositionStartOffset > 0) {
-        const startPlacement =
-          this._mapper.getCursorPlacement(this._compositionStartOffset, true) ??
-          this._mapper.getCursorPlacement(this._compositionStartOffset);
-        if (startPlacement) {
-          const startRect = this._mapper.getCharRect(startPlacement.sourceOffset);
-          if (startRect) {
-            const startTop = startRect.height <= 1 ? this._resolveFallbackTop(startPlacement.sourceOffset, startRect.height) : startRect.top;
-            this._cursorEl.top = startTop;
-            this._cursorEl.left = startPlacement.atEndOfChar ? startRect.left + startRect.width : startRect.left;
-            this._cursorEl.height = startRect.height;
-            this._cursorEl.visible = cursorVisible;
-            this._textarea.style.top = `${clampTop(startRect.top)}px`;
-            this._textarea.style.left = `${this._cursorEl.left}px`;
-            return;
-          }
-        }
-      }
-
-      const lineInfo = this._mapper.getLineInfoBySourceOffset(offset);
-      if (lineInfo !== null) {
-        const lineRect = this._mapper.getLineRect(lineInfo.columnIndex, lineInfo.lineIndex);
-        if (lineRect) {
-          const textAlign = this._paragraph.paragraphStyle?.textAlign || DEFAULT_TEXT_ALIGN;
-          let left: number;
-          if (textAlign === 'center') {
-            left = lineRect.left + lineRect.width / 2;
-          } else if (textAlign === 'right') {
-            left = lineRect.left + lineRect.width;
-          } else {
-            left = lineRect.left;
-          }
-          const fontSize = this._mapper.getFirstColumnRect()?.fontSize ?? lineRect.height;
-          this._cursorEl.top = lineRect.top + (lineRect.height - fontSize) / 2;
-          this._cursorEl.left = left;
-          this._cursorEl.height = fontSize;
-          this._cursorEl.visible = cursorVisible;
-          this._textarea.style.top = `${clampTop(lineRect.top)}px`;
-          this._textarea.style.left = `${left}px`;
-          return;
-        }
-      }
-
-      if (offset === 0) {
-        const firstCol = this._mapper.getFirstColumnRect();
-        if (firstCol) {
-          this._cursorEl.top = firstCol.top;
-          this._cursorEl.left = firstCol.left;
-          this._cursorEl.height = firstCol.fontSize;
-          this._cursorEl.visible = cursorVisible;
-          this._textarea.style.top = `${clampTop(firstCol.top)}px`;
-          this._textarea.style.left = `${firstCol.left}px`;
-          return;
-        }
-      }
-
+      if (this._applyCursorFallbackPlacement(offset, clampTop, cursorVisible)) return;
       this._cursorEl.visible = false;
       return;
     }
 
+    this._renderCursorAtPlacement(placement, clampTop, cursorVisible);
+  }
+
+  /**
+   * bias 소유권 판정 리졸버 (RULES §2.9-4 소유권 환원).
+   *
+   * 입력은 `(offset, bias)`이고 출력은 "bias 소유 라인에 그려질 placement"뿐이다
+   * (계약: EDITING_TEXT.md §5 — "커서는 항상 bias 소속 라인에만 그려진다").
+   * 결함 서술 주석의 6겹 폴백 계단에서 겹3(same-line 가드)과 겹4(default 재가드)가
+   * 이 함수로 환원되었다.
+   *
+   * 판정 구조:
+   * 1. `getCursorPlacement(offset, true)` — preferLineEnd 기본 조회. 라인 끝 경계
+   *    offset은 phantom end placement(이전 라인 끝 글자, atEndOfChar)를 반환한다.
+   * 2. bias `'end'`는 이전 라인 끝 소속이므로 phantom이 정상 — 그대로 반환.
+   * 3. bias `'start'`는 다음 라인 시작 소속이므로, placement의 라인 소속이 offset
+   *    소속과 다르면 phantom을 폐기한다. placement가 offset과 같은 라인이면
+   *    phantom이 offset을 가리지 않는다 — 그대로 반환 (verify-canvas-parity 계약:
+   *    라인 중간 offset은 placement 소속 라인을 이동시키지 않는다).
+   * 4. default 재가드: `getCursorPlacement(offset, false)`의 소속 라인이 offset
+   *    소속과 다르면(구멍 채우기 패스가 이전 라인 끝을 참조하는 케이스 — leading
+   *    space 라인 시작) placement null을 반환해 line rect 폴백으로 떨어뜨린다.
+   *
+   * 개행(\n) 경계 예외: offset 자체가 `\n` 위치면 phantom end placement가
+   * 클릭·주차 대상 위치(말미 글자 우측) 그 자체다 — bias 'start'로 폴백하면
+   * 개행 뒤 첫 글자 좌측(다음 라인)으로 밀려 "엔터 라인의 마지막" 클릭·주차
+   * 계약이 깨진다. 이 예외는 bias 소유권 판정 내부에 있다 — 가드 위에 얹힌
+   * 별도 렌더링 조건이 아니다 (엔터 라인 경계 offset은 `\n`을 소유하는 라인의
+   * endOffset이며, bias 'start'여도 이 위치의 소유 라인은 `\n` 라인이다).
+   *
+   * 순수 조회 함수 — 커서 DOM·textarea에 쓰지 않는다 (RULES §2.9-2: 판정과
+   * 렌더링의 분리. 렌더링은 `_renderCursorAtPlacement`가 소유).
+   *
+   * @param offset - 커서 plain 오프셋
+   * @param bias - 커서 주차 소속 ('start' = 다음 라인 시작, 'end' = 이전 라인 끝)
+   * @returns bias 소유 라인의 placement, 폴백 대상이면 null
+   * @throws 없음
+   * @example
+   * // "ABCDEFG\nXYZ" (라인 0 = A..G\n, 라인 1 = X..Z)
+   * // bias 'end' @ offset 7(\n): phantom {sourceOffset: 6, atEndOfChar} — G 우측
+   * _resolveBiasedPlacement(7, 'end');   // → { sourceOffset: 6, atEndOfChar: true }
+   * // bias 'start' @ offset 7: phantom의 라인(0) ≠ offset 소속 라인(1) → 폐기,
+   * // default placement {sourceOffset: 7}은 라인 1 소속 → 반환
+   * _resolveBiasedPlacement(7, 'start'); // → { sourceOffset: 7, atEndOfChar: false }
+   * // offset 3 = '\n' (엔터 라인 말미 클릭·주차): bias 'start'여도 phantom 유지
+   * _resolveBiasedPlacement(3, 'start'); // → { sourceOffset: 2, atEndOfChar: true } (\n 라인 소유)
+   */
+  private _resolveBiasedPlacement(offset: number, bias: CursorBias): CursorPlacement | null {
+    const placement = this._mapper.getCursorPlacement(offset, true);
+    if (!placement) return null;
+    if (bias === 'end') return placement;
+
+    const plainText = this._paragraph.model?.plainText ?? '';
+    const enterBoundary = plainText[offset] === '\n';
+    if (enterBoundary) return placement;
+
+    const offsetLine = this._mapper.getLineInfoBySourceOffset(offset);
+    const placementLine = this._mapper.getLineInfoBySourceOffset(placement.sourceOffset);
+    const sameLine = offsetLine !== null && placementLine !== null &&
+      offsetLine.columnIndex === placementLine.columnIndex &&
+      offsetLine.lineIndex === placementLine.lineIndex;
+    if (sameLine) return placement;
+
+    // phantom이 다른 라인을 참조 — bias 'start' 소유권으로 폐기하고 default로 재판정
+    const defaultPlacement = this._mapper.getCursorPlacement(offset, false);
+    if (!defaultPlacement) return null;
+    const defaultLine = this._mapper.getLineInfoBySourceOffset(defaultPlacement.sourceOffset);
+    const defaultSameLine = offsetLine !== null && defaultLine !== null &&
+      offsetLine.columnIndex === defaultLine.columnIndex &&
+      offsetLine.lineIndex === defaultLine.lineIndex;
+    return defaultSameLine ? defaultPlacement : null;
+  }
+
+  /**
+   * placement가 없을 때의 폴백 체인 — 렌더링 정책 (커서 textarea/커서 요소에 씀).
+   *
+   * 리졸버(`_resolveBiasedPlacement`)가 null을 반환한 경우(빈 줄 시작, offset=0,
+   * 소유 라인 부재 등)에만 진입한다. 순서:
+   * 1. IME 조합 시작 위치 — 조합 중 커서 offset은 조합 텍스트 끝을 가리키며,
+   *    rAF 커밋 직후(stale mapper) placement가 없으면 조합 시작 위치로 폴백한다.
+   * 2. line rect — placement 없이 라인 정보만 있으면 라인 rect + textAlign 분기로
+   *    배치한다 (RULES §2.2 빈 공간 클릭 / §2.3 공백 zero-height 계약).
+   * 3. first column rect — offset=0이고 라인 rect도 없으면 첫 컬럼 rect.
+   * 전부 실패하면 커서를 숨긴다.
+   *
+   * @param offset - 커서 plain 오프셋
+   * @param clampTop - textarea top 클램프 함수 (paragraph visible 높이 기준)
+   * @param cursorVisible - 커서 가시 여부 (포커스 + 선택 없음)
+   * @returns 배치했으면 true, 전 폴백 실패 시 false (호출자가 커서 숨김)
+   * @throws 없음
+   * @example
+   * // 빈 줄 시작(offset=라인 시작, placement null) → line rect 폴백
+   * if (!placement) {
+   *   if (this._applyCursorFallbackPlacement(offset, clampTop, cursorVisible)) return;
+   *   this._cursorEl.visible = false;
+   * }
+   */
+  private _applyCursorFallbackPlacement(
+    offset: number,
+    clampTop: (top: number) => number,
+    cursorVisible: boolean,
+  ): boolean {
+    // IME 조합 중: 커서 offset이 조합 텍스트 끝을 가리킨다. rAF 커밋 직후
+    // mapper 재구축 전(또는 stale mapper) 상태에서 placement가 없으면 조합 시작
+    // 위치의 placement로 폴백한다 — 커서가 조합 텍스트가 표시될 지점에 머문다.
+    if (this._isComposing && this._compositionStartOffset > 0) {
+      const startPlacement =
+        this._mapper.getCursorPlacement(this._compositionStartOffset, true) ??
+        this._mapper.getCursorPlacement(this._compositionStartOffset);
+      if (startPlacement) {
+        const startRect = this._mapper.getCharRect(startPlacement.sourceOffset);
+        if (startRect) {
+          const startTop = startRect.height <= 1 ? this._resolveFallbackTop(startPlacement.sourceOffset, startRect.height) : startRect.top;
+          this._cursorEl.top = startTop;
+          this._cursorEl.left = startPlacement.atEndOfChar ? startRect.left + startRect.width : startRect.left;
+          this._cursorEl.height = startRect.height;
+          this._cursorEl.visible = cursorVisible;
+          this._textarea.style.top = `${clampTop(startRect.top)}px`;
+          this._textarea.style.left = `${this._cursorEl.left}px`;
+          return true;
+        }
+      }
+    }
+
+    const lineInfo = this._mapper.getLineInfoBySourceOffset(offset);
+    if (lineInfo !== null) {
+      const lineRect = this._mapper.getLineRect(lineInfo.columnIndex, lineInfo.lineIndex);
+      if (lineRect) {
+        const textAlign = this._paragraph.paragraphStyle?.textAlign || DEFAULT_TEXT_ALIGN;
+        let left: number;
+        if (textAlign === 'center') {
+          left = lineRect.left + lineRect.width / 2;
+        } else if (textAlign === 'right') {
+          left = lineRect.left + lineRect.width;
+        } else {
+          left = lineRect.left;
+        }
+        const fontSize = this._mapper.getFirstColumnRect()?.fontSize ?? lineRect.height;
+        this._cursorEl.top = lineRect.top + (lineRect.height - fontSize) / 2;
+        this._cursorEl.left = left;
+        this._cursorEl.height = fontSize;
+        this._cursorEl.visible = cursorVisible;
+        this._textarea.style.top = `${clampTop(lineRect.top)}px`;
+        this._textarea.style.left = `${left}px`;
+        return true;
+      }
+    }
+
+    if (offset === 0) {
+      const firstCol = this._mapper.getFirstColumnRect();
+      if (firstCol) {
+        this._cursorEl.top = firstCol.top;
+        this._cursorEl.left = firstCol.left;
+        this._cursorEl.height = firstCol.fontSize;
+        this._cursorEl.visible = cursorVisible;
+        this._textarea.style.top = `${clampTop(firstCol.top)}px`;
+        this._textarea.style.left = `${firstCol.left}px`;
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * 확정된 placement로 커서 요소와 textarea를 렌더링한다.
+   *
+   * height≈0 span(공백 문자) 처리: `getCharRect`의 `rect.height <= 1`이면
+   * `_resolveFallbackTop()`으로 커서 top을 결정한다. `rect.top - cursorHeight`를
+   * 사용하지 않는다 — 라인 끝 스페이스에서 위 라인으로 커서가 올라가는 버그
+   * 방지 (RULES §2.3).
+   *
+   * @param placement - 리졸버가 확정한 배치
+   * @param clampTop - textarea top 클램프 함수
+   * @param cursorVisible - 커서 가시 여부
+   * @throws 없음
+   * @example
+   * // 리졸버 통과 배치 렌더
+   * const placement = this._resolveBiasedPlacement(offset, this._cursorModel.bias);
+   * if (placement) this._renderCursorAtPlacement(placement, clampTop, cursorVisible);
+   */
+  private _renderCursorAtPlacement(
+    placement: CursorPlacement,
+    clampTop: (top: number) => number,
+    cursorVisible: boolean,
+  ): void {
     const rect = this._mapper.getCharRect(placement.sourceOffset);
     if (!rect) {
       this._cursorEl.visible = false;
