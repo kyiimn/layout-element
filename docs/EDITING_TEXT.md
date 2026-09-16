@@ -343,6 +343,19 @@ flowchart LR
 > pending 스타일이 설정된 상태의 조합, 기존 장식 런 맨 뒤에서의 조합 모두 런 스타일 조회
 > (`getStyleAtOffset`) 결과를 그대로 소비하므로 동일하게 반영된다.
 
+> **타이핑 경계 bias 지연 확정 (`_pendingTypingBoundary` — 4aabf89)**: 라인 끝 경계(소프트 래핑
+> 또는 실제 `\n`) 바로 앞에 글자를 입력하면 커서는 입력된 글자 **뒤(같은 라인)**에 그려져야
+> 한다. 타이핑 커밋 시점(`_onInput`)의 매핑은 아직 이전(stale) 레이아웃이라 경계 착지 여부를
+> 판정할 수 없으므로: (1) 타이핑 경로는 `_typingBoundaryBias(newOffset)`으로 **추정 bias**를
+> 먼저 설정하고 `_pendingTypingBoundary = true`를 남긴다. (2) `postRender()`(신선한 레이아웃
+> 확정 직후)가 플래그를 소비해 `getCursorPlacement(offset, true)`의 결과가
+> `{offset−1, atEndOfChar: true}`(라인 끝 주차)이면 bias를 `'end'`로 **확정 승격**한다.
+> blanket `'start'`를 쓰면 same-line 가드가 phantom placement를 폐기해 커서만 다음 라인에
+> 그려지는 1프레임 플래시(키 입력당 1회)가 발생한다. 이 플래그는 bias 머신의 예외가 아니라
+> **시점 계약**(stale 지오메트리로는 소유권을 결정할 수 없다)의 구현이며, postRender 이외의
+> 경로에서 소비/변형해선 안 된다. RULES §2.9-6(플래그 계약 문서화 의무)의 적용례.
+> 검증: `scripts/verify-caret-parking.mjs` 37항목 중 타이핑 경계 시나리오.
+
 #### `setCursor()`
 
 `_cursorModel.offset`을 주어진 `textOffset`로 설정하고 `_updateCursorPosition()`을 호출한다. 그러나 커서를 시각적으로 표시하려면 별도로 `focus()`를 호출해야 한다.
