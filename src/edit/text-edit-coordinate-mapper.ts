@@ -23,41 +23,8 @@ export type { CursorPlacement };
  * local coordinate와 동일하여 보정하지 않는다.
  */
 export class TextEditCoordinateMapper {
-  /**
-   * 엔진 좌표 쿼리 사용 여부 (피처 플래그).
-   *
-   * `false`: 기존 DOM 기반 `getBoundingClientRect()` 경로 사용.
-   * `true` (기본값, CANVAS_RENDERING.md 단계 0 전환 완료):
-   * `ParagraphEngine.getCharRect()` 엔진 쿼리 사용 — mm×ppm은 이미
-   * paragraph local 픽셀이므로 EditManager.scale 보정이 불필요하다
-   * (`_getCharRectFromEngine` JSDoc 좌표 provenance 참조).
-   *
-   * DOM 경로는 패리티 오라클로 유지 (CANVAS_RENDERING.md §5 단계 5).
-   */
-  static useEngineCoordinateQueries: boolean = true;
-
   private _paragraph: LayoutParagraphElement;
   private _manager: EditManager;
-
-  /**
-   * source offset → 커서 배치 정보.
-   * 가시 문자는 `{ sourceOffset, atEndOfChar: false }`로 설정된다.
-   * trailing space, endOfBlock 위치는 이전 가시 문자를 `{ atEndOfChar: true }`로 참조한다.
-   * 생략된 leading space와 `\n` 다음 위치는 설정되지 않아 line rect 폴백으로 처리된다.
-   */
-  private _sourceToPlacement: Map<number, CursorPlacement> = new Map();
-
-  /**
-   * 라인 끝 phantom end placement 맵.
-   *
-   * trailing space 없이 끝나는 라인의 마지막 가시 문자 다음 offset(= 다음 라인 첫 글자의 offset)에 대해,
-   * 이전 라인 마지막 가시 문자를 `atEndOfChar: true`로 참조하는 placement를 저장한다.
-   *
-   * 이 offset은 `_sourceToPlacement`에서 다음 라인 첫 글자의 placement(`atEndOfChar: false`)와 충돌하므로
-   * 별도 맵으로 관리한다. `getCursorPlacement(offset, preferLineEnd)`에서 `preferLineEnd=true`면
-   * 이 맵을 우선 조회하여 라인 끝 커서 배치에 사용한다.
-   */
-  private _lineEndPlacements: Map<number, CursorPlacement> = new Map();
 
   private _spanCache: Map<number, HTMLSpanElement> = new Map();
   private _columnSpansCache: Map<LayoutColumnElement, HTMLSpanElement[]> = new Map();
@@ -106,8 +73,6 @@ export class TextEditCoordinateMapper {
    * `paragraph.render()` 이후 컬럼이 다시 생성되면 호출해야 한다.
    */
   rebuild(): void {
-    this._sourceToPlacement.clear();
-    this._lineEndPlacements.clear();
     this._spanCache.clear();
     this._columnSpansCache.clear();
     this._lineRanges = [];
@@ -123,8 +88,6 @@ export class TextEditCoordinateMapper {
    * 컬럼 전체 `querySelectorAll` 비용을 제거한다.
    */
   rebuildMappingsOnly(): void {
-    this._sourceToPlacement.clear();
-    this._lineEndPlacements.clear();
     this._lineRanges = [];
     this._rebuildMappings();
   }
@@ -135,24 +98,21 @@ export class TextEditCoordinateMapper {
   }
 
   /**
-   * `columnContents`를 순회하며 source offset별 커서 배치 맵을 구축한다.
+   * 라인 경계(a)를 엔진 단일 소스에서 읽어 story 절대 공간으로 변환한다.
    *
-   * 각 라인의 parts를 순회하며:
-   * 1. leading space: `sourceOffset` 증가, placement 미설정 (line rect 폴백)
-   * 2. 가시 문자: `{ sourceOffset, atEndOfChar: false }` 설정
-   * 3. trailing space: 이전 가시 문자를 `{ atEndOfChar: true }`로 참조
-   * 4. endOfBlock: 이전 가시 문자를 `{ atEndOfChar: true }`로 참조
+   * 엔진 ranges는 프레임 로컬 오프셋이므로 `+contentFrom` 변환이 필요하다
+   * (비-스레드는 contentFrom 0 항등). mapper의 남은 책임은 이 경계 캐시뿐이다
+   * — 배치(placement) 구축은 `ParagraphEngine.getCursorPlacement` 엔진 쿼리가
+   * 단일 소유한다 (useEngineCoordinateQueries 소거 커밋 계약).
+   *
+   * @throws 없음
    */
   private _rebuildMappings(): void {
     const model = this._paragraph.model;
     if (!model) return;
 
-    const columnContents = model.columnContents;
     this._contentFrom = model.isThreadFrame ? model.contentFrom : 0;
-    const textContent = model.plainText;
 
-    // 라인 경계(a)는 엔진 단일 소스에서 읽는다 — mapper는 배치(b)만 구축.
-    // 엔진 ranges는 프레임 로컬 오프셋이므로 story 절대 공간으로 +contentFrom 변환.
     const engine = this._paragraph.engine;
     const engineRanges = engine ? engine.cursorLineRanges : [];
     this._lineRanges = engineRanges.map(column =>
@@ -164,113 +124,6 @@ export class TextEditCoordinateMapper {
         lastVisible: range.lastVisible === null ? null : range.lastVisible + this._contentFrom,
       })),
     );
-
-    for (let columnIndex = 0; columnIndex < columnContents.length; columnIndex++) {
-      const lines = columnContents[columnIndex];
-      // 라인 시작 offset은 엔진 ranges(단일 소스)에서 — placement walk((b))만 이 루프가 수행.
-      const columnRange = this._lineRanges[columnIndex] ?? [];
-
-      for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
-        const line = lines[lineIndex];
-        let sourceOffset = columnRange[lineIndex]
-          ? columnRange[lineIndex].startOffset
-          : sourceOffsetFallback(columnIndex, lineIndex, this._lineRanges, textContent.length);
-        let lastVisibleSourceOffset: number | null = null;
-        let lineTrailingSpaces = 0;
-
-        for (let p = 0; p < line.parts.length; p++) {
-          const part = line.parts[p];
-          const original = part.content;
-          const isFirst = p === 0;
-          const isLast = p === line.parts.length - 1;
-
-          // leading space: sourceOffset 증가만, placement 미설정
-          // 단, firstOfBlock인 경우(블록 맨 앞)는 공백을 유지하므로 placement 설정
-          let leadingSpaces = 0;
-          if (isFirst && line.firstOfBlock !== true) {
-            for (let k = 0; k < original.length && original[k] === ' '; k++) leadingSpaces++;
-            sourceOffset += leadingSpaces;
-          }
-
-          const content = this._stripSpaces(original, isFirst, isLast, line.firstOfBlock === true, line.endOfBlock === true);
-
-          for (let i = 0; i < content.length; i++) {
-            this._sourceToPlacement.set(sourceOffset, {
-              sourceOffset,
-              atEndOfChar: false,
-            });
-            lastVisibleSourceOffset = sourceOffset;
-            sourceOffset++;
-          }
-
-          // trailing space: 이전 가시 문자를 atEndOfChar: true로 참조
-          // 단, endOfBlock인 경우(블록 맨 끝)는 공백을 유지하므로 placement 설정
-          if (isLast && line.endOfBlock !== true) {
-            const afterLeading = isFirst ? original.slice(leadingSpaces) : original;
-            let trailingSpaces = 0;
-            for (let k = afterLeading.length - 1; k >= 0 && afterLeading[k] === ' '; k--) trailingSpaces++;
-            lineTrailingSpaces += trailingSpaces;
-            for (let s = 0; s < trailingSpaces; s++) {
-              if (lastVisibleSourceOffset !== null) {
-                this._sourceToPlacement.set(sourceOffset, {
-                  sourceOffset: lastVisibleSourceOffset,
-                  atEndOfChar: true,
-                });
-              }
-              sourceOffset++;
-            }
-          }
-        }
-
-        // phantom end placement: trailing space 없이 끝나는 라인의 마지막 가시 문자 다음 offset.
-        // 이 offset은 다음 라인 첫 글자의 offset과 동일하므로 _sourceToPlacement와 충돌한다.
-        // 따라서 별도 맵(_lineEndPlacements)에 저장하여 라인 끝 커서 배치에 사용한다.
-        // trailing space가 있는 라인은 _sourceToPlacement에 이미 atEndOfChar: true로 설정되어 있으므로
-        // phantom end가 불필요하며, 설정하면 다음 라인 첫 글자 offset에 잘못 배치되어
-        // ArrowRight crossed → none 전환 시 커서가 이전 라인으로 돌아가는 버그가 발생한다.
-        // endOfBlock 라인은 별도 처리(아래)에서 _sourceToPlacement에 설정하므로 제외.
-        if (!line.endOfBlock && lineTrailingSpaces === 0 && lastVisibleSourceOffset !== null) {
-          this._lineEndPlacements.set(sourceOffset, {
-            sourceOffset: lastVisibleSourceOffset,
-            atEndOfChar: true,
-          });
-        }
-
-        // endOfBlock: 라인이 블록의 끝. 이전 가시 문자를 atEndOfChar: true로 참조.
-        if (line.endOfBlock) {
-          if (lastVisibleSourceOffset !== null) {
-            if (!this._sourceToPlacement.has(sourceOffset)) {
-              this._sourceToPlacement.set(sourceOffset, {
-                sourceOffset: lastVisibleSourceOffset,
-                atEndOfChar: true,
-              });
-            }
-          }
-          // textContent에 실제 \n이 있으면 sourceOffset++
-          if (sourceOffset < textContent.length && textContent[sourceOffset] === '\n') {
-            sourceOffset++;
-          }
-        }
-      }
-
-    }
-
-    // 매핑 구멍 채우기: _sourceToPlacement에 없는 source offset에 대해
-    let lastPlacement: CursorPlacement | null = null;
-    for (let i = 0; i <= textContent.length; i++) {
-      const existing = this._sourceToPlacement.get(i);
-      if (existing) {
-        lastPlacement = existing;
-        continue;
-      }
-      if (i > 0 && (textContent[i - 1] === '\n' || textContent[i - 1] === ' ')) continue;
-      if (lastPlacement) {
-        this._sourceToPlacement.set(i, {
-          sourceOffset: lastPlacement.sourceOffset,
-          atEndOfChar: true,
-        });
-      }
-    }
   }
 
   /**
@@ -302,18 +155,6 @@ export class TextEditCoordinateMapper {
     };
   }
 
-  /** 줄의 양 끝 공백을 제거하여 렌더링된 문자열을 정리한다. */
-  private _stripSpaces(content: string[], isFirst: boolean, isLast: boolean, firstOfBlock: boolean = false, endOfBlock: boolean = false): string[] {
-    let result = content;
-    if (isFirst && !firstOfBlock) {
-      while (result.length > 0 && result[0] === ' ') { result = result.slice(1); }
-    }
-    if (isLast && !endOfBlock) {
-      while (result.length > 0 && result[result.length - 1] === ' ') { result = result.slice(0, result.length - 1); }
-    }
-    return result;
-  }
-
   /**
    * 주어진 source 오프셋에 커서를 배치하기 위한 정보를 반환한다.
    *
@@ -322,25 +163,19 @@ export class TextEditCoordinateMapper {
    *
    * @param sourceOffset - 소스 텍스트 오프셋
    * @param preferLineEnd - true면 라인 끝 배치를 우선한다. trailing space 없이 끝나는 라인의
-   *   마지막 가시 문자 다음 offset(= 다음 라인 첫 글자 offset)에서, `_sourceToPlacement`는
-   *   다음 라인 첫 글자의 `atEndOfChar: false`를 반환하지만, `preferLineEnd=true`면
-   *   `_lineEndPlacements`의 phantom end placement(이전 라인 마지막 가시 문자의 `atEndOfChar: true`)를
-   *   우선 반환하여 커서가 라인 끝 문자의 오른쪽에 배치되도록 한다.
+   *   마지막 가시 문자 다음 offset(= 다음 라인 첫 글자 offset)에서 phantom end
+   *   placement(이전 라인 마지막 가시 문자의 `atEndOfChar: true`)를 우선 반환하여
+   *   커서가 라인 끝 문자의 오른쪽에 배치되도록 한다 (phantom end 계약 —
+   *   ParagraphEngine.getCursorPlacement §6).
    * @returns 커서 배치 정보. 배치 불가능한 경우 null.
+   * @throws 없음
    * @example
    * // offset 31이 라인 끝(일)과 다음 라인 시작(()의 경계일 때:
    * mapper.getCursorPlacement(31);            // → { sourceOffset: 31, atEndOfChar: false } (()의 왼쪽)
    * mapper.getCursorPlacement(31, true);      // → { sourceOffset: 30, atEndOfChar: true } (일의 오른쪽)
    */
   getCursorPlacement(sourceOffset: number, preferLineEnd = false): CursorPlacement | null {
-    if (TextEditCoordinateMapper.useEngineCoordinateQueries) {
-      return this._getCursorPlacementFromEngine(sourceOffset, preferLineEnd);
-    }
-    if (preferLineEnd) {
-      const lineEnd = this._lineEndPlacements.get(sourceOffset);
-      if (lineEnd) return lineEnd;
-    }
-    return this._sourceToPlacement.get(sourceOffset) ?? null;
+    return this._getCursorPlacementFromEngine(sourceOffset, preferLineEnd);
   }
 
   /**
@@ -391,26 +226,11 @@ export class TextEditCoordinateMapper {
    * @returns DOMRect 또는 null
    */
   getCharRect(sourceOffset: number): DOMRect | null {
-    if (TextEditCoordinateMapper.useEngineCoordinateQueries) {
-      return this._getCharRectFromEngine(sourceOffset);
-    }
-    const span = this.getSpanByOffset(sourceOffset);
-    if (!span) return null;
-
-    const spanRect = span.getBoundingClientRect();
-    const paragraphRect = this._paragraph.getBoundingClientRect();
-    const scale = this._manager.scale;
-
-    return new DOMRect(
-      (spanRect.left - paragraphRect.left) / scale,
-      (spanRect.top - paragraphRect.top) / scale,
-      spanRect.width / scale,
-      spanRect.height / scale,
-    );
+    return this._getCharRectFromEngine(sourceOffset);
   }
 
   /**
-   * 엔진 쿼리 경로: `ParagraphEngine.getCharRect()`의 지면 절대 mm을
+   * `ParagraphEngine.getCharRect()`의 지면 절대 mm을
    * paragraph local 픽셀로 변환해 반환한다.
    *
    * 2단 변환 계약:
@@ -967,22 +787,3 @@ export class TextEditCoordinateMapper {
   }
 }
 
-/**
- * 엔진 ranges에 없는 컬럼/라인의 폴백 시작 offset.
- *
- * 정상 경로에서는 발생하지 않는다(엔진 walk와 columnContents가 동일 트리에서
- * 나오므로). 방어용 — 컬럼 인덱스가 ranges보다 앞서면 이전 컬럼의 endOffset,
- * 첫 컬럼이면 0.
- */
-function sourceOffsetFallback(
-  columnIndex: number,
-  lineIndex: number,
-  lineRanges: CursorLineRange[][],
-  textContentLength: number,
-): number {
-  if (columnIndex > 0 && lineRanges[columnIndex - 1]?.length) {
-    const prevColumn = lineRanges[columnIndex - 1];
-    return prevColumn[prevColumn.length - 1].endOffset;
-  }
-  return lineIndex === 0 ? 0 : textContentLength;
-}
