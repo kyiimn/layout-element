@@ -135,7 +135,12 @@ export class TextEditCoordinateMapper {
   getLineRect(columnIndex: number, lineIndex: number): { top: number; left: number; width: number; height: number } | null {
     const columns = this._getAllColumns();
     const column = columns[columnIndex];
-    if (!column || !column.shadowRoot) return null;
+    // canvas 편집 모드: 컬럼 span 트리가 없다 — 엔진 게터 기반 폴백으로
+    // 빈 라인 커서 주차(_resolveFallbackTop)와 폴백 경로를 유지한다.
+    if (!column) {
+      return this._getLineRectFromEngine(columnIndex, lineIndex);
+    }
+    if (!column.shadowRoot) return null;
 
     const lineEls = Array.from(column.shadowRoot.children).filter(
       (child): child is HTMLDivElement => child.tagName === 'DIV',
@@ -152,6 +157,54 @@ export class TextEditCoordinateMapper {
       left: (rect.left - paraRect.left) / scale,
       width: rect.width / scale,
       height: rect.height / scale,
+    };
+  }
+
+  /**
+   * 엔진 게터에서 라인 rect를 산출한다 — canvas 편집 모드 폴백.
+   *
+   * 라인 top은 `genLineStyle(columnIndex, lineIndex)`의 `top`(지면 절대 mm,
+   * alignOffset + 누적 lineHeight)을 소비하고, 좌측은 `columnLeftOffset`의
+   * 컬럼 시작점, 높이는 `genLineStyle`의 `height`와 동일 규칙(마지막 라인 =
+   * lineMaxFontSize, 그 외 lineHeight)으로 유도한다. 엔진 단일 소스 원칙:
+   * 새 좌표 공식 없이 엔진 제공값만 변환한다.
+   *
+   * @param columnIndex - 컬럼 인덱스
+   * @param lineIndex - 라인 인덱스
+   * @returns 문단 로컬 px rect. 미배치 컬럼이면 null
+   */
+  private _getLineRectFromEngine(columnIndex: number, lineIndex: number): { top: number; left: number; width: number; height: number } | null {
+    const engine = this._paragraph.engine;
+    if (!engine) return null;
+    const columns = engine.columnContents;
+    if (columnIndex < 0 || columnIndex >= columns.length) return null;
+
+    const parentAbsRect = engine.data?.parentAbsRect;
+    const style = engine.genLineStyle(columnIndex, lineIndex);
+    if (!style.position || !style.top) return null;
+
+    const lineTopMm = parseFloat(style.top);
+    if (Number.isNaN(lineTopMm)) return null;
+    const isLastLine = lineIndex === (columns[columnIndex]?.length ?? 0) - 1;
+    const lineMaxFs = columns[columnIndex]?.[lineIndex]?.maxFontSize ?? engine.fontSize;
+    const lineH = engine.baseLineHeight;
+    const heightMm = isLastLine ? lineMaxFs : lineH;
+
+    const pageEl = (this._paragraph as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
+    const ppm = pageEl?.engine?.ppm ?? 3.78;
+
+    let leftMm = 0;
+    for (let i = 0; i < columnIndex; i++) {
+      leftMm += engine.columnWidths[i] ?? 0;
+      if (i < engine.gaps.length) leftMm += engine.gaps[i] ?? 0;
+    }
+    const widthMm = engine.columnWidths[columnIndex] ?? 0;
+
+    return {
+      top: (lineTopMm - (parentAbsRect?.absTop ?? 0)) * ppm,
+      left: (leftMm) * ppm,
+      width: widthMm * ppm,
+      height: heightMm * ppm,
     };
   }
 
@@ -421,7 +474,11 @@ export class TextEditCoordinateMapper {
   getFirstColumnRect(): { top: number; left: number; fontSize: number } | null {
     const columns = this._getAllColumns();
     const firstColumn = columns[0];
-    if (!firstColumn || !firstColumn.shadowRoot) return null;
+    // canvas 편집 모드: 컬럼 span 트리가 없다 — 엔진 게터 기반 폴백.
+    if (!firstColumn) {
+      return this._getFirstColumnRectFromEngine();
+    }
+    if (!firstColumn.shadowRoot) return null;
 
     const firstLineDiv = Array.from(firstColumn.shadowRoot.children).find(
       (child): child is HTMLDivElement => child.tagName === 'DIV',
@@ -440,6 +497,35 @@ export class TextEditCoordinateMapper {
       left: (rect.left - paraRect.left) / scale,
       fontSize,
     };
+  }
+
+  /**
+   * 엔진 게터에서 첫 컬럼 첫 라인의 rect를 산출한다 — canvas 편집 모드 폴백.
+   *
+   * 커서 폴백 최종 안전망(빈 단락·offset 0)이 소비한다. 라인 top은
+   * `genLineStyle(0, 0)`의 `top`, fontSize는 첫 라인 `maxFontSize` 폴백 체인
+   * (columnContents → engine.fontSize)을 따른다 — `getLineRectFromEngine`과
+   * 동일 엔진 단일 소스.
+   *
+   * @returns 문단 로컬 px 좌표 또는 null (엔진 부재·미배치)
+   */
+  private _getFirstColumnRectFromEngine(): { top: number; left: number; fontSize: number } | null {
+    const engine = this._paragraph.engine;
+    if (!engine) return null;
+    const rect = this._getLineRectFromEngine(0, 0);
+    if (!rect) return null;
+    const firstLineMaxFs = engine.columnContents[0]?.[0]?.maxFontSize ?? engine.fontSize;
+    return {
+      top: rect.top,
+      left: rect.left,
+      fontSize: firstLineMaxFs * this._getPpm(),
+    };
+  }
+
+  /** 문단의 ppm을 조회한다 — mm→px 변환 단일 헬퍼 (engine 부재 시 3.78 폴백). */
+  private _getPpm(): number {
+    const pageEl = (this._paragraph as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
+    return pageEl?.engine?.ppm ?? 3.78;
   }
 
   /**
