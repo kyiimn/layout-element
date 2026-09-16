@@ -2087,6 +2087,13 @@ class EditManager {
   // 텍스트/문단 스타일 주입 (상태 기반 라우팅)
   applyTextStyle(textPatch?: Partial<TextStyle>, paragraphPatch?: Partial<ParagraphStyle>): boolean;
 
+  // 스레드 교차 선택 (프레임 경계를 넘는 텍스트 선택)
+  setThreadSelection(threadId: string, anchor: number, focus: number): boolean;
+  clearThreadSelection(): void;
+  get threadSelection: ThreadSelectionState | null;
+  mapPointToThreadOffset(threadId: string, clientX: number, clientY: number): { textOffset: number; paragraphId: string } | null;
+  findThreadIdByParagraph(paragraphId: string): string | null;
+
   // 휘발성 표시 토글
   get showPlaceholderBorders: boolean;
   set showPlaceholderBorders(value: boolean): void;
@@ -2114,6 +2121,33 @@ set showPlaceholderBorders(value: boolean): void;
 - `false`: placeholder border 숨김, 가이드 컬럼 숨김
 
 setter 호출 시 기존 box/td에 즉시 적용되며, 이후 추가되는 요소도 `connectedCallback`에서 현재 상태를 상속받는다. 편집 중 실제 내역만 확인하고 싶을 때 `false`로 설정한다.
+
+#### 스레드 교차 선택 API
+
+```ts
+setThreadSelection(threadId: string, anchor: number, focus: number): boolean;
+clearThreadSelection(): void;
+get threadSelection(): ThreadSelectionState | null;
+mapPointToThreadOffset(threadId: string, clientX: number, clientY: number): { textOffset: number; paragraphId: string } | null;
+findThreadIdByParagraph(paragraphId: string): string | null;
+transferSelectionToOwningThreadFrame(storyOffset: number, approachDirection: 'left' | 'right' | 'up' | 'down'): boolean;
+```
+
+한 스레드(story)가 여러 프레임 문단에 걸쳐 흐를 때, 프레임 경계를 넘는 텍스트 선택을 만든다 (EDITING_TEXT.md § 14.1). 선택은 story 절대 평문 오프셋으로 관리되며, 선택이 닿은 각 프레임에 mask 하이라이트가 표시된다.
+
+- **`setThreadSelection`** — 스레드 미발견이면 `false`. focus 오프셋 소유 프레임(경계는 다음 프레임 우선, coverage 밖은 최근접 클램프)에 선택을 적용하고 타 프레임 mask를 갱신한다.
+- **`clearThreadSelection`** — 전 프레임 mask 제거 + 컨트롤러 selection 해제.
+- **`threadSelection`** — `{ threadId, anchor, focus }` 파생 뷰 (단일 소스는 포커스 컨트롤러 `SelectionRange`). 비스레드/선택 없음이면 `null`.
+- **`mapPointToThreadOffset`** — 체인 프레임 히트테스트 위임. 클라이언트 좌표 → story 절대 오프셋 (coverage 클램프 적용). 체인 밖 좌표는 `null`.
+- **`findThreadIdByParagraph`** — 문단 id의 소속 스레드 id 조회. 비스레드면 `null`.
+- **`transferSelectionToOwningThreadFrame`** — Shift+Arrow 선택 확장의 프레임 경계 이관 (v2). anchor를 story 절대로 보존한 채 focus 오프셋의 소유 프레임으로 포커스를 옮긴다. 목표가 현재 프레임 coverage 내부면 `false` (컨트롤러 내부 확장이 소유), overset 목표는 체인 가장자리로 클램프. 수직 이동의 x-carry는 미지원 (경계 오프셋 착지).
+
+```js
+const manager = page.editManager;
+manager.setThreadSelection('thread-1', 50, 150);  // frame1 시작 ~ frame2 중간
+manager.threadSelection;  // { threadId: 'thread-1', anchor: 50, focus: 150 }
+manager.clearThreadSelection();
+```
 
 #### 이벤트
 

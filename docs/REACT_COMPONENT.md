@@ -30,6 +30,7 @@
    - [`useEditManager`](#useeditmanager)
    - [`useLayoutElement`](#uselayoutelement)
    - [`useEditableText`](#useeditabletext)
+   - [`useThreadSelection`](#usethreadselection)
 6. [타입 재노출](#타입-재노출)
 7. [전체 예제](#전체-예제)
 
@@ -827,6 +828,45 @@ function EditableParagraph({ data }: { data: ParagraphData }) {
 
 > 일반적으로 `useEditableText`보다 `EditManager.focusParagraph()`를 권장합니다.
 > 매니저가 포커스, 선택, 이벤트, IME 등을 모두 통합 관리합니다.
+
+### `useThreadSelection`
+
+스레드 교차 텍스트 선택 상태를 구독·제어하는 훅 (v2). `EditManager.threadSelection`
+파생 뷰를 구독하며, 포커스 교체·편집(체인 재배치)·선택 종료 이벤트에 재동기됩니다.
+좌표계·mask 계약은 `EDITING_TEXT.md` § 14.1 참조.
+
+```tsx
+import { useThreadSelection } from 'layout-element/react';
+
+function ThreadSelectionToolbar({ manager }: { manager: EditManager | null }) {
+  const { threadSelection, setThreadSelection, clearThreadSelection } = useThreadSelection(manager);
+
+  if (!threadSelection) return <span>선택 없음</span>;
+  const count = Math.abs(threadSelection.focus - threadSelection.anchor);
+  return (
+    <div>
+      <span>{threadSelection.threadId}: {count}자 선택</span>
+      <button onClick={() => setThreadSelection(threadSelection.threadId, 50, 150)}>재설정</button>
+      <button onClick={clearThreadSelection}>해제</button>
+    </div>
+  );
+}
+```
+
+#### 반환: `UseThreadSelectionReturn`
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `threadSelection` | `ThreadSelectionState \| null` | `{ threadId, anchor, focus }` 파생 뷰. 선택 없음/비스레드면 `null`. |
+| `setThreadSelection` | `(threadId, anchor, focus) => boolean` | 교차 선택 설정. 스레드 미발견이면 `false`. |
+| `clearThreadSelection` | `() => void` | 교차 선택 해제 (전 프레임 mask 제거 + 컨트롤러 selection 해제). |
+
+#### 내부 동작
+
+- `focusChange`/`textChange`/`selectionStart`/`selectionEnd` 4개 이벤트를 구독해
+  파생 뷰를 재동기화 (드래그 중에는 이벤트가 발생하지 않는 v1 계약 — `selectionEnd`에서 반영).
+- `manager`가 `null`이면 빈 상태를 반환 (마운트 시퀀스 안전).
+- 언마운트 시 리스너 자동 해제.
 
 ---
 

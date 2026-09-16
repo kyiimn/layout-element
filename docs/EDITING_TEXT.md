@@ -2746,12 +2746,119 @@ function redo() {
 | 인라인 스타일 편집 (구현됨) | 굵게, 기울임, 글자 색상/크기/폰트 편집은 `EditManager.applyInlineStyle()` / `toggleInlineStyle()`로 지원한다. | 내부적으로 `RunMap`(`src/edit/run-map.ts`)이 textarea 평문 오프셋 ↔ 인라인 런 매핑을 관리한다. 텍스트 입력/삭제/IME 조합 후 `model.textContent`를 `insertTextIntoInline`/`deleteTextFromInline`으로 갱신하고 `runMapFromContent`로 런 맵을 재추출하여 항상 일관성을 유지한다. 스타일 적용은 `applyStyleToRange`로 런 맵을 갱신 후 `plainToInline`으로 엔진에 반영한다. 커서 위치의 런 경계(시작/끝)에서 입력 시 직전 런의 스타일을 상속받아 타이핑 연속성을 보장한다. |
 | 상태 기반 스타일 주입 (구현됨) | 텍스트/문단 스타일 주입은 `EditManager.applyTextStyle()` 단일 진입점이 담당한다. | 판별표와 캐스케이드 동작은 § 6A.5.1 참조. 호스트는 인라인 데이터를 직접 생성하지 않는다. 정규화(`normalizeRunMap`)가 문단 기본과 동일한 런을 자동 해제하므로 content 배열은 항상 최소 런 형태를 유지한다. 정규화는 포커스/blur/주입 시 자동 수행된다. |
 | 스레드 프레임 경계 이동 (구현됨) | 스레드 프레임의 편집 커서는 **story 절대 좌표계**를 쓴다 — `TextEditCoordinateMapper`가 placement/라인 맵을 `contentFrom` 기준으로 구축해 프레임 로컬(렌더 span·엔진 쿼리)과 절대(story) 공간을 변환한다. 화살표/Backspace/타이핑으로 커서가 프레임 coverage를 벗어나면 `EditManager.transferCursorToOwningThreadFrame`이 소유 프레임으로 포커스를 이관한다. 경계점은 **start와 end 양쪽**이 있다 — tail 오프셋은 이전 프레임의 visible 끝(end)이자 다음 프레임의 배치 시작(start)이므로 양쪽 coverage가 동시에 주장하며, 이동 방향이 소유를 결정한다: 좌측 이동(ArrowLeft/ArrowUp)은 start 경계점에서 이전 프레임으로, 우측/하측 이동(ArrowRight/ArrowDown)은 end 경계점에서 다음 프레임으로 편입한다. (결함 이력: end 경계점의 right 편입 분기 부재로 ArrowDown@tail이 "소유" 판정으로 early return해 다음 프레임 이관이 안 됐다 — verify-threading-browser [7] 7e/7f/7g가 잠근다.) IME 조합 중에는 이관하지 않는다(compositionend 후). 검증: `verify-threading-browser.mjs` [7]. | 비-스레딩 문단은 `contentFrom = 0`이라 변환이 항등이다 (스냅샷 byte-identical 방어). **story 절대 인덱싱 계약**: 스레드 프레임은 story 전체를 `textContent`/`plainText`로 소유하므로, 라인 walk(`ParagraphEngine._cursorLineWalk`)이나 렌더 span walk(`LayoutColumnElement.renderText`/_computePerfSourceOffsets/_computeSkippedLineOffsets)가 plain을 인덱싱하는 모든 지점(`\n` 소비 판정, 오버플로 경계의 공백/`\n` 조사)은 `plain[this._contentFrom + 로컬 offset]`처럼 **절대 인덱스로 읽어야 한다** — 워크의 누적 offset은 로컬(0 = contentFrom 글자)이고 plain은 story 절대 공간이므로. 로컬 오프셋을 그대로 인덱싱하면 2번째 프레임(contentFrom > 0)부터 `\n` 소비가 실패해 이후 라인 레인지·span key가 -1 시프트되고, 시프트가 렌더/엔진 양측에 자기일관적이라 **커서가 지정 offset보다 한 글자 오른쪽(+1)에 렌더**된다 (사용자 보고 "2번째 스레드부터 엔터 후 커서 +1" — 체인 배치 contentFrom은 파트 합산 기반이라 무영향이라 "배치는 맞는데 커서만 +1"). 검증: `verify-threading.mjs` [19] (엔진 레인지), `verify-threading-browser.mjs` [13] (절대 위치 기준 — span key 상대 비교는 시프트를 못 잡으므로 story 문자에서 기대값을 직접 산출). |
-| 단일 단락 편집 | 단락을 넘어가는 선택이나 여러 단락 동시 편집은 지원하지 않는다. | `_cursorModel`과 `_selectionAnchor`가 하나의 `LayoutParagraphElement`에만 연결. 향후 문서 전역 `TextEditController`와 paragraph 간 매핑이 필요하다. 스레드 프레임 간 **selection 확장**(Shift+Arrow로 프레임을 넘는 선택)은 아직 미지원 — 커서 이관만 지원한다. |
+| 스레드 교차 선택 (드래그·API·키보드 지원) | 한 스레드의 프레임 경계를 넘는 텍스트 선택을 지원한다 — 마우스 드래그(체인 프레임 위로 확장), `EditManager.setThreadSelection()` 프로그래밍 API, Shift+Arrow 키보드 확장(anchor 보존 이관). 선택은 story 절대 좌표계로 관리되며 각 프레임에 mask 하이라이트가 표시되고, 교차 범위에 인라인 스타일/문단 스타일/타이핑 치환이 체인 전체에 반영된다. 상세는 § 14.1(스레드 교차 선택) 참조. | 단일 소스는 포커스 컨트롤러의 `SelectionRange`(story 절대 오프셋)이며 manager는 파생 상태(스레드 id + 타 프레임 mask)만 소유한다. 수직 이동의 x-carry는 미지원 (경계 오프셋 착지). 서로 다른 스레드를 가로지르는 선택은 미지원 (한 번에 한 스레드). |
 | undo/redo 없음 | 실행 취소/다시 실행 스택은 호스트 프로그램이 직접 구현해야 한다. | 텍스트 변경 이력을 보관하면 메모리/복잡도 증가. 라이브러리는 최소한의 상태만 유지하고, 호스트가 정책을 결정하도록 설계되었다. |
 | 드래그 앤 드롭 없음 | 텍스트를 마우스로 끌어 이동하는 기능은 지원하지 않는다. | 선택 핸들과 drop target 계산이 추가로 필요. 클립보드 기반 잘라내기/붙여넣기로 대체 가능하다. |
 | 모바일 키보드 제한 | `_computeTextChange`가 모든 모바일 입력 패턴을 처리하지 못할 수 있다. | 모바일 IME는 composition 없이도 `beforeinput`/`input` 데이터를 변형. 더 많은 입력 이벤트를 수집하고 테스트해야 한다. |
 | 폰트 패밀리 고정 | `FontLoader.getFontFamily()`는 현재 `'Myoungjo'`를 하드코딩으로 반환한다. 폰트 패밀리 매핑은 구현되어 있지 않다. | font name → family 매핑 테이블이 아직 없다. `fonts.json`에 family 필드를 추가하고 매핑 로직을 구현해야 한다. |
 | 단어 경계 단순화 | `_isWordBoundary()`는 공백 문자(`\s`)만 검사한다. 따라서 CJK 단어 선택이 예상대로 동작하지 않을 수 있다. | CJK 문장 부호, 음절 경계, 언어별 단어 분할을 추가해야 한다. |
+
+### 14.1 스레드 교차 선택 (v1 — 드래그 + 프로그래밍 API)
+
+한 스레드(story)가 여러 프레임 문단에 걸쳐 흐를 때, 프레임 경계를 넘는
+텍스트 선택을 지원한다. 마우스 드래그(체인 프레임 위로 확장)와
+`EditManager.setThreadSelection()` 프로그래밍 API 두 경로가 있다.
+
+**좌표계**: 선택의 단일 소스는 포커스 컨트롤러의 `SelectionRange`(story 절대
+평문 오프셋)다. 스레드 프레임의 편집 좌표계가 이미 story 절대 공간이므로(§
+스레드 프레임 경계 이동), 교차 선택은 표현 자체가 자연 성립한다 —
+`SelectionRange.fromOffsets(50, 200)`이 프레임을 넘어도 오프셋은 유효하다.
+`EditManager`는 파생 상태(스레드 id + 타 프레임 mask)만 소유한다(이중 상태
+금지 — `threadSelection` getter는 컨트롤러 selection의 파생 뷰).
+
+**API**:
+
+- `setThreadSelection(threadId, anchor, focus): boolean` — 스레드 미발견이면
+  `false`. focus 오프셋 소유 프레임을 판정해(경계는 다음 프레임 우선,
+  coverage 밖은 최근접 프레임 가장자리 클램프) 포커스 컨트롤러가 체인 소속이면
+  `setSelection`하고 아니면 `focusParagraph(프레임요소, { selection })`한다.
+- `clearThreadSelection()` — 전 프레임 mask 제거 + 컨트롤러 selection 해제.
+- `threadSelection` getter — `{ threadId, anchor, focus }` 또는 null.
+- `mapPointToThreadOffset(threadId, clientX, clientY)` — 체인 프레임
+  히트테스트 위임 (드래그 폴백 소비).
+
+**mask 소유 계약**: 선택 소유 프레임(focus 오프셋 소유, 컨트롤러 보유)의
+하이라이트는 컨트롤러의 `<x-layout-selection>`이 단일 소유하고, manager
+mask(`<x-layout-selection data-thread-selection>`)는 **타 프레임에만**
+생성된다 — 포커스 프레임에 manager mask가 생기면 이중 하이라이트가 된다.
+비포커스 프레임에 `TextEditController`를 생성하지 않는다(편집 세션·textarea·
+포커스 부작용 회피) — mask는 컨트롤러 없이 manager가 직접 문단 shadow에
+부착한다.
+
+**클립 계약**: mask rect는 각 프레임이 자기 화면 구간만 잘라 그린다 —
+`threadFrameCoverage`(edit-manager-introspect.ts, 커버리지 단일 소스)와의
+반개구간 `[cov.start, cov.end)` 교차로 클립되며, 프레임 경계 공유 오프셋은
+항상 이후 프레임 소속(이중 하이라이트 금지). overset(체인 어느 프레임도
+커버하지 않는 구간)으로의 확장은 클램프된다. mask rect 산출은 엔진
+`getSelectionRects` 단일 경로이며(§4.4), DOM span 직독은 금지다 — mm→px
+변환 공식은 mapper `_getTextRangeFromEngine`과 동일(`(r.left - absLeft) × ppm`,
+scale 나눗셈 불필요). 재동기는 rAF 1회 병합(`_scheduleThreadMaskSync`)이며,
+실행 시점에 컨트롤러 selection을 다시 읽으므로 편집 → 체인 재배치 flush가
+완료된 이후의 신선한 엔진 상태로 재클립된다(E-2 microtask 계약 이후 시점).
+
+**드래그 교차 확장**: 드래그가 자기 문단 밖 좌표로 나가면(엔진 히트테스트의
+nearest 폴백이 문단 밖에서도 non-null을 반환하므로 rect 게이트로 판별) 같은
+체인의 다른 프레임을 히트테스트(`mapPointToThreadFrames` — paragraph rect
+게이트 + `engine.getOffsetFromPoint` + `+contentFrom` + coverage 클램프)해
+focus를 story 오프셋으로 확장한다. 체인 밖 좌표는 이전 focus를 유지한다.
+IME 조합 중에는 폴백하지 않는다(조합 상태 훼손 방지 — 이관 금지 선례 준용).
+
+**편집 연산**: 교차 선택에 `applyInlineStyle`/`toggleInlineStyle`을 적용하면
+writeback → 체인 재배치가 자동 수렴하고 전 프레임에 반영된다 — 인라인 스타일
+변이(`applyStyleToRange`)가 이미 story-절대라 기존 경로 그대로 동작한다.
+타이핑 치환·삭제·cut/copy·paste도 교차 범위에서 동작한다(textarea가 story
+전체를 가지므로). 편집 후 mask는 rAF 재동기로 신선한 커버리지에 재클립된다.
+
+**검증**: `scripts/verify-thread-selection-browser.mjs` (21항목 — v1: 프로그래밍
+설정/교차 mask/클립 기하 패리티/포커스 일관/clear/드래그 생성·리버스·클램프/
+인라인 스타일 교차/타이핑 치환/비스레드 무영향/포커스 스위치 정리 + v2:
+Shift+ArrowRight/Left/Up 경계 확장·키보드 확장 후 편집·문단 스타일 교차·
+더블클릭 워드·가상화 park 강등·v1 API 불변).
+
+### 14.1.1 스레드 교차 선택 v2 — 키보드 확장·문단 스타일·가상화
+
+**Shift+Arrow 경계 확장**: 네비게이션 모듈(`text-navigation.ts`)의 Shift 분기에
+`extendSelectionAcrossThreadBoundary` 훅이 추가되었다 — 확장 목표(±1, 라인
+경계)가 현재 프레임 coverage 밖이면 `EditManager.transferSelectionToOwningThreadFrame`
+으로 소유 프레임에 포커스를 이관하고 selection을 `SelectionRange.fromOffsets(anchor,
+target)`으로 재구성한다. anchor는 story 절대 좌표라 프레임이 바뀌어도 유효하다.
+수직 이동(ArrowUp/Down)은 `computeVerticalOffset`가 null(프레임 첫/마지막
+라인)일 때 `threadBoundaryUp/Down` 경계 오프셋을 목표로 확장한다. **구현
+계약**: focusParagraph의 `selection` 옵션은 `CursorModel.offset`을 갱신하지
+않으므로, 이관은 `cursorOffset` 이후 `setSelection`을 이중 수행한다 — 생략하면
+offset이 이전 프레임의 옛값으로 남아 되돌아가는 이관 루프가 생긴다 (실측
+결함). 훅 진입 시 selection이 null(커서 상태)이면 anchor는 현재 cursorOffset
+에서 취득한다. overset 목표는 `clampOffsetToThreadChain`(체인 합집합 클램프)으로
+가장자리에 클램프된다. **비-Shift 커서 이동은 무변경** — 모든 확장 로직은
+`isThreadFrame && Shift` 분기 뒤에 있으며 `verify-caret-parking.mjs` 37항목이
+잠근다.
+
+**transferSelectionToOwningThreadFrame(storyOffset, direction)**: 커서 이관
+(`transferCursorToOwningThreadFrame`)과 경계점 방향 소유 판정을 공유하지만
+selection을 유지·확장한다. 목표가 현재 프레임 coverage 내부면 false (컨트롤러
+내부 `extendSelection` 소유), 체인 밖이면 가장자리 클램프.
+
+**문단 스타일 교차 적용**: `applyTextStyle(textPatch, paragraphPatch)`에서
+selection이 스레드 체인을 가로지르면 paragraphPatch(문단 전용 필드)가
+**선택이 닿는 타 프레임**에도 전파된다 (`_applyThreadParagraphStyleToSiblings`).
+anchor 프레임(포커스)은 `_applyTextStyle`이 이미 처리하므로 이중 적용
+금지다. textPatch의 비인라인 필드(indent)도 동일 전파하며, 인라인 가능
+필드는 selection 경로의 의미("그 영역에만 적용")를 유지하기 위해 전파하지
+않는다. 인라인 patch 자체는 story-절대 런 적용이라 전파가 불필요하다
+(v1 검증 [9]).
+
+**가상화 park 강등**: 체인 프레임이 park되면(detach → 컨트롤러 destroy →
+포커스 해제 — verify-virtualization E 계약) 교차 선택도 함께 해제된다 —
+선택의 단일 소스(포커스 컨트롤러 SelectionRange)가 사라졌으므로 파생
+스냅샷(`_threadSelection`)도 `_unregister`에서 소멸시킨다 (getter의 컨트롤러
+없음 폴백 경로가 해제된 선택을 살아있는 것처럼 반환하는 누수 방지).
+unpark 후에는 v1 API로 재설정이 가능하다 — mask는 포커스가 살아있을 때만
+재부착된다.
+
+**React 호스트**: `useThreadSelection(manager)` 훅으로 교차 선택 상태 구독
+(`threadSelection`)·설정(`setThreadSelection`)·해제(`clearThreadSelection`)가
+가능하다 — `focusChange`/`textChange`/`selectionStart`/`selectionEnd` 이벤트에
+파생 뷰가 재동기된다.
 
 ---
 

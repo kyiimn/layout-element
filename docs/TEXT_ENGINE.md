@@ -2282,7 +2282,12 @@ flush 중 파생 relayout이 유실될 수 있는 경로는 없다 — (a) 파�
   글자를 지우고 체인 재배치가 자동 수렴한다. 타이핑 흐름 넘김은
   커밋 후 마이크로태스크에서 재확인한다 (스레드 재배치 flush 이후).
   IME 조합 중에는 이관하지 않는다. 검증: `verify-threading-browser.mjs` [7].
-  **잔여**: 프레임을 넘는 selection 확장(Shift+Arrow)은 미지원.
+  **잔여 (해소 — v2)**: 프레임을 넘는 selection 확장은 Shift+Arrow로도
+  지원된다 (EDITING_TEXT.md § 14.1.1 — `extendSelectionAcrossThreadBoundary`
+  훅 + `transferSelectionToOwningThreadFrame` anchor 보존 이관. 드래그·
+  `setThreadSelection` API는 v1부터 지원. mask는 각 프레임이
+  `getSelectionRects`의 visible 교차만 클립해 그리고, 포커스 프레임은
+  컨트롤러 mask 단일 소유). 잔여는 수직 이동의 x-carry뿐이다.
 - **프레임 내 개행 후 클릭 매핑 정합 (3중 방어, 2026-09-16)**: 개행(엔터)으로
   라인이 쪼개진 스레드 프레임에서 클릭→커서가 어긋나는 3종 결함의 수정 기록.
   (a) **`_endOfBlockNewlinePlainIdx` 절대 인덱싱**: cc→plain 역변환(`_ccOffsetToPlain`)
