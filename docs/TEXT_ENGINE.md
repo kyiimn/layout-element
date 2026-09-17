@@ -831,6 +831,8 @@ public genLineStyle(columnIndex?: number, lineIndex?: number): Partial<CSSStyleD
 - `height`: `_lineHeight` mm (문단 기본 `textStyle.fontSize` × lineGap으로 고정)
 - `columnIndex` + `lineIndex`가 전달되면 `position: 'absolute'` + `top: ${alignOffsetMm + lineIndex × lineHeight}mm` 적용. 엔진이 라인의 절대 y 좌표를 산출하고 DOM은 좌표에 라인을 배치한다. `buildParagraphPrintPostData`의 `lineTopMm` 계산과 동일하다.
 
+> **좌표 공간 계약 (반환값)**: `genLineStyle().top`은 **문단 로컬 mm**다 (`alignOffsetMm + 누적 lineHeight` — `parentAbsRect.absTop` 미포함). DOM에 그대로 배치하는 게터이므로 원점 차감이 필요 없다. 반면 `getCharRect().top`은 **지면 절대 mm**다 (`absTop` 포함 — 인쇄/오버랩 좌표계). 두 게터의 공간이 다르므로 소비처는 공간을 구분해야 한다 — 커서 폴백(mapper `_getLineRectFromEngine`)이 `genLineStyle().top`에서 absTop을 감산하면 absTop>0 문단에서 커서가 문단 rect 위 음수 top에 배치된다 (결함 이력: 폴백이 `(styleTop − absTop) × ppm`으로 소비 — absTop=10mm에서 −37.8px. `verify-canvas-thread-editing.mjs` CT-2/CT-3가 잠근다). absTop 감산이 정당한 것은 지면 절대 게터(`getCharRect`/`getSelectionRects`/`getCompositionMarkerRects`)뿐이다.
+
 ### 11.3 `genPartStyle()`
 
 파트(part) 요소의 스타일을 생성한다.
@@ -2430,10 +2432,16 @@ first-claim-wins)/**printPostData 패리티**(seam print 판·contentAbsRect 범
   optimistic span 생성 스킵 — 커밋 전 시각 피드백은 `_debouncedRender`(rAF)의 엔진
   drawList 재생성이 담당(1프레임 지연 수용, 조합은 엔진 커밋 설계라 본문 갭 없음),
   (ii) 조합 밑줄은 엔진 rect 기반 overlay(`_renderCompositionOverlay` — shadow 소유
-  div, mapper `getCharRect` mm→px 소비 — decoRects 조작 아님), (iii) mapper의 컬럼
+  div, mapper `getCharRect` mm→px 소비 — decoRects 조작 아님; **스레드 프레임의
+  contentFrom 변환 계약**: `getCompositionMarkerRects` 입력은 프레임-로컬 plain
+  오프셋이므로 컨트롤러가 story 절대 조합 오프셋을 `start - model.contentFrom`으로
+  환산해 전달한다 — story 절대 원 전달은 2번째 프레임부터 조합 밑줄이 overset
+  라인 잘못 위치에 그려진다. `verify-canvas-thread-editing.mjs` CT-1b), (iii) mapper의 컬럼
   폴백(`getLineRect`/`getFirstColumnRect`)이 엔진 게터(`genLineStyle`/
-  `columnContents`) 기반으로 동작. 상수 `false`(레거시)로 되돌리면 하이브리드 게이트가
-  활성된다. 검증: `verify-remount-canvas.mjs` 시나리오 B + 전 편집 코퍼스
+  `columnContents`) 기반으로 동작(§11.2 좌표 공간 계약 — `genLineStyle().top`은
+  문단 로컬 mm, absTop 감산 금지). 상수 `false`(레거시)로 되돌리면 하이브리드 게이트가
+  활성된다. 검증: `verify-remount-canvas.mjs` 시나리오 B + `verify-canvas-thread-editing.mjs`
+  (canvas 편집 × 스레드 2번째 프레임 교차 — CT-1/2/3) + 전 편집 코퍼스
   (caret-parking·ime·parity·multicolumn은 상수 true에서 직접 통과).
 - `render()`의 light DOM 교체는 `x-layout-column[] ↔ x-layout-canvas` 스왑이다 —
   히트 레이어·커서·selection 오버레이·textarea는 shadow root 소유라 스왑과 무관
