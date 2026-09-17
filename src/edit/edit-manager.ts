@@ -1028,17 +1028,17 @@ export class EditManager {
    * anchor 프레임(포커스 컨트롤러)은 `_applyTextStyle`이 이미 paragraphPatch를
    * 적용했으므로 이중 적용 금지다 — 이 메서드는 selection이 교차할 때
    * **anchor 프레임을 제외한 나머지 프레임**에만 `_applyParagraphLevelStyle`을
-   * 수행한다. textPatch의 비인라인 필드(indent)도 동일하게 전파하고,
-   * 인라인 가능 필드는 selection 경로의 의미("그 영역에만 적용")를 유지하기
-   * 위해 전파하지 않는다.
+   * 수행한다. 문단 전용 필드(indent 포함)는 모두 ParagraphStyle 소속으로
+   * paragraphPatch에 담겨 오므로 patch 합병이 없다. 인라인 가능 필드는
+   * selection 경로의 의미("그 영역에만 적용")를 유지하기 위해 전파하지 않는다.
    *
-   * @param textPatch - 적용된 TextStyle 부분 객체 (indent 전파용)
+   * @param _textPatch - 미사용 (indent가 ParagraphStyle 이동 후 시그니처 호환 유지)
    * @param paragraphPatch - 전파할 ParagraphStyle 부분 객체. 비어 있으면 no-op.
    * @returns 없음
    * @throws 없음
    */
   private _applyThreadParagraphStyleToSiblings(
-    textPatch: Partial<TextStyle>,
+    _textPatch: Partial<TextStyle>,
     paragraphPatch: Partial<ParagraphStyle>,
   ): void {
     const controller = this._focusedController;
@@ -1062,15 +1062,12 @@ export class EditManager {
       if (!clipped) continue;
       const el = this._pageEl.querySelector('#' + CSS.escape(frameId));
       if (!(el instanceof LayoutParagraphElement)) continue;
-      // indent(textPatch의 유일한 비인라인 필드)를 paragraphPatch로 합쳐 전파한다 —
-      // indent는 문단 전용이라 인라인 런 적용과 무관하다.
-      const indentPatch: Partial<ParagraphStyle> = {};
-      if (Object.prototype.hasOwnProperty.call(textPatch, 'indent')) {
-        (indentPatch as Record<string, unknown>).indent = textPatch.indent;
-      }
-      const mergedPatch = { ...paragraphPatch, ...indentPatch };
-      if (Object.keys(mergedPatch).length === 0) continue;
-      this._applyParagraphLevelStyle(el, {}, mergedPatch);
+      // 문단 전용 필드(textPatch의 비인라인 필드)는 없다 — indent를 포함한 문단
+      // 전용 필드는 ParagraphStyle 소속으로 paragraphPatch에 직접 전달되므로
+      // 타입 캐스팅 합병 없이 paragraphPatch만 전파한다 (구 indent
+      // paragraphStyle 오주입 결함의 근원인 textPatch→ParagraphStyle 캐스팅 제거).
+      if (Object.keys(paragraphPatch).length === 0) continue;
+      this._applyParagraphLevelStyle(el, {}, paragraphPatch);
       el.markStructureChangedAndRender();
     }
     this._scheduleThreadMaskSync();
@@ -1180,7 +1177,7 @@ export class EditManager {
     ) as Partial<ParagraphStyle>;
 
     const INLINE_FIELDS = TEXT_INLINE_STYLE_FIELDS;
-    const PARAGRAPH_FIELDS = ["lineGap", "lineGapMode", "textAlign", "verticalAlign", "hangingPunctuation", "wordWrap"] as const;
+    const PARAGRAPH_FIELDS = ["lineGap", "lineGapMode", "indent", "textAlign", "verticalAlign", "hangingPunctuation", "wordWrap"] as const;
     const revertTextFields: string[] = [];
     const revertParagraphFields: string[] = [];
     for (const field of INLINE_FIELDS) {

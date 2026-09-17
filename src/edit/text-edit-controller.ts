@@ -3329,7 +3329,7 @@ export class TextEditController {
    *
    * 커서/선택 상태에 따라 주입 대상을 라우팅한다:
    * 1. selection 있음 → 선택 범위에 인라인 가능 필드를 주입 (`applyStyleToRange`,
-   *    기존 런은 필드 오버라이드). 인라인 불가 필드(indent, ParagraphStyle)는 paragraph에 적용.
+   *    기존 런은 필드 오버라이드). 문단 전용 필드(ParagraphStyle — indent 포함)는 paragraph에 적용.
    * 2. selection 없음 → focus 유무와 무관하게 paragraph 전역 적용:
    *    paragraph 자체 스타일 수정 + 명시 주입 필드를 모든 인라인 런에 캐스케이드.
    *
@@ -3373,17 +3373,9 @@ export class TextEditController {
     }
 
     // letterSpacing/widthRatio/spaceRatio는 인라인 런 오버라이드 가능 필드이므로
-    // INLINE_FIELDS로 주입된다. 문단 전용 비인라인 텍스트 필드는 indent뿐이다.
-    const PARAGRAPH_TEXT_FIELDS = ["indent"] as const;
-    const revertParagraphTextFields: string[] = [];
-    for (const field of PARAGRAPH_TEXT_FIELDS) {
-      const isExplicitlyPassed = Object.prototype.hasOwnProperty.call(textPatch, field);
-      if (!isExplicitlyPassed) continue;
-      if (textPatch[field as keyof TextStyle] === undefined || textPatch[field as keyof TextStyle] === inheritStyle?.[field]) {
-        revertParagraphTextFields.push(field);
-      }
-    }
-    const PARAGRAPH_FIELDS = ["lineGap", "lineGapMode", "textAlign", "verticalAlign", "hangingPunctuation", "wordWrap"] as const;
+    // INLINE_FIELDS로 주입된다. 문단 전용 필드(indent 포함)는 ParagraphStyle
+    // 소속 — paragraphPatch 경로로 전달되며 textPatch 라우팅이 없다.
+    const PARAGRAPH_FIELDS = ["lineGap", "lineGapMode", "indent", "textAlign", "verticalAlign", "hangingPunctuation", "wordWrap"] as const;
     const revertParagraphFields: string[] = [];
     for (const field of PARAGRAPH_FIELDS) {
       const isExplicitlyPassed = Object.prototype.hasOwnProperty.call(paragraphPatch, field);
@@ -3416,17 +3408,14 @@ export class TextEditController {
     // 수행한다. selection 경로의 의미는 "그 영역에만 적용"이므로 paragraph 기본을
     // 바꾸면 effectiveTextStyle이 런 값과 동일해져 normalizeRunMap이 런을 해제해버린다.
     //
-    // revertParagraphTextFields는 인라인 불가 필드이므로 항상 paragraph에 반영한다.
     // revertTextFields(인라인 가능 필드)는 캐스케이드(selection 없음) 경로에서만 paragraph에서 제거한다.
+    // indent는 ParagraphStyle 소속이므로 resolvedParagraphPatch/revertParagraphFields가 소유한다.
     const paragraphOnlyTextPatch: Partial<TextStyle> = {};
     for (const key of Object.keys(resolvedTextPatch)) {
       const isInlineField = (INLINE_FIELDS as readonly string[]).includes(key);
       if (!isInlineField || isCascadePath) {
         (paragraphOnlyTextPatch as Record<string, unknown>)[key] = resolvedTextPatch[key as keyof TextStyle];
       }
-    }
-    for (const field of revertParagraphTextFields) {
-      (paragraphOnlyTextPatch as Record<string, unknown>)[field] = undefined;
     }
     if (isCascadePath) {
       for (const field of revertTextFields) {
