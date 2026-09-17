@@ -163,11 +163,11 @@ export class TextEditCoordinateMapper {
   /**
    * 엔진 게터에서 라인 rect를 산출한다 — canvas 편집 모드 폴백.
    *
-   * 라인 top은 `genLineStyle(columnIndex, lineIndex)`의 `top`(지면 절대 mm,
-   * alignOffset + 누적 lineHeight)을 소비하고, 좌측은 `columnLeftOffset`의
-   * 컬럼 시작점, 높이는 `genLineStyle`의 `height`와 동일 규칙(마지막 라인 =
-   * lineMaxFontSize, 그 외 lineHeight)으로 유도한다. 엔진 단일 소스 원칙:
-   * 새 좌표 공식 없이 엔진 제공값만 변환한다.
+   * 라인 top은 `genLineStyle(columnIndex, lineIndex)`의 `top`(문단 로컬 mm,
+   * alignOffset + 누적 lineHeight — parentAbsRect.absTop 미포함)을 소비하고,
+   * 좌측은 `columnLeftOffset`의 컬럼 시작점, 높이는 `genLineStyle`의 `height`와
+   * 동일 규칙(마지막 라인 = lineMaxFontSize, 그 외 lineHeight)으로 유도한다.
+   * 엔진 단일 소스 원칙: 새 좌표 공식 없이 엔진 제공값만 변환한다.
    *
    * @param columnIndex - 컬럼 인덱스
    * @param lineIndex - 라인 인덱스
@@ -179,7 +179,6 @@ export class TextEditCoordinateMapper {
     const columns = engine.columnContents;
     if (columnIndex < 0 || columnIndex >= columns.length) return null;
 
-    const parentAbsRect = engine.data?.parentAbsRect;
     const style = engine.genLineStyle(columnIndex, lineIndex);
     if (!style.position || !style.top) return null;
 
@@ -201,7 +200,7 @@ export class TextEditCoordinateMapper {
     const widthMm = engine.columnWidths[columnIndex] ?? 0;
 
     return {
-      top: (lineTopMm - (parentAbsRect?.absTop ?? 0)) * ppm,
+      top: lineTopMm * ppm,
       left: (leftMm) * ppm,
       width: widthMm * ppm,
       height: heightMm * ppm,
