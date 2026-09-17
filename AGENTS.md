@@ -50,7 +50,7 @@ npx tsx scripts/verify-threading-browser.mjs # 스레딩 화면 진실 (타이�
 npx tsx scripts/verify-chain-split.mjs # 자동 체인 분할 (group-article 감지 기사별 체인 — N체인/정책 OFF byte-identical/보수 게이트/writeback identity/print 패리티)
 npx tsx scripts/verify-overflow-cursor-clamp.mjs # 오버플로(숨김) 라인 커서 진입 금지 클램프 (화살표·End 이동 경계)
 npx tsx scripts/verify-caret-parking.mjs # 커서 주차 회귀 코퍼스 (End/Home/ArrowUp/Down × 커서 px 좌표+bias — 커서 내비게이션 변경 시 선행 실행)
-npx tsx scripts/verify-canvas-thread-editing.mjs # canvas 편집 모드 × 스레드 2번째 프레임 교차 (조합 밑줄 contentFrom 변환/커서 폴백 좌표 공간 — DEF-1/2 회귀 방어)
+npx tsx scripts/verify-canvas-thread-editing.mjs # canvas 편집 모드 × 스레드 2번째 프레임 교차 (조합 밑줄 contentFrom 변환/커서 폴백 좌표 공간/교차 선택 indent 전파 — DEF-1/2/3 회귀 방어)
 npx tsx scripts/verify-page-reorder-parked.mjs # parked placeholder 순서 추적 (parked 중 pages 재배치 → 수집 순서 일치/unpark 후 보존)
 npx tsx scripts/verify-progressive-layout.mjs # 시분할 프로그레시브 표시 패스 (OFF byte-identical/ON 세션 완결/park 조합/flush 관문)
 ```
