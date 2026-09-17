@@ -78,15 +78,6 @@ export type TextStyle = {
   spaceRatio?: number;
 
   /**
-   * 문단 첫 줄 들여쓰기 비율 (0.0 ~ 1.0).
-   *
-   * `fontSize`에 대한 비율로, 각 문단(block)의 첫 줄에만 적용된다.
-   * 예: `indent=0.1`, `fontSize=4mm`이면 `4 × 0.1 = 0.4mm`만큼 문단 첫 줄을 오른쪽으로 밀어준다.
-   * `0.0`이면 들여쓰기 없음. 기본값: 0
-   */
-  indent?: number;
-
-  /**
    * 밑줄 활성화.
    *
    * CSS `text-decoration`을 사용하지 않고 엔진이 산출한 mm 좌표에
