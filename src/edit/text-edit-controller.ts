@@ -2104,7 +2104,10 @@ export class TextEditController {
         const offset = parseInt(span.dataset.sourceOffset!, 10);
         if (offset >= localStart && offset < localStart + len) {
           if (span.dataset.temporary === 'true') continue;
-          this._applyOptimisticDecorations(span, span.dataset.lineMaxFs !== undefined ? parseFloat(span.dataset.lineMaxFs) : this._getLineMaxFontSizeAt(offset), style);
+          // 조합 경로 — forceUnderline=true로 IME 피드백 마커를 강제 활성한다.
+          // 런 underline이 OFF여도 밑줄이 그려진다 (§6.2 표면 무관 계약 —
+          // canvas 경로 getCompositionMarkerRects의 강제 활성과 동일).
+          this._applyOptimisticDecorations(span, span.dataset.lineMaxFs !== undefined ? parseFloat(span.dataset.lineMaxFs) : this._getLineMaxFontSizeAt(offset), style, true);
         }
       }
     }
@@ -2671,12 +2674,16 @@ export class TextEditController {
    * @param span - 장식선을 붙일 낙관적 span
    * @param lineMaxFontSize - 라인의 최대 폰트 크기 (mm)
    * @param inlineStyle - 런 스타일 (undefined면 문단 effective 폴백)
+   * @param forceUnderline - true면 underline을 런 설정과 무관하게 강제 활성
+   *   (조합 밑줄 경로 전용 — IME 피드백 마커 계약 §6.2). 기본 false — 런 장식
+   *   경로(optimistic span 생성)의 의미론(런 설정 ON만 표시)을 보존한다.
    * @returns void
    */
   private _applyOptimisticDecorations(
     span: HTMLSpanElement,
     lineMaxFontSize: number,
     inlineStyle: TextInlineStyle | undefined,
+    forceUnderline: boolean = false,
   ): void {
     const model = this._paragraph.model;
     if (!model) return;
@@ -2687,7 +2694,10 @@ export class TextEditController {
     const kinds: Array<{ kind: 'underline' | 'breakline'; on: boolean; colorName?: string; y: number }> = [
       {
         kind: 'underline',
-        on: (inlineStyle?.underline ?? eff.underline!) === true,
+        // 조합 경로(forceUnderline=true)는 IME 피드백 마커로 런 설정과 무관하게
+        // 항상 그린다 — canvas 경로 getCompositionMarkerRects의 강제 활성과 동일
+        // 표면 무관 계약 (§6.2). 런 장식 경로(기본 false)는 런 설정을 따른다.
+        on: forceUnderline || (inlineStyle?.underline ?? eff.underline!) === true,
         // 엔진 _computeDecorations와 동일 폴백 체인 (런 장식색상 → 문단 장식색상 →
         // 런 글자색상 → 문단 글자색상). firstNonEmpty 단일 소스 — ''도 "값 없음"으로 skip.
         colorName: firstNonEmpty(inlineStyle?.underlineColor, eff.underlineColor, inlineStyle?.color, eff.color),
