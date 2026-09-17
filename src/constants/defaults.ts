@@ -138,12 +138,19 @@ export const Z_INDEX_ROLE_AD = 91000;
 export const Z_INDEX_ROLE_HEADER = 91001;
 
 /**
- * 문단 렌더 모드 기본값 (TEXT_ENGINE.md §28.1 (구 CANVAS_RENDERING.md 단계 5) — canvas 기본값화).
+ * 문단 렌더 모드 기본값 (TEXT_ENGINE.md §28.1).
  *
- * `'canvas'`: 비-포커스 문단은 드로잉 명령 1장으로 렌더 — 글자 span 수와
- * 무관하게 페인트 비용이 정산된다. 하이브리드 계약(§6)에 따라 편집 포커스
- * 문단은 자동으로 DOM 복귀하므로 편집 UX는 DOM 경로를 유지한다.
- * 호스트가 명시적으로 `renderMode = 'dom'`을 설정하면 기존 동작으로 되돌린다.
+ * `'canvas'` (기본): 렌더와 편집이 **canvas 한 표면**으로 수렴한다 — 비-포커스
+ * 문단은 드로잉 명령 1장으로 렌더하고, 포커스(편집) 문단도 canvas 편집 모드로
+ * canvas에 그대로 편집한다 (optimistic span 스킵 — rAF 엔진 커밋으로 대체,
+ * 조합 밑줄은 엔진 rect 기반 overlay. EDITING_TEXT.md §6.8).
+ * `'dom'`: 렌더와 편집이 **DOM span 트리 한 표면**으로 수렴한다 — span 트리로
+ * 렌더하고 포커스 문단도 DOM 편집 (optimistic span·조합 span 밑줄 등 DOM 전용
+ * 메커니즘 활성 — 레거시 하이브리드 게이트 `isFocused ? 'dom' : renderMode`가
+ * 사실상 renderMode로 상수 수렴). 패리티 참조 경로가 필요하면 이 값으로 되돌린다.
+ *
+ * 편집 표면은 런타임 토글이 아니라 렌더 모드에 **따라간다** — 런타임에 표면을
+ * 섞는 것은 계약 위반이다.
  */
 export const DEFAULT_PARAGRAPH_RENDER_MODE: 'dom' | 'canvas' = 'canvas';
 
@@ -158,23 +165,6 @@ export const DEFAULT_PARAGRAPH_RENDER_MODE: 'dom' | 'canvas' = 'canvas';
  * `drawMode = 'fillText'`를 설정하면 되돌린다.
  */
 export const DEFAULT_CANVAS_DRAW_MODE: 'fillText' | 'glyph' = 'glyph';
-
-/**
- * 문단 편집 표면 모드 기본값 (TEXT_ENGINE.md §28.1 canvasEditing 계약).
- *
- * 편집 표면(DOM span 트리 ↔ canvas drawList)은 런타임 토글이 아닌 **빌드 시점
- * 상수**로 결정한다 — 호스트는 이 값을 코드 수정으로 바꾸며, 한 빌드 안에서
- * 표면이 섞이지 않는다 (일관된 편집 UX 계약).
- *
- * `true`(기본): **canvas 편집 모드** — 포커스 문단도 canvas drawList로 편집.
- * optimistic span은 스킵(rAF 엔진 커밋으로 대체 — 1프레임 지연 수용), 조합은
- * 엔진 즉시 커밋 설계라 본문 갭 없음, 조합 밑줄은 엔진 rect 기반 overlay로
- * 그린다. EDITING_TEXT.md §6.8 참조.
- * `false` (레거시): 기존 하이브리드 계약 — 포커스 문단만 DOM span 트리로 편집
- * (optimistic span·조합 span 밑줄 등 DOM 전용 메커니즘 활성). 호스트가 DOM
- * 편집 역학(optimistic 즉시 피드백)을 유지해야 하면 이 값으로 되돌린다.
- */
-export const DEFAULT_CANVAS_EDITING: boolean = true;
 
 /** 테이블 보더 레이어 z-index. 셀 배경 위, 셀 컨텐츠(box) 아래. */
 export const Z_INDEX_TABLE_BORDER = 99990;

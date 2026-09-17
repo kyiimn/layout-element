@@ -250,7 +250,7 @@ export class TextEditController {
 
   /**
    * 이 컨트롤러가 편집 세션을 소유 중인지 (textarea 포커스 보유).
-   * 하이브리드 게이트(TEXT_ENGINE.md §28.1 — 구 CANVAS_RENDERING.md §6)가 소비한다 — 컨트롤러 존재만으로는
+   * render() 게이트(`renderMode` 분기)가 소비한다 — 컨트롤러 존재만으로는
    * 편집 중이 아니다(edit 생성 후 blur해도 인스턴스는 남는다).
    *
    * @returns 포커스 보유 여부
@@ -263,15 +263,15 @@ export class TextEditController {
    * 현재 유효 편집 표면이 DOM span 트리인지 — DOM 전용 메커니즘(optimistic
    * span 생성·조합 span 밑줄·span 밀어내기)의 단일 게이트.
    *
-   * paragraph의 `effectiveEditMode`를 위임한다. false(canvas 편집 모드)면
-   * 커밋 전 시각 피드백은 `_debouncedRender`의 엔진 drawList 재생성으로
-   * 대체되고, 조합 밑줄은 엔진 rect 기반 overlay(`_renderCompositionOverlay`)
-   * 가 소유한다.
+   * 편집 표면은 paragraph의 `renderMode`를 따른다(§28.1 통합 계약). false(canvas
+   * 편집 모드)면 커밋 전 시각 피드백은 `_debouncedRender`의 엔진 drawList
+   * 재생성으로 대체되고, 조합 밑줄은 엔진 rect 기반 overlay
+   * (`_renderCompositionOverlay`)가 소유한다.
    *
-   * @returns DOM span 트리 편집이면 true (기본)
+   * @returns DOM span 트리 편집이면 true (renderMode='dom')
    */
   private get _domEditing(): boolean {
-    return this._paragraph.effectiveEditMode === 'dom';
+    return this._paragraph.renderMode === 'dom';
   }
 
   /**
@@ -923,17 +923,9 @@ export class TextEditController {
   private _onFocus(): void {
     this._manager._requestFocus(this);
     this._isFocused = true;
-    // 하이브리드 DOM 복귀 렌더: 포커스 전환은 render() 게이트 입력(effectiveMode
-    // = isFocused ? 'dom' : renderMode)을 바꾸지만 렌더 자체를 예약하지 않는다.
-    // 가상화 재부착 문단은 컨트롤러가 connectedCallback에서 재생성된 뒤 canvas로
-    // 머무는데, 이 상태에서 포커스하면 canvas가 유지되어 span 트리 없이 편집이
-    // 불가하다 (실측: 재부착 → focusParagraph → hasCanvasEl 유지, 커서 미표시).
-    // canvas 모드 문단의 포커스 진입 시 DOM 복귀 렌더를 예약한다 — 구조 변경
-    // 플래그로 컬럼 재생성 경로를 강제해 stale canvas 제거를 보장한다.
-    // canvasEditing=true면 편집도 canvas다 — DOM 복귀 예약을 건너뛴다.
-    if (this._paragraph.renderMode === 'canvas' && !this._paragraph.canvasEditing) {
-      this._paragraph.markStructureChangedAndRender();
-    }
+    // 렌더 모드 = 편집 표면 계약(§28.1): 표면은 포커스와 무관하게 renderMode를
+    // 따른다 — canvas 문단은 포커스 진입에도 canvas로 편집(전환 없음), dom 문단은
+    // 애초에 DOM 표면이라 포커스 시 DOM 복귀 렌더 예약이 필요 없다.
     if (this._cursorModel.selection) {
       this._cursorEl.visible = false;
     } else {
@@ -975,17 +967,9 @@ export class TextEditController {
 
     this.normalizeNow();
     this._cursorEl.visible = false;
-    // 하이브리드 canvas 복귀 렌더: blur는 render() 게이트 입력(isFocused)을
-    // 바꾸지만 렌더 자체를 예약하지 않는다 — 예제 호스트의 focusChange 핸들러가
-    // editableText=false + flushRender를 대신 수행해 왔으나, 이는 호스트 의존이다.
-    // 텍스트 편집 모드라도 포커스 회수 순간에 canvas 기본값(renderMode)으로
-    // 즉시 전환하는 것이 엔진 소유 계약이다 — blur 시점에 즉시 flushRender한다
-    // (scheduleRender의 microtask 지연 없이 커밋 후 즉시 전환).
-    // canvasEditing=true면 표면이 항상 canvas라 전환이 없다 — 재렌더 예약만.
-    if (this._paragraph.renderMode === 'canvas' && !this._paragraph.canvasEditing) {
-      this._paragraph.markStructureChangedAndRender();
-      this._paragraph.flushRender();
-    }
+    // 렌더 모드 = 편집 표면 계약(§28.1): 표면은 포커스와 무관하게 renderMode를
+    // 따른다 — blur 시에도 canvas 문단은 canvas에 머무르고 dom 문단은 DOM에
+    // 머무른다. 하이브리드 canvas 복귀 렌더 예약은 소거된다.
   }
 
   /**
@@ -2349,7 +2333,7 @@ export class TextEditController {
   private _optimisticSpanUpdate(sourceOffset: number, char: string): void {
     // canvas 편집 모드: span 트리가 없다 — 커밋 전 시각 피드백을 건너뛴다.
     // model.textContent는 이미 갱신되어 _debouncedRender(rAF)가 엔진 drawList
-    // 재생성·페인트로 반영한다 (1프레임 지연 수용 — §28.1 canvasEditing 계약).
+    // 재생성·페인트로 반영한다 (1프레임 지연 수용 — §28.1 계약).
     if (!this._domEditing) return;
     if (this._optimisticSpan && this._optimisticSpan.parentNode) {
       this._shiftFollowingSpans(this._optimisticSpan, -this._optimisticSpanWidthMm);
