@@ -2,8 +2,8 @@
  * canvas 편집 모드 × 스레드 프레임 교차 검증 (Playwright 브라우저).
  *
  * 근본 결함 클래스: "canvas 편집 모드(기본 상수) × 스레드 2번째 프레임" 조합을
- * 점검하는 코퍼스가 없어 배포 전에 걸러지지 않은 결함 2건의 회귀 방어 (감사
- * thread-selection-canvas-editing-audit.md DEF-1/DEF-2).
+ * 점검하는 코퍼스가 없어 배포 전에 걸러지지 않은 결함의 회귀 방어 (감사
+ * thread-selection-canvas-editing-audit DEF-1/DEF-2/DEF-3).
  *
  * - DEF-1: mapper `_getLineRectFromEngine`이 `genLineStyle().top`(문단 로컬 mm)에서
  *   지면 절대 `parentAbsRect.absTop`을 감산해 폴백 커서가 음수 top에 배치됐다.
@@ -11,14 +11,20 @@
  * - DEF-2: `_renderCompositionOverlay`가 story 절대 조합 오프셋을 contentFrom
  *   변환 없이 엔진에 전달해 스레드 2번째 프레임부터 조합 밑줄이 overset 라인의
  *   잘못된 위치에 그려졌다. CT-1이 이를 고정한다.
+ * - DEF-3: 교차 선택의 문단 스타일 전파에서 indent가 TextStyle 소속 시절
+ *   textPatch→ParagraphStyle 캐스팅 합병으로 sibling paragraphStyle에 오주입됐다
+ *   (indent ParagraphStyle 이동으로 근원 소거). CT-4/CT-4b가 이를 고정한다.
  *
  * 검증 항목:
+ * CT-0. 상수 프로브 (canvasEditing=true + frame2 스레드 프레임)
  * CT-1. 스레드 2-프레임 문서 + canvas 편집 모드에서 frame2 포커스 → IME 조합 →
  *       deco rect left/top === mapper.getCharRect(조합 시작 story offset) 변환값
  * CT-2. frame2 공백 문자 위 커서 → cursor top이 문단 rect top 위로 벗어나지 않음
  *       (>= 0, 문단 로컬 px) — DEF-1 회귀 방지
  * CT-3. 빈 문단(offset 0) 포커스 → 커서 top >= 0 && 엔진 폴백(getFirstColumnRect)과
  *       일치 — DEF-1 세 번째 발화 경로
+ * CT-4. 교차 선택 + applyTextStyle({}, { indent: 0.1 }) → 양 프레임
+ *       effectiveParagraphStyle.indent === 0.1 && textStyle 무오염 — DEF-3 회귀 방지
  *
  * @example
  * ```bash
@@ -220,6 +226,38 @@ const result = await page.evaluate(async () => {
   // blur 복귀 — 픽스처 정리 (다음 리로드 무관, 스크립트 종료 전 상태 소거)
   em.blurParagraph();
 
+  // ── CT-4. 교차 선택 + 문단 스타일(indent) 교차 전파 (DEF-3 회귀 방지) ──
+  // thread-1 교차 선택에서 applyTextStyle({}, { indent })를 주입하면
+  // anchor(포커스 프레임)와 선택이 닿는 타 프레임 모두 effectiveParagraphStyle.indent에
+  // 반영되고, textStyle에 indent 키(쓰레기 키)가 남지 않는다. 구 결함(감사 DEF-3):
+  // indent가 TextStyle 소속 시절 textPatch→ParagraphStyle 캐스팅 합병이 sibling의
+  // paragraphStyle에 오주입하고 textStyle은 미갱신했다 — indent가 ParagraphStyle로
+  // 이동되며 근원 코드가 소거되었다 (이동 전 단언 effectiveTextStyle.indent는
+  // 계약 변경으로 effectiveParagraphStyle.indent로 대체).
+  const engine = document.querySelector('#doc').engine;
+  const cov1 = engine.findEngineById('thread1-frame1');
+  const cov2e = engine.findEngineById('thread1-frame2');
+  const tail2 = cov2e.overflowContentFrom >= 0 ? cov2e.overflowContentFrom : cov2e.totalChars;
+  const selOk = em.setThreadSelection('thread-1', cov1.contentFrom, Math.floor((cov2e.contentFrom + tail2) / 2));
+  await sleep(300);
+  em.applyTextStyle({}, { indent: 0.1 });
+  await sleep(400);
+  const pe1 = engine.findEngineById('thread1-frame1');
+  const pe2 = engine.findEngineById('thread1-frame2');
+  out.ct4 = {
+    selOk,
+    f1Indent: pe1.effectiveParagraphStyle.indent,
+    f2Indent: pe2.effectiveParagraphStyle.indent,
+    f1TextStyleKeys: Object.keys(pe1._textStyle),
+    f2TextStyleKeys: Object.keys(pe2._textStyle),
+  };
+  out.ct4.bothFrames = out.ct4.selOk
+    && out.ct4.f1Indent === 0.1 && out.ct4.f2Indent === 0.1;
+  out.ct4.textStyleClean = !out.ct4.f1TextStyleKeys.includes('indent')
+    && !out.ct4.f2TextStyleKeys.includes('indent');
+  em.clearThreadSelection();
+  await sleep(200);
+
   return out;
 });
 
@@ -247,6 +285,12 @@ if (result.probe?.canvasEditing) {
   check('CT-3. 빈 문단 커서 — top >= 0 && getFirstColumnRect 일치 (DEF-1 발화 경로 3)',
     result.ct3?.notNegative === true && result.ct3?.topParity === true,
     `cursorTop=${result.ct3?.cursorTop} firstColTop=${result.ct3?.firstColTop}`);
+  check('CT-4. 교차 선택 indent 전파 — 양 프레임 effectiveParagraphStyle.indent === 0.1 (DEF-3 회귀 방지)',
+    result.ct4?.bothFrames === true,
+    `selOk=${result.ct4?.selOk} f1=${result.ct4?.f1Indent} f2=${result.ct4?.f2Indent}`);
+  check('CT-4b. textStyle 무오염 — indent 쓰레기 키 부재 (DEF-3 오주입 방지)',
+    result.ct4?.textStyleClean === true,
+    `f1Keys=${JSON.stringify(result.ct4?.f1TextStyleKeys)} f2Keys=${JSON.stringify(result.ct4?.f2TextStyleKeys)}`);
 } else {
   console.log('SKIP: canvas 편집 모드 상수(false) 빌드 — CT 검증은 상수 true 빌드에서만 의미가 있다.');
 }
