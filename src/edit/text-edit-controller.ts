@@ -142,6 +142,8 @@ export class TextEditController {
   private _cursorSelectionRafId: number | null = null;
   private _lastMouseX: number = 0;
   private _lastMouseY: number = 0;
+  /** 직전 커서 키 keydown의 event.key — 이관 시점 키 컨텍스트 기록용. */
+  private _transferKey: string = '';
 
   constructor(paragraph: LayoutParagraphElement, manager: EditManager) {
     this._paragraph = paragraph;
@@ -1433,9 +1435,6 @@ export class TextEditController {
     this._manager.recordTransferKeyContext(this._transferKey, true);
     return this._manager.transferSelectionToOwningThreadFrame(targetOffset, direction);
   }
-
-  /** 직전 커서 키 keydown의 event.key — 이관 시점 키 컨텍스트 기록용. */
-  private _transferKey: string = '';
 
   /**
    * ArrowDown이 프레임 마지막 라인에서 끝났을 때 넘어갈 story 오프셋.
