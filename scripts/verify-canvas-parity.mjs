@@ -7,7 +7,7 @@
  * - render-complete 발화 (React 호스트 계약)
  * - a11y 히든 텍스트 레이어 존재 + 내용 === DOM visible 텍스트 (공백 제외)
  * - 걸침 ON 문단의 canvas가 행두 돌출을 클립하지 않음 (bleed)
- * - 하이브리드 게이트 — 편집 포커스 문단은 'canvas' 설정에도 DOM 유지
+ * - 편집 표면 계약 — 편집 표면은 renderMode를 따른다 (canvas면 포커스 문단도 canvas 편집)
  * - DPR 캡 ≤2 (backing store 높이)
  *
  * @example
@@ -95,8 +95,8 @@ const r = await page.evaluate(async () => {
   // renderMode='dom' 설정 경로를 함께 검증한다).
   p.renderMode = 'dom';
   // bench.html이 textEditMode를 전역 켜므로 컨트롤러가 존재한다 — canvas 분기
-  // 판정(effectiveMode)은 컨트롤러 소유 여부이므로 기준선 스냅샷은 DOM 경로로
-  // 수행하고, canvas 전환은 컨트롤러 해제 후 수행한다 (하이브리드 게이트는 D 검증).
+  // 판정(renderMode)은 renderMode 소유이므로 기준선 스냅샷은 DOM 경로로
+  // 수행하고, canvas 전환은 컨트롤러 해제 후 수행한다 (편집 표면 계약은 D 검증).
   const hadEditable = p.editableText;
   if (hadEditable) p.editableText = false;
   p.flushRender();
@@ -235,7 +235,7 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
     `mismatch=${topMismatch}/${n}`);
 }
 
-// ── D. 편집 표면 계약 — 편집 표면은 상수(DEFAULT_CANVAS_EDITING)로 결정된다 ──
+// ── D. 편집 표면 계약 — 편집 표면은 renderMode로 결정된다 ──
 {
   const gate = await page.evaluate(async () => {
     const raf2 = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -257,17 +257,17 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
     em.focusedController?.blur();
     await raf2();
     await raf2();
-    return { hasCanvas, hasColumns, mode: p.renderMode, canvasEditing: p.canvasEditing };
+    return { hasCanvas, hasColumns, mode: p.renderMode };
   });
-  // canvas 편집 모드(상수 true): 포커스 문단도 canvas 유지가 정답 계약.
-  // 레거시 하이브리드(false): 포커스 문단 DOM 복귀가 정답 계약.
-  if (gate.canvasEditing) {
+  // canvas 편집 모드(renderMode=canvas): 포커스 문단도 canvas 유지가 정답 계약.
+  // dom 모드: 포커스 문단도 DOM이 편집 표면.
+  if (gate.mode === 'canvas') {
     check('D1. 편집 포커스 문단 — canvas 유지 (canvas 편집 계약)', gate.hasCanvas === true,
       `hasCanvas=${gate.hasCanvas}`);
     check('D2. 편집 포커스 문단 — 컬럼 span 없음', gate.hasColumns === false,
       `hasColumns=${gate.hasColumns}`);
   } else {
-    check('D1. 편집 포커스 문단 — canvas 요소 없음 (하이브리드 게이트)', gate.hasCanvas === false,
+    check('D1. 편집 포커스 문단 — canvas 요소 없음 (DOM 편집 계약)', gate.hasCanvas === false,
       `hasCanvas=${gate.hasCanvas}`);
     check('D2. 편집 포커스 문단 — DOM 컬럼 유지', gate.hasColumns === true,
       `hasColumns=${gate.hasColumns}`);
@@ -279,8 +279,9 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
   const switchBack = await page.evaluate(async () => {
     const raf2 = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
     const p = window.bench.getParaBox().querySelector('x-layout-paragraph');
-    // blur 완료 후 컨트롤러가 남아 있으면(editableText=true 유지) effectiveMode는
-    // dom이다 — canvas 복귀 검증은 컨트롤러 해제(editController null) 상태에서 수행.
+    // blur 완료 후 컨트롤러가 남아 있으면(editableText=true 유지) 컨트롤러가
+    // 렌더 게이트 입력이 남는다 — canvas 복귀 검증은 컨트롤러 해제
+    // (editController null) 상태에서 수행.
     p.editableText = false;
     p.flushRender();
     await raf2();
@@ -747,7 +748,7 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
       focused: em.focusedParagraph === p,
       hasCanvas: !!p.querySelector('x-layout-canvas'),
       hasColumns: p.querySelectorAll('x-layout-column').length > 0,
-      canvasEditing: p.canvasEditing,
+      canvasEditing: p.renderMode === 'canvas', // 편집 표면 = renderMode (통합 계약)
       cursorLeft, nearestSpanLeft, nearestSpanChar, nearestSpanOffset,
       cursorCharDist: cursorLeft !== null && nearestSpanLeft !== null
         ? Math.abs(cursorLeft - nearestSpanLeft) : null,
@@ -777,7 +778,7 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
       })() : null,
     };
   }, canvasClick);
-  // J1: 클릭 진입 표면 계약 — canvas 편집 모드는 canvas 유지, 레거시는 DOM 전환.
+  // J1: 클릭 진입 표면 계약 — canvas 편집 모드는 canvas 유지, dom 모드는 DOM 편집.
   if (after.canvasEditing) {
     check('J1. canvas 문단 클릭 → canvas 유지 (canvas 편집 계약)',
       after.focused && !after.hasColumns && after.hasCanvas,

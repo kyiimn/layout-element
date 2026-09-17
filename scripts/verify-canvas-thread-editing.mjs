@@ -1,9 +1,9 @@
 /**
  * canvas 편집 모드 × 스레드 프레임 교차 검증 (Playwright 브라우저).
  *
- * 근본 결함 클래스: "canvas 편집 모드(기본 상수) × 스레드 2번째 프레임" 조합을
- * 점검하는 코퍼스가 없어 배포 전에 걸러지지 않은 결함의 회귀 방어 (감사
- * thread-selection-canvas-editing-audit DEF-1/DEF-2/DEF-3).
+ * 근본 결함 클래스: "canvas 편집 모드(renderMode='canvas' 기본) × 스레드 2번째
+ * 프레임" 조합을 점검하는 코퍼스가 없어 배포 전에 걸러지지 않은 결함의 회귀 방어
+ * (감사 thread-selection-canvas-editing-audit DEF-1/DEF-2/DEF-3).
  *
  * - DEF-1: mapper `_getLineRectFromEngine`이 `genLineStyle().top`(문단 로컬 mm)에서
  *   지면 절대 `parentAbsRect.absTop`을 감산해 폴백 커서가 음수 top에 배치됐다.
@@ -16,7 +16,7 @@
  *   (indent ParagraphStyle 이동으로 근원 소거). CT-4/CT-4b가 이를 고정한다.
  *
  * 검증 항목:
- * CT-0. 상수 프로브 (canvasEditing=true + frame2 스레드 프레임)
+ * CT-0. 렌더 모드 프로브 (renderMode=canvas + frame2 스레드 프레임)
  * CT-1. 스레드 2-프레임 문서 + canvas 편집 모드에서 frame2 포커스 → IME 조합 →
  *       deco rect left/top === mapper.getCharRect(조합 시작 story offset) 변환값
  * CT-2. frame2 공백 문자 위 커서 → cursor top이 문단 rect top 위로 벗어나지 않음
@@ -98,12 +98,11 @@ const result = await page.evaluate(async () => {
   const f1 = frameOf(page1, 'thread1-frame1');
   const f2 = frameOf(page1, 'thread1-frame2');
   out.probe = {
-    canvasEditing: f2.canvasEditing,
-    effective: f2.effectiveEditMode,
+    renderMode: f2.renderMode,
     f2ContentFrom: f2.model?.contentFrom,
     f2IsThreadFrame: f2.model?.isThreadFrame,
   };
-  if (!f2.canvasEditing) return out;
+  if (f2.renderMode !== 'canvas') return out;
 
   const ppm = f2._findPageElement()?.engine?.ppm ?? 3.78;
 
@@ -261,12 +260,12 @@ const result = await page.evaluate(async () => {
   return out;
 });
 
-check('CT-0. 상수 프로브 (canvasEditing=true + frame2 스레드 프레임)',
-  result.probe?.canvasEditing === true && result.probe?.f2IsThreadFrame === true
+check('CT-0. 렌더 모드 프로브 (renderMode=canvas + frame2 스레드 프레임)',
+  result.probe?.renderMode === 'canvas' && result.probe?.f2IsThreadFrame === true
     && (result.probe?.f2ContentFrom ?? 0) > 0,
   JSON.stringify(result.probe));
 
-if (result.probe?.canvasEditing) {
+if (result.probe?.renderMode === 'canvas') {
   check('CT-1. 조합 밑줄 overlay 존재 (frame2 조합 중)',
     result.ct1?.overlayExists === true && result.ct1?.decoCount > 0,
     JSON.stringify(result.ct1));
@@ -292,7 +291,7 @@ if (result.probe?.canvasEditing) {
     result.ct4?.textStyleClean === true,
     `f1Keys=${JSON.stringify(result.ct4?.f1TextStyleKeys)} f2Keys=${JSON.stringify(result.ct4?.f2TextStyleKeys)}`);
 } else {
-  console.log('SKIP: canvas 편집 모드 상수(false) 빌드 — CT 검증은 상수 true 빌드에서만 의미가 있다.');
+  console.log('SKIP: dom 빌드 — CT 검증은 canvas 편집 모드 빌드에서만 의미가 있다.');
 }
 
 console.log(failures.length === 0 ? '\nALL PASS' : `\nFAILED: ${failures.join(', ')}`);

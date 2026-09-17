@@ -313,9 +313,9 @@ console.log('\n=== 실제 화면 렌더 검증 (verify-visual-render) ===\n');
   } else if (r.failedProbe) {
     check('E. 타이핑 렌더 체인', false, `focusParagraph 실패 (fok=${r.fok}, controller=${r.hasController}, editable=${r.editableOk}, role=${r.parentRole}, roles=${JSON.stringify(r.editableRoles)}) — textEditMode/포커스 경로 확인 필요`);
   } else {
-    // 렌더 모드 무관: 포커스 문단은 하이브리드 게이트로 DOM 복귀(span 증가)가
-    // 계약이지만, 환경(폰트 로드 타이밍 등)에서 canvas로 머무는 경우 a11y
-    // 히든 텍스트 증가로 동일 판정한다 (§28.1 — canvas도 페인트 체인을 소유).
+    // 렌더 모드 무관: dom 모드 포커스 문단은 span 증가가 계약이고, canvas 편집
+    // 모드 포커스 문단은 canvas로 머무므로 a11y 히든 텍스트 증가로 동일 판정한다
+    // (§28.1 — canvas도 페인트 체인을 소유).
     const domOk = r.after > r.before;
     const a11yOk = r.a11yAfter > r.a11yBefore;
     check('E1. 타이핑 1글자가 렌더 표면에 반영 (dom=span 증가 / canvas=a11y 증가)',

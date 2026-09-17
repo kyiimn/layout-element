@@ -1,27 +1,17 @@
 /**
  * 가상화 재부착 × canvas 렌더 모드 정합성 (브라우저).
  *
- * 시나리오 A: 레거시 하이브리드 계약 검증 — 재부착(unpark) 문단은 canvas 기본값을
- * 유지하되 포커스 진입 시 DOM으로 복귀하고 blur 시 canvas로 돌아간다.
- * 배경 결함 (2026-09-15 수정): 포커스 전환은 render() 게이트 입력
- * (effectiveMode = isFocused ? 'dom' : renderMode)을 바꾸지만 렌더 자체를
- * 예약하지 않았다. 재부착 문단은 컨트롤러가 connectedCallback에서 재생성된
- * 뒤 canvas로 머무는데, 이 상태에서 포커스하면 canvas가 유지되어 span 트리
- * 없이 편집이 불가했다. 수정: _onFocus에서 canvas 모드 문단의 포커스 진입 시
- * markStructureChangedAndRender()로 DOM 복귀 렌더를 예약.
+ * 렌더 모드 = 편집 표면 계약(§28.1 통합): 편집 표면은 renderMode를 그대로
+ * 따른다 — canvas면 포커스(편집) 문단도 canvas로 편집, dom이면 DOM span 트리로
+ * 편집. 런타임 토글은 없고 `renderMode` 프로퍼티가 표면을 결정한다.
  *
- * 시나리오 B (2026-09-16): canvas 편집 모드 — DEFAULT_CANVAS_EDITING=true
- * 빌드에서 포커스 문단도 canvas로 편집한다. 상수 계약이므로 런타임 토글은
- * 없고, 스크립트는 p1.canvasEditing getter 프로브로 상수를 인지해 분기한다
- * (레거시 false 빌드에서는 B 검증을 스킵하고 A만 실행한다).
- *
- * 검증 항목 (A: 1~5 / B: B0~B6):
- * A1. 초기 canvas 렌더 (canvas 요소 존재, 컬럼 없음)
- * A2. park → unpark 재부착 후 canvas 유지 (커서 저장·복원은 파괴되지 않음)
- * A3. 재부착 문단 포커스 → 즉시 DOM 복귀 (컬럼 존재, canvas 제거)
- * A4. 재부착 문단 타이핑 → 커밋 + 커서 이동 (span 트리 정상)
- * A5. blur → canvas 복귀
- * B0. 상수 프로브 (canvasEditing=true)
+ * 검증 항목 (canvas 모드: 1~5 + B0~B6):
+ * 1. 초기 canvas 렌더 (canvas 요소 존재, 컬럼 없음)
+ * 2. park → unpark 재부착 후 canvas 유지 (커서 저장·복원은 파괴되지 않음)
+ * 3. 재부착 문단 포커스 → canvas 유지 (DOM 복귀 없음)
+ * 4. 재부착 문단 타이핑 → 커밋 + 커서 이동 (canvas 표면)
+ * 5. blur → canvas 유지
+ * B0. 렌더 모드 프로브 (renderMode === 'canvas')
  * B1~B6. 포커스 canvas 유지/타이핑 커밋+커서/조합 밑줄 overlay/취소·커밋 해제/blur 유지
  *
  * @example
@@ -160,8 +150,7 @@ const result = await page.evaluate(async () => {
     : false;
 
   // ── 3. 재부착 문단 포커스 ──
-  // canvas 편집 모드(상수 true): 포커스 진입도 canvas 유지가 정답 계약이다.
-  // 레거시(상수 false): 즉시 DOM 복귀가 정답 계약이다 — 단언은 판정부가 상수로 분기.
+  // 렌더 모드 = 편집 표면 계약: 포커스 진입도 canvas 유지가 정답 계약이다.
   em.focusParagraph(rp);
   await sleep(300);
   out.refocused = stateOf(rp);
@@ -180,7 +169,7 @@ const result = await page.evaluate(async () => {
     committed: rp.engine.plainText.includes('Q'),
   };
 
-  // ── 5. blur → canvas 복귀 ──
+  // ── 5. blur → canvas 유지 ──
   em.blurParagraph();
   await rp.flushRender();
   await sleep(200);
@@ -189,7 +178,7 @@ const result = await page.evaluate(async () => {
   return out;
 });
 
-// ── 시나리오 B: canvas 편집 모드 (DEFAULT_CANVAS_EDITING=true — 포커스 문단도 canvas로 편집) ──
+// ── 시나리오 B: canvas 편집 상세 (렌더 모드 = 편집 표면 계약 — 포커스 문단도 canvas로 편집) ──
 const resultB = await page.evaluate(async () => {
   const out = {};
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -198,17 +187,15 @@ const resultB = await page.evaluate(async () => {
   const p1 = document.querySelector('#rc-para-1');
   const em = p1.closest('x-layout-page').editManager;
   em.textEditMode = true;
-  // canvasEditing은 빌드 시점 상수(DEFAULT_CANVAS_EDITING) 계약 — getter만
-  // 노출된다. 상수 기본(true)이 이 시나리오의 대상이며, 레거시(false) 빌드에서는
-  // B 시나리오 전체를 건너뛴다 (스크립트 상단에서 판정).
-  out.ceProbe = { canvasEditing: p1.canvasEditing, effective: p1.effectiveEditMode };
-  if (!p1.canvasEditing) return out;
+  // 편집 표면은 renderMode를 따른다 — renderMode === 'canvas' 프로브.
+  out.ceProbe = { renderMode: p1.renderMode };
+  if (p1.renderMode !== 'canvas') return out;
 
   const stateOf = (p) => ({
     hasCanvasEl: !!p.querySelector('x-layout-canvas'),
     hasColumnEl: !!p.querySelector('x-layout-column'),
     focused: !!p._editController?.isFocused,
-    effective: p.effectiveEditMode,
+    renderMode: p.renderMode,
   });
 
   p1.editableText = true;
@@ -260,7 +247,7 @@ const resultB = await page.evaluate(async () => {
     taFocus: p1._editController?._textarea === document.activeElement,
     taSpy: [...taSpy],
     editableText: p1.editableText,
-    canvasEditing: p1.canvasEditing,
+    renderMode: p1.renderMode,
     hasController: !!p1._editController,
   };
   if (!em.focusedController) {
@@ -378,43 +365,29 @@ check('2d. 재부착 후 컨트롤러 재생성', result.remounted.hasController
   `hasController=${result.remounted.hasController}`);
 check('2e. 커서 복원 (offset=7)', result.remountedCursorRestored,
   `savedOffset=${result.park.savedOffset}`);
-// A3~A5: 편집 표면 계약은 상수(DEFAULT_CANVAS_EDITING)로 분기한다.
-// canvas 편집 모드(true): 포커스 진입 → canvas 유지, blur → canvas 유지.
-// 레거시 하이브리드(false): 포커스 진입 → 즉시 DOM 복귀, blur → canvas 복귀.
-const canvasEditing = resultB.ceProbe?.canvasEditing ?? false;
-if (canvasEditing) {
-  check('3. 재부착 문단 포커스 → canvas 유지 (canvas 편집 계약)',
-    result.refocused.focused && result.refocused.hasCanvasEl && !result.refocused.hasColumnEl,
-    JSON.stringify(result.refocused));
-  check('4. 재부착 문단 타이핑 커밋 (canvas 표면)',
-    result.typed.surface === 'canvas' && result.typed.committed,
-    JSON.stringify(result.typed));
-  check('5. blur → canvas 유지', result.afterBlur.hasCanvasEl && !result.afterBlur.hasColumnEl,
-    JSON.stringify(result.afterBlur));
-} else {
-  check('3. 재부착 문단 포커스 → 즉시 DOM 복귀 (레거시 하이브리드 계약)',
-    result.refocused.focused && result.refocused.hasColumnEl && !result.refocused.hasCanvasEl,
-    JSON.stringify(result.refocused));
-  check('4. 재부착 문단 타이핑 커밋 (DOM 표면)',
-    result.typed.surface === 'dom' && result.typed.committed,
-    JSON.stringify(result.typed));
-  check('5. blur → canvas 복귀', result.afterBlur.hasCanvasEl && !result.afterBlur.hasColumnEl,
-    JSON.stringify(result.afterBlur));
-}
+// 3~5: 편집 표면은 renderMode를 따른다 — canvas 빌드면 전 과정(canvas 유지).
+check('3. 재부착 문단 포커스 → canvas 유지 (canvas 편집 계약)',
+  result.refocused.focused && result.refocused.hasCanvasEl && !result.refocused.hasColumnEl,
+  JSON.stringify(result.refocused));
+check('4. 재부착 문단 타이핑 커밋 (canvas 표면)',
+  result.typed.surface === 'canvas' && result.typed.committed,
+  JSON.stringify(result.typed));
+check('5. blur → canvas 유지', result.afterBlur.hasCanvasEl && !result.afterBlur.hasColumnEl,
+  JSON.stringify(result.afterBlur));
 
-// 시나리오 B: canvas 편집 모드 (상수 DEFAULT_CANVAS_EDITING=true — 포커스 문단도 canvas로 편집)
-// 레거시 상수(false) 빌드에서는 resultB가 ceProbe만 채우고 조기 반환한다 —
-// B 검증은 상수 true 빌드에서만 의미가 있다.
-check('B0. 상수 프로브 (canvasEditing=true)', resultB.ceProbe?.canvasEditing === true
-  && resultB.ceProbe?.effective === 'canvas', JSON.stringify(resultB.ceProbe));
-if (resultB.ceProbe?.canvasEditing) {
+// 시나리오 B: canvas 편집 상세 (렌더 모드 = 편집 표면 계약 — 포커스 문단도 canvas로 편집).
+// resultB는 renderMode 프로브로 조기 반환할 수 있다.
+check('B0. 렌더 모드 프로브 (renderMode === canvas)',
+  resultB.ceProbe?.renderMode === 'canvas',
+  JSON.stringify(resultB.ceProbe));
+if (resultB.ceProbe?.renderMode === 'canvas') {
   check('B0b. 초기 canvas 렌더',
-    resultB.initial.hasCanvasEl && !resultB.initial.hasColumnEl && resultB.initial.effective === 'canvas',
+    resultB.initial.hasCanvasEl && !resultB.initial.hasColumnEl && resultB.initial.renderMode === 'canvas',
     JSON.stringify(resultB.initial));
   check('B0d. 컨트롤러 등록 (manager 동일성)', resultB.registerDebug?.sameManager === true && resultB.registerDebug?.regdInEm === true,
     JSON.stringify(resultB.registerDebug));
   check('B1. 포커스 진입 → canvas 유지 (DOM 복귀 없음)',
-    resultB.focused.focused && resultB.focused.hasCanvasEl && !resultB.focused.hasColumnEl && resultB.focused.effective === 'canvas',
+    resultB.focused.focused && resultB.focused.hasCanvasEl && !resultB.focused.hasColumnEl && resultB.focused.renderMode === 'canvas',
     JSON.stringify(resultB.focused));
   check('B1d. 포커스 디버그 (관문 수렴)', resultB.focusDebug?.emCtrl === true, JSON.stringify(resultB.focusDebug));
   check('B2. 타이핑 → 엔진 커밋 + canvas 유지 + 커서 표시',

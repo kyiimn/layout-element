@@ -102,7 +102,7 @@ const r = await page.evaluate(async () => {
    * 렌더 표면 가시 텍스트 — 표면 무관 측정 (렌더 모드 무관 판정 원칙).
    * dom 모드: 컬럼 span 트리 직독. canvas 모드: x-layout-canvas의 a11y
    * 히든 텍스트 레이어(paint가 drawList에서 갱신 — TEXT_ENGINE.md §28.1).
-   * canvas 편집 모드(DEFAULT_CANVAS_EDITING=true)에서 포커스 문단도 canvas라
+   * canvas 편집 모드(renderMode='canvas' 기본)에서 포커스 문단도 canvas라
    * span 트리 직독은 공허한 ''를 반환한다 — 이 함수가 표면 분기를 소유한다.
    */
   const domText = () => {

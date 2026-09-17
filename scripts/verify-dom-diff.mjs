@@ -96,10 +96,10 @@ const r = await page.evaluate(async () => {
   const engine = p.engine;
   em.textEditMode = true;
   // 이 검증기는 **DOM span 트리 diff 렌더 경로 전용**이다 — canvas 편집 모드
-  // (DEFAULT_CANVAS_EDITING=true)에서 포커스 문단도 canvas가 되는 기본 계약은
+  // (renderMode='canvas' 기본)에서 포커스 문단도 canvas가 되는 기본 계약은
   // 이 검증기의 대상이 아니다. fixture를 dom 렌더 모드로 핀 고정해 DOM diff
-  // 경로 자체를 계속 검증한다 (renderMode='dom'이면 하이브리드 게이트와 무관히
-  // effectiveEditMode가 'dom' — RULES.md DOM 상시 참조 구현 계약의 검증 표면).
+  // 경로 자체를 계속 검증한다 (renderMode='dom'이면 편집 표면도 'dom' —
+  // RULES.md DOM 상시 참조 구현 계약의 검증 표면).
   p.renderMode = 'dom';
   p.editableText = true;
   await new Promise(r => setTimeout(r, 200));

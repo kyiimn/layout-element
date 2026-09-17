@@ -105,7 +105,7 @@ const r = await page.evaluate(async () => {
 
   /**
    * 렌더 스냅샷 — 표면 무관 측정 (렌더 모드 무관 판정 원칙).
-   * canvas 편집 모드(DEFAULT_CANVAS_EDITING=true)에서 포커스 문단도 canvas라
+   * canvas 편집 모드(renderMode='canvas' 기본)에서 포커스 문단도 canvas라
    * span 트리가 없다 — canvas 모드는 drawList 글자 시퀀스(a11y 텍스트)를
    * 스냅샷으로 쓴다. prefix 캐시 경로 === 전체 재래핑 비교는 양변이 동일
    * 측정 함수면 표면이 무엇이든 성립한다.
