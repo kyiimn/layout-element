@@ -145,6 +145,24 @@ export type PrintPostData<T = BoxData | ImageData | ParagraphData | TableData | 
   rect: PrintPostDataRect;
 
   /**
+   * 이 요소의 유효 누적 회전 각도 (도, `[-180, 180)`) —
+   * 조상 박스들의 `rotation` 합(Σθ) + 자기 자신의 회전 (box인 경우).
+   *
+   * **계약 (docs/BOX_ROTATION.md §3.1)**:
+   * - **omit-when-zero**: 체인 전체의 Σθ가 0이면 이 필드는 **생략**된다
+   *   (`undefined`) — `rotation: 0`을 채우면 기존 비회전 문서의 print
+   *   스냅샷 byte-identity가 깨진다. 소비자는 필드 존재 여부로 회전 존재를 판정한다.
+   * - 회전이 존재하면 `rect.x`/`rect.y`는 **변환 적용 좌표**(T·로컬 원점)로
+   *   전환되고, `width`/`height`는 로컬 크기(회전이 크기를 바꾸지 않음)를 유지한다.
+   * - 재구성 공식: `p_page = (rect.x, rect.y) + R(rotation) · p_local` —
+   *   쿼드는 `P, P+R(θ)(w,0), P+R(θ)(w,h), P+R(θ)(0,h)`와 동치
+   *   ("최종 위치에서 자기 중심 회전"). PDF는 `cm`/`Tm` 회전 행렬로 직접 대응.
+   * - `chars[].rect`도 같은 프레임의 변환 좌표이며, 글자 각도는 이 엔트리의
+   *   `rotation`을 상속한다.
+   */
+  rotation?: number;
+
+  /**
    * 렌더링된 글자별 정보 배열.
    * `data.type === 'paragraph'`인 경우에만 사용한다.
    * box/image/table/tr/td는 이 필드를 생략한다.

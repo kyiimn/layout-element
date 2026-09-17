@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rotation Edit Verify — 단계 4</title>
+  <style>
+    body { margin: 0; padding: 20px; background: #fff; }
+    #stage { position: relative; width: 900px; }
+  </style>
+</head>
+<body>
+  <div id="stage"></div>
+  <script type="module">
+    import "/src/index.ts";
+    import { ColorRegistry } from "/src/resource/color-registry";
+    import { FontLoader } from "/src/resource/font-loader";
+
+    (async () => {
+      await ColorRegistry.getInstance().init();
+      await FontLoader.getInstance().init();
+
+      const stage = document.getElementById('stage');
+      const page = document.createElement('x-layout-page');
+      page.id = 'page';
+      stage.appendChild(page);
+
+      page.data = {
+        id: 'page',
+        width: 210, height: 297, columns: 1, gap: 0,
+        paragraphStyle: { lineGap: 1.2 },
+        textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },
+        children: [
+          {
+            type: 'box', id: 'rotbox', position: 'absolute',
+            left: 40, top: 40, width: 120, height: 100, zIndex: 1,
+            children: {
+              id: 'para-1', type: 'paragraph',
+              content: '가나다라마바사아자차카타파하가나다라마바사아자차카타파하가나다라마바사아자차카타파하가나다라마바사아자차카타파하',
+              column: 1, gap: 0,
+              paragraphStyle: {}, textStyle: {},
+            },
+          },
+          {
+            type: 'box', id: 'plainbox', position: 'absolute',
+            left: 20, top: 160, width: 120, height: 40, zIndex: 1,
+            children: {
+              id: 'para-2', type: 'paragraph',
+              content: '비회전 문단 — 회귀 기준선',
+              column: 1, gap: 0,
+              paragraphStyle: {}, textStyle: {},
+            },
+          },
+        ],
+      };
+      window.rotEditReady = true;
+    })();
+  </script>
+</body>
+</html>

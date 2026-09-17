@@ -227,6 +227,9 @@ static createOrphan(data: BoxData): BoxEngine  // 부모 없이 생성. appendCh
 | `absWidth` | `number` | 절대 너비 (mm) |
 | `absHeight` | `number` | 절대 높이 (mm) |
 | `absRect` | `AbsRect` | `{ absLeft, absTop, absWidth, absHeight }` |
+| `rotation` | `number \| undefined` | 박스 회전 각도 (도, 반시계 +). `undefined` = 회전 없음. omit-when-zero 규약 — 0 저장 금지 (`BOX_ROTATION.md` §8) |
+| `absTransform` | `AbsTransform` | 박스-로컬→P 아핀 변환 (`BOX_ROTATION.md` §2.1). 입력은 **자기 박스 로컬 좌표**(자기 absRect 원점 기준). 재귀 합성 `T_parent ∘ Translate(rel) ∘ Spin(W/2,H/2)` |
+| `absTransformS` | `AbsTransform` | S(지면 절대)→P 아핀 — absTransform의 승격 뷰 (§2.2). 지면 절대 좌표를 소비하는 경계 API는 반드시 이 게터를 사용한다 |
 | `contentType` | `BoxContentType` | `'image'` / `'paragraph'` / `'table'` / `null` |
 | `contentElement` | `ImageEngine \| ParagraphEngine \| TableEngine \| null` | 최深 콘텐츠 엔진 |
 | `overlayElements` | `BoxEngine[]` | 오버레이 박스 엔진 배열 |
@@ -434,6 +437,7 @@ interface ParagraphEngineData {
   inheritStyle: InheritStyle      // 부모에서 상속된 스타일 + 부모 치수
   overlayEngines: BoxEngine[]
   parentAbsRect: AbsRect
+  absTransform?: AbsTransform     // 소유 박스의 S(지면 절대)→P 아핀 (BOX_ROTATION.md §2.2 승격 계약). undefined = 회전 없음
   resources: EngineResources
   parentBox?: BoxEngine           // 부모 박스 엔진. 테이블 셀 내부 column/gap 보정용
 }
@@ -453,7 +457,7 @@ static createOrphan(content: string | (string | TextInlineData)[], resources: En
 | `layoutStructure` | `(): void` | 단락 구조 레이아웃 |
 | `layoutText` | `(): void` | 텍스트 컬럼 래핑 실행 |
 | `resetIncrementalState` | `(): void` | 스켈레톤 캐시 초기화 |
-| `updateOverlayContext` | `(overlayEngines, parentAbsRect, inheritStyle): void` | 오버랩 문맥 경량 갱신 (`_layoutCache` 보존) |
+| `updateOverlayContext` | `(overlayEngines, parentAbsRect, inheritStyle, absTransform?): void` | 오버랩 문맥 경량 갱신 (`_layoutCache` 보존). 4번째 인자는 승격된 S-abs 아핀 — 생략 시 기존 값 유지 (회전 0 문서 무영향) |
 | `genColumnStyle` | `(idx: number): Partial<CSSStyleDeclaration>` | 컬럼 CSS 스타일 생성 |
 | `genLineStyle` | `(columnIndex?, lineIndex?): Partial<CSSStyleDeclaration>` | 라인 CSS 스타일 |
 | `genPartStyle` | `(): Partial<CSSStyleDeclaration>` | 파트 CSS 스타일 |
@@ -594,6 +598,8 @@ static createOrphan(data: TableData): TableEngine  // 부모 없이 생성. appe
 | 멤버 | 타입 | 설명 |
 |------|------|------|
 | `absRect` | `AbsRect` | 셀 절대 rect. `TableEngine.layout()`에서 `parentAbsRect`를 설정하면 페이지 기준 절대 좌표, 미설정 시 테이블 상대 좌표 |
+| `absTransform` | `AbsTransform` | 셀 프레임(셀 absRect 원점 기준)→P 아핀 — `T_S(소유 박스) ∘ Translate(cellRect.origin)`. 셀 내부 박스의 rel 좌표가 셀 absRect 원점 기준이므로 같은 프레임의 위임이 필요 (`BOX_ROTATION.md` §2.2) |
+| `absTransformS` | `AbsTransform` | S(지면 절대)→P 아핀 — 소유 박스 absTransformS 위임. 셀 absRect 등 절대 좌표의 변환에 소비 |
 | `isDocument` | `false` | 셀 식별 |
 | `gridCalculator` | `GridCalculatorEngine \| null` | 셀 단일 컬럼 그리드 계산기 |
 | `overlayElements` | `[]` | 셀은 오버레이 없음 |

@@ -1,7 +1,7 @@
 import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_TYPE_LABEL, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT } from "@/constants";
 import { ColorRegistry } from "@/resource";
 import { InheritStyle, BoxData, ParagraphData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, BoxPosition, BoxBorderStyle, BoxRole } from "@/types";
-import { genUUID } from "@/utils";
+import { genUUID, applyHostTransform } from "@/utils";
 import { checkOverlapMm } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutPageElement } from "./page.element";
@@ -62,6 +62,8 @@ export class LayoutBoxElement extends HTMLElement {
   private _priority?: number;
   private _lock: boolean = false;
   private _editableLayout: boolean = false;
+  /** 박스 회전 각도 (도, 반시계 +). `undefined` = 회전 없음 (omit-when-zero 규약). */
+  private _rotation?: number;
 
   private _savedColumns: number | number[] = 1;
   private _savedGap: number | number[] = 0;
@@ -231,6 +233,7 @@ export class LayoutBoxElement extends HTMLElement {
       groupMember: this._groupMember,
       priority: this._priority,
       lock: this._lock || undefined,
+      rotation: this._rotation,
     };
 
     const found = this.id ? parentEngine.findBoxEngineById(this.id) : undefined;
@@ -445,6 +448,9 @@ export class LayoutBoxElement extends HTMLElement {
       styleEl.sheet.insertRule('@media screen { .resize-handle { position: absolute; width: 8px; height: 8px; background: white; border: 1px solid #4a90d9; border-radius: 50%; z-index: ' + Z_INDEX_RESIZE_HANDLE + '; pointer-events: auto; display: none; } }', 6);
       styleEl.sheet.insertRule('@media screen { :host([editable-layout][selected]) .resize-handle { display: block; } }', 7);
       styleEl.sheet.insertRule('@media screen { :host([td-static]) .resize-handle { display: none !important; } }', 8);
+      // 회전 박스 v1 가드 (BOX_ROTATION.md §6.2): 리사이즈 핸들은 축정렬 좌표계를
+      // 전제하므로 회전 ≠ 0이면 비활성.
+      styleEl.sheet.insertRule('@media screen { :host([rotated]) .resize-handle { display: none !important; } }', 8);
       styleEl.sheet.insertRule('@media screen { :host([td-static][hovered]) { outline: #4a90d9 solid 1px !important; outline-offset: -1px !important; box-shadow: none !important; } }', 9);
       styleEl.sheet.insertRule('@media screen { :host([td-static][selected]) { outline: red solid 1px !important; outline-offset: -1px !important; box-shadow: none !important; } }', 10);
       styleEl.sheet.insertRule('@media screen { :host([td-static][content-type-null][selected]) { outline: red solid 3px !important; outline-offset: -2px !important; box-shadow: none !important; } }', 11);
@@ -519,12 +525,24 @@ export class LayoutBoxElement extends HTMLElement {
         top: styleTop,
         width: styleWidth,
         zIndex: `${this.zIndex}`,
+        transformOrigin: 'center center',
         backgroundColor: this._backgroundColor
           ? colorRegistry.getCSSColor(this._backgroundColor) +
           colorRegistry.getOpacityHex(this._backgroundOpacity ?? 1)
           : 'transparent',
       }
     );
+
+    // 회전 표시 (BOX_ROTATION.md §5) — host에 자기 중심 회전. transform-origin은
+    // 박스 중심(border-box). 자식(문단/컬럼/라인/스팬/커서)은 전부 로컬 좌표라
+    // 표시는 공짜 회전. applyHostTransform 단일 소유 — reparent 임시 병진 보존.
+    applyHostTransform(this, { rotationDeg: this._rotation ?? 0 });
+    // 회전 상태 속성 — 리사이즈 핸들 비활성 가드(§6.2)의 CSS 셀렉터 소비.
+    if (this._rotation !== undefined) {
+      this.setAttribute('rotated', '');
+    } else {
+      this.removeAttribute('rotated');
+    }
   }
 
   private _ensureResizeHandles(): void {
@@ -795,6 +813,9 @@ export class LayoutBoxElement extends HTMLElement {
       // `data.lock`을 `undefined`로 만들기 때문에, 조건부 할당을 사용하면 이전 잠금
       // 상태가 남아 선택/편집 이벤트가 비활성화되는 버그가 발생한다.
       this.lock = data.lock === true;
+      // omit-when-zero 규약 (BOX_ROTATION.md §8): 0 주입은 필드 소거.
+      // `data.rotation === undefined`도 기존 회전을 해제한다 (data setter는 전체 교체).
+      this._rotation = data.rotation === 0 || data.rotation === undefined ? undefined : data.rotation;
 
       this._left = data.left;
       this._top = data.top;
@@ -1140,6 +1161,7 @@ export class LayoutBoxElement extends HTMLElement {
       groupMember: this._groupMember,
       priority: this._priority,
       lock: this._lock || undefined,
+      rotation: this._rotation,
     };
     this._engine.data = boxData;
   }
@@ -1179,6 +1201,7 @@ export class LayoutBoxElement extends HTMLElement {
       groupMember: this._groupMember,
       priority: this.priority,
       lock: this._lock || undefined,
+      rotation: this._rotation,
     };
   }
 
@@ -1319,6 +1342,37 @@ export class LayoutBoxElement extends HTMLElement {
       this.removeAttribute('lock');
     }
     this._syncEngineBoxData();
+  }
+
+  /**
+   * 박스 회전 각도 (도, 반시계 방향 +). `undefined` = 회전 없음 (기본).
+   *
+   * setter 계약 (docs/BOX_ROTATION.md §5):
+   * - omit-when-zero — `0` 주입은 필드 소거로 정규화한다 (`rotation: 0`이
+   *   data round-trip에 고착되는 것을 방지).
+   * - `_syncEngineBoxData()`로 엔진 `rotation` 세터를 경유한다 — 엔진이
+   *   `_generation++`로 absTransform/absTransformS/오버랩 캐시를 무효화한다.
+   * - `_applyStyle()`로 host `style.transform`을 갱신한다 (`applyHostTransform`
+   *   단일 소유 경로 — reparent 임시 병진과 합성 규약).
+   * - 이 박스를 overlayElements에 포함하는 문단만 재렌더링한다 — 자기 자손은
+   *   CSS transform이 시각 전용이라 로컬 기하 불변 (§4.4).
+   *
+   * @param value - 회전 각도 (도). `0`/`undefined` = 회전 없음
+   *
+   * @example
+   * ```ts
+   * box.rotation = 10;   // 반시계 +10° (중심 기준)
+   * box.rotation = 0;    // 회전 해제 (필드 소거)
+   * ```
+   */
+  get rotation(): number | undefined { return this._rotation; }
+  set rotation(value: number | undefined) {
+    const normalized = value === 0 || value === undefined ? undefined : value;
+    if (this._rotation === normalized) return;
+    this._rotation = normalized;
+    this._syncEngineBoxData();
+    this.layout();
+    this.scheduleRerenderAffectedParagraphs();
   }
 
   get inheritStyle() { return this._inheritStyle; }

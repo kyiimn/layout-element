@@ -30,6 +30,7 @@ import type {
 import type { GridResolution } from "./table-grid-resolver";
 import type { BoxEngine } from "./box-engine";
 import type { GridCalculatorEngine } from "./grid-calculator-engine";
+import type { AbsTransform } from "./affine-transform";
 
 // 로컬에서 사용하지 않고 재내보내기만 하는 타입 (noUnusedLocals 회피)
 export type {
@@ -157,6 +158,20 @@ export type BoxContentType = "image" | "paragraph" | "table" | null;
 export interface BoxEngineParent {
   gridCalculator: GridCalculatorEngine | null;
   absRect: AbsRect;
+  /**
+   * 박스-로컬→P 아핀 변환 (docs/BOX_ROTATION.md §2) — 자식 BoxEngine.absTransform이
+   * 부모 변환 위에 자신의 로컬 변환을 합성할 때 소비한다.
+   * PageEngine은 identity (페이지는 회전하지 않음), BoxEngine은 재귀 합성,
+   * TableCellEngine은 셀 프레임(셀 absRect 원점 기준) 정렬 위임.
+   */
+  absTransform: AbsTransform;
+  /**
+   * S(지면 절대)→P 아핀 변환 — absTransform의 승격 뷰 (§2.2 소비자 계약).
+   * 지면 절대 좌표를 소비하는 경계 API(printPostData, 오버랩 쿼드)가
+   * 소비한다. PageEngine은 identity, BoxEngine은 absTransform ∘
+   * Translate(−absRect.origin), TableCellEngine은 셀 프레임 위임.
+   */
+  absTransformS: AbsTransform;
   isDocument: boolean;
   overlayElements: BoxEngine[];
   childBoxEngines: BoxEngine[];

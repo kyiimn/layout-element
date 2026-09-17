@@ -53,6 +53,8 @@ import {
   PrintPostData,
 } from "@/types";
 import type { BoxEngine } from "./box-engine";
+import type { AbsTransform } from "./affine-transform";
+import { transformShallowEqual } from "./affine-transform";
 import {
   AbsRect,
   CursorLineRange,
@@ -124,6 +126,15 @@ export interface ParagraphEngineData {
   inheritStyle: InheritStyle;
   overlayEngines: BoxEngine[];
   parentAbsRect: AbsRect;
+  /**
+   * 소유 박스의 S(지면 절대)→P 아핀 변환 (docs/BOX_ROTATION.md §2.2).
+   *
+   * 문단의 모든 소비 좌표(parentAbsRect, char rect, 라인 rect)는 지면 절대이므로
+   * 소유 박스의 **승격된** absTransformS가 주입된다 — 박스-로컬 absTransform을
+   * 절대 좌표에 적용하면 조상 병진이 이중 적용된다 (리스크 #2 계열).
+   * `undefined` = 조상에 회전 없음 — 경계 API는 항등으로 수렴 (byte-identical).
+   */
+  absTransform?: AbsTransform;
   resources: EngineResources;
   parentBox?: BoxEngine;
 }
@@ -1349,7 +1360,10 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * @returns cover 여부와 오버랩 구간 배열
    */
   private _detectOverlapWithCache(lineRectMm: MmRect): { cover: boolean; overlapParts: OverlapParts[] } {
-    const result = detectOverlapWithCache(this._data.overlayEngines, lineRectMm, this._overlayRectsMm);
+    const result = detectOverlapWithCache(this._data.overlayEngines, lineRectMm, this._overlayRectsMm, this._data.absTransform,
+      this._data.parentAbsRect
+        ? { x: this._data.parentAbsRect.absLeft, y: this._data.parentAbsRect.absTop }
+        : null);
     this._overlayRectsMm = result.rectsMm;
     return { cover: result.cover, overlapParts: result.overlapParts };
   }
@@ -3294,11 +3308,15 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * @param overlayEngines - 새 오버랩 엔진 배열
    * @param parentAbsRect - 새 부모 박스 절대 사각형
    * @param inheritStyle - 새 상속 스타일 (parentHeight/parentWidth 포함)
+   * @param absTransform - 새 소유 박스 S(지면 절대)→P 아핀 — 승격된
+   *   absTransformS 주입 (docs/BOX_ROTATION.md §2.2).
+   *   생략 시 기존 값 유지 — 회전 0 문서에서는 항상 생략된다 (기존 계약 무영향).
    */
   public updateOverlayContext(
     overlayEngines: BoxEngine[],
     parentAbsRect: AbsRect,
     inheritStyle: InheritStyle,
+    absTransform?: AbsTransform,
   ): void {
     const oldParentWidth = this._data.inheritStyle?.parentWidth;
     this._data = {
@@ -3306,6 +3324,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       overlayEngines,
       parentAbsRect,
       inheritStyle,
+      ...(absTransform !== undefined ? { absTransform } : {}),
     };
     this._inheritStyle = inheritStyle;
     this._effectivePsDirty = true;
@@ -5005,7 +5024,6 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
   /**
    * 새 `data`가 현재 `_data`와 레이아웃 입력으로 동등한지 판정한다.
-   *
    * 비교 방식은 레이아웃 입력 해시의 소비 필드 커버리지를 기준으로 한다:
    * - `content`, `overlayEngines`, `parentAbsRect`, `resources`, `parentBox`, `id`, `zIndex` — 참조 비교
    * - `column`, `gap` — `valueEqual` (number | number[] 값 비교)
@@ -5025,6 +5043,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       && next.parentBox === prev.parentBox
       && next.id === prev.id
       && next.zIndex === prev.zIndex
+      && transformShallowEqual(next.absTransform, prev.absTransform)
       && valueEqual(next.column, prev.column)
       && valueEqual(next.gap, prev.gap)
       && styleShallowEqual(next.paragraphStyle, prev.paragraphStyle)
@@ -5217,6 +5236,19 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    */
   public get fontSize(): number {
     return this.effectiveTextStyle.fontSize!;
+  }
+
+  /**
+   * 소유 박스의 S(지면 절대)→P 아핀 변환 (docs/BOX_ROTATION.md §2.2) —
+   * 주입된 승격 변환(absTransformS)을 반환한다.
+   *
+   * `undefined` = 조상에 회전 없음 — 경계 API는 항등으로 수렴
+   * (기존 비회전 문서와 byte-identical). print/경계 API가 소비한다.
+   *
+   * @returns 소유 박스의 아핀 변환, 회전 없으면 undefined
+   */
+  public get absTransform(): AbsTransform | undefined {
+    return this._data.absTransform;
   }
 
   /** 오버플로우된 문자 수 */

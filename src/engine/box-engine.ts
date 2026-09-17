@@ -26,6 +26,14 @@ import { PageEngine, generateEngineId } from "./page-engine";
 import { DEFAULT_BORDER_STYLE } from "@/constants";
 import { valueEqual } from "@/utils/value-equal";
 import { isNodeJs, decodeBase64ImageToRgbaSync } from "./image-decoder";
+import {
+  composeTransform,
+  rotationAboutCenterTransform,
+  isTranslationOnly,
+  applyTransform,
+  effectiveRotationDeg,
+  type AbsTransform,
+} from "./affine-transform";
 
 /**
  * 박스 레이아웃과 좌표를 계산하는 순수 엔진.
@@ -70,6 +78,28 @@ export class BoxEngine {
   private _absRectSelfGen: number = -1;
 
   /**
+   * 성능 캐시: absTransform (박스-로컬→P 아핀, docs/BOX_ROTATION.md §2).
+   * absRect와 동일한 generation 키 무효화에 더해, 부모 absTransform **참조
+   * 변화**도 무효화 키로 감시한다 — TableCellEngine은 소유 박스의 회전을
+   * 자기 generation에 반영하지 않으므로(위임), 조상 회전 변경은 부모의
+   * absTransform 참조 교체로만 감지 가능하다.
+   */
+  private _absTransformCache: AbsTransform | null = null;
+  private _absTransformParentGen: number = -1;
+  private _absTransformSelfGen: number = -1;
+  private _absTransformParentRef: AbsTransform | null = null;
+
+  /**
+   * 성능 캐시: absTransformS (S 지면 절대→P 아핀 — absTransform의 승격
+   * 뷰, docs/BOX_ROTATION.md §2.2 소비자 계약). 캐시 무효화는 absTransform
+   * 캐시와 동일 키(own/parent gen + 부모 참조) + 자신의 absRect 참조.
+   */
+  private _absTransformSCache: AbsTransform | null = null;
+  private _absTransformSSelfGen: number = -1;
+  private _absTransformSRectRef: AbsRect | null = null;
+  private _absTransformSBaseRef: AbsTransform | null = null;
+
+  /**
    * 성능 캐시: overlayElements.
    * 자기 generation, 부모 generation, 형제 박스 generation 합계, 부모 overlayElements 배열 참조 기반 무효화.
    * 형제 generation 합계는 O(N)이지만 overlayElements 자체가 O(N)이므로
@@ -107,7 +137,7 @@ export class BoxEngine {
   }
 
   private constructor(data: BoxData, parent: BoxEngineParent) {
-    this._data = data;
+    this._data = this._normalizeRotation(data);
     this._parent = parent;
   }
 
@@ -129,11 +159,31 @@ export class BoxEngine {
       old.height !== d.height ||
       (old.position ?? 'static') !== (d.position ?? 'static') ||
       old.zIndex !== d.zIndex ||
-      old.role !== d.role;
-    this._data = d;
+      old.role !== d.role ||
+      (old.rotation ?? 0) !== (d.rotation ?? 0);
+    // omit-when-zero 규약 (docs/BOX_ROTATION.md §8): 회전 0은 필드 소거로
+    // 정규화한다 — `rotation: 0`이 data round-trip에 영구 고착되는 것을 방지.
+    // `undefined` 주입도 소거한다 — `{ rotation: undefined }` 스프레드는
+    // 키가 존재하게 만들어 (in 연산자 참) round-trip byte-identity가 깨진다.
+    this._data = this._normalizeRotation(d);
     if (cacheInvalidating) {
       this._generation++;
     }
+  }
+
+  /** rotation이 0 또는 undefined인 경우 필드를 소거한다 (omit-when-zero 규약). */
+  private _normalizeRotation(d: BoxData): BoxData {
+    if (d.rotation === undefined) {
+      const { rotation: _removed, ...rest } = d;
+      return 'rotation' in d ? rest : d;
+    }
+    if (d.rotation === 0) return this._omitRotation(d);
+    return d;
+  }
+
+  private _omitRotation(d: BoxData): BoxData {
+    const { rotation: _removed, ...rest } = d;
+    return rest;
   }
 
   /** 현재 박스 데이터 */
@@ -297,6 +347,29 @@ export class BoxEngine {
     this._data = { ...this._data, zIndex: value };
     this._generation++;
     this._dirty = true;
+  }
+
+  /**
+   * 박스 회전 각도 (도, 반시계 방향 +). `undefined` = 회전 없음.
+   *
+   * omit-when-zero 규약(BOX_ROTATION.md §8): 회전이 없어질 때 `0`을
+   * 저장하지 않고 필드를 소거한다 — `extractData` round-trip이
+   * `rotation: 0`을 영구 고착시키는 것을 방지한다.
+   *
+   * `_generation++`로 absRect/absTransform/overlayElements 캐시를 무효화하고
+   * `_dirty`를 세운다 (개별 setter 공통 계약 — layout() 시점 원자 반영).
+   */
+  set rotation(value: number | undefined) {
+    const normalized = value === 0 ? undefined : value;
+    if ((this._data.rotation ?? undefined) === normalized) return;
+    this._data = { ...this._data, rotation: normalized };
+    this._generation++;
+    this._dirty = true;
+  }
+
+  /** 회전 각도 (도). `undefined` = 회전 없음 (기본). */
+  get rotation(): number | undefined {
+    return this._data.rotation;
   }
 
   set role(value: BoxRole) {
@@ -571,6 +644,141 @@ export class BoxEngine {
   }
 
   /**
+   * S→P 아핀 변환 (docs/BOX_ROTATION.md §2.1).
+   *
+   * 스켈레톤 지면 절대 공간(S)을 회전이 실제 적용된 최종 지면 공간(P)으로
+   * 사상한다. 재귀 공식:
+   * ```
+   * T_box = T_parent ∘ Translate(relLeft, relTop) ∘ RotateAboutCenter(θ, W/2, H/2)
+   * T_page = identity
+   * ```
+   *
+   * - **앵커는 `relLeft`/`relTop`(부모 로컬)** — `absLeft`(지면 절대)를 앵커로
+   *   쓰면 조상 병진이 이중 적용된다 (Oracle 반례: 정답 (180,120) vs 오류 (80,220)).
+   * - θ=0이면 `RotateAboutCenter`가 항등이므로 `T = Translate(absLeft, absTop)` —
+   *   기존 병진 체인과 정확히 수렴 (구조적 byte-identity).
+   * - `relLeft/relTop`은 기존 게터를 재사용한다 (static: 그리드 컬럼 좌표,
+   *   absolute: `paddingLeft + left` 자체패딩 퀴크 포함).
+   * - 회전 중심은 border-box 중심(W/2, H/2).
+   *
+   * 메모이제이션: absRect와 동일한 generation 키(own + parent gen).
+   *
+   * @returns S→P 아핀 변환
+   *
+   * @example
+   * ```ts
+   * // 90° 회전된 부모의 자식 중심은 공전한다:
+   * const p = applyTransform(childBox.absTransform, childBox.absLeft, childBox.absTop);
+   * ```
+   */
+  /**
+   * 박스-로컬→P 아핀 변환 (docs/BOX_ROTATION.md §2.1).
+   *
+   * 스켈레톤 공간에서 자기 박스 로컬(= 자기 absRect 원점 기준) 좌표를
+   * 회전이 실제 적용된 최종 지면 공간(P)으로 사상한다. 재귀 공식:
+   * ```
+   * T_box = T_parent ∘ Translate(relLeft, relTop) ∘ RotateAboutCenter(θ, W/2, H/2)
+   * T_page = identity
+   * ```
+   *
+   * - **입력은 자기 박스-로컬 좌표**(자기 absRect 원점 기준, Oracle 반례에서
+   *   검증된 프레임) — 자식 박스가 부모 프레임 안에서 자신의 로컬 변환을
+   *   합성하는 표준 변환 계층 구조다.
+   * - **앵커는 `relLeft/relTop`(부모 로컬)** — Oracle 반례(B 중심 (180,120))가
+   *   이 앵커로만 해소된다. absLeft(지면 절대) 앵커는 조상 병진을 이중 적용해
+   *   (80,220)을 낳는다 (리스크 레지스터 #2 — 절대 금지).
+   * - θ=0이면 `T = Translate(relLeft, relTop)` — 부모가 병진만이면
+   *   `Translate(absLeft, absTop)`과 동치 (기존 체인 수렴).
+   * - 회전 중심은 박스 로컬 border-box 중심(W/2, H/2).
+   * - **지면 절대 좌표를 소비하는 경계 API는 `absTransformS` 게터를
+   *   소비한다** (§2.2 승격 계약 — 절대 좌표에 이 게터를 적용하면
+   *   조상 병진 이중 적용).
+   *
+   * 메모이제이션: absRect와 동일한 generation 키(own + parent gen).
+   *
+   * @returns 박스-로컬→P 아핀 변환
+   *
+   * @example
+   * ```ts
+   * // 회전 부모의 자식 중심은 공전한다 (B 로컬 중심 입력):
+   * const c = { x: child.absWidth / 2, y: child.absHeight / 2 };
+   * const p = applyTransform(child.absTransform, c.x, c.y);
+   * ```
+   */
+  get absTransform(): AbsTransform {
+    const parentGen = this._parent.generation;
+    const parentTransform = this._parent.absTransform;
+    if (this._absTransformCache !== null
+      && this._absTransformParentGen === parentGen
+      && this._absTransformSelfGen === this._generation
+      && this._absTransformParentRef === parentTransform) {
+      return this._absTransformCache;
+    }
+
+    const rotation = this._data.rotation ?? 0;
+    const spin = rotation === 0
+      ? { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }
+      : rotationAboutCenterTransform(rotation, this.absWidth / 2, this.absHeight / 2);
+    const translate = { a: 1, b: 0, c: 0, d: 1, e: this.relLeft, f: this.relTop };
+    const local = composeTransform(translate, spin);
+    const result = composeTransform(parentTransform, local);
+
+    this._absTransformCache = result;
+    this._absTransformParentGen = parentGen;
+    this._absTransformSelfGen = this._generation;
+    this._absTransformParentRef = parentTransform;
+    return result;
+  }
+
+  /**
+   * S(지면 절대)→P 아핀 변환 — absTransform의 승격 뷰 (docs/BOX_ROTATION.md §2.2).
+   *
+   * `T_S = absTransform ∘ Translate(−absLeft, −absTop)` — 자기 absRect 원점을
+   * 지면 절대 좌표계의 원점으로 승격한다. **지면 절대 좌표(printPostData char
+   * rect, absRect, displayRect 등 스켈레톤 절대 mm)를 소비하는 모든 경계
+   * API는 이 게터를 소비한다.** `absTransform`(박스-로컬 입력)을 절대 좌표에
+   * 직접 적용하면 조상 병진이 이중 적용된다 (리스크 레지스터 #2 계열).
+   *
+   * - 회전 0 박스: `T_S = identity` — 기존 절대 좌표 경로와 수렴.
+   * - 문단/이미지/테이블 주입(`_buildParagraphEngine`/`_buildImageEngine`)과
+   *   `rotatedAabbOf()`가 소비한다.
+   *
+   * 메모이제이션: absTransform 캐시 참조 + absRect 참조 + own generation 키.
+   *
+   * @returns S 지면 절대→P 아핀 변환
+   *
+   * @example
+   * ```ts
+   * // 지면 절대 char rect를 최종 지면 좌표로 변환:
+   * const p = applyTransform(box.absTransformS, charXMm, charYMm);
+   * ```
+   */
+  get absTransformS(): AbsTransform {
+    const base = this.absTransform;
+    const rect = this.absRect;
+    if (this._absTransformSCache !== null
+      && this._absTransformSSelfGen === this._generation
+      && this._absTransformSRectRef === rect
+      && this._absTransformSBaseRef === base) {
+      return this._absTransformSCache;
+    }
+
+    // T_S = T_box ∘ Translate(−absLeft, −absTop) — 절대 좌표 → 박스 로컬로
+    // 강등 후 T_box 적용. 병진만으로 구성되므로 합성은 정확히 한 번.
+    const result = composeTransform(base, {
+      a: 1, b: 0, c: 0, d: 1,
+      e: -rect.absLeft,
+      f: -rect.absTop,
+    });
+
+    this._absTransformSCache = result;
+    this._absTransformSSelfGen = this._generation;
+    this._absTransformSRectRef = rect;
+    this._absTransformSBaseRef = base;
+    return result;
+  }
+
+  /**
    * 콘텐츠 영역의 절대 사각형 (mm).
    * padding을 제외한 영역으로, 자식 image/paragraph가 차지하는 실제 영역.
    * `LayoutImageElement.absLeft/absTop/absWidth/absHeight`와 동일 공식.
@@ -643,7 +851,7 @@ export class BoxEngine {
 
     const list: BoxEngine[] = [];
     if (parentOverlay) {
-      list.push(...parentOverlay.filter(e => checkOverlapMm(e.absRect, this.absRect)));
+      list.push(...parentOverlay.filter(e => checkOverlapMm(e.rotatedAabbOf(), this.rotatedAabbOf())));
     }
 
     const self = this;
@@ -664,7 +872,7 @@ export class BoxEngine {
       }
       return true;
     });
-    overlay = overlay.filter(e => checkOverlapMm(e.absRect, this.absRect));
+    overlay = overlay.filter(e => checkOverlapMm(e.rotatedAabbOf(), this.rotatedAabbOf()));
 
     list.push(...overlay);
 
@@ -674,6 +882,45 @@ export class BoxEngine {
     this._overlaySiblingGenSum = siblingGenSum;
     this._overlayParentOverlayRef = parentOverlay;
     return list;
+  }
+
+  /**
+   * 이 박스의 회전 쿼드 AABB — 오버랩 페어 선택 필터(§4.3)가 소비한다.
+   *
+   * 스켈레톤 absRect AABB는 회전 시 **과소 포함**(회피 누락)이므로
+   * 쿼드 AABB를 사용한다. 쿼드는 박스-로컬 코너 (0,0)~(W,H)를 absTransform으로
+   * 변환한 P 공간 좌표다 — 절대 absRect에 absTransform을 적용하면 조상 병진이
+   * 이중 적용된다 (리스크 #2 계열 — absTransformS 승격 계약 위반).
+   * 회전 0이면 absRect와 동일 값 (byte-identical).
+   *
+   * @returns P 공간 쿼드 AABB
+   *
+   * @example
+   * ```ts
+   * checkOverlapMm(a.rotatedAabbOf(), b.rotatedAabbOf());
+   * ```
+   */
+  rotatedAabbOf(): AbsRect {
+    const t = this.absTransform;
+    const w = this.absRect.absWidth;
+    const h = this.absRect.absHeight;
+    const corners = [
+      applyTransform(t, 0, 0),
+      applyTransform(t, w, 0),
+      applyTransform(t, w, h),
+      applyTransform(t, 0, h),
+    ];
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const p of corners) {
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+    }
+    return { absLeft: minX, absTop: minY, absWidth: maxX - minX, absHeight: maxY - minY };
   }
 
   /**
@@ -804,6 +1051,16 @@ export class BoxEngine {
     const colorRegistry = doc?._colorRegistry;
 
     const rect = this.absRect;
+    const selfTransform = this.absTransform;
+    const rotated = !isTranslationOnly(selfTransform);
+    // 계약 (docs/BOX_ROTATION.md §3.1): 회전이 있으면 rect.x/y = T·로컬 (0,0)
+    // — 박스 로컬 원점의 P 좌표. absTransform은 박스-로컬 입력이므로 (0,0)을
+    // 적용한다 (absRect 절대 원점을 적용하면 조상 병진 이중 적용).
+    // 회전 없으면 기존 절대 원점 (byte-identical).
+    const entryOrigin = rotated
+      ? applyTransform(selfTransform, 0, 0)
+      : { x: rect.absLeft, y: rect.absTop };
+    const selfRotation = rotated ? effectiveRotationDeg(selfTransform) : undefined;
     data.push({
       color: this._data.borderColor && colorRegistry
         ? colorRegistry.get(this._data.borderColor)
@@ -814,11 +1071,14 @@ export class BoxEngine {
       backgroundOpacity: this._data.backgroundOpacity ?? 1,
       data: this.extractData,
       rect: {
-        x: rect.absLeft,
-        y: rect.absTop,
+        x: entryOrigin.x,
+        y: entryOrigin.y,
         width: rect.absWidth,
         height: rect.absHeight,
       },
+      ...(selfRotation !== undefined && Math.abs(selfRotation) >= 1e-9
+        ? { rotation: selfRotation }
+        : {}),
     });
 
     const sorted = [...this._childEngines].sort((a, b) => {
@@ -1217,6 +1477,10 @@ export class BoxEngine {
     const gap = paraData.gap ?? gc.gaps;
 
     const overlayEngines = this.overlayElements;
+    // 문단 소비 좌표(parentAbsRect, char rect 등)는 지면 절대이므로 문단에는
+    // 승격된 S-abs→P 변환을 주입한다 (docs/BOX_ROTATION.md §2.2 —
+    // T_para = T_box ∘ Translate(−parentAbsRect.origin)).
+    const parentAbsTransform = this.absTransformS;
 
     const newInheritStyle = {
       ...inheritStyle,
@@ -1241,7 +1505,7 @@ export class BoxEngine {
         oldData.inheritStyle.parentHeight === newInheritStyle.parentHeight;
 
       if (structureUnchanged) {
-        pe.updateOverlayContext(overlayEngines, parentAbsRect, newInheritStyle);
+        pe.updateOverlayContext(overlayEngines, parentAbsRect, newInheritStyle, parentAbsTransform);
       } else {
         pe.data = {
           id: paraData.id,
@@ -1258,6 +1522,7 @@ export class BoxEngine {
           inheritStyle: newInheritStyle,
           overlayEngines,
           parentAbsRect,
+          absTransform: parentAbsTransform,
           resources,
           parentBox: this,
         };
@@ -1278,6 +1543,7 @@ export class BoxEngine {
       inheritStyle: newInheritStyle,
       overlayEngines,
       parentAbsRect,
+      absTransform: parentAbsTransform,
       resources,
       parentBox: this,
     };
@@ -1299,6 +1565,9 @@ export class BoxEngine {
       imgData = { ...imgData, id: generateEngineId() };
     }
     const contentAbsRect = this.contentAbsRect;
+    // 이미지 소비 좌표(contentAbsRect, displayRect)는 지면 절대이므로
+    // 승격된 S-abs→P 변환을 주입한다 (docs/BOX_ROTATION.md §2.2).
+    const parentAbsTransform = this.absTransformS;
 
     const existing = this._childEngines.find(e => e instanceof ImageEngine)
       ?? prevContentEngines.find(e => e instanceof ImageEngine);
@@ -1322,6 +1591,7 @@ export class BoxEngine {
       imgEngine.id = imgData.id;
       imgEngine.zIndex = imgData.zIndex;
       imgEngine.contentAbsRect = contentAbsRect;
+      imgEngine.absTransform = parentAbsTransform;
       if (preservedRgba) {
         imgEngine.rgbaData = preservedRgba;
       } else {
@@ -1347,6 +1617,7 @@ export class BoxEngine {
     newEngine.id = imgData.id;
     newEngine.zIndex = imgData.zIndex;
     newEngine.contentAbsRect = contentAbsRect;
+    newEngine.absTransform = parentAbsTransform;
     newEngine.rgbaData = this._decodeRgbaIfNode(imgData.url);
     newEngine.layout();
     return newEngine;

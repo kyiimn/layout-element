@@ -542,6 +542,10 @@ export class LayoutSelectionController {
     for (const box of allBoxes) {
       if (!(box instanceof LayoutBoxElement)) continue;
       if (!manager.isBoxSelectable(box)) continue;
+      // 회전 박스 v1 가드 (BOX_ROTATION.md §6.2): 마키 선택 대상에서 제외 —
+      // 마키는 viewport rect 축정렬 교차만 판정하므로 회전 박스의 선택이
+      // 레이아웃 조작(reparent 등)로 이어지면 좌표계 불일치가 발생한다.
+      if (box.rotation !== undefined) continue;
       const boxRect = box.getBoundingClientRect();
       if (boxRect.width === 0 || boxRect.height === 0) continue;
       const intersects =

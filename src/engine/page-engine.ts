@@ -12,11 +12,15 @@
 
 import type { PageData, BoxData, BoxRole, InheritStyle, ParagraphStyle, TextStyle } from "@/types";
 import type { AbsRect, FontLoaderEngine, ColorRegistryEngine, BoxEngineParent } from "./types";
+import type { AbsTransform } from "./affine-transform";
 import type { PrintPostData } from "@/types";
 import { createDirtyError, removeBoxDataFromChildren } from "./types";
 import type { FlipLayoutOptions, BoxMetricsById } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { BoxEngine, type BoxBuildContext } from "./box-engine";
+
+/** 페이지의 불변 항등 변환 — absTransform 게터가 참조 안정성을 위해 재사용한다. */
+const PAGE_IDENTITY_TRANSFORM: AbsTransform = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
 import { ImageEngine } from "./image-engine";
 import { ParagraphEngine } from "./paragraph-engine";
 import { TableEngine, TableCellEngine } from "./table-engine";
@@ -332,6 +336,34 @@ export class PageEngine {
       absWidth: this.width,
       absHeight: this.height,
     };
+  }
+
+  /**
+   * S→P 아핀 변환 — 페이지는 회전하지 않으므로 항등 (docs/BOX_ROTATION.md §2).
+   * `BoxEngineParent` 인터페이스 구현.
+   *
+   * 불변 싱글턴 반환 — 자식 BoxEngine.absTransform 캐시가 부모 변환을
+   * **참조**로 감시하므로 매 조회 새 객체를 반환하면 캐시가 영구 미스로
+   * 무효화 비용을 지불한다.
+   *
+   * `absTransform`(박스-로컬 입력)과 `absTransformS`(S-abs 입력)가 동일
+   * 싱글턴을 공유한다 — 페이지는 회전하지 않으므로 두 프레임의 원점이
+   * 일치(페이지 absRect 원점은 문서 좌표계 기준)한다. 단, 페이지 absRect가
+   * 비-제로 원점을 갖는 환경(embedding)에서는 BoxEngine.absTransformS만
+   * 사용한다.
+   */
+  get absTransform(): AbsTransform {
+    return PAGE_IDENTITY_TRANSFORM;
+  }
+
+  /**
+   * S(지면 절대)→P 아핀 변환 — 페이지는 회전하지 않으므로 항등.
+   * `BoxEngineParent` 인터페이스 구현 (§2.2 승격 계약).
+   *
+   * 불변 싱글턴 — 참조 안정성(자식 캐시 감시)을 위해 재사용한다.
+   */
+  get absTransformS(): AbsTransform {
+    return PAGE_IDENTITY_TRANSFORM;
   }
 
   /** document 타입 여부 (항상 true) */
@@ -1089,6 +1121,7 @@ export class PageEngine {
                 parentHeight: be.absHeight,
                 parentWidth: be.absWidth,
               },
+              be.absTransformS,
             );
             ce.layoutText();
           } else if (!ce.hasLayoutCache) {

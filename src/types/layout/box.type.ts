@@ -171,6 +171,30 @@ export type BoxData = {
    */
   lock?: boolean;
 
+  /**
+   * 박스 회전 각도 (도, 반시계 방향 +). 박스 **중심**(border-box 중심)을
+   * 기준으로 회전한다 (docs/BOX_ROTATION.md §2.1).
+   *
+   * 계약:
+   * - **박스만 회전 가능** (`undefined` = 회전 없음 기본). 문단/이미지/테이블은
+   *   개별 회전을 지원하지 않는다.
+   * - 자식 박스는 부모의 회전에 따라 **공전**하며(부모 중심 둘레 이동 + 자전),
+   *   유효 각도는 체인 각도의 합(Σθ)이 된다.
+   * - **omit-when-zero 규약**: 회전 0은 `0`이 아니라 필드 생략(`undefined`)으로
+   *   표현한다. 주입 시 `0`이면 소거하는 것이 data round-trip byte-identity
+   *   계약의 뼈대다 (BOX_ROTATION.md §8).
+   *
+   * @example
+   * ```ts
+   * // 10° 기울인 박스 (중심 기준 반시계 방향 +10°):
+   * { left: 10, top: 20, width: 50, height: 30, position: 'absolute', rotation: 10 }
+   *
+   * // 회전 없음 — rotation 필드를 아예 쓰지 않는다:
+   * { left: 10, top: 20, width: 50, height: 30, position: 'absolute' }
+   * ```
+   */
+  rotation?: number;
+
   /** 자식 요소들. 복수의 중첩 박스이거나 단일 컨텐츠(문단, 텍스트, 이미지, 테이블)이다. */
   children?: BoxData[] | ParagraphData | TextData | ImageData | TableData;
 };

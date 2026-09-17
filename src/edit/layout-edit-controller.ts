@@ -6,7 +6,7 @@ import { LayoutImageElement } from "@/components/layout/image.element";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
-import { genUUID, clampStaticToContainer, clampAbsoluteToContainer } from "@/utils";
+import { genUUID, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform } from "@/utils";
 import { EditManager } from "./edit-manager";
 import type { GridCalculatorEngine } from "@/engine";
 import type { BoxData } from "@/types/layout/box.type";
@@ -822,7 +822,7 @@ export class LayoutEditController {
 
     // 드래그 이동이 없었으면 (임계값 미충족 = 단순 클릭)
     if (!state.dragMoved) {
-      box.style.transform = '';
+      applyHostTransform(box, {});
       // 단순 클릭 시에는 선택 상태를 갱신한다. mousedown에서 _startDrag가
       // 미선택 box에 대해 selectLayout을 이미 호출했을 수 있으므로, mouseup에서는
       // 그 결과를 덮어쓰지 않도록 wasSelectedOnMouseDown 플래그로 분기한다.
@@ -877,7 +877,7 @@ export class LayoutEditController {
 
       if (reparentResult) {
         // box가 제거되고 newBox로 교체됨 → 선택 갱신
-        box.style.transform = '';
+        applyHostTransform(box, {});
         manager.selectLayout(reparentResult.newBox);
         manager._dispatchLayoutMove(
           reparentResult.newBox, startLeft, startTop, reparentResult.newBox.left, reparentResult.newBox.top, false,
@@ -886,7 +886,7 @@ export class LayoutEditController {
         );
       } else {
         // reparent 실패 (부모 변경 없음): transform 초기화 후 일반 move 처리
-        box.style.transform = '';
+        applyHostTransform(box, {});
         const result = this._computeNewPosition(box, deltaX, deltaY, state.startLeft, state.startTop);
         if (result.converted) {
           this._applyPositionConversion(box, result.converted.position, result.converted.left, result.converted.top, result.converted.width, result.converted.height);
@@ -897,7 +897,7 @@ export class LayoutEditController {
         manager._dispatchLayoutMove(box, startLeft, startTop, box.left, box.top, false);
       }
     } else {
-      box.style.transform = '';
+      applyHostTransform(box, {});
     }
 
     // 다중 선택된 다른 box들의 최종 위치 확정 및 이동 이벤트 발생
@@ -911,7 +911,7 @@ export class LayoutEditController {
         : null;
 
       if (targetReparentResult) {
-        target.style.transform = '';
+        applyHostTransform(target, {});
         manager.selectLayout(targetReparentResult.newBox);
         manager._dispatchLayoutMove(
           targetReparentResult.newBox, targetState.startLeft, targetState.startTop, targetReparentResult.newBox.left, targetReparentResult.newBox.top, false,
@@ -919,7 +919,7 @@ export class LayoutEditController {
           targetPreviousContainer ?? undefined,
         );
       } else {
-        target.style.transform = '';
+        applyHostTransform(target, {});
         const result = this._computeNewPosition(target, deltaX, deltaY, targetState.startLeft, targetState.startTop);
         if (result.converted) {
           this._applyPositionConversion(target, result.converted.position, result.converted.left, result.converted.top, result.converted.width, result.converted.height);
@@ -979,7 +979,7 @@ export class LayoutEditController {
     state.dragMoved = false;
     this._flushRerenderAffectedParagraphs(box, state);
     box.style.cursor = this._isBoxEditable(box) ? 'grab' : '';
-    box.style.transform = '';
+    applyHostTransform(box, {});
 
     const manager = this._manager;
     const dragTargets = manager._getDragTargets();
@@ -1030,6 +1030,9 @@ export class LayoutEditController {
     const manager = this._manager;
     if (manager.insertMode) return;
     if (!box.hasAttribute('selected')) return;
+    // 회전 박스 v1 가드 (BOX_ROTATION.md §6.2): 핸들이 숨겨져 있어도 키보드
+    // 경로 등에서 진입할 수 있으므로 이중 방어로 시작을 차단한다.
+    if (box.rotation !== undefined) return;
 
     event.preventDefault();
     event.stopPropagation();
@@ -1280,8 +1283,21 @@ export class LayoutEditController {
     const sLeft = startLeft ?? (state ? state.startLeft : box.left);
     const sTop = startTop ?? (state ? state.startTop : box.top);
     const manager = this._manager;
-    const deltaMmX = manager.screenDeltaToMm(deltaPxX);
-    const deltaMmY = manager.screenDeltaToMm(deltaPxY);
+    let deltaMmX = manager.screenDeltaToMm(deltaPxX);
+    let deltaMmY = manager.screenDeltaToMm(deltaPxY);
+
+    // 회전 박스 드래그 역변환 (BOX_ROTATION.md §6.1):
+    // Δlocal = R(−θ_eff) · Δclient / (scale·ppm) — 선형부만으로 정확.
+    // 소유 박스의 S-abs 아핀 선형부의 역(전치)을 픽셀 델타에 적용해
+    // 스켈레톤(mm) 좌표계의 이동 델타로 강등한다. 회전 없으면 무영향.
+    const ownTransform = box.engine?.absTransformS;
+    if (ownTransform && (Math.abs(ownTransform.b) > 1e-9 || Math.abs(ownTransform.c) > 1e-9)) {
+      // Rᵀ = [[a, b], [c, d]] (회전 전치) — 델타는 병진 무관 선형 사상
+      const rx = ownTransform.a * deltaMmX + ownTransform.b * deltaMmY;
+      const ry = ownTransform.c * deltaMmX + ownTransform.d * deltaMmY;
+      deltaMmX = rx;
+      deltaMmY = ry;
+    }
 
     const isPageChild = box.parentElement?.type === 'page';
 
@@ -1318,10 +1334,22 @@ export class LayoutEditController {
       // parentModel.contentHeight(= height - paddingTop - paddingBottom)를 사용하여
       // 부모의 실제 하단까지 이동할 수 있도록 한다.
       const parentModel = box.parentModel ?? null;
-      const maxLeft = Math.max(0, (box.inheritStyle?.parentWidth || 0) - box.width);
+      // 회전 박스 클램프 (BOX_ROTATION.md §7): static 클램프는 스켈레톤(로컬) 그대로 —
+      // RULES §1.8 원칙 유지. absolute 드래그 클램프는 회전 AABB가 부모를 벗어나는
+      // 것을 방지해야 한다(page-mount footprint/가상화 히스테리시스/인쇄 블리드) —
+      // 스켈레톤 rect 대비 쿼드 AABB의 오버행(확장분)만큼 max를 넓히고 min을
+      // 좁힌다. 스켈레톤 기준 오버행은 중심 기준 대칭(중심 회전)이므로 확장분/2.
+      let overhangW = 0;
+      let overhangH = 0;
+      if (box.rotation !== undefined && box.engine) {
+        const aabb = box.engine.rotatedAabbOf();
+        overhangW = Math.max(0, aabb.absWidth - box.absWidth);
+        overhangH = Math.max(0, aabb.absHeight - box.absHeight);
+      }
+      const maxLeft = Math.max(0, (box.inheritStyle?.parentWidth || 0) - box.width + overhangW / 2);
       const maxTop = parentModel
-        ? Math.max(0, parentModel.contentHeight - box.height)
-        : Math.max(0, (box.inheritStyle?.parentHeight || 0) - box.height);
+        ? Math.max(0, parentModel.contentHeight - box.height + overhangH / 2)
+        : Math.max(0, (box.inheritStyle?.parentHeight || 0) - box.height + overhangH / 2);
       const clamped = {
         left: Math.max(0, Math.min(maxLeft, sLeft + dxMm)),
         top: Math.max(0, Math.min(maxTop, sTop + dyMm)),
@@ -1883,6 +1911,15 @@ export class LayoutEditController {
     const boxAbsLeft = box.absLeft;
     for (const child of box.items) {
       if (child instanceof LayoutBoxElement) {
+        // 회전 자식(BOX_ROTATION.md §6.2): 스켈레톤 absRect는 과소 포함이므로
+        // 쿼드 AABB(화면 rect = CSS transform 반영)를 사용한다 — 과대 포함 방향.
+        if (child.rotation !== undefined) {
+          const childRect = child.getBoundingClientRect();
+          const boxRect = box.getBoundingClientRect();
+          const childRightMm = this._manager.screenPxToMm(childRect.right - boxRect.left);
+          if (childRightMm > maxRightMm) maxRightMm = childRightMm;
+          continue;
+        }
         const childRightMm = (child.absLeft - boxAbsLeft) + child.absWidth;
         if (childRightMm > maxRightMm) maxRightMm = childRightMm;
       }
@@ -1901,6 +1938,15 @@ export class LayoutEditController {
     const boxAbsTop = box.absTop;
     for (const child of box.items) {
       if (child instanceof LayoutBoxElement) {
+        // 회전 자식(BOX_ROTATION.md §6.2): 쿼드 AABB로 과소 포함 해소 —
+        // right 방향과 동일 계약.
+        if (child.rotation !== undefined) {
+          const childRect = child.getBoundingClientRect();
+          const boxRect = box.getBoundingClientRect();
+          const childBottomMm = this._manager.screenPxToMm(childRect.bottom - boxRect.top);
+          if (childBottomMm > maxBottomMm) maxBottomMm = childBottomMm;
+          continue;
+        }
         const childBottomMm = (child.absTop - boxAbsTop) + child.absHeight;
         if (childBottomMm > maxBottomMm) maxBottomMm = childBottomMm;
       }
@@ -2209,6 +2255,10 @@ export class LayoutEditController {
     clientY: number,
     _state: BoxDragState,
   ): { container: LayoutBoxElement | LayoutPageElement | LayoutTableCellElement; newBox: LayoutBoxElement } | null {
+    // 회전 박스 v1 가드 (BOX_ROTATION.md §6.2): reparent의 getBoundingClientRect
+    // 기반 좌표 변환/클램프는 회전 좌표계를 전제하지 않는다 — 진입 차단.
+    // (드래그 이동 자체는 클램핑 스켈레톤 경로로 이미 가능하다.)
+    if (box.rotation !== undefined) return null;
     const newContainer = this._findReparentContainer(box, clientX, clientY);
 
     if (!newContainer || newContainer === box.parentElement) return null;
@@ -2519,8 +2569,8 @@ export class LayoutEditController {
     const isInside = Math.abs(clamped.left - freeLeft) < 0.01 && Math.abs(clamped.top - freeTop) < 0.01;
 
     if (isInside) {
-      // 부모 안: box.left/top으로 이동, transform 해제
-      box.style.transform = '';
+      // 부모 안: box.left/top으로 이동, transform 해제 (회전 유지)
+      applyHostTransform(box, {});
       if (clamped.converted) {
         this._applyPositionConversion(box, clamped.converted.position, clamped.converted.left, clamped.converted.top, clamped.converted.width, clamped.converted.height);
         state.startLeft = clamped.converted.left;
@@ -2553,7 +2603,7 @@ export class LayoutEditController {
       // scale의 영향을 받으므로, scale로 나누어 보정한다.
       const outsideDx = (state.lastClientX - state.reparentOutside.mouseStartX) / manager.scale;
       const outsideDy = (state.lastClientY - state.reparentOutside.mouseStartY) / manager.scale;
-      box.style.transform = `translate(${outsideDx}px, ${outsideDy}px)`;
+      applyHostTransform(box, { translateX: outsideDx, translateY: outsideDy });
     }
   }
 

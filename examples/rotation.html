@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Box Rotation — 변환 체인 검증 (단계 1)</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      background: #1a1d21;
+      color: #d8dee4;
+      font-family: 'Pretendard', 'D2Coding', sans-serif;
+      font-size: 13px;
+    }
+    h1 { font-size: 17px; margin: 0 0 4px; color: #8ec07c; }
+    .sub { color: #7c848e; font-size: 12px; margin-bottom: 14px; line-height: 1.55; }
+    .panel-row { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+    #stage-wrap {
+      background: #22262b;
+      border: 1px solid #3a3f45;
+      border-radius: 8px;
+      padding: 14px;
+      flex: 0 0 auto;
+    }
+    #stage {
+      position: relative;
+      width: 945px;   /* 250mm × 3.78 */
+      height: 794px;  /* 210mm × 3.78 */
+      background: #1a1d20;
+      outline: 1px dashed #444;
+      outline-offset: -1px;
+    }
+    .box-el {
+      position: absolute;
+      box-sizing: border-box;
+      border: 1.5px solid;
+      cursor: pointer;
+      transition: filter .15s;
+    }
+    .box-el:hover { filter: brightness(1.35); }
+    .box-el.selected { box-shadow: 0 0 0 2px #ffd54f, 0 0 14px #ffd54f55; z-index: 999 !important; }
+    .box-el .center-pin {
+      position: absolute;
+      left: 50%; top: 50%;
+      width: 10px; height: 10px;
+      margin: -5px 0 0 -5px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    .box-el .center-pin::after {
+      content: '';
+      position: absolute;
+      left: 50%; top: 50%;
+      width: 2px; height: 4px;
+      background: #000;
+      transform: translate(-50%, -1px);
+    }
+    .box-el .label {
+      position: absolute;
+      left: 2px; top: 2px;
+      font-size: 10px;
+      font-weight: bold;
+      background: rgba(0,0,0,.45);
+      padding: 1px 4px;
+      border-radius: 3px;
+      white-space: nowrap;
+    }
+    .grid-dot {
+      position: absolute;
+      width: 3px; height: 3px;
+      border-radius: 50%;
+      background: #565b61;
+      transform: translate(-1.5px, -1.5px);
+      pointer-events: none;
+    }
+    .grid-dot.orbit { width: 7px; height: 7px; margin: -2px 0 0 -3.5px; z-index: 50; }
+    #controls { flex: 1 1 340px; min-width: 320px; max-width: 470px; }
+    .ctrl-group {
+      background: #22262b;
+      border: 1px solid #3a3f45;
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    .ctrl-group h2 { margin: 0 0 8px; font-size: 13px; color: #83a598; }
+    .row { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+    .row label { min-width: 104px; color: #9aa4ae; }
+    input[type=range] { flex: 1; }
+    .val { min-width: 50px; text-align: right; color: #d8a657; font-weight: bold; }
+    button {
+      background: #3a3f45; color: #d8dee4;
+      border: 1px solid #55595f; border-radius: 5px;
+      padding: 5px 12px; cursor: pointer;
+      font-family: inherit; font-size: 12px;
+    }
+    button:hover { background: #4a505a; }
+    #engine-log {
+      background: #14171a;
+      border: 1px solid #33383e;
+      border-radius: 6px;
+      padding: 8px;
+      font-size: 11px;
+      line-height: 1.65;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      color: #a9b1ba;
+      font-family: 'D2Coding', monospace;
+    }
+    #engine-log .k { color: #d8a657; font-weight: bold; }
+    #engine-log .g { color: #8ec07c; }
+    #engine-log .warn { color: #e78a4e; }
+    .badge {
+      display: inline-block; background: #458588; color: #fff;
+      font-size: 10px; padding: 1px 6px; border-radius: 8px;
+      margin-left: 6px; vertical-align: middle;
+    }
+    .note { color: #7c848e; font-size: 11px; margin-top: 6px; line-height: 1.55; }
+  </style>
+</head>
+<body>
+  <h1>Box Rotation — 단계 1: 변환 체인 검증 <span class="badge">engine absTransform</span></h1>
+  <div class="sub">
+    엔진이 계산한 <code>BoxEngine.absTransform</code>(부모-로컬→P 아핀)을 화면(CSS transform)과
+    수치(오른쪽 로그) 양쪽으로 실측한다. 자식 박스는 부모 중심 둘레를 <b>공전</b>하고,
+    유효 각도는 체인 합(Σθ)이다 — docs/BOX_ROTATION.md §2.
+    <br /><span style="color:#9aa4ae">T_box 입력 = 부모-로컬 좌표. 페이지가 원점 0이므로 A-로컬 === S(지면 절대).</span>
+  </div>
+
+  <div class="panel-row">
+    <div id="stage-wrap">
+      <div id="stage"></div>
+      <div class="note">
+        ▸ 슬라이더로 각 박스의 회전 각도를 바꾼다.<br />
+        ▸ 채운 점 = 각 박스 중심의 <b>최종(P 공간) 위치</b> — 회전 부모의 자식 중심이 부모 중심 둘레를 도는지 직접 확인<br />
+        ▸ 주황 점선 원: B 중심이 A 중심 둘레를 그리는 공전 궤적 (A 회전 시에만 표시)
+      </div>
+    </div>
+
+    <div id="controls">
+      <div class="ctrl-group">
+        <h2>회전 각도 (도)</h2>
+        <div class="row">
+          <label>A (페이지 직접)</label>
+          <input type="range" id="rot-A" min="-180" max="180" value="0" step="1" />
+          <span class="val" id="rot-A-val">0°</span>
+        </div>
+        <div class="row">
+          <label>B (A의 자식)</label>
+          <input type="range" id="rot-B" min="-180" max="180" value="0" step="1" />
+          <span class="val" id="rot-B-val">0°</span>
+        </div>
+        <div class="row">
+          <label>C (B의 자식)</label>
+          <input type="range" id="rot-C" min="-180" max="180" value="0" step="1" />
+          <span class="val" id="rot-C-val">0°</span>
+        </div>
+        <div class="row">
+          <label>프리셋</label>
+          <button id="preset-oracle">Oracle 반례 90°/0°/0°</button>
+          <button id="preset-sum">각도 합 90° (30/15/45)</button>
+          <button id="preset-reset">리셋</button>
+        </div>
+        <div class="note">
+          ▸ <b>Oracle 반례 프리셋</b>: A 중심(220,210) 기준 B 중심이 공전한다 —
+          잘못된 absLeft 앵커식이라면 (80,220) 오류 위치로 간다 (verify 항목 3a/3b와 동일 계약).
+        </div>
+      </div>
+
+      <div class="ctrl-group">
+        <h2>엔진 실측 로그 <span class="badge">verify-rotation-transform 동일 계약</span></h2>
+        <div id="engine-log"></div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import "/src/index.ts";
+
+    // ── 문서 정의: 3단계 체인 A → B → C (부모-로컬 rel 배치) ──
+    const PAGE_MM = { w: 250, h: 210 };
+    const PPM = 3.78; // px per mm
+    const BOX = {
+      A: { left: 55, top: 15, width: 100, height: 100 },
+      B: { left: 15, top: 15, width: 55, height: 55 },
+      C: { left: 12, top: 12, width: 28, height: 28 },
+    };
+    const COLORS = { A: "#83a598", B: "#d8a657", C: "#e78a4e" };
+
+    let rotations = { A: 0, B: 0, C: 0 };
+
+    const stage = document.getElementById("stage");
+    const logEl = document.getElementById("engine-log");
+
+    // ── 엔진 초기화 (verify-rotation-transform.mjs와 동일 리소스 경로) ──
+    const { PageEngine } = await import("/src/engine/page-engine.ts");
+    const {
+      applyTransform,
+      effectiveRotationDeg,
+      isTranslationOnly,
+    } = await import("/src/engine/affine-transform.ts");
+    const { FontLoaderEngineImpl } = await import("/src/engine/font-loader-engine.ts");
+    const { ColorRegistryEngineImpl } = await import("/src/engine/color-registry-engine.ts");
+
+    const fontBytes = await fetch("/examples/fonts/KMIBMyoungjo.ttf").then(r => r.arrayBuffer());
+    let bin = "";
+    const bytes = new Uint8Array(fontBytes);
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    const fontLoader = FontLoaderEngineImpl.create();
+    await fontLoader.init([{ family: "Myoungjo", base64Data: btoa(bin) }]);
+    const colorRegistry = ColorRegistryEngineImpl.create();
+    colorRegistry.init({});
+
+    const pageEngine = PageEngine.create(
+      {
+        id: "page",
+        width: PAGE_MM.w, height: PAGE_MM.h,
+        columns: 1, gap: 0,
+        paragraphStyle: { lineGap: 1.2 },
+        textStyle: { fontSize: 4, fontFamily: "Myoungjo" },
+      },
+      fontLoader, colorRegistry, PPM,
+    );
+
+    function buildChildren() {
+      return [{
+        type: "box",
+        id: "A",
+        position: "absolute",
+        ...BOX.A,
+        rotation: rotations.A,
+        children: [{
+          type: "box",
+          id: "B",
+          position: "absolute",
+          ...BOX.B,
+          rotation: rotations.B,
+          children: [{
+            type: "box",
+            id: "C",
+            position: "absolute",
+            ...BOX.C,
+            rotation: rotations.C,
+          }],
+        }],
+      }];
+    }
+
+    // 초기 배치 (최초 render() 전에 엔진 트리 구축 필수)
+    pageEngine.layout(buildChildren());
+
+    // ── DOM 구축 ──
+    const els = {};
+    for (const id of ["A", "B", "C"]) {
+      const el = document.createElement("div");
+      el.className = "box-el";
+      el.style.borderColor = COLORS[id];
+      el.style.color = COLORS[id];
+      el.innerHTML = `<span class="label">${id}</span><span class="center-pin"></span>`;
+      el.addEventListener("click", () => highlight(id));
+      stage.appendChild(el);
+      els[id] = el;
+    }
+    for (let x = 25; x < PAGE_MM.w; x += 25) {
+      for (let y = 25; y < PAGE_MM.h; y += 25) {
+        const dot = document.createElement("div");
+        dot.className = "grid-dot";
+        dot.style.left = `${x * PPM}px`;
+        dot.style.top = `${y * PPM}px`;
+        stage.appendChild(dot);
+      }
+    }
+    // B 공전 궤적 원 (중심 = A 중심, 반경 = A-로컬에서의 B 중심 거리)
+    const orbitRadius = document.createElement("div");
+    orbitRadius.style.cssText = `
+      position: absolute;
+      border: 1px dashed #e78a4e55;
+      border-radius: 50%;
+      pointer-events: none;
+      display: none;
+    `;
+    stage.appendChild(orbitRadius);
+
+    const orbitDots = {};
+    for (const id of ["A", "B", "C"]) {
+      const dot = document.createElement("div");
+      dot.className = "grid-dot orbit";
+      dot.style.background = COLORS[id];
+      stage.appendChild(dot);
+      orbitDots[id] = dot;
+    }
+
+    function fmt(n, d = 2) {
+      return Number(n).toFixed(d);
+    }
+
+    // ── 렌더: 엔진 absTransform → CSS matrix + 로그 ──
+    function render() {
+      const A = pageEngine.findEngineById("A");
+      const B = pageEngine.findEngineById("B");
+      const C = pageEngine.findEngineById("C");
+
+      for (const id of ["A", "B", "C"]) {
+        const engine = { A, B, C }[id];
+        const el = els[id];
+        el.style.left = `${engine.relLeft * PPM}px`;
+        el.style.top = `${engine.relTop * PPM}px`;
+        el.style.width = `${engine.absWidth * PPM}px`;
+        el.style.height = `${engine.absHeight * PPM}px`;
+        // T_box 입력 = 부모-로컬. DOM host도 부모 로컬에 놓이므로 absTransform의
+        // 선형부를 그대로 matrix()에 쓴다 (병진은 CSS left/top이 담당).
+        const t = engine.absTransform;
+        el.style.transform = `matrix(${t.a},${t.b},${t.c},${t.d},0,0)`;
+        el.style.transformOrigin = "50% 50%";
+        el.querySelector(".label").textContent = `${id} · ${fmt(effectiveRotationDeg(t))}°`;
+      }
+
+      // 중심의 최종(P 공간) 위치 점 — 공전 시각화.
+      // A는 페이지 직접 자식이므로 A-로컬 === S (페이지 원점 0): T_A·p가 곧 S 좌표.
+      // B/C는 A/B 내부 — 부모-로컬 입력이므로 S 좌표 = 부모 absRect 원점(S) + T·로컬.
+      const aRel = applyTransform(A.absTransform, BOX.A.width / 2, BOX.A.height / 2);
+      const bRel = applyTransform(B.absTransform, BOX.B.width / 2, BOX.B.height / 2);
+      const cRel = applyTransform(C.absTransform, BOX.C.width / 2, BOX.C.height / 2);
+      const centers = {
+        A: { x: BOX.A.left + aRel.x, y: BOX.A.top + aRel.y },
+        B: { x: BOX.A.left + BOX.B.left + bRel.x, y: BOX.A.top + BOX.B.top + bRel.y },
+        C: { x: BOX.A.left + BOX.B.left + BOX.C.left + cRel.x,
+             y: BOX.A.top + BOX.B.top + BOX.C.top + cRel.y },
+      };
+      for (const id of ["A", "B", "C"]) {
+        orbitDots[id].style.left = `${centers[id].x * PPM}px`;
+        orbitDots[id].style.top = `${centers[id].y * PPM}px`;
+      }
+      // B 공전 궤적 원: 중심 = A 중심(P), 반경 = |A 중심 − B 중심(P)|
+      const relDist = Math.sqrt((aRel.x - bRel.x) ** 2 + (aRel.y - bRel.y) ** 2);
+      const rPx = relDist * PPM;
+      orbitRadius.style.left = `${centers.A.x * PPM - rPx}px`;
+      orbitRadius.style.top = `${centers.A.y * PPM - rPx}px`;
+      orbitRadius.style.width = `${rPx * 2}px`;
+      orbitRadius.style.height = `${rPx * 2}px`;
+      orbitRadius.style.display = rotations.A === 0 ? "none" : "block";
+
+      logEngineState(A, B, C);
+    }
+
+    function logEngineState(A, B, C) {
+      const lines = [];
+      for (const [id, engine] of [["A", A], ["B", B], ["C", C]]) {
+        const t = engine.absTransform;
+        const c = applyTransform(t, engine.absWidth / 2, engine.absHeight / 2);
+        lines.push(
+          `<span class="k">${id}</span> own=${fmt(engine.data.rotation ?? 0)}° ` +
+          `eff=<span class="k">${fmt(effectiveRotationDeg(t))}°</span> ` +
+          `matrix=[${fmt(t.a,3)} ${fmt(t.b,3)} ${fmt(t.c,3)} ${fmt(t.d,3)}] ` +
+          `center→(${fmt(c.x,1)}, ${fmt(c.y,1)}) ` +
+          (isTranslationOnly(t) ? '<span class="g">[fast-path]</span>' : '')
+        );
+      }
+      // Oracle 반례: A=90°, B=0° → B 중심의 P 위치를 실측 표시
+      if (rotations.A === 90 && rotations.B === 0 && rotations.C === 0) {
+        const bc = applyTransform(B.absTransform, BOX.B.width / 2, BOX.B.height / 2);
+        lines.push(
+          `<span class="warn">◈ Oracle 반례 실측</span> B 중심 S=(${fmt(bc.x,1)}, ${fmt(bc.y,1)}) mm — ` +
+          `A 중심(${fmt(BOX.A.width/2)}, ${fmt(BOX.A.height/2)}) 기준 공전 (A-로컬 === S)`
+        );
+      }
+      logEl.innerHTML = lines.join("\n");
+    }
+
+    // ── 컨트롤 ──
+    for (const id of ["A", "B", "C"]) {
+      const input = document.getElementById(`rot-${id}`);
+      input.addEventListener("input", () => {
+        rotations[id] = Number(input.value);
+        document.getElementById(`rot-${id}-val`).textContent = `${input.value}°`;
+        relayout();
+      });
+    }
+
+    function relayout() {
+      pageEngine.layout(buildChildren());
+      render();
+    }
+
+    function highlight(id) {
+      for (const other of ["A", "B", "C"]) {
+        els[other].classList.toggle("selected", other === id);
+      }
+    }
+
+    document.getElementById("preset-oracle").addEventListener("click", () => setRotations({ A: 90, B: 0, C: 0 }));
+    document.getElementById("preset-sum").addEventListener("click", () => setRotations({ A: 30, B: 15, C: 45 }));
+    document.getElementById("preset-reset").addEventListener("click", () => setRotations({ A: 0, B: 0, C: 0 }));
+
+    function setRotations(next) {
+      rotations = next;
+      for (const id of ["A", "B", "C"]) {
+        document.getElementById(`rot-${id}`).value = String(next[id]);
+        document.getElementById(`rot-${id}-val`).textContent = `${next[id]}°`;
+      }
+      relayout();
+    }
+
+    // 초기 렌더
+    render();
+  </script>
+</body>
+</html>

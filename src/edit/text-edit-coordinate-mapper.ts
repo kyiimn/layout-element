@@ -4,6 +4,7 @@ import type { CursorPosition } from "@/types/edit/cursor.type";
 import type { CursorLineRange, CursorPlacement } from "@/engine/types";
 import { EditManager } from "./edit-manager";
 import { resolveParagraphPpm } from "@/utils/resolve-paragraph-ppm";
+import { applyTransform, inverseTransform } from "@/engine/affine-transform";
 
 export type { CursorPlacement };
 
@@ -399,6 +400,12 @@ export class TextEditCoordinateMapper {
    * 클라이언트 px를 문단 로컬 mm로 환산해 전달하고, 결과는 story 절대 오프셋으로
    * 변환해 반환한다. 레이어 상시화로 전 문단의 단일 경로다(렌더 모드 무관).
    *
+   * **회전 프레임 (docs/BOX_ROTATION.md §6.1)**: 소유 박스의 S-abs 아핀
+   * (absTransformS)이 회전을 포함하면 클라이언트 좌표를 역변환한다 —
+   * `S_mm = T_S⁻¹ · P_mm` (P = 지면 절대 mm는 페이지 원점 기준 동일
+   * 좌표계의 스켈레톤 위치). 페이지는 회전하지 않으므로 페이지 rect가
+   * 유효 앵커다 (문단 rect의 AABB 부풀림 회피).
+   *
    * @param x - 뷰포트 x 좌표
    * @param y - 뷰포트 y 좌표
    * @returns CursorPosition 또는 null
@@ -419,7 +426,24 @@ export class TextEditCoordinateMapper {
     // diff -3~-4 — verify-canvas-parity J 판정이 이 실측으로 확정됨).
     const xMm = (x - paraRect.left) / (scale * ppm) + (parentAbsRect?.absLeft ?? 0);
     const yMm = (y - paraRect.top) / (scale * ppm) + (parentAbsRect?.absTop ?? 0);
-    const result = engine.getOffsetFromPoint(xMm, yMm);
+    // 회전 역변환 (BOX_ROTATION.md §6.1) — 조상 회전이 있으면 (a) 앵커를
+    // 문단 rect(AABB 부풀림)에서 페이지 rect로 교체해 P mm(지면 절대)를 산출하고,
+    // (b) 문단 주입 변환(S-abs 프레임)의 역으로 P mm를 S(스켈레톤) mm로 강등한다.
+    // identity 게이트 — 회전 없으면 기존 좌표 그대로 (무영향).
+    const ownTransform = engine.absTransform;
+    const rotated = !!ownTransform
+      && (Math.abs(ownTransform.b) > 1e-9 || Math.abs(ownTransform.c) > 1e-9);
+    const inverted = ownTransform && rotated ? inverseTransform(ownTransform) : null;
+    let sMm: { x: number; y: number };
+    if (inverted) {
+      const pageRect = (pageEl as HTMLElement | null)?.getBoundingClientRect();
+      const pMmX = pageRect ? (x - pageRect.left) / (scale * ppm) : xMm;
+      const pMmY = pageRect ? (y - pageRect.top) / (scale * ppm) : yMm;
+      sMm = applyTransform(inverted, pMmX, pMmY);
+    } else {
+      sMm = { x: xMm, y: yMm };
+    }
+    const result = engine.getOffsetFromPoint(sMm.x, sMm.y);
     if (!result) return null;
     return { textOffset: result.textOffset + this._contentFrom };
   }

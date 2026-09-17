@@ -3,6 +3,8 @@ import type { OverlapMode, ImageObjectFit } from "@/types";
 import type { ImageData, PrintPostData } from "@/types";
 import type { ImageEngineData, MmRect, OverlapResult, AbsRect } from "./types";
 import { createDirtyError } from "./types";
+import type { AbsTransform } from "./affine-transform";
+import { applyTransform, effectiveRotationDeg } from "./affine-transform";
 import { computeOverlapSizeMm } from "./overlap-engine";
 import { computeObjectFit } from "./object-fit-engine";
 
@@ -45,6 +47,13 @@ export class ImageEngine {
   private _data: ImageEngineData;
   private _rgbaData: RgbaData | null = null;
   private _contentAbsRect: AbsRect | null = null;
+  /**
+   * 소유 박스의 S(지면 절대)→P 아핀 변환 — 승격된 absTransformS 주입 (§2.2).
+   * 소비 좌표(contentAbsRect/displayRect)는 지면 절대이므로 박스-로컬
+   * absTransform을 주입하면 조상 병진 이중 적용. `null` = 조상에 회전 없음 —
+   * 경계 API(buildPrintPostData 등)는 항등 수렴.
+   */
+  private _absTransform: AbsTransform | null = null;
   private _id: string | undefined;
   private _zIndex: number | undefined;
 
@@ -99,6 +108,19 @@ export class ImageEngine {
 
   get contentAbsRect(): AbsRect | null {
     return this._contentAbsRect;
+  }
+
+  /**
+   * 소유 박스의 S(지면 절대)→P 아핀 변환 (승격 계약 — §2.2).
+   * `null` = 회전 없음 (항등 수렴 — 기존 비회전 문서에서는 설정되지 않는다).
+   */
+  set absTransform(t: AbsTransform | null) {
+    this._absTransform = t;
+    this._dirty = true;
+  }
+
+  get absTransform(): AbsTransform | null {
+    return this._absTransform;
   }
 
   set rgbaData(input: RgbaData | null) {
@@ -415,6 +437,25 @@ export class ImageEngine {
       width: width,
       height: height,
     };
+
+    // 계약 (docs/BOX_ROTATION.md §3.1): 소유 박스 회전 시 rect 원점에 T 적용.
+    // 주입 변환은 S-abs 프레임(absTransformS)이므로 absRect 절대 좌표에 직접
+    // 적용한다. data.x/y는 로컬 값 유지(§3.1 — 회전이 크기/로컬 좌표를 바꾸지 않음).
+    const t = this._absTransform;
+    const rotated = !!t && (Math.abs(t.b) > 1e-9 || Math.abs(t.c) > 1e-9);
+    if (rotated && t) {
+      const contentOrigin = applyTransform(t, absRect.absLeft, absRect.absTop);
+      return [{
+        data,
+        rect: {
+          x: contentOrigin.x,
+          y: contentOrigin.y,
+          width: absRect.absWidth,
+          height: absRect.absHeight,
+        },
+        rotation: effectiveRotationDeg(t),
+      }];
+    }
 
     return [{
       data,

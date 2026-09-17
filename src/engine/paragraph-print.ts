@@ -23,6 +23,8 @@ import type {
 } from "@/types";
 import { computeStripRange, firstNonEmpty } from "./paragraph-text-utils";
 import type { ParagraphEngine } from "./paragraph-engine";
+import type { AbsTransform } from "./affine-transform";
+import { applyTransform, effectiveRotationDeg } from "./affine-transform";
 
 /**
  * 좌우 밀기 탭 문자 (`\t`).
@@ -185,12 +187,13 @@ export function buildParagraphPrintPostData(
 
           chars.push({
             char,
-            rect: {
-              x: charXMm,
-              y: lineTopMm + engine._getCharVerticalOffset(lineMaxFs, charFontSize),
-              width: charWidthMm,
-              height: charFontSize,
-            },
+            rect: printCharRectOf(
+              charXMm,
+              lineTopMm + engine._getCharVerticalOffset(lineMaxFs, charFontSize),
+              charWidthMm,
+              charFontSize,
+              engine.absTransform,
+            ),
             fontFamily: charFontFamily,
             fontSize: charFontSize,
             fontWeight: charFontWeight,
@@ -238,10 +241,13 @@ export function buildParagraphPrintPostData(
             : { c: 0, m: 0, y: 0, k: 255 };
           decorations.push({
             kind: deco.kind,
-            x: colLeftMm + part.left + deco.x,
-            y: absTopMm + alignOffsetMm2 + cumulativeTopMm + deco.y,
-            width: deco.width,
-            height: deco.height,
+            ...printCharRectOf(
+              colLeftMm + part.left + deco.x,
+              absTopMm + alignOffsetMm2 + cumulativeTopMm + deco.y,
+              deco.width,
+              deco.height,
+              engine.absTransform,
+            ),
             color: decoCmyk,
           });
         }
@@ -252,15 +258,116 @@ export function buildParagraphPrintPostData(
 
   return [{
     data: paragraphData,
-    rect: {
-      x: absLeftMm,
-      y: absTopMm,
-      width: parentWidthMm,
-      height: parentHeightMm,
-    },
+    rect: printRectOf(absLeftMm, absTopMm, parentWidthMm, parentHeightMm, engine.absTransform),
     chars,
     decorations,
+    ...(rotationFieldOf(engine.absTransform) ? { rotation: rotationFieldOf(engine.absTransform) } : {}),
   }];
+}
+
+/**
+ * 로컬 rect(부모-로컬 mm)에 소유 박스의 S→P 아핀을 적용한 print rect를 만든다.
+ *
+ * 계약 (docs/BOX_ROTATION.md §3.1): 회전이 있으면 `x`/`y`는 T·로컬 원점,
+ * `width`/`height`는 로컬 크기. 회전이 없으면 기존 원점 그대로
+ * (byte-identical — 기존 경로와 동일한 값).
+ *
+ * @param x - 로컬 원점 X (mm)
+ * @param y - 로컬 원점 Y (mm)
+ * @param width - 로컬 너비 (mm)
+ * @param height - 로컬 높이 (mm)
+ * @param transform - 소유 박스 아핀 (undefined = 회전 없음)
+ * @returns print rect
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * // 회전 30° 박스의 로컬 원점 (10, 20)은 최종 공전 위치로 전환된다:
+ * printRectOf(10, 20, 50, 30, box.absTransform);
+ * ```
+ */
+function printRectOf(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  transform: AbsTransform | undefined,
+): { x: number; y: number; width: number; height: number } {
+  if (!transform || isIdentityTransform(transform)) {
+    return { x, y, width, height };
+  }
+  const p = applyTransform(transform, x, y);
+  return { x: p.x, y: p.y, width, height };
+}
+
+/**
+ * 유효 각도가 0(ε 이내)이면 undefined를 반환한다 (omit-when-zero 규약 —
+ * print 스냅샷 byte-identity의 뼈대, docs/BOX_ROTATION.md §8).
+ *
+ * @param transform - 소유 박스 아핀 (undefined 허용)
+ * @returns 유효 각도 (도) 또는 undefined
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * rotationFieldOf(undefined);                        // → undefined (필드 생략)
+ * rotationFieldDeg(box.absTransform) === 45;         // 회전 존재 시 각도
+ * ```
+ */
+function rotationFieldOf(transform: AbsTransform | undefined): number | undefined {
+  if (!transform || isIdentityTransform(transform)) return undefined;
+  const deg = effectiveRotationDeg(transform);
+  return Math.abs(deg) < 1e-9 ? undefined : deg;
+}
+
+/**
+ * 로컬 mm 점 rect(char/deco)에 소유 박스의 S→P 아핀을 적용한다.
+ *
+ * 계약 (docs/BOX_ROTATION.md §3.1): 회전이 있으면 원점은 T·로컬 점,
+ * 크기는 로컬 유지 (글자 각도는 엔트리 `rotation` 상속).
+ * 회전이 없으면 기존 원점 그대로 (byte-identical).
+ *
+ * @param x - 로컬 X (mm)
+ * @param y - 로컬 Y (mm)
+ * @param width - 로컬 너비 (mm)
+ * @param height - 로컬 높이 (mm)
+ * @param transform - 소유 박스 아핀 (undefined = 회전 없음)
+ * @returns print rect
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * printCharRectOf(charXMm, lineTopMm, swidth, fs, engine.absTransform);
+ * ```
+ */
+function printCharRectOf(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  transform: AbsTransform | undefined,
+): { x: number; y: number; width: number; height: number } {
+  if (!transform || isIdentityTransform(transform)) {
+    return { x, y, width, height };
+  }
+  const p = applyTransform(transform, x, y);
+  return { x: p.x, y: p.y, width, height };
+}
+
+/**
+ * 변환이 병진 전용(회전 없음)인지 ε 판정한다 — 오버랩 fast-path와 동일 게이트.
+ *
+ * @param t - 판정할 아핀
+ * @returns 회전 없음(병진 전용)이면 true
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * isIdentityTransform({ a: 1, b: 0, c: 0, d: 1, e: 10, f: 5 }); // true
+ * ```
+ */
+function isIdentityTransform(t: AbsTransform, epsilon: number = 1e-9): boolean {
+  return Math.abs(t.b) <= epsilon && Math.abs(t.c) <= epsilon;
 }
 
 /**

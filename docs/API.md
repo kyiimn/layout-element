@@ -389,6 +389,7 @@ class LayoutBoxElement extends HTMLElement
 | `width` | `number` | mm (static: 컬럼 수) | 너비. |
 | `height` | `number` | mm (static: 줄 수) | 높이. |
 | `position` | `'static' \| 'absolute'` | — | 배치 모드. |
+| `rotation` | `number \| undefined` | 도 | 박스 회전 각도 (반시계 방향 +, 중심 기준). `undefined` = 회전 없음 (기본). omit-when-zero 규약 — `0` 주입은 필드 소거로 정규화되어 data round-trip에 `rotation: 0`이 고착되지 않는다. 자식 박스는 부모 중심 둘레를 공전하며 유효 각도는 체인 합(Σθ). `printPostData`는 회전 존재 시 변환 적용 좌표 + `rotation` 필드를 수출한다 (`BOX_ROTATION.md`). 회전 박스는 편집 v1 가드가 적용된다 (리사이즈/insert/placegun/reparent/마키 제한 — `EDITING_LAYOUT.md` § 9). |
 | `zIndex` | `number` | — | 렌더링 순서. |
 | `backgroundColor` | `string \| undefined` | — | 배경색. `ColorRegistry`에 등록된 CMYK 색상 이름만 사용 가능. |
 | `backgroundOpacity` | `number \| undefined` | 0~1 | 배경색 투명도. CSS `opacity`와 동일 범위. 생략 시 1(불투명). |

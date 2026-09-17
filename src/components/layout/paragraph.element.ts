@@ -12,7 +12,7 @@ import { LayoutCanvasElement } from "./canvas.element";
 
 const HOST_STYLE_ID = '__layout_host_style__';
 import { LayoutPageElement } from "./page.element";
-import { ParagraphEngine } from "@/engine";
+import { ParagraphEngine, transformShallowEqual } from "@/engine";
 import type { ParagraphEngineData } from "@/engine";
 
 /**
@@ -195,6 +195,11 @@ export class LayoutParagraphElement extends HTMLElement {
       ? parentBoxEngine.overlayElements
       : [];
 
+    // 소유 박스의 S(지면 절대)→P 아핀 — 승격 계약 (BOX_ROTATION.md §2.2).
+    // 문단 소비 좌표(parentAbsRect/char rect)는 지면 절대이므로 absTransformS를
+    // 주입한다. `undefined` = 회전 없음 (기존 문서 무영향 — 생략 계약).
+    const parentAbsTransform = parentBoxEngine.absTransformS;
+
     const newInheritStyle = {
       ...this._inheritStyle,
       parentHeight: this.absHeight,
@@ -252,6 +257,7 @@ export class LayoutParagraphElement extends HTMLElement {
         inheritStyle: newInheritStyle,
         overlayEngines: overlayBoxEngines,
         parentAbsRect: newParentAbsRect,
+        absTransform: parentAbsTransform,
         resources,
         parentBox: parentBoxEngine,
       };
@@ -277,7 +283,8 @@ export class LayoutParagraphElement extends HTMLElement {
         oldData.inheritStyle.parentHeight === newInheritStyle.parentHeight;
 
       if (structureUnchanged) {
-        this._model.updateOverlayContext(overlayBoxEngines, newParentAbsRect, newInheritStyle);
+        this._model.updateOverlayContext(overlayBoxEngines, newParentAbsRect, newInheritStyle,
+          transformShallowEqual(parentAbsTransform, oldData.absTransform) ? undefined : parentAbsTransform);
       } else {
         const engineData: ParagraphEngineData = {
           id: this.id,
@@ -290,6 +297,7 @@ export class LayoutParagraphElement extends HTMLElement {
           inheritStyle: newInheritStyle,
           overlayEngines: overlayBoxEngines,
           parentAbsRect: newParentAbsRect,
+          absTransform: parentAbsTransform,
           resources,
           parentBox: parentBoxEngine,
         };

@@ -17,7 +17,12 @@ import type { ParagraphEngine } from "./paragraph-engine";
 import type { ImageEngine } from "./image-engine";
 import type { AbsRect, ColorRegistryEngine } from "./types";
 import { createDirtyError, createNoParentError } from "./types";
+import type { AbsTransform } from "./affine-transform";
+import { applyTransform, effectiveRotationDeg, composeTransform, translationTransform } from "./affine-transform";
 import { checkOverlapMm } from "./overlap-engine";
+
+/** 부모 테이블 부재 시의 항등 변환 폴백 — 참조 안정성(자식 캐시 감시)을 위해 재사용한다. */
+const IDENTITY_TRANSFORM_FALLBACK: AbsTransform = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
 
 /**
  * 테이블 셀 레이아웃 엔진.
@@ -45,6 +50,12 @@ export class TableCellEngine {
   private _generation: number = 0;
 
   private _dirty: boolean = false;
+
+  /** absTransform 캐시 — 소유 박스 absTransformS 참조 + 셀 absRect 원점 값 키. */
+  private _absTransformCache: AbsTransform | null = null;
+  private _absTransformCacheBaseRef: AbsTransform | null = null;
+  private _absTransformCacheX: number = NaN;
+  private _absTransformCacheY: number = NaN;
 
   /**
    * 셀 메트릭을 설정한다.
@@ -217,6 +228,52 @@ export class TableCellEngine {
       absWidth: this._width,
       absHeight: this._height,
     };
+  }
+
+  /**
+   * 셀 프레임(셀 absRect 원점 기준)→P 아핀 변환 — `BoxEngineParent` 구현
+   * (docs/BOX_ROTATION.md §2.2).
+   *
+   * 셀 내부 박스의 `relLeft/relTop`은 **셀 absRect 원점 기준**이므로, 위임
+   * 변환도 같은 프레임을 받아야 한다: `T_cell = T_S(소유 박스) ∘
+   * Translate(cellAbsRect.origin)` — 셀 로컬 좌표를 지면 절대로 승격한 뒤
+   * 소유 박스의 S-abs→P 변환을 적용한다. 소유 박스의 `absTransform`(박스
+   * 로컬 입력)을 그대로 위임하면 셀 좌표가 박스 패딩/테이블 오프셋만큼 어긋난다.
+   *
+   * 캐시: 소유 박스 absTransformS 참조 + 셀 absRect 원점 값 — 참조가 곧 자식
+   * 캐시의 무효화 키이므로 값이 불변이면 동일 객체를 재사용한다.
+   */
+  get absTransform(): AbsTransform {
+    const pb = this._tableEngine?.parentBox;
+    if (!pb) return IDENTITY_TRANSFORM_FALLBACK;
+    const base = pb.absTransformS;
+    const cellRect = this.absRect;
+    const cached = this._absTransformCache;
+    if (cached !== null
+      && this._absTransformCacheBaseRef === base
+      && this._absTransformCacheX === cellRect.absLeft
+      && this._absTransformCacheY === cellRect.absTop) {
+      return cached;
+    }
+    const result = composeTransform(base, translationTransform(cellRect.absLeft, cellRect.absTop));
+    this._absTransformCache = result;
+    this._absTransformCacheBaseRef = base;
+    this._absTransformCacheX = cellRect.absLeft;
+    this._absTransformCacheY = cellRect.absTop;
+    return result;
+  }
+
+  /**
+   * S(지면 절대)→P 아핀 변환 — 소유 박스의 absTransformS 위임.
+   * `BoxEngineParent` 인터페이스 구현 (§2.2 승격 계약) — 셀 absRect 등
+   * 지면 절대 좌표의 변환에 소비된다. 셀 자체는 회전하지 않으므로
+   * 소유 박스 승격 변환과 동일하다.
+   *
+   * 불변 싱글턴(항등 폴백) 또는 소유 박스 캐시 **참조 위임** — 자식 캐시의
+   * 무효화 키가 되므로 새 객체를 만들지 않는다.
+   */
+  get absTransformS(): AbsTransform {
+    return this._tableEngine?.parentBox.absTransformS ?? IDENTITY_TRANSFORM_FALLBACK;
   }
 
   /** document 타입 여부 (항상 false) */
@@ -687,6 +744,16 @@ export class TableEngine {
     const data: PrintPostData[] = [];
     const colorRegistry = this._getColorRegistry();
     const parentAbsRect = this._parentBox.absRect;
+    // 계약 (docs/BOX_ROTATION.md §3.1): 소유 박스 회전 시 모든 지면 절대
+    // 좌표(borderEdges/td rect/diagonals)에 T 적용. 소비 좌표는 지면 절대이므로
+    // 승격된 absTransformS를 사용한다 (박스-로컬 absTransform 적용 시 조상
+    // 병진 이중 적용). 회전 없으면 기존 경로 (byte-identical).
+    const tableTransform = this._parentBox.absTransformS;
+    const rotated = !!tableTransform &&
+      (Math.abs(tableTransform.b) > 1e-9 || Math.abs(tableTransform.c) > 1e-9);
+    const tPoint = (x: number, y: number): { x: number; y: number } =>
+      rotated ? applyTransform(tableTransform, x, y) : { x, y };
+    const tableRotation = rotated ? effectiveRotationDeg(tableTransform) : undefined;
 
     // 1. table 항목 + borderEdges
     const borderEdges: PrintPostBorderEdge[] = [];
@@ -696,10 +763,11 @@ export class TableEngine {
         this._gridResolution.colWidths,
       );
       for (const seg of segments) {
+        const segOrigin = tPoint(parentAbsRect.absLeft + seg.x, parentAbsRect.absTop + seg.y);
         borderEdges.push({
           direction: seg.direction,
-          x: parentAbsRect.absLeft + seg.x,
-          y: parentAbsRect.absTop + seg.y,
+          x: segOrigin.x,
+          y: segOrigin.y,
           length: seg.length,
           width: seg.width,
           color: colorRegistry ? colorRegistry.get(seg.color) : { c: 0, m: 0, y: 0, k: 255 },
@@ -709,17 +777,21 @@ export class TableEngine {
       }
     }
 
+    const tableRectOrigin = tPoint(parentAbsRect.absLeft, parentAbsRect.absTop);
     data.push({
       data: this._data,
       rect: {
-        x: parentAbsRect.absLeft,
-        y: parentAbsRect.absTop,
+        x: tableRectOrigin.x,
+        y: tableRectOrigin.y,
         width: parentAbsRect.absWidth,
         height: parentAbsRect.absHeight,
       },
       borderEdges: borderEdges.length > 0 ? borderEdges : undefined,
       tableRowCount: this._gridResolution?.rowCount,
       tableColCount: this._gridResolution?.colCount,
+      ...(tableRotation !== undefined && Math.abs(tableRotation) >= 1e-9
+        ? { rotation: tableRotation }
+        : {}),
     });
 
     // 2. 각 셀별 td 항목 + 내부 box printPostData
@@ -780,10 +852,16 @@ export class TableEngine {
           const rightW = maxVWidth(gr, gr + spanR - 1, gc + spanC);
           const rightInset = gc + spanC === colCount ? rightW : rightW / 2;
 
-          const x1 = cellAbsRect.absLeft + leftInset;
-          const y1 = cellAbsRect.absTop + topInset;
-          const x2 = cellAbsRect.absLeft + cellAbsRect.absWidth - rightInset;
-          const y2 = cellAbsRect.absTop + cellAbsRect.absHeight - bottomInset;
+          const sx1 = cellAbsRect.absLeft + leftInset;
+          const sy1 = cellAbsRect.absTop + topInset;
+          const sx2 = cellAbsRect.absLeft + cellAbsRect.absWidth - rightInset;
+          const sy2 = cellAbsRect.absTop + cellAbsRect.absHeight - bottomInset;
+          const p1 = tPoint(sx1, sy1);
+          const p2 = tPoint(sx2, sy2);
+          const x1 = p1.x;
+          const y1 = p1.y;
+          const x2 = p2.x;
+          const y2 = p2.y;
           for (const dir of cellData.diagonals) {
             if (dir === 'tl-br') {
               diagonals.push({ direction: 'tl-br', x1, y1, x2, y2, width: diagWidth, color: diagColor });
@@ -793,6 +871,7 @@ export class TableEngine {
           }
         }
 
+        const cellOrigin = tPoint(cellAbsRect.absLeft, cellAbsRect.absTop);
         data.push({
           backgroundColor: cellData?.backgroundColor && colorRegistry
             ? colorRegistry.get(cellData.backgroundColor)
@@ -800,8 +879,8 @@ export class TableEngine {
           backgroundOpacity: cellData?.backgroundOpacity,
           data: cellData ?? { type: 'td', children: [] },
           rect: {
-            x: cellAbsRect.absLeft,
-            y: cellAbsRect.absTop,
+            x: cellOrigin.x,
+            y: cellOrigin.y,
             width: cellAbsRect.absWidth,
             height: cellAbsRect.absHeight,
           },

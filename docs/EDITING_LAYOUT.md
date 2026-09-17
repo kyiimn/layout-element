@@ -2062,6 +2062,7 @@ private _onKeyDown = (event: KeyboardEvent): void => {
 - **`maxTop` 계산 (static box 렌더링 높이 원칙)**: static box 렌더링 높이 N라인 = `(N-1) * lineHeight + fontSize` (마지막 라인 line gap 제외). 박스 렌더링 하단이 `editableTextHeight`를 넘지 않도록 `maxTop = floor((editableTextHeight - fontSize) / lineHeight) - height + 1`로 계산한다. `fontSize`를 누락하면 박스가 부모 하단까지 내려가지 않는 버그가 재발한다. (`RULES.md § 1.8` 참조)
 - **문서 영역 밖 드래그**: 문서 직계 자식 박스(`this.parentElement?.type === 'document'`)만 위치 변환 대상이다. 다른 박스 안에 중첩된 박스는 이 동작의 대상이 아니다.
 - **absolute → static 변환 시 크기 근사**: 절대 위치에서 static으로 복귀할 때 `width = round(absWidth / avgColWidth)`, `height = round(absHeight / lineHeight)`로 근사 변환한다. 정밀한 값이 아닐 수 있으므로 사용자가 조정해야 할 수 있다.
+- **회전 박스 편집 v1 제한 (BOX_ROTATION.md §6.2)**: `rotation !== undefined` 박스는 (a) 리사이즈 핸들 비활성 — `:host([rotated]) .resize-handle { display: none !important }` + `_startResize` 진입 차단 이중 방어, (b) reparent `_tryReparent` 거부, (c) insert mode 진입 거부(`EditManager.insertMode` setter), (d) placegun 장전 거부(`loadPlaceGun`), (e) 마키 선택 대상 제외(`_findIntersectingBoxes`)이다. 드래그 이동은 지원하며 델타가 소유 박스 S-abs 아핀 선형부의 역으로 회전 보정된다(§6.1). absolute 드래그 클램프는 쿼드 AABB 오버행의 절반만큼 max를 넓힌다(§7).
 
 ---
 

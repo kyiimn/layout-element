@@ -1,0 +1,440 @@
+/**
+ * 2×3 아핀 변환 수학 — 박스 회전 기능(BOX_ROTATION.md §1~2)의 단일 소스.
+ *
+ * 좌표 공간:
+ * - **S (skeleton space)**: 기존 병진 체인(`absLeft/absTop`)이 만드는 지면 절대 공간.
+ *   엔진 내부 계산(래핑, 그리드, 오버랩, absRect)은 모두 S에서 수행된다.
+ * - **P (true page space)**: 회전이 실제 적용된 최종 화면/출력 공간.
+ * - **T (AbsTransform)**: S→P를 사상하는 2×3 아핀 행렬.
+ *   `x' = a·x + c·y + e`, `y' = b·x + d·y + f`
+ *
+ * 계약 (docs/BOX_ROTATION.md §2):
+ * - 회전+병진만 허용 (스케일/전단 없음) — 역변환이 항상 회전+병진으로 존재한다.
+ * - 회전 각도는 도(degree) 단위. 정규화 범위 `[-180, 180)`.
+ * - θ=0일 때 `T = identity` — 기존 병진 체인과 byte-identical 수렴.
+ *
+ * DOM/CSS 2×3 행렬(`transform: matrix(a,b,c,d,e,f)`)과 동일 표현식을 사용해
+ * DOM 렌더 경로(단계 4)에서 이 값을 그대로 CSS 문자열로 소비할 수 있다.
+ *
+ * @file src/engine/affine-transform.ts
+ */
+
+import type { AbsRect } from "./types";
+
+/**
+ * S(스켈레톤 지면 절대 mm)→P(최종 지면 mm) 2×3 아핀 변환.
+ *
+ * `{a, b, c, d, e, f}`는 CSS `matrix()` 규약과 동일하다:
+ * - `a` = cos(θ), `b` = sin(θ) — 선형부 1행 (x'의 x/y 계수)
+ * - `c` = -sin(θ), `d` = cos(θ) — 선형부 2행
+ * - `e`/`f` — 병진 (mm)
+ *
+ * @example
+ * ```ts
+ * // 30° 회전 + 10mm 병진:
+ * // T = { a: 0.866, b: 0.5, c: -0.5, d: 0.866, e: 10, f: 0 }
+ * const p = applyTransform(T, 5, 3); // S 좌표 (5,3)의 P 좌표
+ * ```
+ */
+export interface AbsTransform {
+  /** 선형부 [0][0] = cos(θ) */
+  a: number;
+  /** 선형부 [1][0] = sin(θ) */
+  b: number;
+  /** 선형부 [0][1] = -sin(θ) */
+  c: number;
+  /** 선형부 [1][1] = cos(θ) */
+  d: number;
+  /** 병진 X (mm) */
+  e: number;
+  /** 병진 Y (mm) */
+  f: number;
+}
+
+/** 점 (mm 단위 2D). `applyTransform`의 반환 타입. */
+export interface AbsTransformPoint {
+  x: number;
+  y: number;
+}
+
+/**
+ * 항등 변환 (S === P).
+ *
+ * @returns 항등 AbsTransform
+ *
+ * @example
+ * ```ts
+ * applyTransform(identityTransform(), 12, 34); // → { x: 12, y: 34 }
+ * ```
+ */
+export function identityTransform(): AbsTransform {
+  return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+}
+
+/**
+ * 변환이 항등(또는 병진 전용)인지 판정한다.
+ *
+ * `isTranslationOnly`는 오버랩 fast-path(BOX_ROTATION.md §4.2)의 게이트다:
+ * 선형부가 항등이면 상대 변환이 병진 전용이므로 기존 AABB 간격 수학을
+ * 그대로 사용한다 (byte-identical 경로). `b`/`c`만 검사하면 회전 유무가
+ * 결정된다 (a/d는 정규화된 회전에서 항상 1 근사).
+ *
+ * @param t - 판정할 변환
+ * @param epsilon - 선형부 허용 오차 (기본 1e-9)
+ * @returns 병진 전용(회전 없음)이면 true
+ *
+ * @example
+ * ```ts
+ * isTranslationOnly(identityTransform());                       // → true
+ * isTranslationOnly(translationTransform(10, 20));              // → true
+ * isTranslationOnly(rotationAboutCenterTransform(90, 50, 50));  // → false
+ * ```
+ */
+export function isTranslationOnly(t: AbsTransform, epsilon: number = 1e-9): boolean {
+  return Math.abs(t.b) <= epsilon && Math.abs(t.c) <= epsilon;
+}
+
+/**
+ * 병진 전용 변환을 만든다.
+ *
+ * @param dx - 병진 X (mm)
+ * @param dy - 병진 Y (mm)
+ * @returns 병진 AbsTransform
+ *
+ * @example
+ * ```ts
+ * applyTransform(translationTransform(10, 20), 0, 0); // → { x: 10, y: 20 }
+ * ```
+ */
+export function translationTransform(dx: number, dy: number): AbsTransform {
+  return { a: 1, b: 0, c: 0, d: 1, e: dx, f: dy };
+}
+
+/**
+ * 점 (cx, cy)을 중심으로 θ도 회전하는 변환을 만든다.
+ *
+ * `p ↦ c + R(θ)·(p - c)` — 자기 중심 회전(요구사항 R2)의 수학적 본체.
+ * 부모 체인 합성(§2.1 공식의 `Translate(W/2,H/2) ∘ R(θ) ∘ Translate(-W/2,-H/2)`
+ * 부분)을 한 번의 행렬 곱으로 축약한 값이다.
+ *
+ * @param degrees - 회전 각도 (도, 반시계 방향 +)
+ * @param cx - 회전 중심 X (mm)
+ * @param cy - 회전 중심 Y (mm)
+ * @returns 중심 회전 AbsTransform
+ *
+ * @example
+ * ```ts
+ * // (100,100) 크기 100×100 박스를 90° 회전:
+ * const t = rotationAboutCenterTransform(90, 150, 150);
+ * // 로컬 (100,100) [우하단] → (100,100) 좌표계에서 (100,0) [상단] 근처로 이동
+ * ```
+ */
+export function rotationAboutCenterTransform(
+  degrees: number,
+  cx: number,
+  cy: number,
+): AbsTransform {
+  const rad = (degrees * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  // c + R·(p - c) = R·p + (c - R·c)
+  return {
+    a: cos,
+    b: sin,
+    c: -sin,
+    d: cos,
+    e: cx - cos * cx + sin * cy,
+    f: cy - sin * cx - cos * cy,
+  };
+}
+
+/**
+ * 두 변환을 합성한다: `compose(A, B) = A ∘ B` (B를 먼저 적용, A를 나중에).
+ *
+ * 변환 체인(§2.1)의 합성 순서 계약: 자식 변환은 부모 변환 **아래**에서
+ * 적용되므로 `T_child = compose(T_parent, T_local)` — `T_parent`가 나중에
+ * 적용된다. 이 순서를 바꾸면 조상 병진이 이중 적용된다 (Oracle 반례).
+ *
+ * @param outer - 나중에 적용되는 변환 (부모)
+ * @param inner - 먼저 적용되는 변환 (자식 로컬)
+ * @returns 합성 변환
+ *
+ * @example
+ * ```ts
+ * // 부모 병진(100,0) 아래에서 자식 중심 회전:
+ * const parent = translationTransform(100, 0);
+ * const spin = rotationAboutCenterTransform(90, 50, 50);
+ * const t = compose(parent, spin); // p ↦ parent(spin(p))
+ * ```
+ */
+export function composeTransform(outer: AbsTransform, inner: AbsTransform): AbsTransform {
+  return {
+    a: outer.a * inner.a + outer.c * inner.b,
+    b: outer.b * inner.a + outer.d * inner.b,
+    c: outer.a * inner.c + outer.c * inner.d,
+    d: outer.b * inner.c + outer.d * inner.d,
+    e: outer.a * inner.e + outer.c * inner.f + outer.e,
+    f: outer.b * inner.e + outer.d * inner.f + outer.f,
+  };
+}
+
+/**
+ * S 좌표점을 P 좌표점으로 변환한다: `p' = T · p`.
+ *
+ * @param t - 적용할 변환
+ * @param x - S 공간 X (mm)
+ * @param y - S 공간 Y (mm)
+ * @returns P 공간 좌표 (mm)
+ *
+ * @example
+ * ```ts
+ * const t = translationTransform(10, 5);
+ * applyTransform(t, 3, 2); // → { x: 13, y: 7 }
+ * ```
+ */
+export function applyTransform(t: AbsTransform, x: number, y: number): AbsTransformPoint {
+  return {
+    x: t.a * x + t.c * y + t.e,
+    y: t.b * x + t.d * y + t.f,
+  };
+}
+
+/**
+ * 변환의 역변환을 계산한다.
+ *
+ * 회전+병진 전용 계약(§1)하에서 선형부는 항상 정규직교(cos²+sin²=1)이므로
+ * 역선형부는 전치로 얻는다 — 일반 2×2 역식의 불필요한 나눗셈을 피한다.
+ * 편집 역변환(클릭→캐럿, BOX_ROTATION.md §6.1)의 단일 소스.
+ *
+ * @param t - 대상 변환
+ * @returns 역변환 (`applyTransform(inverseTransform(t), applyTransform(t, p)) === p`)
+ *
+ * @example
+ * ```ts
+ * const t = rotationAboutCenterTransform(30, 100, 100);
+ * const inv = inverseTransform(t);
+ * const p = applyTransform(t, 5, 7);
+ * const back = applyTransform(inv, p.x, p.y); // → { x: 5, y: 5 }
+ * ```
+ */
+export function inverseTransform(t: AbsTransform): AbsTransform {
+  // 선형부 R = [[a, c], [b, d]] — 회전 행렬이므로 R⁻¹ = Rᵀ = [[a, b], [c, d]]
+  // p' = R·p + t → p = Rᵀ·(p' - t)
+  return {
+    a: t.a,
+    b: t.c,
+    c: t.b,
+    d: t.d,
+    e: -(t.a * t.e + t.b * t.f),
+    f: -(t.c * t.e + t.d * t.f),
+  };
+}
+
+/**
+ * 변환의 유효 회전 각도를 도 단위로 산출한다.
+ *
+ * 합성 행렬에서 산출하므로 체인 각도의 float 누적 드리프트를 흡수한다
+ * (§2.3 — 내부 비교/판정용 각도의 단일 소스). 결과는 `[-180, 180)`로
+ * 정규화된다.
+ *
+ * @param t - 대상 변환
+ * @returns 유효 회전 각도 (도, `[-180, 180)`)
+ *
+ * @example
+ * ```ts
+ * effectiveRotationDeg(rotationAboutCenterTransform(270, 0, 0)); // → -90
+ * effectiveRotationDeg(identityTransform());                     // → 0
+ * ```
+ */
+export function effectiveRotationDeg(t: AbsTransform): number {
+  const deg = (Math.atan2(t.b, t.a) * 180) / Math.PI;
+  return deg >= 180 ? deg - 360 : deg;
+}
+
+/**
+ * S 공간 사각형(AbsRect)의 4 모서리를 P 공간 좌표로 변환한다.
+ *
+ * 쿼드의 규약(§3.1): 반환 순서는 `[좌상, 우상, 우하, 좌하]` — 로컬 rect의
+ * `(0,0)→(w,0)→(w,h)→(0,h)` 대응. 외부 소비자 재구성 공식
+ * `p_page = origin + R(θ)·p_local`과 동치인 4점 집합이다.
+ *
+ * @param t - S→P 변환
+ * @param rect - S 공간 사각형 (mm)
+ * @returns 4 모서리 P 좌표 (좌상/우상/우하/좌하 순서)
+ *
+ * @example
+ * ```ts
+ * const corners = rectCornersTransform(translationTransform(10, 0), {
+ *   absLeft: 0, absTop: 0, absWidth: 50, absHeight: 20,
+ * });
+ * // → [{x:10,y:0}, {x:60,y:0}, {x:60,y:20}, {x:10,y:20}]
+ * ```
+ */
+export function rectCornersTransform(t: AbsTransform, rect: AbsRect): [
+  AbsTransformPoint, AbsTransformPoint, AbsTransformPoint, AbsTransformPoint,
+] {
+  const { absLeft, absTop, absWidth, absHeight } = rect;
+  return [
+    applyTransform(t, absLeft, absTop),
+    applyTransform(t, absLeft + absWidth, absTop),
+    applyTransform(t, absLeft + absWidth, absTop + absHeight),
+    applyTransform(t, absLeft, absTop + absHeight),
+  ];
+}
+
+/**
+ * 볼록 쿼드와 수평 밴드의 교차 x-구간을 산출한다 (오버랩 스캔라인, §4.1).
+ *
+ * 볼록성 보장에 의해 교차 영역의 x-범위는 단일 구간 `[minX, maxX]`다 —
+ * 쿼드 4정점 중 밴드(y ∈ [bandTop, bandBottom]) 내부의 정점과
+ * 쿼드 에지-밴드 경계 교차점을 모아 산출한다. 볼록성에 의해 이 4점 중
+ * 극단값이 곧 구간이므로 O(4)이다 (Sutherland-Hodgman 불필요).
+ *
+ * @param corners - 볼록 쿼드 4점 (P 공간 mm)
+ * @param bandTop - 라인 밴드 상단 Y (mm)
+ * @param bandBottom - 라인 밴드 하단 Y (mm)
+ * @returns 교차 x-구간. 밴드와 교차하지 않으면 null
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * // 45° 기울인 정사각형이 라인 밴드와 교차하는 x-구간:
+ * quadScanlineBand(corners, 10, 14.8); // → { minX, maxX } | null
+ * ```
+ */
+export function quadScanlineBand(
+  corners: readonly AbsTransformPoint[],
+  bandTop: number,
+  bandBottom: number,
+): { minX: number; maxX: number } | null {
+  if (!(bandBottom > bandTop)) return null;
+
+  const inBand = (y: number): boolean => y > bandTop && y < bandBottom;
+  const xs: number[] = [];
+
+  // 1. 밴드 내부에 있는 쿼드 정점의 x
+  for (const c of corners) {
+    if (inBand(c.y)) xs.push(c.x);
+  }
+
+  // 2. 쿼드 에지와 밴드 상/하 경계의 교차점 X
+  const n = corners.length;
+  for (let i = 0; i < n; i++) {
+    const a = corners[i];
+    const b = corners[(i + 1) % n];
+    for (const bandY of [bandTop, bandBottom]) {
+      const dy = b.y - a.y;
+      if (Math.abs(dy) < 1e-12) continue;
+      const t = (bandY - a.y) / (b.y - a.y);
+      if (t > 0 && t < 1) {
+        xs.push(a.x + t * (b.x - a.x));
+      }
+    }
+  }
+
+  if (xs.length === 0) return null;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  for (const x of xs) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+  }
+  return { minX, maxX };
+}
+
+/**
+ * 점이 볼록 쿼드 내부(경계 포함)에 있는지 판정한다 — cover 테스트의 단일 소스.
+ *
+ * 쿼드가 시계/반시계 방향 어느 쪽이든 동작하도록 모든 교차 곱이 동일 부호인지로
+ * 판정한다 (point-in-convex-polygon, §4.3 cover 판정).
+ *
+ * @param quad - 볼록 쿼드 4점 (순서 유지)
+ * @param px - 점 X (mm)
+ * @param py - 점 Y (mm)
+ * @returns 내부(또는 경계)면 true
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * pointInConvexQuad(corners, rectCornersTransform(t, lineRect)[0].x, ...);
+ * ```
+ */
+export function pointInConvexQuad(
+  corners: readonly AbsTransformPoint[],
+  px: number,
+  py: number,
+): boolean {
+  const n = corners.length;
+  let sign = 0;
+  for (let i = 0; i < n; i++) {
+    const a = corners[i];
+    const b = corners[(i + 1) % n];
+    const cross = (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x);
+    if (Math.abs(cross) < 1e-12) continue; // 경계 위 — 동일 취급
+    const s = cross > 0 ? 1 : -1;
+    if (sign === 0) sign = s;
+    else if (s !== sign) return false;
+  }
+  return true;
+}
+
+/**
+ * 변환된 사각형(쿼드)의 축정렬 경계 상자(AABB)를 계산한다.
+ *
+ * 오버랩 페어 선택(§4.3)에서 스켈레톤 absRect AABB는 회전 시 **과소 포함**
+ * (회피 누락)이므로, 쿼드 AABB를 대신 사용한다. 과대 포함만 유발하는 안전한
+ * 근사다. `checkOverlapMm(AbsRect)` 시그니처 호환을 위해 AbsRect로 반환한다.
+ *
+ * @param t - S→P 변환
+ * @param rect - S 공간 사각형
+ * @returns P 공간에서의 쿼드 AABB
+ *
+ * @example
+ * ```ts
+ * // 45° 회전된 100×100 박스의 AABB는 ~141.4×141.4로 부풀어야 한다:
+ * rotatedAabb(rotationAboutCenterTransform(45, 50, 50),
+ *   { absLeft: 0, absTop: 0, absWidth: 100, absHeight: 100 });
+ * ```
+ */
+export function rotatedAabb(t: AbsTransform, rect: AbsRect): AbsRect {
+  const corners = rectCornersTransform(t, rect);
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of corners) {
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  return { absLeft: minX, absTop: minY, absWidth: maxX - minX, absHeight: maxY - minY };
+}
+
+/**
+ * 두 변환이 필드 단위로 동일한지 비교한다 (exact 비교 — NaN 없음 전제).
+ *
+ * `ParagraphEngine.set data` 재주입 게이트의 참조 비교 보완용 — 엔진이
+ * `absTransform`을 매번 새 객체로 주입해도 값이 같으면 캐시 소각을 생략한다
+ * (`styleShallowEqual`과 동일 역할, 변환 전용).
+ *
+ * @param a - 비교 대상 A (undefined 허용)
+ * @param b - 비교 대상 B (undefined 허용)
+ * @returns 모든 필드가 동일하면 true
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * transformShallowEqual(identityTransform(), { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }); // true
+ * transformShallowEqual(undefined, identityTransform());                              // false
+ * ```
+ */
+export function transformShallowEqual(
+  a: AbsTransform | undefined,
+  b: AbsTransform | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return a.a === b.a && a.b === b.b && a.c === b.c
+    && a.d === b.d && a.e === b.e && a.f === b.f;
+}
