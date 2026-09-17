@@ -2215,8 +2215,13 @@ export class TextEditController {
     }
 
     // 엔진이 조합 범위의 마커 rect(지면 절대 mm)를 산출한다 — underline 강제
-    // 활성·트랙 병합·색상 폴백은 엔진 단일 소스.
-    const markerRects = engine.getCompositionMarkerRects(start, len);
+    // 활성·트랙 병합·색상 폴백은 엔진 단일 소스. 입력은 프레임-로컬 plain
+    // 오프셋(contentFrom 미포함 — getCharRect와 동일 계약)이므로 story 절대
+    // 커서 공간 오프셋을 로컬로 환산해 전달한다 (스레드 프레임; 비스레드는
+    // contentFrom=0 항등). `_applyCompositionUnderline`의 DOM 경로와 동일 변환.
+    const model = this._paragraph.model;
+    const localStart = model?.isThreadFrame ? start - model.contentFrom : start;
+    const markerRects = engine.getCompositionMarkerRects(localStart, len);
     if (markerRects.length === 0) {
       overlay.replaceChildren();
       this._compositionUnderlineApplied = false;

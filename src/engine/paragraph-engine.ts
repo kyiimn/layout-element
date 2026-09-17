@@ -3945,7 +3945,11 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * 소비처(mapper/컨트롤러)가 문단 로컬 px로 변환한다 — 엔진은 mm 단일 소스
    * 원칙을 유지하고 px 변환·오버레이 조립은 소비처가 소유한다.
    *
-   * @param sourceOffset - 조합 시작 plain 오프셋 (커서 모델 공간)
+   * @param sourceOffset - 조합 시작 plain 오프셋. **프레임-로컬** (contentFrom
+   *   미포함 — getCharRect와 동일 계약). 스레드 프레임의 story 절대 커서 공간
+   *   오프셋을 전달하면 overset 라인의 잘못된 위치에 마커가 그려진다 — 소비처
+   *   (컨트롤러 `_renderCompositionOverlay`)는 `start - model.contentFrom`으로
+   *   로컬 환산 후 전달해야 한다.
    * @param length - 조합 텍스트 길이
    * @returns 마커 rect 배열 (underline만 — breakline은 런 설정이 있을 때만
    *   포함). 배치 전·범위 미배치면 빈 배열.
