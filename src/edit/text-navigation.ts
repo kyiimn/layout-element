@@ -279,8 +279,12 @@ export function navigateVertical(ctx: NavContext, direction: -1 | 1): boolean {
       ctx.notifyCursorMove();
       return true;
     }
-    if (ctx.isThreadFrame
-      && ctx.extendSelectionAcrossThreadBoundary(newOffset ?? offset, direction > 0 ? 'down' : 'up')) {
+    // newOffset === null(프레임 첫/마지막 라인)이면 위 블록이 경계 확장 또는
+    // 로컬 확장 후 반드시 반환하므로, 이 지점에서 isThreadFrame이면
+    // newOffset !== null이 구조적으로 보장된다 — 도달 불가능한 `?? offset`
+    // 폴백을 제거한다 (감사 REF-4).
+    if (ctx.isThreadFrame && newOffset !== null
+      && ctx.extendSelectionAcrossThreadBoundary(newOffset, direction > 0 ? 'down' : 'up')) {
       ctx.notifyCursorMove();
       return true;
     }
