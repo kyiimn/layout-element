@@ -800,6 +800,14 @@ export class TextEditController {
    * "자기 문단 내부" 판정은 rect 포함으로 수행한다 — 내부 좌표는 기존
    * mapper 경로 그대로(byte-identical), 외부 좌표만 체인 폴백 후보다.
    *
+   * 경계 규칙은 `thread-selection.ts mapPointToThreadFrames`의 rect 게이트와
+   * **의도적으로 다르다** — 이 게이트는 4변 닫힘(`<=`)으로 정확한
+   * right/bottom 경계 좌표도 자기 문단 소유로 흡수하고, 체인 히트테스트는
+   * right/bottom 열림(`<`)으로 경계 공유 픽셀을 이후 프레임에 귀속시킨다.
+   * 자기 문단 경계 클릭을 체인 폴백으로 떠넘기지 않는 것이 목적이다. 동작
+   * 변경 금지 — verify-thread-selection-browser 항목 6-9가 잠근다 (감사
+   * REF-7).
+   *
    * @param x - 뷰포트 x 좌표
    * @param y - 뷰포트 y 좌표
    * @returns 자기 문단 rect 내부 여부

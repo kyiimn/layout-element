@@ -273,6 +273,12 @@ export class EditManager {
   /**
    * 프레임 경계 이관 시점의 키 컨텍스트를 기록한다 (컨트롤러 _onKeydown 소비).
    *
+   * 현행 유일 호출부(컨트롤러 `_extendSelectionAcrossThreadBoundary`)가 확장
+   * 이관에서만 호출하므로 `shift`는 항상 true다 — 감사 REF-5에서 상수
+   * 파라미터 제거가 검토되었으나, 이관 컨텍스트(key+shift)의 의미적 명시성
+   * (소비처 `_heldKeyIsShiftExtending`이 `ctx.shift`를 명시 판정)과 비-확장
+   * 이관 방어 확장 가능성을 위해 파라미터를 유지한다.
+   *
    * @param key - 이관을 유발한 커서 키 (event.key)
    * @param shift - 이관 시점의 shiftKey
    * @returns 없음
@@ -1609,8 +1615,12 @@ export class EditManager {
     // selection 옵션은 setSelection(anchor, focus)만 하고 `CursorModel.offset`을
     // 갱신하지 않는다. offset이 이전 프레임의 옛값으로 남으면 다음 Shift 키가
     // coverage 밖 목표(옛값 ± 1)를 계산해 되돌아가는 이관 루프가 생긴다.
-    // (setSelection 자체도 이제 offset을 focus로 갱신하므로 이 이중 갱신은
-    // 방어적 중복이다 — 어느 쪽 계약으로 회귀해도 offset이 최신으로 수렴한다.)
+    // [이중 갱신 의존성 — 감사 REF-3] setSelection도 offset을 focus로 갱신하므로
+    // 이 호출은 방어적 중복이며, 어느 쪽 계약으로 회귀해도 offset이 최신으로
+    // 수렴한다. **정리 시 의존성**: cursorOffset 경로 또는 setSelection의
+    // offset 갱신 중 하나를 제거하려면 나머지 하나가 offset을 갱신함을 먼저
+    // 확인해야 한다 — 양쪽 모두 갱신하지 않게 줄이면 이관 루프가 재발한다
+    // (EDITING_TEXT.md §14.1.1 구현 계약. verify-thread-selection 항목 14-19).
     const targetController = this._focusedController;
     targetController?.setSelection(SelectionRange.fromOffsets(finalAnchor, clampedOffset));
     this._scheduleThreadMaskSync();
@@ -1713,7 +1723,11 @@ export class EditManager {
    * 단일 소스는 포커스 컨트롤러의 `SelectionRange`다 — 컨트롤러 selection이
    * 스레드 프레임 소속이면 `{ threadId, anchor, focus }`를 조립하고 아니면
    * null. 이중 상태 없음: `_threadSelection` 필드는 mask 동기 중간 스냅샷일
-   * 뿐 진실이 아니다.
+   * 뿐 진실이 아니다. **컨트롤러 부재 폴백 계약 (감사 REF-8)**: `!controller`
+   * 시 반환하는 필드값은 unpark 전 잔존 스냅샷일 수 있다 — 소멸은 park 강등
+   * 계약(`_unregister`의 null화)이 보장하며, park 경로 밖 파생 경로에서
+   * 스냅샷이 남아 있으면 park 전 상태가 노출될 수 있다 (현행 계약 — 동작
+   * 변경 없음).
    *
    * @returns 스레드 교차 선택 상태. 비스레드/선택 없음이면 null.
    * @throws 없음
