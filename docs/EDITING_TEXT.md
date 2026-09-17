@@ -2835,6 +2835,16 @@ offset이 이전 프레임의 옛값으로 남아 되돌아가는 이관 루프�
 `isThreadFrame && Shift` 분기 뒤에 있으며 `verify-caret-parking.mjs` 37항목이
 잠근다.
 
+**키 hold shiftKey 재평가 방어**: 브라우저 키 hold(자동 반복) 중 경계 이관이
+일어나면 이후 repeat keydown의 `event.shiftKey`가 `false`로 재평가되어 확장
+중인 선택이 해제될 수 있다 (사용자 실측: hold 중 경계 이관 후 선택 소실).
+`EditManager.recordTransferKeyContext(key, shift)`가 마지막 경계 이관의 키
+컨텍스트를 기록(200ms 창)하고, 컨트롤러는 repeat keydown에서
+`_heldKeyIsShiftExtending(event.key)`으로 교정 값을 우선 판정한다 — 재평가가
+아니라 이관 시점의 원값이 진실이다. 소유 규율: 이 방어는 **확장 이관 시에만**
+기록되며, 기록된 컨텍스트는 해당 키의 hold가 끝나면 무효다. 검증:
+`scripts/verify-thread-selection-browser.mjs` 항목 22.
+
 **transferSelectionToOwningThreadFrame(storyOffset, direction)**: 커서 이관
 (`transferCursorToOwningThreadFrame`)과 경계점 방향 소유 판정을 공유하지만
 selection을 유지·확장한다. 목표가 현재 프레임 coverage 내부면 false (컨트롤러
@@ -2860,9 +2870,46 @@ unpark 후에는 v1 API로 재설정이 가능하다 — mask는 포커스가 �
 재부착된다.
 
 **React 호스트**: `useThreadSelection(manager)` 훅으로 교차 선택 상태 구독
-(`threadSelection`)·설정(`setThreadSelection`)·해제(`clearThreadSelection`)가
+(`threadSelection`)·설정(`setThreadSelection`)·해제(`clearThreadSelection`)이
 가능하다 — `focusChange`/`textChange`/`selectionStart`/`selectionEnd` 이벤트에
 파생 뷰가 재동기된다.
+
+### 14.13 오인 방지 — 조사/수정 중 확정한 정상 항목 (2026-09-17 감사 스레드)
+
+좌표 공간·오프셋 공간을 다루는 수정에서 반복되는 의심 패턴을 확정 기록한다 —
+후속 조사자가 같은 의심을 다시 파지 않도록 한다:
+
+- **엔진 지면-절대 게터의 absTop/absLeft 합산은 정확하다** — `getCharRect`·
+  `getSelectionRects`·`getCompositionMarkerRects`는 모두 **지면-절대 mm**
+  (parentAbsRect 포함)을 반환한다. "absTop이 더해져 있다"는 결함이 아니라 계약이다 —
+  감산이 필요한 것은 **소비처**(컨트롤러 overlay `(rect.x - absLeft) × ppm`,
+  mapper `_getTextRangeFromEngine`)다. 폴백 커서가 음수 top에 배치되는 결함(DEF-1)은
+  엔진 게터가 아니라 **소비처가 문단-로컬 게터(`genLineStyle().top`)에서 절대 원점을
+  감산한 것**이 원인이었다 — 두 종류 게터의 공간을 혼동하지 말 것.
+- **`getCharRect`의 `_ccShiftFor` 보정은 계약이다** — plain(커서 모델) 공간 입력을
+  cc(파트 합산) 공간으로 정규화하는 `\n` 경과 보정(§3.3 `plain↔cc 공간 보정 게이트`).
+  보정 누락으로 오독하지 말 것 — 조합 overlay 수정(DEF-2) 후 deco 좌표가
+  `getCharRect(조합 시작).left`와 ±1.5px 일치함을 CT-1b 실측으로 재확인.
+- **엔진 쿼리의 오프셋 공간은 게터마다 다르다** — `getCharRect`·`getSelectionRects`·
+  `getCompositionMarkerRects`는 **프레임-로컬 plain 오프셋을 입력**으로 받고
+  (`contentFrom` 미포함), `getCursorPlacement`는 **story 절대 오프셋을 입력**으로
+  받아 참조 오프셋을 프레임 로컬로 반환한다. 공간을 추측하지 말고 각 게터의 JSDoc을
+  먼저 읽을 것 — 소비처(mapper/컨트롤러)가 변환을 소유하므로 엔진 반환값의 공간은
+  JSDoc 계약이 단일 진실이다.
+- **`forceUnderline`은 underline 트랙에만 적용한다** — 조합 밑줄 강제(§6.2 표면 무관
+  계약)를 `_applyOptimisticDecorations`의 breakline 트랙에 확장하지 않는다. breakline은
+  조합 마커 대상이 아니며 런 설정 폴백이 정확한 의미론이다.
+- **`_applyThreadParagraphStyleToSiblings`의 `_textPatch` 미사용 파라미터는 의도다** —
+  indent가 ParagraphStyle 소속이 된 후 sibling 전파는 paragraphPatch만 전달한다.
+  "textPatch 라우팅 누락"이 아니며, textPatch→ParagraphStyle 캐스팅 합병을 재도입하면
+  sibling `paragraphStyle`에 쓰레기 키 오주입이 재발한다 (§14.1 참조).
+- **`engine.indent`는 `effectiveParagraphStyle.indent ?? DEFAULT_INDENT` 단일 소스다** —
+  indent는 ParagraphStyle 소속(문단 필드). `effectiveTextStyle.indent`를 읽으면
+  undefined다. `getCommonStyleInRange`의 TextStyle 반환에 indent가 없는 것은 정상 —
+  문단 필드는 이 게터의 범위 밖이다.
+- **`verify-progressive-layout.mjs`의 "G. flush: 커서 좌표계 보장" FAIL은 선존재다** —
+  baseline(d675f61)에서도 실패(stash 재현 ×3)하는 기존 실패이며, 편집 레이어 수정의
+  회귀 판정 근거로 쓰지 않는다.
 
 ---
 
