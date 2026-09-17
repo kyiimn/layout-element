@@ -283,7 +283,7 @@ private _createLineWithParts(
 3. COVER면 빈 `TextLineData` 반환
 4. overflow 판정: `cumulativeTopMm + pendingHeight > effectiveColumnHeight` (per-line 누적 — DOM `renderText`의 visible 판정과 동일 공식)
 5. `_computeFreeRegions()`로 자유 영역 계산 (mm 단위)
-6. **문단 첫 줄 들여쓰기**: `isFirstOfBlock`이 `true`이면(`\n`으로 시작하는 라인의 첫 줄) 첫 자유 영역의 `start`를 `fontSize × indent`만큼 오른쪽으로 밀어준다. `indent`는 `TextStyle.indent`(0.0~1.0)이며 `fontSize`에 대한 비율이다.
+6. **문단 첫 줄 들여쓰기**: `isFirstOfBlock`이 `true`이면(`\n`으로 시작하는 라인의 첫 줄) 첫 자유 영역의 `start`를 `fontSize × indent`만큼 오른쪽으로 밀어준다. `indent`는 `ParagraphStyle.indent`(0.0~1.0 — 문단 소속 필드, 구 TextStyle 소속에서 이동)이며 `fontSize`에 대한 비율이다.
 7. **좁은 자유 영역 필터링**: 글자 하나가 들어갈 수 없는 좁은 자유 영역은 제외한다. 기준은 전각 문자 폭 상한(`widthRatio × fontSize + letterSpacing × fontSize`)이며, 세 값 모두 **라인 시작 런의 인라인 오버라이드 값**(미정의 시 문단 effective)을 사용한다 — 배치 패스가 런 단위 폭을 사용하므로 필터 기준치도 같은 폴백 체인을 따라야 한다. 런 글자 폭보다 좁은 영역은 제외되어 라인이 COVER 처리되고 글자는 다음 라인으로 흐른다(문단 기본 폰트 크기 기준이면 큰 글자 런이 좁은 영역에 강제 배치되어 오버랩 요소 위로 넘친다). 이 필터링이 없으면 무한 루프 가드가 좁은 틈에 글자를 강제 배치하여 파트 폭을 넘어 렌더링되는 현상이 발생한다. 필터링 후 남은 자유 영역이 없으면 COVER로 처리된다.
 8. 자유 영역별 `TextPartData`, `partWidths` 생성 (모두 mm 단위)
 
@@ -1129,7 +1129,7 @@ CSS `transform: scale(s)`가 적용된 환경에서 `getBoundingClientRect()`는
 | `cursorLineCount` | `number` | 전체 라인 수 — `cursorLineRanges` walk에서 산출 |
 | `widthRatio` | `number` | 장평 비율 |
 | `spaceRatio` | `number` | 공백 너비 비율 (em 단위). 기본값: 0.5 |
-| `indent` | `number` | 첫 줄 들여쓰기 비율 (fontSize 대비, 0.0~1.0). 기본값: 0 |
+| `indent` | `number` | 첫 줄 들여쓰기 비율 (fontSize 대비, 0.0~1.0). 기본값: 0. **ParagraphStyle 소속** — `effectiveParagraphStyle.indent`에서 읽는다 (구 TextStyle 소속에서 이동, 문단 소속 필드) |
 | `columnWidths` | `number[]` | 컬럼별 너비(mm) 배열 |
 | `textContent` | `string \| (string \| TextInlineData)[]` | 현재 입력 콘텐츠 |
 | `previousLineCount` | `number` | 이전 렌더링 사이클의 총 줄 수 |

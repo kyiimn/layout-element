@@ -1282,7 +1282,7 @@ class ParagraphEngine {
   get previousOverflow: number;
   get widthRatio: number;
   get spaceRatio: number;
-  get indent: number;
+  get indent: number;   // ParagraphStyle.indent (구 TextStyle.indent에서 이동)
   get columnWidths: number[];
   get scale: number;
   get overlapMode: ParagraphOverlapMode;
@@ -2340,7 +2340,7 @@ adjustPendingMetric(field: NumericInlineMetricField, delta: number): void;
  * - 포커스 없음 + paragraph / content-type='paragraph' box가 selected (단일·복수 모두) →
  *   선택된 모든 대상의 paragraph 수정 + 전체 캐스케이드. lock된 대상은 스킵.
  *
-  * 인라인에 주입 불가한 필드(textAlign, lineGap, verticalAlign,
+  * 문단 전용 필드(textAlign, lineGap, verticalAlign,
   * indent, hangingPunctuation, wordWrap)는 항상 paragraph에 적용된다.
  * 처리 후 런 맵을 정규화하고 커서/selection 위치를 보존한다.
  *
@@ -2371,7 +2371,7 @@ applyTextStyle(
 | 포커스 없음 + paragraph/paragraph-box selected (단일·복수) | 선택된 모든 대상 + 전체 캐스케이드 (lock 스킵) | paragraph |
 
 > ※1 `fontFamily`, `fontSize`, `fontWeight`, `fontStyle`, `color`, `letterSpacing`, `widthRatio`, `spaceRatio`
-> ※2 `textAlign`, `lineGap`, `verticalAlign`, `indent`, `hangingPunctuation`, `wordWrap`
+> ※2 `textAlign`, `lineGap`, `verticalAlign`, `indent`, `hangingPunctuation`, `wordWrap` (ParagraphStyle 소속)
 
 **캐스케이드**: selection 없이 paragraph 스타일을 수정하면(포커스 유무 무관), 명시 주입 필드가 내부 모든 인라인 런에 일괄 적용된다. 캐스케이드로 런 필드가 주입 후의 문단 기본과 동일해지면 그 필드는 런에서 제거되고, 모든 필드가 동일해진 런은 `normalizeRunMap`이 해제한다. 정규화는 포커스 획득/blur 시에도 자동 수행된다. 병합·해제 규칙의 상세는 `EDITING_TEXT.md` § 6A.5 참조.
 
@@ -3416,7 +3416,6 @@ type TextStyle = {
   letterSpacing?: number;  // em
   widthRatio?: number;     // 장평, 기본 1
   spaceRatio?: number;     // 공백 최소 너비 (em), 기본 0.5
-  indent?: number;         // 문단 첫 줄 들여쓰기 (fontSize 대비 비율, 0.0~1.0), 기본 0
   underline?: boolean;        // 밑줄 — CSS text-decoration이 아닌 실제 선(rect). 기본 false
   breakline?: boolean;        // 취소선(중앙선) — 실제 선(rect). 기본 false
   outline?: number;           // 글자 외곽선 두께 (em). 0이면 없음. 기본 0
@@ -3439,6 +3438,7 @@ type HangingPunctuationConfig = {
 type ParagraphStyle = {
   lineGap?: number;        // mode에 따라 배율('ratio') 또는 mm('fixed'/'fixed-min'), 기본 1.25
   lineGapMode?: 'ratio' | 'fixed' | 'fixed-min';  // 행간 계산 모드, 기본 'ratio'
+  indent?: number;         // 문단 첫 줄 들여쓰기 (fontSize 대비 비율, 0.0~1.0), 기본 0 — 구 TextStyle.indent에서 이동
   verticalAlign?: 'top' | 'center' | 'bottom';  // 기본 'top'
   textAlign?: 'left' | 'right' | 'center' | 'justify';  // 기본 'justify'
   hangingPunctuation?: boolean | HangingPunctuationConfig;  // 걸침표. 기본 false

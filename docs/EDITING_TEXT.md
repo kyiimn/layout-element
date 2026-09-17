@@ -558,7 +558,7 @@ InheritStyle (부모에서 상속)
 | `currentStyle` | `CurrentStyle \| null` get | 현재 커서 위치의 유효 스타일. 포커스된 단락이 없으면 `null`. |
 | `applyInlineStyle(style)` | `void` | 포커스된 단락의 현재 선택 영역에 인라인 스타일(`Partial<TextInlineStyle>`)을 적용한다. 선택 영역이 없거나 포커스된 단락이 없으면 무시. |
 | `toggleInlineStyle(field, value)` | `void` | 포커스된 단락의 현재 선택 영역에서 인라인 스타일 필드를 토글한다. 선택 영역 전체가 이미 해당 값이면 제거, 아니면 적용. |
-| `applyTextStyle(textPatch?, paragraphPatch?)` | `boolean` | 텍스트/문단 스타일 주입의 단일 진입점. 편집 상태에 따라 주입 대상을 판별한다: (1) 포커스 + selection → 선택 범위 인라인 주입, (2) 포커스 + 커서가 런 안 → 해당 런만 업데이트, (3) 포커스 + 커서가 런 밖 → paragraph 스타일 수정 + 명시 필드 전체 캐스케이드, (4) 포커스 없이 paragraph/paragraph-box(selected) → 대상 paragraph 스타일 + 전체 캐스케이드. 인라인 불가 필드(textAlign, lineGap, lineGapMode, verticalAlign, indent, hangingPunctuation, wordWrap)는 항상 paragraph로 라우팅. 처리 후 런 맵 정규화 + 커서/selection 보존. |
+| `applyTextStyle(textPatch?, paragraphPatch?)` | `boolean` | 텍스트/문단 스타일 주입의 단일 진입점. 편집 상태에 따라 주입 대상을 판별한다: (1) 포커스 + selection → 선택 범위 인라인 주입, (2) 포커스 + 커서가 런 안 → 해당 런만 업데이트, (3) 포커스 + 커서가 런 밖 → paragraph 스타일 수정 + 명시 필드 전체 캐스케이드, (4) 포커스 없이 paragraph/paragraph-box(selected) → 대상 paragraph 스타일 + 전체 캐스케이드. 문단 전용 필드(textAlign, lineGap, lineGapMode, verticalAlign, hangingPunctuation, wordWrap, indent)는 항상 paragraph로 라우팅. 처리 후 런 맵 정규화 + 커서/selection 보존. |
 | `controllers` | `Set<TextEditController>` get | 등록된 모든 편집 컨트롤러. |
 | `focusParagraph(target, options?)` | `boolean` | 단락 요소 또는 ID로 포커스를 설정한다. 텍스트 편집 모드가 아니면 자동 활성화. `options.cursorOffset`으로 커서 위치, `options.selection`으로 선택 영역을 지정할 수 있다. 성공 시 `true`, 실패 시 `false`. |
 | `blurParagraph(target?)` | `boolean` | 단락 요소, ID, 또는 생략으로 포커스를 해제한다. 생략하면 현재 포커스된 단락을 blur. 성공 시 `true`, 실패 시 `false`. |
@@ -1235,7 +1235,7 @@ pending 설정 시 `styleChange` 이벤트는 발화하지 않는다 — pending
 
 #### 인라인 가능 필드
 
-pending 스타일은 인라인 런으로 삽입되므로 `TextInlineStyle`의 14개 필드만 유효하다. `indent`와 문단 필드(textAlign, lineGap, verticalAlign, hangingPunctuation, wordWrap)는 pending 개념이 성립하지 않아 즉시 적용 경로를 유지한다 — 호스트(`handleToolbarTextStyleChange`)가 이 필드들은 기존 핸들러로 위임한다.
+pending 스타일은 인라인 런으로 삽입되므로 `TextInlineStyle`의 14개 필드만 유효하다. `indent`를 포함한 문단 필드(textAlign, lineGap, verticalAlign, hangingPunctuation, wordWrap)는 pending 개념이 성립하지 않아 즉시 적용 경로를 유지한다 — 호스트(`handleToolbarTextStyleChange`)가 이 필드들은 기존 핸들러로 위임한다.
 
 #### 구현 참고
 
@@ -1836,7 +1836,7 @@ type RunMap = RunEntry[];
 | 포커스 없음 + **paragraph / paragraph-box selected (단일·복수 모두)** | **선택된 모든 대상**의 paragraph 자체 스타일 수정 + 명시 주입 필드 전체 캐스케이드. lock된 대상은 스킵. 하나라도 성공하면 `true` | paragraph |
 
 > ※1 인라인 가능 필드: `fontFamily`, `fontSize`, `fontWeight`, `fontStyle`, `color`, `letterSpacing`, `widthRatio`, `spaceRatio` (TextInlineStyle에 존재)
-> ※2 인라인 불가 필드: `textAlign`, `lineGap`, `lineGapMode`, `verticalAlign`, `hangingPunctuation`, `wordWrap` (ParagraphStyle), `indent` (TextStyle 중 인라인 미지원) — **항상 paragraph에 적용**
+> ※2 문단 전용 필드: `textAlign`, `lineGap`, `lineGapMode`, `indent`, `verticalAlign`, `hangingPunctuation`, `wordWrap` (ParagraphStyle — indent는 구 TextStyle 소속에서 이동) — **항상 paragraph에 적용** (`applyTextStyle({}, { indent: 0.1 })`)
 
 #### paragraph-box 선택 시 대상 결정 (단일·복수)
 
@@ -2842,7 +2842,9 @@ selection을 유지·확장한다. 목표가 현재 프레임 coverage 내부면
 selection이 스레드 체인을 가로지르면 paragraphPatch(문단 전용 필드)가
 **선택이 닿는 타 프레임**에도 전파된다 (`_applyThreadParagraphStyleToSiblings`).
 anchor 프레임(포커스)은 `_applyTextStyle`이 이미 처리하므로 이중 적용
-금지다. textPatch의 비인라인 필드(indent)도 동일 전파하며, 인라인 가능
+금지다. 문단 전용 필드(indent 포함)는 모두 ParagraphStyle 소속으로
+paragraphPatch에 직접 전달되며 (구 textPatch→ParagraphStyle 캐스팅 합병은
+type 이동으로 소거 — DEF-3 오주입 재발 방지), 인라인 가능
 필드는 selection 경로의 의미("그 영역에만 적용")를 유지하기 위해 전파하지
 않는다. 인라인 patch 자체는 story-절대 런 적용이라 전파가 불필요하다
 (v1 검증 [9]).
