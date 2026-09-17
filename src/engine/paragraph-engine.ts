@@ -87,6 +87,7 @@ export { buildParagraphPrintPostData, sliceInlineContent };
  */
 const DEFAULT_PARAGRAPH_STYLE_NO_LINE_GAP: Required<ParagraphStyle> = {
   lineGap: undefined as unknown as number,
+  indent: DEFAULT_INDENT,
   lineGapMode: DEFAULT_LINE_GAP_MODE,
   verticalAlign: DEFAULT_VERTICAL_ALIGN,
   textAlign: DEFAULT_TEXT_ALIGN,
@@ -103,7 +104,6 @@ const DEFAULT_TEXT_STYLE: Required<TextStyle> = {
   letterSpacing: DEFAULT_LETTER_SPACING,
   widthRatio: DEFAULT_WIDTH_RATIO,
   spaceRatio: DEFAULT_SPACE_RATIO,
-  indent: DEFAULT_INDENT,
   underline: DEFAULT_UNDERLINE,
   breakline: DEFAULT_BREAKLINE,
   outline: DEFAULT_OUTLINE,
@@ -5533,7 +5533,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   }
 
   public get indent(): number {
-    return this.effectiveTextStyle.indent!;
+    return this.effectiveParagraphStyle.indent ?? DEFAULT_INDENT;
   }
 
   /** 워드 래핑 여부 (ParagraphStyle.wordWrap — 기본 false) */
@@ -5806,9 +5806,9 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    *
    * 인라인 오버라이드 가능 필드(`color`, `fontFamily`, `fontWeight`,
    * `fontStyle`, `fontSize`, `letterSpacing`, `widthRatio`, `spaceRatio`)는
-   * 범위 내 런들을 순회하며 공통값만 유지한다. 단락 수준 전용 필드
-   * (`indent`)는 런으로 오버라이드 불가능하므로 항상 `effectiveTextStyle`에서
-   * 가져온다.
+   * 범위 내 런들을 순회하며 공통값만 유지한다. 문단 전용 필드(`indent`)는
+   * `ParagraphStyle` 소속이므로 이 TextStyle 반환에 포함하지 않는다 —
+   * `effectiveParagraphStyle.indent`를 직접 조회한다.
    *
    * 런 단위로 비교하므로 O(범위 내 런 수)이다 — 문자 수에 비례하지 않는다.
    *
@@ -5820,7 +5820,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * ```ts
    * // "ab굵게cd"에서 [2, 6) 선택 (bold run + plain run 걸침)
    * engine.getCommonStyleInRange(2, 6);
-   * // → { letterSpacing, widthRatio, spaceRatio, indent, fontSize: 4, ... }
+   * // → { letterSpacing, widthRatio, spaceRatio, fontSize: 4, ... }
    * //    fontWeight는 bold(700) vs plain(400) 상이 → 제외
    * ```
    */
@@ -5851,10 +5851,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
     if (first) return { ...base };
 
-    return {
-      ...common,
-      indent: base.indent,
-    } as TextStyle;
+    return common as TextStyle;
   }
 
   get extractData(): ParagraphData {
