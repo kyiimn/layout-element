@@ -519,7 +519,7 @@ class LayoutParagraphElement extends HTMLElement
 | 메서드 | 시그니처 | 설명 |
 |---|---|---|
 | `layout()` | `(): void` | 모델/스타일 갱신. `data` setter에서 자동 호출. |
-| `render()` | `(): void` | 텍스트 래핑 + 표면 렌더링. 오버플로우 시 `render-error` 디스패치. 하이브리드 게이트(`effectiveMode = isFocused ? 'dom' : renderMode`)에 따라 canvas 또는 DOM 경로 실행 (TEXT_ENGINE.md §28.1). |
+| `render()` | `(): void` | 텍스트 래핑 + 표면 렌더링. 오버플로우 시 `render-error` 디스패치. `renderMode`에 따라 canvas 또는 DOM 경로 실행 — 편집 표면도 renderMode를 따른다 (TEXT_ENGINE.md §28.1). |
 | `renderForDrag()` | `(): void` | 드래그 중 전용 재렌더 — `_perfStructureChanged`를 세우지 않고 `flushRender()`만 실행 (전체 재생성 회피). |
 | `scheduleRender()` | `(): void` | queueMicrotask 배치 재렌더 (`_renderScheduled` 가드로 병합). |
 | `flushRender()` | `(): void` | 대기 중 배치를 취소하고 즉시 동기 `render()` (Enter/compositionend 등 동기 커서 갱신 경로). |
@@ -538,7 +538,7 @@ class LayoutParagraphElement extends HTMLElement
 | `gap` | `number \| number[]` (via `data`) | mm | 하위 컬럼 간격. 명시 설정 시 고정. 생략 시 부모 상속. |
 | `zIndex` | `number` (via `data`) | — | 렌더링 순서. |
 | `overlapMode` (set) | `ParagraphOverlapMode` | — | 다른 paragraph가 이 paragraph를 감싼 박스를 텍스트 회피 대상으로 취급할지 제어 (`'box'` \| `'none'`). 기본값 `'box'`. `'none'`으로 설정하면 다른 paragraph가 이 박스와 겹쳐도 텍스트를 회피하지 않는다. 변경 시 `markStructureChangedAndRender()` 호출. 본문과 시각적으로 겹치되 텍스트 회피가 필요 없는 영역에 사용. |
-| `renderMode` (set/get) | `'dom' \| 'canvas'` | — | 렌더 표면 모드. 기본 `'canvas'` (`DEFAULT_PARAGRAPH_RENDER_MODE`). **하이브리드 게이트가 영구 아키텍처** — 포커스 문단은 항상 DOM으로 복귀하고 blur 시 canvas로 돌아간다 (`effectiveMode = isFocused ? 'dom' : renderMode`). 명시적 `'dom'` 설정 시 해당 문단은 상시 DOM span 트리. 변경 시 `markStructureChangedAndRender()`. |
+| `renderMode` (set/get) | `'dom' \| 'canvas'` | — | 렌더 + 편집 표면 모드. 기본 `'canvas'` (`DEFAULT_PARAGRAPH_RENDER_MODE`). **렌더 모드가 편집 표면을 결정** — `'canvas'`면 포커스(편집) 문단도 canvas로 편집, `'dom'`이면 DOM span 트리로 편집 (TEXT_ENGINE.md §28.1). 변경 시 `markStructureChangedAndRender()`. |
 | `drawMode` (set/get) | `'fillText' \| 'glyph'` | — | canvas 내부 텍스트 드로잉 방식 (`x-layout-canvas.drawMode` 위임). 기본 `'glyph'` (opentype 글리프 Path2D — 배치와 동일 소스 페인트). canvas 모드가 아닌 문단(포커스/`renderMode='dom'`)에는 무효이며 값은 보존된다. |
 | `editableText` (get/set) | `boolean` | — | 텍스트 편집 모드. `true` 시 `TextEditController` 생성. getter는 현재 상태 반환. |
 | `editController` (get) | `TextEditController \| null` | — | 현재 편집 컨트롤러 (editableText 해제 시 null). |

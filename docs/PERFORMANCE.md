@@ -708,7 +708,7 @@ span이 담당한다. postRender의 소량 동기 배치(`POST_RENDER_DEFER_THRE
 
 `box.element.ts:_renderAffectedParagraphs(affected, isDrag=true)`(`box.element.ts:1762`) — 드래그/리사이즈 중에는 `markStructureChangedAndFlushRender()` 대신 `paragraph.renderForDrag()`(`paragraph.element.ts:1356`)를 호출. `renderForDrag()`는 `_perfStructureChanged`를 `true`로 설정하지 않고 `flushRender()`만 실행.
 
-> **주의**: 드래그 중 영향 문단이 canvas 모드면 `render()`가 하이브리드 게이트(`effectiveMode = isFocused ? 'dom' : renderMode`)를 통과해 `_renderCanvas()`로 그려진다 — canvas 경로에서도 Skeleton/drawList 해시가 동일하게 히트하므로 드래그 중 재배치 스킵 계약은 유지된다.
+> **주의**: 드래그 중 영향 문단이 canvas 모드면 `render()`가 `renderMode` 분기를 통과해 `_renderCanvas()`로 그려진다 — canvas 경로에서도 Skeleton/drawList 해시가 동일하게 히트하므로 드래그 중 재배치 스킵 계약은 유지된다.
 
 - **비드래그 경로**(`markStructureChangedAndFlushRender`): `_perfStructureChanged = true` → `render()`에서 `resetIncrementalState()` + `layoutStructure()` + 전체 재생성. 드래그 종료(`flushDragRerender`) 및 비드래그 setter에서 사용.
 - **드래그 경로**(`renderForDrag`): `_perfStructureChanged = false` 유지 → `render()`에서 `layoutText()`만 호출 (Skeleton 캐시 히트 시 즉시 반환) → `_perfShouldFullRecreate()`가 `false` → diff 기반 `renderText()` → `_skipSpanStyleIfUnchanged`가 모든 span 스킵.
@@ -910,10 +910,10 @@ blob URL의 수명은 **호스트 앱의 모듈 레벨 `imageUrlCache`**가 관�
               └─ 신규 span → _createSpanElement
 ```
 
-**canvas 모드 분기** (`paragraph.render()` — `effectiveMode = isFocused ? 'dom' : renderMode`, 기본 `'canvas'`):
+**canvas 모드 분기** (`paragraph.render()` — `renderMode` 분기, 기본 `'canvas'`):
 
 ```
-effectiveMode === 'canvas'  (비-포커스 문단 — 문서의 대다수)
+renderMode === 'canvas'  (canvas 문단 — 문서의 대다수)
   └─ _renderCanvas()
       ├─ 기존 x-layout-column 제거 + x-layout-canvas 확보 (재사용)
       ├─ canvasEl.engine = model; canvasEl.paint()
@@ -927,7 +927,7 @@ effectiveMode === 'canvas'  (비-포커스 문단 — 문서의 대다수)
 
   → 타이핑 핫패스에서 비-포커스 문단은 span diff 루프 자체가 소멸한다
     (L-2 실측: DOM 경로의 재스타일 대상 96%가 비-포커스 문단).
-    하이브리드 게이트 상세는 TEXT_ENGINE.md §28 참조.
+    렌더 모드 = 편집 표면 계약 상세는 TEXT_ENGINE.md §28 참조.
 ```
 
 ---
@@ -1170,11 +1170,11 @@ doc.data = bigData (progressive=true)
 가상화 시나리오 측정은 `benchmark-browser.mjs` 시나리오 8
 (`scripts/README.md` §시나리오 8 참조), 회귀는 `verify-virtualization.mjs`(47항목)·
 `verify-page-model.mjs`(13항목)·`verify-progressive-layout.mjs`(21항목).
-canvas 렌더 모드(기본)와의 조합 회귀는 `verify-remount-canvas.mjs`(9항목 — 재부착 문단 canvas 기본값 유지 + 하이브리드 게이트)가 소유한다.
+canvas 렌더 모드(기본)와의 조합 회귀는 `verify-remount-canvas.mjs`(19항목 — 재부착 문단 canvas 유지 + canvas 편집 계약)가 소유한다.
 
 #### canvas 기본화의 문서 스케일 상호작용 (2026-09-16)
 
-문단 렌더가 canvas 기본(`DEFAULT_PARAGRAPH_RENDER_MODE='canvas'`)이 되면서 문서 스케일 축의 최대 병목(§ 11.1 렌더링 문제 3.1 "글자당 span DOM")이 **비-포커스 문단에서 구조적으로 소멸**했다 — canvas 문단은 1개의 `<canvas>` 요소만 light DOM에 가진다(포커스 문단만 DOM span 트리로 복귀하는 하이브리드 게이트, TEXT_ENGINE.md §28.1). 다만 §11.2 가상화의 가치는 그대로다 — 마운트 윈도우 밖 페이지의 shadow root·컬럼·캔버스 요소 자체가 여전히 문서당 O(페이지)로 상주하며, 엔진 트리·스레딩·printPostData의 완결성은 DOM 유지와 무관하다. park/unpark 재부착 시 canvas 문단 기본값 유지는 `verify-remount-canvas.mjs`가 방어한다.
+문단 렌더가 canvas 기본(`DEFAULT_PARAGRAPH_RENDER_MODE='canvas'`)이 되면서 문서 스케일 축의 최대 병목(§ 11.1 렌더링 문제 3.1 "글자당 span DOM")이 **구조적으로 소멸**했다 — canvas 문단은 1개의 `<canvas>` 요소만 light DOM에 가지며, 포커스(편집) 문단도 canvas로 편집한다(렌더 모드 = 편집 표면 통합 계약, TEXT_ENGINE.md §28.1). 다만 §11.2 가상화의 가치는 그대로다 — 마운트 윈도우 밖 페이지의 shadow root·컬럼·캔버스 요소 자체가 여전히 문서당 O(페이지)로 상주하며, 엔진 트리·스레딩·printPostData의 완결성은 DOM 유지와 무관하다. park/unpark 재부착 시 canvas 문단 기본값 유지는 `verify-remount-canvas.mjs`가 방어한다.
 
 #### 스레드 체인 타이핑 비용 귀속 (측정 데이터)
 

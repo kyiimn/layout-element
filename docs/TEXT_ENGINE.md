@@ -746,7 +746,7 @@ type FreeRegion = { start: number; end: number };
 
 ### 10.1 전체 트리
 
-문단 렌더는 **canvas가 기본**이며, 포커스 문단만 DOM span 트리로 복귀하는 하이브리드 게이트를 사용한다 (§28.1). 히트 레이어는 렌더 모드와 무관하게 shadow root에 **상시 존재**한다 (EDITING_TEXT.md §5.0).
+문단 렌더는 **canvas가 기본**이며, 편집 표면도 renderMode를 따른다 — canvas 문단은 포커스(편집) 상태에서도 canvas로 유지된다 (§28.1 렌더 모드 = 편집 표면 통합 계약). 히트 레이어는 렌더 모드와 무관하게 shadow root에 **상시 존재**한다 (EDITING_TEXT.md §5.0).
 
 ```text
 <x-layout-page>
@@ -1642,7 +1642,7 @@ textAlign = 'justify' (space-between)
 | key 기반 증분 렌더링 + span 스킵 | `renderText()` | `data-source-offset` key로 span 재사용 + `_skipSpanStyleIfUnchanged()`로 변경 없는 span 스타일 적용 스킵 |
 | 스타일 시트 증분 갱신 | `renderText()` `:host` rule | `_cachedColStyleKey`로 `JSON.stringify` 비교 후 변경 시에만 재구축 |
 | queueMicrotask 배치 렌더링 | `LayoutParagraphElement.render()` | `scheduleRender()` + `queueMicrotask`로 다중 `render()` 호출 통합 |
-| 하이브리드 canvas 게이트 | `render()` effectiveMode | 비-포커스 문단은 canvas — 타이핑 핫패스의 span diff 루프 소멸 (§28.1) |
+| 렌더 모드 게이트 | `render()` renderMode 분기 | canvas 문단은 span diff 루프 소멸 — 타이핑 핫패스 비용 정산 (§28.1) |
 | Mapper 캐싱 | `EditCoordinateMapper` | `_lineRanges`(엔진 cursorLineRanges 캐시) + `_columnSpansCache`. 라인 소속 판정은 엔진 단일 소스 — 히트테스트는 엔진 위임 |
 
 ### 21.2 캐시 생명 주기
@@ -2409,26 +2409,19 @@ first-claim-wins)/**printPostData 패리티**(seam print 판·contentAbsRect 범
 > 문단 렌더는 **canvas가 기본**이다. 구 `CANVAS_RENDERING.md`의 설계·구현·리스크
 > 계약을 이 섹션으로 흡수 통합했다(문서 제거 — 2026-09-16 기본 사양 흡수).
 
-### 28.1 렌더 모드와 하이브리드 게이트
+### 28.1 렌더 모드와 편집 표면 (통합 계약 — 2026-09-17)
 
 - `LayoutParagraphElement.renderMode`(`'dom' | 'canvas'`) — 기본 `'canvas'`
   (`DEFAULT_PARAGRAPH_RENDER_MODE`, constants/defaults.ts). 호스트가 명시적
   `'dom'` 설정 시 DOM span 트리를 유지한다.
-- **하이브리드 게이트 (레거시 계약 — `DEFAULT_CANVAS_EDITING=false` 설정 시에만 활성)**:
-  `effectiveMode = isFocused ? 'dom' : renderMode` — 포커스 문단만 DOM, 비-포커스
-  문단은 canvas. 근거:
-  (a) optimistic span·조합 temp span은 DOM 전용 메커니즘(커밋 전 텍스트는 엔진이
-  배치하지 않는다 — decoRects 불가), (b) 포커스 문단이 DOM이면 위 결함이 구조적으로
-  소멸, (c) 비-포커스 문단(타이핑 핫패스의 96% 재스타일 대상, L-2 실측)이 canvas가
-  되면 성능 목표 달성. **포커스 전환**: `_onFocus`가 canvas 문단에
-  `markStructureChangedAndRender()`(DOM 복귀) 예약, `_onBlur`가 `flushRender()`
-  (canvas 복귀). 검증: `verify-remount-canvas.mjs` 시나리오 A.
-- **canvas 편집 모드 (기본 — 2026-09-16 상수 기본값 반전)**:
-  `DEFAULT_CANVAS_EDITING`(`src/constants/defaults.ts`, 기본 `true`) — **편집 표면은
-  빌드 시점 상수 계약**이다. 런타임 토글은 존재하지 않는다(호스트가 상수를 코드
-  수정으로 바꾸며 한 빌드 안에서 표면이 섞이지 않는다). 기본 `true`면 포커스 문단도
-  canvas로 편집한다 (`effectiveEditMode = renderMode === 'canvas' && canvasEditing ?
-  'canvas' : 하이브리드 게이트`). 컨트롤러가 DOM 전용 메커니즘을 건너뛴다: (i)
+- **렌더 모드 = 편집 표면 (통합 계약)**: 편집 표면(DOM span 트리 ↔ canvas
+  drawList)은 **renderMode를 그대로 따른다** — 별도의 유효 편집 모드 관문은
+  존재하지 않는다. `'canvas'`면 포커스(편집) 문단도 canvas로
+  편집하고, `'dom'`이면 DOM span 트리로 편집한다 (optimistic span·조합 span
+  밑줄 등 DOM 전용 메커니즘 활성). 구 이원 상수(`DEFAULT_CANVAS_EDITING`)와
+  하이브리드 게이트(`isFocused ? 'dom' : renderMode`)는 2026-09-17 상수 통합으로
+  소거되었다 — 편집 표면은 런타임 토글이 아니라 렌더 모드에 따라간다.
+  컨트롤러가 `'canvas'`에서 DOM 전용 메커니즘을 건너뛴다: (i)
   optimistic span 생성 스킵 — 커밋 전 시각 피드백은 `_debouncedRender`(rAF)의 엔진
   drawList 재생성이 담당(1프레임 지연 수용, 조합은 엔진 커밋 설계라 본문 갭 없음),
   (ii) 조합 밑줄은 엔진 rect 기반 overlay(`_renderCompositionOverlay` — shadow 소유
@@ -2439,10 +2432,9 @@ first-claim-wins)/**printPostData 패리티**(seam print 판·contentAbsRect 범
   라인 잘못 위치에 그려진다. `verify-canvas-thread-editing.mjs` CT-1b), (iii) mapper의 컬럼
   폴백(`getLineRect`/`getFirstColumnRect`)이 엔진 게터(`genLineStyle`/
   `columnContents`) 기반으로 동작(§11.2 좌표 공간 계약 — `genLineStyle().top`은
-  문단 로컬 mm, absTop 감산 금지). 상수 `false`(레거시)로 되돌리면 하이브리드 게이트가
-  활성된다. 검증: `verify-remount-canvas.mjs` 시나리오 B + `verify-canvas-thread-editing.mjs`
+  문단 로컬 mm, absTop 감산 금지). 검증: `verify-remount-canvas.mjs` + `verify-canvas-thread-editing.mjs`
   (canvas 편집 × 스레드 2번째 프레임 교차 — CT-1/2/3) + 전 편집 코퍼스
-  (caret-parking·ime·parity·multicolumn은 상수 true에서 직접 통과).
+  (caret-parking·ime·parity·multicolumn은 canvas 모드에서 직접 통과).
 - `render()`의 light DOM 교체는 `x-layout-column[] ↔ x-layout-canvas` 스왑이다 —
   히트 레이어·커서·selection 오버레이·textarea는 shadow root 소유라 스왑과 무관
   (EDITING_TEXT.md §5.0 조용한 전환 계약).
@@ -2470,7 +2462,7 @@ first-claim-wins)/**printPostData 패리티**(seam print 판·contentAbsRect 범
 | 폰트 로드 전 그리기 (폴백 폰트 페인트) | 폰트별 `FontFace.loaded` 게이트 — `document.fonts.ready`는 1회 해석이라 후행 폰트를 커버하지 못한다 |
 | **canvas 메모리·DPR** | (a) 총 해상도 배율 = 호스트 scale × devicePixelRatio, 총 캡 ≤4 (200% × 레티나 2 커버 — `MAX_DEVICE_PIXEL_RATIO`, canvas.element.ts), (b) backing store는 로컬 px + 호스트 scale은 CSS transform(DOM 경로와 동일 컴포지팅) — paint가 `_findHostScale()`로 EditManager.scale을 덕 타이핑 해석, scale≠1 호스트에서도 배치 등가 해상도 담보(150~200% 확대 흐림 방지), scale 미발견 시 1(기존 동작), (c) `matchMedia('(resolution)')` 변경 시만 재페인트 + `EditManager.setScale()`의 전 문단 `markStructureChangedAndRender()` 경로가 scale 변경 재페인트를 소유, (d) parkPage 언마운트 시 canvas 해제 |
 | **걸침 클립** | 걸침 ON 문단의 canvas 경계를 행두 돌출량(`-swidth`)만큼 확장 (bleed) |
-| 조합(IME) 중 재그리기 지연 | 하이브리드(포커스 DOM)로 구조적 소멸 — 조합은 항상 DOM 경로 |
+| 조합(IME) 중 재그리기 지연 | 조합은 엔진 즉시 커밋 설계 — canvas 편집 모드에서도 조합 밑줄은 엔진 rect overlay 경로 |
 | DPR·transform: scale 흐림 | canvas 해상도 = mm×ppm×devicePixelRatio, `EditManager.scale` 계약 적용 |
 | **이벤트 계약 소실** | canvas 모드에서도 `render-complete`/`render-error` 동일 발화 + `:host` inset 오버플로 표시 유지 |
 | 접근성(스크린리더·검색) | canvas 문단 a11y 히든 텍스트 레이어 병기(`div[aria-hidden="false"]`) + DOM 모드 폴백 |
@@ -2483,7 +2475,7 @@ first-claim-wins)/**printPostData 패리티**(seam print 판·contentAbsRect 범
 2. baseline을 DOM rect bottom에서 역산 — 엔진 게터(`getCharBaselineMm`/명령 내장
    baseline)만 소비 (단일 소스 위반 — RULES §3).
 3. 커밋 전 텍스트(IME 조합·optimistic)를 decoRects/columnContents로 시각화 —
-   불가능. **canvas 편집 모드(기본, `DEFAULT_CANVAS_EDITING=true`)에서도 유효**:
+   불가능. **canvas 편집 모드(기본, `renderMode='canvas'`)에서도 유효**:
    조합 텍스트는 `model.textContent` 즉시 커밋 설계(EDITING_TEXT.md §6.2)라 엔진이
    배치한다 — decoRects 시각화 아님. optimistic span은 canvas 편집 모드에서 생성
    자체를 스킵한다(rAF 엔진 커밋으로 대체 — 1프레임 지연 수용). 조합 밑줄은 엔진
@@ -2501,7 +2493,7 @@ first-claim-wins)/**printPostData 패리티**(seam print 판·contentAbsRect 범
 | --- | --- |
 | `verify-canvas-drawlist.mjs` (31항목, Node DOM-free) | drawList 순수 함수·캐시 게이트·runStyleRef |
 | `verify-canvas-parity.mjs` (31항목) | DOM↔canvas 렌더·클릭 매핑·선택 rect 패리티 (DOM = 상시 참조 구현) |
-| `verify-remount-canvas.mjs` (9항목) | 가상화 재부착 × 하이브리드 게이트 |
+| `verify-remount-canvas.mjs` (19항목) | 가상화 재부착 × 렌더 모드 = 편집 표면 (canvas 편집) |
 | `benchmark-browser.mjs` 8f | canvas 모드 성능 실측 (타이핑 p95 0.5ms — DOM과 동등 이하) |
 
 ### 28.6 체인 분할 (스레드 성능의 구조 레버 — 구현 완료)

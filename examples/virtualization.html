@@ -250,8 +250,8 @@
     await doc.render();
     // 편집 가능하게 — 포커스 페이지 pin 동작까지 함께 시연된다.
     // 문단 렌더 모드는 기본값(DEFAULT_PARAGRAPH_RENDER_MODE='canvas')을 그대로
-    // 사용한다. 하이브리드 게이트(§6)가 포커스 문단을 자동으로 DOM 복귀하고
-    // blur 시 canvas로 되돌린다 — 예제에서 renderMode를 강제하지 않는다.
+    // 사용한다. 편집 표면도 renderMode를 따른다 — 포커스 문단도 canvas로 편집된다.
+    // 예제에서 renderMode를 강제하지 않는다.
     for (const p of doc.querySelectorAll("x-layout-paragraph")) {
       p.editableText = true;
     }
