@@ -20,6 +20,7 @@
 
 import { ParagraphEngine } from "@/engine/paragraph-engine";
 import type { DocumentEngine, MmRect } from "@/engine";
+import { threadFrameCoverageFromEngine } from "./edit-manager-introspect";
 import { resolveParagraphPpm } from "@/utils/resolve-paragraph-ppm";
 
 /**
@@ -202,27 +203,20 @@ export function mapPointToThreadFrames(
 }
 
 /**
- * 프레임 엔진의 visible 커버리지를 산출한다.
+ * 프레임 엔진의 visible 커버리지를 산출한다 — introspect 단일 소스 위임.
  *
- * `edit-manager-introspect.threadFrameCoverage`와 동일 계약이지만 DOM 없이
- * 엔진만으로 판정하는 저수준 복제다 — 커버리지 **단일 소스는 introspect
- * 모듈 함수**이며, 이 헬퍼는 요소 질의(querySelector)가 필요 없는
- * 엔진-보유 경로에서만 쓰인다. 소유권: coverage 공식(contentFrom ~
- * overflowContentFrom/totalChars)은 introspect 구현과 한 줄도 다르지
- * 않게 유지한다. 로컬 계산식 중복 완화 근거: threadFrameCoverage는
- * `engine.findEngineById(frameId)` 시그니처로 DOM 요소가 아닌 id를
- * 받으므로 히트테스트 루프에서 "엔진을 이미 손에 든" 이 경로에
- * 역직렬화(querySelector + findEngineById)가 불필요하다.
+ * 커버리지 **단일 소스는 introspect 모듈의
+ * `threadFrameCoverageFromEngine`**이다 (감사 REF-1 — 동일 공식 저수준
+ * 복제 제거). 이 헬퍼는 히트테스트 루프에서 엔진을 이미 손에 든 경로에
+ * id 역직렬화(querySelector + findEngineById) 없이 단일 소스에 도달하는
+ * 이름 바인딩일 뿐이다.
  *
  * @param paraEngine - 프레임 문단 엔진
  * @returns 커버리지 `{ start, end }`. 비스레드/빈 구간이면 null.
  * @throws 없음
  */
 function _frameCoverage(paraEngine: ParagraphEngine): { start: number; end: number } | null {
-  if (!paraEngine.isThreadFrame) return null;
-  const start = paraEngine.contentFrom;
-  const end = paraEngine.overflowContentFrom >= 0 ? paraEngine.overflowContentFrom : paraEngine.totalChars;
-  return end > start ? { start, end } : null;
+  return threadFrameCoverageFromEngine(paraEngine);
 }
 
 /**

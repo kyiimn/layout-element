@@ -32,10 +32,35 @@ import type { LayoutTableCellElement } from "@/components/layout/td.element";
 export type LayoutElement = LayoutBoxElement | LayoutTableCellElement;
 
 /**
+ * 프레임 문단 엔진의 story 절대 오프셋 커버리지를 계산한다 (저수준 단일 소스).
+ *
+ * 커버리지 공식(contentFrom ~ overflowContentFrom/totalChars)의 단일 소스다 —
+ * `threadFrameCoverage`(id 기반)와 `thread-selection.ts`의 엔진-보유 경로가
+ * 모두 이 함수로 위임한다. 엔진을 이미 손에 든 호출처는 id 역직렬화
+ * (querySelector + findEngineById) 없이 이 오버로드를 직접 소비한다.
+ *
+ * @param pe - 프레임 문단 엔진
+ * @returns 커버리지 `{ start, end }`. 비스레드/빈 구간이면 null.
+ * @throws 없음
+ */
+export function threadFrameCoverageFromEngine(
+  pe: ParagraphEngine,
+): { start: number; end: number } | null {
+  if (!pe.isThreadFrame) return null;
+  const start = pe.contentFrom;
+  // tail(overflow)가 있으면 tail이 visible 끝이다. 소진(tail -1)이면
+  // 남은 story 전체를 배치했으므로 story 끝이 visible 끝이다.
+  // (visibleChars는 strip 공백을 제외한 수라 end 산정에 부적합하다)
+  const end = pe.overflowContentFrom >= 0 ? pe.overflowContentFrom : pe.totalChars;
+  return end > start ? { start, end } : null;
+}
+
+/**
  * 스레드 프레임의 story 절대 오프셋 커버리지를 계산한다.
  *
  * `contentFrom`부터 visible 끝까지가 프레임이 표시하는 story 구간이다.
  * tail이 있으면 tail까지, 없으면(소진) story 끝까지가 visible 연속 구간이다.
+ * 공식은 `threadFrameCoverageFromEngine`의 단일 소스로 위임한다.
  *
  * @param engine - 스레드 엔진 (DocumentEngine — findEngineById 소유)
  * @param frameId - 프레임 문단 id
@@ -48,13 +73,8 @@ export function threadFrameCoverage(
 ): { start: number; end: number } | null {
   if (!engine) return null;
   const pe = engine.findEngineById(frameId);
-  if (!(pe instanceof ParagraphEngine) || !pe.isThreadFrame) return null;
-  const start = pe.contentFrom;
-  // tail(overflow)가 있으면 tail이 visible 끝이다. 소진(tail -1)이면
-  // 남은 story 전체를 배치했으므로 story 끝이 visible 끝이다.
-  // (visibleChars는 strip 공백을 제외한 수라 end 산정에 부적합하다)
-  const end = pe.overflowContentFrom >= 0 ? pe.overflowContentFrom : pe.totalChars;
-  return end > start ? { start, end } : null;
+  if (!(pe instanceof ParagraphEngine)) return null;
+  return threadFrameCoverageFromEngine(pe);
 }
 
 /**
