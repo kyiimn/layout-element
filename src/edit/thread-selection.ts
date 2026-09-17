@@ -20,6 +20,7 @@
 
 import { ParagraphEngine } from "@/engine/paragraph-engine";
 import type { DocumentEngine, MmRect } from "@/engine";
+import { resolveParagraphPpm } from "@/utils/resolve-paragraph-ppm";
 
 /**
  * 체인 프레임 히트테스트 결과.
@@ -126,9 +127,7 @@ export function computeThreadSelectionMaskRects(
   if (mmRects.length === 0) return [];
 
   const parentAbsRect = engine.data?.parentAbsRect;
-  // mapper와 동일 프라이빗 접근 패턴 — _findPageElement는 공개 API가 아니다.
-  const pageEl = (paragraph as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
-  const ppm = pageEl?.engine?.ppm ?? 3.78;
+  const ppm = resolveParagraphPpm(paragraph);
   const absLeft = parentAbsRect?.absLeft ?? 0;
   const absTop = parentAbsRect?.absTop ?? 0;
   return mmRects.map(r => ({
@@ -186,7 +185,7 @@ export function mapPointToThreadFrames(
       continue;
     }
 
-    const ppm = _resolvePpm(paragraph);
+    const ppm = resolveParagraphPpm(paragraph);
     const parentAbsRect = paraEngine.data?.parentAbsRect;
     const xMm = (clientX - paraRect.left) / (effectiveScale * ppm) + (parentAbsRect?.absLeft ?? 0);
     const yMm = (clientY - paraRect.top) / (effectiveScale * ppm) + (parentAbsRect?.absTop ?? 0);
@@ -224,18 +223,6 @@ function _frameCoverage(paraEngine: ParagraphEngine): { start: number; end: numb
   const start = paraEngine.contentFrom;
   const end = paraEngine.overflowContentFrom >= 0 ? paraEngine.overflowContentFrom : paraEngine.totalChars;
   return end > start ? { start, end } : null;
-}
-
-/**
- * 문단 요소의 ppm을 조회한다 (mapper 동일 폴백 3.78).
- *
- * @param paragraph - ppm을 조회할 프레임 문단 요소
- * @returns pixels-per-mm. 페이지 엔진 부재면 기본값 3.78.
- * @throws 없음
- */
-function _resolvePpm(paragraph: HTMLElement): number {
-  const pageEl = (paragraph as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
-  return pageEl?.engine?.ppm ?? 3.78;
 }
 
 /**

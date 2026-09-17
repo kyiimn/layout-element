@@ -13,6 +13,7 @@ import type { CursorPlacement } from "@/engine/types";
 import { RunMap, inlineToPlain, plainToInline, getStyleAtOffset, applyStyleToRange, normalizeRunMap, normalizeInlineContent, resolvePatchAgainstInherit, stripRunFields, insertTextIntoInline, deleteTextFromInline, runMapFromContent, adjustStyleInRange, NumericInlineMetricField } from "./run-map";
 import { navigateArrowLeft, navigateArrowRight, navigateVertical, navigateHome, navigateEnd, type NavContext } from "./text-navigation";
 import { ColorRegistry } from "@/resource/color-registry";
+import { resolveParagraphPpm } from "@/utils/resolve-paragraph-ppm";
 
 /**
  * postRender의 커서/선택 rect 읽기를 rAF로 지연할 span 재적용 수 임계값.
@@ -2173,10 +2174,9 @@ export class TextEditController {
     this._compositionOverlayEl = el;
   }
 
-  /** 문단의 ppm을 조회한다 — mm→px 변환 헬퍼 (engine 부재 시 3.78 폴백). */
+  /** 문단의 ppm을 조회한다 — mm→px 변환 헬퍼 (폴백·캐스팅은 공용 유틸 소유). */
   private _getMapperPpm(): number {
-    const pageEl = (this._paragraph as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
-    return pageEl?.engine?.ppm ?? 3.78;
+    return resolveParagraphPpm(this._paragraph);
   }
 
   /**

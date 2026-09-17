@@ -3,6 +3,7 @@ import type { LayoutParagraphElement } from "@/components/layout/paragraph.eleme
 import type { CursorPosition } from "@/types/edit/cursor.type";
 import type { CursorLineRange, CursorPlacement } from "@/engine/types";
 import { EditManager } from "./edit-manager";
+import { resolveParagraphPpm } from "@/utils/resolve-paragraph-ppm";
 
 export type { CursorPlacement };
 
@@ -521,10 +522,9 @@ export class TextEditCoordinateMapper {
     };
   }
 
-  /** 문단의 ppm을 조회한다 — mm→px 변환 단일 헬퍼 (engine 부재 시 3.78 폴백). */
+  /** 문단의 ppm을 조회한다 — mm→px 변환 단일 헬퍼 (DEFAULT_PPM 폴백은 공용 유틸 소유). */
   private _getPpm(): number {
-    const pageEl = (this._paragraph as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
-    return pageEl?.engine?.ppm ?? 3.78;
+    return resolveParagraphPpm(this._paragraph);
   }
 
   /**

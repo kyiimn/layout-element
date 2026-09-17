@@ -114,8 +114,19 @@ export const Z_INDEX_INSERT_PREVIEW = 99997;
 /** 예약: AI 처리 중 오버레이 (ai processing) z-index */
 export const Z_INDEX_AI_PROCESSING = 99996;
 
-/** 예약: 텍스트 편집 textarea (IME 입력) z-index */
+/** 텍스트 편집 textarea (IME 입력) z-index */
 export const Z_INDEX_TEXTAREA = 9999;
+
+/**
+ * pixels-per-mm 기본 폴백값 (3.78 = 96dpi / 25.4mm).
+ *
+ * 페이지 엔진에 접근할 수 없는 경로(분리된 요소, 엔진 미주입)에서 mm→px
+ * 변환이 필요할 때 사용하는 공용 폴백이다 — `LayoutPageElement.ppm`은
+ * 100mm 기준 측정값이므로 정상 경로에서는 이 폴백이 소비되지 않는다.
+ * 신규 코드에서 하드코딩 금지 — 이 상수를 소비한다 (기존 경로는 후속
+ * 정비에서 점진 치환).
+ */
+export const DEFAULT_PPM = 3.78;
 
 /** 마키(고무줄) 선택 사각형 z-index */
 export const Z_INDEX_MARQUEE_RECT = 99995;
