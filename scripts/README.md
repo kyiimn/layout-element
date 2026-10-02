@@ -9,6 +9,7 @@
 |---|---|---|---|
 | `benchmark-typing.mjs` | 벤치마크 (Node) | 엔진 `layoutText` 타이핑 패스별 시간 | 수치 기록 (비교용) |
 | `benchmark-hotloop.mjs` | 벤치마크 (Node) | `_layoutColumnsPass` 핫 루프 세분 계측 | 수치 기록 |
+| `benchmark-thread-edit.mjs` | 벤치마크 (Node) | 스레딩 체인 story 1/4 지점 타이핑 (12.5k/25k/50k 사다리 + 장식 패스 no-op 절감 상한) — 재현 조건·측정 함정·결론은 `docs/TEXT_EDIT_PERF.md` | 수치 기록 (60fps 예산 16.7ms) |
 | `benchmark-browser.mjs` | 벤치마크 (브라우저) | 전체 파이프라인 5 시나리오 + 분해 계측 + 대규모 가상화(300p) | 60fps 예산 16.7ms |
 | `snapshot-layout.mjs` | 정합성 (엔진) | `columnContents` + `overflow` 직렬화 | **byte 동일** |
 | `verify-dom-diff.mjs` | 정합성 (DOM) | DOM ↔ 엔진 텍스트/span 무결성 | ALL PASS |
