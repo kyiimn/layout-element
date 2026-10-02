@@ -5331,7 +5331,11 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     this._layoutCache!.overflowContentFrom = this._overflowContentFrom;
     this._layoutCache!.tailClampFrom = -1;
     this._layoutCache!.textContentRef = this._textContent;
-    this._drawListCache = null; // drawList는 배치 출력을 그대로 소비하지만 키가 hash라 재계산 유도
+    // drawList 캐시는 유지한다 — drawList는 배치 출력(columnContents)의 순수
+    // 함수인데 시프트 보존이 배치 출력을 불변으로 유지하므로 캐시가 그대로
+    // 유효하다 (게터의 hash 재계산이 stale 히트를 구조적으로 차단 — runStyleRef
+    // 계약상 폰트/색상은 페인트 시점 해석이라 무효화 사유가 없다). null로
+    // 날리면 파문 도달 시 4,000자 drawList를 재빌드한다 (④ 실측: 빌드 미스 33회/10키).
     return true;
   }
 
