@@ -1,6 +1,6 @@
 # TEXT_EDIT_PERF — 스레딩 대용량 스토리 편집 성능 조사 기록
 
-> 작성일: 2026-10-02 | 갱신: 2026-10-02 (①②③④⑤ 완료) | 상태: **조사·개선 종결 — 엔진 32.7→9.86ms/키 (3.31×), 브라우저 p50 133→83ms. ⑤ 최종 병목 규명: 50k textarea value 재할당의 Layout 64ms (계약 변경 과제 — §8.0-⑤). 성능 레버 소진, 다음 논의는 textarea window 계약 설계**
+> 작성일: 2026-10-02 | 갱신: 2026-10-02 (①②③④⑤ + ⑥ 근본 해법 구현 완료) | 상태: **⑥ textarea window 뷰 계약 구현 완료 — 실사용자 스파이크 max 367→83ms (4.4×), textarea 50k→window 4.5k. 계약 상세: EDITING_TEXT.md §9.3-b. 지배 병목이 Commit+paint로 이동 — 다음: 뷰포트 밖 paint 지연(제품 결정)/Commit 축소 조사**
 > 이 문서는 성능 조사 세션의 전체 기록이자 핸드오프 문서다 — 다음 세션은 이 문서 하나로 맥락을 이어받는다.
 > 관련 별개 과제: `.omo/plans/wasm-engine-migration.md` (엔진 전체 WASM 이식 — **소스 은닉 목적**, 성능 중립 예산. 이 문서의 결론과 목적이 다름. §7.5 참조)
 
@@ -329,6 +329,33 @@ flush 1키 = 엔진 relayout 15.4ms (16%) + 프레임 render 41.3ms (44%) + canv
 | 9b rAF 델타 | p50 | 83~100ms (② 후 133ms 대비 ~30%↓) |
 | DOM render 10키 | coordinator 스킵 실측 | 45회 (② 후 64회) |
 | 정합성 A/B | 전 프레임 상태 20키 | **byte-identical** |
+
+### 8.0-⑥ 근본 해법 구현 — textarea window 뷰 계약 (2026-10-02, ⑥ 세션)
+
+⑤의 textarea.value 병목의 **계약 변경 구현** — 상세 계약은 `docs/EDITING_TEXT.md` §9.3-b.
+
+**설계** (아키텍처 최소 침입):
+- 컨트롤러의 모든 상태(커서 offset/selection/runMap/model)는 기존 **story 절대 계약 유지** — 좌표 변환은 mapper 단일 소스 그대로다.
+- textarea 접근만 **래퍼 7종**으로 한정: `_taWindowStart/_taWindowEnd/_taSetValue/_taGetValue/_taSetSelection/_taSetWindowText/_taSetSelectionWindow/_taReadSelection/_taResyncAfterWindowChange`. 비-스레드 문단은 contentFrom=0 항등 — 기존 동작.
+- `_onInput` diff는 **window 로컬 공간**에서 양변을 맞춰 계산한 뒤 +winStart로 절대 환산 (커서 동일 글자 런 재분할 계약 보존 — cursorWin 전달).
+- 조합(IME): update는 점진 반영 유지, **end의 절대 재조립(plainToInline(afterAbs)) 제거** — window 모드에서 이 조립은 story 일부를 전체로 갈아치운다(실측 grew -1,214). 커밋 diff는 "model보다 textarea가 앞선 경우"의 window 차분만.
+- 붙여넣기/선택 삭제/엔터/탭/Backspace/Delete: model 먼저 갱신 → `_taResyncAfterWindowChange()`.
+
+**검증 (전부 재실행 PASS)**: verify-threading-browser 51항목 / verify-ime / verify-thread-selection-browser 22항목 ([4]는 교차 선택의 window 클램프 뷰 계약으로 갱신 — textarea는 단일 프레임 뷰라 window 밖 부분을 시작 클램프로 표현) / verify-caret-parking 37 / verify-pending-style 31 / verify-multicolumn / verify-dom-diff / verify-visual-render / verify-canvas-parity 31 / verify-remount-canvas / verify-canvas-thread-editing / snapshot byte-identical / tsc / build.
+
+**사용자 체감 실측 (CDP 실사용자 키, 50k 12프레임 체인 #2, 12키)**:
+
+| 항목 | ⑥ 전 | ⑥ 후 |
+|---|---|---|
+| textarea value | 50,013자 | **~4,565자 (window)** |
+| rAF p50 | 16.7ms | 16.7ms |
+| **스파이크 max** | **367ms (22× 예산)** | **83ms (5× 예산)** |
+| p95 | 350ms | 67ms |
+| 무거운 프레임(>40ms) 평균 | ~270ms | ~57ms |
+
+벤치마크 경로(시나리오 9, ta.value 대입): 9a 입력 동기 2.0 → **0.35ms**, p95 267→167ms, max 283→200ms. 엔진 회귀 없음 (9.28ms/키 대역 유지). snapshot byte-identical.
+
+**남은 것**: rAF p50 83ms의 지배부가 이제 Commit(컴포지터 플립, 27.5ms/키 대역)+laid paint+window 재구성이다 — textarea 병목 제거로 다음 계층이 드러났다. 60fps 근접을 위한 다음 레버는 (i) 뷰포트 밖 laid 프레임 paint 지연(제품 결정), (ii) Commit 축소 — 별도 조사.
 
 ### 8.0-⑤ 미계측 브라우저 영역 정체 규명 (2026-10-02, ⑤ 세션 — CDP tracing)
 

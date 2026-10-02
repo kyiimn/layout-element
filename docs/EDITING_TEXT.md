@@ -2248,6 +2248,52 @@ return new DOMRect(
 ### 9.3 `getNearestOffsetFromPoint()`의 전략
 
 1. `getCharOffsetFromPoint(x, y)`를 먼저 시도. 성공하면 그대로 반환.
+
+### 9.3-b textarea window 뷰 계약 (⑥ — 스레드 대용량 스토리 Layout 병목 제거)
+
+> 도입: 2026-10-02 (⑤ CDP tracing 조사 — `docs/TEXT_EDIT_PERF.md` §8.0-⑤/§8.0-⑥).
+> 50k 스토리 스레드 체인에서 textarea가 story 전체를 value로 소유하면 매 키스트로크의
+> value 갱신이 Blink 편집 컨트롤 내부 트리를 재구성해 문서 전체 Layout(dirty 5,775/5,782
+> 객체)을 유발한다. 이것은 어떤 JS 최적화로도 제거되지 않는 브라우저 원시 비용이므로
+> 계약을 변경해 textarea를 **프레임 window 뷰**로 강등했다.
+
+**계약 변경 전후**:
+
+| 항목 | 변경 전 | 변경 후 |
+|---|---|---|
+| textarea.value | story 전체 (절대 plain) | **이 프레임의 배치 window 슬라이스** (`[contentFrom, tail)`) |
+| textarea selection | 절대 오프셋 | **window 로컬 오프셋** (컨트롤러의 절대 모델과 경계에서 변환) |
+| 커서 모델(`_cursorModel.offset`/selection) | 절대 | **절대 (불변)** — 변경 없음 |
+| runMap / model.textContent / mapper | 절대 | **절대 (불변)** — 변경 없음 |
+| 비-스레드 문단 | textarea = 전체 plain | **항등** (contentFrom=0, window = 전체 — 기존 동작 byte-identical) |
+
+**불변식**: `textarea.value === model.plainText.slice(windowStart, windowEnd)` — model이
+단일 소스, textarea는 뷰. 래퍼 7종(`_taWindowStart/_taWindowEnd/_taSetValue/
+_taGetValue/_taSetSelection/_taSetWindowText/_taSetSelectionWindow/_taReadSelection/
+_taResyncAfterWindowChange`)이 textarea 접근의 전체 표면이다 — 컨트롤러 코드는 절대
+좌표계를 계속 쓰고 textarea 접근만 래퍼를 경유한다.
+
+**값 불변식이 깨지는 순간의 관리**:
+- 타이핑 커밋(postRender)의 비교는 **window 슬라이스 대 window** (`modelText.slice(winStart, winEnd) !== textarea.value`)
+- 조합(IME) diff는 **window 로컬 공간에서 양변을 맞춘 뒤 절대로 환산**한다 — 절대 전체
+  재조립(`plainToInline(afterAbs)`)은 조합 커밋 순간 **story 일부(window 분량)를 전체
+  story로 갈아치운다** (실측 결함: f1 조합 커밋이 2,328자 story를 1,114자로 축소 — grew
+  -1,214). 조합 중 model은 `_onCompositionUpdate`가 이미 반영한 상태이므로 커밋의 diff는
+  "model보다 textarea가 앞선 경우"의 window 차분만 반영하면 된다.
+- 붙여넣기/선택 삭제/엔터/탭 등 구조 편집은 model을 먼저 갱신하고 `_taResyncAfterWindowChange()`로
+  window 뷰를 재구성한다 — textarea 절대 조각 조립 코드는 제거됐다.
+- 교차 선택(thread selection): textarea는 단일 프레임 뷰라 **window 밖 부분을 표현할 수
+  없다** — window 시작 클램프로 표현된다 (절대 [0,1669) → f2 window [0,557)). 컨트롤러
+  절대 모델이 단일 소스 (`verify-thread-selection-browser.mjs` [4]).
+
+**성능 실측 (50k 12프레임 체인, 편집 프레임 #2)**:
+- textarea가 50,013자 → **window(~4,565자)**
+- 실사용자 경로(CDP 키) rAF 스파이크 max **367 → 83ms (4.4×)**, p95 350 → 67ms (5.2×)
+- 벤치마크 경로(ta.value 대입) max 283 → 200ms, p95 267 → 167ms
+
+검증: `verify-thread-selection-browser` [4] (교차 선택 클램프 뷰), `verify-threading-browser`
+전항목 (경계 이관·조합·커밋), `verify-ime` (조합 전체), `verify-pending-style`,
+`verify-caret-parking` (37항목), `verify-multicolumn` — ⑥ 착수 시 전부 재실행 완료 (2026-10-02).
 2. 실패하면 가장 가까운 컬럼을 찾는다. x가 컬럼 rect 안에 없으면 좌/우 거리로 결정.
 3. 해당 컬럼에서 가장 가까운 행(row)을 y 좌표 기준으로 찾는다.
 4. 해당 행에서 가장 가까운 span을 x 좌표 기준으로 찾는다.
