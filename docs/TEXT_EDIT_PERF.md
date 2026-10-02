@@ -330,6 +330,23 @@ flush 1키 = 엔진 relayout 15.4ms (16%) + 프레임 render 41.3ms (44%) + canv
 | DOM render 10키 | coordinator 스킵 실측 | 45회 (② 후 64회) |
 | 정합성 A/B | 전 프레임 상태 20키 | **byte-identical** |
 
+### 8.0-⑥ 후속 결함 — 라인 끝 조합 커서 역주행 (2026-10-02, 사용자 보고 검증 세션)
+
+사용자 보고: `/examples/virtualization.html`에서 "기존 문자열이 존재하는 곳에 삽입하면 원래 텍스트와 새 텍스트가 뒤섞임".
+
+**소거 실측 과정** (교훈 9의 재적용 — 단일 변수 격리):
+- CDP `Input.imeSetComposition`으로 실제 IME 조합 파이프라인 재현 — 라인 중간 삽입 28키: **이상 0건** (model/커서/textarea 매 키 정합).
+- 라인 끝 커버리지 끝에서 조합 28키: **재현** — 초성 키는 placement 정상, 조합이 프레임 visible 커버리지 끝(`contentFrom + visibleChars`)을 넘으면 offset이 엔진 미배치 영역을 가리켜 placement null → 조합 시작 위치 폴백이 커서를 **역주행·고정**(실측 642.5px → 504.1px).
+- execCommand f2→f3 커서 이관, 경계 클릭(dy=-0.5~+300 전수): 전부 **설계 동작/정상** — 소거 과정에서 "결함"으로 잡았던 2건은 비결함.
+
+**수정** (결함 A): `_applyCursorFallbackPlacement`의 조합 중 분기 2단계화 — 조합이 시작 위치보다 성장했으면(`offset > _compositionStartOffset`) 마지막 visible 글자의 atEndOfChar 주차로 폴백(라인 끝 주차), 아니면 기존 조합 시작 위치. 엔진 `getCursorPlacement`의 커버리지 밖 null 시맨틱은 유지 — 미배치 텍스트 위치는 엔진 지식 밖이고 폴백은 컨트롤러 레이어가 소유한다.
+
+**검증**: verify-virtualization K5 신설(커버리지 끝 넘김 재현/역주행 없음/story 보존/커밋 이관 — 4항목, 51항목 ALL PASS) + verify-ime·threading-browser·caret-parking·thread-selection·canvas-thread-editing·overflow-clamp·click-focus·interaction-parity·remount-canvas·pending-style·threading(115)·dom-diff + snapshot byte-identical + tsc.
+
+**측정 함정 (검증기 작성 교훈)**: K5의 조합 중 `ta.value` 수동 조작은 **절대 → window 로컬 환산**(`offset - _taWindowStart()`) 필수 — 미환산 slice(절대)는 window 전체를 넘어 커밋 diff가 조합 잔재를 반영한다(storyLen +33 폭등 오탐).
+
+**결함 C (커밋 중복 삽입 — 사용자 보고의 엔진 데이터 실체, 두 번째 수정)**: 사용자 재보고("동일하게 계속 발생") 후 실경로(가상화 데모 클릭 진입 + canvas 모드)에서 재추적 — 커밋 diff의 after 조건(`after !== modelWin && after !== beforeWin`)은 정확한 의도지만, **조합이 배치 끝(windowEnd, stale) 뒤에서 성장하면 ta.value가 window 슬라이스 길이를 초과**하는 상태에서 diff가 초과분을 통째로 반영해 조합 텍스트가 중복 삽입된다 (실측: ㅎ→하 조합 커밋 → "하하", after 1097 vs modelWin 1096). 수정: `_onCompositionEnd`의 after를 window 길이로 **클램프** (`rawAfter.slice(0, winEnd - winStart)`) — 초과분 제거, model은 update 경로가 진실이므로 무손실. 비대칭 계약: after가 window보다 짧은 방향(브라우저 미반영분)은 클램프 없이 diff 반영. 검증: verify-virtualization K6 신설(라인 중간 조합 — 조합 중 단조/커밋 정확 1회/커서 정착 — 54항목 ALL PASS) + 전 스위프 재실행.
+
 ### 8.0-⑥ 근본 해법 구현 — textarea window 뷰 계약 (2026-10-02, ⑥ 세션)
 
 ⑤의 textarea.value 병목의 **계약 변경 구현** — 상세 계약은 `docs/EDITING_TEXT.md` §9.3-b.

@@ -1123,7 +1123,7 @@ const handledReverse = manager.navigateByTab(true);
 - **렌더링**: 탭은 `data-source-offset` diff 키를 유지하는 **0폭 + `visibility: hidden` span**으로 렌더링된다. span이 존재하므로 커서/선택/클릭 매핑(`TextEditCoordinateMapper`)이 오프셋 산술을 그대로 유지한다.
 - **탭 영역 점선 가이드 (편집 모드 전용)**: `editableText`가 활성화된 단락에서 탭 span에 얇은 **점선 배경**이 표시되어 좌/우 텍스트 사이의 탭 영역을 시각적으로 드러낸다 (`_applyTabGuideStyle`). 갭 폭은 탭 앞쪽 마지막 가시 span의 **시각 우측 끝**(`data-char-offset + data-swidth × scaleX`)부터 탭 위치(`data-char-offset` = 우측 세그먼트 시작)까지이며, `width` 확장 + `transform: translateX(-갭폭)`으로 표현한다 — `data-char-offset`/`style.left`는 건드리지 않아 diff 시스템(positionChanged 판정)과 충돌하지 않는다. `scaleX`는 기준 span의 **per-span 장평**(`data-dim-key`에서 `widthRatio` 파싱 → `× 0.88`, dimKey에 없으면 문단 effective 장평)이다 — 장평이 런 단위 오버라이드 가능해져 문단 값 고정이면 오버라이드 런 옆에서 점선이 글자를 침범한다. 렌더링 함정 2가지: (1) 점선 색을 `currentColor`로 하면 `color: transparent`(글자 숨김)에 묻혀 점선도 투명해지므로 **fixed 색(#888)**을 쓴다. (2) `scale` 개별 프로퍼티(장평 스케일)를 **1로 리셋**한다 — 탭 span은 시각 글자가 없어 장평이 무의미하고 scale은 배경 폭을 압축해 갭을 다 덮지 못한다. 높이도 명시해야 한다(높이 0이면 배경이 안 보임). 점선은 라인 수직 중앙에 배치한다 — `backgroundPosition: calc(50% - 밴드절반)`. 비편집 모드로 전환 시 잔존 인라인 스타일을 원복하여 0폭+hidden으로 복귀한다. 인쇄(printPostData)에는 영향이 없다.
 - **IME 조합은 항상 엔진 렌더 경로**: `_onCompositionUpdate`는 매 음절 `model.textContent`를 갱신한 뒤 **`_debouncedRender()`(rAF 프레임당 1회 병합)로 조합 중 텍스트를 실제 엔진 렌더에 반영**한다. 조합 중에 optimistic span을 쓰지 않는 이유: span 밀어내기(`_shiftFollowingSpans`)는 라인 폭 경계를 모르는 DOM 사이드채널이라 라인 끝 근처 조합 시 span을 파트/컬럼 폭 밖으로 밀어낸다 — `overflow: hidden` 컬럼에서 가려질 뿐 데이터상 라인 밖 배치가 되고, 걸침표 ON 컬럼(`overflow: visible`)에서는 눈에 보인다. 엔진 경로는 wrap·금칙·걸침·정렬을 매 프레임 정확히 계산하므로 조합 중에도 다음 라인으로 랩된다. 프레임 비용은 영문 타이핑과 동일 수준이다 — `_debouncedRender()`가 프레임당 1회로 병합하므로 음절당 다중 렌더가 발생하지 않는다. 탭 라인/우측·중앙 정렬도 동일 엔진 경로를 쓴다.
-  - **조합 중 커서 폴백**: 커서 offset이 조합 텍스트 끝을 가리키며, mapper가 rAF 커밋 직후 재구축되기 전(또는 stale) 상태에서 placement가 없으면 `_isComposing && _compositionStartOffset > 0` 분기가 조합 시작 위치의 placement(phantom end 우선)로 커서를 배치한다 — 커서가 조합 텍스트가 표시될 지점에 머무른다.
+  - **조합 중 커서 폴백**: 커서 offset이 조합 텍스트 끝을 가리키며, mapper가 rAF 커밋 직후 재구축되기 전(또는 stale) 상태에서 placement가 없으면 `_isComposing && _compositionStartOffset > 0` 분기가 커서를 배치한다 — 커서가 조합 텍스트가 표시될 지점에 머무른다. 폴백은 2단계다: (1) **조합이 시작 위치보다 성장했으면** (`offset > _compositionStartOffset`) 커버리지 끝(`contentFrom + visibleChars`, 로컬 `visibleChars`)의 phantom end 주차(마지막 visible 글자 우측, atEndOfChar)로 배치 — 라인 끝에서 연속 조합으로 조합 문자열이 프레임 visible 커버리지를 넘어 성장하는 동안 커서가 조합 시작 위치로 역주행하지 않고 텍스트 흐름 끝에 유지된다 (virtualization 데모 실측: 라인 끝 조합 28키 — 수정 전 키22부터 커서가 조합 시작 위치 504.1px로 역주행·고정, 수정 후 라인 끝 주차 642.5px 유지; 커밋 시 체인 재배치 + 프레임 이관이 커서를 넘어간 텍스트 쪽으로 정착). (2) 성장하지 않았으면(조합 시작 직후·취소 직후) 기존과 같이 조합 시작 위치의 placement(phantom end 우선)로 배치한다. 엔진 `getCursorPlacement`는 커버리지 밖 offset에 null을 반환하는 시맨틱을 유지한다 — 미배치 텍스트의 위치는 엔진의 지식 밖이며, 라인 끝 주차 폴백은 컨트롤러 폴백 레이어가 소유한다.
 - **일반 타이핑 optimistic span (잔존 경로)**: 단일 글자 영문 입력은 여전히 `_optimisticSpanUpdate`로 커밋 전 1프레임 피드백을 제공한다. 탭 라인/우측·중앙 정렬에서는 생성하지 않는다 — `_shiftFollowingSpans`/`_computeTempSpanLeft`는 좌측 정렬 가정(오른쪽 밀어내기)으로 설계되어 방향이 반전되기 때문. 라인 끝 밀어남은 다음 rAF 커밋(flushRender)이 즉시 확정하므로 지연이 없다.
 - **인쇄**: `buildParagraphPrintPostData`는 `\t`를 출력에서 제외한다 (좌표는 charOffsets 기반으로 그대로 유지).
 - **붙여넣기**: 클립보드에서 붙여넣은 텍스트의 `\t`도 Right Indent Tab으로 동작한다 (의도된 동작).
@@ -2280,6 +2280,16 @@ _taResyncAfterWindowChange`)이 textarea 접근의 전체 표면이다 — 컨�
   story로 갈아치운다** (실측 결함: f1 조합 커밋이 2,328자 story를 1,114자로 축소 — grew
   -1,214). 조합 중 model은 `_onCompositionUpdate`가 이미 반영한 상태이므로 커밋의 diff는
   "model보다 textarea가 앞선 경우"의 window 차분만 반영하면 된다.
+- **조합 중 window 초과 클램프 (결함 C, 2026-10-02)**: 조합 텍스트가 배치 끝(windowEnd,
+  stale) 뒤에서 성장하면 조합 중 `ta.value`가 window 슬라이스 길이를 **초과**한다 (실측:
+  after 1097 vs modelWin 1096 — 조합 1자 초과). 초과분은 `_onCompositionUpdate`가 이미
+  model에 반영한 조합 내용이므로, 이 상태 그대로 커밋 diff(`_onCompositionEnd`)에 넣으면
+  **조합 텍스트가 중복 삽입**된다 — 사용자 보고 "기존 문자열과 입력 텍스트가 뒤섞임"의
+  엔진 데이터 실체 (실측: ㅎ→하 조합 → "하하"). 커밋 diff의 `after`는 window 길이로
+  **클램프**한다 (`rawAfter.slice(0, winEnd - winStart)`) — 초과분을 diff에서 제외, model은
+  update 경로가 진실을 소유하므로 무손실. 비대칭 계약: after가 window보다 **짧은** 방향
+  (브라우저가 조합 확정을 value에 늦게 반영)은 클램프 없이 diff 반영 — 부족분이 브라우저의
+  미반영분이므로.
 - 붙여넣기/선택 삭제/엔터/탭 등 구조 편집은 model을 먼저 갱신하고 `_taResyncAfterWindowChange()`로
   window 뷰를 재구성한다 — textarea 절대 조각 조립 코드는 제거됐다.
 - 교차 선택(thread selection): textarea는 단일 프레임 뷰라 **window 밖 부분을 표현할 수
