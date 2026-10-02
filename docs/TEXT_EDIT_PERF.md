@@ -1,0 +1,304 @@
+# TEXT_EDIT_PERF — 스레딩 대용량 스토리 편집 성능 조사 기록
+
+> 작성일: 2026-10-02 | 상태: **조사 완료, 수정 미착수** (사용자 승인 대기)
+> 이 문서는 성능 조사 세션의 전체 기록이자 핸드오프 문서다 — 다음 세션은 이 문서 하나로 맥락을 이어받는다.
+> 관련 별개 과제: `.omo/plans/wasm-engine-migration.md` (엔진 전체 WASM 이식 — **소스 은닉 목적**, 성능 중립 예산. 이 문서의 결론과 목적이 다름. §7.5 참조)
+
+---
+
+## 1. 사용자 질문과 결론 요약
+
+| # | 질문 | 결론 |
+|---|---|---|
+| 1 | "문자 수가 늘수록 글자 수정이 기하급수적으로 느려진다. 편집 지점 뒷쪽을 전부 재계산해서 그런가?" | 방향은 맞음. 하지만 곡선은 지수가 아니라 **초선형(2차로 수렴)**. 일반 문단(비-스레딩)은 prefix 캐시로 선형 이하 (100자→2000자 비용 3배). |
+| 2 | (조건 명시) canvas 렌더 + 스레딩 + **편집 위치 1/4 지점** + **텍스트 50,000자 이상** | 조건 재현 실측: 키당 **32.7ms** (엔진만, 실경로 주입). 60fps 예산 16.7ms의 2.0배. 지배 병목 2개 발견. |
+| 3 | "연산 자체의 문제는 없나? 그 부분만 WASM(Rust) 전환하면 이득인가?" | 배치 정합성은 이상 없음(하류 재래핑은 시맨틱상 필수). **54%가 순수 낭비**(장식 패스). WASM은 이득 있으나 **낭비 제거가 선행**이어야 하고, 알고리즘 개선(하류 증분)이 언어 교체보다 근본적. |
+
+---
+
+## 2. 사용자 시나리오 (재현 조건)
+
+- **렌더 모드**: canvas (`DEFAULT_PARAGRAPH_RENDER_MODE='canvas'` — 프로덕션 기본값)
+- **스레딩**: 사용 중 (기사가 여러 프레임에 걸친 체인)
+- **스토리**: 50,000자 이상 (1개 thread chain의 story 전체)
+- **편집 위치**: story 1/4 지점 — **하류 프레임 대부분이 매 키 재배치되는 최악 위치** (범위-증명 스킵은 편집점 "앞" 프레임만 구제)
+- 재현 스펙(`scripts/benchmark-thread-edit.mjs`): 신문 페이지 257×370mm, 프레임 박스 6컬럼×350mm 높이, fontSize 4mm, lineGap 1.2, 폰트 KMIBMyoungjo → **프레임당 4,558자 수용, 50k = 12프레임 체인**
+
+---
+
+## 3. 핵심 발견
+
+### 3.1 배치 정합성 — 문제 없음
+
+하류 프레임 재래핑은 **필수 작업**이다:
+
+- 1/4 지점 삽입 → 하류 프레임 `contentFrom`이 +1 시프트 → 각 프레임이 배치하는 story 윈도우 자체가 변함
+- 프레임 배치는 독립 래핑이므로 윈도우가 1자 밀리면 재계산 없이 결과를 알 수 없음
+- 범위-증명 스킵(`thread-engine.ts` `_layoutOneThread`의 `_isFrameClean`)은 "커밋 tail이 편집점보다 완전히 앞"인 프레임만 스킵 → 1/4 편집이면 하류 75%는 구제 불가
+- 실측: 재배치 **9.1프레임/키** (12프레임 중), 스킵 0
+
+### 3.2 순수 낭비 — `_computeDecorations` 54%
+
+**실측 (실경로, 50k, 2026-10-02 재실행 기준)**:
+
+| 패스 | ms/키 | 비중 | 판정 |
+|---|---|---|---|
+| `_computeDecorations` | 17.14 | **52%** | **순수 낭비** — 밑줄/취소선이 하나도 없어도 placed 글자 전부(~41k자/키)에 `getCharWidths` 폭 조회 |
+| `_layoutColumnsPass` | 8.53 | 26% | 필수 재래핑 (9.1프레임/키) |
+| `_applyPrefixCache` | 4.89 | 15% | 편집 프레임 증분 경로 (정상 — 편집점 이후만 재래핑) |
+| `_parseContents` | 2.40 | 7% | 정상 — 참조 공유 작동 (§5.2의 왜곡 정정 참조) |
+| `_computeCharOffsets` | 1.95 | 6% | 필수 |
+| 해시/금칙/기타 | ~1.5 | 4% | 해시는 참조 캐시로 0.4ms 미만 |
+
+**낭비 메커니즘** (`paragraph-engine.ts` `_computeDecorations` 내부):
+
+```ts
+// 장식 on/off와 무관하게 항상 실행:
+const charStartMm = this._charOffsetMmAt(part, i - stripStart, stripStart);
+const charEndMm = charStartMm + this._charSwidthAt(part, i, inlineStyle);
+```
+
+- `charEndMm`는 트랙 활성화 판정에 필요하지만, **문단 전체에 underline/breakline이 하나도 없으면** 이 값들은 아무 flush에도 쓰이지 않음
+- 매 글자마다 `getCharWidths` 호출 (LRU 캐시 있지만 여전히 비용)
+- no-op 교체 실험으로 절감 상한 확정: **17.79ms/키 (54%)** — 32.70 → 14.92ms
+
+**수정 방향**: 얼리-익시트 — 활성 장식 가능성 검사(런 스타일 + 문단 effective 스타일 스캔, O(runs)) 후 장식이 없으면 전체 스킵. 장식 없는 문단에서 모든 part의 `decorationRects = undefined`가 되는 것과 byte-identical하므로 계약 안전.
+**검증 조건**: `verify-text-decoration.mjs` ALL PASS + `snapshot-layout.mjs` byte 동일 (장식 있는/없는 시나리오 모두) — §9 참조.
+
+### 3.3 곡선: 초선형 (지수 아님, 2차로 수렴 중)
+
+실경로 스케일 사다리 (`scripts/benchmark-thread-edit.mjs`, 2026-10-02):
+
+| 스토리 | 프레임 | 재배치/키 | 키당 | 배증비 |
+|---|---|---|---|---|
+| 12.5k | 4 | 3.0 | 11.20ms | — |
+| 25k | 7 | 5.0 | 15.26ms | ×1.36 |
+| 50k | 12 | 9.1 | **32.70ms** | ×2.14 |
+
+- 25k→50k가 선형(2×)을 넘는 가속 → 하류 재배치 프레임 수가 스토리에 비례해 늘어나는 구조적 2차 항
+- "기하급수 체감"의 실체: 25k에서 이미 60fps 예산 근접/초과, 50k에서 키 하나당 2프레임 드랍
+- 비-스레딩 기준선(`benchmark-typing.mjs`): 100자→2000자(20배)에 키당 0.11→0.35ms(3배) — LRU 글자폭 캐시 효과로 선형 이하. 스케일 문제는 스레딩 조합에서 발생
+
+### 3.4 알고리즘 개선 여지 — 하류 증분 (최대 효과, 최고 리스크)
+
+하류 프레임의 재래핑 결과는 대부분 **"이전 배치의 1자 시프트"** — 이론상 라인 경계 재계산만으로 유도 가능. 하지만:
+
+- **계약 충돌 리스크**: story 단일 소스 계약 (`textContent` = story 전체, `contentFrom` 단일 소스 — `thread-engine.ts` step-1 주석 "tail 슬라이싱 주입과 contentFrom 스킵을 함께 쓰면 이중으로 건너뛴다")
+- 검증 부담: `verify-threading.mjs` 104항목 + 지오메트리 행렬 81조합 + snapshot byte 동일
+- **추정 효과**: 재배치 9.1프레임/키 → 1~2프레임/키 (편집 파문이 라인 경계를 넘는 프레임만) — 커널 비용을 언어로 줄이는 것보다 수학적으로 우위
+- 선행 조건: §3.2 낭비 제거 후 브라우저 전체 재측정에서 여전히 예산 초과일 때만
+
+---
+
+## 4. WASM(Rust) 전환 판단
+
+**결론: 이득은 있으나 순서가 중요하다 — 지금 바로 가면 54%가 낭비인 코드를 Rust로 빠르게 계산하게 된다.**
+
+### 4.1 이득 구간 계산
+
+```
+현재(실경로)                     32.7ms/키   — 60fps 예산 2.0× 초과
+① JS 낭비 제거(장식 얼리-익시트)  → ~14.9ms  — 2.2× 개선, 위험 낮음 (JS 수 시간)
+② WASM 커널 이식(추가 이득)       → ~10-13ms  — 추가 1.3-1.6×, 비용 최대
+③ 하류 증분(알고리즘)             → 재배치 프레임 수 자체 축소 — 언어로 대체 불가
+```
+
+### 4.2 WASM의 이득과 경계 비용
+
+**이득의 성격**: 핫 커널(`_layoutColumnsPass` + charOffsets)은 순수 산술이 아니라 캐시 조회 + 객체 할당(파트/라인/charOffsets 배열) → Rust 이식 시 **GC 압력 제거**가 주 수혜. 실측 성격상 2~4× 커널 개선은 현실적.
+
+**경계 비용 (이득을 먹는 항목)**:
+
+1. **출력 역직렬화** — 엔진 출력(`columnContents`)은 JS 객체 계약 (snapshot byte-identical, canvas drawList, printPostData 소비). 키당 9~12프레임의 결과를 WASM 선형 메모리 → JS 객체로 역직렬화가 매 키스트로크 발생
+2. **입력 직렬화** — 50k story + 런 스타일 + 오버레이 rect + contentFrom/clamp 매 키 전달
+3. **폰트 메트릭** — opentype.js glyph 폭을 Rust가 쓰려면 폰트당 메트릭 테이블 사전 복사 (별도 구현)
+4. **이식 범위** — 핫 루프가 걸침표·워드랩·금칙·per-line 높이·clamp까지 전부 → 사실상 ParagraphEngine 대부분(5,900줄) 이식 + 검증 체계 전면 재실행 + 영구 이중 유지보수
+
+### 4.3 WASM이 정말 이득이 되는 조건
+
+- (a) ① 낭비 제거 + 브라우저 전체 실측 후에도 예산 초과
+- (b) 스토리 100k+ 수준의 추가 헤드룸 요구
+- (c) 출력 역직렬화를 피하기 위해 렌더 경로(drawList 소비)까지 포함한 이식을 감수할 때
+
+### 4.4 권고 순서 (다음 세션 실행 순서)
+
+1. **① 장식 패스 얼리-익시트** (JS, 즉시, ~2.2×) — §3.2
+2. **② `benchmark-browser.mjs` 브라우저 전체 재측정** — 엔진 측정엔 canvas paint(12프레임 repaint) + drawList 빌드 비용이 없어서 최종 판단 데이터가 아님
+3. ③ 여전히 초과면 하류 증분 설계 검토 (§3.4)
+4. ④ 그 후에도 헤드룸 필요하면 WASM 커널 이식 타당
+
+---
+
+## 5. 측정 방법론과 함정 (재측정 시 필독)
+
+### 5.1 벤치마크 스크립트
+
+- `scripts/benchmark-thread-edit.mjs` — 이 조사의 전용 벤치마크. 스케일 사다리(12.5k/25k/50k) + 장식 no-op 실험(B 시나리오) 내장. 실행: `npx tsx scripts/benchmark-thread-edit.mjs`
+- 프레임 용량 캘리브레이션 상수 `FRAME_CAP = 4558`은 문서 지오메트리 의존 — 컬럼 수/박스 높이/fontSize 변경 시 재실측 필요
+
+### 5.2 ⚠️ 가장 중요한 함정 — textContent 주입 형태
+
+**실제 편집 파이프라인은 배열을 주입한다** (`text-edit-controller.ts` → `plainToInline` → `run-map.ts` — 빈 런맵이면 `[text]` 반환):
+
+- **배열 주입** → R-T1 digest WeakMap(`paragraph-hash.ts`) + R-T3 파싱 공유 WeakMap이 작동 → 체인 전체에서 파싱 O(N) 1회
+- **문자열 주입** → WeakMap 키가 될 수 없어 참조 공유 전부 미작동 → 프레임마다 O(story) 재파싱
+
+이 세션 초반의 문자열 주입 측정에서 `_parseContents`가 36%로 과대측정된 사례가 있었다. 재측정 시 반드시 `editFrame.textContent = [nextPlain]` 형태로 주입할 것.
+
+### 5.3 타이핑 전파 시뮬레이션 경로 (실경로 미러)
+
+```js
+const nextPlain = curPlain.slice(0, caret) + '가' + curPlain.slice(caret);
+editFrame.textContent = [nextPlain];          // plainToInline(nextPlain, []) === [nextPlain]
+editFrame._dirty = true;
+editFrame.caretHint = caret + 1;              // 절대 오프셋 (스레드 프레임은 story 절대 공간)
+const results = docEngine.relayoutThreads(new Set([`para-${editFrameIdx}`]));  // DocumentElement._flushThreadRelayout과 동일 경로 (verify-threading.mjs [8c] 계약)
+```
+
+### 5.4 기타 측정 원칙 (`scripts/README.md`에서 적용한 것)
+
+- 계측은 엔진만 (Node, DOM-free) — DOM/canvas 비용은 별도 (`benchmark-browser.mjs` 시나리오 1/7)
+- 편집 프레임 선택: `contentFrom <= floor(story.length/4)` 조건으로 1/4 지점 소유 프레임 탐색
+
+---
+
+## 6. 코드 근거 인덱스 (수정 시 재확인 필요)
+
+| 위치 | 내용 | 이 조사에서의 역할 |
+|---|---|---|
+| `src/engine/paragraph-engine.ts` `_layoutTextIntoColumns` | 3단 계층: `_layoutCache` 해시 히트 → `_prefixCache` 히트 → 전체 재래핑 | 타이핑 증분 구조 증명 |
+| `:1610-1623` (prefix 캐시 게이트) | `caretHint > 0` + `verticalAlign ≠ center/bottom` 조건 | 캐시 미스 조건 식별 (center/bottom이면 매 키 전체 재래핑) |
+| `:2181-2233` (`_computeDecorations`) | 장식 on/off 무관 `charStartMm/charEndMm` 항상 계산 | **54% 낭비의 원천** — 수정 대상 |
+| `:1513-1569` (`_parseContents`) | R-T3 참조 공유 (배열만), 문자열은 공유 불가 | §5.2 함정의 실체 |
+| `:3194-3211` (`_textContentDigest`) | R-T1 참조 단위 digest 캐시 (문자열은 미작동) | 해시 비용이 미미한 이유 (배열 경로) |
+| `:3219-3274` (`_computeLayoutInputHash`) | `tf:`(contentFrom)/`tc:`(clamp) 키 | 스레드 프레임의 contentFrom 시프트 → 해시 미스 → 재래핑의 구조적 원인 |
+| `:1899-1922` (`updateThreadContext`) | contentFrom 변경 시 `_layoutCache`/`_prefixCache` 무효화 | 하류 프레임 캐시가 매 키 무효화되는 지점 |
+| `:1961-` (`_buildPrefixCache`) | caret 절대→로컬 환산 (`caretLocal = caretOffset - contentFrom`) | 스레드 프레임 prefix 캐시 정합 |
+| `src/engine/thread-engine.ts` `_layoutOneThread` | step-1 참조 신선화 → 변경 감지 스킵 → feed-forward 배치 | 하류 재배치 경로 전체 |
+| `:442-459` (범위-증명 스킵) | `_isFrameClean` — 편집점 "앞" 프레임만 구제 | 1/4 편집이 하류 75%를 못 구제하는 이유 |
+| `:473-503` (프레임 경계 금칙 교정) | `_boundaryCorrection` — 최대 2회 prev 재배치 | 하류 배치의 추가 비용 요소 |
+| `src/engine/document-engine.ts` `relayoutThreads` / `_writebackThreadStory` | writeback + `_firstDiffOffset`(O(N))으로 editPs 산출 | 편집 전파 단일 경로. 하류 증분 설계 시 참조 |
+| `src/engine/paragraph-hash.ts:22,29,36` | WeakMap 3종 (digest/plain/parsed 공유) | §5.2 함정의 실체 |
+| `src/edit/run-map.ts` `plainToInline` | 빈 런맵 `[text]` 반환 | §5.2의 실경로 근거 |
+
+---
+
+## 7. 대기/미해결 항목
+
+### 7.1 장식 패스 얼리-익시트 구현 — **사용자 승인 대기**
+
+이 조사의 마지막 질문 "①부터 진행할까요?"에 대한 답을 받지 못한 채 조사 세션이 종료됐다. 구현 시 검증 조건:
+
+```bash
+npx tsx scripts/verify-text-decoration.mjs   # 장식 전 파이프라인 ALL PASS
+npx tsx scripts/snapshot-layout.mjs > /tmp/opencode/snapshot-after.json
+diff /tmp/opencode/snapshot-before.json /tmp/opencode/snapshot-after.json  # byte 동일
+npx tsx scripts/verify-threading.mjs          # 스레딩 104항목
+npx tsx scripts/verify-story-reference-refresh.mjs  # 참조 신선화 30항목
+npx tsx scripts/verify-engine-node.mjs       # DOM-free 게이트
+```
+
+### 7.2 브라우저 전체 재측정 (① 완료 후)
+
+`npx tsx scripts/benchmark-browser.mjs` — canvas 12프레임 repaint + drawList 빌드를 포함한 최종 수치. 엔진 측정(32.7ms)만으로는 최종 판단 불가.
+
+### 7.3 하류 증분 설계 (② 결과 예산 초과 시)
+
+§3.4 참조 — story 단일 소스 계약과의 충돌 검토 필요.
+
+### 7.4 WASM 커널 이식 (③ 후에도 헤드룸 필요 시)
+
+§4 참조.
+
+### 7.5 기존 WASM 계획과의 관계
+
+`.omo/plans/wasm-engine-migration.md` (XL 계획, 실행 대기중):
+
+- **목적이 다름**: 그 계획은 **소스 은닉**(난독화 대체)이 목적, 성능은 "개선 안 함, +10% 예산 내" — 이 문서의 성능 결론과 충돌하지 않음
+- **이 조사가 그 계획에 주는 입력**: ① 장식 낭비 제거는 WASM 이식 전에 완료되어야 이식 코드량/검증 부담이 줄고, JS 백엔드(기본값)의 성능에도 유효
+- ①이 먼저 landing되면 그 계획의 Wave 3 (Paragraph core port) 이식 대상 코드가 달라짐 — 계획 재검토 시 이 문서 참조
+
+### 7.6 사용자 체감 원본 수치 — 미확보
+
+사용자가 실제 앱에서 겪는 지연 수치(ms)를 받으면 벤치마크와의 상관 검증 가능 — 필요시 요청할 것.
+
+---
+
+## 8. 세션 실측 원본 데이터
+
+### 8.1 비-스레딩 기준선 (`benchmark-typing.mjs` — 전체 재래핑 최악 케이스)
+
+| 글자 수 | 키당 엔진 (ms) | `_layoutColumnsPass` | `_computeCharOffsets` |
+|---|---|---|---|
+| 100자/1col | 0.114 | 0.054 | 0.042 |
+| 500자/1col | 0.154 | 0.110 | 0.022 |
+| 1000자/1col | 0.301 | 0.191 | 0.076 |
+| 2000자/1col | 0.350 | 0.222 | 0.076 |
+| 1000자/2col | 0.225 | 0.151 | 0.042 |
+| 1000자/3col | 0.200 | 0.127 | 0.043 |
+| 1000자/6col | 0.278 | 0.171 | 0.062 |
+| 인라인런 10개/500자/3col | 0.181 | 0.105 | 0.037 |
+
+→ 글자 20배(100→2000)에 비용 3배 — LRU 글자폭 캐시 효과로 선형보다 완만.
+
+### 8.2 스레딩 스케일 사다리 (실경로, `benchmark-thread-edit.mjs` 2026-10-02)
+
+| 스토리 | 프레임 | 재배치/키 | 키당 (ms) | `_computeDecorations` | `_layoutColumnsPass` |
+|---|---|---|---|---|---|
+| 12.5k | 4 | 3.0 | 11.20 | 5.26 | 2.96 |
+| 25k | 7 | 5.0 | 15.26 | 8.34 | 4.01 |
+| 50k | 12 | 9.1 | **32.70** | 17.14 | 8.53 |
+
+### 8.3 50k 패스별 상세 (실경로 기준 A / 장식 no-op B)
+
+**A. 기준 (키당 32.70ms, 60fps 예산 2.0× 초과)**:
+
+| 패스 | 호출/키 | ms/키 |
+|---|---|---|
+| relayoutThreads | 1.0 | 32.70 |
+| layoutText | 10.3 | 32.19 |
+| _computeDecorations | 10.3 | 17.14 |
+| _layoutColumnsPass | 10.3 | 8.53 |
+| _applyPrefixCache | 0.9 | 4.89 |
+| _parseContents | 10.3 | 2.40 |
+| _computeCharOffsets | 10.3 | 1.95 |
+| _applyLineBreakRules | 10.3 | 0.59 |
+| _computeLayoutInputHash | 11.2 | 0.41 |
+| _computePerLineHeights | 10.3 | 0.36 |
+| _buildPrefixCache | 1.0 | 0.02 |
+| _computePrefixHash | 1.9 | 0.03 |
+
+**B. 장식 no-op (키당 14.92ms)**: 장식 패스 절감 상한 **17.79ms/키 (54%)**.
+
+### 8.4 세션 초반의 측정 왜곡 기록 (교훈 보존)
+
+초반 문자열 주입 측정(v1)에서 `_parseContents`가 36% (18.7ms/키)로 측정됐으나, 이는 실경로(배열 주입)가 아니어서 참조 공유 캐시가 전부 미작동한 **측정 왜곡**이었다. 실경로 재측정으로 7% (2.40ms)로 정정. 상세는 §5.2.
+
+---
+
+## 9. 관련 검증 스크립트 (수정 시 실행 목록)
+
+```bash
+# 장식 패스 수정(§7.1) 시:
+npx tsx scripts/verify-text-decoration.mjs   # 장식 전 파이프라인
+npx tsx scripts/snapshot-layout.mjs > /tmp/opencode/snapshot-after.json
+diff /tmp/opencode/snapshot-before.json /tmp/opencode/snapshot-after.json  # byte 동일
+npx tsx scripts/verify-threading.mjs          # 스레딩 104항목
+npx tsx scripts/verify-story-reference-refresh.mjs  # 참조 신선화 30항목
+npx tsx scripts/verify-engine-node.mjs       # DOM-free 게이트
+# 재측정:
+npx tsx scripts/benchmark-thread-edit.mjs    # 이 조사의 벤치마크 (개선 전후 비교)
+npx tsx scripts/benchmark-browser.mjs        # 브라우저 전체 p95
+npx tsx scripts/verify-multicolumn.mjs       # prefix 캐시 경로 정합
+```
+
+수정 전 필독: `docs/TEXT_ENGINE.md` §27 (스레딩 flush 라이프사이클), §23 (걸침표 — `_applyLineBreakRules`와 장식 패스의 상호작용), `scripts/README.md` (측정 원칙).
+
+---
+
+## 10. 교훈 (다음 세션이 반복하지 말아야 할 것)
+
+1. **벤치마크 충실도**: 엔진 setter에 주입하는 형태가 실경로와 다르면(문자열 vs 배열) 참조 캐시 작동 여부가 달라져 측정이 왜곡된다. 항상 실제 파이프라인(`plainToInline` 산출물)과 동일한 형태로 주입할 것. (§8.4)
+2. **"기하급수"라는 체감은 검증 가능한 곡선으로 치환해야 답이 나온다** — 실측 결과는 초선형(2차 수렴)이었고, 병목은 가설(뒷쪽 재계산)보다 다른 곳(장식 패스)에 절반 이상 있었다.
+3. **WASM 논의 전에 JS 레벨 낭비부터 확인** — 언어 교체는 낭비까지 충실히 빠르게 만든다.
+4. 이 조사는 **조사만 수행** — `src/` 파일은 단 한 줄도 수정되지 않았다. 산출물: 이 문서 + `scripts/benchmark-thread-edit.mjs`.
