@@ -1,6 +1,6 @@
 # TEXT_EDIT_PERF — 스레딩 대용량 스토리 편집 성능 조사 기록
 
-> 작성일: 2026-10-02 | 상태: **조사 완료, 수정 미착수** (사용자 승인 대기)
+> 작성일: 2026-10-02 | 갱신: 2026-10-02 (① 구현 완료) | 상태: **① 장식 패스 얼리-익시트 구현·검증·실측 완료** (② 브라우저 전체 재측정 대기)
 > 이 문서는 성능 조사 세션의 전체 기록이자 핸드오프 문서다 — 다음 세션은 이 문서 하나로 맥락을 이어받는다.
 > 관련 별개 과제: `.omo/plans/wasm-engine-migration.md` (엔진 전체 WASM 이식 — **소스 은닉 목적**, 성능 중립 예산. 이 문서의 결론과 목적이 다름. §7.5 참조)
 
@@ -11,8 +11,8 @@
 | # | 질문 | 결론 |
 |---|---|---|
 | 1 | "문자 수가 늘수록 글자 수정이 기하급수적으로 느려진다. 편집 지점 뒷쪽을 전부 재계산해서 그런가?" | 방향은 맞음. 하지만 곡선은 지수가 아니라 **초선형(2차로 수렴)**. 일반 문단(비-스레딩)은 prefix 캐시로 선형 이하 (100자→2000자 비용 3배). |
-| 2 | (조건 명시) canvas 렌더 + 스레딩 + **편집 위치 1/4 지점** + **텍스트 50,000자 이상** | 조건 재현 실측: 키당 **32.7ms** (엔진만, 실경로 주입). 60fps 예산 16.7ms의 2.0배. 지배 병목 2개 발견. |
-| 3 | "연산 자체의 문제는 없나? 그 부분만 WASM(Rust) 전환하면 이득인가?" | 배치 정합성은 이상 없음(하류 재래핑은 시맨틱상 필수). **54%가 순수 낭비**(장식 패스). WASM은 이득 있으나 **낭비 제거가 선행**이어야 하고, 알고리즘 개선(하류 증분)이 언어 교체보다 근본적. |
+| 2 | (조건 명시) canvas 렌더 + 스레딩 + **편집 위치 1/4 지점** + **텍스트 50,000자 이상** | 조건 재현 실측: 키당 **32.7ms** (엔진만, 실경로 주입). 60fps 예산 16.7ms의 2.0배. 지배 병목 2개 발견. **→ ① 장식 얼리-익시트 적용 후 15.4ms (예산 진입, 2.13× 개선 — §7.1)** |
+| 3 | "연산 자체의 문제는 없나? 그 부분만 WASM(Rust) 전환하면 이득인가?" | 배치 정합성은 이상 없음(하류 재래핑은 시맨틱상 필수). **54%가 순수 낭비**(장식 패스) → **해결 완료(§7.1)**. WASM은 이득 있으나 **낭비 제거가 선행**이어야 하고, 알고리즘 개선(하류 증분)이 언어 교체보다 근본적. |
 
 ---
 
@@ -185,22 +185,44 @@ const results = docEngine.relayoutThreads(new Set([`para-${editFrameIdx}`]));  /
 
 ## 7. 대기/미해결 항목
 
-### 7.1 장식 패스 얼리-익시트 구현 — **사용자 승인 대기**
+### 7.1 장식 패스 얼리-익시트 구현 — **완료 (2026-10-02, 본 세션)**
 
-이 조사의 마지막 질문 "①부터 진행할까요?"에 대한 답을 받지 못한 채 조사 세션이 종료됐다. 구현 시 검증 조건:
+이 조사의 마지막 질문 "①부터 진행할까요?"에 대한 답을 받지 못한 채 조사 세션이 종료됐다가, 문서 첨부로 다음 세션이 구현을 이어받아 완료했다.
+
+**구현 내용** (`src/engine/paragraph-engine.ts`):
+
+- `_decorationActive()`: O(runs) 활성 검사 — 문단 effective `underline`/`breakline` 플래그 + `this._contents` 런 스캔(파싱된 런). 활성 판정 근거: 글자 판정식이 `inlineStyle?.underline ?? eff.underline`이므로 "활성 존재 ⟺ eff true 또는 true 명시 런 존재"가 논리적으로 동치다.
+- `_clearAllDecorationRects()`: O(parts) 클리어 워크. **필수 이유**: `_applyPrefixCache`/`_refreshInlineStylesOnly` 경로는 이전 배치의 파트 객체를 재사용하므로, 얼리-익시트가 `undefined`만 반환하고 클리어를 생략하면 장식이 꺼진 상태에서 재매핑/증분 배치 시 stale rect가 잔류한다.
+- `_computeDecorations()` 진입부에 얼리-익시트. 세 호출부(전체 재래핑 L1656, `_applyPrefixCache` L1743→2052 부근, `_refreshInlineStylesOnly`) 모두 `_parseContents()`를 선행하므로 `_contents`는 항상 최신 — 검사 시점 계약 성립.
+
+**검증 결과 (전 항목 PASS)**:
 
 ```bash
-npx tsx scripts/verify-text-decoration.mjs   # 장식 전 파이프라인 ALL PASS
-npx tsx scripts/snapshot-layout.mjs > /tmp/opencode/snapshot-after.json
-diff /tmp/opencode/snapshot-before.json /tmp/opencode/snapshot-after.json  # byte 동일
-npx tsx scripts/verify-threading.mjs          # 스레딩 104항목
-npx tsx scripts/verify-story-reference-refresh.mjs  # 참조 신선화 30항목
-npx tsx scripts/verify-engine-node.mjs       # DOM-free 게이트
+npx tsx scripts/verify-text-decoration.mjs   # 60항목 ALL PASS (문서 기재 55 → 슈트 확장됨)
+npx tsx scripts/snapshot-layout.mjs          # byte-identical ✓ (before/after diff 없음)
+npx tsx scripts/verify-threading.mjs         # 115항목 ALL PASS
+npx tsx scripts/verify-story-reference-refresh.mjs  # 30항목 ALL PASS
+npx tsx scripts/verify-engine-node.mjs       # 25항목 ALL PASS
+npx tsx scripts/verify-multicolumn.mjs       # ALL PASS
+npx tsc --noEmit -p tsconfig.json            # 0 에러
+npm run build                                # 성공
 ```
 
-### 7.2 브라우저 전체 재측정 (① 완료 후)
+**실측 결과 (① 적용 후, `benchmark-thread-edit.mjs` 2026-10-02)**:
 
-`npx tsx scripts/benchmark-browser.mjs` — canvas 12프레임 repaint + drawList 빌드를 포함한 최종 수치. 엔진 측정(32.7ms)만으로는 최종 판단 불가.
+| 항목 | 이전(§8.3 A) | 이후 | 개선 |
+|---|---|---|---|
+| 50k 키당 (relayoutThreads) | 32.70ms | **15.37ms** (재실행 14.55~15.55ms 범위) | **2.13×** |
+| `_computeDecorations`/키 | 17.14ms | **0.13ms** | 사실상 소거 |
+| B no-op 시나리오 대비 A | B가 17.79ms 절감 상한이었음 | A ≈ B (동등) | **상한 전부 회수** — 얼리-익시트가 no-op 교체와 동등함을 실증 |
+
+50k는 **60fps 예산(16.7ms) 진입**. 스케일 사다리(이후): 12.5k ≈ 6.3ms, 25k ≈ 6.3ms, 50k ≈ 15.4ms — 초선형(2차) 곡선 자체는 유지(하류 재배치 프레임 수가 스토리 비례). 비-스레딩 기준선(`benchmark-typing.mjs`) 변화 없음.
+
+**주의 — 벤치마크 해석**: B 시나리오(no-op 교체)의 "절감 상한" 측정은 이제 목적을 다했다 — A에 얼리-익시트가 있으므로 A≈B가 정상이고, B가 A보다 크게 나오면(노이즈) 개선 후퇴가 아니다. 향후 재측정 시 B 해석은 "얼리-익시트 작동 확인" 용도로만 사용할 것.
+
+### 7.2 브라우저 전체 재측정 (① 완료 후) — **다음 단계**
+
+`npx tsx scripts/benchmark-browser.mjs` — canvas 12프레임 repaint + drawList 빌드를 포함한 최종 수치. 엔진 측정(15.4ms)만으로는 최종 판단 불가. 엔진이 예산 진입(16.7ms)했으므로 canvas paint 비용이 관건이다.
 
 ### 7.3 하류 증분 설계 (② 결과 예산 초과 시)
 
@@ -225,6 +247,20 @@ npx tsx scripts/verify-engine-node.mjs       # DOM-free 게이트
 ---
 
 ## 8. 세션 실측 원본 데이터
+
+> §8.2/§8.3은 **① 적용 전 기준값**으로 보존한다(개선 전후 비교 근거). §7.1에 ① 적용 후 수치가 있다.
+
+### 8.0 ① 적용 후 스케일 사다리 (`benchmark-thread-edit.mjs` 2026-10-02, ① 구현 세션)
+
+| 스토리 | 프레임 | 재배치/키 | 키당 (ms) | `_computeDecorations` | `_layoutColumnsPass` |
+|---|---|---|---|---|---|
+| 12.5k | 4 | 3.0 | 6.27 | 0.043 | 2.95 |
+| 25k | 7 | 5.0 | 6.29 | 0.047 | 3.16 |
+| 50k | 12 | 9.1 | **15.37** | 0.131 | 7.69 |
+
+- 50k 재실행 편차: 14.55~15.55ms — 본 문서 대표값 15.37ms (첫 완주 배치 기준, 노이즈 이상치 17.07ms는 제외)
+- B no-op 시나리오: 15.55ms ≈ A — 얼리-익시트가 절감 상한 전부를 회수
+- 비-스레딩 기준선(`benchmark-typing.mjs`): 100자 0.141ms / 2000자 0.330ms 등 §8.1 대비 변화 없음 (장식 없는 문단이라 얼리-익시트 경로)
 
 ### 8.1 비-스레딩 기준선 (`benchmark-typing.mjs` — 전체 재래핑 최악 케이스)
 

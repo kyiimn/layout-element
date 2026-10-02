@@ -2019,6 +2019,16 @@ DOM(`LayoutColumnElement`)은 엔진 rect를 표시만 하고, 인쇄(`buildPara
 세 경로(전체 재래핑, `_refreshInlineStylesOnly` 캐시 히트, `_applyPrefixCache`)에서 모두 호출되어
 `TextPartData.decorationRects: TextDecorationRect[]`를 채운다.
 
+**얼리-익시트 (2026-10-02, 성능)**: 문단 전체에 활성 장식이 하나도 없으면
+O(runs) 활성 검사(`_decorationActive()` — 문단 effective 플래그 + 파싱된 런 스캔)에서
+판정되어 O(placed) 폭 조회를 전부 건너뛰고 `_clearAllDecorationRects()`로 모든 파트의
+`decorationRects`를 `undefined`로 만들고 즉시 반환한다. 장식 없는 문단의 결과는 전체
+순회와 byte-identical하다 (검증: `snapshot-layout.mjs` byte 동일). 클리어 워크가 필요한
+이유 — `_applyPrefixCache`/`_refreshInlineStylesOnly` 경로는 이전 배치의 파트 객체를
+재사용하므로 stale rect 잔류를 막으려면 순회 클리어가 필수다. 스레딩 대용량 편집에서
+본 패스가 키당 52%(17.14ms)였고 얼리-익시트로 0.13ms로 절감(전체 32.70→15.37ms/키,
+2.13×) — 상세: `docs/TEXT_EDIT_PERF.md` §3.2/§7.1.
+
 **`TextDecorationRect`** (파트 로컬 mm 좌표):
 
 ```ts
