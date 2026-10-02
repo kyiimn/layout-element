@@ -41,7 +41,7 @@
 | `verify-right-indent-tab-guide.mjs` | 정합성 (브라우저) | 탭 점선 가이드 (편집 모드 전용 표시·원복) | ALL PASS |
 | `verify-right-indent-tab-single-source.mjs` | 정합성 (원칙) | 탭 좌표 단일 소스: DOM === 엔진 === print | ALL PASS |
 | `verify-engine-node.mjs` | 정합성 (Node) | 엔진 계층 DOM-free 동작 | ALL PASS |
-| `verify-virtualization.mjs` | 정합성 (브라우저) | DOM 가상화 — park/unpark 엔진 완결, data 세터 부활 방지(G1), 재마운트 커서 복원+예약 렌더(P1), detach 서브트리 정리(P3), PageMountManager 윈도우/pin, parked 오버레이 회피(H), 리사이즈 attach/detach(I), 성능 실측(J), 스레드+park story 보존·체인 전파(K) | ALL PASS (47항목, 서버 없으면 자동 기동) |
+| `verify-virtualization.mjs` | 정합성 (브라우저) | DOM 가상화 — park/unpark 엔진 완결, data 세터 부활 방지(G1), 재마운트 커서 복원+예약 렌더(P1), detach 서브트리 정리(P3), PageMountManager 윈도우/pin, parked 오버레이 회피(H), 리사이즈 attach/detach(I), 성능 실측(J), 스레드+park story 보존·체인 전파(K), 라인 끝 조합 커서 주차(K5 — 역주행 방지), 라인 중간 조합 무결성(K6 — 커밋 중복 방지) | ALL PASS (54항목, 서버 없으면 자동 기동) |
 | `verify-page-reorder-parked.mjs` | 정합성 (브라우저) | parked placeholder 순서 추적 — parked 페이지 존재 시 data setter가 pages 순서를 재배치하면 placeholder도 이동해 수집 순서(= 엔진 입력 순서)가 데이터 순서와 일치, unpark 후 최종 순서 보존 | ALL PASS (4항목, 서버 없으면 자동 기동) |
 | `verify-progressive-layout.mjs` | 정합성 (브라우저) | ③′ 시분할 프로그레시브 표시 패스 — OFF 기준선 byte-identical, ON 세션 완결(엔진 완결+체인+패리티), 재주입 표시, park/unpark 재마운트 표시 패스, 풀 리플로우 DOM 수렴, 타이핑 seam, flush 관문 | ALL PASS (21항목, 서버 없으면 자동 기동 — 포트 5205) |
 | `verify-remount-canvas.mjs` | 정합성 (브라우저) | 가상화 재부착 × canvas 렌더 모드 — 재부착(unpark) 문단 canvas 기본값 유지 + **렌더 모드 = 편집 표면 통합 계약(편집 표면 = `renderMode`, 2026-09-17 상수 통합)**: 포커스 문단이 canvas로 편집(포커스 진입 canvas 유지/타이핑 커밋+커서 표시/optimistic 스킵/조합 밑줄 overlay 생성·취소 제거·커밋 해제/blur canvas 유지). 픽스처 주의: bench.html 자체 데모 페이지(#page)가 존재하므로 `querySelector('x-layout-page')`가 아닌 문단 `closest('x-layout-page')`로 EditManager를 얻는다 | ALL PASS (19항목, 서버 없으면 자동 기동) |
@@ -420,6 +420,25 @@ npx tsx scripts/verify-engine-node.mjs
     체인·보관 유지 → unpark 후 안정·정합 → head 타이핑 중 분리 프레임의
     `contentFrom` +1 전파 → 복원 후 slice 안정(DOM 불변이 정답: 동일 용량
     소비 시 내용물 동일) + 정합.
+12. **K5. 라인 끝 조합 커서 주차 (결함 A 회귀 방어)** — 후속 프레임(tframe-1)
+    커서를 커버리지 끝(`contentFrom + visibleChars`)에 둔 채 초성→완성 치환
+    진화 조합('ㄱ,가,가ㄴ,가나'...)을 시작하면 첫 키부터 offset이 엔진 미배치
+    영역을 가리킨다 (placement null 10/10 — 재현 유효성 판정). 계약: 커서가
+    조합 시작 위치로 역주행하지 않고 마지막 visible 글자의 atEndOfChar 주차에
+    유지되며(사용자 보고 "기존 텍스트와 새 텍스트가 뒤섞임"의 커서 체감 결함),
+    커밋 시 체인 재배치 + 프레임 이관 후 story가 조합 전 상태 + 조합 커밋
+    순증(k5PreLen + acc, 삽입 위치 내용 비교 포함)으로 보존된다. **측정
+    함정**: 조합 중 ta.value 조작은 **절대 → window 로컬 환산**
+    (`offset - _taWindowStart()`) 필수 — 미환산 slice(절대)는 window 전체를
+    초과해 커밋 diff가 잔재를 반영한다 (K5 작성 과정의 실측 결함 — `storyLen`
+    +33 폭등으로 재현).
+13. **K6. 라인 중간 삽입 조합 무결성 (결함 C 회귀 방어)** — 커서를 커버리지
+    내부(cf+20)에 둔 초성→완성 치환 조합 → 커밋 — 조합 중 단조 증가(초성 +1,
+    치환 +0 → 최종 story+5), 커밋 후 삽입 위치에 조합 결과 **정확 1회**
+    (`commitExact` — 결함 C의 중복 삽입 방지 — window 초과 클램프 계약,
+    EDITING_TEXT.md §9.3-b), 커서 정착 + 조합 해제. 결함 발견 실측: ㅎ→하
+    조합 커밋이 "하하" 중복 삽입을 만들었다 (after가 window 길이를 1자 초과하는
+    상태 그대로 diff 반영 — 클램프 없을 때).
 
 **검증기 작성 주의**: bench 페이지와 픽스처 문서를 공유하므로 절대 스크롤 좌표가
 아니라 `scrollIntoView`로 대상 페이지를 뷰포트에 둔다. 픽스처 텍스트는
@@ -427,7 +446,7 @@ npx tsx scripts/verify-engine-node.mjs
 
 **실행**:
 ```bash
-npx tsx scripts/verify-virtualization.mjs   # 47항목 ALL PASS (서버 없으면 자동 기동 — 포트 5203)
+npx tsx scripts/verify-virtualization.mjs   # 54항목 ALL PASS (서버 없으면 자동 기동 — 포트 5203)
 ```
 
 ### `verify-hangul-glyph-fallback.mjs` — cmap 미등록 한글 음절 폭 폴백

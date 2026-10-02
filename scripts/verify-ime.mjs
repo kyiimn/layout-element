@@ -9,6 +9,8 @@
  * 4. 조합 중 span source-offset 무결성
  * 5. 조합 중 엔진 wrap 실증 (라인 증가) + 컬럼 밖 span 0개
  * 6. 걸침표 ON (overflow visible) 조합 좌표 무결성
+ * 7. (라인 끝 조합 커서 주차는 verify-virtualization.mjs [K5]가 소유 —
+ *    스레드 프레임 커버리지 끝 케이스)
  *
  * @example
  * ```bash

@@ -457,8 +457,212 @@ const r = await page.evaluate(async () => {
     match: domTextOf(tpara('tpage-1')) === engVisibleText(engFrame1()),
   };
   out.K4 = K4;
+
+  // ── K5. 라인 끝 조합 커서 주차 (결함 A — 커버리지 끝 넘김 성장 시 역주행 금지) ──
+  // tframe-1 커서를 커버리지 끝(contentFrom + visibleChars)에 둔 채 한글 조합을
+  // 시작하면 첫 키부터 offset이 엔진 미배치 영역을 가리킨다 — placement null.
+  // 폴백이 조합 시작 위치(뒷 라인 글자 좌측)로 배치하면 커서가 역주행한다.
+  // 계약: 마지막 visible 글자의 atEndOfChar 주차(라인 끝 우측) 유지 + 커밋 시
+  // 프레임 이관으로 커서가 새 텍스트 위치에 정착.
+  // 조합 시퀀스: 초성→완성 치환 진화('ㄱ','가','가ㄴ','가나'...) — 실제 IME와 동일.
+  emT._focusedController._textarea.focus();
+  // 조합 전 컨트롤러 상태 정리 — K4 흔적(selection/pending) 배제:
+  // blur → 재포커스로 조합 세션을 클린 부팅한다.
+  emT.blurParagraph();
+  await sleep(150);
+  emT.focusParagraph(tailP);
+  await sleep(250);
+  const covEnd = engFrame1().contentFrom + engFrame1().visibleChars;
+  emT._focusedController.setCursor({ textOffset: covEnd });
+  await sleep(150);
+  const preComposeTc = (() => {
+    const tc = engFrame1().textContent;
+    return Array.isArray(tc) ? JSON.stringify(tc).slice(0, 60) + '/len' + tc.map(x => typeof x === 'string' ? x.length : (x.content?.length ?? 0)).reduce((a, b) => a + b, 0) : String(tc).slice(0, 60);
+  })();
+  const k5PreStory = (() => { const c = docT.engine.data.threads?.[0]?.content; return Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('') : String(c); })();
+  const k5PreLen = k5PreStory.length;
+  const growSeqs = [];
+  let k5acc = '';
+  for (let s = 0; s < 10; s++) {
+    if (s % 2 === 0) k5acc += 'ㄱ'; else k5acc = k5acc.slice(0, -1) + '가';
+    growSeqs.push(k5acc);
+  }
+  const k5 = await (async () => {
+    const ctrl = emT._focusedController;
+    const taK = ctrl._textarea;
+    const pK = tpara('tpage-1');
+    const cursorElK = () => pK.shadowRoot.querySelector('x-layout-cursor');
+    const track = [];
+    taK.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    const k5Start = ctrl._cursorModel.offset;
+    // 절대 → window 로컬 환산 (textarea value는 window 슬라이스 — ⑥ 계약).
+    // 미환산 시 slice(절대)가 ta 전체를 넘어 조합 재합성과 커밋 diff를 오염.
+    const winStartK5 = ctrl._taWindowStart();
+    const k5StartLocal = k5Start - winStartK5;
+    for (const data of growSeqs) {
+      const curV = taK.value;
+      const prevLen = ctrl._compositionData?.length ?? 0;
+      taK.value = curV.slice(0, k5StartLocal) + data + curV.slice(k5StartLocal + prevLen);
+      taK.setSelectionRange(k5StartLocal + data.length, k5StartLocal + data.length);
+      taK.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data }));
+      taK.dispatchEvent(new InputEvent('input', { bubbles: true, data, isComposing: true }));
+      await sleep(60);
+      const cEl = cursorElK();
+      track.push({
+        data,
+        offset: ctrl._cursorModel.offset,
+        x: cEl ? cEl.left : null,
+        placementNull: ctrl._mapper.getCursorPlacement(ctrl._cursorModel.offset, true) === null,
+        composing: ctrl._isComposing,
+      });
+    }
+    // 커밋
+    taK.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: k5acc }));
+    taK.dispatchEvent(new InputEvent('input', { bubbles: true, data: k5acc }));
+    await sleep(400);
+    const focusedAfter = emT.focusedParagraph;
+    const tcNow = engFrame1().textContent;
+    return {
+      track, k5Start,
+      composing: ctrl._isComposing,
+      storyLen: Array.isArray(tcNow) ? tcNow.map(x => typeof x === 'string' ? x.length : (x.content?.length ?? 0)).reduce((a, b) => a + b, 0) : tcNow.length,
+      tcHead: (Array.isArray(tcNow) ? JSON.stringify(tcNow).slice(0, 3) + '...' + tcNow.length : String(tcNow).slice(0, 50)),
+      focusedId: focusedAfter?.id ?? null,
+      offsetAfter: ctrl._cursorModel.offset,
+    };
+  })();
+  await sleep(400); // 체인 재배치 + 이관 정착 대기
+  const k5CommittedStory = (() => {
+    const c = docT.engine.data.threads?.[0]?.content;
+    if (c === undefined) return null;
+    if (Array.isArray(c)) return c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('');
+    return c;
+  })();
+  const k5Final = {
+    focusedId: emT.focusedParagraph?.id ?? null,
+    offset: emT._focusedController?._cursorModel?.offset ?? -1,
+  };
+  const k5Verdict = {
+    reproduced: k5.track.filter(t => t.placementNull).length > 0,
+    // 역주행 판정: placement null 구간에서 커서 x가 조합 직전(성장 이전) x보다
+    // 왼쪽으로 돌아가면 실패 — 조합 시작 직전 x를 마지막 non-null x로 근사.
+    noBackJump: (() => {
+      const firstNull = k5.track.findIndex(t => t.placementNull);
+      if (firstNull <= 0) return true;
+      const preX = k5.track[firstNull - 1].x;
+      if (preX === null) return true;
+      return k5.track.slice(firstNull).every(t => t.x === null || t.x >= preX - 0.5);
+    })(),
+    // 조합 커밋 순증: 초성/완성 치환 진화의 최종 길이 = ceil(키 수/2).
+    // story 보존 판정: 커밋 후 story === 조합 전 story에 acc가 삽입된 형태.
+    storyKept: k5CommittedStory === null ? false
+      : typeof k5CommittedStory === 'string'
+        ? // 기준선: 조합 직전 preComposeTc 길이(K3/K4 삽입 포함) + 조합 커밋 순증.
+          // head/tail은 kStory가 아닌 조합 직전 상태와 비교해야 K3/K4 삽입 흔적이
+          // 오탐이 되지 않는다 — covEnd 위치는 조합 직전 커버리지 끝 = pre 삽입점.
+          k5CommittedStory.length === k5PreLen + k5acc.length
+          && k5CommittedStory.slice(covEnd, covEnd + k5acc.length) === k5acc
+          && k5CommittedStory.slice(0, covEnd) === k5PreStory.slice(0, covEnd)
+          && k5CommittedStory.slice(covEnd + k5acc.length) === k5PreStory.slice(covEnd)
+        : false,
+    transferredAfterCommit: k5Final.focusedId === 'tframe-1' || k5Final.focusedId === null,
+  };
+  const k5StoryDebug = (() => {
+    const s = k5CommittedStory;
+    if (typeof s !== 'string') return { why: 'not string', got: typeof s };
+    const headMis = (() => { const a = s.slice(0, covEnd), b = k5PreStory.slice(0, covEnd); for (let i = 0; i < Math.max(a.length, b.length); i++) if (a[i] !== b[i]) return i; return -1; })();
+    const tailMis = (() => { const a = s.slice(covEnd + k5acc.length), b = k5PreStory.slice(covEnd); for (let i = 0; i < Math.max(a.length, b.length); i++) if (a[i] !== b[i]) return i; return -1; })();
+    return { len: s.length, headDif: headMis, tailDif: tailMis, preLen: k5PreLen, insertAt: s.slice(covEnd, covEnd + k5acc.length), expected: k5acc, expLen: k5PreLen + k5acc.length };
+  })();
+  out.K5 = { ...k5Verdict, track: k5.track, k5Final, composingStoryLen: k5.storyLen, k5TcHead: k5.tcHead, preComposeTc, k5StoryDebug };
+
+  // ── K6. 라인 중간 삽입 조합 무결성 (결함 C 반대 방향 — 내부 삽입점) ──
+  // 커서를 커버리지 내부(cf+20)에 두고 초성→완성 치환 조합 → 커밋 —
+  // 삽입 위치에 조합 결과가 정확히 1회 삽입되고 window/model 정합 유지.
+  // 결함 C(커밋 중복)와 결함 A(역주행) 둘 다 이 시나리오에서는 발현되지 않아야.
+  const docK6 = document.createElement('x-layout-page');
+  document.body.appendChild(docK6);
+  docK6.data = {
+    width: 190, height: 400, columns: 1, gap: 0,
+    paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
+    threads: [{ id: 'kt6', paragraphIds: ['kf6-0', 'kf6-1'], content: kStory }],
+    children: [
+      { type: 'box', id: 'kb6-0', position: 'absolute', left: 10, top: 0, width: 170, height: 100,
+        children: { type: 'paragraph', id: 'kf6-0', content: kStory, paragraphStyle: {}, textStyle: {} } },
+      { type: 'box', id: 'kb6-1', position: 'absolute', left: 10, top: 115, width: 170, height: 100,
+        children: { type: 'paragraph', id: 'kf6-1', content: '', paragraphStyle: {}, textStyle: {} } },
+    ],
+  };
+  await docK6.render();
+  await sleep(300);
+  for (const p of docK6.querySelectorAll('x-layout-paragraph')) { p.renderMode = 'dom'; p.flushRender(); }
+  await sleep(300);
+  const emK6 = docK6.editManager;
+  emK6.textEditMode = true;
+  const k6TailFrame = () => docK6.engine.findEngineById('kf6-1');
+  let k6TailP = null;
+  for (const b of docK6.querySelectorAll('x-layout-box')) { if (b.id === 'kb6-1') { k6TailP = b.querySelector('x-layout-paragraph'); break; } }
+  k6TailP.editableText = true;
+  await sleep(150);
+  emK6.focusParagraph(k6TailP);
+  await sleep(250);
+  const ctrl6 = emK6._focusedController;
+  const ta6 = ctrl6._textarea;
+  ta6.focus();
+  await sleep(150);
+  const pe6 = k6TailFrame();
+  const ins6 = pe6.contentFrom + 20;
+  ctrl6.setCursor({ textOffset: ins6 });
+  await sleep(150);
+  const k6Seqs = [];
+  let k6acc = '';
+  for (let s = 0; s < 10; s++) {
+    if (s % 2 === 0) k6acc += 'ㅎ'; else k6acc = k6acc.slice(0, -1) + '하';
+    k6Seqs.push(k6acc);
+  }
+  const k6 = await (async () => {
+    ta6.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    const start6 = ctrl6._cursorModel.offset;
+    const ws6 = ctrl6._taWindowStart();
+    const sL6 = start6 - ws6;
+    const track6 = [];
+    for (const data of k6Seqs) {
+      const prevLen = ctrl6._compositionData?.length ?? 0;
+      ta6.value = ta6.value.slice(0, sL6) + data + ta6.value.slice(sL6 + prevLen);
+      ta6.setSelectionRange(sL6 + data.length, sL6 + data.length);
+      ta6.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data }));
+      ta6.dispatchEvent(new InputEvent('input', { bubbles: true, data, isComposing: true }));
+      await sleep(60);
+      track6.push({ data, sLen: ctrl6._paragraph.model.plainText.length });
+    }
+    ta6.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: k6acc }));
+    ta6.dispatchEvent(new InputEvent('input', { bubbles: true, data: k6acc }));
+    await sleep(500);
+    const committed6 = (() => { const c = docK6.engine.data.threads?.[0]?.content; return Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('') : String(c); })();
+    // 삽입 위치 무결성: 삽입점에 k6acc가 정확히 1회, 나머지 원본 보존
+    const base6 = kStory.slice(0, ins6) + k6acc + kStory.slice(ins6);
+    return {
+      trackLen: track6[track6.length - 1]?.sLen,
+      committedLen: committed6.length,
+      insertedExact: committed6 === base6,
+      cursor: ctrl6._cursorModel.offset,
+      composingCleared: !ctrl6._isComposing,
+    };
+  })();
+  const k6Verdict = {
+    // 조합 중 매 초성 키 +1, 완성 치환 +0 — 최종 = kStory.length + 5
+    composeMonotonic: k6.trackLen === kStory.length + 5,
+    // 커밋 후: 삽입 위치 정확 1회 (결함 C — 중복 삽입 방지)
+    commitExact: k6.insertedExact && k6.committedLen === kStory.length + 5,
+    cursorSettled: k6.cursor === ins6 + k6acc.length,
+    composingCleared: k6.composingCleared,
+  };
+  out.K6 = { ...k6Verdict, detail: k6 };
+  emK6.blurParagraph();
+  docK6.remove();
   emT.blurParagraph();
   docT.remove();
+  // out.K의 K5/K6는 판정 객체 참조 — r.K5는 out.K5를 소비한다 (K5/K6는 out.K 값 자체가 아니므로 생략 — out.K5/out.K6 직접 소비)
   out.K = { K0match, K1, K2, K3 };
 
   // ── G. PageMountManager ──
@@ -683,6 +887,14 @@ check('K. 핵심: 복원 시 slice 안정 + 정합', r.K.K3.stable === true && r
 check('K4. 범위-증명: prefix 엔진 미실행', r.K4.f0Layouts === 0, `layouts=${r.K4.f0Layouts}`);
 check('K4. 범위-증명: prefix 렌더 미발화', r.K4.rcCount === 1, `renderCompletes=${r.K4.rcCount}`);
 check('K4. 범위-증명: prefix span 생존 + tail 정합', r.K4.markAlive === true && r.K4.match === true);
+check('K5. 라인 끝 조합: 커버리지 끝 넘김 재현 (placement null)', r.K5.reproduced === true, `trackNull=${r.K5.track.filter(t => t.placementNull).length}/${r.K5.track.length}`);
+check('K5. 라인 끝 조합: 커서 역주행 없음 (라인 끝 주차 유지)', r.K5.noBackJump === true, `track=${r.K5.track.map(t => `${t.x?.toFixed(1) ?? '-'}${t.placementNull ? 'N' : ''}`).join(' ')}`);
+check('K5. 라인 끝 조합: 조합 반영 story 보존', r.K5.storyKept === true, `storyLen=${r.K5.composingStoryLen ?? '-'} dbg=${JSON.stringify(r.K5.k5StoryDebug)}`);
+check('K5. 라인 끝 조합: 커밋 후 이관/정착 + 조합 해제', r.K5.transferredAfterCommit === true, `focused=${r.K5.k5Final?.focusedId ?? '-'}`);
+const k6d = r.K6?.detail;
+check('K6. 라인 중간 조합: 조합 중 단조 증가 (+5)', r.K6?.composeMonotonic === true, `trackLen=${k6d?.trackLen} exp=1545`);
+check('K6. 라인 중간 조합: 커밋 정확 1회 삽입 (결함 C 방지)', r.K6?.commitExact === true, `committedLen=${k6d?.committedLen} insertedExact=${k6d?.insertedExact}`);
+check('K6. 라인 중간 조합: 커서 정착 + 조합 해제', r.K6?.cursorSettled === true && r.K6?.composingCleared === true, `cursor=${k6d?.cursor}`);
 check('H. 오버랩 기준선: 교차 라인 파트 분할 + 정합', r.H.H1.split === true && r.H.H1.match === true);
 check('H. 핵심: 분리 상태 재계산도 회피 유지 + 정합', r.H.H2.split === true && r.H.H2.match === true && r.H.H2.engines === 2);
 check('H. 핵심: 가시 글자 이미지 rect 침범 0', r.H.H3.checked > 0 && r.H.H3.inside === 0, `checked=${r.H.H3.checked}`);
