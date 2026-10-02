@@ -2125,6 +2125,18 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * // part.decorationRects === [{ kind: 'underline', x: 0, y: ..., width: Σswidth, ... }]
    */
   private _computeDecorations(): void {
+    // 얼리-익시트: 문단 전체에 활성 장식이 하나도 없으면 O(placed) 폭 조회를 전부
+    // 건너뛴다. 활성 판정은 O(runs) — `_contents`(파싱된 런)와 문단 effective
+    // 스타일만 스캔한다. 런이 `underline`/`breakline`을 명시하지 않으면 문단
+    // effective 폴백이 `true`일 수 있으므로 문단 레벨 플래그도 함께 검사한다.
+    // (스레딩 대용량 편집 실측에서 본 패스가 키당 52%(17.14ms/키)를 차지했고,
+    // 장식이 없는 문단의 결과는 모든 part의 `decorationRects = undefined`라
+    // 하위 클리어 워크와 byte-identical하다 — TEXT_EDIT_PERF.md §3.2.)
+    if (!this._decorationActive()) {
+      this._clearAllDecorationRects();
+      return;
+    }
+
     const eff = this.effectiveTextStyle;
     const baseFontSizeMm = eff.fontSize!;
     const colorRegistry = this._resources.colorRegistry;
@@ -2236,6 +2248,62 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           flushTrack(runs.breakline, 'breakline');
 
           part.decorationRects = rects.length > 0 ? rects : undefined;
+        }
+      }
+    }
+  }
+
+  /**
+   * 문단 전체에 활성 장식(밑줄/취소선)이 존재하는지 검사한다.
+   *
+   * 활성 판정은 런 레벨(O(runs))만 스캔한다 — `_computeDecorations`의 글자
+   * 순회가 글자마다 `inlineStyle?.underline ?? eff.underline` 폴백으로 판정하므로,
+   * 문단 effective 플래그가 true면 어차피 전체가 활성이고, false면 true로 명시한
+   * 런만 활성이다. 즉 "활성 존재 ⟺ eff 플래그 true 또는 true로 명시한 런 존재"다.
+   *
+   * 검사는 `_parseContents()` 이후에만 호출해야 한다 — `_contents`(파싱된 런)가
+   * 현재 `textContent`를 반영해야 정확하다. 세 호출부(`_layoutTextIntoColumns`,
+   * `_applyPrefixCache`, `_refreshInlineStylesOnly`) 모두 `_parseContents()` 선행.
+   *
+   * @returns 활성 장식이 하나라도 있으면 true, 전부 비활성이면 false
+   * @throws 사용하지 않음 (스캔 전용)
+   * @example
+   * // eff.underline=false, 런 [{content:"a"},{content:"b",textInlineStyle:{underline:true}}]
+   * engine._decorationActive(); // → true (런 2가 활성)
+   * // 전부 장식 없는 런이면 → false
+   */
+  private _decorationActive(): boolean {
+    const eff = this.effectiveTextStyle;
+    if (eff.underline === true || eff.breakline === true) return true;
+    for (let b = 0; b < this._contents.length; b++) {
+      const runs = this._contents[b];
+      for (let r = 0; r < runs.length; r++) {
+        const s = runs[r].textInlineStyle;
+        if (s !== undefined && (s.underline === true || s.breakline === true)) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 모든 파트의 `decorationRects`를 `undefined`로 클리어한다.
+   *
+   * `_computeDecorations` 얼리-익시트 경로의 결과를 만드는 워크 — 전체 재래핑은
+   * 새 파트(초기값 undefined)라 no-op와 같지만, `_applyPrefixCache`/`_refreshInlineStylesOnly`
+   * 경로는 이전 배치의 파트 객체를 재사용하므로 stale rect가 남지 않도록 반드시
+   * 순회 클리어해야 한다 (장식이 꺼진 상태에서의 재매핑/증분 배치).
+   *
+   * @throws 사용하지 않음 (순회 클리어 전용)
+   */
+  private _clearAllDecorationRects(): void {
+    for (let c = 0; c < this._columnContents.length; c++) {
+      const column = this._columnContents[c];
+      for (let li = 0; li < column.length; li++) {
+        const line = column[li];
+        if (!line) continue;
+        for (let pi = 0; pi < line.parts.length; pi++) {
+          const part = line.parts[pi];
+          if (part) part.decorationRects = undefined;
         }
       }
     }
