@@ -1,6 +1,6 @@
 # TEXT_EDIT_PERF — 스레딩 대용량 스토리 편집 성능 조사 기록
 
-> 작성일: 2026-10-02 | 갱신: 2026-10-02 (① 구현 + §7.2 브라우저 재측정 완료) | 상태: **①② 완료 — 다음: ③ 하류 증분 설계 (§3.4), 근거 강화됨: 브라우저 전체 병목이 엔진이 아닌 paint 파이프라인)**
+> 작성일: 2026-10-02 | 갱신: 2026-10-02 (①②③ 완료 — 하류 증분 시프트 보존 구현) | 상태: **③ 하류 증분 완료: 엔진 32.7→9.86ms/키 (누적 3.31×), 브라우저 flush p50 133→83~100ms. 잠복 clamp 결함 발견·수정. 다음: ④ canvas paint 최적화 또는 60fps 잔여 갭 분석**
 > 이 문서는 성능 조사 세션의 전체 기록이자 핸드오프 문서다 — 다음 세션은 이 문서 하나로 맥락을 이어받는다.
 > 관련 별개 과제: `.omo/plans/wasm-engine-migration.md` (엔진 전체 WASM 이식 — **소스 은닉 목적**, 성능 중립 예산. 이 문서의 결론과 목적이 다름. §7.5 참조)
 
@@ -79,7 +79,7 @@ const charEndMm = charStartMm + this._charSwidthAt(part, i, inlineStyle);
 - "기하급수 체감"의 실체: 25k에서 이미 60fps 예산 근접/초과, 50k에서 키 하나당 2프레임 드랍
 - 비-스레딩 기준선(`benchmark-typing.mjs`): 100자→2000자(20배)에 키당 0.11→0.35ms(3배) — LRU 글자폭 캐시 효과로 선형 이하. 스케일 문제는 스레딩 조합에서 발생
 
-### 3.4 알고리즘 개선 여지 — 하류 증분 (최대 효과, 최고 리스크)
+### 3.4 알고리즘 개선 여지 — 하류 증분 (최대 효과, 최고 리스크) — **구현 완료 (2026-10-02, 본 세션 ③)**
 
 하류 프레임의 재래핑 결과는 대부분 **"이전 배치의 1자 시프트"** — 이론상 라인 경계 재계산만으로 유도 가능. 하지만:
 
@@ -87,6 +87,31 @@ const charEndMm = charStartMm + this._charSwidthAt(part, i, inlineStyle);
 - 검증 부담: `verify-threading.mjs` 104항목 + 지오메트리 행렬 81조합 + snapshot byte 동일
 - **추정 효과**: 재배치 9.1프레임/키 → 1~2프레임/키 (편집 파문이 라인 경계를 넘는 프레임만) — 커널 비용을 언어로 줄이는 것보다 수학적으로 우위
 - 선행 조건: §3.2 낭비 제거 후 브라우저 전체 재측정에서 여전히 예산 초과일 때만
+
+**③ 구현 결과 (2026-10-02)** — 전제 실증 후 "시프트 보존" 형태로 구현:
+
+1. **전제 실증 (프로브)**: 1/4 지점 1자 삽입 후 하류 9프레임 중 7개(77%)가 **배치 출력 byte-identical** (`contentFrom`만 +1 — 새 윈도우가 가리키는 텍스트가 이전 배치가 소비한 텍스트와 동일). 2개(#5, #6)만 파문 프레임(tail 재분할)으로 스트림 1자 슬라이드.
+2. **구현 계약** — `ParagraphEngine.preserveThreadWindowShift(newFrom, shift)` (엔진):
+   - 게이트 (O(1)): `_layoutCache` 존재 && 스레드 프레임 && `tail ≥ 0` && `tailClampFrom < 0` && shift≠0
+   - 증명 (O(window), 조기 발산): 이전 배치의 가시 스트림(컬럼×라인×파트 content + endOfBlock `\n` — renderText plain 워크와 동일 규칙)을 새 story `[newFrom..]` 슬라이스와 앞에서부터 비교. 파문 프레임은 라인 첫 글자 근처에서 즉시 발산 → 실패 비용 O(라인)
+   - 성공: `contentFrom`/`tail` bookkeeping 시프트 + dirty 청산(배치 반영 확정) + `_layoutCache.hash` 재계산(`tf:` 키만) + **clamp 소모(-1, 인스턴스·캐시 양쪽)** + 파생 메모 무효화. `columnContents`는 불변
+3. **ThreadEngine fast path**: feed-forward 루프에서 `editPs < engine.contentFrom && shift≠0`면 preserve 시도 — 성공 시 `preservedFrameIds` 보고, 실패 시 기존 재배치 경로
+4. **coordinator render 스킵**: `preservedFrameIds` 프레임은 DOM render/canvas repaint에서 제외 (§7.2가 증명한 flush 비용의 84%가 render+paint)
+
+**정합성 증명**: A(fast path 강제 OFF) vs B(ON) 전 프레임 상태 20키 **byte-identical** (`contentFrom`/`tail`/`overflow`/`visibleChars`/`columnContents`/dirty 전부). 검증: verify-threading 115 / story-refresh 30 / engine-node 25 / chain-split 33 / multicolumn / threading-browser 51 / canvas-thread-editing / caret-parking 37 / thread-selection 22 — ALL PASS + snapshot byte-identical.
+
+**실측 (③ 적용 후)**:
+
+| 항목 | ② 후 | ③ 후 |
+|---|---|---|
+| 엔진 50k (Node) | 15.37ms/키 | **9.86ms/키** (누적 3.31×, 60fps 예산의 59%) |
+| preserved/키 (브라우저 10키 계측) | 0 | **5.8프레임/키** (laid 4.6) |
+| 9c relayoutThreads | 15.4~21ms | **7.5ms** |
+| 9c preserved | 0 | **7프레임** |
+| 9b rAF 델타 p50 | 133ms | **83~100ms** (~30%↓) |
+| DOM render (10키) | 64회 | **45회** |
+
+**추가 발견 — 기존 잠복 결함 (main에 이미 존재, ③와 무관)**: 50k 12프레임 체인에서 33~34키째 연속 타이핑 시 `_plainOffsetToContentsPos`가 블록 경계 contentFrom(27,334)에서 `charIdx=-1` 반환 → `_layoutColumnsPass`의 `content[charIdx]` undefined → `codePointAt` 크래시. **근본 원인: 경계 교정 clamp(`tailClampFrom`)가 일회성 배치 상한인데 소모되지 않고 인스턴스·캐시에 잔재** — 소진 경로에서 stale 절대 오프셋 상한이 적용돼 0자 배치·story 유실(프레임 #6 visible=0, 하류 4,558자 소실)로 이어진다. **수정**: `_layoutTextIntoColumns` 배치 완료 시 clamp 소모(인스턴스·캐시 -1). fast path OFF에서도 재현(키 33) → 기존 결함 확정. 60키 연속 ON/OFF 모두 성공 + placed 문자수 동일로 무결성 확인.
 
 ---
 
@@ -259,13 +284,13 @@ flush 1키 = 엔진 relayout 15.4ms (16%) + 프레임 render 41.3ms (44%) + canv
 4. ④ canvas paint 최적화 (drawList 재구성 비용) — 별도 과제 후보
 5. ⑤ WASM 커널 이식 — 엔진 비중이 16%로 축소되어 우선순위 대폭 하향
 
-### 7.3 하류 증분 설계 (② 결과 예산 초과 시) — **다음 단계 (근거 강화됨)**
+### 7.3 하류 증분 설계 (② 결과 예산 초과 시) — **완료 (③, 2026-10-02)**
 
-§3.4 참조 — story 단일 소스 계약과의 충돌 검토 필요. §7.2 확정: 브라우저 전체 flush가 ~94ms/키로 예산 5.6×이며, 그 84%가 하류 재배치 프레임 수에 선형인 render+paint다. 하류 증분(재배치 9.1 → 1~2프레임/키)은 엔진·render·paint 전부를 함께 축소하는 유일한 레버.
+§3.4 구현 결과 참조. 시프트 보존(`preserveThreadWindowShift`) + coordinator render 스킵으로 엔진 9.86ms/키, 브라우저 p50 83~100ms. 잠복 clamp 소모 결함 수정 포함.
 
 ### 7.4 WASM 커널 이식 (③ 후에도 헤드룸 필요 시)
 
-§4 참조. **§7.2 갱신**: 브라우저 전체에서 엔진 비중이 16%(15.4/94ms)로 축소 — WASM 커널 이식의 실측 상한이 대폭 낮아졌다. 성능 목적의 우선순위는 하류 증분(§7.3)이 압도한다. 소스 은닉 목적(§7.5)과는 별개다.
+§4 참조. **③ 완료 후 갱신**: 엔진 relayout이 7.5ms/키(브라우저 실측)로 축소돼 WASM 이식의 실측 상한이 더 낮아졌다. 60fps 잔여 갭(~40ms, p50 83ms)은 여전히 render+paint 파이프라인이 지배한다 — 성능 목적의 차기 과제는 ④ drawList/canvas paint 최적화. 소스 은닉 목적(§7.5)과는 별개다.
 
 ### 7.5 기존 WASM 계획과의 관계
 
@@ -283,7 +308,19 @@ flush 1키 = 엔진 relayout 15.4ms (16%) + 프레임 render 41.3ms (44%) + canv
 
 ## 8. 세션 실측 원본 데이터
 
-> §8.2/§8.3은 **① 적용 전 기준값**으로 보존한다(개선 전후 비교 근거). §7.1에 ① 적용 후 수치가 있다.
+> §8.2/§8.3은 **① 적용 전 기준값**으로 보존한다(개선 전후 비교 근거). §8.0에 ①②③ 적용 후 수치가 있다.
+
+### 8.0-③ 하류 증분 적용 후 (2026-10-02, ③ 구현 세션)
+
+| 항목 | 측정 | 값 |
+|---|---|---|
+| 엔진 50k (Node, K=20) | 키당 | **9.86ms** (재실행 9.99, 편차 ~1%) |
+| 엔진 사다리 | 12.5k / 25k / 50k | 6.33 / 4.44 / **9.86ms** |
+| preserved/키 (브라우저 10키) | relayout 결과 | **5.8프레임** (laid 4.6 — 파문+소진 프레임) |
+| 9c 분해 | relayoutThreads | 7.5ms / preserved 7프레임 |
+| 9b rAF 델타 | p50 | 83~100ms (② 후 133ms 대비 ~30%↓) |
+| DOM render 10키 | coordinator 스킵 실측 | 45회 (② 후 64회) |
+| 정합성 A/B | 전 프레임 상태 20키 | **byte-identical** |
 
 ### 8.0 ① 적용 후 스케일 사다리 (`benchmark-thread-edit.mjs` 2026-10-02, ① 구현 세션)
 
@@ -374,3 +411,5 @@ npx tsx scripts/verify-multicolumn.mjs       # prefix 캐시 경로 정합
 3. **WASM 논의 전에 JS 레벨 낭비부터 확인** — 언어 교체는 낭비까지 충실히 빠르게 만든다.
 4. 이 조사는 **조사만 수행** — `src/` 파일은 단 한 줄도 수정되지 않았다. 산출물: 이 문서 + `scripts/benchmark-thread-edit.mjs`. (이후 세션: ① 구현 + §7.2 시나리오 9 추가)
 5. **rAF 커밋 체인의 프로토타입 계측은 래핑 설치 전에 프레임을 정착시킬 것** — 래핑 직후 rAF에 직전 키의 flush가 유입되어 `relayoutThreads`가 "2회"로 오탐됐다 (textContent setter 스택 추적 + ts 비교로 warmup 잔여 flush임을 증명 — §7.2 측정 방법론).
+6. **성능 개선 작업은 기존 결함을 발견하는 탐지기다** — 벤치마크를 돌리던 중 34키째 크래시가 나왔고, fast path OFF로 재현해보니 **main에 이미 존재하던 잠복 결함**(clamp 잔재 소모 부재 → `_plainOffsetToContentsPos` char=-1 → 크래시)이었다. 새 최적화가 결함을 만든 것인지 기존 결함인지 **최적화 OFF 재현으로 먼저 판정**할 것 (§3.4 구현 기록).
+7. **증명 기반 스킵은 "출력 불변"을 스스로 검증해야 한다** — 시프트 보존은 게이트(O(1)) + 스트림 증명(O(window), 조기 발산)으로 실패 시 기존 경로 폴백한다. 실패 경로를 둔 스킵은 결함 시 전체 붕괴 대신 국소적 성능 저하로 수렴한다.
