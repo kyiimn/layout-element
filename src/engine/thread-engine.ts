@@ -49,6 +49,14 @@ export interface ThreadLayoutResult {
    * 생략된 경우 호출자는 기존 동작(영향 프레임 전체)을 유지해야 한다.
    */
   laidOutFrameIds?: string[];
+  /**
+   * 하류 증분 시프트 보존으로 재배치를 건너뛴 프레임 id (§3.4). 배치 출력이
+   * **불변**임이 증명된 프레임이므로 DOM 재렌더에서도 제외해도 된다 —
+   * coordinator가 `laidOutFrameIds`와 함께 소비한다. `preservedFrameIds`가
+   * 제공되면 그 프레임은 렌더 생략 후보다 (textarea/runMap 동기는 기존
+   * `ensureThreadFramesFresh` 경로가 방어한다).
+   */
+  preservedFrameIds?: string[];
 }
 
   /**
@@ -412,6 +420,7 @@ export class ThreadEngine {
     const storyPlainLen = head.totalChars;
     const placedFrames: string[] = [];
     const laidOutFrameIds: string[] = [];
+    const preservedFrameIds: string[] = [];
     const correctedFrames: string[] = [];
     const contentFromChain: number[] = [];
     let oversetAt: string | undefined;
@@ -502,6 +511,36 @@ export class ThreadEngine {
         }
       }
 
+      // 하류 증분 (§3.4): 상류 편집이 이 프레임의 윈도우를 **내용 불변 시프트**로
+      // 밀었으면 (editPs < 이 프레임 이전 contentFrom, 새 from = 이전 from + Δ)
+      // 재래핑을 생략하고 배치 출력을 보존한다. 증명은 엔진의 스트림 비교가
+      // 소유한다 — 실패(파문이 라인 경계를 넘음)면 기존 재배치 경로로 폴백한다.
+      // 경계 교정이 필요한 프레임(1.75의 clamp 경로 진입 전)은 재배치 대상이므로
+      // 이 시프트 시도는 교정 분기 이전의 contentFrom 기준으로 판정한다.
+      const shift = contentFrom - engine.contentFrom;
+      if (
+        shift !== 0
+        && engine.contentFrom > 0
+        && editPs < engine.contentFrom
+        && engine.preserveThreadWindowShift(contentFrom, shift)
+      ) {
+        if (engine.id) preservedFrameIds.push(engine.id);
+        contentFromChain.push(engine.contentFrom);
+        const nextFrom = engine.overflowContentFrom;
+        if (nextFrom >= 0 && !isLastFrame) {
+          contentFrom = nextFrom;
+          placedFrames.push(engine.id ?? '');
+        } else {
+          if (nextFrom >= 0) {
+            oversetAt = engine.id ?? '';
+          } else {
+            exhausted = true;
+          }
+          placedFrames.push(engine.id ?? '');
+        }
+        continue;
+      }
+
       engine.updateThreadContext({ contentFrom, isThreadFrame: true, threadTail: isLastFrame });
       engine.layoutText();
       if (engine.id) laidOutFrameIds.push(engine.id);
@@ -548,6 +587,7 @@ export class ThreadEngine {
       oversetAt,
       correctedFrames: correctedFrames.length > 0 ? correctedFrames : undefined,
       laidOutFrameIds: laidOutFrameIds.length > 0 ? laidOutFrameIds : undefined,
+      preservedFrameIds: preservedFrameIds.length > 0 ? preservedFrameIds : undefined,
     };
   }
 

@@ -73,16 +73,25 @@ export function flushThreadRelayout(ctx: ThreadRelayoutContext, sources: Set<str
   syncThreadFramesToDom(ctx);
 
   const correctedFrames = new Set<string>();
+  const preservedFrames = new Set<string>();
   let laidOut: Set<string> | null = new Set<string>();
   for (const result of results) {
     for (const id of result.correctedFrames ?? []) correctedFrames.add(id);
+    for (const id of result.preservedFrameIds ?? []) preservedFrames.add(id);
     if (result.laidOutFrameIds === undefined) {
       laidOut = null;
     } else if (laidOut !== null) {
       for (const id of result.laidOutFrameIds) laidOut.add(id);
     }
   }
-  const renderSet = laidOut ?? affectedFrames;
+  // 하류 증분 (§3.4): 시프트 보존 프레임은 배치 출력이 불변이다 — contentFrom
+  // bookkeeping만 갱신됐고 columnContents/drawList가 동일하므로 DOM 재렌더
+  // (render + canvas repaint, flush 비용의 지배부)를 생략한다. laidOutFrameIds
+  // 미제공 폴백(전체 재렌더)에서도 보존 증명은 그와 무관하게 유효하므로
+  // 동일하게 제외한다. 소스(편집) 프레임은 편집 파이프라인이 이미 렌더했다.
+  const renderSet: Iterable<string> = laidOut !== null
+    ? [...laidOut].filter(id => !preservedFrames.has(id))
+    : [...affectedFrames].filter(id => !preservedFrames.has(id));
   const domById = buildDomParagraphMap(ctx);
   for (const frameId of renderSet) {
     if (sources.has(frameId) && !correctedFrames.has(frameId)) continue;

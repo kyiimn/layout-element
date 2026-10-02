@@ -1660,6 +1660,13 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     this._previousLineCount = this._columnContents.reduce((sum, col) => sum + col.length, 0);
     this._previousOverflow = this._overflow;
 
+    // 경계 교정 clamp 소모 — clamp는 "이번 배치의 인위적 상한"이라 배치가
+    // 반영한 시점에 소모된다. 남기면 이후 배치가 stale 절대 오프셋 상한을
+    // 계속 적용한다 (소진/파문 재분할에서 contentFrom이 상한보다 뒤면
+    // 0자 배치·스킵 환산 char=-1 크래시 — 50k 12프레임 34키 연속 타이핑
+    // 실측 결함). 재지정이 필요하면 ThreadEngine 경계 교정이 다시 심는다.
+    this._tailClampFrom = -1;
+
     this._layoutCache = {
       hash: inputHash,
       columnContents: this._columnContents,
@@ -5210,6 +5217,122 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     // 참조 키 없는 직접 유도 메모만 무효화 — 재산출은 정적 참조 캐시로 수렴.
     this._plainTextCache = null;
     this._styleRuns = null;
+  }
+
+  /**
+   * 하류 증분 (§3.4): 상류 편집으로 배치 윈도우가 시프트되었을 때, **배치 출력이
+   * 불변임을 증명하면** 재래핑을 통째로 건너뛰고 bookkeeping만 갱신한다.
+   *
+   * 배치는 `(textContent 내용, contentFrom, 지오메트리)`의 순수 함수다. 상류
+   * 삽입(Δ자)은 이 프레임의 새 contentFrom을 oldFrom + Δ로 시프트시키는데,
+   * story도 동일 Δ만큼 시프트됐으므로 **새 윈도우 [newFrom, newFrom+visible)가
+   * 가리키는 텍스트가 이전 배치가 소비한 텍스트와 동일하면** 결과물
+   * `columnContents`는 정의상 동일하다 (지오메트리·스타일·오버랩은 불변 —
+   * 변경 시 `data` setter/`updateOverlayContext`가 캐시를 이미 무효화했다).
+   *
+   * 증명 워크: 이전 배치의 가시 스트림(컬럼×라인×파트 content 결합, endOfBlock
+   * 뒤 `\n` 포함 — renderText/plain 오프셋 워크와 동일 규칙)을 새 story의
+   * `[newFrom..]` 슬라이스와 앞에서부터 비교한다. **조기 발산**: 첫 글자가
+   * 다르면 즉시 실패 — 라인 경계를 넘는 편집(파문 프레임)은 라인 첫 글자
+   * 근처에서 발산하므로 실패 비용이 O(라인)에 수렴한다. 성립 프레임(실측:
+   * 하류 9개 중 7개)은 O(window)의 단순 비교로 `_layoutColumnsPass`·
+   * 금칙·걸침·charOffsets·장식 전 패스를 대체한다.
+   *
+   * 성공 시 갱신:
+   * - `_contentFrom = newContentFrom` — 배치 출력은 불변이므로 `_columnContents`·
+   *   `_layoutCache.columnContents`는 그대로 둔다.
+   * - `_overflowContentFrom = oldTail + shift` — tail bookkeeping도 동일 시프트.
+   * - `_layoutCache.hash`의 `tf:` 키가 새 contentFrom을 인코딩하도록 해시만
+   *   재계산 (캐시 내용 불변 — 키 문자열 재구성 비용만).
+   * - `_plainTextCache`/`_styleRuns` — 새 story 참조로 재유도됨
+   *   (`refreshStoryReference`와 동일한 무효화).
+   * - `_cursorLineWalkCache = null` — 라인 워크의 절대 오프셋이 contentFrom을
+   *   참조하므로 재계산 유도.
+   *
+   * `_prefixCache`는 스레드 프레임의 로컬 캐럿 기반이 아니라는 점은 기존
+   * `updateThreadContext`와 동일하다 — 해당 경로가 어차피 contentFrom 변경 시
+   * 무효화하므로 여기서도 null로 만든다.
+   *
+   * @param newContentFrom - 시프트된 배치 시작 오프셋 (새 story 절대 공간)
+   * @param shift - 상류 편집이 이 프레임 시작점에 가한 오프셋 변화량
+   *   (삽입 길이 양수, 삭제 음수). `newContentFrom - _contentFrom`과 일치해야 한다.
+   * @returns 배치 출력 보존이 증명되어 스킵했으면 true, 재배치 필요면 false
+   * @throws 없음 — 증명 실패는 false 반환 (호출자는 기존 경로로 폴백)
+   * @example
+   * ```ts
+   * // ThreadEngine feed-forward: 하류 프레임이 파문 밖이면 시프트 보존 시도
+   * if (!engine.preserveThreadWindowShift(newFrom, newFrom - engine.contentFrom)) {
+   *   engine.updateThreadContext({ contentFrom: newFrom, isThreadFrame: true });
+   *   engine.layoutText();
+   * }
+   * ```
+   */
+  public preserveThreadWindowShift(newContentFrom: number, shift: number): boolean {
+    // 게이트 (O(1)): 배치된 상태의 스레드 프레임만 시프트 보존이 정의된다.
+    // `_dirty`는 허용한다 — ThreadEngine step-1의 textContent 재주입이 세운
+    // dirty이며, 증명 성공 시 "배치에 반영됨"을 확정하므로 false로 청산한다.
+    if (this._layoutCache === null || !this._isThreadFrame) return false;
+    if (shift === 0 || newContentFrom === this._contentFrom) return false;
+    if (newContentFrom - this._contentFrom !== shift) return false;
+    if (newContentFrom < 0) return false;
+    // 빈 배치(소진) 프레임은 tail이 없어 증명 대상이 아니다 — 재배치 경로 유지.
+    if (this._overflowContentFrom < 0) return false;
+    // 경계 교정 clamp가 심어져 있으면 보존하지 않는다 — clamp는 "인위적 배치
+    // 상한"이라 시프트 대칭이 깨진다 (이전 교정의 clamp 잔재가 새 윈도우에서
+    // 0자 배치를 만들어 story 유실 — 실측 결함. clamp는 배치 시 소모되므로
+    // 재배치 경로가 항상 새로 판정한다).
+    if (this._tailClampFrom >= 0) return false;
+
+    const plain = this.plainText;
+    if (newContentFrom >= plain.length) return false;
+
+    // 이전 배치가 소비한 가시 스트림을 캐시된 columnContents에서 재구성한다.
+    // 규칙은 renderText/plain 워크와 동일: 파트 content 결합 + endOfBlock 뒤 '\n'.
+    let consumed = 0;
+    let matched = true;
+    for (let c = 0; c < this._columnContents.length && matched; c++) {
+      const column = this._columnContents[c];
+      for (let li = 0; li < column.length; li++) {
+        const line = column[li];
+        for (const part of line.parts) {
+          for (const ch of part.content) {
+            if (plain[newContentFrom + consumed] !== ch) { matched = false; break; }
+            consumed++;
+          }
+          if (!matched) break;
+        }
+        if (!matched) break;
+        if (line.endOfBlock) {
+          // 블록 구분자 '\n'도 배치 소비에 포함된다 (plain 워크 규칙).
+          if (plain[newContentFrom + consumed] !== "\n") { matched = false; break; }
+          consumed++;
+        }
+      }
+    }
+    if (!matched) return false;
+
+    const oldTail = this._overflowContentFrom;
+    this._contentFrom = newContentFrom;
+    this._overflowContentFrom = oldTail + shift;
+    this._prefixCache = null;
+    this._cursorLineWalkCache = null;
+    this._plainTextCache = null;
+    this._styleRuns = null;
+    // clamp는 "이번 배치의 인위적 상한"이다 — 시프트된 윈도우에서는 무효하므로
+    // 인스턴스와 캐시 양쪽에서 청산한다. 캐시에 남기면 해시 히트 복원
+    // (L1590 경로)이 stale clamp를 부활시켜 이후 재래핑이 절대 오프셋
+    // 상한을 잘못 적용한다 (파문 도달 프레임의 0자 배치 → story 유실).
+    this._tailClampFrom = -1;
+    // 증명 성공 = 새 textContent가 배치에 이미 반영됨 — dirty 청산.
+    this._dirty = false;
+    // 캐시 유지: 해시 키의 tf: 부분이 contentFrom을 인코딩하므로 새 값으로 재계산한다.
+    // 내용은 불변이므로 (동일 columnContents/overflow) 키 문자열만 재구성된다.
+    this._layoutCache!.hash = this._computeLayoutInputHash();
+    this._layoutCache!.overflowContentFrom = this._overflowContentFrom;
+    this._layoutCache!.tailClampFrom = -1;
+    this._layoutCache!.textContentRef = this._textContent;
+    this._drawListCache = null; // drawList는 배치 출력을 그대로 소비하지만 키가 hash라 재계산 유도
+    return true;
   }
 
   /**
