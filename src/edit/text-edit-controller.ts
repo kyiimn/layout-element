@@ -2168,7 +2168,21 @@ export class TextEditController {
     const winStart = this._taWindowStart();
     const winEnd = this._taWindowEnd();
     const beforeWin = this._compositionBeforeContent.slice(winStart, winEnd);
-    const after = this._textarea.value;
+    // 조합 중 textarea는 window 끝을 초과할 수 있다 — 조합 텍스트가 배치
+    // 끝(windowEnd, stale) 뒤에서 성장하면 ta.value가 window 슬라이스 길이를
+    // 넘는다 (실측: after 1097 vs modelWin 1096 — 하 1자 초과). 초과분은
+    // `_onCompositionUpdate`가 이미 model에 반영한 조합 내용이므로 diff에
+    // 통째로 들어가 **조합 텍스트 중복 삽입**이 된다 (사용자 보고 "기존
+    // 텍스트와 새 텍스트가 뒤섞임" — ㅎ→하 조합에서 하하). window 길이로
+    // 클램프해 초과분을 diff에서 제외한다 — model은 update 경로가 진실을
+    // 소유하므로 무손실.
+    //
+    // 반대 방향(after가 window보다 짧음 — 일부 IME가 조합 확정을 value에
+    // 늦게 반영)은 원래 계약 그대로 유지한다: after 그대로 diff — 부족분이
+    // 브라우저의 미반영분이므로.
+    const windowLen = Math.max(0, winEnd - winStart);
+    const rawAfter = this._taGetValue();
+    const after = rawAfter.slice(0, windowLen);
     const composedLength = after.length - beforeWin.length;
     const modelWin = model.plainText.slice(winStart, winEnd);
 
@@ -3133,7 +3147,45 @@ export class TextEditController {
     // IME 조합 중: 커서 offset이 조합 텍스트 끝을 가리킨다. rAF 커밋 직후
     // mapper 재구축 전(또는 stale mapper) 상태에서 placement가 없으면 조합 시작
     // 위치의 placement로 폴백한다 — 커서가 조합 텍스트가 표시될 지점에 머문다.
+    //
+    // 라인 끝 성장 예외 (결함 A, virtualization 실측): 조합 문자열이 프레임
+    // visible 커버리지 끝을 넘어 성장 중이면(라인 끝에서 연속 조합), offset은
+    // 엔진이 아직 배치하지 않은 미래 텍스트를 가리켜 startPlacement조차 아니라
+    // **커서가 조합 시작 위치로 뒤로 점프**한다 (실측: 라인 끝 조합 28키 —
+    // 키20 placement 642.5px 정상 → 키22부터 plc null → 커서가 조합 시작
+    // 위치(504.1px)로 역주행·고정). 조합 중 커서는 텍스트 흐름 끝에 있어야
+    // 하므로, 조합이 시작 위치보다 크게 성장했으면 현재 프레임이 그릴 수 있는
+    // 마지막 위치 — 마지막 visible 글자의 atEndOfChar 주차 — 로 폴백한다.
+    // 커밋 시 체인 재배치 + 프레임 이관이 커서를 정착시킨다
+    // (`_commitPendingInput` → `_transferCursorAcrossThreadBoundary`).
     if (this._isComposing && this._compositionStartOffset > 0) {
+      const grewBeyondStart = offset > this._compositionStartOffset;
+      if (grewBeyondStart) {
+        const model = this._paragraph.model;
+        const contentFrom = model?.contentFrom ?? 0;
+        const visibleChars = (model as unknown as { visibleChars?: number })?.visibleChars ?? 0;
+        // 커버리지 끝 boundary — 로컬 visibleChars(라인 소속 판정상 마지막
+        // 라인의 next start)가 phantom end 주차를 반환한다.
+        const lastVisible = contentFrom + visibleChars;
+        if (visibleChars > 0) {
+          const endPlacement =
+            this._mapper.getCursorPlacement(lastVisible, true) ??
+            this._mapper.getCursorPlacement(lastVisible);
+          if (endPlacement) {
+            const endRect = this._mapper.getCharRect(endPlacement.sourceOffset);
+            if (endRect) {
+              const endTop = endRect.height <= 1 ? this._resolveFallbackTop(endPlacement.sourceOffset, endRect.height) : endRect.top;
+              this._cursorEl.top = endTop;
+              this._cursorEl.left = endPlacement.atEndOfChar ? endRect.left + endRect.width : endRect.left;
+              this._cursorEl.height = endRect.height;
+              this._cursorEl.visible = cursorVisible;
+              this._textarea.style.top = `${clampTop(endRect.top)}px`;
+              this._textarea.style.left = `${this._cursorEl.left}px`;
+              return true;
+            }
+          }
+        }
+      }
       const startPlacement =
         this._mapper.getCursorPlacement(this._compositionStartOffset, true) ??
         this._mapper.getCursorPlacement(this._compositionStartOffset);
