@@ -220,10 +220,10 @@ check('2. 교차 mask 존재: 타 프레임(f1) manager mask > 0, 포커스 프�
 check('3. 클립 기하 패리티: 각 프레임 하이라이트 rect === engine.getSelectionRects 직접 계산 (±0.5px)',
   r1.rectParity.length === 2 && r1.rectParity.every(p => p.gotCount > 0 && p.expectCount > 0 && p.close),
   JSON.stringify(r1.rectParity));
-check('4. 포커스 프레임 일관: 컨트롤러 selection + textarea = [a, b)',
+check('4. 포커스 프레임 일관: 컨트롤러 selection = [a, b) 절대 + textarea = 교차 선택의 window 클램프 뷰 (⑥ window 계약 — textarea는 단일 프레임 뷰라 교차 선택의 window 밖 부분(anchor가 f1)은 window 시작 클램프로 표현된다)',
   r1.ctlSel && r1.ctlSel.anchor === r1.coverage.a && r1.ctlSel.focus === r1.coverage.b
-    && r1.taSel && r1.taSel.s === r1.coverage.a && r1.taSel.e === r1.coverage.b,
-  `ctl=${JSON.stringify(r1.ctlSel)} ta=${JSON.stringify(r1.taSel)}`);
+    && r1.taSel && r1.taSel.e === Math.max(0, r1.coverage.b - r1.coverage.f2From) && r1.taSel.s === Math.max(0, Math.min(r1.coverage.a - r1.coverage.f2From, r1.taSel.e)),
+  `ctl=${JSON.stringify(r1.ctlSel)} ta=${JSON.stringify(r1.taSel)} (교차 선택 [${r1.coverage.a}, ${r1.coverage.b}) → f2 window 로컬 클램프 [${Math.max(0, Math.min(r1.coverage.a - r1.coverage.f2From, r1.coverage.b - r1.coverage.f2From))}, ${Math.max(0, r1.coverage.b - r1.coverage.f2From)}))`);
 
 // ═══ 5. clear 제거 ═══
 console.log('\n[5] clear 제거');

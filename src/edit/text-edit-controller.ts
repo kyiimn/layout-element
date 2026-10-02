@@ -210,9 +210,12 @@ export class TextEditController {
         if (wasComposing) {
           const model = this._paragraph.model;
           if (model) {
+            // 조합 diff를 window 로컬 공간에서 절대로 환산한다 — 조합 중
+            // model.textContent는 이미 _onCompositionUpdate가 반영한 상태이므로
+            // (업데이트 경로와 동일 불변식), 여기서는 커서 offset만 확정한다.
+            const winStart = this._taWindowStart();
             const after = this._textarea.value;
-            model.textContent = plainToInline(after, this._runMap);
-            const composedLength = after.length - this._compositionBeforeContent.length;
+            const composedLength = after.length - this._compositionBeforeContent.slice(winStart, this._taWindowEnd()).length;
             this._cursorModel.offset = this._compositionStartOffset + composedLength;
             this._cursorModel.bias = 'start';
     if (this._debounceTimer !== null) {
@@ -231,9 +234,11 @@ export class TextEditController {
     // Sync textarea value with model content so _onInput can compute correct diffs
     const model = paragraph.model;
     if (model) {
-      const { text, runMap } = inlineToPlain(model.textContent);
-      this._textarea.value = text;
+      const { runMap } = inlineToPlain(model.textContent);
       this._runMap = runMap;
+      // window 뷰 초기화 — textarea는 이 프레임 window만 소유한다 (⑥).
+      this._taSetValue();
+      this._taSetSelection();
     }
 
     this._updateCursorPosition();
@@ -455,10 +460,15 @@ export class TextEditController {
         // plainText는 캐시 getter이므로 inlineToPlain 대신 사용해도 O(N) 순회가 아니다.
         // 런 맵이 정규화(normalizeNow)된 상태에서는 모델과 textarea가 일치하는 것이
         // 정상 경로이므로, 값이 다를 때만 전체 runMap 재구축이 실행된다.
+        // ⑥ window 계약: 비교는 model의 window 슬라이스와 textarea로 한다.
         const modelText = model.plainText;
-        if (modelText !== this._textarea.value) {
-          const { text: correctedText, runMap: modelRunMap } = inlineToPlain(model.textContent);
-          this._textarea.value = correctedText;
+        const winStart = this._taWindowStart();
+        const winEnd = this._taWindowEnd();
+        const windowText = modelText.slice(winStart, winEnd);
+        if (windowText !== this._textarea.value) {
+          const { runMap: modelRunMap } = inlineToPlain(model.textContent);
+          this._taSetWindowText(windowText);
+          this._taSetSelection();
           this._runMap = modelRunMap;
         }
         this._syncTextareaSelection();
@@ -650,7 +660,7 @@ export class TextEditController {
       this._cursorModel.offset = sourceOffset;
       this._cursorModel.bias = 'start';
       this._cursorModel.selection = null;
-      this._textarea.setSelectionRange(sourceOffset, sourceOffset);
+      this._taSetSelectionWindow(sourceOffset - this._taWindowStart(), sourceOffset - this._taWindowStart());
       this._updateCursorPosition();
       this._updateSelection();
       this.focus();
@@ -739,7 +749,7 @@ export class TextEditController {
     this._cursorModel.offset = sourceOffset;
     this._cursorModel.bias = 'start';
     this._cursorModel.selection = null;
-    this._textarea.setSelectionRange(sourceOffset, sourceOffset);
+    this._taSetSelectionWindow(sourceOffset - this._taWindowStart(), sourceOffset - this._taWindowStart());
     this.focus();
     this._updateCursorPosition();
     this._updateSelection();
@@ -884,12 +894,12 @@ export class TextEditController {
     if (!model) return;
     if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
 
-    const content = this._textarea.value;
+    const content = this._getPlainText();
     const { start, end } = this._findWordBoundaries(content, sourceOffset);
     this._cursorModel.selection = SelectionRange.fromOffsets(start, end);
     this._cursorModel.offset = end;
     this._cursorModel.bias = 'start';
-    this._textarea.setSelectionRange(end, end);
+    this._taSetSelection();
     this.focus();
     this._updateCursorPosition();
     this._updateSelection();
@@ -943,9 +953,11 @@ export class TextEditController {
     if (wasComposing) {
       const model = this._paragraph.model;
       if (model) {
+        // 조합 diff window 로컬 → 절대 커서 반영 (visibilitychange와 동일 불변식:
+        // 조합 중 model.textContent는 이미 업데이트 경로가 반영한 상태다).
+        const winStart = this._taWindowStart();
         const after = this._textarea.value;
-        model.textContent = plainToInline(after, this._runMap);
-        const composedLength = after.length - this._compositionBeforeContent.length;
+        const composedLength = after.length - this._compositionBeforeContent.slice(winStart, this._taWindowEnd()).length;
         this._cursorModel.offset = this._compositionStartOffset + composedLength;
             this._cursorModel.bias = 'start';
     if (this._debounceTimer !== null) {
@@ -985,7 +997,9 @@ export class TextEditController {
    */
   private _navContext(event: KeyboardEvent, isCursorKey: boolean, isShiftOverride?: boolean): NavContext {
     return {
-      content: this._textarea.value,
+      // 절대 plain — 네비게이션 오프셋 계약은 story 절대 좌표계다 (textarea가
+      // window 뷰로 강등된 이후에도 동일 — model이 단일 소스).
+      content: this._getPlainText(),
       offset: this._cursorModel.offset,
       hasShortcut: event.ctrlKey || event.metaKey,
       // 키 hold 교정 값 우선 — repeat keydown의 shiftKey=false 재평가 결함
@@ -1023,7 +1037,7 @@ export class TextEditController {
         this._onCompositionCancel();
       } else if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) {
         event.preventDefault();
-        this._textarea.setSelectionRange(this._compositionStartOffset, this._compositionStartOffset);
+        this._taSetSelectionWindow(this._compositionStartOffset - this._taWindowStart(), this._compositionStartOffset - this._taWindowStart());
       }
       return;
     }
@@ -1032,7 +1046,7 @@ export class TextEditController {
 
     if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
 
-    const content = this._textarea.value;
+    const content = this._getPlainText();
     const offset = this._cursorModel.offset;
     const hasShortcut = event.ctrlKey || event.metaKey;
 
@@ -1138,9 +1152,8 @@ export class TextEditController {
       } else if (offset > 0) {
         model.textContent = deleteTextFromInline(model.textContent, offset - 1, 1);
         this._runMap = runMapFromContent(model.textContent);
-        this._textarea.value = content.slice(0, offset - 1) + content.slice(offset);
+        this._taResyncAfterWindowChange();
         this._cursorModel.offset = offset - 1;
-        this._textarea.setSelectionRange(offset - 1, offset - 1);
         this._debouncedRender();
       }
       break;
@@ -1154,8 +1167,8 @@ export class TextEditController {
       } else if (offset < content.length) {
         model.textContent = deleteTextFromInline(model.textContent, offset, 1);
         this._runMap = runMapFromContent(model.textContent);
-        this._textarea.value = content.slice(0, offset) + content.slice(offset + 1);
-        this._textarea.setSelectionRange(offset, offset);
+        this._taResyncAfterWindowChange();
+        this._cursorModel.offset = offset;
         this._debouncedRender();
       }
       break;
@@ -1175,9 +1188,8 @@ export class TextEditController {
       "\n",
     );
     this._runMap = runMapFromContent(model.textContent);
-    this._textarea.value = content.slice(0, replaceStart) + "\n" + content.slice(replaceEnd);
     this._cursorModel.offset = replaceStart + 1;
-    this._textarea.setSelectionRange(replaceStart + 1, replaceStart + 1);
+    this._taResyncAfterWindowChange();
     this._cursorModel.selection = null;
     this._debouncedRender();
     break;
@@ -1203,9 +1215,8 @@ export class TextEditController {
           "\t",
         );
         this._runMap = runMapFromContent(model.textContent);
-        this._textarea.value = content.slice(0, tabInsertAt) + "\t" + content.slice(tEnd?.textOffset ?? offset);
         this._cursorModel.offset = tabInsertAt + 1;
-        this._textarea.setSelectionRange(tabInsertAt + 1, tabInsertAt + 1);
+        this._taResyncAfterWindowChange();
         this._cursorModel.selection = null;
         this._debouncedRender();
         break;
@@ -1247,10 +1258,9 @@ export class TextEditController {
   private _syncTextareaSelection(): void {
     const sel = this._cursorModel.selection;
     if (sel) {
-      const { start, end } = sel.normalized();
-      this._textarea.setSelectionRange(start.textOffset, end.textOffset);
+      this._taSetSelection();
     } else {
-      this._textarea.setSelectionRange(this._cursorModel.offset, this._cursorModel.offset);
+      this._taSetSelection();
     }
   }
 
@@ -1269,14 +1279,15 @@ export class TextEditController {
   }
 
   private _copyWithFallback(text: string): void {
+    // window 뷰 강등: 저장/복원은 "현재 window 로컬 값 + 로컬 selection"이다.
     const saved = this._textarea.value;
-    const savedStart = this._textarea.selectionStart;
-    const savedEnd = this._textarea.selectionEnd;
-    this._textarea.value = text;
+    const savedStart = this._taReadSelection().start - this._taWindowStart();
+    const savedEnd = this._taReadSelection().end - this._taWindowStart();
+    this._taSetWindowText(text);
     this._textarea.select();
     document.execCommand("copy");
-    this._textarea.value = saved;
-    this._textarea.setSelectionRange(savedStart, savedEnd);
+    this._taSetWindowText(saved);
+    this._taSetSelectionWindow(savedStart, savedEnd);
   }
 
   private _deleteSelection(): void {
@@ -1288,17 +1299,15 @@ export class TextEditController {
 
     if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
 
-    const content = this._textarea.value;
     const { start, end } = selection.normalized();
-    const newContent = content.slice(0, start.textOffset) + content.slice(end.textOffset);
 
     model.textContent = deleteTextFromInline(model.textContent, start.textOffset, end.textOffset - start.textOffset);
     this._runMap = runMapFromContent(model.textContent);
-    this._textarea.value = newContent;
     this._cursorModel.offset = start.textOffset;
     this._cursorModel.bias = 'start';
     this._cursorModel.selection = null;
-    this._textarea.setSelectionRange(start.textOffset, start.textOffset);
+    // window 재동기 — model이 진실이고 textarea는 이 프레임 window의 뷰다.
+    this._taResyncAfterWindowChange();
     this._debouncedRender();
   }
 
@@ -1316,7 +1325,7 @@ export class TextEditController {
 
     if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
 
-    const content = this._textarea.value;
+    // 절대 plain 진실은 model에서 읽는다 — textarea는 window 뷰다.
     let startOffset = this._cursorModel.offset;
     let endOffset = this._cursorModel.offset;
 
@@ -1327,9 +1336,6 @@ export class TextEditController {
       endOffset = end.textOffset;
     }
 
-    const newContent = content.slice(0, startOffset) + pastedText + content.slice(endOffset);
-    const newOffset = startOffset + pastedText.length;
-
     model.textContent = insertTextIntoInline(
       deleteTextFromInline(model.textContent, startOffset, endOffset - startOffset),
       startOffset,
@@ -1337,11 +1343,10 @@ export class TextEditController {
       this._pendingNextStyle,
     );
     this._runMap = runMapFromContent(model.textContent);
-    this._textarea.value = newContent;
-    this._cursorModel.offset = newOffset;
+    this._cursorModel.offset = startOffset + pastedText.length;
     this._cursorModel.bias = 'start';
     this._cursorModel.selection = null;
-    this._textarea.setSelectionRange(newOffset, newOffset);
+    this._taResyncAfterWindowChange();
     this._debouncedRender();
   }
 
@@ -1351,11 +1356,12 @@ export class TextEditController {
 
     if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
 
-    const content = this._textarea.value;
+    const content = this._getPlainText();
     this._cursorModel.selection = SelectionRange.fromOffsets(0, content.length);
     this._cursorModel.offset = content.length;
     this._cursorModel.bias = 'start';
-    this._textarea.setSelectionRange(0, content.length);
+    // textarea는 window 뷰라 window 전체 선택 = 절대 0..length와 동일 뷰다.
+    this._taSetSelection();
     this._updateCursorPosition();
     this._updateSelection();
     this._manager._notifySelectionStart(this);
@@ -1366,7 +1372,7 @@ export class TextEditController {
     const hadSelection = this._cursorModel.selection !== null;
     this._cursorModel.selection = null;
     this._selectionEl.setRanges([]);
-    this._textarea.setSelectionRange(this._cursorModel.offset, this._cursorModel.offset);
+    this._taSetSelection();
     this._updateCursorPosition();
     this._manager._scheduleThreadMaskSync();
     if (hadSelection) {
@@ -1493,7 +1499,7 @@ export class TextEditController {
     // 라인 끝으로 취급한다. endOfBlock 라인의 \n 주차(offset === prev.end &&
     // content[offset-1] === '\n')도 라인 끝 주차다 — targetVisualEnd 클램프가
     // 상대 위치(라인 끝 근처)를 유지한다.
-    const contentStr = this._textarea.value;
+    const contentStr = this._getPlainText();
     const isBlockEndBoundary = visualBoundsPrev !== null
       && offset === visualBoundsPrev.end
       && contentStr[offset - 1] === "\n";
@@ -1592,7 +1598,7 @@ export class TextEditController {
   private _getLineEndSourceOffset(columnIndex: number, lineIndex: number): number {
     const model = this._paragraph.model;
     if (!model) return 0;
-    const content = this._textarea.value;
+    const content = this._getPlainText();
     if (typeof content !== "string") return 0;
 
     const lineStart = this._mapper.getLineStartSourceOffset(columnIndex, lineIndex);
@@ -1726,10 +1732,125 @@ export class TextEditController {
 
   private _getPlainText(): string {
     const model = this._paragraph.model;
-    if (!model) return this._textarea.value;
+    if (!model) return this._taGetValue();
     // model.plainText는 캐시 getter — textContent setter에서 무효화되므로 항상 신선하다.
     // 키 입력마다 전체 인라인 콘텐츠를 재순회하던 O(N) inlineToPlain 호출을 제거한다.
     return model.plainText;
+  }
+
+  // ── textarea window 계약 (⑥ 근본 해법) ───────────────────────────────────
+  // 스레드 프레임의 textarea가 story 전체(50k)를 value로 소유하면 매 키의
+  // value 대입이 Blink 편집 컨트롤 트리를 재구성해 문서 전체 Layout을
+  // 재계산한다 (실측: dirty 5,775/5,782, Layout 77ms — docs/TEXT_EDIT_PERF.md
+  // §8.0-⑥). window 모드는 textarea에 이 프레임의 배치 window만 주고,
+  // 컨트롤러의 나머지 상태(offset/selection/runMap/model)는 기존 story 절대
+  // 계약을 그대로 유지한다. 비-스레드 프레임은 contentFrom=0이라 항등
+  // (기존 동작 byte-identical).
+  //
+  // 값 불변 불변식: textarea value === storyPlain.slice(windowStart, windowEnd).
+  // 커서/selection 진입값은 항상 story 절대 — 게터가 즉시 절대로 돌려준다.
+
+  /** 이 프레임 textarea의 value window 시작 (story 절대). 비-스레드는 0. */
+  private _taWindowStart(): number {
+    return this._paragraph.model?.isThreadFrame ? this._paragraph.model.contentFrom : 0;
+  }
+
+  /** 이 프레임 textarea의 value window 끝 (story 절대, 배타적). 비-스레드는 story 끝. */
+  private _taWindowEnd(): number {
+    const model = this._paragraph.model;
+    if (!model?.isThreadFrame) return this._getPlainText().length;
+    const tail = model.overflowContentFrom;
+    // window 끝 = 배치 끝(overflow 시작). tail이 없으면(소진) story 끝.
+    if (tail !== undefined && tail >= 0) return tail;
+    return this._taWindowStart() + Math.max(1, model.visibleChars ?? 0);
+  }
+
+  /**
+   * textarea value를 window 내용으로 설정한다 (값이 이미 일치하면 생략).
+   * @param absoluteText - story 절대 plain 전체 (호출부가 이미 보유 시 재사용)
+   * @throws 없음
+   */
+  private _taSetValue(absoluteText?: string): void {
+    const full = absoluteText ?? this._getPlainText();
+    const start = this._taWindowStart();
+    const end = this._taWindowEnd();
+    const windowText = full.slice(start, end);
+    if (this._textarea.value !== windowText) {
+      this._textarea.value = windowText;
+    }
+  }
+
+  /** textarea value를 story 절대 plain으로 반환한다 (window → 절대 조립). */
+  private _taGetValue(): string {
+    const full = this._getPlainText();
+    const start = this._taWindowStart();
+    const end = this._taWindowEnd();
+    return full.slice(start, end);
+  }
+
+  /**
+   * 커서/선택을 textarea에 반영한다 (절대 → window 로컬 변환).
+   * @throws 없음 — 절대 오프셋이 window 밖이면 로컬 0으로 클램프
+   */
+  private _taSetSelection(): void {
+    const start = this._taWindowStart();
+    const sel = this._cursorModel.selection;
+    if (sel) {
+      const { start: s, end: e } = sel.normalized();
+      this._textarea.setSelectionRange(
+        Math.max(0, s.textOffset - start),
+        Math.max(0, e.textOffset - start),
+      );
+    } else {
+      this._textarea.setSelectionRange(
+        Math.max(0, this._cursorModel.offset - start),
+        Math.max(0, this._cursorModel.offset - start),
+      );
+    }
+  }
+
+  /**
+   * textarea의 selection을 story 절대로 읽는다.
+   * @returns { start, end } 절대 오프셋 쌍
+   * @throws 없음
+   */
+  private _taReadSelection(): { start: number; end: number } {
+    const start = this._taWindowStart();
+    return {
+      start: (this._textarea.selectionStart ?? 0) + start,
+      end: (this._textarea.selectionEnd ?? 0) + start,
+    };
+  }
+
+  /**
+   * textarea의 window 로컬 텍스트를 직접 대입한다 — 절대 조립 없이 value에
+   * 쓴다 (기존 `this._textarea.value = X` 코드의 window 호환 치환 대상).
+   * @param windowText - window 로컬 텍스트
+   * @throws 없음
+   */
+  private _taSetWindowText(windowText: string): void {
+    this._textarea.value = windowText;
+  }
+
+  /**
+   * textarea의 selection을 window 로컬 오프셋으로 직접 설정한다 — 절대 변환 없이
+   * setSelectionRange를 호출한다 (기존 `setSelectionRange(a, b)` 치환 대상).
+   * @param windowStart - window 로컬 시작
+   * @param windowEnd - window 로컬 끝
+   * @throws 없음
+   */
+  private _taSetSelectionWindow(windowStart: number, windowEnd: number): void {
+    this._textarea.setSelectionRange(windowStart, windowEnd);
+  }
+
+  /**
+   * 커서/선택/textarea 삼자를 story 절대 상태로 재동기화한다 — window 크기가
+   * 변한 뒤(포커스 진입·커밋 동기·prefixed 재배치) 반드시 호출한다.
+   * @throws 없음
+   */
+  private _taResyncAfterWindowChange(): void {
+    this._taSetValue();
+    this._taSetSelection();
   }
 
   /**
@@ -1766,9 +1887,10 @@ export class TextEditController {
     model.textContent = content;
 
     const { text, runMap } = inlineToPlain(model.textContent);
-    this._textarea.value = text;
     this._runMap = runMap;
-
+    // window 뷰 재동기 — undo/redo 주입도 이 프레임 window만 textarea에 반영한다.
+    this._taSetValue(text);
+    this._taSetSelection();
     const plainLength = text.length;
     const sel = this._cursorModel.selection;
     if (sel) {
@@ -1789,8 +1911,15 @@ export class TextEditController {
     const model = this._paragraph.model;
     if (!model) return;
 
+    // ⑥ window 계약: 사용자 입력 diff는 window 로컬 공간에서 계산한 뒤 절대로
+    // 환산한다. before/after 양변 모두 window 슬라이스여야 동형 diff다.
+    const winStart = this._taWindowStart();
+    const winEnd = this._taWindowEnd();
     const before = this._getPlainText();
+    const beforeWin = before.slice(winStart, winEnd);
     const after = this._textarea.value;
+    const cursorAbs = this._cursorModel.offset;
+    const cursorWin = Math.max(0, cursorAbs - winStart);
 
     const activeSelection = this._cursorModel.selection;
     if (activeSelection) {
@@ -1815,8 +1944,8 @@ export class TextEditController {
         this._pendingNextStyle,
       );
       this._runMap = runMapFromContent(model.textContent);
-      this._textarea.value = after;
-      this._textarea.setSelectionRange(newOffset, newOffset);
+      this._taSetValue();
+      this._taSetSelection();
       this._cursorModel.offset = newOffset;
       this._pendingTypingBoundary = true;
       this._cursorModel.bias = this._typingBoundaryBias(newOffset);
@@ -1837,15 +1966,17 @@ export class TextEditController {
       return;
     }
 
-    if (before === after) return;
+    if (beforeWin === after) return;
 
-    const change = this._computeTextChange(before, after, this._cursorModel.offset);
+    // window 로컬 diff — 절대 변환은 winStart 일렬 이동(+winStart)이다.
+    const change = this._computeTextChange(beforeWin, after, cursorWin);
     const deletedLen = change.deletedText?.length ?? 0;
 
     // 델타 경로: _computeTextChange의 removed/inserted는 같은 prefix 위치에서
     // 시작하므로, splice 위치 = newOffset - inserted.length 로 (삭제+삽입) 한 패스에 반영된다.
-    const { text: insertedText, newOffset } = change;
-    const spliceAt = newOffset - insertedText.length;
+    const { text: insertedText, newOffset: newOffsetWin } = change;
+    const newOffset = newOffsetWin + winStart;
+    const spliceAt = newOffsetWin - insertedText.length + winStart;
     model.textContent = insertTextIntoInline(
       deleteTextFromInline(model.textContent, spliceAt, deletedLen),
       spliceAt,
@@ -1878,12 +2009,10 @@ export class TextEditController {
 
     if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
 
-    const content = this._textarea.value;
     const activeSelection = this._cursorModel.selection;
     if (!activeSelection) return;
 
     const { start, end } = activeSelection.normalized();
-    const newContent = content.slice(0, start.textOffset) + replacement + content.slice(end.textOffset);
     const deletedLen = end.textOffset - start.textOffset;
 
     model.textContent = insertTextIntoInline(
@@ -1892,10 +2021,9 @@ export class TextEditController {
       replacement,
     );
     this._runMap = runMapFromContent(model.textContent);
-    this._textarea.value = newContent;
     this._cursorModel.offset = start.textOffset + replacement.length;
     this._cursorModel.bias = 'start';
-    this._textarea.setSelectionRange(this._cursorModel.offset, this._cursorModel.offset);
+    this._taResyncAfterWindowChange();
     this._cursorModel.selection = null;
 
     this._debouncedRender();
@@ -1922,20 +2050,17 @@ export class TextEditController {
       this._compositionStartOffset = normalized.start.textOffset;
 
       if (model) {
-        const content = this._textarea.value;
         const deletedLen = normalized.end.textOffset - normalized.start.textOffset;
-        const newContent = content.slice(0, normalized.start.textOffset) + content.slice(normalized.end.textOffset);
         model.textContent = deleteTextFromInline(model.textContent, normalized.start.textOffset, deletedLen);
         this._runMap = runMapFromContent(model.textContent);
-        this._textarea.value = newContent;
-        this._textarea.setSelectionRange(normalized.start.textOffset, normalized.start.textOffset);
+        this._taResyncAfterWindowChange();
       }
     } else {
       this._compositionStartOffset = this._cursorModel.offset;
     }
 
     if (model) {
-      this._compositionBeforeContent = this._textarea.value;
+      this._compositionBeforeContent = this._getPlainText();
     } else {
       this._compositionBeforeContent = "";
     }
@@ -2002,10 +2127,9 @@ export class TextEditController {
     const model = this._paragraph.model;
     if (model) {
       model.textContent = plainToInline(this._compositionBeforeContent, this._runMap);
-      this._textarea.value = this._compositionBeforeContent;
       this._cursorModel.offset = this._compositionStartOffset;
       this._cursorModel.bias = 'start';
-      this._textarea.setSelectionRange(this._compositionStartOffset, this._compositionStartOffset);
+      this._taResyncAfterWindowChange();
       if (this._debounceTimer !== null) {
         cancelAnimationFrame(this._debounceTimer);
         this._debounceTimer = null;
@@ -2032,24 +2156,41 @@ export class TextEditController {
     if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
 
     const startOffset = this._compositionStartOffset;
-    const beforeContent = this._compositionBeforeContent;
 
+    // 조합 diff는 window 로컬 공간 단일 소스다 (⑥): 조합 음절마다
+    // `_onCompositionUpdate`가 model.textContent를 이미 반영하므로, 커밋 시점의
+    // 양뷰(model plain 절대 / textarea window)는 **같은 상태의 두 뷰**다.
+    // diff가 필요한 유일 케이스는 이벤트 순서상 model보다 textarea가 앞선 경우
+    // (브라우저가 최종 치환을 먼저 반영)이며, window 슬라이스 차분(+winStart)으로
+    // 반영한다. 절대 전체 재조립(plainToInline(afterAbs))은 window 모드에서
+    // 조각(story 일부)을 전체 story로 갈아치우는 결함을 만든다 (실측: f1 조합
+    // 커밋이 story를 window 1개 분량(1,114자)으로 축소 — grew -1,214).
+    const winStart = this._taWindowStart();
+    const winEnd = this._taWindowEnd();
+    const beforeWin = this._compositionBeforeContent.slice(winStart, winEnd);
     const after = this._textarea.value;
-    const composedLength = after.length - beforeContent.length;
+    const composedLength = after.length - beforeWin.length;
+    const modelWin = model.plainText.slice(winStart, winEnd);
 
-    if (model.plainText !== after) {
-      const pending = this._pendingNextStyle;
-      const runMapForPlain = pending
-        ? applyStyleToRange(this._runMap, startOffset, startOffset + composedLength, pending)
-        : this._runMap;
-      model.textContent = plainToInline(after, runMapForPlain);
+    if (after !== modelWin && after !== beforeWin) {
+      // textarea가 model보다 앞서 있다 — window 차분을 절대 splice로 반영.
+      const absDiff = this._computeTextChange(beforeWin, after, Math.max(0, this._cursorModel.offset - winStart));
+      const absSpliceAt = absDiff.newOffset - absDiff.text.length + winStart;
+      const absDeleteLen = absDiff.deletedText?.length ?? 0;
+      model.textContent = insertTextIntoInline(
+        deleteTextFromInline(model.textContent, absSpliceAt, absDeleteLen),
+        absSpliceAt,
+        absDiff.text,
+        this._pendingNextStyle,
+      );
+      this._runMap = runMapFromContent(model.textContent);
     }
-    this._runMap = runMapFromContent(model.textContent);
 
     this._cursorModel.offset = startOffset + composedLength;
     this._cursorModel.bias = 'start';
 
     model.caretHint = this._cursorModel.offset;
+    this._taResyncAfterWindowChange();
     this._paragraph.flushRender();
     this._clearCompositionUnderline();
     this._updateCursorPosition();
@@ -3505,7 +3646,7 @@ export class TextEditController {
     // 정규화: 문단 기본과 동일한 런 해제 + 인접 병합
     this._runMap = normalizeRunMap(this._runMap, model.effectiveTextStyle);
 
-    model.textContent = plainToInline(this._textarea.value, this._runMap);
+    model.textContent = plainToInline(this._getPlainText(), this._runMap);
     // textContent setter가 _dirty만 설정하므로 styleChange/textChange 리스너가
     // extractData를 읽기 전에 커밋(layoutText)이 선행해야 한다 (dirty 가드 throw 방지).
     this._paragraph.flushRender();
@@ -3548,7 +3689,7 @@ export class TextEditController {
     if (!mapChanged && !contentChanged) return;
 
     model.textContent = mapChanged
-      ? plainToInline(this._textarea.value, this._runMap)
+      ? plainToInline(this._getPlainText(), this._runMap)
       : normalizedContent;
     this._paragraph.flushRender();
 
@@ -3581,7 +3722,7 @@ export class TextEditController {
     const model = this._paragraph.model;
     if (!model) return;
 
-    const plainText = this._textarea.value;
+    const plainText = this._getPlainText();
     model.textContent = plainToInline(plainText, this._runMap);
     this._paragraph.flushRender();
     this._emitStyleChange();
@@ -3790,7 +3931,7 @@ export class TextEditController {
     );
     this._runMap = normalizeRunMap(this._runMap, model.effectiveTextStyle);
 
-    const plainText = this._textarea.value;
+    const plainText = this._getPlainText();
     model.textContent = plainToInline(plainText, this._runMap);
     this._paragraph.flushRender();
     this._emitStyleChange();
@@ -3956,7 +4097,7 @@ export class TextEditController {
     const model = this._paragraph.model;
     if (!model) return;
 
-    const plainText = this._textarea.value;
+    const plainText = this._getPlainText();
     model.textContent = plainToInline(plainText, this._runMap);
     this._paragraph.flushRender();
     this._emitStyleChange();
