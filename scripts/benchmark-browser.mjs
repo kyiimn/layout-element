@@ -10,6 +10,8 @@
  *   5. 문단 정렬 변경
  *   8. 대규모 문서 가상화 (300p 빌드·풀렌더·park·재마운트·타이핑·메모리)
  *      — bench 문서를 교체하므로 마지막에 실행
+ *   9. 스레딩 50k 스토리 편집 (사용자 시나리오 — TEXT_EDIT_PERF.md §2/§7.2)
+ *      — canvas 렌더 + 12프레임 체인 + story 1/4 지점 타이핑, 문서 교체
  *
  * 실행: npx tsx scripts/benchmark-browser.mjs
  * (vite dev server 자동 시작/종료)
@@ -184,6 +186,136 @@ try {
   printResult('8f-3. canvas 모드 타이핑 rAF 델타', stats(canvasTyped.frameDeltas));
   const canvasMem = await page.evaluate(() => window.bench.large.memoryMB());
   console.log(`  메모리(canvas 모드): ${canvasMem === null ? 'N/A' : canvasMem.toFixed(1) + 'MB'}`);
+
+  // ── 9. 스레딩 대용량 스토리 편집 (사용자 시나리오 재현 — docs/TEXT_EDIT_PERF.md §2/§7.2) ──
+  // 50k 스토리 12프레임 체인 × story 1/4 지점 타이핑, canvas 렌더(기본값),
+  // 실경로 textarea 파이프라인. 엔진 벤치마크(① 적용 후 15.4ms/키) 대비
+  // canvas repaint(12프레임 drawList 빌드 포함)의 추가 비용을 측정한다.
+  console.log('\n=== 9. 스레딩 50k 스토리 편집 (사용자 시나리오, canvas, 1/4 지점) ===\n');
+  const built = await page.evaluate(() => window.bench.thread.buildThreadedDoc(50000));
+  console.log(`  프레임 ${built.frameCount}개 / 편집 프레임 #${built.editFrameIdx} (story 1/4 = ${built.editOffset.toLocaleString()}자)`);
+  const warmupT = await page.evaluate(() => window.bench.thread.typeInThread(3));
+  console.log(`  (warmup ${warmupT.inputTimes.length}키 완료)`);
+  // warmup 마지막 키의 커밋 flush가 9c 계측 창에 유입되지 않도록 rAF로 정착한다
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const threadTyped = await page.evaluate((n) => window.bench.thread.typeInThread(n), 20);
+  printResult('9a. 스레딩 50k 타이핑 — 입력 동기', stats(threadTyped.inputTimes));
+  printResult('9b. 스레딩 50k 타이핑 rAF 델타', stats(threadTyped.frameDeltas));
+
+  // 9c. 분해 계측 — flush 1회(엔진 relayout + 전 프레임 render)의 단계별 시간.
+  // 별도 page.evaluate 컨텍스트에서는 _focusedController textarea 접근이
+  // 끊기므로, typeInThread가 컨트롤러를 재획득하는 동일 경로로 1키를 쳐서
+  // flush 내부 엔진 패스를 계측한다 (프로토타입 래핑 — 소스 불변).
+  const threadBd = await page.evaluate(() => {
+    const t = window.bench.thread;
+    const docEl = document.querySelector('x-layout-document');
+    const engine = docEl?.engine;
+    if (!engine) return { error: 'engine not found' };
+
+    // 직전 시나리오(9b) 마지막 키의 커밋 flush를 래핑 설치 전에 정착시킨다 —
+    // 래핑 후 첫 rAF에 이전 flush가 유입되면 relayoutThreads가 이중 카운트된다.
+    const settle = () => new Promise(r2 => {
+      requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r2)));
+    });
+    // ParagraphEngine 프로토타입 — page 엔진의 박스 → 문단 체인에서 취득
+    let PE = null;
+    try {
+      const pageEngine = engine.pageEngines?.[0] ?? null;
+      const anyPara = pageEngine?.childBoxEngines?.[0]?.childEngines?.[0];
+      PE = anyPara?.constructor ?? null;
+    } catch { PE = null; }
+    if (!PE) return { error: 'ParagraphEngine class not found' };
+
+    const passes = ['relayoutThreads', 'layoutText', '_layoutColumnsPass', '_computeDecorations', '_parseContents', '_computeCharOffsets'];
+    const statsMap = new Map(passes.map(n => [n, { calls: 0, ms: 0 }]));
+    const wrap = (proto, name) => {
+      const orig = proto[name];
+      if (typeof orig !== 'function') return null;
+      proto[name] = function (...args) {
+        const t0 = performance.now();
+        try { return orig.apply(this, args); }
+        finally {
+          const s = statsMap.get(name);
+          s.calls++; s.ms += performance.now() - t0;
+        }
+      };
+      return () => { proto[name] = orig; };
+    };
+    const restores = [];
+    // 1키 — typeInThread와 동일한 획득 경로 (focus → textarea). 정착 후 래핑 설치.
+    return settle().then(() => {
+      for (const n of passes) {
+        const proto = n === 'relayoutThreads' ? engine.constructor.prototype : PE.prototype;
+        const r = wrap(proto, n);
+        if (r) restores.push(r);
+      }
+      return t.typeInThread(1);
+    }).then(res => {
+      return new Promise(resolve => {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          const passes = [...statsMap.entries()].map(([name, s]) => ({ name, calls: s.calls, ms: s.ms }));
+          for (const r of restores) r();
+          resolve({ error: null, inputTimes: res.inputTimes, frameDeltas: res.frameDeltas, passes });
+        }));
+      });
+    }).catch(e => {
+      for (const r of restores) r();
+      return { error: String(e) };
+    });
+  });
+  if (threadBd.error) {
+    console.log(`  9c. flush 분해: 오류 — ${threadBd.error}`);
+  } else {
+    console.log(`  9c. flush 분해 (1키): 입력 동기 ${(threadBd.inputTimes[0] ?? 0).toFixed(2)}ms / flush 프레임 ${(threadBd.frameDeltas[0] ?? 0).toFixed(1)}ms`);
+    console.log(`      패스                 호출    ms`);
+    for (const p of threadBd.passes.filter(p => p.calls > 0)) {
+      console.log(`      ${p.name.padEnd(24)} ${String(p.calls).padStart(4)}  ${p.ms.toFixed(2).padStart(8)}`);
+    }
+    // 9d. flush 전체 워크로드 분해 — 프레임 render + canvas paint (진짜 병목)
+    const flushBd = await page.evaluate(() => {
+      const t = window.bench.thread;
+      const paras = [...document.querySelectorAll('x-layout-paragraph')];
+      const canvases = [...document.querySelectorAll('x-layout-canvas')];
+      const renderStats = paras.map(() => ({ calls: 0, ms: 0 }));
+      const paintStats = canvases.map(() => ({ calls: 0, ms: 0 }));
+      const origRenders = paras.map((p, i) => {
+        const orig = p.render.bind(p);
+        p.render = function (...a) {
+          const t0 = performance.now();
+          try { return orig(...a); }
+          finally { renderStats[i].calls++; renderStats[i].ms += performance.now() - t0; }
+        };
+        return orig;
+      });
+      const origPaints = canvases.map((c, i) => {
+        const orig = c.paint.bind(c);
+        c.paint = function (...a) {
+          const t0 = performance.now();
+          try { return orig(...a); }
+          finally { paintStats[i].calls++; paintStats[i].ms += performance.now() - t0; }
+        };
+        return orig;
+      });
+      // 9c 직전 키의 flush 유입 방지 — 래핑 설치 후 2프레임 정착 (9c와 동일 원리)
+      return new Promise(r2 => requestAnimationFrame(() => requestAnimationFrame(r2)))
+        .then(() => t.typeInThread(1))
+        .then(() => new Promise(resolve => {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          paras.forEach((p, i) => { p.render = origRenders[i]; });
+          canvases.forEach((c, i) => { c.paint = origPaints[i]; });
+          resolve({
+            renderCalls: renderStats.map(s => s.calls),
+            renderMs: +renderStats.reduce((a, s) => a + s.ms, 0).toFixed(2),
+            paintCalls: paintStats.map(s => s.calls),
+            paintMs: +paintStats.reduce((a, s) => a + s.ms, 0).toFixed(2),
+          });
+        }));
+      }));
+    });
+    console.log(`      프레임 render 합: ${flushBd.renderMs.toFixed(1)}ms (${flushBd.renderCalls.filter(c => c > 0).length}프레임 × ${flushBd.renderCalls.filter(c => c > 0)[0] ?? 0}회)`);
+    console.log(`      canvas paint 합: ${flushBd.paintMs.toFixed(1)}ms`);
+    console.log(`      → flush 총 워크로드 ≈ 엔진 relayout + render + paint`);
+  }
 
   // ── 요약 ──
   console.log('\n── 요약 (60fps 프레임 예산 16.7ms 기준) ──');
