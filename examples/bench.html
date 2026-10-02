@@ -588,10 +588,12 @@
            * 스레드 프레임 1/4 지점 연속 타이핑 — 입력 동기 시간 + rAF 프레임 델타.
            * typeText와 동일한 rAF 정착 패턴(키당 rAF×2)으로 측정 오염을 막는다.
            * 스레드 프레임의 textarea는 story 절대 공간을 다루므로 selectionStart가
-           * 곧 절대 캐럿이다.
+           * 곧 절대 캐럿이다. 삽입 offset은 인스턴스 상태로 **누적**한다 —
+           * 호출부(warmup→9a→9c)가 분리돼도 커서가 연속 타이핑처럼 진행된다
+           * (i 기반 재계산은 분리 호출에서 같은 자리에 겹쳐 삽입한다).
            *
            * @param {number} count - 키스트로크 수
-           * @returns {{ inputTimes: number[], frameDeltas: number[], laidPerKey: number }}
+           * @returns {{ inputTimes: number[], frameDeltas: number[] }}
            * @throws {Error} 프레임 포커스 실패 시 전파
            */
           async typeInThread(count) {
@@ -602,11 +604,14 @@
               para.editableText = true;
               await new Promise(r => setTimeout(r, 100));
             }
-            em.focusParagraph(para);
-            await new Promise(r => setTimeout(r, 100));
+            if (this._cursorOffset === undefined || em._focusedController?._paragraph !== para) {
+              em.focusParagraph(para);
+              await new Promise(r => setTimeout(r, 100));
+            }
             const controller = em._focusedController;
             const ta = controller?._textarea;
             if (!ta) throw new Error("textarea not available");
+            if (this._cursorOffset === undefined) this._cursorOffset = this.editOffset;
 
             const inputTimes = [];
             const frameDeltas = [];
@@ -622,14 +627,21 @@
               await raf();
               const t0 = performance.now();
               const before = ta.value;
-              const offset = this.editOffset + i;
+              const offset = this._cursorOffset;
               ta.value = before.slice(0, offset) + chars[i % chars.length] + before.slice(offset);
               ta.setSelectionRange(offset + 1, offset + 1);
               ta.dispatchEvent(new InputEvent("input", { bubbles: true }));
+              this._cursorOffset = offset + 1;
               inputTimes.push(performance.now() - t0);
+              // 커밋 flush 완료 대기: _debouncedRender rAF 커밋 → microtask flush →
+              // 렌더까지 마무리된 뒤 다음 키 — 계측 창에 이전 키 flush가 유입되는
+              // 것을 구조적으로 차단한다 (settle 없이도 정확한 프레임 분해).
+              if (this._waitFlush) await this._waitFlush();
             }
             return { inputTimes, frameDeltas, editFrameIdx: this.editFrameIdx };
           },
+          /** 커밋 flush 완료 대기 — 계측용 훅 (true 설정 시 키마다 flush 대기) */
+          _waitFlush: null,
         },
       };
 

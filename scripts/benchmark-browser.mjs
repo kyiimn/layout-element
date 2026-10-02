@@ -196,11 +196,53 @@ try {
   console.log(`  프레임 ${built.frameCount}개 / 편집 프레임 #${built.editFrameIdx} (story 1/4 = ${built.editOffset.toLocaleString()}자)`);
   const warmupT = await page.evaluate(() => window.bench.thread.typeInThread(3));
   console.log(`  (warmup ${warmupT.inputTimes.length}키 완료)`);
-  // warmup 마지막 키의 커밋 flush가 9c 계측 창에 유입되지 않도록 rAF로 정착한다
-  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  // 커밋 flush 정착 헬퍼 — rAF 커밋 → microtask flush → 렌더 체인이 마무리된
+  // 뒤 계측을 시작해야 이전 키 flush가 계측 창에 유입되지 않는다 (rAF 3회).
+  const settleFlush = () => page.evaluate(
+    () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r)))),
+  );
+  await settleFlush();
+  // 9a-pre: 정상 타이핑 중 preserved 카운트 계측 (브라우저 fast path 작동 여부)
+  const preservedStats = await page.evaluate(() => {
+    const docEl = document.querySelector('x-layout-document');
+    const engine = docEl.engine;
+    const proto = Object.getPrototypeOf(engine);
+    const orig = proto.relayoutThreads;
+    let preserved = 0, laid = 0, calls = 0;
+    proto.relayoutThreads = function (...args) {
+      const r = orig.apply(this, args);
+      calls++;
+      preserved += r.reduce((a, x) => a + (x.preservedFrameIds ?? []).length, 0);
+      laid += r.reduce((a, x) => a + (x.laidOutFrameIds ?? []).length, 0);
+      return r;
+    };
+    // coordinator render 스킵 실측 — DOM render 호출 수를 함께 잰다
+    const paras = [...document.querySelectorAll('x-layout-paragraph')];
+    const renderCalls = paras.map(() => 0);
+    const origRenders = paras.map((p, i) => {
+      const orig = p.render.bind(p);
+      p.render = function (...a) {
+        renderCalls[i]++;
+        return orig(...a);
+      };
+      return orig;
+    });
+    return window.bench.thread.typeInThread(10).then(() => new Promise(resolve => {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        proto.relayoutThreads = orig;
+        paras.forEach((p, i) => { p.render = origRenders[i]; });
+        const renderedFrames = renderCalls.filter(c => c > 0).length;
+        const totalRenders = renderCalls.reduce((a, b) => a + b, 0);
+        resolve({ preserved, laid, calls, renderedFrames, totalRenders });
+      }));
+    }));
+  });
+  console.log(`  (fast path 계측 10키: preserved=${preservedStats.preserved} laid=${preservedStats.laid} relayout호출=${preservedStats.calls} | DOM render=${preservedStats.totalRenders}회/${preservedStats.renderedFrames}프레임)`);
+  await settleFlush();
   const threadTyped = await page.evaluate((n) => window.bench.thread.typeInThread(n), 20);
   printResult('9a. 스레딩 50k 타이핑 — 입력 동기', stats(threadTyped.inputTimes));
   printResult('9b. 스레딩 50k 타이핑 rAF 델타', stats(threadTyped.frameDeltas));
+  await settleFlush();
 
   // 9c. 분해 계측 — flush 1회(엔진 relayout + 전 프레임 render)의 단계별 시간.
   // 별도 page.evaluate 컨텍스트에서는 _focusedController textarea 접근이
@@ -214,9 +256,6 @@ try {
 
     // 직전 시나리오(9b) 마지막 키의 커밋 flush를 래핑 설치 전에 정착시킨다 —
     // 래핑 후 첫 rAF에 이전 flush가 유입되면 relayoutThreads가 이중 카운트된다.
-    const settle = () => new Promise(r2 => {
-      requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r2)));
-    });
     // ParagraphEngine 프로토타입 — page 엔진의 박스 → 문단 체인에서 취득
     let PE = null;
     try {
@@ -242,8 +281,32 @@ try {
       return () => { proto[name] = orig; };
     };
     const restores = [];
-    // 1키 — typeInThread와 동일한 획득 경로 (focus → textarea). 정착 후 래핑 설치.
-    return settle().then(() => {
+    let preservedCount = -1;
+    let preserveDebug = [];
+    // 1키 — typeInThread와 동일한 획득 경로 (focus → textarea).
+    // 외부 settleFlush()가 직전 키의 flush를 정착시켰으므로 바로 래핑 설치.
+    return Promise.resolve().then(() => {
+      const relayoutOrig = engine.constructor.prototype.relayoutThreads;
+      engine.constructor.prototype.relayoutThreads = function (...args) {
+        const r = relayoutOrig.apply(this, args);
+        preservedCount = r.reduce((a, x) => a + (x.preservedFrameIds ?? []).length, 0);
+        preserveDebug = r.flatMap(x => x.preservedFrameIds ?? []);
+        return r;
+      };
+      restores.push(() => { engine.constructor.prototype.relayoutThreads = relayoutOrig; });
+      // preserveThreadWindowShift 호출 디버그 (게이트/증명 실패 원인)
+      const preserveOrig = PE.prototype.preserveThreadWindowShift;
+      const preserveLog = [];
+      PE.prototype.preserveThreadWindowShift = function (newFrom, shift) {
+        const cache = this.hasLayoutCache;
+        const tail = this.overflowContentFrom;
+        const dirty = this.hasPendingChanges;
+        const result = preserveOrig.call(this, newFrom, shift);
+        preserveLog.push({ id: this.id, newFrom, shift, cache, tail, dirty, ok: result });
+        return result;
+      };
+      restores.push(() => { PE.prototype.preserveThreadWindowShift = preserveOrig; });
+      window.bench.__preserveLog = () => preserveLog;
       for (const n of passes) {
         const proto = n === 'relayoutThreads' ? engine.constructor.prototype : PE.prototype;
         const r = wrap(proto, n);
@@ -254,8 +317,9 @@ try {
       return new Promise(resolve => {
         requestAnimationFrame(() => requestAnimationFrame(() => {
           const passes = [...statsMap.entries()].map(([name, s]) => ({ name, calls: s.calls, ms: s.ms }));
+          const preserveLog = window.bench.__preserveLog();
           for (const r of restores) r();
-          resolve({ error: null, inputTimes: res.inputTimes, frameDeltas: res.frameDeltas, passes });
+          resolve({ error: null, inputTimes: res.inputTimes, frameDeltas: res.frameDeltas, passes, preservedCount, preserveLog });
         }));
       });
     }).catch(e => {
@@ -266,12 +330,16 @@ try {
   if (threadBd.error) {
     console.log(`  9c. flush 분해: 오류 — ${threadBd.error}`);
   } else {
-    console.log(`  9c. flush 분해 (1키): 입력 동기 ${(threadBd.inputTimes[0] ?? 0).toFixed(2)}ms / flush 프레임 ${(threadBd.frameDeltas[0] ?? 0).toFixed(1)}ms`);
+    console.log(`  9c. flush 분해 (1키): 입력 동기 ${(threadBd.inputTimes[0] ?? 0).toFixed(2)}ms / flush 프레임 ${(threadBd.frameDeltas[0] ?? 0).toFixed(1)}ms / preserved=${threadBd.preservedCount}프레임`);
+    for (const p of (threadBd.preserveLog ?? [])) {
+      console.log(`      preserve 시도 ${p.id}: newFrom=${p.newFrom} shift=${p.shift} cache=${p.cache} tail=${p.tail} dirty=${p.dirty} → ${p.ok ? 'PRESERVED' : 'fallback'}`);
+    }
     console.log(`      패스                 호출    ms`);
     for (const p of threadBd.passes.filter(p => p.calls > 0)) {
       console.log(`      ${p.name.padEnd(24)} ${String(p.calls).padStart(4)}  ${p.ms.toFixed(2).padStart(8)}`);
     }
     // 9d. flush 전체 워크로드 분해 — 프레임 render + canvas paint (진짜 병목)
+    // (_waitFlush 훅이 키→커밋→flush 직렬화를 담당)
     const flushBd = await page.evaluate(() => {
       const t = window.bench.thread;
       const paras = [...document.querySelectorAll('x-layout-paragraph')];
@@ -296,10 +364,7 @@ try {
         };
         return orig;
       });
-      // 9c 직전 키의 flush 유입 방지 — 래핑 설치 후 2프레임 정착 (9c와 동일 원리)
-      return new Promise(r2 => requestAnimationFrame(() => requestAnimationFrame(r2)))
-        .then(() => t.typeInThread(1))
-        .then(() => new Promise(resolve => {
+      return t.typeInThread(1).then(() => new Promise(resolve => {
         requestAnimationFrame(() => requestAnimationFrame(() => {
           paras.forEach((p, i) => { p.render = origRenders[i]; });
           canvases.forEach((c, i) => { c.paint = origPaints[i]; });
