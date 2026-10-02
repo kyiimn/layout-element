@@ -1,6 +1,6 @@
 # TEXT_EDIT_PERF — 스레딩 대용량 스토리 편집 성능 조사 기록
 
-> 작성일: 2026-10-02 | 갱신: 2026-10-02 (①②③④ 완료) | 상태: **조사·개선 종결 — 엔진 32.7→9.86ms/키 (3.31×), 브라우저 p50 133→83ms. ④ 배치 fill 가설은 실측 반증(§8.0-④). 차기 성능 과제 레버 부재 — 새 최적화는 신규 측정 데이터(사용자 시나리오 변화 등)가 생길 때만 착수**
+> 작성일: 2026-10-02 | 갱신: 2026-10-02 (①②③④⑤ 완료) | 상태: **조사·개선 종결 — 엔진 32.7→9.86ms/키 (3.31×), 브라우저 p50 133→83ms. ⑤ 최종 병목 규명: 50k textarea value 재할당의 Layout 64ms (계약 변경 과제 — §8.0-⑤). 성능 레버 소진, 다음 논의는 textarea window 계약 설계**
 > 이 문서는 성능 조사 세션의 전체 기록이자 핸드오프 문서다 — 다음 세션은 이 문서 하나로 맥락을 이어받는다.
 > 관련 별개 과제: `.omo/plans/wasm-engine-migration.md` (엔진 전체 WASM 이식 — **소스 은닉 목적**, 성능 중립 예산. 이 문서의 결론과 목적이 다름. §7.5 참조)
 
@@ -330,6 +330,33 @@ flush 1키 = 엔진 relayout 15.4ms (16%) + 프레임 render 41.3ms (44%) + canv
 | DOM render 10키 | coordinator 스킵 실측 | 45회 (② 후 64회) |
 | 정합성 A/B | 전 프레임 상태 20키 | **byte-identical** |
 
+### 8.0-⑤ 미계측 브라우저 영역 정체 규명 (2026-10-02, ⑤ 세션 — CDP tracing)
+
+CDP tracing으로 p50 83ms의 미계측 갭(~50ms)을 분해한 결과:
+
+| 파이프라인 단계 | ms/키 | 정체 |
+|---|---|---|
+| **Layout** | **62.6** | dirty 5,775/5,782 (문서 전체 재계산), 26회 |
+| Commit | 27.5 | 대형 canvas 12개 컴포지터 플립 |
+| FireAnimationFrame + FunctionCall | 43 | JS 본체 (relayout+paint+render) |
+| Paint / UpdateLayoutTree | 1.5 | 래스터·스타일 재계산은 무죄 |
+| GC | 무죄 | 전부 background 스레드, 메인 중단 <2ms |
+
+**소거 추적 과정** (각 단계 A/B 실험):
+1. a11y 텍스트 재할당 가설 → **단독 실험 dirty=4, 무해** (1px hidden + clip). 단, 불변 값 재할당 방지 게이트는 정합 개선으로 유지 (커밋 `721f010` 이후)
+2. paragraph `_applyStyle` 재기록 가설 → 차단 무효
+3. 커서 :host rule + textarea style → 차단 시 73→60ms (2차 기여 ~13ms, 정상 갱신이라 제거 불가)
+4. **paragraph `render()` 전체 차단 → 무효 (74ms 그대로)** — Layout이 render와 무관함을 증명
+5. **최종 규명: `textarea.value` 재할당** — 50k 문자열 value 세팅이 매 키 발생하며, 직후 첫 Layout이 **77ms** (dirty 5,775). `setSelectionRange`는 무해(0ms), value 세팅만이 발화점.
+
+**왜 50k textarea가 문서 전체를 dirty 하는가**: `<textarea>` 값은 Blink 내부 편집 컨트롤의 자식 텍스트 트리로 구성되며, value 세팅은 이 트리를 재구성한다. 스레드 프레임의 textarea는 **story 전체(50k)를 value로 소유** (절대 좌표계·경계 이관·runMap 정합의 기반 계약 — EDITING_TEXT.md)하므로 매 키스트로크가 50k value 재할당을 수반하고, 이것이 Layout 전체 재계산을 유발한다.
+
+**완화 레버 실측**:
+- `setRangeText()` 증분 삽입: 77.3 → **64.3ms (17%↓)** — value 전체 재구성을 피한다. 단 `input` 이벤트 파생·IME 조합 경로와의 정합 검증이 선행되어야 반영 가능 (편집 파이프라인 `_onInput`은 value diff 기반이라 setRangeText가 만든 값과 정합)
+- 근본 해법은 **편집 프레임 textarea의 value를 프레임 window로 축소**하는 구조 변경이나, 이는 절대 좌표 textarea 계약 대변경이라 별도 설계 과제 (runMap/contentFrom 이관/`_computeTextChange` 전면 재검증)
+
+**시나리오 9의 rAF p50가 이 시점까지 측정된 상한**: 엔진(③) + paint(필수 repaint) + **textarea value Layout(~64ms)** — 사용자 체감 프레임 드랍의 최종 근원이 여기서 마감된다. 50k 단일 체인 편집에서 60fps 도달은 textarea window 계약 변경 없이는 불가능하다는 데이터적 결론.
+
 ### 8.0-④ canvas paint 최적화 조사 (2026-10-02, ④ 세션)
 
 | 항목 | 측정 | 값 |
@@ -433,3 +460,5 @@ npx tsx scripts/verify-multicolumn.mjs       # prefix 캐시 경로 정합
 6. **성능 개선 작업은 기존 결함을 발견하는 탐지기다** — 벤치마크를 돌리던 중 34키째 크래시가 나왔고, fast path OFF로 재현해보니 **main에 이미 존재하던 잠복 결함**(clamp 잔재 소모 부재 → `_plainOffsetToContentsPos` char=-1 → 크래시)이었다. 새 최적화가 결함을 만든 것인지 기존 결함인지 **최적화 OFF 재현으로 먼저 판정**할 것 (§3.4 구현 기록).
 7. **증명 기반 스킵은 "출력 불변"을 스스로 검증해야 한다** — 시프트 보존은 게이트(O(1)) + 스트림 증명(O(window), 조기 발산)으로 실패 시 기존 경로 폴백한다. 실패 경로를 둔 스킵은 결함 시 전체 붕괴 대신 국소적 성능 저하로 수렴한다.
 8. **canvas API "배치가 빠르다"는 직관을 검증 없이 믿지 말 것** — `Path2D.addPath` 누적 fill은 이 프로필(소형 글리프 × 수천)에서 **3.4× 악화**였다. 구현·타입·정합성 검증이 전부 통과해도 성능 가설은 실측으로 반증될 수 있다 — ④-2는 성능 실측 전에는 merge하지 말았어야 했다 (§8.0-④ 반증 데이터 보존).
+9. **"범인 지목 → 차단 실험"의 소거법이 CDP보다 강력하다** — ⑤의 Layout dirty 5,775 추적은 mutation observer(가설 오도: a11y로 보였다)에서 시작했지만, **a11y 단독 실험(dirty=4)**, **render 전체 차단(무효)**, **value 세팅 단독(77ms)**의 3단 소거로 진범(textarea.value)을 특정했다. 관찰 도구의 데이터는 후보 나열일 뿐 — 단일 변수 격리 실험이 판정을 소유한다 (§8.0-⑤).
+10. **편집 표면의 원시 비용은 프레임워크 아래에 있다** — 50k textarea value 재할당의 Layout 64ms는 어떤 JS 최적화로도 제거되지 않는다(브라우저 편집 컨트롤의 내부 트리 재구성). 구조적 병목은 "최적화"가 아니라 **계약 변경**(value window 축소)으로만 풀린다 — 그 순간 성능 논의는 설계 논의가 된다.

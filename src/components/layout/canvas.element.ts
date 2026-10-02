@@ -199,6 +199,16 @@ export class LayoutCanvasElement extends HTMLElement {
 
   private _engine: ParagraphEngine | null = null;
 
+  /**
+   * a11y 텍스트 마지막 할당값 — paint()의 textContent 재할당 게이트.
+   * `textContent =`는 텍스트 노드를 제거+삽입해 레이아웃 트리를 dirty시킨다:
+   * 스레딩 flush마다 laid 프레임의 2,400자 텍스트를 무조건 재할당하면
+   * 문서 전체(실측 5,775/5,782 객체) Layout이 매 키 재계산된다 (⑤ 병목,
+   * Layout 62.6ms/키 — docs/TEXT_EDIT_PERF.md §7.5-⑤). 값 불변 시 할당을
+   * 생략해 Layout dirty를 편집 파문 프레임으로 한정한다.
+   */
+  private _a11yTextValue: string | null = null;
+
   /** 히트 가능 여부 — 인터랙션 레이어 계약(EDITING_TEXT.md §5.0)에서 소유자가 설정한다. */
   private _pointerEvents: 'auto' | 'none' = 'auto';
 
@@ -372,8 +382,14 @@ export class LayoutCanvasElement extends HTMLElement {
     ctx.textBaseline = 'alphabetic';
 
     const drawList = engine.drawList;
-    // a11y 레이어 갱신 — visible 텍스트 1회 조립 (§7).
-    this._a11yText.textContent = drawList.chars.map(c => c.char).join('');
+    // a11y 레이어 갱신 — visible 텍스트 1회 조립 (§7). 값이 이전과 같으면
+    // textContent 재할당을 생략한다 — 재할당은 텍스트 노드 제거+삽입으로
+    // 레이아웃 트리를 dirty시켜 문서 전체 Layout을 유발한다 (⑤ 병목).
+    const a11yText = drawList.chars.map(c => c.char).join('');
+    if (a11yText !== this._a11yTextValue) {
+      this._a11yTextValue = a11yText;
+      this._a11yText.textContent = a11yText;
+    }
 
     // drawList 좌표계: lineLeftMm은 문단 컨텐츠 좌측 기준(0 = 부모 박스 좌측),
     // canvas는 bleed만큼 좌측으로 확장했으므로 paint x = (bleed + lineLeft + charOffset) × ppm.
