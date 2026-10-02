@@ -10,7 +10,7 @@
 | `benchmark-typing.mjs` | 벤치마크 (Node) | 엔진 `layoutText` 타이핑 패스별 시간 | 수치 기록 (비교용) |
 | `benchmark-hotloop.mjs` | 벤치마크 (Node) | `_layoutColumnsPass` 핫 루프 세분 계측 | 수치 기록 |
 | `benchmark-thread-edit.mjs` | 벤치마크 (Node) | 스레딩 체인 story 1/4 지점 타이핑 (12.5k/25k/50k 사다리 + 장식 패스 no-op 절감 상한) — 재현 조건·측정 함정·결론은 `docs/TEXT_EDIT_PERF.md` | 수치 기록 (60fps 예산 16.7ms) |
-| `benchmark-browser.mjs` | 벤치마크 (브라우저) | 전체 파이프라인 5 시나리오 + 분해 계측 + 대규모 가상화(300p) | 60fps 예산 16.7ms |
+| `benchmark-browser.mjs` | 벤치마크 (브라우저) | 전체 파이프라인 5 시나리오 + 분해 계측 + 대규모 가상화(300p) + 스레딩 50k 사용자 시나리오(9) | 60fps 예산 16.7ms |
 | `snapshot-layout.mjs` | 정합성 (엔진) | `columnContents` + `overflow` 직렬화 | **byte 동일** |
 | `verify-dom-diff.mjs` | 정합성 (DOM) | DOM ↔ 엔진 텍스트/span 무결성 | ALL PASS |
 | `verify-visual-render.mjs` | 정합성 (화면) | 실제 렌더 검증 — 렌더 모드 무관 표시성 (dom=column span rect / canvas=a11y 히든 텍스트 + canvas rect — TEXT_ENGINE.md §28.1). 호스트 CSS rule stale/0폭 감지(M-1 회귀) | ALL PASS (7항목) |
@@ -102,6 +102,7 @@ npx tsx scripts/benchmark-hotloop.mjs
 | 6. 분해: focus/applyInlineStyle | 각 단계의 순수 동기 시간 | setTimeout 오염 제거 |
 | 7. 분해: 파이프라인 | runMap → textContent → layoutText → renderText | 단계별 동기 시간 + 캐시 히트 여부 |
 | 8. 대규모 가상화(300p) | 빌드·풀렌더·park·재마운트 p95·300p 타이핑·메모리 | bench 문서 교체 — 마지막 실행 (PERFORMANCE § 11.5) |
+| 9. 스레딩 50k 스토리 편집 | 사용자 시나리오 재현(TEXT_EDIT_PERF.md §2) — 12프레임 체인 × story 1/4 지점 타이핑, canvas 기본 렌더, 실경로 textarea 파이프라인. 9c flush 엔진 패스 분해(프로토타입 래핑) + 9d 프레임 render/canvas paint 합산 | bench 문서 교체 — 8 다음 마지막 실행 |
 
 **실행**:
 ```bash
@@ -113,6 +114,7 @@ dev server(5175 → 5173 → 자동 스폰)를 자동 탐지한다. `examples/be
 - `render-complete` 대기 시간은 **rAF/microtask 지연이 포함**된다 — "동기 작업 시간"과 별도 항목으로 해석
 - 타이핑은 **dirty layout 정착 후(rAF 2회) 측정** — 직전 커밋의 리플로우가 다음 키 측정을 오염시킨다
 - 스크립트 내 `setTimeout`이 타이밍 윈도우 안에 있으면 측정 오염 — 시나리오 6/7은 rAF 대기 없이 순수 동기만 측정
+- **rAF 커밋 체인의 프로토타입 계측(시나리오 9c)은 래핑 설치 전에 rAF 3회 정착** — 래핑 직후 rAF에 직전 키의 커밋 flush가 유입되어 `relayoutThreads`가 이중 카운트된다 (2026-10-02 오탐 교훈 — TEXT_EDIT_PERF.md §7.2)
 
 **판정 기준**: 60fps 프레임 예산 **16.7ms** (p95). 현재 기록 (2000자 문단, 3컬럼):
 
