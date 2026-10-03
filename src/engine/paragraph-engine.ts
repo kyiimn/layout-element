@@ -1235,6 +1235,13 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
               offsets[i] = cursor;
               cursor += charWidths[i]!;
             }
+            // 탭 앞 커서 주차 좌표 — 좌측 세그먼트의 누적 끝 (커서가 탭 문자에
+            // 주차하면 우측 세그먼트 시작(postStart)이 아니라 **탭 이전 텍스트의
+            // 끝**에 그려야 한다 — 탭은 좌표 점프 마커일 뿐, 탭 앞 커서가
+            // postStart를 참조하면 커서가 탭 뒤(우측 세그먼트)에 그려진다 —
+            // 사용자 보고 결함). print 계약에서 탭의 charOffsets는 세그먼트 순서
+            // 를 유지해야 하므로 이 값은 별도 필드에 저장한다.
+            part.tabLeftEdge = cursor;
             offsets[tabIdx] = postStart;
             cursor = postStart;
             for (let i = tabIdx + 1; i < strippedCount; i++) {
@@ -3957,6 +3964,34 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
             const charOffsets = part.charOffsets;
             let charLeftInPart = 0;
             let charWidth = 0;
+            // 좌우 밀기 탭의 커서 주차 (결함 G): 탭 문자 자체의 charOffsets는
+            // 우측 세그먼트 시작(좌표 점프 마커)이므로, 탭 앞 커서가 그 위치를
+            // 참조하면 커서가 탭 뒤(우측 정렬 세그먼트)에 그려진다 — 사용자 보고
+            // "우측밀기탭 앞에 커서가 위치하면 커서는 탭뒤에 그려진다". 탭 앞
+            // 커서의 정합 위치는 **탭 이전 텍스트의 끝**(좌측 세그먼트 누적 끝 —
+            // `_computeCharOffsets`가 `tabLeftEdge`에 기록)이고, 폭 0의 탭 문자
+            // rect는 커서가 그 지점(이전 글자 잉크 우측)에 주차된다.
+            if (part.content[localIdx] === RIGHT_INDENT_TAB_CHAR) {
+              const tabLeft = part.tabLeftEdge ?? (charOffsets !== undefined && localIdx > 0 ? charOffsets[localIdx - 1] ?? 0 : 0);
+              const prevChar = localIdx > 0 ? part.content[localIdx - 1] : undefined;
+              let prevRight = tabLeft;
+              if (charOffsets && localIdx > 0 && charOffsets[localIdx - 1] !== undefined) {
+                prevRight = charOffsets[localIdx - 1]! + (prevChar && prevChar !== ' ' && prevChar !== RIGHT_INDENT_TAB_CHAR
+                  ? this.getCharWidths(prevChar, part.inlineStyles?.[localIdx - 1]).swidth
+                  : 0);
+              }
+              const left = this._data.parentAbsRect.absLeft + columnLeftMm + partStartMm + prevRight;
+              const lineMaxFs2 = line.maxFontSize ?? baseFontSizeMm;
+              const top = lineTopMm + this._getCharVerticalOffset(lineMaxFs2, baseFontSizeMm);
+              return {
+                left,
+                right: left,
+                top,
+                bottom: top + baseFontSizeMm,
+                width: 0,
+                height: baseFontSizeMm,
+              };
+            }
             if (charOffsets && charOffsets.length > 0) {
               const { stripStart, stripEnd } = this._computeStripRange(part, line, p);
               let strippedIdx: number;

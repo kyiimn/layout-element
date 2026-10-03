@@ -125,6 +125,19 @@ export type TextPartData = {
   hangs?: ('start' | 'end' | undefined)[];
 
   /**
+   * 좌우 밀기 탭의 좌측 세그먼트 누적 끝 (파트 기준 mm).
+   *
+   * `_computeCharOffsets()`의 탭 브랜치가 기록한다 — 탭 문자 자체의
+   * `charOffsets[tabIdx]`는 우측 세그먼트 시작 위치(좌표 점프 마커)이므로,
+   * **탭 앞 커서 주차**(`getCharRect`/`getCursorPlacement`)는 이 값을 참조해
+   * 탭 이전 텍스트의 끝에 커서를 그린다. 탭 브랜치가 실행되지 않은 파트는
+   * `undefined` (비-탭 파트).
+   *
+   * 소비처: `getCharRect` (탭 문자의 커서 주차 rect).
+   */
+  tabLeftEdge?: number;
+
+  /**
    * 장식선(밑줄/취소선) 구간 rect 목록.
    *
    * `_computeDecorations()` 후처리 패스가 채운다. 같은 스타일(활성 필드 +
