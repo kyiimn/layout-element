@@ -95,6 +95,7 @@ export function computePrefixHashKey(m: {
   letterSpacing: number;
   spaceRatio: number;
   fontSize: number;
+  fontFamily: string;
   parentHeight: number;
   textAlign: string;
   verticalAlign: string;
@@ -150,6 +151,7 @@ export function computePrefixHashKey(m: {
     "ls:" + m.letterSpacing,
     "sr:" + m.spaceRatio,
     "fs:" + m.fontSize,
+    "ffn:" + (m.fontFamily ?? ""),
     "ph:" + m.parentHeight,
     "ta:" + m.textAlign,
     "va:" + m.verticalAlign,

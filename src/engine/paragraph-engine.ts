@@ -1784,6 +1784,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       letterSpacing: this.effectiveTextStyle.letterSpacing!,
       spaceRatio: this.spaceRatio,
       fontSize: this.effectiveTextStyle.fontSize!,
+      fontFamily: this.effectiveTextStyle.fontFamily ?? '',
       parentHeight: this._inheritStyle?.parentHeight ?? 0,
       textAlign: this.effectiveParagraphStyle.textAlign!,
       verticalAlign: this.effectiveParagraphStyle.verticalAlign!,
@@ -3337,6 +3338,11 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       "ls:" + this.effectiveTextStyle.letterSpacing!,
       "sr:" + this.spaceRatio,
       "fs:" + this.effectiveTextStyle.fontSize!,
+      // 문단 기본 폰트 패밀리 — _charWidthMm의 폰트 소스(inlineStyle 미지정 시
+      // 빈 문자열 폴백 → FontLoader 기본)는 이 값에서 갈린다 — 실측 결함: 폰트
+      // 패밀리 교체가 재래핑 0회(글자 폭이 폰트별 상이하므로 stale 배치 —
+      // docs/TEXT_EDIT_PERF.md §8.0-⑨).
+      "ffn:" + (this.effectiveTextStyle.fontFamily ?? ""),
       "ph:" + (this._inheritStyle?.parentHeight ?? 0),
       // charOffsets(정렬), alignOffsetMm(수직 정렬), free regions(들여쓰기)에
       // 반영되는 필드. DOM 경로에서는 data setter가 resetIncrementalState()로
