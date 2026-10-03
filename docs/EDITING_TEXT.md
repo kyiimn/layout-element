@@ -2290,6 +2290,51 @@ _taResyncAfterWindowChange`)이 textarea 접근의 전체 표면이다 — 컨�
   update 경로가 진실을 소유하므로 무손실. 비대칭 계약: after가 window보다 **짧은** 방향
   (브라우저가 조합 확정을 value에 늦게 반영)은 클램프 없이 diff 반영 — 부족분이 브라우저의
   미반영분이므로.
+- **조합 중 기호 키 (결함 D, 2026-10-03)**: 조합이 프레임 배치 window **밖**으로 성장한
+  상태(coverage 끝에서 성장, 조합이 f2로 흐를 배치)에서 기호 키를 누르면 Chromium이
+  `compositionend`(조합 확정) → `input(기호)` 동기 시퀀스를 보낸다. 이때 ta.value(⑥ 계약,
+  window 내용만 소유)에 조합 문자열이 **없어** 구 계약의 `composedLength`(ta 기반 diff) =
+  0이 되어 **커서가 조합 시작 위치로 역주행**하고, 역주행 커서의 ta selection에 기호가
+  붙어 **기호가 조합 확정 문자열 앞에 삽입**("자차카**-**가간갈...")되며, 그 어긋난 상태의
+  체인 재배치가 커서를 다음 프레임으로 이관시켰다 — 사용자 보고 "조합 중 기호키 → 커서가
+  다음 스레드로 넘어감". 4점 수정:
+  1. **조합 길이 이중 소스 max 병합**(`_onCompositionEnd`/`_onBlur`/visibilitychange 3경로):
+     `composedEndLength = max(_compositionData.length, ta 기반 composedLength)` — update
+     경로가 매 음절 기록한 `_compositionData.length`가 조합 길이의 진짜 소스(ta가 window 밖
+     성장을 소유하지 못하는 결함 케이스에서는 ta 기반값이 0/축소), ta 기반값은 ta가
+     model보다 앞선 케이스(브라우저가 최종 치환을 먼저 반영)에서만 크다 — max가 양방향에서
+     정확한 조합 끝을 반환. `_compositionData`는 핸들러 첫 줄에서 클리어되므로 **클리어 전
+     캡처** 필수 (클리어 후 참조는 항상 0 — 실측: 첫 수정 시 무효화되어 역주행 잔존).
+  2. **`_onInput` window 밖 삽입 방어**: 커서(window 로컬)가 `ta.value` 길이보다 크면
+     커서가 ta 소유 범위 밖 — ta 기반 diff(beforeWin→after)를 신뢰할 수 없다 — 커서 모델
+     (model 진실)을 삽입점으로 해석한다. 이 방어 없이는 compositionend의 커서 수정만으로는
+     기호 삽입 위치가 계속 어긋난다 (CE 직후 Chromium의 input('-')가 ta 클램프 selection
+     위치에 삽입되기 때문).
+  3. **삽입점 경계 시맨틱**: 커서 모델은 글자 사이 경계를 가리킨다 — 삽입점 = 커서 위치
+     그대로 (`spliceAt = cursor.offset`). ta.selection 기반 관행의 `-1` 보정을 하면
+     "고**-**곡"(조합 중간) 삽입됨 (실측).
+  4. **조합 커밋의 이관 검사 누락** (A/B 대조 실측으로 확정된 근원): 이관 검사(`queueMicrotask`
+     → `_transferCursorAcrossThreadBoundary`)는 `_commitPendingInput`(input 경로)에만
+     존재했다 — `_onCompositionEnd`는 flushRender + notify 후 이관 검사를 발화하지 않아,
+     조합만으로 f1이 넘쳐 커서가 다음 프레임 coverage에 들어가도 이관 없이 f1의 '밖 커서'로
+     방치되고, **다음 키(기호 삽입 input)의 커밋이 이관 검사를 대신 발화** — 이관 타이밍이
+     '기호 순간'으로 밀려나 사용자가 「기호를 누르는 순간 커서가 다음 스레드로 넘어감」으로
+     체감했다 (실측 A/B: 조합만 확정 — 이관 무, 조합+기호 — 기호 input 커밋에서 이관).
+     수정: compositionend 경로에도 `_commitPendingInput`과 동일한 이관 검사 추가.
+   정상 흐름(조합이 window 안에 수용되는 문서)은 이관 타이밍만 compositionend로 이동 —
+   이관 없는 정상 케이스 동작 불변. 검증: `verify-virtualization.mjs` K7 (4항목 — 커밋
+   커서 = 조합 끝/커밋(기호 이전) 이관 정착/기호가 조합 뒤/조합 해제).
+   **IME 변형 — 흡수형 (Linux ibus-hangul 계열, K8)**: 시스템 IME에 따라 조합 중 기호
+   키가 조합을 확정하지 않고 **조합에 흡수**된다 — `compositionupdate('가') →
+   ('가-') → compositionend('가-')` 시퀀스 (확정형과 달리 CE가 조합 문자열 전체를 data로
+   온다). 흡수형 흐름에서도 3계약이 성립한다: (1) 커밋 커서 = 조합 끝(기호 포함 — 수정 1의
+   max 병합이 update 기록 `_compositionData.length`('가-나'→3)을 소유) (2) coverage 밖
+   성장 커밋의 소유(tail) 프레임 이관(수정 2) (3) story 무손상 — update 경로가 매 단계의
+   prevCompositionLen 교체로 model을 이미 정합 성장시키므로 CE diff가 무력(정상 무손상).
+   실측(실 데모 문서): covEnd 시작 — 흡수형 성장 '가-나' — 커서 1095→1098 단조 — CE →
+   이관(f2, 커서 1098 유지) — story '카가-나타파하' 무손상. 라인 중간(잔여 충분) 시작
+   시 이관 없이 동일 정합. 검증: `verify-virtualization.mjs` K8 (4항목 — 커밋 커서/
+   이관 정착/story 무손상/조합 해제).
 - 붙여넣기/선택 삭제/엔터/탭 등 구조 편집은 model을 먼저 갱신하고 `_taResyncAfterWindowChange()`로
   window 뷰를 재구성한다 — textarea 절대 조각 조립 코드는 제거됐다.
 - 교차 선택(thread selection): textarea는 단일 프레임 뷰라 **window 밖 부분을 표현할 수

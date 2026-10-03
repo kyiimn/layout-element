@@ -330,6 +330,71 @@ flush 1키 = 엔진 relayout 15.4ms (16%) + 프레임 render 41.3ms (44%) + canv
 | DOM render 10키 | coordinator 스킵 실측 | 45회 (② 후 64회) |
 | 정합성 A/B | 전 프레임 상태 20키 | **byte-identical** |
 
+### 8.0-⑦ 다음 병목 — flush 스레드 체인 파이프라인의 남은 비용 (2026-10-03)
+
+⑥ 이후 남은 계층의 정밀 소거 (CDP Tracing + 단일 변수 격리 + 픽셀·지문 실측).
+
+**기준선 (50k 12프레임 체인, 편집 프레임 #2, CDP 실사용자 키)**:
+- rAF 델타 p50=100.3ms, p95=138.3, max=286.7
+- typeInThread(벤치 API) p50=183~195 — **측정 경계에 rAF 대기 포함**(프레임 대기 ~100ms는 체감 아님 — 교훈 11)
+- flushThreadRelayout 실측 **24.2ms/키** — 소거 후 세부로 분해
+
+**trace 분해 (1 키 이벤트별 카테고리 집계, trace 4,379 이벤트)**:
+| 항목 | 값 |
+|---|---|
+| AnimationFrame | p50=24.7, max=334ms |
+| Script::Execute | p50=50.1, max=84.4 (14 프레임 — 대형 스크립트 프레임) |
+| StyleAndLayout | p50=0.3, max=8.8 |
+| Layout(dirty 531~540) | 7.4~7.9ms × 49 — **flush/renderSet 경로** |
+| confirmThreadChain(FunctionCall) | 21~61ms × 11/12키 — **noop 소거로 무죄** (±3%) |
+| _shiftFollowingSpans | noop 소거 무죄 |
+| GC (Scavenger) | 매 키 10~15ms — **잔여 지배부 중 하나** |
+
+**flush 24ms의 내부 (단독 실측)**:
+- relayoutThreads (엔진) **7.5ms** — 재래핑 필수 (preserve 21/27 — 라인 경계 파문)
+- syncThreadFramesToDom **0~0.1ms** — 무죄
+- renderSet render **~16ms** — 2~3 프레임 × 5~8ms — 재래핑 필수 프레임의 paint+postRender
+
+**정체의 최종 귀속**:
+- 키당 paint (4,5k자 fill) 3.6~5.9ms × 4~5 프레임 — **불변 프레임도 재-fill** — L1 레버
+- postRender 6-7.7ms × 2~3/키 — 지배부 `_updateCursorPosition`(실측: rebuild=0/taSync=0.2/cursorPos=6.5) — **클린 상태 단독 0.2ms** → thrashing(쓰기 후 rect 읽기) 상태에서만 발화
+- getCharRect 단독 **8~36us** — 무죄 (예상과 반대 — 스트림 순회 아님)
+
+**L1 채택 — paint 스킵 게이트 (`canvas.element.ts paint()`)**:
+- `_lastPaintKey`(backingW×backingH@DPR) + `_lastDrawList` 참조 동등이면 clear+fill 전체 생략
+- 안전 근거: drawList는 배치 출력의 순수 함수 — 참조 동등 = 비트맵 재현 동일. 폰트/색상은 runStyleRef 페인트 시점 해석(§3.2)이라 stale 해시 히트가 페인트를 오염시키지 않는다. a11y는 값 비교 게이트가 별도 소유
+- **효과 (실측)**: flush 24.2 → **13.8ms/키 (-42%)** — preserve 성공(배치 불변) 프레임의 fill 스킵 (3.8→0.1ms)
+- 캔버스 정합 (alpha 채널 실측): 변화한 프레임만 페인트 — 뷰포트 밖 포함 전 프레임의 alpha 해시가 변화 프레임에서만 변화 (측정 함정: **fillStyle 검정이면 R 채널이 0 — alpha 채널로 검증**)
+
+**L1-a (clamp 유지/시프트 동조) — 구현 후 실측 반증, 원복**:
+- 가설: clamp 소모가 교정의 재판정을 강제해(라인 경계 부호 상주) 배치 입력이 왕복 — preserve에서 clamp를 +shift 동조해 유지하면 왕복 소멸
+- 실측: flush **18→33ms 악화** — preserve 실패 21→**35** (clamp 유지 판정이 불변 프레임의 preserve를 실패시켜 재래핑 증가 — failIds a-5/7/8/9로 확산)
+- 교정 flapping 자체(a-5 chars 3419↔3421 왕복)는 실측됐으나 clamp 유지가 해법이 아님 — clamp는 라인 경계 파문 지배 상황에서 매 키 새 판정 대상
+- **원복 완료** — threading(115)/chain-split(33)/story-refresh(30)/snapshot byte-identical 전부 원복 검증 PASS
+
+**⑦ 잔여 병목 처리 (2026-10-03, 레버 1~3 완료)**:
+
+1. **postRender thrashing (레버 1) — 잘못된 병목, 종결**: 단일 쓰기→rect 읽기 교차가 모두 0~0.4ms, `_updateCursorPosition` 클린 단독 0.2ms. 6.5ms는 **flush 누적 쓰기의 커밋 내 정상 레이아웃 소진**이지 강제 리플로우가 아니다 — 실측 확정: input 직후 rect 읽기 6.7ms → rAF 커밋 후 0.2ms — dirty가 rAF 커밋(정상 레이아웃 시점)에서 소진. 배칭으로 제거 불가. ⑦-잔여 1의 "postRender thrashing" 서술은 오판 — 정정.
+   - 파생 실험 L1-A (setRangeText 국소 치환): ta.value 대입 → setRangeText diff 갱신 완화 9% (6.7→6.2ms) — Blink의 diff 갱신도 트리 dirty — 근본 차단 아님 — **원복**.
+2. **drawList diff (레버 2) — 평가 후 보류**: 불변 프레임은 drawList 캐시가 이미 유지(preserve 성공 — 객체 생성 없음). 매 키 4.5k 객체는 재래핑(파문) 프레임의 필수 재구성 — 부분 갱신은 라인 단위 diff가 필요 — 절감 ~50% / 복잡도 높음 / 다음 세션 후보.
+3. **뷰포트 밖 paint 생략 (레버 3) — **채택·구현 완료 (제품 결정 승인)**:
+   - `paint()` 시작에서 canvas rect ↔ viewport 교차 판정 — 밖이면 fill 생략 (a11y는 갱신 유지 — 접근성·히트테스트 정합) — `_lastPaintKey`에 `offscreen:` 접두 기록으로 **재노출 시 스킵 게이트 통과** 보장 (밖→안 전환 시 참조/키가 불변이어도 상태 전환이 게이트를 통과)
+   - 별도 IntersectionObserver 불필요 — paint 호출마다 rect 읽기로 재판정
+   - **효과 (실측, 편집 프레임 화면 중앙)**: rAF 델타 **p50 100.3 → 33.3ms (3.0×), max 286.7 → 49.9ms (5.7×)** — 60fps(16.7ms)까지의 잔여 = GC+re-wrap 프레임의 필수 fill
+   - 검증: canvas-parity(31)/visual-render(7)/threading(115)/chain-split(33)/story-refresh(30)/virtualization(54)/caret-parking(37)/pending-style(31)/interaction-parity(21)/image-edit-mode(64)/engine-node(25)/dom-diff/multicolumn/ime/threading-browser/remount/thread-selection/canvas-thread-editing/overflow-clamp(24)/click-focus — **ALL PASS**, snapshot byte-identical, tsc, build
+
+**⑦ 최종 성능 테이블 (50k 12프레임 체인, 편집 프레임 화면 중앙)**:
+| 단계 | rAF p50 | rAF max |
+|---|---|---|
+| ⑤ 후 (textarea 병목) | 133ms | 367ms |
+| ⑥ 후 (window 뷰) | 83ms | 83ms* |
+| ⑦ 전 (CDP 실사용측정) | 100.3ms | 286.7ms |
+| **⑦ 후 (L1+레버3)** | **33.3ms** | **49.9ms** |
+
+*⑥ 후 기록의 83ms는 측정 방식(p50 기록 조건) 차이 — ⑦ 측정이 동일 방법론의 직접 비교 대상이다.
+
+**누적 (① 착수 시점 32.7ms/키 엔진 + 브라우저 133ms 대비)**: 브라우저 rAF p50 **133 → 33.3ms (4.0×)**
+
 ### 8.0-⑥ 후속 결함 — 라인 끝 조합 커서 역주행 (2026-10-02, 사용자 보고 검증 세션)
 
 사용자 보고: `/examples/virtualization.html`에서 "기존 문자열이 존재하는 곳에 삽입하면 원래 텍스트와 새 텍스트가 뒤섞임".
@@ -506,3 +571,5 @@ npx tsx scripts/verify-multicolumn.mjs       # prefix 캐시 경로 정합
 8. **canvas API "배치가 빠르다"는 직관을 검증 없이 믿지 말 것** — `Path2D.addPath` 누적 fill은 이 프로필(소형 글리프 × 수천)에서 **3.4× 악화**였다. 구현·타입·정합성 검증이 전부 통과해도 성능 가설은 실측으로 반증될 수 있다 — ④-2는 성능 실측 전에는 merge하지 말았어야 했다 (§8.0-④ 반증 데이터 보존).
 9. **"범인 지목 → 차단 실험"의 소거법이 CDP보다 강력하다** — ⑤의 Layout dirty 5,775 추적은 mutation observer(가설 오도: a11y로 보였다)에서 시작했지만, **a11y 단독 실험(dirty=4)**, **render 전체 차단(무효)**, **value 세팅 단독(77ms)**의 3단 소거로 진범(textarea.value)을 특정했다. 관찰 도구의 데이터는 후보 나열일 뿐 — 단일 변수 격리 실험이 판정을 소유한다 (§8.0-⑤).
 10. **편집 표면의 원시 비용은 프레임워크 아래에 있다** — 50k textarea value 재할당의 Layout 64ms는 어떤 JS 최적화로도 제거되지 않는다(브라우저 편집 컨트롤의 내부 트리 재구성). 구조적 병목은 "최적화"가 아니라 **계약 변경**(value window 축소)으로만 풀린다 — 그 순간 성능 논의는 설계 논의가 된다.
+11. **flush의 "측정 소요"와 실제 작업 비용은 다르다** — typeInThread류 계측 래퍼의 rAF 대기(2프레임 ~30-50ms)가 측정값의 절반 이상 — trace의 Script::Execute(50ms)가 실제 작업. "측정 소요" 수치를 rAF 대기를 분리하지 않고 개선 전후 비교에 쓰면 병목 방향을 오독한다 (⑦ L9 반증의 첫 오탐 — 측정 소요 악화만 보고 원복 판정이 아니라 trace로 실제 작업 변화를 확인).
+12. **캐시 유지형 스킵 게이트는 "재판정 유도"의 역효과를 실측해야 한다** — paint 게이트(참조 동등)는 캐시 히트 판정을 소유하는 엔진 게터의 성격을 그대로 이어받아 안전하지만, clamp 유지형(상태 동조)은 배치 재판정 조건 자체를 바꿔 실패(preserve)를 증가시킨다 — **동일 "스킵" 욕구라도 상태 유지가 판정 경로를 바꾸는 설계는 A/B 실측이 필수** (⑦ L9 반증의 두 번째 오탐 — 정합 논리는 완전했으나 재래핑 증가로 무산).
