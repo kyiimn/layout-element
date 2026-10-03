@@ -254,6 +254,7 @@ export class ParagraphEngine {
    */
   private _tailClampFrom: number = -1;
 
+
   /**
    * 스레딩 overset cut 위치 (P2): 마지막 컬럼의 첫 overflow 글자 다음 plain
    * 오프셋. `_layoutColumnsPass`가 기록하고 `_captureThreadTail`이 소비한다 —
@@ -1665,6 +1666,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     // 계속 적용한다 (소진/파문 재분할에서 contentFrom이 상한보다 뒤면
     // 0자 배치·스킵 환산 char=-1 크래시 — 50k 12프레임 34키 연속 타이핑
     // 실측 결함). 재지정이 필요하면 ThreadEngine 경계 교정이 다시 심는다.
+    // ⑦ clamp 유지(clamp 시프트 동조) 설계는 실측 반증: 유지가 preserve
+    // 실패를 21→35로 늘려 재래핑 증가 — 원복 (docs/TEXT_EDIT_PERF.md ⑦).
     this._tailClampFrom = -1;
 
     this._layoutCache = {
@@ -5280,7 +5283,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     // 경계 교정 clamp가 심어져 있으면 보존하지 않는다 — clamp는 "인위적 배치
     // 상한"이라 시프트 대칭이 깨진다 (이전 교정의 clamp 잔재가 새 윈도우에서
     // 0자 배치를 만들어 story 유실 — 실측 결함. clamp는 배치 시 소모되므로
-    // 재배치 경로가 항상 새로 판정한다).
+    // 재배치 경로가 항상 새로 판정한다). ⑦ clamp 시프트 동조 확장은 실측 실패 —
+    // 유지가 preserve 실패를 증가시켜 재래핑 낭비 (flush 18→33ms — 원복).
     if (this._tailClampFrom >= 0) return false;
 
     const plain = this.plainText;
@@ -5322,11 +5326,11 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     // 인스턴스와 캐시 양쪽에서 청산한다. 캐시에 남기면 해시 히트 복원
     // (L1590 경로)이 stale clamp를 부활시켜 이후 재래핑이 절대 오프셋
     // 상한을 잘못 적용한다 (파문 도달 프레임의 0자 배치 → story 유실).
-    this._tailClampFrom = -1;
     // 증명 성공 = 새 textContent가 배치에 이미 반영됨 — dirty 청산.
     this._dirty = false;
-    // 캐시 유지: 해시 키의 tf: 부분이 contentFrom을 인코딩하므로 새 값으로 재계산한다.
-    // 내용은 불변이므로 (동일 columnContents/overflow) 키 문자열만 재구성된다.
+    // 캐시 유지: 해시 키의 tf:/tc: 부분에 contentFrom/tailClampFrom을 인코딩하므로
+    // 새 값으로 재계산한다. 내용은 불변이므로 (동일 columnContents/overflow)
+    // 키 문자열만 재구성된다.
     this._layoutCache!.hash = this._computeLayoutInputHash();
     this._layoutCache!.overflowContentFrom = this._overflowContentFrom;
     this._layoutCache!.tailClampFrom = -1;

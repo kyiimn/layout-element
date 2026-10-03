@@ -23,7 +23,7 @@
  */
 
 import { ParagraphEngine } from "@/engine";
-import type { DrawCommand } from "@/engine/paragraph-canvas";
+import type { DrawCommand, ParagraphDrawList } from "@/engine/paragraph-canvas";
 import type { TextStyle, InheritStyle } from "@/types";
 import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
@@ -209,6 +209,16 @@ export class LayoutCanvasElement extends HTMLElement {
    */
   private _a11yTextValue: string | null = null;
 
+  /**
+   * 마지막 페인트의 drawList 참조 — paint 스킵 게이트 (⑦).
+   * engine.drawList는 해시 히트 시 동일 참조를 반환하므로 참조 동등 = 배치 출력 불변.
+   * drawList가 재구성되면 참조가 달라져 게이트가 풀리고 전체 페인트가 재실행된다.
+   */
+  private _lastDrawList: ParagraphDrawList | null = null;
+
+  /** 마지막 페인트의 캔버스 상태 키 (backingW x backingH @dpr). */
+  private _lastPaintKey: string | null = null;
+
   /** 히트 가능 여부 — 인터랙션 레이어 계약(EDITING_TEXT.md §5.0)에서 소유자가 설정한다. */
   private _pointerEvents: 'auto' | 'none' = 'auto';
 
@@ -375,21 +385,52 @@ export class LayoutCanvasElement extends HTMLElement {
       return;
     }
 
+    // paint 스킵 게이트 (⑦ 스레드 편집 실측 — 하류 시프트 후 배치 출력이 불변인
+    // 프레임까지 매 키 3.6~5.9ms fill을 재실행했다). 배치 입력 해시·DPR·캔버스
+    // 크기가 마지막 페인트와 불변이면 fill 결과가 비트맵 재현으로 동일하므로
+    // clear+fill 전체를 생략한다 — a11y 텍스트는 drawList가 이미 갱신된 후
+    // 값 비교 게이트가 소유한다(아래). 폰트/색상은 runStyleRef 페인트 시점 해석
+    // (§3.2)이므로 stale 해시 히트가 페인트를 오염시키지 않는다 — 폰트는
+    // _fontsReadyFor가 통과한 상태라 해시 키(fontName) 이상 동작이 없고, 색상은
+    // name → hex 치환이 ColorRegistry 단일 소스라 해시(fontName 커밋)와 무관하게
+    // 동일 결과가 보장된다.
+    const dprKey = `${backingW}x${backingH}@${dpr}`;
+    const drawList = engine.drawList;
+
+    // 뷰포트 교차 게이트 (⑦ 레버 3 — 제품 결정): 화면에 표시되지 않는 캔버스의
+    // fill은 시각 효과가 없다 (실측: 뷰포트 밖 11/12 프레임의 alpha 해시 불변 —
+    // 밖 프레임의 fill이 낭비). a11y 텍스트는 밖에서도 갱신해 접근성·히트테스트
+    // 정합을 유지하고 fill만 생략한다. 재노출 판정은 이후 paint 호출마다 rect
+    // 읽기로 재판정한다 — 별도 IntersectionObserver가 불필요하다. 밖에서 fill을
+    // 생략한 상태로 안으로 들어오면 참조/키가 불변이라 스킵 게이트가 차단하므로,
+    // **뷰포트 상태 전환은 스킵 게이트를 통과하는 경로로 별도 기록**한다.
+    const viewportRect = this._canvas.getBoundingClientRect();
+    const inViewport = viewportRect.bottom > 0 && viewportRect.right > 0
+      && viewportRect.top < (window.innerHeight ?? 0)
+      && viewportRect.left < (window.innerWidth ?? 0);
+    const a11yText = drawList.chars.map(c => c.char).join('');
+    if (a11yText !== this._a11yTextValue) {
+      this._a11yTextValue = a11yText;
+      this._a11yText.textContent = a11yText;
+    }
+    if (!inViewport) {
+      // 밖 상태 기록 — 재노출 시 이 키 변화가 스킵 게이트를 통과시킨다.
+      this._lastPaintKey = 'offscreen:' + dprKey;
+      this._lastDrawList = drawList;
+      return;
+    }
+    if (this._lastPaintKey === dprKey && this._lastDrawList === drawList) {
+      return;
+    }
+    this._lastPaintKey = dprKey;
+    this._lastDrawList = drawList;
+
     const ctx = this._canvas.getContext('2d');
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, widthLocalPx, heightLocalPx);
     ctx.textBaseline = 'alphabetic';
 
-    const drawList = engine.drawList;
-    // a11y 레이어 갱신 — visible 텍스트 1회 조립 (§7). 값이 이전과 같으면
-    // textContent 재할당을 생략한다 — 재할당은 텍스트 노드 제거+삽입으로
-    // 레이아웃 트리를 dirty시켜 문서 전체 Layout을 유발한다 (⑤ 병목).
-    const a11yText = drawList.chars.map(c => c.char).join('');
-    if (a11yText !== this._a11yTextValue) {
-      this._a11yTextValue = a11yText;
-      this._a11yText.textContent = a11yText;
-    }
 
     // drawList 좌표계: lineLeftMm은 문단 컨텐츠 좌측 기준(0 = 부모 박스 좌측),
     // canvas는 bleed만큼 좌측으로 확장했으므로 paint x = (bleed + lineLeft + charOffset) × ppm.
