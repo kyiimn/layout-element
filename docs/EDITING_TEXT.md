@@ -2335,6 +2335,19 @@ _taResyncAfterWindowChange`)이 textarea 접근의 전체 표면이다 — 컨�
    이관(f2, 커서 1098 유지) — story '카가-나타파하' 무손상. 라인 중간(잔여 충분) 시작
    시 이관 없이 동일 정합. 검증: `verify-virtualization.mjs` K8 (4항목 — 커밋 커서/
    이관 정착/story 무손상/조합 해제).
+- **Tab 이관 스레드 프레임 커서 (결함 E, 2026-10-03)**: `navigateByTab`의
+  `focusParagraph(옵션 없음)`가 처음 만들어지는 스레드 프레임 컨트롤러의 기본 커서
+  0으로 진입했다 — 스레드 프레임의 0은 자기 coverage `[contentFrom, ...)` 밖 체인
+  시작점이다 — 그 상태 타이핑이 (a) 삽입이 첫 체인 시작 위치에 씌워지고 (b) 커밋
+  흐름의 이관이 커서를 다른 체인으로 보냈다 — 사용자 보고 "탭으로 다음 paragraph에
+  가서 타이핑을 쭉 하면 커서가 첫 스레드로 넘어감" (실측: vpage-0 커서 500 → Tab →
+  vpage-1 커서 0 — 텍스트 편집(커서 0)이 첫 체인의 맨 앞에 씌워짐). 수정:
+  `navigateByTab`의 텍스트 모드 이관은 타깃 프레임이 `isThreadFrame`이면
+  `cursorOffset = model.contentFrom`(자기 첫 글자 앞 — coverage 시작)을 지정한다 —
+  비-스레드 문단은 기존 동작(커서 지정 없음) 불변. 검증: Tab 이관 후 타이핑 5키 →
+  삽입이 f2 첫 위치(1095)에 정착(커서 1096→1100 단조), 길게 타이핑(300키 × 3속도
+  변형)도 체인 내 흐름 — 다른 체인 무영향. `verify-virtualization.mjs` K9 (3항목 —
+  타깃 coverage 시작 커서/자기 프레임 첫 위치 삽입/정착·정합).
 - 붙여넣기/선택 삭제/엔터/탭 등 구조 편집은 model을 먼저 갱신하고 `_taResyncAfterWindowChange()`로
   window 뷰를 재구성한다 — textarea 절대 조각 조립 코드는 제거됐다.
 - 교차 선택(thread selection): textarea는 단일 프레임 뷰라 **window 밖 부분을 표현할 수
