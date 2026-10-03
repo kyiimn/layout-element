@@ -658,6 +658,203 @@ const r = await page.evaluate(async () => {
     composingCleared: k6.composingCleared,
   };
   out.K6 = { ...k6Verdict, detail: k6 };
+
+  // ── K7. 조합 중 기호 키 — 커서 역주행/기호 앞삽입 방지 (결함 D 회귀 방어) ──
+  // tail 프레임(tframe-1) 커버리지 끝에서 조합을 커버리지 밖으로 성장시키고
+  // 기호 키로 조합을 확정한다. 실 브라우저(Chromium)의 조합 중 기호 keydown은
+  // compositionend(조합 확정) → input(기호) 시퀀스를 유발한다 — 조합이 프레임
+  // 배치 window 밖으로 성장하면 ta.value(window 슬라이스 ⑥ 계약)에 조합
+  // 문자열이 없어 구 계약의 composedLength(ta 기반) = 0 → 커서가 조합 시작
+  // 위치로 역주행 + 기호가 조합 앞에 삽입("자차카-가간갈...") + 체인 재배치의
+  // 이관이 어긋난 커서로 발화했다 (사용자 보고 "조합 중 기호키 → 커서가 다음
+  // 스레드로 넘어감"). 계약: 커밋 커서 = 조합 끝, 기호는 조합 뒤("...곡-"),
+  // model 무손상.
+  const docK7 = document.createElement('x-layout-page');
+  document.body.appendChild(docK7);
+  docK7.data = {
+    width: 190, height: 400, columns: 1, gap: 0,
+    paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
+    threads: [{ id: 'kt7', paragraphIds: ['kf7-0', 'kf7-1'], content: kStory }],
+    children: [
+      { type: 'box', id: 'kb7-0', position: 'absolute', left: 10, top: 0, width: 170, height: 100,
+        children: { type: 'paragraph', id: 'kf7-0', content: kStory, paragraphStyle: {}, textStyle: {} } },
+      { type: 'box', id: 'kb7-1', position: 'absolute', left: 10, top: 115, width: 170, height: 100,
+        children: { type: 'paragraph', id: 'kf7-1', content: '', paragraphStyle: {}, textStyle: {} } },
+    ],
+  };
+  await docK7.render();
+  await sleep(300);
+  for (const p of docK7.querySelectorAll('x-layout-paragraph')) { p.renderMode = 'dom'; p.flushRender(); }
+  await sleep(300);
+  const emK7 = docK7.editManager;
+  emK7.textEditMode = true;
+  let k7HeadP = null;
+  for (const b of docK7.querySelectorAll('x-layout-box')) { if (b.id === 'kb7-0') { k7HeadP = b.querySelector('x-layout-paragraph'); break; } }
+  k7HeadP.editableText = true;
+  await sleep(150);
+  emK7.focusParagraph(k7HeadP);
+  await sleep(250);
+  const ctrl7 = emK7._focusedController;
+  await sleep(150);
+  const covEnd7 = docK7.engine.findEngineById('kf7-0').contentFrom + docK7.engine.findEngineById('kf7-0').visibleChars;
+  ctrl7.setCursor({ textOffset: covEnd7 });
+  ctrl7._cursorModel.bias = 'end';
+  await sleep(150);
+  const K7_ACC = '가간갈감개게고곡';
+  const k7 = await (async () => {
+    const ta7 = ctrl7._textarea;
+    const winStart7 = ctrl7._taWindowStart();
+    const startAbs7 = ctrl7._cursorModel.offset;
+    const startL7 = startAbs7 - winStart7;
+    const prePlain7 = docK7.engine.findEngineById('kf7-0').extractData.content;
+    const preStory7 = (() => { const c = docK7.engine.data.threads?.[0]?.content; return Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('') : String(c); })();
+    // 조합 8음절 성장 — 커버리지(covEnd7) 밖으로
+    ta7.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    let acc = '';
+    let trackCompLen = 0;
+    for (const s of K7_ACC.match(/.{2}/g)) {
+      acc += s;
+      const prevLen = ctrl7._compositionData?.length ?? 0;
+      ta7.value = ta7.value.slice(0, startL7) + acc + ta7.value.slice(startL7 + prevLen);
+      ta7.setSelectionRange(startL7 + acc.length, startL7 + acc.length);
+      ta7.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: acc }));
+      ta7.dispatchEvent(new InputEvent('input', { bubbles: true, data: acc, isComposing: true }));
+      await sleep(60);
+      trackCompLen = ctrl7._compositionData?.length ?? 0;
+    }
+    // compositionend(조합 확정) — 커서가 조합 끝(startAbs7 + 8)을 유지하는가
+    ta7.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: K7_ACC }));
+    const cursorAfterEnd = ctrl7._cursorModel.offset;
+    // 커밋 후 이관 정착 — 조합이 f1(kf7-0) 커버리지를 벗어나 성장(8자)했으므로
+    // 커밋의 체인 재배치 후 소유 프레임(kf7-1)으로 이관되어야 한다 (이관 검사
+    // 누락 결함 — 이전에 이관 검사가 _commitPendingInput(input 경로)에만
+    // 존재해 조합 커밋의 이관이 다음 키(기호 삽입) 순간으로 밀렸다 — 사용자
+    // 보고 "조합 중 기호키 → 커서가 다음 스레드로 넘어감"). 최종 focused가
+    // tail 프레임(kf7-1)인지 커밋 직후에 판정한다 (기호 삽입 이전의 상태
+    // 확정 — 최종 상태에서는 기호 input도 커밋하므로 구분 불가).
+    await sleep(500);
+    const focusedAfterCommit7 = emK7.focusedParagraph?.id ?? null;
+    // 기호 삽입 input (Chromium: 조합 확정 직후 기호 삽입 — ta selection 위치)
+    ta7.value = ta7.value.slice(0, startL7 + acc.length) + '-' + ta7.value.slice(startL7 + acc.length);
+    ta7.setSelectionRange(startL7 + acc.length + 1, startL7 + acc.length + 1);
+    ta7.dispatchEvent(new InputEvent('input', { bubbles: true, data: '-', isComposing: false }));
+    await sleep(600);
+    const postStory7 = (() => { const c = docK7.engine.data.threads?.[0]?.content; return Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('') : String(c); })();
+    const base7 = preStory7.slice(0, startAbs7) + K7_ACC + '-' + preStory7.slice(startAbs7);
+    return {
+      cursorAfterEnd,
+      cursorComposed: cursorAfterEnd === startAbs7 + K7_ACC.length,
+      focusedIdAfterCommit: focusedAfterCommit7,
+      trackCompLen,
+      symbolTrailing: postStory7 === base7,
+      postTail: postStory7.slice(startAbs7 - 4, startAbs7 + K7_ACC.length + 3),
+      preTail: prePlain7?.slice?.(-10) ?? '',
+      focusedId: emK7.focusedParagraph?.id ?? null,
+      offsetAfter: ctrl7._cursorModel.offset,
+      composingCleared: !ctrl7._isComposing,
+    };
+  })();
+  const k7Verdict = {
+    // 커밋 커서 = 조합 끝 (역주행 금지 — 핵심 계약)
+    cursorAtCompositionEnd: k7.cursorComposed === true,
+    // 조합 커밋(기호 이전)의 이관 정착 — 커서가 f1 커버리지 밖 성장이었으므로
+    // 소유(tail) 프레임으로
+    transferredAtCommit: k7.focusedIdAfterCommit === 'kf7-1',
+    // 기호가 조합 뒤에 삽입 ("...곡-") — 앞삽입("-가간") 금지
+    symbolAfterComposition: k7.symbolTrailing === true,
+    // 조합 해제 + 최종 커서 정착
+    composingCleared: k7.composingCleared === true,
+  };
+  out.K7 = { ...k7Verdict, detail: k7, covEnd: covEnd7 };
+
+  // ── K8. 흡수형 IME 기호 — 조합에 기호가 포함된 성장 후 커밋 (결함 D ② 회귀 방어) ──
+  // Linux ibus-hangul 계열 시스템 IME는 조합 중 기호 keydown을 **조합에 흡수**한다
+  // (확정 없이) — compositionupdate('가') → ('가-') → compositionend('가-') 시퀀스.
+  // 이 흐름에서도 (1) 커밋 커서 = 조합 끝(수정 1 — max 병합) (2) coverage 밖 성장이면
+  // 커밋 시점 이관 검사 발화(수정 2) (3) story 무손상이 성립해야 한다.
+  const docK8 = document.createElement('x-layout-page');
+  document.body.appendChild(docK8);
+  docK8.data = {
+    width: 190, height: 400, columns: 1, gap: 0,
+    paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
+    threads: [{ id: 'kt8', paragraphIds: ['kf8-0', 'kf8-1'], content: kStory }],
+    children: [
+      { type: 'box', id: 'kb8-0', position: 'absolute', left: 10, top: 0, width: 170, height: 100,
+        children: { type: 'paragraph', id: 'kf8-0', content: kStory, paragraphStyle: {}, textStyle: {} } },
+      { type: 'box', id: 'kb8-1', position: 'absolute', left: 10, top: 115, width: 170, height: 100,
+        children: { type: 'paragraph', id: 'kf8-1', content: '', paragraphStyle: {}, textStyle: {} } },
+    ],
+  };
+  await docK8.render();
+  await sleep(300);
+  for (const p of docK8.querySelectorAll('x-layout-paragraph')) { p.renderMode = 'dom'; p.flushRender(); }
+  await sleep(300);
+  const emK8 = docK8.editManager;
+  emK8.textEditMode = true;
+  let k8HeadP = null;
+  for (const b of docK8.querySelectorAll('x-layout-box')) { if (b.id === 'kb8-0') { k8HeadP = b.querySelector('x-layout-paragraph'); break; } }
+  k8HeadP.editableText = true;
+  await sleep(150);
+  emK8.focusParagraph(k8HeadP);
+  await sleep(250);
+  const ctrl8 = emK8._focusedController;
+  await sleep(150);
+  const covEnd8 = docK8.engine.findEngineById('kf8-0').contentFrom + docK8.engine.findEngineById('kf8-0').visibleChars;
+  ctrl8.setCursor({ textOffset: covEnd8 });
+  ctrl8._cursorModel.bias = 'end';
+  await sleep(150);
+  const K8_ACC = '가-나';
+  const k8 = await (async () => {
+    const ta8 = ctrl8._textarea;
+    const winStart8 = ctrl8._taWindowStart();
+    const startAbs8 = ctrl8._cursorModel.offset;
+    const startL8 = startAbs8 - winStart8;
+    const preStory8 = (() => { const c = docK8.engine.data.threads?.[0]?.content; return Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('') : String(c); })();
+    // 흡수형 시퀀스: 조합 '가' → 기호 흡수('가-') → 성장('가-나') — 각 단계
+    // compositionupdate + input(isComposing=true), 실사용 속도(280ms — rAF 커밋 흐름)
+    ta8.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    let acc = '';
+    let prevLen = 0;
+    for (const step of ['가', '가-', '가-나']) {
+      acc = step;
+      ta8.value = ta8.value.slice(0, startL8) + acc + ta8.value.slice(startL8 + prevLen);
+      ta8.setSelectionRange(startL8 + acc.length, startL8 + acc.length);
+      ta8.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: acc }));
+      ta8.dispatchEvent(new InputEvent('input', { bubbles: true, data: acc, isComposing: true }));
+      prevLen = acc.length;
+      await sleep(280);
+    }
+    ta8.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: K8_ACC }));
+    const cursorAfterEnd8 = ctrl8._cursorModel.offset;
+    await sleep(500);
+    const focusedAfterCommit8 = emK8.focusedParagraph?.id ?? null;
+    await sleep(400);
+    const postStory8 = (() => { const c = docK8.engine.data.threads?.[0]?.content; return Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('') : String(c); })();
+    const base8 = preStory8.slice(0, startAbs8) + K8_ACC + preStory8.slice(startAbs8);
+    return {
+      cursorAfterEnd8,
+      cursorComposed: cursorAfterEnd8 === startAbs8 + K8_ACC.length,
+      focusedIdAfterCommit: focusedAfterCommit8,
+      storyIntact: postStory8 === base8,
+      postTail: postStory8.slice(startAbs8 - 4, startAbs8 + K8_ACC.length + 2),
+      offsetAfter: ctrl8._cursorModel.offset,
+      composingCleared: !ctrl8._isComposing,
+    };
+  })();
+  const k8Verdict = {
+    // 커밋 커서 = 조합 끝(기호 포함) — 흡수형 흐름에서도 역주행 금지
+    cursorAtCompositionEnd: k8.cursorComposed === true,
+    // coverage 밖 성장(가-나 3자) 커밋 → 소유(tail) 프레임 이관 (수정 2 계약)
+    transferredAtCommit: k8.focusedIdAfterCommit === 'kf8-1',
+    // story 무손상 — 흡수형 흐름의 유실 방어
+    storyIntact: k8.storyIntact === true,
+    composingCleared: k8.composingCleared === true,
+  };
+  out.K8 = { ...k8Verdict, detail: k8, covEnd: covEnd8 };
+  emK8.blurParagraph();
+  docK8.remove();
+  emK7.blurParagraph();
+  docK7.remove();
   emK6.blurParagraph();
   docK6.remove();
   emT.blurParagraph();
@@ -895,6 +1092,16 @@ const k6d = r.K6?.detail;
 check('K6. 라인 중간 조합: 조합 중 단조 증가 (+5)', r.K6?.composeMonotonic === true, `trackLen=${k6d?.trackLen} exp=1545`);
 check('K6. 라인 중간 조합: 커밋 정확 1회 삽입 (결함 C 방지)', r.K6?.commitExact === true, `committedLen=${k6d?.committedLen} insertedExact=${k6d?.insertedExact}`);
 check('K6. 라인 중간 조합: 커서 정착 + 조합 해제', r.K6?.cursorSettled === true && r.K6?.composingCleared === true, `cursor=${k6d?.cursor}`);
+const k7d = r.K7?.detail;
+check('K7. 조합 중 기호: 커밋 커서 = 조합 끝 (역주행 금지)', r.K7?.cursorAtCompositionEnd === true, `cursorAfterEnd=${k7d?.cursorAfterEnd} exp=${k7d ? -1 : '?'} start+8`);
+check('K7. 조합 중 기호: 커밋(기호 이전)의 이관 정착 — 소유(tail) 프레임', r.K7?.transferredAtCommit === true, `focusedAfterCommit=${k7d?.focusedIdAfterCommit}`);
+check('K7. 조합 중 기호: 기호가 조합 뒤 삽입 (앞삽입 금지)', r.K7?.symbolAfterComposition === true, `tail=${k7d?.postTail}`);
+check('K7. 조합 중 기호: 조합 해제', r.K7?.composingCleared === true, `offsetAfter=${k7d?.offsetAfter}`);
+const k8d = r.K8?.detail;
+check('K8. 흡수형 IME: 커밋 커서 = 조합 끝 (기호 포함)', r.K8?.cursorAtCompositionEnd === true, `cursorAfterEnd=${k8d?.cursorAfterEnd8}`);
+check('K8. 흡수형 IME: 커밋 이관 정착 — 소유(tail) 프레임', r.K8?.transferredAtCommit === true, `focusedAfterCommit=${k8d?.focusedIdAfterCommit}`);
+check('K8. 흡수형 IME: story 무손상', r.K8?.storyIntact === true, `tail=${k8d?.postTail}`);
+check('K8. 흡수형 IME: 조합 해제', r.K8?.composingCleared === true, `offsetAfter=${k8d?.offsetAfter}`);
 check('H. 오버랩 기준선: 교차 라인 파트 분할 + 정합', r.H.H1.split === true && r.H.H1.match === true);
 check('H. 핵심: 분리 상태 재계산도 회피 유지 + 정합', r.H.H2.split === true && r.H.H2.match === true && r.H.H2.engines === 2);
 check('H. 핵심: 가시 글자 이미지 rect 침범 0', r.H.H3.checked > 0 && r.H.H3.inside === 0, `checked=${r.H.H3.checked}`);
