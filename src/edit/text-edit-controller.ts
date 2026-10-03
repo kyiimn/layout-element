@@ -215,7 +215,12 @@ export class TextEditController {
             // (업데이트 경로와 동일 불변식), 여기서는 커서 offset만 확정한다.
             const winStart = this._taWindowStart();
             const after = this._textarea.value;
-            const composedLength = after.length - this._compositionBeforeContent.slice(winStart, this._taWindowEnd()).length;
+            // 조합 길이 이중 소스 병합 — _onCompositionEnd와 동일 계약 (ta가
+            // window 밖 조합 성장을 소유하지 못하면 ta 기반 diff가 0/축소값을
+            // 반환해 커서 역주행 — update 경로의 _compositionData.length가
+            // 진짜 조합 길이).
+            const taComposed = after.length - this._compositionBeforeContent.slice(winStart, this._taWindowEnd()).length;
+            const composedLength = Math.max(this._compositionData.length, taComposed);
             this._cursorModel.offset = this._compositionStartOffset + composedLength;
             this._cursorModel.bias = 'start';
     if (this._debounceTimer !== null) {
@@ -957,7 +962,9 @@ export class TextEditController {
         // 조합 중 model.textContent는 이미 업데이트 경로가 반영한 상태다).
         const winStart = this._taWindowStart();
         const after = this._textarea.value;
-        const composedLength = after.length - this._compositionBeforeContent.slice(winStart, this._taWindowEnd()).length;
+        // 조합 길이 이중 소스 병합 — visibilitychange 경로와 동일 계약.
+        const taComposed = after.length - this._compositionBeforeContent.slice(winStart, this._taWindowEnd()).length;
+        const composedLength = Math.max(this._compositionData.length, taComposed);
         this._cursorModel.offset = this._compositionStartOffset + composedLength;
             this._cursorModel.bias = 'start';
     if (this._debounceTimer !== null) {
@@ -1829,6 +1836,12 @@ export class TextEditController {
    * @throws 없음
    */
   private _taSetWindowText(windowText: string): void {
+    // 값 대입이 Blink 편집 컨트롤의 내부 트리를 갱신한다 — window 크기(4.5k자)
+    // 로 ⑥에서 강등된 이후의 잔여 비용이다 (실측: input 직후 rect 읽기 6.7ms —
+    // docs/TEXT_EDIT_PERF.md §8.0-⑦). setRangeText 국소 치환(L1-A)은 9% 완화에
+    // 그쳤다 — Blink의 diff 갱신도 트리 dirty를 동일하게 만든다 (실측 반증).
+    // 레이아웃 dirty 소진은 커밋 구간의 정상 레이아웃이라 배칭으로 제거 불가
+    // — 레버 1 종결.
     this._textarea.value = windowText;
   }
 
@@ -1963,6 +1976,32 @@ export class TextEditController {
         this._scheduleCursorSelectionUpdate();
       }
       this._debouncedRender();
+      return;
+    }
+
+    // window 밖 조합 삽입 방어 (결함 D 2차 — K7 재현): 조합이 프레임 배치
+    // window 밖으로 성장하면 ta.value(⑥ 계약 — ta는 window 내용만 소유)에
+    // 조합 문자열이 없고, Chromium의 조합 확정 후 기호 input이 ta의 클램프된
+    // selection 위치(beforeWin 기준)에서 diff로 해석되어 **기호가 조합 확정
+    // 문자열 앞에 삽입**된다 (사용자 보고 "조합 중 기호키 → 커서가 다음
+    // 스레드로 넘어감"의 삽입 결함). 판정: 커서(window 로컬)가 ta.value
+    // 길이보다 크면 커서가 ta 소유 범위 밖 — ta 기반 diff(beforeWin→after)를
+    // 신뢰할 수 없다 — 커서 모델(model 진실, 조합 끝)을 삽입점으로 한다.
+    const outOfWindow = cursorWin > this._taGetValue().length;
+    if (outOfWindow) {
+      const insertedRaw = event.data ?? '';
+      if (insertedRaw.length > 0) {
+        // 커서 모델은 글자 사이 경계를 가리킨다 — 삽입점 = 커서 위치 그대로
+        // (ta.selection 기반 관행의 -1 보정 불요 — 실측: 커밋 후 커서 1119=
+        // 조합 끝 경계, 삽입점도 1119여야 "...곡-" — -1이면 "고-곡").
+        const spliceAtAbs = this._cursorModel.offset;
+        this._cursorModel.offset = spliceAtAbs + insertedRaw.length;
+        this._cursorModel.bias = this._typingBoundaryBias(this._cursorModel.offset);
+        model.textContent = insertTextIntoInline(model.textContent, spliceAtAbs, insertedRaw, this._pendingNextStyle);
+        this._runMap = runMapFromContent(model.textContent);
+        this._debouncedRender();
+        this._emitStyleChange();
+      }
       return;
     }
 
@@ -2143,6 +2182,9 @@ export class TextEditController {
   }
 
   private _onCompositionEnd(_event: CompositionEvent): void {
+    // update 경로가 기록한 조합 길이 — 아래에서 _compositionData 클리어 전에
+    // 캡처한다 (커서 계산의 이중 소스 중 하나 — 하단 주석 참조).
+    const compositionEndLength = this._compositionData.length;
     this._isComposing = false;
     this._compositionData = "";
 
@@ -2184,6 +2226,22 @@ export class TextEditController {
     const rawAfter = this._taGetValue();
     const after = rawAfter.slice(0, windowLen);
     const composedLength = after.length - beforeWin.length;
+    // 조합 길이의 이중 소스 병합 (실측: virtualization 데모 coverage 끝 조합
+    // 중 기호 키 — 첫 정식 재현, 2026-10-03): 조합이 프레임 배치 window 밖으로
+    // 성장하면 ta.value(window 슬라이스 ⑥ 계약)에 조합 문자열이 **없어**
+    // composedLength = 0 — 커서가 조합 시작 위치로 역주행하고, 직후 기호
+    // input(브라우저의 조합 확정 후 삽입)이 역주행 커서에 붙어 **기호가 조합
+    // 확정 문자열 앞에 삽입**되며, 그 상태의 체인 재배치가 커서를 다음
+    // 프레임으로 이관시킨다 (사용자 보고 "조합 중 기호키 → 커서가 다음
+    // 스레드로 넘어감"). 조합 길이의 진단 소스는 update 경로
+    // (_onCompositionUpdate가 매 음절 _compositionData에 기록하고 커서를
+    // start + data.length로 세팅)다 — ta 기반 composedLength는 ta가 model보다
+    // 앞선 케이스(브라우저가 최종 치환을 먼저 반영)에서만 크고, ta가 window
+    // 밖 성장을 소유하지 못하는 결함 케이스에서는 작다 — max가 양방향에서
+    // 정확한 조합 끝을 반환한다. 함수 첫 줄에서 클리어 전 캡처한
+    // `compositionEndLength`를 사용한다 (클리어 후에는 항상 0).
+    const compositionBasedLength = compositionEndLength;
+    const composedEndLength = Math.max(compositionBasedLength, composedLength);
     const modelWin = model.plainText.slice(winStart, winEnd);
 
     if (after !== modelWin && after !== beforeWin) {
@@ -2200,7 +2258,7 @@ export class TextEditController {
       this._runMap = runMapFromContent(model.textContent);
     }
 
-    this._cursorModel.offset = startOffset + composedLength;
+    this._cursorModel.offset = startOffset + composedEndLength;
     this._cursorModel.bias = 'start';
 
     model.caretHint = this._cursorModel.offset;
@@ -2212,6 +2270,21 @@ export class TextEditController {
     this._emitStyleChange();
     this._manager._notifyTextChange(this);
     this._manager._notifyCursorMove(this);
+    // 조합 커밋의 체인 재배치 후 이관 검사 (결정 실측, 2026-10-03): 이관 검사는
+    // `_commitPendingInput`(input 경로)에만 존재했다 — 조합 커밋(이 경로)은
+    // flushRender + notify 후 이관 검사를 발화하지 않아, 조합만으로 f1이
+    // 넘쳐 커서가 다음 프레임 coverage에 들어가도 이관 없이 f1의 '밖 커서'로
+    // 방치되고, 그 **다음 키(기호 삽입 input)의 커밋이 이관 검사를 대신
+    // 발화**한다 — 사용자 보고 "조합 중 기호키 → 커서가 다음 스레드로
+    // 넘어감" (실측 A/B 대조: 조합만 확정 — f1 유지, 조합+기호 —
+    // CE 후 기호 input의 커밋에서 이관). `_commitPendingInput`과 동일 계약:
+    // flush가 예약한 체인 재배치(queueMicrotask) 뒤에 소유 프레임 이관.
+    if (model.isThreadFrame) {
+      queueMicrotask(() => {
+        if (!this._isFocused) return;
+        this._transferCursorAcrossThreadBoundary();
+      });
+    }
   }
 
   private _resetCompositionState(): void {
