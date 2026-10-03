@@ -20,6 +20,7 @@
   - [2.8 EditCoordinateMapper 매핑 캐시](#28-editcoordinatemapper-매핑-캐시)
   - [2.9 테이블 border edge 캐시](#29-테이블-border-edge-캐시-_borderedgemap)
   - [2.10 drawList 캐시](#210-drawlist-캐시-_drawlistcache--canvas-렌더-경로)
+  - [2.11 캐시 키 필수 체크리스트 — 입력 필드 전수 대조 (결함 방지 규칙)](#211-캐시-키-필수-체크리스트--입력-필드-전수-대조-결함-방지-규칙)
 - [3. 렌더링 최적화 전략](#3-렌더링-최적화-전략)
   - [3.1 Span 스타일 스킵 조건](#31-span-스타일-스킵-조건-_skipspanstyleifunchanged)
   - [3.2 queueMicrotask 배치 렌더링](#32-queuemicrotask-배치-렌더링-schedulerender)
@@ -230,6 +231,72 @@
 | 소비처    | `ParagraphEngine.drawList` 게터 → `x-layout-canvas.paint()`              |
 
 canvas 렌더 모드(기본)의 문단이 매 프레임 드로잉 명령 목록을 재구축하지 않도록 하는 해시 게이트 캐시다. 해시 불변이면 O(1) 재사용, 변화 시 `buildParagraphDrawList(engine)`(`src/engine/paragraph-canvas.ts` — printPostData와 동일 워크)로 재구성한다. 명령은 굵기/색상을 내장하지 않고 live `inlineStyle` 참조(`runStyleRef`)만 보유하므로, 해시 무영향 스타일(굵기/색상) 주입에서 캐시가 stale 히트해도 **페인트가 항상 현재 스타일을 해석**한다 — stale 페인트가 구조적으로 불가능하다 (TEXT_ENGINE.md §28.2). `_dirty`(개별 setter 미커밋)면 `DirtyPendingError`를 throw한다. 무효화는 `_layoutCache`와 동일 지점(`resetIncrementalState`/`data` setter)에서 수행된다.
+
+### 2.11 캐시 키 필수 체크리스트 — 입력 필드 전수 대조 (결함 방지 규칙)
+
+> 도입: 2026-10-03. 캐시를 추가할 때마다 키에 배치 출력에 영향 주는 입력이 하나씩
+> 빠지는 결함이 반복되었다(실측: 문단 기본 fontFamily가 `_computeLayoutInputHash`/
+> `_computePrefixHash` 양쪽에서 누락 — 폰트 교체가 재래핑 0회 → stale 폰트 배치,
+> TEXT_EDIT_PERF.md §8.0-⑨). 이 장은 **새 캐시 추가 시 반드시 통과할 체크리스트**와
+> 현재 전 캐시의 키 구성 전수 대조표를 소유한다.
+
+#### A. 새 캐시 추가 시 체크리스트 (작성 순서)
+
+1. **출력을 결정하는 전체 입력 나열** — 이 캐시의 값(출력)이 무엇으로 결정되는지
+   코드가 아닌 **시맨틱**으로 나열한다. 결정자 1개라도 키에서 누락되면 stale 히트.
+2. **입력 → 해시 키 대조** — 나열한 입력 전부가 키에 있나:
+   - **폭 영향 필드**(글자 폭을 바꾸는 것) = fontFamily/fontSize/letterSpacing/
+     widthRatio/spaceRatio/wordWrap — **전부 키에 필수** (폰트 교체가 재래핑을
+     유발하지 않으면 stale 배치).
+   - **폭 무영향 필드**(fontWeight/color/underline/breakline/outline) = 키에서
+     **의도적으로 제외** — 스타일만 바꾼 주입에서 캐시 히트(재래핑 생략)이 계약.
+     단, 소비처가 그 값을 해석하는 캐시(DOM span 스타일/canvas 페인트)는
+     **live 참조(runStyleRef)**여야 아니면 값 비교 게이트가 필요하다 — 캐시에
+     bake하면 stale 렌더.
+   - **구조 입력** — columnWidths/gaps/parentHeight/(parentAbsRect 중 absLeft/
+     absTop은 배치 출력이 로컬 좌표계면 무영향 — 출력에 절대 좌표가 bake되면 필수).
+   - **특수 문자 처리 분기** — 탭(`\t`: 폭 0/우측밀기 세그먼트), 공백(strip
+     규칙), 걸침 부호(hangs), 조이터(`.`/`,` 워드 소속) — 이 처리는 입력 필드가
+     아니라 **문자에 대한 분기**다 — 키에는 영향이 없고, 분기의 입력(예:
+     firstOfBlock strip 조건)이 **라인 데이터에 기록**되므로 라인 단위 캐시는
+     라인 데이터 동등 비교가 분기 입력을 전부 비교해야 한다.
+3. **캐시 소각 지점** — 위 입력 중 **하나라도 쓰이는 setter/메서드** 전부에서
+   캐시가 소각(또는 dirty)되는가. 해시 히트 판정은 setter 소각을 대체한다.
+4. **히트 경로의 복원 완전성** — 히트 시 재구성 경로가 채우는 **모든 파생 상태**
+   (columnContents/overflow/overflowContentFrom/tailClampFrom/walk 캐시)가
+   복원되는가 — 누락 시 히트 경로에서만 결함(재현이 어려움).
+5. **동등 판정의 기준 재배열** — 재래핑이 항상 **새 객체**를 만들면 참조 비교는
+   무효 — 값 비교(GC-free)로. 재사용 캐시가 **인덱스/구간 경계**를 기록하면
+   경계는 **새 배열 기준**으로 기록(이전 배열 인덱스 재기록 금지 — 실측:
+   lineSpans 이전 인덱스 재기록 → paint slice 어긋남 → 글자 겹침, §8.0-⑧-a).
+6. **A/B 실측 의무** — 캐시 튜닝(키 추가/게이트 유형 변경) 후 (a) 정합 전수
+   (b) 재래핑 카운터(wraps) (c) trace 작업량 — 3종 실측. 스킵 게이트가
+   **판정 경로 자체를 바꾸는 유형**(상태 유지형)은 preserve율 관측 필수 (교훈 12).
+
+#### B. 현재 전 캐시 키 구성 전수 대조표
+
+| 캐시 | 키 | 포함 필드 | 의도적 제외 (폭 무영향) |
+|---|---|---|---|
+| `_layoutCache` (skeleton 배치) | `_computeLayoutInputHash` | textContent digest(digest는 per-run s:에 fontFamily/fontSize/fontStyle/letterSpacing/widthRatio/spaceRatio), overlay 키(abs 포함), cw/g/lh/lg/lgm/wr/ls/sr/fs/**ffn**/ph/ta/va/in/hp/ww + 조건부 tf/tc | fontWeight/color/장식(무영향) |
+| `_prefixCache` (프리픽스) | `_computePrefixHash` → computePrefixHashKey | pt(캐럿 이전 plain 슬라이스 + per-run s:), overlayKeys, cw/g/lh/lg/lgm/wr/ls/sr/fs/**ffn**/ph/ta/va/in/hp/ww/tf/tc | 동일 |
+| `_drawListCache` (canvas 명령) | `_computeLayoutInputHash` 동일 | 동일 해시 + lineSpans 라인 동등(`lineEquals` — parts/content/charOffsets/inlineStyles/hangs/decorationRects 값 비교) | paint가 runStyleRef 시점 해석이라 굵기/색상 bake 불요 |
+| `_charWidthCache` (글자 폭 LRU) | `char\|fontName\|fontSize` | 글자/폰트/크기 | — (폰트 메트릭은 이 3개로 결정) |
+| `_charOuterStyleCache` (외부 span 스타일) | `char\|widthRatio\|letterSpacing\|spaceRatio\|fontSize\|lineMaxFontSize\|fontName` | + 라인 maxFs(하단 앵커) | color/장식은 별도 소비 |
+| `_charFlatStyleTextCache`/`TopCache` | `char\|wr\|lsEm\|sr\|fs\|lmfs\|fontName\|outline` | + outline | fontWeight/color(color는 별도 결합) |
+| `_parsedContentsCache`/`_plainTextCache`/WeakMap 3종 | **소스 참조** (WeakMap/참조 동등) | 파서가 런을 새 객체로 생성하므로 참조 키 안전 | — |
+| `_cursorLineWalkCache` | 배치 사이클 시작마다 소각(A-9) | 파생 상태(ranges/visibleCount/tail) | — |
+| `_effectivePsCache`/`_effectiveTsCache` | 주입값 소스 참조 + dirty 플래그 | 병합 결과 | — |
+| `_overlayRectsMm` | RULES §1.5 수명 계약 | rect | — |
+
+#### C. 누수 사례 기록 (재발 방지 — 실측 근거)
+
+| 발견 | 누락 키 | 증상 | 수정 |
+|---|---|---|---|
+| 2026-10-03 §8.0-⑨ | 문단 기본 `fontFamily`(ffn) | 폰트 교체 → 재래핑 0회 → stale 폰트 폭 배치 (wraps 0 실측) | `_computeLayoutInputHash`/`computePrefixHashKey` 양쪽에 `ffn:` 추가 |
+| 2026-10-03 §8.0-⑧-a | lineSpans 경계의 **배열 기준** | paint slice가 다른 라인 명령을 그림 — 글자 겹침 (193/438 어긋남 실측) | 스팬 경계를 새 chars/decos 인덱스로 기록 |
+| 이력 | hp(hangingPunctuation) 토글 | 걸침 재래핑 생략 — stale 마킹 | `hp:` 키 추가 (Test 15) |
+| 이력 | ww(wordWrap) | 워드 래핑 재래핑 생략 | `ww:` 키 추가 |
+| 이력 | lgm/lg 원시 값 | fixed-min에서 per-line 높이 stale | `lgm:`/`lg:` 원시 키 추가 |
 
 ---
 

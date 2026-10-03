@@ -450,6 +450,21 @@ flush 1키 = 엔진 relayout 15.4ms (16%) + 프레임 render 41.3ms (44%) + canv
 - **배울 점**: 재사용(구간 공유)을 이어받는 캐시는 **인덱스 기반 경계를 재구성
   배열 기준으로 갱신**해야 한다 — 이전 배열 인덱스의 습관적 재기록은 구간 어긋남의
   직접 경로 (객체 공유 자체는 정합 — push 순서가 배열 인덱스를 소유).
+
+**⑧-a.5 → ⑨ 캐시 키 누수의 실체 — 문단 기본 fontFamily (2026-10-03)**:
+
+"Shift+Tab 후 글자 겹침" 추적 중 발견한 **캐시 키 누수의 교과서 사례**:
+- `_computeLayoutInputHash`/`_computePrefixHash` 양쪽에서 **문단 기본 fontFamily가 누락** —
+  per-run fontFamily는 digest의 `s:` 키에 있으나, 문단 기본(textStyle.fontFamily)은
+  `_charWidthMm`의 폰트 소스(inlineStyle 미지정 → 빈 문자열 폴백 → FontLoader 기본)를
+  **갈라놓는 값인데 해시에 없었다**.
+- 실측(벤치 문서): `textStyle.fontFamily = 'Serif'` 교체 → **wraps 0** (재래핑 없음 —
+  라인 32 유지) — 폰트별 글자 폭 차이가 무시된 stale 배치. (대조) fontSize 5 → wraps 1 +
+  라인 32→41 정합 재래핑; fontWeight(무영향 필드) → wraps 0 정상 히트.
+- 수정: 양쪽 해시에 `ffn:` 키 추가 — 재래핑 1회로 정착. 스냅샷 byte-identical.
+- **일반화**: 폭 영향 필드(fontFamily/fontSize/letterSpacing/widthRatio/spaceRatio/wordWrap)는
+  해시 키의 필수 멤버다 — 이 체크리스트를 docs/PERFORMANCE.md §2.11로 문서화 (새 캐시 추가
+  시 반드시 통과할 체크리스트 + 전 캐시 키 구성 전수 대조표 + 누수 사례 기록).
 **⑧ 이후 상한**: flush 작업량의 나머지는 (a) 변화 라인의 필수 재구성 (b) relayout
 엔진 배치 7.5ms (feed-forward 파문의 필연) — drawList diff로 더 줄이려면 라인
 인덱스가 아닌 **라인 내용 기반 매칭**(경계 어긋난 이동 라인도 재사용)이 필요 —
