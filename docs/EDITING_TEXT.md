@@ -1117,6 +1117,7 @@ const handledReverse = manager.navigateByTab(true);
 
 - **폭 0 마커**: `\t`는 모든 폭 계산 경로에서 0으로 취급된다 (`_charWidthMm`, `getCharWidths`, `genCharStyle`, `genCharStyleFlat`, `_layoutColumnsPass`, `_computeCharOffsets`). 폰트 글리프 폭을 조회하지 않는다.
 - **배치**: 탭은 현재 파트에 그리디하게 배치된다 (폭 0이므로 항상 현재 파트에 들어간다). `cumulativeWidths`를 채우지 않으므로 이후 텍스트의 줄바꿈은 일반 규칙을 따른다.
+- **탭 앞 커서 주차 (결함 G, 2026-10-03)**: 탭 문자 자체의 `charOffsets[tabIdx]`는 **우측 세그먼트 시작 위치(좌표 점프 마커)** 다 — 탭 앞 커서(offset = 탭 위치)가 그 값을 참조하면 **커서가 탭 뒤(우측 정렬 세그먼트 시작)에 그려진다** (사용자 보고 "우측밀기탭 앞에 커서가 위치하면 커서는 탭뒤에 그려진다"). 수정: `_computeCharOffsets`의 탭 브랜치가 좌측(탭 이전) 세그먼트의 누적 끝을 **`part.tabLeftEdge`**에 별도 기록하고, `getCharRect`의 탭 문자 주차 분기가 이 값을 소비해 **탭 이전 텍스트의 끝**(이전 글자 잉크 우측)에 커서 rect를 산출한다 (폭 0 — 커서는 이전 글자 잉크 우측에 주차). 이 rect는 **커서 주차 전용**이다 — print(charOffsets)는 탭의 우측 세그먼트 시작 계약을 그대로 유지 (인쇄 무영향, DOM span `data-char-offset` 무영향). 검증: 실측 탭 라인(자@158.13 → 탭@163.44 → 차@163.44) — 수정 전 탭 앞 커서 = 탭 위치(163.44mm — 탭 뒤 글자와 동지), 수정 후 탭 앞 커서 = 탭 이전 끝(161.4mm×ppm=610.0px) / 탭 뒤 = 617.7px — 구분 그려짐. `verify-virtualization.mjs` K10 (3항목).
 - **정렬**: `_computeCharOffsets` 후처리에서 탭을 기준으로 파트를 좌/우 세그먼트로 분할한다. 탭 이전 글자는 좌측 정렬, 탭과 이후 글자는 `partWidth - Σ(postWidths)` 위치부터 우측 정렬. 문단 `textAlign`(justify/center 포함)은 탭이 있는 파트에서 무시된다.
 - **오버랩 회피와의 상호작용**: 탭은 **현재 파트(자유 영역)의 오른쪽 끝**에 정렬된다. 이미지 오버랩으로 파트가 분할된 라인에서 탭은 컬럼 끝이 아니라 자유 영역의 끝을 기준으로 한다 — 오버랩 회피가 우선한다.
 - **다중 탭**: 한 파트에 탭이 여러 개면 첫 번째 탭 기준으로 collapse된다 (InDesign은 후속 탭을 다음 라인으로 밀지만, v1은 collapse로 단순화 — 의도된 편차).
