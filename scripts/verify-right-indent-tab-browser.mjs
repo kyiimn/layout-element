@@ -9,8 +9,15 @@
  * span의 dataset.charOffset + dataset.swidth (엔진 산출값)로 비교한다.
  */
 import { chromium } from '@playwright/test';
+import { spawn } from 'node:child_process';
 
 const BASE = 'http://localhost:5175';
+let server = null;
+async function probe(url) { try { const r = await fetch(url + '/examples/bench.html'); if (!r.ok) return false; return (await r.text()).includes('Layout Element Benchmark'); } catch { return false; } }
+if (!await probe(BASE)) {
+  server = spawn('npx', ['vite', 'dev', '--port', '5175', '--strictPort'], { cwd: process.cwd(), stdio: 'pipe', shell: true });
+  for (let i = 0; i < 60; i++) { if (await probe(BASE)) break; await new Promise(r => setTimeout(r, 500)); }
+}
 
 const browser = await chromium.launch();
 const page = await browser.newPage();
@@ -110,5 +117,6 @@ check('E8: 커서가 삽입된 탭 뒤', r.cursorOffsetAfterInsert === r.modelPl
 check('E9: textarea와 model 동기화', r.taValue === r.modelPlainText);
 
 await browser.close();
+if (server) server.kill();
 console.log(failures.length === 0 ? '\nALL PASS' : `\nFAILURES: ${failures.join(', ')}`);
 process.exit(failures.length === 0 ? 0 : 1);

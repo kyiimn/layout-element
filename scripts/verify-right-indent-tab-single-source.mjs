@@ -19,8 +19,15 @@
  */
 import { readFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
+import { spawn } from 'node:child_process';
 
 const BASE = 'http://localhost:5175';
+let server = null;
+async function probe(url) { try { const r = await fetch(url + '/examples/bench.html'); if (!r.ok) return false; return (await r.text()).includes('Layout Element Benchmark'); } catch { return false; } }
+if (!await probe(BASE)) {
+  server = spawn('npx', ['vite', 'dev', '--port', '5175', '--strictPort'], { cwd: process.cwd(), stdio: 'pipe', shell: true });
+  for (let i = 0; i < 60; i++) { if (await probe(BASE)) break; await new Promise(r => setTimeout(r, 500)); }
+}
 
 // ── 정적 검증: 엔진 외부(DOM/print)에 정렬 재계산 로직이 없는지 ──
 const columnSrc = readFileSync('src/components/layout/column.element.ts', 'utf-8');
@@ -175,6 +182,7 @@ check('S2: printPostData에 탭 문자 미포함', r.printTabCount === 0, `tabCo
 console.log(`print local samples: ${r.printVsEngine.filter(x => x.char !== ' ').slice(0, 3).map(x => `${x.char}@${x.local?.toFixed(3)}`).join(', ')}`);
 
 await browser.close();
+if (server) server.kill();
 
 // ── Node 정밀 비교: print 좌표 === 엔진 charOffsets (같은 텍스트 재구성) ──
 // 브라우저 시나리오를 Node에서 동일하게 재구성해 수치 비교

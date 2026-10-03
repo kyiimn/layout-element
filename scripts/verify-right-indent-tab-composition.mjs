@@ -5,8 +5,15 @@
  * 커서가 화면 밖으로 나가지 않는지 확인.
  */
 import { chromium } from '@playwright/test';
+import { spawn } from 'node:child_process';
 
 const BASE = 'http://localhost:5175';
+let server = null;
+async function probe(url) { try { const r = await fetch(url + '/examples/bench.html'); if (!r.ok) return false; return (await r.text()).includes('Layout Element Benchmark'); } catch { return false; } }
+if (!await probe(BASE)) {
+  server = spawn('npx', ['vite', 'dev', '--port', '5175', '--strictPort'], { cwd: process.cwd(), stdio: 'pipe', shell: true });
+  for (let i = 0; i < 60; i++) { if (await probe(BASE)) break; await new Promise(r => setTimeout(r, 500)); }
+}
 
 const browser = await chromium.launch();
 const page = await browser.newPage();
@@ -26,6 +33,11 @@ const r = await page.evaluate(async () => {
   const p = window.bench.getParaBox().querySelector('x-layout-paragraph');
   const engine = p.engine;
   em.textEditMode = true;
+  // 렌더 모드 = 편집 표면 계약(§28.1): 캔버스 기본화 이후의 DOM span 조합
+  // 검증은 dom 모드 핀이 전제 — 이 스크립트는 DOM span의 조합 표시/우측 정렬을
+  // 소유하므로 renderMode='dom'을 명시한다 (canvas 편집 모드의 조합 overlay는
+  // verify-canvas-thread-editing이 소유).
+  p.renderMode = 'dom';
   p.editableText = true;
   await new Promise(res => setTimeout(res, 200));
   em.blurParagraph();
@@ -104,5 +116,6 @@ check('D5: 커밋 후 DOM 정합 (하늘 포함)', r.after.map(s => s.t).join(''
 check('D6: 조합 중 마지막 글자 우측 고정 (우측 정렬)', Math.abs(r.duringFinal[r.duringFinal.length - 1].rightMm - r.after[r.after.length - 1].rightMm) < 1, `during=${r.duringFinal[r.duringFinal.length - 1].rightMm?.toFixed(1)} after=${r.after[r.after.length - 1].rightMm?.toFixed(1)}`);
 
 await browser.close();
+if (server) server.kill();
 console.log(failures.length === 0 ? '\nALL PASS' : `\nFAILURES: ${failures.join(', ')}`);
 process.exit(failures.length === 0 ? 0 : 1);
