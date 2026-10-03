@@ -853,6 +853,93 @@ const r = await page.evaluate(async () => {
   out.K8 = { ...k8Verdict, detail: k8, covEnd: covEnd8 };
   emK8.blurParagraph();
   docK8.remove();
+
+  // ── K9. Tab 이관 스레드 프레임 커서 (결함 E 회귀 방어) ──
+  // navigateByTab의 focusParagraph(옵션 없음)가 처음 만들어지는 스레드 프레임
+  // 컨트롤러의 기본 커서 0으로 진입했다 — 스레드 프레임의 0은 자기 coverage
+  // [contentFrom, ...) 밖 체인 시작점이라, 그 상태 타이핑이 (a) 첫 체인 시작
+  // 위치에 삽입되고 (b) 커밋 흐름의 이관이 커서를 다른 체인으로 보냈다 —
+  // 사용자 보고 "Tab으로 다음 paragraph에 가서 타이핑을 쭉 하면 커서가
+  // 첫 스레드로 넘어감" (실측: vpage-0 커서 500 → Tab → vpage-1 커서 0).
+  // 계약: Tab 이관은 스레드 프레임의 커서를 자기 coverage 시작(contentFrom)으로
+  // 지정한다 — 이관 후 타이핑 삽입이 자기 프레임 첫 위치에 정착한다.
+  const docK9 = document.createElement('x-layout-page');
+  document.body.appendChild(docK9);
+  docK9.data = {
+    width: 190, height: 400, columns: 1, gap: 0,
+    paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
+    threads: [{ id: 'kt9', paragraphIds: ['kf9-0', 'kf9-1'], content: kStory }],
+    children: [
+      { type: 'box', id: 'kb9-0', position: 'absolute', left: 10, top: 0, width: 170, height: 100,
+        children: { type: 'paragraph', id: 'kf9-0', content: kStory, paragraphStyle: {}, textStyle: {} } },
+      { type: 'box', id: 'kb9-1', position: 'absolute', left: 10, top: 115, width: 170, height: 100,
+        children: { type: 'paragraph', id: 'kf9-1', content: '', paragraphStyle: {}, textStyle: {} } },
+    ],
+  };
+  await docK9.render();
+  await sleep(300);
+  for (const p of docK9.querySelectorAll('x-layout-paragraph')) { p.renderMode = 'dom'; p.flushRender(); }
+  await sleep(300);
+  const emK9 = docK9.editManager;
+  emK9.textEditMode = true;
+  let k9HeadP = null;
+  for (const b of docK9.querySelectorAll('x-layout-box')) { if (b.id === 'kb9-0') { k9HeadP = b.querySelector('x-layout-paragraph'); break; } }
+  k9HeadP.editableText = true;
+  await sleep(150);
+  emK9.focusParagraph(k9HeadP);
+  await sleep(250);
+  const ctrl9 = emK9._focusedController;
+  await sleep(150);
+  const covEnd9 = docK9.engine.findEngineById('kf9-0').contentFrom + docK9.engine.findEngineById('kf9-0').visibleChars;
+  // 이전 문단 커서를 500 (보고의 "타이핑 중간 위치")으로 — Tab 이관이 이를 무시하는지
+  ctrl9.setCursor({ textOffset: covEnd9 - 500 });
+  await sleep(150);
+  // navigateByTab (Tab 이관의 실제 경로)
+  emK9.navigateByTab(false);
+  await sleep(250);
+  const k9TabState = {
+    focused: emK9.focusedParagraph?.id ?? null,
+    cursor: emK9._focusedController?._cursorModel.offset ?? -1,
+  };
+  const k9 = await (async () => {
+    const ta9 = emK9._focusedController._textarea;
+    const ctrl9b = emK9._focusedController;
+    const winStart9 = ctrl9b._taWindowStart();
+    for (let i = 0; i < 5; i++) {
+      const cursorWin = ctrl9b._cursorModel.offset - winStart9;
+      ta9.value = ta9.value.slice(0, cursorWin) + '나' + ta9.value.slice(cursorWin);
+      ta9.setSelectionRange(cursorWin + 1, cursorWin + 1);
+      ta9.dispatchEvent(new InputEvent('input', { bubbles: true, data: '나', isComposing: false }));
+      await sleep(150);
+    }
+    await sleep(700);
+    const postStory9 = (() => { const c = docK9.engine.data.threads?.[0]?.content; return Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('') : String(c); })();
+    const insertAt = k9TabState.cursor;
+    return {
+      postStory9,
+      // 삽입이 Tab 이관 커서 위치(= kf9-1의 첫 위치)에 1회 — 첫 체인 시작(0)이 아님
+      insertedAtTransferCursor: postStory9.slice(insertAt, insertAt + 5) === '나'.repeat(5)
+        && postStory9.slice(0, 8) === preHeadHead9(),
+      seamTail: postStory9.slice(insertAt - 2, insertAt + 8),
+      cursorAfter: ctrl9b._cursorModel.offset,
+      composingCleared: !ctrl9b._isComposing,
+    };
+    function preHeadHead9() {
+      return kStory.slice(0, 8);
+    }
+  })();
+  const k9Verdict = {
+    // Tab 이관 커서 = 타깃(두 번째 프레임)의 coverage 시작
+    tabCursorAtCoverageStart: k9TabState.cursor === covEnd9,
+    // 이관 후 타이핑 삽입이 자기 프레임 첫 위치(체인 시작이 아님)
+    typingInsertedAtTransferCursor: k9.insertedAtTransferCursor === true,
+    // 삽입 커서 정착 + 조합 없는 흐름 정합
+    cursorSettled: k9.cursorAfter >= k9TabState.cursor,
+    composingCleared: k9.composingCleared === true,
+  };
+  out.K9 = { ...k9Verdict, detail: { ...k9, tab: k9TabState } };
+  emK9.blurParagraph();
+  docK9.remove();
   emK7.blurParagraph();
   docK7.remove();
   emK6.blurParagraph();
@@ -1102,6 +1189,10 @@ check('K8. 흡수형 IME: 커밋 커서 = 조합 끝 (기호 포함)', r.K8?.cur
 check('K8. 흡수형 IME: 커밋 이관 정착 — 소유(tail) 프레임', r.K8?.transferredAtCommit === true, `focusedAfterCommit=${k8d?.focusedIdAfterCommit}`);
 check('K8. 흡수형 IME: story 무손상', r.K8?.storyIntact === true, `tail=${k8d?.postTail}`);
 check('K8. 흡수형 IME: 조합 해제', r.K8?.composingCleared === true, `offsetAfter=${k8d?.offsetAfter}`);
+const k9d = r.K9?.detail;
+check('K9. Tab 이관: 커서 = 타깃 coverage 시작 (체인 시작 0 금지)', r.K9?.tabCursorAtCoverageStart === true, `tabCursor=${k9d?.tab?.cursor}`);
+check('K9. Tab 이관: 타이핑 삽입이 자기 프레임 첫 위치 (첫 체인 삽입 금지)', r.K9?.typingInsertedAtTransferCursor === true, `seamTail=${k9d?.seamTail}`);
+check('K9. Tab 이관: 커서 정착 + 조합 없는 흐름 정합', r.K9?.cursorSettled === true && r.K9?.composingCleared === true, `cursorAfter=${k9d?.cursorAfter}`);
 check('H. 오버랩 기준선: 교차 라인 파트 분할 + 정합', r.H.H1.split === true && r.H.H1.match === true);
 check('H. 핵심: 분리 상태 재계산도 회피 유지 + 정합', r.H.H2.split === true && r.H.H2.match === true && r.H.H2.engines === 2);
 check('H. 핵심: 가시 글자 이미지 rect 침범 0', r.H.H3.checked > 0 && r.H.H3.inside === 0, `checked=${r.H.H3.checked}`);
