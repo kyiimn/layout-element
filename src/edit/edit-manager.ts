@@ -4374,7 +4374,22 @@ export class EditManager {
         ? (currentIdx <= 0 ? candidates.length - 1 : currentIdx - 1)
         : (currentIdx < 0 ? 0 : (currentIdx + 1) % candidates.length);
 
-      this.focusParagraph(candidates[nextIdx]);
+      const nextPara = candidates[nextIdx];
+      // 스레드 프레임의 Tab 이관 커서 (결함 E): 컨트롤러가 처음 만들어지는
+      // 프레임의 기본 커서는 0이지만, 스레드 프레임의 0은 자기 coverage
+      // [contentFrom, ...) 밖 체인 시작점이다 — 그대로 타이핑하면 (a) 삽입이
+      // 체인 0 시작 위치에 씌워지고 (b) 커서가 자기 범위 밖 상태로 커밋 흐름의
+      // 이관을 유발 — 사용자 보고 "Tab으로 다음 문단에 가서 타이핑을 쭉 하면
+      // 커서가 첫 스레드로 넘어감" (실측: vpage-0 커서 500 → Tab → vpage-1
+      // 커서 0). Tab 이관은 스레드 프레임의 커서를 자기 coverage 시작
+      // (contentFrom)으로 지정한다 — 비-스레드는 기존 동작(커서 지정 없음).
+      const nextModel = nextPara.model;
+      const nextOffset = nextModel?.isThreadFrame ? (nextModel.contentFrom ?? 0) : undefined;
+      if (nextOffset !== undefined) {
+        this.focusParagraph(nextPara, { cursorOffset: nextOffset });
+      } else {
+        this.focusParagraph(nextPara);
+      }
       return true;
     } else {
       // 레이아웃 편집 모드: 선택 가능한 box 평탄화 (위와 동일한 캐스트 사유).
