@@ -940,6 +940,77 @@ const r = await page.evaluate(async () => {
   out.K9 = { ...k9Verdict, detail: { ...k9, tab: k9TabState } };
   emK9.blurParagraph();
   docK9.remove();
+
+  // ── K10. 우측밀기탭 커서 주차 (결함 G 회귀 방어) ──
+  // 탭 문자의 charOffsets[tabIdx]는 우측 세그먼트 시작(좌표 점프 마커)이다 —
+  // 탭 앞 커서(offset = 탭 위치)가 그 값을 참조하면 커서가 탭 뒤(우측 정렬
+  // 세그먼트 시작)에 그려진다 — 사용자 보고 "우측밀기탭 앞에 커서가 위치하면
+  // 커서는 탭뒤에 그려진다". 계약: 탭 문자의 커서 주차 rect는 **탭 이전 텍스트의
+  // 끝**(좌측 세그먼트 누적 끝 — `_computeCharOffsets`가 `part.tabLeftEdge`에
+  // 기록)을 참조한다 — 탭 앞/뒤 커서가 구분되어 그려진다.
+  const docK10 = document.createElement('x-layout-page');
+  document.body.appendChild(docK10);
+  docK10.data = {
+    width: 190, height: 400, columns: 1, gap: 0,
+    paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
+    children: [
+      { type: 'box', id: 'kb10-0', position: 'absolute', left: 10, top: 0, width: 170, height: 100,
+        children: { type: 'paragraph', id: 'kf10-0', content: '기사본문가나다라마바사아자차카타파하.', paragraphStyle: {}, textStyle: {} } },
+    ],
+  };
+  await docK10.render();
+  await sleep(300);
+  for (const p of docK10.querySelectorAll('x-layout-paragraph')) { p.renderMode = 'dom'; p.flushRender(); }
+  await sleep(300);
+  const emK10 = docK10.editManager;
+  emK10.textEditMode = true;
+  let k10Para = null;
+  for (const b of docK10.querySelectorAll('x-layout-box')) { if (b.id === 'kb10-0') { k10Para = b.querySelector('x-layout-paragraph'); break; } }
+  k10Para.editableText = true;
+  await sleep(150);
+  emK10.focusParagraph(k10Para);
+  await sleep(250);
+  const ctrl10 = emK10._focusedController;
+  const ta10 = ctrl10._textarea;
+  // 라인 끝 근처에 커서 — Shift+Tab으로 우측밀기 탭 삽입
+  ctrl10.setCursor({ textOffset: 17 });
+  await sleep(100);
+  ta10.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }));
+  await sleep(700);
+  const p10 = k10Para;
+  const tabAt10 = p10.model.plainText.indexOf('\t');
+  const c10 = emK10._focusedController;
+  // 탭 앞 커서
+  c10.setCursor({ textOffset: tabAt10 });
+  c10._cursorModel.bias = 'start';
+  c10._updateCursorPosition();
+  await sleep(200);
+  const cursorAtTabLeft10 = c10._cursorEl.left;
+  const tabRect10 = c10._mapper.getCharRect(tabAt10);
+  // 탭 뒤 커서
+  c10.setCursor({ textOffset: tabAt10 + 1 });
+  c10._cursorModel.bias = 'start';
+  c10._updateCursorPosition();
+  await sleep(200);
+  const cursorAtTabRight10 = c10._cursorEl.left;
+  // tabLeftEdge 기록 검사
+  const tabPart10 = (() => {
+    for (const col of p10.model.columnContents ?? []) {
+      for (const line of col) {
+        for (const part of line.parts) if (part.tabLeftEdge !== undefined) return part;
+      }
+    }
+    return null;
+  })();
+  const k10Verdict = {
+    // 탭 앞 커서가 탭 뒤(우측 세그먼트)와 구분되어 그려진다
+    cursorSplitFromTabJump: cursorAtTabLeft10 < cursorAtTabRight10 - 2,
+    // 탭 문자의 커서 주차 rect = 탭 이전 텍스트 끝 (tabLeftEdge 소비)
+    tabRectAtTabLeftEdge: tabRect10 !== null && Math.abs(tabRect10.left - cursorAtTabLeft10) < 1.5,
+    // tabLeftEdge 저장
+    tabLeftEdgeStored: tabPart10 !== null,
+  };
+  out.K10 = { ...k10Verdict, detail: { cursorAtTabLeft: cursorAtTabLeft10, cursorAtTabRight: cursorAtTabRight10, tabLeftEdge: tabPart10?.tabLeftEdge ?? null } };
   emK7.blurParagraph();
   docK7.remove();
   emK6.blurParagraph();
@@ -1193,6 +1264,11 @@ const k9d = r.K9?.detail;
 check('K9. Tab 이관: 커서 = 타깃 coverage 시작 (체인 시작 0 금지)', r.K9?.tabCursorAtCoverageStart === true, `tabCursor=${k9d?.tab?.cursor}`);
 check('K9. Tab 이관: 타이핑 삽입이 자기 프레임 첫 위치 (첫 체인 삽입 금지)', r.K9?.typingInsertedAtTransferCursor === true, `seamTail=${k9d?.seamTail}`);
 check('K9. Tab 이관: 커서 정착 + 조합 없는 흐름 정합', r.K9?.cursorSettled === true && r.K9?.composingCleared === true, `cursorAfter=${k9d?.cursorAfter}`);
+
+const k10d = r.K10?.detail;
+check('K10. 탭 커서: 탭 앞/뒤 커서 구분 (탭 뒤 전용 그리기 금지)', r.K10?.cursorSplitFromTabJump === true, `left=${k10d?.cursorAtTabLeft} vs right=${k10d?.cursorAtTabRight}`);
+check('K10. 탭 커서: 탭 문자 rect = 탭 이전 텍스트 끝', r.K10?.tabRectAtTabLeftEdge === true, `tabRect.left=${k10d ? '-' : '-'}`);
+check('K10. 탭 커서: tabLeftEdge 기록', r.K10?.tabLeftEdgeStored === true, `tabLeftEdge=${k10d?.tabLeftEdge}`);
 check('H. 오버랩 기준선: 교차 라인 파트 분할 + 정합', r.H.H1.split === true && r.H.H1.match === true);
 check('H. 핵심: 분리 상태 재계산도 회피 유지 + 정합', r.H.H2.split === true && r.H.H2.match === true && r.H.H2.engines === 2);
 check('H. 핵심: 가시 글자 이미지 rect 침범 0', r.H.H3.checked > 0 && r.H.H3.inside === 0, `checked=${r.H.H3.checked}`);
