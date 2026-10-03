@@ -2252,7 +2252,7 @@ return new DOMRect(
 
 ### 9.3-b textarea window 뷰 계약 (⑥ — 스레드 대용량 스토리 Layout 병목 제거)
 
-> 도입: 2026-10-02 (⑤ CDP tracing 조사 — `docs/TEXT_EDIT_PERF.md` §8.0-⑤/§8.0-⑥).
+> 도입: 2026-10-02 (⑤ CDP tracing 조사 — `docs/PERFORMANCE.md` §12.4 (⑤/⑥ 소거 실측)).
 > 50k 스토리 스레드 체인에서 textarea가 story 전체를 value로 소유하면 매 키스트로크의
 > value 갱신이 Blink 편집 컨트롤 내부 트리를 재구성해 문서 전체 Layout(dirty 5,775/5,782
 > 객체)을 유발한다. 이것은 어떤 JS 최적화로도 제거되지 않는 브라우저 원시 비용이므로

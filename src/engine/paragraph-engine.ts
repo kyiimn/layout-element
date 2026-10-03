@@ -1677,7 +1677,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     // 0자 배치·스킵 환산 char=-1 크래시 — 50k 12프레임 34키 연속 타이핑
     // 실측 결함). 재지정이 필요하면 ThreadEngine 경계 교정이 다시 심는다.
     // ⑦ clamp 유지(clamp 시프트 동조) 설계는 실측 반증: 유지가 preserve
-    // 실패를 21→35로 늘려 재래핑 증가 — 원복 (docs/TEXT_EDIT_PERF.md ⑦).
+    // 실패를 21→35로 늘려 재래핑 증가 — 원복 (docs/PERFORMANCE.md §12.3 L9).
     this._tailClampFrom = -1;
 
     this._layoutCache = {
@@ -2152,7 +2152,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     // effective 폴백이 `true`일 수 있으므로 문단 레벨 플래그도 함께 검사한다.
     // (스레딩 대용량 편집 실측에서 본 패스가 키당 52%(17.14ms/키)를 차지했고,
     // 장식이 없는 문단의 결과는 모든 part의 `decorationRects = undefined`라
-    // 하위 클리어 워크와 byte-identical하다 — TEXT_EDIT_PERF.md §3.2.)
+    // 하위 클리어 워크와 byte-identical하다 — PERFORMANCE.md §12.1 ①.)
     if (!this._decorationActive()) {
       this._clearAllDecorationRects();
       return;
@@ -3341,7 +3341,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       // 문단 기본 폰트 패밀리 — _charWidthMm의 폰트 소스(inlineStyle 미지정 시
       // 빈 문자열 폴백 → FontLoader 기본)는 이 값에서 갈린다 — 실측 결함: 폰트
       // 패밀리 교체가 재래핑 0회(글자 폭이 폰트별 상이하므로 stale 배치 —
-      // docs/TEXT_EDIT_PERF.md §8.0-⑨).
+      // docs/PERFORMANCE.md §2.11 사례).
       "ffn:" + (this.effectiveTextStyle.fontFamily ?? ""),
       "ph:" + (this._inheritStyle?.parentHeight ?? 0),
       // charOffsets(정렬), alignOffsetMm(수직 정렬), free regions(들여쓰기)에

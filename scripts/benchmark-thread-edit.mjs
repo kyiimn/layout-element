@@ -6,7 +6,7 @@
  *   (`plainToInline` 빈 런맵 → `[text]`, run-map.ts:42)과 동일 형태여야
  *   참조 공유 캐시(R-T1 digest / R-T3 파싱 WeakMap)가 작동한다.
  *   문자열 주입은 캐시가 전부 미작동해 `_parseContents` 비용을 과대측정한다
- *   (2026-10-02 세션 측정 왜곡 — docs/TEXT_EDIT_PERF.md §5.2).
+ *   (2026-10-02 세션 측정 왜곡 — docs/PERFORMANCE.md §12.6 원칙 1).
  * - 스토리 스케일 사다리(12.5k/25k/50k)로 초선형 곡선을 재현한다.
  * - B 시나리오: `_computeDecorations` no-op 교체로 장식 패스 얼리-익시트의
  *   절감 상한을 실측한다 (프로토타입 래핑 — 소스 불변).
@@ -223,4 +223,4 @@ console.log(`A (기준): ${base50k.perKeyMs.toFixed(2)}ms/키`);
 console.log(`B (장식 no-op): ${noDeco.perKeyMs.toFixed(2)}ms/키`);
 console.log(`절감 상한: ${(base50k.perKeyMs - noDeco.perKeyMs).toFixed(2)}ms/키 (${(((base50k.perKeyMs - noDeco.perKeyMs) / base50k.perKeyMs) * 100).toFixed(0)}%)`);
 console.log(`60fps 예산 16.7ms 대비 기준: ${base50k.perKeyMs < 16.7 ? '이내' : `${(base50k.perKeyMs / 16.7).toFixed(1)}× 초과`}`);
-console.log('\n완료. 상세 기록: docs/TEXT_EDIT_PERF.md');
+console.log('\n완료. 상세 기록: docs/PERFORMANCE.md §12');

@@ -2027,7 +2027,7 @@ O(runs) 활성 검사(`_decorationActive()` — 문단 effective 플래그 + 파
 이유 — `_applyPrefixCache`/`_refreshInlineStylesOnly` 경로는 이전 배치의 파트 객체를
 재사용하므로 stale rect 잔류를 막으려면 순회 클리어가 필수다. 스레딩 대용량 편집에서
 본 패스가 키당 52%(17.14ms)였고 얼리-익시트로 0.13ms로 절감(전체 32.70→15.37ms/키,
-2.13×) — 상세: `docs/TEXT_EDIT_PERF.md` §3.2/§7.1.
+2.13×) — 상세: `docs/PERFORMANCE.md` §12.1/§12.2.
 
 **`TextDecorationRect`** (파트 로컬 mm 좌표):
 

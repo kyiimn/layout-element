@@ -70,6 +70,8 @@
 - [10. 향후 최적화 후보](#10-향후-최적화-후보)
 - [11. 문서 스케일 대응 — 가상화·프로그레시브·페이지 모델](#11-문서-스케일-대응--가상화프로그레시브페이지-모델)
 
+- [12. 스레딩 대용량 스토리 편집 성능](#12-스레딩-대용량-스토리-편집-성능)
+
 ---
 
 ## 1. LRU 캐시 인프라
@@ -237,7 +239,7 @@ canvas 렌더 모드(기본)의 문단이 매 프레임 드로잉 명령 목록�
 > 도입: 2026-10-03. 캐시를 추가할 때마다 키에 배치 출력에 영향 주는 입력이 하나씩
 > 빠지는 결함이 반복되었다(실측: 문단 기본 fontFamily가 `_computeLayoutInputHash`/
 > `_computePrefixHash` 양쪽에서 누락 — 폰트 교체가 재래핑 0회 → stale 폰트 배치,
-> TEXT_EDIT_PERF.md §8.0-⑨). 이 장은 **새 캐시 추가 시 반드시 통과할 체크리스트**와
+> §12.6/§2.11-C 사례). 이 장은 **새 캐시 추가 시 반드시 통과할 체크리스트**와
 > 현재 전 캐시의 키 구성 전수 대조표를 소유한다.
 
 #### A. 새 캐시 추가 시 체크리스트 (작성 순서)
@@ -1274,3 +1276,116 @@ canvas 렌더 모드(기본)와의 조합 회귀는 `verify-remount-canvas.mjs`(
 아니라 "분리+보유"다 — 즉각 재마운트(~7ms)가 이 보유의 대가이자 효과다.
 프로세스 RSS급 해제를 원하면 보관 트리 eviction(LRU)이 필요하며 미구현이다
 (§10 후보 표 참조).
+
+---
+
+## 12. 스레딩 대용량 스토리 편집 성능
+
+> 이 장은 기존 조사 문서(`TEXT_EDIT_PERF.md`, 2026-10-02~03, 삭제·흡수 2026-10-03)의
+> 상습 지식을 이관한 것이다 — 스레딩 50k 스토리 편집의 병목 분해·레버 이력·측정 원칙.
+> 재현 환경: `scripts/benchmark-thread-edit.mjs` (Node/엔진) + `benchmark-browser.mjs`
+> 시나리오 9 (브라우저 전체) + `examples/bench.html` `window.bench.thread` API.
+
+### 12.1 현황 (2026-10-03 최종)
+
+| 단계 | 수정 | 효과 (실측) |
+|---|---|---|
+| ① 장식 패스 얼리-익시트 | `_decorationActive()` O(runs) 게이트 | 엔진 32.7 → 15.4ms/키 (2.13×) |
+| ③ 하류 시프트 보존 | `preserveThreadWindowShift` + coordinator render 스킵 | 엔진 15.4 → 9.86ms/키, preserved 5.8프레임/키 |
+| ⑥ textarea window 뷰 | textarea value 50k → 프레임 window 4.5k (EDITING_TEXT §9.3-b) | 스파이크 max 367 → 83ms (4.4×) |
+| ⑦ L1 paint 스킵 게이트 + 뷰포트 밖 생략 | `_lastPaintKey` + `_lastDrawList` 참조 동등, `offscreen:` 키 | flush 24.2 → 13.8ms/키 (-42%), rAF 델타 플래토 절반 |
+| ⑧ drawList 라인 재사용 | `lineSpans` + `lineEquals` — 불변 라인 명령 객체 공유 | trace 작업 총량 -18.3% (flush -27%/GC -11%) |
+| ⑨ ffn 키 | 폰트 패밀리 해시 누수 — stale 폰트 배치 방지 | 정합 복구 (§2.11 사례 기록) |
+
+**최종 커밋 경로** (`_commitPendingInput` = flush+렌더+이관의 동기 소요): **p50 3.6ms/키
+(max 11.6ms — 파문 유발 키)** — 60fps 예산(16.7ms)의 21% — **동기 작업 기준 예산 진입**.
+
+### 12.2 곡선과 구조
+
+- 스레딩 편집 비용은 **초선형(2차로 수렴)** — 하류 재배치 프레임 수가 스토리에 비례
+  (실측 사다리 ① 전: 12.5k 11.2ms → 25k 15.3ms → 50k 32.7ms; ①③ 후 50k 9.86ms).
+- 하류 프레임 재래핑은 **필연**: 1/4 지점 삽입 → 하류 `contentFrom` 시프트 → 프레임이
+  독립 래핑이라 재계산 없이 결과를 알 수 없다. 범위-증명 스킵(`_isFrameClean`)은 편집점
+  "앞" 프레임만 구제 — ③의 시프트 보존이 **뒤 프레임도 구제**(77% byte-identical 증명 —
+  파문 2~3프레임만 실재배치). 검증 방법: fast path OFF(A) vs ON(B) 전 프레임 상태 20키
+  byte-identical.
+- 비-스레딩 문단은 prefix 캐시로 선형 이하 (100→2000자 비용 3배 — LRU 글자 폭 효과).
+- 잠복 결함 기록(③ 중 발견): 경계 교정 clamp(`tailClampFrom`)가 일회성 배치 상한인데
+  소모되지 않음 — 소진 경로에서 stale 오프셋 상한 → 0자 배치·story 유실. 수정: 배치
+  완료 시 clamp 소모(인스턴스·캐시 쌍방).
+
+### 12.3 레버 이력 (재시도 금지 포함)
+
+| 레버 | 판정 | 근거 |
+|---|---|---|
+| ④-2 배치 fill (Path2D.addPath 누적) | **반증·원복** | paint 3.88 → 13.13ms (3.4× 악화) — 글자당 O(정점수) 복사 + 거대 Path2D의 Skia fill 비용 — **재시도 금지** |
+| L1-A setRangeText 국소 치환 | **반증·원복** | 9% 완화(6.7→6.2ms)뿐 — Blink diff 갱신도 트리 dirty |
+| L9 clamp 시프트 동조 유지 | **반증·원복** | flush 18→33ms 악화 — preserve 실패 21→35(판정 경로 변경의 역효과) |
+| 레버 1 postRender 배칭 | **오판 종결** | 6.5ms는 커밋 내 정상 레이아웃 소진 — thrashing 아님 (교훈 11/13) |
+| 레버 2 이동 라인 내용 매칭 | 보류 | 라인 재사용율 62.8% 상향 여지 — 복잡도 급증 (§8.0-⑧ 상한 기록) |
+
+### 12.4 병목 분해의 최종 귀속 (⑦~⑧ trace 소거)
+
+- flush 작업 = relayoutThreads(엔진) 7.5ms + 변화 프레임 render (drawList+paint+postRender).
+- **불가피한 비용**: (a) 변화 라인의 필수 재구성+fill (b) 커밋 내 정상 레이아웃 소진
+  (input 직후 rect 읽기 6.7ms → rAF 커밋 후 0.2ms — 배칭 불가) (c) 체인 feed-forward 파문.
+- ⑤의 근본 소거법 사례: Layout dirty 5,775의 규명 — a11y 단독 실험(dirty=4 무해)/
+  render 차단 무효/`textarea.value` 세팅 단독 77ms — 관찰 도구는 후보 나열, 단일 변수
+  격리 실험이 판정 소유.
+- **캔버스 정합 검증 함정**: fillStyle 검정이면 R 채널 0 — 비트맵 정합은 **alpha 채널**로.
+
+### 12.5 WASM(Rust) 전환 판단 (보류 — 우선순위 하향 연쇄)
+
+엔진 비중이 ①③ 후 16%로 축소되어 우선순위가 낮아졌다. 이득 구간 계산(① 전 기준):
+
+```
+현재(실경로)                     32.7ms/키   — 60fps 예산 2.0×
+① JS 낭비 제거(장식 얼리-익시트) → ~14.9ms  — 2.2× (완료)
+② WASM 커널(추가)                → ~10-13ms  — 1.3-1.6×, 비용 최대
+③ 하류 증분(알고리즘)            → 프레임 수 자체 축소 — 언어 대체 불가 (완료)
+```
+
+**경계 비용**(이득을 먹는 항): 출력 역직렬화(columnContents는 JS 객체 계약 — snapshot/
+drawList/printPostData 소비), 입력 직렬화(50k story + 런 스타일 + 오버레이 + contentFrom
+매 키), 폰트 메트릭 테이블 사전 복사, 이식 범위(걸침·워드랩·금칙·per-line 높이·clamp —
+사실상 ParagraphEngine 대부분 ~5,900줄) + 검증 체계 전면 재실행 + 영구 이중 유지보수.
+
+**WASM이 이득이 되는 조건**: (a) JS 최적화 후에도 예산 초과 (b) 스토리 100k+ 헤드룸 요구
+(c) 렌더 경로까지 이식하는 비용을 감수할 때. 소스 은닉 목적의 WASM 계획
+(`.omo/plans/wasm-engine-migration.md`)과는 별개 — 그 계획은 성능 중립 예산.
+
+### 12.6 측정 원칙 (이 조사의 교훈 — 재측정 시 필독, scripts/README.md와 상호 참조)
+
+1. **textContent 주입은 배열 경로**(실경로 미러) — 문자열 주입은 WeakMap 참조 캐시가
+   전부 미작동해 `_parseContents`가 36%로 과대측정된 왜곡 사례 (실경로 7%).
+   `editFrame.textContent = [nextPlain]` 형태 필수.
+2. **측정 래퍼의 rAF 대기 + 키 사이 sleep도 델타에 혼입** — rAF 델타(50ms 플래토)의
+   대부분이 측정 코드 대기였고 커밋 동기 소요는 p50 3.6ms였다 — 프레임 시간 판정은
+   (a) 대기 혼입 분리 (b) 동기 작업 소요 직접 계측 병행.
+3. **rAF 커밋 체인의 프로토타입 계측은 래핑 전 rAF 3회 정착** — 래핑 직후 rAF에 직전
+   키 flush가 유입되어 이중 카운트 오탐.
+4. **성능 개선 작업은 기존 결함의 탐지기** — 최적화 중 발견 결함은 **최적화 OFF 재현**으로
+   기존/신규를 먼저 판정 (clamp 잔재 크래시 — 33키 사례).
+5. **증명 기반 스킵은 "출력 불변"을 스스로 검증** — 게이트(O(1)) + 스트림 증명(O(window)
+   조기 발산) + 실패 시 기존 경로 폴백 — 결함 시 전체 붕괴 대신 국소 성능 저하로 수렴.
+6. **"범인 지목 → 차단 실험"의 소거법이 CDP보다 강력** — 관찰 도구는 후보 나열, 단일 변수
+   격리 실험이 판정 소유.
+7. **편집 표면의 원시 비용은 프레임워크 아래에 있다** — 50k textarea value 재할당의
+   Layout 64ms는 JS 최적화로 제거 불가 — **계약 변경**(value window 축소)으로만 풀린다.
+8. **캐시 유지형 스킵 게이트는 "재판정 유도" 역효과를 A/B 실측** — 상태 유지가 판정
+   경로를 바꾸는 설계(L9)는 정합 논리가 완전해도 실측 악화 — §2.11 체크리스트 참조.
+
+### 12.7 관련 검증 (수정 시 실행 목록)
+
+```bash
+npx tsx scripts/benchmark-thread-edit.mjs      # 엔진 (스케일 사다리)
+npx tsx scripts/benchmark-browser.mjs          # 브라우저 전체 — 시나리오 9
+npx tsx scripts/verify-threading.mjs           # 115항목
+npx tsx scripts/verify-threading-browser.mjs   # 화면 진실
+npx tsx scripts/verify-virtualization.mjs      # 68항목 (K5-K10 결함 코퍼스)
+npx tsx scripts/verify-canvas-parity.mjs       # 31항목
+npx tsx scripts/snapshot-layout.mjs            # byte-identical
+```
+
+수정 전 필독: `docs/TEXT_ENGINE.md` §27 (스레딩 flush 라이프사이클), `docs/EDITING_TEXT.md`
+§9.3-b (textarea window 계약 + 결함 A~G), `scripts/README.md` (측정 원칙).

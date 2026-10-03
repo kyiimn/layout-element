@@ -10,7 +10,7 @@
  *   5. 문단 정렬 변경
  *   8. 대규모 문서 가상화 (300p 빌드·풀렌더·park·재마운트·타이핑·메모리)
  *      — bench 문서를 교체하므로 마지막에 실행
- *   9. 스레딩 50k 스토리 편집 (사용자 시나리오 — TEXT_EDIT_PERF.md §2/§7.2)
+ *   9. 스레딩 50k 스토리 편집 (사용자 시나리오 — PERFORMANCE.md §12)
  *      — canvas 렌더 + 12프레임 체인 + story 1/4 지점 타이핑, 문서 교체
  *
  * 실행: npx tsx scripts/benchmark-browser.mjs
@@ -187,7 +187,7 @@ try {
   const canvasMem = await page.evaluate(() => window.bench.large.memoryMB());
   console.log(`  메모리(canvas 모드): ${canvasMem === null ? 'N/A' : canvasMem.toFixed(1) + 'MB'}`);
 
-  // ── 9. 스레딩 대용량 스토리 편집 (사용자 시나리오 재현 — docs/TEXT_EDIT_PERF.md §2/§7.2) ──
+  // ── 9. 스레딩 대용량 스토리 편집 (사용자 시나리오 재현 — docs/PERFORMANCE.md §12) ──
   // 50k 스토리 12프레임 체인 × story 1/4 지점 타이핑, canvas 렌더(기본값),
   // 실경로 textarea 파이프라인. 엔진 벤치마크(① 적용 후 15.4ms/키) 대비
   // canvas repaint(12프레임 drawList 빌드 포함)의 추가 비용을 측정한다.

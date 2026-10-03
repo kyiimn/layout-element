@@ -1748,7 +1748,7 @@ export class TextEditController {
   // ── textarea window 계약 (⑥ 근본 해법) ───────────────────────────────────
   // 스레드 프레임의 textarea가 story 전체(50k)를 value로 소유하면 매 키의
   // value 대입이 Blink 편집 컨트롤 트리를 재구성해 문서 전체 Layout을
-  // 재계산한다 (실측: dirty 5,775/5,782, Layout 77ms — docs/TEXT_EDIT_PERF.md
+  // 재계산한다 (실측: dirty 5,775/5,782, Layout 77ms — docs/PERFORMANCE.md §12
   // §8.0-⑥). window 모드는 textarea에 이 프레임의 배치 window만 주고,
   // 컨트롤러의 나머지 상태(offset/selection/runMap/model)는 기존 story 절대
   // 계약을 그대로 유지한다. 비-스레드 프레임은 contentFrom=0이라 항등
@@ -1838,7 +1838,7 @@ export class TextEditController {
   private _taSetWindowText(windowText: string): void {
     // 값 대입이 Blink 편집 컨트롤의 내부 트리를 갱신한다 — window 크기(4.5k자)
     // 로 ⑥에서 강등된 이후의 잔여 비용이다 (실측: input 직후 rect 읽기 6.7ms —
-    // docs/TEXT_EDIT_PERF.md §8.0-⑦). setRangeText 국소 치환(L1-A)은 9% 완화에
+    // docs/PERFORMANCE.md §12.3). setRangeText 국소 치환(L1-A)은 9% 완화에
     // 그쳤다 — Blink의 diff 갱신도 트리 dirty를 동일하게 만든다 (실측 반증).
     // 레이아웃 dirty 소진은 커밋 구간의 정상 레이아웃이라 배칭으로 제거 불가
     // — 레버 1 종결.

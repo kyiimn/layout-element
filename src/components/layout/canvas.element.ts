@@ -204,7 +204,7 @@ export class LayoutCanvasElement extends HTMLElement {
    * `textContent =`는 텍스트 노드를 제거+삽입해 레이아웃 트리를 dirty시킨다:
    * 스레딩 flush마다 laid 프레임의 2,400자 텍스트를 무조건 재할당하면
    * 문서 전체(실측 5,775/5,782 객체) Layout이 매 키 재계산된다 (⑤ 병목,
-   * Layout 62.6ms/키 — docs/TEXT_EDIT_PERF.md §7.5-⑤). 값 불변 시 할당을
+   * Layout 62.6ms/키 — docs/PERFORMANCE.md §12.4-⑤ 소거). 값 불변 시 할당을
    * 생략해 Layout dirty를 편집 파문 프레임으로 한정한다.
    */
   private _a11yTextValue: string | null = null;
