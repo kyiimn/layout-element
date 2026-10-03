@@ -301,13 +301,20 @@ export function buildParagraphDrawList(
       const prevSpan = prevSpans.get(colIdx * 10000 + li);
       if (prevSpan && lineEquals(prevSpan.lineData, lineData, prevSpan.lineTopMm, lineTopMm)) {
         // 라인 내용 불변 — 명령 객체 공유 (slice 복사, 객체 할당 없음)
+        const reuseStart = chars.length;
+        const reuseDecoStart = decos.length;
         for (let ci = prevSpan.start; ci < prevSpan.end; ci++) {
           chars.push(previous!.chars[ci]);
         }
         for (let di = prevSpan.decoStart; di < prevSpan.decoEnd; di++) {
           decos.push(previous!.decos[di]);
         }
-        lineSpans.push({ colIdx, lineIdx: li, start: prevSpan.start, end: prevSpan.end, decoStart: prevSpan.decoStart, decoEnd: prevSpan.decoEnd, lineTopMm, lineData });
+        // 스팬 경계는 **새 chars/decos 배열의 인덱스**로 기록한다 — 이전
+        // 배열의 인덱스(prevSpan.start/end)를 재기록하면 재구성 라인 수 차이로
+        // 이후 스팬의 [start, end)가 어긋나 paint slice가 다른 라인의 명령을
+        // 그리는 **라인 겹침**이 발생한다 (실측: Shift+Tab 후 6컬럼 문단의
+        // 라인 438 중 193 명령↔라인 데이터 어긋남).
+        lineSpans.push({ colIdx, lineIdx: li, start: reuseStart, end: chars.length, decoStart: reuseDecoStart, decoEnd: decos.length, lineTopMm, lineData });
         cumulativeTopMm += lineH;
         continue;
       }
