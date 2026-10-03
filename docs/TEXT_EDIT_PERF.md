@@ -395,6 +395,51 @@ flush 1키 = 엔진 relayout 15.4ms (16%) + 프레임 render 41.3ms (44%) + canv
 
 **누적 (① 착수 시점 32.7ms/키 엔진 + 브라우저 133ms 대비)**: 브라우저 rAF p50 **133 → 33.3ms (4.0×)**
 
+### 8.0-⑧ 레버 2 채택 — drawList 라인 단위 명령 재사용 (2026-10-03)
+
+⑦의 보류 후보(레버 2)를 착수. **사전 실측이 효과를 먼저 증명**했다 (측정 원칙 준수):
+
+**라인 불변율 실측 (50k 체인 10키 타이핑, 전 프레임 라인 비교)**:
+- 비교 라인-인스턴스 총계 53,490 중 **53,052 (99.2%) 내용 불변** — 재래핑(라인 파문)
+  프레임도 라인 대다수가 이전 배치와 동일 — 라인 단위 재사용의 효과 근거.
+
+**구현 (`paragraph-canvas.ts`)**:
+- `ParagraphDrawList.lineSpans: LineSpan[]` 신설 — 라인 1개의 chars/decos 배열
+  경계 + colIdx/lineIdx/lineTopMm/lineData(live 참조).
+- `lineEquals(prev, next, prevTop, nextTop)` — GC-free 값 비교 (parts/content/
+  charOffsets/inlineStyles/hangs/decorationRects 요소별 — 참조 비교는 재래핑이
+  항상 새 배열을 만들어 무효. 런 객체는 참조 동등 우선 + 필드 비교 폴백).
+- `buildParagraphDrawList(engine, previous?)` — 동일 (colIdx, lineIdx) 스팬이
+  lineEquals를 통과하면 이전 명령 객체를 **그대로 push (참조 공유 — 할당 0)** —
+  변화 라인만 재구성. 라인 좌표(lineTop)가 명령에 bake되므로 lineTop 비교가
+  라인 이동 감지를 소유.
+- 엔진 `drawList` getter가 해시 미스 시 `previous = 이전 캐시`를 전달 (2단 캐시).
+
+**A/B 실측 (50k 체인 8키, CDP trace 작업량)**:
+| 항목 | 기준선 | 적용 후 | 절감 |
+|---|---|---|---|
+| confirmThreadChain | 65.1ms | 55.5ms | -15.1% |
+| commitPendingInput (flush 전체) | 46.7ms | 34.1ms | -27.0% |
+| 메인스레드 GC | 24.5ms | 21.8ms | -11.0% |
+| **작업 총량** | **136.3ms** | **111.4ms** | **-18.3%** |
+
+- 라인 재사용율 실측: 재구성된 28프레임의 9,416 라인 중 **62.8% 공유** — 예상
+  99.2%보다 낮은 원인은 파문으로 라인 수/컬럼 분배가 변한 라인의 (colIdx, lineIdx)
+  경계 어긋남 — **정상 미스**(실제 이동 라인은 재구성이 옳다 — 무손실).
+- 측정 델타(rAF p50)는 교훈 11의 rAF 대기 혼입으로 판정 기준에서 제외 —
+  **trace 작업 총량**이 판정 기준.
+
+**정확성 방어**:
+- deco(decorationRects) 비교 포함 — 장식선 변화 시 stale deco 공유 방지 (요소 비교).
+- 명령의 `runStyle.paragraph` 래퍼는 재사용 명령에서 이전 빌드의 것 — 내부가
+  engine의 동일 textStyle/inheritStyle 참조라 페인트 시점 해석(§3.2)값 무해.
+- 검증: 전 verify 19종 ALL PASS / 스냅샷 byte-identical / tsc / build.
+
+**⑧ 이후 상한**: flush 작업량의 나머지는 (a) 변화 라인의 필수 재구성 (b) relayout
+엔진 배치 7.5ms (feed-forward 파문의 필연) — drawList diff로 더 줄이려면 라인
+인덱스가 아닌 **라인 내용 기반 매칭**(경계 어긋난 이동 라인도 재사용)이 필요 —
+효과 대비 복잡도 급증 — 현물 이상은 보류.
+
 ### 8.0-⑥ 후속 결함 — 라인 끝 조합 커서 역주행 (2026-10-02, 사용자 보고 검증 세션)
 
 사용자 보고: `/examples/virtualization.html`에서 "기존 문자열이 존재하는 곳에 삽입하면 원래 텍스트와 새 텍스트가 뒤섞임".

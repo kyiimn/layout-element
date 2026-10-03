@@ -88,7 +88,137 @@ export type ParagraphDrawList = {
   chars: Extract<DrawCommand, { kind: 'char' }>[];
   /** 장식선 명령 (underline/breakline) */
   decos: Extract<DrawCommand, { kind: 'deco' }>[];
+  /**
+   * 라인 단위 명령 경계 (⑧ 레버 2 — drawList diff 캐시의 재사용 인덱스).
+   * 재래핑(라인 파문) 프레임의 라인 중 대다수(실측 99.2%)는 내용 불변 —
+   * 다음 buildParagraphDrawList 호출에서 라인 동등 판정(true)이면 이
+   * 구간의 명령 객체를 그대로 재사용한다 (참조 공유 — 명령 객체의
+   * 신규 할당 제거 = GC Scavenger 부하 절감).
+   */
+  lineSpans?: LineSpan[];
 };
+
+/**
+ * 라인 1개의 명령 경계 + 동등 판정 좌표.
+ */
+export type LineSpan = {
+  /** 컬럼 인덱스 */
+  colIdx: number;
+  /** 컬럼 내 라인 인덱스 */
+  lineIdx: number;
+  /** chars 배열 내 시작/끝 (end 배타) */
+  start: number;
+  end: number;
+  /** decos 배열 내 시작/끝 (end 배타) */
+  decoStart: number;
+  decoEnd: number;
+  /** 라인 상단 절대 mm (라인 소속 판정 — cumulativeTop 변화 감지) */
+  lineTopMm: number;
+  /** 이 스팬이 산출된 라인 데이터 (동등 판정 소스 — live 참조) */
+  lineData: TextLineData;
+};
+
+/**
+ * 두 라인 데이터의 내용 동등 판정 — GC-free 값 비교 (⑧ 레버 2).
+ *
+ * 재래핑은 항상 새 parts/content 배열을 만들므로 참조 비교는 무효 — 이 함수가
+ * 유일한 동등 판정이다. 라인 파문에서 대다수 라인은 내용이 불변(실측 99.2%)
+ * 이므로 이 비교를 통과한 라인의 명령 객체는 이전 drawList에서 공유된다.
+ * 비교는 요소별 값 비교(문자열 !==, 숫자 !==)라 할당이 없다.
+ *
+ * @param prev - 이전 배치의 라인 데이터
+ * @param next - 새 배치의 라인 데이터
+ * @param prevTop - 이전 라인의 절대 top (mm)
+ * @param nextTop - 새 라인의 절대 top (mm)
+ * @returns 내용·좌표가 동등하면 true
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * // 파문 프레임의 불변 라인 판정 — true면 명령 재사용
+ * if (lineEquals(prevLine, nextLine, prevTop, nextTop)) reuse(prevSpan);
+ * ```
+ */
+function lineEquals(
+  prev: TextLineData,
+  next: TextLineData,
+  prevTop: number,
+  nextTop: number,
+): boolean {
+  if (prevTop !== nextTop) return false;
+  if (prev.parts.length !== next.parts.length) return false;
+  if ((prev.lineHeight ?? -1) !== (next.lineHeight ?? -1)) return false;
+  if ((prev.maxFontSize ?? -1) !== (next.maxFontSize ?? -1)) return false;
+  if ((prev.endOfBlock ?? undefined) !== (next.endOfBlock ?? undefined)) return false;
+  if ((prev.endOfText ?? undefined) !== (next.endOfText ?? undefined)) return false;
+  for (let pi = 0; pi < prev.parts.length; pi++) {
+    const a = prev.parts[pi];
+    const b = next.parts[pi];
+    if (!a || !b) return false;
+    if (a.left !== b.left || a.width !== b.width) return false;
+    if (a.content.length !== b.content.length) return false;
+    for (let j = 0; j < a.content.length; j++) {
+      if (a.content[j] !== b.content[j]) return false;
+    }
+    // charOffsets — 정렬 산출값 요소 비교 (undefined/undefined는 동일 취급)
+    if (a.charOffsets === undefined !== (b.charOffsets === undefined)) return false;
+    if (a.charOffsets && b.charOffsets) {
+      if (a.charOffsets.length !== b.charOffsets.length) return false;
+      for (let j = 0; j < a.charOffsets.length; j++) {
+        if (a.charOffsets[j] !== b.charOffsets[j]) return false;
+      }
+    }
+    // inlineStyles — 참조 동등 우선(런 객체가 재래핑에서 유지되는 일반 케이스),
+    // 달라지면 undefined/정의 여부 + 필드 얕은 비교 폴백.
+    if (a.inlineStyles === undefined !== (b.inlineStyles === undefined)) return false;
+    if (a.inlineStyles && b.inlineStyles) {
+      if (a.inlineStyles.length !== b.inlineStyles.length) return false;
+      for (let j = 0; j < a.inlineStyles.length; j++) {
+        const sa = a.inlineStyles[j];
+        const sb = b.inlineStyles[j];
+        if (sa === sb) continue;
+        if (sa === undefined !== (sb === undefined)) return false;
+        if (sa && sb) {
+          if (sa.fontSize !== sb.fontSize) return false;
+          if (sa.fontWeight !== sb.fontWeight) return false;
+          if (sa.fontStyle !== sb.fontStyle) return false;
+          if (sa.color !== sb.color) return false;
+          if (sa.letterSpacing !== sb.letterSpacing) return false;
+          if (sa.widthRatio !== sb.widthRatio) return false;
+          if (sa.spaceRatio !== sb.spaceRatio) return false;
+          if (sa.underline !== sb.underline) return false;
+          if (sa.breakline !== sb.breakline) return false;
+          if (sa.outline !== sb.outline) return false;
+        }
+      }
+    }
+    // hangs — 걸침 마킹 요소 비교 (대다수 라인은 undefined — O(1) 스킵)
+    if (a.hangs === undefined !== (b.hangs === undefined)) return false;
+    if (a.hangs && b.hangs) {
+      if (a.hangs.length !== b.hangs.length) return false;
+      for (let j = 0; j < a.hangs.length; j++) {
+        if (a.hangs[j] !== b.hangs[j]) return false;
+      }
+    }
+    // decorationRects — 장식선 구간 비교 누락 시 stale deco 명령 공유 (참조
+    // 동등 우선 + 요소 비교 폴백 — 대다수 라인은 undefined — O(1) 스킵)
+    if (a.decorationRects === undefined !== (b.decorationRects === undefined)) return false;
+    if (a.decorationRects && b.decorationRects) {
+      if (a.decorationRects !== b.decorationRects) {
+        if (a.decorationRects.length !== b.decorationRects.length) return false;
+        for (let j = 0; j < a.decorationRects.length; j++) {
+          const da = a.decorationRects[j];
+          const db = b.decorationRects[j];
+          if (da === db) continue;
+          if (da?.kind !== db?.kind || da?.x !== db?.x || da?.y !== db?.y
+            || da?.width !== db?.width || da?.height !== db?.height
+            || da?.colorName !== db?.colorName) return false;
+        }
+      }
+    }
+  }
+  return true;
+}
 
 /**
  * 문단 1개의 canvas 드로잉 명령 목록을 생성한다.
@@ -99,13 +229,22 @@ export type ParagraphDrawList = {
  * 걸친 글자의 charOffset은 파트 경계 밖 값(partWidth - 0.5×w₀ 또는 -swidth)이므로
  * 페인트가 그대로 컬럼 밖에 그린다.
  *
+ * ⑧ 레버 2 — `previous`가 주어지면 라인 단위 동등 판정(lineEquals)으로 내용
+ * 불변 라인의 명령 객체를 공유하여 재구성 대상을 변화 라인으로 한정한다(실측:
+ * 재래핑 프레임의 라인 불변율 99.2% — 명령 객체 신규 할당의 대부분 제거).
+ *
  * @param engine - 배치 완료된 ParagraphEngine (columnContents 조회에 소비)
+ * @param previous - 이전 drawList (라인 재사용 소스 — 생략 시 전체 재구성)
  * @returns 드로잉 명령 목록
  * @throws 없음 — 배치 전(빈 columnContents)이면 빈 목록
  */
-export function buildParagraphDrawList(engine: ParagraphEngine): ParagraphDrawList {
+export function buildParagraphDrawList(
+  engine: ParagraphEngine,
+  previous: ParagraphDrawList | null = null,
+): ParagraphDrawList {
   const chars: ParagraphDrawList['chars'] = [];
   const decos: ParagraphDrawList['decos'] = [];
+  const lineSpans: NonNullable<ParagraphDrawList['lineSpans']> = [];
   const columnContents = engine.columnContents;
   const columnWidths = engine.columnWidths;
   const gaps = engine.gaps;
@@ -113,6 +252,13 @@ export function buildParagraphDrawList(engine: ParagraphEngine): ParagraphDrawLi
   const textStyle = engine.textStyle;
   const defaultLineHeightMm = engine.baseLineHeight;
   const paragraphStyleRef = { textStyle, inheritStyle };
+  // 이전 drawList의 라인 명령 위치 맵 — (colIdx, lineIdx) → LineSpan (⑧).
+  const prevSpans = new Map<number, LineSpan>();
+  if (previous?.lineSpans) {
+    for (const span of previous.lineSpans) {
+      prevSpans.set(span.colIdx * 10000 + span.lineIdx, span);
+    }
+  }
 
   for (let colIdx = 0; colIdx < columnContents.length; colIdx++) {
     const col = columnContents[colIdx];
@@ -147,6 +293,26 @@ export function buildParagraphDrawList(engine: ParagraphEngine): ParagraphDrawLi
 
       const lineTopMm = alignOffsetMm + cumulativeTopMm;
 
+      // ⑧ 레버 2 — 라인 재사용 판정: 이전 drawList의 동일 (컬럼, 라인 인덱스) 스팬에서
+      // 라인 데이터가 내용 동등(lineEquals)이면 이 구간의 명령 객체를 그대로 공유한다 —
+      // 명령 객체 신규 할당 0. 라인 명령은 (lineLeftMm, lineTopMm)이 bake되어 있으므로
+      // 스팬 조회도 (컬럼, 라인 인덱스) 기준이고, lineTop이 다르면(라인 수 변화로
+      // cumulativeTop이 이동) 판정 실패 — 재구성.
+      const prevSpan = prevSpans.get(colIdx * 10000 + li);
+      if (prevSpan && lineEquals(prevSpan.lineData, lineData, prevSpan.lineTopMm, lineTopMm)) {
+        // 라인 내용 불변 — 명령 객체 공유 (slice 복사, 객체 할당 없음)
+        for (let ci = prevSpan.start; ci < prevSpan.end; ci++) {
+          chars.push(previous!.chars[ci]);
+        }
+        for (let di = prevSpan.decoStart; di < prevSpan.decoEnd; di++) {
+          decos.push(previous!.decos[di]);
+        }
+        lineSpans.push({ colIdx, lineIdx: li, start: prevSpan.start, end: prevSpan.end, decoStart: prevSpan.decoStart, decoEnd: prevSpan.decoEnd, lineTopMm, lineData });
+        cumulativeTopMm += lineH;
+        continue;
+      }
+      const spanCharsStart = chars.length;
+      const spanDecosStart = decos.length;
       let partStartMm = 0;
       for (let pi = 0; pi < lineData.parts.length; pi++) {
         const part = lineData.parts[pi];
@@ -209,9 +375,10 @@ export function buildParagraphDrawList(engine: ParagraphEngine): ParagraphDrawLi
         }
       }
 
+      lineSpans.push({ colIdx, lineIdx: li, start: spanCharsStart, end: chars.length, decoStart: spanDecosStart, decoEnd: decos.length, lineTopMm, lineData });
       cumulativeTopMm += lineH;
     }
   }
 
-  return { chars, decos };
+  return { chars, decos, lineSpans };
 }
