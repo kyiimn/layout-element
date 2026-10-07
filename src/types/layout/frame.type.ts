@@ -1,22 +1,22 @@
 import { ImageData } from "./image.type";
-import { ParagraphData } from "./paragraph.type";
+import { TextFrameData } from "./text-frame.type";
 import { TableData } from "./table.type";
 import { TextData } from "./text.type";
 
 /**
- * 박스 배치 모드.
+ * 프레임 배치 모드.
  * - `'static'`: 컬럼 그리드 기반 배치. `left`는 컬럼 인덱스(0부터), `width`는 컬럼 개수(span)를 의미.
  * - `'absolute'`: mm 좌표 기반 절대 배치. `left`와 `width`가 실제 mm 단위 좌표/크기.
  */
-export type BoxPosition = 'static' | 'absolute';
+export type FramePosition = 'static' | 'absolute';
 
 /**
- * 박스 테두리 스타일. CSS `border-style`과 동일.
+ * 프레임 테두리 스타일. CSS `border-style`과 동일.
  */
-export type BoxBorderStyle = 'solid' | 'dotted' | 'dashed';
+export type FrameBorderStyle = 'solid' | 'dotted' | 'dashed';
 
 /**
- * 박스의 의미적 역할.
+ * 프레임의 의미적 역할.
  * - `'group-article'`: 기사 그룹 컨테이너
  * - `'body'`: 본문 영역
  * - `'image'`: 이미지 영역
@@ -27,7 +27,7 @@ export type BoxBorderStyle = 'solid' | 'dotted' | 'dashed';
  * - `'ad'`: 광고 이미지 영역
  * - `'none'`: 역할 미지정 (기본값)
  */
-export type BoxRole = 'group-article' | 'body' | 'image' | 'title' | 'caption' | 'group-image' | 'header' | 'ad' | 'none';
+export type FrameRole = 'group-article' | 'body' | 'image' | 'title' | 'caption' | 'group-image' | 'header' | 'ad' | 'none';
 
 /**
  * 위치 지정 가능한 컨테이너 데이터.
@@ -43,12 +43,12 @@ export type BoxRole = 'group-article' | 'body' | 'image' | 'title' | 'caption' |
  * { left: 1, width: 3, position: 'static' }
  *
  * @example
- * // absolute 모드: 부모 기준 (10mm, 20mm) 위치에 50mm×30mm 박스
+ * // absolute 모드: 부모 기준 (10mm, 20mm) 위치에 50mm×30mm 프레임
  * { left: 10, top: 20, width: 50, height: 30, position: 'absolute' }
  */
-export type BoxData = {
+export type FrameData = {
   /** 타입 식별자 (리터럴) */
-  type: 'box';
+  type: 'frame';
 
   /** 고유 식별자 (선택) */
   id?: string;
@@ -84,7 +84,7 @@ export type BoxData = {
   height: number;
 
   /** 배치 모드. 기본값: `'static'` */
-  position?: BoxPosition;
+  position?: FramePosition;
 
   /** 렌더링 순서 (z-index). 높을수록 위에 표시됨 */
   zIndex?: number;
@@ -134,7 +134,7 @@ export type BoxData = {
   borderColor?: string;
 
   /** 테두리 스타일. 기본값: `'solid'` */
-  borderStyle?: BoxBorderStyle;
+  borderStyle?: FrameBorderStyle;
 
   /** 내부 상단 여백 */
   paddingTop?: number;
@@ -148,11 +148,11 @@ export type BoxData = {
   /** 내부 좌측 여백 */
   paddingLeft?: number;
 
-  /** 박스의 의미적 역할 (예: 기사 그룹, 본문, 이미지) */
-  role?: BoxRole;
+  /** 프레임의 의미적 역할 (예: 기사 그룹, 본문, 이미지) */
+  role?: FrameRole;
 
   /**
-   * 박스가 담고 있는 콘텐츠의 외부 식별자(UID).
+   * 프레임가 담고 있는 콘텐츠의 외부 식별자(UID).
    * 렌더링/레이아웃에 영향을 주지 않는 단순 메타정보이며 `role`과 동일하게 취급된다.
    * `data` setter/`attributeChangedCallback`을 통해 `content-uid` DOM 속성과 동기화된다.
    */
@@ -165,28 +165,28 @@ export type BoxData = {
   priority?: number;
 
   /**
-   * 편집 잠금 여부. `true`이면 box 자체와 내부의 모든 자식 요소가
+   * 편집 잠금 여부. `true`이면 frame 자체와 내부의 모든 자식 요소가
    * 편집(레이아웃 드래그/리사이즈, 텍스트 편집, 요소 삽입)에서 제외된다.
-   * 조상 box 중 하나라도 lock이면 하위 요소 전부에 적용된다.
+   * 조상 frame 중 하나라도 lock이면 하위 요소 전부에 적용된다.
    */
   lock?: boolean;
 
   /**
-   * 박스 회전 각도 (도, 반시계 방향 +). 박스 **중심**(border-box 중심)을
-   * 기준으로 회전한다 (docs/BOX_ROTATION.md §2.1).
+   * 프레임 회전 각도 (도, 반시계 방향 +). 프레임 **중심**(border-box 중심)을
+   * 기준으로 회전한다 (docs/FRAME_ROTATION.md §2.1).
    *
    * 계약:
-   * - **박스만 회전 가능** (`undefined` = 회전 없음 기본). 문단/이미지/테이블은
+   * - **프레임만 회전 가능** (`undefined` = 회전 없음 기본). 문단/이미지/테이블은
    *   개별 회전을 지원하지 않는다.
-   * - 자식 박스는 부모의 회전에 따라 **공전**하며(부모 중심 둘레 이동 + 자전),
+   * - 자식 프레임는 부모의 회전에 따라 **공전**하며(부모 중심 둘레 이동 + 자전),
    *   유효 각도는 체인 각도의 합(Σθ)이 된다.
    * - **omit-when-zero 규약**: 회전 0은 `0`이 아니라 필드 생략(`undefined`)으로
    *   표현한다. 주입 시 `0`이면 소거하는 것이 data round-trip byte-identity
-   *   계약의 뼈대다 (BOX_ROTATION.md §8).
+   *   계약의 뼈대다 (FRAME_ROTATION.md §8).
    *
    * @example
    * ```ts
-   * // 10° 기울인 박스 (중심 기준 반시계 방향 +10°):
+   * // 10° 기울인 프레임 (중심 기준 반시계 방향 +10°):
    * { left: 10, top: 20, width: 50, height: 30, position: 'absolute', rotation: 10 }
    *
    * // 회전 없음 — rotation 필드를 아예 쓰지 않는다:
@@ -195,6 +195,6 @@ export type BoxData = {
    */
   rotation?: number;
 
-  /** 자식 요소들. 복수의 중첩 박스이거나 단일 컨텐츠(문단, 텍스트, 이미지, 테이블)이다. */
-  children?: BoxData[] | ParagraphData | TextData | ImageData | TableData;
+  /** 자식 요소들. 복수의 중첩 프레임이거나 단일 컨텐츠(문단, 텍스트, 이미지, 테이블)이다. */
+  children?: FrameData[] | TextFrameData | TextData | ImageData | TableData;
 };

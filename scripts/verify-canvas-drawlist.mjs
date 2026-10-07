@@ -1,5 +1,5 @@
 /**
- * canvas 드로잉 명령 빌더(`buildParagraphDrawList`/`ParagraphEngine.drawList`)
+ * canvas 드로잉 명령 빌더(`buildTextFrameDrawList`/`TextFrameEngine.drawList`)
  * Node 검증 — DOM-free (TEXT_ENGINE.md §28.2 (구 CANVAS_RENDERING.md 단계 1)).
  *
  * 검증 항목:
@@ -69,26 +69,26 @@ function check(name, ok, detail = '') {
  * 문단 1개짜리 문서를 구축하고 배치까지 실행한다.
  *
  * @param {object} para - 문단 데이터 (content/column/gap/paragraphStyle/textStyle)
- * @param {object} [boxOpts] - 박스 옵션 (left/top/width/height)
+ * @param {object} [frameOpts] - 프레임 옵션 (left/top/width/height)
  * @returns {{ pageEngine: object, paraEngine: object }} 페이지/문단 엔진
  */
-function buildDoc(para, boxOpts = {}) {
+function buildDoc(para, frameOpts = {}) {
   const pageEngine = PageEngine.create(
     { id: 'page', width: 257, height: 370, columns: 6, gap: 3,
       paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4, fontFamily: 'Myoungjo' } },
     fontLoader, colorRegistry, 3.78,
   );
   pageEngine.layout([{
-    type: 'box',
-    id: 'box', position: 'absolute', left: boxOpts.left ?? 10, top: boxOpts.top ?? 10,
-    width: boxOpts.width ?? 237, height: boxOpts.height ?? 350, zIndex: 1,
+    type: 'frame',
+    id: 'frame', position: 'absolute', left: frameOpts.left ?? 10, top: frameOpts.top ?? 10,
+    width: frameOpts.width ?? 237, height: frameOpts.height ?? 350, zIndex: 1,
     children: {
-      id: 'para', type: 'paragraph', column: 2, gap: 3,
+      id: 'para', type: 'text-frame', column: 2, gap: 3,
       paragraphStyle: {}, textStyle: {},
       ...para,
     },
   }]);
-  const paraEngine = pageEngine.childBoxEngines[0].childEngines[0];
+  const paraEngine = pageEngine.childFrameEngines[0].childEngines[0];
   paraEngine.layoutText();
   return { pageEngine, paraEngine };
 }
@@ -173,8 +173,8 @@ console.log('\n[3] runStyleRef liveness — live 참조 보유 (굵기 주입 �
   // plain 런 명령은 inlineStyle undefined + 문단 폴백 참조 보유
   const plainCmd = dl.chars.find(c => c.runStyle.inlineStyle === undefined);
   check('plain 런 명령은 문단 폴백 참조 보유', plainCmd !== undefined
-    && plainCmd.runStyle.paragraph.textStyle === paraEngine.textStyle,
-    'paragraph 폴백 참조 불일치');
+    && plainCmd.runStyle.textFrame.textStyle === paraEngine.textStyle,
+    'textFrame 폴백 참조 불일치');
   // 굵기 주입(해시 무영향) 후에도 명령 재조회가 동일 참조를 반환 → 페인트가 새 굵기를 읽는다
   const firstInline = part0.inlineStyles.find(s => s !== undefined);
   const beforeHash = paraEngine._computeLayoutInputHash();
@@ -273,7 +273,7 @@ console.log('\n[7] 걸침 — hangs 마킹이 명령에 보존');
   const { paraEngine } = buildDoc({
     content: '가나다라마바사아자차(카타파하',
     paragraphStyle: { hangingPunctuation: { lineEnd: true, lineStart: true } },
-    boxOpts: undefined,
+    frameOpts: undefined,
   });
   check('걸침 설정 반영 (hangingConfig)', JSON.stringify(hangingConfig({ lineEnd: true, lineStart: true }))
     === JSON.stringify({ lineEnd: true, lineStart: true, lineEndAlways: false }));
@@ -302,10 +302,10 @@ console.log('\n[8] 멀티컬럼 — colLeft 누적(gap 포함)이 명령 lineLef
     fontLoader, colorRegistry, 3.78,
   );
   pageEngine2.layout([{
-    type: 'box', id: 'box', position: 'absolute', left: 10, top: 10, width: 237, height: 350, zIndex: 1,
-    children: { id: 'para', type: 'paragraph', content: text, column: 2, gap: 3, paragraphStyle: {}, textStyle: {} },
+    type: 'frame', id: 'frame', position: 'absolute', left: 10, top: 10, width: 237, height: 350, zIndex: 1,
+    children: { id: 'para', type: 'text-frame', content: text, column: 2, gap: 3, paragraphStyle: {}, textStyle: {} },
   }]);
-  const pe2 = pageEngine2.childBoxEngines[0].childEngines[0];
+  const pe2 = pageEngine2.childFrameEngines[0].childEngines[0];
   pe2.layoutText();
   const dl = pe2.drawList;
   check('멀티컬럼 배치 (컬럼 2개)', pe2.columnContents.length === 2, `cols=${pe2.columnContents.length}`);

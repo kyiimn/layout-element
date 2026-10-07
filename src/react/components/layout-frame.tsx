@@ -1,15 +1,15 @@
 import { forwardRef, useEffect, type ReactNode } from 'react';
-import { LayoutBoxElement } from '@/components';
-import type { BoxData, BoxPosition, BoxBorderStyle, BoxRole } from '@/types';
+import { LayoutFrameElement } from '@/components';
+import type { FrameData, FramePosition, FrameBorderStyle, FrameRole } from '@/types';
 import { useLayoutElement } from '@/react/hooks';
 
-export interface LayoutBoxProps {
-  data: BoxData;
+export interface LayoutFrameProps {
+  data: FrameData;
   left?: number;
   top?: number;
   width?: number;
   height?: number;
-  position?: BoxPosition;
+  position?: FramePosition;
   zIndex?: number;
   backgroundColor?: string;
   backgroundOpacity?: number;
@@ -17,22 +17,22 @@ export interface LayoutBoxProps {
   borderBottomWidth?: number;
   borderLeftWidth?: number;
   borderRightWidth?: number;
-  borderStyle?: BoxBorderStyle;
+  borderStyle?: FrameBorderStyle;
   borderColor?: string;
   paddingTop?: number;
   paddingRight?: number;
   paddingBottom?: number;
   paddingLeft?: number;
   editableLayout?: boolean;
-  role?: BoxRole;
+  role?: FrameRole;
   contentUid?: string;
   groupMember?: string[];
   priority?: number;
   children?: ReactNode;
 }
 
-export const LayoutBox = forwardRef<LayoutBoxElement, LayoutBoxProps>(
-  function LayoutBox({
+export const LayoutFrame = forwardRef<LayoutFrameElement, LayoutFrameProps>(
+  function LayoutFrame({
     data,
     left,
     top,
@@ -59,10 +59,10 @@ export const LayoutBox = forwardRef<LayoutBoxElement, LayoutBoxProps>(
     priority,
     children,
   }, ref) {
-    const { ref: innerRef, define } = useLayoutElement<LayoutBoxElement>();
+    const { ref: innerRef, define } = useLayoutElement<LayoutFrameElement>();
 
     useEffect(() => {
-      define('x-layout-box', LayoutBoxElement);
+      define('x-layout-frame', LayoutFrameElement);
     }, [define]);
 
     useEffect(() => {
@@ -225,9 +225,9 @@ export const LayoutBox = forwardRef<LayoutBoxElement, LayoutBoxProps>(
     }, [ref, innerRef]);
 
     return (
-      <x-layout-box ref={innerRef}>
+      <x-layout-frame ref={innerRef}>
         {children}
-      </x-layout-box>
+      </x-layout-frame>
     );
   }
 );

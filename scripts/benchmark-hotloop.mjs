@@ -23,7 +23,7 @@ const ttfBase64 = readFileSync(resolve(pkgRoot, 'examples/fonts/KMIBMyoungjo.ttf
 const { FontLoaderEngineImpl } = await import('../src/engine/font-loader-engine.ts');
 const { ColorRegistryEngineImpl } = await import('../src/engine/color-registry-engine.ts');
 const { PageEngine } = await import('../src/engine/page-engine.ts');
-const { ParagraphEngine } = await import('../src/engine/paragraph-engine.ts');
+const { TextFrameEngine } = await import('../src/engine/text-frame-engine.ts');
 
 const fontLoader = FontLoaderEngineImpl.create();
 await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
@@ -39,7 +39,7 @@ const stats = {
   computeCharOffsets: { totalMs: 0, calls: 0 },
 };
 
-const p = ParagraphEngine.prototype;
+const p = TextFrameEngine.prototype;
 {
   const orig = p._charWidthMm;
   p._charWidthMm = function (...args) {
@@ -123,14 +123,14 @@ function run(label, charCount, columns, keystrokes) {
     fontLoader, colorRegistry, 3.78,
   );
   engine.layout([{
-    type: 'box',
-    id: 'box', position: 'absolute', left: 10, top: 10, width: 237, height: 350, zIndex: 1,
+    type: 'frame',
+    id: 'frame', position: 'absolute', left: 10, top: 10, width: 237, height: 350, zIndex: 1,
     children: {
-      id: 'para', type: 'paragraph', content: text, column: columns, gap: 3,
+      id: 'para', type: 'text-frame', content: text, column: columns, gap: 3,
       paragraphStyle: {}, textStyle: {},
     },
   }]);
-  const paraEngine = engine.childBoxEngines[0].childEngines[0];
+  const paraEngine = engine.childFrameEngines[0].childEngines[0];
   paraEngine.layoutText();
 
   // 타이핑 시뮬레이션

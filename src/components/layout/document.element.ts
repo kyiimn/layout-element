@@ -1,15 +1,15 @@
 import { PARKED_PAGE_ATTR } from "@/constants";
-import { DocumentData, PageData, ParagraphStyle, TextStyle, ThreadData } from "@/types";
+import { DocumentData, PageData, ParagraphStyle, TextStyle, StoryData } from "@/types";
 import { normalizeDocumentData } from "@/types";
 import { LayoutPageElement, FontLoaderSingletonAdapter, ColorRegistrySingletonAdapter } from "./page.element";
-import { LayoutParagraphElement } from "./paragraph.element";
+import { LayoutTextFrameElement } from "./text-frame.element";
 import { EditManager } from "@/edit/edit-manager";
 import type { EditManagerHost } from "@/edit/edit-manager-host";
 import { DocumentEngine, PageEngine } from "@/engine";
 import type { FontLoaderEngine, ColorRegistryEngine } from "@/engine";
 import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
-import { flushThreadRelayout, syncThreadFramesToDom, hasUnsyncedThreadFrames, type ThreadRelayoutContext } from "@/utils/thread-relayout-coordinator";
+import { flushThreadRelayout, syncThreadtextFramesToDom, hasUnsyncedThreadtextFrames, type StoryRelayoutContext } from "@/utils/thread-relayout-coordinator";
 import { resolveProgressiveOptions, progressiveIdleYield, type ProgressiveLayoutResolvedOptions } from "@/utils/progressive-layout";
 
 const HOST_STYLE_ID = '__layout_host_style__';
@@ -21,16 +21,16 @@ const HOST_STYLE_ID = '__layout_host_style__';
  * 전역 기본 스타일을 소유한다:
  * ```
  * <x-layout-document>          ← 문서 (EditManager·스레드·park 소유)
- *   <x-layout-page id="p1">    ← 페이지 (그리드·박스·가이드·엔진 스코프)
- *     <x-layout-box> ...
+ *   <x-layout-page id="p1">    ← 페이지 (그리드·프레임·가이드·엔진 스코프)
+ *     <x-layout-frame> ...
  *   <x-layout-page id="p2">
  * ```
  *
  * - **EditManager는 문서당 1개** — 선택·포커스·모드가 페이지를 가로지른다.
- *   페이지·박스·문단의 `editManager` getter는 부모 체인을 타고 이 요소에
+ *   페이지·프레임·문단의 `editManager` getter는 부모 체인을 타고 이 요소에
  *   도달한다 (table/tr/td 패턴과 동일).
  * - **스레드는 문서 소유** — 체인이 페이지를 가로지르므로 `DocumentEngine`이
- *   `ThreadEngine` 조정·story writeback·범위-증명 스킵을 소유한다. 페이지
+ *   `StoryEngine` 조정·story writeback·범위-증명 스킵을 소유한다. 페이지
  *   요소의 thread 요청은 이 요소로 위임된다.
  * - **보관(park) 단위는 페이지** — `parkPage()`가 `<x-layout-page>`를
  *   플레이스홀더로 교체하고 보관한다 (가상화 단위 승격).
@@ -79,7 +79,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   private _textStyle: TextStyle = {};
 
   /** 스레딩 정의 (옵셔널). `data` 세터에서 설정되어 엔진에 전달된다. */
-  private _threads?: ThreadData[];
+  private _threads?: StoryData[];
 
   /** 스레드 체인 재배치 예약 소스(편집 프레임 id) 집합. 마이크로태스크에서 소비. */
   private _threadRelayoutSources: Set<string> | null = null;
@@ -128,7 +128,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    * 이 문서 요소 전용 EditManager 인스턴스.
    *
    * constructor에서 생성되어 요소 생명주기 내내 존재한다.
-   * 하위 page/box/paragraph 요소들은 parent 체인을 통해 이 인스턴스에 접근한다.
+   * 하위 page/frame/textFrame 요소들은 parent 체인을 통해 이 인스턴스에 접근한다.
    */
   private _editManager: EditManager;
 
@@ -170,12 +170,12 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   private _onWindowKeyDown = (event: KeyboardEvent): void => {
     const path = event.composedPath();
     const inTable = path.some((el) => el instanceof HTMLElement && el.closest('x-layout-table'));
-    const hasSelectedBoxInTd = this._editManager.selectedLayouts.some(box =>
-      box instanceof HTMLElement && box.closest('x-layout-td')
+    const hasSelectedFrameInTd = this._editManager.selectedLayouts.some(frame =>
+      frame instanceof HTMLElement && frame.closest('x-layout-td')
     );
 
     if (event.key === 'F5') {
-      if (this._editManager.layoutEditMode && (inTable || hasSelectedBoxInTd)) {
+      if (this._editManager.layoutEditMode && (inTable || hasSelectedFrameInTd)) {
         event.preventDefault();
       }
     }
@@ -237,7 +237,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     const docData = normalizeDocumentData({
       id: this.id || undefined,
       pages: this._collectPagesData(),
-      threads: this._threads,
+      stories: this._threads,
       paragraphStyle: this._paragraphStyle,
       textStyle: this._textStyle,
       width: this._width,
@@ -293,7 +293,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
           .filter((e): e is PageEngine => e !== undefined),
       );
       this._engine?.layout();
-      this._syncThreadFramesToDom();
+      this._syncThreadtextFramesToDom();
     } finally {
       this._suppressThreadConfirm = false;
     }
@@ -325,7 +325,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     } finally {
       this._suppressThreadConfirm = false;
     }
-    if (this._hasUnsyncedThreadFrames()) {
+    if (this._hasUnsyncedThreadtextFrames()) {
       this.confirmThreadChain();
     }
     return this;
@@ -352,7 +352,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    * 뷰포트 밖 페이지는 문서 순서를 유지한 채 뒤로 밀린다 — 최종 수렴 상태는
    * 순서 무관(전 대기열 소진)이므로 표시 결과는 동일하고, 사용자가 보는
    * 페이지의 표시 시점만 앞당겨진다. 인터럽트는 입력 기반 — flush 관문
-   * (`EditManager.focusParagraph` 상단)이 포커스 페이지를 즉시 소진하므로
+   * (`EditManager.focusTextFrame` 상단)이 포커스 페이지를 즉시 소진하므로
    * 펌프 자체의 타이머 기반 중단은 두지 않는다 (tdf#141556 교훈).
    *
    * @param opts - 스케줄링 옵션 (예산/지연)
@@ -436,7 +436,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    *
    * 포커스/클릭이 대기열에 남은 페이지를 겨냥할 때 커서 좌표계(렌더된
    * 컬럼/span)를 보장하기 위한 관문이다. 타이핑·IME는 포커스를 요하므로
-   * `EditManager.focusParagraph`/`focusImage` 상단에서 이 메서드를 호출하면
+   * `EditManager.focusTextFrame`/`focusImage` 상단에서 이 메서드를 호출하면
    * 전 경로가 방어된다.
    */
   flushProgressiveLayout(): void {
@@ -656,8 +656,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
           const parked = this._parkedPages.get(parkedId);
           if (parked) {
             parked.element.engine?.ensureCommitted();
-            for (const p of parked.element.querySelectorAll('x-layout-paragraph')) {
-              const eng = (p as LayoutParagraphElement).engine;
+            for (const p of parked.element.querySelectorAll('x-layout-text-frame')) {
+              const eng = (p as LayoutTextFrameElement).engine;
               if (eng?.hasPendingChanges) eng.layoutText();
             }
             out.push(parked.element.data as PageData);
@@ -673,7 +673,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    */
   private _relayoutThreads(): void {
     const engine = this._engine;
-    if (!engine?.data.threads?.length) return;
+    if (!engine?.data.stories?.length) return;
     engine.relayoutThreads();
   }
 
@@ -685,7 +685,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   confirmThreadChain(): void {
     if (this._suppressThreadConfirm) return;
     this._relayoutThreads();
-    this._syncThreadFramesToDom();
+    this._syncThreadtextFramesToDom();
   }
 
   /**
@@ -701,8 +701,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    * 수행한다. 페이지의 `ctx.engine`은 문서 소속 시 undefined이므로 검사
    * 주체는 문서 요소다.
    */
-  hasUnsyncedThreadFrames(): boolean {
-    return this._hasUnsyncedThreadFrames();
+  hasUnsyncedThreadtextFrames(): boolean {
+    return this._hasUnsyncedThreadtextFrames();
   }
 
   /**
@@ -718,9 +718,9 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   /**
    * 스레드 프레임 편집(타이핑) 전파 — 체인 재배치를 예약한다.
    *
-   * @param sourceFrameId - 편집이 발생한 스레드 프레임 id
+   * @param sourcetextFrameId - 편집이 발생한 스레드 프레임 id
    */
-  requestThreadRelayout(sourceFrameId: string): void {
+  requestThreadRelayout(sourcetextFrameId: string): void {
     if (!this._threadRelayoutSources) {
       const sources = new Set<string>();
       this._threadRelayoutSources = sources;
@@ -729,7 +729,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         this._flushThreadRelayout(sources);
       });
     }
-    this._threadRelayoutSources.add(sourceFrameId);
+    this._threadRelayoutSources.add(sourcetextFrameId);
   }
 
   /**
@@ -752,11 +752,11 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   }
 
   /** coordinator 주입 컨텍스트. */
-  private _threadRelayoutContext(): ThreadRelayoutContext {
+  private _threadRelayoutContext(): StoryRelayoutContext {
     return {
       engine: this._engine,
-      focusedParagraphId: this._editManager.focusedParagraph?.id,
-      queryParagraphs: () => this.querySelectorAll<LayoutParagraphElement>('x-layout-paragraph'),
+      focusedTextFrameId: this._editManager.focusedTextFrame?.id,
+      queryTextFrames: () => this.querySelectorAll<LayoutTextFrameElement>('x-layout-text-frame'),
     };
   }
 
@@ -764,16 +764,16 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    * 스레딩 프레임 DOM model을 엔진 트리 PE(스레드 배치 완료 상태)로 동기화한다
    * — 공용 coordinator 위임 (C-1).
    */
-  private _syncThreadFramesToDom(): void {
-    syncThreadFramesToDom(this._threadRelayoutContext());
+  private _syncThreadtextFramesToDom(): void {
+    syncThreadtextFramesToDom(this._threadRelayoutContext());
   }
 
   /**
    * 스레드 프레임 중 엔진 트리 PE가 아직 스레드 배치가 적용되지 않은 것이 있는지
    * — 공용 coordinator 위임 (C-1).
    */
-  private _hasUnsyncedThreadFrames(): boolean {
-    return hasUnsyncedThreadFrames(this._threadRelayoutContext());
+  private _hasUnsyncedThreadtextFrames(): boolean {
+    return hasUnsyncedThreadtextFrames(this._threadRelayoutContext());
   }
 
   /**
@@ -906,7 +906,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       if (data.spreadPages !== undefined) this._spreadPages = data.spreadPages;
       if (data.paragraphStyle !== undefined) this._paragraphStyle = data.paragraphStyle;
       if (data.textStyle !== undefined) this._textStyle = data.textStyle;
-      this._threads = data.threads;
+      this._threads = data.stories;
 
       const normalized = normalizeDocumentData(data);
       const docData: DocumentData = {
@@ -918,7 +918,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         height: this._height,
         columns: this._columns,
         gap: this._gap,
-        threads: this._threads,
+        stories: this._threads,
         paragraphStyle: this._paragraphStyle,
         textStyle: this._textStyle,
       };
@@ -1054,7 +1054,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       spreadPages: this._spreadPages,
       paragraphStyle: this.paragraphStyle,
       textStyle: this.textStyle,
-      threads: this._threads,
+      stories: this._threads,
       pages: this._collectPagesData(),
     }
   }
@@ -1062,7 +1062,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   get paragraphStyle() { return this._paragraphStyle; }
   get textStyle() { return this._textStyle; }
   /** 스레딩 정의 (옵셔널) */
-  get threads() { return this._threads; }
+  get stories() { return this._threads; }
 
   /** 문서 기준 용지 너비 (mm) — 새 페이지 추가 시 기본값 */
   get width() { return this._width; }
@@ -1092,7 +1092,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   /**
    * EditManagerHost 문서 식별 계약 (E-1).
    *
-   * EditManager의 스레드 엔진 해석(`_threadEngine`)이 duck-typing
+   * EditManager의 스레드 엔진 해석(`_storyEngine`)이 duck-typing
    * `type === 'document'` 우회 판정 대신 이 메서드로 문서 루트를 식별한다.
    * @returns 문서 호스트이므로 항상 true
    */

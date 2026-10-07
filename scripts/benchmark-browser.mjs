@@ -4,7 +4,7 @@
  * 측정: 사용자 상호작용 → layoutText → renderText(DOM diff) 전체 프레임 시간.
  * 시나리오:
  *   1. 텍스트 편집 (연속 타이핑)
- *   2. 오버랩 항목(이미지 박스) 이동 — 재래핑 유발
+ *   2. 오버랩 항목(이미지 프레임) 이동 — 재래핑 유발
  *   3. 인라인 스타일 주입 (bold/italic/color + 해제)
  *   4. 인라인 글자크기 주입/수정/제거
  *   5. 문단 정렬 변경
@@ -124,7 +124,7 @@ try {
 
   // 6. 분해 계측: 인라인 스타일 시나리오 단계별
   const bd = await page.evaluate(() => window.bench.breakdownInlineStyle(10));
-  printResult('6a. focusParagraph+selection (동기)', stats(bd.focusTimes));
+  printResult('6a. focusTextFrame+selection (동기)', stats(bd.focusTimes));
   printResult('6b. applyInlineStyle (동기)', stats(bd.applyTimes));
 
   // 7. 분해 계측: applyInlineStyle 파이프라인 단계별 (동기)
@@ -212,12 +212,12 @@ try {
     proto.relayoutThreads = function (...args) {
       const r = orig.apply(this, args);
       calls++;
-      preserved += r.reduce((a, x) => a + (x.preservedFrameIds ?? []).length, 0);
-      laid += r.reduce((a, x) => a + (x.laidOutFrameIds ?? []).length, 0);
+      preserved += r.reduce((a, x) => a + (x.preservedtextFrameIds ?? []).length, 0);
+      laid += r.reduce((a, x) => a + (x.laidOuttextFrameIds ?? []).length, 0);
       return r;
     };
     // coordinator render 스킵 실측 — DOM render 호출 수를 함께 잰다
-    const paras = [...document.querySelectorAll('x-layout-paragraph')];
+    const paras = [...document.querySelectorAll('x-layout-text-frame')];
     const renderCalls = paras.map(() => 0);
     const origRenders = paras.map((p, i) => {
       const orig = p.render.bind(p);
@@ -256,14 +256,14 @@ try {
 
     // 직전 시나리오(9b) 마지막 키의 커밋 flush를 래핑 설치 전에 정착시킨다 —
     // 래핑 후 첫 rAF에 이전 flush가 유입되면 relayoutThreads가 이중 카운트된다.
-    // ParagraphEngine 프로토타입 — page 엔진의 박스 → 문단 체인에서 취득
+    // TextFrameEngine 프로토타입 — page 엔진의 프레임 → 문단 체인에서 취득
     let PE = null;
     try {
       const pageEngine = engine.pageEngines?.[0] ?? null;
-      const anyPara = pageEngine?.childBoxEngines?.[0]?.childEngines?.[0];
+      const anyPara = pageEngine?.childFrameEngines?.[0]?.childEngines?.[0];
       PE = anyPara?.constructor ?? null;
     } catch { PE = null; }
-    if (!PE) return { error: 'ParagraphEngine class not found' };
+    if (!PE) return { error: 'TextFrameEngine class not found' };
 
     const passes = ['relayoutThreads', 'layoutText', '_layoutColumnsPass', '_computeDecorations', '_parseContents', '_computeCharOffsets'];
     const statsMap = new Map(passes.map(n => [n, { calls: 0, ms: 0 }]));
@@ -289,8 +289,8 @@ try {
       const relayoutOrig = engine.constructor.prototype.relayoutThreads;
       engine.constructor.prototype.relayoutThreads = function (...args) {
         const r = relayoutOrig.apply(this, args);
-        preservedCount = r.reduce((a, x) => a + (x.preservedFrameIds ?? []).length, 0);
-        preserveDebug = r.flatMap(x => x.preservedFrameIds ?? []);
+        preservedCount = r.reduce((a, x) => a + (x.preservedtextFrameIds ?? []).length, 0);
+        preserveDebug = r.flatMap(x => x.preservedtextFrameIds ?? []);
         return r;
       };
       restores.push(() => { engine.constructor.prototype.relayoutThreads = relayoutOrig; });
@@ -342,7 +342,7 @@ try {
     // (_waitFlush 훅이 키→커밋→flush 직렬화를 담당)
     const flushBd = await page.evaluate(() => {
       const t = window.bench.thread;
-      const paras = [...document.querySelectorAll('x-layout-paragraph')];
+      const paras = [...document.querySelectorAll('x-layout-text-frame')];
       const canvases = [...document.querySelectorAll('x-layout-canvas')];
       const renderStats = paras.map(() => ({ calls: 0, ms: 0 }));
       const paintStats = canvases.map(() => ({ calls: 0, ms: 0 }));

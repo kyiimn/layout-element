@@ -88,23 +88,23 @@ const result = await page.evaluate(async () => {
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
   // 픽스처: 2페이지 문서, 각 페이지에 문단 1개 — 기본 canvas 모드 유지.
-  // parkPage는 x-layout-page 대상이 아니라 최상위 박스 대상이다.
+  // parkPage는 x-layout-page 대상이 아니라 최상위 프레임 대상이다.
   const page = document.createElement('x-layout-page');
   document.body.appendChild(page);
   const mkText = (tag) => `${tag} 재부착canvas검증문단입니다.`.repeat(8);
   const para = (id, content) => ({
-    type: 'box', id, position: 'absolute', left: 10, top, width: 170, height: 100,
+    type: 'frame', id, position: 'absolute', left: 10, top, width: 170, height: 100,
   });
-  const top = (id) => ({ type: 'box', id, position: 'absolute', left: 10, top: 10, width: 170, height: 100 });
-  const boxFor = (id, topMm, children) => ({
-    type: 'box', id, position: 'absolute', left: 10, top: topMm, width: 170, height: 100, children,
+  const top = (id) => ({ type: 'frame', id, position: 'absolute', left: 10, top: 10, width: 170, height: 100 });
+  const frameFor = (id, topMm, children) => ({
+    type: 'frame', id, position: 'absolute', left: 10, top: topMm, width: 170, height: 100, children,
   });
   page.data = {
     width: 190, height: 400, columns: 1, gap: 0,
     paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
     children: [
-      boxFor('rc-page-0', 10, { type: 'paragraph', id: 'rc-para-0', content: mkText('P0'), paragraphStyle: {}, textStyle: {} }),
-      boxFor('rc-page-1', 120, { type: 'paragraph', id: 'rc-para-1', content: mkText('P1'), paragraphStyle: {}, textStyle: {} }),
+      frameFor('rc-page-0', 10, { type: 'text-frame', id: 'rc-para-0', content: mkText('P0'), paragraphStyle: {}, textStyle: {} }),
+      frameFor('rc-page-1', 120, { type: 'text-frame', id: 'rc-para-1', content: mkText('P1'), paragraphStyle: {}, textStyle: {} }),
     ],
   };
   await page.render();
@@ -132,12 +132,12 @@ const result = await page.evaluate(async () => {
 
   // ── 2. park → unpark 재부착 ──
   // 커서 복원 경로 검증: 포커스 + 커서 설정 → park (컨트롤러 파괴 + 커서 저장)
-  em.focusParagraph(p0);
+  em.focusTextFrame(p0);
   await sleep(200);
   em._focusedController.setCursor({ textOffset: 7 });
   const savedOffset = em._focusedController.cursorOffset;
   const parkedOk = !!page.parkPage('rc-page-0');
-  const focusCleared = em.focusedParagraph === null;
+  const focusCleared = em.focusedTextFrame === null;
   await sleep(200);
   const restored = page.unparkPage('rc-page-0');
   await restored.render();
@@ -151,7 +151,7 @@ const result = await page.evaluate(async () => {
 
   // ── 3. 재부착 문단 포커스 ──
   // 렌더 모드 = 편집 표면 계약: 포커스 진입도 canvas 유지가 정답 계약이다.
-  em.focusParagraph(rp);
+  em.focusTextFrame(rp);
   await sleep(300);
   out.refocused = stateOf(rp);
 
@@ -170,7 +170,7 @@ const result = await page.evaluate(async () => {
   };
 
   // ── 5. blur → canvas 유지 ──
-  em.blurParagraph();
+  em.blurTextFrame();
   await rp.flushRender();
   await sleep(200);
   out.afterBlur = stateOf(rp);
@@ -210,8 +210,8 @@ const resultB = await page.evaluate(async () => {
     refIsEm: p1._editManagerRef === em,
     refIsOwn: p1._editManagerRef === emB,
     liveIsEm: p1.editManager === em,
-    regdInOwn: emB._controllers ? [...emB._controllers].some(c => c['_paragraph'] === p1) : -1,
-    regdInEm: [...em._controllers].some(c => c['_paragraph'] === p1),
+    regdInOwn: emB._controllers ? [...emB._controllers].some(c => c['_textFrame'] === p1) : -1,
+    regdInEm: [...em._controllers].some(c => c['_textFrame'] === p1),
     emControllers: em._controllers.size,
     ownControllers: emB._controllers.size,
   };
@@ -229,20 +229,20 @@ const resultB = await page.evaluate(async () => {
   origCtrl._textarea.addEventListener('focus', () => {
     taSpy.push({ t: 'focus' });
   });
-  em.focusParagraph(p1);
+  em.focusTextFrame(p1);
   out.focusSync = {
-    ret: em.focusParagraph === undefined ? '?' : undefined,
+    ret: em.focusTextFrame === undefined ? '?' : undefined,
     emCtrl: em.focusedController !== null,
     taFocus: p1._editController?._textarea === document.activeElement,
     taSpy: [...taSpy],
     emControllers: em._controllers ? em._controllers.size : -1,
-    regd: em._controllers ? [...em._controllers].some(c => c['_paragraph'] === p1) : 'n/a',
+    regd: em._controllers ? [...em._controllers].some(c => c['_textFrame'] === p1) : 'n/a',
   };
   await sleep(300);
   out.focused = stateOf(p1);
   out.focusDebug = {
     sync: out.focusSync,
-    emFocused: em.focusedParagraph?.id ?? null,
+    emFocused: em.focusedTextFrame?.id ?? null,
     emCtrl: em.focusedController !== null,
     taFocus: p1._editController?._textarea === document.activeElement,
     taSpy: [...taSpy],
@@ -251,7 +251,7 @@ const resultB = await page.evaluate(async () => {
     hasController: !!p1._editController,
   };
   if (!em.focusedController) {
-    out.aborted = 'no focusedController after focusParagraph';
+    out.aborted = 'no focusedController after focusTextFrame';
     return out;
   }
 
@@ -345,7 +345,7 @@ const resultB = await page.evaluate(async () => {
   };
 
   // ── B6. blur → canvas 유지 ──
-  em.blurParagraph();
+  em.blurTextFrame();
   await p1.flushRender();
   await sleep(200);
   out.afterBlur = stateOf(p1);

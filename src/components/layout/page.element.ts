@@ -1,7 +1,7 @@
 import { Z_INDEX_TYPE_LABEL, PARKED_PAGE_ATTR } from "@/constants";
-import { PageData, ParagraphStyle, TextStyle, BoxData, Font, CMYKColorSet, ThreadData } from "@/types";
-import { LayoutBoxElement } from "./box.element";
-import { LayoutParagraphElement } from "./paragraph.element";
+import { PageData, ParagraphStyle, TextStyle, FrameData, Font, CMYKColorSet, StoryData } from "@/types";
+import { LayoutFrameElement } from "./frame.element";
+import { LayoutTextFrameElement } from "./text-frame.element";
 import { LayoutImageElement } from "./image.element";
 import { LayoutGuideColumnElement } from "./guide-column.element";
 import type { LayoutTableElement } from "./table.element";
@@ -9,11 +9,11 @@ import type { LayoutDocumentElement } from "./document.element";
 import type { FlipLayoutOptions } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
 import type { EditManagerHost } from "@/edit/edit-manager-host";
-import { PageEngine, BoxEngine, DocumentEngine } from "@/engine";
+import { PageEngine, FrameEngine, DocumentEngine } from "@/engine";
 import type { FontLoaderEngine, ColorRegistryEngine, ParsedFont, GridCalculatorEngine } from "@/engine";
 import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
-import { flushThreadRelayout, syncThreadFramesToDom, hasUnsyncedThreadFrames, type ThreadRelayoutContext } from "@/utils/thread-relayout-coordinator";
+import { flushThreadRelayout, syncThreadtextFramesToDom, hasUnsyncedThreadtextFrames, type StoryRelayoutContext } from "@/utils/thread-relayout-coordinator";
 
 /**
  * `FontLoader` 싱글톤을 `FontLoaderEngine` 인터페이스로 래핑하는 어댑터.
@@ -82,7 +82,7 @@ export class ColorRegistrySingletonAdapter implements ColorRegistryEngine {
  * `PageData`를 받아 전체 렌더링 파이프라인을 조율한다.
  *
  * 렌더링 파이프라인:
- * 1. `renderLayout()` - 동기. DOM 트리 구축, 자식 박스 생성, `GridCalculator` 생성
+ * 1. `renderLayout()` - 동기. DOM 트리 구축, 자식 프레임 생성, `GridCalculator` 생성
  * 2. `renderImage()` - 비동기. 이미지 로딩 및 `<canvas>` 크롭, 재귀 전파
  * 3. `renderText()` - 동기. 텍스트 래핑, 컬럼 엘리먼트 생성
  *
@@ -106,14 +106,14 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   private _pendingData: PageData | null = null;
 
   /**
-   * 가상화로 DOM에서 분리된 페이지 박스 보관소 (G1 방어).
+   * 가상화로 DOM에서 분리된 페이지 프레임 보관소 (G1 방어).
    *
-   * `parkPage()`가 박스 요소를 `PARKED_PAGE_ATTR` 플레이스홀더로 교체하고
+   * `parkPage()`가 프레임 요소를 `PARKED_PAGE_ATTR` 플레이스홀더로 교체하고
    * 요소+스냅샷 데이터를 여기에 보관한다. 보관된 페이지는 `data` setter의
    * DOM 재생성 대상에서 제외되지만, `_collectChildrenData()`가 엔진
    * `childrenData`에 합류시켜 엔진 트리·스레딩·printPostData는 완결을 유지한다.
    */
-  private _parkedPages = new Map<string, { element: LayoutBoxElement }>();
+  private _parkedPages = new Map<string, { element: LayoutFrameElement }>();
 
   private _visibleGuide: boolean;
 
@@ -132,7 +132,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   private _textStyle: TextStyle = {};
 
   /** 스레딩 정의 (옵셔널). `data` 세터에서 설정되어 엔진에 전달된다. */
-  private _threads?: ThreadData[];
+  private _threads?: StoryData[];
 
   /**
    * 페이지 구조 변경 플래그 — 문서 `layout()`의 페이지 루프 게이트가 소비한다.
@@ -149,7 +149,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   private _threadRelayoutFlushing = false;
 
   /**
-   * 독립 루트용 암묵 문서 엔진. 문서 요소 아래가 아닌 페이지가 threads를
+   * 독립 루트용 암묵 문서 엔진. 문서 요소 아래가 아닌 페이지가 stories를
    * 가지면 문서 스코프 조정을 위해 사용한다 (스레드 단일 소유 원칙 유지 —
    * PageEngine이 아닌 DocumentEngine이 스레드를 소유).
    */
@@ -159,7 +159,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    * 이 문서 요소 전용 EditManager 인스턴스.
    *
    * constructor에서 생성되어 요소 생명주기 내내 존재한다.
-   * 하위 box/paragraph 요소들은 parent 체인을 통해 이 인스턴스에 접근한다.
+   * 하위 frame/textFrame 요소들은 parent 체인을 통해 이 인스턴스에 접근한다.
    */
   private _editManager: EditManager | null = null;
 
@@ -206,7 +206,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    * 이 문서 요소에 연결된 PageEngine 인스턴스를 반환한다.
    *
    * 엔진은 `connectedCallback`에서 ppm 측정 후 생성되며,
-   * 하위 box/paragraph 요소들이 엔진 트리에 접근할 수 있도록 한다.
+   * 하위 frame/textFrame 요소들이 엔진 트리에 접근할 수 있도록 한다.
    *
    * @returns PageEngine 인스턴스. 연결 전이면 undefined.
    */
@@ -268,17 +268,17 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     if (this._findDocumentElement()) return;
     const path = event.composedPath();
     const inTable = path.some((el) => el instanceof HTMLElement && el.closest('x-layout-table'));
-    const hasSelectedBoxInTd = this.editManager.selectedLayouts.some(box =>
-      box instanceof HTMLElement && box.closest('x-layout-td')
+    const hasSelectedFrameInTd = this.editManager.selectedLayouts.some(frame =>
+      frame instanceof HTMLElement && frame.closest('x-layout-td')
     );
 
     if (event.key === 'F5') {
-      if (this.editManager.layoutEditMode && (inTable || hasSelectedBoxInTd)) {
+      if (this.editManager.layoutEditMode && (inTable || hasSelectedFrameInTd)) {
         event.preventDefault();
       }
     }
     if (event.altKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
-      if (!hasSelectedBoxInTd) return;
+      if (!hasSelectedFrameInTd) return;
       const focusedTable = this._findFocusedTable();
       if (focusedTable) {
         const kc = (focusedTable as unknown as { keyboardController?: { selection: unknown } }).keyboardController;
@@ -292,7 +292,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLButtonElement || active instanceof HTMLSelectElement) {
         return;
       }
-      // paragraph shadow DOM 내부의 편집 textarea: activeElement은 host로
+      // textFrame shadow DOM 내부의 편집 textarea: activeElement은 host로
       // retarget되므로 위 검사를 통과한다. composedPath()[0]이 실제 이벤트
       // 대상(편집 textarea)인지 검사하여 TextEditController가 Tab을 처리하게 한다.
       const target = event.composedPath()[0];
@@ -308,7 +308,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   };
 
   private _findFocusedTable(): LayoutTableElement | null {
-    const focused = this.editManager.focusedParagraph;
+    const focused = this.editManager.focusedTextFrame;
     if (!focused) return null;
     const td = focused.closest('x-layout-td');
     if (!td) return null;
@@ -319,7 +319,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   /**
    * Place Gun 활성 상태일 때 document 빈 공간 mousedown을 EditManager에 위임한다.
    *
-   * box 자식에서 발생한 mousedown은 box의 `_onPlaceGunMouseDown`이 먼저 처리하고
+   * frame 자식에서 발생한 mousedown은 frame의 `_onPlaceGunMouseDown`이 먼저 처리하고
    * `stopPropagation`을 호출하므로 여기에 도달하지 않는다.
    * document 빈 공간 클릭 시 element 항목만 주입을 시도한다.
    */
@@ -380,7 +380,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       pageNumber: this._pageNumber,
       paragraphStyle: this._paragraphStyle,
       textStyle: this._textStyle,
-      threads: this._threads,
+      stories: this._threads,
     };
     if (!this._engine) {
       this._engine = PageEngine.create(docData, fontLoader, colorRegistry, this._ppm);
@@ -400,7 +400,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   }
 
   /**
-   * 엔진 `childrenData`를 조립한다. 마운트된 박스는 DOM 순서의 `_rawData()`를,
+   * 엔진 `childrenData`를 조립한다. 마운트된 프레임는 DOM 순서의 `_rawData()`를,
    * 분리 보관(park)된 페이지는 플레이스홀더 위치의 보관 요소 `data`
    * (engine.extractData)를 사용한다.
    *
@@ -408,19 +408,19 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    * 여부와 무관하게 항상 문서 순서와 일치한다. 보관 페이지가 하나도 없으면
    * 기존 경로(`items.map`)와 byte-identical한 결과를 반환한다.
    *
-   * 보관소는 요소 참조만 유지한다 — 보관 중에도 박스 엔진이 살아 있고
+   * 보관소는 요소 참조만 유지한다 — 보관 중에도 프레임 엔진이 살아 있고
    * park 시점 스냅숏을 저장하면 수집 시 엔진 상태를 롤백시킨다 (감사 A-3).
    *
-   * @returns 엔진에 전달할 최상위 박스 데이터 배열
+   * @returns 엔진에 전달할 최상위 프레임 데이터 배열
    */
-  private _collectChildrenData(): BoxData[] {
+  private _collectChildrenData(): FrameData[] {
     if (this._parkedPages.size === 0) {
       return this.items.map(e => e._rawData());
     }
-    const out: BoxData[] = [];
+    const out: FrameData[] = [];
     for (const node of Array.from(this.childNodes)) {
-      if (node.nodeName === 'X-LAYOUT-BOX') {
-        out.push((node as unknown as LayoutBoxElement)._rawData());
+      if (node.nodeName === 'X-LAYOUT-FRAME') {
+        out.push((node as unknown as LayoutFrameElement)._rawData());
         } else if (node instanceof HTMLDivElement) {
           const parkedId = node.getAttribute(PARKED_PAGE_ATTR);
           if (parkedId) {
@@ -430,16 +430,16 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
             // throw한다. reconcile 사이클 중 data setter가 보관 요소 엔진에
             // pending을 남길 수 있어 수집 시점에 커밋한다. 스냅숏 저장은
             // 제2의 진실 소스라 금지 (감사 A-3).
-            // 커밋 2단계: (1) ensureCommitted — Box/Image/Table을 타입별 커밋.
+            // 커밋 2단계: (1) ensureCommitted — Frame/Image/Table을 타입별 커밋.
             // (2) PE pending 직접 커밋 — ensureCommitted는 편집 세션(rAF
             // 디바운스) 소유 PE를 건너뛰지만 parked 요소는 컨트롤러가 destroy된
             // detached 상태라 소유 경쟁이 없으므로 layoutText()로 커밋한다.
             this._engine?.ensureCommitted();
-            for (const p of parked.element.querySelectorAll('x-layout-paragraph')) {
-              const eng = (p as LayoutParagraphElement).engine;
+            for (const p of parked.element.querySelectorAll('x-layout-text-frame')) {
+              const eng = (p as LayoutTextFrameElement).engine;
               if (eng?.hasPendingChanges) eng.layoutText();
             }
-            out.push(parked.element.data as BoxData);
+            out.push(parked.element.data as FrameData);
             }
           }
         }
@@ -449,45 +449,45 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
 
   /**
    * 엔진 트리의 id를 DOM 자식 요소에 동기화한다.
-   * PageEngine._buildBoxEngine이 BoxData.id가 없을 때 generateEngineId()로
+   * PageEngine._buildFrameEngine이 FrameData.id가 없을 때 generateEngineId()로
    * id를 발급한다. 이 id를 DOM 요소에 write-back하여,
-   * 자식 connectedCallback의 findBoxEngineById(this.id)가 정상 작동하도록 한다.
+   * 자식 connectedCallback의 findFrameEngineById(this.id)가 정상 작동하도록 한다.
    */
   private _syncEngineIdsToDom(): void {
     if (!this._engine) return;
-    const engineBoxes = this._engine.childBoxEngines;
+    const engineFramees = this._engine.childFrameEngines;
     // G1(가상화): 보관 페이지는 DOM에 없으므로 위치 기반 매칭이 어긋난다.
-    // id 기반 매칭으로 전환한다 — 보관 항목은 스킵하고, id 없는 DOM 박스에
+    // id 기반 매칭으로 전환한다 — 보관 항목은 스킵하고, id 없는 DOM 프레임에
     // 엔진이 발급한 id를 write-back하는 기존 동작은 폴백으로 유지한다.
     // 보관 페이지의 id는 park 시점에 항상 존재하므로 폴백과 충돌하지 않는다.
-    const domById = new Map<string, LayoutBoxElement>();
-    const idLessDom: LayoutBoxElement[] = [];
-    for (const box of this.items) {
-      if (box.id) domById.set(box.id, box);
-      else idLessDom.push(box);
+    const domById = new Map<string, LayoutFrameElement>();
+    const idLessDom: LayoutFrameElement[] = [];
+    for (const frame of this.items) {
+      if (frame.id) domById.set(frame.id, frame);
+      else idLessDom.push(frame);
     }
     let idLessIdx = 0;
-    for (const engineBox of engineBoxes) {
-      const engineId = engineBox.data.id;
+    for (const engineFrame of engineFramees) {
+      const engineId = engineFrame.data.id;
       if (!engineId) continue;
-      const domBox = domById.get(engineId);
-      if (domBox) {
-        this._syncEngineIdsToDomRecursive(engineBox, domBox);
+      const domFrame = domById.get(engineId);
+      if (domFrame) {
+        this._syncEngineIdsToDomRecursive(engineFrame, domFrame);
         continue;
       }
       if (this._parkedPages.has(engineId)) continue;
       const target = idLessIdx < idLessDom.length ? idLessDom[idLessIdx++] : undefined;
       if (target) {
         target.id = engineId;
-        this._syncEngineIdsToDomRecursive(engineBox, target);
+        this._syncEngineIdsToDomRecursive(engineFrame, target);
       }
     }
   }
 
-  private _syncEngineIdsToDomRecursive(engineBox: BoxEngine, domBox: LayoutBoxElement): void {
-    const engineChildren = engineBox.childEngines;
-    const domChildren = Array.from(domBox.children).filter(
-      (c): c is HTMLElement => c.localName === 'x-layout-box' || c.localName === 'x-layout-paragraph'
+  private _syncEngineIdsToDomRecursive(engineFrame: FrameEngine, domFrame: LayoutFrameElement): void {
+    const engineChildren = engineFrame.childEngines;
+    const domChildren = Array.from(domFrame.children).filter(
+      (c): c is HTMLElement => c.localName === 'x-layout-frame' || c.localName === 'x-layout-text-frame'
         || c.localName === 'x-layout-image' || c.localName === 'x-layout-table',
     );
     for (let i = 0; i < engineChildren.length && i < domChildren.length; i++) {
@@ -502,7 +502,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       if (engineId && domChild.id !== engineId) {
         domChild.id = engineId;
       }
-      if (engineChild instanceof BoxEngine && domChild instanceof LayoutBoxElement) {
+      if (engineChild instanceof FrameEngine && domChild instanceof LayoutFrameElement) {
         this._syncEngineIdsToDomRecursive(engineChild, domChild);
       }
     }
@@ -656,7 +656,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       this._delegateThreadChainConfirm();
     } else {
       this._relayoutThreads();
-      this._syncThreadFramesToDom();
+      this._syncThreadtextFramesToDom();
     }
     return this;
   }
@@ -678,9 +678,9 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     // 독립 루트에서는 암묵 문서 엔진이 처리한다.
     if (this._findDocumentElement()) {
       this._delegateThreadChainConfirm();
-    } else if (this._hasUnsyncedThreadFrames()) {
+    } else if (this._hasUnsyncedThreadtextFrames()) {
       this._relayoutThreads();
-      this._syncThreadFramesToDom();
+      this._syncThreadtextFramesToDom();
     }
     return this;
   }
@@ -688,11 +688,11 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   /**
    * 스레드 소유 DocumentEngine을 해석한다.
    *
-   * 문서 요소 아래면 null(문서가 소유). 독립 루트이고 threads가 있으면
+   * 문서 요소 아래면 null(문서가 소유). 독립 루트이고 stories가 있으면
    * 암묵 문서 엔진(1페이지 문서 취급)을 구축·갱신해 반환한다. 엔진 인스턴스는
-   * 재사용하므로 ThreadEngine 커밋 기록(범위-증명 스킵 근거)이 유지된다.
+   * 재사용하므로 StoryEngine 커밋 기록(범위-증명 스킵 근거)이 유지된다.
    *
-   * @returns 스레드 소유 엔진. threads가 없으면 undefined.
+   * @returns 스레드 소유 엔진. stories가 없으면 undefined.
    */
   private _resolveThreadDocEngine(): DocumentEngine | undefined {
     if (this._findDocumentElement()) return undefined;
@@ -703,7 +703,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     const colorRegistry = hostRes?.colorRegistry ?? new ColorRegistrySingletonAdapter(ColorRegistry.getInstance());
     if (!this._threadDocEngine) {
       this._threadDocEngine = DocumentEngine.create(
-        { id: this.id || undefined, threads: this._threads,
+        { id: this.id || undefined, stories: this._threads,
           width: this._width, height: this._height,
           columns: this._columns, gap: this._gap,
           paragraphStyle: this._paragraphStyle, textStyle: this._textStyle },
@@ -714,7 +714,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     } else {
       this._threadDocEngine.data = {
         ...this._threadDocEngine.data,
-        threads: this._threads,
+        stories: this._threads,
       };
     }
     return this._threadDocEngine;
@@ -727,14 +727,14 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    *
    * @returns 암묵 문서 엔진 또는 undefined.
    */
-  get threadEngine(): DocumentEngine | undefined {
+  get storyEngine(): DocumentEngine | undefined {
     return this._resolveThreadDocEngine();
   }
 
   /**
    * 스레드 체인 확정(layout 재배치 + 프레임 DOM 동기화).
    *
-   * 문서 아래의 페이지는 문서 요소에 `hasUnsyncedThreadFrames` 판정을
+   * 문서 아래의 페이지는 문서 요소에 `hasUnsyncedThreadtextFrames` 판정을
    * 위임하고, 미동기화 프레임이 있을 때만 확정을 전달한다. 흡수 플래그
    * (문서 layout()/render() 시리즈) 동안은 판정 비용 O(트리) 자체를
    * 생략한다. 독립 루트는 암묵 문서 엔진을 사용해 자체 확정한다.
@@ -742,43 +742,43 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   private _delegateThreadChainConfirm(): void {
     const docEl = this._findDocumentElement();
     if (docEl) {
-      if (!docEl.isThreadConfirmSuppressed && docEl.hasUnsyncedThreadFrames()) {
+      if (!docEl.isThreadConfirmSuppressed && docEl.hasUnsyncedThreadtextFrames()) {
         docEl.confirmThreadChain();
       }
       return;
     }
     this._relayoutThreads();
-    this._syncThreadFramesToDom();
+    this._syncThreadtextFramesToDom();
   }
 
   /**
    * 스레드 프레임을 배치한다 (독립 루트 전용).
    *
-   * 독립 루트의 threads는 암묵 문서 엔진이 소유한다. 문서 아래의 페이지는
+   * 독립 루트의 stories는 암묵 문서 엔진이 소유한다. 문서 아래의 페이지는
    * 문서 요소가 스레드를 담당하므로 이 메서드는 호출되지 않는다.
    */
   private _relayoutThreads(): void {
-    const threadEngine = this._resolveThreadDocEngine();
-    if (!threadEngine || !this._engine) return;
-    threadEngine.adoptPageEngines([this._engine]);
-    threadEngine.layout();
+    const storyEngine = this._resolveThreadDocEngine();
+    if (!storyEngine || !this._engine) return;
+    storyEngine.adoptPageEngines([this._engine]);
+    storyEngine.layout();
   }
 
   /**
    * 스레드 프레임 편집(타이핑) 전파 — 체인 재배치를 예약한다.
    *
    * 편집 중인 프레임의 model.textContent가 story의 새 진실이므로, 체인
-   * 재배치 시 threads.content를 소스 프레임의 textContent로 갱신한다
+   * 재배치 시 stories.content를 소스 프레임의 textContent로 갱신한다
    * (writeback). 마이크로태스크로 통합해 키 입력마다 체인 전체를
    * 재배치하는 비용을 한 번으로 묶는다. 문서 아래의 페이지는 요청을
    * 소속 문서 요소에 위임한다.
    *
-   * @param sourceFrameId - 편집이 발생한 스레드 프레임 id
+   * @param sourcetextFrameId - 편집이 발생한 스레드 프레임 id
    */
-  requestThreadRelayout(sourceFrameId: string): void {
+  requestThreadRelayout(sourcetextFrameId: string): void {
     const docEl = this._findDocumentElement();
     if (docEl) {
-      docEl.requestThreadRelayout(sourceFrameId);
+      docEl.requestThreadRelayout(sourcetextFrameId);
       return;
     }
     if (!this._threads || this._threads.length === 0) return;
@@ -790,7 +790,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
         this._flushThreadRelayout(sources);
       });
     }
-    this._threadRelayoutSources.add(sourceFrameId);
+    this._threadRelayoutSources.add(sourcetextFrameId);
   }
 
   /**
@@ -811,11 +811,11 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   }
 
   /** coordinator 주입 컨텍스트 (독립 루트 전용 위임 엔진). */
-  private _threadRelayoutContext(): ThreadRelayoutContext {
+  private _threadRelayoutContext(): StoryRelayoutContext {
     return {
       engine: this._resolveThreadDocEngine(),
-      focusedParagraphId: this.editManager.focusedParagraph?.id,
-      queryParagraphs: () => this.querySelectorAll<LayoutParagraphElement>('x-layout-paragraph'),
+      focusedTextFrameId: this.editManager.focusedTextFrame?.id,
+      queryTextFrames: () => this.querySelectorAll<LayoutTextFrameElement>('x-layout-text-frame'),
     };
   }
 
@@ -825,8 +825,8 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    *
    * @returns void
    */
-  private _syncThreadFramesToDom(): void {
-    syncThreadFramesToDom(this._threadRelayoutContext());
+  private _syncThreadtextFramesToDom(): void {
+    syncThreadtextFramesToDom(this._threadRelayoutContext());
   }
 
   /**
@@ -835,14 +835,14 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    *
    * @returns 미적용 스레드 프레임이 있으면 true
    */
-  private _hasUnsyncedThreadFrames(): boolean {
-    return hasUnsyncedThreadFrames(this._threadRelayoutContext());
+  private _hasUnsyncedThreadtextFrames(): boolean {
+    return hasUnsyncedThreadtextFrames(this._threadRelayoutContext());
   }
 
   appendChild<T extends Node>(node: T) {
     const grid = this._engine?.gridCalculator;
-    if (grid && ['X-LAYOUT-BOX', 'X-LAYOUT-PARAGRAPH', 'X-LAYOUT-IMAGE'].includes(node.nodeName)) {
-      const childEl = node as unknown as (LayoutBoxElement | LayoutParagraphElement | LayoutImageElement);
+    if (grid && ['X-LAYOUT-FRAME', 'X-LAYOUT-TEXT-FRAME', 'X-LAYOUT-IMAGE'].includes(node.nodeName)) {
+      const childEl = node as unknown as (LayoutFrameElement | LayoutTextFrameElement | LayoutImageElement);
       childEl.inheritStyle = {
         ...this.textStyle,
         ...this.paragraphStyle,
@@ -854,32 +854,32 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   }
 
   /**
-   * BoxData를 받아 `<x-layout-box>` 요소를 생성하여 추가하고, 생성된 요소를 반환한다.
+   * FrameData를 받아 `<x-layout-frame>` 요소를 생성하여 추가하고, 생성된 요소를 반환한다.
    *
    * `data` setter의 전체 초기화 파이프라인이 실행되므로, document의
    * `GridCalculator`에 맞춰 모델/상속 스타일이 올바르게 설정된다.
-   * 외부(예: `LayoutEditController`의 reparent)에서 새 box를 추가할 때 사용한다.
+   * 외부(예: `LayoutEditController`의 reparent)에서 새 frame를 추가할 때 사용한다.
    *
-   * @param child - 추가할 box 데이터
-   * @returns 생성된 LayoutBoxElement
+   * @param child - 추가할 frame 데이터
+   * @returns 생성된 LayoutFrameElement
    */
-  appendChildData(child: BoxData): LayoutBoxElement {
+  appendChildData(child: FrameData): LayoutFrameElement {
     this._structureDirty = true;
-    const boxEl = document.createElement('x-layout-box') as LayoutBoxElement;
-    boxEl.data = child;
-    this.appendChild(boxEl);
+    const frameEl = document.createElement('x-layout-frame') as LayoutFrameElement;
+    frameEl.data = child;
+    this.appendChild(frameEl);
     this.layout();
-    boxEl.requestRerenderAffectedParagraphs();
-    return boxEl;
+    frameEl.requestRerenderAffectedTextFrames();
+    return frameEl;
   }
 
   /**
-   * 데이터 기반 자식 box 삭제.
+   * 데이터 기반 자식 frame 삭제.
    *
    * id로 자식 DOM 요소를 찾아 제거한 뒤 엔진을 재구축한다.
    * DOM 직접 `remove()` 대신 이 메서드를 사용해야 엔진 우선 원칙을 준수한다.
    *
-   * @param id - 삭제할 box의 id
+   * @param id - 삭제할 frame의 id
    */
   removeChildData(id: string): void {
     this._structureDirty = true;
@@ -895,20 +895,20 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   }
 
   /**
-   * 페이지 박스를 DOM에서 분리하고 보관한다 (DOM 가상화).
+   * 페이지 프레임를 DOM에서 분리하고 보관한다 (DOM 가상화).
    *
-   * 박스 요소를 `PARKED_PAGE_ATTR` 플레이스홀더 div로 교체하고 요소+데이터
+   * 프레임 요소를 `PARKED_PAGE_ATTR` 플레이스홀더 div로 교체하고 요소+데이터
    * 스냅샷을 보관소에 남긴다. 엔진 트리에서는 유지되므로(`_collectChildrenData`
    * 가 플레이스홀더 위치의 데이터를 합류) 스레딩·추출·내보내기가 정상 동작한다.
    * 플레이스홀더 크기는 호출자(`PageMountManager`)가 분리 전 footprint로 지정한다.
    *
-   * @param id - 분리할 최상위 박스의 id
+   * @param id - 분리할 최상위 프레임의 id
    * @returns 생성된 플레이스홀더. 이미 보관 중이면 기존 플레이스홀더,
    *   대상이 없으면 `null`
    *
    * @example
    * ```ts
-   * const w = boxEl.offsetWidth, h = boxEl.offsetHeight;
+   * const w = frameEl.offsetWidth, h = frameEl.offsetHeight;
    * const ph = pageEl.parkPage('page-042');
    * if (ph) { ph.style.width = `${w}px`; ph.style.height = `${h}px`; }
    * ```
@@ -933,7 +933,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   }
 
   /**
-   * 보관된 페이지 박스를 플레이스홀더 자리에 복원한다.
+   * 보관된 페이지 프레임를 플레이스홀더 자리에 복원한다.
    *
    * `replaceWith`로 재삽입하면 `connectedCallback` → `layout()`이 실행되어
    * 기존 엔진에 재연결된다(엔진은 분리 중에도 유지되므로 캐시 히트).
@@ -942,16 +942,16 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    * 호출하면 된다.
    *
    * @param id - 복원할 페이지의 id
-   * @returns 복원된 박스 요소. 보관 내역이 없고 이미 마운트되어 있으면 그 요소,
+   * @returns 복원된 프레임 요소. 보관 내역이 없고 이미 마운트되어 있으면 그 요소,
    *   둘 다 없으면 `null`
    *
    * @example
    * ```ts
-   * const boxEl = pageEl.unparkPage('page-042');
-   * if (boxEl) await boxEl.render();
+   * const frameEl = pageEl.unparkPage('page-042');
+   * if (frameEl) await frameEl.render();
    * ```
    */
-  unparkPage(id: string): LayoutBoxElement | null {
+  unparkPage(id: string): LayoutFrameElement | null {
     const parked = this._parkedPages.get(id);
     if (!parked) return this.items.find(e => e.id === id) ?? null;
     const placeholder = this.querySelector(`div[${PARKED_PAGE_ATTR}="${CSS.escape(id)}"]`);
@@ -982,7 +982,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     // 문서 요소 자신의 id는 자동 생성하지 않는다 — HTML 마크업이 부여한
     // id(`<x-layout-page id="doc">`)를 data 주입이 난수로 덮어쓰면
     // document.getElementById가 요소를 못 찾는다. 엔진은 _rawData()에서
-    // this.id(마크업 id 또는 기존값)를 주입받는다. 자식 박스/문단은
+    // this.id(마크업 id 또는 기존값)를 주입받는다. 자식 프레임/문단은
     // reconcile 키로 쓰이므로 자동 생성을 유지한다.
     this._rebuildingChildren = true;
     this._pendingData = data;
@@ -1000,7 +1000,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       this._gap = data.gap;
       this._paragraphStyle = data.paragraphStyle;
       this._textStyle = data.textStyle;
-      this._threads = data.threads;
+      this._threads = data.stories;
 
       // reconcile 전에 엔진의 문서 속성(width/height/columns/gap/styles)만 갱신한다.
       // childrenData + layout()은 reconcile 후에 호출해야 구 content가 엔진에
@@ -1021,7 +1021,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
         pageNumber: this._pageNumber,
         paragraphStyle: this._paragraphStyle,
         textStyle: this._textStyle,
-        threads: this._threads,
+        stories: this._threads,
       };
       if (!this._engine) {
         this._engine = PageEngine.create(docData, fontLoader, colorRegistry, this._ppm);
@@ -1031,10 +1031,10 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       }
       this._engine.layout();
 
-      const existingBoxes = this.items;
-      const existingById = new Map<string, LayoutBoxElement>();
-      for (const box of existingBoxes) {
-        if (box.id) existingById.set(box.id, box);
+      const existingFramees = this.items;
+      const existingById = new Map<string, LayoutFrameElement>();
+      for (const frame of existingFramees) {
+        if (frame.id) existingById.set(frame.id, frame);
       }
 
       const children = data.children || [];
@@ -1045,18 +1045,18 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
         const childId = child.id;
 
         if (childId && existingById.has(childId)) {
-          const existingBox = existingById.get(childId)!;
+          const existingFrame = existingById.get(childId)!;
           usedIds.add(childId);
-          (existingBox as unknown as { _rebuildingChildren?: boolean })._rebuildingChildren = true;
+          (existingFrame as unknown as { _rebuildingChildren?: boolean })._rebuildingChildren = true;
           try {
-            existingBox.data = child;
+            existingFrame.data = child;
           } finally {
-            (existingBox as unknown as { _rebuildingChildren?: boolean })._rebuildingChildren = false;
+            (existingFrame as unknown as { _rebuildingChildren?: boolean })._rebuildingChildren = false;
           }
-          if (existingBox.parentElement === this && existingBoxes[i] === existingBox) {
+          if (existingFrame.parentElement === this && existingFramees[i] === existingFrame) {
             continue;
           }
-          this.appendChild(existingBox);
+          this.appendChild(existingFrame);
         } else {
           if (childId && this._parkedPages.has(childId)) {
             // G1(가상화): 분리 보관 중인 페이지는 DOM을 재생성하지 않는다.
@@ -1069,16 +1069,16 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
             parked.element.data = child;
             continue;
           }
-          const boxEl = document.createElement('x-layout-box') as LayoutBoxElement;
-          boxEl.data = child;
-          this.appendChild(boxEl);
+          const frameEl = document.createElement('x-layout-frame') as LayoutFrameElement;
+          frameEl.data = child;
+          this.appendChild(frameEl);
           if (childId) usedIds.add(childId);
         }
       }
 
-      for (const box of existingBoxes) {
-        if (box.id && !usedIds.has(box.id)) {
-          Element.prototype.remove.call(box);
+      for (const frame of existingFramees) {
+        if (frame.id && !usedIds.has(frame.id)) {
+          Element.prototype.remove.call(frame);
         }
       }
 
@@ -1096,7 +1096,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
 
       // reconcile 후 layout()이 _layoutStructure()를 통해 childrenData를
       // 신선한 DOM 데이터로 재설정 + 엔진 트리 재구축한다.
-      // _rebuildingChildren을 유지하여 _propagateInheritStyle이 각 box/paragraph의
+      // _rebuildingChildren을 유지하여 _propagateInheritStyle이 각 frame/textFrame의
       // layout()을 중복 호출하지 않도록 한다.
       this._rebuildingChildren = true;
       try {
@@ -1233,7 +1233,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   get paragraphStyle() { return this._paragraphStyle; }
   get textStyle() { return this._textStyle; }
   /** 스레딩 정의 (옵셔널) */
-  get threads() { return this._threads; }
+  get stories() { return this._threads; }
 
   get visibleGuide() { return this._visibleGuide; }
   get type() { return 'page' as const; }
@@ -1243,7 +1243,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    * EditManagerHost 문서 식별 계약 (E-1).
    *
    * 독립 페이지(레거시 단일 페이지 구성)는 문서 호스트가 아니므로 false —
-   * EditManager의 스레드 엔진 해석이 `threadEngine` 폴백 경로로 간다.
+   * EditManager의 스레드 엔진 해석이 `storyEngine` 폴백 경로로 간다.
    * @returns 문서 호스트가 아니므로 항상 false
    */
   isDocumentHost(): boolean { return false; }
@@ -1260,38 +1260,38 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   }
 
   get items() {
-    return Array.from(this.querySelectorAll<LayoutBoxElement>(":scope > x-layout-box"));
+    return Array.from(this.querySelectorAll<LayoutFrameElement>(":scope > x-layout-frame"));
   }
 
   /**
-   * 문서 또는 지정된 박스의 하위 요소 배치를 좌우/상하/상하좌우 반전한다.
+   * 문서 또는 지정된 프레임의 하위 요소 배치를 좌우/상하/상하좌우 반전한다.
    *
-   * `targetId`를 지정하면 해당 박스가 root가 되며 **root 박스의 하위 요소들만** 반전한다.
-   * root 박스 자체(위치/보더/패딩)는 유지된다.
-   * 생략 시 문서가 root이며, 문서의 하위 박스들만 반전한다.
+   * `targetId`를 지정하면 해당 프레임가 root가 되며 **root 프레임의 하위 요소들만** 반전한다.
+   * root 프레임 자체(위치/보더/패딩)는 유지된다.
+   * 생략 시 문서가 root이며, 문서의 하위 프레임들만 반전한다.
    *
    * 반전 전 편집 상태(포커스, 선택)를 해제한 후 `data` setter를 통해 반전된 데이터를
    * 적용한다. `data` setter가 `layout()` + `render()`를 자동 처리한다.
    *
    * @param options - 반전 옵션
    * @param options.axis - 반전 축 (`'horizontal'` | `'vertical'` | `'both'`)
-   * @param options.targetId - 반전 root 박스 id. 생략 시 문서가 root.
-   * @throws {Error} `targetId`가 지정되었으나 해당 id를 가진 박스를 찾지 못한 경우
+   * @param options.targetId - 반전 root 프레임 id. 생략 시 문서가 root.
+   * @throws {Error} `targetId`가 지정되었으나 해당 id를 가진 프레임를 찾지 못한 경우
    *
    * @example
    * ```ts
-   * // 문서의 하위 박스들을 좌우 반전
+   * // 문서의 하위 프레임들을 좌우 반전
    * documentEl.flipLayout({ axis: 'horizontal' });
    *
-   * // 특정 박스의 하위 요소들만 상하 반전
-   * documentEl.flipLayout({ axis: 'vertical', targetId: 'box-42' });
+   * // 특정 프레임의 하위 요소들만 상하 반전
+   * documentEl.flipLayout({ axis: 'vertical', targetId: 'frame-42' });
    *
    * // 180도 회전
    * documentEl.flipLayout({ axis: 'both' });
    * ```
    */
   flipLayout(options: FlipLayoutOptions): void {
-    this.editManager.blurParagraph();
+    this.editManager.blurTextFrame();
     this.editManager.clearLayoutSelection(false);
 
     if (this._engine) {

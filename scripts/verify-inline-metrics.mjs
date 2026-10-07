@@ -33,7 +33,7 @@ const ttfBase64 = readFileSync(resolve(pkgRoot, 'examples/fonts/KMIBMyoungjo.ttf
 const { FontLoaderEngineImpl } = await import('../src/engine/font-loader-engine.ts');
 const { ColorRegistryEngineImpl } = await import('../src/engine/color-registry-engine.ts');
 const { PageEngine } = await import('../src/engine/page-engine.ts');
-const { ParagraphEngine } = await import('../src/engine/paragraph-engine.ts');
+const { TextFrameEngine } = await import('../src/engine/text-frame-engine.ts');
 
 const fontLoader = FontLoaderEngineImpl.create();
 await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
@@ -55,20 +55,20 @@ function assert(condition, message) {
 const approx = (a, b, eps = 1e-9) => Math.abs(a - b) < eps;
 
 /**
- * PageEngine + 문단 박스로 엔진 트리를 구성하고 layout을 실행한다.
+ * PageEngine + 문단 프레임로 엔진 트리를 구성하고 layout을 실행한다.
  *
- * 문단은 박스의 children이 단일 객체일 때만 ParagraphEngine으로 생성되므로
- * (배열이면 전부 BoxEngine 취급), 문단을 단일 children 객체로 둔다.
+ * 문단은 프레임의 children이 단일 객체일 때만 TextFrameEngine으로 생성되므로
+ * (배열이면 전부 FrameEngine 취급), 문단을 단일 children 객체로 둔다.
  *
  * @param {string | object[]} content - 문단 텍스트 (또는 인라인 런 배열)
- * @param {object[]} [siblingBoxes] - document 형제 박스 (오버랩 요소, document 절대좌표)
- * @param {object} [opts] - { boxWidth, boxHeight, columns, fontSize, docLetterSpacing, docWidthRatio, docSpaceRatio }
+ * @param {object[]} [siblingFramees] - document 형제 프레임 (오버랩 요소, document 절대좌표)
+ * @param {object} [opts] - { frameWidth, frameHeight, columns, fontSize, docLetterSpacing, docWidthRatio, docSpaceRatio }
  * @returns {object} { pageEngine, paraEngine } — layoutText까지 완료된 상태
  */
-function buildPara(content, siblingBoxes = [], opts = {}) {
+function buildPara(content, siblingFramees = [], opts = {}) {
   const {
-    boxWidth = 237,
-    boxHeight = 350,
+    frameWidth = 237,
+    frameHeight = 350,
     columns = 1,
     fontSize = 4,
     docLetterSpacing,
@@ -87,14 +87,14 @@ function buildPara(content, siblingBoxes = [], opts = {}) {
   );
   pageEngine.layout([
     {
-      type: 'box',
-      id: 'para-box', position: 'absolute', left: 10, top: 10, width: boxWidth, height: boxHeight, zIndex: 1,
+      type: 'frame',
+      id: 'para-frame', position: 'absolute', left: 10, top: 10, width: frameWidth, height: frameHeight, zIndex: 1,
       children: {
-        id: 'para', type: 'paragraph', content, column: columns, gap: 3,
+        id: 'para', type: 'text-frame', content, column: columns, gap: 3,
         paragraphStyle: {}, textStyle: {},
       },
     },
-    ...siblingBoxes,
+    ...siblingFramees,
   ]);
   const paraEngine = pageEngine.findEngineById('para');
   paraEngine.layoutText();
@@ -104,7 +104,7 @@ function buildPara(content, siblingBoxes = [], opts = {}) {
 /**
  * 지정 rect(문서 절대좌표)와 교차하는 visible 글자 수를 센다.
  *
- * @param {object} para - ParagraphEngine
+ * @param {object} para - TextFrameEngine
  * @param {number} totalChars - 전체 글자 수
  * @param {number} x1 - rect 좌측 (mm)
  * @param {number} x2 - rect 우측 (mm)
@@ -157,11 +157,11 @@ console.log('\n[2] 배치(줄바꿈) — 런 폭 오버라이드가 라인 분�
   const SYLLABLES = '가나다라마바사아자차카타파하';
   const makeText = (n) => Array.from({ length: n }, (_, i) => SYLLABLES[i % 14]).join('');
 
-  const { paraEngine: plainEngine } = buildPara(makeText(60), [], { boxWidth: 60, boxHeight: 500 });
+  const { paraEngine: plainEngine } = buildPara(makeText(60), [], { frameWidth: 60, frameHeight: 500 });
   const { paraEngine: wideEngine } = buildPara(
     [{ content: makeText(60), textInlineStyle: { widthRatio: 1.0, letterSpacing: 0.1 } }],
     [],
-    { boxWidth: 60, boxHeight: 500 },
+    { frameWidth: 60, frameHeight: 500 },
   );
 
   const plainLines = plainEngine.columnContents[0].length;
@@ -185,7 +185,7 @@ console.log('\n[3] 캐시 해시 — 런 필드 변경 시 재계산');
   const SYLLABLES = '가나다라마바사아자차카타파하';
   const makeText = (n) => Array.from({ length: n }, (_, i) => SYLLABLES[i % 14]).join('');
 
-  const { paraEngine } = buildPara([{ content: makeText(30), textInlineStyle: { widthRatio: 1.0 } }], [], { boxWidth: 60, boxHeight: 500 });
+  const { paraEngine } = buildPara([{ content: makeText(30), textInlineStyle: { widthRatio: 1.0 } }], [], { frameWidth: 60, frameHeight: 500 });
   const linesBefore = paraEngine.columnContents[0].length;
   assert(paraEngine.hasLayoutCache, '초기 layout 후 _layoutCache 존재');
 
@@ -209,7 +209,7 @@ console.log('\n[4] printPostData — per-char 런 값 추출');
   const { paraEngine } = buildPara(
     ['가', { content: '나다', textInlineStyle: runStyle }, '라'],
     [],
-    { boxWidth: 60, boxHeight: 100 },
+    { frameWidth: 60, frameHeight: 100 },
   );
   const posts = paraEngine.printPostData;
   const chars = posts[0].chars;
@@ -234,7 +234,7 @@ console.log('\n[5] extractData — 런 스타일 round-trip 보존');
   const { paraEngine } = buildPara(
     ['가', { content: '나다', textInlineStyle: { ...runStyle } }, '라'],
     [],
-    { boxWidth: 60, boxHeight: 100 },
+    { frameWidth: 60, frameHeight: 100 },
   );
   const data = paraEngine.extractData;
   const content = data.content;
@@ -253,7 +253,7 @@ console.log('\n[6] 커서 스타일 조회 — per-run 오버라이드');
   const { paraEngine } = buildPara(
     ['가나', { content: '다라', textInlineStyle: { widthRatio: 1.0, letterSpacing: 0.05 } }, '마바'],
     [],
-    { boxWidth: 60, boxHeight: 100 },
+    { frameWidth: 60, frameHeight: 100 },
   );
 
   const plainEff = paraEngine.getEffectiveStyleAt(0); // '가'
@@ -278,7 +278,7 @@ console.log('\n[6] 커서 스타일 조회 — per-run 오버라이드');
   const mixedPara = buildPara(
     ['가나', { content: '다라', textInlineStyle: { widthRatio: 1.2, letterSpacing: 0.05 } }, '마바'],
     [],
-    { boxWidth: 60, boxHeight: 100 },
+    { frameWidth: 60, frameHeight: 100 },
   );
   const commonMixed = mixedPara.paraEngine.getCommonStyleInRange(1, 3);
   assert(commonMixed.widthRatio === undefined, '혼합 범위 공통 widthRatio 제외 (undefined)');
@@ -331,25 +331,25 @@ console.log('\n[8] normalizeRunMap — 문단 기본 동일값 런 해제');
 // ── 9. 오버랩 회피 × per-run 폭 필드 — 파트 분할/자유 영역 필터 ──
 console.log('\n[9] 오버랩 회피 — per-run widthRatio/letterSpacing 폭으로 파트 분할');
 {
-  // 문단 박스: abs (10,10) ~ (50,70). 1단 40mm. base '가' swidth = 3.28mm (기본 widthRatio 1).
-  // 오버랩 박스: abs x 20~30 (컬럼 로컬 10~20), y 14.8~24.4 → 라인1/2 교차.
+  // 문단 프레임: abs (10,10) ~ (50,70). 1단 40mm. base '가' swidth = 3.28mm (기본 widthRatio 1).
+  // 오버랩 프레임: abs x 20~30 (컬럼 로컬 10~20), y 14.8~24.4 → 라인1/2 교차.
   // → 라인1/2 자유 영역 [0,10] + [20,40] → 파트 2개 (left=0, left=10(갭)).
   const SYLLABLES = '가나다라마바사아자차카타파하';
   const makeText = (n) => Array.from({ length: n }, (_, i) => SYLLABLES[i % 14]).join('');
 
-  const probe = buildPara('가', [], { boxWidth: 40, boxHeight: 60 });
+  const probe = buildPara('가', [], { frameWidth: 40, frameHeight: 60 });
   const baseW = probe.paraEngine.getCharWidths('가').swidth; // 3.28
   const basePerLine = Math.floor((10 + 1e-6) / baseW); // 좌측 파트 [0,10]에 3자
 
-  const overlayBox = {
-    type: 'box', id: 'ovl', position: 'absolute',
+  const overlayFrame = {
+    type: 'frame', id: 'ovl', position: 'absolute',
     left: 20, top: 14.8, width: 10, height: 9.6, zIndex: 10,
-    children: { id: 'ovl-para', type: 'paragraph', content: '오버랩', paragraphStyle: {}, textStyle: {} },
+    children: { id: 'ovl-para', type: 'text-frame', content: '오버랩', paragraphStyle: {}, textStyle: {} },
   };
   const { paraEngine } = buildPara(
     makeText(basePerLine * 6),
-    [overlayBox],
-    { boxWidth: 40, boxHeight: 60 },
+    [overlayFrame],
+    { frameWidth: 40, frameHeight: 60 },
   );
   const col = paraEngine.columnContents[0];
   const l1 = col[1];
@@ -377,19 +377,19 @@ console.log('\n[10] 오버랩 + 런 widthRatio 확대 — 확대 폭으로 파�
   // 문단 기본 widthRatio 1 (swidth 3.28). 런 오버라이드 widthRatio는 기본값과 동일한
   // 1.0이면 폭 변화가 없으므로, [10]의 "확대 폭" 전제를 유지하기 위해 오버라이드를
   // 1.2로 확대하고 기준 폭은 런타임 실측으로 구한다.
-  const probe = buildPara([{ content: '가', textInlineStyle: { widthRatio: 1.2 } }], [], { boxWidth: 40, boxHeight: 60 });
+  const probe = buildPara([{ content: '가', textInlineStyle: { widthRatio: 1.2 } }], [], { frameWidth: 40, frameHeight: 60 });
   const wideW = probe.paraEngine.getCharWidths('가', { widthRatio: 1.2 }).swidth;
 
-  const overlayBox = {
-    type: 'box', id: 'ovl2', position: 'absolute',
+  const overlayFrame = {
+    type: 'frame', id: 'ovl2', position: 'absolute',
     left: 20, top: 14.8, width: 10, height: 9.6, zIndex: 10,
-    children: { id: 'ovl2-para', type: 'paragraph', content: '오버랩', paragraphStyle: {}, textStyle: {} },
+    children: { id: 'ovl2-para', type: 'text-frame', content: '오버랩', paragraphStyle: {}, textStyle: {} },
   };
   const runChars = Math.ceil(40 / wideW) * 6; // 파트 없이 계산한 여유분
   const { paraEngine } = buildPara(
     [{ content: makeText(runChars), textInlineStyle: { widthRatio: 1.2 } }],
-    [overlayBox],
-    { boxWidth: 40, boxHeight: 60 },
+    [overlayFrame],
+    { frameWidth: 40, frameHeight: 60 },
   );
 
   // 오버랩 라인(1/2)의 각 파트 배치 폭이 파트 폭을 준수하는지
@@ -423,7 +423,7 @@ console.log('\n[11] 좁은 자유 영역 + 큰 런 폭 — 런 폭 기준 COVER 
   // 런: fontSize 6 + widthRatio 1.0 → '가' swidth = 6.72 - 0.6 = 6.12mm… 실측 사용.
   // 오버랩으로 5mm 자유 영역만 남기면: 문단 fs 기준 임계치였다면 영역 유지(4.8 ≤ 5) →
   // 6.12mm 글자 강제 배치 → 오버랩 위로 넘침. 런 폭 기준이면 COVER → 다음 라인.
-  const probe = buildPara([{ content: '가', textInlineStyle: { fontSize: 6, widthRatio: 1.0 } }], [], { boxWidth: 40, boxHeight: 60 });
+  const probe = buildPara([{ content: '가', textInlineStyle: { fontSize: 6, widthRatio: 1.0 } }], [], { frameWidth: 40, frameHeight: 60 });
   const bigW = probe.paraEngine.getCharWidths('가', { fontSize: 6, widthRatio: 1.0 }).swidth;
 
   // 컬럼 40mm. 런 fontSize 6 → 라인 높이 7.2mm (per-line).
@@ -433,15 +433,15 @@ console.log('\n[11] 좁은 자유 영역 + 큰 런 폭 — 런 폭 기준 COVER 
   // COVER. 문단 fs 4 기준 임계치(3.12mm)였다면 4mm 영역이 유지되어 글자가
   // 강제 배치 → 오버랩 위로 넘친다. line3 (31.6~38.8, 오버랩 bottom 24.4 아래)은
   // 정상 배치.
-  const overlayBox = {
-    type: 'box', id: 'ovl3', position: 'absolute',
+  const overlayFrame = {
+    type: 'frame', id: 'ovl3', position: 'absolute',
     left: 10, top: 14.8, width: 36, height: 9.6, zIndex: 10,
-    children: { id: 'ovl3-para', type: 'paragraph', content: '오버랩', paragraphStyle: {}, textStyle: {} },
+    children: { id: 'ovl3-para', type: 'text-frame', content: '오버랩', paragraphStyle: {}, textStyle: {} },
   };
   const { paraEngine } = buildPara(
     [{ content: makeText(40), textInlineStyle: { fontSize: 6, widthRatio: 1.0 } }],
-    [overlayBox],
-    { boxWidth: 40, boxHeight: 60 },
+    [overlayFrame],
+    { frameWidth: 40, frameHeight: 60 },
   );
   const col = paraEngine.columnContents[0];
 

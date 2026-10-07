@@ -1,5 +1,5 @@
 /**
- * ParagraphEngine 타이핑 성능 벤치마크.
+ * TextFrameEngine 타이핑 성능 벤치마크.
  *
  * 실측: 키스트로크당 layoutText() 내부 패스별 소요 시간.
  * 목적: 최적화 전/후 비교용 기준선 수립 — 이론이 아닌 데이터로 병목 식별.
@@ -34,7 +34,7 @@ const colorRegistry = ColorRegistryEngineImpl.create();
 colorRegistry.init({});
 
 // ── 계측: private 메서드 성능 측정 (프로토타입 패치) ──
-const { ParagraphEngine } = await import('../src/engine/paragraph-engine.ts');
+const { TextFrameEngine } = await import('../src/engine/text-frame-engine.ts');
 
 const PASS_NAMES = [
   '_computeLayoutInputHash',
@@ -69,7 +69,7 @@ function instrument(prototype) {
     };
   }
 }
-instrument(ParagraphEngine.prototype);
+instrument(TextFrameEngine.prototype);
 
 function resetStats() {
   for (const [, s] of passStats) { s.totalMs = 0; s.calls = 0; }
@@ -137,10 +137,10 @@ function makeText(charCount) {
   return parts.join('');
 }
 
-function buildBoxData(text, columns) {
+function buildFrameData(text, columns) {
   return {
-    type: 'box',
-    id: 'bench-box',
+    type: 'frame',
+    id: 'bench-frame',
     position: 'absolute',
     left: 10,
     top: 10,
@@ -149,7 +149,7 @@ function buildBoxData(text, columns) {
     zIndex: 1,
     children: {
       id: 'bench-para',
-      type: 'paragraph',
+      type: 'text-frame',
       content: text,
       column: columns,
       gap: 3,
@@ -170,7 +170,7 @@ function createEngine(text, columns) {
     textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },
   };
   const engine = PageEngine.create(pageData, fontLoader, colorRegistry, 3.78);
-  engine.layout([buildBoxData(text, columns)]);
+  engine.layout([buildFrameData(text, columns)]);
   return engine;
 }
 
@@ -180,9 +180,9 @@ function runTypingBenchmark(label, charCount, columns, keystrokes) {
   const engine = createEngine(text, columns);
 
   // 문단 엔진 찾기
-  const boxEngine = engine.childBoxEngines[0];
-  const paraEngine = boxEngine.childEngines.find(e => e.constructor.name === 'ParagraphEngine');
-  if (!paraEngine) throw new Error('ParagraphEngine not found');
+  const frameEngine = engine.childFrameEngines[0];
+  const paraEngine = frameEngine.childEngines.find(e => e.constructor.name === 'TextFrameEngine');
+  if (!paraEngine) throw new Error('TextFrameEngine not found');
 
   // 초기 렌더 (타이핑 시뮬레이션 전 1회)
   paraEngine.layoutText();
@@ -211,7 +211,7 @@ function runTypingBenchmark(label, charCount, columns, keystrokes) {
 }
 
 // ── 실행 ──
-console.log('ParagraphEngine 타이핑 성능 벤치마크');
+console.log('TextFrameEngine 타이핑 성능 벤치마크');
 console.log(`Node ${process.version}`);
 
 // 1. 문단 크기별 (컬럼 1개 고정)
@@ -239,7 +239,7 @@ runTypingBenchmark('1000자/6컬럼', 1000, 6, 200);
     }
   }
 
-  const pageData = buildBoxData(runs, 3);
+  const pageData = buildFrameData(runs, 3);
   const engine = PageEngine.create(
     {
       id: 'bench-page',
@@ -255,8 +255,8 @@ runTypingBenchmark('1000자/6컬럼', 1000, 6, 200);
     3.78,
   );
   engine.layout([pageData]);
-  const boxEngine = engine.childBoxEngines[0];
-  const paraEngine = boxEngine.childEngines[0];
+  const frameEngine = engine.childFrameEngines[0];
+  const paraEngine = frameEngine.childEngines[0];
 
   paraEngine.layoutText();
   resetStats();

@@ -6,7 +6,7 @@
  *
  *  1. 모드 진입 경로 — 일반(읽기) 모드와 레이아웃 편집 모드 모두에서
  *     이미지 더블클릭으로 이미지 편집 모드 진입 (dblclick 가드 제거 회귀 방어)
- *  2. 시각 피드백 — 부모 box에 selected(빨간 테두리) + text-focused(라벨 숨김),
+ *  2. 시각 피드백 — 부모 frame에 selected(빨간 테두리) + text-focused(라벨 숨김),
  *     이미지 자체는 파란 outline 없이 move 커서만 (텍스트 포커스와 동일 패턴)
  *  3. ESC 종료 — 진입 시 레이아웃 편집 모드였으면 복귀, 아니면 완전 종료.
  *     종료 시 text-focused는 제거되고 selected는 유지
@@ -14,11 +14,11 @@
  *     (전환 직전 표시 영역이 스냅샷으로 고정되어 위치/크기 점프 없음)
  *  5. 휠 — 원본 비율 유지 확대/축소 + imageResize/imagePropertyChange 이벤트
  *  6. ESC 드래그 취소 — 시작 위치로 복원 + imageMove(canceled=true)
- *  7. Tab/Shift+Tab — 편집 가능한 이미지 순회 (포커스 + 부모 box 선택 이동)
- *  8. selection 이동 → 포커스 상실 — 다른 box 클릭 시 focusedImage 해제.
+ *  7. Tab/Shift+Tab — 편집 가능한 이미지 순회 (포커스 + 부모 frame 선택 이동)
+ *  8. selection 이동 → 포커스 상실 — 다른 frame 클릭 시 focusedImage 해제.
  *     단 이미지 편집 모드 자체는 유지 (다른 이미지 클릭으로 재포커스 가능)
  *  9. 이동/크기 제한 시맨틱 (InDesign) — 드래그 이동 범위 제한 없음
- *     (박스는 크롭 윈도우), 박스 밖 이동 상태의 3소스 정합성, 휠 하한 1mm
+ *     (프레임는 크롭 윈도우), 프레임 밖 이동 상태의 3소스 정합성, 휠 하한 1mm
  * 10. 데이터 정합성 — 드래그+휼 후 DOM getter === engine.extractData ===
  *     printPostData.data === document.data (3소스 일치 + dirty 가드 계약)
  * 11. ESC 취소 복원값의 3소스 일치
@@ -143,7 +143,7 @@ const readState = () => page.evaluate(() => {
   const em = document.querySelector('x-layout-page').editManager;
   const img1 = document.getElementById('img-1');
   const img2 = document.getElementById('img-2');
-  const boxImg1 = document.getElementById('box-img-1');
+  const frameImg1 = document.getElementById('frame-img-1');
   return {
     mode: { text: em.textEditMode, layout: em.layoutEditMode, image: em.imageEditMode },
     focusedImage: em.focusedImage?.id ?? null,
@@ -151,8 +151,8 @@ const readState = () => page.evaluate(() => {
     attrs: {
       img1Focus: img1.hasAttribute('image-edit-focus'),
       img2Focus: img2.hasAttribute('image-edit-focus'),
-      boxImg1Selected: boxImg1.hasAttribute('selected'),
-      boxImg1TextFocused: boxImg1.hasAttribute('text-focused'),
+      frameImg1Selected: frameImg1.hasAttribute('selected'),
+      frameImg1TextFocused: frameImg1.hasAttribute('text-focused'),
     },
     img1: { x: img1.x, y: img1.y, w: img1.width, h: img1.height, fit: img1.objectFit },
     img2: { x: img2.x, y: img2.y, w: img2.width, h: img2.height, fit: img2.objectFit },
@@ -190,22 +190,22 @@ await page.waitForTimeout(150);
   const s = await readState();
   check('일반 모드 이미지 dblclick → imageEditMode 진입', s.mode.image === true && s.mode.text === false && s.mode.layout === false);
   check('포커스 이미지 = img-1', s.focusedImage === 'img-1', `focused=${s.focusedImage}`);
-  check('부모 box selected (빨간 테두리)', s.attrs.boxImg1Selected === true);
-  check('부모 box text-focused (라벨 숨김)', s.attrs.boxImg1TextFocused === true);
-  check('선택 = box-img-1', s.selectedIds.length === 1 && s.selectedIds[0] === 'box-img-1', `selected=${JSON.stringify(s.selectedIds)}`);
+  check('부모 frame selected (빨간 테두리)', s.attrs.frameImg1Selected === true);
+  check('부모 frame text-focused (라벨 숨김)', s.attrs.frameImg1TextFocused === true);
+  check('선택 = frame-img-1', s.selectedIds.length === 1 && s.selectedIds[0] === 'frame-img-1', `selected=${JSON.stringify(s.selectedIds)}`);
 
   const visual = await page.evaluate(() => {
-    const box = document.getElementById('box-img-1');
-    const label = box.shadowRoot.querySelector('.type-label');
+    const frame = document.getElementById('frame-img-1');
+    const label = frame.shadowRoot.querySelector('.type-label');
     const img = document.getElementById('img-1');
     return {
-      outlineColor: getComputedStyle(box).outlineColor,
+      outlineColor: getComputedStyle(frame).outlineColor,
       labelDisplay: getComputedStyle(label).display,
       imgOutline: getComputedStyle(img).outlineStyle,
       imgCursor: getComputedStyle(img).cursor,
     };
   });
-  check('부모 box outline = red', visual.outlineColor === 'rgb(255, 0, 0)', `outline=${visual.outlineColor}`);
+  check('부모 frame outline = red', visual.outlineColor === 'rgb(255, 0, 0)', `outline=${visual.outlineColor}`);
   check('타입 라벨 display: none', visual.labelDisplay === 'none', `display=${visual.labelDisplay}`);
   check('이미지 자체 파란 outline 없음', visual.imgOutline === 'none', `outline-style=${visual.imgOutline}`);
   check('이미지 커서 = move', visual.imgCursor === 'move', `cursor=${visual.imgCursor}`);
@@ -221,7 +221,7 @@ await page.waitForTimeout(150);
   check('ESC → 이미지 편집 모드 완전 종료 (일반 모드 진입이었으므로)', s.mode.image === false && s.mode.layout === false, JSON.stringify(s.mode));
   check('ESC → focusedImage 해제', s.focusedImage === null);
   check('ESC → image-edit-focus 속성 제거', s.attrs.img1Focus === false);
-  check('ESC → 부모 box text-focused 제거, selected 유지', s.attrs.boxImg1TextFocused === false && s.attrs.boxImg1Selected === true);
+  check('ESC → 부모 frame text-focused 제거, selected 유지', s.attrs.frameImg1TextFocused === false && s.attrs.frameImg1Selected === true);
 }
 
 // ── 3. 레이아웃 편집 모드에서 더블클릭 진입 → ESC 시 레이아웃 복귀 ──
@@ -291,8 +291,8 @@ await resetModes();
 
   const moved = await page.evaluate(() => {
     const img = document.getElementById('img-1');
-    const box = document.getElementById('box-img-1');
-    const content = box.engine.contentAbsRect;
+    const frame = document.getElementById('frame-img-1');
+    const content = frame.engine.contentAbsRect;
     return {
       x: img.x, y: img.y, w: img.width, h: img.height,
       contentW: content.absWidth, contentH: content.absHeight,
@@ -300,10 +300,10 @@ await resetModes();
       prevX: 88.88, prevY: 17.55,
     };
   });
-  // 제한 없음: x가 박스 밖(contentW - w/2)을 크게 넘었는지 확인
-  check('이동 제한 없음 — x가 박스 경계 밖으로 이동 가능 (InDesign 시맨틱)',
+  // 제한 없음: x가 프레임 밖(contentW - w/2)을 크게 넘었는지 확인
+  check('이동 제한 없음 — x가 프레임 경계 밖으로 이동 가능 (InDesign 시맨틱)',
     moved.x > moved.contentW, `x=${moved.x.toFixed(2)} > contentW=${moved.contentW}`);
-  check('이동 제한 없음 — y도 박스 경계 밖 이동',
+  check('이동 제한 없음 — y도 프레임 경계 밖 이동',
     moved.y > moved.contentH, `y=${moved.y.toFixed(2)} > contentH=${moved.contentH}`);
 
   // 밖으로 나간 상태의 3소스 정합성 — 캔버스 클리핑/오버랩 클램핑과 무관하게
@@ -324,18 +324,18 @@ await resetModes();
         return { l: d.absLeft, t: d.absTop, w: d.absWidth, h: d.absHeight };
       })(),
       contentRect: (() => {
-        const c = document.getElementById('box-img-1').engine.contentAbsRect;
+        const c = document.getElementById('frame-img-1').engine.contentAbsRect;
         return { l: c.absLeft, t: c.absTop, w: c.absWidth, h: c.absHeight };
       })(),
     };
   });
   const eq2 = (a, b) => Math.abs(a - b) < 1e-6;
-  check('박스 밖 이동 상태의 3소스 일치 (DOM === extractData === printPostData)',
+  check('프레임 밖 이동 상태의 3소스 일치 (DOM === extractData === printPostData)',
     eq2(outside.dom.x, outside.extract.x) && eq2(outside.dom.x, outside.print.x)
     && eq2(outside.dom.w, outside.extract.w) && eq2(outside.dom.w, outside.print.w),
     `dom.x=${outside.dom.x.toFixed(2)}, print.x=${outside.print.x.toFixed(2)}`);
   // 오버랩 판정 유효 영역(displayRect ∩ contentRect)이 소멸했는지 —
-  // computeOverlap의 클램핑 시맨틱이 밖으로 나간 이미지를 회피 대상에서 제외
+  // computeTextWrap의 클램핑 시맨틱이 밖으로 나간 이미지를 회피 대상에서 제외
   const clipW = Math.min(outside.displayRect.l + outside.displayRect.w, outside.contentRect.l + outside.contentRect.w) - Math.max(outside.displayRect.l, outside.contentRect.l);
   check('완전히 밖으로 나간 이미지의 오버랩 유효 영역 소멸 (clip ≤ 0)',
     clipW <= 0, `clipWidth=${clipW.toFixed(2)}mm`);
@@ -391,15 +391,15 @@ await resetModes();
   check('휠 → imageResize 이벤트 발생', events.some((e) => e.t === 'resize'), JSON.stringify(events));
   check('휠 → imagePropertyChange(width/height) 이벤트 발생', events.some((e) => e.t === 'prop' && (e.p === 'width' || e.p === 'height')), JSON.stringify(events));
 
-  // 크기 상한 없음 (InDesign 시맨틱) — 부모 박스 3배를 넘어도 확대 가능
-  const boxSize = await page.evaluate(() => {
-    const content = document.getElementById('box-img-1').engine.contentAbsRect;
+  // 크기 상한 없음 (InDesign 시맨틱) — 부모 프레임 3배를 넘어도 확대 가능
+  const frameSize = await page.evaluate(() => {
+    const content = document.getElementById('frame-img-1').engine.contentAbsRect;
     return { w: content.absWidth, h: content.absHeight };
   });
   // 3배 상한이 있었다면 이 시점(1.1배 확대 후)이 3배 이내일 수 있으므로
   // 충분히 넘을 때까지 반복 확대
   let current = after;
-  for (let i = 0; i < 12 && current.w < boxSize.w * 3.2; i++) {
+  for (let i = 0; i < 12 && current.w < frameSize.w * 3.2; i++) {
     const cc = await imgCenter('img-1');
     await page.mouse.move(cc.x, cc.y);
     await page.mouse.wheel(0, -100);
@@ -409,8 +409,8 @@ await resetModes();
       return { w: img.width, h: img.height };
     });
   }
-  check('휠 → 크기 상한 없음 (부모 박스 3배 초과 확대 가능)',
-    current.w > boxSize.w * 3, `w=${current.w.toFixed(1)} > 3×box=${boxSize.w * 3}`);
+  check('휠 → 크기 상한 없음 (부모 프레임 3배 초과 확대 가능)',
+    current.w > frameSize.w * 3, `w=${current.w.toFixed(1)} > 3×frame=${frameSize.w * 3}`);
 
   // 하한 1mm — 축소는 1mm에서 멈춤 (0/음수 방지)
   for (let i = 0; i < 30; i++) {
@@ -490,19 +490,19 @@ await resetModes();
   await page.keyboard.press('Tab');
   await page.waitForTimeout(100);
   const t2 = await readState();
-  check('Tab → img-overlap로 이동 (문서 순서 순회)', t2.focusedImage === 'img-overlap', `focused=${t2.focusedImage}`);
+  check('Tab → img-textWrap로 이동 (문서 순서 순회)', t2.focusedImage === 'img-textWrap', `focused=${t2.focusedImage}`);
 
   await page.keyboard.press('Tab');
   await page.waitForTimeout(100);
   const t3 = await readState();
-  check('Tab → 순환 (img-overlap → img-1)', t3.focusedImage === 'img-1', `focused=${t3.focusedImage}`);
-  check('Tab 이동 → 부모 box 선택도 이동', t3.selectedIds.length === 1 && t3.selectedIds[0] === 'box-img-1', `selected=${JSON.stringify(t3.selectedIds)}`);
-  check('Tab 이동 → 부모 box text-focused 설정', t3.attrs.boxImg1TextFocused === true);
+  check('Tab → 순환 (img-textWrap → img-1)', t3.focusedImage === 'img-1', `focused=${t3.focusedImage}`);
+  check('Tab 이동 → 부모 frame 선택도 이동', t3.selectedIds.length === 1 && t3.selectedIds[0] === 'frame-img-1', `selected=${JSON.stringify(t3.selectedIds)}`);
+  check('Tab 이동 → 부모 frame text-focused 설정', t3.attrs.frameImg1TextFocused === true);
 
   await page.keyboard.press('Shift+Tab');
   await page.waitForTimeout(100);
   const t4 = await readState();
-  check('Shift+Tab → 역방향 (img-1 → img-overlap)', t4.focusedImage === 'img-overlap', `focused=${t4.focusedImage}`);
+  check('Shift+Tab → 역방향 (img-1 → img-textWrap)', t4.focusedImage === 'img-textWrap', `focused=${t4.focusedImage}`);
 
   await page.keyboard.press('Escape');
   await page.waitForTimeout(100);
@@ -519,18 +519,18 @@ await resetModes();
   });
   await page.waitForTimeout(100);
 
-  // 다른 box 클릭 (box-text)
-  const textBoxPos = await page.evaluate(() => {
-    const r = document.getElementById('box-text').getBoundingClientRect();
+  // 다른 frame 클릭 (frame-text)
+  const textFramePos = await page.evaluate(() => {
+    const r = document.getElementById('frame-text').getBoundingClientRect();
     return { x: r.x + 30, y: r.y + 30 };
   });
-  await page.mouse.click(textBoxPos.x, textBoxPos.y);
+  await page.mouse.click(textFramePos.x, textFramePos.y);
   await page.waitForTimeout(150);
 
   const s = await readState();
-  check('다른 box 클릭 → focusedImage 해제', s.focusedImage === null, `focused=${s.focusedImage}`);
-  check('다른 box 클릭 → image-edit-focus 속성 제거', s.attrs.img2Focus === false);
-  check('다른 box 클릭 → 새 box 선택', s.selectedIds.length === 1 && s.selectedIds[0] === 'box-text', `selected=${JSON.stringify(s.selectedIds)}`);
+  check('다른 frame 클릭 → focusedImage 해제', s.focusedImage === null, `focused=${s.focusedImage}`);
+  check('다른 frame 클릭 → image-edit-focus 속성 제거', s.attrs.img2Focus === false);
+  check('다른 frame 클릭 → 새 frame 선택', s.selectedIds.length === 1 && s.selectedIds[0] === 'frame-text', `selected=${JSON.stringify(s.selectedIds)}`);
   check('포커스 해제 후에도 이미지 편집 모드 유지', s.mode.image === true, JSON.stringify(s.mode));
 
   // 모드 유지 상태에서 다른 이미지 클릭 → 재포커스
@@ -548,7 +548,7 @@ await resetModes();
 // ── 9. 텍스트 편집과의 상호 전환 ────────────────────────────────
 
 {
-  // 텍스트 모드 진입 (paragraph dblclick — 신뢰 이벤트)
+  // 텍스트 모드 진입 (textFrame dblclick — 신뢰 이벤트)
   const paraPos = await page.evaluate(() => {
     const r = document.getElementById('para-1').getBoundingClientRect();
     return { x: r.x + 30, y: r.y + 30 };
@@ -557,7 +557,7 @@ await resetModes();
   await page.waitForTimeout(150);
 
   const textState = await readState();
-  check('paragraph dblclick → 텍스트 편집 모드 진입', textState.mode.text === true, JSON.stringify(textState.mode));
+  check('textFrame dblclick → 텍스트 편집 모드 진입', textState.mode.text === true, JSON.stringify(textState.mode));
 
   // 텍스트 편집 중 이미지 dblclick → 이미지 편집 전환 + 텍스트 blur
   const c1 = await imgCenter('img-1');
@@ -568,14 +568,14 @@ await resetModes();
     const em = document.querySelector('x-layout-page').editManager;
     return {
       mode: { text: em.textEditMode, image: em.imageEditMode },
-      focusedParagraph: em.focusedParagraph?.id ?? null,
+      focusedTextFrame: em.focusedTextFrame?.id ?? null,
       focusedImage: em.focusedImage?.id ?? null,
-      boxTextTextFocused: document.getElementById('box-text').hasAttribute('text-focused'),
+      frameTextTextFocused: document.getElementById('frame-text').hasAttribute('text-focused'),
     };
   });
   check('텍스트 편집 중 이미지 dblclick → 이미지 편집 전환', crossState.mode.image === true && crossState.mode.text === false, JSON.stringify(crossState.mode));
-  check('전환 시 텍스트 포커스 blur', crossState.focusedParagraph === null, `focusedParagraph=${crossState.focusedParagraph}`);
-  check('전환 시 기존 box text-focused 제거', crossState.boxTextTextFocused === false);
+  check('전환 시 텍스트 포커스 blur', crossState.focusedTextFrame === null, `focusedTextFrame=${crossState.focusedTextFrame}`);
+  check('전환 시 기존 frame text-focused 제거', crossState.frameTextTextFocused === false);
 
   await page.keyboard.press('Escape');
   await page.waitForTimeout(100);
@@ -648,7 +648,7 @@ async function checkThreeSourceConsistency() {
       pageData: docImg
         ? { x: docImg.x, y: docImg.y, w: docImg.width, h: docImg.height, fit: docImg.objectFit }
         : null,
-      // print rect는 이미지 박스 contentAbsRect(mm) — 크롭 컨텍스트 유지 확인
+      // print rect는 이미지 프레임 contentAbsRect(mm) — 크롭 컨텍스트 유지 확인
       printRect: imgPost ? imgPost.rect : null,
     };
   });
@@ -668,7 +668,7 @@ async function checkThreeSourceConsistency() {
   check('드래그+휼 후 document.data의 이미지 === extractData',
     ddE !== null && eq(ddE.x, extE.x) && eq(ddE.y, extE.y) && eq(ddE.w, extE.w) && eq(ddE.h, extE.h) && ddE.fit === extE.fit,
     ddE ? `pageData=(${ddE.x.toFixed(2)},${ddE.y.toFixed(2)},${ddE.w.toFixed(2)},${ddE.h.toFixed(2)},${ddE.fit})` : 'pageData 없음');
-  check('print rect === 이미지 박스 contentAbsRect (크롭 컨텍스트 유지)',
+  check('print rect === 이미지 프레임 contentAbsRect (크롭 컨텍스트 유지)',
     r.printRect !== null && r.printRect.width > 0 && r.printRect.height > 0,
     r.printRect ? `rect=(${r.printRect.x},${r.printRect.y},${r.printRect.width},${r.printRect.height})` : 'rect 없음');
   check('휼 확대 후 objectFit none이 전 소스에 반영', domE.fit === 'none' && extE.fit === 'none' && prE.fit === 'none' && ddE.fit === 'none');
@@ -734,7 +734,7 @@ await checkThreeSourceConsistency();
 
 /**
  * 이미지 편집(휠/드래그)이 단락 오버랩 회피에 반영되고, 그 결과가
- * print chars까지 일관되는지 검증한다. path/box 모드 무관하게 참을
+ * print chars까지 일관되는지 검증한다. path/frame 모드 무관하게 참을
  * 보장하는 기준으로 **라인 파트 분할**을 사용한다:
  *
  *  A (회피 상태) — 이미지가 단락 첫 컬럼을 덮음 → 첫 라인이 다중 파트로
@@ -742,28 +742,28 @@ await checkThreeSourceConsistency();
  *  B (회피 해제) — wheel 축소 + 아래 드래그로 이미지가 첫 라인에서 벗어남
  *     → 첫 라인이 단일 파트로 회복되고, 해제된 영역에 chars가 돌아온다
  *
- * chars rect는 문서 절대 mm 좌표다 (buildParagraphPrintPostData가
+ * chars rect는 문서 절대 mm 좌표다 (buildTextFramePrintPostData가
  * parentAbsRect.absLeft/absTop 기준으로 산출). 엔진 columnContents의
  * 파트 구조와 print chars의 x 분포가 일치하는지 함께 검증한다.
  *
  * 주의 — path 모드 시맨틱: 불투명 픽셀 윤곽을 회피하므로 이미지 rect 내부의
- * 투명 영역에는 글자가 올 수 있다. "이미지 클립 rect 내 char=0"은 box
+ * 투명 영역에는 글자가 올 수 있다. "이미지 클립 rect 내 char=0"은 frame
  * 모드에만 성립하는 잘못된 기대치다 (실측으로 확인 — 첫 라인이 이미지
  * 왼쪽 자유 영역 0~37.6mm + 내부 틈으로 파트 분할됨).
  *
  * @returns {Promise<void>}
  */
-async function checkOverlapAvoidPrintChars() {
+async function checkTextWrapAvoidPrintChars() {
   // A: 초기 상태 — 회피로 첫 라인이 파트 분할되어 있는지
   const measureA = await page.evaluate(() => {
     const page = document.querySelector('x-layout-page');
     page.engine.ensureCommitted();
-    const para = document.getElementById('para-overlap');
+    const para = document.getElementById('para-textWrap');
     const engine = para.engine;
     const firstLine = engine.columnContents[0]?.[0];
     const parts = firstLine?.parts ?? [];
     const posts = page.engine.printPostData;
-    const paraPost = posts.find((p) => p.data?.type === 'paragraph' && p.data?.id === 'para-overlap');
+    const paraPost = posts.find((p) => p.data?.type === 'text-frame' && p.data?.id === 'para-textWrap');
     const chars = paraPost?.chars ?? [];
     return {
       partCount: parts.length,
@@ -779,18 +779,18 @@ async function checkOverlapAvoidPrintChars() {
   // B: 이미지 편집 (휠 축소 → 아래 드래그) → 회피 해제 확인
   await page.evaluate(() => {
     const em = document.querySelector('x-layout-page').editManager;
-    em.focusImage(document.getElementById('img-overlap'));
+    em.focusImage(document.getElementById('img-textWrap'));
   });
   await page.waitForTimeout(150);
 
   // 휠 축소 — objectFit 자동 none 전환 + 축소
-  let c = await imgCenter('img-overlap');
+  let c = await imgCenter('img-textWrap');
   await page.mouse.move(c.x, c.y);
   await page.mouse.wheel(0, 400);
   await page.waitForTimeout(300);
 
   // 아래로 드래그 — 첫 라인 영역에서 벗어나게
-  c = await imgCenter('img-overlap');
+  c = await imgCenter('img-textWrap');
   await page.mouse.move(c.x, c.y);
   await page.mouse.down();
   await page.mouse.move(c.x, c.y + 150, { steps: 8 });
@@ -800,13 +800,13 @@ async function checkOverlapAvoidPrintChars() {
   const measureB = await page.evaluate(() => {
     const page = document.querySelector('x-layout-page');
     page.engine.ensureCommitted();
-    const para = document.getElementById('para-overlap');
+    const para = document.getElementById('para-textWrap');
     const engine = para.engine;
     const firstLine = engine.columnContents[0]?.[0];
     const parts = firstLine?.parts ?? [];
 
     const posts = page.engine.printPostData;
-    const paraPost = posts.find((p) => p.data?.type === 'paragraph' && p.data?.id === 'para-overlap');
+    const paraPost = posts.find((p) => p.data?.type === 'text-frame' && p.data?.id === 'para-textWrap');
     const chars = paraPost?.chars ?? [];
     const paraRect = paraPost?.rect;
 
@@ -827,7 +827,7 @@ async function checkOverlapAvoidPrintChars() {
 
     // print chars x좌표가 엔진 배치(첫 라인 파트)와 정합하는지 — 첫 라인의
     // 첫 char가 파트 시작 위치에 있는지로 대표 검증
-    const img = document.getElementById('img-overlap');
+    const img = document.getElementById('img-textWrap');
     return {
       partCount: parts.length,
       partInfo: parts.map(p => ({ left: p.left, width: p.width, len: p.content.length })),
@@ -854,7 +854,7 @@ async function checkOverlapAvoidPrintChars() {
   await resetModes();
 }
 
-await checkOverlapAvoidPrintChars();
+await checkTextWrapAvoidPrintChars();
 
 // ── 종료 ───────────────────────────────────────────────────────
 

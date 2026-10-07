@@ -30,7 +30,7 @@ const check = (name, ok, detail = '') => {
 
 const r = await page.evaluate(async () => {
   const em = window.bench.getEditManager();
-  const p = window.bench.getParaBox().querySelector('x-layout-paragraph');
+  const p = window.bench.getParaFrame().querySelector('x-layout-text-frame');
   const engine = p.engine;
   em.textEditMode = true;
   // 렌더 모드 = 편집 표면 계약(§28.1): 캔버스 기본화 이후의 DOM span 조합
@@ -40,12 +40,12 @@ const r = await page.evaluate(async () => {
   p.renderMode = 'dom';
   p.editableText = true;
   await new Promise(res => setTimeout(res, 200));
-  em.blurParagraph();
+  em.blurTextFrame();
   await new Promise(res => setTimeout(res, 100));
   engine.textContent = '기사\t─ 홍길동 기자';
   p.flushRender();
   await new Promise(res => setTimeout(res, 300));
-  em.focusParagraph(p, { cursorOffset: 11 });
+  em.focusTextFrame(p, { cursorOffset: 11 });
   await new Promise(res => setTimeout(res, 300));
   const controller = em._focusedController;
   const ta = controller._textarea;

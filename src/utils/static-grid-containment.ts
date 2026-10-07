@@ -1,4 +1,4 @@
-import type { LayoutBoxElement } from "@/components/layout/box.element";
+import type { LayoutFrameElement } from "@/components/layout/frame.element";
 import type { LayoutPageElement } from "@/components/layout/page.element";
 import type { LayoutTableCellElement } from "@/components/layout/td.element";
 
@@ -14,12 +14,12 @@ import type { LayoutTableCellElement } from "@/components/layout/td.element";
  * `top + height`(라인 인덱스 + 라인 수)가 컨테이너의 라인 수를 초과하면
  * 컨테이너 밖으로 벗어나므로 `false`를 반환한다.
  *
- * static box 렌더링 원칙: 박스 높이 N라인 = (N-1)*lineHeight + fontSize.
+ * static frame 렌더링 원칙: 프레임 높이 N라인 = (N-1)*lineHeight + fontSize.
  * 마지막 라인의 line gap(= lineHeight - fontSize)은 렌더링에서 제외된다.
  * 컨테이너가 수용할 수 있는 최대 라인 인덱스 + 1 (= 라인 수)은:
  *   floor((editableTextHeight - fontSize) / lineHeight) + 1
  *
- * @param container - 삽입 대상 컨테이너 (LayoutPageElement 또는 LayoutBoxElement)
+ * @param container - 삽입 대상 컨테이너 (LayoutPageElement 또는 LayoutFrameElement)
  * @param elementLeft - 요소의 static left (컬럼 인덱스, 0부터)
  * @param elementTop - 요소의 static top (라인 인덱스, 0부터)
  * @param elementWidth - 요소의 static width (컬럼 스팬 수, ≥1)
@@ -28,17 +28,17 @@ import type { LayoutTableCellElement } from "@/components/layout/td.element";
  *
  * @example
  * ```ts
- * // 4컬럼 box에 left=2, width=3 → 컬럼 4(인덱스 0~3 범위 초과) → false
- * staticGridContains(box, 2, 5, 3, 10); // false
- * // 4컬럼 box에 left=1, width=3 → 컬럼 1,2,3 (인덱스 3 이내) → true
- * staticGridContains(box, 1, 5, 3, 10); // true
+ * // 4컬럼 frame에 left=2, width=3 → 컬럼 4(인덱스 0~3 범위 초과) → false
+ * staticGridContains(frame, 2, 5, 3, 10); // false
+ * // 4컬럼 frame에 left=1, width=3 → 컬럼 1,2,3 (인덱스 3 이내) → true
+ * staticGridContains(frame, 1, 5, 3, 10); // true
  * // editableTextHeight=180, fontSize=4, lineHeight=5 → (180-4)/5=35.2 → 36줄
  * // top=22, height=15 → bottom=37 > 36 → false
- * staticGridContains(box, 0, 22, 3, 15); // false
+ * staticGridContains(frame, 0, 22, 3, 15); // false
  * ```
  */
 export function staticGridContains(
-  container: LayoutPageElement | LayoutBoxElement | LayoutTableCellElement,
+  container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement,
   elementLeft: number,
   elementTop: number,
   elementWidth: number,
@@ -72,7 +72,7 @@ export function staticGridContains(
  * - `top`는 `0 ~ containerLineCount - height` 범위로 clamp.
  * - `height`는 `1 ~ containerLineCount` 범위로 clamp.
  *
- * `containerLineCount`는 static box 렌더링 원칙((N-1)*lineHeight + fontSize)에
+ * `containerLineCount`는 static frame 렌더링 원칙((N-1)*lineHeight + fontSize)에
  * 따라 `floor((editableTextHeight - fontSize) / lineHeight) + 1`로 계산한다.
  *
  * @param container - 삽입 대상 컨테이너
@@ -84,14 +84,14 @@ export function staticGridContains(
  *
  * @example
  * ```ts
- * // 3컬럼 box에 left=2, width=2 → left=2+2=4 > 3 → left=1, width=2
- * clampStaticToContainer(box, 2, 0, 2, 5); // { left: 1, top: 0, width: 2, height: 5 }
- * // 3컬럼 box에 width=5 → width=3
- * clampStaticToContainer(box, 0, 0, 5, 5); // { left: 0, top: 0, width: 3, height: 5 }
+ * // 3컬럼 frame에 left=2, width=2 → left=2+2=4 > 3 → left=1, width=2
+ * clampStaticToContainer(frame, 2, 0, 2, 5); // { left: 1, top: 0, width: 2, height: 5 }
+ * // 3컬럼 frame에 width=5 → width=3
+ * clampStaticToContainer(frame, 0, 0, 5, 5); // { left: 0, top: 0, width: 3, height: 5 }
  * ```
  */
 export function clampStaticToContainer(
-  container: LayoutPageElement | LayoutBoxElement | LayoutTableCellElement,
+  container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement,
   left: number,
   top: number,
   width: number,
@@ -131,13 +131,13 @@ export function clampStaticToContainer(
  * @example
  * ```ts
  * // editableWidth=200mm에 left=150, width=100 → 150+100=250 > 200 → left=100, width=100
- * clampAbsoluteToContainer(box, 150, 0, 100, 50); // { left: 100, top: 0, width: 100, height: 50 }
+ * clampAbsoluteToContainer(frame, 150, 0, 100, 50); // { left: 100, top: 0, width: 100, height: 50 }
  * // editableWidth=200mm에 width=300 → width=200
- * clampAbsoluteToContainer(box, 0, 0, 300, 50); // { left: 0, top: 0, width: 200, height: 50 }
+ * clampAbsoluteToContainer(frame, 0, 0, 300, 50); // { left: 0, top: 0, width: 200, height: 50 }
  * ```
  */
 export function clampAbsoluteToContainer(
-  container: LayoutPageElement | LayoutBoxElement | LayoutTableCellElement,
+  container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement,
   leftMm: number,
   topMm: number,
   widthMm: number,

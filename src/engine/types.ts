@@ -11,9 +11,9 @@
 // 이 파일 내부에서 사용하는 타입은 import type으로 가져옴.
 // noUnusedLocals를 만족하기 위해 로컬 사용이 없는 타입은 export type from으로만 재내보냄.
 import type {
-  OverlapParts,
-  OverlapMode,
-  ParagraphOverlapMode,
+  TextWrapParts,
+  TextWrapMode,
+  TextFrameWrapMode,
   ImageObjectFit,
   Font,
   CMYKColorSet,
@@ -21,28 +21,28 @@ import type {
   ParagraphStyle,
   TextStyle,
   TextLineData,
-  BoxData,
-  ParagraphData,
+  FrameData,
+  TextFrameData,
   ImageData,
   TableData,
   TextData,
 } from "@/types";
 import type { GridResolution } from "./table-grid-resolver";
-import type { BoxEngine } from "./box-engine";
+import type { FrameEngine } from "./frame-engine";
 import type { GridCalculatorEngine } from "./grid-calculator-engine";
 import type { AbsTransform } from "./affine-transform";
 
 // 로컬에서 사용하지 않고 재내보내기만 하는 타입 (noUnusedLocals 회피)
 export type {
-  BoxData,
+  FrameData,
   PageData,
   ImageData,
-  ParagraphData,
+  TextFrameData,
   TableData,
   TextData,
-  BoxRole,
-  BoxPosition,
-  BoxBorderStyle,
+  FrameRole,
+  FramePosition,
+  FrameBorderStyle,
 } from "@/types";
 
 export type {
@@ -102,29 +102,29 @@ export interface GridRect {
 // ─────────────────────────────────────────────────────────────
 
 /** 오버랩 방향. NONE=겹침 없음, COVERS=전체 덮임, PART=일부 겹침 */
-export type OverlapDirection = "NONE" | "COVERS" | "PART";
+export type TextWrapDirection = "NONE" | "COVERS" | "PART";
 
 /** 오버랩 판정 결과 */
-export interface OverlapResult {
-  direction: OverlapDirection;
-  parts: OverlapParts[];
+export interface TextWrapResult {
+  direction: TextWrapDirection;
+  parts: TextWrapParts[];
 }
 
 /**
  * 오버랩 판정 입력.
- * `LayoutBoxElement` 대신 순수 데이터를 받는다.
+ * `LayoutFrameElement` 대신 순수 데이터를 받는다.
  */
-export interface OverlapInput {
+export interface TextWrapInput {
   /** 오버랩 요소의 절대 사각형 */
   absRect: AbsRect;
   /** 오버랩 처리 모드 */
-  overlapMode: OverlapMode | ParagraphOverlapMode;
+  textWrapMode: TextWrapMode | TextFrameWrapMode;
   /** 오버랩 패딩 (mm) */
-  overlapPadding?: number | { top?: number; right?: number; bottom?: number; left?: number };
-  /** 이미지 엔진 (overlapMode === 'path'일 때 픽셀 검사용) */
+  textWrapOffset?: number | { top?: number; right?: number; bottom?: number; left?: number };
+  /** 이미지 엔진 (textWrapMode === 'contour'일 때 픽셀 검사용) */
   image?: ImageEngineRef | null;
-  /** 콘텐츠 타입 ('image' | 'paragraph' | 'table' | null) */
-  contentType: BoxContentType;
+  /** 콘텐츠 타입 ('image' | 'text-frame' | 'table' | null) */
+  contentType: FrameContentType;
 }
 
 /** 이미지 엔진 참조 (순환 참조 방지를 위한 최소 인터페이스) */
@@ -132,15 +132,15 @@ export interface ImageEngineRef {
   /** 디코딩된 RGBA 데이터 (없으면 null — 아직 로드 안 됨) */
   rgbaData: { data: Uint8Array; width: number; height: number } | null;
   /** 오버랩 모드 */
-  overlapMode: OverlapMode;
+  textWrapMode: TextWrapMode;
   /** 오버랩 패딩 */
-  overlapPadding?: number | { top?: number; right?: number; bottom?: number; left?: number };
+  textWrapOffset?: number | { top?: number; right?: number; bottom?: number; left?: number };
   /** 행별 opaque 컬럼 bitmap (rgbaData 빌드 시 자동 생성). null이면 rgbaData에서 직접 스캔으로 폴백. */
   opaqueRowBitmap?: Uint8Array[] | null;
   /**
    * object-fit으로 계산된 이미지 실제 표시 영역 (절대 좌표, mm).
    * `contentAbsRect` 밖으로 넘친 원본 표시 영역으로, RGBA 픽셀 매핑의 기준.
-   * `absRect` (OverlapInput)가 `contentAbsRect`로 클램프된 영역인 경우,
+   * `absRect` (TextWrapInput)가 `contentAbsRect`로 클램프된 영역인 경우,
    * 픽셀 함수는 이 `displayRect`로 scaleX/scaleY를 계산하여 정확한 픽셀을 샘플링한다.
    * undefined면 `absRect`와 동일한 영역으로 간주 (기존 동작).
    */
@@ -148,36 +148,36 @@ export interface ImageEngineRef {
 }
 
 // ─────────────────────────────────────────────────────────────
-// 박스 콘텐츠 타입
+// 프레임 콘텐츠 타입
 // ─────────────────────────────────────────────────────────────
 
-/** 박스가 담고 있는 콘텐츠의 종류 */
-export type BoxContentType = "image" | "paragraph" | "table" | null;
+/** 프레임가 담고 있는 콘텐츠의 종류 */
+export type FrameContentType = "image" | "text-frame" | "table" | null;
 
-/** BoxEngine이 부모로 참조하는 최소 인터페이스. */
-export interface BoxEngineParent {
+/** FrameEngine이 부모로 참조하는 최소 인터페이스. */
+export interface FrameEngineParent {
   gridCalculator: GridCalculatorEngine | null;
   absRect: AbsRect;
   /**
-   * 박스-로컬→P 아핀 변환 (docs/BOX_ROTATION.md §2) — 자식 BoxEngine.absTransform이
+   * 프레임-로컬→P 아핀 변환 (docs/FRAME_ROTATION.md §2) — 자식 FrameEngine.absTransform이
    * 부모 변환 위에 자신의 로컬 변환을 합성할 때 소비한다.
-   * PageEngine은 identity (페이지는 회전하지 않음), BoxEngine은 재귀 합성,
+   * PageEngine은 identity (페이지는 회전하지 않음), FrameEngine은 재귀 합성,
    * TableCellEngine은 셀 프레임(셀 absRect 원점 기준) 정렬 위임.
    */
   absTransform: AbsTransform;
   /**
    * S(지면 절대)→P 아핀 변환 — absTransform의 승격 뷰 (§2.2 소비자 계약).
    * 지면 절대 좌표를 소비하는 경계 API(printPostData, 오버랩 쿼드)가
-   * 소비한다. PageEngine은 identity, BoxEngine은 absTransform ∘
+   * 소비한다. PageEngine은 identity, FrameEngine은 absTransform ∘
    * Translate(−absRect.origin), TableCellEngine은 셀 프레임 위임.
    */
   absTransformS: AbsTransform;
   isDocument: boolean;
-  overlayElements: BoxEngine[];
-  childBoxEngines: BoxEngine[];
-  findBoxEngineById(id: string): BoxEngine | undefined;
+  overlayElements: FrameEngine[];
+  childFrameEngines: FrameEngine[];
+  findFrameEngineById(id: string): FrameEngine | undefined;
   paddingTop: number;
-  /** Generation counter — child BoxEngine uses this to detect parent changes for cache invalidation. */
+  /** Generation counter — child FrameEngine uses this to detect parent changes for cache invalidation. */
   readonly generation: number;
 }
 
@@ -301,7 +301,7 @@ export interface EngineResources {
 /**
  * 커서 배치 정보: 특정 source offset에 커서를 표시할 위치를 나타낸다.
  *
- * 엔진 계층에서 `ParagraphEngine.getCursorPlacement()`가 반환하고,
+ * 엔진 계층에서 `TextFrameEngine.getCursorPlacement()`가 반환하고,
  * 편집 계층(`@/edit/text-edit-coordinate-mapper.ts`)이 소비한다.
  * 엔진이 편집 계층에 타입 의존성을 갖지 않도록 이 파일에 원본을 정의한다.
  */
@@ -315,7 +315,7 @@ export interface CursorPlacement {
 /**
  * 라인별 source offset 경계 — 커서 내비게이션의 라인 경계 단일 소스.
  *
- * `ParagraphEngine.cursorLineRanges`가 산출하고, 편집 계층
+ * `TextFrameEngine.cursorLineRanges`가 산출하고, 편집 계층
  * (`@/edit/text-edit-coordinate-mapper.ts`)이 라인 소속 판정·내비게이션
  * 목적으로 소비한다. 오프셋은 프레임 로컬(비-스레드 문단은 story 절대와 동일).
  */
@@ -345,7 +345,7 @@ export interface CursorLineRange {
 /**
  * GridCalculatorEngine 옵션.
  * 기존 `GridCalculatorOptions`에서 `element` 참조를 제거하고
- * `isBox` 불리언으로 대체한 순수 데이터 형태.
+ * `isFrame` 불리언으로 대체한 순수 데이터 형태.
  */
 export interface GridCalculatorEngineOptions {
   /** 컨테이너 너비 (mm) */
@@ -369,11 +369,11 @@ export interface GridCalculatorEngineOptions {
   /** 텍스트 스타일 (fontSize 등) */
   textStyle: TextStyle;
   /**
-   * 이 컨테이너가 박스인지 여부.
-   * 기존 `instanceof LayoutBoxElement` 체크를 대체.
-   * 박스인 경우 첫/마지막 컬럼 너비에서 패딩을 차감한다.
+   * 이 컨테이너가 프레임인지 여부.
+   * 기존 `instanceof LayoutFrameElement` 체크를 대체.
+   * 프레임인 경우 첫/마지막 컬럼 너비에서 패딩을 차감한다.
    */
-  isBox: boolean;
+  isFrame: boolean;
 }
 
 /**
@@ -388,9 +388,9 @@ export interface ImageEngineData {
   id?: string;
   /** 이미지 URL (엔진은 로드하지 않음, 참조용) */
   url: string;
-  /** 박스 내 이미지 표시 시작 X (mm) */
+  /** 프레임 내 이미지 표시 시작 X (mm) */
   x?: number;
-  /** 박스 내 이미지 표시 시작 Y (mm) */
+  /** 프레임 내 이미지 표시 시작 Y (mm) */
   y?: number;
   /** 이미지 표시 너비 (mm) */
   width?: number;
@@ -399,9 +399,9 @@ export interface ImageEngineData {
   /** 이미지 해상도 (DPI) */
   dpi: number;
   /** 오버랩 패딩 (mm) */
-  overlapPadding?: number | { top?: number; right?: number; bottom?: number; left?: number };
+  textWrapOffset?: number | { top?: number; right?: number; bottom?: number; left?: number };
   /** 오버랩 처리 모드 */
-  overlapMode: OverlapMode;
+  textWrapMode: TextWrapMode;
   /** object-fit 프리셋 */
   objectFit: ImageObjectFit;
   /** 원본 이미지 너비 (mm) */
@@ -422,9 +422,9 @@ export interface ImageLayoutResult {
   displayRectMm: AbsRect;
 }
 
-/** 박스 레이아웃 결과 */
-export interface BoxLayoutResult {
-  /** 박스 절대 사각형 */
+/** 프레임 레이아웃 결과 */
+export interface FrameLayoutResult {
+  /** 프레임 절대 사각형 */
   absRect: AbsRect;
   /** 자식 레이아웃 결과 (재귀) */
   children: LayoutResult[];
@@ -437,7 +437,7 @@ export interface TableLayoutResult {
 }
 
 /** 문단 레이아웃 결과 */
-export interface ParagraphLayoutResult {
+export interface TextFrameLayoutResult {
   /** 컬럼별 줄 데이터 */
   columnContents: TextLineData[][];
   /** 오버플로우 문자 수 */
@@ -452,16 +452,16 @@ export interface ParagraphLayoutResult {
 
 /** 문서 레이아웃 결과 */
 export interface PageLayoutResult {
-  /** 자식 박스 레이아웃 결과 */
-  children: BoxLayoutResult[];
+  /** 자식 프레임 레이아웃 결과 */
+  children: FrameLayoutResult[];
 }
 
 /** 모든 레이아웃 결과의 유니언 */
 export type LayoutResult =
-  | BoxLayoutResult
+  | FrameLayoutResult
   | ImageLayoutResult
   | TableLayoutResult
-  | ParagraphLayoutResult;
+  | TextFrameLayoutResult;
 
 // ─────────────────────────────────────────────────────────────
 // Dirty Guard — 개별 setter로 pending 변경이 있을 때 extractData/printPostData 조회를 차단
@@ -488,8 +488,8 @@ export type LayoutResult =
  * 2. **O(1) 읽기 유지**: `printPostData`는 전체 트리를 재귀 순회하므로 이 안에서
  *    `PageEngine.layout()`(전체 트리 재구축)이 유발되면 읽기 비용이 O(N)으로
  *    폭증하고, 순회 중 자식 엔진 배열이 교체되는 재진입 결과가 섞일 수 있다.
- * 3. **타입별 커밋 의미 차이**: Box/Image는 `layout()`, Paragraph는 `layoutText()`,
- *    Table은 `layout()` + `buildCellBoxEngines()` — 단일 "자가 치유" 루틴이
+ * 3. **타입별 커밋 의미 차이**: Frame/Image는 `layout()`, TextFrame는 `layoutText()`,
+ *    Table은 `layout()` + `buildCellFrameEngines()` — 단일 "자가 치유" 루틴이
  *    의미 없는 커밋을 수행할 수 있다.
  *
  * 따라서 일관 스냅샷이 필요한 소비자(저장/내보내기/print)는 **자체 flush를 먼저
@@ -506,14 +506,14 @@ export type LayoutResult =
  * if (docEngine.dirty) docEngine.ensureCommitted();
  * const snapshot = docEngine.printPostData;
  *
- * boxEngine.left = 100;       // _dirty = true
- * boxEngine.width = 50;       // _dirty = true
- * boxEngine.extractData;      // ❌ throws DirtyPendingError (순서 어긋남 신호)
- * boxEngine.layout(ctx, ...); // 커밋 — _dirty = false
- * boxEngine.extractData;      // ✅ 정상
+ * frameEngine.left = 100;       // _dirty = true
+ * frameEngine.width = 50;       // _dirty = true
+ * frameEngine.extractData;      // ❌ throws DirtyPendingError (순서 어긋남 신호)
+ * frameEngine.layout(ctx, ...); // 커밋 — _dirty = false
+ * frameEngine.extractData;      // ✅ 정상
  * ```
  *
- * @param engineName - 엔진 클래스명 (예: "BoxEngine")
+ * @param engineName - 엔진 클래스명 (예: "FrameEngine")
  * @returns 발생시킬 `DirtyPendingError` 인스턴스 (name = "DirtyPendingError")
  */
 export class DirtyPendingError extends Error {
@@ -533,7 +533,7 @@ export class DirtyPendingError extends Error {
  * @deprecated 구조 기반 에러 판별 대신 `new DirtyPendingError(name)`을 사용하십시오.
  * 하위 호환을 위해 유지 — 반환 인스턴스는 `name === 'DirtyPendingError'`를 갖는다.
  *
- * @param engineName - 엔진 클래스명 (예: "BoxEngine")
+ * @param engineName - 엔진 클래스명 (예: "FrameEngine")
  * @returns 발생시킬 `DirtyPendingError` 인스턴스
  */
 export const createDirtyError = (engineName: string): Error => {
@@ -543,7 +543,7 @@ export const createDirtyError = (engineName: string): Error => {
 /**
  * 고아 엔진(부모 없이 생성된 엔진)에서 `layout()` 호출 시 발생하는 에러.
  *
- * `createOrphan()`으로 부모 없이 생성된 엔진은 `appendChildBoxEngine()` 등으로
+ * `createOrphan()`으로 부모 없이 생성된 엔진은 `appendChildFrameEngine()` 등으로
  * 부모에 연결하기 전에 `layout()`을 호출하면 이 에러가 발생한다.
  *
  * @param engineName - 엔진 클래스명
@@ -559,9 +559,9 @@ export const createNoParentError = (engineName: string, attachMethod: string): E
 // ─────────────────────────────────────────────────────────────
 // 로컬에서 import한 타입을 엔진 파일들이 ./types에서 import할 수 있도록 재내보내기.
 export type {
-  OverlapParts,
-  OverlapMode,
-  ParagraphOverlapMode,
+  TextWrapParts,
+  TextWrapMode,
+  TextFrameWrapMode,
   ImageObjectFit,
   Font,
   CMYKColorSet,
@@ -590,33 +590,33 @@ export type FlipLayoutOptions = {
   targetId?: string;
 };
 
-export type BoxMetricsById = Map<string, { absWidth: number; absHeight: number }>;
+export type FrameMetricsById = Map<string, { absWidth: number; absHeight: number }>;
 
 // ─────────────────────────────────────────────────────────────
 // Children Data 동기화 헬퍼 — reparent/append/remove 시 _childrenData 갱신
 // ─────────────────────────────────────────────────────────────
 
 /**
- * `BoxData.children`에서 특정 ID를 가진 박스 데이터를 재귀 탐색하여 제거한다.
+ * `FrameData.children`에서 특정 ID를 가진 프레임 데이터를 재귀 탐색하여 제거한다.
  *
- * @param children - 탐색 대상 자식 데이터 (BoxData[] 또는 단일 컨텐츠)
- * @param boxId - 제거할 박스의 ID
- * @returns [제거된 BoxData | null, 갱신된 children]
+ * @param children - 탐색 대상 자식 데이터 (FrameData[] 또는 단일 컨텐츠)
+ * @param frameId - 제거할 프레임의 ID
+ * @returns [제거된 FrameData | null, 갱신된 children]
  */
-export const removeBoxDataFromChildren = (
-  children: BoxData[] | ParagraphData | ImageData | TableData | TextData | undefined,
-  boxId: string,
-): [BoxData | null, BoxData[] | ParagraphData | ImageData | TableData | TextData | undefined] => {
+export const removeFrameDataFromChildren = (
+  children: FrameData[] | TextFrameData | ImageData | TableData | TextData | undefined,
+  frameId: string,
+): [FrameData | null, FrameData[] | TextFrameData | ImageData | TableData | TextData | undefined] => {
   if (!children || !Array.isArray(children)) return [null, children];
   for (let i = 0; i < children.length; i++) {
     const child = children[i];
-    if (child.type === 'box' && child.id === boxId) {
+    if (child.type === 'frame' && child.id === frameId) {
       const removed = child;
       const remaining = children.filter((_, idx) => idx !== i);
       return [removed, remaining];
     }
-    if (child.type === 'box' && child.children && Array.isArray(child.children)) {
-      const [removed, updatedSubChildren] = removeBoxDataFromChildren(child.children, boxId);
+    if (child.type === 'frame' && child.children && Array.isArray(child.children)) {
+      const [removed, updatedSubChildren] = removeFrameDataFromChildren(child.children, frameId);
       if (removed) {
         const updated = [...children];
         updated[i] = { ...child, children: updatedSubChildren };

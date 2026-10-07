@@ -8,7 +8,7 @@
 
 ## 1. 개요 (Overview)
 
-`EditManager`는 `layout-element`의 **문서 단위 인스턴스**(per-document, 싱글톤 아님)로, 텍스트 편집, 레이아웃 선택, 드래그 이동, 리사이즈, 요소 삽입, Box 속성 변경, 이미지 편집, 셀 블록 선택 등의 상태 변화를 외부 UI에 알리기 위해 23가지 이벤트 타입을 제공한다. 외부 편집 UI는 `addEventListener`로 이벤트를 수신하여 상태 동기화, undo/redo 스택, 스타일 패널 갱신 등을 수행한다.
+`EditManager`는 `layout-element`의 **문서 단위 인스턴스**(per-document, 싱글톤 아님)로, 텍스트 편집, 레이아웃 선택, 드래그 이동, 리사이즈, 요소 삽입, Frame 속성 변경, 이미지 편집, 셀 블록 선택 등의 상태 변화를 외부 UI에 알리기 위해 23가지 이벤트 타입을 제공한다. 외부 편집 UI는 `addEventListener`로 이벤트를 수신하여 상태 동기화, undo/redo 스택, 스타일 패널 갱신 등을 수행한다.
 
 > **참고: 요소 자체 CustomEvent와의 관계**
 >
@@ -16,8 +16,8 @@
 >
 > | 이벤트 | 발생 주체 | 발생 조건 | 페이로드 |
 > |--------|----------|----------|----------|
-> | `render-error` | `LayoutParagraphElement` | 텍스트 오버플로우 발생 시 | `{ id, type: 'text-overflow', overflow: number }` |
-> | `render-complete` | `LayoutParagraphElement` | `render()` 완료 후 항상 | `RenderCompleteEventDetail` (`{ type, id, placed: { chars, lines }, overflow: { hasOverflow, chars, lines }, columnCount }`) |
+> | `render-error` | `LayoutTextFrameElement` | 텍스트 오버플로우 발생 시 | `{ id, type: 'text-overflow', overflow: number }` |
+> | `render-complete` | `LayoutTextFrameElement` | `render()` 완료 후 항상 | `RenderCompleteEventDetail` (`{ type, id, placed: { chars, lines }, overflow: { hasOverflow, chars, lines }, columnCount }`) |
 >
 > 두 이벤트는 동일한 `render()` 호출 내에서 순차적으로 발생한다. `render-error`는 오버플로우 시에만, `render-complete`는 항상 디스패치된다. `EditManager`의 `_dispatching` 재진입 가드와 무관하게 동작하며, 기존 `EditManager` 이벤트에 영향을 주지 않는다.
 
@@ -39,7 +39,7 @@
 │  └── removeEventListener(type, listener)                             │
 │                                                                      │
   │  내부 디스패처:                                                       │
-  │  ├── _dispatch(type, controller, previousParagraph?, previousController?)│
+  │  ├── _dispatch(type, controller, previousTextFrame?, previousController?)│
   │  ├── _dispatchLayoutSelection(previousLayouts)                       │
   │  ├── _dispatchLayoutMove(element, prevLeft, prevTop, left, top, canceled)│
   │  ├── _dispatchLayoutResize(element, prevL, prevT, prevW, prevH, l, t, w, h, canceled)│
@@ -47,7 +47,7 @@
   │  ├── _dispatchInsertCancel()                                         │
   │  ├── _dispatchLayoutAdd(detail: LayoutAddEventDetail)                │
   │  ├── _dispatchLayoutRemove(detail: LayoutRemoveEventDetail)           │
-  │  ├── _dispatchBoxPropertyChange(detail: BoxPropertyChangeEventDetail) │
+  │  ├── _dispatchFramePropertyChange(detail: FramePropertyChangeEventDetail) │
   │  ├── _dispatchImageMove(detail: ImageMoveResizeEventDetail)           │
   │  ├── _dispatchImageResize(detail: ImageMoveResizeEventDetail)         │
   │  ├── _dispatchImagePropertyChange(detail: ImagePropertyChangeEventDetail)│
@@ -63,7 +63,7 @@
 
 ```typescript
 manager.addEventListener('focusChange', (event) => {
-  console.log('포커스 이동:', event.previousParagraph?.id, '→', event.paragraph.id);
+  console.log('포커스 이동:', event.previousTextFrame?.id, '→', event.textFrame.id);
 });
 ```
 
@@ -96,7 +96,7 @@ manager.removeEventListener('focusChange', handler);
 import { useEditManager } from 'layout-element/react';
 
 function MyComponent() {
-  const { focusedParagraph, currentStyle, onTextChange } = useEditManager({
+  const { focusedTextFrame, currentStyle, onTextChange } = useEditManager({
     onFocusChange: (event) => { /* ... */ },
     onTextChange: (event) => { /* ... */ },
     onLayoutSelectionChange: (event) => { /* ... */ },
@@ -129,10 +129,10 @@ React.useEffect(() => {
 |---|---|
 | 선택된 레이아웃 요소 DOM | `selected`, `text-focused` 속성 제거 |
 | `_selectedLayouts` | `[]` |
-| 포커스된 컨트롤러 | `_blurFocusedParagraph()` + `_focusedController = null` + `_lastFocusedBox = null` |
+| 포커스된 컨트롤러 | `_blurFocusedTextFrame()` + `_focusedController = null` + `_lastFocusedFrame = null` |
 | 드래그/리사이즈 상태 | `_isLayoutDragging = false`, `_isLayoutResizing = false`, `_dragTargets = []`, `_dragStartPositions.clear()` |
 | 편집 모드 | `textEditMode = false`, `layoutEditMode = false`, `insertMode = null` (setter 호출, `_modeChangeSuppressed`로 중간 이벤트 억제) |
-| 필터 | `_editableRoles`/`_editableBoxIds`/`_editableTextRoles`/`_editableTextBoxIds`/`_editableParagraphIds`/`_selectableRoles`/`_selectableBoxIds`/`_selectableRootId`/`_editableRootId` = `null` |
+| 필터 | `_editableRoles`/`_editableFrameIds`/`_editableTextRoles`/`_editableTextFrameIds`/`_editableTextFrameIds`/`_selectableRoles`/`_selectableFrameIds`/`_selectableRootId`/`_editableRootId` = `null` |
 | 하위 컨트롤러 | `_layoutEditController.destroy()` 후 `null`, `_insertController = null`, `_placeGunController = null` |
 | 클릭 소비 | `_removeClickConsumeHandler()` |
 | Place Gun 상태 | `_placeGunItems = []`, `_placeGunPaused = false` |
@@ -166,7 +166,7 @@ export type EditManagerEventType =
   | 'insert'
   | 'insertCancel'
   | 'modeChange'
-  | 'boxPropertyChange'
+  | 'framePropertyChange'
   | 'contextMenu'
   | 'placeGunChange'
   | 'placeGunBefore'
@@ -182,9 +182,9 @@ export type EditManagerEventType =
 ```typescript
 export interface EditManagerEvent {
   type: EditManagerEventType;
-  paragraph: LayoutParagraphElement;
+  textFrame: LayoutTextFrameElement;
   controller: TextEditController | null;
-  previousParagraph?: LayoutParagraphElement | null;
+  previousTextFrame?: LayoutTextFrameElement | null;
   previousController?: TextEditController | null;
   /** 커서/선택 위치의 유효 스타일 (styleChange 이벤트에서만) */
   style?: CurrentStyle;
@@ -218,8 +218,8 @@ export interface EditManagerEvent {
   previousMode?: EditModeState;
   /** 모드 전환 후 상태 (modeChange 이벤트에서만) */
   mode?: EditModeState;
-  /** Box 속성 변경 상세 정보 (boxPropertyChange 이벤트에서만) */
-  boxPropertyDetail?: BoxPropertyChangeEventDetail;
+  /** Frame 속성 변경 상세 정보 (framePropertyChange 이벤트에서만) */
+  framePropertyDetail?: FramePropertyChangeEventDetail;
   /** 컨텍스트 메뉴 상세 정보 (contextMenu 이벤트에서만) */
   contextMenuDetail?: ContextMenuEventDetail;
   /** Place Gun 상태 변경 상세 정보 (placeGunChange 이벤트에서만) */
@@ -269,7 +269,7 @@ export type EditManagerEventListener = (event: EditManagerEvent) => void;
 | **삽입 모드** | `insert`, `insertCancel` | `InsertController` |
 | **이미지 편집** | `imageMove`, `imageResize`, `imagePropertyChange` | `ImageEditController` (`EditManager._dispatchImageMove`/`_dispatchImageResize`/`_dispatchImagePropertyChange`) |
 | **모드 전환** | `modeChange` | `EditManager` (textEditMode/layoutEditMode/imageEditMode/insertMode setter) |
-| **Box 속성 변경** | `boxPropertyChange` | `LayoutBoxElement` (role/contentUid/groupMember/priority/zIndex setter) |
+| **Frame 속성 변경** | `framePropertyChange` | `LayoutFrameElement` (role/contentUid/groupMember/priority/zIndex setter) |
 | **Place Gun** | `placeGunChange`, `placeGunBefore`, `placeGunAfter` | `EditManager` (load/unload/remove/reorder/pause), `PlaceGunController` (click-to-place) |
 | **셀 블록 선택** | `cellSelectionChange` | `TableKeyboardController._updateSelection` (F5/F7/F8/화살표/M/S/ESC, `selectCell` API) |
 
@@ -277,9 +277,9 @@ export type EditManagerEventListener = (event: EditManagerEvent) => void;
 
 ## 5. 텍스트 편집 이벤트
 
-텍스트 편집 이벤트는 `TextEditController`가 `EditManager._dispatch(type, controller, ...)`를 통해 발생시킨다. 모두 `paragraph`와 `controller` 필드를 가지며, `focusChange`는 추가로 `previousParagraph`와 `previousController`를 가진다.
+텍스트 편집 이벤트는 `TextEditController`가 `EditManager._dispatch(type, controller, ...)`를 통해 발생시킨다. 모두 `textFrame`와 `controller` 필드를 가지며, `focusChange`는 추가로 `previousTextFrame`와 `previousController`를 가진다.
 
-레이아웃/삽입 이벤트에서는 `paragraph`와 `controller`가 `null`로 설정된다 (이벤트 payload에 불필요). `focusChange`의 blur/unregister 경로에서도 `controller`는 `null`이다 (M3 수정).
+레이아웃/삽입 이벤트에서는 `textFrame`와 `controller`가 `null`로 설정된다 (이벤트 payload에 불필요). `focusChange`의 blur/unregister 경로에서도 `controller`는 `null`이다 (M3 수정).
 
 ### 5.1 `focusChange`
 
@@ -288,9 +288,9 @@ export type EditManagerEventListener = (event: EditManagerEvent) => void;
 ```typescript
 manager.addEventListener('focusChange', (event) => {
   console.log(event.type);              // 'focusChange'
-  console.log(event.paragraph);         // 새로 포커스된 LayoutParagraphElement
+  console.log(event.textFrame);         // 새로 포커스된 LayoutTextFrameElement
   console.log(event.controller);        // 새 TextEditController
-  console.log(event.previousParagraph); // 이전 LayoutParagraphElement | null
+  console.log(event.previousTextFrame); // 이전 LayoutTextFrameElement | null
   console.log(event.previousController);// 이전 TextEditController | null
 });
 ```
@@ -298,21 +298,21 @@ manager.addEventListener('focusChange', (event) => {
 | 필드 | 타입 | 설명 |
 |------|------|------|
 | `type` | `'focusChange'` | 이벤트 타입 |
-| `paragraph` | `LayoutParagraphElement` | 새로 포커스된 단락 |
+| `textFrame` | `LayoutTextFrameElement` | 새로 포커스된 단락 |
 | `controller` | `TextEditController` | 새 편집 컨트롤러 |
-| `previousParagraph` | `LayoutParagraphElement \| null` | 이전 포커스 단락. 처음 포커스 시 `null` |
+| `previousTextFrame` | `LayoutTextFrameElement \| null` | 이전 포커스 단락. 처음 포커스 시 `null` |
 | `previousController` | `TextEditController \| null` | 이전 편집 컨트롤러. 처음 포커스 시 `null` |
 
 **발생 트리거**:
 
-| 트리거 | 호출 경로 | `previousParagraph` |
+| 트리거 | 호출 경로 | `previousTextFrame` |
 |--------|----------|---------------------|
-| 다른 단락 클릭/포커스 | `TextEditController._onFocus()` → `_requestFocus()` → `_dispatch('focusChange', controller, previousParagraph, previousController)` | 이전 포커스 단락 |
-| 포커스 해제 | `TextEditController._onBlur()` → `_releaseFocus()` → `_dispatch('focusChange', controller, previousParagraph, controller)` | 해제된 단락 |
-| 컨트롤러 파괴 | `_unregister(controller)` (포커스 중인 경우) → 부모 박스가 `_selectedLayouts`에 있으면 `selected` 제거 + `_dispatchLayoutSelection(previousLayouts)` → `_dispatch('focusChange', controller, previousParagraph, controller)` | 해제된 단락 |
-| `EditManager.focusParagraph(target, options?)` | 내부적으로 `_requestFocus()` 호출 | 이전 포커스 단락 |
+| 다른 단락 클릭/포커스 | `TextEditController._onFocus()` → `_requestFocus()` → `_dispatch('focusChange', controller, previousTextFrame, previousController)` | 이전 포커스 단락 |
+| 포커스 해제 | `TextEditController._onBlur()` → `_releaseFocus()` → `_dispatch('focusChange', controller, previousTextFrame, controller)` | 해제된 단락 |
+| 컨트롤러 파괴 | `_unregister(controller)` (포커스 중인 경우) → 부모 프레임가 `_selectedLayouts`에 있으면 `selected` 제거 + `_dispatchLayoutSelection(previousLayouts)` → `_dispatch('focusChange', controller, previousTextFrame, controller)` | 해제된 단락 |
+| `EditManager.focusTextFrame(target, options?)` | 내부적으로 `_requestFocus()` 호출 | 이전 포커스 단락 |
 
-**주의**: `_releaseFocus`와 `_unregister`에서는 `controller`가 `null`로 전달되어 `event.controller`는 `null`이다. `event.previousController`가 해제된 컨트롤러를, `event.paragraph`가 해제된 단락을 가리킨다. 외부 UI는 `manager.focusedController === null`을 확인하여 포커스가 해제되었음을 감지할 수 있다.
+**주의**: `_releaseFocus`와 `_unregister`에서는 `controller`가 `null`로 전달되어 `event.controller`는 `null`이다. `event.previousController`가 해제된 컨트롤러를, `event.textFrame`가 해제된 단락을 가리킨다. 외부 UI는 `manager.focusedController === null`을 확인하여 포커스가 해제되었음을 감지할 수 있다.
 
 **blur 시 pending textChange 플러시**: `_releaseFocus`는 focusChange 발화 직후 컨트롤러에 미커밋 텍스트 변경(pending)이 있으면 `_consumePendingTextChange()`로 커밋하고 `textChange`를 **한 번 더 발화**한다 (pending style 라이프사이클 — blur 시점에 대기 중 입력이 유실되지 않도록 함). 이후 textChange의 `controller`는 컨트롤러 인스턴스다.
 
@@ -322,7 +322,7 @@ manager.addEventListener('focusChange', (event) => {
 
 ```typescript
 manager.addEventListener('textChange', (event) => {
-  console.log(event.paragraph);  // 변경된 단락
+  console.log(event.textFrame);  // 변경된 단락
   console.log(event.controller); // 편집 컨트롤러
 });
 ```
@@ -330,12 +330,12 @@ manager.addEventListener('textChange', (event) => {
 | 필드 | 타입 | 설명 |
 |------|------|------|
 | `type` | `'textChange'` | 이벤트 타입 |
-| `paragraph` | `LayoutParagraphElement` | 텍스트가 변경된 단락 |
-| `controller` | `TextEditController \| null` | 편집 컨트롤러. `TextEditController` 경로에서는 인스턴스, `notifyTextChange(paragraph)` public API 경로(PlaceGun 주입, AI fit 등)에서는 `null` |
+| `textFrame` | `LayoutTextFrameElement` | 텍스트가 변경된 단락 |
+| `controller` | `TextEditController \| null` | 편집 컨트롤러. `TextEditController` 경로에서는 인스턴스, `notifyTextChange(textFrame)` public API 경로(PlaceGun 주입, AI fit 등)에서는 `null` |
 
 **발생 트리거**:
 - `TextEditController`에서 텍스트가 변경될 때 `EditManager._notifyTextChange(controller)` → `_dispatch('textChange', controller)`.
-- `TextEditController`를 거치지 않는 텍스트 변경 경로(PlaceGun 주입, AI fit 등)에서 `EditManager.notifyTextChange(paragraph)` 호출 시. 외부 코드가 텍스트를 직접 주입한 후 이 메서드를 호출해 `textChange` 구독자가 React state 등 외부 상태를 `element.data`와 동기화하도록 한다.
+- `TextEditController`를 거치지 않는 텍스트 변경 경로(PlaceGun 주입, AI fit 등)에서 `EditManager.notifyTextChange(textFrame)` 호출 시. 외부 코드가 텍스트를 직접 주입한 후 이 메서드를 호출해 `textChange` 구독자가 React state 등 외부 상태를 `element.data`와 동기화하도록 한다.
 
 ### 5.3 `styleChange`
 
@@ -343,7 +343,7 @@ manager.addEventListener('textChange', (event) => {
 
 ```typescript
 manager.addEventListener('styleChange', (event) => {
-  console.log(event.paragraph);
+  console.log(event.textFrame);
   console.log(event.controller);
   // 편집 UI의 스타일 패널을 새 스타일로 갱신
   updateStylePanel(manager.currentStyle);
@@ -357,7 +357,7 @@ manager.addEventListener('styleChange', (event) => {
 | 필드 | 타입 | 설명 |
 |------|------|------|
 | `type` | `'styleChange'` | 이벤트 타입 |
-| `paragraph` | `LayoutParagraphElement` | 단락 |
+| `textFrame` | `LayoutTextFrameElement` | 단락 |
 | `controller` | `TextEditController` | 편집 컨트롤러 |
 | `style?` | `CurrentStyle` | 커서/선택 위치의 유효 스타일 — selection이 없으면 커서 위치 최종 스타일, 있으면 영역 내 공통 필드만 (상이 필드 생략) |
 | `pendingStyle?` | `Partial<TextInlineStyle>` | pending 토글이 발화한 styleChange에서만 제공 — 호스트 툴바는 `style` 대신 이 값을 표시 |
@@ -370,14 +370,14 @@ manager.addEventListener('styleChange', (event) => {
 
 ```typescript
 manager.addEventListener('selectionStart', (event) => {
-  console.log('선택 시작:', event.paragraph.id);
+  console.log('선택 시작:', event.textFrame.id);
 });
 ```
 
 | 필드 | 타입 | 설명 |
 |------|------|------|
 | `type` | `'selectionStart'` | 이벤트 타입 |
-| `paragraph` | `LayoutParagraphElement` | 단락 |
+| `textFrame` | `LayoutTextFrameElement` | 단락 |
 | `controller` | `TextEditController` | 편집 컨트롤러 |
 
 **발생 트리거**:
@@ -394,14 +394,14 @@ manager.addEventListener('selectionStart', (event) => {
 
 ```typescript
 manager.addEventListener('selectionEnd', (event) => {
-  console.log('선택 종료:', event.paragraph.id);
+  console.log('선택 종료:', event.textFrame.id);
 });
 ```
 
 | 필드 | 타입 | 설명 |
 |------|------|------|
 | `type` | `'selectionEnd'` | 이벤트 타입 |
-| `paragraph` | `LayoutParagraphElement` | 단락 |
+| `textFrame` | `LayoutTextFrameElement` | 단락 |
 | `controller` | `TextEditController` | 편집 컨트롤러 |
 
 **발생 트리거**:
@@ -427,7 +427,7 @@ manager.addEventListener('cursorMove', (event) => {
 | 필드 | 타입 | 설명 |
 |------|------|------|
 | `type` | `'cursorMove'` | 이벤트 타입 |
-| `paragraph` | `LayoutParagraphElement` | 단락 |
+| `textFrame` | `LayoutTextFrameElement` | 단락 |
 | `controller` | `TextEditController` | 편집 컨트롤러 |
 
 **발생 트리거**: `TextEditController`에서 커서 위치가 변경될 때 `EditManager._notifyCursorMove(controller)` → `_dispatch('cursorMove', controller)`.
@@ -438,7 +438,7 @@ manager.addEventListener('cursorMove', (event) => {
 
 ## 6. 레이아웃 편집 이벤트
 
-레이아웃 편집 이벤트는 `EditManager`의 전용 디스패처(`_dispatchLayoutSelection`, `_dispatchLayoutMove`, `_dispatchLayoutResize`)를 통해 발생한다. `paragraph`와 `controller`는 항상 `null as unknown as ...`이다.
+레이아웃 편집 이벤트는 `EditManager`의 전용 디스패처(`_dispatchLayoutSelection`, `_dispatchLayoutMove`, `_dispatchLayoutResize`)를 통해 발생한다. `textFrame`와 `controller`는 항상 `null as unknown as ...`이다.
 
 ### 6.1 `layoutSelectionChange`
 
@@ -454,7 +454,7 @@ manager.addEventListener('layoutSelectionChange', (event) => {
 | 필드 | 타입 | 설명 |
 |------|------|------|
 | `type` | `'layoutSelectionChange'` | 이벤트 타입 |
-| `paragraph` | `null` | 레이아웃 이벤트에서는 항상 `null` |
+| `textFrame` | `null` | 레이아웃 이벤트에서는 항상 `null` |
 | `controller` | `null` | 레이아웃 이벤트에서는 항상 `null` |
 | `selectedLayouts` | `LayoutElement[]` | 현재 선택된 레이아웃 요소들 (복사본) |
 | `previousLayouts` | `LayoutElement[]` | 이전에 선택되어 있던 요소들 |
@@ -463,13 +463,13 @@ manager.addEventListener('layoutSelectionChange', (event) => {
 
 | 트리거 | 호출 경로 |
 |--------|----------|
-| `EditManager.selectLayout(target, multi?)` | `_selectLayoutInternal()` → `_dispatchLayoutSelection(previousLayouts)`. 이전 선택에서 `text-focused` 속성을 제거할 때 포커스된 paragraph의 부모 box는 보존한다 |
+| `EditManager.selectLayout(target, multi?)` | `_selectLayoutInternal()` → `_dispatchLayoutSelection(previousLayouts)`. 이전 선택에서 `text-focused` 속성을 제거할 때 포커스된 textFrame의 부모 frame는 보존한다 |
 | `EditManager.selectLayoutExclusive(target)` | `multiSelect` 상태와 무관하게 기존 선택을 모두 제거하고 대상만 단일 선택 → `_dispatchLayoutSelection(previousLayouts)` 1회 발생. 컨텍스트 메뉴 우클릭에서 clear+select를 원자적으로 수행 |
-| `EditManager.clearLayoutSelection(preserveFocusedBox?)` | `_dispatchLayoutSelection(previousLayouts)`. `preserveFocusedBox=false` 시 `_lastFocusedBox`도 초기화 |
+| `EditManager.clearLayoutSelection(preserveFocusedFrame?)` | `_dispatchLayoutSelection(previousLayouts)`. `preserveFocusedFrame=false` 시 `_lastFocusedFrame`도 초기화 |
 | 요소가 DOM에서 제거됨 | `_unregisterLayout(element)` → `_dispatchLayoutSelection(previousLayouts)` |
-| 텍스트 편집 컨트롤러 파괴 (포커스 중) | `_unregister(controller)` → 부모 박스가 `_selectedLayouts`에 있으면 `selected` 제거 + `_dispatchLayoutSelection(previousLayouts)` |
-| 텍스트 편집 포커스로 인한 자동 선택 | `_selectBoxForParagraph()` → `_dispatchLayoutSelection(previousLayouts)` |
-| 텍스트 편집 포커스 해제 | `_clearBoxSelectionForParagraph()` (현재 no-op) |
+| 텍스트 편집 컨트롤러 파괴 (포커스 중) | `_unregister(controller)` → 부모 프레임가 `_selectedLayouts`에 있으면 `selected` 제거 + `_dispatchLayoutSelection(previousLayouts)` |
+| 텍스트 편집 포커스로 인한 자동 선택 | `_selectFrameForTextFrame()` → `_dispatchLayoutSelection(previousLayouts)` |
+| 텍스트 편집 포커스 해제 | `_clearFrameSelectionForTextFrame()` (현재 no-op) |
 
 **`selectedLayouts`는 복사본**: `[...this._selectedLayouts]`로 새 배열을 만들어 전달하므로, 리스너에서 배열을 직접 수정해도 `EditManager` 내부 상태에 영향을 주지 않는다.
 
@@ -479,7 +479,7 @@ manager.addEventListener('layoutSelectionChange', (event) => {
 
 ```typescript
 manager.addEventListener('layoutMove', (event) => {
-  console.log(event.layoutElement);  // 이동된 LayoutBoxElement
+  console.log(event.layoutElement);  // 이동된 LayoutFrameElement
   console.log(event.previousLeft);   // 이동 전 left 값
   console.log(event.previousTop);    // 이동 전 top 값
   console.log(event.left);           // 이동 후 left 값 (ESC 취소 시 previousLeft와 동일)
@@ -494,7 +494,7 @@ manager.addEventListener('layoutMove', (event) => {
 | 필드 | 타입 | 설명 |
 |------|------|------|
 | `type` | `'layoutMove'` | 이벤트 타입 |
-| `paragraph` | `null` | 항상 `null` |
+| `textFrame` | `null` | 항상 `null` |
 | `controller` | `null` | 항상 `null` |
 | `layoutElement` | `LayoutElement` | 이동된 레이아웃 요소 |
 | `previousLeft` | `number` | 이동 전 `left` 값 (드래그 시작 위치) |
@@ -516,9 +516,9 @@ manager.addEventListener('layoutMove', (event) => {
 
 **발생 트리거**: `LayoutEditController`의 `_onMouseUp` 또는 `_onKeyDown(ESC)`에서 `EditManager._dispatchLayoutMove(element, previousLeft, previousTop, left, top, canceled, newContainer?, previousContainer?)`를 호출한다.
 
-**다중 선택 드래그**: 다중 선택 상태에서 드래그하면 선택된 각 최상위 요소마다 별도의 `layoutMove` 이벤트가 발생한다. reparent 모드에서는 각 box가 mouseup 위치의 컨테이너로 독립적으로 reparenting된다.
+**다중 선택 드래그**: 다중 선택 상태에서 드래그하면 선택된 각 최상위 요소마다 별도의 `layoutMove` 이벤트가 발생한다. reparent 모드에서는 각 frame가 mouseup 위치의 컨테이너로 독립적으로 reparenting된다.
 
-**발생 조건**: `BoxDragState.dragMoved === true`일 때만 발생한다. 3px 이하의 이동(클릭으로 간주)에서는 `layoutMove` 이벤트가 발생하지 않는다.
+**발생 조건**: `FrameDragState.dragMoved === true`일 때만 발생한다. 3px 이하의 이동(클릭으로 간주)에서는 `layoutMove` 이벤트가 발생하지 않는다.
 
 **reparent 모드 감지**: `event.newContainer !== undefined`이면 reparent가 발생했음을 나타낸다. `event.previousContainer`는 항상 `newContainer`와 함께 설정된다.
 
@@ -528,7 +528,7 @@ manager.addEventListener('layoutMove', (event) => {
 
 ```typescript
 manager.addEventListener('layoutResize', (event) => {
-  console.log(event.layoutElement);   // 리사이즈된 LayoutBoxElement
+  console.log(event.layoutElement);   // 리사이즈된 LayoutFrameElement
   console.log(event.previousLeft);    // 리사이즈 전 left
   console.log(event.previousTop);     // 리사이즈 전 top
   console.log(event.previousWidth);   // 리사이즈 전 width
@@ -544,7 +544,7 @@ manager.addEventListener('layoutResize', (event) => {
 | 필드 | 타입 | 설명 |
 |------|------|------|
 | `type` | `'layoutResize'` | 이벤트 타입 |
-| `paragraph` | `null` | 항상 `null` |
+| `textFrame` | `null` | 항상 `null` |
 | `controller` | `null` | 항상 `null` |
 | `layoutElement` | `LayoutElement` | 리사이즈된 레이아웃 요소 |
 | `previousLeft` | `number` | 리사이즈 전 `left` 값 |
@@ -568,13 +568,13 @@ manager.addEventListener('layoutResize', (event) => {
 
 **단일 요소**: 리사이즈는 항상 단일 요소에만 적용된다. 다중 선택 상태에서도 리사이즈 핸들을 드래그하면 해당 요소만 크기가 변경되므로, 이벤트도 1개만 발생한다.
 
-**발생 조건**: `BoxResizeState.moved === true`일 때만 발생한다. 3px 이하의 이동(클릭으로 간주)에서는 `layoutResize` 이벤트가 발생하지 않는다.
+**발생 조건**: `FrameResizeState.moved === true`일 때만 발생한다. 3px 이하의 이동(클릭으로 간주)에서는 `layoutResize` 이벤트가 발생하지 않는다.
 
 ---
 
 ## 7. 삽입 모드 이벤트
 
-삽입 모드 이벤트는 `InsertController`가 `EditManager._dispatchInsert(detail)` / `_dispatchInsertCancel()`을 통해 발생시킨다. `paragraph`와 `controller`는 항상 `null as unknown as ...`이다.
+삽입 모드 이벤트는 `InsertController`가 `EditManager._dispatchInsert(detail)` / `_dispatchInsertCancel()`을 통해 발생시킨다. `textFrame`와 `controller`는 항상 `null as unknown as ...`이다.
 
 ### 7.1 `insert`
 
@@ -584,7 +584,7 @@ manager.addEventListener('layoutResize', (event) => {
 manager.addEventListener('insert', (event) => {
   console.log(event.type);        // 'insert'
   console.log(event.position);    // 'absolute' | 'static'
-  console.log(event.element);     // 생성된 <x-layout-box> 요소
+  console.log(event.element);     // 생성된 <x-layout-frame> 요소
   console.log(event.container);   // 부모 컨테이너
   console.log(event.left);        // left 좌표
   console.log(event.top);         // top 좌표
@@ -598,10 +598,10 @@ manager.addEventListener('insert', (event) => {
 | 필드 | 타입 | 설명 |
 |------|------|------|
 | `type` | `'insert'` | 이벤트 타입 |
-| `paragraph` | `null` | 항상 `null` |
+| `textFrame` | `null` | 항상 `null` |
 | `controller` | `null` | 항상 `null` |
 | `position` | `'absolute' \| 'static'` | 요소의 배치 모드 |
-| `element` | `HTMLElement` | 생성된 최상위 요소. 항상 `<x-layout-box>`이다 |
+| `element` | `HTMLElement` | 생성된 최상위 요소. 항상 `<x-layout-frame>`이다 |
 | `container` | `HTMLElement` | 요소가 삽입된 부모 컨테이너 |
 | `left` | `number` | static 모드면 컬럼 인덱스, absolute 모드면 mm |
 | `top` | `number` | static 모드면 라인 인덱스, absolute 모드면 mm |
@@ -629,7 +629,7 @@ manager.addEventListener('insertCancel', (event) => {
 | 필드 | 타입 | 설명 |
 |------|------|------|
 | `type` | `'insertCancel'` | 이벤트 타입 |
-| `paragraph` | `null` | 항상 `null` |
+| `textFrame` | `null` | 항상 `null` |
 | `controller` | `null` | 항상 `null` |
 
 **발생 트리거**: `InsertController._cancel()` → `EditManager._dispatchInsertCancel()`.
@@ -640,7 +640,7 @@ manager.addEventListener('insertCancel', (event) => {
 
 ## 8. 레이아웃 추가/제거 이벤트
 
-레이아웃 요소(box, paragraph, image)가 DOM에 추가되거나 제거될 때 발생하는 이벤트이다. 삽입 모드, reparent, 프로그래밍 방식(`appendChildData`) 모두 포함한다.
+레이아웃 요소(frame, textFrame, image)가 DOM에 추가되거나 제거될 때 발생하는 이벤트이다. 삽입 모드, reparent, 프로그래밍 방식(`appendChildData`) 모두 포함한다.
 
 ### 8.1 `layoutAdd`
 
@@ -658,18 +658,18 @@ manager.addEventListener('layoutAdd', (event) => {
 | 필드 | 타입 | 설명 |
 |------|------|------|
 | `type` | `'layoutAdd'` | 이벤트 타입 |
-| `paragraph` | `null` | 항상 `null` |
+| `textFrame` | `null` | 항상 `null` |
 | `controller` | `null` | 항상 `null` |
-| `layoutAddDetail.element` | `HTMLElement` | 추가된 요소 (`LayoutBoxElement` \| `LayoutParagraphElement` \| `LayoutImageElement`) |
-| `layoutAddDetail.container` | `HTMLElement` | 부모 컨테이너 (`LayoutPageElement` \| `LayoutBoxElement`) |
+| `layoutAddDetail.element` | `HTMLElement` | 추가된 요소 (`LayoutFrameElement` \| `LayoutTextFrameElement` \| `LayoutImageElement`) |
+| `layoutAddDetail.container` | `HTMLElement` | 부모 컨테이너 (`LayoutPageElement` \| `LayoutFrameElement`) |
 | `layoutAddDetail.source` | `'insert' \| 'reparent' \| 'programmatic'` | 추가 방식 |
 
 **발생 트리거**:
 
 | source | 트리거 | 호출 경로 |
 |--------|--------|----------|
-| `'insert'` | 삽입 모드로 새 요소 생성, Alt+드래그 박스 복제 | `InsertController._finishInsert()` 또는 `LayoutEditController._cloneBoxForAltDrag()` → `EditManager._dispatchLayoutAdd({ source: 'insert' })` |
-| `'reparent'` | reparent 모드에서 box 이동 | `LayoutEditController._tryReparent()` → `EditManager._dispatchLayoutAdd({ source: 'reparent' })` |
+| `'insert'` | 삽입 모드로 새 요소 생성, Alt+드래그 프레임 복제 | `InsertController._finishInsert()` 또는 `LayoutEditController._cloneFrameForAltDrag()` → `EditManager._dispatchLayoutAdd({ source: 'insert' })` |
+| `'reparent'` | reparent 모드에서 frame 이동 | `LayoutEditController._tryReparent()` → `EditManager._dispatchLayoutAdd({ source: 'reparent' })` |
 
 **재진입 보호**: 다른 이벤트 디스패치 중에는 `layoutAdd` 이벤트가 발생하지 않는다 (`_dispatching` 플래그).
 
@@ -689,17 +689,17 @@ manager.addEventListener('layoutRemove', (event) => {
 | 필드 | 타입 | 설명 |
 |------|------|------|
 | `type` | `'layoutRemove'` | 이벤트 타입 |
-| `paragraph` | `null` | 항상 `null` |
+| `textFrame` | `null` | 항상 `null` |
 | `controller` | `null` | 항상 `null` |
-| `layoutRemoveDetail.element` | `HTMLElement` | 제거된 요소 (`LayoutBoxElement` \| `LayoutParagraphElement` \| `LayoutImageElement`) |
-| `layoutRemoveDetail.previousContainer` | `HTMLElement` | 제거되기 전 부모 컨테이너 (`LayoutPageElement` \| `LayoutBoxElement`) |
+| `layoutRemoveDetail.element` | `HTMLElement` | 제거된 요소 (`LayoutFrameElement` \| `LayoutTextFrameElement` \| `LayoutImageElement`) |
+| `layoutRemoveDetail.previousContainer` | `HTMLElement` | 제거되기 전 부모 컨테이너 (`LayoutPageElement` \| `LayoutFrameElement`) |
 | `layoutRemoveDetail.source` | `'reparent' \| 'programmatic'` | 제거 방식 |
 
 **발생 트리거**:
 
 | source | 트리거 | 호출 경로 |
 |--------|--------|----------|
-| `'reparent'` | reparent 모드에서 이전 컨테이너로부터 box 제거 | `LayoutEditController._tryReparent()` → `EditManager._dispatchLayoutRemove({ source: 'reparent' })` → `box.remove()` (이벤트가 DOM 제거 **이전**에 발생하여 리스너가 분리 전 컨텍스트에 접근 가능) |
+| `'reparent'` | reparent 모드에서 이전 컨테이너로부터 frame 제거 | `LayoutEditController._tryReparent()` → `EditManager._dispatchLayoutRemove({ source: 'reparent' })` → `frame.remove()` (이벤트가 DOM 제거 **이전**에 발생하여 리스너가 분리 전 컨텍스트에 접근 가능) |
 
 **재진입 보호**: 다른 이벤트 디스패치 중에는 `layoutRemove` 이벤트가 발생하지 않는다 (`_dispatching` 플래그).
 
@@ -731,7 +731,7 @@ interface LayoutRemoveEventDetail {
 
 ### 8.6 프로그래매틱 `data` 세터 중간 상태 보호
 
-`LayoutPageElement`와 `LayoutBoxElement` 모두 `data` 세터에서 기존 자식을 `remove()`한 후 새 자식을 `appendChild()`하는 방식으로 자식을 재구축한다. 이 과정에서 중간 상태(자식이 모두 제거된 상태)에서 `element.data` getter가 `children: []`를 반환하는 것을 방지하기 위해 두 가지 메커니즘이 적용된다.
+`LayoutPageElement`와 `LayoutFrameElement` 모두 `data` 세터에서 기존 자식을 `remove()`한 후 새 자식을 `appendChild()`하는 방식으로 자식을 재구축한다. 이 과정에서 중간 상태(자식이 모두 제거된 상태)에서 `element.data` getter가 `children: []`를 반환하는 것을 방지하기 위해 두 가지 메커니즘이 적용된다.
 
 **`_rebuildingChildren` 플래그 + `_pendingData` 캐시**: `data` 세터 실행 전 `_rebuildingChildren = true`와 `_pendingData = data`를 설정하고, `try/finally` 블록에서 항상 둘을 복원한다(`_rebuildingChildren = false`, `_pendingData = null`). 이 플래그가 `true`인 동안:
 
@@ -740,36 +740,36 @@ interface LayoutRemoveEventDetail {
 
 ---
 
-## 9. Box 속성 변경 이벤트
+## 9. Frame 속성 변경 이벤트
 
-Box의 의미적 속성(`role`, `contentUid`, `groupMember`, `priority`)이 프로그래밍 방식으로 변경될 때 발생한다. `LayoutBoxElement`의 setter에서 값이 실제로 변경된 경우에만 `EditManager._dispatchBoxPropertyChange`를 통해 이벤트가 발생한다.
+Frame의 의미적 속성(`role`, `contentUid`, `groupMember`, `priority`)이 프로그래밍 방식으로 변경될 때 발생한다. `LayoutFrameElement`의 setter에서 값이 실제로 변경된 경우에만 `EditManager._dispatchFramePropertyChange`를 통해 이벤트가 발생한다.
 
-### 9.1 `boxPropertyChange`
+### 9.1 `framePropertyChange`
 
 ```typescript
-manager.addEventListener('boxPropertyChange', (event) => {
-  const { box, property, oldValue, newValue } = event.boxPropertyDetail!;
-  console.log(`Box ${box.id}: ${property} changed from`, oldValue, '→', newValue);
+manager.addEventListener('framePropertyChange', (event) => {
+  const { frame, property, oldValue, newValue } = event.framePropertyDetail!;
+  console.log(`Frame ${frame.id}: ${property} changed from`, oldValue, '→', newValue);
 });
 ```
 
 | 필드 | 타입 | 설명 |
 |------|------|------|
-| `type` | `'boxPropertyChange'` | 이벤트 타입 |
-| `paragraph` | `null` | 항상 `null` |
+| `type` | `'framePropertyChange'` | 이벤트 타입 |
+| `textFrame` | `null` | 항상 `null` |
 | `controller` | `null` | 항상 `null` |
-| `boxPropertyDetail` | `BoxPropertyChangeEventDetail` | 변경 상세 정보 |
+| `framePropertyDetail` | `FramePropertyChangeEventDetail` | 변경 상세 정보 |
 
-**`BoxPropertyChangeEventDetail` 타입:**
+**`FramePropertyChangeEventDetail` 타입:**
 
 ```typescript
-type BoxPropertyName = 'role' | 'contentUid' | 'groupMember' | 'priority' | 'zIndex';
+type FramePropertyName = 'role' | 'contentUid' | 'groupMember' | 'priority' | 'zIndex';
 
-interface BoxPropertyChangeEventDetail {
-  box: HTMLElement;                                       // 속성이 변경된 LayoutBoxElement
-  property: BoxPropertyName;                              // 변경된 속성명
-  oldValue: BoxRole | string[] | number | string | undefined;  // 변경 전 값
-  newValue: BoxRole | string[] | number | string | undefined;  // 변경 후 값
+interface FramePropertyChangeEventDetail {
+  frame: HTMLElement;                                       // 속성이 변경된 LayoutFrameElement
+  property: FramePropertyName;                              // 변경된 속성명
+  oldValue: FrameRole | string[] | number | string | undefined;  // 변경 전 값
+  newValue: FrameRole | string[] | number | string | undefined;  // 변경 후 값
 }
 ```
 
@@ -777,17 +777,17 @@ interface BoxPropertyChangeEventDetail {
 
 | 속성 | 트리거 | oldValue / newValue 타입 |
 |------|--------|--------------------------|
-| `role` | `box.role = 'title'` | `BoxRole` (기본값 `'none'`) |
-| `contentUid` | `box.contentUid = 'article-42'` | `string \| undefined` (기본값 `undefined`) |
-| `groupMember` | `box.groupMember = ['a', 'b']` | `string[]` (기본값 `[]`) |
-| `priority` | `box.priority = 5` | `number` (기본값 `0`) |
-| `zIndex` | `box.zIndex = 5` | `number` (기본값 `0`). `role`이 `'ad'`/`'header'`이면 setter가 무시되어 이벤트도 발생하지 않는다. |
+| `role` | `frame.role = 'title'` | `FrameRole` (기본값 `'none'`) |
+| `contentUid` | `frame.contentUid = 'article-42'` | `string \| undefined` (기본값 `undefined`) |
+| `groupMember` | `frame.groupMember = ['a', 'b']` | `string[]` (기본값 `[]`) |
+| `priority` | `frame.priority = 5` | `number` (기본값 `0`) |
+| `zIndex` | `frame.zIndex = 5` | `number` (기본값 `0`). `role`이 `'ad'`/`'header'`이면 setter가 무시되어 이벤트도 발생하지 않는다. |
 
 **값이 동일한 경우 이벤트 미발생**: `role`과 `priority` setter는 값이 변경되지 않으면 이벤트를 발생시키지 않는다. `contentUid` setter는 값이 동일하면 이벤트를 발생시키지 않는다. `groupMember` setter는 배열 요소가 동일하면 이벤트를 발생시키지 않는다. `attributeChangedCallback`을 통한 DOM 속성 변경에서는 이벤트가 발생하지 않는다 (setter를 통해서만 발생).
 
-**`contentUid`는 단순 메타정보**: 렌더링/레이아웃에 영향을 주지 않는다. `role`과 동일한 처리 파이프라인(개인 필드, `content-uid` DOM 속성 동기화, `data` setter/getter, `boxPropertyChange` 디스패치)을 따르지만 선택 라벨(`_updateLabelText`)에는 표시되지 않는다.
+**`contentUid`는 단순 메타정보**: 렌더링/레이아웃에 영향을 주지 않는다. `role`과 동일한 처리 파이프라인(개인 필드, `content-uid` DOM 속성 동기화, `data` setter/getter, `framePropertyChange` 디스패치)을 따르지만 선택 라벨(`_updateLabelText`)에는 표시되지 않는다.
 
-**재진입 보호**: 다른 이벤트 디스패치 중에는 `boxPropertyChange` 이벤트가 발생하지 않는다 (`_dispatching` 플래그).
+**재진입 보호**: 다른 이벤트 디스패치 중에는 `framePropertyChange` 이벤트가 발생하지 않는다 (`_dispatching` 플래그).
 
 ---
 
@@ -805,7 +805,7 @@ manager.addEventListener('placeGunChange', (event) => {
 | 필드 | 타입 | 설명 |
 |------|------|------|
 | `type` | `'placeGunChange'` | 이벤트 타입 |
-| `paragraph` | `null` | 항상 `null` |
+| `textFrame` | `null` | 항상 `null` |
 | `controller` | `null` | 항상 `null` |
 | `placeGunDetail` | `PlaceGunChangeEventDetail` | 변경 상세 정보 |
 
@@ -849,16 +849,16 @@ manager.addEventListener('contextMenu', (event) => {
 | 필드 | 타입 | 설명 |
 |------|------|------|
 | `type` | `'contextMenu'` | 이벤트 타입 |
-| `contextMenuDetail.element` | `LayoutBoxElement \| LayoutPageElement \| LayoutTableCellElement \| null` | 우클릭한 요소 (box, document, 테이블 셀, 또는 빈 공간 `null`) |
+| `contextMenuDetail.element` | `LayoutFrameElement \| LayoutPageElement \| LayoutTableCellElement \| null` | 우클릭한 요소 (frame, document, 테이블 셀, 또는 빈 공간 `null`) |
 | `contextMenuDetail.mouseX` | `number` | 뷰포트 기준 마우스 X 좌표 (clientX) |
 | `contextMenuDetail.mouseY` | `number` | 뷰포트 기준 마우스 Y 좌표 (clientY) |
-| `contextMenuDetail.selectedLayouts` | `(LayoutBoxElement \| LayoutTableCellElement)[]` | 이벤트 발생 시 선택된 레이아웃 요소들 (선택 갱신 후) |
+| `contextMenuDetail.selectedLayouts` | `(LayoutFrameElement \| LayoutTableCellElement)[]` | 이벤트 발생 시 선택된 레이아웃 요소들 (선택 갱신 후) |
 
 ### 선택 룰
 
-1. **이미 선택된 box에서 우클릭** → 기존 selection 유지 (멀티 선택 포함)
-2. **선택되지 않은 box 우클릭** → `selectLayoutExclusive(box)`로 기존 selection 해제 후 해당 box만 단일 선택 (`layoutSelectionChange` 1회 발생)
-3. **빈 공간 우클릭** (document 내부, box 외부) → selection 해제, `element`는 `LayoutPageElement`
+1. **이미 선택된 frame에서 우클릭** → 기존 selection 유지 (멀티 선택 포함)
+2. **선택되지 않은 frame 우클릭** → `selectLayoutExclusive(frame)`로 기존 selection 해제 후 해당 frame만 단일 선택 (`layoutSelectionChange` 1회 발생)
+3. **빈 공간 우클릭** (document 내부, frame 외부) → selection 해제, `element`는 `LayoutPageElement`
 4. **document 외부 우클릭** → 이벤트 디스패치하지 않음
 
 **재진입 보호**: 다른 이벤트 디스패치 중에는 `contextMenu` 이벤트가 발생하지 않는다 (`_dispatching` 플래그).
@@ -907,7 +907,7 @@ type TableCellSelection = {
 
 ### `layoutSelectionChange`와의 관계
 
-`_updateSelection`은 셀 블록 변경 후 `cellSelectionChange`를 먼저 디스패치하고, 이어서 선택된 box들을 `editManager.selectLayout()`으로 넘겨 `layoutSelectionChange`도 발생시킨다. 두 이벤트는 독립적이므로 리스너는 각각 구독할 수 있다.
+`_updateSelection`은 셀 블록 변경 후 `cellSelectionChange`를 먼저 디스패치하고, 이어서 선택된 frame들을 `editManager.selectLayout()`으로 넘겨 `layoutSelectionChange`도 발생시킨다. 두 이벤트는 독립적이므로 리스너는 각각 구독할 수 있다.
 
 **재진입 보호**: 다른 이벤트 디스패치 중에는 `cellSelectionChange` 이벤트가 발생하지 않는다 (`_dispatching` 플래그).
 
@@ -915,7 +915,7 @@ type TableCellSelection = {
 
 ### 9.5 이미지 편집 이벤트
 
-이미지 편집 모드(`imageEditMode`)에서 `ImageEditController`가 발생시키는 이벤트 3종이다. `paragraph`와 `controller`는 항상 `null`이며, 상세 정보는 `imageDetail`/`imagePropertyDetail`에 담긴다.
+이미지 편집 모드(`imageEditMode`)에서 `ImageEditController`가 발생시키는 이벤트 3종이다. `textFrame`와 `controller`는 항상 `null`이며, 상세 정보는 `imageDetail`/`imagePropertyDetail`에 담긴다.
 
 ### `imageMove`
 
@@ -979,7 +979,7 @@ manager.addEventListener('imagePropertyChange', (event) => {
 
 ## 10. 모드 전환 이벤트
 
-모드 전환 이벤트는 `EditManager`의 `textEditMode`/`layoutEditMode`/`imageEditMode`/`insertMode` setter에서 모드가 실제로 변경된 후 `_dispatchModeChange()`를 통해 발생한다. `paragraph`와 `controller`는 항상 `null as unknown as ...`이다.
+모드 전환 이벤트는 `EditManager`의 `textEditMode`/`layoutEditMode`/`imageEditMode`/`insertMode` setter에서 모드가 실제로 변경된 후 `_dispatchModeChange()`를 통해 발생한다. `textFrame`와 `controller`는 항상 `null as unknown as ...`이다.
 
 ### 10.1 `modeChange`
 
@@ -995,7 +995,7 @@ manager.addEventListener('modeChange', (event) => {
 | 필드 | 타입 | 설명 |
 |------|------|------|
 | `type` | `'modeChange'` | 이벤트 타입 |
-| `paragraph` | `null` | 항상 `null` |
+| `textFrame` | `null` | 항상 `null` |
 | `controller` | `null` | 항상 `null` |
 | `previousMode` | `EditModeState` | 전환 전 모드 상태 스냅샷 |
 | `mode` | `EditModeState` | 전환 후 모드 상태 스냅샷 |
@@ -1024,7 +1024,7 @@ interface EditModeState {
 | `insertMode = mode/null` | setter → `_dispatchModeChange(prevMode)` |
 | `deactivateAll()` | `textEditMode = false` → setter → `_dispatchModeChange(prevMode)` |
 | `focusImage()` | 이미지 편집 모드 미활성 상태에서 진입 시 `imageEditMode = true` 경유 |
-| paragraph 더블클릭 | `LayoutSelectionController._onDblClick` → `textEditMode = true` → setter → `_dispatchModeChange(prevMode)` |
+| textFrame 더블클릭 | `LayoutSelectionController._onDblClick` → `textEditMode = true` → setter → `_dispatchModeChange(prevMode)` |
 | 이미지 더블클릭 | `focusImage()` 경유 → `imageEditMode = true` |
 
 **중간 상태 이벤트 억제**: 모드 setter가 내부적으로 다른 모드 setter를 호출할 때(예: `textEditMode = true`가 `layoutEditMode = false`와 `insertMode = null`을 호출), `_modeChangeSuppressed` 플래그로 중간 상태의 이벤트를 억제한다. 최종적으로 모드가 확정된 후 한 번만 `modeChange` 이벤트가 발생한다.
@@ -1039,7 +1039,7 @@ interface EditModeState {
 
 ### 11.1 개요
 
-브라우저는 `mouseup` 이후 자동으로 `click` 이벤트를 발생시킨다. 편집 액션(삽입 완료/취소, 레이아웃 드래그/리사이즈 완료, Place Gun 배치, 텍스트 드래그 선택 완료) 직후 이 click이 `LayoutSelectionController._onClick`에 의해 레이아웃 선택을 해제하거나 다른 box를 선택하는 것을 방지하기 위해, `EditManager`는 `_suppressLayoutClick()` 메서드를 사용한다.
+브라우저는 `mouseup` 이후 자동으로 `click` 이벤트를 발생시킨다. 편집 액션(삽입 완료/취소, 레이아웃 드래그/리사이즈 완료, Place Gun 배치, 텍스트 드래그 선택 완료) 직후 이 click이 `LayoutSelectionController._onClick`에 의해 레이아웃 선택을 해제하거나 다른 frame를 선택하는 것을 방지하기 위해, `EditManager`는 `_suppressLayoutClick()` 메서드를 사용한다.
 
 ### 11.2 메커니즘
 
@@ -1056,7 +1056,7 @@ interface EditModeState {
 3. **드래그 이동 완료 직후** (`LayoutEditController._onMouseUp`): `dragMoved === true`일 때 호출.
 4. **리사이즈 완료 직후** (`LayoutEditController._onResizeMouseUp`): `moved === true`일 때 호출.
 5. **Place Gun 배치 직후** (`PlaceGunController`): 배치 후 click이 선택을 해제하지 않도록 방지.
-6. **텍스트 드래그 선택 완료 직후** (`TextEditController._onMouseUp`): `_wasDragged === true`일 때 호출. 마우스가 paragraph를 벗어나거나 오버랩된 다른 요소 위에서 `mouseup`이 발생해도, 후속 click이 `LayoutSelectionController._onClick`에 도달하여 텍스트 선택을 가로채고 다른 box를 선택하는 것을 방지한다.
+6. **텍스트 드래그 선택 완료 직후** (`TextEditController._onMouseUp`): `_wasDragged === true`일 때 호출. 마우스가 textFrame를 벗어나거나 오버랩된 다른 요소 위에서 `mouseup`이 발생해도, 후속 click이 `LayoutSelectionController._onClick`에 도달하여 텍스트 선택을 가로채고 다른 frame를 선택하는 것을 방지한다.
 
 ### 11.4 동작 흐름
 
@@ -1156,9 +1156,9 @@ TextEditController._onFocus()
     ▼
 EditManager._requestFocus(controller)
     ├── 이전 컨트롤러 blur 처리
-    ├── _selectBoxForParagraph(newParagraph)
+    ├── _selectFrameForTextFrame(newTextFrame)
     ├── _focusedController = controller
-    └── _dispatch('focusChange', controller, previousParagraph, previousController)
+    └── _dispatch('focusChange', controller, previousTextFrame, previousController)
         ├── _dispatching = true
         ├── focusChange 리스너 호출
         │   └── 외부 UI: 스타일 패널 갱신, 커서 표시
@@ -1179,14 +1179,14 @@ EditManager._notifyTextChange(controller)
 ### 13.2 레이아웃 선택
 
 ```
-사용자가 box 클릭
+사용자가 frame 클릭
     │
     ▼
 LayoutSelectionController._onClick(event) 또는
 LayoutEditController._onMouseDown(event)
     │
     ▼
-EditManager.selectLayout(box)
+EditManager.selectLayout(frame)
     ├── 기존 선택 해제 (단일 모드) 또는 토글 (다중 모드)
     ├── selected 속성 설정/해제
     └── _dispatchLayoutSelection(previousLayouts)
@@ -1207,8 +1207,8 @@ LayoutEditController._onMouseUp
     │   └── EditManager._suppressLayoutClick() 호출
     │       (window capture phase에 일회성 click 리스너 등록)
     ├── 최종 위치 계산
-    ├── box.left/top 설정
-    └── EditManager._dispatchLayoutMove(box, startLeft, startTop, box.left, box.top, false)
+    ├── frame.left/top 설정
+    └── EditManager._dispatchLayoutMove(frame, startLeft, startTop, frame.left, frame.top, false)
         ├── _dispatching = true
         ├── layoutMove 리스너 호출
         │   └── 외부 UI: undo 스택, 좌표 표시
@@ -1219,7 +1219,7 @@ LayoutEditController._onMouseUp
     ▼
 LayoutEditController._onKeyDown(ESC)
     ├── 원래 위치로 복원
-    └── EditManager._dispatchLayoutMove(box, originalLeft, originalTop, originalLeft, originalTop, true)
+    └── EditManager._dispatchLayoutMove(frame, originalLeft, originalTop, originalLeft, originalTop, true)
         └── layoutMove 리스너 호출 (canceled = true)
 ```
 
@@ -1255,13 +1255,13 @@ window capture 리스너가 click 소비 (stopPropagation + preventDefault)
 
 | 이벤트 | 카테고리 | payload 핵심 필드 | 발생 조건 |
 |--------|---------|-------------------|-----------|
-| `focusChange` | 텍스트 | `paragraph`, `controller`, `previousParagraph?`, `previousController?` | 단락 포커스 이동 |
-| `textChange` | 텍스트 | `paragraph`, `controller` | 텍스트 내용 변경 |
-| `styleChange` | 텍스트 | `paragraph`, `controller` | 유효 스타일 변경 |
-| `selectionStart` | 텍스트 | `paragraph`, `controller` | 텍스트 선택 생성 (드래그 시작, 더블클릭, Ctrl+A, triple-click) |
-| `selectionEnd` | 텍스트 | `paragraph`, `controller` | 텍스트 선택 확정/제거 (드래그 종료, 더블클릭, Ctrl+A, triple-click, ESC 해제) |
-| `cursorMove` | 텍스트 | `paragraph`, `controller` | 커서 위치 변경 (모든 KeyDown + 마지막 KeyUp) |
-| `layoutSelectionChange` | 레이아웃 | `selectedLayouts`, `previousLayouts` | box 선택 변경 |
+| `focusChange` | 텍스트 | `textFrame`, `controller`, `previousTextFrame?`, `previousController?` | 단락 포커스 이동 |
+| `textChange` | 텍스트 | `textFrame`, `controller` | 텍스트 내용 변경 |
+| `styleChange` | 텍스트 | `textFrame`, `controller` | 유효 스타일 변경 |
+| `selectionStart` | 텍스트 | `textFrame`, `controller` | 텍스트 선택 생성 (드래그 시작, 더블클릭, Ctrl+A, triple-click) |
+| `selectionEnd` | 텍스트 | `textFrame`, `controller` | 텍스트 선택 확정/제거 (드래그 종료, 더블클릭, Ctrl+A, triple-click, ESC 해제) |
+| `cursorMove` | 텍스트 | `textFrame`, `controller` | 커서 위치 변경 (모든 KeyDown + 마지막 KeyUp) |
+| `layoutSelectionChange` | 레이아웃 | `selectedLayouts`, `previousLayouts` | frame 선택 변경 |
 | `layoutMove` | 레이아웃 | `layoutElement`, `previousLeft/Top`, `left/top`, `canceled`, `newContainer?`, `previousContainer?` | 드래그 이동 완료/취소 (reparent 모드 시 부모 정보 포함) |
 | `layoutResize` | 레이아웃 | `layoutElement`, `previous*`, `left/top/width/height`, `canceled` | 리사이즈 완료/취소 |
 | `layoutAdd` | 레이아웃 | `layoutAddDetail.element`, `layoutAddDetail.container`, `layoutAddDetail.source` | 레이아웃 요소 DOM 추가 (삽입/reparent) |
@@ -1269,11 +1269,11 @@ window capture 리스너가 click 소비 (stopPropagation + preventDefault)
 | `insert` | 삽입 | `position`, `element`, `container`, `left/top/width/height`, `zIndex`, `canceled` | 요소 삽입 완료 |
 | `insertCancel` | 삽입 | (없음) | 삽입 드래그 ESC 취소 |
 | `modeChange` | 모드 전환 | `previousMode`, `mode` | textEditMode/layoutEditMode/insertMode 변경 |
-| `boxPropertyChange` | Box 속성 | `boxPropertyDetail.box`, `boxPropertyDetail.property`, `boxPropertyDetail.oldValue`, `boxPropertyDetail.newValue` | box의 role/contentUid/groupMember/priority/zIndex 변경 |
-| `contextMenu` | 컨텍스트 메뉴 | `contextMenuDetail.element`, `contextMenuDetail.mouseX`, `contextMenuDetail.mouseY`, `contextMenuDetail.selectedLayouts` | box/document 우클릭 (선택 룰 적용 후) |
+| `framePropertyChange` | Frame 속성 | `framePropertyDetail.frame`, `framePropertyDetail.property`, `framePropertyDetail.oldValue`, `framePropertyDetail.newValue` | frame의 role/contentUid/groupMember/priority/zIndex 변경 |
+| `contextMenu` | 컨텍스트 메뉴 | `contextMenuDetail.element`, `contextMenuDetail.mouseX`, `contextMenuDetail.mouseY`, `contextMenuDetail.selectedLayouts` | frame/document 우클릭 (선택 룰 적용 후) |
 | `placeGunChange` | Place Gun | `placeGunDetail.items`, `placeGunDetail.paused` | Place Gun 장전/비우기/삭제/재정렬/일시정지/소비 |
-| `placeGunBefore` | Place Gun | `placeGunBeforeDetail.item`, `placeGunBeforeDetail.box` | Place Gun 항목 주입 직전 (클릭 배치 시작) |
-| `placeGunAfter` | Place Gun | `placeGunAfterDetail.item`, `placeGunAfterDetail.box`, `placeGunAfterDetail.success` | Place Gun 항목 주입 완료 직후 |
+| `placeGunBefore` | Place Gun | `placeGunBeforeDetail.item`, `placeGunBeforeDetail.frame` | Place Gun 항목 주입 직전 (클릭 배치 시작) |
+| `placeGunAfter` | Place Gun | `placeGunAfterDetail.item`, `placeGunAfterDetail.frame`, `placeGunAfterDetail.success` | Place Gun 항목 주입 완료 직후 |
 | `cellSelectionChange` | 셀 블록 | `cellSelectionDetail.selection`, `cellSelectionDetail.selectedCells`, `cellSelectionDetail.source` | 셀 블록(F5/F7/F8) 선택 변경 |
 | `imageMove` | 이미지 편집 | `imageDetail.image`, `imageDetail.previousX/Y`, `imageDetail.x/y`, `imageDetail.canceled` | 이미지 드래그 완료/ESC 취소 |
 | `imageResize` | 이미지 편집 | `imageDetail.image`, `imageDetail.previousWidth/Height`, `imageDetail.width/height` | 이미지 휠 크기 조절 |
@@ -1291,14 +1291,14 @@ window capture 리스너가 click 소비 (stopPropagation + preventDefault)
 | `src/edit/layout-selection-controller.ts` | `LayoutSelectionController`: `layoutSelectionChange` 간접 발생 (`selectLayout`/`selectLayoutExclusive` 호출). 컨텍스트 메뉴 우클릭 시 `selectLayoutExclusive`로 원자적 단일 선택. 편집 액션(삽입/취소/드래그/리사이즈/Place Gun) 후 click은 `_suppressLayoutClick`의 window capture 리스너가 먼저 소비하여 `_onClick`이 호출되지 않음. 더블클릭 시 텍스트 편집 모드 전환 + 포커스 부여 (`_onDblClick`) |
 | `src/edit/insert-controller.ts` | `InsertController`: `insert`, `insertCancel` 이벤트 발생 (`_dispatchInsert`, `_dispatchInsertCancel` 호출), `layoutAdd` 이벤트 발생 (`_dispatchLayoutAdd` 호출) |
 | `src/edit/image-edit-controller.ts` | `ImageEditController`: 이미지 드래그 이동·휠 리사이즈·속성 변경 처리 — `imageMove`/`imageResize` 커밋 이벤트와 `imagePropertyChange` 이벤트 발생 (`EditManager._dispatchImageMove`/`_dispatchImageResize`/`_dispatchImagePropertyChange` 경유) |
-| `src/edit/place-gun-controller.ts` | `PlaceGunController`: Place Gun 클릭 배치 처리, `_consumePlaceGunItem` 호출로 항목 소비 → `placeGunChange` 간접 발생. 새 요소를 생성하지 않고 기존 paragraph/image에 데이터 주입하므로 `layoutAdd` 이벤트는 발생하지 않음 |
+| `src/edit/place-gun-controller.ts` | `PlaceGunController`: Place Gun 클릭 배치 처리, `_consumePlaceGunItem` 호출로 항목 소비 → `placeGunChange` 간접 발생. 새 요소를 생성하지 않고 기존 textFrame/image에 데이터 주입하므로 `layoutAdd` 이벤트는 발생하지 않음 |
 | `src/types/edit/insert.type.ts` | `InsertEventDetail` 타입 정의 (`insert` 이벤트 payload) |
-| `src/types/edit/layout.type.ts` | `LayoutEditModeConfig`, `LayoutAddEventDetail`, `LayoutRemoveEventDetail`, `EditModeState`, `BoxPropertyChangeEventDetail`, `ContextMenuEventDetail`, `ImagePropertyChangeEventDetail` 타입 정의 |
+| `src/types/edit/layout.type.ts` | `LayoutEditModeConfig`, `LayoutAddEventDetail`, `LayoutRemoveEventDetail`, `EditModeState`, `FramePropertyChangeEventDetail`, `ContextMenuEventDetail`, `ImagePropertyChangeEventDetail` 타입 정의 |
 | `src/types/edit/place-gun.type.ts` | `PlaceGunItem`, `PlaceGunChangeEventDetail`, `PlaceGunBeforeEventDetail`, `PlaceGunAfterEventDetail` 타입 정의 (`placeGunChange`/`placeGunBefore`/`placeGunAfter` 이벤트 payload) |
 | `src/edit/edit-manager.ts` (타입) | `ImageMoveResizeEventDetail` (`imageMove`/`imageResize` payload) 타입 정의 |
-| `src/components/layout/box.element.ts` | `LayoutBoxElement`: `role`, `contentUid`, `groupMember`, `priority`, `zIndex` setter에서 `boxPropertyChange` 이벤트 발생 |
+| `src/components/layout/frame.element.ts` | `LayoutFrameElement`: `role`, `contentUid`, `groupMember`, `priority`, `zIndex` setter에서 `framePropertyChange` 이벤트 발생 |
 | `src/edit/layout-selection-controller.ts` | `LayoutSelectionController`: `contextmenu` 이벤트 리스너 등록 (capture phase), 선택 룰 적용 후 `_dispatchContextMenu` 호출 → `contextMenu` 이벤트 발생 |
-| `src/components/layout/paragraph.element.ts` | `LayoutParagraphElement`: `render()` 완료 후 `render-complete` CustomEvent 디스패치 (항상), 오버플로우 시 `render-error` CustomEvent 디스패치. `EditManager` 이벤트 시스템과 독립적 |
+| `src/components/layout/text-frame.element.ts` | `LayoutTextFrameElement`: `render()` 완료 후 `render-complete` CustomEvent 디스패치 (항상), 오버플로우 시 `render-error` CustomEvent 디스패치. `EditManager` 이벤트 시스템과 독립적 |
 | `src/types/layout/render-complete-event.type.ts` | `RenderCompleteEventDetail` 타입 정의 (`render-complete` 이벤트 payload) |
 
 ---
@@ -1307,18 +1307,18 @@ window capture 리스너가 click 소비 (stopPropagation + preventDefault)
 
 - **재진입 금지**: 리스너 내에서 `EditManager` 상태를 변경하여 동일한 이벤트를 다시 발생시키려 하면 무시된다 (`_dispatching` 가드). 다른 타입의 이벤트도 동일 플래그를 공유하므로, 리스너 내에서 다른 이벤트를 발생시키는 것도 차단된다.
 - **예외 격리**: 리스너에서 예외가 발생해도 `console.error`로만 출력되고 다른 리스너나 `EditManager` 상태에는 영향을 주지 않는다.
-- **`paragraph`/`controller`의 `null` 처리**: 레이아웃/삽입 이벤트에서 `paragraph`와 `controller`는 `null`이다. `focusChange`의 blur/unregister 경로에서도 `controller`는 `null`이다. 외부 UI는 `event.type`과 `event.controller === null`을 확인하여 필드 접근 여부를 결정해야 한다.
+- **`textFrame`/`controller`의 `null` 처리**: 레이아웃/삽입 이벤트에서 `textFrame`와 `controller`는 `null`이다. `focusChange`의 blur/unregister 경로에서도 `controller`는 `null`이다. 외부 UI는 `event.type`과 `event.controller === null`을 확인하여 필드 접근 여부를 결정해야 한다.
 - **`selectedLayouts`는 복사본**: `layoutSelectionChange`의 `selectedLayouts`는 `[...this._selectedLayouts]`로 새 배열이므로, 리스너에서 직접 수정해도 내부 상태에 영향을 주지 않는다.
 - **`cursorMove` 발생 패턴**: 키보드 연속 입력 중에는 모든 KeyDown마다 `cursorMove`가 발생하며, 마지막 KeyUp에서도 발생한다. 외부 UI 커서 위치 표시기가 화살표 키 연속 입력 중에도 갱신된다.
-- **`layoutMove`/`layoutResize` 발생 조건**: 3px 이하의 이동(클릭으로 간주)에서는 발생하지 않는다. `BoxDragState.dragMoved`/`BoxResizeState.moved`가 `true`일 때만 발생한다.
+- **`layoutMove`/`layoutResize` 발생 조건**: 3px 이하의 이동(클릭으로 간주)에서는 발생하지 않는다. `FrameDragState.dragMoved`/`FrameResizeState.moved`가 `true`일 때만 발생한다.
 - **`insert` 발생 조건**: 드래그 거리 3px 이상, width/height 1 이상일 때만 발생한다. 임계값 미만이면 `_cleanup()` 후 return하여 이벤트가 발생하지 않는다.
 - **`_suppressLayoutClick` 일회성**: 편집 액션(삽입/취소/드래그/리사이즈/Place Gun) 직후의 첫 번째 클릭만 억제된다. window capture 리스너가 click 소비 후 즉시 제거되며, click이 발생하지 않으면 350ms 타임아웃으로 자동 제거된다. 이후 클릭은 정상적으로 처리된다.
 - **리스너 등록 순서**: 동일 `type`에 여러 리스너를 등록하면 등록 순서대로 호출된다 (`Set`의 삽입 순서 보장).
 - **리스너 제거 시점**: 리스너를 제거하면 현재 디스패치 중인 `Set`에서도 즉시 제외되지만, 이미 실행 중인 리스너는 완료된다.
 - **`modeChange` 중간 상태 억제**: 모드 setter가 내부적으로 다른 모드 setter를 호출할 때 `_modeChangeSuppressed` 플래그로 중간 상태의 이벤트가 억제된다. 최종적으로 모드가 확정된 후 한 번만 `modeChange` 이벤트가 발생한다. 예: `textEditMode = true` 호출 시 내부적으로 `layoutEditMode = false`와 `insertMode = null`이 호출되지만, `modeChange` 이벤트는 최종적으로 `textEditMode = true`가 확정된 후 한 번만 발생한다.
 - **`modeChange` 동일 상태 no-op**: setter가 현재 값과 동일한 값을 받으면 `_dispatchModeChange`를 호출하지 않아 `modeChange` 이벤트가 발생하지 않는다.
-- **`boxPropertyChange` 값 동일 시 미발생**: `role`, `contentUid`, `priority`, `zIndex` setter는 값이 동일하면 이벤트를 발생시키지 않는다. `groupMember` setter는 배열 내용이 동일하면 이벤트를 발생시키지 않는다. `zIndex` setter는 `role`이 `'ad'`/`'header'`이면 setter 자체가 무시되어 이벤트도 발생하지 않는다. `attributeChangedCallback`을 통한 DOM 속성 변경에서는 이벤트가 발생하지 않는다 (setter를 통해서만 발생).
-- **요소 자체 CustomEvent와의 독립성**: `LayoutParagraphElement`가 디스패치하는 `render-error`/`render-complete` CustomEvent는 `EditManager` 이벤트 시스템과 독립적이다. 이 이벤트들은 `EditManager.addEventListener`가 아닌 요소의 `addEventListener`로 수신해야 하며, `EditManager`의 `_dispatching` 재진입 가드의 적용을 받지 않는다. `render-complete`는 `render()` 완료 후 항상 디스패치되므로, 리스너 내에서 `EditManager` 이벤트를 발생시켜도 정상적으로 처리된다.
+- **`framePropertyChange` 값 동일 시 미발생**: `role`, `contentUid`, `priority`, `zIndex` setter는 값이 동일하면 이벤트를 발생시키지 않는다. `groupMember` setter는 배열 내용이 동일하면 이벤트를 발생시키지 않는다. `zIndex` setter는 `role`이 `'ad'`/`'header'`이면 setter 자체가 무시되어 이벤트도 발생하지 않는다. `attributeChangedCallback`을 통한 DOM 속성 변경에서는 이벤트가 발생하지 않는다 (setter를 통해서만 발생).
+- **요소 자체 CustomEvent와의 독립성**: `LayoutTextFrameElement`가 디스패치하는 `render-error`/`render-complete` CustomEvent는 `EditManager` 이벤트 시스템과 독립적이다. 이 이벤트들은 `EditManager.addEventListener`가 아닌 요소의 `addEventListener`로 수신해야 하며, `EditManager`의 `_dispatching` 재진입 가드의 적용을 받지 않는다. `render-complete`는 `render()` 완료 후 항상 디스패치되므로, 리스너 내에서 `EditManager` 이벤트를 발생시켜도 정상적으로 처리된다.
 
 ---
 
@@ -1331,10 +1331,10 @@ const manager = layoutDocEl.editManager;
 
 // 포커스 이동 → 스타일 패널 갱신
 manager.addEventListener('focusChange', (event) => {
-  if (event.previousParagraph) {
-    console.log('포커스 이동:', event.previousParagraph.id, '→', event.paragraph.id);
+  if (event.previousTextFrame) {
+    console.log('포커스 이동:', event.previousTextFrame.id, '→', event.textFrame.id);
   } else {
-    console.log('최초 포커스:', event.paragraph.id);
+    console.log('최초 포커스:', event.textFrame.id);
   }
   updateStylePanel(manager.currentStyle);
   updateCursorInfo(manager.cursorOffset);
@@ -1342,7 +1342,7 @@ manager.addEventListener('focusChange', (event) => {
 
 // 텍스트 변경 → undo 스택
 manager.addEventListener('textChange', (event) => {
-  pushUndoStack(event.paragraph, event.controller.cursorOffset);
+  pushUndoStack(event.textFrame, event.controller.cursorOffset);
 });
 
 // 커서 이동 → 줄/열 표시
@@ -1422,7 +1422,7 @@ manager.addEventListener('insertCancel', () => {
 import { useEditManager } from 'layout-element/react';
 
 function EditorPanel() {
-  const { focusedParagraph, currentStyle, selectedLayouts } = useEditManager({
+  const { focusedTextFrame, currentStyle, selectedLayouts } = useEditManager({
     onFocusChange: (event) => {
       // focusChange 처리
     },
@@ -1480,26 +1480,26 @@ manager.addEventListener('modeChange', (event) => {
 });
 ```
 
-### 17.6 Box 속성 변경 UI 연동
+### 17.6 Frame 속성 변경 UI 연동
 
 ```typescript
 const manager = layoutDocEl.editManager;
 
-manager.addEventListener('boxPropertyChange', (event) => {
-  const { box, property, oldValue, newValue } = event.boxPropertyDetail!;
+manager.addEventListener('framePropertyChange', (event) => {
+  const { frame, property, oldValue, newValue } = event.framePropertyDetail!;
 
   switch (property) {
     case 'role':
-      console.log(`Box ${box.id} role: ${oldValue} → ${newValue}`);
-      updateBoxRolePanel(box, newValue as BoxRole);
+      console.log(`Frame ${frame.id} role: ${oldValue} → ${newValue}`);
+      updateFrameRolePanel(frame, newValue as FrameRole);
       break;
     case 'groupMember':
-      console.log(`Box ${box.id} groupMember: [${(oldValue as string[]).join(', ')}] → [${(newValue as string[]).join(', ')}]`);
-      updateGroupMemberPanel(box, newValue as string[]);
+      console.log(`Frame ${frame.id} groupMember: [${(oldValue as string[]).join(', ')}] → [${(newValue as string[]).join(', ')}]`);
+      updateGroupMemberPanel(frame, newValue as string[]);
       break;
     case 'priority':
-      console.log(`Box ${box.id} priority: ${oldValue} → ${newValue}`);
-      updatePriorityPanel(box, newValue as number);
+      console.log(`Frame ${frame.id} priority: ${oldValue} → ${newValue}`);
+      updatePriorityPanel(frame, newValue as number);
       break;
   }
 });

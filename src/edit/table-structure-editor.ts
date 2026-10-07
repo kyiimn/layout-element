@@ -1,6 +1,6 @@
 import type { LayoutTableElement } from "@/components/layout/table.element";
 import type { TableCellSelection, CellCoord } from "@/types";
-import type { TableData, TableRowData, TableCellData, BoxData } from "@/types";
+import type { TableData, TableRowData, TableCellData, FrameData } from "@/types";
 import type { EditManager } from "./edit-manager";
 import { MIN_TABLE_COL_WIDTH, MIN_TABLE_ROW_HEIGHT } from "@/constants";
 import { normalizeWidths } from "@/engine";
@@ -266,7 +266,7 @@ export class TableStructureEditor {
       paddingRight: refTd.paddingRight,
       paddingBottom: refTd.paddingBottom,
       paddingLeft: refTd.paddingLeft,
-      children: [this._createEmptyBox()],
+      children: [this._createEmptyFrame()],
     };
   }
 
@@ -377,7 +377,7 @@ export class TableStructureEditor {
             paddingRight: srcTd.paddingRight,
             paddingBottom: srcTd.paddingBottom,
             paddingLeft: srcTd.paddingLeft,
-            children: [this._createEmptyBox()],
+            children: [this._createEmptyFrame()],
           });
           logicalCol += cs;
           srcIdx++;
@@ -395,14 +395,14 @@ export class TableStructureEditor {
     return { type: 'tr', height: MIN_TABLE_ROW_HEIGHT, children };
   }
 
-  private _createEmptyBox(): BoxData {
+  private _createEmptyFrame(): FrameData {
     return {
-      type: 'box',
+      type: 'frame',
       left: 0, top: 0,
       width: 1, height: 1,
       position: 'static',
       zIndex: 1,
-      children: { type: 'paragraph', content: '' },
+      children: { type: 'text-frame', content: '' },
     };
   }
 
@@ -551,7 +551,7 @@ export class TableStructureEditor {
    *
    * `table.data = newData`는 ID 기반 reconciliation으로 TR을 재구축한다.
    * 병합/분할/행·열 삽입·삭제는 어떤 EditManager 이벤트도 자동 발생시키지
-   * 않으므로, 여기서 `notifyTablePropertyChange()`(→ `boxPropertyChange`)를
+   * 않으므로, 여기서 `notifyTablePropertyChange()`(→ `framePropertyChange`)를
    * 발행하지 않으면 키보드 단축키(M, Ctrl+Alt+화살표)로 실행한 구조 편집이
    * undo 스택에 수집되지 않는다. 편집 완료 시 1회만 발행한다 (drag 중
    * 매 프레임 발행하는 리사이즈 핸들과 달리 undo 경계가 명확하다).
@@ -564,7 +564,7 @@ export class TableStructureEditor {
    * ```ts
    * editor.mergeCells(selection);
    * // → _applyNewData(...) → notifyTablePropertyChange()
-   * // → EditManager 'boxPropertyChange' → LayoutEditor pushSnapshot()
+   * // → EditManager 'framePropertyChange' → LayoutEditor pushSnapshot()
    * ```
    */
   private _applyNewData(newData: TableData): void {

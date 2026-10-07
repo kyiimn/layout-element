@@ -2,9 +2,9 @@ import { Z_INDEX_INSERT_PREVIEW, Z_INDEX_MAX_LAYOUT, Z_INDEX_ROLE_AD, Z_INDEX_RO
 import { EditManager } from "./edit-manager";
 import type { EditManagerHost } from "./edit-manager-host";
 import { LayoutPageElement } from "@/components/layout/page.element";
-import { LayoutBoxElement } from "@/components/layout/box.element";
+import { LayoutFrameElement } from "@/components/layout/frame.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
-import { BoxData, TableData, TableRowData, TableCellData } from "@/types";
+import { FrameData, TableData, TableRowData, TableCellData } from "@/types";
 import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer } from "@/utils";
 import type { InsertMode, InsertEventDetail } from "@/types/edit";
 
@@ -26,7 +26,7 @@ export class InsertController {
    * 제거하고 새 컨테이너에 `reparent-target` 속성을 설정한다.
    * 레이아웃 편집 모드의 reparent 하이라이트와 동일한 속성/CSS를 재사용한다.
    */
-  private _insertHighlightTarget: LayoutPageElement | LayoutBoxElement | LayoutTableCellElement | null = null;
+  private _insertHighlightTarget: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement | null = null;
   private _boundStartDrag: (event: MouseEvent) => void;
   private _boundOnMouseMove: (event: MouseEvent) => void;
   private _boundOnMouseUp: (event: MouseEvent) => void;
@@ -283,7 +283,7 @@ export class InsertController {
     startY: number,
     endX: number,
     endY: number,
-  ): LayoutPageElement | LayoutBoxElement | LayoutTableCellElement | null {
+  ): LayoutPageElement | LayoutFrameElement | LayoutTableCellElement | null {
     return this._findTargetContainer(startX, startY, endX, endY);
   }
 
@@ -299,11 +299,11 @@ export class InsertController {
    * @param endY - 드래그 영역 아래쪽 화면 y좌표 (px)
    * @returns 유효한 컨테이너 요소, 또는 루트 요소
    */
-  private _findTargetContainer(startX: number, startY: number, endX: number, endY: number): LayoutPageElement | LayoutBoxElement | LayoutTableCellElement | null {
+  private _findTargetContainer(startX: number, startY: number, endX: number, endY: number): LayoutPageElement | LayoutFrameElement | LayoutTableCellElement | null {
     const manager = this._manager;
     const rootId = manager.editableRootId;
-    const rootBox = rootId
-      ? this._document.querySelector(`#${CSS.escape(rootId)}`) as LayoutBoxElement | null
+    const rootFrame = rootId
+      ? this._document.querySelector(`#${CSS.escape(rootId)}`) as LayoutFrameElement | null
       : null;
 
     if (this._mode?.position === 'static') {
@@ -318,7 +318,7 @@ export class InsertController {
       const tdCandidates: LayoutTableCellElement[] = [];
       for (const td of allTds) {
         if (td.items.length > 0) continue;
-        if (rootBox && !rootBox.contains(td)) continue;
+        if (rootFrame && !rootFrame.contains(td)) continue;
 
         const rect = td.getBoundingClientRect();
         if (
@@ -339,7 +339,7 @@ export class InsertController {
         let depth = 0;
         let parent: Element | null = td.parentElement;
         while (parent) {
-          if (parent instanceof LayoutBoxElement || parent instanceof LayoutTableCellElement) depth++;
+          if (parent instanceof LayoutFrameElement || parent instanceof LayoutTableCellElement) depth++;
           parent = parent.parentElement;
         }
         if (depth > deepestTdDepth) {
@@ -349,38 +349,38 @@ export class InsertController {
       }
       if (deepestTd) return deepestTd;
 
-      const allBoxes = this._document.querySelectorAll<LayoutBoxElement>('x-layout-box');
-      const validCandidates: LayoutBoxElement[] = [];
-      for (const box of allBoxes) {
-        if (box.lock) continue;
-      if (box.items.some(item => item.type !== 'box')) continue;
-      if (box.contentType === 'table') continue;
-      if (rootBox && !rootBox.contains(box)) continue;
+      const allFramees = this._document.querySelectorAll<LayoutFrameElement>('x-layout-frame');
+      const validCandidates: LayoutFrameElement[] = [];
+      for (const frame of allFramees) {
+        if (frame.lock) continue;
+      if (frame.items.some(item => item.type !== 'frame')) continue;
+      if (frame.contentType === 'table') continue;
+      if (rootFrame && !rootFrame.contains(frame)) continue;
 
-      const { left: leftMm, top: topMm } = this._screenToContainerMm(leftPx, topPx, box);
-      const staticCoords = this._mmToStatic(leftMm, topMm, widthMm, heightMm, box);
-      if (staticGridContains(box, staticCoords.left, staticCoords.top, staticCoords.width, staticCoords.height)) {
-          validCandidates.push(box);
+      const { left: leftMm, top: topMm } = this._screenToContainerMm(leftPx, topPx, frame);
+      const staticCoords = this._mmToStatic(leftMm, topMm, widthMm, heightMm, frame);
+      if (staticGridContains(frame, staticCoords.left, staticCoords.top, staticCoords.width, staticCoords.height)) {
+          validCandidates.push(frame);
         }
       }
 
-      let deepest: LayoutBoxElement | null = null;
+      let deepest: LayoutFrameElement | null = null;
       let deepestDepth = -1;
-      for (const box of validCandidates) {
+      for (const frame of validCandidates) {
         let depth = 0;
-        let parent: Element | null = box.parentElement;
+        let parent: Element | null = frame.parentElement;
         while (parent) {
-          if (parent instanceof LayoutBoxElement) depth++;
+          if (parent instanceof LayoutFrameElement) depth++;
           parent = parent.parentElement;
         }
         if (depth > deepestDepth) {
           deepestDepth = depth;
-          deepest = box;
+          deepest = frame;
         }
       }
       if (deepest) return deepest;
 
-      if (rootBox && !rootBox.lock) return rootBox;
+      if (rootFrame && !rootFrame.lock) return rootFrame;
       // document 호스트는 page 컨테이너 소비(model 등)와 양립하지 않는다 —
       // 기존에도 document의 model은 undefined로 0 크기 폴백(사실상 실패)이었다.
       return this._document instanceof LayoutPageElement ? this._document : null;
@@ -394,7 +394,7 @@ export class InsertController {
     ];
 
     // 네 꼭짓점에서 hit test하여 후보 컨테이너 수집
-    const candidates = new Map<LayoutPageElement | LayoutBoxElement | LayoutTableCellElement, number>();
+    const candidates = new Map<LayoutPageElement | LayoutFrameElement | LayoutTableCellElement, number>();
     for (const corner of corners) {
       const elements = document.elementsFromPoint(corner.x, corner.y);
       for (const el of elements) {
@@ -403,7 +403,7 @@ export class InsertController {
           candidates.set(el, existing + 1);
           break;
         }
-        if (el instanceof LayoutBoxElement || el instanceof LayoutPageElement) {
+        if (el instanceof LayoutFrameElement || el instanceof LayoutPageElement) {
           const existing = candidates.get(el) ?? 0;
           candidates.set(el, existing + 1);
           break;
@@ -412,7 +412,7 @@ export class InsertController {
     }
 
     // 네 꼭짓점 모두에서 hit된 후보만 필터링
-    const fullyHit: (LayoutPageElement | LayoutBoxElement | LayoutTableCellElement)[] = [];
+    const fullyHit: (LayoutPageElement | LayoutFrameElement | LayoutTableCellElement)[] = [];
     for (const [el, count] of candidates) {
       if (count === 4) {
         fullyHit.push(el);
@@ -420,46 +420,46 @@ export class InsertController {
     }
 
     // elementsFromPoint hit test가 경계선 위 점에서 신뢰할 수 없는 경우
-    // (드래그 영역이 박스 경계에 딱 맞아떨어질 때 꼭짓점이 경계선 위에 놓임),
+    // (드래그 영역이 프레임 경계에 딱 맞아떨어질 때 꼭짓점이 경계선 위에 놓임),
     // 기하학적 rect containment로 후보를 보충한다.
-    // _document 내의 모든 x-layout-box를 순회하며 드래그 영역을 완전히 포함하는
-    // 가장 안쪽 박스를 찾는다.
+    // _document 내의 모든 x-layout-frame를 순회하며 드래그 영역을 완전히 포함하는
+    // 가장 안쪽 프레임를 찾는다.
     //
-    // fullyHit에 box가 있더라도, 그 box들이 모두 비-box 자식(paragraph/image)을
-    // 가져서 삽입 불가능하다면 폴백을 실행해야 한다. 그렇지 않으면 안쪽 box가
-    // 거절된 후 부모 box-only 컨테이너를 찾지 못하고 document로 폴백한다.
-    const hasValidBoxCandidate = fullyHit.some(
-      el => el instanceof LayoutBoxElement && !el.lock && !el.items.some(i => i.type !== 'box') && el.contentType !== 'table',
+    // fullyHit에 frame가 있더라도, 그 frame들이 모두 비-frame 자식(textFrame/image)을
+    // 가져서 삽입 불가능하다면 폴백을 실행해야 한다. 그렇지 않으면 안쪽 frame가
+    // 거절된 후 부모 frame-only 컨테이너를 찾지 못하고 document로 폴백한다.
+    const hasValidFrameCandidate = fullyHit.some(
+      el => el instanceof LayoutFrameElement && !el.lock && !el.items.some(i => i.type !== 'frame') && el.contentType !== 'table',
     );
-    if (!hasValidBoxCandidate) {
-      const allBoxes = this._document.querySelectorAll<LayoutBoxElement>('x-layout-box');
-      for (const box of allBoxes) {
-        if (candidates.has(box)) continue; // 이미 hit test에서 처리됨
-        if (box.lock) continue;
-        // editableRootId가 설정된 경우 root box 내부의 box만 후보로 검토
-        if (rootBox && !rootBox.contains(box)) continue;
-        const items = box.items;
-        const hasNonBoxChild = items.some(item => item.type !== 'box');
-        if (hasNonBoxChild) continue;
-        if (box.contentType === 'table') continue;
+    if (!hasValidFrameCandidate) {
+      const allFramees = this._document.querySelectorAll<LayoutFrameElement>('x-layout-frame');
+      for (const frame of allFramees) {
+        if (candidates.has(frame)) continue; // 이미 hit test에서 처리됨
+        if (frame.lock) continue;
+        // editableRootId가 설정된 경우 root frame 내부의 frame만 후보로 검토
+        if (rootFrame && !rootFrame.contains(frame)) continue;
+        const items = frame.items;
+        const hasNonFrameChild = items.some(item => item.type !== 'frame');
+        if (hasNonFrameChild) continue;
+        if (frame.contentType === 'table') continue;
 
-        const rect = box.getBoundingClientRect();
+        const rect = frame.getBoundingClientRect();
         // 작은 허용 오차(1px)로 경계선 위 점의 서브픽셀 문제를 흡수한다.
         if (
           startX >= rect.left - 1 && endX <= rect.right + 1 &&
           startY >= rect.top - 1 && endY <= rect.bottom + 1
         ) {
-          // 이 박스를 포함하는 다른 후보 박스가 있으면 더 안쪽이므로 우선순위가 낮다.
-          // fullyHit에 이미 있는 박스가 이 박스를 포함하는지 확인.
+          // 이 프레임를 포함하는 다른 후보 프레임가 있으면 더 안쪽이므로 우선순위가 낮다.
+          // fullyHit에 이미 있는 프레임가 이 프레임를 포함하는지 확인.
           let isOuter = false;
           for (const hitEl of fullyHit) {
-            if (hitEl instanceof LayoutBoxElement && hitEl !== box && hitEl.contains(box)) {
+            if (hitEl instanceof LayoutFrameElement && hitEl !== frame && hitEl.contains(frame)) {
               isOuter = true;
               break;
             }
           }
           if (!isOuter) {
-            fullyHit.push(box);
+            fullyHit.push(frame);
           }
         }
       }
@@ -478,11 +478,11 @@ export class InsertController {
           return el;
         }
       }
-      if (el instanceof LayoutBoxElement) {
+      if (el instanceof LayoutFrameElement) {
         if (el.lock) continue;
         const items = el.items;
-        const hasNonBoxChild = items.some(item => item.type !== 'box');
-        if (hasNonBoxChild) continue;
+        const hasNonFrameChild = items.some(item => item.type !== 'frame');
+        if (hasNonFrameChild) continue;
         if (el.contentType === 'table') continue;
 
         const rect = el.getBoundingClientRect();
@@ -501,18 +501,18 @@ export class InsertController {
       startX >= docRect.left && endX <= docRect.right &&
       startY >= docRect.top && endY <= docRect.bottom
     ) {
-      // editableRootId가 설정된 경우 root box 내부에 완전히 포함되는지 확인.
+      // editableRootId가 설정된 경우 root frame 내부에 완전히 포함되는지 확인.
       // root 밖으로 나가는 것을 방지한다.
-      if (rootBox && !rootBox.lock) {
-        const rootRect = rootBox.getBoundingClientRect();
+      if (rootFrame && !rootFrame.lock) {
+        const rootRect = rootFrame.getBoundingClientRect();
         if (
           startX >= rootRect.left && endX <= rootRect.right &&
           startY >= rootRect.top && endY <= rootRect.bottom
         ) {
-          return rootBox;
+          return rootFrame;
         }
-        // root box 영역을 벗어나면 root box 자체로 클램핑
-        return rootBox;
+        // root frame 영역을 벗어나면 root frame 자체로 클램핑
+        return rootFrame;
       }
       {
         const pageHost = this._document instanceof LayoutPageElement ? this._document : null;
@@ -527,17 +527,17 @@ export class InsertController {
   /**
    * EditManager에 설정된 루트 컨테이너를 반환한다.
    *
-   * `editableRootId`가 설정되어 있으면 해당 ID의 box를 찾고,
+   * `editableRootId`가 설정되어 있으면 해당 ID의 frame를 찾고,
    * 없으면 문서 루트(`_document`)를 반환한다.
    *
    * @returns 루트 컨테이너 요소
    */
-  private _getRootContainer(): LayoutPageElement | LayoutBoxElement {
+  private _getRootContainer(): LayoutPageElement | LayoutFrameElement {
     const manager = this._manager;
     const rootId = manager.editableRootId;
     if (rootId) {
-      const rootBox = this._document.querySelector(`#${CSS.escape(rootId)}`) as LayoutBoxElement | null;
-      if (rootBox) return rootBox;
+      const rootFrame = this._document.querySelector(`#${CSS.escape(rootId)}`) as LayoutFrameElement | null;
+      if (rootFrame) return rootFrame;
     }
     // document 호스트는 주입 컨테이너 계약(구체 model 소비)과 양립하지 않는다 —
     // page 호스트 폴백만 반환한다 (기존 document 폴백은 model undefined로
@@ -547,14 +547,14 @@ export class InsertController {
   }
 
   /** 화면 좌표를 컨테이너 내부 mm 좌표로 변환한다. */
-  private _screenToContainerMm(clientX: number, clientY: number, container: LayoutPageElement | LayoutBoxElement | LayoutTableCellElement): { left: number; top: number } {
+  private _screenToContainerMm(clientX: number, clientY: number, container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement): { left: number; top: number } {
     const rect = container.getBoundingClientRect();
     const manager = this._manager;
 
     let containerPaddingLeft = 0;
     let containerPaddingTop = 0;
 
-    if (container instanceof LayoutBoxElement) {
+    if (container instanceof LayoutFrameElement) {
       containerPaddingLeft = container.paddingLeft ?? 0;
       containerPaddingTop = container.paddingTop ?? 0;
     }
@@ -566,7 +566,7 @@ export class InsertController {
   }
 
   /** mm 좌표를 static 그리드 좌표로 변환한다. */
-  private _mmToStatic(leftMm: number, topMm: number, widthMm: number, heightMm: number, container: LayoutPageElement | LayoutBoxElement | LayoutTableCellElement): { left: number; top: number; width: number; height: number } {
+  private _mmToStatic(leftMm: number, topMm: number, widthMm: number, heightMm: number, container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement): { left: number; top: number; width: number; height: number } {
     const model = container.model;
     if (!model) {
       return { left: 0, top: 0, width: 1, height: 1 };
@@ -609,7 +609,7 @@ export class InsertController {
    * // ad의 zIndex 게터는 91000이지만 0으로 취급 → max(5, 0) + 1 = 6
    * _getNextZIndex(container); // → 6
    */
-  private _getNextZIndex(container: LayoutPageElement | LayoutBoxElement | LayoutTableCellElement): number {
+  private _getNextZIndex(container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement): number {
     const items = container.items;
     if (items.length === 0) return 1;
     const maxZ = Math.max(...items.map(i => {
@@ -621,9 +621,9 @@ export class InsertController {
   }
 
   /** 삽입할 DOM 요소를 생성한다. */
-  private _createElement(mode: InsertMode, container: LayoutPageElement | LayoutBoxElement | LayoutTableCellElement, left: number, top: number, width: number, height: number, zIndex: number): HTMLElement {
-    const boxData: BoxData = {
-      type: 'box',
+  private _createElement(mode: InsertMode, container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement, left: number, top: number, width: number, height: number, zIndex: number): HTMLElement {
+    const frameData: FrameData = {
+      type: 'frame',
       left,
       top,
       width,
@@ -633,21 +633,21 @@ export class InsertController {
     };
 
     if (mode.type === 'text') {
-      boxData.children = { type: 'text', content: '' };
-    } else if (mode.type === 'paragraph') {
-      boxData.children = { type: 'paragraph', content: '' };
+      frameData.children = { type: 'text', content: '' };
+    } else if (mode.type === 'text-frame') {
+      frameData.children = { type: 'text-frame', content: '' };
     } else if (mode.type === 'image') {
-      boxData.children = { type: 'image', dpi: 72, url: '' };
+      frameData.children = { type: 'image', dpi: 72, url: '' };
     } else if (mode.type === 'table') {
       const rows = mode.tableRows ?? 3;
       const cols = mode.tableCols ?? 3;
       const fillCells = mode.tableFillCells ?? true;
-      boxData.children = this._createTableData(rows, cols, fillCells);
+      frameData.children = this._createTableData(rows, cols, fillCells);
     }
 
-    const boxEl = container.appendChildData(boxData);
+    const frameEl = container.appendChildData(frameData);
 
-    return boxEl;
+    return frameEl;
   }
 
   private _createTableData(rows: number, cols: number, fillCells: boolean): TableData {
@@ -659,12 +659,12 @@ export class InsertController {
           type: 'td',
           children: fillCells
             ? [{
-                type: 'box',
+                type: 'frame',
                 left: 0, top: 0,
                 width: 1, height: 1,
                 position: 'static',
                 zIndex: 1,
-                children: { type: 'paragraph', content: '' },
+                children: { type: 'text-frame', content: '' },
               }]
             : [],
         });
@@ -744,7 +744,7 @@ export class InsertController {
   }
 
   /** static 모드에서 미리보기를 컬럼/라인 그리드에 스냅한다. */
-  private _snapPreviewToGrid(leftPx: number, topPx: number, widthPx: number, heightPx: number, container: LayoutPageElement | LayoutBoxElement | LayoutTableCellElement): { left: number; top: number; width: number; height: number } {
+  private _snapPreviewToGrid(leftPx: number, topPx: number, widthPx: number, heightPx: number, container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement): { left: number; top: number; width: number; height: number } {
     const model = container.model;
     if (!model) {
       return { left: leftPx, top: topPx, width: widthPx, height: widthPx };
@@ -757,7 +757,7 @@ export class InsertController {
     const rect = container.getBoundingClientRect();
     let containerPaddingLeft = 0;
     let containerPaddingTop = 0;
-    if (container instanceof LayoutBoxElement) {
+    if (container instanceof LayoutFrameElement) {
       containerPaddingLeft = container.paddingLeft ?? 0;
       containerPaddingTop = container.paddingTop ?? 0;
     }

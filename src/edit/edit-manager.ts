@@ -1,7 +1,7 @@
-import { LayoutParagraphElement } from "@/components/layout/paragraph.element";
+import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { DocumentEngine } from "@/engine";
 import { LayoutPageElement } from "@/components/layout/page.element";
-import { LayoutBoxElement } from "@/components/layout/box.element";
+import { LayoutFrameElement } from "@/components/layout/frame.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
 import type { EditManagerHost } from "./edit-manager-host";
@@ -12,24 +12,24 @@ import { InsertController } from "./insert-controller";
 import { LayoutEditController } from "./layout-edit-controller";
 import { LayoutSelectionController } from "./layout-selection-controller";
 import { PlaceGunController } from "./place-gun-controller";
-import { threadFrameCoverage, filterTopLevelLayouts } from "./edit-manager-introspect";
-import { clipRangeToFrame, computeThreadSelectionMaskRects, clampOffsetToThreadChain, findThreadByParagraphId, mapPointToThreadFrames, type ThreadFrameHit } from "./thread-selection";
+import { threadtextFrameCoverage, filterTopLevelLayouts } from "./edit-manager-introspect";
+import { clipRangeTotextFrame, computeThreadSelectionMaskRects, clampOffsetToThreadChain, findThreadByTextFrameId, mapPointToThreadtextFrames, type ThreadtextFrameHit } from "./thread-selection";
 import type { LayoutSelectionElement } from "@/components/edit/selection.element";
 import { SelectionRange } from "@/types/edit";
-import type { ThreadSelectionState } from "@/types/edit";
-import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, BoxPropertyChangeEventDetail, ContextMenuEventDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail } from "@/types/edit";
-import type { BoxRole } from "@/types/layout";
+import type { StorySelectionState } from "@/types/edit";
+import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail } from "@/types/edit";
+import type { FrameRole } from "@/types/layout";
 import { LayoutImageElement } from "@/components/layout/image.element";
 import { ImageEditController } from "./image-edit-controller";
 import { DEFAULT_SHORTCUT_METRIC_STEPS, TEXT_INLINE_STYLE_FIELDS, type ShortcutMetricSteps } from "@/constants";
 
-/** 레이아웃 편집 대상 요소 (box 및 TD) */
-export type LayoutElement = LayoutBoxElement | LayoutTableCellElement;
+/** 레이아웃 편집 대상 요소 (frame 및 TD) */
+export type LayoutElement = LayoutFrameElement | LayoutTableCellElement;
 
 /**
  * flatten 순회 컨테이너 최소 계약 (items + localName).
  *
- * box/td/page/document 요소를 모두 수용한다. `LayoutElement` 공용체를
+ * frame/td/page/document 요소를 모두 수용한다. `LayoutElement` 공용체를
  * 건드리지 않고 이 파일의 순회 함수 시그니처만 넓힌다.
  */
 interface FlattenContainer {
@@ -54,7 +54,7 @@ export type EditManagerEventType =
   | 'insert'
   | 'insertCancel'
   | 'modeChange'
-  | 'boxPropertyChange'
+  | 'framePropertyChange'
   | 'contextMenu'
   | 'placeGunChange'
   | 'placeGunBefore'
@@ -71,11 +71,11 @@ export interface EditManagerEvent {
   /** 이벤트 타입 */
   type: EditManagerEventType;
   /** 이벤트가 발생한 단락 요소 (포커스된 단락) */
-  paragraph: LayoutParagraphElement;
+  textFrame: LayoutTextFrameElement;
   /** 이벤트가 발생한 편집 컨트롤러 (레이아웃/삽입/PlaceGun 이벤트에서는 null) */
   controller: TextEditController | null;
   /** 이전 포커스 단락 (focusChange 이벤트에서만) */
-  previousParagraph?: LayoutParagraphElement | null;
+  previousTextFrame?: LayoutTextFrameElement | null;
   /** 이전 편집 컨트롤러 (focusChange 이벤트에서만) */
   previousController?: TextEditController | null;
   /**
@@ -140,8 +140,8 @@ export interface EditManagerEvent {
   previousMode?: EditModeState;
   /** 모드 전환 후 상태 (modeChange 이벤트에서만) */
   mode?: EditModeState;
-  /** Box 속성 변경 상세 정보 (boxPropertyChange 이벤트에서만) */
-  boxPropertyDetail?: BoxPropertyChangeEventDetail;
+  /** Frame 속성 변경 상세 정보 (framePropertyChange 이벤트에서만) */
+  framePropertyDetail?: FramePropertyChangeEventDetail;
   /** 컨텍스트 메뉴 상세 정보 (contextMenu 이벤트에서만) */
   contextMenuDetail?: ContextMenuEventDetail;
   /** Place Gun 상태 변경 상세 정보 (placeGunChange 이벤트에서만) */
@@ -205,17 +205,17 @@ export type EditManagerEventListener = (event: EditManagerEvent) => void;
  *
  * // 이벤트 리스너 등록
  * manager.addEventListener('focusChange', (e) => {
- *   console.log('Focus moved to', e.paragraph);
+ *   console.log('Focus moved to', e.textFrame);
  * });
  * manager.addEventListener('textChange', (e) => {
- *   console.log('Text changed in', e.paragraph);
+ *   console.log('Text changed in', e.textFrame);
  * });
  * manager.addEventListener('styleChange', (e) => {
- *   console.log('Style changed in', e.paragraph);
+ *   console.log('Style changed in', e.textFrame);
  * });
  *
  * // 상태 조회
- * const focusedParagraph = manager.focusedParagraph;
+ * const focusedTextFrame = manager.focusedTextFrame;
  * const cursorOffset = manager.cursorOffset;
  * const selection = manager.selection;
  * const style = manager.currentStyle;
@@ -223,22 +223,22 @@ export type EditManagerEventListener = (event: EditManagerEvent) => void;
  */
 
 /**
- * 회전된 박스인지 판정한다 (docs/BOX_ROTATION.md §6.2 v1 가드 공용 술어).
+ * 회전된 프레임인지 판정한다 (docs/FRAME_ROTATION.md §6.2 v1 가드 공용 술어).
  *
- * 회전 박스는 v1에서 삽입/placegun/reparent/마키 등 축정렬 좌표계를 전제하는
+ * 회전 프레임는 v1에서 삽입/placegun/reparent/마키 등 축정렬 좌표계를 전제하는
  * 편집 조작을 거부한다. `rotation !== undefined` 판정은 omit-when-zero 규약과
  * 정확히 대응한다.
  *
  * @param el - 판정할 요소
- * @returns 회전된 박스면 true
+ * @returns 회전된 프레임면 true
  *
  * @example
  * ```ts
- * if (manager.selectedLayouts.some(isRotatedBox)) return; // v1 진입 차단
+ * if (manager.selectedLayouts.some(isRotatedFrame)) return; // v1 진입 차단
  * ```
  */
-export function isRotatedBox(el: LayoutElement): boolean {
-  return el instanceof LayoutBoxElement && el.rotation !== undefined;
+export function isRotatedFrame(el: LayoutElement): boolean {
+  return el instanceof LayoutFrameElement && el.rotation !== undefined;
 }
 
 export class EditManager {
@@ -251,7 +251,7 @@ export class EditManager {
   private _pageEl: EditManagerHost & HTMLElement;
   private _controllers: Set<TextEditController> = new Set();
   private _focusedController: TextEditController | null = null;
-  private _lastFocusedBox: LayoutBoxElement | null = null;
+  private _lastFocusedFrame: LayoutFrameElement | null = null;
   private _listeners: Map<EditManagerEventType, Set<EditManagerEventListener>> = new Map();
   private _dispatching = false;
   private _selectedLayouts: LayoutElement[] = [];
@@ -270,10 +270,10 @@ export class EditManager {
   private _imageEditModeRestoreTarget: 'layout' | null = null;
   private _selectionController: LayoutSelectionController | null = null;
   private _layoutEditController: LayoutEditController | null = null;
-  private _editableRoles: Set<BoxRole> | null = null;
-  private _editableBoxIds: Set<string> | null = null;
-  private _selectableRoles: Set<BoxRole> | null = null;
-  private _selectableBoxIds: Set<string> | null = null;
+  private _editableRoles: Set<FrameRole> | null = null;
+  private _editableFrameIds: Set<string> | null = null;
+  private _selectableRoles: Set<FrameRole> | null = null;
+  private _selectableFrameIds: Set<string> | null = null;
   private _selectableRootId: string | null = null;
 
   private _placeGunItems: PlaceGunItem[] = [];
@@ -281,7 +281,7 @@ export class EditManager {
   private _placeGunController: PlaceGunController | null = null;
 
   /** 스레드 교차 선택 파생 상태 (단일 소스는 포커스 컨트롤러 SelectionRange — RULES §1.10) */
-  private _threadSelection: ThreadSelectionState | null = null;
+  private _threadSelection: StorySelectionState | null = null;
 
   /**
    * 마지막 프레임 경계 이관(커서/선택)의 키 컨텍스트 — 키 hold 자동 반복 중의
@@ -327,8 +327,8 @@ export class EditManager {
   }
   /** mask 재동기 rAF 병합 핸들 */
   private _threadMaskRafId: number | null = null;
-  /** 타 프레임 mask 요소 레지스트리 (paragraphId → 요소). 포커스 프레임은 컨트롤러 소유로 제외 */
-  private _threadMasks = new Map<string, { el: LayoutSelectionElement; paragraphId: string }>();
+  /** 타 프레임 mask 요소 레지스트리 (textFrameId → 요소). 포커스 프레임은 컨트롤러 소유로 제외 */
+  private _threadMasks = new Map<string, { el: LayoutSelectionElement; textFrameId: string }>();
 
   /**
    * CSS `transform: scale(s)`이 적용된 환경을 위한 화면 scale 보정 계수.
@@ -338,7 +338,7 @@ export class EditManager {
   private _scale: number = 1;
 
   /**
-   * 편집 중 보더가 없는 box/td에 빨간 점선 placeholder border를 표시할지 여부.
+   * 편집 중 보더가 없는 frame/td에 빨간 점선 placeholder border를 표시할지 여부.
    * 휘발성 — 데이터에 저장되지 않으며 편집 세션 중에만 적용된다.
    */
   private _showPlaceholderBorders: boolean = true;
@@ -352,7 +352,7 @@ export class EditManager {
    */
   private _modeChangeSuppressed: boolean = false;
 
-  /** 편집 루트 box id. null이면 제한 없음. 지정 시 해당 box 내부 요소만 편집 가능, Root 자체는 편집 불가. */
+  /** 편집 루트 frame id. null이면 제한 없음. 지정 시 해당 frame 내부 요소만 편집 가능, Root 자체는 편집 불가. */
   private _editableRootId: string | null = null;
 
   /** 드래그/리사이즈 시 그리드 스냅 활성 여부. true면 스냅, false면 자유 이동/크기. */
@@ -385,13 +385,13 @@ export class EditManager {
    *
    * 루트가 문서 요소(`LayoutDocumentElement`)면 `DocumentEngine`을 반환하고,
    * 독립 페이지(레거시 단일 페이지 구성)면 `PageEngine`을 반환한다. 두 엔진은
-   * 스레드 API(`relayoutThreads`/`ensureThreadFramesFresh`/`findEngineById`/
-   * `findEnginesByIds`/`data.threads`)가 구조적으로 동일하므로 호출부는
+   * 스레드 API(`relayoutThreads`/`ensureThreadtextFramesFresh`/`findEngineById`/
+   * `findEnginesByIds`/`data.stories`)가 구조적으로 동일하므로 호출부는
    * 구조적 타입으로 소비한다.
    *
    * @returns 문서 또는 페이지 엔진. 연결 전이면 undefined.
    */
-  private get _threadEngine(): DocumentEngine | undefined {
+  private get _storyEngine(): DocumentEngine | undefined {
     // 루트 자체가 문서 요소일 수 있다 (문서가 EditManager를 소유하는 경우).
     // 문서 식별은 duck-typing `type === 'document'`가 아닌 isDocumentHost 계약으로
     // 정식화한다 (E-1) — host 인터페이스에 문서 식별 메서드가 없으면 이 우회
@@ -405,7 +405,7 @@ export class EditManager {
     }
     // 독립 페이지 폴백 — document 아래의 page는 위 루프에서 document 호스트를
     // 발견한다. 이 폴백은 레거시 단일 페이지(문서 없는 루트) 전용이다.
-    return (this._pageEl as unknown as { threadEngine?: DocumentEngine }).threadEngine;
+    return (this._pageEl as unknown as { storyEngine?: DocumentEngine }).storyEngine;
   }
 
   /**
@@ -498,7 +498,7 @@ export class EditManager {
         try {
           listener({
             type: 'modeChange',
-            paragraph: null as unknown as LayoutParagraphElement,
+            textFrame: null as unknown as LayoutTextFrameElement,
             controller: null,
             previousMode,
             mode,
@@ -529,7 +529,7 @@ export class EditManager {
       throw new Error(`EditManager.setScale: scale은 0보다 커야 합니다 (입력값: ${scale}).`);
     }
     this._scale = scale;
-    this._pageEl.querySelectorAll<LayoutParagraphElement>('x-layout-paragraph').forEach((p) => {
+    this._pageEl.querySelectorAll<LayoutTextFrameElement>('x-layout-text-frame').forEach((p) => {
       p.markStructureChangedAndRender();
     });
   }
@@ -573,9 +573,9 @@ export class EditManager {
     }
     this._selectedLayouts = [];
 
-    this._blurFocusedParagraph();
+    this._blurFocusedTextFrame();
     this._focusedController = null;
-    this._lastFocusedBox = null;
+    this._lastFocusedFrame = null;
 
     this._isLayoutDragging = false;
     this._isLayoutResizing = false;
@@ -596,12 +596,12 @@ export class EditManager {
     }
 
     this._editableRoles = null;
-    this._editableBoxIds = null;
+    this._editableFrameIds = null;
     this._editableTextRoles = null;
-    this._editableTextBoxIds = null;
-    this._editableParagraphIds = null;
+    this._editableParentFrameIds = null;
+    this._editableTextFrameIds = null;
     this._selectableRoles = null;
-    this._selectableBoxIds = null;
+    this._selectableFrameIds = null;
     this._selectableRootId = null;
     this._editableRootId = null;
     this._snapEnabled = true;
@@ -639,22 +639,22 @@ export class EditManager {
     return this._scale;
   }
 
-  /** 보더 없는 box/td의 placeholder border 표시 여부를 반환한다. */
+  /** 보더 없는 frame/td의 placeholder border 표시 여부를 반환한다. */
   get showPlaceholderBorders(): boolean {
     return this._showPlaceholderBorders;
   }
 
   /**
-   * 보더 없는 box/td의 placeholder border 표시 여부를 설정한다.
-   * 변경 시 모든 box/td에 `[show-placeholder-borders]` 속성을 토글하여
+   * 보더 없는 frame/td의 placeholder border 표시 여부를 설정한다.
+   * 변경 시 모든 frame/td에 `[show-placeholder-borders]` 속성을 토글하여
    * CSS 규칙이 즉시 반응하도록 하고, document의 가이드 컬럼 표시도
    * 함께 토글한다.
    */
   set showPlaceholderBorders(value: boolean) {
     if (this._showPlaceholderBorders === value) return;
     this._showPlaceholderBorders = value;
-    const boxes = this._pageEl.querySelectorAll('x-layout-box');
-    for (const el of boxes) {
+    const frames = this._pageEl.querySelectorAll('x-layout-frame');
+    for (const el of frames) {
       if (value) {
         el.setAttribute('show-placeholder-borders', '');
       } else {
@@ -708,25 +708,25 @@ export class EditManager {
   _unregister(controller: TextEditController): void {
     this._controllers.delete(controller);
     if (this._focusedController === controller) {
-      const previousParagraph = controller['_paragraph'] as LayoutParagraphElement;
-      this._clearBoxSelectionForParagraph(previousParagraph);
+      const previousTextFrame = controller['_textFrame'] as LayoutTextFrameElement;
+      this._clearFrameSelectionForTextFrame(previousTextFrame);
 
-      const parentBox = previousParagraph?.parentElement;
-      if (parentBox instanceof LayoutBoxElement && this._selectedLayouts.includes(parentBox)) {
+      const parentFrame = previousTextFrame?.parentElement;
+      if (parentFrame instanceof LayoutFrameElement && this._selectedLayouts.includes(parentFrame)) {
         const previousLayouts = [...this._selectedLayouts];
-        parentBox.removeAttribute('selected');
-        this._selectedLayouts = this._selectedLayouts.filter(el => el !== parentBox);
+        parentFrame.removeAttribute('selected');
+        this._selectedLayouts = this._selectedLayouts.filter(el => el !== parentFrame);
         this._dispatchLayoutSelection(previousLayouts);
       }
 
-      this._lastFocusedBox = null;
+      this._lastFocusedFrame = null;
       this._focusedController = null;
       // 스레드 교차 선택 강등: 선택의 단일 소스(포커스 컨트롤러 SelectionRange)가
       // 사라졌으므로 파생 스냅샷도 소멸시킨다 — getter가 컨트롤러 없이
       // `_threadSelection` 필드를 폴백 반환해 park된(포커스 소실) 상태에서
       // 선택이 살아있는 것처럼 보이는 누수를 방지한다.
       this._threadSelection = null;
-      this._dispatch('focusChange', null, previousParagraph, controller);
+      this._dispatch('focusChange', null, previousTextFrame, controller);
     }
   }
 
@@ -741,7 +741,7 @@ export class EditManager {
     if (this._focusedController === controller) return;
 
     const previousController = this._focusedController;
-    const previousParagraph = previousController?.['_paragraph'] as LayoutParagraphElement | undefined;
+    const previousTextFrame = previousController?.['_textFrame'] as LayoutTextFrameElement | undefined;
 
     this._flushProgressiveDisplay();
 
@@ -749,15 +749,15 @@ export class EditManager {
     // 스레드 프레임을 편집 소스로 삼기 전에 신선화한다. 생략하면 커밋이 구
     // 내용 기반으로 이뤄져 다른 프레임의 편집이 덮어써진다 (실측: IME 커밋·
     // 경계 backspace·역방향 페이지 편집 시나리오에서 story 소실 재현).
-    // 포커스 진입의 모든 경로(focusParagraph/텍스트 클릭/더블클릭/테이블
+    // 포커스 진입의 모든 경로(focusTextFrame/텍스트 클릭/더블클릭/테이블
     // 키보드)가 textarea focus → 이 관문으로 수렴하므로 여기서 1회만 검사한다.
     // 신선화 시 textarea/runMap은 postRender 동기화가 필요하므로 flushRender한다.
-    const newParagraph = controller['_paragraph'] as LayoutParagraphElement;
-    if (newParagraph.id) {
-      const engine = this._threadEngine;
-      const refreshed = engine?.ensureThreadFramesFresh(new Set([newParagraph.id]));
+    const newTextFrame = controller['_textFrame'] as LayoutTextFrameElement;
+    if (newTextFrame.id) {
+      const engine = this._storyEngine;
+      const refreshed = engine?.ensureThreadtextFramesFresh(new Set([newTextFrame.id]));
       if (refreshed) {
-        newParagraph.flushRender();
+        newTextFrame.flushRender();
       }
     }
 
@@ -771,15 +771,15 @@ export class EditManager {
     }
     this._scheduleThreadMaskSync();
 
-    if (previousParagraph) {
-      this._clearBoxSelectionForParagraph(previousParagraph);
+    if (previousTextFrame) {
+      this._clearFrameSelectionForTextFrame(previousTextFrame);
     }
-    this._selectBoxForParagraph(newParagraph);
-    this._lastFocusedBox = newParagraph.parentElement instanceof LayoutBoxElement
-      ? newParagraph.parentElement
+    this._selectFrameForTextFrame(newTextFrame);
+    this._lastFocusedFrame = newTextFrame.parentElement instanceof LayoutFrameElement
+      ? newTextFrame.parentElement
       : null;
     this._focusedController = controller;
-    this._dispatch('focusChange', controller, previousParagraph ?? null, previousController);
+    this._dispatch('focusChange', controller, previousTextFrame ?? null, previousController);
   }
 
   /**
@@ -789,10 +789,10 @@ export class EditManager {
    */
   _releaseFocus(controller: TextEditController): void {
     if (this._focusedController !== controller) return;
-    const previousParagraph = controller['_paragraph'] as LayoutParagraphElement;
-    this._clearBoxSelectionForParagraph(previousParagraph);
+    const previousTextFrame = controller['_textFrame'] as LayoutTextFrameElement;
+    this._clearFrameSelectionForTextFrame(previousTextFrame);
     this._focusedController = null;
-    this._dispatch('focusChange', null, previousParagraph, controller);
+    this._dispatch('focusChange', null, previousTextFrame, controller);
     this._scheduleThreadMaskSync();
 
     if (controller._consumePendingTextChange()) {
@@ -819,29 +819,29 @@ export class EditManager {
    * 이벤트 페이로드에 의존하지 않고 자체적으로 최신 `element.data`를
    * 읽어 React state와 동기화한다.
    *
-   * @param paragraph - 텍스트가 변경된 paragraph 요소. 이벤트 페이로드의
-   *   `paragraph` 필드에 설정된다.
+   * @param textFrame - 텍스트가 변경된 textFrame 요소. 이벤트 페이로드의
+   *   `textFrame` 필드에 설정된다.
    * @example
    * ```ts
    * const manager = layoutDocEl.editManager;
    * // PlaceGun/AI fit 등 컨트롤러 외부 경로에서 텍스트 주입 후
-   * manager.notifyTextChange(paragraph);
+   * manager.notifyTextChange(textFrame);
    * ```
    */
-  notifyTextChange(paragraph: LayoutParagraphElement): void {
+  notifyTextChange(textFrame: LayoutTextFrameElement): void {
     if (this._dispatching) return;
     // 구독자가 element.data → engine.extractData를 동기 읽으므로, 미커밋 dirty가
     // 남아 있으면 dirty 가드가 throw된다. 디스패치 전에 커밋을 보장한다.
-    const model = paragraph.model;
+    const model = textFrame.model;
     if (model?.hasPendingChanges) {
-      paragraph.flushRender();
+      textFrame.flushRender();
     }
     const listeners = this._listeners.get('textChange');
     if (!listeners || listeners.size === 0) return;
 
     const event: EditManagerEvent = {
       type: 'textChange',
-      paragraph,
+      textFrame,
       controller: null,
     };
 
@@ -917,8 +917,8 @@ export class EditManager {
    * 현재 포커스된 단락 요소를 반환한다.
    * 포커스된 단락이 없으면 `null`이다.
    */
-  get focusedParagraph(): LayoutParagraphElement | null {
-    return this._focusedController?.['_paragraph'] as LayoutParagraphElement | null ?? null;
+  get focusedTextFrame(): LayoutTextFrameElement | null {
+    return this._focusedController?.['_textFrame'] as LayoutTextFrameElement | null ?? null;
   }
 
   /**
@@ -1013,10 +1013,10 @@ export class EditManager {
    * 1. 텍스트 편집 모드에서 포커스 + selection 있음 → 선택 범위에 인라인 주입
    *    (컨트롤러에 위임)
    * 2. 텍스트 편집 모드에서 포커스 + selection 없음 → 커서가 인라인 런 안이면
-   *    해당 런만 업데이트, 런 밖이면 paragraph 자체 스타일 수정 + 전체 캐스케이드
-   *    (컨트롤러에 위임 — 인라인 불가 필드는 항상 paragraph로 라우팅)
-   * 3. 포커스 없이 selected 상태 → **선택된 모든** paragraph / paragraph-box의
-   *    단일 paragraph에 순회 주입. lock된 대상은 스킵하고, 하나라도 성공하면 `true`.
+   *    해당 런만 업데이트, 런 밖이면 textFrame 자체 스타일 수정 + 전체 캐스케이드
+   *    (컨트롤러에 위임 — 인라인 불가 필드는 항상 textFrame로 라우팅)
+   * 3. 포커스 없이 selected 상태 → **선택된 모든** textFrame / textFrame-frame의
+   *    단일 textFrame에 순회 주입. lock된 대상은 스킵하고, 하나라도 성공하면 `true`.
    *
    * 어느 경로든 처리 후 런 맵을 정규화하고 커서/selection을 보존한다.
    *
@@ -1036,11 +1036,11 @@ export class EditManager {
       return true;
     }
 
-    // 포커스 없이 selected 상태인 paragraph / paragraph-box 경로 — 다중 선택 지원
-    const targets = this._resolveSelectedParagraphTargets();
+    // 포커스 없이 selected 상태인 textFrame / textFrame-frame 경로 — 다중 선택 지원
+    const targets = this._resolveSelectedTextFrameTargets();
     let succeeded = false;
     for (const target of targets) {
-      if (this._applyParagraphLevelStyle(target, textPatch, paragraphPatch)) {
+      if (this._applyTextFrameLevelStyle(target, textPatch, paragraphPatch)) {
         succeeded = true;
       }
     }
@@ -1053,7 +1053,7 @@ export class EditManager {
    *
    * anchor 프레임(포커스 컨트롤러)은 `_applyTextStyle`이 이미 paragraphPatch를
    * 적용했으므로 이중 적용 금지다 — 이 메서드는 selection이 교차할 때
-   * **anchor 프레임을 제외한 나머지 프레임**에만 `_applyParagraphLevelStyle`을
+   * **anchor 프레임을 제외한 나머지 프레임**에만 `_applyTextFrameLevelStyle`을
    * 수행한다. 문단 전용 필드(indent 포함)는 모두 ParagraphStyle 소속으로
    * paragraphPatch에 담겨 오므로 patch 합병이 없다. 인라인 가능 필드는
    * selection 경로의 의미("그 영역에만 적용")를 유지하기 위해 전파하지 않는다.
@@ -1074,26 +1074,26 @@ export class EditManager {
     const { start, end } = selection.normalized();
     if (start.textOffset >= end.textOffset) return;
 
-    const paragraph = (controller as unknown as { _paragraph: LayoutParagraphElement })._paragraph;
-    const threadId = findThreadByParagraphId(this._threadEngine, paragraph.id ?? '');
+    const textFrame = (controller as unknown as { _textFrame: LayoutTextFrameElement })._textFrame;
+    const threadId = findThreadByTextFrameId(this._storyEngine, textFrame.id ?? '');
     if (!threadId) return;
-    const engine = this._threadEngine;
-    const thread = (engine?.data.threads ?? []).find(t => t.id === threadId);
-    const frameIds = thread?.paragraphIds ?? [];
+    const engine = this._storyEngine;
+    const thread = (engine?.data.stories ?? []).find(t => t.id === threadId);
+    const textFrameIds = thread?.textFrameIds ?? [];
 
-    for (const frameId of frameIds) {
-      if (frameId === paragraph.id) continue;
-      const coverage = this._threadFrameCoverage(frameId);
-      const clipped = clipRangeToFrame(coverage, start.textOffset, end.textOffset);
+    for (const textFrameId of textFrameIds) {
+      if (textFrameId === textFrame.id) continue;
+      const coverage = this._threadtextFrameCoverage(textFrameId);
+      const clipped = clipRangeTotextFrame(coverage, start.textOffset, end.textOffset);
       if (!clipped) continue;
-      const el = this._pageEl.querySelector('#' + CSS.escape(frameId));
-      if (!(el instanceof LayoutParagraphElement)) continue;
+      const el = this._pageEl.querySelector('#' + CSS.escape(textFrameId));
+      if (!(el instanceof LayoutTextFrameElement)) continue;
       // 문단 전용 필드(textPatch의 비인라인 필드)는 없다 — indent를 포함한 문단
       // 전용 필드는 ParagraphStyle 소속으로 paragraphPatch에 직접 전달되므로
       // 타입 캐스팅 합병 없이 paragraphPatch만 전파한다 (구 indent
       // paragraphStyle 오주입 결함의 근원인 textPatch→ParagraphStyle 캐스팅 제거).
       if (Object.keys(paragraphPatch).length === 0) continue;
-      this._applyParagraphLevelStyle(el, {}, paragraphPatch);
+      this._applyTextFrameLevelStyle(el, {}, paragraphPatch);
       el.markStructureChangedAndRender();
     }
     this._scheduleThreadMaskSync();
@@ -1140,22 +1140,22 @@ export class EditManager {
   }
 
   /**
-   * 레이아웃 선택 상태에서 스타일 주입 대상 paragraph 목록을 수집한다.
+   * 레이아웃 선택 상태에서 스타일 주입 대상 textFrame 목록을 수집한다.
    *
-   * selected 요소가 paragraph이면 그대로, content-type='paragraph' box면
-   * 그 box의 contentElement(단일 paragraph)를 대상에 추가한다. 복수 선택이면
+   * selected 요소가 textFrame이면 그대로, content-type='text-frame' frame면
+   * 그 frame의 contentElement(단일 textFrame)를 대상에 추가한다. 복수 선택이면
    * 모든 selected 요소가 대상이 된다. lock 등 접근 불가 대상은 이 단계에서 제외한다.
    */
-  private _resolveSelectedParagraphTargets(): LayoutParagraphElement[] {
-    const targets: LayoutParagraphElement[] = [];
+  private _resolveSelectedTextFrameTargets(): LayoutTextFrameElement[] {
+    const targets: LayoutTextFrameElement[] = [];
     for (const el of this._selectedLayouts) {
-      if (el instanceof LayoutParagraphElement) {
-        if (this._paragraphEditableForStyleInjection(el)) targets.push(el);
+      if (el instanceof LayoutTextFrameElement) {
+        if (this._textFrameEditableForStyleInjection(el)) targets.push(el);
         continue;
       }
-      if (el instanceof LayoutBoxElement && el.contentType === 'paragraph') {
+      if (el instanceof LayoutFrameElement && el.contentType === 'text-frame') {
         const content = el.contentElement;
-        if (content instanceof LayoutParagraphElement && this._paragraphEditableForStyleInjection(content)) {
+        if (content instanceof LayoutTextFrameElement && this._textFrameEditableForStyleInjection(content)) {
           targets.push(content);
         }
       }
@@ -1164,30 +1164,30 @@ export class EditManager {
   }
 
   /**
-   * 스타일 주입 대상 paragraph가 편집 가능한지 판정한다.
-   * lock 등 편집 제한을 `isParagraphEditable`로 재사용한다.
+   * 스타일 주입 대상 textFrame가 편집 가능한지 판정한다.
+   * lock 등 편집 제한을 `isTextFrameEditable`로 재사용한다.
    */
-  private _paragraphEditableForStyleInjection(paragraph: LayoutParagraphElement): boolean {
+  private _textFrameEditableForStyleInjection(textFrame: LayoutTextFrameElement): boolean {
     if (this.textEditMode) {
-      return this.isParagraphEditable(paragraph);
+      return this.isTextFrameEditable(textFrame);
     }
-    const parentBox = paragraph.parentElement instanceof LayoutBoxElement ? paragraph.parentElement : null;
-    return !parentBox || !this._isBoxOrAncestorLocked(parentBox);
+    const parentFrame = textFrame.parentElement instanceof LayoutFrameElement ? textFrame.parentElement : null;
+    return !parentFrame || !this._isFrameOrAncestorLocked(parentFrame);
   }
 
   /**
-   * paragraph 자체 스타일에 부분 업데이트를 적용하고, 명시 주입 필드를
+   * textFrame 자체 스타일에 부분 업데이트를 적용하고, 명시 주입 필드를
    * 내부 모든 인라인 런에 캐스케이드한 뒤 런 맵을 정규화한다.
    *
    * 컨트롤러가 없는(포커스 없는) selected 상태에서 동작하므로 런 맵은
    * `inlineToPlain(model.textContent)`에서 직접 추출한다.
    */
-  private _applyParagraphLevelStyle(
-    paragraph: LayoutParagraphElement,
+  private _applyTextFrameLevelStyle(
+    textFrame: LayoutTextFrameElement,
     textPatch: Partial<TextStyle>,
     paragraphPatch: Partial<ParagraphStyle>,
   ): boolean {
-    const model = paragraph.model;
+    const model = textFrame.model;
     if (!model) return false;
 
     // 상속 회귀(inherit revert): patch 값이 inheritStyle과 동일하면 오버라이드를
@@ -1197,7 +1197,7 @@ export class EditManager {
       textPatch as Record<string, unknown>,
       inheritStyle,
     ) as Partial<TextStyle>;
-    const resolvedParagraphPatch = resolvePatchAgainstInherit(
+    const resolvedTextFramePatch = resolvePatchAgainstInherit(
       paragraphPatch as Record<string, unknown>,
       inheritStyle,
     ) as Partial<ParagraphStyle>;
@@ -1205,7 +1205,7 @@ export class EditManager {
     const INLINE_FIELDS = TEXT_INLINE_STYLE_FIELDS;
     const PARAGRAPH_FIELDS = ["lineGap", "lineGapMode", "indent", "textAlign", "verticalAlign", "hangingPunctuation", "wordWrap"] as const;
     const revertTextFields: string[] = [];
-    const revertParagraphFields: string[] = [];
+    const revertTextFrameFields: string[] = [];
     for (const field of INLINE_FIELDS) {
       // '명시적으로 undefined를 전달한' 필드만 오버라이드 제거 대상이다.
       // Partial 객체의 미정의 필드도 undefined이므로 hasOwnProperty로 구분하지 않으면
@@ -1219,38 +1219,38 @@ export class EditManager {
     for (const field of PARAGRAPH_FIELDS) {
       // ParagraphStyle 필드도 동일한 상속 회귀 감지를 적용한다.
       // patch 값이 inheritStyle과 동일하거나 명시적으로 undefined이면
-      // paragraph.paragraphStyle의 해당 필드 override를 제거해야 한다.
+      // textFrame.paragraphStyle의 해당 필드 override를 제거해야 한다.
       const isExplicitlyPassed = Object.prototype.hasOwnProperty.call(paragraphPatch, field);
       if (!isExplicitlyPassed) continue;
       if (paragraphPatch[field] === undefined || paragraphPatch[field] === inheritStyle?.[field]) {
-        revertParagraphFields.push(field);
+        revertTextFrameFields.push(field);
       }
     }
 
     // DOM element의 textStyle/paragraphStyle setter를 사용한다 — 엔진 우선 단일 소스.
-    // model.textStyle(엔진)을 직접 고치면 직후의 paragraph.layout()이
+    // model.textStyle(엔진)을 직접 고치면 직후의 textFrame.layout()이
     // DOM element의 _textStyle(갱신 전 값)로 엔진을 되돌려 덮어쓴다.
     // element setter는 DOM 필드 갱신 + layout() + scheduleRender()를 수행한다.
     //
     // 상속 회귀 필드가 있으면 resolvePatchAgainstInherit이 해당 필드를 제거하므로
-    // resolvedTextPatch/resolvedParagraphPatch가 빈 객체가 될 수 있다.
-    // 그 경우에도 paragraph.textStyle/paragraphStyle에서 기존 override를
+    // resolvedTextPatch/resolvedTextFramePatch가 빈 객체가 될 수 있다.
+    // 그 경우에도 textFrame.textStyle/paragraphStyle에서 기존 override를
     // 제거해야 하므로, revert 필드가 있으면 항상 setter를 호출한다.
     const needsTextStyleUpdate = Object.keys(resolvedTextPatch).length > 0 || revertTextFields.length > 0;
-    const needsParagraphStyleUpdate = Object.keys(resolvedParagraphPatch).length > 0 || revertParagraphFields.length > 0;
+    const needsParagraphStyleUpdate = Object.keys(resolvedTextFramePatch).length > 0 || revertTextFrameFields.length > 0;
     if (needsTextStyleUpdate) {
-      const nextTextStyle: Partial<TextStyle> = { ...paragraph.textStyle, ...resolvedTextPatch };
+      const nextTextStyle: Partial<TextStyle> = { ...textFrame.textStyle, ...resolvedTextPatch };
       for (const field of revertTextFields) {
         delete (nextTextStyle as Record<string, unknown>)[field];
       }
-      paragraph.textStyle = nextTextStyle as TextStyle;
+      textFrame.textStyle = nextTextStyle as TextStyle;
     }
     if (needsParagraphStyleUpdate) {
-      const nextParagraphStyle: Partial<ParagraphStyle> = { ...paragraph.paragraphStyle, ...resolvedParagraphPatch };
-      for (const field of revertParagraphFields) {
+      const nextParagraphStyle: Partial<ParagraphStyle> = { ...textFrame.paragraphStyle, ...resolvedTextFramePatch };
+      for (const field of revertTextFrameFields) {
         delete (nextParagraphStyle as Record<string, unknown>)[field];
       }
-      paragraph.paragraphStyle = nextParagraphStyle as ParagraphStyle;
+      textFrame.paragraphStyle = nextParagraphStyle as ParagraphStyle;
     }
 
     // 상속 회귀로 제거할 인라인 필드가 있으면 전체 런 맵에서 제거한다
@@ -1286,7 +1286,7 @@ export class EditManager {
     model.textContent = plainToInline(inlineToPlain(model.textContent).text, normalized);
     // textContent setter가 _dirty만 설정하므로, 이벤트를 받는 쪽이
     // extractData/printPostData를 읽기 전에 커밋(layoutText)이 반드시 선행해야 한다.
-    paragraph.flushRender();
+    textFrame.flushRender();
     return true;
   }
 
@@ -1313,40 +1313,40 @@ export class EditManager {
    *   커서 위치는 `selection.focus.textOffset`으로 설정된다.
    * @returns 포커스 설정 성공 여부
    */
-  focusParagraph(
-    target: LayoutParagraphElement | string,
+  focusTextFrame(
+    target: LayoutTextFrameElement | string,
     options?: { cursorOffset?: number; selection?: SelectionRange },
   ): boolean {
     if (!this._textEditMode) return false;
-    let paragraph: LayoutParagraphElement | null;
+    let textFrame: LayoutTextFrameElement | null;
 
     if (typeof target === 'string') {
       const element = this._pageEl.querySelector('#' + CSS.escape(target));
-      paragraph = element instanceof LayoutParagraphElement
+      textFrame = element instanceof LayoutTextFrameElement
         ? element
         : null;
     } else {
-      paragraph = target;
+      textFrame = target;
     }
 
-    if (!paragraph) return false;
+    if (!textFrame) return false;
 
-    if (!paragraph.editableText) {
-      paragraph.editableText = true;
+    if (!textFrame.editableText) {
+      textFrame.editableText = true;
     }
 
-    let controller = this._findControllerByParagraph(paragraph);
+    let controller = this._findControllerByTextFrame(textFrame);
     if (!controller) {
       // 컨트롤러 인덱스(Set)에 없어도 문단에 실제 연결된 컨트롤러가 있으면
       // 그것을 소유한다 — destroy/재생성은 편집 세션(IME 조합·pending 스타일·
       // 커서)을 파괴하고 네이티브 blur를 유발한다 (실측: 미포커스 문단 빠른
       // dblclick에서 focused 소실 — 인덱스 누락 판정이 이 경로를 탔다).
-      controller = paragraph.editController;
+      controller = textFrame.editController;
     }
     if (!controller) {
-      paragraph.editableText = false;
-      paragraph.editableText = true;
-      controller = this._findControllerByParagraph(paragraph);
+      textFrame.editableText = false;
+      textFrame.editableText = true;
+      controller = this._findControllerByTextFrame(textFrame);
     }
     if (!controller) return false;
 
@@ -1364,9 +1364,9 @@ export class EditManager {
   /**
    * 단락 요소에 해당하는 편집 컨트롤러를 찾는다.
    */
-  private _findControllerByParagraph(paragraph: LayoutParagraphElement): TextEditController | null {
+  private _findControllerByTextFrame(textFrame: LayoutTextFrameElement): TextEditController | null {
     for (const controller of this._controllers) {
-      if ((controller as unknown as { _paragraph: LayoutParagraphElement })._paragraph === paragraph) {
+      if ((controller as unknown as { _textFrame: LayoutTextFrameElement })._textFrame === textFrame) {
         return controller;
       }
     }
@@ -1384,7 +1384,7 @@ export class EditManager {
    * @param target - 포커스를 해제할 단락 요소, 단락 요소의 ID, 또는 생략
    * @returns 포커스 해제 성공 여부. 포커스된 단락이 없으면 `false`.
    */
-  blurParagraph(target?: LayoutParagraphElement | string): boolean {
+  blurTextFrame(target?: LayoutTextFrameElement | string): boolean {
     if (!this._focusedController) return false;
 
     if (target === undefined) {
@@ -1392,21 +1392,21 @@ export class EditManager {
       return true;
     }
 
-    let paragraph: LayoutParagraphElement | null;
+    let textFrame: LayoutTextFrameElement | null;
 
     if (typeof target === 'string') {
       const element = this._pageEl.querySelector('#' + CSS.escape(target));
-      paragraph = element instanceof LayoutParagraphElement
+      textFrame = element instanceof LayoutTextFrameElement
         ? element
         : null;
     } else {
-      paragraph = target;
+      textFrame = target;
     }
 
-    if (!paragraph) return false;
+    if (!textFrame) return false;
 
-    const currentParagraph = this._focusedController['_paragraph'] as LayoutParagraphElement;
-    if (currentParagraph !== paragraph) return false;
+    const currentTextFrame = this._focusedController['_textFrame'] as LayoutTextFrameElement;
+    if (currentTextFrame !== textFrame) return false;
 
     (this._focusedController as unknown as { _blurInternal(): void })._blurInternal();
     return true;
@@ -1414,12 +1414,12 @@ export class EditManager {
 
   /**
    * 스레드 프레임의 story 절대 오프셋 커버리지.
-   * `edit-manager-introspect.ts`의 `threadFrameCoverage` 모듈 함수에 위임한다.
+   * `edit-manager-introspect.ts`의 `threadtextFrameCoverage` 모듈 함수에 위임한다.
    */
-  private _threadFrameCoverage(
-    frameId: string,
+  private _threadtextFrameCoverage(
+    textFrameId: string,
   ): { start: number; end: number } | null {
-    return threadFrameCoverage(this._threadEngine, frameId);
+    return threadtextFrameCoverage(this._storyEngine, textFrameId);
   }
 
   /**
@@ -1441,20 +1441,20 @@ export class EditManager {
    *   경계점에서의 소유 프레임 판정에만 사용된다.
    * @returns 포커스를 이관했으면 true (이관 없이 현재 프레임 유지면 false)
    */
-  transferCursorToOwningThreadFrame(
+  transferCursorToOwningThreadtextFrame(
     storyOffset: number,
     approachDirection: 'left' | 'right' | null = null,
   ): boolean {
-    const current = this.focusedParagraph;
-    const engine = this._threadEngine;
+    const current = this.focusedTextFrame;
+    const engine = this._storyEngine;
     if (!engine || !current) return false;
 
-    const threads = engine.data.threads ?? [];
-    const owner = threads.find(t =>
-      (t.paragraphIds ?? []).some(id => id === current.id));
+    const stories = engine.data.stories ?? [];
+    const owner = stories.find(t =>
+      (t.textFrameIds ?? []).some(id => id === current.id));
     if (!owner) return false;
-    const frameIds = owner.paragraphIds ?? [];
-    const currentIdx = frameIds.indexOf(current.id);
+    const textFrameIds = owner.textFrameIds ?? [];
+    const currentIdx = textFrameIds.indexOf(current.id);
     if (currentIdx < 0) return false;
 
     // 현재 프레임이 소유하면 이관 없음 — 경계점에서는 방향이 소유를 결정한다.
@@ -1464,12 +1464,12 @@ export class EditManager {
     // 이전 프레임으로 편입, 오른쪽/아래 이동은 end 경계점에서 다음 프레임으로
     // 편입한다 (실측 결함: end 경계점 분기 부재로 ArrowDown@tail이 "소유" 판정으로
     // early return해 다음 프레임으로 이관되지 않았다).
-    const own = this._threadFrameCoverage(current.id);
+    const own = this._threadtextFrameCoverage(current.id);
     const atBoundaryStart = own !== null && storyOffset === own.start;
     const atBoundaryEnd = own !== null && storyOffset === own.end;
     if (own && storyOffset >= own.start && storyOffset <= own.end) {
       const hasLeftClaim = atBoundaryStart && approachDirection === 'left' && currentIdx > 0;
-      const hasRightClaim = atBoundaryEnd && approachDirection === 'right' && currentIdx < frameIds.length - 1;
+      const hasRightClaim = atBoundaryEnd && approachDirection === 'right' && currentIdx < textFrameIds.length - 1;
       if (!hasLeftClaim && !hasRightClaim) {
         return false;
       }
@@ -1480,17 +1480,17 @@ export class EditManager {
     let targetOffset = storyOffset;
     if (atBoundaryStart && approachDirection === 'left' && currentIdx > 0) {
       // 경계점 왼쪽 편입: 이전 프레임의 끝(= 현재 start)으로
-      targetId = frameIds[currentIdx - 1];
+      targetId = textFrameIds[currentIdx - 1];
       targetOffset = storyOffset;
-    } else if (atBoundaryEnd && approachDirection === 'right' && currentIdx < frameIds.length - 1) {
+    } else if (atBoundaryEnd && approachDirection === 'right' && currentIdx < textFrameIds.length - 1) {
       // 경계점 오른쪽 편입: 다음 프레임의 시작(= 현재 end)으로.
       // 커서는 다음 프레임의 첫 글자 앞에 놓인다 — ArrowDown@tail의 자연스러운
       // 착지점이며, ArrowRight@tail과 동일한 오프셋 시맨틱(경계 공유 지점)이다.
-      targetId = frameIds[currentIdx + 1];
+      targetId = textFrameIds[currentIdx + 1];
       targetOffset = storyOffset;
     } else {
-      for (const id of frameIds) {
-        const cov = this._threadFrameCoverage(id);
+      for (const id of textFrameIds) {
+        const cov = this._threadtextFrameCoverage(id);
         if (!cov) continue;
         if (storyOffset >= cov.start && storyOffset <= cov.end) {
           if (id === current.id) return false;
@@ -1502,24 +1502,24 @@ export class EditManager {
     }
     if (targetId === null) {
       // 커버 프레임 없음 — story 앞/뒤 클램프
-      const first = this._threadFrameCoverage(frameIds[0]);
-      const last = this._threadFrameCoverage(frameIds[frameIds.length - 1]);
+      const first = this._threadtextFrameCoverage(textFrameIds[0]);
+      const last = this._threadtextFrameCoverage(textFrameIds[textFrameIds.length - 1]);
       if (storyOffset <= (first?.start ?? 0)) {
-        targetId = frameIds[0];
+        targetId = textFrameIds[0];
         targetOffset = first?.start ?? 0;
       } else if (last) {
-        targetId = frameIds[frameIds.length - 1];
+        targetId = textFrameIds[textFrameIds.length - 1];
         targetOffset = last.end;
       }
     }
     if (targetId === null || targetId === current.id) return false;
 
     const targetEl = this._pageEl.querySelector('#' + CSS.escape(targetId));
-    if (!(targetEl instanceof LayoutParagraphElement)) return false;
+    if (!(targetEl instanceof LayoutTextFrameElement)) return false;
     if (!targetEl.editableText) {
       targetEl.editableText = true;
     }
-    this.focusParagraph(targetEl, { cursorOffset: targetOffset });
+    this.focusTextFrame(targetEl, { cursorOffset: targetOffset });
     return true;
   }
 
@@ -1527,7 +1527,7 @@ export class EditManager {
    * Shift+Arrow 선택 확장의 프레임 경계 이관 — anchor를 story 절대로
    * 보존한 채 focus 오프셋의 소유 프레임으로 포커스를 옮긴다.
    *
-   * `transferCursorToOwningThreadFrame`과 소유 판정(경계점 방향 소유)을
+   * `transferCursorToOwningThreadtextFrame`과 소유 판정(경계점 방향 소유)을
    * 공유하지만, 커서 이관과 달리 **selection을 유지·확장**한다 — 이관 전
    * 컨트롤러의 selection anchor(없으면 현재 offset)를 취득해 대상 프레임
    * 컨트롤러에 `SelectionRange.fromOffsets(anchor, storyOffset)`로
@@ -1551,23 +1551,23 @@ export class EditManager {
    * @example
    * ```ts
    * // frame1 끝(coverage end)에서 Shift+ArrowRight — 다음 프레임 시작으로 확장
-   * manager.transferSelectionToOwningThreadFrame(cov1.end + 1, 'right');
+   * manager.transferSelectionToOwningThreadtextFrame(cov1.end + 1, 'right');
    * ```
    */
-  transferSelectionToOwningThreadFrame(
+  transferSelectionToOwningThreadtextFrame(
     storyOffset: number,
     approachDirection: 'left' | 'right' | 'up' | 'down',
   ): boolean {
-    const current = this.focusedParagraph;
-    const engine = this._threadEngine;
+    const current = this.focusedTextFrame;
+    const engine = this._storyEngine;
     if (!engine || !current) return false;
 
-    const threads = engine.data.threads ?? [];
-    const owner = threads.find(t =>
-      (t.paragraphIds ?? []).some(id => id === current.id));
+    const stories = engine.data.stories ?? [];
+    const owner = stories.find(t =>
+      (t.textFrameIds ?? []).some(id => id === current.id));
     if (!owner) return false;
-    const frameIds = owner.paragraphIds ?? [];
-    const currentIdx = frameIds.indexOf(current.id);
+    const textFrameIds = owner.textFrameIds ?? [];
+    const currentIdx = textFrameIds.indexOf(current.id);
     if (currentIdx < 0) return false;
 
     const direction: 'left' | 'right' = approachDirection === 'left' || approachDirection === 'up'
@@ -1578,10 +1578,10 @@ export class EditManager {
     // 컨트롤러 내부 경로(`_extendSelection`)가 소유한다. 이 함수는 coverage
     // 밖 목표만 이관한다. 경계 공유 오프셋은 방향 소유 판정과 동일하게
     // 밖 목표로 취급한다 (left → 이전 프레임, right → 다음 프레임).
-    const own = this._threadFrameCoverage(current.id);
+    const own = this._threadtextFrameCoverage(current.id);
     if (own && storyOffset > own.start && storyOffset < own.end) return false;
     if (own && storyOffset === own.start && direction === 'right' && currentIdx > 0) return false;
-    if (own && storyOffset === own.end && direction === 'left' && currentIdx < frameIds.length - 1) return false;
+    if (own && storyOffset === own.end && direction === 'left' && currentIdx < textFrameIds.length - 1) return false;
 
     // anchor 취득 — 이관 대상 판정에 실패해도 컨트롤러를 건드리지 않는다.
     const focusedController = this._focusedController;
@@ -1593,13 +1593,13 @@ export class EditManager {
     // anchor + storyOffset으로 재구성된다.
     let targetId: string | null = null;
     if (direction === 'left' && currentIdx > 0 && own !== null && storyOffset < own.start) {
-      targetId = frameIds[currentIdx - 1];
-    } else if (direction === 'right' && currentIdx < frameIds.length - 1 && own !== null && storyOffset > own.end) {
-      targetId = frameIds[currentIdx + 1];
+      targetId = textFrameIds[currentIdx - 1];
+    } else if (direction === 'right' && currentIdx < textFrameIds.length - 1 && own !== null && storyOffset > own.end) {
+      targetId = textFrameIds[currentIdx + 1];
     } else {
-      for (const id of frameIds) {
+      for (const id of textFrameIds) {
         if (id === current.id) continue;
-        const cov = this._threadFrameCoverage(id);
+        const cov = this._threadtextFrameCoverage(id);
         if (cov && storyOffset >= cov.start && storyOffset <= cov.end) {
           targetId = id;
           break;
@@ -1609,7 +1609,7 @@ export class EditManager {
     if (targetId === null || targetId === current.id) return false;
 
     // overset 클램프 — 목표가 체인 합집합 밖이면 가장자리로 끌어당긴다.
-    const chainCovs = frameIds.map(id => this._threadFrameCoverage(id));
+    const chainCovs = textFrameIds.map(id => this._threadtextFrameCoverage(id));
     const clampedOffset = clampOffsetToThreadChain(chainCovs, storyOffset);
 
     // anchor 3단 복원 — 키 반복(hold) 환경에서 이전 프레임의 keydown이
@@ -1622,16 +1622,16 @@ export class EditManager {
       ?? (focusedController as unknown as { cursorOffset: number }).cursorOffset;
 
     const targetEl = this._pageEl.querySelector('#' + CSS.escape(targetId));
-    if (!(targetEl instanceof LayoutParagraphElement)) return false;
+    if (!(targetEl instanceof LayoutTextFrameElement)) return false;
     if (!targetEl.editableText) {
       targetEl.editableText = true;
     }
-    if (!this.focusParagraph(targetEl, {
+    if (!this.focusTextFrame(targetEl, {
       cursorOffset: clampedOffset,
     })) {
       return false;
     }
-    // setSelection을 cursorOffset(=setCursor) 이후에 수행한다 — focusParagraph의
+    // setSelection을 cursorOffset(=setCursor) 이후에 수행한다 — focusTextFrame의
     // selection 옵션은 setSelection(anchor, focus)만 하고 `CursorModel.offset`을
     // 갱신하지 않는다. offset이 이전 프레임의 옛값으로 남으면 다음 Shift 키가
     // coverage 밖 목표(옛값 ± 1)를 계산해 되돌아가는 이관 루프가 생긴다.
@@ -1655,7 +1655,7 @@ export class EditManager {
    * 스레드 미발견이면 `false`. focus 오프셋의 소유 프레임을 판정해(경계는
    * 다음 프레임 우선, coverage 밖은 최근접 프레임 가장자리 클램프) 선택을
    * 적용한다 — 포커스 컨트롤러가 체인 소속이면 그대로 `setSelection`하고,
-   * 아니면 `focusParagraph(프레임요소, { selection })`로 포커스를 옮긴다.
+   * 아니면 `focusTextFrame(프레임요소, { selection })`로 포커스를 옮긴다.
    * 적용 후 타 프레임 mask를 rAF 재동기한다.
    *
    * @param threadId - 대상 스레드 id
@@ -1669,34 +1669,34 @@ export class EditManager {
    * ```
    */
   setThreadSelection(threadId: string, anchor: number, focus: number): boolean {
-    const engine = this._threadEngine;
+    const engine = this._storyEngine;
     if (!engine) return false;
-    const thread = (engine.data.threads ?? []).find(t => t.id === threadId);
+    const thread = (engine.data.stories ?? []).find(t => t.id === threadId);
     if (!thread) return false;
-    const frameIds = thread.paragraphIds ?? [];
+    const textFrameIds = thread.textFrameIds ?? [];
 
-    // 회전 박스 v1 가드 (BOX_ROTATION.md §6.2): 체인 프레임 중 하나라도 회전된
-    // 소유 박스를 두면 교차 프레임 mask/selection의 좌표 공간(getSelectionRects
+    // 회전 프레임 v1 가드 (FRAME_ROTATION.md §6.2): 체인 프레임 중 하나라도 회전된
+    // 소유 프레임를 두면 교차 프레임 mask/selection의 좌표 공간(getSelectionRects
     // 스켈레톤 rect ↔ 회전 화면)이 어긋난다 — 교차 프레임 구성을 거부하고
     // focus 소유 프레임 범위로 강등한다 (DEF-1/2/3 좌표 공간 회귀 방지).
-    const rotatedFrames = frameIds.filter((id) => {
+    const rotatedtextFrames = textFrameIds.filter((id) => {
       const el = this._pageEl.querySelector('#' + CSS.escape(id));
-      if (!(el instanceof LayoutParagraphElement)) return false;
-      return (el.closest('x-layout-box') as LayoutBoxElement | null)?.rotation !== undefined;
+      if (!(el instanceof LayoutTextFrameElement)) return false;
+      return (el.closest('x-layout-frame') as LayoutFrameElement | null)?.rotation !== undefined;
     });
-    if (rotatedFrames.length > 0) {
+    if (rotatedtextFrames.length > 0) {
       // focus 소유 프레임을 판정한 뒤 구간을 해당 프레임 coverage로 클립한다.
       let degradedOwner: string | null = null;
-      for (const id of frameIds) {
-        const cov = this._threadFrameCoverage(id);
+      for (const id of textFrameIds) {
+        const cov = this._threadtextFrameCoverage(id);
         if (cov && focus >= cov.start && focus < cov.end) { degradedOwner = id; break; }
       }
-      if (!degradedOwner && frameIds.length > 0) {
-        degradedOwner = focus <= (this._threadFrameCoverage(frameIds[0])?.start ?? 0)
-          ? frameIds[0]
-          : frameIds[frameIds.length - 1];
+      if (!degradedOwner && textFrameIds.length > 0) {
+        degradedOwner = focus <= (this._threadtextFrameCoverage(textFrameIds[0])?.start ?? 0)
+          ? textFrameIds[0]
+          : textFrameIds[textFrameIds.length - 1];
       }
-      const cov = degradedOwner ? this._threadFrameCoverage(degradedOwner) : null;
+      const cov = degradedOwner ? this._threadtextFrameCoverage(degradedOwner) : null;
       if (!cov) return false;
       const clampedAnchor = Math.max(cov.start, Math.min(anchor, cov.end));
       const clampedFocus = Math.max(cov.start, Math.min(focus, cov.end));
@@ -1708,38 +1708,38 @@ export class EditManager {
     // focus 오프셋 소유 프레임 판정: 경계 오프셋은 다음 프레임 우선(이전
     // 프레임 cov.end == 다음 cov.start). coverage 밖은 최근접 프레임으로
     // 소유 프레임만 결정한다 — selection은 요청 anchor/focus 그대로 적용되고
-    // mask 클립(`clipRangeToFrame`)이 구간을 절단한다.
-    let ownerFrameId: string | null = null;
-    for (const id of frameIds) {
-      const cov = this._threadFrameCoverage(id);
+    // mask 클립(`clipRangeTotextFrame`)이 구간을 절단한다.
+    let ownertextFrameId: string | null = null;
+    for (const id of textFrameIds) {
+      const cov = this._threadtextFrameCoverage(id);
       if (cov && focus >= cov.start && focus < cov.end) {
-        ownerFrameId = id;
+        ownertextFrameId = id;
         break;
       }
     }
-    if (ownerFrameId === null) {
-      if (focus <= (this._threadFrameCoverage(frameIds[0])?.start ?? 0)) {
-        ownerFrameId = frameIds[0];
+    if (ownertextFrameId === null) {
+      if (focus <= (this._threadtextFrameCoverage(textFrameIds[0])?.start ?? 0)) {
+        ownertextFrameId = textFrameIds[0];
       } else {
-        ownerFrameId = frameIds[frameIds.length - 1];
+        ownertextFrameId = textFrameIds[textFrameIds.length - 1];
       }
     }
 
-    const ownerEl = this._pageEl.querySelector('#' + CSS.escape(ownerFrameId));
-    if (!(ownerEl instanceof LayoutParagraphElement)) return false;
+    const ownerEl = this._pageEl.querySelector('#' + CSS.escape(ownertextFrameId));
+    if (!(ownerEl instanceof LayoutTextFrameElement)) return false;
 
     const focusedController = this._focusedController;
-    const focusedParagraphId = focusedController
-      ? (focusedController as unknown as { _paragraph: LayoutParagraphElement })._paragraph.id
+    const focusedTextFrameId = focusedController
+      ? (focusedController as unknown as { _textFrame: LayoutTextFrameElement })._textFrame.id
       : undefined;
-    const focusedInChain = focusedParagraphId !== undefined && focusedParagraphId !== null
-      && frameIds.some(id => id === focusedParagraphId);
+    const focusedInChain = focusedTextFrameId !== undefined && focusedTextFrameId !== null
+      && textFrameIds.some(id => id === focusedTextFrameId);
 
     if (focusedInChain && focusedController) {
       // anchor 방향 보존 — normalized가 아니다 (역방향 드래그 보존 계약).
       focusedController.setSelection(SelectionRange.fromOffsets(anchor, focus));
     } else {
-      if (!this.focusParagraph(ownerEl, { selection: SelectionRange.fromOffsets(anchor, focus) })) {
+      if (!this.focusTextFrame(ownerEl, { selection: SelectionRange.fromOffsets(anchor, focus) })) {
         return false;
       }
     }
@@ -1759,9 +1759,9 @@ export class EditManager {
     this._threadSelection = null;
     const controller = this._focusedController;
     if (controller) {
-      const paragraph = (controller as unknown as { _paragraph: LayoutParagraphElement })._paragraph;
-      const engine = this._threadEngine;
-      if (paragraph.id && findThreadByParagraphId(engine, paragraph.id)) {
+      const textFrame = (controller as unknown as { _textFrame: LayoutTextFrameElement })._textFrame;
+      const engine = this._storyEngine;
+      if (textFrame.id && findThreadByTextFrameId(engine, textFrame.id)) {
         (controller as unknown as { _clearSelection(): void })._clearSelection();
       }
     }
@@ -1782,13 +1782,13 @@ export class EditManager {
    * @returns 스레드 교차 선택 상태. 비스레드/선택 없음이면 null.
    * @throws 없음
    */
-  get threadSelection(): ThreadSelectionState | null {
+  get threadSelection(): StorySelectionState | null {
     const controller = this._focusedController;
     if (!controller) return this._threadSelection;
     const selection = controller.selection;
     if (!selection) return null;
-    const paragraph = (controller as unknown as { _paragraph: LayoutParagraphElement })._paragraph;
-    const threadId = findThreadByParagraphId(this._threadEngine, paragraph.id ?? '');
+    const textFrame = (controller as unknown as { _textFrame: LayoutTextFrameElement })._textFrame;
+    const threadId = findThreadByTextFrameId(this._storyEngine, textFrame.id ?? '');
     if (!threadId) return null;
     return { threadId, anchor: selection.anchor.textOffset, focus: selection.focus.textOffset };
   }
@@ -1803,19 +1803,19 @@ export class EditManager {
    * @returns 히트 결과. 스레드 미발견/어떤 프레임도 히트하지 않으면 null.
    * @throws 없음
    */
-  mapPointToThreadOffset(threadId: string, clientX: number, clientY: number): ThreadFrameHit | null {
-    return mapPointToThreadFrames(this._threadEngine, threadId, this._pageEl, clientX, clientY, this._scale);
+  mapPointToThreadOffset(threadId: string, clientX: number, clientY: number): ThreadtextFrameHit | null {
+    return mapPointToThreadtextFrames(this._storyEngine, threadId, this._pageEl, clientX, clientY, this._scale);
   }
 
   /**
    * 문단 id의 소속 스레드 id를 조회한다 (컨트롤러 드래그 폴백용 공개 위임).
    *
-   * @param paragraphId - 프레임 문단 id
+   * @param textFrameId - 프레임 문단 id
    * @returns 소속 스레드 id. 비스레드/미발견이면 null.
    * @throws 없음
    */
-  findThreadIdByParagraph(paragraphId: string): string | null {
-    return findThreadByParagraphId(this._threadEngine, paragraphId);
+  findThreadIdByTextFrame(textFrameId: string): string | null {
+    return findThreadByTextFrameId(this._storyEngine, textFrameId);
   }
 
   /**
@@ -1844,7 +1844,7 @@ export class EditManager {
    * 타 프레임 mask를 현재 포커스 컨트롤러 selection에서 재동기한다.
    *
    * (a) selection 없음/비스레드 → 전 mask 제거.
-   * (b) 스레드 → 체인 각 프레임에 대해 `clipRangeToFrame(threadFrameCoverage)`
+   * (b) 스레드 → 체인 각 프레임에 대해 `clipRangeTotextFrame(threadtextFrameCoverage)`
    *     교차가 비면 해당 프레임 mask 제거, 있으면 mask 요소 확보(문단 shadow에
    *     `<x-layout-selection data-thread-selection>` append — 포커스 프레임은
    *     컨트롤러가 소유하므로 manager mask 생략) + `computeThreadSelectionMaskRects`
@@ -1861,8 +1861,8 @@ export class EditManager {
       this._threadSelection = null;
       return;
     }
-    const paragraph = (controller as unknown as { _paragraph: LayoutParagraphElement })._paragraph;
-    const threadId = findThreadByParagraphId(this._threadEngine, paragraph.id ?? '');
+    const textFrame = (controller as unknown as { _textFrame: LayoutTextFrameElement })._textFrame;
+    const threadId = findThreadByTextFrameId(this._storyEngine, textFrame.id ?? '');
     if (!threadId) {
       this._clearThreadMasks();
       this._threadSelection = null;
@@ -1873,29 +1873,29 @@ export class EditManager {
       anchor: selection.anchor.textOffset,
       focus: selection.focus.textOffset,
     };
-    const engine = this._threadEngine;
-    const thread = (engine?.data.threads ?? []).find(t => t.id === threadId);
-    const frameIds = thread?.paragraphIds ?? [];
+    const engine = this._storyEngine;
+    const thread = (engine?.data.stories ?? []).find(t => t.id === threadId);
+    const textFrameIds = thread?.textFrameIds ?? [];
     const { start, end } = selection.normalized();
     const startAbs = start.textOffset;
     const endAbs = end.textOffset;
 
-    for (const id of frameIds) {
-      if (id === paragraph.id) {
+    for (const id of textFrameIds) {
+      if (id === textFrame.id) {
         // 포커스 프레임은 컨트롤러 mask 단일 소유 — 이전 상태에서 생성된
         // manager mask(포커스 이관 전 '타 프레임'이었을 때 만들어진 것)를
         // 제거해 이중 하이라이트를 방지한다.
         this._disposeThreadMask(id);
         continue;
       }
-      const coverage = this._threadFrameCoverage(id);
-      const clipped = clipRangeToFrame(coverage, startAbs, endAbs);
+      const coverage = this._threadtextFrameCoverage(id);
+      const clipped = clipRangeTotextFrame(coverage, startAbs, endAbs);
       if (!clipped) {
         this._disposeThreadMask(id);
         continue;
       }
       const el = this._pageEl.querySelector('#' + CSS.escape(id));
-      if (!(el instanceof LayoutParagraphElement) || !el.isConnected) {
+      if (!(el instanceof LayoutTextFrameElement) || !el.isConnected) {
         this._disposeThreadMask(id);
         continue;
       }
@@ -1915,35 +1915,35 @@ export class EditManager {
    * 문단 shadow에 `<x-layout-selection data-thread-selection>`을 append하고
    * 레지스트리에 등록한다. 기존 요소가 있으면 재사용한다.
    *
-   * @param paragraph - mask를 부착할 문단 요소
-   * @param paragraphId - 레지스트리 키
+   * @param textFrame - mask를 부착할 문단 요소
+   * @param textFrameId - 레지스트리 키
    * @returns 확보된 mask 요소
    * @throws 없음
    */
-  private _acquireThreadMask(paragraph: LayoutParagraphElement, paragraphId: string): { el: LayoutSelectionElement; paragraphId: string } {
-    const existing = this._threadMasks.get(paragraphId);
+  private _acquireThreadMask(textFrame: LayoutTextFrameElement, textFrameId: string): { el: LayoutSelectionElement; textFrameId: string } {
+    const existing = this._threadMasks.get(textFrameId);
     if (existing && existing.el.isConnected) return existing;
     if (existing) existing.el.remove();
     const el = document.createElement('x-layout-selection') as LayoutSelectionElement;
     el.setAttribute('data-thread-selection', '');
-    paragraph.shadowRoot?.appendChild(el);
-    const entry = { el, paragraphId };
-    this._threadMasks.set(paragraphId, entry);
+    textFrame.shadowRoot?.appendChild(el);
+    const entry = { el, textFrameId };
+    this._threadMasks.set(textFrameId, entry);
     return entry;
   }
 
   /**
    * 프레임 문단의 manager mask 요소를 제거하고 레지스트리에서 폐기한다.
    *
-   * @param paragraphId - 레지스트리 키
+   * @param textFrameId - 레지스트리 키
    * @returns 없음
    * @throws 없음
    */
-  private _disposeThreadMask(paragraphId: string): void {
-    const entry = this._threadMasks.get(paragraphId);
+  private _disposeThreadMask(textFrameId: string): void {
+    const entry = this._threadMasks.get(textFrameId);
     if (!entry) return;
     entry.el.remove();
-    this._threadMasks.delete(paragraphId);
+    this._threadMasks.delete(textFrameId);
   }
 
   /**
@@ -1972,26 +1972,26 @@ export class EditManager {
   // ─── Text Edit Mode ───────────────────────────────────────────
 
   private _textEditMode: boolean = false;
-  private _editableTextRoles: Set<BoxRole> | null = null;
-  private _editableTextBoxIds: Set<string> | null = null;
-  private _editableParagraphIds: Set<string> | null = null;
+  private _editableTextRoles: Set<FrameRole> | null = null;
+  private _editableParentFrameIds: Set<string> | null = null;
+  private _editableTextFrameIds: Set<string> | null = null;
 
   /**
    * 텍스트 편집 모드 활성 여부.
    *
-   * `true`이면 `isParagraphEditable()` 통과 시 paragraph 편집(커서, 선택, IME 입력)이 가능하다.
-   * `false`이면 모든 paragraph가 편집 불가이며 포커스가 해제된다.
+   * `true`이면 `isTextFrameEditable()` 통과 시 textFrame 편집(커서, 선택, IME 입력)이 가능하다.
+   * `false`이면 모든 textFrame가 편집 불가이며 포커스가 해제된다.
    *
-   * 활성화 시 `editableTextRoles`/`editableTextBoxIds`/`editableParagraphIds`를
+   * 활성화 시 `editableTextRoles`/`editableParentFrameIds`/`editableTextFrameIds`를
    * 명시적으로 지정하지 않으면 lock과 `editableRootId` 제한을 제외한 모든
-   * paragraph가 편집 가능하다 (모두 허용 규칙).
+   * textFrame가 편집 가능하다 (모두 허용 규칙).
    *
    * @example
    * ```ts
    * const manager = layoutDocEl.editManager;
    * manager.setEditableTextRoles(['body', 'title']);
    * manager.textEditMode = true;
-   * // → 부모 box role이 'body' 또는 'title'인 paragraph만 편집 가능
+   * // → 부모 frame role이 'body' 또는 'title'인 textFrame만 편집 가능
    * ```
    */
   get textEditMode(): boolean { return this._textEditMode; }
@@ -2008,10 +2008,10 @@ export class EditManager {
     }
     this._textEditMode = value;
     if (!value) {
-      this._blurFocusedParagraph();
-      this._applyEditableTextToAllParagraphs();
+      this._blurFocusedTextFrame();
+      this._applyEditableTextToAllTextFrames();
     } else {
-      this._applyEditableTextToAllParagraphs();
+      this._applyEditableTextToAllTextFrames();
     }
     this._dispatchModeChange(prevMode);
   }
@@ -2019,11 +2019,11 @@ export class EditManager {
 
 
   /**
-   * 편집 허용 box role 집합 (텍스트 편집용). `null`이면 role 기반 제한 없음.
+   * 편집 허용 frame role 집합 (텍스트 편집용). `null`이면 role 기반 제한 없음.
    *
-   * paragraph의 부모 box role이 이 집합에 포함되어야 편집 가능하다.
+   * textFrame의 부모 frame role이 이 집합에 포함되어야 편집 가능하다.
    *
-   * @param roles - 허용할 BoxRole 배열. `null`이면 role 제한 해제.
+   * @param roles - 허용할 FrameRole 배열. `null`이면 role 제한 해제.
    *
    * @example
    * ```ts
@@ -2031,130 +2031,130 @@ export class EditManager {
    * manager.setEditableTextRoles(null);  // role 제한 없음
    * ```
    */
-  setEditableTextRoles(roles: BoxRole[] | null): void {
+  setEditableTextRoles(roles: FrameRole[] | null): void {
     this._editableTextRoles = roles === null ? null : new Set(roles);
-    if (this._textEditMode) this._applyEditableTextToAllParagraphs();
+    if (this._textEditMode) this._applyEditableTextToAllTextFrames();
   }
 
-  get editableTextRoles(): ReadonlySet<BoxRole> | null {
+  get editableTextRoles(): ReadonlySet<FrameRole> | null {
     return this._editableTextRoles;
   }
 
   /**
-   * 편집 허용 box id 집합 (텍스트 편집용). `null`이면 box id 기반 제한 없음.
+   * 편집 허용 frame id 집합 (텍스트 편집용). `null`이면 frame id 기반 제한 없음.
    *
-   * paragraph의 부모 box id가 이 집합에 포함되어야 편집 가능하다.
+   * textFrame의 부모 frame id가 이 집합에 포함되어야 편집 가능하다.
    *
-   * @param ids - 허용할 box id 배열. `null`이면 box id 제한 해제.
+   * @param ids - 허용할 frame id 배열. `null`이면 frame id 제한 해제.
    */
-  setEditableTextBoxIds(ids: string[] | null): void {
-    this._editableTextBoxIds = ids === null ? null : new Set(ids);
-    if (this._textEditMode) this._applyEditableTextToAllParagraphs();
+  setEditableParentFrameIds(ids: string[] | null): void {
+    this._editableParentFrameIds = ids === null ? null : new Set(ids);
+    if (this._textEditMode) this._applyEditableTextToAllTextFrames();
   }
 
-  get editableTextBoxIds(): ReadonlySet<string> | null {
-    return this._editableTextBoxIds;
+  get editableParentFrameIds(): ReadonlySet<string> | null {
+    return this._editableParentFrameIds;
   }
 
   /**
-   * 편집 허용 paragraph id 집합. `null`이면 paragraph id 기반 제한 없음.
+   * 편집 허용 textFrame id 집합. `null`이면 textFrame id 기반 제한 없음.
    *
-   * paragraph 자체의 id가 이 집합에 포함되어야 편집 가능하다.
+   * textFrame 자체의 id가 이 집합에 포함되어야 편집 가능하다.
    *
-   * @param ids - 허용할 paragraph id 배열. `null`이면 paragraph id 제한 해제.
+   * @param ids - 허용할 textFrame id 배열. `null`이면 textFrame id 제한 해제.
    */
-  setEditableParagraphIds(ids: string[] | null): void {
-    this._editableParagraphIds = ids === null ? null : new Set(ids);
-    if (this._textEditMode) this._applyEditableTextToAllParagraphs();
+  setEditableTextFrameIds(ids: string[] | null): void {
+    this._editableTextFrameIds = ids === null ? null : new Set(ids);
+    if (this._textEditMode) this._applyEditableTextToAllTextFrames();
   }
 
-  get editableParagraphIds(): ReadonlySet<string> | null {
-    return this._editableParagraphIds;
+  get editableTextFrameIds(): ReadonlySet<string> | null {
+    return this._editableTextFrameIds;
   }
 
   /**
-   * 개별 paragraph id를 텍스트 편집 허용 목록에 추가한다.
+   * 개별 textFrame id를 텍스트 편집 허용 목록에 추가한다.
    *
-   * @param id - 추가할 paragraph id
+   * @param id - 추가할 textFrame id
    */
-  addEditableParagraph(id: string): void {
-    if (this._editableParagraphIds === null) {
-      this._editableParagraphIds = new Set();
+  addEditableTextFrame(id: string): void {
+    if (this._editableTextFrameIds === null) {
+      this._editableTextFrameIds = new Set();
     }
-    this._editableParagraphIds.add(id);
-    if (this._textEditMode) this._applyEditableTextToAllParagraphs();
+    this._editableTextFrameIds.add(id);
+    if (this._textEditMode) this._applyEditableTextToAllTextFrames();
   }
 
   /**
-   * 개별 paragraph id를 텍스트 편집 허용 목록에서 제거한다.
+   * 개별 textFrame id를 텍스트 편집 허용 목록에서 제거한다.
    *
-   * @param id - 제거할 paragraph id
+   * @param id - 제거할 textFrame id
    */
-  removeEditableParagraph(id: string): void {
-    if (this._editableParagraphIds === null) return;
-    this._editableParagraphIds.delete(id);
-    if (this._textEditMode) this._applyEditableTextToAllParagraphs();
+  removeEditableTextFrame(id: string): void {
+    if (this._editableTextFrameIds === null) return;
+    this._editableTextFrameIds.delete(id);
+    if (this._textEditMode) this._applyEditableTextToAllTextFrames();
   }
 
   /**
-   * 특정 paragraph가 텍스트 편집 가능한지 판별한다.
+   * 특정 textFrame가 텍스트 편집 가능한지 판별한다.
    *
    * 판별 규칙:
    * 1. `_textEditMode`가 `true`여야 함
-   * 2. 조상 box 중 lock이 없어야 함
-   * 3. `_editableRootId`가 지정된 경우, paragraph가 Root 내부에 있어야 함
-   * 4. `_editableTextRoles`가 `null`이 아니면 부모 box의 role이 Set에 포함되어야 함
-   * 5. `_editableTextBoxIds`가 `null`이 아니면 부모 box의 id가 Set에 포함되어야 함
-   * 6. `_editableParagraphIds`가 `null`이 아니면 paragraph 자체 id가 Set에 포함되어야 함
-   * 7. 모든 필터가 `null`이면 Root 내부의 모든 paragraph 편집 가능
+   * 2. 조상 frame 중 lock이 없어야 함
+   * 3. `_editableRootId`가 지정된 경우, textFrame가 Root 내부에 있어야 함
+   * 4. `_editableTextRoles`가 `null`이 아니면 부모 frame의 role이 Set에 포함되어야 함
+   * 5. `_editableParentFrameIds`가 `null`이 아니면 부모 frame의 id가 Set에 포함되어야 함
+   * 6. `_editableTextFrameIds`가 `null`이 아니면 textFrame 자체 id가 Set에 포함되어야 함
+   * 7. 모든 필터가 `null`이면 Root 내부의 모든 textFrame 편집 가능
    *
-   * @param paragraph - 판별할 paragraph 요소
+   * @param textFrame - 판별할 textFrame 요소
    * @returns 편집 가능 여부
    */
-  isParagraphEditable(paragraph: LayoutParagraphElement): boolean {
+  isTextFrameEditable(textFrame: LayoutTextFrameElement): boolean {
     if (!this._textEditMode) return false;
-    if (this._isAncestorBoxLocked(paragraph)) return false;
-    if (!this._isWithinEditableRoot(paragraph)) return false;
+    if (this._isAncestorFrameLocked(textFrame)) return false;
+    if (!this._isWithinEditableRoot(textFrame)) return false;
 
-    const parentBox = paragraph.parentElement;
+    const parentFrame = textFrame.parentElement;
     if (this._editableTextRoles !== null) {
-      if (!parentBox || !this._editableTextRoles.has(parentBox.role)) return false;
+      if (!parentFrame || !this._editableTextRoles.has(parentFrame.role)) return false;
     }
-    if (this._editableTextBoxIds !== null) {
-      if (!parentBox || !this._editableTextBoxIds.has(parentBox.id)) return false;
+    if (this._editableParentFrameIds !== null) {
+      if (!parentFrame || !this._editableParentFrameIds.has(parentFrame.id)) return false;
     }
-    if (this._editableParagraphIds !== null) {
-      if (!this._editableParagraphIds.has(paragraph.id)) return false;
+    if (this._editableTextFrameIds !== null) {
+      if (!this._editableTextFrameIds.has(textFrame.id)) return false;
     }
     return true;
   }
 
   /**
-   * box 자체 또는 조상 box 중 lock이 설정된 것이 있는지 확인한다.
+   * frame 자체 또는 조상 frame 중 lock이 설정된 것이 있는지 확인한다.
    *
-   * @param box - 확인할 box 요소
-   * @returns lock된 box가 하나라도 있으면 `true`
+   * @param frame - 확인할 frame 요소
+   * @returns lock된 frame가 하나라도 있으면 `true`
    */
-  private _isBoxOrAncestorLocked(box: LayoutElement): boolean {
-    let current: Element | null = box;
+  private _isFrameOrAncestorLocked(frame: LayoutElement): boolean {
+    let current: Element | null = frame;
     while (current) {
-      if (current instanceof LayoutBoxElement && current.lock) return true;
+      if (current instanceof LayoutFrameElement && current.lock) return true;
       current = current.parentElement;
     }
     return false;
   }
 
   /**
-   * 요소의 조상 box 중 lock이 설정된 것이 있는지 확인한다.
-   * paragraph 등 box가 아닌 요소의 편집 가능 여부 판별에 사용된다.
+   * 요소의 조상 frame 중 lock이 설정된 것이 있는지 확인한다.
+   * textFrame 등 frame가 아닌 요소의 편집 가능 여부 판별에 사용된다.
    *
-   * @param element - 확인할 요소 (paragraph 등)
-   * @returns 조상 box 중 lock된 것이 있으면 `true`
+   * @param element - 확인할 요소 (textFrame 등)
+   * @returns 조상 frame 중 lock된 것이 있으면 `true`
    */
-  private _isAncestorBoxLocked(element: Element): boolean {
+  private _isAncestorFrameLocked(element: Element): boolean {
     let current: Element | null = element.parentElement;
     while (current) {
-      if (current instanceof LayoutBoxElement && current.lock) return true;
+      if (current instanceof LayoutFrameElement && current.lock) return true;
       current = current.parentElement;
     }
     return false;
@@ -2163,50 +2163,50 @@ export class EditManager {
   /**
    * 현재 포커스된 단락의 포커스를 해제한다.
    */
-  private _blurFocusedParagraph(): void {
+  private _blurFocusedTextFrame(): void {
     if (this._focusedController) {
       (this._focusedController as unknown as { _blurInternal(): void })._blurInternal();
     }
   }
 
   /**
-   * 현재 포커스된 단락의 부모 box를 반환한다.
-   * 포커스된 단락이 없으면 `_lastFocusedBox`를 폴백으로 사용한다.
+   * 현재 포커스된 단락의 부모 frame를 반환한다.
+   * 포커스된 단락이 없으면 `_lastFocusedFrame`를 폴백으로 사용한다.
    * 둘 다 없으면 `null`을 반환한다.
    *
-   * @returns 포커스된 단락의 부모 box, 폴백 box, 또는 `null`
+   * @returns 포커스된 단락의 부모 frame, 폴백 frame, 또는 `null`
    */
-  private _getFocusedParentBox(): LayoutBoxElement | null {
-    const focusedParagraph = this._focusedController?.['_paragraph'] as LayoutParagraphElement | undefined;
-    const focusedParentBox = focusedParagraph?.parentElement;
-    return (focusedParentBox instanceof LayoutBoxElement ? focusedParentBox : null)
-      ?? this._lastFocusedBox;
+  private _getFocusedParentFrame(): LayoutFrameElement | null {
+    const focusedTextFrame = this._focusedController?.['_textFrame'] as LayoutTextFrameElement | undefined;
+    const focusedParentFrame = focusedTextFrame?.parentElement;
+    return (focusedParentFrame instanceof LayoutFrameElement ? focusedParentFrame : null)
+      ?? this._lastFocusedFrame;
   }
 
   /**
-   * 텍스트 편집 포커스가 들어온 paragraph의 부모 box를 레이아웃 선택한다.
-   * 기존 선택은 모두 해제하고 부모 box만 단일 선택으로 설정한다.
-   * 텍스트 편집 모드는 단일 paragraph 포커스만 허용하므로 멀티선택을 허용하지 않는다.
+   * 텍스트 편집 포커스가 들어온 textFrame의 부모 frame를 레이아웃 선택한다.
+   * 기존 선택은 모두 해제하고 부모 frame만 단일 선택으로 설정한다.
+   * 텍스트 편집 모드는 단일 textFrame 포커스만 허용하므로 멀티선택을 허용하지 않는다.
    *
-   * @param paragraph - 포커스를 얻은 단락. null이면 아무 일도 하지 않는다.
+   * @param textFrame - 포커스를 얻은 단락. null이면 아무 일도 하지 않는다.
    */
-  private _selectBoxForParagraph(paragraph: LayoutParagraphElement | null): void {
-    if (!paragraph) return;
-    const parentBox = paragraph.parentElement;
-    if (!(parentBox instanceof LayoutBoxElement)) return;
+  private _selectFrameForTextFrame(textFrame: LayoutTextFrameElement | null): void {
+    if (!textFrame) return;
+    const parentFrame = textFrame.parentElement;
+    if (!(parentFrame instanceof LayoutFrameElement)) return;
 
     const previousLayouts = [...this._selectedLayouts];
-    const isAlreadySelected = this._selectedLayouts.length === 1 && this._selectedLayouts[0] === parentBox;
+    const isAlreadySelected = this._selectedLayouts.length === 1 && this._selectedLayouts[0] === parentFrame;
 
     if (!isAlreadySelected) {
       for (const prev of this._selectedLayouts) {
         prev.removeAttribute('selected');
         prev.removeAttribute('text-focused');
       }
-      this._selectedLayouts = [parentBox];
-      parentBox.setAttribute('selected', '');
+      this._selectedLayouts = [parentFrame];
+      parentFrame.setAttribute('selected', '');
     }
-    parentBox.setAttribute('text-focused', '');
+    parentFrame.setAttribute('text-focused', '');
     this._dispatchLayoutSelection(previousLayouts);
   }
 
@@ -2214,31 +2214,31 @@ export class EditManager {
    * 텍스트 편집 포커스가 해제되어도 레이아웃 선택은 유지된다.
    * 단, `text-focused` 속성은 제거하여 라벨이 다시 표시되도록 한다.
    *
-   * @param paragraph - 포커스를 잃은 단락. null이면 아무 일도 하지 않는다.
+   * @param textFrame - 포커스를 잃은 단락. null이면 아무 일도 하지 않는다.
    */
-  private _clearBoxSelectionForParagraph(paragraph: LayoutParagraphElement | null): void {
-    if (!paragraph) return;
-    const parentBox = paragraph.parentElement;
-    if (parentBox instanceof LayoutBoxElement) {
-      parentBox.removeAttribute('text-focused');
+  private _clearFrameSelectionForTextFrame(textFrame: LayoutTextFrameElement | null): void {
+    if (!textFrame) return;
+    const parentFrame = textFrame.parentElement;
+    if (parentFrame instanceof LayoutFrameElement) {
+      parentFrame.removeAttribute('text-focused');
     }
   }
 
   /**
    * 텍스트 편집 모드 진입 시 멀티 선택을 단일 선택으로 줄인다.
    *
-   * 선택된 항목 중 `contentType === 'paragraph'`인 box가 있으면
+   * 선택된 항목 중 `contentType === 'text-frame'`인 frame가 있으면
    * 그중 DOM 순서상 가장 위에 있는 항목만 남기고 모두 선택 해제한다.
    * 그렇지 않으면 가장 위에 있는 항목만 남기고 모두 선택 해제한다.
    */
   private _reduceSelectionToSingleForTextMode(): void {
     if (this._selectedLayouts.length === 0) return;
 
-    const paragraphBoxes = this._selectedLayouts.filter(
-      (el): el is LayoutBoxElement => el instanceof LayoutBoxElement && el.contentType === 'paragraph'
+    const textFrameFramees = this._selectedLayouts.filter(
+      (el): el is LayoutFrameElement => el instanceof LayoutFrameElement && el.contentType === 'text-frame'
     );
 
-    const target = paragraphBoxes.length > 0 ? paragraphBoxes[0] : this._selectedLayouts[0];
+    const target = textFrameFramees.length > 0 ? textFrameFramees[0] : this._selectedLayouts[0];
     if (!target) return;
 
     if (this._selectedLayouts.length > 1) {
@@ -2253,24 +2253,24 @@ export class EditManager {
       this._dispatchLayoutSelection(previousLayouts);
     }
 
-    if (target instanceof LayoutBoxElement) {
-      const paragraph = target.querySelector('x-layout-paragraph');
-      if (paragraph instanceof LayoutParagraphElement) {
-        this.focusParagraph(paragraph);
+    if (target instanceof LayoutFrameElement) {
+      const textFrame = target.querySelector('x-layout-text-frame');
+      if (textFrame instanceof LayoutTextFrameElement) {
+        this.focusTextFrame(textFrame);
       }
     }
   }
 
   /**
-   * 현재 편집 가능 상태에 따라 문서 내 모든 paragraph의 `editableText` 속성을 갱신한다.
-   * `isParagraphEditable()` 결과를 paragraph별로 적용한다.
+   * 현재 편집 가능 상태에 따라 문서 내 모든 textFrame의 `editableText` 속성을 갱신한다.
+   * `isTextFrameEditable()` 결과를 textFrame별로 적용한다.
    */
-  private _applyEditableTextToAllParagraphs(): void {
-    const paragraphs = this._pageEl.querySelectorAll<LayoutParagraphElement>('x-layout-paragraph');
-    paragraphs.forEach((paragraph) => {
-      const editable = this.isParagraphEditable(paragraph);
-      if (paragraph.editableText !== editable) {
-        paragraph.editableText = editable;
+  private _applyEditableTextToAllTextFrames(): void {
+    const textFrames = this._pageEl.querySelectorAll<LayoutTextFrameElement>('x-layout-text-frame');
+    textFrames.forEach((textFrame) => {
+      const editable = this.isTextFrameEditable(textFrame);
+      if (textFrame.editableText !== editable) {
+        textFrame.editableText = editable;
       }
     });
   }
@@ -2278,20 +2278,20 @@ export class EditManager {
   /**
    * 레이아웃 편집 모드 활성 여부.
    *
-   * `true`이면 레이아웃 편집이 활성화되어 `isBoxEditable()` 통과 시 box 편집(드래그/리사이즈)이 가능하다.
-   * `false`이면 모든 box가 편집 불가이며 선택도 해제된다.
+   * `true`이면 레이아웃 편집이 활성화되어 `isFrameEditable()` 통과 시 frame 편집(드래그/리사이즈)이 가능하다.
+   * `false`이면 모든 frame가 편집 불가이며 선택도 해제된다.
    *
-   * 활성화 시 `editableRoles`/`editableBoxIds`를 명시적으로 지정하지 않으면
-   * lock과 `editableRootId` 제한을 제외한 모든 box가 편집 가능하다 (모두 허용 규칙).
+   * 활성화 시 `editableRoles`/`editableFrameIds`를 명시적으로 지정하지 않으면
+   * lock과 `editableRootId` 제한을 제외한 모든 frame가 편집 가능하다 (모두 허용 규칙).
    *
    * @example
    * ```ts
    * const manager = layoutDocEl.editManager;
    * manager.setEditableRoles(['body', 'title']);
    * manager.layoutEditMode = true;
-   * // → role이 'body' 또는 'title'인 box만 편집 가능
+   * // → role이 'body' 또는 'title'인 frame만 편집 가능
    *
-   * // 부모 변경(reparent) 모드: box를 다른 컨테이너로 옮기거나 빼낼 수 있다
+   * // 부모 변경(reparent) 모드: frame를 다른 컨테이너로 옮기거나 빼낼 수 있다
    * manager.layoutEditMode = { type: 'reparent' };
    * ```
    *
@@ -2327,7 +2327,7 @@ export class EditManager {
     }
     this._layoutEditMode = nextActive;
     this._layoutEditType = nextType;
-    this._applyEditableLayoutToAllBoxes();
+    this._applyEditableLayoutToAllFramees();
     this._updateControllers();
     this._dispatchModeChange(prevMode);
   }
@@ -2336,7 +2336,7 @@ export class EditManager {
    * 현재 레이아웃 편집 모드의 동작 타입.
    *
    * - `'move'`: 기본 이동 모드. 부모 내부에서만 이동 (경계 클램핑 적용).
-   * - `'reparent'`: 부모 변경 모드. 드래그로 box를 자유롭게 이동하고
+   * - `'reparent'`: 부모 변경 모드. 드래그로 frame를 자유롭게 이동하고
    *   mouseup 시 커서 위치의 컨테이너로 reparenting.
    *
    * `layoutEditMode`가 `false`일 때도 이전 타입을 유지하여 반환한다.
@@ -2410,7 +2410,7 @@ export class EditManager {
     }
     if (!image || !image.isConnected) return false;
     this._flushProgressiveDisplay();
-    if (this._isAncestorBoxLocked(image)) return false;
+    if (this._isAncestorFrameLocked(image)) return false;
     if (!this._isWithinEditableRoot(image)) return false;
 
     const wasLayoutEditMode = options?.fromLayoutEditMode ?? this._layoutEditMode;
@@ -2419,7 +2419,7 @@ export class EditManager {
 
     const prevFocused = this._focusedImage;
     if (prevFocused && prevFocused !== image) {
-      this._clearBoxSelectionForImage(prevFocused);
+      this._clearFrameSelectionForImage(prevFocused);
     }
 
     const prevMode = this._getModeState();
@@ -2435,53 +2435,53 @@ export class EditManager {
     this._focusedImage = image;
     this._imageEditModeRestoreTarget = wasLayoutEditMode ? 'layout' : null;
     image.setAttribute('image-edit-focus', '');
-    this._selectBoxForImage(image);
+    this._selectFrameForImage(image);
     this._updateImageEditController();
     this._dispatchModeChange(prevMode);
     return true;
   }
 
   /**
-   * 이미지 편집 포커스가 들어온 이미지의 부모 box를 레이아웃 선택한다.
+   * 이미지 편집 포커스가 들어온 이미지의 부모 frame를 레이아웃 선택한다.
    *
-   * 텍스트 포커스(`_selectBoxForParagraph`)와 동일한 패턴으로
-   * 부모 box에 `selected`(빨간 테두리) + `text-focused`(타입 라벨 숨김)를
+   * 텍스트 포커스(`_selectFrameForTextFrame`)와 동일한 패턴으로
+   * 부모 frame에 `selected`(빨간 테두리) + `text-focused`(타입 라벨 숨김)를
    * 설정한다. 시각적으로 "기본 빨간 테두리 + 라벨 숨김" 상태가 된다.
    *
    * @param image - 포커스를 얻은 이미지
    */
-  private _selectBoxForImage(image: LayoutImageElement): void {
-    const parentBox = image.parentElement;
-    if (!(parentBox instanceof LayoutBoxElement)) return;
+  private _selectFrameForImage(image: LayoutImageElement): void {
+    const parentFrame = image.parentElement;
+    if (!(parentFrame instanceof LayoutFrameElement)) return;
 
     const previousLayouts = [...this._selectedLayouts];
-    const isAlreadySelected = this._selectedLayouts.length === 1 && this._selectedLayouts[0] === parentBox;
+    const isAlreadySelected = this._selectedLayouts.length === 1 && this._selectedLayouts[0] === parentFrame;
 
     if (!isAlreadySelected) {
       for (const prev of this._selectedLayouts) {
         prev.removeAttribute('selected');
         prev.removeAttribute('text-focused');
       }
-      this._selectedLayouts = [parentBox];
-      parentBox.setAttribute('selected', '');
+      this._selectedLayouts = [parentFrame];
+      parentFrame.setAttribute('selected', '');
     }
-    parentBox.setAttribute('text-focused', '');
+    parentFrame.setAttribute('text-focused', '');
     this._dispatchLayoutSelection(previousLayouts);
   }
 
   /**
-   * 이미지 편집 포커스가 해제된 이미지의 부모 box에서 `text-focused` 속성을 제거한다.
+   * 이미지 편집 포커스가 해제된 이미지의 부모 frame에서 `text-focused` 속성을 제거한다.
    *
-   * 텍스트 포커스 해제(`_clearBoxSelectionForParagraph`)와 동일하게
+   * 텍스트 포커스 해제(`_clearFrameSelectionForTextFrame`)와 동일하게
    * 레이아웃 선택(selected)은 유지하고 text-focused만 제거하여
    * 타입 라벨이 다시 표시되게 한다.
    *
    * @param image - 포커스를 잃은 이미지
    */
-  private _clearBoxSelectionForImage(image: LayoutImageElement): void {
-    const parentBox = image.parentElement;
-    if (parentBox instanceof LayoutBoxElement) {
-      parentBox.removeAttribute('text-focused');
+  private _clearFrameSelectionForImage(image: LayoutImageElement): void {
+    const parentFrame = image.parentElement;
+    if (parentFrame instanceof LayoutFrameElement) {
+      parentFrame.removeAttribute('text-focused');
     }
   }
 
@@ -2498,7 +2498,7 @@ export class EditManager {
     if (!this._focusedImage) return false;
     if (target === undefined) {
       this._focusedImage.removeAttribute('image-edit-focus');
-      this._clearBoxSelectionForImage(this._focusedImage);
+      this._clearFrameSelectionForImage(this._focusedImage);
       this._focusedImage = null;
       return true;
     }
@@ -2511,7 +2511,7 @@ export class EditManager {
     }
     if (!image || this._focusedImage !== image) return false;
     this._focusedImage.removeAttribute('image-edit-focus');
-    this._clearBoxSelectionForImage(image);
+    this._clearFrameSelectionForImage(image);
     this._focusedImage = null;
     return true;
   }
@@ -2521,7 +2521,7 @@ export class EditManager {
    *
    * 판별 규칙:
    * 1. 이미지 편집 모드가 활성 상태여야 함
-   * 2. 조상 box 중 lock이 없어야 함
+   * 2. 조상 frame 중 lock이 없어야 함
    * 3. 편집 루트(`_editableRootId`) 내부에 있어야 함
    *
    * @param image - 판별할 이미지 요소
@@ -2529,7 +2529,7 @@ export class EditManager {
    */
   isImageEditable(image: LayoutImageElement): boolean {
     if (!this._imageEditMode) return false;
-    if (this._isAncestorBoxLocked(image)) return false;
+    if (this._isAncestorFrameLocked(image)) return false;
     if (!this._isWithinEditableRoot(image)) return false;
     return true;
   }
@@ -2549,20 +2549,20 @@ export class EditManager {
   }
 
   /**
-   * 이미지 편집 포커스가 있을 때, 레이아웃 선택이 포커스된 이미지의 부모 box를
+   * 이미지 편집 포커스가 있을 때, 레이아웃 선택이 포커스된 이미지의 부모 frame를
    * 포함하지 않으면 이미지 편집 포커스를 해제한다.
    *
    * "다른 요소를 클릭하여 selection이 이동하면 포커스를 잃어야 한다"는
    * 요구사항의 구현이다. 텍스트 편집 포커스와 달리 이미지 편집 포커스는
-   * selection이 다른 box로 이동하면 유지될 이유가 없다 (드래그/휠 조작이
+   * selection이 다른 frame로 이동하면 유지될 이유가 없다 (드래그/휠 조작이
    * selection이 아닌 포커스에 결합되어 있기 때문).
    *
    * @param newSelections - 갱신된 선택 요소 배열
    */
-  private _releaseImageFocusIfBoxDeselected(newSelections: LayoutElement[]): void {
+  private _releaseImageFocusIfFrameDeselected(newSelections: LayoutElement[]): void {
     if (!this._focusedImage) return;
-    const focusBox = this._focusedImage.parentElement;
-    if (focusBox instanceof LayoutBoxElement && newSelections.includes(focusBox)) return;
+    const focusFrame = this._focusedImage.parentElement;
+    if (focusFrame instanceof LayoutFrameElement && newSelections.includes(focusFrame)) return;
     this.blurImage();
   }
 
@@ -2579,13 +2579,13 @@ export class EditManager {
   }
 
   /**
-   * 이미지 편집 포커스를 해제한다 (image-edit-focus 속성 + 부모 box text-focused 제거).
+   * 이미지 편집 포커스를 해제한다 (image-edit-focus 속성 + 부모 frame text-focused 제거).
    * 레이아웃 선택(selected)은 유지한다.
    */
   private _releaseImageFocus(): void {
     if (!this._focusedImage) return;
     this._focusedImage.removeAttribute('image-edit-focus');
-    this._clearBoxSelectionForImage(this._focusedImage);
+    this._clearFrameSelectionForImage(this._focusedImage);
     this._focusedImage = null;
   }
 
@@ -2627,42 +2627,42 @@ export class EditManager {
    * 선택 허용 role 집합. `null`이면 role 기반 제한 없음.
    * 선택 전용 필터가 설정되면 편집 필터 대신 사용된다.
    *
-   * @param roles - 선택 허용할 BoxRole 배열. `null`이면 role 제한 해제.
+   * @param roles - 선택 허용할 FrameRole 배열. `null`이면 role 제한 해제.
    *
    * @example
    * ```ts
    * manager.setSelectableRoles(['body', 'title']);
-   * // body, title box만 선택 가능
+   * // body, title frame만 선택 가능
    * ```
    */
-  setSelectableRoles(roles: BoxRole[] | null): void {
+  setSelectableRoles(roles: FrameRole[] | null): void {
     this._selectableRoles = roles === null ? null : new Set(roles);
   }
 
-  get selectableRoles(): ReadonlySet<BoxRole> | null {
+  get selectableRoles(): ReadonlySet<FrameRole> | null {
     return this._selectableRoles;
   }
 
   /**
-   * 선택 허용 box id 집합. `null`이면 id 기반 제한 없음.
+   * 선택 허용 frame id 집합. `null`이면 id 기반 제한 없음.
    * 선택 전용 필터가 설정되면 편집 필터 대신 사용된다.
    *
-   * @param ids - 선택 허용할 box id 배열. `null`이면 id 제한 해제.
+   * @param ids - 선택 허용할 frame id 배열. `null`이면 id 제한 해제.
    */
-  setSelectableBoxIds(ids: string[] | null): void {
-    this._selectableBoxIds = ids === null ? null : new Set(ids);
+  setSelectableFrameIds(ids: string[] | null): void {
+    this._selectableFrameIds = ids === null ? null : new Set(ids);
   }
 
-  get selectableBoxIds(): ReadonlySet<string> | null {
-    return this._selectableBoxIds;
+  get selectableFrameIds(): ReadonlySet<string> | null {
+    return this._selectableFrameIds;
   }
 
   /**
-   * 선택 루트 box id. `null`이면 제한 없음.
-   * 지정 시 해당 box 내부 요소만 선택 가능, Root 자체는 선택 불가.
+   * 선택 루트 frame id. `null`이면 제한 없음.
+   * 지정 시 해당 frame 내부 요소만 선택 가능, Root 자체는 선택 불가.
    * 선택 전용 루트가 설정되면 편집 루트 대신 사용된다.
    *
-   * @param id - 선택 루트 box id. `null`이면 제한 해제.
+   * @param id - 선택 루트 frame id. `null`이면 제한 해제.
    */
   setSelectableRootId(id: string | null): void {
     this._selectableRootId = id;
@@ -2675,92 +2675,92 @@ export class EditManager {
   /**
    * 편집 허용 role 집합. `null`이면 role 기반 제한 없음.
    *
-   * @param roles - 허용할 BoxRole 배열. `null`이면 role 제한 해제.
+   * @param roles - 허용할 FrameRole 배열. `null`이면 role 제한 해제.
    *
    * @example
    * ```ts
-   * manager.setEditableRoles(['body', 'title', 'none']);  // 본문, 제목, 역할 없는 box 허용
+   * manager.setEditableRoles(['body', 'title', 'none']);  // 본문, 제목, 역할 없는 frame 허용
    * manager.setEditableRoles(null);                         // role 제한 없음
    * ```
    */
-  setEditableRoles(roles: BoxRole[] | null): void {
+  setEditableRoles(roles: FrameRole[] | null): void {
     this._editableRoles = roles === null ? null : new Set(roles);
-    if (this._layoutEditMode) this._applyEditableLayoutToAllBoxes();
+    if (this._layoutEditMode) this._applyEditableLayoutToAllFramees();
   }
 
-  get editableRoles(): ReadonlySet<BoxRole> | null {
+  get editableRoles(): ReadonlySet<FrameRole> | null {
     return this._editableRoles;
   }
 
   /**
-   * 편집 허용 box id 집합. `null`이면 id 기반 제한 없음.
+   * 편집 허용 frame id 집합. `null`이면 id 기반 제한 없음.
    *
-   * @param ids - 허용할 box id 배열. `null`이면 id 제한 해제.
+   * @param ids - 허용할 frame id 배열. `null`이면 id 제한 해제.
    *
    * @example
    * ```ts
-   * manager.setEditableBoxIds(['box-1', 'box-2']);
-   * manager.addEditableBox('box-3');       // 개별 추가
-   * manager.removeEditableBox('box-1');    // 개별 제거
+   * manager.setEditableFrameIds(['frame-1', 'frame-2']);
+   * manager.addEditableFrame('frame-3');       // 개별 추가
+   * manager.removeEditableFrame('frame-1');    // 개별 제거
    * ```
    */
-  setEditableBoxIds(ids: string[] | null): void {
-    this._editableBoxIds = ids === null ? null : new Set(ids);
-    if (this._layoutEditMode) this._applyEditableLayoutToAllBoxes();
+  setEditableFrameIds(ids: string[] | null): void {
+    this._editableFrameIds = ids === null ? null : new Set(ids);
+    if (this._layoutEditMode) this._applyEditableLayoutToAllFramees();
   }
 
-  get editableBoxIds(): ReadonlySet<string> | null {
-    return this._editableBoxIds;
+  get editableFrameIds(): ReadonlySet<string> | null {
+    return this._editableFrameIds;
   }
 
   /**
-   * 개별 box id를 편집 허용 목록에 추가한다.
-   * `_editableBoxIds`가 `null`이면 새 Set을 생성한다.
+   * 개별 frame id를 편집 허용 목록에 추가한다.
+   * `_editableFrameIds`가 `null`이면 새 Set을 생성한다.
    *
-   * @param id - 추가할 box id
+   * @param id - 추가할 frame id
    */
-  addEditableBox(id: string): void {
-    if (this._editableBoxIds === null) {
-      this._editableBoxIds = new Set();
+  addEditableFrame(id: string): void {
+    if (this._editableFrameIds === null) {
+      this._editableFrameIds = new Set();
     }
-    this._editableBoxIds.add(id);
-    if (this._layoutEditMode) this._applyEditableLayoutToAllBoxes();
+    this._editableFrameIds.add(id);
+    if (this._layoutEditMode) this._applyEditableLayoutToAllFramees();
   }
 
   /**
-   * 개별 box id를 편집 허용 목록에서 제거한다.
+   * 개별 frame id를 편집 허용 목록에서 제거한다.
    *
-   * @param id - 제거할 box id
+   * @param id - 제거할 frame id
    */
-  removeEditableBox(id: string): void {
-    if (this._editableBoxIds === null) return;
-    this._editableBoxIds.delete(id);
-    if (this._layoutEditMode) this._applyEditableLayoutToAllBoxes();
+  removeEditableFrame(id: string): void {
+    if (this._editableFrameIds === null) return;
+    this._editableFrameIds.delete(id);
+    if (this._layoutEditMode) this._applyEditableLayoutToAllFramees();
   }
 
   /**
-   * 편집 루트 box id를 설정한다.
+   * 편집 루트 frame id를 설정한다.
    *
-   * `null`이 아닌 값을 설정하면, 해당 box 내부의 요소만 편집 가능하다.
-   * 루트 box 자체는 이동/크기 조정이 불가하다 (편집 컨테이너 역할).
+   * `null`이 아닌 값을 설정하면, 해당 frame 내부의 요소만 편집 가능하다.
+   * 루트 frame 자체는 이동/크기 조정이 불가하다 (편집 컨테이너 역할).
    * `null`을 설정하면 루트 제한이 해제되어 문서 전체가 편집 대상이 된다.
    *
    * layout 편집 모드와 text 편집 모드 모두에 공유되어 적용된다.
    *
    * @example
    * ```ts
-   * manager.setEditableRootId('box-1');
+   * manager.setEditableRootId('frame-1');
    * manager.setEditableRoles(['body']);
    * manager.layoutEditMode = true;
-   * // → box-1 내부의 role='body' box만 편집 가능
-   * // → box-1 자체는 편집 불가 (컨테이너)
-   * // → box-1 외부의 box는 편집 불가
+   * // → frame-1 내부의 role='body' frame만 편집 가능
+   * // → frame-1 자체는 편집 불가 (컨테이너)
+   * // → frame-1 외부의 frame는 편집 불가
    * ```
    */
   setEditableRootId(id: string | null): void {
     this._editableRootId = id;
-    if (this._layoutEditMode) this._applyEditableLayoutToAllBoxes();
-    if (this._textEditMode) this._applyEditableTextToAllParagraphs();
+    if (this._layoutEditMode) this._applyEditableLayoutToAllFramees();
+    if (this._textEditMode) this._applyEditableTextToAllTextFrames();
   }
 
   get editableRootId(): string | null {
@@ -2786,7 +2786,7 @@ export class EditManager {
   }
 
   /**
-   * 요소가 지정된 선택 루트 box의 내부(자손)에 있는지 확인한다.
+   * 요소가 지정된 선택 루트 frame의 내부(자손)에 있는지 확인한다.
    *
    * 선택 전용 루트(`_selectableRootId`)가 설정되면 그것을 사용하고,
    * 아니면 편집 루트(`_editableRootId`)를 사용한다.
@@ -2809,7 +2809,7 @@ export class EditManager {
   }
 
   /**
-   * 요소가 지정된 루트 box의 내부(자손)에 있는지 확인한다.
+   * 요소가 지정된 루트 frame의 내부(자손)에 있는지 확인한다.
    *
    * @param element - 확인할 요소
    * @returns 루트가 지정되지 않았거나, 요소가 루트의 자손이면 `true`.
@@ -2827,48 +2827,48 @@ export class EditManager {
   }
 
   /**
-   * 특정 box가 레이아웃 편집 가능한지 판별한다.
+   * 특정 frame가 레이아웃 편집 가능한지 판별한다.
    *
    * 판별 규칙:
    * 1. `_layoutEditMode`가 `true`여야 함
-   * 2. box 자체 또는 조상 box 중 lock이 없어야 함
-   * 3. `_editableRootId`가 지정된 경우, box가 Root 내부에 있어야 함 (Root 자체는 불가)
-   * 4. `_editableRoles`가 `null`이 아니면 box.role이 Set에 포함되어야 함
-   * 5. `_editableBoxIds`가 `null`이 아니면 box.id가 Set에 포함되어야 함
-   * 6. 모든 필터가 `null`이면 Root 내부의 모든 box 편집 가능
+   * 2. frame 자체 또는 조상 frame 중 lock이 없어야 함
+   * 3. `_editableRootId`가 지정된 경우, frame가 Root 내부에 있어야 함 (Root 자체는 불가)
+   * 4. `_editableRoles`가 `null`이 아니면 frame.role이 Set에 포함되어야 함
+   * 5. `_editableFrameIds`가 `null`이 아니면 frame.id가 Set에 포함되어야 함
+   * 6. 모든 필터가 `null`이면 Root 내부의 모든 frame 편집 가능
    *
-   * @param box - 판별할 box 요소
+   * @param frame - 판별할 frame 요소
    * @returns 편집 가능 여부
    */
-  isBoxEditable(box: LayoutElement): boolean {
+  isFrameEditable(frame: LayoutElement): boolean {
     if (!this._layoutEditMode) return false;
-    if (this._isBoxOrAncestorLocked(box)) return false;
-    if (!this._isWithinEditableRoot(box)) return false;
-    if (box instanceof LayoutBoxElement) {
-      if (this._editableRoles !== null && !this._editableRoles.has(box.role)) return false;
-      if (this._editableBoxIds !== null && !this._editableBoxIds.has(box.id)) return false;
+    if (this._isFrameOrAncestorLocked(frame)) return false;
+    if (!this._isWithinEditableRoot(frame)) return false;
+    if (frame instanceof LayoutFrameElement) {
+      if (this._editableRoles !== null && !this._editableRoles.has(frame.role)) return false;
+      if (this._editableFrameIds !== null && !this._editableFrameIds.has(frame.id)) return false;
     }
     return true;
   }
 
   /**
-   * 특정 box가 선택 가능한지 판별한다.
+   * 특정 frame가 선택 가능한지 판별한다.
    *
-   * `isBoxEditable()`과 달리 `_layoutEditMode` 여부와 무관하게 동작한다.
-   * 선택 전용 필터(`_selectableRoles`, `_selectableBoxIds`)가 설정되면 그에 따르고,
-   * 설정이 없으면 편집 필터(`_editableRoles`, `_editableBoxIds`)를 대신 사용한다.
+   * `isFrameEditable()`과 달리 `_layoutEditMode` 여부와 무관하게 동작한다.
+   * 선택 전용 필터(`_selectableRoles`, `_selectableFrameIds`)가 설정되면 그에 따르고,
+   * 설정이 없으면 편집 필터(`_editableRoles`, `_editableFrameIds`)를 대신 사용한다.
    * 루트 제한은 선택 전용 `_selectableRootId`를 우선하되, 없으면 `_editableRootId`를 사용한다.
-   * lock 상태의 box는 선택할 수 없다.
+   * lock 상태의 frame는 선택할 수 없다.
    *
-   * @param box - 판별할 box 요소
+   * @param frame - 판별할 frame 요소
    * @returns 선택 가능 여부
    */
-  isBoxSelectable(box: LayoutElement): boolean {
-    if (this._isBoxOrAncestorLocked(box)) return false;
+  isFrameSelectable(frame: LayoutElement): boolean {
+    if (this._isFrameOrAncestorLocked(frame)) return false;
     const rootId = this._selectableRootId ?? this._editableRootId;
     if (rootId !== null) {
-      if (box.id === rootId) return false;
-      let parent: Element | null = box.parentElement;
+      if (frame.id === rootId) return false;
+      let parent: Element | null = frame.parentElement;
       let found = false;
       while (parent) {
         if (parent.id === rootId) { found = true; break; }
@@ -2876,31 +2876,31 @@ export class EditManager {
       }
       if (!found) return false;
     }
-    if (box instanceof LayoutBoxElement) {
+    if (frame instanceof LayoutFrameElement) {
       const roles = this._selectableRoles ?? this._editableRoles;
-      if (roles !== null && !roles.has(box.role)) return false;
-      const ids = this._selectableBoxIds ?? this._editableBoxIds;
-      if (ids !== null && !ids.has(box.id)) return false;
+      if (roles !== null && !roles.has(frame.role)) return false;
+      const ids = this._selectableFrameIds ?? this._editableFrameIds;
+      if (ids !== null && !ids.has(frame.id)) return false;
     }
     return true;
   }
 
   /**
-   * 현재 편집 가능 상태에 따라 문서 내 모든 box의 `editableLayout` 속성을 갱신한다.
-   * `isBoxEditable()` 결과를 box별로 적용한다.
+   * 현재 편집 가능 상태에 따라 문서 내 모든 frame의 `editableLayout` 속성을 갱신한다.
+   * `isFrameEditable()` 결과를 frame별로 적용한다.
    *
-   * 동시에, 필터 변경으로 인해 더 이상 `isBoxSelectable()`을 통과하지 못하게 된
-   * 선택된 box의 선택을 해제한다. 일반 모드에서 `editableRoles=null`로 모든 box가
+   * 동시에, 필터 변경으로 인해 더 이상 `isFrameSelectable()`을 통과하지 못하게 된
+   * 선택된 frame의 선택을 해제한다. 일반 모드에서 `editableRoles=null`로 모든 frame가
    * 선택 가능했던 상태에서 레이아웃 편집 모드 진입 시 `editableRoles`가 좁혀지면,
-   * 새 필터 기준에서 선택 불가능해진 box들은 자동으로 선택 해제된다.
-   * 포커스된 paragraph의 부모 box는 텍스트 편집 포커스 유지를 위해 보존된다.
+   * 새 필터 기준에서 선택 불가능해진 frame들은 자동으로 선택 해제된다.
+   * 포커스된 textFrame의 부모 frame는 텍스트 편집 포커스 유지를 위해 보존된다.
    */
-  private _applyEditableLayoutToAllBoxes(): void {
-    const boxes = this._pageEl.querySelectorAll<LayoutBoxElement>('x-layout-box');
-    boxes.forEach((box) => {
-      const editable = this.isBoxEditable(box);
-      if (box.editableLayout !== editable) {
-        box.editableLayout = editable;
+  private _applyEditableLayoutToAllFramees(): void {
+    const frames = this._pageEl.querySelectorAll<LayoutFrameElement>('x-layout-frame');
+    frames.forEach((frame) => {
+      const editable = this.isFrameEditable(frame);
+      if (frame.editableLayout !== editable) {
+        frame.editableLayout = editable;
       }
     });
 
@@ -2908,22 +2908,22 @@ export class EditManager {
   }
 
   /**
-   * 현재 선택된 레이아웃 요소 중 `isBoxSelectable()`을 통과하지 못하는 요소를
-   * 선택에서 제거한다. 포커스된 paragraph의 부모 box는 보존한다.
+   * 현재 선택된 레이아웃 요소 중 `isFrameSelectable()`을 통과하지 못하는 요소를
+   * 선택에서 제거한다. 포커스된 textFrame의 부모 frame는 보존한다.
    *
-   * `setEditableRoles` / `setEditableBoxIds` / `setEditableRootId` / `layoutEditMode`
-   * 변경 시 `_applyEditableLayoutToAllBoxes`를 통해 호출되어, 필터 좁힘으로 인해
-   * 선택 불가능해진 box의 선택이 남지 않도록 한다.
+   * `setEditableRoles` / `setEditableFrameIds` / `setEditableRootId` / `layoutEditMode`
+   * 변경 시 `_applyEditableLayoutToAllFramees`를 통해 호출되어, 필터 좁힘으로 인해
+   * 선택 불가능해진 frame의 선택이 남지 않도록 한다.
    */
   private _pruneUnselectableSelections(): void {
     if (this._selectedLayouts.length === 0) return;
     const previousLayouts = [...this._selectedLayouts];
-    const focusedParentBox = this._getFocusedParentBox();
+    const focusedParentFrame = this._getFocusedParentFrame();
 
     const removed: LayoutElement[] = [];
     const kept: LayoutElement[] = [];
     for (const el of this._selectedLayouts) {
-      if (!this.isBoxSelectable(el) && el !== focusedParentBox) {
+      if (!this.isFrameSelectable(el) && el !== focusedParentFrame) {
         el.removeAttribute('selected');
         el.removeAttribute('text-focused');
         removed.push(el);
@@ -2940,7 +2940,7 @@ export class EditManager {
   /**
    * 레이아웃 요소를 선택한다.
    *
-   * `isBoxSelectable()`을 통과한 box 요소만 선택할 수 있다.
+   * `isFrameSelectable()`을 통과한 frame 요소만 선택할 수 있다.
    * 편집 모드가 꺼져 있어도 선택은 가능하다 (lock/root/role/id 필터만 적용).
    * `multi`가 `false`(기본값)이면 기존 선택을 모두 해제하고 지정된 요소만 선택한다.
    * `multi`가 `true`이면 기존 선택에 지정된 요소를 추가/토글한다.
@@ -2955,9 +2955,9 @@ export class EditManager {
     for (const t of targets) {
       const element = this._resolveLayoutElement(t);
       if (!element) continue;
-      if (this._isBoxOrAncestorLocked(element)) continue;
+      if (this._isFrameOrAncestorLocked(element)) continue;
       if (!this._isWithinSelectableRoot(element)) continue;
-      if (!this.isBoxSelectable(element)) continue;
+      if (!this.isFrameSelectable(element)) continue;
       newSelections.push(element);
     }
 
@@ -2966,8 +2966,8 @@ export class EditManager {
     const previousLayouts = [...this._selectedLayouts];
 
     // text-focused 속성은 텍스트 포커스 시스템이 소유하므로,
-    // 포커스된 paragraph의 부모 box에서는 selectLayout이 제거하지 않는다.
-    const focusedParentBox = this._getFocusedParentBox();
+    // 포커스된 textFrame의 부모 frame에서는 selectLayout이 제거하지 않는다.
+    const focusedParentFrame = this._getFocusedParentFrame();
 
     if (this._multiSelect) {
       for (const el of newSelections) {
@@ -2975,7 +2975,7 @@ export class EditManager {
         if (idx >= 0) {
           this._selectedLayouts.splice(idx, 1);
           el.removeAttribute('selected');
-          if (el !== focusedParentBox) {
+          if (el !== focusedParentFrame) {
             el.removeAttribute('text-focused');
           }
         } else {
@@ -2987,7 +2987,7 @@ export class EditManager {
     } else {
       for (const prev of this._selectedLayouts) {
         prev.removeAttribute('selected');
-        if (prev !== focusedParentBox) {
+        if (prev !== focusedParentFrame) {
           prev.removeAttribute('text-focused');
         }
       }
@@ -2998,8 +2998,8 @@ export class EditManager {
       }
     }
 
-    // 이미지 편집 포커스가 있고 새 선택이 포커스 box가 아니면 포커스를 해제한다.
-    this._releaseImageFocusIfBoxDeselected(newSelections);
+    // 이미지 편집 포커스가 있고 새 선택이 포커스 frame가 아니면 포커스를 해제한다.
+    this._releaseImageFocusIfFrameDeselected(newSelections);
 
     this._dispatchLayoutSelection(previousLayouts);
     return true;
@@ -3018,18 +3018,18 @@ export class EditManager {
   selectLayoutExclusive(target: LayoutElement | string): boolean {
     const element = this._resolveLayoutElement(target);
     if (!element) return false;
-    if (this._isBoxOrAncestorLocked(element)) return false;
+    if (this._isFrameOrAncestorLocked(element)) return false;
     if (!this._isWithinSelectableRoot(element)) return false;
-    if (!this.isBoxSelectable(element)) return false;
+    if (!this.isFrameSelectable(element)) return false;
 
     if (this._selectedLayouts.length === 1 && this._selectedLayouts[0] === element) return true;
 
     const previousLayouts = [...this._selectedLayouts];
-    const focusedParentBox = this._getFocusedParentBox();
+    const focusedParentFrame = this._getFocusedParentFrame();
 
     for (const prev of this._selectedLayouts) {
       prev.removeAttribute('selected');
-      if (prev !== focusedParentBox) {
+      if (prev !== focusedParentFrame) {
         prev.removeAttribute('text-focused');
       }
     }
@@ -3037,7 +3037,7 @@ export class EditManager {
     this._selectedLayouts = [element];
     element.setAttribute('selected', '');
 
-    this._releaseImageFocusIfBoxDeselected([element]);
+    this._releaseImageFocusIfFrameDeselected([element]);
 
     this._dispatchLayoutSelection(previousLayouts);
     return true;
@@ -3046,41 +3046,41 @@ export class EditManager {
   /**
    * 레이아웃 선택을 모두 해제한다.
    *
-   * `preserveFocusedBox`가 `true`(기본값)이면 텍스트 편집 포커스가 있는
-   * paragraph의 부모 box는 모드 전환 시에도 선택 상태를 유지한다.
-   * `false`이면 포커스 box 보� 없이 모든 선택을 해제한다
+   * `preserveFocusedFrame`가 `true`(기본값)이면 텍스트 편집 포커스가 있는
+   * textFrame의 부모 frame는 모드 전환 시에도 선택 상태를 유지한다.
+   * `false`이면 포커스 frame 보� 없이 모든 선택을 해제한다
    * (빈 공간 클릭 등 명시적 선택 해제 시 사용).
    *
-   * @param preserveFocusedBox - 포커스된 paragraph의 부모 box 선택을 유지할지 여부.
+   * @param preserveFocusedFrame - 포커스된 textFrame의 부모 frame 선택을 유지할지 여부.
    *   기본값 `true`. 빈 공간 클릭 등 명시적 해제 시 `false`로 호출한다.
    */
-  clearLayoutSelection(preserveFocusedBox: boolean = true): void {
+  clearLayoutSelection(preserveFocusedFrame: boolean = true): void {
     if (this._selectedLayouts.length === 0) return;
     const previousLayouts = [...this._selectedLayouts];
 
-    if (preserveFocusedBox) {
-      const preserveBox = this._getFocusedParentBox();
+    if (preserveFocusedFrame) {
+      const preserveFrame = this._getFocusedParentFrame();
 
       for (const el of this._selectedLayouts) {
-        if (el === preserveBox) continue;
+        if (el === preserveFrame) continue;
         el.removeAttribute('selected');
         el.removeAttribute('text-focused');
       }
 
-      if (preserveBox) {
-        this._selectedLayouts = [preserveBox];
+      if (preserveFrame) {
+        this._selectedLayouts = [preserveFrame];
       } else {
         this._selectedLayouts = [];
       }
     } else {
-      this._lastFocusedBox = null;
+      this._lastFocusedFrame = null;
       for (const el of this._selectedLayouts) {
         el.removeAttribute('selected');
         el.removeAttribute('text-focused');
       }
       this._selectedLayouts = [];
     }
-    this._releaseImageFocusIfBoxDeselected(this._selectedLayouts);
+    this._releaseImageFocusIfFrameDeselected(this._selectedLayouts);
     this._dispatchLayoutSelection(previousLayouts);
   }
 
@@ -3101,9 +3101,9 @@ export class EditManager {
   private _multiSelect = false;
 
   /** 드래그 중인 이동 대상 요소들 (중첩 하위 요소 제외) */
-  private _dragTargets: LayoutBoxElement[] = [];
+  private _dragTargets: LayoutFrameElement[] = [];
   /** 각 드래그 대상 요소의 시작 위치 */
-  private _dragStartPositions: Map<LayoutBoxElement, { left: number; top: number }> = new Map();
+  private _dragStartPositions: Map<LayoutFrameElement, { left: number; top: number }> = new Map();
 
   /**
    * 현재 삽입 모드를 반환한다. 활성화되지 않은 경우 `null`이다.
@@ -3122,10 +3122,10 @@ export class EditManager {
   set insertMode(mode: InsertMode | null) {
     if (this._insertMode === mode) return;
 
-    // 회전 박스 v1 가드 (BOX_ROTATION.md §6.2): 삽입 모드 진입 시 회전된
-    // 박스가 선택되어 있으면 거부한다 (삽입 드래그의 축정렬 프리뷰/클램프가
+    // 회전 프레임 v1 가드 (FRAME_ROTATION.md §6.2): 삽입 모드 진입 시 회전된
+    // 프레임가 선택되어 있으면 거부한다 (삽입 드래그의 축정렬 프리뷰/클램프가
     // 회전 좌표계를 전제하지 않는다 — v1 진입 차단).
-    if (mode && this._selectedLayouts.some(isRotatedBox)) return;
+    if (mode && this._selectedLayouts.some(isRotatedFrame)) return;
 
     const isDragging = this._insertController?.isDragging ?? false;
     const prevMode = this._getModeState();
@@ -3149,8 +3149,8 @@ export class EditManager {
       }
 
       if (!isDragging) {
-        this._pageEl.querySelectorAll<LayoutBoxElement>('x-layout-box').forEach((box) => {
-          box.style.cursor = 'crosshair';
+        this._pageEl.querySelectorAll<LayoutFrameElement>('x-layout-frame').forEach((frame) => {
+          frame.style.cursor = 'crosshair';
         });
       }
 
@@ -3165,8 +3165,8 @@ export class EditManager {
       }
       this._insertMode = null;
 
-      this._pageEl.querySelectorAll<LayoutBoxElement>('x-layout-box').forEach((box) => {
-        box.style.cursor = '';
+      this._pageEl.querySelectorAll<LayoutFrameElement>('x-layout-frame').forEach((frame) => {
+        frame.style.cursor = '';
       });
     }
     this._dispatchModeChange(prevMode);
@@ -3189,16 +3189,16 @@ export class EditManager {
   }
 
   /**
-   * Place Gun 활성 상태에서 box mousedown 이벤트를 PlaceGunController에 위임한다.
-   * `LayoutBoxElement`의 mousedown 핸들러에서 호출한다.
+   * Place Gun 활성 상태에서 frame mousedown 이벤트를 PlaceGunController에 위임한다.
+   * `LayoutFrameElement`의 mousedown 핸들러에서 호출한다.
    *
-   * @param box - mousedown이 발생한 box 요소
+   * @param frame - mousedown이 발생한 frame 요소
    * @param event - mousedown 이벤트
    * @returns 주입 성공 여부
    */
-  handlePlaceGunMouseDown(box: LayoutBoxElement, event: MouseEvent): boolean {
+  handlePlaceGunMouseDown(frame: LayoutFrameElement, event: MouseEvent): boolean {
     if (!this._placeGunController || !this.placeGunActive) return false;
-    return this._placeGunController.handleBoxMouseDown(box, event);
+    return this._placeGunController.handleFrameMouseDown(frame, event);
   }
 
   handlePlaceGunDocumentMouseDown(doc: LayoutPageElement, event: MouseEvent): boolean {
@@ -3230,7 +3230,7 @@ export class EditManager {
           listener({
             ...detail,
             type: 'insert',
-            paragraph: null as unknown as LayoutParagraphElement,
+            textFrame: null as unknown as LayoutTextFrameElement,
             controller: null,
           });
         } catch (e) {
@@ -3258,7 +3258,7 @@ export class EditManager {
         try {
           listener({
             type: 'insertCancel',
-            paragraph: null as unknown as LayoutParagraphElement,
+            textFrame: null as unknown as LayoutTextFrameElement,
             controller: null,
           });
         } catch (e) {
@@ -3281,7 +3281,7 @@ export class EditManager {
   /**
    * 드래그/리사이즈 완료 직후 발생하는 클릭 이벤트를 억제한다.
    *
-   * 마우스가 box 밖에서 mouseup되면 후속 click 이벤트가 빈 영역 클릭으로
+   * 마우스가 frame 밖에서 mouseup되면 후속 click 이벤트가 빈 영역 클릭으로
    * 처리되어 선택이 해제되는 것을 방지한다. window capture phase에
    * 일회성 click 리스너를 등록하여 `LayoutSelectionController._onClick`보다
    * 먼저 실행되어 click을 소비한다. click이 발생하지 않으면 타임아웃(350ms) 후
@@ -3334,31 +3334,31 @@ export class EditManager {
    *
    * @example
    * ```ts
-   * // boxA 안에 boxB가 중첩되어 있고, boxC는 독립적인 경우:
-   * // selectedLayouts = [boxA, boxB, boxC]
-   * // → getTopLevelDragTargets() = [boxA, boxC]
-   * // (boxB는 boxA의 하위 요소이므로 제외됨)
+   * // frameA 안에 frameB가 중첩되어 있고, frameC는 독립적인 경우:
+   * // selectedLayouts = [frameA, frameB, frameC]
+   * // → getTopLevelDragTargets() = [frameA, frameC]
+   * // (frameB는 frameA의 하위 요소이므로 제외됨)
    * ```
    *
    * @returns 중첩 하위 요소가 제거된 최상위 레이아웃 요소 배열
    */
-  getTopLevelDragTargets(): LayoutBoxElement[] {
+  getTopLevelDragTargets(): LayoutFrameElement[] {
     return this._filterTopLevelLayouts(this._selectedLayouts);
   }
 
   /**
-   * 선택된 박스들을 방향키로 누지(nudge) 이동한다.
+   * 선택된 프레임들을 방향키로 누지(nudge) 이동한다.
    *
-   * - `position: 'static'` 박스: 단/라인 단위로 1씩 이동 (Shift 여부 무관).
-   * - `position: 'absolute'` 박스: `deltaMm`만큼 이동 (Shift 시 `shiftDeltaMm`).
+   * - `position: 'static'` 프레임: 단/라인 단위로 1씩 이동 (Shift 여부 무관).
+   * - `position: 'absolute'` 프레임: `deltaMm`만큼 이동 (Shift 시 `shiftDeltaMm`).
    *
    * 부모 편집 영역 경계를 벗어나지 않도록 클램핑한다.
-   * 각 박스에 대해 `_dispatchLayoutMove` 이벤트를 발생시켜 undo/redo 스택에 push한다.
+   * 각 프레임에 대해 `_dispatchLayoutMove` 이벤트를 발생시켜 undo/redo 스택에 push한다.
    *
    * @param directionX - 가로 방향 (-1, 0, 1)
    * @param directionY - 세로 방향 (-1, 0, 1)
-   * @param deltaMm - 기본 이동량 (mm). absolute 박스에 적용.
-   * @param shiftDeltaMm - Shift 누름 시 이동량 (mm). absolute 박스에만 적용.
+   * @param deltaMm - 기본 이동량 (mm). absolute 프레임에 적용.
+   * @param shiftDeltaMm - Shift 누름 시 이동량 (mm). absolute 프레임에만 적용.
    * @example
    * ```ts
    * // ArrowUp: 위로 1mm (absolute), 위로 1라인 (static)
@@ -3379,33 +3379,33 @@ export class EditManager {
 
     const mm = shiftKey ? shiftDeltaMm : deltaMm;
 
-    for (const box of targets) {
-      const prevLeft = box.left;
-      const prevTop = box.top;
+    for (const frame of targets) {
+      const prevLeft = frame.left;
+      const prevTop = frame.top;
 
-      if (box.position === 'absolute') {
-        const parentModel = box.parentModel;
-        const parentW = box.inheritStyle?.parentWidth ?? 0;
-        const parentH = parentModel ? parentModel.contentHeight : (box.inheritStyle?.parentHeight ?? 0);
-        const maxLeft = Math.max(0, parentW - box.width);
-        const maxTop = Math.max(0, parentH - box.height);
-        box.left = Math.max(0, Math.min(maxLeft, prevLeft + directionX * mm));
-        box.top = Math.max(0, Math.min(maxTop, prevTop + directionY * mm));
+      if (frame.position === 'absolute') {
+        const parentModel = frame.parentModel;
+        const parentW = frame.inheritStyle?.parentWidth ?? 0;
+        const parentH = parentModel ? parentModel.contentHeight : (frame.inheritStyle?.parentHeight ?? 0);
+        const maxLeft = Math.max(0, parentW - frame.width);
+        const maxTop = Math.max(0, parentH - frame.height);
+        frame.left = Math.max(0, Math.min(maxLeft, prevLeft + directionX * mm));
+        frame.top = Math.max(0, Math.min(maxTop, prevTop + directionY * mm));
       } else {
-        const parentModel = box.parentModel;
+        const parentModel = frame.parentModel;
         if (!parentModel) continue;
         const { columnCount } = parentModel;
         const editableTextHeight = parentModel.editableTextHeight;
         const lineHeight = parentModel.lineHeight;
-        const maxTop = Math.max(0, Math.floor(editableTextHeight / lineHeight) - box.height);
-        const newLeft = Math.max(0, Math.min(columnCount - box.width, prevLeft + directionX));
+        const maxTop = Math.max(0, Math.floor(editableTextHeight / lineHeight) - frame.height);
+        const newLeft = Math.max(0, Math.min(columnCount - frame.width, prevLeft + directionX));
         const newTop = Math.max(0, Math.min(maxTop, prevTop + directionY));
-        box.left = newLeft;
-        box.top = newTop;
+        frame.left = newLeft;
+        frame.top = newTop;
       }
 
-      if (box.left !== prevLeft || box.top !== prevTop) {
-        this._dispatchLayoutMove(box, prevLeft, prevTop, box.left, box.top, false);
+      if (frame.left !== prevLeft || frame.top !== prevTop) {
+        this._dispatchLayoutMove(frame, prevLeft, prevTop, frame.left, frame.top, false);
       }
     }
   }
@@ -3416,9 +3416,9 @@ export class EditManager {
    * `edit-manager-introspect.ts`의 `filterTopLevelLayouts` 모듈 함수에 위임한다.
    *
    * @param elements - 필터링할 레이아웃 요소 목록
-   * @returns 중첩 하위 요소가 제거된 LayoutBoxElement 배열.
+   * @returns 중첩 하위 요소가 제거된 LayoutFrameElement 배열.
    */
-  private _filterTopLevelLayouts(elements: LayoutElement[]): LayoutBoxElement[] {
+  private _filterTopLevelLayouts(elements: LayoutElement[]): LayoutFrameElement[] {
     return filterTopLevelLayouts(elements);
   }
 
@@ -3493,7 +3493,7 @@ export class EditManager {
    * 현재 드래그 중인 이동 대상 요소들을 반환한다.
    * @internal
    */
-  _getDragTargets(): LayoutBoxElement[] {
+  _getDragTargets(): LayoutFrameElement[] {
     return this._dragTargets;
   }
 
@@ -3504,7 +3504,7 @@ export class EditManager {
    * @returns 시작 위치 객체 `{ left, top }`. 요소가 드래그 대상이 아니면 `undefined`.
    * @internal
    */
-  _getDragStartPosition(element: LayoutBoxElement): { left: number; top: number } | undefined {
+  _getDragStartPosition(element: LayoutFrameElement): { left: number; top: number } | undefined {
     return this._dragStartPositions.get(element);
   }
 
@@ -3528,13 +3528,13 @@ export class EditManager {
    *
    * `_unregisterLayout()`이 detach된 요소 자체만 선택 해제하는 반면, 이 메서드는
    * 서브트리 전체를 스위프한다. 가상화의 페이지 단위 장기 detach에서, 선택된 자식
-   * 박스를 포함한 페이지가 통째로 분리될 때 자식 선택이 `_selectedLayouts`에
+   * 프레임를 포함한 페이지가 통째로 분리될 때 자식 선택이 `_selectedLayouts`에
    * stale로 남는 것(G3)을 방지한다. 텍스트 포커스는 자식 문단의 컨트롤러
    * destroy → `_unregister()` 경로에서 이미 정리되므로 여기서 다루지 않는다.
    *
    * data setter reconcile churn(reorder)에서는 fast path 가드로 무비용 복귀한다.
    *
-   * @param root - detach된 서브트리의 루트 요소 (페이지 박스 등)
+   * @param root - detach된 서브트리의 루트 요소 (페이지 프레임 등)
    * @internal
    */
   _unregisterLayoutSubtree(root: Element): void {
@@ -3593,7 +3593,7 @@ export class EditManager {
         try {
           listener({
             type: 'layoutMove',
-            paragraph: null as unknown as LayoutParagraphElement,
+            textFrame: null as unknown as LayoutTextFrameElement,
             controller: null,
             layoutElement: element,
             previousLeft,
@@ -3639,7 +3639,7 @@ export class EditManager {
         try {
           listener({
             type: 'layoutResize',
-            paragraph: null as unknown as LayoutParagraphElement,
+            textFrame: null as unknown as LayoutTextFrameElement,
             controller: null,
             layoutElement: element,
             previousLeft,
@@ -3686,7 +3686,7 @@ export class EditManager {
         try {
           listener({
             type: 'imageMove',
-            paragraph: null as unknown as LayoutParagraphElement,
+            textFrame: null as unknown as LayoutTextFrameElement,
             controller: null,
             imageDetail: {
               image,
@@ -3729,7 +3729,7 @@ export class EditManager {
         try {
           listener({
             type: 'imageResize',
-            paragraph: null as unknown as LayoutParagraphElement,
+            textFrame: null as unknown as LayoutTextFrameElement,
             controller: null,
             imageDetail: {
               image,
@@ -3765,7 +3765,7 @@ export class EditManager {
         try {
           listener({
             type: 'imagePropertyChange',
-            paragraph: null as unknown as LayoutParagraphElement,
+            textFrame: null as unknown as LayoutTextFrameElement,
             controller: null,
             imagePropertyDetail: detail,
           });
@@ -3781,7 +3781,7 @@ export class EditManager {
   private _resolveLayoutElement(target: LayoutElement | string): LayoutElement | null {
     if (typeof target === 'string') {
       const element = this._pageEl.querySelector('#' + CSS.escape(target));
-      if (element instanceof LayoutBoxElement) {
+      if (element instanceof LayoutFrameElement) {
         return element;
       }
       return null;
@@ -3805,7 +3805,7 @@ export class EditManager {
         try {
           listener({
             type: 'layoutAdd',
-            paragraph: null as unknown as LayoutParagraphElement,
+            textFrame: null as unknown as LayoutTextFrameElement,
             controller: null,
             layoutAddDetail: detail,
           });
@@ -3834,7 +3834,7 @@ export class EditManager {
         try {
           listener({
             type: 'layoutRemove',
-            paragraph: null as unknown as LayoutParagraphElement,
+            textFrame: null as unknown as LayoutTextFrameElement,
             controller: null,
             layoutRemoveDetail: detail,
           });
@@ -3848,13 +3848,13 @@ export class EditManager {
   }
 
   /**
-   * Box 속성(role, groupMember, priority) 변경 이벤트를 발생시킨다.
+   * Frame 속성(role, groupMember, priority) 변경 이벤트를 발생시킨다.
    * 프로그래밍 방식으로 속성이 변경될 때 호출된다.
    * @internal
    */
-  _dispatchBoxPropertyChange(detail: BoxPropertyChangeEventDetail): void {
+  _dispatchFramePropertyChange(detail: FramePropertyChangeEventDetail): void {
     if (this._dispatching) return;
-    const listeners = this._listeners.get('boxPropertyChange');
+    const listeners = this._listeners.get('framePropertyChange');
     if (!listeners || listeners.size === 0) return;
 
     this._dispatching = true;
@@ -3862,10 +3862,10 @@ export class EditManager {
       for (const listener of listeners) {
         try {
           listener({
-            type: 'boxPropertyChange',
-            paragraph: null as unknown as LayoutParagraphElement,
+            type: 'framePropertyChange',
+            textFrame: null as unknown as LayoutTextFrameElement,
             controller: null,
-            boxPropertyDetail: detail,
+            framePropertyDetail: detail,
           });
         } catch (e) {
           console.error(e);
@@ -3887,7 +3887,7 @@ export class EditManager {
         try {
           listener({
             type: 'layoutSelectionChange',
-            paragraph: null as unknown as LayoutParagraphElement,
+            textFrame: null as unknown as LayoutTextFrameElement,
             controller: null,
             selectedLayouts: [...this._selectedLayouts],
             previousLayouts,
@@ -3918,7 +3918,7 @@ export class EditManager {
         try {
           listener({
             type: 'contextMenu',
-            paragraph: null as unknown as LayoutParagraphElement,
+            textFrame: null as unknown as LayoutTextFrameElement,
             controller: null,
             contextMenuDetail: detail,
           });
@@ -3952,7 +3952,7 @@ export class EditManager {
         try {
           listener({
             type: 'cellSelectionChange',
-            paragraph: null as unknown as LayoutParagraphElement,
+            textFrame: null as unknown as LayoutTextFrameElement,
             controller: null,
             cellSelectionDetail: detail,
           });
@@ -3971,7 +3971,7 @@ export class EditManager {
   private _dispatch(
     type: EditManagerEventType,
     controller: TextEditController | null,
-    previousParagraph?: LayoutParagraphElement | null,
+    previousTextFrame?: LayoutTextFrameElement | null,
     previousController?: TextEditController | null,
   ): void {
     if (this._dispatching) return;
@@ -3980,9 +3980,9 @@ export class EditManager {
 
     const event: EditManagerEvent = {
       type,
-      paragraph: controller ? controller['_paragraph'] as LayoutParagraphElement : null as unknown as LayoutParagraphElement,
+      textFrame: controller ? controller['_textFrame'] as LayoutTextFrameElement : null as unknown as LayoutTextFrameElement,
       controller,
-      previousParagraph: previousParagraph ?? undefined,
+      previousTextFrame: previousTextFrame ?? undefined,
       previousController: previousController ?? undefined,
     };
     if (type === 'styleChange' && controller) {
@@ -4067,10 +4067,10 @@ export class EditManager {
    * ```
    */
   loadPlaceGun(items: readonly PlaceGunItem[]): void {
-    // 회전 박스 v1 가드 (BOX_ROTATION.md §6.2): placegun 발사의 컨테이너
-    // 선택/클램프는 축정렬 좌표계를 전제하므로 회전된 박스가 선택되어 있으면
+    // 회전 프레임 v1 가드 (FRAME_ROTATION.md §6.2): placegun 발사의 컨테이너
+    // 선택/클램프는 축정렬 좌표계를 전제하므로 회전된 프레임가 선택되어 있으면
     // 장전을 거부한다 (v1 진입 차단).
-    if (this._selectedLayouts.some(isRotatedBox)) return;
+    if (this._selectedLayouts.some(isRotatedFrame)) return;
     this._placeGunItems = [...items];
     this._placeGunPaused = false;
     this._syncPlaceGunController();
@@ -4207,7 +4207,7 @@ export class EditManager {
         try {
           listener({
             type: 'placeGunChange',
-            paragraph: null as unknown as LayoutParagraphElement,
+            textFrame: null as unknown as LayoutTextFrameElement,
             controller: null,
             placeGunDetail: detail,
           });
@@ -4225,15 +4225,15 @@ export class EditManager {
    * PlaceGunController가 항목을 주입하기 직전에 호출한다.
    *
    * @param item - 주입할 Place Gun 항목
-   * @param box - 주입 대상 box 요소
+   * @param frame - 주입 대상 frame 요소
    * @internal
    */
-  _dispatchPlaceGunBefore(item: PlaceGunItem, box: HTMLElement): void {
+  _dispatchPlaceGunBefore(item: PlaceGunItem, frame: HTMLElement): void {
     if (this._dispatching) return;
     const listeners = this._listeners.get('placeGunBefore');
     if (!listeners || listeners.size === 0) return;
 
-    const detail: PlaceGunBeforeEventDetail = { item, box };
+    const detail: PlaceGunBeforeEventDetail = { item, frame };
 
     this._dispatching = true;
     try {
@@ -4241,7 +4241,7 @@ export class EditManager {
         try {
           listener({
             type: 'placeGunBefore',
-            paragraph: null as unknown as LayoutParagraphElement,
+            textFrame: null as unknown as LayoutTextFrameElement,
             controller: null,
             placeGunBeforeDetail: detail,
           });
@@ -4259,16 +4259,16 @@ export class EditManager {
    * PlaceGunController가 항목 주입을 완료한 직후에 호출한다.
    *
    * @param item - 주입된 Place Gun 항목
-   * @param box - 주입 대상 box 요소
+   * @param frame - 주입 대상 frame 요소
    * @param success - 주입 성공 여부
    * @internal
    */
-  _dispatchPlaceGunAfter(item: PlaceGunItem, box: HTMLElement, success: boolean): void {
+  _dispatchPlaceGunAfter(item: PlaceGunItem, frame: HTMLElement, success: boolean): void {
     if (this._dispatching) return;
     const listeners = this._listeners.get('placeGunAfter');
     if (!listeners || listeners.size === 0) return;
 
-    const detail: PlaceGunAfterEventDetail = { item, box, success };
+    const detail: PlaceGunAfterEventDetail = { item, frame, success };
 
     this._dispatching = true;
     try {
@@ -4276,7 +4276,7 @@ export class EditManager {
         try {
           listener({
             type: 'placeGunAfter',
-            paragraph: null as unknown as LayoutParagraphElement,
+            textFrame: null as unknown as LayoutTextFrameElement,
             controller: null,
             placeGunAfterDetail: detail,
           });
@@ -4294,12 +4294,12 @@ export class EditManager {
    *
    * 현재 편집 모드에 따라 동작 대상이 결정된다:
    * - **텍스트 편집 모드** (`textEditMode === true`): 문서 내 편집 가능한
-   *   모든 `LayoutParagraphElement`를 zIndex 오름차순으로 평탄화한 뒤,
+   *   모든 `LayoutTextFrameElement`를 zIndex 오름차순으로 평탄화한 뒤,
    *   현재 포커스된 단락의 다음/이전 단락으로 포커스를 이동한다.
-   *   `focusParagraph()`를 호출해 `editableText` 활성화, 부모 box 자동 선택,
+   *   `focusTextFrame()`를 호출해 `editableText` 활성화, 부모 frame 자동 선택,
    *   `focusChange` 이벤트 발생을 한 번에 수행한다.
-   * - **레이아웃 편집 모드** (그 외): 문서 내 선택 가능한 모든 `LayoutBoxElement`를
-   *   zIndex 오름차순으로 평탄화한 뒤, 현재 선택된 마지막 box의 다음/이전 box로
+   * - **레이아웃 편집 모드** (그 외): 문서 내 선택 가능한 모든 `LayoutFrameElement`를
+   *   zIndex 오름차순으로 평탄화한 뒤, 현재 선택된 마지막 frame의 다음/이전 frame로
    *   단일 선택을 이동한다. `selectLayout()`을 호출해 기존 선택을 모두 해제하고
    *   대상만 선택하며 `layoutSelectionChange` 이벤트를 발생시킨다.
    *   Tab은 항상 단일 선택이므로 `_setMultiSelect(true)`를 호출하지 않는다.
@@ -4352,7 +4352,7 @@ export class EditManager {
     }
 
     if (isTextMode) {
-      const current = this.focusedParagraph;
+      const current = this.focusedTextFrame;
       if (current) {
         const td = current.closest('x-layout-td') as LayoutTableCellElement | null;
         if (td) {
@@ -4364,8 +4364,8 @@ export class EditManager {
         }
       }
 
-      const candidates: LayoutParagraphElement[] = [];
-      this._flattenParagraphs(this._pageEl as unknown as LayoutElement, candidates);
+      const candidates: LayoutTextFrameElement[] = [];
+      this._flattenTextFrames(this._pageEl as unknown as LayoutElement, candidates);
       if (candidates.length === 0) return false;
 
       const currentIdx = current ? candidates.indexOf(current) : -1;
@@ -4384,18 +4384,18 @@ export class EditManager {
       // 커서 0). Tab 이관은 스레드 프레임의 커서를 자기 coverage 시작
       // (contentFrom)으로 지정한다 — 비-스레드는 기존 동작(커서 지정 없음).
       const nextModel = nextPara.model;
-      const nextOffset = nextModel?.isThreadFrame ? (nextModel.contentFrom ?? 0) : undefined;
+      const nextOffset = nextModel?.isThreadtextFrame ? (nextModel.contentFrom ?? 0) : undefined;
       if (nextOffset !== undefined) {
-        this.focusParagraph(nextPara, { cursorOffset: nextOffset });
+        this.focusTextFrame(nextPara, { cursorOffset: nextOffset });
       } else {
-        this.focusParagraph(nextPara);
+        this.focusTextFrame(nextPara);
       }
       return true;
     } else {
-      // 레이아웃 편집 모드: 선택 가능한 box 평탄화 (위와 동일한 캐스트 사유).
-      // 빈 셀(TD 자체)도 후보에 포함된다 — _flattenTableBoxes가 TD를 넣는다.
+      // 레이아웃 편집 모드: 선택 가능한 frame 평탄화 (위와 동일한 캐스트 사유).
+      // 빈 셀(TD 자체)도 후보에 포함된다 — _flattenTableFramees가 TD를 넣는다.
       const candidates: LayoutElement[] = [];
-      this._flattenBoxes(this._pageEl as unknown as LayoutElement, candidates);
+      this._flattenFramees(this._pageEl as unknown as LayoutElement, candidates);
       if (candidates.length === 0) return false;
 
       const current = this._selectedLayouts.length > 0
@@ -4416,11 +4416,11 @@ export class EditManager {
   /**
    * 형제 요소들을 zIndex 오름차순으로 안정 정렬한다.
    *
-   * `box.zIndex` getter를 사용하여 role override(ad=91000, header=91001)가
+   * `frame.zIndex` getter를 사용하여 role override(ad=91000, header=91001)가
    * 정렬 순서에 반영되도록 한다. 동일한 zIndex를 가진 요소는 원래 순서를 유지한다.
    * (ECMAScript 2019 이후 `Array.prototype.sort`는 안정 정렬을 보장한다.)
    *
-   * @param items - 정렬할 형제 요소 배열 (box/paragraph/image/table 혼합 가능)
+   * @param items - 정렬할 형제 요소 배열 (frame/textFrame/image/table 혼합 가능)
    * @returns zIndex 오름차순으로 정렬된 새 배열 (원본 불변)
    */
   private _sortSiblings<T extends { zIndex: number }>(items: readonly T[]): T[] {
@@ -4428,62 +4428,62 @@ export class EditManager {
   }
 
   /**
-   * 컨테이너 하위의 모든 선택 가능한 box와 빈 셀 TD를 평탄화하여 수집한다.
+   * 컨테이너 하위의 모든 선택 가능한 frame와 빈 셀 TD를 평탄화하여 수집한다.
    *
    * Pre-order DFS로 순회하며, 각 컨테이너의 자식을 `_sortSiblings`로 zIndex 정렬한다.
-   * - `LayoutBoxElement`이고 `isBoxSelectable` 통과 시 result에 추가.
-   *   단, 부모 box가 lock 상태가 아니면 자식으로 재귀 (lock은 조상 lock을 통해
-   *   `isBoxSelectable`/`isBoxEditable`이 자동으로 차단하므로, lock된 box의
-   *   자식도 `isBoxSelectable`에서 걸러짐).
-   * - `LayoutTableElement` → `_flattenTableBoxes`로 위임.
-   * - `LayoutParagraphElement`, `LayoutImageElement` → 건너뜀.
+   * - `LayoutFrameElement`이고 `isFrameSelectable` 통과 시 result에 추가.
+   *   단, 부모 frame가 lock 상태가 아니면 자식으로 재귀 (lock은 조상 lock을 통해
+   *   `isFrameSelectable`/`isFrameEditable`이 자동으로 차단하므로, lock된 frame의
+   *   자식도 `isFrameSelectable`에서 걸러짐).
+   * - `LayoutTableElement` → `_flattenTableFramees`로 위임.
+   * - `LayoutTextFrameElement`, `LayoutImageElement` → 건너뜀.
    *
-   * @param container - 순회할 컨테이너 (document 또는 box)
+   * @param container - 순회할 컨테이너 (document 또는 frame)
    * @param result - 수집 결과를 누적할 배열
    */
-  private _flattenBoxes(container: LayoutElement | FlattenContainer, result: LayoutElement[]): void {
+  private _flattenFramees(container: LayoutElement | FlattenContainer, result: LayoutElement[]): void {
     const sorted = this._sortSiblings(container.items);
     for (const child of sorted) {
-      if (child instanceof LayoutBoxElement) {
-        if (this.isBoxSelectable(child)) {
+      if (child instanceof LayoutFrameElement) {
+        if (this.isFrameSelectable(child)) {
           result.push(child);
         }
         // lock 여부와 무관하게 자식으로 재귀 — 자식이 선택 가능하면 수집해야 함.
-        // 단, lock된 box의 자식은 isBoxSelectable이 조상 lock을 검사하므로 자동 제외됨.
-        this._flattenBoxes(child, result);
+        // 단, lock된 frame의 자식은 isFrameSelectable이 조상 lock을 검사하므로 자동 제외됨.
+        this._flattenFramees(child, result);
       } else if (child instanceof LayoutTableElement) {
-        this._flattenTableBoxes(child, result);
+        this._flattenTableFramees(child, result);
       } else if (child.localName === 'x-layout-page' || child.localName === 'x-layout-document') {
-        this._flattenBoxes(child as unknown as FlattenContainer, result);
+        this._flattenFramees(child as unknown as FlattenContainer, result);
       }
     }
   }
 
   /**
-   * 컨테이너 하위의 모든 편집 가능한 paragraph를 평탄화하여 수집한다.
+   * 컨테이너 하위의 모든 편집 가능한 textFrame를 평탄화하여 수집한다.
    *
    * Pre-order DFS로 순회하며, 각 컨테이너의 자식을 `_sortSiblings`로 zIndex 정렬한다.
-   * - `LayoutParagraphElement`이고 `isParagraphEditable` 통과 시 result에 추가.
-   * - `LayoutBoxElement` → 자식으로 재귀 (하위에 paragraph가 있을 수 있음).
-   * - `LayoutTableElement` → `_flattenTableParagraphs`로 위임.
+   * - `LayoutTextFrameElement`이고 `isTextFrameEditable` 통과 시 result에 추가.
+   * - `LayoutFrameElement` → 자식으로 재귀 (하위에 textFrame가 있을 수 있음).
+   * - `LayoutTableElement` → `_flattenTableTextFrames`로 위임.
    * - `LayoutImageElement` → 건너뜀.
    *
-   * @param container - 순회할 컨테이너 (document 또는 box)
+   * @param container - 순회할 컨테이너 (document 또는 frame)
    * @param result - 수집 결과를 누적할 배열
    */
-  private _flattenParagraphs(container: LayoutElement | FlattenContainer, result: LayoutParagraphElement[]): void {
+  private _flattenTextFrames(container: LayoutElement | FlattenContainer, result: LayoutTextFrameElement[]): void {
     const sorted = this._sortSiblings(container.items);
     for (const child of sorted) {
-      if (child instanceof LayoutParagraphElement) {
-        if (this.isParagraphEditable(child)) {
+      if (child instanceof LayoutTextFrameElement) {
+        if (this.isTextFrameEditable(child)) {
           result.push(child);
         }
-      } else if (child instanceof LayoutBoxElement) {
-        this._flattenParagraphs(child, result);
+      } else if (child instanceof LayoutFrameElement) {
+        this._flattenTextFrames(child, result);
       } else if (child instanceof LayoutTableElement) {
-        this._flattenTableParagraphs(child, result);
+        this._flattenTableTextFrames(child, result);
       } else if (child.localName === 'x-layout-page' || child.localName === 'x-layout-document') {
-        this._flattenParagraphs(child as unknown as FlattenContainer, result);
+        this._flattenTextFrames(child as unknown as FlattenContainer, result);
       }
     }
   }
@@ -4491,10 +4491,10 @@ export class EditManager {
   /**
    * 컨테이너 하위의 모든 편집 가능한 이미지를 평탄화하여 수집한다.
    *
-   * `_flattenParagraphs`와 동일한 Pre-order DFS + zIndex 정렬 순회를 따른다.
+   * `_flattenTextFrames`와 동일한 Pre-order DFS + zIndex 정렬 순회를 따른다.
    * Tab/Shift+Tab으로 이미지 편집 포커스를 순회할 때 사용된다.
    *
-   * @param container - 순회할 컨테이너 (document 또는 box)
+   * @param container - 순회할 컨테이너 (document 또는 frame)
    * @param result - 수집 결과를 누적할 배열
    */
   private _flattenImages(container: LayoutElement | FlattenContainer, result: LayoutImageElement[]): void {
@@ -4504,7 +4504,7 @@ export class EditManager {
         if (this.isImageEditable(child)) {
           result.push(child);
         }
-      } else if (child instanceof LayoutBoxElement) {
+      } else if (child instanceof LayoutFrameElement) {
         this._flattenImages(child, result);
       } else if (child instanceof LayoutTableElement) {
         this._flattenTableImages(child, result);
@@ -4517,8 +4517,8 @@ export class EditManager {
   /**
    * 표 내부의 모든 편집 가능한 이미지를 평탄화하여 수집한다.
    *
-   * `_flattenTableParagraphs`와 동일하게 `table.gridResolution`의 placements를
-   * (gridRow, gridCol) 오름차순으로 정렬하여 각 셀 box 하위의 이미지를 수집한다.
+   * `_flattenTableTextFrames`와 동일하게 `table.gridResolution`의 placements를
+   * (gridRow, gridCol) 오름차순으로 정렬하여 각 셀 frame 하위의 이미지를 수집한다.
    *
    * @param table - 순회할 표 요소
    * @param result - 수집 결과를 누적할 배열
@@ -4534,32 +4534,32 @@ export class EditManager {
     for (const placement of sortedPlacements) {
       const td = this._findTdAt(table, placement.gridRow, placement.gridCol);
       if (!td) continue;
-      const box = td.items[0];
-      if (!box) continue;
-      this._flattenImages(box, result);
+      const frame = td.items[0];
+      if (!frame) continue;
+      this._flattenImages(frame, result);
     }
   }
 
   /**
-   * 표 내부의 모든 선택 가능한 box와 빈 셀 TD를 평탄화하여 수집한다.
+   * 표 내부의 모든 선택 가능한 frame와 빈 셀 TD를 평탄화하여 수집한다.
    *
    * `table.gridResolution`의 placements를 (gridRow, gridCol) 오름차순으로 정렬한 뒤,
-   * 각 placement에 해당하는 TD를 찾아 첫 번째 box를 후보로 검사한다.
-   * - box가 존재하고 `isBoxSelectable` 통과 시 result에 추가.
-   * - box가 없는 빈 셀이면 TD 자체를 result에 추가한다. 빈 셀은 TD 자체가
+   * 각 placement에 해당하는 TD를 찾아 첫 번째 frame를 후보로 검사한다.
+   * - frame가 존재하고 `isFrameSelectable` 통과 시 result에 추가.
+   * - frame가 없는 빈 셀이면 TD 자체를 result에 추가한다. 빈 셀은 TD 자체가
    *   선택 대상이므로(클릭 시 `selectLayout(td)`), Tab 순환에서도 동일하게
    *   TD를 후보로 포함해야 빈 셀로 이동할 수 있다.
-   * - `_flattenBoxes(box, result)` 호출로 box 하위의 모든 box를 수집한다.
-   *   (중첩 box 및 중첩 table은 `_flattenBoxes`가 내부적으로 처리한다.)
+   * - `_flattenFramees(frame, result)` 호출로 frame 하위의 모든 frame를 수집한다.
+   *   (중첩 frame 및 중첩 table은 `_flattenFramees`가 내부적으로 처리한다.)
    *
    * @example
-   * // 2×2 표에서 (0,0)에만 box가 있는 경우 수집 순서:
-   * // [(0,0)의 box, (0,1)의 TD, (1,0)의 TD, (1,1)의 TD]
+   * // 2×2 표에서 (0,0)에만 frame가 있는 경우 수집 순서:
+   * // [(0,0)의 frame, (0,1)의 TD, (1,0)의 TD, (1,1)의 TD]
    *
    * @param table - 순회할 표 요소
    * @param result - 수집 결과를 누적할 배열
    */
-  private _flattenTableBoxes(table: LayoutTableElement, result: LayoutElement[]): void {
+  private _flattenTableFramees(table: LayoutTableElement, result: LayoutElement[]): void {
     const grid = table.gridResolution;
     if (!grid || grid.placements.length === 0) return;
 
@@ -4570,33 +4570,33 @@ export class EditManager {
     for (const placement of sortedPlacements) {
       const td = this._findTdAt(table, placement.gridRow, placement.gridCol);
       if (!td) continue;
-      const box = td.items[0];
-      if (!box) {
-        if (this.isBoxSelectable(td)) result.push(td);
+      const frame = td.items[0];
+      if (!frame) {
+        if (this.isFrameSelectable(td)) result.push(td);
         continue;
       }
 
-      if (this.isBoxSelectable(box)) {
-        result.push(box);
+      if (this.isFrameSelectable(frame)) {
+        result.push(frame);
       }
-      // _flattenBoxes already handles nested boxes AND nested tables (LayoutTableElement
-      // children are dispatched to _flattenTableBoxes). No explicit nested-table loop needed.
-      this._flattenBoxes(box, result);
+      // _flattenFramees already handles nested frames AND nested tables (LayoutTableElement
+      // children are dispatched to _flattenTableFramees). No explicit nested-table loop needed.
+      this._flattenFramees(frame, result);
     }
   }
 
   /**
-   * 표 내부의 모든 편집 가능한 paragraph를 평탄화하여 수집한다.
+   * 표 내부의 모든 편집 가능한 textFrame를 평탄화하여 수집한다.
    *
    * `table.gridResolution`의 placements를 (gridRow, gridCol) 오름차순으로 정렬한 뒤,
-   * 각 placement에 해당하는 TD를 찾아 첫 번째 box의 하위 paragraph를 검사한다.
-   * - `_flattenParagraphs(box, result)` 호출로 box 하위의 모든 paragraph를 수집한다.
-   *   (중첩 box 및 중첩 table은 `_flattenParagraphs`가 내부적으로 처리한다.)
+   * 각 placement에 해당하는 TD를 찾아 첫 번째 frame의 하위 textFrame를 검사한다.
+   * - `_flattenTextFrames(frame, result)` 호출로 frame 하위의 모든 textFrame를 수집한다.
+   *   (중첩 frame 및 중첩 table은 `_flattenTextFrames`가 내부적으로 처리한다.)
    *
    * @param table - 순회할 표 요소
    * @param result - 수집 결과를 누적할 배열
    */
-  private _flattenTableParagraphs(table: LayoutTableElement, result: LayoutParagraphElement[]): void {
+  private _flattenTableTextFrames(table: LayoutTableElement, result: LayoutTextFrameElement[]): void {
     const grid = table.gridResolution;
     if (!grid || grid.placements.length === 0) return;
 
@@ -4607,12 +4607,12 @@ export class EditManager {
     for (const placement of sortedPlacements) {
       const td = this._findTdAt(table, placement.gridRow, placement.gridCol);
       if (!td) continue;
-      const box = td.items[0];
-      if (!box) continue;
+      const frame = td.items[0];
+      if (!frame) continue;
 
-      // _flattenParagraphs already collects paragraphs from box.items AND handles
-      // nested boxes/tables. No explicit paragraph or nested-table loop needed.
-      this._flattenParagraphs(box, result);
+      // _flattenTextFrames already collects textFrames from frame.items AND handles
+      // nested frames/tables. No explicit textFrame or nested-table loop needed.
+      this._flattenTextFrames(frame, result);
     }
   }
 

@@ -19,8 +19,8 @@
 2. [Custom Elements](#custom-elements)
    - [`<x-layout-document>`](#x-layout-document)
    - [`<x-layout-page>`](#x-layout-page)
-   - [`<x-layout-box>`](#x-layout-box)
-   - [`<x-layout-paragraph>`](#x-layout-paragraph)
+   - [`<x-layout-frame>`](#x-layout-frame)
+   - [`<x-layout-text-frame>`](#x-layout-text-frame)
    - [`<x-layout-image>`](#x-layout-image)
    - [`<x-layout-table>`](#x-layout-table)
    - [`<x-layout-tr>`](#x-layout-tr)
@@ -31,8 +31,8 @@
    - [`<x-layout-selection>`](#x-layout-selection)
 3. [Core / Engine](#core--engine)
    - [`GridCalculatorEngine`](#gridcalculatorengine)
-   - [`ParagraphEngine`](#paragraphengine)
-   - [`BoxEngine`](#boxengine)
+   - [`TextFrameEngine`](#textFrameengine)
+   - [`FrameEngine`](#frameengine)
    - [`PageEngine`](#documentengine)
    - [`ImageEngine`](#imageengine)
    - [`TableEngine`](#tableengine)
@@ -90,7 +90,7 @@
       textStyle: { fontFamily: 'Myoungjo', fontSize: 4, color: 'black' },
       children: [
         {
-          type: 'box',
+          type: 'frame',
           left: 0, top: 0, width: 3, height: 30,
           children: { type: 'text', content: '제목', textStyle: { fontSize: 8 } },
         },
@@ -118,7 +118,7 @@
 
 ### `<x-layout-document>`
 
-**문서 루트 컨테이너** (다중 페이지 + 스레딩 + park/progressive 소유). 페이지 배열(`DocumentData.pages`), 문서 스레드(`threads`), 전역 스타일 기본값을 정의하고 페이지 간 텍스트 스레딩을 조율합니다. 단일 페이지 레거시 용도로는 `<x-layout-page>`를 직접 루트로 사용할 수 있다 (암묵 문서 엔진 폴백).
+**문서 루트 컨테이너** (다중 페이지 + 스레딩 + park/progressive 소유). 페이지 배열(`DocumentData.pages`), 문서 스레드(`stories`), 전역 스타일 기본값을 정의하고 페이지 간 텍스트 스레딩을 조율합니다. 단일 페이지 레거시 용도로는 `<x-layout-page>`를 직접 루트로 사용할 수 있다 (암묵 문서 엔진 폴백).
 
 #### Class: `LayoutDocumentElement`
 
@@ -137,18 +137,18 @@ class LayoutDocumentElement extends HTMLElement
 | `appendChildData(child)` | `(child: PageData): LayoutPageElement` | 페이지를 O(1) 추가 (data setter 전체 reconcile 회피). |
 | `removeChildData(id)` | `(id: string): void` | 페이지 제거 (parked 엔트리/플레이스홀더도 정리). |
 | `confirmThreadChain()` | `(): void` | 스레드 체인 재확정 (초기 로드·구조 변경 후). |
-| `requestThreadRelayout(sourceFrameId)` | `(id: string): void` | 스레드 체인 재배치 예약 (microtask 통합 — flush 중 파생 요청은 이월, E-2 계약). |
-| `hasUnsyncedThreadFrames()` | `(): boolean` | 엔진 배치 후 미동기화 프레임 존재 여부. |
+| `requestThreadRelayout(sourcetextFrameId)` | `(id: string): void` | 스레드 체인 재배치 예약 (microtask 통합 — flush 중 파생 요청은 이월, E-2 계약). |
+| `hasUnsyncedThreadtextFrames()` | `(): boolean` | 엔진 배치 후 미동기화 프레임 존재 여부. |
 
 #### 데이터 프로퍼티
 
 | 이름 | 타입 | 단위 | 설명 |
 |---|---|---|---|
-| `data` | `DocumentData` | — | 문서 전체 갱신. `pages` 배열 + `threads` + 전역 스타일 기본값. `data` getter는 `engine.extractData`를 반환. |
+| `data` | `DocumentData` | — | 문서 전체 갱신. `pages` 배열 + `stories` + 전역 스타일 기본값. `data` getter는 `engine.extractData`를 반환. |
 | `progressive` (set/get) | `boolean` | — | 시분할 표시 패스 (§11.4 — PERFORMANCE.md). `true`면 페이지 청크 펌프. |
-| `paragraphStyle` / `textStyle` (set) | `ParagraphStyle` / `TextStyle` | — | 문서 전역 기본 스타일 (페이지·박스에서 오버라이드). |
+| `paragraphStyle` / `textStyle` (set) | `ParagraphStyle` / `TextStyle` | — | 문서 전역 기본 스타일 (페이지·프레임에서 오버라이드). |
 | `visibleGuide` (set/get) | `boolean` | — | 가이드 컬럼 표시 토글. |
-| `threads` (get) | `ThreadData[] \| undefined` | — | 현재 스레딩 정의. |
+| `stories` (get) | `StoryData[] \| undefined` | — | 현재 스레딩 정의. |
 | `width` / `height` (get) | `number` (mm) | — | 문서 기준 용지 크기 (새 페이지 기본값). |
 | `columns` / `gap` (get) | `number \| number[]` | — | 문서 기준 컬럼 그리드 (새 페이지 기본값). |
 | `pageStart` / `spreadPages` (get) | `number` / `boolean` | — | 페이지 시작 번호 / 펼침 표시. |
@@ -169,7 +169,7 @@ doc.data = {
     { width: 210, height: 297, columns: 6, gap: 3, paragraphStyle: {...}, textStyle: {...}, children: [...] },
     // ...
   ],
-  threads: [{ id: 't1', paragraphIds: ['p1', 'p2'], content: '연속 본문...' }],
+  stories: [{ id: 't1', textFrameIds: ['p1', 'p2'], content: '연속 본문...' }],
 };
 ```
 
@@ -179,7 +179,7 @@ doc.data = {
 
 ### `<x-layout-page>`
 
-**루트 컨테이너**. 문서 전체의 사이즈, 컬럼 그리드, 기본 스타일을 정의하고 자식 박스 트리를
+**루트 컨테이너**. 문서 전체의 사이즈, 컬럼 그리드, 기본 스타일을 정의하고 자식 프레임 트리를
 조율합니다.
 
 #### Class: `LayoutPageElement`
@@ -191,8 +191,8 @@ doc.data = {
  * `PageData`를 받아 전체 렌더링 파이프라인을 조율한다.
  *
  * 렌더링 파이프라인:
- * 1. `layout()` (동기) — DOM 트리 구축, 자식 박스 생성, `PageEngine` 생성 (`GridCalculatorEngine` 포함)
- * 2. `render()` (비동기) — 이미지 로딩 후 자식 박스 렌더링
+ * 1. `layout()` (동기) — DOM 트리 구축, 자식 프레임 생성, `PageEngine` 생성 (`GridCalculatorEngine` 포함)
+ * 2. `render()` (비동기) — 이미지 로딩 후 자식 프레임 렌더링
  *
  * @example
  * const doc: LayoutPageElement = document.querySelector('x-layout-page')!;
@@ -212,13 +212,13 @@ class LayoutPageElement extends HTMLElement
 | 메서드 | 시그니처 | 설명 |
 |---|---|---|
 | `layout()` | `(): this \| null` | DOM 트리/스타일/가이드 컬럼을 재구성. `connectedCallback`에서 자동 호출. |
-| `render()` | `(): Promise<this \| null>` | 자식 박스를 z-index 역순으로 비동기 렌더링. `layout()` 완료 후 호출. |
-| `appendChild<T>(node)` | `(node: T): T` | 박스/단락/이미지 자식에 `InheritStyle` 자동 전파. |
-| `flipLayout(options)` | `(options: FlipLayoutOptions): void` | 문서 또는 지정된 박스의 **하위 요소** 배치를 좌우/상하/상하좌우 반전. 엔진의 `PageEngine.flipLayout()`을 호출하여 엔진 트리에서 직접 반전을 수행하고, 반환된 `PageData`를 `data` setter에 적용. `targetId` 지정 시 해당 박스가 root, 생략 시 문서가 root. 반전 전 편집 상태(포커스, 선택)를 해제. |
-| `parkPage(id)` | `(id: string): HTMLDivElement \| null` | 페이지 박스를 DOM에서 분리하고 보관 (DOM 가상화). `data-parked-page` 플레이스홀더로 교체. 엔진 트리에는 유지되므로 스레딩·추출·내보내기가 정상 동작. 반환된 플레이스홀더에 분리 전 footprint 크기를 지정해야 스크롤이 유지된다. |
-| `unparkPage(id)` | `(id: string): LayoutBoxElement \| null` | 보관된 페이지를 플레이스홀더 자리에 복원. `connectedCallback → layout()`으로 기존 엔진에 재연결 (캐시 히트). 비동기 페인트 확정이 필요하면 반환 요소의 `render()`를 호출. |
-| `appendChildData(child)` | `(child: BoxData): LayoutBoxElement` | 자식 박스를 O(1) 추가 (`data` setter 전체 reconcile 회피 — 단일 자식 추가 시 중복 렌더링 방지). |
-| `removeChildData(id)` | `(id: string): void` | 자식 박스를 데이터 기반 제거 (엔진 트리 동기화 포함). |
+| `render()` | `(): Promise<this \| null>` | 자식 프레임를 z-index 역순으로 비동기 렌더링. `layout()` 완료 후 호출. |
+| `appendChild<T>(node)` | `(node: T): T` | 프레임/단락/이미지 자식에 `InheritStyle` 자동 전파. |
+| `flipLayout(options)` | `(options: FlipLayoutOptions): void` | 문서 또는 지정된 프레임의 **하위 요소** 배치를 좌우/상하/상하좌우 반전. 엔진의 `PageEngine.flipLayout()`을 호출하여 엔진 트리에서 직접 반전을 수행하고, 반환된 `PageData`를 `data` setter에 적용. `targetId` 지정 시 해당 프레임가 root, 생략 시 문서가 root. 반전 전 편집 상태(포커스, 선택)를 해제. |
+| `parkPage(id)` | `(id: string): HTMLDivElement \| null` | 페이지 프레임를 DOM에서 분리하고 보관 (DOM 가상화). `data-parked-page` 플레이스홀더로 교체. 엔진 트리에는 유지되므로 스레딩·추출·내보내기가 정상 동작. 반환된 플레이스홀더에 분리 전 footprint 크기를 지정해야 스크롤이 유지된다. |
+| `unparkPage(id)` | `(id: string): LayoutFrameElement \| null` | 보관된 페이지를 플레이스홀더 자리에 복원. `connectedCallback → layout()`으로 기존 엔진에 재연결 (캐시 히트). 비동기 페인트 확정이 필요하면 반환 요소의 `render()`를 호출. |
+| `appendChildData(child)` | `(child: FrameData): LayoutFrameElement` | 자식 프레임를 O(1) 추가 (`data` setter 전체 reconcile 회피 — 단일 자식 추가 시 중복 렌더링 방지). |
+| `removeChildData(id)` | `(id: string): void` | 자식 프레임를 데이터 기반 제거 (엔진 트리 동기화 포함). |
 | `resetPpm()` | `(): void` | ppm 재측정 (브라우저 줌·환경 변화 후). 호스트 `transform: scale`과는 무관 — scale 변경 시 `editManager.setScale()`만 호출. |
 
 > **시분할 표시 패스(`progressive`)와 `flushProgressiveLayout()`은 `<x-layout-document>` 소유다** — 단일 페이지 요소에는 존재하지 않는다. 하단 `<x-layout-document>` 섹션 참조.
@@ -227,8 +227,8 @@ class LayoutPageElement extends HTMLElement
 
 | 이름 | 타입 | 단위 | 설명 |
 |---|---|---|---|
-| `data` | `PageData` | — | 한 번에 모든 필드 갱신. 자식 박스는 ID 기반 diff로 재구성 (같은 ID는 in-place 업데이트, 새 ID는 생성, 없는 ID는 제거). `data` getter는 `engine.extractData`를 반환 (엔진 우선 원칙). |
-| `id` | `string` | — | 요소 고유 식별자. 페이지 요소 자신의 id는 `data` setter에서 자동 생성하지 않는다 (자식 박스/문단/이미지는 자동 생성). 엔진에서 생성된 id는 `_syncEngineIdsToDom()`을 통해 DOM에 write-back. |
+| `data` | `PageData` | — | 한 번에 모든 필드 갱신. 자식 프레임는 ID 기반 diff로 재구성 (같은 ID는 in-place 업데이트, 새 ID는 생성, 없는 ID는 제거). `data` getter는 `engine.extractData`를 반환 (엔진 우선 원칙). |
+| `id` | `string` | — | 요소 고유 식별자. 페이지 요소 자신의 id는 `data` setter에서 자동 생성하지 않는다 (자식 프레임/문단/이미지는 자동 생성). 엔진에서 생성된 id는 `_syncEngineIdsToDom()`을 통해 DOM에 write-back. |
 | `width` | `number` | mm | 문서 너비. |
 | `height` | `number` | mm | 문서 높이. |
 | `paddingTop` | `number` | mm | 상단 여백. |
@@ -246,7 +246,7 @@ class LayoutPageElement extends HTMLElement
 
 | 이름 | 타입 | 설명 |
 |---|---|---|
-| `items` | `LayoutBoxElement[]` | 직속 자식 박스 (`<x-layout-box>`) 배열. |
+| `items` | `LayoutFrameElement[]` | 직속 자식 프레임 (`<x-layout-frame>`) 배열. |
 | `model` | `GridCalculatorEngine \| undefined` | 컬럼 그리드 계산기. |
 | `engine` | `PageEngine \| undefined` | 문서 루트 엔진 (ppm, 리소스, 트리 관리). |
 | `editManager` | `EditManager` | 이 문서 요소 전용 `EditManager` 인스턴스. constructor에서 생성되어 요소 생명주기 내내 존재한다. |
@@ -272,28 +272,28 @@ doc.gap = 4;
 doc.paddingTop = 15;
 
 // 3. 자식 직접 추가
-const box = document.createElement('x-layout-box') as LayoutBoxElement;
-  box.data = {
-    type: 'box', left: 0, top: 0, width: 2, height: 10,
+const frame = document.createElement('x-layout-frame') as LayoutFrameElement;
+  frame.data = {
+    type: 'frame', left: 0, top: 0, width: 2, height: 10,
     children: { type: 'text', content: 'Hello' },
   };
-doc.appendChild(box);
+doc.appendChild(frame);
 
 // 4. 후처리 데이터 수집 (엔진에서)
 const postData = doc.engine?.printPostData;
 
 // 5. 배치 반전
-doc.flipLayout({ axis: 'horizontal' });                           // 문서의 하위 박스들을 좌우 반전
-doc.flipLayout({ axis: 'vertical' });                             // 문서의 하위 박스들을 상하 반전
+doc.flipLayout({ axis: 'horizontal' });                           // 문서의 하위 프레임들을 좌우 반전
+doc.flipLayout({ axis: 'vertical' });                             // 문서의 하위 프레임들을 상하 반전
 doc.flipLayout({ axis: 'both' });                                 // 180도 회전
-doc.flipLayout({ axis: 'horizontal', targetId: 'box-42' });       // box-42의 하위 요소들만 좌우 반전
+doc.flipLayout({ axis: 'horizontal', targetId: 'frame-42' });       // frame-42의 하위 요소들만 좌우 반전
 ```
 
 #### DOM 가상화
 
 수백 페이지 문서에서 뷰포트 밖 페이지의 DOM(span 수만 개)을 분리한다.
 엔진 트리는 유지되므로 스레딩·`extractData`·`printPostData`는 분리 페이지 포함
-완결 동작한다. 마운트 단위는 최상위 박스 서브트리 전체이다.
+완결 동작한다. 마운트 단위는 최상위 프레임 서브트리 전체이다.
 
 관측용 데모: `examples/virtualization.html` (`npm run dev` 후 접속) —
 30페이지 6스레드 체인(각 5프레임) + 매니저 기본 장착 + 마운트 상태 패널 +
@@ -306,14 +306,14 @@ const manager = new PageMountManager({ page: doc, window: 1 });
 manager.attach();
 
 // 편집 중인 페이지는 고정 (포커스된 페이지가 언마운트되면 IME 상태 소실)
-// pin 대상은 최상위 박스 id이다
+// pin 대상은 최상위 프레임 id이다
 editManager.addEventListener('focusChange', () => {
-  const para = editManager.focusedParagraph;
+  const para = editManager.focusedTextFrame;
   let page: Element | null = para;
   while (page?.parentElement && page.parentElement.localName !== 'x-layout-page') {
     page = page.parentElement;
   }
-  const pageId = page?.localName === 'x-layout-box' ? (page as Element).id : null;
+  const pageId = page?.localName === 'x-layout-frame' ? (page as Element).id : null;
   // 이전 pin 해제 + pageId를 pin (호스트 상태로 관리)
 });
 
@@ -326,7 +326,7 @@ manager.detach();
 
 | API | 설명 |
 |---|---|
-| `new PageMountManager({ page, root?, window?, scale?, onMount?, onUnmount? })` | `page` = 가상화를 적용할 루트 요소 (페이지 요소면 최상위 `x-layout-box`가, 문서 요소면 `x-layout-page`가 마운트 단위). `window` = 가시 페이지 앞뒤 유지 페이지 수 (기본 1). `root` = 스크롤 컨테이너 (생략 시 뷰포트). 마운트 판정은 인덱스 윈도우 방식이라 `transform: scale` 줌과 무관 (경계 flapping 방지 2px 히스테리시스 — IO 배치마다 직접 적용, rAF 의존 없음). `scale` = 화면 scale getter (기본 1, 줌 환경은 `() => doc.editManager.scale`) — 플레이스홀더 footprint 환산용. |
+| `new PageMountManager({ page, root?, window?, scale?, onMount?, onUnmount? })` | `page` = 가상화를 적용할 루트 요소 (페이지 요소면 최상위 `x-layout-frame`가, 문서 요소면 `x-layout-page`가 마운트 단위). `window` = 가시 페이지 앞뒤 유지 페이지 수 (기본 1). `root` = 스크롤 컨테이너 (생략 시 뷰포트). 마운트 판정은 인덱스 윈도우 방식이라 `transform: scale` 줌과 무관 (경계 flapping 방지 2px 히스테리시스 — IO 배치마다 직접 적용, rAF 의존 없음). `scale` = 화면 scale getter (기본 1, 줌 환경은 `() => doc.editManager.scale`) — 플레이스홀더 footprint 환산용. |
 | `manager.attach()` / `detach()` | 감시 시작/중단. `detach()`은 마운트 상태를 그대로 둔다. |
 | `manager.refresh()` | 문서 구조 재스캔 (호스트가 구조를 바꾼 뒤 호출). |
 | `manager.pin(id)` / `unpin(id)` | 언마운트 제외/해제. |
@@ -343,16 +343,16 @@ manager.detach();
 
 ---
 
-### `<x-layout-box>`
+### `<x-layout-frame>`
 
 **위치 지정 가능한 컨테이너**. 컬럼 그리드(`position: 'static'`) 또는 mm 좌표
-(`position: 'absolute'`)로 배치되며, 자식으로 여러 박스(`BoxData[]`) 또는 하나의 콘텐츠 요소(`ParagraphData`, `TextData`, `ImageData`)를 가질 수 있습니다. 박스 자식과 콘텐츠 자식을 같은 배열에 섞을 수 없습니다.
+(`position: 'absolute'`)로 배치되며, 자식으로 여러 프레임(`FrameData[]`) 또는 하나의 콘텐츠 요소(`TextFrameData`, `TextData`, `ImageData`)를 가질 수 있습니다. 프레임 자식과 콘텐츠 자식을 같은 배열에 섞을 수 없습니다.
 
-#### Class: `LayoutBoxElement`
+#### Class: `LayoutFrameElement`
 
 ```ts
 /**
- * 위치 지정 가능한 컨테이너. `<x-layout-box>` 커스텀 엘리먼트.
+ * 위치 지정 가능한 컨테이너. `<x-layout-frame>` 커스텀 엘리먼트.
  *
  * `position` 값에 따라 `left`/`width` 의미가 달라진다:
  * - `'static'`: `left` = 컬럼 인덱스, `width` = 컬럼 span
@@ -360,13 +360,13 @@ manager.detach();
  *
  * @example
  * // 그리드 모드: 1번 컬럼부터 3개 컬럼 차지
- * const box = document.createElement('x-layout-box') as LayoutBoxElement;
- * box.data = {
- *   type: 'box', position: 'static', left: 1, top: 0, width: 3, height: 10,
- *   children: { type: 'paragraph', content: '본문' },
+ * const frame = document.createElement('x-layout-frame') as LayoutFrameElement;
+ * frame.data = {
+ *   type: 'frame', position: 'static', left: 1, top: 0, width: 3, height: 10,
+ *   children: { type: 'text-frame', content: '본문' },
  * };
  */
-class LayoutBoxElement extends HTMLElement
+class LayoutFrameElement extends HTMLElement
 ```
 
 #### 메서드
@@ -374,22 +374,22 @@ class LayoutBoxElement extends HTMLElement
 | 메서드 | 시그니처 | 설명 |
 |---|---|---|
 | `layout()` | `(): void` | 좌표/스타일/테두리/상속 스타일 재계산. `data` setter에서 자동 호출. |
-| `render()` | `(): Promise<void>` | 자식 박스를 z-index 역순으로 비동기 렌더링. |
-| `appendChild<T>(node)` | `(node: T): T` | 자식에 `InheritStyle` 자동 전파 (paragraph는 텍스트 영역). |
+| `render()` | `(): Promise<void>` | 자식 프레임를 z-index 역순으로 비동기 렌더링. |
+| `appendChild<T>(node)` | `(node: T): T` | 자식에 `InheritStyle` 자동 전파 (textFrame는 텍스트 영역). |
 | `convertPosition(target)` | `(target: 'static' \| 'absolute'): void` | 좌표계를 변환 (예: 드래그 중 자동 호출). |
-| `requestRerenderAffectedParagraphs()` | `(): void` | 오버랩 영향 단락 즉시 재렌더링. |
+| `requestRerenderAffectedTextFrames()` | `(): void` | 오버랩 영향 단락 즉시 재렌더링. |
 
 #### 데이터 프로퍼티 (setter / getter)
 
 | 이름 | 타입 | 단위 | 의미 |
 |---|---|---|---|
-| `data` | `BoxData` | — | 한 번에 갱신. 자식은 ID 기반 diff로 재구성 (같은 ID는 in-place 업데이트, 새 ID는 생성, 없는 ID는 제거). |
+| `data` | `FrameData` | — | 한 번에 갱신. 자식은 ID 기반 diff로 재구성 (같은 ID는 in-place 업데이트, 새 ID는 생성, 없는 ID는 제거). |
 | `left` | `number` | mm (static: 컬럼 인덱스) | 좌측 위치. |
 | `top` | `number` | mm | 상단 위치. |
 | `width` | `number` | mm (static: 컬럼 수) | 너비. |
 | `height` | `number` | mm (static: 줄 수) | 높이. |
 | `position` | `'static' \| 'absolute'` | — | 배치 모드. |
-| `rotation` | `number \| undefined` | 도 | 박스 회전 각도 (반시계 방향 +, 중심 기준). `undefined` = 회전 없음 (기본). omit-when-zero 규약 — `0` 주입은 필드 소거로 정규화되어 data round-trip에 `rotation: 0`이 고착되지 않는다. 자식 박스는 부모 중심 둘레를 공전하며 유효 각도는 체인 합(Σθ). `printPostData`는 회전 존재 시 변환 적용 좌표 + `rotation` 필드를 수출한다 (`BOX_ROTATION.md`). 회전 박스는 편집 v1 가드가 적용된다 (리사이즈/insert/placegun/reparent/마키 제한 — `EDITING_LAYOUT.md` § 9). |
+| `rotation` | `number \| undefined` | 도 | 프레임 회전 각도 (반시계 방향 +, 중심 기준). `undefined` = 회전 없음 (기본). omit-when-zero 규약 — `0` 주입은 필드 소거로 정규화되어 data round-trip에 `rotation: 0`이 고착되지 않는다. 자식 프레임는 부모 중심 둘레를 공전하며 유효 각도는 체인 합(Σθ). `printPostData`는 회전 존재 시 변환 적용 좌표 + `rotation` 필드를 수출한다 (`FRAME_ROTATION.md`). 회전 프레임는 편집 v1 가드가 적용된다 (리사이즈/insert/placegun/reparent/마키 제한 — `EDITING_LAYOUT.md` § 9). |
 | `zIndex` | `number` | — | 렌더링 순서. |
 | `backgroundColor` | `string \| undefined` | — | 배경색. `ColorRegistry`에 등록된 CMYK 색상 이름만 사용 가능. |
 | `backgroundOpacity` | `number \| undefined` | 0~1 | 배경색 투명도. CSS `opacity`와 동일 범위. 생략 시 1(불투명). |
@@ -402,7 +402,7 @@ class LayoutBoxElement extends HTMLElement
 
 > **스타일 setter의 엔진 동기화**: 스타일 관련 setter(`borderTopWidth` 등 4종, `borderStyle`,
 > `borderColor`, `backgroundColor`, `backgroundOpacity`)는 변경 시 `layout()`을 호출한다.
-> `layout()`이 `_layoutStructure()`를 거쳐 `BoxEngine` data에 값을 전달하므로 **저장 시 값이 누락되지
+> `layout()`이 `_layoutStructure()`를 거쳐 `FrameEngine` data에 값을 전달하므로 **저장 시 값이 누락되지
 > 않는다** (border 스타일 setter는 반드시 `layout()` 경로를 거쳐야 한다 — shadow DOM만 갱신하면
 > 엔진 data가 동기화되지 않는다. `borderColor`를 `undefined`로 설정하면 테두리
 > 렌더링이 스킵된다.)
@@ -410,7 +410,7 @@ class LayoutBoxElement extends HTMLElement
 | `paddingRight` | `number` | mm | 내부 우측 여백. |
 | `paddingBottom` | `number` | mm | 내부 하단 여백. |
 | `paddingLeft` | `number` | mm | 내부 좌측 여백. |
-| `role` | `BoxRole` | — | 의미적 역할 (예: `'body'`, `'image'`, `'title'`). |
+| `role` | `FrameRole` | — | 의미적 역할 (예: `'body'`, `'image'`, `'title'`). |
 | `contentUid` | `string \| undefined` | — | 콘텐츠 외부 식별자(UID). 렌더링/레이아웃에 영향 없는 단순 메타정보. |
 | `groupMember` | `string[]` | — | 그룹 멤버 ID 배열. |
 | `priority` | `number` | — | 정렬 우선순위. |
@@ -429,11 +429,11 @@ class LayoutBoxElement extends HTMLElement
 | `absWidth` | `number` | mm | 절대 너비 (그리드 모드는 컬럼 폭 합). |
 | `absHeight` | `number` | mm | 절대 높이 (그리드 모드는 lineHeight × 줄 수). |
 | `parentModel` | `GridCalculatorEngine \| undefined` | — | 부모 계산기. |
-| `engine` | `BoxEngine \| undefined` | — | 박스 엔진 (절대 좌표, 오버레이, contentType). |
-| `items` | `(Box \| Paragraph \| Image)[]` | — | 직속 자식 요소 배열. |
-| `overlayElements` | `LayoutBoxElement[]` | — | 오버랩된 형제 박스들. |
-| `contentType` | `'image' \| 'paragraph' \| 'table' \| null` | — | 자식이 1개일 때 그 타입. `'table'`은 `LayoutTableElement` 자식을 나타냄. |
-| `type` | `'box'` | — | 타입 리터럴. |
+| `engine` | `FrameEngine \| undefined` | — | 프레임 엔진 (절대 좌표, 오버레이, contentType). |
+| `items` | `(Frame \| TextFrame \| Image)[]` | — | 직속 자식 요소 배열. |
+| `overlayElements` | `LayoutFrameElement[]` | — | 오버랩된 형제 프레임들. |
+| `contentType` | `'image' \| 'text-frame' \| 'table' \| null` | — | 자식이 1개일 때 그 타입. `'table'`은 `LayoutTableElement` 자식을 나타냄. |
+| `type` | `'frame'` | — | 타입 리터럴. |
 
 #### `data` setter 동작
 
@@ -444,15 +444,15 @@ class LayoutBoxElement extends HTMLElement
 - 자식 순서는 `appendChild`로 재배열합니다.
 - `id`가 없는 자식은 항상 새로 생성됩니다 (안정적 식별자가 없음).
 - `_rebuildingChildren` 플래그로 reconcile 중 자식의 중복 layout/render를 억제합니다.
-- `lock: true`면 box 자신과 모든 자손이 편집에서 제외됩니다 (drag/resize/text edit 모두).
-- `data.lock === true`일 때만 잠금으로 설정됩니다. `data.lock`이 `undefined` 또는 `false`이면 기존 잠금 상태와 무관하게 **잠금이 해제**됩니다. (role 전환 등으로 `setBoxLockDeep(false)`가 `delete next.lock`을 수행해 `data.lock`이 `undefined`가 되는 경우를 안전하게 처리하기 위함입니다.)
+- `lock: true`면 frame 자신과 모든 자손이 편집에서 제외됩니다 (drag/resize/text edit 모두).
+- `data.lock === true`일 때만 잠금으로 설정됩니다. `data.lock`이 `undefined` 또는 `false`이면 기존 잠금 상태와 무관하게 **잠금이 해제**됩니다. (role 전환 등으로 `setFrameLockDeep(false)`가 `delete next.lock`을 수행해 `data.lock`이 `undefined`가 되는 경우를 안전하게 처리하기 위함입니다.)
 
 #### 예제
 
 ```ts
-const box = document.createElement('x-layout-box') as LayoutBoxElement;
-box.data = {
-  type: 'box',
+const frame = document.createElement('x-layout-frame') as LayoutFrameElement;
+frame.data = {
+  type: 'frame',
   position: 'static',
   left: 0, top: 0, width: 3, height: 12,
   role: 'body',
@@ -461,16 +461,16 @@ box.data = {
   paddingLeft: 5,
   children: { type: 'text', content: '제목', textStyle: { fontSize: 8 } },
 };
-parentBox.appendChild(box);
+parentFrame.appendChild(frame);
 
 // 그리드 → 절대 좌표 변환
-box.convertPosition('absolute');
-console.log(box.left, box.top, box.width, box.height); // mm 값
+frame.convertPosition('absolute');
+console.log(frame.left, frame.top, frame.width, frame.height); // mm 값
 ```
 
 #### 자식 DOM 직접 조작 금지
 
-`<x-layout-box>`는 MutationObserver로 자식 변이를 감시하지 않습니다 — 자식 reconcile은
+`<x-layout-frame>`는 MutationObserver로 자식 변이를 감시하지 않습니다 — 자식 reconcile은
 오직 `data` setter(ID 기반 diff)와 `appendChildData()`/`removeChildData()`(증분 추가/삭제)
 경로로만 수행됩니다. raw `appendChild`/`removeChild`로 자식을 조작하면 엔진 트리가
 DOM과 어긋납니다 — 자식 변이 감시는 `_rebuildingChildren` 플래그 기반 가드만 존재하며
@@ -480,7 +480,7 @@ DOM과 어긋납니다 — 자식 변이 감시는 `_rebuildingChildren` 플래�
 
 | 속성 | 타입 | 설명 |
 |---|---|---|
-| `role` | `BoxRole` | `role` setter/getter와 동기화. |
+| `role` | `FrameRole` | `role` setter/getter와 동기화. |
 | `content-uid` | `string` | `contentUid` setter/getter와 동기화. 단순 메타정보. |
 | `group-member` | `string` | 쉼표 구분 그룹 멤버 ID. |
 | `priority` | `number` | 우선순위. |
@@ -492,27 +492,27 @@ DOM과 어긋납니다 — 자식 변이 감시는 `_rebuildingChildren` 플래�
 
 ---
 
-### `<x-layout-paragraph>`
+### `<x-layout-text-frame>`
 
-**다중 컬럼 텍스트 영역**. `ParagraphEngine`이 텍스트를 래핑하고, 각 컬럼을
+**다중 컬럼 텍스트 영역**. `TextFrameEngine`이 텍스트를 래핑하고, 각 컬럼을
 `<x-layout-column>`으로 렌더링합니다. 오버플로우 발생 시 `render-error` 커스텀 이벤트를
 디스패치합니다.
 
-#### Class: `LayoutParagraphElement`
+#### Class: `LayoutTextFrameElement`
 
 ```ts
 /**
- * 다중 컬럼 텍스트 영역. `<x-layout-paragraph>` 커스텀 엘리먼트.
+ * 다중 컬럼 텍스트 영역. `<x-layout-text-frame>` 커스텀 엘리먼트.
  *
  * @example
- * const p = document.createElement('x-layout-paragraph') as LayoutParagraphElement;
+ * const p = document.createElement('x-layout-text-frame') as LayoutTextFrameElement;
  * p.data = {
- *   type: 'paragraph',
+ *   type: 'text-frame',
  *   content: '안녕하세요',
  *   column: 3, gap: 3,
  * };
  */
-class LayoutParagraphElement extends HTMLElement
+class LayoutTextFrameElement extends HTMLElement
 ```
 
 #### 메서드
@@ -526,19 +526,19 @@ class LayoutParagraphElement extends HTMLElement
 | `flushRender()` | `(): void` | 대기 중 배치를 취소하고 즉시 동기 `render()` (Enter/compositionend 등 동기 커서 갱신 경로). |
 | `markStructureChangedAndRender()` | `(): void` | 구조 변경 플래그 설정 후 `render()`. |
 | `markStructureChangedAndFlushRender()` | `(): void` | 구조 변경 플래그 설정 후 즉시 동기 `render()`. |
-| `syncThreadEngine(enginePe)` | `(enginePe: ParagraphEngine): boolean` | 스레드 프레임 문단을 엔진 트리 PE로 교체 (flush 이관). |
+| `syncThreadEngine(enginePe)` | `(enginePe: TextFrameEngine): boolean` | 스레드 프레임 문단을 엔진 트리 PE로 교체 (flush 이관). |
 | `getVisibleLineCount()` | `(): { columnIndex, visibleLineCount } \| null` | 텍스트가 실제로 끝나는 단 인덱스와 보이는 라인 수 반환. |
 
 #### 데이터 프로퍼티
 
 | 이름 | 타입 | 단위 | 설명 |
 |---|---|---|---|
-| `data` | `ParagraphData` | — | 한 번에 갱신. `content` 필드는 렌더링된 실제 텍스트를 반환 (편집 반영). |
+| `data` | `TextFrameData` | — | 한 번에 갱신. `content` 필드는 렌더링된 실제 텍스트를 반환 (편집 반영). |
 | `content` | `string \| (string \| TextInlineData)[]` | — | 텍스트 콘텐츠 단독 갱신/조회. setter는 `_sourceContent`와 `model.textContent`를 동시에 동기화한 뒤 `markStructureChangedAndRender()`로 재렌더링까지 수행. `data` setter는 이 setter를 거치지 않고 내부 필드를 직접 갱신 후 `layout()` + `scheduleRender()` 호출 (중복 렌더링 방지). |
-| `column` | `number \| number[]` (via `data`) | — | 하위 컬럼 그리드. `undefined`이면 부모 상속. `number`(단수)는 GC가 균등 분할. `number[]`(명시 너비)는 부모 box width 변경 시 비례 조정. |
+| `column` | `number \| number[]` (via `data`) | — | 하위 컬럼 그리드. `undefined`이면 부모 상속. `number`(단수)는 GC가 균등 분할. `number[]`(명시 너비)는 부모 frame width 변경 시 비례 조정. |
 | `gap` | `number \| number[]` (via `data`) | mm | 하위 컬럼 간격. 명시 설정 시 고정. 생략 시 부모 상속. |
 | `zIndex` | `number` (via `data`) | — | 렌더링 순서. |
-| `overlapMode` (set) | `ParagraphOverlapMode` | — | 다른 paragraph가 이 paragraph를 감싼 박스를 텍스트 회피 대상으로 취급할지 제어 (`'box'` \| `'none'`). 기본값 `'box'`. `'none'`으로 설정하면 다른 paragraph가 이 박스와 겹쳐도 텍스트를 회피하지 않는다. 변경 시 `markStructureChangedAndRender()` 호출. 본문과 시각적으로 겹치되 텍스트 회피가 필요 없는 영역에 사용. |
+| `textWrapMode` (set) | `TextFrameWrapMode` | — | 다른 textFrame가 이 textFrame를 감싼 프레임를 텍스트 회피 대상으로 취급할지 제어 (`'frame'` \| `'none'`). 기본값 `'frame'`. `'none'`으로 설정하면 다른 textFrame가 이 프레임와 겹쳐도 텍스트를 회피하지 않는다. 변경 시 `markStructureChangedAndRender()` 호출. 본문과 시각적으로 겹치되 텍스트 회피가 필요 없는 영역에 사용. |
 | `renderMode` (set/get) | `'dom' \| 'canvas'` | — | 렌더 + 편집 표면 모드. 기본 `'canvas'` (`DEFAULT_PARAGRAPH_RENDER_MODE`). **렌더 모드가 편집 표면을 결정** — `'canvas'`면 포커스(편집) 문단도 canvas로 편집, `'dom'`이면 DOM span 트리로 편집 (TEXT_ENGINE.md §28.1). 변경 시 `markStructureChangedAndRender()`. |
 | `drawMode` (set/get) | `'fillText' \| 'glyph'` | — | canvas 내부 텍스트 드로잉 방식 (`x-layout-canvas.drawMode` 위임). 기본 `'glyph'` (opentype 글리프 Path2D — 배치와 동일 소스 페인트). canvas 모드가 아닌 문단(포커스/`renderMode='dom'`)에는 무효이며 값은 보존된다. |
 | `editableText` (get/set) | `boolean` | — | 텍스트 편집 모드. `true` 시 `TextEditController` 생성. getter는 현재 상태 반환. |
@@ -553,16 +553,16 @@ class LayoutParagraphElement extends HTMLElement
 
 | 이름 | 타입 | 설명 |
 |---|---|---|
-| `model` | `ParagraphEngine \| undefined` | 텍스트 래핑 엔진. |
-| `engine` | `ParagraphEngine \| undefined` | `model`과 동일 (엔진 게터). |
+| `model` | `TextFrameEngine \| undefined` | 텍스트 래핑 엔진. |
+| `engine` | `TextFrameEngine \| undefined` | `model`과 동일 (엔진 게터). |
 | `columnEl` | `LayoutColumnElement[]` | 렌더링된 컬럼 요소들. |
 | `textStyle` | `TextStyle` | 단락의 글자 스타일. |
 | `paragraphStyle` | `ParagraphStyle` | 단락의 문단 스타일. |
 | `relLeft` / `relTop` | `number` (mm) | 부모 기준 상대 위치. |
 | `absLeft` / `absTop` | `number` (mm) | 루트 기준 절대 위치. |
 | `absWidth` / `absHeight` | `number` (mm) | 절대 크기 (InheritStyle 기준). |
-| `overlayElements` | `LayoutBoxElement[]` | 오버랩된 형제 박스. |
-| `type` | `'paragraph'` | 타입 리터럴. |
+| `overlayElements` | `LayoutFrameElement[]` | 오버랩된 형제 프레임. |
+| `type` | `'text-frame'` | 타입 리터럴. |
 | `zIndex` | `number` | 렌더링 순서. |
 | `totalChars` | `number` | 입력된 텍스트의 총 문자 수 (`\n` 제외). 엔진의 `totalChars` 전달. 엔진이 없으면 0. |
 | `visibleChars` | `number` | 컬럼 영역 내에 실제로 보이는(visible) 문자 수. 오버플로우로 숨겨진 라인의 문자는 제외. 엔진의 `visibleChars` 전달. 엔진이 없으면 0. |
@@ -573,14 +573,14 @@ class LayoutParagraphElement extends HTMLElement
 
 | 메서드 | 시그니처 | 설명 |
 |---|---|---|
-| `getVisibleLineCount()` | `(): { columnIndex: number; visibleLineCount: number } \| null` | 단락의 모든 단(column)을 순회하며 텍스트가 실제로 끝나는 단 인덱스(0-base)와 그 단의 보이는 라인 수를 반환. 각 단의 `visibleLineCount`는 paragraph 자체 `textStyle.fontSize` × `paragraphStyle.lineGap`으로 계산된 `lineHeight`(mm)로 렌더링된 line div 중 `display: none`이 아닌 것의 수. 보이는 라인이 있는 가장 마지막 단을 반환하며, 단이 없거나 보이는 라인이 하나도 없으면 `null`. 외부 코드가 컬럼의 shadow DOM 내부 구조를 직접 순회할 필요를 제거하는 캡슐화 API. |
+| `getVisibleLineCount()` | `(): { columnIndex: number; visibleLineCount: number } \| null` | 단락의 모든 단(column)을 순회하며 텍스트가 실제로 끝나는 단 인덱스(0-base)와 그 단의 보이는 라인 수를 반환. 각 단의 `visibleLineCount`는 textFrame 자체 `textStyle.fontSize` × `paragraphStyle.lineGap`으로 계산된 `lineHeight`(mm)로 렌더링된 line div 중 `display: none`이 아닌 것의 수. 보이는 라인이 있는 가장 마지막 단을 반환하며, 단이 없거나 보이는 라인이 하나도 없으면 `null`. 외부 코드가 컬럼의 shadow DOM 내부 구조를 직접 순회할 필요를 제거하는 캡슐화 API. |
 
 #### `render-error` 이벤트
 
 ```ts
-paragraph.addEventListener('render-error', (e) => {
+textFrame.addEventListener('render-error', (e) => {
   const detail = (e as CustomEvent<{ id: string; type: 'text-overflow'; overflow: number }>).detail;
-  console.warn(`Paragraph ${detail.id} 오버플로우 ${detail.overflow}자`);
+  console.warn(`TextFrame ${detail.id} 오버플로우 ${detail.overflow}자`);
 });
 ```
 
@@ -601,9 +601,9 @@ paragraph.addEventListener('render-error', (e) => {
 #### 예제
 
 ```ts
-const p = document.createElement('x-layout-paragraph') as LayoutParagraphElement;
+const p = document.createElement('x-layout-text-frame') as LayoutTextFrameElement;
 p.data = {
-  type: 'paragraph',
+  type: 'text-frame',
   content: [
     '첫 번째 단락. ',
     { content: '굵은 텍스트', textInlineStyle: { fontWeight: 700, fontSize: 5 } },
@@ -613,7 +613,7 @@ p.data = {
   gap: 3,
   textStyle: { fontSize: 4 },
 };
-box.appendChild(p);
+frame.appendChild(p);
 
 // 텍스트 편집 활성화
 p.editableText = true;
@@ -624,7 +624,7 @@ p.editableText = true;
 ### `<x-layout-image>`
 
 **이미지 크롭 렌더링**. `<canvas>`를 사용해 원본 이미지의 `(x, y, width, height)` 영역을
-`dpi`로 mm 단위 변환하여 표시합니다. `overlapPadding`으로 텍스트 회피 영역을 지정할 수
+`dpi`로 mm 단위 변환하여 표시합니다. `textWrapOffset`으로 텍스트 회피 영역을 지정할 수
 있습니다.
 
 #### Class: `LayoutImageElement`
@@ -640,7 +640,7 @@ p.editableText = true;
  *   x: 0, y: 0, width: 800, height: 600,  // 픽셀
  *   dpi: 300,
  *   url: '/sample.png',
- *   overlapPadding: { top: 2, right: 5, bottom: 2, left: 5 },
+ *   textWrapOffset: { top: 2, right: 5, bottom: 2, left: 5 },
  * };
  */
 class LayoutImageElement extends HTMLElement
@@ -657,24 +657,24 @@ class LayoutImageElement extends HTMLElement
 
 `ImageEngine.displayRect`가 표시 위치/크기의 단일 소스다. DOM(`LayoutImageElement`)은 계산을 수행하지 않고 엔진 결과를 canvas에 표시만 한다.
 
-- `objectFit`이 `'cover'`/`'contain'`/`'fill'`이면: 입력 `x`/`y`/`width`/`height`를 **무시**하고 `objectFit` + `originalWidth`/`originalHeight` + 박스 크기로 자동 계산한 값으로만 렌더링한다.
-- `objectFit`이 `'none'`이면: `x`/`y`/`width`/`height` **입력값을 그대로** 사용해 박스 내 지정 위치/크기로 배치한다. 생략된 `width`/`height`는 원본 크기(1:1)로 폴백.
+- `objectFit`이 `'cover'`/`'contain'`/`'fill'`이면: 입력 `x`/`y`/`width`/`height`를 **무시**하고 `objectFit` + `originalWidth`/`originalHeight` + 프레임 크기로 자동 계산한 값으로만 렌더링한다.
+- `objectFit`이 `'none'`이면: `x`/`y`/`width`/`height` **입력값을 그대로** 사용해 프레임 내 지정 위치/크기로 배치한다. 생략된 `width`/`height`는 원본 크기(1:1)로 폴백.
 
-캔버스 크기 = 박스 크기이므로 박스 밖 영역은 자동으로 clip되어 크롭 효과를 낸다.
+캔버스 크기 = 프레임 크기이므로 프레임 밖 영역은 자동으로 clip되어 크롭 효과를 낸다.
 
 | 이름 | 타입 | 단위 | 설명 |
 |---|---|---|---|
 | `data` | `ImageData` | — | 한 번에 갱신. |
-| `engine` | `ImageEngine \| undefined` | — | 이미지 오버랩 엔진 (RGBA 데이터 주입, overlapMode, overlapPadding). |
-| `x` | `number \| undefined` | mm | 박스 내 이미지 표시 시작 X. `objectFit: 'none'`일 때만 렌더링 반영. 음수면 박스 왼쪽으로 치워져 원본 오른쪽이 크롭. `undefined` 시 0. |
-| `y` | `number \| undefined` | mm | 박스 내 이미지 표시 시작 Y. `objectFit: 'none'`일 때만 렌더링 반영. 음수면 박스 위쪽으로 치워져 원본 아래쪽이 크롭. `undefined` 시 0. |
+| `engine` | `ImageEngine \| undefined` | — | 이미지 오버랩 엔진 (RGBA 데이터 주입, textWrapMode, textWrapOffset). |
+| `x` | `number \| undefined` | mm | 프레임 내 이미지 표시 시작 X. `objectFit: 'none'`일 때만 렌더링 반영. 음수면 프레임 왼쪽으로 치워져 원본 오른쪽이 크롭. `undefined` 시 0. |
+| `y` | `number \| undefined` | mm | 프레임 내 이미지 표시 시작 Y. `objectFit: 'none'`일 때만 렌더링 반영. 음수면 프레임 위쪽으로 치워져 원본 아래쪽이 크롭. `undefined` 시 0. |
 | `width` | `number \| undefined` | mm | 이미지 표시 너비. `objectFit: 'none'`일 때만 렌더링 반영, `undefined` 시 원본 너비(1:1). |
 | `height` | `number \| undefined` | mm | 이미지 표시 높이. `objectFit: 'none'`일 때만 렌더링 반영, `undefined` 시 원본 높이(1:1). |
 | `dpi` | `number` | DPI | 캔버스 렌더링 해상도 (mm→canvas px 변환 전용). 원본 메타데이터의 dpi와 무관. |
 | `url` | `string \| undefined` | — | 이미지 URL. `urlLoader`가 설정되면 로더를 거쳐 변환. |
 | `zIndex` | `number` | — | 렌더링 순서. |
-| `overlapPadding` | `number \| { top?, right?, bottom?, left? }` | mm | 텍스트 회피 패딩. |
-| `overlapMode` | `OverlapMode` | — | 오버랩 처리 모드 (`'path'` \| `'box'` \| `'none'`). 기본값 `'path'`. `'path'`=불투명 픽셀 윤곽 따라 흐름, `'box'`=박스 rect 기준 회피(투명 영역도 차단), `'none'`=오버랩 회피 없음(텍스트가 이미지 아래에 쓰여짐). | |
+| `textWrapOffset` | `number \| { top?, right?, bottom?, left? }` | mm | 텍스트 회피 패딩. |
+| `textWrapMode` | `TextWrapMode` | — | 오버랩 처리 모드 (`'contour'` \| `'frame'` \| `'none'`). 기본값 `'contour'`. `'contour'`=불투명 픽셀 윤곽 따라 흐름, `'frame'`=프레임 rect 기준 회피(투명 영역도 차단), `'none'`=오버랩 회피 없음(텍스트가 이미지 아래에 쓰여짐). | |
 | `objectFit` | `ImageObjectFit` | — | object-fit 모드 (`'cover'` \| `'fill'` \| `'contain'` \| `'none'`). `ImageEngine.displayRect`가 표시 위치/크기를 계산하는 단일 소스 — `'cover'`/`'contain'`/`'fill'`은 `x`/`y`/`width`/`height` 입력을 무시하고 자동 계산, `'none'`은 입력값 그대로 사용. 기본값 `'cover'`. |
 | `originalWidth` | `number \| undefined` | mm | 원본 이미지 너비 (mm). Place Gun에서 `px / dpi × 25.4`로 변환하여 주입. |
 | `originalHeight` | `number \| undefined` | mm | 원본 이미지 높이 (mm). Place Gun에서 `px / dpi × 25.4`로 변환하여 주입. |
@@ -690,21 +690,21 @@ class LayoutImageElement extends HTMLElement
 | `absHeight` | `number` (mm) | 절대 높이. `inheritStyle.parentHeight`를 그대로 사용. |
 | `type` | `'image'` | 타입 리터럴. |
 
-#### `overlapPadding` 사용
+#### `textWrapOffset` 사용
 
 - `number` → 4방향 동일.
 - `{ top, right, bottom, left }` → 방향별 지정.
 - **타원형 감지**: 불투명 픽셀 주변을 `(ndx² + ndy² ≤ 1)` 타원으로 패딩 적용.
   투명 픽셀은 텍스트를 막지 않음.
-- `overlapPadding` 또는 `zIndex` 변경 시 형제 단락을 재렌더링하여
+- `textWrapOffset` 또는 `zIndex` 변경 시 형제 단락을 재렌더링하여
   텍스트가 새 영역을 회피하도록 함.
 
-#### `overlapMode` 사용
+#### `textWrapMode` 사용
 
-- `'path'` (기본값): 캔버스 불투명 픽셀 윤곽을 따라 텍스트가 흐른다. 투명 영역은 통과.
-- `'box'`: 이미지를 박스처럼 취급하여 박스 rect 기준으로 텍스트가 회피한다. `overlapPadding` 적용. 투명 영역도 차단.
-- `'none'`: 오버랩 회피를 하지 않는다. 텍스트가 이미지 아래에 그대로 쓰여지고 이미지가 그 위를 덮는다. `overlayElements`에서 제외되어 `ParagraphEngine`이 오버랩 요소로 취급하지 않음.
-- `overlapMode` 변경 시 `layout()` + `render()` + 부모 `requestRerenderAffectedParagraphs()` 호출.
+- `'contour'` (기본값): 캔버스 불투명 픽셀 윤곽을 따라 텍스트가 흐른다. 투명 영역은 통과.
+- `'frame'`: 이미지를 프레임처럼 취급하여 프레임 rect 기준으로 텍스트가 회피한다. `textWrapOffset` 적용. 투명 영역도 차단.
+- `'none'`: 오버랩 회피를 하지 않는다. 텍스트가 이미지 아래에 그대로 쓰여지고 이미지가 그 위를 덮는다. `overlayElements`에서 제외되어 `TextFrameEngine`이 오버랩 요소로 취급하지 않음.
+- `textWrapMode` 변경 시 `layout()` + `render()` + 부모 `requestRerenderAffectedTextFrames()` 호출.
 
 #### 이미지 재렌더링 트리거
 
@@ -715,29 +715,29 @@ class LayoutImageElement extends HTMLElement
 | 트리거 | 경로 | 비고 |
 |---|---|---|
 | `data` setter | `layout()` + `render()` | `objectFit`, `x`/`y`/`width`/`height`, `url`, `originalWidth`/`originalHeight` 등 일괄 갱신. URL 변경 시에만 엔진 `rgbaData` 무효화 |
-| `x`, `y`, `width`, `height`, `dpi`, `url`, `originalWidth`, `originalHeight` setter | `render()` | 단일 필드 변경 (기존 값과 같으면 no-op). `x`/`y`/`width`/`height`/`originalWidth`/`originalHeight`는 `requestRerenderAffectedParagraphs()`도 호출 — `displayRect`(오버랩 경계)가 이 값들에서 파생되므로 형제 단락 회피 재계산 필요 |
-| `objectFit` setter | `render()` + 부모 `requestRerenderAffectedParagraphs()` | 엔진 `_updateEngine`으로 `objectFit` 전달 → 엔진 `displayRect` 재계산 → DOM은 결과를 canvas에 표시 |
-| `zIndex`, `overlapPadding`, `overlapMode` setter | `layout()` + `render()` + 부모 `requestRerenderAffectedParagraphs()` | 형제 단락 텍스트 회피 재계산 |
-| `inheritStyle` setter | `layout()` + `render()` | 상위 box의 크기/여백 변경 시. `absWidth`/`absHeight`가 `inheritStyle.parentWidth`/`parentHeight`에 의존하므로 캔버스 픽셀을 다시 그려야 함. `_updateEngine()`이 `contentAbsRect`를 재주입하여 엔진 `displayRect` 재계산 |
+| `x`, `y`, `width`, `height`, `dpi`, `url`, `originalWidth`, `originalHeight` setter | `render()` | 단일 필드 변경 (기존 값과 같으면 no-op). `x`/`y`/`width`/`height`/`originalWidth`/`originalHeight`는 `requestRerenderAffectedTextFrames()`도 호출 — `displayRect`(오버랩 경계)가 이 값들에서 파생되므로 형제 단락 회피 재계산 필요 |
+| `objectFit` setter | `render()` + 부모 `requestRerenderAffectedTextFrames()` | 엔진 `_updateEngine`으로 `objectFit` 전달 → 엔진 `displayRect` 재계산 → DOM은 결과를 canvas에 표시 |
+| `zIndex`, `textWrapOffset`, `textWrapMode` setter | `layout()` + `render()` + 부모 `requestRerenderAffectedTextFrames()` | 형제 단락 텍스트 회피 재계산 |
+| `inheritStyle` setter | `layout()` + `render()` | 상위 frame의 크기/여백 변경 시. `absWidth`/`absHeight`가 `inheritStyle.parentWidth`/`parentHeight`에 의존하므로 캔버스 픽셀을 다시 그려야 함. `_updateEngine()`이 `contentAbsRect`를 재주입하여 엔진 `displayRect` 재계산 |
 
-> **image 자식의 `parentHeight`는 `contentHeight`**: 부모 box의 `_propagateInheritStyle()`은
+> **image 자식의 `parentHeight`는 `contentHeight`**: 부모 frame의 `_propagateInheritStyle()`은
 > image 자식에 `parentHeight: model.contentHeight`(실제 콘텐츠 높이)를 주입한다.
-> `editableHeight`(static box의 라인 버림 계산)가 아니라 `contentHeight`가 정확한 값이다 —
-> `editableHeight`를 쓰면 absolute 박스 내 이미지가 박스를 꽉 채우지 못한다. paragraph 자식은
+> `editableHeight`(static frame의 라인 버림 계산)가 아니라 `contentHeight`가 정확한 값이다 —
+> `editableHeight`를 쓰면 absolute 프레임 내 이미지가 프레임를 꽉 채우지 못한다. textFrame 자식은
 > `parentHeight: editableTextHeight`(텍스트 라인 계산 기준)를 사용한다.
 
-**상위 box 크기/여백 변경 경로**:
+**상위 frame 크기/여백 변경 경로**:
 
 ```
-box.width = N  (또는 height/top/left/paddingTop/...)
-  → box.layout()
-    → box._propagateInheritStyle()
+frame.width = N  (또는 height/top/left/paddingTop/...)
+  → frame.layout()
+    → frame._propagateInheritStyle()
       → childImage.inheritStyle = newStyle
         → childImage.layout() + childImage.render()  ← 캔버스 재그리기
-  → box.scheduleRerenderAffectedParagraphs()  ← 형제 단락 텍스트 회피
+  → frame.scheduleRerenderAffectedTextFrames()  ← 형제 단락 텍스트 회피
 ```
 
-> **참고**: `LayoutBoxElement.scheduleRerenderAffectedParagraphs()`는
+> **참고**: `LayoutFrameElement.scheduleRerenderAffectedTextFrames()`는
 > 단락만 수집한다. 자식 image는 `_propagateInheritStyle()` 경로로
 > `inheritStyle` setter가 `render()`를 호출하므로 별도 수집이 불필요하다.
 
@@ -745,7 +745,7 @@ box.width = N  (또는 height/top/left/paddingTop/...)
 
 > **일반 단락/컬럼 렌더링 최적화는 `docs/PERFORMANCE.md`를 참조.** 이 절은 이미지 특화 로딩/깜빡임 방지 캐싱을 다룬다.
 
-`render()`가 호출될 때마다 `new Image()`를 만들고 `onload`를 기다리면 상위 box
+`render()`가 호출될 때마다 `new Image()`를 만들고 `onload`를 기다리면 상위 frame
 크기 변경 등 빈번한 재렌더링에서 비효율적이며, 캔버스를 비운 뒤 이미지를 다시
 그리는 동안 빈 프레임이 노출되어 깜빡임이 발생한다. `LayoutImageElement`는
 두 가지 최적화로 이를 해결한다.
@@ -805,16 +805,16 @@ box.width = N  (또는 height/top/left/paddingTop/...)
 
 ```ts
 // 단방향 패딩
-img.overlapPadding = 5;
+img.textWrapOffset = 5;
 // 비대칭 패딩
-img.overlapPadding = { top: 2, right: 8, bottom: 2, left: 3 };
+img.textWrapOffset = { top: 2, right: 8, bottom: 2, left: 3 };
 ```
 
 ---
 
 ### `<x-layout-table>`
 
-**표 컨테이너**. `<x-layout-box>`의 `children`에 `TableData`로 지정되면, 부모 box의
+**표 컨테이너**. `<x-layout-frame>`의 `children`에 `TableData`로 지정되면, 부모 frame의
 콘텐츠 영역을 가득 채우며 내부를 `colWidths` × 행 높이 그리드로 분할한다.
 렌더링·셀 블록 선택·리사이즈·구조 편집(병합/삽입/삭제)에 대한 상세 명세는
 `EDITING_TABLE.md`를 참조.
@@ -842,15 +842,15 @@ class LayoutTableElement extends HTMLElement
 | `gridResolution` | `GridResolution \| undefined` | 현재 그리드 해석 결과. |
 | `keyboardController` | `TableKeyboardController \| null` | 셀 블록 선택·키보드 단축키 컨트롤러. 레이아웃 편집 모드에서 활성. |
 | `structureEditor` | `TableStructureEditor \| null` | 행/열 삽입·삭제·병합·분할 외부 API. 레이아웃 편집 모드에서 활성. |
-| `inheritStyle` | `InheritStyle \| undefined` | 부모 box에서 전달받은 상속 스타일. `tr` → `td` → 셀 내부 box로 전파. |
+| `inheritStyle` | `InheritStyle \| undefined` | 부모 frame에서 전달받은 상속 스타일. `tr` → `td` → 셀 내부 frame로 전파. |
 | `items` | `LayoutTableRowElement[]` | 직계 자식 TR 요소 배열. |
 | `type` | `'table'` | 요소 타입 식별자. |
-| `zIndex` | `number` | 항상 `0` — 부모 box의 zIndex를 따르므로 정렬에 영향 없음. |
+| `zIndex` | `number` | 항상 `0` — 부모 frame의 zIndex를 따르므로 정렬에 영향 없음. |
 | `editManager` | `EditManager \| null` | 부모 체인에서 `LayoutPageElement.editManager` 조회. |
-| `absLeft` | `number` | 문서 기준 절대 X 좌표(mm). 부모 box에서 상속. |
-| `absTop` | `number` | 문서 기준 절대 Y 좌표(mm). 부모 box에서 상속. |
-| `absWidth` | `number` | 절대 너비(mm). 부모 box의 콘텐츠 영역 너비. |
-| `absHeight` | `number` | 절대 높이(mm). 부모 box의 콘텐츠 영역 높이. |
+| `absLeft` | `number` | 문서 기준 절대 X 좌표(mm). 부모 frame에서 상속. |
+| `absTop` | `number` | 문서 기준 절대 Y 좌표(mm). 부모 frame에서 상속. |
+| `absWidth` | `number` | 절대 너비(mm). 부모 frame의 콘텐츠 영역 너비. |
+| `absHeight` | `number` | 절대 높이(mm). 부모 frame의 콘텐츠 영역 높이. |
 
 #### 메서드
 
@@ -864,7 +864,7 @@ class LayoutTableElement extends HTMLElement
 | `getCellBorder(cellEngine, side)` | `(cell, side): BorderFace \| undefined` | 셀의 면 보더 조회. 병합 셀이 여러 면을 걸치고 값이 섞여 있으면 `undefined`. |
 | `resetCellBorder(cellEngine, side)` | `(cell, side): void` | 셀의 한 면을 기본값으로 리셋. |
 | `refreshBorder()` | `(): void` | TD/TR 속성 변경을 border 레이어에만 반영 (자식 DOM 재구축 없이). |
-| `notifyTablePropertyChange()` | `(): void` | `boxPropertyChange` 이벤트 트리거. |
+| `notifyTablePropertyChange()` | `(): void` | `framePropertyChange` 이벤트 트리거. |
 
 > **보더 소유권 (면 기반)**: 테이블 보더는 셀이 아닌 **테이블이 면 단위로 관리**한다 — `TableBorderStore`가 `hFaces[line][col]`/`vFaces[row][line]` 배열을 보유하고, 셀의 border getter/setter는 스토어에 위임된다. 위치 규칙: 내부 면은 셀 경계 중심(`y/x - width/2`), 외곽은 안쪽으로만 정렬. 보더 데이터는 `TableData.borders`로 직렬화되며, 구 `TableCellData`의 per-cell border 필드는 제거되었다.
 
@@ -921,8 +921,8 @@ class LayoutTableRowElement extends HTMLElement
 
 ### `<x-layout-td>`
 
-**표 셀**. `<x-layout-tr>`의 자식으로, box 배치 컨텍스트(`GridCalculatorEngine` `columns=1`)를
-가지며 paragraph/image/nested-table을 box로 감싸서 자식으로 둔다.
+**표 셀**. `<x-layout-tr>`의 자식으로, frame 배치 컨텍스트(`GridCalculatorEngine` `columns=1`)를
+가지며 textFrame/image/nested-table을 frame로 감싸서 자식으로 둔다.
 
 #### Class: `LayoutTableCellElement`
 
@@ -941,7 +941,7 @@ class LayoutTableCellElement extends HTMLElement
 
 | 프로퍼티 | 타입 | 설명 |
 |---|---|---|
-| `data` | `TableCellData` | 셀 데이터. `colspan`/`rowspan`/보더/배경/대각선/패딩/`children`(BoxData[]). ID 기반 diff 재구성. |
+| `data` | `TableCellData` | 셀 데이터. `colspan`/`rowspan`/보더/배경/대각선/패딩/`children`(FrameData[]). ID 기반 diff 재구성. |
 
 #### 게터
 
@@ -949,21 +949,21 @@ class LayoutTableCellElement extends HTMLElement
 |---|---|---|
 | `colspan` | `number` | 열 병합 수. |
 | `rowspan` | `number` | 행 병합 수. |
-| `borderTopWidth/Color/Style` 등 4면 | `number \| undefined` / `string \| undefined` / `BoxBorderStyle \| undefined` | 셀 경계 보더 — **부모 테이블의 `TableBorderStore`(면 기반)에 위임하는 프록시 게터** (`borderTopWidth`, `borderTopColor`, `borderTopStyle`, 우/하/좌 동일). 셀이 보더를 직접 소유하지 않는다. |
+| `borderTopWidth/Color/Style` 등 4면 | `number \| undefined` / `string \| undefined` / `FrameBorderStyle \| undefined` | 셀 경계 보더 — **부모 테이블의 `TableBorderStore`(면 기반)에 위임하는 프록시 게터** (`borderTopWidth`, `borderTopColor`, `borderTopStyle`, 우/하/좌 동일). 셀이 보더를 직접 소유하지 않는다. |
 | `backgroundColor` | `string \| undefined` | 배경색 (ColorRegistry CMYK 이름). |
 | `backgroundOpacity` | `number \| undefined` | 배경색 투명도 (0~1). |
 | `diagonalWidth` | `number` | 대각선 두께 (mm, 0 = 없음). |
 | `diagonalColor` | `string \| undefined` | 대각선 색상 (CMYK 이름). |
 | `diagonals` | `Array<'tl-br' \| 'tr-bl'> \| undefined` | 대각선 방향. |
-| `locked` | `boolean` | 잠금 여부 (조상 box lock 상속 포함). |
+| `locked` | `boolean` | 잠금 여부 (조상 frame lock 상속 포함). |
 | `paddingTop/Right/Bottom/Left` | `number` | 셀 내부 여백(mm). |
 | `cellLabel` | `string` | 셀 라벨 (예: "A1"). |
 | `cellLabels` | `string[]` | 병합된 전체 셀 라벨 배열. |
 | `model` | `GridCalculatorEngine \| undefined` | 셀 내부 그리드 계산기. |
-| `engine` | `TableCellEngine \| undefined` | 테이블 셀 엔진 (BoxEngineParent 구현). |
-| `contentType` | `'box' \| 'paragraph' \| 'image' \| 'table' \| undefined` | 첫 번째 자식 box의 콘텐츠 타입. |
-| `contentElement` | `LayoutBoxElement \| LayoutParagraphElement \| LayoutImageElement \| LayoutTableElement \| null` | 가장 깊은 콘텐츠 요소. |
-| `items` | `LayoutBoxElement[]` | 직계 자식 box 요소 배열. |
+| `engine` | `TableCellEngine \| undefined` | 테이블 셀 엔진 (FrameEngineParent 구현). |
+| `contentType` | `'frame' \| 'text-frame' \| 'image' \| 'table' \| undefined` | 첫 번째 자식 frame의 콘텐츠 타입. |
+| `contentElement` | `LayoutFrameElement \| LayoutTextFrameElement \| LayoutImageElement \| LayoutTableElement \| null` | 가장 깊은 콘텐츠 요소. |
+| `items` | `LayoutFrameElement[]` | 직계 자식 frame 요소 배열. |
 | `inheritStyle` | `InheritStyle \| undefined` | 부모 tr에서 전달받은 상속 스타일. |
 | `editManager` | `EditManager \| null` | 부모 체인에서 조회. |
 | `absLeft` | `number` | 문서 기준 절대 X 좌표(mm). 부모 TR의 `absLeft` + 자체 `_x`. |
@@ -975,22 +975,22 @@ class LayoutTableCellElement extends HTMLElement
 
 | 메서드 | 시그니처 | 설명 |
 |---|---|---|
-| `layout()` | `(): void` | 구조 + 스타일 + 대각선 + placeholder border + 상속 전파 + 자식 box `layout()`. |
-| `render()` | `(): Promise<void>` | 자식 box의 `render()` 순차 호출. |
-| `appendChildData(child)` | `(child: BoxData): LayoutBoxElement` | 새 box 생성하여 추가. |
+| `layout()` | `(): void` | 구조 + 스타일 + 대각선 + placeholder border + 상속 전파 + 자식 frame `layout()`. |
+| `render()` | `(): Promise<void>` | 자식 frame의 `render()` 순차 호출. |
+| `appendChildData(child)` | `(child: FrameData): LayoutFrameElement` | 새 frame 생성하여 추가. |
 
 #### Placeholder border
 
 보더가 선언되지 않은 면에 회색(`#aaaaaa`) 점선 placeholder border를 렌더링한다.
 `EditManager.showPlaceholderBorders`가 `false`면 렌더링하지 않는다. 자세한 내용은 `EDITING_TABLE.md` 참조.
 
-> **우선순위**: `selected` > `hovered` > `reparent-target` > placeholder. box는 CSS attribute selector로 해당 상태일 때 placeholder 규칙이 제외되며, td는 `_renderPlaceholderBorder()`가 해당 속성을 감지해 div를 제거한다. 즉, 선택/호버/리페런트 타겟 상태에서는 placeholder border가 표시되지 않고 실제 상태 표시(outline)만 보인다. selected와 hovered가 동시에 있으면 selected(빨간 실선)가 우선한다.
+> **우선순위**: `selected` > `hovered` > `reparent-target` > placeholder. frame는 CSS attribute selector로 해당 상태일 때 placeholder 규칙이 제외되며, td는 `_renderPlaceholderBorder()`가 해당 속성을 감지해 div를 제거한다. 즉, 선택/호버/리페런트 타겟 상태에서는 placeholder border가 표시되지 않고 실제 상태 표시(outline)만 보인다. selected와 hovered가 동시에 있으면 selected(빨간 실선)가 우선한다.
 
 ---
 
 ### `<x-layout-column>`
 
-**단락 내부의 실제 텍스트 컬럼**. `LayoutParagraphElement`가 `ParagraphEngine`의
+**단락 내부의 실제 텍스트 컬럼**. `LayoutTextFrameElement`가 `TextFrameEngine`의
 `columnContents[i]`를 소비하여 생성합니다. 외부에서 직접 만들지 않습니다.
 
 #### Class: `LayoutColumnElement`
@@ -1012,11 +1012,11 @@ class LayoutColumnElement extends HTMLElement
 | `index` | `number \| undefined` | 컬럼 인덱스. |
 | `left` / `top` (mm) | `number` | 부모 단락 내 상대 위치. |
 | `absLeft` / `absTop` (mm) | `number` | 루트 기준 절대 위치. |
-| `model` | `ParagraphEngine \| undefined` | 부모 단락의 모델. |
-| `parentElement` | `LayoutParagraphElement` | 부모 단락. |
+| `model` | `TextFrameEngine \| undefined` | 부모 단락의 모델. |
+| `parentElement` | `LayoutTextFrameElement` | 부모 단락. |
 | `zIndex` | `0` | 항상 0. |
 | `type` | `'column'` | 타입 리터럴. |
-| `visibleLineCount` | `number` | shadow DOM 내 `display: none`이 아닌 line div의 수. `renderText()`가 오버플로우된 줄을 `display: none`으로 숨기므로 실제로 화면에 보이는 줄 수만 센다. paragraph 자체 `textStyle.fontSize`와 `paragraphStyle.lineGap` 기반의 `lineHeight`로 렌더링된 결과이므로 document 기본 스타일이 아닌 paragraph 자체 스타일 기반이다. 외부 코드는 이 게터를 통해 캡슐화된 가시 라인 수만 가져올 수 있어 shadow DOM 내부 구조를 직접 순회할 필요가 없다. |
+| `visibleLineCount` | `number` | shadow DOM 내 `display: none`이 아닌 line div의 수. `renderText()`가 오버플로우된 줄을 `display: none`으로 숨기므로 실제로 화면에 보이는 줄 수만 센다. textFrame 자체 `textStyle.fontSize`와 `paragraphStyle.lineGap` 기반의 `lineHeight`로 렌더링된 결과이므로 document 기본 스타일이 아닌 textFrame 자체 스타일 기반이다. 외부 코드는 이 게터를 통해 캡슐화된 가시 라인 수만 가져올 수 있어 shadow DOM 내부 구조를 직접 순회할 필요가 없다. |
 
 #### 메서드
 
@@ -1024,8 +1024,8 @@ class LayoutColumnElement extends HTMLElement
 |---|---|---|
 | `renderText()` | `(): void` | `data-source-offset` 키로 diff 렌더링. 기존 span 재사용. |
 
-> **Note**: `<x-layout-column>`은 `LayoutParagraphElement`가 관리하며, 직접 생성하지
-> 마세요. `paragraph.data`를 변경하면 `render()`가 자동으로 컬럼 DOM을 갱신합니다.
+> **Note**: `<x-layout-column>`은 `LayoutTextFrameElement`가 관리하며, 직접 생성하지
+> 마세요. `textFrame.data`를 변경하면 `render()`가 자동으로 컬럼 DOM을 갱신합니다.
 
 ---
 
@@ -1036,7 +1036,7 @@ class LayoutColumnElement extends HTMLElement
 
 각 가이드 라인은 `position: absolute`로 `top: ${lineHeight * j}mm` 위치에 배치된다.
 flexbox `gap`으로 라인 간격을 구현하면 브라우저의 mm→px 하위픽셀 변환
-오차가 라인이 아래로 갈수록 누적되어 static box의 수학적 `top` 계산(`lineHeight * top`)과
+오차가 라인이 아래로 갈수록 누적되어 static frame의 수학적 `top` 계산(`lineHeight * top`)과
 어긋나므로, absolute positioning으로 계산식과 정확히 일치시킨다.
 
 > **`pointer-events: none`**: 가이드 컬럼 오버레이 전체는 마우스 이벤트를 받지 않는다.
@@ -1139,7 +1139,7 @@ class LayoutSelectionElement extends HTMLElement
 
 ### `GridCalculatorEngine`
 
-문서/박스 단위의 컬럼 그리드 좌표를 계산하는 순수 엔진.
+문서/프레임 단위의 컬럼 그리드 좌표를 계산하는 순수 엔진.
 
 ```ts
 class GridCalculatorEngine {
@@ -1172,7 +1172,7 @@ class GridCalculatorEngine {
 /**
  * GridCalculatorEngine 인스턴스를 생성한다. `new` 직접 사용 금지.
  *
- * @param data - width, height, padding, columns, gap, paragraphStyle, textStyle, isBox
+ * @param data - width, height, padding, columns, gap, paragraphStyle, textStyle, isFrame
  * @param ppm - pixels-per-mm (옵셔널, 브라우저 화면 렌더링용)
  * @returns 새 GridCalculatorEngine 인스턴스
  *
@@ -1183,7 +1183,7 @@ class GridCalculatorEngine {
  *   columns: 6, gap: 3,
  *   paragraphStyle: { lineGap: 1.2 },
  *   textStyle: { fontSize: 4 },
- *   isBox: false,
+ *   isFrame: false,
  * }, 3.78);
  */
 static create(data: GridCalculatorEngineOptions, ppm?: number): GridCalculatorEngine;
@@ -1205,7 +1205,7 @@ interface GridCalculatorEngineOptions {
   paddingLeft?: number;
   paragraphStyle: ParagraphStyle;
   textStyle: TextStyle;
-  isBox?: boolean;                 // 박스 레벨 여부 (기본 false)
+  isFrame?: boolean;                 // 프레임 레벨 여부 (기본 false)
 }
 ```
 
@@ -1218,7 +1218,7 @@ const grid = GridCalculatorEngine.create({
   columns: 6, gap: 3,
   paragraphStyle: { lineGap: 1.2 },
   textStyle: { fontSize: 4 },
-  isBox: false,
+  isFrame: false,
 });
 
 console.log(grid.columnCoords);    // GridRect[6]
@@ -1228,13 +1228,13 @@ console.log(grid.lineHeight);      // 4 × 1.2 = 4.8 (mm)
 
 ---
 
-### `ParagraphEngine`
+### `TextFrameEngine`
 
 다중 컬럼 텍스트 래핑, 오버랩 회피, 스타일 생성, 커서/오프셋 쿼리를 담당하는 순수 엔진.
 
 ```ts
-class ParagraphEngine {
-  static create(data: ParagraphEngineData): ParagraphEngine;
+class TextFrameEngine {
+  static create(data: TextFrameEngineData): TextFrameEngine;
 
   // 렌더링 파이프라인
   layoutStructure(): void;
@@ -1261,7 +1261,7 @@ class ParagraphEngine {
   getLineMaxFontSize(columnIndex: number, lineIndex: number): number;
 
   // 게터
-  get data: ParagraphEngineData;
+  get data: TextFrameEngineData;
   get inheritStyle: InheritStyle;
   get textContent: string | (string | TextInlineData)[];
   get plainText: string;               // 평문 (참조 단위 캐시)
@@ -1286,19 +1286,19 @@ class ParagraphEngine {
   get indent: number;   // ParagraphStyle.indent (구 TextStyle.indent에서 이동)
   get columnWidths: number[];
   get scale: number;
-  get overlapMode: ParagraphOverlapMode;
+  get textWrapMode: TextFrameWrapMode;
   get printPostData: PrintPostData[];
   get hasLayoutCache: boolean;
   get hasPendingChanges: boolean;
-  get drawList: ParagraphDrawList;     // canvas 드로잉 명령 (mm — TEXT_ENGINE.md §28.2)
+  get drawList: TextFrameDrawList;     // canvas 드로잉 명령 (mm — TEXT_ENGINE.md §28.2)
   get dirty: boolean;
 
   // 세터
-  set data(options: ParagraphEngineData): void;
+  set data(options: TextFrameEngineData): void;
   set inheritStyle(value: InheritStyle): void;
   set textContent(value: string | (string | TextInlineData)[]): void;
   set caretHint(value: number | undefined): void;  // prefix 캐시 힌트 (타이핑 핫패스)
-  set overlapMode(v: ParagraphOverlapMode): void;
+  set textWrapMode(v: TextFrameWrapMode): void;
   set scale(v: number): void;
 
   // 참조 신선화 (스레딩 전용 — 배치·캐시·dirty 불변)
@@ -1309,23 +1309,23 @@ class ParagraphEngine {
 #### `refreshStoryReference(value)`
 
 텍스트 콘텐츠의 **참조만** 교체한다 — `textContent` setter가 세우는 `_dirty`·
-파생 배치 무효화를 우회한다. `ThreadEngine` 범위-증명 스킵 프레임의 구 story
+파생 배치 무효화를 우회한다. `StoryEngine` 범위-증명 스킵 프레임의 구 story
 참조를 현재 story로 신선화하는 전용 경로 (A-6 — 호출자는 slice 불변을 보증).
 참조 키 없는 직접 유도 메모(`_plainTextCache`·`_styleRuns`)만 무효화하고
 `_layoutCache`·`_dirty`는 보존해 스킵 판정을 유지한다.
 검증: `scripts/verify-story-reference-refresh.mjs`.
 
-#### `ParagraphEngineData`
+#### `TextFrameEngineData`
 
 ```ts
-interface ParagraphEngineData {
+interface TextFrameEngineData {
   content: string;
   column: number | number[];
   gap: number | number[];
   paragraphStyle: ParagraphStyle;
   textStyle: TextStyle;
   inheritStyle: InheritStyle;
-  overlayEngines: BoxEngine[];
+  overlayEngines: FrameEngine[];
   parentAbsRect: AbsRect;
   resources: EngineResources;
 }
@@ -1333,7 +1333,7 @@ interface ParagraphEngineData {
 
 #### 엔진 쿼리 API
 
-`ParagraphEngine`은 DOM 없이 mm 단위로 커서/오프셋 쿼리를 수행할 수 있다.
+`TextFrameEngine`은 DOM 없이 mm 단위로 커서/오프셋 쿼리를 수행할 수 있다.
 
 - `getCharRect(sourceOffset)`: 특정 오프셋의 문자 rect를 mm 단위로 반환
 - `getOffsetFromPoint(xMm, yMm)`: mm 좌표에서 가장 가까운 오프셋 반환
@@ -1350,7 +1350,7 @@ DOM을 만듭니다. **읽기 전용**으로 취급하세요.
 
 #### `overflow`
 
-컨테이너 밖으로 밀려난(잘린) 문자 수. `> 0`이면 `paragraph`가 `render-error` 이벤트를
+컨테이너 밖으로 밀려난(잘린) 문자 수. `> 0`이면 `textFrame`가 `render-error` 이벤트를
 디스패치합니다. 마지막 컬럼에서만 집계됩니다.
 
 #### `hasOverflow`
@@ -1378,7 +1378,7 @@ visible 판정 기준은 `effectiveColumnHeight = parentHeight + (lineHeight - f
 #### 예제
 
 ```ts
-const engine = ParagraphEngine.create({
+const engine = TextFrameEngine.create({
   content: 'Hello, world!',
   column: 3, gap: 3,
   paragraphStyle: { lineGap: 1.2, textAlign: 'justify' },
@@ -1399,24 +1399,24 @@ console.log(engine.getCharRect(0));  // MmRect | null
 
 ---
 
-### `BoxEngine`
+### `FrameEngine`
 
-박스 절대 좌표/오버랩 요소 계산 엔진.
+프레임 절대 좌표/오버랩 요소 계산 엔진.
 
 ```ts
-class BoxEngine {
-  static create(data: BoxData, parent: BoxEngineParent): BoxEngine;
+class FrameEngine {
+  static create(data: FrameData, parent: FrameEngineParent): FrameEngine;
 
-  get data: BoxData;
-  get extractData: BoxData;
-  get parent: BoxEngineParent;
+  get data: FrameData;
+  get extractData: FrameData;
+  get parent: FrameEngineParent;
   get position: 'static' | 'absolute';
   get left: number;
   get top: number;
   get width: number;
   get height: number;
   get zIndex: number;
-  get role: BoxRole;
+  get role: FrameRole;
   get paddingTop/Right/Bottom/Left: number;
   get relLeft: number;
   get relTop: number;
@@ -1425,29 +1425,29 @@ class BoxEngine {
   get absWidth: number;
   get absHeight: number;
   get absRect: AbsRect;
-  get contentType: 'image' | 'paragraph' | 'table' | null;
-  get contentElement: ImageEngine | ParagraphEngine | TableEngine | null;
-  get overlayElements: BoxEngine[];
-  get childEngines: (BoxEngine | ImageEngine | ParagraphEngine | TableEngine)[];
-  get childBoxEngines: BoxEngine[];
+  get contentType: 'image' | 'text-frame' | 'table' | null;
+  get contentElement: ImageEngine | TextFrameEngine | TableEngine | null;
+  get overlayElements: FrameEngine[];
+  get childEngines: (FrameEngine | ImageEngine | TextFrameEngine | TableEngine)[];
+  get childFrameEngines: FrameEngine[];
   get gridCalculator: GridCalculatorEngine | null;
   get isDocument: false;
   get printPostData: PrintPostData[];
 
-  set data(d: BoxData): void;
-  set parent(p: BoxEngineParent): void;
-  set childEngines(engines: (BoxEngine | ImageEngine | ParagraphEngine | TableEngine)[]): void;
+  set data(d: FrameData): void;
+  set parent(p: FrameEngineParent): void;
+  set childEngines(engines: (FrameEngine | ImageEngine | TextFrameEngine | TableEngine)[]): void;
   set gridCalculator(calc: GridCalculatorEngine | null): void;
 
   layout(
-    ctx: BoxBuildContext,
-    childrenData: BoxData[] | ParagraphData | TextData | ImageData | TableData | undefined,
+    ctx: FrameBuildContext,
+    childrenData: FrameData[] | TextFrameData | TextData | ImageData | TableData | undefined,
     resources?: EngineResources,
     docStyle?: { paragraphStyle: ParagraphStyle; textStyle: TextStyle },
   ): void;
 }
 
-type BoxEngineParent = PageEngine | BoxEngine | TableCellEngine;
+type FrameEngineParent = PageEngine | FrameEngine | TableCellEngine;
 ```
 
 ---
@@ -1472,7 +1472,7 @@ class PageEngine {
   get height: number;
   get paddingTop/Right/Bottom/Left: number;
   get gridCalculator: GridCalculatorEngine;
-  get childBoxEngines: BoxEngine[];
+  get childFrameEngines: FrameEngine[];
   get absRect: AbsRect;
   get isDocument: true;
   get overlayElements: [];
@@ -1481,42 +1481,42 @@ class PageEngine {
 
   set data(d: PageData): void;
   set ppm(v: number): void;
-  set childBoxEngines(engines: BoxEngine[]): void;
+  set childFrameEngines(engines: FrameEngine[]): void;
 
-  layout(childrenData?: BoxData[]): void;  // childrenData로 전체 엔진 트리 자동 구축. _data.children 사용 안 함
-  ensureCommitted(): void;  // 명시적 스냅샷 경계: 트리 전체의 개별 setter pending 변경을 타입별 커밋 (Box/Image→layout, Paragraph 건너뜀, Table→layout + buildCellBoxEngines). hasPendingChanges인 편집 중 단락은 편집 파이프라인 소유이므로 skip. dirty 없으면 O(1) 반환
+  layout(childrenData?: FrameData[]): void;  // childrenData로 전체 엔진 트리 자동 구축. _data.children 사용 안 함
+  ensureCommitted(): void;  // 명시적 스냅샷 경계: 트리 전체의 개별 setter pending 변경을 타입별 커밋 (Frame/Image→layout, TextFrame 건너뜀, Table→layout + buildCellFrameEngines). hasPendingChanges인 편집 중 단락은 편집 파이프라인 소유이므로 skip. dirty 없으면 O(1) 반환
 }
 ```
 
-> **ppm은 옵셔널** — Node.js에서 DOM 없이 연산할 때 생략 가능. `layout(childrenData)`에 자식 박스 데이터 배열을 전달하면 전체 트리 구축.
+> **ppm은 옵셔널** — Node.js에서 DOM 없이 연산할 때 생략 가능. `layout(childrenData)`에 자식 프레임 데이터 배열을 전달하면 전체 트리 구축.
 >
 > **dirty 계약**: 개별 setter는 `_dirty`만 설정하고 `extractData`/`printPostData` 조회 시 `DirtyPendingError`(`e.name === 'DirtyPendingError'`로 판별 가능)를 throw한다 — 읽기는 자가 치유하지 않는다. 일관 스냅샷이 필요한 소비자(저장/내보내기/print)는 읽기 전에 `ensureCommitted()`를 호출한다. `engine.layout()` 등 커밋 연산 후에는 조회가 정상화된다.
 
-> **스레딩**: `PageData.threads`가 정의되면 `layout()` 종료 시 스레드 프레임이 순차 feed-forward 배치된다 (`ThreadEngine` 위임). head 프레임이 story 전체를 소유하고 후속 프레임은 `contentFrom` 이후부터 배치된다. 상세: `TEXT_ENGINE.md` §26, 검증: `scripts/verify-threading.mjs`.
+> **스레딩**: `PageData.stories`가 정의되면 `layout()` 종료 시 스레드 프레임이 순차 feed-forward 배치된다 (`StoryEngine` 위임). head 프레임이 story 전체를 소유하고 후속 프레임은 `contentFrom` 이후부터 배치된다. 상세: `TEXT_ENGINE.md` §26, 검증: `scripts/verify-threading.mjs`.
 
 ---
 
-### `ThreadEngine`
+### `StoryEngine`
 
 문서 스레드의 순차 feed-forward 배치 오케스트레이터 (Node.js 호환).
 
 ```ts
-class ThreadEngine {
-  static create(): ThreadEngine;
+class StoryEngine {
+  static create(): StoryEngine;
 
-  // 문서 threads를 프레임 순서대로 배치한다.
+  // 문서 stories를 프레임 순서대로 배치한다.
   // head = story 전체 소유 → layoutText → tail 슬라이싱 → 다음 프레임 주입.
   layoutThreads(
-    threads: ThreadData[],
+    stories: StoryData[],
     findEngineById: (id: string) => { extractData?: unknown } | undefined,
-  ): ThreadLayoutResult[];
+  ): StoryLayoutResult[];
 
-  static validate(threads: ThreadData[] | undefined): ThreadData[];  // 중복 프레임/빈 스레드 필터
+  static validate(stories: StoryData[] | undefined): StoryData[];  // 중복 프레임/빈 스레드 필터
 }
 
-interface ThreadLayoutResult {
+interface StoryLayoutResult {
   threadId?: string;
-  frames: string[];      // 배치 완료된 프레임 문단 id 목록
+  textFrames: string[];      // 배치 완료된 프레임 문단 id 목록
   oversetAt?: string;    // 수용되지 않은 tail이 남은 마지막 프레임 id
 }
 
@@ -1529,11 +1529,11 @@ function sliceInlineContent(
 
 ---
 
-### `ParagraphEngine` 스레딩 API 추가
+### `TextFrameEngine` 스레딩 API 추가
 
 ```ts
-class ParagraphEngine {
-  get isThreadFrame: boolean;            // 문서 스레드에 등록된 프레임 여부
+class TextFrameEngine {
+  get isThreadtextFrame: boolean;            // 문서 스레드에 등록된 프레임 여부
   get isThreadTail: boolean;             // 체인 마지막(또는 소진 지점) 프레임 여부.
                                          // 중간 프레임의 overflow는 소비되므로 빨간
                                          // 테두리/render-error는 tail에서만 발동.
@@ -1543,30 +1543,30 @@ class ParagraphEngine {
 
   updateThreadContext(ctx: {
     contentFrom?: number;
-    isThreadFrame?: boolean;
+    isThreadtextFrame?: boolean;
     threadTail?: boolean;
   }): void;
-  // 문서 스레드 feed-forward 패스가 호출. contentFrom/isThreadFrame 변경 시
+  // 문서 스레드 feed-forward 패스가 호출. contentFrom/isThreadtextFrame 변경 시
   // _layoutCache/_prefixCache 무효화. threadTail은 표시 전용 시맨틱이라
   // 캐시를 무효화하지 않는다.
 }
 ```
 
-> **타이핑 전파**: `PageEngine.relayoutThreads(sourceFrameIds?, pinnedFrameIds?)` —
+> **타이핑 전파**: `PageEngine.relayoutThreads(sourcetextFrameIds?, pinnedtextFrameIds?)` —
 > 편집 프레임 id 집합을 전달하면 `_writebackThreadStory`가 소스 프레임의
 > `textContent`를 소속 thread의 story(`content`)에 기록한 뒤 체인을 재배치한다.
 > story writeback은 엔진이 소유한다 (엔진-우선 원칙). DOM `LayoutPageElement`는
-> `requestThreadRelayout(sourceFrameId)`로 이 경로를 예약(마이크로태스크 통합)한다.
+> `requestThreadRelayout(sourcetextFrameId)`로 이 경로를 예약(마이크로태스크 통합)한다.
 >
 > **범위-증명 스킵 (§4.6)**: 키스트로크 시 `_writebackThreadStory`가 구 story vs
 > 소스 `textContent`의 평문 공간 prefix/suffix 비교로 편집 범위 `[Ps, Pe)`를
 > 산출하고, `committedTail(F) < Ps`인 프레임(레이아웃 캐시 보유, 최후 프레임 제외,
-> `pinnedFrameIds` 제외)의 재주입·`layoutText`를 스킵한다 — O(체인 전체) →
+> `pinnedtextFrameIds` 제외)의 재주입·`layoutText`를 스킵한다 — O(체인 전체) →
 > O(편집점 이후). 스킵 프레임은 step-1에서 `refreshStoryReference`로 참조가
 > 이미 신선하다 (구 story 참조 소멸 — A-6). 스킵 프레임을 편집 소스로 삼기
-> 전에는 `ensureThreadFramesFresh(ids): boolean`으로 DOM 렌더·textarea/runMap
+> 전에는 `ensureThreadtextFramesFresh(ids): boolean`으로 DOM 렌더·textarea/runMap
 > 동기를 수행해야 한다 (true 반환 시 호출자는 focused 문단을 flush해야 한다 —
-> `EditManager.focusParagraph` 참조).
+> `EditManager.focusTextFrame` 참조).
 
 ---
 
@@ -1583,14 +1583,14 @@ class ImageEngine {
   get rgbaData: RgbaData | null;           // 오버랩 판정의 픽셀 진실
   get displayRect: AbsRect;                // 표시 위치/크기 모드별 단일 소스
   get contentAbsRect: AbsRect;             // 콘텐츠 영역 절대 rect
-  get overlapMode: OverlapMode;
-  get overlapPadding: number | { top?, right?, bottom?, left? } | undefined;
+  get textWrapMode: TextWrapMode;
+  get textWrapOffset: number | { top?, right?, bottom?, left? } | undefined;
   get dpi: number;
 
   set data(d: ImageEngineData): void;
   set rgbaData(input: RgbaData | null): void;
 
-  computeOverlap(lineRectMm: MmRect): OverlapResult;   // displayRect 기준 — imgRectMm 파라미터 제거
+  computeTextWrap(lineRectMm: MmRect): TextWrapResult;   // displayRect 기준 — imgRectMm 파라미터 제거
   layout(): { cropRectMm: AbsRect; displayRectMm: AbsRect };
   buildPrintPostData(absRect: AbsRect): PrintPostData[];
 }
@@ -1606,27 +1606,27 @@ interface RgbaData { data: Uint8Array; width: number; height: number }
 
 ```ts
 class TableEngine {
-  static create(data: TableData, parentBox: BoxEngine): TableEngine;
+  static create(data: TableData, parentFrame: FrameEngine): TableEngine;
 
   get data: TableData;
   get extractData: TableData;
   get gridResolution: GridResolution | null;
   get rowEngines: TableRowEngine[];
   get cellEngines: TableCellEngine[];
-  get parentBox: BoxEngine;
+  get parentFrame: FrameEngine;
 
   set data(d: TableData): void;
 
   layout(rowsData?: TableRowData[]): void;
 }
 
-class TableCellEngine implements BoxEngineParent {
+class TableCellEngine implements FrameEngineParent {
   get absRect: AbsRect;
   get isDocument: false;
   get gridCalculator: null;
   get overlayElements: [];
-  get childBoxEngines: BoxEngine[];
-  get boxEngine: BoxEngine | undefined;
+  get childFrameEngines: FrameEngine[];
+  get frameEngine: FrameEngine | undefined;
   get x/y/width/height: number;
   setCellMetrics(x, y, width, height, cellLabel, labels): void;
 }
@@ -1684,13 +1684,13 @@ class ColorRegistryEngineImpl implements ColorRegistryEngine {
 
 ```ts
 // AABB 교차 판정
-function checkOverlapMm(a: AbsRect, b: AbsRect): boolean;
+function checkTextWrapMm(a: AbsRect, b: AbsRect): boolean;
 
-// 오버랩 크기 계산 (이미지 RGBA, overlapMode, overlapPadding 지원)
-function computeOverlapSizeMm(lineRectMm: MmRect, overlay: OverlapInput): OverlapResult;
+// 오버랩 크기 계산 (이미지 RGBA, textWrapMode, textWrapOffset 지원)
+function computeTextWrapSizeMm(lineRectMm: MmRect, overlay: TextWrapInput): TextWrapResult;
 
 // 인접 오버랩 파트 머지
-function mergeOverlapParts(parts: OverlapParts[]): OverlapParts[];
+function mergeTextWrapParts(parts: TextWrapParts[]): TextWrapParts[];
 ```
 
 ---
@@ -1798,7 +1798,7 @@ async init(colorSet?: CMYKColorSet): Promise<ColorMap[]>;
  * 등록된 색상 이름이면 해당 색상의 `#RRGGBB` hex 문자열을 반환한다.
  * 등록되지 않은 이름이나 CSS 색상 문자열(`#000`, `rgb(...)`)은
  * 기본 색상 hex로 폴백된다. 스타일 필드(`TextStyle.color`,
- * `BoxData.backgroundColor` 등)에는 등록된 색상 이름만 사용해야 한다.
+ * `FrameData.backgroundColor` 등)에는 등록된 색상 이름만 사용해야 한다.
  *
  * 반환값이 hex 문자열이므로 `getOpacityHex()`로 생성한 2자리 alpha hex를
  * 뒤에 결합하여 `#RRGGBBAA` 형태의 투명도 포함 색상을 만들 수 있다.
@@ -1863,12 +1863,12 @@ get(name: string): CMYKColor;
 const registry = ColorRegistry.getInstance();
 await registry.init();
 
-box.borderColor = 'red';      // '#FF0000'로 렌더링
+frame.borderColor = 'red';      // '#FF0000'로 렌더링
 const cmyk = registry.get('red');  // { c:0, m:255, y:255, k:0 }
 
 // 배경색 + 투명도
-box.backgroundColor = 'red';
-box.backgroundOpacity = 0.5;   // getCSSColor('red') + getOpacityHex(0.5) → '#FF000080'
+frame.backgroundColor = 'red';
+frame.backgroundOpacity = 0.5;   // getCSSColor('red') + getOpacityHex(0.5) → '#FF000080'
 
 // 외부 데이터 주입
 const colorSet: CMYKColorSet = {
@@ -2011,31 +2011,31 @@ class EditManager {
   removeEventListener(type: EditManagerEventType, listener: EditManagerEventListener): void;
 
   // 텍스트 포커스
-  focusParagraph(target, options?): boolean;
-  blurParagraph(target?): boolean;
+  focusTextFrame(target, options?): boolean;
+  blurTextFrame(target?): boolean;
   deactivateAll(): void;
 
   // 텍스트 편집 모드
   get textEditMode: boolean;
   set textEditMode(value: boolean): void;
-  setEditableTextRoles(roles: BoxRole[] | null): void;
-  get editableTextRoles: ReadonlySet<BoxRole> | null;
-  setEditableTextBoxIds(ids: string[] | null): void;
-  get editableTextBoxIds: ReadonlySet<string> | null;
-  setEditableParagraphIds(ids: string[] | null): void;
-  get editableParagraphIds: ReadonlySet<string> | null;
-  addEditableParagraph(id: string): void;
-  removeEditableParagraph(id: string): void;
+  setEditableTextRoles(roles: FrameRole[] | null): void;
+  get editableTextRoles: ReadonlySet<FrameRole> | null;
+  setEditableTextFrameIds(ids: string[] | null): void;
+  get editableTextFrameIds: ReadonlySet<string> | null;
+  setEditableTextFrameIds(ids: string[] | null): void;
+  get editableTextFrameIds: ReadonlySet<string> | null;
+  addEditableTextFrame(id: string): void;
+  removeEditableTextFrame(id: string): void;
 
   // 레이아웃 편집 모드
   get layoutEditMode: boolean;
   set layoutEditMode(value: boolean): void;
-  setEditableRoles(roles: BoxRole[] | null): void;
-  get editableRoles: ReadonlySet<BoxRole> | null;
-  setEditableBoxIds(ids: string[] | null): void;
-  get editableBoxIds: ReadonlySet<string> | null;
-  addEditableBox(id: string): void;
-  removeEditableBox(id: string): void;
+  setEditableRoles(roles: FrameRole[] | null): void;
+  get editableRoles: ReadonlySet<FrameRole> | null;
+  setEditableFrameIds(ids: string[] | null): void;
+  get editableFrameIds: ReadonlySet<string> | null;
+  addEditableFrame(id: string): void;
+  removeEditableFrame(id: string): void;
   setEditableRootId(id: string | null): void;
   get editableRootId: string | null;
 
@@ -2050,7 +2050,7 @@ class EditManager {
   // 레이아웃 선택
   selectLayout(target): boolean;
   selectLayoutExclusive(target: LayoutElement | string): boolean;
-  clearLayoutSelection(preserveFocusedBox?: boolean): void;
+  clearLayoutSelection(preserveFocusedFrame?: boolean): void;
   get selectedLayouts: LayoutElement[];
   get selectedLayoutIds: string[];
 
@@ -2072,7 +2072,7 @@ class EditManager {
   setPlaceGunPaused(paused: boolean): void;
 
   // 상태 조회
-  get focusedParagraph: LayoutParagraphElement | null;
+  get focusedTextFrame: LayoutTextFrameElement | null;
   get focusedController: TextEditController | null;
   get cursorOffset: number | null;
   get selection: SelectionRange | null;
@@ -2091,17 +2091,17 @@ class EditManager {
   // 스레드 교차 선택 (프레임 경계를 넘는 텍스트 선택)
   setThreadSelection(threadId: string, anchor: number, focus: number): boolean;
   clearThreadSelection(): void;
-  get threadSelection: ThreadSelectionState | null;
-  mapPointToThreadOffset(threadId: string, clientX: number, clientY: number): { textOffset: number; paragraphId: string } | null;
-  findThreadIdByParagraph(paragraphId: string): string | null;
+  get threadSelection: StorySelectionState | null;
+  mapPointToThreadOffset(threadId: string, clientX: number, clientY: number): { textOffset: number; textFrameId: string } | null;
+  findThreadIdByTextFrame(textFrameId: string): string | null;
 
   // 휘발성 표시 토글
   get showPlaceholderBorders: boolean;
   set showPlaceholderBorders(value: boolean): void;
 
   // 판별
-  isParagraphEditable(paragraph: LayoutParagraphElement): boolean;
-  isBoxEditable(box: LayoutBoxElement): boolean;
+  isTextFrameEditable(textFrame: LayoutTextFrameElement): boolean;
+  isFrameEditable(frame: LayoutFrameElement): boolean;
 
   // 라이프사이클
   /** 모든 편집 상태를 초기화. LayoutEditor unmount 시 호출하여 문서 매니저의 잔류 상태를 제거. */
@@ -2116,22 +2116,22 @@ get showPlaceholderBorders(): boolean;
 set showPlaceholderBorders(value: boolean): void;
 ```
 
-보더가 없는 box/td의 회색(`#aaaaaa`) 점선 placeholder border 및 document 가이드 컬럼 표시 여부를 토글한다. **휘발성** — `BoxData`/`TableData`에 저장되지 않으며 편집 세션 중에만 적용된다. 기본값 `true`. `selected` > `hovered` > `reparent-target` > placeholder 순으로 우선하며, 해당 상태에서는 placeholder border가 표시되지 않는다.
+보더가 없는 frame/td의 회색(`#aaaaaa`) 점선 placeholder border 및 document 가이드 컬럼 표시 여부를 토글한다. **휘발성** — `FrameData`/`TableData`에 저장되지 않으며 편집 세션 중에만 적용된다. 기본값 `true`. `selected` > `hovered` > `reparent-target` > placeholder 순으로 우선하며, 해당 상태에서는 placeholder border가 표시되지 않는다.
 
-- `true`: 보더 없는 box/td에 placeholder border 표시, 가이드 컬럼 표시
+- `true`: 보더 없는 frame/td에 placeholder border 표시, 가이드 컬럼 표시
 - `false`: placeholder border 숨김, 가이드 컬럼 숨김
 
-setter 호출 시 기존 box/td에 즉시 적용되며, 이후 추가되는 요소도 `connectedCallback`에서 현재 상태를 상속받는다. 편집 중 실제 내역만 확인하고 싶을 때 `false`로 설정한다.
+setter 호출 시 기존 frame/td에 즉시 적용되며, 이후 추가되는 요소도 `connectedCallback`에서 현재 상태를 상속받는다. 편집 중 실제 내역만 확인하고 싶을 때 `false`로 설정한다.
 
 #### 스레드 교차 선택 API
 
 ```ts
 setThreadSelection(threadId: string, anchor: number, focus: number): boolean;
 clearThreadSelection(): void;
-get threadSelection(): ThreadSelectionState | null;
-mapPointToThreadOffset(threadId: string, clientX: number, clientY: number): { textOffset: number; paragraphId: string } | null;
-findThreadIdByParagraph(paragraphId: string): string | null;
-transferSelectionToOwningThreadFrame(storyOffset: number, approachDirection: 'left' | 'right' | 'up' | 'down'): boolean;
+get threadSelection(): StorySelectionState | null;
+mapPointToThreadOffset(threadId: string, clientX: number, clientY: number): { textOffset: number; textFrameId: string } | null;
+findThreadIdByTextFrame(textFrameId: string): string | null;
+transferSelectionToOwningThreadtextFrame(storyOffset: number, approachDirection: 'left' | 'right' | 'up' | 'down'): boolean;
 ```
 
 한 스레드(story)가 여러 프레임 문단에 걸쳐 흐를 때, 프레임 경계를 넘는 텍스트 선택을 만든다 (EDITING_TEXT.md § 14.1). 선택은 story 절대 평문 오프셋으로 관리되며, 선택이 닿은 각 프레임에 mask 하이라이트가 표시된다.
@@ -2140,8 +2140,8 @@ transferSelectionToOwningThreadFrame(storyOffset: number, approachDirection: 'le
 - **`clearThreadSelection`** — 전 프레임 mask 제거 + 컨트롤러 selection 해제.
 - **`threadSelection`** — `{ threadId, anchor, focus }` 파생 뷰 (단일 소스는 포커스 컨트롤러 `SelectionRange`). 비스레드/선택 없음이면 `null`.
 - **`mapPointToThreadOffset`** — 체인 프레임 히트테스트 위임. 클라이언트 좌표 → story 절대 오프셋 (coverage 클램프 적용). 체인 밖 좌표는 `null`.
-- **`findThreadIdByParagraph`** — 문단 id의 소속 스레드 id 조회. 비스레드면 `null`.
-- **`transferSelectionToOwningThreadFrame`** — Shift+Arrow 선택 확장의 프레임 경계 이관 (v2). anchor를 story 절대로 보존한 채 focus 오프셋의 소유 프레임으로 포커스를 옮긴다. 목표가 현재 프레임 coverage 내부면 `false` (컨트롤러 내부 확장이 소유), overset 목표는 체인 가장자리로 클램프. 수직 이동의 x-carry는 미지원 (경계 오프셋 착지).
+- **`findThreadIdByTextFrame`** — 문단 id의 소속 스레드 id 조회. 비스레드면 `null`.
+- **`transferSelectionToOwningThreadtextFrame`** — Shift+Arrow 선택 확장의 프레임 경계 이관 (v2). anchor를 story 절대로 보존한 채 focus 오프셋의 소유 프레임으로 포커스를 옮긴다. 목표가 현재 프레임 coverage 내부면 `false` (컨트롤러 내부 확장이 소유), overset 목표는 체인 가장자리로 클램프. 수직 이동의 x-carry는 미지원 (경계 오프셋 착지).
 
 ```js
 const manager = page.editManager;
@@ -2168,7 +2168,7 @@ type EditManagerEventType =
   | 'insert'                // 삽입 완료
   | 'insertCancel'          // 삽입 취소
   | 'modeChange'            // 모드 전환
-  | 'boxPropertyChange'     // Box 속성 변경
+  | 'framePropertyChange'     // Frame 속성 변경
   | 'contextMenu'           // 컨텍스트 메뉴 요청
   | 'placeGunChange'        // Place Gun 상태 변경
   | 'placeGunBefore'        // Place Gun 배치 직전 (취소 가능)
@@ -2180,9 +2180,9 @@ type EditManagerEventType =
 
 interface EditManagerEvent {
   type: EditManagerEventType;
-  paragraph: LayoutParagraphElement;
+  textFrame: LayoutTextFrameElement;
   controller: TextEditController | null;
-  previousParagraph?: LayoutParagraphElement | null;
+  previousTextFrame?: LayoutTextFrameElement | null;
   previousController?: TextEditController | null;
   /**
    * 커서/선택 위치의 유효 스타일 (styleChange 이벤트에서만 제공).
@@ -2217,8 +2217,8 @@ type EditManagerEventListener = (event: EditManagerEvent) => void;
  * @param options - { cursorOffset?, selection? }
  * @returns 성공 여부
  */
-focusParagraph(
-  target: LayoutParagraphElement | string,
+focusTextFrame(
+  target: LayoutTextFrameElement | string,
   options?: { cursorOffset?: number; selection?: SelectionRange },
 ): boolean;
 ```
@@ -2230,7 +2230,7 @@ focusParagraph(
  * @param target - 단락 요소 또는 ID (선택)
  * @returns 성공 여부
  */
-blurParagraph(target?: LayoutParagraphElement | string): boolean;
+blurTextFrame(target?: LayoutTextFrameElement | string): boolean;
 ```
 
 ```ts
@@ -2336,13 +2336,13 @@ adjustPendingMetric(field: NumericInlineMetricField, delta: number): void;
  * 텍스트/문단 스타일 주입의 단일 진입점. 편집 상태에 따라 주입 대상을 판별한다.
  *
  * - 포커스 + selection 있음 → 선택 범위에 인라인 주입 (기존 런은 필드 오버라이드)
- * - 포커스 + selection 없음 → paragraph 스타일 수정 + 명시 필드를 모든 런에 캐스케이드
+ * - 포커스 + selection 없음 → textFrame 스타일 수정 + 명시 필드를 모든 런에 캐스케이드
  *   (커서 위치와 무관)
- * - 포커스 없음 + paragraph / content-type='paragraph' box가 selected (단일·복수 모두) →
- *   선택된 모든 대상의 paragraph 수정 + 전체 캐스케이드. lock된 대상은 스킵.
+ * - 포커스 없음 + textFrame / content-type='text-frame' frame가 selected (단일·복수 모두) →
+ *   선택된 모든 대상의 textFrame 수정 + 전체 캐스케이드. lock된 대상은 스킵.
  *
   * 문단 전용 필드(textAlign, lineGap, verticalAlign,
-  * indent, hangingPunctuation, wordWrap)는 항상 paragraph에 적용된다.
+  * indent, hangingPunctuation, wordWrap)는 항상 textFrame에 적용된다.
  * 처리 후 런 맵을 정규화하고 커서/selection 위치를 보존한다.
  *
  * @param textPatch - TextStyle 부분 객체 (제공된 필드만 부분 업데이트)
@@ -2351,11 +2351,11 @@ adjustPendingMetric(field: NumericInlineMetricField, delta: number): void;
  *
  * @example
  * const manager = layoutDocEl.editManager;
- * // 폰트 변경: 커서 상태에 따라 런 또는 paragraph + 전체 캐스케이드
+ * // 폰트 변경: 커서 상태에 따라 런 또는 textFrame + 전체 캐스케이드
  * manager.applyTextStyle({ fontFamily: 'Batang' });
- * // 정렬 변경: 항상 paragraph
+ * // 정렬 변경: 항상 textFrame
  * manager.applyTextStyle({}, { textAlign: 'center' });
- * // 다중 선택(마키/Shift+클릭) 시 선택된 모든 paragraph-box에 적용
+ * // 다중 선택(마키/Shift+클릭) 시 선택된 모든 textFrame-frame에 적용
  */
 applyTextStyle(
   textPatch?: Partial<TextStyle>,
@@ -2367,16 +2367,16 @@ applyTextStyle(
 
 | 편집 상태 | 인라인 가능 필드<sup>※1</sup> | 인라인 불가 필드<sup>※2</sup> |
 |-----------|------------------------------|------------------------------|
-| 포커스 + selection 있음 | 선택 범위 런 주입/업데이트 | paragraph |
-| 포커스 + selection 없음 | paragraph + 전체 캐스케이드 (커서 위치 무관) | paragraph |
-| 포커스 없음 + paragraph/paragraph-box selected (단일·복수) | 선택된 모든 대상 + 전체 캐스케이드 (lock 스킵) | paragraph |
+| 포커스 + selection 있음 | 선택 범위 런 주입/업데이트 | textFrame |
+| 포커스 + selection 없음 | textFrame + 전체 캐스케이드 (커서 위치 무관) | textFrame |
+| 포커스 없음 + textFrame/textFrame-frame selected (단일·복수) | 선택된 모든 대상 + 전체 캐스케이드 (lock 스킵) | textFrame |
 
 > ※1 `fontFamily`, `fontSize`, `fontWeight`, `fontStyle`, `color`, `letterSpacing`, `widthRatio`, `spaceRatio`
 > ※2 `textAlign`, `lineGap`, `verticalAlign`, `indent`, `hangingPunctuation`, `wordWrap` (ParagraphStyle 소속)
 
-**캐스케이드**: selection 없이 paragraph 스타일을 수정하면(포커스 유무 무관), 명시 주입 필드가 내부 모든 인라인 런에 일괄 적용된다. 캐스케이드로 런 필드가 주입 후의 문단 기본과 동일해지면 그 필드는 런에서 제거되고, 모든 필드가 동일해진 런은 `normalizeRunMap`이 해제한다. 정규화는 포커스 획득/blur 시에도 자동 수행된다. 병합·해제 규칙의 상세는 `EDITING_TEXT.md` § 6A.5 참조.
+**캐스케이드**: selection 없이 textFrame 스타일을 수정하면(포커스 유무 무관), 명시 주입 필드가 내부 모든 인라인 런에 일괄 적용된다. 캐스케이드로 런 필드가 주입 후의 문단 기본과 동일해지면 그 필드는 런에서 제거되고, 모든 필드가 동일해진 런은 `normalizeRunMap`이 해제한다. 정규화는 포커스 획득/blur 시에도 자동 수행된다. 병합·해제 규칙의 상세는 `EDITING_TEXT.md` § 6A.5 참조.
 
-**paragraph-box**: `content-type='paragraph'` box는 바로 하위에 paragraph를 하나만 가지므로, box가 selected일 때 그 box의 `contentElement`(단일 paragraph)가 주입 대상이 된다. **복수 선택**이면 선택된 모든 paragraph-box/paragraph가 대상이며, lock된 대상은 스킵하고 하나라도 적용되면 `true`를 반환한다.
+**textFrame-frame**: `content-type='text-frame'` frame는 바로 하위에 textFrame를 하나만 가지므로, frame가 selected일 때 그 frame의 `contentElement`(단일 textFrame)가 주입 대상이 된다. **복수 선택**이면 선택된 모든 textFrame-frame/textFrame가 대상이며, lock된 대상은 스킵하고 하나라도 적용되면 `true`를 반환한다.
 
 #### 텍스트 편집 모드
 
@@ -2384,14 +2384,14 @@ applyTextStyle(
 /**
  * 텍스트 편집 모드 활성 여부.
  *
- * `true`이면 `isParagraphEditable()` 통과 시 단락 편집 가능.
+ * `true`이면 `isTextFrameEditable()` 통과 시 단락 편집 가능.
  * `false`이면 모든 단락이 편집 불가, 포커스 해제.
  *
  * @example
  * const manager = layoutDocEl.editManager;
  * manager.setEditableTextRoles(['body', 'title']);
  * manager.textEditMode = true;
- * // → 부모 box role이 'body' 또는 'title'인 paragraph만 편집 가능
+ * // → 부모 frame role이 'body' 또는 'title'인 textFrame만 편집 가능
  */
 get textEditMode: boolean;
 set textEditMode(value: boolean): void;
@@ -2399,54 +2399,54 @@ set textEditMode(value: boolean): void;
 
 ```ts
 /**
- * 텍스트 편집 허용 box role 집합. null이면 role 제한 없음.
+ * 텍스트 편집 허용 frame role 집합. null이면 role 제한 없음.
  *
- * @param roles - 허용할 BoxRole 배열. null이면 제한 해제.
+ * @param roles - 허용할 FrameRole 배열. null이면 제한 해제.
  */
-setEditableTextRoles(roles: BoxRole[] | null): void;
+setEditableTextRoles(roles: FrameRole[] | null): void;
 ```
 
 ```ts
 /**
- * 텍스트 편집 허용 box id 집합. null이면 제한 없음.
+ * 텍스트 편집 허용 frame id 집합. null이면 제한 없음.
  */
-setEditableTextBoxIds(ids: string[] | null): void;
+setEditableTextFrameIds(ids: string[] | null): void;
 ```
 
 ```ts
 /**
- * 텍스트 편집 허용 paragraph id 집합. null이면 제한 없음.
+ * 텍스트 편집 허용 textFrame id 집합. null이면 제한 없음.
  */
-setEditableParagraphIds(ids: string[] | null): void;
+setEditableTextFrameIds(ids: string[] | null): void;
 ```
 
 ```ts
 /**
- * 단일 paragraph id를 허용 목록에 추가.
+ * 단일 textFrame id를 허용 목록에 추가.
  */
-addEditableParagraph(id: string): void;
+addEditableTextFrame(id: string): void;
 ```
 
 ```ts
 /**
- * 단일 paragraph id를 허용 목록에서 제거.
+ * 단일 textFrame id를 허용 목록에서 제거.
  */
-removeEditableParagraph(id: string): void;
+removeEditableTextFrame(id: string): void;
 ```
 
 ```ts
 /**
- * 해당 paragraph가 텍스트 편집 가능한지 판별.
+ * 해당 textFrame가 텍스트 편집 가능한지 판별.
  *
  * 판별 규칙 (AND):
  * 1. textEditMode === true
- * 2. 조상 box 중 lock 없음
+ * 2. 조상 frame 중 lock 없음
  * 3. editableRootId가 설정돼 있으면 root 내부에 있어야 함
- * 4. editableTextRoles !== null이면 부모 box role이 포함돼야 함
- * 5. editableTextBoxIds !== null이면 부모 box id가 포함돼야 함
- * 6. editableParagraphIds !== null이면 paragraph id가 포함돼야 함
+ * 4. editableTextRoles !== null이면 부모 frame role이 포함돼야 함
+ * 5. editableTextFrameIds !== null이면 부모 frame id가 포함돼야 함
+ * 6. editableTextFrameIds !== null이면 textFrame id가 포함돼야 함
  */
-isParagraphEditable(paragraph: LayoutParagraphElement): boolean;
+isTextFrameEditable(textFrame: LayoutTextFrameElement): boolean;
 ```
 
 #### 레이아웃 편집 모드
@@ -2455,7 +2455,7 @@ isParagraphEditable(paragraph: LayoutParagraphElement): boolean;
 /**
  * 레이아웃 편집 모드 활성 여부.
  *
- * `true`이면 `isBoxEditable()` 통과 시 박스 드래그/리사이즈 가능.
+ * `true`이면 `isFrameEditable()` 통과 시 프레임 드래그/리사이즈 가능.
  */
 get layoutEditMode: boolean;
 set layoutEditMode(value: boolean): void;
@@ -2465,50 +2465,50 @@ set layoutEditMode(value: boolean): void;
 /**
  * 레이아웃 편집 허용 role 집합. null이면 role 제한 없음.
  */
-setEditableRoles(roles: BoxRole[] | null): void;
+setEditableRoles(roles: FrameRole[] | null): void;
 ```
 
 ```ts
 /**
- * 레이아웃 편집 허용 box id 집합. null이면 제한 없음.
+ * 레이아웃 편집 허용 frame id 집합. null이면 제한 없음.
  */
-setEditableBoxIds(ids: string[] | null): void;
+setEditableFrameIds(ids: string[] | null): void;
 ```
 
 ```ts
 /**
- * 단일 box id를 허용 목록에 추가.
+ * 단일 frame id를 허용 목록에 추가.
  */
-addEditableBox(id: string): void;
+addEditableFrame(id: string): void;
 ```
 
 ```ts
 /**
- * 단일 box id를 허용 목록에서 제거.
+ * 단일 frame id를 허용 목록에서 제거.
  */
-removeEditableBox(id: string): void;
+removeEditableFrame(id: string): void;
 ```
 
 ```ts
 /**
- * 편집 루트 box id.
+ * 편집 루트 frame id.
  *
- * `null`이 아니면 해당 box 내부의 요소만 편집 가능, 루트 box 자체는 이동/리사이즈 불가.
+ * `null`이 아니면 해당 frame 내부의 요소만 편집 가능, 루트 frame 자체는 이동/리사이즈 불가.
  *
  * @example
- * manager.setEditableRootId('box-1');
+ * manager.setEditableRootId('frame-1');
  * manager.setEditableRoles(['body']);
  * manager.layoutEditMode = true;
- * // → box-1 내부의 role='body' box만 편집 가능
+ * // → frame-1 내부의 role='body' frame만 편집 가능
  */
 setEditableRootId(id: string | null): void;
 ```
 
 ```ts
 /**
- * 해당 box가 레이아웃 편집 가능한지 판별.
+ * 해당 frame가 레이아웃 편집 가능한지 판별.
  */
-isBoxEditable(box: LayoutBoxElement): boolean;
+isFrameEditable(frame: LayoutFrameElement): boolean;
 ```
 
 #### 레이아웃 선택
@@ -2517,7 +2517,7 @@ isBoxEditable(box: LayoutBoxElement): boolean;
 /**
  * 레이아웃 요소를 선택.
  *
- * - `editableLayout`이 켜진 box만 선택 가능.
+ * - `editableLayout`이 켜진 frame만 선택 가능.
  * - `target`은 단일/배열 모두 지원. ID 문자열도 가능.
  *
  * @param target - 단일 요소, ID, 또는 그 배열
@@ -2541,9 +2541,9 @@ selectLayoutExclusive(target: LayoutElement | string): boolean;
 ```ts
 /**
  * 레이아웃 선택 모두 해제.
- * @param preserveFocusedBox - true(기본값)면 포커스 박스 선택 유지, false면 전체 해제
+ * @param preserveFocusedFrame - true(기본값)면 포커스 프레임 선택 유지, false면 전체 해제
  */
-clearLayoutSelection(preserveFocusedBox?: boolean): void;
+clearLayoutSelection(preserveFocusedFrame?: boolean): void;
 ```
 
 ```ts
@@ -2560,8 +2560,8 @@ get selectedLayoutIds: string[];
 /**
  * Tab/Shift+Tab 키로 문서 내 요소를 순회한다.
  *
- * - `textEditMode === true`: 편집 가능한 paragraph 사이에서 포커스를 이동.
- * - `textEditMode === false`: 선택 가능한 box 사이에서 단일 선택을 이동.
+ * - `textEditMode === true`: 편집 가능한 textFrame 사이에서 포커스를 이동.
+ * - `textEditMode === false`: 선택 가능한 frame 사이에서 단일 선택을 이동.
  * - 후보가 없거나 삽입 모드면 `false`를 반환하고 아무 동작도 하지 않는다.
  *
  * @param shiftKey - true면 역방향(Shift+Tab), false면 순방향(Tab)
@@ -2602,8 +2602,8 @@ window.addEventListener('keydown', (e) => {
  * `null`이 아닌 값을 설정하면 드래그-삽입 모드가 활성화되어
  * 문서 표면에서 드래그로 새 요소를 그릴 수 있다.
  *
- * 빈 문서(편집 가능 box가 0개)에서도 활성화된다. 이 경우 document가
- * 삽입 컨테이너로 사용되어 첫 box를 그려 넣을 수 있다.
+ * 빈 문서(편집 가능 frame가 0개)에서도 활성화된다. 이 경우 document가
+ * 삽입 컨테이너로 사용되어 첫 frame를 그려 넣을 수 있다.
  */
 get insertMode: InsertMode | null;
 set insertMode(mode: InsertMode | null): void;
@@ -2624,7 +2624,7 @@ handleInsertMouseDown(event: MouseEvent): void;
 
 | 이름 | 타입 | 설명 |
 |---|---|---|
-| `focusedParagraph` | `LayoutParagraphElement \| null` | 포커스된 단락. |
+| `focusedTextFrame` | `LayoutTextFrameElement \| null` | 포커스된 단락. |
 | `focusedController` | `TextEditController \| null` | 포커스된 컨트롤러. |
 | `cursorOffset` | `number \| null` | 현재 커서 오프셋 (소스 텍스트). |
 | `selection` | `SelectionRange \| null` | 현재 선택 영역. |
@@ -2637,7 +2637,7 @@ handleInsertMouseDown(event: MouseEvent): void;
 const manager = layoutDocEl.editManager;
 
 // 텍스트 포커스
-manager.focusParagraph('paragraph-1', { cursorOffset: 5 });
+manager.focusTextFrame('textFrame-1', { cursorOffset: 5 });
 
 // 편집 모드 + 허용 범위
 manager.setEditableTextRoles(['body', 'title']);
@@ -2648,13 +2648,13 @@ manager.applyInlineStyle({ fontWeight: 700, color: 'red' });
 manager.toggleInlineStyle('fontStyle', 'italic');
 
 // 레이아웃 편집 모드 + 루트 제한
-manager.setEditableRootId('root-box');
+manager.setEditableRootId('root-frame');
 manager.setEditableRoles(['body']);
 manager.layoutEditMode = true;
 
 // 이벤트 구독
 manager.addEventListener('textChange', (e) => {
-  console.log('Text changed in', e.paragraph.id);
+  console.log('Text changed in', e.textFrame.id);
 });
 manager.addEventListener('layoutSelectionChange', (e) => {
   console.log('Selected:', e.selectedLayouts?.map(b => b.id));
@@ -2666,12 +2666,12 @@ manager.addEventListener('insert', (e) => {
 
 ### `TextEditController`
 
-단락 편집 상태(커서, 선택, IME 입력, 클립보드)를 관리하는 컨트롤러. `paragraph.editableText = true`
+단락 편집 상태(커서, 선택, IME 입력, 클립보드)를 관리하는 컨트롤러. `textFrame.editableText = true`
 설정 시 자동 생성됩니다.
 
 ```ts
 class TextEditController {
-  constructor(paragraph: LayoutParagraphElement);
+  constructor(textFrame: LayoutTextFrameElement);
 
   // 게터
   get cursorOffset: number;
@@ -2805,7 +2805,7 @@ postRender(_fullRebuild?: boolean): void;
 
 ```ts
 class TextEditCoordinateMapper {
-  constructor(paragraph: LayoutParagraphElement, manager: EditManager);
+  constructor(textFrame: LayoutTextFrameElement, manager: EditManager);
 
   rebuild(): void;
   rebuildMappingsOnly(): void;      // 엔진 columnContents/cursorLineRanges 기반 매핑만 갱신 (span 재쿼리 없음)
@@ -3015,13 +3015,13 @@ class PlaceGunController {
 
 - `attach()`: 문서 커서를 `copy`로 변경
 - `detach()`: 커서 복원
-- `handleBoxMouseDown(box, event)`: box의 mousedown 이벤트에서 호출. 매칭되는 기존 요소에 데이터 주입 (새 요소 생성 안 함)
+- `handleFrameMouseDown(frame, event)`: frame의 mousedown 이벤트에서 호출. 매칭되는 기존 요소에 데이터 주입 (새 요소 생성 안 함)
 
 #### 매칭 규칙
 
-| 항목 contentType | 매칭 대상 box `contentType` | 주입 대상 자식 요소 |
+| 항목 contentType | 매칭 대상 frame `contentType` | 주입 대상 자식 요소 |
 |------------------|----------------------------|---------------------|
-| `'text'` | `'paragraph'` | `LayoutParagraphElement` |
+| `'text'` | `'text-frame'` | `LayoutTextFrameElement` |
 | `'image'` | `'image'` | `LayoutImageElement` |
 
 매칭되는 요소가 없으면 항목을 소비하지 않고 no-op로 종료한다.
@@ -3030,7 +3030,7 @@ class PlaceGunController {
 
 | 항목 contentType | 주입 동작 |
 |------------------|-----------|
-| `'text'` | `paragraph.content = item.content.body` + `EditManager.notifyTextChange(paragraph)` |
+| `'text'` | `textFrame.content = item.content.body` + `EditManager.notifyTextChange(textFrame)` |
 | `'image'` | `image.url = subType === 'ad' ? /storage/ad/{uid} : /storage/image/{uid}` (url setter가 자동으로 `render()` 호출) |
 
 자세한 내용은 [`EDITING_PLACE_GUN.md`](./EDITING_PLACE_GUN.md) 참조.
@@ -3136,9 +3136,9 @@ type PageData = {
   gap: number | number[];              // 균등 간격 또는 명시적 간격
   paragraphStyle: ParagraphStyle;      // 필수
   textStyle: TextStyle;                // 필수
-  children?: BoxData[];
-  /** @deprecated 문서 계층(`DocumentData.threads`)으로 이동. 레거시 입력 호환용 — 엔진은 문서 데이터의 threads만 읽는다. */
-  threads?: ThreadData[];
+  children?: FrameData[];
+  /** @deprecated 문서 계층(`DocumentData.stories`)으로 이동. 레거시 입력 호환용 — 엔진은 문서 데이터의 stories만 읽는다. */
+  stories?: StoryData[];
 };
 ```
 
@@ -3150,7 +3150,7 @@ type PageData = {
 type DocumentData = {
   id?: string;
   pages?: PageData[];                  // 페이지 배열. 레거시 단일 페이지 입력은 normalizeDocumentData()가 1원소로 래핑.
-  threads?: ThreadData[];              // 스레딩 정의 (프레임 문단 id는 전 페이지 통틀어 유일).
+  stories?: StoryData[];              // 스레딩 정의 (프레임 문단 id는 전 페이지 통틀어 유일).
   paragraphStyle: ParagraphStyle;      // 문서 전역 기본 문단 스타일 (문서→페이지 상속).
   textStyle: TextStyle;                // 문서 전역 기본 텍스트 스타일 (문서→페이지 상속).
   width: number;                       // 문서 기준 용지 너비 (mm) — 새 페이지 기본값.
@@ -3166,11 +3166,11 @@ type DocumentData = {
 };
 ```
 
-#### `BoxData`
+#### `FrameData`
 
 ```ts
-type BoxData = {
-  type: 'box';
+type FrameData = {
+  type: 'frame';
   id?: string;
   left: number;        // mm (static: 컬럼 인덱스)
   top: number;         // mm
@@ -3190,28 +3190,28 @@ type BoxData = {
   paddingRight?: number;
   paddingBottom?: number;
   paddingLeft?: number;
-  role?: BoxRole;
+  role?: FrameRole;
   contentUid?: string;
   groupMember?: string;
   priority?: number;
   lock?: boolean;
-  children?: BoxData[] | ParagraphData | TextData | ImageData | TableData;
+  children?: FrameData[] | TextFrameData | TextData | ImageData | TableData;
 };
 
-type BoxPosition = 'static' | 'absolute';
-type BoxBorderStyle = 'solid' | 'dotted' | 'dashed';
-type BoxRole =
+type FramePosition = 'static' | 'absolute';
+type FrameBorderStyle = 'solid' | 'dotted' | 'dashed';
+type FrameRole =
   | 'group-article' | 'body' | 'image' | 'title' | 'caption'
   | 'group-image' | 'header' | 'ad' | 'none';
 ```
 
-#### `ParagraphData`
+#### `TextFrameData`
 
 ```ts
-type ParagraphOverlapMode = 'box' | 'none';
+type TextFrameWrapMode = 'frame' | 'none';
 
-type ParagraphData = {
-  type: 'paragraph';
+type TextFrameData = {
+  type: 'text-frame';
   id?: string;
   column?: number | number[];
   gap?: number | number[];
@@ -3219,11 +3219,11 @@ type ParagraphData = {
   paragraphStyle?: ParagraphStyle;
   textStyle?: TextStyle;
   zIndex?: number;
-  overlapMode?: ParagraphOverlapMode;
+  textWrapMode?: TextFrameWrapMode;
 };
 ```
 
-`overlapMode` — 다른 paragraph가 이 paragraph를 감싼 박스를 텍스트 회피 대상으로 취급할지 제어. 기본값 `'box'` (회피 대상). `'none'`으로 설정하면 다른 paragraph가 이 박스와 겹쳐도 텍스트를 회피하지 않는다. 본문과 시각적으로 겹치되 텍스트 회피가 필요 없는 영역에 사용.
+`textWrapMode` — 다른 textFrame가 이 textFrame를 감싼 프레임를 텍스트 회피 대상으로 취급할지 제어. 기본값 `'frame'` (회피 대상). `'none'`으로 설정하면 다른 textFrame가 이 프레임와 겹쳐도 텍스트를 회피하지 않는다. 본문과 시각적으로 겹치되 텍스트 회피가 필요 없는 영역에 사용.
 
 #### `TextData`
 
@@ -3245,7 +3245,7 @@ type TextInlineData = {
   textInlineStyle?: TextInlineStyle;
 };
 
-type OverlapParts = { x1: number; x2: number };
+type TextWrapParts = { x1: number; x2: number };
 
 type TextPartData = {
   content: string[];
@@ -3270,26 +3270,26 @@ type TextLineData = {
 
 `TextInlineData`는 연속 텍스트 흐름 안에서 스타일이 적용된 런(span 구간)이다. 독립 블록이 아니며, 런은 여러 라인에 걸쳐 흐를 수 있고 한 라인에 여러 런이 포함될 수 있다. `\n`이 라인 경계를 만들고, `\n` 다음 라인 시작에 문단 indent가 적용된다.
 
-`TextLineData`는 **내부 전용** — `ParagraphEngine`이 자동 생성합니다. `firstOfBlock`/`endOfBlock`은 독립 블록이 아니라 `\n`으로 구분되는 라인의 시작/끝을 표시하는 플래그이다.
+`TextLineData`는 **내부 전용** — `TextFrameEngine`이 자동 생성합니다. `firstOfBlock`/`endOfBlock`은 독립 블록이 아니라 `\n`으로 구분되는 라인의 시작/끝을 표시하는 플래그이다.
 
 #### `ImageData`
 
 `x`/`y`/`width`/`height`는 모두 **mm 단위**로 통일됩니다. `ImageEngine.displayRect`가 표시 위치/크기의 단일 소스입니다:
 
-- `objectFit`이 `'cover'`/`'contain'`/`'fill'`이면: `x`/`y`/`width`/`height` **입력값을 무시**하고 `objectFit` + `originalWidth`/`originalHeight` + 박스 크기로 자동 계산한 값으로만 렌더링합니다.
-- `objectFit`이 `'none'`이면: `x`/`y`/`width`/`height` **입력값을 그대로** 사용합니다. 원본 이미지 전체를 `width`×`height`(mm) 크기로 리사이즈하여 박스 내 `(x, y)`에 배치하며, 박스 밖은 캔버스 clip으로 잘립니다(= 크롭).
+- `objectFit`이 `'cover'`/`'contain'`/`'fill'`이면: `x`/`y`/`width`/`height` **입력값을 무시**하고 `objectFit` + `originalWidth`/`originalHeight` + 프레임 크기로 자동 계산한 값으로만 렌더링합니다.
+- `objectFit`이 `'none'`이면: `x`/`y`/`width`/`height` **입력값을 그대로** 사용합니다. 원본 이미지 전체를 `width`×`height`(mm) 크기로 리사이즈하여 프레임 내 `(x, y)`에 배치하며, 프레임 밖은 캔버스 clip으로 잘립니다(= 크롭).
 
 ```ts
 type ImageObjectFit = 'cover' | 'fill' | 'contain' | 'none';
 
-type OverlapMode = 'path' | 'box' | 'none';
+type TextWrapMode = 'contour' | 'frame' | 'none';
 
 type ImageData = {
   type: 'image';
   id?: string;
-  /** 박스 내 이미지 표시 시작 X (mm). objectFit 'none'일 때만 반영. 음수면 원본 오른쪽이 크롭. 생략 시 0. */
+  /** 프레임 내 이미지 표시 시작 X (mm). objectFit 'none'일 때만 반영. 음수면 원본 오른쪽이 크롭. 생략 시 0. */
   x?: number;
-  /** 박스 내 이미지 표시 시작 Y (mm). objectFit 'none'일 때만 반영. 음수면 원본 아래쪽이 크롭. 생략 시 0. */
+  /** 프레임 내 이미지 표시 시작 Y (mm). objectFit 'none'일 때만 반영. 음수면 원본 아래쪽이 크롭. 생략 시 0. */
   y?: number;
   /** 이미지 표시 너비 (mm). objectFit 'none'일 때만 반영. 생략 시 원본 너비(1:1). */
   width?: number;
@@ -3302,14 +3302,14 @@ type ImageData = {
   /** 렌더링 순서 (z-index). */
   zIndex?: number;
   /** 오버랩 감지 시 이미지 불투명 픽셀 주변 패딩 (mm). */
-  overlapPadding?: number | {
+  textWrapOffset?: number | {
     top?: number; right?: number; bottom?: number; left?: number;
   };
   /**
-   * 오버랩 처리 모드. 'path'=불투명 픽셀 윤곽 따라 흐름(기본값),
-   * 'box'=박스 rect 기준 회피, 'none'=오버랩 회피 없음.
+   * 오버랩 처리 모드. 'contour'=불투명 픽셀 윤곽 따라 흐름(기본값),
+   * 'frame'=프레임 rect 기준 회피, 'none'=오버랩 회피 없음.
    */
-  overlapMode?: OverlapMode;
+  textWrapMode?: TextWrapMode;
   /** 원본 이미지 너비 (mm). Place Gun에서 px/dpi×25.4로 변환하여 주입. */
   originalWidth?: number;
   /** 원본 이미지 높이 (mm). Place Gun에서 px/dpi×25.4로 변환하여 주입. */
@@ -3325,8 +3325,8 @@ type ImageData = {
 
 #### `TableData`
 
-표 데이터. `BoxData.children`에 직접 지정. 테이블 자체의 위치/크기는 부모 box가 정의하며,
-테이블은 부모 box의 콘텐츠 영역을 가득 채운다.
+표 데이터. `FrameData.children`에 직접 지정. 테이블 자체의 위치/크기는 부모 frame가 정의하며,
+테이블은 부모 frame의 콘텐츠 영역을 가득 채운다.
 
 ```ts
 type TableData = {
@@ -3335,7 +3335,7 @@ type TableData = {
   /**
    * 컬럼별 너비(mm).
    * - `number` = 모든 컬럼 동일 너비
-   * - `number[]` = 컬럼별 개별 너비. 합이 부모 box 콘텐츠 폭과 일치 권장.
+   * - `number[]` = 컬럼별 개별 너비. 합이 부모 frame 콘텐츠 폭과 일치 권장.
    * - 누락 시 콘텐츠 폭을 컬럼 수로 균등 분할.
    */
   colWidths?: number | number[];
@@ -3361,8 +3361,8 @@ type TableRowData = {
 
 #### `TableCellData`
 
-각 셀은 box들을 자식으로 가지며(paragraph/image/nested-table은 항상 box로 감싸임),
-자체 `GridCalculatorEngine`(columns=1)를 보유하여 cell 내부를 box 배치 컨텍스트로 동작시킨다.
+각 셀은 frame들을 자식으로 가지며(textFrame/image/nested-table은 항상 frame로 감싸임),
+자체 `GridCalculatorEngine`(columns=1)를 보유하여 cell 내부를 frame 배치 컨텍스트로 동작시킨다.
 
 ```ts
 type TableCellData = {
@@ -3380,8 +3380,8 @@ type TableCellData = {
   paddingRight?: number;                            // mm, 기본 0
   paddingBottom?: number;                           // mm, 기본 0
   paddingLeft?: number;                             // mm, 기본 0
-  /** 셀 내용. BoxData[]만 허용. */
-  children: BoxData[];
+  /** 셀 내용. FrameData[]만 허용. */
+  children: FrameData[];
 };
 ```
 
@@ -3461,7 +3461,7 @@ type ParagraphStyle = {
 
 > **UI 권고 — 모드 전환 시 값 단위 변환**: `lineGapMode`만 전환하고 `lineGap`을 그대로 두면 상속/명시 값이 새 모드로 재해석된다 (예: 1.2 배율 → 1.2mm 고정). UI에서 모드를 전환할 때는 값을 함께 변환해야 한다 (ratio → fixed: 현재 fontSize 곱셈, fixed → ratio: 나눗셈 — 호스트 앱 책임).
 >
-> **두 층위 소스**: static box 그리드 좌표·`absHeight`·insert 스냅·가이드 컬럼은 **문서 수준** `PageData.paragraphStyle`의 모드를 따르고, 문단 텍스트 라인 높이는 문단 자체 effective 스타일의 모드를 따른다. 두 층위가 다른 모드이면 그리드 단위와 텍스트 행간이 어긋날 수 있다 (기존 `lineGap`과 동일한 구조).
+> **두 층위 소스**: static frame 그리드 좌표·`absHeight`·insert 스냅·가이드 컬럼은 **문서 수준** `PageData.paragraphStyle`의 모드를 따르고, 문단 텍스트 라인 높이는 문단 자체 effective 스타일의 모드를 따른다. 두 층위가 다른 모드이면 그리드 단위와 텍스트 행간이 어긋날 수 있다 (기존 `lineGap`과 동일한 구조).
 
 #### `TextInlineStyle`
 
@@ -3504,14 +3504,14 @@ type InheritStyle = TextStyle & ParagraphStyle & {
 #### `PrintPostData`
 
 ```ts
-type PrintPostData<T = BoxData | ImageData | ParagraphData | TableData | TableRowData | TableCellData> = {
-  color?: CMYKColor;       // 인쇄용 CMYK 색상 (box 테두리)
-  backgroundColor?: CMYKColor;  // 배경색 CMYK (box/td)
-  backgroundOpacity?: number;  // 배경 투명도 (box/td)
+type PrintPostData<T = FrameData | ImageData | TextFrameData | TableData | TableRowData | TableCellData> = {
+  color?: CMYKColor;       // 인쇄용 CMYK 색상 (frame 테두리)
+  backgroundColor?: CMYKColor;  // 배경색 CMYK (frame/td)
+  backgroundOpacity?: number;  // 배경 투명도 (frame/td)
   data: T;                 // 원본 데이터. data.type이 요소 종류 구분자
   rect: PrintPostDataRect;  // mm 단위
-  chars?: PrintPostDataChar[];  // paragraph 전용. 글자별 렌더링 정보
-  decorations?: PrintPostDecoration[];  // paragraph 전용. 밑줄/취소선 세그먼트 (절대 mm — TEXT_ENGINE.md §25.4)
+  chars?: PrintPostDataChar[];  // textFrame 전용. 글자별 렌더링 정보
+  decorations?: PrintPostDecoration[];  // textFrame 전용. 밑줄/취소선 세그먼트 (절대 mm — TEXT_ENGINE.md §25.4)
   borderEdges?: PrintPostBorderEdge[];  // table 전용. 보더 엣지 정보 (mm)
   diagonals?: PrintPostDiagonal[];      // td 전용. 셀 대각선 정보 (mm)
 };
@@ -3542,13 +3542,13 @@ type PrintPostDataChar = {
 `PrintPostDataChar.color` 결정 우선순위 (화면 렌더링의 글자별 CSS 상속과 동일):
 
 1. `part.inlineStyles[charIndex]?.color` — 글자별 인라인 런 오버라이드
-2. `paragraph.textStyle.color` — 단락 수준 글자 스타일
-3. `paragraph.inheritStyle.color` — 부모에서 상속된 색상
+2. `textFrame.textStyle.color` — 단락 수준 글자 스타일
+3. `textFrame.inheritStyle.color` — 부모에서 상속된 색상
 4. 폴백 — K100 검정 `{ c:0, m:0, y:0, k:255 }` (`ColorRegistry._defaultColor`와 동일)
 
-> `ColorRegistry.get('default')`는 브라우저 구현에서 `Error`를 throw하므로, 엔진의 `buildParagraphPrintPostData`는 폴백 시 `ColorRegistry.get()`를 호출하지 않고 직접 `{ c:0, m:0, y:0, k:255 }` 리터럴을 사용한다.
+> `ColorRegistry.get('default')`는 브라우저 구현에서 `Error`를 throw하므로, 엔진의 `buildTextFramePrintPostData`는 폴백 시 `ColorRegistry.get()`를 호출하지 않고 직접 `{ c:0, m:0, y:0, k:255 }` 리터럴을 사용한다.
 
-`inlineStyle.color`만 확인하면 단락 레벨(`textStyle.color`)이나 상속(`inheritStyle.color`)으로 색상을 지정한 일반 텍스트가 검은색 default로 폴백되어, 검은 배경 박스 안의 흰 글자가 보이지 않는 버그가 발생한다.
+`inlineStyle.color`만 확인하면 단락 레벨(`textStyle.color`)이나 상속(`inheritStyle.color`)으로 색상을 지정한 일반 텍스트가 검은색 default로 폴백되어, 검은 배경 프레임 안의 흰 글자가 보이지 않는 버그가 발생한다.
 
 #### `ColorMap`
 
@@ -3593,7 +3593,7 @@ class SelectionRange {
 #### `InsertMode` / `InsertEventDetail`
 
 ```ts
-type InsertType = 'box' | 'text' | 'paragraph' | 'image' | 'table';
+type InsertType = 'frame' | 'text' | 'text-frame' | 'image' | 'table';
 type InsertPosition = 'absolute' | 'static';
 
 interface InsertMode {
@@ -3607,7 +3607,7 @@ interface InsertMode {
 interface InsertEventDetail {
   type: InsertType;
   position: InsertPosition;
-  element: HTMLElement;    // 삽입된 박스
+  element: HTMLElement;    // 삽입된 프레임
   container: HTMLElement;  // 부모
   left: number;            // static: 컬럼 인덱스, absolute: mm
   top: number;             // static: 라인 인덱스, absolute: mm
@@ -3621,7 +3621,7 @@ interface InsertEventDetail {
 #### `LayoutElement` (EditManager 보조 타입)
 
 ```ts
-type LayoutElement = LayoutBoxElement | LayoutTableCellElement;
+type LayoutElement = LayoutFrameElement | LayoutTableCellElement;
 ```
 
 #### `PlaceGunItem` / `PlaceGunChangeEventDetail`
@@ -3651,13 +3651,13 @@ type ImageContent = {
 
 type ElementPatternContent = {
   uid: string;                      // 패턴 고유 식별자
-  boxData: BoxData;                 // 저장된 BoxData 트리 (id 제거, 최상위 left/top=0)
+  frameData: FrameData;                 // 저장된 FrameData 트리 (id 제거, 최상위 left/top=0)
   position: 'static' | 'absolute';  // 주입 시 클릭 위치 기준 좌표 계산에 사용
 };
 
 type StylePatternContent = {
   uid: string;                                  // 패턴 고유 식별자
-  textStyle: Partial<TextStyle>;                // 주입 시 클릭 paragraph의 textStyle 덮어쓰기
+  textStyle: Partial<TextStyle>;                // 주입 시 클릭 textFrame의 textStyle 덮어쓰기
   paragraphStyle: Partial<ParagraphStyle>;      // 주입 시 paragraphStyle 덮어쓰기
 };
 
@@ -3685,7 +3685,7 @@ type PlaceGunChangeEventDetail = {
 
 | 이름 | 값 | 단위 | 설명 |
 |---|---|---|---|
-| `DEFAULT_BORDER_STYLE` | `'solid'` | — | 박스 테두리 기본 스타일. |
+| `DEFAULT_BORDER_STYLE` | `'solid'` | — | 프레임 테두리 기본 스타일. |
 | `DEFAULT_FONT_SIZE` | `4` | mm | 글자 크기 기본값. |
 | `DEFAULT_FONT_STYLE` | `'normal'` | — | 폰트 스타일 기본값. |
 | `DEFAULT_FONT_WEIGHT` | `400` | — | 폰트 굵기 기본값. |
@@ -3721,10 +3721,10 @@ type PlaceGunChangeEventDetail = {
 
 > `genRandom`은 `@/utils/random.ts`에 존재하지만 `utils/index.ts`에서 export되지 않으므로
 > 패키지 진입점에서도 사용할 수 없다. 오버랩 판정 유틸은 **엔진 계층**(`@/engine`)에서
-> `checkOverlapMm(a: AbsRect, b: AbsRect)` / `mergeOverlapParts()` / `computeOverlapSizeMm()`로
+> `checkTextWrapMm(a: AbsRect, b: AbsRect)` / `mergeTextWrapParts()` / `computeTextWrapSizeMm()`로
 > 제공된다 — DOM 요소가 아닌 mm rect 순수 함수다.
 
-### `checkOverlapMm(a, b)`
+### `checkTextWrapMm(a, b)`
 
 ```ts
 /**
@@ -3734,10 +3734,10 @@ type PlaceGunChangeEventDetail = {
  * @param b - AbsRect
  * @returns mm 영역 교차 여부
  */
-export function checkOverlapMm(a: AbsRect, b: AbsRect): boolean;
+export function checkTextWrapMm(a: AbsRect, b: AbsRect): boolean;
 ```
 
-### `mergeOverlapParts(parts)`
+### `mergeTextWrapParts(parts)`
 
 ```ts
 /**
@@ -3746,33 +3746,33 @@ export function checkOverlapMm(a: AbsRect, b: AbsRect): boolean;
  * @param parts - 오버랩 구간 배열
  * @returns 병합된 구간 배열
  */
-const mergeOverlapParts: (parts: OverlapParts[]) => OverlapParts[];
+const mergeTextWrapParts: (parts: TextWrapParts[]) => TextWrapParts[];
 ```
 
-### `computeOverlapSizeMm(lineRectMm, overlay)`
+### `computeTextWrapSizeMm(lineRectMm, overlay)`
 
 ```ts
 /**
- * 오버랩 크기 계산 (mm 좌표계). 이미지 overlapPadding 적용 시 타원형 감지.
- * DOM 요소 대신 OverlapInput 객체를 받아 Node.js에서도 동작.
+ * 오버랩 크기 계산 (mm 좌표계). 이미지 textWrapOffset 적용 시 타원형 감지.
+ * DOM 요소 대신 TextWrapInput 객체를 받아 Node.js에서도 동작.
  *
  * @param lineRectMm - 라인 영역 (mm)
- * @param overlay - { absRect, overlapMode, overlapPadding?, image?, contentType }
- * @returns { direction: 'NONE' | 'COVERS' | 'PART', parts: OverlapParts[] }
+ * @param overlay - { absRect, textWrapMode, textWrapOffset?, image?, contentType }
+ * @returns { direction: 'NONE' | 'COVERS' | 'PART', parts: TextWrapParts[] }
  *
  * @example
- * const result = computeOverlapSizeMm(lineRect, {
+ * const result = computeTextWrapSizeMm(lineRect, {
  *   absRect: { absLeft: 10, absTop: 5, absWidth: 40, absHeight: 30 },
- *   overlapMode: 'path',
- *   overlapPadding: 2,
+ *   textWrapMode: 'contour',
+ *   textWrapOffset: 2,
  *   image: imageEngine,  // ImageEngine with rgbaData
  *   contentType: 'image',
  * });
  */
-const computeOverlapSizeMm: (
+const computeTextWrapSizeMm: (
   lineRectMm: MmRect,
-  overlay: OverlapInput,
-) => OverlapResult;
+  overlay: TextWrapInput,
+) => TextWrapResult;
 ```
 
 ### `genUUID()`
@@ -3780,7 +3780,7 @@ const computeOverlapSizeMm: (
 ```ts
 /**
  * 랜덤 ID 생성 (`Date.now()` 기반 BigInt → base36).
- * 박스/단락/이미지 요소의 기본 id로 사용.
+ * 프레임/단락/이미지 요소의 기본 id로 사용.
  */
 const genUUID: () => string;
 ```
@@ -3794,7 +3794,7 @@ const genRandom: (min?: number, max?: number) => number;
 
 ### AI Processing Overlay 헬퍼
 
-`<x-layout-paragraph>`와 `<x-layout-image>`의 AI 처리 중 오버레이를 관리하는 4개 함수.
+`<x-layout-text-frame>`와 `<x-layout-image>`의 AI 처리 중 오버레이를 관리하는 4개 함수.
 모든 함수는 shadow DOM 내부에 오버레이 요소를 생성/토글/제거한다.
 
 #### `createAiProcessingOverlay(shadowRoot)`
@@ -3879,7 +3879,7 @@ export const exampleData: PageData;  // 신문 1면 데모
 `exampleData`는 5-컬럼 신문 레이아웃으로, 다음을 포함합니다:
 - 제목 (10mm 큰 글씨)
 - 3개 본문 단락 (이미지 오버랩 회피 포함)
-- 광고 박스 (외곽선)
+- 광고 프레임 (외곽선)
 
 ```ts
 import { exampleData } from 'layout-element';
@@ -3894,24 +3894,24 @@ doc.data = exampleData;
 
 | 이벤트 | 발생 시점 | 대상 | `detail` |
 |---|---|---|---|
-| `render-error` | 단락 오버플로우 시 (스레드 체인은 tail 프레임에서만) | `<x-layout-paragraph>` | `{ id, type: 'text-overflow', overflow: number }` |
+| `render-error` | 단락 오버플로우 시 (스레드 체인은 tail 프레임에서만) | `<x-layout-text-frame>` | `{ id, type: 'text-overflow', overflow: number }` |
 | `render-error` | 그리드 해석 경고 발생 시 | `<x-layout-table>` | `{ type: 'table-grid', warnings: string[] }` |
 | `render-error` | 이미지 로드/그리기 실패 시 | `<x-layout-image>` | `{ id, type: 'image-load-failed' \| 'image-draw-failed', message }` |
-| `render-complete` | 문단 `render()` 완료 후 항상 (canvas/DOM 모드 무관) | `<x-layout-paragraph>` | `RenderCompleteEventDetail` (`{ id, placed, overflow, columnCount, ... }`) |
-| EditManager `focusChange` | 포커스 변경 | `EditManager` | `{ paragraph, controller, previousParagraph, previousController }` |
-| EditManager `textChange` | 텍스트 변경 | `EditManager` | `{ paragraph, controller }` |
-| EditManager `styleChange` | 스타일 변경 | `EditManager` | `{ paragraph, controller, style: CurrentStyle, pendingStyle? }` — `style`은 커서 위치의 최종 스타일 또는 selection 공통값(상이 필드 생략), `pendingStyle`은 pending 토글 발화 시 |
-| EditManager `selectionStart` | 선택 시작 | `EditManager` | `{ paragraph, controller }` |
-| EditManager `selectionEnd` | 선택 종료 | `EditManager` | `{ paragraph, controller }` |
-| EditManager `cursorMove` | 커서 이동 | `EditManager` | `{ paragraph, controller }` |
+| `render-complete` | 문단 `render()` 완료 후 항상 (canvas/DOM 모드 무관) | `<x-layout-text-frame>` | `RenderCompleteEventDetail` (`{ id, placed, overflow, columnCount, ... }`) |
+| EditManager `focusChange` | 포커스 변경 | `EditManager` | `{ textFrame, controller, previousTextFrame, previousController }` |
+| EditManager `textChange` | 텍스트 변경 | `EditManager` | `{ textFrame, controller }` |
+| EditManager `styleChange` | 스타일 변경 | `EditManager` | `{ textFrame, controller, style: CurrentStyle, pendingStyle? }` — `style`은 커서 위치의 최종 스타일 또는 selection 공통값(상이 필드 생략), `pendingStyle`은 pending 토글 발화 시 |
+| EditManager `selectionStart` | 선택 시작 | `EditManager` | `{ textFrame, controller }` |
+| EditManager `selectionEnd` | 선택 종료 | `EditManager` | `{ textFrame, controller }` |
+| EditManager `cursorMove` | 커서 이동 | `EditManager` | `{ textFrame, controller }` |
 | EditManager `layoutSelectionChange` | 레이아웃 선택 변경 | `EditManager` | `{ selectedLayouts, previousLayouts, ... }` |
-| EditManager `layoutMove` | 박스 이동 | `EditManager` | `{ layoutElement, previousLeft, left, previousTop, top, canceled, newContainer?, previousContainer? }` |
-| EditManager `layoutResize` | 박스 리사이즈 | `EditManager` | `{ layoutElement, previousWidth, width, previousHeight, height, canceled }` |
+| EditManager `layoutMove` | 프레임 이동 | `EditManager` | `{ layoutElement, previousLeft, left, previousTop, top, canceled, newContainer?, previousContainer? }` |
+| EditManager `layoutResize` | 프레임 리사이즈 | `EditManager` | `{ layoutElement, previousWidth, width, previousHeight, height, canceled }` |
 | EditManager `layoutAdd` / `layoutRemove` | 레이아웃 요소 추가/제거 | `EditManager` | `{ layoutAddDetail / layoutRemoveDetail, ... }` |
-| EditManager `insert` | 삽입 완료 | `EditManager` | `InsertEventDetail` (extend with `type`, `paragraph`, `controller`) |
+| EditManager `insert` | 삽입 완료 | `EditManager` | `InsertEventDetail` (extend with `type`, `textFrame`, `controller`) |
 | EditManager `insertCancel` | 삽입 취소 | `EditManager` | `{ type: 'insertCancel', ... }` |
 | EditManager `modeChange` | 편집 모드 전환 | `EditManager` | `{ previousMode, mode }` (`EditModeState` 스냅샷) |
-| EditManager `boxPropertyChange` | Box 속성 변경 | `EditManager` | `{ boxPropertyDetail: { box, property, oldValue, newValue } }` |
+| EditManager `framePropertyChange` | Frame 속성 변경 | `EditManager` | `{ framePropertyDetail: { frame, property, oldValue, newValue } }` |
 | EditManager `contextMenu` | 우클릭 | `EditManager` | `{ contextMenuDetail: { element, mouseX, mouseY, selectedLayouts } }` |
 | EditManager `placeGunChange` / `placeGunBefore` / `placeGunAfter` | Place Gun 상태/배치 전후 | `EditManager` | `{ placeGunDetail / placeGunBeforeDetail / placeGunAfterDetail }` |
 | EditManager `cellSelectionChange` | 셀 블록 선택 변경 | `EditManager` | `{ cellSelectionDetail: { selection, selectedCells, source } }` |
@@ -3949,7 +3949,7 @@ const postData = engine.printPostData;
 
 - **렌더링 파이프라인**: `layout()` (동기, 모델/스타일/DOM 구축) → `render()` (비동기, 이미지/텍스트).
 - **단락 성능 최적화**: `data-source-offset` 키 기반 diff 렌더링. 변경이 없는 span은 재사용.
-- **이미지 오버랩**: `overlapPadding`이 설정되면 타원형(`ndx² + ndy² ≤ 1`)으로 텍스트 회피 영역 계산.
-- **lock 의미**: 박스 자신과 모든 자손이 drag/resize/text edit에서 제외됨.
-- **편집기 자동 생성**: `paragraph.editableText = true` 시 `TextEditController`가 자동 생성되고 `EditManager`에 등록.
+- **이미지 오버랩**: `textWrapOffset`이 설정되면 타원형(`ndx² + ndy² ≤ 1`)으로 텍스트 회피 영역 계산.
+- **lock 의미**: 프레임 자신과 모든 자손이 drag/resize/text edit에서 제외됨.
+- **편집기 자동 생성**: `textFrame.editableText = true` 시 `TextEditController`가 자동 생성되고 `EditManager`에 등록.
 - **React 사용자**: [`REACT_COMPONENT.md`](./REACT_COMPONENT.md) 참고.

@@ -90,11 +90,11 @@ const r = await page.evaluate(async () => {
   document.body.style.margin = '0';
 
   const text = (tag) => `${tag} 가상화검증문단입니다.`.repeat(12);
-  const para = (content) => ({ type: 'paragraph', content, paragraphStyle: {}, textStyle: {} });
+  const para = (content) => ({ type: 'text-frame', content, paragraphStyle: {}, textStyle: {} });
   const page = document.createElement('x-layout-page');
   document.body.appendChild(page);
   const item = (id, top, children) => ({
-    type: 'box', id, position: 'absolute', left: 10, top, width: 170, height: 100, children,
+    type: 'frame', id, position: 'absolute', left: 10, top, width: 170, height: 100, children,
   });
   page.data = {
     width: 190, height: 700,
@@ -107,14 +107,14 @@ const r = await page.evaluate(async () => {
       item('page-2', 230, para(text('P2'))),
       item('page-3', 345, para(text('P3'))),
       {
-        type: 'box', id: 'page-4', position: 'absolute', left: 10, top: 460, width: 170, height: 100,
+        type: 'frame', id: 'page-4', position: 'absolute', left: 10, top: 460, width: 170, height: 100,
         children: [{
-          type: 'box', id: 'page-4-inner', position: 'absolute', left: 5, top: 5, width: 160, height: 90,
+          type: 'frame', id: 'page-4-inner', position: 'absolute', left: 5, top: 5, width: 160, height: 90,
           children: para(text('P4')),
         }],
       },
       {
-        type: 'box', id: 'page-5', position: 'absolute', left: 10, top: 575, width: 170, height: 100,
+        type: 'frame', id: 'page-5', position: 'absolute', left: 10, top: 575, width: 170, height: 100,
         children: {
           type: 'image', x: 0, y: 0, width: 50, height: 50, objectFit: 'cover',
           originalWidth: 1, originalHeight: 1, dpi: 72,
@@ -129,30 +129,30 @@ const r = await page.evaluate(async () => {
   const em = page.editManager;
   em.textEditMode = true;
   // 단계 5 canvas 기본값화 — 이 검증기는 DOM 렌더를 전제하므로 'dom' 고정.
-  for (const p of page.querySelectorAll('x-layout-paragraph')) p.renderMode = 'dom';
+  for (const p of page.querySelectorAll('x-layout-text-frame')) p.renderMode = 'dom';
   await page.render();
   await sleep(300);
-  const byId = (id) => page.querySelector('x-layout-box') && [...page.querySelectorAll('x-layout-box')].find(b => b.id === id);
-  const domText = (pageBox) => {
-    const p = pageBox.querySelector('x-layout-paragraph');
+  const byId = (id) => page.querySelector('x-layout-frame') && [...page.querySelectorAll('x-layout-frame')].find(b => b.id === id);
+  const domText = (pageFrame) => {
+    const p = pageFrame.querySelector('x-layout-text-frame');
     if (!p) return null;
     return [...p.querySelectorAll('x-layout-column')]
       .map(col => [...col.shadowRoot.querySelectorAll('span[data-source-offset]')]
         .map(s => s.textContent).join('')).join('');
   };
-  const engText = (pageBox) => {
-    const p = pageBox.querySelector('x-layout-paragraph');
+  const engText = (pageFrame) => {
+    const p = pageFrame.querySelector('x-layout-text-frame');
     return p ? p.engine.plainText : null;
   };
   const allMatch = () => byIds().every(id => {
-    const box = byId(id);
-    if (!box || !box.querySelector('x-layout-paragraph')) return true;
-    return domText(box) === engText(box);
+    const frame = byId(id);
+    if (!frame || !frame.querySelector('x-layout-text-frame')) return true;
+    return domText(frame) === engText(frame);
   });
   const byIds = () => ['page-0', 'page-1', 'page-2', 'page-3', 'page-4', 'page-5'];
   out.A = {
     items: page.items.length,
-    engines: page.engine.childBoxEngines.length,
+    engines: page.engine.childFrameEngines.length,
     textMatch: allMatch(),
   };
 
@@ -163,7 +163,7 @@ const r = await page.evaluate(async () => {
     placeholder: ph2 instanceof HTMLDivElement && ph2.getAttribute('data-parked-page') === 'page-2',
     items: page.items.length,
     parked: JSON.stringify(page.parkedPageIds),
-    engines: page.engine.childBoxEngines.length,
+    engines: page.engine.childFrameEngines.length,
     extractChildren: page.data.children.length,
     hasPage2: page.data.children.some(c => c.id === 'page-2'),
     placeholderIndex: Array.from(page.childNodes).indexOf(ph2),
@@ -176,7 +176,7 @@ const r = await page.evaluate(async () => {
   out.C = {
     items: page.items.length,
     parked: JSON.stringify(page.parkedPageIds),
-    engines: page.engine.childBoxEngines.length,
+    engines: page.engine.childFrameEngines.length,
     othersMatch: ['page-0', 'page-1', 'page-3', 'page-4'].every(id => domText(byId(id)) === engText(byId(id))),
   };
 
@@ -200,21 +200,21 @@ const r = await page.evaluate(async () => {
   };
 
   // ── E. P1: 커서 복원 + 예약 렌더 ──
-  const p1 = byId('page-1').querySelector('x-layout-paragraph');
+  const p1 = byId('page-1').querySelector('x-layout-text-frame');
   p1.editableText = true;
   await sleep(200);
-  em.focusParagraph(p1);
+  em.focusTextFrame(p1);
   await sleep(200);
   em._focusedController.setCursor({ textOffset: 10 });
   const savedOffset = em._focusedController.cursorOffset;
   page.parkPage('page-1');
-  const focusCleared = em.focusedParagraph === null;
+  const focusCleared = em.focusedTextFrame === null;
   const p1el = page.unparkPage('page-1');
   let renderCalls = 0;
-  const origRender = p1el.querySelector('x-layout-paragraph').render.bind(p1el.querySelector('x-layout-paragraph'));
-  p1el.querySelector('x-layout-paragraph').render = (...a) => { renderCalls++; return origRender(...a); };
+  const origRender = p1el.querySelector('x-layout-text-frame').render.bind(p1el.querySelector('x-layout-text-frame'));
+  p1el.querySelector('x-layout-text-frame').render = (...a) => { renderCalls++; return origRender(...a); };
   await sleep(400);
-  const p1restored = byId('page-1').querySelector('x-layout-paragraph');
+  const p1restored = byId('page-1').querySelector('x-layout-text-frame');
   out.E = {
     savedOffset,
     focusCleared,
@@ -223,7 +223,7 @@ const r = await page.evaluate(async () => {
     scheduledRender: renderCalls >= 1,
     textMatch: domText(byId('page-1')) === engText(byId('page-1')),
   };
-  em.blurParagraph();
+  em.blurTextFrame();
 
   // ── F. P3: detach 서브트리 정리 ──
   const inner = byId('page-4-inner');
@@ -251,7 +251,7 @@ const r = await page.evaluate(async () => {
   await sleep(300);
 
   // ── H. parked 오버레이 회피 (핵심) ──
-  // 텍스트 박스(z1)와 교차하는 이미지 박스(z10, box 모드)를 최상위 형제로 둔다.
+  // 텍스트 프레임(z1)와 교차하는 이미지 프레임(z10, frame 모드)를 최상위 형제로 둔다.
   // overlayElements는 엔진 트리 기준이므로 이미지 페이지 분리 후에도 회피해야 한다.
   const docH = document.createElement('x-layout-page');
   document.body.appendChild(docH);
@@ -260,14 +260,14 @@ const r = await page.evaluate(async () => {
     width: 190, height: 300, columns: 1, gap: 0,
     paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
     children: [
-      { type: 'box', id: 'hov-text', position: 'absolute', left: 10, top: 10, width: 170, height: 100, zIndex: 1,
-        children: { type: 'paragraph', content: hovText, paragraphStyle: {}, textStyle: {} } },
+      { type: 'frame', id: 'hov-text', position: 'absolute', left: 10, top: 10, width: 170, height: 100, zIndex: 1,
+        children: { type: 'text-frame', content: hovText, paragraphStyle: {}, textStyle: {} } },
       // objectFit none + 명시 rect: displayRect가 입력 그대로 확정되어
       // 경계 일치(line top == image top) 같은 기하학적 우연을 피한다.
       // cover 모드는 비율 맞춤으로 rect가 재계산되어 테스트가 비결정적이 된다.
-      { type: 'box', id: 'hov-img', position: 'absolute', left: 60, top: 30, width: 80, height: 60, zIndex: 10,
+      { type: 'frame', id: 'hov-img', position: 'absolute', left: 60, top: 30, width: 80, height: 60, zIndex: 10,
         children: { type: 'image', x: 0, y: 2, width: 80, height: 56, objectFit: 'none',
-          originalWidth: 1, originalHeight: 1, overlapMode: 'box',
+          originalWidth: 1, originalHeight: 1, textWrapMode: 'frame',
           url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' } },
     ],
   };
@@ -275,12 +275,12 @@ const r = await page.evaluate(async () => {
   await sleep(400);
   // 단계 5 canvas 기본값화 — H 검증은 DOM 렌더를 전제하므로 'dom' 고정 +
   // flushRender(scheduleRender는 마이크로태스크 지연이 있어 sleep으로 대기).
-  for (const p of docH.querySelectorAll('x-layout-paragraph')) {
+  for (const p of docH.querySelectorAll('x-layout-text-frame')) {
     p.renderMode = 'dom';
     p.flushRender();
   }
   await sleep(400);
-  const hovPara = () => docH.querySelector('x-layout-box#hov-text, #hov-text') && [...docH.querySelectorAll('x-layout-box')].find(b => b.id === 'hov-text').querySelector('x-layout-paragraph');
+  const hovPara = () => docH.querySelector('x-layout-frame#hov-text, #hov-text') && [...docH.querySelectorAll('x-layout-frame')].find(b => b.id === 'hov-text').querySelector('x-layout-text-frame');
   const hovDomText = () => {
     const p = hovPara();
     return [...p.querySelectorAll('x-layout-column')]
@@ -297,10 +297,10 @@ const r = await page.evaluate(async () => {
   const H2 = {
     split: hovSplit(),
     match: hovDomText() === hovPara().engine.plainText,
-    engines: docH.engine.childBoxEngines.length,
+    engines: docH.engine.childFrameEngines.length,
   };
   // print-equivalent: 가시 글자 중심이 이미지 rect 안에 없음 (0.05mm 엡실론)
-  const imgRect = docH.engine.childBoxEngines.find(e => e.data.id === 'hov-img')
+  const imgRect = docH.engine.childFrameEngines.find(e => e.data.id === 'hov-img')
     .childEngines[0].displayRect;
   const ix0 = imgRect.absLeft + 0.05, ix1 = imgRect.absLeft + imgRect.absWidth - 0.05;
   const iy0 = imgRect.absTop + 0.05, iy1 = imgRect.absTop + imgRect.absHeight - 0.05;
@@ -324,7 +324,7 @@ const r = await page.evaluate(async () => {
 
   // ── K. 스레드 + park (엔진 story 보존) ──
   // parked 스냅샷은 extractData 기반이라 비-head 프레임 content가 undefined다.
-  // _buildParagraphEngine의 `?? pe.textContent` 가드가 story를 보존해야 하며,
+  // _buildTextFrameEngine의 `?? pe.textContent` 가드가 story를 보존해야 하며,
   // 분리 상태에서도 체인 feed-forward가 parked 프레임 엔진을 갱신해야 한다.
   const docT = document.createElement('x-layout-page');
   document.body.appendChild(docT);
@@ -332,27 +332,27 @@ const r = await page.evaluate(async () => {
   docT.data = {
     width: 190, height: 400, columns: 1, gap: 0,
     paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
-    threads: [{ id: 'kt', paragraphIds: ['tframe-0', 'tframe-1'], content: kStory }],
+    stories: [{ id: 'kt', textFrameIds: ['tframe-0', 'tframe-1'], content: kStory }],
     children: [
-      { type: 'box', id: 'tpage-0', position: 'absolute', left: 10, top: 0, width: 170, height: 100,
-        children: { type: 'paragraph', id: 'tframe-0', content: kStory, paragraphStyle: {}, textStyle: {} } },
-      { type: 'box', id: 'tpage-1', position: 'absolute', left: 10, top: 115, width: 170, height: 100,
-        children: { type: 'paragraph', id: 'tframe-1', content: '', paragraphStyle: {}, textStyle: {} } },
-      { type: 'box', id: 'tpage-2', position: 'absolute', left: 10, top: 230, width: 170, height: 100,
-        children: { type: 'paragraph', id: 'tpara-2', content: '일반문단가나다라.', paragraphStyle: {}, textStyle: {} } },
+      { type: 'frame', id: 'tpage-0', position: 'absolute', left: 10, top: 0, width: 170, height: 100,
+        children: { type: 'text-frame', id: 'tframe-0', content: kStory, paragraphStyle: {}, textStyle: {} } },
+      { type: 'frame', id: 'tpage-1', position: 'absolute', left: 10, top: 115, width: 170, height: 100,
+        children: { type: 'text-frame', id: 'tframe-1', content: '', paragraphStyle: {}, textStyle: {} } },
+      { type: 'frame', id: 'tpage-2', position: 'absolute', left: 10, top: 230, width: 170, height: 100,
+        children: { type: 'text-frame', id: 'tpara-2', content: '일반문단가나다라.', paragraphStyle: {}, textStyle: {} } },
     ],
   };
   await docT.render();
   await sleep(400);
   // 단계 5 canvas 기본값화 — K 검증은 DOM 렌더를 전제하므로 'dom' 고정 +
   // flushRender(scheduleRender는 마이크로태스크 지연이 있어 sleep으로 대기).
-  for (const p of docT.querySelectorAll('x-layout-paragraph')) {
+  for (const p of docT.querySelectorAll('x-layout-text-frame')) {
     p.renderMode = 'dom';
     p.flushRender();
   }
   await sleep(400);
-  const tbox = (id) => [...docT.querySelectorAll('x-layout-box')].find(b => b.id === id);
-  const tpara = (boxId) => tbox(boxId).querySelector('x-layout-paragraph');
+  const tframe = (id) => [...docT.querySelectorAll('x-layout-frame')].find(b => b.id === id);
+  const tpara = (frameId) => tframe(frameId).querySelector('x-layout-text-frame');
   // 엔진 배치 텍스트 (visible만 — 오버플로우 라인은 DOM에 span이 없으므로 제외).
   // renderText와 동일 규칙: effective 높이 누적 초과분은 스킵한다.
   const engVisibleText = (pe) => {
@@ -386,7 +386,7 @@ const r = await page.evaluate(async () => {
     items: docT.items.length,
     storyKept: engFrame1().textContent.length === kStory.length,
     contentFromKept: engFrame1().contentFrom === cfBefore,
-    engines: docT.engine.childBoxEngines.length,
+    engines: docT.engine.childFrameEngines.length,
   };
   const restoredT = docT.unparkPage('tpage-1');
   await restoredT.render();
@@ -404,7 +404,7 @@ const r = await page.evaluate(async () => {
   const headP = tpara('tpage-0');
   headP.editableText = true;
   await sleep(200);
-  emT.focusParagraph(headP);
+  emT.focusTextFrame(headP);
   await sleep(200);
   emT._focusedController._textarea.focus();
   emT._focusedController.setCursor({ textOffset: 0 });
@@ -412,7 +412,7 @@ const r = await page.evaluate(async () => {
   await sleep(800);
   const K3engine = {
     shifted: engFrame1().contentFrom === cfParked + 1,
-    engines: docT.engine.childBoxEngines.length,
+    engines: docT.engine.childFrameEngines.length,
   };
   const restoredT2 = docT.unparkPage('tpage-1');
   await restoredT2.render();
@@ -431,7 +431,7 @@ const r = await page.evaluate(async () => {
   // 주의: 포커스 동기화 자체가 index 모드 flush를 유발하므로 (오늘과 동일,
   // 경계+하류만 배치) warmup 1타 후 델타만 측정한다.
   const tailP = tpara('tpage-1');
-  emT.focusParagraph(tailP);
+  emT.focusTextFrame(tailP);
   await sleep(200);
   const markF0 = tpara('tpage-0').querySelector('x-layout-column').shadowRoot.querySelector('span[data-source-offset]');
   const engF0 = docT.engine.findEngineById('tframe-0');
@@ -468,9 +468,9 @@ const r = await page.evaluate(async () => {
   emT._focusedController._textarea.focus();
   // 조합 전 컨트롤러 상태 정리 — K4 흔적(selection/pending) 배제:
   // blur → 재포커스로 조합 세션을 클린 부팅한다.
-  emT.blurParagraph();
+  emT.blurTextFrame();
   await sleep(150);
-  emT.focusParagraph(tailP);
+  emT.focusTextFrame(tailP);
   await sleep(250);
   const covEnd = engFrame1().contentFrom + engFrame1().visibleChars;
   emT._focusedController.setCursor({ textOffset: covEnd });
@@ -479,7 +479,7 @@ const r = await page.evaluate(async () => {
     const tc = engFrame1().textContent;
     return Array.isArray(tc) ? JSON.stringify(tc).slice(0, 60) + '/len' + tc.map(x => typeof x === 'string' ? x.length : (x.content?.length ?? 0)).reduce((a, b) => a + b, 0) : String(tc).slice(0, 60);
   })();
-  const k5PreStory = (() => { const c = docT.engine.data.threads?.[0]?.content; return Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('') : String(c); })();
+  const k5PreStory = (() => { const c = docT.engine.data.stories?.[0]?.content; return Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('') : String(c); })();
   const k5PreLen = k5PreStory.length;
   const growSeqs = [];
   let k5acc = '';
@@ -520,7 +520,7 @@ const r = await page.evaluate(async () => {
     taK.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: k5acc }));
     taK.dispatchEvent(new InputEvent('input', { bubbles: true, data: k5acc }));
     await sleep(400);
-    const focusedAfter = emT.focusedParagraph;
+    const focusedAfter = emT.focusedTextFrame;
     const tcNow = engFrame1().textContent;
     return {
       track, k5Start,
@@ -533,13 +533,13 @@ const r = await page.evaluate(async () => {
   })();
   await sleep(400); // 체인 재배치 + 이관 정착 대기
   const k5CommittedStory = (() => {
-    const c = docT.engine.data.threads?.[0]?.content;
+    const c = docT.engine.data.stories?.[0]?.content;
     if (c === undefined) return null;
     if (Array.isArray(c)) return c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('');
     return c;
   })();
   const k5Final = {
-    focusedId: emT.focusedParagraph?.id ?? null,
+    focusedId: emT.focusedTextFrame?.id ?? null,
     offset: emT._focusedController?._cursorModel?.offset ?? -1,
   };
   const k5Verdict = {
@@ -585,26 +585,26 @@ const r = await page.evaluate(async () => {
   docK6.data = {
     width: 190, height: 400, columns: 1, gap: 0,
     paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
-    threads: [{ id: 'kt6', paragraphIds: ['kf6-0', 'kf6-1'], content: kStory }],
+    stories: [{ id: 'kt6', textFrameIds: ['kf6-0', 'kf6-1'], content: kStory }],
     children: [
-      { type: 'box', id: 'kb6-0', position: 'absolute', left: 10, top: 0, width: 170, height: 100,
-        children: { type: 'paragraph', id: 'kf6-0', content: kStory, paragraphStyle: {}, textStyle: {} } },
-      { type: 'box', id: 'kb6-1', position: 'absolute', left: 10, top: 115, width: 170, height: 100,
-        children: { type: 'paragraph', id: 'kf6-1', content: '', paragraphStyle: {}, textStyle: {} } },
+      { type: 'frame', id: 'kb6-0', position: 'absolute', left: 10, top: 0, width: 170, height: 100,
+        children: { type: 'text-frame', id: 'kf6-0', content: kStory, paragraphStyle: {}, textStyle: {} } },
+      { type: 'frame', id: 'kb6-1', position: 'absolute', left: 10, top: 115, width: 170, height: 100,
+        children: { type: 'text-frame', id: 'kf6-1', content: '', paragraphStyle: {}, textStyle: {} } },
     ],
   };
   await docK6.render();
   await sleep(300);
-  for (const p of docK6.querySelectorAll('x-layout-paragraph')) { p.renderMode = 'dom'; p.flushRender(); }
+  for (const p of docK6.querySelectorAll('x-layout-text-frame')) { p.renderMode = 'dom'; p.flushRender(); }
   await sleep(300);
   const emK6 = docK6.editManager;
   emK6.textEditMode = true;
   const k6TailFrame = () => docK6.engine.findEngineById('kf6-1');
   let k6TailP = null;
-  for (const b of docK6.querySelectorAll('x-layout-box')) { if (b.id === 'kb6-1') { k6TailP = b.querySelector('x-layout-paragraph'); break; } }
+  for (const b of docK6.querySelectorAll('x-layout-frame')) { if (b.id === 'kb6-1') { k6TailP = b.querySelector('x-layout-text-frame'); break; } }
   k6TailP.editableText = true;
   await sleep(150);
-  emK6.focusParagraph(k6TailP);
+  emK6.focusTextFrame(k6TailP);
   await sleep(250);
   const ctrl6 = emK6._focusedController;
   const ta6 = ctrl6._textarea;
@@ -633,12 +633,12 @@ const r = await page.evaluate(async () => {
       ta6.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data }));
       ta6.dispatchEvent(new InputEvent('input', { bubbles: true, data, isComposing: true }));
       await sleep(60);
-      track6.push({ data, sLen: ctrl6._paragraph.model.plainText.length });
+      track6.push({ data, sLen: ctrl6._textFrame.model.plainText.length });
     }
     ta6.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: k6acc }));
     ta6.dispatchEvent(new InputEvent('input', { bubbles: true, data: k6acc }));
     await sleep(500);
-    const committed6 = (() => { const c = docK6.engine.data.threads?.[0]?.content; return Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('') : String(c); })();
+    const committed6 = (() => { const c = docK6.engine.data.stories?.[0]?.content; return Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('') : String(c); })();
     // 삽입 위치 무결성: 삽입점에 k6acc가 정확히 1회, 나머지 원본 보존
     const base6 = kStory.slice(0, ins6) + k6acc + kStory.slice(ins6);
     return {
@@ -674,25 +674,25 @@ const r = await page.evaluate(async () => {
   docK7.data = {
     width: 190, height: 400, columns: 1, gap: 0,
     paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
-    threads: [{ id: 'kt7', paragraphIds: ['kf7-0', 'kf7-1'], content: kStory }],
+    stories: [{ id: 'kt7', textFrameIds: ['kf7-0', 'kf7-1'], content: kStory }],
     children: [
-      { type: 'box', id: 'kb7-0', position: 'absolute', left: 10, top: 0, width: 170, height: 100,
-        children: { type: 'paragraph', id: 'kf7-0', content: kStory, paragraphStyle: {}, textStyle: {} } },
-      { type: 'box', id: 'kb7-1', position: 'absolute', left: 10, top: 115, width: 170, height: 100,
-        children: { type: 'paragraph', id: 'kf7-1', content: '', paragraphStyle: {}, textStyle: {} } },
+      { type: 'frame', id: 'kb7-0', position: 'absolute', left: 10, top: 0, width: 170, height: 100,
+        children: { type: 'text-frame', id: 'kf7-0', content: kStory, paragraphStyle: {}, textStyle: {} } },
+      { type: 'frame', id: 'kb7-1', position: 'absolute', left: 10, top: 115, width: 170, height: 100,
+        children: { type: 'text-frame', id: 'kf7-1', content: '', paragraphStyle: {}, textStyle: {} } },
     ],
   };
   await docK7.render();
   await sleep(300);
-  for (const p of docK7.querySelectorAll('x-layout-paragraph')) { p.renderMode = 'dom'; p.flushRender(); }
+  for (const p of docK7.querySelectorAll('x-layout-text-frame')) { p.renderMode = 'dom'; p.flushRender(); }
   await sleep(300);
   const emK7 = docK7.editManager;
   emK7.textEditMode = true;
   let k7HeadP = null;
-  for (const b of docK7.querySelectorAll('x-layout-box')) { if (b.id === 'kb7-0') { k7HeadP = b.querySelector('x-layout-paragraph'); break; } }
+  for (const b of docK7.querySelectorAll('x-layout-frame')) { if (b.id === 'kb7-0') { k7HeadP = b.querySelector('x-layout-text-frame'); break; } }
   k7HeadP.editableText = true;
   await sleep(150);
-  emK7.focusParagraph(k7HeadP);
+  emK7.focusTextFrame(k7HeadP);
   await sleep(250);
   const ctrl7 = emK7._focusedController;
   await sleep(150);
@@ -707,7 +707,7 @@ const r = await page.evaluate(async () => {
     const startAbs7 = ctrl7._cursorModel.offset;
     const startL7 = startAbs7 - winStart7;
     const prePlain7 = docK7.engine.findEngineById('kf7-0').extractData.content;
-    const preStory7 = (() => { const c = docK7.engine.data.threads?.[0]?.content; return Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('') : String(c); })();
+    const preStory7 = (() => { const c = docK7.engine.data.stories?.[0]?.content; return Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('') : String(c); })();
     // 조합 8음절 성장 — 커버리지(covEnd7) 밖으로
     ta7.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
     let acc = '';
@@ -733,13 +733,13 @@ const r = await page.evaluate(async () => {
     // tail 프레임(kf7-1)인지 커밋 직후에 판정한다 (기호 삽입 이전의 상태
     // 확정 — 최종 상태에서는 기호 input도 커밋하므로 구분 불가).
     await sleep(500);
-    const focusedAfterCommit7 = emK7.focusedParagraph?.id ?? null;
+    const focusedAfterCommit7 = emK7.focusedTextFrame?.id ?? null;
     // 기호 삽입 input (Chromium: 조합 확정 직후 기호 삽입 — ta selection 위치)
     ta7.value = ta7.value.slice(0, startL7 + acc.length) + '-' + ta7.value.slice(startL7 + acc.length);
     ta7.setSelectionRange(startL7 + acc.length + 1, startL7 + acc.length + 1);
     ta7.dispatchEvent(new InputEvent('input', { bubbles: true, data: '-', isComposing: false }));
     await sleep(600);
-    const postStory7 = (() => { const c = docK7.engine.data.threads?.[0]?.content; return Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('') : String(c); })();
+    const postStory7 = (() => { const c = docK7.engine.data.stories?.[0]?.content; return Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('') : String(c); })();
     const base7 = preStory7.slice(0, startAbs7) + K7_ACC + '-' + preStory7.slice(startAbs7);
     return {
       cursorAfterEnd,
@@ -749,7 +749,7 @@ const r = await page.evaluate(async () => {
       symbolTrailing: postStory7 === base7,
       postTail: postStory7.slice(startAbs7 - 4, startAbs7 + K7_ACC.length + 3),
       preTail: prePlain7?.slice?.(-10) ?? '',
-      focusedId: emK7.focusedParagraph?.id ?? null,
+      focusedId: emK7.focusedTextFrame?.id ?? null,
       offsetAfter: ctrl7._cursorModel.offset,
       composingCleared: !ctrl7._isComposing,
     };
@@ -777,25 +777,25 @@ const r = await page.evaluate(async () => {
   docK8.data = {
     width: 190, height: 400, columns: 1, gap: 0,
     paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
-    threads: [{ id: 'kt8', paragraphIds: ['kf8-0', 'kf8-1'], content: kStory }],
+    stories: [{ id: 'kt8', textFrameIds: ['kf8-0', 'kf8-1'], content: kStory }],
     children: [
-      { type: 'box', id: 'kb8-0', position: 'absolute', left: 10, top: 0, width: 170, height: 100,
-        children: { type: 'paragraph', id: 'kf8-0', content: kStory, paragraphStyle: {}, textStyle: {} } },
-      { type: 'box', id: 'kb8-1', position: 'absolute', left: 10, top: 115, width: 170, height: 100,
-        children: { type: 'paragraph', id: 'kf8-1', content: '', paragraphStyle: {}, textStyle: {} } },
+      { type: 'frame', id: 'kb8-0', position: 'absolute', left: 10, top: 0, width: 170, height: 100,
+        children: { type: 'text-frame', id: 'kf8-0', content: kStory, paragraphStyle: {}, textStyle: {} } },
+      { type: 'frame', id: 'kb8-1', position: 'absolute', left: 10, top: 115, width: 170, height: 100,
+        children: { type: 'text-frame', id: 'kf8-1', content: '', paragraphStyle: {}, textStyle: {} } },
     ],
   };
   await docK8.render();
   await sleep(300);
-  for (const p of docK8.querySelectorAll('x-layout-paragraph')) { p.renderMode = 'dom'; p.flushRender(); }
+  for (const p of docK8.querySelectorAll('x-layout-text-frame')) { p.renderMode = 'dom'; p.flushRender(); }
   await sleep(300);
   const emK8 = docK8.editManager;
   emK8.textEditMode = true;
   let k8HeadP = null;
-  for (const b of docK8.querySelectorAll('x-layout-box')) { if (b.id === 'kb8-0') { k8HeadP = b.querySelector('x-layout-paragraph'); break; } }
+  for (const b of docK8.querySelectorAll('x-layout-frame')) { if (b.id === 'kb8-0') { k8HeadP = b.querySelector('x-layout-text-frame'); break; } }
   k8HeadP.editableText = true;
   await sleep(150);
-  emK8.focusParagraph(k8HeadP);
+  emK8.focusTextFrame(k8HeadP);
   await sleep(250);
   const ctrl8 = emK8._focusedController;
   await sleep(150);
@@ -809,7 +809,7 @@ const r = await page.evaluate(async () => {
     const winStart8 = ctrl8._taWindowStart();
     const startAbs8 = ctrl8._cursorModel.offset;
     const startL8 = startAbs8 - winStart8;
-    const preStory8 = (() => { const c = docK8.engine.data.threads?.[0]?.content; return Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('') : String(c); })();
+    const preStory8 = (() => { const c = docK8.engine.data.stories?.[0]?.content; return Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('') : String(c); })();
     // 흡수형 시퀀스: 조합 '가' → 기호 흡수('가-') → 성장('가-나') — 각 단계
     // compositionupdate + input(isComposing=true), 실사용 속도(280ms — rAF 커밋 흐름)
     ta8.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
@@ -827,9 +827,9 @@ const r = await page.evaluate(async () => {
     ta8.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: K8_ACC }));
     const cursorAfterEnd8 = ctrl8._cursorModel.offset;
     await sleep(500);
-    const focusedAfterCommit8 = emK8.focusedParagraph?.id ?? null;
+    const focusedAfterCommit8 = emK8.focusedTextFrame?.id ?? null;
     await sleep(400);
-    const postStory8 = (() => { const c = docK8.engine.data.threads?.[0]?.content; return Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('') : String(c); })();
+    const postStory8 = (() => { const c = docK8.engine.data.stories?.[0]?.content; return Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('') : String(c); })();
     const base8 = preStory8.slice(0, startAbs8) + K8_ACC + preStory8.slice(startAbs8);
     return {
       cursorAfterEnd8,
@@ -851,15 +851,15 @@ const r = await page.evaluate(async () => {
     composingCleared: k8.composingCleared === true,
   };
   out.K8 = { ...k8Verdict, detail: k8, covEnd: covEnd8 };
-  emK8.blurParagraph();
+  emK8.blurTextFrame();
   docK8.remove();
 
   // ── K9. Tab 이관 스레드 프레임 커서 (결함 E 회귀 방어) ──
-  // navigateByTab의 focusParagraph(옵션 없음)가 처음 만들어지는 스레드 프레임
+  // navigateByTab의 focusTextFrame(옵션 없음)가 처음 만들어지는 스레드 프레임
   // 컨트롤러의 기본 커서 0으로 진입했다 — 스레드 프레임의 0은 자기 coverage
   // [contentFrom, ...) 밖 체인 시작점이라, 그 상태 타이핑이 (a) 첫 체인 시작
   // 위치에 삽입되고 (b) 커밋 흐름의 이관이 커서를 다른 체인으로 보냈다 —
-  // 사용자 보고 "Tab으로 다음 paragraph에 가서 타이핑을 쭉 하면 커서가
+  // 사용자 보고 "Tab으로 다음 textFrame에 가서 타이핑을 쭉 하면 커서가
   // 첫 스레드로 넘어감" (실측: vpage-0 커서 500 → Tab → vpage-1 커서 0).
   // 계약: Tab 이관은 스레드 프레임의 커서를 자기 coverage 시작(contentFrom)으로
   // 지정한다 — 이관 후 타이핑 삽입이 자기 프레임 첫 위치에 정착한다.
@@ -868,25 +868,25 @@ const r = await page.evaluate(async () => {
   docK9.data = {
     width: 190, height: 400, columns: 1, gap: 0,
     paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
-    threads: [{ id: 'kt9', paragraphIds: ['kf9-0', 'kf9-1'], content: kStory }],
+    stories: [{ id: 'kt9', textFrameIds: ['kf9-0', 'kf9-1'], content: kStory }],
     children: [
-      { type: 'box', id: 'kb9-0', position: 'absolute', left: 10, top: 0, width: 170, height: 100,
-        children: { type: 'paragraph', id: 'kf9-0', content: kStory, paragraphStyle: {}, textStyle: {} } },
-      { type: 'box', id: 'kb9-1', position: 'absolute', left: 10, top: 115, width: 170, height: 100,
-        children: { type: 'paragraph', id: 'kf9-1', content: '', paragraphStyle: {}, textStyle: {} } },
+      { type: 'frame', id: 'kb9-0', position: 'absolute', left: 10, top: 0, width: 170, height: 100,
+        children: { type: 'text-frame', id: 'kf9-0', content: kStory, paragraphStyle: {}, textStyle: {} } },
+      { type: 'frame', id: 'kb9-1', position: 'absolute', left: 10, top: 115, width: 170, height: 100,
+        children: { type: 'text-frame', id: 'kf9-1', content: '', paragraphStyle: {}, textStyle: {} } },
     ],
   };
   await docK9.render();
   await sleep(300);
-  for (const p of docK9.querySelectorAll('x-layout-paragraph')) { p.renderMode = 'dom'; p.flushRender(); }
+  for (const p of docK9.querySelectorAll('x-layout-text-frame')) { p.renderMode = 'dom'; p.flushRender(); }
   await sleep(300);
   const emK9 = docK9.editManager;
   emK9.textEditMode = true;
   let k9HeadP = null;
-  for (const b of docK9.querySelectorAll('x-layout-box')) { if (b.id === 'kb9-0') { k9HeadP = b.querySelector('x-layout-paragraph'); break; } }
+  for (const b of docK9.querySelectorAll('x-layout-frame')) { if (b.id === 'kb9-0') { k9HeadP = b.querySelector('x-layout-text-frame'); break; } }
   k9HeadP.editableText = true;
   await sleep(150);
-  emK9.focusParagraph(k9HeadP);
+  emK9.focusTextFrame(k9HeadP);
   await sleep(250);
   const ctrl9 = emK9._focusedController;
   await sleep(150);
@@ -898,7 +898,7 @@ const r = await page.evaluate(async () => {
   emK9.navigateByTab(false);
   await sleep(250);
   const k9TabState = {
-    focused: emK9.focusedParagraph?.id ?? null,
+    focused: emK9.focusedTextFrame?.id ?? null,
     cursor: emK9._focusedController?._cursorModel.offset ?? -1,
   };
   const k9 = await (async () => {
@@ -913,7 +913,7 @@ const r = await page.evaluate(async () => {
       await sleep(150);
     }
     await sleep(700);
-    const postStory9 = (() => { const c = docK9.engine.data.threads?.[0]?.content; return Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('') : String(c); })();
+    const postStory9 = (() => { const c = docK9.engine.data.stories?.[0]?.content; return Array.isArray(c) ? c.map(x => typeof x === 'string' ? x : (x.content ?? '')).join('') : String(c); })();
     const insertAt = k9TabState.cursor;
     return {
       postStory9,
@@ -938,7 +938,7 @@ const r = await page.evaluate(async () => {
     composingCleared: k9.composingCleared === true,
   };
   out.K9 = { ...k9Verdict, detail: { ...k9, tab: k9TabState } };
-  emK9.blurParagraph();
+  emK9.blurTextFrame();
   docK9.remove();
 
   // ── K10. 우측밀기탭 커서 주차 (결함 G 회귀 방어) ──
@@ -954,21 +954,21 @@ const r = await page.evaluate(async () => {
     width: 190, height: 400, columns: 1, gap: 0,
     paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
     children: [
-      { type: 'box', id: 'kb10-0', position: 'absolute', left: 10, top: 0, width: 170, height: 100,
-        children: { type: 'paragraph', id: 'kf10-0', content: '기사본문가나다라마바사아자차카타파하.', paragraphStyle: {}, textStyle: {} } },
+      { type: 'frame', id: 'kb10-0', position: 'absolute', left: 10, top: 0, width: 170, height: 100,
+        children: { type: 'text-frame', id: 'kf10-0', content: '기사본문가나다라마바사아자차카타파하.', paragraphStyle: {}, textStyle: {} } },
     ],
   };
   await docK10.render();
   await sleep(300);
-  for (const p of docK10.querySelectorAll('x-layout-paragraph')) { p.renderMode = 'dom'; p.flushRender(); }
+  for (const p of docK10.querySelectorAll('x-layout-text-frame')) { p.renderMode = 'dom'; p.flushRender(); }
   await sleep(300);
   const emK10 = docK10.editManager;
   emK10.textEditMode = true;
   let k10Para = null;
-  for (const b of docK10.querySelectorAll('x-layout-box')) { if (b.id === 'kb10-0') { k10Para = b.querySelector('x-layout-paragraph'); break; } }
+  for (const b of docK10.querySelectorAll('x-layout-frame')) { if (b.id === 'kb10-0') { k10Para = b.querySelector('x-layout-text-frame'); break; } }
   k10Para.editableText = true;
   await sleep(150);
-  emK10.focusParagraph(k10Para);
+  emK10.focusTextFrame(k10Para);
   await sleep(250);
   const ctrl10 = emK10._focusedController;
   const ta10 = ctrl10._textarea;
@@ -1011,11 +1011,11 @@ const r = await page.evaluate(async () => {
     tabLeftEdgeStored: tabPart10 !== null,
   };
   out.K10 = { ...k10Verdict, detail: { cursorAtTabLeft: cursorAtTabLeft10, cursorAtTabRight: cursorAtTabRight10, tabLeftEdge: tabPart10?.tabLeftEdge ?? null } };
-  emK7.blurParagraph();
+  emK7.blurTextFrame();
   docK7.remove();
-  emK6.blurParagraph();
+  emK6.blurTextFrame();
   docK6.remove();
-  emT.blurParagraph();
+  emT.blurTextFrame();
   docT.remove();
   // out.K의 K5/K6는 판정 객체 참조 — r.K5는 out.K5를 소비한다 (K5/K6는 out.K 값 자체가 아니므로 생략 — out.K5/out.K6 직접 소비)
   out.K = { K0match, K1, K2, K3 };
@@ -1028,8 +1028,8 @@ const r = await page.evaluate(async () => {
   mgr.attach();
   await sleep(500);
   const scrollPageIntoView = (id, block) => {
-    const box = byId(id);
-    const node = box ?? page.querySelector(`div[data-parked-page="${id}"]`);
+    const frame = byId(id);
+    const node = frame ?? page.querySelector(`div[data-parked-page="${id}"]`);
     if (node) node.scrollIntoView({ block: block ?? 'start' });
   };
   const page0H = byId('page-0').offsetHeight;
@@ -1063,7 +1063,7 @@ const r = await page.evaluate(async () => {
   await sleep(300);
   const gRoundTrip = {
     mountedCountStable: mgr.mountedIds.length === mountedBefore,
-    engines: page.engine.childBoxEngines.length,
+    engines: page.engine.childFrameEngines.length,
     extractChildren: page.data.children.length,
   };
   mgr.detach();
@@ -1077,9 +1077,9 @@ const r = await page.evaluate(async () => {
     ...gBottom, ...gTop, pinnedKept, unpinnedGone, ...gRoundTrip,
     allRemounted: page.items.length === 6,
     finalMatch: byIds().every(id => {
-      const box = byId(id);
-      if (!box || !box.querySelector('x-layout-paragraph')) return true;
-      return domText(box) === engText(box);
+      const frame = byId(id);
+      if (!frame || !frame.querySelector('x-layout-text-frame')) return true;
+      return domText(frame) === engText(frame);
     }),
   };
 
@@ -1089,8 +1089,8 @@ const r = await page.evaluate(async () => {
   const jchildren = [];
   for (let i = 0; i < 30; i++) {
     jchildren.push({
-      type: 'box', id: `jpage-${i}`, position: 'absolute', left: 10, top: i * 115, width: 170, height: 100,
-      children: { type: 'paragraph', content: `페이지${i}번-가상화성능측정용본문가나다라.`.repeat(35), paragraphStyle: {}, textStyle: {} },
+      type: 'frame', id: `jpage-${i}`, position: 'absolute', left: 10, top: i * 115, width: 170, height: 100,
+      children: { type: 'text-frame', content: `페이지${i}번-가상화성능측정용본문가나다라.`.repeat(35), paragraphStyle: {}, textStyle: {} },
     });
   }
   const tFull0 = performance.now();
@@ -1101,11 +1101,11 @@ const r = await page.evaluate(async () => {
   await docJ.render();
   await sleep(500);
   // 단계 5 canvas 기본값화 — J 성능 실측은 DOM span 수를 전제하므로 'dom' 고정.
-  for (const p of docJ.querySelectorAll('x-layout-paragraph')) p.renderMode = 'dom';
+  for (const p of docJ.querySelectorAll('x-layout-text-frame')) p.renderMode = 'dom';
   await docJ.render();
   const tFull1 = performance.now();
-  const countSpans = () => docJ.querySelectorAll('x-layout-box').length === 0 ? 0 :
-    [...docJ.querySelectorAll('x-layout-paragraph')].reduce((n, p) =>
+  const countSpans = () => docJ.querySelectorAll('x-layout-frame').length === 0 ? 0 :
+    [...docJ.querySelectorAll('x-layout-text-frame')].reduce((n, p) =>
       n + [...p.querySelectorAll('x-layout-column')].reduce((m, col) =>
         m + col.shadowRoot.querySelectorAll('span[data-source-offset]').length, 0), 0);
   const fullSpans = countSpans();
@@ -1128,8 +1128,8 @@ const r = await page.evaluate(async () => {
   }
   await sleep(300);
   const sampleMatch = ['jpage-0', 'jpage-14', 'jpage-29'].every(id => {
-    const box = [...docJ.querySelectorAll('x-layout-box')].find(b => b.id === id);
-    const p = box.querySelector('x-layout-paragraph');
+    const frame = [...docJ.querySelectorAll('x-layout-frame')].find(b => b.id === id);
+    const p = frame.querySelector('x-layout-text-frame');
     const dom = [...p.querySelectorAll('x-layout-column')]
       .map(col => [...col.shadowRoot.querySelectorAll('span[data-source-offset]')].map(s => s.textContent).join('')).join('');
     return dom === p.engine.plainText;
@@ -1160,15 +1160,15 @@ const ri1 = await page.evaluate(async () => {
   const mgr2 = new PageMountManager({ page: page, window: 1 });
   mgr2.attach();
   window.__mgr2 = mgr2;
-  const box = [...page.querySelectorAll('x-layout-box')].find(b => b.id === 'page-2');
-  if (box) box.scrollIntoView({ block: 'center' });
+  const frame = [...page.querySelectorAll('x-layout-frame')].find(b => b.id === 'page-2');
+  if (frame) frame.scrollIntoView({ block: 'center' });
   await sleep(600);
-  const domText = (pageBox) => {
-    const p = pageBox.querySelector('x-layout-paragraph');
+  const domText = (pageFrame) => {
+    const p = pageFrame.querySelector('x-layout-text-frame');
     return [...p.querySelectorAll('x-layout-column')]
       .map(col => [...col.shadowRoot.querySelectorAll('span[data-source-offset]')].map(s => s.textContent).join('')).join('');
   };
-  return { baseMounted: mgr2.mountedIds.join(','), baseMatch: domText(box) === box.querySelector('x-layout-paragraph').engine.plainText };
+  return { baseMounted: mgr2.mountedIds.join(','), baseMatch: domText(frame) === frame.querySelector('x-layout-text-frame').engine.plainText };
 });
 await page.setViewportSize({ width: 800, height: 300 });
 const ri2 = await page.evaluate(async () => {
@@ -1178,8 +1178,8 @@ const ri2 = await page.evaluate(async () => {
   const page = window.__vdoc;
   let smallMatch = true;
   if (m.mountedIds.includes('page-2')) {
-    const box = [...page.querySelectorAll('x-layout-box')].find(b => b.id === 'page-2');
-    const p = box.querySelector('x-layout-paragraph');
+    const frame = [...page.querySelectorAll('x-layout-frame')].find(b => b.id === 'page-2');
+    const p = frame.querySelector('x-layout-text-frame');
     const dom = [...p.querySelectorAll('x-layout-column')]
       .map(col => [...col.shadowRoot.querySelectorAll('span[data-source-offset]')].map(s => s.textContent).join('')).join('');
     smallMatch = dom === p.engine.plainText;

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Box Rotation — 변환 체인 검증 (단계 1)</title>
+  <title>Frame Rotation — 변환 체인 검증 (단계 1)</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -32,16 +32,16 @@
       outline: 1px dashed #444;
       outline-offset: -1px;
     }
-    .box-el {
+    .frame-el {
       position: absolute;
       box-sizing: border-box;
       border: 1.5px solid;
       cursor: pointer;
       transition: filter .15s;
     }
-    .box-el:hover { filter: brightness(1.35); }
-    .box-el.selected { box-shadow: 0 0 0 2px #ffd54f, 0 0 14px #ffd54f55; z-index: 999 !important; }
-    .box-el .center-pin {
+    .frame-el:hover { filter: brightness(1.35); }
+    .frame-el.selected { box-shadow: 0 0 0 2px #ffd54f, 0 0 14px #ffd54f55; z-index: 999 !important; }
+    .frame-el .center-pin {
       position: absolute;
       left: 50%; top: 50%;
       width: 10px; height: 10px;
@@ -49,7 +49,7 @@
       border-radius: 50%;
       background: currentColor;
     }
-    .box-el .center-pin::after {
+    .frame-el .center-pin::after {
       content: '';
       position: absolute;
       left: 50%; top: 50%;
@@ -57,7 +57,7 @@
       background: #000;
       transform: translate(-50%, -1px);
     }
-    .box-el .label {
+    .frame-el .label {
       position: absolute;
       left: 2px; top: 2px;
       font-size: 10px;
@@ -120,20 +120,20 @@
   </style>
 </head>
 <body>
-  <h1>Box Rotation — 단계 1: 변환 체인 검증 <span class="badge">engine absTransform</span></h1>
+  <h1>Frame Rotation — 단계 1: 변환 체인 검증 <span class="badge">engine absTransform</span></h1>
   <div class="sub">
-    엔진이 계산한 <code>BoxEngine.absTransform</code>(부모-로컬→P 아핀)을 화면(CSS transform)과
-    수치(오른쪽 로그) 양쪽으로 실측한다. 자식 박스는 부모 중심 둘레를 <b>공전</b>하고,
-    유효 각도는 체인 합(Σθ)이다 — docs/BOX_ROTATION.md §2.
-    <br /><span style="color:#9aa4ae">T_box 입력 = 부모-로컬 좌표. 페이지가 원점 0이므로 A-로컬 === S(지면 절대).</span>
+    엔진이 계산한 <code>FrameEngine.absTransform</code>(부모-로컬→P 아핀)을 화면(CSS transform)과
+    수치(오른쪽 로그) 양쪽으로 실측한다. 자식 프레임는 부모 중심 둘레를 <b>공전</b>하고,
+    유효 각도는 체인 합(Σθ)이다 — docs/FRAME_ROTATION.md §2.
+    <br /><span style="color:#9aa4ae">T_frame 입력 = 부모-로컬 좌표. 페이지가 원점 0이므로 A-로컬 === S(지면 절대).</span>
   </div>
 
   <div class="panel-row">
     <div id="stage-wrap">
       <div id="stage"></div>
       <div class="note">
-        ▸ 슬라이더로 각 박스의 회전 각도를 바꾼다.<br />
-        ▸ 채운 점 = 각 박스 중심의 <b>최종(P 공간) 위치</b> — 회전 부모의 자식 중심이 부모 중심 둘레를 도는지 직접 확인<br />
+        ▸ 슬라이더로 각 프레임의 회전 각도를 바꾼다.<br />
+        ▸ 채운 점 = 각 프레임 중심의 <b>최종(P 공간) 위치</b> — 회전 부모의 자식 중심이 부모 중심 둘레를 도는지 직접 확인<br />
         ▸ 주황 점선 원: B 중심이 A 중심 둘레를 그리는 공전 궤적 (A 회전 시에만 표시)
       </div>
     </div>
@@ -181,7 +181,7 @@
     // ── 문서 정의: 3단계 체인 A → B → C (부모-로컬 rel 배치) ──
     const PAGE_MM = { w: 250, h: 210 };
     const PPM = 3.78; // px per mm
-    const BOX = {
+    const FRAME = {
       A: { left: 55, top: 15, width: 100, height: 100 },
       B: { left: 15, top: 15, width: 55, height: 55 },
       C: { left: 12, top: 12, width: 28, height: 28 },
@@ -225,22 +225,22 @@
 
     function buildChildren() {
       return [{
-        type: "box",
+        type: "frame",
         id: "A",
         position: "absolute",
-        ...BOX.A,
+        ...FRAME.A,
         rotation: rotations.A,
         children: [{
-          type: "box",
+          type: "frame",
           id: "B",
           position: "absolute",
-          ...BOX.B,
+          ...FRAME.B,
           rotation: rotations.B,
           children: [{
-            type: "box",
+            type: "frame",
             id: "C",
             position: "absolute",
-            ...BOX.C,
+            ...FRAME.C,
             rotation: rotations.C,
           }],
         }],
@@ -254,7 +254,7 @@
     const els = {};
     for (const id of ["A", "B", "C"]) {
       const el = document.createElement("div");
-      el.className = "box-el";
+      el.className = "frame-el";
       el.style.borderColor = COLORS[id];
       el.style.color = COLORS[id];
       el.innerHTML = `<span class="label">${id}</span><span class="center-pin"></span>`;
@@ -308,7 +308,7 @@
         el.style.top = `${engine.relTop * PPM}px`;
         el.style.width = `${engine.absWidth * PPM}px`;
         el.style.height = `${engine.absHeight * PPM}px`;
-        // T_box 입력 = 부모-로컬. DOM host도 부모 로컬에 놓이므로 absTransform의
+        // T_frame 입력 = 부모-로컬. DOM host도 부모 로컬에 놓이므로 absTransform의
         // 선형부를 그대로 matrix()에 쓴다 (병진은 CSS left/top이 담당).
         const t = engine.absTransform;
         el.style.transform = `matrix(${t.a},${t.b},${t.c},${t.d},0,0)`;
@@ -319,14 +319,14 @@
       // 중심의 최종(P 공간) 위치 점 — 공전 시각화.
       // A는 페이지 직접 자식이므로 A-로컬 === S (페이지 원점 0): T_A·p가 곧 S 좌표.
       // B/C는 A/B 내부 — 부모-로컬 입력이므로 S 좌표 = 부모 absRect 원점(S) + T·로컬.
-      const aRel = applyTransform(A.absTransform, BOX.A.width / 2, BOX.A.height / 2);
-      const bRel = applyTransform(B.absTransform, BOX.B.width / 2, BOX.B.height / 2);
-      const cRel = applyTransform(C.absTransform, BOX.C.width / 2, BOX.C.height / 2);
+      const aRel = applyTransform(A.absTransform, FRAME.A.width / 2, FRAME.A.height / 2);
+      const bRel = applyTransform(B.absTransform, FRAME.B.width / 2, FRAME.B.height / 2);
+      const cRel = applyTransform(C.absTransform, FRAME.C.width / 2, FRAME.C.height / 2);
       const centers = {
-        A: { x: BOX.A.left + aRel.x, y: BOX.A.top + aRel.y },
-        B: { x: BOX.A.left + BOX.B.left + bRel.x, y: BOX.A.top + BOX.B.top + bRel.y },
-        C: { x: BOX.A.left + BOX.B.left + BOX.C.left + cRel.x,
-             y: BOX.A.top + BOX.B.top + BOX.C.top + cRel.y },
+        A: { x: FRAME.A.left + aRel.x, y: FRAME.A.top + aRel.y },
+        B: { x: FRAME.A.left + FRAME.B.left + bRel.x, y: FRAME.A.top + FRAME.B.top + bRel.y },
+        C: { x: FRAME.A.left + FRAME.B.left + FRAME.C.left + cRel.x,
+             y: FRAME.A.top + FRAME.B.top + FRAME.C.top + cRel.y },
       };
       for (const id of ["A", "B", "C"]) {
         orbitDots[id].style.left = `${centers[id].x * PPM}px`;
@@ -359,10 +359,10 @@
       }
       // Oracle 반례: A=90°, B=0° → B 중심의 P 위치를 실측 표시
       if (rotations.A === 90 && rotations.B === 0 && rotations.C === 0) {
-        const bc = applyTransform(B.absTransform, BOX.B.width / 2, BOX.B.height / 2);
+        const bc = applyTransform(B.absTransform, FRAME.B.width / 2, FRAME.B.height / 2);
         lines.push(
           `<span class="warn">◈ Oracle 반례 실측</span> B 중심 S=(${fmt(bc.x,1)}, ${fmt(bc.y,1)}) mm — ` +
-          `A 중심(${fmt(BOX.A.width/2)}, ${fmt(BOX.A.height/2)}) 기준 공전 (A-로컬 === S)`
+          `A 중심(${fmt(FRAME.A.width/2)}, ${fmt(FRAME.A.height/2)}) 기준 공전 (A-로컬 === S)`
         );
       }
       logEl.innerHTML = lines.join("\n");

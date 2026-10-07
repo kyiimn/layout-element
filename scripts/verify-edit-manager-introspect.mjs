@@ -1,14 +1,14 @@
 /**
  * EditManager introspect 로직 핀 검증 — todo 7 (edit-manager-introspect 추출) 선행 핀.
  *
- * 기존 verify 코퍼스에 placeGun/threadFrameCoverage 소비처가 0건이므로(grep 실증),
+ * 기존 verify 코퍼스에 placeGun/threadtextFrameCoverage 소비처가 0건이므로(grep 실증),
  * 추출 전 현재 동작을 직접 어설션해 핀으로 고정한다. 검증 대상:
  *
  * 1. placeGun 상태 머신 — loadPlaceGun/unloadPlaceGun/reorderPlaceGunItems/
  *    removePlaceGunItem/setPlaceGunPaused × placeGunItems/placeGunPaused/
  *    placeGunActive getter × placeGunChange 페이로드 (items/paused)
  * 2. reorderPlaceGunItems RangeError 경계 (범위 밖 from/to) + unload 멱등성
- * 3. _threadFrameCoverage 소속 판정 — transferCursorToOwningThreadFrame의
+ * 3. _threadtextFrameCoverage 소속 판정 — transferCursorToOwningThreadtextFrame의
  *    coverage 경계 동작 (현재 프레임 소유 범위 내 이관 없음, 경계점 방향 편입,
  *    커버 프레임 없으면 클램프)
  *
@@ -157,8 +157,8 @@ const r2 = await page.evaluate(`
 `);
 check('2-1. 빈 상태 unload 2회 — 정확히 2회 발화 (컨트롤러 참조 잔존으로 가드 미작동 — 현행 계약 핀)', r2.dispatched === 2, `dispatched=${r2.dispatched}`);
 
-// ═══ 3. _threadFrameCoverage 소속 판정 ═══
-console.log('\n[3] threadFrameCoverage 소속 판정');
+// ═══ 3. _threadtextFrameCoverage 소속 판정 ═══
+console.log('\n[3] threadtextFrameCoverage 소속 판정');
 const r3 = await page.evaluate(`
   (async () => {
     const page = document.querySelector('x-layout-page');
@@ -166,15 +166,15 @@ const r3 = await page.evaluate(`
     const engine = docEl?.engine ?? page.engine;
     const em = page.editManager;
     const out = {};
-    const frameIds = (engine.data.threads ?? []).flatMap(t => t.paragraphIds ?? []);
-    const frameOf = (id) => [...page.querySelectorAll('x-layout-paragraph')].find(p => p.id === id);
+    const textFrameIds = (engine.data.stories ?? []).flatMap(t => t.textFrameIds ?? []);
+    const frameOf = (id) => [...page.querySelectorAll('x-layout-text-frame')].find(p => p.id === id);
 
-    const headId = frameIds[0];
-    const f2Id = frameIds[1];
+    const headId = textFrameIds[0];
+    const f2Id = textFrameIds[1];
     const headDom = frameOf(headId);
     const f2Dom = frameOf(f2Id);
     em.textEditMode = true;
-    for (const id of frameIds) { em.addEditableParagraph(id); frameOf(id).editableText = true; }
+    for (const id of textFrameIds) { em.addEditableTextFrame(id); frameOf(id).editableText = true; }
     await page.render();
     await new Promise(r => setTimeout(r, 200));
 
@@ -182,39 +182,39 @@ const r3 = await page.evaluate(`
     const f2Pe = engine.findEngineById(f2Id);
     const own = { start: headPe.contentFrom, end: headPe.overflowContentFrom >= 0 ? headPe.overflowContentFrom : headPe.totalChars };
     out.coverage = own;
-    out.isThreadFrame = headPe.isThreadFrame;
+    out.isThreadtextFrame = headPe.isThreadtextFrame;
 
     // 3-1. coverage 내부 offset — 이관 없음
-    em.focusParagraph(headDom, { cursorOffset: own.start + 1 });
+    em.focusTextFrame(headDom, { cursorOffset: own.start + 1 });
     await new Promise(r => setTimeout(r, 100));
-    out.transferInside = em.transferCursorToOwningThreadFrame(own.start + 1, null);
-    out.focusedInside = em.focusedParagraph?.id ?? null;
+    out.transferInside = em.transferCursorToOwningThreadtextFrame(own.start + 1, null);
+    out.focusedInside = em.focusedTextFrame?.id ?? null;
 
     // 3-2. head start 경계 + left — head는 첫 프레임이라 이전 프레임 없음 → 이관 없음
-    em.focusParagraph(headDom, { cursorOffset: own.start });
+    em.focusTextFrame(headDom, { cursorOffset: own.start });
     await new Promise(r => setTimeout(r, 100));
-    out.transferStartLeftNoPrev = em.transferCursorToOwningThreadFrame(own.start, 'left');
-    out.focusedStartLeft = em.focusedParagraph?.id ?? null;
+    out.transferStartLeftNoPrev = em.transferCursorToOwningThreadtextFrame(own.start, 'left');
+    out.focusedStartLeft = em.focusedTextFrame?.id ?? null;
 
     // 3-3. end 경계 + right → 다음 프레임(f2) 이관
-    out.transferEndRight = em.transferCursorToOwningThreadFrame(own.end, 'right');
-    out.focusedAfterEndRight = em.focusedParagraph?.id ?? null;
+    out.transferEndRight = em.transferCursorToOwningThreadtextFrame(own.end, 'right');
+    out.focusedAfterEndRight = em.focusedTextFrame?.id ?? null;
 
     // 3-4. f2 coverage 내부 — 이관 없음
     const f2Own = { start: f2Pe.contentFrom, end: f2Pe.overflowContentFrom >= 0 ? f2Pe.overflowContentFrom : f2Pe.totalChars };
     out.f2Coverage = f2Own;
-    out.transferF2Inside = em.transferCursorToOwningThreadFrame(f2Own.start + 1, null);
-    out.focusedF2 = em.focusedParagraph?.id ?? null;
+    out.transferF2Inside = em.transferCursorToOwningThreadtextFrame(f2Own.start + 1, null);
+    out.focusedF2 = em.focusedTextFrame?.id ?? null;
 
     // 3-5. story 앞 클램프 — 첫 프레임 start 이전 offset은 첫 프레임으로
-    out.clampTransfer = em.transferCursorToOwningThreadFrame(0, 'right');
-    out.focusedClamp = em.focusedParagraph?.id ?? null;
+    out.clampTransfer = em.transferCursorToOwningThreadtextFrame(0, 'right');
+    out.focusedClamp = em.focusedTextFrame?.id ?? null;
 
-    em.blurParagraph();
+    em.blurTextFrame();
     return out;
   })()
 `);
-check('3-1. coverage 산출 (start < end) + isThreadFrame', r3.coverage.end > r3.coverage.start && r3.isThreadFrame === true, JSON.stringify(r3.coverage));
+check('3-1. coverage 산출 (start < end) + isThreadtextFrame', r3.coverage.end > r3.coverage.start && r3.isThreadtextFrame === true, JSON.stringify(r3.coverage));
 check('3-2. coverage 내부 offset — 이관 없음 (현재 프레임 소유)', r3.transferInside === false, `inside=${r3.transferInside}`);
 check('3-3. head start 경계 + left — 이전 프레임 없으므로 이관 없음', r3.transferStartLeftNoPrev === false && r3.focusedStartLeft !== null, `transferred=${r3.transferStartLeftNoPrev} focused=${r3.focusedStartLeft}`);
 check('3-4. end 경계 + right → 다음 프레임 이관', r3.transferEndRight === true && r3.focusedAfterEndRight !== null, `transferred=${r3.transferEndRight} focused=${r3.focusedAfterEndRight}`);

@@ -4,13 +4,13 @@
 
 Newspaper layout engine implemented as Web Components (Custom Elements). Renders document layouts in the browser — multi-column text, character-by-character text wrapping with overlap avoidance around images, and proportional font width (장평) control — features CSS cannot properly handle.
 
-**Engine-first principle**: The engine tree (`PageEngine` → `BoxEngine` → `ParagraphEngine`/`ImageEngine`/`TableEngine`) is the single source of truth for all layout calculations and data. DOM elements delegate `data` getter to `engine.extractData` — they do not independently assemble data from their own properties. When editing occurs, DOM properties are updated, `_layoutStructure()` collects data via `_rawData()` (bypassing `data` getter to avoid circular reference), the engine reprocesses it, and the result propagates back to the DOM through `extractData`.
+**Engine-first principle**: The engine tree (`PageEngine` → `FrameEngine` → `TextFrameEngine`/`ImageEngine`/`TableEngine`) is the single source of truth for all layout calculations and data. DOM elements delegate `data` getter to `engine.extractData` — they do not independently assemble data from their own properties. When editing occurs, DOM properties are updated, `_layoutStructure()` collects data via `_rawData()` (bypassing `data` getter to avoid circular reference), the engine reprocesses it, and the result propagates back to the DOM through `extractData`.
 
-**Editing support**: Cursor, selection, IME composition, and inline run style editing (bold/italic/size/color/letterSpacing/widthRatio/spaceRatio via `EditManager.applyInlineStyle`/`toggleInlineStyle`) are implemented in `TextEditController` and `TextEditCoordinateMapper`. Inline run editing uses `RunMap` (`src/edit/run-map.ts`) to map plain-text offsets (textarea) ↔ inline runs (`model.textContent`); every text change syncs the run map first, then rebuilds `model.textContent` via `plainToInline`. Text/paragraph style injection goes through `EditManager.applyTextStyle(textPatch?, paragraphPatch?)` — the single entry point decides the injection target by edit state: selection → inline run range; cursor inside a run → that run only; cursor on plain text → paragraph style + cascade to all runs; focused-out selected paragraph/paragraph-box → paragraph style + full cascade. Paragraph-only fields (textAlign, lineGap, verticalAlign, hangingPunctuation, wordWrap, indent — indent moved from TextStyle to ParagraphStyle) always go to the paragraph. `TextInlineStyle` supports per-run overrides of `letterSpacing`/`widthRatio`/`spaceRatio` (undefined → paragraph effective fallback); every width consumer (`_charWidthMm`, `_layoutColumnsPass`, `_computeCharOffsets`, `genCharStyle*`, `genCharInnerStyle`, `getCharWidths`, `getCharRect`, `buildParagraphPrintPostData`) and both cache hashes (`_computeLayoutInputHash`, `_computePrefixHash`) use the per-run values — verification: `scripts/verify-inline-metrics.mjs`. `normalizeRunMap` unwraps runs identical to the paragraph effective style and merges adjacent same-style runs (auto-run on focus/blur/after injection); cursor and selection positions are preserved. Edit state (focus, events) is managed by per-document `EditManager` instances.
+**Editing support**: Cursor, selection, IME composition, and inline run style editing (bold/italic/size/color/letterSpacing/widthRatio/spaceRatio via `EditManager.applyInlineStyle`/`toggleInlineStyle`) are implemented in `TextEditController` and `TextEditCoordinateMapper`. Inline run editing uses `RunMap` (`src/edit/run-map.ts`) to map plain-text offsets (textarea) ↔ inline runs (`model.textContent`); every text change syncs the run map first, then rebuilds `model.textContent` via `plainToInline`. Text/textFrame style injection goes through `EditManager.applyTextStyle(textPatch?, textFramePatch?)` — the single entry point decides the injection target by edit state: selection → inline run range; cursor inside a run → that run only; cursor on plain text → textFrame style + cascade to all runs; focused-out selected textFrame/textFrame-frame → textFrame style + full cascade. TextFrame-only fields (textAlign, lineGap, verticalAlign, hangingPunctuation, wordWrap, indent — indent moved from TextStyle to ParagraphStyle) always go to the textFrame. `TextInlineStyle` supports per-run overrides of `letterSpacing`/`widthRatio`/`spaceRatio` (undefined → textFrame effective fallback); every width consumer (`_charWidthMm`, `_layoutColumnsPass`, `_computeCharOffsets`, `genCharStyle*`, `genCharInnerStyle`, `getCharWidths`, `getCharRect`, `buildTextFramePrintPostData`) and both cache hashes (`_computeLayoutInputHash`, `_computePrefixHash`) use the per-run values — verification: `scripts/verify-inline-metrics.mjs`. `normalizeRunMap` unwraps runs identical to the textFrame effective style and merges adjacent same-style runs (auto-run on focus/blur/after injection); cursor and selection positions are preserved. Edit state (focus, events) is managed by per-document `EditManager` instances.
 
-**Style injection layering rule (run-map-mutation is edit-domain work)**: Run map mutation — field override via `applyStyleToRange`, and removal of run fields that became identical to the paragraph effective style after injection — lives in the edit layer (`TextEditController._applyTextStyle` / `run-map.ts`), NOT in the engine. The engine (`ParagraphEngine`) receives only the fully normalized `(string | TextInlineData)[]` via `model.textContent` and owns all wrapping/line-breaking/column computation (`layoutText`). DOM elements only display engine output (`columnContents`). Do not move the "strip paragraph-default run fields" responsibility into `run-map.ts`'s `normalizeRunMap` or into the engine — it is an edit policy; detail in `docs/EDITING_TEXT.md` § 6A.5.1.
+**Style injection layering rule (run-map-mutation is edit-domain work)**: Run map mutation — field override via `applyStyleToRange`, and removal of run fields that became identical to the textFrame effective style after injection — lives in the edit layer (`TextEditController._applyTextStyle` / `run-map.ts`), NOT in the engine. The engine (`TextFrameEngine`) receives only the fully normalized `(string | TextInlineData)[]` via `model.textContent` and owns all wrapping/line-breaking/column computation (`layoutText`). DOM elements only display engine output (`columnContents`). Do not move the "strip textFrame-default run fields" responsibility into `run-map.ts`'s `normalizeRunMap` or into the engine — it is an edit policy; detail in `docs/EDITING_TEXT.md` § 6A.5.1.
 
-**Cursor biased position (line-boundary ownership is a property of the position value)**: The cursor is `CursorModel { offset, bias }` (`src/edit/text-edit-controller.ts`) — `bias: 'end'` means a line-end boundary offset belongs to the previous line's end (phantom end placement, `atEndOfChar: true`), `bias: 'start'` means the next line's start. A line-end boundary offset is shared by two lines (line end = next line start, same source offset); which side the cursor renders on is owned by `bias`, not by history. ArrowLeft/Right/Home/End navigation is a pure function of (biased position, engine line ranges, plainText) — do not reintroduce per-navigation state flags. The engine is the single source of line boundaries: `ParagraphEngine.cursorLineRanges` (frame-local `{startOffset, endOffset, firstVisible, lastVisible, endOfBlock}` per line) is the **only** line-boundary walk — `getLineInfoBySourceOffset`/`getLineStartSourceOffset`/`totalLineCount` delegate to the engine ranges (mapper caches the translated story-absolute ranges in `_lineRanges`; `totalLineCount` delegates to `engine.cursorLineCount`), and `visibleChars`/`maxVisibleCursorOffset` share the same `_cursorLineWalk()` — the line-boundary computation cannot structurally diverge. The mapper retains only the placement pass (leading-space skip, trailing-space atEndOfChar, phantom-end registration, hole-filling). `bias` never leaks outside the controller: textarea `setSelectionRange`, public `SelectionRange`/`CursorPosition`, `cursorMove` payload, and `caretHint` remain plain offsets (React/host API compatibility). Verification: `scripts/verify-caret-parking.mjs` (28 checks — key-sequence × caret px-position + bias corpus) must be run BEFORE any cursor-navigation change pins the current behavior.
+**Cursor biased position (line-boundary ownership is a property of the position value)**: The cursor is `CursorModel { offset, bias }` (`src/edit/text-edit-controller.ts`) — `bias: 'end'` means a line-end boundary offset belongs to the previous line's end (phantom end placement, `atEndOfChar: true`), `bias: 'start'` means the next line's start. A line-end boundary offset is shared by two lines (line end = next line start, same source offset); which side the cursor renders on is owned by `bias`, not by history. ArrowLeft/Right/Home/End navigation is a pure function of (biased position, engine line ranges, plainText) — do not reintroduce per-navigation state flags. The engine is the single source of line boundaries: `TextFrameEngine.cursorLineRanges` (frame-local `{startOffset, endOffset, firstVisible, lastVisible, endOfBlock}` per line) is the **only** line-boundary walk — `getLineInfoBySourceOffset`/`getLineStartSourceOffset`/`totalLineCount` delegate to the engine ranges (mapper caches the translated story-absolute ranges in `_lineRanges`; `totalLineCount` delegates to `engine.cursorLineCount`), and `visibleChars`/`maxVisibleCursorOffset` share the same `_cursorLineWalk()` — the line-boundary computation cannot structurally diverge. The mapper retains only the placement pass (leading-space skip, trailing-space atEndOfChar, phantom-end registration, hole-filling). `bias` never leaks outside the controller: textarea `setSelectionRange`, public `SelectionRange`/`CursorPosition`, `cursorMove` payload, and `caretHint` remain plain offsets (React/host API compatibility). Verification: `scripts/verify-caret-parking.mjs` (28 checks — key-sequence × caret px-position + bias corpus) must be run BEFORE any cursor-navigation change pins the current behavior.
 
 ## Commands
 
@@ -38,7 +38,7 @@ npx tsx scripts/verify-multicolumn.mjs  # 멀티컬럼 타이핑 정합성 (pref
 npx tsx scripts/verify-inline-metrics.mjs # 인라인 letterSpacing/widthRatio/spaceRatio 오버라이드 전 파이프라인 정합성
 npx tsx scripts/verify-text-decoration.mjs # 텍스트 장식 underline/breakline/outline 엔진 전 파이프라인 정합성
 npx tsx scripts/verify-pending-style.mjs # pending style 라이프사이클 (blur 재포커스 유지/커서 이동 해제/타이핑·paste 적용)
-npx tsx scripts/verify-text-click-focus.mjs # 텍스트편집모드 클릭-포커스 (미포커스 paragraph 단일 클릭 → 즉시 포커스+커서 설정)
+npx tsx scripts/verify-text-click-focus.mjs # 텍스트편집모드 클릭-포커스 (미포커스 textFrame 단일 클릭 → 즉시 포커스+커서 설정)
 npx tsx scripts/verify-remount-canvas.mjs # 가상화 재부착 × canvas 모드 (재부착 문단 canvas 기본값 유지 + 포커스→DOM 복귀+blur→canvas 복귀)
 npx tsx scripts/verify-image-edit-mode.mjs # 이미지 편집 모드 전 동작 (진입/드래그/휠/ESC/Tab/selection 연동)
 npx tsx scripts/verify-engine-node.mjs  # 엔진 계층 Node.js 호환성 (DOM-free 검증)
@@ -63,19 +63,19 @@ Before working on any feature, you **must** read the corresponding documentation
 
 | Feature Area | Required Reading | When to Load |
 |---|---|---|
-| Paragraph text rendering | `docs/TEXT_ENGINE.md` | ParagraphEngine, text wrapping, column rendering, character layout, overlap avoidance, hanging punctuation (걸침표) |
+| TextFrame text rendering | `docs/TEXT_ENGINE.md` | TextFrameEngine, text wrapping, column rendering, character layout, overlap avoidance, hanging punctuation (걸침표) |
 | Font & color management | `docs/RESOURCE.md` | FontLoader, ColorRegistry, CMYK/RGB conversion, font registration |
 | Text editing mode | `docs/EDITING_TEXT.md` | TextEditController, TextEditCoordinateMapper, EditManager text-mode API, cursor, selection, IME composition, keyboard shortcuts |
-| Layout editing mode | `docs/EDITING_LAYOUT.md` | LayoutEditController, LayoutSelectionController, box positioning, drag/resize, selection |
+| Layout editing mode | `docs/EDITING_LAYOUT.md` | LayoutEditController, LayoutSelectionController, frame positioning, drag/resize, selection |
 | Insert mode | `docs/EDITING_INSERT.md` | InsertController, insert mode activation, drag-to-insert, target container selection |
 | Image editing mode | `docs/EDITING_IMAGE.md` | ImageEditController, imageEditMode, focusImage/blurImage, image drag move, wheel resize, objectFit auto-switch to none |
 | EditManager events | `docs/EDITING_EVENTS.md` | EditManager event types, payload fields, event dispatch, reentrancy guard |
 | Place Gun | `docs/EDITING_PLACE_GUN.md` | PlaceGunController, item loading/unloading, click-to-place, pause, reorder |
 | Table editing | `docs/EDITING_TABLE.md` | Table element, cell block selection, cell merge/split, table keyboard shortcuts, TableStructureEditor |
 | Rendering performance | `docs/PERFORMANCE.md` | LRU caching, char width cache, style cache, queueMicrotask batch rendering, incremental style sheet update, skeleton layout cache, document-scale optimization (virtualization, progressive layout, page model) |
-| Canvas rendering (기본 사양 — 흡수 통합) | `docs/TEXT_ENGINE.md` § 28 | MUST LOAD before any paragraph canvas rendering work or before touching `renderMode`/`drawMode`/`drawList`: 문단 렌더는 canvas 기본(`DEFAULT_PARAGRAPH_RENDER_MODE='canvas'`), **렌더 모드 = 편집 표면 통합 계약(편집 표면 = `renderMode` — canvas면 포커스 문단도 canvas로 편집, dom이면 DOM span 트리로 편집)**, runStyleRef 페인트 시점 해석(드로잉 캐시 stale 구조 방어), drawMode A/B 스위칭, 리스크 레지스터(DPR 캡·걸침 bleed·이벤트 계약·a11y·워커 금지), Oracle 금지 6건. **구 CANVAS_RENDERING.md는 구현 완료(단계 0~5) 후 이 섹션으로 흡수·제거 (2026-09-16)** |
-| Auto thread chain split (구현 완료) | `docs/TEXT_ENGINE.md` § 28.6, `src/engine/auto-thread-splitter.ts` | MUST LOAD before touching thread data assembly, `DocumentEngine.layout()`, or Place Gun article injection semantics: grouping key contract (`contentUid` → group-article box id), story non-invention (`content: undefined` → head `textContent` fallback), conservative gates (≥2 frames, protection gate, policy OFF when explicit threads exist), materialize-once identity for writeback. 구 PAGE_STRUCTURE_PERF_AUDIT.md §6.7.5-a가 §28.6으로 흡수됨 (감사 문서 제거 2026-09-16 — 결함 카드 T1/T2/L 전부 해결·불요·완료, L-3 contain 체감은 실기 사용자 판정 과제) |
-| Paragraph mouse interaction (히트 레이어 — 기본 사양) | `docs/EDITING_TEXT.md` § 5.0 | MUST LOAD before touching paragraph mouse event handling (`TextEditController` listeners, `LayoutSelectionController` entry paths, pointer-events, click→offset mapping): 문단 히트 레이어 단일 소유 계약 (shadow root 상시 존재 — 렌더 서피스 pointer-events: none, `pointer-events`는 상속되지 않아 column shadow 전체 무전력화 필요), 매핑 엔진 히트테스트 단일 경로 (nearest 폴백 + cc→plain 정규화 — span 직독·모드 분기 소거됨), 조용한 전환 계약 (preventDefault로 네이티브 focus 차단), LSC/컨트롤러 소유 규율 (컨트롤러 존재 문단은 컨트롤러가 소유 — LSC 진입은 컨트롤러 부재 문단만), `focusParagraph` 파괴적 재생성 금지. 구 `docs/INTERACTION_LAYER.md`는 2026-09-16 기본 사양으로 이 섹션에 흡수 후 제거 |
+| Canvas rendering (기본 사양 — 흡수 통합) | `docs/TEXT_ENGINE.md` § 28 | MUST LOAD before any textFrame canvas rendering work or before touching `renderMode`/`drawMode`/`drawList`: 문단 렌더는 canvas 기본(`DEFAULT_PARAGRAPH_RENDER_MODE='canvas'`), **렌더 모드 = 편집 표면 통합 계약(편집 표면 = `renderMode` — canvas면 포커스 문단도 canvas로 편집, dom이면 DOM span 트리로 편집)**, runStyleRef 페인트 시점 해석(드로잉 캐시 stale 구조 방어), drawMode A/B 스위칭, 리스크 레지스터(DPR 캡·걸침 bleed·이벤트 계약·a11y·워커 금지), Oracle 금지 6건. **구 CANVAS_RENDERING.md는 구현 완료(단계 0~5) 후 이 섹션으로 흡수·제거 (2026-09-16)** |
+| Auto thread chain split (구현 완료) | `docs/TEXT_ENGINE.md` § 28.6, `src/engine/auto-thread-splitter.ts` | MUST LOAD before touching thread data assembly, `DocumentEngine.layout()`, or Place Gun article injection semantics: grouping key contract (`contentUid` → group-article frame id), story non-invention (`content: undefined` → head `textContent` fallback), conservative gates (≥2 frames, protection gate, policy OFF when explicit stories exist), materialize-once identity for writeback. 구 PAGE_STRUCTURE_PERF_AUDIT.md §6.7.5-a가 §28.6으로 흡수됨 (감사 문서 제거 2026-09-16 — 결함 카드 T1/T2/L 전부 해결·불요·완료, L-3 contain 체감은 실기 사용자 판정 과제) |
+| TextFrame mouse interaction (히트 레이어 — 기본 사양) | `docs/EDITING_TEXT.md` § 5.0 | MUST LOAD before touching textFrame mouse event handling (`TextEditController` listeners, `LayoutSelectionController` entry paths, pointer-events, click→offset mapping): 문단 히트 레이어 단일 소유 계약 (shadow root 상시 존재 — 렌더 서피스 pointer-events: none, `pointer-events`는 상속되지 않아 column shadow 전체 무전력화 필요), 매핑 엔진 히트테스트 단일 경로 (nearest 폴백 + cc→plain 정규화 — span 직독·모드 분기 소거됨), 조용한 전환 계약 (preventDefault로 네이티브 focus 차단), LSC/컨트롤러 소유 규율 (컨트롤러 존재 문단은 컨트롤러가 소유 — LSC 진입은 컨트롤러 부재 문단만), `focusTextFrame` 파괴적 재생성 금지. 구 `docs/INTERACTION_LAYER.md`는 2026-09-16 기본 사양으로 이 섹션에 흡수 후 제거 |
 | Threaded text flush lifecycle | `docs/TEXT_ENGINE.md` § 27 | Thread relayout request → flush scheduling contract (E-2), `ThreadRelayoutCoordinator`, reentrancy deferral |
 | Vanilla JS API reference | `docs/API.md` | Custom Element public API (properties, methods, events), utility functions, constants |
 | React component layer | `docs/REACT_COMPONENT.md` | React wrapper components, props, hooks (`useEditManager`, `useLayoutElement`, `useEditableText`) |
@@ -96,25 +96,25 @@ Before working on any feature, you **must** read the corresponding documentation
 <x-layout-document>      ← Root. Owns DocumentEngine + EditManager. Threads + park + global defaults live here
   <x-layout-page>          ← Page. Owns PageEngine, coordinates rendering pipeline (standalone root keeps own EditManager + implicit thread engine for legacy single-page usage)
     <x-layout-guide-column>    ← Debug grid overlay
-    <x-layout-box>             ← Positioned container (static=column-grid | absolute=mm coords). Floating element — NOT a page
-    <x-layout-paragraph>     ← Multi-column text area with wrapping; owns TextEditController when editableText
+    <x-layout-frame>             ← Positioned container (static=column-grid | absolute=mm coords). Floating element — NOT a page
+    <x-layout-text-frame>     ← Multi-column text area with wrapping; owns TextEditController when editableText
       <x-layout-column>      ← Individual text column (rendered text lines)
     <x-layout-image>         ← Canvas-based image crop element
-    <x-layout-table>         ← Table container (box content type). Grid + border layer + resize handles
+    <x-layout-table>         ← Table container (frame content type). Grid + border layer + resize handles
       <x-layout-tr>          ← Table row. height(mm)
-        <x-layout-td>        ← Table cell. colspan/rowspan, box-equivalent container
-          <x-layout-box>     ← Cell content (paragraph/image/nested-table wrapped in box)
+        <x-layout-td>        ← Table cell. colspan/rowspan, frame-equivalent container
+          <x-layout-frame>     ← Cell content (textFrame/image/nested-table wrapped in frame)
 
-Edit mode elements (in shadow DOM of <x-layout-paragraph>):
+Edit mode elements (in shadow DOM of <x-layout-text-frame>):
   <x-layout-cursor>         ← 1px width cursor element
   <x-layout-selection>      ← Selection highlight element
 ```
 
 ### Rendering Pipeline (3 phases)
 
-1. **`layout()`** — synchronous. `_layoutStructure()` (model data assignment), `_applyStyle()` (CSS styles), `_renderGuideColumns()` (document) / `_renderBorder()` (box/table), `_propagateInheritStyle()` (child style propagation). Table additionally calls `_renderResizeHandles()` and optionally `_renderSelectionOverlay()`.
-2. **`render()`** — async. `render()` in document/box sorts children by z-index descending and recurses; `render()` in paragraph calls ParagraphEngine for text wrapping + column DOM update; `render()` in image loads and crops canvas image.
-3. **`renderText()`** (on `<x-layout-column>`) — Diff-based character-by-character rendering via ParagraphEngine. Reuses existing spans by `data-source-offset` key.
+1. **`layout()`** — synchronous. `_layoutStructure()` (model data assignment), `_applyStyle()` (CSS styles), `_renderGuideColumns()` (document) / `_renderBorder()` (frame/table), `_propagateInheritStyle()` (child style propagation). Table additionally calls `_renderResizeHandles()` and optionally `_renderSelectionOverlay()`.
+2. **`render()`** — async. `render()` in document/frame sorts children by z-index descending and recurses; `render()` in textFrame calls TextFrameEngine for text wrapping + column DOM update; `render()` in image loads and crops canvas image.
+3. **`renderText()`** (on `<x-layout-column>`) — Diff-based character-by-character rendering via TextFrameEngine. Reuses existing spans by `data-source-offset` key.
 
 **Order matters.** `layout()` must complete before `render()`; image elements must render before adjacent text so overlap detection works.
 
@@ -124,28 +124,28 @@ Edit mode elements (in shadow DOM of <x-layout-paragraph>):
 - **Column grid system**: `columns: number` = equal-width columns; `columns: number[]` = explicit per-column widths. Same for `gap`.
 - **`position: 'static'`** (default): `left` = column index (0-based), `width` = column span count, `height` = line count. **Not mm.**
 - **`position: 'absolute'`**: `left`/`top`/`width`/`height` are actual mm values.
-- **`BoxRole`** (`BoxData.role`): `'group-article'`, `'body'`, `'image'`, `'title'`, `'caption'`, `'group-image'`, `'header'`, `'ad'`, `'none'` (default).
+- **`FrameRole`** (`FrameData.role`): `'group-article'`, `'body'`, `'image'`, `'title'`, `'caption'`, `'group-image'`, `'header'`, `'ad'`, `'none'` (default).
 - **InheritStyle cascade**: `TextStyle` + `ParagraphStyle` + parent dimensions flow downward. Children override individual fields.
 - **Text overflow**: `render-error` CustomEvent with `{ type: 'text-overflow', overflow: number }`. `:host` gets `inset 0 -8px 0 0 #ff0000` when overflow.
-- **Render complete**: `render-complete` CustomEvent after every `LayoutParagraphElement.render()`. Payload: `RenderCompleteEventDetail`.
+- **Render complete**: `render-complete` CustomEvent after every `LayoutTextFrameElement.render()`. Payload: `RenderCompleteEventDetail`.
 - **printPostData 엔진 전용 API**: 엔진 트리(`PageEngine.printPostData`)가 단일 소스. `printPostData`는 엔진 전용 API로, DOM에서 호출하지 않는다. 모든 rect/char 좌표는 **mm 단위 number**. ppm 곱셈은 외부 후처리 시스템이 수행한다.
-- **`BoxEngine.contentAbsRect`**: padding 제외한 콘텐츠 영역 절대 사각형 (mm). `ImageEngine.contentAbsRect`로 주입되어 object-fit 계산에 사용.
-- **`BoxEngine.absHeight` 테이블 셀 stretch**: 부모가 `TableCellEngine`인 static box는 `gc.contentHeight`(셀 높이 - 셀 패딩)를 반환. DOM `box.element.ts _applyStyle`가 `tdContentHeight`를 height로 사용하는 것과 일치. 일반 static box는 `lineHeight × height - (lineHeight - fontSize)` 공식 유지.
+- **`FrameEngine.contentAbsRect`**: padding 제외한 콘텐츠 영역 절대 사각형 (mm). `ImageEngine.contentAbsRect`로 주입되어 object-fit 계산에 사용.
+- **`FrameEngine.absHeight` 테이블 셀 stretch**: 부모가 `TableCellEngine`인 static frame는 `gc.contentHeight`(셀 높이 - 셀 패딩)를 반환. DOM `frame.element.ts _applyStyle`가 `tdContentHeight`를 height로 사용하는 것과 일치. 일반 static frame는 `lineHeight × height - (lineHeight - fontSize)` 공식 유지.
 - **`ImageEngine.displayRect`**: 표시 위치/크기의 모드별 단일 소스. `cover`/`contain`/`fill`이면 `contentAbsRect` + `objectFit` + `originalWidth/Height`로 자동 계산 (입력 x/y/w/h 무시), `none`이면 입력 x/y/w/h 그대로 사용 (width/height 생략 시 원본 크기 폴백). 엔진이 단일 소스이며, 브라우저는 이 결과로 canvas에 표시.
 - **`ImageEngine.computeOverlap`**: `displayRect`를 기준으로 오버랩 판정. 시그니처는 `(lineRectMm: MmRect)` — imgRectMm 파라미터 제거, 내부적으로 `displayRect` 사용.
-- **`verticalAlign` 엔진 좌표 기반 (엔진 우선 원칙)**: 라인의 수직 정렬은 브라우저 flexbox에 위임하지 않는다. 엔진이 각 라인의 절대 y 좌표를 산출하고 DOM은 좌표에 라인을 배치한다. `genColumnStyle`은 `display: block` + `position: relative` 컨테이너이며, `genLineStyle(textBlockStyle, columnIndex, lineIndex)`이 `position: absolute` + `top: ${alignOffsetMm + lineIndex × lineHeight}mm`를 적용한다. `buildParagraphPrintPostData`, `getCharRect`, `getOffsetFromPoint` 모두 동일한 `_computeAlignOffsetMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm)` 헬퍼를 사용하여 단일 소스를 보장한다.
+- **`verticalAlign` 엔진 좌표 기반 (엔진 우선 원칙)**: 라인의 수직 정렬은 브라우저 flexbox에 위임하지 않는다. 엔진이 각 라인의 절대 y 좌표를 산출하고 DOM은 좌표에 라인을 배치한다. `genColumnStyle`은 `display: block` + `position: relative` 컨테이너이며, `genLineStyle(textBlockStyle, columnIndex, lineIndex)`이 `position: absolute` + `top: ${alignOffsetMm + lineIndex × lineHeight}mm`를 적용한다. `buildTextFramePrintPostData`, `getCharRect`, `getOffsetFromPoint` 모두 동일한 `_computeAlignOffsetMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm)` 헬퍼를 사용하여 단일 소스를 보장한다.
 - **스레드 교차 텍스트 선택 (v1+v2)**: 한 스레드의 프레임 경계를 넘는 선택을 드래그, `EditManager.setThreadSelection()` API, Shift+Arrow 키보드 확장(v2 — anchor 보존 이관 `transferSelectionToOwningThreadFrame`)으로 지원한다. 단일 소스는 포커스 컨트롤러의 `SelectionRange`(story 절대)이며 manager는 파생 상태(스레드 id + 타 프레임 mask)만 소유한다. mask는 각 프레임이 `threadFrameCoverage`와의 반개구간 `[cov.start, cov.end)` 교차로 클립해 엔진 `getSelectionRects` 단일 경로로 그린다 — 포커스 프레임은 컨트롤러 mask 단일 소유, manager mask(`data-thread-selection`)는 타 프레임에만. 교차 범위의 인라인 스타일/문단 스타일(선택 닿는 타 프레임 전파 — anchor 이중 적용 금지)/타이핑 치환은 기존 story-절대 경로로 체인 전체에 반영된다. 가상화 park(포커스 detach) 시 교차 선택은 강등 해제되고 unpark 후 재설정 가능. 수직 이동의 x-carry는 미지원 (경계 오프셋 착지). 상세: `docs/EDITING_TEXT.md` § 14.1, `RULES.md` § 1.10. 검증: `scripts/verify-thread-selection-browser.mjs` (21항목). React: `useThreadSelection` 훅.
-- **static box 렌더링 높이 원칙 — 마지막 라인 line gap 제외**: static box의 렌더링 높이 N라인 = `(N-1) * lineHeight + fontSize` (`BoxEngine.absHeight` 공식). 마지막 라인의 line gap(`= lineHeight - fontSize`)은 렌더링에서 제외된다. **드래그 클램핑, 리사이즈, containment 검사, 좌표 변환 등 static box 높이가 관여하는 모든 계산은 이 원칙을 따라야 한다.** `maxTop = floor((editableTextHeight - fontSize) / lineHeight) - height + 1`, `maxLines = floor((editableTextHeight - fontSize) / lineHeight) + 1`. `fontSize`를 누락하면 "박스가 부모 하단까지 내려가지 않는" 버그가 재발한다. 상세한 적용 대상과 금지 공식은 `RULES.md § 1.8` 참조.
-- **`buildParagraphPrintPostData` part.left 누적 오프셋**: `part.left`는 이전 part 끝에서의 갭이므로, printPostData char x 좌표 계산 시 `partStartMm`에 갭과 width를 누적하여 절대 오프셋을 계산.
-- **걸침표 (hanging punctuation)**: `ParagraphStyle.hangingPunctuation` (`boolean | { lineEnd?: boolean | 'always', lineStart? }`, 기본 `false`). ON이면 `_applyHangingPunctuation()` 패스가 금칙 패스(`_applyLineBreakRules`) 직전에 실행되어 문장부호를 컬럼 밖에 배치한다 — 행말: 닫기 부호를 위 줄 끝 파트 우측 경계에 폭의 50%만 걸치도록 배치 (반각 돌출, InDesign ぶら下げ二分 — `charOffset = partWidth - 0.5×w₀`, 이후 run은 전체 폭 스택형), 행두: 열기 부호를 아래 줄 시작 파트 좌측 밖으로 (`charOffset = -swidth`). 교정한 페어는 skip set으로 금칙 패스가 재교정하지 않는다. 걸침 글자는 `TextPartData.hangs`(`'start'|'end'`, raw content 인덱스 평행 배열)로 마킹되며 `_computeCharOffsets` 정렬 산출에서 제외된다 (visible 정렬 기준 폭도 첫 부호 안쪽 절반만큼 감소). 엣지 게이트: 마지막 파트 절대 우측 끝(`Σ left + Σ width`) === 컬럼 폭 / 첫 파트 `left === 0`일 때만 걸침. `lineEnd: 'always'`는 **강제 걸침**(InDesign ぶら下げ「強制」/ CSS `force-end`) — 페어 패스 후 per-line 패스가 들어맞은 닫기 부호도 마킹(글자 이동 없음), 블록 마지막 줄(`endOfBlock`/`endOfText`)은 제외. `lineStart` ON 시 라인 첫 글자가 열기 부호면 좌측 밖으로 마킹하는 per-line 패스(케이스 5, CSS `first` 확장)도 실행된다. `true`는 표준 걸침(InDesign「標準」/ CSS `allow-end` — 오버플로우 시에만). 걸침 ON 시 `genColumnStyle` 컬럼 overflow와 paragraph `:host` overflow가 `'visible'`로 전환된다 (OFF 시 기존 `'hidden'` 유지 — byte-identical). 검증: `scripts/verify-hanging-punctuation.mjs` (82항목), `scripts/verify-hanging-punctuation-browser.mjs` (11항목). 상세: `docs/TEXT_ENGINE.md` §23, `RULES.md` §1.9.
+- **static frame 렌더링 높이 원칙 — 마지막 라인 line gap 제외**: static frame의 렌더링 높이 N라인 = `(N-1) * lineHeight + fontSize` (`FrameEngine.absHeight` 공식). 마지막 라인의 line gap(`= lineHeight - fontSize`)은 렌더링에서 제외된다. **드래그 클램핑, 리사이즈, containment 검사, 좌표 변환 등 static frame 높이가 관여하는 모든 계산은 이 원칙을 따라야 한다.** `maxTop = floor((editableTextHeight - fontSize) / lineHeight) - height + 1`, `maxLines = floor((editableTextHeight - fontSize) / lineHeight) + 1`. `fontSize`를 누락하면 "프레임가 부모 하단까지 내려가지 않는" 버그가 재발한다. 상세한 적용 대상과 금지 공식은 `RULES.md § 1.8` 참조.
+- **`buildTextFramePrintPostData` part.left 누적 오프셋**: `part.left`는 이전 part 끝에서의 갭이므로, printPostData char x 좌표 계산 시 `partStartMm`에 갭과 width를 누적하여 절대 오프셋을 계산.
+- **걸침표 (hanging punctuation)**: `ParagraphStyle.hangingPunctuation` (`boolean | { lineEnd?: boolean | 'always', lineStart? }`, 기본 `false`). ON이면 `_applyHangingPunctuation()` 패스가 금칙 패스(`_applyLineBreakRules`) 직전에 실행되어 문장부호를 컬럼 밖에 배치한다 — 행말: 닫기 부호를 위 줄 끝 파트 우측 경계에 폭의 50%만 걸치도록 배치 (반각 돌출, InDesign ぶら下げ二分 — `charOffset = partWidth - 0.5×w₀`, 이후 run은 전체 폭 스택형), 행두: 열기 부호를 아래 줄 시작 파트 좌측 밖으로 (`charOffset = -swidth`). 교정한 페어는 skip set으로 금칙 패스가 재교정하지 않는다. 걸침 글자는 `TextPartData.hangs`(`'start'|'end'`, raw content 인덱스 평행 배열)로 마킹되며 `_computeCharOffsets` 정렬 산출에서 제외된다 (visible 정렬 기준 폭도 첫 부호 안쪽 절반만큼 감소). 엣지 게이트: 마지막 파트 절대 우측 끝(`Σ left + Σ width`) === 컬럼 폭 / 첫 파트 `left === 0`일 때만 걸침. `lineEnd: 'always'`는 **강제 걸침**(InDesign ぶら下げ「強制」/ CSS `force-end`) — 페어 패스 후 per-line 패스가 들어맞은 닫기 부호도 마킹(글자 이동 없음), 블록 마지막 줄(`endOfBlock`/`endOfText`)은 제외. `lineStart` ON 시 라인 첫 글자가 열기 부호면 좌측 밖으로 마킹하는 per-line 패스(케이스 5, CSS `first` 확장)도 실행된다. `true`는 표준 걸침(InDesign「標準」/ CSS `allow-end` — 오버플로우 시에만). 걸침 ON 시 `genColumnStyle` 컬럼 overflow와 textFrame `:host` overflow가 `'visible'`로 전환된다 (OFF 시 기존 `'hidden'` 유지 — byte-identical). 검증: `scripts/verify-hanging-punctuation.mjs` (82항목), `scripts/verify-hanging-punctuation-browser.mjs` (11항목). 상세: `docs/TEXT_ENGINE.md` §23, `RULES.md` §1.9.
 - **워드 래핑 (word wrap)**: `ParagraphStyle.wordWrap` (`boolean`, 기본 `false`, 비인라인 문단 필드). ON이면 영문 대소문자·숫자 토큰이 줄 끝에서 분리되지 않고 통째로 다음 라인/파트/컬럼으로 이동한다. 조인터 `.`/`,`는 앞뒤가 모두 alnum일 때만 워드 소속("3.14", "1,000" 비분리; 단일 소스 `isWordChar(prev, char, next)` — `src/constants/line-break.ts`). **eager lookahead** 방식: `_layoutColumnsPass` charLoop가 워드 시작을 감지하면 워드 전체 폭을 미리 측정해 분기한다 — (a) 현재 파트 잔여에 들어감 → 기존 경로, (b) 라인 내 다음 파트가 품음 → 파트 이동(건너뛴 구간 비움), (c) 어느 파트에도 못 들어감 → **강제 분할**(현재 파트 기준, 최소 1자 — `overflow-wrap: break-word`). 측정은 charLoop와 동일 공식·캐시(`_charWidthCache`)·epsilon(1e-6)이라 통째 배치 후 mid-word 넘침이 구조적으로 발생하지 않고 되돌리기(un-place)가 존재하지 않는다. 워드 무결성은 run 경계를 관통한다(인라인 스타일 변경이 워드를 쪼개지 않음)하고 block(`\n`) 경계에서 종료한다. **워드 무결성 > 금칙·걸침**: 배치 追い出し pop 후보, 금칙 pull-up 대상/폴백 outChar, 걸침 행말 pull-up 런/강제 마킹 대상이 워드 글자이면 교정을 건너뛴다(행두 위반 잔존 허용). OFF 시 기존 배치와 byte-identical. `_computeLayoutInputHash`·`_computePrefixHash`에 `ww:` 키 포함(양쪽 동일). 검증: `scripts/verify-word-wrap.mjs`. 상세: `docs/TEXT_ENGINE.md` §24.
-- **Overlap padding**: `overlapPadding` on `ImageData` — mm values, `number` or `{ top?, right?, bottom?, left? }`. Ellipse-based detection: `ndx² + ndy² ≤ 1`.
-- **Overlap mode**: `overlapMode` on `ImageData` — `'path'` (default, pixel contour), `'box'` (solid box), `'none'` (no avoidance). Paragraph-level: `ParagraphData.overlapMode` — `'box'` (default), `'none'` (excludes box from overlay targets).
+- **Overlap padding**: `textWrapOffset` on `ImageData` — mm values, `number` or `{ top?, right?, bottom?, left? }`. Ellipse-based detection: `ndx² + ndy² ≤ 1`.
+- **Overlap mode**: `textWrapMode` on `ImageData` — `'contour'` (default, pixel contour), `'frame'` (solid frame), `'none'` (no avoidance). TextFrame-level: `TextFrameData.textWrapMode` — `'frame'` (default), `'none'` (excludes frame from overlay targets).
 - **Node.js base64 이미지 자동 디코딩**: `PageEngine._buildImageEngine()`에서 `ImageData.url`이 base64 data URI인 경우 pngjs로 자동 디코딩하여 `ImageEngine.rgbaData`에 주입. ESM 환경에서는 `await engine.prepareImageDecoder()` 사전 호출 필요.
 - **object-fit 엔진 우선**: `ImageEngine.displayRect`가 표시 위치/크기의 단일 소스. `cover`/`contain`/`fill`은 입력 x/y/w/h를 무시하고 `src/engine/object-fit-engine.ts`의 `computeObjectFit()`으로 자동 계산, `none`은 입력값 그대로 사용. `image.element.ts`(`_drawImage`)는 엔진의 `displayRect` 결과를 소비만 한다 — DOM은 `computeObjectFit`을 직접 호출하지 않는다.
-- **이미지 속성 변경 시 재렌더링**: `overlapPadding`, `overlapMode`, `objectFit`, `originalWidth`, `originalHeight` setter가 `_updateEngine()` + `requestRerenderAffectedParagraphs()`를 호출하여 엔진 데이터 갱신과 paragraph 재렌더링을 트리거.
-- **AI processing overlay**: `<x-layout-paragraph>` and `<x-layout-image>` have volatile `aiProcessing: boolean` property. `true` → semi-transparent overlay with shimmer + spinner. Not included in `data` getter. Implemented in `src/utils/ai-processing-overlay.ts`.
-- **`extractData` — 엔진 데이터 추출**: 모든 엔진 타입이 `extractData` getter를 통해 현재 상태에서 데이터를 조립하여 반환. `children`은 원본이 아닌 자식 엔진의 `extractData`에서 동적으로 조립. ParagraphEngine은 주입된 스타일만 반환 (effective getter 사용 안 함).
+- **이미지 속성 변경 시 재렌더링**: `textWrapOffset`, `textWrapMode`, `objectFit`, `originalWidth`, `originalHeight` setter가 `_updateEngine()` + `requestRerenderAffectedTextFrames()`를 호출하여 엔진 데이터 갱신과 textFrame 재렌더링을 트리거.
+- **AI processing overlay**: `<x-layout-text-frame>` and `<x-layout-image>` have volatile `aiProcessing: boolean` property. `true` → semi-transparent overlay with shimmer + spinner. Not included in `data` getter. Implemented in `src/utils/ai-processing-overlay.ts`.
+- **`extractData` — 엔진 데이터 추출**: 모든 엔진 타입이 `extractData` getter를 통해 현재 상태에서 데이터를 조립하여 반환. `children`은 원본이 아닌 자식 엔진의 `extractData`에서 동적으로 조립. TextFrameEngine은 주입된 스타일만 반환 (effective getter 사용 안 함).
 - **`_rawData()` — DOM 프로퍼티 조립**: 모든 DOM 요소가 `_rawData()` 메서드를 가짐. 엔진에 의존하지 않고 DOM 프로퍼티에서 직접 데이터를 조립. `_layoutStructure()`와 `_serializeChildren()`에서 `data` getter 대신 `_rawData()`를 사용하여 순환 참조 방지.
 - **DOM `data` getter 위임**: `get data()`는 `engine.extractData`를 반환 (엔진이 없으면 `_rawData()` 폴백). DOM은 엔진이 주는 값만 사용.
 - **`effectiveParagraphStyle`/`effectiveTextStyle`**: 내부 소비용 getter. `{ ...DEFAULT, ..._inheritStyle, ..._paragraphStyle }` 순서로 병합 (주입값 → 상속값 → 기본값). `textStyle`/`paragraphStyle` getter도 이 effective getter를 반환.
@@ -155,7 +155,7 @@ Edit mode elements (in shadow DOM of <x-layout-paragraph>):
 
 - **`ColorRegistry`**: Loads `color.json` → CMYK→RGB→hex. `getCSSColor(name)` returns hex. **`'default'` name is prohibited** — throws `Error`. Fallback: `_defaultColor` (K100 black).
 - **`FontLoader`**: Loads `fonts.json` → registers `FontFace` objects. `base64Data` takes precedence over `ttfFilename`. Uses `opentype.js` for char width measurement. `getFontFamily(fontName?)` returns dynamic `FontFace.family`.
-- **`EditManager`**: Per-document instance created in `LayoutPageElement` constructor. Dispatches events: `focusChange`, `textChange`, `styleChange`, `selectionStart`, `selectionEnd`, `cursorMove`, `layoutSelectionChange`, `layoutMove`, `layoutResize`, `layoutAdd`, `layoutRemove`, `insert`, `insertCancel`, `modeChange`, `boxPropertyChange`, `contextMenu`, `placeGunChange`, `placeGunBefore`, `placeGunAfter`, `cellSelectionChange`, `imageMove`, `imageResize`, `imagePropertyChange`. Provides `focusParagraph()` / `blurParagraph()` and `focusImage()` / `blurImage()` API. `reset()` clears all edit state (not event listeners).
+- **`EditManager`**: Per-document instance created in `LayoutPageElement` constructor. Dispatches events: `focusChange`, `textChange`, `styleChange`, `selectionStart`, `selectionEnd`, `cursorMove`, `layoutSelectionChange`, `layoutMove`, `layoutResize`, `layoutAdd`, `layoutRemove`, `insert`, `insertCancel`, `modeChange`, `framePropertyChange`, `contextMenu`, `placeGunChange`, `placeGunBefore`, `placeGunAfter`, `cellSelectionChange`, `imageMove`, `imageResize`, `imagePropertyChange`. Provides `focusTextFrame()` / `blurTextFrame()` and `focusImage()` / `blurImage()` API. `reset()` clears all edit state (not event listeners).
 
 ## Important Constraints
 
@@ -184,28 +184,28 @@ The engine layer is designed for future **canvas rendering** — it must remain 
 
 #### Hard Rules
 
-1. **Engines MUST NOT reference DOM elements.** No `HTMLElement` parameters, no `localName`, no `items`, no `_rawData()` calls from within `src/engine/`. Engines receive **pure data** (`BoxData`, `TableRowData`, etc.) only.
+1. **Engines MUST NOT reference DOM elements.** No `HTMLElement` parameters, no `localName`, no `items`, no `_rawData()` calls from within `src/engine/`. Engines receive **pure data** (`FrameData`, `TableRowData`, etc.) only.
 
 2. **Engines MUST NOT store `children` in `_data`.** `engine.layout(childrenData)` receives children as a **parameter** — a pure data array. `engine.data` setter receives only the element's own properties (no `children` field). This prevents stale `_data.children` synchronization bugs.
 
-3. **`engine.layout()` signature**: `layout(ctx, childrenData, resources?, docStyle?)` for `BoxEngine`; `layout(childrenData?)` for `PageEngine` and `TableEngine`. The `childrenData` parameter is the **only** source of child data during layout.
+3. **`engine.layout()` signature**: `layout(ctx, childrenData, resources?, docStyle?)` for `FrameEngine`; `layout(childrenData?)` for `PageEngine` and `TableEngine`. The `childrenData` parameter is the **only** source of child data during layout.
 
 4. **DOM elements pass children data to engine**: `engine.layout(this.items.map(e => e._rawData()))`. This is a **temporary** DOM-era pattern. When canvas rendering replaces DOM, the engine will read from its own child engine tree directly.
 
 5. **`extractData` assembles children from child engines**: `_childEngines.map(e => e.extractData)`, NOT from `_data.children`. This is the engine's single source for external data extraction.
 
-6. **DOM property setters update engine first**: `box.left = 50` → `this._left = 50` → `_syncEngineBoxData()` → `engine.data = { ..., left: 50 }` (no children) → `layout()`. The engine is always up-to-date before rendering.
+6. **DOM property setters update engine first**: `frame.left = 50` → `this._left = 50` → `_syncEngineFrameData()` → `engine.data = { ..., left: 50 }` (no children) → `layout()`. The engine is always up-to-date before rendering.
 
-7. **`_rawData()` excludes `children`** for elements that have engines (`Box`, `Document`, `Table`). It returns only the element's own properties. Children are assembled by `extractData` or passed via `layout(childrenData)`.
+7. **`_rawData()` excludes `children`** for elements that have engines (`Frame`, `Document`, `Table`). It returns only the element's own properties. Children are assembled by `extractData` or passed via `layout(childrenData)`.
 
-8. **Leaf elements** (`Paragraph`, `Image`) have no child engines. Their `_rawData()` may include content/properties but not children. Their engines are created by parent `BoxEngine` (which has the required context: `inheritStyle`, `parentAbsRect`, `resources`, `overlayEngines`).
+8. **Leaf elements** (`TextFrame`, `Image`) have no child engines. Their `_rawData()` may include content/properties but not children. Their engines are created by parent `FrameEngine` (which has the required context: `inheritStyle`, `parentAbsRect`, `resources`, `overlayEngines`).
 
 - The engine tree is the single source of truth for all layout calculations **and data extraction**. DOM elements delegate `data` getter to `engine.extractData` — they do not independently assemble data from their own properties.
 - When editing occurs: DOM property update → `_layoutStructure()` → `_rawData()` (not `data` getter, to avoid circular reference) → `engine.data` setter (own props only) → `engine.layout(childrenData)` → `extractData` returns updated data.
-- **`extractData` getter**: Every engine type (`PageEngine`, `BoxEngine`, `ParagraphEngine`, `ImageEngine`, `TableEngine`, `TableCellEngine`) has an `extractData` getter that assembles the current engine state into the corresponding data type (`PageData`, `BoxData`, etc.). Children are dynamically assembled from child engines' `extractData`, not from `_data.children`.
-- **`_rawData()` method**: Every DOM element has a `_rawData()` method that assembles data from DOM properties without engine dependency. For elements with child engines (`Box`, `Document`, `Table`), `_rawData()` excludes `children`. Used by `_layoutStructure()` to avoid circular reference when `data` getter delegates to `engine.extractData`.
+- **`extractData` getter**: Every engine type (`PageEngine`, `FrameEngine`, `TextFrameEngine`, `ImageEngine`, `TableEngine`, `TableCellEngine`) has an `extractData` getter that assembles the current engine state into the corresponding data type (`PageData`, `FrameData`, etc.). Children are dynamically assembled from child engines' `extractData`, not from `_data.children`.
+- **`_rawData()` method**: Every DOM element has a `_rawData()` method that assembles data from DOM properties without engine dependency. For elements with child engines (`Frame`, `Document`, `Table`), `_rawData()` excludes `children`. Used by `_layoutStructure()` to avoid circular reference when `data` getter delegates to `engine.extractData`.
 - **`data` getter delegation**: `get data()` returns `engine.extractData` if engine exists, otherwise falls back to `_rawData()`.
-- **Default values via effective getters**: Engine getters (`effectiveParagraphStyle`, `effectiveTextStyle`, `effectiveOverlapMode`, etc.) merge injected values → inherited values → default values. These getters are for **internal layout computation only** — they are NOT used by `extractData`. DOM receives data from the engine where `paragraphStyle`/`textStyle` contain injected values only (not merged with inherited/default).
+- **Default values via effective getters**: Engine getters (`effectiveParagraphStyle`, `effectiveTextStyle`, `effectiveTextWrapMode`, etc.) merge injected values → inherited values → default values. These getters are for **internal layout computation only** — they are NOT used by `extractData`. DOM receives data from the engine where `paragraphStyle`/`textStyle` contain injected values only (not merged with inherited/default).
 - **`sourceParagraphStyle`/`sourceTextStyle` 미사용**: `_paragraphStyle`/`_textStyle` store injected values only (no merge with parent styles). `effectiveParagraphStyle`/`effectiveTextStyle` getters perform the merge: `{ ...DEFAULT, ..._inheritStyle, ..._paragraphStyle }`.
 
 #### Single-Source Invariants (Engine = Truth for PDF/Print Parity)
@@ -213,8 +213,8 @@ The engine layer is designed for future **canvas rendering** — it must remain 
 엔진은 PDF·인쇄물·화면이 **동일한 데이터**를 유지하게 하는 단일 소스다. 이를 깨는 모든 이중 소스는
 화면과 출력의 어긋남(렌더링 미스)으로 돌아온다. 아래 불변식은 엔진-우선 원칙의 소유권별 정리다:
 
-1. **좌표/기하(mm)**: 엔진 단일 소스 (`ImageEngine.displayRect`, `BoxEngine.absRect`,
-   `ParagraphEngine.getCharRect`). DOM px 변환은 표시 전용이며 계산에 역주입되지 않는다.
+1. **좌표/기하(mm)**: 엔진 단일 소스 (`ImageEngine.displayRect`, `FrameEngine.absRect`,
+   `TextFrameEngine.getCharRect`). DOM px 변환은 표시 전용이며 계산에 역주입되지 않는다.
    이외의 mm 계산 공식을 DOM에 새로 추가하는 것은 금지 — 엔진 getter로 소비한다.
    (예외적으로 DOM 좌표 변환은 엔진의 순수 함수(`computeObjectFit` 등)만 호출할 수 있다.)
 2. **픽셀(이미지)**: `ImageEngine.rgbaData`가 오버랩 판정의 진실. DOM 로드 실패는 표시 수준의
@@ -222,8 +222,8 @@ The engine layer is designed for future **canvas rendering** — it must remain 
    `rgbaData = null`은 **실제 URL 변경 시에만** 허용된다.
 3. **데이터 추출**: 스냅샷(`extractData`/`printPostData`)은 오직 엔진에서 조립된다. 읽기는
    자가 치유하지 않는다 (`DirtyPendingError` 계약, `PageEngine.ensureCommitted()` 참조).
-4. **ID 발급**: 인덱스 기반이 아닌 `id` 키 재사용(부모 자식 reconcile, `findBoxEngineById`,
-   `prevCellBoxEnginesById`의 key)은 엔진이 소유한 id를 기준으로 판정한다. 엔진 발급 id는
+4. **ID 발급**: 인덱스 기반이 아닌 `id` 키 재사용(부모 자식 reconcile, `findFrameEngineById`,
+   `prevCellFrameEnginesById`의 key)은 엔진이 소유한 id를 기준으로 판정한다. 엔진 발급 id는
    `_syncEngineIdsToDom`을 통해 DOM에 write-back되어 id가 양방향으로 어긋나지 않는다.
 5. **라인/라벨 배치**: 테이블 셀 라벨, 행 Y/높이, 컬럼 폭, 보더 면 등의 배치 결정은
    `TableEngine.layout()`(→`resolveTableGrid`)만이 수행한다. DOM은 `_setRowMetrics`/
@@ -235,128 +235,128 @@ The engine layer is designed for future **canvas rendering** — it must remain 
 
 ### `extractData` — Engine Data Extraction
 
-- **`PageEngine.extractData`**: Returns `PageData` with `children` dynamically assembled from `childBoxEngines.map(e => e.extractData)`. Padding values use getter defaults (`?? 0`).
-- **`BoxEngine.extractData`**: Returns `BoxData` with all fields defaulted via getters (`position ?? 'static'`, `zIndex ?? 0`, `role ?? 'none'`, `borderTopWidth ?? 0`, `borderStyle ?? DEFAULT_BORDER_STYLE`, `priority ?? 0`, `backgroundOpacity ?? 1`, `lock ?? false`, etc.). `children` dynamically assembled from `childEngines.map(e => e.extractData)`.
-- **`ParagraphEngine.extractData`**: Returns `ParagraphData` assembled from the engine's actual internal state — **not** the merged `effectiveParagraphStyle`/`effectiveTextStyle`. `paragraphStyle`/`textStyle` iterate over the injected `_paragraphStyle`/`_textStyle` objects only (주입값 only, excludes inherited and default values), returning `undefined` when the injected object is empty. `column`/`gap` are the adjusted `_columnWidths`/`_gaps` (in table cells, parent `gridCalculator` values; outside, injected values). `overlapMode ?? 'box'`, `zIndex ?? 0`. No caching — a fresh `ParagraphData` object is built on every access.
-- **`ImageEngine.extractData`**: Returns `ImageData` with defaults (`dpi ?? DEFAULT_IMAGE_DPI`, `overlapMode ?? 'path'`, `objectFit ?? 'cover'`, `zIndex ?? 0`). `x`/`y`/`width`/`height` are derived from `displayRect` (mode-based single source), not from injected data.
-- **`TableEngine.extractData`**: Returns `TableData` with `children` assembled from `rowEngines` → `cellEngines` → `boxEngine.extractData`. `borders` from `borderStore.toTableBorders()`.
-- **`TableCellEngine.extractData`**: Returns `TableCellData` with defaults (`colspan ?? 1`, `rowspan ?? 1`, `padding ?? 0`). `children` from `boxEngine.extractData`. No border fields — borders are managed by `TableBorderStore` on the parent `TableEngine`.
+- **`PageEngine.extractData`**: Returns `PageData` with `children` dynamically assembled from `childFrameEngines.map(e => e.extractData)`. Padding values use getter defaults (`?? 0`).
+- **`FrameEngine.extractData`**: Returns `FrameData` with all fields defaulted via getters (`position ?? 'static'`, `zIndex ?? 0`, `role ?? 'none'`, `borderTopWidth ?? 0`, `borderStyle ?? DEFAULT_BORDER_STYLE`, `priority ?? 0`, `backgroundOpacity ?? 1`, `lock ?? false`, etc.). `children` dynamically assembled from `childEngines.map(e => e.extractData)`.
+- **`TextFrameEngine.extractData`**: Returns `TextFrameData` assembled from the engine's actual internal state — **not** the merged `effectiveParagraphStyle`/`effectiveTextStyle`. `paragraphStyle`/`textStyle` iterate over the injected `_paragraphStyle`/`_textStyle` objects only (주입값 only, excludes inherited and default values), returning `undefined` when the injected object is empty. `column`/`gap` are the adjusted `_columnWidths`/`_gaps` (in table cells, parent `gridCalculator` values; outside, injected values). `textWrapMode ?? 'frame'`, `zIndex ?? 0`. No caching — a fresh `TextFrameData` object is built on every access.
+- **`ImageEngine.extractData`**: Returns `ImageData` with defaults (`dpi ?? DEFAULT_IMAGE_DPI`, `textWrapMode ?? 'contour'`, `objectFit ?? 'cover'`, `zIndex ?? 0`). `x`/`y`/`width`/`height` are derived from `displayRect` (mode-based single source), not from injected data.
+- **`TableEngine.extractData`**: Returns `TableData` with `children` assembled from `rowEngines` → `cellEngines` → `frameEngine.extractData`. `borders` from `borderStore.toTableBorders()`.
+- **`TableCellEngine.extractData`**: Returns `TableCellData` with defaults (`colspan ?? 1`, `rowspan ?? 1`, `padding ?? 0`). `children` from `frameEngine.extractData`. No border fields — borders are managed by `TableBorderStore` on the parent `TableEngine`.
 - **`TableBorderStore` — 테이블 면 기반 보더 관리**: 테이블 보더는 셀이 아닌 테이블이 면(face) 단위로 관리. `TableBorderStore`가 `hFaces[line][col]` (수평, `(rowCount+1) × colCount`) / `vFaces[row][line]` (수직, `rowCount × (colCount+1)`) 배열을 보유. 셀의 border getter/setter는 부모 테이블 스토어에 위임. `setCellBorder(cellEngine, side, face)` / `getCellBorder(cellEngine, side)` / `resetCellBorder(cellEngine, side)`. Last-write-wins. 병합 셀 getter는 여러 면 조회 시 값이 섞여 있으면 `undefined`. 보더 위치: 내부는 셀 경계 중심(`y/x - width/2`), 외곽 상단/좌측은 안쪽으로만(`y/x`), 외곽 하단/우측은 안쪽으로만(`y/x - width`). `BorderSegment.lineIndex`로 외곽 판정.
 
 ### `findEngineById()` — Engine Tree Search
 
-- **`PageEngine.findEngineById(id)`**: Recursively searches the entire engine tree (BoxEngine, ParagraphEngine, ImageEngine, TableEngine). Traverses nested boxes and table cell boxes.
-- **`BoxEngine.findEngineById(id)`**: Searches self + child engines + nested child boxes + table cell boxes.
-- **`TableCellEngine.findEngineById(id)`**: Delegates to `boxEngine.findEngineById()`.
-- **`TableCellEngine.findBoxEngineById(id)`**: Returns `this._boxEngine` if `this._boxEngine.data.id === id` (the cell's own boxEngine, not a child). `BoxEngine.findBoxEngineById` searches `childEngines` only, so it cannot find the cell's boxEngine itself — `LayoutBoxElement._findParentEngine()` returns the `TableCellEngine` (not its `boxEngine`) to ensure the correct lookup.
-- Existing `findBoxEngineById(id)` (BoxEngine-only search) is retained for `BoxEngineParent` interface compatibility.
+- **`PageEngine.findEngineById(id)`**: Recursively searches the entire engine tree (FrameEngine, TextFrameEngine, ImageEngine, TableEngine). Traverses nested framees and table cell framees.
+- **`FrameEngine.findEngineById(id)`**: Searches self + child engines + nested child framees + table cell framees.
+- **`TableCellEngine.findEngineById(id)`**: Delegates to `frameEngine.findEngineById()`.
+- **`TableCellEngine.findFrameEngineById(id)`**: Returns `this._frameEngine` if `this._frameEngine.data.id === id` (the cell's own frameEngine, not a child). `FrameEngine.findFrameEngineById` searches `childEngines` only, so it cannot find the cell's frameEngine itself — `LayoutFrameElement._findParentEngine()` returns the `TableCellEngine` (not its `frameEngine`) to ensure the correct lookup.
+- Existing `findFrameEngineById(id)` (FrameEngine-only search) is retained for `FrameEngineParent` interface compatibility.
 
 ### ID Auto-Generation
 
-- **DOM `data` setter**: All DOM elements (`document`, `box`, `paragraph`, `image`, `table`, `tr`, `td`) auto-generate `id` via `genUUID()` in the `data` setter when `data.id` is `undefined`. This ensures id is assigned immediately upon data injection, before `engine.layout()`.
+- **DOM `data` setter**: All DOM elements (`document`, `frame`, `textFrame`, `image`, `table`, `tr`, `td`) auto-generate `id` via `genUUID()` in the `data` setter when `data.id` is `undefined`. This ensures id is assigned immediately upon data injection, before `engine.layout()`.
 - **`connectedCallback`**: `genUUID()` is NOT called in any element's `connectedCallback`. ID generation is exclusively handled by `data` setter (for DOM) or engine (for Node.js standalone).
-- **Engine fallback**: `_buildBoxEngine`, `_buildParagraphEngine`, `_buildImageEngine`, `_buildTableEngine` still auto-generate `id` via `generateEngineId()` when `data.id` is `undefined`, for Node.js standalone usage without DOM.
-- **`_syncEngineIdsToDom()`**: After `engine.layout()`, engine-generated IDs are written back to DOM elements recursively (`_syncEngineIdsToDomRecursive`). This covers nested boxes, paragraphs, images, and tables.
-- **Ownership rule (single source)**: All reuse decisions keyed by `id` — the DOM `data` setter reconcile (`existingById`), `findBoxEngineById`, `prevCellBoxEnginesById` stash — must use the **engine-owned** id. When the DOM `genUUID()` and the engine `generateEngineId()` would diverge (id-less input), the engine-assigned id wins and is written back to DOM by `_syncEngineIdsToDom`; DOM `genUUID()` only exists so that the DOM element has a stable key *before* the first `engine.layout()` (engine needs a context: parent GC, resources). Never re-generate ids from DOM state on top of engine-assigned ones — that breaks the reconcile and `prevCellBoxEnginesById` reuse.
+- **Engine fallback**: `_buildFrameEngine`, `_buildTextFrameEngine`, `_buildImageEngine`, `_buildTableEngine` still auto-generate `id` via `generateEngineId()` when `data.id` is `undefined`, for Node.js standalone usage without DOM.
+- **`_syncEngineIdsToDom()`**: After `engine.layout()`, engine-generated IDs are written back to DOM elements recursively (`_syncEngineIdsToDomRecursive`). This covers nested framees, textFrames, images, and tables.
+- **Ownership rule (single source)**: All reuse decisions keyed by `id` — the DOM `data` setter reconcile (`existingById`), `findFrameEngineById`, `prevCellFrameEnginesById` stash — must use the **engine-owned** id. When the DOM `genUUID()` and the engine `generateEngineId()` would diverge (id-less input), the engine-assigned id wins and is written back to DOM by `_syncEngineIdsToDom`; DOM `genUUID()` only exists so that the DOM element has a stable key *before* the first `engine.layout()` (engine needs a context: parent GC, resources). Never re-generate ids from DOM state on top of engine-assigned ones — that breaks the reconcile and `prevCellFrameEnginesById` reuse.
 
 ### `_syncEngineIdsToDom()` — Engine ID Write-Back
 
 - Called after `engine.layout()` in `document._layoutStructure()`.
-- **ID-based matching** (not positional): each engine box is matched to the DOM box with the same id. Parked pages (DOM virtualization) have no DOM element and are skipped; engine-generated ids for id-less DOM boxes are written back via positional fallback among id-less boxes only.
-- Recursive: `_syncEngineIdsToDomRecursive(engineBox, domBox)` traverses child engines and matches by `localName` (not `instanceof`, to avoid circular import issues).
-- Matches `x-layout-box`, `x-layout-paragraph`, `x-layout-image`, `x-layout-table` by `localName` string comparison.
+- **ID-based matching** (not positional): each engine frame is matched to the DOM frame with the same id. Parked pages (DOM virtualization) have no DOM element and are skipped; engine-generated ids for id-less DOM framees are written back via positional fallback among id-less framees only.
+- Recursive: `_syncEngineIdsToDomRecursive(engineFrame, domFrame)` traverses child engines and matches by `localName` (not `instanceof`, to avoid circular import issues).
+- Matches `x-layout-frame`, `x-layout-text-frame`, `x-layout-image`, `x-layout-table` by `localName` string comparison.
 
 ### `disconnectedCallback` — No Engine Splice
 
-- **`disconnectedCallback` must NOT splice the element's engine from the parent's `childEngines`/`childBoxEngines`.**
-- Reason: `data` setter's ID-keyed reconcile uses `appendChild` to reorder existing children. `appendChild` fires `disconnectedCallback` → `connectedCallback` within the same parent. Splicing the engine during this transient disconnect causes `_buildTree`'s `findBoxEngineById` to miss the existing engine and create a new one, losing engine state (rgbaData, _layoutCache, etc.).
+- **`disconnectedCallback` must NOT splice the element's engine from the parent's `childEngines`/`childFrameEngines`.**
+- Reason: `data` setter's ID-keyed reconcile uses `appendChild` to reorder existing children. `appendChild` fires `disconnectedCallback` → `connectedCallback` within the same parent. Splicing the engine during this transient disconnect causes `_buildTree`'s `findFrameEngineById` to miss the existing engine and create a new one, losing engine state (rgbaData, _layoutCache, etc.).
 - `PageEngine._buildTree()` rebuilds the entire engine tree on every `layout()` call, so manual splice is redundant.
-- Applied to: `LayoutBoxElement`, `LayoutParagraphElement`, `LayoutImageElement`.
+- Applied to: `LayoutFrameElement`, `LayoutTextFrameElement`, `LayoutImageElement`.
 
 ### `disconnectedCallback` — Image Cache Preservation
 
 - **`LayoutImageElement.disconnectedCallback` must NOT call `_clearImageCache()`.**
 - During `data` setter reconcile, `appendChild` triggers `disconnectedCallback`. Clearing the cache forces async re-loading (`await _resolveUrl + await _loadImage`), causing image flicker.
 - Image cache is invalidated only on URL change (`data`/`url` setter) or explicit `_clearImageCache()` call.
-- **Engine `rgbaData` survives DOM load failures** — overlap truth is owned by the engine, not the DOM canvas. `_clearImageCache()` clears only DOM display caches (resolved URL, HTMLImageElement, loading promise). Engine `rgbaData` is nulled **only on real URL change** (`data`/`url` setter) and re-fed by `_feedRgbaToEngine` on successful load. A DOM load failure (`image-load-failed` / loader null) keeps the previous `rgbaData` alive: print/export render from engine pixels regardless of the DOM failure, so overlap avoidance must remain consistent with the engine — failed renders re-notify overlap paragraphs (`_notifyOverlapParagraphs()`) rather than wiping the engine's pixel truth.
+- **Engine `rgbaData` survives DOM load failures** — overlap truth is owned by the engine, not the DOM canvas. `_clearImageCache()` clears only DOM display caches (resolved URL, HTMLImageElement, loading promise). Engine `rgbaData` is nulled **only on real URL change** (`data`/`url` setter) and re-fed by `_feedRgbaToEngine` on successful load. A DOM load failure (`image-load-failed` / loader null) keeps the previous `rgbaData` alive: print/export render from engine pixels regardless of the DOM failure, so overlap avoidance must remain consistent with the engine — failed renders re-notify overlap textFrames (`_notifyOverlapTextFrames()`) rather than wiping the engine's pixel truth.
 
 ### `disconnectedCallback` — Cursor/Selection Preservation
 
-- **`LayoutParagraphElement.disconnectedCallback` saves cursor offset and selection** via `_savedCursorOffset` / `_savedSelection` before destroying `_editController`.
+- **`LayoutTextFrameElement.disconnectedCallback` saves cursor offset and selection** via `_savedCursorOffset` / `_savedSelection` before destroying `_editController`.
 - **`connectedCallback` restores them** when recreating `_editController`, then clears the saved values.
 - On restore, `connectedCallback` also calls `scheduleRender()` so the coordinate mapper rebuilds via `postRender` (otherwise the restored cursor stays misplaced until the next render — required for virtualization remount; coalesced by the `_renderScheduled` guard in reconcile flows).
 - This prevents cursor jump during `data` setter reconcile.
 
 ### DOM Virtualization — Parked Pages
 
-- `LayoutPageElement.parkPage(id)` detaches a top-level page box, leaving a `PARKED_PAGE_ATTR` (`data-parked-page`) placeholder div at its DOM index, and stores `{ element, data }` in `_parkedPages`. `unparkPage(id)` restores via `replaceWith` (position-preserving). Shared contract constant lives in `src/constants/defaults.ts`.
-- **Engine keeps parked pages**: `document._layoutStructure()` builds `childrenData` via `_collectChildrenData()` — mounted boxes contribute `_rawData()` in DOM order, placeholders contribute the stored snapshot at their index. With zero parked pages this is byte-identical to `items.map(e => e._rawData())`. Never revert to items-only assembly — parked pages would drop from the engine tree (threads, printPostData, overlay refresh) on the next document layout.
+- `LayoutPageElement.parkPage(id)` detaches a top-level page frame, leaving a `PARKED_PAGE_ATTR` (`data-parked-page`) placeholder div at its DOM index, and stores `{ element, data }` in `_parkedPages`. `unparkPage(id)` restores via `replaceWith` (position-preserving). Shared contract constant lives in `src/constants/defaults.ts`.
+- **Engine keeps parked pages**: `document._layoutStructure()` builds `childrenData` via `_collectChildrenData()` — mounted framees contribute `_rawData()` in DOM order, placeholders contribute the stored snapshot at their index. With zero parked pages this is byte-identical to `items.map(e => e._rawData())`. Never revert to items-only assembly — parked pages would drop from the engine tree (stories, printPostData, overlay refresh) on the next document layout.
 - **`data` setter never resurrects parked pages**: the creation branch skips parked ids (refreshing the stored snapshot + detached element props instead) and drops parked entries missing from the new `children`. `removeChildData(id)` also clears the parked entry + placeholder.
-- **Detach sweep**: `box.disconnectedCallback` calls `EditManager._unregisterLayoutSubtree(this)` after `_unregisterLayout(this)` — batch-removes descendant layout selections (single dispatch) and ends image edit mode when the focused image is inside the detached subtree. Text focus is handled by paragraph controller `destroy()` → `_unregister()`. Fast-path no-op when nothing is active (reconcile churn safe).
+- **Detach sweep**: `frame.disconnectedCallback` calls `EditManager._unregisterLayoutSubtree(this)` after `_unregisterLayout(this)` — batch-removes descendant layout selections (single dispatch) and ends image edit mode when the focused image is inside the detached subtree. Text focus is handled by textFrame controller `destroy()` → `_unregister()`. Fast-path no-op when nothing is active (reconcile churn safe).
 - Mount orchestration: `PageMountManager` (`src/utils/page-mount-manager.ts`) — IntersectionObserver + index-window (±N pages), 2px hysteresis band (`rootMargin`, scale-independent) + direct apply per IO batch (rAF 등 프레임 생산 의존 매커니즘 미사용 — 정적 페이지에서 프레임이 생산되지 않아 apply가 starve될 수 있음; IO 배치마다 직접 적용하되 `changed` 가드로 반복 DOM surgery 방지). Unmount measures footprint as fractional layout px (`getBoundingClientRect / scale`, `scale` option defaulting to 1 — integer `offsetWidth` rounding pushes neighbors across boundaries). Host must `pin()` the focused page and call `refresh()` after out-of-band structural changes.
 - Detail design + audit record: `docs/PERFORMANCE.md` § 11.
 
 ### `HOST_STYLE_ID` — Style Element Identification
 
-- All layout elements (`box`, `column`, `table`, `td`, `tr`, `paragraph`) use `HOST_STYLE_ID = '__layout_host_style__'` to identify their own `<style>` element in shadow DOM.
+- All layout elements (`frame`, `column`, `table`, `td`, `tr`, `textFrame`) use `HOST_STYLE_ID = '__layout_host_style__'` to identify their own `<style>` element in shadow DOM.
 - `_applyStyle()` queries `style#${HOST_STYLE_ID}` instead of bare `querySelector('style')`.
 - Reason: AI processing overlay adds its own `<style>` element (`OVERLAY_STYLE_ID`). Without ID-based query, `_applyStyle()` could pick up the AI overlay style and overwrite it, losing `:host` rules.
 - `removeAiProcessingOverlay()` also removes its own style element (`OVERLAY_STYLE_ID`) to prevent accumulation across disconnect/reconnect cycles.
 
-### `ParagraphEngine.updateOverlayContext()` — Cache-Preserving Overlay Update
+### `TextFrameEngine.updateOverlayContext()` — Cache-Preserving Overlay Update
 
 - `updateOverlayContext(overlayEngines, parentAbsRect, inheritStyle)` updates overlay context while preserving `_layoutCache`.
 - Use this instead of `data` setter (which calls `resetIncrementalState()` → `_layoutCache = null`) when only overlay positions changed.
 - `_computeLayoutInputHash()` includes overlay positions, so if positions are unchanged, `layoutText()` returns cached result in O(1).
-- Used in: `LayoutParagraphElement.render()` else branch, `PageEngine._refreshParagraphOverlays()`.
+- Used in: `LayoutTextFrameElement.render()` else branch, `PageEngine._refreshTextFrameOverlays()`.
 
-### `PageEngine._refreshParagraphOverlays()` — Overlay Refresh
+### `PageEngine._refreshTextFrameOverlays()` — Overlay Refresh
 
-- Called after `_buildTree()`. Updates all paragraph overlay contexts.
+- Called after `_buildTree()`. Updates all textFrame overlay contexts.
 - Uses `updateOverlayContext()` (not `data` setter) to preserve `_layoutCache`.
-- **Traverses `TableEngine` children**: `rowEngines` → `cellEngines` → `cellEngine.boxEngine` → recursive `_refreshParagraphOverlays([cellBox])`. TableEngine is not in `BoxEngine.childBoxEngines`, so explicit traversal is required.
-- **No `overlayEngines.length > 0` guard**: All paragraphs are refreshed, including those with zero overlays. This ensures paragraphs that previously had overlays but no longer do are updated (stale overlayEngines cleared).
+- **Traverses `TableEngine` children**: `rowEngines` → `cellEngines` → `cellEngine.frameEngine` → recursive `_refreshTextFrameOverlays([cellFrame])`. TableEngine is not in `FrameEngine.childFrameEngines`, so explicit traversal is required.
+- **No `overlayEngines.length > 0` guard**: All textFrames are refreshed, including those with zero overlays. This ensures textFrames that previously had overlays but no longer do are updated (stale overlayEngines cleared).
 
-### `PageEngine._buildParagraphEngine()` — No `layoutText()`
+### `PageEngine._buildTextFrameEngine()` — No `layoutText()`
 
-- `_buildParagraphEngine` does NOT call `layoutText()`. It only calls `layoutStructure()`.
-- `layoutText()` is executed once in `_refreshParagraphOverlays()`.
-- Reason: Previously `_buildParagraphEngine` called `layoutText()`, then `_refreshParagraphOverlays` called `data` setter → `resetIncrementalState()` → `_layoutCache = null`, discarding the first `layoutText()` result. Now there is a single `layoutText()` execution.
+- `_buildTextFrameEngine` does NOT call `layoutText()`. It only calls `layoutStructure()`.
+- `layoutText()` is executed once in `_refreshTextFrameOverlays()`.
+- Reason: Previously `_buildTextFrameEngine` called `layoutText()`, then `_refreshTextFrameOverlays` called `data` setter → `resetIncrementalState()` → `_layoutCache = null`, discarding the first `layoutText()` result. Now there is a single `layoutText()` execution.
 
-### `ParagraphEngine.data` setter — Table Cell column/gap Adjustment (Engine-First)
+### `TextFrameEngine.data` setter — Table Cell column/gap Adjustment (Engine-First)
 
-- The `data` setter checks `options.parentBox?.parent.isTableCellEngine` and, if true, uses `parentBox.gridCalculator.columnWidth`/`gaps` instead of `options.column`/`options.gap`.
-- This ensures table cell paragraphs use the cell's actual width (from `TableEngine.layout()`) regardless of any explicit `column`/`gap` stored in `ParagraphData`.
-- The adjustment happens entirely in the engine — DOM (`LayoutParagraphElement._layoutStructure`) passes `parentBox` via `ParagraphEngineData` and does not perform any cell-width adjustment itself.
+- The `data` setter checks `options.parentFrame?.parent.isTableCellEngine` and, if true, uses `parentFrame.gridCalculator.columnWidth`/`gaps` instead of `options.column`/`options.gap`.
+- This ensures table cell textFrames use the cell's actual width (from `TableEngine.layout()`) regardless of any explicit `column`/`gap` stored in `TextFrameData`.
+- The adjustment happens entirely in the engine — DOM (`LayoutTextFrameElement._layoutStructure`) passes `parentFrame` via `TextFrameEngineData` and does not perform any cell-width adjustment itself.
 - `extractData` returns the adjusted `_columnWidths`/`_gaps`, so `page.data` round-trips preserve the cell-width-corrected values.
-- `TableCellEngine` exposes `readonly isTableCellEngine = true` as a duck-type identifier (used instead of `instanceof` to avoid a circular import between `paragraph-engine.ts` and `table-engine.ts`).
+- `TableCellEngine` exposes `readonly isTableCellEngine = true` as a duck-type identifier (used instead of `instanceof` to avoid a circular import between `text-frame-engine.ts` and `table-engine.ts`).
 
-### `TableEngine.buildCellBoxEngines()` — Post-Layout Cell Box Engine Rebuild
+### `TableEngine.buildCellFrameEngines()` — Post-Layout Cell Frame Engine Rebuild
 
-- `TableEngine.layout()` rebuilds `_rowEngines` and `TableCellEngine` instances but does **not** rebuild cell box engines (`TableCellEngine.boxEngine`). Cell box engines are only created inside `BoxEngine._buildTableEngine()`, which is called during the parent `BoxEngine.layout()`.
-- After table structure edits (merge/split/insert/delete via `TableStructureEditor`), `TableElement._layoutStructure()` calls `engine.layout()` but the parent `BoxEngine.layout()` is never called, so `boxEngine` stays `null` for cells where `prevBoxEngines` label-based restoration fails.
-- `TableCellEngine.extractData` returns `this._boxEngine ? [this._boxEngine.extractData] : []` — when `boxEngine` is null, `children` is an empty array, losing cell content data.
-- `TableEngine.buildCellBoxEngines(parentBox, ctx)` iterates `gridResolution.placements`, finds matching `TableCellEngine`, and calls `parentBox.buildCellBoxEngine(cellData, cellEngine, ctx)` for each cell to rebuild its `boxEngine`. Reuse chain: (1) `cellEngine.findBoxEngineById(id)` (label restoration in `TableEngine.layout()`), (2) `ctx.prevCellBoxEnginesById` box-ID stash, then create new if both miss.
-- `BoxBuildContext.prevCellBoxEnginesById`: `Map<boxId, BoxEngine>` stash of previous cell box engines. `PageEngine._buildTree()` collects it recursively via `_collectPrevCellBoxEngines()` (including table cell boxes and nested boxes inside them). `TableElement._layoutStructure()` builds it via `TableEngine.collectPrevCellBoxEngines()`. `buildCellBoxEngine` deletes a map entry when consumed, preventing double reuse. This preserves paragraph `_layoutCache` and image `rgbaData` across label shifts (row/col delete, merge/split).
-- `BoxEngine.buildCellBoxEngine(data, cellEngine, ctx)` is the public alias of `_buildCellBoxEngine`, exposing cell box engine construction for `TableEngine` to call after its own `layout()`.
-- `TableElement._layoutStructure()` calls `this._engine.buildCellBoxEngines(parentBoxEngine, ctx)` immediately after `this._engine.layout(...)`, with `ctx.prevCellBoxEnginesById` populated by `TableEngine.collectPrevCellBoxEngines()` (snapshot taken before `TableEngine.layout()` rebuilds cell engines), ensuring `extractData` always returns complete cell content after structure edits without losing engine state.
+- `TableEngine.layout()` rebuilds `_rowEngines` and `TableCellEngine` instances but does **not** rebuild cell frame engines (`TableCellEngine.frameEngine`). Cell frame engines are only created inside `FrameEngine._buildTableEngine()`, which is called during the parent `FrameEngine.layout()`.
+- After table structure edits (merge/split/insert/delete via `TableStructureEditor`), `TableElement._layoutStructure()` calls `engine.layout()` but the parent `FrameEngine.layout()` is never called, so `frameEngine` stays `null` for cells where `prevFrameEngines` label-based restoration fails.
+- `TableCellEngine.extractData` returns `this._frameEngine ? [this._frameEngine.extractData] : []` — when `frameEngine` is null, `children` is an empty array, losing cell content data.
+- `TableEngine.buildCellFrameEngines(parentFrame, ctx)` iterates `gridResolution.placements`, finds matching `TableCellEngine`, and calls `parentFrame.buildCellFrameEngine(cellData, cellEngine, ctx)` for each cell to rebuild its `frameEngine`. Reuse chain: (1) `cellEngine.findFrameEngineById(id)` (label restoration in `TableEngine.layout()`), (2) `ctx.prevCellFrameEnginesById` frame-ID stash, then create new if both miss.
+- `FrameBuildContext.prevCellFrameEnginesById`: `Map<frameId, FrameEngine>` stash of previous cell frame engines. `PageEngine._buildTree()` collects it recursively via `_collectPrevCellFrameEngines()` (including table cell framees and nested framees inside them). `TableElement._layoutStructure()` builds it via `TableEngine.collectPrevCellFrameEngines()`. `buildCellFrameEngine` deletes a map entry when consumed, preventing double reuse. This preserves textFrame `_layoutCache` and image `rgbaData` across label shifts (row/col delete, merge/split).
+- `FrameEngine.buildCellFrameEngine(data, cellEngine, ctx)` is the public alias of `_buildCellFrameEngine`, exposing cell frame engine construction for `TableEngine` to call after its own `layout()`.
+- `TableElement._layoutStructure()` calls `this._engine.buildCellFrameEngines(parentFrameEngine, ctx)` immediately after `this._engine.layout(...)`, with `ctx.prevCellFrameEnginesById` populated by `TableEngine.collectPrevCellFrameEngines()` (snapshot taken before `TableEngine.layout()` rebuilds cell engines), ensuring `extractData` always returns complete cell content after structure edits without losing engine state.
 
-### `PageEngine._buildBoxEngine()` — GC Reuse
+### `PageEngine._buildFrameEngine()` — GC Reuse
 
-- `_buildBoxEngine` checks if the existing `GridCalculatorEngine` has the same parameters via `_gcParamsEqual()`. If equal, the GC instance is reused (skipping `_calcColumnGridCoords`).
-- Compared fields: `width`, `height`, `paddingTop/Right/Bottom/Left`, `columns`, `gap` (via `valueEqual`), `paragraphStyle` (reference equality), `textStyle` (reference equality), `isBox`.
+- `_buildFrameEngine` checks if the existing `GridCalculatorEngine` has the same parameters via `_gcParamsEqual()`. If equal, the GC instance is reused (skipping `_calcColumnGridCoords`).
+- Compared fields: `width`, `height`, `paddingTop/Right/Bottom/Left`, `columns`, `gap` (via `valueEqual`), `paragraphStyle` (reference equality), `textStyle` (reference equality), `isFrame`.
 - `paragraphStyle`/`textStyle` are from `this._data` (PageData), so they are stable references within a single `layout()` call.
 
 ### `appendChildData()` — Incremental Addition
 
-- `LayoutBoxElement.appendChildData(child)` and `LayoutPageElement.appendChildData(child)` use `_appendChildData(child)` + `requestRerenderAffectedParagraphs()` — NOT `this.data = {...}` round-trip.
+- `LayoutFrameElement.appendChildData(child)` and `LayoutPageElement.appendChildData(child)` use `_appendChildData(child)` + `requestRerenderAffectedTextFrames()` — NOT `this.data = {...}` round-trip.
 - The `data` setter round-trip reconciles ALL existing children (`.data = child` → each child's `layout()` + `render()`), causing O(N) redundant rendering for a single child addition.
-- Incremental path: O(1) — only the new child is created + rendered, then affected paragraphs re-render.
+- Incremental path: O(1) — only the new child is created + rendered, then affected textFrames re-render.
 - The `data` setter is still used for full-document restores (undo/redo, external data assignment) where ID-keyed reconciliation is needed.
 
 ### Diff-based `data` Setter (ID-keyed child reconciliation)
 
-- `LayoutPageElement` and `LayoutBoxElement` `data` setters reconcile children by `id`:
+- `LayoutPageElement` and `LayoutFrameElement` `data` setters reconcile children by `id`:
   0. Refresh own `GridCalculatorEngine` (`_layoutStructure()`) before any `appendChild` (children's `connectedCallback` reads `parentModel.columnCoords`).
   1. Build `Map<id, element>` from existing children.
   2. For each child: if `id` matches existing element of same tag type → reuse (`element.data = child`), else create new.
@@ -373,13 +373,13 @@ The engine layer is designed for future **canvas rendering** — it must remain 
 
 ### Other Constraints
 
-- **No `new` on models**: `GridCalculatorEngine.create()` and `ParagraphEngine.create()` are the only way to instantiate. Constructors are `private`.
+- **No `new` on models**: `GridCalculatorEngine.create()` and `TextFrameEngine.create()` are the only way to instantiate. Constructors are `private`.
 - **Shadow DOM**: Every element uses `attachShadow({ mode: "open" })`. Styles injected via `styleEl.sheet.insertRule()`.
-- **CSSOM invalidation on shadow DOM slot reassignment**: Observed empirically: when `appendChild(x-layout-paragraph)` is called on `x-layout-box`'s shadow DOM, column `cssRules.length` drops from 1→0 synchronously. No `deleteRule` call, no `styleEl.remove()`, and no `_applyStyle()` on the column causes this — it happens during the browser's internal slot re-evaluation. The exact Chromium internal mechanism is unconfirmed (would require browser source verification), but the observable trigger is `appendChild` of a slotted element into a parent shadow DOM. Two defenses: (1) `connectedCallback` clears `_cachedColStyleKey` so reconnecting columns always re-inject styles; (2) `renderText()` also checks `styleEl.sheet.cssRules.length === 0` as a safety net for CSSOM invalidation without reconnect.
+- **CSSOM invalidation on shadow DOM slot reassignment**: Observed empirically: when `appendChild(x-layout-text-frame)` is called on `x-layout-frame`'s shadow DOM, column `cssRules.length` drops from 1→0 synchronously. No `deleteRule` call, no `styleEl.remove()`, and no `_applyStyle()` on the column causes this — it happens during the browser's internal slot re-evaluation. The exact Chromium internal mechanism is unconfirmed (would require browser source verification), but the observable trigger is `appendChild` of a slotted element into a parent shadow DOM. Two defenses: (1) `connectedCallback` clears `_cachedColStyleKey` so reconnecting columns always re-inject styles; (2) `renderText()` also checks `styleEl.sheet.cssRules.length === 0` as a safety net for CSSOM invalidation without reconnect.
 - **Column `connectedCallback` cache clear**: `LayoutColumnElement.connectedCallback()` sets `this._cachedColStyleKey = ''` before calling `renderText()`. This ensures that when a column is reconnected to the DOM (e.g. during data setter reconciliation with `appendChild` reorder), the style cache is invalidated and styles are always re-injected.
-- **`<slot>` deduplication**: All layout elements with `<slot>` in `_applyStyle()` (`box`, `paragraph`, `table`, `tr`, `td`) guard against accumulation with `!this._shadowRoot.querySelector('slot')`. Without this guard, `needsInit = true` on repeated calls causes `<slot>` accumulation in the shadow DOM.
-- **Box `_labelEl` deduplication**: `LayoutBoxElement._applyStyle()` only creates `_labelEl` when it doesn't already exist (`!this._labelEl`). Without this guard, `needsInit = true` on repeated calls creates duplicate label elements.
-- **opentype.js char width**: `_charWidthMm()` uses `glyph.advanceWidth / unitsPerEm * fontSize`. `minWidthMm = spaceRatio * fontSize` floor (per-run `spaceRatio` override honored, paragraph effective fallback). **cmap 미등록 한글 음절 폴백**: `_charWidthMmFromFont`는 `charToGlyphIndex()`가 0(`.notdef`)을 반환하는 한글 완성형 음절(U+AC00~U+D7A3)의 폭을 기준 글자 `가`의 advanceWidth로 대체한다 (완성형 위주 폰트의 미등록 음절 `.notdef` 반각 폭으로 인한 글자 겹침 방지. `가` 글리프가 없으면 기존 `minWidthMm` 폴백 유지). 검증: `scripts/verify-hangul-glyph-fallback.mjs`. `genCharStyle()` sets `width`/`maxWidth` in mm (per-run `letterSpacing`/`widthRatio`/`spaceRatio`/`fontSize` overrides honored), inner span uses `scale: ${widthRatio * 0.88} 1` for 장평 (per-run `widthRatio` via `genCharInnerStyle(inlineStyle)`).
+- **`<slot>` deduplication**: All layout elements with `<slot>` in `_applyStyle()` (`frame`, `textFrame`, `table`, `tr`, `td`) guard against accumulation with `!this._shadowRoot.querySelector('slot')`. Without this guard, `needsInit = true` on repeated calls causes `<slot>` accumulation in the shadow DOM.
+- **Frame `_labelEl` deduplication**: `LayoutFrameElement._applyStyle()` only creates `_labelEl` when it doesn't already exist (`!this._labelEl`). Without this guard, `needsInit = true` on repeated calls creates duplicate label elements.
+- **opentype.js char width**: `_charWidthMm()` uses `glyph.advanceWidth / unitsPerEm * fontSize`. `minWidthMm = spaceRatio * fontSize` floor (per-run `spaceRatio` override honored, textFrame effective fallback). **cmap 미등록 한글 음절 폴백**: `_charWidthMmFromFont`는 `charToGlyphIndex()`가 0(`.notdef`)을 반환하는 한글 완성형 음절(U+AC00~U+D7A3)의 폭을 기준 글자 `가`의 advanceWidth로 대체한다 (완성형 위주 폰트의 미등록 음절 `.notdef` 반각 폭으로 인한 글자 겹침 방지. `가` 글리프가 없으면 기존 `minWidthMm` 폴백 유지). 검증: `scripts/verify-hangul-glyph-fallback.mjs`. `genCharStyle()` sets `width`/`maxWidth` in mm (per-run `letterSpacing`/`widthRatio`/`spaceRatio`/`fontSize` overrides honored), inner span uses `scale: ${widthRatio * 0.88} 1` for 장평 (per-run `widthRatio` via `genCharInnerStyle(inlineStyle)`).
 - **Infinite loop guard**: `_layoutTextIntoColumns()` force-places characters wider than any part width into the first part.
 - **`getFontFamily()` is dynamic**: Returns matching `FontFace.family` from registered fonts, not hardcoded.
 - **No tests exist**: No test infrastructure. Verify with `npm run build` and `npm run dev`.
@@ -387,18 +387,18 @@ The engine layer is designed for future **canvas rendering** — it must remain 
 - **TypeScript 7 RC**: `noEmit: true` — `tsc` is type-check only, Vite handles compilation.
 - **Key-based span rendering**: `renderText()` uses `data-source-offset` as diff key. `data-offset` (rendered position) coexists for `EditCoordinateMapper`.
 - **Optimistic spans**: `data-temporary="true"` spans stripped at start of every `renderText()`.
-- **Edited text flows through `model.textContent`**: `paragraph.data.content` getter and `_layoutStructure()` use `this._model?.textContent ?? this._sourceContent`.
-- **`paragraph.data` setter triggers `scheduleRender()`**: `layout()` + `_perfStructureChanged = true` + `scheduleRender()`.
-- **Box `_rebuildingChildren` flag**: Direct DOM `appendChild`/`remove` on a box does NOT sync the engine — the flag-based guard alone (with `_pendingData` cache) suppresses double layout/render during `data` setter reconcile. External code must use `appendChildData()`/`removeChildData()`, never raw DOM `appendChild`, or the engine tree diverges. See `docs/PERFORMANCE.md` §3.4.
-- **`contentElement` getter**: Recursively follows `contentType` path to return deepest non-box child. Used by `computeOverlapSizeMm` for safe `overlapPadding`/`canvas`/mm coordinate access in nested box structures.
-- **Reparent mode**: `layoutEditMode = { type: 'reparent' }`. `_tryReparent` extracts `box.data`, converts coordinates, clamps via `clampStaticToContainer`/`clampAbsoluteToContainer`, sets zIndex to new container's max + 1, calls `newContainer.appendChildData()`.
+- **Edited text flows through `model.textContent`**: `textFrame.data.content` getter and `_layoutStructure()` use `this._model?.textContent ?? this._sourceContent`.
+- **`textFrame.data` setter triggers `scheduleRender()`**: `layout()` + `_perfStructureChanged = true` + `scheduleRender()`.
+- **Frame `_rebuildingChildren` flag**: Direct DOM `appendChild`/`remove` on a frame does NOT sync the engine — the flag-based guard alone (with `_pendingData` cache) suppresses double layout/render during `data` setter reconcile. External code must use `appendChildData()`/`removeChildData()`, never raw DOM `appendChild`, or the engine tree diverges. See `docs/PERFORMANCE.md` §3.4.
+- **`contentElement` getter**: Recursively follows `contentType` path to return deepest non-frame child. Used by `computeOverlapSizeMm` for safe `textWrapOffset`/`canvas`/mm coordinate access in nested frame structures.
+- **Reparent mode**: `layoutEditMode = { type: 'reparent' }`. `_tryReparent` extracts `frame.data`, converts coordinates, clamps via `clampStaticToContainer`/`clampAbsoluteToContainer`, sets zIndex to new container's max + 1, calls `newContainer.appendChildData()`.
 - **Container clamp**: `clampStaticToContainer`/`clampAbsoluteToContainer` applied in reparent, insert, and placegun.
 - **Tab key interception**: `LayoutPageElement._onWindowKeyDown` at `window` capture phase calls `editManager.navigateByTab(shiftKey)`. Returns early if `activeElement` is input/textarea/button/select.
-- **LRU char width cache**: `ParagraphEngine._charWidthCache` (capacity 5000), key: `${char}|${fontName}|${fontSize}`.
-- **LRU char outer style cache**: `ParagraphEngine._charOuterStyleCache` (capacity 5000), key: `${char}|${widthRatio}|${letterSpacing}|${spaceRatio}|${fontSize}|${lineMaxFontSize}|${fontName}` — per-run inline values when overridden.
-- **Skeleton layout cache**: `ParagraphEngine._layoutCache` — input-parameter hash. `resetIncrementalState()` clears it. `updateOverlayContext()` preserves it.
+- **LRU char width cache**: `TextFrameEngine._charWidthCache` (capacity 5000), key: `${char}|${fontName}|${fontSize}`.
+- **LRU char outer style cache**: `TextFrameEngine._charOuterStyleCache` (capacity 5000), key: `${char}|${widthRatio}|${letterSpacing}|${spaceRatio}|${fontSize}|${lineMaxFontSize}|${fontName}` — per-run inline values when overridden.
+- **Skeleton layout cache**: `TextFrameEngine._layoutCache` — input-parameter hash. `resetIncrementalState()` clears it. `updateOverlayContext()` preserves it.
 - **queueMicrotask batch rendering**: `scheduleRender()` coalesces multiple `render()` calls. `flushRender()` cancels and runs immediately.
-- **Box resize rules**: Minimum size (static: 1단×1라인, absolute: 5mm×5mm). Child-content-based blocking via `_computeChildMinRightMm()`/`_computeChildMinBottomMm()`. Multi-select resize propagates delta.
+- **Frame resize rules**: Minimum size (static: 1단×1라인, absolute: 5mm×5mm). Child-content-based blocking via `_computeChildMinRightMm()`/`_computeChildMinBottomMm()`. Multi-select resize propagates delta.
 
 ## Directory Structure
 
@@ -410,12 +410,12 @@ src/
       selection.element.ts   # <x-layout-selection>
       index.ts
     layout/
-      box.element.ts
+      frame.element.ts
       column.element.ts
       page.element.ts
       guide-column.element.ts
       image.element.ts
-      paragraph.element.ts
+      text-frame.element.ts
       table.element.ts
       tr.element.ts
       td.element.ts
@@ -430,9 +430,9 @@ src/
     image-decoder.ts
     object-fit-engine.ts
     overlap-engine.ts
-    box-engine.ts
+    frame-engine.ts
     table-engine.ts
-    paragraph-engine.ts
+    text-frame-engine.ts
     page-engine.ts
     font-loader-engine.ts
     color-registry-engine.ts
@@ -454,7 +454,7 @@ src/
     font-loader.ts
     index.ts
   types/
-    layout/                  # PageData, BoxData, ParagraphData, ImageData, etc.
+    layout/                  # PageData, FrameData, TextFrameData, ImageData, etc.
     style/                   # TextStyle, ParagraphStyle, InheritStyle, etc.
     print/                   # PrintPostData
     edit/                    # CursorPosition, SelectionRange, InsertMode, etc.
@@ -463,7 +463,7 @@ src/
   utils/                     # genUUID, ai-processing-overlay, valueEqual, LRU, containment clamp
   examples/                  # exampleData (demo content for dev)
   react/                     # React wrapper layer (separate ESM build)
-    components/              # LayoutPage, LayoutBox, LayoutParagraph, LayoutImage, LayoutTable, etc.
+    components/              # LayoutPage, LayoutFrame, LayoutTextFrame, LayoutImage, LayoutTable, etc.
     hooks/                   # useEditableText, useEditManager, useLayoutElement
     context.tsx
     index.ts
@@ -488,5 +488,5 @@ examples/
 
 ```ts
 import { LayoutPageElement } from 'layout-element';
-import { LayoutPage, LayoutBox, LayoutParagraph, LayoutImage, useEditableText } from 'layout-element/react';
+import { LayoutPage, LayoutFrame, LayoutTextFrame, LayoutImage, useEditableText } from 'layout-element/react';
 ```

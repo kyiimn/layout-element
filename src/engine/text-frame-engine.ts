@@ -2,12 +2,12 @@
  * Node.js 호환 문단 레이아웃/텍스트 래핑 엔진.
  *
  * 기존 `TextLayoutEngine`에서 DOM 의존성을 제거한 순수 계산 버전.
- * - `LayoutParagraphElement` 참조 대신 `ParagraphEngineData` 순수 데이터
+ * - `LayoutTextFrameElement` 참조 대신 `TextFrameEngineData` 순수 데이터
  * - `FontLoader.getInstance()` 대신 주입된 `FontLoaderEngine`
- * - `getOverlapSizeMm()` 대신 `./overlap-engine`의 `computeOverlapSizeMm()`
+ * - `getTextWrapSizeMm()` 대신 `./overlap-engine`의 `computeTextWrapSizeMm()`
  * - `GridCalculator.ppm` 대신 `EngineResources.ppm`
  *
- * @file src/engine/paragraph-engine.ts
+ * @file src/engine/text-frame-engine.ts
  */
 
 import {
@@ -48,11 +48,11 @@ import {
   TextPartData,
   TextLineData,
   TextDecorationRect,
-  OverlapParts,
-  ParagraphData,
+  TextWrapParts,
+  TextFrameData,
   PrintPostData,
 } from "@/types";
-import type { BoxEngine } from "./box-engine";
+import type { FrameEngine } from "./frame-engine";
 import type { AbsTransform } from "./affine-transform";
 import { transformShallowEqual } from "./affine-transform";
 import {
@@ -62,7 +62,7 @@ import {
   CursorPosition,
   EngineResources,
   MmRect,
-  ParagraphOverlapMode,
+  TextFrameWrapMode,
   ParsedFont,
   createDirtyError,
   createNoParentError,
@@ -70,15 +70,15 @@ import {
 import { _LRU } from "./lru-engine";
 import { inlineStyleEqual, countTrailingSpaces, computeStripRange, firstNonEmpty, styleShallowEqual } from "./paragraph-text-utils";
 import { applyHangingPass, hangingConfig, computeHangExtents } from "./paragraph-hanging";
-import { buildParagraphPrintPostData, sliceInlineContent } from "./paragraph-print";
-import { buildParagraphDrawList, type ParagraphDrawList } from "./paragraph-canvas";
+import { buildTextFramePrintPostData, sliceInlineContent } from "./paragraph-print";
+import { buildTextFrameDrawList, type TextFrameDrawList } from "./paragraph-canvas";
 import { _TEXT_DIGEST_BY_REF, _PLAIN_TEXT_BY_REF, _PARSED_CONTENTS_BY_REF, textContentSegs, computePrefixHashKey, overlayKeysFor } from "./paragraph-hash";
-import { computeFreeRegions, detectOverlapWithCache, overlayHashKey, FreeRegion } from "./paragraph-overlap";
+import { computeFreeRegions, detectTextWrapWithCache, overlayHashKey, FreeRegion } from "./paragraph-overlap";
 
-// 순수 헬퍼 재-export — 기존 소비처 import 경로(`@/engine/paragraph-engine`) 호환 유지
+// 순수 헬퍼 재-export — 기존 소비처 import 경로(`@/engine/text-frame-engine`) 호환 유지
 export { firstNonEmpty, inlineStyleEqual, countTrailingSpaces, computeStripRange };
 export { _LRU };
-export { buildParagraphPrintPostData, sliceInlineContent };
+export { buildTextFramePrintPostData, sliceInlineContent };
 
 /**
  * effective 스타일 병합 시 lineGap의 "주입/상속 생략"을 판정하기 위한
@@ -115,7 +115,7 @@ const DEFAULT_TEXT_STYLE: Required<TextStyle> = {
 };
 
 /** 엔진 생성 옵션. */
-export interface ParagraphEngineData {
+export interface TextFrameEngineData {
   id?: string;
   zIndex?: number;
   content: string | (string | TextInlineData)[];
@@ -124,19 +124,19 @@ export interface ParagraphEngineData {
   paragraphStyle: ParagraphStyle;
   textStyle: TextStyle;
   inheritStyle: InheritStyle;
-  overlayEngines: BoxEngine[];
+  overlayEngines: FrameEngine[];
   parentAbsRect: AbsRect;
   /**
-   * 소유 박스의 S(지면 절대)→P 아핀 변환 (docs/BOX_ROTATION.md §2.2).
+   * 소유 프레임의 S(지면 절대)→P 아핀 변환 (docs/FRAME_ROTATION.md §2.2).
    *
    * 문단의 모든 소비 좌표(parentAbsRect, char rect, 라인 rect)는 지면 절대이므로
-   * 소유 박스의 **승격된** absTransformS가 주입된다 — 박스-로컬 absTransform을
+   * 소유 프레임의 **승격된** absTransformS가 주입된다 — 프레임-로컬 absTransform을
    * 절대 좌표에 적용하면 조상 병진이 이중 적용된다 (리스크 #2 계열).
    * `undefined` = 조상에 회전 없음 — 경계 API는 항등으로 수렴 (byte-identical).
    */
   absTransform?: AbsTransform;
   resources: EngineResources;
-  parentBox?: BoxEngine;
+  parentFrame?: FrameEngine;
 }
 
 /**
@@ -170,7 +170,7 @@ const HANGUL_FALLBACK_REFERENCE_CHAR = "가";
 /**
  * 텍스트 래핑과 다중 컬럼 렌더링을 수행하는 엔진.
  *
- * `ParagraphEngineData`를 받아 텍스트를 래핑하여 `TextLineData[][]`(컬럼별 줄 데이터)로 변환한다.
+ * `TextFrameEngineData`를 받아 텍스트를 래핑하여 `TextLineData[][]`(컬럼별 줄 데이터)로 변환한다.
  * 정적 팩토리 메서드 `create()`로만 인스턴스를 생성한다.
  *
  * 주요 기능:
@@ -183,7 +183,7 @@ const HANGUL_FALLBACK_REFERENCE_CHAR = "가";
  * 1. `_initLayoutMetrics()` - fontSize, lineGap, lineHeight 초기화
  * 2. `layoutStructure()` - 컬럼 폭/ppm 계산, `layoutText()` - 텍스트 래핑 수행
  */
-export class ParagraphEngine {
+export class TextFrameEngine {
   private _id: string | undefined;
   private _zIndex: number | undefined;
   private _columnWidths: number[] = [];
@@ -270,7 +270,7 @@ export class ParagraphEngine {
   private _overflowContentFrom: number = -1;
 
   /** 스레딩: 이 문단이 문서 스레드에 등록된 프레임인지 여부. `updateThreadContext()`에서 설정. */
-  private _isThreadFrame: boolean = false;
+  private _isThreadtextFrame: boolean = false;
 
   /**
    * 스레딩: 이 프레임이 체인의 마지막(또는 story 소진 지점) 프레임인지.
@@ -306,7 +306,7 @@ export class ParagraphEngine {
    * 주입한다 (grep: textContent in-place 변이 없음).
    *
    * 핫 경로 O(1): `_lastDigestKey`/`_lastDigest`에 마지막 조회를 저장해
-   * 동일 참조 반복 조회(레이아웃 캐시 히트, ThreadEngine 스킵 판정)는
+   * 동일 참조 반복 조회(레이아웃 캐시 히트, StoryEngine 스킵 판정)는
    * 인스턴스 필드 2비교로 끝난다.
    */
   private static get _TEXT_DIGEST_BY_REF() { return _TEXT_DIGEST_BY_REF; }
@@ -346,13 +346,13 @@ export class ParagraphEngine {
 
   private _lineHeight: number = 0;
 
-  private _data: ParagraphEngineData;
+  private _data: TextFrameEngineData;
   private _resources: EngineResources;
 
-  private _overlapMode: ParagraphOverlapMode = "box";
+  private _textWrapMode: TextFrameWrapMode = "bounding-box";
 
   /** 성능 캐시: 오버랩 요소의 mm rect 캐시. 렌더링 사이클마다 한 번 구성 후 재사용한다. */
-  private _overlayRectsMm: Map<BoxEngine, MmRect> | null = null;
+  private _overlayRectsMm: Map<FrameEngine, MmRect> | null = null;
 
   /**
    * 라인 경계 walk 캐시 (A-9) — `_cursorLineWalk()`의 결과.
@@ -428,22 +428,22 @@ export class ParagraphEngine {
    */
   private _drawListCache: {
     hash: string;
-    drawList: ParagraphDrawList;
+    drawList: TextFrameDrawList;
   } | null = null;
 
   /**
    * 이 문단의 canvas 드로잉 명령 목록 (mm 단위 단일 소스).
    *
    * `_computeLayoutInputHash` 게이트 캐시 — 해시 불변이면 O(1) 재사용, 변화 시
-   * `buildParagraphDrawList`로 재구성한다 (printPostData와 동일 워크).
+   * `buildTextFrameDrawList`로 재구성한다 (printPostData와 동일 워크).
    * 명령은 runStyleRef만 보유하므로 굵기/색상 주입(해시 무영향)에서도 페인트가
    * 항상 현재 스타일을 반영한다.
    *
    * @returns 드로잉 명령 목록
    * @throws DirtyPendingError 개별 setter 미커밋 변경이 있으면
    */
-  get drawList(): ParagraphDrawList {
-    if (this._dirty) throw createDirtyError('ParagraphEngine');
+  get drawList(): TextFrameDrawList {
+    if (this._dirty) throw createDirtyError('TextFrameEngine');
     const hash = this._computeLayoutInputHash();
     const cached = this._drawListCache;
     if (cached !== null && cached.hash === hash) {
@@ -452,7 +452,7 @@ export class ParagraphEngine {
     // ⑧ 레버 2 — 이전 drawList를 라인 재사용 소스로 전달한다 (lineSpans +
     // lineEquals로 내용 불변 라인의 명령 객체 공유 — 재래핑 프레임의 라인
     // 불변율 실측 99.2% — 명령 객체 신규 할당의 대부분 제거).
-    const drawList = buildParagraphDrawList(this, cached?.drawList ?? null);
+    const drawList = buildTextFrameDrawList(this, cached?.drawList ?? null);
     this._drawListCache = { hash, drawList };
     return drawList;
   }
@@ -517,13 +517,13 @@ export class ParagraphEngine {
       this._plainTextCache = tc;
       return tc;
     }
-    const shared = ParagraphEngine._PLAIN_TEXT_BY_REF.get(tc);
+    const shared = TextFrameEngine._PLAIN_TEXT_BY_REF.get(tc);
     if (shared !== undefined) {
       this._plainTextCache = shared;
       return shared;
     }
-    const result = ParagraphEngine.plainTextOf(tc);
-    ParagraphEngine._PLAIN_TEXT_BY_REF.set(tc, result);
+    const result = TextFrameEngine.plainTextOf(tc);
+    TextFrameEngine._PLAIN_TEXT_BY_REF.set(tc, result);
     this._plainTextCache = result;
     return result;
   }
@@ -538,13 +538,13 @@ export class ParagraphEngine {
    */
   public static plainTextOf(content: string | (string | TextInlineData)[]): string {
     if (typeof content === "string") return content;
-    const shared = ParagraphEngine._PLAIN_TEXT_BY_REF.get(content);
+    const shared = TextFrameEngine._PLAIN_TEXT_BY_REF.get(content);
     if (shared !== undefined) return shared;
     let result = "";
     for (const item of content) {
       result += typeof item === "string" ? item : item.content;
     }
-    ParagraphEngine._PLAIN_TEXT_BY_REF.set(content, result);
+    TextFrameEngine._PLAIN_TEXT_BY_REF.set(content, result);
     return result;
   }
 
@@ -552,24 +552,24 @@ export class ParagraphEngine {
    * 정적 팩토리 메서드. `new` 직접 사용 금지.
    *
    * @param data - 문단 엔진 데이터
-   * @returns ParagraphEngine 인스턴스
+   * @returns TextFrameEngine 인스턴스
    */
-  public static create(data: ParagraphEngineData): ParagraphEngine {
+  public static create(data: TextFrameEngineData): TextFrameEngine {
     return new this(data);
   }
 
   /**
    * 부모 없이 단락 엔진을 생성한다 (고아 엔진).
    *
-   * `content`와 `resources`만으로 생성하며, 부모 관련 필드(parentBox, parentAbsRect, inheritStyle)는 더미 값으로 초기화된다.
-   * `appendChildContentEngine()`으로 부모 박스에 연결 후 `data` setter로 실제 데이터를 주입해야 한다.
+   * `content`와 `resources`만으로 생성하며, 부모 관련 필드(parentFrame, parentAbsRect, inheritStyle)는 더미 값으로 초기화된다.
+   * `appendChildContentEngine()`으로 부모 프레임에 연결 후 `data` setter로 실제 데이터를 주입해야 한다.
    *
    * @param content - 텍스트 콘텐츠
    * @param resources - 엔진 리소스 (fontLoader, colorRegistry)
-   * @returns 부모가 없는 ParagraphEngine 인스턴스
+   * @returns 부모가 없는 TextFrameEngine 인스턴스
    */
-  public static createOrphan(content: string | (string | TextInlineData)[], resources: EngineResources): ParagraphEngine {
-    const orphanData: ParagraphEngineData = {
+  public static createOrphan(content: string | (string | TextInlineData)[], resources: EngineResources): TextFrameEngine {
+    const orphanData: TextFrameEngineData = {
       content,
       column: 1,
       gap: 0,
@@ -583,7 +583,7 @@ export class ParagraphEngine {
     return new this(orphanData);
   }
 
-  private constructor(data: ParagraphEngineData) {
+  private constructor(data: TextFrameEngineData) {
     this._resources = data.resources;
     this._data = data;
     this.data = data;
@@ -610,11 +610,11 @@ export class ParagraphEngine {
    * `paragraph-overlap.ts`의 `computeFreeRegions` 모듈 함수에 위임한다.
    *
    * @param lineWidth - 라인 너비 (mm)
-   * @param overlapParts - 오버랩 구간 배열
+   * @param textWrapParts - 오버랩 구간 배열
    * @returns 자유 영역 배열
    */
-  private _computeFreeRegions(lineWidth: number, overlapParts: OverlapParts[]): FreeRegion[] {
-    return computeFreeRegions(lineWidth, overlapParts);
+  private _computeFreeRegions(lineWidth: number, textWrapParts: TextWrapParts[]): FreeRegion[] {
+    return computeFreeRegions(lineWidth, textWrapParts);
   }
 
   /**
@@ -1363,20 +1363,20 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
   /**
    * 오버랩 요소(이미지 등)와의 겹침 계산.
-   * `paragraph-overlap.ts`의 `detectOverlapWithCache` 모듈 함수에 위임한다.
+   * `paragraph-overlap.ts`의 `detectTextWrapWithCache` 모듈 함수에 위임한다.
    * rect 캐시(`_overlayRectsMm`) 소유권은 클래스에 유지 — 모듈이 구성한
    * 캐시를 반환값으로 받아 write-back한다 (무효화(null) 이후 재구성 반영).
    *
    * @param lineRectMm - 라인 사각형 (mm)
    * @returns cover 여부와 오버랩 구간 배열
    */
-  private _detectOverlapWithCache(lineRectMm: MmRect): { cover: boolean; overlapParts: OverlapParts[] } {
-    const result = detectOverlapWithCache(this._data.overlayEngines, lineRectMm, this._overlayRectsMm, this._data.absTransform,
+  private _detectTextWrapWithCache(lineRectMm: MmRect): { cover: boolean; textWrapParts: TextWrapParts[] } {
+    const result = detectTextWrapWithCache(this._data.overlayEngines, lineRectMm, this._overlayRectsMm, this._data.absTransform,
       this._data.parentAbsRect
         ? { x: this._data.parentAbsRect.absLeft, y: this._data.parentAbsRect.absTop }
         : null);
     this._overlayRectsMm = result.rectsMm;
-    return { cover: result.cover, overlapParts: result.overlapParts };
+    return { cover: result.cover, textWrapParts: result.textWrapParts };
   }
 
   /**
@@ -1439,12 +1439,12 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       height: lineHeightMm,
     };
 
-    const { cover, overlapParts } = this._detectOverlapWithCache(lineRectMm);
+    const { cover, textWrapParts } = this._detectTextWrapWithCache(lineRectMm);
 
     const parentHeight = this._inheritStyle?.parentHeight ?? 0;
     // 마지막 라인은 lineHeight가 아닌 fontSize만큼만 높이를 차지하므로,
     // 컬럼 수용력은 parentHeight + (lineHeight - fontSize)와 같다.
-    // (BoxEngine.absHeight = lineHeight * height - (lineHeight - fontSize))
+    // (FrameEngine.absHeight = lineHeight * height - (lineHeight - fontSize))
     const effectiveColumnHeight = parentHeight + (this._lineHeight - this.fontSize);
     const isOverflow = cumulativeTopMm + lineHeightMm > effectiveColumnHeight + 1e-6;
 
@@ -1457,7 +1457,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       return { cover: true, overflow: isOverflow, partWidths: [], lineData };
     }
 
-    const freeRegions = this._computeFreeRegions(lineWidthMm, overlapParts);
+    const freeRegions = this._computeFreeRegions(lineWidthMm, textWrapParts);
 
     const fontSize = this.effectiveTextStyle.fontSize!;
     const indentMm = isFirstOfBlock ? fontSize * this.indent : 0;
@@ -1533,7 +1533,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     // 파싱됐으면 그 결과(불변, 파서가 런을 새 객체로 생성)를 재사용한다 —
     // 체인 F×O(N) 파싱을 O(N)으로. 문자열 소스는 참조가 내용이라 공유 무의미.
     const sharedParsed = Array.isArray(this._textContent)
-      ? ParagraphEngine._PARSED_CONTENTS_BY_REF.get(this._textContent)
+      ? TextFrameEngine._PARSED_CONTENTS_BY_REF.get(this._textContent)
       : undefined;
     if (sharedParsed !== undefined) {
       this._contents = sharedParsed;
@@ -1574,7 +1574,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     if (curLine.length > 0 || lastCh === "\n") this._contents.push(curLine);
 
     if (Array.isArray(this._textContent)) {
-      ParagraphEngine._PARSED_CONTENTS_BY_REF.set(this._textContent, this._contents);
+      TextFrameEngine._PARSED_CONTENTS_BY_REF.set(this._textContent, this._contents);
     }
     this._parsedContentsCache = { textContent: this._textContent, contents: this._contents };
   }
@@ -1675,7 +1675,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     // 반영한 시점에 소모된다. 남기면 이후 배치가 stale 절대 오프셋 상한을
     // 계속 적용한다 (소진/파문 재분할에서 contentFrom이 상한보다 뒤면
     // 0자 배치·스킵 환산 char=-1 크래시 — 50k 12프레임 34키 연속 타이핑
-    // 실측 결함). 재지정이 필요하면 ThreadEngine 경계 교정이 다시 심는다.
+    // 실측 결함). 재지정이 필요하면 StoryEngine 경계 교정이 다시 심는다.
     // ⑦ clamp 유지(clamp 시프트 동조) 설계는 실측 반증: 유지가 preserve
     // 실패를 21→35로 늘려 재래핑 증가 — 원복 (docs/PERFORMANCE.md §12.3 L9).
     this._tailClampFrom = -1;
@@ -1810,7 +1810,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * @returns 없음. `_overflowContentFrom`을 설정한다.
    */
   private _captureThreadTail(): void {
-    if (!this._isThreadFrame
+    if (!this._isThreadtextFrame
       || (this._overflow <= 0 && this._tailClampFrom < 0 && this._oversetCutFrom < 0)) {
       this._overflowContentFrom = -1;
       return;
@@ -1887,8 +1887,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   }
 
   /** 이 문단이 문서 스레드에 등록된 프레임인지 여부 */
-  public get isThreadFrame(): boolean {
-    return this._isThreadFrame;
+  public get isThreadtextFrame(): boolean {
+    return this._isThreadtextFrame;
   }
 
   /**
@@ -1905,7 +1905,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   /**
    * 스레딩 문맥을 갱신한다. 문서 스레드 feed-forward 패스가 호출한다.
    *
-   * - `isThreadFrame`: 스레드 프레임 여부. `true`면 `overflowContent`가 활성화된다.
+   * - `isThreadtextFrame`: 스레드 프레임 여부. `true`면 `overflowContent`가 활성화된다.
    * - `contentFrom`: 배치 시작 plain 오프셋. 0이면 전체 배치(기존 경로).
    * - `threadTail`: 체인 마지막 프레임 여부. 중간 프레임의 overflow는
    *   소비되므로 오류 표시에서 제외한다.
@@ -1913,27 +1913,27 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * `threadTail`은 P2 overset 컷의 배치 입력이다 — `oversetCutArmed`가
    * `!threadTail`을 조건으로 하므로 threadTail 전환은 `_overflow` 산출을
    * 바꾼다. 캐시 무효화 조건에 포함한다 (감사 A-8 — "표시 전용" 주석과의
-   * 모순 해소). `contentFrom` 변경과 `isThreadFrame` 전환도 무효화한다
-   * (`isThreadFrame` 전환 시 캐시된 `overflowContentFrom`(-1)이 stale해진다).
+   * 모순 해소). `contentFrom` 변경과 `isThreadtextFrame` 전환도 무효화한다
+   * (`isThreadtextFrame` 전환 시 캐시된 `overflowContentFrom`(-1)이 stale해진다).
    * `_layoutCache` 해시에는 `contentFrom > 0`일 때만 `tf:` 키로 반영된다.
    *
    * @param ctx - 스레딩 문맥. `contentFrom`은 이전 프레임이 소비한 길이.
    */
   public updateThreadContext(ctx: {
     contentFrom?: number;
-    isThreadFrame?: boolean;
+    isThreadtextFrame?: boolean;
     threadTail?: boolean;
     tailClampFrom?: number;
   }): void {
     this._threadTail = ctx.threadTail ?? this._threadTail;
     const contentFrom = ctx.contentFrom ?? this._contentFrom;
-    const isThreadFrame = ctx.isThreadFrame ?? this._isThreadFrame;
+    const isThreadtextFrame = ctx.isThreadtextFrame ?? this._isThreadtextFrame;
     const tailClampFrom = ctx.tailClampFrom ?? this._tailClampFrom;
     const threadTailChanged = ctx.threadTail !== undefined && ctx.threadTail !== this._threadTail;
-    if (contentFrom !== this._contentFrom || isThreadFrame !== this._isThreadFrame
+    if (contentFrom !== this._contentFrom || isThreadtextFrame !== this._isThreadtextFrame
       || tailClampFrom !== this._tailClampFrom || threadTailChanged) {
       this._contentFrom = contentFrom;
-      this._isThreadFrame = isThreadFrame;
+      this._isThreadtextFrame = isThreadtextFrame;
       this._tailClampFrom = tailClampFrom;
       this._layoutCache = null;
       this._prefixCache = null;
@@ -2130,11 +2130,11 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * `false`인 글자는 구간을 끊는다.
    *
    * 수직 기준(모두 mm, **라인 top 기준** — 누적 top 미포함, 소비처가 라인 위치를 더한다):
-   * - 밑줄 y = 글자 em box 하단(바닥 고정 규칙: lineTop + lineMaxFontSize)에서 두께만큼 위 — `line.maxFontSize - 두께`
-   * - 취소선 y = 글자 em box 중앙 — `line.maxFontSize/2 - 두께/2`
+   * - 밑줄 y = 글자 em frame 하단(바닥 고정 규칙: lineTop + lineMaxFontSize)에서 두께만큼 위 — `line.maxFontSize - 두께`
+   * - 취소선 y = 글자 em frame 중앙 — `line.maxFontSize/2 - 두께/2`
    * - 두께 = `fontSize × 0.06` (최소 0.12mm)
-   * - 인라인 큰 글자와 섞인 라인에서도 `maxFontSize` 하단 앵커 덕분에 모든 글자 em box 안에 선이 유지된다
-   *   (베이스라인이 아니라 em box 하단 기준 — 글자 아래 바로 붙는 신문 조판 밑줄 위치)
+   * - 인라인 큰 글자와 섞인 라인에서도 `maxFontSize` 하단 앵커 덕분에 모든 글자 em frame 안에 선이 유지된다
+   *   (베이스라인이 아니라 em frame 하단 기준 — 글자 아래 바로 붙는 신문 조판 밑줄 위치)
    *
    * 수평 기준: 파트 로컬 x = `charOffsets[strippedIdx]`, 폭 = 글자 배치 폭(`getCharWidths().swidth`).
    * 걸침 글자(`hangs`)는 선 구간에서 제외한다 — 컬럼 밖으로 돌출된 부호에 밑줄이
@@ -2548,7 +2548,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * `lineMaxFontSize`가 `charFontSize`보다 크면 offset > 0 (아래로 내려 하단 맞춤).
    * `lineMaxFontSize`가 `charFontSize`와 같으면 offset = 0.
    *
-   * `genCharStyle`, `genCharStyleFlat`, `getCharRect`, `buildParagraphPrintPostData`가
+   * `genCharStyle`, `genCharStyleFlat`, `getCharRect`, `buildTextFramePrintPostData`가
    * 모두 이 메서드를 사용하여 단일 소스를 보장한다.
    *
    * @param lineMaxFontSize - 라인의 최대 폰트 크기 (mm)
@@ -2688,7 +2688,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     // clamp 재배치 프레임은 제외한다 — clamp 이후 글자는 다음 프레임 소속이라
     // "이 프레임의 잔여" 해석이 성립하지 않는다. 비-스레드 프레임은 기존
     // 경로 그대로다 (스냅샷 byte 동일).
-    const oversetCutArmed = this._isThreadFrame && this._tailClampFrom < 0 && !this._threadTail;
+    const oversetCutArmed = this._isThreadtextFrame && this._tailClampFrom < 0 && !this._threadTail;
     this._oversetCutFrom = -1;
 
     // blockIdx 순회의 블록 시작 plain 오프셋 — clamp 판정이 plain 공간에서
@@ -3249,19 +3249,19 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * `_computeLayoutInputHash`와 `_computePrefixHash`가 동일 키를 사용해야
    * prefix 캐시와 전체 캐시가 일관되게 무효화되므로 단일 소스로 추출했다.
    *
-   * 이미지 오버랩 판정(`ImageEngine.computeOverlap`)은 박스 rect(`el.absRect`)가
+   * 이미지 오버랩 판정(`ImageEngine.computeTextWrap`)은 프레임 rect(`el.absRect`)가
    * 아니라 **`displayRect`**(objectFit/none x/y/w/h 기반 실제 표시 영역)를
    * 기준으로 수행한다. 따라서 `objectFit` 변경이나 `'none'` 모드의
    * x/y/width/height 변경은 displayRect 변화 → 오버랩 회피 결과 변화로
    * 이어지므로, 해시는 반드시 displayRect를 포함해야 stale 캐시 히트를
-   * 막을 수 있다 (박스 rect는 이때 불변이므로 감지 불가).
+   * 막을 수 있다 (프레임 rect는 이때 불변이므로 감지 불가).
    *
-   * @param el - 오버랩 박스 엔진
-   * @param pAbsLeft - 부모 박스 절대 left (mm)
-   * @param pAbsTop - 부모 박스 절대 top (mm)
+   * @param el - 오버랩 프레임 엔진
+   * @param pAbsLeft - 부모 프레임 절대 left (mm)
+   * @param pAbsTop - 부모 프레임 절대 top (mm)
    * @returns 오버랩 요소 해시 키
    */
-  private _overlayHashKey(el: BoxEngine, pAbsLeft: number, pAbsTop: number): string {
+  private _overlayHashKey(el: FrameEngine, pAbsLeft: number, pAbsTop: number): string {
     return overlayHashKey(el, pAbsLeft, pAbsTop);
   }
 
@@ -3286,14 +3286,14 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       return tc;
     }
     if (this._lastDigestKey === tc && this._lastDigest !== undefined) return this._lastDigest;
-    const cached = ParagraphEngine._TEXT_DIGEST_BY_REF.get(tc);
+    const cached = TextFrameEngine._TEXT_DIGEST_BY_REF.get(tc);
     if (cached !== undefined) {
       this._lastDigestKey = tc;
       this._lastDigest = cached;
       return cached;
     }
     const digest = textContentSegs(tc).join("|");
-    ParagraphEngine._TEXT_DIGEST_BY_REF.set(tc, digest);
+    TextFrameEngine._TEXT_DIGEST_BY_REF.set(tc, digest);
     this._lastDigestKey = tc;
     this._lastDigest = digest;
     return digest;
@@ -3383,8 +3383,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * 내부적으로 `_layoutTextIntoColumns()`를 호출한다.
    */
   public layoutText(): void {
-    if (!this._data.parentBox) {
-      throw createNoParentError('ParagraphEngine', 'appendChildContentEngine');
+    if (!this._data.parentFrame) {
+      throw createNoParentError('TextFrameEngine', 'appendChildContentEngine');
     }
     this._layoutTextIntoColumns();
     this._dirty = false;
@@ -3394,20 +3394,20 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * 오버랩 문맥(overlayEngines, parentAbsRect, inheritStyle)만 경량 갱신한다.
    *
    * `data` setter와 달리 `_layoutCache`를 무효화하지 않는다.
-   * 박스 드래그/리사이즈 시 오버랩 관계가 변할 수 있지만,
+   * 프레임 드래그/리사이즈 시 오버랩 관계가 변할 수 있지만,
    * 텍스트 레이아웃 입력 해시가 동일하면 캐시된 결과를 재사용한다.
-   * `_overlayRectsMm`만 null로 리셋하여 다음 `_detectOverlapWithCache`가
+   * `_overlayRectsMm`만 null로 리셋하여 다음 `_detectTextWrapWithCache`가
    * 새 rect를 구성하도록 한다.
    *
    * @param overlayEngines - 새 오버랩 엔진 배열
-   * @param parentAbsRect - 새 부모 박스 절대 사각형
+   * @param parentAbsRect - 새 부모 프레임 절대 사각형
    * @param inheritStyle - 새 상속 스타일 (parentHeight/parentWidth 포함)
-   * @param absTransform - 새 소유 박스 S(지면 절대)→P 아핀 — 승격된
-   *   absTransformS 주입 (docs/BOX_ROTATION.md §2.2).
+   * @param absTransform - 새 소유 프레임 S(지면 절대)→P 아핀 — 승격된
+   *   absTransformS 주입 (docs/FRAME_ROTATION.md §2.2).
    *   생략 시 기존 값 유지 — 회전 0 문서에서는 항상 생략된다 (기존 계약 무영향).
    */
   public updateOverlayContext(
-    overlayEngines: BoxEngine[],
+    overlayEngines: FrameEngine[],
     parentAbsRect: AbsRect,
     inheritStyle: InheritStyle,
     absTransform?: AbsTransform,
@@ -3478,7 +3478,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * ```ts
    * // 정렬 변경: 래핑 불변이므로 형태 보존 예약 후 data 주입
    * engine.preserveRenderShapeAcrossReset();
-   * paragraph.layout();  // data setter → 센티널 보존
+   * textFrame.layout();  // data setter → 센티널 보존
    * ```
    */
   public preserveRenderShapeAcrossReset(): void {
@@ -3535,7 +3535,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    *
    * 엔진 우선 원칙: 엔진이 각 라인의 절대 y 좌표를 산출하고 DOM은 좌표에 라인을 배치한다.
    * `top` = `alignOffsetMm + lineIndex × lineHeight` (mm)로,
-   * `buildParagraphPrintPostData`의 `lineTopMm` 계산과 동일하다.
+   * `buildTextFramePrintPostData`의 `lineTopMm` 계산과 동일하다.
    *
    * @param columnIndex - 컬럼 인덱스 (0-based). `top` 계산에 필요.
    * @param lineIndex - 컬럼 내 라인 인덱스 (0-based). `top` 계산에 필요.
@@ -3754,7 +3754,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
   /**
    * 내부 span 스타일 생성. `scale` transform으로 glyph 시각 축소.
-   * 외부 span과 분리되어 레이아웃 박스 크기에 영향을 주지 않는다.
+   * 외부 span과 분리되어 레이아웃 프레임 크기에 영향을 주지 않는다.
    *
    * `inlineStyle.widthRatio` 오버라이드가 있으면 per-run 장평을 적용하고,
    * 없으면 문단 effective `widthRatio`를 사용한다.
@@ -3856,7 +3856,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   /**
    * 컬럼 내 가시 라인 수를 세고 `verticalAlign`에 따른 y 오프셋(mm)을 계산한다.
    *
-   * `buildParagraphPrintPostData`의 `alignOffsetMm` 계산 로직과 동일하다:
+   * `buildTextFramePrintPostData`의 `alignOffsetMm` 계산 로직과 동일하다:
    * - `visibleLineCount` = `effectiveColumnHeightMm` 내 표시 가능한 라인 수
    * - `contentHeightMm` = `(visibleLineCount - 1) * lineHeight + fontSize` (마지막 라인은 lineHeight 대신 fontSize)
    * - `center`: `(columnHeight - contentHeight) / 2`
@@ -3864,7 +3864,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * - `top` 또는 contentHeight >= columnHeight: 0
    *
    * 엔진 우선 원칙에 따라 화면 렌더링(getCharRect, genLineStyle)과
-   * printPostData(buildParagraphPrintPostData)가 동일한 오프셋을 사용한다.
+   * printPostData(buildTextFramePrintPostData)가 동일한 오프셋을 사용한다.
    *
    * @param column - 해당 컬럼의 `TextLineData[]`
    * @param effectiveColumnHeightMm - 표시 가능 영역 높이 (mm). `parentHeight + (lineHeight - fontSize)`.
@@ -3923,7 +3923,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * source offset에 해당하는 문자의 절대 mm 사각형을 반환한다.
    *
    * `verticalAlign`에 따른 `alignOffsetMm`이 `lineTopMm`에 반영된다.
-   * 이는 `buildParagraphPrintPostData`의 y 좌표 계산과 동일하다.
+   * 이는 `buildTextFramePrintPostData`의 y 좌표 계산과 동일하다.
    *
    * `charOffsets`는 `_computeCharOffsets`에서 leading/trailing space를 strip한
    * 기준으로 산출되므로, raw content index를 stripped index로 변환하여
@@ -4040,7 +4040,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
               }
             }
             // part.left는 첫 파트의 절대 start, 이후 파트는 이전 파트 끝에서의
-            // 갭이므로 파트 시작 절대 오프셋을 누적한다 (buildParagraphPrintPostData의
+            // 갭이므로 파트 시작 절대 오프셋을 누적한다 (buildTextFramePrintPostData의
             // partStartMm 규칙과 동일 — 누적 없이는 multi-part 라인에서 이후 파트
             // 좌표가 오버랩 쪽으로 어긋난다).
             const left = this._data.parentAbsRect.absLeft + columnLeftMm + partStartMm + charLeftInPart;
@@ -4285,7 +4285,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * @throws 없음
    * @example
    * ```ts
-   * const model = ParagraphEngine.create({ content: "가나다라", ... });
+   * const model = TextFrameEngine.create({ content: "가나다라", ... });
    * model.layoutStructure(); model.layoutText();
    * // 마지막 라인 뒤 하단 여백 클릭 → DOM과 동일하게 마지막 visible 글자 뒤
    * model.getOffsetFromPoint(absLeft + 10, absTop + 999); // { textOffset: 4 }
@@ -5082,14 +5082,14 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     return this._inheritStyle;
   }
 
-  get data(): ParagraphEngineData {
+  get data(): TextFrameEngineData {
     return this._data;
   }
 
   /**
    * 데이터 재주입 게이트 — 레이아웃 입력이 불변이면 캐시 소각을 생략한다.
    *
-   * `ParagraphEngineData`는 엔진이 소유한 객체 참조를 받는 내부 주입 계약이지만,
+   * `TextFrameEngineData`는 엔진이 소유한 객체 참조를 받는 내부 주입 계약이지만,
    * `extractData` 왕복(round-trip)은 `paragraphStyle`/`textStyle`을 매번 새
    * 객체로 재조립하므로 순수 참조 비교만으로는 재주입을 잡지 못한다. 스타일 3종
    * (paragraphStyle/textStyle/inheritStyle)은 얕은 필드 비교로 보완하고, 나머지는
@@ -5106,7 +5106,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    *
    * 진짜 편집 경로(`textContent` setter)는 이 게이트와 무관하게 기존 무효화를 유지한다.
    */
-  set data(options: ParagraphEngineData) {
+  set data(options: TextFrameEngineData) {
     if (this._lineHeight !== 0 && this._dataInputEquivalent(options, this._data)) {
       this._data = options;
       this._resources = options.resources;
@@ -5124,7 +5124,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     this._inheritStyle = options.inheritStyle;
     // 스레드 프레임의 story는 문서 스레드 feed-forward가 소유한다 —
     // data 재주입이 빈 content로 story를 소거하지 않도록 보존한다.
-    this._textContent = this._isThreadFrame && options.content === ''
+    this._textContent = this._isThreadtextFrame && options.content === ''
       ? this._textContent
       : options.content;
     this._plainTextCache = null;
@@ -5147,7 +5147,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   /**
    * 새 `data`가 현재 `_data`와 레이아웃 입력으로 동등한지 판정한다.
    * 비교 방식은 레이아웃 입력 해시의 소비 필드 커버리지를 기준으로 한다:
-   * - `content`, `overlayEngines`, `parentAbsRect`, `resources`, `parentBox`, `id`, `zIndex` — 참조 비교
+   * - `content`, `overlayEngines`, `parentAbsRect`, `resources`, `parentFrame`, `id`, `zIndex` — 참조 비교
    * - `column`, `gap` — `valueEqual` (number | number[] 값 비교)
    * - `paragraphStyle`, `textStyle`, `inheritStyle` — 얕은 필드 비교
    *   (`extractData` 왕복이 스타일을 매번 새 객체로 조립하는 것을 흡수)
@@ -5156,13 +5156,13 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * @param prev - 현재 `_data`
    * @returns 레이아웃 입력이 동등하면 true (캐시 소각 생략 가능)
    */
-  private _dataInputEquivalent(next: ParagraphEngineData, prev: ParagraphEngineData): boolean {
+  private _dataInputEquivalent(next: TextFrameEngineData, prev: TextFrameEngineData): boolean {
     return (
       next.content === prev.content
       && next.overlayEngines === prev.overlayEngines
       && next.parentAbsRect === prev.parentAbsRect
       && next.resources === prev.resources
-      && next.parentBox === prev.parentBox
+      && next.parentFrame === prev.parentFrame
       && next.id === prev.id
       && next.zIndex === prev.zIndex
       && transformShallowEqual(next.absTransform, prev.absTransform)
@@ -5175,13 +5175,13 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   }
 
   /**
-   * `data` 또는 개별 column/gap/parentBox setter가 호출한 후
+   * `data` 또는 개별 column/gap/parentFrame setter가 호출한 후
    * 테이블 셀 보정을 포함한 column/gap 파생 상태(`_gaps`, `_columnWidths`)를 재계산한다.
    */
   private _applyColumnGapFromData(): void {
     const options = this._data;
-    const gc = options.parentBox?.gridCalculator;
-    const parentParent = options.parentBox?.parent as { isTableCellEngine?: boolean } | undefined;
+    const gc = options.parentFrame?.gridCalculator;
+    const parentParent = options.parentFrame?.parent as { isTableCellEngine?: boolean } | undefined;
     const inTableCell = !!parentParent?.isTableCellEngine && !!gc;
     const column = inTableCell ? gc.columnWidth : options.column;
     const gap = inTableCell ? gc.gaps : options.gap;
@@ -5222,10 +5222,10 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   /**
    * 텍스트 콘텐츠의 **참조만** 신선화한다 — 배치 상태·dirty·스킵 판정은 불변.
    *
-   * ThreadEngine 범위-증명 스킵 프레임이 구 story 참조를 보유한 채 남는
+   * StoryEngine 범위-증명 스킵 프레임이 구 story 참조를 보유한 채 남는
    * 것(편집 소싱 시 하류 롤백 — f2bbe8b)을 상태 자체에서 제거하는 전용
    * 경로다 (감사 A-6). `textContent` setter가 세우는 `_dirty`·파생 캐시
-   * 무효화를 우회하므로, 호출 후에도 `_isFrameClean` 스킵 판정 3조건
+   * 무효화를 우회하므로, 호출 후에도 `_istextFrameClean` 스킵 판정 3조건
    * (`hasLayoutCache`·`hasPendingChanges === false`·contentFrom 불변)이
    * 그대로 성립한다.
    *
@@ -5250,8 +5250,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * @throws TypeError value가 문자열도 런 배열도 아닐 때
    * @example
    * ```ts
-   * // ThreadEngine step-1: clean 프레임의 구 story 참조를 현재 story로 신선화
-   * if (engine.textContent !== storyContent && this._isFrameClean(...)) {
+   * // StoryEngine step-1: clean 프레임의 구 story 참조를 현재 story로 신선화
+   * if (engine.textContent !== storyContent && this._istextFrameClean(...)) {
    *   engine.refreshStoryReference(storyContent); // dirty·캐시 불변 → 스킵 유지
    * }
    * ```
@@ -5307,18 +5307,18 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * @throws 없음 — 증명 실패는 false 반환 (호출자는 기존 경로로 폴백)
    * @example
    * ```ts
-   * // ThreadEngine feed-forward: 하류 프레임이 파문 밖이면 시프트 보존 시도
+   * // StoryEngine feed-forward: 하류 프레임이 파문 밖이면 시프트 보존 시도
    * if (!engine.preserveThreadWindowShift(newFrom, newFrom - engine.contentFrom)) {
-   *   engine.updateThreadContext({ contentFrom: newFrom, isThreadFrame: true });
+   *   engine.updateThreadContext({ contentFrom: newFrom, isThreadtextFrame: true });
    *   engine.layoutText();
    * }
    * ```
    */
   public preserveThreadWindowShift(newContentFrom: number, shift: number): boolean {
     // 게이트 (O(1)): 배치된 상태의 스레드 프레임만 시프트 보존이 정의된다.
-    // `_dirty`는 허용한다 — ThreadEngine step-1의 textContent 재주입이 세운
+    // `_dirty`는 허용한다 — StoryEngine step-1의 textContent 재주입이 세운
     // dirty이며, 증명 성공 시 "배치에 반영됨"을 확정하므로 false로 청산한다.
-    if (this._layoutCache === null || !this._isThreadFrame) return false;
+    if (this._layoutCache === null || !this._isThreadtextFrame) return false;
     if (shift === 0 || newContentFrom === this._contentFrom) return false;
     if (newContentFrom - this._contentFrom !== shift) return false;
     if (newContentFrom < 0) return false;
@@ -5472,7 +5472,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * `textStyle.fontSize` → `inheritStyle.fontSize` → `DEFAULT_FONT_SIZE` 순서로 해결.
    *
    * 마지막 라인은 `lineHeight`가 아닌 `fontSize`만큼만 높이를 차지하는 규칙
-   * (`BoxEngine.absHeight`의 `lineHeight * height - (lineHeight - fontSize)` 공식)과
+   * (`FrameEngine.absHeight`의 `lineHeight * height - (lineHeight - fontSize)` 공식)과
    * 일관되게 참조하기 위해 사용한다.
    *
    * @returns 폰트 크기 (mm)
@@ -5482,13 +5482,13 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   }
 
   /**
-   * 소유 박스의 S(지면 절대)→P 아핀 변환 (docs/BOX_ROTATION.md §2.2) —
+   * 소유 프레임의 S(지면 절대)→P 아핀 변환 (docs/FRAME_ROTATION.md §2.2) —
    * 주입된 승격 변환(absTransformS)을 반환한다.
    *
    * `undefined` = 조상에 회전 없음 — 경계 API는 항등으로 수렴
    * (기존 비회전 문서와 byte-identical). print/경계 API가 소비한다.
    *
-   * @returns 소유 박스의 아핀 변환, 회전 없으면 undefined
+   * @returns 소유 프레임의 아핀 변환, 회전 없으면 undefined
    */
   public get absTransform(): AbsTransform | undefined {
     return this._data.absTransform;
@@ -5519,7 +5519,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    *
    * @returns 총 문자 수
    * @example
-   * const model = ParagraphEngine.create({ content: "abc\ndef", ... });
+   * const model = TextFrameEngine.create({ content: "abc\ndef", ... });
    * model.layoutStructure(); model.layoutText();
    * model.totalChars; // 6 (개행 제외)
    */
@@ -5547,14 +5547,14 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    *
    * @returns visible 문자 수
    * @example
-   * const model = ParagraphEngine.create({ content: "...긴 텍스트...", ... });
+   * const model = TextFrameEngine.create({ content: "...긴 텍스트...", ... });
    * model.layoutStructure(); model.layoutText();
    * console.log(model.visibleChars); // 예: 1800
    * console.log(model.totalChars - model.visibleChars); // 오버플로우 문자 수
    */
   /**
    * 마지막 visible 라인 (라인 경계 walk 파생 — A-7). 스레딩 경계 교정
-   * (ThreadEngine)이 프레임 경계의 금칙 상태를 읽는 단일 소스다.
+   * (StoryEngine)이 프레임 경계의 금칙 상태를 읽는 단일 소스다.
    *
    * 구 자체 walk(`effectiveHeight + 1e-6` 누적)는 `_cursorLineWalk`의 오버플로
    * 판정과 동일 산식을 복제한 제3 walk였다 — 파생으로 교체해 발산을 구조적으로
@@ -5594,7 +5594,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    *   부모 높이 미설정) `-1`.
    * @throws 없음
    * @example
-   * const model = ParagraphEngine.create({ content: "AAAA\nBBBB", ... });
+   * const model = TextFrameEngine.create({ content: "AAAA\nBBBB", ... });
    * model.layoutStructure(); model.layoutText(); // BBBB가 오버플로인 높이
    * model.maxVisibleCursorOffset; // 4 — \n 위치(마지막 visible 라인 끝)
    * // "AAAABBBB"가 "AAAAB"만 들어가고 "BBB"가 오버플로이면 5 — phantom end placement
@@ -5627,7 +5627,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * (TextEditCoordinateMapper, contentFrom 보유)가 수행한다.
    *
    * @example
-   * const model = ParagraphEngine.create({ content: "가나다\n라마바", ... });
+   * const model = TextFrameEngine.create({ content: "가나다\n라마바", ... });
    * model.layoutStructure(); model.layoutText();
    * model.cursorLineRanges; // [[{startOffset: 0, endOffset: 3(\\n), ...},
    *                         //  {startOffset: 4, endOffset: 7, ...}]]
@@ -5895,14 +5895,14 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
   /**
    * 이 문단의 오버랩 처리 모드.
-   * 'box'이면 다른 문단이 이 박스를 오버랩 요소로 처리한다.
+   * 'frame'이면 다른 문단이 이 프레임를 오버랩 요소로 처리한다.
    */
-  public get overlapMode(): ParagraphOverlapMode {
-    return this._overlapMode;
+  public get textWrapMode(): TextFrameWrapMode {
+    return this._textWrapMode;
   }
 
-  public set overlapMode(v: ParagraphOverlapMode) {
-    this._overlapMode = v;
+  public set textWrapMode(v: TextFrameWrapMode) {
+    this._textWrapMode = v;
   }
 
   set id(v: string | undefined) {
@@ -6129,8 +6129,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     return common as TextStyle;
   }
 
-  get extractData(): ParagraphData {
-    if (this._dirty) throw createDirtyError('ParagraphEngine');
+  get extractData(): TextFrameData {
+    if (this._dirty) throw createDirtyError('TextFrameEngine');
     const paragraphStyle: Record<string, unknown> = {};
     for (const key of Object.keys(this._paragraphStyle)) {
       if (this._paragraphStyle[key as keyof ParagraphStyle] !== undefined) {
@@ -6144,16 +6144,16 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       }
     }
     const content = this._textContent;
-    const isThreadFrame = this._isThreadFrame && this._contentFrom > 0;
+    const isThreadtextFrame = this._isThreadtextFrame && this._contentFrom > 0;
     return {
-      type: 'paragraph',
+      type: 'text-frame',
       id: this._id,
-      content: isThreadFrame ? undefined : content,
+      content: isThreadtextFrame ? undefined : content,
       column: this._columnWidths,
       gap: this._gaps,
       paragraphStyle: Object.keys(paragraphStyle).length > 0 ? paragraphStyle as ParagraphStyle : undefined,
       textStyle: Object.keys(textStyle).length > 0 ? textStyle as TextStyle : undefined,
-      overlapMode: this._overlapMode ?? 'box',
+      textWrapMode: this._textWrapMode ?? 'bounding-box',
       zIndex: this._zIndex ?? 0,
     };
   }
@@ -6164,11 +6164,11 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * DOM 의존성 없이 엔진 데이터만으로 생성한다.
    */
   get printPostData(): PrintPostData[] {
-    if (this._dirty) throw createDirtyError('ParagraphEngine');
+    if (this._dirty) throw createDirtyError('TextFrameEngine');
     const cr = this._resources.colorRegistry;
     const fl = this._resources.fontLoader;
     const parentAbsRect = this._data.parentAbsRect;
-    return buildParagraphPrintPostData(
+    return buildTextFramePrintPostData(
       this, cr, fl,
       this.extractData,
       parentAbsRect.absLeft, parentAbsRect.absTop,

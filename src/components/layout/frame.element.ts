@@ -1,16 +1,16 @@
 import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_TYPE_LABEL, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT } from "@/constants";
 import { ColorRegistry } from "@/resource";
-import { InheritStyle, BoxData, ParagraphData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, BoxPosition, BoxBorderStyle, BoxRole } from "@/types";
+import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameRole } from "@/types";
 import { genUUID, applyHostTransform } from "@/utils";
-import { checkOverlapMm } from "@/engine";
+import { checkTextWrapMm } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutPageElement } from "./page.element";
 import { LayoutImageElement } from "./image.element";
-import { LayoutParagraphElement } from "./paragraph.element";
+import { LayoutTextFrameElement } from "./text-frame.element";
 import { LayoutTableElement } from "./table.element";
 import { LayoutTableCellElement } from "./td.element";
-import { BoxEngine, PageEngine, GridCalculatorEngine, ParagraphEngine, ImageEngine, TableEngine, TableCellEngine } from "@/engine";
-import type { BoxEngineParent, BoxBuildContext } from "@/engine";
+import { FrameEngine, PageEngine, GridCalculatorEngine, TextFrameEngine, ImageEngine, TableEngine, TableCellEngine } from "@/engine";
+import type { FrameEngineParent, FrameBuildContext } from "@/engine";
 
 const HOST_STYLE_ID = '__layout_host_style__';
 
@@ -19,22 +19,22 @@ const HOST_STYLE_ID = '__layout_host_style__';
  * 매 rAF 프레임마다 누적되어 드래그 종료 시까지 모든 단락이 갱신된다.
  * null이면 드래그/리사이즈 중이 아님.
  */
-type DragAffectedSet = Set<LayoutParagraphElement> | null;
+type DragAffectedSet = Set<LayoutTextFrameElement> | null;
 
 /**
- * 위치 지정 가능한 컨테이너 요소. `<x-layout-box>` 커스텀 엘리먼트.
+ * 위치 지정 가능한 컨테이너 요소. `<x-layout-frame>` 커스텀 엘리먼트.
  *
- * `BoxData`를 받아 DOM 트리를 구축하고 자식 요소들을 렌더링한다.
+ * `FrameData`를 받아 DOM 트리를 구축하고 자식 요소들을 렌더링한다.
  * `position` 값에 따라 `left`/`width`의 의미가 달라진다:
  * - `'static'`: 컬럼 그리드 기반 배치
  * - `'absolute'`: mm 좌표 기반 절대 배치
  *
  * 3단계 렌더링 파이프라인을 따르며, `InheritStyle`을 자식에게 전파한다.
  */
-export class LayoutBoxElement extends HTMLElement {
+export class LayoutFrameElement extends HTMLElement {
   private _inheritStyle?: InheritStyle;
   private _model?: GridCalculatorEngine;
-  private _engine?: BoxEngine;
+  private _engine?: FrameEngine;
 
   private _shadowRoot: ShadowRoot;
 
@@ -42,11 +42,11 @@ export class LayoutBoxElement extends HTMLElement {
   private _top: number = 0;
   private _width: number = 0;
   private _height: number = 0;
-  private _position: BoxPosition = "static";
+  private _position: FramePosition = "static";
   private _backgroundColor?: string;
   private _backgroundOpacity?: number;
   private _borderColor?: string;
-  private _borderStyle: BoxBorderStyle = "solid";
+  private _borderStyle: FrameBorderStyle = "solid";
   private _borderTopWidth: number = 0;
   private _borderBottomWidth: number = 0;
   private _borderLeftWidth: number = 0;
@@ -56,13 +56,13 @@ export class LayoutBoxElement extends HTMLElement {
   private _paddingLeft: number = 0;
   private _paddingRight: number = 0;
   private _zIndex: number = 0;
-  private _role?: BoxRole;
+  private _role?: FrameRole;
   private _contentUid?: string;
   private _groupMember?: string;
   private _priority?: number;
   private _lock: boolean = false;
   private _editableLayout: boolean = false;
-  /** 박스 회전 각도 (도, 반시계 +). `undefined` = 회전 없음 (omit-when-zero 규약). */
+  /** 프레임 회전 각도 (도, 반시계 +). `undefined` = 회전 없음 (omit-when-zero 규약). */
   private _rotation?: number;
 
   private _savedColumns: number | number[] = 1;
@@ -71,7 +71,7 @@ export class LayoutBoxElement extends HTMLElement {
   private _resizeHandles: HTMLDivElement[] = [];
 
   /** 드래그/리사이즈 중 한 번이라도 오버랩된 단락 집합. null이면 비활성. */
-  private _dragAffectedParagraphs: DragAffectedSet = null;
+  private _dragAffectedTextFrames: DragAffectedSet = null;
 
   /** 드래그/리사이즈 중 보류된 rAF ID. */
   private _dragRafId: number | null = null;
@@ -84,14 +84,14 @@ export class LayoutBoxElement extends HTMLElement {
     top: null, bottom: null, left: null, right: null,
   };
 
-  /** 선택된 박스의 좌측상단에 표시되는 타입/role 라벨 요소. */
+  /** 선택된 프레임의 좌측상단에 표시되는 타입/role 라벨 요소. */
   private _labelEl: HTMLDivElement | null = null;
 
   /** `data` 세터에서 자식을 재구축할 때 observer 중복 트리거를 방지하는 플래그. */
   private _rebuildingChildren = false;
 
   /** `_rebuildingChildren`이 true인 동안 getter가 반환할 캐시된 데이터. */
-  private _pendingData: BoxData | null = null;
+  private _pendingData: FrameData | null = null;
 
   /**
    * `attributeChangedCallback`에서 property 세터를 호출할 때 true.
@@ -120,7 +120,7 @@ export class LayoutBoxElement extends HTMLElement {
   }
 
   /**
-   * 이 box가 속한 문서의 EditManager를 반환한다.
+   * 이 frame가 속한 문서의 EditManager를 반환한다.
    *
    * parent 체인을 따라 올라가 `LayoutPageElement.editManager`를 발견한다.
    * 문서에 연결되지 않은 경우 `null`을 반환한다.
@@ -137,14 +137,14 @@ export class LayoutBoxElement extends HTMLElement {
   }
 
   /**
-   * 이 box에 연결된 BoxEngine 인스턴스를 반환한다.
+   * 이 frame에 연결된 FrameEngine 인스턴스를 반환한다.
    *
    * 엔진은 `_layoutStructure()`에서 생성/갱신되며,
-   * 하위 paragraph/image 요소들이 엔진 좌표에 접근할 수 있도록 한다.
+   * 하위 textFrame/image 요소들이 엔진 좌표에 접근할 수 있도록 한다.
    *
-   * @returns BoxEngine 인스턴스. 연결 전이면 undefined.
+   * @returns FrameEngine 인스턴스. 연결 전이면 undefined.
    */
-  get engine(): BoxEngine | undefined { return this._engine; }
+  get engine(): FrameEngine | undefined { return this._engine; }
 
   disconnectedCallback() {
     this.removeEventListener('mouseenter', this._onLayoutMouseEnter);
@@ -160,9 +160,9 @@ export class LayoutBoxElement extends HTMLElement {
     this._editManagerRef = null;
     // 엔진을 부모 엔진 트리에서 제거하지 않는다.
     //
-    // 부모 box/document의 data setter reconcile 중 appendChild가 같은
+    // 부모 frame/document의 data setter reconcile 중 appendChild가 같은
     // 부모 내에서 요소를 재배치할 때 disconnectedCallback이 트리거된다.
-    // 여기서 엔진을 splice하면 _buildTree가 findBoxEngineById로 기존 엔진을
+    // 여기서 엔진을 splice하면 _buildTree가 findFrameEngineById로 기존 엔진을
     // 찾지 못해 새 엔진을 생성하게 되어, 엔진 인스턴스가 불필요하게 교체된다.
     // PageEngine._buildTree()가 어차피 전체 트리를 재구축하므로,
     // splice하지 않아도 최종 상태는 동일하며 기존 엔진 재사용으로 더 효율적이다.
@@ -177,7 +177,7 @@ export class LayoutBoxElement extends HTMLElement {
     this._isSyncingAttribute = true;
     try {
       if (name === 'role') {
-        this._role = newVal as BoxRole | undefined;
+        this._role = newVal as FrameRole | undefined;
         this._updateLabelText();
       } else if (name === 'content-uid') {
         this._contentUid = newVal ?? undefined;
@@ -194,8 +194,8 @@ export class LayoutBoxElement extends HTMLElement {
   }
 
   /**
-   * 구조 계산: 부모 엔진 트리에서 BoxEngine을 찾아 연결하거나,
-   * 없으면 새로 생성/등록. GridCalculatorEngine은 BoxEngine의 gridCalculator를 재사용.
+   * 구조 계산: 부모 엔진 트리에서 FrameEngine을 찾아 연결하거나,
+   * 없으면 새로 생성/등록. GridCalculatorEngine은 FrameEngine의 gridCalculator를 재사용.
    * 내부 전용. `layout()`에서만 호출된다.
    */
   private _layoutStructure() {
@@ -207,8 +207,8 @@ export class LayoutBoxElement extends HTMLElement {
     const parentEngine = this._findParentEngine();
     if (!parentEngine) return;
 
-    const boxData: BoxData = {
-      type: 'box',
+    const frameData: FrameData = {
+      type: 'frame',
       id: this.id || undefined,
       left: this._left,
       top: this._top,
@@ -236,11 +236,11 @@ export class LayoutBoxElement extends HTMLElement {
       rotation: this._rotation,
     };
 
-    const found = this.id ? parentEngine.findBoxEngineById(this.id) : undefined;
-    if (found instanceof BoxEngine) {
+    const found = this.id ? parentEngine.findFrameEngineById(this.id) : undefined;
+    if (found instanceof FrameEngine) {
       this._engine = found;
       this._model = found.gridCalculator ?? undefined;
-      found.data = boxData;
+      found.data = frameData;
       found.parent = parentEngine;
       if (this._model) {
         this._syncGridCalculatorData();
@@ -250,17 +250,17 @@ export class LayoutBoxElement extends HTMLElement {
     }
 
     if (!this._engine) {
-      this._engine = BoxEngine.create(boxData, parentEngine);
+      this._engine = FrameEngine.create(frameData, parentEngine);
       if (!this._model) {
         this._model = GridCalculatorEngine.create({
-          width: 0, height: 0, columns: 1, gap: 0, paragraphStyle: {}, textStyle: {}, isBox: true,
+          width: 0, height: 0, columns: 1, gap: 0, paragraphStyle: {}, textStyle: {}, isFrame: true,
         }, this._getPpm());
       }
       this._engine.gridCalculator = this._model;
       this._registerInParent(parentEngine);
       this._rebuildChildEngines();
     } else {
-      this._engine.data = boxData;
+      this._engine.data = frameData;
       this._engine.parent = parentEngine;
       if (this._model && this._engine.gridCalculator !== this._model) {
         this._engine.gridCalculator = this._model;
@@ -273,7 +273,7 @@ export class LayoutBoxElement extends HTMLElement {
   }
 
   /**
-   * BoxEngine.layout()을 호출하여 자식 엔진 트리를 재구축한다.
+   * FrameEngine.layout()을 호출하여 자식 엔진 트리를 재구축한다.
    * resources와 docStyle은 PageEngine에서 가져온다.
    */
   private _rebuildChildEngines(): void {
@@ -281,9 +281,9 @@ export class LayoutBoxElement extends HTMLElement {
     const pageEl = this._findPageElement();
     if (!pageEl?.engine) return;
     const docEngine = pageEl.engine;
-    const ctx: BoxBuildContext = {
-      prevContentEnginesByBoxId: new Map(),
-      prevCellBoxEnginesById: new Map(),
+    const ctx: FrameBuildContext = {
+      prevContentEnginesByFrameId: new Map(),
+      prevCellFrameEnginesById: new Map(),
       newEnginesCreated: false,
     };
     const resources = docEngine.resources;
@@ -300,19 +300,19 @@ export class LayoutBoxElement extends HTMLElement {
    * 부모 엔진 트리에 this._engine을 등록한다.
    * 이미 등록되어 있으면 스킵하여 중복을 방지한다.
    */
-  private _registerInParent(parentEngine: BoxEngineParent): void {
-    if (!this._engine || parentEngine.childBoxEngines.includes(this._engine)) return;
-    if (parentEngine instanceof BoxEngine) {
+  private _registerInParent(parentEngine: FrameEngineParent): void {
+    if (!this._engine || parentEngine.childFrameEngines.includes(this._engine)) return;
+    if (parentEngine instanceof FrameEngine) {
       parentEngine.childEngines = [...parentEngine.childEngines, this._engine];
     } else if (parentEngine instanceof PageEngine) {
-      parentEngine.childBoxEngines = [...parentEngine.childBoxEngines, this._engine];
+      parentEngine.childFrameEngines = [...parentEngine.childFrameEngines, this._engine];
     } else if (parentEngine instanceof TableCellEngine) {
-      parentEngine.boxEngine = this._engine;
+      parentEngine.frameEngine = this._engine;
     }
   }
 
   /**
-   * 현재 box의 데이터로 GridCalculatorEngine 데이터를 갱신한다.
+   * 현재 frame의 데이터로 GridCalculatorEngine 데이터를 갱신한다.
    * 엔진 트리에서 재사용한 GridCalculatorEngine을 DOM 상태와 동기화한다.
    */
   private _syncGridCalculatorData(): void {
@@ -336,7 +336,7 @@ export class LayoutBoxElement extends HTMLElement {
           textStyle: this.textStyle,
           height: tdContentHeight,
           width: tdContentWidth,
-          isBox: true,
+          isFrame: true,
         };
       }
       return;
@@ -383,7 +383,7 @@ export class LayoutBoxElement extends HTMLElement {
         textStyle: this.textStyle,
         height: this.absHeight,
         width: this.absWidth,
-        isBox: true,
+        isFrame: true,
       };
     }
   }
@@ -397,12 +397,12 @@ export class LayoutBoxElement extends HTMLElement {
   }
 
   /**
-   * 부모 요소로부터 BoxEngineParent를 가져온다.
+   * 부모 요소로부터 FrameEngineParent를 가져온다.
    */
-  private _findParentEngine(): BoxEngineParent | null {
+  private _findParentEngine(): FrameEngineParent | null {
     const parent = this.parentElement;
     if (parent instanceof LayoutPageElement) return parent.engine ?? null;
-    if (parent instanceof LayoutBoxElement) return parent.engine ?? null;
+    if (parent instanceof LayoutFrameElement) return parent.engine ?? null;
     const tdParent = this.parentElement;
     if (tdParent instanceof LayoutTableCellElement) {
       return (tdParent as LayoutTableCellElement).engine ?? null;
@@ -420,7 +420,7 @@ export class LayoutBoxElement extends HTMLElement {
   }
 
   /**
-   * CSS 스타일 적용: `:host` 규칙, 리사이즈 핸들 규칙, 박스 위치/크기 스타일.
+   * CSS 스타일 적용: `:host` 규칙, 리사이즈 핸들 규칙, 프레임 위치/크기 스타일.
    * 첫 호출 시 스타일시트와 리사이즈 핸들을 생성하고, 이후 호출 시 스타일만 갱신한다.
    * 내부 전용. `layout()`에서만 호출된다.
    */
@@ -448,7 +448,7 @@ export class LayoutBoxElement extends HTMLElement {
       styleEl.sheet.insertRule('@media screen { .resize-handle { position: absolute; width: 8px; height: 8px; background: white; border: 1px solid #4a90d9; border-radius: 50%; z-index: ' + Z_INDEX_RESIZE_HANDLE + '; pointer-events: auto; display: none; } }', 6);
       styleEl.sheet.insertRule('@media screen { :host([editable-layout][selected]) .resize-handle { display: block; } }', 7);
       styleEl.sheet.insertRule('@media screen { :host([td-static]) .resize-handle { display: none !important; } }', 8);
-      // 회전 박스 v1 가드 (BOX_ROTATION.md §6.2): 리사이즈 핸들은 축정렬 좌표계를
+      // 회전 프레임 v1 가드 (FRAME_ROTATION.md §6.2): 리사이즈 핸들은 축정렬 좌표계를
       // 전제하므로 회전 ≠ 0이면 비활성.
       styleEl.sheet.insertRule('@media screen { :host([rotated]) .resize-handle { display: none !important; } }', 8);
       styleEl.sheet.insertRule('@media screen { :host([td-static][hovered]) { outline: #4a90d9 solid 1px !important; outline-offset: -1px !important; box-shadow: none !important; } }', 9);
@@ -533,8 +533,8 @@ export class LayoutBoxElement extends HTMLElement {
       }
     );
 
-    // 회전 표시 (BOX_ROTATION.md §5) — host에 자기 중심 회전. transform-origin은
-    // 박스 중심(border-box). 자식(문단/컬럼/라인/스팬/커서)은 전부 로컬 좌표라
+    // 회전 표시 (FRAME_ROTATION.md §5) — host에 자기 중심 회전. transform-origin은
+    // 프레임 중심(border-box). 자식(문단/컬럼/라인/스팬/커서)은 전부 로컬 좌표라
     // 표시는 공짜 회전. applyHostTransform 단일 소유 — reparent 임시 병진 보존.
     applyHostTransform(this, { rotationDeg: this._rotation ?? 0 });
     // 회전 상태 속성 — 리사이즈 핸들 비활성 가드(§6.2)의 CSS 셀렉터 소비.
@@ -671,7 +671,7 @@ export class LayoutBoxElement extends HTMLElement {
 
   /**
    * 자식 요소에 InheritStyle 전파.
-   * 박스/단락/이미지 자식마다 다른 `parentHeight`를 적용한다.
+   * 프레임/단락/이미지 자식마다 다른 `parentHeight`를 적용한다.
    * 내부 전용. `layout()`에서만 호출된다.
    */
   private _propagateInheritStyle() {
@@ -687,9 +687,9 @@ export class LayoutBoxElement extends HTMLElement {
         parentWidth: this._model!.editableWidth,
         parentHeight: this._model!.editableHeight,
       };
-      if (childEl.type === 'box' || childEl.type === 'table') {
+      if (childEl.type === 'frame' || childEl.type === 'table') {
         childEl.inheritStyle = childInheritStyle;
-      } else if (childEl.type === 'paragraph') {
+      } else if (childEl.type === 'text-frame') {
         childEl.inheritStyle = {
           ...childInheritStyle,
           parentHeight: this.model!.editableTextHeight,
@@ -744,11 +744,11 @@ export class LayoutBoxElement extends HTMLElement {
         parentWidth: this.model.editableWidth,
         parentHeight: this.model.editableHeight,
       };
-      if (node.nodeName === 'X-LAYOUT-BOX') {
-        const layoutEl = node as unknown as LayoutBoxElement;
+      if (node.nodeName === 'X-LAYOUT-FRAME') {
+        const layoutEl = node as unknown as LayoutFrameElement;
         layoutEl.inheritStyle = childInheritStyle;
-      } else if (node.nodeName === 'X-LAYOUT-PARAGRAPH') {
-        const layoutEl = node as unknown as LayoutParagraphElement;
+      } else if (node.nodeName === 'X-LAYOUT-TEXT-FRAME') {
+        const layoutEl = node as unknown as LayoutTextFrameElement;
         layoutEl.inheritStyle = {
           ...childInheritStyle,
           parentHeight: this.model.editableTextHeight,
@@ -767,7 +767,7 @@ export class LayoutBoxElement extends HTMLElement {
   /**
    * DOM에서 제거될 때 부모의 removeChildData를 호출하여 엔진 데이터를 동기화한다.
    *
-   * 편집 컨트롤러가 `box.remove()`를 직접 호출할 때, 데이터 기반 삭제 경로로 전환된다.
+   * 편집 컨트롤러가 `frame.remove()`를 직접 호출할 때, 데이터 기반 삭제 경로로 전환된다.
    * `data` setter의 reconcile 과정에서 `_rebuildingChildren`이 true일 때는
    * super.remove()를 직접 호출하여 무한 재귀를 방지한다.
    */
@@ -783,7 +783,7 @@ export class LayoutBoxElement extends HTMLElement {
     super.remove();
   }
 
-  set data(data: BoxData) {
+  set data(data: FrameData) {
     if (!data.id) data = { ...data, id: genUUID() };
     const wasRebuilding = this._rebuildingChildren;
     this._rebuildingChildren = true;
@@ -809,11 +809,11 @@ export class LayoutBoxElement extends HTMLElement {
       if (data.groupMember !== undefined) this.groupMember = data.groupMember.split(',').filter(s => s.length > 0);
       if (data.priority !== undefined) this.priority = data.priority;
       // `lock`은 명시적으로 `true`일 때만 잠금. `undefined`/`false`는 모두 잠금 해제.
-      // role 전환(viewer→layout 등) 시 setBoxLockDeep(false)가 `delete next.lock`으로
+      // role 전환(viewer→layout 등) 시 setFrameLockDeep(false)가 `delete next.lock`으로
       // `data.lock`을 `undefined`로 만들기 때문에, 조건부 할당을 사용하면 이전 잠금
       // 상태가 남아 선택/편집 이벤트가 비활성화되는 버그가 발생한다.
       this.lock = data.lock === true;
-      // omit-when-zero 규약 (BOX_ROTATION.md §8): 0 주입은 필드 소거.
+      // omit-when-zero 규약 (FRAME_ROTATION.md §8): 0 주입은 필드 소거.
       // `data.rotation === undefined`도 기존 회전을 해제한다 (data setter는 전체 교체).
       this._rotation = data.rotation === 0 || data.rotation === undefined ? undefined : data.rotation;
 
@@ -828,7 +828,7 @@ export class LayoutBoxElement extends HTMLElement {
       this._layoutStructure();
 
       const existingChildren = this.items;
-      const existingById = new Map<string, LayoutBoxElement | LayoutParagraphElement | LayoutImageElement | HTMLElement>();
+      const existingById = new Map<string, LayoutFrameElement | LayoutTextFrameElement | LayoutImageElement | HTMLElement>();
       for (const child of existingChildren) {
         if (child.id) existingById.set(child.id, child);
       }
@@ -846,14 +846,14 @@ export class LayoutBoxElement extends HTMLElement {
         if (childId && existingById.has(childId)) {
           const existingEl = existingById.get(childId)!;
           usedIds.add(childId);
-          const targetType = child.type === 'text' ? 'paragraph' : child.type;
+          const targetType = child.type === 'text' ? 'text-frame' : child.type;
           if (existingEl.localName === 'x-layout-' + targetType) {
             // 자식 data setter 호출 전 _rebuildingChildren을 전파하여
             // table/tr/td 계층의 layout+render 중복을 차단한다.
             (existingEl as unknown as { _rebuildingChildren?: boolean })._rebuildingChildren = true;
             try {
               (existingEl as unknown as { data: typeof child }).data = child.type === 'text'
-                ? { ...child, type: 'paragraph' as const, column: 1, gap: 0 }
+                ? { ...child, type: 'text-frame' as const, column: 1, gap: 0 }
                 : child;
             } finally {
               (existingEl as unknown as { _rebuildingChildren?: boolean })._rebuildingChildren = false;
@@ -879,7 +879,7 @@ export class LayoutBoxElement extends HTMLElement {
       if (!wasRebuilding) {
         this.layout();
         this.render();
-        this.requestRerenderAffectedParagraphs();
+        this.requestRerenderAffectedTextFrames();
       }
     } finally {
       this._rebuildingChildren = wasRebuilding;
@@ -890,7 +890,7 @@ export class LayoutBoxElement extends HTMLElement {
   /**
    * 자식 데이터를 받아 적절한 커스텀 엘리먼트를 생성하여 추가한다.
    *
-   * @param child - BoxData | ParagraphData | TextData | ImageData
+   * @param child - FrameData | TextFrameData | TextData | ImageData
    */
   /**
    * 자식 데이터를 받아 적절한 커스텀 엘리먼트를 생성하여 추가하고, 생성된 요소를 반환한다.
@@ -902,22 +902,22 @@ export class LayoutBoxElement extends HTMLElement {
    *
    * @example
    * ```ts
-   * const newBox = parentBox.appendChildData(childData) as LayoutBoxElement;
-   * // newBox는 parentBox의 자식으로 완전히 초기화됨
+   * const newFrame = parentFrame.appendChildData(childData) as LayoutFrameElement;
+   * // newFrame는 parentFrame의 자식으로 완전히 초기화됨
    * ```
    *
-    * @param child - 추가할 자식 데이터 (BoxData | ParagraphData | TextData | ImageData)
-    * @returns 생성된 커스텀 엘리먼트. 타입별로 LayoutBoxElement | LayoutParagraphElement | LayoutImageElement
+    * @param child - 추가할 자식 데이터 (FrameData | TextFrameData | TextData | ImageData)
+    * @returns 생성된 커스텀 엘리먼트. 타입별로 LayoutFrameElement | LayoutTextFrameElement | LayoutImageElement
     *
-    * 자식 추가 후 형제 박스/단락의 오버랩 회피 재계산을 위해
-    * `requestRerenderAffectedParagraphs()`를 호출한다. 새 자식이 높은 zIndex를 가지면
+    * 자식 추가 후 형제 프레임/단락의 오버랩 회피 재계산을 위해
+    * `requestRerenderAffectedTextFrames()`를 호출한다. 새 자식이 높은 zIndex를 가지면
     * 기존 단락들이 새 자식과 겹치는 영역을 회피하도록 재렌더링된다.
     */
-  appendChildData(child: BoxData | ParagraphData | TextData | ImageData | TableData): LayoutBoxElement | LayoutParagraphElement | LayoutImageElement | HTMLElement {
+  appendChildData(child: FrameData | TextFrameData | TextData | ImageData | TableData): LayoutFrameElement | LayoutTextFrameElement | LayoutImageElement | HTMLElement {
     this._appendChildData(child);
     this.layout();
-    this.requestRerenderAffectedParagraphs();
-    return this.items[this.items.length - 1] as LayoutBoxElement | LayoutParagraphElement | LayoutImageElement | HTMLElement;
+    this.requestRerenderAffectedTextFrames();
+    return this.items[this.items.length - 1] as LayoutFrameElement | LayoutTextFrameElement | LayoutImageElement | HTMLElement;
   }
 
   /**
@@ -934,27 +934,27 @@ export class LayoutBoxElement extends HTMLElement {
     Element.prototype.remove.call(child);
     this.layout();
     this.render();
-    this.requestRerenderAffectedParagraphs();
+    this.requestRerenderAffectedTextFrames();
   }
 
-  private _appendChildData(child: BoxData | ParagraphData | TextData | ImageData | TableData): void {
-    if (child.type === 'box') {
-      const boxEl = document.createElement('x-layout-box');
-      (boxEl as LayoutBoxElement).data = child;
-      this.appendChild(boxEl);
-    } else if (child.type === 'paragraph') {
-      const paragraphEl = document.createElement('x-layout-paragraph');
-      (paragraphEl as LayoutParagraphElement).data = child;
-      this.appendChild(paragraphEl);
+  private _appendChildData(child: FrameData | TextFrameData | TextData | ImageData | TableData): void {
+    if (child.type === 'frame') {
+      const frameEl = document.createElement('x-layout-frame');
+      (frameEl as LayoutFrameElement).data = child;
+      this.appendChild(frameEl);
+    } else if (child.type === 'text-frame') {
+      const textFrameEl = document.createElement('x-layout-text-frame');
+      (textFrameEl as LayoutTextFrameElement).data = child;
+      this.appendChild(textFrameEl);
     } else if (child.type === 'text') {
-      const paragraphEl = document.createElement('x-layout-paragraph');
-      (paragraphEl as LayoutParagraphElement).data = {
+      const textFrameEl = document.createElement('x-layout-text-frame');
+      (textFrameEl as LayoutTextFrameElement).data = {
         ...child,
-        type: 'paragraph',
+        type: 'text-frame',
         column: 1,
         gap: 0,
       };
-      this.appendChild(paragraphEl);
+      this.appendChild(textFrameEl);
     } else if (child.type === 'table') {
       const tableEl = document.createElement('x-layout-table');
       (tableEl as LayoutTableElement).data = child;
@@ -969,43 +969,43 @@ export class LayoutBoxElement extends HTMLElement {
   set left(value: number) {
     if (this._left === value) return;
     this._left = value;
-    this._syncEngineBoxData();
+    this._syncEngineFrameData();
     this.layout();
-    if (this._dragAffectedParagraphs !== null) this._scheduleDragRerender();
-    else this.scheduleRerenderAffectedParagraphs();
+    if (this._dragAffectedTextFrames !== null) this._scheduleDragRerender();
+    else this.scheduleRerenderAffectedTextFrames();
   }
 
   set top(value: number) {
     if (this._top === value) return;
     this._top = value;
-    this._syncEngineBoxData();
+    this._syncEngineFrameData();
     this.layout();
-    if (this._dragAffectedParagraphs !== null) this._scheduleDragRerender();
-    else this.scheduleRerenderAffectedParagraphs();
+    if (this._dragAffectedTextFrames !== null) this._scheduleDragRerender();
+    else this.scheduleRerenderAffectedTextFrames();
   }
 
   set width(value: number) {
     if (this._width === value) return;
     this._width = value;
-    this._syncEngineBoxData();
+    this._syncEngineFrameData();
     this.layout();
-    if (this._dragAffectedParagraphs !== null) this._scheduleDragRerender();
-    else this.scheduleRerenderAffectedParagraphs();
+    if (this._dragAffectedTextFrames !== null) this._scheduleDragRerender();
+    else this.scheduleRerenderAffectedTextFrames();
   }
 
   set height(value: number) {
     if (this._height === value) return;
     this._height = value;
-    this._syncEngineBoxData();
+    this._syncEngineFrameData();
     this.layout();
-    if (this._dragAffectedParagraphs !== null) this._scheduleDragRerender();
-    else this.scheduleRerenderAffectedParagraphs();
+    if (this._dragAffectedTextFrames !== null) this._scheduleDragRerender();
+    else this.scheduleRerenderAffectedTextFrames();
   }
 
-  set position(value: BoxPosition) {
+  set position(value: FramePosition) {
     if (this._position === value) return;
     this._position = value;
-    this._syncEngineBoxData();
+    this._syncEngineFrameData();
     this._updateTdStaticAttr();
     this.layout();
   }
@@ -1015,11 +1015,11 @@ export class LayoutBoxElement extends HTMLElement {
     const oldValue = this._zIndex;
     if (this._zIndex === value) return;
     this._zIndex = value;
-    this._syncEngineBoxData();
+    this._syncEngineFrameData();
     this.layout();
-    this.requestRerenderAffectedParagraphs();
-    this.editManager?._dispatchBoxPropertyChange({
-      box: this,
+    this.requestRerenderAffectedTextFrames();
+    this.editManager?._dispatchFramePropertyChange({
+      frame: this,
       property: 'zIndex',
       oldValue,
       newValue: value,
@@ -1062,7 +1062,7 @@ export class LayoutBoxElement extends HTMLElement {
     this.layout();
   }
 
-  set borderStyle(value: BoxBorderStyle) {
+  set borderStyle(value: FrameBorderStyle) {
     if (this._borderStyle === value) return;
     this._borderStyle = value;
     this.layout();
@@ -1077,37 +1077,37 @@ export class LayoutBoxElement extends HTMLElement {
   set paddingTop(value: number) {
     if (this._paddingTop === value) return;
     this._paddingTop = value;
-    this._syncEngineBoxData();
+    this._syncEngineFrameData();
     this.layout();
-    if (this._dragAffectedParagraphs !== null) this._scheduleDragRerender();
-    else this.scheduleRerenderAffectedParagraphs();
+    if (this._dragAffectedTextFrames !== null) this._scheduleDragRerender();
+    else this.scheduleRerenderAffectedTextFrames();
   }
 
   set paddingRight(value: number) {
     if (this._paddingRight === value) return;
     this._paddingRight = value;
-    this._syncEngineBoxData();
+    this._syncEngineFrameData();
     this.layout();
-    if (this._dragAffectedParagraphs !== null) this._scheduleDragRerender();
-    else this.scheduleRerenderAffectedParagraphs();
+    if (this._dragAffectedTextFrames !== null) this._scheduleDragRerender();
+    else this.scheduleRerenderAffectedTextFrames();
   }
 
   set paddingBottom(value: number) {
     if (this._paddingBottom === value) return;
     this._paddingBottom = value;
-    this._syncEngineBoxData();
+    this._syncEngineFrameData();
     this.layout();
-    if (this._dragAffectedParagraphs !== null) this._scheduleDragRerender();
-    else this.scheduleRerenderAffectedParagraphs();
+    if (this._dragAffectedTextFrames !== null) this._scheduleDragRerender();
+    else this.scheduleRerenderAffectedTextFrames();
   }
 
   set paddingLeft(value: number) {
     if (this._paddingLeft === value) return;
     this._paddingLeft = value;
-    this._syncEngineBoxData();
+    this._syncEngineFrameData();
     this.layout();
-    if (this._dragAffectedParagraphs !== null) this._scheduleDragRerender();
-    else this.scheduleRerenderAffectedParagraphs();
+    if (this._dragAffectedTextFrames !== null) this._scheduleDragRerender();
+    else this.scheduleRerenderAffectedTextFrames();
   }
 
   set inheritStyle(style: InheritStyle | undefined) {
@@ -1124,19 +1124,19 @@ export class LayoutBoxElement extends HTMLElement {
   /**
    * @returns 자식 데이터 (단일 객체, 배열, 또는 undefined)
    */
-  private _readChildren(): BoxData[] | ParagraphData | TextData | ImageData | TableData | undefined {
+  private _readChildren(): FrameData[] | TextFrameData | TextData | ImageData | TableData | undefined {
     const items = this.items;
     if (items.length === 0) return undefined;
-    if (items.length === 1 && items[0].type !== 'box') {
+    if (items.length === 1 && items[0].type !== 'frame') {
       return items[0]._rawData();
     }
-    return items.map(e => e._rawData()) as BoxData[];
+    return items.map(e => e._rawData()) as FrameData[];
   }
 
-  private _syncEngineBoxData(): void {
+  private _syncEngineFrameData(): void {
     if (!this._engine) return;
-    const boxData: BoxData = {
-      type: 'box',
+    const frameData: FrameData = {
+      type: 'frame',
       id: this.id || undefined,
       left: this._left,
       top: this._top,
@@ -1163,10 +1163,10 @@ export class LayoutBoxElement extends HTMLElement {
       lock: this._lock || undefined,
       rotation: this._rotation,
     };
-    this._engine.data = boxData;
+    this._engine.data = frameData;
   }
 
-  get data(): BoxData {
+  get data(): FrameData {
     if (this._rebuildingChildren && this._pendingData) {
       return this._pendingData;
     }
@@ -1174,7 +1174,7 @@ export class LayoutBoxElement extends HTMLElement {
     return this._rawData();
   }
 
-  _rawData(): BoxData {
+  _rawData(): FrameData {
     return {
       id: this.id || undefined,
       type: this.type,
@@ -1228,8 +1228,8 @@ export class LayoutBoxElement extends HTMLElement {
   get paddingBottom() { return this._paddingBottom; }
   get paddingLeft() { return this._paddingLeft; }
 
-  get role(): BoxRole { return this._role ?? 'none'; }
-  set role(value: BoxRole | null | undefined) {
+  get role(): FrameRole { return this._role ?? 'none'; }
+  set role(value: FrameRole | null | undefined) {
     const normalized = (value === null || value === undefined || value === 'none') ? 'none' : value;
     const oldValue = this._role ?? 'none';
     if (normalized === oldValue) return;
@@ -1238,7 +1238,7 @@ export class LayoutBoxElement extends HTMLElement {
     const wasOverrideRole = (oldValue === 'ad' || oldValue === 'header');
     const isOverrideRole = (normalized === 'ad' || normalized === 'header');
     if (wasOverrideRole && !isOverrideRole) {
-      const parent = this.parentElement as LayoutBoxElement | LayoutPageElement | null;
+      const parent = this.parentElement as LayoutFrameElement | LayoutPageElement | null;
       const siblings = parent?.items ?? [];
       const maxZ = siblings.length === 0
         ? 0
@@ -1260,11 +1260,11 @@ export class LayoutBoxElement extends HTMLElement {
       this._role = value;
       this.setAttribute('role', value);
     }
-    this._syncEngineBoxData();
+    this._syncEngineFrameData();
     this.layout();
-    this.requestRerenderAffectedParagraphs();
-    this.editManager?._dispatchBoxPropertyChange({
-      box: this,
+    this.requestRerenderAffectedTextFrames();
+    this.editManager?._dispatchFramePropertyChange({
+      frame: this,
       property: 'role',
       oldValue,
       newValue: normalized,
@@ -1283,9 +1283,9 @@ export class LayoutBoxElement extends HTMLElement {
       this._contentUid = normalized;
       this.setAttribute('content-uid', normalized);
     }
-    this._syncEngineBoxData();
-    this.editManager?._dispatchBoxPropertyChange({
-      box: this,
+    this._syncEngineFrameData();
+    this.editManager?._dispatchFramePropertyChange({
+      frame: this,
       property: 'contentUid',
       oldValue,
       newValue: normalized,
@@ -1308,9 +1308,9 @@ export class LayoutBoxElement extends HTMLElement {
     }
     const newValue = this._groupMember ? this._groupMember.split(',').filter(s => s.length > 0) : [];
     if (oldValue.length !== newValue.length || oldValue.some((v, i) => v !== newValue[i])) {
-      this._syncEngineBoxData();
-      this.editManager?._dispatchBoxPropertyChange({
-        box: this,
+      this._syncEngineFrameData();
+      this.editManager?._dispatchFramePropertyChange({
+        frame: this,
         property: 'groupMember',
         oldValue,
         newValue,
@@ -1324,9 +1324,9 @@ export class LayoutBoxElement extends HTMLElement {
     if (value === oldValue) return;
     this._priority = value;
     this.setAttribute('priority', String(value));
-    this._syncEngineBoxData();
-    this.editManager?._dispatchBoxPropertyChange({
-      box: this,
+    this._syncEngineFrameData();
+    this.editManager?._dispatchFramePropertyChange({
+      frame: this,
       property: 'priority',
       oldValue,
       newValue: value,
@@ -1341,28 +1341,28 @@ export class LayoutBoxElement extends HTMLElement {
     } else {
       this.removeAttribute('lock');
     }
-    this._syncEngineBoxData();
+    this._syncEngineFrameData();
   }
 
   /**
-   * 박스 회전 각도 (도, 반시계 방향 +). `undefined` = 회전 없음 (기본).
+   * 프레임 회전 각도 (도, 반시계 방향 +). `undefined` = 회전 없음 (기본).
    *
-   * setter 계약 (docs/BOX_ROTATION.md §5):
+   * setter 계약 (docs/FRAME_ROTATION.md §5):
    * - omit-when-zero — `0` 주입은 필드 소거로 정규화한다 (`rotation: 0`이
    *   data round-trip에 고착되는 것을 방지).
-   * - `_syncEngineBoxData()`로 엔진 `rotation` 세터를 경유한다 — 엔진이
+   * - `_syncEngineFrameData()`로 엔진 `rotation` 세터를 경유한다 — 엔진이
    *   `_generation++`로 absTransform/absTransformS/오버랩 캐시를 무효화한다.
    * - `_applyStyle()`로 host `style.transform`을 갱신한다 (`applyHostTransform`
    *   단일 소유 경로 — reparent 임시 병진과 합성 규약).
-   * - 이 박스를 overlayElements에 포함하는 문단만 재렌더링한다 — 자기 자손은
+   * - 이 프레임를 overlayElements에 포함하는 문단만 재렌더링한다 — 자기 자손은
    *   CSS transform이 시각 전용이라 로컬 기하 불변 (§4.4).
    *
    * @param value - 회전 각도 (도). `0`/`undefined` = 회전 없음
    *
    * @example
    * ```ts
-   * box.rotation = 10;   // 반시계 +10° (중심 기준)
-   * box.rotation = 0;    // 회전 해제 (필드 소거)
+   * frame.rotation = 10;   // 반시계 +10° (중심 기준)
+   * frame.rotation = 0;    // 회전 해제 (필드 소거)
    * ```
    */
   get rotation(): number | undefined { return this._rotation; }
@@ -1370,16 +1370,16 @@ export class LayoutBoxElement extends HTMLElement {
     const normalized = value === 0 || value === undefined ? undefined : value;
     if (this._rotation === normalized) return;
     this._rotation = normalized;
-    this._syncEngineBoxData();
+    this._syncEngineFrameData();
     this.layout();
-    this.scheduleRerenderAffectedParagraphs();
+    this.scheduleRerenderAffectedTextFrames();
   }
 
   get inheritStyle() { return this._inheritStyle; }
   get model() { return this._model; }
 
   get parentElement() {
-    return super.parentElement as LayoutPageElement | LayoutBoxElement;
+    return super.parentElement as LayoutPageElement | LayoutFrameElement;
   }
 
   get parentModel() {
@@ -1387,7 +1387,7 @@ export class LayoutBoxElement extends HTMLElement {
   }
 
   get items() {
-    return Array.from(this.querySelectorAll<LayoutBoxElement | LayoutParagraphElement | LayoutImageElement | LayoutTableElement>(":scope > x-layout-box, :scope > x-layout-paragraph, :scope > x-layout-image, :scope > x-layout-table"));
+    return Array.from(this.querySelectorAll<LayoutFrameElement | LayoutTextFrameElement | LayoutImageElement | LayoutTableElement>(":scope > x-layout-frame, :scope > x-layout-text-frame, :scope > x-layout-image, :scope > x-layout-table"));
   }
 
   get textStyle(): TextStyle {
@@ -1410,7 +1410,7 @@ export class LayoutBoxElement extends HTMLElement {
 
   get absHeight(): number { return this._engine?.absHeight ?? 0; }
 
-  get overlayElements(): LayoutBoxElement[] {
+  get overlayElements(): LayoutFrameElement[] {
     if (!this._engine) return [];
     const engineOverlay = this._engine.overlayElements;
     return engineOverlay
@@ -1418,38 +1418,38 @@ export class LayoutBoxElement extends HTMLElement {
         const id = e.data.id;
         if (!id) return undefined;
         const pageEl = this._findPageElement();
-        return pageEl?.querySelector('#' + CSS.escape(id)) as LayoutBoxElement | null;
+        return pageEl?.querySelector('#' + CSS.escape(id)) as LayoutFrameElement | null;
       })
-      .filter((el): el is LayoutBoxElement => el instanceof LayoutBoxElement);
+      .filter((el): el is LayoutFrameElement => el instanceof LayoutFrameElement);
   }
 
-  get type() { return 'box' as const; }
+  get type() { return 'frame' as const; }
 
-  get contentType(): 'image' | 'paragraph' | 'table' | null {
+  get contentType(): 'image' | 'text-frame' | 'table' | null {
     return this._engine?.contentType ?? null;
   }
 
   /**
-   * `contentType`과 동일한 재귀 경로를 따라 가장 깊은 비-box 자식 요소를 반환한다.
+   * `contentType`과 동일한 재귀 경로를 따라 가장 깊은 비-frame 자식 요소를 반환한다.
    *
-   * `contentType === 'image'`인 경우, 실제 `LayoutImageElement`는 중첩 box 안에
-   * 있을 수 있다. `getOverlapSizeMm` 등에서 `items[0]`을 직접 image로
-   * 캐스트하면 중첩 box인 경우 잘못된 요소를 참조하게 되므로 이 getter로
-   * 실제 image/paragraph/table 요소를 안전하게 얻는다.
+   * `contentType === 'image'`인 경우, 실제 `LayoutImageElement`는 중첩 frame 안에
+   * 있을 수 있다. `getTextWrapSizeMm` 등에서 `items[0]`을 직접 image로
+   * 캐스트하면 중첩 frame인 경우 잘못된 요소를 참조하게 되므로 이 getter로
+   * 실제 image/textFrame/table 요소를 안전하게 얻는다.
    *
-   * @returns 자식이 하나이고 그 자식이 box이면 재귀적으로 파고들어
-   *          최종 non-box 자식을 반환. 자식이 없거나 여럿이면 null.
+   * @returns 자식이 하나이고 그 자식이 frame이면 재귀적으로 파고들어
+   *          최종 non-frame 자식을 반환. 자식이 없거나 여럿이면 null.
    *
    * @example
-   * // box(A) → box(B) → image(C)
+   * // frame(A) → frame(B) → image(C)
    * // A.contentElement → C (LayoutImageElement)
    * // A.contentType → 'image'
    */
-  get contentElement(): LayoutImageElement | LayoutParagraphElement | LayoutTableElement | null {
+  get contentElement(): LayoutImageElement | LayoutTextFrameElement | LayoutTableElement | null {
     const engine = this._engine?.contentElement;
-    if (engine instanceof ParagraphEngine) {
+    if (engine instanceof TextFrameEngine) {
       return this.items.find(
-        (c): c is LayoutParagraphElement => c instanceof LayoutParagraphElement,
+        (c): c is LayoutTextFrameElement => c instanceof LayoutTextFrameElement,
       ) ?? null;
     }
     if (engine instanceof ImageEngine) {
@@ -1464,18 +1464,18 @@ export class LayoutBoxElement extends HTMLElement {
     }
     const child = this.items[0];
     if (!child) return null;
-    if (child.type === 'box') return (child as LayoutBoxElement).contentElement;
-    return child as LayoutImageElement | LayoutParagraphElement | LayoutTableElement;
+    if (child.type === 'frame') return (child as LayoutFrameElement).contentElement;
+    return child as LayoutImageElement | LayoutTextFrameElement | LayoutTableElement;
   }
 
   /**
    * 선택 시 좌측상단에 표시할 라벨 텍스트를 갱신한다.
-   * - 자식이 하나인 paragraph/image 박스: `텍스트` / `이미지`
-   * - 그 외: `박스`
+   * - 자식이 하나인 textFrame/image 프레임: `텍스트` / `이미지`
+   * - 그 외: `프레임`
    * - role이 'none'이 아닐 경우 `[role=XXX]` 접미사를 붙인다.
    * @returns 없음
-   * @example 단일 paragraph + role=body → `텍스트[role=body]`
-   * @example 자식이 여러 box → `박스[role=group-article]`
+   * @example 단일 textFrame + role=body → `텍스트[role=body]`
+   * @example 자식이 여러 frame → `프레임[role=group-article]`
    */
   private _updateLabelText(): void {
     if (!this._labelEl) return;
@@ -1483,11 +1483,11 @@ export class LayoutBoxElement extends HTMLElement {
     const contentType = this.contentType;
     const base = contentType === 'image'
       ? '이미지'
-      : contentType === 'paragraph'
+      : contentType === 'text-frame'
         ? '텍스트'
         : contentType === 'table'
           ? '표'
-          : '박스';
+          : '프레임';
     const role = this._role && this._role !== 'none' ? this._role : undefined;
     const text = role ? `${base}[role=${role}]` : base;
     const span = this._labelEl.firstElementChild as HTMLSpanElement | null;
@@ -1504,21 +1504,21 @@ export class LayoutBoxElement extends HTMLElement {
 
   /**
    * 라벨의 `▲` 버튼 클릭 핸들러.
-   * 현재 선택을 모두 해제한 뒤, 이 박스의 부모 박스가 존재하면 그 부모를 선택한다.
+   * 현재 선택을 모두 해제한 뒤, 이 프레임의 부모 프레임가 존재하면 그 부모를 선택한다.
    * 부모가 document(루트)이거나 선택 제한에 걸리면 아무 일도 일어나지 않는다.
-   * 선택 이동 후 마우스가 여전히 이 박스 위에 있으므로 hover 상태를 복원한다.
+   * 선택 이동 후 마우스가 여전히 이 프레임 위에 있으므로 hover 상태를 복원한다.
    * @returns 없음
-   * @example 단일 paragraph + role=body → `텍스트[role=body]`
-   * @example 자식이 여러 box → `박스[role=group-article]`
+   * @example 단일 textFrame + role=body → `텍스트[role=body]`
+   * @example 자식이 여러 frame → `프레임[role=group-article]`
    */
   private _selectParent(): void {
     const manager = this.editManager;
     if (!manager) return;
     let parent: HTMLElement | null = this.parentElement;
-    while (parent && !(parent instanceof LayoutBoxElement)) {
+    while (parent && !(parent instanceof LayoutFrameElement)) {
       parent = parent.parentElement;
     }
-    if (!parent || !(parent instanceof LayoutBoxElement)) return;
+    if (!parent || !(parent instanceof LayoutFrameElement)) return;
     manager.clearLayoutSelection(false);
     manager.selectLayout(parent);
     this._onLayoutMouseEnter();
@@ -1593,11 +1593,11 @@ export class LayoutBoxElement extends HTMLElement {
     if (!root) return;
     const hit = root.elementFromPoint(clientX, clientY);
     if (!hit) return;
-    // 라벨/버튼은 box 영역의 일부이므로 hit 대상에서 제외한다.
+    // 라벨/버튼은 frame 영역의 일부이므로 hit 대상에서 제외한다.
     if (hit.closest('.type-label')) return;
     let el: Element | null = hit;
     while (el) {
-      if (el instanceof LayoutBoxElement && !el.hasAttribute('selected')) {
+      if (el instanceof LayoutFrameElement && !el.hasAttribute('selected')) {
         el._onLayoutMouseEnter();
         return;
       }
@@ -1606,7 +1606,7 @@ export class LayoutBoxElement extends HTMLElement {
   }
 
   /**
-   * Place Gun 활성 상태일 때 box의 mousedown 이벤트를 EditManager에 위임한다.
+   * Place Gun 활성 상태일 때 frame의 mousedown 이벤트를 EditManager에 위임한다.
    *
    * Place Gun이 비활성이면 아무 동작도 하지 않고 다른 핸들러가 정상 동작하도록 한다.
    * 활성이면 `EditManager.handlePlaceGunMouseDown`이 매칭 검사 후 주입을 수행하고,
@@ -1624,7 +1624,7 @@ export class LayoutBoxElement extends HTMLElement {
    *
    * setter를 개별 호출하면 position이 먼저 바뀐 상태에서 left/width가 아직 이전 좌표계 값인
    * 상태로 layout()이 실행되어 columnWidth.slice(-122, ...) 같은 잘못된 인덱스가 발생한다.
-   * 이 메서드는 private 필드를 직접 설정한 후 layout()과 scheduleRerenderAffectedParagraphs()를
+   * 이 메서드는 private 필드를 직접 설정한 후 layout()과 scheduleRerenderAffectedTextFrames()를
    * 한 번씩만 호출하여 문제를 방지한다.
    *
    * @param position - 새 position 모드 ('static' | 'absolute')
@@ -1634,7 +1634,7 @@ export class LayoutBoxElement extends HTMLElement {
    * @param height - 새 height 값 (static: 라인 수, absolute: mm)
    */
   applyPositionConversion(
-    position: BoxPosition,
+    position: FramePosition,
     left: number,
     top: number,
     width: number,
@@ -1648,7 +1648,7 @@ export class LayoutBoxElement extends HTMLElement {
    *
    * setter를 개별 호출하면 position이 먼저 바뀐 상태에서 left/width가 아직 이전 좌표계 값인
    * 상태로 layout()이 실행되어 columnWidth.slice(-122, ...) 같은 잘못된 인덱스가 발생한다.
-   * 이 메서드는 private 필드를 직접 설정한 후 layout()과 scheduleRerenderAffectedParagraphs()를
+   * 이 메서드는 private 필드를 직접 설정한 후 layout()과 scheduleRerenderAffectedTextFrames()를
    * 한 번씩만 호출하여 문제를 방지한다.
    *
    * @param position - 새 position 모드 ('static' | 'absolute')
@@ -1658,7 +1658,7 @@ export class LayoutBoxElement extends HTMLElement {
    * @param height - 새 height 값 (static: 라인 수, absolute: mm)
    */
   private _applyPositionConversion(
-    position: BoxPosition,
+    position: FramePosition,
     left: number,
     top: number,
     width: number,
@@ -1682,7 +1682,7 @@ export class LayoutBoxElement extends HTMLElement {
     this._width = width;
     this._height = height;
     this.layout();
-    this.scheduleRerenderAffectedParagraphs();
+    this.scheduleRerenderAffectedTextFrames();
   }
 
   // ─── Position Conversion Helpers ───────────────────────────────
@@ -1716,7 +1716,7 @@ export class LayoutBoxElement extends HTMLElement {
     const clampedColumn = Math.max(0, Math.min(columnCount - Math.round(width / avgColWidth), nearestColumn));
     const nearestLine = Math.round((top - editAreaTop) / lineHeight);
     const staticHeight = Math.max(1, Math.round(height / lineHeight));
-    // 박스 top의 최대 위치: 박스 bottom(top + staticHeight × lineHeight)이
+    // 프레임 top의 최대 위치: 프레임 bottom(top + staticHeight × lineHeight)이
     // 부모 하단(floor(editableHeight / lineHeight) × lineHeight)에 닿도록 계산.
     // absHeight 공식의 (lineHeight − fontSize) 보정은 무시하고 라인 기반으로 계산하여
     // 부모 하단에 정확히 맞춘다. clampStaticToContainer는 (editableTextHeight − fontSize)
@@ -1737,7 +1737,7 @@ export class LayoutBoxElement extends HTMLElement {
   // ─── Public API ─────────────────────────────────────────────
 
   /**
-   * 박스의 position 모드를 변환한다.
+   * 프레임의 position 모드를 변환한다.
    * static → absolute: 컬럼/라인 단위의 좌표를 mm 단위로 변환하고, column/gap 설정을 보존한다.
    * absolute → static: mm 단위의 좌표를 컬럼/라인 단위로 변환하고, column/gap을 재계산한다.
    *
@@ -1746,7 +1746,7 @@ export class LayoutBoxElement extends HTMLElement {
    * @param targetPosition - 변환할 position 모드 ('static' | 'absolute')
    * @throws {Error} parentModel이 없는 경우 (DOM에 연결되지 않았거나 렌더링되지 않은 경우)
    */
-  convertPosition(targetPosition: BoxPosition): void {
+  convertPosition(targetPosition: FramePosition): void {
     if (this._position === targetPosition) return;
 
     const parentModel = this.parentModel;
@@ -1766,13 +1766,13 @@ export class LayoutBoxElement extends HTMLElement {
   /**
    * 영향받는 단락 요소를 즉시 다시 렌더링한다. (외부 API용)
    */
-  private scheduleRerenderAffectedParagraphs(): void {
+  private scheduleRerenderAffectedTextFrames(): void {
     if (this._rerenderScheduled) return;
     this._rerenderScheduled = true;
     queueMicrotask(() => {
       this._rerenderScheduled = false;
-      const affected = this._collectAffectedParagraphs();
-      this._renderAffectedParagraphs(affected);
+      const affected = this._collectAffectedTextFrames();
+      this._renderAffectedTextFrames(affected);
     });
   }
 
@@ -1781,7 +1781,7 @@ export class LayoutBoxElement extends HTMLElement {
    * `LayoutEditController`가 드래그/리사이즈 시작 시 호출한다.
    */
   startDragTracking(): void {
-    this._dragAffectedParagraphs = new Set();
+    this._dragAffectedTextFrames = new Set();
   }
 
   /**
@@ -1794,10 +1794,10 @@ export class LayoutBoxElement extends HTMLElement {
       this._dragRafId = null;
     }
     this.layout();
-    if (this._dragAffectedParagraphs) {
-      this._renderAffectedParagraphs(this._dragAffectedParagraphs);
+    if (this._dragAffectedTextFrames) {
+      this._renderAffectedTextFrames(this._dragAffectedTextFrames);
     }
-    this._dragAffectedParagraphs = null;
+    this._dragAffectedTextFrames = null;
   }
 
   /**
@@ -1809,11 +1809,11 @@ export class LayoutBoxElement extends HTMLElement {
       this._dragRafId = requestAnimationFrame(() => {
         this._dragRafId = null;
         this.layout();
-        const current = this._collectAffectedParagraphs();
-        if (this._dragAffectedParagraphs) {
-          for (const p of current) this._dragAffectedParagraphs.add(p);
+        const current = this._collectAffectedTextFrames();
+        if (this._dragAffectedTextFrames) {
+          for (const p of current) this._dragAffectedTextFrames.add(p);
           // 드래그 중: diff 렌더링 경로로 전체 재생성 회피
-          this._renderAffectedParagraphs(this._dragAffectedParagraphs, true);
+          this._renderAffectedTextFrames(this._dragAffectedTextFrames, true);
         }
       });
     }
@@ -1821,37 +1821,37 @@ export class LayoutBoxElement extends HTMLElement {
 
   /**
    * 영향받는 단락 요소 집합을 수집한다.
-   * 자식 박스를 재귀적으로 탐색하여 모든 단락 요소를 찾는다.
+   * 자식 프레임를 재귀적으로 탐색하여 모든 단락 요소를 찾는다.
    *
-   * **최적화**: 형제 box의 자식 단락은 모두 수집하는 대신, 현재 box의 사각형과
-   * 실제로 교차하는 형제 box의 자식 단락만 수집한다. 이를 통해 매 setter 호출마다
+   * **최적화**: 형제 frame의 자식 단락은 모두 수집하는 대신, 현재 frame의 사각형과
+   * 실제로 교차하는 형제 frame의 자식 단락만 수집한다. 이를 통해 매 setter 호출마다
    * (drag/resize 중 rAF 콜백마다) 발생하던 형제 전체 순회 비용을 줄인다.
-   * box 자체의 자식 단락은 항상 수집한다 (box 내부 텍스트가 box의 새 위치에
+   * frame 자체의 자식 단락은 항상 수집한다 (frame 내부 텍스트가 frame의 새 위치에
    * 맞춰 재배치되어야 함).
    */
-  private _collectAffectedParagraphs(): Set<LayoutParagraphElement> {
-    const affected = new Set<LayoutParagraphElement>();
+  private _collectAffectedTextFrames(): Set<LayoutTextFrameElement> {
+    const affected = new Set<LayoutTextFrameElement>();
 
     for (const item of this.items) {
-      this._collectParagraphs(item, affected);
+      this._collectTextFrames(item, affected);
     }
 
     const tableChild = Array.from(this.children).find(
       (c): c is LayoutTableElement => c instanceof LayoutTableElement,
     );
     if (tableChild) {
-      this._collectParagraphs(tableChild, affected);
+      this._collectTextFrames(tableChild, affected);
     }
 
     if (this.parentElement) {
       for (const sibling of this.parentElement.items) {
         if (sibling === this) continue;
-        if (!(sibling instanceof LayoutBoxElement)) {
-          this._collectParagraphs(sibling, affected);
+        if (!(sibling instanceof LayoutFrameElement)) {
+          this._collectTextFrames(sibling, affected);
           continue;
         }
-        if (checkOverlapMm(sibling, this)) {
-          this._collectParagraphs(sibling, affected);
+        if (checkTextWrapMm(sibling, this)) {
+          this._collectTextFrames(sibling, affected);
         }
       }
     }
@@ -1867,7 +1867,7 @@ export class LayoutBoxElement extends HTMLElement {
    *   설정하지 않고 `renderForDrag()`로 diff 렌더링 경로를 타서 전체 재생성을 피한다.
    *   `false`(기본)이면 `markStructureChangedAndFlushRender()`로 전체 재생성 경로를 탄다.
    */
-  private _renderAffectedParagraphs(affected: Set<LayoutParagraphElement>, isDrag: boolean = false): void {
+  private _renderAffectedTextFrames(affected: Set<LayoutTextFrameElement>, isDrag: boolean = false): void {
     for (const p of affected) {
       if (p.isConnected) {
         if (isDrag) {
@@ -1880,33 +1880,33 @@ export class LayoutBoxElement extends HTMLElement {
   }
 
   /**
-   * 오버랩 관계 단락 재렌더링 예약. 이미지 overlapPadding/zIndex 변경 시 호출.
-   * @see scheduleRerenderAffectedParagraphs
+   * 오버랩 관계 단락 재렌더링 예약. 이미지 textWrapOffset/zIndex 변경 시 호출.
+   * @see scheduleRerenderAffectedTextFrames
    */
-  requestRerenderAffectedParagraphs(): void {
-    this.scheduleRerenderAffectedParagraphs();
+  requestRerenderAffectedTextFrames(): void {
+    this.scheduleRerenderAffectedTextFrames();
   }
 
   /** 요소 트리를 재귀적으로 탐색하여 모든 단락 요소를 수집한다. */
-  private _collectParagraphs(
-    element: LayoutBoxElement | LayoutParagraphElement | LayoutImageElement | LayoutTableElement,
-    set: Set<LayoutParagraphElement>
+  private _collectTextFrames(
+    element: LayoutFrameElement | LayoutTextFrameElement | LayoutImageElement | LayoutTableElement,
+    set: Set<LayoutTextFrameElement>
   ): void {
-    if (element.type === 'paragraph') {
-      set.add(element as LayoutParagraphElement);
+    if (element.type === 'text-frame') {
+      set.add(element as LayoutTextFrameElement);
       return;
     }
-    if (element.type === 'box') {
-      for (const child of (element as LayoutBoxElement).items) {
-        this._collectParagraphs(child, set);
+    if (element.type === 'frame') {
+      for (const child of (element as LayoutFrameElement).items) {
+        this._collectTextFrames(child, set);
       }
       return;
     }
     if (element.type === 'table') {
       for (const tr of (element as LayoutTableElement).items) {
         for (const td of tr.items) {
-          for (const box of td.items) {
-            this._collectParagraphs(box, set);
+          for (const frame of td.items) {
+            this._collectTextFrames(frame, set);
           }
         }
       }
@@ -1914,4 +1914,4 @@ export class LayoutBoxElement extends HTMLElement {
   }
 
 }
-customElements.define('x-layout-box', LayoutBoxElement);
+customElements.define('x-layout-frame', LayoutFrameElement);

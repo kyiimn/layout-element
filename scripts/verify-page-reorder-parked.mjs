@@ -48,14 +48,14 @@ try {
       paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
       pages: [
         { id: 'pg-A', width: 190, height: 100, columns: 1, gap: 0,
-          children: [{ type: 'box', id: 'box-A', position: 'absolute', left: 10, top: 5, width: 170, height: 90,
-            children: { type: 'paragraph', content: 'A페이지내용입니다가나다라', paragraphStyle: {}, textStyle: {} } }] },
+          children: [{ type: 'frame', id: 'frame-A', position: 'absolute', left: 10, top: 5, width: 170, height: 90,
+            children: { type: 'text-frame', content: 'A페이지내용입니다가나다라', paragraphStyle: {}, textStyle: {} } }] },
         { id: 'pg-B', width: 190, height: 300, columns: 1, gap: 0,
-          children: [{ type: 'box', id: 'box-B', position: 'absolute', left: 10, top: 5, width: 170, height: 90,
-            children: { type: 'paragraph', content: 'B페이지내용입니다가나다라', paragraphStyle: {}, textStyle: {} } }] },
+          children: [{ type: 'frame', id: 'frame-B', position: 'absolute', left: 10, top: 5, width: 170, height: 90,
+            children: { type: 'text-frame', content: 'B페이지내용입니다가나다라', paragraphStyle: {}, textStyle: {} } }] },
         { id: 'pg-C', width: 190, height: 300, columns: 1, gap: 0,
-          children: [{ type: 'box', id: 'box-C', position: 'absolute', left: 10, top: 5, width: 170, height: 90,
-            children: { type: 'paragraph', content: 'C페이지내용입니다가나다라', paragraphStyle: {}, textStyle: {} } }] },
+          children: [{ type: 'frame', id: 'frame-C', position: 'absolute', left: 10, top: 5, width: 170, height: 90,
+            children: { type: 'text-frame', content: 'C페이지내용입니다가나다라', paragraphStyle: {}, textStyle: {} } }] },
       ],
     };
     await doc.render();
@@ -68,14 +68,14 @@ try {
       paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
       pages: [
         { id: 'pg-C', width: 190, height: 300, columns: 1, gap: 0,
-          children: [{ type: 'box', id: 'box-C', position: 'absolute', left: 10, top: 5, width: 170, height: 90,
-            children: { type: 'paragraph', content: 'C페이지내용입니다가나다라', paragraphStyle: {}, textStyle: {} } }] },
+          children: [{ type: 'frame', id: 'frame-C', position: 'absolute', left: 10, top: 5, width: 170, height: 90,
+            children: { type: 'text-frame', content: 'C페이지내용입니다가나다라', paragraphStyle: {}, textStyle: {} } }] },
         { id: 'pg-A', width: 190, height: 300, columns: 1, gap: 0,
-          children: [{ type: 'box', id: 'box-A', position: 'absolute', left: 10, top: 5, width: 170, height: 90,
-            children: { type: 'paragraph', content: 'A페이지내용입니다가나다라', paragraphStyle: {}, textStyle: {} } }] },
+          children: [{ type: 'frame', id: 'frame-A', position: 'absolute', left: 10, top: 5, width: 170, height: 90,
+            children: { type: 'text-frame', content: 'A페이지내용입니다가나다라', paragraphStyle: {}, textStyle: {} } }] },
         { id: 'pg-B', width: 190, height: 300, columns: 1, gap: 0,
-          children: [{ type: 'box', id: 'box-B', position: 'absolute', left: 10, top: 5, width: 170, height: 90,
-            children: { type: 'paragraph', content: 'B페이지내용입니다가나다라', paragraphStyle: {}, textStyle: {} } }] },
+          children: [{ type: 'frame', id: 'frame-B', position: 'absolute', left: 10, top: 5, width: 170, height: 90,
+            children: { type: 'text-frame', content: 'B페이지내용입니다가나다라', paragraphStyle: {}, textStyle: {} } }] },
       ],
     };
     await sleep(500);

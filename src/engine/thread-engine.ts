@@ -1,7 +1,7 @@
 /**
  * 스레딩 오케스트레이터 (Node.js 호환, DOM-free).
  *
- * 문서의 각 `ThreadData`를 프레임 순서대로 순회하며 텍스트를 feed-forward한다:
+ * 문서의 각 `StoryData`를 프레임 순서대로 순회하며 텍스트를 feed-forward한다:
  * 1. head 프레임이 story 전체 콘텐츠를 소유 (`textContent = thread.content`)
  * 2. head `layoutText()` 실행 → `overflowContent` tail 산출
  * 3. tail을 다음 프레임에 `textContent`로 주입 + `updateThreadContext({ contentFrom })`
@@ -13,8 +13,8 @@
  * @file src/engine/thread-engine.ts
  */
 
-import type { ThreadData } from "@/types";
-import type { ParagraphEngine } from "./paragraph-engine";
+import type { StoryData } from "@/types";
+import type { TextFrameEngine } from "./text-frame-engine";
 import { isLineStartForbidden, isLineEndForbidden, isWordChar } from "@/constants/line-break";
 
 /**
@@ -24,39 +24,39 @@ import { isLineStartForbidden, isLineEndForbidden, isWordChar } from "@/constant
  * (`findEngineById` × F)의 조회 수 × 트리 크기 증폭을 제거한다. `ReadonlyMap`으로
  * 선언해 엔진 구체 타입 맵과의 공변 할당을 보장한다.
  */
-export type ThreadFrameBatchLookup = (
+export type ThreadtextFrameBatchLookup = (
   ids: ReadonlySet<string>,
 ) => ReadonlyMap<string, { extractData?: unknown } | undefined>;
 
 /**
  * 스레드 프레임 순차 배치 결과.
  */
-export interface ThreadLayoutResult {
+export interface StoryLayoutResult {
   /** 스레드 id */
   threadId?: string;
   /** 배치 완료된 프레임 문단 id 목록 */
-  frames: string[];
+  textFrames: string[];
   /** 수용되지 않은 tail이 남은 마지막 프레임 id. 전부 수용되면 undefined */
   oversetAt?: string;
   /** 입력 불변으로 재배치를 스킵했으면 true (변경 감지 성능 최적화) */
   skipped?: boolean;
   /** 경계 교정 clamp로 재배치된 프레임 id (DOM 재렌더 대상 통지용) */
-  correctedFrames?: string[];
+  correctedtextFrames?: string[];
   /**
    * 이번 패스에 실제 배치(`updateThreadContext` + `layoutText`)를 수행한
    * 프레임 id. 범위-증명 스킵으로 건너뛴 프레임은 제외된다.
    * DOM 재렌더 범위 판정에 사용한다. 전체 스킵(`skipped: true`)이거나
    * 생략된 경우 호출자는 기존 동작(영향 프레임 전체)을 유지해야 한다.
    */
-  laidOutFrameIds?: string[];
+  laidOuttextFrameIds?: string[];
   /**
    * 하류 증분 시프트 보존으로 재배치를 건너뛴 프레임 id (§3.4). 배치 출력이
    * **불변**임이 증명된 프레임이므로 DOM 재렌더에서도 제외해도 된다 —
-   * coordinator가 `laidOutFrameIds`와 함께 소비한다. `preservedFrameIds`가
+   * coordinator가 `laidOuttextFrameIds`와 함께 소비한다. `preservedtextFrameIds`가
    * 제공되면 그 프레임은 렌더 생략 후보다 (textarea/runMap 동기는 기존
-   * `ensureThreadFramesFresh` 경로가 방어한다).
+   * `ensureThreadtextFramesFresh` 경로가 방어한다).
    */
-  preservedFrameIds?: string[];
+  preservedtextFrameIds?: string[];
 }
 
   /**
@@ -67,7 +67,7 @@ export interface ThreadLayoutResult {
    * 마지막 프레임은 항상 배치하므로 (tail·overset 엣지 소거) 기록에 tail이
    * 별도로 필요 없다.
    */
-  interface ThreadCommitRecord {
+  interface StoryCommitRecord {
     /** 커밋 시점 프레임별 contentFrom (체인 순서) */
     contentFrom: number[];
   }
@@ -75,7 +75,7 @@ export interface ThreadLayoutResult {
   /**
    * 스레드 배치 옵션 (범위-증명 demand).
    */
-  export interface ThreadLayoutOptions {
+  export interface StoryLayoutOptions {
     /**
      * 스레드 키 → 편집 시작 오프셋(Ps, story plain 공간).
      * 생략된 스레드는 0(전체 배치, 기존 동작).
@@ -87,13 +87,13 @@ export interface ThreadLayoutResult {
      * 구 story에 머무르면 커밋이 구 내용 기반으로 이뤄져 다른 프레임의
      * 편집을 덮어쓰므로, 포커스된 프레임은 절대 스킵하지 않는다.
      */
-    pinnedFrameIds?: ReadonlySet<string>;
+    pinnedtextFrameIds?: ReadonlySet<string>;
   }
 
 /**
  * 스레딩 오케스트레이터. `create()` 팩토리로만 생성한다.
  */
-export class ThreadEngine {
+export class StoryEngine {
   /**
    * 스레드별 마지막 배치 입력 시그니처 (변경 감지 캐시).
    * 프레임 엔진 textContent 참조는 배열 인덱스(프레임 순서)로 매핑한다 —
@@ -107,14 +107,14 @@ export class ThreadEngine {
    * contentFrom 연쇄다. `_lastInputByThread`가 입력 불변 스킵용이라면,
    * 이것은 편집 범위와 무관하게 유효한 tail 증명용이다.
    */
-  private readonly _committedByThread = new Map<string, ThreadCommitRecord>();
+  private readonly _committedByThread = new Map<string, StoryCommitRecord>();
 
   /**
    * 범위-증명으로 스킵된 프레임 id — 스레드 키별. 배치 패스가 직접 기록한다.
    * step-1 참조 신선화(감사 A-6)로 스킵 프레임은 현재 story 참조를 소유하므로
    * 이 집합의 의미는 "구 story 참조 보유"가 아니라 **"배치를 스킵해 DOM
    * 렌더·textarea/runMap 동기가 건너뛴 프레임"**이다 — 편집 안전장치
-   * (`ensureThreadFramesFresh`)가 포커스 진입 시 이 집합으로 동기 필요성을
+   * (`ensureThreadtextFramesFresh`)가 포커스 진입 시 이 집합으로 동기 필요성을
    * 판정한다 (잔여 경로 방어). 전체 재배치(스킵 없음)면 삭제된다.
    */
   private readonly _staleSkippedByThread = new Map<string, Set<string>>();
@@ -128,19 +128,19 @@ export class ThreadEngine {
    * @param thread - 대상 스레드
    * @returns 스레드 키 (id 우선, 없으면 프레임 id 결합)
    */
-  public static threadKeyOf(thread: ThreadData): string {
-    return thread.id ?? (thread.paragraphIds ?? []).join('\u0000');
+  public static threadKeyOf(thread: StoryData): string {
+    return thread.id ?? (thread.textFrameIds ?? []).join('\u0000');
   }
 
   /**
    * 지정 스레드 프레임들 중 범위-증명으로 스킵되어 DOM 렌더·동기가
-   * 건너뛴 것이 있는지 반환한다. `ensureThreadFramesFresh`가 편집 진입
+   * 건너뛴 것이 있는지 반환한다. `ensureThreadtextFramesFresh`가 편집 진입
    * 전 동기 필요성을 판정하는 데 사용한다 (참조는 step-1에서 이미 신선화).
    *
    * @param threadKey - 스레드 키
    * @returns 스킵 프레임이 하나라도 있으면 true
    */
-  public hasStaleSkippedFrames(threadKey: string): boolean {
+  public hasStaleSkippedtextFrames(threadKey: string): boolean {
     const stale = this._staleSkippedByThread.get(threadKey);
     return stale !== undefined && stale.size > 0;
   }
@@ -163,9 +163,9 @@ export class ThreadEngine {
    *   포함된 프레임은 범위-증명과 무관하게 스킵하지 않는다.
    * @returns 스킵해도 정확하면 true
    */
-  private _isFrameClean(
-    committed: ThreadCommitRecord,
-    engines: ParagraphEngine[],
+  private _istextFrameClean(
+    committed: StoryCommitRecord,
+    engines: TextFrameEngine[],
     index: number,
     editPs: number,
     pinned?: ReadonlySet<string>,
@@ -179,16 +179,16 @@ export class ThreadEngine {
     return committed.contentFrom[index + 1] < editPs
       && engine.contentFrom === committed.contentFrom[index]
       && engine.hasLayoutCache
-      && engine.isThreadFrame
+      && engine.isThreadtextFrame
       && !engine.hasPendingChanges;
   }
 
   /**
    * 정적 팩토리 메서드.
    *
-   * @returns ThreadEngine 인스턴스
+   * @returns StoryEngine 인스턴스
    */
-  public static create(): ThreadEngine {
+  public static create(): StoryEngine {
     return new this();
   }
 
@@ -201,7 +201,7 @@ export class ThreadEngine {
    *
    * 중복 제거가 필요한 스레드만 새 객체를 만들고, 나머지는 **원본 객체
    * 참조를 그대로 반환**한다 — story writeback(`relayoutThreads`)이
-   * `engine.data.threads`의 원본에 기록되어야 하므로 객체 identity가
+   * `engine.data.stories`의 원본에 기록되어야 하므로 객체 identity가
    * 보존되어야 한다.
    *
    * RULES §1.10 (first-claim-wins): validate(정합성)·layoutThreads(배치 소유권)·
@@ -209,15 +209,15 @@ export class ThreadEngine {
    * 발산 원인이므로 금지. writeback은 소속 판정 후 기록 대상 **원본 객체**를
    * `originOf`로 되찾아 기록한다.
    *
-   * @param threads - 검증할 스레드 배열
+   * @param stories - 검증할 스레드 배열
    * @returns 유효한 스레드 배열 (무효 항목 제외)
    */
-  public static validate(threads: ThreadData[] | undefined): ThreadData[] {
-    if (!threads || !Array.isArray(threads)) return [];
+  public static validate(stories: StoryData[] | undefined): StoryData[] {
+    if (!stories || !Array.isArray(stories)) return [];
     const seen = new Set<string>();
-    const valid: ThreadData[] = [];
-    for (const thread of threads) {
-      const ids = (thread.paragraphIds ?? []).filter(Boolean);
+    const valid: StoryData[] = [];
+    for (const thread of stories) {
+      const ids = (thread.textFrameIds ?? []).filter(Boolean);
       if (ids.length < 1) continue;
       const unique = ids.filter(id => {
         if (seen.has(id)) return false;
@@ -225,7 +225,7 @@ export class ThreadEngine {
         return true;
       });
       if (unique.length < 1) continue;
-      valid.push(unique.length === ids.length ? thread : { ...thread, paragraphIds: unique });
+      valid.push(unique.length === ids.length ? thread : { ...thread, textFrameIds: unique });
     }
     return valid;
   }
@@ -233,42 +233,42 @@ export class ThreadEngine {
   /**
    * validate가 반환한 thread의 데이터 원본 객체를 되찾는다.
    *
-   * validate가 복사본(`{ ...thread, paragraphIds }`)을 반환한 스레드를
+   * validate가 복사본(`{ ...thread, textFrameIds }`)을 반환한 스레드를
    * writeback이 story 기록 대상으로 삼을 때 사용한다 — 복사본에 기록하면
-   * `engine.data.threads`의 원본에 반영되지 않아 story가 소실된다
+   * `engine.data.stories`의 원본에 반영되지 않아 story가 소실된다
    * (RULES §1.10 원본 identity 계약). id가 동일한 원본을 원본 배열에서
-   * 되찾는다. id가 없는 thread(`threadKeyOf`가 paragraphIds 결합 키)는
-   * 동일 paragraphIds를 가진 원본으로 매칭한다.
+   * 되찾는다. id가 없는 thread(`threadKeyOf`가 textFrameIds 결합 키)는
+   * 동일 textFrameIds를 가진 원본으로 매칭한다.
    *
    * @param validThread - validate 반환값의 thread (원본 또는 복사본)
-   * @param originThreads - 원본 스레드 배열 (engine.data.threads)
+   * @param originThreads - 원본 스레드 배열 (engine.data.stories)
    * @returns 원본 thread 객체. 없으면 undefined (원본이 제거된 경우)
    */
-  public static originOf(validThread: ThreadData, originThreads: ThreadData[]): ThreadData | undefined {
+  public static originOf(validThread: StoryData, originThreads: StoryData[]): StoryData | undefined {
     const id = validThread.id;
     if (id !== undefined) {
       return originThreads.find(t => t.id === id);
     }
-    const key = validThread.paragraphIds ?? [];
+    const key = validThread.textFrameIds ?? [];
     return originThreads.find(t => t.id === undefined
-      && (t.paragraphIds ?? []).length === key.length
-      && (t.paragraphIds ?? []).every((pid, i) => pid === key[i]));
+      && (t.textFrameIds ?? []).length === key.length
+      && (t.textFrameIds ?? []).every((pid, i) => pid === key[i]));
   }
 
   /**
-   * 문단 id로 ParagraphEngine을 찾는다.
+   * 문단 id로 TextFrameEngine을 찾는다.
    * 스레드 프레임은 테이블 셀 내부에도 존재할 수 있으므로 문서 트리 전체를
    * 재귀 순회한다.
    *
    * @param id - 문단 id
-   * @returns 일치하는 ParagraphEngine 또는 undefined
+   * @returns 일치하는 TextFrameEngine 또는 undefined
    */
-  private _findParagraphEngine(
+  private _findTextFrameEngine(
     findEngineById: (id: string) => { extractData?: unknown } | undefined,
     id: string,
-  ): ParagraphEngine | undefined {
+  ): TextFrameEngine | undefined {
     const found = findEngineById(id);
-    return found as ParagraphEngine | undefined;
+    return found as TextFrameEngine | undefined;
   }
 
   /**
@@ -279,24 +279,24 @@ export class ThreadEngine {
    * 2. head 프레임의 `textContent`를 story 전체로 갱신 (pull-back의 근거)
    * 3. 프레임 순서대로 `layoutText()` → tail을 다음 프레임에 주입
    *
-   * @param threads - 문서 스레드 배열 (검증 후)
+   * @param stories - 문서 스레드 배열 (검증 후)
    * @param findEngineById - 엔진 트리 id 검색 함수 (PageEngine.findEngineById)
    * @param batchLookup - 트리 1회 순회 일괄 조회 함수 (선택)
    * @param opts - 배치 옵션 (편집 범위 Ps 맵, pinned 프레임 집합)
    * @returns 스레드별 배치 결과 배열
    */
   public layoutThreads(
-    threads: ThreadData[],
+    stories: StoryData[],
     findEngineById: (id: string) => { extractData?: unknown } | undefined,
-    batchLookup?: ThreadFrameBatchLookup,
-    opts?: ThreadLayoutOptions,
-  ): ThreadLayoutResult[] {
-    // 소속 확정은 ThreadEngine.validate의 first-claim-wins 단일 소스를 소비한다 —
+    batchLookup?: ThreadtextFrameBatchLookup,
+    opts?: StoryLayoutOptions,
+  ): StoryLayoutResult[] {
+    // 소속 확정은 StoryEngine.validate의 first-claim-wins 단일 소스를 소비한다 —
     // 한 프레임이 여러 thread에 중복 소속되면 첫 유효 thread만 소유한다.
     // 소속이 확정되지 않으면 (a) head의 textContent를 다른 thread의 story로
     // 덮어쓰거나 (b) 다른 thread 소유 프레임의 배치를 재배치해 story 소실이
     // 발생한다 (writeback이 동일 판정을 소비 — RULES §1.10 first-claim-wins).
-    const valid = ThreadEngine.validate(threads);
+    const valid = StoryEngine.validate(stories);
     if (valid.length === 0) return [];
 
     // 배치 조회: 전 스레드 프레임 id를 한 번에 수집해 트리 1회 순회로 엔진 맵을
@@ -305,7 +305,7 @@ export class ThreadEngine {
       ? this._buildBatchLookup(valid, batchLookup)
       : null;
 
-    const results: ThreadLayoutResult[] = [];
+    const results: StoryLayoutResult[] = [];
     for (const thread of valid) {
       const result = lookup
         ? this._layoutOneThread(thread, lookup, opts)
@@ -323,12 +323,12 @@ export class ThreadEngine {
    * @returns id → 엔진 조회 함수 (미발견 id는 undefined — `findEngineById` 폴백과 동일 시맨틱)
    */
   private _buildBatchLookup(
-    valid: ThreadData[],
-    batchLookup: ThreadFrameBatchLookup,
+    valid: StoryData[],
+    batchLookup: ThreadtextFrameBatchLookup,
   ): (id: string) => { extractData?: unknown } | undefined {
     const ids = new Set<string>();
     for (const thread of valid) {
-      for (const id of thread.paragraphIds ?? []) {
+      for (const id of thread.textFrameIds ?? []) {
         if (id) ids.add(id);
       }
     }
@@ -345,25 +345,25 @@ export class ThreadEngine {
    * @returns 배치 결과
    */
   private _layoutOneThread(
-    thread: ThreadData,
+    thread: StoryData,
     findEngineById: (id: string) => { extractData?: unknown } | undefined,
-    opts?: ThreadLayoutOptions,
-  ): ThreadLayoutResult {
-    const frameIds = thread.paragraphIds ?? [];
-    const engines: ParagraphEngine[] = [];
-    for (const frameId of frameIds) {
-      const engine = this._findParagraphEngine(findEngineById, frameId);
-      if (engine && this._isParagraphEngine(engine)) {
+    opts?: StoryLayoutOptions,
+  ): StoryLayoutResult {
+    const textFrameIds = thread.textFrameIds ?? [];
+    const engines: TextFrameEngine[] = [];
+    for (const textFrameId of textFrameIds) {
+      const engine = this._findTextFrameEngine(findEngineById, textFrameId);
+      if (engine && this._isTextFrameEngine(engine)) {
         engines.push(engine);
       }
     }
     if (engines.length === 0) {
-      return { threadId: thread.id, frames: [] };
+      return { threadId: thread.id, textFrames: [] };
     }
 
-    const threadKey = ThreadEngine.threadKeyOf(thread);
+    const threadKey = StoryEngine.threadKeyOf(thread);
     const editPs = opts?.editPsByThreadKey?.get(threadKey) ?? 0;
-    const pinned = opts?.pinnedFrameIds;
+    const pinned = opts?.pinnedtextFrameIds;
 
     // 1. 모든 프레임이 story 전체를 textContent로 소유한다.
     //    배치 시작점은 contentFrom(plain 오프셋) 단일 소스로 제어한다 —
@@ -373,7 +373,7 @@ export class ThreadEngine {
     //    범위-증명 clean 프레임은 참조만 신선화한다 (감사 A-6): setter가 세우는
     //    `_dirty`·캐시 무효화를 우회하므로 step-2의 스킵 판정이 그대로 성립하고,
     //    프레임이 구 story 참조를 보유한 채 남는 상태(편집 소싱 시 하류 롤백,
-    //    f2bbe8b)가 구조적으로 소멸한다. slice 불변은 _isFrameClean이 보증한다.
+    //    f2bbe8b)가 구조적으로 소멸한다. slice 불변은 _istextFrameClean이 보증한다.
     const head = engines[0];
     const storyContent = thread.content ?? head.textContent;
     const committedForAssign = this._committedByThread.get(threadKey);
@@ -384,7 +384,7 @@ export class ThreadEngine {
     for (let ei = 0; ei < engines.length; ei++) {
       const engine = engines[ei];
       if (engine.textContent === storyContent) continue;
-      if (committedChain !== null && this._isFrameClean(committedChain, engines, ei, editPs, pinned)) {
+      if (committedChain !== null && this._istextFrameClean(committedChain, engines, ei, editPs, pinned)) {
         engine.refreshStoryReference(storyContent);
       } else {
         engine.textContent = storyContent;
@@ -406,22 +406,22 @@ export class ThreadEngine {
       // stale 집합의 의미("구 story 참조 보유")는 step-1 재주입이 끝난
       // 이 시점에 성립하지 않는다 — 스킵 판정 통과 = 전 프레임 동일 참조.
       this._staleSkippedByThread.delete(threadKey);
-      const placedFrames = engines.map(e => e.id ?? '');
+      const placedtextFrames = engines.map(e => e.id ?? '');
       const oversetAt = engines[engines.length - 1].isThreadTail
         && engines[engines.length - 1].overflowContentFrom >= 0
-        ? placedFrames[placedFrames.length - 1]
+        ? placedtextFrames[placedtextFrames.length - 1]
         : undefined;
-      return { threadId: thread.id, frames: placedFrames, oversetAt, skipped: true };
+      return { threadId: thread.id, textFrames: placedtextFrames, oversetAt, skipped: true };
     }
 
     // 2. 순차 feed-forward 배치 — 이전 프레임의 tail 오프셋이 다음 시작점.
     //    threadTail: 중간 프레임의 overflow는 다음 프레임으로 흘러 소비되므로
     //    오류가 아니다. 마지막 프레임(또는 소진 지점)만 tail로 마킹한다.
     const storyPlainLen = head.totalChars;
-    const placedFrames: string[] = [];
-    const laidOutFrameIds: string[] = [];
-    const preservedFrameIds: string[] = [];
-    const correctedFrames: string[] = [];
+    const placedtextFrames: string[] = [];
+    const laidOuttextFrameIds: string[] = [];
+    const preservedtextFrameIds: string[] = [];
+    const correctedtextFrames: string[] = [];
     const contentFromChain: number[] = [];
     let oversetAt: string | undefined;
     let contentFrom = 0;
@@ -432,7 +432,7 @@ export class ThreadEngine {
 
     for (let i = 0; i < engines.length; i++) {
       const engine = engines[i];
-      const isLastFrame = i === engines.length - 1;
+      const isLasttextFrame = i === engines.length - 1;
       if (exhausted) {
         // story 소진 — 잔여 프레임은 story 끝부터 시작해 배치 대상이 없다
         // (pull-back: 축소된 story의 이전 배치 결과를 비운다).
@@ -441,9 +441,9 @@ export class ThreadEngine {
         // "tail 정확히 1개" 계약(RULES §1.10)이 깨진다.
         // 소진 경로는 항상 실행한다 (조기 종료라 저렴): story 길이 변화에
         // contentFrom이 추종해야 하므로 스킵 대상이 아니다.
-        engine.updateThreadContext({ contentFrom: storyPlainLen, isThreadFrame: true, threadTail: isLastFrame });
+        engine.updateThreadContext({ contentFrom: storyPlainLen, isThreadtextFrame: true, threadTail: isLasttextFrame });
         engine.layoutText();
-        if (engine.id) laidOutFrameIds.push(engine.id);
+        if (engine.id) laidOuttextFrameIds.push(engine.id);
         contentFromChain.push(engine.contentFrom);
         continue;
       }
@@ -454,9 +454,9 @@ export class ThreadEngine {
       // 그대로 쓴다 (step-1 참조 신선화는 `_dirty`·캐시를 건드리지 않으므로
       // 스킵 판정이 그대로 성립한다). 스킵 프레임은 참조가 이미 신선하므로
       // stale 집합의 의미는 "DOM 렌더·textarea/runMap 동기 스킵"이다 —
-      // 포커스 진입 시 ensureThreadFramesFresh가 동기한다 (잔여 경로 방어).
+      // 포커스 진입 시 ensureThreadtextFramesFresh가 동기한다 (잔여 경로 방어).
       if (committedChain !== null
-        && this._isFrameClean(committedChain, engines, i, editPs, pinned)) {
+        && this._istextFrameClean(committedChain, engines, i, editPs, pinned)) {
         contentFromChain.push(committedChain.contentFrom[i]);
         contentFrom = i + 1 < engines.length
           ? committedChain.contentFrom[i + 1]
@@ -492,14 +492,14 @@ export class ThreadEngine {
           prevEngine.layoutText();
           corrected = true;
         }
-        if (corrected && prevEngine.id) correctedFrames.push(prevEngine.id);
+        if (corrected && prevEngine.id) correctedtextFrames.push(prevEngine.id);
         // prev 재배치 확정 — clamp가 풀리지 않았다면 이번 프레임 시작은
         // prev의 새 tail이다. prev가 clamp 해제(소진 등)면 contentFrom 유지.
         // prev가 범위-증명으로 스킵된 상태였더라도 여기서 실제 배치되므로
         // laidOut에 포함한다 (DOM 재렌더 대상).
         if (corrected) {
           const prevId = prevEngine.id ?? '';
-          if (prevId && !laidOutFrameIds.includes(prevId)) laidOutFrameIds.push(prevId);
+          if (prevId && !laidOuttextFrameIds.includes(prevId)) laidOuttextFrameIds.push(prevId);
         }
         // prev 재배치 확정 — clamp가 풀리지 않았다면 이번 프레임 시작은
         // prev의 새 tail이다. prev가 clamp 해제(소진 등)면 contentFrom 유지.
@@ -524,33 +524,33 @@ export class ThreadEngine {
         && editPs < engine.contentFrom
         && engine.preserveThreadWindowShift(contentFrom, shift)
       ) {
-        if (engine.id) preservedFrameIds.push(engine.id);
+        if (engine.id) preservedtextFrameIds.push(engine.id);
         contentFromChain.push(engine.contentFrom);
         const nextFrom = engine.overflowContentFrom;
-        if (nextFrom >= 0 && !isLastFrame) {
+        if (nextFrom >= 0 && !isLasttextFrame) {
           contentFrom = nextFrom;
-          placedFrames.push(engine.id ?? '');
+          placedtextFrames.push(engine.id ?? '');
         } else {
           if (nextFrom >= 0) {
             oversetAt = engine.id ?? '';
           } else {
             exhausted = true;
           }
-          placedFrames.push(engine.id ?? '');
+          placedtextFrames.push(engine.id ?? '');
         }
         continue;
       }
 
-      engine.updateThreadContext({ contentFrom, isThreadFrame: true, threadTail: isLastFrame });
+      engine.updateThreadContext({ contentFrom, isThreadtextFrame: true, threadTail: isLasttextFrame });
       engine.layoutText();
-      if (engine.id) laidOutFrameIds.push(engine.id);
+      if (engine.id) laidOuttextFrameIds.push(engine.id);
       contentFromChain.push(engine.contentFrom);
 
       const engineId = engine.id ?? '';
       const nextFrom = engine.overflowContentFrom;
-      if (nextFrom >= 0 && !isLastFrame) {
+      if (nextFrom >= 0 && !isLasttextFrame) {
         contentFrom = nextFrom;
-        placedFrames.push(engineId);
+        placedtextFrames.push(engineId);
       } else {
         if (nextFrom >= 0) {
           oversetAt = engineId;
@@ -559,7 +559,7 @@ export class ThreadEngine {
           // exhausted 경로에서 빈 배치로 확정한다 (break하지 않는다).
           exhausted = true;
         }
-        placedFrames.push(engineId);
+        placedtextFrames.push(engineId);
       }
     }
 
@@ -576,18 +576,18 @@ export class ThreadEngine {
     });
     // 이번 패스에서 배치된 프레임은 최신 story 참조를 소유하므로 stale에서
     // 제거한다. 스킵 없이 전체 배치면 stale 집합은 비게 된다.
-    for (const id of laidOutFrameIds) this._staleSkippedByThread.get(threadKey)?.delete(id);
+    for (const id of laidOuttextFrameIds) this._staleSkippedByThread.get(threadKey)?.delete(id);
     if (this._staleSkippedByThread.get(threadKey)?.size === 0) {
       this._staleSkippedByThread.delete(threadKey);
     }
 
     return {
       threadId: thread.id,
-      frames: placedFrames,
+      textFrames: placedtextFrames,
       oversetAt,
-      correctedFrames: correctedFrames.length > 0 ? correctedFrames : undefined,
-      laidOutFrameIds: laidOutFrameIds.length > 0 ? laidOutFrameIds : undefined,
-      preservedFrameIds: preservedFrameIds.length > 0 ? preservedFrameIds : undefined,
+      correctedtextFrames: correctedtextFrames.length > 0 ? correctedtextFrames : undefined,
+      laidOuttextFrameIds: laidOuttextFrameIds.length > 0 ? laidOuttextFrameIds : undefined,
+      preservedtextFrameIds: preservedtextFrameIds.length > 0 ? preservedtextFrameIds : undefined,
     };
   }
 
@@ -598,7 +598,7 @@ export class ThreadEngine {
    * @param lastInput - 이전 배치의 시그니처: [story 참조, contentFrom...]
    * @returns 입력이 불변이면 true
    */
-  private _threadInputUnchanged(engines: ParagraphEngine[], lastInput: unknown[]): boolean {
+  private _threadInputUnchanged(engines: TextFrameEngine[], lastInput: unknown[]): boolean {
     if (engines.length !== lastInput.length - 1) return false;
     const storyRef = lastInput[0];
     for (let i = 0; i < engines.length; i++) {
@@ -606,7 +606,7 @@ export class ThreadEngine {
       if (engine.textContent !== storyRef) return false;
       if (engine.contentFrom !== lastInput[i + 1]) return false;
       if (!engine.hasLayoutCache) return false;
-      if (!engine.isThreadFrame) return false;
+      if (!engine.isThreadtextFrame) return false;
     }
     return true;
   }
@@ -616,7 +616,7 @@ export class ThreadEngine {
    *
    * 프레임 경계(직전 프레임 마지막 visible 라인 ↔ 이번 프레임 첫 라인)는
    * 라인 경계와 동일한 금칙 시맨틱을 따른다 — 프레임 배치가 독립 실행되므로
-   * `_applyLineBreakRules`가 이 경계를 보지 못해, ThreadEngine이 경계에서만
+   * `_applyLineBreakRules`가 이 경계를 보지 못해, StoryEngine이 경계에서만
    * 교정한다. 이동은 追い出し 단방향(직전 프레임의 마지막 visible 글자를
    * contentFrom 앞으로 내보냄)이므로 head는 길어지지 않고 재배치가 유한
    * 수렴한다. 워드 글자는 이동하지 않는다 (워드 무결성 > 금칙 — 기존
@@ -628,8 +628,8 @@ export class ThreadEngine {
    * @returns contentFrom에서 빼야 할 이동 글자 수 (0이면 교정 없음)
    */
   private _boundaryCorrection(
-    prevEngine: ParagraphEngine,
-    nextEngine: ParagraphEngine,
+    prevEngine: TextFrameEngine,
+    nextEngine: TextFrameEngine,
     contentFrom: number,
   ): number {
     if (contentFrom <= 0) return 0;
@@ -676,7 +676,7 @@ export class ThreadEngine {
    * @param engine - 배치 완료 상태의 프레임 엔진
    * @returns 마지막 visible 글자 (없으면 undefined)
    */
-  private _lastVisibleChar(engine: ParagraphEngine): string | undefined {
+  private _lastVisibleChar(engine: TextFrameEngine): string | undefined {
     const line = engine.lastVisibleLine;
     if (line === undefined) return undefined;
     for (let p = line.parts.length - 1; p >= 0; p--) {
@@ -692,7 +692,7 @@ export class ThreadEngine {
    * @param engine - 배치 완료 상태의 프레임 엔진
    * @returns 끝에서 두 번째 visible 글자 (없으면 undefined)
    */
-  private _secondLastVisibleChar(engine: ParagraphEngine): string | undefined {
+  private _secondLastVisibleChar(engine: TextFrameEngine): string | undefined {
     const line = engine.lastVisibleLine;
     if (line === undefined) return undefined;
     const chars: string[] = [];
@@ -701,13 +701,13 @@ export class ThreadEngine {
   }
 
   /**
-   * duck-type 판정: ParagraphEngine인지 (instanceof 회피 — 순환 import 방지).
+   * duck-type 판정: TextFrameEngine인지 (instanceof 회피 — 순환 import 방지).
    *
    * @param engine - 판정 대상 엔진
-   * @returns ParagraphEngine이면 true
+   * @returns TextFrameEngine이면 true
    */
-  private _isParagraphEngine(engine: unknown): engine is ParagraphEngine {
-    const candidate = engine as Partial<ParagraphEngine>;
+  private _isTextFrameEngine(engine: unknown): engine is TextFrameEngine {
+    const candidate = engine as Partial<TextFrameEngine>;
     return typeof candidate.layoutText === 'function'
       && typeof candidate.updateThreadContext === 'function'
       && 'columnContents' in candidate;

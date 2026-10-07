@@ -1,4 +1,4 @@
-import { BoxData, TextInlineData } from "@/types";
+import { FrameData, TextInlineData } from "@/types";
 
 const title = '서금원, 李정부 국정과제 추진…사회적기업';
 const body = `서민금융진흥원(서금원)이 이재명 정부 국정과제 중 하나인 '사회연대경제 성장 지원'을 위해 사회적기업 관련 대출 규모를 늘린다. 이와 함께 정부에서 강조하고 있는 포용금융 강화를 위해 비금융 대안정보를 활용한 평가모형 개발에도 나선다.
@@ -11,8 +11,8 @@ const body = `서민금융진흥원(서금원)이 이재명 정부 국정과제 
 한편 서금원은 올해 정책서민금융 공급액을 지난해와 동일한 6조8100억원으로 책정했다. 지난해와 다르게 햇살론 일반보증 공급액 1조원을 줄이는 대신 특례보증 공급액을 1조원 늘린 것이 특징이다.
 `;
 
-const block1: BoxData = {
-  type: 'box',
+const block1: FrameData = {
+  type: 'frame',
   left: 0, top: 0,
   width: 3,
   height: 20,
@@ -20,7 +20,7 @@ const block1: BoxData = {
   borderColor: 'black',
   paddingLeft: 15,
   children: [{
-    type: 'box',
+    type: 'frame',
     left: 0, top: 0,
     width: 3,
     height: 4,
@@ -31,12 +31,12 @@ const block1: BoxData = {
       paragraphStyle: { textAlign: 'center', verticalAlign: 'center' }
     }
   }, {
-    type: 'box',
+    type: 'frame',
     left: 0, top: 4,
     width: 3,
     height: 16,
     children: {
-      type: 'paragraph',
+      type: 'text-frame',
       content: body,
       column: 3,
       gap: 5,
@@ -44,8 +44,8 @@ const block1: BoxData = {
   }]
 };
 
-const tableBlock: BoxData = {
-  type: 'box',
+const tableBlock: FrameData = {
+  type: 'frame',
   left: 3, top: 20,
   width: 2,
   height: 15,
@@ -79,7 +79,7 @@ const tableBlock: BoxData = {
             type: 'td',
             backgroundColor: 'black',
             children: [{
-              type: 'box',
+              type: 'frame',
               left: 0, top: 0,
               width: 1, height: 5,
               children: {
@@ -94,7 +94,7 @@ const tableBlock: BoxData = {
             type: 'td',
             backgroundColor: 'black',
             children: [{
-              type: 'box',
+              type: 'frame',
               left: 0, top: 0,
               width: 1, height: 5,
               children: {
@@ -114,7 +114,7 @@ const tableBlock: BoxData = {
           {
             type: 'td',
             children: [{
-              type: 'box',
+              type: 'frame',
               left: 0, top: 0,
               width: 1, height: 5,
               children: {
@@ -128,7 +128,7 @@ const tableBlock: BoxData = {
           {
             type: 'td',
             children: [{
-              type: 'box',
+              type: 'frame',
               left: 0, top: 0,
               width: 1, height: 5,
               children: {
@@ -148,7 +148,7 @@ const tableBlock: BoxData = {
           {
             type: 'td',
             children: [{
-              type: 'box',
+              type: 'frame',
               left: 0, top: 0,
               width: 1, height: 5,
               children: {
@@ -162,7 +162,7 @@ const tableBlock: BoxData = {
           {
             type: 'td',
             children: [{
-              type: 'box',
+              type: 'frame',
               left: 0, top: 0,
               width: 1, height: 5,
               children: {
@@ -179,8 +179,8 @@ const tableBlock: BoxData = {
   },
 };
 
-const block2: BoxData = {
-  type: 'box',
+const block2: FrameData = {
+  type: 'frame',
   left: 3, top: 0,
   width: 2,
   height: 42,
@@ -194,7 +194,7 @@ const block2: BoxData = {
   paddingBottom: 4,
   paddingLeft: 4,
   children: [{
-    type: 'box',
+    type: 'frame',
     left: 0, top: 0,
     width: 2,
     height: 5,
@@ -205,16 +205,16 @@ const block2: BoxData = {
       paragraphStyle: { textAlign: 'center', verticalAlign: 'center' }
     }
   }, {
-    type: 'box',
+    type: 'frame',
     left: 0, top: 5,
     width: 2,
     height: 37,
     children: {
       id: 'asdlkjfjasf',
-      type: 'paragraph', content: body
+      type: 'text-frame', content: body
     }
   }, {
-    type: 'box',
+    type: 'frame',
     left: 40, top: 29,
     width: 55,
     height: 35,
@@ -227,10 +227,10 @@ const block2: BoxData = {
       x: 0, y: 0,
       width: 80.08,
       height: 47.98,
-      overlapPadding: 10
+      textWrapOffset: 10
     }
   }, {
-    type: 'box',
+    type: 'frame',
     left: 10, top: 79,
     width: 55,
     height: 35,
@@ -243,20 +243,20 @@ const block2: BoxData = {
       x: 0, y: 0,
       width: 80.08,
       height: 47.98,
-      overlapPadding: 5
+      textWrapOffset: 5
     }
   }]
 };
 
-const block3: BoxData = {
-  type: 'box',
+const block3: FrameData = {
+  type: 'frame',
   left: 1, top: 20,
   width: 2,
   height: 22,
   borderBottomWidth: .5,
   borderColor: 'black',
   children: [{
-    type: 'box',
+    type: 'frame',
     left: 0, top: 0,
     width: 6,
     height: 7,
@@ -267,12 +267,12 @@ const block3: BoxData = {
       paragraphStyle: { textAlign: 'center', verticalAlign: 'center' }
     }
   }, {
-    type: 'box',
+    type: 'frame',
     left: 0, top: 7,
     width: 4,
     height: 15,
     children: [{
-      type: 'box',
+      type: 'frame',
       left: 28.3, top: 18,
       width: 56.6,
       height: 14.3,
@@ -290,26 +290,26 @@ const block3: BoxData = {
         }
       }
     }, {
-      type: 'box',
+      type: 'frame',
       left: 0, top: 0,
       width: 4,
       height: 15,
       children: {
-        type: 'paragraph', content: body
+        type: 'text-frame', content: body
       }
     }]
   }]
 };
 
-const block4: BoxData = {
-  type: 'box',
+const block4: FrameData = {
+  type: 'frame',
   left: 1, top: 42,
   width: 4,
   height: 23,
   borderBottomWidth: .5,
   borderColor: 'black',
   children: [{
-    type: 'box',
+    type: 'frame',
     left: 0, top: 0,
     width: 4,
     height: 4,
@@ -320,20 +320,20 @@ const block4: BoxData = {
       paragraphStyle: { textAlign: 'center', verticalAlign: 'center' }
     }
   }, {
-    type: 'box',
+    type: 'frame',
     left: 0, top: 4,
     width: 4,
     height: 19,
     children: [{
-      type: 'box',
+      type: 'frame',
       left: 0, top: 0,
       width: 4,
       height: 19,
       children: {
-        type: 'paragraph', content: body
+        type: 'text-frame', content: body
       }
     }, {
-      type: 'box',
+      type: 'frame',
       borderTopWidth: .5,
       borderLeftWidth: .5,
       borderRightWidth: .5,
@@ -355,15 +355,15 @@ const block4: BoxData = {
   }]
 };
 
-const block5: BoxData = {
-  type: 'box',
+const block5: FrameData = {
+  type: 'frame',
   left: 0, top: 20,
   width: 1,
   height: 45,
   borderBottomWidth: .5,
   borderColor: 'black',
   children: [{
-    type: 'box',
+    type: 'frame',
     left: 0, top: 0,
     width: 1,
     height: 4,
@@ -374,31 +374,31 @@ const block5: BoxData = {
       paragraphStyle: { textAlign: 'center', verticalAlign: 'center' }
     }
   }, {
-    type: 'box',
+    type: 'frame',
     left: 0, top: 4,
     width: 1,
     height: 41,
     children: [{
-      type: 'box',
+      type: 'frame',
       left: 145, top: 0,
       width: 55,
       height: 33,
       zIndex: 1,
       position: "absolute",
     }, {
-      type: 'box',
+      type: 'frame',
       left: 0, top: 0,
       width: 1,
       height: 41,
       children: {
-        type: 'paragraph', content: body
+        type: 'text-frame', content: body
       }
     }]
   }]
 };
 
-const ad: BoxData = {
-  type: 'box',
+const ad: FrameData = {
+  type: 'frame',
   borderTopWidth: .5,
   borderLeftWidth: .5,
   borderRightWidth: .5,
@@ -431,8 +431,8 @@ const inlineDemoContent: (string | TextInlineData)[] = [
   "도 가능하다. 마지막은 기본 스타일 텍스트로 마무리한다.",
 ];
 
-const inlineStyleDemo: BoxData = {
-  type: 'box',
+const inlineStyleDemo: FrameData = {
+  type: 'frame',
   left: 4, top: 43,
   width: 2,
   height: 20,
@@ -440,7 +440,7 @@ const inlineStyleDemo: BoxData = {
   borderBottomWidth: .5,
   borderColor: 'black',
   children: [{
-    type: 'box',
+    type: 'frame',
     left: 0, top: 0,
     width: 2,
     height: 3,
@@ -451,12 +451,12 @@ const inlineStyleDemo: BoxData = {
       paragraphStyle: { textAlign: 'center', verticalAlign: 'center' }
     }
   }, {
-    type: 'box',
+    type: 'frame',
     left: 0, top: 3,
     width: 2,
     height: 17,
     children: {
-      type: 'paragraph',
+      type: 'text-frame',
       content: inlineDemoContent,
     }
   }]

@@ -373,7 +373,7 @@ function inlineStyleEqual(a: TextInlineStyle | undefined, b: TextInlineStyle | u
  * 텍스트 길이를 변경하지 않으므로 모든 오프셋은 불변이다.
  *
  * @param runMap - 원본 런 맵
- * @param paragraphTextStyle - 문단의 유효 텍스트 스타일 (`ParagraphEngine.effectiveTextStyle`)
+ * @param paragraphTextStyle - 문단의 유효 텍스트 스타일 (`TextFrameEngine.effectiveTextStyle`)
  * @returns 정규화된 새 런 맵
  */
 export function normalizeRunMap(runMap: RunMap, paragraphTextStyle: TextStyle): RunMap {
@@ -382,7 +382,7 @@ export function normalizeRunMap(runMap: RunMap, paragraphTextStyle: TextStyle): 
     if (entry.start >= entry.end) continue;
 
     let style: TextInlineStyle | undefined = entry.style;
-    if (style && inlineStyleMatchesParagraph(style, paragraphTextStyle)) {
+    if (style && inlineStyleMatchesTextFrame(style, paragraphTextStyle)) {
       style = undefined;
     }
 
@@ -402,7 +402,7 @@ export function normalizeRunMap(runMap: RunMap, paragraphTextStyle: TextStyle): 
  * 런에 정의된 모든 필드가 문단 기본과 같으면 `true`. 런에 정의되지 않은
  * 필드(undefined)는 문단 기본을 따르는 것이므로 비교에서 제외한다.
  */
-function inlineStyleMatchesParagraph(
+function inlineStyleMatchesTextFrame(
   style: TextInlineStyle,
   paragraphTextStyle: TextStyle,
 ): boolean {
@@ -433,7 +433,7 @@ function inlineStyleMatchesParagraph(
  * 3. 나머지 필드는 일반 주입값으로 유지한다.
  *
  * @param patch - 적용할 부분 스타일. `undefined` 값은 오버라이드 제거 의미
- * @param inheritStyle - 대상 paragraph의 상속 스타일 (null 필드 허용)
+ * @param inheritStyle - 대상 textFrame의 상속 스타일 (null 필드 허용)
  * @returns 정리된 patch. 이 값들을 그대로 주입하면 상속 회귀가 반영된다
  */
 export function resolvePatchAgainstInherit<T extends Record<string, unknown>>(

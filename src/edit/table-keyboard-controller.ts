@@ -1,7 +1,7 @@
 import type { EditManager } from "./edit-manager";
 import type { LayoutTableElement } from "@/components/layout/table.element";
 import type { LayoutTableCellElement } from "@/components/layout/td.element";
-import { LayoutParagraphElement } from "@/components/layout/paragraph.element";
+import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import type { TableCellSelection, CellCoord } from "@/types";
 import { MIN_TABLE_COL_WIDTH, MIN_TABLE_ROW_HEIGHT, TABLE_KEYBOARD_RESIZE_STEP } from "@/constants";
 import type { TableStructureEditor } from "./table-structure-editor";
@@ -98,7 +98,7 @@ export class TableKeyboardController {
     }
 
     if (key === 'F5') {
-      if (this._editManager.focusedParagraph) return false;
+      if (this._editManager.focusedTextFrame) return false;
       event.preventDefault();
       event.stopPropagation();
       const current = this._getCurrentCellCoord();
@@ -107,7 +107,7 @@ export class TableKeyboardController {
     }
 
     if (key === 'F7') {
-      if (this._editManager.focusedParagraph) return false;
+      if (this._editManager.focusedTextFrame) return false;
       event.preventDefault();
       event.stopPropagation();
       const current = this._getCurrentCellCoord();
@@ -116,7 +116,7 @@ export class TableKeyboardController {
     }
 
     if (key === 'F8') {
-      if (this._editManager.focusedParagraph) return false;
+      if (this._editManager.focusedTextFrame) return false;
       event.preventDefault();
       event.stopPropagation();
       const current = this._getCurrentCellCoord();
@@ -166,8 +166,8 @@ export class TableKeyboardController {
     const maxCol = grid.colCount - 1;
 
     if (!this._selection || this._selection.mode === 'all') {
-      if (this._editManager.focusedParagraph) {
-        this._editManager.blurParagraph();
+      if (this._editManager.focusedTextFrame) {
+        this._editManager.blurTextFrame();
       }
       this._updateSelection({
         mode: 'single',
@@ -426,13 +426,13 @@ export class TableKeyboardController {
     const cell = this._selection ? this._getCellAt(this._selection.focus) : null;
     this._updateSelection(null);
     if (cell) {
-      const box = cell.items[0];
-      if (box) {
-        this._editManager.selectLayout(box);
+      const frame = cell.items[0];
+      if (frame) {
+        this._editManager.selectLayout(frame);
         if (this._editManager.textEditMode) {
-          const para = box.items.find((c): c is LayoutParagraphElement => c instanceof LayoutParagraphElement);
-          if (para && para instanceof LayoutParagraphElement) {
-            this._editManager.focusParagraph(para);
+          const para = frame.items.find((c): c is LayoutTextFrameElement => c instanceof LayoutTextFrameElement);
+          if (para && para instanceof LayoutTextFrameElement) {
+            this._editManager.focusTextFrame(para);
           }
         }
       } else {
@@ -456,7 +456,7 @@ export class TableKeyboardController {
     const grid = this._tableEl.gridResolution;
     if (!grid || grid.placements.length === 0) return false;
 
-    const focused = this._editManager.focusedParagraph;
+    const focused = this._editManager.focusedTextFrame;
     if (!focused) return false;
     const currentTd = focused.closest('x-layout-td') as LayoutTableCellElement | null;
     if (!currentTd || !currentTd.cellLabel || !this._ownsTd(currentTd)) return false;
@@ -490,14 +490,14 @@ export class TableKeyboardController {
     });
     if (!targetTd) return false;
 
-    const box = targetTd.items[0];
-    if (!box) return false;
-    const para = box.items.find(
-      (c): c is LayoutParagraphElement => c instanceof LayoutParagraphElement,
+    const frame = targetTd.items[0];
+    if (!frame) return false;
+    const para = frame.items.find(
+      (c): c is LayoutTextFrameElement => c instanceof LayoutTextFrameElement,
     );
     if (!para) return false;
 
-    this._editManager.focusParagraph(para);
+    this._editManager.focusTextFrame(para);
     return true;
   }
 
@@ -506,9 +506,9 @@ export class TableKeyboardController {
     const grid = this._tableEl.gridResolution;
     if (!grid) return null;
 
-    const focusedParagraph = this._editManager.focusedParagraph;
-    if (focusedParagraph) {
-      const tdEl = focusedParagraph.closest('x-layout-td') as LayoutTableCellElement | null;
+    const focusedTextFrame = this._editManager.focusedTextFrame;
+    if (focusedTextFrame) {
+      const tdEl = focusedTextFrame.closest('x-layout-td') as LayoutTableCellElement | null;
       if (tdEl && tdEl.cellLabel && this._ownsTd(tdEl)) {
         const coord = this._labelToCoord(tdEl.cellLabel);
         if (coord) return coord;
@@ -516,8 +516,8 @@ export class TableKeyboardController {
     }
 
     const selectedLayouts = this._editManager.selectedLayouts;
-    for (const box of selectedLayouts) {
-      const tdEl = (box as HTMLElement).closest?.('x-layout-td') as LayoutTableCellElement | null;
+    for (const frame of selectedLayouts) {
+      const tdEl = (frame as HTMLElement).closest?.('x-layout-td') as LayoutTableCellElement | null;
       if (tdEl && tdEl.cellLabel && this._ownsTd(tdEl)) {
         const coord = this._labelToCoord(tdEl.cellLabel);
         if (coord) return coord;
@@ -539,7 +539,7 @@ export class TableKeyboardController {
    * @returns td가 이 표의 직접 자식 셀이면 true
    *
    * @example
-   * // 부모 표(P) → 셀 → box → 자식 표(C) → 셀
+   * // 부모 표(P) → 셀 → frame → 자식 표(C) → 셀
    * // P.keyboardController._ownsTd(childCell) → false
    * // C.keyboardController._ownsTd(childCell) → true
    */
@@ -659,9 +659,9 @@ export class TableKeyboardController {
     } else {
       const cell = this._getCellAt(selection.focus);
       if (cell) {
-        const box = cell.items[0];
-        if (box) {
-          this._editManager.selectLayout(box);
+        const frame = cell.items[0];
+        if (frame) {
+          this._editManager.selectLayout(frame);
         } else {
           this._editManager.selectLayout(cell);
         }

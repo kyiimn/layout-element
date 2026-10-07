@@ -55,16 +55,16 @@ function assert(condition, message) {
 const approx = (a, b, eps = 1e-9) => Math.abs(a - b) < eps;
 
 /**
- * PageEngine + 단일 문단 박스로 엔진 트리를 구성하고 layout을 실행한다.
+ * PageEngine + 단일 문단 프레임로 엔진 트리를 구성하고 layout을 실행한다.
  *
  * @param {string | object[]} content - 문단 텍스트 (또는 인라인 런 배열)
- * @param {object} [opts] - { boxWidth, boxHeight, columns, fontSize, fontFamily }
- * @returns {object} ParagraphEngine 인스턴스 (layoutText까지 완료된 상태)
+ * @param {object} [opts] - { frameWidth, frameHeight, columns, fontSize, fontFamily }
+ * @returns {object} TextFrameEngine 인스턴스 (layoutText까지 완료된 상태)
  */
 function buildPara(content, opts = {}) {
   const {
-    boxWidth = 57.7,
-    boxHeight = 500,
+    frameWidth = 57.7,
+    frameHeight = 500,
     columns = 1,
     fontSize = 4,
     fontFamily = 'Myoungjo',
@@ -75,14 +75,14 @@ function buildPara(content, opts = {}) {
     fontLoader, colorRegistry, 3.78,
   );
   pageEngine.layout([{
-    type: 'box',
-    id: 'box', position: 'absolute', left: 10, top: 10, width: boxWidth, height: boxHeight, zIndex: 1,
+    type: 'frame',
+    id: 'frame', position: 'absolute', left: 10, top: 10, width: frameWidth, height: frameHeight, zIndex: 1,
     children: {
-      id: 'para', type: 'paragraph', content, column: columns, gap: 3,
+      id: 'para', type: 'text-frame', content, column: columns, gap: 3,
       paragraphStyle: {}, textStyle: {},
     },
   }]);
-  const paraEngine = pageEngine.childBoxEngines[0].childEngines[0];
+  const paraEngine = pageEngine.childFrameEngines[0].childEngines[0];
   paraEngine.layoutText();
   return paraEngine;
 }
@@ -225,11 +225,11 @@ console.log('\nTest 7: 한글 미지원 폰트 — 폴백 포기 → minWidthMm'
     latinOnlyLoader, colorRegistry, 3.78,
   );
   pageEngine.layout([{
-    type: 'box',
-    id: 'box', position: 'absolute', left: 10, top: 10, width: 57.7, height: 500, zIndex: 1,
-    children: { id: 'para', type: 'paragraph', content: '핳', column: 1, gap: 3, paragraphStyle: {}, textStyle: {} },
+    type: 'frame',
+    id: 'frame', position: 'absolute', left: 10, top: 10, width: 57.7, height: 500, zIndex: 1,
+    children: { id: 'para', type: 'text-frame', content: '핳', column: 1, gap: 3, paragraphStyle: {}, textStyle: {} },
   }]);
-  const paraEngine = pageEngine.childBoxEngines[0].childEngines[0];
+  const paraEngine = pageEngine.childFrameEngines[0].childEngines[0];
   paraEngine.layoutText();
   const w = paraEngine.getCharWidths('핳').rawWidth;
   // '가' 글리프가 없으면 폴백 헬퍼가 null → _charWidthMm의 minWidthMm (spaceRatio 0.5 × 4 = 2.0)

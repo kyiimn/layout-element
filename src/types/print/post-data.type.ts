@@ -1,4 +1,4 @@
-import { BoxData, ImageData, ParagraphData, TableData, TableRowData, TableCellData } from "../layout";
+import { FrameData, ImageData, TextFrameData, TableData, TableRowData, TableCellData } from "../layout";
 import { CMYKColor } from "../style";
 
 /**
@@ -22,7 +22,7 @@ export type PrintPostDataRect = {
 /**
  * 렌더링된 개별 글자의 정보.
  *
- * paragraph의 `printPostData`가 반환하는 `chars` 배열의 각 항목이다.
+ * textFrame의 `printPostData`가 반환하는 `chars` 배열의 각 항목이다.
  * 인쇄 후처리 시스템이 글자별 위치·폰트·장평·색상을 그대로 재현할 수 있도록
  * 렌더링 결과를 픽셀 단위 rect와 computed style 기반 스타일로 제공한다.
  */
@@ -77,7 +77,7 @@ export type PrintPostDataChar = {
 /**
  * 인쇄용 장식선(밑줄/취소선) 세그먼트. 절대 mm 좌표.
  *
- * `ParagraphEngine`의 `_computeDecorations()` 결과를 문서 절대 좌표로
+ * `TextFrameEngine`의 `_computeDecorations()` 결과를 문서 절대 좌표로
  * 변환한 것이다. 화면에서 그려지는 실제 선 div와 동일한 엔진 좌표를 소비한다.
  */
 export type PrintPostDecoration = {
@@ -104,36 +104,36 @@ export type PrintPostDecoration = {
  * 렌더링 완료 후 인쇄/후처리 시스템으로 전달되는 데이터.
  *
  * 각 요소의 원본 데이터와 렌더링된 위치·크기를 함께 담는다.
- * 제네릭 타입으로 `T`에 `BoxData`, `ImageData`, `ParagraphData` 중 하나가 들어간다.
+ * 제네릭 타입으로 `T`에 `FrameData`, `ImageData`, `TextFrameData` 중 하나가 들어간다.
  *
- * `data.type` 필드(`'box'` | `'image'` | `'paragraph'`)가 요소 종류 구분자 역할을 한다.
+ * `data.type` 필드(`'frame'` | `'image'` | `'text-frame'`)가 요소 종류 구분자 역할을 한다.
  * 인쇄 후처리 시스템은 이 필드를 기준으로 분기 처리한다.
  *
- * paragraph(`PrintPostData<ParagraphData>`)의 경우 `chars` 배열에 글자별
- * 렌더링 정보가 포함된다. box/image는 `chars`를 사용하지 않는다.
+ * textFrame(`PrintPostData<TextFrameData>`)의 경우 `chars` 배열에 글자별
+ * 렌더링 정보가 포함된다. frame/image는 `chars`를 사용하지 않는다.
  *
  * @example
- * const boxPostData: PrintPostData<BoxData> = {
+ * const framePostData: PrintPostData<FrameData> = {
  *   color: { c: 0, m: 0, y: 0, k: 255 },          // 테두리 CMYK 색상
  *   backgroundColor: { c: 0, m: 255, y: 255, k: 0 }, // 배경 CMYK 색상
  *   backgroundOpacity: 0.5,                        // 배경 투명도
- *   data: boxData,                                 // 원본 BoxData
+ *   data: frameData,                                 // 원본 FrameData
  *   rect: { x: 100, y: 200, width: 300, height: 150 }  // 렌더링된 위치
  * };
  */
-export type PrintPostData<T = BoxData | ImageData | ParagraphData | TableData | TableRowData | TableCellData> = {
-  /** 이 요소에 사용된 CMYK 색상 (인쇄용). box의 경우 테두리 색상 */
+export type PrintPostData<T = FrameData | ImageData | TextFrameData | TableData | TableRowData | TableCellData> = {
+  /** 이 요소에 사용된 CMYK 색상 (인쇄용). frame의 경우 테두리 색상 */
   color?: CMYKColor;
 
   /**
-   * 배경색의 CMYK 값 (인쇄용). `data.type === 'box'` 또는 `data.type === 'td'`인 경우에만 사용.
-   * `BoxData.backgroundColor`/`TableCellData.backgroundColor`가 설정된 경우
+   * 배경색의 CMYK 값 (인쇄용). `data.type === 'frame'` 또는 `data.type === 'td'`인 경우에만 사용.
+   * `FrameData.backgroundColor`/`TableCellData.backgroundColor`가 설정된 경우
    * `ColorRegistry.get()`으로 변환한 CMYK 값. 미설정 시 `undefined`.
    */
   backgroundColor?: CMYKColor;
 
   /**
-   * 배경색 투명도 (0~1). `data.type === 'box'` 또는 `data.type === 'td'`인 경우에만 사용.
+   * 배경색 투명도 (0~1). `data.type === 'frame'` 또는 `data.type === 'td'`인 경우에만 사용.
    * 미설정 시 `undefined`(불투명으로 간주).
    */
   backgroundOpacity?: number;
@@ -146,9 +146,9 @@ export type PrintPostData<T = BoxData | ImageData | ParagraphData | TableData | 
 
   /**
    * 이 요소의 유효 누적 회전 각도 (도, `[-180, 180)`) —
-   * 조상 박스들의 `rotation` 합(Σθ) + 자기 자신의 회전 (box인 경우).
+   * 조상 프레임들의 `rotation` 합(Σθ) + 자기 자신의 회전 (frame인 경우).
    *
-   * **계약 (docs/BOX_ROTATION.md §3.1)**:
+   * **계약 (docs/FRAME_ROTATION.md §3.1)**:
    * - **omit-when-zero**: 체인 전체의 Σθ가 0이면 이 필드는 **생략**된다
    *   (`undefined`) — `rotation: 0`을 채우면 기존 비회전 문서의 print
    *   스냅샷 byte-identity가 깨진다. 소비자는 필드 존재 여부로 회전 존재를 판정한다.
@@ -164,14 +164,14 @@ export type PrintPostData<T = BoxData | ImageData | ParagraphData | TableData | 
 
   /**
    * 렌더링된 글자별 정보 배열.
-   * `data.type === 'paragraph'`인 경우에만 사용한다.
-   * box/image/table/tr/td는 이 필드를 생략한다.
+   * `data.type === 'text-frame'`인 경우에만 사용한다.
+   * frame/image/table/tr/td는 이 필드를 생략한다.
    */
   chars?: PrintPostDataChar[];
 
   /**
    * 장식선(밑줄/취소선) 세그먼트 목록.
-   * `data.type === 'paragraph'`인 경우에만 사용한다.
+   * `data.type === 'text-frame'`인 경우에만 사용한다.
    * 밑줄/취소선이 활성화된 문단에서 실제 선의 절대 mm 좌표를 제공한다.
    */
   decorations?: PrintPostDecoration[];

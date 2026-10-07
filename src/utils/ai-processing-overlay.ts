@@ -152,7 +152,7 @@ export function removeAiProcessingOverlay(shadowRoot: ShadowRoot): void {
   if (overlay) overlay.remove();
   // 자신이 추가한 style 요소도 제거한다.
   // 제거하지 않으면 disconnectedCallback → connectedCallback 사이클마다
-  // style 요소가 누적되고, paragraph의 _applyStyle()이 querySelector('style')로
+  // style 요소가 누적되고, textFrame의 _applyStyle()이 querySelector('style')로
   // 잡는 첫 번째 style 요소가 AI overlay style이 되어 :host 규칙이 사라진다.
   const styleEl = shadowRoot.getElementById(OVERLAY_STYLE_ID);
   if (styleEl) styleEl.remove();

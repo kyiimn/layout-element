@@ -9,7 +9,7 @@
  *  (d) park 조합 — ON 초기 로드 후 park → 엔진·데이터 유지, unpark → 재마운트 표시 패스
  *  (e) 풀 리플로우 패리티 — textStyle 교체가 동기 경로와 동일한 DOM 결과로 수렴
  *  (f) 스레드 체인 — ON 세션에서도 head tail === next contentFrom seam 정합
- *  (g) flush 관문 — focusParagraph 진입 시 대기열 즉시 소진 (커서 좌표계 보장)
+ *  (g) flush 관문 — focusTextFrame 진입 시 대기열 즉시 소진 (커서 좌표계 보장)
  *
  * @example
  * ```bash
@@ -90,9 +90,9 @@ try {
       id, width: 190, height: 100, columns: 1, gap: 0,
       paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
       children: [{
-        type: 'box', id: `${id}-box`, position: 'absolute',
+        type: 'frame', id: `${id}-frame`, position: 'absolute',
         left: 10, top: 0, width: 170, height: 40,
-        children: { type: 'paragraph', id: `${id}-para`, content, column: 1, gap: 0, paragraphStyle: {}, textStyle: {} },
+        children: { type: 'text-frame', id: `${id}-para`, content, column: 1, gap: 0, paragraphStyle: {}, textStyle: {} },
       }],
     });
 
@@ -102,23 +102,23 @@ try {
     docOff.data = {
       id: 'pl-doc-off', width: 190, height: 220, columns: 1, gap: 0,
       paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
-      threads: [{ id: 't-off', paragraphIds: ['o1-para', 'o2-para'], content: story }],
+      stories: [{ id: 't-off', textFrameIds: ['o1-para', 'o2-para'], content: story }],
       pages: [mkPage('o1', 0, story), mkPage('o2', 115, '')],
     };
     await docOff.render();
     await sleep(200);
     // 단계 5 canvas 기본값화 — OFF 기준선은 DOM span을 전제하므로 'dom' 고정.
-    for (const p of docOff.querySelectorAll('x-layout-paragraph')) {
+    for (const p of docOff.querySelectorAll('x-layout-text-frame')) {
       p.renderMode = 'dom';
       p.flushRender();
     }
     await sleep(200);
-    const domTextOf = (doc) => [...doc.querySelectorAll('x-layout-paragraph')]
+    const domTextOf = (doc) => [...doc.querySelectorAll('x-layout-text-frame')]
       .map(p => [...p.querySelectorAll('x-layout-column')]
         .map(col => [...col.shadowRoot.querySelectorAll('span[data-source-offset]')]
           .map(s => s.textContent).join('')).join('')).join('|');
     out.offPageCount = docOff.querySelectorAll('x-layout-page').length;
-    out.offSpans = [...docOff.querySelectorAll('x-layout-paragraph')]
+    out.offSpans = [...docOff.querySelectorAll('x-layout-text-frame')]
       .reduce((acc, p) => acc + Array.from(p.querySelectorAll('x-layout-column'))
         .reduce((a, col) => a + col.shadowRoot.querySelectorAll('span[data-source-offset]').length, 0), 0);
     out.offDom = domTextOf(docOff);
@@ -126,7 +126,7 @@ try {
     out.offChain = (() => {
       const pe1 = docOff.engine.findEngineById('o1-para');
       const pe2 = docOff.engine.findEngineById('o2-para');
-      return pe1?.isThreadFrame === true && pe2?.isThreadFrame === true
+      return pe1?.isThreadtextFrame === true && pe2?.isThreadtextFrame === true
         && pe2.contentFrom === pe1.overflowContentFrom;
     })();
     docOff.remove();
@@ -139,12 +139,12 @@ try {
     docOn.data = {
       id: 'pl-doc-on', width: 190, height: 220, columns: 1, gap: 0,
       paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
-      threads: [{ id: 't-on', paragraphIds: ['on1-para', 'on2-para'], content: story }],
+      stories: [{ id: 't-on', textFrameIds: ['on1-para', 'on2-para'], content: story }],
       pages: [mkPage('on1', 0, story), mkPage('on2', 115, '')],
     };
     await docOn.render();
     // 단계 5 canvas 기본값화 — ON 패리티 비교도 DOM span 기준이므로 'dom' 고정.
-    for (const p of docOn.querySelectorAll('x-layout-paragraph')) {
+    for (const p of docOn.querySelectorAll('x-layout-text-frame')) {
       p.renderMode = 'dom';
       p.flushRender();
     }
@@ -153,10 +153,10 @@ try {
     out.onEngineComplete = docOn.engine.pageEngines.length === 2;
     const pe1On = docOn.engine.findEngineById('on1-para');
     const pe2On = docOn.engine.findEngineById('on2-para');
-    out.onChain = pe1On?.isThreadFrame === true && pe2On?.isThreadFrame === true
+    out.onChain = pe1On?.isThreadtextFrame === true && pe2On?.isThreadtextFrame === true
       && pe2On.contentFrom === pe1On.overflowContentFrom;
     out.onChainDetail = `f2.from=${pe2On?.contentFrom} f1.tail=${pe1On?.overflowContentFrom}`;
-    out.onSpans = [...docOn.querySelectorAll('x-layout-paragraph')]
+    out.onSpans = [...docOn.querySelectorAll('x-layout-text-frame')]
       .reduce((acc, p) => acc + Array.from(p.querySelectorAll('x-layout-column'))
         .reduce((a, col) => a + col.shadowRoot.querySelectorAll('span[data-source-offset]').length, 0), 0);
     out.onDom = domTextOf(docOn);
@@ -171,33 +171,33 @@ try {
     };
     await sleep(300);
     // 재주입 문단도 canvas 기본값 — DOM span 관찰을 위해 'dom' 고정.
-    for (const p of docOn.querySelectorAll('x-layout-paragraph')) {
+    for (const p of docOn.querySelectorAll('x-layout-text-frame')) {
       p.renderMode = 'dom';
       p.flushRender();
     }
     await sleep(300);
-    out.requeueRendered = [...docOn.querySelectorAll('x-layout-paragraph')]
+    out.requeueRendered = [...docOn.querySelectorAll('x-layout-text-frame')]
       .filter(p => Array.from(p.querySelectorAll('x-layout-column')).some(col => col.shadowRoot.querySelectorAll('span[data-source-offset]').length > 0)).length;
 
     // ── (d) park 조합 ──
     const ph = docOn.parkPage('r3');
     out.parked = !!ph && docOn.parkedPageIds.includes('r3');
     out.engineStillComplete = docOn.engine.pageEngines.length === 3;
-    const storyLenBefore = plainOf(docOn.engine.data.threads[0].content).length;
+    const storyLenBefore = plainOf(docOn.engine.data.stories[0].content).length;
     const restored = docOn.unparkPage('r3');
     await sleep(300);
     out.unparked = !!restored && !docOn.parkedPageIds.includes('r3');
-    const domP3 = [...docOn.querySelectorAll('x-layout-paragraph')].find(p => p.id === 'r3-para');
+    const domP3 = [...docOn.querySelectorAll('x-layout-text-frame')].find(p => p.id === 'r3-para');
     out.remountRendered = domP3 ? Array.from(domP3.querySelectorAll('x-layout-column')).some(col => col.shadowRoot.querySelectorAll('span[data-source-offset]').length > 0) : false;
-    out.storyPreserved = plainOf(docOn.engine.data.threads[0].content).length === storyLenBefore;
+    out.storyPreserved = plainOf(docOn.engine.data.stories[0].content).length === storyLenBefore;
 
     // ── (e) 풀 리플로우 패리티 — textStyle 교체가 동기 경로와 동일 DOM ──
-    const spansBefore = [...docOn.querySelectorAll('x-layout-paragraph')]
+    const spansBefore = [...docOn.querySelectorAll('x-layout-text-frame')]
       .reduce((acc, p) => acc + Array.from(p.querySelectorAll('x-layout-column'))
         .reduce((a, col) => a + col.shadowRoot.querySelectorAll('span[data-source-offset]').length, 0), 0);
     docOn.textStyle = { fontSize: 4, fontFamily: 'Myoungjo' };
     await sleep(300);
-    const spansAfter = [...docOn.querySelectorAll('x-layout-paragraph')]
+    const spansAfter = [...docOn.querySelectorAll('x-layout-text-frame')]
       .reduce((acc, p) => acc + Array.from(p.querySelectorAll('x-layout-column'))
         .reduce((a, col) => a + col.shadowRoot.querySelectorAll('span[data-source-offset]').length, 0), 0);
     out.reflowConverged = spansAfter === spansBefore;
@@ -207,14 +207,14 @@ try {
     docOn.data = {
       width: 190, height: 220, columns: 1, gap: 0,
       paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
-      threads: [{ id: 't-r', paragraphIds: ['r1-para', 'r2-para'], content: story }],
+      stories: [{ id: 't-r', textFrameIds: ['r1-para', 'r2-para'], content: story }],
       pages: [mkPage('r1', 0, story), mkPage('r2', 115, '')],
     };
     await sleep(300);
     const em = docOn.editManager;
     em.textEditMode = true;
-    const domP1 = [...docOn.querySelectorAll('x-layout-paragraph')].find(p => p.id === 'r1-para');
-    em.focusParagraph(domP1);
+    const domP1 = [...docOn.querySelectorAll('x-layout-text-frame')].find(p => p.id === 'r1-para');
+    em.focusTextFrame(domP1);
     await sleep(200);
     const controller = em._focusedController;
     const ta = controller?._textarea;
@@ -228,7 +228,7 @@ try {
       const pe2AfterTyping = docOn.engine.findEngineById('r2-para');
       const pe1AfterTyping = docOn.engine.findEngineById('r1-para');
       out.seamAfterTyping = pe2AfterTyping.contentFrom === pe1AfterTyping.overflowContentFrom;
-      out.storyGrew = plainOf(docOn.engine.data.threads[0].content).length === story.length + 1;
+      out.storyGrew = plainOf(docOn.engine.data.stories[0].content).length === story.length + 1;
     }
 
     // ── (g) flush 관문 — 큐에 남은 상태에서 focus가 즉시 소진 ──
@@ -247,10 +247,10 @@ try {
     // 세션 중 포커스 진입 — flush가 즉시 소진해야 한다
     const emFlush = docOn.editManager;
     emFlush.textEditMode = true;
-    const freshPara = [...docOn.querySelectorAll('x-layout-paragraph')].find(p => p.id === 'u3-para');
-    const focusOk = emFlush.focusParagraph(freshPara);
+    const freshPara = [...docOn.querySelectorAll('x-layout-text-frame')].find(p => p.id === 'u3-para');
+    const focusOk = emFlush.focusTextFrame(freshPara);
     await sleep(300);
-    out.flushFocus = focusOk && emFlush.focusedParagraph?.id === 'u3-para';
+    out.flushFocus = focusOk && emFlush.focusedTextFrame?.id === 'u3-para';
     const u3Spans = freshPara ? Array.from(freshPara.querySelectorAll('x-layout-column')).reduce((a, col) => a + col.shadowRoot.querySelectorAll('span[data-source-offset]').length, 0) : 0;
     out.flushCursorDom = u3Spans > 0;
     out.queueEmptyAfterFlush = docOn.parkedPageIds.length === 0;

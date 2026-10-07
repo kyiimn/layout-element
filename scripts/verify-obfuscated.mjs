@@ -38,7 +38,7 @@ class HTMLDivElementStub {}
 class HTMLSpanElementStub {}
 class ShadowRootStub {}
 
-const sandbox = {
+const sandframe = {
   window: {},
   self: {},
   globalThis: {},
@@ -79,11 +79,11 @@ const sandbox = {
   navigator: {},
   window: undefined, // will be set below
 };
-sandbox.window = sandbox;
-sandbox.self = sandbox;
-sandbox.globalThis = sandbox;
+sandframe.window = sandframe;
+sandframe.self = sandframe;
+sandframe.globalThis = sandframe;
 
-const ctx = vm.createContext(sandbox);
+const ctx = vm.createContext(sandframe);
 
 try {
   vm.runInContext(code, ctx, { filename: 'layout-element.iife.js' });
@@ -99,11 +99,11 @@ try {
 
   // 핵심 프로퍼티 존재 확인
   // 참고: 과거 심볼 GridCalculator/TextLayoutEngine은 각각
-  // GridCalculatorEngine/ParagraphEngine으로 개명되어 engine 레이어로 이동했다.
+  // GridCalculatorEngine/TextFrameEngine으로 개명되어 engine 레이어로 이동했다.
   const expected = [
-    'LayoutPageElement', 'LayoutBoxElement', 'LayoutParagraphElement',
+    'LayoutPageElement', 'LayoutFrameElement', 'LayoutTextFrameElement',
     'LayoutImageElement', 'LayoutTableElement',
-    'GridCalculatorEngine', 'ParagraphEngine', 'PageEngine',
+    'GridCalculatorEngine', 'TextFrameEngine', 'PageEngine',
     'ColorRegistry', 'FontLoader', 'EditManager',
   ];
   let missing = [];

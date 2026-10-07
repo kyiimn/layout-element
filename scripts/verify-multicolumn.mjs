@@ -80,12 +80,12 @@ const check = (name, ok, detail = '') => {
 
 const r = await page.evaluate(async () => {
   const em = window.bench.getEditManager();
-  const p = window.bench.getParaBox().querySelector('x-layout-paragraph');
+  const p = window.bench.getParaFrame().querySelector('x-layout-text-frame');
   const engine = p.engine;
   em.textEditMode = true;
   p.editableText = true;
   await new Promise(r => setTimeout(r, 200));
-  em.focusParagraph(p);
+  em.focusTextFrame(p);
   await new Promise(r => setTimeout(r, 200));
   const controller = em._focusedController;
   const ta = controller?._textarea;
@@ -93,8 +93,8 @@ const r = await page.evaluate(async () => {
   const wait2 = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
 
   // 신문 형태: 컬럼당 ~18라인, 텍스트 3단 가득
-  const paraBox = window.bench.getParaBox();
-  paraBox.height = 18;
+  const paraFrame = window.bench.getParaFrame();
+  paraFrame.height = 18;
   const sentence = '신문 기사 본문 문장의 한글 텍스트 예제로 다양한 글자들을 포함하고 있습니다. ';
   const blocks = [];
   for (let i = 0; i < 6; i++) blocks.push(sentence.repeat(2));
@@ -156,7 +156,7 @@ const r = await page.evaluate(async () => {
 
   // 시나리오 A: 2단 첫 위치에서 3키
   let cursor = colStartOffset(1);
-  em.focusParagraph(p, { cursorOffset: cursor });
+  em.focusTextFrame(p, { cursorOffset: cursor });
   await wait2();
   const resultsA = [];
   for (const ch of ['X', 'Y', 'Z']) {
@@ -174,7 +174,7 @@ const r = await page.evaluate(async () => {
     resultsA[resultsA.length - 1].full = snapshot();
     resultsA[resultsA.length - 1].match = resultsA[resultsA.length - 1].cached === resultsA[resultsA.length - 1].full;
     // 다음 키를 위한 커서 재설정 (flush 후 offset 유지됨)
-    em.focusParagraph(p, { cursorOffset: controller._cursorModel.offset });
+    em.focusTextFrame(p, { cursorOffset: controller._cursorModel.offset });
     await wait2();
   }
   out.scenarioA = resultsA;
@@ -182,7 +182,7 @@ const r = await page.evaluate(async () => {
   // 시나리오 B: 2단 중간에서 3키 (경계 아님)
   const col2Start = colStartOffset(1);
   const midCol2 = col2Start + Math.floor(engineColLens()[1] / 2);
-  em.focusParagraph(p, { cursorOffset: midCol2 });
+  em.focusTextFrame(p, { cursorOffset: midCol2 });
   await wait2();
   const resultsB = [];
   let cursorB = midCol2;
@@ -194,7 +194,7 @@ const r = await page.evaluate(async () => {
     await wait2();
     const full = snapshot();
     resultsB.push({ ch, match: cached === full });
-    em.focusParagraph(p, { cursorOffset: controller._cursorModel.offset });
+    em.focusTextFrame(p, { cursorOffset: controller._cursorModel.offset });
     await wait2();
   }
   out.scenarioB = resultsB;
@@ -202,7 +202,7 @@ const r = await page.evaluate(async () => {
   // 시나리오 C: 3단 중간 타이핑
   const col3Start = colStartOffset(2);
   const midCol3 = col3Start + Math.floor(engineColLens()[2] / 2);
-  em.focusParagraph(p, { cursorOffset: midCol3 });
+  em.focusTextFrame(p, { cursorOffset: midCol3 });
   await wait2();
   const resultsC = [];
   let cursorC = midCol3;
@@ -214,14 +214,14 @@ const r = await page.evaluate(async () => {
     await wait2();
     const full = snapshot();
     resultsC.push({ ch, match: cached === full });
-    em.focusParagraph(p, { cursorOffset: controller._cursorModel.offset });
+    em.focusTextFrame(p, { cursorOffset: controller._cursorModel.offset });
     await wait2();
   }
   out.scenarioC = resultsC;
 
   // 시나리오 D: 2단 중간 + 백스페이스 (삭제 경로)
   const delCursor = col2Start + Math.floor(engineColLens()[1] / 3);
-  em.focusParagraph(p, { cursorOffset: delCursor });
+  em.focusTextFrame(p, { cursorOffset: delCursor });
   await wait2();
   const resultsD = [];
   for (let i = 0; i < 3; i++) {
@@ -237,13 +237,13 @@ const r = await page.evaluate(async () => {
     await wait2();
     const full = snapshot();
     resultsD.push({ match: cached === full });
-    em.focusParagraph(p, { cursorOffset: controller._cursorModel.offset });
+    em.focusTextFrame(p, { cursorOffset: controller._cursorModel.offset });
     await wait2();
   }
   out.scenarioD = resultsD;
 
   // 원상 복원
-  paraBox.height = 500;
+  paraFrame.height = 500;
 
   return out;
 });

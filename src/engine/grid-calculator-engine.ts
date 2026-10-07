@@ -3,7 +3,7 @@
  *
  * 기존 `GridCalculator`에서 DOM 의존성을 제거한 순수 계산 버전.
  * - `ppm`을 정적 측정이 아닌 생성자 파라미터로 주입받음 (Locked Decision 1)
- * - `element: LayoutBoxElement` 참조 대신 `isBox: boolean` 사용
+ * - `element: LayoutFrameElement` 참조 대신 `isFrame: boolean` 사용
  * - `document.createElement` / `getBoundingClientRect` 사용 안 함
  *
  * 모든 좌표는 mm 단위이며, ppm은 픽셀 변환이 필요한 호출자가 사용.
@@ -29,7 +29,7 @@ import { computeLineHeightMm, resolveLineGap } from "./line-height";
  *     columns: 6, gap: 3,
  *     paragraphStyle: { lineGap: 1.2 },
  *     textStyle: { fontSize: 4 },
- *     isBox: false,
+ *     isFrame: false,
  *   },
  *   3.78,
  * );
@@ -55,7 +55,7 @@ export class GridCalculatorEngine {
   private _inputGap: number | number[] = 0;
   private _paragraphStyle: ParagraphStyle = {};
   private _textStyle: TextStyle = {};
-  private _isBox: boolean = false;
+  private _isFrame: boolean = false;
 
   /**
    * 정적 팩토리 메서드. `new` 직접 사용 금지.
@@ -82,7 +82,7 @@ export class GridCalculatorEngine {
    * `padding`, `columns`, `gap` 설정에 따라 각 컬럼의 경계 사각형과 너비를 결정한다.
    *
    * 기존 `GridCalculator._calcColumnGridCoords()`와 동일한 알고리즘이며,
-   * `instanceof LayoutBoxElement` 체크를 `this._isBox` 불리언으로 대체.
+   * `instanceof LayoutFrameElement` 체크를 `this._isFrame` 불리언으로 대체.
    */
   private _calcColumnGridCoords(): void {
     this._lineHeight = computeLineHeightMm(this.lineGap, this.lineGapMode, this.fontSize);
@@ -124,7 +124,7 @@ export class GridCalculatorEngine {
       this._columnWidths = [...this._inputColumns];
       this._gaps = [...gaps];
 
-      if (this._isBox) {
+      if (this._isFrame) {
         this._columnWidths[0] -= paddingLeft;
         this._columnWidths[this._columnWidths.length - 1] -= paddingRight;
       }
@@ -145,7 +145,7 @@ export class GridCalculatorEngine {
   /**
    * 그리드 계산 데이터를 설정하고 컬럼 좌표를 재계산한다.
    *
-   * @param data - 그리드 옵션. `isBox`는 박스 컨테이너 여부 (첫/마지막 컬럼 패딩 차감용).
+   * @param data - 그리드 옵션. `isFrame`는 프레임 컨테이너 여부 (첫/마지막 컬럼 패딩 차감용).
    */
   set data(data: GridCalculatorEngineOptions) {
     this._width = data.width;
@@ -158,7 +158,7 @@ export class GridCalculatorEngine {
     this._inputGap = data.gap;
     this._paragraphStyle = data.paragraphStyle;
     this._textStyle = data.textStyle;
-    this._isBox = data.isBox;
+    this._isFrame = data.isFrame;
 
     this._calcColumnGridCoords();
   }
@@ -193,8 +193,8 @@ export class GridCalculatorEngine {
   /**
    * 텍스트가 배치될 수 있는 실제 높이 (mm).
    *
-   * 박스가 선언한 라인 수(N)에 해당하는 높이는 `(N-1) * lineHeight + fontSize`
-   * 이며 (`BoxEngine.absHeight` 공식), `editableTextHeight`는 paragraph 자식이
+   * 프레임가 선언한 라인 수(N)에 해당하는 높이는 `(N-1) * lineHeight + fontSize`
+   * 이며 (`FrameEngine.absHeight` 공식), `editableTextHeight`는 textFrame 자식이
    * N 라인을 모두 렌더링할 수 있도록 이와 정확히 일치해야 한다.
    *
    * 이전에는 `editableHeight + (lineHeight - fontSize)`를 사용했으나,
@@ -213,7 +213,7 @@ export class GridCalculatorEngine {
    * 부모 컨테이너의 실제 콘텐츠 영역 높이 (mm).
    * `editableHeight`가 lineHeight 정수배로 버림된 값인 반면,
    * `contentHeight`는 버림 없는 실제 하단이다.
-   * absolute box 클램핑 시 사용.
+   * absolute frame 클램핑 시 사용.
    */
   get contentHeight(): number {
     return this._height - (this._paddingTop || 0) - (this._paddingBottom || 0);

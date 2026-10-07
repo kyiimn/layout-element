@@ -14,11 +14,11 @@ import { TextStyle } from "./text-style.type";
  *         ↓
  *   LayoutPageElement가 InheritStyle 생성
  *         ↓
- *   자식 BoxData:
+ *   자식 FrameData:
  *     자체 textStyle/paragraphStyle이 없으면 → InheritStyle 그대로 사용
  *     자체 값이 있으면 → 해당 필드만 오버라이드
  *         ↓
- *   손자 ParagraphData:
+ *   손자 TextFrameData:
  *     paragraphStyle: { textAlign: "center" }  ← textAlign만 오버라이드
  *     나머지(fontSize, fontFamily, lineGap 등)는 상속값 유지
  * ```

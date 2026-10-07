@@ -1,23 +1,23 @@
 import type { LayoutColumnElement } from "@/components/layout/column.element";
-import type { LayoutParagraphElement } from "@/components/layout/paragraph.element";
+import type { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import type { CursorPosition } from "@/types/edit/cursor.type";
 import type { CursorLineRange, CursorPlacement } from "@/engine/types";
 import { EditManager } from "./edit-manager";
-import { resolveParagraphPpm } from "@/utils/resolve-paragraph-ppm";
+import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 import { applyTransform, inverseTransform } from "@/engine/affine-transform";
 
 export type { CursorPlacement };
 
 /**
- * `<x-layout-paragraph>` 내부의 텍스트 오프셋과 픽셀 좌표를 매핑한다.
+ * `<x-layout-text-frame>` 내부의 텍스트 오프셋과 픽셀 좌표를 매핑한다.
  *
  * source offset은 `textContent` 기반 0-indexed 위치이며 `\n`과 공백을 포함한다.
  * 렌더링에서 생략된 leading/trailing space와 `\n`은 span이 생성되지 않지만
  * `data-source-offset`이 연속된 가시 문자에 부여되므로 source offset 기반으로
  * span을 직접 찾을 수 있다.
  *
- * **좌표계 메모**: paragraph의 shadow root 자식 요소(cursor/selection)의
- * `top`/`left`는 paragraph local coordinate(transform: scale 적용 전 픽셀)를
+ * **좌표계 메모**: textFrame의 shadow root 자식 요소(cursor/selection)의
+ * `top`/`left`는 textFrame local coordinate(transform: scale 적용 전 픽셀)를
  * 기대하지만, `getBoundingClientRect()`는 transform 적용 후 viewport 픽셀을
  * 반환한다. 그래서 `getCharRect` / `getTextRange` / `getFirstColumnRect`가
  * 반환하는 top/left/width/height는 모두 `EditManager.scale`로 나누어 local
@@ -25,7 +25,7 @@ export type { CursorPlacement };
  * local coordinate와 동일하여 보정하지 않는다.
  */
 export class TextEditCoordinateMapper {
-  private _paragraph: LayoutParagraphElement;
+  private _textFrame: LayoutTextFrameElement;
   private _manager: EditManager;
 
   private _spanCache: Map<number, HTMLSpanElement> = new Map();
@@ -53,26 +53,26 @@ export class TextEditCoordinateMapper {
   private _lineRanges: CursorLineRange[][] = [];
 
   /**
-   * @param paragraph - 이 mapper가 바인딩된 paragraph 요소
+   * @param textFrame - 이 mapper가 바인딩된 textFrame 요소
    * @param manager - 이 mapper가 속한 EditManager 인스턴스
    */
-  constructor(paragraph: LayoutParagraphElement, manager: EditManager) {
-    this._paragraph = paragraph;
+  constructor(textFrame: LayoutTextFrameElement, manager: EditManager) {
+    this._textFrame = textFrame;
     this._manager = manager;
     this.rebuild();
   }
 
   /**
-   * 이 mapper가 바인딩된 paragraph 요소를 반환한다.
-   * @returns paragraph 요소
+   * 이 mapper가 바인딩된 textFrame 요소를 반환한다.
+   * @returns textFrame 요소
    */
-  get paragraph(): LayoutParagraphElement {
-    return this._paragraph;
+  get textFrame(): LayoutTextFrameElement {
+    return this._textFrame;
   }
 
   /**
    * 캐시된 참조를 모두 지우고 오프셋 매핑을 다시 구축한다.
-   * `paragraph.render()` 이후 컬럼이 다시 생성되면 호출해야 한다.
+   * `textFrame.render()` 이후 컬럼이 다시 생성되면 호출해야 한다.
    */
   rebuild(): void {
     this._spanCache.clear();
@@ -104,18 +104,18 @@ export class TextEditCoordinateMapper {
    *
    * 엔진 ranges는 프레임 로컬 오프셋이므로 `+contentFrom` 변환이 필요하다
    * (비-스레드는 contentFrom 0 항등). mapper의 남은 책임은 이 경계 캐시뿐이다
-   * — 배치(placement) 구축은 `ParagraphEngine.getCursorPlacement` 엔진 쿼리가
+   * — 배치(placement) 구축은 `TextFrameEngine.getCursorPlacement` 엔진 쿼리가
    * 단일 소유한다 (useEngineCoordinateQueries 소거 커밋 계약).
    *
    * @throws 없음
    */
   private _rebuildMappings(): void {
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return;
 
-    this._contentFrom = model.isThreadFrame ? model.contentFrom : 0;
+    this._contentFrom = model.isThreadtextFrame ? model.contentFrom : 0;
 
-    const engine = this._paragraph.engine;
+    const engine = this._textFrame.engine;
     const engineRanges = engine ? engine.cursorLineRanges : [];
     this._lineRanges = engineRanges.map(column =>
       column.map(range => ({
@@ -151,7 +151,7 @@ export class TextEditCoordinateMapper {
 
     const lineEl = lineEls[lineIndex];
     const rect = lineEl.getBoundingClientRect();
-    const paraRect = this._paragraph.getBoundingClientRect();
+    const paraRect = this._textFrame.getBoundingClientRect();
     const scale = this._manager.scale;
 
     return {
@@ -176,7 +176,7 @@ export class TextEditCoordinateMapper {
    * @returns 문단 로컬 px rect. 미배치 컬럼이면 null
    */
   private _getLineRectFromEngine(columnIndex: number, lineIndex: number): { top: number; left: number; width: number; height: number } | null {
-    const engine = this._paragraph.engine;
+    const engine = this._textFrame.engine;
     if (!engine) return null;
     const columns = engine.columnContents;
     if (columnIndex < 0 || columnIndex >= columns.length) return null;
@@ -191,7 +191,7 @@ export class TextEditCoordinateMapper {
     const lineH = engine.baseLineHeight;
     const heightMm = isLastLine ? lineMaxFs : lineH;
 
-    const pageEl = (this._paragraph as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
+    const pageEl = (this._textFrame as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
     const ppm = pageEl?.engine?.ppm ?? 3.78;
 
     let leftMm = 0;
@@ -220,7 +220,7 @@ export class TextEditCoordinateMapper {
    *   마지막 가시 문자 다음 offset(= 다음 라인 첫 글자 offset)에서 phantom end
    *   placement(이전 라인 마지막 가시 문자의 `atEndOfChar: true`)를 우선 반환하여
    *   커서가 라인 끝 문자의 오른쪽에 배치되도록 한다 (phantom end 계약 —
-   *   ParagraphEngine.getCursorPlacement §6).
+   *   TextFrameEngine.getCursorPlacement §6).
    * @returns 커서 배치 정보. 배치 불가능한 경우 null.
    * @throws 없음
    * @example
@@ -270,12 +270,12 @@ export class TextEditCoordinateMapper {
    * @returns 라인 수
    */
   get totalLineCount(): number {
-    return this._paragraph.engine?.cursorLineCount ?? 0;
+    return this._textFrame.engine?.cursorLineCount ?? 0;
   }
 
   /**
    * 주어진 source 오프셋에 해당하는 문자 span의 위치를 반환한다.
-   * 좌표는 paragraph 로컬 좌표계(픽셀)로 변환된다.
+   * 좌표는 textFrame 로컬 좌표계(픽셀)로 변환된다.
    * @param sourceOffset - 소스 오프셋
    * @returns DOMRect 또는 null
    */
@@ -284,8 +284,8 @@ export class TextEditCoordinateMapper {
   }
 
   /**
-   * `ParagraphEngine.getCharRect()`의 지면 절대 mm을
-   * paragraph local 픽셀로 변환해 반환한다.
+   * `TextFrameEngine.getCharRect()`의 지면 절대 mm을
+   * textFrame local 픽셀로 변환해 반환한다.
    *
    * 2단 변환 계약:
    * 1. **원점 차감 (mm)** — `getCharRect`는 parentAbsRect absLeft/absTop를
@@ -293,7 +293,7 @@ export class TextEditCoordinateMapper {
    *    기대하므로 `engine.data.parentAbsRect` 원점을 차감한다.
    * 2. **mm→px (scale 불변)** — ppm은 `document.body`에 직접 부착한 100mm
    *    div로 측정되므로(transform: scale 변환 밖) `mm × ppm`은 이미
-   *    paragraph local 픽셀이다. `EditManager.scale` 나눗셈이 불필요하다 —
+   *    textFrame local 픽셀이다. `EditManager.scale` 나눗셈이 불필요하다 —
    *    DOM 경로(`getBoundingClientRect`)만 뷰포트 픽셀을 반환하므로 scale
    *    나눗셈으로 local 좌표를 재현한다 (좌표계 메모 참조).
    *
@@ -301,7 +301,7 @@ export class TextEditCoordinateMapper {
    * @returns 문단 로컬 픽셀 DOMRect. 엔진 부재·미배치 문자면 `null`.
    */
   private _getCharRectFromEngine(sourceOffset: number): DOMRect | null {
-    const engine = this._paragraph.engine;
+    const engine = this._textFrame.engine;
     if (!engine) return null;
     // 엔진 쿼리는 프레임 로컬 오프셋을 기대한다 — 절대 → 로컬 변환.
     const localOffset = sourceOffset - this._contentFrom;
@@ -312,7 +312,7 @@ export class TextEditCoordinateMapper {
     const localLeftMm = mmRect.left - (parentAbsRect?.absLeft ?? 0);
     const localTopMm = mmRect.top - (parentAbsRect?.absTop ?? 0);
 
-    const pageEl = (this._paragraph as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
+    const pageEl = (this._textFrame as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
     const ppm = pageEl?.engine?.ppm ?? 3.78;
 
     return new DOMRect(
@@ -324,7 +324,7 @@ export class TextEditCoordinateMapper {
   }
 
   /**
-   * 엔진 쿼리 경로: `ParagraphEngine.getCursorPlacement()`(walk 기반 라인
+   * 엔진 쿼리 경로: `TextFrameEngine.getCursorPlacement()`(walk 기반 라인
    * 소속·가시 경계 클램프)으로 배치를 조회한다.
    *
    * @param sourceOffset - story 절대 오프셋
@@ -332,7 +332,7 @@ export class TextEditCoordinateMapper {
    * @returns 커서 배치 정보 또는 null
    */
   /**
-   * 엔진 쿼리 경로의 배치 조회 — `ParagraphEngine.getCursorPlacement`로 위임한다.
+   * 엔진 쿼리 경로의 배치 조회 — `TextFrameEngine.getCursorPlacement`로 위임한다.
    *
    * 엔진 게터는 story 절대 오프셋을 소비하고(walk 기반 소속 판정 + preferLineEnd
    * 시맨틱) 참조 오프셋을 프레임 로컬(columnContents 공간)로 반환한다 —
@@ -344,7 +344,7 @@ export class TextEditCoordinateMapper {
    * @returns 커서 배치 정보 또는 null
    */
   private _getCursorPlacementFromEngine(sourceOffset: number, preferLineEnd: boolean): CursorPlacement | null {
-    const engine = this._paragraph.engine;
+    const engine = this._textFrame.engine;
     if (!engine) return null;
     const placement = engine.getCursorPlacement(sourceOffset - this._contentFrom, preferLineEnd);
     if (!placement) return null;
@@ -400,7 +400,7 @@ export class TextEditCoordinateMapper {
    * 클라이언트 px를 문단 로컬 mm로 환산해 전달하고, 결과는 story 절대 오프셋으로
    * 변환해 반환한다. 레이어 상시화로 전 문단의 단일 경로다(렌더 모드 무관).
    *
-   * **회전 프레임 (docs/BOX_ROTATION.md §6.1)**: 소유 박스의 S-abs 아핀
+   * **회전 프레임 (docs/FRAME_ROTATION.md §6.1)**: 소유 프레임의 S-abs 아핀
    * (absTransformS)이 회전을 포함하면 클라이언트 좌표를 역변환한다 —
    * `S_mm = T_S⁻¹ · P_mm` (P = 지면 절대 mm는 페이지 원점 기준 동일
    * 좌표계의 스켈레톤 위치). 페이지는 회전하지 않으므로 페이지 rect가
@@ -411,11 +411,11 @@ export class TextEditCoordinateMapper {
    * @returns CursorPosition 또는 null
    */
   private _getOffsetFromPointEngine(x: number, y: number): CursorPosition | null {
-    const engine = this._paragraph.engine;
+    const engine = this._textFrame.engine;
     if (!engine) return null;
-    const paraRect = this._paragraph.getBoundingClientRect();
+    const paraRect = this._textFrame.getBoundingClientRect();
     const scale = this._manager.scale || 1;
-    const pageEl = (this._paragraph as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
+    const pageEl = (this._textFrame as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
     const ppm = pageEl?.engine?.ppm ?? 3.78;
     const parentAbsRect = engine.data?.parentAbsRect;
     // 클라이언트 px → (문단 로컬 mm + parentAbsRect 원점) = 지면 절대 mm.
@@ -426,7 +426,7 @@ export class TextEditCoordinateMapper {
     // diff -3~-4 — verify-canvas-parity J 판정이 이 실측으로 확정됨).
     const xMm = (x - paraRect.left) / (scale * ppm) + (parentAbsRect?.absLeft ?? 0);
     const yMm = (y - paraRect.top) / (scale * ppm) + (parentAbsRect?.absTop ?? 0);
-    // 회전 역변환 (BOX_ROTATION.md §6.1) — 조상 회전이 있으면 (a) 앵커를
+    // 회전 역변환 (FRAME_ROTATION.md §6.1) — 조상 회전이 있으면 (a) 앵커를
     // 문단 rect(AABB 부풀림)에서 페이지 rect로 교체해 P mm(지면 절대)를 산출하고,
     // (b) 문단 주입 변환(S-abs 프레임)의 역으로 P mm를 S(스켈레톤) mm로 강등한다.
     // identity 게이트 — 회전 없으면 기존 좌표 그대로 (무영향).
@@ -449,16 +449,16 @@ export class TextEditCoordinateMapper {
   }
 
   /**
-   * 엔진 `getSelectionRects`(mm)를 paragraph local 픽셀로 변환해 반환한다.
+   * 엔진 `getSelectionRects`(mm)를 textFrame local 픽셀로 변환해 반환한다.
    *
    * @param startOffset - story 절대 시작 오프셋
    * @param endOffset - story 절대 끝 오프셋 (제외)
    * @returns 선택 rect 배열
    */
   private _getTextRangeFromEngine(startOffset: number, endOffset: number): { top: number; left: number; width: number; height: number }[] {
-    const engine = this._paragraph.engine;
+    const engine = this._textFrame.engine;
     if (!engine) return [];
-    const pageEl = (this._paragraph as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
+    const pageEl = (this._textFrame as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
     const ppm = pageEl?.engine?.ppm ?? 3.78;
     const parentAbsRect = engine.data?.parentAbsRect;
     const mmRects = engine.getSelectionRects(
@@ -486,7 +486,7 @@ export class TextEditCoordinateMapper {
    */
   getTextContent(startOffset: number, endOffset: number): string {
     if (startOffset >= endOffset) return '';
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return '';
     return model.plainText.slice(startOffset, endOffset);
   }
@@ -510,7 +510,7 @@ export class TextEditCoordinateMapper {
     if (!firstLineDiv) return null;
 
     const rect = firstLineDiv.getBoundingClientRect();
-    const paraRect = this._paragraph.getBoundingClientRect();
+    const paraRect = this._textFrame.getBoundingClientRect();
     const scale = this._manager.scale;
 
     const computedStyle = window.getComputedStyle(firstLineDiv);
@@ -534,7 +534,7 @@ export class TextEditCoordinateMapper {
    * @returns 문단 로컬 px 좌표 또는 null (엔진 부재·미배치)
    */
   private _getFirstColumnRectFromEngine(): { top: number; left: number; fontSize: number } | null {
-    const engine = this._paragraph.engine;
+    const engine = this._textFrame.engine;
     if (!engine) return null;
     const rect = this._getLineRectFromEngine(0, 0);
     if (!rect) return null;
@@ -548,7 +548,7 @@ export class TextEditCoordinateMapper {
 
   /** 문단의 ppm을 조회한다 — mm→px 변환 단일 헬퍼 (DEFAULT_PPM 폴백은 공용 유틸 소유). */
   private _getPpm(): number {
-    return resolveParagraphPpm(this._paragraph);
+    return resolveTextFramePpm(this._textFrame);
   }
 
   /**
@@ -579,7 +579,7 @@ export class TextEditCoordinateMapper {
   }
 
   private _getAllColumns(): LayoutColumnElement[] {
-    return Array.from(this._paragraph.querySelectorAll('x-layout-column'));
+    return Array.from(this._textFrame.querySelectorAll('x-layout-column'));
   }
 
   /**

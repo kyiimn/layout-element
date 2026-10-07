@@ -24,17 +24,17 @@
 | `verify-hanging-punctuation.mjs` | 정합성 (엔진) | 걸침표(행말/행두) — OFF 기준선 byte 동일/금칙 대체 배치/trailing run/justify/getCharRect/print 패리티/히트테스트/엣지 게이트/블록 경계/prefix 캐시/API | ALL PASS |
 | `verify-line-gap-mode.mjs` | 정합성 (엔진) | 행간 고정값 모드 (`lineGapMode` ratio/fixed/fixed-min) — 기본값 byte 동일/fixed 균일 라인+absHeight/fixed-min 스케일업/오버랩 근사 방향/오버플로우↔absHeight/verticalAlign/해시 충돌(lgm:·lg:)/개별 setter/GC 정합/두 층위/flipLayout/prefix 캐시/extractData | ALL PASS |
 | `verify-hanging-punctuation-browser.mjs` | 정합성 (브라우저) | 걸침표 ON 실제 화면 페인트 — 파트 밖 span rect/overflow 해제/원상 복구 | ALL PASS |
-| `verify-overlap-inline-fontsize.mjs` | 정합성 (엔진) | 인라인 fontSize 오버라이드 컬럼의 오버랩 판정 rect — per-line 높이 기준 | ALL PASS |
+| `verify-textWrap-inline-fontsize.mjs` | 정합성 (엔진) | 인라인 fontSize 오버라이드 컬럼의 오버랩 판정 rect — per-line 높이 기준 | ALL PASS |
 | `verify-image-displayrect-cache.mjs` | 정합성 (엔진) | 이미지 displayRect(objectFit/none x/y/w/h) 변화 시 오버랩 회피 재계산 — layout input hash 무효화 | ALL PASS |
-| `verify-image-edit-mode.mjs` | 정합성 (브라우저) | 이미지 편집 모드 전 동작 — dblclick 진입(일반/레이아웃 모드), 부모 box 빨간테두리+라벨 숨김, 드래그/objectFit 자동전환, 휠 비율 유지, ESC 취소/복귀, Tab 순회, selection 이동 시 포커스 상실, 클램핑, **extractData/printPostData 3소스 일치, 오버랩 회피 갱신 A/B** | ALL PASS |
-| `verify-overlap-none.mjs` | 정합성 (엔진) | overlapMode 'none' 시맨틱 — 단일 관문(computeOverlapSizeMm)에서 NONE 조기 반환, box/path 회피 유지 | ALL PASS |
+| `verify-image-edit-mode.mjs` | 정합성 (브라우저) | 이미지 편집 모드 전 동작 — dblclick 진입(일반/레이아웃 모드), 부모 frame 빨간테두리+라벨 숨김, 드래그/objectFit 자동전환, 휠 비율 유지, ESC 취소/복귀, Tab 순회, selection 이동 시 포커스 상실, 클램핑, **extractData/printPostData 3소스 일치, 오버랩 회피 갱신 A/B** | ALL PASS |
+| `verify-textWrap-none.mjs` | 정합성 (엔진) | textWrapMode 'none' 시맨틱 — 단일 관문(computeTextWrapSizeMm)에서 NONE 조기 반환, frame/path 회피 유지 | ALL PASS |
 | `verify-threading.mjs` | 정합성 (엔진) | 텍스트 스레딩 — 비-스레드 회귀/단일 프레임 기준선/feed-forward/콘텐츠 무결성/런 슬라이싱/pull-back/extractData round-trip/overset/threadTail 마킹/**지오메트리 행렬 81조합**/childrenData 삼분 계약/writeback 방어/printPostData 패리티/**변경 감지 스킵**/**프레임 경계 금칙 교정**/**테이블 셀 프레임 행 삭제**/**프레임 내부 \n 커서 레인지 정합([19] — 엔터 후 커서 +1 회귀 방어)** | ALL PASS |
 | `verify-story-reference-refresh.mjs` | 정합성 (엔진) | 스킵 프레임 참조 신선화(A-6) — 폴백 판정(스킵 판정 참조 비교 통과)/hasLayoutCache·dirty 불변/해시 무영향 캐시 히트 유지/내용 변경 자가 치유/구 story 참조 시스템 소멸/writeback 롤백 방어/직접 유도 메모 무효화 | ALL PASS (30항목) |
-| `verify-chain-split.mjs` | 정합성 (엔진) | 자동 체인 분할(옵션 B) — group-article 감지 N체인/contentUid·박스 id 그룹핑(페이지 경계 기사 통합)/체인 스코프 타이핑(타 체인 skipped)/feed-forward·tail 유일성/정책 OFF byte-identical/보수 게이트(1프레임·빈 기사·독립 콘텐츠·id 없는 문단)/재호출 멱등+writeback identity/print 패리티 | ALL PASS (33항목) |
+| `verify-chain-split.mjs` | 정합성 (엔진) | 자동 체인 분할(옵션 B) — group-article 감지 N체인/contentUid·프레임 id 그룹핑(페이지 경계 기사 통합)/체인 스코프 타이핑(타 체인 skipped)/feed-forward·tail 유일성/정책 OFF byte-identical/보수 게이트(1프레임·빈 기사·독립 콘텐츠·id 없는 문단)/재호출 멱등+writeback identity/print 패리티 | ALL PASS (33항목) |
 | `verify-threading-browser.mjs` | 정합성 (브라우저) | 스레딩 화면 진실 — 초기 로드 3계층(엔진↔DOM span)/타이핑 전파 seam/테두리 tail 분기/round-trip 체인 동등/**타이핑 스트레스 flush 통합**/**IME 조합 × flush**/**키보드 프레임 경계 이동(절대 좌표계)**/**엔터 후 커서 +1 절대 위치 기준([13] — 레인지 \n 소비 시프트 방어)** | ALL PASS |
 | `verify-overflow-cursor-clamp.mjs` | 정합성 (브라우저) | 오버플로(숨김) 라인 커서 진입 금지 클램프 — 엔진 경계(`maxVisibleCursorOffset`)/경계 placement 보장/ArrowRight 반복·수렴·bias 'end' 주차 유지/Shift·Ctrl 변형/ArrowDown·Up 방향성/오버플로 해제 비활성/\n 경계/Ctrl+End/End·Shift+End | ALL PASS (서버 없으면 자동 기동) |
 | `verify-caret-parking.mjs` | 정합성 (브라우저) | 커서 주차 회귀 코퍼스 — 키 시퀀스 × 커서 px 좌표 + bias: End/Home 단일·연타(제자리)/라인 맨앞→Up/라인 끝→Down·Up/라인 맨앞→Down 전 라인 스캔 + End 반복 입력 이벤트 스트림(cursorMove 발화·styleChange dedupe) + 동일 글자 런 caret 삽입 귀속(_computeTextChange caret 재분할 — "ddddddd" 앞에서 'd') + 마지막 라인 End 주차 px(part.width 잔여 금지 — swidth) + 라인 끝 주차 ArrowRight 소속 전환(1회 전환/2회 다음 라인) + 엔터 라인 getCharRect 정합(_ccShiftFor 라인 내부 \n 보정 금지) + 엔터 라인 말미 빈공간 클릭(매핑 = \n 주차 오프셋, 커서는 말미 글자 잉크 우측 [21/21b]) + 엔터 라인 말미 연속 타이핑(optimistic 커서 라인 이탈 금지 [22]) + 여유/가득 엔터 라인 말미 타이핑([23]/[24]). **커서 내비게이션 변경 시 선행 실행** — bias 이행·placement 리졸버 변경의 동작 동일성 증명망. **픽스처는 `renderMode='dom'` 핀이 의도** — DOM 경로의 px 단언 코퍼스이며, canvas 편집 모드 좌표 계약은 `verify-canvas-thread-editing.mjs`가 소유한다 (검증 공백이 아님) | ALL PASS (37항목, 서버 없으면 자동 기동) |
-| `verify-print-image-overlap.mjs` | 정합성 (엔진) | 이미지/오버랩 수정의 printPostData 반영 — 모드별 print 좌표 === displayRect, objectFit 갱신, overlapMode none 관통 | ALL PASS |
+| `verify-print-image-textWrap.mjs` | 정합성 (엔진) | 이미지/오버랩 수정의 printPostData 반영 — 모드별 print 좌표 === displayRect, objectFit 갱신, textWrapMode none 관통 | ALL PASS |
 | `verify-right-indent-tab.mjs` | 정합성 (엔진) | 좌우 밀기 탭(`\t`) 배치·정렬·print 스킵 | ALL PASS |
 | `verify-right-indent-tab-browser.mjs` | 정합성 (브라우저) | Shift+Tab 키 삽입·DOM 렌더·커서 | ALL PASS |
 | `verify-right-indent-tab-composition.mjs` | 정합성 (브라우저) | 탭 라인 한글 조합 표시·우측 정렬·이탈 방지 | ALL PASS |
@@ -45,11 +45,11 @@
 | `verify-page-reorder-parked.mjs` | 정합성 (브라우저) | parked placeholder 순서 추적 — parked 페이지 존재 시 data setter가 pages 순서를 재배치하면 placeholder도 이동해 수집 순서(= 엔진 입력 순서)가 데이터 순서와 일치, unpark 후 최종 순서 보존 | ALL PASS (4항목, 서버 없으면 자동 기동) |
 | `verify-progressive-layout.mjs` | 정합성 (브라우저) | ③′ 시분할 프로그레시브 표시 패스 — OFF 기준선 byte-identical, ON 세션 완결(엔진 완결+체인+패리티), 재주입 표시, park/unpark 재마운트 표시 패스, 풀 리플로우 DOM 수렴, 타이핑 seam, flush 관문 | ALL PASS (21항목, 서버 없으면 자동 기동 — 포트 5205) |
 | `verify-remount-canvas.mjs` | 정합성 (브라우저) | 가상화 재부착 × canvas 렌더 모드 — 재부착(unpark) 문단 canvas 기본값 유지 + **렌더 모드 = 편집 표면 통합 계약(편집 표면 = `renderMode`, 2026-09-17 상수 통합)**: 포커스 문단이 canvas로 편집(포커스 진입 canvas 유지/타이핑 커밋+커서 표시/optimistic 스킵/조합 밑줄 overlay 생성·취소 제거·커밋 해제/blur canvas 유지). 픽스처 주의: bench.html 자체 데모 페이지(#page)가 존재하므로 `querySelector('x-layout-page')`가 아닌 문단 `closest('x-layout-page')`로 EditManager를 얻는다 | ALL PASS (19항목, 서버 없으면 자동 기동) |
-| `verify-edit-manager-introspect.mjs` | 정합성 (브라우저) | EditManager introspect 로직 핀 — placeGun 상태 머신(load/unload/reorder/remove/pause × getter × placeGunChange 페이로드)/reorder RangeError 경계/unload 거듭 호출 이벤트 횟수/threadFrameCoverage 소속 판정(coverage 내부 이관 없음/경계점 방향 편입/클램프). **edit-manager-introspect 추출 전후 실행** | ALL PASS (22항목, 서버 없으면 자동 기동) |
-| `verify-text-click-focus.mjs` | 정합성 (브라우저) | 텍스트편집모드 클릭-포커스 — 미포커스 paragraph 단일 클릭 → 즉시 포커스 이동(focusedParagraph·text-focused 속성) + 클릭 위치 커서 설정(±1 mid-point 규칙). 더블클릭 진입 불필요 계약의 회귀 방어 | ALL PASS (4항목, 서버 없으면 자동 기동) |
-| `verify-interaction-parity.mjs` | 정합성 (브라우저) | 인터랙션 레이어 패리티(`docs/EDITING_TEXT.md` §5.0) — 문단(레이어 상시 활성)이 dom/canvas 양 렌더 모드에서 동일 UX: 미포커스 클릭 진입/빈공간 nearest/빠른 dblclick(포커스 유지+워드 선택)/드래그/트리플/Shift+클릭/멀티블록 `\n` 뒤 클릭 매핑(S11, 결함 B 방어)/개행 누적 드래그 mask(S12, 결함 E 방어)/**box hover 흡수 금지(S13 — 레이어가 문단 rect를 덮어도 box mouseenter는 유지)**/레이어 pointer-events 구조. 감사 결함 A~E의 재현 시나리오를 회귀 방어로 포함. **레이어 상시화(2026-09-16 토글 소거)의 회귀 방어망** | ALL PASS (21항목, 서버 없으면 자동 기동) |
+| `verify-edit-manager-introspect.mjs` | 정합성 (브라우저) | EditManager introspect 로직 핀 — placeGun 상태 머신(load/unload/reorder/remove/pause × getter × placeGunChange 페이로드)/reorder RangeError 경계/unload 거듭 호출 이벤트 횟수/threadtextFrameCoverage 소속 판정(coverage 내부 이관 없음/경계점 방향 편입/클램프). **edit-manager-introspect 추출 전후 실행** | ALL PASS (22항목, 서버 없으면 자동 기동) |
+| `verify-text-click-focus.mjs` | 정합성 (브라우저) | 텍스트편집모드 클릭-포커스 — 미포커스 textFrame 단일 클릭 → 즉시 포커스 이동(focusedTextFrame·text-focused 속성) + 클릭 위치 커서 설정(±1 mid-point 규칙). 더블클릭 진입 불필요 계약의 회귀 방어 | ALL PASS (4항목, 서버 없으면 자동 기동) |
+| `verify-interaction-parity.mjs` | 정합성 (브라우저) | 인터랙션 레이어 패리티(`docs/EDITING_TEXT.md` §5.0) — 문단(레이어 상시 활성)이 dom/canvas 양 렌더 모드에서 동일 UX: 미포커스 클릭 진입/빈공간 nearest/빠른 dblclick(포커스 유지+워드 선택)/드래그/트리플/Shift+클릭/멀티블록 `\n` 뒤 클릭 매핑(S11, 결함 B 방어)/개행 누적 드래그 mask(S12, 결함 E 방어)/**frame hover 흡수 금지(S13 — 레이어가 문단 rect를 덮어도 frame mouseenter는 유지)**/레이어 pointer-events 구조. 감사 결함 A~E의 재현 시나리오를 회귀 방어로 포함. **레이어 상시화(2026-09-16 토글 소거)의 회귀 방어망** | ALL PASS (21항목, 서버 없으면 자동 기동) |
 | `verify-thread-selection-browser.mjs` | 정합성 (브라우저) | 스레드 교차 텍스트 선택 — `setThreadSelection`/`clearThreadSelection`/`threadSelection` API + 드래그 교차 확장(CDP 실제 마우스): 프로그래밍 설정/getter 보존/**mask 소유 계약(타 프레임 manager mask + 포커스 프레임 컨트롤러 단일 소유 — 이중 없음)**/클립 기하 패리티(engine getSelectionRects 직접 계산 ±0.5px)/포커스 일관(textarea 동기)/clear/드래그 생성·리버스·체인 밖 클램프/인라인 스타일 교차 적용(경계 양쪽 fontWeight + 체인 무중복)/타이핑 치환(story 손실 없음 + mask 소멸)/비스레드 무영향/포커스 스위치 정리. **v2**: Shift+ArrowRight/Left 경계 확장(anchor 보존 이관 — 커서 offset 이중 갱신 결함 방어)/Shift+ArrowUp 수직 경계/키보드 확장 후 편집 치환/문단 스타일 교차(타 프레임 전파 + anchor 이중 없음)/더블클릭 워드(스토리 공간)/가상화 park 강등(unpark 후 재설정)/v1 API 불변/**키 hold shiftKey 재평가 방어(repeat keydown 교정 — `recordTransferKeyContext` + 200ms 창, 항목 22)**. **시나리오 격리 주의**: 타이핑 치환(항목 10·17)이 story를 변형하므로 이후 항목은 페이지 리로드로 격리한다 | ALL PASS (21항목, 서버 없으면 자동 기동 — 포트 5206) |
-| `verify-canvas-thread-editing.mjs` | 정합성 (브라우저) | **canvas 편집 모드 × 스레드 2번째 프레임 교차 검증** (결함 클래스 "canvas 편집(renderMode='canvas' 기본) × 스레드 후속 프레임" 코퍼스 공백 방어 — 감사 thread-selection-canvas-editing-audit DEF-1/DEF-2/DEF-3): CT-1 스레드 frame2 IME 조합 → 조합 밑줄 overlay deco rect가 `getCharRect(조합 시작 story offset)` 변환값과 일치(contentFrom 변환 — DEF-2 회귀 방어)/CT-1d 조합 취소 overlay 해제/CT-2 frame2 커서가 문단 rect 위로 벗어나지 않음(폴백 absTop 감산 — DEF-1 회귀 방어)/CT-3 빈 문단(absTop>0 박스) 커서 top ≥ 0 && `getFirstColumnRect` 일치/CT-4 교차 선택 indent 전파(`applyTextStyle({}, { indent: 0.1 })` → 양 프레임 `effectiveParagraphStyle.indent === 0.1`)+CT-4b textStyle 무오염(쓰레기 키 부재 — DEF-3 오주입 방지). dom 빌드는 SKIP(렌더 모드 프로브 CT-0) | ALL PASS (10항목, 서버 없으면 자동 기동 — 포트 5206) |
+| `verify-canvas-thread-editing.mjs` | 정합성 (브라우저) | **canvas 편집 모드 × 스레드 2번째 프레임 교차 검증** (결함 클래스 "canvas 편집(renderMode='canvas' 기본) × 스레드 후속 프레임" 코퍼스 공백 방어 — 감사 thread-selection-canvas-editing-audit DEF-1/DEF-2/DEF-3): CT-1 스레드 frame2 IME 조합 → 조합 밑줄 overlay deco rect가 `getCharRect(조합 시작 story offset)` 변환값과 일치(contentFrom 변환 — DEF-2 회귀 방어)/CT-1d 조합 취소 overlay 해제/CT-2 frame2 커서가 문단 rect 위로 벗어나지 않음(폴백 absTop 감산 — DEF-1 회귀 방어)/CT-3 빈 문단(absTop>0 프레임) 커서 top ≥ 0 && `getFirstColumnRect` 일치/CT-4 교차 선택 indent 전파(`applyTextStyle({}, { indent: 0.1 })` → 양 프레임 `effectiveParagraphStyle.indent === 0.1`)+CT-4b textStyle 무오염(쓰레기 키 부재 — DEF-3 오주입 방지). dom 빌드는 SKIP(렌더 모드 프로브 CT-0) | ALL PASS (10항목, 서버 없으면 자동 기동 — 포트 5206) |
 | `verify-obfuscated.mjs` | 정합성 (빌드) | 난독화 IIFE 번들 로딩 | ALL PASS |
 | `obfuscate.mjs` | 빌드 | IIFE 번들 난독화 | build 완료 |
 
@@ -95,7 +95,7 @@ npx tsx scripts/benchmark-hotloop.mjs
 | 시나리오 | 측정 | 측정 기준 |
 |---|---|---|
 | 1. 텍스트 편집(타이핑) | 입력 이벤트 dispatch 동기 시간 + rAF 프레임 델타 | dirty layout 정착 후 1키/프레임 (실사용 패턴) |
-| 2. 오버랩 이미지 이동 | box `left` 변경 → `render-complete`까지 | 프레임 시간 |
+| 2. 오버랩 이미지 이동 | frame `left` 변경 → `render-complete`까지 | 프레임 시간 |
 | 3. 인라인 스타일 주입 | 절반 선택 → bold/italic/color 주입/해제 | `render-complete` 프레임 시간 |
 | 4. 인라인 글자크기 | 절반 선택 → fontSize 지정/수정/제거 | `render-complete` 프레임 시간 |
 | 5. 정렬 변경 | `paragraphStyle.textAlign` 전환 | `render-complete` 프레임 시간 |
@@ -132,13 +132,13 @@ dev server(5175 → 5173 → 자동 스폰)를 자동 탐지한다. `examples/be
 
 ### 시나리오 8 실측 기록 (2026-09-14, 헤드리스)
 
-300페이지(페이지당 600자, 절대 박스 적층) 문서에서의 가상화 효과.
+300페이지(페이지당 600자, 절대 프레임 적층) 문서에서의 가상화 효과.
 `window.bench.large` API (`buildLargeDoc`/`renderAll`/`parkAllBut`/
 `remountCycle`/`typeInPage`/`memoryMB`)로 구동한다:
 
 | 단계 | 수치 | 의미 |
 |---|---|---|
-| 8a. 빌드 (data assign) | 172.5ms | 300 박스+문단 생성·엔진 레이아웃 |
+| 8a. 빌드 (data assign) | 172.5ms | 300 프레임+문단 생성·엔진 레이아웃 |
 | 8b. 풀렌더 (풀마운트) | 249.4ms, spans 179,400, nodes 909 | 풀마운트도 249ms로 가능 — 가상화는 필수 대응이 아닌 여유 확보 |
 | 8c. park 297페이지 | 232.7ms (0.78ms/페이지) | spans 179,400→1,794 (100:1), nodes 909→315 |
 | 8d. 재마운트 20페이지 | avg 7.44ms / p95 9.10ms | J(30p) 1~10ms 밴드와 동일 — 스케일 무관 |
@@ -170,7 +170,7 @@ diff /tmp/opencode/snapshot-before.json /tmp/opencode/snapshot-after.json
 # → 출력 없으면 IDENTICAL
 ```
 
-**사용 시점**: 엔진 코드(`paragraph-engine.ts` 등)를 건드리는 모든 변경. **주의**: 엔진 출력만 검증하므로 DOM 재사용 경로(`renderText` diff)의 결함은 잡지 못한다 — `verify-dom-diff`를 함께 실행.
+**사용 시점**: 엔진 코드(`text-frame-engine.ts` 등)를 건드리는 모든 변경. **주의**: 엔진 출력만 검증하므로 DOM 재사용 경로(`renderText` diff)의 결함은 잡지 못한다 — `verify-dom-diff`를 함께 실행.
 
 **한계**: 스냅샷 시나리오에 포함되지 않은 케이스(trailing `\n`, 멀티컬럼 흐름)는 검증 못함 — 버그 수정 시 해당 시나리오를 관련 verify 스크립트에 추가할 것.
 
@@ -195,7 +195,7 @@ npx tsx scripts/verify-dom-diff.mjs   # ALL PASS / exit 1 (서버 없으면 자�
 
 ### `verify-visual-render.mjs` — 실제 화면 렌더 검증 (브라우저)
 
-**목적**: `verify-dom-diff.mjs`는 DOM↔엔진 **데이터** 일치를 보지만, **데이터는 있는데 화면에 안 보이는** 결함 클래스는 잡지 못한다. 실제 회귀 사례: M-1 수정이 box `inheritStyle` 캐스케이드를 억제하면서 단락의 자체 `layout()`이 생략 → 호스트 CSS `:host` rule이 `width: 0mm`에 고정 → span 수천 개가 존재해도 화면에 텍스트 없음 (데이터 비교로는 무장애 통과).
+**목적**: `verify-dom-diff.mjs`는 DOM↔엔진 **데이터** 일치를 보지만, **데이터는 있는데 화면에 안 보이는** 결함 클래스는 잡지 못한다. 실제 회귀 사례: M-1 수정이 frame `inheritStyle` 캐스케이드를 억제하면서 단락의 자체 `layout()`이 생략 → 호스트 CSS `:host` rule이 `width: 0mm`에 고정 → span 수천 개가 존재해도 화면에 텍스트 없음 (데이터 비교로는 무장애 통과).
 
 이 스크립트는 **렌더 모드 무관 판정**(TEXT_ENGINE.md §28.1)으로 검증한다:
 
@@ -247,7 +247,7 @@ npx tsx scripts/verify-ime.mjs   # 25항목 ALL PASS (서버 없으면 자동 �
 - **C**: 3단 중간 타이핑
 - **D**: 2단 중간 백스페이스 (삭제 경로)
 
-**중요 — 벤치마크 맹점 교훈**: 기존 bench 문단(높이 500mm)은 텍스트가 **1단에만** 들어가 멀티컬럼 흐름을 테스트하지 못했다. 이 스크립트는 `paraBox.height = 18`(라인 수)으로 축소해 실제 3단 흐름을 만든다. 멀티컬럼 관련 검증은 반드시 이 재현 환경을 사용할 것.
+**중요 — 벤치마크 맹점 교훈**: 기존 bench 문단(높이 500mm)은 텍스트가 **1단에만** 들어가 멀티컬럼 흐름을 테스트하지 못했다. 이 스크립트는 `paraFrame.height = 18`(라인 수)으로 축소해 실제 3단 흐름을 만든다. 멀티컬럼 관련 검증은 반드시 이 재현 환경을 사용할 것.
 
 **dev server 방어 (포트 오인 사고 교훈)**: `verify-hanging-punctuation-browser.mjs`와 동일한 2중 방어 — probe가 HTML title(`Layout Element Benchmark`)까지 검증해 타 앱 Vite 서버의 SPA fallback 200을 걸러내고, 정상 서버가 없으면 **자체 스폰**(포트 5198) 후 종료 시 정리한다. 실제 사고: layout-ui 서버(5173)를 잡아 BENCH_READY 타임아웃 30초.
 
@@ -288,7 +288,7 @@ npx tsx scripts/verify-inline-metrics.mjs   # 47항목 ALL PASS
 - **캐스케이드**(커서가 런 밖): 전체 런 회귀 (기본 복원 — 의도적 동작)
 - 무관 필드 런(fontWeight 마커)이 회귀 주입에서 영향받지 않는지
 
-**검증기 작성 주의 (이 세션의 오탐 교훈)**: `focusParagraph(cursorOffset)` → `setCursor`는 **selection을 clear하지 않는다** — selection 시나리오 후 커서 시나리오를 실행하려면 `_cursorModel.selection = null`을 명시해야 분기가 독립적으로 진입한다.
+**검증기 작성 주의 (이 세션의 오탐 교훈)**: `focusTextFrame(cursorOffset)` → `setCursor`는 **selection을 clear하지 않는다** — selection 시나리오 후 커서 시나리오를 실행하려면 `_cursorModel.selection = null`을 명시해야 분기가 독립적으로 진입한다.
 
 **실행**:
 ```bash
@@ -299,7 +299,7 @@ npx tsx scripts/verify-style-revert.mjs   # 42항목 ALL PASS (7개 인라인 �
 
 ### `verify-pending-style.mjs` — pending style 라이프사이클 (브라우저)
 
-**목적**: 커서 상태의 툴바 스타일 변경이 pending으로 보관되고, 이후 입력에 적용되는 전 라이프사이클을 검증한다. 특히 **blur → 같은 위치 재포커스 시 pending 유지** 계약(§4.1.7)을 회귀 방어한다 — 버그 이력: `setCursor`가 이동 전 오프셋 비교 없이 `_releasePendingOnCursorMove`를 무조건 호출해, blur 복원(`focusParagraph` 커서 복원) 시 pending이 소실되었음. 수정은 `_releasePendingIfCursorMoved` 가드(이동 전/후 오프셋 동일 시 유지)로 이루어졌다.
+**목적**: 커서 상태의 툴바 스타일 변경이 pending으로 보관되고, 이후 입력에 적용되는 전 라이프사이클을 검증한다. 특히 **blur → 같은 위치 재포커스 시 pending 유지** 계약(§4.1.7)을 회귀 방어한다 — 버그 이력: `setCursor`가 이동 전 오프셋 비교 없이 `_releasePendingOnCursorMove`를 무조건 호출해, blur 복원(`focusTextFrame` 커서 복원) 시 pending이 소실되었음. 수정은 `_releasePendingIfCursorMoved` 가드(이동 전/후 오프셋 동일 시 유지)로 이루어졌다.
 
 **시나리오** (12개 그룹 31항목):
 - **A. 설정/조회**: `setPendingNextStyle` → `pendingNextStyle` 조회, 명시적 `undefined` 해제, 재설정 시 `_lastStyleJson` 리셋 (이후 styleChange dedupe 생략 방지)
@@ -354,7 +354,7 @@ npx tsx scripts/verify-right-indent-tab-browser.mjs   # 브라우저 (dev server
 
 **정적 검증** (소스 코드 패턴):
 1. `renderText`(DOM)에 정렬 재계산 공식 없음 — `offsetMm` 소스가 엔진 `charOffsets`뿐
-2. `buildParagraphPrintPostData`가 `charOffsets[k]`를 소비만 하고 재계산 없음
+2. `buildTextFramePrintPostData`가 `charOffsets[k]`를 소비만 하고 재계산 없음
 3. `charOffsets` 쓰기는 `_computeCharOffsets` 단일 지점
 
 **런타임 검증** (탭+긴 텍스트 재배치 후):
@@ -382,7 +382,7 @@ npx tsx scripts/verify-engine-node.mjs
 
 **목적**: P1~P4 보강(`parkPage`/`unparkPage`/`_collectChildrenData`/
 `_unregisterLayoutSubtree`/`PageMountManager`)의 정합성을 검증한다. 6페이지
-문서(텍스트 5 + 중첩 박스 1 + 이미지 1) 픽스처에서 **CDP가 아닌 DOM 직접
+문서(텍스트 5 + 중첩 프레임 1 + 이미지 1) 픽스처에서 **CDP가 아닌 DOM 직접
 조작**으로 검증한다 (park/unpark는 프로그래밍 API이므로 합성 스크롤 외에
 직접 호출 경로도 검증).
 
@@ -396,12 +396,12 @@ npx tsx scripts/verify-engine-node.mjs
    순서 보존 + 정합
 5. **E. P1** — detach 시 포커스 해제(설계 동작) + 재부착 컨트롤러 재생성·커서
    복원 + 예약 렌더 실행(render 스파이 ≥1) + 정합
-6. **F. P3** — 중첩 자식 박스 선택 후 detach 시 선택 해제 + dispatch 1회 +
+6. **F. P3** — 중첩 자식 프레임 선택 후 detach 시 선택 해제 + dispatch 1회 +
    이미지 포커스 후 detach 시 포커스 해제·모드 종료
 7. **G. PageMountManager** — 하단 스크롤 시 윈도우(page-3,4,5) 분리·유지 +
    footprint 유지 + 복귀 시 재마운트·정합 + pin 유지/unpin 분리 + data 세터 후
    마운트 수 안정 + 전 페이지 복원·최종 정합
-8. **H. parked 오버레이 회피 (핵심)** — 텍스트(z1) + 교차 이미지(z10, box 모드,
+8. **H. parked 오버레이 회피 (핵심)** — 텍스트(z1) + 교차 이미지(z10, frame 모드,
    `objectFit: none` 명시 rect) 최상위 형제. 기준선 파트 분할 → 이미지 페이지
    분리 + 텍스트 재계산(콘텐츠 변경으로 캐시 무효화 강제) 후에도 분할 유지 +
    가시 글자 중심의 이미지 rect 침범 0 (0.05mm 엡실론) + 복원 후 유지.
@@ -417,7 +417,7 @@ npx tsx scripts/verify-engine-node.mjs
     샘플 정합. 실측 수치 기록 (판정은 비율·상한 기준).
 11. **K. 스레드 + park** — 2프레임 체인 별도 문서. 기준선 정합 →
     프레임 페이지 park + `data` 세터 풀 라운드트립 후 story 보존
-    (`textContent` 길이 = story 전체 — `_buildParagraphEngine`의
+    (`textContent` 길이 = story 전체 — `_buildTextFrameEngine`의
     `?? pe.textContent` 가드가 `content: undefined` 스냅샷으로부터 보호) +
     체인·보관 유지 → unpark 후 안정·정합 → head 타이핑 중 분리 프레임의
     `contentFrom` +1 전파 → 복원 후 slice 안정(DOM 불변이 정답: 동일 용량
@@ -505,7 +505,7 @@ npx tsx scripts/verify-hanging-punctuation.mjs   # 55항목 ALL PASS
 npx tsx scripts/verify-hanging-punctuation-browser.mjs   # 11항목 ALL PASS (서버 없으면 자체 스폰 — 포트 5198)
 ```
 
-### `verify-overlap-inline-fontsize.mjs` — 인라인 fontSize 오버라이드 + 오버랩 판정 rect (엔진)
+### `verify-textWrap-inline-fontsize.mjs` — 인라인 fontSize 오버라이드 + 오버랩 판정 rect (엔진)
 
 **목적**: 인라인으로 큰 글자(예: 2단 인라인 영역 6mm > 문단 기본 4mm)가 섞인 컬럼에서 오버랩 회피 판정이 **per-line 렌더링 위치**(`getCharRect`/`genLineStyle`와 동일한 라인별 maxFontSize 높이 누적)에서 발생하는지. 이력: `_createLineWithParts`가 라인 rect top을 `lineIndex × baseLineHeight`(균일 가정)로 계산하던 시절, 2단 인라인 큰 글자 문단에서 회피가 실제 위치보다 위의 엉뚱한 라인에서 일어나 텍스트가 오버랩 요소 위로 덮였다.
 
@@ -516,16 +516,16 @@ npx tsx scripts/verify-hanging-punctuation-browser.mjs   # 11항목 ALL PASS (�
 4. 혼합 라인 누적 top — base→big 전환 라인의 `getCharRect` top (하단 앵커 vertical offset 포함)
 5. 하단 COVER + 전 visible 글자 오버랩 영역 밖 (렌더링 관점 최종)
 
-**재현 환경 주의**: 문단은 박스 children이 **단일 객체**일 때만 ParagraphEngine으로 생성되므로 (배열이면 BoxEngine 취급), 오버랩 박스는 문단 박스와 **document 형제 박스**로 둔다. 기대값은 `getCharWidths` 실측 폭('가' 4mm→3.28mm, 6mm→4.92mm, 기본 widthRatio 1) 기반으로 계산한다 — 폭 공식(장평/letterSpacing)이 들어간 값이므로 `advanceWidth` 직접 계산으로 기대값을 만들면 오탐된다.
+**재현 환경 주의**: 문단은 프레임 children이 **단일 객체**일 때만 TextFrameEngine으로 생성되므로 (배열이면 FrameEngine 취급), 오버랩 프레임는 문단 프레임와 **document 형제 프레임**로 둔다. 기대값은 `getCharWidths` 실측 폭('가' 4mm→3.28mm, 6mm→4.92mm, 기본 widthRatio 1) 기반으로 계산한다 — 폭 공식(장평/letterSpacing)이 들어간 값이므로 `advanceWidth` 직접 계산으로 기대값을 만들면 오탐된다.
 
 **실행**:
 ```bash
-npx tsx scripts/verify-overlap-inline-fontsize.mjs   # 22항목 ALL PASS
+npx tsx scripts/verify-textWrap-inline-fontsize.mjs   # 22항목 ALL PASS
 ```
 
 ### `verify-image-displayrect-cache.mjs` — 이미지 displayRect 변화 시 오버랩 재계산 (엔진)
 
-**목적**: 이미지 오버랩 판정은 박스 rect가 아닌 **`displayRect`**(objectFit/none x/y/w/h 기반 실제 표시 영역)를 기준으로 수행하는데, `ParagraphEngine`의 `_layoutCache` 입력 해시가 displayRect를 포함하지 않으면 — objectFit 변경이나 `'none'` 모드 좌표 변경 시 박스 rect는 불변이므로 해시가 동일 → stale 캐시 히트로 **회피가 재계산되지 않는다**. 재현: displayRect가 `{20,20,60,30}` → `{30,25,40,20}`으로 변해도 레이아웃이 재사용됨.
+**목적**: 이미지 오버랩 판정은 프레임 rect가 아닌 **`displayRect`**(objectFit/none x/y/w/h 기반 실제 표시 영역)를 기준으로 수행하는데, `TextFrameEngine`의 `_layoutCache` 입력 해시가 displayRect를 포함하지 않으면 — objectFit 변경이나 `'none'` 모드 좌표 변경 시 프레임 rect는 불변이므로 해시가 동일 → stale 캐시 히트로 **회피가 재계산되지 않는다**. 재현: displayRect가 `{20,20,60,30}` → `{30,25,40,20}`으로 변해도 레이아웃이 재사용됨.
 
 검증 항목 (4항목):
 1. objectFit cover→contain 변경 후 재레이아웃 결과 변화
@@ -542,65 +542,65 @@ npx tsx scripts/verify-image-displayrect-cache.mjs   # 4항목 ALL PASS
 
 ### `verify-image-edit-mode.mjs` — 이미지 편집 모드 전 동작 정합성 (브라우저)
 
-**목적**: `ImageEditController` + `EditManager` 이미지 편집 API가 전 요구사항대로 동작하는지 — 이미지 편집 관련 모든 변경(모드 시스템, 시각 피드백, Tab 순회, selection 연동)의 회귀를 방어한다. 전용 검증 페이지(`examples/image-edit-verify.html`, 이미지 2개 + 텍스트 박스 통제 환경)에서 **CDP 신뢰 이벤트**로 검증한다.
+**목적**: `ImageEditController` + `EditManager` 이미지 편집 API가 전 요구사항대로 동작하는지 — 이미지 편집 관련 모든 변경(모드 시스템, 시각 피드백, Tab 순회, selection 연동)의 회귀를 방어한다. 전용 검증 페이지(`examples/image-edit-verify.html`, 이미지 2개 + 텍스트 프레임 통제 환경)에서 **CDP 신뢰 이벤트**로 검증한다.
 
 **검증 항목** (64항목, 12 시나리오):
-1. **일반 모드 dblclick 진입 + 시각 피드백** — 이미지 dblclick → imageEditMode 진입, 부모 box `outline: red` + `.type-label display: none` (텍스트 포커스와 동일 패턴), 이미지 자체 파란 outline 없음/커서 move
+1. **일반 모드 dblclick 진입 + 시각 피드백** — 이미지 dblclick → imageEditMode 진입, 부모 frame `outline: red` + `.type-label display: none` (텍스트 포커스와 동일 패턴), 이미지 자체 파란 outline 없음/커서 move
 2. **ESC 종료** — 일반 모드 진입이면 완전 종료, 레이아웃 모드 진입이면 레이아웃 복귀. 종료 시 `text-focused` 제거 + `selected` 유지
 3. **드래그** — objectFit cover→none 자동 전환 (전환 시 표시 영역 스냅샷 고정, 크기 점프 없음), x/y 갱신
 4. **클램핑** — 부모 contentAbsRect 밖 드래그 시 `content - w/2` 상한으로 제한
 5. **휠** — 1.1배 확대 + 원본 비율 유지 + `imageResize`/`imagePropertyChange` 이벤트
 6. **드래그 중 ESC 취소** — 시작 위치 복원 + `imageMove(canceled=true)` + 모드 유지
-7. **Tab/Shift+Tab** — 편집 가능 이미지 순회 (포커스 + 부모 box 선택 이동)
-8. **selection 이동 → 포커스 상실** — 다른 box 클릭 시 `focusedImage` 해제, 단 이미지 편집 모드는 유지 (다른 이미지 클릭으로 재포커스)
+7. **Tab/Shift+Tab** — 편집 가능 이미지 순회 (포커스 + 부모 frame 선택 이동)
+8. **selection 이동 → 포커스 상실** — 다른 frame 클릭 시 `focusedImage` 해제, 단 이미지 편집 모드는 유지 (다른 이미지 클릭으로 재포커스)
 9. **텍스트 편집과 상호 전환** — 텍스트 편집 중 이미지 dblclick → 텍스트 blur + 이미지 편집 전환
-10. **데이터 정합성 (3소스 일치)** — 드래그+휼 후 `DOM getter === engine.extractData === printPostData.data === document.data`의 x/y/w/h/objectFit. dirty 가드(`DirtyPendingError`)는 `ensureCommitted()` 후 읽는 계약대로. print rect가 이미지 박스 contentAbsRect 유지(크롭 컨텍스트)도 확인
+10. **데이터 정합성 (3소스 일치)** — 드래그+휼 후 `DOM getter === engine.extractData === printPostData.data === document.data`의 x/y/w/h/objectFit. dirty 가드(`DirtyPendingError`)는 `ensureCommitted()` 후 읽는 계약대로. print rect가 이미지 프레임 contentAbsRect 유지(크롭 컨텍스트)도 확인
 11. **ESC 취소 복원값의 3소스 일치** — 취소 후 복원값이 DOM/extractData/printPostData 모두 동일
-12. **오버랩 회피 갱신 (비-공허 A/B)** — 이미지가 단락을 덮으면 첫 라인이 다중 파트로 분할(회피 발생), 휼 축소+드래그로 치우면 단일 파트 회복 + 해제 영역에 print chars 복귀. **path 모드 시맨틱 주의**: 불투명 픽셀 윤곽만 회피하므로 "이미지 rect 내 char=0"은 box 모드에만 성립하는 잘못된 기대치다 (실측: 첫 라인이 이미지 왼쪽 자유 영역 0~37.6mm + 내부 틈으로 파트 분할). 모드 무관 기준으로 **파트 분할 구조**를 검증한다.
+12. **오버랩 회피 갱신 (비-공허 A/B)** — 이미지가 단락을 덮으면 첫 라인이 다중 파트로 분할(회피 발생), 휼 축소+드래그로 치우면 단일 파트 회복 + 해제 영역에 print chars 복귀. **path 모드 시맨틱 주의**: 불투명 픽셀 윤곽만 회피하므로 "이미지 rect 내 char=0"은 frame 모드에만 성립하는 잘못된 기대치다 (실측: 첫 라인이 이미지 왼쪽 자유 영역 0~37.6mm + 내부 틈으로 파트 분할). 모드 무관 기준으로 **파트 분할 구조**를 검증한다.
 
 **이 스크립트가 잡은 실제 버그들 (작성 과정)**:
 - **가이드 컬럼 wheel 가로채기** — `x-layout-guide-column`이 `pointer-events: auto`여서 신뢰 wheel 히트 테스트가 이미지 대신 가이드를 잡음 → `pointer-events: none` 수정. 합성 이벤트 검증으로는 발견 불가 (target을 직접 지정하므로).
 - **휠 폴백 비율 역방향** — `originalWidth` 미설정 이미지의 폴백 ratio가 `h/w`였는데 `nextHeight = nextWidth / ratio`에 넣어 역수가 두 번 적용 → height 폭주 (197.5mm 폭 이미지가 height 1100mm). `w/h`로 수정.
 - **Playwright `mouse.wheel` 좌표 옵션 부재** — 시그니처는 `wheel(deltaX, deltaY)`이고 **현재 커서 위치**에서 굴러간다. `{x, y}` 전달은 무시되므로 반드시 `mouse.move()` 후 호출한다.
-- **path 모드 회피 오탐 (검증기 작성 교훈)** — "이미지 rect 내 char=0" 기대는 box 모드에만 성립. path 모드는 불투명 픽셀만 회피하므로 이미지 내부 투명 영역에 글자가 올 수 있다 (실측: 첫 라인이 0~37.6mm 자유 영역 + 내부 틈 2파트로 분할). 오버랩 검증은 모드 무관한 **파트 분할 구조** 기준으로 한다.
-- **chars 좌표계 오탐** — `buildParagraphPrintPostData`의 char rect는 **문서 절대 mm**(`parentAbsRect.absLeft/absTop` 기준 산출). para rect를 한 번 더 더하면 2배 오프셋이 된다.
+- **path 모드 회피 오탐 (검증기 작성 교훈)** — "이미지 rect 내 char=0" 기대는 frame 모드에만 성립. path 모드는 불투명 픽셀만 회피하므로 이미지 내부 투명 영역에 글자가 올 수 있다 (실측: 첫 라인이 0~37.6mm 자유 영역 + 내부 틈 2파트로 분할). 오버랩 검증은 모드 무관한 **파트 분할 구조** 기준으로 한다.
+- **chars 좌표계 오탐** — `buildTextFramePrintPostData`의 char rect는 **문서 절대 mm**(`parentAbsRect.absLeft/absTop` 기준 산출). para rect를 한 번 더 더하면 2배 오프셋이 된다.
 
 **실행**:
 ```bash
 npx tsx scripts/verify-image-edit-mode.mjs   # 46항목 ALL PASS (서버 없으면 자동 스폰)
 ```
 
-### `verify-overlap-none.mjs` — overlapMode 'none' 시맨틱 (엔진)
+### `verify-textWrap-none.mjs` — textWrapMode 'none' 시맨틱 (엔진)
 
-**목적**: `computeOverlapSizeMm`는 이미지/문단 오버랩 판정이 모두 수렴하는 **단일 관문**인데, 여기에 `'none'` 분기가 없으면 `path`+RGBA가 아닌 모든 케이스가 box 기하학 판정으로 낙하한다 — `'none'`(회피 없음) 설정이 **box 처리**되는 버그. 재현: `overlapMode: 'none'` 이미지가 라인과 겹쳐도 PART 반환.
+**목적**: `computeTextWrapSizeMm`는 이미지/문단 오버랩 판정이 모두 수렴하는 **단일 관문**인데, 여기에 `'none'` 분기가 없으면 `path`+RGBA가 아닌 모든 케이스가 frame 기하학 판정으로 낙하한다 — `'none'`(회피 없음) 설정이 **frame 처리**되는 버그. 재현: `textWrapMode: 'none'` 이미지가 라인과 겹쳐도 PART 반환.
 
-수정: 관문에서 `'none'` → `{ direction: 'NONE', parts: [] }` 조기 반환. `BoxEngine.overlayElements`의 목록 제외와 독립적인 세이프티 넷 — 개별 setter 경로에서 목록 캐시가 stale해 `'none'` 요소가 `overlayEngines`에 남아 있어도 시맨틱이 유지된다.
+수정: 관문에서 `'none'` → `{ direction: 'NONE', parts: [] }` 조기 반환. `FrameEngine.overlayElements`의 목록 제외와 독립적인 세이프티 넷 — 개별 setter 경로에서 목록 캐시가 stale해 `'none'` 요소가 `overlayEngines`에 남아 있어도 시맨틱이 유지된다.
 
-검증 항목 (7항목): 순수 함수 'none'→NONE/'box'→PART, `ImageEngine.computeOverlap` 동일, end-to-end 라인 수 왕복(box 41 → none 33 → box 41).
+검증 항목 (7항목): 순수 함수 'none'→NONE/'frame'→PART, `ImageEngine.computeTextWrap` 동일, end-to-end 라인 수 왕복(frame 41 → none 33 → frame 41).
 
 **실행**:
 ```bash
-npx tsx scripts/verify-overlap-none.mjs   # 7항목 ALL PASS
+npx tsx scripts/verify-textWrap-none.mjs   # 7항목 ALL PASS
 ```
 
 ### `verify-threading.mjs` — 텍스트 스레딩 엔진 전 파이프라인 (엔진)
 
-**목적**: `PageData.threads`(스레드 = story 콘텐츠 단일 소스 + 프레임 순차 feed-forward)가 전 소비 경로에서 정확히 동작하는지. 스레딩이 없는 문서와의 byte-identical 회귀를 최우선으로 방어한다.
+**목적**: `PageData.stories`(스레드 = story 콘텐츠 단일 소스 + 프레임 순차 feed-forward)가 전 소비 경로에서 정확히 동작하는지. 스레딩이 없는 문서와의 byte-identical 회귀를 최우선으로 방어한다.
 
-**핵심 설계 교훈 — 지오메트리 행렬**: B1(이중 스킵)·B5(소진 조합)는 단일 시나리오를 우회 통과했다 — 프레임 용량이 잔여보다 작으면 이중 스킵이 배치를 소진시키지 않아 `visibleChars>0` 어설션이 통과한다. 스레딩은 **지오메트리 변수**(컬럼 수·높이·프레임 수·story 길이)가 결함을 은폐할 수 있는 도메인이므로 [11]은 81조합 행렬(columns×height×frames×story)에 공통 어설션 5종을 일괄 적용한다. 이 행렬이 실제로 발견한 결함: 소진 경로의 잔여 중간 프레임까지 `threadTail: true`로 마킹되어 tail이 다중 생성되는 것([8b]의 f=3 단일 시나리오는 이를 우회했다).
+**핵심 설계 교훈 — 지오메트리 행렬**: B1(이중 스킵)·B5(소진 조합)는 단일 시나리오를 우회 통과했다 — 프레임 용량이 잔여보다 작으면 이중 스킵이 배치를 소진시키지 않아 `visibleChars>0` 어설션이 통과한다. 스레딩은 **지오메트리 변수**(컬럼 수·높이·프레임 수·story 길이)가 결함을 은폐할 수 있는 도메인이므로 [11]은 81조합 행렬(columns×height×textFrames×story)에 공통 어설션 5종을 일괄 적용한다. 이 행렬이 실제로 발견한 결함: 소진 경로의 잔여 중간 프레임까지 `threadTail: true`로 마킹되어 tail이 다중 생성되는 것([8b]의 f=3 단일 시나리오는 이를 우회했다).
 
 검증 항목 (104항목, 18그룹):
-1. 비-스레드 회귀 — threads 없는 문단 tail 없음/isThreadFrame false
+1. 비-스레드 회귀 — stories 없는 문단 tail 없음/isThreadtextFrame false
 2. 단일 프레임 기준선 — 스레드 없는 배치와 byte-identical + overset tail (**P2 컷의 제외 대상 — tail 프레임은 레거시 카운트 유지**)
 3. 2프레임 feed-forward — head tail이 next contentFrom으로 정확 전달
 4. 콘텐츠 무결성 — 배치 중복 없음 + tail 체인 오프셋 정합
 5. 런 슬라이싱 — 볼드 런 경계 보존(런 중간 분할 허용)
 6. pull-back — story 축소 시 이후 프레임 자동 비워짐
-7. extractData round-trip — head만 content 보유, 후속 프레임 생략, threads 보존
+7. extractData round-trip — head만 content 보유, 후속 프레임 생략, stories 보존
 8. overset + threadTail — 마지막 프레임 잔여 tail, 중간 프레임은 소비 표시(테두리 비대상)
 8b. threadTail 마킹 — 3프레임 체인의 tail 정확히 1개 + 소진 지점 contentFrom
 8c. 타이핑 전파 — `relayoutThreads(sources)` 엔진 story writeback + 체인 재배치 + seam 정합(f2 첫 배치 글자 === story[tail]) + 미소속 id story 불변
-9. ThreadEngine.validate — 중복 프레임/빈 스레드 필터 + **원본 identity 보존**(중복 제거 시에만 복사)
+9. StoryEngine.validate — 중복 프레임/빈 스레드 필터 + **원본 identity 보존**(중복 제거 시에만 복사)
 10. sliceInlineContent 엣지
 11. **지오메트리 행렬** — 81조합 × 5어설션(seam 오프셋·seam 문자·단조성·커버·tail 유일성) + **이중 스킵 검출력 증명**(결함 변형에서 어설션이 FAIL함을 확인 — 어설션 자체의 검출력 증명)
 12. **childrenData 삼분 계약** — undefined 주입 보존/`[]` 주입 소거/제외 재주입 선택 소거 + 잔여 엔진 identity 보존
@@ -609,7 +609,7 @@ npx tsx scripts/verify-overlap-none.mjs   # 7항목 ALL PASS
 15. **스레드 단위 변경 감지 (P1-6) + R-T2 same-ref 게이트** — 변경 없는 재호출은 `skipped: true`로 프레임 `layoutText`를 통째로 스킵(래핑 카운터 0회 실측)/story 편집(참조 변경)·캐시 무효화(`hasLayoutCache` 소실)는 재배치/재배치 후 시그니처 수렴. 스킵 판정은 **참조 동등성**(story 참조 + contentFrom 연쇄 + hasLayoutCache) — 해시 직렬화 비용 0. **R-T2 게이트**: 캐시 히트 layoutText 재진입에서 동일 참조(textContent + effective 스타일)면 inlineStyles 재매핑 생략(재매핑 호출 카운터 0회 실측 — DOM flush가 비-소스 프레임 render()로 재진입하는 경로의 O(placed) 제거)/해시 무영향 스타일 변경(굵기)은 참조만 바뀌어 재매핑 강제 + inlineStyles 최신화 (호출 1회 실측). **배치 조회(P2-2)**: 체인 배치·DOM 동기화가 `findEnginesByIds`(트리 1회 순회)로 전 프레임 엔진을 수집 — 프레임별 재귀 검색(F×트리) 제거
 16. **relayoutThreads 사이클 (P1-7)** — 첫 배치 후 연속 재호출 모두 스킵 + 배치 상태 byte 불변 (DOM render() 진입의 재실행은 제거 — unsynced 판정이 초기 로드를 방어)
 17. **프레임 경계 금칙 교정 (P2-9/10)** — 위반 유도 스토리(story[tail] = 전각 닫기 부호 `」`)에서 A/B: 교정 OFF는 f2 행두금칙 위반 잔존, 교정 ON은 해소 + seam 정합(head tail === f2 contentFrom). 이동은 追い出し(prev 마지막 일반 글자와 닫기 부호를 함께 내보냄 — 라인 경계 `_applyLineBreakRules`와 동일 시맨틱). 워드 가드: prev 마지막이 워드 글자면 위반 잔존 허용(워드 무결성 > 금칙)
-18. **테이블 셀 프레임 × 행 삭제 (P2-11)** — 셀 내 2프레임 스레드 체인 배치/행 삭제(라벨 시프트) 후 잔여 프레임 엔진 identity 보존 + threads 데이터로 체인 재배치 + story 배치 지속
+18. **테이블 셀 프레임 × 행 삭제 (P2-11)** — 셀 내 2프레임 스레드 체인 배치/행 삭제(라벨 시프트) 후 잔여 프레임 엔진 identity 보존 + stories 데이터로 체인 재배치 + story 배치 지속
 
 **print 스트림 비교 주의 (오탐 방지)**: print chars는 라인 경계 공백(strip 규칙)과 탭이 제외된다 — raw story 슬라이스와 직접 비교하면 오탐이다. `printWalk` 측정 유틸이 print와 동일한 워크(overflow 게이팅 + stripRange + 탭 스킵 + source offset 누적)로 기대 스트림을 산출한다. 또한 **justify 정렬은 charOffsets 차분 ≠ swidth가 기하학적으로 정상**(분산 gap)이므로 getCharRect↔print 폭 비교는 left 정렬 문서로 수행하고, 파트 마지막 글자는 getCharRect가 커서 시맨틱(파트 잔여 폭)을 주는 사전 존재 동작이므로 폭 비교에서 제외한다.
 
@@ -620,7 +620,7 @@ npx tsx scripts/verify-threading.mjs   # 104항목 ALL PASS
 
 ### `verify-story-reference-refresh.mjs` — 스킵 프레임 참조 신선화 전제 실증 (엔진)
 
-**목적**: `ParagraphEngine.refreshStoryReference` + `ThreadEngine` step-1 참조 신선화(감사 A-6, 5단계 W1)의 전제를 실증한다. 범위-증명 스킵이 프레임에 남기던 **구 story 참조**(편집 소싱 시 하류 롤백 — f2bbe8b)를 상태에서 제거하는 수정의 착수/폴백 판정을 이 스크립트가 소유한다.
+**목적**: `TextFrameEngine.refreshStoryReference` + `StoryEngine` step-1 참조 신선화(감사 A-6, 5단계 W1)의 전제를 실증한다. 범위-증명 스킵이 프레임에 남기던 **구 story 참조**(편집 소싱 시 하류 롤백 — f2bbe8b)를 상태에서 제거하는 수정의 착수/폴백 판정을 이 스크립트가 소유한다.
 
 검증 항목 (30항목, 5그룹):
 1. **폴백 판정 지점** — 참조 신선화 후 `relayoutThreads` 재호출이 시그니처 재수렴 → 스킵(skipped: true)으로 수렴한다. 스킵 판정(`_threadInputUnchanged`)은 참조 비교를 소비하므로, 이 항목이 FAIL하면 W1은 폴백(3종 봉합의 계약화)으로 전환해야 한다.
@@ -638,19 +638,19 @@ npx tsx scripts/verify-story-reference-refresh.mjs   # 30항목 ALL PASS
 
 ### `verify-chain-split.mjs` — 자동 체인 분할 (옵션 B, 엔진)
 
-**목적**: `collectAutoThreadChains`(src/engine/auto-thread-splitter.ts) + `DocumentEngine._ensureAutoThreads()`의 정합성. 호스트가 `threads`를 명시하지 않은 문서에서 `group-article` 박스 감지로 기사별 체인을 자동 조립하는 기능의 전 계약을 검증한다. 상세 계약은 `docs/TEXT_ENGINE.md` §28.6 (구 PAGE_STRUCTURE_PERF_AUDIT.md §6.7.5-a — 흡수 통합).
+**목적**: `collectAutoThreadChains`(src/engine/auto-thread-splitter.ts) + `DocumentEngine._ensureAutoThreads()`의 정합성. 호스트가 `stories`를 명시하지 않은 문서에서 `group-article` 프레임 감지로 기사별 체인을 자동 조립하는 기능의 전 계약을 검증한다. 상세 계약은 `docs/TEXT_ENGINE.md` §28.6 (구 PAGE_STRUCTURE_PERF_AUDIT.md §6.7.5-a — 흡수 통합).
 
 검증 항목 (33항목, 8그룹):
 1. **N체인 생성** — group-article N개 → 기사별 N체인, contentUid 그룹핑([p1,p1b] 결합), story 무발명(`content: undefined` → head `textContent` 폴백)
 2. **체인 스코프 타이핑** — 기사 A head 편집 소싱 시 기사 B 체인 `skipped: true`(재배치 0) + A만 재배치
 3. **페이지 경계 그룹핑** — 동일 contentUid가 2페이지 body에 걸쳐도 1체인 + feed-forward(contentFrom === head tail) + threadTail 마지막 프레임만
-4. **정책 OFF** — 명시적 threads 존재 시 자동 분할 미발동 + 명시적 체인 배치 === 자동 분할 배치 (전 프레임 byte-identical)
-5. **기존 동작 보존** — group-article 없는 문서는 threads undefined 유지, 비-스레드 배치
-6. **보수 게이트** — 1프레임 기사/전 프레임 빈 기사/독립 콘텐츠 body 제외/재호출 멱등(threads 참조 동일 — writeback identity)/writeback이 materialize 객체에 story 기록
-7. **contentUid 폴백** — contentUid 없으면 group-article 박스 id가 그룹핑 키
+4. **정책 OFF** — 명시적 stories 존재 시 자동 분할 미발동 + 명시적 체인 배치 === 자동 분할 배치 (전 프레임 byte-identical)
+5. **기존 동작 보존** — group-article 없는 문서는 stories undefined 유지, 비-스레드 배치
+6. **보수 게이트** — 1프레임 기사/전 프레임 빈 기사/독립 콘텐츠 body 제외/재호출 멱등(stories 참조 동일 — writeback identity)/writeback이 materialize 객체에 story 기록
+7. **contentUid 폴백** — contentUid 없으면 group-article 프레임 id가 그룹핑 키
 8. **print 패리티** — 자동 체인 printPostData === 명시적 체인 printPostData (글자·좌표 1e-9)
 
-**작성 교훈**: 박스 `children`에 단일 BoxData 객체는 콘텐츠(문단/이미지)로 해석되고 중첩 박스는 **배열**이어야 한다 — fixture 오류로 group-article이 자식을 잃는 사례. 픽스처는 반드시 `children: [BoxData, ...]` 배열 구조로.
+**작성 교훈**: 프레임 `children`에 단일 FrameData 객체는 콘텐츠(문단/이미지)로 해석되고 중첩 프레임는 **배열**이어야 한다 — fixture 오류로 group-article이 자식을 잃는 사례. 픽스처는 반드시 `children: [FrameData, ...]` 배열 구조로.
 
 **실행**:
 ```bash
@@ -662,15 +662,15 @@ npx tsx scripts/verify-chain-split.mjs   # 33항목 ALL PASS
 **목적**: 엔진 검증(verify-threading.mjs)이 증명하지 못하는 "화면 진실"을 검증한다. B3(엔진 트리/DOM model 이원화)·B6(타이핑 미전파·허위 테두리)는 **엔진 게터가 올바른데 DOM span이 0개인 상태**로 발생했다 — 3계층(엔진 게터 → 섀도우 DOM span → :host boxShadow)을 모두 측정해야 "보인다"가 증명된다. `examples/threading.html`(3 스레드 × 프레임 체인)에서 Playwright로 검증한다.
 
 검증 항목 (35항목, 9 시나리오):
-1. **초기 로드** — 전 스레드 프레임 `isThreadFrame` + 컬럼 수 일치(엔진↔DOM) + span 글자 수 === 엔진 visibleChars 근사(strip 편차 허용) + 배치 대상 프레임 span 존재(소진 프레임의 빈 렌더는 정상)
+1. **초기 로드** — 전 스레드 프레임 `isThreadtextFrame` + 컬럼 수 일치(엔진↔DOM) + span 글자 수 === 엔진 visibleChars 근사(strip 편차 허용) + 배치 대상 프레임 span 존재(소진 프레임의 빈 렌더는 정상)
 2. **타이핑 전파** — head `execCommand('insertText')` → story 갱신 + seam 문자 일치(f2 DOM 첫 글자 === story[f2.contentFrom]) + 체인 일치(f2.from === head tail) + 소스 프레임 편집 파이프라인 렌더 유지. **주의**: tail이 이동하지 않으면 f2 헤드가 불변인 것이 기하학적으로 정상(라인 충전률 불변 시 tail 불변) — 전파 판정은 story 성장+seam+체인의 3각 구조로 한다 (기대값 직관 오탐 방지)
 3. **테두리 분기** — 중간 프레임 boxShadow에 빨간 없음 / overset 유도 후 tail만 `rgb(255,0,0)`. **주의**: overset 유도는 `doc.data` setter 경로로 — `engine.data` 직접 주입은 `doc.layout()`의 `_layoutStructure`가 DOM 캐시(`_threads`)로 되돌리므로 스레딩 story 갱신 경로가 아니다
-4. **round-trip** — `ensureCommitted` → `engine.extractData` 직렬화 → `doc.data` 재주입 → threads 보존 + 프레임 체인 동등(contentFrom·visibleChars) + 배치 대상 프레임 span 존재
+4. **round-trip** — `ensureCommitted` → `engine.extractData` 직렬화 → `doc.data` 재주입 → stories 보존 + 프레임 체인 동등(contentFrom·visibleChars) + 배치 대상 프레임 span 존재
 
-**측정 유틸 모듈화** (`plainOf`/`domTextOf`/`readBoxShadow`/`frameOf`/`threadFrameIds`): 측정 코드 자체의 버그(속성명 혼동, 배열 인덱싱)가 seam 판정을 오측한 실패 모드를 종지한다 — 전 시나리오가 동일 함수를 재사용한다.
+**측정 유틸 모듈화** (`plainOf`/`domTextOf`/`readFrameShadow`/`frameOf`/`threadtextFrameIds`): 측정 코드 자체의 버그(속성명 혼동, 배열 인덱싱)가 seam 판정을 오측한 실패 모드를 종지한다 — 전 시나리오가 동일 함수를 재사용한다.
 
 **이 스크립트가 잡은 실제 버그 (작성 과정)**:
-- **문서 요소 id 덮어쓰기** — `LayoutPageElement.data` setter가 id 없는 문서 데이터에 `genUUID()`를 자동 생성해 `this.id`를 덮어써, HTML 마크업이 부여한 `id="doc"`이 난수로 바뀌고 `document.getElementById('doc')`가 null을 반환했다. 수정: 문서 요소 자신의 id는 자동 생성하지 않는다(자식 박스/문단은 reconcile 키로 쓰이므로 유지).
+- **문서 요소 id 덮어쓰기** — `LayoutPageElement.data` setter가 id 없는 문서 데이터에 `genUUID()`를 자동 생성해 `this.id`를 덮어써, HTML 마크업이 부여한 `id="doc"`이 난수로 바뀌고 `document.getElementById('doc')`가 null을 반환했다. 수정: 문서 요소 자신의 id는 자동 생성하지 않는다(자식 프레임/문단은 reconcile 키로 쓰이므로 유지).
 
 **dev server 방어**: `verify-multicolumn.mjs`와 동일한 2중 방어 — probe가 HTML title(`Threading Demo — 텍스트 스레딩`)까지 검증하고, 정상 서버가 없으면 자체 스폰(포트 5202) 후 종료 시 정리한다.
 
@@ -683,17 +683,17 @@ npx tsx scripts/verify-chain-split.mjs   # 33항목 ALL PASS
 
 **검증 항목 확장 (범위-증명 편집 안전장치 + 엔터 커서)**: 브라우저 검증은 49항목으로 확장되었다 (아래 10~13):
 10. **스킵 프레임 편집 소싱 안전장치 (범위-증명 §4.6)** — 스트레스 타이핑으로
-    스킵 프레임을 만든 뒤 (a) `focusParagraph` 재포커스가 `ensureThreadFramesFresh`
+    스킵 프레임을 만든 뒤 (a) `focusTextFrame` 재포커스가 `ensureThreadtextFramesFresh`
     가드를 발화(조건부 가드의 재포커스 누락 방어) (b) 신선화 후 focused 문단
     flush로 textarea/runMap이 신 모델 동기 (c) IME 커밋('한')이 story에 정확히
     반영 (구 story 리버트 회귀 방어) (d) 경계 backspace가 head 마지막 글자 삭제
 11. **역방향 편집 — 상류 재편집 후 하류 편집 보존** — 1→2→3페이지 순편집(Q/W/E) 후
-    2페이지 재편집(R) 시 3페이지 편집(E)이 살아있어야 한다. ThreadEngine 범위-증명
+    2페이지 재편집(R) 시 3페이지 편집(E)이 살아있어야 한다. StoryEngine 범위-증명
     스킵이 상류 프레임을 스킵해 구 story 참조를 남기면, 그 프레임이 **클릭 경로**
     (`controller.focus` = textarea focus → `_requestFocus`)의 편집 소스가 될 때
-    writeback이 구 story로 `threads[].content`를 덮어써 하류 편집이 롤백되었다
+    writeback이 구 story로 `stories[].content`를 덮어써 하류 편집이 롤백되었다
     (사용자 보고: 가상화 데모에서 3→2 페이지 역순 편집 시 앞 페이지 편집 소실).
-    신선화 가드가 `focusParagraph`에서 `_requestFocus` 단일 관문으로 이동되어
+    신선화 가드가 `focusTextFrame`에서 `_requestFocus` 단일 관문으로 이동되어
     모든 포커스 진입 경로가 방어된다. 검증: story 4문자(Q/W/E/R) 전부 보존 +
     하류 프레임 엔진·DOM 3계층 편집 보존 + 엔터 직후 커서 offset+1 계약.
 12. **엔터 후 개행 뒤 텍스트 클릭 매핑 — 0높이 공백 span 라인 경계 함정** —
@@ -723,19 +723,19 @@ npx tsx scripts/verify-chain-split.mjs   # 33항목 ALL PASS
 npx tsx scripts/verify-threading-browser.mjs   # 49항목 ALL PASS (서버 없으면 자동 기동)
 ```
 
-### `verify-print-image-overlap.mjs` — 이미지/오버랩 수정의 print 반영 (엔진)
+### `verify-print-image-textWrap.mjs` — 이미지/오버랩 수정의 print 반영 (엔진)
 
 **목적**: 화면(엔진 `displayRect`/`columnContents`)과 인쇄(`printPostData`)가 동일한 좌표를 유지하는지 — 엔진-우선 원칙의 최종 목적을 이미지/오버랩 경로에서 검증한다. 기존 print 검증(`verify-right-indent-tab*.mjs`)은 문단 텍스트 좌표만 커버했고, 이미지 displayRect(objectFit/none 좌표)와 오버랩 회피의 print 반영은 검증 공백이었다.
 
 검증 항목 (18항목):
 1. **모드별 print 좌표 === displayRect** — cover/contain/fill/none(명시 좌표, w/h 생략 원본 폴백)의 print `data.x/y/w/h`가 objectFit 계산 결과와 일치 (print는 `buildPrintPostData`가 `displayRect`에서 산출하므로 모드 시맨틱이 그대로 반영되어야 함)
 2. **objectFit 변경 → print 갱신** — 개별 data setter 경로에서 print 좌표가 stale하지 않고 갱신
-3. **overlapMode 'none' → print chars 관통 반영** — box(회피)는 이미지 rect 내부 char ≈ 0, none(관통)은 이미지 rect 내부에 char 존재 (회피 결과가 print chars에 그대로 반영되는지)
-4. **print rect === 이미지 박스 contentAbsRect**
+3. **textWrapMode 'none' → print chars 관통 반영** — frame(회피)는 이미지 rect 내부 char ≈ 0, none(관통)은 이미지 rect 내부에 char 존재 (회피 결과가 print chars에 그대로 반영되는지)
+4. **print rect === 이미지 프레임 contentAbsRect**
 
 **실행**:
 ```bash
-npx tsx scripts/verify-print-image-overlap.mjs   # 18항목 ALL PASS
+npx tsx scripts/verify-print-image-textWrap.mjs   # 18항목 ALL PASS
 ```
 
 ### `verify-obfuscated.mjs` — 난독화 빌드 무결성

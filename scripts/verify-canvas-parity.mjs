@@ -82,14 +82,14 @@ const r = await page.evaluate(async () => {
 
   // ── A. 기준선: DOM 경로에서 글자 rect 스냅샷 ──
   const em = window.bench.getEditManager();
-  const paraBox = window.bench.getParaBox();
-  const p = paraBox.querySelector('x-layout-paragraph');
+  const paraFrame = window.bench.getParaFrame();
+  const p = paraFrame.querySelector('x-layout-text-frame');
   const text = '가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허혀호'.repeat(4);
   const d = p.data;
   d.content = text;
   p.data = d;
   p.column = 2;
-  paraBox.height = 80;
+  paraFrame.height = 80;
   // 단계 5 — 기본 renderMode가 'canvas'다. DOM 기준선 패리티 비교를 위해
   // 명시적으로 'dom'으로 되돌린다 (기존 동작 보존 판정 — 호스트의
   // renderMode='dom' 설정 경로를 함께 검증한다).
@@ -104,7 +104,7 @@ const r = await page.evaluate(async () => {
   await raf2();
 
   const domSnapshot = (() => {
-    // span은 column shadowRoot에 존재 — paragraph light DOM에는 column만 있다.
+    // span은 column shadowRoot에 존재 — textFrame light DOM에는 column만 있다.
     const spans = [...p.querySelectorAll('x-layout-column')]
       .flatMap(c => [...(c.shadowRoot?.querySelectorAll('span[data-source-offset]:not([data-temporary])') ?? [])]);
     const paraRect = p.getBoundingClientRect();
@@ -204,7 +204,7 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
 
 // ── C. 글자 rect 패리티 — DOM span rect vs drawList 명령 rect ──
 {
-  // DOM span rect를 mm로 환산한 것은 paint 좌표와 달리 glyph box(장평 scale 적용)다.
+  // DOM span rect를 mm로 환산한 것은 paint 좌표와 달리 glyph frame(장평 scale 적용)다.
   // 패리티 비교는 (a) 글자 스트림 동일, (b) DOM span left(mm) ↔ 명령 left(mm) 순서
   // 대응 — 하단 앵커로 인한 top 차이는 vertical offset 공식으로 보정해 비교한다.
   const domByChar = r.domSnapshot.spans;
@@ -213,7 +213,7 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
     domByChar.map(s => s.char).join('') === cmdChars.map(c => c.char).join(''),
     `dom=${domByChar.length}자 cmd=${cmdChars.length}자`);
   // left 패리티: DOM span의 left mm vs 명령의 (lineLeft + charOffset) mm
-  // DOM rect.left는 glyph box 시작(장평 scale 반영 폭의 시작)이고 명령 left는
+  // DOM rect.left는 glyph frame 시작(장평 scale 반영 폭의 시작)이고 명령 left는
   // 배치 좌표 — 하단 앵커 렌더에서 span은 charOffset에 그대로 배치되므로
   // left는 직접 비교 가능 (폭은 glyph 실측 폭이라 swidth와 다름 — 위치만 비교).
   let leftMismatch = 0;
@@ -228,8 +228,8 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
   for (let i = 0; i < n; i++) {
     const dom = domByChar[i];
     const cmd = cmdChars[i];
-    const engineBoxTopMm = cmd.lineTopMm + (cmd.lineMaxFs - cmd.fs);
-    if (Math.abs(dom.topMm - engineBoxTopMm) > 1) topMismatch++;
+    const engineFrameTopMm = cmd.lineTopMm + (cmd.lineMaxFs - cmd.fs);
+    if (Math.abs(dom.topMm - engineFrameTopMm) > 1) topMismatch++;
   }
   check('C3. 글자 상자 top 패리티 ≤1mm (vertical offset 공식)', topMismatch === 0,
     `mismatch=${topMismatch}/${n}`);
@@ -240,12 +240,12 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
   const gate = await page.evaluate(async () => {
     const raf2 = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
     const em = window.bench.getEditManager();
-    const paraBox = window.bench.getParaBox();
-    const p = paraBox.querySelector('x-layout-paragraph');
+    const paraFrame = window.bench.getParaFrame();
+    const p = paraFrame.querySelector('x-layout-text-frame');
     em.textEditMode = true;
     p.editableText = true;
     await new Promise(r2 => setTimeout(r2, 150));
-    em.focusParagraph(p);
+    em.focusTextFrame(p);
     await raf2();
     p.renderMode = 'canvas';
     p.flushRender();
@@ -278,7 +278,7 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
 {
   const switchBack = await page.evaluate(async () => {
     const raf2 = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-    const p = window.bench.getParaBox().querySelector('x-layout-paragraph');
+    const p = window.bench.getParaFrame().querySelector('x-layout-text-frame');
     // blur 완료 후 컨트롤러가 남아 있으면(editableText=true 유지) 컨트롤러가
     // 렌더 게이트 입력이 남는다 — canvas 복귀 검증은 컨트롤러 해제
     // (editController null) 상태에서 수행.
@@ -300,12 +300,12 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
   const selParity = await page.evaluate(async () => {
     const raf2 = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
     const em = window.bench.getEditManager();
-    const paraBox = window.bench.getParaBox();
-    const p = paraBox.querySelector('x-layout-paragraph');
+    const paraFrame = window.bench.getParaFrame();
+    const p = paraFrame.querySelector('x-layout-text-frame');
     em.textEditMode = true;
     p.editableText = true;
     await new Promise(r2 => setTimeout(r2, 150));
-    em.focusParagraph(p);
+    em.focusTextFrame(p);
     const ctrl = em.focusedController;
     // DOM 경로에서 선택 rect 획득 (span 순회)
     const selStart = 3, selEnd = 20;
@@ -353,8 +353,8 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
 {
   const glyphMode = await page.evaluate(async () => {
     const raf2 = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-    const paraBox = window.bench.getParaBox();
-    const p = paraBox.querySelector('x-layout-paragraph');
+    const paraFrame = window.bench.getParaFrame();
+    const p = paraFrame.querySelector('x-layout-text-frame');
     const out = {};
 
     // 컨트롤러 해제 상태(canvas 경로)에서 전환한다.
@@ -438,7 +438,7 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
     out.glyphA11y = canvasEl.shadowRoot?.querySelector('div[aria-hidden="false"]')?.textContent ?? '';
 
     // G3: 미등록 글자(ힳ — KMIBMyoungjo cmap 미등록) 포함 텍스트로 전환해
-    // 폴백(fillText 경로)으로 그려지는지 검증 — .notdef 사각 박스가 아니다.
+    // 폴백(fillText 경로)으로 그려지는지 검증 — .notdef 사각 프레임가 아니다.
     const engine = p.engine;
     const d = p.data;
     d.content = '가나다ힳ라마바'.repeat(6);
@@ -479,12 +479,12 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
     `maxDelta=${glyphMode.baselineBandTopDelta}px bands=${JSON.stringify(glyphMode.bandCount)} (bbox 반전 결함 시 글자 크기 비례 이동 — 실측 18px)`);
 }
 
-// ── H. paragraph 레벨 drawMode 위임 — dom↔canvas 스위칭과 동일 계층 API ──
+// ── H. textFrame 레벨 drawMode 위임 — dom↔canvas 스위칭과 동일 계층 API ──
 {
   const paraLevel = await page.evaluate(async () => {
     const raf2 = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-    const paraBox = window.bench.getParaBox();
-    const p = paraBox.querySelector('x-layout-paragraph');
+    const paraFrame = window.bench.getParaFrame();
+    const p = paraFrame.querySelector('x-layout-text-frame');
     const out = {};
     p.editableText = false;
     p.renderMode = 'canvas';
@@ -511,7 +511,7 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
     await raf2();
     return out;
   });
-  check('H1. paragraph.drawMode가 canvas 복귀 후에도 적용 (값 보존)',
+  check('H1. textFrame.drawMode가 canvas 복귀 후에도 적용 (값 보존)',
     paraLevel.canvasDrawMode === 'glyph' && paraLevel.paraDrawMode === 'glyph',
     `canvas=${paraLevel.canvasDrawMode} para=${paraLevel.paraDrawMode}`);
 }
@@ -520,11 +520,11 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
 {
   const stylePaint = await page.evaluate(async () => {
     const raf2 = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-    const paraBox = window.bench.getParaBox();
-    const p = paraBox.querySelector('x-layout-paragraph');
+    const paraFrame = window.bench.getParaFrame();
+    const p = paraFrame.querySelector('x-layout-text-frame');
     const out = {};
     p.editableText = false;
-    // H 섹션 원복이 남긴 drawMode='fillText'를 정화 — paragraph 레벨에서 설정해야
+    // H 섹션 원복이 남긴 drawMode='fillText'를 정화 — textFrame 레벨에서 설정해야
     // setStyle(data 세터)이 재렌더할 때마다 _renderCanvas가 위임하는 값이 glyph다
     // (canvas 요소에만 설정하면 다음 data 세터 때 _drawMode로 덮어써진다).
     p.drawMode = 'glyph';
@@ -612,8 +612,8 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
   await page.mouse.move(0, 0);
   const canvasClick = await page.evaluate(async () => {
     const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-    const paraBox = window.bench.getParaBox();
-    const p = paraBox.querySelector('x-layout-paragraph');
+    const paraFrame = window.bench.getParaFrame();
+    const p = paraFrame.querySelector('x-layout-text-frame');
     const em = window.bench.getEditManager();
     em.textEditMode = true;
     p.editableText = true;
@@ -645,7 +645,7 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
         return r;
       };
     }
-    em.blurParagraph();
+    em.blurTextFrame();
     p.flushRender();
     await sleep(200);
 
@@ -666,8 +666,8 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
   });
   // 엔진 기대 오프셋 — 클릭 지점을 엔진 getOffsetFromPoint로 직접 환산
   const canvasClickExpected = await page.evaluate(async (info) => {
-    const paraBox = window.bench.getParaBox();
-    const p = paraBox.querySelector('x-layout-paragraph');
+    const paraFrame = window.bench.getParaFrame();
+    const p = paraFrame.querySelector('x-layout-text-frame');
     const em = window.bench.getEditManager();
     // 렌더 완료 동기화 — flushRender가 microtask 예약이므로 rAF 후 엔진·rect 조회
     p.flushRender();
@@ -710,8 +710,8 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
   await page.waitForTimeout(400);
 
   const after = await page.evaluate(async (info) => {
-    const paraBox = window.bench.getParaBox();
-    const p = paraBox.querySelector('x-layout-paragraph');
+    const paraFrame = window.bench.getParaFrame();
+    const p = paraFrame.querySelector('x-layout-text-frame');
     const em = window.bench.getEditManager();
     const controller = em._focusedController;
     // 커서가 그려진 x 좌표 — 클릭한 글자의 rect.left와 일치해야 한다
@@ -745,7 +745,7 @@ check('B5. bleed 확장 — backing 폭 ≥ 표시 폭 (bleed 확장)', r.canvas
     }
     return {
       cursorOffset: controller?._cursorModel?.offset ?? null,
-      focused: em.focusedParagraph === p,
+      focused: em.focusedTextFrame === p,
       hasCanvas: !!p.querySelector('x-layout-canvas'),
       hasColumns: p.querySelectorAll('x-layout-column').length > 0,
       canvasEditing: p.renderMode === 'canvas', // 편집 표면 = renderMode (통합 계약)

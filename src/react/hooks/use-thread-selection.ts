@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { EditManager } from '@/edit/edit-manager';
-import type { ThreadSelectionState } from '@/types/edit';
+import type { StorySelectionState } from '@/types/edit';
 
 /**
  * `useThreadSelection`의 반환 계약.
  */
 export interface UseThreadSelectionReturn {
   /** 스레드 교차 선택 상태 (story 절대 평문 오프셋 파생 뷰). 선택 없음이면 null. */
-  threadSelection: ThreadSelectionState | null;
+  threadSelection: StorySelectionState | null;
   /**
    * 스레드 교차 선택을 설정한다.
    *
@@ -45,7 +45,7 @@ export interface UseThreadSelectionReturn {
  * ```
  */
 export function useThreadSelection(manager: EditManager | null): UseThreadSelectionReturn {
-  const [threadSelection, setThreadSelectionState] = useState<ThreadSelectionState | null>(
+  const [threadSelection, setThreadSelectionState] = useState<StorySelectionState | null>(
     manager ? manager.threadSelection : null,
   );
 

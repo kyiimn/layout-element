@@ -89,7 +89,7 @@ export type TextStyle = {
   /**
    * 취소선(중앙선) 활성화.
    *
-   * 글자 em box 수직 중앙에 엔진이 산출한 mm 좌표로 실제 선을 그린다.
+   * 글자 em frame 수직 중앙에 엔진이 산출한 mm 좌표로 실제 선을 그린다.
    * `breaklineColor` 미지정 시 글자 색상을 따른다.
    * `undefined`/`false`면 취소선 없음. 기본값: false
    */

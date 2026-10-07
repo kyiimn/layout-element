@@ -1,7 +1,7 @@
 /**
  * `<x-layout-canvas>` — 문단 단위 canvas 텍스트 렌더러 (TEXT_ENGINE.md §28 (구 CANVAS_RENDERING.md 단계 2)).
  *
- * `ParagraphEngine.drawList`(mm 단위 드로잉 명령)를 `<canvas>` 1장으로 페인트한다.
+ * `TextFrameEngine.drawList`(mm 단위 드로잉 명령)를 `<canvas>` 1장으로 페인트한다.
  * 엔진-우선 계약:
  * - 좌표는 엔진 게터(drawList)만 소비 — paint 시점에 mm×ppm으로 변환 (§10 금지 5항).
  * - 폰트/색상은 runStyleRef를 페인트 시점에 해석 — stale 불가능 (§3.2 수정 설계).
@@ -15,15 +15,15 @@
  * @example
  * ```ts
  * const c = document.createElement('x-layout-canvas') as LayoutCanvasElement;
- * paragraph._shadowRoot.appendChild(c);
+ * textFrame._shadowRoot.appendChild(c);
  * c.paint();  // drawList → canvas
  * ```
  *
  * @file src/components/layout/canvas.element.ts
  */
 
-import { ParagraphEngine } from "@/engine";
-import type { DrawCommand, ParagraphDrawList } from "@/engine/paragraph-canvas";
+import { TextFrameEngine } from "@/engine";
+import type { DrawCommand, TextFrameDrawList } from "@/engine/paragraph-canvas";
 import type { TextStyle, InheritStyle } from "@/types";
 import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
@@ -163,7 +163,7 @@ function glyphPathOf(
 
 /**
  * cmap 미등록 글자 판정 (엔진 `_isUnmappedHangulSyllable`과 동일 판정을
- * 페인트 측에서 수행 — 결과만 캐시한다). 미등록이면 `.notdef`(사각형 박스
+ * 페인트 측에서 수행 — 결과만 캐시한다). 미등록이면 `.notdef`(사각형 프레임
  * 글리프) 대신 기준 글자 `가` 글리프로 그린다 — 엔진 폭 폴백(`가` 폭 대체)
  * 과 화면 기하의 정합 계약.
  *
@@ -197,7 +197,7 @@ export class LayoutCanvasElement extends HTMLElement {
   private _resolutionQuery: MediaQueryList | null = null;
   private _resolutionListener: (() => void) | null = null;
 
-  private _engine: ParagraphEngine | null = null;
+  private _engine: TextFrameEngine | null = null;
 
   /**
    * a11y 텍스트 마지막 할당값 — paint()의 textContent 재할당 게이트.
@@ -214,7 +214,7 @@ export class LayoutCanvasElement extends HTMLElement {
    * engine.drawList는 해시 히트 시 동일 참조를 반환하므로 참조 동등 = 배치 출력 불변.
    * drawList가 재구성되면 참조가 달라져 게이트가 풀리고 전체 페인트가 재실행된다.
    */
-  private _lastDrawList: ParagraphDrawList | null = null;
+  private _lastDrawList: TextFrameDrawList | null = null;
 
   /** 마지막 페인트의 캔버스 상태 키 (backingW x backingH @dpr). */
   private _lastPaintKey: string | null = null;
@@ -265,12 +265,12 @@ export class LayoutCanvasElement extends HTMLElement {
     }
   }
 
-  /** 연결된 ParagraphEngine — drawList 단일 소스. */
-  set engine(engine: ParagraphEngine | null) {
+  /** 연결된 TextFrameEngine — drawList 단일 소스. */
+  set engine(engine: TextFrameEngine | null) {
     this._engine = engine;
   }
 
-  get engine(): ParagraphEngine | null {
+  get engine(): TextFrameEngine | null {
     return this._engine;
   }
 
@@ -432,7 +432,7 @@ export class LayoutCanvasElement extends HTMLElement {
     ctx.textBaseline = 'alphabetic';
 
 
-    // drawList 좌표계: lineLeftMm은 문단 컨텐츠 좌측 기준(0 = 부모 박스 좌측),
+    // drawList 좌표계: lineLeftMm은 문단 컨텐츠 좌측 기준(0 = 부모 프레임 좌측),
     // canvas는 bleed만큼 좌측으로 확장했으므로 paint x = (bleed + lineLeft + charOffset) × ppm.
     const absLeftMm = engine.data?.parentAbsRect?.absLeft ?? 0;
     const absTopMm = engine.data?.parentAbsRect?.absTop ?? 0;
@@ -461,7 +461,7 @@ export class LayoutCanvasElement extends HTMLElement {
    * - 장평은 fillText 경로와 동일 계수 `scale(wr × 0.88)` — DOM span transform
    *   재현.
    * - cmap 미등록 글자(gid 0)는 엔진 폭 폴백(`가` 폭 대체)과의 기하 정합을 위해
-   *   기준 글자 `가` 글리프로 그린다 — `.notdef` 사각 박스가 화면에 그려지는
+   *   기준 글자 `가` 글리프로 그린다 — `.notdef` 사각 프레임가 화면에 그려지는
    *   것을 방지한다.
    * - 파싱 폰트 부재/경로 없음/폰트 로더 미준비면 fillText로 폴백한다 —
    *   브라우저 시스템 폴백 글리프가 그 책임을 이어받는다.
@@ -469,7 +469,7 @@ export class LayoutCanvasElement extends HTMLElement {
   private _paintCharGlyph(
     ctx: CanvasRenderingContext2D,
     cmd: Extract<DrawCommand, { kind: 'char' }>,
-    engine: ParagraphEngine,
+    engine: TextFrameEngine,
     colorRegistry: ColorRegistry,
     ppm: number,
     bleedMm: number,
@@ -477,8 +477,8 @@ export class LayoutCanvasElement extends HTMLElement {
   ): void {
     const rs = cmd.runStyle;
     const inline = rs.inlineStyle;
-    const ts: TextStyle = rs.paragraph.textStyle ?? {};
-    const inherit = (rs.paragraph.inheritStyle ?? {}) as Partial<InheritStyle>;
+    const ts: TextStyle = rs.textFrame.textStyle ?? {};
+    const inherit = (rs.textFrame.inheritStyle ?? {}) as Partial<InheritStyle>;
 
     const fontFamilyName = inline?.fontFamily ?? ts.fontFamily ?? inherit.fontFamily;
     let parsedFont: ReturnType<FontLoader['getParsedFont']> = null;
@@ -493,9 +493,9 @@ export class LayoutCanvasElement extends HTMLElement {
 
     const xPx = (bleedMm + cmd.lineLeftMm + cmd.charOffsetMm) * ppm;
     const fontSizeMm = cmd.fontSizeMm;
-    const boxTopMm = cmd.lineTopMm + engine._getCharVerticalOffset(cmd.lineMaxFontSizeMm, fontSizeMm);
+    const frameTopMm = cmd.lineTopMm + engine._getCharVerticalOffset(cmd.lineMaxFontSizeMm, fontSizeMm);
     const ascentMm = engine.getCharAscentMm(inline, fontSizeMm);
-    const baselinePx = (boxTopMm + ascentMm) * ppm;
+    const baselinePx = (frameTopMm + ascentMm) * ppm;
 
     const wr = inline?.widthRatio ?? engine.widthRatio;
     const ol = (inline?.outline ?? ts.outline ?? inherit.outline ?? 0) * fontSizeMm;
@@ -566,15 +566,15 @@ export class LayoutCanvasElement extends HTMLElement {
   private _paintChar(
     ctx: CanvasRenderingContext2D,
     cmd: Extract<DrawCommand, { kind: 'char' }>,
-    engine: ParagraphEngine,
+    engine: TextFrameEngine,
     colorRegistry: ColorRegistry,
     ppm: number,
     bleedMm: number,
   ): void {
     const rs = cmd.runStyle;
     const inline = rs.inlineStyle;
-    const ts: TextStyle = rs.paragraph.textStyle ?? {};
-    const inherit = (rs.paragraph.inheritStyle ?? {}) as Partial<InheritStyle>;
+    const ts: TextStyle = rs.textFrame.textStyle ?? {};
+    const inherit = (rs.textFrame.inheritStyle ?? {}) as Partial<InheritStyle>;
 
     const fontFamilyName = inline?.fontFamily ?? ts.fontFamily ?? inherit.fontFamily;
     let family = 'sans-serif';
@@ -593,9 +593,9 @@ export class LayoutCanvasElement extends HTMLElement {
 
     const xPx = (bleedMm + cmd.lineLeftMm + cmd.charOffsetMm) * ppm;
     // baseline = 라인 top + verticalOffset(하단 앵커 상자 top) + ascent
-    const boxTopMm = cmd.lineTopMm + engine._getCharVerticalOffset(cmd.lineMaxFontSizeMm, fontSizeMm);
+    const frameTopMm = cmd.lineTopMm + engine._getCharVerticalOffset(cmd.lineMaxFontSizeMm, fontSizeMm);
     const ascentMm = engine.getCharAscentMm(inline, fontSizeMm);
-    const baselinePx = (boxTopMm + ascentMm) * ppm;
+    const baselinePx = (frameTopMm + ascentMm) * ppm;
 
     const wr = inline?.widthRatio ?? engine.widthRatio;
     const ol = (inline?.outline ?? ts.outline ?? inherit.outline ?? 0) * fontSizeMm;
@@ -658,11 +658,11 @@ export class LayoutCanvasElement extends HTMLElement {
    * 해석됐는지 판정한다 (§8 — document.fonts.ready는 후행 추가 폰트를
    * 커버하지 못하므로 폰트별 게이트).
    */
-  private _fontsReadyFor(engine: ParagraphEngine, fontLoader: FontLoader): boolean {
+  private _fontsReadyFor(engine: TextFrameEngine, fontLoader: FontLoader): boolean {
     if (!fontLoader.ready) return false;
     const families = new Set<string>();
-    const collect = (rs: { inlineStyle?: { fontFamily?: string } | undefined; paragraph: { textStyle: { fontFamily?: string }; inheritStyle?: { fontFamily?: string } | undefined } }) => {
-      const f = rs.inlineStyle?.fontFamily ?? rs.paragraph.textStyle.fontFamily ?? rs.paragraph.inheritStyle?.fontFamily;
+    const collect = (rs: { inlineStyle?: { fontFamily?: string } | undefined; textFrame: { textStyle: { fontFamily?: string }; inheritStyle?: { fontFamily?: string } | undefined } }) => {
+      const f = rs.inlineStyle?.fontFamily ?? rs.textFrame.textStyle.fontFamily ?? rs.textFrame.inheritStyle?.fontFamily;
       if (f) families.add(f);
     };
     for (const c of engine.drawList.chars) collect(c.runStyle);

@@ -1,27 +1,27 @@
 import { DetailedHTMLProps, HTMLAttributes } from 'react';
 import {
-  LayoutBoxElement,
+  LayoutFrameElement,
   LayoutColumnElement,
   LayoutPageElement,
   LayoutDocumentElement,
   LayoutGuideColumnElement,
   LayoutImageElement,
-  LayoutParagraphElement,
+  LayoutTextFrameElement,
   LayoutTableElement,
   LayoutTableRowElement,
   LayoutTableCellElement,
 } from "./components";
-import type { DocumentData, PageData, BoxData, ParagraphData, ImageData, GuideColumnData, TableData, TableRowData, TableCellData, BoxRole } from "./types";
+import type { DocumentData, PageData, FrameData, TextFrameData, ImageData, GuideColumnData, TableData, TableRowData, TableCellData, FrameRole } from "./types";
 
 declare global {
   interface HTMLElementTagNameMap {
-    'x-layout-box': LayoutBoxElement;
+    'x-layout-frame': LayoutFrameElement;
     'x-layout-guide-column': LayoutGuideColumnElement;
     'x-layout-column': LayoutColumnElement;
     'x-layout-document': LayoutDocumentElement;
     'x-layout-page': LayoutPageElement;
     'x-layout-image': LayoutImageElement;
-    'x-layout-paragraph': LayoutParagraphElement;
+    'x-layout-text-frame': LayoutTextFrameElement;
     'x-layout-table': LayoutTableElement;
     'x-layout-tr': LayoutTableRowElement;
     'x-layout-td': LayoutTableCellElement;
@@ -45,11 +45,11 @@ declare module 'react' {
         LayoutPageElement> & {
           onTextOverflow?: (e: Event) => void;
         };
-      'x-layout-box': DetailedHTMLProps<HTMLAttributes<LayoutBoxElement> & { data?: BoxData; role?: BoxRole; contentUid?: string; groupMember?: string[]; priority?: number; lock?: boolean; }, LayoutBoxElement>;
+      'x-layout-frame': DetailedHTMLProps<HTMLAttributes<LayoutFrameElement> & { data?: FrameData; role?: FrameRole; contentUid?: string; groupMember?: string[]; priority?: number; lock?: boolean; }, LayoutFrameElement>;
       'x-layout-guide-column': DetailedHTMLProps<HTMLAttributes<LayoutGuideColumnElement> & { data?: GuideColumnData; }, LayoutGuideColumnElement>;
-      'x-layout-column': DetailedHTMLProps<HTMLAttributes<LayoutColumnElement> & { data?: ParagraphData; }, LayoutColumnElement>;
+      'x-layout-column': DetailedHTMLProps<HTMLAttributes<LayoutColumnElement> & { data?: TextFrameData; }, LayoutColumnElement>;
       'x-layout-image': DetailedHTMLProps<HTMLAttributes<LayoutImageElement> & { data?: ImageData; }, LayoutImageElement>;
-      'x-layout-paragraph': DetailedHTMLProps<HTMLAttributes<LayoutParagraphElement> & { data?: ParagraphData; }, LayoutParagraphElement>;
+      'x-layout-text-frame': DetailedHTMLProps<HTMLAttributes<LayoutTextFrameElement> & { data?: TextFrameData; }, LayoutTextFrameElement>;
       'x-layout-table': DetailedHTMLProps<HTMLAttributes<LayoutTableElement> & { data?: TableData; }, LayoutTableElement>;
       'x-layout-tr': DetailedHTMLProps<HTMLAttributes<LayoutTableRowElement> & { data?: TableRowData; height?: number; }, LayoutTableRowElement>;
       'x-layout-td': DetailedHTMLProps<HTMLAttributes<LayoutTableCellElement> & { data?: TableCellData; colspan?: number; rowspan?: number; }, LayoutTableCellElement>;

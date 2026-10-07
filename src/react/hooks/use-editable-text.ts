@@ -1,9 +1,9 @@
 import { useEffect } from 'react';
 import type { RefObject } from 'react';
-import { LayoutParagraphElement } from '@/components/layout/paragraph.element';
+import { LayoutTextFrameElement } from '@/components/layout/text-frame.element';
 
 export interface UseEditableTextOptions {
-  ref: RefObject<LayoutParagraphElement | null>;
+  ref: RefObject<LayoutTextFrameElement | null>;
   editableText: boolean;
 }
 

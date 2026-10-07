@@ -1,4 +1,4 @@
-import type { BoxData, BoxBorderStyle } from "./box.type";
+import type { FrameData, FrameBorderStyle } from "./frame.type";
 
 /**
  * 단일 보더 면(face)의 값.
@@ -16,7 +16,7 @@ export type BorderFace = {
   /** 색상 (ColorRegistry CMYK 이름) */
   readonly color: string;
   /** 스타일 */
-  readonly style: BoxBorderStyle;
+  readonly style: FrameBorderStyle;
 };
 
 /**
@@ -54,19 +54,19 @@ export type TableBorders = {
 };
 
 /**
- * 테이블 데이터. box의 콘텐츠 타입(`BoxData.children`에 직접 지정).
+ * 테이블 데이터. frame의 콘텐츠 타입(`FrameData.children`에 직접 지정).
  *
- * 테이블 자체의 위치/크기/배경/외곽 테두리는 부모 box가 정의한다.
- * 테이블은 부모 box의 콘텐츠 영역(box width/height - padding)을 가득 채우며,
+ * 테이블 자체의 위치/크기/배경/외곽 테두리는 부모 frame가 정의한다.
+ * 테이블은 부모 frame의 콘텐츠 영역(frame width/height - padding)을 가득 채우며,
  * 내부를 colWidths × 행 높이 그리드로 분할한다.
  *
  * 셀 내부 테두리는 `borders`에서 면(face) 단위로 관리한다.
  * 셀 자체는 테두리를 보유하지 않고, 부모 테이블의 면에 대한 getter/setter 프록시 역할만 한다.
  *
  * @example
- * // box 안에 3컬럼 테이블, 모든 외곽 0.1mm 검은 실선
- * const box: BoxData = {
- *   type: 'box', left: 0, top: 0, width: 3, height: 10,
+ * // frame 안에 3컬럼 테이블, 모든 외곽 0.1mm 검은 실선
+ * const frame: FrameData = {
+ *   type: 'frame', left: 0, top: 0, width: 3, height: 10,
  *   children: {
  *     type: 'table',
  *     colWidths: [40, 30, 30],
@@ -83,7 +83,7 @@ export type TableBorders = {
  *     },
  *     children: [
  *       { type: 'tr', height: 5, children: [
- *         { type: 'td', children: [{ type: 'box', ... }] },
+ *         { type: 'td', children: [{ type: 'frame', ... }] },
  *       ]},
  *     ],
  *   },
@@ -99,7 +99,7 @@ export type TableData = {
   /**
    * 컬럼별 너비(mm).
    * - `number` = 모든 컬럼 동일 너비
-   * - `number[]` = 컬럼별 개별 너비. 합이 부모 box 콘텐츠 폭과 일치 권장.
+   * - `number[]` = 컬럼별 개별 너비. 합이 부모 frame 콘텐츠 폭과 일치 권장.
    * - 누락 시 콘텐츠 폭을 컬럼 수로 균등 분할.
    * @unit mm
    */
@@ -141,8 +141,8 @@ export type TableRowData = {
 /**
  * 테이블 셀 데이터.
  *
- * 각 셀은 box들을 자식으로 가지며(paragraph/image/nested-table은 항상 box로 감싸임),
- * 자체 GridCalculator(columns=1)를 보유하여 cell 내부를 box 배치 컨텍스트로 동작시킨다.
+ * 각 셀은 frame들을 자식으로 가지며(textFrame/image/nested-table은 항상 frame로 감싸임),
+ * 자체 GridCalculator(columns=1)를 보유하여 cell 내부를 frame 배치 컨텍스트로 동작시킨다.
  *
  * 셀 자체는 테두리를 보유하지 않는다. 테두리는 부모 테이블의 `borders` 면에서 관리되며,
  * 셀의 border getter/setter는 부모 테이블 면에 대한 프록시 역할만 한다.
@@ -154,7 +154,7 @@ export type TableRowData = {
  *   colspan: 2,
  *   backgroundColor: 'lightgray',
  *   diagonals: ['tl-br'],
- *   children: [{ type: 'box', ... }],
+ *   children: [{ type: 'frame', ... }],
  * }
  */
 export type TableCellData = {
@@ -205,6 +205,6 @@ export type TableCellData = {
   /** 셀 내부 좌측 여백 (mm) */
   paddingLeft?: number;
 
-  /** 셀 내용. BoxData[]만 허용 — paragraph/image/table은 항상 box로 감싸임 */
-  children: BoxData[];
+  /** 셀 내용. FrameData[]만 허용 — textFrame/image/table은 항상 frame로 감싸임 */
+  children: FrameData[];
 };

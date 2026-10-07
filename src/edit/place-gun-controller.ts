@@ -1,32 +1,32 @@
 import { EditManager } from "./edit-manager";
-import { LayoutBoxElement } from "@/components/layout/box.element";
-import { LayoutParagraphElement } from "@/components/layout/paragraph.element";
+import { LayoutFrameElement } from "@/components/layout/frame.element";
+import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { LayoutImageElement } from "@/components/layout/image.element";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer, appendBylineToBody } from "@/utils";
 import { DEFAULT_IMAGE_DPI, Z_INDEX_INSERT_PREVIEW, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT } from "@/constants";
 import type { PlaceGunItem, ArticleContent, ImageContent, ElementPatternContent, StylePatternContent } from "@/types/edit";
-import type { BoxData } from "@/types/layout/box.type";
+import type { FrameData } from "@/types/layout/frame.type";
 
 /**
  * Place Gun 클릭 배치를 관리하는 컨트롤러.
  *
- * `EditManager.placeGunActive`가 true일 때 box 요소의 `mousedown` 이벤트에서
- * `handleBoxMouseDown`이 호출되어, 장전된 맨 위 항목을 클릭한 box의 기존
- * paragraph/image 요소에 주입한다.
+ * `EditManager.placeGunActive`가 true일 때 frame 요소의 `mousedown` 이벤트에서
+ * `handleFrameMouseDown`이 호출되어, 장전된 맨 위 항목을 클릭한 frame의 기존
+ * textFrame/image 요소에 주입한다.
  *
- * 기사(text) 항목의 주입은 클릭한 box의 역할에 따라 3가지 케이스로 분기한다:
- * 1. 조상에 `role === 'group-article'`인 box가 있으면 그 그룹 내의
- *    `title`/`body` box에 각각 제목/본문을 주입한다.
- * 2. 클릭한 box의 role이 `title`/`body`이면 그에 맞는 내용을 주입한다.
+ * 기사(text) 항목의 주입은 클릭한 frame의 역할에 따라 3가지 케이스로 분기한다:
+ * 1. 조상에 `role === 'group-article'`인 frame가 있으면 그 그룹 내의
+ *    `title`/`body` frame에 각각 제목/본문을 주입한다.
+ * 2. 클릭한 frame의 role이 `title`/`body`이면 그에 맞는 내용을 주입한다.
  * 3. 그 외는 본문을 주입한다 (byline이 존재하면 본문 맨 뒤에 `\t{byline}` 결합).
  *
  * 이미지/광고(image) 항목의 주입도 동일한 패턴으로 3가지 케이스로 분기한다:
- * 1. 조상에 `role === 'group-image'`인 box가 있으면 그 그룹 내의
- *    `image`/`caption` box에 각각 이미지 URL/캡션을 주입한다.
- * 2. 클릭한 box의 role이 `image` 또는 `caption`이면 그에 맞는 내용을 주입한다.
- * 3. 그 외는 image 요소에 URL을, paragraph 요소에 캡션을 주입한다.
+ * 1. 조상에 `role === 'group-image'`인 frame가 있으면 그 그룹 내의
+ *    `image`/`caption` frame에 각각 이미지 URL/캡션을 주입한다.
+ * 2. 클릭한 frame의 role이 `image` 또는 `caption`이면 그에 맞는 내용을 주입한다.
+ * 3. 그 외는 image 요소에 URL을, textFrame 요소에 캡션을 주입한다.
  *
  * @example
  * ```ts
@@ -40,10 +40,10 @@ export class PlaceGunController {
   private _cursorApplied = false;
 
   /**
-   * element 패턴 배치 미리보기 박스.
+   * element 패턴 배치 미리보기 프레임.
    *
    * 다음으로 쏠 항목의 `contentType === 'element'`일 때만 표시된다.
-   * mousemove 시 마우스 위치 + 패턴 boxData의 width/height로 점선 박스를 그린다.
+   * mousemove 시 마우스 위치 + 패턴 frameData의 width/height로 점선 프레임를 그린다.
    * detach, mousedown(배치), 항목 변경, 일시정지 시 제거된다.
    */
   private _previewEl: HTMLDivElement | null = null;
@@ -53,7 +53,7 @@ export class PlaceGunController {
    * `reparent-target` DOM 속성(주황색 테두리)으로 배치될 부모를 표시한다.
    * InsertController 삽입 하이라이트와 동일한 속성/CSS를 재사용한다.
    */
-  private _highlightTarget: LayoutPageElement | LayoutBoxElement | LayoutTableCellElement | null = null;
+  private _highlightTarget: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement | null = null;
 
   private _boundOnMouseMove: (event: MouseEvent) => void;
 
@@ -87,7 +87,7 @@ export class PlaceGunController {
    * document 빈 공간의 mousedown 이벤트를 처리하여 element 패턴 항목을 주입한다.
    *
    * element 항목만 처리하며, 다른 contentType은 무시한다.
-   * 클릭 위치를 document 내부 mm 좌표로 변환하여 새 box를 생성한다.
+   * 클릭 위치를 document 내부 mm 좌표로 변환하여 새 frame를 생성한다.
    *
    * @param doc - mousedown이 발생한 document 요소
    * @param event - mousedown 이벤트
@@ -124,13 +124,13 @@ export class PlaceGunController {
   }
 
   /**
-   * box의 mousedown 이벤트를 처리하여 Place Gun 항목을 주입한다.
+   * frame의 mousedown 이벤트를 처리하여 Place Gun 항목을 주입한다.
    *
-   * @param box - mousedown이 발생한 box 요소
+   * @param frame - mousedown이 발생한 frame 요소
    * @param event - mousedown 이벤트
    * @returns 주입 성공 여부. 매칭 실패 시 `false`.
    */
-  handleBoxMouseDown(box: LayoutBoxElement, event: MouseEvent): boolean {
+  handleFrameMouseDown(frame: LayoutFrameElement, event: MouseEvent): boolean {
     if (event.button !== 0) return false;
 
     const manager = this._manager;
@@ -139,7 +139,7 @@ export class PlaceGunController {
     const nextItem = manager.placeGunItems[0];
     if (!nextItem) return false;
 
-    if (box.lock) return false;
+    if (frame.lock) return false;
 
     event.preventDefault();
     event.stopPropagation();
@@ -147,110 +147,110 @@ export class PlaceGunController {
     this._removePreview();
     this._clearHighlight();
 
-    manager._dispatchPlaceGunBefore(nextItem, box);
+    manager._dispatchPlaceGunBefore(nextItem, frame);
 
     const item = manager._consumePlaceGunItem();
     if (!item) return false;
 
     if (item.contentType === 'text') {
-      this._injectArticle(box, item);
+      this._injectArticle(frame, item);
     } else if (item.contentType === 'element') {
       this._injectElementPattern(item, event);
     } else if (item.contentType === 'style') {
-      const paragraph = this._findParagraphInBox(box);
-      if (!paragraph) {
-        manager._dispatchPlaceGunAfter(item, box, false);
+      const textFrame = this._findTextFrameInFrame(frame);
+      if (!textFrame) {
+        manager._dispatchPlaceGunAfter(item, frame, false);
         manager._suppressLayoutClick();
         return false;
       }
-      this._injectStylePattern(box, item);
+      this._injectStylePattern(frame, item);
     } else {
-      this._injectImageOrAd(box, item);
+      this._injectImageOrAd(frame, item);
     }
 
-    manager._dispatchPlaceGunAfter(item, box, true);
+    manager._dispatchPlaceGunAfter(item, frame, true);
 
     manager._suppressLayoutClick();
     return true;
   }
 
   /**
-   * 기사 항목을 box에 주입한다.
+   * 기사 항목을 frame에 주입한다.
    *
    * 3가지 케이스로 분기:
-   * 1. 조상에 `group-article` box가 있으면 그 그룹 내의 title/body에 주입
-   * 2. box의 role이 title/body이면 그에 맞는 내용 주입
-   * 3. 그 외는 본문을 paragraph에 주입 (byline이 존재하면 `\t{byline}` 결합)
+   * 1. 조상에 `group-article` frame가 있으면 그 그룹 내의 title/body에 주입
+   * 2. frame의 role이 title/body이면 그에 맞는 내용 주입
+   * 3. 그 외는 본문을 textFrame에 주입 (byline이 존재하면 `\t{byline}` 결합)
    *
-   * @param box - 클릭한 box 요소
+   * @param frame - 클릭한 frame 요소
    * @param item - 기사 항목
    */
-  private _injectArticle(box: LayoutBoxElement, item: PlaceGunItem): void {
+  private _injectArticle(frame: LayoutFrameElement, item: PlaceGunItem): void {
     const article = item.content as ArticleContent;
     const uid = article.uid;
     const bodyWithByline = appendBylineToBody(article.body, article.byline);
 
-    const groupArticle = this._findAncestorByRole(box, 'group-article');
+    const groupArticle = this._findAncestorByRole(frame, 'group-article');
     if (groupArticle) {
       this._injectIntoGroupArticle(groupArticle, article, uid, bodyWithByline);
       return;
     }
 
-    const role = box.role;
+    const role = frame.role;
     if (role === 'title' || role === 'body') {
-      const paragraph = this._findParagraphInBox(box);
-      if (!paragraph) return;
+      const textFrame = this._findTextFrameInFrame(frame);
+      if (!textFrame) return;
       const text = role === 'title' ? article.title : bodyWithByline;
-      this._injectText(paragraph, text);
-      box.contentUid = uid;
-      box.requestRerenderAffectedParagraphs();
+      this._injectText(textFrame, text);
+      frame.contentUid = uid;
+      frame.requestRerenderAffectedTextFrames();
       return;
     }
 
-    const paragraph = this._findParagraphInBox(box);
-    if (!paragraph) return;
-    this._injectText(paragraph, bodyWithByline);
-    box.contentUid = uid;
-    box.requestRerenderAffectedParagraphs();
+    const textFrame = this._findTextFrameInFrame(frame);
+    if (!textFrame) return;
+    this._injectText(textFrame, bodyWithByline);
+    frame.contentUid = uid;
+    frame.requestRerenderAffectedTextFrames();
   }
 
   /**
-   * group-article box 내의 title/body 하위 box에 데이터를 주입한다.
+   * group-article frame 내의 title/body 하위 frame에 데이터를 주입한다.
    *
-   * group-article 내에서 `role === 'title'`인 box의 paragraph에 제목을,
-   * `role === 'body'`인 box의 paragraph에 본문(byline 결합 포함)을 주입한다.
-   * 각 box의 contentUid에 기사 UID를 저장하고, group-article의
+   * group-article 내에서 `role === 'title'`인 frame의 textFrame에 제목을,
+   * `role === 'body'`인 frame의 textFrame에 본문(byline 결합 포함)을 주입한다.
+   * 각 frame의 contentUid에 기사 UID를 저장하고, group-article의
    * groupMember에 기사 UID를 추가한다.
    *
-   * @param groupArticle - group-article role의 box
+   * @param groupArticle - group-article role의 frame
    * @param article - 기사 content 객체
    * @param uid - 기사 UID
    * @param bodyWithByline - `\t{byline}`이 결합된 본문 텍스트
    */
   private _injectIntoGroupArticle(
-    groupArticle: LayoutBoxElement,
+    groupArticle: LayoutFrameElement,
     article: ArticleContent,
     uid: string,
     bodyWithByline: string,
   ): void {
-    const titleBox = this._findDescendantBoxByRole(groupArticle, 'title');
-    const bodyBox = this._findDescendantBoxByRole(groupArticle, 'body');
+    const titleFrame = this._findDescendantFrameByRole(groupArticle, 'title');
+    const bodyFrame = this._findDescendantFrameByRole(groupArticle, 'body');
 
-    if (titleBox) {
-      const paragraph = this._findParagraphInBox(titleBox);
-      if (paragraph) {
-        this._injectText(paragraph, article.title);
-        titleBox.contentUid = uid;
-        titleBox.requestRerenderAffectedParagraphs();
+    if (titleFrame) {
+      const textFrame = this._findTextFrameInFrame(titleFrame);
+      if (textFrame) {
+        this._injectText(textFrame, article.title);
+        titleFrame.contentUid = uid;
+        titleFrame.requestRerenderAffectedTextFrames();
       }
     }
 
-    if (bodyBox) {
-      const paragraph = this._findParagraphInBox(bodyBox);
-      if (paragraph) {
-        this._injectText(paragraph, bodyWithByline);
-        bodyBox.contentUid = uid;
-        bodyBox.requestRerenderAffectedParagraphs();
+    if (bodyFrame) {
+      const textFrame = this._findTextFrameInFrame(bodyFrame);
+      if (textFrame) {
+        this._injectText(textFrame, bodyWithByline);
+        bodyFrame.contentUid = uid;
+        bodyFrame.requestRerenderAffectedTextFrames();
       }
     }
 
@@ -261,16 +261,16 @@ export class PlaceGunController {
   }
 
   /**
-   * box의 조상 중 지정된 role을 가진 가장 가까운 box를 찾는다.
+   * frame의 조상 중 지정된 role을 가진 가장 가까운 frame를 찾는다.
    *
-   * @param box - 탐색 시작 box
+   * @param frame - 탐색 시작 frame
    * @param role - 찾을 role
-   * @returns 매칭된 조상 box. 없으면 `null`.
+   * @returns 매칭된 조상 frame. 없으면 `null`.
    */
-  private _findAncestorByRole(box: LayoutBoxElement, role: string): LayoutBoxElement | null {
-    let current: Element | null = box.parentElement;
+  private _findAncestorByRole(frame: LayoutFrameElement, role: string): LayoutFrameElement | null {
+    let current: Element | null = frame.parentElement;
     while (current) {
-      if (current instanceof LayoutBoxElement && current.role === role) {
+      if (current instanceof LayoutFrameElement && current.role === role) {
         return current;
       }
       current = current.parentElement;
@@ -279,63 +279,63 @@ export class PlaceGunController {
   }
 
   /**
-   * box의 자손 중 지정된 role을 가진 첫 번째 box를 찾는다.
+   * frame의 자손 중 지정된 role을 가진 첫 번째 frame를 찾는다.
    *
-   * @param box - 탐색 시작 box
+   * @param frame - 탐색 시작 frame
    * @param role - 찾을 role
-   * @returns 매칭된 자손 box. 없으면 `null`.
+   * @returns 매칭된 자손 frame. 없으면 `null`.
    */
-  private _findDescendantBoxByRole(box: LayoutBoxElement, role: string): LayoutBoxElement | null {
-    const found = box.querySelector<LayoutBoxElement>(`x-layout-box[role="${role}"]`);
+  private _findDescendantFrameByRole(frame: LayoutFrameElement, role: string): LayoutFrameElement | null {
+    const found = frame.querySelector<LayoutFrameElement>(`x-layout-frame[role="${role}"]`);
     return found ?? null;
   }
 
   /**
-   * box 내의 첫 번째 paragraph 자식 요소를 찾는다.
+   * frame 내의 첫 번째 textFrame 자식 요소를 찾는다.
    *
-   * 중첩 box인 경우 `contentType`이 'paragraph'이면 그 내부 paragraph를 반환하고,
-   * 직접 paragraph 자식이 있으면 그것을 반환한다.
+   * 중첩 frame인 경우 `contentType`이 'text-frame'이면 그 내부 textFrame를 반환하고,
+   * 직접 textFrame 자식이 있으면 그것을 반환한다.
    *
-   * @param box - 검색할 box
-   * @returns paragraph 요소. 없으면 `null`.
+   * @param frame - 검색할 frame
+   * @returns textFrame 요소. 없으면 `null`.
    */
-  private _findParagraphInBox(box: LayoutBoxElement): LayoutParagraphElement | null {
-    if (box.contentType === 'paragraph') {
-      return box.items.find(
-        (child): child is LayoutParagraphElement => child instanceof LayoutParagraphElement,
+  private _findTextFrameInFrame(frame: LayoutFrameElement): LayoutTextFrameElement | null {
+    if (frame.contentType === 'text-frame') {
+      return frame.items.find(
+        (child): child is LayoutTextFrameElement => child instanceof LayoutTextFrameElement,
       ) ?? null;
     }
-    return box.querySelector<LayoutParagraphElement>('x-layout-paragraph');
+    return frame.querySelector<LayoutTextFrameElement>('x-layout-text-frame');
   }
 
   /**
-   * box 내의 첫 번째 image 자식 요소를 찾는다.
+   * frame 내의 첫 번째 image 자식 요소를 찾는다.
    *
-   * @param box - 검색할 box
+   * @param frame - 검색할 frame
    * @returns image 요소. 없으면 `null`.
    */
-  private _findImageInBox(box: LayoutBoxElement): LayoutImageElement | null {
-    if (box.contentType === 'image') {
-      return box.items.find(
+  private _findImageInFrame(frame: LayoutFrameElement): LayoutImageElement | null {
+    if (frame.contentType === 'image') {
+      return frame.items.find(
         (child): child is LayoutImageElement => child instanceof LayoutImageElement,
       ) ?? null;
     }
-    return box.querySelector<LayoutImageElement>('x-layout-image');
+    return frame.querySelector<LayoutImageElement>('x-layout-image');
   }
 
   /**
-   * paragraph에 텍스트를 주입한다.
+   * textFrame에 텍스트를 주입한다.
    *
-   * `paragraph.data` setter로 content를 설정하고, model이 있으면
+   * `textFrame.data` setter로 content를 설정하고, model이 있으면
    * `model.textContent`를 직접 갱신한 후 `markStructureChangedAndRender()`로
    * 재렌더링한다.
    *
-   * @param paragraph - 주입 대상 paragraph
+   * @param textFrame - 주입 대상 textFrame
    * @param text - 주입할 텍스트
    */
-  private _injectText(paragraph: LayoutParagraphElement, text: string): void {
-    paragraph.content = text;
-    this._manager.notifyTextChange(paragraph);
+  private _injectText(textFrame: LayoutTextFrameElement, text: string): void {
+    textFrame.content = text;
+    this._manager.notifyTextChange(textFrame);
   }
 
   /**
@@ -343,18 +343,18 @@ export class PlaceGunController {
    *
    * 원본 이미지의 픽셀 크기를 dpi로 mm 변환하여 `originalWidth`/`originalHeight`
    * (mm)로 설정하고 `objectFit: 'cover'`로 지정한다. `x`/`y`/`width`/`height`는
-   * `LayoutImageElement`의 `data` setter가 `objectFit` + 박스 크기로 자동 계산한다.
+   * `LayoutImageElement`의 `data` setter가 `objectFit` + 프레임 크기로 자동 계산한다.
    *
    * @param imageEl - 주입 대상 image 요소
    * @param image - 이미지 content 객체 (px 단위 width/height/dpi 포함)
-   * @param box - image 요소를 포함하는 box
+   * @param frame - image 요소를 포함하는 frame
    */
   private _applyImageToElement(
     imageEl: LayoutImageElement,
     image: ImageContent,
-    box: LayoutBoxElement,
+    frame: LayoutFrameElement,
   ): void {
-    void box;
+    void frame;
     const data = imageEl.data;
     const dpi = image.dpi || data.dpi || DEFAULT_IMAGE_DPI;
     const origWidthMm = (image.width / dpi) * 25.4;
@@ -376,96 +376,96 @@ export class PlaceGunController {
   }
 
   /**
-   * 이미지/광고 항목을 box에 주입한다.
+   * 이미지/광고 항목을 frame에 주입한다.
    *
    * 3가지 케이스로 분기:
-   * 1. 조상에 `group-image` box가 있으면 그 그룹 내의 image/caption에 주입
-   * 2. box의 role이 image/caption이면 그에 맞는 내용 주입
-   * 3. 그 외는 image 요소에 URL, paragraph 요소에 캡션을 주입
+   * 1. 조상에 `group-image` frame가 있으면 그 그룹 내의 image/caption에 주입
+   * 2. frame의 role이 image/caption이면 그에 맞는 내용 주입
+   * 3. 그 외는 image 요소에 URL, textFrame 요소에 캡션을 주입
    *
-   * @param box - 클릭한 box 요소
+   * @param frame - 클릭한 frame 요소
    * @param item - 이미지/광고 항목
    */
-  private _injectImageOrAd(box: LayoutBoxElement, item: PlaceGunItem): void {
+  private _injectImageOrAd(frame: LayoutFrameElement, item: PlaceGunItem): void {
     const image = item.content as ImageContent;
     const uid = image.uid;
 
-    const groupImage = this._findAncestorByRole(box, 'group-image');
+    const groupImage = this._findAncestorByRole(frame, 'group-image');
     if (groupImage) {
       this._injectIntoGroupImage(groupImage, image, uid);
       return;
     }
 
-    const role = box.role;
+    const role = frame.role;
     if (role === 'image') {
-      const imageEl = this._findImageInBox(box);
+      const imageEl = this._findImageInFrame(frame);
       if (!imageEl) return;
-      this._applyImageToElement(imageEl, image, box);
-      box.contentUid = uid;
-      box.requestRerenderAffectedParagraphs();
+      this._applyImageToElement(imageEl, image, frame);
+      frame.contentUid = uid;
+      frame.requestRerenderAffectedTextFrames();
       return;
     }
     if (role === 'caption') {
-      const paragraph = this._findParagraphInBox(box);
-      if (!paragraph) return;
-      this._injectText(paragraph, image.caption);
-      box.contentUid = uid;
-      box.requestRerenderAffectedParagraphs();
+      const textFrame = this._findTextFrameInFrame(frame);
+      if (!textFrame) return;
+      this._injectText(textFrame, image.caption);
+      frame.contentUid = uid;
+      frame.requestRerenderAffectedTextFrames();
       return;
     }
 
-    const imageEl = this._findImageInBox(box);
+    const imageEl = this._findImageInFrame(frame);
     if (imageEl) {
-      this._applyImageToElement(imageEl, image, box);
-      box.contentUid = uid;
-      box.requestRerenderAffectedParagraphs();
+      this._applyImageToElement(imageEl, image, frame);
+      frame.contentUid = uid;
+      frame.requestRerenderAffectedTextFrames();
       return;
     }
 
-    const paragraph = this._findParagraphInBox(box);
-    if (paragraph) {
-      this._injectText(paragraph, image.caption);
-      box.contentUid = uid;
-      box.requestRerenderAffectedParagraphs();
+    const textFrame = this._findTextFrameInFrame(frame);
+    if (textFrame) {
+      this._injectText(textFrame, image.caption);
+      frame.contentUid = uid;
+      frame.requestRerenderAffectedTextFrames();
     }
   }
 
   /**
-   * group-image box 내의 image/caption 하위 box에 데이터를 주입한다.
+   * group-image frame 내의 image/caption 하위 frame에 데이터를 주입한다.
    *
-   * group-image 내에서 `role === 'image'`인 box의 image 요소에 URL을,
-   * `role === 'caption'`인 box의 paragraph에 캡션을 주입한다.
-   * 각 box의 contentUid에 UID를 저장하고, group-image의
+   * group-image 내에서 `role === 'image'`인 frame의 image 요소에 URL을,
+   * `role === 'caption'`인 frame의 textFrame에 캡션을 주입한다.
+   * 각 frame의 contentUid에 UID를 저장하고, group-image의
    * groupMember에 UID를 추가한다.
    *
-   * @param groupImage - group-image role의 box
+   * @param groupImage - group-image role의 frame
    * @param image - 이미지 content 객체
    * @param uid - 이미지/광고 UID
    * @param url - 이미지/광고 URL
    */
   private _injectIntoGroupImage(
-    groupImage: LayoutBoxElement,
+    groupImage: LayoutFrameElement,
     image: ImageContent,
     uid: string,
   ): void {
-    const imageBox = this._findDescendantBoxByRole(groupImage, 'image');
-    const captionBox = this._findDescendantBoxByRole(groupImage, 'caption');
+    const imageFrame = this._findDescendantFrameByRole(groupImage, 'image');
+    const captionFrame = this._findDescendantFrameByRole(groupImage, 'caption');
 
-    if (imageBox) {
-      const imageEl = this._findImageInBox(imageBox);
+    if (imageFrame) {
+      const imageEl = this._findImageInFrame(imageFrame);
       if (imageEl) {
-        this._applyImageToElement(imageEl, image, imageBox);
-        imageBox.contentUid = uid;
-        imageBox.requestRerenderAffectedParagraphs();
+        this._applyImageToElement(imageEl, image, imageFrame);
+        imageFrame.contentUid = uid;
+        imageFrame.requestRerenderAffectedTextFrames();
       }
     }
 
-    if (captionBox) {
-      const paragraph = this._findParagraphInBox(captionBox);
-      if (paragraph) {
-        this._injectText(paragraph, image.caption);
-        captionBox.contentUid = uid;
-        captionBox.requestRerenderAffectedParagraphs();
+    if (captionFrame) {
+      const textFrame = this._findTextFrameInFrame(captionFrame);
+      if (textFrame) {
+        this._injectText(textFrame, image.caption);
+        captionFrame.contentUid = uid;
+        captionFrame.requestRerenderAffectedTextFrames();
       }
     }
 
@@ -479,13 +479,13 @@ export class PlaceGunController {
    * 클릭 위치에서 요소 패턴을 주입할 컨테이너를 찾는다.
    *
    * `elementsFromPoint`로 클릭 위치의 요소 목록을 가져와,
-   * box-only 컨테이너(비-box 자식이 없는 box)를 찾는다.
+   * frame-only 컨테이너(비-frame 자식이 없는 frame)를 찾는다.
    * 찾지 못하면 document로 폴백한다.
    *
-   * `editableRootId`가 설정된 경우 root box 내부의 box만 허용한다.
+   * `editableRootId`가 설정된 경우 root frame 내부의 frame만 허용한다.
    *
    * static 모드에서는 추가로, 클릭 좌표 + 패턴 크기(width 컬럼 스팬, height 라인 수)로
-   * 계산한 요소 영역이 후보 box의 컬럼/라인 그리드 안에 완전히 들어오는지 검증한다.
+   * 계산한 요소 영역이 후보 frame의 컬럼/라인 그리드 안에 완전히 들어오는지 검증한다.
    * 벗어나면 더 바깥 컨테이너로 폴백한다.
    *
    * @param clientX - 클릭 X 좌표
@@ -493,7 +493,7 @@ export class PlaceGunController {
    * @param position - 패턴 배치 모드 (`'static'` 또는 `'absolute'`)
    * @param patternWidth - 패턴의 width (static: 컬럼 스팬 수, absolute: mm)
    * @param patternHeight - 패턴의 height (static: 라인 수, absolute: mm)
-   * @returns 주입 컨테이너 (box 또는 document)
+   * @returns 주입 컨테이너 (frame 또는 document)
    */
   private _findPatternContainer(
     clientX: number,
@@ -501,18 +501,18 @@ export class PlaceGunController {
     position: 'static' | 'absolute',
     patternWidth: number,
     patternHeight: number,
-  ): LayoutPageElement | LayoutBoxElement | LayoutTableCellElement | null {
+  ): LayoutPageElement | LayoutFrameElement | LayoutTableCellElement | null {
     const manager = this._manager;
     const rootId = manager.editableRootId;
-    const rootBox = rootId
-      ? manager.pageEl.querySelector(`#${CSS.escape(rootId)}`) as LayoutBoxElement | null
+    const rootFrame = rootId
+      ? manager.pageEl.querySelector(`#${CSS.escape(rootId)}`) as LayoutFrameElement | null
       : null;
 
     const elements = document.elementsFromPoint(clientX, clientY);
     for (const el of elements) {
       if (el instanceof LayoutTableCellElement) {
         if (position === 'static' && el.items.length > 0) continue;
-        if (rootBox && !rootBox.contains(el)) continue;
+        if (rootFrame && !rootFrame.contains(el)) continue;
         if (position === 'static') {
           const model = el.model;
           const colCount = model?.columnCount ?? 1;
@@ -529,12 +529,12 @@ export class PlaceGunController {
         }
         return el;
       }
-      if (el instanceof LayoutBoxElement) {
+      if (el instanceof LayoutFrameElement) {
         if (el.lock) continue;
-        const hasNonBoxChild = el.items.some(item => item.type !== 'box');
-        if (hasNonBoxChild) continue;
+        const hasNonFrameChild = el.items.some(item => item.type !== 'frame');
+        if (hasNonFrameChild) continue;
         if (el.contentType === 'table') continue;
-        if (rootBox && !rootBox.contains(el)) continue;
+        if (rootFrame && !rootFrame.contains(el)) continue;
 
         if (position === 'static') {
           const { left: leftMm, top: topMm } = this._screenToContainerMm(clientX, clientY, el);
@@ -551,8 +551,8 @@ export class PlaceGunController {
       }
     }
 
-    if (rootBox && !rootBox.lock) {
-      return rootBox;
+    if (rootFrame && !rootFrame.lock) {
+      return rootFrame;
     }
     // 호스트는 page 또는 document 요소다 — document 호스트는 자체적으로
     // 주입 컨테이너가 아니다 (page 하위 트리만 주입 대상 — EditManager
@@ -574,14 +574,14 @@ export class PlaceGunController {
   private _screenToContainerMm(
     clientX: number,
     clientY: number,
-    container: LayoutPageElement | LayoutBoxElement | LayoutTableCellElement,
+    container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement,
   ): { left: number; top: number } {
     const rect = container.getBoundingClientRect();
     const manager = this._manager;
 
     let containerPaddingLeft = 0;
     let containerPaddingTop = 0;
-    if (container instanceof LayoutBoxElement) {
+    if (container instanceof LayoutFrameElement) {
       containerPaddingLeft = container.paddingLeft ?? 0;
       containerPaddingTop = container.paddingTop ?? 0;
     }
@@ -605,7 +605,7 @@ export class PlaceGunController {
   private _mmToStatic(
     leftMm: number,
     topMm: number,
-    container: LayoutPageElement | LayoutBoxElement | LayoutTableCellElement,
+    container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement,
   ): { left: number; top: number } {
     const model = container.model;
     if (!model) return { left: 0, top: 0 };
@@ -634,17 +634,17 @@ export class PlaceGunController {
    */
   private _injectElementPattern(item: PlaceGunItem, event: MouseEvent): void {
     const content = item.content as ElementPatternContent;
-    const { boxData, position } = content;
+    const { frameData, position } = content;
 
-    const container = this._findPatternContainer(event.clientX, event.clientY, position, boxData.width, boxData.height);
+    const container = this._findPatternContainer(event.clientX, event.clientY, position, frameData.width, frameData.height);
     if (!container) return;
 
     const { left: leftMm, top: topMm } = this._screenToContainerMm(event.clientX, event.clientY, container);
 
     let left: number;
     let top: number;
-    let width = boxData.width;
-    let height = boxData.height;
+    let width = frameData.width;
+    let height = frameData.height;
     if (position === 'absolute') {
       const clamped = clampAbsoluteToContainer(container, leftMm, topMm, width, height);
       left = clamped.left;
@@ -667,8 +667,8 @@ export class PlaceGunController {
 
     const zIndex = this._getNextZIndex(container);
 
-    const newBoxData: BoxData = {
-      ...boxData,
+    const newFrameData: FrameData = {
+      ...frameData,
       left,
       top,
       width,
@@ -676,36 +676,36 @@ export class PlaceGunController {
       zIndex,
     };
 
-    const newBoxEl = container.appendChildData(newBoxData) as LayoutBoxElement;
+    const newFrameEl = container.appendChildData(newFrameData) as LayoutFrameElement;
 
     this._manager._dispatchLayoutAdd({
-      element: newBoxEl,
+      element: newFrameEl,
       container,
       source: 'insert',
     });
   }
 
   /**
-   * 스타일 패턴을 클릭한 paragraph에 주입한다.
+   * 스타일 패턴을 클릭한 textFrame에 주입한다.
    *
-   * 클릭한 box 내의 paragraph를 찾아 textStyle/paragraphStyle을 덮어쓴다.
+   * 클릭한 frame 내의 textFrame를 찾아 textStyle/paragraphStyle을 덮어쓴다.
    *
-   * @param box - 클릭한 box 요소
+   * @param frame - 클릭한 frame 요소
    * @param item - 스타일 패턴 항목
    */
-  private _injectStylePattern(box: LayoutBoxElement, item: PlaceGunItem): void {
+  private _injectStylePattern(frame: LayoutFrameElement, item: PlaceGunItem): void {
     const content = item.content as StylePatternContent;
-    const paragraph = this._findParagraphInBox(box);
-    if (!paragraph) return;
+    const textFrame = this._findTextFrameInFrame(frame);
+    if (!textFrame) return;
 
-    const data = paragraph.data;
-    paragraph.data = {
+    const data = textFrame.data;
+    textFrame.data = {
       ...data,
       textStyle: { ...data.textStyle, ...content.textStyle },
       paragraphStyle: { ...data.paragraphStyle, ...content.paragraphStyle },
     };
-    paragraph.markStructureChangedAndRender();
-    this._manager.notifyTextChange(paragraph);
+    textFrame.markStructureChangedAndRender();
+    this._manager.notifyTextChange(textFrame);
   }
 
   /**
@@ -714,9 +714,9 @@ export class PlaceGunController {
    * role 고정 zIndex(ad/header)는 제외하고 계산한다.
    *
    * @param container - 주입 대상 컨테이너
-   * @returns 새 box의 zIndex
+   * @returns 새 frame의 zIndex
    */
-  private _getNextZIndex(container: LayoutPageElement | LayoutBoxElement | LayoutTableCellElement): number {
+  private _getNextZIndex(container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement): number {
     const items = container.items;
     if (items.length === 0) return 1;
     const maxZ = Math.max(...items.map(i => {
@@ -763,9 +763,9 @@ export class PlaceGunController {
     }
 
     const content = nextItem.content as ElementPatternContent;
-    const { boxData, position } = content;
+    const { frameData, position } = content;
 
-    const container = this._findPatternContainer(event.clientX, event.clientY, position, boxData.width, boxData.height);
+    const container = this._findPatternContainer(event.clientX, event.clientY, position, frameData.width, frameData.height);
     if (!container) {
       this._removePreview();
       this._clearHighlight();
@@ -773,11 +773,11 @@ export class PlaceGunController {
     }
 
     this._updateHighlight(container);
-    this._updatePreview(event.clientX, event.clientY, position, boxData);
+    this._updatePreview(event.clientX, event.clientY, position, frameData);
   }
 
   /**
-   * 미리보기 점선 박스 DOM 요소를 생성한다.
+   * 미리보기 점선 프레임 DOM 요소를 생성한다.
    *
    * InsertController의 `_createPreview`와 동일한 스타일(`2px dashed #1a73e8`,
    * `rgba(26, 115, 232, 0.1)` 배경)을 사용하여 시각적 일관성을 유지한다.
@@ -810,9 +810,9 @@ export class PlaceGunController {
    * 배치될 부모 컨테이너를 `reparent-target` 속성으로 하이라이트한다.
    * 이전 하이라이트 대상과 다르면 이전 속성을 제거하고 새 컨테이너에 설정한다.
    *
-   * @param target - 하이라이트할 컨테이너 (box, document 또는 TD)
+   * @param target - 하이라이트할 컨테이너 (frame, document 또는 TD)
    */
-  private _updateHighlight(target: LayoutPageElement | LayoutBoxElement | LayoutTableCellElement): void {
+  private _updateHighlight(target: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement): void {
     if (this._highlightTarget === target) return;
     this._clearHighlight();
     target.setAttribute('reparent-target', '');
@@ -830,11 +830,11 @@ export class PlaceGunController {
   }
 
   /**
-   * 미리보기 박스의 화면 위치와 크기를 계산하여 갱신한다.
+   * 미리보기 프레임의 화면 위치와 크기를 계산하여 갱신한다.
    *
    * position 분기:
    * - `absolute`: 마우스 위치를 컨테이너 mm 좌표로 변환 → ppm으로 화면 px 변환.
-   *   박스 좌상단을 마우스 위치로, 크기는 boxData.width/height(mm)를 ppm으로 변환.
+   *   프레임 좌상단을 마우스 위치로, 크기는 frameData.width/height(mm)를 ppm으로 변환.
    * - `static`: `_mmToStatic`으로 컬럼 인덱스/줄 수를 구하고,
    *   컬럼 span × 컬럼 너비, 줄 수 × lineHeight로 화면 px 크기 계산.
    *
@@ -842,13 +842,13 @@ export class PlaceGunController {
    * @param clientY - 마우스 화면 Y 좌표 (px)
    * @param container - 배치 대상 컨테이너
    * @param position - 패턴 배치 모드 ('static' | 'absolute')
-   * @param boxData - 패턴 BoxData (width/height 사용)
+   * @param frameData - 패턴 FrameData (width/height 사용)
    */
   private _updatePreview(
     clientX: number,
     clientY: number,
     position: 'static' | 'absolute',
-    boxData: BoxData,
+    frameData: FrameData,
   ): void {
     if (!this._previewEl) {
       this._previewEl = this._createPreview();
@@ -857,7 +857,7 @@ export class PlaceGunController {
     const manager = this._manager;
     const rootId = manager.editableRootId;
     const rootEl = rootId
-      ? manager.pageEl.querySelector(`#${CSS.escape(rootId)}`) as LayoutBoxElement | null
+      ? manager.pageEl.querySelector(`#${CSS.escape(rootId)}`) as LayoutFrameElement | null
       : null;
     const pageHost = manager.pageEl instanceof LayoutPageElement ? manager.pageEl : null;
     const root = (rootEl && !rootEl.lock) ? rootEl : pageHost;
@@ -874,7 +874,7 @@ export class PlaceGunController {
 
     let rootPaddingLeft = 0;
     let rootPaddingTop = 0;
-    if (root instanceof LayoutBoxElement) {
+    if (root instanceof LayoutFrameElement) {
       rootPaddingLeft = root.paddingLeft ?? 0;
       rootPaddingTop = root.paddingTop ?? 0;
     }
@@ -885,8 +885,8 @@ export class PlaceGunController {
 
       const leftPx = rect.left + (leftMm + rootPaddingLeft) * screenPpm;
       const topPx = rect.top + (topMm + rootPaddingTop) * screenPpm;
-      const widthPx = boxData.width * screenPpm;
-      const heightPx = boxData.height * screenPpm;
+      const widthPx = frameData.width * screenPpm;
+      const heightPx = frameData.height * screenPpm;
 
       this._previewEl.style.left = `${Math.round(leftPx)}px`;
       this._previewEl.style.top = `${Math.round(topPx)}px`;
@@ -912,12 +912,12 @@ export class PlaceGunController {
 
     const nearestColumn = Math.round((leftMm - editAreaLeftMm) / avgColWidth);
     const nearestLine = Math.round((topMm - editAreaTopMm) / lineHeight);
-    const span = Math.max(1, Math.min(boxData.width, columnCount));
+    const span = Math.max(1, Math.min(frameData.width, columnCount));
 
     const containerLineCount = lineHeight > 0
       ? Math.floor(Math.round((model.editableHeight / lineHeight) * 1e6) / 1e6) + 1
       : 0;
-    const clampedLine = Math.max(0, Math.min(Math.max(0, containerLineCount - boxData.height), nearestLine));
+    const clampedLine = Math.max(0, Math.min(Math.max(0, containerLineCount - frameData.height), nearestLine));
 
     const startCol = Math.max(0, Math.min(nearestColumn, columnCount - span));
     const endCol = Math.min(columnCount - 1, startCol + span - 1);
@@ -927,7 +927,7 @@ export class PlaceGunController {
     const leftPx = rect.left + (snapLeftMm + rootPaddingLeft) * screenPpm;
     const topPx = rect.top + (editAreaTopMm + rootPaddingTop + clampedLine * lineHeight) * screenPpm;
     const widthPx = (snapRightMm - snapLeftMm) * screenPpm;
-    const heightPx = boxData.height * lineHeight * screenPpm;
+    const heightPx = frameData.height * lineHeight * screenPpm;
 
     this._previewEl.style.left = `${Math.round(leftPx)}px`;
     this._previewEl.style.top = `${Math.round(topPx)}px`;

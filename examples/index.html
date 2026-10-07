@@ -184,9 +184,9 @@
           margin-top: 8px;
         ">
       <select id="insert-type">
-        <option value="box">📦 Box</option>
+        <option value="frame">📦 Frame</option>
         <option value="text">📝 Text</option>
-        <option value="paragraph">¶ Paragraph</option>
+        <option value="text-frame">¶ TextFrame</option>
         <option value="image">🖼️ Image</option>
       </select>
       <select id="insert-position">
@@ -204,7 +204,7 @@
           margin-top: 8px;
         ">
       <button id="btn-ai-toggle">🤖 AI 처리 오버레이 토글</button>
-      <button id="btn-ai-paragraph">🤖 단락에만 표시</button>
+      <button id="btn-ai-textFrame">🤖 단락에만 표시</button>
       <button id="btn-ai-image">🤖 이미지에만 표시</button>
       <button id="btn-ai-clear">🤖 모두 해제</button>
     </div>
@@ -270,7 +270,7 @@
     <h3>📊 상태 패널</h3>
     <div class="section">
       <div class="label">포커스된 단락</div>
-      <div id="focused-paragraph" class="value empty">없음</div>
+      <div id="focused-textFrame" class="value empty">없음</div>
     </div>
     <div class="section">
       <div class="label">커서 위치</div>
@@ -329,7 +329,7 @@
         children: [
           {
             id: "1kul1wgdi34o",
-            type: "box",
+            type: "frame",
             left: 10,
             top: 10,
             width: 371,
@@ -351,7 +351,7 @@
             children: [
               {
                 id: "6d5tex11wm0j",
-                type: "box",
+                type: "frame",
                 left: 0,
                 top: 2.964661434150437,
                 width: 24.24,
@@ -383,14 +383,14 @@
                     fontSize: 6,
                   },
                   zIndex: 0,
-                  type: "paragraph",
+                  type: "text-frame",
                 },
               },
             ],
           },
           {
             id: "7cpukh49hgkq",
-            type: "box",
+            type: "frame",
             left: 0,
             top: 5,
             width: 3,
@@ -413,7 +413,7 @@
             children: [
               {
                 id: "71rzr2uiuitv",
-                type: "box",
+                type: "frame",
                 left: 0,
                 top: 0,
                 width: 3,
@@ -445,12 +445,12 @@
                     fontSize: 14,
                   },
                   zIndex: 0,
-                  type: "paragraph",
+                  type: "text-frame",
                 },
               },
               {
                 id: "2pvjm5utiwb1",
-                type: "box",
+                type: "frame",
                 left: 0,
                 top: 4,
                 width: 3,
@@ -476,12 +476,12 @@
                   paragraphStyle: {},
                   textStyle: {},
                   zIndex: 0,
-                  type: "paragraph",
+                  type: "text-frame",
                 },
               },
               {
                 id: "2y2z1sfqk21q",
-                type: "box",
+                type: "frame",
                 left: 53.69669661661966,
                 top: 60,
                 width: 75.02,
@@ -502,7 +502,7 @@
                 children: {
                   id: "1t20hjqjsqrb",
                   zIndex: 0,
-                  overlapPadding: {
+                  textWrapOffset: {
                     top: 5,
                     right: 5,
                     bottom: 5,
@@ -524,7 +524,7 @@
           },
           {
             id: "2sm1m6ra3eor",
-            type: "box",
+            type: "frame",
             left: 10,
             top: 235,
             width: 200,
@@ -546,7 +546,7 @@
           },
           {
             id: "33jxazi3thxg",
-            type: "box",
+            type: "frame",
             left: 4,
             top: 16,
             width: 1,
@@ -566,7 +566,7 @@
           },
           {
             id: "40dhr6hkdtz0",
-            type: "box",
+            type: "frame",
             left: 4,
             top: 31,
             width: 1,
@@ -589,12 +589,12 @@
               paragraphStyle: {},
               textStyle: {},
               zIndex: 0,
-              type: "paragraph",
+              type: "text-frame",
             },
           },
           {
             id: "tbl-demo-001",
-            type: "box",
+            type: "frame",
             left: 3,
             top: 20,
             width: 2,
@@ -630,7 +630,7 @@
                       backgroundColor: "black",
                       children: [
                         {
-                          type: "box",
+                          type: "frame",
                           left: 0,
                           top: 0,
                           width: 1,
@@ -663,7 +663,7 @@
                       borderLeft: { width: 0.1, color: "black" },
                       children: [
                         {
-                          type: "box",
+                          type: "frame",
                           left: 0,
                           top: 0,
                           width: 1,
@@ -690,7 +690,7 @@
                       borderLeft: { width: 0.1, color: "black" },
                       children: [
                         {
-                          type: "box",
+                          type: "frame",
                           left: 0,
                           top: 0,
                           width: 1,
@@ -717,7 +717,7 @@
                       borderLeft: { width: 0.1, color: "black" },
                       children: [
                         {
-                          type: "box",
+                          type: "frame",
                           left: 0,
                           top: 0,
                           width: 1,
@@ -744,7 +744,7 @@
                       borderLeft: { width: 0.1, color: "black" },
                       children: [
                         {
-                          type: "box",
+                          type: "frame",
                           left: 0,
                           top: 0,
                           width: 1,
@@ -777,7 +777,7 @@
                       borderLeft: { width: 0.1, color: "black" },
                       children: [
                         {
-                          type: "box",
+                          type: "frame",
                           left: 0,
                           top: 0,
                           width: 1,
@@ -804,7 +804,7 @@
                       borderLeft: { width: 0.1, color: "black" },
                       children: [
                         {
-                          type: "box",
+                          type: "frame",
                           left: 0,
                           top: 0,
                           width: 1,
@@ -831,7 +831,7 @@
                       borderLeft: { width: 0.1, color: "black" },
                       children: [
                         {
-                          type: "box",
+                          type: "frame",
                           left: 0,
                           top: 0,
                           width: 1,
@@ -858,7 +858,7 @@
                       borderLeft: { width: 0.1, color: "black" },
                       children: [
                         {
-                          type: "box",
+                          type: "frame",
                           left: 0,
                           top: 0,
                           width: 1,
@@ -891,7 +891,7 @@
                       borderLeft: { width: 0.1, color: "black" },
                       children: [
                         {
-                          type: "box",
+                          type: "frame",
                           left: 0,
                           top: 0,
                           width: 1,
@@ -918,7 +918,7 @@
                       borderLeft: { width: 0.1, color: "black" },
                       children: [
                         {
-                          type: "box",
+                          type: "frame",
                           left: 0,
                           top: 0,
                           width: 1,
@@ -945,7 +945,7 @@
                       borderLeft: { width: 0.1, color: "black" },
                       children: [
                         {
-                          type: "box",
+                          type: "frame",
                           left: 0,
                           top: 0,
                           width: 1,
@@ -972,7 +972,7 @@
                       borderLeft: { width: 0.1, color: "black" },
                       children: [
                         {
-                          type: "box",
+                          type: "frame",
                           left: 0,
                           top: 0,
                           width: 1,
@@ -1005,7 +1005,7 @@
                       borderLeft: { width: 0.1, color: "black" },
                       children: [
                         {
-                          type: "box",
+                          type: "frame",
                           left: 0,
                           top: 0,
                           width: 1,
@@ -1032,7 +1032,7 @@
                       borderLeft: { width: 0.1, color: "black" },
                       children: [
                         {
-                          type: "box",
+                          type: "frame",
                           left: 0,
                           top: 0,
                           width: 1,
@@ -1059,7 +1059,7 @@
                       borderLeft: { width: 0.1, color: "black" },
                       children: [
                         {
-                          type: "box",
+                          type: "frame",
                           left: 0,
                           top: 0,
                           width: 1,
@@ -1086,7 +1086,7 @@
                       borderLeft: { width: 0.1, color: "black" },
                       children: [
                         {
-                          type: "box",
+                          type: "frame",
                           left: 0,
                           top: 0,
                           width: 1,
@@ -1112,7 +1112,7 @@
           },
           {
             id: "inline-style-demo-001",
-            type: "box",
+            type: "frame",
             left: 4,
             top: 43,
             width: 2,
@@ -1133,7 +1133,7 @@
             children: [
               {
                 id: "inline-demo-title",
-                type: "box",
+                type: "frame",
                 left: 0,
                 top: 0,
                 width: 2,
@@ -1150,7 +1150,7 @@
               },
               {
                 id: "inline-demo-body",
-                type: "box",
+                type: "frame",
                 left: 0,
                 top: 3,
                 width: 2,
@@ -1159,7 +1159,7 @@
                 zIndex: 1,
                 children: {
                   id: "inline-demo-body-p",
-                  type: "paragraph",
+                  type: "text-frame",
                   content: [
                     "인라인 런 스타일은 하나의 연속 텍스트 흐름에서 구간별로 스타일을 지정한다. ",
                     { content: "이 구간은 큰 폰트(7mm)이며, ", textInlineStyle: { fontSize: 7, fontWeight: 700 } },
@@ -1190,7 +1190,7 @@
       );
       const btnInsert = document.getElementById("btn-insert");
       const btnAiToggle = document.getElementById("btn-ai-toggle");
-      const btnAiParagraph = document.getElementById("btn-ai-paragraph");
+      const btnAiTextFrame = document.getElementById("btn-ai-textFrame");
       const btnAiImage = document.getElementById("btn-ai-image");
       const btnAiClear = document.getElementById("btn-ai-clear");
       const insertType = document.getElementById("insert-type");
@@ -1250,7 +1250,7 @@
         clearLayoutActiveButtons();
         btnLayout.classList.add("active-layout");
         hint.textContent =
-          "레이아웃 요소(box)를 드래그하여 이동할 수 있습니다. 클릭으로 선택, Ctrl+클릭으로 다중 선택.";
+          "레이아웃 요소(frame)를 드래그하여 이동할 수 있습니다. 클릭으로 선택, Ctrl+클릭으로 다중 선택.";
       }
 
       function setLayoutReparentMode() {
@@ -1264,7 +1264,7 @@
         clearLayoutActiveButtons();
         btnLayoutReparent.classList.add("active-layout-reparent");
         hint.textContent =
-          "reparent 모드: box를 드래그하여 다른 컨테이너로 옮기거나 빼낼 수 있습니다. mouseup 시 커서 위치의 컨테이너로 부모가 변경됩니다.";
+          "reparent 모드: frame를 드래그하여 다른 컨테이너로 옮기거나 빼낼 수 있습니다. mouseup 시 커서 위치의 컨테이너로 부모가 변경됩니다.";
       }
 
       function toggleInsertMode() {
@@ -1318,36 +1318,36 @@
       // AI 처리 오버레이 토글
       let aiActive = false;
 
-      function getAllParagraphs() {
-        return Array.from(page.querySelectorAll("x-layout-paragraph"));
+      function getAllTextFrames() {
+        return Array.from(page.querySelectorAll("x-layout-text-frame"));
       }
 
       function getAllImages() {
         return Array.from(page.querySelectorAll("x-layout-image"));
       }
 
-      function setAiOverlay(paragraphs, images, active) {
-        for (const p of paragraphs) p.aiProcessing = active;
+      function setAiOverlay(textFrames, images, active) {
+        for (const p of textFrames) p.aiProcessing = active;
         for (const i of images) i.aiProcessing = active;
       }
 
       btnAiToggle.addEventListener("click", () => {
         aiActive = !aiActive;
-        setAiOverlay(getAllParagraphs(), getAllImages(), aiActive);
+        setAiOverlay(getAllTextFrames(), getAllImages(), aiActive);
         btnAiToggle.classList.toggle("active-ai", aiActive);
-        btnAiParagraph.classList.remove("active-ai");
+        btnAiTextFrame.classList.remove("active-ai");
         btnAiImage.classList.remove("active-ai");
         hint.textContent = aiActive
           ? "AI 처리 오버레이 표시 중. 버튼을 다시 누르면 해제됩니다."
           : "";
       });
 
-      btnAiParagraph.addEventListener("click", () => {
-        const wasParagraphOnly =
-          btnAiParagraph.classList.contains("active-ai");
-        setAiOverlay(getAllParagraphs(), [], !wasParagraphOnly);
-        btnAiParagraph.classList.toggle("active-ai", !wasParagraphOnly);
-        if (!wasParagraphOnly) {
+      btnAiTextFrame.addEventListener("click", () => {
+        const wasTextFrameOnly =
+          btnAiTextFrame.classList.contains("active-ai");
+        setAiOverlay(getAllTextFrames(), [], !wasTextFrameOnly);
+        btnAiTextFrame.classList.toggle("active-ai", !wasTextFrameOnly);
+        if (!wasTextFrameOnly) {
           aiActive = false;
           btnAiToggle.classList.remove("active-ai");
           btnAiImage.classList.remove("active-ai");
@@ -1364,7 +1364,7 @@
         if (!wasImageOnly) {
           aiActive = false;
           btnAiToggle.classList.remove("active-ai");
-          btnAiParagraph.classList.remove("active-ai");
+          btnAiTextFrame.classList.remove("active-ai");
           hint.textContent = "이미지에만 AI 처리 오버레이 표시 중.";
         } else {
           hint.textContent = "";
@@ -1373,9 +1373,9 @@
 
       btnAiClear.addEventListener("click", () => {
         aiActive = false;
-        setAiOverlay(getAllParagraphs(), getAllImages(), false);
+        setAiOverlay(getAllTextFrames(), getAllImages(), false);
         btnAiToggle.classList.remove("active-ai");
-        btnAiParagraph.classList.remove("active-ai");
+        btnAiTextFrame.classList.remove("active-ai");
         btnAiImage.classList.remove("active-ai");
         hint.textContent = "";
       });
@@ -1394,12 +1394,12 @@
       // focusChange에서 이전 포커스 문단이 비-포커스가 되면 canvas로 되돌리고,
       // 새 포커스 문단은 editableText를 활성화한다 (게이트가 DOM으로 되돌림).
       em.addEventListener("focusChange", (event) => {
-        const prev = event.previousParagraph;
+        const prev = event.previousTextFrame;
         if (prev && prev.editableText) {
           prev.editableText = false;
           prev.flushRender();
         }
-        const para = em.focusedParagraph;
+        const para = em.focusedTextFrame;
         if (para && !para.editableText) {
           para.editableText = true;
           para.flushRender();
@@ -1419,8 +1419,8 @@
         em.addEventListener(type, (event) => {
           const detail =
             type === "focusChange"
-              ? `from: ${event.previousParagraph?.id ?? "(null)"}`
-              : `paragraph: ${event.paragraph.id}`;
+              ? `from: ${event.previousTextFrame?.id ?? "(null)"}`
+              : `textFrame: ${event.textFrame.id}`;
           console.log(`[EditManager] ${type} — ${detail}`);
         });
       }
@@ -1507,7 +1507,7 @@
         btnLayout.classList.add("active-layout");
         currentMode = "layout";
         hint.textContent =
-          "레이아웃 요소(box)를 클릭하여 선택하세요. Ctrl+클릭으로 다중 선택.";
+          "레이아웃 요소(frame)를 클릭하여 선택하세요. Ctrl+클릭으로 다중 선택.";
 
         // 삽입된 요소를 선택
         if (event.element) {
@@ -1524,7 +1524,7 @@
       });
 
       // 정보 패널 업데이트
-      const elFocusedParagraph = document.getElementById("focused-paragraph");
+      const elFocusedTextFrame = document.getElementById("focused-textFrame");
       const elCursorOffset = document.getElementById("cursor-offset");
       const elSelectedLayouts = document.getElementById("selected-layouts");
       const elSelectedLayoutIds = document.getElementById(
@@ -1533,13 +1533,13 @@
 
       function updateInfoPanel() {
         // 포커스된 단락
-        const focusedP = em.focusedParagraph;
+        const focusedP = em.focusedTextFrame;
         if (focusedP) {
-          elFocusedParagraph.textContent = focusedP.id || "(no id)";
-          elFocusedParagraph.classList.remove("empty");
+          elFocusedTextFrame.textContent = focusedP.id || "(no id)";
+          elFocusedTextFrame.classList.remove("empty");
         } else {
-          elFocusedParagraph.textContent = "없음";
-          elFocusedParagraph.classList.add("empty");
+          elFocusedTextFrame.textContent = "없음";
+          elFocusedTextFrame.classList.add("empty");
         }
 
         // 커서 위치
@@ -1637,8 +1637,8 @@
               for (let r = 0; r < trs.length; r++) {
                 const tds = trs[r].querySelectorAll("x-layout-td");
                 for (let c = 0; c < tds.length; c++) {
-                  const box = tds[c].items[0];
-                  const styleEl = box?.shadowRoot?.querySelector("style");
+                  const frame = tds[c].items[0];
+                  const styleEl = frame?.shadowRoot?.querySelector("style");
                   const ruleCount = styleEl?.sheet?.cssRules?.length ?? 0;
                   if (ruleCount === 0) {
                     badCells.push(`r${r}c${c}`);
@@ -1729,8 +1729,8 @@
         for (let r = 0; r < trs.length; r++) {
           const tds = trs[r].querySelectorAll("x-layout-td");
           for (let c = 0; c < tds.length; c++) {
-            const box = tds[c].items[0];
-            const styleEl = box?.shadowRoot?.querySelector("style");
+            const frame = tds[c].items[0];
+            const styleEl = frame?.shadowRoot?.querySelector("style");
             const ruleCount = styleEl?.sheet?.cssRules?.length ?? 0;
             const hostRule = styleEl?.sheet?.cssRules?.[0];
             const hostWidth = hostRule?.style?.width ?? "";
@@ -1747,14 +1747,14 @@
       const flipTarget = document.getElementById("flip-target");
 
       function refreshFlipTargetOptions() {
-        const boxes = page.querySelectorAll("x-layout-box");
+        const frames = page.querySelectorAll("x-layout-frame");
         const currentVal = flipTarget.value;
         flipTarget.innerHTML = '<option value="">문서 전체</option>';
-        boxes.forEach((box) => {
-          if (box.id) {
+        frames.forEach((frame) => {
+          if (frame.id) {
             const opt = document.createElement("option");
-            opt.value = box.id;
-            opt.textContent = box.id;
+            opt.value = frame.id;
+            opt.textContent = frame.id;
             flipTarget.appendChild(opt);
           }
         });

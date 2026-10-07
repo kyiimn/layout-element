@@ -3,7 +3,7 @@
  *
  * `verify-dom-diff.mjs`가 DOM↔엔진 **데이터** 일치를 검증한다면, 이 스크립트는
  * **화면 수준**의 렌더링 미스를 검증한다 — 데이터가 있어도 화면에 안 보이는
- * 결함 클래스 (호스트 CSS rule stale, 0폭 박스, overflow 클립, 색상/가시성
+ * 결함 클래스 (호스트 CSS rule stale, 0폭 프레임, overflow 클립, 색상/가시성
  * 미적용 등)는 데이터 비교로는 잡히지 않는다.
  *
  * 검증 원칙: 스팬 존재 여부가 아니라 `getBoundingClientRect()`(실제 레이아웃
@@ -102,7 +102,7 @@ page.on('pageerror', err => pageErrors.push(err.message));
 await page.goto(`${baseUrl}/examples/index.html`, { waitUntil: 'networkidle' });
 await page.waitForFunction(
   () => {
-    const paras = document.querySelectorAll('x-layout-paragraph');
+    const paras = document.querySelectorAll('x-layout-text-frame');
     return paras.length > 0 && [...paras].every(p => p.querySelector('x-layout-column'));
   },
   { timeout: 30_000 },
@@ -148,7 +148,7 @@ console.log('\n=== 실제 화면 렌더 검증 (verify-visual-render) ===\n');
 // a11y 레이어가 "텍스트 소유" 판정의 근거다.
 {
   const r = await page.evaluate(() => {
-    const paras = [...document.querySelectorAll('x-layout-paragraph')];
+    const paras = [...document.querySelectorAll('x-layout-text-frame')];
     return paras.map(p => {
       const contentLen = typeof p.content === 'string' ? p.content.length : (p.content ?? []).reduce((a, b) => a + (typeof b === 'string' ? b.length : (b.content ?? '').length), 0);
       const canvas = p.querySelector('x-layout-canvas');
@@ -180,7 +180,7 @@ console.log('\n=== 실제 화면 렌더 검증 (verify-visual-render) ===\n');
 // canvas 모드 = 엔진 columnContents(드로잉 단일 소스)의 컬럼별 글자 수.
 {
   const r = await page.evaluate(() => {
-    const paras = [...document.querySelectorAll('x-layout-paragraph')];
+    const paras = [...document.querySelectorAll('x-layout-text-frame')];
     const find = (pred) => paras.find(pred);
     // 우선 dom 모드 3단, 없으면 엔진 3단 canvas 문단
     let p = find(x => x.querySelectorAll(':scope > x-layout-column').length >= 3)
@@ -224,7 +224,7 @@ console.log('\n=== 실제 화면 렌더 검증 (verify-visual-render) ===\n');
 // ── C. 호스트 CSS 규칙 정합 (M-1 회귀 감지: width 0mm 고정) ──
 {
   const r = await page.evaluate(() => {
-    const paras = [...document.querySelectorAll('x-layout-paragraph')];
+    const paras = [...document.querySelectorAll('x-layout-text-frame')];
     return paras.map(p => {
       const ruleW = [...(p.shadowRoot?.querySelectorAll('style') ?? [])]
         .find(s => s.id === '__layout_host_style__')?.sheet?.cssRules?.[0]?.style?.width;
@@ -245,7 +245,7 @@ console.log('\n=== 실제 화면 렌더 검증 (verify-visual-render) ===\n');
   const r = await page.evaluate(() => {
     const tds = [...document.querySelectorAll('x-layout-td')];
     return tds.map(td => {
-      const paras = [...td.querySelectorAll('x-layout-paragraph')];
+      const paras = [...td.querySelectorAll('x-layout-text-frame')];
       const colSpansOf = (p) => [...p.querySelectorAll('x-layout-column')].flatMap(c => [...(c.shadowRoot?.querySelectorAll('span[data-source-offset]') ?? [])]);
       const spans = paras.reduce((a, p) => a + colSpansOf(p).length, 0);
       const visible = paras.reduce((a, p) => a + colSpansOf(p).filter(s => s.getBoundingClientRect().width > 0.01).length, 0);
@@ -265,19 +265,19 @@ console.log('\n=== 실제 화면 렌더 검증 (verify-visual-render) ===\n');
 {
   const r = await page.evaluate(async () => {
     const em = document.querySelector('x-layout-page').editManager;
-    const p = [...document.querySelectorAll('x-layout-paragraph')].find(x => typeof x.content === 'string' && x.content.length > 20);
+    const p = [...document.querySelectorAll('x-layout-text-frame')].find(x => typeof x.content === 'string' && x.content.length > 20);
     if (!p) return null;
     em.textEditMode = true;
     p.editableText = true;
     await new Promise(r => setTimeout(r, 150));
-    const fok = em.focusParagraph(p);
+    const fok = em.focusTextFrame(p);
     await new Promise(r => setTimeout(r, 350));
     const controller = em.focusedController;
     const ta = controller?._textarea;
     if (!ta) {
       return {
         fok, hasController: !!controller, failedProbe: true,
-        editableOk: em.isParagraphEditable(p),
+        editableOk: em.isTextFrameEditable(p),
         parentRole: p.parentElement?.role ?? null,
         editableRoles: em.editableTextRoles ? [...em.editableTextRoles] : null,
       };
@@ -311,7 +311,7 @@ console.log('\n=== 실제 화면 렌더 검증 (verify-visual-render) ===\n');
   if (r === null) {
     check('E. 타이핑 렌더 체인', false, 'textarea 경로 확보 실패 (환경 의존) — 수동 확인 필요');
   } else if (r.failedProbe) {
-    check('E. 타이핑 렌더 체인', false, `focusParagraph 실패 (fok=${r.fok}, controller=${r.hasController}, editable=${r.editableOk}, role=${r.parentRole}, roles=${JSON.stringify(r.editableRoles)}) — textEditMode/포커스 경로 확인 필요`);
+    check('E. 타이핑 렌더 체인', false, `focusTextFrame 실패 (fok=${r.fok}, controller=${r.hasController}, editable=${r.editableOk}, role=${r.parentRole}, roles=${JSON.stringify(r.editableRoles)}) — textEditMode/포커스 경로 확인 필요`);
   } else {
     // 렌더 모드 무관: dom 모드 포커스 문단은 span 증가가 계약이고, canvas 편집
     // 모드 포커스 문단은 canvas로 머무므로 a11y 히든 텍스트 증가로 동일 판정한다

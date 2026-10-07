@@ -1,10 +1,10 @@
 import { forwardRef, useEffect, type ReactNode } from 'react';
-import { LayoutParagraphElement } from '@/components';
-import type { ParagraphData, RenderCompleteEventDetail } from '@/types';
+import { LayoutTextFrameElement } from '@/components';
+import type { TextFrameData, RenderCompleteEventDetail } from '@/types';
 import { useLayoutElement } from '@/react/hooks';
 
-export interface LayoutParagraphProps {
-  data: ParagraphData;
+export interface LayoutTextFrameProps {
+  data: TextFrameData;
   editableText?: boolean;
   aiProcessing?: boolean;
   onRenderError?: (event: CustomEvent) => void;
@@ -12,12 +12,12 @@ export interface LayoutParagraphProps {
   children?: ReactNode;
 }
 
-export const LayoutParagraph = forwardRef<LayoutParagraphElement, LayoutParagraphProps>(
-  function LayoutParagraph({ data, editableText, aiProcessing, onRenderError, onRenderComplete, children }, ref) {
-    const { ref: innerRef, define } = useLayoutElement<LayoutParagraphElement>();
+export const LayoutTextFrame = forwardRef<LayoutTextFrameElement, LayoutTextFrameProps>(
+  function LayoutTextFrame({ data, editableText, aiProcessing, onRenderError, onRenderComplete, children }, ref) {
+    const { ref: innerRef, define } = useLayoutElement<LayoutTextFrameElement>();
 
     useEffect(() => {
-      define('x-layout-paragraph', LayoutParagraphElement);
+      define('x-layout-text-frame', LayoutTextFrameElement);
     }, [define]);
 
     useEffect(() => {
@@ -72,9 +72,9 @@ export const LayoutParagraph = forwardRef<LayoutParagraphElement, LayoutParagrap
     }, [ref, innerRef]);
 
     return (
-      <x-layout-paragraph ref={innerRef}>
+      <x-layout-text-frame ref={innerRef}>
         {children}
-      </x-layout-paragraph>
+      </x-layout-text-frame>
     );
   }
 );

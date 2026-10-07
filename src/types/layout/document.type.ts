@@ -1,7 +1,7 @@
 import { ParagraphStyle, TextStyle } from "../style";
-import { BoxData } from "./box.type";
+import { FrameData } from "./frame.type";
 import { PageData } from "./page.type";
-import { ThreadData } from "./thread.type";
+import { StoryData } from "./thread.type";
 
 /**
  * 문서 전체의 루트 데이터. 페이지 배열과 스레드 정의, 전역 기본 스타일을 정의한다.
@@ -9,15 +9,15 @@ import { ThreadData } from "./thread.type";
  * 계층 구조 (Phase B — 페이지 모델):
  * ```
  * DocumentData            ← 문서 (페이지 배열 + 스레드 + 전역 스타일 기본값)
- *   ├─ pages: PageData[]  ← 페이지 (용지 크기·컬럼 그리드·박스 자식)
- *   │    └─ children: BoxData[]  ← 페이지 내 floating 요소 (박스)
- *   └─ threads: ThreadData[]     ← 페이지 경계를 가로지르는 텍스트 흐름
+ *   ├─ pages: PageData[]  ← 페이지 (용지 크기·컬럼 그리드·프레임 자식)
+ *   │    └─ children: FrameData[]  ← 페이지 내 floating 요소 (프레임)
+ *   └─ stories: StoryData[]     ← 페이지 경계를 가로지르는 텍스트 흐름
  * ```
  *
  * 렌더링 파이프라인:
  * 1. `LayoutDocumentElement`가 `data` setter를 통해 이 데이터를 받음
  * 2. `DocumentEngine`이 각 `PageData`를 `PageEngine`으로 배치
- * 3. `threads`는 문서 엔진이 소유하며 프레임 문단(전 페이지 통틀어 유일한 id)을
+ * 3. `stories`는 문서 엔진이 소유하며 프레임 문단(전 페이지 통틀어 유일한 id)을
  *    페이지를 가로질러 조회해 feed-forward 배치한다
  *
  * @example
@@ -29,9 +29,9 @@ import { ThreadData } from "./thread.type";
  *     gap: 3,        // 컬럼 간격 3mm
  *     paragraphStyle: { lineGap: 1.2, textAlign: 'justify' },
  *     textStyle: { fontFamily: 'Noto Sans', fontSize: 4, color: '#000' },
- *     children: [/* BoxData 배열 *\/],
+ *     children: [/* FrameData 배열 *\/],
  *   }],
- *   threads: [{ id: 't1', paragraphIds: ['p1', 'p2'], content: '...' }],
+ *   stories: [{ id: 't1', textFrameIds: ['p1', 'p2'], content: '...' }],
  * };
  */
 export type DocumentData = {
@@ -39,7 +39,7 @@ export type DocumentData = {
   id?: string;
 
   /**
-   * 페이지 배열. 각 페이지는 용지 크기·컬럼 그리드·박스 자식을 소유한다.
+   * 페이지 배열. 각 페이지는 용지 크기·컬럼 그리드·프레임 자식을 소유한다.
    * 레거시 입력(페이지 개념 없는 단일 캔버스)은 `normalizeDocumentData()`가
    * 1원소 pages로 래핑한다.
    */
@@ -50,17 +50,17 @@ export type DocumentData = {
    * thread가 story 콘텐츠의 단일 소스이며, 프레임 문단은 표시 범위만 소유한다.
    * 프레임 문단 id는 전 페이지 통틀어 유일해야 한다.
    */
-  threads?: ThreadData[];
+  stories?: StoryData[];
 
   /**
    * 문서 전체 기본 문단 스타일. 페이지가 오버라이드하지 않은 필드의 기본값으로
-   * 사용된다 (문서→페이지 상속). 페이지·박스에서 오버라이드 가능.
+   * 사용된다 (문서→페이지 상속). 페이지·프레임에서 오버라이드 가능.
    */
   paragraphStyle: ParagraphStyle;
 
   /**
    * 문서 전체 기본 텍스트 스타일. 페이지가 오버라이드하지 않은 필드의 기본값으로
-   * 사용된다 (문서→페이지 상속). 페이지·박스에서 오버라이드 가능.
+   * 사용된다 (문서→페이지 상속). 페이지·프레임에서 오버라이드 가능.
    */
   textStyle: TextStyle;
 
@@ -112,11 +112,11 @@ export type DocumentData = {
   spreadPages?: number;
 
   /**
-   * @deprecated 레거시 0.x 입력 (페이지 개념 없는 단일 캔버스). 최상위 박스
+   * @deprecated 레거시 0.x 입력 (페이지 개념 없는 단일 캔버스). 최상위 프레임
    * 배열로서 정규화에서 1원소 `pages`의 `children`으로 이동한다. 신규 코드는
    * `pages`를 사용할 것.
    */
-  children?: BoxData[];
+  children?: FrameData[];
 
 };
 
@@ -126,7 +126,7 @@ export type DocumentData = {
  * 단일 소스 규칙: DOM `data` setter와 `DocumentEngine` 양쪽이 이 함수를 공유한다.
  * - `pages`가 있으면 그대로 반환 (신형).
  * - `pages`가 없고 `children`(레거시 PageData 배열)이 있으면 1원소 pages로 래핑.
- *   레거시 루트의 `threads`·전역 스타일은 문서 속성으로 승격되어 그대로 유지된다.
+ *   레거시 루트의 `stories`·전역 스타일은 문서 속성으로 승격되어 그대로 유지된다.
  * - 양쪽 모두 없으면 `pages: []`.
  *
  * 원본 객체는 변경하지 않는다 (순수 함수).
@@ -138,8 +138,8 @@ export type DocumentData = {
  * ```ts
  * // 레거시 입력 — children이 pages로 래핑된다
  * normalizeDocumentData({ width: 257, height: 370, columns: 6, gap: 3,
- *   paragraphStyle: {}, textStyle: {}, children: [box] });
- * // → { pages: [{ width: 257, ..., children: [box] }] }
+ *   paragraphStyle: {}, textStyle: {}, children: [frame] });
+ * // → { pages: [{ width: 257, ..., children: [frame] }] }
  *
  * // 신형 입력 — 무변경 반환
  * normalizeDocumentData({ pages: [{ width: 257, ... }] });
@@ -183,5 +183,5 @@ export function isLegacyDocumentData(raw: DocumentData): boolean {
   return raw.pages === undefined && raw.children !== undefined;
 }
 
-/** BoxData 재수출 (정규화 계약 문서용 — 실제 소비는 page.type.ts). */
-export type { BoxData };
+/** FrameData 재수출 (정규화 계약 문서용 — 실제 소비는 page.type.ts). */
+export type { FrameData };

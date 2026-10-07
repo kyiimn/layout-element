@@ -87,12 +87,12 @@ const check = (name, ok, detail = '') => {
 
 const r = await page.evaluate(async () => {
   const em = window.bench.getEditManager();
-  const p = window.bench.getParaBox().querySelector('x-layout-paragraph');
+  const p = window.bench.getParaFrame().querySelector('x-layout-text-frame');
   const engine = p.engine;
   em.textEditMode = true;
   p.editableText = true;
   await new Promise(r => setTimeout(r, 200));
-  em.focusParagraph(p);
+  em.focusTextFrame(p);
   await new Promise(r => setTimeout(r, 200));
   const controller = em._focusedController;
   const ta = controller?._textarea;
@@ -199,7 +199,7 @@ const r = await page.evaluate(async () => {
     await wait2();
   };
 
-  em.focusParagraph(p, { cursorOffset: ta.value.length });
+  em.focusTextFrame(p, { cursorOffset: ta.value.length });
   await wait2();
   const out = {};
 
@@ -357,7 +357,7 @@ const r = await page.evaluate(async () => {
   const origParagraphStyle = { ...p.paragraphStyle };
   p.paragraphStyle = { ...origParagraphStyle, hangingPunctuation: true };
   await wait2();
-  em.focusParagraph(p, { cursorOffset: ta.value.length });
+  em.focusTextFrame(p, { cursorOffset: ta.value.length });
   await wait2();
   const hangBaselineLines = totalLines();
   await compose(growth);
@@ -380,7 +380,7 @@ const r = await page.evaluate(async () => {
 
   // 원상 복원
   ta.value = before;
-  em.focusParagraph(p, { cursorOffset: before.length });
+  em.focusTextFrame(p, { cursorOffset: before.length });
   controller._runMap = [{ start: 0, end: before.length, style: undefined }];
   p.model.textContent = before;
   p.flushRender();

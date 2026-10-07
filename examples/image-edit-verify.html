@@ -37,54 +37,54 @@
         },
         children: [
           {
-            type: 'box', id: 'box-text',
+            type: 'frame', id: 'frame-text',
             left: 0, top: 0, width: 2, height: 16, position: 'static',
             children: {
-              type: 'paragraph', id: 'para-1', column: 1, gap: 0,
+              type: 'text-frame', id: 'para-1', column: 1, gap: 0,
               content: '가나다라마바사아자차카타파하abcdefghijklmnopqrstuvwxyz0123456789가나다라마바사아자차카타파하',
             },
           },
           {
-            type: 'box', id: 'box-img-1',
+            type: 'frame', id: 'frame-img-1',
             left: 2, top: 0, width: 2, height: 8, position: 'static',
             children: {
               type: 'image', id: 'img-1',
               url: '/examples/test/g10506uf.png',
-              dpi: 72, objectFit: 'cover', overlapPadding: 5,
+              dpi: 72, objectFit: 'cover', textWrapOffset: 5,
             },
           },
           {
-            type: 'box', id: 'box-img-2',
+            type: 'frame', id: 'frame-img-2',
             left: 2, top: 8, width: 2, height: 8, position: 'static',
             children: {
               type: 'image', id: 'img-2',
               url: '/examples/test/g10506uf.png',
-              dpi: 72, objectFit: 'cover', overlapPadding: 5,
+              dpi: 72, objectFit: 'cover', textWrapOffset: 5,
             },
           },
           {
             // 오버랩 회피 검증용: 이미지(zIndex 2)가 첫 2컬럼을 덮어 단락
             // 라인이 파트 분할된다 (회피 발생). 이후 wheel 축소 + 아래 드래그로
             // 회피가 해제되면 첫 라인이 단일 파트로 회복되는지 검증한다.
-            type: 'box', id: 'box-overlap',
+            type: 'frame', id: 'frame-textWrap',
             left: 0, top: 16, width: 4, height: 20, position: 'static',
             children: [
               {
-                type: 'box', id: 'box-overlap-para',
+                type: 'frame', id: 'frame-textWrap-para',
                 left: 0, top: 0, width: 4, height: 20, position: 'static',
                 children: {
-                  type: 'paragraph', id: 'para-overlap', column: 4, gap: 2,
+                  type: 'text-frame', id: 'para-textWrap', column: 4, gap: 2,
                   content: '오버랩회피검증텍스트입니다'.repeat(12),
                 },
               },
               {
-                type: 'box', id: 'box-overlap-img',
+                type: 'frame', id: 'frame-textWrap-img',
                 left: 0, top: 0, width: 2, height: 20, position: 'static',
                 zIndex: 2,
                 children: {
-                  type: 'image', id: 'img-overlap',
+                  type: 'image', id: 'img-textWrap',
                   url: '/examples/test/g10506uf.png',
-                  dpi: 72, objectFit: 'cover', overlapPadding: 5, zIndex: 2,
+                  dpi: 72, objectFit: 'cover', textWrapOffset: 5, zIndex: 2,
                 },
               },
             ],

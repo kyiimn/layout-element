@@ -6,7 +6,7 @@
  * 엔진 배치 결과(`getSelectionRects`)를 문단 로컬 px rect로 변환하며,
  * 클라이언트 좌표를 체인 프레임 히트테스트로 story 오프셋에 매핑한다.
  *
- * **엔진-우선 원칙**: 이 모듈은 DOM을 만지지 않는다 — `ParagraphEngine`
+ * **엔진-우선 원칙**: 이 모듈은 DOM을 만지지 않는다 — `TextFrameEngine`
  * 게터(`getSelectionRects`/`getOffsetFromPoint`/`contentFrom`/
  * `overflowContentFrom`)와 `DocumentEngine.findEngineById`만 소비한다.
  * mask rect의 mm→px 변환 공식과 클릭 px→mm 변환 공식은
@@ -18,48 +18,48 @@
  * @file src/edit/thread-selection.ts
  */
 
-import { ParagraphEngine } from "@/engine/paragraph-engine";
+import { TextFrameEngine } from "@/engine/text-frame-engine";
 import type { DocumentEngine, MmRect } from "@/engine";
-import { threadFrameCoverageFromEngine } from "./edit-manager-introspect";
-import { resolveParagraphPpm } from "@/utils/resolve-paragraph-ppm";
+import { threadtextFrameCoverageFromEngine } from "./edit-manager-introspect";
+import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 
 /**
  * 체인 프레임 히트테스트 결과.
  * `textOffset`은 story 절대 평문 오프셋(coverage 클램프 적용),
- * `paragraphId`는 히트한 프레임 문단 id다.
+ * `textFrameId`는 히트한 프레임 문단 id다.
  */
-export interface ThreadFrameHit {
+export interface ThreadtextFrameHit {
   /** story 절대 평문 오프셋 (coverage 클램프 적용) */
   textOffset: number;
   /** 히트한 프레임 문단 id */
-  paragraphId: string;
+  textFrameId: string;
 }
 
 /**
  * 지정한 id의 문단 엔진이 소속 스레드를 조회한다.
  *
- * `engine.data.threads`를 순회하며 `paragraphIds`에 `paragraphId`가
+ * `engine.data.stories`를 순회하며 `textFrameIds`에 `textFrameId`가
  * 속한 첫 스레드(first-claim-wins — RULES §1.10 소속 판정과 동일)를
  * 반환한다. id가 없는 스레드/프레임은 매칭하지 않는다.
  *
- * @param engine - 스레드 엔진 (DocumentEngine — data.threads 소유). undefined면 null.
- * @param paragraphId - 조회할 프레임 문단 id
+ * @param engine - 스레드 엔진 (DocumentEngine — data.stories 소유). undefined면 null.
+ * @param textFrameId - 조회할 프레임 문단 id
  * @returns 소속 스레드의 id 또는 null (비스레드/미발견)
  * @throws 없음
  * @example
  * ```ts
- * findThreadByParagraphId(engine, 'thread1-frame2'); // 'thread-1'
- * findThreadByParagraphId(undefined, 'x');           // null
+ * findThreadByTextFrameId(engine, 'thread1-frame2'); // 'thread-1'
+ * findThreadByTextFrameId(undefined, 'x');           // null
  * ```
  */
-export function findThreadByParagraphId(
+export function findThreadByTextFrameId(
   engine: DocumentEngine | undefined,
-  paragraphId: string,
+  textFrameId: string,
 ): string | null {
   if (!engine) return null;
-  const threads = engine.data.threads ?? [];
-  for (const thread of threads) {
-    if (thread.id && (thread.paragraphIds ?? []).some(id => id === paragraphId)) {
+  const stories = engine.data.stories ?? [];
+  for (const thread of stories) {
+    if (thread.id && (thread.textFrameIds ?? []).some(id => id === textFrameId)) {
       return thread.id;
     }
   }
@@ -74,19 +74,19 @@ export function findThreadByParagraphId(
  * 프레임 소속**이 된다 (이중 하이라이트 방지 — 계획서 가드레일).
  * 커버리지 밖(overset 포함) 구간은 클립에서 소거된다.
  *
- * @param coverage - 프레임 커버리지 `{ start, end }` (threadFrameCoverage 산출). null이면 null.
+ * @param coverage - 프레임 커버리지 `{ start, end }` (threadtextFrameCoverage 산출). null이면 null.
  * @param start - story 절대 선택 시작 (포함)
  * @param end - story 절대 선택 끝 (제외)
  * @returns 교차 구간 `{ start, end }`. 교차가 비면 null.
  * @throws 없음
  * @example
  * ```ts
- * clipRangeToFrame({ start: 100, end: 200 }, 50, 150); // { start: 100, end: 150 }
- * clipRangeToFrame({ start: 100, end: 200 }, 200, 300); // null (경계 공유 → 이후 프레임 소속)
- * clipRangeToFrame(null, 0, 10);                        // null
+ * clipRangeTotextFrame({ start: 100, end: 200 }, 50, 150); // { start: 100, end: 150 }
+ * clipRangeTotextFrame({ start: 100, end: 200 }, 200, 300); // null (경계 공유 → 이후 프레임 소속)
+ * clipRangeTotextFrame(null, 0, 10);                        // null
  * ```
  */
-export function clipRangeToFrame(
+export function clipRangeTotextFrame(
   coverage: { start: number; end: number } | null,
   start: number,
   end: number,
@@ -102,7 +102,7 @@ export function clipRangeToFrame(
  * 문단 로컬 px로 산출한다.
  *
  * 엔진 `getSelectionRects(startLocal, endLocal)`(지면 절대 mm)을
- * `paragraph.engine.data.parentAbsRect` 원점 차감 + ppm 곱셈으로 문단
+ * `textFrame.engine.data.parentAbsRect` 원점 차감 + ppm 곱셈으로 문단
  * 로컬 px로 변환한다 — mapper `_getTextRangeFromEngine` 공식 재사용
  * (scale 나눗셈 불필요: ppm은 transform scale 밖에서 측정된 값).
  * `contentFrom`은 engine 게터에서 직접 읽는다 (절대 → 로컬 변환).
@@ -110,25 +110,25 @@ export function clipRangeToFrame(
  * DOM span 직독 금지 계약: rect는 오직 엔진 단일 경로(`getSelectionRects`)
  * 에서 산출된다 (RULES §1.10 mask rect 계약).
  *
- * @param paragraph - mask를 그릴 프레임 문단 DOM 요소 (engine·_findPageElement 접근용)
+ * @param textFrame - mask를 그릴 프레임 문단 DOM 요소 (engine·_findPageElement 접근용)
  * @param startAbs - story 절대 시작 오프셋 (포함)
  * @param endAbs - story 절대 끝 오프셋 (제외)
  * @returns 문단 로컬 px rect 배열. 엔진 부재/빈 교차면 빈 배열.
  * @throws 없음
  */
 export function computeThreadSelectionMaskRects(
-  paragraph: HTMLElement & { engine?: ParagraphEngine },
+  textFrame: HTMLElement & { engine?: TextFrameEngine },
   startAbs: number,
   endAbs: number,
 ): { top: number; left: number; width: number; height: number }[] {
-  const engine = paragraph.engine;
+  const engine = textFrame.engine;
   if (!engine || startAbs >= endAbs) return [];
   const contentFrom = engine.contentFrom;
   const mmRects: MmRect[] = engine.getSelectionRects(startAbs - contentFrom, endAbs - contentFrom);
   if (mmRects.length === 0) return [];
 
   const parentAbsRect = engine.data?.parentAbsRect;
-  const ppm = resolveParagraphPpm(paragraph);
+  const ppm = resolveTextFramePpm(textFrame);
   const absLeft = parentAbsRect?.absLeft ?? 0;
   const absTop = parentAbsRect?.absTop ?? 0;
   return mmRects.map(r => ({
@@ -143,7 +143,7 @@ export function computeThreadSelectionMaskRects(
  * 체인 프레임 히트테스트 — 클라이언트 좌표를 story 절대 평문 오프셋으로
  * 매핑한다.
  *
- * 체인 각 프레임에 대해 1) paragraph rect 게이트(브라우저 환경에서만
+ * 체인 각 프레임에 대해 1) textFrame rect 게이트(브라우저 환경에서만
  * 가능 — getBoundingClientRect), 2) mapper `_getOffsetFromPointEngine`
  * 동일 변환 공식(`(clientX - paraRect.left) / (scale * ppm) + absLeft`
  * → `engine.getOffsetFromPoint` → `+contentFrom`), 3) coverage 클램프를
@@ -159,34 +159,34 @@ export function computeThreadSelectionMaskRects(
  * @returns 히트 결과 또는 null (스레드 미발견/어떤 프레임도 히트하지 않음)
  * @throws 없음
  */
-export function mapPointToThreadFrames(
+export function mapPointToThreadtextFrames(
   engine: DocumentEngine | undefined,
   threadId: string,
   pageEl: Element,
   clientX: number,
   clientY: number,
   scale: number,
-): ThreadFrameHit | null {
+): ThreadtextFrameHit | null {
   if (!engine) return null;
-  const thread = (engine.data.threads ?? []).find(t => t.id === threadId);
+  const thread = (engine.data.stories ?? []).find(t => t.id === threadId);
   if (!thread) return null;
 
   const effectiveScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
-  for (const paragraphId of thread.paragraphIds ?? []) {
-    const paragraph = pageEl.querySelector(`#${CSS.escape(paragraphId)}`);
-    if (!(paragraph instanceof HTMLElement) || !paragraph.isConnected) continue;
-    const paraEngine = (paragraph as { engine?: ParagraphEngine }).engine;
-    if (!paraEngine || !paraEngine.isThreadFrame) continue;
+  for (const textFrameId of thread.textFrameIds ?? []) {
+    const textFrame = pageEl.querySelector(`#${CSS.escape(textFrameId)}`);
+    if (!(textFrame instanceof HTMLElement) || !textFrame.isConnected) continue;
+    const paraEngine = (textFrame as { engine?: TextFrameEngine }).engine;
+    if (!paraEngine || !paraEngine.isThreadtextFrame) continue;
 
-    // paragraph rect 게이트 — rect 밖 좌표는 getOffsetFromPoint의 nearest
+    // textFrame rect 게이트 — rect 밖 좌표는 getOffsetFromPoint의 nearest
     // 폴백이 다른 프레임 구간을 오지게 하므로 먼저 걸러낸다.
-    const paraRect = paragraph.getBoundingClientRect();
+    const paraRect = textFrame.getBoundingClientRect();
     if (clientX < paraRect.left || clientX >= paraRect.right
       || clientY < paraRect.top || clientY >= paraRect.bottom) {
       continue;
     }
 
-    const ppm = resolveParagraphPpm(paragraph);
+    const ppm = resolveTextFramePpm(textFrame);
     const parentAbsRect = paraEngine.data?.parentAbsRect;
     const xMm = (clientX - paraRect.left) / (effectiveScale * ppm) + (parentAbsRect?.absLeft ?? 0);
     const yMm = (clientY - paraRect.top) / (effectiveScale * ppm) + (parentAbsRect?.absTop ?? 0);
@@ -194,10 +194,10 @@ export function mapPointToThreadFrames(
     if (!hit) continue;
     const contentFrom = paraEngine.contentFrom;
     const storyOffset = hit.textOffset + contentFrom;
-    const coverage = _frameCoverage(paraEngine);
-    const clipped = clipRangeToFrame(coverage, storyOffset, storyOffset + 1);
+    const coverage = _textFrameCoverage(paraEngine);
+    const clipped = clipRangeTotextFrame(coverage, storyOffset, storyOffset + 1);
     const clamped = clipped ? clipped.start : (coverage ? Math.max(coverage.start, Math.min(storyOffset, coverage.end)) : storyOffset);
-    return { textOffset: clamped, paragraphId };
+    return { textOffset: clamped, textFrameId };
   }
   return null;
 }
@@ -206,7 +206,7 @@ export function mapPointToThreadFrames(
  * 프레임 엔진의 visible 커버리지를 산출한다 — introspect 단일 소스 위임.
  *
  * 커버리지 **단일 소스는 introspect 모듈의
- * `threadFrameCoverageFromEngine`**이다 (감사 REF-1 — 동일 공식 저수준
+ * `threadtextFrameCoverageFromEngine`**이다 (감사 REF-1 — 동일 공식 저수준
  * 복제 제거). 이 헬퍼는 히트테스트 루프에서 엔진을 이미 손에 든 경로에
  * id 역직렬화(querySelector + findEngineById) 없이 단일 소스에 도달하는
  * 이름 바인딩일 뿐이다.
@@ -215,8 +215,8 @@ export function mapPointToThreadFrames(
  * @returns 커버리지 `{ start, end }`. 비스레드/빈 구간이면 null.
  * @throws 없음
  */
-function _frameCoverage(paraEngine: ParagraphEngine): { start: number; end: number } | null {
-  return threadFrameCoverageFromEngine(paraEngine);
+function _textFrameCoverage(paraEngine: TextFrameEngine): { start: number; end: number } | null {
+  return threadtextFrameCoverageFromEngine(paraEngine);
 }
 
 /**
@@ -227,7 +227,7 @@ function _frameCoverage(paraEngine: ParagraphEngine): { start: number; end: numb
  * 끝 이후)은 체인 첫 커버리지 시작 또는 마지막 커버리지 끝으로 끌여당겨진다.
  * 커버리지가 하나라도 겹치면(경계 공유 오프셋 포함) 원값을 유지한다 —
  * 확장 착지점은 커버리지 내부 어디든 유효하며 소유 프레임 판정은
- * `transferSelectionToOwningThreadFrame`이 방향으로 소유한다.
+ * `transferSelectionToOwningThreadtextFrame`이 방향으로 소유한다.
  *
  * @param coverages - 체인 프레임 커버리지 배열 (스토리 순서, null 요소 허용)
  * @param offset - 클램프할 story 절대 평문 오프셋

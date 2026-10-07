@@ -170,7 +170,7 @@ FontLoader.resetLoader();
 
 | 메서드 | 시그니처 | 설명 |
 |--------|----------|------|
-| `init(fonts?)` | `(fonts?: Font[]) => Promise<FontFace[]>` | 폰트를 로드하고 브라우저에 등록한다. `fonts`를 직접 주입하면 외부 데이터 주입 경로를 사용하고, 생략하면 `_loadServer()`로 데이터를 가져온다. **이미 초기화된 상태에서 동일한 폰트 데이터로 재호출하면 스킵하고 기존 `_fontFaces`를 그대로 반환한다.** 동일성 판단은 `_computeFontsSignature()`로 생성한 signature 문자열 비교를 통해 수행한다. `fonts` 파라미터 없이 호출한 경우에는 signature 비교가 불가능하므로 항상 재로드한다. **폰트 메트릭 파싱**: `init()` 완료 후 `base64Data`가 있는 폰트를 파싱하여 캐싱한다. `ParagraphEngine._charWidthMm`이 사용한다. |
+| `init(fonts?)` | `(fonts?: Font[]) => Promise<FontFace[]>` | 폰트를 로드하고 브라우저에 등록한다. `fonts`를 직접 주입하면 외부 데이터 주입 경로를 사용하고, 생략하면 `_loadServer()`로 데이터를 가져온다. **이미 초기화된 상태에서 동일한 폰트 데이터로 재호출하면 스킵하고 기존 `_fontFaces`를 그대로 반환한다.** 동일성 판단은 `_computeFontsSignature()`로 생성한 signature 문자열 비교를 통해 수행한다. `fonts` 파라미터 없이 호출한 경우에는 signature 비교가 불가능하므로 항상 재로드한다. **폰트 메트릭 파싱**: `init()` 완료 후 `base64Data`가 있는 폰트를 파싱하여 캐싱한다. `TextFrameEngine._charWidthMm`이 사용한다. |
 | `getFontFamily(fontName?)` | `(fontName?: string) => string` | 폰트 패밀리명을 반환한다. 등록된 `Font` 중 `family`가 `fontName`과 일치하는 폰트를 찾아 해당 `FontFace.family`를 반환한다. 일치하는 폰트가 없으면 등록된 첫 번째 폰트의 `FontFace.family`로 폴백된다. |
 
 #### 게터
@@ -198,11 +198,11 @@ FontLoader.resetLoader();
 
 > **파싱된 메트릭이 텍스트 레이아웃 중 어떻게 캐싱/재사용되는지는 `docs/PERFORMANCE.md`를 참조.**
 
-`FontLoader`는 opentype.js를 필수 의존성으로 사용한다. `ParagraphEngine._charWidthMm`이 폰트 메트릭 테이블에서 직접 advance width를 읽어 환경에 무관한 측정 결과를 보장한다.
+`FontLoader`는 opentype.js를 필수 의존성으로 사용한다. `TextFrameEngine._charWidthMm`이 폰트 메트릭 테이블에서 직접 advance width를 읽어 환경에 무관한 측정 결과를 보장한다.
 
 - **정적 import**: `opentype.js`는 번들에 포함되어 항상 사용 가능하다. IIFE 빌드에 포함되며, React ESM 빌드에도 포함된다.
 - **파싱**: `_parseFonts()`가 `base64Data`가 있는 폰트를 `opentype.parse()`로 파싱하여 `Map<family, ParsedFont>`에 캐싱한다. `ttfFilename` 경로의 폰트도 fetch 후 파싱한다.
-- **조회**: `getParsedFont(fontName?)`이 파싱된 폰트 객체를 반환한다. 파싱 실패/해당 폰트 누락 시 `null`을 반환하며, 호출자(`ParagraphEngine._charWidthMmFromFont`)는 `minWidthMm` 바닥값으로 폴백한다. (외부 API가 아닌 내부용 메서드)
+- **조회**: `getParsedFont(fontName?)`이 파싱된 폰트 객체를 반환한다. 파싱 실패/해당 폰트 누락 시 `null`을 반환하며, 호출자(`TextFrameEngine._charWidthMmFromFont`)는 `minWidthMm` 바닥값으로 폴백한다. (외부 API가 아닌 내부용 메서드)
 - **패키지 의존**: `opentype.js`는 `peerDependencies`로 선언되어 있다. 사용처 프로젝트에서 반드시 설치해야 한다.
 
 ---
@@ -216,9 +216,9 @@ FontLoader.resetLoader();
 - **기본 로드**: `color.json` (또는 커스텀 로더)에서 `CMYKColorSet`을 가져와 내부에 보관한다.
 - **외부 데이터 주입**: `init(colorSet)`으로 외부에서 주입한 `CMYKColorSet`을 직접 사용한다.
 
-스타일 필드(`TextStyle.color`, `TextInlineStyle.color`, `BoxData.backgroundColor`, `BoxData.borderColor`)에서 지정하는 색상값은 `ColorRegistry.getCSSColor()`를 통해 `#RRGGBB` hex 문자열로 변환된다. 여기서 `{name}`은 `CMYKColorSet`에 등록된 키(색상 이름)이어야 한다. 등록되지 않은 이름이나 CSS 색상 문자열(`#000`, `rgb(...)`)을 넣으면 기본 색상 hex로 폴백되어 의도한 색상이 나오지 않는다. 예: `backgroundColor: "red"` → `#FF0000`로 렌더링.
+스타일 필드(`TextStyle.color`, `TextInlineStyle.color`, `FrameData.backgroundColor`, `FrameData.borderColor`)에서 지정하는 색상값은 `ColorRegistry.getCSSColor()`를 통해 `#RRGGBB` hex 문자열로 변환된다. 여기서 `{name}`은 `CMYKColorSet`에 등록된 키(색상 이름)이어야 한다. 등록되지 않은 이름이나 CSS 색상 문자열(`#000`, `rgb(...)`)을 넣으면 기본 색상 hex로 폴백되어 의도한 색상이 나오지 않는다. 예: `backgroundColor: "red"` → `#FF0000`로 렌더링.
 
-배경색 투명도는 `BoxData.backgroundOpacity`(0~1)로 지정하며, `ColorRegistry.getOpacityHex(opacity)`가 2자리 hex alpha(`00`~`FF`)로 변환한다. `getCSSColor()` 반환값 뒤에 결합하여 `#RRGGBBAA` 8자리 hex로 적용한다.
+배경색 투명도는 `FrameData.backgroundOpacity`(0~1)로 지정하며, `ColorRegistry.getOpacityHex(opacity)`가 2자리 hex alpha(`00`~`FF`)로 변환한다. `getCSSColor()` 반환값 뒤에 결합하여 `#RRGGBBAA` 8자리 hex로 적용한다.
 
 ### 3.2 `CMYKColorSet` 및 관련 타입
 
@@ -244,7 +244,7 @@ type ColorMap = {
 };
 ```
 
-- `CMYKColorSet`의 키는 색상 이름(예: `"red"`, `"blue"`)이다. 이 키가 스타일 필드(`TextStyle.color`, `BoxData.backgroundColor` 등)의 색상값으로 사용된다.
+- `CMYKColorSet`의 키는 색상 이름(예: `"red"`, `"blue"`)이다. 이 키가 스타일 필드(`TextStyle.color`, `FrameData.backgroundColor` 등)의 색상값으로 사용된다.
 - `CMYKColor`의 각 값은 0-255 범위이다.
 - `RGBColor`의 각 값은 0-255 범위이다.
 

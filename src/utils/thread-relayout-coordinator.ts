@@ -2,7 +2,7 @@
  * 스레드 체인 재배치 오케스트레이션 공용 유틸 (C-1 통합).
  *
  * `LayoutDocumentElement`와 `LayoutPageElement`(독립 루트 폴백)가 각각 복사해
- * 유지하던 `_flushThreadRelayout`/`_syncThreadFramesToDom`의 본체 로직을
+ * 유지하던 `_flushThreadRelayout`/`_syncThreadtextFramesToDom`의 본체 로직을
  * 단일 소스로 통합한다. 요소는 엔진 소스와 EditManager만 주입하고,
  * 재진입 차단·microtask 예약·affected 프레임 산출·writeback·DOM 동기화의
  * 의사결정은 이 유틸이 소유한다 (감사 C-1 — 양쪽 사본의 발산 원인 제거).
@@ -17,17 +17,17 @@
  */
 
 import type { DocumentEngine } from "@/engine";
-import { ParagraphEngine as PEClass } from "@/engine";
-import type { LayoutParagraphElement } from "@/components";
+import { TextFrameEngine as PEClass } from "@/engine";
+import type { LayoutTextFrameElement } from "@/components";
 
 /** flush 실행 컨텍스트 — 요소별로 달라지는 2개 소스만 주입한다. */
-export interface ThreadRelayoutContext {
+export interface StoryRelayoutContext {
   /** 스레드 소유 엔진 (document 엔진 또는 독립 루트의 위임 엔진) */
   engine: DocumentEngine | undefined;
   /** 포커스 문단 id getter (pinned 전달용). 없으면 undefined */
-  focusedParagraphId: string | undefined;
+  focusedTextFrameId: string | undefined;
   /** 문서/페이지 요소 스코프의 전체 문단 순회 */
-  queryParagraphs(): Iterable<LayoutParagraphElement>;
+  queryTextFrames(): Iterable<LayoutTextFrameElement>;
 }
 
 /** flush 종료 시 영향 프레임 dirty 소진 검사를 수행할지 (기본 false). */
@@ -46,56 +46,56 @@ export const THREAD_RELAYOUT_ASSERT = (() => {
  * 1. story writeback + 체인 재배치 — `engine.relayoutThreads(sources, pinned)`
  * 2. 스레드 프레임 DOM model 동기화 (Map 조회 — O(P) 1회 구축)
  * 3. 실제 배치된 프레임 중 소스를 제외한 DOM 재렌더 (소스는 편집 파이프라인이
- *    렌더). `laidOutFrameIds`가 없는 결과(전체 스킵 등)가 하나라도 있으면
+ *    렌더). `laidOuttextFrameIds`가 없는 결과(전체 스킵 등)가 하나라도 있으면
  *    기존 동작(영향 프레임 전체)으로 폴백한다.
  *
  * @param ctx - 엔진·포커스 소스
  * @param sources - 편집이 발생한 프레임 id 집합
  */
-export function flushThreadRelayout(ctx: ThreadRelayoutContext, sources: Set<string>): void {
+export function flushThreadRelayout(ctx: StoryRelayoutContext, sources: Set<string>): void {
   const engine = ctx.engine;
-  const threads = engine?.data.threads;
-  if (!engine || !threads || threads.length === 0) return;
+  const stories = engine?.data.stories;
+  if (!engine || !stories || stories.length === 0) return;
 
-  const affectedFrames = new Set<string>();
-  for (const thread of threads) {
-    const frameIds = thread.paragraphIds ?? [];
-    if (!frameIds.some(id => sources.has(id))) continue;
-    for (const id of frameIds) affectedFrames.add(id);
+  const affectedtextFrames = new Set<string>();
+  for (const thread of stories) {
+    const textFrameIds = thread.textFrameIds ?? [];
+    if (!textFrameIds.some(id => sources.has(id))) continue;
+    for (const id of textFrameIds) affectedtextFrames.add(id);
   }
-  if (affectedFrames.size === 0) return;
+  if (affectedtextFrames.size === 0) return;
 
-  const focusedId = ctx.focusedParagraphId;
+  const focusedId = ctx.focusedTextFrameId;
   const pinned = focusedId !== undefined && focusedId !== ''
     ? new Set<string>([focusedId])
     : undefined;
   const results = engine.relayoutThreads(sources, pinned);
-  syncThreadFramesToDom(ctx);
+  syncThreadtextFramesToDom(ctx);
 
-  const correctedFrames = new Set<string>();
-  const preservedFrames = new Set<string>();
+  const correctedtextFrames = new Set<string>();
+  const preservedtextFrames = new Set<string>();
   let laidOut: Set<string> | null = new Set<string>();
   for (const result of results) {
-    for (const id of result.correctedFrames ?? []) correctedFrames.add(id);
-    for (const id of result.preservedFrameIds ?? []) preservedFrames.add(id);
-    if (result.laidOutFrameIds === undefined) {
+    for (const id of result.correctedtextFrames ?? []) correctedtextFrames.add(id);
+    for (const id of result.preservedtextFrameIds ?? []) preservedtextFrames.add(id);
+    if (result.laidOuttextFrameIds === undefined) {
       laidOut = null;
     } else if (laidOut !== null) {
-      for (const id of result.laidOutFrameIds) laidOut.add(id);
+      for (const id of result.laidOuttextFrameIds) laidOut.add(id);
     }
   }
   // 하류 증분 (§3.4): 시프트 보존 프레임은 배치 출력이 불변이다 — contentFrom
   // bookkeeping만 갱신됐고 columnContents/drawList가 동일하므로 DOM 재렌더
-  // (render + canvas repaint, flush 비용의 지배부)를 생략한다. laidOutFrameIds
+  // (render + canvas repaint, flush 비용의 지배부)를 생략한다. laidOuttextFrameIds
   // 미제공 폴백(전체 재렌더)에서도 보존 증명은 그와 무관하게 유효하므로
   // 동일하게 제외한다. 소스(편집) 프레임은 편집 파이프라인이 이미 렌더했다.
   const renderSet: Iterable<string> = laidOut !== null
-    ? [...laidOut].filter(id => !preservedFrames.has(id))
-    : [...affectedFrames].filter(id => !preservedFrames.has(id));
-  const domById = buildDomParagraphMap(ctx);
-  for (const frameId of renderSet) {
-    if (sources.has(frameId) && !correctedFrames.has(frameId)) continue;
-    const domPe = domById.get(frameId);
+    ? [...laidOut].filter(id => !preservedtextFrames.has(id))
+    : [...affectedtextFrames].filter(id => !preservedtextFrames.has(id));
+  const domById = buildDomTextFrameMap(ctx);
+  for (const textFrameId of renderSet) {
+    if (sources.has(textFrameId) && !correctedtextFrames.has(textFrameId)) continue;
+    const domPe = domById.get(textFrameId);
     if (domPe) {
       domPe.render();
     }
@@ -104,12 +104,12 @@ export function flushThreadRelayout(ctx: ThreadRelayoutContext, sources: Set<str
   // dirty 소진 assert — debug 게이트 (B-1b: 프로덕션 키 입력 경로의 트리
   // 순회 제거). 온 상태에서만 findEnginesByIds(전체 트리 순회)를 수행한다.
   if (THREAD_RELAYOUT_ASSERT) {
-    const pendingLookup = engine.findEnginesByIds(affectedFrames);
-    for (const frameId of affectedFrames) {
-      const pe = pendingLookup.get(frameId);
+    const pendingLookup = engine.findEnginesByIds(affectedtextFrames);
+    for (const textFrameId of affectedtextFrames) {
+      const pe = pendingLookup.get(textFrameId);
       if (pe instanceof PEClass && pe.hasPendingChanges) {
         console.error(
-          `[layout-element] thread relayout incomplete: frame ${frameId} still has pending changes after flush`,
+          `[layout-element] thread relayout incomplete: frame ${textFrameId} still has pending changes after flush`,
         );
       }
     }
@@ -122,28 +122,28 @@ export function flushThreadRelayout(ctx: ThreadRelayoutContext, sources: Set<str
  *
  * @param ctx - 스레드 소유 엔진이 있는 컨텍스트
  */
-export function syncThreadFramesToDom(ctx: ThreadRelayoutContext): void {
+export function syncThreadtextFramesToDom(ctx: StoryRelayoutContext): void {
   const engine = ctx.engine;
-  const threads = engine?.data.threads;
-  if (!engine || !threads || threads.length === 0) return;
+  const stories = engine?.data.stories;
+  if (!engine || !stories || stories.length === 0) return;
 
-  const frameIds = new Set<string>();
-  for (const thread of threads) {
-    for (const frameId of thread.paragraphIds ?? []) {
-      if (frameId) frameIds.add(frameId);
+  const textFrameIds = new Set<string>();
+  for (const thread of stories) {
+    for (const textFrameId of thread.textFrameIds ?? []) {
+      if (textFrameId) textFrameIds.add(textFrameId);
     }
   }
-  const engineLookup = engine.findEnginesByIds(frameIds);
+  const engineLookup = engine.findEnginesByIds(textFrameIds);
 
-  const domById = buildDomParagraphMap(ctx);
+  const domById = buildDomTextFrameMap(ctx);
   const synced = new Set<string>();
-  for (const thread of threads) {
-    for (const frameId of thread.paragraphIds ?? []) {
-      if (synced.has(frameId)) continue;
-      synced.add(frameId);
-      const enginePe = engineLookup.get(frameId);
-      if (!(enginePe instanceof PEClass) || !enginePe.isThreadFrame) continue;
-      const domPe = domById.get(frameId);
+  for (const thread of stories) {
+    for (const textFrameId of thread.textFrameIds ?? []) {
+      if (synced.has(textFrameId)) continue;
+      synced.add(textFrameId);
+      const enginePe = engineLookup.get(textFrameId);
+      if (!(enginePe instanceof PEClass) || !enginePe.isThreadtextFrame) continue;
+      const domPe = domById.get(textFrameId);
       if (domPe) {
         domPe.syncThreadEngine(enginePe);
       }
@@ -162,21 +162,21 @@ export function syncThreadFramesToDom(ctx: ThreadRelayoutContext): void {
  * @param ctx - 스레드 소유 엔진이 있는 컨텍스트
  * @returns 미적용 스레드 프레임이 있으면 true
  */
-export function hasUnsyncedThreadFrames(ctx: ThreadRelayoutContext): boolean {
+export function hasUnsyncedThreadtextFrames(ctx: StoryRelayoutContext): boolean {
   const engine = ctx.engine;
-  const threads = engine?.data.threads;
-  if (!engine || !threads || threads.length === 0) return false;
-  const frameIds = new Set<string>();
-  for (const thread of threads) {
-    for (const frameId of thread.paragraphIds ?? []) {
-      if (frameId) frameIds.add(frameId);
+  const stories = engine?.data.stories;
+  if (!engine || !stories || stories.length === 0) return false;
+  const textFrameIds = new Set<string>();
+  for (const thread of stories) {
+    for (const textFrameId of thread.textFrameIds ?? []) {
+      if (textFrameId) textFrameIds.add(textFrameId);
     }
   }
-  if (frameIds.size === 0) return false;
-  const engineLookup = engine.findEnginesByIds(frameIds);
-  for (const frameId of frameIds) {
-    const enginePe = engineLookup.get(frameId);
-    if (enginePe instanceof PEClass && !enginePe.isThreadFrame) {
+  if (textFrameIds.size === 0) return false;
+  const engineLookup = engine.findEnginesByIds(textFrameIds);
+  for (const textFrameId of textFrameIds) {
+    const enginePe = engineLookup.get(textFrameId);
+    if (enginePe instanceof PEClass && !enginePe.isThreadtextFrame) {
       return true;
     }
   }
@@ -191,9 +191,9 @@ export function hasUnsyncedThreadFrames(ctx: ThreadRelayoutContext): boolean {
  * @param ctx - 문단 스코프 (document 또는 page 요소)
  * @returns id → 문단 요소 맵
  */
-function buildDomParagraphMap(ctx: ThreadRelayoutContext): Map<string, LayoutParagraphElement> {
-  const map = new Map<string, LayoutParagraphElement>();
-  for (const p of ctx.queryParagraphs()) {
+function buildDomTextFrameMap(ctx: StoryRelayoutContext): Map<string, LayoutTextFrameElement> {
+  const map = new Map<string, LayoutTextFrameElement>();
+  for (const p of ctx.queryTextFrames()) {
     if (p.id) map.set(p.id, p);
   }
   return map;

@@ -1,5 +1,5 @@
 import { PARKED_PAGE_ATTR } from "@/constants";
-import type { LayoutBoxElement } from "../components/layout/box.element";
+import type { LayoutFrameElement } from "../components/layout/frame.element";
 import type { LayoutPageElement } from "../components/layout/page.element";
 import type { LayoutDocumentElement } from "../components/layout/document.element";
 
@@ -7,21 +7,21 @@ import type { LayoutDocumentElement } from "../components/layout/document.elemen
  * 마운트 루트 계약 (페이지 요소 또는 문서 요소).
  *
  * 두 요소는 `parkPage`/`unparkPage`/`parkedPageIds`를 동일 시그니처로
- * 제공한다 (단위만 다름: 페이지는 박스, 문서는 페이지).
+ * 제공한다 (단위만 다름: 페이지는 프레임, 문서는 페이지).
  */
 export type PageMountRoot =
   | LayoutPageElement
   | LayoutDocumentElement;
 
-/** 마운트 추적 단위 노드명. 페이지 루트면 박스, 문서 루트면 페이지. */
-const PAGE_UNIT_TAGS = new Set(['X-LAYOUT-BOX', 'X-LAYOUT-PAGE']);
+/** 마운트 추적 단위 노드명. 페이지 루트면 프레임, 문서 루트면 페이지. */
+const PAGE_UNIT_TAGS = new Set(['X-LAYOUT-FRAME', 'X-LAYOUT-PAGE']);
 
 /**
  * `PageMountManager` 생성 옵션.
  */
 export interface PageMountManagerOptions {
   /**
-   * 가상화를 적용할 루트 요소. 페이지 요소면 최상위 `x-layout-box`가,
+   * 가상화를 적용할 루트 요소. 페이지 요소면 최상위 `x-layout-frame`가,
    * 문서 요소면 `x-layout-page`가 마운트 단위이다.
    */
   page: PageMountRoot;
@@ -45,7 +45,7 @@ export interface PageMountManagerOptions {
   /**
    * 페이지 마운트 후 호출된다 (비동기 페인트 확정 후가 아니라 교체 직후).
    */
-  onMount?: (id: string, element: LayoutBoxElement | LayoutPageElement) => void;
+  onMount?: (id: string, element: LayoutFrameElement | LayoutPageElement) => void;
   /**
    * 페이지 언마운트(보관) 직후 호출된다.
    */
@@ -55,7 +55,7 @@ export interface PageMountManagerOptions {
 /**
  * DOM 가상화 마운트 매니저.
  *
- * 문서의 최상위 박스(페이지)를 `IntersectionObserver`로 감시하고, 윈도우
+ * 문서의 최상위 프레임(페이지)를 `IntersectionObserver`로 감시하고, 윈도우
  * 밖 페이지는 `LayoutPageElement.parkPage()`로 DOM에서 분리(플레이스홀더로
  * 교체)하고 윈도우 안 페이지는 `unparkPage()`로 복원한다. 분리된 페이지의
  * 엔진은 유지되므로 재마운트는 캐시 히트로 동작한다.
@@ -67,7 +67,7 @@ export interface PageMountManagerOptions {
  *   히스테리시스 밴드(`rootMargin`, root 좌표계라 스케일 무관)가 있어 IO 배치마다
  *   직접 적용해도 DOM surgery가 반복되지 않는다 (rAF 등 프레임 생산 의존
  *   매커니즘은 정적 페이지에서 starve되므로 사용하지 않는다).
- * - 마운트 단위는 최상위 박스 서브트리 전체이다. 부모-자식 connectedCallback
+ * - 마운트 단위는 최상위 프레임 서브트리 전체이다. 부모-자식 connectedCallback
  *   순서가 DOM 삽입 순서를 따르므로 서브트리 통째 재삽입만 안전하다.
  * - 플레이스홀더 footprint는 fractional 레이아웃 px(`getBoundingClientRect /
  *   scale`)로 지정한다. 정수 반올림(`offsetWidth`)은 이웃을 경계 너머로 밀어
@@ -83,8 +83,8 @@ export interface PageMountManagerOptions {
  * manager.attach();
  * editManager.addEventListener('focusChange', (e) => {
  *   // e.controller? — 포커스된 문단의 페이지를 pin
- *   const para = editManager.focusedParagraph;
- *   const pageId = para?.closest('x-layout-box')?.id;
+ *   const para = editManager.focusedTextFrame;
+ *   const pageId = para?.closest('x-layout-frame')?.id;
  *   ...
  * });
  * ```
@@ -94,7 +94,7 @@ export class PageMountManager {
   private readonly _root: Element | null;
   private readonly _window: number;
   private readonly _scale: () => number;
-  private readonly _onMount?: (id: string, element: LayoutBoxElement | LayoutPageElement) => void;
+  private readonly _onMount?: (id: string, element: LayoutFrameElement | LayoutPageElement) => void;
   private readonly _onUnmount?: (id: string) => void;
 
   private _observer: IntersectionObserver | null = null;
@@ -227,7 +227,7 @@ export class PageMountManager {
 
   /**
    * @param id - 추적할 페이지 id
-   * @param node - 박스 요소 또는 플레이스홀더
+   * @param node - 프레임 요소 또는 플레이스홀더
    */
   private _track(id: string, node: Element): void {
     this._order.push(id);
@@ -315,22 +315,22 @@ export class PageMountManager {
   private _unmount(id: string): void {
     const node = this._nodes.get(id);
     if (!node || !PAGE_UNIT_TAGS.has(node.nodeName)) return;
-    const box = node as unknown as LayoutBoxElement;
+    const frame = node as unknown as LayoutFrameElement;
     // 분리 전 footprint 측정 — 연결 상태에서만 유효하므로 park보다 먼저 수행한다.
     // offsetWidth/Height는 정수 반올림이라 이웃 페이지를 fractional 경계 너머로
     // 밀어 flapping을 유발할 수 있으므로, fractional인 getBoundingClientRect를
     // scale로 나눈 레이아웃 px를 사용한다.
     const scale = this._scale() || 1;
-    const rect = box.getBoundingClientRect();
+    const rect = frame.getBoundingClientRect();
     const width = rect.width / scale;
     const height = rect.height / scale;
-    const computed = getComputedStyle(box);
+    const computed = getComputedStyle(frame);
     const isAbsolute = computed.position === 'absolute';
     const left = computed.left;
     const top = computed.top;
     const placeholder = this._page.parkPage(id);
     if (!placeholder) return;
-    // static 흐름 유지: offset 치수로 고정. absolute 박스는 계산 위치를 복사한다
+    // static 흐름 유지: offset 치수로 고정. absolute 프레임는 계산 위치를 복사한다
     // (px 단위 — transform scale과 무관한 레이아웃 좌표계).
     placeholder.style.width = `${width}px`;
     placeholder.style.height = `${height}px`;

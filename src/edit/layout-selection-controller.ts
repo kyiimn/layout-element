@@ -1,7 +1,7 @@
-import { LayoutBoxElement } from "@/components/layout/box.element";
+import { LayoutFrameElement } from "@/components/layout/frame.element";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutImageElement } from "@/components/layout/image.element";
-import { LayoutParagraphElement } from "@/components/layout/paragraph.element";
+import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
 import { Z_INDEX_MARQUEE_RECT } from "@/constants";
@@ -26,15 +26,15 @@ interface MarqueeState {
   lastY: number;
   /** rAF ID. 중복 스케줄링 방지. */
   rafId: number | null;
-  /** 드래그 중 하이라이트된 박스 목록 (DOM 속성만 조작, EditManager state 미반영). */
-  highlightedBoxes: Set<LayoutBoxElement>;
+  /** 드래그 중 하이라이트된 프레임 목록 (DOM 속성만 조작, EditManager state 미반영). */
+  highlightedFramees: Set<LayoutFrameElement>;
 }
 
 /**
  * 레이아웃 선택 컨트롤러.
  *
  * 인쇄 모드와 인서트 모드를 제외하면 항상 활성화되어
- * 클릭으로 box를 선택할 수 있다.
+ * 클릭으로 frame를 선택할 수 있다.
  *
  * `LayoutEditController`가 드래그 이동/리사이즈를 담당한다면,
  * 이 컨트롤러는 모드와 무관하게 **선택만** 처리한다.
@@ -43,9 +43,9 @@ interface MarqueeState {
  * ## 아키텍처
  *
  * - **이벤트 위임**: `click`을 capture phase로 문서 요소(`LayoutPageElement`)에 등록한다.
- *   `composedPath()`를 통해 shadow DOM 내부의 box까지 추적할 수 있다.
+ *   `composedPath()`를 통해 shadow DOM 내부의 frame까지 추적할 수 있다.
  * - **선택 전용**: 드래그/리사이즈 상태를 관리하지 않고 오직 선택만 처리한다.
- * - **필터링**: `EditManager.isBoxSelectable()`로 선택 가능 여부를 판별한다.
+ * - **필터링**: `EditManager.isFrameSelectable()`로 선택 가능 여부를 판별한다.
  *   lock, root, role, id 필터를 적용하되 `layoutEditMode` 여부는 확인하지 않는다.
  */
 export class LayoutSelectionController {
@@ -58,7 +58,7 @@ export class LayoutSelectionController {
 
   /** 마키 선택 상태. null이면 마키 진행 중 아님. */
   private _marquee: MarqueeState | null = null;
-  /** 마키 시작 시 mousedown이 빈 영역(box가 아닌 곳)에서 발생했는지. */
+  /** 마키 시작 시 mousedown이 빈 영역(frame가 아닌 곳)에서 발생했는지. */
   private _marqueePending = false;
   /** 마키 시작 시점의 Ctrl/Meta 키 상태 (기존 선택에 추가 여부 결정). */
   private _marqueeAdditive = false;
@@ -77,7 +77,7 @@ export class LayoutSelectionController {
    * 컨트롤러를 활성화하여 문서 레벨 click 이벤트 리스너를 등록한다.
    *
    * `click`과 `mousedown`을 capture phase(`true`)로 등록하여
-   * box의 shadow DOM 내부에서 발생한 이벤트도 먼저 가로챌 수 있도록 한다.
+   * frame의 shadow DOM 내부에서 발생한 이벤트도 먼저 가로챌 수 있도록 한다.
    * 이미 활성화된 경우(`_attached === true`) 중복 등록을 방지한다.
    */
   attach(): void {
@@ -114,8 +114,8 @@ export class LayoutSelectionController {
   /**
    * 마키 선택을 시작할지 결정하기 위해 pointerdown을 감지한다.
    *
-   * 삽입 모드, 텍스트 편집 모드, 편집 가능 box에서는 마키를 시작하지 않는다.
-   * 문서 내부의 빈 영역(box가 아닌 곳)에서 pointerdown이 발생하면 마키 후보로 기록한다.
+   * 삽입 모드, 텍스트 편집 모드, 편집 가능 frame에서는 마키를 시작하지 않는다.
+   * 문서 내부의 빈 영역(frame가 아닌 곳)에서 pointerdown이 발생하면 마키 후보로 기록한다.
    * window 레벨에 pointermove/up을 capture phase로 등록하여 빠른 드래그에도 이벤트를 보장한다.
    *
    * @param event - pointerdown 포인터 이벤트
@@ -125,7 +125,7 @@ export class LayoutSelectionController {
     if (manager.insertMode) return;
     if (manager.placeGunActive) return;
     if (manager.spacePressed) return;
-    if (manager.textEditMode && manager.focusedParagraph) return;
+    if (manager.textEditMode && manager.focusedTextFrame) return;
     if (event.button !== 0) return;
 
     // 텍스트 편집 모드 진입은 mousedown에서 수행한다 — 인터랙션 레이어 계약
@@ -133,12 +133,12 @@ export class LayoutSelectionController {
     // 이벤트 생성 자체를 억제하므로(실측: md+mu만 관찰, click 미생성),
     // click 의존 진입(§2.2.1)은 사멸한다. 컨트롤러가 있는 문단은 컨트롤러의
     // mousedown 핸들러가 focus를 수유하므로 여기서는 컨트롤러 부재 문단만
-    // 진입 처리한다(editableText=false → focusParagraph가 활성화).
-    if (manager.textEditMode && !manager.focusedParagraph) {
-      const paragraph = this._findParagraphFromEvent(event);
-      if (paragraph && manager.isParagraphEditable(paragraph)) {
-        if (!paragraph.editController) {
-          manager.focusParagraph(paragraph);
+    // 진입 처리한다(editableText=false → focusTextFrame가 활성화).
+    if (manager.textEditMode && !manager.focusedTextFrame) {
+      const textFrame = this._findTextFrameFromEvent(event);
+      if (textFrame && manager.isTextFrameEditable(textFrame)) {
+        if (!textFrame.editController) {
+          manager.focusTextFrame(textFrame);
           const controller = manager.focusedController;
           if (controller) {
             const offset = controller.getOffsetFromPoint(event.clientX, event.clientY);
@@ -167,14 +167,14 @@ export class LayoutSelectionController {
       // mousedown·focus 진입이 사멸한다 (실측: index.html 셀 내부 문단 클릭,
       // 레이어 ON/OFF 양쪽에서 재현). 셀 블록 선택·레이블 드래그는 텍스트
       // 편집 모드 해제 시에만 동작한다.
-      // 주의: _findParagraphFromEvent는 selectable box 검사로 셀 내부 문단을
+      // 주의: _findTextFrameFromEvent는 selectable frame 검사로 셀 내부 문단을
       // 놓칠 수 있어 composedPath에서 직접 탐색한다.
       if (manager.textEditMode) {
-        const tdPara = path.find((el): el is LayoutParagraphElement => {
-          if (el instanceof LayoutParagraphElement) return true;
-          return el instanceof Element && el.localName === 'x-layout-paragraph';
+        const tdPara = path.find((el): el is LayoutTextFrameElement => {
+          if (el instanceof LayoutTextFrameElement) return true;
+          return el instanceof Element && el.localName === 'x-layout-text-frame';
         });
-        if (tdPara && manager.isParagraphEditable(tdPara)) return;
+        if (tdPara && manager.isTextFrameEditable(tdPara)) return;
       }
       const kc = tableEl.keyboardController;
 
@@ -198,13 +198,13 @@ export class LayoutSelectionController {
             }
           }
           // reparent 모드에서는 cell drag를 시작하지 않는다.
-          // LayoutEditController._onMouseDown이 TD 내부 box의 reparent drag를
+          // LayoutEditController._onMouseDown이 TD 내부 frame의 reparent drag를
           // 처리하도록 이벤트 전파를 막지 않고 return한다.
           if (manager.layoutEditType === 'reparent') {
-            const box = tdElForDrag.items[0];
-            if (box) {
+            const frame = tdElForDrag.items[0];
+            if (frame) {
               manager._setMultiSelect(event.ctrlKey || event.metaKey);
-              manager.selectLayout(box);
+              manager.selectLayout(frame);
               manager._setMultiSelect(false);
             } else {
               manager._setMultiSelect(event.ctrlKey || event.metaKey);
@@ -215,9 +215,9 @@ export class LayoutSelectionController {
             manager._suppressLayoutClick();
             return;
           }
-          const box = tdElForDrag.items[0];
+          const frame = tdElForDrag.items[0];
           const isMultiSelect = event.ctrlKey || event.metaKey;
-          if (box) {
+          if (frame) {
             if (isMultiSelect) {
               const tdsToRemove = manager.selectedLayouts.filter(
                 (el) => el instanceof LayoutTableCellElement,
@@ -229,7 +229,7 @@ export class LayoutSelectionController {
               }
             }
             manager._setMultiSelect(isMultiSelect);
-            manager.selectLayout(box);
+            manager.selectLayout(frame);
             manager._setMultiSelect(false);
           } else {
             if (isMultiSelect) {
@@ -281,8 +281,8 @@ export class LayoutSelectionController {
       }
     }
 
-    const box = this._findSelectableBoxFromEvent(event);
-    if (box) return;
+    const frame = this._findSelectableFrameFromEvent(event);
+    if (frame) return;
 
     if (tableEl && !clearedTable) return;
 
@@ -302,7 +302,7 @@ export class LayoutSelectionController {
       lastX: event.clientX,
       lastY: event.clientY,
       rafId: null,
-      highlightedBoxes: new Set(),
+      highlightedFramees: new Set(),
     };
 
     window.addEventListener('pointermove', this._onMarqueeMouseMove, true);
@@ -396,7 +396,7 @@ export class LayoutSelectionController {
    * 마키 진행 중 pointermove 이벤트 핸들러.
    *
    * 3px 임계값을 넘으면 마키 사각형을 생성하고 표시한다.
-   * 이후 rAF로 스로틀링하여 마키 사각형 갱신과 교차 박스 선택을 처리한다.
+   * 이후 rAF로 스로틀링하여 마키 사각형 갱신과 교차 프레임 선택을 처리한다.
    *
    * @param event - pointermove 포인터 이벤트
    */
@@ -420,7 +420,7 @@ export class LayoutSelectionController {
       if (!marquee || !marquee.rectEl) return;
       marquee.rafId = null;
       this._updateMarqueeRect(marquee.rectEl, marquee.startX, marquee.startY, marquee.lastX, marquee.lastY);
-      this._highlightIntersectingBoxes(marquee, this._marqueeAdditive);
+      this._highlightIntersectingFramees(marquee, this._marqueeAdditive);
     });
   };
 
@@ -428,7 +428,7 @@ export class LayoutSelectionController {
    * 마키 종료 pointerup 이벤트 핸들러.
    *
    * 마키가 활성화되지 않았으면(단순 클릭) 빈 영역 클릭으로 처리한다.
-   * 활성화되었으면 최종 교차 박스를 선택하고 마키를 정리한다.
+   * 활성화되었으면 최종 교차 프레임를 선택하고 마키를 정리한다.
    */
   private _onMarqueeMouseUp = (_event: PointerEvent): void => {
     this._removeMarqueeListeners();
@@ -446,12 +446,12 @@ export class LayoutSelectionController {
     if (!marquee.active) {
       this._removeMarqueeRect(marquee);
       this._manager.clearLayoutSelection(false);
-      this._manager.blurParagraph();
+      this._manager.blurTextFrame();
       this._marqueePending = false;
       return;
     }
 
-    this._selectIntersectingBoxes(marquee, this._marqueeAdditive);
+    this._selectIntersectingFramees(marquee, this._marqueeAdditive);
     this._removeMarqueeRect(marquee);
     // _marqueePending은 후속 click 이벤트를 _onClick에서 무시하기 위해 true로 유지.
     // _onClick이 호출되면 _marqueePending을 false로 소비한다.
@@ -528,105 +528,105 @@ export class LayoutSelectionController {
   }
 
   /**
-   * 마키 영역과 교차하는 선택 가능한 box를 찾는다.
+   * 마키 영역과 교차하는 선택 가능한 frame를 찾는다.
    *
    * @param marqueeRect - 마키 사각형의 화면 좌표
-   * @returns 교차하는 선택 가능 박스 목록
+   * @returns 교차하는 선택 가능 프레임 목록
    */
-  private _findIntersectingBoxes(marqueeRect: DOMRect): LayoutBoxElement[] {
+  private _findIntersectingFramees(marqueeRect: DOMRect): LayoutFrameElement[] {
     if (marqueeRect.width === 0 || marqueeRect.height === 0) return [];
     const manager = this._manager;
     const pageEl = manager.pageEl;
-    const candidates: LayoutBoxElement[] = [];
-    const allBoxes = pageEl.querySelectorAll('x-layout-box');
-    for (const box of allBoxes) {
-      if (!(box instanceof LayoutBoxElement)) continue;
-      if (!manager.isBoxSelectable(box)) continue;
-      // 회전 박스 v1 가드 (BOX_ROTATION.md §6.2): 마키 선택 대상에서 제외 —
-      // 마키는 viewport rect 축정렬 교차만 판정하므로 회전 박스의 선택이
+    const candidates: LayoutFrameElement[] = [];
+    const allFramees = pageEl.querySelectorAll('x-layout-frame');
+    for (const frame of allFramees) {
+      if (!(frame instanceof LayoutFrameElement)) continue;
+      if (!manager.isFrameSelectable(frame)) continue;
+      // 회전 프레임 v1 가드 (FRAME_ROTATION.md §6.2): 마키 선택 대상에서 제외 —
+      // 마키는 viewport rect 축정렬 교차만 판정하므로 회전 프레임의 선택이
       // 레이아웃 조작(reparent 등)로 이어지면 좌표계 불일치가 발생한다.
-      if (box.rotation !== undefined) continue;
-      const boxRect = box.getBoundingClientRect();
-      if (boxRect.width === 0 || boxRect.height === 0) continue;
+      if (frame.rotation !== undefined) continue;
+      const frameRect = frame.getBoundingClientRect();
+      if (frameRect.width === 0 || frameRect.height === 0) continue;
       const intersects =
-        marqueeRect.left < boxRect.right &&
-        marqueeRect.right > boxRect.left &&
-        marqueeRect.top < boxRect.bottom &&
-        marqueeRect.bottom > boxRect.top;
-      if (intersects) candidates.push(box);
+        marqueeRect.left < frameRect.right &&
+        marqueeRect.right > frameRect.left &&
+        marqueeRect.top < frameRect.bottom &&
+        marqueeRect.bottom > frameRect.top;
+      if (intersects) candidates.push(frame);
     }
     return candidates;
   }
 
   /**
-   * 마키 영역과 교차하는 박스에 `selected` 속성을 직접 부여하여 실시간 하이라이트한다.
+   * 마키 영역과 교차하는 프레임에 `selected` 속성을 직접 부여하여 실시간 하이라이트한다.
    *
    * EditManager의 선택 state(`_selectedLayouts`)는 건드리지 않고 DOM 속성만 조작한다.
-   * 이전 하이라이트에서 벗어난 박스는 `selected`를 제거하고, 새로 진입한 박스는 추가한다.
-   * Ctrl/Cmd(additive) 모드에서는 마키 시작 시점의 기존 선택 박스를 유지한다.
+   * 이전 하이라이트에서 벗어난 프레임는 `selected`를 제거하고, 새로 진입한 프레임는 추가한다.
+   * Ctrl/Cmd(additive) 모드에서는 마키 시작 시점의 기존 선택 프레임를 유지한다.
    *
    * @param marquee - 마키 상태
    * @param additive - true면 기존 선택 유지 위에 하이라이트, false면 마키 영역만 하이라이트
    */
-  private _highlightIntersectingBoxes(marquee: MarqueeState, additive: boolean): void {
+  private _highlightIntersectingFramees(marquee: MarqueeState, additive: boolean): void {
     const rectEl = marquee.rectEl;
     if (!rectEl) return;
     const marqueeRect = rectEl.getBoundingClientRect();
-    const candidates = this._findIntersectingBoxes(marqueeRect);
+    const candidates = this._findIntersectingFramees(marqueeRect);
     const candidateSet = new Set(candidates);
 
     const manager = this._manager;
     const existing = additive ? new Set(manager.selectedLayouts) : null;
 
-    const desired = new Set<LayoutBoxElement>();
-    for (const box of candidateSet) {
-      if (existing && existing.has(box)) continue;
-      desired.add(box);
+    const desired = new Set<LayoutFrameElement>();
+    for (const frame of candidateSet) {
+      if (existing && existing.has(frame)) continue;
+      desired.add(frame);
     }
 
-    const prev = marquee.highlightedBoxes;
-    for (const box of prev) {
-      if (!desired.has(box)) {
-        box.removeAttribute('selected');
+    const prev = marquee.highlightedFramees;
+    for (const frame of prev) {
+      if (!desired.has(frame)) {
+        frame.removeAttribute('selected');
       }
     }
-    for (const box of desired) {
-      box.setAttribute('selected', '');
+    for (const frame of desired) {
+      frame.setAttribute('selected', '');
     }
-    marquee.highlightedBoxes = desired;
+    marquee.highlightedFramees = desired;
   }
 
   /**
-   * 마키 영역과 교차하는 선택 가능한 box를 찾아 선택한다.
+   * 마키 영역과 교차하는 선택 가능한 frame를 찾아 선택한다.
    *
    * @param marquee - 마키 상태
    * @param additive - true면 기존 선택에 추가, false면 기존 선택 해제 후 새로 선택
    */
-  private _selectIntersectingBoxes(marquee: MarqueeState, additive: boolean): void {
+  private _selectIntersectingFramees(marquee: MarqueeState, additive: boolean): void {
     const rectEl = marquee.rectEl;
     if (!rectEl) return;
     const marqueeRect = rectEl.getBoundingClientRect();
-    const candidates = this._findIntersectingBoxes(marqueeRect);
+    const candidates = this._findIntersectingFramees(marqueeRect);
 
     const manager = this._manager;
-    for (const box of marquee.highlightedBoxes) {
-      box.removeAttribute('selected');
+    for (const frame of marquee.highlightedFramees) {
+      frame.removeAttribute('selected');
     }
-    marquee.highlightedBoxes.clear();
+    marquee.highlightedFramees.clear();
 
     if (!additive) {
       manager.clearLayoutSelection(false);
       if (candidates.length === 0) return;
       manager._setMultiSelect(true);
-      for (const box of candidates) manager.selectLayout(box);
+      for (const frame of candidates) manager.selectLayout(frame);
       manager._setMultiSelect(false);
       return;
     }
 
     manager._setMultiSelect(true);
-    for (const box of candidates) {
-      if (!manager.selectedLayouts.includes(box)) {
-        manager.selectLayout(box);
+    for (const frame of candidates) {
+      if (!manager.selectedLayouts.includes(frame)) {
+        manager.selectLayout(frame);
       }
     }
     manager._setMultiSelect(false);
@@ -640,8 +640,8 @@ export class LayoutSelectionController {
       if (this._marquee.rafId !== null) {
         cancelAnimationFrame(this._marquee.rafId);
       }
-      for (const box of this._marquee.highlightedBoxes) {
-        box.removeAttribute('selected');
+      for (const frame of this._marquee.highlightedFramees) {
+        frame.removeAttribute('selected');
       }
       this._removeMarqueeRect(this._marquee);
       this._marquee = null;
@@ -653,33 +653,33 @@ export class LayoutSelectionController {
   // ─── Event Detection Helpers ──────────────────────────────────
 
   /**
-   * 이벤트 경로에서 선택 가능한 가장 안쪽 box를 찾는다.
+   * 이벤트 경로에서 선택 가능한 가장 안쪽 frame를 찾는다.
    *
-   * `composedPath()`를 순회하며 `LayoutBoxElement` 인스턴스 중
-   * `EditManager.isBoxSelectable()`을 통과하는 첫 번째 요소를 반환한다.
-   * shadow DOM 내부의 box도 `composedPath()`를 통해 추적할 수 있다.
+   * `composedPath()`를 순회하며 `LayoutFrameElement` 인스턴스 중
+   * `EditManager.isFrameSelectable()`을 통과하는 첫 번째 요소를 반환한다.
+   * shadow DOM 내부의 frame도 `composedPath()`를 통해 추적할 수 있다.
    *
    * @param event - 마우스 이벤트
-   * @returns 선택 가능한 box 요소. 없으면 `null`
+   * @returns 선택 가능한 frame 요소. 없으면 `null`
    */
-  private _findSelectableBoxFromEvent(event: MouseEvent): LayoutBoxElement | LayoutTableCellElement | null {
+  private _findSelectableFrameFromEvent(event: MouseEvent): LayoutFrameElement | LayoutTableCellElement | null {
     const path = event.composedPath();
     for (const el of path) {
       if (el instanceof LayoutTableCellElement) {
         const manager = this._manager;
-        if (!manager.isBoxSelectable(el)) continue;
-        const box = el.items[0];
-        if (box && manager.isBoxSelectable(box)) {
-          return box;
+        if (!manager.isFrameSelectable(el)) continue;
+        const frame = el.items[0];
+        if (frame && manager.isFrameSelectable(frame)) {
+          return frame;
         }
-        if (!box) {
+        if (!frame) {
           return el;
         }
         continue;
       }
-      if (el instanceof LayoutBoxElement) {
+      if (el instanceof LayoutFrameElement) {
         const manager = this._manager;
-        if (manager.isBoxSelectable(el)) {
+        if (manager.isFrameSelectable(el)) {
           return el;
         }
       }
@@ -688,46 +688,46 @@ export class LayoutSelectionController {
   }
 
   /**
-   * 이벤트가 box의 자손(후손) box에서 발생했는지 판별한다.
+   * 이벤트가 frame의 자손(후손) frame에서 발생했는지 판별한다.
    *
-   * 중첩된 box 구조에서 자식 box를 클릭할 때 부모 box까지 함께 선택되는 것을
+   * 중첩된 frame 구조에서 자식 frame를 클릭할 때 부모 frame까지 함께 선택되는 것을
    * 방지하기 위해 사용된다.
    *
    * @param event - 마우스 이벤트
-   * @param box - 기준이 되는 box 요소
-   * @returns 자손 box에서 발생한 이벤트이면 `true`
+   * @param frame - 기준이 되는 frame 요소
+   * @returns 자손 frame에서 발생한 이벤트이면 `true`
    */
-  private _isEventFromDescendantLayout(event: MouseEvent, box: LayoutBoxElement | LayoutTableCellElement): boolean {
+  private _isEventFromDescendantLayout(event: MouseEvent, frame: LayoutFrameElement | LayoutTableCellElement): boolean {
     const path = event.composedPath();
     const manager = this._manager;
     for (const el of path) {
-      if (el === box) return false;
-      if (el instanceof LayoutBoxElement && manager.isBoxSelectable(el)) return true;
+      if (el === frame) return false;
+      if (el instanceof LayoutFrameElement && manager.isFrameSelectable(el)) return true;
     }
     return false;
   }
 
   /**
-   * 이벤트 경로에서 가장 안쪽의 `LayoutParagraphElement`를 찾는다.
+   * 이벤트 경로에서 가장 안쪽의 `LayoutTextFrameElement`를 찾는다.
    *
-   * `composedPath()`를 순회하며 `LayoutParagraphElement` 인스턴스 중
-   * 부모 box가 `EditManager.isBoxSelectable()`을 통과하는 첫 번째 요소를 반환한다.
-   * 부모 box가 선택 가능하지 않으면(예: lock) 더 이상 탐색하지 않고 `null`을 반환한다.
-   * shadow DOM 내부의 paragraph도 `composedPath()`를 통해 추적할 수 있다.
+   * `composedPath()`를 순회하며 `LayoutTextFrameElement` 인스턴스 중
+   * 부모 frame가 `EditManager.isFrameSelectable()`을 통과하는 첫 번째 요소를 반환한다.
+   * 부모 frame가 선택 가능하지 않으면(예: lock) 더 이상 탐색하지 않고 `null`을 반환한다.
+   * shadow DOM 내부의 textFrame도 `composedPath()`를 통해 추적할 수 있다.
    *
    * @param event - 마우스 이벤트
-   * @returns 선택 가능한 부모 box를 가진 paragraph 요소. 없으면 `null`
+   * @returns 선택 가능한 부모 frame를 가진 textFrame 요소. 없으면 `null`
    */
-  private _findParagraphFromEvent(event: MouseEvent): LayoutParagraphElement | null {
+  private _findTextFrameFromEvent(event: MouseEvent): LayoutTextFrameElement | null {
     const path = event.composedPath();
     const manager = this._manager;
     for (const el of path) {
-      if (el instanceof LayoutParagraphElement) {
-        const parentBox = el.parentElement;
-        if (parentBox instanceof LayoutBoxElement && manager.isBoxSelectable(parentBox)) {
+      if (el instanceof LayoutTextFrameElement) {
+        const parentFrame = el.parentElement;
+        if (parentFrame instanceof LayoutFrameElement && manager.isFrameSelectable(parentFrame)) {
           return el;
         }
-        // 부모 box가 선택 불가능하면 더 이상 위로 탐색하지 않는다.
+        // 부모 frame가 선택 불가능하면 더 이상 위로 탐색하지 않는다.
         return null;
       }
     }
@@ -757,8 +757,8 @@ export class LayoutSelectionController {
   /**
    * 클릭 이벤트 핸들러.
    *
-   * 선택 가능한 box에서 발생한 클릭을 처리하여 선택한다.
-   * 삽입 모드이면 무시하고, 자손 box에서 발생한 이벤트도 무시한다.
+   * 선택 가능한 frame에서 발생한 클릭을 처리하여 선택한다.
+   * 삽입 모드이면 무시하고, 자손 frame에서 발생한 이벤트도 무시한다.
    *
    * @param event - 클릭 마우스 이벤트
    */
@@ -782,38 +782,38 @@ export class LayoutSelectionController {
       }
     }
 
-    const box = this._findSelectableBoxFromEvent(event);
+    const frame = this._findSelectableFrameFromEvent(event);
 
-    if (!box) {
+    if (!frame) {
       const isInsideDocument = event.composedPath().some(
         (el) => el instanceof LayoutPageElement
       );
       if (isInsideDocument) {
         manager.clearLayoutSelection(false);
-        manager.blurParagraph();
+        manager.blurTextFrame();
       }
       return;
     }
 
-    if (manager.layoutEditMode && manager.isBoxEditable(box)) return;
+    if (manager.layoutEditMode && manager.isFrameEditable(frame)) return;
 
-    if (box.hasAttribute('text-focused')) return;
+    if (frame.hasAttribute('text-focused')) return;
 
-    // 텍스트 편집 모드: 미포커스 paragraph box를 단일 클릭하면 즉시 포커스가
+    // 텍스트 편집 모드: 미포커스 textFrame frame를 단일 클릭하면 즉시 포커스가
     // 이동하고 클릭 위치에 커서가 설정된다 (더블클릭 진입 불필요).
-    // 클릭 지점 아래 paragraph를 찾아 편집 가능하면 텍스트 편집으로 전환하고,
-    // 없으면 기존 box 선택 경로를 유지한다.
+    // 클릭 지점 아래 textFrame를 찾아 편집 가능하면 텍스트 편집으로 전환하고,
+    // 없으면 기존 frame 선택 경로를 유지한다.
     if (manager.textEditMode) {
-      const paragraph = this._findParagraphFromEvent(event);
-      if (paragraph && manager.isParagraphEditable(paragraph)) {
+      const textFrame = this._findTextFrameFromEvent(event);
+      if (textFrame && manager.isTextFrameEditable(textFrame)) {
         // 편집 컨트롤러가 존재하는 문단의 클릭은 컨트롤러가 소유한다
         // (_onMouseDown/_onClick — 커서 이동·드래그, 자체 핸들러가 focus를
-        // 수유한다). 진입 경로의 focusParagraph 재호출은 컨트롤러 인덱스
+        // 수유한다). 진입 경로의 focusTextFrame 재호출은 컨트롤러 인덱스
         // 불일치 시 destroy/재생성으로 편집 세션 focus를 파괴한다 (실측:
         // 미포커스 문단 빠른 dblclick에서 focused 소실).
-        if (paragraph.editController) return;
+        if (textFrame.editController) return;
         event.stopPropagation();
-        manager.focusParagraph(paragraph);
+        manager.focusTextFrame(textFrame);
         const controller = manager.focusedController;
         if (controller) {
           const offset = controller.getOffsetFromPoint(event.clientX, event.clientY);
@@ -823,26 +823,26 @@ export class LayoutSelectionController {
         }
         return;
       }
-      // 편집 불가 paragraph/paragraph 없는 box 클릭은 기존 선택 경로로 진행한다.
+      // 편집 불가 textFrame/textFrame 없는 frame 클릭은 기존 선택 경로로 진행한다.
     }
 
     // stopPropagation()이 textarea blur 전파를 차단하므로, _focusedController가
-    // 갱신되지 않는다. 클릭한 box가 포커스된 paragraph의 부모가 아니면 명시적으로 blur.
-    const focusedParagraph = manager.focusedParagraph;
-    if (focusedParagraph) {
-      const focusedParentBox = focusedParagraph.parentElement;
-      if (focusedParentBox instanceof LayoutBoxElement && focusedParentBox !== box) {
-        manager.blurParagraph();
+    // 갱신되지 않는다. 클릭한 frame가 포커스된 textFrame의 부모가 아니면 명시적으로 blur.
+    const focusedTextFrame = manager.focusedTextFrame;
+    if (focusedTextFrame) {
+      const focusedParentFrame = focusedTextFrame.parentElement;
+      if (focusedParentFrame instanceof LayoutFrameElement && focusedParentFrame !== frame) {
+        manager.blurTextFrame();
       }
     }
 
     event.stopPropagation();
-    if (this._isEventFromDescendantLayout(event, box)) return;
+    if (this._isEventFromDescendantLayout(event, frame)) return;
 
-    box.removeAttribute('hovered');
+    frame.removeAttribute('hovered');
 
     manager._setMultiSelect(event.ctrlKey || event.metaKey);
-    manager.selectLayout(box);
+    manager.selectLayout(frame);
     manager._setMultiSelect(false);
   }
 
@@ -851,12 +851,12 @@ export class LayoutSelectionController {
   /**
    * 더블클릭 이벤트 핸들러.
    *
-   * 이미지 위에서 더블클릭 시 이미지 편집 모드로, paragraph 위에서 더블클릭 시
+   * 이미지 위에서 더블클릭 시 이미지 편집 모드로, textFrame 위에서 더블클릭 시
    * 텍스트 편집 모드로 전환한다. 일반(읽기) 모드와 레이아웃 편집 모드 모두에서
-   * 진입 가능하다. 삽입 모드이거나 편집 가능하지 않은 요소(lock된 box 내부 등)에서는
+   * 진입 가능하다. 삽입 모드이거나 편집 가능하지 않은 요소(lock된 frame 내부 등)에서는
    * 무시한다.
    *
-   * 레이아웃 편집 모드에서 이미지/paragraph 더블클릭 시 `layoutEditMode`는 자동으로
+   * 레이아웃 편집 모드에서 이미지/textFrame 더블클릭 시 `layoutEditMode`는 자동으로
    * 해제된다 (모드 상호 배타). 이미지 편집 모드의 ESC 종료 시 레이아웃 편집 모드로
    * 복귀한다 (`fromLayoutEditMode` 옵션).
    *
@@ -864,10 +864,10 @@ export class LayoutSelectionController {
    * 1. 삽입 모드(`insertMode`)이면 무시한다.
    * 2. `composedPath()`에서 `LayoutImageElement`를 찾으면 이미지 편집 모드로
    *    전환한다 (`EditManager.focusImage`).
-   * 3. `composedPath()`에서 `LayoutParagraphElement`를 찾으면 텍스트 편집 모드로
+   * 3. `composedPath()`에서 `LayoutTextFrameElement`를 찾으면 텍스트 편집 모드로
    *    전환한다. `EditManager.textEditMode = true`가 다른 모드를 모두 끄고
-   *    문서 전체의 paragraph 편집 가능 여부를 갱신한다.
-   * 4. `EditManager.focusParagraph(paragraph)`로 해당 paragraph에 포커스를 준다.
+   *    문서 전체의 textFrame 편집 가능 여부를 갱신한다.
+   * 4. `EditManager.focusTextFrame(textFrame)`로 해당 textFrame에 포커스를 준다.
    *    이 호출은 `editableText = true` 설정과 `TextEditController` 생성을
    *    내부적으로 수행한다.
    * 5. 더블클릭한 위치의 소스 오프셋을 구하여 커서를 해당 위치로 이동한다.
@@ -888,21 +888,21 @@ export class LayoutSelectionController {
       return;
     }
 
-    const paragraph = this._findParagraphFromEvent(event);
-    if (!paragraph) return;
+    const textFrame = this._findTextFrameFromEvent(event);
+    if (!textFrame) return;
 
     // 편집 컨트롤러가 존재하는 문단의 dblclick은 컨트롤러가 소유한다
     // (`TextEditController._onDoubleClick` — 워드 선택, 미포커스라도 자체
     // 핸들러가 focus를 수유한다). capture에서 stopPropagation하면 워드 선택이
     // 사멸한다 (실측: 미포커스 문단 빠른 dblclick에서 워드 선택 미발화).
     // LSC 진입 경로는 컨트롤러가 없는 문단(editableText=false)만 수행한다.
-    if (paragraph.editController) return;
+    if (textFrame.editController) return;
 
     event.stopPropagation();
     event.preventDefault();
 
     manager.textEditMode = true;
-    manager.focusParagraph(paragraph);
+    manager.focusTextFrame(textFrame);
 
     const controller = manager.focusedController;
     if (controller) {
@@ -922,22 +922,22 @@ export class LayoutSelectionController {
    * `contextMenu` 이벤트를 `EditManager`를 통해 디스패치한다.
    *
    * 선택 룰:
-   * 1. 이미 선택된 box에서 우클릭 → 기존 selection 유지 (멀티 선택 포함)
-   * 2. 선택되지 않은 box 우클릭 → 기존 selection 해제 후 해당 box만 선택
+   * 1. 이미 선택된 frame에서 우클릭 → 기존 selection 유지 (멀티 선택 포함)
+   * 2. 선택되지 않은 frame 우클릭 → 기존 selection 해제 후 해당 frame만 선택
    * 3. 빈 공간 우클릭 → selection 해제, element는 `null`
-   * 4. document 영역에서 우클릭 (box 외부) → element는 document, selection은 빈 상태
+   * 4. document 영역에서 우클릭 (frame 외부) → element는 document, selection은 빈 상태
    *
    * @param event - 컨텍스트 메뉴 마우스 이벤트
    */
   private _onContextMenu = (event: MouseEvent): void => {
     const manager = this._manager;
 
-    const box = this._findSelectableBoxFromEvent(event);
+    const frame = this._findSelectableFrameFromEvent(event);
 
-    if (box) {
-      const isSelected = manager.selectedLayouts.includes(box);
+    if (frame) {
+      const isSelected = manager.selectedLayouts.includes(frame);
       if (!isSelected) {
-        manager.selectLayoutExclusive(box);
+        manager.selectLayoutExclusive(frame);
       }
     } else {
       const isInsideDocument = event.composedPath().some(
@@ -954,7 +954,7 @@ export class LayoutSelectionController {
       (el) => el instanceof LayoutPageElement
     ) as LayoutPageElement | undefined;
 
-    const element = box ?? docElement ?? null;
+    const element = frame ?? docElement ?? null;
 
     manager._dispatchContextMenu({
       element,

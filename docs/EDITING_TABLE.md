@@ -2,7 +2,7 @@
 
 
 
-> 작성 기준: `src/components/layout/table.element.ts`, `src/components/layout/tr.element.ts`, `src/components/layout/td.element.ts`, `src/edit/table-keyboard-controller.ts`, `src/edit/table-structure-editor.ts`, `src/edit/layout-selection-controller.ts`, `src/edit/layout-edit-controller.ts`, `src/components/layout/box.element.ts`, `src/components/layout/page.element.ts`, `src/engine/table-grid-resolver.ts`, `src/engine/border-store.ts`, `src/types/layout/table.type.ts`, `src/types/edit/table-selection.type.ts`, `src/constants/defaults.ts`
+> 작성 기준: `src/components/layout/table.element.ts`, `src/components/layout/tr.element.ts`, `src/components/layout/td.element.ts`, `src/edit/table-keyboard-controller.ts`, `src/edit/table-structure-editor.ts`, `src/edit/layout-selection-controller.ts`, `src/edit/layout-edit-controller.ts`, `src/components/layout/frame.element.ts`, `src/components/layout/page.element.ts`, `src/engine/table-grid-resolver.ts`, `src/engine/border-store.ts`, `src/types/layout/table.type.ts`, `src/types/edit/table-selection.type.ts`, `src/constants/defaults.ts`
 >
 > 본 문서는 `layout-element` 라이브러리의 표(table) 요소 렌더링, 셀 블록 선택, 마우스 리사이즈, 키보드 단축키, 구조 편집(병합/삽입/삭제), 이벤트 충돌 처리, 구현 제약사항을 상세히 기술한다.
 >
@@ -17,17 +17,17 @@
 
 표(table)는 신문 레이아웃에서 데이터를 행렬 형태로 배치하는 요소이다. CSS grid로는 처리할 수 없는 mm 단위 정밀 좌표, colspan/rowspan 병합, 테이블 면(face) 기반 보더 관리, 후처리(post-processing) 데이터 export를 지원한다.
 
-표는 독립된 레이아웃 요소가 아니라 `<x-layout-box>`의 content type이다. box가 표의 위치/크기/배경/외곽 테두리를 정의하고, `<x-layout-table>`은 box 내부 영역을 행×열 그리드로 분할하여 셀을 배치한다.
+표는 독립된 레이아웃 요소가 아니라 `<x-layout-frame>`의 content type이다. frame가 표의 위치/크기/배경/외곽 테두리를 정의하고, `<x-layout-table>`은 frame 내부 영역을 행×열 그리드로 분할하여 셀을 배치한다.
 
 ### 1.1 요소 계층
 
 ```
-<x-layout-box contentType="table">
+<x-layout-frame contentType="table">
     <x-layout-table>               ← 그리드 컨테이너, border 면 렌더링, resize handle, selection overlay
     <x-layout-tr>                ← 행. height(mm)
       <x-layout-td>              ← 셀. colspan/rowspan, padding, 배경색, 대각선 (border는 부모 테이블이 관리)
-        <x-layout-box>           ← 셀 내용 컨테이너 (static box, cell 크기에 자동 맞춤)
-          <x-layout-paragraph>   ← 단락 (텍스트)
+        <x-layout-frame>           ← 셀 내용 컨테이너 (static frame, cell 크기에 자동 맞춤)
+          <x-layout-text-frame>   ← 단락 (텍스트)
           <x-layout-image>       ← 이미지
           <x-layout-table>       ← 중첩 표 (재귀 가능)
 ```
@@ -35,18 +35,18 @@
 ### 1.2 렌더링 파이프라인
 
 ```
-box.layout() → table.layout() → _layoutStructure() (GridResolution 갱신)
+frame.layout() → table.layout() → _layoutStructure() (GridResolution 갱신)
                              → _applyStyle() (:host CSS)
                              → _renderBorder() (테이블 면 기반 보더 레이어)
                              → _renderResizeHandles() (편집 모드에서만)
                              → _renderSelectionOverlay() (selection 있을 때)
-                             → _propagateInheritStyle() → tr.layout() → td.layout() → box.layout()
-box.render() → table.render() → tr.render() → td.render() → box.render()
+                             → _propagateInheritStyle() → tr.layout() → td.layout() → frame.layout()
+frame.render() → table.render() → tr.render() → td.render() → frame.render()
 ```
 
-`table.layout()`은 자식 TR의 `layout()`을 순차 호출하고, 각 TR은 TD의 `layout()`을, 각 TD는 내부 box의 `layout()`을 호출한다. `layout()` 완료 후 `render()`가 비동기로 실행된다.
+`table.layout()`은 자식 TR의 `layout()`을 순차 호출하고, 각 TR은 TD의 `layout()`을, 각 TD는 내부 frame의 `layout()`을 호출한다. `layout()` 완료 후 `render()`가 비동기로 실행된다.
 
-**스타일 상속**: 부모 box의 `_propagateInheritStyle()`은 `items` getter를 순회하며 자식에게 `inheritStyle`을 전달한다. `items` getter는 `x-layout-table`을 포함하므로, table → tr → td → 셀 내부 box로 상속 체인이 완전히 연결된다. `LayoutTableElement`는 `zIndex` getter(0 반환)를 가지며, box의 `render()` 정렬에서 `NaN`이 발생하지 않는다.
+**스타일 상속**: 부모 frame의 `_propagateInheritStyle()`은 `items` getter를 순회하며 자식에게 `inheritStyle`을 전달한다. `items` getter는 `x-layout-table`을 포함하므로, table → tr → td → 셀 내부 frame로 상속 체인이 완전히 연결된다. `LayoutTableElement`는 `zIndex` getter(0 반환)를 가지며, frame의 `render()` 정렬에서 `NaN`이 발생하지 않는다.
 
 ---
 
@@ -86,7 +86,7 @@ type TableRowData = {
 type BorderFace = {
   width: number;        // mm. 0 = 그리지 않음
   color: string;       // ColorRegistry CMYK 색상 이름
-  style: BoxBorderStyle; // 'solid' | 'dotted' | 'dashed'
+  style: FrameBorderStyle; // 'solid' | 'dotted' | 'dashed'
 };
 ```
 
@@ -151,7 +151,7 @@ type TableCellData = {
   paddingRight?: number;        // mm
   paddingBottom?: number;        // mm
   paddingLeft?: number;         // mm
-  children: BoxData[];          // 반드시 box로 감싸야 함
+  children: FrameData[];          // 반드시 frame로 감싸야 함
 };
 ```
 
@@ -194,7 +194,7 @@ type TableCellData = {
 - `trEl.height = resolvedRowHeights[r]` — 이후 `layout()` 호출 시 리사이즈된 행 높이를 입력으로 사용
 - `this._colWidths = [...resolvedColWidths]` — `undefined`/`number` 단일값일 때만 산출된 배열로 확정. `number[]`는 사용자 지정값이므로 보존
 
-이로 인해 삽입 시점의 임시값(`tr.height = 5`, `colWidths = undefined`)이 첫 layout에서 실제 mm값으로 고정되며, 부모 box 리사이즈 시 재정규화만 일어나고 값이 틀어지지 않는다. **리사이즈 핸들 드래그 중에는 write-back하지 않는다**(`_resizeState` 활성 시 skip) — 핸들러가 직접 `_colWidths`/`trEl.height`를 관리하므로.
+이로 인해 삽입 시점의 임시값(`tr.height = 5`, `colWidths = undefined`)이 첫 layout에서 실제 mm값으로 고정되며, 부모 frame 리사이즈 시 재정규화만 일어나고 값이 틀어지지 않는다. **리사이즈 핸들 드래그 중에는 write-back하지 않는다**(`_resizeState` 활성 시 skip) — 핸들러가 직접 `_colWidths`/`trEl.height`를 관리하므로.
 
 ### 3.2 normalizeWidths
 
@@ -246,20 +246,20 @@ F5 키는 다음 순서로 모드를 전환한다:
 
 | 현재 상태        | F5 결과  | 설명                                    |
 | ---------------- | -------- | --------------------------------------- |
-| 선택 없음        | `single` | 현재 셀 단일 선택, paragraph blur       |
+| 선택 없음        | `single` | 현재 셀 단일 선택, textFrame blur       |
 | `single`         | `range`  | range 모드 진입 (anchor = focus = 현재) |
 | `range`          | `all`    | 전체 셀 선택                            |
 | `all`            | `single` | 다시 현재 셀 단일 선택                  |
 
 **현재 셀 결정** (`_getCurrentCellCoord`):
 1. 이미 selection이 있으면 `selection.focus` 반환
-2. `EditManager.focusedParagraph`가 TD 내부 단락이면 해당 셀 좌표 반환
-3. `EditManager.selectedLayouts`에서 TD 내부 box를 찾으면 해당 셀 좌표 반환
+2. `EditManager.focusedTextFrame`가 TD 내부 단락이면 해당 셀 좌표 반환
+3. `EditManager.selectedLayouts`에서 TD 내부 frame를 찾으면 해당 셀 좌표 반환
 4. 위 모두 실패 시 `{row: 0, col: 0}` 반환
 
 **중첩 표에서의 기준 표**: 2, 3단계에서 TD의 owning table(`td.closest('x-layout-table')`)이 `this._tableEl`인지 `_ownsTd()`로 검증한다. 중첩 표에서 부모 표의 컨트롤러가 자식 표의 TD cellLabel을 부모 표 좌표로 잘못 변환하는 것을 차단하여, 항상 현재 포커스/선택된 셀이 속한 **가장 안쪽 표**를 기준으로 셀 블록이 작동한다.
 
-**진입 시**: `handleF5`는 `EditManager.focusedParagraph`가 있으면 `blurParagraph()`를 호출하여 텍스트 편집 포커스를 해제한다. 이는 셀 블록 모드가 텍스트 편집과 충돌하지 않도록 보장한다.
+**진입 시**: `handleF5`는 `EditManager.focusedTextFrame`가 있으면 `blurTextFrame()`를 호출하여 텍스트 편집 포커스를 해제한다. 이는 셀 블록 모드가 텍스트 편집과 충돌하지 않도록 보장한다.
 
 ### 4.3 F7 — 열 선택
 
@@ -296,18 +296,18 @@ focus:  { row: currentCell.row, col: maxCol }
 `handleEscape()`:
 1. `selection.focus` 셀의 TD를 찾는다
 2. `_updateSelection(null)`로 셀 블록 해제
-3. TD 내부 첫 번째 box를 `selectLayout(box)`로 선택. **빈 TD (box 없음)는 TD 자체를 `selectLayout(cell)`로 선택.**
-4. `editManager.textEditMode`가 true일 때만 box 내부 첫 번째 paragraph를 `focusParagraph(para)`로 포커스
+3. TD 내부 첫 번째 frame를 `selectLayout(frame)`로 선택. **빈 TD (frame 없음)는 TD 자체를 `selectLayout(cell)`로 선택.**
+4. `editManager.textEditMode`가 true일 때만 frame 내부 첫 번째 textFrame를 `focusTextFrame(para)`로 포커스
 
-`textEditMode`가 false이면 paragraph 포커스를 설정하지 않는다 — 셀 블록 종료 후 레이아웃 편집 모드에서는 box 선택만 유지한다.
+`textEditMode`가 false이면 textFrame 포커스를 설정하지 않는다 — 셀 블록 종료 후 레이아웃 편집 모드에서는 frame 선택만 유지한다.
 
-### 4.7 셀 클릭 — 셀 블록 미설정 (box 있는 TD) / 셀 블록 설정 (빈 TD)
+### 4.7 셀 클릭 — 셀 블록 미설정 (frame 있는 TD) / 셀 블록 설정 (빈 TD)
 
 **모든 모드에서 동작** (레이아웃 편집 모드, 읽기 모드, 텍스트 편집 모드 포함; 삽입 모드, Place Gun, spacePressed 제외). 셀을 단순 클릭(드래그 없음)하면:
 - `LayoutSelectionController._onMouseDown`에서 클릭된 TD의 `cellLabel`을 좌표로 변환
 - 같은 문서(`EditManager.docEl` 하위) 내 모든 테이블의 기존 셀 블록을 해제(`kc.selection = null` + overlay 클리어). EditManager는 per-document 인스턴스이므로 다른 문서의 테이블은 간섭하지 않는다.
-- **box가 있는 TD**: 첫 번째 box를 `selectLayout(box)`로 선택. **셀 블록은 설정하지 않음** — 단일 클릭으로는 셀 블록이 활성화되지 않는다.
-- **빈 TD (자식 box 없음)**: TD 자체를 `selectLayout(tdEl)`로 선택 + `single` 모드 셀 블록 설정(`anchor = focus = 클릭한 좌표`). 빈 TD는 box가 없으므로 셀 블록 overlay가 유일한 시각적 피드백이며, TD 자체 선택으로 테두리 등 속성 주입 대상이 된다.
+- **frame가 있는 TD**: 첫 번째 frame를 `selectLayout(frame)`로 선택. **셀 블록은 설정하지 않음** — 단일 클릭으로는 셀 블록이 활성화되지 않는다.
+- **빈 TD (자식 frame 없음)**: TD 자체를 `selectLayout(tdEl)`로 선택 + `single` 모드 셀 블록 설정(`anchor = focus = 클릭한 좌표`). 빈 TD는 frame가 없으므로 셀 블록 overlay가 유일한 시각적 피드백이며, TD 자체 선택으로 테두리 등 속성 주입 대상이 된다.
 - `event.preventDefault()` + `event.stopImmediatePropagation()`으로 다른 핸들러 실행 차단
 
 비편집 모드에서도 셀 드래그가 동작한다 — 모든 모드(읽기, 레이아웃 편집, 텍스트 편집)에서 셀 드래그로 range 선택이 가능하다. 삽입 모드, Place Gun 활성, spacePressed 상태는 상위에서 차단된다.
@@ -318,7 +318,7 @@ focus:  { row: currentCell.row, col: maxCol }
 
 **모든 모드에서 동작** (레이아웃 편집 모드, 읽기 모드, 텍스트 편집 모드 포함; 삽입 모드, Place Gun, spacePressed 제외). table 내부 TD에서 마우스 드래그를 시작하면:
 - 같은 문서(`EditManager.docEl` 하위) 내 모든 테이블의 기존 셀 블록을 해제(자신 포함). EditManager는 per-document 인스턴스이므로 다른 문서의 테이블은 간섭하지 않는다.
-- 클릭된 TD의 첫 번째 box를 `selectLayout(box)`로 선택 (빈 TD면 TD 자체를 `selectLayout(tdEl)`로 선택)
+- 클릭된 TD의 첫 번째 frame를 `selectLayout(frame)`로 선택 (빈 TD면 TD 자체를 `selectLayout(tdEl)`로 선택)
 - `_cellDrag` 상태 시작 (tableEl, anchor, startX/Y, moved=false)
 - **mousedown에서는 셀 블록을 설정하지 않음** — 깜빡임 방지 (빈 TD는 예외: single 셀 블록 설정)
 - `pointermove` 리스너 등록
@@ -326,8 +326,8 @@ focus:  { row: currentCell.row, col: maxCol }
   - **anchor 셀과 동일한 셀 위에서는 셀 블록을 표시하지 않음** — 마우스가 다른 셀로 넘어간 순간부터 `range` 셀 블록 설정
   - 다시 anchor 셀로 돌아가면 셀 블록 해제
   - range 영역 확장 + overlay 갱신
-  - 선택된 모든 셀의 box를 `selectLayout(layouts)` 배열로 EditManager selection에 동기화. 빈 TD는 TD 자체를 배열에 포함한다 (`c.items[0] ?? c`).
-- 드래그 없음(단일 클릭): box 있는 TD는 셀 블록 설정 안 함 (4.7 참조). 빈 TD는 single 셀 블록 설정.
+  - 선택된 모든 셀의 frame를 `selectLayout(layouts)` 배열로 EditManager selection에 동기화. 빈 TD는 TD 자체를 배열에 포함한다 (`c.items[0] ?? c`).
+- 드래그 없음(단일 클릭): frame 있는 TD는 셀 블록 설정 안 함 (4.7 참조). 빈 TD는 single 셀 블록 설정.
 - `pointerup` 시 리스너 제거 + `_cellDrag` 해제
 
 ### 4.9 테이블 외부 클릭 — 셀 블록 해제
@@ -335,15 +335,15 @@ focus:  { row: currentCell.row, col: maxCol }
 `LayoutSelectionController._onMouseDown`에서:
 - `composedPath()`에 `LayoutTableElement`가 있고, `kc.selection`이 활성이지만 TD를 찾지 못한 경우 → `kc.selection = null` + overlay 클리어
 - `composedPath()`에 `LayoutTableElement`가 없고, 같은 문서(`EditManager.docEl` 하위) 내 다른 table에 `kc.selection`이 있는 경우 → 같은 문서 내 모든 table의 `kc.selection` 클리어. EditManager는 per-document 인스턴스이므로 다른 문서의 테이블은 간섭하지 않는다.
-- table 영역 클릭이지만 selectable box를 찾지 못한 경우 → marquee 시작 안 함
+- table 영역 클릭이지만 selectable frame를 찾지 못한 경우 → marquee 시작 안 함
 
 ### 4.10 range 모드와 EditManager selection 동기화
 
 `_updateSelection`과 `_onCellDragMove`에서 range/all 모드일 때:
 - `_getSelectedCells()`로 선택된 모든 셀의 TD를 수집
-- 각 TD의 첫 번째 box를 배열로 수집. **빈 TD (box 없음)는 TD 자체를 배열에 포함** (`c.items[0] ?? c`).
+- 각 TD의 첫 번째 frame를 배열로 수집. **빈 TD (frame 없음)는 TD 자체를 배열에 포함** (`c.items[0] ?? c`).
 - `selectLayout(layouts)` 배열 호출로 모든 요소를 EditManager selection에 반영
-- single 모드는 focus 셀의 box만 `selectLayout(box)`로 선택. 빈 TD는 TD 자체를 `selectLayout(cell)`로 선택.
+- single 모드는 focus 셀의 frame만 `selectLayout(frame)`로 선택. 빈 TD는 TD 자체를 `selectLayout(cell)`로 선택.
 
 ---
 
@@ -417,23 +417,23 @@ colspan/rowspan이 있는 행/열도 리사이즈 가능하다. colspan된 셀�
 
 | 키    | 조건                           | 동작                     |
 | ----- | ------------------------------ | ------------------------ |
-| F5    | table 내부 또는 TD 내부 box/빈 셀(TD 자체) 선택 | 셀 블록 모드 진입/토글  |
-| F7    | table 내부 또는 TD 내부 box/빈 셀(TD 자체) 선택 | 현재 열 전체 선택        |
-| F8    | table 내부 또는 TD 내부 box/빈 셀(TD 자체) 선택 | 현재 행 전체 선택        |
-| ESC   | 셀 블록 활성                   | 셀 블록 종료 + paragraph 포커스 |
+| F5    | table 내부 또는 TD 내부 frame/빈 셀(TD 자체) 선택 | 셀 블록 모드 진입/토글  |
+| F7    | table 내부 또는 TD 내부 frame/빈 셀(TD 자체) 선택 | 현재 열 전체 선택        |
+| F8    | table 내부 또는 TD 내부 frame/빈 셀(TD 자체) 선택 | 현재 행 전체 선택        |
+| ESC   | 셀 블록 활성                   | 셀 블록 종료 + textFrame 포커스 |
 
-F5/F7/F8은 `_getCurrentCellCoord()`로 현재 셀을 결정한 후 처리한다. 셀 블록이 없어도 TD 내부 box가 선택되어 있으면 현재 셀을 찾을 수 있다. **빈 셀**은 `items[0]` box가 없어 TD 자체가 `selectedLayouts`에 들어가므로(`LayoutSelectionController._onMouseDown`이 `selectLayout(td)` 호출), `table.element.ts _onTableKeyDown`의 게이트(`hasSelectedLayoutInTd`)는 TD 자체 선택도 소유 표 판정에 포함한다. `_getCurrentCellCoord()`의 3단계 검색(`closest('x-layout-td')`는 TD 자신도 매칭)이 TD 선택에서 셀 좌표를 해석하므로, 빈 셀에서도 F5/F7/F8이 동작한다.
+F5/F7/F8은 `_getCurrentCellCoord()`로 현재 셀을 결정한 후 처리한다. 셀 블록이 없어도 TD 내부 frame가 선택되어 있으면 현재 셀을 찾을 수 있다. **빈 셀**은 `items[0]` frame가 없어 TD 자체가 `selectedLayouts`에 들어가므로(`LayoutSelectionController._onMouseDown`이 `selectLayout(td)` 호출), `table.element.ts _onTableKeyDown`의 게이트(`hasSelectedLayoutInTd`)는 TD 자체 선택도 소유 표 판정에 포함한다. `_getCurrentCellCoord()`의 3단계 검색(`closest('x-layout-td')`는 TD 자신도 매칭)이 TD 선택에서 셀 좌표를 해석하므로, 빈 셀에서도 F5/F7/F8이 동작한다.
 
 ### 6.1a 텍스트 편집 모드에서 동작 (셀 블록 비활성)
 
 | 키       | 조건                                       | 동작                                   |
 | -------- | ------------------------------------------ | -------------------------------------- |
-| Tab      | textEditMode + focusedParagraph이 표 내부  | 다음 셀 단락으로 포커스 이동 (마지막 셀 이후 표 밖으로) |
-| Shift+Tab | textEditMode + focusedParagraph이 표 내부  | 이전 셀 단락으로 포커스 이동 (첫 셀 이전 표 밖으로) |
+| Tab      | textEditMode + focusedTextFrame이 표 내부  | 다음 셀 단락으로 포커스 이동 (마지막 셀 이후 표 밖으로) |
+| Shift+Tab | textEditMode + focusedTextFrame이 표 내부  | 이전 셀 단락으로 포커스 이동 (첫 셀 이전 표 밖으로) |
 
 Tab/Shift+Tab은 `EditManager.navigateByTab(shiftKey)`가 먼저 처리한다. `page.element.ts`의 window capture `_onWindowKeyDown`에서 Tab 키를 선점하며, 이벤트 전파를 `stopPropagation()`으로 차단한다. 따라서 실제로 `table.element.ts`의 document capture `_onTableKeyDown`이나 `TableKeyboardController.handleTab(shiftKey)`에는 도달하지 않는다.
 
-표 내부 이동 규칙은 기존과 동일하게 동작한다. `gridResolution.placements`를 `(gridRow, gridCol)` 오름차순 정렬하고 현재 셀의 placement 인덱스를 찾아 ±1로 이동한다. 머지된 셀은 하나의 placement로 취급되어 자연스럽게 건너뛴다. 포커스는 `editManager.focusParagraph(target)`로 이동한다.
+표 내부 이동 규칙은 기존과 동일하게 동작한다. `gridResolution.placements`를 `(gridRow, gridCol)` 오름차순 정렬하고 현재 셀의 placement 인덱스를 찾아 ±1로 이동한다. 머지된 셀은 하나의 placement로 취급되어 자연스럽게 건너뛴다. 포커스는 `editManager.focusTextFrame(target)`로 이동한다.
 
 경계 동작은 `navigateByTab`에 추가되었다.
 
@@ -499,7 +499,7 @@ Tab/Shift+Tab은 `EditManager.navigateByTab(shiftKey)`가 먼저 처리한다. `
 - `mode === 'single'`이면 동작 안 함 (2셀 이상 필요)
 - 선택 영역의 `minRow~maxRow`, `minCol~maxCol` 범위 계산
 - 좌상단 셀을 병합 셀로 설정: `colspan = maxCol - minCol + 1`, `rowspan = maxRow - minRow + 1`
-- **좌상단 셀의 자식 box만 유지**, 나머지 셀의 자식은 삭제 (이동하지 않음)
+- **좌상단 셀의 자식 frame만 유지**, 나머지 셀의 자식은 삭제 (이동하지 않음)
 - 병합된 셀(좌상단 제외) 제거
 - `_applyNewData()`로 전체 데이터 갱신 (기존 TR 모두 제거 후 재생성)
 - 병합 후 selection을 병합 셀의 좌상단 좌표로 single 모드 이동
@@ -507,7 +507,7 @@ Tab/Shift+Tab은 `EditManager.navigateByTab(shiftKey)`가 먼저 처리한다. `
 #### unmergeCell(cellCoord)
 
 - 병합된 셀을 `spanRows × spanCols` 개의 1×1 셀로 분할
-- 첫 번째 셀(좌상단)만 원본 자식 box 유지, 나머지는 빈 box 생성
+- 첫 번째 셀(좌상단)만 원본 자식 frame 유지, 나머지는 빈 frame 생성
 - `_applyNewData()`로 전체 데이터 갱신
 
 ### 7.2 행 삽입
@@ -600,40 +600,40 @@ tableEl.structureEditor.deleteCol();
 - `this._tableEl.rows[r].height`(데이터)와 `this._tableEl.items[r].height`(DOM 요소) 모두 갱신
 - `layout()` + `render()` → `notifyTablePropertyChange()`
 
-### 7.6 빈 셀 / 빈 박스 생성
+### 7.6 빈 셀 / 빈 프레임 생성
 
 `_createEmptyCell()`: 기본 빈 `TableCellData`를 생성 (자식 없음).
 
-`_createEmptyBox()`: 빈 box(빈 paragraph 포함) 생성.
+`_createEmptyFrame()`: 빈 frame(빈 textFrame 포함) 생성.
 
 ```typescript
-// _createEmptyBox()
+// _createEmptyFrame()
 {
-  type: 'box',
+  type: 'frame',
   left: 0, top: 0, width: 1, height: 1,
   position: 'static', zIndex: 1,
-  children: { type: 'paragraph', content: '' }
+  children: { type: 'text-frame', content: '' }
 }
 ```
 
 ### 7.7 데이터 갱신 (_applyNewData)
 
-`_applyNewData(newData)`: 기존 TR을 모두 제거한 후 `table.data = newData`를 설정한 뒤 `notifyTablePropertyChange()`를 발행한다. 이 방식은 ID 기반 reconciliation으로 인한 box shadow DOM 손상을 방지한다. 구조 편집(병합/분할/행·열 삽입·삭제)은 어떤 EditManager 이벤트도 자동 발생시키지 않으므로, `notifyTablePropertyChange()`(→ 부모 box `boxPropertyChange`) 발행이 undo 스냅샷 경계가 된다. 이 발행이 없으면 키보드 단축키(M, Ctrl+Alt+화살표)로 실행한 구조 편집이 undo 스택에 수집되지 않는다.
+`_applyNewData(newData)`: 기존 TR을 모두 제거한 후 `table.data = newData`를 설정한 뒤 `notifyTablePropertyChange()`를 발행한다. 이 방식은 ID 기반 reconciliation으로 인한 frame shadow DOM 손상을 방지한다. 구조 편집(병합/분할/행·열 삽입·삭제)은 어떤 EditManager 이벤트도 자동 발생시키지 않으므로, `notifyTablePropertyChange()`(→ 부모 frame `framePropertyChange`) 발행이 undo 스냅샷 경계가 된다. 이 발행이 없으면 키보드 단축키(M, Ctrl+Alt+화살표)로 실행한 구조 편집이 undo 스택에 수집되지 않는다.
 
-`data` setter → `_layoutStructure()` → `TableEngine.layout()` 흐름에서 `layout()`은 `_rowEngines`와 `TableCellEngine`을 재구축하지만, **셀 내부 박스 엔진(`TableCellEngine.boxEngine`)은 재구축하지 않는다.** 셀 박스 엔진은 부모 `BoxEngine._buildTableEngine()`에서만 생성되기 때문이다.
+`data` setter → `_layoutStructure()` → `TableEngine.layout()` 흐름에서 `layout()`은 `_rowEngines`와 `TableCellEngine`을 재구축하지만, **셀 내부 프레임 엔진(`TableCellEngine.frameEngine`)은 재구축하지 않는다.** 셀 프레임 엔진은 부모 `FrameEngine._buildTableEngine()`에서만 생성되기 때문이다.
 
-구조 편집(merge/split/insert/delete) 후 `syncPageDataFromElement()`가 `page.data` getter를 통해 `extractData`를 호출하면, `TableCellEngine.extractData`가 `this._boxEngine ? [this._boxEngine.extractData] : []`를 반환하므로, `boxEngine`이 null인 셀은 `children`이 빈 배열이 되어 셀 내용 데이터가 손실된다.
+구조 편집(merge/split/insert/delete) 후 `syncPageDataFromElement()`가 `page.data` getter를 통해 `extractData`를 호출하면, `TableCellEngine.extractData`가 `this._frameEngine ? [this._frameEngine.extractData] : []`를 반환하므로, `frameEngine`이 null인 셀은 `children`이 빈 배열이 되어 셀 내용 데이터가 손실된다.
 
-이를 방지하기 위해 `TableElement._layoutStructure()`에서 `engine.layout()` 호출 직후 `engine.buildCellBoxEngines(parentBoxEngine, ctx)`를 호출하여 셀 박스 엔진을 재구축한다. `buildCellBoxEngines`는 `gridResolution.placements`를 기반으로 각 셀의 `boxEngine`을 ID 기반 재사용 또는 새로 생성한다.
+이를 방지하기 위해 `TableElement._layoutStructure()`에서 `engine.layout()` 호출 직후 `engine.buildCellFrameEngines(parentFrameEngine, ctx)`를 호출하여 셀 프레임 엔진을 재구축한다. `buildCellFrameEngines`는 `gridResolution.placements`를 기반으로 각 셀의 `frameEngine`을 ID 기반 재사용 또는 새로 생성한다.
 
-#### 7.7.1 셀 박스 엔진 재사용 체인 (라벨 시프트 대응)
+#### 7.7.1 셀 프레임 엔진 재사용 체인 (라벨 시프트 대응)
 
-`buildCellBoxEngine`의 재사용은 2단 폴백 체인으로 동작한다 (H-3):
+`buildCellFrameEngine`의 재사용은 2단 폴백 체인으로 동작한다 (H-3):
 
-1. `cellEngine.findBoxEngineById(id)` — `TableEngine.layout()`이 `cellLabel`을 키로 복원한 엔진(구조 불변 시 대부분 여기서 히트)
-2. `ctx.prevCellBoxEnginesById.get(id)` — **box-ID stash 폴백**. 행/열 삭제, merge/split으로 `cellLabel`이 시프트되어 1단 매칭이 실패한 셀에서 기존 `BoxEngine`을 box ID로 복원한다. 이때 단락 `_layoutCache`와 이미지 `rgbaData`가 보존되어 구조 편집 1회당 전체 셀 재래핑 비용이 발생하지 않는다.
+1. `cellEngine.findFrameEngineById(id)` — `TableEngine.layout()`이 `cellLabel`을 키로 복원한 엔진(구조 불변 시 대부분 여기서 히트)
+2. `ctx.prevCellFrameEnginesById.get(id)` — **frame-ID stash 폴백**. 행/열 삭제, merge/split으로 `cellLabel`이 시프트되어 1단 매칭이 실패한 셀에서 기존 `FrameEngine`을 frame ID로 복원한다. 이때 단락 `_layoutCache`와 이미지 `rgbaData`가 보존되어 구조 편집 1회당 전체 셀 재래핑 비용이 발생하지 않는다.
 
-stash는 상위에서 주입된다: `TableElement._layoutStructure()`는 `TableEngine.collectPrevCellBoxEngines()`(현재 셀 박스 엔진을 box ID로 수집)을 `ctx.prevCellBoxEnginesById`에 채우고, `PageEngine._buildTree()`는 `_collectPrevCellBoxEngines()`로 트리 전체(중첩 셀 박스 포함)를 수집한다. 재사용된 엔트리는 consume 시 삭제되어 이중 재사용을 방지한다.
+stash는 상위에서 주입된다: `TableElement._layoutStructure()`는 `TableEngine.collectPrevCellFrameEngines()`(현재 셀 프레임 엔진을 frame ID로 수집)을 `ctx.prevCellFrameEnginesById`에 채우고, `PageEngine._buildTree()`는 `_collectPrevCellFrameEngines()`로 트리 전체(중첩 셀 프레임 포함)를 수집한다. 재사용된 엔트리는 consume 시 삭제되어 이중 재사용을 방지한다.
 
 ---
 
@@ -668,7 +668,7 @@ Selection overlay는 다음 시점에 갱신된다:
 - `_updateSelection()` — 키보드/마우스로 selection 변경 시
 - `_refreshOverlay()` — Alt+arrow 리사이즈 후
 - `_onTableResizeMouseUp` — 마우스 리사이즈 완료 후
-- `layout()` — layout() 호출 시 selection이 있으면 자동 갱신 (외부 요인: parent box 이동, data setter 등)
+- `layout()` — layout() 호출 시 selection이 있으면 자동 갱신 (외부 요인: parent frame 이동, data setter 등)
 
 ---
 
@@ -734,85 +734,85 @@ Selection overlay는 다음 시점에 갱신된다:
 
 ---
 
-## 10. TD 내부 Box 특수 처리
+## 10. TD 내부 Frame 특수 처리
 
-### 10.1 static box 자동 맞춤
+### 10.1 static frame 자동 맞춤
 
-TD 내부의 `position: 'static'` box는 TD의 content 영역(padding 제외)에 100%로 자동 맞춤된다. box의 `_layoutStructure()`가 parent(TD)의 `GridCalculatorEngine`를 통해 columnCoords를 읽어 `left=0, top=0, width=tdContentWidth, height=tdContentHeight`로 설정한다.
+TD 내부의 `position: 'static'` frame는 TD의 content 영역(padding 제외)에 100%로 자동 맞춤된다. frame의 `_layoutStructure()`가 parent(TD)의 `GridCalculatorEngine`를 통해 columnCoords를 읽어 `left=0, top=0, width=tdContentWidth, height=tdContentHeight`로 설정한다.
 
 ### 10.2 resize handle 숨김
 
-TD 내부 static box는 `[td-static]` 속성이 설정된다:
+TD 내부 static frame는 `[td-static]` 속성이 설정된다:
 - `_updateTdStaticAttr()`: `editableLayout === true && parentElement instanceof LayoutTableCellElement && position === 'static'`일 때 설정
 - 호출 시점: `connectedCallback`, `position` setter, `editableLayout` setter
 - CSS rule: `:host([td-static]) .resize-handle { display: none !important; }`
 - CSS rule: `:host([td-static]) .type-label { display: none !important; }`
-- CSS rule: `:host([td-static])` — `cursor: default` 적용 (비 `td-static` box의 `grab` 커서와 구분)
+- CSS rule: `:host([td-static])` — `cursor: default` 적용 (비 `td-static` frame의 `grab` 커서와 구분)
 - CSS rule: `:host([td-static][selected])` / `:host([td-static][hovered])` — selected/hovered box-shadow는 유지 (시각적 선택 상태는 표시)
 
-**드래그 불가**: TD 내부 static box(`td-static`)는 레이아웃 편집 모드에서 **드래그로 이동할 수 없다**.
-`LayoutEditController._findEditableBoxFromEvent()`가 `td-static` 박스를 드래그 대상에서 제외한다 —
-경로(composedPath)에서 만난 `td-static` box는 `continue`로 건너뛰고, TD 자체를 클릭한 경우 편집 가능한
-부모 box로 폴백하며(없으면 null), TD 내부 box를 클릭한 경우에도 static이면 마찬가지로 부모 box로 폴백한다.
-static box는 TD content 영역에 100%로 자동 맞춤되므로 이동이 무의미하고, 셀 블록 drag와의 경합을 방지한다.
+**드래그 불가**: TD 내부 static frame(`td-static`)는 레이아웃 편집 모드에서 **드래그로 이동할 수 없다**.
+`LayoutEditController._findEditableFrameFromEvent()`가 `td-static` 프레임를 드래그 대상에서 제외한다 —
+경로(composedPath)에서 만난 `td-static` frame는 `continue`로 건너뛰고, TD 자체를 클릭한 경우 편집 가능한
+부모 frame로 폴백하며(없으면 null), TD 내부 frame를 클릭한 경우에도 static이면 마찬가지로 부모 frame로 폴백한다.
+static frame는 TD content 영역에 100%로 자동 맞춤되므로 이동이 무의미하고, 셀 블록 drag와의 경합을 방지한다.
 빈 TD는 멀티선택 처리에서 제외된다 (`_onMouseDown` TD 클릭 시 `_setMultiSelect` 처리).
 
-### 10.3 absolute box
+### 10.3 absolute frame
 
-TD 내부 `position: 'absolute'` box는 `[td-static]` 속성이 설정되지 않으므로 resize handle과 type-label이 정상 표시된다. absolute box는 TD 내부에서 자유롭게 위치/크기를 조정할 수 있다.
+TD 내부 `position: 'absolute'` frame는 `[td-static]` 속성이 설정되지 않으므로 resize handle과 type-label이 정상 표시된다. absolute frame는 TD 내부에서 자유롭게 위치/크기를 조정할 수 있다.
 
 ### 10.3a 빈 TD 선택 — TD 자체 선택
 
-빈 TD (자식 box가 없는 TD)를 클릭하면 TD 자체가 `selectLayout`의 선택 대상이 된다. `LayoutElement = LayoutBoxElement | LayoutTableCellElement` 타입이 TD를 포함하므로, `selectLayout(tdEl)`로 TD를 직접 선택할 수 있다.
+빈 TD (자식 frame가 없는 TD)를 클릭하면 TD 자체가 `selectLayout`의 선택 대상이 된다. `LayoutElement = LayoutFrameElement | LayoutTableCellElement` 타입이 TD를 포함하므로, `selectLayout(tdEl)`로 TD를 직접 선택할 수 있다.
 
-- **단일 클릭**: TD 자체 선택 + `single` 모드 셀 블록 설정. box가 없으므로 셀 블록 overlay + TD `[selected]` 테두리가 시각적 피드백.
+- **단일 클릭**: TD 자체 선택 + `single` 모드 셀 블록 설정. frame가 없으므로 셀 블록 overlay + TD `[selected]` 테두리가 시각적 피드백.
 - **드래그 range**: range에 포함된 빈 TD는 TD 자체가 `selectLayout` 배열에 포함됨 (`c.items[0] ?? c`).
 - **ESC 종료**: 셀 블록 종료 후 빈 TD는 TD 자체가 선택 상태로 유지됨.
 - **시각적 피드백**: TD의 `_applyStyle`이 `:host([hovered])` / `:host([selected])` CSS 룰을 삽입 (`!important`로 우선순위 보장). hover=파란 테두리, selected=빨간 테두리. TD에 `mouseenter`/`mouseleave` 이벤트를 등록하여 `hovered` 속성 토글. `_renderPlaceholderBorder`는 `selected`/`hovered` 상태에서 placeholder 점선을 숨김.
-- **type-label**: 빈 TD에 "빈 셀" 라벨 표시. `▲` parent-btn(상위 요소 선택) 포함. box가 있는 TD는 라벨 숨김 (내부 box가 자체 라벨을 가짐).
+- **type-label**: 빈 TD에 "빈 셀" 라벨 표시. `▲` parent-btn(상위 요소 선택) 포함. frame가 있는 TD는 라벨 숨김 (내부 frame가 자체 라벨을 가짐).
 - **속성 주입**: 테두리, 배경색, padding 등 TD 속성은 `selectedLayouts`에 포함된 TD 요소에 직접 주입된다.
-- **하위 box가 있는 TD**: TD 자체가 선택되지 않음. `_findSelectableBoxFromEvent`와 `_findEditableBoxFromEvent`는 하위 box가 있는 TD를 만나면 TD가 아닌 내부 box를 반환.
-- **요소 추가 시 selection 이동**: 빈 TD가 선택된 상태에서 `appendChildData`로 box가 추가되면, TD 선택을 해제하고 새 box를 선택 (`clearLayoutSelection` + `selectLayout(newBox)`).
-- **빈 셀 멀티선택 제약 (일반/캡처 모드 `_onMouseDown`)**: `Ctrl+클릭` 멀티선택에서 **빈 셀(TD)은 추가 선택에서 거부**된다 — 빈 TD는 단일 선택 대상으로만 의미가 있고, 박스 속성 일괄 주입 대상이 아니므로 멀티선택에 넣지 않는다. 일반 셀(내부 box가 있는 TD)을 `Ctrl+클릭`하면 **기존 선택에 포함된 빈 TD가 있으면 해당 TD만 선택 해제**된다. TD 클릭 경로는 `_setMultiSelect` 처리 후 `_suppressLayoutClick()`으로 후속 클릭이 레이아웃 선택을 덮어쓰지 않게 차단한다 (reparent 모드 동일).
+- **하위 frame가 있는 TD**: TD 자체가 선택되지 않음. `_findSelectableFrameFromEvent`와 `_findEditableFrameFromEvent`는 하위 frame가 있는 TD를 만나면 TD가 아닌 내부 frame를 반환.
+- **요소 추가 시 selection 이동**: 빈 TD가 선택된 상태에서 `appendChildData`로 frame가 추가되면, TD 선택을 해제하고 새 frame를 선택 (`clearLayoutSelection` + `selectLayout(newFrame)`).
+- **빈 셀 멀티선택 제약 (일반/캡처 모드 `_onMouseDown`)**: `Ctrl+클릭` 멀티선택에서 **빈 셀(TD)은 추가 선택에서 거부**된다 — 빈 TD는 단일 선택 대상으로만 의미가 있고, 프레임 속성 일괄 주입 대상이 아니므로 멀티선택에 넣지 않는다. 일반 셀(내부 frame가 있는 TD)을 `Ctrl+클릭`하면 **기존 선택에 포함된 빈 TD가 있으면 해당 TD만 선택 해제**된다. TD 클릭 경로는 `_setMultiSelect` 처리 후 `_suppressLayoutClick()`으로 후속 클릭이 레이아웃 선택을 덮어쓰지 않게 차단한다 (reparent 모드 동일).
 
 ### 10.4 상위 요소 선택 화살표 (_selectParent)
 
-TD 내부 box의 type-label에 있는 parent-btn(상위 선택 화살표)을 클릭하면:
-- `_selectParent()`는 parentElement 체인을 따라 올라가 첫 번째 `LayoutBoxElement`를 찾는다
-- 체인: box → TD → TR → table → table parent box
-- 찾은 box를 `selectLayout()`으로 선택
+TD 내부 frame의 type-label에 있는 parent-btn(상위 선택 화살표)을 클릭하면:
+- `_selectParent()`는 parentElement 체인을 따라 올라가 첫 번째 `LayoutFrameElement`를 찾는다
+- 체인: frame → TD → TR → table → table parent frame
+- 찾은 frame를 `selectLayout()`으로 선택
 
 빈 TD의 type-label에 있는 parent-btn도 동일하게 동작한다:
-- 체인: TD → TR → table → table parent box
+- 체인: TD → TR → table → table parent frame
 - `clearLayoutSelection(false)` + `selectLayout(parent)` + hover 복원
 
 ### 10.5 appendChildData
 
 `td.appendChildData(child)`:
 - `_layoutStructure()`를 먼저 호출하여 TD의 `GridCalculatorEngine` columnCoords를 갱신한다
-- 새 box를 생성하고 `box.data = child`를 설정 (전체 초기화 파이프라인 실행)
-- box를 TD에 appendChild
-- **빈 TD에서 요소 추가 시 selection 이동**: 추가 전 빈 TD였고 TD가 `selectedLayouts`에 포함되어 있으면, `clearLayoutSelection(false)` + `selectLayout(newBox)`로 selection을 새 box로 이동
+- 새 frame를 생성하고 `frame.data = child`를 설정 (전체 초기화 파이프라인 실행)
+- frame를 TD에 appendChild
+- **빈 TD에서 요소 추가 시 selection 이동**: 추가 전 빈 TD였고 TD가 `selectedLayouts`에 포함되어 있으면, `clearLayoutSelection(false)` + `selectLayout(newFrame)`로 selection을 새 frame로 이동
 
 ### 10.6 TD에 요소 삽입/배치/재부모 룰
 
-table box(`contentType === 'table'`)에는 다른 요소를 추가할 수 없다. 모든 컨트롤러(InsertController, PlaceGunController, LayoutEditController)에서 `contentType === 'table'`인 box를 후보에서 제외한다.
+table frame(`contentType === 'table'`)에는 다른 요소를 추가할 수 없다. 모든 컨트롤러(InsertController, PlaceGunController, LayoutEditController)에서 `contentType === 'table'`인 frame를 후보에서 제외한다.
 
 TD에 요소를 삽입/배치/재부모할 때의 룰:
 
 | 시나리오                | absolute position   | static position                                         |
 | ----------------------- | ------------------- | ------------------------------------------------------- |
-| **요소 생성 (드래그 삽입)** | 제한 없음 (기존 룰) | 비어있는 TD만, 드래그 box ≤ TD 크기, 위반 시 거부       |
+| **요소 생성 (드래그 삽입)** | 제한 없음 (기존 룰) | 비어있는 TD만, 드래그 frame ≤ TD 크기, 위반 시 거부       |
 | **요소 패턴 (PlaceGun)**    | 제한 없음           | 비어있는 TD만, 크기 무관, `left=0,top=0,width=1,height=1` |
 | **Reparent**                | 제한 없음           | static 자식이 없는 TD만, 크기 무관, `left=0,top=0,width=1,height=1` |
 | **Preview (드래그 중)**     | 기존 룰             | TD 위에서 TD bounding rect에 스냅 (grid line 무시)      |
 
-- **비어있는 TD**: `td.items.length === 0` (자식 box가 없는 TD)
-- **static 자식이 없는 TD**: `td.items.every(item => item.position !== 'static')` (빈 TD이거나 absolute box만 가진 TD). Reparent 타겟으로 지정 가능한 TD는 static position 자식 box가 없어야 한다 — static box는 TD content 영역에 100%로 자동 맞춤되므로 두 개 이상共存할 수 없기 때문이다.
-- **static box auto-fill**: TD에 static box를 삽입하면 `left=0, top=0, width=1, height=1`로 설정되어 TD content 영역에 자동 맞춤됨
-- **요소 생성 시 크기 검증**: 드래그한 box의 mm 크기가 TD의 `model.editableWidth`/`model.contentHeight`를 초과하면 거부 (cleanup, no insertion)
+- **비어있는 TD**: `td.items.length === 0` (자식 frame가 없는 TD)
+- **static 자식이 없는 TD**: `td.items.every(item => item.position !== 'static')` (빈 TD이거나 absolute frame만 가진 TD). Reparent 타겟으로 지정 가능한 TD는 static position 자식 frame가 없어야 한다 — static frame는 TD content 영역에 100%로 자동 맞춤되므로 두 개 이상共存할 수 없기 때문이다.
+- **static frame auto-fill**: TD에 static frame를 삽입하면 `left=0, top=0, width=1, height=1`로 설정되어 TD content 영역에 자동 맞춤됨
+- **요소 생성 시 크기 검증**: 드래그한 frame의 mm 크기가 TD의 `model.editableWidth`/`model.contentHeight`를 초과하면 거부 (cleanup, no insertion)
 - **Preview 스냅**: static 모드에서 드래그 중 TD 위에 있으면, preview rect를 TD의 bounding rect에 클램핑 (grid line 스냅 무시)
-- **Reparent 모드에서 TD 내부 box 드래그**: reparent 모드(`layoutEditType === 'reparent'`)에서 TD 내부 box를 드래그하면 셀 블록 drag 대신 box reparent drag가 실행된다. `LayoutSelectionController._onMouseDown`은 reparent 모드에서 cell drag 시작을 건너뛰고 `LayoutEditController._onMouseDown`이 box drag를 처리하도록 이벤트 전파를 막지 않는다. `LayoutEditController._onMouseDown`도 reparent 모드에서는 셀 블록 갱신 처리를 건너뛴다.
+- **Reparent 모드에서 TD 내부 frame 드래그**: reparent 모드(`layoutEditType === 'reparent'`)에서 TD 내부 frame를 드래그하면 셀 블록 drag 대신 frame reparent drag가 실행된다. `LayoutSelectionController._onMouseDown`은 reparent 모드에서 cell drag 시작을 건너뛰고 `LayoutEditController._onMouseDown`이 frame drag를 처리하도록 이벤트 전파를 막지 않는다. `LayoutEditController._onMouseDown`도 reparent 모드에서는 셀 블록 갱신 처리를 건너뛴다.
 
 ---
 
@@ -822,8 +822,8 @@ TD에 요소를 삽입/배치/재부모할 때의 룰:
 
 ```
 window capture (page.element.ts _onWindowKeyDown)
-  → F5: layoutEditMode && (inTable || hasSelectedBoxInTd) → preventDefault
-  → Alt+arrow: hasSelectedBoxInTd → preventDefault (모든 table 순회)
+  → F5: layoutEditMode && (inTable || hasSelectedFrameInTd) → preventDefault
+  → Alt+arrow: hasSelectedFrameInTd → preventDefault (모든 table 순회)
   ↓
 document capture (table.element.ts _onTableKeyDown)
   → inTable || hasSelectedLayoutInTd → handleKeyDown → stopPropagation if handled
@@ -832,12 +832,12 @@ target element (기본 동작 또는 무시)
 ```
 
 **window keydown 블로커** (`page.element.ts`):
-- F5: `layoutEditMode`가 true이고, 이벤트가 table 내부에서 발생했거나 TD 내부 box가 선택되어 있을 때만 `preventDefault`
-- Alt+arrow: TD 내부 box가 선택되어 있을 때만 `preventDefault` (모든 table 순회하여 selection 확인)
+- F5: `layoutEditMode`가 true이고, 이벤트가 table 내부에서 발생했거나 TD 내부 frame가 선택되어 있을 때만 `preventDefault`
+- Alt+arrow: TD 내부 frame가 선택되어 있을 때만 `preventDefault` (모든 table 순회하여 selection 확인)
 - table 외부에서는 브라우저 기본 동작이 차단되지 않는다
 
 **document keydown 핸들러** (`table.element.ts _onTableKeyDown`):
-- `inTable` (이벤트 target이 table 내부) 또는 `hasSelectedLayoutInTd` (TD 내부 box **또는 빈 셀의 TD 자체** 선택)인 경우만 `handleKeyDown` 호출. 빈 셀은 TD 자체가 선택 대상이므로 `LayoutBoxElement`뿐 아니라 `LayoutTableCellElement`도 게이트 검사에 포함한다 — box-only 검사는 빈 셀에서 F5/F7/F8을 차단한다.
+- `inTable` (이벤트 target이 table 내부) 또는 `hasSelectedLayoutInTd` (TD 내부 frame **또는 빈 셀의 TD 자체** 선택)인 경우만 `handleKeyDown` 호출. 빈 셀은 TD 자체가 선택 대상이므로 `LayoutFrameElement`뿐 아니라 `LayoutTableCellElement`도 게이트 검사에 포함한다 — frame-only 검사는 빈 셀에서 F5/F7/F8을 차단한다.
 - `handleKeyDown`이 true를 반환하면 `stopPropagation()`으로 전파 중단
 
 ### 11.2 mousedown 이벤트 흐름
@@ -847,14 +847,14 @@ document capture (LayoutSelectionController._onMouseDown) — 항상 활성
   → table-resize-handle 체크 → return
   → table cell block 처리 (kc.selection 활성 시)
   → table cell block 클리어 (모든 table 순회)
-  → _findSelectableBoxFromEvent → box 찾으면 return
+  → _findSelectableFrameFromEvent → frame 찾으면 return
   → table 영역이면 marquee 시작 안 함
   → marquee 시작 (빈 영역)
   ↓
 document capture (LayoutEditController._onMouseDown) — layoutEditMode 시 활성
   → table-resize-handle 체크 → return
   → table cell block 처리 (kc.selection 활성 시) → stopPropagation
-  → _findEditableBoxFromEvent → box 찾으면 drag/resize 시작
+  → _findEditableFrameFromEvent → frame 찾으면 drag/resize 시작
 ```
 
 **등록 순서**: `LayoutSelectionController`가 `EditManager` 생성자에서 먼저 등록, `LayoutEditController`가 `layoutEditMode` setter에서 나중에 등록. 같은 element에 같은 phase로 등록된 리스너는 등록 순서대로 실행.
@@ -873,43 +873,43 @@ document capture (LayoutEditController._onMouseDown) — layoutEditMode 시 활�
   - `layout()` 호출 (handle 제거 반영)
   - **셀 블록 selection은 클리어하지 않음** — ESC나 외부 클릭으로 별도 해제 필요
 
-### 11.5 _collectParagraphs (텍스트 리플로우)
+### 11.5 _collectTextFrames (텍스트 리플로우)
 
 > **일반 렌더링 및 오버랩 회피 최적화 전략은 `docs/PERFORMANCE.md`를 참조.** 이 절은 테이블 특화 리플로우 수집을 다룬다.
 
-`LayoutEditController._collectParagraphs`는 box drag/resize 시 영향받는 paragraph를 수집하여 재렌더링한다. table 내부 paragraph도 포함되도록 `'table'` 타입 재귀 처리가 추가되어 있다:
+`LayoutEditController._collectTextFrames`는 frame drag/resize 시 영향받는 textFrame를 수집하여 재렌더링한다. table 내부 textFrame도 포함되도록 `'table'` 타입 재귀 처리가 추가되어 있다:
 
 ```typescript
 if (element.type === 'table') {
   for (const tr of (element as LayoutTableElement).items) {
     for (const td of tr.items) {
-      for (const box of td.items) {
-        this._collectParagraphs(box, set);
+      for (const frame of td.items) {
+        this._collectTextFrames(frame, set);
       }
     }
   }
 }
 ```
 
-이렇게 하지 않으면 box drag/resize 시 table 내부 paragraph의 텍스트 overlap이 갱신되지 않는다.
+이렇게 하지 않으면 frame drag/resize 시 table 내부 textFrame의 텍스트 textWrap이 갱신되지 않는다.
 
 ---
 
 ## 12. 구현 제약사항 및 한계
 
-### 12.1 셀 내용은 반드시 box로 감싸야 함
+### 12.1 셀 내용은 반드시 frame로 감싸야 함
 
-`TableCellData.children`은 `BoxData[]`만 허용한다. paragraph/image/table을 직접 넣을 수 없고 반드시 box로 감싸야 한다. 이는 TD의 `GridCalculatorEngine`가 box 배치 컨텍스트로 동작하기 위함이다.
+`TableCellData.children`은 `FrameData[]`만 허용한다. textFrame/image/table을 직접 넣을 수 없고 반드시 frame로 감싸야 한다. 이는 TD의 `GridCalculatorEngine`가 frame 배치 컨텍스트로 동작하기 위함이다.
 
 ### 12.2 셀 블록 모드는 모달 서브 상태
 
-셀 블록 활성 시(`kc.selection != null`), TD 내부 box의 마우스 drag/resize가 차단된다. `_onMouseDown`에서 `preventDefault()` + `stopPropagation()`을 호출하기 때문이다. 이는 의도된 동작이다 — 셀 블록 모드는 grid 구조 조작(merge/resize)에 집중하고, box drag는 ESC로 셀 블록을 종료한 후 수행해야 한다.
+셀 블록 활성 시(`kc.selection != null`), TD 내부 frame의 마우스 drag/resize가 차단된다. `_onMouseDown`에서 `preventDefault()` + `stopPropagation()`을 호출하기 때문이다. 이는 의도된 동작이다 — 셀 블록 모드는 grid 구조 조작(merge/resize)에 집중하고, frame drag는 ESC로 셀 블록을 종료한 후 수행해야 한다.
 
-### 12.3 테이블은 부모 box를 가득 채움
+### 12.3 테이블은 부모 frame를 가득 채움
 
-테이블은 부모 box의 content 영역(box width/height - padding)을 가득 채운다. row heights의 합은 containerHeight에 맞춰 정규화되고, col widths의 합은 containerWidth에 맞춰 정규화된다. 개별 행/열의 크기를 독립적으로 설정할 수 없다 — 항상 비율로 동작한다.
+테이블은 부모 frame의 content 영역(frame width/height - padding)을 가득 채운다. row heights의 합은 containerHeight에 맞춰 정규화되고, col widths의 합은 containerWidth에 맞춰 정규화된다. 개별 행/열의 크기를 독립적으로 설정할 수 없다 — 항상 비율로 동작한다.
 
-부모 box의 width/height가 변경되면 `LayoutBoxElement.layout()` 끝에서 자식 `LayoutTableElement`의 `layout()`을 호출하여 내부 셀 크기를 재계산한다. `table._layoutStructure()`는 부모의 `absWidth`/`absHeight`에서 padding을 뺀 contentWidth/contentHeight를 기반으로 `resolveTableGrid()`를 다시 실행하므로, 부모 크기 변경 시 모든 셀의 비율이 유지되며 전체 스케일만 조정된다.
+부모 frame의 width/height가 변경되면 `LayoutFrameElement.layout()` 끝에서 자식 `LayoutTableElement`의 `layout()`을 호출하여 내부 셀 크기를 재계산한다. `table._layoutStructure()`는 부모의 `absWidth`/`absHeight`에서 padding을 뺀 contentWidth/contentHeight를 기반으로 `resolveTableGrid()`를 다시 실행하므로, 부모 크기 변경 시 모든 셀의 비율이 유지되며 전체 스케일만 조정된다.
 
 ### 12.4 MIN_TABLE_COL_WIDTH / MIN_TABLE_ROW_HEIGHT
 
@@ -919,32 +919,32 @@ if (element.type === 'table') {
 
 ### 12.5 중첩 표 지원
 
-TD 내부 box에 다시 표를 넣을 수 있다 (중첩 표). `_collectParagraphs`, `contentType` getter, `_selectParent` 모두 중첩 표를 재귀적으로 처리한다.
+TD 내부 frame에 다시 표를 넣을 수 있다 (중첩 표). `_collectTextFrames`, `contentType` getter, `_selectParent` 모두 중첩 표를 재귀적으로 처리한다.
 
-**중첩 표 이벤트 라우팅**: 각 표의 `_onTableKeyDown`은 `target.closest('x-layout-table') === this`로 검증하여 자신의 표 안의 이벤트만 처리한다. 부모 표의 `this.contains(target)`가 자식 표의 이벤트까지 true를 반환하는 것을 차단한다. `hasSelectedBoxInTd`도 TD의 owning table이 `this`인지 검증한다.
+**중첩 표 이벤트 라우팅**: 각 표의 `_onTableKeyDown`은 `target.closest('x-layout-table') === this`로 검증하여 자신의 표 안의 이벤트만 처리한다. 부모 표의 `this.contains(target)`가 자식 표의 이벤트까지 true를 반환하는 것을 차단한다. `hasSelectedFrameInTd`도 TD의 owning table이 `this`인지 검증한다.
 
 **셀 블록 좌표 검증**: `TableKeyboardController._ownsTd(td)`는 TD의 `closest('x-layout-table')`이 `this._tableEl`인지 검증한다. `_getCurrentCellCoord`와 `handleTab`은 이 헬퍼로 TD가 자신의 표에 속하는지 확인한 후 cellLabel을 좌표로 변환한다. 이 검증이 없으면 부모 표의 컨트롤러가 자식 표의 TD cellLabel(예: "A1")을 부모 표 좌표로 잘못 변환하여 셀 블록이 가장 바깥 표를 기준으로 작동한다.
 
 **리사이즈 핸들 소유권 검증**: `_startTableResize`는 `composedPath()`에서 찾은 handle이 `this._resizeHandleEls`에 포함되는지 검증하고 `event.stopPropagation()`을 호출한다. 중첩 표에서 `composedPath()`가 shadow DOM 경계를 넘어 자식 표의 handle을 부모 표의 pointerdown 리스너까지 전달하는 것을 차단한다.
 
-**중첩 표 크기 계산**: TD 내부 static box의 `absHeight`는 TD의 `GridCalculatorEngine.contentHeight`를 반환한다. 일반 static box처럼 `lineHeight * height` 공식을 적용하면 height=1(라인 수)이므로 `fontSize` 수준으로 붕괴하여, 이 box를 부모로 하는 중첩 표의 `contentHeight`가 폰트 크기 수준으로 고장난다.
+**중첩 표 크기 계산**: TD 내부 static frame의 `absHeight`는 TD의 `GridCalculatorEngine.contentHeight`를 반환한다. 일반 static frame처럼 `lineHeight * height` 공식을 적용하면 height=1(라인 수)이므로 `fontSize` 수준으로 붕괴하여, 이 frame를 부모로 하는 중첩 표의 `contentHeight`가 폰트 크기 수준으로 고장난다.
 
 ### 12.6 다중 표 처리
 
 document 내 여러 표가 있을 때:
 - 각 표는 자체 `TableKeyboardController`와 `_onTableKeyDown` 리스너를 가진다
 - `_onTableKeyDown`의 `inTable` 체크(`target.closest('x-layout-table') === this`)로 자신의 표 내부 이벤트만 처리
-- `hasSelectedBoxInTd`도 TD의 owning table이 `this`인지 검증하여 중첩 표에서 부모 표가 자식 표의 셀 선택을 가로채지 않도록 차단
+- `hasSelectedFrameInTd`도 TD의 owning table이 `this`인지 검증하여 중첩 표에서 부모 표가 자식 표의 셀 선택을 가로채지 않도록 차단
 - `handleKeyDown`에서 `_selection` 체크로 자신의 selection만 처리
 - window keydown 블로커는 모든 표를 순회하여 `kc.selection`이 있는 경우 `preventDefault`
 
 ### 12.7 printPostData
 
-`printPostData`는 엔진 전용 API로, `PageEngine.printPostData` → `BoxEngine.printPostData` → `TableEngine.printPostData` 경로로 엔진 트리에서 호출된다 — DOM에서 호출하지 않는다. `TableBorderStore.toSegments()`가 생성한 보더 선분의 좌표/크기, 대각선 정보, 배경색 정보를 mm 단위로 후처리(post-processing)용으로 수집한다.
+`printPostData`는 엔진 전용 API로, `PageEngine.printPostData` → `FrameEngine.printPostData` → `TableEngine.printPostData` 경로로 엔진 트리에서 호출된다 — DOM에서 호출하지 않는다. `TableBorderStore.toSegments()`가 생성한 보더 선분의 좌표/크기, 대각선 정보, 배경색 정보를 mm 단위로 후처리(post-processing)용으로 수집한다.
 
 ### 12.8 F5 브라우저 새로고침 충돌
 
-F5는 table 내부에서 셀 블록 단축키로 사용되므로, table 내부 또는 TD 내부 box 선택 시 브라우저 새로고침을 차단한다. table 외부에서는 브라우저 새로고침이 정상 동작한다.
+F5는 table 내부에서 셀 블록 단축키로 사용되므로, table 내부 또는 TD 내부 frame 선택 시 브라우저 새로고침을 차단한다. table 외부에서는 브라우저 새로고침이 정상 동작한다.
 
 ### 12.9 cellLabel 형식 제약
 
@@ -956,11 +956,11 @@ cellLabel은 `{행 알파벳}{열 번호}` 형식이어야 한다 (예: `A1`, `B
 
 ### 12.11 _applyNewData에서 TR 전체 재생성
 
-`_applyNewData`는 기존 TR을 모두 제거한 후 `table.data = newData`를 설정하고 `notifyTablePropertyChange()`를 1회 발행한다. TR 전체 재생성은 ID 기반 reconciliation으로 인한 box shadow DOM style sheet 손상을 방지하기 위함이고, 이벤트 발행은 구조 편집의 undo 스냅샷 경계 역할을 한다. 병합/분할/삽입/삭제 후 항상 이 방식으로 데이터를 갱신한다.
+`_applyNewData`는 기존 TR을 모두 제거한 후 `table.data = newData`를 설정하고 `notifyTablePropertyChange()`를 1회 발행한다. TR 전체 재생성은 ID 기반 reconciliation으로 인한 frame shadow DOM style sheet 손상을 방지하기 위함이고, 이벤트 발행은 구조 편집의 undo 스냅샷 경계 역할을 한다. 병합/분할/삽입/삭제 후 항상 이 방식으로 데이터를 갱신한다.
 
 ### 12.12 shadow DOM styleEl stale 참조 방지
 
-모든 레이아웃 요소(box, TR, TD, table, paragraph, image)는 `_styleRule` 클래스 변수 대신 `_applyStyle()` 호출 시마다 `shadowRoot.querySelector('style')`로 styleEl을 직접 조회한다. styleEl이 없거나 `cssRules.length === 0`이면 재초기화한다. 이는 `table.data` reconciliation 시 새 TR/TD의 styleEl 규칙이 0개가 되는 stale 참조 문제를 원천 차단한다.
+모든 레이아웃 요소(frame, TR, TD, table, textFrame, image)는 `_styleRule` 클래스 변수 대신 `_applyStyle()` 호출 시마다 `shadowRoot.querySelector('style')`로 styleEl을 직접 조회한다. styleEl이 없거나 `cssRules.length === 0`이면 재초기화한다. 이는 `table.data` reconciliation 시 새 TR/TD의 styleEl 규칙이 0개가 되는 stale 참조 문제를 원천 차단한다.
 
 ### 12.13 colspan/rowspan DOM attribute 동기화
 
@@ -990,7 +990,7 @@ class LayoutTableElement extends HTMLElement {
   get type(): 'table';
   get editManager(): EditManager | null;
 
-  // 절대 좌표 (부모 box에서 상속)
+  // 절대 좌표 (부모 frame에서 상속)
   get absLeft(): number;
   get absTop(): number;
   get absWidth(): number;
@@ -1035,7 +1035,7 @@ class TableKeyboardController {
 
   /**
    * Tab/Shift+Tab으로 표 내부 단락 간 포커스 이동.
-   * textEditMode + focusedParagraph이 표 내부일 때만 동작.
+   * textEditMode + focusedTextFrame이 표 내부일 때만 동작.
    * placements 정렬 순서로 순환 이동 (머지된 셀 건너뜀).
    */
   handleTab(shiftKey: boolean): boolean;
@@ -1111,26 +1111,26 @@ class LayoutTableCellElement extends HTMLElement {
   set borderTopWidth(value: number | undefined);
   get borderTopColor(): string | undefined;
   set borderTopColor(value: string | undefined);
-  get borderTopStyle(): BoxBorderStyle | undefined;
-  set borderTopStyle(value: BoxBorderStyle | undefined);
+  get borderTopStyle(): FrameBorderStyle | undefined;
+  set borderTopStyle(value: FrameBorderStyle | undefined);
   get borderRightWidth(): number | undefined;
   set borderRightWidth(value: number | undefined);
   get borderRightColor(): string | undefined;
   set borderRightColor(value: string | undefined);
-  get borderRightStyle(): BoxBorderStyle | undefined;
-  set borderRightStyle(value: BoxBorderStyle | undefined);
+  get borderRightStyle(): FrameBorderStyle | undefined;
+  set borderRightStyle(value: FrameBorderStyle | undefined);
   get borderBottomWidth(): number | undefined;
   set borderBottomWidth(value: number | undefined);
   get borderBottomColor(): string | undefined;
   set borderBottomColor(value: string | undefined);
-  get borderBottomStyle(): BoxBorderStyle | undefined;
-  set borderBottomStyle(value: BoxBorderStyle | undefined);
+  get borderBottomStyle(): FrameBorderStyle | undefined;
+  set borderBottomStyle(value: FrameBorderStyle | undefined);
   get borderLeftWidth(): number | undefined;
   set borderLeftWidth(value: number | undefined);
   get borderLeftColor(): string | undefined;
   set borderLeftColor(value: string | undefined);
-  get borderLeftStyle(): BoxBorderStyle | undefined;
-  set borderLeftStyle(value: BoxBorderStyle | undefined);
+  get borderLeftStyle(): FrameBorderStyle | undefined;
+  set borderLeftStyle(value: FrameBorderStyle | undefined);
 
   get backgroundColor(): string | undefined;
   set backgroundColor(value: string | undefined);
@@ -1144,9 +1144,9 @@ class LayoutTableCellElement extends HTMLElement {
   set paddingTop(value: number);
   // paddingRight, paddingBottom, paddingLeft 동일
 
-  get items(): LayoutBoxElement[];
-  get contentType(): 'box' | 'paragraph' | 'image' | 'table' | undefined;
-  get contentElement(): LayoutBoxElement | LayoutParagraphElement | LayoutImageElement | null;
+  get items(): LayoutFrameElement[];
+  get contentType(): 'frame' | 'text-frame' | 'image' | 'table' | undefined;
+  get contentElement(): LayoutFrameElement | LayoutTextFrameElement | LayoutImageElement | null;
 
   // 절대 좌표 (부모 TR 기준 + 자체 _x/_y/_width/_height)
   get absLeft(): number;
@@ -1154,7 +1154,7 @@ class LayoutTableCellElement extends HTMLElement {
   get absWidth(): number;
   get absHeight(): number;
 
-  appendChildData(child: BoxData): LayoutBoxElement;
+  appendChildData(child: FrameData): LayoutFrameElement;
 }
 ```
 
@@ -1211,7 +1211,7 @@ const HIT_WIDTH = 8;                     // px (resize handle 히트 영역)
 
 ```typescript
 interface InsertMode {
-  type: 'box' | 'text' | 'paragraph' | 'image' | 'table';
+  type: 'frame' | 'text' | 'text-frame' | 'image' | 'table';
   position: 'absolute' | 'static';
   tableRows?: number;        // 기본값 3
   tableCols?: number;        // 기본값 3
@@ -1223,16 +1223,16 @@ interface InsertMode {
 
 `InsertController._createElement`에서 `mode.type === 'table'`일 때:
 - `_createTableData(rows, cols, fillCells)`로 `TableData` 생성
-- `tableFillCells !== false`(기본값)이면 각 셀은 빈 box(빈 paragraph 포함)를 자식으로 가짐
+- `tableFillCells !== false`(기본값)이면 각 셀은 빈 frame(빈 textFrame 포함)를 자식으로 가짐
 - `tableFillCells === false`면 각 셀은 빈 셀(`children: []`)로 생성 — 사용자가 직접 셀에 요소를 삽입해야 함
 - 행 높이 기본값: 5mm
 - 열 너비: 자동 균등 분할 (생성 후 `colWidths`로 조정 가능)
-- box의 `children`에 `TableData`를 설정
+- frame의 `children`에 `TableData`를 설정
 
 ### 15.3 사용 방법
 
 ```typescript
-// 기본값 (3행 3열, 셀을 paragraph로 채움)으로 테이블 생성
+// 기본값 (3행 3열, 셀을 textFrame로 채움)으로 테이블 생성
 editManager.insertMode = { type: 'table', position: 'static' };
 
 // 5행 4열 테이블 생성
@@ -1241,7 +1241,7 @@ editManager.insertMode = { type: 'table', position: 'static', tableRows: 5, tabl
 // absolute 위치에 테이블 생성
 editManager.insertMode = { type: 'table', position: 'absolute', tableRows: 2, tableCols: 2 };
 
-// 빈 셀로 테이블 생성 (셀에 paragraph box를 채우지 않음)
+// 빈 셀로 테이블 생성 (셀에 textFrame frame를 채우지 않음)
 editManager.insertMode = { type: 'table', position: 'static', tableRows: 3, tableCols: 3, tableFillCells: false };
 ```
 

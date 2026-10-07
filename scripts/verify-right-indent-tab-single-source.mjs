@@ -14,7 +14,7 @@
  * 1. 브라우저 렌더링: DOM span의 dataset.charOffset (renderText가 엔진 charOffsets에서
  *    복사한 값) === 엔진 columnContents의 charOffsets — 1:1 일치
  * 2. printPostData: 인쇄 char x 좌표 === 동일 엔진 charOffsets (part.left 누적 포함)
- * 3. 정적 검증: buildParagraphPrintPostData와 renderText가 둘 다 part.charOffsets만 참조하는지
+ * 3. 정적 검증: buildTextFramePrintPostData와 renderText가 둘 다 part.charOffsets만 참조하는지
  *    (별도 정렬 재계산 코드가 DOM/print 어느 쪽에도 없는지)
  */
 import { readFileSync } from 'node:fs';
@@ -31,8 +31,8 @@ if (!await probe(BASE)) {
 
 // ── 정적 검증: 엔진 외부(DOM/print)에 정렬 재계산 로직이 없는지 ──
 const columnSrc = readFileSync('src/components/layout/column.element.ts', 'utf-8');
-// print 소스는 모듈 분해로 두 파일에 분산되었다: 엔진(printPostData 게터 + _computeCharOffsets) + 빌더(buildParagraphPrintPostData)
-const engineSrc = readFileSync('src/engine/paragraph-engine.ts', 'utf-8');
+// print 소스는 모듈 분해로 두 파일에 분산되었다: 엔진(printPostData 게터 + _computeCharOffsets) + 빌더(buildTextFramePrintPostData)
+const engineSrc = readFileSync('src/engine/text-frame-engine.ts', 'utf-8');
 const printSrc = engineSrc + '\n' + readFileSync('src/engine/paragraph-print.ts', 'utf-8');
 
 let staticPass = 0;
@@ -51,10 +51,10 @@ sCheck('DOM(renderText)에 정렬 재계산 공식 없음', !hasAlignmentRecompu
 
 // printPostData는 charOffsets[k]를 소비만 하는지 — 자체 offset 계산 없이
 const printConsumesCharOffsets = /charOffsets !== undefined && k < charOffsets\.length/.test(printSrc);
-const printSection = printSrc.slice(printSrc.indexOf('export function buildParagraphPrintPostData'));
+const printSection = printSrc.slice(printSrc.indexOf('export function buildTextFramePrintPostData'));
 const printHasRecalc = /part\.width\s*-\s*|Σ|remaining\s*=/.test(printSection);
 sCheck('printPostData가 engine charOffsets를 소비', printConsumesCharOffsets);
-sCheck('printPostData에 정렬 재계산 없음', !printHasRecalc, printHasRecalc ? 'buildParagraphPrintPostData 섹션에서 재계산 패턴 발견' : '');
+sCheck('printPostData에 정렬 재계산 없음', !printHasRecalc, printHasRecalc ? 'buildTextFramePrintPostData 섹션에서 재계산 패턴 발견' : '');
 
 // charOffsets 산출의 단일 지점: _computeCharOffsets만이 part.charOffsets를 쓰는 유일한 경로인지
 const charOffsetWriters = (printSrc.match(/\.charOffsets\s*=/g) ?? []).length;
@@ -83,7 +83,7 @@ const check = (name, ok, detail = '') => {
 
 const r = await page.evaluate(async () => {
   const em = window.bench.getEditManager();
-  const p = window.bench.getParaBox().querySelector('x-layout-paragraph');
+  const p = window.bench.getParaFrame().querySelector('x-layout-text-frame');
   const engine = p.engine;
   em.textEditMode = true;
   // DOM dataset.charOffset 수집이 검증 본체다 — bench 문단이 기본 canvas 모드면
@@ -91,14 +91,14 @@ const r = await page.evaluate(async () => {
   p.renderMode = 'dom';
   p.editableText = true;
   await new Promise(res => setTimeout(res, 200));
-  em.blurParagraph();
+  em.blurTextFrame();
   await new Promise(res => setTimeout(res, 100));
 
   // 탭 + 이탈 + 오버랩이 모두 있는 복합 시나리오
   engine.textContent = '기사 내용\t─ 홍길동 기자';
   p.flushRender();
   await new Promise(res => setTimeout(res, 300));
-  em.focusParagraph(p);
+  em.focusTextFrame(p);
   await new Promise(res => setTimeout(res, 100));
   // 편집 이벤트 이후 재배치가 일어난 상태에서 검증 (undo/replace와 같은 재배치 후)
   engine.textContent = '더 긴 기사 이름들이 들어가는\t─ 홍길동·김철수 기자';
@@ -202,10 +202,10 @@ const pageEngine = PageEngine.create(
   fontLoader, colorRegistry, 3.78,
 );
 pageEngine.layout([{
-  id: 'body', type: 'box', position: 'absolute', left: 0, top: 0, width: 120.333, height: 500,
-  children: { id: 'p1', type: 'paragraph', content: '더 긴 기사 이름들이 들어가는\t─ 홍길동·김철수 기자', column: 1, gap: 3, paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4, fontFamily: 'Myoungjo' } },
+  id: 'body', type: 'frame', position: 'absolute', left: 0, top: 0, width: 120.333, height: 500,
+  children: { id: 'p1', type: 'text-frame', content: '더 긴 기사 이름들이 들어가는\t─ 홍길동·김철수 기자', column: 1, gap: 3, paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4, fontFamily: 'Myoungjo' } },
 }]);
-const pe = pageEngine.childBoxEngines[0].childEngines[0];
+const pe = pageEngine.childFrameEngines[0].childEngines[0];
 pe.layoutText();
 
 const part = pe.columnContents[0][0].parts[0];

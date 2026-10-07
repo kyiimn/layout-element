@@ -88,7 +88,7 @@ const check = (name, ok, detail = '') => {
 
 const r = await page.evaluate(async () => {
   const em = window.bench.getEditManager();
-  const p = window.bench.getParaBox().querySelector('x-layout-paragraph');
+  const p = window.bench.getParaFrame().querySelector('x-layout-text-frame');
   em.textEditMode = true;
   p.editableText = true;
   await new Promise(r => setTimeout(r, 200));
@@ -104,30 +104,30 @@ const r = await page.evaluate(async () => {
    * 필드별 회귀 주입 시나리오를 실행하고 런 맵 상태를 반환한다.
    * @param {string} field - 인라인 필드명
    * @param {*} runValue - 런에 줄 오버라이드 값 (inherit과 다른 값)
-   * @param {*} paragraphValue - 문단 자체 스타일에 명시할 값 (inherit과 동일해야 회귀 판정)
+   * @param {*} textFrameValue - 문단 자체 스타일에 명시할 값 (inherit과 동일해야 회귀 판정)
    */
-  const scenario = async (field, runValue, paragraphValue) => {
+  const scenario = async (field, runValue, textFrameValue) => {
     p.content = '가나다라마바사아자차카타파하';
-    p.textStyle = { [field]: paragraphValue };
+    p.textStyle = { [field]: textFrameValue };
     p.flushRender();
     await wait2();
-    em.focusParagraph(p);
+    em.focusTextFrame(p);
     await new Promise(r => setTimeout(r, 200));
     const controller = em._focusedController;
     const runs = () => controller._runMap.map(r => ({ start: r.start, end: r.end, style: { ...r.style } }));
 
     // 런 A [0,5) field=runValue, 런 B [10,13) fontWeight 700 (무관 필드 보존 확인용)
-    em.focusParagraph(p, { selection: SelectionRange.fromOffsets(0, 5) });
+    em.focusTextFrame(p, { selection: SelectionRange.fromOffsets(0, 5) });
     em.applyInlineStyle({ [field]: runValue });
     await wait2();
-    em.focusParagraph(p, { selection: SelectionRange.fromOffsets(10, 13) });
+    em.focusTextFrame(p, { selection: SelectionRange.fromOffsets(10, 13) });
     em.applyInlineStyle({ fontWeight: 700 });
     await wait2();
     const before = runs();
 
     // ── 시나리오 1: selection [1,3)에 회귀 값 주입 ──
-    em.focusParagraph(p, { selection: SelectionRange.fromOffsets(1, 3) });
-    em.applyTextStyle({ [field]: paragraphValue });
+    em.focusTextFrame(p, { selection: SelectionRange.fromOffsets(1, 3) });
+    em.applyTextStyle({ [field]: textFrameValue });
     await wait2();
     const afterSel = runs();
     const selResult = {
@@ -141,19 +141,19 @@ const r = await page.evaluate(async () => {
 
     // ── 시나리오 2: selection 없음 (캐스케이드 통일) — 커서가 런 안 [4)에 있어도 ──
     // 구 규칙(런 단위 "그 런만" 회귀)은 제거되었다 — selection 없으면 커서 위치와
-    // 무관하게 paragraph 전역 적용(캐스케이드)이 의도적 동작이다
+    // 무관하게 textFrame 전역 적용(캐스케이드)이 의도적 동작이다
     // (docs/EDITING_TEXT.md §6A: isCascadePath = !hasSelection).
     // setCursor는 selection을 clear하지 않으므로, 실사용(키보드 커서 이동)과
     // 동일하게 selection을 먼저 clear한다 — clear 없이는 분기 1(selection 경로)이
     // 우선 실행되어 시나리오 2의 전제가 깨진다.
-    em.focusParagraph(p);
+    em.focusTextFrame(p);
     await new Promise(r => setTimeout(r, 50));
     const controller2 = em._focusedController;
     controller2._cursorModel.selection = null;
     controller2._syncTextareaSelection();
     controller2.setCursor({ textOffset: 4 });
     await wait2();
-    em.applyTextStyle({ [field]: paragraphValue });
+    em.applyTextStyle({ [field]: textFrameValue });
     await wait2();
     const afterCursor = runs();
     // field === 'fontWeight'이면 회귀 주입 대상 필드와 런 B 마커가 동일 필드이므로
@@ -173,21 +173,21 @@ const r = await page.evaluate(async () => {
     // 런 재구성 후 — 시나리오 2와 상태를 공유하지 않는다 (runValue 런 잔존이
     // allReverted 검사를 오염시킨다). selection을 clear하고 커서를 런 밖에 둔다.
     p.content = '가나다라마바사아자차카타파하';
-    p.textStyle = { [field]: paragraphValue };
+    p.textStyle = { [field]: textFrameValue };
     p.flushRender();
     await wait2();
-    em.focusParagraph(p);
+    em.focusTextFrame(p);
     await new Promise(r => setTimeout(r, 200));
-    em.focusParagraph(p, { selection: SelectionRange.fromOffsets(0, 5) });
+    em.focusTextFrame(p, { selection: SelectionRange.fromOffsets(0, 5) });
     em.applyInlineStyle({ [field]: runValue });
     await wait2();
-    em.focusParagraph(p);
+    em.focusTextFrame(p);
     await new Promise(r => setTimeout(r, 50));
     const controller3 = em._focusedController;
     controller3._cursorModel.selection = null;
     controller3.setCursor({ textOffset: 7 });
     await wait2();
-    em.applyTextStyle({ [field]: paragraphValue });
+    em.applyTextStyle({ [field]: textFrameValue });
     await wait2();
     const afterCascade = controller3._runMap;
     const cascadeResult = {
@@ -198,21 +198,21 @@ const r = await page.evaluate(async () => {
     return { field, before, selResult, cursorResult, cascadeResult };
   };
 
-  // bench 상속값 확인 후 필드별 시나리오 (inherit과 동일한 paragraphValue = 회귀 판정)
+  // bench 상속값 확인 후 필드별 시나리오 (inherit과 동일한 textFrameValue = 회귀 판정)
   out.tests = [];
-  // fontSize: inherit 4 → run 6, paragraph 4
+  // fontSize: inherit 4 → run 6, textFrame 4
   out.tests.push(await scenario('fontSize', 6, inheritStyle.fontSize));
-  // fontWeight: inherit 400 → run 700, paragraph 400
+  // fontWeight: inherit 400 → run 700, textFrame 400
   out.tests.push(await scenario('fontWeight', 700, inheritStyle.fontWeight));
-  // fontStyle: inherit normal → run italic, paragraph normal
+  // fontStyle: inherit normal → run italic, textFrame normal
   out.tests.push(await scenario('fontStyle', 'italic', inheritStyle.fontStyle));
   // color: inherit는 빈값일 수 있음 — 문단에 명시 후 런에 다른 값, 회귀는 그 값
   out.tests.push(await scenario('color', 'red', inheritStyle.color ?? ''));
-  // letterSpacing: inherit -0.1 → run 0.2, paragraph -0.1 (인라인 오버라이드 가능 필드)
+  // letterSpacing: inherit -0.1 → run 0.2, textFrame -0.1 (인라인 오버라이드 가능 필드)
   out.tests.push(await scenario('letterSpacing', 0.2, inheritStyle.letterSpacing ?? -0.1));
-  // widthRatio: inherit 0.8 → run 1.0, paragraph 0.8
+  // widthRatio: inherit 0.8 → run 1.0, textFrame 0.8
   out.tests.push(await scenario('widthRatio', 1.0, inheritStyle.widthRatio ?? 0.8));
-  // spaceRatio: inherit 0.5 → run 0.25, paragraph 0.5
+  // spaceRatio: inherit 0.5 → run 0.25, textFrame 0.5
   out.tests.push(await scenario('spaceRatio', 0.25, inheritStyle.spaceRatio ?? 0.5));
 
   // 원상 복원

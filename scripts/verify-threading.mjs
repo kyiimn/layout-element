@@ -4,7 +4,7 @@
  * 스레드 = story 콘텐츠 단일 소스 + 프레임 순차 feed-forward 배치.
  *
  * 검증 항목:
- * 1. 스레드 미사용 회귀 — threads 없는 문서는 기존 배치와 byte-identical
+ * 1. 스레드 미사용 회귀 — stories 없는 문서는 기존 배치와 byte-identical
  * 2. 단일 프레임 기준선 — thread에 프레임 1개 = 스레드 없는 배치와 동일
  * 3. 2프레임 feed-forward — head overflow tail이 다음 프레임에서 이어짐
  * 4. 콘텐츠 무결성 — 체인 배치된 글자 스트림 === story 전체 (순서·무중복·무누락)
@@ -12,7 +12,7 @@
  * 6. pull-back — story 축소 시 이후 프레임이 자연히 당겨짐
  * 7. extractData round-trip — head만 content 보유, 후속 프레임은 생략
  * 8. overset — 전체 수용 불가 시 마지막 프레임에 오버플로우 잔존
- * 9. ThreadEngine.validate — 중복 id/빈 프레임 필터
+ * 9. StoryEngine.validate — 중복 id/빈 프레임 필터
  * 10. sliceInlineContent — 경계/런/빈 범위
  *
  * @example
@@ -36,8 +36,8 @@ const { FontLoaderEngineImpl } = await import('../src/engine/font-loader-engine.
 const { ColorRegistryEngineImpl } = await import('../src/engine/color-registry-engine.ts');
 const { PageEngine } = await import('../src/engine/page-engine.ts');
 const { DocumentEngine } = await import('../src/engine/document-engine.ts');
-const { ThreadEngine } = await import('../src/engine/thread-engine.ts');
-const { sliceInlineContent } = await import('../src/engine/paragraph-engine.ts');
+const { StoryEngine } = await import('../src/engine/thread-engine.ts');
+const { sliceInlineContent } = await import('../src/engine/text-frame-engine.ts');
 
 const fontLoader = FontLoaderEngineImpl.create();
 await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
@@ -102,7 +102,7 @@ function storyOf(content) {
 /**
  * 컬럼 콘텐츠를 글자 스트림으로 직렬화한다 (라인/파트 순서 유지).
  *
- * @param {object} paraEngine - ParagraphEngine
+ * @param {object} paraEngine - TextFrameEngine
  * @returns {string} 배치된 글자 스트림
  */
 function engineText(paraEngine) {
@@ -117,11 +117,11 @@ function engineText(paraEngine) {
  * @param {object} options - 구축 옵션
  * @param {string[]} options.contents - 프레임별 content (head = story, 나머지는 '')
  * @param {number[]} [options.columns] - 각 프레임의 컬럼 수
- * @param {number} [options.boxHeight] - 프레임 박스 높이(라인 수). 기본 8
- * @param {Array} [options.threads] - PageData.threads
- * @returns {object} { engine, frames: ParagraphEngine[] }
+ * @param {number} [options.frameHeight] - 프레임 프레임 높이(라인 수). 기본 8
+ * @param {Array} [options.stories] - PageData.stories
+ * @returns {object} { engine, textFrames: TextFrameEngine[] }
  */
-function buildThreadedDoc({ contents, columns, boxHeight = 8, threads, paragraphStyle }) {
+function buildThreadedDoc({ contents, columns, frameHeight = 8, stories, paragraphStyle }) {
   const pageEngine = PageEngine.create(
     {
       id: 'page', width: 257, height: 370, columns: 6, gap: 3,
@@ -130,17 +130,17 @@ function buildThreadedDoc({ contents, columns, boxHeight = 8, threads, paragraph
     fontLoader, colorRegistry, 3.78,
   );
   const children = contents.map((content, i) => ({
-    type: 'box',
-    id: `box-${i}`,
+    type: 'frame',
+    id: `frame-${i}`,
     position: 'absolute',
     left: 10,
-    top: 10 + i * (boxHeight + 2),
+    top: 10 + i * (frameHeight + 2),
     width: 237,
-    height: boxHeight,
+    height: frameHeight,
     zIndex: 1,
     children: {
       id: `para-${i}`,
-      type: 'paragraph',
+      type: 'text-frame',
       content,
       column: (columns ?? [])[i] ?? 2,
       gap: 3,
@@ -151,65 +151,65 @@ function buildThreadedDoc({ contents, columns, boxHeight = 8, threads, paragraph
   pageEngine.layout(children);
   // Phase B: 스레드는 문서 스코프 — DocumentEngine이 PageEngine을 편입해 조정한다.
   const docEngine = DocumentEngine.create(
-    { id: 'doc', threads, width: 257, height: 370, columns: 6, gap: 3,
+    { id: 'doc', stories, width: 257, height: 370, columns: 6, gap: 3,
       paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4, fontFamily: 'Myoungjo' } },
     fontLoader, colorRegistry, 3.78,
   );
   docEngine.adoptPageEngines([pageEngine]);
   docEngine.layout();
-  const frames = contents.map((_, i) =>
+  const textFrames = contents.map((_, i) =>
     pageEngine.findEngineById(`para-${i}`),
   );
-  return { pageEngine, docEngine, frames };
+  return { pageEngine, docEngine, textFrames };
 }
 
 // ═══ 1. 스레드 미사용 회귀 ═══
-console.log('\n[1] threads 없는 문서 — 기존 동작 보존');
+console.log('\n[1] stories 없는 문서 — 기존 동작 보존');
 {
-  const { frames } = buildThreadedDoc({
+  const { textFrames } = buildThreadedDoc({
     contents: ['가나다라마바사아자차카타파하'.repeat(20)],
     columns: [2],
-    threads: undefined,
+    stories: undefined,
   });
-  const pe = frames[0];
+  const pe = textFrames[0];
   check('overflow 존재 (텍스트가 프레임 초과)', pe.overflow > 0);
   check('overflowContentFrom === -1 (비-스레드 프레임 tail 없음)', pe.overflowContentFrom === -1);
   check('overflowContent 비어 있음', pe.overflowContent.length === 0);
-  check('isThreadFrame === false', pe.isThreadFrame === false);
+  check('isThreadtextFrame === false', pe.isThreadtextFrame === false);
 }
 
 // ═══ 2. 단일 프레임 기준선 ═══
 console.log('\n[2] 단일 프레임 스레드 = 스레드 없는 배치와 동일');
 {
   const text = '가나다라마바사아자차카타파하'.repeat(20);
-  const plain = buildThreadedDoc({ contents: [text], columns: [2], threads: undefined });
+  const plain = buildThreadedDoc({ contents: [text], columns: [2], stories: undefined });
   const threaded = buildThreadedDoc({
     contents: [text], columns: [2],
-    threads: [{ id: 't1', paragraphIds: ['para-0'] }],
+    stories: [{ id: 't1', textFrameIds: ['para-0'] }],
   });
   check('배치 결과 byte-identical',
-    engineText(plain.frames[0]) === engineText(threaded.frames[0]));
-  check('overflow 동일', plain.frames[0].overflow === threaded.frames[0].overflow);
+    engineText(plain.textFrames[0]) === engineText(threaded.textFrames[0]));
+  check('overflow 동일', plain.textFrames[0].overflow === threaded.textFrames[0].overflow);
   check('단일 프레임 overset: tail = 배치 글자 수 (마지막 프레임의 잔여)',
-    threaded.frames[0].overflowContentFrom === threaded.frames[0].visibleChars,
-    `tail=${threaded.frames[0].overflowContentFrom} placed=${threaded.frames[0].visibleChars}`);
+    threaded.textFrames[0].overflowContentFrom === threaded.textFrames[0].visibleChars,
+    `tail=${threaded.textFrames[0].overflowContentFrom} placed=${threaded.textFrames[0].visibleChars}`);
 }
 
 // ═══ 3~4. 2프레임 feed-forward + 콘텐츠 무결성 ═══
 console.log('\n[3-4] 2프레임 feed-forward + 콘텐츠 무결성');
 {
   const storyText = '가나다라마바사아자차카타파하'.repeat(40);
-  const { frames } = buildThreadedDoc({
+  const { textFrames } = buildThreadedDoc({
     contents: [storyText, ''],
     columns: [1, 1],
-    boxHeight: 6,
-    threads: [{ id: 't1', paragraphIds: ['para-0', 'para-1'] }],
+    frameHeight: 6,
+    stories: [{ id: 't1', textFrameIds: ['para-0', 'para-1'] }],
   });
-  const [head, next] = frames;
+  const [head, next] = textFrames;
   check('head 배치됨', engineText(head).length > 0);
   check('head에 overflow tail 존재', head.overflowContentFrom >= 0);
   check('next 프레임 배치됨', engineText(next).length > 0);
-  check('next isThreadFrame', next.isThreadFrame === true);
+  check('next isThreadtextFrame', next.isThreadtextFrame === true);
   check('next contentFrom === head tail 시작', next.contentFrom === head.overflowContentFrom);
 
   // 콘텐츠 무결성: head 배치 + next 배치 + next overflow = story 전체
@@ -259,44 +259,44 @@ console.log('\n[5] 인라인 런 tail 슬라이싱');
 console.log('\n[6] pull-back (story 축소)');
 {
   const longText = '가나다라마바사아자차카타파하'.repeat(40);
-  const { pageEngine, docEngine, frames } = buildThreadedDoc({
+  const { pageEngine, docEngine, textFrames } = buildThreadedDoc({
     contents: [longText, ''],
     columns: [1, 1],
-    boxHeight: 6,
-    threads: [{ id: 't1', paragraphIds: ['para-0', 'para-1'] }],
+    frameHeight: 6,
+    stories: [{ id: 't1', textFrameIds: ['para-0', 'para-1'] }],
   });
-  const [head, next] = frames;
+  const [head, next] = textFrames;
   const initialNextLen = engineText(next).length;
   check('초기 상태: next에 텍스트 흐름됨', initialNextLen > 0);
 
-  // story 축소 — threads.content가 단일 소스이므로 threads 데이터로 갱신한다.
+  // story 축소 — stories.content가 단일 소스이므로 stories 데이터로 갱신한다.
   const shortText = '가나다라';
   docEngine.data = {
     ...docEngine.data,
-    threads: [{ id: 't1', paragraphIds: ['para-0', 'para-1'], content: shortText }],
+    stories: [{ id: 't1', textFrameIds: ['para-0', 'para-1'], content: shortText }],
   };
   docEngine.layout();
 
   check('축소 후 next 프레임 비어 있음 (pull-back)',
-    engineText(frames[1]).length === 0,
-    `nextText="${engineText(frames[1])}"`);
+    engineText(textFrames[1]).length === 0,
+    `nextText="${engineText(textFrames[1])}"`);
   check('축소 후 head가 story 전체 배치',
-    frames[0].visibleChars === frames[0].totalChars);
+    textFrames[0].visibleChars === textFrames[0].totalChars);
   check('축소 후 head textContent = 축소된 story',
-    frames[0].textContent === shortText);
+    textFrames[0].textContent === shortText);
 }
 
 // ═══ 7. extractData round-trip ═══
 console.log('\n[7] extractData — head만 content 보유');
 {
   const storyText = '가나다라마바사아자차카타파하'.repeat(40);
-  const { pageEngine, docEngine, frames } = buildThreadedDoc({
+  const { pageEngine, docEngine, textFrames } = buildThreadedDoc({
     contents: [storyText, ''],
     columns: [1, 1],
-    boxHeight: 6,
-    threads: [{ id: 't1', paragraphIds: ['para-0', 'para-1'] }],
+    frameHeight: 6,
+    stories: [{ id: 't1', textFrameIds: ['para-0', 'para-1'] }],
   });
-  const [head, next] = frames;
+  const [head, next] = textFrames;
   const headData = head.extractData;
   const nextData = next.extractData;
   check('head extractData content = story 전체',
@@ -304,21 +304,21 @@ console.log('\n[7] extractData — head만 content 보유');
   check('next extractData content 생략 (undefined)',
     nextData.content === undefined);
   const docData = docEngine.extractData;
-  check('document extractData에 threads 보존',
-    Array.isArray(docData.threads) && docData.threads[0].paragraphIds.length === 2);
+  check('document extractData에 stories 보존',
+    Array.isArray(docData.stories) && docData.stories[0].textFrameIds.length === 2);
 }
 
 // ═══ 8. overset ═══
 console.log('\n[8] overset — 수용 불가 tail');
 {
   const storyText = '가나다라마바사아자차카타파하'.repeat(200);
-  const { frames } = buildThreadedDoc({
+  const { textFrames } = buildThreadedDoc({
     contents: [storyText, ''],
     columns: [1, 1],
-    boxHeight: 6,
-    threads: [{ id: 't1', paragraphIds: ['para-0', 'para-1'] }],
+    frameHeight: 6,
+    stories: [{ id: 't1', textFrameIds: ['para-0', 'para-1'] }],
   });
-  const [head, next] = frames;
+  const [head, next] = textFrames;
   check('head overflow tail 존재', head.overflowContentFrom >= 0);
   check('next도 overflow (전체 수용 불가)',
     next.overflow > 0);
@@ -344,14 +344,14 @@ console.log('\n[8] overset — 수용 불가 tail');
 console.log('\n[8b] threadTail — 3프레임 체인 소진 지점 마킹');
 {
   const storyText = '가나다라마바사아자차카타파하'.repeat(60);
-  const { frames } = buildThreadedDoc({
+  const { textFrames } = buildThreadedDoc({
     contents: [storyText, '', ''],
     columns: [1, 1, 1],
-    boxHeight: 6,
-    threads: [{ id: 't1', paragraphIds: ['para-0', 'para-1', 'para-2'] }],
+    frameHeight: 6,
+    stories: [{ id: 't1', textFrameIds: ['para-0', 'para-1', 'para-2'] }],
   });
-  const [f1, f2, f3] = frames;
-  const tailCount = frames.filter(f => f.isThreadTail).length;
+  const [f1, f2, f3] = textFrames;
+  const tailCount = textFrames.filter(f => f.isThreadTail).length;
   check('tail은 정확히 1개', tailCount === 1, `tailCount=${tailCount}`);
   check('f1/f2는 중간 프레임 (tail 아님)', f1.isThreadTail === false && f2.isThreadTail === false);
   // 소진되면 f3가 tail이고 contentFrom=story 끝
@@ -365,44 +365,44 @@ console.log('\n[8b] threadTail — 3프레임 체인 소진 지점 마킹');
   }
 }
 
-// ═══ 9. ThreadEngine.validate ═══
+// ═══ 9. StoryEngine.validate ═══
 console.log('\n[9] thread 검증');
 {
-  const t1 = { id: 'a', paragraphIds: ['p1', 'p2'] };
-  const t2 = { id: 'b', paragraphIds: ['p2', 'p3'] };
-  const t4 = { id: 'd', paragraphIds: ['p3'] };
-  const valid = ThreadEngine.validate([t1, t2, { id: 'c', paragraphIds: [] }, t4]);
+  const t1 = { id: 'a', textFrameIds: ['p1', 'p2'] };
+  const t2 = { id: 'b', textFrameIds: ['p2', 'p3'] };
+  const t4 = { id: 'd', textFrameIds: ['p3'] };
+  const valid = StoryEngine.validate([t1, t2, { id: 'c', textFrameIds: [] }, t4]);
   check('중복 프레임 제거 — 첫 thread만 p2 보유', valid.length === 2
-    && valid[0].paragraphIds.length === 2
-    && valid[1].paragraphIds.length === 1
-    && valid[1].paragraphIds[0] === 'p3');
-  check('빈 thread 필터됨', valid.every(t => (t.paragraphIds ?? []).length >= 1));
-  check('undefined 입력 = 빈 배열', ThreadEngine.validate(undefined).length === 0);
+    && valid[0].textFrameIds.length === 2
+    && valid[1].textFrameIds.length === 1
+    && valid[1].textFrameIds[0] === 'p3');
+  check('빈 thread 필터됨', valid.every(t => (t.textFrameIds ?? []).length >= 1));
+  check('undefined 입력 = 빈 배열', StoryEngine.validate(undefined).length === 0);
   // 객체 동일성: 중복 제거가 필요 없는 스레드는 원본 참조를 그대로 반환한다
-  // (story writeback이 engine.data.threads 원본에 기록되어야 하므로).
-  const ia = { id: 'ia', paragraphIds: ['x1', 'x2'] };
-  const ib = { id: 'ib', paragraphIds: ['y1'] };
-  const ival = ThreadEngine.validate([ia, ib]);
+  // (story writeback이 engine.data.stories 원본에 기록되어야 하므로).
+  const ia = { id: 'ia', textFrameIds: ['x1', 'x2'] };
+  const ib = { id: 'ib', textFrameIds: ['y1'] };
+  const ival = StoryEngine.validate([ia, ib]);
   check('중복 없는 스레드는 원본 객체 참조 보존',
     ival.length === 2 && ival[0] === ia && ival[1] === ib,
     `ia identity=${ival[0] === ia} ib identity=${ival[1] === ib}`);
-  const dupSource = { id: 'e', paragraphIds: ['p1', 'p1', 'p2'] };
-  const dupValid = ThreadEngine.validate([dupSource]);
+  const dupSource = { id: 'e', textFrameIds: ['p1', 'p1', 'p2'] };
+  const dupValid = StoryEngine.validate([dupSource]);
   check('중복 제거 시에만 복사본 생성', dupValid[0] !== dupSource
-    && dupValid[0].paragraphIds.length === 2);
+    && dupValid[0].textFrameIds.length === 2);
 }
 
 // ═══ 8c. 타이핑 전파 — 엔진 writeback + 체인 재배치 ═══
 console.log('\n[8c] 타이핑 전파 — relayoutThreads(sources) story writeback');
 {
   const storyText = '가나다라마바사아자차카타파하'.repeat(60);
-  const { pageEngine, docEngine, frames } = buildThreadedDoc({
+  const { pageEngine, docEngine, textFrames } = buildThreadedDoc({
     contents: [storyText, '', ''],
     columns: [1, 1, 1],
-    boxHeight: 6,
-    threads: [{ id: 't1', paragraphIds: ['para-0', 'para-1', 'para-2'] }],
+    frameHeight: 6,
+    stories: [{ id: 't1', textFrameIds: ['para-0', 'para-1', 'para-2'] }],
   });
-  const [f1, f2, f3] = frames;
+  const [f1, f2, f3] = textFrames;
   const beforeTail = f1.overflowContentFrom;
 
   // 편집 시뮬레이션: head textContent에 타이핑 반영 (편집 파이프라인이 하는 일)
@@ -413,7 +413,7 @@ console.log('\n[8c] 타이핑 전파 — relayoutThreads(sources) story writebac
   // 엔진 writeback + 체인 재배치 (DocumentElement._flushThreadRelayout과 동일 경로)
   docEngine.relayoutThreads(new Set(['para-0']));
 
-  const thread = docEngine.data.threads.find(t => t.id === 't1');
+  const thread = docEngine.data.stories.find(t => t.id === 't1');
   check('story writeback — thread.content가 head의 편집 textContent로 갱신',
     storyOf(thread.content) === typedStory,
     `len=${storyOf(thread.content).length} vs ${typedStory.length}`);
@@ -438,13 +438,13 @@ console.log('\n[8c] 타이핑 전파 — relayoutThreads(sources) story writebac
   // 미소속 id 호출 시 story 불변 — writeback은 소속 thread에만 발생한다
   {
     const nestedStory = '가나다라마바사아자차카타파하'.repeat(60);
-    const { pageEngine, docEngine: doc2, frames: frames2 } = buildThreadedDoc({
+    const { pageEngine, docEngine: doc2, textFrames: frames2 } = buildThreadedDoc({
       contents: [nestedStory, ''],
       columns: [1, 1],
-      boxHeight: 6,
-      threads: [{ id: 'tx', paragraphIds: ['para-0', 'para-1'], content: nestedStory }],
+      frameHeight: 6,
+      stories: [{ id: 'tx', textFrameIds: ['para-0', 'para-1'], content: nestedStory }],
     });
-    const otherThread = doc2.data.threads[0];
+    const otherThread = doc2.data.stories[0];
     // para-0을 편집하되, 호출은 미소속 id로 — writeback이 편집을 반영하지 않아야 한다
     frames2[0].textContent = '편집' + nestedStory;
     doc2.relayoutThreads(new Set(['not-in-any-thread']));
@@ -473,17 +473,17 @@ console.log('\n[11] 지오메트리 행렬 — seam/단조성/커버/tail 유일
   const sentence = '이번 조치는 관련 시장의 구조를 실질적으로 개선할 것으로 전망된다. 현장 반응도 주목된다. ';
   const makeStory = (lines) => Array.from({ length: lines }, () => sentence).join('');
 
-  // 행렬: columns ∈ {1,2,3} × boxHeight ∈ {4,6,10} × frames ∈ {2,3,4}
+  // 행렬: columns ∈ {1,2,3} × frameHeight ∈ {4,6,10} × textFrames ∈ {2,3,4}
   // × story {소진 경계±(6,8라인), overset(200라인)} = 54 조합.
   // 소진 경계는 "행렬 전 조합에서 소진/overset 양쪽 분기가 모두 발생"하도록
   // 실측으로 산정한다 — 1컬럼×4라인 프레임 용량은 라인당 ~24자×컬럼수×높이라
-  // 6/8라인 story는 frames=2에서 소진 근처, 200라인은 전 조합 overset다.
+  // 6/8라인 story는 textFrames=2에서 소진 근처, 200라인은 전 조합 overset다.
   const combos = [];
   for (const columns of [1, 2, 3]) {
-    for (const boxHeight of [4, 6, 10]) {
-      for (const frames of [2, 3, 4]) {
+    for (const frameHeight of [4, 6, 10]) {
+      for (const textFrames of [2, 3, 4]) {
         for (const storyLines of [6, 8, 200]) {
-          combos.push({ columns, boxHeight, frames, storyLines });
+          combos.push({ columns, frameHeight, textFrames, storyLines });
         }
       }
     }
@@ -493,16 +493,16 @@ console.log('\n[11] 지오메트리 행렬 — seam/단조성/커버/tail 유일
   let matrixFailed = 0;
   const firstFailures = [];
 
-  for (const { columns, boxHeight, frames, storyLines } of combos) {
+  for (const { columns, frameHeight, textFrames, storyLines } of combos) {
     const storyText = makeStory(storyLines);
-    const { frames: pes } = buildThreadedDoc({
-      contents: Array.from({ length: frames }, (_, i) => (i === 0 ? storyText : '')),
-      columns: Array.from({ length: frames }, () => columns),
-      boxHeight,
-      threads: [{ id: 'tm', paragraphIds: Array.from({ length: frames }, (_, i) => `para-${i}`) }],
+    const { textFrames: pes } = buildThreadedDoc({
+      contents: Array.from({ length: textFrames }, (_, i) => (i === 0 ? storyText : '')),
+      columns: Array.from({ length: textFrames }, () => columns),
+      frameHeight,
+      stories: [{ id: 'tm', textFrameIds: Array.from({ length: textFrames }, (_, i) => `para-${i}`) }],
     });
 
-    const label = `cols=${columns} h=${boxHeight} f=${frames} story=${storyLines}`;
+    const label = `cols=${columns} h=${frameHeight} f=${textFrames} story=${storyLines}`;
     const fails = [];
 
     // 1. seam: 각 인접 쌍 contentFrom === 이전 overflowContentFrom.
@@ -575,11 +575,11 @@ console.log('\n[11] 지오메트리 행렬 — seam/단조성/커버/tail 유일
   // 이중으로 건너뛴다. 어설션 2(seam 문자)가 FAIL해야 어설션이 검출력을 갖는다.
   {
     const storyText = makeStory(200);
-    const { frames: pes } = buildThreadedDoc({
+    const { textFrames: pes } = buildThreadedDoc({
       contents: [storyText, ''],
       columns: [1, 1],
-      boxHeight: 10,
-      threads: [{ id: 't-det', paragraphIds: ['para-0', 'para-1'] }],
+      frameHeight: 10,
+      stories: [{ id: 't-det', textFrameIds: ['para-0', 'para-1'] }],
     });
     const [head, next] = pes;
     const tailFrom = head.overflowContentFrom;
@@ -588,7 +588,7 @@ console.log('\n[11] 지오메트리 행렬 — seam/단조성/커버/tail 유일
     // 내부에서 contentFrom을 다시 스킵해 배치가 소진/빈칸이 된다.
     const sliced = sliceInlineContent(head.textContent, tailFrom, Number.MAX_SAFE_INTEGER);
     next.textContent = sliced;
-    next.updateThreadContext({ contentFrom: tailFrom, isThreadFrame: true });
+    next.updateThreadContext({ contentFrom: tailFrom, isThreadtextFrame: true });
     next.layoutText();
 
     const firstChar = next.columnContents[0]?.[0]?.parts?.[0]?.content?.[0];
@@ -607,8 +607,8 @@ console.log('\n[12] childrenData 삼분 계약');
   const { pageEngine } = buildThreadedDoc({
     contents: ['가나다라마바사아자차'.repeat(30), ''],
     columns: [1, 1],
-    boxHeight: 6,
-    threads: [{ id: 't1', paragraphIds: ['para-0', 'para-1'] }],
+    frameHeight: 6,
+    stories: [{ id: 't1', textFrameIds: ['para-0', 'para-1'] }],
   });
   const before = pageEngine.findEngineById('para-0');
   pageEngine.layout(undefined); // childrenData 유지 (undefined는 재주입 아님)
@@ -620,30 +620,30 @@ console.log('\n[12] childrenData 삼분 계약');
   // (b) [] 주입 = 명시적 소거 — 자식 엔진이 사라진다
   pageEngine.layout([]);
   const erased = pageEngine.findEngineById('para-0');
-  const erasedBox = pageEngine.findEngineById('box-0');
+  const erasedFrame = pageEngine.findEngineById('frame-0');
   check('[] 주입 = 자식 엔진 소거',
-    erased === undefined && erasedBox === undefined,
-    `para=${erased !== undefined} box=${erasedBox !== undefined}`);
+    erased === undefined && erasedFrame === undefined,
+    `para=${erased !== undefined} frame=${erasedFrame !== undefined}`);
 
   // (c) 제외 재주입 = 선택적 소거 (DOM removeChildData 등가 경로)
   const { pageEngine: doc3 } = buildThreadedDoc({
     contents: ['가나다라마바사아자차'.repeat(30), '가나다라마바사아자차'.repeat(30), ''],
     columns: [1, 1, 1],
-    boxHeight: 6,
-    threads: [{ id: 't2', paragraphIds: ['para-0', 'para-1', 'para-2'] }],
+    frameHeight: 6,
+    stories: [{ id: 't2', textFrameIds: ['para-0', 'para-1', 'para-2'] }],
   });
   const keep0 = doc3.findEngineById('para-0');
   const keep2 = doc3.findEngineById('para-2');
   const childrenData = doc3.extractData.children
-    .filter(b => b.id !== 'box-1')
+    .filter(b => b.id !== 'frame-1')
     .map(b => ({ ...b, children: b.children }));
   doc3.layout(childrenData);
   const removed1 = doc3.findEngineById('para-1');
-  const removedBox1 = doc3.findEngineById('box-1');
-  check('제외 재주입 = 대상 박스만 소거 (나머지 보존)',
-    removed1 === undefined && removedBox1 === undefined,
-    `para1=${removed1 !== undefined} box1=${removedBox1 !== undefined}`);
-  check('제외 재주입 후 남은 박스 엔진 identity 보존 (레이아웃 캐시·rgbaData 등)',
+  const removedFrame1 = doc3.findEngineById('frame-1');
+  check('제외 재주입 = 대상 프레임만 소거 (나머지 보존)',
+    removed1 === undefined && removedFrame1 === undefined,
+    `para1=${removed1 !== undefined} frame1=${removedFrame1 !== undefined}`);
+  check('제외 재주입 후 남은 프레임 엔진 identity 보존 (레이아웃 캐시·rgbaData 등)',
     doc3.findEngineById('para-0') === keep0 && doc3.findEngineById('para-2') === keep2,
     `p0=${doc3.findEngineById('para-0') === keep0} p2=${doc3.findEngineById('para-2') === keep2}`);
 }
@@ -653,23 +653,23 @@ console.log('\n[13] writeback 방어 — 중복 소속 프레임');
 {
   const storyA = '가나다라마바사아자차카타파하'.repeat(30);
   const storyB = '아야어여오요우유으이'.repeat(40);
-  const { pageEngine, docEngine, frames } = buildThreadedDoc({
+  const { pageEngine, docEngine, textFrames } = buildThreadedDoc({
     contents: [storyA, '', storyB, ''],
     columns: [1, 1, 1, 1],
-    boxHeight: 6,
+    frameHeight: 6,
     // para-0이 t1, t2에 중복 소속 — validate는 t1만 para-0을 소유한다
-    threads: [
-      { id: 't1', paragraphIds: ['para-0', 'para-1'], content: storyA },
-      { id: 't2', paragraphIds: ['para-0', 'para-3'], content: storyB },
+    stories: [
+      { id: 't1', textFrameIds: ['para-0', 'para-1'], content: storyA },
+      { id: 't2', textFrameIds: ['para-0', 'para-3'], content: storyB },
     ],
   });
-  const [f1, , , f3] = frames;
-  const t1 = docEngine.data.threads.find(t => t.id === 't1');
-  const t2 = docEngine.data.threads.find(t => t.id === 't2');
-  const t2Frames = docEngine.data.threads[1].paragraphIds;
+  const [f1, , , f3] = textFrames;
+  const t1 = docEngine.data.stories.find(t => t.id === 't1');
+  const t2 = docEngine.data.stories.find(t => t.id === 't2');
+  const t2Frames = docEngine.data.stories[1].textFrameIds;
   check('validate first-claim-wins — 중복 소속 프레임은 첫 thread 소유',
     t2Frames.length === 2 && t2Frames[0] === 'para-0',
-    `t2 frames=${JSON.stringify(t2Frames)}`);
+    `t2 textFrames=${JSON.stringify(t2Frames)}`);
 
   // para-0 편집 — 스레드 프레임의 textContent는 배치 순서상 t1(storyA) 전체다
   const typedA = '편집' + storyA;
@@ -684,24 +684,24 @@ console.log('\n[13] writeback 방어 — 중복 소속 프레임');
     storyOf(t2.content) === storyB,
     `t2 len=${storyOf(t2.content).length} vs ${storyB.length}`);
   check('t2 프레임(para-3)은 여전히 storyB를 배치 (첫 글자 === storyB[0])',
-    f3.isThreadFrame
+    f3.isThreadtextFrame
       && f3.columnContents[0]?.[0]?.parts?.[0]?.content?.[0] === storyB[0],
     `f3 first="${f3.columnContents[0]?.[0]?.parts?.[0]?.content?.[0]}" from=${f3.contentFrom} visible=${f3.visibleChars}`);
 }
 
 // ═══ 14. printPostData 패리티 — 스레드 프레임의 화면=인쇄 좌표 ═══
 // 엔진-우선 원칙의 존재 이유(화면=인쇄)가 스레딩 프레임에서 무검증이었다 (R2).
-// buildParagraphPrintPostData가 contentFrom 배치 결과를 문서 절대 mm로
+// buildTextFramePrintPostData가 contentFrom 배치 결과를 문서 절대 mm로
 // 정확히 산출하는지, getCharRect(화면 좌표 소스)와 동일한지 검증한다.
 console.log('\n[14] printPostData 패리티 — threaded 프레임');
 {
   const sentence = '이번 조치는 관련 시장의 구조를 실질적으로 개선할 것으로 전망된다. ';
   const storyText = Array.from({ length: 40 }, () => sentence).join('');
-  const { pageEngine, frames: [head, next] } = buildThreadedDoc({
+  const { pageEngine, textFrames: [head, next] } = buildThreadedDoc({
     contents: [storyText, ''],
     columns: [2, 2],
-    boxHeight: 8,
-    threads: [{ id: 'tp', paragraphIds: ['para-0', 'para-1'] }],
+    frameHeight: 8,
+    stories: [{ id: 'tp', textFrameIds: ['para-0', 'para-1'] }],
     paragraphStyle: { textAlign: 'left' },
   });
 
@@ -721,15 +721,15 @@ console.log('\n[14] printPostData 패리티 — threaded 프레임');
     nextPrint.chars[0].char === storyText[next.contentFrom],
     `"${nextPrint.chars[0].char}" vs story[${next.contentFrom}]="${storyText[next.contentFrom]}"`);
 
-  // 2. 각 char rect는 프레임 parent 박스 contentAbsRect 내부 (mm 범위)
-  //    buildThreadedDoc의 박스: left=10, top=10/20, width=237, height=8라인.
-  //    paragraph print rect(x/y)가 absLeft/absTop 기준이므로 이 안에 들어와야 한다.
-  const headBox = pageEngine.findEngineById('box-0');
-  const nextBox = pageEngine.findEngineById('box-1');
-  const headContentRect = headBox.contentAbsRect;
-  const nextContentRect = nextBox.contentAbsRect;
-  const inRect = (rect, box) => rect.x >= box.absLeft - 1e-6 && rect.x + rect.width <= box.absLeft + box.absWidth + 1e-6
-    && rect.y >= box.absTop - 1e-6 && rect.y + rect.height <= box.absTop + box.absHeight + 1e-6;
+  // 2. 각 char rect는 프레임 parent 프레임 contentAbsRect 내부 (mm 범위)
+  //    buildThreadedDoc의 프레임: left=10, top=10/20, width=237, height=8라인.
+  //    textFrame print rect(x/y)가 absLeft/absTop 기준이므로 이 안에 들어와야 한다.
+  const headFrame = pageEngine.findEngineById('frame-0');
+  const nextFrame = pageEngine.findEngineById('frame-1');
+  const headContentRect = headFrame.contentAbsRect;
+  const nextContentRect = nextFrame.contentAbsRect;
+  const inRect = (rect, frame) => rect.x >= frame.absLeft - 1e-6 && rect.x + rect.width <= frame.absLeft + frame.absWidth + 1e-6
+    && rect.y >= frame.absTop - 1e-6 && rect.y + rect.height <= frame.absTop + frame.absHeight + 1e-6;
   const headAllInside = headPrint.chars.every(c => inRect(c.rect, headContentRect));
   const nextAllInside = nextPrint.chars.every(c => inRect(c.rect, nextContentRect));
   check('head print chars 전부 contentAbsRect 내부 (mm)',
@@ -847,11 +847,11 @@ console.log('\n[14] printPostData 패리티 — threaded 프레임');
   // charOffsets 차분 ≠ swidth가 기하학적으로 정상이므로 어설션 4에서
   // 제외한다 — left 대조로 "정렬 무관 seam"만 재확인한다.
   {
-    const { frames: [headJ, nextJ] } = buildThreadedDoc({
+    const { textFrames: [headJ, nextJ] } = buildThreadedDoc({
       contents: [storyText, ''],
       columns: [2, 2],
-      boxHeight: 8,
-      threads: [{ id: 'tpj', paragraphIds: ['para-0', 'para-1'] }],
+      frameHeight: 8,
+      stories: [{ id: 'tpj', textFrameIds: ['para-0', 'para-1'] }],
     });
     check('justify 스레드 문서 — left와 seam 동일 (정렬 무관)',
       nextJ.contentFrom === headJ.overflowContentFrom
@@ -878,11 +878,11 @@ console.log('\n[14] printPostData 패리티 — threaded 프레임');
 console.log('\n[15] 스레드 단위 변경 감지 — 스킵·재배치 분기');
 {
   const storyText = '가나다라마바사아자차카타파하'.repeat(60);
-  const { pageEngine, docEngine, frames: [f1, f2] } = buildThreadedDoc({
+  const { pageEngine, docEngine, textFrames: [f1, f2] } = buildThreadedDoc({
     contents: [storyText, ''],
     columns: [1, 1],
-    boxHeight: 6,
-    threads: [{ id: 'ts', paragraphIds: ['para-0', 'para-1'] }],
+    frameHeight: 6,
+    stories: [{ id: 'ts', textFrameIds: ['para-0', 'para-1'] }],
   });
 
   // (a) 변경 없는 재호출 — 스킵
@@ -989,11 +989,11 @@ console.log('\n[15] 스레드 단위 변경 감지 — 스킵·재배치 분기'
 console.log('\n[16] relayoutThreads 사이클 — 첫 배치 후 입력 불변 스킵');
 {
   const storyText = '가나다라마바사아자차카타파하'.repeat(40);
-  const { pageEngine, docEngine, frames: [f1, f2] } = buildThreadedDoc({
+  const { pageEngine, docEngine, textFrames: [f1, f2] } = buildThreadedDoc({
     contents: [storyText, ''],
     columns: [1, 1],
-    boxHeight: 6,
-    threads: [{ id: 'tc', paragraphIds: ['para-0', 'para-1'] }],
+    frameHeight: 6,
+    stories: [{ id: 'tc', textFrameIds: ['para-0', 'para-1'] }],
   });
   // buildThreadedDoc이 layout 1회(배치 확정)를 이미 실행했다.
   // 동일 childrenData로 재layout — 스킵 경로다.
@@ -1010,7 +1010,7 @@ console.log('\n[16] relayoutThreads 사이클 — 첫 배치 후 입력 불변 �
 
 // ═══ 17. 프레임 경계 금칙 교정 (P2-9/10) ═══
 // 프레임 배치는 독립 실행되므로 _applyLineBreakRules가 프레임 경계(head
-// 마지막 visible 라인 ↔ f2 첫 라인)를 교정하지 못한다 (R7). ThreadEngine의
+// 마지막 visible 라인 ↔ f2 첫 라인)를 교정하지 못한다 (R7). StoryEngine의
 // 경계 교정(追い出し)이 라인 경계와 동일 시맨틱을 유지하는지 검증한다.
 // 위반 유도: 순수 tail 측정 → story[tail]을 전각 닫기 부호(」)로 치환해
 // f2 행두금칙 위반을 결정론적으로 만든다.
@@ -1019,15 +1019,15 @@ console.log('\n[17] 프레임 경계 금칙 교정');
   const { isLineStartForbidden } = await import('../src/constants/line-break.ts');
   const unit = '가나다라마바사아자차';
   const layoutNoCorrection = (storyText) => {
-    const proto = ThreadEngine.prototype;
+    const proto = StoryEngine.prototype;
     const orig = proto._boundaryCorrection;
     proto._boundaryCorrection = function () { return 0; };
     try {
       return buildThreadedDoc({
         contents: [storyText, ''],
         columns: [1, 1],
-        boxHeight: 4,
-        threads: [{ id: 'tb', paragraphIds: ['para-0', 'para-1'] }],
+        frameHeight: 4,
+        stories: [{ id: 'tb', textFrameIds: ['para-0', 'para-1'] }],
       });
     } finally {
       proto._boundaryCorrection = orig;
@@ -1039,7 +1039,7 @@ console.log('\n[17] 프레임 경계 금칙 교정');
   let story = plain;
   let violFound = false;
   for (let iter = 0; iter < 8; iter++) {
-    const { frames: [f1v] } = layoutNoCorrection(story);
+    const { textFrames: [f1v] } = layoutNoCorrection(story);
     const tail = f1v.overflowContentFrom;
     if (story[tail] === '」') { violFound = true; break; }
     story = story.slice(0, tail) + '」' + story.slice(tail + 1);
@@ -1048,18 +1048,18 @@ console.log('\n[17] 프레임 경계 금칙 교정');
     violFound, `story[tail]="${story[story.length] ?? ''}"`);
 
   // A: 교정 OFF — 위반 잔존 (교정이 없으면 f2가 」로 시작)
-  const { frames: [f1A, f2A] } = layoutNoCorrection(story);
+  const { textFrames: [f1A, f2A] } = layoutNoCorrection(story);
   const firstA = f2A.columnContents[0]?.[0]?.parts?.[0]?.content?.[0];
   check('A(교정 OFF) f2 행두금칙 위반 잔존',
     firstA === '」' && isLineStartForbidden('」'),
     `first="${firstA}"`);
 
   // B: 교정 ON — 해소 + seam 정합
-  const { frames: [f1B, f2B] } = buildThreadedDoc({
+  const { textFrames: [f1B, f2B] } = buildThreadedDoc({
     contents: [story, ''],
     columns: [1, 1],
-    boxHeight: 4,
-    threads: [{ id: 'tb', paragraphIds: ['para-0', 'para-1'] }],
+    frameHeight: 4,
+    stories: [{ id: 'tb', textFrameIds: ['para-0', 'para-1'] }],
   });
   const firstB = f2B.columnContents[0]?.[0]?.parts?.[0]?.content?.[0];
   check('B(교정 ON) f2 행두금칙 위반 해소',
@@ -1108,11 +1108,11 @@ console.log('\n[17] 프레임 경계 금칙 교정');
     const docE2 = buildThreadedDoc({
       contents: [story, ''],
       columns: [1, 1],
-      boxHeight: 4,
-      threads: [{ id: 'tpr', paragraphIds: ['para-0', 'para-1'] }],
+      frameHeight: 4,
+      stories: [{ id: 'tpr', textFrameIds: ['para-0', 'para-1'] }],
     });
     docE2.pageEngine.ensureCommitted();
-    const f1Print = docE2.frames[0].printPostData[0];
+    const f1Print = docE2.textFrames[0].printPostData[0];
     const absLeft = 10, absTop = 10;
     const fallbacks = f1Print.chars.filter((c, i) => i > 0 && Math.abs(c.rect.x - absLeft) < 1e-6 && Math.abs(c.rect.y - absTop) < 1e-6).length;
     check('교정 후 print 좌표 폴백 없음 (getCharRect와 동일 파생)',
@@ -1124,16 +1124,16 @@ console.log('\n[17] 프레임 경계 금칙 교정');
     // head가 ...Word로 끝나고 f2가 」로 시작하는 story — 워드 글자는
     // 이동하지 않으므로(워드 무결성 > 금칙) 위반이 잔존한다.
     const wordStory = 'ABCDEF'.repeat(40);
-    const { frames: [f1w] } = layoutNoCorrection(wordStory);
+    const { textFrames: [f1w] } = layoutNoCorrection(wordStory);
     const tailw = f1w.overflowContentFrom;
     const wStory = wordStory.slice(0, tailw) + '」' + wordStory.slice(tailw + 1);
     // word-wrap 비활성 문서에서는 alnum도 워드 가드 대상이 아니다 —
     // 워드랩 ON 문서로 재구축해 가드를 테스트한다.
-    const { frames: [f1g, f2g] } = buildThreadedDoc({
+    const { textFrames: [f1g, f2g] } = buildThreadedDoc({
       contents: [wStory, ''],
       columns: [1, 1],
-      boxHeight: 4,
-      threads: [{ id: 'tg', paragraphIds: ['para-0', 'para-1'] }],
+      frameHeight: 4,
+      stories: [{ id: 'tg', textFrameIds: ['para-0', 'para-1'] }],
       paragraphStyle: { wordWrap: true },
     });
     // 워드랩 ON이면 배치 자체가 워드 단위라 경계가 다르다 — f2 첫 글자와
@@ -1169,7 +1169,7 @@ console.log('\n[17] 프레임 경계 금칙 교정');
     // 위반 시나리오(story)로 교정 활성 문서를 재구축하며 _boundaryCorrection
     // 호출을 관찰한다. pull > 0마다 clamp -= pull이므로 호출 시퀀스가 단조
     // 감소를 정확히 반영한다.
-    const proto = ThreadEngine.prototype;
+    const proto = StoryEngine.prototype;
     const orig = proto._boundaryCorrection;
     const clampCalls = []; // { clamp, pull } 기록
     let wrapped = false;
@@ -1182,8 +1182,8 @@ console.log('\n[17] 프레임 경계 금칙 교정');
       buildThreadedDoc({
         contents: [story, ''],
         columns: [1, 1],
-        boxHeight: 4,
-        threads: [{ id: 'tb2', paragraphIds: ['para-0', 'para-1'] }],
+        frameHeight: 4,
+        stories: [{ id: 'tb2', textFrameIds: ['para-0', 'para-1'] }],
       });
     } finally {
       proto._boundaryCorrection = orig;
@@ -1219,9 +1219,9 @@ console.log('\n[17] 프레임 경계 금칙 교정');
   }
 }
 
-// ═══ 18. 테이블 셀 프레임 × buildCellBoxEngines 재구축 (P2-11) ═══
+// ═══ 18. 테이블 셀 프레임 × buildCellFrameEngines 재구축 (P2-11) ═══
 // R6: 셀 구조 편집(행 삭제 → 라벨 시프트)이 스레드 프리미티브를
-// 보존하는지 무검증이었다. prevCellBoxEnginesById 재사용 경로가 PE
+// 보존하는지 무검증이었다. prevCellFrameEnginesById 재사용 경로가 PE
 // 인스턴스를 보존하면 프리미티브가 자동 유지된다 — 셀 내 2프레임
 // 스레드로 행 삭제 후 체인을 검증한다.
 console.log('\n[18] 테이블 셀 프레임 × 행 삭제');
@@ -1232,14 +1232,14 @@ console.log('\n[18] 테이블 셀 프레임 × 행 삭제');
     height: 6,
     children: [
       { type: 'td', id: `${rowId}-td0`, children: [{
-        type: 'box', id: `${rowId}-cb0`, left: 0, top: 0, width: 1, height: 6,
+        type: 'frame', id: `${rowId}-cb0`, left: 0, top: 0, width: 1, height: 6,
         position: 'static',
-        children: { type: 'paragraph', id: `${rowId}-frame1`, content: story, column: 1, gap: 0, paragraphStyle: {}, textStyle: {} },
+        children: { type: 'text-frame', id: `${rowId}-frame1`, content: story, column: 1, gap: 0, paragraphStyle: {}, textStyle: {} },
       }] },
       { type: 'td', id: `${rowId}-td1`, children: [{
-        type: 'box', id: `${rowId}-cb1`, left: 0, top: 0, width: 1, height: 6,
+        type: 'frame', id: `${rowId}-cb1`, left: 0, top: 0, width: 1, height: 6,
         position: 'static',
-        children: { type: 'paragraph', id: `${rowId}-frame2`, content: '', column: 1, gap: 0, paragraphStyle: {}, textStyle: {} },
+        children: { type: 'text-frame', id: `${rowId}-frame2`, content: '', column: 1, gap: 0, paragraphStyle: {}, textStyle: {} },
       }] },
     ],
   });
@@ -1250,11 +1250,11 @@ console.log('\n[18] 테이블 셀 프레임 × 행 삭제');
       fontLoader, colorRegistry, 3.78,
     );
     pageEngine.layout([{
-      type: 'box', id: 'tablebox', position: 'absolute', left: 10, top: 10, width: 120, height: 40, zIndex: 1,
+      type: 'frame', id: 'tableframe', position: 'absolute', left: 10, top: 10, width: 120, height: 40, zIndex: 1,
       children: { type: 'table', id: 'tbl', colWidths: [60, 60], children: rows },
     }]);
     const tableDoc = DocumentEngine.create(
-      { id: 'doc-table', threads: [{ id: 'tt', paragraphIds: ['r1-frame1', 'r1-frame2', 'r2-frame1', 'r2-frame2'], content: storyRef }],
+      { id: 'doc-table', stories: [{ id: 'tt', textFrameIds: ['r1-frame1', 'r1-frame2', 'r2-frame1', 'r2-frame2'], content: storyRef }],
         width: 257, height: 370, columns: 6, gap: 3,
         paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4, fontFamily: 'Myoungjo' } },
       fontLoader, colorRegistry, 3.78,
@@ -1276,18 +1276,18 @@ console.log('\n[18] 테이블 셀 프레임 × 행 삭제');
   const f1 = page.findEngineById('r1-frame1');
   const f2 = page.findEngineById('r1-frame2');
   check('셀 내 스레드 프레임 배치됨 (f1 → f2 feed-forward)',
-    f1?.isThreadFrame === true && f2?.visibleChars > 0 && f2.contentFrom === f1.overflowContentFrom,
+    f1?.isThreadtextFrame === true && f2?.visibleChars > 0 && f2.contentFrom === f1.overflowContentFrom,
     `f2.from=${f2?.contentFrom} f1.tail=${f1?.overflowContentFrom}`);
   const f3 = page.findEngineById('r2-frame1');
   check('둘째 행 프레임도 체인 연결',
-    f3?.isThreadFrame === true && f3.contentFrom === f2.overflowContentFrom,
+    f3?.isThreadtextFrame === true && f3.contentFrom === f2.overflowContentFrom,
     `f3.from=${f3?.contentFrom}`);
 
   // 첫 행 삭제 (라벨 시프트 — stash 복원 경로): r2가 첫 행이 된다
   const beforeF3 = f3;
   const rowsAfter = [makeThreadRow('r2', storyText)];
   page.layout([{
-    type: 'box', id: 'tablebox', position: 'absolute', left: 10, top: 10, width: 120, height: 20, zIndex: 1,
+    type: 'frame', id: 'tableframe', position: 'absolute', left: 10, top: 10, width: 120, height: 20, zIndex: 1,
     children: { type: 'table', id: 'tbl', colWidths: [60, 60], children: rowsAfter },
   }]);
 
@@ -1296,9 +1296,9 @@ console.log('\n[18] 테이블 셀 프레임 × 행 삭제');
   check('행 삭제 후 잔여 프레임 엔진 identity 보존 (프리미티브 유지의 근거)',
     f3After === beforeF3,
     `identity=${f3After === beforeF3}`);
-  check('행 삭제 후 스레드 체인 유지 (threads 데이터로 재배치)',
-    f3After?.isThreadFrame === true
-    && f4After?.isThreadFrame === true
+  check('행 삭제 후 스레드 체인 유지 (stories 데이터로 재배치)',
+    f3After?.isThreadtextFrame === true
+    && f4After?.isThreadtextFrame === true
     && f4After?.contentFrom === f3After?.overflowContentFrom,
     `f4.from=${f4After?.contentFrom} f3.tail=${f3After?.overflowContentFrom}`);
   check('행 삭제 후 story 배치 지속 (f3가 r2 head story 소유)',
@@ -1316,16 +1316,16 @@ console.log('\n[19] 2번째 프레임 내부 \\n — cursorLineRanges 로컬/절
   // 체인 배치(contentFrom, 파트 합산 기반)는 무영향 — "배치는 맞는데 커서만
   // +1"인 증상과 일치. 수정: 판정 인덱싱에 +contentFrom (결과는 로컬 유지).
   const storyText = '가'.repeat(3000);
-  const probe = buildThreadedDoc({ contents: [storyText, '', ''], columns: [1, 1, 1], boxHeight: 6,
-    threads: [{ id: 't1', paragraphIds: ['para-0', 'para-1', 'para-2'] }] });
-  const headCap = probe.frames[0].overflowContentFrom;
+  const probe = buildThreadedDoc({ contents: [storyText, '', ''], columns: [1, 1, 1], frameHeight: 6,
+    stories: [{ id: 't1', textFrameIds: ['para-0', 'para-1', 'para-2'] }] });
+  const headCap = probe.textFrames[0].overflowContentFrom;
 
   // f1(contentFrom = headCap) 영역 내부에 \n이 오는 story 구성
   const NL_AT = headCap + 20;
   const nlStory = '가'.repeat(NL_AT) + '\n' + '나'.repeat(1000);
-  const { frames } = buildThreadedDoc({ contents: [nlStory, '', ''], columns: [1, 1, 1], boxHeight: 6,
-    threads: [{ id: 't1', paragraphIds: ['para-0', 'para-1', 'para-2'] }] });
-  const [head, f1] = frames;
+  const { textFrames } = buildThreadedDoc({ contents: [nlStory, '', ''], columns: [1, 1, 1], frameHeight: 6,
+    stories: [{ id: 't1', textFrameIds: ['para-0', 'para-1', 'para-2'] }] });
+  const [head, f1] = textFrames;
 
   check('head 배치 동일 (story 앞부분 불변 → tail 동일)', head.overflowContentFrom === headCap,
     `tail=${head.overflowContentFrom} cap=${headCap}`);
@@ -1365,10 +1365,10 @@ console.log('\n[19] 2번째 프레임 내부 \\n — cursorLineRanges 로컬/절
   // maxVisibleCursorOffset 경계도 절대 인덱싱으로 산출됨 (오버플로 프레임)
   const ovf = buildThreadedDoc({
     contents: ['가'.repeat(headCap + 20) + '\n' + '나'.repeat(2000), '', ''],
-    columns: [1, 1, 1], boxHeight: 6,
-    threads: [{ id: 't1', paragraphIds: ['para-0', 'para-1', 'para-2'] }],
+    columns: [1, 1, 1], frameHeight: 6,
+    stories: [{ id: 't1', textFrameIds: ['para-0', 'para-1', 'para-2'] }],
   });
-  const f1ovf = ovf.frames[1];
+  const f1ovf = ovf.textFrames[1];
   const C2 = f1ovf.contentFrom;
   const plain2 = f1ovf.plainText;
   let shifted2 = 0;
@@ -1393,17 +1393,17 @@ console.log('\n[19] 2번째 프레임 내부 \\n — cursorLineRanges 로컬/절
 console.log('\n[20] _ccShiftFor contentFrom 보정 — getCharRect 오프셋 공간 정합');
 {
   const storyText = '가'.repeat(3000);
-  const probe = buildThreadedDoc({ contents: [storyText, '', ''], columns: [1, 1, 1], boxHeight: 6,
-    threads: [{ id: 't1', paragraphIds: ['para-0', 'para-1', 'para-2'] }] });
-  const headCap = probe.frames[0].overflowContentFrom;
+  const probe = buildThreadedDoc({ contents: [storyText, '', ''], columns: [1, 1, 1], frameHeight: 6,
+    stories: [{ id: 't1', textFrameIds: ['para-0', 'para-1', 'para-2'] }] });
+  const headCap = probe.textFrames[0].overflowContentFrom;
 
   // 2번째 프레임 내부에 \n이 오고, \n 직후 라인이 가시 영역 내에 있는 story 구성.
-  // boxHeight를 충분히 크게 해서 \n 전후 라인이 모두 가시이도록 한다.
+  // frameHeight를 충분히 크게 해서 \n 전후 라인이 모두 가시이도록 한다.
   const nlAt = headCap + 5;
   const nlStory = '가'.repeat(nlAt) + '\n' + '나'.repeat(5);
-  const { frames } = buildThreadedDoc({ contents: [nlStory, '', ''], columns: [1, 1, 1], boxHeight: 100,
-    threads: [{ id: 't1', paragraphIds: ['para-0', 'para-1', 'para-2'] }] });
-  const [, f1] = frames;
+  const { textFrames } = buildThreadedDoc({ contents: [nlStory, '', ''], columns: [1, 1, 1], frameHeight: 100,
+    stories: [{ id: 't1', textFrameIds: ['para-0', 'para-1', 'para-2'] }] });
+  const [, f1] = textFrames;
 
   const C = f1.contentFrom;
   const plain = f1.plainText;
@@ -1445,10 +1445,10 @@ console.log('\n[20] _ccShiftFor contentFrom 보정 — getCharRect 오프셋 공
   }
 
   // 3-프레임 체인에서도 동일 검증 (contentFrom이 더 큼 — 보정 누적 방어)
-  const { frames: frames3 } = buildThreadedDoc({
+  const { textFrames: frames3 } = buildThreadedDoc({
     contents: ['가'.repeat(headCap + 5) + '\n' + '나'.repeat(5) + '\n' + '다'.repeat(5), '', '', ''],
-    columns: [1, 1, 1], boxHeight: 100,
-    threads: [{ id: 't1', paragraphIds: ['para-0', 'para-1', 'para-2', 'para-3'] }],
+    columns: [1, 1, 1], frameHeight: 100,
+    stories: [{ id: 't1', textFrameIds: ['para-0', 'para-1', 'para-2', 'para-3'] }],
   });
   const f1_3 = frames3[1];
   const C1 = f1_3.contentFrom;

@@ -1,10 +1,10 @@
 /**
  * Node.js 호환 오버랩 판정 순수 함수.
  *
- * 기존 `src/utils/check-overlap.ts`에서 DOM 의존성을 제거한 버전.
- * - `LayoutBoxElement` 파라미터를 `OverlapInput` 순수 데이터로 대체
+ * 기존 `src/utils/check-textWrap.ts`에서 DOM 의존성을 제거한 버전.
+ * - `LayoutFrameElement` 파라미터를 `TextWrapInput` 순수 데이터로 대체
  * - `imageEl.canvas.getContext('2d').getImageData()`를 `ImageEngine.rgbaData`로 대체
- * - `checkOverlap()`도 `AbsRect` 기반 순수 함수로 포팅
+ * - `checkTextWrap()`도 `AbsRect` 기반 순수 함수로 포팅
  *
  * @file src/engine/overlap-engine.ts
  */
@@ -12,9 +12,9 @@
 import type {
   AbsRect,
   MmRect,
-  OverlapInput,
-  OverlapParts,
-  OverlapResult,
+  TextWrapInput,
+  TextWrapParts,
+  TextWrapResult,
   ImageEngineRef,
 } from "./types";
 
@@ -26,12 +26,12 @@ import type {
  * @returns 교차하면 true
  *
  * @example
- * checkOverlapMm(
+ * checkTextWrapMm(
  *   { absLeft: 0, absTop: 0, absWidth: 100, absHeight: 50 },
  *   { absLeft: 50, absTop: 25, absWidth: 100, absHeight: 50 },
  * ); // true
  */
-export function checkOverlapMm(a: AbsRect, b: AbsRect): boolean {
+export function checkTextWrapMm(a: AbsRect, b: AbsRect): boolean {
   const aRight = a.absLeft + a.absWidth;
   const aBottom = a.absTop + a.absHeight;
   const bRight = b.absLeft + b.absWidth;
@@ -42,12 +42,12 @@ export function checkOverlapMm(a: AbsRect, b: AbsRect): boolean {
 /**
  * 라인 사각형과 오버랩 요소 사이의 겹침을 mm 단위로 계산한다.
  *
- * 모든 오버랩 판정(이미지 `ImageEngine.computeOverlap`, 문단
- * `ParagraphEngine._detectOverlapWithCache`)이 수렴하는 **단일 관문**이다.
+ * 모든 오버랩 판정(이미지 `ImageEngine.computeTextWrap`, 문단
+ * `TextFrameEngine._detectTextWrapWithCache`)이 수렴하는 **단일 관문**이다.
  *
- * `overlapMode === 'none'`이면 오버랩 회피를 하지 않는다 — 라인이 요소와
+ * `textWrapMode === 'none'`이면 오버랩 회피를 하지 않는다 — 라인이 요소와
  * 기하학적으로 겹쳐도 텍스트가 요소 아래에 그대로 쓰여진다. 이 조기 반환은
- * `BoxEngine.overlayElements`의 목록 제외와 독립적인 세이프티 넷이다:
+ * `FrameEngine.overlayElements`의 목록 제외와 독립적인 세이프티 넷이다:
  * 개별 setter 경로에서 목록 캐시가 stale해 `'none'` 요소가
  * `overlayEngines`에 남아 있어도 이 관문에서 NONE을 반환해 시맨틱이 유지된다.
  *
@@ -56,24 +56,24 @@ export function checkOverlapMm(a: AbsRect, b: AbsRect): boolean {
  * @returns 오버랩 판정 결과 (NONE/COVERS/PART + 겹침 구간)
  *
  * @example
- * const result = computeOverlapSizeMm(lineRect, {
+ * const result = computeTextWrapSizeMm(lineRect, {
  *   absRect: { absLeft: 50, absTop: 20, absWidth: 40, absHeight: 30 },
- *   overlapMode: 'box',
+ *   textWrapMode: 'frame',
  *   contentType: 'image',
  *   image: null,
  * });
  * // result.direction === 'PART'
  *
  * // 'none'이면 기하학적 교차와 무관하게 회피 없음
- * computeOverlapSizeMm(lineRect, {
+ * computeTextWrapSizeMm(lineRect, {
  *   absRect: { absLeft: 50, absTop: 20, absWidth: 40, absHeight: 30 },
- *   overlapMode: 'none',
+ *   textWrapMode: 'none',
  *   contentType: 'image',
  *   image: null,
  * }).direction; // 'NONE'
  */
-export function computeOverlapSizeMm(lineRectMm: MmRect, overlay: OverlapInput): OverlapResult {
-  if (overlay.overlapMode === 'none') {
+export function computeTextWrapSizeMm(lineRectMm: MmRect, overlay: TextWrapInput): TextWrapResult {
+  if (overlay.textWrapMode === 'none') {
     return { direction: 'NONE', parts: [] };
   }
 
@@ -88,22 +88,22 @@ export function computeOverlapSizeMm(lineRectMm: MmRect, overlay: OverlapInput):
   };
 
   let padTop = 0, padRight = 0, padBottom = 0, padLeft = 0;
-  let hasOverlapPadding = false;
-  const padding = overlay.overlapPadding;
+  let hasTextWrapOffset = false;
+  const padding = overlay.textWrapOffset;
   if (padding !== undefined) {
     padTop = typeof padding === 'number' ? padding : padding.top ?? 0;
     padRight = typeof padding === 'number' ? padding : padding.right ?? 0;
     padBottom = typeof padding === 'number' ? padding : padding.bottom ?? 0;
     padLeft = typeof padding === 'number' ? padding : padding.left ?? 0;
-    hasOverlapPadding = true;
+    hasTextWrapOffset = true;
   }
 
-  const overlapMode = overlay.overlapMode;
+  const textWrapMode = overlay.textWrapMode;
   const image = overlay.image;
   const isImage = overlay.contentType === 'image' && image !== null && image !== undefined;
 
 
-  const effectiveR2 = hasOverlapPadding
+  const effectiveR2 = hasTextWrapOffset
     ? { left: r2.left - padLeft, right: r2.right + padRight, top: r2.top - padTop, bottom: r2.bottom + padBottom }
     : { left: r2.left, right: r2.right, top: r2.top, bottom: r2.bottom };
 
@@ -113,24 +113,24 @@ export function computeOverlapSizeMm(lineRectMm: MmRect, overlay: OverlapInput):
 
   const intersectionStart = Math.max(r1.left, effectiveR2.left);
   const intersectionEnd = Math.min(r1.right, effectiveR2.right);
-  const rawOverlapWidth = intersectionEnd - intersectionStart;
-  if (rawOverlapWidth <= 0) {
+  const rawTextWrapWidth = intersectionEnd - intersectionStart;
+  if (rawTextWrapWidth <= 0) {
     return { direction: 'NONE', parts: [] };
   }
 
   const relStart = intersectionStart - r1.left;
   const relEnd = intersectionEnd - r1.left;
 
-  // 'path' 모드 + 이미지 + RGBA 데이터 → 픽셀 단위 판정
-  if (overlapMode === 'path' && isImage && image.rgbaData) {
-    return computePixelOverlap(
+  // 'contour' 모드 + 이미지 + RGBA 데이터 → 픽셀 단위 판정
+  if (textWrapMode === 'contour' && isImage && image.rgbaData) {
+    return computePixelTextWrap(
       r1, r2, image,
-      padTop, padRight, padBottom, padLeft, hasOverlapPadding,
+      padTop, padRight, padBottom, padLeft, hasTextWrapOffset,
     );
   }
 
 
-  // 'box' 모드 또는 이미지 아님 또는 RGBA 없음 → 기하학적 판정
+  // 'frame' 모드 또는 이미지 아님 또는 RGBA 없음 → 기하학적 판정
   if (r2.left <= r1.left && r2.right >= r1.right) {
     return { direction: 'COVERS', parts: [{ x1: 0, x2: r1.width }] };
   }
@@ -142,7 +142,7 @@ export function computeOverlapSizeMm(lineRectMm: MmRect, overlay: OverlapInput):
  * RGBA 픽셀 데이터를 사용한 정밀 오버랩 판정.
  * `ImageEngineRef`에서 rgbaData를 읽어 픽셀 단위로 불투명 영역을 찾는다.
  */
-function computePixelOverlap(
+function computePixelTextWrap(
   r1: MmRect,
   r2: MmRect,
   image: ImageEngineRef,
@@ -150,8 +150,8 @@ function computePixelOverlap(
   padRight: number,
   padBottom: number,
   padLeft: number,
-  hasOverlapPadding: boolean,
-): OverlapResult {
+  hasTextWrapOffset: boolean,
+): TextWrapResult {
   const imgRectMm: MmRect = r2;
 
   const rgba = image.rgbaData!;
@@ -180,8 +180,8 @@ function computePixelOverlap(
   const scaleX = rgba.width / pixelRectMm.width;
   const scaleY = rgba.height / pixelRectMm.height;
 
-  if (hasOverlapPadding) {
-    return computeEllipseOverlap(
+  if (hasTextWrapOffset) {
+    return computeEllipseTextWrap(
       r1, imgRectMm, pixelRectMm, rgba,
       scaleX, scaleY,
       padTop, padRight, padBottom, padLeft,
@@ -190,16 +190,16 @@ function computePixelOverlap(
 
   const bitmap = image.opaqueRowBitmap;
   if (bitmap) {
-    return computeSimplePixelOverlapFromBitmap(r1, imgRectMm, pixelRectMm, rgba, scaleX, scaleY, bitmap);
+    return computeSimplePixelTextWrapFromBitmap(r1, imgRectMm, pixelRectMm, rgba, scaleX, scaleY, bitmap);
   }
 
-  return computeSimplePixelOverlap(r1, imgRectMm, pixelRectMm, rgba, scaleX, scaleY);
+  return computeSimplePixelTextWrap(r1, imgRectMm, pixelRectMm, rgba, scaleX, scaleY);
 }
 
 /**
  * 타원 패딩 기반 오버랩 판정.
  */
-function computeEllipseOverlap(
+function computeEllipseTextWrap(
   r1: MmRect,
   imgMmRect: MmRect,
   pixelRectMm: MmRect,
@@ -210,7 +210,7 @@ function computeEllipseOverlap(
   padRight: number,
   padBottom: number,
   padLeft: number,
-): OverlapResult {
+): TextWrapResult {
 
   const sampleTopMm = Math.max(imgMmRect.top, r1.top - padBottom);
   const sampleBottomMm = Math.min(imgMmRect.bottom, r1.bottom + padTop);
@@ -314,7 +314,7 @@ function computeEllipseOverlap(
   for (const col of Array.from(opaqueColumns).sort((a, b) => a - b)) {
     const colStart = pixelRectMm.left - r1.left + col * mmPerColumn - padLeft;
     const colEnd = pixelRectMm.left - r1.left + (col + 1) * mmPerColumn + padRight;
-    // 결과를 imgMmRect (클램프 영역)로 x축 클립 — 박스 밖 잘린 부분 제외.
+    // 결과를 imgMmRect (클램프 영역)로 x축 클립 — 프레임 밖 잘린 부분 제외.
     const clipStart = imgMmRect.left - r1.left - padLeft;
     const clipEnd = imgMmRect.right - r1.left + padRight;
     const clampedStart = Math.max(colStart, clipStart);
@@ -331,7 +331,7 @@ function computeEllipseOverlap(
     return { direction: 'NONE', parts: [] };
   }
 
-  const merged = mergeOverlapParts(paddedParts);
+  const merged = mergeTextWrapParts(paddedParts);
   if (merged.length === 1 && merged[0].x1 <= 0 && merged[0].x2 >= r1.width) {
     return { direction: 'COVERS', parts: [{ x1: 0, x2: r1.width }] };
   }
@@ -342,7 +342,7 @@ function computeEllipseOverlap(
  * bitmap 기반 단순 픽셀 오버랩 판정 (패딩 없음).
  * 사전 빌드된 행별 bitmap을 사용하여 O(H_line) lookups로 opaque 컬럼을 머지.
  */
-function computeSimplePixelOverlapFromBitmap(
+function computeSimplePixelTextWrapFromBitmap(
   r1: MmRect,
   imgMmRect: MmRect,
   pixelRectMm: MmRect,
@@ -350,11 +350,11 @@ function computeSimplePixelOverlapFromBitmap(
   scaleX: number,
   scaleY: number,
   bitmap: Uint8Array[],
-): OverlapResult {
+): TextWrapResult {
   const imgIntersectionStart = Math.max(r1.left, imgMmRect.left);
   const imgIntersectionEnd = Math.min(r1.right, imgMmRect.right);
-  const imgRawOverlapWidth = imgIntersectionEnd - imgIntersectionStart;
-  if (imgRawOverlapWidth <= 0) {
+  const imgRawTextWrapWidth = imgIntersectionEnd - imgIntersectionStart;
+  if (imgRawTextWrapWidth <= 0) {
     return { direction: 'NONE', parts: [] };
   }
 
@@ -365,7 +365,7 @@ function computeSimplePixelOverlapFromBitmap(
 
   const sx = Math.floor(relativeX * scaleX);
   const sy = Math.floor(relativeY * scaleY);
-  const sw = Math.ceil(imgRawOverlapWidth * scaleX);
+  const sw = Math.ceil(imgRawTextWrapWidth * scaleX);
   const sh = Math.ceil(relativeHeight * scaleY);
 
   if (sw <= 0 || sh <= 0) {
@@ -399,7 +399,7 @@ function computeSimplePixelOverlapFromBitmap(
   const mmPerColumn = pixelRectMm.width / _rgba.width;
   const imgRelStart = pixelRectMm.left - r1.left;
 
-  const parts: OverlapParts[] = [];
+  const parts: TextWrapParts[] = [];
   let partStart = sortedCols[0];
   let prevCol = sortedCols[0];
 
@@ -426,18 +426,18 @@ function computeSimplePixelOverlapFromBitmap(
 /**
  * 단순 픽셀 오버랩 판정 (패딩 없음, bitmap 없을 때 폴백).
  */
-function computeSimplePixelOverlap(
+function computeSimplePixelTextWrap(
   r1: MmRect,
   imgMmRect: MmRect,
   pixelRectMm: MmRect,
   rgba: { data: Uint8Array; width: number; height: number },
   scaleX: number,
   scaleY: number,
-): OverlapResult {
+): TextWrapResult {
   const imgIntersectionStart = Math.max(r1.left, imgMmRect.left);
   const imgIntersectionEnd = Math.min(r1.right, imgMmRect.right);
-  const imgRawOverlapWidth = imgIntersectionEnd - imgIntersectionStart;
-  if (imgRawOverlapWidth <= 0) {
+  const imgRawTextWrapWidth = imgIntersectionEnd - imgIntersectionStart;
+  if (imgRawTextWrapWidth <= 0) {
     return { direction: 'NONE', parts: [] };
   }
 
@@ -447,7 +447,7 @@ function computeSimplePixelOverlap(
 
   const sx = Math.floor(relativeX * scaleX);
   const sy = Math.floor(relativeY * scaleY);
-  const sw = Math.ceil(imgRawOverlapWidth * scaleX);
+  const sw = Math.ceil(imgRawTextWrapWidth * scaleX);
   const sh = Math.ceil(relativeHeight * scaleY);
 
   if (sw <= 0 || sh <= 0) {
@@ -479,7 +479,7 @@ function computeSimplePixelOverlap(
   const mmPerColumn = pixelRectMm.width / rgba.width;
   const imgRelStart = pixelRectMm.left - r1.left;
 
-  const parts: OverlapParts[] = [];
+  const parts: TextWrapParts[] = [];
   let partStart = sortedCols[0];
   let prevCol = sortedCols[0];
 
@@ -505,15 +505,15 @@ function computeSimplePixelOverlap(
 
 /**
  * 인접한 오버랩 구간을 병합한다.
- * 기존 `mergeOverlapParts()`와 동일 로직 — O(n) 정렬 후 스캔.
+ * 기존 `mergeTextWrapParts()`와 동일 로직 — O(n) 정렬 후 스캔.
  *
  * @param parts - 병합할 오버랩 구간 배열
  * @returns 병합된 오버랩 구간 배열
  */
-export function mergeOverlapParts(parts: OverlapParts[]): OverlapParts[] {
+export function mergeTextWrapParts(parts: TextWrapParts[]): TextWrapParts[] {
   if (parts.length === 0) return [];
   const sorted = [...parts].sort((a, b) => a.x1 - b.x1);
-  const merged: OverlapParts[] = [{ ...sorted[0] }];
+  const merged: TextWrapParts[] = [{ ...sorted[0] }];
   for (let i = 1; i < sorted.length; i++) {
     const last = merged[merged.length - 1];
     if (sorted[i].x1 <= last.x2) {

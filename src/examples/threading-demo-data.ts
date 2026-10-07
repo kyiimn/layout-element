@@ -37,7 +37,7 @@ const thread3Story = newsBody('미래');
  * (이전 프레임이 소비한 오프셋)부터 배치한다 — head 프레임 데이터만 story를
  * 포함하고 후속 프레임의 `content`는 비워 둔다 (엔진이 채운다).
  *
- * 지면 레이아웃 (단 인덱스 left, 라인 top/height — static 박스):
+ * 지면 레이아웃 (단 인덱스 left, 라인 top/height — static 프레임):
  *
  * ```text
  * ┌────────────────────────────────────────┐
@@ -80,27 +80,27 @@ export const threadingDemoData: PageData = {
     textAlign: 'justify',
   },
 
-  threads: [
+  stories: [
     {
       id: 'thread-1',
-      paragraphIds: ['thread1-frame1', 'thread1-frame2', 'thread1-frame3'],
+      textFrameIds: ['thread1-frame1', 'thread1-frame2', 'thread1-frame3'],
       content: thread1Story,
     },
     {
       id: 'thread-2',
-      paragraphIds: ['thread2-frame1', 'thread2-frame2'],
+      textFrameIds: ['thread2-frame1', 'thread2-frame2'],
       content: thread2Story,
     },
     {
       id: 'thread-3',
-      paragraphIds: ['thread3-frame1', 'thread3-frame2', 'thread3-frame3'],
+      textFrameIds: ['thread3-frame1', 'thread3-frame2', 'thread3-frame3'],
       content: thread3Story,
     },
   ],
 
   children: [
     {
-      type: 'box', id: 'banner',
+      type: 'frame', id: 'banner',
       left: 0, top: 0, width: 6, height: 4,
       position: 'static',
       borderBottomWidth: 1,
@@ -113,7 +113,7 @@ export const threadingDemoData: PageData = {
       },
     },
     {
-      type: 'box', id: 't1-title',
+      type: 'frame', id: 't1-title',
       left: 3, top: 4, width: 3, height: 3,
       position: 'static',
       borderTopWidth: 0.5,
@@ -126,37 +126,37 @@ export const threadingDemoData: PageData = {
       },
     },
     {
-      type: 'box', id: 't1-b1',
+      type: 'frame', id: 't1-b1',
       left: 3, top: 7, width: 3, height: 14,
       position: 'static',
       children: {
-        id: 'thread1-frame1', type: 'paragraph',
+        id: 'thread1-frame1', type: 'text-frame',
         content: thread1Story,
         column: 3, gap: 5,
       },
     },
     {
-      type: 'box', id: 't1-b2',
+      type: 'frame', id: 't1-b2',
       left: 3, top: 21, width: 3, height: 14,
       position: 'static',
       children: {
-        id: 'thread1-frame2', type: 'paragraph',
+        id: 'thread1-frame2', type: 'text-frame',
         content: '',
         column: 3, gap: 5,
       },
     },
     {
-      type: 'box', id: 't1-b3',
+      type: 'frame', id: 't1-b3',
       left: 3, top: 35, width: 3, height: 12,
       position: 'static',
       children: {
-        id: 'thread1-frame3', type: 'paragraph',
+        id: 'thread1-frame3', type: 'text-frame',
         content: '',
         column: 3, gap: 5,
       },
     },
     {
-      type: 'box', id: 't2-title',
+      type: 'frame', id: 't2-title',
       left: 0, top: 4, width: 3, height: 3,
       position: 'static',
       borderTopWidth: 0.5,
@@ -169,27 +169,27 @@ export const threadingDemoData: PageData = {
       },
     },
     {
-      type: 'box', id: 't2-b1',
+      type: 'frame', id: 't2-b1',
       left: 0, top: 7, width: 3, height: 20,
       position: 'static',
       children: {
-        id: 'thread2-frame1', type: 'paragraph',
+        id: 'thread2-frame1', type: 'text-frame',
         content: thread2Story,
         column: 2, gap: 5,
       },
     },
     {
-      type: 'box', id: 't2-b2',
+      type: 'frame', id: 't2-b2',
       left: 0, top: 27, width: 3, height: 20,
       position: 'static',
       children: {
-        id: 'thread2-frame2', type: 'paragraph',
+        id: 'thread2-frame2', type: 'text-frame',
         content: '',
         column: 2, gap: 5,
       },
     },
     {
-      type: 'box', id: 't3-title',
+      type: 'frame', id: 't3-title',
       left: 0, top: 47, width: 6, height: 3,
       position: 'static',
       borderTopWidth: 0.5,
@@ -202,31 +202,31 @@ export const threadingDemoData: PageData = {
       },
     },
     {
-      type: 'box', id: 't3-b1',
+      type: 'frame', id: 't3-b1',
       left: 0, top: 50, width: 6, height: 10,
       position: 'static',
       children: {
-        id: 'thread3-frame1', type: 'paragraph',
+        id: 'thread3-frame1', type: 'text-frame',
         content: thread3Story,
         column: 4, gap: 5,
       },
     },
     {
-      type: 'box', id: 't3-b2',
+      type: 'frame', id: 't3-b2',
       left: 0, top: 60, width: 6, height: 10,
       position: 'static',
       children: {
-        id: 'thread3-frame2', type: 'paragraph',
+        id: 'thread3-frame2', type: 'text-frame',
         content: '',
         column: 6, gap: 5,
       },
     },
     {
-      type: 'box', id: 't3-b3',
+      type: 'frame', id: 't3-b3',
       left: 0, top: 70, width: 6, height: 10,
       position: 'static',
       children: {
-        id: 'thread3-frame3', type: 'paragraph',
+        id: 'thread3-frame3', type: 'text-frame',
         content: '',
         column: 6, gap: 5,
       },

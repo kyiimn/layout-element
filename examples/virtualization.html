@@ -96,7 +96,7 @@
     }
 
     /* 마운트된 페이지: 얇은 초록 테두리 */
-    x-layout-page>x-layout-box {
+    x-layout-page>x-layout-frame {
       outline: 1px solid rgba(76, 175, 80, 0.55);
       outline-offset: -1px;
     }
@@ -192,7 +192,7 @@
       return parts.join("");
     };
 
-    const threads = [];
+    const stories = [];
     const stories = [];
     for (let c = 0; c < CHAINS; c++) {
       const ids = [];
@@ -201,10 +201,10 @@
       }
       const story = buildStory(c);
       stories.push(story);
-      threads.push({ id: `story-${c}`, paragraphIds: ids, content: story });
+      stories.push({ id: `story-${c}`, textFrameIds: ids, content: story });
     }
 
-    // 2계층 문서 구조: 30개 실 페이지가 각자 박스 1개를 담는다.
+    // 2계층 문서 구조: 30개 실 페이지가 각자 프레임 1개를 담는다.
     // 스레드 체인은 페이지를 가로질러 흐른다 (문서 스코프).
     const pages = [];
     for (let i = 0; i < PAGE_COUNT; i++) {
@@ -219,15 +219,15 @@
         paragraphStyle: { lineGap: 1.2 },
         textStyle: { fontSize: 4 },
         children: [{
-          type: "box",
-          id: `vpage-${i}-box`,
+          type: "frame",
+          id: `vpage-${i}-frame`,
           position: "absolute",
           left: 10,
           top: 10,
           width: 170,
           height: PAGE_HEIGHT_MM,
           children: {
-            type: "paragraph",
+            type: "text-frame",
             id: `vpage-${i}-para`,
             content: frameInChain === 0 ? stories[chain] : "",
             paragraphStyle: {},
@@ -244,7 +244,7 @@
       spreadPages: 3,
       paragraphStyle: { lineGap: 1.2 },
       textStyle: { fontSize: 4 },
-      threads,
+      stories,
       pages,
     };
     await doc.render();
@@ -252,7 +252,7 @@
     // 문단 렌더 모드는 기본값(DEFAULT_PARAGRAPH_RENDER_MODE='canvas')을 그대로
     // 사용한다. 편집 표면도 renderMode를 따른다 — 포커스 문단도 canvas로 편집된다.
     // 예제에서 renderMode를 강제하지 않는다.
-    for (const p of doc.querySelectorAll("x-layout-paragraph")) {
+    for (const p of doc.querySelectorAll("x-layout-text-frame")) {
       p.editableText = true;
     }
 
@@ -265,7 +265,7 @@
 
     function countSpans() {
       let n = 0;
-      for (const p of doc.querySelectorAll("x-layout-paragraph")) {
+      for (const p of doc.querySelectorAll("x-layout-text-frame")) {
         for (const col of p.querySelectorAll("x-layout-column")) {
           n += col.shadowRoot.querySelectorAll("span[data-source-offset]").length;
         }
@@ -323,7 +323,7 @@
     // 포커스 페이지 고정 — 권장 호스트 계약의 라이브 시연
     em.addEventListener("focusChange", () => {
       if (!document.getElementById("ck-pin").checked) return;
-      const para = em.focusedParagraph;
+      const para = em.focusedTextFrame;
       let page = para;
       while (page?.parentElement && page.parentElement.localName !== "x-layout-document") {
         page = page.parentElement;
@@ -360,16 +360,16 @@
     });
 
     // 하이브리드 전환 (기본값화 경로): canvas 문단 클릭 → editableText 활성화 +
-    // DOM 복귀. blur(focusChange previousParagraph) 후 컨트롤러가 비-포커스가
+    // DOM 복귀. blur(focusChange previousTextFrame) 후 컨트롤러가 비-포커스가
     // 되면 canvas로 되돌린다 — flushRender로 즉시 전환한다. 문단 렌더 모드는
     // 기본값(canvas)을 그대로 사용하므로 전체 문단 렌더 모드 토글은 없다.
     em.addEventListener("focusChange", (e) => {
-      const prev = e.previousParagraph;
+      const prev = e.previousTextFrame;
       if (prev && prev.editableText) {
         prev.editableText = false;
         prev.flushRender();
       }
-      const para = em.focusedParagraph;
+      const para = em.focusedTextFrame;
       if (para && !para.editableText) {
         para.editableText = true;
         para.flushRender();

@@ -3,7 +3,7 @@
  *
  * `text-edit-controller.ts`의 `_onKeydown` 커서 이동 분기(ArrowLeft/Right/
  * Up/Down/Home/End)를 본문 그대로 이동한 파일이다. 컨트롤러 상태
- * (`_cursorModel`/`_mapper`/`_paragraph`/`_manager` 접근과 이동 후 갱신
+ * (`_cursorModel`/`_mapper`/`_textFrame`/`_manager` 접근과 이동 후 갱신
  * 메서드)는 `NavContext` 인터페이스로 주입하며, bias 시맨틱(e13532a)·
  * phantom end placement·클램프/overflow 경계(`maxVisibleCursorOffset`)·
  * 키 시퀀스→caret px 좌표 계약은 1바이트도 변경하지 않는다.
@@ -61,7 +61,7 @@ export interface NavContext {
   /** 스레드 프레임 수직 경계 (ArrowUp — 현재 프레임 시작). */
   threadBoundaryUp(): number | null;
   /** 현재 프레임이 스레드 프레임인지 (수직 경계 이관 대상 판정). */
-  readonly isThreadFrame: boolean;
+  readonly isThreadtextFrame: boolean;
   /** Ctrl+Home/End의 논리 라인 시작/끝 (전체 문서 라인 기준). */
   findLineStart(content: string, offset: number): number;
   findLineEnd(content: string, offset: number): number;
@@ -118,7 +118,7 @@ export function navigateArrowLeft(ctx: NavContext): void {
   if (isShift) {
     // 프레임 경계 선택 확장: 목표가 현재 프레임 coverage 밖이면 소유 프레임으로
     // 이관+확장한다 (anchor story 절대 보존). 완료되면 이 컨트롤러는 blur 상태.
-    if (ctx.isThreadFrame && targetLeft !== offset
+    if (ctx.isThreadtextFrame && targetLeft !== offset
       && ctx.extendSelectionAcrossThreadBoundary(targetLeft, 'left')) {
       ctx.notifyCursorMove();
       return;
@@ -199,7 +199,7 @@ export function navigateArrowRight(ctx: NavContext): void {
   }
   if (isShift) {
     // 프레임 경계 선택 확장 (ArrowLeft와 대칭 — coverage 밖 목표만 이관).
-    if (ctx.isThreadFrame && targetRight !== offset
+    if (ctx.isThreadtextFrame && targetRight !== offset
       && ctx.extendSelectionAcrossThreadBoundary(targetRight, 'right')) {
       ctx.notifyCursorMove();
       return;
@@ -266,7 +266,7 @@ export function navigateVertical(ctx: NavContext, direction: -1 | 1): boolean {
     // 아니면 착지 오프셋으로 소유 프레임 이관+확장을 시도한다. 훅은 coverage
     // 밖 목표만 이관하고 내부면 false — false면 기존 extendSelection 경로.
     // x-carry는 미지원 — 착지는 경계 오프셋이다 (v2 계약).
-    if (ctx.isThreadFrame && newOffset === null) {
+    if (ctx.isThreadtextFrame && newOffset === null) {
       const verticalTarget = direction > 0
         ? ctx.threadBoundaryDown()
         : ctx.threadBoundaryUp();
@@ -280,10 +280,10 @@ export function navigateVertical(ctx: NavContext, direction: -1 | 1): boolean {
       return true;
     }
     // newOffset === null(프레임 첫/마지막 라인)이면 위 블록이 경계 확장 또는
-    // 로컬 확장 후 반드시 반환하므로, 이 지점에서 isThreadFrame이면
+    // 로컬 확장 후 반드시 반환하므로, 이 지점에서 isThreadtextFrame이면
     // newOffset !== null이 구조적으로 보장된다 — 도달 불가능한 `?? offset`
     // 폴백을 제거한다 (감사 REF-4).
-    if (ctx.isThreadFrame && newOffset !== null
+    if (ctx.isThreadtextFrame && newOffset !== null
       && ctx.extendSelectionAcrossThreadBoundary(newOffset, direction > 0 ? 'down' : 'up')) {
       ctx.notifyCursorMove();
       return true;
@@ -299,7 +299,7 @@ export function navigateVertical(ctx: NavContext, direction: -1 | 1): boolean {
     ctx.cursor.selection = null;
     // 스레드 경계 (수직): 프레임 첫/마지막 라인에서 이동이 끝나면(null)
     // 이전/다음 프레임의 끝/시작 라인으로 커서를 넘긴다.
-    if (newOffset === null && ctx.isThreadFrame) {
+    if (newOffset === null && ctx.isThreadtextFrame) {
       const verticalTarget = direction > 0
         ? ctx.threadBoundaryDown()
         : ctx.threadBoundaryUp();
@@ -338,7 +338,7 @@ export function navigateHome(ctx: NavContext): boolean {
     const lineStart = ctx.getLogicalLineStart(offset);
     // 프레임 경계 선택 확장: 라인 시작이 현재 프레임 contentFrom과 일치하면
     // 이전 프레임 tail로 확장한다 (coverage 밖 목표만 이관 — 내부면 기존 경로).
-    if (ctx.isThreadFrame && lineStart !== offset
+    if (ctx.isThreadtextFrame && lineStart !== offset
       && ctx.extendSelectionAcrossThreadBoundary(lineStart, 'left')) {
       ctx.notifyCursorMove();
       return true;
@@ -395,7 +395,7 @@ export function navigateEnd(ctx: NavContext): void {
     const shiftEndMax = ctx.cursorMaxOffset();
     if (shiftEndMax !== null && lineEnd > shiftEndMax) lineEnd = shiftEndMax;
     // 프레임 경계 선택 확장 (Shift+Home과 대칭 — 다음 프레임 시작으로 확장).
-    if (ctx.isThreadFrame && lineEnd !== offset
+    if (ctx.isThreadtextFrame && lineEnd !== offset
       && ctx.extendSelectionAcrossThreadBoundary(lineEnd, 'right')) {
       ctx.notifyCursorMove();
       return;

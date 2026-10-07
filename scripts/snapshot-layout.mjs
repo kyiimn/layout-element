@@ -59,14 +59,14 @@ function snapshotCase(text, columns) {
     fontLoader, colorRegistry, 3.78,
   );
   engine.layout([{
-    type: 'box',
-    id: 'box', position: 'absolute', left: 10, top: 10, width: 237, height: 350, zIndex: 1,
+    type: 'frame',
+    id: 'frame', position: 'absolute', left: 10, top: 10, width: 237, height: 350, zIndex: 1,
     children: {
-      id: 'para', type: 'paragraph', content: text, column: columns, gap: 3,
+      id: 'para', type: 'text-frame', content: text, column: columns, gap: 3,
       paragraphStyle: {}, textStyle: {},
     },
   }]);
-  const paraEngine = engine.childBoxEngines[0].childEngines[0];
+  const paraEngine = engine.childFrameEngines[0].childEngines[0];
   paraEngine.layoutText();
   // canvas 드로잉 명령 목록 (TEXT_ENGINE.md §28.2 (구 CANVAS_RENDERING.md 단계 1)) — runStyleRef는
   // 참조라 직렬화 불가하므로 좌표·글자·폰트 크기·hangs만 직렬화한다.

@@ -1,5 +1,5 @@
-import { InheritStyle, ImageData, ImageObjectFit, OverlapMode } from "@/types";
-import { LayoutBoxElement } from "./box.element";
+import { InheritStyle, ImageData, ImageObjectFit, TextWrapMode } from "@/types";
+import { LayoutFrameElement } from "./frame.element";
 import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay } from "@/utils";
 import { DEFAULT_IMAGE_DPI } from "@/constants";
 import { ImageEngine } from "@/engine";
@@ -72,8 +72,8 @@ export class LayoutImageElement extends HTMLElement {
   private _dpi: number = DEFAULT_IMAGE_DPI;
   private _url?: string;
   private _zIndex: number = 0;
-  private _overlapPadding?: number | { top?: number; right?: number; bottom?: number; left?: number };
-  private _overlapMode: OverlapMode = 'path';
+  private _textWrapOffset?: number | { top?: number; right?: number; bottom?: number; left?: number };
+  private _textWrapMode: TextWrapMode = 'contour';
 
   private _originalWidth?: number;
   private _originalHeight?: number;
@@ -131,7 +131,7 @@ export class LayoutImageElement extends HTMLElement {
     removeAiProcessingOverlay(this._shadowRoot);
     // 이미지 캐시(_cachedImage, _cachedImageSrc, _cachedResolvedUrl)를 보존한다.
     //
-    // 부모 box/document의 data setter reconcile 과정에서 appendChild가 같은
+    // 부모 frame/document의 data setter reconcile 과정에서 appendChild가 같은
     // 부모 내에서 요소를 재배치할 때 브라우저가 disconnectedCallback을
     // 트리거한다. 이때 _clearImageCache()를 호출하면 캐시된 HTMLImageElement와
     // resolved URL이 날아가서, 이어지는 connectedCallback → render()가
@@ -142,7 +142,7 @@ export class LayoutImageElement extends HTMLElement {
     // 아니므로, 이미지 캐시는 URL 변경(data/url setter)이나 명시적
     // _clearImageCache() 호출 시에만 무효화한다.
     //
-    // 엔진을 부모 childEngines에서 splice하지 않는다 — box.element.ts 참조.
+    // 엔진을 부모 childEngines에서 splice하지 않는다 — frame.element.ts 참조.
     // PageEngine._buildTree()가 전체 트리를 재구축하므로 불필요하며,
     // 기존 엔진을 유지하는 편이 재사용 측면에서 더 효율적이다.
     //
@@ -186,7 +186,7 @@ export class LayoutImageElement extends HTMLElement {
       styleEl.sheet.insertRule(":host {}", 0);
 
       // 이미지 편집 모드 포커스 표시. EditManager.focusImage()가 설정하는
-      // image-edit-focus 속성에 반응한다. 시각 테두리는 부모 box의
+      // image-edit-focus 속성에 반응한다. 시각 테두리는 부모 frame의
       // selected(빨간 테두리) + text-focused(라벨 숨김)로 표현하므로
       // 여기서는 커서만 변경한다.
       styleEl.sheet.insertRule(
@@ -286,7 +286,7 @@ export class LayoutImageElement extends HTMLElement {
       this._fillTransparent(ctx);
       // 엔진 rgbaData는 보존되므로 오버랩 회피도 유지된다 — 영향 단락만
       // 최신 상태로 갱신한다.
-      this._notifyOverlapParagraphs();
+      this._notifyTextWrapTextFrames();
       return;
     }
 
@@ -294,7 +294,7 @@ export class LayoutImageElement extends HTMLElement {
     if (this._cachedImage && this._cachedImageSrc === resolvedUrl) {
       this._drawImage(ctx, this._cachedImage);
       this._feedRgbaToEngine(this._cachedImage);
-      this._notifyOverlapParagraphs();
+      this._notifyTextWrapTextFrames();
       return;
     }
 
@@ -308,13 +308,13 @@ export class LayoutImageElement extends HTMLElement {
       // 오버랩 회피는 유지되는 것이 맞다. 영향 단락을 갱신해 DOM 캔버스가
       // 비어 있어도 엔진 판정과 인쇄 출력의 정합성을 유지한다.
       this._dispatchRenderError('image-load-failed', resolvedUrl);
-      this._notifyOverlapParagraphs();
+      this._notifyTextWrapTextFrames();
       return;
     }
     this._drawImage(ctx, img);
     this._feedRgbaToEngine(img);
 
-    this._notifyOverlapParagraphs();
+    this._notifyTextWrapTextFrames();
   }
 
   /**
@@ -340,9 +340,9 @@ export class LayoutImageElement extends HTMLElement {
       };
       this._engine.rgbaData = rgbaData;
 
-      const parentBoxEngine = this.parentElement?.engine;
-      if (parentBoxEngine) {
-        const treeImgEngine = parentBoxEngine.childEngines.find(e => e instanceof ImageEngine) as ImageEngine | undefined;
+      const parentFrameEngine = this.parentElement?.engine;
+      if (parentFrameEngine) {
+        const treeImgEngine = parentFrameEngine.childEngines.find(e => e instanceof ImageEngine) as ImageEngine | undefined;
         if (treeImgEngine && treeImgEngine !== this._engine) {
           treeImgEngine.rgbaData = rgbaData;
         }
@@ -357,10 +357,10 @@ export class LayoutImageElement extends HTMLElement {
    * 최초 로딩 시 이미지 canvas가 비어 있는 상태에서 단락이 먼저 렌더링되어
    * 오버랩 판정이 누락되는 문제를 해결한다.
    */
-  private _notifyOverlapParagraphs(): void {
+  private _notifyTextWrapTextFrames(): void {
     const parent = this.parentElement;
     if (!parent) return;
-    parent.requestRerenderAffectedParagraphs();
+    parent.requestRerenderAffectedTextFrames();
   }
 
   /**
@@ -516,8 +516,8 @@ export class LayoutImageElement extends HTMLElement {
     if (!data.id) data = { ...data, id: genUUID() };
     if (data.id !== undefined) this.id = data.id;
     if (data.zIndex !== undefined) this._zIndex = data.zIndex;
-    if (data.overlapPadding !== undefined) this._overlapPadding = data.overlapPadding;
-    if (data.overlapMode !== undefined) this._overlapMode = data.overlapMode;
+    if (data.textWrapOffset !== undefined) this._textWrapOffset = data.textWrapOffset;
+    if (data.textWrapMode !== undefined) this._textWrapMode = data.textWrapMode;
 
     const urlChanged = this._url !== data.url;
     this._x = data.x;
@@ -550,9 +550,9 @@ export class LayoutImageElement extends HTMLElement {
    * - `'none'`: 입력 x/y/width/height를 그대로 사용.
    */
   private _updateEngine(): void {
-    const parentBox = this.parentElement;
-    const parentBoxEngine = parentBox?.engine;
-    const existing = parentBoxEngine?.childEngines.find(e => e instanceof ImageEngine);
+    const parentFrame = this.parentElement;
+    const parentFrameEngine = parentFrame?.engine;
+    const existing = parentFrameEngine?.childEngines.find(e => e instanceof ImageEngine);
     if (existing && this._engine !== existing) {
       const preservedRgba = this._engine?.rgbaData ?? null;
       this._engine = existing;
@@ -568,16 +568,16 @@ export class LayoutImageElement extends HTMLElement {
       width: this._width,
       height: this._height,
       dpi: this._dpi,
-      overlapPadding: this._overlapPadding,
-      overlapMode: this._overlapMode,
+      textWrapOffset: this._textWrapOffset,
+      textWrapMode: this._textWrapMode,
       objectFit: this._objectFit,
       originalWidth: this._originalWidth,
       originalHeight: this._originalHeight,
     };
     if (!this._engine) {
       this._engine = ImageEngine.create(engineData);
-      if (parentBoxEngine) {
-        parentBoxEngine.childEngines = [...parentBoxEngine.childEngines, this._engine];
+      if (parentFrameEngine) {
+        parentFrameEngine.childEngines = [...parentFrameEngine.childEngines, this._engine];
       }
     } else {
       this._engine.data = engineData;
@@ -585,11 +585,11 @@ export class LayoutImageElement extends HTMLElement {
     if (this._engine) {
       this._engine.id = this.id;
       this._engine.zIndex = this._zIndex;
-      if (parentBoxEngine) {
-        this._engine.contentAbsRect = parentBoxEngine.contentAbsRect;
-        // 소유 박스의 S-abs→P 아핀 (BOX_ROTATION.md §2.2 승격 계약) —
+      if (parentFrameEngine) {
+        this._engine.contentAbsRect = parentFrameEngine.contentAbsRect;
+        // 소유 프레임의 S-abs→P 아핀 (FRAME_ROTATION.md §2.2 승격 계약) —
         // contentAbsRect가 지면 절대이므로 absTransformS를 주입한다.
-        this._engine.absTransform = parentBoxEngine.absTransformS;
+        this._engine.absTransform = parentFrameEngine.absTransformS;
       }
       this._engine.layout();
     }
@@ -606,7 +606,7 @@ export class LayoutImageElement extends HTMLElement {
     this._x = value;
     this._updateEngine();
     this.render();
-    this.parentElement?.requestRerenderAffectedParagraphs();
+    this.parentElement?.requestRerenderAffectedTextFrames();
   }
 
   /**
@@ -620,7 +620,7 @@ export class LayoutImageElement extends HTMLElement {
     this._y = value;
     this._updateEngine();
     this.render();
-    this.parentElement?.requestRerenderAffectedParagraphs();
+    this.parentElement?.requestRerenderAffectedTextFrames();
   }
 
   /**
@@ -634,7 +634,7 @@ export class LayoutImageElement extends HTMLElement {
     this._width = value;
     this._updateEngine();
     this.render();
-    this.parentElement?.requestRerenderAffectedParagraphs();
+    this.parentElement?.requestRerenderAffectedTextFrames();
   }
 
   /**
@@ -648,7 +648,7 @@ export class LayoutImageElement extends HTMLElement {
     this._height = value;
     this._updateEngine();
     this.render();
-    this.parentElement?.requestRerenderAffectedParagraphs();
+    this.parentElement?.requestRerenderAffectedTextFrames();
   }
 
   set dpi(value: number) {
@@ -672,50 +672,50 @@ export class LayoutImageElement extends HTMLElement {
     this._zIndex = value;
     this.layout();
     this.render();
-    this.parentElement?.requestRerenderAffectedParagraphs();
+    this.parentElement?.requestRerenderAffectedTextFrames();
   }
 
-  set overlapPadding(value: number | { top?: number; right?: number; bottom?: number; left?: number } | undefined) {
-    if (this._overlapPadding === value) return;
-    this._overlapPadding = value;
+  set textWrapOffset(value: number | { top?: number; right?: number; bottom?: number; left?: number } | undefined) {
+    if (this._textWrapOffset === value) return;
+    this._textWrapOffset = value;
     this.layout();
     this._updateEngine();
     this.render();
-    this.parentElement?.requestRerenderAffectedParagraphs();
+    this.parentElement?.requestRerenderAffectedTextFrames();
   }
 
-  get overlapPadding() {
-    return this._overlapPadding;
+  get textWrapOffset() {
+    return this._textWrapOffset;
   }
 
   /**
    * 오버랩 처리 모드를 설정한다.
    *
-   * `'path'` = 불투명 픽셀 윤곽 따라 흐름(기본값), `'box'` = 박스 rect 기준 오버랩,
+   * `'contour'` = 불투명 픽셀 윤곽 따라 흐름(기본값), `'frame'` = 프레임 rect 기준 오버랩,
    * `'none'` = 오버랩 회피 없음(텍스트가 이미지 아래에 쓰여짐).
    *
    * 변경 시 영향받는 단락을 재렌더링한다.
    *
    * @param value - 오버랩 모드
    */
-  set overlapMode(value: OverlapMode) {
-    if (this._overlapMode === value) return;
-    this._overlapMode = value;
+  set textWrapMode(value: TextWrapMode) {
+    if (this._textWrapMode === value) return;
+    this._textWrapMode = value;
     this.layout();
     this._updateEngine();
     this.render();
-    this.parentElement?.requestRerenderAffectedParagraphs();
+    this.parentElement?.requestRerenderAffectedTextFrames();
   }
 
-  get overlapMode(): OverlapMode {
-    return this._overlapMode;
+  get textWrapMode(): TextWrapMode {
+    return this._textWrapMode;
   }
 
   set originalWidth(value: number | undefined) {
     this._originalWidth = value;
     this._updateEngine();
     this.render();
-    this.parentElement?.requestRerenderAffectedParagraphs();
+    this.parentElement?.requestRerenderAffectedTextFrames();
   }
 
   get originalWidth(): number | undefined {
@@ -726,7 +726,7 @@ export class LayoutImageElement extends HTMLElement {
     this._originalHeight = value;
     this._updateEngine();
     this.render();
-    this.parentElement?.requestRerenderAffectedParagraphs();
+    this.parentElement?.requestRerenderAffectedTextFrames();
   }
 
   get originalHeight(): number | undefined {
@@ -738,7 +738,7 @@ export class LayoutImageElement extends HTMLElement {
     this._objectFit = value;
     this._updateEngine();
     this.render();
-    this.parentElement?.requestRerenderAffectedParagraphs();
+    this.parentElement?.requestRerenderAffectedTextFrames();
   }
 
   get objectFit(): ImageObjectFit {
@@ -813,8 +813,8 @@ export class LayoutImageElement extends HTMLElement {
     return {
       id: this.id,
       zIndex: this._zIndex,
-      overlapPadding: this._overlapPadding,
-      overlapMode: this._overlapMode,
+      textWrapOffset: this._textWrapOffset,
+      textWrapMode: this._textWrapMode,
       x,
       y,
       width,
@@ -860,7 +860,7 @@ export class LayoutImageElement extends HTMLElement {
   get type() { return 'image' as const; }
 
   get parentElement() {
-    return super.parentElement as LayoutBoxElement;
+    return super.parentElement as LayoutFrameElement;
   }
 
   get parentModel() {

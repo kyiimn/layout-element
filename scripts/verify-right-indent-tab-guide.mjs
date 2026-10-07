@@ -23,7 +23,7 @@ const check = (name, ok, detail = '') => {
 
 const r = await page.evaluate(async () => {
   const em = window.bench.getEditManager();
-  const p = window.bench.getParaBox().querySelector('x-layout-paragraph');
+  const p = window.bench.getParaFrame().querySelector('x-layout-text-frame');
   const engine = p.engine;
   em.textEditMode = true;
   // 이 검증기는 DOM 컬럼 span(탭 가이드 dataset·style)을 직접 조회한다 — bench
@@ -32,7 +32,7 @@ const r = await page.evaluate(async () => {
   p.editableText = true;
   await new Promise(res => setTimeout(res, 200));
 
-  em.blurParagraph();
+  em.blurTextFrame();
   await new Promise(res => setTimeout(res, 100));
   engine.textContent = '기사\t─ 홍길동 기자';
   p.flushRender();
@@ -62,7 +62,7 @@ const r = await page.evaluate(async () => {
   p.editableText = false;
   await new Promise(res => setTimeout(res, 300));
   // editableText=false로 바꾸면 컨트롤러가 파괴되고 렌더는 유지되어야 하나, 탭 가이드가 없어야 함.
-  // editableText=false 시 paragraph가 재렌더되는지 확인 — 재렌더가 없으면 span이 이전 상태 유지될 수 있으므로
+  // editableText=false 시 textFrame가 재렌더되는지 확인 — 재렌더가 없으면 span이 이전 상태 유지될 수 있으므로
   // 명시적으로 재렌더 트리거
   p.flushRender();
   await new Promise(res => setTimeout(res, 300));

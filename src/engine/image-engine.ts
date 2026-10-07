@@ -1,11 +1,11 @@
 import { DEFAULT_IMAGE_DPI } from "@/constants";
-import type { OverlapMode, ImageObjectFit } from "@/types";
+import type { TextWrapMode, ImageObjectFit } from "@/types";
 import type { ImageData, PrintPostData } from "@/types";
-import type { ImageEngineData, MmRect, OverlapResult, AbsRect } from "./types";
+import type { ImageEngineData, MmRect, TextWrapResult, AbsRect } from "./types";
 import { createDirtyError } from "./types";
 import type { AbsTransform } from "./affine-transform";
 import { applyTransform, effectiveRotationDeg } from "./affine-transform";
-import { computeOverlapSizeMm } from "./overlap-engine";
+import { computeTextWrapSizeMm } from "./overlap-engine";
 import { computeObjectFit } from "./object-fit-engine";
 
 export interface RgbaData {
@@ -18,7 +18,7 @@ export interface RgbaData {
  * 행별 opaque 컬럼 bitmap을 빌드한다.
  * 각 행은 `ceil(width/8)` 바이트의 Uint8Array — 비트 1 = 해당 컬럼이 불투명.
  * rgbaData 설정 시 1회 호출되어 O(W×H) 스캔을 사전 수행.
- * 이후 `computeSimplePixelOverlap`에서 라인 범위 행만 머지하여 O(H_line) lookups로 판정.
+ * 이후 `computeSimplePixelTextWrap`에서 라인 범위 행만 머지하여 O(H_line) lookups로 판정.
  *
  * @param rgba - 원본 RGBA 데이터
  * @returns 행별 비트맵 배열
@@ -48,8 +48,8 @@ export class ImageEngine {
   private _rgbaData: RgbaData | null = null;
   private _contentAbsRect: AbsRect | null = null;
   /**
-   * 소유 박스의 S(지면 절대)→P 아핀 변환 — 승격된 absTransformS 주입 (§2.2).
-   * 소비 좌표(contentAbsRect/displayRect)는 지면 절대이므로 박스-로컬
+   * 소유 프레임의 S(지면 절대)→P 아핀 변환 — 승격된 absTransformS 주입 (§2.2).
+   * 소비 좌표(contentAbsRect/displayRect)는 지면 절대이므로 프레임-로컬
    * absTransform을 주입하면 조상 병진 이중 적용. `null` = 조상에 회전 없음 —
    * 경계 API(buildPrintPostData 등)는 항등 수렴.
    */
@@ -61,7 +61,7 @@ export class ImageEngine {
   private _displayRectCache: AbsRect | null = null;
   private _displayRectDirty: boolean = true;
 
-  /** 성능 캐시: 행별 opaque 컬럼 bitmap. rgbaData 설정 시 1회 빌드. computeSimplePixelOverlap에서 O(H_line) lookups로 사용. */
+  /** 성능 캐시: 행별 opaque 컬럼 bitmap. rgbaData 설정 시 1회 빌드. computeSimplePixelTextWrap에서 O(H_line) lookups로 사용. */
   private _opaqueRowBitmap: Uint8Array[] | null = null;
 
   private _dirty: boolean = false;
@@ -111,7 +111,7 @@ export class ImageEngine {
   }
 
   /**
-   * 소유 박스의 S(지면 절대)→P 아핀 변환 (승격 계약 — §2.2).
+   * 소유 프레임의 S(지면 절대)→P 아핀 변환 (승격 계약 — §2.2).
    * `null` = 회전 없음 (항등 수렴 — 기존 비회전 문서에서는 설정되지 않는다).
    */
   set absTransform(t: AbsTransform | null) {
@@ -137,12 +137,12 @@ export class ImageEngine {
     return this._opaqueRowBitmap;
   }
 
-  get overlapMode(): OverlapMode {
-    return this.effectiveOverlapMode;
+  get textWrapMode(): TextWrapMode {
+    return this.effectiveTextWrapMode;
   }
 
-  get overlapPadding(): number | { top?: number; right?: number; bottom?: number; left?: number } | undefined {
-    return this._data.overlapPadding;
+  get textWrapOffset(): number | { top?: number; right?: number; bottom?: number; left?: number } | undefined {
+    return this._data.textWrapOffset;
   }
 
   /**
@@ -151,7 +151,7 @@ export class ImageEngine {
    * objectFit 모드에 따라 단일 소스로 계산한다:
    * - `'cover'`/`'contain'`/`'fill'`: 입력 x/y/width/height를 **무시**하고
    *   `computeObjectFit()` 결과만 사용한다. `contentAbsRect`가 없으면
-   *   계산 불가(빈 rect), 원본 크기 미설정이면 박스 영역으로 폴백.
+   *   계산 불가(빈 rect), 원본 크기 미설정이면 프레임 영역으로 폴백.
    * - `'none'`: 입력 x/y/width/height를 그대로 사용한다. 생략된 필드는
    *   x/y → 0, width/height → originalWidth/originalHeight(1:1) 폴백.
    *   `contentAbsRect`가 없으면 입력값을 절대 좌표로 해석한다.
@@ -162,8 +162,8 @@ export class ImageEngine {
    *
    * @example
    * ```ts
-   * // cover: 원본 100×50mm → 박스 80×80mm → { absLeft: box.x-60, absTop: box.y, 160, 80 }
-   * // none + { x: 10, y: 5, width: 50, height: 25 } → 박스 내 (10, 5)에 50×25mm 배치
+   * // cover: 원본 100×50mm → 프레임 80×80mm → { absLeft: frame.x-60, absTop: frame.y, 160, 80 }
+   * // none + { x: 10, y: 5, width: 50, height: 25 } → 프레임 내 (10, 5)에 50×25mm 배치
    * ```
    */
   get displayRect(): AbsRect {
@@ -205,15 +205,15 @@ export class ImageEngine {
       const origH = this.effectiveOriginalHeight;
 
       if (origW <= 0 || origH <= 0) {
-        // 원본 크기 미설정 — 박스 영역으로 폴백(기존 동작 유지).
+        // 원본 크기 미설정 — 프레임 영역으로 폴백(기존 동작 유지).
         result = content;
       } else {
         const fit = computeObjectFit({
           fit: objectFit,
           originalWidth: origW,
           originalHeight: origH,
-          boxWidth: content.absWidth,
-          boxHeight: content.absHeight,
+          frameWidth: content.absWidth,
+          frameHeight: content.absHeight,
         });
 
         result = {
@@ -230,11 +230,11 @@ export class ImageEngine {
     return result;
   }
 
-  computeOverlap(lineRectMm: MmRect): OverlapResult {
+  computeTextWrap(lineRectMm: MmRect): TextWrapResult {
     const displayRect: AbsRect = this.displayRect;
-    const overlapMode = this.effectiveOverlapMode;
+    const textWrapMode = this.effectiveTextWrapMode;
 
-    // displayRect를 contentAbsRect로 클램프하여 박스 밖 잘린 부분을 오버랩 판정에서 제외.
+    // displayRect를 contentAbsRect로 클램프하여 프레임 밖 잘린 부분을 오버랩 판정에서 제외.
     // cover 모드 등에서 displayRect가 contentAbsRect 밖으로 넘칠 때,
     // 넘친 부분은 실제로 보이지 않으므로 오버랩 영역에서 제외되어야 한다.
     const clip = this._contentAbsRect;
@@ -253,14 +253,14 @@ export class ImageEngine {
       return { direction: 'NONE', parts: [] };
     }
 
-    return computeOverlapSizeMm(lineRectMm, {
+    return computeTextWrapSizeMm(lineRectMm, {
       absRect: clampedAbsRect,
-      overlapMode,
-      overlapPadding: this._data.overlapPadding,
+      textWrapMode,
+      textWrapOffset: this._data.textWrapOffset,
       image: this._rgbaData ? {
         rgbaData: this._rgbaData,
-        overlapMode,
-        overlapPadding: this._data.overlapPadding,
+        textWrapMode,
+        textWrapOffset: this._data.textWrapOffset,
         opaqueRowBitmap: this._opaqueRowBitmap,
         displayRect,
       } : null,
@@ -281,8 +281,8 @@ export class ImageEngine {
     return this._data.dpi ?? DEFAULT_IMAGE_DPI;
   }
 
-  get effectiveOverlapMode(): OverlapMode {
-    return this._data.overlapMode ?? 'path';
+  get effectiveTextWrapMode(): TextWrapMode {
+    return this._data.textWrapMode ?? 'contour';
   }
 
   get effectiveObjectFit(): ImageObjectFit {
@@ -355,15 +355,15 @@ export class ImageEngine {
     this._dirty = true;
   }
 
-  set overlapMode(value: OverlapMode) {
-    if ((this._data.overlapMode ?? 'path') === value) return;
-    this._data = { ...this._data, overlapMode: value };
+  set textWrapMode(value: TextWrapMode) {
+    if ((this._data.textWrapMode ?? 'contour') === value) return;
+    this._data = { ...this._data, textWrapMode: value };
     this._dirty = true;
   }
 
-  set overlapPadding(value: number | { top?: number; right?: number; bottom?: number; left?: number } | undefined) {
-    if (this._data.overlapPadding === value) return;
-    this._data = { ...this._data, overlapPadding: value };
+  set textWrapOffset(value: number | { top?: number; right?: number; bottom?: number; left?: number } | undefined) {
+    if (this._data.textWrapOffset === value) return;
+    this._data = { ...this._data, textWrapOffset: value };
     this._dirty = true;
   }
 
@@ -398,7 +398,7 @@ export class ImageEngine {
     const d = this._data;
 
     // 엔진-우선: x/y/width/height는 displayRect(모드별 단일 소스)에서 산출.
-    // contentAbsRect가 있으면 박스 기준 상대 좌표로 변환.
+    // contentAbsRect가 있으면 프레임 기준 상대 좌표로 변환.
     const display = this.displayRect;
     const content = this._contentAbsRect;
     const x = content ? display.absLeft - content.absLeft : display.absLeft;
@@ -413,8 +413,8 @@ export class ImageEngine {
       width: display.absWidth,
       height: display.absHeight,
       dpi: this.dpi,
-      overlapPadding: d.overlapPadding,
-      overlapMode: this.effectiveOverlapMode,
+      textWrapOffset: d.textWrapOffset,
+      textWrapMode: this.effectiveTextWrapMode,
       zIndex: this._zIndex ?? 0,
       originalWidth: this.effectiveOriginalWidth,
       originalHeight: this.effectiveOriginalHeight,
@@ -438,7 +438,7 @@ export class ImageEngine {
       height: height,
     };
 
-    // 계약 (docs/BOX_ROTATION.md §3.1): 소유 박스 회전 시 rect 원점에 T 적용.
+    // 계약 (docs/FRAME_ROTATION.md §3.1): 소유 프레임 회전 시 rect 원점에 T 적용.
     // 주입 변환은 S-abs 프레임(absTransformS)이므로 absRect 절대 좌표에 직접
     // 적용한다. data.x/y는 로컬 값 유지(§3.1 — 회전이 크기/로컬 좌표를 바꾸지 않음).
     const t = this._absTransform;

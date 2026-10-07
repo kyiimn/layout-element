@@ -4,7 +4,7 @@ import { TextInlineData } from "./text/text-inline.type";
 /**
  * 다중 컬럼 텍스트 영역 데이터. 텍스트 래핑, 인라인 런 스타일링을 지원한다.
  *
- * `ParagraphEngine.layoutStructure()` + `layoutText()`이 텍스트를 래핑하여 `TextLineData[]`로 변환하고,
+ * `TextFrameEngine.layoutStructure()` + `layoutText()`이 텍스트를 래핑하여 `TextLineData[]`로 변환하고,
  * `LayoutColumnElement`가 이를 렌더링한다.
  *
  * `content` 필드는 두 가지 형태를 지원:
@@ -13,12 +13,12 @@ import { TextInlineData } from "./text/text-inline.type";
  *
  * @example
  * // 단순 문자열
- * { type: 'paragraph', content: "모든 텍스트에 동일한 스타일" }
+ * { type: 'text-frame', content: "모든 텍스트에 동일한 스타일" }
  *
  * @example
  * // 인라인 런 스타일
  * {
- *   type: 'paragraph',
+ *   type: 'text-frame',
  *   content: [
  *     "기본 스타일 텍스트 ",
  *     { content: "굵은 텍스트", textInlineStyle: { fontWeight: 700 } },
@@ -28,20 +28,20 @@ import { TextInlineData } from "./text/text-inline.type";
  */
 
 /**
- * paragraph가 다른 요소의 overlay(텍스트 회피) 대상이 될지 제어한다.
+ * textFrame가 다른 요소의 overlay(텍스트 회피) 대상이 될지 제어한다.
  *
- * `ImageData.overlapMode`와 대칭 구조이지만, paragraph는 텍스트 영역이므로
- * 이미지의 `'path'` 모드(투명 픽셀 경로 추종)는 적용하지 않는다.
+ * `ImageData.textWrapMode`와 대칭 구조이지만, textFrame는 텍스트 영역이므로
+ * 이미지의 `'contour'` 모드(투명 픽셀 경로 추종)는 적용하지 않는다.
  *
- * - `'box'`: (기본값) paragraph를 감싼 박스가 다른 paragraph의 텍스트 회피 대상이 된다.
- * - `'none'`: paragraph를 감싼 박스가 다른 paragraph의 텍스트 회피 대상에서 제외된다.
+ * - `'frame'`: (기본값) textFrame를 감싼 프레임가 다른 textFrame의 텍스트 회피 대상이 된다.
+ * - `'none'`: textFrame를 감싼 프레임가 다른 textFrame의 텍스트 회피 대상에서 제외된다.
  *   본문과 시각적으로 겹치되 텍스트가 회피하지 않아야 하는 영역에 사용한다.
  */
-export type ParagraphOverlapMode = 'box' | 'none';
+export type TextFrameWrapMode = 'bounding-box' | 'none';
 
-export type ParagraphData = {
+export type TextFrameData = {
   /** 타입 식별자 (리터럴) */
-  type: 'paragraph';
+  type: 'text-frame';
 
   /** 고유 식별자 */
   id?: string;
@@ -64,7 +64,7 @@ export type ParagraphData = {
    * - `(string | TextInlineData)[]`: 하나의 연속 텍스트 흐름에서 구간별 개별 스타일.
    *   런은 라인 경계와 무관하며 `\n`으로 라인이 분리된다.
    *
-   * 스레딩 프레임(문서 `threads`에 등록된 문단)에서는 head 프레임만 이 값을
+   * 스레딩 프레임(문서 `stories`에 등록된 문단)에서는 head 프레임만 이 값을
    * 소유하고, 후속 프레임은 엔진 feed-forward로 주입받는다 (직렬화 시 생략).
    */
   content?: string | (string | TextInlineData)[];
@@ -79,15 +79,15 @@ export type ParagraphData = {
   zIndex?: number;
 
   /**
-   * 다른 paragraph가 이 paragraph를 감싼 박스를 텍스트 회피 대상으로 취급할지 제어.
-   * 생략 시 `'box'`(회피 대상)가 적용된다.
+   * 다른 textFrame가 이 textFrame를 감싼 프레임를 텍스트 회피 대상으로 취급할지 제어.
+   * 생략 시 `'frame'`(회피 대상)가 적용된다.
    *
-   * `'none'`으로 설정하면 다른 paragraph가 이 박스와 겹쳐도 텍스트를 회피하지 않는다.
+   * `'none'`으로 설정하면 다른 textFrame가 이 프레임와 겹쳐도 텍스트를 회피하지 않는다.
    * 본문과 시각적으로 겹치되 텍스트 회피가 필요 없는 영역에 사용한다.
    *
    * @example
-   * // 오버랩 박스 위를 겹치는 paragraph — 다른 paragraph가 이 영역을 회피하지 않음
-   * { type: 'paragraph', content: "겹침 텍스트", overlapMode: 'none' }
+   * // 오버랩 프레임 위를 겹치는 textFrame — 다른 textFrame가 이 영역을 회피하지 않음
+   * { type: 'text-frame', content: "겹침 텍스트", textWrapMode: 'none' }
    */
-  overlapMode?: ParagraphOverlapMode;
+  textWrapMode?: TextFrameWrapMode;
 }

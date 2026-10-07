@@ -3,7 +3,7 @@
  *
  * 단락 내 텍스트 선택 영역을 반투명 사각형으로 표시한다.
  * `setRanges()`로 하이라이트 영역을 설정/갱신한다.
- * 모든 좌표는 단락 로컬(paragraph-local) 기준이다.
+ * 모든 좌표는 단락 로컬(textFrame-local) 기준이다.
  */
 export class LayoutSelectionElement extends HTMLElement {
   private _shadowRoot: ShadowRoot;

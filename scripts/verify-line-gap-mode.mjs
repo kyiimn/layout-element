@@ -10,12 +10,12 @@
  * 검증 항목:
  * 1.  기본값 — lineGapMode 생략 ≡ 명시적 'ratio' ≡ 구현 이전 동작 (byte 동일)
  * 2.  fixed — 전 라인 lineHeight === lineGap, 누적 top = i × lineGap,
- *     마지막 라인 높이 = maxFontSize, BoxEngine.absHeight 공식 정합
+ *     마지막 라인 높이 = maxFontSize, FrameEngine.absHeight 공식 정합
  * 3.  fixed + 인라인 fontSize 오버라이드 — 라인 높이 불변, 균일 경로 결과 ===
  *     per-line 경로 강제 결과 (fast-path 무결성)
  * 4.  fixed-min — lineGap 5 + 8mm 인라인 런 → 해당 라인만 8, 나머지 5
  * 5.  fixed-min 오버랩 rect 근사 — 근사치 ≥ 실제 방향 보존 (오버랩 회피 안전)
- * 6.  오버플로우 — effectiveColumnHeight 판정 ↔ BoxEngine.absHeight 수용 라인 수 정합
+ * 6.  오버플로우 — effectiveColumnHeight 판정 ↔ FrameEngine.absHeight 수용 라인 수 정합
  * 7.  verticalAlign center/bottom — 고정 행간 높이에서 오프셋 정합
  * 8.  해시 충돌 A — (fixed, 6) ↔ (ratio, 1.5) @ fs 4 + 인라인 8mm 런:
  *     base 동일(6)이지만 per-line 상이(6 vs 12) → lgm: 키가 재래핑 트리거
@@ -88,18 +88,18 @@ function assert(condition, message) {
 const approx = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
 
 /**
- * PageEngine + 단일 문단 박스로 엔진 트리를 구성하고 layout을 실행한다.
+ * PageEngine + 단일 문단 프레임로 엔진 트리를 구성하고 layout을 실행한다.
  *
  * @param {string | object[]} content - 문단 텍스트
- * @param {object} [opts] - { boxWidth, boxHeight, columns, fontSize,
+ * @param {object} [opts] - { frameWidth, frameHeight, columns, fontSize,
  *   paragraphStyle, textStyle, siblings }
- * @returns {object} ParagraphEngine 인스턴스 (layoutText까지 완료된 상태)
+ * @returns {object} TextFrameEngine 인스턴스 (layoutText까지 완료된 상태)
  * @throws 없음
  */
 function buildPara(content, opts = {}) {
   const {
-    boxWidth = 40,
-    boxHeight = 26,
+    frameWidth = 40,
+    frameHeight = 26,
     columns = 1,
     fontSize = 4,
     paragraphStyle = {},
@@ -120,9 +120,9 @@ function buildPara(content, opts = {}) {
   );
   pageEngine.layout([
     {
-      type: 'box',
-      id: 'box', position: 'absolute', left: 10, top: 10, width: boxWidth, height: boxHeight, zIndex: 1,
-      children: { id: 'para', type: 'paragraph', content, column: columns, gap: 3, paragraphStyle, textStyle: {} },
+      type: 'frame',
+      id: 'frame', position: 'absolute', left: 10, top: 10, width: frameWidth, height: frameHeight, zIndex: 1,
+      children: { id: 'para', type: 'text-frame', content, column: columns, gap: 3, paragraphStyle, textStyle: {} },
     },
     ...siblings,
   ]);
@@ -135,7 +135,7 @@ function buildPara(content, opts = {}) {
  * columnContents의 비교용 직렬화. undefined 슬롯은 JSON에서 누락되므로
  * deep equal 비교에 그대로 사용할 수 있다.
  *
- * @param {object} para - ParagraphEngine 인스턴스
+ * @param {object} para - TextFrameEngine 인스턴스
  * @returns {string} JSON 직렬화 문자열
  * @throws 없음
  */
@@ -169,7 +169,7 @@ console.log('\nTest 2: fixed — lineHeight === lineGap (fontSize 무시)');
 {
   const FIXED_GAP = 6;
   const content = '가'.repeat(30);
-  // static 박스 + 컬럼 기반 그리드로 구성 (absHeight 공식은 static 대상)
+  // static 프레임 + 컬럼 기반 그리드로 구성 (absHeight 공식은 static 대상)
   const pageEngine = PageEngine.create(
     {
       id: 'page', width: 257, height: 370, columns: 6, gap: 3,
@@ -178,8 +178,8 @@ console.log('\nTest 2: fixed — lineHeight === lineGap (fontSize 무시)');
     fontLoader, colorRegistry, 3.78,
   );
   pageEngine.layout([
-    { type: 'box', id: 'box', position: 'static', left: 0, top: 0, width: 1, height: 26, zIndex: 1,
-      children: { id: 'para', type: 'paragraph', content, textStyle: {} } },
+    { type: 'frame', id: 'frame', position: 'static', left: 0, top: 0, width: 1, height: 26, zIndex: 1,
+      children: { id: 'para', type: 'text-frame', content, textStyle: {} } },
   ]);
   const paraEngine = pageEngine.findEngineById('para');
   paraEngine.layoutText();
@@ -191,15 +191,15 @@ console.log('\nTest 2: fixed — lineHeight === lineGap (fontSize 무시)');
   assert(lines.every(l => approx(l.maxFontSize, 4)),
     `maxFontSize는 문단 fontSize 4 유지 (수직 앵커 근거)`);
 
-  // BoxEngine.absHeight = lineHeight × N − (lineHeight − fontSize) — RULES §1.8
-  const boxEngine = pageEngine.findEngineById('box');
-  const N = boxEngine.height;
-  assert(approx(boxEngine.absHeight, FIXED_GAP * N - (FIXED_GAP - 4)),
-    `absHeight === ${FIXED_GAP}×${N} − (${FIXED_GAP}−4) = ${(FIXED_GAP * N - (FIXED_GAP - 4)).toFixed(2)} (got ${boxEngine.absHeight.toFixed(2)})`);
+  // FrameEngine.absHeight = lineHeight × N − (lineHeight − fontSize) — RULES §1.8
+  const frameEngine = pageEngine.findEngineById('frame');
+  const N = frameEngine.height;
+  assert(approx(frameEngine.absHeight, FIXED_GAP * N - (FIXED_GAP - 4)),
+    `absHeight === ${FIXED_GAP}×${N} − (${FIXED_GAP}−4) = ${(FIXED_GAP * N - (FIXED_GAP - 4)).toFixed(2)} (got ${frameEngine.absHeight.toFixed(2)})`);
 
   // 컬럼 수용: effectiveColumnHeight = parentHeight + (lineHeight − fontSize)
   const parentHeight = paraEngine.inheritStyle.parentHeight;
-  assert(approx(parentHeight, boxEngine.absHeight), 'PE parentHeight === box absHeight (수용력 단일 소스)');
+  assert(approx(parentHeight, frameEngine.absHeight), 'PE parentHeight === frame absHeight (수용력 단일 소스)');
 }
 
 // ═══ 3. fixed + 인라인 오버라이드 — 균일 경로 === per-line 경로 ═══
@@ -249,19 +249,19 @@ console.log("\nTest 4: fixed-min — max(lineGap, maxFontSize) 스케일업");
 // ═══ 5. fixed-min 오버랩 rect 근사 ≥ 실제 (과도 회피 안전 방향) ═══
 console.log('\nTest 5: fixed-min 오버랩 rect 근사 — 근사 ≥ 실제 방향');
 {
-  // 8mm 인라인 런이 있는 문단 + 오버랩 박스 (문서 형제 박스)
+  // 8mm 인라인 런이 있는 문단 + 오버랩 프레임 (문서 형제 프레임)
   const content = [
     { content: '가'.repeat(10) },
     { content: '바'.repeat(8), textInlineStyle: { fontSize: 8 } },
     { content: '가'.repeat(20) },
   ];
   const overlay = {
-    type: 'box', id: 'ovl', position: 'absolute',
+    type: 'frame', id: 'ovl', position: 'absolute',
     left: 15, top: 12, width: 20, height: 6, zIndex: 10,
-    children: { id: 'ovl-para', type: 'paragraph', content: '오버랩영역', paragraphStyle: {}, textStyle: {} },
+    children: { id: 'ovl-para', type: 'text-frame', content: '오버랩영역', paragraphStyle: {}, textStyle: {} },
   };
   const { paraEngine } = buildPara(content, {
-    boxWidth: 40, boxHeight: 60, paragraphStyle: { lineGap: 5, lineGapMode: 'fixed-min' }, siblings: [overlay],
+    frameWidth: 40, frameHeight: 60, paragraphStyle: { lineGap: 5, lineGapMode: 'fixed-min' }, siblings: [overlay],
   });
 
   // 회피 결과의 모든 라인 rect 높이가 확정 per-line 높이 이상이면 근사 방향 안전.
@@ -277,7 +277,7 @@ console.log('\nTest 5: fixed-min 오버랩 rect 근사 — 근사 ≥ 실제 방
   assert(bigLines.every(l => approx(l.lineHeight, 8)), '큰 글자 라인 rect 높이 === 8 (스케일업 반영)');
 }
 
-// ═══ 6. 오버플로우 판정 ↔ absHeight 정합 (static 박스) ═══
+// ═══ 6. 오버플로우 판정 ↔ absHeight 정합 (static 프레임) ═══
 console.log('\nTest 6: 오버플로우 — effectiveColumnHeight ↔ absHeight 공식 정합');
 {
   for (const ps of [
@@ -287,7 +287,7 @@ console.log('\nTest 6: 오버플로우 — effectiveColumnHeight ↔ absHeight �
     { lineGap: 1.2 },
   ]) {
     const content = '가'.repeat(200);
-    // static 박스 — absHeight 공식의 대상
+    // static 프레임 — absHeight 공식의 대상
     const pageEngine = PageEngine.create(
       {
         id: 'page', width: 257, height: 370, columns: 6, gap: 3,
@@ -296,19 +296,19 @@ console.log('\nTest 6: 오버플로우 — effectiveColumnHeight ↔ absHeight �
       fontLoader, colorRegistry, 3.78,
     );
     pageEngine.layout([
-      { type: 'box', id: 'box', position: 'static', left: 0, top: 0, width: 1, height: 26, zIndex: 1,
-        children: { id: 'para', type: 'paragraph', content, textStyle: {} } },
+      { type: 'frame', id: 'frame', position: 'static', left: 0, top: 0, width: 1, height: 26, zIndex: 1,
+        children: { id: 'para', type: 'text-frame', content, textStyle: {} } },
     ]);
     const paraEngine = pageEngine.findEngineById('para');
     paraEngine.layoutText();
-    const boxEngine = pageEngine.findEngineById('box');
+    const frameEngine = pageEngine.findEngineById('frame');
     const L = paraEngine.baseLineHeight;
     const fs = paraEngine.fontSize;
     const label = `[lg=${ps.lineGap}, mode=${ps.lineGapMode ?? 'ratio'}]`;
-    // RULES §1.8: absHeight = L × N − (L − fs), N = 박스 height(라인 수)
-    assert(approx(boxEngine.absHeight, L * 26 - (L - fs)),
-      `${label} absHeight === L×26 − (L−fs) = ${(L * 26 - (L - fs)).toFixed(2)} (got ${boxEngine.absHeight.toFixed(2)})`);
-    // PE parentHeight(box absHeight) 수용력과 실제 배치 정합:
+    // RULES §1.8: absHeight = L × N − (L − fs), N = 프레임 height(라인 수)
+    assert(approx(frameEngine.absHeight, L * 26 - (L - fs)),
+      `${label} absHeight === L×26 − (L−fs) = ${(L * 26 - (L - fs)).toFixed(2)} (got ${frameEngine.absHeight.toFixed(2)})`);
+    // PE parentHeight(frame absHeight) 수용력과 실제 배치 정합:
     // 배치된 라인 수 ≤ floor((parentHeight − fs) / L) + 1
     const maxFittable = Math.floor((paraEngine.inheritStyle.parentHeight - fs) / L + 1e-9) + 1;
     const placed = paraEngine.columnContents.flat().length;
@@ -321,10 +321,10 @@ console.log('\nTest 7: verticalAlign — 고정 행간에서 center/bottom 오�
 {
   const content = '가'.repeat(20);
   const center = buildPara(content, {
-    boxHeight: 40, paragraphStyle: { lineGap: 6, lineGapMode: 'fixed', verticalAlign: 'center' },
+    frameHeight: 40, paragraphStyle: { lineGap: 6, lineGapMode: 'fixed', verticalAlign: 'center' },
   }).paraEngine;
   const top = buildPara(content, {
-    boxHeight: 40, paragraphStyle: { lineGap: 6, lineGapMode: 'fixed', verticalAlign: 'top' },
+    frameHeight: 40, paragraphStyle: { lineGap: 6, lineGapMode: 'fixed', verticalAlign: 'top' },
   }).paraEngine;
 
   const lineCount = center.columnContents[0].length;
@@ -461,8 +461,8 @@ console.log('\nTest 12: 두 층위 — 카스케이드 정합 (문서 fixed + �
   );
   pageEngine.layout([
     {
-      type: 'box', id: 'box', position: 'absolute', left: 10, top: 10, width: 40, height: 60, zIndex: 1,
-      children: { id: 'para', type: 'paragraph', content: '가'.repeat(30), column: 1, gap: 3,
+      type: 'frame', id: 'frame', position: 'absolute', left: 10, top: 10, width: 40, height: 60, zIndex: 1,
+      children: { id: 'para', type: 'text-frame', content: '가'.repeat(30), column: 1, gap: 3,
         paragraphStyle: { lineGap: 1.5, lineGapMode: 'ratio' }, textStyle: {} },
     },
   ]);
@@ -482,8 +482,8 @@ console.log('\nTest 12: 두 층위 — 카스케이드 정합 (문서 fixed + �
   );
   docEngine2.layout([
     {
-      type: 'box', id: 'box', position: 'absolute', left: 10, top: 10, width: 40, height: 60, zIndex: 1,
-      children: { id: 'para', type: 'paragraph', content: '가'.repeat(30), column: 1, gap: 3,
+      type: 'frame', id: 'frame', position: 'absolute', left: 10, top: 10, width: 40, height: 60, zIndex: 1,
+      children: { id: 'para', type: 'text-frame', content: '가'.repeat(30), column: 1, gap: 3,
         paragraphStyle: { lineGap: 3 }, textStyle: {} },
     },
   ]);
@@ -504,17 +504,17 @@ console.log('\nTest 13: flipLayout — fixed 모드에서 수직 반전 정합')
     fontLoader, colorRegistry, 3.78,
   );
   pageEngine.layout([
-    { type: 'box', id: 'b1', position: 'static', left: 0, top: 1, width: 2, height: 5, zIndex: 1,
-      children: { id: 'p1', type: 'paragraph', content: '가'.repeat(30), textStyle: {} } },
+    { type: 'frame', id: 'b1', position: 'static', left: 0, top: 1, width: 2, height: 5, zIndex: 1,
+      children: { id: 'p1', type: 'text-frame', content: '가'.repeat(30), textStyle: {} } },
   ]);
   // FlipLayoutOptions는 { axis } 객체 — 문자열 전달은 axis undefined로 무동작
   const flipped = pageEngine.flipLayout({ axis: 'vertical' });
-  const flippedBox = flipped.children.find(b => b.id === 'b1');
+  const flippedFrame = flipped.children.find(b => b.id === 'b1');
   // heightLines = innerHeight / lineHeight = 200 / 6 — fixed 모드로 계산
   const expectedTop = 200 / 6 - 1 - 5;
-  assert(flippedBox !== undefined, 'flipLayout 결과에 박스 존재');
-  assert(approx(flippedBox.top, expectedTop),
-    `수직 반전 top === heightLines − top − height = ${expectedTop.toFixed(3)} (got ${flippedBox.top})`);
+  assert(flippedFrame !== undefined, 'flipLayout 결과에 프레임 존재');
+  assert(approx(flippedFrame.top, expectedTop),
+    `수직 반전 top === heightLines − top − height = ${expectedTop.toFixed(3)} (got ${flippedFrame.top})`);
   // ratio 모드와의 차이 검증: fixed 6은 heightLines = 33.33, ratio 1.25는 40
   const docEngineRatio = PageEngine.create(
     {
@@ -524,8 +524,8 @@ console.log('\nTest 13: flipLayout — fixed 모드에서 수직 반전 정합')
     fontLoader, colorRegistry, 3.78,
   );
   docEngineRatio.layout([
-    { type: 'box', id: 'b1', position: 'static', left: 0, top: 1, width: 2, height: 5, zIndex: 1,
-      children: { id: 'p1', type: 'paragraph', content: '가'.repeat(30), textStyle: {} } },
+    { type: 'frame', id: 'b1', position: 'static', left: 0, top: 1, width: 2, height: 5, zIndex: 1,
+      children: { id: 'p1', type: 'text-frame', content: '가'.repeat(30), textStyle: {} } },
   ]);
   const flippedRatio = docEngineRatio.flipLayout({ axis: 'vertical' });
   assert(approx(flippedRatio.children[0].top, 200 / 5 - 1 - 5),
@@ -536,7 +536,7 @@ console.log('\nTest 13: flipLayout — fixed 모드에서 수직 반전 정합')
 console.log('\nTest 14: prefix 캐시 — 모드 변경 시 lg:/lgm: 키로 무효화');
 {
   const text1 = '가'.repeat(30);
-  const OPTS = { boxWidth: 70, boxHeight: 30, columns: 2, paragraphStyle: { lineGap: 6, lineGapMode: 'fixed' } };
+  const OPTS = { frameWidth: 70, frameHeight: 30, columns: 2, paragraphStyle: { lineGap: 6, lineGapMode: 'fixed' } };
   const { paraEngine: on } = buildPara(text1, OPTS);
   on.textContent = text1 + '바';
   on.caretHint = text1.length;

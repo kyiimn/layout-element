@@ -32,20 +32,20 @@
         textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },
         children: [
           {
-            type: 'box', id: 'rotbox', position: 'absolute',
+            type: 'frame', id: 'rotframe', position: 'absolute',
             left: 40, top: 40, width: 120, height: 100, zIndex: 1,
             children: {
-              id: 'para-1', type: 'paragraph',
+              id: 'para-1', type: 'text-frame',
               content: '가나다라마바사아자차카타파하가나다라마바사아자차카타파하가나다라마바사아자차카타파하가나다라마바사아자차카타파하',
               column: 1, gap: 0,
               paragraphStyle: {}, textStyle: {},
             },
           },
           {
-            type: 'box', id: 'plainbox', position: 'absolute',
+            type: 'frame', id: 'plainframe', position: 'absolute',
             left: 20, top: 160, width: 120, height: 40, zIndex: 1,
             children: {
-              id: 'para-2', type: 'paragraph',
+              id: 'para-2', type: 'text-frame',
               content: '비회전 문단 — 회귀 기준선',
               column: 1, gap: 0,
               paragraphStyle: {}, textStyle: {},

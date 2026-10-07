@@ -92,7 +92,7 @@ const check = (name, ok, detail = '') => {
 
 const r = await page.evaluate(async () => {
   const em = window.bench.getEditManager();
-  const p = window.bench.getParaBox().querySelector('x-layout-paragraph');
+  const p = window.bench.getParaFrame().querySelector('x-layout-text-frame');
   const engine = p.engine;
   em.textEditMode = true;
   // 이 검증기는 **DOM span 트리 diff 렌더 경로 전용**이다 — canvas 편집 모드
@@ -103,7 +103,7 @@ const r = await page.evaluate(async () => {
   p.renderMode = 'dom';
   p.editableText = true;
   await new Promise(r => setTimeout(r, 200));
-  em.focusParagraph(p);
+  em.focusTextFrame(p);
   await new Promise(r => setTimeout(r, 200));
   const controller = em._focusedController;
   const ta = controller?._textarea;
@@ -170,7 +170,7 @@ const r = await page.evaluate(async () => {
   const seq = [5, 6, undefined];
   const results = [];
   for (const fs of seq) {
-    em.focusParagraph(p, { selection: SelectionRange.fromOffsets(0, half) });
+    em.focusTextFrame(p, { selection: SelectionRange.fromOffsets(0, half) });
     await new Promise(r => setTimeout(r, 30));
     em.applyInlineStyle({ fontSize: fs });
     await waitSettle();
@@ -195,12 +195,12 @@ const r = await page.evaluate(async () => {
   // ── 시나리오 B: 라인 수 변화 + 텍스트 편집 혼합 (wrap 경계 타이핑) ──
   // fontSize 5 주입 상태에서 커서를 끝에 두고 타이핑 — 줄바꿈 발생 키가
   // diff 경로에서 정합한지.
-  em.focusParagraph(p, { selection: SelectionRange.fromOffsets(0, half) });
+  em.focusTextFrame(p, { selection: SelectionRange.fromOffsets(0, half) });
   await new Promise(r => setTimeout(r, 30));
   em.applyInlineStyle({ fontSize: 5 });
   await waitSettle();
 
-  em.focusParagraph(p);
+  em.focusTextFrame(p);
   await new Promise(r => setTimeout(r, 50));
   const typeResults = [];
   for (let i = 0; i < 12; i++) {
@@ -221,7 +221,7 @@ const r = await page.evaluate(async () => {
   out.typingDuringWrap = typeResults;
 
   // ── 시나리오 C: fontSize 제거 후 원 상태 복원 확인 ──
-  em.focusParagraph(p, { selection: SelectionRange.fromOffsets(0, half) });
+  em.focusTextFrame(p, { selection: SelectionRange.fromOffsets(0, half) });
   await new Promise(r => setTimeout(r, 30));
   em.applyInlineStyle({ fontSize: undefined });
   await waitSettle();

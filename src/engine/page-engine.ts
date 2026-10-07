@@ -4,25 +4,25 @@
  * 기존 `LayoutPageElement`에서 수치 계산 로직을 추출한 순수 엔진.
  * - `ppm`을 외부 주입받아 하위 엔진으로 전파 (Locked Decision 1)
  * - `GridCalculatorEngine`으로 컬럼 그리드 계산
- * - 자식 `BoxEngine` 트리 자체 관리
+ * - 자식 `FrameEngine` 트리 자체 관리
  * - DOM 의존성 없음
  *
  * @file src/engine/page-engine.ts
  */
 
-import type { PageData, BoxData, BoxRole, InheritStyle, ParagraphStyle, TextStyle } from "@/types";
-import type { AbsRect, FontLoaderEngine, ColorRegistryEngine, BoxEngineParent } from "./types";
+import type { PageData, FrameData, FrameRole, InheritStyle, ParagraphStyle, TextStyle } from "@/types";
+import type { AbsRect, FontLoaderEngine, ColorRegistryEngine, FrameEngineParent } from "./types";
 import type { AbsTransform } from "./affine-transform";
 import type { PrintPostData } from "@/types";
-import { createDirtyError, removeBoxDataFromChildren } from "./types";
-import type { FlipLayoutOptions, BoxMetricsById } from "./types";
+import { createDirtyError, removeFrameDataFromChildren } from "./types";
+import type { FlipLayoutOptions, FrameMetricsById } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
-import { BoxEngine, type BoxBuildContext } from "./box-engine";
+import { FrameEngine, type FrameBuildContext } from "./frame-engine";
 
 /** 페이지의 불변 항등 변환 — absTransform 게터가 참조 안정성을 위해 재사용한다. */
 const PAGE_IDENTITY_TRANSFORM: AbsTransform = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
 import { ImageEngine } from "./image-engine";
-import { ParagraphEngine } from "./paragraph-engine";
+import { TextFrameEngine } from "./text-frame-engine";
 import { TableEngine, TableCellEngine } from "./table-engine";
 import { prepareImageDecoder } from "./image-decoder";
 import { computeLineHeightMm, resolveLineGap } from "./line-height";
@@ -54,7 +54,7 @@ export { generateEngineId };
  * 문서 전체의 레이아웃을 계산하는 루트 엔진.
  *
  * `ppm`을 외부에서 주입받아 (Locked Decision 1)
- * `GridCalculatorEngine`과 하위 `BoxEngine`으로 전파한다.
+ * `GridCalculatorEngine`과 하위 `FrameEngine`으로 전파한다.
  * Node 환경에서 PDF 생성 시 ppm을 설정값으로 직접 전달.
  *
  * @example
@@ -65,7 +65,7 @@ export { generateEngineId };
  *   colorRegistryEngine,
  * );
  * engine.layout();
- * engine.childBoxEngines[0].absRect;  // 첫 번째 박스의 절대 좌표
+ * engine.childFrameEngines[0].absRect;  // 첫 번째 프레임의 절대 좌표
  */
 export class PageEngine {
   private _data: PageData;
@@ -73,8 +73,8 @@ export class PageEngine {
   private _fontLoader: FontLoaderEngine;
   /** @internal */ _colorRegistry: ColorRegistryEngine;
   private _gridCalculator: GridCalculatorEngine;
-  private _childBoxEngines: BoxEngine[] = [];
-  private _childrenData: BoxData[] = [];
+  private _childFrameEngines: FrameEngine[] = [];
+  private _childrenData: FrameData[] = [];
 
   /**
    * 문서 기본 스타일 (문서→페이지 상속용).
@@ -87,7 +87,7 @@ export class PageEngine {
    */
   docDefaults: { paragraphStyle?: ParagraphStyle; textStyle?: TextStyle } = {};
 
-  /** Generation counter — incremented on data/ppm change. Used by child BoxEngine for cache invalidation. */
+  /** Generation counter — incremented on data/ppm change. Used by child FrameEngine for cache invalidation. */
   private _generation: number = 0;
 
   /** layout() 호출 시 새 엔진이 생성/추가되었는지 여부. _syncEngineIdsToDom 스킵 판단용. */
@@ -131,7 +131,7 @@ export class PageEngine {
    *
    * 기하 필드(`width`/`height`/`columns`/`gap`/`padding*`)가 변경된 경우에만
    * `_gridCalculator`를 재생성하고 `_generation`을 증가시켜
-   * 하위 `BoxEngine`의 `absRect` 캐시를 무효화한다.
+   * 하위 `FrameEngine`의 `absRect` 캐시를 무효화한다.
    * 비기하 필드(`paragraphStyle`/`textStyle` 등)만 변경된 경우
    * 그리드 계산기와 generation을 유지하여 캐시 히트율을 높인다.
    *
@@ -163,7 +163,7 @@ export class PageEngine {
   /**
    * 엔진이 현재 관리 중인 상태에서 PageData를 추출한다.
    *
-   * `children`은 자식 박스 엔진의 `extractData`에서 동적으로 조립한다.
+   * `children`은 자식 프레임 엔진의 `extractData`에서 동적으로 조립한다.
    *
    * @returns 엔진 현재 상태 기반의 PageData
    */
@@ -175,7 +175,7 @@ export class PageEngine {
       paddingRight: this.paddingRight,
       paddingBottom: this.paddingBottom,
       paddingLeft: this.paddingLeft,
-      children: this._childBoxEngines.map(e => e.extractData),
+      children: this._childFrameEngines.map(e => e.extractData),
     };
   }
 
@@ -312,19 +312,19 @@ export class PageEngine {
     return this._gridCalculator;
   }
 
-  /** 자식 박스 엔진 목록 */
-  get childBoxEngines(): BoxEngine[] {
-    return this._childBoxEngines;
+  /** 자식 프레임 엔진 목록 */
+  get childFrameEngines(): FrameEngine[] {
+    return this._childFrameEngines;
   }
 
   /**
-   * 자식 박스 엔진을 설정한다.
+   * 자식 프레임 엔진을 설정한다.
    * 엔진 트리를 구축할 때 호출.
    *
-   * @param engines - 자식 박스 엔진 배열
+   * @param engines - 자식 프레임 엔진 배열
    */
-  set childBoxEngines(engines: BoxEngine[]) {
-    this._childBoxEngines = engines;
+  set childFrameEngines(engines: FrameEngine[]) {
+    this._childFrameEngines = engines;
     this._generation++;
   }
 
@@ -339,17 +339,17 @@ export class PageEngine {
   }
 
   /**
-   * S→P 아핀 변환 — 페이지는 회전하지 않으므로 항등 (docs/BOX_ROTATION.md §2).
-   * `BoxEngineParent` 인터페이스 구현.
+   * S→P 아핀 변환 — 페이지는 회전하지 않으므로 항등 (docs/FRAME_ROTATION.md §2).
+   * `FrameEngineParent` 인터페이스 구현.
    *
-   * 불변 싱글턴 반환 — 자식 BoxEngine.absTransform 캐시가 부모 변환을
+   * 불변 싱글턴 반환 — 자식 FrameEngine.absTransform 캐시가 부모 변환을
    * **참조**로 감시하므로 매 조회 새 객체를 반환하면 캐시가 영구 미스로
    * 무효화 비용을 지불한다.
    *
-   * `absTransform`(박스-로컬 입력)과 `absTransformS`(S-abs 입력)가 동일
+   * `absTransform`(프레임-로컬 입력)과 `absTransformS`(S-abs 입력)가 동일
    * 싱글턴을 공유한다 — 페이지는 회전하지 않으므로 두 프레임의 원점이
    * 일치(페이지 absRect 원점은 문서 좌표계 기준)한다. 단, 페이지 absRect가
-   * 비-제로 원점을 갖는 환경(embedding)에서는 BoxEngine.absTransformS만
+   * 비-제로 원점을 갖는 환경(embedding)에서는 FrameEngine.absTransformS만
    * 사용한다.
    */
   get absTransform(): AbsTransform {
@@ -358,7 +358,7 @@ export class PageEngine {
 
   /**
    * S(지면 절대)→P 아핀 변환 — 페이지는 회전하지 않으므로 항등.
-   * `BoxEngineParent` 인터페이스 구현 (§2.2 승격 계약).
+   * `FrameEngineParent` 인터페이스 구현 (§2.2 승격 계약).
    *
    * 불변 싱글턴 — 참조 안정성(자식 캐시 감시)을 위해 재사용한다.
    */
@@ -372,35 +372,35 @@ export class PageEngine {
   }
 
   /** 문서 자체는 오버랩 요소가 없음 */
-  get overlayElements(): BoxEngine[] {
+  get overlayElements(): FrameEngine[] {
     return [];
   }
 
   /**
-   * 자신을 부모로 하는 직계 박스 엔진 중 ID가 일치하는 것을 반환한다.
-   * BoxEngineParent 인터페이스를 구현.
+   * 자신을 부모로 하는 직계 프레임 엔진 중 ID가 일치하는 것을 반환한다.
+   * FrameEngineParent 인터페이스를 구현.
    */
-  findBoxEngineById(id: string): BoxEngine | undefined {
-    return this._childBoxEngines.find(e => e.data != null && e.data.id === id);
+  findFrameEngineById(id: string): FrameEngine | undefined {
+    return this._childFrameEngines.find(e => e.data != null && e.data.id === id);
   }
 
   /**
    * 엔진 트리 전체에서 ID가 일치하는 엔진을 검색한다.
    *
-   * BoxEngine, ParagraphEngine, ImageEngine, TableEngine 모두 검색 대상이다.
-   * 테이블 셀 내부 박스도 재귀적으로 순회한다.
+   * FrameEngine, TextFrameEngine, ImageEngine, TableEngine 모두 검색 대상이다.
+   * 테이블 셀 내부 프레임도 재귀적으로 순회한다.
    *
    * @param id - 검색할 엔진 ID
    * @returns 일치하는 엔진 또는 undefined
    */
-  findEngineById(id: string): BoxEngine | ParagraphEngine | ImageEngine | TableEngine | undefined {
-    return _findEngineByIdInBoxes(this._childBoxEngines, id);
+  findEngineById(id: string): FrameEngine | TextFrameEngine | ImageEngine | TableEngine | undefined {
+    return _findEngineByIdInFramees(this._childFrameEngines, id);
   }
 
   /**
    * 여러 ID의 엔진을 트리 1회 순회로 일괄 조회한다.
    *
-   * 스레드 체인 배치(ThreadEngine)와 DOM flush가 프레임마다 `findEngineById`를
+   * 스레드 체인 배치(StoryEngine)와 DOM flush가 프레임마다 `findEngineById`를
    * 호출하면 조회 수 × 트리 크기로 증폭된다 — F개 프레임 조회를 단일 순회로
    * 수렴시킨다. 순회 순서와 첫 일치 우선 시맨틱은 `findEngineById`와 동일하다.
    * 캐시가 아니므로 엔진 트리 변이(reparent/제거의 직접 splice)에도 무효화
@@ -409,21 +409,21 @@ export class PageEngine {
    * @param ids - 조회할 엔진 id 집합
    * @returns id → 엔진 맵 (미발견 id는 키 부재)
    */
-  findEnginesByIds(ids: ReadonlySet<string>): Map<string, BoxEngine | ParagraphEngine | ImageEngine | TableEngine> {
-    const out = new Map<string, BoxEngine | ParagraphEngine | ImageEngine | TableEngine>();
-    if (ids.size === 0 || this._childBoxEngines.length === 0) return out;
-    _collectEnginesByIdsInBoxes(this._childBoxEngines, ids, out);
+  findEnginesByIds(ids: ReadonlySet<string>): Map<string, FrameEngine | TextFrameEngine | ImageEngine | TableEngine> {
+    const out = new Map<string, FrameEngine | TextFrameEngine | ImageEngine | TableEngine>();
+    if (ids.size === 0 || this._childFrameEngines.length === 0) return out;
+    _collectEnginesByIdsInFramees(this._childFrameEngines, ids, out);
     return out;
   }
 
   /**
-   * 역할(`role`)으로 박스 엔진을 검색한다. 트리 전체를 재귀 순회하며 일치하는 모든 박스를 반환한다.
+   * 역할(`role`)으로 프레임 엔진을 검색한다. 트리 전체를 재귀 순회하며 일치하는 모든 프레임를 반환한다.
    *
-   * @param role - 검색할 박스 역할 (예: `'body'`, `'title'`, `'image'`)
-   * @returns 일치하는 박스 엔진 배열 (빈 배열일 수 있음)
+   * @param role - 검색할 프레임 역할 (예: `'body'`, `'title'`, `'image'`)
+   * @returns 일치하는 프레임 엔진 배열 (빈 배열일 수 있음)
    */
-  findBoxEnginesByRole(role: BoxRole): BoxEngine[] {
-    return _findBoxEnginesByRoleInBoxes(this._childBoxEngines, role);
+  findFrameEnginesByRole(role: FrameRole): FrameEngine[] {
+    return _findFrameEnginesByRoleInFramees(this._childFrameEngines, role);
   }
 
   /**
@@ -433,191 +433,191 @@ export class PageEngine {
    * DOM `disconnectedCallback`에서 `parentElement`가 이미 null이므로,
    * `connectedCallback` 시점에 캐싱한 부모 엔진 참조를 통해 이 메서드를 호출한다.
    *
-   * @param engine - 제거할 자식 엔진 (BoxEngine | ParagraphEngine | ImageEngine | TableEngine)
-   * @param parentEngine - 해당 엔진의 부모 (BoxEngine | PageEngine | TableCellEngine)
+   * @param engine - 제거할 자식 엔진 (FrameEngine | TextFrameEngine | ImageEngine | TableEngine)
+   * @param parentEngine - 해당 엔진의 부모 (FrameEngine | PageEngine | TableCellEngine)
    */
   removeChildEngine(
-    engine: BoxEngine | ParagraphEngine | ImageEngine | TableEngine,
-    parentEngine: BoxEngineParent,
+    engine: FrameEngine | TextFrameEngine | ImageEngine | TableEngine,
+    parentEngine: FrameEngineParent,
   ): void {
-    if (engine instanceof BoxEngine) {
-      this._removeBoxFromParent(engine, parentEngine);
+    if (engine instanceof FrameEngine) {
+      this._removeFrameFromParent(engine, parentEngine);
     } else {
-      if (parentEngine instanceof BoxEngine) {
+      if (parentEngine instanceof FrameEngine) {
         const children = parentEngine.childEngines;
-        const idx = children.indexOf(engine as ParagraphEngine | ImageEngine | TableEngine);
+        const idx = children.indexOf(engine as TextFrameEngine | ImageEngine | TableEngine);
         if (idx >= 0) children.splice(idx, 1);
       }
     }
   }
 
-  /** 외부 엔진(BoxEngine)에서 reparent 시 _childrenData에서 박스 데이터를 제거하기 위한 internal API. */
-  _removeBoxDataFromChildren(boxId: string): void {
-    const [, updated] = removeBoxDataFromChildren(this._childrenData, boxId);
-    this._childrenData = updated as BoxData[];
+  /** 외부 엔진(FrameEngine)에서 reparent 시 _childrenData에서 프레임 데이터를 제거하기 위한 internal API. */
+  _removeFrameDataFromChildren(frameId: string): void {
+    const [, updated] = removeFrameDataFromChildren(this._childrenData, frameId);
+    this._childrenData = updated as FrameData[];
   }
 
   /**
-   * 박스 엔진을 자식으로 추가한다.
+   * 프레임 엔진을 자식으로 추가한다.
    *
-   * 다른 부모 엔진에 속해 있던 박스인 경우, 기존 부모에서 제거한 후 이 엔진의 자식으로 이동한다 (reparent).
+   * 다른 부모 엔진에 속해 있던 프레임인 경우, 기존 부모에서 제거한 후 이 엔진의 자식으로 이동한다 (reparent).
    * 추가 후 `_dirty = true`를 표시하며, `layout()` 호출 시점에 트리에 반영된다.
    *
-   * @param boxEngine - 추가할 박스 엔진
+   * @param frameEngine - 추가할 프레임 엔진
    */
-  appendChildBoxEngine(boxEngine: BoxEngine): void {
-    const oldParent = boxEngine.parent;
+  appendChildFrameEngine(frameEngine: FrameEngine): void {
+    const oldParent = frameEngine.parent;
     if (oldParent !== this) {
-      this._removeBoxFromParent(boxEngine, oldParent);
-      boxEngine.parent = this;
+      this._removeFrameFromParent(frameEngine, oldParent);
+      frameEngine.parent = this;
     }
-    this._childBoxEngines = [...this._childBoxEngines, boxEngine];
-    this._childrenData = [...this._childrenData, boxEngine.data];
+    this._childFrameEngines = [...this._childFrameEngines, frameEngine];
+    this._childrenData = [...this._childrenData, frameEngine.data];
     this._generation++;
     this._dirty = true;
   }
 
   /**
-   * 박스 엔진을 자식에서 제거한다.
+   * 프레임 엔진을 자식에서 제거한다.
    *
    * 제거 후 `_dirty = true`를 표시하며, `layout()` 호출 시점에 트리에 반영된다.
    *
-   * @param boxEngine - 제거할 박스 엔진
+   * @param frameEngine - 제거할 프레임 엔진
    */
-  removeChildBoxEngine(boxEngine: BoxEngine): void {
-    const idx = this._childBoxEngines.indexOf(boxEngine);
+  removeChildFrameEngine(frameEngine: FrameEngine): void {
+    const idx = this._childFrameEngines.indexOf(frameEngine);
     if (idx < 0) return;
-    this._childBoxEngines = this._childBoxEngines.filter((_, i) => i !== idx);
-    if (boxEngine.data.id) {
-      const [, updated] = removeBoxDataFromChildren(this._childrenData, boxEngine.data.id);
-      this._childrenData = updated as BoxData[];
+    this._childFrameEngines = this._childFrameEngines.filter((_, i) => i !== idx);
+    if (frameEngine.data.id) {
+      const [, updated] = removeFrameDataFromChildren(this._childrenData, frameEngine.data.id);
+      this._childrenData = updated as FrameData[];
     }
     this._generation++;
     this._dirty = true;
   }
 
   /**
-   * 박스 엔진을 다른 부모 엔진으로 이동시킨다 (reparent).
+   * 프레임 엔진을 다른 부모 엔진으로 이동시킨다 (reparent).
    *
    * 현재 부모에서 제거하고, 새 부모의 자식으로 추가한다.
-   * 박스의 `parent` 참조를 새 부모로 갱신하고, 새 부모의 `_generation`을 증가시킨다.
+   * 프레임의 `parent` 참조를 새 부모로 갱신하고, 새 부모의 `_generation`을 증가시킨다.
    * 양쪽 부모 모두 `_dirty = true`를 표시한다.
    *
-   * @param boxEngine - 이동할 박스 엔진
-   * @param newParent - 새 부모 엔진 (PageEngine | BoxEngine | TableCellEngine)
+   * @param frameEngine - 이동할 프레임 엔진
+   * @param newParent - 새 부모 엔진 (PageEngine | FrameEngine | TableCellEngine)
    */
-  reparentBoxEngine(boxEngine: BoxEngine, newParent: BoxEngineParent): void {
-    const oldParent = boxEngine.parent;
+  reparentFrameEngine(frameEngine: FrameEngine, newParent: FrameEngineParent): void {
+    const oldParent = frameEngine.parent;
     if (oldParent === newParent) return;
-    const boxData = boxEngine.data;
+    const frameData = frameEngine.data;
 
     // _childrenData에서 oldParent 쪽 제거
     if (oldParent instanceof PageEngine) {
-      if (boxData.id) {
-        const [, updated] = removeBoxDataFromChildren(oldParent._childrenData, boxData.id);
-        oldParent._childrenData = updated as BoxData[];
+      if (frameData.id) {
+        const [, updated] = removeFrameDataFromChildren(oldParent._childrenData, frameData.id);
+        oldParent._childrenData = updated as FrameData[];
       }
-    } else if (oldParent instanceof BoxEngine) {
-      oldParent._removeBoxDataFromChildren(boxData.id ?? '');
+    } else if (oldParent instanceof FrameEngine) {
+      oldParent._removeFrameDataFromChildren(frameData.id ?? '');
     }
 
     // 엔진 트리 수정
-    this._removeBoxFromParent(boxEngine, oldParent);
-    boxEngine.parent = newParent;
+    this._removeFrameFromParent(frameEngine, oldParent);
+    frameEngine.parent = newParent;
 
     // _childrenData에 newParent 쪽 추가 + 엔진 트리 추가
     if (newParent instanceof PageEngine) {
-      newParent._childBoxEngines = [...newParent._childBoxEngines, boxEngine];
-      newParent._childrenData = [...newParent._childrenData, boxData];
+      newParent._childFrameEngines = [...newParent._childFrameEngines, frameEngine];
+      newParent._childrenData = [...newParent._childrenData, frameData];
       newParent._generation++;
       newParent._dirty = true;
-    } else if (newParent instanceof BoxEngine) {
-      newParent._appendChildBoxData(boxData);
+    } else if (newParent instanceof FrameEngine) {
+      newParent._appendChildFrameData(frameData);
       newParent._markDirty();
     } else if (newParent instanceof TableCellEngine) {
-      newParent.boxEngine = boxEngine;
+      newParent.frameEngine = frameEngine;
     }
     this._generation++;
     this._dirty = true;
   }
 
   /**
-   * 문서 또는 특정 박스의 하위 요소들을 좌우/상하 반전한다.
+   * 문서 또는 특정 프레임의 하위 요소들을 좌우/상하 반전한다.
    *
-   * 엔진 트리에서 각 박스의 `absWidth`/`absHeight`를 수집한 후,
+   * 엔진 트리에서 각 프레임의 `absWidth`/`absHeight`를 수집한 후,
    * `flipLayoutData` 순수 함수로 데이터를 변환한다.
    * `data` + `childrenData` 갱신은 호출자의 책임이다.
    *
-   * `targetId` 모드에서 lock 박스가 target과 일치해도 반전하지 않으며,
-   * lock 박스 하위 트리에서 targetId를 검색하지도 않는다
-   * (원본 `flipBoxIfTarget` 동작 보존).
+   * `targetId` 모드에서 lock 프레임가 target과 일치해도 반전하지 않으며,
+   * lock 프레임 하위 트리에서 targetId를 검색하지도 않는다
+   * (원본 `flipFrameIfTarget` 동작 보존).
    *
    * @param options - 반전 옵션 (`axis`, `targetId`)
    * @returns 반전된 `PageData`
-   * @throws {Error} `targetId`가 지정되었으나 트리에서 해당 id를 가진 박스를 찾지 못한 경우 (lock 박스 하위도 미발견 처리)
+   * @throws {Error} `targetId`가 지정되었으나 트리에서 해당 id를 가진 프레임를 찾지 못한 경우 (lock 프레임 하위도 미발견 처리)
    */
   flipLayout(options: FlipLayoutOptions): PageData {
     if (this._dirty) throw createDirtyError('PageEngine');
     const { axis, targetId } = options;
-    const metricsById = this._collectBoxMetrics();
+    const metricsById = this._collectFrameMetrics();
     const container = this._documentContainerMetrics();
 
     if (targetId === undefined) {
-      for (const be of this._childBoxEngines) {
+      for (const be of this._childFrameEngines) {
         be.flipLayout(axis, container, metricsById);
       }
     } else {
       let found = false;
-      for (const be of this._childBoxEngines) {
-        // lock 박스는 targetId와 일치해도 반전하지 않으며,
-        // 하위 트리에서 targetId를 검색하지도 않는다 (원본 flipBoxIfTarget 동작).
+      for (const be of this._childFrameEngines) {
+        // lock 프레임는 targetId와 일치해도 반전하지 않으며,
+        // 하위 트리에서 targetId를 검색하지도 않는다 (원본 flipFrameIfTarget 동작).
         if (be.data.lock) continue;
         if (be.data.id === targetId) {
-          const childContainer = this._boxContainerMetrics(be, metricsById);
+          const childContainer = this._frameContainerMetrics(be, metricsById);
           for (const ce of be.childEngines) {
-            if (ce instanceof BoxEngine) {
+            if (ce instanceof FrameEngine) {
               ce.flipLayout(axis, childContainer, metricsById);
-            } else if (ce instanceof ParagraphEngine) {
+            } else if (ce instanceof TextFrameEngine) {
               ce.flipLayout(axis);
             }
           }
           found = true;
           break;
         }
-        // 중첩 박스에서 targetId 찾기 (재귀)
+        // 중첩 프레임에서 targetId 찾기 (재귀)
         if (this._flipLayoutInNested(be, targetId, axis, metricsById)) {
           found = true;
           break;
         }
       }
       if (!found) {
-        throw new Error(`flipLayout: targetId "${targetId}"를 가진 박스를 찾을 수 없습니다.`);
+        throw new Error(`flipLayout: targetId "${targetId}"를 가진 프레임를 찾을 수 없습니다.`);
       }
     }
 
-    // extractData를 사용해 자식 박스 트리 전체(중첩 포함)의 데이터를 조립한다.
+    // extractData를 사용해 자식 프레임 트리 전체(중첩 포함)의 데이터를 조립한다.
     // `be.data`(raw _data)를 사용하면 엔진 우선 원칙에 따라 _data에 children이 없으므로
     // flip 결과에서 모든 하위 요소가 사라지는 버그가 발생한다.
     return this.extractData;
   }
 
   private _flipLayoutInNested(
-    be: BoxEngine,
+    be: FrameEngine,
     targetId: string,
     axis: 'horizontal' | 'vertical' | 'both',
-    metricsById: BoxMetricsById,
+    metricsById: FrameMetricsById,
   ): boolean {
     for (const ce of be.childEngines) {
-      if (ce instanceof BoxEngine) {
-        // lock 박스는 targetId와 일치해도 반전하지 않으며,
-        // 하위 트리에서 targetId를 검색하지도 않는다 (원본 flipBoxIfTarget 동작).
+      if (ce instanceof FrameEngine) {
+        // lock 프레임는 targetId와 일치해도 반전하지 않으며,
+        // 하위 트리에서 targetId를 검색하지도 않는다 (원본 flipFrameIfTarget 동작).
         if (ce.data.lock) continue;
         if (ce.data.id === targetId) {
-          const childContainer = this._boxContainerMetrics(ce, metricsById);
+          const childContainer = this._frameContainerMetrics(ce, metricsById);
           for (const subCe of ce.childEngines) {
-            if (subCe instanceof BoxEngine) {
+            if (subCe instanceof FrameEngine) {
               subCe.flipLayout(axis, childContainer, metricsById);
-            } else if (subCe instanceof ParagraphEngine) {
+            } else if (subCe instanceof TextFrameEngine) {
               subCe.flipLayout(axis);
             }
           }
@@ -630,7 +630,7 @@ export class PageEngine {
       if (ce instanceof TableEngine) {
         for (const row of ce.rowEngines) {
           for (const cell of row.cellEngines) {
-            if (cell.boxEngine && this._flipLayoutInNested(cell.boxEngine, targetId, axis, metricsById)) {
+            if (cell.frameEngine && this._flipLayoutInNested(cell.frameEngine, targetId, axis, metricsById)) {
               return true;
             }
           }
@@ -661,7 +661,7 @@ export class PageEngine {
     };
   }
 
-  private _boxContainerMetrics(be: BoxEngine, metricsById: BoxMetricsById) {
+  private _frameContainerMetrics(be: FrameEngine, metricsById: FrameMetricsById) {
     const injected = be.data.id ? metricsById.get(be.data.id) : undefined;
     const absWidth = injected?.absWidth ?? be.absWidth;
     const absHeight = injected?.absHeight ?? be.absHeight;
@@ -677,16 +677,16 @@ export class PageEngine {
   }
 
   /**
-   * 엔진 트리에서 모든 박스의 실제 mm 크기(`absWidth`/`absHeight`)를 수집한다.
-   * static 박스의 `width`/`height`는 컬럼 span/라인 수이지 mm가 아니므로,
+   * 엔진 트리에서 모든 프레임의 실제 mm 크기(`absWidth`/`absHeight`)를 수집한다.
+   * static 프레임의 `width`/`height`는 컬럼 span/라인 수이지 mm가 아니므로,
    * `flipLayoutData`가 absolute 자식 반전 시 부모의 mm 영역을 알기 위해 필요하다.
    *
-   * @returns 박스 id → { absWidth, absHeight } map
+   * @returns 프레임 id → { absWidth, absHeight } map
    */
-  private _collectBoxMetrics(): BoxMetricsById {
-    const metrics: BoxMetricsById = new Map();
-    const collect = (boxes: BoxEngine[]) => {
-      for (const be of boxes) {
+  private _collectFrameMetrics(): FrameMetricsById {
+    const metrics: FrameMetricsById = new Map();
+    const collect = (frames: FrameEngine[]) => {
+      for (const be of frames) {
         if (be.data.id) {
           metrics.set(be.data.id, {
             absWidth: be.absWidth,
@@ -694,20 +694,20 @@ export class PageEngine {
           });
         }
         for (const ce of be.childEngines) {
-          if (ce instanceof BoxEngine) {
+          if (ce instanceof FrameEngine) {
             collect([ce]);
           }
           if (ce instanceof TableEngine) {
             for (const row of ce.rowEngines) {
               for (const cell of row.cellEngines) {
-                if (cell.boxEngine) collect([cell.boxEngine]);
+                if (cell.frameEngine) collect([cell.frameEngine]);
               }
             }
           }
         }
       }
     };
-    collect(this._childBoxEngines);
+    collect(this._childFrameEngines);
     return metrics;
   }
 
@@ -740,7 +740,7 @@ export class PageEngine {
         gap: this._data.gap,
         paragraphStyle: this.effectiveParagraphStyle,
         textStyle: this.effectiveTextStyle,
-        isBox: false,
+        isFrame: false,
       },
       this._ppm,
     );
@@ -771,39 +771,39 @@ export class PageEngine {
   }
 
   /**
-   * 자식 박스 데이터를 설정한다.
+   * 자식 프레임 데이터를 설정한다.
    *
    * `data` setter는 문서 자체 속성(width/height/padding/columns/gap/style)만 담당하고,
-   * 자식 박스 데이터는 이 setter가 담당한다. `_data.children`을 읽지 않아
+   * 자식 프레임 데이터는 이 setter가 담당한다. `_data.children`을 읽지 않아
    * "no children in `_data`" 원칙을 유지한다.
    *
    * 설정 시 `_dirty = true`를 표시하며, `layout()` 호출 시점에 트리가 구축된다.
    *
-   * @param data - 최상위 박스 데이터 배열
+   * @param data - 최상위 프레임 데이터 배열
    */
-  set childrenData(data: BoxData[]) {
+  set childrenData(data: FrameData[]) {
     this._childrenData = data;
     this._dirty = true;
   }
 
-  /** 설정된 자식 박스 데이터. */
-  get childrenData(): BoxData[] {
+  /** 설정된 자식 프레임 데이터. */
+  get childrenData(): FrameData[] {
     return this._childrenData;
   }
 
   /**
    * 문서 레이아웃을 계산한다.
    *
-   * `childrenData` setter로 주입된 자식 박스 데이터에서 엔진 트리 전체를 재구축한다.
+   * `childrenData` setter로 주입된 자식 프레임 데이터에서 엔진 트리 전체를 재구축한다.
    * `data` setter에서 그리드가 갱신되므로, 여기서는 트리 구축만 수행한다.
    *
    * Node.js 환경에서 base64 data URI 이미지가 포함된 경우,
-   * `overlapMode: 'path'`가 정상 동작하도록 rgbaData를 자동 주입한다.
+   * `textWrapMode: 'contour'`가 정상 동작하도록 rgbaData를 자동 주입한다.
    * (브라우저는 `LayoutImageElement._feedRgbaToEngine()`이 canvas에서 RGBA 추출)
    *
-   * @param childrenData - (deprecated) 자식 박스 데이터. 전달 시 `childrenData` setter를 호출. 생략 시 기존 `childrenData` 사용.
+   * @param childrenData - (deprecated) 자식 프레임 데이터. 전달 시 `childrenData` setter를 호출. 생략 시 기존 `childrenData` 사용.
    */
-  layout(childrenData?: BoxData[]): void {
+  layout(childrenData?: FrameData[]): void {
     if (childrenData !== undefined) {
       this._childrenData = childrenData;
     }
@@ -821,9 +821,9 @@ export class PageEngine {
    * 소비자(저장/내보내기/print 후처리)는 데이터를 읽기 **전에** 이 메서드를
    * 호출해 트리 전체의 커밋되지 않은 변경을 한 번에 반영한다.
    *
-   * 타입별 커밋 연산이 다르다: Box/Table/Document는 `layout()`, Paragraph는
+   * 타입별 커밋 연산이 다르다: Frame/Table/Document는 `layout()`, TextFrame는
    * `layoutText()`, Image는 `layout()` (+ Table은 `layout()` 후
-   * `buildCellBoxEngines()`로 셀 박스 엔진을 재구축). 구현: `_ensureSubtreeCommitted`.
+   * `buildCellFrameEngines()`로 셀 프레임 엔진을 재구축). 구현: `_ensureSubtreeCommitted`.
    *
    * **편집 세션 소유 단락 제외**: `hasPendingChanges`가 true인 단락(TextEditController
    * rAF 디바운스가 pending 입력을 보유)은 커밋하지 않고 건너뛴다 — 편집 파이프라인의
@@ -843,30 +843,30 @@ export class PageEngine {
     if (this._dirty) {
       this.layout();
     }
-    this._ensureSubtreeCommitted(this._childBoxEngines);
+    this._ensureSubtreeCommitted(this._childFrameEngines);
   }
 
   /**
    * 하위 엔진 트리의 pending 개별 setter 변경을 커밋한다.
    *
-   * 타입별 커밋: Box/Image는 `layout()`, Paragraph는 `layoutText()`, Table은
-   * `layout()` + `buildCellBoxEngines()` (레이아웃 결과 그리드에 맞춰 셀 박스
+   * 타입별 커밋: Frame/Image는 `layout()`, TextFrame는 `layoutText()`, Table은
+   * `layout()` + `buildCellFrameEngines()` (레이아웃 결과 그리드에 맞춰 셀 프레임
    * 엔진을 재구축). 단, `hasPendingChanges`가 true인 단락은 편집 파이프라인
    * (rAF 디바운스 커밋, 커밋 → 이벤트 순서 계약)이 소유하므로 커밋하지 않고
    * 건너뛴다.
    *
-   * @param boxEngines - 커밋할 박스 엔진 목록
-   * @param parentBox - `boxEngines`의 부모 박스 엔진. 셀 박스 하강 커밋 시
-   *                    `TableEngine.buildCellBoxEngines()` 호출에 필요하다.
-   *                    생략 시 셀 박스 재구축을 건너뜁니다.
+   * @param frameEngines - 커밋할 프레임 엔진 목록
+   * @param parentFrame - `frameEngines`의 부모 프레임 엔진. 셀 프레임 하강 커밋 시
+   *                    `TableEngine.buildCellFrameEngines()` 호출에 필요하다.
+   *                    생략 시 셀 프레임 재구축을 건너뜁니다.
    */
-  private _ensureSubtreeCommitted(boxEngines: BoxEngine[], parentBox?: BoxEngine): void {
-    for (const be of boxEngines) {
+  private _ensureSubtreeCommitted(frameEngines: FrameEngine[], parentFrame?: FrameEngine): void {
+    for (const be of frameEngines) {
       if (be.dirty) {
         be.layout(
           {
-            prevContentEnginesByBoxId: new Map(),
-            prevCellBoxEnginesById: new Map(),
+            prevContentEnginesByFrameId: new Map(),
+            prevCellFrameEnginesById: new Map(),
             newEnginesCreated: false,
           },
           undefined,
@@ -875,9 +875,9 @@ export class PageEngine {
         );
       }
       for (const ce of be.childEngines) {
-        if (ce instanceof BoxEngine) {
+        if (ce instanceof FrameEngine) {
           this._ensureSubtreeCommitted([ce], be);
-        } else if (ce instanceof ParagraphEngine) {
+        } else if (ce instanceof TextFrameEngine) {
           // 편집 세션(rAF 디바운스)이 소유 중인 단락은 커밋하지 않고 건너뛴다 —
           // 조기 커밋은 caretHint 소비와 커밋 → 이벤트 발행 순서 계약을 깬다.
         } else if (ce instanceof ImageEngine) {
@@ -886,21 +886,21 @@ export class PageEngine {
           if (ce.dirty) {
             ce.layout();
             // 계약 이유 #3: Table 커밋은 layout()만으로 불완전 — gridResolution에
-            // 맞춰 셀 박스 엔진을 재구축해야 TableCellEngine.boxEngine이 최신 상태.
-            if (parentBox) {
-              ce.buildCellBoxEngines(
+            // 맞춰 셀 프레임 엔진을 재구축해야 TableCellEngine.frameEngine이 최신 상태.
+            if (parentFrame) {
+              ce.buildCellFrameEngines(
                 be,
-                { prevContentEnginesByBoxId: new Map(), prevCellBoxEnginesById: ce.collectPrevCellBoxEngines(), newEnginesCreated: false },
+                { prevContentEnginesByFrameId: new Map(), prevCellFrameEnginesById: ce.collectPrevCellFrameEngines(), newEnginesCreated: false },
               );
             }
           }
-          // 셀 내부(박스 → 단락/이미지)의 pending 변경은 TableEngine.layout()과
-          // 무관하므로 셀 박스로 재귀 하강해 커밋한다.
+          // 셀 내부(프레임 → 단락/이미지)의 pending 변경은 TableEngine.layout()과
+          // 무관하므로 셀 프레임로 재귀 하강해 커밋한다.
           for (const rowEngine of ce.rowEngines) {
             for (const cellEngine of rowEngine.cellEngines) {
-              const cellBox = cellEngine.boxEngine;
-              if (cellBox) {
-                this._ensureSubtreeCommitted([cellBox], be);
+              const cellFrame = cellEngine.frameEngine;
+              if (cellFrame) {
+                this._ensureSubtreeCommitted([cellFrame], be);
               }
             }
           }
@@ -916,17 +916,17 @@ export class PageEngine {
 
   /**
    * 엔진 트리에서 발급한 id를 this._data에 write-back한다.
-   * _buildBoxEngine이 BoxData.id가 없을 때 generateEngineId()로 id를 발급하지만,
+   * _buildFrameEngine이 FrameData.id가 없을 때 generateEngineId()로 id를 발급하지만,
    * 지역 변수에만 적용되므로 layout() 완료 후 this._data에 반영해야
    * engine.data에서 id가 포함된 PageData를 얻을 수 있다.
    */
   private _syncIdsToData(): void {
-    const engineBoxes = this._childBoxEngines;
+    const engineFramees = this._childFrameEngines;
     const dataChildren = this._data.children;
     if (!dataChildren || !Array.isArray(dataChildren)) return;
     let changed = false;
     const newChildren = dataChildren.map((child, i) => {
-      const engineId = engineBoxes[i]?.data.id;
+      const engineId = engineFramees[i]?.data.id;
       if (engineId && child.id !== engineId) {
         changed = true;
         return { ...child, id: engineId };
@@ -947,53 +947,53 @@ export class PageEngine {
   get printPostData(): PrintPostData[] {
     if (this._dirty) throw createDirtyError('PageEngine');
     const data: PrintPostData[] = [];
-    const sorted = [...this._childBoxEngines].sort((a, b) => a.zIndex - b.zIndex);
-    for (const boxEngine of sorted) {
-      data.push(...boxEngine.printPostData);
+    const sorted = [...this._childFrameEngines].sort((a, b) => a.zIndex - b.zIndex);
+    for (const frameEngine of sorted) {
+      data.push(...frameEngine.printPostData);
     }
     return data;
   }
 
   /**
-   * 기존 부모 엔진에서 박스 엔진 참조를 제거한다.
+   * 기존 부모 엔진에서 프레임 엔진 참조를 제거한다.
    *
-   * `_buildBoxEngine`에서 reparent(동일 id 박스가 다른 컨테이너로 이동) 시
-   * 기존 부모의 `childEngines`/`childBoxEngines`/`boxEngine`에서 제거하지 않으면
+   * `_buildFrameEngine`에서 reparent(동일 id 프레임가 다른 컨테이너로 이동) 시
+   * 기존 부모의 `childEngines`/`childFrameEngines`/`frameEngine`에서 제거하지 않으면
    * 두 부모가 동일 child를 소유하여 `printPostData` 순회 시 잘못된 absRect 계산이
    * 발생한다. 부모 타입에 따라 적절한 컬렉션에서 제거한다.
    *
-   * @param box - 제거할 박스 엔진
-   * @param oldParent - 기존 부모 엔진 (BoxEngineParent 인터페이스)
+   * @param frame - 제거할 프레임 엔진
+   * @param oldParent - 기존 부모 엔진 (FrameEngineParent 인터페이스)
    */
-  private _removeBoxFromParent(box: BoxEngine, oldParent: BoxEngineParent): void {
-    if (oldParent instanceof BoxEngine) {
+  private _removeFrameFromParent(frame: FrameEngine, oldParent: FrameEngineParent): void {
+    if (oldParent instanceof FrameEngine) {
       const children = oldParent.childEngines;
-      const idx = children.indexOf(box);
+      const idx = children.indexOf(frame);
       if (idx >= 0) children.splice(idx, 1);
     } else if (oldParent instanceof PageEngine) {
-      const idx = oldParent.childBoxEngines.indexOf(box);
-      if (idx >= 0) oldParent.childBoxEngines.splice(idx, 1);
+      const idx = oldParent.childFrameEngines.indexOf(frame);
+      if (idx >= 0) oldParent.childFrameEngines.splice(idx, 1);
     } else if (oldParent instanceof TableCellEngine) {
-      if (oldParent.boxEngine === box) oldParent.boxEngine = null;
+      if (oldParent.frameEngine === frame) oldParent.frameEngine = null;
     }
   }
 
   /**
-   * 자식 박스 데이터로부터 전체 엔진 트리를 구축한다.
+   * 자식 프레임 데이터로부터 전체 엔진 트리를 구축한다.
    *
-   * 최상위 BoxEngine을 생성/재사용하고 각각의 `layout()`을 호출하여
-   * 자식 엔진 트리를 재귀적으로 구축한다. BoxEngine.layout()이 자식 구축을 담당한다.
+   * 최상위 FrameEngine을 생성/재사용하고 각각의 `layout()`을 호출하여
+   * 자식 엔진 트리를 재귀적으로 구축한다. FrameEngine.layout()이 자식 구축을 담당한다.
    *
-   * @param childrenData - 최상위 박스 데이터 목록
+   * @param childrenData - 최상위 프레임 데이터 목록
    */
-  private _buildTree(childrenData: BoxData[]): void {
-    const ctx: BoxBuildContext = {
-      prevContentEnginesByBoxId: new Map(),
-      prevCellBoxEnginesById: new Map(),
+  private _buildTree(childrenData: FrameData[]): void {
+    const ctx: FrameBuildContext = {
+      prevContentEnginesByFrameId: new Map(),
+      prevCellFrameEnginesById: new Map(),
       newEnginesCreated: false,
     };
-    this._collectPrevContentEngines(this._childBoxEngines, ctx.prevContentEnginesByBoxId);
-    this._collectPrevCellBoxEngines(this._childBoxEngines, ctx.prevCellBoxEnginesById);
+    this._collectPrevContentEngines(this._childFrameEngines, ctx.prevContentEnginesByFrameId);
+    this._collectPrevCellFrameEngines(this._childFrameEngines, ctx.prevCellFrameEnginesById);
 
     const docStyle = {
       paragraphStyle: this.effectiveParagraphStyle,
@@ -1001,58 +1001,58 @@ export class PageEngine {
     };
     const resources = this.resources;
 
-    const boxEngines: BoxEngine[] = [];
+    const frameEngines: FrameEngine[] = [];
     for (let childData of childrenData) {
       if (!childData.id) {
         childData = { ...childData, id: generateEngineId() };
       }
-      const existingBox = this.findBoxEngineById(childData.id ?? '');
-      if (existingBox) {
-        const oldParent = existingBox.parent;
+      const existingFrame = this.findFrameEngineById(childData.id ?? '');
+      if (existingFrame) {
+        const oldParent = existingFrame.parent;
         if (oldParent !== this) {
-          this._removeBoxFromParent(existingBox, oldParent);
+          this._removeFrameFromParent(existingFrame, oldParent);
         }
-        existingBox.data = childData;
-        existingBox.parent = this;
+        existingFrame.data = childData;
+        existingFrame.parent = this;
       } else {
         ctx.newEnginesCreated = true;
       }
-      const boxEngine = existingBox ?? BoxEngine.create(childData, this);
-      boxEngine.childrenData = childData.children;
-      boxEngine.layout(ctx, undefined, resources, docStyle);
-      boxEngines.push(boxEngine);
+      const frameEngine = existingFrame ?? FrameEngine.create(childData, this);
+      frameEngine.childrenData = childData.children;
+      frameEngine.layout(ctx, undefined, resources, docStyle);
+      frameEngines.push(frameEngine);
     }
-    this._childBoxEngines = boxEngines;
+    this._childFrameEngines = frameEngines;
     this._newEnginesCreated = ctx.newEnginesCreated;
-    this._refreshParagraphOverlays(boxEngines);
+    this._refreshTextFrameOverlays(frameEngines);
   }
 
 
   /**
-   * 이전 엔진 트리에서 모든 BoxEngine의 content 엔진(ImageEngine, ParagraphEngine, TableEngine)을
-   * boxId → contentEngines 맵으로 수집한다. 트리 재구축 시 새 BoxEngine이 만들어질 때
+   * 이전 엔진 트리에서 모든 FrameEngine의 content 엔진(ImageEngine, TextFrameEngine, TableEngine)을
+   * frameId → contentEngines 맵으로 수집한다. 트리 재구축 시 새 FrameEngine이 만들어질 때
    * 이전 content 엔진의 상태(rgbaData 등)를 보존하기 위해 사용한다.
    */
   private _collectPrevContentEngines(
-    boxEngines: BoxEngine[],
-    map: Map<string, (ImageEngine | ParagraphEngine | TableEngine)[]>,
+    frameEngines: FrameEngine[],
+    map: Map<string, (ImageEngine | TextFrameEngine | TableEngine)[]>,
   ): void {
-    for (const be of boxEngines) {
-      const contentEngines = be.childEngines.filter(e => !(e instanceof BoxEngine)) as (ImageEngine | ParagraphEngine | TableEngine)[];
+    for (const be of frameEngines) {
+      const contentEngines = be.childEngines.filter(e => !(e instanceof FrameEngine)) as (ImageEngine | TextFrameEngine | TableEngine)[];
       if (be.data.id) {
         map.set(be.data.id, contentEngines);
       }
-      const childBoxes = be.childBoxEngines;
-      if (childBoxes.length > 0) {
-        this._collectPrevContentEngines(childBoxes, map);
+      const childFramees = be.childFrameEngines;
+      if (childFramees.length > 0) {
+        this._collectPrevContentEngines(childFramees, map);
       }
       for (const ce of contentEngines) {
         if (ce instanceof TableEngine) {
           for (const rowEngine of ce.rowEngines) {
             for (const cellEngine of rowEngine.cellEngines) {
-              const cellBox = cellEngine.boxEngine;
-              if (cellBox) {
-                this._collectPrevContentEngines([cellBox], map);
+              const cellFrame = cellEngine.frameEngine;
+              if (cellFrame) {
+                this._collectPrevContentEngines([cellFrame], map);
               }
             }
           }
@@ -1062,12 +1062,12 @@ export class PageEngine {
   }
 
   /**
-   * 이전 엔진 트리에서 모든 테이블 셀 박스 엔진을 boxId → BoxEngine 맵으로 수집한다.
-   * 셀 라벨 시프트(행/열 삭제, merge/split) 후에도 셀 박스 엔진을 재사용하여
+   * 이전 엔진 트리에서 모든 테이블 셀 프레임 엔진을 frameId → FrameEngine 맵으로 수집한다.
+   * 셀 라벨 시프트(행/열 삭제, merge/split) 후에도 셀 프레임 엔진을 재사용하여
    * 단락 `_layoutCache` / 이미지 `rgbaData`를 보존한다.
    */
-  private _collectPrevCellBoxEngines(boxEngines: BoxEngine[], map: Map<string, BoxEngine>): void {
-    for (const be of boxEngines) {
+  private _collectPrevCellFrameEngines(frameEngines: FrameEngine[], map: Map<string, FrameEngine>): void {
+    for (const be of frameEngines) {
       if (be.data.id) {
         map.set(be.data.id, be);
       }
@@ -1075,38 +1075,38 @@ export class PageEngine {
         if (ce instanceof TableEngine) {
           for (const rowEngine of ce.rowEngines) {
             for (const cellEngine of rowEngine.cellEngines) {
-              const cellBox = cellEngine.boxEngine;
-              if (cellBox && cellBox.data.id) {
-                map.set(cellBox.data.id, cellBox);
-                this._collectPrevCellBoxEngines([cellBox], map);
+              const cellFrame = cellEngine.frameEngine;
+              if (cellFrame && cellFrame.data.id) {
+                map.set(cellFrame.data.id, cellFrame);
+                this._collectPrevCellFrameEngines([cellFrame], map);
               }
             }
           }
-        } else if (ce instanceof BoxEngine) {
-          this._collectPrevCellBoxEngines([ce], map);
+        } else if (ce instanceof FrameEngine) {
+          this._collectPrevCellFrameEngines([ce], map);
         }
       }
     }
   }
 
   /**
-   * 모든 박스의 paragraph overlayEngines를 갱신한다.
+   * 모든 프레임의 textFrame overlayEngines를 갱신한다.
    *
    * 엔진 우선 원칙: 엔진 트리가 단일 소스 오브 트루스로 overlay 관계를 결정한다.
-   * overlay가 0개인 paragraph도 갱신하여, 이전 렌더링에서 overlay가 있었지만
+   * overlay가 0개인 textFrame도 갱신하여, 이전 렌더링에서 overlay가 있었지만
    * 현재 사라진 경우 stale overlayEngines가 남지 않도록 한다.
    *
    * overlayEngines이 이전과 동일(참조 기반)하면 `updateOverlayContext`를 스킵하여
    * 불필요한 `layoutText()` 호출을 줄인다.
    *
-   * @param boxEngines - 갱신할 박스 엔진 배열 (재귀 순회)
+   * @param frameEngines - 갱신할 프레임 엔진 배열 (재귀 순회)
    */
-  private _refreshParagraphOverlays(boxEngines: BoxEngine[]): void {
-    for (const be of boxEngines) {
+  private _refreshTextFrameOverlays(frameEngines: FrameEngine[]): void {
+    for (const be of frameEngines) {
       const inheritStyle = this._buildInheritStyle(be.data, be.parent);
       const childEngines = be.childEngines;
       for (const ce of childEngines) {
-        if (ce instanceof ParagraphEngine) {
+        if (ce instanceof TextFrameEngine) {
           const newOverlay = be.overlayElements;
           const oldOverlay = ce.data.overlayEngines;
           const overlayChanged =
@@ -1130,28 +1130,28 @@ export class PageEngine {
         } else if (ce instanceof TableEngine) {
           for (const rowEngine of ce.rowEngines) {
             for (const cellEngine of rowEngine.cellEngines) {
-              const cellBox = cellEngine.boxEngine;
-              if (cellBox) {
-                this._refreshParagraphOverlays([cellBox]);
+              const cellFrame = cellEngine.frameEngine;
+              if (cellFrame) {
+                this._refreshTextFrameOverlays([cellFrame]);
               }
             }
           }
         }
       }
-      const childBoxes = be.childBoxEngines;
-      if (childBoxes.length > 0) {
-        this._refreshParagraphOverlays(childBoxes);
+      const childFramees = be.childFrameEngines;
+      if (childFramees.length > 0) {
+        this._refreshTextFrameOverlays(childFramees);
       }
     }
   }
 
   /**
    * 부모로부터 상속 스타일을 구성한다.
-   * _refreshParagraphOverlays에서 사용한다.
+   * _refreshTextFrameOverlays에서 사용한다.
    */
   private _buildInheritStyle(
-    _boxData: BoxData,
-    parent: BoxEngineParent,
+    _frameData: FrameData,
+    parent: FrameEngineParent,
   ): InheritStyle {
     const gc = parent.gridCalculator;
     const padTop = (parent as { paddingTop?: number }).paddingTop ?? 0;
@@ -1172,31 +1172,31 @@ export class PageEngine {
 }
 
 /**
- * 박스 엔진 배열에서 ID가 일치하는 엔진을 재귀적으로 검색한다.
+ * 프레임 엔진 배열에서 ID가 일치하는 엔진을 재귀적으로 검색한다.
  *
- * BoxEngine 자신, 자식 컨텐츠 엔진(ParagraphEngine, ImageEngine, TableEngine),
- * 그리고 중첩된 자식 박스와 테이블 셀 내부 박스까지 모두 순회한다.
+ * FrameEngine 자신, 자식 컨텐츠 엔진(TextFrameEngine, ImageEngine, TableEngine),
+ * 그리고 중첩된 자식 프레임와 테이블 셀 내부 프레임까지 모두 순회한다.
  *
- * @param boxEngines - 검색 대상 박스 엔진 배열
+ * @param frameEngines - 검색 대상 프레임 엔진 배열
  * @param id - 검색할 엔진 ID
  * @returns 일치하는 엔진 또는 undefined
  */
-function _findEngineByIdInBoxes(
-  boxEngines: BoxEngine[],
+function _findEngineByIdInFramees(
+  frameEngines: FrameEngine[],
   id: string,
-): BoxEngine | ParagraphEngine | ImageEngine | TableEngine | undefined {
-  for (const be of boxEngines) {
+): FrameEngine | TextFrameEngine | ImageEngine | TableEngine | undefined {
+  for (const be of frameEngines) {
     if (be.data.id === id) return be;
 
     for (const ce of be.childEngines) {
-      if (ce instanceof ParagraphEngine && ce.id === id) return ce;
+      if (ce instanceof TextFrameEngine && ce.id === id) return ce;
       if (ce instanceof ImageEngine && ce.id === id) return ce;
       if (ce instanceof TableEngine && ce.data.id === id) return ce;
     }
 
-    const childBoxes = be.childBoxEngines;
-    if (childBoxes.length > 0) {
-      const found = _findEngineByIdInBoxes(childBoxes, id);
+    const childFramees = be.childFrameEngines;
+    if (childFramees.length > 0) {
+      const found = _findEngineByIdInFramees(childFramees, id);
       if (found) return found;
     }
 
@@ -1204,9 +1204,9 @@ function _findEngineByIdInBoxes(
       if (ce instanceof TableEngine) {
         for (const rowEngine of ce.rowEngines) {
           for (const cellEngine of rowEngine.cellEngines) {
-            const cellBox = cellEngine.boxEngine;
-            if (cellBox) {
-              const found = _findEngineByIdInBoxes([cellBox], id);
+            const cellFrame = cellEngine.frameEngine;
+            if (cellFrame) {
+              const found = _findEngineByIdInFramees([cellFrame], id);
               if (found) return found;
             }
           }
@@ -1218,28 +1218,28 @@ function _findEngineByIdInBoxes(
 }
 
 /**
- * 박스 엔진 배열을 단일 순회하며 요청된 모든 id의 엔진을 수집한다.
+ * 프레임 엔진 배열을 단일 순회하며 요청된 모든 id의 엔진을 수집한다.
  *
- * 순회 순서와 첫 일치 우선 시맨틱은 `_findEngineByIdInBoxes`와 동일하다
- * (자기 → 직계 컨텐츠 → 중첩 자식 박스 → 테이블 셀 내부 박스). 중복 id는
+ * 순회 순서와 첫 일치 우선 시맨틱은 `_findEngineByIdInFramees`와 동일하다
+ * (자기 → 직계 컨텐츠 → 중첩 자식 프레임 → 테이블 셀 내부 프레임). 중복 id는
  * 첫 일치가 이긴다 (`findEngineById`의 첫 반환과 일치).
  *
- * @param boxEngines - 순회 대상 박스 엔진 배열
+ * @param frameEngines - 순회 대상 프레임 엔진 배열
  * @param ids - 수집 대상 엔진 id 집합
  * @param out - 수집 결과 맵 (id → 엔진, in-place 갱신)
  */
-function _collectEnginesByIdsInBoxes(
-  boxEngines: BoxEngine[],
+function _collectEnginesByIdsInFramees(
+  frameEngines: FrameEngine[],
   ids: ReadonlySet<string>,
-  out: Map<string, BoxEngine | ParagraphEngine | ImageEngine | TableEngine>,
+  out: Map<string, FrameEngine | TextFrameEngine | ImageEngine | TableEngine>,
 ): void {
-  for (const be of boxEngines) {
+  for (const be of frameEngines) {
     if (out.size === ids.size) return;
-    const boxId = be.data.id;
-    if (boxId !== undefined && ids.has(boxId) && !out.has(boxId)) out.set(boxId, be);
+    const frameId = be.data.id;
+    if (frameId !== undefined && ids.has(frameId) && !out.has(frameId)) out.set(frameId, be);
 
     for (const ce of be.childEngines) {
-      if (ce instanceof ParagraphEngine || ce instanceof ImageEngine) {
+      if (ce instanceof TextFrameEngine || ce instanceof ImageEngine) {
         const ceId = ce.id;
         if (ceId !== undefined && ids.has(ceId) && !out.has(ceId)) out.set(ceId, ce);
       } else if (ce instanceof TableEngine) {
@@ -1248,9 +1248,9 @@ function _collectEnginesByIdsInBoxes(
       }
     }
 
-    const childBoxes = be.childBoxEngines;
-    if (childBoxes.length > 0) {
-      _collectEnginesByIdsInBoxes(childBoxes, ids, out);
+    const childFramees = be.childFrameEngines;
+    if (childFramees.length > 0) {
+      _collectEnginesByIdsInFramees(childFramees, ids, out);
       if (out.size === ids.size) return;
     }
 
@@ -1258,9 +1258,9 @@ function _collectEnginesByIdsInBoxes(
       if (ce instanceof TableEngine) {
         for (const rowEngine of ce.rowEngines) {
           for (const cellEngine of rowEngine.cellEngines) {
-            const cellBox = cellEngine.boxEngine;
-            if (cellBox) {
-              _collectEnginesByIdsInBoxes([cellBox], ids, out);
+            const cellFrame = cellEngine.frameEngine;
+            if (cellFrame) {
+              _collectEnginesByIdsInFramees([cellFrame], ids, out);
             }
           }
         }
@@ -1270,32 +1270,32 @@ function _collectEnginesByIdsInBoxes(
 }
 
 /**
- * 박스 엔진 트리에서 특정 역할(`role`)을 가진 모든 박스 엔진을 수집한다.
+ * 프레임 엔진 트리에서 특정 역할(`role`)을 가진 모든 프레임 엔진을 수집한다.
  *
- * @param boxEngines - 검색 대상 박스 엔진 배열
- * @param role - 검색할 박스 역할
- * @returns 일치하는 박스 엔진 배열
+ * @param frameEngines - 검색 대상 프레임 엔진 배열
+ * @param role - 검색할 프레임 역할
+ * @returns 일치하는 프레임 엔진 배열
  */
-function _findBoxEnginesByRoleInBoxes(
-  boxEngines: BoxEngine[],
-  role: BoxRole,
-): BoxEngine[] {
-  const results: BoxEngine[] = [];
-  for (const be of boxEngines) {
+function _findFrameEnginesByRoleInFramees(
+  frameEngines: FrameEngine[],
+  role: FrameRole,
+): FrameEngine[] {
+  const results: FrameEngine[] = [];
+  for (const be of frameEngines) {
     if (be.role === role) results.push(be);
 
-    const childBoxes = be.childBoxEngines;
-    if (childBoxes.length > 0) {
-      results.push(..._findBoxEnginesByRoleInBoxes(childBoxes, role));
+    const childFramees = be.childFrameEngines;
+    if (childFramees.length > 0) {
+      results.push(..._findFrameEnginesByRoleInFramees(childFramees, role));
     }
 
     for (const ce of be.childEngines) {
       if (ce instanceof TableEngine) {
         for (const rowEngine of ce.rowEngines) {
           for (const cellEngine of rowEngine.cellEngines) {
-            const cellBox = cellEngine.boxEngine;
-            if (cellBox) {
-              results.push(..._findBoxEnginesByRoleInBoxes([cellBox], role));
+            const cellFrame = cellEngine.frameEngine;
+            if (cellFrame) {
+              results.push(..._findFrameEnginesByRoleInFramees([cellFrame], role));
             }
           }
         }

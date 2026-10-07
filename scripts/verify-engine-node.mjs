@@ -18,8 +18,8 @@ if (typeof window !== 'undefined' || typeof document !== 'undefined') {
 
 import { GridCalculatorEngine } from '../src/engine/grid-calculator-engine.ts';
 import { ImageEngine } from '../src/engine/image-engine.ts';
-import { computeOverlapSizeMm, checkOverlapMm } from '../src/engine/overlap-engine.ts';
-import { BoxEngine } from '../src/engine/box-engine.ts';
+import { computeTextWrapSizeMm, checkTextWrapMm } from '../src/engine/overlap-engine.ts';
+import { FrameEngine } from '../src/engine/frame-engine.ts';
 import { FontLoaderEngineImpl } from '../src/engine/font-loader-engine.ts';
 import { ColorRegistryEngineImpl } from '../src/engine/color-registry-engine.ts';
 
@@ -49,7 +49,7 @@ try {
       gap: 3,
       paragraphStyle: { lineGap: 1.2 },
       textStyle: { fontSize: 4 },
-      isBox: false,
+      isFrame: false,
     },
     3.78,
   );
@@ -68,7 +68,7 @@ try {
 }
 
 // ── Test 2: ImageEngine with synthetic RGBA ──
-console.log('\nTest 2: ImageEngine (RGBA overlap)');
+console.log('\nTest 2: ImageEngine (RGBA textWrap)');
 try {
   // 4x4 픽셀, 모두 불투명 (alpha=255)
   const rgbaData = new Uint8Array(4 * 4 * 4);
@@ -79,7 +79,7 @@ try {
   const imgEngine = ImageEngine.create({
     url: 'test.png',
     dpi: 72,
-    overlapMode: 'path',
+    textWrapMode: 'contour',
     objectFit: 'cover',
   });
 
@@ -90,47 +90,47 @@ try {
     left: 0, right: 40, top: 0, bottom: 4.8, width: 40, height: 4.8,
   };
 
-  const result = imgEngine.computeOverlap(lineRect);
-  assert(result.direction === 'COVERS' || result.direction === 'PART', `overlap direction is COVERS or PART (got ${result.direction})`);
-  assert(imgEngine.overlapMode === 'path', 'overlapMode === path');
+  const result = imgEngine.computeTextWrap(lineRect);
+  assert(result.direction === 'COVERS' || result.direction === 'PART', `textWrap direction is COVERS or PART (got ${result.direction})`);
+  assert(imgEngine.textWrapMode === 'contour', 'textWrapMode === path');
 } catch (e) {
   failCount++;
   console.error(`  ✗ ImageEngine threw: ${e.message}`);
 }
 
-// ── Test 3: computeOverlapSizeMm (pure function) ──
-console.log('\nTest 3: computeOverlapSizeMm (pure function)');
+// ── Test 3: computeTextWrapSizeMm (pure function) ──
+console.log('\nTest 3: computeTextWrapSizeMm (pure function)');
 try {
   const lineRect = { left: 0, right: 100, top: 0, bottom: 4.8, width: 100, height: 4.8 };
   const overlay = {
     absRect: { absLeft: 50, absTop: 0, absWidth: 60, absHeight: 30 },
-    overlapMode: 'box',
-    overlapPadding: undefined,
+    textWrapMode: 'frame',
+    textWrapOffset: undefined,
     image: null,
     contentType: 'image',
   };
 
-  const result = computeOverlapSizeMm(lineRect, overlay);
+  const result = computeTextWrapSizeMm(lineRect, overlay);
   // overlay: 50-110, line: 0-100 → overlay covers right part of line → PART
-  assert(result.direction === 'PART', `box mode PART (got ${result.direction})`);
+  assert(result.direction === 'PART', `frame mode PART (got ${result.direction})`);
   assert(result.parts.length > 0, 'parts not empty');
 } catch (e) {
   failCount++;
-  console.error(`  ✗ computeOverlapSizeMm threw: ${e.message}`);
+  console.error(`  ✗ computeTextWrapSizeMm threw: ${e.message}`);
 }
 
-// ── Test 4: checkOverlapMm ──
-console.log('\nTest 4: checkOverlapMm');
+// ── Test 4: checkTextWrapMm ──
+console.log('\nTest 4: checkTextWrapMm');
 try {
   const a = { absLeft: 0, absTop: 0, absWidth: 100, absHeight: 50 };
   const b = { absLeft: 50, absTop: 25, absWidth: 100, absHeight: 50 };
-  assert(checkOverlapMm(a, b) === true, 'overlapping rects return true');
+  assert(checkTextWrapMm(a, b) === true, 'textWrapping rects return true');
 
   const c = { absLeft: 200, absTop: 200, absWidth: 10, absHeight: 10 };
-  assert(checkOverlapMm(a, c) === false, 'non-overlapping rects return false');
+  assert(checkTextWrapMm(a, c) === false, 'non-textWrapping rects return false');
 } catch (e) {
   failCount++;
-  console.error(`  ✗ checkOverlapMm threw: ${e.message}`);
+  console.error(`  ✗ checkTextWrapMm threw: ${e.message}`);
 }
 
 // ── Test 5: FontLoaderEngineImpl ──

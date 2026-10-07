@@ -1,7 +1,7 @@
 /**
- * ParagraphEngine 캐시/해시 서브모듈 — 참조 단위 캐시와 해시 키 구성.
+ * TextFrameEngine 캐시/해시 서브모듈 — 참조 단위 캐시와 해시 키 구성.
  *
- * `paragraph-engine.ts`의 digest 직렬화 본체, 프리픽스 해시 키 구성 본체,
+ * `text-frame-engine.ts`의 digest 직렬화 본체, 프리픽스 해시 키 구성 본체,
  * 정적 WeakMap 3종을 본문 그대로 이동한 파일이다. 해시 문자열 규칙
  * (cw:/g:/lh:/lg:/lgm:/wr:/ls:/sr:/fs:/ph:/ta:/va:/in:/hp:/ww: + 조건부
  * tf:/tc:)은 1바이트도 변경하지 않는다 — snapshot byte-identical 계약.
@@ -173,7 +173,7 @@ export function computePrefixHashKey(m: {
  * 엔진은 `overlayKeysFor(els, (el) => this._overlayHashKey(el, ...))`로
  * 위임자를 주입한다 — 해시 모듈은 키 배열 구성만 담당한다.
  *
- * @param els - 오버랩 박스 엔진 배열
+ * @param els - 오버랩 프레임 엔진 배열
  * @param keyFn - 개별 오버랩 요소의 해시 키 생성기 (엔진 위임)
  * @returns 오버랩 요소 해시 키 배열
  * @throws 없음

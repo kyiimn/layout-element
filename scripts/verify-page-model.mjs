@@ -89,33 +89,33 @@ try {
       id, width: 190, height: 100, columns: 1, gap: 0,
       paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
       children: [{
-        type: 'box', id: `${id}-box`, position: 'absolute',
+        type: 'frame', id: `${id}-frame`, position: 'absolute',
         left: 10, top: 0, width: 170, height: 40,
-        children: { type: 'paragraph', id: `${id}-para`, content, column: 1, gap: 0, paragraphStyle: {}, textStyle: {} },
+        children: { type: 'text-frame', id: `${id}-para`, content, column: 1, gap: 0, paragraphStyle: {}, textStyle: {} },
       }],
     });
     docEl.data = {
       id: 'pm-doc', width: 190, height: 220, columns: 1, gap: 0,
       paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
-      threads: [{ id: 't1', paragraphIds: ['p1-para', 'p2-para'], content: story }],
+      stories: [{ id: 't1', textFrameIds: ['p1-para', 'p2-para'], content: story }],
       pages: [mkPage('p1', 0, story), mkPage('p2', 115, '')],
     };
     await docEl.render();
     await sleep(300);
     out.pageCount = docEl.querySelectorAll('x-layout-page').length;
-    out.threadsAtDoc = (docEl.engine?.data.threads ?? []).length;
+    out.threadsAtDoc = (docEl.engine?.data.stories ?? []).length;
 
     const pe1 = docEl.engine.findEngineById('p1-para');
     const pe2 = docEl.engine.findEngineById('p2-para');
-    out.crossPageChain = pe1?.isThreadFrame === true && pe2?.isThreadFrame === true
+    out.crossPageChain = pe1?.isThreadtextFrame === true && pe2?.isThreadtextFrame === true
       && pe2.contentFrom === pe1.overflowContentFrom;
     out.crossPageDetail = `f2.from=${pe2?.contentFrom} f1.tail=${pe1?.overflowContentFrom}`;
 
     // (c) 페이지 경계 타이핑 전파
     const em = docEl.editManager;
     em.textEditMode = true;
-    const domP1 = docEl.querySelectorAll('x-layout-paragraph')[0];
-    em.focusParagraph(domP1);
+    const domP1 = docEl.querySelectorAll('x-layout-text-frame')[0];
+    em.focusTextFrame(domP1);
     await sleep(200);
     const controller = em._focusedController;
     const ta = controller?._textarea;
@@ -129,7 +129,7 @@ try {
       const pe2After = docEl.engine.findEngineById('p2-para');
       out.crossPageTyping = pe2After.contentFrom === pe1.overflowContentFrom;
       out.crossPageTypingDetail = `f2.from=${pe2After.contentFrom} f1.tail=${pe1.overflowContentFrom}`;
-      out.storyLen = plainOf(docEl.engine.data.threads[0].content).length;
+      out.storyLen = plainOf(docEl.engine.data.stories[0].content).length;
       out.storyGrew = out.storyLen === story.length + 1;
     }
 
@@ -137,25 +137,25 @@ try {
     out.singleManager = docEl.querySelectorAll('x-layout-page')[0].editManager === em;
 
     // (d) park/unpark — story 보존 + 복원 후 커서 진입
-    const storyBefore = plainOf(docEl.engine.data.threads[0].content).length;
+    const storyBefore = plainOf(docEl.engine.data.stories[0].content).length;
     const ph = docEl.parkPage('p2');
     out.parked = !!ph && docEl.parkedPageIds.includes('p2');
-    out.storyAfterPark = plainOf(docEl.engine.data.threads[0].content).length;
+    out.storyAfterPark = plainOf(docEl.engine.data.stories[0].content).length;
     out.storyPreservedOnPark = out.storyAfterPark === storyBefore;
     const restored = docEl.unparkPage('p2');
     await sleep(300);
     out.unparked = !!restored && !docEl.parkedPageIds.includes('p2');
-    const domP2 = [...docEl.querySelectorAll('x-layout-paragraph')].find(p => p.id === 'p2-para');
+    const domP2 = [...docEl.querySelectorAll('x-layout-text-frame')].find(p => p.id === 'p2-para');
     out.paraRestored = !!domP2;
     if (domP2) {
-      em.focusParagraph(domP2);
+      em.focusTextFrame(domP2);
       await sleep(200);
-      out.focusAfterUnpark = em.focusedParagraph?.id === 'p2-para';
+      out.focusAfterUnpark = em.focusedTextFrame?.id === 'p2-para';
     }
 
     // (a) 레거시 래핑 — 엔진 normalize 단위 (DOM 무관 순수 함수 경로)
     out.roundTripPages = docEl.data.pages?.length ?? -1;
-    out.roundTripThreads = (docEl.data.threads ?? []).length;
+    out.roundTripThreads = (docEl.data.stories ?? []).length;
 
     // (g) 페이지 번호 — 미지정 시 문서 순서(1-based) 자동 부여 + 왕복 보존
     const nums = [...docEl.querySelectorAll('x-layout-page')].map(p => p.pageNumber);
@@ -242,7 +242,7 @@ try {
   });
 
   check('A. 문서에 2페이지 마운트', r.pageCount === 2, `pages=${r.pageCount}`);
-  check('A. threads가 문서 레벨에 존재', r.threadsAtDoc === 1, `threads=${r.threadsAtDoc}`);
+  check('A. stories가 문서 레벨에 존재', r.threadsAtDoc === 1, `stories=${r.threadsAtDoc}`);
   check('B. 페이지 경계 스레드 체인 (f2.from === f1.tail)', r.crossPageChain === true, r.crossPageDetail);
   check('C. textarea 진입', r.hasTextarea === true);
   check('C. 페이지 경계 타이핑 전파', r.crossPageTyping === true, r.crossPageTypingDetail);
@@ -253,7 +253,7 @@ try {
   check('D. unpark 복원', r.unparked === true && r.paraRestored === true);
   check('D. 복원 후 커서 진입', r.focusAfterUnpark === true);
   check('A. round-trip pages 유지', r.roundTripPages === 2, `pages=${r.roundTripPages}`);
-  check('A. round-trip threads 유지', r.roundTripThreads === 1, `threads=${r.roundTripThreads}`);
+  check('A. round-trip stories 유지', r.roundTripThreads === 1, `stories=${r.roundTripThreads}`);
   check('F. appendChildData 문서 기준값 보충', r.appendDefaults === true, r.appendDefaultsDetail);
   check('G. 페이지 번호 자동 부여 (1,2)', r.autoNumbered === true);
   check('G. 호스트 지정 번호 보존 (99)', r.hostNumberKept === true);

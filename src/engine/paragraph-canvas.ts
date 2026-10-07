@@ -1,5 +1,5 @@
 /**
- * ParagraphEngine canvas 드로잉 명령 빌더 — 모듈 함수.
+ * TextFrameEngine canvas 드로잉 명령 빌더 — 모듈 함수.
  *
  * TEXT_ENGINE.md §28.2 (구 CANVAS_RENDERING.md §3.2): DrawCommand는 굵기·색상을 내장하지
  * 않고 `runStyleRef`(live inlineStyles 참조)를 보유한다 — 폰트/색상은
@@ -8,14 +8,14 @@
  * 단위로 산출하고 px 변환은 하지 않는다 (엔진-우선: mm 단일 소스).
  *
  * 소비처:
- * - `paragraph-engine.ts` — `drawList` 게터 위임 + `export` 재-export
+ * - `text-frame-engine.ts` — `drawList` 게터 위임 + `export` 재-export
  *
  * @file src/engine/paragraph-canvas.ts
  */
 
 import { computeStripRange, firstNonEmpty } from "./paragraph-text-utils";
 import type { TextLineData } from "@/types";
-import type { ParagraphEngine } from "./paragraph-engine";
+import type { TextFrameEngine } from "./text-frame-engine";
 
 /**
  * 좌우 밀기 탭 문자 (`\t`) — 폭 0 마커. 드로잉에서 제외한다
@@ -35,7 +35,7 @@ export type DrawRunStyleRef = {
   /** 이 글자의 인라인 런 스타일 (live 참조 — 파트 inlineStyles 배열의 요소) */
   inlineStyle: import("@/types").TextInlineStyle | undefined;
   /** 문단 단위 폴백 소스 (paint 시점 해석용) */
-  paragraph: {
+  textFrame: {
     textStyle: import("@/types").TextStyle;
     inheritStyle: import("./types").InheritStyle | undefined;
   };
@@ -81,9 +81,9 @@ export type DrawCommand =
     };
 
 /**
- * buildParagraphDrawList 결과 — 문단 1개의 전체 드로잉 명령 목록.
+ * buildTextFrameDrawList 결과 — 문단 1개의 전체 드로잉 명령 목록.
  */
-export type ParagraphDrawList = {
+export type TextFrameDrawList = {
   /** 글자 명령 (공백·탭 제외 — 좌표만 소비하므로 드로잉 명령에서 생략) */
   chars: Extract<DrawCommand, { kind: 'char' }>[];
   /** 장식선 명령 (underline/breakline) */
@@ -91,7 +91,7 @@ export type ParagraphDrawList = {
   /**
    * 라인 단위 명령 경계 (⑧ 레버 2 — drawList diff 캐시의 재사용 인덱스).
    * 재래핑(라인 파문) 프레임의 라인 중 대다수(실측 99.2%)는 내용 불변 —
-   * 다음 buildParagraphDrawList 호출에서 라인 동등 판정(true)이면 이
+   * 다음 buildTextFrameDrawList 호출에서 라인 동등 판정(true)이면 이
    * 구간의 명령 객체를 그대로 재사용한다 (참조 공유 — 명령 객체의
    * 신규 할당 제거 = GC Scavenger 부하 절감).
    */
@@ -223,7 +223,7 @@ function lineEquals(
 /**
  * 문단 1개의 canvas 드로잉 명령 목록을 생성한다.
  *
- * `buildParagraphPrintPostData`와 동일 워크를 수행하되 (a) px 변환 없이 mm
+ * `buildTextFramePrintPostData`와 동일 워크를 수행하되 (a) px 변환 없이 mm
  * 유지, (b) 폰트/색상을 해석하지 않고 runStyleRef로 참조만 보유, (c) 공백·탭은
  * 명령에서 제외한다. 걸침 글자도 배치 좌표(charOffsets)를 그대로 소비한다 —
  * 걸친 글자의 charOffset은 파트 경계 밖 값(partWidth - 0.5×w₀ 또는 -swidth)이므로
@@ -233,18 +233,18 @@ function lineEquals(
  * 불변 라인의 명령 객체를 공유하여 재구성 대상을 변화 라인으로 한정한다(실측:
  * 재래핑 프레임의 라인 불변율 99.2% — 명령 객체 신규 할당의 대부분 제거).
  *
- * @param engine - 배치 완료된 ParagraphEngine (columnContents 조회에 소비)
+ * @param engine - 배치 완료된 TextFrameEngine (columnContents 조회에 소비)
  * @param previous - 이전 drawList (라인 재사용 소스 — 생략 시 전체 재구성)
  * @returns 드로잉 명령 목록
  * @throws 없음 — 배치 전(빈 columnContents)이면 빈 목록
  */
-export function buildParagraphDrawList(
-  engine: ParagraphEngine,
-  previous: ParagraphDrawList | null = null,
-): ParagraphDrawList {
-  const chars: ParagraphDrawList['chars'] = [];
-  const decos: ParagraphDrawList['decos'] = [];
-  const lineSpans: NonNullable<ParagraphDrawList['lineSpans']> = [];
+export function buildTextFrameDrawList(
+  engine: TextFrameEngine,
+  previous: TextFrameDrawList | null = null,
+): TextFrameDrawList {
+  const chars: TextFrameDrawList['chars'] = [];
+  const decos: TextFrameDrawList['decos'] = [];
+  const lineSpans: NonNullable<TextFrameDrawList['lineSpans']> = [];
   const columnContents = engine.columnContents;
   const columnWidths = engine.columnWidths;
   const gaps = engine.gaps;
@@ -360,7 +360,7 @@ export function buildParagraphDrawList(
             widthMm: swidth,
             fontSizeMm: inlineStyle?.fontSize ?? engine.effectiveTextStyle.fontSize!,
             lineMaxFontSizeMm: lineMaxFs,
-            runStyle: { inlineStyle, paragraph: paragraphStyleRef },
+            runStyle: { inlineStyle, textFrame: paragraphStyleRef },
             hangs: hangs?.[j],
           });
         }

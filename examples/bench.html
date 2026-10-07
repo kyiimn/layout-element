@@ -33,8 +33,8 @@
       const body = `서민금융진흥원이 이재명 정부 국정과제 중 하나인 사회연대경제 성장 지원을 위해 사회적기업 관련 대출 규모를 늘린다. 이와 함께 정부에서 강조하고 있는 포용금융 강화를 위해 비금융 대안정보를 활용한 평가모형 개발에도 나선다. 국회 정무위원회 소속 의원실에 따르면 서금원은 이 같은 내용을 담은 업무계획을 금융위원회에 제출했다. 올해 서금원은 사회적금융 활성화를 위해 사회적기업 대출 규모를 기존 60억원에서 150억원으로 확대한다. 대출사업 수행기관 등 민간사업수행기관 신규 발굴 및 선정도 추진한다. 서금원은 미소금융 기업이나 은행재단 등 사업수행기관을 통해 2018년부터 사회적기업이나 사회적협동조합에 자금을 대출하고 있다. 미소금융이란 담보나 신용이 없어 제도권 금융을 이용하기 어려운 취약계층을 대상으로 창업 및 운영자금 등을 지원하는 소액대출사업을 말한다. 서금원이 취급하는 미소금융 사회연대금융 대출의 경우 연 매출 5억원 이하의 사회적기업이나 협동조합이 대상이며 대출한도는 최대 1억원, 금리는 연 4.5% 이내다. 비금융 대안정보를 활용한 평가모형 개발에도 나선다. 비금융 서민 대안 신용평가모형을 개발해 서금원이 취급하는 상품의 대출심사에 활용한다는 계획이다. 평가모형에는 최저신용자나 플랫폼 노동자의 성실 상환 여부, 금융교육 이수 여부, 서금원 컨설팅 이용 여부 등을 반영한다. 또 비금융 대안정보를 활용한 상환능력 평가도 개선한다. 기존에는 통합 신용평가모형에 대안정보로 산출한 점수를 가점하는 방식이었으나 개선안에서는 보증이 거절된 소비자를 추가로 선별하는 데 대안정보를 활용한다. 이를 통해 저신용자 지원은 강화하고 고액자산가의 대출 한도는 축소해 도덕적 해이를 최소화하겠다는 설명이다. 청년과 자영업자를 위한 컨설팅도 확대한다. 청년도약계좌 이용자를 위한 청년금융 컨설팅 기능을 청년 모두를 위한 재무상담으로 확대 및 개편한다. 예를 들어 서금원 통합지원센터를 기반으로 한 재무상담과 위촉 컨설턴트를 통해 찾아가는 컨설팅을 제공할 예정이다. 자영업자의 경우 서금원 자영업 지원센터를 구축해 세무 노무 법무 자영업 진단 컨설팅 등 비대면 컨설팅을 지원할 수 있는 환경을 마련할 계획이다. 신용관리가 취약할 수 있는 계층을 대상으로 한 신용 부채관리 컨설팅도 검토하고 있다. 휴면예금 찾아주기 서비스도 강화한다. 금융소비자는 서금원에 출연된 휴면예금을 돌려받을 수 있는데 소액의 경우 간편결제 서비스의 페이머니로 전환해 지급하는 방안을 추진한다. 한편 서금원은 올해 정책서민금융 공급액을 지난해와 동일한 6조8100억원으로 책정했다. 지난해와 다르게 햇살론 일반보증 공급액 1조원을 줄이는 대신 특례보증 공급액을 1조원 늘린 것이 특징이다.`;
 
       // 문서: 391×545mm, 6단
-      // - 본문 문단 (absolute box, 3컬럼) — 텍스트 편집/스타일/정렬 벤치마크 대상
-      // - 이미지 박스 (absolute) — 오버랩 이동 벤치마크 대상
+      // - 본문 문단 (absolute frame, 3컬럼) — 텍스트 편집/스타일/정렬 벤치마크 대상
+      // - 이미지 프레임 (absolute) — 오버랩 이동 벤치마크 대상
       page.data = {
         id: "bench-page",
         width: 391,
@@ -49,15 +49,15 @@
         textStyle: { fontSize: 4 },
         children: [
           {
-            id: "bench-body-box",
-            type: "box",
+            id: "bench-body-frame",
+            type: "frame",
             position: "absolute",
             left: 10, top: 10,
             width: 371, height: 500,
             zIndex: 1,
             children: {
               id: "bench-body-para",
-              type: "paragraph",
+              type: "text-frame",
               content: body,
               column: 3,
               gap: 5,
@@ -66,8 +66,8 @@
             },
           },
           {
-            id: "bench-image-box",
-            type: "box",
+            id: "bench-image-frame",
+            type: "frame",
             position: "absolute",
             left: 250, top: 40,
             width: 120, height: 90,
@@ -77,8 +77,8 @@
               id: "bench-image",
               type: "image",
               url: "/examples/test/g10525mv.png",
-              overlapMode: "path",
-              overlapPadding: 2,
+              textWrapMode: "contour",
+              textWrapOffset: 2,
             },
           },
         ],
@@ -93,9 +93,9 @@
       // (DEFAULT_PARAGRAPH_RENDER_MODE='canvas')을 그대로 소비하며, canvas
       // 전환 실측은 시나리오 8f가 담당한다.
 
-      const paraBox = [...page.querySelectorAll("x-layout-box")].find(b => b.id === "bench-body-box");
-      const imageBox = [...page.querySelectorAll("x-layout-box")].find(b => b.id === "bench-image-box");
-      const para = () => paraBox.querySelector("x-layout-paragraph") || paraBox.contentElement;
+      const paraFrame = [...page.querySelectorAll("x-layout-frame")].find(b => b.id === "bench-body-frame");
+      const imageFrame = [...page.querySelectorAll("x-layout-frame")].find(b => b.id === "bench-image-frame");
+      const para = () => paraFrame.querySelector("x-layout-text-frame") || paraFrame.contentElement;
 
       // render-complete 이벤트 Promise — 작업 완료 감지. 타임아웃 시 null 반환.
       function waitRenderComplete(timeoutMs = 1000) {
@@ -112,7 +112,7 @@
         });
       }
 
-      // 문단 선택 후 포커스 — selection은 focusParagraph options로 전달
+      // 문단 선택 후 포커스 — selection은 focusTextFrame options로 전달
       async function focusPara(selStart, selEnd) {
         const p = para();
         if (!p.editableText) {
@@ -121,12 +121,12 @@
         }
         let ok;
         if (selStart !== undefined) {
-          ok = em.focusParagraph(p, { selection: SelectionRange.fromOffsets(selStart, selEnd) });
+          ok = em.focusTextFrame(p, { selection: SelectionRange.fromOffsets(selStart, selEnd) });
         } else {
-          ok = em.focusParagraph(p);
+          ok = em.focusTextFrame(p);
         }
         await new Promise(r => setTimeout(r, 100));
-        if (!ok) throw new Error("focusParagraph failed");
+        if (!ok) throw new Error("focusTextFrame failed");
         return p;
       }
 
@@ -172,19 +172,19 @@
           return inputTimes;
         },
 
-        // 2. 오버랩 항목(이미지 박스) 이동 — 렌더 완료까지 프레임 시간
+        // 2. 오버랩 항목(이미지 프레임) 이동 — 렌더 완료까지 프레임 시간
         async moveImage(iterations) {
           const times = [];
-          const origLeft = imageBox.left;
+          const origLeft = imageFrame.left;
           for (let i = 0; i < iterations; i++) {
             const endPromise = waitRenderComplete();
             const t0 = performance.now();
-            imageBox.left = origLeft + (i % 20) * 0.5;
+            imageFrame.left = origLeft + (i % 20) * 0.5;
             const tEnd = await endPromise;
             if (tEnd !== null) times.push(tEnd - t0);
             else times.push(performance.now() - t0); // 타임아웃 시에도 경과 시간 기록
           }
-          imageBox.left = origLeft;
+          imageFrame.left = origLeft;
           await new Promise(r => setTimeout(r, 200));
           return times;
         },
@@ -269,7 +269,7 @@
 
             // focus+selection 측정 (대기 없이 순수 동기 시간만)
             const tF0 = performance.now();
-            em.focusParagraph(para(), { selection: SelectionRange.fromOffsets(0, half) });
+            em.focusTextFrame(para(), { selection: SelectionRange.fromOffsets(0, half) });
             focusTimes.push(performance.now() - tF0);
 
             const tA0 = performance.now();
@@ -297,7 +297,7 @@
             cacheHit: [], full: [],
           };
           for (let i = 0; i < count; i++) {
-            em.focusParagraph(para(), { selection: SelectionRange.fromOffsets(0, half) });
+            em.focusTextFrame(para(), { selection: SelectionRange.fromOffsets(0, half) });
             await new Promise(r => setTimeout(r, 30));
 
             const t0 = performance.now();
@@ -332,8 +332,8 @@
           return t;
         },
 
-        getParaBox: () => paraBox,
-        getImageBox: () => imageBox,
+        getParaFrame: () => paraFrame,
+        getImageFrame: () => imageFrame,
         getEditManager: () => em,
 
         // ── 8. 대규모 문서 가상화 (300p + 마운트/언마운트) ──
@@ -348,25 +348,25 @@
             while (s.length < chars) s += this._unit;
             return s.slice(0, chars);
           },
-          // 8a. N페이지 문서 빌드 (data assign) — top-level absolute 박스 + 문단
+          // 8a. N페이지 문서 빌드 (data assign) — top-level absolute 프레임 + 문단
           async buildLargeDoc(pageCount = 300, charsPerPage = 600) {
             const PITCH = 300, PH = 280;
             const children = [];
             this.pageIds = [];
             this.paraIds = [];
             for (let i = 0; i < pageCount; i++) {
-              const boxId = `bigpage-${i}`;
+              const frameId = `bigpage-${i}`;
               const paraId = `bigpage-${i}-para`;
-              this.pageIds.push(boxId);
+              this.pageIds.push(frameId);
               this.paraIds.push(paraId);
               children.push({
-                type: "box",
-                id: boxId,
+                type: "frame",
+                id: frameId,
                 position: "absolute",
                 left: 10, top: i * PITCH,
                 width: 170, height: PH,
                 children: {
-                  type: "paragraph",
+                  type: "text-frame",
                   id: paraId,
                   content: this._text(charsPerPage),
                   paragraphStyle: {},
@@ -418,8 +418,8 @@
             let parked = 0;
             for (const id of this.pageIds) {
               if (keep.has(id)) continue;
-              const box = [...page.querySelectorAll("x-layout-box")].find(b => b.id === id);
-              const h = box ? box.offsetHeight : 0;
+              const frame = [...page.querySelectorAll("x-layout-frame")].find(b => b.id === id);
+              const h = frame ? frame.offsetHeight : 0;
               const ph = page.parkPage(id);
               if (ph) {
                 if (h > 0) ph.style.height = `${h}px`;
@@ -434,26 +434,26 @@
             const times = [];
             for (const id of ids) {
               const t0 = performance.now();
-              const box = page.unparkPage(id);
-              if (box) await box.render();
+              const frame = page.unparkPage(id);
+              if (frame) await frame.render();
               times.push(performance.now() - t0);
             }
             return times;
           },
           // 8e. 마운트 페이지 타이핑 (typeText와 동일 패턴 — 입력 동기 + 프레임 델타)
           async typeInPage(pageIdx, count) {
-            let box = [...page.querySelectorAll("x-layout-box")].find(b => b.id === this.pageIds[pageIdx]);
-            if (!box) {
+            let frame = [...page.querySelectorAll("x-layout-frame")].find(b => b.id === this.pageIds[pageIdx]);
+            if (!frame) {
               const restored = page.unparkPage(this.pageIds[pageIdx]);
               if (restored) await restored.render();
-              box = [...page.querySelectorAll("x-layout-box")].find(b => b.id === this.pageIds[pageIdx]);
+              frame = [...page.querySelectorAll("x-layout-frame")].find(b => b.id === this.pageIds[pageIdx]);
             }
-            const p = box.querySelector("x-layout-paragraph");
+            const p = frame.querySelector("x-layout-text-frame");
             if (!p.editableText) {
               p.editableText = true;
               await new Promise(r => setTimeout(r, 100));
             }
-            em.focusParagraph(p);
+            em.focusTextFrame(p);
             await new Promise(r => setTimeout(r, 100));
             const controller = em._focusedController;
             const ta = controller?._textarea;
@@ -492,17 +492,17 @@
             const t0 = performance.now();
             let canvases = 0;
             for (const pageIdx of [0, 1, 2]) {
-              const box = [...page.querySelectorAll("x-layout-box")].find(b => b.id === this.pageIds[pageIdx])
+              const frame = [...page.querySelectorAll("x-layout-frame")].find(b => b.id === this.pageIds[pageIdx])
                 ?? (() => { const r = page.unparkPage(this.pageIds[pageIdx]); return r; })();
-              if (!box) continue;
-              const p = box.querySelector("x-layout-paragraph");
+              if (!frame) continue;
+              const p = frame.querySelector("x-layout-text-frame");
               if (!p) continue;
               p.renderMode = "canvas";
             }
             await new Promise(r => setTimeout(r, 200));
-            canvases = page.querySelectorAll("x-layout-paragraph x-layout-canvas").length;
+            canvases = page.querySelectorAll("x-layout-text-frame x-layout-canvas").length;
             let spans = 0;
-            for (const p of page.querySelectorAll("x-layout-paragraph")) {
+            for (const p of page.querySelectorAll("x-layout-text-frame")) {
               for (const col of p.querySelectorAll("x-layout-column")) {
                 spans += col.shadowRoot.querySelectorAll("span[data-source-offset]").length;
               }
@@ -515,7 +515,7 @@
         // 엔진 벤치마크(scripts/benchmark-thread-edit.mjs)와 동일 지오메트리를
         // 브라우저 전체 파이프라인(엔진 relayout → canvas repaint)에서 측정한다.
         // - 50k 스토리, 12프레임 체인, 편집 위치 story 1/4 지점 (하류 75% 재배치)
-        // - FRAME_CAP = 4558: 6컬럼 × 350mm 박스, fontSize 4mm, lineGap 1.2,
+        // - FRAME_CAP = 4558: 6컬럼 × 350mm 프레임, fontSize 4mm, lineGap 1.2,
         //   KMIBMyoungjo 실측 프레임 용량. 지오메트리 변경 시 재실측 필요.
         // - 실경로 textarea 편집 파이프라인으로 타이핑한다 (§5.3 미러).
         thread: {
@@ -537,16 +537,16 @@
             const story = this._makeStory(storyChars);
             const frameCount = Math.max(2, Math.ceil(story.length / this.FRAME_CAP) + 1);
             const children = [];
-            this.frameIds = [];
+            this.textFrameIds = [];
             for (let i = 0; i < frameCount; i++) {
-              const boxId = `thread-box-${i}`;
+              const frameId = `thread-frame-${i}`;
               const paraId = `thread-para-${i}`;
-              this.frameIds.push(paraId);
+              this.textFrameIds.push(paraId);
               children.push({
-                type: "box", id: boxId, position: "absolute",
+                type: "frame", id: frameId, position: "absolute",
                 left: 10, top: i * 360, width: 237, height: 350, zIndex: 1,
                 children: {
-                  id: paraId, type: "paragraph",
+                  id: paraId, type: "text-frame",
                   content: i === 0 ? story : "",
                   column: 6, gap: 3, paragraphStyle: {}, textStyle: {},
                 },
@@ -557,7 +557,7 @@
               width: 257, height: 370, columns: 6, gap: 3,
               paragraphStyle: { lineGap: 1.2 },
               textStyle: { fontSize: 4, fontFamily: "Myoungjo" },
-              threads: [{ id: "t1", paragraphIds: this.frameIds }],
+              stories: [{ id: "t1", textFrameIds: this.textFrameIds }],
               pages: [{
                 id: "thread-page", width: 257, height: 370, columns: 6, gap: 3,
                 paragraphStyle: { lineGap: 1.2 },
@@ -569,19 +569,19 @@
 
             // 편집 프레임: contentFrom <= 1/4 지점인 마지막 프레임
             const engine = doc.engine;
-            const frames = this.frameIds
+            const textFrames = this.textFrameIds
               .map(id => engine.findEngineById(id))
               .filter(Boolean);
             const editOffset = Math.floor(story.length / 4);
             let editFrameIdx = 0;
-            for (let i = 0; i < frames.length; i++) {
-              if (frames[i].contentFrom <= editOffset) editFrameIdx = i;
+            for (let i = 0; i < textFrames.length; i++) {
+              if (textFrames[i].contentFrom <= editOffset) editFrameIdx = i;
             }
             this.editFrameIdx = editFrameIdx;
             this.editOffset = editOffset;
             return { frameCount, editFrameIdx, editOffset, story };
           },
-          frameIds: [],
+          textFrameIds: [],
           editFrameIdx: 0,
           editOffset: 0,
           /**
@@ -597,15 +597,15 @@
            * @throws {Error} 프레임 포커스 실패 시 전파
            */
           async typeInThread(count) {
-            const paraId = this.frameIds[this.editFrameIdx];
-            const para = [...doc.querySelectorAll("x-layout-paragraph")].find(p => p.id === paraId);
+            const paraId = this.textFrameIds[this.editFrameIdx];
+            const para = [...doc.querySelectorAll("x-layout-text-frame")].find(p => p.id === paraId);
             if (!para) throw new Error(`thread frame ${paraId} not found`);
             if (!para.editableText) {
               para.editableText = true;
               await new Promise(r => setTimeout(r, 100));
             }
-            if (this._cursorOffset === undefined || em._focusedController?._paragraph !== para) {
-              em.focusParagraph(para);
+            if (this._cursorOffset === undefined || em._focusedController?._textFrame !== para) {
+              em.focusTextFrame(para);
               await new Promise(r => setTimeout(r, 100));
             }
             const controller = em._focusedController;

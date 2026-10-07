@@ -18,8 +18,8 @@
    - [`useLayoutContext`](#uselayoutcontext)
 4. [컴포넌트](#컴포넌트)
    - [`<LayoutPage>`](#layoutdocument)
-   - [`<LayoutBox>`](#layoutbox)
-   - [`<LayoutParagraph>`](#layoutparagraph)
+   - [`<LayoutFrame>`](#layoutframe)
+   - [`<LayoutTextFrame>`](#layouttextFrame)
    - [`<LayoutImage>`](#layoutimage)
    - [`<LayoutGuideColumn>`](#layoutguidecolumn)
    - [`<LayoutTable>`](#layouttable)
@@ -41,7 +41,7 @@
 ```tsx
 import {
   LayoutProvider, useLayoutContext,
-  LayoutPage, LayoutBox, LayoutParagraph, LayoutImage,
+  LayoutPage, LayoutFrame, LayoutTextFrame, LayoutImage,
   useEditManager,
 } from 'layout-element/react';
 import { exampleData } from 'layout-element';
@@ -79,7 +79,7 @@ npm install layout-element
 // ESM (권장)
 import {
   LayoutProvider,
-  LayoutPage, LayoutBox, LayoutParagraph, LayoutImage, LayoutGuideColumn,
+  LayoutPage, LayoutFrame, LayoutTextFrame, LayoutImage, LayoutGuideColumn,
   useEditManager, useLayoutElement, useEditableText,
 } from 'layout-element/react';
 ```
@@ -87,7 +87,7 @@ import {
 ```tsx
 // 타입 (TypeScript 사용 시)
 import type {
-  LayoutPageProps, LayoutBoxProps, LayoutParagraphProps,
+  LayoutPageProps, LayoutFrameProps, LayoutTextFrameProps,
   LayoutImageProps, LayoutGuideColumnProps,
   UseEditManagerReturn, UseEditManagerOptions,
   LayoutContextValue, LayoutProviderProps,
@@ -255,7 +255,7 @@ const ref = useRef<LayoutPageElement>(null);
 ```tsx
 const ref = useRef<LayoutPageElement>(null);
 useEffect(() => {
-  console.log(ref.current?.items); // LayoutBoxElement[]
+  console.log(ref.current?.items); // LayoutFrameElement[]
 }, []);
 ```
 
@@ -266,7 +266,7 @@ useEffect(() => {
   data={data}
   onRenderError={(e) => {
     const detail = e.detail as { id: string; overflow: number };
-    console.warn(`Paragraph ${detail.id} overflow: ${detail.overflow}`);
+    console.warn(`TextFrame ${detail.id} overflow: ${detail.overflow}`);
   }}
 />
 ```
@@ -287,20 +287,20 @@ function Newspaper({ data }: { data: PageData }) {
 
 ---
 
-### `<LayoutBox>`
+### `<LayoutFrame>`
 
-위치 지정 가능한 컨테이너. `<x-layout-box>`를 감쌉니다.
+위치 지정 가능한 컨테이너. `<x-layout-frame>`를 감쌉니다.
 
 ```tsx
-import { LayoutBox } from 'layout-element/react';
-import type { LayoutBoxProps } from 'layout-element/react';
+import { LayoutFrame } from 'layout-element/react';
+import type { LayoutFrameProps } from 'layout-element/react';
 ```
 
-#### Props: `LayoutBoxProps`
+#### Props: `LayoutFrameProps`
 
 | Prop | 타입 | 단위 | 필수 | 설명 |
 |---|---|---|---|---|
-| `data` | `BoxData` | — | **필수** | 박스 데이터. |
+| `data` | `FrameData` | — | **필수** | 프레임 데이터. |
 | `left` | `number` | mm (static: 컬럼 인덱스) | 선택 | 좌측 위치. |
 | `top` | `number` | mm | 선택 | 상단 위치. |
 | `width` | `number` | mm (static: 컬럼 수) | 선택 | 너비. |
@@ -319,27 +319,27 @@ import type { LayoutBoxProps } from 'layout-element/react';
 | `paddingBottom` | `number` | mm | 선택 | 내부 하단 여백. |
 | `paddingLeft` | `number` | mm | 선택 | 내부 좌측 여백. |
 | `editableLayout` | `boolean` | — | 선택 | 레이아웃 편집 활성화. |
-| `role` | `BoxRole` | — | 선택 | 의미적 역할. |
+| `role` | `FrameRole` | — | 선택 | 의미적 역할. |
 | `groupMember` | `string[]` | — | 선택 | 그룹 멤버 ID. |
 | `priority` | `number` | — | 선택 | 우선순위. |
 | `children` | `ReactNode` | — | 선택 | 자식 요소들. |
 
-> **Note**: `lock` 프로퍼티는 React wrapper의 `LayoutBoxProps`에 **포함되어 있지
-> 않습니다**. 박스 잠금을 사용하려면 `data` 객체에 `lock: true`를 포함시키세요:
+> **Note**: `lock` 프로퍼티는 React wrapper의 `LayoutFrameProps`에 **포함되어 있지
+> 않습니다**. 프레임 잠금을 사용하려면 `data` 객체에 `lock: true`를 포함시키세요:
 > ```tsx
-> <LayoutBox data={{ type: 'box', left: 0, top: 0, width: 3, height: 10, lock: true }} />
+> <LayoutFrame data={{ type: 'frame', left: 0, top: 0, width: 3, height: 10, lock: true }} />
 > ```
 
 #### Ref
 
-`forwardRef<LayoutBoxElement, LayoutBoxProps>`
+`forwardRef<LayoutFrameElement, LayoutFrameProps>`
 
 #### 예제
 
 ```tsx
-<LayoutBox
+<LayoutFrame
   data={{
-    type: 'box',
+    type: 'frame',
     left: 0, top: 0, width: 3, height: 12,
     role: 'body',
     borderColor: 'black',
@@ -348,26 +348,26 @@ import type { LayoutBoxProps } from 'layout-element/react';
   paddingLeft={5}
   editableLayout
 >
-  <LayoutParagraph data={{ type: 'paragraph', content: '본문' }} />
-</LayoutBox>
+  <LayoutTextFrame data={{ type: 'text-frame', content: '본문' }} />
+</LayoutFrame>
 ```
 
 ---
 
-### `<LayoutParagraph>`
+### `<LayoutTextFrame>`
 
-다중 컬럼 텍스트 영역. `<x-layout-paragraph>`를 감쌉니다.
+다중 컬럼 텍스트 영역. `<x-layout-text-frame>`를 감쌉니다.
 
 ```tsx
-import { LayoutParagraph } from 'layout-element/react';
-import type { LayoutParagraphProps } from 'layout-element/react';
+import { LayoutTextFrame } from 'layout-element/react';
+import type { LayoutTextFrameProps } from 'layout-element/react';
 ```
 
-#### Props: `LayoutParagraphProps`
+#### Props: `LayoutTextFrameProps`
 
 | Prop | 타입 | 단위 | 필수 | 설명 |
 |---|---|---|---|---|
-| `data` | `ParagraphData` | — | **필수** | 단락 데이터. |
+| `data` | `TextFrameData` | — | **필수** | 단락 데이터. |
 | `editableText` | `boolean` | — | 선택 | 텍스트 편집 활성화. |
 | `aiProcessing` | `boolean` | — | 선택 | AI 처리 중 오버레이 토글. `true` 시 반투명 오버레이 + shimmer/spinner 애니메이션. `pointer-events: auto`로 마우스 이벤트 차단. `data`에 포함되지 않는 휘발성 속성. |
 | `onRenderError` | `(event: CustomEvent) => void` | — | 선택 | 오버플로우 등 render-error 핸들러. |
@@ -386,14 +386,14 @@ import type { LayoutParagraphProps } from 'layout-element/react';
 
 #### Ref
 
-`forwardRef<LayoutParagraphElement, LayoutParagraphProps>`
+`forwardRef<LayoutTextFrameElement, LayoutTextFrameProps>`
 
 #### 예제
 
 ```tsx
-<LayoutParagraph
+<LayoutTextFrame
   data={{
-    type: 'paragraph',
+    type: 'text-frame',
     content: '본문 텍스트...',
     column: 3, gap: 3,
   }}
@@ -424,8 +424,8 @@ import type { LayoutImageProps } from 'layout-element/react';
 | `dpi` | `number` | DPI | 선택 | 해상도. |
 | `url` | `string` | — | 선택 | 이미지 URL. |
 | `zIndex` | `number` | — | 선택 | z-index. |
-| `overlapPadding` | `number \| { top?, right?, bottom?, left? }` | mm | 선택 | 텍스트 회피 패딩. |
-| `overlapMode` | `OverlapMode` | — | 선택 | 오버랩 처리 모드 (`'path'` \| `'box'` \| `'none'`). 기본값 `'path'`. | |
+| `textWrapOffset` | `number \| { top?, right?, bottom?, left? }` | mm | 선택 | 텍스트 회피 패딩. |
+| `textWrapMode` | `TextWrapMode` | — | 선택 | 오버랩 처리 모드 (`'contour'` \| `'frame'` \| `'none'`). 기본값 `'contour'`. | |
 | `aiProcessing` | `boolean` | — | 선택 | AI 처리 중 오버레이 토글. `true` 시 반투명 오버레이 + shimmer/spinner 애니메이션. `pointer-events: auto`로 마우스 이벤트 차단. `data`에 포함되지 않는 휘발성 속성. |
 
 #### Ref
@@ -443,7 +443,7 @@ import type { LayoutImageProps } from 'layout-element/react';
     dpi: 300,
     url: '/photo.jpg',
   }}
-  overlapPadding={{ top: 2, right: 5, bottom: 2, left: 5 }}
+  textWrapOffset={{ top: 2, right: 5, bottom: 2, left: 5 }}
 />
 ```
 
@@ -584,9 +584,9 @@ import type {
 } from 'layout-element/react';
 
 const {
-  focusedParagraph, focusedController, cursorOffset, selection, currentStyle,
+  focusedTextFrame, focusedController, cursorOffset, selection, currentStyle,
   selectedLayouts, selectedLayoutIds,
-  focusParagraph, blurParagraph, selectLayout, clearLayoutSelection,
+  focusTextFrame, blurTextFrame, selectLayout, clearLayoutSelection,
 } = useEditManager({
   onTextChange: (e) => console.log('text changed', e),
   onLayoutSelectionChange: (e) => console.log('selected', e.selectedLayouts),
@@ -604,42 +604,42 @@ const {
 | `onSelectionEnd` | `(e: EditManagerEvent) => void` | 선택 종료 |
 | `onCursorMove` | `(e: EditManagerEvent) => void` | 커서 이동 |
 | `onLayoutSelectionChange` | `(e: EditManagerEvent) => void` | 레이아웃 선택 변경 |
-| `onLayoutMove` | `(e: EditManagerEvent) => void` | 박스 이동 |
+| `onLayoutMove` | `(e: EditManagerEvent) => void` | 프레임 이동 |
 
 #### 반환값: `UseEditManagerReturn`
 
 | 필드 | 타입 | 설명 |
 |---|---|---|
-| `focusedParagraph` | `LayoutParagraphElement \| null` | 포커스된 단락. |
+| `focusedTextFrame` | `LayoutTextFrameElement \| null` | 포커스된 단락. |
 | `focusedController` | `TextEditController \| null` | 포커스된 컨트롤러. |
 | `cursorOffset` | `number \| null` | 커서 소스 오프셋. |
 | `selection` | `SelectionRange \| null` | 선택 영역. |
 | `currentStyle` | `CurrentStyle \| null` | 커서 위치의 유효 스타일. |
-| `selectedLayouts` | `LayoutElement[]` | 선택된 박스들. |
-| `selectedLayoutIds` | `string[]` | 선택된 박스 ID들. |
-| `focusParagraph` | `(target, options?) => boolean` | 단락 포커스. |
-| `blurParagraph` | `(target?) => boolean` | 포커스 해제. |
+| `selectedLayouts` | `LayoutElement[]` | 선택된 프레임들. |
+| `selectedLayoutIds` | `string[]` | 선택된 프레임 ID들. |
+| `focusTextFrame` | `(target, options?) => boolean` | 단락 포커스. |
+| `blurTextFrame` | `(target?) => boolean` | 포커스 해제. |
 | `selectLayout` | `(target) => boolean` | 레이아웃 선택. |
-| `clearLayoutSelection` | `(preserveFocusedBox?: boolean) => void` | 레이아웃 선택 해제. `preserveFocusedBox=false`면 포커스 박스도 해제. |
+| `clearLayoutSelection` | `(preserveFocusedFrame?: boolean) => void` | 레이아웃 선택 해제. `preserveFocusedFrame=false`면 포커스 프레임도 해제. |
 | `applyInlineStyle` | `(style: Partial<TextInlineStyle>) => void` | 포커스된 단락의 선택 영역에 인라인 스타일 적용. 선택 영역이 없으면 무시. |
 | `toggleInlineStyle` | `(field, value) => void` | 포커스된 단락의 선택 영역에서 인라인 스타일 필드 토글. 전체가 이미 해당 값이면 제거. |
-| `applyTextStyle` | `(textPatch?, paragraphPatch?) => boolean` | 텍스트/문단 스타일 주입 단일 진입점. 편집 상태(선택/커서/selected)에 따라 주입 대상(런 또는 paragraph)을 판별한다. 상세는 `EDITING_TEXT.md` § 6A.5.1. |
+| `applyTextStyle` | `(textPatch?, paragraphPatch?) => boolean` | 텍스트/문단 스타일 주입 단일 진입점. 편집 상태(선택/커서/selected)에 따라 주입 대상(런 또는 textFrame)을 판별한다. 상세는 `EDITING_TEXT.md` § 6A.5.1. |
 
 #### 메서드 시그니처
 
 ```ts
-focusParagraph(
-  target: LayoutParagraphElement | string,
+focusTextFrame(
+  target: LayoutTextFrameElement | string,
   options?: { cursorOffset?: number; selection?: SelectionRange },
 ): boolean;
 
-blurParagraph(target?: LayoutParagraphElement | string): boolean;
+blurTextFrame(target?: LayoutTextFrameElement | string): boolean;
 
 selectLayout(
   target: LayoutElement | string | (LayoutElement | string)[]
 ): boolean;
 
-clearLayoutSelection(preserveFocusedBox?: boolean): void;
+clearLayoutSelection(preserveFocusedFrame?: boolean): void;
 
 applyInlineStyle(style: Partial<TextInlineStyle>): void;
 
@@ -665,7 +665,7 @@ applyTextStyle(
 
 ```tsx
 function EditorToolbar() {
-  const { focusedParagraph, currentStyle, focusParagraph, blurParagraph, applyInlineStyle, applyTextStyle } =
+  const { focusedTextFrame, currentStyle, focusTextFrame, blurTextFrame, applyInlineStyle, applyTextStyle } =
     useEditManager({
       // styleChange 페이로드로 즉시 툴바 상태 갱신 (별도 currentStyle 조회 불필요)
       onStyleChange: (e) => {
@@ -675,7 +675,7 @@ function EditorToolbar() {
       onTextChange: (e) => console.log('text changed'),
     });
 
-  if (!focusedParagraph || !currentStyle) return <p>단락을 클릭하세요</p>;
+  if (!focusedTextFrame || !currentStyle) return <p>단락을 클릭하세요</p>;
 
   return (
     <div>
@@ -685,25 +685,25 @@ function EditorToolbar() {
       <button onClick={() => applyInlineStyle({ fontWeight: 700, color: 'red' })}>
         Bold + Red
       </button>
-      {/* 커서/선택 상태에 따라 런 또는 paragraph에 적용 (폰트 변경 전체 캐스케이드) */}
+      {/* 커서/선택 상태에 따라 런 또는 textFrame에 적용 (폰트 변경 전체 캐스케이드) */}
       <button onClick={() => applyTextStyle({ fontFamily: 'Batang' })}>
         Font: Batang
       </button>
-      {/* 정렬 등 인라인 불가 필드 — 항상 paragraph */}
+      {/* 정렬 등 인라인 불가 필드 — 항상 textFrame */}
       <button onClick={() => applyTextStyle({}, { textAlign: 'center' })}>
         Center
       </button>
-      <button onClick={() => blurParagraph()}>Blur</button>
+      <button onClick={() => blurTextFrame()}>Blur</button>
     </div>
   );
 }
 
-function ParagraphList({ paragraphs }: { paragraphs: LayoutParagraphElement[] }) {
-  const { focusParagraph, selection } = useEditManager();
+function TextFrameList({ textFrames }: { textFrames: LayoutTextFrameElement[] }) {
+  const { focusTextFrame, selection } = useEditManager();
   return (
     <>
-      {paragraphs.map((p) => (
-        <button key={p.id} onClick={() => focusParagraph(p, { cursorOffset: 0 })}>
+      {textFrames.map((p) => (
+        <button key={p.id} onClick={() => focusTextFrame(p, { cursorOffset: 0 })}>
           {p.id}
         </button>
       ))}
@@ -767,16 +767,16 @@ const { ref, define } = useLayoutElement<MyElement>();
 import { forwardRef, useEffect } from 'react';
 import { useLayoutElement } from 'layout-element/react';
 
-class MyBoxElement extends HTMLElement { /* ... */ }
-customElements.define('my-box', MyBoxElement);
+class MyFrameElement extends HTMLElement { /* ... */ }
+customElements.define('my-frame', MyFrameElement);
 
-interface MyBoxProps { data: BoxData; }
+interface MyFrameProps { data: FrameData; }
 
-export const MyBox = forwardRef<MyBoxElement, MyBoxProps>(
-  function MyBox({ data }, ref) {
-    const { ref: innerRef, define } = useLayoutElement<MyBoxElement>();
+export const MyFrame = forwardRef<MyFrameElement, MyFrameProps>(
+  function MyFrame({ data }, ref) {
+    const { ref: innerRef, define } = useLayoutElement<MyFrameElement>();
     useEffect(() => {
-      define('my-box', MyBoxElement);
+      define('my-frame', MyFrameElement);
     }, [define]);
 
     useEffect(() => {
@@ -788,7 +788,7 @@ export const MyBox = forwardRef<MyBoxElement, MyBoxProps>(
       else if (ref) ref.current = innerRef.current;
     }, [ref, innerRef]);
 
-    return <my-box ref={innerRef} />;
+    return <my-frame ref={innerRef} />;
   },
 );
 ```
@@ -797,36 +797,36 @@ export const MyBox = forwardRef<MyBoxElement, MyBoxProps>(
 
 ### `useEditableText`
 
-`<x-layout-paragraph>` ref에 대해 `editableText` 상태를 토글하는 작은 헬퍼 훅.
+`<x-layout-text-frame>` ref에 대해 `editableText` 상태를 토글하는 작은 헬퍼 훅.
 `useEffect` 클린업에서 `false`로 자동 리셋.
 
 ```tsx
 import { useEditableText } from 'layout-element/react';
 import type { UseEditableTextOptions } from 'layout-element/react';
 
-const paragraphRef = useRef<LayoutParagraphElement>(null);
-useEditableText({ ref: paragraphRef, editableText: true });
+const textFrameRef = useRef<LayoutTextFrameElement>(null);
+useEditableText({ ref: textFrameRef, editableText: true });
 ```
 
 #### 옵션: `UseEditableTextOptions`
 
 | 필드 | 타입 | 필수 | 설명 |
 |---|---|---|---|
-| `ref` | `RefObject<LayoutParagraphElement \| null>` | **필수** | 단락 ref. |
+| `ref` | `RefObject<LayoutTextFrameElement \| null>` | **필수** | 단락 ref. |
 | `editableText` | `boolean` | **필수** | 편집 모드. |
 
 #### 예제
 
 ```tsx
-function EditableParagraph({ data }: { data: ParagraphData }) {
-  const ref = useRef<LayoutParagraphElement>(null);
+function EditableTextFrame({ data }: { data: TextFrameData }) {
+  const ref = useRef<LayoutTextFrameElement>(null);
   useEditableText({ ref, editableText: true });
 
-  return <LayoutParagraph ref={ref} data={data} />;
+  return <LayoutTextFrame ref={ref} data={data} />;
 }
 ```
 
-> 일반적으로 `useEditableText`보다 `EditManager.focusParagraph()`를 권장합니다.
+> 일반적으로 `useEditableText`보다 `EditManager.focusTextFrame()`를 권장합니다.
 > 매니저가 포커스, 선택, 이벤트, IME 등을 모두 통합 관리합니다.
 
 ### `useThreadSelection`
@@ -857,7 +857,7 @@ function ThreadSelectionToolbar({ manager }: { manager: EditManager | null }) {
 
 | 필드 | 타입 | 설명 |
 |---|---|---|
-| `threadSelection` | `ThreadSelectionState \| null` | `{ threadId, anchor, focus }` 파생 뷰. 선택 없음/비스레드면 `null`. |
+| `threadSelection` | `StorySelectionState \| null` | `{ threadId, anchor, focus }` 파생 뷰. 선택 없음/비스레드면 `null`. |
 | `setThreadSelection` | `(threadId, anchor, focus) => boolean` | 교차 선택 설정. 스레드 미발견이면 `false`. |
 | `clearThreadSelection` | `() => void` | 교차 선택 해제 (전 프레임 mask 제거 + 컨트롤러 selection 해제). |
 
@@ -872,18 +872,18 @@ function ThreadSelectionToolbar({ manager }: { manager: EditManager | null }) {
 
 ## 타입 재노출
 
-`layout-element/react`는 바닐라 API의 모든 타입을 다시 export합니다. 엔진 클래스(`PageEngine`, `BoxEngine`, `ParagraphEngine`, `ImageEngine`, `TableEngine`, `GridCalculatorEngine`, `FontLoaderEngineImpl`, `ColorRegistryEngineImpl`)도 `layout-element/react`에서 재노출되어 바닐라 진입점과 동일하게 import할 수 있습니다.
+`layout-element/react`는 바닐라 API의 모든 타입을 다시 export합니다. 엔진 클래스(`PageEngine`, `FrameEngine`, `TextFrameEngine`, `ImageEngine`, `TableEngine`, `GridCalculatorEngine`, `FontLoaderEngineImpl`, `ColorRegistryEngineImpl`)도 `layout-element/react`에서 재노출되어 바닐라 진입점과 동일하게 import할 수 있습니다.
 
 ```ts
 // Components
 export type {
-  LayoutPageElement, LayoutBoxElement, LayoutParagraphElement,
+  LayoutPageElement, LayoutFrameElement, LayoutTextFrameElement,
   LayoutImageElement, LayoutGuideColumnElement, LayoutColumnElement,
   LayoutCursorElement, LayoutSelectionElement,
 };
 
 // Core
-export type { GridCalculatorEngine, ParagraphEngine, Rect };
+export type { GridCalculatorEngine, TextFrameEngine, Rect };
 
 // Resource
 export type { ColorRegistry, FontLoader, ColorLoaderFn, FontLoaderFn };
@@ -898,9 +898,9 @@ export type {
 
 // Layout types
 export type {
-  PageData, BoxData, ParagraphData, TextData, ImageData, GuideColumnData,
-  TextInlineData, TextPartData, TextLineData, OverlapParts,
-  BoxPosition, BoxBorderStyle, BoxRole,
+  PageData, FrameData, TextFrameData, TextData, ImageData, GuideColumnData,
+  TextInlineData, TextPartData, TextLineData, TextWrapParts,
+  FramePosition, FrameBorderStyle, FrameRole,
 };
 
 // Style types
@@ -932,7 +932,7 @@ export {
 
 // Utils (`@/utils`를 `export *`로 재노출)
 export {
-  checkOverlap, computeOverlapSizeMm, mergeOverlapParts, genUUID,
+  checkTextWrap, computeTextWrapSizeMm, mergeTextWrapParts, genUUID,
   createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay,
 };
 ```
@@ -951,7 +951,7 @@ export {
 ```tsx
 import {
   LayoutProvider, useLayoutContext,
-  LayoutPage, LayoutBox, LayoutParagraph, LayoutImage,
+  LayoutPage, LayoutFrame, LayoutTextFrame, LayoutImage,
   useEditManager,
 } from 'layout-element/react';
 import { exampleData, type PageData } from 'layout-element';
@@ -985,18 +985,18 @@ function EditorShell() {
 
 function Toolbar({ onChange }: { onChange: (d: PageData) => void }) {
   const {
-    focusedParagraph, currentStyle, cursorOffset, selection,
+    focusedTextFrame, currentStyle, cursorOffset, selection,
     selectedLayouts,
-    focusParagraph, blurParagraph, selectLayout, clearLayoutSelection,
+    focusTextFrame, blurTextFrame, selectLayout, clearLayoutSelection,
   } = useEditManager({
     onTextChange: (e) => {
-      const paragraph = e.paragraph;
+      const textFrame = e.textFrame;
       onChange((prev) => ({
         ...prev,
-        children: prev.children?.map((box) =>
-          box.id === paragraph.parentElement?.id
-            ? { ...box, children: [(box.children?.[0] as any) ?? null].filter(Boolean) }
-            : box,
+        children: prev.children?.map((frame) =>
+          frame.id === textFrame.parentElement?.id
+            ? { ...frame, children: [(frame.children?.[0] as any) ?? null].filter(Boolean) }
+            : frame,
         ),
       }));
     },
@@ -1008,13 +1008,13 @@ function Toolbar({ onChange }: { onChange: (d: PageData) => void }) {
 
       <section>
         <h4>Focus</h4>
-        {focusedParagraph
+        {focusedTextFrame
           ? (
             <>
-              <p>Paragraph: {focusedParagraph.id}</p>
+              <p>TextFrame: {focusedTextFrame.id}</p>
               <p>Offset: {cursorOffset}</p>
               <p>Font: {currentStyle?.textStyle.fontFamily}</p>
-              <button onClick={() => blurParagraph()}>Blur</button>
+              <button onClick={() => blurTextFrame()}>Blur</button>
             </>
           )
           : <p>No focus</p>}
@@ -1041,7 +1041,7 @@ function Toolbar({ onChange }: { onChange: (d: PageData) => void }) {
 
 ```tsx
 import { useState, useEffect } from 'react';
-import { LayoutPage, LayoutBox, LayoutParagraph } from 'layout-element/react';
+import { LayoutPage, LayoutFrame, LayoutTextFrame } from 'layout-element/react';
 import type { PageData } from 'layout-element';
 
 function DynamicNewspaper() {
@@ -1105,31 +1105,31 @@ function ExternalDataView({ pageData }: { pageData: PageData }) {
 ```tsx
 import { useRef, useEffect } from 'react';
 import {
-  LayoutPage, LayoutBox, LayoutParagraph,
+  LayoutPage, LayoutFrame, LayoutTextFrame,
 } from 'layout-element/react';
 import type {
-  LayoutPageElement, LayoutBoxElement, LayoutParagraphElement,
+  LayoutPageElement, LayoutFrameElement, LayoutTextFrameElement,
 } from 'layout-element';
 
 function WithRefs() {
   const docRef = useRef<LayoutPageElement>(null);
-  const boxRef = useRef<LayoutBoxElement>(null);
-  const paragraphRef = useRef<LayoutParagraphElement>(null);
+  const frameRef = useRef<LayoutFrameElement>(null);
+  const textFrameRef = useRef<LayoutTextFrameElement>(null);
 
   useEffect(() => {
     console.log(docRef.current?.model?.columnCoords);
-    console.log(boxRef.current?.absWidth);
-    console.log(paragraphRef.current?.columnEl);
+    console.log(frameRef.current?.absWidth);
+    console.log(textFrameRef.current?.columnEl);
   }, []);
 
   return (
     <LayoutPage ref={docRef} data={exampleData}>
-      <LayoutBox ref={boxRef} data={{ type: 'box', left: 0, top: 0, width: 3, height: 12 }}>
-        <LayoutParagraph
-          ref={paragraphRef}
-          data={{ type: 'paragraph', content: 'Hello' }}
+      <LayoutFrame ref={frameRef} data={{ type: 'frame', left: 0, top: 0, width: 3, height: 12 }}>
+        <LayoutTextFrame
+          ref={textFrameRef}
+          data={{ type: 'text-frame', content: 'Hello' }}
         />
-      </LayoutBox>
+      </LayoutFrame>
     </LayoutPage>
   );
 }
@@ -1142,8 +1142,8 @@ function WithRefs() {
 | React API | Vanilla JS 대응 |
 |---|---|
 | `<LayoutPage>` | `<x-layout-page>` (LayoutPageElement) |
-| `<LayoutBox>` | `<x-layout-box>` (LayoutBoxElement) |
-| `<LayoutParagraph>` | `<x-layout-paragraph>` (LayoutParagraphElement) |
+| `<LayoutFrame>` | `<x-layout-frame>` (LayoutFrameElement) |
+| `<LayoutTextFrame>` | `<x-layout-text-frame>` (LayoutTextFrameElement) |
 | `<LayoutImage>` | `<x-layout-image>` (LayoutImageElement) |
 | `<LayoutGuideColumn>` | `<x-layout-guide-column>` (LayoutGuideColumnElement) |
 | `<Logo>` | (대응 없음 — React 전용 순수 SVG 컴포넌트) |

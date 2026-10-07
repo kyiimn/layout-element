@@ -1,12 +1,12 @@
 /**
  * 삽입할 요소의 타입.
- * - `'box'`: 빈 박스 컨테이너
- * - `'text'`: 텍스트 (내부적으로 paragraph로 변환됨)
- * - `'paragraph'`: 단락
+ * - `'frame'`: 빈 프레임 컨테이너
+ * - `'text'`: 텍스트 (내부적으로 textFrame로 변환됨)
+ * - `'text-frame'`: 단락
  * - `'image'`: 이미지
  * - `'table'`: 표
  */
-export type InsertType = 'box' | 'text' | 'paragraph' | 'image' | 'table';
+export type InsertType = 'frame' | 'text' | 'text-frame' | 'image' | 'table';
 
 /**
  * 삽입할 요소의 배치 모드.
@@ -29,7 +29,7 @@ export interface InsertMode {
   /** 테이블 생성 시 열 수 (type === 'table'일 때만 사용, 기본값 3) */
   tableCols?: number;
   /**
-   * 테이블 생성 시 각 셀을 paragraph box로 채울지 여부
+   * 테이블 생성 시 각 셀을 textFrame frame로 채울지 여부
    * (type === 'table'일 때만 사용, 기본값 true).
    * false면 빈 셀(children: [])로 생성.
    */
@@ -44,7 +44,7 @@ export interface InsertEventDetail {
   type: InsertType;
   /** 삽입된 요소의 배치 모드 */
   position: InsertPosition;
-  /** 삽입된 최상위 요소 (항상 box) */
+  /** 삽입된 최상위 요소 (항상 frame) */
   element: HTMLElement;
   /** 삽입된 요소의 부모 컨테이너 */
   container: HTMLElement;

@@ -7,12 +7,12 @@
  * 섀도우 DOM span → :host boxShadow)을 모두 측정해야 "보인다"가 증명된다.
  *
  * 시나리오 (examples/threading.html — 3 스레드 × 프레임 체인):
- * 1. 초기 로드 — 전 스레드 프레임 span 존재 + isThreadFrame + span 수 === 엔진 visibleChars 근사
+ * 1. 초기 로드 — 전 스레드 프레임 span 존재 + isThreadtextFrame + span 수 === 엔진 visibleChars 근사
  * 2. 타이핑 전파 — head 타이핑 → story 갱신 + 후속 프레임 DOM 헤드 변경 + seam 문자 일치 + 소스 렌더 유지
  * 3. 테두리 분기 — 중간 프레임 boxShadow 공백 / overset 유도 후 tail만 rgb(255,0,0)
  * 4. round-trip — ensureCommitted → page.data 직렬화 → 재주입 → 체인·span 동등
  *
- * 측정 유틸(plainOf/domTextOf/readBoxShadow)은 스크립트 상단 공용 함수로
+ * 측정 유틸(plainOf/domTextOf/readFrameShadow)은 스크립트 상단 공용 함수로
  * 모듈화한다 — 측정 코드 자체의 버그(속성명 혼동, 배열 인덱싱)가 seam 판정을
  * 오측한 실패 모드 3 종지 (P0-2 설계).
  *
@@ -109,21 +109,21 @@ const pageUtils = `
       );
     });
   };
-  const readBoxShadow = (paraEl) => {
+  const readFrameShadow = (paraEl) => {
     const host = paraEl.shadowRoot?.host ?? paraEl;
     return getComputedStyle(host).boxShadow;
   };
-  const frameOf = (page, id) => [...page.querySelectorAll('x-layout-paragraph')].find(p => p.id === id);
-  const threadFrameIds = (page) => {
+  const frameOf = (page, id) => [...page.querySelectorAll('x-layout-text-frame')].find(p => p.id === id);
+  const threadtextFrameIds = (page) => {
     const docEl = document.querySelector('x-layout-document');
     const engine = (docEl?.engine ?? page.engine);
-    return (engine.data.threads ?? []).flatMap(t => t.paragraphIds ?? []);
+    return (engine.data.stories ?? []).flatMap(t => t.textFrameIds ?? []);
   };
   // 이 검증기는 DOM span 트리(3계층: 엔진 게터 → 섀도우 span → :host)를 측정
   // 본체로 한다 — threading.html 문단이 기본 canvas 모드면 span이 없어 측정이
   // 공허 통과한다. 데모 문단 전체를 dom으로 고정하는 계약 헬퍼다.
   const applyDomMode = async (page) => {
-    for (const p of page.querySelectorAll('x-layout-paragraph')) {
+    for (const p of page.querySelectorAll('x-layout-text-frame')) {
       p.renderMode = 'dom';
       p.flushRender();
     }
@@ -142,16 +142,16 @@ const r = await page.evaluate(`
 
   // 데모가 완전히 렌더될 때까지 대기
   for (let i = 0; i < 100; i++) {
-    if (page.querySelectorAll('x-layout-paragraph').length >= 8) break;
+    if (page.querySelectorAll('x-layout-text-frame').length >= 8) break;
     await new Promise(r => setTimeout(r, 100));
   }
   await page.render();
   await applyDomMode(page);
 
   // ═══ 1. 초기 로드 ═══
-  const frameIds = threadFrameIds(page);
+  const textFrameIds = threadtextFrameIds(page);
   const initial = [];
-  for (const id of frameIds) {
+  for (const id of textFrameIds) {
     const pe = engine.findEngineById(id);
     const domPe = frameOf(page, id);
     const cols = domTextOf(domPe);
@@ -159,35 +159,35 @@ const r = await page.evaluate(`
     const colCount = cols.length;
     initial.push({
       id,
-      engineFrame: pe?.isThreadFrame ?? false,
+      engineFrame: pe?.isThreadtextFrame ?? false,
       engineVisible: pe?.visibleChars ?? -1,
       domChars: domCharCount,
       colCount,
       engineCols: pe?.columnContents?.length ?? -1,
     });
   }
-  out.frameIds = frameIds;
+  out.textFrameIds = textFrameIds;
   out.initial = initial;
-  out.initialEngineFrames = frameIds.map(id => engine.findEngineById(id)?.isThreadFrame ?? false);
+  out.initialEngineFrames = textFrameIds.map(id => engine.findEngineById(id)?.isThreadtextFrame ?? false);
 
   // ═══ 2. 타이핑 전파 — head 프레임 편집 ═══
   const em = page.editManager;
   em.textEditMode = true;
-  const headId = frameIds[0]; // thread-1 frame1
+  const headId = textFrameIds[0]; // thread-1 frame1
   const headDom = frameOf(page, headId);
-  em.addEditableParagraph(headId);
+  em.addEditableTextFrame(headId);
   headDom.editableText = true;
   await new Promise(r => setTimeout(r, 200));
-  em.focusParagraph(headDom);
+  em.focusTextFrame(headDom);
   await new Promise(r => setTimeout(r, 200));
   const controller = em._focusedController;
   const ta = controller?._textarea;
   out.hasTextarea = !!ta;
   if (ta) {
     const before = {
-      storyLen: plainOf(engine.data.threads[0].content).length,
-      f2Text: domTextOf(frameOf(page, frameIds[1])).flat().join('').slice(0, 12),
-      f2From: engine.findEngineById(frameIds[1]).contentFrom,
+      storyLen: plainOf(engine.data.stories[0].content).length,
+      f2Text: domTextOf(frameOf(page, textFrameIds[1])).flat().join('').slice(0, 12),
+      f2From: engine.findEngineById(textFrameIds[1]).contentFrom,
       headTail: engine.findEngineById(headId).overflowContentFrom,
     };
     // head story 끝에서 타이핑 (커서를 story 끝으로)
@@ -197,9 +197,9 @@ const r = await page.evaluate(`
     await waitFlush();
     await new Promise(r => setTimeout(r, 100));
     const headPe = engine.findEngineById(headId);
-    const f2Pe = engine.findEngineById(frameIds[1]);
-    const storyNow = plainOf(engine.data.threads[0].content);
-    const f2DomHead = domTextOf(frameOf(page, frameIds[1])).flat().join('').slice(0, 12);
+    const f2Pe = engine.findEngineById(textFrameIds[1]);
+    const storyNow = plainOf(engine.data.stories[0].content);
+    const f2DomHead = domTextOf(frameOf(page, textFrameIds[1])).flat().join('').slice(0, 12);
     out.typing = {
       before,
       storyGrew: storyNow.length === before.storyLen + '확장된문장'.length,
@@ -214,7 +214,7 @@ const r = await page.evaluate(`
   }
 
   // ═══ 3. 테두리 분기 — 중간 프레임 테두리 없음 / tail만 ═══
-  const thread1Ids = engine.data.threads[0].paragraphIds;
+  const thread1Ids = engine.data.stories[0].textFrameIds;
   const borders = [];
   for (const id of thread1Ids) {
     const domPe = frameOf(page, id);
@@ -224,7 +224,7 @@ const r = await page.evaluate(`
       isThreadTail: pe?.isThreadTail,
       overflow: pe?.overflow,
       visible: pe?.visibleChars,
-      redBorder: readBoxShadow(domPe).includes('rgb(255, 0, 0)'),
+      redBorder: readFrameShadow(domPe).includes('rgb(255, 0, 0)'),
     });
   }
   out.borders = borders;
@@ -232,9 +232,9 @@ const r = await page.evaluate(`
   // 경로는 공개 API(data setter)로 — engine.data 직접 주입은 page.layout()의
   // _layoutStructure가 DOM 캐시(_threads)로 되돌리므로 스레딩 story 갱신의
   // 정상 경로가 아니다 (data setter가 _threads 캐시를 갱신한다).
-  const longStory = plainOf(engine.data.threads[0].content).repeat(3);
+  const longStory = plainOf(engine.data.stories[0].content).repeat(3);
   const pageDataSnapshot = JSON.parse(JSON.stringify(engine.extractData));
-  pageDataSnapshot.threads = pageDataSnapshot.threads.map((t, i) =>
+  pageDataSnapshot.stories = pageDataSnapshot.stories.map((t, i) =>
     i === 0 ? { ...t, content: longStory } : t);
   const docTarget = document.querySelector('x-layout-document') ?? page;
   docTarget.data = pageDataSnapshot;
@@ -249,26 +249,26 @@ const r = await page.evaluate(`
       isThreadTail: pe?.isThreadTail,
       visible: pe?.visibleChars,
       overflow: pe?.overflow,
-      redBorder: readBoxShadow(domPe).includes('rgb(255, 0, 0)'),
+      redBorder: readFrameShadow(domPe).includes('rgb(255, 0, 0)'),
     });
   }
   out.bordersOverset = bordersOverset;
-  out.oversetStoryApplied = plainOf(engine.data.threads[0].content).length === longStory.length;
+  out.oversetStoryApplied = plainOf(engine.data.stories[0].content).length === longStory.length;
 
   // ═══ 5. 타이핑 스트레스 — flush 재진입 차단·큐 깊이 1 (P1-8) ═══
   // 연속 10키 타이핑으로 (a) flush가 큐를 통합해 깊이 1을 유지하는지
   // (b) flush 중 재진입이 차단되는지 (c) 체인 dirty가 소진되는지 실측한다.
   {
-    const frameIdsStress = threadFrameIds(page);
+    const frameIdsStress = threadtextFrameIds(page);
     const headId2 = frameIdsStress[0];
     const headDom2 = frameOf(page, headId2);
     const em2 = page.editManager;
-    if (!em2.focusedParagraph || em2.focusedParagraph !== headDom2) {
+    if (!em2.focusedTextFrame || em2.focusedTextFrame !== headDom2) {
       em2.textEditMode = true;
-      em2.addEditableParagraph(headId2);
+      em2.addEditableTextFrame(headId2);
       headDom2.editableText = true;
       await new Promise(r => setTimeout(r, 150));
-      em2.focusParagraph(headDom2);
+      em2.focusTextFrame(headDom2);
       await new Promise(r => setTimeout(r, 150));
     }
     const controller2 = em2._focusedController;
@@ -324,15 +324,15 @@ const r = await page.evaluate(`
       const f2Pe2 = engine.findEngineById(frameIdsStress[1]);
       out.stress = {
         queueEvents, // 통합으로 스킵된 예약 수 (낮을수록 좋음 — 0이면 각 키가 자기 큐를 가짐)
-        dirtyAfterFlush: threadFrameIds(page).map(id => engine.findEngineById(id)?.hasPendingChanges ?? false),
+        dirtyAfterFlush: threadtextFrameIds(page).map(id => engine.findEngineById(id)?.hasPendingChanges ?? false),
         headVisible: headPe2.visibleChars,
         f2From: f2Pe2?.contentFrom,
         seamOk: (() => {
-          const story2 = plainOf(engine.data.threads[0].content);
+          const story2 = plainOf(engine.data.stories[0].content);
           const f2Dom = domTextOf(frameOf(page, frameIdsStress[1])).flat().join('');
           return f2Dom.length > 0 && story2[f2Pe2.contentFrom] === f2Dom[0];
         })(),
-        storyLen: plainOf(engine.data.threads[0].content).length,
+        storyLen: plainOf(engine.data.stories[0].content).length,
         tailBefore,
         // E-2 어설션 데이터: flush 중 유도 파생 요청의 이월·소진 관측
         flushEnter,
@@ -346,23 +346,23 @@ const r = await page.evaluate(`
   // 조합 상태(optimistic span/underline)를 훼손하지 않는지, 커밋 후
   // 체인 전파가 정상인지 검증한다 (R9 — Chromium 이벤트 모방).
   {
-    const frameIdsIme = threadFrameIds(page);
+    const frameIdsIme = threadtextFrameIds(page);
     const headId3 = frameIdsIme[0];
     const headDom3 = frameOf(page, headId3);
     const em3 = page.editManager;
-    if (em3.focusedParagraph !== headDom3) {
+    if (em3.focusedTextFrame !== headDom3) {
       em3.textEditMode = true;
-      em3.addEditableParagraph(headId3);
+      em3.addEditableTextFrame(headId3);
       headDom3.editableText = true;
       await new Promise(r => setTimeout(r, 150));
-      em3.focusParagraph(headDom3);
+      em3.focusTextFrame(headDom3);
       await new Promise(r => setTimeout(r, 150));
     }
     const controller3 = em3._focusedController;
     const ta3 = controller3?._textarea;
     if (ta3) {
       const waitRaF = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-      const beforeStory = plainOf(engine.data.threads[0].content);
+      const beforeStory = plainOf(engine.data.stories[0].content);
       const caret = ta3.selectionStart ?? ta3.value.length;
 
       // 조합 시퀀스: '한' 조합 중 커밋
@@ -375,8 +375,8 @@ const r = await page.evaluate(`
       await waitRaF();
       const composingState = {
         isComposing: controller3._isComposing === true,
-        storyUnchangedDuringCompose: plainOf(engine.data.threads[0].content) === beforeStory
-          || plainOf(engine.data.threads[0].content).length >= beforeStory.length,
+        storyUnchangedDuringCompose: plainOf(engine.data.stories[0].content) === beforeStory
+          || plainOf(engine.data.stories[0].content).length >= beforeStory.length,
       };
       // 조합 확정: '한' → end
       ta3.value = ta3.value.slice(0, caret) + '한' + ta3.value.slice(caret + 1);
@@ -385,7 +385,7 @@ const r = await page.evaluate(`
       ta3.dispatchEvent(new InputEvent('input', { bubbles: true, data: '한', isComposing: false }));
       await waitRaF();
       await new Promise(r => setTimeout(r, 250));
-      const storyAfter = plainOf(engine.data.threads[0].content);
+      const storyAfter = plainOf(engine.data.stories[0].content);
       const f2After = engine.findEngineById(frameIdsIme[1]);
       const f2DomAfter = domTextOf(frameOf(page, frameIdsIme[1])).flat().join('');
       out.ime = {
@@ -404,13 +404,13 @@ const r = await page.evaluate(`
   // 화살표/Backspace/타이핑이 프레임 coverage를 넘어가면 소유 프레임으로
   // 포커스가 이관된다 — 경계점은 이동 방향이 소유를 결정한다.
   {
-    const ids = threadFrameIds(page);
+    const ids = threadtextFrameIds(page);
     const em7 = page.editManager;
     const f1Id7 = ids[0];
     const f2Id7 = ids[1];
     const frameOf7 = (id) => frameOf(page, id);
     for (const id of ids.slice(0, 3)) {
-      em7.addEditableParagraph(id);
+      em7.addEditableTextFrame(id);
       const el = frameOf7(id);
       if (el && !el.editableText) el.editableText = true;
     }
@@ -421,28 +421,28 @@ const r = await page.evaluate(`
     // 7a. ArrowRight@head 끝 → f2 이관
     {
       const tail = engine.findEngineById(f1Id7).overflowContentFrom;
-      em7.focusParagraph(frameOf7(f1Id7), { cursorOffset: tail });
+      em7.focusTextFrame(frameOf7(f1Id7), { cursorOffset: tail });
       await waitRaF7();
       const c = em7._focusedController;
       c?._textarea?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
       await new Promise(r => setTimeout(r, 250));
       out.nav.arrowRightAtTail = {
         tail,
-        focused: em7.focusedParagraph?.id,
+        focused: em7.focusedTextFrame?.id,
         offset: em7._focusedController?._cursorModel?.offset,
       };
     }
     // 7b. ArrowLeft@f2 시작 → head 이관 (경계점 방향 편입)
     {
       const from = engine.findEngineById(f2Id7).contentFrom;
-      em7.focusParagraph(frameOf7(f2Id7), { cursorOffset: from });
+      em7.focusTextFrame(frameOf7(f2Id7), { cursorOffset: from });
       await waitRaF7();
       const c = em7._focusedController;
       c?._textarea?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
       await new Promise(r => setTimeout(r, 250));
       out.nav.arrowLeftAtF2Start = {
         from,
-        focused: em7.focusedParagraph?.id,
+        focused: em7.focusedTextFrame?.id,
         offset: em7._focusedController?._cursorModel?.offset,
       };
     }
@@ -451,29 +451,29 @@ const r = await page.evaluate(`
     //     다음 프레임으로 이관되지 않았다 (atBoundaryStart만 방향 편입을 지원).
     {
       const tail = engine.findEngineById(f1Id7).overflowContentFrom;
-      em7.focusParagraph(frameOf7(f1Id7), { cursorOffset: tail });
+      em7.focusTextFrame(frameOf7(f1Id7), { cursorOffset: tail });
       await waitRaF7();
       const c = em7._focusedController;
       c?._textarea?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
       await new Promise(r => setTimeout(r, 250));
       out.nav.arrowDownAtHeadTail = {
         tail,
-        focused: em7.focusedParagraph?.id,
+        focused: em7.focusedTextFrame?.id,
         offset: em7._focusedController?._cursorModel?.offset,
       };
     }
     // 7f. ArrowDown@f2 tail → f3 이관 (연쇄 경계 동일 계약)
     {
-      const f2Id = ids[2] ?? engine.data.threads[0]?.paragraphIds?.[2];
+      const f2Id = ids[2] ?? engine.data.stories[0]?.textFrameIds?.[2];
       const tail = engine.findEngineById(f2Id7).overflowContentFrom;
-      em7.focusParagraph(frameOf7(f2Id7), { cursorOffset: tail });
+      em7.focusTextFrame(frameOf7(f2Id7), { cursorOffset: tail });
       await waitRaF7();
       const c = em7._focusedController;
       c?._textarea?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
       await new Promise(r => setTimeout(r, 250));
       out.nav.arrowDownAtF2Tail = {
         tail,
-        focused: em7.focusedParagraph?.id,
+        focused: em7.focusedTextFrame?.id,
         offset: em7._focusedController?._cursorModel?.offset,
       };
     }
@@ -481,14 +481,14 @@ const r = await page.evaluate(`
     //     마지막 라인 아래로 내려가면 경계를 넘는다)
     {
       const tail = engine.findEngineById(f1Id7).overflowContentFrom;
-      em7.focusParagraph(frameOf7(f1Id7), { cursorOffset: tail - 1 });
+      em7.focusTextFrame(frameOf7(f1Id7), { cursorOffset: tail - 1 });
       await waitRaF7();
       const c = em7._focusedController;
       c?._textarea?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
       await new Promise(r => setTimeout(r, 250));
       out.nav.arrowDownAtHeadLastLineMid = {
         from: tail - 1,
-        focused: em7.focusedParagraph?.id,
+        focused: em7.focusedTextFrame?.id,
         offset: em7._focusedController?._cursorModel?.offset,
       };
     }
@@ -496,23 +496,23 @@ const r = await page.evaluate(`
     {
       const plainOf7 = plainOf;
       const from = engine.findEngineById(f2Id7).contentFrom;
-      const before = plainOf7(engine.data.threads[0].content).length;
-      em7.focusParagraph(frameOf7(f2Id7), { cursorOffset: from });
+      const before = plainOf7(engine.data.stories[0].content).length;
+      em7.focusTextFrame(frameOf7(f2Id7), { cursorOffset: from });
       await waitRaF7();
       const c = em7._focusedController;
       c?._textarea?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
       await new Promise(r => setTimeout(r, 450));
       out.nav.backspaceAtF2Start = {
         storyBefore: before,
-        storyAfter: plainOf7(engine.data.threads[0].content).length,
-        focused: em7.focusedParagraph?.id,
+        storyAfter: plainOf7(engine.data.stories[0].content).length,
+        focused: em7.focusedTextFrame?.id,
       };
     }
     // 7d. 클릭 매핑 — f2 첫 span 클릭 → 절대 오프셋
     {
       const f2El = frameOf7(f2Id7);
       const firstSpan = f2El?.querySelector('x-layout-column')?.shadowRoot?.querySelector('span[data-source-offset="0"]');
-      const ctrl = [...em7._controllers].find(c => (c)._paragraph === f2El);
+      const ctrl = [...em7._controllers].find(c => (c)._textFrame === f2El);
       if (firstSpan && ctrl) {
         const r = firstSpan.getBoundingClientRect();
         const clickOffset = ctrl.getOffsetFromPoint(r.left + r.width / 2, r.top + r.height / 2);
@@ -537,22 +537,22 @@ const r = await page.evaluate(`
   page.editManager.reset();
   engine.ensureCommitted();
   const snapshot = JSON.parse(JSON.stringify(engine.extractData));
-  const beforeFrames = threadFrameIds(page).map(id => {
+  const beforeFrames = threadtextFrameIds(page).map(id => {
     const pe = engine.findEngineById(id);
     return { id, from: pe.contentFrom, visible: pe.visibleChars };
   });
   (document.querySelector('x-layout-document') ?? page).data = snapshot;
   await (document.querySelector('x-layout-document') ?? page).render();
   await new Promise(r => setTimeout(r, 100));
-  const afterFrames = threadFrameIds(page).map(id => {
+  const afterFrames = threadtextFrameIds(page).map(id => {
     const pe = engine.findEngineById(id);
     return { id, from: pe.contentFrom, visible: pe.visibleChars };
   });
-  const afterDomSpans = threadFrameIds(page).map(id => ({
+  const afterDomSpans = threadtextFrameIds(page).map(id => ({
     id, chars: domTextOf(frameOf(page, id)).flat().join('').length,
   }));
   out.roundTrip = {
-    threadsPreserved: ((document.querySelector('x-layout-document')?.engine ?? page.engine).data.threads ?? []).length === 3,
+    threadsPreserved: ((document.querySelector('x-layout-document')?.engine ?? page.engine).data.stories ?? []).length === 3,
     framesEqual: JSON.stringify(beforeFrames) === JSON.stringify(afterFrames),
     beforeFrames, afterFrames, afterDomSpans,
     allSpanned: afterDomSpans.every(f => f.chars > 0),
@@ -566,8 +566,8 @@ const r = await page.evaluate(`
 console.log('\n[1] 초기 로드 — 3계층 일치 (엔진 ↔ DOM span)');
 {
   const ok = r.initial.every(f => f.engineFrame && f.colCount === f.engineCols);
-  check('전 스레드 프레임 isThreadFrame + 컬럼 수 일치 (엔진↔DOM)', ok,
-    `frames=${r.initial.length}`);
+  check('전 스레드 프레임 isThreadtextFrame + 컬럼 수 일치 (엔진↔DOM)', ok,
+    `textFrames=${r.initial.length}`);
   // span 수 근사: DOM은 strip 규칙으로 엔진 visibleChars보다 작을 수 있다 (±편차)
   const approxOk = r.initial.every(f =>
     f.domChars <= f.engineVisible && f.domChars >= f.engineVisible - 200);
@@ -672,22 +672,22 @@ console.log('\n[7] 키보드 프레임 경계 이동 (story 절대 좌표계)');
 {
   const n = r.nav ?? {};
   check('ArrowRight@head 끝 → f2 포커스 이관 + 커서 유지',
-    n.arrowRightAtTail?.focused === r.frameIds?.[1]
+    n.arrowRightAtTail?.focused === r.textFrameIds?.[1]
     && n.arrowRightAtTail?.offset === (n.arrowRightAtTail?.tail ?? -1) + 1,
     JSON.stringify(n.arrowRightAtTail));
   check('ArrowLeft@f2 시작(경계점) → head 포커스 이관',
-    n.arrowLeftAtF2Start?.focused === r.frameIds?.[0],
+    n.arrowLeftAtF2Start?.focused === r.textFrameIds?.[0],
     JSON.stringify(n.arrowLeftAtF2Start));
   check('ArrowDown@head tail → f2 포커스 이관 + 커서 유지 (end 경계점 right 편입)',
-    n.arrowDownAtHeadTail?.focused === r.frameIds?.[1]
+    n.arrowDownAtHeadTail?.focused === r.textFrameIds?.[1]
     && n.arrowDownAtHeadTail?.offset === n.arrowDownAtHeadTail?.tail,
     JSON.stringify(n.arrowDownAtHeadTail));
   check('ArrowDown@f2 tail → f3 포커스 이관 (연쇄 경계 동일 계약)',
-    n.arrowDownAtF2Tail?.focused === r.frameIds?.[2]
+    n.arrowDownAtF2Tail?.focused === r.textFrameIds?.[2]
     && n.arrowDownAtF2Tail?.offset === n.arrowDownAtF2Tail?.tail,
     JSON.stringify(n.arrowDownAtF2Tail));
   check('ArrowDown@head 마지막 라인 끝-1 → f2 이관 (수직 이동 null 경로)',
-    n.arrowDownAtHeadLastLineMid?.focused === r.frameIds?.[1],
+    n.arrowDownAtHeadLastLineMid?.focused === r.textFrameIds?.[1],
     JSON.stringify(n.arrowDownAtHeadLastLineMid));
   check('Backspace@f2 시작 → head 마지막 visible 글자 삭제 (story 1자 감소)',
     n.backspaceAtF2Start?.storyAfter === (n.backspaceAtF2Start?.storyBefore ?? 0) - 1,
@@ -708,7 +708,7 @@ console.log('\n[8] f2 클릭(CDP) 진입 → 실제 타이핑 — 컨트롤러 �
   await page.waitForTimeout(2500);
   await page.evaluate(`(async () => { ${pageUtils} const page = document.querySelector('x-layout-page'); await applyDomMode(page); })()`);
   const rect = await page.evaluate(`(() => {
-    const f2 = [...document.querySelectorAll('x-layout-paragraph')].find(p => p.id === ${JSON.stringify(r.frameIds[1])});
+    const f2 = [...document.querySelectorAll('x-layout-text-frame')].find(p => p.id === ${JSON.stringify(r.textFrameIds[1])});
     const mid = f2?.querySelector('x-layout-column')?.shadowRoot?.querySelector('span[data-source-offset="10"]');
     return mid ? mid.getBoundingClientRect().toJSON() : null;
   })()`);
@@ -720,15 +720,15 @@ console.log('\n[8] f2 클릭(CDP) 진입 → 실제 타이핑 — 컨트롤러 �
     const click = await page.evaluate(`(() => {
       const page = document.querySelector('x-layout-page');
       const em = page.editManager;
-      return { focused: em.focusedParagraph?.id, cursor: em._focusedController?._cursorModel?.offset };
+      return { focused: em.focusedTextFrame?.id, cursor: em._focusedController?._cursorModel?.offset };
     })()`);
     check('f2 span 클릭 → f2 편집 포커스',
-      click.focused === r.frameIds[1],
+      click.focused === r.textFrameIds[1],
       JSON.stringify(click));
     check('클릭 커서가 절대 오프셋 (로컬이 아님)',
       click.cursor >= 1000,
       `cursor=${click.cursor} (로컬이면 ~10)`);
-    if (click.focused === r.frameIds[1]) {
+    if (click.focused === r.textFrameIds[1]) {
       await page.keyboard.type('타');
       await page.waitForTimeout(500);
       const typed = await page.evaluate(`(() => {
@@ -736,20 +736,20 @@ console.log('\n[8] f2 클릭(CDP) 진입 → 실제 타이핑 — 컨트롤러 �
         const engine = (document.querySelector('x-layout-document')?.engine ?? page.engine);
         const em = page.editManager;
         const plainOf = (c) => typeof c === 'string' ? c : (c ?? []).map(r => typeof r === 'string' ? r : r.content).join('');
-        const f2 = [...document.querySelectorAll('x-layout-paragraph')].find(p => p.id === ${JSON.stringify(r.frameIds[1])});
+        const f2 = [...document.querySelectorAll('x-layout-text-frame')].find(p => p.id === ${JSON.stringify(r.textFrameIds[1])});
         const domText = [...f2.querySelectorAll('x-layout-column')].map(col => {
           const lines = [...col.shadowRoot.children].filter(ch => ch.tagName === 'DIV');
           return lines.filter(l => l.style.display !== 'none').map(l =>
             [...l.querySelectorAll('span:not([data-temporary])')].map(s => s.textContent).join('')).join('');
         }).flat().join('');
         return {
-          focused: em.focusedParagraph?.id,
-          storyLen: plainOf(engine.data.threads[0].content).length,
+          focused: em.focusedTextFrame?.id,
+          storyLen: plainOf(engine.data.stories[0].content).length,
           domHasTyped: domText.includes('타'),
         };
       })()`);
       check('f2에서 실제 타이핑 → 화면에 글자 렌더 + 포커스 유지',
-        typed.focused === r.frameIds[1] && typed.domHasTyped === true,
+        typed.focused === r.textFrameIds[1] && typed.domHasTyped === true,
         JSON.stringify(typed));
     }
   }
@@ -765,7 +765,7 @@ console.log('\n[9] f2 연속 타이핑 — prefix 캐시 좌표계 (비-헤드 �
   await page.waitForTimeout(2500);
   await page.evaluate(`(async () => { ${pageUtils} const page = document.querySelector('x-layout-page'); await applyDomMode(page); })()`);
   const rect = await page.evaluate(`(() => {
-    const f2 = [...document.querySelectorAll('x-layout-paragraph')].find(p => p.id === ${JSON.stringify(r.frameIds[1])});
+    const f2 = [...document.querySelectorAll('x-layout-text-frame')].find(p => p.id === ${JSON.stringify(r.textFrameIds[1])});
     const mid = f2?.querySelector('x-layout-column')?.shadowRoot?.querySelector('span[data-source-offset="10"]');
     return mid ? mid.getBoundingClientRect().toJSON() : null;
   })()`);
@@ -782,7 +782,7 @@ console.log('\n[9] f2 연속 타이핑 — prefix 캐시 좌표계 (비-헤드 �
     await page.waitForTimeout(500);
     const en = await page.evaluate(`(() => {
       const page = document.querySelector('x-layout-page');
-      const f2 = [...document.querySelectorAll('x-layout-paragraph')].find(p => p.id === ${JSON.stringify(r.frameIds[1])});
+      const f2 = [...document.querySelectorAll('x-layout-text-frame')].find(p => p.id === ${JSON.stringify(r.textFrameIds[1])});
       const domText = [...f2.querySelectorAll('x-layout-column')].map(col => {
         const lines = [...col.shadowRoot.children].filter(c => c.tagName === 'DIV');
         return lines.filter(l => l.style.display !== 'none').map(l =>
@@ -832,7 +832,7 @@ console.log('\n[9] f2 연속 타이핑 — prefix 캐시 좌표계 (비-헤드 �
     await typeComposition(['입', '입력'], '입력');
     const ko = await page.evaluate(`(() => {
       const page = document.querySelector('x-layout-page');
-      const f2 = [...document.querySelectorAll('x-layout-paragraph')].find(p => p.id === ${JSON.stringify(r.frameIds[1])});
+      const f2 = [...document.querySelectorAll('x-layout-text-frame')].find(p => p.id === ${JSON.stringify(r.textFrameIds[1])});
       const domText = [...f2.querySelectorAll('x-layout-column')].map(col => {
         const lines = [...col.shadowRoot.children].filter(c => c.tagName === 'DIV');
         return lines.filter(l => l.style.display !== 'none').map(l =>
@@ -846,7 +846,7 @@ console.log('\n[9] f2 연속 타이핑 — prefix 캐시 좌표계 (비-헤드 �
 }
 
 // ═══ [10] 역방향 편집 — 후속 프레임 편집 후 상류 재편집 시 하류 편집 보존 ═══
-// ThreadEngine 범위-증명 스킵이 상류 프레임을 스킵해 구 story 참조를 남기면,
+// StoryEngine 범위-증명 스킵이 상류 프레임을 스킵해 구 story 참조를 남기면,
 // 그 프레임이 클릭 편집 소스가 될 때 writeback이 구 story로 thread.content를
 // 덮어써 하류 프레임의 편집이 롤백되었다 (사용자 보고: 1→2→3 편집 후 2페이지
 // 재편집 → 3페이지 편집 소실). 신선화 가드가 _requestFocus 단일 관문으로
@@ -863,20 +863,20 @@ console.log('\n[10] 역방향 편집 — 상류 재편집 후 하류 편집 보�
     const engine = docEl.engine ?? page.engine;
     const em = page.editManager;
     em.textEditMode = true;
-    const ids = threadFrameIds(page);
-    const storyOf = () => plainOf(engine.data.threads[0].content);
+    const ids = threadtextFrameIds(page);
+    const storyOf = () => plainOf(engine.data.stories[0].content);
     const waitSettle = () => new Promise(r2 => setTimeout(r2, 700));
     // 각 프레임의 coverage 내부 위치(contentFrom+3)에 CDP 없이 컨트롤러
     // focus(= textarea focus → _requestFocus, 실제 클릭과 동일 진입)로 타이핑한다.
-    const typeIn = async (frameId, marker) => {
-      const el = frameOf(page, frameId);
-      if (!el.editableText) { em.addEditableParagraph(frameId); el.editableText = true; }
+    const typeIn = async (textFrameId, marker) => {
+      const el = frameOf(page, textFrameId);
+      if (!el.editableText) { em.addEditableTextFrame(textFrameId); el.editableText = true; }
       await new Promise(r2 => setTimeout(r2, 150));
-      const ctl = [...em._controllers].find(c2 => c2._paragraph === el);
+      const ctl = [...em._controllers].find(c2 => c2._textFrame === el);
       if (!ctl) return false;
       ctl.focus();
       await new Promise(r2 => setTimeout(r2, 150));
-      const pe = engine.findEngineById(frameId);
+      const pe = engine.findEngineById(textFrameId);
       ctl.setCursor({ textOffset: pe.contentFrom + 3 });
       document.execCommand('insertText', false, marker);
       await waitSettle();
@@ -897,7 +897,7 @@ console.log('\n[10] 역방향 편집 — 상류 재편집 후 하류 편집 보�
     // 폴백 없이 배치되어야 한다 (사용자 보고: 커서 +1 불일치).
     await typeIn(ids[1], 'P');
     const f1Pe2 = engine.findEngineById(ids[1]);
-    const f1Ctl2 = [...em._controllers].find(c2 => c2._paragraph === frameOf(page, ids[1]));
+    const f1Ctl2 = [...em._controllers].find(c2 => c2._textFrame === frameOf(page, ids[1]));
     const enterBase = f1Pe2.contentFrom + 3;
     f1Ctl2.setCursor({ textOffset: enterBase });
     await new Promise(r2 => setTimeout(r2, 150));
@@ -921,7 +921,7 @@ console.log('\n[10] 역방향 편집 — 상류 재편집 후 하류 편집 보�
     };
     return {
       typed: [typed1, typed2, typed3, typed4].every(v => v === true),
-      frameIds: ids,
+      textFrameIds: ids,
       forward: {
         q: storyForward.includes('Q'), w: storyForward.includes('W'), e: storyForward.includes('E'),
       },
@@ -963,11 +963,11 @@ console.log('\n[11] 엔터 후 개행 뒤 텍스트 클릭 매핑 — 0높이 �
     await (async () => { ${pageUtils} const page = document.querySelector('x-layout-page'); await applyDomMode(page); })();
     const em = document.querySelector('x-layout-page').editManager;
     em.textEditMode = true;
-    const para = [...document.querySelectorAll('x-layout-paragraph')].find(p => p.id === 'thread2-frame2');
+    const para = [...document.querySelectorAll('x-layout-text-frame')].find(p => p.id === 'thread2-frame2');
     const engine = document.querySelector('x-layout-document').engine;
     const pe0 = engine.findEngineById('thread2-frame2');
     const out = { contentFromBefore: pe0.contentFrom };
-    em.focusParagraph(para);
+    em.focusTextFrame(para);
     await new Promise(r2 => setTimeout(r2, 300));
     const ctl = em._focusedController;
     // 라인 0 중간(로컬 2, 공백 앞)으로 커서 → CDP 없이 Enter 삽입 (keydown 경로)
@@ -976,7 +976,7 @@ console.log('\n[11] 엔터 후 개행 뒤 텍스트 클릭 매핑 — 0높이 �
     ctl._textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     await new Promise(r2 => setTimeout(r2, 900));
     const pe = engine.findEngineById('thread2-frame2');
-    const paraEl = [...document.querySelectorAll('x-layout-paragraph')].find(p2 => p2.id === 'thread2-frame2');
+    const paraEl = [...document.querySelectorAll('x-layout-text-frame')].find(p2 => p2.id === 'thread2-frame2');
     const col = paraEl.querySelector('x-layout-column');
     const lineEls = [...col.shadowRoot.children].filter(c2 => c2.tagName === 'DIV');
     const visibleLineEls = lineEls.filter(l2 => l2.style.display !== 'none');
@@ -1033,11 +1033,11 @@ console.log('\n[13] 엔터 후 커서 +1 불일치 — 절대 위치 기준 (라
     await (async () => { ${pageUtils} const page = document.querySelector('x-layout-page'); await applyDomMode(page); })();
     const em = document.querySelector('x-layout-page').editManager;
     em.textEditMode = true;
-    const para = [...document.querySelectorAll('x-layout-paragraph')].find(p => p.id === 'thread2-frame2');
+    const para = [...document.querySelectorAll('x-layout-text-frame')].find(p => p.id === 'thread2-frame2');
     const engine = document.querySelector('x-layout-document').engine;
     const pe0 = engine.findEngineById('thread2-frame2');
     const out = { contentFrom: pe0.contentFrom };
-    em.focusParagraph(para);
+    em.focusTextFrame(para);
     await new Promise(r2 => setTimeout(r2, 300));
     const ctl = em._focusedController;
     const insertAt = pe0.contentFrom + 2;
@@ -1050,7 +1050,7 @@ console.log('\n[13] 엔터 후 커서 +1 불일치 — 절대 위치 기준 (라
     const C = pe.contentFrom;
     // story 절대 insertAt 위치의 직후 문자 = 개행 뒤 라인1 첫 글자.
     // 렌더 span은 로컬 key를 가지므로 절대 오프셋 = key + C로 복원한다.
-    const paraEl = [...document.querySelectorAll('x-layout-paragraph')].find(p2 => p2.id === 'thread2-frame2');
+    const paraEl = [...document.querySelectorAll('x-layout-text-frame')].find(p2 => p2.id === 'thread2-frame2');
     const col = paraEl.querySelector('x-layout-column');
     const lineEls = [...col.shadowRoot.children].filter(c2 => c2.tagName === 'DIV' && c2.style.display !== 'none');
     const line1 = lineEls[1];
@@ -1128,7 +1128,7 @@ console.log('\n[13] 엔터 후 커서 +1 불일치 — 절대 위치 기준 (라
 
 console.log('\n[4] round-trip — 직렬화 → 재주입 체인 동등');
 {
-  check('threads 3개 보존', r.roundTrip.threadsPreserved);
+  check('stories 3개 보존', r.roundTrip.threadsPreserved);
   check('프레임 체인 동등 (contentFrom·visibleChars)', r.roundTrip.framesEqual,
     JSON.stringify(r.roundTrip.afterFrames.slice(0, 3)));
   const withContent = r.roundTrip.afterDomSpans.filter(f => {

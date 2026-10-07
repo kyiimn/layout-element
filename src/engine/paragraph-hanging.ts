@@ -1,13 +1,13 @@
 /**
- * ParagraphEngine 걸침(hanging punctuation) 패스 — 모듈 함수.
+ * TextFrameEngine 걸침(hanging punctuation) 패스 — 모듈 함수.
  *
- * `paragraph-engine.ts`의 `_applyHangingPunctuation` 패스와 그 전용 헬퍼를
+ * `text-frame-engine.ts`의 `_applyHangingPunctuation` 패스와 그 전용 헬퍼를
  * 본문 그대로 이동한 파일이다. 클래스 상태(`this._*`)는 `HangPassContext`
  * 인자로 주입하며, 판정 수식·엣지 게이트·`hangs` 마킹 시맨틱은 계획서
  * 계약대로 1바이트도 변경하지 않는다.
  *
  * 소비처:
- * - `paragraph-engine.ts` — private 메서드 위임 (호출부 시그니처 불변)
+ * - `text-frame-engine.ts` — private 메서드 위임 (호출부 시그니처 불변)
  *   - `_applyHangingPunctuation()` → `applyHangingPass(ctx)`
  *   - `_hangingConfig()` → `hangingConfig(hangingPunctuation)`
  *   - `_computeHangExtents()` → `computeHangExtents(ctx)`
@@ -46,7 +46,7 @@ export interface HangExtent {
 }
 
 /**
- * 걸침 패스 컨텍스트 — ParagraphEngine 상태의 파라미터 주입.
+ * 걸침 패스 컨텍스트 — TextFrameEngine 상태의 파라미터 주입.
  *
  * `applyHangingPass`/`computeHangExtents`가 `this._*` 접근 대신 소비하는
  * 최소 필드 집합이다 (본문의 실제 사용을 전수 확인해 확정).

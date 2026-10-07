@@ -2,18 +2,18 @@ import { GridCalculatorEngine, TableCellEngine } from "@/engine";
 import { ColorRegistry } from "@/resource";
 import {
   TableCellData,
-  BoxData,
-  BoxBorderStyle,
+  FrameData,
+  FrameBorderStyle,
   BorderFace,
   InheritStyle,
 } from "@/types";
 import { Z_INDEX_TABLE_DIAGONAL, Z_INDEX_TYPE_LABEL } from "@/constants";
 import { genUUID } from "@/utils";
 import { EditManager } from "@/edit/edit-manager";
-import { LayoutBoxElement } from "./box.element";
+import { LayoutFrameElement } from "./frame.element";
 import { LayoutPageElement } from "./page.element";
 import { LayoutImageElement } from "./image.element";
-import { LayoutParagraphElement } from "./paragraph.element";
+import { LayoutTextFrameElement } from "./text-frame.element";
 import { LayoutTableElement } from "./table.element";
 import { LayoutTableRowElement } from "./tr.element";
 
@@ -25,7 +25,7 @@ const DEFAULT_BORDER_FACE: BorderFace = { width: 0, color: 'black', style: 'soli
  * 테이블 셀 요소. `<x-layout-td>` 커스텀 엘리먼트.
  *
  * table이 부여하는 메트릭(x, y, width, height)으로 위치하고,
- * 자체 GridCalculator(columns=1)를 보유하여 cell 내부를 box 배치 컨텍스트로 동작시킨다.
+ * 자체 GridCalculator(columns=1)를 보유하여 cell 내부를 frame 배치 컨텍스트로 동작시킨다.
  * 셀 자체는 테두리를 보유하지 않고, 부모 테이블의 보더 면 저장소에 대한
  * getter/setter 프록시 역할만 한다. 대각선은 TD shadow root에 렌더링한다.
  */
@@ -83,7 +83,7 @@ export class LayoutTableCellElement extends HTMLElement {
   get locked(): boolean {
     let el: Element | null = this.parentElement;
     while (el) {
-      if (el instanceof LayoutBoxElement && el.lock) return true;
+      if (el instanceof LayoutFrameElement && el.lock) return true;
       el = el.parentElement;
     }
     return false;
@@ -156,7 +156,7 @@ export class LayoutTableCellElement extends HTMLElement {
       (this as unknown as { _rebuildingChildren?: boolean })._rebuildingChildren = true;
       try {
       const existingChildren = this.items;
-      const existingById = new Map<string, LayoutBoxElement>();
+      const existingById = new Map<string, LayoutFrameElement>();
       for (const child of existingChildren) {
         if (child.id) existingById.set(child.id, child);
       }
@@ -170,7 +170,7 @@ export class LayoutTableCellElement extends HTMLElement {
         if (childId && existingById.has(childId)) {
           const existingEl = existingById.get(childId)!;
           usedIds.add(childId);
-          // 셀 내 박스의 layout+render 캐스케이드를 억제 — 테이블 전체 복원 시
+          // 셀 내 프레임의 layout+render 캐스케이드를 억제 — 테이블 전체 복원 시
           // O(셀 × 콘텐츠) 중복 렌더를 차단한다 (부모 table/tr이 이미 rebuilding 중).
           (existingEl as unknown as { _rebuildingChildren?: boolean })._rebuildingChildren = true;
           try {
@@ -303,10 +303,10 @@ export class LayoutTableCellElement extends HTMLElement {
     this._writeFace('top', { ...this._readFace('top'), color: value });
   }
 
-  get borderTopStyle(): BoxBorderStyle | undefined {
+  get borderTopStyle(): FrameBorderStyle | undefined {
     return this._queryFace('top')?.style;
   }
-  set borderTopStyle(value: BoxBorderStyle | undefined) {
+  set borderTopStyle(value: FrameBorderStyle | undefined) {
     this._writeFace('top', { ...this._readFace('top'), style: value ?? 'solid' });
   }
 
@@ -325,10 +325,10 @@ export class LayoutTableCellElement extends HTMLElement {
     this._writeFace('right', { ...this._readFace('right'), color: value });
   }
 
-  get borderRightStyle(): BoxBorderStyle | undefined {
+  get borderRightStyle(): FrameBorderStyle | undefined {
     return this._queryFace('right')?.style;
   }
-  set borderRightStyle(value: BoxBorderStyle | undefined) {
+  set borderRightStyle(value: FrameBorderStyle | undefined) {
     this._writeFace('right', { ...this._readFace('right'), style: value ?? 'solid' });
   }
 
@@ -347,10 +347,10 @@ export class LayoutTableCellElement extends HTMLElement {
     this._writeFace('bottom', { ...this._readFace('bottom'), color: value });
   }
 
-  get borderBottomStyle(): BoxBorderStyle | undefined {
+  get borderBottomStyle(): FrameBorderStyle | undefined {
     return this._queryFace('bottom')?.style;
   }
-  set borderBottomStyle(value: BoxBorderStyle | undefined) {
+  set borderBottomStyle(value: FrameBorderStyle | undefined) {
     this._writeFace('bottom', { ...this._readFace('bottom'), style: value ?? 'solid' });
   }
 
@@ -369,10 +369,10 @@ export class LayoutTableCellElement extends HTMLElement {
     this._writeFace('left', { ...this._readFace('left'), color: value });
   }
 
-  get borderLeftStyle(): BoxBorderStyle | undefined {
+  get borderLeftStyle(): FrameBorderStyle | undefined {
     return this._queryFace('left')?.style;
   }
-  set borderLeftStyle(value: BoxBorderStyle | undefined) {
+  set borderLeftStyle(value: FrameBorderStyle | undefined) {
     this._writeFace('left', { ...this._readFace('left'), style: value ?? 'solid' });
   }
 
@@ -441,8 +441,8 @@ export class LayoutTableCellElement extends HTMLElement {
     this._renderDiagonals();
     this._renderPlaceholderBorder();
     this._propagateInheritStyle();
-    for (const box of this.items) {
-      box.layout();
+    for (const frame of this.items) {
+      frame.layout();
     }
     this._updateLabelText();
   }
@@ -476,7 +476,7 @@ export class LayoutTableCellElement extends HTMLElement {
 
     this._model ??= GridCalculatorEngine.create({
       width: 0, height: 0, columns: 1, gap: 0,
-      paragraphStyle: {}, textStyle: {}, isBox: true,
+      paragraphStyle: {}, textStyle: {}, isFrame: true,
     }, ppm);
 
     this._model.data = {
@@ -490,7 +490,7 @@ export class LayoutTableCellElement extends HTMLElement {
       textStyle: this._inheritStyle ?? {},
       width: this._width,
       height: this._height,
-      isBox: true,
+      isFrame: true,
     };
   }
 
@@ -521,7 +521,7 @@ export class LayoutTableCellElement extends HTMLElement {
       this._cellEngine.setCellMetrics(this._x, this._y, this._width, this._height, this._cellLabel, this._cellLabels);
       this._cellEngine._gridCalculator = GridCalculatorEngine.create({
         width: 0, height: 0, columns: 1, gap: 0,
-        paragraphStyle: {}, textStyle: {}, isBox: true,
+        paragraphStyle: {}, textStyle: {}, isFrame: true,
       }, ppm);
     }
     return this._cellEngine;
@@ -814,40 +814,40 @@ export class LayoutTableCellElement extends HTMLElement {
   }
 
   /**
-   * 셀에 새로운 자식 박스 데이터를 추가한다.
+   * 셀에 새로운 자식 프레임 데이터를 추가한다.
    *
    * 실제 DOM 생성은 `_appendChildData`가 담당하고, 이 메서드는
    * `layout()` + `render()`를 호출하여 엔진을 재구축한다.
    * `data` setter를 재진입하지 않으므로
    * `set data` → `_appendChildData` → `appendChildData` → `set data` 무한 재귀가
-   * 발생하지 않는다 (`box.element.ts`와 동일한 패턴).
+   * 발생하지 않는다 (`frame.element.ts`와 동일한 패턴).
    *
-   * @param child - 추가할 박스 데이터
-   * @returns 생성된 `LayoutBoxElement`
+   * @param child - 추가할 프레임 데이터
+   * @returns 생성된 `LayoutFrameElement`
    * @example
-   *   const newBox = td.appendChildData({ type: 'box', /* ... *\/ });
-   *   // newBox는 셀의 마지막 자식으로 렌더링된다
+   *   const newFrame = td.appendChildData({ type: 'frame', /* ... *\/ });
+   *   // newFrame는 셀의 마지막 자식으로 렌더링된다
    */
-  appendChildData(child: BoxData): LayoutBoxElement {
+  appendChildData(child: FrameData): LayoutFrameElement {
     const wasEmpty = this.items.length === 0;
     this._appendChildData(child);
     this.layout();
     void this.render();
-    const newBox = this.items[this.items.length - 1] as LayoutBoxElement;
+    const newFrame = this.items[this.items.length - 1] as LayoutFrameElement;
     if (wasEmpty) {
       const manager = this.editManager;
       if (manager && manager.selectedLayouts.includes(this)) {
         manager.clearLayoutSelection(false);
-        manager.selectLayout(newBox);
+        manager.selectLayout(newFrame);
       }
     }
-    return newBox;
+    return newFrame;
   }
 
   /**
-   * 데이터 기반 자식 box 삭제.
+   * 데이터 기반 자식 frame 삭제.
    *
-   * @param id - 삭제할 box의 id
+   * @param id - 삭제할 frame의 id
    */
   removeChildData(id: string): void {
     const child = this.items.find(e => e.id === id);
@@ -870,17 +870,17 @@ export class LayoutTableCellElement extends HTMLElement {
   }
 
   /**
-   * 자식 박스 DOM 요소를 생성하여 셀에 직접 추가한다.
+   * 자식 프레임 DOM 요소를 생성하여 셀에 직접 추가한다.
    *
    * `data` setter를 거치지 않고 DOM만 조작하므로 재귀가 발생하지 않는다.
    * `data` setter의 자식 조정(reconcile) 루프와 `appendChildData` 양쪽에서 호출된다.
    *
-   * @param child - 생성할 박스 데이터
+   * @param child - 생성할 프레임 데이터
    */
-  private _appendChildData(child: BoxData): void {
-    const boxEl = document.createElement('x-layout-box') as LayoutBoxElement;
-    boxEl.data = child;
-    this.appendChild(boxEl);
+  private _appendChildData(child: FrameData): void {
+    const frameEl = document.createElement('x-layout-frame') as LayoutFrameElement;
+    frameEl.data = child;
+    this.appendChild(frameEl);
   }
 
   get editManager(): EditManager | null {
@@ -912,9 +912,9 @@ export class LayoutTableCellElement extends HTMLElement {
     return this._cellEngine?.height ?? this._height;
   }
 
-  get overlayElements(): LayoutBoxElement[] {
+  get overlayElements(): LayoutFrameElement[] {
     if (!this.parentElement) return [];
-    const parent = this.parentElement as unknown as { overlayElements?: LayoutBoxElement[] };
+    const parent = this.parentElement as unknown as { overlayElements?: LayoutFrameElement[] };
     return parent.overlayElements ?? [];
   }
 
@@ -926,22 +926,22 @@ export class LayoutTableCellElement extends HTMLElement {
     return this._cellEngine;
   }
 
-  get contentType(): 'box' | 'paragraph' | 'image' | 'table' | undefined {
+  get contentType(): 'frame' | 'text-frame' | 'image' | 'table' | undefined {
     const child = this.items[0];
     if (!child) return undefined;
     return child.contentType ?? undefined;
   }
 
-  get contentElement(): LayoutBoxElement | LayoutParagraphElement | LayoutImageElement | LayoutTableElement | null {
+  get contentElement(): LayoutFrameElement | LayoutTextFrameElement | LayoutImageElement | LayoutTableElement | null {
     const child = this.items[0];
     if (!child) return null;
-    if (child instanceof LayoutBoxElement) return child.contentElement;
-    return child as LayoutParagraphElement | LayoutImageElement | LayoutTableElement;
+    if (child instanceof LayoutFrameElement) return child.contentElement;
+    return child as LayoutTextFrameElement | LayoutImageElement | LayoutTableElement;
   }
 
-  get items(): LayoutBoxElement[] {
+  get items(): LayoutFrameElement[] {
     return Array.from(this.children).filter(
-      (c): c is LayoutBoxElement => c instanceof LayoutBoxElement,
+      (c): c is LayoutFrameElement => c instanceof LayoutFrameElement,
     );
   }
 
@@ -949,10 +949,10 @@ export class LayoutTableCellElement extends HTMLElement {
     const manager = this.editManager;
     if (!manager) return;
     let parent: HTMLElement | null = this.parentElement;
-    while (parent && !(parent instanceof LayoutBoxElement)) {
+    while (parent && !(parent instanceof LayoutFrameElement)) {
       parent = parent.parentElement;
     }
-    if (!parent || !(parent instanceof LayoutBoxElement)) return;
+    if (!parent || !(parent instanceof LayoutFrameElement)) return;
     manager.clearLayoutSelection(false);
     manager.selectLayout(parent);
     this._onLayoutMouseEnter();

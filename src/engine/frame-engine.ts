@@ -1,27 +1,27 @@
 /**
- * Node.js 호환 박스 레이아웃 계산 엔진.
+ * Node.js 호환 프레임 레이아웃 계산 엔진.
  *
- * 기존 `LayoutBoxElement`에서 수치 계산 로직을 추출한 순수 엔진.
+ * 기존 `LayoutFrameElement`에서 수치 계산 로직을 추출한 순수 엔진.
  * - `relLeft`/`relTop`/`absLeft`/`absTop`/`absWidth`/`absHeight` 계산
- * - `overlayElements` (형제 박스 중 z-index 높고 교차하는 요소)
+ * - `overlayElements` (형제 프레임 중 z-index 높고 교차하는 요소)
  * - `contentType`/`contentElement` (자식 트리에서 실제 콘텐츠 식별)
  * - DOM 트리 대신 엔진 트리(부모/자식 엔진 참조) 사용
  * - 부모 엔진 객체를 직접 참조하여 실시간으로 부모 상태 반영
  *
- * @file src/engine/box-engine.ts
+ * @file src/engine/frame-engine.ts
  */
 
-import type { BoxData, BoxPosition, BoxRole, BoxBorderStyle, ParagraphData, ImageData, TableData, InheritStyle, ParagraphStyle, TextStyle, TextData } from "@/types";
-import type { AbsRect, BoxContentType, EngineResources, GridCalculatorEngineOptions } from "./types";
+import type { FrameData, FramePosition, FrameRole, FrameBorderStyle, TextFrameData, ImageData, TableData, InheritStyle, ParagraphStyle, TextStyle, TextData } from "@/types";
+import type { AbsRect, FrameContentType, EngineResources, GridCalculatorEngineOptions } from "./types";
 import type { PrintPostData } from "@/types";
-import { createDirtyError, createNoParentError, removeBoxDataFromChildren } from "./types";
+import { createDirtyError, createNoParentError, removeFrameDataFromChildren } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { ImageEngine } from "./image-engine";
 import type { RgbaData } from "./image-engine";
-import { ParagraphEngine } from "./paragraph-engine";
+import { TextFrameEngine } from "./text-frame-engine";
 import { TableEngine, TableCellEngine } from "./table-engine";
-import { checkOverlapMm } from "./overlap-engine";
-import type { BoxEngineParent } from "./types";
+import { checkTextWrapMm } from "./overlap-engine";
+import type { FrameEngineParent } from "./types";
 import { PageEngine, generateEngineId } from "./page-engine";
 import { DEFAULT_BORDER_STYLE } from "@/constants";
 import { valueEqual } from "@/utils/value-equal";
@@ -36,22 +36,22 @@ import {
 } from "./affine-transform";
 
 /**
- * 박스 레이아웃과 좌표를 계산하는 순수 엔진.
+ * 프레임 레이아웃과 좌표를 계산하는 순수 엔진.
  *
  * 부모 엔진 객체를 직접 참조하여 실시간으로 부모의 absRect/gridCalculator를 읽는다.
  * 반전/데이터 변경 시 부모의 상태가 변경되어도 자동으로 반영된다.
  *
  * @example
- * const boxEngine = BoxEngine.create(
- *   { type: 'box', left: 0, top: 0, width: 3, height: 10, position: 'static' },
+ * const frameEngine = FrameEngine.create(
+ *   { type: 'frame', left: 0, top: 0, width: 3, height: 10, position: 'static' },
  *   documentEngine,
  * );
- * boxEngine.absRect;  // { absLeft: 0, absTop: 0, absWidth: 120, absHeight: 48 }
+ * frameEngine.absRect;  // { absLeft: 0, absTop: 0, absWidth: 120, absHeight: 48 }
  */
-export class BoxEngine {
-  private _data: BoxData;
-  private _parent: BoxEngineParent;
-  private _childEngines: (BoxEngine | ImageEngine | ParagraphEngine | TableEngine)[] = [];
+export class FrameEngine {
+  private _data: FrameData;
+  private _parent: FrameEngineParent;
+  private _childEngines: (FrameEngine | ImageEngine | TextFrameEngine | TableEngine)[] = [];
   private _gridCalculator: GridCalculatorEngine | null = null;
 
   /** 엔진 트리 구축 시 필요한 리소스. layout() 호출 시 주입된다. */
@@ -60,7 +60,7 @@ export class BoxEngine {
   /** 문서 기본 스타일 (GC 옵션 및 inheritStyle 계산용). layout() 호출 시 주입된다. */
   private _docStyle: { paragraphStyle: ParagraphStyle; textStyle: TextStyle } | null = null;
 
-  private _childrenData: BoxData[] | ParagraphData | TextData | ImageData | TableData | undefined;
+  private _childrenData: FrameData[] | TextFrameData | TextData | ImageData | TableData | undefined;
 
   /** Generation counter — incremented on data/parent/gridCalculator change. */
   private _generation: number = 0;
@@ -78,9 +78,9 @@ export class BoxEngine {
   private _absRectSelfGen: number = -1;
 
   /**
-   * 성능 캐시: absTransform (박스-로컬→P 아핀, docs/BOX_ROTATION.md §2).
+   * 성능 캐시: absTransform (프레임-로컬→P 아핀, docs/FRAME_ROTATION.md §2).
    * absRect와 동일한 generation 키 무효화에 더해, 부모 absTransform **참조
-   * 변화**도 무효화 키로 감시한다 — TableCellEngine은 소유 박스의 회전을
+   * 변화**도 무효화 키로 감시한다 — TableCellEngine은 소유 프레임의 회전을
    * 자기 generation에 반영하지 않으므로(위임), 조상 회전 변경은 부모의
    * absTransform 참조 교체로만 감지 가능하다.
    */
@@ -91,7 +91,7 @@ export class BoxEngine {
 
   /**
    * 성능 캐시: absTransformS (S 지면 절대→P 아핀 — absTransform의 승격
-   * 뷰, docs/BOX_ROTATION.md §2.2 소비자 계약). 캐시 무효화는 absTransform
+   * 뷰, docs/FRAME_ROTATION.md §2.2 소비자 계약). 캐시 무효화는 absTransform
    * 캐시와 동일 키(own/parent gen + 부모 참조) + 자신의 absRect 참조.
    */
   private _absTransformSCache: AbsTransform | null = null;
@@ -101,56 +101,56 @@ export class BoxEngine {
 
   /**
    * 성능 캐시: overlayElements.
-   * 자기 generation, 부모 generation, 형제 박스 generation 합계, 부모 overlayElements 배열 참조 기반 무효화.
+   * 자기 generation, 부모 generation, 형제 프레임 generation 합계, 부모 overlayElements 배열 참조 기반 무효화.
    * 형제 generation 합계는 O(N)이지만 overlayElements 자체가 O(N)이므로
-   * 캐시 히트 시 checkOverlapMm × 형제 수 + filter × 3회를 스킵하여 이득.
+   * 캐시 히트 시 checkTextWrapMm × 형제 수 + filter × 3회를 스킵하여 이득.
    * 부모 overlayElements 배열 참조로 부모의 overlay 재계산(형제 추가 등)도 감지.
    */
-  private _overlayElementsCache: BoxEngine[] | null = null;
+  private _overlayElementsCache: FrameEngine[] | null = null;
   private _overlaySelfGen: number = -1;
   private _overlayParentGen: number = -1;
   private _overlaySiblingGenSum: number = -1;
-  private _overlayParentOverlayRef: BoxEngine[] | null = null;
+  private _overlayParentOverlayRef: FrameEngine[] | null = null;
 
   /**
    * 정적 팩토리 메서드. `new` 직접 사용 금지.
    *
-   * @param data - 박스 데이터
-   * @param parent - 부모 엔진 (PageEngine | BoxEngine | TableCellEngine)
-   * @returns BoxEngine 인스턴스
+   * @param data - 프레임 데이터
+   * @param parent - 부모 엔진 (PageEngine | FrameEngine | TableCellEngine)
+   * @returns FrameEngine 인스턴스
    */
-  static create(data: BoxData, parent: BoxEngineParent): BoxEngine {
+  static create(data: FrameData, parent: FrameEngineParent): FrameEngine {
     return new this(data, parent);
   }
 
   /**
-   * 부모 없이 박스 엔진을 생성한다 (고아 엔진).
+   * 부모 없이 프레임 엔진을 생성한다 (고아 엔진).
    *
-   * `appendChildBoxEngine()`으로 부모에 연결하기 전에 `layout()`을 호출하면 예외가 발생한다.
+   * `appendChildFrameEngine()`으로 부모에 연결하기 전에 `layout()`을 호출하면 예외가 발생한다.
    * 부모 연결 후 `layout()` 호출 시 좌표 계산이 수행된다.
    *
-   * @param data - 박스 데이터
-   * @returns 부모가 없는 BoxEngine 인스턴스
+   * @param data - 프레임 데이터
+   * @returns 부모가 없는 FrameEngine 인스턴스
    */
-  static createOrphan(data: BoxData): BoxEngine {
-    return new this(data, null as unknown as BoxEngineParent);
+  static createOrphan(data: FrameData): FrameEngine {
+    return new this(data, null as unknown as FrameEngineParent);
   }
 
-  private constructor(data: BoxData, parent: BoxEngineParent) {
+  private constructor(data: FrameData, parent: FrameEngineParent) {
     this._data = this._normalizeRotation(data);
     this._parent = parent;
   }
 
   /**
-   * 박스 데이터를 설정한다.
+   * 프레임 데이터를 설정한다.
    *
    * 기하 필드(`left`/`top`/`width`/`height`/`position`) 또는
    * `zIndex`/`role`이 변경된 경우에만 `_generation`을 증가시켜
    * `absRect`/`overlayElements` 캐시를 무효화한다.
    *
-   * @param d - 새 박스 데이터
+   * @param d - 새 프레임 데이터
    */
-  set data(d: BoxData) {
+  set data(d: FrameData) {
     const old = this._data;
     const cacheInvalidating =
       old.left !== d.left ||
@@ -161,7 +161,7 @@ export class BoxEngine {
       old.zIndex !== d.zIndex ||
       old.role !== d.role ||
       (old.rotation ?? 0) !== (d.rotation ?? 0);
-    // omit-when-zero 규약 (docs/BOX_ROTATION.md §8): 회전 0은 필드 소거로
+    // omit-when-zero 규약 (docs/FRAME_ROTATION.md §8): 회전 0은 필드 소거로
     // 정규화한다 — `rotation: 0`이 data round-trip에 영구 고착되는 것을 방지.
     // `undefined` 주입도 소거한다 — `{ rotation: undefined }` 스프레드는
     // 키가 존재하게 만들어 (in 연산자 참) round-trip byte-identity가 깨진다.
@@ -172,7 +172,7 @@ export class BoxEngine {
   }
 
   /** rotation이 0 또는 undefined인 경우 필드를 소거한다 (omit-when-zero 규약). */
-  private _normalizeRotation(d: BoxData): BoxData {
+  private _normalizeRotation(d: FrameData): FrameData {
     if (d.rotation === undefined) {
       const { rotation: _removed, ...rest } = d;
       return 'rotation' in d ? rest : d;
@@ -181,13 +181,13 @@ export class BoxEngine {
     return d;
   }
 
-  private _omitRotation(d: BoxData): BoxData {
+  private _omitRotation(d: FrameData): FrameData {
     const { rotation: _removed, ...rest } = d;
     return rest;
   }
 
-  /** 현재 박스 데이터 */
-  get data(): BoxData {
+  /** 현재 프레임 데이터 */
+  get data(): FrameData {
     return this._data;
   }
 
@@ -197,32 +197,32 @@ export class BoxEngine {
   }
 
   /**
-   * 형제 박스의 `overlayElements` 캐시를 무효화한다.
-   * 자식 엔진의 `overlapMode` 변경 시 호출 —
-   * `overlayElements`가 `overlapMode`에 의존하지만
-   * `overlapMode` 변경은 `data` setter를 거치지 않으므로 명시적 무효화가 필요.
+   * 형제 프레임의 `overlayElements` 캐시를 무효화한다.
+   * 자식 엔진의 `textWrapMode` 변경 시 호출 —
+   * `overlayElements`가 `textWrapMode`에 의존하지만
+   * `textWrapMode` 변경은 `data` setter를 거치지 않으므로 명시적 무효화가 필요.
    */
   _invalidateOverlayCache(): void {
     this._generation++;
   }
 
   /**
-   * 엔진이 현재 관리 중인 상태에서 BoxData를 추출한다.
+   * 엔진이 현재 관리 중인 상태에서 FrameData를 추출한다.
    *
    * `children`은 원본이 아닌 자식 엔진의 `extractData`에서 동적으로 조립한다.
    * 메모이제이션: children이 없는 경우에만 캐시 (자식 변경 추적 비용 회피).
    *
-   * @returns 엔진 현재 상태 기반의 BoxData
+   * @returns 엔진 현재 상태 기반의 FrameData
    */
-  get extractData(): BoxData {
-    if (this._dirty) throw createDirtyError('BoxEngine');
-    const children: BoxData[] | ParagraphData | ImageData | TableData | undefined = (() => {
+  get extractData(): FrameData {
+    if (this._dirty) throw createDirtyError('FrameEngine');
+    const children: FrameData[] | TextFrameData | ImageData | TableData | undefined = (() => {
       if (this._childEngines.length === 0) return undefined;
       const childData = this._childEngines.map(e => e.extractData);
-      if (childData.length === 1 && childData[0].type !== 'box') {
-        return childData[0] as ParagraphData | ImageData | TableData;
+      if (childData.length === 1 && childData[0].type !== 'frame') {
+        return childData[0] as TextFrameData | ImageData | TableData;
       }
-      return childData as BoxData[];
+      return childData as FrameData[];
     })();
 
     const groupMember = this.groupMember;
@@ -250,38 +250,38 @@ export class BoxEngine {
   }
 
   /** 부모 엔진 참조 */
-  get parent(): BoxEngineParent {
+  get parent(): FrameEngineParent {
     return this._parent;
   }
 
   /** 부모 엔진 참조를 갱신한다. */
-  set parent(p: BoxEngineParent) {
+  set parent(p: FrameEngineParent) {
     if (this._parent === p) return;
     this._parent = p;
     this._generation++;
   }
 
-  /** 박스 position 모드 ('static' | 'absolute') */
-  get position(): BoxPosition {
+  /** 프레임 position 모드 ('static' | 'absolute') */
+  get position(): FramePosition {
     return this._data.position ?? 'static';
   }
 
-  /** 박스 left 값 (static=컬럼 인덱스, absolute=mm) */
+  /** 프레임 left 값 (static=컬럼 인덱스, absolute=mm) */
   get left(): number {
     return this._data.left;
   }
 
-  /** 박스 top 값 (mm) */
+  /** 프레임 top 값 (mm) */
   get top(): number {
     return this._data.top;
   }
 
-  /** 박스 width 값 (static=컬럼 span, absolute=mm) */
+  /** 프레임 width 값 (static=컬럼 span, absolute=mm) */
   get width(): number {
     return this._data.width;
   }
 
-  /** 박스 height 값 (static=라인 수, absolute=mm) */
+  /** 프레임 height 값 (static=라인 수, absolute=mm) */
   get height(): number {
     return this._data.height;
   }
@@ -294,8 +294,8 @@ export class BoxEngine {
     return this._data.zIndex ?? 0;
   }
 
-  /** 박스 role */
-  get role(): BoxRole {
+  /** 프레임 role */
+  get role(): FrameRole {
     return this._data.role ?? 'none';
   }
 
@@ -307,7 +307,7 @@ export class BoxEngine {
 
   // ── 개별 setter (dirty 표시만, layout() 호출 시 원자 반영) ──
 
-  set position(value: BoxPosition) {
+  set position(value: FramePosition) {
     if ((this._data.position ?? 'static') === value) return;
     this._data = { ...this._data, position: value };
     this._generation++;
@@ -350,9 +350,9 @@ export class BoxEngine {
   }
 
   /**
-   * 박스 회전 각도 (도, 반시계 방향 +). `undefined` = 회전 없음.
+   * 프레임 회전 각도 (도, 반시계 방향 +). `undefined` = 회전 없음.
    *
-   * omit-when-zero 규약(BOX_ROTATION.md §8): 회전이 없어질 때 `0`을
+   * omit-when-zero 규약(FRAME_ROTATION.md §8): 회전이 없어질 때 `0`을
    * 저장하지 않고 필드를 소거한다 — `extractData` round-trip이
    * `rotation: 0`을 영구 고착시키는 것을 방지한다.
    *
@@ -372,7 +372,7 @@ export class BoxEngine {
     return this._data.rotation;
   }
 
-  set role(value: BoxRole) {
+  set role(value: FrameRole) {
     if (this._data.role === value) return;
     this._data = { ...this._data, role: value };
     this._generation++;
@@ -427,7 +427,7 @@ export class BoxEngine {
     this._dirty = true;
   }
 
-  set borderStyle(value: BoxBorderStyle) {
+  set borderStyle(value: FrameBorderStyle) {
     if ((this._data.borderStyle ?? DEFAULT_BORDER_STYLE) === value) return;
     this._data = { ...this._data, borderStyle: value };
     this._dirty = true;
@@ -474,10 +474,10 @@ export class BoxEngine {
   }
 
   /**
-   * 이 박스와 하위 박스들의 `contentUid` 및 `groupMember`를 합산한 그룹 멤버 목록.
+   * 이 프레임와 하위 프레임들의 `contentUid` 및 `groupMember`를 합산한 그룹 멤버 목록.
    *
    * 읽기 전용 getter — setter가 없으므로 직접 설정 불가.
-   * `extractData`에서 이 값을 쉼표 구분 string으로 변환하여 `BoxData.groupMember`에 반영한다.
+   * `extractData`에서 이 값을 쉼표 구분 string으로 변환하여 `FrameData.groupMember`에 반영한다.
    *
    * @returns 고유한 contentUid/groupMember 문자열 배열 (중복 제거)
    */
@@ -490,7 +490,7 @@ export class BoxEngine {
       }
     }
     for (const child of this._childEngines) {
-      if (child instanceof BoxEngine) {
+      if (child instanceof FrameEngine) {
         for (const m of child.groupMember) {
           members.add(m);
         }
@@ -510,18 +510,18 @@ export class BoxEngine {
     this._generation++;
   }
 
-  /** 외부 엔진(PageEngine)에서 reparent 시 _childrenData에서 박스 데이터를 제거하기 위한 internal API. */
-  _removeBoxDataFromChildren(boxId: string): void {
-    const [, updated] = removeBoxDataFromChildren(this._childrenData, boxId);
+  /** 외부 엔진(PageEngine)에서 reparent 시 _childrenData에서 프레임 데이터를 제거하기 위한 internal API. */
+  _removeFrameDataFromChildren(frameId: string): void {
+    const [, updated] = removeFrameDataFromChildren(this._childrenData, frameId);
     this._childrenData = updated;
   }
 
-  /** 외부 엔진(PageEngine)에서 reparent 시 _childrenData에 박스 데이터를 추가하기 위한 internal API. */
-  _appendChildBoxData(boxData: BoxData): void {
+  /** 외부 엔진(PageEngine)에서 reparent 시 _childrenData에 프레임 데이터를 추가하기 위한 internal API. */
+  _appendChildFrameData(frameData: FrameData): void {
     if (Array.isArray(this._childrenData)) {
-      this._childrenData = [...this._childrenData, boxData];
+      this._childrenData = [...this._childrenData, frameData];
     } else if (this._childrenData === undefined || this._childrenData === null) {
-      this._childrenData = [boxData];
+      this._childrenData = [frameData];
     }
   }
 
@@ -595,8 +595,8 @@ export class BoxEngine {
    * 절대 높이 (mm).
    * static: lineHeight × height - (lineHeight - fontSize).
    * 부모 contentHeight로 클램프.
-   * 테이블 셀(TableCellEngine) 내부 static box는 셀 높이로 stretch —
-   * DOM(`box.element.ts` `_applyStyle`)이 `tdContentHeight`를 height로 사용하는 것과 일치.
+   * 테이블 셀(TableCellEngine) 내부 static frame는 셀 높이로 stretch —
+   * DOM(`frame.element.ts` `_applyStyle`)이 `tdContentHeight`를 height로 사용하는 것과 일치.
    * absolute: height 그대로.
    */
   get absHeight(): number {
@@ -644,12 +644,12 @@ export class BoxEngine {
   }
 
   /**
-   * S→P 아핀 변환 (docs/BOX_ROTATION.md §2.1).
+   * S→P 아핀 변환 (docs/FRAME_ROTATION.md §2.1).
    *
    * 스켈레톤 지면 절대 공간(S)을 회전이 실제 적용된 최종 지면 공간(P)으로
    * 사상한다. 재귀 공식:
    * ```
-   * T_box = T_parent ∘ Translate(relLeft, relTop) ∘ RotateAboutCenter(θ, W/2, H/2)
+   * T_frame = T_parent ∘ Translate(relLeft, relTop) ∘ RotateAboutCenter(θ, W/2, H/2)
    * T_page = identity
    * ```
    *
@@ -668,35 +668,35 @@ export class BoxEngine {
    * @example
    * ```ts
    * // 90° 회전된 부모의 자식 중심은 공전한다:
-   * const p = applyTransform(childBox.absTransform, childBox.absLeft, childBox.absTop);
+   * const p = applyTransform(childFrame.absTransform, childFrame.absLeft, childFrame.absTop);
    * ```
    */
   /**
-   * 박스-로컬→P 아핀 변환 (docs/BOX_ROTATION.md §2.1).
+   * 프레임-로컬→P 아핀 변환 (docs/FRAME_ROTATION.md §2.1).
    *
-   * 스켈레톤 공간에서 자기 박스 로컬(= 자기 absRect 원점 기준) 좌표를
+   * 스켈레톤 공간에서 자기 프레임 로컬(= 자기 absRect 원점 기준) 좌표를
    * 회전이 실제 적용된 최종 지면 공간(P)으로 사상한다. 재귀 공식:
    * ```
-   * T_box = T_parent ∘ Translate(relLeft, relTop) ∘ RotateAboutCenter(θ, W/2, H/2)
+   * T_frame = T_parent ∘ Translate(relLeft, relTop) ∘ RotateAboutCenter(θ, W/2, H/2)
    * T_page = identity
    * ```
    *
-   * - **입력은 자기 박스-로컬 좌표**(자기 absRect 원점 기준, Oracle 반례에서
-   *   검증된 프레임) — 자식 박스가 부모 프레임 안에서 자신의 로컬 변환을
+   * - **입력은 자기 프레임-로컬 좌표**(자기 absRect 원점 기준, Oracle 반례에서
+   *   검증된 프레임) — 자식 프레임가 부모 프레임 안에서 자신의 로컬 변환을
    *   합성하는 표준 변환 계층 구조다.
    * - **앵커는 `relLeft/relTop`(부모 로컬)** — Oracle 반례(B 중심 (180,120))가
    *   이 앵커로만 해소된다. absLeft(지면 절대) 앵커는 조상 병진을 이중 적용해
    *   (80,220)을 낳는다 (리스크 레지스터 #2 — 절대 금지).
    * - θ=0이면 `T = Translate(relLeft, relTop)` — 부모가 병진만이면
    *   `Translate(absLeft, absTop)`과 동치 (기존 체인 수렴).
-   * - 회전 중심은 박스 로컬 border-box 중심(W/2, H/2).
+   * - 회전 중심은 프레임 로컬 border-box 중심(W/2, H/2).
    * - **지면 절대 좌표를 소비하는 경계 API는 `absTransformS` 게터를
    *   소비한다** (§2.2 승격 계약 — 절대 좌표에 이 게터를 적용하면
    *   조상 병진 이중 적용).
    *
    * 메모이제이션: absRect와 동일한 generation 키(own + parent gen).
    *
-   * @returns 박스-로컬→P 아핀 변환
+   * @returns 프레임-로컬→P 아핀 변환
    *
    * @example
    * ```ts
@@ -731,16 +731,16 @@ export class BoxEngine {
   }
 
   /**
-   * S(지면 절대)→P 아핀 변환 — absTransform의 승격 뷰 (docs/BOX_ROTATION.md §2.2).
+   * S(지면 절대)→P 아핀 변환 — absTransform의 승격 뷰 (docs/FRAME_ROTATION.md §2.2).
    *
    * `T_S = absTransform ∘ Translate(−absLeft, −absTop)` — 자기 absRect 원점을
    * 지면 절대 좌표계의 원점으로 승격한다. **지면 절대 좌표(printPostData char
    * rect, absRect, displayRect 등 스켈레톤 절대 mm)를 소비하는 모든 경계
-   * API는 이 게터를 소비한다.** `absTransform`(박스-로컬 입력)을 절대 좌표에
+   * API는 이 게터를 소비한다.** `absTransform`(프레임-로컬 입력)을 절대 좌표에
    * 직접 적용하면 조상 병진이 이중 적용된다 (리스크 레지스터 #2 계열).
    *
-   * - 회전 0 박스: `T_S = identity` — 기존 절대 좌표 경로와 수렴.
-   * - 문단/이미지/테이블 주입(`_buildParagraphEngine`/`_buildImageEngine`)과
+   * - 회전 0 프레임: `T_S = identity` — 기존 절대 좌표 경로와 수렴.
+   * - 문단/이미지/테이블 주입(`_buildTextFrameEngine`/`_buildImageEngine`)과
    *   `rotatedAabbOf()`가 소비한다.
    *
    * 메모이제이션: absTransform 캐시 참조 + absRect 참조 + own generation 키.
@@ -750,7 +750,7 @@ export class BoxEngine {
    * @example
    * ```ts
    * // 지면 절대 char rect를 최종 지면 좌표로 변환:
-   * const p = applyTransform(box.absTransformS, charXMm, charYMm);
+   * const p = applyTransform(frame.absTransformS, charXMm, charYMm);
    * ```
    */
   get absTransformS(): AbsTransform {
@@ -763,8 +763,8 @@ export class BoxEngine {
       return this._absTransformSCache;
     }
 
-    // T_S = T_box ∘ Translate(−absLeft, −absTop) — 절대 좌표 → 박스 로컬로
-    // 강등 후 T_box 적용. 병진만으로 구성되므로 합성은 정확히 한 번.
+    // T_S = T_frame ∘ Translate(−absLeft, −absTop) — 절대 좌표 → 프레임 로컬로
+    // 강등 후 T_frame 적용. 병진만으로 구성되므로 합성은 정확히 한 번.
     const result = composeTransform(base, {
       a: 1, b: 0, c: 0, d: 1,
       e: -rect.absLeft,
@@ -780,7 +780,7 @@ export class BoxEngine {
 
   /**
    * 콘텐츠 영역의 절대 사각형 (mm).
-   * padding을 제외한 영역으로, 자식 image/paragraph가 차지하는 실제 영역.
+   * padding을 제외한 영역으로, 자식 image/textFrame가 차지하는 실제 영역.
    * `LayoutImageElement.absLeft/absTop/absWidth/absHeight`와 동일 공식.
    */
   get contentAbsRect(): AbsRect {
@@ -793,51 +793,51 @@ export class BoxEngine {
   }
 
   /**
-   * 박스가 담고 있는 콘텐츠의 타입.
-   * 자식이 1개이고 그 자식이 box면 재귀적으로 파고들어 식별.
+   * 프레임가 담고 있는 콘텐츠의 타입.
+   * 자식이 1개이고 그 자식이 frame면 재귀적으로 파고들어 식별.
    */
-  get contentType(): BoxContentType {
+  get contentType(): FrameContentType {
     if (this._childEngines.length !== 1) {
       return null;
     }
     const child = this._childEngines[0];
-    if (child instanceof BoxEngine) return child.contentType;
+    if (child instanceof FrameEngine) return child.contentType;
     if (child instanceof TableEngine) return 'table';
     if (child instanceof ImageEngine) return 'image';
-    if (child instanceof ParagraphEngine) return 'paragraph';
+    if (child instanceof TextFrameEngine) return 'text-frame';
     return null;
   }
 
   /**
-   * 가장 깊은 비-box 자식 엔진.
-   * 중첩 box(A→B→image)에서 image 엔진을 반환.
+   * 가장 깊은 비-frame 자식 엔진.
+   * 중첩 frame(A→B→image)에서 image 엔진을 반환.
    */
-  get contentElement(): ImageEngine | ParagraphEngine | TableEngine | null {
+  get contentElement(): ImageEngine | TextFrameEngine | TableEngine | null {
     if (this._childEngines.length !== 1) {
       return null;
     }
     const child = this._childEngines[0];
-    if (child instanceof BoxEngine) return child.contentElement;
-    return child as ImageEngine | ParagraphEngine | TableEngine | null;
+    if (child instanceof FrameEngine) return child.contentElement;
+    return child as ImageEngine | TextFrameEngine | TableEngine | null;
   }
 
   /**
-   * 이 박스보다 z-index가 높고 교차하는 형제 박스 엔진 목록.
-   * 부모의 overlayElements(상위 전파) + 부모의 자식 박스 중 z-index 높고 교차하는 것.
-   * overlapMode === 'none'인 이미지/단락 박스는 제외.
+   * 이 프레임보다 z-index가 높고 교차하는 형제 프레임 엔진 목록.
+   * 부모의 overlayElements(상위 전파) + 부모의 자식 프레임 중 z-index 높고 교차하는 것.
+   * textWrapMode === 'none'인 이미지/단락 프레임는 제외.
    *
-   * 메모이제이션: 자기 generation, 부모 generation, 형제 박스 generation 합계,
+   * 메모이제이션: 자기 generation, 부모 generation, 형제 프레임 generation 합계,
    * 부모 overlayElements 배열 참조가 모두 불변이면 캐시된 결과를 반환.
-   * 형제 박스의 위치/zIndex 변경은 형제 generation 증가로 감지되며,
+   * 형제 프레임의 위치/zIndex 변경은 형제 generation 증가로 감지되며,
    * 부모의 형제 추가 등은 부모 overlayElements 배열 참조 변경으로 감지된다.
-   * @returns 오버레이 박스 엔진 배열
+   * @returns 오버레이 프레임 엔진 배열
    */
-  get overlayElements(): BoxEngine[] {
+  get overlayElements(): FrameEngine[] {
     const parentGen = this._parent.generation;
     const selfGen = this._generation;
-    const siblingBoxes = this._parent.childBoxEngines;
+    const siblingFramees = this._parent.childFrameEngines;
     let siblingGenSum = 0;
-    for (const s of siblingBoxes) siblingGenSum += s._generation;
+    for (const s of siblingFramees) siblingGenSum += s._generation;
 
     const parentOverlay = this._parent.isDocument ? null : this._parent.overlayElements;
 
@@ -849,30 +849,30 @@ export class BoxEngine {
       return this._overlayElementsCache;
     }
 
-    const list: BoxEngine[] = [];
+    const list: FrameEngine[] = [];
     if (parentOverlay) {
-      list.push(...parentOverlay.filter(e => checkOverlapMm(e.rotatedAabbOf(), this.rotatedAabbOf())));
+      list.push(...parentOverlay.filter(e => checkTextWrapMm(e.rotatedAabbOf(), this.rotatedAabbOf())));
     }
 
     const self = this;
-    let overlay = siblingBoxes.filter(e => e !== self && e.zIndex > this.zIndex);
+    let overlay = siblingFramees.filter(e => e !== self && e.zIndex > this.zIndex);
     overlay = overlay.filter(e => {
       const ct = e.contentType;
       if (ct === 'image') {
         const img = e.contentElement as ImageEngine | null;
-        if (img && img.overlapMode === 'none') return false;
+        if (img && img.textWrapMode === 'none') return false;
       }
-      if (ct === 'paragraph') {
-        const para = e.contentElement as ParagraphEngine | null;
-        if (para && para.overlapMode === 'none') return false;
+      if (ct === 'text-frame') {
+        const para = e.contentElement as TextFrameEngine | null;
+        if (para && para.textWrapMode === 'none') return false;
       }
       if (ct === null) {
-        const para = e.childEngines.find(ce => ce instanceof ParagraphEngine) as ParagraphEngine | undefined;
-        if (para && para.overlapMode === 'none') return false;
+        const para = e.childEngines.find(ce => ce instanceof TextFrameEngine) as TextFrameEngine | undefined;
+        if (para && para.textWrapMode === 'none') return false;
       }
       return true;
     });
-    overlay = overlay.filter(e => checkOverlapMm(e.rotatedAabbOf(), this.rotatedAabbOf()));
+    overlay = overlay.filter(e => checkTextWrapMm(e.rotatedAabbOf(), this.rotatedAabbOf()));
 
     list.push(...overlay);
 
@@ -885,10 +885,10 @@ export class BoxEngine {
   }
 
   /**
-   * 이 박스의 회전 쿼드 AABB — 오버랩 페어 선택 필터(§4.3)가 소비한다.
+   * 이 프레임의 회전 쿼드 AABB — 오버랩 페어 선택 필터(§4.3)가 소비한다.
    *
    * 스켈레톤 absRect AABB는 회전 시 **과소 포함**(회피 누락)이므로
-   * 쿼드 AABB를 사용한다. 쿼드는 박스-로컬 코너 (0,0)~(W,H)를 absTransform으로
+   * 쿼드 AABB를 사용한다. 쿼드는 프레임-로컬 코너 (0,0)~(W,H)를 absTransform으로
    * 변환한 P 공간 좌표다 — 절대 absRect에 absTransform을 적용하면 조상 병진이
    * 이중 적용된다 (리스크 #2 계열 — absTransformS 승격 계약 위반).
    * 회전 0이면 absRect와 동일 값 (byte-identical).
@@ -897,7 +897,7 @@ export class BoxEngine {
    *
    * @example
    * ```ts
-   * checkOverlapMm(a.rotatedAabbOf(), b.rotatedAabbOf());
+   * checkTextWrapMm(a.rotatedAabbOf(), b.rotatedAabbOf());
    * ```
    */
   rotatedAabbOf(): AbsRect {
@@ -924,44 +924,44 @@ export class BoxEngine {
   }
 
   /**
-   * 자신을 부모로 하는 직계 박스 엔진 중 ID가 일치하는 것을 반환한다.
-   * BoxEngineParent 인터페이스를 구현.
+   * 자신을 부모로 하는 직계 프레임 엔진 중 ID가 일치하는 것을 반환한다.
+   * FrameEngineParent 인터페이스를 구현.
    */
-  findBoxEngineById(id: string): BoxEngine | undefined {
+  findFrameEngineById(id: string): FrameEngine | undefined {
     return this._childEngines.find(
-      (e): e is BoxEngine => e instanceof BoxEngine && e.data.id === id,
+      (e): e is FrameEngine => e instanceof FrameEngine && e.data.id === id,
     );
   }
 
   /**
-   * 이 박스의 자식 엔진 중 ID가 일치하는 엔진을 재귀적으로 검색한다.
+   * 이 프레임의 자식 엔진 중 ID가 일치하는 엔진을 재귀적으로 검색한다.
    *
-   * BoxEngine, ParagraphEngine, ImageEngine, TableEngine 모두 검색 대상이다.
-   * 테이블 셀 내부 박스도 재귀적으로 순회한다.
+   * FrameEngine, TextFrameEngine, ImageEngine, TableEngine 모두 검색 대상이다.
+   * 테이블 셀 내부 프레임도 재귀적으로 순회한다.
    *
    * @param id - 검색할 엔진 ID
    * @returns 일치하는 엔진 또는 undefined
    */
-  findEngineById(id: string): BoxEngine | ParagraphEngine | ImageEngine | TableEngine | undefined {
+  findEngineById(id: string): FrameEngine | TextFrameEngine | ImageEngine | TableEngine | undefined {
     if (this._data.id === id) return this;
 
     for (const ce of this._childEngines) {
-      if (ce instanceof ParagraphEngine && ce.id === id) return ce;
+      if (ce instanceof TextFrameEngine && ce.id === id) return ce;
       if (ce instanceof ImageEngine && ce.id === id) return ce;
       if (ce instanceof TableEngine && ce.data.id === id) return ce;
     }
 
     for (const ce of this._childEngines) {
-      if (ce instanceof BoxEngine) {
+      if (ce instanceof FrameEngine) {
         const found = ce.findEngineById(id);
         if (found) return found;
       }
       if (ce instanceof TableEngine) {
         for (const rowEngine of ce.rowEngines) {
           for (const cellEngine of rowEngine.cellEngines) {
-            const cellBox = cellEngine.boxEngine;
-            if (cellBox) {
-              const found = cellBox.findEngineById(id);
+            const cellFrame = cellEngine.frameEngine;
+            if (cellFrame) {
+              const found = cellFrame.findEngineById(id);
               if (found) return found;
             }
           }
@@ -973,25 +973,25 @@ export class BoxEngine {
   }
 
   /**
-   * 이 박스와 하위 트리에서 특정 역할(`role`)을 가진 모든 박스 엔진을 검색한다.
+   * 이 프레임와 하위 트리에서 특정 역할(`role`)을 가진 모든 프레임 엔진을 검색한다.
    *
-   * @param role - 검색할 박스 역할
-   * @returns 일치하는 박스 엔진 배열
+   * @param role - 검색할 프레임 역할
+   * @returns 일치하는 프레임 엔진 배열
    */
-  findBoxEnginesByRole(role: BoxRole): BoxEngine[] {
-    const results: BoxEngine[] = [];
+  findFrameEnginesByRole(role: FrameRole): FrameEngine[] {
+    const results: FrameEngine[] = [];
     if (this.role === role) results.push(this);
 
     for (const ce of this._childEngines) {
-      if (ce instanceof BoxEngine) {
-        results.push(...ce.findBoxEnginesByRole(role));
+      if (ce instanceof FrameEngine) {
+        results.push(...ce.findFrameEnginesByRole(role));
       }
       if (ce instanceof TableEngine) {
         for (const rowEngine of ce.rowEngines) {
           for (const cellEngine of rowEngine.cellEngines) {
-            const cellBox = cellEngine.boxEngine;
-            if (cellBox) {
-              results.push(...cellBox.findBoxEnginesByRole(role));
+            const cellFrame = cellEngine.frameEngine;
+            if (cellFrame) {
+              results.push(...cellFrame.findFrameEnginesByRole(role));
             }
           }
         }
@@ -1007,23 +1007,23 @@ export class BoxEngine {
    *
    * @param engines - 자식 엔진 배열
    */
-  set childEngines(engines: (BoxEngine | ImageEngine | ParagraphEngine | TableEngine)[]) {
+  set childEngines(engines: (FrameEngine | ImageEngine | TextFrameEngine | TableEngine)[]) {
     if (this._childEngines === engines) return;
     this._childEngines = engines;
     this._generation++;
   }
 
   /** 자식 엔진 목록 */
-  get childEngines(): (BoxEngine | ImageEngine | ParagraphEngine | TableEngine)[] {
+  get childEngines(): (FrameEngine | ImageEngine | TextFrameEngine | TableEngine)[] {
     return this._childEngines;
   }
 
-  /** 자식 박스 엔진만 필터링하여 반환 (overlayElements 계산용) */
-  get childBoxEngines(): BoxEngine[] {
-    return this._childEngines.filter((e): e is BoxEngine => e instanceof BoxEngine);
+  /** 자식 프레임 엔진만 필터링하여 반환 (overlayElements 계산용) */
+  get childFrameEngines(): FrameEngine[] {
+    return this._childEngines.filter((e): e is FrameEngine => e instanceof FrameEngine);
   }
 
-  /** 그리드 계산기 (자식 박스 배치용) */
+  /** 그리드 계산기 (자식 프레임 배치용) */
   get gridCalculator(): GridCalculatorEngine | null {
     return this._gridCalculator;
   }
@@ -1040,11 +1040,11 @@ export class BoxEngine {
   }
 
   /**
-   * 이 박스와 자식 요소들의 printPostData를 생성한다.
+   * 이 프레임와 자식 요소들의 printPostData를 생성한다.
    * z-index 오름차순으로 자식을 정렬하여 반환한다.
    */
   get printPostData(): PrintPostData[] {
-    if (this._dirty) throw createDirtyError('BoxEngine');
+    if (this._dirty) throw createDirtyError('FrameEngine');
     const data: PrintPostData[] = [];
 
     const doc = this._findPageEngine();
@@ -1053,8 +1053,8 @@ export class BoxEngine {
     const rect = this.absRect;
     const selfTransform = this.absTransform;
     const rotated = !isTranslationOnly(selfTransform);
-    // 계약 (docs/BOX_ROTATION.md §3.1): 회전이 있으면 rect.x/y = T·로컬 (0,0)
-    // — 박스 로컬 원점의 P 좌표. absTransform은 박스-로컬 입력이므로 (0,0)을
+    // 계약 (docs/FRAME_ROTATION.md §3.1): 회전이 있으면 rect.x/y = T·로컬 (0,0)
+    // — 프레임 로컬 원점의 P 좌표. absTransform은 프레임-로컬 입력이므로 (0,0)을
     // 적용한다 (absRect 절대 원점을 적용하면 조상 병진 이중 적용).
     // 회전 없으면 기존 절대 원점 (byte-identical).
     const entryOrigin = rotated
@@ -1082,13 +1082,13 @@ export class BoxEngine {
     });
 
     const sorted = [...this._childEngines].sort((a, b) => {
-      const az = a instanceof BoxEngine ? a.zIndex : 0;
-      const bz = b instanceof BoxEngine ? b.zIndex : 0;
+      const az = a instanceof FrameEngine ? a.zIndex : 0;
+      const bz = b instanceof FrameEngine ? b.zIndex : 0;
       return az - bz;
     });
     for (const child of sorted) {
-      if (child instanceof BoxEngine) data.push(...child.printPostData);
-      else if (child instanceof ParagraphEngine) data.push(...child.printPostData);
+      if (child instanceof FrameEngine) data.push(...child.printPostData);
+      else if (child instanceof TextFrameEngine) data.push(...child.printPostData);
       else if (child instanceof ImageEngine) {
         data.push(...child.buildPrintPostData(this.contentAbsRect));
       }
@@ -1101,8 +1101,8 @@ export class BoxEngine {
   }
 
   private _findPageEngine(): PageEngine | null {
-    let p: BoxEngineParent = this._parent;
-    while (p instanceof BoxEngine) {
+    let p: FrameEngineParent = this._parent;
+    while (p instanceof FrameEngine) {
       p = p.parent;
     }
     if (p instanceof PageEngine) return p;
@@ -1112,40 +1112,40 @@ export class BoxEngine {
   /**
    * 자식 데이터를 설정한다.
    *
-   * `data` setter는 박스 자체 속성만 담당하고, 자식 데이터는 이 setter가 담당한다.
+   * `data` setter는 프레임 자체 속성만 담당하고, 자식 데이터는 이 setter가 담당한다.
    * `_data.children`을 읽지 않아 "no children in `_data`" 원칙을 유지한다.
    *
-   * @param data - 자식 박스 배열, 또는 단일 컨텐츠(paragraph/image/table)
+   * @param data - 자식 프레임 배열, 또는 단일 컨텐츠(textFrame/image/table)
    */
-  set childrenData(data: BoxData[] | ParagraphData | TextData | ImageData | TableData | undefined) {
+  set childrenData(data: FrameData[] | TextFrameData | TextData | ImageData | TableData | undefined) {
     this._childrenData = data;
     this._dirty = true;
   }
 
-  get childrenData(): BoxData[] | ParagraphData | TextData | ImageData | TableData | undefined {
+  get childrenData(): FrameData[] | TextFrameData | TextData | ImageData | TableData | undefined {
     return this._childrenData;
   }
 
   /**
-   * 이 박스의 자식 엔진 트리를 `childrenData` setter로 주입된 데이터에서 재구축한다.
+   * 이 프레임의 자식 엔진 트리를 `childrenData` setter로 주입된 데이터에서 재구축한다.
    *
-   * PageEngine._buildTree()가 최상위 박스에 대해 호출하며,
-   * 내부적으로 재귀적으로 자식 박스의 layout()을 호출한다.
-   * 기존 content 엔진(ParagraphEngine, ImageEngine, TableEngine)은 id 매칭으로 보존한다.
+   * PageEngine._buildTree()가 최상위 프레임에 대해 호출하며,
+   * 내부적으로 재귀적으로 자식 프레임의 layout()을 호출한다.
+   * 기존 content 엔진(TextFrameEngine, ImageEngine, TableEngine)은 id 매칭으로 보존한다.
    *
-   * @param ctx - 트리 구축 컨텍스트 (prevContentEnginesByBoxId, newEnginesCreated)
+   * @param ctx - 트리 구축 컨텍스트 (prevContentEnginesByFrameId, newEnginesCreated)
    * @param childrenData - (deprecated) 자식 데이터. 전달 시 `childrenData` setter 호출. 생략 시 기존 값 사용.
    * @param resources - 엔진 리소스 (ppm, fontLoader, colorRegistry)
    * @param docStyle - 문서 기본 스타일 (paragraphStyle, textStyle)
    */
   layout(
-    ctx: BoxBuildContext,
-    childrenData?: BoxData[] | ParagraphData | TextData | ImageData | TableData | undefined,
+    ctx: FrameBuildContext,
+    childrenData?: FrameData[] | TextFrameData | TextData | ImageData | TableData | undefined,
     resources?: EngineResources,
     docStyle?: { paragraphStyle: ParagraphStyle; textStyle: TextStyle },
   ): void {
     if (this._parent === null || this._parent === undefined) {
-      throw createNoParentError('BoxEngine', 'appendChildBoxEngine');
+      throw createNoParentError('FrameEngine', 'appendChildFrameEngine');
     }
     if (childrenData !== undefined) {
       this._childrenData = childrenData;
@@ -1154,30 +1154,30 @@ export class BoxEngine {
     if (docStyle) this._docStyle = docStyle;
     if (!this._resources || !this._docStyle) return;
 
-    const boxData = this._data;
+    const frameData = this._data;
     const parent = this._parent;
 
     const inheritStyle = this._buildInheritStyle(parent);
     const parentGc = parent.gridCalculator;
-    const isStatic = boxData.position !== 'absolute';
+    const isStatic = frameData.position !== 'absolute';
     const columns = isStatic && parentGc
-      ? parentGc.columnWidth.slice(boxData.left, boxData.left + boxData.width)
-      : [boxData.width];
+      ? parentGc.columnWidth.slice(frameData.left, frameData.left + frameData.width)
+      : [frameData.width];
     const gap = isStatic && parentGc
-      ? parentGc.gaps.slice(boxData.left, boxData.left + boxData.width - 1)
+      ? parentGc.gaps.slice(frameData.left, frameData.left + frameData.width - 1)
       : [];
     const gcOptions: GridCalculatorEngineOptions = {
       width: this.absWidth,
       height: this.absHeight,
-      paddingTop: boxData.paddingTop,
-      paddingBottom: boxData.paddingBottom,
-      paddingLeft: boxData.paddingLeft,
-      paddingRight: boxData.paddingRight,
+      paddingTop: frameData.paddingTop,
+      paddingBottom: frameData.paddingBottom,
+      paddingLeft: frameData.paddingLeft,
+      paddingRight: frameData.paddingRight,
       columns,
       gap,
       paragraphStyle: this._docStyle!.paragraphStyle,
       textStyle: this._docStyle!.textStyle,
-      isBox: true,
+      isFrame: true,
     };
 
     const existingGc = this._gridCalculator;
@@ -1190,7 +1190,7 @@ export class BoxEngine {
     if (this._childrenData === undefined) {
       // children 미주입(undefined)은 기존 childEngines를 유지한다 —
       // DOM `_rawData()`는 children을 의도적으로 제외하므로(엔진-우선 원칙),
-      // children 없는 재주입이 이미 구축된 paragraph 엔진(스레드 프레임 포함)을
+      // children 없는 재주입이 이미 구축된 textFrame 엔진(스레드 프레임 포함)을
       // 소거하면 안 된다. 명시적 소거는 children: [] 주입으로 수행한다 —
       // 빈 배열은 이 가드를 통과해 아래 경로에서 childEngines를 소거한다.
       this._dirty = false;
@@ -1198,27 +1198,27 @@ export class BoxEngine {
     }
 
     const prevContentEngines = this._childEngines.filter(
-      e => !(e instanceof BoxEngine),
-    ) as (ImageEngine | ParagraphEngine | TableEngine)[];
-    if (prevContentEngines.length === 0 && boxData.id) {
-      const fromMap = ctx.prevContentEnginesByBoxId.get(boxData.id);
+      e => !(e instanceof FrameEngine),
+    ) as (ImageEngine | TextFrameEngine | TableEngine)[];
+    if (prevContentEngines.length === 0 && frameData.id) {
+      const fromMap = ctx.prevContentEnginesByFrameId.get(frameData.id);
       if (fromMap) prevContentEngines.push(...fromMap);
     }
 
-    const childEngines: (BoxEngine | ImageEngine | ParagraphEngine | TableEngine)[] = [];
+    const childEngines: (FrameEngine | ImageEngine | TextFrameEngine | TableEngine)[] = [];
 
     if (Array.isArray(this._childrenData)) {
-      for (const childBoxData of this._childrenData) {
-        const childBE = this._buildChildBoxEngine(childBoxData, ctx);
+      for (const childFrameData of this._childrenData) {
+        const childBE = this._buildChildFrameEngine(childFrameData, ctx);
         childEngines.push(childBE);
       }
     } else {
       const content = this._childrenData;
-      if (content.type === 'paragraph' || content.type === 'text') {
-        const paraData: ParagraphData = content.type === 'text'
-          ? { type: 'paragraph', id: content.id, content: content.content, column: 1, gap: 0, paragraphStyle: content.paragraphStyle, textStyle: content.textStyle }
+      if (content.type === 'text-frame' || content.type === 'text') {
+        const paraData: TextFrameData = content.type === 'text'
+          ? { type: 'text-frame', id: content.id, content: content.content, column: 1, gap: 0, paragraphStyle: content.paragraphStyle, textStyle: content.textStyle }
           : content;
-        const pe = this._buildParagraphEngine(paraData, inheritStyle, ctx);
+        const pe = this._buildTextFrameEngine(paraData, inheritStyle, ctx);
         childEngines.push(pe);
       } else if (content.type === 'image') {
         const ie = this._buildImageEngine(content, prevContentEngines, ctx);
@@ -1235,86 +1235,86 @@ export class BoxEngine {
   }
 
   /**
-   * 자식 BoxData로부터 BoxEngine을 구축하거나 재사용하고 layout()을 재귀 호출한다.
-   * reparent(동일 id 박스가 다른 컨테이너로 이동) 시 기존 부모에서 제거한다.
+   * 자식 FrameData로부터 FrameEngine을 구축하거나 재사용하고 layout()을 재귀 호출한다.
+   * reparent(동일 id 프레임가 다른 컨테이너로 이동) 시 기존 부모에서 제거한다.
    */
-  private _buildChildBoxEngine(
-    childBoxData: BoxData,
-    ctx: BoxBuildContext,
-  ): BoxEngine {
-    if (!childBoxData.id) {
-      childBoxData = { ...childBoxData, id: generateEngineId() };
+  private _buildChildFrameEngine(
+    childFrameData: FrameData,
+    ctx: FrameBuildContext,
+  ): FrameEngine {
+    if (!childFrameData.id) {
+      childFrameData = { ...childFrameData, id: generateEngineId() };
     }
 
-    const existingBox = this.findBoxEngineById(childBoxData.id ?? '');
-    if (existingBox) {
-      const oldParent = existingBox.parent;
+    const existingFrame = this.findFrameEngineById(childFrameData.id ?? '');
+    if (existingFrame) {
+      const oldParent = existingFrame.parent;
       if (oldParent !== this) {
-        this._removeBoxFromParent(existingBox, oldParent);
+        this._removeFrameFromParent(existingFrame, oldParent);
       }
-      existingBox.data = childBoxData;
-      existingBox.parent = this;
+      existingFrame.data = childFrameData;
+      existingFrame.parent = this;
     } else {
       ctx.newEnginesCreated = true;
     }
-    const childBoxEngine = existingBox ?? BoxEngine.create(childBoxData, this);
+    const childFrameEngine = existingFrame ?? FrameEngine.create(childFrameData, this);
 
-    childBoxEngine.childrenData = childBoxData.children;
-    childBoxEngine.layout(ctx, undefined, this._resources!, this._docStyle!);
-    return childBoxEngine;
+    childFrameEngine.childrenData = childFrameData.children;
+    childFrameEngine.layout(ctx, undefined, this._resources!, this._docStyle!);
+    return childFrameEngine;
   }
 
   /**
-   * 기존 부모 엔진에서 박스 엔진 참조를 제거한다 (reparent 시).
+   * 기존 부모 엔진에서 프레임 엔진 참조를 제거한다 (reparent 시).
    */
-  private _removeBoxFromParent(box: BoxEngine, oldParent: BoxEngineParent): void {
-    if (oldParent instanceof BoxEngine) {
+  private _removeFrameFromParent(frame: FrameEngine, oldParent: FrameEngineParent): void {
+    if (oldParent instanceof FrameEngine) {
       const children = oldParent.childEngines;
-      const idx = children.indexOf(box);
+      const idx = children.indexOf(frame);
       if (idx >= 0) children.splice(idx, 1);
     } else if (oldParent instanceof PageEngine) {
-      const idx = oldParent.childBoxEngines.indexOf(box);
-      if (idx >= 0) oldParent.childBoxEngines.splice(idx, 1);
+      const idx = oldParent.childFrameEngines.indexOf(frame);
+      if (idx >= 0) oldParent.childFrameEngines.splice(idx, 1);
     } else if (oldParent instanceof TableCellEngine) {
-      if (oldParent.boxEngine === box) oldParent.boxEngine = null;
+      if (oldParent.frameEngine === frame) oldParent.frameEngine = null;
     }
   }
 
   /**
-   * 자식 박스 엔진을 추가한다. 다른 부모에 속해 있던 박스인 경우 reparent된다.
+   * 자식 프레임 엔진을 추가한다. 다른 부모에 속해 있던 프레임인 경우 reparent된다.
    */
-  appendChildBoxEngine(boxEngine: BoxEngine): void {
-    const oldParent = boxEngine.parent;
+  appendChildFrameEngine(frameEngine: FrameEngine): void {
+    const oldParent = frameEngine.parent;
     if (oldParent !== this) {
-      this._removeBoxFromParent(boxEngine, oldParent);
-      boxEngine.parent = this;
+      this._removeFrameFromParent(frameEngine, oldParent);
+      frameEngine.parent = this;
     }
-    this._childEngines = [...this._childEngines, boxEngine];
-    this._appendChildBoxData(boxEngine.data);
+    this._childEngines = [...this._childEngines, frameEngine];
+    this._appendChildFrameData(frameEngine.data);
     this._generation++;
     this._dirty = true;
   }
 
   /**
-   * 자식 박스 엔진을 제거한다.
+   * 자식 프레임 엔진을 제거한다.
    */
-  removeChildBoxEngine(boxEngine: BoxEngine): void {
-    const idx = this._childEngines.indexOf(boxEngine);
+  removeChildFrameEngine(frameEngine: FrameEngine): void {
+    const idx = this._childEngines.indexOf(frameEngine);
     if (idx < 0) return;
     this._childEngines = this._childEngines.filter((_, i) => i !== idx);
-    if (boxEngine.data.id) {
-      this._removeBoxDataFromChildren(boxEngine.data.id);
+    if (frameEngine.data.id) {
+      this._removeFrameDataFromChildren(frameEngine.data.id);
     }
     this._generation++;
     this._dirty = true;
   }
 
   /**
-   * 컨텐츠 엔진(ParagraphEngine | ImageEngine | TableEngine)을 자식으로 추가한다.
-   * 박스는 단일 컨텐츠 또는 다중 자식 박스만 가질 수 있다. 컨텐츠 엔진이 이미 자식에 있으면 교체한다.
+   * 컨텐츠 엔진(TextFrameEngine | ImageEngine | TableEngine)을 자식으로 추가한다.
+   * 프레임는 단일 컨텐츠 또는 다중 자식 프레임만 가질 수 있다. 컨텐츠 엔진이 이미 자식에 있으면 교체한다.
    */
-  appendChildContentEngine(engine: ParagraphEngine | ImageEngine | TableEngine): void {
-    const existingContent = this._childEngines.find(e => !(e instanceof BoxEngine));
+  appendChildContentEngine(engine: TextFrameEngine | ImageEngine | TableEngine): void {
+    const existingContent = this._childEngines.find(e => !(e instanceof FrameEngine));
     if (existingContent) {
       this._childEngines = this._childEngines.map(e => e === existingContent ? engine : e);
     } else {
@@ -1327,7 +1327,7 @@ export class BoxEngine {
   /**
    * 컨텐츠 엔진을 자식에서 제거한다.
    */
-  removeChildContentEngine(engine: ParagraphEngine | ImageEngine | TableEngine): void {
+  removeChildContentEngine(engine: TextFrameEngine | ImageEngine | TableEngine): void {
     const idx = this._childEngines.indexOf(engine);
     if (idx < 0) return;
     this._childEngines = this._childEngines.filter((_, i) => i !== idx);
@@ -1336,51 +1336,51 @@ export class BoxEngine {
   }
 
   /**
-   * 박스 엔진을 다른 부모로 이동시킨다 (reparent).
+   * 프레임 엔진을 다른 부모로 이동시킨다 (reparent).
    */
-  reparentBoxEngine(boxEngine: BoxEngine, newParent: BoxEngineParent): void {
-    const oldParent = boxEngine.parent;
+  reparentFrameEngine(frameEngine: FrameEngine, newParent: FrameEngineParent): void {
+    const oldParent = frameEngine.parent;
     if (oldParent === newParent) return;
-    const boxData = boxEngine.data;
+    const frameData = frameEngine.data;
 
     // oldParent의 _childrenData에서 제거
     if (oldParent instanceof PageEngine) {
-      if (boxData.id) oldParent._removeBoxDataFromChildren(boxData.id);
-    } else if (oldParent instanceof BoxEngine) {
-      oldParent._removeBoxDataFromChildren(boxData.id ?? '');
+      if (frameData.id) oldParent._removeFrameDataFromChildren(frameData.id);
+    } else if (oldParent instanceof FrameEngine) {
+      oldParent._removeFrameDataFromChildren(frameData.id ?? '');
     }
 
     // 엔진 트리 수정
-    this._removeBoxFromParent(boxEngine, oldParent);
-    boxEngine.parent = newParent;
+    this._removeFrameFromParent(frameEngine, oldParent);
+    frameEngine.parent = newParent;
 
     // newParent에 추가 (엔진 트리 + _childrenData)
     if (newParent instanceof PageEngine) {
-      newParent.appendChildBoxEngine(boxEngine);
-    } else if (newParent instanceof BoxEngine) {
-      newParent.appendChildBoxEngine(boxEngine);
+      newParent.appendChildFrameEngine(frameEngine);
+    } else if (newParent instanceof FrameEngine) {
+      newParent.appendChildFrameEngine(frameEngine);
     } else if (newParent instanceof TableCellEngine) {
-      newParent.boxEngine = boxEngine;
+      newParent.frameEngine = frameEngine;
     }
     this._generation++;
     this._dirty = true;
   }
 
   /**
-   * 이 박스와 하위 요소들을 좌우/상하 반전한다.
+   * 이 프레임와 하위 요소들을 좌우/상하 반전한다.
    *
-   * - `static` 박스: `left`는 컬럼 인덱스, `width`는 컬럼 span.
+   * - `static` 프레임: `left`는 컬럼 인덱스, `width`는 컬럼 span.
    *   - 좌우: `left = columnCount - left - width`
    *   - 상하: `top = totalLines - top - height`
-   * - `absolute` 박스: `left`/`top`/`width`/`height` 모두 mm.
+   * - `absolute` 프레임: `left`/`top`/`width`/`height` 모두 mm.
    *   - 부모가 document: `left = containerWidth - left - width`
-   *   - 부모가 box: `left = innerWidth - left - width`
+   *   - 부모가 frame: `left = innerWidth - left - width`
    *
    * 보더/패딩 방향도 함께 교환한다. 자식도 재귀적으로 반전한다.
    *
    * @param axis - 반전 축
    * @param container - 부모 컨테이너 메트릭 (컬럼 수, 내부 mm 크기 등)
-   * @param metricsById - 각 박스 id별 mm 크기 map
+   * @param metricsById - 각 프레임 id별 mm 크기 map
    */
   flipLayout(
     axis: 'horizontal' | 'vertical' | 'both',
@@ -1446,9 +1446,9 @@ export class BoxEngine {
     };
 
     for (const child of this._childEngines) {
-      if (child instanceof BoxEngine) {
+      if (child instanceof FrameEngine) {
         child.flipLayout(axis, childContainer, metricsById);
-      } else if (child instanceof ParagraphEngine) {
+      } else if (child instanceof TextFrameEngine) {
         child.flipLayout(axis);
       }
     }
@@ -1457,29 +1457,29 @@ export class BoxEngine {
   }
 
   /**
-   * ParagraphData로부터 ParagraphEngine을 구축한다.
+   * TextFrameData로부터 TextFrameEngine을 구축한다.
    * 기존 단락 엔진이 있을 때, 텍스트/컬럼/스타일/부모 기하가 불변이면
    * `data` setter(전체 리셋) 대신 `updateOverlayContext`(캐시 보존)를 사용한다.
    */
-  private _buildParagraphEngine(
-    paraData: ParagraphData,
+  private _buildTextFrameEngine(
+    paraData: TextFrameData,
     inheritStyle: InheritStyle,
-    ctx: BoxBuildContext,
-  ): ParagraphEngine {
+    ctx: FrameBuildContext,
+  ): TextFrameEngine {
     if (!paraData.id) {
       paraData = { ...paraData, id: generateEngineId() };
     }
     const gc = this._gridCalculator;
     if (!gc) {
-      throw new Error('BoxEngine.gridCalculator must be set before building ParagraphEngine');
+      throw new Error('FrameEngine.gridCalculator must be set before building TextFrameEngine');
     }
     const column = paraData.column ?? gc.columnWidth;
     const gap = paraData.gap ?? gc.gaps;
 
     const overlayEngines = this.overlayElements;
     // 문단 소비 좌표(parentAbsRect, char rect 등)는 지면 절대이므로 문단에는
-    // 승격된 S-abs→P 변환을 주입한다 (docs/BOX_ROTATION.md §2.2 —
-    // T_para = T_box ∘ Translate(−parentAbsRect.origin)).
+    // 승격된 S-abs→P 변환을 주입한다 (docs/FRAME_ROTATION.md §2.2 —
+    // T_para = T_frame ∘ Translate(−parentAbsRect.origin)).
     const parentAbsTransform = this.absTransformS;
 
     const newInheritStyle = {
@@ -1490,9 +1490,9 @@ export class BoxEngine {
     const parentAbsRect = this.absRect;
     const resources = this._resources!;
 
-    const existingPara = this._childEngines.find(e => e instanceof ParagraphEngine);
+    const existingPara = this._childEngines.find(e => e instanceof TextFrameEngine);
     if (existingPara) {
-      const pe = existingPara as ParagraphEngine;
+      const pe = existingPara as TextFrameEngine;
       const oldData = pe.data;
 
       const structureUnchanged =
@@ -1513,7 +1513,7 @@ export class BoxEngine {
           // content 미지정(undefined) 주입은 기존 textContent를 보존한다 —
           // DOM `_rawData()`는 편집 중 문단의 content를 제외할 수 있고,
           // `?? ''`로 강제하면 편집 중 재주입이 내용을 소거한다 (IME 회귀:
-          // 조합 중 box layout() 재호출이 content를 지웠다).
+          // 조합 중 frame layout() 재호출이 content를 지웠다).
           content: paraData.content ?? pe.textContent,
           column,
           gap,
@@ -1524,7 +1524,7 @@ export class BoxEngine {
           parentAbsRect,
           absTransform: parentAbsTransform,
           resources,
-          parentBox: this,
+          parentFrame: this,
         };
         pe.layoutStructure();
       }
@@ -1545,9 +1545,9 @@ export class BoxEngine {
       parentAbsRect,
       absTransform: parentAbsTransform,
       resources,
-      parentBox: this,
+      parentFrame: this,
     };
-    const pe = ParagraphEngine.create(engineData);
+    const pe = TextFrameEngine.create(engineData);
     pe.layoutStructure();
     return pe;
   }
@@ -1558,15 +1558,15 @@ export class BoxEngine {
    */
   private _buildImageEngine(
     imgData: ImageData,
-    prevContentEngines: (ImageEngine | ParagraphEngine | TableEngine)[],
-    ctx: BoxBuildContext,
+    prevContentEngines: (ImageEngine | TextFrameEngine | TableEngine)[],
+    ctx: FrameBuildContext,
   ): ImageEngine {
     if (!imgData.id) {
       imgData = { ...imgData, id: generateEngineId() };
     }
     const contentAbsRect = this.contentAbsRect;
     // 이미지 소비 좌표(contentAbsRect, displayRect)는 지면 절대이므로
-    // 승격된 S-abs→P 변환을 주입한다 (docs/BOX_ROTATION.md §2.2).
+    // 승격된 S-abs→P 변환을 주입한다 (docs/FRAME_ROTATION.md §2.2).
     const parentAbsTransform = this.absTransformS;
 
     const existing = this._childEngines.find(e => e instanceof ImageEngine)
@@ -1582,8 +1582,8 @@ export class BoxEngine {
         width: imgData.width,
         height: imgData.height,
         dpi: imgData.dpi,
-        overlapPadding: imgData.overlapPadding,
-        overlapMode: imgData.overlapMode ?? 'path',
+        textWrapOffset: imgData.textWrapOffset,
+        textWrapMode: imgData.textWrapMode ?? 'contour',
         objectFit: imgData.objectFit ?? 'cover',
         originalWidth: imgData.originalWidth,
         originalHeight: imgData.originalHeight,
@@ -1608,8 +1608,8 @@ export class BoxEngine {
       width: imgData.width,
       height: imgData.height,
       dpi: imgData.dpi,
-      overlapPadding: imgData.overlapPadding,
-      overlapMode: imgData.overlapMode ?? 'path',
+      textWrapOffset: imgData.textWrapOffset,
+      textWrapMode: imgData.textWrapMode ?? 'contour',
       objectFit: imgData.objectFit ?? 'cover',
       originalWidth: imgData.originalWidth,
       originalHeight: imgData.originalHeight,
@@ -1630,11 +1630,11 @@ export class BoxEngine {
   }
 
   /**
-   * TableData로부터 TableEngine을 구축하고 셀 내부 박스 엔진을 재귀 구축한다.
+   * TableData로부터 TableEngine을 구축하고 셀 내부 프레임 엔진을 재귀 구축한다.
    */
   private _buildTableEngine(
     tableData: TableData,
-    ctx: BoxBuildContext,
+    ctx: FrameBuildContext,
   ): TableEngine {
     if (!tableData.id) {
       tableData = { ...tableData, id: generateEngineId() };
@@ -1660,15 +1660,15 @@ export class BoxEngine {
 
       const cellChildren = placement.cell.children;
       if (!cellChildren || cellChildren.length === 0) {
-        cellEngine.boxEngine = null;
+        cellEngine.frameEngine = null;
         continue;
       }
 
-      const cellBoxData = cellChildren.length === 1
+      const cellFrameData = cellChildren.length === 1
         ? cellChildren[0]
-        : { type: 'box' as const, left: 0, top: 0, width: 1, height: 1, children: cellChildren };
-      const cellBoxEngine = this._buildCellBoxEngine(cellBoxData, cellEngine, ctx);
-      cellEngine.boxEngine = cellBoxEngine;
+        : { type: 'frame' as const, left: 0, top: 0, width: 1, height: 1, children: cellChildren };
+      const cellFrameEngine = this._buildCellFrameEngine(cellFrameData, cellEngine, ctx);
+      cellEngine.frameEngine = cellFrameEngine;
     }
     for (const row of te.rowEngines) {
       for (const cell of row.cellEngines) {
@@ -1680,52 +1680,52 @@ export class BoxEngine {
   }
 
   /**
-   * 테이블 셀 내부 박스 엔진을 구축하거나 재사용하고 layout()을 호출한다.
+   * 테이블 셀 내부 프레임 엔진을 구축하거나 재사용하고 layout()을 호출한다.
    *
-   * `TableEngine.buildCellBoxEngines()`에서도 호출하여
-   * `TableElement._layoutStructure()`가 `engine.layout()` 후 셀 박스 엔진을
+   * `TableEngine.buildCellFrameEngines()`에서도 호출하여
+   * `TableElement._layoutStructure()`가 `engine.layout()` 후 셀 프레임 엔진을
    * 재구축할 수 있도록 공개 메서드로 제공한다.
    *
-   * @param cellBoxData - 셀 내부 박스 데이터
+   * @param cellFrameData - 셀 내부 프레임 데이터
    * @param cellEngine - 셀 엔진
-   * @param ctx - 박스 빌드 컨텍스트
-   * @returns 구축 또는 재사용된 BoxEngine
+   * @param ctx - 프레임 빌드 컨텍스트
+   * @returns 구축 또는 재사용된 FrameEngine
    */
-  buildCellBoxEngine(
-    cellBoxData: BoxData,
+  buildCellFrameEngine(
+    cellFrameData: FrameData,
     cellEngine: TableCellEngine,
-    ctx: BoxBuildContext,
-  ): BoxEngine {
-    if (!cellBoxData.id) {
-      cellBoxData = { ...cellBoxData, id: generateEngineId() };
+    ctx: FrameBuildContext,
+  ): FrameEngine {
+    if (!cellFrameData.id) {
+      cellFrameData = { ...cellFrameData, id: generateEngineId() };
     }
 
-    const existingBox = cellEngine.findBoxEngineById(cellBoxData.id ?? '')
-      ?? ctx.prevCellBoxEnginesById.get(cellBoxData.id!);
-    if (existingBox) {
-      const cellBoxId = cellBoxData.id!;
-      existingBox.data = cellBoxData;
-      if (existingBox.parent !== cellEngine) {
-        existingBox.parent = cellEngine;
+    const existingFrame = cellEngine.findFrameEngineById(cellFrameData.id ?? '')
+      ?? ctx.prevCellFrameEnginesById.get(cellFrameData.id!);
+    if (existingFrame) {
+      const cellFrameId = cellFrameData.id!;
+      existingFrame.data = cellFrameData;
+      if (existingFrame.parent !== cellEngine) {
+        existingFrame.parent = cellEngine;
       } else {
-        existingBox._markDirty();
+        existingFrame._markDirty();
       }
-      ctx.prevCellBoxEnginesById.delete(cellBoxId);
+      ctx.prevCellFrameEnginesById.delete(cellFrameId);
     } else {
       ctx.newEnginesCreated = true;
     }
-    const cellBoxEngine = existingBox ?? BoxEngine.create(cellBoxData, cellEngine);
+    const cellFrameEngine = existingFrame ?? FrameEngine.create(cellFrameData, cellEngine);
 
-    cellBoxEngine.childrenData = cellBoxData.children;
-    cellBoxEngine.layout(ctx, undefined, this._resources!, this._docStyle!);
-    return cellBoxEngine;
+    cellFrameEngine.childrenData = cellFrameData.children;
+    cellFrameEngine.layout(ctx, undefined, this._resources!, this._docStyle!);
+    return cellFrameEngine;
   }
 
   /**
-   * `_buildCellBoxEngine`의 internal 별칭.
+   * `_buildCellFrameEngine`의 internal 별칭.
    * 기존 호출 호환성을 위해 유지한다.
    */
-  private _buildCellBoxEngine = this.buildCellBoxEngine;
+  private _buildCellFrameEngine = this.buildCellFrameEngine;
 
   /**
    * 기존 GridCalculatorEngine의 입력 파라미터와 새 옵션이 동일한지 비교한다.
@@ -1739,7 +1739,7 @@ export class BoxEngine {
       _width: number; _height: number;
       _paddingTop: number; _paddingBottom: number; _paddingLeft: number; _paddingRight: number;
       _inputColumns: number | number[]; _inputGap: number | number[];
-      _paragraphStyle: object; _textStyle: object; _isBox: boolean;
+      _paragraphStyle: object; _textStyle: object; _isFrame: boolean;
     };
     return g._width === opts.width
       && g._height === opts.height
@@ -1751,13 +1751,13 @@ export class BoxEngine {
       && valueEqual(g._inputGap, opts.gap)
       && g._paragraphStyle === opts.paragraphStyle
       && g._textStyle === opts.textStyle
-      && g._isBox === opts.isBox;
+      && g._isFrame === opts.isFrame;
   }
 
   /**
    * 부모로부터 상속 스타일을 구성한다.
    */
-  private _buildInheritStyle(parent: BoxEngineParent): InheritStyle {
+  private _buildInheritStyle(parent: FrameEngineParent): InheritStyle {
     const gc = parent.gridCalculator;
     const padTop = (parent as { paddingTop?: number }).paddingTop ?? 0;
     const padRight = (parent as { paddingRight?: number }).paddingRight ?? 0;
@@ -1778,15 +1778,15 @@ export class BoxEngine {
 }
 
 /**
- * BoxEngine.layout() 트리 구축 중 공유되는 컨텍스트.
- * - prevContentEnginesByBoxId: 이전 트리의 content 엔진을 id로 보존하여 rgbaData 등 유지
- * - prevCellBoxEnginesById: 이전 트리의 테이블 셀 박스 엔진을 box id로 보존.
+ * FrameEngine.layout() 트리 구축 중 공유되는 컨텍스트.
+ * - prevContentEnginesByFrameId: 이전 트리의 content 엔진을 id로 보존하여 rgbaData 등 유지
+ * - prevCellFrameEnginesById: 이전 트리의 테이블 셀 프레임 엔진을 frame id로 보존.
  *   라벨 시프트(행/열 삭제, merge/split)로 cellLabel 매칭이 실패해도
  *   단락 `_layoutCache` / 이미지 `rgbaData`를 재사용한다.
  * - newEnginesCreated: 새 엔진이 생성되었는지 여부 (PageEngine._syncEngineIdsToDom 스킵 판단)
  */
-export interface BoxBuildContext {
-  prevContentEnginesByBoxId: Map<string, (ImageEngine | ParagraphEngine | TableEngine)[]>;
-  prevCellBoxEnginesById: Map<string, BoxEngine>;
+export interface FrameBuildContext {
+  prevContentEnginesByFrameId: Map<string, (ImageEngine | TextFrameEngine | TableEngine)[]>;
+  prevCellFrameEnginesById: Map<string, FrameEngine>;
   newEnginesCreated: boolean;
 }

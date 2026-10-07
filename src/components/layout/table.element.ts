@@ -9,7 +9,7 @@ import {
   GridResolution,
   TableEngine,
   type BorderSegment,
-  type BoxBuildContext,
+  type FrameBuildContext,
 } from "@/engine";
 import { ColorRegistry } from "@/resource";
 import { Z_INDEX_TABLE_BORDER, Z_INDEX_TABLE_RESIZE, Z_INDEX_TABLE_SELECTION, MIN_TABLE_COL_WIDTH, MIN_TABLE_ROW_HEIGHT } from "@/constants";
@@ -18,7 +18,7 @@ import { EditManager } from "@/edit/edit-manager";
 import { TableKeyboardController } from "@/edit/table-keyboard-controller";
 import { TableStructureEditor } from "@/edit/table-structure-editor";
 import { LayoutPageElement } from "./page.element";
-import { LayoutBoxElement } from "./box.element";
+import { LayoutFrameElement } from "./frame.element";
 import { LayoutTableRowElement } from "./tr.element";
 import { LayoutTableCellElement } from "./td.element";
 import { TableCellEngine } from "@/engine";
@@ -42,7 +42,7 @@ const HOST_STYLE_ID = '__layout_host_style__';
 /**
  * 테이블 요소. `<x-layout-table>` 커스텀 엘리먼트.
  *
- * box의 콘텐츠 타입으로, 부모 box의 콘텐츠 영역을 가득 채우며
+ * frame의 콘텐츠 타입으로, 부모 frame의 콘텐츠 영역을 가득 채우며
  * 내부를 colWidths × 행 높이 그리드로 분할한다.
  * 보더 레이어를 shadow root에 렌더링하고, 자식 TR/TD에 메트릭을 부여한다.
  */
@@ -284,22 +284,22 @@ export class LayoutTableElement extends HTMLElement {
   private _layoutStructure(): void {
     if (!this.isConnected) return;
 
-    const parentBox = this.parentElement;
-    if (!(parentBox instanceof LayoutBoxElement)) {
+    const parentFrame = this.parentElement;
+    if (!(parentFrame instanceof LayoutFrameElement)) {
       this._gridResolution = undefined;
       return;
     }
 
-    const contentWidth = parentBox.absWidth
-      - (parentBox.paddingLeft ?? 0) - (parentBox.paddingRight ?? 0);
+    const contentWidth = parentFrame.absWidth
+      - (parentFrame.paddingLeft ?? 0) - (parentFrame.paddingRight ?? 0);
 
-    const parentBoxEngine = parentBox.engine;
-    if (!parentBoxEngine) {
+    const parentFrameEngine = parentFrame.engine;
+    if (!parentFrameEngine) {
       this._gridResolution = undefined;
       return;
     }
 
-    const existing = parentBoxEngine.childEngines.find(e => e instanceof TableEngine);
+    const existing = parentFrameEngine.childEngines.find(e => e instanceof TableEngine);
     if (existing) {
       this._engine = existing;
     }
@@ -312,8 +312,8 @@ export class LayoutTableElement extends HTMLElement {
     };
 
     if (!this._engine) {
-      this._engine = TableEngine.create(tableData, parentBoxEngine);
-      parentBoxEngine.childEngines = [...parentBoxEngine.childEngines, this._engine];
+      this._engine = TableEngine.create(tableData, parentFrameEngine);
+      parentFrameEngine.childEngines = [...parentFrameEngine.childEngines, this._engine];
     } else {
       this._engine.data = tableData;
     }
@@ -321,21 +321,21 @@ export class LayoutTableElement extends HTMLElement {
     this._engine.layout();
 
     // Engine-first: engine.layout()이 row/cell 엔진을 재구축한 후,
-    // 셀 내부 박스 엔진도 재구축하여 extractData가 항상 최신 상태를 반영하도록 한다.
+    // 셀 내부 프레임 엔진도 재구축하여 extractData가 항상 최신 상태를 반영하도록 한다.
     // TableStructureEditor (merge/unmerge/insert/delete) 등의 구조 변경 후에도
-    // 이 호출을 통해 TableCellEngine.boxEngine이 올바른 BoxData와 연결된다.
-    const ctx: BoxBuildContext = {
-      prevContentEnginesByBoxId: new Map(),
-      prevCellBoxEnginesById: this._engine.collectPrevCellBoxEngines(),
+    // 이 호출을 통해 TableCellEngine.frameEngine이 올바른 FrameData와 연결된다.
+    const ctx: FrameBuildContext = {
+      prevContentEnginesByFrameId: new Map(),
+      prevCellFrameEnginesById: this._engine.collectPrevCellFrameEngines(),
       newEnginesCreated: false,
     };
-    this._engine.buildCellBoxEngines(parentBoxEngine, ctx);
+    this._engine.buildCellFrameEngines(parentFrameEngine, ctx);
 
     this._gridResolution = this._engine.gridResolution ?? undefined;
     this._resolvedColWidths = this._gridResolution?.colWidths ?? [];
 
     // 계산된 rowHeights/colWidths를 원본 데이터에 write-back하여
-    // 이후 layout(부모 box 리사이즈 등)에서 리사이즈된 값이 입력으로 사용되도록 한다.
+    // 이후 layout(부모 frame 리사이즈 등)에서 리사이즈된 값이 입력으로 사용되도록 한다.
     // 리사이즈 핸들 드래그 중에는 핸들러가 직접 _colWidths/TR.height를
     // 관리하므로 write-back하지 않는다.
     if (this._gridResolution && !this._resizeState) {
@@ -657,13 +657,13 @@ export class LayoutTableElement extends HTMLElement {
   }
 
   private _notifyTablePropertyChange(): void {
-    const parentBox = this.parentElement;
-    if (parentBox instanceof LayoutBoxElement) {
-      const editManager = parentBox.editManager;
-      editManager?._dispatchBoxPropertyChange({
-        element: parentBox,
+    const parentFrame = this.parentElement;
+    if (parentFrame instanceof LayoutFrameElement) {
+      const editManager = parentFrame.editManager;
+      editManager?._dispatchFramePropertyChange({
+        element: parentFrame,
         property: 'table-grid',
-      } as unknown as Parameters<typeof editManager._dispatchBoxPropertyChange>[0]);
+      } as unknown as Parameters<typeof editManager._dispatchFramePropertyChange>[0]);
     }
   }
 
@@ -825,7 +825,7 @@ export class LayoutTableElement extends HTMLElement {
     newColWidths[leftIdx] = newLeft;
     newColWidths[rightIdx] = newRight;
     this._colWidths = newColWidths;
-    // 드래그 중에는 boxPropertyChange를 발생시키지 않는다 — undo 스냅샷이
+    // 드래그 중에는 framePropertyChange를 발생시키지 않는다 — undo 스냅샷이
     // 프레임마다 홍수되는 것을 방지한다. 최종 스냅샷은 pointerup에서 1회 발행.
     this.layout();
     void this.render();
@@ -926,10 +926,10 @@ export class LayoutTableElement extends HTMLElement {
     const inTable = (target instanceof Element && target.closest?.('x-layout-table') === this)
       || target === this;
     const em = this.editManager;
-    // 빈 셀은 items[0] box가 없어 LayoutSelectionController가 TD 자체를
-    // selectedLayouts에 넣는다. box-only 검사는 빈 셀에서 F5/F7/F8을 차단한다.
+    // 빈 셀은 items[0] frame가 없어 LayoutSelectionController가 TD 자체를
+    // selectedLayouts에 넣는다. frame-only 검사는 빈 셀에서 F5/F7/F8을 차단한다.
     const hasSelectedLayoutInTd = em?.selectedLayouts.some(layout => {
-      if (!(layout instanceof LayoutBoxElement) && !(layout instanceof LayoutTableCellElement)) return false;
+      if (!(layout instanceof LayoutFrameElement) && !(layout instanceof LayoutTableCellElement)) return false;
       const td = layout.closest('x-layout-td');
       if (!td) return false;
       const owningTable = td.closest('x-layout-table');
@@ -1095,7 +1095,7 @@ export class LayoutTableElement extends HTMLElement {
     return parent?.absHeight ?? 0;
   }
 
-  /** 테이블은 부모 box의 zIndex를 따르므로 정렬 시 영향을 주지 않는 0을 반환 */
+  /** 테이블은 부모 frame의 zIndex를 따르므로 정렬 시 영향을 주지 않는 0을 반환 */
   get zIndex(): number { return 0; }
 
   get items(): LayoutTableRowElement[] {
@@ -1104,9 +1104,9 @@ export class LayoutTableElement extends HTMLElement {
     );
   }
 
-  get overlayElements(): LayoutBoxElement[] {
+  get overlayElements(): LayoutFrameElement[] {
     if (!this.parentElement) return [];
-    const parent = this.parentElement as unknown as { overlayElements?: LayoutBoxElement[] };
+    const parent = this.parentElement as unknown as { overlayElements?: LayoutFrameElement[] };
     return parent.overlayElements ?? [];
   }
 }

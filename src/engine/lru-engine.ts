@@ -2,13 +2,13 @@
  * 엔진 계층 전용 LRU 캐시.
  *
  * `@/utils`의 LRU는 DOM 의존성을 가질 수 있어 엔진 계층(Node.js 호환)에서는
- * 이 최소 구현을 사용한다. `paragraph-engine.ts`에서 분리한 순수 자료구조다.
+ * 이 최소 구현을 사용한다. `text-frame-engine.ts`에서 분리한 순수 자료구조다.
  *
  * @file src/engine/lru-engine.ts
  */
 
 /**
- * ParagraphEngine 내부 전용 LRU 캐시.
+ * TextFrameEngine 내부 전용 LRU 캐시.
  * `@/utils` DOM 의존성을 피하기 위해 엔진 파일에 최소 구현.
  *
  * @template K - 키 타입

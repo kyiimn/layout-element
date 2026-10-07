@@ -3,10 +3,10 @@
  *
  * `ImageEngine.displayRect`가 모드별로 표시 위치/크기를 계산하는 단일 소스다:
  *
- * - `'cover'`: box 영역을 채우면서 원본 비율 유지. 넘치는 부분 크롭(중앙 정렬).
- * - `'contain'`: box 안에 전체 이미지 표시. 여백 발생(중앙 정렬).
- * - `'fill'`: box 영역에 맞춰 늘림. 비율 무시.
- * - `'none'`: `x`/`y`/`width`/`height` **입력값을 그대로** 사용해 박스 내
+ * - `'cover'`: frame 영역을 채우면서 원본 비율 유지. 넘치는 부분 크롭(중앙 정렬).
+ * - `'contain'`: frame 안에 전체 이미지 표시. 여백 발생(중앙 정렬).
+ * - `'fill'`: frame 영역에 맞춰 늘림. 비율 무시.
+ * - `'none'`: `x`/`y`/`width`/`height` **입력값을 그대로** 사용해 프레임 내
  *   지정 위치/크기로 배치. 생략된 `width`/`height`는 원본 크기(1:1) 폴백.
  *
  * `cover`/`contain`/`fill`에서는 입력 `x`/`y`/`width`/`height`를 **무시**한다.
@@ -21,11 +21,11 @@ export type ImageObjectFit = 'cover' | 'fill' | 'contain' | 'none';
  * 단락보다 앞쪽에 떠 있는(z-index가 큰) 이미지가 텍스트와 겹칠 때,
  * 텍스트가 이미지를 어떻게 회피할지 결정한다.
  *
- * - **`'path'`** (기본값): 이미지 캔버스의 불투명 픽셀 윤곽을 따라 텍스트가 흐른다.
- *   투명 영역은 통과하며, `overlapPadding`이 설정되면 타원 기반 패딩이 적용된다.
+ * - **`'contour'`** (기본값): 이미지 캔버스의 불투명 픽셀 윤곽을 따라 텍스트가 흐른다.
+ *   투명 영역은 통과하며, `textWrapOffset`이 설정되면 타원 기반 패딩이 적용된다.
  *   현재 동작과 동일하다.
- * - **`'box'`**: 이미지를 일반 박스처럼 취급한다. 캔버스 픽셀 검사를 수행하지 않고
- *   박스 기하학적 rect 기준으로 오버랩을 판정한다. `overlapPadding`은 적용된다.
+ * - **`'frame'`**: 이미지를 일반 프레임처럼 취급한다. 캔버스 픽셀 검사를 수행하지 않고
+ *   프레임 기하학적 rect 기준으로 오버랩을 판정한다. `textWrapOffset`은 적용된다.
  *   투명 영역도 텍스트를 차단한다.
  * - **`'none'`**: 오버랩 회피를完全不히 하지 않는다. 텍스트가 이미지 아래에
  *   그대로 쓰여지고 이미지가 그 위를 덮는다. `overlayElements`에서 제외되어
@@ -33,13 +33,13 @@ export type ImageObjectFit = 'cover' | 'fill' | 'contain' | 'none';
  *
  * @readonly
  */
-export type OverlapMode = 'path' | 'box' | 'none';
+export type TextWrapMode = 'contour' | 'bounding-box' | 'none';
 
 /**
  * 이미지 표시 영역과 소스를 정의하는 데이터.
  *
  * `<canvas>`를 사용해 이미지를 렌더링한다. 원본 이미지를 `width`×`height`(mm)
- * 크기로 리사이즈하여 박스 내 `(x, y)` 위치에 배치한다. 박스(캔버스) 크기를
+ * 크기로 리사이즈하여 프레임 내 `(x, y)` 위치에 배치한다. 프레임(캔버스) 크기를
  * 벗어나는 부분은 자동으로 clip되어 크롭 효과를 낸다.
  *
  * ### 엔진-우선 원칙 (objectFit 모드별 시맨틱)
@@ -48,9 +48,9 @@ export type OverlapMode = 'path' | 'box' | 'none';
  *
  * - `objectFit`이 `'cover'`/`'contain'`/`'fill'`이면 `x`/`y`/`width`/`height`
  *   **입력값을 무시**하고, `objectFit` + `originalWidth`/`originalHeight` +
- *   박스 크기(`contentAbsRect`)로 자동 계산한 값으로만 렌더링한다.
+ *   프레임 크기(`contentAbsRect`)로 자동 계산한 값으로만 렌더링한다.
  * - `objectFit`이 `'none'`이면 `x`/`y`/`width`/`height` **입력값을 그대로** 사용해
- *   박스 내 지정 위치/크기로 배치한다. 생략된 `width`/`height`는 원본 크기(1:1) 폴백.
+ *   프레임 내 지정 위치/크기로 배치한다. 생략된 `width`/`height`는 원본 크기(1:1) 폴백.
  *
  * `urlLoader`가 설정되면 원본 URL을 로더에 전달하여 실제 로드할 URL을 얻는다.
  * CDN URL 리라이팅, 서명된 URL 발급, base64 인라인 데이터 반환 등의
@@ -64,21 +64,21 @@ export type ImageData = {
   id?: string;
 
   /**
-   * 박스 내 이미지 표시 시작 X 위치 (mm).
+   * 프레임 내 이미지 표시 시작 X 위치 (mm).
    *
    * `objectFit`이 `'none'`일 때만 렌더링에 반영된다.
    * `cover`/`contain`/`fill`에서는 무시되고 엔진이 자동 계산한다.
-   * 음수면 이미지가 박스 왼쪽으로 치워져 원본의 오른쪽 일부가 크롭된다.
+   * 음수면 이미지가 프레임 왼쪽으로 치워져 원본의 오른쪽 일부가 크롭된다.
    * 생략 시 0.
    */
   x?: number;
 
   /**
-   * 박스 내 이미지 표시 시작 Y 위치 (mm).
+   * 프레임 내 이미지 표시 시작 Y 위치 (mm).
    *
    * `objectFit`이 `'none'`일 때만 렌더링에 반영된다.
    * `cover`/`contain`/`fill`에서는 무시되고 엔진이 자동 계산한다.
-   * 음수면 이미지가 박스 위쪽으로 치워져 원본의 아래쪽 일부가 크롭된다.
+   * 음수면 이미지가 프레임 위쪽으로 치워져 원본의 아래쪽 일부가 크롭된다.
    * 생략 시 0.
    */
   y?: number;
@@ -114,7 +114,7 @@ export type ImageData = {
   zIndex?: number;
 
   /** 오버랩 감지 시 이미지 불투명 픽셀 주변의 패딩 (mm). 숫자면 상하좌우 동일. */
-  overlapPadding?: number | { top?: number; right?: number; bottom?: number; left?: number };
+  textWrapOffset?: number | { top?: number; right?: number; bottom?: number; left?: number };
 
   /**
    * 오버랩 처리 모드.
@@ -122,13 +122,13 @@ export type ImageData = {
    * 단락보다 앞쪽에 떠 있는(z-index가 큰) 이미지가 텍스트와 겹칠 때,
    * 텍스트가 이미지를 어떻게 회피할지 결정한다.
    *
-   * - `'path'` (기본값): 불투명 픽셀 윤곽을 따라 흐름. 투명 영역 통과.
-   * - `'box'`: 박스 rect 기준으로 오버랩. 투명 영역도 차단. `overlapPadding` 적용.
+   * - `'contour'` (기본값): 불투명 픽셀 윤곽을 따라 흐름. 투명 영역 통과.
+   * - `'frame'`: 프레임 rect 기준으로 오버랩. 투명 영역도 차단. `textWrapOffset` 적용.
    * - `'none'`: 오버랩 회피 없음. 텍스트가 이미지 아래에 쓰여지고 이미지가 덮음.
    *
-   * 생략 시 `'path'`.
+   * 생략 시 `'contour'`.
    */
-  overlapMode?: OverlapMode;
+  textWrapMode?: TextWrapMode;
 
   /**
    * 원본 이미지 너비 (mm).
@@ -152,7 +152,7 @@ export type ImageData = {
    * `ImageEngine.displayRect`가 표시 위치/크기를 계산하는 단일 소스다:
    *
    * - `'cover'`/`'contain'`/`'fill'`: 입력 `x`/`y`/`width`/`height`를 무시하고
-   *   `originalWidth`/`originalHeight` + 박스 크기로 자동 계산한다.
+   *   `originalWidth`/`originalHeight` + 프레임 크기로 자동 계산한다.
    * - `'none'`: 입력 `x`/`y`/`width`/`height`를 그대로 사용한다.
    *
    * 기본값 `'cover'`.

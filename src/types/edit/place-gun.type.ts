@@ -1,13 +1,13 @@
 import type { TextStyle, ParagraphStyle } from "../style";
-import type { BoxData } from "../layout/box.type";
+import type { FrameData } from "../layout/frame.type";
 
 /**
  * Place Gun으로 장전할 컨텐츠의 종류.
  *
- * - `'text'`: 텍스트 단락. 클릭 위치의 paragraph 요소에 텍스트를 주입한다.
+ * - `'text'`: 텍스트 단락. 클릭 위치의 textFrame 요소에 텍스트를 주입한다.
  * - `'image'`: 이미지. 클릭 위치의 image 요소에 이미지 URL을 주입한다.
- * - `'element'`: 요소 패턴. 클릭 위치에 BoxData 트리를 주입한다.
- * - `'style'`: 스타일 패턴. 클릭한 paragraph에 텍스트/문단 스타일을 주입한다.
+ * - `'element'`: 요소 패턴. 클릭 위치에 FrameData 트리를 주입한다.
+ * - `'style'`: 스타일 패턴. 클릭한 textFrame에 텍스트/문단 스타일을 주입한다.
  *
  * @readonly
  */
@@ -61,22 +61,22 @@ export type ImageContent = {
 /**
  * 요소 패턴 컨텐츠의 본문 데이터.
  *
- * 저장된 BoxData 트리와 position 정보를 포함한다.
+ * 저장된 FrameData 트리와 position 정보를 포함한다.
  * 주입 시 position에 따라 클릭 위치를 기준으로 좌표를 계산한다.
  */
 export type ElementPatternContent = {
   /** 패턴 고유 식별자. */
   uid: string;
-  /** 저장된 BoxData (id 제거됨, 최상위 left/top=0). */
-  boxData: BoxData;
-  /** 박스 배치 모드. */
+  /** 저장된 FrameData (id 제거됨, 최상위 left/top=0). */
+  frameData: FrameData;
+  /** 프레임 배치 모드. */
   position: 'static' | 'absolute';
 };
 
 /**
  * 스타일 패턴 컨텐츠의 본문 데이터.
  *
- * 주입 시 클릭한 paragraph의 textStyle/paragraphStyle을 덮어쓴다.
+ * 주입 시 클릭한 textFrame의 textStyle/paragraphStyle을 덮어쓴다.
  */
 export type StylePatternContent = {
   /** 패턴 고유 식별자. */
@@ -126,7 +126,7 @@ export type PlaceGunItem = {
    * 컨텐츠 본문 데이터.
    * - `contentType === 'text'`: {@link ArticleContent} (uid, title, body).
    * - `contentType === 'image'`: {@link ImageContent} (uid, caption).
-   * - `contentType === 'element'`: {@link ElementPatternContent} (uid, boxData, position).
+   * - `contentType === 'element'`: {@link ElementPatternContent} (uid, frameData, position).
    * - `contentType === 'style'`: {@link StylePatternContent} (uid, textStyle, paragraphStyle).
    */
   content: ArticleContent | ImageContent | ElementPatternContent | StylePatternContent;
@@ -148,7 +148,7 @@ export type PlaceGunChangeEventDetail = {
 /**
  * `placeGunBefore` 이벤트의 상세 정보.
  *
- * Place Gun 항목이 box에 주입되기 **직전**에 디스패치된다.
+ * Place Gun 항목이 frame에 주입되기 **직전**에 디스패치된다.
  * 호스트 프로그램은 이 이벤트를 수신하여 주입 전 사전 작업(로그 기록,
  * 검증, UI 피드백 등)을 수행할 수 있다.
  *
@@ -156,36 +156,36 @@ export type PlaceGunChangeEventDetail = {
  * ```ts
  * manager.addEventListener('placeGunBefore', (event) => {
  *   const detail = event.placeGunBeforeDetail!;
- *   console.log('주입 예정:', detail.item.title, '→ box:', detail.box.id);
+ *   console.log('주입 예정:', detail.item.title, '→ frame:', detail.frame.id);
  * });
  * ```
  */
 export type PlaceGunBeforeEventDetail = {
   /** 주입할 Place Gun 항목. */
   item: PlaceGunItem;
-  /** 주입 대상 box 요소. */
-  box: HTMLElement;
+  /** 주입 대상 frame 요소. */
+  frame: HTMLElement;
 };
 
 /**
  * `placeGunAfter` 이벤트의 상세 정보.
  *
- * Place Gun 항목이 box에 주입된 **직후**에 디스패치된다.
- * 주입 성공 여부와 주입된 항목/box 정보를 포함한다.
+ * Place Gun 항목이 frame에 주입된 **직후**에 디스패치된다.
+ * 주입 성공 여부와 주입된 항목/frame 정보를 포함한다.
  *
  * @example
  * ```ts
  * manager.addEventListener('placeGunAfter', (event) => {
  *   const detail = event.placeGunAfterDetail!;
- *   console.log('주입 완료:', detail.item.title, '→ box:', detail.box.id, '성공:', detail.success);
+ *   console.log('주입 완료:', detail.item.title, '→ frame:', detail.frame.id, '성공:', detail.success);
  * });
  * ```
  */
 export type PlaceGunAfterEventDetail = {
   /** 주입된 Place Gun 항목. */
   item: PlaceGunItem;
-  /** 주입 대상 box 요소. */
-  box: HTMLElement;
+  /** 주입 대상 frame 요소. */
+  frame: HTMLElement;
   /** 주입 성공 여부. 매칭 실패 시 `false`. */
   success: boolean;
 };

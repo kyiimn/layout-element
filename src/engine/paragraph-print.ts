@@ -1,13 +1,13 @@
 /**
- * ParagraphEngine print 데이터 빌더 — 모듈 함수.
+ * TextFrameEngine print 데이터 빌더 — 모듈 함수.
  *
- * `buildParagraphPrintPostData`를 `paragraph-engine.ts`에서 본문 그대로
+ * `buildTextFramePrintPostData`를 `text-frame-engine.ts`에서 본문 그대로
  * 이동한 파일이다. DOM 없이 `columnContents` 기반으로 글자별 위치·폰트·
  * 색상을 mm 좌표로 변환한다. 좌표 공식(charOffsets 소비·strip 규칙·탭
  * 스킵)과 `PrintPostData` 타입 계약은 1바이트도 변경하지 않는다.
  *
  * 소비처:
- * - `paragraph-engine.ts` — `printPostData` 게터 위임 + `export` 재-export
+ * - `text-frame-engine.ts` — `printPostData` 게터 위임 + `export` 재-export
  *   (기존 소비처 import 경로 호환 유지)
  *
  * @file src/engine/paragraph-print.ts
@@ -15,14 +15,14 @@
 
 import { DEFAULT_FONT_STYLE } from "@/constants";
 import type {
-  ParagraphData,
+  TextFrameData,
   PrintPostData,
   PrintPostDataChar,
   PrintPostDecoration,
   TextInlineData,
 } from "@/types";
 import { computeStripRange, firstNonEmpty } from "./paragraph-text-utils";
-import type { ParagraphEngine } from "./paragraph-engine";
+import type { TextFrameEngine } from "./text-frame-engine";
 import type { AbsTransform } from "./affine-transform";
 import { applyTransform, effectiveRotationDeg } from "./affine-transform";
 
@@ -42,25 +42,25 @@ import { applyTransform, effectiveRotationDeg } from "./affine-transform";
 const RIGHT_INDENT_TAB_CHAR = "\t";
 
 /**
- * ParagraphEngine의 printPostData를 생성한다.
+ * TextFrameEngine의 printPostData를 생성한다.
  * columnContents를 순회하여 글자별 위치·폰트·색상을 픽셀 좌표로 변환한다.
  *
- * @param engine - ParagraphEngine 인스턴스
+ * @param engine - TextFrameEngine 인스턴스
  * @param ppm - pixels-per-mm
  * @param colorRegistry - 색상 레지스트리 엔진
  * @param fontLoader - 폰트 로더 엔진
- * @param paragraphData - 단락 원본 데이터
+ * @param textFrameData - 단락 원본 데이터
  * @param absLeftMm - 단락 절대 X (mm)
  * @param absTopMm - 단락 절대 Y (mm)
  * @param parentWidthMm - 부모 너비 (mm)
  * @param parentHeightMm - 부모 높이 (mm)
  * @returns PrintPostData 배열
  */
-export function buildParagraphPrintPostData(
-  engine: ParagraphEngine,
+export function buildTextFramePrintPostData(
+  engine: TextFrameEngine,
   colorRegistry: { get: (name: string) => { c: number; m: number; y: number; k: number } },
   fontLoader: { getFontFamily: (name?: string) => string },
-  paragraphData: ParagraphData,
+  textFrameData: TextFrameData,
   absLeftMm: number,
   absTopMm: number,
   parentWidthMm: number,
@@ -257,7 +257,7 @@ export function buildParagraphPrintPostData(
   }
 
   return [{
-    data: paragraphData,
+    data: textFrameData,
     rect: printRectOf(absLeftMm, absTopMm, parentWidthMm, parentHeightMm, engine.absTransform),
     chars,
     decorations,
@@ -266,9 +266,9 @@ export function buildParagraphPrintPostData(
 }
 
 /**
- * 로컬 rect(부모-로컬 mm)에 소유 박스의 S→P 아핀을 적용한 print rect를 만든다.
+ * 로컬 rect(부모-로컬 mm)에 소유 프레임의 S→P 아핀을 적용한 print rect를 만든다.
  *
- * 계약 (docs/BOX_ROTATION.md §3.1): 회전이 있으면 `x`/`y`는 T·로컬 원점,
+ * 계약 (docs/FRAME_ROTATION.md §3.1): 회전이 있으면 `x`/`y`는 T·로컬 원점,
  * `width`/`height`는 로컬 크기. 회전이 없으면 기존 원점 그대로
  * (byte-identical — 기존 경로와 동일한 값).
  *
@@ -276,14 +276,14 @@ export function buildParagraphPrintPostData(
  * @param y - 로컬 원점 Y (mm)
  * @param width - 로컬 너비 (mm)
  * @param height - 로컬 높이 (mm)
- * @param transform - 소유 박스 아핀 (undefined = 회전 없음)
+ * @param transform - 소유 프레임 아핀 (undefined = 회전 없음)
  * @returns print rect
  * @throws 없음
  *
  * @example
  * ```ts
- * // 회전 30° 박스의 로컬 원점 (10, 20)은 최종 공전 위치로 전환된다:
- * printRectOf(10, 20, 50, 30, box.absTransform);
+ * // 회전 30° 프레임의 로컬 원점 (10, 20)은 최종 공전 위치로 전환된다:
+ * printRectOf(10, 20, 50, 30, frame.absTransform);
  * ```
  */
 function printRectOf(
@@ -302,16 +302,16 @@ function printRectOf(
 
 /**
  * 유효 각도가 0(ε 이내)이면 undefined를 반환한다 (omit-when-zero 규약 —
- * print 스냅샷 byte-identity의 뼈대, docs/BOX_ROTATION.md §8).
+ * print 스냅샷 byte-identity의 뼈대, docs/FRAME_ROTATION.md §8).
  *
- * @param transform - 소유 박스 아핀 (undefined 허용)
+ * @param transform - 소유 프레임 아핀 (undefined 허용)
  * @returns 유효 각도 (도) 또는 undefined
  * @throws 없음
  *
  * @example
  * ```ts
  * rotationFieldOf(undefined);                        // → undefined (필드 생략)
- * rotationFieldDeg(box.absTransform) === 45;         // 회전 존재 시 각도
+ * rotationFieldDeg(frame.absTransform) === 45;         // 회전 존재 시 각도
  * ```
  */
 function rotationFieldOf(transform: AbsTransform | undefined): number | undefined {
@@ -321,9 +321,9 @@ function rotationFieldOf(transform: AbsTransform | undefined): number | undefine
 }
 
 /**
- * 로컬 mm 점 rect(char/deco)에 소유 박스의 S→P 아핀을 적용한다.
+ * 로컬 mm 점 rect(char/deco)에 소유 프레임의 S→P 아핀을 적용한다.
  *
- * 계약 (docs/BOX_ROTATION.md §3.1): 회전이 있으면 원점은 T·로컬 점,
+ * 계약 (docs/FRAME_ROTATION.md §3.1): 회전이 있으면 원점은 T·로컬 점,
  * 크기는 로컬 유지 (글자 각도는 엔트리 `rotation` 상속).
  * 회전이 없으면 기존 원점 그대로 (byte-identical).
  *
@@ -331,7 +331,7 @@ function rotationFieldOf(transform: AbsTransform | undefined): number | undefine
  * @param y - 로컬 Y (mm)
  * @param width - 로컬 너비 (mm)
  * @param height - 로컬 높이 (mm)
- * @param transform - 소유 박스 아핀 (undefined = 회전 없음)
+ * @param transform - 소유 프레임 아핀 (undefined = 회전 없음)
  * @returns print rect
  * @throws 없음
  *

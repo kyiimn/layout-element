@@ -1,5 +1,5 @@
 /**
- * `ParagraphData.content` 배열 내 인라인 런에 적용되는 스타일.
+ * `TextFrameData.content` 배열 내 인라인 런에 적용되는 스타일.
  *
  * `TextStyle`의 부분집합 + `fontStyle`로 구성된다.
  * `textAlign`은 포함하지 않는다. 정렬은 문단 전체(`ParagraphStyle.textAlign`)에서만 제어된다.
@@ -84,7 +84,7 @@ export type TextInlineStyle = {
   /**
    * 취소선(중앙선) 활성화.
    *
-   * 글자 em box 수직 중앙에 엔진 산출 mm 좌표의 실제 선으로 그려진다.
+   * 글자 em frame 수직 중앙에 엔진 산출 mm 좌표의 실제 선으로 그려진다.
    * `breaklineColor` 미지정 시 글자 색상을 따른다.
    * 미정의 시 문단 effective `breakline`을 따른다.
    */

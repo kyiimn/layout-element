@@ -12,7 +12,7 @@
  */
 
 import type { BorderFace, TableBorders } from "@/types";
-import type { BoxBorderStyle } from "@/types";
+import type { FrameBorderStyle } from "@/types";
 
 /** 기본 면 값 (그리지 않음). */
 export const DEFAULT_BORDER_FACE: BorderFace = {
@@ -38,7 +38,7 @@ export type BorderSegment = {
   /** 보더 색상 (ColorRegistry 이름) */
   readonly color: string;
   /** 보더 스타일 */
-  readonly style: BoxBorderStyle;
+  readonly style: FrameBorderStyle;
   /** 그리드 라인 인덱스. 수평: 0~rowCount, 수직: 0~colCount. 외곽 판정용 */
   readonly lineIndex: number;
 };

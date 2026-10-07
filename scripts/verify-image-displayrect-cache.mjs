@@ -1,11 +1,11 @@
 /**
  * 이미지 displayRect 변화 → 오버랩 회피 재계산 정합성 검증 (Node).
  *
- * `ParagraphEngine`의 `_layoutCache` 입력 해시는 오버랩 요소를 박스 rect +
- * overlapMode + hasRgba + overlapPadding으로 해싱한다. 이미지 오버랩 판정
- * (`ImageEngine.computeOverlap`)은 **`displayRect`**(objectFit/none x/y/w/h
+ * `TextFrameEngine`의 `_layoutCache` 입력 해시는 오버랩 요소를 프레임 rect +
+ * textWrapMode + hasRgba + textWrapOffset으로 해싱한다. 이미지 오버랩 판정
+ * (`ImageEngine.computeTextWrap`)은 **`displayRect`**(objectFit/none x/y/w/h
  * 기반 실제 표시 영역)를 기준으로 수행하므로, displayRect를 해시가 포함하지
- * 않으면 objectFit 변경/'none' 모드 좌표 변경 시 박스 rect는 불변 → 해시
+ * 않으면 objectFit 변경/'none' 모드 좌표 변경 시 프레임 rect는 불변 → 해시
  * 동일 → stale 캐시 히트로 회피가 재계산되지 않는다 (재현: split 라인 0→0).
  *
  * 검증 항목:
@@ -50,13 +50,13 @@ const pageEngine = PageEngine.create(
 
 pageEngine.layout([
   {
-    type: 'box', id: 'para-box', position: 'absolute', left: 10, top: 10, width: 70, height: 60, zIndex: 1,
-    children: { id: 'para', type: 'paragraph', content: text, column: 2, gap: 3, paragraphStyle: {}, textStyle: {} },
+    type: 'frame', id: 'para-frame', position: 'absolute', left: 10, top: 10, width: 70, height: 60, zIndex: 1,
+    children: { id: 'para', type: 'text-frame', content: text, column: 2, gap: 3, paragraphStyle: {}, textStyle: {} },
   },
   {
-    type: 'box', id: 'img-box', position: 'absolute', left: 30, top: 20, width: 40, height: 30, zIndex: 10,
+    type: 'frame', id: 'img-frame', position: 'absolute', left: 30, top: 20, width: 40, height: 30, zIndex: 10,
     contentType: 'image',
-    children: { id: 'img', type: 'image', url: '', dpi: 72, overlapMode: 'box', objectFit: 'cover', originalWidth: 80, originalHeight: 40 },
+    children: { id: 'img', type: 'image', url: '', dpi: 72, textWrapMode: 'frame', objectFit: 'cover', originalWidth: 80, originalHeight: 40 },
   },
 ]);
 
@@ -64,7 +64,7 @@ const paraEngine = pageEngine.findEngineById('para');
 const imgEngine = pageEngine.findEngineById('img');
 if (!paraEngine || !imgEngine) { console.log('FAIL: engines not found'); process.exit(1); }
 
-// overlapParts가 split된 라인 수로 회피 강도를 측정한다
+// textWrapParts가 split된 라인 수로 회피 강도를 측정한다
 const splitLineCount = () => paraEngine.columnContents.flat().filter(l => (l.parts?.length ?? 0) > 1).length;
 const layoutSig = () => JSON.stringify(paraEngine.columnContents);
 
@@ -73,13 +73,13 @@ const split1 = splitLineCount();
 console.log(`\n[초기] objectFit=cover, displayRect=${JSON.stringify(imgEngine.displayRect)}, 회피 split 라인: ${split1}`);
 
 // 이미지 엔진 데이터 갱신이 단락 재레이아웃으로 이어지려면 단락 엔진이 다시 layoutText를 돌려야 한다.
-// DOM 경로에서는 requestRerenderAffectedParagraphs → render → layoutText.
+// DOM 경로에서는 requestRerenderAffectedTextFrames → render → layoutText.
 // 여기서는 (a) 해시가 바뀌는지, (b) 재레이아웃 시 결과가 달라지는지를 검증한다.
 
 // ── Test 1: objectFit cover → contain (displayRect 축소) ──
 imgEngine.data = { ...imgEngine.data, objectFit: 'contain' };
 imgEngine.layout();
-paraEngine.layoutText();  // DOM의 requestRerenderAffectedParagraphs 경로가 하는 일
+paraEngine.layoutText();  // DOM의 requestRerenderAffectedTextFrames 경로가 하는 일
 const sig2 = layoutSig();
 const split2 = splitLineCount();
 check('objectFit cover→contain 후 재레이아웃: 레이아웃 결과 변화 (stale 캐시 아님)', sig2 !== sig1,

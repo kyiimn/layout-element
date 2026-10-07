@@ -51,16 +51,16 @@ function assert(condition, message) {
 const approx = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
 
 /**
- * PageEngine + 단일 문단 박스로 엔진 트리를 구성하고 layout을 실행한다.
- * `children`은 단일 paragraph 객체로 전달한다 (BoxEngine이 content engine으로 구성).
+ * PageEngine + 단일 문단 프레임로 엔진 트리를 구성하고 layout을 실행한다.
+ * `children`은 단일 textFrame 객체로 전달한다 (FrameEngine이 content engine으로 구성).
  * @param {string} content - 문단 텍스트
- * @param {object} opts - { boxWidth, boxHeight, paragraphStyle, textStyle, column }
- * @returns {{ pageEngine: PageEngine, paraEngine: ParagraphEngine }}
+ * @param {object} opts - { frameWidth, frameHeight, paragraphStyle, textStyle, column }
+ * @returns {{ pageEngine: PageEngine, paraEngine: TextFrameEngine }}
  */
 function buildDoc(content, opts = {}) {
   const {
-    boxWidth = 57.7,
-    boxHeight = 500,
+    frameWidth = 57.7,
+    frameHeight = 500,
     paragraphStyle = {},
     textStyle = {},
     column = 1,
@@ -73,17 +73,17 @@ function buildDoc(content, opts = {}) {
 
   pageEngine.layout([
     {
-      id: 'body', type: 'box', position: 'absolute', left: 0, top: 0, width: boxWidth, height: boxHeight,
+      id: 'body', type: 'frame', position: 'absolute', left: 0, top: 0, width: frameWidth, height: frameHeight,
       children: {
-        id: 'p1', type: 'paragraph', content, column, gap: 3,
+        id: 'p1', type: 'text-frame', content, column, gap: 3,
         paragraphStyle: { lineGap: 1.2, ...paragraphStyle },
         textStyle: { fontSize: 4, fontFamily: 'Myoungjo', ...textStyle },
       },
     },
   ]);
 
-  const bodyBox = pageEngine.childBoxEngines[0];
-  const paraEngine = bodyBox.childEngines[0];
+  const bodyFrame = pageEngine.childFrameEngines[0];
+  const paraEngine = bodyFrame.childEngines[0];
   paraEngine.layoutText();
   return { pageEngine, paraEngine };
 }
@@ -239,20 +239,20 @@ console.log('\n=== 좌우 밀기 탭 Verification ===\n');
   );
   pageEngine.layout([
     {
-      id: 'body', type: 'box', position: 'absolute', left: 0, top: 0, width: 60, height: 500,
+      id: 'body', type: 'frame', position: 'absolute', left: 0, top: 0, width: 60, height: 500,
       children: {
-        id: 'p1', type: 'paragraph', content: '첫 줄 텍스트입니다\t─ 기자', column: 1, gap: 3,
+        id: 'p1', type: 'text-frame', content: '첫 줄 텍스트입니다\t─ 기자', column: 1, gap: 3,
         paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },
       },
     },
     {
-      id: 'img', type: 'box', position: 'absolute', left: 0, top: 0, width: 30, height: 4.8, zIndex: 100,
+      id: 'img', type: 'frame', position: 'absolute', left: 0, top: 0, width: 30, height: 4.8, zIndex: 100,
       children: [],
     },
   ]);
 
-  const bodyBox = pageEngine.childBoxEngines.find((b) => b.data.id === 'body');
-  const paraEngine = bodyBox.childEngines[0];
+  const bodyFrame = pageEngine.childFrameEngines.find((b) => b.data.id === 'body');
+  const paraEngine = bodyFrame.childEngines[0];
   paraEngine.layoutText();
 
   assert(paraEngine !== null, 'T8: 문단 엔진 발견');
@@ -284,8 +284,8 @@ console.log('\n=== 좌우 밀기 탭 Verification ===\n');
 // ── 9. 멀티컬럼: 모든 탭 파트가 컬럼 파트 폭 내 우측 정렬 ──
 {
   const { paraEngine } = buildDoc('첫컬럼 텍스트가 길어서 넘어가는 상황입니다\t─ 기자명', {
-    boxWidth: 57.7,
-    boxHeight: 20,
+    frameWidth: 57.7,
+    frameHeight: 20,
     column: 2,
   });
   assert(paraEngine !== null, 'T9: 문단 엔진 발견');

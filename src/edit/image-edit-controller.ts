@@ -34,8 +34,8 @@ interface ImageDragState {
   lastClientY: number;
   /** rAF ID. 중복 스케줄링 방지 */
   rafId: number | null;
-  /** 드래그 중 단락 재렌더링 배치 추적 대상 부모 박스 */
-  parentBox: LayoutImageElement["parentElement"];
+  /** 드래그 중 단락 재렌더링 배치 추적 대상 부모 프레임 */
+  parentFrame: LayoutImageElement["parentElement"];
 }
 
 /**
@@ -47,7 +47,7 @@ interface ImageDragState {
  * ## 동작
  *
  * - **드래그**: mousedown → mousemove로 이미지 x/y를 mm 단위로 이동.
- *   부모 박스 contentAbsRect로 클램핑되어 이미지가 박스 밖으로 완전히 벗어나지 않는다.
+ *   부모 프레임 contentAbsRect로 클램핑되어 이미지가 프레임 밖으로 완전히 벗어나지 않는다.
  * - **휠**: wheel 이벤트로 width/height를 확대/축소. 기본은 원본 비율 유지,
  *   Shift 키를 누르면 현재 비율 그대로 확대/축소한다.
  * - **objectFit 자동 전환**: 첫 드래그/휠 조작 시 `objectFit`이 `'none'`이 아니면
@@ -173,15 +173,15 @@ export class ImageEditController {
   /**
    * 이미지 드래그 세션을 시작한다.
    *
-   * 현재 표시 위치를 스냅샷으로 저장하고, 부모 박스의 단락 재렌더링 배치
+   * 현재 표시 위치를 스냅샷으로 저장하고, 부모 프레임의 단락 재렌더링 배치
    * 추적을 활성화한 뒤 document 레벨 mousemove/mouseup 리스너를 등록한다.
    *
    * @param event - mousedown 이벤트
    * @param image - 드래그 대상 이미지 요소
    */
   private _startDrag(event: MouseEvent, image: LayoutImageElement): void {
-    const parentBox = image.parentElement;
-    parentBox?.startDragTracking();
+    const parentFrame = image.parentElement;
+    parentFrame?.startDragTracking();
 
     this._dragImage = image;
     this._dragMoved = false;
@@ -198,7 +198,7 @@ export class ImageEditController {
       lastClientX: event.clientX,
       lastClientY: event.clientY,
       rafId: null,
-      parentBox,
+      parentFrame,
     };
     image.style.cursor = 'grabbing';
 
@@ -251,7 +251,7 @@ export class ImageEditController {
   /**
    * 드래그 종료(mouseup) 이벤트 핸들러.
    *
-   * 실제 이동이 있었으면 부모 박스의 보류된 단락 재렌더링을 확정하고
+   * 실제 이동이 있었으면 부모 프레임의 보류된 단락 재렌더링을 확정하고
    * `imageMove` 커밋 이벤트를 발생시킨다. 클릭 수준 이동이면 조용히 종료한다.
    *
    * @param event - mouseup 마우스 이벤트
@@ -272,7 +272,7 @@ export class ImageEditController {
     this._dragMoved = false;
 
     image.style.cursor = '';
-    state.parentBox?.flushDragRerender();
+    state.parentFrame?.flushDragRerender();
 
     if (!moved) return;
 
@@ -329,7 +329,7 @@ export class ImageEditController {
     if (image.objectFit !== snapshot.objectFit) image.objectFit = snapshot.objectFit;
 
     image.style.cursor = '';
-    state.parentBox?.flushDragRerender();
+    state.parentFrame?.flushDragRerender();
 
     this._manager._dispatchImageMove(
       image,
@@ -363,7 +363,7 @@ export class ImageEditController {
    *
    * - 기본: 원본 비율(originalWidth/originalHeight) 유지 확대/축소
    * - Shift: 현재 비율 유지 확대/축소
-   * - 크기 상한은 부모 박스 크기의 3배, 하한은 1mm
+   * - 크기 상한은 부모 프레임 크기의 3배, 하한은 1mm
    *
    * @param event - wheel 이벤트
    */
@@ -480,10 +480,10 @@ export class ImageEditController {
   /**
    * 드래그 x 좌표를 그대로 반환한다 (제한 없음).
    *
-   * InDesign 시맨틱: 박스는 크롭 윈도우일 뿐 이미지 이동 범위를 제한하지
-   * 않는다. 이미지가 박스 밖으로 나간 부분은 캔버스가 contentAbsRect로
+   * InDesign 시맨틱: 프레임는 크롭 윈도우일 뿐 이미지 이동 범위를 제한하지
+   * 않는다. 이미지가 프레임 밖으로 나간 부분은 캔버스가 contentAbsRect로
    * 클리핑하고(`_drawImage`), 오버랩 판정도 displayRect를 contentAbsRect로
-   * 클램핑하므로(`ImageEngine.computeOverlap`) 데이터 정합성은 이동 범위와
+   * 클램핑하므로(`ImageEngine.computeTextWrap`) 데이터 정합성은 이동 범위와
    * 무관하게 유지된다.
    *
    * @param x - 드래그로 계산된 x (mm)
@@ -495,7 +495,7 @@ export class ImageEditController {
 
   /**
    * 드래그 y 좌표를 그대로 반환한다 (제한 없음).
-   * {@link _clampX}와 동일한 InDesign 시맨틱 — 박스 밖 이동 허용.
+   * {@link _clampX}와 동일한 InDesign 시맨틱 — 프레임 밖 이동 허용.
    *
    * @param y - 드래그로 계산된 y (mm)
    * @returns 클램핑 없는 y (mm)

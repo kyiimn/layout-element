@@ -1,8 +1,8 @@
 /**
  * 스킵 프레임 참조 신선화(refreshStoryReference) 전제 실증 (Node, DOM-free).
  *
- * 감사 A-6 (5단계 계획 W1): ThreadEngine 범위-증명 스킵이 프레임에 남기는
- * 구 story 참조를 상태 자체에서 제거하는 `ParagraphEngine.refreshStoryReference`
+ * 감사 A-6 (5단계 계획 W1): StoryEngine 범위-증명 스킵이 프레임에 남기는
+ * 구 story 참조를 상태 자체에서 제거하는 `TextFrameEngine.refreshStoryReference`
  * 의 전제 4종을 실증한다. 전제가 깨지면(폴백 조건) 즉시 W1 진행을 중단한다.
  *
  * 검증 항목:
@@ -10,7 +10,7 @@
  *    참조 비교(`engine.textContent === storyRef`)가 통과하는가. 관측 프록시:
  *    신선화된 체인에서 변경 없는 `relayoutThreads()` 재호출이 `skipped: true`.
  * 2. (a) 참조 교체 후 `hasLayoutCache` 유지 — 캐시 존재가 스킵 판정
- *    (`_isFrameClean`)의 3조건(지오메트리·스타일·오버랩·story 불변 증명)에
+ *    (`_istextFrameClean`)의 3조건(지오메트리·스타일·오버랩·story 불변 증명)에
  *    그대로 쓰인다.
  * 3. (b) `_layoutCache` 히트 유지 — 해시 무영향 참조 교체(동일 직렬화)에서
  *    layoutText 재진입이 캐시 히트로 재래핑을 생략한다. digest는 새 참조로
@@ -26,7 +26,7 @@
  *    재계산은 체인당 O(N) 1회 후 O(1) 수렴한다.
  * 6. 엔진 소멸 증명 — 스킵 프레임의 "구 story 참조" 상태가 시스템에서
  *    소멸함: 범위-증명 스킵 패스 후 (i) 전 프레임 textContent === 현재 story
- *    참조 (ii) `hasStaleSkippedFrames` 소멸(다음 스킵 판정 통과 세척)
+ *    참조 (ii) `hasStaleSkippedtextFrames` 소멸(다음 스킵 판정 통과 세척)
  *    (iii) 스킵 프레임을 편집 소스로 writeback 시 신 story가 기록된다.
  *
  * @example
@@ -50,7 +50,7 @@ const { FontLoaderEngineImpl } = await import('../src/engine/font-loader-engine.
 const { ColorRegistryEngineImpl } = await import('../src/engine/color-registry-engine.ts');
 const { PageEngine } = await import('../src/engine/page-engine.ts');
 const { DocumentEngine } = await import('../src/engine/document-engine.ts');
-const { ThreadEngine } = await import('../src/engine/thread-engine.ts');
+const { StoryEngine } = await import('../src/engine/thread-engine.ts');
 
 const fontLoader = FontLoaderEngineImpl.create();
 await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
@@ -96,7 +96,7 @@ function storyOf(content) {
  *
  * @param {object} [options] - 구축 옵션
  * @param {string} [options.story] - head story (기본: 한글 반복 240자)
- * @returns {{ docEngine: object, pageEngine: object, frames: object[],
+ * @returns {{ docEngine: object, pageEngine: object, textFrames: object[],
  *             threadKey: string }} 엔진과 프레임 배열
  */
 function buildChain({ story = '가나다라마바사아자차카타파하'.repeat(20) } = {}) {
@@ -107,19 +107,19 @@ function buildChain({ story = '가나다라마바사아자차카타파하'.repea
     },
     fontLoader, colorRegistry, 3.78,
   );
-  const boxHeight = 6;
+  const frameHeight = 6;
   const children = [0, 1, 2].map(i => ({
-    type: 'box',
-    id: `box-${i}`,
+    type: 'frame',
+    id: `frame-${i}`,
     position: 'absolute',
     left: 10,
-    top: 10 + i * (boxHeight + 2),
+    top: 10 + i * (frameHeight + 2),
     width: 237,
-    height: boxHeight,
+    height: frameHeight,
     zIndex: 1,
     children: {
       id: `para-${i}`,
-      type: 'paragraph',
+      type: 'text-frame',
       content: i === 0 ? story : '',
       column: 1,
       gap: 3,
@@ -131,7 +131,7 @@ function buildChain({ story = '가나다라마바사아자차카타파하'.repea
   const docEngine = DocumentEngine.create(
     {
       id: 'doc',
-      threads: [{ id: 't1', paragraphIds: ['para-0', 'para-1', 'para-2'] }],
+      stories: [{ id: 't1', textFrameIds: ['para-0', 'para-1', 'para-2'] }],
       width: 257, height: 370, columns: 6, gap: 3,
       paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },
     },
@@ -139,14 +139,14 @@ function buildChain({ story = '가나다라마바사아자차카타파하'.repea
   );
   docEngine.adoptPageEngines([pageEngine]);
   docEngine.layout();
-  const frames = [0, 1, 2].map(i => pageEngine.findEngineById(`para-${i}`));
-  return { docEngine, pageEngine, frames, threadKey: 't1' };
+  const textFrames = [0, 1, 2].map(i => pageEngine.findEngineById(`para-${i}`));
+  return { docEngine, pageEngine, textFrames, threadKey: 't1' };
 }
 
 // ═══ 1. 폴백 판정 지점 — 참조 신선화가 스킵 판정을 통과시키는가 ═══
 console.log('\n[1] 폴백 판정 — refreshStoryReference 후 참조 비교 통과 (A-6 전제)');
 {
-  const { docEngine, frames: [head, f2, f3] } = buildChain();
+  const { docEngine, textFrames: [head, f2, f3] } = buildChain();
   check('체인 구축 — head 배치됨', head.visibleChars > 0, `visible=${head.visibleChars}`);
   check('체인 구축 — f2 배치됨 (feed-forward)', f2.visibleChars > 0 && f2.contentFrom > 0);
   check('체인 구축 — f3 배치됨 (feed-forward)', f3.visibleChars > 0 && f3.contentFrom > 0);
@@ -167,7 +167,7 @@ console.log('\n[1] 폴백 판정 — refreshStoryReference 후 참조 비교 통
   for (const pe of [head, f2, f3]) pe.refreshStoryReference(sameContentNewRef);
   // thread.content도 신규 참조로 갱신 (writeback 시맨틱 흉내 — 편집 파이프라인이
   // 새 참조를 만들어 주입한다는 계약과 동일)
-  const thread = docEngine.data.threads.find(t => t.id === 't1');
+  const thread = docEngine.data.stories.find(t => t.id === 't1');
   thread.content = sameContentNewRef;
 
   // 수렴 시퀀스: 첫 재호출은 _lastInputByThread 시그니처가 구 참조라 전체
@@ -188,7 +188,7 @@ console.log('\n[1] 폴백 판정 — refreshStoryReference 후 참조 비교 통
 // ═══ 2. (a)+(c) 캐시·dirty 불변 — 신선화가 배치 상태를 보존하는가 ═══
 console.log('\n[2] 참조 교체 후 hasLayoutCache 유지 + hasPendingChanges 불변');
 {
-  const { frames: [head, f2] } = buildChain();
+  const { textFrames: [head, f2] } = buildChain();
   const f2LayoutBefore = JSON.stringify(f2.columnContents);
   const f2TailBefore = f2.overflowContentFrom;
   check('신선화 전 f2 hasLayoutCache', f2.hasLayoutCache === true);
@@ -242,7 +242,7 @@ console.log('\n[3] 해시 무영향 참조 교체 — layoutText 캐시 히트 �
     '가나다라마바사아자차카타파하'.repeat(10),
     { content: '마바사아', textInlineStyle: { fontWeight: 700 } },
   ];
-  const { frames: [head, f2] } = buildChain({ story: runStory });
+  const { textFrames: [head, f2] } = buildChain({ story: runStory });
   void f2;
 
   const runs = head.textContent;
@@ -300,7 +300,7 @@ console.log('\n[3] 해시 무영향 참조 교체 — layoutText 캐시 히트 �
 }
 
 // ═══ 4. 시스템 상태 소멸 — 범위-증명 스킵 패스 후 구 story 참조 소멸 ═══
-console.log('\n[4] 스킵 프레임 구 story 참조의 시스템 소멸 (ThreadEngine 연동)');
+console.log('\n[4] 스킵 프레임 구 story 참조의 시스템 소멸 (StoryEngine 연동)');
 {
   // 4프레임 체인으로 f2/f3를 중간 프레임(스킵 가능)으로 만든다.
   const story = '가나다라마바사아자차카타파하'.repeat(30);
@@ -311,19 +311,19 @@ console.log('\n[4] 스킵 프레임 구 story 참조의 시스템 소멸 (Thread
     },
     fontLoader, colorRegistry, 3.78,
   );
-  const boxHeight = 6;
+  const frameHeight = 6;
   const children = [0, 1, 2, 3].map(i => ({
-    type: 'box',
-    id: `box-${i}`,
+    type: 'frame',
+    id: `frame-${i}`,
     position: 'absolute',
     left: 10,
-    top: 10 + i * (boxHeight + 2),
+    top: 10 + i * (frameHeight + 2),
     width: 237,
-    height: boxHeight,
+    height: frameHeight,
     zIndex: 1,
     children: {
       id: `para-${i}`,
-      type: 'paragraph',
+      type: 'text-frame',
       content: i === 0 ? story : '',
       column: 1,
       gap: 3,
@@ -335,7 +335,7 @@ console.log('\n[4] 스킵 프레임 구 story 참조의 시스템 소멸 (Thread
   const docEngine = DocumentEngine.create(
     {
       id: 'doc',
-      threads: [{ id: 't4', paragraphIds: ['para-0', 'para-1', 'para-2', 'para-3'] }],
+      stories: [{ id: 't4', textFrameIds: ['para-0', 'para-1', 'para-2', 'para-3'] }],
       width: 257, height: 370, columns: 6, gap: 3,
       paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },
     },
@@ -343,10 +343,10 @@ console.log('\n[4] 스킵 프레임 구 story 참조의 시스템 소멸 (Thread
   );
   docEngine.adoptPageEngines([pageEngine]);
   docEngine.layout();
-  const frames = [0, 1, 2, 3].map(i => pageEngine.findEngineById(`para-${i}`));
-  const [head, , , f4] = frames;
-  const te = docEngine._threadEngine;
-  check('4프레임 체인 구축 — f2/f3 중간 프레임 배치', frames[1].contentFrom > 0 && frames[2].contentFrom > 0);
+  const textFrames = [0, 1, 2, 3].map(i => pageEngine.findEngineById(`para-${i}`));
+  const [head, , , f4] = textFrames;
+  const te = docEngine._storyEngine;
+  check('4프레임 체인 구축 — f2/f3 중간 프레임 배치', textFrames[1].contentFrom > 0 && textFrames[2].contentFrom > 0);
 
   // f4(마지막 프레임)에서 편집 — f2/f3는 범위-증명 clean 스킵 대상
   const plain = storyOf(head.textContent);
@@ -364,12 +364,12 @@ console.log('\n[4] 스킵 프레임 구 story 참조의 시스템 소멸 (Thread
     `ps=${ps} f2tail=${committed?.contentFrom[1]} f3tail=${committed?.contentFrom[2]}`);
 
   docEngine.relayoutThreads(new Set(['para-0']));
-  const newStoryRef = docEngine.data.threads.find(t => t.id === 't4').content;
+  const newStoryRef = docEngine.data.stories.find(t => t.id === 't4').content;
   check('스킵 패스 후 전 프레임이 현재 story 참조를 소유 (구 참조 소멸)',
-    frames.every(pe => pe.textContent === newStoryRef),
-    `refs=${frames.map(pe => pe.textContent === newStoryRef).join(',')}`);
+    textFrames.every(pe => pe.textContent === newStoryRef),
+    `refs=${textFrames.map(pe => pe.textContent === newStoryRef).join(',')}`);
   check('스킵 패스 후 stale 집합 소멸 (다음 스킵 판정 세척)',
-    te.hasStaleSkippedFrames('t4') === false);
+    te.hasStaleSkippedtextFrames('t4') === false);
 
   // 다음 패스는 전체 스킵 — 참조 비교가 전부 통과함의 증명
   const r = docEngine.relayoutThreads();
@@ -379,12 +379,12 @@ console.log('\n[4] 스킵 프레임 구 story 참조의 시스템 소멸 (Thread
 
   // 스킵 프레임(f2)을 편집 소스로 writeback — 신 story가 기록되는가 (롤백 방어)
   const storyBefore = storyOf(newStoryRef);
-  const f2Edited = [...frames[1].textContent];
+  const f2Edited = [...textFrames[1].textContent];
   f2Edited.push('Y');
-  frames[1].textContent = f2Edited;
-  frames[1]._dirty = true;
+  textFrames[1].textContent = f2Edited;
+  textFrames[1]._dirty = true;
   docEngine.relayoutThreads(new Set(['para-1']));
-  const afterWriteback = storyOf(docEngine.data.threads.find(t => t.id === 't4').content);
+  const afterWriteback = storyOf(docEngine.data.stories.find(t => t.id === 't4').content);
   check('스킵 프레임 편집 소싱 — 신 story 기록 (구 story 롤백 없음)',
     afterWriteback === storyBefore + 'Y' && afterWriteback.length === storyBefore.length + 1,
     `before=${storyBefore.length} after=${afterWriteback.length}`);
@@ -394,7 +394,7 @@ console.log('\n[4] 스킵 프레임 구 story 참조의 시스템 소멸 (Thread
 // ═══ 5. 직접 유도 메모 stale 실증 — 참조만 교체하면 안 되는 이유 ═══
 console.log('\n[5] 직접 유도 메모 — 참조 교체의 stale 위험과 무효화 방어');
 {
-  const { frames: [head] } = buildChain();
+  const { textFrames: [head] } = buildChain();
   // plainText/스타일 런 메모를 구 story로 채운다 (경로: _boundaryCorrection·
   // 편집 컨트롤러 textarea 동기 — 실제 소비 시나리오)
   const oldPlain = head.plainText; // 메모 채움

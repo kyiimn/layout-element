@@ -106,7 +106,7 @@ const check = (name, ok, detail = '') => {
 };
 
 const pageUtils = `
-  const frameOf = (page, id) => [...page.querySelectorAll('x-layout-paragraph')].find(p => p.id === id);
+  const frameOf = (page, id) => [...page.querySelectorAll('x-layout-text-frame')].find(p => p.id === id);
   const threadMaskOf = (para) => para?.shadowRoot?.querySelector('x-layout-selection[data-thread-selection]') ?? null;
   const maskRectCount = (para) => {
     const m = threadMaskOf(para);
@@ -119,7 +119,7 @@ const pageUtils = `
     return [...m.shadowRoot.children].filter(d => d.tagName === 'DIV' && d.style.visibility === 'visible')
       .map(d => ({ left: parseFloat(d.style.left), top: parseFloat(d.style.top), width: parseFloat(d.style.width), height: parseFloat(d.style.height) }));
   };
-  const allThreadMasks = (page) => [...page.querySelectorAll('x-layout-paragraph')]
+  const allThreadMasks = (page) => [...page.querySelectorAll('x-layout-text-frame')]
     .map(p => ({ id: p.id, el: threadMaskOf(p) })).filter(x => x.el);
   const controllerSelRects = (em) => {
     const ctl = em._focusedController;
@@ -172,7 +172,7 @@ const r1 = await page.evaluate(`
     const ctlSel = controllerSelection(em);
     const ta = em._focusedController?._textarea;
     const taSel = ta ? { s: ta.selectionStart, e: ta.selectionEnd } : null;
-    const focusedId = em.focusedParagraph?.id;
+    const focusedId = em.focusedTextFrame?.id;
 
     // 클립 기하 패리티 — (i) manager mask(f1) vs engine 직접 계산,
     // (ii) 포커스 프레임 컨트롤러 selection rect(f2) vs engine 직접 계산.
@@ -299,7 +299,7 @@ const r6 = await page.evaluate(`
     const f2pe = engine.findEngineById('thread1-frame2');
     return {
       sel,
-      focusedId: em.focusedParagraph?.id,
+      focusedId: em.focusedTextFrame?.id,
       m1: maskRectCount(frameOf(page, 'thread1-frame1')),
       m2: maskRectCount(frameOf(page, 'thread1-frame2')),
       ctlRects: controllerSelRects(em).length,
@@ -481,7 +481,7 @@ const r11 = await page.evaluate(`
     em.textEditMode = true;
     await page.render();
     await new Promise(r2 => setTimeout(r2, 300));
-    const nonThread = [...page.querySelectorAll('x-layout-paragraph')]
+    const nonThread = [...page.querySelectorAll('x-layout-text-frame')]
       .find(p => !p.id.startsWith('thread'));
     if (!nonThread) return { hasNonThread: false };
     const setOk = em.setThreadSelection('nonexistent-thread', 0, 10);
@@ -519,9 +519,9 @@ const r12 = await page.evaluate(`
     await new Promise(r2 => setTimeout(r2, 300));
     const masksDuring = allThreadMasks(page).length;
     // 다른 문단(비-체인) 클릭 포커스 이동
-    const other = [...page.querySelectorAll('x-layout-paragraph')].find(p => !p.id.startsWith('thread'));
+    const other = [...page.querySelectorAll('x-layout-text-frame')].find(p => !p.id.startsWith('thread'));
     if (other) {
-      em.focusParagraph(other);
+      em.focusTextFrame(other);
       await new Promise(r2 => setTimeout(r2, 400));
       await waitForMaskSync();
     }
@@ -577,7 +577,7 @@ const selEnd1 = { x: v2Setup.f2.left + v2Setup.f2.width * 0.25, y: v2Setup.f2.to
       const page = document.querySelector('x-layout-page');
       const em = page.editManager;
       // f1 중간 클릭으로 커서 배치 (드래그 아님 — 단일 클릭)
-      em.focusParagraph(frameOf(page, 'thread1-frame1'), { cursorOffset: ${v2Setup.f1Tail - 3} });
+      em.focusTextFrame(frameOf(page, 'thread1-frame1'), { cursorOffset: ${v2Setup.f1Tail - 3} });
       await waitForMaskSync();
       return { offset: em.focusedController.cursorOffset };
     })()
@@ -599,7 +599,7 @@ const r14 = await page.evaluate(`
     const sel = em.threadSelection;
     return {
       sel,
-      focusedId: em.focusedParagraph?.id,
+      focusedId: em.focusedTextFrame?.id,
       m1: maskRectCount(frameOf(page, 'thread1-frame1')),
       m2: maskRectCount(frameOf(page, 'thread1-frame2')),
       f2From: ${v2Setup.f2From},
@@ -629,7 +629,7 @@ const r15 = await page.evaluate(`
     await waitForMaskSync();
     return {
       sel: em.threadSelection,
-      focusedId: em.focusedParagraph?.id,
+      focusedId: em.focusedTextFrame?.id,
       m1: maskRectCount(frameOf(page, 'thread1-frame1')),
       m2: maskRectCount(frameOf(page, 'thread1-frame2')),
     };
@@ -650,7 +650,7 @@ check('15. Shift+ArrowLeft 역방향 확장: focus가 f1 경계점(1112)에 도�
       const em = page.editManager;
       em.clearThreadSelection();
       await waitForMaskSync();
-      em.focusParagraph(frameOf(page, 'thread1-frame2'), { cursorOffset: ${v2Setup.f2From + 3} });
+      em.focusTextFrame(frameOf(page, 'thread1-frame2'), { cursorOffset: ${v2Setup.f2From + 3} });
       await waitForMaskSync();
     })()
   `);
@@ -665,7 +665,7 @@ check('15. Shift+ArrowLeft 역방향 확장: focus가 f1 경계점(1112)에 도�
       await new Promise(r2 => setTimeout(r2, 200));
       return {
         sel: em.threadSelection,
-        focusedId: em.focusedParagraph?.id,
+        focusedId: em.focusedTextFrame?.id,
         m1: maskRectCount(frameOf(page, 'thread1-frame1')),
         m2: maskRectCount(frameOf(page, 'thread1-frame2')),
         f1Tail: ${v2Setup.f1Tail},
@@ -773,7 +773,7 @@ await reloadFresh('v2-19');
       const f2pe = engine.findEngineById('thread1-frame2');
       // seam 바로 뒤(f2 시작 + 2) 오프셋을 클릭 — 커서가 f2에 배치됨
       const clickOffset = f2pe.contentFrom + 2;
-      em.focusParagraph(frameOf(page, 'thread1-frame2'), { cursorOffset: clickOffset });
+      em.focusTextFrame(frameOf(page, 'thread1-frame2'), { cursorOffset: clickOffset });
       await waitForMaskSync();
       // textarea 더블클릭 워드 선택을 컨트롤러 공개 경로로 수행 (CDP dblclick 동등 —
       // _findWordBoundaries는 스토리 plain 공간 스캔이라 프레임 경계 관통 가능)
@@ -821,19 +821,19 @@ await reloadFresh('v2-20');
       await new Promise(r2 => setTimeout(r2, 300));
       const masksBefore = allThreadMasks(page).length;
 
-      // f2가 속한 최상위 박스를 park한다 — detach 시 포커스 해제(verify-virtualization E 계약)로
+      // f2가 속한 최상위 프레임를 park한다 — detach 시 포커스 해제(verify-virtualization E 계약)로
       // 교차 선택도 강등된다 (선택 단일 소스 = 포커스 컨트롤러 SelectionRange).
       const f2El = frameOf(page, 'thread1-frame2');
-      const topBox = f2El.closest('x-layout-box');
+      const topFrame = f2El.closest('x-layout-frame');
       const parkPageEl = page;
-      const boxId = topBox.id;
-      parkPageEl.parkPage(boxId);
+      const frameId = topFrame.id;
+      parkPageEl.parkPage(frameId);
       await new Promise(r2 => setTimeout(r2, 500));
       await waitForMaskSync();
       const selWhileParked = em.threadSelection;
 
       // unpark — v1 API로 재설정 가능 (구조 정상)
-      const restored = parkPageEl.unparkPage(boxId);
+      const restored = parkPageEl.unparkPage(frameId);
       await new Promise(r2 => setTimeout(r2, 800));
       await waitForMaskSync();
       const resetOk = em.setThreadSelection('thread-1', f1pe.contentFrom + 5, Math.floor((f2pe.contentFrom + f1pe.totalChars) / 2));
@@ -911,7 +911,7 @@ await reloadFresh('v2-21');
       em.textEditMode = true;
       const pe = engine.findEngineById('thread1-frame1');
       const covEnd = pe.overflowContentFrom >= 0 ? pe.overflowContentFrom : pe.totalChars;
-      em.focusParagraph(frameOf(page, 'thread1-frame1'), { cursorOffset: covEnd - 5 });
+      em.focusTextFrame(frameOf(page, 'thread1-frame1'), { cursorOffset: covEnd - 5 });
       await waitForMaskSync();
       await new Promise(r2 => setTimeout(r2, 300));
       const ctl = em.focusedController;

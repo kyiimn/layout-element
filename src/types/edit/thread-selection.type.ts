@@ -7,7 +7,7 @@
  * 놓은 위치다 — 방향 선택에서 `anchor > focus`가 될 수 있다
  * (`SelectionRange`와 동일 의미론).
  */
-export type ThreadSelectionState = {
+export type StorySelectionState = {
   /** 소속 스레드 id */
   threadId: string;
   /** 선택 시작 위치 (story 절대 평문 오프셋, 방향 보존) */

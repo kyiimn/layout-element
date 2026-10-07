@@ -33,10 +33,10 @@ export interface ObjectFitInput {
   originalWidth: number;
   /** 원본 이미지 높이 (mm) */
   originalHeight: number;
-  /** 표시 영역 너비 (mm) — box contentAbsRect width */
-  boxWidth: number;
-  /** 표시 영역 높이 (mm) — box contentAbsRect height */
-  boxHeight: number;
+  /** 표시 영역 너비 (mm) — frame contentAbsRect width */
+  frameWidth: number;
+  /** 표시 영역 높이 (mm) — frame contentAbsRect height */
+  frameHeight: number;
 }
 
 /**
@@ -46,43 +46,43 @@ export interface ObjectFitInput {
  * @returns 표시 영역 내 이미지 배치 rect (mm). 입력이 무효(0 또는 음수)하면 빈 rect.
  *
  * @example
- * computeObjectFit({ fit: 'cover', originalWidth: 100, originalHeight: 50, boxWidth: 80, boxHeight: 80 });
+ * computeObjectFit({ fit: 'cover', originalWidth: 100, originalHeight: 50, frameWidth: 80, frameHeight: 80 });
  * // → { x: -60, y: 0, width: 160, height: 80 }
  */
 export function computeObjectFit(input: ObjectFitInput): ObjectFitRect {
-  const { fit, originalWidth, originalHeight, boxWidth, boxHeight } = input;
+  const { fit, originalWidth, originalHeight, frameWidth, frameHeight } = input;
 
-  if (originalWidth <= 0 || originalHeight <= 0 || boxWidth <= 0 || boxHeight <= 0) {
+  if (originalWidth <= 0 || originalHeight <= 0 || frameWidth <= 0 || frameHeight <= 0) {
     return { x: 0, y: 0, width: 0, height: 0 };
   }
 
   if (fit === 'fill') {
-    return { x: 0, y: 0, width: boxWidth, height: boxHeight };
+    return { x: 0, y: 0, width: frameWidth, height: frameHeight };
   }
 
   const imgAspect = originalWidth / originalHeight;
-  const boxAspect = boxWidth / boxHeight;
+  const frameAspect = frameWidth / frameHeight;
 
   if (fit === 'cover') {
-    if (imgAspect > boxAspect) {
-      const height = boxHeight;
-      const width = boxHeight * imgAspect;
-      return { x: (boxWidth - width) / 2, y: 0, width, height };
+    if (imgAspect > frameAspect) {
+      const height = frameHeight;
+      const width = frameHeight * imgAspect;
+      return { x: (frameWidth - width) / 2, y: 0, width, height };
     }
-    const width = boxWidth;
-    const height = boxWidth / imgAspect;
-    return { x: 0, y: (boxHeight - height) / 2, width, height };
+    const width = frameWidth;
+    const height = frameWidth / imgAspect;
+    return { x: 0, y: (frameHeight - height) / 2, width, height };
   }
 
   if (fit === 'contain') {
-    if (imgAspect > boxAspect) {
-      const width = boxWidth;
-      const height = boxWidth / imgAspect;
-      return { x: 0, y: (boxHeight - height) / 2, width, height };
+    if (imgAspect > frameAspect) {
+      const width = frameWidth;
+      const height = frameWidth / imgAspect;
+      return { x: 0, y: (frameHeight - height) / 2, width, height };
     }
-    const height = boxHeight;
-    const width = boxHeight * imgAspect;
-    return { x: (boxWidth - width) / 2, y: 0, width, height };
+    const height = frameHeight;
+    const width = frameHeight * imgAspect;
+    return { x: (frameWidth - width) / 2, y: 0, width, height };
   }
 
   return { x: 0, y: 0, width: originalWidth, height: originalHeight };

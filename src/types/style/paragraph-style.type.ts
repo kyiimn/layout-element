@@ -1,7 +1,7 @@
 /** 수평 정렬 방식. 'justify'는 양쪽 정렬 (신문 본문에서 주로 사용) */
 export type TextAlign = 'left' | 'right' | 'center' | 'justify';
 
-/** 수직 정렬 방식. 박스 내에서 텍스트 콘텐츠의 수직 위치 */
+/** 수직 정렬 방식. 프레임 내에서 텍스트 콘텐츠의 수직 위치 */
 export type VerticalAlign = 'top' | 'center' | 'bottom';
 
 /**
@@ -83,7 +83,7 @@ export type ParagraphStyle = {
    * @example
    * ```ts
    * // 문단에 첫 줄 들여쓰기 10%
-   * paragraph.paragraphStyle = { ...paragraph.paragraphStyle, indent: 0.1 };
+   * textFrame.paragraphStyle = { ...textFrame.paragraphStyle, indent: 0.1 };
    * // 문서 레벨 상속 — document.paragraphStyle을 통해 전 문단에 적용
    * document.paragraphStyle = { indent: 0.1 };
    * ```
@@ -94,7 +94,7 @@ export type ParagraphStyle = {
    * 행간 계산 모드. 기본값: `'ratio'` (생략 시 기존 동작과 byte-identical).
    *
    * 비인라인(non-inlinable) 문단 필드 — 런에 적용되지 않고 항상 문단 소속이다.
-   * 그리드(static box 그리드 좌표·`absHeight`·insert 스냅·가이드 컬럼)는
+   * 그리드(static frame 그리드 좌표·`absHeight`·insert 스냅·가이드 컬럼)는
    * **문서 수준** `PageData.paragraphStyle`의 모드를 따르고, 문단 자체의
    * 텍스트 라인 높이는 문단 effective 스타일의 모드를 따른다 (기존 `lineGap`과
    * 동일한 두 층위 구조).
@@ -102,11 +102,11 @@ export type ParagraphStyle = {
    * @example
    * ```ts
    * // 고정 6mm 행간
-   * paragraph.paragraphStyle = { lineGap: 6, lineGapMode: 'fixed' };
+   * textFrame.paragraphStyle = { lineGap: 6, lineGapMode: 'fixed' };
    * // 최소 5mm — 8mm 인라인 글자가 있는 줄만 8mm로 스케일업
-   * paragraph.paragraphStyle = { lineGap: 5, lineGapMode: 'fixed-min' };
+   * textFrame.paragraphStyle = { lineGap: 5, lineGapMode: 'fixed-min' };
    * // lineGap 생략 — fixed 계열은 기본 6mm (DEFAULT_LINE_GAP_FIXED)
-   * paragraph.paragraphStyle = { lineGapMode: 'fixed' };
+   * textFrame.paragraphStyle = { lineGapMode: 'fixed' };
    * ```
    */
   lineGapMode?: LineGapMode;
@@ -133,9 +133,9 @@ export type ParagraphStyle = {
    * @example
    * ```ts
    * // 문단에 걸침표 전체 ON
-   * paragraph.paragraphStyle = { ...paragraph.paragraphStyle, hangingPunctuation: true };
+   * textFrame.paragraphStyle = { ...textFrame.paragraphStyle, hangingPunctuation: true };
    * // 행말 걸침만 ON
-   * paragraph.paragraphStyle = { hangingPunctuation: { lineEnd: true } };
+   * textFrame.paragraphStyle = { hangingPunctuation: { lineEnd: true } };
    * ```
    */
   hangingPunctuation?: boolean | HangingPunctuationConfig;
@@ -164,7 +164,7 @@ export type ParagraphStyle = {
    * @example
    * ```ts
    * // 문단에 워드 래핑 ON
-   * paragraph.paragraphStyle = { ...paragraph.paragraphStyle, wordWrap: true };
+   * textFrame.paragraphStyle = { ...textFrame.paragraphStyle, wordWrap: true };
    * // 문서 레벨 상속 — document.paragraphStyle을 통해 전 문단에 적용
    * document.paragraphStyle = { wordWrap: true };
    * ```

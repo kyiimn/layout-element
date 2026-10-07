@@ -1,7 +1,7 @@
 import { Z_INDEX_MAX_LAYOUT, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER } from "@/constants";
-import { BoxPosition } from "@/types";
-import { LayoutBoxElement } from "@/components/layout/box.element";
-import { LayoutParagraphElement } from "@/components/layout/paragraph.element";
+import { FramePosition } from "@/types";
+import { LayoutFrameElement } from "@/components/layout/frame.element";
+import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { LayoutImageElement } from "@/components/layout/image.element";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
@@ -9,13 +9,13 @@ import { LayoutTableElement } from "@/components/layout/table.element";
 import { genUUID, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform } from "@/utils";
 import { EditManager } from "./edit-manager";
 import type { GridCalculatorEngine } from "@/engine";
-import type { BoxData } from "@/types/layout/box.type";
+import type { FrameData } from "@/types/layout/frame.type";
 import type { TableCellSelection, CellCoord } from "@/types";
 
 /**
  * 자석(Snap) 기능의 임계값 (단위: 화면 픽셀).
  *
- * absolute box를 드래그/리사이즈 중 부모 그리드의 컬럼/라인 경계에 이 값보다 가까이
+ * absolute frame를 드래그/리사이즈 중 부모 그리드의 컬럼/라인 경계에 이 값보다 가까이
  * 접근하면 해당 경계로 흡착한다. `EditManager.screenPxToMm()`을 통해 mm로 환산하여
  * 비교한다. 스냅은 `EditManager.snapEnabled`로 토글한다 (기본값: 활성).
  * Shift 키는 스냅 토글이 아니라 비례 제한(리사이즈)/수평수직 제한(이동)으로 동작한다.
@@ -25,22 +25,22 @@ import type { TableCellSelection, CellCoord } from "@/types";
 const SNAP_THRESHOLD_PX = 10;
 
 /**
- * 드래그 이동 중 box별 상태를 보관하는 인터페이스.
+ * 드래그 이동 중 frame별 상태를 보관하는 인터페이스.
  *
- * `LayoutEditController`는 각 box의 드래그 상태를 `Map<LayoutBoxElement, BoxDragState>`로 관리한다.
- * box 인스턴스 자체는 드래그 상태를 보관하지 않는다 (이관 전 box.element.ts의 private 필드를 대체).
+ * `LayoutEditController`는 각 frame의 드래그 상태를 `Map<LayoutFrameElement, FrameDragState>`로 관리한다.
+ * frame 인스턴스 자체는 드래그 상태를 보관하지 않는다 (이관 전 frame.element.ts의 private 필드를 대체).
  */
-interface BoxDragState {
+interface FrameDragState {
   /** 현재 드래그 중인지 여부 */
   isDragging: boolean;
   /** 드래그 임계값(3px)을 넘어 실제로 이동이 발생했는지 여부. 클릭과 드래그를 구분한다 */
   dragMoved: boolean;
   /**
-   * mousedown 시점에 box가 이미 선택되어 있었는지 여부.
+   * mousedown 시점에 frame가 이미 선택되어 있었는지 여부.
    * mouseup 단순 클릭 분기에서 selectLayout 중복 호출을 막기 위한 플래그.
    * - `true`: mousedown에서 selectLayout을 호출하지 않았으므로 mouseup에서
    *   토글/축소 동작을 처리해야 한다.
-   * - `false`: mousedown에서 selectLayout을 호출하여 box를 선택했으므로
+   * - `false`: mousedown에서 selectLayout을 호출하여 frame를 선택했으므로
    *   mouseup에서 다시 호출하면 안 된다 (이벤트 중복).
    */
   wasSelectedOnMouseDown: boolean;
@@ -48,9 +48,9 @@ interface BoxDragState {
   startMouseX: number;
   /** 드래그 시작 시점의 마우스 Y 좌표 (clientY) */
   startMouseY: number;
-  /** 드래그 시작 시점의 box left 값 (static: 컬럼 인덱스, absolute: mm) */
+  /** 드래그 시작 시점의 frame left 값 (static: 컬럼 인덱스, absolute: mm) */
   startLeft: number;
-  /** 드래그 시작 시점의 box top 값 (static: 라인 인덱스, absolute: mm) */
+  /** 드래그 시작 시점의 frame top 값 (static: 라인 인덱스, absolute: mm) */
   startTop: number;
   /** 드래그 시작 시점의 원래 left 값. ESC 취소 시 복원에 사용 */
   originalLeft: number;
@@ -61,7 +61,7 @@ interface BoxDragState {
   /** 드래그 시작 시점의 원래 height 값. ESC 취소 시 복원에 사용 */
   originalHeight: number;
   /** 드래그 시작 시점의 원래 position 모드. ESC 취소 시 복원에 사용 */
-  originalPosition: BoxPosition;
+  originalPosition: FramePosition;
   /** rAF 콜백에서 사용하는 최신 마우스 X 좌표. 빠른 마우스 이동 시 정확한 위치를 추적 */
   lastClientX: number;
   /** rAF 콜백에서 사용하는 최신 마우스 Y 좌표. 빠른 마우스 이동 시 정확한 위치를 추적 */
@@ -69,11 +69,11 @@ interface BoxDragState {
   /** requestAnimationFrame ID. 중복 rAF 스케줄링을 방지하기 위해 null 체크 */
   rafId: number | null;
   /** 드래그 시작 시 미리 수집된 영향받는 단락 집합. 드래그 종료 시 일괄 재렌더링에 사용 */
-  affectedParagraphs: Set<LayoutParagraphElement> | null;
+  affectedTextFrames: Set<LayoutTextFrameElement> | null;
   /**
    * reparent 모드에서 부모 밖으로 나간 시점의 상태.
-   * 부모 안에서는 box.left/top으로 이동하고, 부모 밖으로 나가면
-   * box.left/top을 클램핑 위치로 고정하고 transform으로 추가 이동.
+   * 부모 안에서는 frame.left/top으로 이동하고, 부모 밖으로 나가면
+   * frame.left/top을 클램핑 위치로 고정하고 transform으로 추가 이동.
    * null이면 아직 부모 안에 있음.
    */
   reparentOutside: {
@@ -81,9 +81,9 @@ interface BoxDragState {
     mouseStartX: number;
     /** 부모 밖 진입 시점의 마우스 clientY */
     mouseStartY: number;
-    /** 부모 밖 진입 시점의 box left (클램핑된 위치) */
+    /** 부모 밖 진입 시점의 frame left (클램핑된 위치) */
     left: number;
-    /** 부모 밖 진입 시점의 box top (클램핑된 위치) */
+    /** 부모 밖 진입 시점의 frame top (클램핑된 위치) */
     top: number;
   } | null;
   /**
@@ -101,14 +101,14 @@ interface BoxDragState {
 }
 
 /**
- * 리사이즈 중 box별 상태를 보관하는 인터페이스.
+ * 리사이즈 중 frame별 상태를 보관하는 인터페이스.
  *
- * `LayoutEditController`는 각 box의 리사이즈 상태를 `Map<LayoutBoxElement, BoxResizeState>`로 관리한다.
+ * `LayoutEditController`는 각 frame의 리사이즈 상태를 `Map<LayoutFrameElement, FrameResizeState>`로 관리한다.
  */
-interface BoxResizeState {
+interface FrameResizeState {
   /** 현재 리사이즈 중인지 여부 */
   isResizing: boolean;
-  /** 리사이즈 핸들 방향. null이면 비활성. 코너 핸들(nw/ne/sw/se)은 absolute box만 지원. */
+  /** 리사이즈 핸들 방향. null이면 비활성. 코너 핸들(nw/ne/sw/se)은 absolute frame만 지원. */
   handle: 'top' | 'bottom' | 'left' | 'right' | 'nw' | 'ne' | 'sw' | 'se' | null;
   /** 리사이즈 임계값(3px)을 넘어 실제로 크기 변경이 발생했는지 여부 */
   moved: boolean;
@@ -116,13 +116,13 @@ interface BoxResizeState {
   startMouseX: number;
   /** 리사이즈 시작 시점의 마우스 Y 좌표 (clientY) */
   startMouseY: number;
-  /** 리사이즈 시작 시점의 box left 값 */
+  /** 리사이즈 시작 시점의 frame left 값 */
   startLeft: number;
-  /** 리사이즈 시작 시점의 box top 값 */
+  /** 리사이즈 시작 시점의 frame top 값 */
   startTop: number;
-  /** 리사이즈 시작 시점의 box width 값. ESC 취소 시 복원에 사용 */
+  /** 리사이즈 시작 시점의 frame width 값. ESC 취소 시 복원에 사용 */
   startWidth: number;
-  /** 리사이즈 시작 시점의 box height 값. ESC 취소 시 복원에 사용 */
+  /** 리사이즈 시작 시점의 frame height 값. ESC 취소 시 복원에 사용 */
   startHeight: number;
   /** rAF 콜백에서 사용하는 최신 마우스 X 좌표 */
   lastClientX: number;
@@ -131,7 +131,7 @@ interface BoxResizeState {
   /** requestAnimationFrame ID */
   rafId: number | null;
   /** 리사이즈 시작 시 미리 수집된 영향받는 단락 집합 */
-  affectedParagraphs: Set<LayoutParagraphElement> | null;
+  affectedTextFrames: Set<LayoutTextFrameElement> | null;
   /**
    * 최신 mousemove 이벤트의 Shift 키 누름 상태.
    * `true`이면 코너 핸들 리사이즈 시 가로세로 비율을 유지(비례 제한)한다.
@@ -141,11 +141,11 @@ interface BoxResizeState {
 }
 
 /**
- * `BoxDragState`의 기본값으로 채워진 인스턴스를 생성한다.
+ * `FrameDragState`의 기본값으로 채워진 인스턴스를 생성한다.
  *
- * @returns 모든 필드가 초기화된 `BoxDragState`
+ * @returns 모든 필드가 초기화된 `FrameDragState`
  */
-function createDragState(): BoxDragState {
+function createDragState(): FrameDragState {
   return {
     isDragging: false,
     dragMoved: false,
@@ -162,7 +162,7 @@ function createDragState(): BoxDragState {
     lastClientX: 0,
     lastClientY: 0,
     rafId: null,
-    affectedParagraphs: null,
+    affectedTextFrames: null,
     reparentOutside: null,
     shiftKey: false,
     lockAxis: null,
@@ -170,11 +170,11 @@ function createDragState(): BoxDragState {
 }
 
 /**
- * `BoxResizeState`의 기본값으로 채워진 인스턴스를 생성한다.
+ * `FrameResizeState`의 기본값으로 채워진 인스턴스를 생성한다.
  *
- * @returns 모든 필드가 초기화된 `BoxResizeState`
+ * @returns 모든 필드가 초기화된 `FrameResizeState`
  */
-function createResizeState(): BoxResizeState {
+function createResizeState(): FrameResizeState {
   return {
     isResizing: false,
     handle: null,
@@ -188,7 +188,7 @@ function createResizeState(): BoxResizeState {
     lastClientX: 0,
     lastClientY: 0,
     rafId: null,
-    affectedParagraphs: null,
+    affectedTextFrames: null,
     shiftKey: false,
   };
 }
@@ -197,19 +197,19 @@ function createResizeState(): BoxResizeState {
  * 레이아웃 편집 컨트롤러.
  *
  * `EditManager.layoutEditMode`가 활성화되면 문서 레벨에서 마우스 이벤트를 위임받아
- * 편집 가능한 box의 **드래그 이동**, **리사이즈**, **선택**을 처리한다.
+ * 편집 가능한 frame의 **드래그 이동**, **리사이즈**, **선택**을 처리한다.
  *
  * ## 아키텍처
  *
- * 기존에는 각 `LayoutBoxElement` 인스턴스가 자체적으로 이벤트 리스너를 등록하고
+ * 기존에는 각 `LayoutFrameElement` 인스턴스가 자체적으로 이벤트 리스너를 등록하고
  * 드래그/리사이즈 상태를 private 필드로 보관했다. 이 컨트롤러는 그 책임을
  * 문서 레벨의 단일 리스너로 중앙화한다.
  *
  * - **이벤트 위임**: `mousedown`과 `click`을 capture phase로 문서 요소(`LayoutPageElement`)에 등록한다.
- *   `composedPath()`를 통해 shadow DOM 내부의 box까지 추적할 수 있다.
- * - **상태 분리**: 각 box의 드래그/리사이즈 상태는 `Map<LayoutBoxElement, BoxDragState>` /
- *   `Map<LayoutBoxElement, BoxResizeState>`로 관리된다. box 인스턴스 자체는 상태를 보관하지 않는다.
- * - **hover 처리**: hover는 box 자체의 `mouseenter`/`mouseleave` 리스너로 유지된다
+ *   `composedPath()`를 통해 shadow DOM 내부의 frame까지 추적할 수 있다.
+ * - **상태 분리**: 각 frame의 드래그/리사이즈 상태는 `Map<LayoutFrameElement, FrameDragState>` /
+ *   `Map<LayoutFrameElement, FrameResizeState>`로 관리된다. frame 인스턴스 자체는 상태를 보관하지 않는다.
+ * - **hover 처리**: hover는 frame 자체의 `mouseenter`/`mouseleave` 리스너로 유지된다
  *   (이벤트가 버블링되지 않으므로 위임이 불가능하기 때문).
  *
  * @example
@@ -217,7 +217,7 @@ function createResizeState(): BoxResizeState {
  * const manager = this._manager;
  * manager.setEditableRoles(['body', 'title']);
  * manager.layoutEditMode = true;
- * // → LayoutEditController가 attach()되어 편집 가능한 box의 드래그/리사이즈를 처리
+ * // → LayoutEditController가 attach()되어 편집 가능한 frame의 드래그/리사이즈를 처리
  * ```
  */
 export class LayoutEditController {
@@ -228,22 +228,22 @@ export class LayoutEditController {
   /** 컨트롤러 활성화 여부. `attach()`/`detach()`로 토글된다 */
   private _attached = false;
 
-  /** box별 드래그 상태 맵. 키는 box 요소, 값은 해당 box의 드래그 세션 상태 */
-  private _dragStates = new Map<LayoutBoxElement, BoxDragState>();
-  /** box별 리사이즈 상태 맵. 키는 box 요소, 값은 해당 box의 리사이즈 세션 상태 */
-  private _resizeStates = new Map<LayoutBoxElement, BoxResizeState>();
+  /** frame별 드래그 상태 맵. 키는 frame 요소, 값은 해당 frame의 드래그 세션 상태 */
+  private _dragStates = new Map<LayoutFrameElement, FrameDragState>();
+  /** frame별 리사이즈 상태 맵. 키는 frame 요소, 값은 해당 frame의 리사이즈 세션 상태 */
+  private _resizeStates = new Map<LayoutFrameElement, FrameResizeState>();
 
-  /** 현재 드래그가 진행 중인 box. `null`이면 드래그 중이 아니다 */
-  private _activeDragBox: LayoutBoxElement | null = null;
-  /** 현재 리사이즈가 진행 중인 box. `null`이면 리사이즈 중이 아니다 */
-  private _activeResizeBox: LayoutBoxElement | null = null;
+  /** 현재 드래그가 진행 중인 frame. `null`이면 드래그 중이 아니다 */
+  private _activeDragFrame: LayoutFrameElement | null = null;
+  /** 현재 리사이즈가 진행 중인 frame. `null`이면 리사이즈 중이 아니다 */
+  private _activeResizeFrame: LayoutFrameElement | null = null;
 
   /**
    * reparent 모드 드래그 중 현재 하이라이트된 컨테이너.
    * `null`이면 하이라이트 없음. 커서가 새 컨테이너로 이동하면 이전 하이라이트를 제거하고
    * 새 컨테이너에 `reparent-target` 속성을 설정한다.
    */
-  private _reparentHighlightTarget: LayoutBoxElement | LayoutPageElement | LayoutTableCellElement | null = null;
+  private _reparentHighlightTarget: LayoutFrameElement | LayoutPageElement | LayoutTableCellElement | null = null;
 
   /**
    * @param doc - 이벤트 리스너가 등록될 루트 HTMLElement
@@ -258,7 +258,7 @@ export class LayoutEditController {
    * 컨트롤러를 활성화하여 문서 레벨 이벤트 리스너를 등록한다.
    *
    * `mousedown`과 `click`을 capture phase(`true`)로 등록하여
-   * box의 shadow DOM 내부에서 발생한 이벤트도 먼저 가로챌 수 있도록 한다.
+   * frame의 shadow DOM 내부에서 발생한 이벤트도 먼저 가로챌 수 있도록 한다.
    * 이미 활성화된 경우(`_attached === true`) 중복 등록을 방지한다.
    */
   attach(): void {
@@ -290,43 +290,43 @@ export class LayoutEditController {
   // ─── Event Detection Helpers ──────────────────────────────────
 
   /**
-   * 특정 box가 레이아웃 편집 가능한지 판별한다.
+   * 특정 frame가 레이아웃 편집 가능한지 판별한다.
    *
-   * `EditManager.isBoxEditable()` 결과와 box의 `editableLayout` 속성을
-   * OR 연산하여 기존 API(`box.editableLayout = true`)와 새 API(`layoutEditMode`)를
+   * `EditManager.isFrameEditable()` 결과와 frame의 `editableLayout` 속성을
+   * OR 연산하여 기존 API(`frame.editableLayout = true`)와 새 API(`layoutEditMode`)를
    * 모두 지원한다.
    *
-   * @param box - 판별할 box 요소
+   * @param frame - 판별할 frame 요소
    * @returns 편집 가능 여부
    */
-  private _isBoxEditable(box: LayoutBoxElement): boolean {
+  private _isFrameEditable(frame: LayoutFrameElement): boolean {
     const manager = this._manager;
-    if (this._isBoxOrAncestorLocked(box)) return false;
-    if (!this._isWithinEditableRoot(box)) return false;
-    return manager.isBoxEditable(box) || box.editableLayout;
+    if (this._isFrameOrAncestorLocked(frame)) return false;
+    if (!this._isWithinEditableRoot(frame)) return false;
+    return manager.isFrameEditable(frame) || frame.editableLayout;
   }
 
   /**
-   * box 자체 또는 조상 box 중 lock이 설정된 것이 있는지 확인한다.
+   * frame 자체 또는 조상 frame 중 lock이 설정된 것이 있는지 확인한다.
    */
-  private _isBoxOrAncestorLocked(box: LayoutBoxElement): boolean {
-    let current: LayoutBoxElement | null = box;
+  private _isFrameOrAncestorLocked(frame: LayoutFrameElement): boolean {
+    let current: LayoutFrameElement | null = frame;
     while (current) {
       if (current.lock) return true;
-      current = current.parentElement instanceof LayoutBoxElement ? current.parentElement : null;
+      current = current.parentElement instanceof LayoutFrameElement ? current.parentElement : null;
     }
     return false;
   }
 
   /**
-   * box가 편집 루트 내부에 있는지 확인한다.
-   * 루트가 지정되지 않았거나 box가 루트의 자손이면 true, 루트 자체이거나 외부이면 false.
+   * frame가 편집 루트 내부에 있는지 확인한다.
+   * 루트가 지정되지 않았거나 frame가 루트의 자손이면 true, 루트 자체이거나 외부이면 false.
    */
-  private _isWithinEditableRoot(box: LayoutBoxElement): boolean {
+  private _isWithinEditableRoot(frame: LayoutFrameElement): boolean {
     const rootId = this._manager.editableRootId;
     if (rootId === null) return true;
-    if (box.id === rootId) return false;
-    let current: Element | null = box.parentElement;
+    if (frame.id === rootId) return false;
+    let current: Element | null = frame.parentElement;
     while (current) {
       if (current.id === rootId) return true;
       current = current.parentElement;
@@ -335,24 +335,24 @@ export class LayoutEditController {
   }
 
   /**
-   * 이벤트가 box의 자손(후손) box에서 발생했는지 판별한다.
+   * 이벤트가 frame의 자손(후손) frame에서 발생했는지 판별한다.
    *
-   * 중첩된 box 구조에서 자식 box를 클릭할 때 부모 box까지 함께 선택되거나
+   * 중첩된 frame 구조에서 자식 frame를 클릭할 때 부모 frame까지 함께 선택되거나
    * 드래그되는 것을 방지하기 위해 사용된다.
    *
    * `composedPath()`를 순회하며:
-   * - `box` 자신이 나오면 `false` (이벤트가 box에서 직접 발생)
-   * - box 이전에 편집 가능한 자손 box가 나오면 `true` (자손에서 발생)
+   * - `frame` 자신이 나오면 `false` (이벤트가 frame에서 직접 발생)
+   * - frame 이전에 편집 가능한 자손 frame가 나오면 `true` (자손에서 발생)
    *
    * @param event - 마우스 이벤트
-   * @param box - 기준이 되는 box 요소
-   * @returns 자손 box에서 발생한 이벤트이면 `true`
+   * @param frame - 기준이 되는 frame 요소
+   * @returns 자손 frame에서 발생한 이벤트이면 `true`
    */
-  private _isEventFromDescendantLayout(event: MouseEvent, box: LayoutBoxElement): boolean {
+  private _isEventFromDescendantLayout(event: MouseEvent, frame: LayoutFrameElement): boolean {
     const path = event.composedPath();
     for (const el of path) {
-      if (el === box) return false;
-      if (el instanceof LayoutBoxElement && this._isBoxEditable(el)) return true;
+      if (el === frame) return false;
+      if (el instanceof LayoutFrameElement && this._isFrameEditable(el)) return true;
     }
     return false;
   }
@@ -361,16 +361,16 @@ export class LayoutEditController {
    * 이벤트가 리사이즈 핸들에서 발생했는지 판별한다.
    *
    * `composedPath()`를 순회하며 `resize-handle` 클래스를 가진 요소가
-   * box 자신보다 먼저 나오면 리사이즈 핸들에서 발생한 이벤트이다.
+   * frame 자신보다 먼저 나오면 리사이즈 핸들에서 발생한 이벤트이다.
    *
    * @param event - 마우스 이벤트
-   * @param box - 기준이 되는 box 요소
+   * @param frame - 기준이 되는 frame 요소
    * @returns 리사이즈 핸들에서 발생한 이벤트이면 `true`
    */
-  private _isEventFromResizeHandle(event: MouseEvent, box: LayoutBoxElement): boolean {
+  private _isEventFromResizeHandle(event: MouseEvent, frame: LayoutFrameElement): boolean {
     for (const el of event.composedPath()) {
       if (el instanceof HTMLElement && el.classList.contains('resize-handle')) return true;
-      if (el === box) return false;
+      if (el === frame) return false;
     }
     return false;
   }
@@ -379,10 +379,10 @@ export class LayoutEditController {
    * 이벤트가 타입 라벨의 상위 선택 버튼(.parent-btn)에서 발생했는지 판별한다.
    *
    * `composedPath()`를 순회하며 `parent-btn` 클래스를 가진 요소가 나오면
-   * 상위 선택 버튼 클릭이다. `parent-btn`은 `<x-layout-box>` shadow DOM 내부에
-   * 있으므로 box 자신이 나오기 전에 매치된다.
+   * 상위 선택 버튼 클릭이다. `parent-btn`은 `<x-layout-frame>` shadow DOM 내부에
+   * 있으므로 frame 자신이 나오기 전에 매치된다.
    *
-   * mousedown에서 `_startDrag`로 진입하면 box의 click 핸들러(`_selectParent`)가
+   * mousedown에서 `_startDrag`로 진입하면 frame의 click 핸들러(`_selectParent`)가
    * 실행되지 않으므로, mousedown 단계에서 미리 감지하여 처리를 건너뛴다.
    *
    * @param event - 마우스 이벤트
@@ -402,16 +402,16 @@ export class LayoutEditController {
   /**
    * mousedown 이벤트 핸들러.
    *
-   * 편집 가능한 box에서 발생한 mousedown을 드래그 시작 또는 리사이즈 시작으로 분기한다.
+   * 편집 가능한 frame에서 발생한 mousedown을 드래그 시작 또는 리사이즈 시작으로 분기한다.
    *
    * 처리 순서:
-   * 1. 편집 가능한 box를 찾지 못하면 무시
+   * 1. 편집 가능한 frame를 찾지 못하면 무시
    * 2. 삽입 모드이면 `EditManager.handleInsertMouseDown()`로 위임
    * 3. 좌클릭(button 0)이 아니면 무시
    * 4. 리사이즈 핸들에서 발생했으면 `_startResize()` 호출
-   * 5. 자손 box에서 발생했으면 무시 (자손이 자체 처리)
+   * 5. 자손 frame에서 발생했으면 무시 (자손이 자체 처리)
    * 6. 타입 라벨의 상위 선택 버튼(.parent-btn)에서 발생했으면 무시
-   *    (box 자체의 click 핸들러가 부모 박스 선택을 처리한다. mousedown을 막으면
+   *    (frame 자체의 click 핸들러가 부모 프레임 선택을 처리한다. mousedown을 막으면
    *    mouseup의 단순 클릭 분기가 selectLayout을 호출해 부모 선택을 덮어쓰게 된다)
    * 7. 그 외의 경우 `_startDrag()` 호출
    *
@@ -430,7 +430,7 @@ export class LayoutEditController {
     const tableEl = path.find((el) => el instanceof LayoutTableElement) as LayoutTableElement | undefined;
     if (tableEl) {
       const kc = tableEl.keyboardController;
-      // reparent 모드에서는 셀 블록 처리를 건너뛰고 TD 내부 box의 reparent drag로 진행한다.
+      // reparent 모드에서는 셀 블록 처리를 건너뛰고 TD 내부 frame의 reparent drag로 진행한다.
       if (kc?.selection && this._manager.layoutEditType !== 'reparent') {
         const tdEl = path.find((el) => el instanceof LayoutTableCellElement) as LayoutTableCellElement | undefined;
         if (!tdEl) {
@@ -452,9 +452,9 @@ export class LayoutEditController {
               selectMode: 'cell',
             };
             (tableEl as unknown as { _renderSelectionOverlay: (sel: TableCellSelection | null) => void })._renderSelectionOverlay(kc.selection);
-            const box = tdEl.items[0];
-            if (box) {
-              this._manager.selectLayout(box);
+            const frame = tdEl.items[0];
+            if (frame) {
+              this._manager.selectLayout(frame);
             } else {
               this._manager.selectLayout(tdEl);
             }
@@ -466,8 +466,8 @@ export class LayoutEditController {
       }
     }
 
-    const box = this._findEditableBoxFromEvent(event);
-    if (!box) return;
+    const frame = this._findEditableFrameFromEvent(event);
+    if (!frame) return;
     const manager = this._manager;
     if (manager.placeGunActive) return;
     if (manager.insertMode) {
@@ -476,14 +476,14 @@ export class LayoutEditController {
     }
     if (event.button !== 0) return;
 
-    if (this._isEventFromResizeHandle(event, box)) {
-      this._startResize(event, box);
+    if (this._isEventFromResizeHandle(event, frame)) {
+      this._startResize(event, frame);
       return;
     }
-    if (this._isEventFromDescendantLayout(event, box)) return;
+    if (this._isEventFromDescendantLayout(event, frame)) return;
 
     // 타입 라벨의 상위 선택 버튼(.parent-btn) 클릭은 mousedown 처리를 건너뛴다.
-    // box의 shadow DOM 내부에 등록된 click 핸들러가 부모 박스 선택을 처리한다.
+    // frame의 shadow DOM 내부에 등록된 click 핸들러가 부모 프레임 선택을 처리한다.
     // mousedown에서 _startDrag로 진입하면 preventDefault()가 click 이벤트를
     // 발생시키지 않게 만들 수 있고, mouseup의 단순 클릭 분기에서 selectLayout이
     // 호출되어 부모 선택을 덮어쓸 수 있다.
@@ -493,55 +493,55 @@ export class LayoutEditController {
     }
 
     if (event.altKey) {
-      const clonedBox = this._cloneBoxForAltDrag(box);
-      if (clonedBox) {
-        this._startDrag(event, clonedBox);
+      const clonedFrame = this._cloneFrameForAltDrag(frame);
+      if (clonedFrame) {
+        this._startDrag(event, clonedFrame);
         return;
       }
     }
 
-    this._startDrag(event, box);
+    this._startDrag(event, frame);
   }
 
   /**
-   * Alt+드래그용으로 박스(및 다중 선택된 형제 박스들)를 복제한다.
+   * Alt+드래그용으로 프레임(및 다중 선택된 형제 프레임들)를 복제한다.
    *
-   * 클릭한 박스가 미선택 상태면 먼저 단일 선택으로 전환한 뒤,
-   * 선택된 모든 최상위 박스를 동일한 부모 내에 복제한다.
+   * 클릭한 프레임가 미선택 상태면 먼저 단일 선택으로 전환한 뒤,
+   * 선택된 모든 최상위 프레임를 동일한 부모 내에 복제한다.
    * 복제본은 새 ID, 새 z-index(형제 최대 + 1)를 가지며,
    * 원본은 유지되고 복제본만 선택된다.
    *
-   * @param box - 복제를 시작할 기준 box 요소
-   * @returns 복제된 기준 box. 실패 시 `null`
+   * @param frame - 복제를 시작할 기준 frame 요소
+   * @returns 복제된 기준 frame. 실패 시 `null`
    */
-  private _cloneBoxForAltDrag(box: LayoutBoxElement): LayoutBoxElement | null {
+  private _cloneFrameForAltDrag(frame: LayoutFrameElement): LayoutFrameElement | null {
     const manager = this._manager;
-    const wasSelected = box.hasAttribute('selected');
+    const wasSelected = frame.hasAttribute('selected');
     if (!wasSelected) {
-      manager.selectLayout(box);
+      manager.selectLayout(frame);
     }
 
     const targets = manager.getTopLevelDragTargets();
     if (targets.length === 0) return null;
 
-    const clonedTargets: LayoutBoxElement[] = [];
+    const clonedTargets: LayoutFrameElement[] = [];
     for (const target of targets) {
       const parent = target.parentElement;
-      if (!(parent instanceof LayoutBoxElement) && !(parent instanceof LayoutPageElement)) continue;
+      if (!(parent instanceof LayoutFrameElement) && !(parent instanceof LayoutPageElement)) continue;
       const data = target.data;
       const siblings = Array.from(parent.children).filter(
-        (c): c is LayoutBoxElement => c instanceof LayoutBoxElement && c !== target,
+        (c): c is LayoutFrameElement => c instanceof LayoutFrameElement && c !== target,
       );
       const maxZ = siblings
         .filter((c) => !c.lock && (c.zIndex ?? 0) < Z_INDEX_MAX_LAYOUT)
         .reduce((max, c) => Math.max(max, c.zIndex ?? 0), 0);
-      const newData: BoxData = {
+      const newData: FrameData = {
         ...data,
         id: genUUID(),
         zIndex: Math.min(maxZ + 1, Z_INDEX_MAX_LAYOUT),
       };
       const created = parent.appendChildData(newData);
-      if (created instanceof LayoutBoxElement) {
+      if (created instanceof LayoutFrameElement) {
         clonedTargets.push(created);
         manager._dispatchLayoutAdd({
           element: created,
@@ -560,8 +560,8 @@ export class LayoutEditController {
     }
     manager._setMultiSelect(false);
 
-    const originalBox = clonedTargets[targets.indexOf(box)] ?? clonedTargets[0]!;
-    return originalBox;
+    const originalFrame = clonedTargets[targets.indexOf(frame)] ?? clonedTargets[0]!;
+    return originalFrame;
   }
 
   // ─── Drag (Move) ──────────────────────────────────────────────
@@ -569,19 +569,19 @@ export class LayoutEditController {
   /**
    * 드래그 이동을 시작한다.
    *
-   * mousedown이 발생한 box의 드래그 상태를 초기화하고,
-   * 다중 선택된 모든 box의 시작 위치를 기록한다.
+   * mousedown이 발생한 frame의 드래그 상태를 초기화하고,
+   * 다중 선택된 모든 frame의 시작 위치를 기록한다.
    *
-   * **선택 상태는 mousedown 시점에 box의 선택 상태에 따라 다르게 처리된다:**
-   * - **미선택 box** (`!box.hasAttribute('selected')`): 즉시 `EditManager.selectLayout(box)`을
-   *   호출하여 그 box를 단일 선택(Ctrl/Meta가 눌려있으면 multi-select 모드로 추가)으로
+   * **선택 상태는 mousedown 시점에 frame의 선택 상태에 따라 다르게 처리된다:**
+   * - **미선택 frame** (`!frame.hasAttribute('selected')`): 즉시 `EditManager.selectLayout(frame)`을
+   *   호출하여 그 frame를 단일 선택(Ctrl/Meta가 눌려있으면 multi-select 모드로 추가)으로
    *   전환한다. 이후 `_startLayoutDrag()`가 `getTopLevelDragTargets()`로 필터링할 때 이
-   *   box만 drag 대상이 되어, 기존 선택된 box들은 그대로 유지된다.
+   *   frame만 drag 대상이 되어, 기존 선택된 frame들은 그대로 유지된다.
    *   ("선택 안 된 요소를 끌면 그것만 선택되고 기존 선택은 해제되고 그것만 이동")
-   *   또는 ("Ctrl+드래그로 미선택 box를 다중 선택에 추가하고 그것만 이동")
-   * - **이미 선택된 box**: selectLayout을 호출하지 않음. 다중 선택 그룹의 일부일 수
+   *   또는 ("Ctrl+드래그로 미선택 frame를 다중 선택에 추가하고 그것만 이동")
+   * - **이미 선택된 frame**: selectLayout을 호출하지 않음. 다중 선택 그룹의 일부일 수
    *   있으므로 선택을 유지한다. drag 시 `getTopLevelDragTargets()`로 필터된 최상위
-   *   box만 이동. ("다중 선택 그룹의 자식 box를 끌어도 조상만 이동")
+   *   frame만 이동. ("다중 선택 그룹의 자식 frame를 끌어도 조상만 이동")
    *
    * mouseup 시점의 동작:
    * - 단순 클릭 (`!state.dragMoved`): `state.wasSelectedOnMouseDown`에 따라 분기.
@@ -591,48 +591,48 @@ export class LayoutEditController {
    *   결정된 선택 상태 유지.
    *
    * 처리 순서:
-   * 1. box의 `BoxDragState`를 가져오거나 생성
+   * 1. frame의 `FrameDragState`를 가져오거나 생성
    * 2. event.preventDefault() / event.stopPropagation() / hover 속성 제거
-   * 3. 미선택 box이면 `EditManager.selectLayout(box)` 호출 (Ctrl/Meta이면 multi-select)
-   * 4. `BoxDragState.wasSelectedOnMouseDown` 캡처, isDragging/dragMoved 초기화
-   * 5. 마우스 시작 좌표, box 시작 위치, 원래 위치 기록
+   * 3. 미선택 frame이면 `EditManager.selectLayout(frame)` 호출 (Ctrl/Meta이면 multi-select)
+   * 4. `FrameDragState.wasSelectedOnMouseDown` 캡처, isDragging/dragMoved 초기화
+   * 5. 마우스 시작 좌표, frame 시작 위치, 원래 위치 기록
    * 6. 커서를 `grabbing`으로 변경
    * 7. `EditManager._startLayoutDrag()` 호출로 다중 선택 드래그 대상 설정
    * 8. 영향받는 단락 수집 (드래그 종료 시 일괄 재렌더링용)
-   * 9. 다중 선택된 모든 box의 시작 위치를 각각의 `BoxDragState`에 기록
+   * 9. 다중 선택된 모든 frame의 시작 위치를 각각의 `FrameDragState`에 기록
    * 10. document 레벨에 `mousemove`, `mouseup`, `keydown` 리스너 등록
    *
    * @param event - mousedown 이벤트
-   * @param box - 드래그를 시작할 box 요소
+   * @param frame - 드래그를 시작할 frame 요소
    */
-  private _startDrag(event: MouseEvent, box: LayoutBoxElement): void {
+  private _startDrag(event: MouseEvent, frame: LayoutFrameElement): void {
     const manager = this._manager;
-    let state = this._dragStates.get(box);
+    let state = this._dragStates.get(frame);
     if (!state) {
       state = createDragState();
-      this._dragStates.set(box, state);
+      this._dragStates.set(frame, state);
     }
 
     event.preventDefault();
     event.stopPropagation();
-    box.removeAttribute('hovered');
+    frame.removeAttribute('hovered');
 
-    // 미선택 box를 mousedown한 경우, 즉시 그 box만 단일 선택으로 전환한다.
+    // 미선택 frame를 mousedown한 경우, 즉시 그 frame만 단일 선택으로 전환한다.
     // 이후 _startLayoutDrag()가 getTopLevelDragTargets()로 필터링할 때
-    // 이 box만 drag 대상이 되어, 기존 선택된 box들은 그대로 유지된다.
+    // 이 frame만 drag 대상이 되어, 기존 선택된 frame들은 그대로 유지된다.
     // ("선택 안 된 요소를 끌면 그것만 선택되고 기존 선택은 해제되고 그것만 이동")
-    // 이미 선택된 box는 다중 선택 그룹의 일부일 수 있으므로 선택을 유지한다.
+    // 이미 선택된 frame는 다중 선택 그룹의 일부일 수 있으므로 선택을 유지한다.
     // Ctrl/Meta가 눌려있으면 multi-select 모드로 호출하여 추가한다.
-    // ("Ctrl+클릭으로 미선택 box를 다중 선택에 추가")
-    const wasSelected = box.hasAttribute('selected');
+    // ("Ctrl+클릭으로 미선택 frame를 다중 선택에 추가")
+    const wasSelected = frame.hasAttribute('selected');
     if (!wasSelected) {
       const isCtrlClick = event.ctrlKey || event.metaKey;
       manager._setMultiSelect(isCtrlClick);
-      manager.selectLayout(box);
+      manager.selectLayout(frame);
       manager._setMultiSelect(false);
     }
 
-    // 드래그 상태 초기화. mousedown 시점의 box 선택 상태를 캡처하여
+    // 드래그 상태 초기화. mousedown 시점의 frame 선택 상태를 캡처하여
     // mouseup의 단순 클릭 분기에서 selectLayout 중복 호출을 막는다.
     state.isDragging = true;
     state.dragMoved = false;
@@ -640,30 +640,30 @@ export class LayoutEditController {
     state.lockAxis = null;
     state.startMouseX = event.clientX;
     state.startMouseY = event.clientY;
-    state.startLeft = box.left;
-    state.startTop = box.top;
-    state.originalLeft = box.left;
-    state.originalTop = box.top;
-    state.originalWidth = box.width;
-    state.originalHeight = box.height;
-    state.originalPosition = box.position;
+    state.startLeft = frame.left;
+    state.startTop = frame.top;
+    state.originalLeft = frame.left;
+    state.originalTop = frame.top;
+    state.originalWidth = frame.width;
+    state.originalHeight = frame.height;
+    state.originalPosition = frame.position;
     state.lastClientX = event.clientX;
     state.lastClientY = event.clientY;
-    box.style.cursor = 'grabbing';
+    frame.style.cursor = 'grabbing';
 
-    // EditManager에 드래그 시작을 알리고, 다중 선택된 box들을 드래그 대상으로 설정
+    // EditManager에 드래그 시작을 알리고, 다중 선택된 frame들을 드래그 대상으로 설정
     manager._startLayoutDrag();
-    // 시작 시점의 box 부모 좌표계 AABB를 캡처하여 _collectAffectedParagraphs의
+    // 시작 시점의 frame 부모 좌표계 AABB를 캡처하여 _collectAffectedTextFrames의
     // AABB union 비교에 사용한다. move 모드에서 이동 전/후 위치와 교차하는
-    // 형제 box만 재렌더링 대상이 된다.
-    const startRect = this._getRectInParent(box);
-    state.affectedParagraphs = this._collectAffectedParagraphs(box, startRect);
+    // 형제 frame만 재렌더링 대상이 된다.
+    const startRect = this._getRectInParent(frame);
+    state.affectedTextFrames = this._collectAffectedTextFrames(frame, startRect);
 
-    // 다중 선택된 모든 box의 시작 위치를 각각의 BoxDragState에 기록.
-    // 이 값들은 _onMouseMove에서 각 box를 독립적으로 이동시킬 때 사용된다.
+    // 다중 선택된 모든 frame의 시작 위치를 각각의 FrameDragState에 기록.
+    // 이 값들은 _onMouseMove에서 각 frame를 독립적으로 이동시킬 때 사용된다.
     const dragTargets = manager._getDragTargets();
     for (const target of dragTargets) {
-      if (target === box) continue;
+      if (target === frame) continue;
       const targetState = this._getOrCreateDragState(target);
       targetState.startLeft = target.left;
       targetState.startTop = target.top;
@@ -674,9 +674,9 @@ export class LayoutEditController {
       targetState.originalPosition = target.position;
       target.startDragTracking();
     }
-    box.startDragTracking();
+    frame.startDragTracking();
 
-    this._activeDragBox = box;
+    this._activeDragFrame = frame;
     document.addEventListener('mousemove', this._onMouseMove);
     document.addEventListener('mouseup', this._onMouseUp);
     document.addEventListener('keydown', this._onKeyDown);
@@ -685,22 +685,22 @@ export class LayoutEditController {
   /**
    * 드래그 중 mousemove 이벤트 핸들러.
    *
-   * `requestAnimationFrame`으로 스로틀링하여 60fps 이내로 box 위치를 갱신한다.
+   * `requestAnimationFrame`으로 스로틀링하여 60fps 이내로 frame 위치를 갱신한다.
    *
    * 처리 순서:
    * 1. 최신 마우스 좌표를 state에 저장 (rAF 콜백에서 사용)
    * 2. 3px 임계값을 넘으면 `dragMoved = true` (클릭과 드래그 구분)
    * 3. 임계값 미충족 또는 rAF가 이미 스케줄링 중이면 대기
    * 4. rAF 콜백에서:
-   *    a. 활성 box(최상위 선택)의 새 위치 계산 및 적용
-   *    b. 다중 선택된 다른 box들의 새 위치 계산 및 적용
+   *    a. 활성 frame(최상위 선택)의 새 위치 계산 및 적용
+   *    b. 다중 선택된 다른 frame들의 새 위치 계산 및 적용
    *
    * @param event - mousemove 마우스 이벤트
    */
   private _onMouseMove = (event: MouseEvent): void => {
-    const box = this._activeDragBox;
-    if (!box) return;
-    const state = this._dragStates.get(box);
+    const frame = this._activeDragFrame;
+    if (!frame) return;
+    const state = this._dragStates.get(frame);
     if (!state || !state.isDragging) return;
 
     // 빠른 마우스 이동에도 정확한 위치를 추적하기 위해
@@ -726,35 +726,35 @@ export class LayoutEditController {
       const dy = state.lastClientY - state.startMouseY;
       const manager = this._manager;
       const dragTargets = manager._getDragTargets();
-      const isTopLevel = dragTargets.includes(box);
+      const isTopLevel = dragTargets.includes(frame);
 
       // reparent 모드: 커서 위치의 컨테이너 하이라이트
       if (manager.layoutEditType === 'reparent') {
-        this._updateReparentHighlight(box, state.lastClientX, state.lastClientY);
+        this._updateReparentHighlight(frame, state.lastClientX, state.lastClientY);
       }
 
-      // 활성 box(최상위 선택) 위치 갱신
+      // 활성 frame(최상위 선택) 위치 갱신
       if (isTopLevel) {
         if (manager.layoutEditType === 'reparent') {
-          this._applyReparentDragMove(box, dx, dy, state);
+          this._applyReparentDragMove(frame, dx, dy, state);
         } else {
-          const result = this._computeNewPosition(box, dx, dy, state.startLeft, state.startTop);
+          const result = this._computeNewPosition(frame, dx, dy, state.startLeft, state.startTop);
           if (result.converted) {
-            this._applyPositionConversion(box, result.converted.position, result.converted.left, result.converted.top, result.converted.width, result.converted.height);
+            this._applyPositionConversion(frame, result.converted.position, result.converted.left, result.converted.top, result.converted.width, result.converted.height);
             state.startLeft = result.converted.left;
             state.startTop = result.converted.top;
             state.startMouseX = state.lastClientX;
             state.startMouseY = state.lastClientY;
           } else {
-            if (box.left !== result.left) box.left = result.left;
-            if (box.top !== result.top) box.top = result.top;
+            if (frame.left !== result.left) frame.left = result.left;
+            if (frame.top !== result.top) frame.top = result.top;
           }
         }
       }
 
-      // 다중 선택된 다른 box들도 동일한 delta만큼 이동
+      // 다중 선택된 다른 frame들도 동일한 delta만큼 이동
       for (const target of dragTargets) {
-        if (target === box) continue;
+        if (target === frame) continue;
         const targetState = this._getOrCreateDragState(target);
         if (manager.layoutEditType === 'reparent') {
           this._applyReparentDragMove(target, dx, dy, targetState);
@@ -784,23 +784,23 @@ export class LayoutEditController {
    * 3. 영향받는 단락 일괄 재렌더링 (텍스트 회피 적용)
    * 4. 커서를 `grab`으로 복원
    * 5. **단순 클릭** (`!state.dragMoved`): `state.wasSelectedOnMouseDown`이 true이면
-   *    다중 선택 축소 또는 Ctrl+클릭 토글을 위해 `EditManager.selectLayout(box)`을
+   *    다중 선택 축소 또는 Ctrl+클릭 토글을 위해 `EditManager.selectLayout(frame)`을
    *    호출할 수 있다. false이면 mousedown에서 이미 selectLayout이 호출되었으므로
    *    추가 작업이 없다. 이후 `_suppressLayoutClick()`으로 후속 click을 차단하고
    *    `_endLayoutDrag()`로 종료.
    * 6. **드래그** (`state.dragMoved === true`): `_suppressLayoutClick()`으로 후속
    *    click을 차단한 뒤, `_computeNewPosition()` 또는 `_tryReparent()`로 최종 위치를
-   *    확정한다. 다중 선택 drag 대상이 있으면 각 box에 대해 동일한 처리를 한다.
+   *    확정한다. 다중 선택 drag 대상이 있으면 각 frame에 대해 동일한 처리를 한다.
    * 7. `EditManager._dispatchLayoutMove()`로 이동 이벤트 발생 (각 drag 대상에 대해)
    * 8. `_endLayoutDrag()`로 드래그 세션 종료
    *
    * @param event - mouseup 마우스 이벤트
    */
   private _onMouseUp = (event: MouseEvent): void => {
-    const box = this._activeDragBox;
-    this._activeDragBox = null;
-    if (!box) return;
-    const state = this._dragStates.get(box);
+    const frame = this._activeDragFrame;
+    this._activeDragFrame = null;
+    if (!frame) return;
+    const state = this._dragStates.get(frame);
     if (!state || !state.isDragging) return;
 
     event.stopPropagation();
@@ -815,16 +815,16 @@ export class LayoutEditController {
     state.isDragging = false;
 
     // 드래그 중 보류된 단락 재렌더링을 즉시 실행 (텍스트 회피 최종 적용)
-    this._flushRerenderAffectedParagraphs(box, state);
-    box.style.cursor = this._isBoxEditable(box) ? 'grab' : '';
+    this._flushRerenderAffectedTextFrames(frame, state);
+    frame.style.cursor = this._isFrameEditable(frame) ? 'grab' : '';
 
     const manager = this._manager;
 
     // 드래그 이동이 없었으면 (임계값 미충족 = 단순 클릭)
     if (!state.dragMoved) {
-      applyHostTransform(box, {});
+      applyHostTransform(frame, {});
       // 단순 클릭 시에는 선택 상태를 갱신한다. mousedown에서 _startDrag가
-      // 미선택 box에 대해 selectLayout을 이미 호출했을 수 있으므로, mouseup에서는
+      // 미선택 frame에 대해 selectLayout을 이미 호출했을 수 있으므로, mouseup에서는
       // 그 결과를 덮어쓰지 않도록 wasSelectedOnMouseDown 플래그로 분기한다.
       //
       // - wasSelectedOnMouseDown === false (mousedown에서 selectLayout 호출됨):
@@ -835,7 +835,7 @@ export class LayoutEditController {
       //     - 일반 클릭 + 단일 선택: 변화 없음
       //     - Ctrl/Meta 클릭: 그것만 선택 해제 (토글)
       //
-      // 비편집 가능 box의 단순 클릭은 LayoutSelectionController가 click 이벤트로
+      // 비편집 가능 frame의 단순 클릭은 LayoutSelectionController가 click 이벤트로
       // 처리하지만, _startDrag가 attach된 상태(편집 모드)에서는 mousedown이 가로채져
       // mouseup에서 직접 처리해야 한다. 후속 click이 발생해도 _suppressLayoutClick으로
       // 차단된다.
@@ -844,7 +844,7 @@ export class LayoutEditController {
         const isCtrlClick = event.ctrlKey || event.metaKey;
         if (isCtrlClick || isInMultiSelection) {
           manager._setMultiSelect(isCtrlClick);
-          manager.selectLayout(box);
+          manager.selectLayout(frame);
           manager._setMultiSelect(false);
         }
       }
@@ -859,50 +859,50 @@ export class LayoutEditController {
 
     // 최종 위치 계산 및 적용
     const dragTargets = manager._getDragTargets();
-    const isTopLevel = dragTargets.includes(box);
+    const isTopLevel = dragTargets.includes(frame);
     const deltaX = event.clientX - state.startMouseX;
     const deltaY = event.clientY - state.startMouseY;
 
     if (isTopLevel) {
       const startLeft = state.startLeft;
       const startTop = state.startTop;
-      const previousContainer = box.parentElement as HTMLElement | null;
+      const previousContainer = frame.parentElement as HTMLElement | null;
 
       // reparent 모드: transform이 유지된 상태에서 _tryReparent 호출.
-      // box의 left/top은 원래 값이고, transform으로 화면 이동한 상태이므로
+      // frame의 left/top은 원래 값이고, transform으로 화면 이동한 상태이므로
       // getBoundingClientRect()가 transform 반영 위치를 반환 → 새 컨테이너 기준 좌표 계산.
       const reparentResult = manager.layoutEditType === 'reparent' && state.dragMoved
-        ? this._tryReparent(box, event.clientX, event.clientY, state)
+        ? this._tryReparent(frame, event.clientX, event.clientY, state)
         : null;
 
       if (reparentResult) {
-        // box가 제거되고 newBox로 교체됨 → 선택 갱신
-        applyHostTransform(box, {});
-        manager.selectLayout(reparentResult.newBox);
+        // frame가 제거되고 newFrame로 교체됨 → 선택 갱신
+        applyHostTransform(frame, {});
+        manager.selectLayout(reparentResult.newFrame);
         manager._dispatchLayoutMove(
-          reparentResult.newBox, startLeft, startTop, reparentResult.newBox.left, reparentResult.newBox.top, false,
+          reparentResult.newFrame, startLeft, startTop, reparentResult.newFrame.left, reparentResult.newFrame.top, false,
           reparentResult.container,
           previousContainer ?? undefined,
         );
       } else {
         // reparent 실패 (부모 변경 없음): transform 초기화 후 일반 move 처리
-        applyHostTransform(box, {});
-        const result = this._computeNewPosition(box, deltaX, deltaY, state.startLeft, state.startTop);
+        applyHostTransform(frame, {});
+        const result = this._computeNewPosition(frame, deltaX, deltaY, state.startLeft, state.startTop);
         if (result.converted) {
-          this._applyPositionConversion(box, result.converted.position, result.converted.left, result.converted.top, result.converted.width, result.converted.height);
+          this._applyPositionConversion(frame, result.converted.position, result.converted.left, result.converted.top, result.converted.width, result.converted.height);
         } else {
-          if (box.left !== result.left) box.left = result.left;
-          if (box.top !== result.top) box.top = result.top;
+          if (frame.left !== result.left) frame.left = result.left;
+          if (frame.top !== result.top) frame.top = result.top;
         }
-        manager._dispatchLayoutMove(box, startLeft, startTop, box.left, box.top, false);
+        manager._dispatchLayoutMove(frame, startLeft, startTop, frame.left, frame.top, false);
       }
     } else {
-      applyHostTransform(box, {});
+      applyHostTransform(frame, {});
     }
 
-    // 다중 선택된 다른 box들의 최종 위치 확정 및 이동 이벤트 발생
+    // 다중 선택된 다른 frame들의 최종 위치 확정 및 이동 이벤트 발생
     for (const target of dragTargets) {
-      if (target === box) continue;
+      if (target === frame) continue;
       const targetState = this._getOrCreateDragState(target);
       const targetPreviousContainer = target.parentElement as HTMLElement | null;
 
@@ -912,9 +912,9 @@ export class LayoutEditController {
 
       if (targetReparentResult) {
         applyHostTransform(target, {});
-        manager.selectLayout(targetReparentResult.newBox);
+        manager.selectLayout(targetReparentResult.newFrame);
         manager._dispatchLayoutMove(
-          targetReparentResult.newBox, targetState.startLeft, targetState.startTop, targetReparentResult.newBox.left, targetReparentResult.newBox.top, false,
+          targetReparentResult.newFrame, targetState.startLeft, targetState.startTop, targetReparentResult.newFrame.left, targetReparentResult.newFrame.top, false,
           targetReparentResult.container,
           targetPreviousContainer ?? undefined,
         );
@@ -943,22 +943,22 @@ export class LayoutEditController {
   /**
    * 드래그 중 ESC 키 이벤트 핸들러.
    *
-   * ESC 키 입력 시 드래그를 취소하고 box 위치를 원래 위치로 복원한다.
+   * ESC 키 입력 시 드래그를 취소하고 frame 위치를 원래 위치로 복원한다.
    *
    * 처리 순서:
    * 1. document 레벨 리스너 제거
    * 2. 대기 중인 rAF 취소
    * 3. 영향받는 단락 일괄 재렌더링
-   * 4. 모든 드래그 대상 box의 위치를 `original*` 값으로 복원
+   * 4. 모든 드래그 대상 frame의 위치를 `original*` 값으로 복원
    * 5. `_dispatchLayoutMove()`에 `canceled: true`로 취소 이벤트 발생
    * 6. `_endLayoutDrag()`로 드래그 세션 종료
    *
    * @param event - 키보드 이벤트
    */
   private _onKeyDown = (event: KeyboardEvent): void => {
-    const box = this._activeDragBox;
-    if (!box) return;
-    const state = this._dragStates.get(box);
+    const frame = this._activeDragFrame;
+    if (!frame) return;
+    const state = this._dragStates.get(frame);
     if (!state || !state.isDragging) return;
     if (event.key !== 'Escape') return;
 
@@ -977,23 +977,23 @@ export class LayoutEditController {
     this._clearReparentHighlight();
     state.isDragging = false;
     state.dragMoved = false;
-    this._flushRerenderAffectedParagraphs(box, state);
-    box.style.cursor = this._isBoxEditable(box) ? 'grab' : '';
-    applyHostTransform(box, {});
+    this._flushRerenderAffectedTextFrames(frame, state);
+    frame.style.cursor = this._isFrameEditable(frame) ? 'grab' : '';
+    applyHostTransform(frame, {});
 
     const manager = this._manager;
     const dragTargets = manager._getDragTargets();
-    const isTopLevel = dragTargets.includes(box);
+    const isTopLevel = dragTargets.includes(frame);
 
-    // 활성 box를 원래 위치로 복원
+    // 활성 frame를 원래 위치로 복원
     if (isTopLevel) {
-      this._applyPositionConversion(box, state.originalPosition, state.originalLeft, state.originalTop, state.originalWidth, state.originalHeight);
-      manager._dispatchLayoutMove(box, state.originalLeft, state.originalTop, state.originalLeft, state.originalTop, true);
+      this._applyPositionConversion(frame, state.originalPosition, state.originalLeft, state.originalTop, state.originalWidth, state.originalHeight);
+      manager._dispatchLayoutMove(frame, state.originalLeft, state.originalTop, state.originalLeft, state.originalTop, true);
     }
 
-    // 다중 선택된 다른 box들도 원래 위치로 복원
+    // 다중 선택된 다른 frame들도 원래 위치로 복원
     for (const target of dragTargets) {
-      if (target === box) continue;
+      if (target === frame) continue;
       const targetState = this._getOrCreateDragState(target);
       this._applyPositionConversion(target, targetState.originalPosition, targetState.originalLeft, targetState.originalTop, targetState.originalWidth, targetState.originalHeight);
       manager._dispatchLayoutMove(target, targetState.originalLeft, targetState.originalTop, targetState.originalLeft, targetState.originalTop, true);
@@ -1002,7 +1002,7 @@ export class LayoutEditController {
     state.reparentOutside = null;
 
     manager._endLayoutDrag();
-    this._activeDragBox = null;
+    this._activeDragFrame = null;
   }
 
   // ─── Resize ───────────────────────────────────────────────────
@@ -1011,39 +1011,39 @@ export class LayoutEditController {
    * 리사이즈를 시작한다.
    *
    * 리사이즈 핸들에서 mousedown이 발생했을 때 호출된다.
-   * 선택된 box만 리사이즈할 수 있다.
+   * 선택된 frame만 리사이즈할 수 있다.
    *
    * 처리 순서:
    * 1. 삽입 모드이면 무시
-   * 2. box가 선택되어 있지 않으면 무시
+   * 2. frame가 선택되어 있지 않으면 무시
    * 3. 리사이즈 핸들 방향(top/bottom/left/right) 확인
-   * 4. box의 `BoxResizeState`를 가져오거나 생성
-   * 5. 마우스 시작 좌표, box 시작 위치/크기 기록
+   * 4. frame의 `FrameResizeState`를 가져오거나 생성
+   * 5. 마우스 시작 좌표, frame 시작 위치/크기 기록
    * 6. `EditManager._startLayoutResize()` 호출
    * 7. 영향받는 단락 수집
    * 8. document 레벨에 `mousemove`, `mouseup`, `keydown` 리스너 등록
    *
    * @param event - mousedown 이벤트
-   * @param box - 리사이즈를 시작할 box 요소
+   * @param frame - 리사이즈를 시작할 frame 요소
    */
-  private _startResize(event: MouseEvent, box: LayoutBoxElement): void {
+  private _startResize(event: MouseEvent, frame: LayoutFrameElement): void {
     const manager = this._manager;
     if (manager.insertMode) return;
-    if (!box.hasAttribute('selected')) return;
-    // 회전 박스 v1 가드 (BOX_ROTATION.md §6.2): 핸들이 숨겨져 있어도 키보드
+    if (!frame.hasAttribute('selected')) return;
+    // 회전 프레임 v1 가드 (FRAME_ROTATION.md §6.2): 핸들이 숨겨져 있어도 키보드
     // 경로 등에서 진입할 수 있으므로 이중 방어로 시작을 차단한다.
-    if (box.rotation !== undefined) return;
+    if (frame.rotation !== undefined) return;
 
     event.preventDefault();
     event.stopPropagation();
 
-    const handle = this._getResizeHandle(event, box);
+    const handle = this._getResizeHandle(event, frame);
     if (!handle) return;
 
-    let state = this._resizeStates.get(box);
+    let state = this._resizeStates.get(frame);
     if (!state) {
       state = createResizeState();
-      this._resizeStates.set(box, state);
+      this._resizeStates.set(frame, state);
     }
 
     // 리사이즈 상태 초기화
@@ -1052,21 +1052,21 @@ export class LayoutEditController {
     state.moved = false;
     state.startMouseX = event.clientX;
     state.startMouseY = event.clientY;
-    state.startLeft = box.left;
-    state.startTop = box.top;
-    state.startWidth = box.width;
-    state.startHeight = box.height;
+    state.startLeft = frame.left;
+    state.startTop = frame.top;
+    state.startWidth = frame.width;
+    state.startHeight = frame.height;
     state.lastClientX = event.clientX;
     state.lastClientY = event.clientY;
 
     manager._startLayoutResize();
-    box.startDragTracking();
-    // 시작 시점의 box 부모 좌표계 AABB를 캡처한다. 리사이즈도 move 모드와 동일하게
-    // AABB union으로 형제 box 필터링이 가능하다 (resize는 box의 width/height 변경).
-    const startRect = this._getRectInParent(box);
-    state.affectedParagraphs = this._collectAffectedParagraphs(box, startRect);
+    frame.startDragTracking();
+    // 시작 시점의 frame 부모 좌표계 AABB를 캡처한다. 리사이즈도 move 모드와 동일하게
+    // AABB union으로 형제 frame 필터링이 가능하다 (resize는 frame의 width/height 변경).
+    const startRect = this._getRectInParent(frame);
+    state.affectedTextFrames = this._collectAffectedTextFrames(frame, startRect);
 
-    this._activeResizeBox = box;
+    this._activeResizeFrame = frame;
     document.addEventListener('mousemove', this._onResizeMouseMove);
     document.addEventListener('mouseup', this._onResizeMouseUp);
     document.addEventListener('keydown', this._onResizeKeyDown);
@@ -1075,20 +1075,20 @@ export class LayoutEditController {
   /**
    * 리사이즈 중 mousemove 이벤트 핸들러.
    *
-   * `requestAnimationFrame`으로 스로틀링하여 60fps 이내로 box 크기를 갱신한다.
+   * `requestAnimationFrame`으로 스로틀링하여 60fps 이내로 frame 크기를 갱신한다.
    *
    * 처리 순서:
    * 1. 최신 마우스 좌표를 state에 저장
    * 2. 3px 임계값을 넘으면 `moved = true`
    * 3. 임계값 미충족 또는 rAF가 이미 스케줄링 중이면 대기
-   * 4. rAF 콜백에서 `_computeNewSize()`로 새 크기/위치 계산 및 box에 적용
+   * 4. rAF 콜백에서 `_computeNewSize()`로 새 크기/위치 계산 및 frame에 적용
    *
    * @param event - mousemove 마우스 이벤트
    */
   private _onResizeMouseMove = (event: MouseEvent): void => {
-    const box = this._activeResizeBox;
-    if (!box) return;
-    const state = this._resizeStates.get(box);
+    const frame = this._activeResizeFrame;
+    if (!frame) return;
+    const state = this._resizeStates.get(frame);
     if (!state || !state.isResizing) return;
 
     state.lastClientX = event.clientX;
@@ -1108,20 +1108,20 @@ export class LayoutEditController {
       state.rafId = null;
       const dx = state.lastClientX - state.startMouseX;
       const dy = state.lastClientY - state.startMouseY;
-      const { left, top, width, height } = this._computeNewSize(box, state, dx, dy);
-      const prevLeft = box.left;
-      const prevTop = box.top;
-      const prevWidth = box.width;
-      const prevHeight = box.height;
-      if (left !== box.left) box.left = left;
-      if (top !== box.top) box.top = top;
-      if (width !== box.width) box.width = width;
-      if (height !== box.height) box.height = height;
-      const deltaLeft = box.left - prevLeft;
-      const deltaTop = box.top - prevTop;
-      const deltaWidth = box.width - prevWidth;
-      const deltaHeight = box.height - prevHeight;
-      this._applyMultiResize(box, deltaLeft, deltaTop, deltaWidth, deltaHeight);
+      const { left, top, width, height } = this._computeNewSize(frame, state, dx, dy);
+      const prevLeft = frame.left;
+      const prevTop = frame.top;
+      const prevWidth = frame.width;
+      const prevHeight = frame.height;
+      if (left !== frame.left) frame.left = left;
+      if (top !== frame.top) frame.top = top;
+      if (width !== frame.width) frame.width = width;
+      if (height !== frame.height) frame.height = height;
+      const deltaLeft = frame.left - prevLeft;
+      const deltaTop = frame.top - prevTop;
+      const deltaWidth = frame.width - prevWidth;
+      const deltaHeight = frame.height - prevHeight;
+      this._applyMultiResize(frame, deltaLeft, deltaTop, deltaWidth, deltaHeight);
     });
   }
 
@@ -1142,10 +1142,10 @@ export class LayoutEditController {
    * @param event - mouseup 마우스 이벤트
    */
   private _onResizeMouseUp = (event: MouseEvent): void => {
-    const box = this._activeResizeBox;
-    this._activeResizeBox = null;
-    if (!box) return;
-    const state = this._resizeStates.get(box);
+    const frame = this._activeResizeFrame;
+    this._activeResizeFrame = null;
+    if (!frame) return;
+    const state = this._resizeStates.get(frame);
     if (!state || !state.isResizing) return;
 
     event.stopPropagation();
@@ -1159,8 +1159,8 @@ export class LayoutEditController {
     state.isResizing = false;
 
     // 리사이즈 중 보류된 단락 재렌더링을 즉시 실행
-    this._flushRerenderAffectedParagraphs(box, state);
-    box.flushDragRerender();
+    this._flushRerenderAffectedTextFrames(frame, state);
+    frame.flushDragRerender();
     this._manager._endLayoutResize();
 
     // 리사이즈 이동이 없었으면 (임계값 미충족 = 단순 클릭)
@@ -1176,24 +1176,24 @@ export class LayoutEditController {
     // 최종 크기 계산 및 적용
     const deltaX = event.clientX - state.startMouseX;
     const deltaY = event.clientY - state.startMouseY;
-    const { left, top, width, height } = this._computeNewSize(box, state, deltaX, deltaY);
+    const { left, top, width, height } = this._computeNewSize(frame, state, deltaX, deltaY);
     state.handle = null;
-    const prevLeft = box.left;
-    const prevTop = box.top;
-    const prevWidth = box.width;
-    const prevHeight = box.height;
-    if (left !== box.left) box.left = left;
-    if (top !== box.top) box.top = top;
-    if (width !== box.width) box.width = width;
-    if (height !== box.height) box.height = height;
-    const deltaLeft = box.left - prevLeft;
-    const deltaTop = box.top - prevTop;
-    const deltaWidth = box.width - prevWidth;
-    const deltaHeight = box.height - prevHeight;
-    this._applyMultiResize(box, deltaLeft, deltaTop, deltaWidth, deltaHeight);
+    const prevLeft = frame.left;
+    const prevTop = frame.top;
+    const prevWidth = frame.width;
+    const prevHeight = frame.height;
+    if (left !== frame.left) frame.left = left;
+    if (top !== frame.top) frame.top = top;
+    if (width !== frame.width) frame.width = width;
+    if (height !== frame.height) frame.height = height;
+    const deltaLeft = frame.left - prevLeft;
+    const deltaTop = frame.top - prevTop;
+    const deltaWidth = frame.width - prevWidth;
+    const deltaHeight = frame.height - prevHeight;
+    this._applyMultiResize(frame, deltaLeft, deltaTop, deltaWidth, deltaHeight);
 
     this._manager._dispatchLayoutResize(
-      box,
+      frame,
       state.startLeft, state.startTop, state.startWidth, state.startHeight,
       left, top, width, height,
       false,
@@ -1203,21 +1203,21 @@ export class LayoutEditController {
   /**
    * 리사이즈 중 ESC 키 이벤트 핸들러.
    *
-   * ESC 키 입력 시 리사이즈를 취소하고 box 크기를 원래 크기로 복원한다.
+   * ESC 키 입력 시 리사이즈를 취소하고 frame 크기를 원래 크기로 복원한다.
    *
    * 처리 순서:
    * 1. document 레벨 리스너 제거
    * 2. 대기 중인 rAF 취소
    * 3. 영향받는 단락 일괄 재렌더링
-   * 4. box의 위치/크기를 `start*` 값으로 복원
+   * 4. frame의 위치/크기를 `start*` 값으로 복원
    * 5. `_dispatchLayoutResize()`에 `canceled: true`로 취소 이벤트 발생
    *
    * @param event - 키보드 이벤트
    */
   private _onResizeKeyDown = (event: KeyboardEvent): void => {
-    const box = this._activeResizeBox;
-    if (!box) return;
-    const state = this._resizeStates.get(box);
+    const frame = this._activeResizeFrame;
+    if (!frame) return;
+    const state = this._resizeStates.get(frame);
     if (!state || !state.isResizing) return;
     if (event.key !== 'Escape') return;
 
@@ -1234,26 +1234,26 @@ export class LayoutEditController {
     document.removeEventListener('keydown', this._onResizeKeyDown);
     state.isResizing = false;
     state.handle = null;
-    this._flushRerenderAffectedParagraphs(box, state);
+    this._flushRerenderAffectedTextFrames(frame, state);
     this._manager._endLayoutResize();
 
     // 원래 크기로 복원
-    if (box.left !== state.startLeft) box.left = state.startLeft;
-    if (box.top !== state.startTop) box.top = state.startTop;
-    if (box.width !== state.startWidth) box.width = state.startWidth;
-    if (box.height !== state.startHeight) box.height = state.startHeight;
-    box.flushDragRerender();
+    if (frame.left !== state.startLeft) frame.left = state.startLeft;
+    if (frame.top !== state.startTop) frame.top = state.startTop;
+    if (frame.width !== state.startWidth) frame.width = state.startWidth;
+    if (frame.height !== state.startHeight) frame.height = state.startHeight;
+    frame.flushDragRerender();
 
     this._manager._dispatchLayoutResize(
-      box,
+      frame,
       state.startLeft, state.startTop, state.startWidth, state.startHeight,
       state.startLeft, state.startTop, state.startWidth, state.startHeight,
       true,
     );
-    this._activeResizeBox = null;
+    this._activeResizeFrame = null;
   }
 
-  // ─── Position Calculation (migrated from box.element.ts) ──────
+  // ─── Position Calculation (migrated from frame.element.ts) ──────
 
   /**
    * 픽셀 델타와 시작 위치를 받아 드래그 후의 새 위치를 계산한다.
@@ -1261,36 +1261,36 @@ export class LayoutEditController {
    * position 모드에 따라 다른 스냅/클램핑 규칙이 적용된다:
    *
    * - **absolute 모드 (문서 직계 자식)**: 클램핑 없이 자유 이동. 음수 좌표 허용.
-   * - **absolute 모드 (다른 박스 안)**: 부모 편집 영역 내로 클램핑.
+   * - **absolute 모드 (다른 프레임 안)**: 부모 편집 영역 내로 클램핑.
    * - **static 모드**: 컬럼/라인 스냅. 가장 가까운 컬럼 인덱스로 스냅하고
    *   편집 영역을 벗어나지 않도록 클램핑한다.
    *
-   * @param box - 위치를 이동할 box 요소
+   * @param frame - 위치를 이동할 frame 요소
    * @param deltaPxX - 마우스 가로 이동량 (픽셀)
    * @param deltaPxY - 마우스 세로 이동량 (픽셀)
-   * @param startLeft - 드래그 시작 left 값. 생략 시 box의 `BoxDragState.startLeft` 사용
-   * @param startTop - 드래그 시작 top 값. 생략 시 box의 `BoxDragState.startTop` 사용
+   * @param startLeft - 드래그 시작 left 값. 생략 시 frame의 `FrameDragState.startLeft` 사용
+   * @param startTop - 드래그 시작 top 값. 생략 시 frame의 `FrameDragState.startTop` 사용
    * @returns 새 위치 `{ left, top }`. `converted` 필드는 position 변환 시에만 존재
    */
   private _computeNewPosition(
-    box: LayoutBoxElement,
+    frame: LayoutFrameElement,
     deltaPxX: number,
     deltaPxY: number,
     startLeft?: number,
     startTop?: number,
-  ): { left: number; top: number; converted?: { position: BoxPosition; left: number; top: number; width: number; height: number } } {
-    const state = this._dragStates.get(box);
-    const sLeft = startLeft ?? (state ? state.startLeft : box.left);
-    const sTop = startTop ?? (state ? state.startTop : box.top);
+  ): { left: number; top: number; converted?: { position: FramePosition; left: number; top: number; width: number; height: number } } {
+    const state = this._dragStates.get(frame);
+    const sLeft = startLeft ?? (state ? state.startLeft : frame.left);
+    const sTop = startTop ?? (state ? state.startTop : frame.top);
     const manager = this._manager;
     let deltaMmX = manager.screenDeltaToMm(deltaPxX);
     let deltaMmY = manager.screenDeltaToMm(deltaPxY);
 
-    // 회전 박스 드래그 역변환 (BOX_ROTATION.md §6.1):
+    // 회전 프레임 드래그 역변환 (FRAME_ROTATION.md §6.1):
     // Δlocal = R(−θ_eff) · Δclient / (scale·ppm) — 선형부만으로 정확.
-    // 소유 박스의 S-abs 아핀 선형부의 역(전치)을 픽셀 델타에 적용해
+    // 소유 프레임의 S-abs 아핀 선형부의 역(전치)을 픽셀 델타에 적용해
     // 스켈레톤(mm) 좌표계의 이동 델타로 강등한다. 회전 없으면 무영향.
-    const ownTransform = box.engine?.absTransformS;
+    const ownTransform = frame.engine?.absTransformS;
     if (ownTransform && (Math.abs(ownTransform.b) > 1e-9 || Math.abs(ownTransform.c) > 1e-9)) {
       // Rᵀ = [[a, b], [c, d]] (회전 전치) — 델타는 병진 무관 선형 사상
       const rx = ownTransform.a * deltaMmX + ownTransform.b * deltaMmY;
@@ -1299,9 +1299,9 @@ export class LayoutEditController {
       deltaMmY = ry;
     }
 
-    const isPageChild = box.parentElement?.type === 'page';
+    const isPageChild = frame.parentElement?.type === 'page';
 
-    if (box.position === 'absolute') {
+    if (frame.position === 'absolute') {
       // Shift 누름 시 주축(수평/수직) 제한. 축은 첫 유의미 이동 시 한 번 결정되어
       // 드래그 종료 시까지 유지된다 (사용자 의도치 않은 축 전환 방지).
       let dxMm = deltaMmX;
@@ -1320,7 +1320,7 @@ export class LayoutEditController {
         const raw = { left: sLeft + dxMm, top: sTop + dyMm };
         if (!manager.snapEnabled) return raw;
         const snapped = this._snapAbsolutePosition(
-          raw.left, raw.top, box.width, box.height, box.parentModel ?? null,
+          raw.left, raw.top, frame.width, frame.height, frame.parentModel ?? null,
           manager.screenPxToMm(SNAP_THRESHOLD_PX),
         );
         return snapped;
@@ -1328,35 +1328,35 @@ export class LayoutEditController {
 
       // parentWidth/parentHeight는 editableWidth/editableHeight로부터 온 값으로
       // 이미 부모의 padding이 차감되어 있다. 따라서 padding을 다시 빼면 이중 차감이 된다.
-      // absolute box는 mm 단위로 자유롭게 이동하므로 부모의 실제 콘텐츠 영역 하단까지
+      // absolute frame는 mm 단위로 자유롭게 이동하므로 부모의 실제 콘텐츠 영역 하단까지
       // 이동할 수 있어야 한다. editableHeight는 lineHeight 배수로 버림되어 있어
       // 부모 하단이 라인 중간에 걸친 경우 editableHeight보다 더 아래로 갈 수 없었다.
       // parentModel.contentHeight(= height - paddingTop - paddingBottom)를 사용하여
       // 부모의 실제 하단까지 이동할 수 있도록 한다.
-      const parentModel = box.parentModel ?? null;
-      // 회전 박스 클램프 (BOX_ROTATION.md §7): static 클램프는 스켈레톤(로컬) 그대로 —
+      const parentModel = frame.parentModel ?? null;
+      // 회전 프레임 클램프 (FRAME_ROTATION.md §7): static 클램프는 스켈레톤(로컬) 그대로 —
       // RULES §1.8 원칙 유지. absolute 드래그 클램프는 회전 AABB가 부모를 벗어나는
       // 것을 방지해야 한다(page-mount footprint/가상화 히스테리시스/인쇄 블리드) —
       // 스켈레톤 rect 대비 쿼드 AABB의 오버행(확장분)만큼 max를 넓히고 min을
       // 좁힌다. 스켈레톤 기준 오버행은 중심 기준 대칭(중심 회전)이므로 확장분/2.
       let overhangW = 0;
       let overhangH = 0;
-      if (box.rotation !== undefined && box.engine) {
-        const aabb = box.engine.rotatedAabbOf();
-        overhangW = Math.max(0, aabb.absWidth - box.absWidth);
-        overhangH = Math.max(0, aabb.absHeight - box.absHeight);
+      if (frame.rotation !== undefined && frame.engine) {
+        const aabb = frame.engine.rotatedAabbOf();
+        overhangW = Math.max(0, aabb.absWidth - frame.absWidth);
+        overhangH = Math.max(0, aabb.absHeight - frame.absHeight);
       }
-      const maxLeft = Math.max(0, (box.inheritStyle?.parentWidth || 0) - box.width + overhangW / 2);
+      const maxLeft = Math.max(0, (frame.inheritStyle?.parentWidth || 0) - frame.width + overhangW / 2);
       const maxTop = parentModel
-        ? Math.max(0, parentModel.contentHeight - box.height + overhangH / 2)
-        : Math.max(0, (box.inheritStyle?.parentHeight || 0) - box.height + overhangH / 2);
+        ? Math.max(0, parentModel.contentHeight - frame.height + overhangH / 2)
+        : Math.max(0, (frame.inheritStyle?.parentHeight || 0) - frame.height + overhangH / 2);
       const clamped = {
         left: Math.max(0, Math.min(maxLeft, sLeft + dxMm)),
         top: Math.max(0, Math.min(maxTop, sTop + dyMm)),
       };
       if (!manager.snapEnabled) return clamped;
       const snapped = this._snapAbsolutePosition(
-        clamped.left, clamped.top, box.width, box.height, parentModel,
+        clamped.left, clamped.top, frame.width, frame.height, parentModel,
         manager.screenPxToMm(SNAP_THRESHOLD_PX),
       );
       // 스냅 후에도 부모 경계를 벗어나지 않도록 재클램핑
@@ -1367,7 +1367,7 @@ export class LayoutEditController {
     }
 
     // static 모드: 컬럼/라인 스냅 적용
-    const parentModel = box.parentModel;
+    const parentModel = frame.parentModel;
     if (!parentModel) {
       return { left: sLeft, top: sTop };
     }
@@ -1393,17 +1393,17 @@ export class LayoutEditController {
     const newLeftMm = startX + dxMm;
     const newTopMm = startY + dyMm;
 
-    // static box 렌더링 원칙: 박스 높이 N라인 = (N-1)*lineHeight + fontSize.
+    // static frame 렌더링 원칙: 프레임 높이 N라인 = (N-1)*lineHeight + fontSize.
     // 즉, 마지막 라인의 line gap(= lineHeight - fontSize)은 렌더링에서 제외된다.
     // 드래그 클램핑도 이 원칙을 따라야 한다:
     //   (top + height - 1) * lineHeight + fontSize ≤ editableTextHeight
     //   top ≤ (editableTextHeight - fontSize) / lineHeight - height + 1
-    const maxTop = Math.max(0, Math.floor((editableTextHeight - fontSize) / lineHeight) - box.height + 1);
+    const maxTop = Math.max(0, Math.floor((editableTextHeight - fontSize) / lineHeight) - frame.height + 1);
 
     if (!manager.snapEnabled) {
       // 스냅 비활성화: 컬럼/라인을 정수로 반올림하되 자유 배치
       const avgColWidth = parentModel.editableWidth / parentModel.columnCount;
-      const freeLeft = Math.max(0, Math.min(columnCount - box.width, Math.round((newLeftMm - columnCoords[0]!.x1) / avgColWidth)));
+      const freeLeft = Math.max(0, Math.min(columnCount - frame.width, Math.round((newLeftMm - columnCoords[0]!.x1) / avgColWidth)));
       const freeTop = Math.max(0, Math.min(maxTop, Math.round((newTopMm - columnCoords[freeLeft]!.y1) / lineHeight)));
       return { left: freeLeft, top: freeTop };
     }
@@ -1411,14 +1411,14 @@ export class LayoutEditController {
     // 가장 가까운 컬럼 인덱스 찾기 (스냅)
     let newLeft = 0;
     let minDist = Infinity;
-    for (let i = 0; i <= columnCount - box.width; i++) {
+    for (let i = 0; i <= columnCount - frame.width; i++) {
       const dist = Math.abs(newLeftMm - columnCoords[i]!.x1);
       if (dist < minDist) {
         minDist = dist;
         newLeft = i;
       }
     }
-    newLeft = Math.max(0, Math.min(columnCount - box.width, newLeft));
+    newLeft = Math.max(0, Math.min(columnCount - frame.width, newLeft));
 
     // 세로 라인 스냅 및 클램핑
     const newTop = Math.max(0, Math.min(maxTop, Math.round((newTopMm - columnCoords[newLeft]!.y1) / lineHeight)));
@@ -1427,26 +1427,26 @@ export class LayoutEditController {
   }
 
   /**
-   * absolute box 이동 시 부모 그리드의 컬럼/라인 경계로 4엣지 자석(Snap) 보정을 적용한다.
+   * absolute frame 이동 시 부모 그리드의 컬럼/라인 경계로 4엣지 자석(Snap) 보정을 적용한다.
    *
-   * 박스의 좌·우·상·하 네 엣지 각각이 임계값 이내로 가까운 컬럼/라인 경계를 찾아,
-   * 가장 가까운 한 엣지를 기준으로 `left`/`top`을 조정한다. 박스 크기(width/height)는
+   * 프레임의 좌·우·상·하 네 엣지 각각이 임계값 이내로 가까운 컬럼/라인 경계를 찾아,
+   * 가장 가까운 한 엣지를 기준으로 `left`/`top`을 조정한다. 프레임 크기(width/height)는
    * 유지된다 — 좌·우 엣지가 동시에 임계값 이내여도 한쪽만 흡착하여 width가 변하지 않는다.
    *
    * Y축 스냅 후보는 라인 경계(`baseY + lineHeight * i`) 외에 부모 콘텐츠 영역 하단
    * (`contentHeight` = `height - paddingTop - paddingBottom`)도 포함한다. 부모 하단이
-   * 라인 중간에 걸쳐있는 경우 absolute box가 실제 하단까지 자유롭게 내려갈 수 있도록 한다.
+   * 라인 중간에 걸쳐있는 경우 absolute frame가 실제 하단까지 자유롭게 내려갈 수 있도록 한다.
    *
    * @param left - 보정 전 left (mm)
    * @param top - 보정 전 top (mm)
-   * @param width - 박스 width (mm, 변경 없음)
-   * @param height - 박스 height (mm, 변경 없음)
+   * @param width - 프레임 width (mm, 변경 없음)
+   * @param height - 프레임 height (mm, 변경 없음)
    * @param parentModel - 부모 `GridCalculator`. null이면 보정 없이 원값 반환
    * @param thresholdMm - 스냅 임계값 (mm). 이 거리 이내일 때만 흡착
    * @returns 보정된 `{ left, top }`
    *
    * @example
-   * // 임계값 1mm, 박스 left=24.5, width=10, 가장 가까운 컬럼 x1=25.0 (거리 0.5mm)
+   * // 임계값 1mm, 프레임 left=24.5, width=10, 가장 가까운 컬럼 x1=25.0 (거리 0.5mm)
    * // → 좌측 엣지 흡착: left = 25.0, top은 그대로
    * _snapAbsolutePosition(24.5, 30, 10, 20, parentModel, 1);
    * // → { left: 25.0, top: 30 }
@@ -1481,7 +1481,7 @@ export class LayoutEditController {
 
     // Y축: 상단(top)과 하단(top+height) 엣지 후보 수집
     // 라인 경계(baseY + lineHeight * i)와 부모 콘텐츠 영역 하단(contentHeight)을 모두 후보로 사용한다.
-    // 부모 하단이 라인 중간에 걸쳐있는 경우 absolute box가 실제 하단까지 내려갈 수 있도록 한다.
+    // 부모 하단이 라인 중간에 걸쳐있는 경우 absolute frame가 실제 하단까지 내려갈 수 있도록 한다.
     const yCandidates: Array<{ edge: 'top' | 'bottom'; dist: number; newTop: number }> = [];
     const maxLineY = parentModel.contentHeight;
 
@@ -1501,7 +1501,7 @@ export class LayoutEditController {
 
     // 부모 콘텐츠 영역 하단(contentHeight)을 추가 후보로 수집.
     // contentHeight가 마지막 라인 경계와 정확히 일치하지 않는 경우(라인 중간에 걸친 경우)
-    // absolute box가 부모 실제 하단까지 자유롭게 내려갈 수 있도록 한다.
+    // absolute frame가 부모 실제 하단까지 자유롭게 내려갈 수 있도록 한다.
     const lastLineY = baseY + lineHeight * Math.floor((maxLineY - baseY) / lineHeight);
     if (Math.abs(maxLineY - lastLineY) > 0.001) {
       const distTop = Math.abs(top - maxLineY);
@@ -1529,7 +1529,7 @@ export class LayoutEditController {
   }
 
   /**
-   * absolute box 리사이즈 시 핸들이 담당하는 한 엣지를 부모 그리드의 컬럼/라인 경계로 자석(Snap) 보정한다.
+   * absolute frame 리사이즈 시 핸들이 담당하는 한 엣지를 부모 그리드의 컬럼/라인 경계로 자석(Snap) 보정한다.
    *
    * 핸들별 담당 엣지:
    * - `right` → 우측 엣지 (left+width) 흡착 → width 조정, left/top 고정
@@ -1658,15 +1658,15 @@ export class LayoutEditController {
    * - `bottom`: 하단 핸들. height만 변경. left/top/width 유지.
    * - `top`: 상단 핸들. height와 top이 함께 변경 (하단 끝이 고정).
    *
-   * @param box - 크기를 변경할 box 요소
-   * @param state - box의 리사이즈 상태
+   * @param frame - 크기를 변경할 frame 요소
+   * @param state - frame의 리사이즈 상태
    * @param deltaPxX - 마우스 가로 이동량 (픽셀)
    * @param deltaPxY - 마우스 세로 이동량 (픽셀)
    * @returns 스냅/클램핑이 적용된 새 위치와 크기 `{ left, top, width, height }`
    */
   private _computeNewSize(
-    box: LayoutBoxElement,
-    state: BoxResizeState,
+    frame: LayoutFrameElement,
+    state: FrameResizeState,
     deltaPxX: number,
     deltaPxY: number,
   ): { left: number; top: number; width: number; height: number } {
@@ -1679,30 +1679,30 @@ export class LayoutEditController {
     if (!handle) return { left: sLeft, top: sTop, width: sWidth, height: sHeight };
 
     // 하위 요소들의 mm 기준 최대 right/bottom을 계산하여 줄이기 시 차단 기준으로 사용
-    const childMinRightMm = this._computeChildMinRightMm(box);
-    const childMinBottomMm = this._computeChildMinBottomMm(box);
+    const childMinRightMm = this._computeChildMinRightMm(frame);
+    const childMinBottomMm = this._computeChildMinBottomMm(frame);
 
     // 최소 크기: static 1단/1라인, absolute 5mm/5mm. 하위 요소 차단값과 비교해 더 큰 값을 사용.
-    const isAbs = box.position === 'absolute';
+    const isAbs = frame.position === 'absolute';
     const minSizeW = isAbs ? 5 : 1;
     const minSizeH = isAbs ? 5 : 1;
     const effectiveMinW = Math.max(minSizeW, childMinRightMm);
     const effectiveMinH = Math.max(minSizeH, childMinBottomMm);
 
-    if (box.position === 'absolute') {
+    if (frame.position === 'absolute') {
       const manager = this._manager;
       const deltaMmX = manager.screenDeltaToMm(deltaPxX);
       const deltaMmY = manager.screenDeltaToMm(deltaPxY);
       // parentWidth/parentHeight는 editableWidth/editableHeight로부터 온 값으로
       // 이미 부모의 padding이 차감되어 있다. 따라서 padding을 다시 빼면 이중 차감이 된다.
-      const parentW = box.inheritStyle?.parentWidth || 0;
-      const parentModel = box.parentModel ?? null;
-      // absolute box의 하단 클램핑은 contentHeight(= height - paddingTop - paddingBottom)를 기준으로 한다.
+      const parentW = frame.inheritStyle?.parentWidth || 0;
+      const parentModel = frame.parentModel ?? null;
+      // absolute frame의 하단 클램핑은 contentHeight(= height - paddingTop - paddingBottom)를 기준으로 한다.
       // editableHeight는 lineHeight 배수로 버림되어 부모 하단이 라인 중간에 걸친 경우
       // 더 아래로 확장할 수 없었다. contentHeight를 사용하여 부모의 실제 하단까지 확장 가능하다.
       const parentH = parentModel
         ? parentModel.contentHeight
-        : (box.inheritStyle?.parentHeight || 0);
+        : (frame.inheritStyle?.parentHeight || 0);
       const thresholdMm = manager.screenPxToMm(SNAP_THRESHOLD_PX);
       const snapEnabled = manager.snapEnabled;
 
@@ -1819,7 +1819,7 @@ export class LayoutEditController {
     }
 
     // static 모드: 컬럼/라인 단위 스냅
-    const parentModel = box.parentModel;
+    const parentModel = frame.parentModel;
     if (!parentModel) return { left: sLeft, top: sTop, width: sWidth, height: sHeight };
 
     const { columnCount, lineHeight, fontSize } = parentModel;
@@ -1832,8 +1832,8 @@ export class LayoutEditController {
     // 픽셀 단위 델타를 컬럼/라인 정수 단위로 변환 (스냅)
     const deltaCols = Math.round(deltaMmX / avgColWidth);
     const deltaLines = Math.round(deltaMmY / lineHeight);
-    // static box 렌더링 원칙: (N-1)*lineHeight + fontSize.
-    // 박스 렌더링 하단이 editableTextHeight를 넘지 않도록:
+    // static frame 렌더링 원칙: (N-1)*lineHeight + fontSize.
+    // 프레임 렌더링 하단이 editableTextHeight를 넘지 않도록:
     //   (height - 1) * lineHeight + fontSize ≤ editableTextHeight
     //   height ≤ (editableTextHeight - fontSize) / lineHeight + 1
     const maxLines = Math.floor((editableTextHeight - fontSize) / lineHeight) + 1;
@@ -1855,8 +1855,8 @@ export class LayoutEditController {
         return { left, top: sTop, width, height: sHeight };
       }
       case 'bottom': {
-        const maxHeightForBox = maxLines - sTop;
-        const height = Math.max(effectiveMinLines, Math.min(maxHeightForBox, sHeight + deltaLines));
+        const maxHeightForFrame = maxLines - sTop;
+        const height = Math.max(effectiveMinLines, Math.min(maxHeightForFrame, sHeight + deltaLines));
         return { left: sLeft, top: sTop, width: sWidth, height };
       }
       case 'top': {
@@ -1890,8 +1890,8 @@ export class LayoutEditController {
           newHeight = Math.max(effectiveMinLines, Math.min(maxHeight, sHeight - deltaLines));
           newTop = Math.max(0, Math.min(sTop + sHeight - newHeight, sTop + deltaLines));
         } else {
-          const maxHeightForBox = maxLines - sTop;
-          newHeight = Math.max(effectiveMinLines, Math.min(maxHeightForBox, sHeight + deltaLines));
+          const maxHeightForFrame = maxLines - sTop;
+          newHeight = Math.max(effectiveMinLines, Math.min(maxHeightForFrame, sHeight + deltaLines));
         }
         return { left: newLeft, top: newTop, width: newWidth, height: newHeight };
       }
@@ -1901,26 +1901,26 @@ export class LayoutEditController {
   }
 
   /**
-   * box 내부 하위 요소들의 mm 기준 최대 (left+width)를 계산한다.
-   * 줄이기 시 박스 width가 이 값보다 작아지는 것을 차단하기 위해 사용.
-   * @param box - 리사이즈 대상 박스
+   * frame 내부 하위 요소들의 mm 기준 최대 (left+width)를 계산한다.
+   * 줄이기 시 프레임 width가 이 값보다 작아지는 것을 차단하기 위해 사용.
+   * @param frame - 리사이즈 대상 프레임
    * @returns 부모 기준 mm 단위 최대 right (하위 요소가 없으면 0)
    */
-  private _computeChildMinRightMm(box: LayoutBoxElement): number {
+  private _computeChildMinRightMm(frame: LayoutFrameElement): number {
     let maxRightMm = 0;
-    const boxAbsLeft = box.absLeft;
-    for (const child of box.items) {
-      if (child instanceof LayoutBoxElement) {
-        // 회전 자식(BOX_ROTATION.md §6.2): 스켈레톤 absRect는 과소 포함이므로
+    const frameAbsLeft = frame.absLeft;
+    for (const child of frame.items) {
+      if (child instanceof LayoutFrameElement) {
+        // 회전 자식(FRAME_ROTATION.md §6.2): 스켈레톤 absRect는 과소 포함이므로
         // 쿼드 AABB(화면 rect = CSS transform 반영)를 사용한다 — 과대 포함 방향.
         if (child.rotation !== undefined) {
           const childRect = child.getBoundingClientRect();
-          const boxRect = box.getBoundingClientRect();
-          const childRightMm = this._manager.screenPxToMm(childRect.right - boxRect.left);
+          const frameRect = frame.getBoundingClientRect();
+          const childRightMm = this._manager.screenPxToMm(childRect.right - frameRect.left);
           if (childRightMm > maxRightMm) maxRightMm = childRightMm;
           continue;
         }
-        const childRightMm = (child.absLeft - boxAbsLeft) + child.absWidth;
+        const childRightMm = (child.absLeft - frameAbsLeft) + child.absWidth;
         if (childRightMm > maxRightMm) maxRightMm = childRightMm;
       }
     }
@@ -1928,26 +1928,26 @@ export class LayoutEditController {
   }
 
   /**
-   * box 내부 하위 요소들의 mm 기준 최대 (top+height)를 계산한다.
-   * 줄이기 시 박스 height가 이 값보다 작아지는 것을 차단하기 위해 사용.
-   * @param box - 리사이즈 대상 박스
+   * frame 내부 하위 요소들의 mm 기준 최대 (top+height)를 계산한다.
+   * 줄이기 시 프레임 height가 이 값보다 작아지는 것을 차단하기 위해 사용.
+   * @param frame - 리사이즈 대상 프레임
    * @returns 부모 기준 mm 단위 최대 bottom (하위 요소가 없으면 0)
    */
-  private _computeChildMinBottomMm(box: LayoutBoxElement): number {
+  private _computeChildMinBottomMm(frame: LayoutFrameElement): number {
     let maxBottomMm = 0;
-    const boxAbsTop = box.absTop;
-    for (const child of box.items) {
-      if (child instanceof LayoutBoxElement) {
-        // 회전 자식(BOX_ROTATION.md §6.2): 쿼드 AABB로 과소 포함 해소 —
+    const frameAbsTop = frame.absTop;
+    for (const child of frame.items) {
+      if (child instanceof LayoutFrameElement) {
+        // 회전 자식(FRAME_ROTATION.md §6.2): 쿼드 AABB로 과소 포함 해소 —
         // right 방향과 동일 계약.
         if (child.rotation !== undefined) {
           const childRect = child.getBoundingClientRect();
-          const boxRect = box.getBoundingClientRect();
-          const childBottomMm = this._manager.screenPxToMm(childRect.bottom - boxRect.top);
+          const frameRect = frame.getBoundingClientRect();
+          const childBottomMm = this._manager.screenPxToMm(childRect.bottom - frameRect.top);
           if (childBottomMm > maxBottomMm) maxBottomMm = childBottomMm;
           continue;
         }
-        const childBottomMm = (child.absTop - boxAbsTop) + child.absHeight;
+        const childBottomMm = (child.absTop - frameAbsTop) + child.absHeight;
         if (childBottomMm > maxBottomMm) maxBottomMm = childBottomMm;
       }
     }
@@ -1955,30 +1955,30 @@ export class LayoutEditController {
   }
 
   /**
-   * 멀티 선택된 다른 box들에게 메인 box와 동일한 delta를 적용한다.
-   * absolute는 absolute끼리, static은 static끼리 적용. 메인 box는 제외.
+   * 멀티 선택된 다른 frame들에게 메인 frame와 동일한 delta를 적용한다.
+   * absolute는 absolute끼리, static은 static끼리 적용. 메인 frame는 제외.
    *
-   * @param mainBox - 리사이즈를 잡고 있는 기준 box
-   * @param deltaLeft - 메인 box의 left 변화량
-   * @param deltaTop - 메인 box의 top 변화량
-   * @param deltaWidth - 메인 box의 width 변화량
-   * @param deltaHeight - 메인 box의 height 변화량
+   * @param mainFrame - 리사이즈를 잡고 있는 기준 frame
+   * @param deltaLeft - 메인 frame의 left 변화량
+   * @param deltaTop - 메인 frame의 top 변화량
+   * @param deltaWidth - 메인 frame의 width 변화량
+   * @param deltaHeight - 메인 frame의 height 변화량
    */
   private _applyMultiResize(
-    mainBox: LayoutBoxElement,
+    mainFrame: LayoutFrameElement,
     deltaLeft: number, deltaTop: number,
     deltaWidth: number, deltaHeight: number,
   ): void {
     if (deltaLeft === 0 && deltaTop === 0 && deltaWidth === 0 && deltaHeight === 0) return;
 
     const selected = this._manager.selectedLayouts;
-    const isAbs = mainBox.position === 'absolute';
+    const isAbs = mainFrame.position === 'absolute';
     const minSize = isAbs ? 5 : 1;
 
     for (const el of selected) {
-      if (!(el instanceof LayoutBoxElement)) continue;
-      if (el === mainBox) continue;
-      if (el.position !== mainBox.position) continue;
+      if (!(el instanceof LayoutFrameElement)) continue;
+      if (el === mainFrame) continue;
+      if (el.position !== mainFrame.position) continue;
       if (!el.isConnected) continue;
 
       const newLeft = el.left + deltaLeft;
@@ -1994,14 +1994,14 @@ export class LayoutEditController {
   }
 
   /**
-   * position 변환 시 box의 모든 좌표 필드를 원자적으로 갱신한다.
+   * position 변환 시 frame의 모든 좌표 필드를 원자적으로 갱신한다.
    *
-   * `box.applyPositionConversion()` public 메서드로 위임한다.
+   * `frame.applyPositionConversion()` public 메서드로 위임한다.
    * 이 메서드는 position, left, top, width, height를 한 번에 설정하고
    * `layout()`을 한 번만 호출하여 개별 setter 호출 시 발생하는
    * 중간 상태 불일치를 방지한다.
    *
-   * @param box - position을 변환할 box 요소
+   * @param frame - position을 변환할 frame 요소
    * @param position - 새 position 모드 ('static' | 'absolute')
    * @param left - 새 left 값
    * @param top - 새 top 값
@@ -2009,40 +2009,40 @@ export class LayoutEditController {
    * @param height - 새 height 값
    */
   private _applyPositionConversion(
-    box: LayoutBoxElement,
-    position: BoxPosition,
+    frame: LayoutFrameElement,
+    position: FramePosition,
     left: number,
     top: number,
     width: number,
     height: number,
   ): void {
-    box.applyPositionConversion(position, left, top, width, height);
+    frame.applyPositionConversion(position, left, top, width, height);
   }
 
-  // ─── Affected Paragraphs ──────────────────────────────────────
+  // ─── Affected TextFrames ──────────────────────────────────────
 
   /**
    * 부모 좌표계 기준 사각형 (AABB) — `getBoundingClientRect()` 차이로 계산한다.
    *
    * 부모와 자식에 동일한 CSS `transform`이 적용되면(예: 미리보기 zoom) 차이
    * 계산 시 자동으로 상쇄되어 부모 좌표계 픽셀이 정확하게 얻어진다. reparent
-   * 모드에서 box가 `style.transform`으로 부모 밖으로 이동한 경우 부모의 rect는
-   * 변하지 않으므로 box의 rect만 변환되어 부정확해진다. 따라서 reparent 모드에
+   * 모드에서 frame가 `style.transform`으로 부모 밖으로 이동한 경우 부모의 rect는
+   * 변하지 않으므로 frame의 rect만 변환되어 부정확해진다. 따라서 reparent 모드에
    * 서는 이 함수를 사용하지 않고 모든 형제를 수집한다.
    *
-   * @param box - 사각형을 계산할 box 요소
+   * @param frame - 사각형을 계산할 frame 요소
    * @returns 부모 좌표계 기준 픽셀 사각형. 부모가 없으면 null
    */
-  private _getRectInParent(box: LayoutBoxElement): { left: number; top: number; right: number; bottom: number } | null {
-    const parent = box.parentElement;
+  private _getRectInParent(frame: LayoutFrameElement): { left: number; top: number; right: number; bottom: number } | null {
+    const parent = frame.parentElement;
     if (!parent) return null;
     const parentRect = parent.getBoundingClientRect();
-    const boxRect = box.getBoundingClientRect();
+    const frameRect = frame.getBoundingClientRect();
     return {
-      left: boxRect.left - parentRect.left,
-      top: boxRect.top - parentRect.top,
-      right: boxRect.right - parentRect.left,
-      bottom: boxRect.bottom - parentRect.top,
+      left: frameRect.left - parentRect.left,
+      top: frameRect.top - parentRect.top,
+      right: frameRect.right - parentRect.left,
+      bottom: frameRect.bottom - parentRect.top,
     };
   }
 
@@ -2085,64 +2085,64 @@ export class LayoutEditController {
   /**
    * 드래그/리사이즈 중 영향받는 모든 단락 요소를 수집한다.
    *
-   * **최적화**: 기본적으로는 box의 모든 형제 box의 자식 단락을 수집하지만,
-   * 일반 move 모드(`layoutEditType === 'move'`)에서는 이동 전/후 box의 AABB
-   * union과 교차하는 형제 box만 수집하여 재렌더링 비용을 줄인다. reparent
-   * 모드에서는 box가 부모 밖으로 나갈 수 있어 AABB 비교가 부정확하므로 모든
+   * **최적화**: 기본적으로는 frame의 모든 형제 frame의 자식 단락을 수집하지만,
+   * 일반 move 모드(`layoutEditType === 'move'`)에서는 이동 전/후 frame의 AABB
+   * union과 교차하는 형제 frame만 수집하여 재렌더링 비용을 줄인다. reparent
+   * 모드에서는 frame가 부모 밖으로 나갈 수 있어 AABB 비교가 부정확하므로 모든
    * 형제를 수집한다.
    *
-   * box 자체의 자식 단락은 항상 수집한다 (box 내부 텍스트가 box의 새 위치에
+   * frame 자체의 자식 단락은 항상 수집한다 (frame 내부 텍스트가 frame의 새 위치에
    * 맞춰 재배치되어야 함).
    *
-   * @param box - 기준이 되는 box 요소
-   * @param startRect - 이동/리사이즈 시작 시점의 box 부모 좌표계 AABB.
+   * @param frame - 기준이 되는 frame 요소
+   * @param startRect - 이동/리사이즈 시작 시점의 frame 부모 좌표계 AABB.
    *   `null`이면 현재 위치만 사용 (모든 형제 수집)
    * @returns 영향받는 단락 요소 집합
    */
-  private _collectAffectedParagraphs(
-    box: LayoutBoxElement,
+  private _collectAffectedTextFrames(
+    frame: LayoutFrameElement,
     startRect: { left: number; top: number; right: number; bottom: number } | null,
-  ): Set<LayoutParagraphElement> {
-    const affected = new Set<LayoutParagraphElement>();
+  ): Set<LayoutTextFrameElement> {
+    const affected = new Set<LayoutTextFrameElement>();
 
-    // box 자체의 자식 단락 수집 (항상)
-    for (const item of box.items) {
-      this._collectParagraphs(item, affected);
+    // frame 자체의 자식 단락 수집 (항상)
+    for (const item of frame.items) {
+      this._collectTextFrames(item, affected);
     }
 
-    // 형제 box의 자식 단락 수집
-    if (box.parentElement) {
+    // 형제 frame의 자식 단락 수집
+    if (frame.parentElement) {
       const manager = this._manager;
-      // reparent 모드에서는 box가 부모 밖으로 나갈 수 있어 AABB 비교가 부정확.
+      // reparent 모드에서는 frame가 부모 밖으로 나갈 수 있어 AABB 비교가 부정확.
       // startRect가 없으면 (단순 클릭, 리사이즈 등) 안전하게 모든 형제 수집.
       if (manager.layoutEditType === 'reparent' || startRect === null) {
-        for (const sibling of box.parentElement.items) {
-          if (sibling === box) continue;
-          this._collectParagraphs(sibling, affected);
+        for (const sibling of frame.parentElement.items) {
+          if (sibling === frame) continue;
+          this._collectTextFrames(sibling, affected);
         }
       } else {
         // 일반 move 모드: 이동 전/후 AABB union과 교차하는 형제만 수집
-        const currentRect = this._getRectInParent(box);
+        const currentRect = this._getRectInParent(frame);
         if (!currentRect) {
           // 부모가 사라진 등 예외 상황. 안전하게 모든 형제 수집.
-          for (const sibling of box.parentElement.items) {
-            if (sibling === box) continue;
-            this._collectParagraphs(sibling, affected);
+          for (const sibling of frame.parentElement.items) {
+            if (sibling === frame) continue;
+            this._collectTextFrames(sibling, affected);
           }
           return affected;
         }
         const unionRect = this._aabbUnion(startRect, currentRect);
-        for (const sibling of box.parentElement.items) {
-          if (sibling === box) continue;
-          // paragraph/image는 box가 아니므로 AABB 비교가 불가능하다.
+        for (const sibling of frame.parentElement.items) {
+          if (sibling === frame) continue;
+          // textFrame/image는 frame가 아니므로 AABB 비교가 불가능하다.
           // 텍스트 회피의 실제 대상이므로 무조건 수집한다.
-          if (!(sibling instanceof LayoutBoxElement)) {
-            this._collectParagraphs(sibling, affected);
+          if (!(sibling instanceof LayoutFrameElement)) {
+            this._collectTextFrames(sibling, affected);
             continue;
           }
           const siblingRect = this._getRectInParent(sibling);
           if (siblingRect && this._aabbIntersects(unionRect, siblingRect)) {
-            this._collectParagraphs(sibling, affected);
+            this._collectTextFrames(sibling, affected);
           }
         }
       }
@@ -2154,32 +2154,32 @@ export class LayoutEditController {
   /**
    * 요소 트리를 재귀적으로 탐색하여 모든 단락 요소를 수집한다.
    *
-   * - `paragraph` 타입이면 Set에 추가하고 반환
-   * - `box` 타입이면 자식을 재귀적으로 탐색
+   * - `textFrame` 타입이면 Set에 추가하고 반환
+   * - `frame` 타입이면 자식을 재귀적으로 탐색
    * - `image` 타입이면 무시
    *
    * @param element - 탐색을 시작할 요소
    * @param set - 단락 요소를 추가할 Set
    */
-  private _collectParagraphs(
-    element: LayoutBoxElement | LayoutParagraphElement | LayoutImageElement | LayoutTableElement,
-    set: Set<LayoutParagraphElement>,
+  private _collectTextFrames(
+    element: LayoutFrameElement | LayoutTextFrameElement | LayoutImageElement | LayoutTableElement,
+    set: Set<LayoutTextFrameElement>,
   ): void {
-    if (element.type === 'paragraph') {
-      set.add(element as LayoutParagraphElement);
+    if (element.type === 'text-frame') {
+      set.add(element as LayoutTextFrameElement);
       return;
     }
-    if (element.type === 'box') {
-      for (const child of (element as LayoutBoxElement).items) {
-        this._collectParagraphs(child, set);
+    if (element.type === 'frame') {
+      for (const child of (element as LayoutFrameElement).items) {
+        this._collectTextFrames(child, set);
       }
       return;
     }
     if (element.type === 'table') {
       for (const tr of (element as LayoutTableElement).items) {
         for (const td of tr.items) {
-          for (const box of td.items) {
-            this._collectParagraphs(box, set);
+          for (const frame of td.items) {
+            this._collectTextFrames(frame, set);
           }
         }
       }
@@ -2191,11 +2191,11 @@ export class LayoutEditController {
    *
    * 각 단락의 `markStructureChangedAndRender()`를 호출하여
    * 구조 변경 플래그를 설정하고 `render()`를 실행한다.
-   * 이를 통해 텍스트가 box의 새 위치/크기에 맞춰 재배치된다.
+   * 이를 통해 텍스트가 frame의 새 위치/크기에 맞춰 재배치된다.
    *
    * @param affected - 재렌더링할 단락 요소 집합
    */
-  private _renderAffectedParagraphs(affected: Set<LayoutParagraphElement>): void {
+  private _renderAffectedTextFrames(affected: Set<LayoutTextFrameElement>): void {
     for (const p of affected) {
       if (p.isConnected) {
         p.markStructureChangedAndRender();
@@ -2209,74 +2209,74 @@ export class LayoutEditController {
    * 드래그/리사이즈 종료 시 호출되어, rAF로 지연되어 있던
    * 단락 재렌더링을 즉시 실행한다.
    *
-   * @param _box - box 요소 (사용되지 않음, 향후 확장을 위해 유지)
+   * @param _frame - frame 요소 (사용되지 않음, 향후 확장을 위해 유지)
    * @param state - 드래그 또는 리사이즈 상태 객체
    */
-  private _flushRerenderAffectedParagraphs(_box: LayoutBoxElement, state: BoxDragState | BoxResizeState): void {
+  private _flushRerenderAffectedTextFrames(_frame: LayoutFrameElement, state: FrameDragState | FrameResizeState): void {
     const rafId = (state as any).rafId;
     if (rafId !== null && rafId !== undefined) {
       cancelAnimationFrame(rafId);
       (state as any).rafId = null;
     }
-    const affected = state.affectedParagraphs;
-    state.affectedParagraphs = null;
+    const affected = state.affectedTextFrames;
+    state.affectedTextFrames = null;
     if (affected) {
-      this._renderAffectedParagraphs(affected);
+      this._renderAffectedTextFrames(affected);
     }
   }
 
   // ─── Helpers ──────────────────────────────────────────────────
 
   /**
-   * box의 `BoxDragState`를 가져오거나, 없으면 새로 생성하여 반환한다.
+   * frame의 `FrameDragState`를 가져오거나, 없으면 새로 생성하여 반환한다.
    *
-   * 다중 선택 드래그 시 각 box의 시작 위치를 기록하기 위해 사용된다.
+   * 다중 선택 드래그 시 각 frame의 시작 위치를 기록하기 위해 사용된다.
    *
-   * @param box - 상태를 조회/생성할 box 요소
-   * @returns box의 `BoxDragState`
+   * @param frame - 상태를 조회/생성할 frame 요소
+   * @returns frame의 `FrameDragState`
    */
   /**
-   * reparent 모드에서 box를 커서 위치의 컨테이너로 이동시킨다.
+   * reparent 모드에서 frame를 커서 위치의 컨테이너로 이동시킨다.
    *
-   * `box.data`로 현재 상태(자손 트리 포함)를 추출한 뒤, 새 컨테이너 내부 좌표계로
+   * `frame.data`로 현재 상태(자손 트리 포함)를 추출한 뒤, 새 컨테이너 내부 좌표계로
    * `left`/`top`/`width`/`height`/`position`을 변환하고 `zIndex`를 새 컨테이너의
-   * 최대값 + 1로 설정한다. 기존 box를 제거하고 `newContainer.appendChildData()`로
-   * 새 box를 생성하여, `data` setter의 전체 초기화 파이프라인이 실행되도록 한다.
+   * 최대값 + 1로 설정한다. 기존 frame를 제거하고 `newContainer.appendChildData()`로
+   * 새 frame를 생성하여, `data` setter의 전체 초기화 파이프라인이 실행되도록 한다.
    *
-   * @param box - reparenting할 box
+   * @param frame - reparenting할 frame
    * @param clientX - 마우스 업 시점의 화면 x 좌표
    * @param clientY - 마우스 업 시점의 화면 y 좌표
-   * @param state - box의 드래그 상태
-   * @returns `{ container: 새 부모, newBox: 생성된 새 box }`. 부모 변경이 없으면 `null`.
+   * @param state - frame의 드래그 상태
+   * @returns `{ container: 새 부모, newFrame: 생성된 새 frame }`. 부모 변경이 없으면 `null`.
    */
   private _tryReparent(
-    box: LayoutBoxElement,
+    frame: LayoutFrameElement,
     clientX: number,
     clientY: number,
-    _state: BoxDragState,
-  ): { container: LayoutBoxElement | LayoutPageElement | LayoutTableCellElement; newBox: LayoutBoxElement } | null {
-    // 회전 박스 v1 가드 (BOX_ROTATION.md §6.2): reparent의 getBoundingClientRect
+    _state: FrameDragState,
+  ): { container: LayoutFrameElement | LayoutPageElement | LayoutTableCellElement; newFrame: LayoutFrameElement } | null {
+    // 회전 프레임 v1 가드 (FRAME_ROTATION.md §6.2): reparent의 getBoundingClientRect
     // 기반 좌표 변환/클램프는 회전 좌표계를 전제하지 않는다 — 진입 차단.
     // (드래그 이동 자체는 클램핑 스켈레톤 경로로 이미 가능하다.)
-    if (box.rotation !== undefined) return null;
-    const newContainer = this._findReparentContainer(box, clientX, clientY);
+    if (frame.rotation !== undefined) return null;
+    const newContainer = this._findReparentContainer(frame, clientX, clientY);
 
-    if (!newContainer || newContainer === box.parentElement) return null;
+    if (!newContainer || newContainer === frame.parentElement) return null;
 
-    // box의 현재 화면 위치를 새 컨테이너 내부 mm 좌표로 변환
-    const boxRect = box.getBoundingClientRect();
+    // frame의 현재 화면 위치를 새 컨테이너 내부 mm 좌표로 변환
+    const frameRect = frame.getBoundingClientRect();
     const containerRect = newContainer.getBoundingClientRect();
     const manager = this._manager;
 
     let containerPaddingLeft = 0;
     let containerPaddingTop = 0;
-    if (newContainer instanceof LayoutBoxElement) {
+    if (newContainer instanceof LayoutFrameElement) {
       containerPaddingLeft = newContainer.paddingLeft ?? 0;
       containerPaddingTop = newContainer.paddingTop ?? 0;
     }
 
-    const leftMm = Math.max(0, manager.screenPxToMm(boxRect.left - containerRect.left) - containerPaddingLeft);
-    const topMm = Math.max(0, manager.screenPxToMm(boxRect.top - containerRect.top) - containerPaddingTop);
+    const leftMm = Math.max(0, manager.screenPxToMm(frameRect.left - containerRect.left) - containerPaddingLeft);
+    const topMm = Math.max(0, manager.screenPxToMm(frameRect.top - containerRect.top) - containerPaddingTop);
 
     // 새 컨테이너 내에서 가장 높은 z-index + 1 (최댓값 Z_INDEX_MAX_LAYOUT 제한)
     // role=ad/header 고정 z-index(91000/91001)는 계산에서 제외
@@ -2290,16 +2290,16 @@ export class LayoutEditController {
       }));
     const newZIndex = Math.min(maxZ + 1, Z_INDEX_MAX_LAYOUT);
 
-    // box.data 추출 (자손 트리 포함). width/height는 원래 값(static: 컬럼/라인 수, absolute: mm)을 그대로 유지
-    const boxData = box.data;
+    // frame.data 추출 (자손 트리 포함). width/height는 원래 값(static: 컬럼/라인 수, absolute: mm)을 그대로 유지
+    const frameData = frame.data;
 
     // 원래 position 유지: static은 static으로 스냅, absolute는 absolute로 좌표 변환
-    if (boxData.position === 'static' && newContainer.model) {
+    if (frameData.position === 'static' && newContainer.model) {
       if (newContainer instanceof LayoutTableCellElement) {
-        boxData.left = 0;
-        boxData.top = 0;
-        boxData.width = 1;
-        boxData.height = 1;
+        frameData.left = 0;
+        frameData.top = 0;
+        frameData.width = 1;
+        frameData.height = 1;
       } else {
         const { columnCoords, lineHeight, editableWidth, columnCount } = newContainer.model;
         const avgColWidth = editableWidth / columnCount;
@@ -2310,126 +2310,126 @@ export class LayoutEditController {
         const nearestLine = Math.round((topMm - editAreaTop) / lineHeight);
 
         const clamped = clampStaticToContainer(
-          newContainer as LayoutBoxElement | LayoutPageElement,
+          newContainer as LayoutFrameElement | LayoutPageElement,
           nearestColumn,
           nearestLine,
-          boxData.width,
-          boxData.height,
+          frameData.width,
+          frameData.height,
         );
-        boxData.left = clamped.left;
-        boxData.top = clamped.top;
-        boxData.width = clamped.width;
-        boxData.height = clamped.height;
+        frameData.left = clamped.left;
+        frameData.top = clamped.top;
+        frameData.width = clamped.width;
+        frameData.height = clamped.height;
       }
     } else {
-      boxData.position = 'absolute';
+      frameData.position = 'absolute';
       const clamped = clampAbsoluteToContainer(
-        newContainer as LayoutBoxElement | LayoutPageElement | LayoutTableCellElement,
+        newContainer as LayoutFrameElement | LayoutPageElement | LayoutTableCellElement,
         Math.round(leftMm * 100) / 100,
         Math.round(topMm * 100) / 100,
-        boxData.width,
-        boxData.height,
+        frameData.width,
+        frameData.height,
       );
-      boxData.left = clamped.left;
-      boxData.top = clamped.top;
-      boxData.width = clamped.width;
-      boxData.height = clamped.height;
+      frameData.left = clamped.left;
+      frameData.top = clamped.top;
+      frameData.width = clamped.width;
+      frameData.height = clamped.height;
     }
-    boxData.zIndex = newZIndex;
+    frameData.zIndex = newZIndex;
 
-    // 기존 box 제거
-    const previousContainer = box.parentElement;
+    // 기존 frame 제거
+    const previousContainer = frame.parentElement;
 
-    // layoutRemove 이벤트: box 제거 이전에 발생해야 리스너가 DOM 분리 전 컨텍스트에 접근 가능
+    // layoutRemove 이벤트: frame 제거 이전에 발생해야 리스너가 DOM 분리 전 컨텍스트에 접근 가능
     if (previousContainer) {
       manager._dispatchLayoutRemove({
-        element: box,
+        element: frame,
         previousContainer: previousContainer as HTMLElement,
         source: 'reparent',
       });
     }
 
-    if (previousContainer && 'removeChildData' in previousContainer && box.id) {
-      (previousContainer as unknown as { removeChildData: (id: string) => void }).removeChildData(box.id);
+    if (previousContainer && 'removeChildData' in previousContainer && frame.id) {
+      (previousContainer as unknown as { removeChildData: (id: string) => void }).removeChildData(frame.id);
     } else {
-      box.remove();
+      frame.remove();
     }
 
-    // 새 컨테이너에 데이터 주입하여 새 box 생성
-    const newBox = newContainer.appendChildData(boxData) as LayoutBoxElement;
+    // 새 컨테이너에 데이터 주입하여 새 frame 생성
+    const newFrame = newContainer.appendChildData(frameData) as LayoutFrameElement;
 
     // layoutAdd 이벤트: 새 컨테이너에 추가됨
     manager._dispatchLayoutAdd({
-      element: newBox,
+      element: newFrame,
       container: newContainer as HTMLElement,
       source: 'reparent',
     });
 
-    return { container: newContainer, newBox };
+    return { container: newContainer, newFrame };
   }
 
   /**
    * 커서 위치에서 reparent 대상 컨테이너를 찾는다.
    *
    * `_tryReparent`와 `_updateReparentHighlight`에서 공유하는 컨테이너 탐지 로직.
-   * box 자신/자손, lock된 box, 비-box 자식이 있는 box는 제외한다.
+   * frame 자신/자손, lock된 frame, 비-frame 자식이 있는 frame는 제외한다.
    * 적합한 컨테이너가 없으면 EditManager 루트로 폴백한다.
    */
-  private _findReparentContainer(box: LayoutBoxElement, clientX: number, clientY: number): LayoutBoxElement | LayoutPageElement | LayoutTableCellElement | null {
+  private _findReparentContainer(frame: LayoutFrameElement, clientX: number, clientY: number): LayoutFrameElement | LayoutPageElement | LayoutTableCellElement | null {
     const manager = this._manager;
     const rootId = manager.editableRootId;
-    const rootBox = rootId
-      ? document.getElementById(rootId) as LayoutBoxElement | null
+    const rootFrame = rootId
+      ? document.getElementById(rootId) as LayoutFrameElement | null
       : null;
 
     const elements = document.elementsFromPoint(clientX, clientY);
 
-    let newContainer: LayoutBoxElement | LayoutPageElement | LayoutTableCellElement | null = null;
+    let newContainer: LayoutFrameElement | LayoutPageElement | LayoutTableCellElement | null = null;
     for (const el of elements) {
-      if (el === box) continue;
-      if (box.contains(el)) continue;
+      if (el === frame) continue;
+      if (frame.contains(el)) continue;
       if (el instanceof LayoutTableCellElement) {
         if (el.items.some(item => item.position === 'static')) continue;
-        if (rootBox && !rootBox.contains(el)) continue;
+        if (rootFrame && !rootFrame.contains(el)) continue;
         newContainer = el;
         break;
       }
-      if (el instanceof LayoutBoxElement) {
+      if (el instanceof LayoutFrameElement) {
         if (el.lock) continue;
-        const hasNonBoxChild = el.items.some(item => item.type !== 'box');
-        if (hasNonBoxChild) continue;
+        const hasNonFrameChild = el.items.some(item => item.type !== 'frame');
+        if (hasNonFrameChild) continue;
         if (el.contentType === 'table') continue;
-        if (rootBox && !rootBox.contains(el)) continue;
+        if (rootFrame && !rootFrame.contains(el)) continue;
         newContainer = el;
         break;
       }
       if (el instanceof LayoutPageElement) {
-        if (rootBox) continue;
+        if (rootFrame) continue;
         newContainer = el;
         break;
       }
     }
 
-    // elementsFromPoint가 커서가 박스 경계선 위에 있을 때 신뢰할 수 없는 경우
-    // (드래그한 박스가 대상 박스 경계에 딱 맞아떨어질 때),
+    // elementsFromPoint가 커서가 프레임 경계선 위에 있을 때 신뢰할 수 없는 경우
+    // (드래그한 프레임가 대상 프레임 경계에 딱 맞아떨어질 때),
     // 기하학적 rect containment로 후보를 보충한다.
-    // 드래그 중인 box의 rect를 완전히 포함하는 가장 안쪽 박스를 찾는다.
-    if (!newContainer || newContainer === box.parentElement) {
-      const boxRect = box.getBoundingClientRect();
-      const pageEl = box.closest('x-layout-page') as LayoutPageElement | null;
+    // 드래그 중인 frame의 rect를 완전히 포함하는 가장 안쪽 프레임를 찾는다.
+    if (!newContainer || newContainer === frame.parentElement) {
+      const frameRect = frame.getBoundingClientRect();
+      const pageEl = frame.closest('x-layout-page') as LayoutPageElement | null;
       if (pageEl) {
         const allTds = pageEl.querySelectorAll<LayoutTableCellElement>('x-layout-td');
         let bestTd: LayoutTableCellElement | null = null;
         let bestTdArea = Infinity;
         for (const td of allTds) {
           if (td.items.some(item => item.position === 'static')) continue;
-          if (rootBox && !rootBox.contains(td)) continue;
-          if (box.contains(td)) continue;
+          if (rootFrame && !rootFrame.contains(td)) continue;
+          if (frame.contains(td)) continue;
 
           const rect = td.getBoundingClientRect();
           if (
-            boxRect.left >= rect.left - 1 && boxRect.right <= rect.right + 1 &&
-            boxRect.top >= rect.top - 1 && boxRect.bottom <= rect.bottom + 1
+            frameRect.left >= rect.left - 1 && frameRect.right <= rect.right + 1 &&
+            frameRect.top >= rect.top - 1 && frameRect.bottom <= rect.bottom + 1
           ) {
             const area = (rect.right - rect.left) * (rect.bottom - rect.top);
             if (area < bestTdArea) {
@@ -2443,24 +2443,24 @@ export class LayoutEditController {
         }
 
         if (!newContainer) {
-          const allBoxes = pageEl.querySelectorAll<LayoutBoxElement>('x-layout-box');
-          let bestCandidate: LayoutBoxElement | null = null;
+          const allFramees = pageEl.querySelectorAll<LayoutFrameElement>('x-layout-frame');
+          let bestCandidate: LayoutFrameElement | null = null;
           let bestArea = Infinity;
-          for (const candidate of allBoxes) {
-            if (candidate === box) continue;
-            if (box.contains(candidate)) continue;
+          for (const candidate of allFramees) {
+            if (candidate === frame) continue;
+            if (frame.contains(candidate)) continue;
             if (candidate.lock) continue;
-            // editableRootId가 설정된 경우 root box 내부의 box만 후보
-            if (rootBox && !rootBox.contains(candidate)) continue;
-            const hasNonBoxChild = candidate.items.some(item => item.type !== 'box');
-            if (hasNonBoxChild) continue;
+            // editableRootId가 설정된 경우 root frame 내부의 frame만 후보
+            if (rootFrame && !rootFrame.contains(candidate)) continue;
+            const hasNonFrameChild = candidate.items.some(item => item.type !== 'frame');
+            if (hasNonFrameChild) continue;
             if (candidate.contentType === 'table') continue;
 
             const rect = candidate.getBoundingClientRect();
             // 1px 허용 오차로 서브픽셀 경계 문제를 흡수한다.
             if (
-              boxRect.left >= rect.left - 1 && boxRect.right <= rect.right + 1 &&
-              boxRect.top >= rect.top - 1 && boxRect.bottom <= rect.bottom + 1
+              frameRect.left >= rect.left - 1 && frameRect.right <= rect.right + 1 &&
+              frameRect.top >= rect.top - 1 && frameRect.bottom <= rect.bottom + 1
             ) {
               const area = (rect.right - rect.left) * (rect.bottom - rect.top);
               if (area < bestArea) {
@@ -2478,15 +2478,15 @@ export class LayoutEditController {
 
     if (!newContainer) {
       // 커서 위치에 적합한 컨테이너가 없으면 EditManager 루트로 폴백
-      if (rootBox && !rootBox.contains(box) && rootBox !== box) {
-        newContainer = rootBox;
+      if (rootFrame && !rootFrame.contains(frame) && rootFrame !== frame) {
+        newContainer = rootFrame;
       }
       if (!newContainer) {
-        // editableRootId가 설정된 경우 document로 폴백하지 않고 root box로 클램핑
-        if (rootBox) {
-          newContainer = rootBox;
+        // editableRootId가 설정된 경우 document로 폴백하지 않고 root frame로 클램핑
+        if (rootFrame) {
+          newContainer = rootFrame;
         } else {
-          newContainer = box.closest('x-layout-page') as LayoutPageElement | null;
+          newContainer = frame.closest('x-layout-page') as LayoutPageElement | null;
         }
       }
     }
@@ -2498,11 +2498,11 @@ export class LayoutEditController {
    * reparent 모드 드래그 중 커서 위치의 컨테이너에 하이라이트를 토글한다.
    *
    * 이전 하이라이트 대상과 새 대상이 다르면 이전 `reparent-target` 속성을 제거하고
-   * 새 대상에 설정한다. 현재 부모와 동일한 컨테이너이거나 드래그 중인 box 자신이면
+   * 새 대상에 설정한다. 현재 부모와 동일한 컨테이너이거나 드래그 중인 frame 자신이면
    * 하이라이트를 제거한다.
    */
-  private _updateReparentHighlight(box: LayoutBoxElement, clientX: number, clientY: number): void {
-    const target = this._findReparentContainer(box, clientX, clientY);
+  private _updateReparentHighlight(frame: LayoutFrameElement, clientX: number, clientY: number): void {
+    const target = this._findReparentContainer(frame, clientX, clientY);
 
     if (this._reparentHighlightTarget === target) return;
 
@@ -2527,27 +2527,27 @@ export class LayoutEditController {
   }
 
   /**
-   * reparent 모드 드래그 중 box 위치 갱신.
+   * reparent 모드 드래그 중 frame 위치 갱신.
    *
-   * 부모 안에서는 `_computeNewPosition`(클램핑) 결과로 `box.left`/`box.top`을 설정하여
+   * 부모 안에서는 `_computeNewPosition`(클램핑) 결과로 `frame.left`/`frame.top`을 설정하여
    * 일반 이동(텍스트 회피 등)과 동일하게 동작한다.
-   * 클램핑이 걸려 부모 밖으로 나가면 `box.left`/`box.top`을 클램핑 위치로 고정하고
-   * `box.style.transform`으로 초과분만 추가 이동하여 부모 렌더링 크기를 유지한다.
+   * 클램핑이 걸려 부모 밖으로 나가면 `frame.left`/`frame.top`을 클램핑 위치로 고정하고
+   * `frame.style.transform`으로 초과분만 추가 이동하여 부모 렌더링 크기를 유지한다.
    * 다시 부모 안으로 돌아오면 transform을 해제하고 일반 이동으로 복귀한다.
    */
-  private _applyReparentDragMove(box: LayoutBoxElement, dx: number, dy: number, state: BoxDragState): void {
+  private _applyReparentDragMove(frame: LayoutFrameElement, dx: number, dy: number, state: FrameDragState): void {
     const manager = this._manager;
 
     // 클램핑된 위치 계산 (부모 안에서의 최대 이동 가능 위치)
-    const clamped = this._computeNewPosition(box, dx, dy, state.startLeft, state.startTop);
+    const clamped = this._computeNewPosition(frame, dx, dy, state.startLeft, state.startTop);
 
     // 클램핑 없는 자유 이동 위치 계산 (부모 밖으로 나가는 경우)
     const deltaMmX = manager.screenDeltaToMm(dx);
     const deltaMmY = manager.screenDeltaToMm(dy);
     let freeLeft: number;
     let freeTop: number;
-    if (box.position === 'static') {
-      const parentModel = box.parentModel;
+    if (frame.position === 'static') {
+      const parentModel = frame.parentModel;
       if (parentModel) {
         const { columnCoords, lineHeight, editableWidth, columnCount } = parentModel;
         const avgColWidth = editableWidth / columnCount;
@@ -2569,21 +2569,21 @@ export class LayoutEditController {
     const isInside = Math.abs(clamped.left - freeLeft) < 0.01 && Math.abs(clamped.top - freeTop) < 0.01;
 
     if (isInside) {
-      // 부모 안: box.left/top으로 이동, transform 해제 (회전 유지)
-      applyHostTransform(box, {});
+      // 부모 안: frame.left/top으로 이동, transform 해제 (회전 유지)
+      applyHostTransform(frame, {});
       if (clamped.converted) {
-        this._applyPositionConversion(box, clamped.converted.position, clamped.converted.left, clamped.converted.top, clamped.converted.width, clamped.converted.height);
+        this._applyPositionConversion(frame, clamped.converted.position, clamped.converted.left, clamped.converted.top, clamped.converted.width, clamped.converted.height);
         state.startLeft = clamped.converted.left;
         state.startTop = clamped.converted.top;
         state.startMouseX = state.lastClientX;
         state.startMouseY = state.lastClientY;
       } else {
-        if (box.left !== clamped.left) box.left = clamped.left;
-        if (box.top !== clamped.top) box.top = clamped.top;
+        if (frame.left !== clamped.left) frame.left = clamped.left;
+        if (frame.top !== clamped.top) frame.top = clamped.top;
       }
       state.reparentOutside = null;
     } else {
-      // 부모 밖: box.left/top을 클램핑 위치로 고정, transform으로 초과분 이동
+      // 부모 밖: frame.left/top을 클램핑 위치로 고정, transform으로 초과분 이동
       if (!state.reparentOutside) {
         state.reparentOutside = {
           mouseStartX: state.lastClientX,
@@ -2592,10 +2592,10 @@ export class LayoutEditController {
           top: clamped.top,
         };
         if (clamped.converted) {
-          this._applyPositionConversion(box, clamped.converted.position, clamped.converted.left, clamped.converted.top, clamped.converted.width, clamped.converted.height);
+          this._applyPositionConversion(frame, clamped.converted.position, clamped.converted.left, clamped.converted.top, clamped.converted.width, clamped.converted.height);
         } else {
-          if (box.left !== clamped.left) box.left = clamped.left;
-          if (box.top !== clamped.top) box.top = clamped.top;
+          if (frame.left !== clamped.left) frame.left = clamped.left;
+          if (frame.top !== clamped.top) frame.top = clamped.top;
         }
       }
       // 진입 시점부터의 마우스 delta를 transform으로 적용.
@@ -2603,56 +2603,56 @@ export class LayoutEditController {
       // scale의 영향을 받으므로, scale로 나누어 보정한다.
       const outsideDx = (state.lastClientX - state.reparentOutside.mouseStartX) / manager.scale;
       const outsideDy = (state.lastClientY - state.reparentOutside.mouseStartY) / manager.scale;
-      applyHostTransform(box, { translateX: outsideDx, translateY: outsideDy });
+      applyHostTransform(frame, { translateX: outsideDx, translateY: outsideDy });
     }
   }
 
-  private _getOrCreateDragState(box: LayoutBoxElement): BoxDragState {
-    let state = this._dragStates.get(box);
+  private _getOrCreateDragState(frame: LayoutFrameElement): FrameDragState {
+    let state = this._dragStates.get(frame);
     if (!state) {
       state = createDragState();
-      this._dragStates.set(box, state);
+      this._dragStates.set(frame, state);
     }
     return state;
   }
 
   /**
-   * 마우스 이벤트의 `composedPath()`를 순회하여 편집 가능한 box를 찾는다.
+   * 마우스 이벤트의 `composedPath()`를 순회하여 편집 가능한 frame를 찾는다.
    *
-   * shadow DOM 내부의 box도 `composedPath()`를 통해 추적할 수 있다.
-   * 가장 먼저 발견된 편집 가능한 box를 반환한다 (이벤트 타겟에 가장 가까운 box).
+   * shadow DOM 내부의 frame도 `composedPath()`를 통해 추적할 수 있다.
+   * 가장 먼저 발견된 편집 가능한 frame를 반환한다 (이벤트 타겟에 가장 가까운 frame).
    *
    * @param event - 마우스 이벤트
-   * @returns 편집 가능한 box 요소. 없으면 `null`
+   * @returns 편집 가능한 frame 요소. 없으면 `null`
    */
   /**
-   * 이벤트 경로에서 편집 가능한(드래그/이동 대상) box를 찾는다.
+   * 이벤트 경로에서 편집 가능한(드래그/이동 대상) frame를 찾는다.
    *
-   * TD 내부의 static box는 드래그(일반 이동, reparent)가 불가하므로 제외한다.
-   * TD 내부의 absolute box는 여전히 드래그 가능하다.
+   * TD 내부의 static frame는 드래그(일반 이동, reparent)가 불가하므로 제외한다.
+   * TD 내부의 absolute frame는 여전히 드래그 가능하다.
    */
-  private _findEditableBoxFromEvent(event: MouseEvent): LayoutBoxElement | null {
+  private _findEditableFrameFromEvent(event: MouseEvent): LayoutFrameElement | null {
     const path = event.composedPath();
     for (const el of path) {
       if (el instanceof LayoutTableCellElement) {
-        const innerBox = el.items[0];
-        if (innerBox && this._isBoxEditable(innerBox)) {
-          if (innerBox.position !== 'absolute') {
-            const parentBox = el.closest('x-layout-box') as LayoutBoxElement | null;
-            if (parentBox && this._isBoxEditable(parentBox)) {
-              return parentBox;
+        const innerFrame = el.items[0];
+        if (innerFrame && this._isFrameEditable(innerFrame)) {
+          if (innerFrame.position !== 'absolute') {
+            const parentFrame = el.closest('x-layout-frame') as LayoutFrameElement | null;
+            if (parentFrame && this._isFrameEditable(parentFrame)) {
+              return parentFrame;
             }
             return null;
           }
-          return innerBox;
+          return innerFrame;
         }
-        const parentBox = el.closest('x-layout-box') as LayoutBoxElement | null;
-        if (parentBox && this._isBoxEditable(parentBox)) {
-          return parentBox;
+        const parentFrame = el.closest('x-layout-frame') as LayoutFrameElement | null;
+        if (parentFrame && this._isFrameEditable(parentFrame)) {
+          return parentFrame;
         }
       }
-      if (el instanceof LayoutBoxElement && this._isBoxEditable(el)) {
-        // td-static box는 드래그 불가 → 경로의 다음 box로 계속
+      if (el instanceof LayoutFrameElement && this._isFrameEditable(el)) {
+        // td-static frame는 드래그 불가 → 경로의 다음 frame로 계속
         if (el.parentElement instanceof LayoutTableCellElement && el.position !== 'absolute') {
           continue;
         }
@@ -2669,10 +2669,10 @@ export class LayoutEditController {
    * 해당 요소의 `data-handle` 속성에서 방향을 읽는다.
    *
    * @param event - 마우스 이벤트
-   * @param _box - box 요소 (현재 사용되지 않음)
+   * @param _frame - frame 요소 (현재 사용되지 않음)
    * @returns 핸들 방향. 없으면 `null`
    */
-  private _getResizeHandle(event: MouseEvent, _box: LayoutBoxElement): 'top' | 'bottom' | 'left' | 'right' | 'nw' | 'ne' | 'sw' | 'se' | null {
+  private _getResizeHandle(event: MouseEvent, _frame: LayoutFrameElement): 'top' | 'bottom' | 'left' | 'right' | 'nw' | 'ne' | 'sw' | 'se' | null {
     for (const el of event.composedPath()) {
       if (el instanceof HTMLElement && el.classList.contains('resize-handle')) {
         return (el.getAttribute('data-handle') as 'top' | 'bottom' | 'left' | 'right' | 'nw' | 'ne' | 'sw' | 'se') ?? null;
@@ -2688,25 +2688,25 @@ export class LayoutEditController {
    * 리스너 해제 후에도 계속 진행되지 않도록 한다.
    *
    * 처리 순서:
-   * 1. 활성 드래그 box의 rAF 취소 및 단락 재렌더링
-   * 2. 활성 리사이즈 box의 rAF 취소
+   * 1. 활성 드래그 frame의 rAF 취소 및 단락 재렌더링
+   * 2. 활성 리사이즈 frame의 rAF 취소
    * 3. document 레벨의 모든 mousemove/mouseup/keydown 리스너 제거
    */
   private _cancelAllDrags(): void {
-    if (this._activeDragBox) {
-      const state = this._dragStates.get(this._activeDragBox);
+    if (this._activeDragFrame) {
+      const state = this._dragStates.get(this._activeDragFrame);
       if (state) {
         state.isDragging = false;
         if (state.rafId !== null) {
           cancelAnimationFrame(state.rafId);
           state.rafId = null;
         }
-        this._flushRerenderAffectedParagraphs(this._activeDragBox, state);
+        this._flushRerenderAffectedTextFrames(this._activeDragFrame, state);
       }
-      this._activeDragBox = null;
+      this._activeDragFrame = null;
     }
-    if (this._activeResizeBox) {
-      const state = this._resizeStates.get(this._activeResizeBox);
+    if (this._activeResizeFrame) {
+      const state = this._resizeStates.get(this._activeResizeFrame);
       if (state) {
         state.isResizing = false;
         if (state.rafId !== null) {
@@ -2714,7 +2714,7 @@ export class LayoutEditController {
           state.rafId = null;
         }
       }
-      this._activeResizeBox = null;
+      this._activeResizeFrame = null;
     }
     document.removeEventListener('mousemove', this._onMouseMove);
     document.removeEventListener('mouseup', this._onMouseUp);

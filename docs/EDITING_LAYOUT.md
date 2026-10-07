@@ -2,7 +2,7 @@
 
 
 
-> 작성 기준: `src/edit/edit-manager.ts`, `src/edit/layout-edit-controller.ts`, `src/edit/layout-selection-controller.ts`, `src/components/layout/box.element.ts`, `src/react/hooks/use-edit-manager.ts`
+> 작성 기준: `src/edit/edit-manager.ts`, `src/edit/layout-edit-controller.ts`, `src/edit/layout-selection-controller.ts`, `src/components/layout/frame.element.ts`, `src/react/hooks/use-edit-manager.ts`
 >
 > 본 문서는 `layout-element` 라이브러리의 레이아웃 편집 모드 기능, 공개 API, 선택 동작, 드래그-이동, 스냅-그리드, 경계 클램핑, 텍스트 회피(리플로우), ESC 취소, 시각적 피드백, React 연동 방법을 상세히 기술한다.
 >
@@ -15,22 +15,22 @@
 
 ## 1. 개요 (Overview)
 
-레이아웃 편집 모드는 `<x-layout-box>` 요소를 시각적으로 선택하고 드래그하여 이동할 수 있는 기능이다. 텍스트 편집 모드(`editableText`)가 단락 내부의 텍스트를 수정하는 기능이라면, 레이아웃 편집 모드는 레이아웃 구조 요소 자체를 선택·이동하는 기능이다. `<x-layout-page>`는 레이아웃 편집 대상이 아니며, 오직 `<x-layout-box>`만 편집 대상이 된다.
+레이아웃 편집 모드는 `<x-layout-frame>` 요소를 시각적으로 선택하고 드래그하여 이동할 수 있는 기능이다. 텍스트 편집 모드(`editableText`)가 단락 내부의 텍스트를 수정하는 기능이라면, 레이아웃 편집 모드는 레이아웃 구조 요소 자체를 선택·이동하는 기능이다. `<x-layout-page>`는 레이아웃 편집 대상이 아니며, 오직 `<x-layout-frame>`만 편집 대상이 된다.
 
-편집 모드는 `EditManager`의 글로벌 `layoutEditMode`와 필터(`editableRoles`, `editableBoxIds`)를 통해 문서 단위로 제어한다. 개별 `<x-layout-box>`의 `editableLayout` 속성은 DOM 속성/커서 표시용이며, 실제 판단은 `EditManager.isBoxEditable()`이 수행한다.
+편집 모드는 `EditManager`의 글로벌 `layoutEditMode`와 필터(`editableRoles`, `editableFrameIds`)를 통해 문서 단위로 제어한다. 개별 `<x-layout-frame>`의 `editableLayout` 속성은 DOM 속성/커서 표시용이며, 실제 판단은 `EditManager.isFrameEditable()`이 수행한다.
 
 ### 1.1 레이아웃 편집 모드 아키텍처
 
 `EditManager.layoutEditMode = true`로 설정되면:
 
 1. **모드 스위칭**: `layoutEditMode = true`는 `textEditMode`를 `false`로, `insertMode`를 `null`로 전환한다. 반대로 `textEditMode = true`는 `layoutEditMode`를 `false`로, `insertMode`를 `null`로 전환한다. `insertMode`가 활성화되면 `layoutEditMode`와 `textEditMode` 모두 `false`가 된다.
-2. **전역 필터 활성화**: `editableRoles`와 `editableBoxIds`에 맞는 box가 편집 가능 상태로 전환된다.
-3. **중앙 집중형 이벤트 처리**: `LayoutEditController`가 문서(document) 수준에서 `mousedown`을 캡처 단계로 감지하여, 편집 가능한 box에 한해 선택, 드래그, 리사이즈를 처리한다.
-4. **선택 처리**: `LayoutSelectionController`가 문서(document) 수준에서 `click`을 캡처 단계로 감지하여 선택 가능한 box의 클릭 선택을 처리한다. 레이아웃 편집 모드에서 편집 가능한 box의 `click`은 `LayoutEditController`가 `mousedown`에서 이미 처리하므로 중복 선택을 방지하기 위해 건너뛴다.
-4. **시각적 피드백**: 선택된 요소에 `selected` 속성이 설정되고, Shadow DOM의 `:host([selected])` 규칙에 의해 빨간색 `box-shadow`가 표시된다. `editableLayout` 속성이 켜진 box에는 `hovered` 상태로 파란색 외곽선이 표시된다.
+2. **전역 필터 활성화**: `editableRoles`와 `editableFrameIds`에 맞는 frame가 편집 가능 상태로 전환된다.
+3. **중앙 집중형 이벤트 처리**: `LayoutEditController`가 문서(document) 수준에서 `mousedown`을 캡처 단계로 감지하여, 편집 가능한 frame에 한해 선택, 드래그, 리사이즈를 처리한다.
+4. **선택 처리**: `LayoutSelectionController`가 문서(document) 수준에서 `click`을 캡처 단계로 감지하여 선택 가능한 frame의 클릭 선택을 처리한다. 레이아웃 편집 모드에서 편집 가능한 frame의 `click`은 `LayoutEditController`가 `mousedown`에서 이미 처리하므로 중복 선택을 방지하기 위해 건너뛴다.
+4. **시각적 피드백**: 선택된 요소에 `selected` 속성이 설정되고, Shadow DOM의 `:host([selected])` 규칙에 의해 빨간색 `box-shadow`가 표시된다. `editableLayout` 속성이 켜진 frame에는 `hovered` 상태로 파란색 외곽선이 표시된다.
 5. **드래그 이동**: 선택된 요소를 마우스로 드래그하여 이동할 수 있다.
 6. **크기 조정**: 선택된 요소의 가장자리 중앙에 4개의 리사이즈 핸들이 표시되며, 핸들을 드래그하여 크기를 조정할 수 있다.
-7. **텍스트 리플로우**: 드래그 중 주변 단락이 실시간으로 텍스트를 다시 배치하여 이미지/박스를 회피한다.
+7. **텍스트 리플로우**: 드래그 중 주변 단락이 실시간으로 텍스트를 다시 배치하여 이미지/프레임를 회피한다.
 8. **ESC 취소**: 드래그/리사이즈 중 ESC 키를 누르면 이동/크기 변경이 취소되고 시작 전 상태로 복원된다.
 9. **이벤트 전파 차단**: `LayoutEditController`는 클릭 이벤트를 `stopPropagation()`하여 부모 요소까지 선택이 전파되지 않도록 한다.
 
@@ -38,7 +38,7 @@
 ┌─────────────────────────────────────────────────────────────────────┐
 │ <x-layout-page>                                                  │
 │   ┌────────────────────┐    ┌────────────────────┐                  │
-│   │ <x-layout-box      │    │ <x-layout-box      │                  │
+│   │ <x-layout-frame      │    │ <x-layout-frame      │                  │
 │   │  role="title"      │    │  role="body"       │                  │
 │   │  [selected]        │    │  [hovered]         │                  │
 │   │  cursor: grab ↄ   │    │  cursor: grab ↄ    │                  │
@@ -46,34 +46,34 @@
 │                                                                      │
 │  EditManager (per-document instance)                                             │
 │  ├── layoutEditMode: boolean                                         │
-│  ├── editableRoles: ReadonlySet<BoxRole> | null                      │
-│  ├── editableBoxIds: ReadonlySet<string> | null                      │
+│  ├── editableRoles: ReadonlySet<FrameRole> | null                      │
+│  ├── editableFrameIds: ReadonlySet<string> | null                      │
 │  ├── editableRootId: string | null                                    │
-│  ├── selectableRoles: ReadonlySet<BoxRole> | null                     │
-│  ├── selectableBoxIds: ReadonlySet<string> | null                     │
+│  ├── selectableRoles: ReadonlySet<FrameRole> | null                     │
+│  ├── selectableFrameIds: ReadonlySet<string> | null                     │
 │  ├── selectableRootId: string | null                                   │
 │  ├── setEditableRootId(id) / setSelectableRootId(id)                  │
-│  ├── isBoxEditable(box) / isBoxSelectable(box)                        │
+│  ├── isFrameEditable(frame) / isFrameSelectable(frame)                        │
 │  ├── selectedLayouts: LayoutElement[]                               │
 │  ├── selectLayout()                                                  │
-│  ├── clearLayoutSelection(preserveFocusedBox?)                        │
+│  ├── clearLayoutSelection(preserveFocusedFrame?)                        │
 │  ├── setEditableRoles(roles) / setSelectableRoles(roles)              │
-│  ├── setEditableBoxIds(ids) / setSelectableBoxIds(ids)                │
+│  ├── setEditableFrameIds(ids) / setSelectableFrameIds(ids)                │
 │  └── layoutSelectionChange event                                     │
 │                                                                      │
 │  LayoutSelectionController (선택 전용)                                  │
 │  ├── document-level click (capture)                                    │
-│  ├── isBoxSelectable → 선택 가능 box 클릭 시 selectLayout 호출          │
+│  ├── isFrameSelectable → 선택 가능 frame 클릭 시 selectLayout 호출          │
 │  ├── 빈 영역 클릭(문서 내부) → clearLayoutSelection(false) (모든 선택 해제) │
-│  └── 편집 모드 + 편집 가능 box 클릭 → 건너뜀 (mousedown에서 이미 처리)   │
+│  └── 편집 모드 + 편집 가능 frame 클릭 → 건너뜀 (mousedown에서 이미 처리)   │
 │                                                                      │
 │  LayoutEditController (편집 전용)                                        │
 │  ├── document-level mousedown (capture)                                │
-│  ├── drag state per box: Map<LayoutBoxElement, BoxDragState>          │
-│  ├── resize state per box: Map<LayoutBoxElement, BoxResizeState>    │
+│  ├── drag state per frame: Map<LayoutFrameElement, FrameDragState>          │
+│  ├── resize state per frame: Map<LayoutFrameElement, FrameResizeState>    │
 │  ├── _computeNewPosition() / _computeNewSize()                        │
 │  ├── ESC cancel                                                      │
-│  └── affected paragraph rerender                                    │
+│  └── affected textFrame rerender                                    │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -93,7 +93,7 @@ const manager = layoutDocEl.editManager;
 // 기본 이동 모드(move): 부모 내부에서만 이동 (경계 클램핑 적용)
 manager.layoutEditMode = true;
 
-// 부모 변경 모드(reparent): box를 다른 컨테이너로 옮기거나 부모 밖으로 빼낼 수 있음
+// 부모 변경 모드(reparent): frame를 다른 컨테이너로 옮기거나 부모 밖으로 빼낼 수 있음
 manager.layoutEditMode = { type: 'reparent' };
 
 // 비활성화
@@ -103,17 +103,17 @@ manager.layoutEditMode = false;
 console.log(manager.layoutEditType); // 'move' | 'reparent'
 ```
 
-`layoutEditMode`가 `true`(또는 `{ type: ... }`)가 되면 `EditManager`는 문서 안의 모든 `<x-layout-box>`를 순회하며, `isBoxEditable(box)` 결과에 따라 각 box의 `editableLayout` 속성을 갱신한다. `false`로 설정되면 모든 box의 `editableLayout` 속성이 `false`가 된다. **선택 컨트롤러(`LayoutSelectionController`)는 레이아웃 편집 모드와 무관하게 항상 부착되어 있으며**, 삽입 모드를 제외하면 항상 동작한다. 단, **선택 가능 여부(`isBoxSelectable`)는 `selectableRoles`/`selectableBoxIds`가 `null`일 때 `editableRoles`/`editableBoxIds`를 fallback으로 사용**하므로, 편집 필터를 설정하면 선택 필터도 같이 좁아진다. 자세한 내용은 [선택 필터](#선택-필터-setselectableroles-roles--setselectableboxids-ids--setselectablerootidid) 섹션을 참조.
+`layoutEditMode`가 `true`(또는 `{ type: ... }`)가 되면 `EditManager`는 문서 안의 모든 `<x-layout-frame>`를 순회하며, `isFrameEditable(frame)` 결과에 따라 각 frame의 `editableLayout` 속성을 갱신한다. `false`로 설정되면 모든 frame의 `editableLayout` 속성이 `false`가 된다. **선택 컨트롤러(`LayoutSelectionController`)는 레이아웃 편집 모드와 무관하게 항상 부착되어 있으며**, 삽입 모드를 제외하면 항상 동작한다. 단, **선택 가능 여부(`isFrameSelectable`)는 `selectableRoles`/`selectableFrameIds`가 `null`일 때 `editableRoles`/`editableFrameIds`를 fallback으로 사용**하므로, 편집 필터를 설정하면 선택 필터도 같이 좁아진다. 자세한 내용은 [선택 필터](#선택-필터-setselectableroles-roles--setselectableframeids-ids--setselectablerootidid) 섹션을 참조.
 
-**필터 좁힘 시 선택 자동 해제**: `layoutEditMode` setter, `setEditableRoles()`, `setEditableBoxIds()`, `addEditableBox()`, `removeEditableBox()`, `setEditableRootId()` 호출 시, 필터 변경으로 인해 더 이상 `isBoxSelectable()`을 통과하지 못하게 된 선택된 box는 자동으로 선택 해제된다. `layoutSelectionChange` 이벤트가 발생한다. 포커스된 paragraph의 부모 box는 텍스트 편집 포커스 유지를 위해 보존된다.
+**필터 좁힘 시 선택 자동 해제**: `layoutEditMode` setter, `setEditableRoles()`, `setEditableFrameIds()`, `addEditableFrame()`, `removeEditableFrame()`, `setEditableRootId()` 호출 시, 필터 변경으로 인해 더 이상 `isFrameSelectable()`을 통과하지 못하게 된 선택된 frame는 자동으로 선택 해제된다. `layoutSelectionChange` 이벤트가 발생한다. 포커스된 textFrame의 부모 frame는 텍스트 편집 포커스 유지를 위해 보존된다.
 
-**기본적으로 모든 box가 허용된다.** `layoutEditMode`만 켜고 `editableRoles`와 `editableBoxIds`를 모두 `null`로 두면 Root 제한(`setEditableRootId`)과 lock을 제외한 모든 box가 편집·선택 가능하다. 편집을 막으려면 `layoutEditMode`를 `false`로 설정하거나, `editableRoles`/`editableBoxIds`를 지정해 허용 범위를 좁혀야 한다. box의 `lock` 속성이 `true`이거나 조상 box 중 하나라도 lock이면 해당 box와 하위 요소는 항상 편집·선택 모두 불가이다.
+**기본적으로 모든 frame가 허용된다.** `layoutEditMode`만 켜고 `editableRoles`와 `editableFrameIds`를 모두 `null`로 두면 Root 제한(`setEditableRootId`)과 lock을 제외한 모든 frame가 편집·선택 가능하다. 편집을 막으려면 `layoutEditMode`를 `false`로 설정하거나, `editableRoles`/`editableFrameIds`를 지정해 허용 범위를 좁혀야 한다. frame의 `lock` 속성이 `true`이거나 조상 frame 중 하나라도 lock이면 해당 frame와 하위 요소는 항상 편집·선택 모두 불가이다.
 
 > **⚠️ 주의: `setEditableRoles`는 선택에도 영향을 준다**
 >
-> `selectableRoles`가 `null`인 상태에서 `setEditableRoles(['none'])`을 호출하면, `isBoxSelectable()`이 `editableRoles`를 fallback으로 사용하여 `role='none'`인 box만 선택 가능해진다. 즉, `role='title'`, `role='body'`, `role='group-article'` 등 명시적 역할이 부여된 box는 편집뿐 아니라 **선택도 불가능**해진다.
+> `selectableRoles`가 `null`인 상태에서 `setEditableRoles(['none'])`을 호출하면, `isFrameSelectable()`이 `editableRoles`를 fallback으로 사용하여 `role='none'`인 frame만 선택 가능해진다. 즉, `role='title'`, `role='body'`, `role='group-article'` 등 명시적 역할이 부여된 frame는 편집뿐 아니라 **선택도 불가능**해진다.
 >
-> **편집은 제한하되 선택은 모든 box에 허용하려면**, 선택 전용 필터를 명시적으로 설정해야 한다:
+> **편집은 제한하되 선택은 모든 frame에 허용하려면**, 선택 전용 필터를 명시적으로 설정해야 한다:
 >
 > ```typescript
 > manager.setEditableRoles(['none']);           // 편집: role='none'만
@@ -123,7 +123,7 @@ console.log(manager.layoutEditType); // 'move' | 'reparent'
 > manager.setSelectableRoles(['none', 'title', 'body', 'group-article', 'image', 'caption', 'header', 'ad']);
 > ```
 >
-> 또는 편집과 선택 모두 모든 box에 허용하려면 `setEditableRoles(null)`을 사용한다.
+> 또는 편집과 선택 모두 모든 frame에 허용하려면 `setEditableRoles(null)`을 사용한다.
 
 **하위 호환**: `true`는 `{ type: 'move' }`와 동일하다. 기존 `boolean` API를 그대로 사용할 수 있다.
 
@@ -131,7 +131,7 @@ console.log(manager.layoutEditType); // 'move' | 'reparent'
 
 ```typescript
 manager.setEditableRoles(['body', 'title', 'none']);
-console.log(manager.editableRoles); // ReadonlySet<BoxRole> | null
+console.log(manager.editableRoles); // ReadonlySet<FrameRole> | null
 
 // 제한 해제
 manager.setEditableRoles(null);
@@ -139,45 +139,45 @@ manager.setEditableRoles(null);
 
 | 매개변수 | 타입 | 설명 |
 |----------|------|------|
-| `roles` | `BoxRole[] \| null` | 편집을 허용할 역할 목록. `null`이면 역할 기반 제한 없음 |
+| `roles` | `FrameRole[] \| null` | 편집을 허용할 역할 목록. `null`이면 역할 기반 제한 없음 |
 
-`BoxRole`에 `'none'`이 추가되었다. `box.role`이 설정되지 않았을 때는 `'none'`을 반환한다. 역할 미지정 box도 편집하려면 `'none'`을 목록에 포함해야 한다.
+`FrameRole`에 `'none'`이 추가되었다. `frame.role`이 설정되지 않았을 때는 `'none'`을 반환한다. 역할 미지정 frame도 편집하려면 `'none'`을 목록에 포함해야 한다.
 
-> **⚠️ 선택에 미치는 부작용**: `setEditableRoles()`로 편집 역할을 제한하면, `selectableRoles`가 `null`일 때 `isBoxSelectable()`이 `editableRoles`를 fallback으로 사용하므로 **선택도 같은 역할로 제한**된다. 편집은 제한하되 선택은 모든 box에 허용하려면 `setSelectableRoles()`로 선택 전용 필터를 별도로 설정해야 한다. 자세한 내용은 [선택 필터](#선택-필터-setselectableroles-roles--setselectableboxids-ids--setselectablerootidid) 섹션을 참조.
+> **⚠️ 선택에 미치는 부작용**: `setEditableRoles()`로 편집 역할을 제한하면, `selectableRoles`가 `null`일 때 `isFrameSelectable()`이 `editableRoles`를 fallback으로 사용하므로 **선택도 같은 역할로 제한**된다. 편집은 제한하되 선택은 모든 frame에 허용하려면 `setSelectableRoles()`로 선택 전용 필터를 별도로 설정해야 한다. 자세한 내용은 [선택 필터](#선택-필터-setselectableroles-roles--setselectableframeids-ids--setselectablerootidid) 섹션을 참조.
 
-#### ID 기반 필터: `setEditableBoxIds(ids)` / `editableBoxIds` / `addEditableBox(id)` / `removeEditableBox(id)`
+#### ID 기반 필터: `setEditableFrameIds(ids)` / `editableFrameIds` / `addEditableFrame(id)` / `removeEditableFrame(id)`
 
 ```typescript
-manager.setEditableBoxIds(['box-1', 'box-2']);
-manager.addEditableBox('box-3');
-manager.removeEditableBox('box-1');
-console.log(manager.editableBoxIds); // ReadonlySet<string> | null
+manager.setEditableFrameIds(['frame-1', 'frame-2']);
+manager.addEditableFrame('frame-3');
+manager.removeEditableFrame('frame-1');
+console.log(manager.editableFrameIds); // ReadonlySet<string> | null
 
 // 제한 해제
-manager.setEditableBoxIds(null);
+manager.setEditableFrameIds(null);
 ```
 
 | 매개변수 | 타입 | 설명 |
 |----------|------|------|
-| `ids` | `string[] \| null` | 편집을 허용할 box ID 목록. `null`이면 ID 기반 제한 없음 |
-| `id` | `string` | `addEditableBox`/`removeEditableBox`로 개별 추가/제거할 box ID |
+| `ids` | `string[] \| null` | 편집을 허용할 frame ID 목록. `null`이면 ID 기반 제한 없음 |
+| `id` | `string` | `addEditableFrame`/`removeEditableFrame`로 개별 추가/제거할 frame ID |
 
-#### `isBoxEditable(box)` — 중앙 판별 함수
+#### `isFrameEditable(frame)` — 중앙 판별 함수
 
 ```typescript
-const editable = manager.isBoxEditable(box); // boolean
+const editable = manager.isFrameEditable(frame); // boolean
 ```
 
 판별 규칙은 AND 기반이다:
 
 1. `layoutEditMode`가 `true`여야 한다.
-2. box 자체 또는 조상 box 중 lock이 설정된 것이 있으면 `false`를 반환한다. lock은 box와 그 내부의 모든 하위 요소를 편집에서 제외한다.
-3. `editableRootId`가 지정된 경우, box가 해당 Root box 내부의 자손이어야 한다. Root box 자체는 편집 불가하며 컨테이너 역할만 한다.
-4. `editableRoles`가 설정되어 있으면 box의 `role`이 그 안에 포함되어야 한다.
-5. `editableBoxIds`가 설정되어 있으면 box의 `id`가 그 안에 포함되어야 한다.
-6. `editableRoles`와 `editableBoxIds`가 둘 다 `null`이면, Root 제한과 lock 제한을 제외한 모든 box가 편집 가능하다 (모두 허용 규칙).
+2. frame 자체 또는 조상 frame 중 lock이 설정된 것이 있으면 `false`를 반환한다. lock은 frame와 그 내부의 모든 하위 요소를 편집에서 제외한다.
+3. `editableRootId`가 지정된 경우, frame가 해당 Root frame 내부의 자손이어야 한다. Root frame 자체는 편집 불가하며 컨테이너 역할만 한다.
+4. `editableRoles`가 설정되어 있으면 frame의 `role`이 그 안에 포함되어야 한다.
+5. `editableFrameIds`가 설정되어 있으면 frame의 `id`가 그 안에 포함되어야 한다.
+6. `editableRoles`와 `editableFrameIds`가 둘 다 `null`이면, Root 제한과 lock 제한을 제외한 모든 frame가 편집 가능하다 (모두 허용 규칙).
 
-| `layoutEditMode` | lock/ancestor lock | Root 범위 | `editableRoles` | `editableBoxIds` | box.role | box.id | 결과 |
+| `layoutEditMode` | lock/ancestor lock | Root 범위 | `editableRoles` | `editableFrameIds` | frame.role | frame.id | 결과 |
 |------------------|------------------|-----------|-----------------|------------------|----------|--------|------|
 | false | (any) | (any) | (any) | (any) | (any) | (any) | `false` |
 | true | locked | (any) | (any) | (any) | (any) | (any) | `false` |
@@ -191,14 +191,14 @@ const editable = manager.isBoxEditable(box); // boolean
 
 #### 선택 (항상 활성)
 
-레이아웃 선택은 기본적으로 항상 활성이다. `LayoutSelectionController`는 처음부터 부착되어 있으며, 삽입 모드를 제외하면 항상 동작한다. 선택 컨트롤러의 부착 여부는 `layoutEditMode`와 독립적이지만, **개별 box의 선택 가능 여부(`isBoxSelectable`)는 편집 필터의 영향을 받는다** — `selectableRoles`/`selectableBoxIds`가 `null`이면 `editableRoles`/`editableBoxIds`를 fallback으로 사용하므로, 편집 필터를 좁히면 선택도 같이 좁아진다.
+레이아웃 선택은 기본적으로 항상 활성이다. `LayoutSelectionController`는 처음부터 부착되어 있으며, 삽입 모드를 제외하면 항상 동작한다. 선택 컨트롤러의 부착 여부는 `layoutEditMode`와 독립적이지만, **개별 frame의 선택 가능 여부(`isFrameSelectable`)는 편집 필터의 영향을 받는다** — `selectableRoles`/`selectableFrameIds`가 `null`이면 `editableRoles`/`editableFrameIds`를 fallback으로 사용하므로, 편집 필터를 좁히면 선택도 같이 좁아진다.
 
 ```typescript
 const manager = layoutDocEl.editManager;
 
 // 항상 클릭 선택 가능 (삽입 모드 제외)
-// 단, isBoxSelectable 통과 필요 — selectableRoles가 null이면 editableRoles를 fallback 사용
-manager.selectLayout(box);
+// 단, isFrameSelectable 통과 필요 — selectableRoles가 null이면 editableRoles를 fallback 사용
+manager.selectLayout(frame);
 
 // 레이아웃 편집 모드도 켜면 선택 + 이동/리사이즈 모두 가능
 manager.layoutEditMode = true;
@@ -208,13 +208,13 @@ manager.layoutEditMode = true;
 |---|---|---|
 | 삽입 모드 | ✗ | ✗ |
 | 기본 상태 (필터 `null`) | ✓ | ✗ |
-| 기본 상태 (`editableRoles` 설정) | `isBoxSelectable` 통과 시만 | ✗ |
+| 기본 상태 (`editableRoles` 설정) | `isFrameSelectable` 통과 시만 | ✗ |
 | `layoutEditMode = true` (필터 `null`) | ✓ | ✓ |
-| `layoutEditMode = true` (`editableRoles` 설정) | `isBoxSelectable` 통과 시만 | `isBoxEditable` 통과 시만 |
+| `layoutEditMode = true` (`editableRoles` 설정) | `isFrameSelectable` 통과 시만 | `isFrameEditable` 통과 시만 |
 
-`LayoutSelectionController`가 항상 부착되어 있으므로 선택을 위해 별도의 모드를 켤 필요가 없다. 편집 모드가 꺼진 상태에서는 드래그/리사이즈는 시작되지 않고 클릭 선택만 처리된다. 문서의 빈 영역(box가 아닌 곳)을 클릭하면 포커스된 box를 제외한 선택이 해제된다.
+`LayoutSelectionController`가 항상 부착되어 있으므로 선택을 위해 별도의 모드를 켤 필요가 없다. 편집 모드가 꺼진 상태에서는 드래그/리사이즈는 시작되지 않고 클릭 선택만 처리된다. 문서의 빈 영역(frame가 아닌 곳)을 클릭하면 포커스된 frame를 제외한 선택이 해제된다.
 
-**필터 좁힘 시 기존 선택 자동 해제**: 일반 모드에서 `editableRoles=null`로 모든 box가 선택 가능했던 상태에서 `setEditableRoles(['none'])`을 호출하거나 `layoutEditMode = true`로 전환하면, 새 필터에서 선택 불가능해진 box는 자동으로 선택 해제된다. 포커스된 paragraph의 부모 box는 보존된다. `layoutSelectionChange` 이벤트가 발생한다.
+**필터 좁힘 시 기존 선택 자동 해제**: 일반 모드에서 `editableRoles=null`로 모든 frame가 선택 가능했던 상태에서 `setEditableRoles(['none'])`을 호출하거나 `layoutEditMode = true`로 전환하면, 새 필터에서 선택 불가능해진 frame는 자동으로 선택 해제된다. 포커스된 textFrame의 부모 frame는 보존된다. `layoutSelectionChange` 이벤트가 발생한다.
 
 #### 모드 스위칭
 
@@ -231,50 +231,50 @@ manager.layoutEditMode = true;
 
 전환은 setter 호출을 통해 이루어지므로, 각 모드의 정리 로직(속성 해제, 커서 초기화, 컨트롤러 분리 등)이 자동으로 실행된다. 가드 `if (this._field === value) return`에 의해 무한 루프는 발생하지 않는다.
 
-#### 선택 필터: `setSelectableRoles(roles)` / `setSelectableBoxIds(ids)` / `setSelectableRootId(id)`
+#### 선택 필터: `setSelectableRoles(roles)` / `setSelectableFrameIds(ids)` / `setSelectableRootId(id)`
 
-선택 전용 필터는 편집 필터와 독립적으로 동작한다. **선택 전용 필터가 `null`이면 편집 필터를 fallback으로 사용**한다. 즉, `setEditableRoles(['none'])`만 호출하고 `setSelectableRoles`를 호출하지 않으면, 선택도 `editableRoles` 기준으로 필터링되어 `role='none'`인 box만 선택 가능해진다. 편집은 제한하되 선택은 모든 box에 허용하려면, `setSelectableRoles()`에 모든 허용 역할을 명시적으로 나열하거나, `setEditableRoles(null)`을 사용해 편집 필터 자체를 해제해야 한다.
+선택 전용 필터는 편집 필터와 독립적으로 동작한다. **선택 전용 필터가 `null`이면 편집 필터를 fallback으로 사용**한다. 즉, `setEditableRoles(['none'])`만 호출하고 `setSelectableRoles`를 호출하지 않으면, 선택도 `editableRoles` 기준으로 필터링되어 `role='none'`인 frame만 선택 가능해진다. 편집은 제한하되 선택은 모든 frame에 허용하려면, `setSelectableRoles()`에 모든 허용 역할을 명시적으로 나열하거나, `setEditableRoles(null)`을 사용해 편집 필터 자체를 해제해야 한다.
 
 ```typescript
 // 선택 전용 role 필터 설정
 manager.setSelectableRoles(['body', 'title']);
 
 
-// 선택 전용 box id 필터 설정
-manager.setSelectableBoxIds(['box-1', 'box-2']);
+// 선택 전용 frame id 필터 설정
+manager.setSelectableFrameIds(['frame-1', 'frame-2']);
 
 // 선택 전용 root 설정
-manager.setSelectableRootId('root-box');
+manager.setSelectableRootId('root-frame');
 
 // 제한 해제 (편집 필터를 따름)
 manager.setSelectableRoles(null);
-manager.setSelectableBoxIds(null);
+manager.setSelectableFrameIds(null);
 manager.setSelectableRootId(null);
 ```
 
 | 매개변수 | 타입 | 설명 |
 |----------|------|------|
-| `roles` | `BoxRole[] \| null` | 선택 허용할 역할 목록. `null`이면 편집 필터(`editableRoles`)를 따름 |
-| `ids` | `string[] \| null` | 선택 허용할 box ID 목록. `null`이면 편집 필터(`editableBoxIds`)를 따름 |
-| `id` | `string \| null` | 선택 루트 box ID. `null`이면 편집 루트(`editableRootId`)를 따름 |
+| `roles` | `FrameRole[] \| null` | 선택 허용할 역할 목록. `null`이면 편집 필터(`editableRoles`)를 따름 |
+| `ids` | `string[] \| null` | 선택 허용할 frame ID 목록. `null`이면 편집 필터(`editableFrameIds`)를 따름 |
+| `id` | `string \| null` | 선택 루트 frame ID. `null`이면 편집 루트(`editableRootId`)를 따름 |
 
-#### `isBoxSelectable(box)` — 선택 가능 판별 함수
+#### `isFrameSelectable(frame)` — 선택 가능 판별 함수
 
 ```typescript
-const selectable = manager.isBoxSelectable(box); // boolean
+const selectable = manager.isFrameSelectable(frame); // boolean
 ```
 
-`isBoxEditable()`과 달리 `layoutEditMode` 여부와 무관하게 동작한다.
+`isFrameEditable()`과 달리 `layoutEditMode` 여부와 무관하게 동작한다.
 
 판별 규칙:
 
-1. box 자체 또는 조상 box 중 lock이 설정된 것이 있으면 `false`를 반환한다.
-2. 선택 전용 루트(`selectableRootId`)가 지정된 경우, box가 해당 루트 내부의 자손이어야 한다. `null`이면 편집 루트(`editableRootId`)를 따른다.
-3. 선택 전용 role 필터(`selectableRoles`)가 설정되어 있으면 box의 `role`이 그 안에 포함되어야 한다. **`null`이면 편집 필터(`editableRoles`)를 따른다 — 이때 `editableRoles`도 `null`이어야 모든 역할이 허용된다.** `editableRoles`가 `['none']`이면 `selectableRoles`가 `null`이어도 `role='none'`인 box만 선택 가능하다.
-4. 선택 전용 ID 필터(`selectableBoxIds`)가 설정되어 있으면 box의 `id`가 그 안에 포함되어야 한다. **`null`이면 편집 필터(`editableBoxIds`)를 따른다** — `editableBoxIds`도 `null`이어야 모든 ID가 허용된다.
-5. 모든 필터가 `null`이면 lock/루트 제한을 제외한 모든 box가 선택 가능하다. **`selectableRoles`와 `editableRoles`가 모두 `null`이어야 이 조건이 충족된다.**
+1. frame 자체 또는 조상 frame 중 lock이 설정된 것이 있으면 `false`를 반환한다.
+2. 선택 전용 루트(`selectableRootId`)가 지정된 경우, frame가 해당 루트 내부의 자손이어야 한다. `null`이면 편집 루트(`editableRootId`)를 따른다.
+3. 선택 전용 role 필터(`selectableRoles`)가 설정되어 있으면 frame의 `role`이 그 안에 포함되어야 한다. **`null`이면 편집 필터(`editableRoles`)를 따른다 — 이때 `editableRoles`도 `null`이어야 모든 역할이 허용된다.** `editableRoles`가 `['none']`이면 `selectableRoles`가 `null`이어도 `role='none'`인 frame만 선택 가능하다.
+4. 선택 전용 ID 필터(`selectableFrameIds`)가 설정되어 있으면 frame의 `id`가 그 안에 포함되어야 한다. **`null`이면 편집 필터(`editableFrameIds`)를 따른다** — `editableFrameIds`도 `null`이어야 모든 ID가 허용된다.
+5. 모든 필터가 `null`이면 lock/루트 제한을 제외한 모든 frame가 선택 가능하다. **`selectableRoles`와 `editableRoles`가 모두 `null`이어야 이 조건이 충족된다.**
 
-| lock/ancestor lock | Root 범위 | `selectableRoles` | `selectableBoxIds` | box.role | box.id | 결과 |
+| lock/ancestor lock | Root 범위 | `selectableRoles` | `selectableFrameIds` | frame.role | frame.id | 결과 |
 |--------------------|-----------|-------------------|--------------------|----------|--------|------|
 | locked | (any) | (any) | (any) | (any) | (any) | `false` |
 | unlocked | outside Root | (any) | (any) | (any) | (any) | `false` |
@@ -286,73 +286,73 @@ const selectable = manager.isBoxSelectable(box); // boolean
 | unlocked | inside Root | `['body']` | `['b1']` | `'body'` | `'b1'` | `true` |
 | unlocked | inside Root | `['body']` | `['b1']` | `'body'` | `'b2'` | `false` |
 
-> **참고**: `selectableRoles`/`selectableBoxIds`가 `null`이면 각각 `editableRoles`/`editableBoxIds`를 대신 사용한다(Row 2~3 참조). `selectableRootId`가 `null`이면 `editableRootId`를 대신 사용한다. **즉, `editableRoles`를 설정하는 것만으로 선택 범위도 같이 좁혀지는 부작용이 있다.** 편집과 선택을 독립적으로 제어하려면 `setSelectableRoles()` / `setSelectableBoxIds()`로 선택 전용 필터를 명시적으로 설정해야 한다.
+> **참고**: `selectableRoles`/`selectableFrameIds`가 `null`이면 각각 `editableRoles`/`editableFrameIds`를 대신 사용한다(Row 2~3 참조). `selectableRootId`가 `null`이면 `editableRootId`를 대신 사용한다. **즉, `editableRoles`를 설정하는 것만으로 선택 범위도 같이 좁혀지는 부작용이 있다.** 편집과 선택을 독립적으로 제어하려면 `setSelectableRoles()` / `setSelectableFrameIds()`로 선택 전용 필터를 명시적으로 설정해야 한다.
 
 #### `editableLayout` 속성 (하위 호환)
 
-**지원 요소**: `<x-layout-box>` (document는 레이아웃 편집 대상이 아님)
+**지원 요소**: `<x-layout-frame>` (document는 레이아웃 편집 대상이 아님)
 
 ```typescript
 // 활성화 (DOM 속성 + 커서 + 호버/선택 가능)
-document.querySelector('x-layout-box').editableLayout = true;
+document.querySelector('x-layout-frame').editableLayout = true;
 
 // 비활성화
 element.editableLayout = false;
 ```
 
-| 동작 | `<x-layout-box>` |
+| 동작 | `<x-layout-frame>` |
 |------|-------------------|
 | `true` 설정 | `cursor: grab`, `editable-layout` DOM 속성 추가, 호버/선택 시각적 피드백 활성화 |
 | `false` 설정 | `hovered`·`editable-layout` 제거, `cursor` 초기화. **`selected`는 제거되지 않는다** — 선택은 항상 활성 상태로 별도 토글이 없으므로 `editableLayout` 속성 변경과 무관하게 관리된다. `_unregisterLayout()`은 더 이상 호출되지 않는다 |
 
-> **설계**: `editableLayout` 속성은 더 이상 이벤트 리스너를 직접 등록하지 않는다. `connectedCallback`은 `mouseenter`와 `mouseleave`만 등록하고, `click`/`mousedown`/리사이즈 핸들 이벤트는 `LayoutEditController`가 문서 수준에서 처리한다. 개별 box에 `editableLayout = true`를 설정하면 `EditManager.isBoxEditable()`은 아니지만 `LayoutEditController`가 이전 버전과의 호환을 위해 여전히 편집 가능한 것으로 간주한다.
+> **설계**: `editableLayout` 속성은 더 이상 이벤트 리스너를 직접 등록하지 않는다. `connectedCallback`은 `mouseenter`와 `mouseleave`만 등록하고, `click`/`mousedown`/리사이즈 핸들 이벤트는 `LayoutEditController`가 문서 수준에서 처리한다. 개별 frame에 `editableLayout = true`를 설정하면 `EditManager.isFrameEditable()`은 아니지만 `LayoutEditController`가 이전 버전과의 호환을 위해 여전히 편집 가능한 것으로 간주한다.
 
-> **참고**: `<x-layout-page>`는 레이아웃 편집 대상이 아니므로 `editableLayout` 속성이 없다. 드래그와 선택은 `<x-layout-box>`에서만 동작한다.
+> **참고**: `<x-layout-page>`는 레이아웃 편집 대상이 아니므로 `editableLayout` 속성이 없다. 드래그와 선택은 `<x-layout-frame>`에서만 동작한다.
 
 #### 선택 동작
 
 | 입력 | 동작 |
 |------|------|
-| **단순 클릭** (선택되지 않은 box) | 그것만 단일 선택. 기존 선택 모두 해제. `mousedown` 시점에 `_startDrag`에서 이미 `selectLayout(box)`을 호출하여 단일 선택으로 전환. `mouseup` 단순 클릭 분기에서는 `wasSelectedOnMouseDown`이 false이므로 추가 작업 없음 (이벤트 중복 방지) |
-| **단순 클릭** (이미 선택된 단일 box) | 변화 없음 (이미 단일 선택). `mousedown`에서는 selectLayout을 호출하지 않음. `mouseup` 단순 클릭 분기에서 `isInMultiSelection`이 false이고 Ctrl이 없으므로 selectLayout 호출 생략 |
-| **단순 클릭** (다중 선택 그룹의 일부 box) | 그것만 단일 선택으로 축소. 나머지 다중 선택 해제. `mousedown`에서는 selectLayout을 호출하지 않으며 (다중 선택 그룹 유지), `mouseup` 단순 클릭 분기에서 `wasSelectedOnMouseDown === true` && `isInMultiSelection === true`이므로 `selectLayout(box)`를 호출하여 축소 |
-| **Ctrl+클릭** (선택되지 않은 box) | 그것이 다중 선택에 추가. `mousedown` 시점에 `_startDrag`에서 `_setMultiSelect(true)` → `selectLayout(box)`을 호출하여 추가. `mouseup`에서는 추가 작업 없음. (`wasSelectedOnMouseDown === false`) |
-| **Ctrl+클릭** (이미 선택된 단일 box) | 그것만 선택 해제 (토글). `mousedown`에서는 selectLayout 호출 안 함. `mouseup` 단순 클릭 분기에서 `isCtrlClick === true`이므로 multi-select 모드로 `selectLayout(box)` 호출하여 토글 |
-| **Ctrl+클릭** (이미 선택된 box, 다중 선택 그룹의 일부) | 그것만 선택 해제 (토글). `mousedown`에서는 selectLayout 호출 안 함. `mouseup` 단순 클릭 분기에서 `isCtrlClick === true`이므로 multi-select 모드로 `selectLayout(box)` 호출하여 그것만 제거 |
-| **mousedown** (선택되지 않은 box) | `_startDrag`에서 즉시 `selectLayout(box)`을 호출. Ctrl/Meta가 눌려있으면 multi-select 모드 (다중 선택에 추가), 아니면 single-select 모드 (단일 선택으로 전환 + 기존 선택 해제). 이후 `_startLayoutDrag`가 `getTopLevelDragTargets`로 필터링할 때 이 box만 drag 대상이 됨 |
-| **mousedown** (이미 선택된 box) | selectLayout을 호출하지 않음. 다중 선택 그룹의 일부일 수 있으므로 선택 유지. "다중 선택 그룹의 자식 box를 끌어도 조상만 이동" 규칙 보존 |
-| **mousedown + drag** (미선택 box) | mousedown에서 그 box만 단일 선택(또는 다중 추가)으로 전환됨. drag 시 그 box만 이동. 기존 선택은 모두 해제됨(Ctrl 없이) 또는 유지됨(Ctrl+드래그). layoutSelectionChange 1회, layoutMove 1회 발생 |
-| **mousedown + drag** (이미 선택된 box) | mousedown에서 선택 변경 없음. drag 시 `getTopLevelDragTargets()`로 필터된 최상위 box만 이동. layoutMove 1회 발생, layoutSelectionChange 발생 안 함 |
-| **빈 영역 클릭** (문서 내부, box가 아닌 영역) | 모든 선택 해제 (`clearLayoutSelection(false)`), 포커스 박스도 해제, 텍스트 포커스도 blur |
+| **단순 클릭** (선택되지 않은 frame) | 그것만 단일 선택. 기존 선택 모두 해제. `mousedown` 시점에 `_startDrag`에서 이미 `selectLayout(frame)`을 호출하여 단일 선택으로 전환. `mouseup` 단순 클릭 분기에서는 `wasSelectedOnMouseDown`이 false이므로 추가 작업 없음 (이벤트 중복 방지) |
+| **단순 클릭** (이미 선택된 단일 frame) | 변화 없음 (이미 단일 선택). `mousedown`에서는 selectLayout을 호출하지 않음. `mouseup` 단순 클릭 분기에서 `isInMultiSelection`이 false이고 Ctrl이 없으므로 selectLayout 호출 생략 |
+| **단순 클릭** (다중 선택 그룹의 일부 frame) | 그것만 단일 선택으로 축소. 나머지 다중 선택 해제. `mousedown`에서는 selectLayout을 호출하지 않으며 (다중 선택 그룹 유지), `mouseup` 단순 클릭 분기에서 `wasSelectedOnMouseDown === true` && `isInMultiSelection === true`이므로 `selectLayout(frame)`를 호출하여 축소 |
+| **Ctrl+클릭** (선택되지 않은 frame) | 그것이 다중 선택에 추가. `mousedown` 시점에 `_startDrag`에서 `_setMultiSelect(true)` → `selectLayout(frame)`을 호출하여 추가. `mouseup`에서는 추가 작업 없음. (`wasSelectedOnMouseDown === false`) |
+| **Ctrl+클릭** (이미 선택된 단일 frame) | 그것만 선택 해제 (토글). `mousedown`에서는 selectLayout 호출 안 함. `mouseup` 단순 클릭 분기에서 `isCtrlClick === true`이므로 multi-select 모드로 `selectLayout(frame)` 호출하여 토글 |
+| **Ctrl+클릭** (이미 선택된 frame, 다중 선택 그룹의 일부) | 그것만 선택 해제 (토글). `mousedown`에서는 selectLayout 호출 안 함. `mouseup` 단순 클릭 분기에서 `isCtrlClick === true`이므로 multi-select 모드로 `selectLayout(frame)` 호출하여 그것만 제거 |
+| **mousedown** (선택되지 않은 frame) | `_startDrag`에서 즉시 `selectLayout(frame)`을 호출. Ctrl/Meta가 눌려있으면 multi-select 모드 (다중 선택에 추가), 아니면 single-select 모드 (단일 선택으로 전환 + 기존 선택 해제). 이후 `_startLayoutDrag`가 `getTopLevelDragTargets`로 필터링할 때 이 frame만 drag 대상이 됨 |
+| **mousedown** (이미 선택된 frame) | selectLayout을 호출하지 않음. 다중 선택 그룹의 일부일 수 있으므로 선택 유지. "다중 선택 그룹의 자식 frame를 끌어도 조상만 이동" 규칙 보존 |
+| **mousedown + drag** (미선택 frame) | mousedown에서 그 frame만 단일 선택(또는 다중 추가)으로 전환됨. drag 시 그 frame만 이동. 기존 선택은 모두 해제됨(Ctrl 없이) 또는 유지됨(Ctrl+드래그). layoutSelectionChange 1회, layoutMove 1회 발생 |
+| **mousedown + drag** (이미 선택된 frame) | mousedown에서 선택 변경 없음. drag 시 `getTopLevelDragTargets()`로 필터된 최상위 frame만 이동. layoutMove 1회 발생, layoutSelectionChange 발생 안 함 |
+| **빈 영역 클릭** (문서 내부, frame가 아닌 영역) | 모든 선택 해제 (`clearLayoutSelection(false)`), 포커스 프레임도 해제, 텍스트 포커스도 blur |
 | **문서 외부 클릭** (툴바 등) | 선택 유지, 포커스 유지 |
-| **클릭** (이벤트 전파) | `stopPropagation()`으로 부모 요소의 클릭 이벤트 차단. 중첩된 box를 클릭해도 상위 box가 함께 선택되지 않음 |
-| **하위 요소 클릭** | 이벤트가 하위 레이아웃 요소(box)에서 발생한 경우, 상위 요소의 `LayoutEditController._onClick`/`LayoutEditController._onMouseDown`은 `_isEventFromDescendantLayout()` 검사로 해당 이벤트를 무시한다. 이를 통해 상위 요소가 선택된 상태에서도 하위 요소를 클릭하여 선택할 수 있다 |
+| **클릭** (이벤트 전파) | `stopPropagation()`으로 부모 요소의 클릭 이벤트 차단. 중첩된 frame를 클릭해도 상위 frame가 함께 선택되지 않음 |
+| **하위 요소 클릭** | 이벤트가 하위 레이아웃 요소(frame)에서 발생한 경우, 상위 요소의 `LayoutEditController._onClick`/`LayoutEditController._onMouseDown`은 `_isEventFromDescendantLayout()` 검사로 해당 이벤트를 무시한다. 이를 통해 상위 요소가 선택된 상태에서도 하위 요소를 클릭하여 선택할 수 있다 |
 
 #### Tab / Shift+Tab으로 selection 이동
 
-`Tab` 키와 `Shift+Tab` 키로 선택 가능한 box 사이를 키보드로 순환 이동할 수 있다. 이 동작은 일반 모드와 레이아웃 편집 모드 모두에서 동작하며, `<x-layout-page>`의 `_onWindowKeyDown`이 `window` capture phase에서 `Tab` 이벤트를 가로채 `EditManager.navigateByTab(shiftKey)`를 호출한다. 이벤트가 처리되면 `preventDefault()`와 `stopPropagation()`이 적용되어 브라우저 기본 Tab 포커스 이동이나 문서 내 다른 핸들러(`_onTableKeyDown` 포함)로 전파되지 않는다.
+`Tab` 키와 `Shift+Tab` 키로 선택 가능한 frame 사이를 키보드로 순환 이동할 수 있다. 이 동작은 일반 모드와 레이아웃 편집 모드 모두에서 동작하며, `<x-layout-page>`의 `_onWindowKeyDown`이 `window` capture phase에서 `Tab` 이벤트를 가로채 `EditManager.navigateByTab(shiftKey)`를 호출한다. 이벤트가 처리되면 `preventDefault()`와 `stopPropagation()`이 적용되어 브라우저 기본 Tab 포커스 이동이나 문서 내 다른 핸들러(`_onTableKeyDown` 포함)로 전파되지 않는다.
 
 | 입력 | 동작 |
 |------|------|
-| **Tab** | 다음 선택 가능한 box로 단일 선택 이동. 마지막 box이면 첫 box로 순환 |
-| **Shift+Tab** | 이전 선택 가능한 box로 단일 선택 이동. 첫 box이면 마지막 box로 순환 |
-| **선택 없을 때 Tab** | 첫 번째 선택 가능한 box를 단일 선택 |
-| **선택 없을 때 Shift+Tab** | 마지막 선택 가능한 box를 단일 선택 |
+| **Tab** | 다음 선택 가능한 frame로 단일 선택 이동. 마지막 frame이면 첫 frame로 순환 |
+| **Shift+Tab** | 이전 선택 가능한 frame로 단일 선택 이동. 첫 frame이면 마지막 frame로 순환 |
+| **선택 없을 때 Tab** | 첫 번째 선택 가능한 frame를 단일 선택 |
+| **선택 없을 때 Shift+Tab** | 마지막 선택 가능한 frame를 단일 선택 |
 | **Tab** (insertMode) | 동작 안 함. 삽입 모드에서는 Tab 키가 레이아웃 선택 이동을 수행하지 않는다 |
 
 **이동 순서**:
 
-1. 선택 가능한 box를 문서 전체에서 평탄화한 목록을 만든다.
-2. 동일 깊이의 형제 box는 `zIndex` 오름차순으로 정렬한다. `zIndex`가 같으면 DOM의 children 순서를 따른다.
-3. 중첩된 box는 부모보다 먼저 수집되지 않는다. 형제 목록을 전부 순회한 뒤 자식 box로 재귀 들어가므로, 결과적으로 **pre-order DFS** 순서가 된다.
-4. 표(`<x-layout-table>`) 내부의 box는 셀 배치(grid row → grid col) 순서대로 수집되며, 각 셀 안의 box는 셀 내부에서 다시 pre-order DFS로 수집된다. **빈 셀**(자식 box가 없는 TD)은 TD 자체가 후보에 포함되어, 내용 있는 셀의 box와 동일하게 Tab 순환에서 이동·선택된다. 빈 셀로 이동하면 `selectLayout(td)`로 TD 자체가 선택된다 (셀 클릭과 동일한 선택 시맨틱).
-5. lock된 box나 조상이 lock된 box, 그리고 선택 필터(`selectableRoles`/`selectableBoxIds`/`selectableRootId`)를 통과하지 못하는 box는 목록에서 제외된다. 빈 셀 TD도 동일한 lock/필터 검사를 통과해야 후보가 된다.
+1. 선택 가능한 frame를 문서 전체에서 평탄화한 목록을 만든다.
+2. 동일 깊이의 형제 frame는 `zIndex` 오름차순으로 정렬한다. `zIndex`가 같으면 DOM의 children 순서를 따른다.
+3. 중첩된 frame는 부모보다 먼저 수집되지 않는다. 형제 목록을 전부 순회한 뒤 자식 frame로 재귀 들어가므로, 결과적으로 **pre-order DFS** 순서가 된다.
+4. 표(`<x-layout-table>`) 내부의 frame는 셀 배치(grid row → grid col) 순서대로 수집되며, 각 셀 안의 frame는 셀 내부에서 다시 pre-order DFS로 수집된다. **빈 셀**(자식 frame가 없는 TD)은 TD 자체가 후보에 포함되어, 내용 있는 셀의 frame와 동일하게 Tab 순환에서 이동·선택된다. 빈 셀로 이동하면 `selectLayout(td)`로 TD 자체가 선택된다 (셀 클릭과 동일한 선택 시맨틱).
+5. lock된 frame나 조상이 lock된 frame, 그리고 선택 필터(`selectableRoles`/`selectableFrameIds`/`selectableRootId`)를 통과하지 못하는 frame는 목록에서 제외된다. 빈 셀 TD도 동일한 lock/필터 검사를 통과해야 후보가 된다.
 
 **선택 방식**:
 
 - Tab 이동은 항상 **단일 선택**이다. `_setMultiSelect(true)`를 호출하지 않으므로 기존 다중 선택이 있어도 단일 선택으로 전환된다.
-- 이동 대상 box는 `EditManager.selectLayout(box)`를 통해 선택되며, `layoutSelectionChange` 이벤트가 발생한다.
-- 텍스트 편집 모드에서는 Tab/Shift+Tab이 단락(paragraph) 간 포커스를 이동시킨다. 자세한 내용은 **`EDITING_TEXT.md`**를 참조한다.
+- 이동 대상 frame는 `EditManager.selectLayout(frame)`를 통해 선택되며, `layoutSelectionChange` 이벤트가 발생한다.
+- 텍스트 편집 모드에서는 Tab/Shift+Tab이 단락(textFrame) 간 포커스를 이동시킨다. 자세한 내용은 **`EDITING_TEXT.md`**를 참조한다.
 
 **공개 API**:
 
@@ -372,26 +372,26 @@ manager.navigateByTab(true);     // Shift+Tab: 이전 요소
 
 | 입력 | 동작 |
 |------|------|
-| **선택된 box에서 mousedown + drag** | 박스를 마우스 이동 방향으로 이동. 이동 임계값 3px 초과 시 드래그로 인식 |
+| **선택된 frame에서 mousedown + drag** | 프레임를 마우스 이동 방향으로 이동. 이동 임계값 3px 초과 시 드래그로 인식 |
 | **ESC (드래그 중)** | 드래그 취소, 시작 전 위치로 복원, 모든 드래그 리스너 해제 |
 | **mouseup (드래그 완료)** | 최종 스냅 위치로 확정, 드래그 리스너 해제 |
 
-#### 자석(Snap) 기능 — absolute box 이동/리사이즈
+#### 자석(Snap) 기능 — absolute frame 이동/리사이즈
 
-`position: 'absolute'` 박스를 드래그 이동하거나 리사이즈할 때, 부모 그리드의 컬럼/라인 경계에 가까이 다가가면 자석(Snap) 기능이 해당 경계로 박스를 흡착시킨다. Figma/Illustrator의 스냅과 동일한 동작 방식이다.
+`position: 'absolute'` 프레임를 드래그 이동하거나 리사이즈할 때, 부모 그리드의 컬럼/라인 경계에 가까이 다가가면 자석(Snap) 기능이 해당 경계로 프레임를 흡착시킨다. Figma/Illustrator의 스냅과 동일한 동작 방식이다.
 
 **임계값 상수**: `SNAP_THRESHOLD_PX` (기본값 `10`, 단위: 화면 픽셀). `EditManager.screenPxToMm()`로 mm로 환산하여 비교한다. 값을 조정하려면 `src/edit/layout-edit-controller.ts` 상단의 상수만 변경하면 된다.
 
 **스냅 대상**: 부모 `GridCalculatorEngine`의 컬럼 경계(`columnCoords[i].x1` 시작선, `x2` 끝선)와 라인 경계(`baseY + lineHeight * i`). 부모 콘텐츠 영역 하단(`contentHeight` = `height - paddingTop - paddingBottom`)도 스냅 대상에 포함된다.
 
-**부모 하단 경계 스냅**: 부모 박스의 콘텐츠 영역 하단(`contentHeight`)이 `lineHeight`의 정수배가 아닌 경우(라인 중간에 걸쳐있는 경우), absolute box의 하단 엣지가 부모 실제 하단까지 내려갈 수 있도록 `contentHeight` 자체도 Y축 스냅 후보에 포함된다. 이는 이동 스냅(`_snapAbsolutePosition`)과 리사이즈의 `bottom` 핸들 스냅(`_snapAbsoluteResize`) 모두에 적용된다. absolute box의 클램핑 한계도 `contentHeight`를 기준으로 적용되어, 박스가 부모의 실제 하단까지 자유롭게 이동/확장될 수 있다. 단, `contentHeight`가 마지막 라인 경계와 정확히 일치하는 경우(정수배인 경우)에는 중복을 방지하기 위해 추가 후보에서 제외된다.
+**부모 하단 경계 스냅**: 부모 프레임의 콘텐츠 영역 하단(`contentHeight`)이 `lineHeight`의 정수배가 아닌 경우(라인 중간에 걸쳐있는 경우), absolute frame의 하단 엣지가 부모 실제 하단까지 내려갈 수 있도록 `contentHeight` 자체도 Y축 스냅 후보에 포함된다. 이는 이동 스냅(`_snapAbsolutePosition`)과 리사이즈의 `bottom` 핸들 스냅(`_snapAbsoluteResize`) 모두에 적용된다. absolute frame의 클램핑 한계도 `contentHeight`를 기준으로 적용되어, 프레임가 부모의 실제 하단까지 자유롭게 이동/확장될 수 있다. 단, `contentHeight`가 마지막 라인 경계와 정확히 일치하는 경우(정수배인 경우)에는 중복을 방지하기 위해 추가 후보에서 제외된다.
 
 **이동 시 스냅** (`_snapAbsolutePosition`):
 
-- 박스의 **좌·우·상·하 4개 엣지** 각각이 임계값 이내로 가까운 컬럼/라인 경계를 찾아, 가장 가까운 한 엣지를 기준으로 `left`/`top`을 조정한다.
-- 박스 크기(`width`/`height`)는 유지된다. 좌·우 엣지가 동시에 임계값 이내여도 한쪽만 흡착하여 width가 변하지 않는다.
+- 프레임의 **좌·우·상·하 4개 엣지** 각각이 임계값 이내로 가까운 컬럼/라인 경계를 찾아, 가장 가까운 한 엣지를 기준으로 `left`/`top`을 조정한다.
+- 프레임 크기(`width`/`height`)는 유지된다. 좌·우 엣지가 동시에 임계값 이내여도 한쪽만 흡착하여 width가 변하지 않는다.
 - 스냅 후에도 부모 경계를 벗어나지 않도록 재클램핑된다.
-- 문서 직계 자식 absolute 박스도 부모 그리드 모델(`parentModel`)이 있으면 스냅이 적용된다.
+- 문서 직계 자식 absolute 프레임도 부모 그리드 모델(`parentModel`)이 있으면 스냅이 적용된다.
 
 **리사이즈 시 스냅** (`_snapAbsoluteResize`):
 
@@ -405,13 +405,13 @@ manager.navigateByTab(true);     // Shift+Tab: 이전 요소
 **Shift 키로 비활성화**:
 
 - 드래그/리사이즈 중 **Shift 키를 누른 상태**에서는 자석 기능이 비활성화되어 자유 이동/리사이즈가 가능하다.
-- `BoxDragState.shiftKey`/`BoxResizeState.shiftKey`에 최신 mousemove의 `event.shiftKey` 값을 저장하고, rAF 콜백에서 `_computeNewPosition`/`_computeNewSize`가 이 값을 읽어 스냅 적용 여부를 결정한다.
+- `FrameDragState.shiftKey`/`FrameResizeState.shiftKey`에 최신 mousemove의 `event.shiftKey` 값을 저장하고, rAF 콜백에서 `_computeNewPosition`/`_computeNewSize`가 이 값을 읽어 스냅 적용 여부를 결정한다.
 
 **적용 범위**:
 
 - `layoutEditMode = true` (move 모드)에서만 동작한다.
 - `layoutEditMode = { type: 'reparent' }` (reparent 모드)에서는 transform 기반 이동이므로 스냅이 적용되지 않는다.
-- `position: 'static'` 박스는 이미 컬럼/라인 단위 스냅이 내장되어 있으므로 별도의 자석 기능이 적용되지 않는다.
+- `position: 'static'` 프레임는 이미 컬럼/라인 단위 스냅이 내장되어 있으므로 별도의 자석 기능이 적용되지 않는다.
 - 부모가 `GridCalculatorEngine`(그리드 모델)를 가지지 않는 경우 스냅이 적용되지 않고 원래 위치가 그대로 반환된다.
 
 #### 시각적 피드백
@@ -424,14 +424,14 @@ manager.navigateByTab(true);     // Shift+Tab: 이전 요소
   outline-offset: -1px;
 }
 
-/* contentType이 null인 box (자식이 없거나 다중 자식/중첩 박스)는 3px 두께 */
+/* contentType이 null인 frame (자식이 없거나 다중 자식/중첩 프레임)는 3px 두께 */
 :host([content-type-null][selected]) {
   outline: red solid 3px;
   outline-offset: -2px;
 }
 ```
 
-**타입 라벨** — 선택된 박스의 좌측상단 안쪽에 요소 종류를 나타내는 라벨이 표시된다. `<x-layout-box>`의 shadow DOM에 `.type-label` 요소로 렌더링되며, 상태별로 다음 색상으로 표시된다.
+**타입 라벨** — 선택된 프레임의 좌측상단 안쪽에 요소 종류를 나타내는 라벨이 표시된다. `<x-layout-frame>`의 shadow DOM에 `.type-label` 요소로 렌더링되며, 상태별로 다음 색상으로 표시된다.
 
 ```css
 .type-label {
@@ -459,32 +459,32 @@ manager.navigateByTab(true);     // Shift+Tab: 이전 요소
 
 라벨은 명칭 `<span>` 과 `▲` 버튼(`<span class="parent-btn">`) 두 자식으로 구성된다.
 
-**라벨 드래그 이동** — 라벨은 `pointer-events: auto`이므로 `mousedown`을 받는다. `LayoutEditController`는 document 레벨의 `mousedown` capture phase 리스너에서 `composedPath()`로 shadow DOM 내부의 box까지 추적하므로, 라벨에서 mousedown이 발생해도 동일한 흐름으로 box 드래그가 시작된다. 즉 **레이아웃 편집 모드에서 박스의 라벨을 잡고 끌어 이동**할 수 있다. 비편집 모드에서는 라벨이 클릭/드래그 이벤트를 받지만 `_isBoxEditable()`이 `false`라 드래그가 시작되지 않고, `LayoutSelectionController._onClick`만 거쳐 단순 클릭으로 선택된다. 커서는 `cursor: grab` → 드래그 중 `grabbing`으로 전환된다.
+**라벨 드래그 이동** — 라벨은 `pointer-events: auto`이므로 `mousedown`을 받는다. `LayoutEditController`는 document 레벨의 `mousedown` capture phase 리스너에서 `composedPath()`로 shadow DOM 내부의 frame까지 추적하므로, 라벨에서 mousedown이 발생해도 동일한 흐름으로 frame 드래그가 시작된다. 즉 **레이아웃 편집 모드에서 프레임의 라벨을 잡고 끌어 이동**할 수 있다. 비편집 모드에서는 라벨이 클릭/드래그 이벤트를 받지만 `_isFrameEditable()`이 `false`라 드래그가 시작되지 않고, `LayoutSelectionController._onClick`만 거쳐 단순 클릭으로 선택된다. 커서는 `cursor: grab` → 드래그 중 `grabbing`으로 전환된다.
 
-`▲` 버튼(`<span class="parent-btn">`)은 `pointer-events: auto`로 클릭 가능하며, 라벨의 드래그 동작과 별개로 동작한다. `LayoutEditController._onMouseDown`은 mousedown 시점에 `composedPath()`로 `parent-btn`을 감지하여 `_startDrag`로의 진입을 건너뛴다 (line 363 가드). 이는 mousedown의 `preventDefault()`가 click 이벤트 발생을 막을 수 있고, mouseup의 단순 클릭 분기에서 `selectLayout`이 호출되어 부모 선택을 덮어쓸 위험을 방지하기 위함이다. 결과적으로 `parent-btn`의 click 핸들러(`stopPropagation` → `_selectParent()`)가 정상 실행되어, 현재 선택을 모두 해제하고(`EditManager.clearLayoutSelection(false)`) 이 박스의 부모 박스를 선택한다(`EditManager.selectLayout(parent)`) — 멀티 선택이거나 다른 박스가 선택되어 있어도 모두 해제되고 부모만 단일 선택된다. 부모가 `<x-layout-page>`인 경우(루트 박스) 부모 선택이 무시된다. `LayoutSelectionController._onClick`도 `composedPath()`로 `parent-btn`을 감지하여 자체 selectLayout 호출을 건너뛴다.
+`▲` 버튼(`<span class="parent-btn">`)은 `pointer-events: auto`로 클릭 가능하며, 라벨의 드래그 동작과 별개로 동작한다. `LayoutEditController._onMouseDown`은 mousedown 시점에 `composedPath()`로 `parent-btn`을 감지하여 `_startDrag`로의 진입을 건너뛴다 (line 363 가드). 이는 mousedown의 `preventDefault()`가 click 이벤트 발생을 막을 수 있고, mouseup의 단순 클릭 분기에서 `selectLayout`이 호출되어 부모 선택을 덮어쓸 위험을 방지하기 위함이다. 결과적으로 `parent-btn`의 click 핸들러(`stopPropagation` → `_selectParent()`)가 정상 실행되어, 현재 선택을 모두 해제하고(`EditManager.clearLayoutSelection(false)`) 이 프레임의 부모 프레임를 선택한다(`EditManager.selectLayout(parent)`) — 멀티 선택이거나 다른 프레임가 선택되어 있어도 모두 해제되고 부모만 단일 선택된다. 부모가 `<x-layout-page>`인 경우(루트 프레임) 부모 선택이 무시된다. `LayoutSelectionController._onClick`도 `composedPath()`로 `parent-btn`을 감지하여 자체 selectLayout 호출을 건너뛴다.
 
-라벨 텍스트는 박스의 `contentType`과 `role`에 의해 결정된다 (`LayoutBoxElement._updateLabelText()`):
+라벨 텍스트는 프레임의 `contentType`과 `role`에 의해 결정된다 (`LayoutFrameElement._updateLabelText()`):
 
 | `contentType` | 기본 텍스트 | 의미 |
 |---|---|---|
-| `'image'` | `이미지` | 단일 `x-layout-image`를 자식으로 가진 박스 |
-| `'paragraph'` | `텍스트` | 단일 `x-layout-paragraph`를 자식으로 가진 박스 |
-| `null` | `박스` | 자식이 없거나 2개 이상(다중 자식/중첩 박스) |
+| `'image'` | `이미지` | 단일 `x-layout-image`를 자식으로 가진 프레임 |
+| `'text-frame'` | `텍스트` | 단일 `x-layout-text-frame`를 자식으로 가진 프레임 |
+| `null` | `프레임` | 자식이 없거나 2개 이상(다중 자식/중첩 프레임) |
 
-- `role`이 `'none'`이 아닌 경우 `[role=XXX]` 접미사가 붙는다. 예: `텍스트[role=body]`, `박스[role=group-article]`, `이미지[role=image]`.
+- `role`이 `'none'`이 아닌 경우 `[role=XXX]` 접미사가 붙는다. 예: `텍스트[role=body]`, `프레임[role=group-article]`, `이미지[role=image]`.
 - 라벨은 `layout()` 호출 시, `role` 속성 변경 시(`attributeChangedCallback`), `appendChildData`/`data` 세터로 자식이 변경될 때(=`_childObserver` → `layout()` 흐름) 자동 갱신된다.
-- **`content-type-null` 속성**: `_updateLabelText()`는 `contentType === null`인 경우 `content-type-null` DOM 속성을 설정하고, 아닌 경우 제거한다. 이 속성은 `:host([content-type-null][selected])` CSS 규칙과 함께 `contentType`이 `null`인 box가 선택되었을 때 3px 두께의 빨간색 테두리를 적용하기 위해 사용된다. `td-static` 박스에도 동일한 3px 규칙이 적용된다(`:host([td-static][content-type-null][selected])`).
+- **`content-type-null` 속성**: `_updateLabelText()`는 `contentType === null`인 경우 `content-type-null` DOM 속성을 설정하고, 아닌 경우 제거한다. 이 속성은 `:host([content-type-null][selected])` CSS 규칙과 함께 `contentType`이 `null`인 frame가 선택되었을 때 3px 두께의 빨간색 테두리를 적용하기 위해 사용된다. `td-static` 프레임에도 동일한 3px 규칙이 적용된다(`:host([td-static][content-type-null][selected])`).
 
 **지면 라벨** — `<x-layout-page>`에도 동일한 `.type-label` 요소가 shadow DOM(루트 div 내부)에 존재하며, `reparent-target` 속성이 설정된 경우에만 `지면`이라는 텍스트로 표시된다. reparent/insert 드래그 중 후보 컨테이너가 document일 때 주황색 라벨이 노출된다.
 
 | 상태 | 색상 | 적용 대상 | 라벨 텍스트 |
 |------|------|----------|-----------|
-| `selected` | 빨간색 (`red`) | box | `박스`/`텍스트`/`이미지` (+`[role=XXX]`) |
-| `selected` + `content-type-null` | 빨간색 (`red`) **3px** | box | `박스` (+`[role=XXX]`) |
-| `hovered` | 파란색 (`#4a90d9`) | box | 동일 |
-| `reparent-target` | 주황색 (`rgba(255,152,0,0.85)`) | box, document | box는 동일 / document는 `지면` |
+| `selected` | 빨간색 (`red`) | frame | `프레임`/`텍스트`/`이미지` (+`[role=XXX]`) |
+| `selected` + `content-type-null` | 빨간색 (`red`) **3px** | frame | `프레임` (+`[role=XXX]`) |
+| `hovered` | 파란색 (`#4a90d9`) | frame | 동일 |
+| `reparent-target` | 주황색 (`rgba(255,152,0,0.85)`) | frame, document | frame는 동일 / document는 `지면` |
 
-**호버 표시** (`hovered`) — `<x-layout-box>`만 해당:
+**호버 표시** (`hovered`) — `<x-layout-frame>`만 해당:
 
 ```css
 :host([hovered]) {
@@ -494,9 +494,9 @@ manager.navigateByTab(true);     // Shift+Tab: 이전 요소
 
 | 속성 | 색상 | 적용 대상 | 조건 |
 |------|------|----------|------|
-| `selected` | 빨간색 (`red`) 1px | box | 레이아웃 편집 모드에서 클릭으로 선택됨, **또는** 텍스트 편집 모드에서 내부 paragraph가 포커스됨 |
-| `selected` + `content-type-null` | 빨간색 (`red`) 3px | box | `contentType === null` (자식 없음, 다중 자식, 또는 중첩 박스)인 box가 선택됨 |
-| `hovered` | 파란색 (`#4a90d9`) 1px | box만 | 마우스 hover, 선택되지 않은 요소만 |
+| `selected` | 빨간색 (`red`) 1px | frame | 레이아웃 편집 모드에서 클릭으로 선택됨, **또는** 텍스트 편집 모드에서 내부 textFrame가 포커스됨 |
+| `selected` + `content-type-null` | 빨간색 (`red`) 3px | frame | `contentType === null` (자식 없음, 다중 자식, 또는 중첩 프레임)인 frame가 선택됨 |
+| `hovered` | 파란색 (`#4a90d9`) 1px | frame만 | 마우스 hover, 선택되지 않은 요소만 |
 
 - **inset shadow**: 요소 내부에 1px 테두리
 - **outset shadow**: 요소 외부에 1px 테두리
@@ -505,13 +505,13 @@ manager.navigateByTab(true);     // Shift+Tab: 이전 요소
 
 **호버 동작 규칙**:
 
-1. `selected`가 없으며 `lock`이 `false`인 `<x-layout-box>`에 마우스가 올라가면 `hovered`가 설정된다. 레이아웃 편집 모드 여부와 관계없이 화면 렌더링 중에는 항상 동작한다.
-2. 이미 선택된 요소(`selected`)는 호버 표시가 나타나지 않는다. 텍스트 편집 포커스로 인해 `selected`가 설정된 box도 동일하게 호버가 억제된다.
-3. **paragraph 포커스로 인해 부모 box가 `selected`로 전환될 때, 해당 box의 기존 `hovered` 속성은 제거된다**. 이는 paragraph 위에 마우스가 있는 상태에서 클릭으로 포커스를 줄 때, 즉시 빨간색 `selected` 테두리가 파란색 `hovered` 테두리를 덮어쓰도록 보장한다.
+1. `selected`가 없으며 `lock`이 `false`인 `<x-layout-frame>`에 마우스가 올라가면 `hovered`가 설정된다. 레이아웃 편집 모드 여부와 관계없이 화면 렌더링 중에는 항상 동작한다.
+2. 이미 선택된 요소(`selected`)는 호버 표시가 나타나지 않는다. 텍스트 편집 포커스로 인해 `selected`가 설정된 frame도 동일하게 호버가 억제된다.
+3. **textFrame 포커스로 인해 부모 frame가 `selected`로 전환될 때, 해당 frame의 기존 `hovered` 속성은 제거된다**. 이는 textFrame 위에 마우스가 있는 상태에서 클릭으로 포커스를 줄 때, 즉시 빨간색 `selected` 테두리가 파란색 `hovered` 테두리를 덮어쓰도록 보장한다.
 4. 마우스가 요소에 진입하면 **조상 요소의 `hovered`를 모두 제거**하여, 가장 안쪽(최상위) 요소만 호버 표시가 보인다
-5. 마우스가 자식 요소에서 부모 영역으로 돌아갈 때, `elementFromPoint`를 사용하여 마우스 위치 아래의 가장 가까운 `LayoutBoxElement`를 찾아 호버를 복원한다
-6. **드래그 이동 중이거나 크기 조정 중에는 hover가 동작하지 않는다**. `EditManager._isDraggingLayout()` 또는 `_isResizingLayout()`이 `true`이면 `LayoutBoxElement._onLayoutMouseEnter`와 `_onLayoutMouseLeave`가 early return하여 hover 표시가 나타나지 않는다. 이로 인해 드래그/리사이즈 중에 마우스가 다른 박스 위로 이동해도 방해가 되지 않는다. 드래그/리사이즈가 종료되면 정상적으로 hover가 동작한다. 비편집 모드에서는 드래그/리사이즈가 활성화되지 않으므로 이 제한이 적용되지 않는다.
-7. **삽입 드래그 중에도 hover가 동작하지 않는다**. `EditManager._isInsertDragging()`이 `true`인 동안(= 사용자가 드래그로 새 요소를 그리고 있는 동안) `_onLayoutMouseEnter`/`_onLayoutMouseLeave`가 early return한다. 단, 삽입 모드(`insertMode`)가 활성화되어 있더라도 드래그 중이 아니면 hover가 정상 동작한다. 요소 삽입 완료 후 `insertMode`를 유지한 채로 다른 box 위로 마우스를 올리면 파란색 hover 테두리가 표시된다.
+5. 마우스가 자식 요소에서 부모 영역으로 돌아갈 때, `elementFromPoint`를 사용하여 마우스 위치 아래의 가장 가까운 `LayoutFrameElement`를 찾아 호버를 복원한다
+6. **드래그 이동 중이거나 크기 조정 중에는 hover가 동작하지 않는다**. `EditManager._isDraggingLayout()` 또는 `_isResizingLayout()`이 `true`이면 `LayoutFrameElement._onLayoutMouseEnter`와 `_onLayoutMouseLeave`가 early return하여 hover 표시가 나타나지 않는다. 이로 인해 드래그/리사이즈 중에 마우스가 다른 프레임 위로 이동해도 방해가 되지 않는다. 드래그/리사이즈가 종료되면 정상적으로 hover가 동작한다. 비편집 모드에서는 드래그/리사이즈가 활성화되지 않으므로 이 제한이 적용되지 않는다.
+7. **삽입 드래그 중에도 hover가 동작하지 않는다**. `EditManager._isInsertDragging()`이 `true`인 동안(= 사용자가 드래그로 새 요소를 그리고 있는 동안) `_onLayoutMouseEnter`/`_onLayoutMouseLeave`가 early return한다. 단, 삽입 모드(`insertMode`)가 활성화되어 있더라도 드래그 중이 아니면 hover가 정상 동작한다. 요소 삽입 완료 후 `insertMode`를 유지한 채로 다른 frame 위로 마우스를 올리면 파란색 hover 테두리가 표시된다.
 
 **CSS 우선순위**: `:host([hovered])` 규칙이 `:host([selected])` 규칙보다 먼저 정의되어, 동일 specificity일 때 `selected`가 시각적으로 우선 적용된다. `hovered`와 `selected`가 동시에 있으면 빨간색 `selected` 테두리가 표시된다.
 
@@ -520,7 +520,7 @@ manager.navigateByTab(true);     // Shift+Tab: 이전 요소
 | 비편집 모드 (선택 안 됨, hover) | (기본값) | 파란색 테두리 (`hovered`) |
 | 비편집 모드 (선택 됨) | (기본값) | 빨간색 테두리 (`selected`), 리사이즈 핸들은 미표시 |
 | 비편집 모드 (선택 안 됨, 미호버) | (기본값) | 회색 기본 테두리 (`:host(:not([border]))`) |
-| 텍스트 편집 포커스 (내부 paragraph가 포커스) | (기본값) | 빨간색 테두리 (`selected`), 리사이즈 핸들은 미표시 |
+| 텍스트 편집 포커스 (내부 textFrame가 포커스) | (기본값) | 빨간색 테두리 (`selected`), 리사이즈 핸들은 미표시 |
 | `editableLayout = true` (선택 안 됨, hover) | `grab` | 파란색 테두리 (`hovered`) |
 | `editableLayout = true` (선택됨, 대기) | `grab` | 빨간색 테두리 (`selected`), 리사이즈 핸들 4개 표시 |
 | `editableLayout = true` (드래그 중) | `grabbing` | 빨간색 테두리 (`selected`) |
@@ -528,7 +528,7 @@ manager.navigateByTab(true);     // Shift+Tab: 이전 요소
 
 #### 리사이즈 핸들 (Resize Handles)
 
-선택된 `<x-layout-box>`의 가장자리 중앙에 4개의 리사이즈 핸들이 표시된다.
+선택된 `<x-layout-frame>`의 가장자리 중앙에 4개의 리사이즈 핸들이 표시된다.
 
 ```
                   ┌─────── [top] ───────┐
@@ -550,13 +550,13 @@ manager.navigateByTab(true);     // Shift+Tab: 이전 요소
 - `:host(:not([selected])) .resize-handle { display: none; }` — 미선택 시 숨김
 - 핸들의 `mousedown` 이벤트는 `stopPropagation()`으로 버블링을 차단하여, 드래그-이동이 함께 트리거되지 않도록 한다.
 
-> **참고**: `editable-layout` 속성은 `EditManager.layoutEditMode = true`일 때 `_applyEditableLayoutToAllBoxes()`를 통해 설정된다. 따라서 텍스트 편집 모드에서 paragraph 포커스로 인해 부모 box가 `selected`가 되더라도 `editable-layout`이 없으면 리사이즈 핸들은 표시되지 않는다. 레이아웃 편집 모드에서만 리사이즈 핸들이 노출된다.
+> **참고**: `editable-layout` 속성은 `EditManager.layoutEditMode = true`일 때 `_applyEditableLayoutToAllFramees()`를 통해 설정된다. 따라서 텍스트 편집 모드에서 textFrame 포커스로 인해 부모 frame가 `selected`가 되더라도 `editable-layout`이 없으면 리사이즈 핸들은 표시되지 않는다. 레이아웃 편집 모드에서만 리사이즈 핸들이 노출된다.
 
 ### 2.2 `LayoutEditController` 중앙 이벤트 처리
 
-`LayoutEditController`는 `EditManager.layoutEditMode`가 활성화될 때 생성되어 문서(document) 수준에서 마우스 이벤트를 캡처 단계로 처리한다. 모든 드래그/리사이즈/선택 로직이 여기에 집중된다 — per-box 핸들러를 요소에 두지 않는다.
+`LayoutEditController`는 `EditManager.layoutEditMode`가 활성화될 때 생성되어 문서(document) 수준에서 마우스 이벤트를 캡처 단계로 처리한다. 모든 드래그/리사이즈/선택 로직이 여기에 집중된다 — per-frame 핸들러를 요소에 두지 않는다.
 
-`LayoutEditController`는 `EditManager.isBoxEditable()` 외에도 lock과 `editableRootId`를 별도로 검사한다. 따라서 `EditManager`에서 잠금이나 루트 제한을 판별하지 않더라도, 이벤트 처리 단계에서 동일한 제한이 적용되어 lock/Root 밖의 box는 드래그/리사이즈/선택되지 않는다.
+`LayoutEditController`는 `EditManager.isFrameEditable()` 외에도 lock과 `editableRootId`를 별도로 검사한다. 따라서 `EditManager`에서 잠금이나 루트 제한을 판별하지 않더라도, 이벤트 처리 단계에서 동일한 제한이 적용되어 lock/Root 밖의 frame는 드래그/리사이즈/선택되지 않는다.
 
 #### 이벤트 등록
 
@@ -602,38 +602,38 @@ this._selectionController.attach();
     │
     ▼
 LayoutSelectionController._onClick(event)
-    ├── _findSelectableBoxFromEvent(event) → box
+    ├── _findSelectableFrameFromEvent(event) → frame
     ├── EditManager.insertMode? → return (삽입 모드에서는 선택 무시)
-    ├── box === null? → 문서 내부 클릭? → clearLayoutSelection(false); blurParagraph(); return (빈 영역 클릭 → 모든 선택 해제 + 포커스 박스도 해제)
+    ├── frame === null? → 문서 내부 클릭? → clearLayoutSelection(false); blurTextFrame(); return (빈 영역 클릭 → 모든 선택 해제 + 포커스 프레임도 해제)
     │                └── 문서 외부 클릭? → return (툴바 등 → 선택 유지)
-    ├── layoutEditMode && isBoxEditable(box)? → return (편집 모드에서는 mousedown이 이미 선택 처리)
+    ├── layoutEditMode && isFrameEditable(frame)? → return (편집 모드에서는 mousedown이 이미 선택 처리)
     ├── event.stopPropagation()
-    ├── _isEventFromDescendantLayout(event, box)? → return
-    ├── box.removeAttribute('hovered')
+    ├── _isEventFromDescendantLayout(event, frame)? → return
+    ├── frame.removeAttribute('hovered')
     ├── _setMultiSelect(event.ctrlKey || event.metaKey)
-    ├── selectLayout(box)
+    ├── selectLayout(frame)
     └── _setMultiSelect(false)
 ```
 
-**빈 영역 클릭**: 선택 가능한 box가 아닌 곳을 클릭하면 문서 영역 내부인지 확인한다. 문서 내부의 빈 공간이면 `clearLayoutSelection(false)` + `blurParagraph()`로 모든 선택과 포커스를 해제한다. 문서 외부(툴바 등)의 클릭은 무시하며 선택과 포커스를 유지한다.
+**빈 영역 클릭**: 선택 가능한 frame가 아닌 곳을 클릭하면 문서 영역 내부인지 확인한다. 문서 내부의 빈 공간이면 `clearLayoutSelection(false)` + `blurTextFrame()`로 모든 선택과 포커스를 해제한다. 문서 외부(툴바 등)의 클릭은 무시하며 선택과 포커스를 유지한다.
 
-**편집 모드 가드**: `layoutEditMode`가 `true`이고 클릭한 box가 `isBoxEditable()`을 통과하면, `mousedown`에서 `LayoutEditController`가 이미 선택을 처리했으므로 `click`에서 중복 실행을 건너뛴다. 편집 가능하지 않은 box(필터링된 role 등)는 `click`에서 선택 처리된다.
+**편집 모드 가드**: `layoutEditMode`가 `true`이고 클릭한 frame가 `isFrameEditable()`을 통과하면, `mousedown`에서 `LayoutEditController`가 이미 선택을 처리했으므로 `click`에서 중복 실행을 건너뛴다. 편집 가능하지 않은 frame(필터링된 role 등)는 `click`에서 선택 처리된다.
 
-> **드래그/리사이즈 후 클릭 억제**: 마우스가 box 밖에서 mouseup되면 후속 `click` 이벤트가 발생하여 `LayoutSelectionController._onClick`가 빈 영역 클릭으로 처리, 선택이 해제되는 문제가 있다. 이를 방지하기 위해 `LayoutEditController`는 드래그 이동(`dragMoved`) 또는 리사이즈(`moved`) 완료 시 `EditManager._suppressLayoutClick()`를 호출한다. 이 메서드는 window capture phase에 일회성 `click` 리스너를 등록하여 `LayoutSelectionController._onClick`보다 먼저 실행되어 click 이벤트를 소비(`stopPropagation()` + `preventDefault()`)한다. click이 발생하지 않으면 200ms 타임아웃으로 리스너가 자동 제거된다. 기존 `_suppressNextClick` 플래그 방식은 mousedown의 `preventDefault()`로 인해 브라우저가 click 이벤트를 발생시키지 않을 때 플래그가 소비되지 않고 남아 다음 정상 클릭을 잘못 무시하는 문제가 있었으나, window capture 리스너 방식으로 해결되었다.
+> **드래그/리사이즈 후 클릭 억제**: 마우스가 frame 밖에서 mouseup되면 후속 `click` 이벤트가 발생하여 `LayoutSelectionController._onClick`가 빈 영역 클릭으로 처리, 선택이 해제되는 문제가 있다. 이를 방지하기 위해 `LayoutEditController`는 드래그 이동(`dragMoved`) 또는 리사이즈(`moved`) 완료 시 `EditManager._suppressLayoutClick()`를 호출한다. 이 메서드는 window capture phase에 일회성 `click` 리스너를 등록하여 `LayoutSelectionController._onClick`보다 먼저 실행되어 click 이벤트를 소비(`stopPropagation()` + `preventDefault()`)한다. click이 발생하지 않으면 200ms 타임아웃으로 리스너가 자동 제거된다. 기존 `_suppressNextClick` 플래그 방식은 mousedown의 `preventDefault()`로 인해 브라우저가 click 이벤트를 발생시키지 않을 때 플래그가 소비되지 않고 남아 다음 정상 클릭을 잘못 무시하는 문제가 있었으나, window capture 리스너 방식으로 해결되었다.
 
 #### 상태 저장 방식
 
-각 box별 상태는 box 인스턴스가 아닌 `LayoutEditController` 내부의 `Map`에 저장된다.
+각 frame별 상태는 frame 인스턴스가 아닌 `LayoutEditController` 내부의 `Map`에 저장된다.
 
 ```typescript
-private _dragStates = new Map<LayoutBoxElement, BoxDragState>();
-private _resizeStates = new Map<LayoutBoxElement, BoxResizeState>();
+private _dragStates = new Map<LayoutFrameElement, FrameDragState>();
+private _resizeStates = new Map<LayoutFrameElement, FrameResizeState>();
 ```
 
 | 상태 | 필드 | 설명 |
 |------|------|------|
-| 드래그 | `BoxDragState` | `isDragging`, `dragMoved`, `wasSelectedOnMouseDown`, `startMouseX/Y`, `startLeft/Top`, `originalLeft/Top/Width/Height/Position`, `lastClientX/Y`, `rafId`, `affectedParagraphs`, `reparentOutside` |
-| 리사이즈 | `BoxResizeState` | `isResizing`, `handle`, `moved`, `startMouseX/Y`, `startLeft/Top/Width/Height`, `lastClientX/Y`, `rafId`, `affectedParagraphs` |
+| 드래그 | `FrameDragState` | `isDragging`, `dragMoved`, `wasSelectedOnMouseDown`, `startMouseX/Y`, `startLeft/Top`, `originalLeft/Top/Width/Height/Position`, `lastClientX/Y`, `rafId`, `affectedTextFrames`, `reparentOutside` |
+| 리사이즈 | `FrameResizeState` | `isResizing`, `handle`, `moved`, `startMouseX/Y`, `startLeft/Top/Width/Height`, `lastClientX/Y`, `rafId`, `affectedTextFrames` |
 
 #### 삽입 모드 위임
 
@@ -641,7 +641,7 @@ private _resizeStates = new Map<LayoutBoxElement, BoxResizeState>();
 
 #### 하위 요소 이벤트 무시
 
-`_isEventFromDescendantLayout(event, box)`는 `event.composedPath()`를 검사하여 하위 box에서 시작된 이벤트인지 확인한다. 하위 box에서 시작된 이벤트면 상위 box의 처리를 건너뛴다.
+`_isEventFromDescendantLayout(event, frame)`는 `event.composedPath()`를 검사하여 하위 frame에서 시작된 이벤트인지 확인한다. 하위 frame에서 시작된 이벤트면 상위 frame의 처리를 건너뛴다.
 
 ---
 
@@ -659,20 +659,20 @@ manager.layoutEditMode = true;
 
 // 역할 필터 (null = 제한 없음)
 manager.setEditableRoles(['body', 'title', 'none']);
-console.log(manager.editableRoles); // ReadonlySet<BoxRole> | null
+console.log(manager.editableRoles); // ReadonlySet<FrameRole> | null
 
 // ID 필터 (null = 제한 없음)
-manager.setEditableBoxIds(['box-1', 'box-2']);
-manager.addEditableBox('box-3');
-manager.removeEditableBox('box-1');
-console.log(manager.editableBoxIds); // ReadonlySet<string> | null
+manager.setEditableFrameIds(['frame-1', 'frame-2']);
+manager.addEditableFrame('frame-3');
+manager.removeEditableFrame('frame-1');
+console.log(manager.editableFrameIds); // ReadonlySet<string> | null
 
 // 편집 루트 (null = 문서 전체)
-manager.setEditableRootId('box-1');
+manager.setEditableRootId('frame-1');
 console.log(manager.editableRootId); // string | null
 
 // 판별
-const editable = manager.isBoxEditable(box); // boolean
+const editable = manager.isFrameEditable(frame); // boolean
 ```
 
 #### 레이아웃 선택 관련 메서드
@@ -683,9 +683,9 @@ manager.selectLayout(element);              // 단일 요소 선택 (기존 선�
 manager.selectLayout('element-id');          // ID로 선택
 manager.selectLayout([element1, element2]);  // 여러 요소 선택
 
-// 모든 선택 해제 (포커스 박스도 해제하려면 false 전달)
-manager.clearLayoutSelection();            // preserveFocusedBox=true (기본값)
-manager.clearLayoutSelection(false);        // 포커스 박스 포함 전체 해제
+// 모든 선택 해제 (포커스 프레임도 해제하려면 false 전달)
+manager.clearLayoutSelection();            // preserveFocusedFrame=true (기본값)
+manager.clearLayoutSelection(false);        // 포커스 프레임 포함 전체 해제
 
 // 현재 선택된 요소들
 manager.selectedLayouts;   // LayoutElement[]
@@ -700,15 +700,15 @@ manager.selectedLayoutIds; // string[]
 | 반환값 | `boolean` | 하나 이상 선택되면 `true`, 모두 실패하면 `false` |
 
 **동작**:
-- `EditManager.isBoxEditable(element)`가 `true`이거나, 하위 호환을 위해 `element.editableLayout`이 `true`인 요소만 선택 가능하다. 둘 다 아니면 무시된다.
-- lock이거나 조상 lock인 box, 또는 `editableRootId`가 지정된 경우 Root 밖의 box는 선택되지 않는다.
+- `EditManager.isFrameEditable(element)`가 `true`이거나, 하위 호환을 위해 `element.editableLayout`이 `true`인 요소만 선택 가능하다. 둘 다 아니면 무시된다.
+- lock이거나 조상 lock인 frame, 또는 `editableRootId`가 지정된 경우 Root 밖의 frame는 선택되지 않는다.
 - 기본(단일 선택) 모드: 기존 선택을 모두 해제하고 지정된 요소만 선택한다.
 - 다중 선택 모드(`_multiSelect = true`): 기존 선택에 추가. 이미 선택된 요소를 다시 지정하면 선택 해제(토글).
 - 다중 선택 모드는 클릭 핸들러가 Ctrl/Meta 키 상태에 따라 설정한다. 직접 호출해서는 변경할 수 없다.
 
 #### `getTopLevelDragTargets()`
 
-선택된 레이아웃 요소들 중에서 중첩(ancestor-descendant) 관계에 있는 하위 요소를 제외하고, 최상위 `LayoutBoxElement`만 반환한다.
+선택된 레이아웃 요소들 중에서 중첩(ancestor-descendant) 관계에 있는 하위 요소를 제외하고, 최상위 `LayoutFrameElement`만 반환한다.
 
 - 서로 ancestor-descendant 관계에 있는 요소 중 ancestor만 유지되고 descendant는 제외된다.
 - 서로 독립적인(형제 또는 다른 트리의) 요소들은 모두 유지된다.
@@ -722,7 +722,7 @@ manager.selectedLayoutIds; // string[]
 |--------|------|------|
 | 반환값 | `boolean` | 드래그 이동 중이면 `true`, 아니면 `false` |
 
-`_startLayoutDrag()`가 호출되면 `true`로 설정되고, `_endLayoutDrag()`가 호출되면 `false`로 설정된다. 이 값은 `LayoutBoxElement._onLayoutMouseEnter`/`_onLayoutMouseLeave`에서 hover 표시를 차단하는 데 사용된다.
+`_startLayoutDrag()`가 호출되면 `true`로 설정되고, `_endLayoutDrag()`가 호출되면 `false`로 설정된다. 이 값은 `LayoutFrameElement._onLayoutMouseEnter`/`_onLayoutMouseLeave`에서 hover 표시를 차단하는 데 사용된다.
 
 #### `_isResizingLayout()`
 
@@ -732,7 +732,7 @@ manager.selectedLayoutIds; // string[]
 |--------|------|------|
 | 반환값 | `boolean` | 크기 조정 중이면 `true`, 아니면 `false` |
 
-`_startLayoutResize()`가 호출되면 `true`로 설정되고, `_endLayoutResize()`가 호출되면 `false`로 설정된다. 이 값은 `LayoutBoxElement._onLayoutMouseEnter`/`_onLayoutMouseLeave`에서 hover 표시를 차단하는 데 사용된다.
+`_startLayoutResize()`가 호출되면 `true`로 설정되고, `_endLayoutResize()`가 호출되면 `false`로 설정된다. 이 값은 `LayoutFrameElement._onLayoutMouseEnter`/`_onLayoutMouseLeave`에서 hover 표시를 차단하는 데 사용된다.
 
 #### `_isInsertDragging()`
 
@@ -742,18 +742,18 @@ manager.selectedLayoutIds; // string[]
 |--------|------|------|
 | 반환값 | `boolean` | 삽입 드래그 중이면 `true`, 아니면 `false` |
 
-`InsertController.isDragging` 값을 위임하며, `InsertController.startDrag()`가 호출되면 `true`로, `_cleanup()`이 호출되면 `false`로 전환된다. `insertMode`가 활성화되어 있더라도 드래그 중이 아니면 `false`를 반환한다. 이 값은 `LayoutBoxElement._onLayoutMouseEnter`/`_onLayoutMouseLeave`에서 삽입 드래그 중 hover 표시를 차단하는 데 사용된다.
+`InsertController.isDragging` 값을 위임하며, `InsertController.startDrag()`가 호출되면 `true`로, `_cleanup()`이 호출되면 `false`로 전환된다. `insertMode`가 활성화되어 있더라도 드래그 중이 아니면 `false`를 반환한다. 이 값은 `LayoutFrameElement._onLayoutMouseEnter`/`_onLayoutMouseLeave`에서 삽입 드래그 중 hover 표시를 차단하는 데 사용된다.
 
 #### `setEditableRootId(id)` / `editableRootId`
 
 ```typescript
-// 특정 box 내부 요소만 편집 가능. Root 자체는 이동/크기조정 불가
-manager.setEditableRootId('box-1');
+// 특정 frame 내부 요소만 편집 가능. Root 자체는 이동/크기조정 불가
+manager.setEditableRootId('frame-1');
 manager.setEditableRoles(['body']);
 manager.layoutEditMode = true;
-// → box-1 내부의 role='body' box만 편집 가능
-// → box-1 자체는 편집 불가 (컨테이너)
-// → box-1 외부의 box는 편집 불가
+// → frame-1 내부의 role='body' frame만 편집 가능
+// → frame-1 자체는 편집 불가 (컨테이너)
+// → frame-1 외부의 frame는 편집 불가
 
 // 제한 해제
 manager.setEditableRootId(null);
@@ -761,15 +761,15 @@ manager.setEditableRootId(null);
 
 | 매개변수 | 타입 | 설명 |
 |----------|------|------|
-| `id` | `string \| null` | 편집 루트로 지정할 box ID. `null`이면 루트 제한 없음 |
+| `id` | `string \| null` | 편집 루트로 지정할 frame ID. `null`이면 루트 제한 없음 |
 
-`setEditableRootId`는 레이아웃 편집 모드와 텍스트 편집 모드 모두에 동시에 적용된다. 값이 변경되면 두 모드에 대해 각각 `_applyEditableLayoutToAllBoxes()`와 `_applyEditableTextToAllParagraphs()`가 호출되어, 활성화된 모드의 요소 상태를 갱신한다.
+`setEditableRootId`는 레이아웃 편집 모드와 텍스트 편집 모드 모두에 동시에 적용된다. 값이 변경되면 두 모드에 대해 각각 `_applyEditableLayoutToAllFramees()`와 `_applyEditableTextToAllTextFrames()`가 호출되어, 활성화된 모드의 요소 상태를 갱신한다.
 
 #### 이벤트: `layoutSelectionChange` / `layoutMove` / `layoutResize` / `insert` / `insertCancel`
 
 레이이아웃 편집 및 삽입 관련 이벤트의 payload 필드, 발생 시점, 발생 조건, 사용 예시는 **`EDITING_EVENTS.md`**를 참조한다. 본 문서에서는 이벤트 발생과 관련된 동작 흐름만 기술한다.
 
-- `layoutSelectionChange`: box 선택이 변경될 때 발생. [3.1 요소 선택 흐름](#31-요소-선택-흐름)과 [6.4 `layoutMove` 이벤트 흐름](#64-layoutmove-이벤트-흐름) 참조.
+- `layoutSelectionChange`: frame 선택이 변경될 때 발생. [3.1 요소 선택 흐름](#31-요소-선택-흐름)과 [6.4 `layoutMove` 이벤트 흐름](#64-layoutmove-이벤트-흐름) 참조.
 - `layoutMove`: 드래그 이동 완료/취소 시 발생. [6.4 `layoutMove` 이벤트 흐름](#64-layoutmove-이벤트-흐름) 참조.
 - `layoutResize`: 리사이즈 완료/취소 시 발생. [11.5 `layoutResize` 이벤트](#115-layoutresize-이벤트) 참조.
 - `insert` / `insertCancel`: 삽입 완료/취소 시 발생. **`EDITING_INSERT.md`** 및 **`EDITING_EVENTS.md`** 참조.
@@ -782,7 +782,7 @@ manager.setEditableRootId(null);
 
 텍스트 편집(`TextEditController`/`TextEditCoordinateMapper`)은 `getBoundingClientRect()`만으로 좌표를 비교하므로 scale 보정과 무관하게 정확하다 (입력 clientX와 비교 대상 rect 모두 같은 viewport 픽셀 좌표계).
 
-**scale 변경 시 paragraph 재렌더링**: `setScale(s)`는 보정 계수를 설정한 뒤, 문서 내 모든 `<x-layout-paragraph>`에 대해 `markStructureChangedAndRender()`를 호출한다. 이는 `ParagraphEngine._columnPpm`(컬럼 픽셀/mm 비율)이 `layoutStructure()` 시점의 scale을 반영하여 측정되기 때문이다. scale이 변경되어도 `paragraph.render()`가 `_perfStructureChanged = false` 상태로 호출되면 `layoutText()`만 실행되어 이전 scale 기준의 `_columnPpm`이 재사용되고, `partWidths`(현재 scale의 viewport 픽셀)와 `_charWidthPx`(이전 scale ppm 기반)가 불일치하여 컬럼에 들어가는 문자 수가 잘못 계산된다. `markStructureChangedAndRender()`가 `_perfStructureChanged = true`를 설정하여 다음 `render()`에서 `layoutStructure()`가 호출되도록 보장함으로써 `_columnPpm`이 새 scale 기준으로 재측정된다.
+**scale 변경 시 textFrame 재렌더링**: `setScale(s)`는 보정 계수를 설정한 뒤, 문서 내 모든 `<x-layout-text-frame>`에 대해 `markStructureChangedAndRender()`를 호출한다. 이는 `TextFrameEngine._columnPpm`(컬럼 픽셀/mm 비율)이 `layoutStructure()` 시점의 scale을 반영하여 측정되기 때문이다. scale이 변경되어도 `textFrame.render()`가 `_perfStructureChanged = false` 상태로 호출되면 `layoutText()`만 실행되어 이전 scale 기준의 `_columnPpm`이 재사용되고, `partWidths`(현재 scale의 viewport 픽셀)와 `_charWidthPx`(이전 scale ppm 기반)가 불일치하여 컬럼에 들어가는 문자 수가 잘못 계산된다. `markStructureChangedAndRender()`가 `_perfStructureChanged = true`를 설정하여 다음 `render()`에서 `layoutStructure()`가 호출되도록 보장함으로써 `_columnPpm`이 새 scale 기준으로 재측정된다.
 
 ```typescript
 const manager = layoutDocEl.editManager;
@@ -800,7 +800,7 @@ React.useEffect(() => {
 
 | 메서드 | 시그니처 | 설명 |
 |--------|---------|------|
-| `EditManager.setScale(s)` | `(scale: number) => void` | 보정 계수 설정. `s > 0`. 이후 `screenPxToMm`/`screenDeltaToMm`이 `originalPpm * s`로 환산. 또한 문서 내 모든 `<x-layout-paragraph>`에 대해 `markStructureChangedAndRender()`를 호출하여 `_columnPpm`이 새 scale 기준으로 재측정되도록 한다 |
+| `EditManager.setScale(s)` | `(scale: number) => void` | 보정 계수 설정. `s > 0`. 이후 `screenPxToMm`/`screenDeltaToMm`이 `originalPpm * s`로 환산. 또한 문서 내 모든 `<x-layout-text-frame>`에 대해 `markStructureChangedAndRender()`를 호출하여 `_columnPpm`이 새 scale 기준으로 재측정되도록 한다 |
 | `EditManager.resetScale()` | `() => void` | 보정 계수를 `1`로 원복 |
 | `EditManager.scale` | getter | 현재 보정 계수 |
 | `EditManager.screenPxToMm(px)` | `(px: number) => number` | 화면 픽셀 → mm 환산 (`px / (ppm * scale)`) |
@@ -811,17 +811,17 @@ React.useEffect(() => {
 ### 2.4 LayoutElement 타입
 
 ```typescript
-type LayoutElement = LayoutBoxElement;
+type LayoutElement = LayoutFrameElement;
 ```
 
-`LayoutElement`은 `EditManager`에서 레이아웃 선택 대상이 되는 요소의 타입이다. `<x-layout-page>`은 레이아웃 편집 대상이 아니며, `<x-layout-paragraph>`도 레이아웃 선택 대상이 아니다.
+`LayoutElement`은 `EditManager`에서 레이아웃 선택 대상이 되는 요소의 타입이다. `<x-layout-page>`은 레이아웃 편집 대상이 아니며, `<x-layout-text-frame>`도 레이아웃 선택 대상이 아니다.
 
-#### 2.4.1 BoxRole (박스 역할)
+#### 2.4.1 FrameRole (프레임 역할)
 
-`<x-layout-box>`는 `role` 속성을 통해 의미적 역할을 가진다. `BoxData.role` 필드에 매핑되며, 렌더링 및 레이아웃 배치 시 참조된다.
+`<x-layout-frame>`는 `role` 속성을 통해 의미적 역할을 가진다. `FrameData.role` 필드에 매핑되며, 렌더링 및 레이아웃 배치 시 참조된다.
 
 ```typescript
-type BoxRole =
+type FrameRole =
   | 'group-article'   // 기사 그룹 컨테이너
   | 'body'            // 본문 영역
   | 'image'           // 이미지 영역
@@ -835,31 +835,31 @@ type BoxRole =
 
 | 역할 | 설명 |
 |------|------|
-| `'group-article'` | 기사 그룹 컨테이너. 여러 박스를 묶어 하나의 기사 단위로 구성 |
-| `'body'` | 본문 영역. 일반 텍스트 본문이 위치하는 박스 |
-| `'image'` | 이미지 영역. 단일 이미지가 위치하는 박스 |
-| `'title'` | 제목 영역. 기사 제목이 위치하는 박스 |
-| `'caption'` | 캡션 영역. 이미지 캡션 등 부가 설명이 위치하는 박스 |
-| `'group-image'` | 이미지 그룹 컨테이너. 여러 이미지 박스를 묶어 하나의 이미지 그룹으로 구성 |
-| `'header'` | 면머리 그룹 컨테이너. 신문 지면 상단의 면머리 영역을 구성하는 박스 그룹 |
-| `'ad'` | 광고 이미지 영역. 광고 이미지가 위치하는 박스 |
-| `'none'` | 역할 미지정. `role` 속성이 없는 box의 기본값 |
+| `'group-article'` | 기사 그룹 컨테이너. 여러 프레임를 묶어 하나의 기사 단위로 구성 |
+| `'body'` | 본문 영역. 일반 텍스트 본문이 위치하는 프레임 |
+| `'image'` | 이미지 영역. 단일 이미지가 위치하는 프레임 |
+| `'title'` | 제목 영역. 기사 제목이 위치하는 프레임 |
+| `'caption'` | 캡션 영역. 이미지 캡션 등 부가 설명이 위치하는 프레임 |
+| `'group-image'` | 이미지 그룹 컨테이너. 여러 이미지 프레임를 묶어 하나의 이미지 그룹으로 구성 |
+| `'header'` | 면머리 그룹 컨테이너. 신문 지면 상단의 면머리 영역을 구성하는 프레임 그룹 |
+| `'ad'` | 광고 이미지 영역. 광고 이미지가 위치하는 프레임 |
+| `'none'` | 역할 미지정. `role` 속성이 없는 frame의 기본값 |
 
-`role` 속성은 `<x-layout-box>`의 `observedAttributes`에 등록되어 있어, DOM 속성 변경 시 `attributeChangedCallback`을 통해 `_role` 필드로 반영된다. `data` setter를 통해서도 `data.role`에서 `_role`로 동기화된다. React 래퍼(`LayoutBox`)는 `role` prop을 통해 이 값을 설정한다. role이 설정되지 않은 box의 `box.role` getter는 이제 `null` 대신 `'none'`을 반환한다.
+`role` 속성은 `<x-layout-frame>`의 `observedAttributes`에 등록되어 있어, DOM 속성 변경 시 `attributeChangedCallback`을 통해 `_role` 필드로 반영된다. `data` setter를 통해서도 `data.role`에서 `_role`로 동기화된다. React 래퍼(`LayoutFrame`)는 `role` prop을 통해 이 값을 설정한다. role이 설정되지 않은 frame의 `frame.role` getter는 이제 `null` 대신 `'none'`을 반환한다.
 
 ### 2.4.2 `lock` (편집 잠금)
 
-`BoxData.lock?: boolean`은 box의 편집 잠금 상태를 나타낸다. `true`이면 box 자체와 내부의 모든 자식 요소(box, paragraph, image 등)가 편집에서 제외된다. 조상 box 중 하나라도 lock이면 하위 요소 전부에 적용된다.
+`FrameData.lock?: boolean`은 frame의 편집 잠금 상태를 나타낸다. `true`이면 frame 자체와 내부의 모든 자식 요소(frame, textFrame, image 등)가 편집에서 제외된다. 조상 frame 중 하나라도 lock이면 하위 요소 전부에 적용된다.
 
 ```typescript
-const boxData: BoxData = {
-  type: 'box',
+const frameData: FrameData = {
+  type: 'frame',
   id: 'locked-group',
   lock: true,
   // lock이 적용되어 있으므로 이 안의 모든 자식 요소도 편집 불가
   children: [
-    { type: 'box', /* ... */ },
-    { type: 'box', /* ... */ },
+    { type: 'frame', /* ... */ },
+    { type: 'frame', /* ... */ },
   ],
 };
 ```
@@ -867,9 +867,9 @@ const boxData: BoxData = {
 | 상태 | 레이아웃 편집 | 텍스트 편집 | 요소 삽입 |
 |------|--------------|------------|----------|
 | lock = false, 조상도 unlock | 필터 통과 시 가능 | 필터 통과 시 가능 | 가능 |
-| lock = true 또는 조상 lock | box 이동/리사이즈 불가 | 내부 paragraph 포커스/입력 불가 | lock 영역 내부에 삽입 불가 |
+| lock = true 또는 조상 lock | frame 이동/리사이즈 불가 | 내부 textFrame 포커스/입력 불가 | lock 영역 내부에 삽입 불가 |
 
-`LayoutBoxElement`는 `lock`을 DOM 속성(`[lock]`)과 JS getter/setter로 노출한다. `data` setter로 `BoxData.lock`을 설정하거나, `element.lock = true`로 직접 설정할 수 있다. lock이 변경되면 `EditManager`가 활성화된 편집 모드에 따라 모든 box/paragraph의 `editableLayout`/`editableText`를 재평가한다.
+`LayoutFrameElement`는 `lock`을 DOM 속성(`[lock]`)과 JS getter/setter로 노출한다. `data` setter로 `FrameData.lock`을 설정하거나, `element.lock = true`로 직접 설정할 수 있다. lock이 변경되면 `EditManager`가 활성화된 편집 모드에 따라 모든 frame/textFrame의 `editableLayout`/`editableText`를 재평가한다.
 
 ### 2.5 React API
 
@@ -883,11 +883,11 @@ function MyComponent() {
     selectedLayouts,        // LayoutElement[]
     selectedLayoutIds,      // string[]
     selectLayout,           // (target) => boolean
-    clearLayoutSelection,   // (preserveFocusedBox?: boolean) => void
+    clearLayoutSelection,   // (preserveFocusedFrame?: boolean) => void
     layoutEditMode,         // boolean
     setLayoutEditMode,      // (value: boolean) => void
-    setEditableRoles,       // (roles: BoxRole[] | null) => void
-    setEditableBoxIds,    // (ids: string[] | null) => void
+    setEditableRoles,       // (roles: FrameRole[] | null) => void
+    setEditableFrameIds,    // (ids: string[] | null) => void
     onLayoutSelectionChange, // callback
     onLayoutMove,           // callback
   } = useEditManager({
@@ -914,32 +914,32 @@ function MyComponent() {
 | `selectedLayouts` | `LayoutElement[]` | 현재 선택된 레이아웃 요소 배열 |
 | `selectedLayoutIds` | `string[]` | 선택된 요소의 ID 배열 |
 | `selectLayout` | `(target) => boolean` | 레이아웃 선택 |
-| `clearLayoutSelection` | `(preserveFocusedBox?: boolean) => void` | 레이아웃 선택 해제. `preserveFocusedBox=true`(기본값)면 포커스 박스 선택 유지, `false`면 전체 해제 |
+| `clearLayoutSelection` | `(preserveFocusedFrame?: boolean) => void` | 레이아웃 선택 해제. `preserveFocusedFrame=true`(기본값)면 포커스 프레임 선택 유지, `false`면 전체 해제 |
 | `layoutEditMode` | `boolean` | 현재 글로벌 레이아웃 편집 모드 상태 |
 | `setLayoutEditMode` | `(value: boolean) => void` | 글로벌 레이아웃 편집 모드 설정 |
-| `setEditableRoles` | `(roles: BoxRole[] \| null) => void` | 편집 허용 역할 집합 설정 |
-| `setEditableBoxIds` | `(ids: string[] \| null) => void` | 편집 허용 box ID 집합 설정 |
+| `setEditableRoles` | `(roles: FrameRole[] \| null) => void` | 편집 허용 역할 집합 설정 |
+| `setEditableFrameIds` | `(ids: string[] \| null) => void` | 편집 허용 frame ID 집합 설정 |
 
 #### 컴포넌트 Props
 
 ```tsx
 <LayoutPage>
   {/* 권장: EditManager의 글로벌 모드 + 필터로 제어 */}
-  <LayoutBox role="body" id="body-1">
+  <LayoutFrame role="body" id="body-1">
     {/* ... */}
-  </LayoutBox>
-  <LayoutBox role="image" id="image-1">
+  </LayoutFrame>
+  <LayoutFrame role="image" id="image-1">
     {/* ... */}
-  </LayoutBox>
+  </LayoutFrame>
 </LayoutPage>
 ```
 
 | Prop | 타입 | 설명 |
 |------|------|------|
-| `editableLayout` | `boolean?` | 하위 호환용. DOM 속성/커서/시각적 피드백만 제어. 실제 편집 가능 여부는 `EditManager.isBoxEditable()`이 결정 |
-| `role` | `BoxRole?` | 박스의 의미적 역할. `'none'`이 기본값. 자세한 값은 [2.4.1 BoxRole](#241-boxrole-박스-역할) 참조 |
-| `id` | `string?` | box ID. `editableBoxIds` 필터와 `editableRootId`에 사용 |
-| `lock` | `boolean?` | 편집 잠금. `true`이면 box와 내부 자식 요소 모두 편집 불가. 조상 lock도 하위에 상속 적용 |
+| `editableLayout` | `boolean?` | 하위 호환용. DOM 속성/커서/시각적 피드백만 제어. 실제 편집 가능 여부는 `EditManager.isFrameEditable()`이 결정 |
+| `role` | `FrameRole?` | 프레임의 의미적 역할. `'none'`이 기본값. 자세한 값은 [2.4.1 FrameRole](#241-framerole-프레임-역할) 참조 |
+| `id` | `string?` | frame ID. `editableFrameIds` 필터와 `editableRootId`에 사용 |
+| `lock` | `boolean?` | 편집 잠금. `true`이면 frame와 내부 자식 요소 모두 편집 불가. 조상 lock도 하위에 상속 적용 |
 
 ---
 
@@ -955,17 +955,17 @@ function MyComponent() {
     │
     ▼
 LayoutSelectionController._onClick(event)
-    ├── _findSelectableBoxFromEvent(event) ← composedPath에서 가장 안쪽 선택 가능 box 반환
+    ├── _findSelectableFrameFromEvent(event) ← composedPath에서 가장 안쪽 선택 가능 frame 반환
     ├── insertMode? → return
-    ├── box === null? → 문서 내부? → clearLayoutSelection(false); blurParagraph(); return (빈 영역 → 모든 선택 + 포커스 해제)
+    ├── frame === null? → 문서 내부? → clearLayoutSelection(false); blurTextFrame(); return (빈 영역 → 모든 선택 + 포커스 해제)
     │                └── 문서 외부? → return (선택 유지)
-    ├── layoutEditMode && isBoxEditable(box)? → return (편집 모드에서는 mousedown이 이미 처리)
+    ├── layoutEditMode && isFrameEditable(frame)? → return (편집 모드에서는 mousedown이 이미 처리)
     ├── event.stopPropagation()             ← 부모 요소로의 이벤트 전파 차단
-    ├── _isEventFromDescendantLayout(event, box)? ← 하위 레이아웃 요소에서 온 이벤트면 무시
+    ├── _isEventFromDescendantLayout(event, frame)? ← 하위 레이아웃 요소에서 온 이벤트면 무시
     │   └── return (하위 요소가 자체적으로 처리)
     ├── _setMultiSelect(event.ctrlKey || event.metaKey)
-    ├── EditManager.selectLayout(box)
-    │   ├── isBoxSelectable(box) 검증
+    ├── EditManager.selectLayout(frame)
+    │   ├── isFrameSelectable(frame) 검증
     │   ├── 기존 선택 해제 (단일 선택 모드)
     │   │   또는 토글 (다중 선택 모드)
     │   ├── selected 속성 설정/해제
@@ -979,75 +979,75 @@ mousedown 이벤트
     │
     ▼
 LayoutEditController._onMouseDown(event)
-    ├── _findEditableBoxFromEvent(event) ← composedPath에서 가장 안쪽 편집 가능 box 반환
-    ├── box === null? → return
+    ├── _findEditableFrameFromEvent(event) ← composedPath에서 가장 안쪽 편집 가능 frame 반환
+    ├── frame === null? → return
     ├── insertMode? → handleInsertMouseDown(event); return
     ├── button !== 0? → return
-    ├── _isEventFromResizeHandle(event, box)? → _startResize(event, box); return
-    ├── _isEventFromDescendantLayout(event, box)? → return
+    ├── _isEventFromResizeHandle(event, frame)? → _startResize(event, frame); return
+    ├── _isEventFromDescendantLayout(event, frame)? → return
     ├── _isEventFromParentBtn(event)? → stopPropagation(); return
-    │   (mousedown을 무시하여 box의 click 핸들러(_selectParent)가 처리하도록 한다)
-    └── _startDrag(event, box)
-        ├── box가 미선택이면? → EditManager.selectLayout(box)
+    │   (mousedown을 무시하여 frame의 click 핸들러(_selectParent)가 처리하도록 한다)
+    └── _startDrag(event, frame)
+        ├── frame가 미선택이면? → EditManager.selectLayout(frame)
         │   ├── Ctrl/Meta 눌림? → _setMultiSelect(true) (다중 선택에 추가)
         │   └── 일반 클릭?     → _setMultiSelect(false) (단일 선택으로 전환)
-        │   (이후 _startLayoutDrag가 그 box만 drag 대상으로 설정)
-        ├── state.wasSelectedOnMouseDown = box.hasAttribute('selected') (캡처)
+        │   (이후 _startLayoutDrag가 그 frame만 drag 대상으로 설정)
+        ├── state.wasSelectedOnMouseDown = frame.hasAttribute('selected') (캡처)
         ├── event.preventDefault()
         ├── event.stopPropagation()
-        └── ... (드래그 상태 초기화; 이미 선택된 box는 선택 유지)
+        └── ... (드래그 상태 초기화; 이미 선택된 frame는 선택 유지)
 ```
 
 ### 3.1.1 mousedown과 mouseup에서의 선택 갱신
 
-mousedown 시점에는 box의 선택 상태에 따라 다음과 같이 분기된다:
+mousedown 시점에는 frame의 선택 상태에 따라 다음과 같이 분기된다:
 
-- **미선택 box** (`!box.hasAttribute('selected')`): 즉시 `EditManager.selectLayout(box)`을 호출하여
-  그 box만 단일 선택으로 전환한다. 이후 `_startLayoutDrag()`가 `getTopLevelDragTargets()`로
-  필터링할 때 이 box만 drag 대상이 되어, 기존 선택된 box들은 그대로 유지된다.
+- **미선택 frame** (`!frame.hasAttribute('selected')`): 즉시 `EditManager.selectLayout(frame)`을 호출하여
+  그 frame만 단일 선택으로 전환한다. 이후 `_startLayoutDrag()`가 `getTopLevelDragTargets()`로
+  필터링할 때 이 frame만 drag 대상이 되어, 기존 선택된 frame들은 그대로 유지된다.
   ("선택 안 된 요소를 끌면 그것만 선택되고 기존 선택은 해제되고 그것만 이동")
-  단, 이 분기는 drag 완료 시점의 mouseup 동작에 영향을 주지 않는다 (box가 selected 상태로
+  단, 이 분기는 drag 완료 시점의 mouseup 동작에 영향을 주지 않는다 (frame가 selected 상태로
   drag를 시작하므로 mouseup 단순 클릭 분기에서 중복 selectLayout 호출을 막는다).
-- **이미 선택된 box** (`box.hasAttribute('selected')`): 선택 상태를 유지한다. 다중 선택
+- **이미 선택된 frame** (`frame.hasAttribute('selected')`): 선택 상태를 유지한다. 다중 선택
   그룹의 일부일 수 있으므로 drag 시 top-level 필터링이 적용된다.
 
 mouseup 시점에는 다음 중 한 가지로 처리된다:
 
-- **단순 클릭** (`!state.dragMoved`): `EditManager.selectLayout(box)`을 호출하여 선택 갱신.
-  - 미선택 box였지만 mousedown에서 이미 selectLayout이 호출된 경우 (box.selected === true) →
+- **단순 클릭** (`!state.dragMoved`): `EditManager.selectLayout(frame)`을 호출하여 선택 갱신.
+  - 미선택 frame였지만 mousedown에서 이미 selectLayout이 호출된 경우 (frame.selected === true) →
     selectLayout을 다시 호출하지 않음 (이벤트 중복 방지)
-  - 이미 선택된 box + Ctrl/Meta 클릭 → 그것만 선택 해제 (토글)
-  - 이미 선택된 box + 다중 선택 그룹의 일부 + 일반 클릭 → 그것만 단일로 축소
-  - 이미 선택된 box + 단일 선택 + 일반 클릭 → 변화 없음 (호출 자체를 생략)
+  - 이미 선택된 frame + Ctrl/Meta 클릭 → 그것만 선택 해제 (토글)
+  - 이미 선택된 frame + 다중 선택 그룹의 일부 + 일반 클릭 → 그것만 단일로 축소
+  - 이미 선택된 frame + 단일 선택 + 일반 클릭 → 변화 없음 (호출 자체를 생략)
   그 후 `_suppressLayoutClick()`으로 후속 click 이벤트를 차단하여 `LayoutSelectionController._onClick`과의 중복 호출을 막는다.
 - **드래그** (`state.dragMoved === true`): 선택 상태는 mousedown에서 결정된 상태를 유지.
-  - 미선택 box였다면 mousedown에서 그 box만 단일 선택으로 전환됨
-  - 이미 선택된 box였다면 기존 선택(다중 선택 포함) 유지
-  `getTopLevelDragTargets()`로 필터된 최상위 box만 이동한다.
+  - 미선택 frame였다면 mousedown에서 그 frame만 단일 선택으로 전환됨
+  - 이미 선택된 frame였다면 기존 선택(다중 선택 포함) 유지
+  `getTopLevelDragTargets()`로 필터된 최상위 frame만 이동한다.
 
 ```
 LayoutEditController._onMouseDown(event)
-    ├── _findSelectableBoxFromEvent(event)
+    ├── _findSelectableFrameFromEvent(event)
     ├── button !== 0? → return
-    ├── _isEventFromResizeHandle(event, box)? → _startResize(event, box); return
-    ├── _isEventFromDescendantLayout(event, box)? → return (하위 요소가 처리)
+    ├── _isEventFromResizeHandle(event, frame)? → _startResize(event, frame); return
+    ├── _isEventFromDescendantLayout(event, frame)? → return (하위 요소가 처리)
     ├── event.preventDefault()
     ├── event.stopPropagation()
-    └── _startDrag(event, box)              ← 드래그 상태 초기화
-        ├── BoxDragState.isDragging = true
-        ├── BoxDragState.dragMoved = false
+    └── _startDrag(event, frame)              ← 드래그 상태 초기화
+        ├── FrameDragState.isDragging = true
+        ├── FrameDragState.dragMoved = false
         └── EditManager._startLayoutDrag()  ← getTopLevelDragTargets로 drag 대상 필터
 
 LayoutEditController._onMouseUp(event)
     ├── state.dragMoved === false? → 단순 클릭
     │   ├── state.wasSelectedOnMouseDown === true? (mousedown에서 selectLayout 미호출)
-    │   │   ├── isCtrlClick || isInMultiSelection? → EditManager.selectLayout(box)
+    │   │   ├── isCtrlClick || isInMultiSelection? → EditManager.selectLayout(frame)
     │   │   │   (다중 선택 축소 또는 토글 해제)
     │   │   └── otherwise? → selectLayout 호출 생략 (선택 유지, 이벤트 중복 방지)
     │   └── state.wasSelectedOnMouseDown === false? (mousedown에서 selectLayout 호출됨)
     │       → selectLayout 호출 생략 (이미 mousedown에서 처리됨)
-    │   (참고: _startDrag는 미선택 box에 대해 mousedown 시점에 selectLayout을 호출하여
-    │    단일 선택 또는 다중 추가한다. 따라서 mousedown 직후 box.selected === true가 되어,
+    │   (참고: _startDrag는 미선택 frame에 대해 mousedown 시점에 selectLayout을 호출하여
+    │    단일 선택 또는 다중 추가한다. 따라서 mousedown 직후 frame.selected === true가 되어,
     │    위 "wasSelectedOnMouseDown === false" 분기로 진입한다.)
     │   ├── EditManager._suppressLayoutClick()  ← 후속 click 차단
     │   └── EditManager._endLayoutDrag()
@@ -1060,20 +1060,20 @@ LayoutEditController._onMouseUp(event)
 
 ### 3.1.2 하위 요소 클릭 시 이벤트 처리
 
-중첩된 레이아웃 요소 구조에서 하위 box를 클릭하면:
+중첩된 레이아웃 요소 구조에서 하위 frame를 클릭하면:
 
 ```
-하위 box 클릭 (상위 box가 선택된 상태)
+하위 frame 클릭 (상위 frame가 선택된 상태)
     │
     ├── mousedown 이벤트 (document capture)
     │   ├── LayoutEditController._onMouseDown
-    │   │   └── _findEditableBoxFromEvent → 가장 안쪽 편집 가능 box 반환
-    │   └── _isEventFromDescendantLayout(event, 상위 box) === true → return (상위는 무시)
+    │   │   └── _findEditableFrameFromEvent → 가장 안쪽 편집 가능 frame 반환
+    │   └── _isEventFromDescendantLayout(event, 상위 frame) === true → return (상위는 무시)
     │
     ├── mouseup 이벤트 (document capture)
     │   └── LayoutEditController._onMouseUp
     │       ├── state.dragMoved === false (단순 클릭)
-    │       │   └── EditManager.selectLayout(하위 box) ← 선택 갱신
+    │       │   └── EditManager.selectLayout(하위 frame) ← 선택 갱신
     │       └── _suppressLayoutClick() ← click 차단
     │
     └── click 이벤트 (window capture에서 차단됨, document capture 도달 안 함)
@@ -1096,28 +1096,28 @@ LayoutEditController._onMouseUp(event)
 
 `editableLayout`을 `false`로 설정하면:
 
-**`<x-layout-box>`**:
+**`<x-layout-frame>`**:
 1. `hovered` 속성 제거 (호버 시각적 피드백 해제)
 2. `editable-layout` DOM 속성 제거
 3. `cursor` 스타일 초기화
 
 > **참고**: `editableLayout = false` 설정 시 `selected` 속성은 제거되지 않으며 `_unregisterLayout()`도 호출되지 않는다. 선택은 항상 활성 상태로 관리되므로 모드 전환과 무관하게 유지된다.
 
-이벤트 리스너는 box에서 직접 등록하지 않으므로 제거할 `click`/`mousedown` 리스너도 없다.
+이벤트 리스너는 frame에서 직접 등록하지 않으므로 제거할 `click`/`mousedown` 리스너도 없다.
 
 ### 3.4 `disconnectedCallback` 정리
 
-요소가 DOM에서 제거되면 `EditManager._unregisterLayout()`이 호출되어 선택 목록을 정리한다. `LayoutEditController`는 계속 문서에 부착되어 있으며, 다음 이벤트에서 더 이상 DOM에 없는 box를 자연스럽게 무시한다.
+요소가 DOM에서 제거되면 `EditManager._unregisterLayout()`이 호출되어 선택 목록을 정리한다. `LayoutEditController`는 계속 문서에 부착되어 있으며, 다음 이벤트에서 더 이상 DOM에 없는 frame를 자연스럽게 무시한다.
 
 ### 3.5 EditManager의 텍스트 편집과 레이아웃 선택의 관계
 
-텍스트 편집(`focusParagraph`)과 레이아웃 선택(`selectLayout`)은 부분적으로 연동된다.
+텍스트 편집(`focusTextFrame`)과 레이아웃 선택(`selectLayout`)은 부분적으로 연동된다.
 
-- **포커스 → 선택 연동**: 단락이 텍스트 편집 포커스를 받으면 부모 `<x-layout-box>`가 자동으로 선택된다(`_selectBoxForParagraph()`).
+- **포커스 → 선택 연동**: 단락이 텍스트 편집 포커스를 받으면 부모 `<x-layout-frame>`가 자동으로 선택된다(`_selectFrameForTextFrame()`).
 - **모드 전환 시 선택 유지**: 레이아웃 편집 모드 ↔ 텍스트 편집 모드 전환 시 기존 선택은 해제되지 않는다. `editableLayout = false` 설정이 `_unregisterLayout()`을 호출하지 않으므로 선택이 유지된다.
-- **텍스트 편집 모드 진입 시 선택 축소**: `textEditMode = true` 진입 시 다중 선택이 단일 선택으로 축소된다. 단락 box가 있으면 가장 위의 단락 box가 남고, 없으면 가장 위의 선택 요소가 남는다. 남은 단락은 `focusParagraph()`로 포커스를 받는다.
-- **삽입 모드 진입 시 전체 해제**: `insertMode` 진입 시 `clearLayoutSelection(false)`로 포커스 box 포함 모든 선택이 해제된다.
-- **포커스 상실 시 선택 유지**: 포커스가 다른 단락으로 이동하지 않고 blur되는 경우, `_lastFocusedBox`를 통해 부모 box의 선택이 유지된다.
+- **텍스트 편집 모드 진입 시 선택 축소**: `textEditMode = true` 진입 시 다중 선택이 단일 선택으로 축소된다. 단락 frame가 있으면 가장 위의 단락 frame가 남고, 없으면 가장 위의 선택 요소가 남는다. 남은 단락은 `focusTextFrame()`로 포커스를 받는다.
+- **삽입 모드 진입 시 전체 해제**: `insertMode` 진입 시 `clearLayoutSelection(false)`로 포커스 frame 포함 모든 선택이 해제된다.
+- **포커스 상실 시 선택 유지**: 포커스가 다른 단락으로 이동하지 않고 blur되는 경우, `_lastFocusedFrame`를 통해 부모 frame의 선택이 유지된다.
 
 ---
 
@@ -1125,9 +1125,9 @@ LayoutEditController._onMouseUp(event)
 
 ### 4.1 개요
 
-선택된 `<x-layout-box>` 요소는 마우스 드래그로 이동할 수 있다. 드래그 중에도 주변 텍스트가 실시간으로 회피(리플로우)하여, 박스가 이동하면 텍스트가 그 주변을 흘러가는 신문 레이아웃 특유의 동작이 구현된다.
+선택된 `<x-layout-frame>` 요소는 마우스 드래그로 이동할 수 있다. 드래그 중에도 주변 텍스트가 실시간으로 회피(리플로우)하여, 프레임가 이동하면 텍스트가 그 주변을 흘러가는 신문 레이아웃 특유의 동작이 구현된다.
 
-**다중 선택 드래그**: 여러 요소가 선택된 상태에서 드래그하면 선택된 모든 최상위 요소가 함께 이동한다. 중첩(ancestor-descendant) 관계에 있는 요소 중 하위 요소는 무시되고 가장 상위 요소만 이동한다. 예를 들어, 부모 box와 그 안의 자식 box가 모두 선택된 상태에서 드래그하면 부모 box만 이동하고 자식 box는 부모와 함께 자연스럽게 이동하므로 별도로 움직이지 않는다.
+**다중 선택 드래그**: 여러 요소가 선택된 상태에서 드래그하면 선택된 모든 최상위 요소가 함께 이동한다. 중첩(ancestor-descendant) 관계에 있는 요소 중 하위 요소는 무시되고 가장 상위 요소만 이동한다. 예를 들어, 부모 frame와 그 안의 자식 frame가 모두 선택된 상태에서 드래그하면 부모 frame만 이동하고 자식 frame는 부모와 함께 자연스럽게 이동하므로 별도로 움직이지 않는다.
 
 ### 4.2 드래그 전체 흐름
 
@@ -1136,53 +1136,53 @@ LayoutEditController._onMouseUp(event)
 │                     드래그 생명주기 (Drag Lifecycle)                  │
 ├─────────────────────────────────────────────────────────────────────┤
 │                                                                     │
-│  ① mousedown (선택된 box 위에서)                                     │
+│  ① mousedown (선택된 frame 위에서)                                     │
 │     │                                                               │
 │     ├── LayoutEditController._onMouseDown (document capture)         │
-│     ├── _findSelectableBoxFromEvent(event)                             │
+│     ├── _findSelectableFrameFromEvent(event)                             │
 │     ├── button !== 0? → 무시                                        │
-│     ├── _isEventFromResizeHandle(event, box)? → _startResize(); return│
-│     ├── _isEventFromDescendantLayout(event, box)? → return            │
+│     ├── _isEventFromResizeHandle(event, frame)? → _startResize(); return│
+│     ├── _isEventFromDescendantLayout(event, frame)? → return            │
 │     ├── _isEventFromParentBtn(event)? → stopPropagation(); return    │
-│     │   (mousedown을 무시하여 box의 click 핸들러(_selectParent)가     │
-│     │    부모 박스 선택을 처리하도록 한다)                            │
+│     │   (mousedown을 무시하여 frame의 click 핸들러(_selectParent)가     │
+│     │    부모 프레임 선택을 처리하도록 한다)                            │
 │     ├── event.preventDefault()                                       │
 │     ├── event.stopPropagation()                                       │
-│     ├── 미선택 box? → EditManager.selectLayout(box)                  │
+│     ├── 미선택 frame? → EditManager.selectLayout(frame)                  │
 │     │   ├── Ctrl/Meta? → _setMultiSelect(true) (다중 선택에 추가)    │
 │     │   └── 일반?    → _setMultiSelect(false) (단일 선택으로 전환)   │
-│     ├── BoxDragState.wasSelectedOnMouseDown = box.hasAttribute('selected')│
+│     ├── FrameDragState.wasSelectedOnMouseDown = frame.hasAttribute('selected')│
 │     │   (mouseup 단순 클릭 분기에서 selectLayout 중복 호출 방지)      │
-│     ├── BoxDragState.isDragging = true                               │
-│     ├── BoxDragState.dragMoved = false                               │
-│     ├── BoxDragState.startMouseX/Y = clientX/Y                       │
-│     ├── BoxDragState.startLeft/Top = box.left/top (시작 위치 저장)   │
-│     ├── BoxDragState.originalLeft/Top/Width/Height/Position = 현재값   │
-│     ├── box.style.cursor = 'grabbing'                               │
+│     ├── FrameDragState.isDragging = true                               │
+│     ├── FrameDragState.dragMoved = false                               │
+│     ├── FrameDragState.startMouseX/Y = clientX/Y                       │
+│     ├── FrameDragState.startLeft/Top = frame.left/top (시작 위치 저장)   │
+│     ├── FrameDragState.originalLeft/Top/Width/Height/Position = 현재값   │
+│     ├── frame.style.cursor = 'grabbing'                               │
 │     ├── EditManager._startLayoutDrag()                               │
 │     │   ├── 선택된 요소 중 중첩 하위 요소 제거 (최상위만 유지)         │
 │     │   └── 각 이동 대상의 시작 위치(left/top) 기록                   │
-│     ├── BoxDragState.affectedParagraphs = _collectAffectedParagraphs(box)
+│     ├── FrameDragState.affectedTextFrames = _collectAffectedTextFrames(frame)
 │     └── document에 mousemove, mouseup, keydown 리스너 등록            │
-│     (이미 선택된 box는 선택 변경 없음. 미선택 box는 mousedown 시점에   │
+│     (이미 선택된 frame는 선택 변경 없음. 미선택 frame는 mousedown 시점에   │
 │      단일 선택 또는 다중 추가됨)                                     │
 │                                                                     │
 │  ② mousemove (드래그 중)                                              │
 │     │                                                               │
 │     ├── LayoutEditController._onMouseMove                            │
-│     ├── activeDragBox가 없으면 return                                │
-│     ├── BoxDragState.lastClientX/Y 업데이트                           │
+│     ├── activeDragFrame가 없으면 return                                │
+│     ├── FrameDragState.lastClientX/Y 업데이트                           │
 │     ├── 이동 거리 ≤ 3px? → dragMoved 유지, return                    │
-│     ├── BoxDragState.dragMoved = true                                │
+│     ├── FrameDragState.dragMoved = true                                │
 │     ├── rAF 이미 예약? → return (중복 방지)                           │
 │     └── requestAnimationFrame:                                       │
-│          ├── BoxDragState.rafId = null                               │
+│          ├── FrameDragState.rafId = null                               │
 │          ├── dx = lastClientX - startMouseX                           │
 │          ├── dy = lastClientY - startMouseY                           │
-│          ├── newPos = LayoutEditController._computeNewPosition(box, dx, dy, startLeft, startTop)│
+│          ├── newPos = LayoutEditController._computeNewPosition(frame, dx, dy, startLeft, startTop)│
 │          ├── if (newPos.converted) _applyPositionConversion(...)     │
-│          ├── else if (newPos.left !== box.left) box.left = newPos.left│
-│          ├── else if (newPos.top !== box.top) box.top = newPos.top    │
+│          ├── else if (newPos.left !== frame.left) frame.left = newPos.left│
+│          ├── else if (newPos.top !== frame.top) frame.top = newPos.top    │
 │          └── for each other drag target:                              │
 │               ├── targetState = _dragStates.get(t)                   │
 │               ├── tNewPos = _computeNewPosition(t, dx, dy, targetState.startLeft, targetState.startTop)│
@@ -1195,14 +1195,14 @@ LayoutEditController._onMouseUp(event)
 │     ├── LayoutEditController._onMouseUp                              │
 │     ├── document 리스너 제거 (mousemove, mouseup, keydown)            │
 │     ├── rAF 취소 (있으면)                                             │
-│     ├── BoxDragState.isDragging = false                              │
-│     ├── _flushRerenderAffectedParagraphs(box, state)                 │
-│     ├── box.style.cursor = 'grab' (편집 가능 시)                     │
-│     ├── BoxDragState.dragMoved === false? → 단순 클릭 분기            │
+│     ├── FrameDragState.isDragging = false                              │
+│     ├── _flushRerenderAffectedTextFrames(frame, state)                 │
+│     ├── frame.style.cursor = 'grab' (편집 가능 시)                     │
+│     ├── FrameDragState.dragMoved === false? → 단순 클릭 분기            │
 │     │   ├── state.wasSelectedOnMouseDown === true?                   │
 │     │   │   ├── isCtrlClick || isInMultiSelection?                   │
 │     │   │   │   ├── _setMultiSelect(isCtrlClick)                     │
-│     │   │   │   ├── EditManager.selectLayout(box)                    │
+│     │   │   │   ├── EditManager.selectLayout(frame)                    │
 │     │   │   │   └── _setMultiSelect(false)                            │
 │     │   │   └── otherwise? → selectLayout 호출 생략                    │
 │     │   └── state.wasSelectedOnMouseDown === false?                 │
@@ -1211,8 +1211,8 @@ LayoutEditController._onMouseUp(event)
 │     ├── EditManager._endLayoutDrag()                                 │
 │     ├── return (단순 클릭이면 아래 drag 분기 생략)                    │
 │     ├── _suppressLayoutClick()                                       │
-│     ├── 최종 위치 계산 → box.left/top 설정                           │
-│     ├── EditManager._dispatchLayoutMove(box, ...)                    │
+│     ├── 최종 위치 계산 → frame.left/top 설정                           │
+│     ├── EditManager._dispatchLayoutMove(frame, ...)                    │
 │     ├── for each other drag target:                                  │
 │     │    ├── tNewPos = _computeNewPosition(t, dx, dy, targetState.startLeft, targetState.startTop)│
 │     │    ├── t.left/top 설정                                         │
@@ -1225,12 +1225,12 @@ LayoutEditController._onMouseUp(event)
 │     ├── event.preventDefault() + stopPropagation() ← 모드 전환 차단  │
 │     ├── rAF 취소 (있으면)                                             │
 │     ├── document 리스너 제거 (mousemove, mouseup, keydown)            │
-│     ├── BoxDragState.isDragging = false                              │
-│     ├── BoxDragState.dragMoved = false                               │
-│     ├── _flushRerenderAffectedParagraphs(box, state)                 │
-│     ├── box.style.cursor = 'grab' (편집 가능 시)                     │
-│     ├── _applyPositionConversion(box, originalPosition, originalLeft/Top/Width/Height)│
-│     ├── EditManager._dispatchLayoutMove(box, start, start, canceled=true)│
+│     ├── FrameDragState.isDragging = false                              │
+│     ├── FrameDragState.dragMoved = false                               │
+│     ├── _flushRerenderAffectedTextFrames(frame, state)                 │
+│     ├── frame.style.cursor = 'grab' (편집 가능 시)                     │
+│     ├── _applyPositionConversion(frame, originalPosition, originalLeft/Top/Width/Height)│
+│     ├── EditManager._dispatchLayoutMove(frame, start, start, canceled=true)│
 │     ├── for each other drag target:                                  │
 │     │    ├── _applyPositionConversion(t, targetState.originalPosition, targetState.originalLeft/Top/Width/Height)│
 │     │    └── EditManager._dispatchLayoutMove(t, start, start, canceled=true)│
@@ -1239,17 +1239,17 @@ LayoutEditController._onMouseUp(event)
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
-### 4.3 위치 계산: `LayoutEditController._computeNewPosition(box, deltaPxX, deltaPxY, startLeft?, startTop?)`
+### 4.3 위치 계산: `LayoutEditController._computeNewPosition(frame, deltaPxX, deltaPxY, startLeft?, startTop?)`
 
 드래그 중 마우스 이동량(픽셀)을 받아 최종 위치를 계산한다. `position` 모드와 부모 요소 종류에 따라 다른 스냅/클램핑/변환 로직을 적용한다.
 
-다중 선택 드래그에서 각 대상 요소의 시작 위치를 독립적으로 전달할 수 있다. `startLeft`/`startTop`을 생략하면 해당 box의 `BoxDragState.startLeft`/`startTop`을 사용한다.
+다중 선택 드래그에서 각 대상 요소의 시작 위치를 독립적으로 전달할 수 있다. `startLeft`/`startTop`을 생략하면 해당 frame의 `FrameDragState.startLeft`/`startTop`을 사용한다.
 
-**반환값**: `{ left: number; top: number; converted?: { position: BoxPosition; left: number; top: number; width: number; height: number } }`
+**반환값**: `{ left: number; top: number; converted?: { position: FramePosition; left: number; top: number; width: number; height: number } }`
 
 `converted` 필드가 있으면 위치 변환이 필요함을 나타낸다. 드래그 핸들러는 이 필드를 확인하여 `position`, `left`, `top`, `width`, `height`를 모두 갱신한다.
 
-실제 구현은 `src/edit/layout-edit-controller.ts`에 있으며, box 인스턴스에 의존하지 않고 인자로 받은 box의 좌표계와 부모 모델(parentModel)을 기반으로 계산한다.
+실제 구현은 `src/edit/layout-edit-controller.ts`에 있으며, frame 인스턴스에 의존하지 않고 인자로 받은 frame의 좌표계와 부모 모델(parentModel)을 기반으로 계산한다.
 
 #### 4.3.1 static 모드 (컬럼 그리드)
 
@@ -1285,13 +1285,13 @@ return { left: newLeft, top: newTop }
 - **position 자동 변환은 발생하지 않는다.** 드래그 중 static ↔ absolute 변환이 일어나지 않는다.
 ```
 
-- **컬럼 스냅**: 박스의 왼쪽 가장자리가 가장 가까운 컬럼에 스냅된다.
-- **라인 스냅**: 박스의 위쪽 가장자리가 `lineHeight` 단위로 스냅된다.
-- **범위 제한**: 박스가 `columnCount - width` 이상의 컬럼, `maxTop` 이상의 라인으로 이동하지 못한다.
+- **컬럼 스냅**: 프레임의 왼쪽 가장자리가 가장 가까운 컬럼에 스냅된다.
+- **라인 스냅**: 프레임의 위쪽 가장자리가 `lineHeight` 단위로 스냅된다.
+- **범위 제한**: 프레임가 `columnCount - width` 이상의 컬럼, `maxTop` 이상의 라인으로 이동하지 못한다.
 - **문서 영역 밖 변환**: 클램핑 전의 mm 위치가 편집 영역 밖이면 absolute 위치로 자동 변환된다.
-- **`maxTop` 계산 (static box 렌더링 높이 원칙)**: static box 렌더링 높이 N라인 = `(N-1) * lineHeight + fontSize` (마지막 라인 line gap 제외). 박스의 렌더링 하단이 `editableTextHeight`를 넘지 않도록: `(top + height - 1) * lineHeight + fontSize ≤ editableTextHeight` → `maxTop = floor((editableTextHeight - fontSize) / lineHeight) - height + 1`. `fontSize`를 누락하면 박스가 부모 하단까지 내려가지 않는 버그가 재발한다. (`RULES.md § 1.8` 참조)
+- **`maxTop` 계산 (static frame 렌더링 높이 원칙)**: static frame 렌더링 높이 N라인 = `(N-1) * lineHeight + fontSize` (마지막 라인 line gap 제외). 프레임의 렌더링 하단이 `editableTextHeight`를 넘지 않도록: `(top + height - 1) * lineHeight + fontSize ≤ editableTextHeight` → `maxTop = floor((editableTextHeight - fontSize) / lineHeight) - height + 1`. `fontSize`를 누락하면 프레임가 부모 하단까지 내려가지 않는 버그가 재발한다. (`RULES.md § 1.8` 참조)
 - `columnCoords`, `lineHeight`, `columnCount`, `editableTextHeight`, `fontSize`는 부모의 `GridCalculatorEngine`(=`parentModel`)에서 가져온다.
-- `parentModel`이 없으면 (예: 박스가 DOM에 연결되지 않은 경우) 시작 위치를 그대로 반환한다.
+- `parentModel`이 없으면 (예: 프레임가 DOM에 연결되지 않은 경우) 시작 위치를 그대로 반환한다.
 
 #### 4.3.2 absolute 모드 (mm 좌표)
 
@@ -1318,7 +1318,7 @@ newTop  = dragStartTop  + deltaMmY
 ```
 
 - **문서 직계 자식**: 클램핑 없이 자유롭게 이동. 음수 좌표도 가능. position은 absolute를 유지한다.
-- **다른 박스 안**: 부모의 padding을 고려하여 박스가 부모 영역 밖으로 나가지 않도록 클램핑.
+- **다른 프레임 안**: 부모의 padding을 고려하여 프레임가 부모 영역 밖으로 나가지 않도록 클램핑.
 - **position 자동 변환은 발생하지 않는다.** absolute 요소가 편집 영역 안으로 들어와도 static으로 변환되지 않는다.
 
 ### 4.4 위치 설정 시 파이프라인: `left`/`top` setter
@@ -1328,20 +1328,20 @@ set left(value: number) {
   if (this._left === value) return;  // 동일 값이면 무시 (불필요한 리렌더 방지)
   this._left = value;
   this.layout();                     // ← 1) DOM 재배치
-  this._rerenderAffectedParagraphs();// ← 2) 주변 텍스트 리플로우
+  this._rerenderAffectedTextFrames();// ← 2) 주변 텍스트 리플로우
 }
 
 set top(value: number) {
   if (this._top === value) return;
   this._top = value;
   this.layout();                     // ← 1) DOM 재배치
-  this._rerenderAffectedParagraphs();// ← 2) 주변 텍스트 리플로우
+  this._rerenderAffectedTextFrames();// ← 2) 주변 텍스트 리플로우
 }
 ```
 
 setter가 호출될 때마다:
-1. **`this.layout()`**: GridCalculatorEngine를 사용하여 박스와 자식 요소의 위치·크기를 재계산하고 DOM 스타일을 업데이트한다.
-2. **`this._rerenderAffectedParagraphs()`**: 영향받는 단락들의 텍스트 레이아웃을 재실행하여 이미지/박스 회피를 다시 계산한다.
+1. **`this.layout()`**: GridCalculatorEngine를 사용하여 프레임와 자식 요소의 위치·크기를 재계산하고 DOM 스타일을 업데이트한다.
+2. **`this._rerenderAffectedTextFrames()`**: 영향받는 단락들의 텍스트 레이아웃을 재실행하여 이미지/프레임 회피를 다시 계산한다.
 
 ### 4.4 드래그 중 position 변환 불가
 
@@ -1356,9 +1356,9 @@ position 변환이 필요하면 `convertPosition()`을 명시적으로 호출해
 
 ESC 키로 드래그를 취소하면 원래 상태로 완전히 복원된다:
 
-1. `box.applyPositionConversion(originalPosition, originalLeft, originalTop, originalWidth, originalHeight)` (static ↔ absolute 복원)
+1. `frame.applyPositionConversion(originalPosition, originalLeft, originalTop, originalWidth, originalHeight)` (static ↔ absolute 복원)
 
-`BoxDragState.originalPosition`, `originalLeft`, `originalTop`, `originalWidth`, `originalHeight`는 `_startDrag()`에서 저장된다. 다중 선택의 경우, `LayoutEditController`가 모든 드래그 대상의 시작 상태를 저장하고, ESC 시 각각 `applyPositionConversion()`을 호출하여 원래 상태로 복원한다.
+`FrameDragState.originalPosition`, `originalLeft`, `originalTop`, `originalWidth`, `originalHeight`는 `_startDrag()`에서 저장된다. 다중 선택의 경우, `LayoutEditController`가 모든 드래그 대상의 시작 상태를 저장하고, ESC 시 각각 `applyPositionConversion()`을 호출하여 원래 상태로 복원한다.
 
 #### 4.4.5 컬럼 보존: `_savedColumns` / `_savedGap`
 
@@ -1388,7 +1388,7 @@ gap: this.position !== 'absolute'
   : this._savedGap,                                         // absolute: 저장된 값
 ```
 
-이렇게 하면 absolute 모드에서도 박스 내부의 단락이 원래 컬럼 수를 유지하여 텍스트 레이아웃이 붕괴되지 않는다.
+이렇게 하면 absolute 모드에서도 프레임 내부의 단락이 원래 컬럼 수를 유지하여 텍스트 레이아웃이 붕괴되지 않는다.
 
 **ESC 취소 시**: `_dragOriginal*` 필드에 드래그 시작 전 원래 `position`/`left`/`top`/`width`/`height`가 저장되어 있으므로, ESC 시 `_applyPositionConversion(_dragOriginalPosition, ...)`을 호출하면 `absolute` → `static` 변환 경로를 타서 `_savedColumns = 1`, `_savedGap = 0`으로 초기화되고 `layout()`이 static 좌표로 컬럼/갭을 재계산한다.
 
@@ -1397,11 +1397,11 @@ gap: this.position !== 'absolute'
 프로그래밍 방식으로 position 모드를 변환할 수 있는 public 메서드. 드래그 중에는 자동 변환이 발생하지 않으므로, 변환이 필요하면 이 메서드를 명시적으로 호출해야 한다.
 
 ```typescript
-box.convertPosition('absolute');  // static → absolute
-box.convertPosition('static');    // absolute → static
+frame.convertPosition('absolute');  // static → absolute
+frame.convertPosition('static');    // absolute → static
 ```
 
-`LayoutEditController`는 드래그 중 position 변환이 필요할 때 `box.applyPositionConversion(position, left, top, width, height)`를 호출한다. 이 메서드는 `_applyPositionConversion()`의 public wrapper로, position과 좌표/크기를 원자적으로 갱신하고 한 번의 `layout()` 호출로 처리한다.
+`LayoutEditController`는 드래그 중 position 변환이 필요할 때 `frame.applyPositionConversion(position, left, top, width, height)`를 호출한다. 이 메서드는 `_applyPositionConversion()`의 public wrapper로, position과 좌표/크기를 원자적으로 갱신하고 한 번의 `layout()` 호출로 처리한다.
 
 **static → absolute 변환**:
 1. `columnCoords[left].x1` → `absLeft`
@@ -1428,7 +1428,7 @@ box.convertPosition('static');    // absolute → static
 |---------------|------|------|
 | `static` | 모든 경우 | 컬럼/라인 스냅 + 클램핑. 편집 영역 밖으로 나갈 수 없음. 변환 없음 |
 | `absolute` (문서 직계 자식) | 모든 경우 | 클램핑 없이 자유 이동 (음수 좌표 가능). 변환 없음 |
-| `absolute` (다른 박스 안) | 모든 경우 | 부모 padding 영역 내로 클램핑. 변환 없음 |
+| `absolute` (다른 프레임 안) | 모든 경우 | 부모 padding 영역 내로 클램핑. 변환 없음 |
 
 ### 4.5 부모 변경 모드 (Reparent Mode)
 
@@ -1436,7 +1436,7 @@ box.convertPosition('static');    // absolute → static
 
 #### 4.5.1 개요
 
-reparent 모드에서는 box를 드래그하여 다른 컨테이너로 옮기거나 부모 밖으로 빼낼 수 있다. 일반 `move` 모드와 달리 부모 경계를 벗어날 수 있으며, mouseup 시점의 커서 위치로 새 부모를 결정한다.
+reparent 모드에서는 frame를 드래그하여 다른 컨테이너로 옮기거나 부모 밖으로 빼낼 수 있다. 일반 `move` 모드와 달리 부모 경계를 벗어날 수 있으며, mouseup 시점의 커서 위치로 새 부모를 결정한다.
 
 ```typescript
 manager.layoutEditMode = { type: 'reparent' };
@@ -1448,22 +1448,22 @@ reparent 모드에서는 부모 안과 밖을 자동으로 전환하며 동작�
 
 | 상태 | 조건 | 동작 |
 |------|------|------|
-| **부모 안** | 클램핑 위치 = 자유 이동 위치 | `box.left`/`box.top` 설정 (일반 이동), `transform = ''` |
-| **부모 밖** | 클램핑 위치 ≠ 자유 이동 위치 | `box.left`/`box.top`을 클램핑 위치로 고정, `transform`으로 초과분 이동 |
+| **부모 안** | 클램핑 위치 = 자유 이동 위치 | `frame.left`/`frame.top` 설정 (일반 이동), `transform = ''` |
+| **부모 밖** | 클램핑 위치 ≠ 자유 이동 위치 | `frame.left`/`frame.top`을 클램핑 위치로 고정, `transform`으로 초과분 이동 |
 
 매 rAF 프레임마다 `_applyReparentDragMove`가 호출되어:
 
 1. `_computeNewPosition`(클램핑 포함)으로 부모 안에서의 최대 이동 위치 계산 → `clamped`
 2. 클램핑 없는 자유 이동 위치 계산 → `free`
-   - static box: 시작 위치를 absolute mm로 변환 + delta → 다시 컬럼/라인 인덱스로 변환
-   - absolute box: `startLeft + deltaMm`
-3. `clamped == free` → **부모 안**: `box.left`/`box.top` 설정, `transform = ''`
+   - static frame: 시작 위치를 absolute mm로 변환 + delta → 다시 컬럼/라인 인덱스로 변환
+   - absolute frame: `startLeft + deltaMm`
+3. `clamped == free` → **부모 안**: `frame.left`/`frame.top` 설정, `transform = ''`
 4. `clamped != free` → **부모 밖**:
-   - 처음 진입 시: `reparentOutside`에 마우스 위치와 클램핑된 box 위치 기록
-   - `box.left`/`box.top`을 클램핑 위치로 고정 (box 렌더링 크기 유지)
-   - 진입 시점부터의 마우스 delta를 `box.style.transform`으로 적용
+   - 처음 진입 시: `reparentOutside`에 마우스 위치와 클램핑된 frame 위치 기록
+   - `frame.left`/`frame.top`을 클램핑 위치로 고정 (frame 렌더링 크기 유지)
+   - 진입 시점부터의 마우스 delta를 `frame.style.transform`으로 적용
 
-이 방식으로 부모 안에서는 텍스트 회피 등 일반 렌더링이 동작하고, 부모 밖으로 나가면 box의 렌더링 크기가 찌그러지지 않는다.
+이 방식으로 부모 안에서는 텍스트 회피 등 일반 렌더링이 동작하고, 부모 밖으로 나가면 frame의 렌더링 크기가 찌그러지지 않는다.
 
 #### 4.5.3 드래그 중 컨테이너 하이라이트
 
@@ -1473,10 +1473,10 @@ reparent 모드 드래그 중, 커서 위치의 들어갈 수 있는 컨테이�
 _onMouseMove rAF 콜백
     │
     ▼
-_updateReparentHighlight(box, clientX, clientY)
+_updateReparentHighlight(frame, clientX, clientY)
     │
-    ├── _findReparentContainer(box, clientX, clientY) → candidate
-    ├── candidate === box.parentElement? → target = null (하이라이트 없음)
+    ├── _findReparentContainer(frame, clientX, clientY) → candidate
+    ├── candidate === frame.parentElement? → target = null (하이라이트 없음)
     ├── target === _reparentHighlightTarget? → no-op (동일 컨테이너)
     ├── 이전 하이라이트 제거: _reparentHighlightTarget.removeAttribute('reparent-target')
     └── 새 하이라이트 설정: target.setAttribute('reparent-target', '')
@@ -1484,71 +1484,71 @@ _updateReparentHighlight(box, clientX, clientY)
 
 | 속성 | 색상 | 적용 대상 | 조건 |
 |------|------|----------|------|
-| `reparent-target` | 주황 (`#ff9800`, 2px) | box, document 또는 `<x-layout-td>` | reparent 드래그 중 들어갈 수 있는 컨테이너. **삽입 모드**에서도 동일한 속성/CSS로 컨테이너 하이라이트 표시 (`InsertController._updateInsertHighlight`)|
+| `reparent-target` | 주황 (`#ff9800`, 2px) | frame, document 또는 `<x-layout-td>` | reparent 드래그 중 들어갈 수 있는 컨테이너. **삽입 모드**에서도 동일한 속성/CSS로 컨테이너 하이라이트 표시 (`InsertController._updateInsertHighlight`)|
 
 하이라이트는 `_onMouseUp`, `_onKeyDown`(ESC), `_cancelAllDrags`(detach)에서 `_clearReparentHighlight()`로 제거된다.
 
 #### 4.5.4 mouseup 시 부모 변경 (`_tryReparent`)
 
-mouseup 시점에 `_tryReparent`가 호출된다. 이 메서드는 **data 추출 → 좌표 변환 → 기존 box 제거 → 새 box 생성** 방식으로 동작한다.
+mouseup 시점에 `_tryReparent`가 호출된다. 이 메서드는 **data 추출 → 좌표 변환 → 기존 frame 제거 → 새 frame 생성** 방식으로 동작한다.
 
 ```
 _onMouseUp (reparent 모드, dragMoved === true)
     │
     ▼
-_tryReparent(box, clientX, clientY, state)
+_tryReparent(frame, clientX, clientY, state)
     │
-    ├── 1. _findReparentContainer(box, clientX, clientY) → newContainer
+    ├── 1. _findReparentContainer(frame, clientX, clientY) → newContainer
     │   ├── elementsFromPoint로 후보 수집
-    │   ├── box 자신/자손, lock, 비-box 자식이 있는 box 제외
-    │   ├── `<x-layout-td>` 셀도 후보: static position 자식 box가 없는 TD만 허용 (빈 TD이거나 absolute box만 가진 TD)
-    │   ├── editableRootId 설정 시 root box 내부의 컨테이너만 후보 (root 밖 reparent 금지)
+    │   ├── frame 자신/자손, lock, 비-frame 자식이 있는 frame 제외
+    │   ├── `<x-layout-td>` 셀도 후보: static position 자식 frame가 없는 TD만 허용 (빈 TD이거나 absolute frame만 가진 TD)
+    │   ├── editableRootId 설정 시 root frame 내부의 컨테이너만 후보 (root 밖 reparent 금지)
     │   ├── 기하학적 rect containment 폴백 (elementsFromPoint가 컨테이너를 찾지 못한 경우)
-    │   │   ├── 드래그 중인 box의 rect를 완전히 포함하는 가장 안쪽의 TD, 그다음 box를 querySelectorAll로 순회
-    │   │   ├── static position 자식이 있는 TD는 제외; 비-box 자식이 있는 box는 제외
-    │   │   ├── editableRootId 설정 시 root box 내부의 컨테이너만 후보
+    │   │   ├── 드래그 중인 frame의 rect를 완전히 포함하는 가장 안쪽의 TD, 그다음 frame를 querySelectorAll로 순회
+    │   │   ├── static position 자식이 있는 TD는 제외; 비-frame 자식이 있는 frame는 제외
+    │   │   ├── editableRootId 설정 시 root frame 내부의 컨테이너만 후보
     │   │   ├── 1px 허용 오차로 서브픽셀 경계 문제 흡수
     │   │   └── 가장 작은 면적(가장 안쪽) 컨테이너를 선택
     │   └── 없으면 EditManager 루트(editableRootId 또는 document)로 폴백
-    │       (editableRootId 설정 시 document가 아닌 root box로 폴백)
+    │       (editableRootId 설정 시 document가 아닌 root frame로 폴백)
     │
-    ├── 2. newContainer === box.parentElement? → return null (부모 변경 없음)
+    ├── 2. newContainer === frame.parentElement? → return null (부모 변경 없음)
     │
-    ├── 3. box의 화면 위치(getBoundingClientRect)를 새 컨테이너 내부 mm 좌표로 변환
+    ├── 3. frame의 화면 위치(getBoundingClientRect)를 새 컨테이너 내부 mm 좌표로 변환
     │   ├── containerPaddingLeft/Top 고려
     │   └── screenPxToMm() 사용 (scale 보정 적용)
     │
     ├── 4. 새 컨테이너 내 최대 z-index + 1 계산
     │
-    ├── 5. box.data 추출 (자손 트리 포함, 원래 position/width/height 유지)
+    ├── 5. frame.data 추출 (자손 트리 포함, 원래 position/width/height 유지)
     │
-    ├── 6. boxData 좌표 변환 (position 유지):
+    ├── 6. frameData 좌표 변환 (position 유지):
     │   ├── static + newContainer.model →
     │   │   ├── newContainer가 `<x-layout-td>` → left=0, top=0, width=1, height=1 (셀 가득)
     │   │   └── 그 외 → 컬럼/라인 스냅 (left/top만 변환, width/height 유지)
     │   └── absolute (또는 모델 없음) → absolute mm 좌표 (left/top만 변환, width/height 유지)
     │
-    ├── 7. boxData.zIndex = 새 컨테이너 최대 z-index + 1
+    ├── 7. frameData.zIndex = 새 컨테이너 최대 z-index + 1
     │
-    ├── 8. box.remove() — 기존 box 제거
+    ├── 8. frame.remove() — 기존 frame 제거
     │
-    ├── 9. newContainer.appendChildData(boxData) — 새 box 생성
+    ├── 9. newContainer.appendChildData(frameData) — 새 frame 생성
     │   └── data setter 전체 파이프라인 실행 (layout + render)
     │
-    └── 10. return { container: newContainer, newBox }
+    └── 10. return { container: newContainer, newFrame }
 ```
 
-**position 유지**: 원래 `static`인 box는 새 컨테이너에서도 `static`으로 유지되며, 컬럼/라인 스냅이 적용된다. 새 컨테이너가 `<x-layout-td>`이면 `left=0, top=0, width=1, height=1`로 설정되어 셀을 가득 채운다. 원래 `absolute`인 box는 `absolute`로 유지되며 mm 좌표로 변환된다.
+**position 유지**: 원래 `static`인 frame는 새 컨테이너에서도 `static`으로 유지되며, 컬럼/라인 스냅이 적용된다. 새 컨테이너가 `<x-layout-td>`이면 `left=0, top=0, width=1, height=1`로 설정되어 셀을 가득 채운다. 원래 `absolute`인 frame는 `absolute`로 유지되며 mm 좌표로 변환된다.
 
-**width/height 보존**: `box.data`에서 추출한 원래 `width`/`height`가 그대로 유지된다. 화면 위치(`getBoundingClientRect`)에서 다시 계산하지 않으므로, 부모 밖으로 드래그하여 box 렌더링 크기가 찌그러진 상태에서도 올바른 크기로 새 box가 생성된다.
+**width/height 보존**: `frame.data`에서 추출한 원래 `width`/`height`가 그대로 유지된다. 화면 위치(`getBoundingClientRect`)에서 다시 계산하지 않으므로, 부모 밖으로 드래그하여 frame 렌더링 크기가 찌그러진 상태에서도 올바른 크기로 새 frame가 생성된다.
 
-**zIndex**: 새 컨테이너 내 기존 자식들의 최대 z-index + 1로 설정되어, 옮겨간 box가 최상위에 표시된다.
+**zIndex**: 새 컨테이너 내 기존 자식들의 최대 z-index + 1로 설정되어, 옮겨간 frame가 최상위에 표시된다.
 
-**id 보존**: `box.data`의 `id`가 그대로 전달되므로, 새 box도 동일한 `id`를 갖는다.
+**id 보존**: `frame.data`의 `id`가 그대로 전달되므로, 새 frame도 동일한 `id`를 갖는다.
 
-**`appendChildData`**: `LayoutBoxElement`, `LayoutPageElement`, `LayoutTableCellElement`의 public 메서드로, `BoxData`를 받아 `<x-layout-box>` 요소를 생성하고 `data` setter의 전체 초기화 파이프라인(`_layoutStructure` → `_applyStyle` → `_renderBorder` → `_propagateInheritStyle` → `render`)을 실행하여 반환한다.
+**`appendChildData`**: `LayoutFrameElement`, `LayoutPageElement`, `LayoutTableCellElement`의 public 메서드로, `FrameData`를 받아 `<x-layout-frame>` 요소를 생성하고 `data` setter의 전체 초기화 파이프라인(`_layoutStructure` → `_applyStyle` → `_renderBorder` → `_propagateInheritStyle` → `render`)을 실행하여 반환한다.
 
-**레이아웃 추가/제거 이벤트**: `_tryReparent`는 기존 box 제거 후 `_dispatchLayoutRemove`, 새 box 생성 후 `_dispatchLayoutAdd`를 호출하여 레이아웃 변경을 외부에 알린다. `source` 필드는 `'reparent'`로 설정된다.
+**레이아웃 추가/제거 이벤트**: `_tryReparent`는 기존 frame 제거 후 `_dispatchLayoutRemove`, 새 frame 생성 후 `_dispatchLayoutAdd`를 호출하여 레이아웃 변경을 외부에 알린다. `source` 필드는 `'reparent'`로 설정된다.
 
 #### 4.5.5 `_onMouseUp`에서의 reparent 처리
 
@@ -1561,14 +1561,14 @@ _onMouseUp (reparent 모드)
     │   └── getBoundingClientRect()가 transform 반영된 화면 위치 반환
     │
     ├── reparent 성공 시:
-    │   ├── box.style.transform = '' (box가 제거되었으므로 의미 없지만 일관성)
-    │   ├── manager.selectLayout(newBox) — 새 box로 선택 갱신
-    │   └── _dispatchLayoutMove(newBox, ..., newContainer, previousContainer)
+    │   ├── frame.style.transform = '' (frame가 제거되었으므로 의미 없지만 일관성)
+    │   ├── manager.selectLayout(newFrame) — 새 frame로 선택 갱신
+    │   └── _dispatchLayoutMove(newFrame, ..., newContainer, previousContainer)
     │
     └── reparent 실패 시 (부모 변경 없음):
-        ├── box.style.transform = '' — 원위치 복원
-        ├── _computeNewPosition → box.left/top 설정 (일반 move 처리)
-        └── _dispatchLayoutMove(box, ...)
+        ├── frame.style.transform = '' — 원위치 복원
+        ├── _computeNewPosition → frame.left/top 설정 (일반 move 처리)
+        └── _dispatchLayoutMove(frame, ...)
 ```
 
 #### 4.5.6 `layoutMove` 이벤트에 reparent 정보 포함
@@ -1589,36 +1589,36 @@ manager.addEventListener('layoutMove', (event) => {
 
 #### 4.5.7 제한 사항
 
-- **자기 자신/자손 안으로 넣을 수 없음**: `elementsFromPoint` 결과에서 box 자신과 box의 자손을 제외한다.
-- **lock된 box 안으로 넣을 수 없음**: lock된 컨테이너는 후보에서 제외된다.
-- **비-box 자식이 있는 box 안으로 넣을 수 없음**: 단락이나 이미지가 이미 들어 있는 박스는 컨테이너로 부적합 (삽입 모드와 동일한 규칙).
-- **static 자식이 있는 TD는 reparent 타겟 불가**: `<x-layout-td>` 셀 중 `position: 'static'`인 자식 box를 가진 셀은 reparent 타겟에서 제외된다. static box는 TD content 영역에 100%로 자동 맞춤되므로 두 개 이상 공존할 수 없기 때문이다. 빈 TD이거나 absolute box만 가진 TD만 reparent 타겟이 될 수 있다.
-- **다중 선택 reparent**: 다중 선택 상태에서 reparent 모드 드래그 시 각 box가 mouseup 위치의 컨테이너로 독립적으로 reparenting된다.
-- **ESC 취소 시 원래 부모로 복원**: ESC는 `box.style.transform = ''`로 초기화하고 position/좌표를 원래 상태로 복원한다. reparenting 자체는 mouseup 시에만 발생하므로 ESC 시점에는 부모가 변경되지 않은 상태이다.
-- **새 box 참조**: reparent 성공 시 기존 box는 제거되고 새 box가 생성되므로, 외부에서 기존 box 참조를 보유하고 있으면 무효화된다. `layoutMove` 이벤트의 `layoutElement`는 새 box를 가리킨다.
+- **자기 자신/자손 안으로 넣을 수 없음**: `elementsFromPoint` 결과에서 frame 자신과 frame의 자손을 제외한다.
+- **lock된 frame 안으로 넣을 수 없음**: lock된 컨테이너는 후보에서 제외된다.
+- **비-frame 자식이 있는 frame 안으로 넣을 수 없음**: 단락이나 이미지가 이미 들어 있는 프레임는 컨테이너로 부적합 (삽입 모드와 동일한 규칙).
+- **static 자식이 있는 TD는 reparent 타겟 불가**: `<x-layout-td>` 셀 중 `position: 'static'`인 자식 frame를 가진 셀은 reparent 타겟에서 제외된다. static frame는 TD content 영역에 100%로 자동 맞춤되므로 두 개 이상 공존할 수 없기 때문이다. 빈 TD이거나 absolute frame만 가진 TD만 reparent 타겟이 될 수 있다.
+- **다중 선택 reparent**: 다중 선택 상태에서 reparent 모드 드래그 시 각 frame가 mouseup 위치의 컨테이너로 독립적으로 reparenting된다.
+- **ESC 취소 시 원래 부모로 복원**: ESC는 `frame.style.transform = ''`로 초기화하고 position/좌표를 원래 상태로 복원한다. reparenting 자체는 mouseup 시에만 발생하므로 ESC 시점에는 부모가 변경되지 않은 상태이다.
+- **새 frame 참조**: reparent 성공 시 기존 frame는 제거되고 새 frame가 생성되므로, 외부에서 기존 frame 참조를 보유하고 있으면 무효화된다. `layoutMove` 이벤트의 `layoutElement`는 새 frame를 가리킨다.
 
-#### 4.5.8 TD 내부 box의 reparent drag
+#### 4.5.8 TD 내부 frame의 reparent drag
 
-reparent 모드에서 TD 내부 box를 드래그하면 셀 블록 drag 대신 box reparent drag가 실행된다. 두 컨트롤러의 mousedown 핸들러가 reparent 모드에서 cell drag/cell block 처리를 건너뛰도록 협동한다:
+reparent 모드에서 TD 내부 frame를 드래그하면 셀 블록 drag 대신 frame reparent drag가 실행된다. 두 컨트롤러의 mousedown 핸들러가 reparent 모드에서 cell drag/cell block 처리를 건너뛰도록 협동한다:
 
 ```
-TD 내부 box mousedown (reparent 모드)
+TD 내부 frame mousedown (reparent 모드)
     │
     ├── LayoutSelectionController._onMouseDown (capture, 먼저 실행)
     │   ├── table 내부 클릭 → TD 추출
     │   ├── manager.layoutEditType === 'reparent'? → cell drag 시작 건너뜀
-    │   │   ├── TD 내부 box를 selectLayout으로 선택
+    │   │   ├── TD 내부 frame를 selectLayout으로 선택
     │   │   └── return (stopImmediatePropagation 호출 안 함 → 이벤트 전파 허용)
     │   └── (reparent 모드가 아니면 기존대로 cell drag 시작)
     │
     └── LayoutEditController._onMouseDown (capture, 나중 실행)
         ├── table 내부 클릭, kc.selection 활성?
         │   └── manager.layoutEditType === 'reparent'? → 셀 블록 갱신 건너뜀
-        ├── _findEditableBoxFromEvent → TD 내부 box 반환
-        └── _startDrag(event, box) → reparent drag 시작
+        ├── _findEditableFrameFromEvent → TD 내부 frame 반환
+        └── _startDrag(event, frame) → reparent drag 시작
 ```
 
-이 협동 없이는 `LayoutSelectionController._onMouseDown`이 `stopImmediatePropagation()`으로 이벤트를 소비하여 `LayoutEditController`의 box drag가 실행되지 않는다. reparent 모드에서만 이 협동 분기가 활성화되며, 일반 move 모드와 읽기 모드에서는 기존대로 cell drag가 동작한다.
+이 협동 없이는 `LayoutSelectionController._onMouseDown`이 `stopImmediatePropagation()`으로 이벤트를 소비하여 `LayoutEditController`의 frame drag가 실행되지 않는다. reparent 모드에서만 이 협동 분기가 활성화되며, 일반 move 모드와 읽기 모드에서는 기존대로 cell drag가 동작한다.
 
 ---
 
@@ -1626,26 +1626,26 @@ TD 내부 box mousedown (reparent 모드)
 
 ### 5.1 개요
 
-드래그 중 박스가 이동하면 주변 단락의 텍스트가 실시간으로 박스를 회피하여 다시 배치된다. 이것이 신문 레이아웃 엔진의 핵심 기능이다: 텍스트가 이미지나 다른 박스 주변을 자연스럽게 흘러가는 동작.
+드래그 중 프레임가 이동하면 주변 단락의 텍스트가 실시간으로 프레임를 회피하여 다시 배치된다. 이것이 신문 레이아웃 엔진의 핵심 기능이다: 텍스트가 이미지나 다른 프레임 주변을 자연스럽게 흘러가는 동작.
 
-### 5.2 `_rerenderAffectedParagraphs()` 호출 흐름
+### 5.2 `_rerenderAffectedTextFrames()` 호출 흐름
 
 ```
 left/top setter 호출
     │
     ▼
-_rerenderAffectedParagraphs()
+_rerenderAffectedTextFrames()
     │
     ├── 1) 자식 단락 수집
     │   for (item of this.items):
-    │     if item.type === 'paragraph' → affected.add(item)
+    │     if item.type === 'text-frame' → affected.add(item)
     │
     ├── 2) 형제 단락 수집
     │   for (sibling of this.parentElement.items):
     │     if sibling === this → skip
-    │     _collectParagraphs(sibling, affected)
-    │         ├── paragraph → add
-    │         └── box → 재귀적으로 자식 탐색
+    │     _collectTextFrames(sibling, affected)
+    │         ├── textFrame → add
+    │         └── frame → 재귀적으로 자식 탐색
     │
     └── 3) 수집된 단락 리렌더
         for (p of affected):
@@ -1654,13 +1654,13 @@ _rerenderAffectedParagraphs()
 ```
 
 **수집 범위**:
-- **자식 단락**: 이동하는 박스 안에 포함된 단락들. 박스가 이동하면 내부 단락도 함께 이동하므로 재배치가 필요하다.
-- **형제 단락**: 같은 부모 안에 있는 다른 박스/단락. 박스가 이동하면 형제 단락의 오버랩 회피 영역이 변하므로 리렌더가 필요하다.
+- **자식 단락**: 이동하는 프레임 안에 포함된 단락들. 프레임가 이동하면 내부 단락도 함께 이동하므로 재배치가 필요하다.
+- **형제 단락**: 같은 부모 안에 있는 다른 프레임/단락. 프레임가 이동하면 형제 단락의 오버랩 회피 영역이 변하므로 리렌더가 필요하다.
 
-### 5.3 단락 렌더 파이프라인 (`paragraph.render()`)
+### 5.3 단락 렌더 파이프라인 (`textFrame.render()`)
 
 ```
-paragraph.render()
+textFrame.render()
     │
     ▼
 _structureDirty === true?
@@ -1671,11 +1671,11 @@ _structureDirty === true?
     │   │       ├── 컬럼 폭, 라인 높이, 간격 계산
     │   │       └── ppm (pixels-per-mm) 측정
     │   │
-    │   ├── ParagraphEngine.create()
-    │   │   ├── overlapRects 수집
-    │   │   │   └── computeOverlapSizeMm(): 이미지/박스의 오버랩 영역 계산 (mm 좌표계)
+    │   ├── TextFrameEngine.create()
+    │   │   ├── textWrapRects 수집
+    │   │   │   └── computeTextWrapSizeMm(): 이미지/프레임의 오버랩 영역 계산 (mm 좌표계)
     │   │   │       ├── 캔버스 픽셀 스캔 (불투명 픽셀 감지)
-    │   │   │       ├── overlapPadding 적용 (타원형 패딩 존)
+    │   │   │       ├── textWrapOffset 적용 (타원형 패딩 존)
     │   │   │       └── 차단 범위(BlockingRange) 리스트 반환
     │   │   │           └── 각 컬럼별: { top, bottom } (픽셀 단위)
     │   │   │
@@ -1704,23 +1704,23 @@ _structureDirty === true?
             └── DOM 업데이트 (span 기반 diff 렌더링)
 ```
 
-### 5.4 오버랩 회피 (Overlap Avoidance) 상세
+### 5.4 오버랩 회피 (TextWrap Avoidance) 상세
 
-텍스트가 이미지나 박스 주변을 흘러가는 메커니즘:
+텍스트가 이미지나 프레임 주변을 흘러가는 메커니즘:
 
-#### 5.4.1 오버랩 영역 계산: `computeOverlapSizeMm()`
+#### 5.4.1 오버랩 영역 계산: `computeTextWrapSizeMm()`
 
 ```
-이미지/박스 위치 변경
+이미지/프레임 위치 변경
     │
     ▼
-computeOverlapSizeMm(lineRectMm, overlayElement)
+computeTextWrapSizeMm(lineRectMm, overlayElement)
     │
     ├── 캔버스 사용 가능?
     │   ├── YES → 픽셀 단위 정밀 스캔
     │   │   ├── 이미지 캔버스에서 해당 컬럼 범위의 픽셀 스캔
     │   │   ├── 각 불투명 픽셀에 대해:
-    │   │   │   ├── overlapPadding 적용 (타원형 패딩)
+    │   │   │   ├── textWrapOffset 적용 (타원형 패딩)
     │   │   │   │   ndx = dx / horizontalPadding
     │   │   │   │   ndy = dy / verticalPadding
     │   │   │   │   if (ndx² + ndy² ≤ 1) → 패딩 존 내
@@ -1731,19 +1731,19 @@ computeOverlapSizeMm(lineRectMm, overlayElement)
     │   └── NO → 기하학적 사각형 계산 (fallback)
     │       └── 불투명 영역 + padding → 확장된 사각형
     │
-    └── 결과: OverlapParts[] (각 컬럼별 차단 범위)
+    └── 결과: TextWrapParts[] (각 컬럼별 차단 범위)
 ```
 
-#### 5.4.2 overlapPadding (타원형 패딩)
+#### 5.4.2 textWrapOffset (타원형 패딩)
 
-`overlapPadding`은 `ImageData`의 속성으로, 이미지의 불투명 영역 주변에 텍스트 회피 영역을 추가한다.
+`textWrapOffset`은 `ImageData`의 속성으로, 이미지의 불투명 영역 주변에 텍스트 회피 영역을 추가한다.
 
 ```typescript
 // number인 경우: 모든 방향에 동일한 패딩 (mm)
-overlapPadding: 5
+textWrapOffset: 5
 
 // 객체인 경우: 방향별 비대칭 패딩 (mm)
-overlapPadding: { top: 2, right: 5, bottom: 2, left: 5 }
+textWrapOffset: { top: 2, right: 5, bottom: 2, left: 5 }
 ```
 
 - 값은 mm 단위이며, 내부적으로 `LayoutPageElement.ppm`을 사용해 픽셀로 변환된다.
@@ -1760,17 +1760,17 @@ overlapPadding: { top: 2, right: 5, bottom: 2, left: 5 }
    - **PART 분할**: 오버랩 영역이 라인 중간에 있으면, 라인을 여러 part로 나누어 오버랩 영역을 우회한다.
    - 각 part의 `left`(mm)와 `width`(mm)는 오버랩 영역을 제외한 가용 공간을 기반으로 계산된다.
 
-### 5.5 `_collectParagraphs()` 재귀 탐색
+### 5.5 `_collectTextFrames()` 재귀 탐색
 
 ```
-_collectParagraphs(element, set)
+_collectTextFrames(element, set)
     │
-    ├── element.type === 'paragraph'
+    ├── element.type === 'text-frame'
     │   └── set.add(element)  ← 단락 발견, 수집
     │
-    ├── element.type === 'box'
+    ├── element.type === 'frame'
     │   └── for (child of element.items):
-    │       _collectParagraphs(child, set)  ← 중첩 박스 재귀 탐색
+    │       _collectTextFrames(child, set)  ← 중첩 프레임 재귀 탐색
     │
     └── element.type === 'image'
         └── (이미지는 단락이 아니므로 무시)
@@ -1787,18 +1787,18 @@ _collectParagraphs(element, set)
 1. **이벤트 전파 차단**: `event.preventDefault()` + `event.stopPropagation()`을 호출한다. `stopPropagation()`은 ESC가 window keydown 리스너(호스트 프로그램의 모드 전환 핸들러)까지 전파되어 편집 모드가 select로 빠지는 부작용을 막는다. `InsertController._onKeyDown`과 동일 정책으로, 동작 취소만 수행하고 모드는 유지한다.
 2. **rAF 취소**: 대기 중인 `requestAnimationFrame` 콜백을 취소한다.
 3. **리스너 해제**: `document`에 등록된 `mousemove`, `mouseup`, `keydown` 리스너를 모두 제거한다.
-4. **상태 초기화**: `BoxDragState.isDragging = false`, `BoxDragState.dragMoved = false`로 설정한다.
-5. **커서 복원**: `box.style.cursor`를 `'grab'`(편집 가능 시) 또는 `''`(편집 불가 시)로 복원한다.
-6. **위치/크기/position 복원**: `_applyPositionConversion(box, originalPosition, originalLeft, originalTop, originalWidth, originalHeight)`를 호출하여 원래 상태로 복원한다. `applyPositionConversion()`은 private 필드를 원자적으로 갱신하고 `layout()` + `_renderAffectedParagraphs()`를 한 번만 실행하여 텍스트도 원래 배치로 복원한다. `LayoutEditController`는 `box.applyPositionConversion()` public wrapper를 호출한다.
+4. **상태 초기화**: `FrameDragState.isDragging = false`, `FrameDragState.dragMoved = false`로 설정한다.
+5. **커서 복원**: `frame.style.cursor`를 `'grab'`(편집 가능 시) 또는 `''`(편집 불가 시)로 복원한다.
+6. **위치/크기/position 복원**: `_applyPositionConversion(frame, originalPosition, originalLeft, originalTop, originalWidth, originalHeight)`를 호출하여 원래 상태로 복원한다. `applyPositionConversion()`은 private 필드를 원자적으로 갱신하고 `layout()` + `_renderAffectedTextFrames()`를 한 번만 실행하여 텍스트도 원래 배치로 복원한다. `LayoutEditController`는 `frame.applyPositionConversion()` public wrapper를 호출한다.
 7. **다중 선택 복원**: 모든 드래그 대상의 시작 상태를 `applyPositionConversion()`으로 복원한다.
 
 ### 6.2 구현
 
 ```typescript
 private _onKeyDown = (event: KeyboardEvent): void => {
-  const box = this._activeDragBox;
-  if (!box) return;
-  const state = this._dragStates.get(box);
+  const frame = this._activeDragFrame;
+  if (!frame) return;
+  const state = this._dragStates.get(frame);
   if (!state || !state.isDragging) return;
   if (event.key !== 'Escape') return;
 
@@ -1813,27 +1813,27 @@ private _onKeyDown = (event: KeyboardEvent): void => {
   document.removeEventListener('keydown', this._onKeyDown);
   state.isDragging = false;
   state.dragMoved = false;
-  this._flushRerenderAffectedParagraphs(box, state);
-  box.style.cursor = this._isBoxEditable(box) ? 'grab' : '';
+  this._flushRerenderAffectedTextFrames(frame, state);
+  frame.style.cursor = this._isFrameEditable(frame) ? 'grab' : '';
 
   const manager = layoutDocEl.editManager;
   const dragTargets = manager._getDragTargets();
-  const isTopLevel = dragTargets.includes(box);
+  const isTopLevel = dragTargets.includes(frame);
 
   if (isTopLevel) {
     this._applyPositionConversion(
-      box,
+      frame,
       state.originalPosition,
       state.originalLeft,
       state.originalTop,
       state.originalWidth,
       state.originalHeight,
     );
-    manager._dispatchLayoutMove(box, state.originalLeft, state.originalTop, state.originalLeft, state.originalTop, true);
+    manager._dispatchLayoutMove(frame, state.originalLeft, state.originalTop, state.originalLeft, state.originalTop, true);
   }
 
   for (const target of dragTargets) {
-    if (target === box) continue;
+    if (target === frame) continue;
     const targetState = this._getOrCreateDragState(target);
     this._applyPositionConversion(
       target,
@@ -1854,7 +1854,7 @@ private _onKeyDown = (event: KeyboardEvent): void => {
   }
 
   manager._endLayoutDrag();
-  this._activeDragBox = null;
+  this._activeDragFrame = null;
 }
 ```
 
@@ -1877,15 +1877,15 @@ private _onKeyDown = (event: KeyboardEvent): void => {
 │  LayoutEditController._onMouseUp                           │
 │      ├── 리스너 해제 (mousemove, mouseup, keydown)        │
 │      ├── rAF 취소                                         │
-│      ├── BoxDragState.isDragging = false                  │
-│      ├── _flushRerenderAffectedParagraphs(box, state)   │
-│      ├── BoxDragState.dragMoved === false? → return (클릭이었음) │
-│      ├── 최종 위치 계산: _computeNewPosition(box, delta, startLeft, startTop)│
-│      ├── if (converted) _applyPositionConversion(box, ...) │
-│      ├── else box.left = left → layout() + reflow        │
-│      ├──      box.top  = top  → layout() + reflow        │
+│      ├── FrameDragState.isDragging = false                  │
+│      ├── _flushRerenderAffectedTextFrames(frame, state)   │
+│      ├── FrameDragState.dragMoved === false? → return (클릭이었음) │
+│      ├── 최종 위치 계산: _computeNewPosition(frame, delta, startLeft, startTop)│
+│      ├── if (converted) _applyPositionConversion(frame, ...) │
+│      ├── else frame.left = left → layout() + reflow        │
+│      ├──      frame.top  = top  → layout() + reflow        │
 │      └── EditManager._dispatchLayoutMove(                 │
-│              box, startLeft, startTop, box.left, box.top, false)│
+│              frame, startLeft, startTop, frame.left, frame.top, false)│
 │                        │                                  │
 │                        ▼                                  │
 │          layoutMove 이벤트 발생                            │
@@ -1898,13 +1898,13 @@ private _onKeyDown = (event: KeyboardEvent): void => {
 │  LayoutEditController._onKeyDown                          │
 │      ├── rAF 취소                                         │
 │      ├── 리스너 해제 (mousemove, mouseup, keydown)        │
-│      ├── BoxDragState.isDragging = false, dragMoved = false│
-│      ├── _flushRerenderAffectedParagraphs(box, state)     │
+│      ├── FrameDragState.isDragging = false, dragMoved = false│
+│      ├── _flushRerenderAffectedTextFrames(frame, state)     │
 │      ├── cursor = 'grab' (편집 가능 시)                   │
-│      ├── _applyPositionConversion(box, originalPosition, originalLeft/Top/Width/Height)│
+│      ├── _applyPositionConversion(frame, originalPosition, originalLeft/Top/Width/Height)│
 │      │    → layout() + reflow                              │
 │      └── EditManager._dispatchLayoutMove(                 │
-│              box, originalLeft, originalTop, originalLeft, originalTop, true)│
+│              frame, originalLeft, originalTop, originalLeft, originalTop, true)│
 │                        │                                  │
 │                        ▼                                  │
 │          layoutMove 이벤트 발생                            │
@@ -1912,7 +1912,7 @@ private _onKeyDown = (event: KeyboardEvent): void => {
 └──────────────────────────────────────────────────────────┘
 ```
 
-**발생 조건**: `BoxDragState.dragMoved === true`일 때만. 3px 이하의 이동(클릭으로 간주)에서는 `layoutMove` 이벤트가 발생하지 않는다.
+**발생 조건**: `FrameDragState.dragMoved === true`일 때만. 3px 이하의 이동(클릭으로 간주)에서는 `layoutMove` 이벤트가 발생하지 않는다.
 
 **ESC 취소 시**: `left`/`top` 값은 `previousLeft`/`previousTop`과 동일하다. 이동이 취소되어 원래 위치로 복원되었음을 나타낸다.
 
@@ -1922,12 +1922,12 @@ private _onKeyDown = (event: KeyboardEvent): void => {
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
-│                          사용자가 box를 드래그                           │
+│                          사용자가 frame를 드래그                           │
 └──────────────────────┬───────────────────────────────────────────────────┘
                        │
                        ▼
             ┌─────────────────────┐
-             │ _onMouseDown (capture)│ ← document capture; 편집 가능 box 감지
+             │ _onMouseDown (capture)│ ← document capture; 편집 가능 frame 감지
              │ (button=0 필터)      │
              └──────────┬──────────┘
                         │
@@ -1941,7 +1941,7 @@ private _onKeyDown = (event: KeyboardEvent): void => {
                         ▼
              ┌─────────────────────┐
              │ _computeNewPosition  │ ← position 모드에 따라 분기
-             │ (box, dx, dy, ...)   │
+             │ (frame, dx, dy, ...)   │
              │                     │
              │  ┌─────────────────┐│
              │  │ absolute 모드   ││ ← mm 좌표 + padding 경계 클램핑
@@ -1958,35 +1958,35 @@ private _onKeyDown = (event: KeyboardEvent): void => {
                          │
                          ▼
              ┌─────────────────────┐
-             │ box.left = newLeft │ ← setter 호출
-             │ box.top  = newTop  │
+             │ frame.left = newLeft │ ← setter 호출
+             │ frame.top  = newTop  │
              └──────────┬──────────┘
                         │
                ┌────────┴────────┐
                │                  │
                ▼                  ▼
      ┌──────────────────┐  ┌───────────────────────────┐
-     │   box.layout()   │  │ _renderAffectedParagraphs│
+     │   frame.layout()   │  │ _renderAffectedTextFrames│
      │                  │  │                             │
      │ GridCalculatorEngine   │  │ 1) 자식 단락 수집           │
      │ 재계산           │  │ 2) 형제 단락 수집           │
      │ DOM 스타일 업데이트│  │ 3) _structureDirty = true  │
-     │                  │  │ 4) paragraph.render() 호출   │
+     │                  │  │ 4) textFrame.render() 호출   │
      └────────┬─────────┘  └──────────┬──────────────────┘
              │                       │
              │              ┌────────┴────────┐
              │              │                 │
              │              ▼                 ▼
              │    ┌─────────────────┐  ┌────────────────────┐
-             │    │ layout()       │  │ ParagraphEngine    │
+             │    │ layout()       │  │ TextFrameEngine    │
              │    │ (구조 재계산)   │  │ .create()           │
              │    │                │  │                     │
-             │    │ ppm 측정       │  │ overlapRects 수집    │
+             │    │ ppm 측정       │  │ textWrapRects 수집    │
              │    │ 컬럼 폭 계산   │  │ ┌─────────────────┐ │
-             │    │ 라인 높이 계산 │  │ │computeOverlapSizeMm │ │
+             │    │ 라인 높이 계산 │  │ │computeTextWrapSizeMm │ │
              │    └────────┬────────┘  │ │                 │ │
              │             │           │ │ 캔버스 픽셀 스캔 │ │
-             │             │           │ │ overlapPadding   │ │
+             │             │           │ │ textWrapOffset   │ │
              │             │           │ │ 타원형 패딩 존   │ │
              │             │           │ └────────┬────────┘ │
              │             │           │          │          │
@@ -2034,9 +2034,9 @@ private _onKeyDown = (event: KeyboardEvent): void => {
 |------|------|-----------|------------|
 | 클릭 | 단일 선택 | ✅ | `layoutSelectionChange` |
 | Ctrl+클릭 / Cmd+클릭 | 다중 선택 (토글) | ✅ | `layoutSelectionChange` |
-| 마우스 드래그 | 선택된 box 이동 | ✅ | `layoutMove` (canceled=false) |
+| 마우스 드래그 | 선택된 frame 이동 | ✅ | `layoutMove` (canceled=false) |
 | ESC (드래그 중) | 드래그 취소, 시작 전 위치로 복원 | ✅ | `layoutMove` (canceled=true) |
-| 리사이즈 핸들 드래그 | 선택된 box 크기 조정 (4방향) | ✅ | `layoutResize` (canceled=false) |
+| 리사이즈 핸들 드래그 | 선택된 frame 크기 조정 (4방향) | ✅ | `layoutResize` (canceled=false) |
 | ESC (리사이즈 중) | 리사이즈 취소, 시작 전 크기로 복원 | ✅ | `layoutResize` (canceled=true) |
 | Escape | 전체 선택 해제 | ❌ | — |
 | Delete | 선택된 요소 삭제 | ❌ | — |
@@ -2047,22 +2047,22 @@ private _onKeyDown = (event: KeyboardEvent): void => {
 
 ## 9. 제한 사항
 
-- **드래그 대상**: `<x-layout-box>`만 드래그 이동할 수 있다.
-- **리사이즈 대상**: `<x-layout-box>`만 리사이즈할 수 있다. `<x-layout-page>`는 리사이즈할 수 없다.
+- **드래그 대상**: `<x-layout-frame>`만 드래그 이동할 수 있다.
+- **리사이즈 대상**: `<x-layout-frame>`만 리사이즈할 수 있다. `<x-layout-page>`는 리사이즈할 수 없다.
 - **리사이즈 방향**: 상/하/좌/우 4방향만 지원한다. 대각선 리사이즈는 지원하지 않는다.
 - **리사이즈 단일 요소**: 리사이즈는 항상 단일 요소에만 적용된다. 다중 선택 상태에서도 리사이즈 핸들을 드래그하면 해당 요소만 크기가 변경된다.
-- **선택 대상**: `<x-layout-box>`만 선택할 수 있다. `<x-layout-page>`, `<x-layout-paragraph>`, `<x-layout-image>`, `<x-layout-column>`은 레이아웃 선택 대상이 아니다.
+- **선택 대상**: `<x-layout-frame>`만 선택할 수 있다. `<x-layout-page>`, `<x-layout-text-frame>`, `<x-layout-image>`, `<x-layout-column>`은 레이아웃 선택 대상이 아니다.
 - **중첩 요소 무시**: 다중 선택 드래그 시 선택된 요소들 중 ancestor-descendant 관계에 있으면 가장 상위(ancestor) 요소만 이동하고 하위(descendant) 요소는 무시된다. 하위 요소는 상위 요소와 함께 자연스럽게 이동하므로 별도 이동 처리가 불필요하다. `EditManager.getTopLevelDragTargets()`가 이 필터링을 수행한다.
 - **텍스트 편집과 독립**: 레이아웃 선택은 텍스트 편집 포커스와 무관하게 동작한다. 한 단락이 텍스트 편집 중이더라도 레이아웃 요소를 선택할 수 있다.
 - **시각적 피드백**: 선택 표시는 `box-shadow`를 사용하므로 요소의 레이아웃에 영향을 주지 않는다. `outline`은 기존 `border`와 충돌할 수 있어 사용하지 않는다.
 - **rAF 쓰로틀링**: 드래그 중 위치 업데이트는 `requestAnimationFrame`으로 60fps로 제한된다. 중복 rAF 요청은 무시된다.
 - **이동 임계값**: mousedown 후 3px 이하의 이동은 클릭으로 간주하며, 드래그로 인식되지 않는다.
-- **`BoxDragState.dragMoved` / `BoxResizeState.moved` 플래그**: 드래그/리사이즈 후 `click` 이벤트가 발생하면 빈 영역 클릭으로 처리되어 선택이 해제되는 것을 방지하기 위해, `LayoutEditController`는 실제 이동이 있었을 때(`dragMoved` 또는 `moved`가 `true`) `EditManager._suppressLayoutClick()`를 호출하여 후속 `click` 이벤트를 억제한다. 이 메서드는 window capture phase에 일회성 click 리스너를 등록하여 `LayoutSelectionController._onClick`보다 먼저 click을 소비한다. click이 발생하지 않으면 200ms 타임아웃으로 자동 제거된다.
+- **`FrameDragState.dragMoved` / `FrameResizeState.moved` 플래그**: 드래그/리사이즈 후 `click` 이벤트가 발생하면 빈 영역 클릭으로 처리되어 선택이 해제되는 것을 방지하기 위해, `LayoutEditController`는 실제 이동이 있었을 때(`dragMoved` 또는 `moved`가 `true`) `EditManager._suppressLayoutClick()`를 호출하여 후속 `click` 이벤트를 억제한다. 이 메서드는 window capture phase에 일회성 click 리스너를 등록하여 `LayoutSelectionController._onClick`보다 먼저 click을 소비한다. click이 발생하지 않으면 200ms 타임아웃으로 자동 제거된다.
 - **`parentModel` 필수**: `LayoutEditController._computeNewPosition`에서 `position: 'static'` 모드는 `parentModel`(부모의 `GridCalculatorEngine`)이 필요하다. 없으면 시작 위치를 그대로 반환한다.
-- **`maxTop` 계산 (static box 렌더링 높이 원칙)**: static box 렌더링 높이 N라인 = `(N-1) * lineHeight + fontSize` (마지막 라인 line gap 제외). 박스 렌더링 하단이 `editableTextHeight`를 넘지 않도록 `maxTop = floor((editableTextHeight - fontSize) / lineHeight) - height + 1`로 계산한다. `fontSize`를 누락하면 박스가 부모 하단까지 내려가지 않는 버그가 재발한다. (`RULES.md § 1.8` 참조)
-- **문서 영역 밖 드래그**: 문서 직계 자식 박스(`this.parentElement?.type === 'document'`)만 위치 변환 대상이다. 다른 박스 안에 중첩된 박스는 이 동작의 대상이 아니다.
+- **`maxTop` 계산 (static frame 렌더링 높이 원칙)**: static frame 렌더링 높이 N라인 = `(N-1) * lineHeight + fontSize` (마지막 라인 line gap 제외). 프레임 렌더링 하단이 `editableTextHeight`를 넘지 않도록 `maxTop = floor((editableTextHeight - fontSize) / lineHeight) - height + 1`로 계산한다. `fontSize`를 누락하면 프레임가 부모 하단까지 내려가지 않는 버그가 재발한다. (`RULES.md § 1.8` 참조)
+- **문서 영역 밖 드래그**: 문서 직계 자식 프레임(`this.parentElement?.type === 'document'`)만 위치 변환 대상이다. 다른 프레임 안에 중첩된 프레임는 이 동작의 대상이 아니다.
 - **absolute → static 변환 시 크기 근사**: 절대 위치에서 static으로 복귀할 때 `width = round(absWidth / avgColWidth)`, `height = round(absHeight / lineHeight)`로 근사 변환한다. 정밀한 값이 아닐 수 있으므로 사용자가 조정해야 할 수 있다.
-- **회전 박스 편집 v1 제한 (BOX_ROTATION.md §6.2)**: `rotation !== undefined` 박스는 (a) 리사이즈 핸들 비활성 — `:host([rotated]) .resize-handle { display: none !important }` + `_startResize` 진입 차단 이중 방어, (b) reparent `_tryReparent` 거부, (c) insert mode 진입 거부(`EditManager.insertMode` setter), (d) placegun 장전 거부(`loadPlaceGun`), (e) 마키 선택 대상 제외(`_findIntersectingBoxes`)이다. 드래그 이동은 지원하며 델타가 소유 박스 S-abs 아핀 선형부의 역으로 회전 보정된다(§6.1). absolute 드래그 클램프는 쿼드 AABB 오버행의 절반만큼 max를 넓힌다(§7).
+- **회전 프레임 편집 v1 제한 (FRAME_ROTATION.md §6.2)**: `rotation !== undefined` 프레임는 (a) 리사이즈 핸들 비활성 — `:host([rotated]) .resize-handle { display: none !important }` + `_startResize` 진입 차단 이중 방어, (b) reparent `_tryReparent` 거부, (c) insert mode 진입 거부(`EditManager.insertMode` setter), (d) placegun 장전 거부(`loadPlaceGun`), (e) 마키 선택 대상 제외(`_findIntersectingFramees`)이다. 드래그 이동은 지원하며 델타가 소유 프레임 S-abs 아핀 선형부의 역으로 회전 보정된다(§6.1). absolute 드래그 클램프는 쿼드 AABB 오버행의 절반만큼 max를 넓힌다(§7).
 
 ---
 
@@ -2072,14 +2072,14 @@ private _onKeyDown = (event: KeyboardEvent): void => {
 
 | 파일 | 역할 |
 |------|------|
-| `src/components/layout/box.element.ts` | 박스 렌더링, 위치/크기 setter, `convertPosition()`, `applyPositionConversion()`, `requestRerenderAffectedParagraphs()`, `editableLayout` 속성(DOM 속성/커서/시각적 피드백), `_onLayoutMouseEnter`/`_onLayoutMouseLeave` |
-| `src/edit/edit-manager.ts` | 레이아웃 편집 모드/필터(`layoutEditMode`, `editableRoles`, `editableBoxIds`, `isBoxEditable`), 레이아웃 선택 상태 관리, `selectLayout`, `clearLayoutSelection(preserveFocusedBox?)`, `_lastFocusedBox`, `_reduceSelectionToSingleForTextMode`, `_startLayoutDrag`, `_endLayoutDrag`, `_startLayoutResize`, `_endLayoutResize`, `_isDraggingLayout`, `_isResizingLayout`, `getTopLevelDragTargets`, `_unregisterLayout`, `layoutSelectionChange` 이벤트, `_dispatchLayoutResize`, `insertMode`, `activateInsert`, `deactivateInsert`, `insert`/`insertCancel` 이벤트 |
+| `src/components/layout/frame.element.ts` | 프레임 렌더링, 위치/크기 setter, `convertPosition()`, `applyPositionConversion()`, `requestRerenderAffectedTextFrames()`, `editableLayout` 속성(DOM 속성/커서/시각적 피드백), `_onLayoutMouseEnter`/`_onLayoutMouseLeave` |
+| `src/edit/edit-manager.ts` | 레이아웃 편집 모드/필터(`layoutEditMode`, `editableRoles`, `editableFrameIds`, `isFrameEditable`), 레이아웃 선택 상태 관리, `selectLayout`, `clearLayoutSelection(preserveFocusedFrame?)`, `_lastFocusedFrame`, `_reduceSelectionToSingleForTextMode`, `_startLayoutDrag`, `_endLayoutDrag`, `_startLayoutResize`, `_endLayoutResize`, `_isDraggingLayout`, `_isResizingLayout`, `getTopLevelDragTargets`, `_unregisterLayout`, `layoutSelectionChange` 이벤트, `_dispatchLayoutResize`, `insertMode`, `activateInsert`, `deactivateInsert`, `insert`/`insertCancel` 이벤트 |
 | `src/edit/layout-edit-controller.ts` | 문서 수준 이벤트 처리, 드래그/리사이즈 상태(`Map` 기반), `_computeNewPosition`, `_computeNewSize`, ESC 취소, `applyPositionConversion` 호출, 영향받는 단락 재렌더링 |
-| `src/react/hooks/use-edit-manager.ts` | React 훅: `selectedLayouts`, `selectLayout`, `clearLayoutSelection`, `layoutEditMode`, `setLayoutEditMode`, `setEditableRoles`, `setEditableBoxIds`, `onLayoutSelectionChange` |
-| `src/engine/paragraph-engine.ts` | `_layoutTextIntoColumns`, 오버랩 회피, COVER 라인, PART 분할 |
-| `src/components/layout/paragraph.element.ts` | `render()`, `_structureDirty`, ParagraphEngine 생성 |
+| `src/react/hooks/use-edit-manager.ts` | React 훅: `selectedLayouts`, `selectLayout`, `clearLayoutSelection`, `layoutEditMode`, `setLayoutEditMode`, `setEditableRoles`, `setEditableFrameIds`, `onLayoutSelectionChange` |
+| `src/engine/text-frame-engine.ts` | `_layoutTextIntoColumns`, 오버랩 회피, COVER 라인, PART 분할 |
+| `src/components/layout/text-frame.element.ts` | `render()`, `_structureDirty`, TextFrameEngine 생성 |
 | `src/components/layout/column.element.ts` | `renderText()`, span 기반 diff 렌더링 |
-| `src/engine/overlap-engine.ts` | `checkOverlapMm()`, `mergeOverlapParts()`, `computeOverlapSizeMm()` |
+| `src/engine/overlap-engine.ts` | `checkTextWrapMm()`, `mergeTextWrapParts()`, `computeTextWrapSizeMm()` |
 
 ### 10.2 드래그/리사이즈 관련 상태
 
@@ -2087,18 +2087,18 @@ private _onKeyDown = (event: KeyboardEvent): void => {
 
 ```typescript
 // layout-edit-controller.ts
-private _dragStates = new Map<LayoutBoxElement, BoxDragState>();
-private _resizeStates = new Map<LayoutBoxElement, BoxResizeState>();
+private _dragStates = new Map<LayoutFrameElement, FrameDragState>();
+private _resizeStates = new Map<LayoutFrameElement, FrameResizeState>();
 
-interface BoxDragState {
+interface FrameDragState {
   isDragging: boolean;
   dragMoved: boolean;
   /**
-   * mousedown 시점에 box가 이미 선택되어 있었는지 여부.
+   * mousedown 시점에 frame가 이미 선택되어 있었는지 여부.
    * mouseup 단순 클릭 분기에서 selectLayout 중복 호출을 막기 위한 플래그.
    * - `true`: mousedown에서 selectLayout을 호출하지 않았으므로 mouseup에서
    *   토글/축소 동작을 처리해야 한다.
-   * - `false`: mousedown에서 selectLayout을 호출하여 box를 선택했으므로
+   * - `false`: mousedown에서 selectLayout을 호출하여 frame를 선택했으므로
    *   mouseup에서 다시 호출하면 안 된다 (이벤트 중복).
    */
   wasSelectedOnMouseDown: boolean;
@@ -2110,11 +2110,11 @@ interface BoxDragState {
   originalTop: number;
   originalWidth: number;
   originalHeight: number;
-  originalPosition: BoxPosition;
+  originalPosition: FramePosition;
   lastClientX: number;
   lastClientY: number;
   rafId: number | null;
-  affectedParagraphs: Set<LayoutParagraphElement> | null;
+  affectedTextFrames: Set<LayoutTextFrameElement> | null;
   reparentOutside: {
     mouseStartX: number;
     mouseStartY: number;
@@ -2123,7 +2123,7 @@ interface BoxDragState {
   } | null;
 }
 
-interface BoxResizeState {
+interface FrameResizeState {
   isResizing: boolean;
   handle: 'top' | 'bottom' | 'left' | 'right' | null;
   moved: boolean;
@@ -2136,18 +2136,18 @@ interface BoxResizeState {
   lastClientX: number;
   lastClientY: number;
   rafId: number | null;
-  affectedParagraphs: Set<LayoutParagraphElement> | null;
+  affectedTextFrames: Set<LayoutTextFrameElement> | null;
 }
 
-// box.element.ts (box 인스턴스에 남아있는 필드)
+// frame.element.ts (frame 인스턴스에 남아있는 필드)
 private _editableLayout: boolean = false;
 private _savedColumns: number | number[] = 1;
 private _savedGap: number | number[] = 0;
 private _resizeHandles: HTMLDivElement[] = [];
 
 // edit-manager.ts (드래그 상태 관리)
-private _dragTargets: LayoutBoxElement[] = [];  // 드래그 중인 이동 대상 요소들 (중첩 하위 요소 제외)
-private _dragStartPositions: Map<LayoutBoxElement, { left: number; top: number }>;  // 각 대상의 시작 위치
+private _dragTargets: LayoutFrameElement[] = [];  // 드래그 중인 이동 대상 요소들 (중첩 하위 요소 제외)
+private _dragStartPositions: Map<LayoutFrameElement, { left: number; top: number }>;  // 각 대상의 시작 위치
 ```
 
 ### 10.3 `left`/`top`의 의미 (position 모드에 따라 다름)
@@ -2157,26 +2157,26 @@ private _dragStartPositions: Map<LayoutBoxElement, { left: number; top: number }
 | `'static'` | 컬럼 인덱스 (0부터) | 라인 인덱스 (0부터) | 컬럼 스팬 수 | 라인 수 |
 | `'absolute'` | mm 좌표 | mm 좌표 | mm | mm |
 
-### 10.4 드래그에서 `layout()` + `_renderAffectedParagraphs()`가 호출되는 경로
+### 10.4 드래그에서 `layout()` + `_renderAffectedTextFrames()`가 호출되는 경로
 
 ```
 drag rAF 콜백
-  → _computeNewPosition(box, dx, dy, startLeft, startTop) → { left, top, converted? }
+  → _computeNewPosition(frame, dx, dy, startLeft, startTop) → { left, top, converted? }
   → if converted:
-      → _applyPositionConversion(box, converted.position, converted.left, converted.top, converted.width, converted.height)
-      → BoxDragState.startLeft/Top = converted.left/top (델타 재계산용)
-      → BoxDragState.startMouseX/Y = lastClientX/Y (델타 재계산용)
+      → _applyPositionConversion(frame, converted.position, converted.left, converted.top, converted.width, converted.height)
+      → FrameDragState.startLeft/Top = converted.left/top (델타 재계산용)
+      → FrameDragState.startMouseX/Y = lastClientX/Y (델타 재계산용)
   → else:
-      → box.left = left  → setter → layout() + _renderAffectedParagraphs()
-      → box.top  = top   → setter → layout() + _renderAffectedParagraphs()
+      → frame.left = left  → setter → layout() + _renderAffectedTextFrames()
+      → frame.top  = top   → setter → layout() + _renderAffectedTextFrames()
   → for each other drag target:
       → targetState = _dragStates.get(t)
       → 동일한 변환 로직 적용
 
 ESC 취소
-  → _applyPositionConversion(box, originalPosition, originalLeft, originalTop, originalWidth, originalHeight)
-     → layout() + _renderAffectedParagraphs() (원자적 갱신)
-  → EditManager._dispatchLayoutMove(box, originalLeft, originalTop, originalLeft, originalTop, canceled=true)
+  → _applyPositionConversion(frame, originalPosition, originalLeft, originalTop, originalWidth, originalHeight)
+     → layout() + _renderAffectedTextFrames() (원자적 갱신)
+  → EditManager._dispatchLayoutMove(frame, originalLeft, originalTop, originalLeft, originalTop, canceled=true)
   → for each other drag target:
       → _applyPositionConversion(t, targetState.originalPosition, targetState.originalLeft, targetState.originalTop, targetState.originalWidth, targetState.originalHeight)
       → EditManager._dispatchLayoutMove(t, targetState.originalLeft, targetState.originalTop, targetState.originalLeft, targetState.originalTop, canceled=true)
@@ -2185,11 +2185,11 @@ ESC 취소
 mouseup
   → _computeNewPosition(deltaX, deltaY) → { left, top, converted? }
   → if converted:
-      → _applyPositionConversion(box, converted.position, converted.left, converted.top, converted.width, converted.height)
+      → _applyPositionConversion(frame, converted.position, converted.left, converted.top, converted.width, converted.height)
   → else:
-      → box.left = left  → setter → layout() + _renderAffectedParagraphs()
-      → box.top  = top   → setter → layout() + _renderAffectedParagraphs()
-  → EditManager._dispatchLayoutMove(box, startLeft, startTop, box.left, box.top, canceled=false)
+      → frame.left = left  → setter → layout() + _renderAffectedTextFrames()
+      → frame.top  = top   → setter → layout() + _renderAffectedTextFrames()
+  → EditManager._dispatchLayoutMove(frame, startLeft, startTop, frame.left, frame.top, canceled=false)
   → for each other drag target:
       → 동일한 변환 로직 적용
       → EditManager._dispatchLayoutMove(t, targetState.startLeft, targetState.startTop, t.left, t.top, canceled=false)
@@ -2198,46 +2198,46 @@ mouseup
 
 ### 10.5 오버랩 회피 캐시 무효화
 
-`_rerenderAffectedParagraphs()`에서 `_structureDirty = true`를 설정하면, 다음 `paragraph.render()` 호출 시 `ParagraphEngine.create()`가 재실행되어 `_overlayRects` 캐시가 새로 계산된다. 박스가 이동할 때마다 오버랩 영역이 변하므로 이 캐시 무효화가 필수적이다.
+`_rerenderAffectedTextFrames()`에서 `_structureDirty = true`를 설정하면, 다음 `textFrame.render()` 호출 시 `TextFrameEngine.create()`가 재실행되어 `_overlayRects` 캐시가 새로 계산된다. 프레임가 이동할 때마다 오버랩 영역이 변하므로 이 캐시 무효화가 필수적이다.
 
-### 10.6 성능: 중첩된 하위 요소를 가진 박스의 드래그/리사이즈
+### 10.6 성능: 중첩된 하위 요소를 가진 프레임의 드래그/리사이즈
 
 > **공유 단락/컬럼 렌더링 최적화(LRU 캐시, span 스킵, 배치 렌더링)는 `docs/PERFORMANCE.md`를 참조.** 이 절은 레이아웃 편집 특화 드래그/리사이즈 성능을 다룬다.
 
-드래그나 리사이즈 중 **박스가 움직이거나 크기가 바뀔 때마다** 영향받는 단락들을 다시 렌더링한다. `LayoutEditController`는 `_startDrag()`/`_startResize()`에서 `_collectAffectedParagraphs(box, startRect)`로 영향받는 단락 집합을 수집하고, drag/resize 종료 시 `_flushRerenderAffectedParagraphs()`로 한 번에 다시 렌더링한다. 이 메서드는 다음 작업을 수행한다:
+드래그나 리사이즈 중 **프레임가 움직이거나 크기가 바뀔 때마다** 영향받는 단락들을 다시 렌더링한다. `LayoutEditController`는 `_startDrag()`/`_startResize()`에서 `_collectAffectedTextFrames(frame, startRect)`로 영향받는 단락 집합을 수집하고, drag/resize 종료 시 `_flushRerenderAffectedTextFrames()`로 한 번에 다시 렌더링한다. 이 메서드는 다음 작업을 수행한다:
 
-1. 자식 단락 수집: `box.items`를 재귀적으로 순회
-2. 형제 단락 수집: 부모의 `items` 중 **box의 이동 전/후 AABB union과 교차하는 형제**의 단락만 재귀적으로 순회 (AABB 최적화)
-3. 수집된 모든 `LayoutParagraphElement`에 대해 `_structureDirty = true`를 설정하고 `render()` 호출
+1. 자식 단락 수집: `frame.items`를 재귀적으로 순회
+2. 형제 단락 수집: 부모의 `items` 중 **frame의 이동 전/후 AABB union과 교차하는 형제**의 단락만 재귀적으로 순회 (AABB 최적화)
+3. 수집된 모든 `LayoutTextFrameElement`에 대해 `_structureDirty = true`를 설정하고 `render()` 호출
 
-`render()`는 `ParagraphEngine.layoutText()`를 실행하여 **문자 단위**로 줄바꿈과 오버랩 회피를 다시 계산한다. 따라서 단락 수가 많거나 텍스트가 길수록 비용이 커진다. 특히 중첩된 박스 하위에 많은 단락이 있으면, 상위 박스 하나를 움직여도 하위 트리 전체의 단락을 다시 렌더링하게 되어 프레임 저하가 발생할 수 있다. **AABB 최적화**는 이 비용을 줄이기 위해 형제 box의 AABB와 교차 검사하여 실제로 영향이 있는 형제만 수집한다. 단, `box.element.ts`의 setter에서 호출되는 `scheduleRerenderAffectedParagraphs`는 이전 위치 정보가 없으므로 **현재 box의 사각형과 교차하는 형제만** 수집하는 약간 다른 최적화를 적용한다.
+`render()`는 `TextFrameEngine.layoutText()`를 실행하여 **문자 단위**로 줄바꿈과 오버랩 회피를 다시 계산한다. 따라서 단락 수가 많거나 텍스트가 길수록 비용이 커진다. 특히 중첩된 프레임 하위에 많은 단락이 있으면, 상위 프레임 하나를 움직여도 하위 트리 전체의 단락을 다시 렌더링하게 되어 프레임 저하가 발생할 수 있다. **AABB 최적화**는 이 비용을 줄이기 위해 형제 frame의 AABB와 교차 검사하여 실제로 영향이 있는 형제만 수집한다. 단, `frame.element.ts`의 setter에서 호출되는 `scheduleRerenderAffectedTextFrames`는 이전 위치 정보가 없으므로 **현재 frame의 사각형과 교차하는 형제만** 수집하는 약간 다른 최적화를 적용한다.
 
 #### 10.6.1 AABB 교차 최적화
 
-기본 구현은 부모의 모든 형제 box의 자식 단락을 재렌더링 대상으로 수집하지만, 실제로는 이동 전/후 box의 사각형과 **교차하는 형제 box**만 텍스트 회피의 영향을 받는다. AABB 최적화는 이 원리를 활용한다.
+기본 구현은 부모의 모든 형제 frame의 자식 단락을 재렌더링 대상으로 수집하지만, 실제로는 이동 전/후 frame의 사각형과 **교차하는 형제 frame**만 텍스트 회피의 영향을 받는다. AABB 최적화는 이 원리를 활용한다.
 
 **구현 위치별 차이**:
-- `LayoutEditController._collectAffectedParagraphs(box, startRect)`: drag/resize 시작 시점에 호출되며, `startRect`(시작 시점의 box 부모 좌표계 사각형)와 `currentRect`(현재 box 부모 좌표계 사각형)의 **union**과 교차하는 형제만 수집. move 모드에서만 적용. **reparent 모드**에서는 box가 `style.transform`으로 부모 밖으로 이동하여 `getBoundingClientRect()`가 부정확하므로 모든 형제를 수집한다.
-- `box.element.ts._collectAffectedParagraphs()`: `box.left/top/width/height` setter가 호출될 때마다 실행되며, 이전 위치 정보 없이 **현재 box의 사각형과 교차하는 형제만** 수집.
+- `LayoutEditController._collectAffectedTextFrames(frame, startRect)`: drag/resize 시작 시점에 호출되며, `startRect`(시작 시점의 frame 부모 좌표계 사각형)와 `currentRect`(현재 frame 부모 좌표계 사각형)의 **union**과 교차하는 형제만 수집. move 모드에서만 적용. **reparent 모드**에서는 frame가 `style.transform`으로 부모 밖으로 이동하여 `getBoundingClientRect()`가 부정확하므로 모든 형제를 수집한다.
+- `frame.element.ts._collectAffectedTextFrames()`: `frame.left/top/width/height` setter가 호출될 때마다 실행되며, 이전 위치 정보 없이 **현재 frame의 사각형과 교차하는 형제만** 수집.
 
 **AABB 좌표 계산**:
 - `getBoundingClientRect()`를 사용. 부모와 자식에 동일한 CSS `transform`이 적용되면(미리보기 zoom 등) 차이 계산 시 자동 상쇄되어 부모 좌표계 픽셀이 정확하게 얻어진다.
-- reparent 모드에서는 box의 `style.transform`이 부모와 독립적으로 적용되므로 부모 좌표계 비교가 부정확 → AABB 최적화 제외.
+- reparent 모드에서는 frame의 `style.transform`이 부모와 독립적으로 적용되므로 부모 좌표계 비교가 부정확 → AABB 최적화 제외.
 
 **효과**:
-- document 직계 자식 box 이동 시: 부모의 모든 직계 자식(형제)을 순회 → AABB 교차 형제만 순회로 감소
+- document 직계 자식 frame 이동 시: 부모의 모든 직계 자식(형제)을 순회 → AABB 교차 형제만 순회로 감소
 - 신문 지면처럼 형제가 100+ 개 있는 경우, **이동 거리에 따라 O(N)에서 O(k) (k = 교차하는 형제 수)로 감소**
 
 #### 10.6.2 성능 병목 현황
 
 | 단계 | 비용 | 빈도 |
 |------|------|------|
-| `_collectAffectedParagraphs()`가 수집하는 단락 수 | O(box 사각형과 교차하는 형제의 자식 트리 크기) | 드래그/리사이즈 시작 시 한 번 + box setter 호출 시 (rAF 프레임마다) |
-| `_collectParagraphs()` 재귀 순회 | O(트리 노드 수) | rAF 프레임마다 |
-| `paragraph.layout()` | DOM 측정, GridCalculatorEngine 재생성/업데이트 | `_structureDirty` 변경 시 |
-| `ParagraphEngine.layoutText()` | 문자 단위 줄바꿈 + 오버랩 계산 | rAF 프레임마다 |
+| `_collectAffectedTextFrames()`가 수집하는 단락 수 | O(frame 사각형과 교차하는 형제의 자식 트리 크기) | 드래그/리사이즈 시작 시 한 번 + frame setter 호출 시 (rAF 프레임마다) |
+| `_collectTextFrames()` 재귀 순회 | O(트리 노드 수) | rAF 프레임마다 |
+| `textFrame.layout()` | DOM 측정, GridCalculatorEngine 재생성/업데이트 | `_structureDirty` 변경 시 |
+| `TextFrameEngine.layoutText()` | 문자 단위 줄바꿈 + 오버랩 계산 | rAF 프레임마다 |
 | `_createLineWithParts()` | 가상 컬럼 생성 (mm 좌표계) | 매 라인마다 |
-| `_applyOverlap()` | `computeOverlapSizeMm()` 호출 (mm 좌표계) | 매 라인마다, 오버랩 요소마다 |
+| `_applyTextWrap()` | `computeTextWrapSizeMm()` 호출 (mm 좌표계) | 매 라인마다, 오버랩 요소마다 |
 | `column.renderText()` | span 단위 diff + DOM 조작 | rAF 프레임마다 |
 
 #### 10.6.3 최적화 전략
@@ -2245,53 +2245,53 @@ mouseup
 **1. 렌더링 쓰로틀링 / 디바운싱 (가장 효과 큼)**
 - 드래그/리사이즈 중 마우스 이동은 연속적으로 발생하지만, **사용자가 보는 것은 화면 프레임(60fps)**이다.
 - 매 rAF마다 전체 텍스트를 재계산하지 않고, **누적된 마우스 이동을 한 번에 처리**하도록 조정.
-- 또는 `_rerenderAffectedParagraphs()`를 쓰로틀링하여 16ms보다 긴 간격(예: 33ms, 50ms)으로만 실행.
+- 또는 `_rerenderAffectedTextFrames()`를 쓰로틀링하여 16ms보다 긴 간격(예: 33ms, 50ms)으로만 실행.
 
 **2. AABB 교차 최적화 (구현됨)**
-- `LayoutEditController._collectAffectedParagraphs`와 `box.element.ts._collectAffectedParagraphs`가 box의 AABB와 교차하는 형제 box만 수집한다. document 직계 자식 box 이동 시 O(N) → O(k)로 감소.
+- `LayoutEditController._collectAffectedTextFrames`와 `frame.element.ts._collectAffectedTextFrames`가 frame의 AABB와 교차하는 형제 frame만 수집한다. document 직계 자식 frame 이동 시 O(N) → O(k)로 감소.
 
-**3. `_collectAffectedParagraphs()` 결과 캐싱**
-- 드래그 중 영향받는 단락 집합(`Set<LayoutParagraphElement>`)은 변하지 않는다면 매 프레임마다 재귀 순회할 필요 없음.
-- `BoxDragState.affectedParagraphs`/`BoxResizeState.affectedParagraphs`에 캐시하고, 드래그/리사이즈 시작 시 한 번만 수집.
-- 단, `box.element.ts`의 setter는 호출 시점의 box 위치로 캐시 무효화 여부를 결정해야 한다.
+**3. `_collectAffectedTextFrames()` 결과 캐싱**
+- 드래그 중 영향받는 단락 집합(`Set<LayoutTextFrameElement>`)은 변하지 않는다면 매 프레임마다 재귀 순회할 필요 없음.
+- `FrameDragState.affectedTextFrames`/`FrameResizeState.affectedTextFrames`에 캐시하고, 드래그/리사이즈 시작 시 한 번만 수집.
+- 단, `frame.element.ts`의 setter는 호출 시점의 frame 위치로 캐시 무효화 여부를 결정해야 한다.
 
 **4. `_structureDirty`와 `render()` 디바운싱**
-- `paragraph.render()`를 즉시 실행하지 않고, **microtask/macrotask 큐에 예약**하여 동일한 rAF 안에서 여러 번 위치가 바뀌어도 한 번만 렌더링.
+- `textFrame.render()`를 즉시 실행하지 않고, **microtask/macrotask 큐에 예약**하여 동일한 rAF 안에서 여러 번 위치가 바뀌어도 한 번만 렌더링.
 - 또는 `requestAnimationFrame`을 사용해 화면 갱신 직전에 한 번에 처리.
 
 **5. 오버랩 캐시 갱신 최소화**
-- `_applyOverlap()`은 `computeOverlapSizeMm()`를 통해 mm 좌표계에서 겹침을 판정하고, `_overlayRectsMm`는 `_layoutTextIntoColumns()` 시작 시 초기화된다.
-- 드래그 중 박스 위치만 변할 때는 오버랩 요소의 **rect가 이미 알고 있으므로** 매번 DOM 측정 대신 마지막 위치에서 이동량을 더하는 식으로 추정 가능.
+- `_applyTextWrap()`은 `computeTextWrapSizeMm()`를 통해 mm 좌표계에서 겹침을 판정하고, `_overlayRectsMm`는 `_layoutTextIntoColumns()` 시작 시 초기화된다.
+- 드래그 중 프레임 위치만 변할 때는 오버랩 요소의 **rect가 이미 알고 있으므로** 매번 DOM 측정 대신 마지막 위치에서 이동량을 더하는 식으로 추정 가능.
 - 또는 `_overlayRectsMm`를 `_layoutTextIntoColumns()` 외부에서 미리 계산해두고, 텍스트 배치 중에는 캐시만 참조.
 
 **6. 증분 텍스트 레이아웃 활용**
-- `ParagraphEngine`은 이미 `layoutText()`만 호출하면 `_columnContents`를 증분 갱신할 수 있다.
+- `TextFrameEngine`은 이미 `layoutText()`만 호출하면 `_columnContents`를 증분 갱신할 수 있다.
 - 다만 `_structureDirty = true`이면 `layoutStructure()` + `layoutText()`를 모두 재실행하여 비용이 커진다.
-- 박스 이동 시 컬럼 구조(폭, 간격)가 변하지 않으면 `_structureDirty = false`로 유지할 수 있다면 증분 갱신 가능.
+- 프레임 이동 시 컬럼 구조(폭, 간격)가 변하지 않으면 `_structureDirty = false`로 유지할 수 있다면 증분 갱신 가능.
 
 **7. DOM 측정 최소화**
 - `_createLineWithParts()`에서 라인 폭을 계산할 때 `_columnWidths`의 mm 값을 직접 사용한다. `getBoundingClientRect()`를 호출하지 않으므로 reflow/layout 비용이 발생하지 않는다.
 
 **7. 중첩 트리 순회 최적화**
-- `_collectParagraphs()`는 재귀적으로 모든 하위 박스를 탐색한다.
-- `Set`에 이미 추가된 박스 하위 트리는 스킵하도록 memoization.
-- 형제 박스의 하위 단락도 중복 수집될 수 있으므로, 전체 문서에서 중복 제거된 단락 집합을 한 번만 수집.
+- `_collectTextFrames()`는 재귀적으로 모든 하위 프레임를 탐색한다.
+- `Set`에 이미 추가된 프레임 하위 트리는 스킵하도록 memoization.
+- 형제 프레임의 하위 단락도 중복 수집될 수 있으므로, 전체 문서에서 중복 제거된 단락 집합을 한 번만 수집.
 
 **8. 사용자 경험 트레이드오프**
 - 실시간 텍스트 회피 vs. 끊김 없는 드래그: 둘 사이의 균형.
-- 드래그/리사이즈 중에는 박스 윤곽선만 이동시키고, **mouseup 후에 텍스트 회피를 적용**하는 "ghost drag" 모드를 선택적으로 제공.
+- 드래그/리사이즈 중에는 프레임 윤곽선만 이동시키고, **mouseup 후에 텍스트 회피를 적용**하는 "ghost drag" 모드를 선택적으로 제공.
 - 또는 드래그 중에는 100ms~200ms 간격으로만 텍스트 회피를 업데이트하여 성능 확보.
 
 ### 10.7 주의사항
 
-- **`LayoutEditController._onClick`과 `_onMouseDown`의 관계**: `_onMouseDown`은 편집 가능한 box에서 드래그/리사이즈를 시작한다. `_onClick`은 `BoxDragState.dragMoved`나 `BoxResizeState.moved`가 `true`이면 무시한다. 두 핸들러는 문서 수준에서 캡처 단계로 동작한다.
-- **`_onClick`의 `stopPropagation()`**: 클릭이 부모 박스나 문서로 전파되는 것을 막는다. 이로 인해 중첩된 박스를 클릭해도 부모가 함께 선택되지 않는다.
-- **`_structureDirty`**: `paragraph.render()`에서 이 플래그가 `true`이면 `layout()`과 `ParagraphEngine.create()`를 재실행한다. `false`이면 기존 모델을 재사용하여 `layoutText()`만 재실행한다. 드래그 중에는 박스 위치가 변하므로 항상 `true`로 설정해야 한다.
-- **`_overlayRectsMm`**: `ParagraphEngine`이 `_layoutTextIntoColumns()` 시작 시 `null`로 초기화한다. `paragraph.render()`에서 `ParagraphEngine.create()` 호출 시 `computeOverlapSizeMm()`를 통해 새로 계산된다.
+- **`LayoutEditController._onClick`과 `_onMouseDown`의 관계**: `_onMouseDown`은 편집 가능한 frame에서 드래그/리사이즈를 시작한다. `_onClick`은 `FrameDragState.dragMoved`나 `FrameResizeState.moved`가 `true`이면 무시한다. 두 핸들러는 문서 수준에서 캡처 단계로 동작한다.
+- **`_onClick`의 `stopPropagation()`**: 클릭이 부모 프레임나 문서로 전파되는 것을 막는다. 이로 인해 중첩된 프레임를 클릭해도 부모가 함께 선택되지 않는다.
+- **`_structureDirty`**: `textFrame.render()`에서 이 플래그가 `true`이면 `layout()`과 `TextFrameEngine.create()`를 재실행한다. `false`이면 기존 모델을 재사용하여 `layoutText()`만 재실행한다. 드래그 중에는 프레임 위치가 변하므로 항상 `true`로 설정해야 한다.
+- **`_overlayRectsMm`**: `TextFrameEngine`이 `_layoutTextIntoColumns()` 시작 시 `null`로 초기화한다. `textFrame.render()`에서 `TextFrameEngine.create()` 호출 시 `computeTextWrapSizeMm()`를 통해 새로 계산된다.
 - **`layoutMove` 이벤트**: 드래그 완료(mouseup) 또는 취소(ESC) 시 `EditManager._dispatchLayoutMove()`를 통해 발생한다. 단순 클릭(이동 임계값 3px 미만)에서는 발생하지 않는다. `canceled` 필드로 완료와 취소를 구분할 수 있다.
-- **호버 표시 (`hovered`)**: `<x-layout-box>`에만 적용되며, `<x-layout-page>`는 호버 표시를 지원하지 않는다. `mouseenter` 시 조상 요소의 `hovered`를 모두 제거하여 가장 안쪽 요소만 호버 표시가 보이도록 한다. `mouseleave` 시 `elementFromPoint`로 마우스 아래의 가장 가까운 `LayoutBoxElement`를 찾아 호버를 복원한다. 이 동작은 중첩된 박스에서 자식→부모로 마우스가 돌아갈 때 부모의 호버가 복원되도록 보장한다.
-- **호버와 선택의 우선순위**: `selected`가 있는 요소는 `hovered`를 표시하지 않는다. `LayoutBoxElement._onLayoutMouseEnter`에서 `hasAttribute('selected')`를 먼저 검사하여, 이미 선택된 요소 위에 마우스가 있을 때 파란색 호버 테두리가 빨간색 선택 테두리와 겹치지 않도록 한다. 조상의 `hovered` 제거는 `selected` 체크 전에 수행되어, 선택된 요소 위에서 마우스가 움직일 때 조상 요소의 호버 표시도 제거된다. **lock이 `true`인 box도 호버가 억제된다** — `_onLayoutMouseEnter`에서 `this._lock`이 `true`이면 조상 `hovered` 제거 없이 즉시 early return하여 호버 표시가 나타나지 않는다.
-- **드래그/리사이즈 중 hover 차단**: `EditManager._isDraggingLayout()` 또는 `_isResizingLayout()`이 `true`이면 `LayoutBoxElement._onLayoutMouseEnter`와 `_onLayoutMouseLeave`가 early return하여 hover 표시가 전혀 나타나지 않는다. 드래그 이동 중이나 크기 조정 중에 마우스가 다른 박스 위로 이동해도 방해가 되지 않도록 한다. 드래그/리사이즈가 종료되면 `EditManager._endLayoutDrag()`/`_endLayoutResize()`에서 플래그가 해제되어 hover가 정상 동작한다.
+- **호버 표시 (`hovered`)**: `<x-layout-frame>`에만 적용되며, `<x-layout-page>`는 호버 표시를 지원하지 않는다. `mouseenter` 시 조상 요소의 `hovered`를 모두 제거하여 가장 안쪽 요소만 호버 표시가 보이도록 한다. `mouseleave` 시 `elementFromPoint`로 마우스 아래의 가장 가까운 `LayoutFrameElement`를 찾아 호버를 복원한다. 이 동작은 중첩된 프레임에서 자식→부모로 마우스가 돌아갈 때 부모의 호버가 복원되도록 보장한다.
+- **호버와 선택의 우선순위**: `selected`가 있는 요소는 `hovered`를 표시하지 않는다. `LayoutFrameElement._onLayoutMouseEnter`에서 `hasAttribute('selected')`를 먼저 검사하여, 이미 선택된 요소 위에 마우스가 있을 때 파란색 호버 테두리가 빨간색 선택 테두리와 겹치지 않도록 한다. 조상의 `hovered` 제거는 `selected` 체크 전에 수행되어, 선택된 요소 위에서 마우스가 움직일 때 조상 요소의 호버 표시도 제거된다. **lock이 `true`인 frame도 호버가 억제된다** — `_onLayoutMouseEnter`에서 `this._lock`이 `true`이면 조상 `hovered` 제거 없이 즉시 early return하여 호버 표시가 나타나지 않는다.
+- **드래그/리사이즈 중 hover 차단**: `EditManager._isDraggingLayout()` 또는 `_isResizingLayout()`이 `true`이면 `LayoutFrameElement._onLayoutMouseEnter`와 `_onLayoutMouseLeave`가 early return하여 hover 표시가 전혀 나타나지 않는다. 드래그 이동 중이나 크기 조정 중에 마우스가 다른 프레임 위로 이동해도 방해가 되지 않도록 한다. 드래그/리사이즈가 종료되면 `EditManager._endLayoutDrag()`/`_endLayoutResize()`에서 플래그가 해제되어 hover가 정상 동작한다.
 
 ---
 
@@ -2299,11 +2299,11 @@ mouseup
 
 ### 11.1 개요
 
-선택된 `<x-layout-box>` 요소는 4개의 리사이즈 핸들을 통해 크기를 조정할 수 있다. 핸들은 상/하/좌/우 가장자리의 중앙에 위치하며, 대각선 리사이즈는 지원하지 않는다.
+선택된 `<x-layout-frame>` 요소는 4개의 리사이즈 핸들을 통해 크기를 조정할 수 있다. 핸들은 상/하/좌/우 가장자리의 중앙에 위치하며, 대각선 리사이즈는 지원하지 않는다.
 
 ### 11.2 리사이즈 핸들
 
-선택된 box(`selected` 속성 있음)에서만 핸들이 표시된다. 핸들은 Shadow DOM 내부의 `<div>` 요소이며, CSS로 표시/숨김을 제어한다:
+선택된 frame(`selected` 속성 있음)에서만 핸들이 표시된다. 핸들은 Shadow DOM 내부의 `<div>` 요소이며, CSS로 표시/숨김을 제어한다:
 
 - 기본: `.resize-handle { display: none; }`
 - 선택 시: `:host([selected]) .resize-handle { display: block; }`
@@ -2325,47 +2325,47 @@ mouseup
 │  ① mousedown on resize handle                                       │
 │     │                                                               │
 │     ├── LayoutEditController._onMouseDown (document capture)         │
-│     ├── _findSelectableBoxFromEvent(event) → box                       │
-│     ├── _isEventFromResizeHandle(event, box)? → _startResize(event, box)│
+│     ├── _findSelectableFrameFromEvent(event) → frame                       │
+│     ├── _isEventFromResizeHandle(event, frame)? → _startResize(event, frame)│
 │     ├── button !== 0? → 무시                                        │
-│     ├── !box.hasAttribute('selected')? → 무시                        │
+│     ├── !frame.hasAttribute('selected')? → 무시                        │
 │     ├── event.preventDefault() + stopPropagation()                   │
-│     ├── BoxResizeState.handle = handle direction                     │
-│     ├── BoxResizeState.isResizing = true                             │
-│     ├── BoxResizeState.moved = false                                 │
-│     ├── BoxResizeState.startMouseX/Y = clientX/Y                     │
-│     ├── BoxResizeState.startLeft/Top/Width/Height = 현재 값            │
-│     ├── BoxResizeState.affectedParagraphs = _collectAffectedParagraphs(box)│
+│     ├── FrameResizeState.handle = handle direction                     │
+│     ├── FrameResizeState.isResizing = true                             │
+│     ├── FrameResizeState.moved = false                                 │
+│     ├── FrameResizeState.startMouseX/Y = clientX/Y                     │
+│     ├── FrameResizeState.startLeft/Top/Width/Height = 현재 값            │
+│     ├── FrameResizeState.affectedTextFrames = _collectAffectedTextFrames(frame)│
 │     ├── EditManager._startLayoutResize() ← hover 차단 플래그 설정       │
 │     └── document에 mousemove, mouseup, keydown 리스너 등록            │
 │                                                                     │
 │  ② mousemove (리사이즈 중)                                           │
 │     │                                                               │
 │     ├── LayoutEditController._onResizeMouseMove                      │
-│     ├── activeResizeBox가 없으면 return                              │
-│     ├── BoxResizeState.lastClientX/Y 업데이트                         │
+│     ├── activeResizeFrame가 없으면 return                              │
+│     ├── FrameResizeState.lastClientX/Y 업데이트                         │
 │     ├── 이동 거리 ≤ 3px? → moved 유지, return                         │
-│     ├── BoxResizeState.moved = true                                  │
+│     ├── FrameResizeState.moved = true                                  │
 │     ├── rAF 이미 예약? → return (중복 방지)                           │
 │     └── requestAnimationFrame:                                       │
-│          ├── BoxResizeState.rafId = null                             │
+│          ├── FrameResizeState.rafId = null                             │
 │          ├── dx = lastClientX - startMouseX                           │
 │          ├── dy = lastClientY - startMouseY                           │
-│          ├── newSize = _computeNewSize(box, state, dx, dy)           │
-│          └── if 변경됨: box.left/top/width/height 설정                 │
+│          ├── newSize = _computeNewSize(frame, state, dx, dy)           │
+│          └── if 변경됨: frame.left/top/width/height 설정                 │
 │                                                                     │
 │  ③ mouseup (리사이즈 완료)                                            │
 │     │                                                               │
 │     ├── LayoutEditController._onResizeMouseUp                        │
 │     ├── document 리스너 제거 (mousemove, mouseup, keydown)            │
 │     ├── rAF 취소 (있으면)                                             │
-│     ├── BoxResizeState.isResizing = false, BoxResizeState.handle = null│
-│     ├── _flushRerenderAffectedParagraphs(box, state)                 │
+│     ├── FrameResizeState.isResizing = false, FrameResizeState.handle = null│
+│     ├── _flushRerenderAffectedTextFrames(frame, state)                 │
 │     ├── EditManager._endLayoutResize() ← hover 차단 플래그 해제        │
-│     ├── BoxResizeState.moved === false? → return (클릭이었음)        │
-│     ├── 최종 크기 계산 → box.left/top/width/height 설정               │
+│     ├── FrameResizeState.moved === false? → return (클릭이었음)        │
+│     ├── 최종 크기 계산 → frame.left/top/width/height 설정               │
 │     └── EditManager._dispatchLayoutResize(                           │
-│              box, start, end, canceled=false)                        │
+│              frame, start, end, canceled=false)                        │
 │                                                                     │
 │  ③' ESC 키 (리사이즈 취소)                                           │
 │     │                                                               │
@@ -2373,19 +2373,19 @@ mouseup
 │     ├── event.preventDefault() + stopPropagation() ← 모드 전환 차단  │
 │     ├── rAF 취소 (있으면)                                             │
 │     ├── document 리스너 제거 (mousemove, mouseup, keydown)            │
-│     ├── BoxResizeState.isResizing = false, BoxResizeState.handle = null│
-│     ├── _flushRerenderAffectedParagraphs(box, state)                 │
+│     ├── FrameResizeState.isResizing = false, FrameResizeState.handle = null│
+│     ├── _flushRerenderAffectedTextFrames(frame, state)                 │
 │     ├── EditManager._endLayoutResize() ← hover 차단 플래그 해제        │
-│     ├── box.left/top/width/height = 시작 값 복원                     │
+│     ├── frame.left/top/width/height = 시작 값 복원                     │
 │     └── EditManager._dispatchLayoutResize(                           │
-│              box, start, start, canceled=true)                       │
+│              frame, start, start, canceled=true)                       │
 │                                                                     │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
-### 11.4 `LayoutEditController._computeNewSize(box, state, deltaPxX, deltaPxY)`
+### 11.4 `LayoutEditController._computeNewSize(frame, state, deltaPxX, deltaPxY)`
 
-픽셀 델타를 받아 리사이즈 방향(`BoxResizeState.handle`)과 `position` 모드에 따라 새 크기와 위치를 계산한다. 실제 구현은 `src/edit/layout-edit-controller.ts`에 있으며, box 인스턴스에 의존하지 않고 인자로 전달받는다.
+픽셀 델타를 받아 리사이즈 방향(`FrameResizeState.handle`)과 `position` 모드에 따라 새 크기와 위치를 계산한다. 실제 구현은 `src/edit/layout-edit-controller.ts`에 있으며, frame 인스턴스에 의존하지 않고 인자로 전달받는다.
 
 #### 11.4.1 absolute 모드 (mm 좌표)
 
@@ -2438,8 +2438,8 @@ left handle:
 
 bottom handle:
    maxLines = floor((editableTextHeight - fontSize) / lineHeight) + 1
-   maxHeightForBox = maxLines - startTop
-   height = clamp(startHeight + deltaLines, 1, maxHeightForBox)
+   maxHeightForFrame = maxLines - startTop
+   height = clamp(startHeight + deltaLines, 1, maxHeightForFrame)
    left, top unchanged
 
 top handle:
@@ -2449,18 +2449,18 @@ top handle:
   left unchanged
 ```
 
-#### 11.4.3 리사이즈 시 내부 paragraph column/gap 갱신 (box.element.ts)
+#### 11.4.3 리사이즈 시 내부 textFrame column/gap 갱신 (frame.element.ts)
 
-리사이즈로 박스 폭이 변하면 내부 paragraph의 column 너비가 새 박스 폭에 맞게 갱신된다
-(`box.element.ts` `_layoutStructure`의 column/gap 판정):
+리사이즈로 프레임 폭이 변하면 내부 textFrame의 column 너비가 새 프레임 폭에 맞게 갱신된다
+(`frame.element.ts` `_layoutStructure`의 column/gap 판정):
 
-- **absolute box**: `_savedColumns`가 `number[]`(명시 단 너비)이면 **비례 스케일링** —
+- **absolute frame**: `_savedColumns`가 `number[]`(명시 단 너비)이면 **비례 스케일링** —
   `scale = 현재 absWidth / 저장된 단 너비 합계`를 곱해 각 단 너비를 재계산한다.
   `_savedColumns`이 `number`(단 개수)이면 GC가 `width / N`으로 자동 계산하므로 스케일링이 불필요하다.
-- **paragraph column/gap**: `column`이 `undefined`면 부모 상속. `number`(단수)면 GC가 균등 분할.
-  `number[]`(명시 너비)는 부모 box width 변경 시 기존 비율을 유지하며 비례 조정된다.
+- **textFrame column/gap**: `column`이 `undefined`면 부모 상속. `number`(단수)면 GC가 균등 분할.
+  `number[]`(명시 너비)는 부모 frame width 변경 시 기존 비율을 유지하며 비례 조정된다.
   `gap`은 명시 설정 시 고정, 생략 시 부모 상속.
-- **static text-box**: 리셋 시 paragraph의 `column`/`gap`이 `undefined`로 전환되어
+- **static text-frame**: 리셋 시 textFrame의 `column`/`gap`이 `undefined`로 전환되어
   `_layoutStructure()`가 `parentModel.columnWidth`/`gaps`를 사용한다 —
   extractData round-trip 후 `number[]`로 고정되어 부모 GC 너비 변경을 무시하는 현상을 방지한다.
 
@@ -2470,7 +2470,7 @@ top handle:
 
 ### 11.6 리사이즈와 드래그-이동의 상호작용
 
-`LayoutEditController._onMouseDown`이 실행될 때, `_isEventFromResizeHandle()`로 먼저 핸들 클릭을 감지한다. 핸일 클릭이면 `_startResize()`를 호출하고 리턴한다. 핸들 DOM에는 별도의 리스너가 없으므로 `stopPropagation()`만으로 충분하지 않고, `composedPath()`에서 `.resize-handle` 클래스가 있는지 검사하여 핸들 클릭과 box 본체 클릭을 구분한다.
+`LayoutEditController._onMouseDown`이 실행될 때, `_isEventFromResizeHandle()`로 먼저 핸들 클릭을 감지한다. 핸일 클릭이면 `_startResize()`를 호출하고 리턴한다. 핸들 DOM에는 별도의 리스너가 없으므로 `stopPropagation()`만으로 충분하지 않고, `composedPath()`에서 `.resize-handle` 클래스가 있는지 검사하여 핸들 클릭과 frame 본체 클릭을 구분한다.
 
 ### 11.7 `editableLayout` 비활성화 시 정리
 
@@ -2481,11 +2481,11 @@ top handle:
 
 > **참고**: `selected` 속성은 제거되지 않으며 `_unregisterLayout()`도 호출되지 않는다. 선택은 모드 전환과 무관하게 항상 유지된다.
 
-`LayoutEditController`는 문서에 계속 부착되어 있으며, 다음 이벤트에서 `isBoxEditable()`/`editableLayout` 조건을 만족하지 않는 box는 무시한다.
+`LayoutEditController`는 문서에 계속 부착되어 있으며, 다음 이벤트에서 `isFrameEditable()`/`editableLayout` 조건을 만족하지 않는 frame는 무시한다.
 
 ### 11.8 리사이즈 관련 private 필드
 
-리사이즈 상태도 `src/edit/layout-edit-controller.ts`의 `BoxResizeState` 인터페이스와 `_resizeStates` Map으로 이전되었다. box 인스턴스에는 `_resizeHandles` 배열만 남아 핸들 DOM 요소를 재활용한다.
+리사이즈 상태도 `src/edit/layout-edit-controller.ts`의 `FrameResizeState` 인터페이스와 `_resizeStates` Map으로 이전되었다. frame 인스턴스에는 `_resizeHandles` 배열만 남아 핸들 DOM 요소를 재활용한다.
 
 ---
 
@@ -2499,7 +2499,7 @@ top handle:
 - 활성화 시 `layoutEditMode = false`, `textEditMode = false`로 자동 전환된다 (모드 스위칭).
 - 삽입 모드 중에는 레이아웃 선택/드래그/리사이즈가 비활성화된다.
 - 삽입 완료 시 `insert` 이벤트, ESC 취소 시 `insertCancel` 이벤트가 발생한다 (이벤트 명세는 `EDITING_EVENTS.md` 참조).
-- 대상 컨테이너는 드래그 영역의 **네 꼭짓점**을 기준으로 결정된다 — 드래그 사각형을 완전히 포함하는 가장 안쪽 유효 컨테이너를 선택하며, 없으면 `EditManager.editableRootId`의 루트 box 또는 document 루트로 폴백한다.
+- 대상 컨테이너는 드래그 영역의 **네 꼭짓점**을 기준으로 결정된다 — 드래그 사각형을 완전히 포함하는 가장 안쪽 유효 컨테이너를 선택하며, 없으면 `EditManager.editableRootId`의 루트 frame 또는 document 루트로 폴백한다.
 
 자세한 내용:
 

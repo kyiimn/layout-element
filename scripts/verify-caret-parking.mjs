@@ -97,8 +97,8 @@ const check = (name, ok, detail = '') => {
 
 const r = await page.evaluate(async () => {
   const em = window.bench.getEditManager();
-  const paraBox = window.bench.getParaBox();
-  const p = paraBox.querySelector('x-layout-paragraph');
+  const paraFrame = window.bench.getParaFrame();
+  const p = paraFrame.querySelector('x-layout-text-frame');
   em.textEditMode = true;
   p.editableText = true;
   await new Promise(r => setTimeout(r, 200));
@@ -120,7 +120,7 @@ const r = await page.evaluate(async () => {
   d.content = '가나다라마바사 아자차\n 카타파하 거너더러머\n버서어저처커터퍼허\n혀호';
   p.data = d;
   p.column = 1;
-  paraBox.height = 500;
+  paraFrame.height = 500;
   // 단계 5 — 기본 renderMode가 'canvas'다. caret-parking 코퍼스는 DOM 경로의
   // px 좌표 핀닝이므로 명시적으로 'dom'으로 설정한다 (호스트의 dom 복귀 경로 검증).
   p.renderMode = 'dom';
@@ -149,7 +149,7 @@ const r = await page.evaluate(async () => {
   // ── 1~2. End 단일 + 연타 (각 라인 시작에서) ──
   for (let idx = 0; idx < lineInfo.length; idx++) {
     const li = lineInfo[idx];
-    em.focusParagraph(p);
+    em.focusTextFrame(p);
     const c = em.focusedController;
     c._cursorModel.offset = li.start;
     c._cursorModel.selection = null;
@@ -181,7 +181,7 @@ const r = await page.evaluate(async () => {
     const li = lineInfo[idx];
     const nextLi = lineInfo[idx + 1];
     const mid = li.start + Math.floor((nextLi.start - li.start) / 2);
-    em.focusParagraph(p);
+    em.focusTextFrame(p);
     const c = em.focusedController;
     c._cursorModel.offset = mid;
     c._cursorModel.selection = null;
@@ -210,7 +210,7 @@ const r = await page.evaluate(async () => {
   for (let idx = 1; idx < lineInfo.length; idx++) {
     const li = lineInfo[idx];
     const prevLi = lineInfo[idx - 1];
-    em.focusParagraph(p);
+    em.focusTextFrame(p);
     const c = em.focusedController;
     c._cursorModel.offset = li.start;
     c._cursorModel.selection = null;
@@ -230,7 +230,7 @@ const r = await page.evaluate(async () => {
   for (let idx = 0; idx < lineInfo.length - 1; idx++) {
     const li = lineInfo[idx];
     const nextLi = lineInfo[idx + 1];
-    em.focusParagraph(p);
+    em.focusTextFrame(p);
     const c = em.focusedController;
     c._cursorModel.offset = li.start;
     c._cursorModel.selection = null;
@@ -252,7 +252,7 @@ const r = await page.evaluate(async () => {
   for (let idx = 1; idx < lineInfo.length; idx++) {
     const li = lineInfo[idx];
     const prevLi = lineInfo[idx - 1];
-    em.focusParagraph(p);
+    em.focusTextFrame(p);
     const c = em.focusedController;
     c._cursorModel.offset = li.start;
     c._cursorModel.selection = null;
@@ -274,7 +274,7 @@ const r = await page.evaluate(async () => {
   for (let idx = 0; idx < lineInfo.length - 1; idx++) {
     const li = lineInfo[idx];
     const nextLi = lineInfo[idx + 1];
-    em.focusParagraph(p);
+    em.focusTextFrame(p);
     const c = em.focusedController;
     c._cursorModel.offset = li.start;
     c._cursorModel.selection = null;
@@ -292,7 +292,7 @@ const r = await page.evaluate(async () => {
 
   // ── 15. 이벤트 시퀀스 핀닝: Home/End 반복 입력의 cursorMove/styleChange 발화 ──
   const repeatCount = (list, name) => list.filter(e => e === name).length;
-  em.focusParagraph(p);
+  em.focusTextFrame(p);
   {
     const c = em.focusedController;
     c._cursorModel.offset = lineInfo[0].start;
@@ -324,7 +324,7 @@ const r = await page.evaluate(async () => {
   // 삽입 지점의 단일 소스다 — suffix 우선 스캔 + caret 경계 prefix.
   const originalContent = p.data.content;
   {
-    em.focusParagraph(p);
+    em.focusTextFrame(p);
     const c = em.focusedController;
     const model = p.model;
     model.textContent = 'ddddddd';
@@ -388,7 +388,7 @@ const r = await page.evaluate(async () => {
   // 반환해 atEndOfChar 커서가 화면 밖(1402px)으로 이탈했다. 커서 우측
   // 경계는 글자 잉크 폭(swidth)이다 — strip 분기와 동일 규칙.
   {
-    em.focusParagraph(p);
+    em.focusTextFrame(p);
     const c = em.focusedController;
     const model = p.model;
     const mapper = c._mapper;
@@ -415,7 +415,7 @@ const r = await page.evaluate(async () => {
   // 되돌려 무한 no-op였다. 계약: 1회차 소속 전환(offset 불변, bias 'start'),
   // 2회차 다음 라인 첫 글자.
   {
-    em.focusParagraph(p);
+    em.focusTextFrame(p);
     const c = em.focusedController;
     const mapper = c._mapper;
     const ta = c._textarea;
@@ -597,8 +597,8 @@ const scaleChecks = [];
 for (const scale of [0.5, 1.5]) {
   const s = await page.evaluate(async (scale) => {
     const em = window.bench.getEditManager();
-    const paraBox = window.bench.getParaBox();
-    const p = paraBox.querySelector('x-layout-paragraph');
+    const paraFrame = window.bench.getParaFrame();
+    const p = paraFrame.querySelector('x-layout-text-frame');
     em.textEditMode = true;
     p.editableText = true;
     await new Promise(r => setTimeout(r, 200));
@@ -613,7 +613,7 @@ for (const scale of [0.5, 1.5]) {
     d.content = '가나다라마바사 아자차\n 카타파하 거너더러머\n버서어저처커터퍼허\n혀호';
     p.data = d;
     p.column = 1;
-    paraBox.height = 500;
+    paraFrame.height = 500;
     p.renderMode = 'dom';
     p.flushRender();
     await raf2();
@@ -635,7 +635,7 @@ for (const scale of [0.5, 1.5]) {
     ];
     for (let idx = 0; idx < Math.min(lineInfo.length, 2); idx++) {
       const li = lineInfo[idx];
-      em.focusParagraph(p);
+      em.focusTextFrame(p);
       const c = em.focusedController;
       c._cursorModel.offset = li.start;
       c._cursorModel.selection = null;

@@ -71,18 +71,18 @@ function assert(condition, message) {
 }
 
 /**
- * PageEngine + 단일 문단 박스로 엔진 트리를 구성하고 layout을 실행한다.
+ * PageEngine + 단일 문단 프레임로 엔진 트리를 구성하고 layout을 실행한다.
  *
  * @param {string | object[]} content - 문단 텍스트
- * @param {object} [opts] - { boxWidth, boxHeight, columns, fontSize,
+ * @param {object} [opts] - { frameWidth, frameHeight, columns, fontSize,
  *   wordWrap, textAlign, siblings }
- * @returns {object} ParagraphEngine 인스턴스 (layoutText까지 완료된 상태)
+ * @returns {object} TextFrameEngine 인스턴스 (layoutText까지 완료된 상태)
  * @throws 없음
  */
 function buildPara(content, opts = {}) {
   const {
-    boxWidth = 40,
-    boxHeight = 26,
+    frameWidth = 40,
+    frameHeight = 26,
     columns = 1,
     fontSize = 4,
     wordWrap,
@@ -100,10 +100,10 @@ function buildPara(content, opts = {}) {
   );
   pageEngine.layout([
     {
-      type: 'box',
-      id: 'box', position: 'absolute', left: 10, top: 10, width: boxWidth, height: boxHeight, zIndex: 1,
+      type: 'frame',
+      id: 'frame', position: 'absolute', left: 10, top: 10, width: frameWidth, height: frameHeight, zIndex: 1,
       children: {
-        id: 'para', type: 'paragraph', content, column: columns, gap: 3,
+        id: 'para', type: 'text-frame', content, column: columns, gap: 3,
         paragraphStyle: childPs, textStyle: {},
       },
     },
@@ -117,7 +117,7 @@ function buildPara(content, opts = {}) {
 /**
  * columnContents의 비교용 직렬화.
  *
- * @param {object} para - ParagraphEngine 인스턴스
+ * @param {object} para - TextFrameEngine 인스턴스
  * @returns {string} JSON 직렬화 문자열
  * @throws 없음
  */
@@ -126,7 +126,7 @@ const snapshot = (para) => JSON.stringify(para.columnContents);
 /**
  * 배치된 전체 글자 수 (모든 컬럼·라인·파트의 content 길이 합).
  *
- * @param {object} para - ParagraphEngine 인스턴스
+ * @param {object} para - TextFrameEngine 인스턴스
  * @returns {number} 총 배치 글자 수
  * @throws 없음
  */
@@ -146,7 +146,7 @@ function totalChars(para) {
  * 조인터(`.`/`,`)는 양측 alnum일 때만 워드 소속이므로 단순화한
  * `[0-9A-Za-z]` 검사로 충분하다.
  *
- * @param {object} para - ParagraphEngine 인스턴스
+ * @param {object} para - TextFrameEngine 인스턴스
  * @param {string[]} [excludeEmpty] - 내부 사용 없음 (시그니처 유지용)
  * @returns {{ ok: boolean, detail: string }} 검사 결과
  * @throws 없음
@@ -192,8 +192,8 @@ console.log(`(실측: 가=${gaW.toFixed(4)}mm, A=${upperW.toFixed(4)}mm)\n`);
 console.log('Test 1: OFF 기준선 — wordWrap 미주입/false byte 동일');
 {
   const content = '비용은 총 3.14에서 1,000원 사이다. The quick brown fox jumps over the lazy dog.';
-  const a = buildPara(content, { boxWidth: 40 });
-  const b = buildPara(content, { boxWidth: 40, wordWrap: false });
+  const a = buildPara(content, { frameWidth: 40 });
+  const b = buildPara(content, { frameWidth: 40, wordWrap: false });
   assert(a.wordWrap === false, 'OFF 시 effective 기본값 === false');
   assert(snapshot(a) === snapshot(b), 'undefined === false (deep equal)');
   assert(JSON.stringify(a.columnContents) === JSON.stringify(b.columnContents), 'columnContents 동일');
@@ -204,7 +204,7 @@ console.log('Test 2: 영문 워드 단위 이동 — 라인이 워드 중간에�
 {
   // 컬럼 폭이 워드 중간에서 끊기도록: "abcde fghij abcdefgh" 형태.
   const content = 'aaa bbb ccc ddd eee fff ggg hhh iii jjj kkk lll mmm nnn ooo ppp qqq rrr sss ttt';
-  const on = buildPara(content, { boxWidth: 40, wordWrap: true, columns: 2, textAlign: 'left' });
+  const on = buildPara(content, { frameWidth: 40, wordWrap: true, columns: 2, textAlign: 'left' });
   const result = checkWordIntegrity(on);
   assert(result.ok, `영문 라인 경계 무분리 (${result.detail || '모든 경계 OK'})`);
   // 문자열 보존: 배치된 글자를 이어붙이면 원본과 동일 (공백 포함 — strip은 charOffsets 수준)
@@ -220,7 +220,7 @@ console.log('Test 3: 숫자 조인터 — "3.14", "1,000" 비분리');
 {
   // "3.14"와 "1,000"이 라인 경계에 걸리도록 짧은 컬럼 + 반복 텍스트
   const content = '총액 1,000원에서 3.14배 증가했다. 1,000원 3.14배 1,000원 3.14배 1,000원 3.14배 1,000원 3.14배 1,000원 3.14배 1,000원 3.14배';
-  const on = buildPara(content, { boxWidth: 30, wordWrap: true, textAlign: 'left' });
+  const on = buildPara(content, { frameWidth: 30, wordWrap: true, textAlign: 'left' });
   let brokenNumber = null;
   for (let c = 0; c < on.columnContents.length; c++) {
     const column = on.columnContents[c];
@@ -245,7 +245,7 @@ console.log('Test 4: 문장 끝 부호 — "word."의 "."는 워드에 속하지
   // "word."로 끝나는 라인 다음이 한글이면 자연 분리 — 검증 포인트는
   // '.'가 워드에 묶여 워드 전체가 강제 이동하지 않는다는 것.
   const content = 'value 3.14 here 가나다라마바사아자차카타파하 ABCDEF GHIJKL MNOPQR ABCDEF GHIJKL MNOPQR 가나다라마';
-  const on = buildPara(content, { boxWidth: 35, wordWrap: true, textAlign: 'left' });
+  const on = buildPara(content, { frameWidth: 35, wordWrap: true, textAlign: 'left' });
   const result = checkWordIntegrity(on);
   assert(result.ok, `문장 부호 포함 무분리 (${result.detail || '모든 경계 OK'})`);
 }
@@ -261,7 +261,7 @@ console.log('Test 5: run 경계 관통 — 스타일이 다른 런으로 갈라�
     { content: '4', textInlineStyle: { color: '#222222' } },
     { content: ' 배다. 이것은 1,000원짜리 테스트다. 3.14배 1,000원 3.14배 1,000원 3.14배 1,000원 3.14배 1,000원 3.14배 1,000원' },
   ];
-  const on = buildPara(content, { boxWidth: 30, wordWrap: true, textAlign: 'left' });
+  const on = buildPara(content, { frameWidth: 30, wordWrap: true, textAlign: 'left' });
   const result = checkWordIntegrity(on);
   // "3.14" 분리는 숫자-조인터-숫자 패턴으로 감지됨 — 별도 세부 검사:
   let splitNumber = null;
@@ -284,7 +284,7 @@ console.log('Test 6: 강제 분할 — 파트 폭 초과 워드 분할, 글자 �
 {
   const longWord = 'X'.repeat(30);
   const content = `가나다 ${longWord} 라마바`;
-  const on = buildPara(content, { boxWidth: 20, wordWrap: true, textAlign: 'left' });
+  const on = buildPara(content, { frameWidth: 20, wordWrap: true, textAlign: 'left' });
   const joined = on.columnContents
     .flatMap((c) => c.flatMap((l) => l.parts.flatMap((p) => p.content)))
     .join('');
@@ -303,7 +303,7 @@ console.log('Test 7: 강제 분할 최소 1자 — 무한 루프 방지');
 {
   const longWord = 'Y'.repeat(50);
   const content = longWord;
-  const on = buildPara(content, { boxWidth: 15, wordWrap: true, textAlign: 'left' });
+  const on = buildPara(content, { frameWidth: 15, wordWrap: true, textAlign: 'left' });
   const lineCount = on.columnContents.reduce((s, c) => s + c.length, 0);
   const joined = on.columnContents
     .flatMap((c) => c.flatMap((l) => l.parts.flatMap((p) => p.content)))
@@ -318,8 +318,8 @@ console.log('Test 7: 강제 분할 최소 1자 — 무한 루프 방지');
 console.log('Test 8: 한글 무영향 — 순수 한글 컨텐츠 ON === OFF');
 {
   const content = '가'.repeat(12) + '나'.repeat(12) + '다'.repeat(12) + '라'.repeat(12);
-  const off = buildPara(content, { boxWidth: 30 });
-  const on = buildPara(content, { boxWidth: 30, wordWrap: true });
+  const off = buildPara(content, { frameWidth: 30 });
+  const on = buildPara(content, { frameWidth: 30, wordWrap: true });
   assert(snapshot(on) === snapshot(off), '순수 한글 ON === OFF (deep equal)');
 }
 
@@ -327,7 +327,7 @@ console.log('Test 8: 한글 무영향 — 순수 한글 컨텐츠 ON === OFF');
 console.log('Test 9: 한·영 혼용 경계 — "AI삼성"은 "AI"만 워드');
 {
   const content = 'AI삼성전자 삼성AI전자 AI삼성전자 삼성AI전자 AI삼성전자 삼성AI전자 AI삼성전자 삼성AI전자 AI삼성전자 삼성AI전자 AI삼성전자 삼성AI전자';
-  const on = buildPara(content, { boxWidth: 30, wordWrap: true, textAlign: 'left' });
+  const on = buildPara(content, { frameWidth: 30, wordWrap: true, textAlign: 'left' });
   // "AI"와 "삼성" 사이는 분리 허용 경계다 — 이 테스트는 손실 없음과
   // 라인 경계가 A/I로 시작하거나 끝나는 패턴이 "AI 안쪽" 분리가 아님을 확인한다.
   const joined = on.columnContents
@@ -344,13 +344,13 @@ console.log('Test 9: 한·영 혼용 경계 — "AI삼성"은 "AI"만 워드');
 console.log('Test 10: 캐시 해시 — ww: 키로 토글 재래핑/복원');
 {
   const content = 'The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog.';
-  const base = buildPara(content, { boxWidth: 30, wordWrap: true, textAlign: 'left' });
+  const base = buildPara(content, { frameWidth: 30, wordWrap: true, textAlign: 'left' });
   const snapOn = snapshot(base);
-  const off = buildPara(content, { boxWidth: 30, textAlign: 'left' });
+  const off = buildPara(content, { frameWidth: 30, textAlign: 'left' });
   const snapOff = snapshot(off);
   assert(snapOn !== snapOff, 'ON !== OFF (해시 다름 → 배치 다름)');
   // 토글 시나리오: ON 엔진에 wordWrap OFF 주입 → 재래핑 → OFF 결과와 동일
-  const toggled = buildPara(content, { boxWidth: 30, wordWrap: true, textAlign: 'left' });
+  const toggled = buildPara(content, { frameWidth: 30, wordWrap: true, textAlign: 'left' });
   toggled.paragraphStyle = { ...toggled.paragraphStyle, wordWrap: false };
   toggled.layoutText();
   assert(snapshot(toggled) === snapOff, 'ON → OFF 토글 시 OFF 결과 복원 (stale 캐시 방어)');
@@ -360,7 +360,7 @@ console.log('Test 10: 캐시 해시 — ww: 키로 토글 재래핑/복원');
 console.log('Test 11: prefix 캐시 — 타이핑 증분 === 전체 재래핑');
 {
   const text1 = 'The quick brown fox jumps over the lazy dog and then some more text follows here for column overflow';
-  const OPTS = { boxWidth: 70, boxHeight: 30, columns: 2, wordWrap: true, textAlign: 'left' };
+  const OPTS = { frameWidth: 70, frameHeight: 30, columns: 2, wordWrap: true, textAlign: 'left' };
   const on = buildPara(text1, OPTS);
   // 타이핑 1: 커서 힌트(컬럼2 안)와 함께 layoutText → 캐시 구축
   on.textContent = text1 + ' and';
@@ -378,7 +378,7 @@ console.log('Test 11: prefix 캐시 — 타이핑 증분 === 전체 재래핑');
 console.log('Test 12: 컬럼 경계 — 워드가 컬럼을 가로질러 분리되지 않음');
 {
   const content = 'alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon';
-  const on = buildPara(content, { boxWidth: 60, boxHeight: 20, columns: 3, wordWrap: true, textAlign: 'left' });
+  const on = buildPara(content, { frameWidth: 60, frameHeight: 20, columns: 3, wordWrap: true, textAlign: 'left' });
   const result = checkWordIntegrity(on);
   assert(result.ok, `컬럼 경계 포함 무분리 (${result.detail || '모든 경계 OK'})`);
 }
@@ -387,11 +387,11 @@ console.log('Test 12: 컬럼 경계 — 워드가 컬럼을 가로질러 분리�
 console.log('Test 13: extractData round-trip — wordWrap 주입값 보존');
 {
   const content = 'Round trip test with some english words here';
-  const on = buildPara(content, { boxWidth: 40, wordWrap: true });
+  const on = buildPara(content, { frameWidth: 40, wordWrap: true });
   const data = on.extractData;
   assert(data.paragraphStyle !== undefined && data.paragraphStyle.wordWrap === true,
     'extractData에 wordWrap: true 보존');
-  const off = buildPara(content, { boxWidth: 40 });
+  const off = buildPara(content, { frameWidth: 40 });
   const offData = off.extractData;
   assert(offData.paragraphStyle === undefined || offData.paragraphStyle.wordWrap === undefined,
     '미주입 시 wordWrap 미반환 (주입값 only)');
@@ -408,7 +408,7 @@ console.log('Test 14: effective 기본값 — 미주입 시 wordWrap === false')
 console.log('Test 15: justify — 워드 이동 후 정렬 산출 정상');
 {
   const content = 'The quick brown fox jumps over the lazy dog. 패키지 가격은 1,000원이고 이자율은 3.14퍼센트다. 가나다라마바사아자차';
-  const on = buildPara(content, { boxWidth: 40, wordWrap: true, textAlign: 'justify' });
+  const on = buildPara(content, { frameWidth: 40, wordWrap: true, textAlign: 'justify' });
   let offsetsFinite = true;
   let offsetsNonNegative = true;
   for (const column of on.columnContents) {
@@ -431,7 +431,7 @@ console.log('Test 15: justify — 워드 이동 후 정렬 산출 정상');
 console.log('Test 16: 글자 보존 — 배치 글자 열결합 === 원본 (공백 포함)');
 {
   const content = 'Numbers 1,000 and 3.14 with words scattered everywhere for wrapping tests';
-  const on = buildPara(content, { boxWidth: 25, wordWrap: true, textAlign: 'left' });
+  const on = buildPara(content, { frameWidth: 25, wordWrap: true, textAlign: 'left' });
   // 배치된 글자를 이어붙인 것이 원본과 정확히 같아야 한다 (공백 포함 —
   // 공백 글자도 parts에 배치된다). 컬럼 넘침이 없도록 충분한 높이 보장.
   const joined = on.columnContents
@@ -444,7 +444,7 @@ console.log('Test 16: 글자 보존 — 배치 글자 열결합 === 원본 (공�
 console.log('Test 17: endOfBlock/endOfText — 블록당 정확히 1회');
 {
   const content = 'First block here\nSecond block with words\nThird block ends here';
-  const on = buildPara(content, { boxWidth: 35, wordWrap: true, textAlign: 'left' });
+  const on = buildPara(content, { frameWidth: 35, wordWrap: true, textAlign: 'left' });
   let blockCount = 0;
   for (const column of on.columnContents) {
     for (const line of column) {

@@ -1,5 +1,5 @@
 /**
- * `LayoutParagraphElement`의 `render-complete` 커스텀 이벤트 페이로드.
+ * `LayoutTextFrameElement`의 `render-complete` 커스텀 이벤트 페이로드.
  *
  * 단락 요소가 텍스트 래핑과 컬럼 DOM 생성을 모두 마친 직후 디스패치된다.
  * 호스트 프로그램은 이 이벤트를 수신하여 렌더링 결과(배치된 글자/라인 수,
@@ -13,8 +13,8 @@
  *
  * @example
  * ```ts
- * const paragraph = document.querySelector('x-layout-paragraph')!;
- * paragraph.addEventListener('render-complete', (event) => {
+ * const textFrame = document.querySelector('x-layout-text-frame')!;
+ * textFrame.addEventListener('render-complete', (event) => {
  *   const detail = event.detail as RenderCompleteEventDetail;
  *   console.log('배치된 글자 수:', detail.placed.chars);
  *   console.log('배치된 라인 수:', detail.placed.lines);
@@ -27,8 +27,8 @@
  * ```
  */
 export type RenderCompleteEventDetail = {
-  /** 이벤트를 발생시킨 단락 요소의 타입 식별자 (항상 `'paragraph'`). */
-  type: 'paragraph';
+  /** 이벤트를 발생시킨 단락 요소의 타입 식별자 (항상 `'text-frame'`). */
+  type: 'text-frame';
 
   /** 이벤트를 발생시킨 단락 요소의 고유 식별자. */
   id: string;

@@ -12,7 +12,7 @@
  * 검증 항목:
  * 1. 장식선 rect 산출 — 밑줄 run이 하나의 구간으로 묶임 (x=첫 글자 offset,
  *    width=Σ swidth, 두께/색상 규칙)
- * 2. 취소선 — y가 라인 em box 중앙, 밑줄과 kind 분리
+ * 2. 취소선 — y가 라인 em frame 중앙, 밑줄과 kind 분리
  * 3. 미적용 글자 구간 분리 — OFF 구간이 선을 끊음 (rect 2개)
  * 4. 런 경계 관통 병합 — 같은 속성 인접 런은 하나의 rect로 병합
  * 5. 색상 지정 — underlineColor/breaklineColor가 rect.color(hex)로 반영
@@ -68,16 +68,16 @@ function assert(condition, message) {
 const approx = (a, b, eps = 1e-9) => Math.abs(a - b) < eps;
 
 /**
- * PageEngine + 문단 박스로 엔진 트리를 구성하고 layout을 실행한다.
+ * PageEngine + 문단 프레임로 엔진 트리를 구성하고 layout을 실행한다.
  *
  * @param {string | object[]} content - 문단 텍스트 (또는 인라인 런 배열)
- * @param {object} [opts] - { boxWidth, boxHeight, columns, fontSize, textStyle }
+ * @param {object} [opts] - { frameWidth, frameHeight, columns, fontSize, textStyle }
  * @returns {object} { pageEngine, paraEngine } — layoutText까지 완료된 상태
  */
 function buildPara(content, opts = {}) {
   const {
-    boxWidth = 237,
-    boxHeight = 350,
+    frameWidth = 237,
+    frameHeight = 350,
     columns = 1,
     fontSize = 4,
     textStyle = {},
@@ -91,10 +91,10 @@ function buildPara(content, opts = {}) {
   );
   pageEngine.layout([
     {
-      type: 'box',
-      id: 'para-box', position: 'absolute', left: 10, top: 10, width: boxWidth, height: boxHeight, zIndex: 1,
+      type: 'frame',
+      id: 'para-frame', position: 'absolute', left: 10, top: 10, width: frameWidth, height: frameHeight, zIndex: 1,
       children: {
-        id: 'para', type: 'paragraph', content, column: columns, gap: 3,
+        id: 'para', type: 'text-frame', content, column: columns, gap: 3,
         paragraphStyle: {}, textStyle: {},
       },
     },
@@ -140,11 +140,11 @@ console.log('\n[1] 밑줄 rect — run 병합 + 폭/두께 규칙');
     const expectedThickness = Math.max(fs * 0.06, 0.12);
     assert(approx(deco.height, expectedThickness), `height === max(fs×0.06, 0.12) (${deco.height})`);
 
-    // rect.y 계약: 라인 top 기준(누적 top 미포함) — 글자 em box 하단 앵커.
+    // rect.y 계약: 라인 top 기준(누적 top 미포함) — 글자 em frame 하단 앵커.
     // 마지막(유일) 라인: y = maxFontSize - 두께
     const line0 = paraEngine.columnContents[0][0];
     const expectedY = (line0.maxFontSize ?? 4) - deco.height;
-    assert(approx(deco.y, expectedY), `y === em box 하단 - 두께, 라인 top 기준 (${deco.y.toFixed(6)} vs ${expectedY.toFixed(6)})`);
+    assert(approx(deco.y, expectedY), `y === em frame 하단 - 두께, 라인 top 기준 (${deco.y.toFixed(6)} vs ${expectedY.toFixed(6)})`);
 
     // 색상 미지정: hex가 빈 값 → DOM에서 글자 색상(currentColor)을 따른다
     assert(deco.color === '', `색상 미지정 시 hex 빈 값 — 글자 색상 상속 (${deco.color})`);
@@ -153,7 +153,7 @@ console.log('\n[1] 밑줄 rect — run 병합 + 폭/두께 규칙');
 }
 
 // ── 2. 취소선 rect ──
-console.log('\n[2] 취소선 rect — em box 중앙 + kind 분리');
+console.log('\n[2] 취소선 rect — em frame 중앙 + kind 분리');
 {
   const { paraEngine } = buildPara([
     { content: '가나다', textInlineStyle: { breakline: true } },
@@ -165,7 +165,7 @@ console.log('\n[2] 취소선 rect — em box 중앙 + kind 분리');
     assert(deco.kind === 'breakline', `kind === 'breakline'`);
     const line0 = paraEngine.columnContents[0][0];
     const expectedCenter = (line0.maxFontSize ?? 4) / 2;
-    assert(approx(deco.y + deco.height / 2, expectedCenter), `선 중심 y === 글자 em box 중앙, 라인 top 기준 (${(deco.y + deco.height / 2).toFixed(6)} vs ${expectedCenter})`);
+    assert(approx(deco.y + deco.height / 2, expectedCenter), `선 중심 y === 글자 em frame 중앙, 라인 top 기준 (${(deco.y + deco.height / 2).toFixed(6)} vs ${expectedCenter})`);
   }
 }
 
@@ -250,16 +250,16 @@ console.log('\n[7] printPostData — decorations 절대 mm export');
     const part = col.parts[0];
     const engineDeco = part.decorationRects[0];
 
-    // 문서 절대 = absLeft(10+10=box left 10 + doc padding 등) — pageEngine 기준
-    // box (10,10) + para padding 0 → 파트 로컬 x + box absLeft
-    const boxAbs = pageEngine.findEngineById('para-box').absRect;
-    const expectedX = boxAbs.absLeft + part.left + engineDeco.x;
-    assert(approx(d.x, expectedX, 1e-6), `print x === box absLeft + part.left + deco.x (${d.x.toFixed(6)} vs ${expectedX.toFixed(6)})`);
+    // 문서 절대 = absLeft(10+10=frame left 10 + doc padding 등) — pageEngine 기준
+    // frame (10,10) + para padding 0 → 파트 로컬 x + frame absLeft
+    const frameAbs = pageEngine.findEngineById('para-frame').absRect;
+    const expectedX = frameAbs.absLeft + part.left + engineDeco.x;
+    assert(approx(d.x, expectedX, 1e-6), `print x === frame absLeft + part.left + deco.x (${d.x.toFixed(6)} vs ${expectedX.toFixed(6)})`);
 
     const line0Top = 0; // 첫 라인 cumulativeTop = 0
     const alignOffset = 0; // verticalAlign top 기본
-    const expectedY = boxAbs.absTop + alignOffset + line0Top + engineDeco.y;
-    assert(approx(d.y, expectedY, 1e-6), `print y === box absTop + align + lineTop + deco.y (${d.y.toFixed(6)} vs ${expectedY.toFixed(6)})`);
+    const expectedY = frameAbs.absTop + alignOffset + line0Top + engineDeco.y;
+    assert(approx(d.y, expectedY, 1e-6), `print y === frame absTop + align + lineTop + deco.y (${d.y.toFixed(6)} vs ${expectedY.toFixed(6)})`);
 
     assert(approx(d.width, engineDeco.width), `print width === engine width`);
     assert(approx(d.height, engineDeco.height), `print height === engine height`);
@@ -268,15 +268,15 @@ console.log('\n[7] printPostData — decorations 절대 mm export');
 }
 
 // ── 7b. 복수 라인 누적 top — deco.y는 라인 top 기준, 누적은 소비처가 1회만 더한다 ──
-console.log('\n[7b] 복수 라인 — print y === box absTop + align + Σ이전 lineH + deco.y (이중 누적 방지)');
+console.log('\n[7b] 복수 라인 — print y === frame absTop + align + Σ이전 lineH + deco.y (이중 누적 방지)');
 {
   const { pageEngine, paraEngine } = buildPara(
     '가나다라마바사아자차'.split('').map(ch => ({ content: ch, textInlineStyle: { underline: true } })),
-    { boxWidth: 24, boxHeight: 100 }, // 좁은 폭 → 복수 라인
+    { frameWidth: 24, frameHeight: 100 }, // 좁은 폭 → 복수 라인
   );
 
   const print = paraEngine.printPostData[0];
-  const boxAbs = pageEngine.findEngineById('para-box').absRect;
+  const frameAbs = pageEngine.findEngineById('para-frame').absRect;
 
   // 엔진 기대 좌표 재구성 (chars 루프와 동일 공식)
   const defaultLineHeightMm = paraEngine.baseLineHeight;
@@ -293,7 +293,7 @@ console.log('\n[7b] 복수 라인 — print y === box absTop + align + Σ이전 
     for (const part of lineData.parts) {
       for (const deco of part.decorationRects ?? []) {
         const pd = print.decorations[checked];
-        const expectedY = boxAbs.absTop + alignOffsetMm + cumulativeTopMm + deco.y;
+        const expectedY = frameAbs.absTop + alignOffsetMm + cumulativeTopMm + deco.y;
         assert(pd !== undefined && approx(pd.y, expectedY, 1e-6),
           `라인${checked} y === absTop + align + 누적(${cumulativeTopMm.toFixed(2)}) + deco.y(${deco.y.toFixed(2)}) — got ${pd?.y?.toFixed(6)}`);
         checked++;
@@ -325,10 +325,10 @@ console.log('\n[9] 화면 패리티 — DOM이 그릴 rect === print rect (같�
   const { pageEngine, paraEngine } = buildPara([
     { content: '가나다', textInlineStyle: { underline: true, breakline: true } },
   ]);
-  const boxAbs = pageEngine.findEngineById('para-box').absRect;
+  const frameAbs = pageEngine.findEngineById('para-frame').absRect;
   const print = paraEngine.printPostData[0];
 
-  // DOM은 part.decorationRects를 part 기준으로 그린다: box absLeft + part.left + deco.x
+  // DOM은 part.decorationRects를 part 기준으로 그린다: frame absLeft + part.left + deco.x
   // print는 동일 공식 — 두 소스가 같은 엔진 rect를 참조하는지 구조적으로 확인
   const engineRects = [];
   for (const line of paraEngine.columnContents[0]) {
@@ -342,7 +342,7 @@ console.log('\n[9] 화면 패리티 — DOM이 그릴 rect === print rect (같�
   for (let i = 0; i < engineRects.length; i++) {
     const { part, deco } = engineRects[i];
     const pd = print.decorations[i];
-    const domX = boxAbs.absLeft + part.left + deco.x;
+    const domX = frameAbs.absLeft + part.left + deco.x;
     assert(approx(pd.x, domX, 1e-6), `rect[${i}] x 패리티 (${pd.x.toFixed(6)} === ${domX.toFixed(6)})`);
     assert(deco.kind === pd.kind, `rect[${i}] kind 일치`);
   }
@@ -396,7 +396,7 @@ console.log('\n[12] 걸친 부호는 선 구간 폭 기여 없음');
   // 닫기 괄호가 행말 걸침되는 시나리오: 컬럼 폭에 딱 맞는 텍스트 + ')'
   const { paraEngine } = buildPara([
     { content: '가나다라', textInlineStyle: { underline: true } },
-  ], { boxWidth: 237, boxHeight: 30 });
+  ], { frameWidth: 237, frameHeight: 30 });
 
   const decos = allDecos(paraEngine);
   // 걸침이 없어도 rect가 정상 산출되는지 (회귀 방어)
@@ -429,7 +429,7 @@ console.log('\n[14] 인라인 영역 줄바꿈 — stripStart>0 라인의 deco x
       { content: '일반 abc defghijklmnop 워드래핑테스트입니다' },
       { content: '밑줄영역 word wrap 테스트 긴 라인 관통 영역', textInlineStyle: { underline: true } },
     ],
-    { boxWidth: 24, boxHeight: 100, wordWrap: true },
+    { frameWidth: 24, frameHeight: 100, wordWrap: true },
   );
 
   const lines = paraEngine.columnContents[0];

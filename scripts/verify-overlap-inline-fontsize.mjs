@@ -4,7 +4,7 @@
  * 배경: `_createLineWithParts`가 라인 rect top을 `lineIndex × lineHeight`
  * (문단 기본 균일 높이)로 계산하던 시절, 인라인으로 큰 글자가 섞인 컬럼에서
  * 렌더링 라인 위치(per-line maxFontSize 높이 누적)와 오버랩 판정 위치가
- * 어긋났다. 2단 paragraph의 2단 인라인 영역을 1단보다 큰 글자로 설정하면
+ * 어긋났다. 2단 textFrame의 2단 인라인 영역을 1단보다 큰 글자로 설정하면
  * 2단 라인들이 실제보다 위에 있다고 판정해 오버랩 회피가 엉뚱한 라인에서
  * 일어났다.
  *
@@ -18,9 +18,9 @@
  * 4. 혼합 라인 누적 top — base 라인 다음 big 라인의 rect top
  * 5. 오버랩 + 큰 글자 단일 소스 — visible 글자 전부 오버랩 영역 밖
  *
- * 실행: npx tsx scripts/verify-overlap-inline-fontsize.mjs
+ * 실행: npx tsx scripts/verify-textWrap-inline-fontsize.mjs
  *
- * @file scripts/verify-overlap-inline-fontsize.mjs
+ * @file scripts/verify-textWrap-inline-fontsize.mjs
  */
 
 import { readFileSync } from 'node:fs';
@@ -63,22 +63,22 @@ function makeText(n) {
 }
 
 /**
- * PageEngine + 문단 박스로 엔진 트리를 구성하고 layout을 실행한다.
+ * PageEngine + 문단 프레임로 엔진 트리를 구성하고 layout을 실행한다.
  *
- * 문단은 박스의 children이 단일 객체일 때만 ParagraphEngine으로 생성되므로
- * (배열이면 전부 BoxEngine 취급), 문단 박스와 오버랩 박스를 document의
- * 형제 박스로 둔다. 형제 박스 중 zIndex가 높고 교차하는 것이 문단 박스의
- * `overlayElements` → ParagraphEngine `overlayEngines`가 된다.
+ * 문단은 프레임의 children이 단일 객체일 때만 TextFrameEngine으로 생성되므로
+ * (배열이면 전부 FrameEngine 취급), 문단 프레임와 오버랩 프레임를 document의
+ * 형제 프레임로 둔다. 형제 프레임 중 zIndex가 높고 교차하는 것이 문단 프레임의
+ * `overlayElements` → TextFrameEngine `overlayEngines`가 된다.
  *
  * @param {string | object[]} content - 문단 텍스트 (또는 인라인 런 배열)
- * @param {object[]} [siblingBoxes] - document 형제 박스 (오버랩 요소, document 절대좌표)
- * @param {object} [opts] - { boxWidth, boxHeight, columns, fontSize }
- * @returns {object} ParagraphEngine 인스턴스 (layoutText까지 완료된 상태)
+ * @param {object[]} [siblingFramees] - document 형제 프레임 (오버랩 요소, document 절대좌표)
+ * @param {object} [opts] - { frameWidth, frameHeight, columns, fontSize }
+ * @returns {object} TextFrameEngine 인스턴스 (layoutText까지 완료된 상태)
  */
-function buildPara(content, siblingBoxes = [], opts = {}) {
+function buildPara(content, siblingFramees = [], opts = {}) {
   const {
-    boxWidth = 70,
-    boxHeight = 60,
+    frameWidth = 70,
+    frameHeight = 60,
     columns = 2,
     fontSize = 4,
   } = opts;
@@ -89,14 +89,14 @@ function buildPara(content, siblingBoxes = [], opts = {}) {
   );
   pageEngine.layout([
     {
-      type: 'box',
-      id: 'para-box', position: 'absolute', left: 10, top: 10, width: boxWidth, height: boxHeight, zIndex: 1,
+      type: 'frame',
+      id: 'para-frame', position: 'absolute', left: 10, top: 10, width: frameWidth, height: frameHeight, zIndex: 1,
       children: {
-        id: 'para', type: 'paragraph', content, column: columns, gap: 3,
+        id: 'para', type: 'text-frame', content, column: columns, gap: 3,
         paragraphStyle: {}, textStyle: {},
       },
     },
-    ...siblingBoxes,
+    ...siblingFramees,
   ]);
   const paraEngine = pageEngine.findEngineById('para');
   paraEngine.layoutText();
@@ -110,7 +110,7 @@ const BIG_FS = 6;
 const LINE_GAP = 1.2;
 const BASE_LH = BASE_FS * LINE_GAP;   // 4.8
 const BIG_LH = BIG_FS * LINE_GAP;     // 7.2
-const BOX_TOP = 10;                   // 문단 박스 abs top
+const BOX_TOP = 10;                   // 문단 프레임 abs top
 const BOX_W = 70, BOX_H = 60;
 const COL_W = (BOX_W - 3) / 2;        // 33.5 (2단, gap 3)
 
@@ -124,7 +124,7 @@ const BIG_PER_LINE = Math.floor((COL_W + 1e-6) / bigCharW);    // 6
 /**
  * 지정 rect(x1~x2, y1~y2, 문서 절대좌표)와 교차하는 visible 글자 수를 센다.
  *
- * @param {object} para - ParagraphEngine
+ * @param {object} para - TextFrameEngine
  * @param {number} totalChars - 전체 글자 수
  * @param {number} x1 - rect 좌측 (mm)
  * @param {number} x2 - rect 우측 (mm)
@@ -152,12 +152,12 @@ console.log('Test 1: 인라인 오버라이드 없는 오버랩 문단 — 균�
   //   line1 (14.8~19.6), line2 (19.6~24.4) 교차 → col0 로컬 [0,15] 덮음
   //   → 자유 영역 [15, 33.5] → 파트 1개, left=15.
   //   line0 (10~14.8), line3 (24.4~29.2)는 미교차 → left=0.
-  const overlayBox = {
-    type: 'box', id: 'ovl', position: 'absolute',
+  const overlayFrame = {
+    type: 'frame', id: 'ovl', position: 'absolute',
     left: 10, top: 15, width: 15, height: 9, zIndex: 10,
-    children: { id: 'ovl-para', type: 'paragraph', content: '오버랩', paragraphStyle: {}, textStyle: {} },
+    children: { id: 'ovl-para', type: 'text-frame', content: '오버랩', paragraphStyle: {}, textStyle: {} },
   };
-  const para = buildPara(makeText(BASE_PER_LINE * 4), [overlayBox], {});
+  const para = buildPara(makeText(BASE_PER_LINE * 4), [overlayFrame], {});
   const col0 = para.columnContents[0];
 
   const line1 = col0[1], line2 = col0[2], line0 = col0[0], line3 = col0[3];
@@ -184,14 +184,14 @@ console.log('\nTest 2: 2단 인라인 큰 글자 + 오버랩 — 회피가 per-l
   // 어긋나 텍스트가 오버랩 위로 덮임 — 본 버그.
   const col1Chars = BASE_PER_LINE * 12; // 120자 — 1단 가득
   const bigChars = BIG_PER_LINE * 5;    // 30자 — 2단 5라인
-  const overlayBox = {
-    type: 'box', id: 'ovl2', position: 'absolute',
+  const overlayFrame = {
+    type: 'frame', id: 'ovl2', position: 'absolute',
     left: 51, top: 26, width: 10, height: 4, zIndex: 10,
-    children: { id: 'ovl2-para', type: 'paragraph', content: '오버랩', paragraphStyle: {}, textStyle: {} },
+    children: { id: 'ovl2-para', type: 'text-frame', content: '오버랩', paragraphStyle: {}, textStyle: {} },
   };
   const para = buildPara(
     [makeText(col1Chars), { content: makeText(bigChars), textInlineStyle: { fontSize: BIG_FS } }],
-    [overlayBox],
+    [overlayFrame],
   );
 
   const c0 = para.columnContents[0];
@@ -259,7 +259,7 @@ console.log('\nTest 4: base→big 라인 전환 — 누적 top 정확성');
   const para = buildPara(
     [makeText(18), { content: makeText(18), textInlineStyle: { fontSize: BIG_FS } }],
     [],
-    { boxWidth: COL_W, boxHeight: 100, columns: 1 },
+    { frameWidth: COL_W, frameHeight: 100, columns: 1 },
   );
   const col = para.columnContents[0];
   assert(approx(col[0].lineHeight ?? 0, BASE_LH), `라인0 높이 === ${BASE_LH} (base만)`);
@@ -287,14 +287,14 @@ console.log('\nTest 5: 오버랩 + 큰 글자 혼합 — 전 visible 글자가 �
   // → line4는 cover 라인 (빈 파트). line3 (31.6~38.8) 미교차.
   const col1Chars = BASE_PER_LINE * 12;
   const bigChars = BIG_PER_LINE * 5;
-  const overlayBox = {
-    type: 'box', id: 'ovl3', position: 'absolute',
+  const overlayFrame = {
+    type: 'frame', id: 'ovl3', position: 'absolute',
     left: 46, top: 40, width: 35, height: 6, zIndex: 10,
-    children: { id: 'ovl3-para', type: 'paragraph', content: '오버랩', paragraphStyle: {}, textStyle: {} },
+    children: { id: 'ovl3-para', type: 'text-frame', content: '오버랩', paragraphStyle: {}, textStyle: {} },
   };
   const para = buildPara(
     [makeText(col1Chars), { content: makeText(bigChars), textInlineStyle: { fontSize: BIG_FS } }],
-    [overlayBox],
+    [overlayFrame],
   );
   const c1 = para.columnContents[1] ?? [];
   const l4 = c1[4];

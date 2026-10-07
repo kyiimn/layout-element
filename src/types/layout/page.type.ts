@@ -1,6 +1,6 @@
 import { ParagraphStyle, TextStyle } from "../style";
-import { BoxData } from "./box.type";
-import { ThreadData } from "./thread.type";
+import { FrameData } from "./frame.type";
+import { StoryData } from "./thread.type";
 
 /**
  * 문서 전체의 루트 데이터. 용지 크기, 컬럼 그리드, 기본 스타일을 정의한다.
@@ -18,7 +18,7 @@ import { ThreadData } from "./thread.type";
  *   gap: 3,        // 컬럼 간격 3mm
  *   paragraphStyle: { lineGap: 1.2, textAlign: 'justify' },
  *   textStyle: { fontFamily: 'Noto Sans', fontSize: 4, color: '#000' },
- *   children: [/* BoxData 배열 *\/]
+ *   children: [/* FrameData 배열 *\/]
  * };
  */
 export type PageData = {
@@ -70,8 +70,8 @@ export type PageData = {
   /** 문서 전체 기본 텍스트 스타일 (필수). 자식 요소에서 오버라이드 가능 */
   textStyle: TextStyle;
 
-  /** 최상위 박스 자식들 */
-  children?: BoxData[];
+  /** 최상위 프레임 자식들 */
+  children?: FrameData[];
 
   /**
    * 텍스트 스레딩 정의 (옵셔널 — 생략 시 스레딩 미사용, 기존 동작 byte-identical).
@@ -79,8 +79,8 @@ export type PageData = {
    */
   /**
    * @deprecated Phase B(페이지 모델)에서 문서 계층으로 이동. 레거시 입력
-   * 호환을 위해 타입에만 유지 — 엔진은 `DocumentData.threads`만 읽는다.
-   * 신규 코드는 문서 데이터의 `threads`를 사용할 것.
+   * 호환을 위해 타입에만 유지 — 엔진은 `DocumentData.stories`만 읽는다.
+   * 신규 코드는 문서 데이터의 `stories`를 사용할 것.
    */
-  threads?: ThreadData[];
+  stories?: StoryData[];
 };

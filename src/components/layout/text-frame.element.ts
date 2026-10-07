@@ -1,24 +1,24 @@
 import { TextEditController } from "@/edit/text-edit-controller";
 import { EditManager } from "@/edit/edit-manager";
 import { ColorRegistry, FontLoader } from "@/resource";
-import { InheritStyle, ParagraphData, ParagraphOverlapMode, ParagraphStyle, RenderCompleteEventDetail, TextInlineData, TextStyle } from "@/types";
+import { InheritStyle, TextFrameData, TextFrameWrapMode, ParagraphStyle, RenderCompleteEventDetail, TextInlineData, TextStyle } from "@/types";
 import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay } from "@/utils";
-import { checkOverlapMm } from "@/engine";
+import { checkTextWrapMm } from "@/engine";
 import { DEFAULT_PARAGRAPH_RENDER_MODE, DEFAULT_CANVAS_DRAW_MODE, Z_INDEX_TEXTAREA } from "@/constants/defaults";
-import { LayoutBoxElement } from "./box.element";
+import { LayoutFrameElement } from "./frame.element";
 import { LayoutImageElement } from "./image.element";
 import { LayoutColumnElement } from "./column.element";
 import { LayoutCanvasElement } from "./canvas.element";
 
 const HOST_STYLE_ID = '__layout_host_style__';
 import { LayoutPageElement } from "./page.element";
-import { ParagraphEngine, transformShallowEqual } from "@/engine";
-import type { ParagraphEngineData } from "@/engine";
+import { TextFrameEngine, transformShallowEqual } from "@/engine";
+import type { TextFrameEngineData } from "@/engine";
 
 /**
- * 다중 컬럼 텍스트 영역 요소. `<x-layout-paragraph>` 커스텀 엘리먼트.
+ * 다중 컬럼 텍스트 영역 요소. `<x-layout-text-frame>` 커스텀 엘리먼트.
  *
- * `ParagraphData`를 받아 `TextLayoutEngine`을 통해 텍스트 래핑을 수행하고,
+ * `TextFrameData`를 받아 `TextLayoutEngine`을 통해 텍스트 래핑을 수행하고,
  * `LayoutColumnElement`를 생성하여 각 컬럼을 렌더링한다.
  *
  * 오버플로우 발생 시 `render-error` 커스텀 이벤트를 디스패치한다.
@@ -26,11 +26,11 @@ import type { ParagraphEngineData } from "@/engine";
  * 배치된 글자/라인 수와 오버플로우 통계를 전달한다.
  */
 
-export class LayoutParagraphElement extends HTMLElement {
+export class LayoutTextFrameElement extends HTMLElement {
   private _inheritStyle?: InheritStyle;
 
-  private _model?: ParagraphEngine;
-  private _engine?: ParagraphEngine;
+  private _model?: TextFrameEngine;
+  private _engine?: TextFrameEngine;
 
   private _shadowRoot: ShadowRoot;
 
@@ -43,7 +43,7 @@ export class LayoutParagraphElement extends HTMLElement {
 
   private _zIndex: number;
 
-  private _overlapMode: ParagraphOverlapMode = 'box';
+  private _textWrapMode: TextFrameWrapMode = 'bounding-box';
 
   /**
    * 렌더 모드 — 기본값 `DEFAULT_PARAGRAPH_RENDER_MODE`(§28.1 canvas 기본).
@@ -117,7 +117,7 @@ export class LayoutParagraphElement extends HTMLElement {
   }
 
   /**
-   * 이 paragraph가 속한 문서의 EditManager를 반환한다.
+   * 이 textFrame가 속한 문서의 EditManager를 반환한다.
    *
    * parent 체인을 따라 올라가 `LayoutPageElement.editManager`를 발견한다.
    * 문서에 연결되지 않은 경우 `null`을 반환한다.
@@ -127,9 +127,9 @@ export class LayoutParagraphElement extends HTMLElement {
   get editManager(): EditManager | null {
     let el: Element | null = this.parentElement;
     while (el) {
-      if (el instanceof LayoutBoxElement) {
-        const boxManager = el.editManager;
-        if (boxManager) return boxManager;
+      if (el instanceof LayoutFrameElement) {
+        const frameManager = el.editManager;
+        if (frameManager) return frameManager;
       }
       el = el.parentElement;
     }
@@ -137,11 +137,11 @@ export class LayoutParagraphElement extends HTMLElement {
   }
 
   /**
-   * 이 paragraph에 연결된 ParagraphEngine 인스턴스를 반환한다.
+   * 이 textFrame에 연결된 TextFrameEngine 인스턴스를 반환한다.
    *
-   * @returns ParagraphEngine 인스턴스. 연결 전이면 undefined.
+   * @returns TextFrameEngine 인스턴스. 연결 전이면 undefined.
    */
-  get engine(): ParagraphEngine | undefined { return this._engine; }
+  get engine(): TextFrameEngine | undefined { return this._engine; }
 
   disconnectedCallback() {
     removeAiProcessingOverlay(this._shadowRoot);
@@ -153,13 +153,13 @@ export class LayoutParagraphElement extends HTMLElement {
       this._editController = null;
     }
     this._editManagerRef = null;
-    // 엔진을 부모 childEngines에서 splice하지 않는다 — box.element.ts 참조.
+    // 엔진을 부모 childEngines에서 splice하지 않는다 — frame.element.ts 참조.
     // PageEngine._buildTree()가 전체 트리를 재구축하므로 불필요하며,
     // 기존 엔진을 유지하는 편이 재사용 측면에서 더 효율적이다.
   }
 
   /**
-   * 구조 계산: ParagraphEngine 데이터 할당 및 모델 생성/갱신.
+   * 구조 계산: TextFrameEngine 데이터 할당 및 모델 생성/갱신.
    * 내부 전용. `layout()`에서만 호출된다.
    */
   private _layoutStructure() {
@@ -169,12 +169,12 @@ export class LayoutParagraphElement extends HTMLElement {
     const resources = pageEl?.engine?.resources;
     if (!resources) return;
 
-    const parentBox = this.parentElement;
-    if (!parentBox) return;
+    const parentFrame = this.parentElement;
+    if (!parentFrame) return;
 
-    const parentBoxEngine = parentBox.engine;
-    if (!parentBoxEngine) return;
-    const existing = parentBoxEngine.childEngines.find(e => e instanceof ParagraphEngine);
+    const parentFrameEngine = parentFrame.engine;
+    if (!parentFrameEngine) return;
+    const existing = parentFrameEngine.childEngines.find(e => e instanceof TextFrameEngine);
     if (existing && this._model !== existing) {
       // data setter가 model.textContent를 새 content로 갱신했지만, engine 트리 재구축으로
       // childEngines에 이전 content를 가진 PE가 existing으로 들어올 수 있다. 기존 model의
@@ -183,7 +183,7 @@ export class LayoutParagraphElement extends HTMLElement {
       // 스레드 프레임은 방향이 반전된다 — 엔진 트리 existing이 문서 스레드
       // feed-forward로 주입한 story를 소유하므로, existing의 content가 진실이다.
       // DOM model의 stale content('')로 existing을 소거하면 스레드가 지워진다.
-      if (existing.isThreadFrame) {
+      if (existing.isThreadtextFrame) {
         this._sourceContent = existing.textContent;
       } else if (this._model) {
         existing.textContent = this._model.textContent;
@@ -191,14 +191,14 @@ export class LayoutParagraphElement extends HTMLElement {
       this._model = existing;
     }
 
-    const overlayBoxEngines: import("@/engine").BoxEngine[] = parentBoxEngine
-      ? parentBoxEngine.overlayElements
+    const overlayFrameEngines: import("@/engine").FrameEngine[] = parentFrameEngine
+      ? parentFrameEngine.overlayElements
       : [];
 
-    // 소유 박스의 S(지면 절대)→P 아핀 — 승격 계약 (BOX_ROTATION.md §2.2).
+    // 소유 프레임의 S(지면 절대)→P 아핀 — 승격 계약 (FRAME_ROTATION.md §2.2).
     // 문단 소비 좌표(parentAbsRect/char rect)는 지면 절대이므로 absTransformS를
     // 주입한다. `undefined` = 회전 없음 (기존 문서 무영향 — 생략 계약).
-    const parentAbsTransform = parentBoxEngine.absTransformS;
+    const parentAbsTransform = parentFrameEngine.absTransformS;
 
     const newInheritStyle = {
       ...this._inheritStyle,
@@ -206,10 +206,10 @@ export class LayoutParagraphElement extends HTMLElement {
       parentWidth: this.absWidth,
     };
     const newParentAbsRect = {
-      absLeft: parentBox.absLeft,
-      absTop: parentBox.absTop,
-      absWidth: parentBox.absWidth,
-      absHeight: parentBox.absHeight,
+      absLeft: parentFrame.absLeft,
+      absTop: parentFrame.absTop,
+      absWidth: parentFrame.absWidth,
+      absHeight: parentFrame.absHeight,
     };
     const newContent = this._model?.textContent ?? this._sourceContent;
     const parentColumnWidths = this.parentModel.columnWidth;
@@ -246,7 +246,7 @@ export class LayoutParagraphElement extends HTMLElement {
     }
 
     if (!this._model) {
-      const engineData: ParagraphEngineData = {
+      const engineData: TextFrameEngineData = {
         id: this.id,
         zIndex: this._zIndex,
         content: newContent,
@@ -255,22 +255,22 @@ export class LayoutParagraphElement extends HTMLElement {
         paragraphStyle: this._paragraphStyle,
         textStyle: this._textStyle,
         inheritStyle: newInheritStyle,
-        overlayEngines: overlayBoxEngines,
+        overlayEngines: overlayFrameEngines,
         parentAbsRect: newParentAbsRect,
         absTransform: parentAbsTransform,
         resources,
-        parentBox: parentBoxEngine,
+        parentFrame: parentFrameEngine,
       };
-      this._model = ParagraphEngine.create(engineData);
-      if (parentBoxEngine) {
-        parentBoxEngine.childEngines = [...parentBoxEngine.childEngines, this._model];
+      this._model = TextFrameEngine.create(engineData);
+      if (parentFrameEngine) {
+        parentFrameEngine.childEngines = [...parentFrameEngine.childEngines, this._model];
       }
     } else {
       const oldData = this._model.data;
       // 스레드 프레임의 engine data content는 직렬화 시 생략된다(undefined) —
       // model이 소유한 실제 textContent가 스레드 feed-forward의 소스이므로
       // content 비교 기준도 model textContent여야 재주입이 무한 반복되지 않는다.
-      const oldContentForCompare = this._model.isThreadFrame
+      const oldContentForCompare = this._model.isThreadtextFrame
         ? this._model.textContent
         : oldData.content;
       const structureUnchanged =
@@ -283,10 +283,10 @@ export class LayoutParagraphElement extends HTMLElement {
         oldData.inheritStyle.parentHeight === newInheritStyle.parentHeight;
 
       if (structureUnchanged) {
-        this._model.updateOverlayContext(overlayBoxEngines, newParentAbsRect, newInheritStyle,
+        this._model.updateOverlayContext(overlayFrameEngines, newParentAbsRect, newInheritStyle,
           transformShallowEqual(parentAbsTransform, oldData.absTransform) ? undefined : parentAbsTransform);
       } else {
-        const engineData: ParagraphEngineData = {
+        const engineData: TextFrameEngineData = {
           id: this.id,
           zIndex: this._zIndex,
           content: newContent,
@@ -295,11 +295,11 @@ export class LayoutParagraphElement extends HTMLElement {
           paragraphStyle: this._paragraphStyle,
           textStyle: this._textStyle,
           inheritStyle: newInheritStyle,
-          overlayEngines: overlayBoxEngines,
+          overlayEngines: overlayFrameEngines,
           parentAbsRect: newParentAbsRect,
           absTransform: parentAbsTransform,
           resources,
-          parentBox: parentBoxEngine,
+          parentFrame: parentFrameEngine,
         };
         this._model.data = engineData;
       }
@@ -428,7 +428,7 @@ export class LayoutParagraphElement extends HTMLElement {
     // 스레딩 편집 전파: 편집(rAF 커밋)이 model.textContent를 갱신한 뒤 이
     // render()로 들어오면 문서 스레드 체인 재배치를 요청한다. dirty 여부로
     // "편집 직후"만 판별해 일반 재렌더와 구분한다.
-    if (this._model.isThreadFrame && this._model.hasPendingChanges) {
+    if (this._model.isThreadtextFrame && this._model.hasPendingChanges) {
       const pageEl = this._findPageElement();
       pageEl?.requestThreadRelayout(this.id);
     }
@@ -438,17 +438,17 @@ export class LayoutParagraphElement extends HTMLElement {
 
     if (this._perfStructureChanged) {
       this._layoutStructure();
-      // resetIncrementalState() is already called by ParagraphEngine.data setter
+      // resetIncrementalState() is already called by TextFrameEngine.data setter
       // inside _layoutStructure() above — no need to call it again here.
       this._model.layoutStructure();
       this._model.layoutText();
       this._perfStructureChanged = false;
     } else {
-      const parentBox = this.parentElement;
-      if (parentBox) {
-        const parentBoxEngine = parentBox.engine;
-        const newOverlay: import("@/engine").BoxEngine[] = parentBoxEngine
-          ? parentBoxEngine.overlayElements
+      const parentFrame = this.parentElement;
+      if (parentFrame) {
+        const parentFrameEngine = parentFrame.engine;
+        const newOverlay: import("@/engine").FrameEngine[] = parentFrameEngine
+          ? parentFrameEngine.overlayElements
           : [];
         const oldOverlay = this._model.data.overlayEngines;
         const overlayChanged =
@@ -458,10 +458,10 @@ export class LayoutParagraphElement extends HTMLElement {
           this._model.updateOverlayContext(
             newOverlay,
             {
-              absLeft: parentBox.absLeft,
-              absTop: parentBox.absTop,
-              absWidth: parentBox.absWidth,
-              absHeight: parentBox.absHeight,
+              absLeft: parentFrame.absLeft,
+              absTop: parentFrame.absTop,
+              absWidth: parentFrame.absWidth,
+              absHeight: parentFrame.absHeight,
             },
             {
               ...this._inheritStyle!,
@@ -620,9 +620,9 @@ export class LayoutParagraphElement extends HTMLElement {
     if (!this._hitLayer) {
       const layer = document.createElement('div');
       // inset을 1px 확장한다 — 문단 rect 경계선(라인 top 경계·0높이 span의 y)에
-      // 정확히 걸린 클릭에서 document-level 히트가 layer를 건너뛰고 paragraph
+      // 정확히 걸린 클릭에서 document-level 히트가 layer를 건너뛰고 textFrame
       // 호스트로 샌다 (실측: shadowRoot.elementFromPoint는 LAYER, document
-      // elementsFromPoint는 X-LAYOUT-PARAGRAPH — 경계 좌표에서만 재현).
+      // elementsFromPoint는 X-LAYOUT-TEXT-FRAME — 경계 좌표에서만 재현).
       // 컨트롤러 진입 자체가 실패해 포커스가 설정되지 않는다 (실측: dy=0 실패,
       // dy=+0.5 정상). 확장은 표시 요소가 아니라 투명 히트 표면이라 시각 영향 없다.
       layer.style.cssText = [
@@ -640,7 +640,7 @@ export class LayoutParagraphElement extends HTMLElement {
       // focus는 컨트롤러 focus()(textarea)만이 소유하며, 컨트롤러 부재 상태
       // (미포커스 진입 첫 mousedown)에서도 이 차단이 유지되어야 결함 D의
       // 경쟁이 소멸한다. stopPropagation은 호출하지 않는다 — LSC capture·
-      // 박스 선택 등 기존 소유 규율이 그대로 흘러야 한다.
+      // 프레임 선택 등 기존 소유 규율이 그대로 흘러야 한다.
       layer.addEventListener('mousedown', (event) => event.preventDefault());
       this._shadowRoot.appendChild(layer);
       this._hitLayer = layer;
@@ -696,7 +696,7 @@ export class LayoutParagraphElement extends HTMLElement {
    * 성능 최적화: 전체 재생성이 필요한지 판별한다.
    *
    * 라인 수와 오버플로우가 동일하면 diff 경로로 진입하여
-   * `_skipSpanStyleIfUnchanged`가 모든 span을 스킵하도록 한다. 박스 이동 시
+   * `_skipSpanStyleIfUnchanged`가 모든 span을 스킵하도록 한다. 프레임 이동 시
    * Skeleton 레이아웃 캐시가 히트하면 `columnContents`가 동일 → 라인 수/오버플로우
    * 불변 → diff 렌더링으로 매 프레임 `replaceChildren()` + 전체 span 재생성을 회피.
    *
@@ -739,7 +739,7 @@ export class LayoutParagraphElement extends HTMLElement {
     const model = this._model;
     if (!model) {
       return {
-        type: 'paragraph',
+        type: 'text-frame',
         id: this.id,
         placed: { chars: 0, lines: 0 },
         overflow: { hasOverflow: false, chars: 0, lines: 0 },
@@ -783,7 +783,7 @@ export class LayoutParagraphElement extends HTMLElement {
     }
 
     return {
-      type: 'paragraph',
+      type: 'text-frame',
       id: this.id,
       placed: { chars: placedChars, lines: placedLines },
       overflow: {
@@ -795,7 +795,7 @@ export class LayoutParagraphElement extends HTMLElement {
     };
   }
 
-  set data(data: ParagraphData) {
+  set data(data: TextFrameData) {
     if (!data.id) data = { ...data, id: genUUID() };
     if (data.id !== undefined) this.id = data.id;
     if (data.column !== undefined) this._column = data.column;
@@ -803,13 +803,13 @@ export class LayoutParagraphElement extends HTMLElement {
     if (data.textStyle !== undefined) this._textStyle = data.textStyle;
     if (data.paragraphStyle !== undefined) this._paragraphStyle = data.paragraphStyle;
     if (data.zIndex !== undefined) this._zIndex = data.zIndex;
-    if (data.overlapMode !== undefined) this._overlapMode = data.overlapMode;
+    if (data.textWrapMode !== undefined) this._textWrapMode = data.textWrapMode;
 
     this._sourceContent = data.content ?? '';
     let editingPath = false;
     if (this._model && data.content !== undefined) {
       const manager = this._editManagerRef ?? this.editManager;
-      const isEditingThis = manager?.focusedParagraph === this;
+      const isEditingThis = manager?.focusedTextFrame === this;
       const controller = this._editController;
       if (isEditingThis && controller) {
         const applied = controller.applyExternalContent(data.content);
@@ -819,9 +819,9 @@ export class LayoutParagraphElement extends HTMLElement {
           this._model.textContent = data.content;
         }
         editingPath = true;
-      } else if (!isEditingThis && !this._model.isThreadFrame) {
+      } else if (!isEditingThis && !this._model.isThreadtextFrame) {
         this._model.textContent = data.content;
-      } else if (!isEditingThis && this._model.isThreadFrame) {
+      } else if (!isEditingThis && this._model.isThreadtextFrame) {
         // 스레드 프레임 — 비어 있지 않은 data 주입은 새 story로 전달한다
         // (프레임 = story 전체 소유 계약). '' 주입은 기존 계약대로 no-op —
         // 엔진 data 세터의 빈 주입 story 보존 가드와 정합.
@@ -831,8 +831,8 @@ export class LayoutParagraphElement extends HTMLElement {
 
     this._perfStructureChanged = true;
     if (!editingPath) {
-      const parentBox = this.parentElement;
-      const rebuilding = parentBox && (parentBox as unknown as { _rebuildingChildren?: boolean })._rebuildingChildren;
+      const parentFrame = this.parentElement;
+      const rebuilding = parentFrame && (parentFrame as unknown as { _rebuildingChildren?: boolean })._rebuildingChildren;
       if (!rebuilding) {
         this.layout();
         this.scheduleRender();
@@ -855,7 +855,7 @@ export class LayoutParagraphElement extends HTMLElement {
    * DOM 프로퍼티에서 직접 데이터를 조립한다.
    * 엔진에 의존하지 않는다. _layoutStructure()에서 자식 데이터를 수집할 때 사용한다.
    */
-  _rawData(): ParagraphData {
+  _rawData(): TextFrameData {
     return {
       id: this.id,
       column: this._column,
@@ -864,7 +864,7 @@ export class LayoutParagraphElement extends HTMLElement {
       paragraphStyle: this._paragraphStyle,
       textStyle: this._textStyle,
       zIndex: this._zIndex,
-      overlapMode: this._overlapMode,
+      textWrapMode: this._textWrapMode,
       type: this.type,
     };
   }
@@ -900,7 +900,7 @@ export class LayoutParagraphElement extends HTMLElement {
    * `data` setter는 내부 필드를 직접 갱신한 뒤 자체 `layout()`을
    * 호출하므로 이 setter를 거치지 않는다 (중복 렌더링 방지).
    *
-   * 스레딩 프레임(engine-fed, `_isThreadFrame`)에서는 콘텐츠가 스레드
+   * 스레딩 프레임(engine-fed, `_isThreadtextFrame`)에서는 콘텐츠가 스레드
    * story에서 feed-forward되므로 외부 주입을 무시한다 — story 단일 소스
    * 계약을 유지한다.
    *
@@ -909,15 +909,15 @@ export class LayoutParagraphElement extends HTMLElement {
    * @example
    * ```ts
    * // 외부 컨트롤러(PlaceGun, AI fit 등)에서 텍스트 주입
-   * paragraph.content = '새 본문 텍스트';
+   * textFrame.content = '새 본문 텍스트';
    * ```
    */
   set content(value: string | (string | TextInlineData)[]) {
     this._sourceContent = value;
     const model = this._model;
-    if (model && !model.isThreadFrame) {
+    if (model && !model.isThreadtextFrame) {
       model.textContent = value;
-    } else if (model?.isThreadFrame && value !== '' && model.textContent !== value) {
+    } else if (model?.isThreadtextFrame && value !== '' && model.textContent !== value) {
       this._injectThreadStory(value);
     }
     this.markStructureChangedAndRender();
@@ -938,7 +938,7 @@ export class LayoutParagraphElement extends HTMLElement {
    * @example
    * ```ts
    * // tail 프레임에 story 주입 → head부터 전체 재배치
-   * tailParagraph.content = '새 기사 본문';
+   * tailTextFrame.content = '새 기사 본문';
    * ```
    */
   private _injectThreadStory(value: string | (string | TextInlineData)[]): void {
@@ -970,7 +970,7 @@ export class LayoutParagraphElement extends HTMLElement {
    *   단의 0-base 인덱스와 그 단의 보이는 라인 수. 단이 없거나 보이는 라인이
    *   하나도 없으면 `null`.
    * @example
-   * const last = paragraph.getVisibleLineCount();
+   * const last = textFrame.getVisibleLineCount();
    * if (last) {
    *   console.log(`텍스트 끝: ${last.columnIndex + 1}번 단, ${last.visibleLineCount}줄`);
    * }
@@ -992,7 +992,7 @@ export class LayoutParagraphElement extends HTMLElement {
   }
 
   get parentElement() {
-    return super.parentElement as LayoutBoxElement;
+    return super.parentElement as LayoutFrameElement;
   }
 
   get parentModel() {
@@ -1049,8 +1049,8 @@ export class LayoutParagraphElement extends HTMLElement {
 
   set inheritStyle(style: InheritStyle | undefined) {
     this._inheritStyle = style;
-    const parentBox = this.parentElement;
-    const rebuilding = parentBox && (parentBox as unknown as { _rebuildingChildren?: boolean })._rebuildingChildren;
+    const parentFrame = this.parentElement;
+    const rebuilding = parentFrame && (parentFrame as unknown as { _rebuildingChildren?: boolean })._rebuildingChildren;
     if (!rebuilding) {
       this.layout();
     }
@@ -1118,11 +1118,11 @@ export class LayoutParagraphElement extends HTMLElement {
    *
    * @example
    * // 3개 동일 너비 컬럼
-   * paragraph.column = 3;
+   * textFrame.column = 3;
    *
    * @example
    * // 컬럼별 명시적 너비 (mm)
-   * paragraph.column = [30, 40, 30];
+   * textFrame.column = [30, 40, 30];
    */
   set column(value: number | number[] | undefined) {
     if (valueEqual(this._column, value)) return;
@@ -1151,11 +1151,11 @@ export class LayoutParagraphElement extends HTMLElement {
    *
    * @example
    * // 모든 컬럼 사이에 3mm 간격
-   * paragraph.gap = 3;
+   * textFrame.gap = 3;
    *
    * @example
    * // 컬럼 사이별 명시적 간격 (mm)
-   * paragraph.gap = [2, 4, 2];
+   * textFrame.gap = [2, 4, 2];
    */
   set gap(value: number | number[] | undefined) {
     if (valueEqual(this._gap, value)) return;
@@ -1203,72 +1203,72 @@ export class LayoutParagraphElement extends HTMLElement {
   }
 
   get overlayElements() {
-    // 부모의 overlayElements는 부모 box 기준으로 교차를 판정하므로,
-    // paragraph 자체와 교차하지 않는 box가 포함될 수 있다.
-    // paragraph 기준으로 다시 한 번 필터링한다.
-    const list: LayoutBoxElement[] = this.parentElement.overlayElements
+    // 부모의 overlayElements는 부모 frame 기준으로 교차를 판정하므로,
+    // textFrame 자체와 교차하지 않는 frame가 포함될 수 있다.
+    // textFrame 기준으로 다시 한 번 필터링한다.
+    const list: LayoutFrameElement[] = this.parentElement.overlayElements
       .filter(el => {
         if (el.contentType === 'image') {
           const imgEl = el.contentElement as LayoutImageElement | null;
-          if (imgEl && imgEl.overlapMode === 'none') return false;
+          if (imgEl && imgEl.textWrapMode === 'none') return false;
         }
-        if (el.contentType === 'paragraph') {
-          const paraEl = el.contentElement as LayoutParagraphElement | null;
-          if (paraEl && paraEl.overlapMode === 'none') return false;
+        if (el.contentType === 'text-frame') {
+          const paraEl = el.contentElement as LayoutTextFrameElement | null;
+          if (paraEl && paraEl.textWrapMode === 'none') return false;
         }
         if (el.contentType === null) {
-          const paraEl = el.querySelector('x-layout-paragraph') as LayoutParagraphElement | null;
-          if (paraEl && paraEl.overlapMode === 'none') return false;
+          const paraEl = el.querySelector('x-layout-text-frame') as LayoutTextFrameElement | null;
+          if (paraEl && paraEl.textWrapMode === 'none') return false;
         }
-        return checkOverlapMm(el, this);
+        return checkTextWrapMm(el, this);
       });
 
     const self: any = this;
 
-    let overlay = this.parentElement.items.filter(i => i.type === 'box' && i !== self && i.zIndex > this.zIndex) as LayoutBoxElement[];
+    let overlay = this.parentElement.items.filter(i => i.type === 'frame' && i !== self && i.zIndex > this.zIndex) as LayoutFrameElement[];
     overlay = overlay.filter(i => {
       if (i.contentType === 'image') {
         const imgEl = i.contentElement as LayoutImageElement | null;
-        if (imgEl && imgEl.overlapMode === 'none') return false;
+        if (imgEl && imgEl.textWrapMode === 'none') return false;
       }
-      if (i.contentType === 'paragraph') {
-        const paraEl = i.contentElement as LayoutParagraphElement | null;
-        if (paraEl && paraEl.overlapMode === 'none') return false;
+      if (i.contentType === 'text-frame') {
+        const paraEl = i.contentElement as LayoutTextFrameElement | null;
+        if (paraEl && paraEl.textWrapMode === 'none') return false;
       }
       if (i.contentType === null) {
-        const paraEl = i.querySelector('x-layout-paragraph') as LayoutParagraphElement | null;
-        if (paraEl && paraEl.overlapMode === 'none') return false;
+        const paraEl = i.querySelector('x-layout-text-frame') as LayoutTextFrameElement | null;
+        if (paraEl && paraEl.textWrapMode === 'none') return false;
       }
       return true;
     });
-    overlay = overlay.filter(i => checkOverlapMm(i, this));
+    overlay = overlay.filter(i => checkTextWrapMm(i, this));
 
     list.push(...overlay);
 
     return list;
   }
 
-  get type() { return 'paragraph' as const; }
+  get type() { return 'text-frame' as const; }
 
   get zIndex() { return this._zIndex; }
 
   /**
-   * 다른 paragraph가 이 paragraph를 감싼 박스를 텍스트 회피 대상으로 취급할지 제어한다.
+   * 다른 textFrame가 이 textFrame를 감싼 프레임를 텍스트 회피 대상으로 취급할지 제어한다.
    *
-   * `'none'`으로 변경하면 다른 paragraph가 이 박스와 겹쳐도 텍스트를 회피하지 않는다.
-   * 변경 시 영향받는 형제 paragraph들을 재렌더링하도록 부모 box에 요청한다.
+   * `'none'`으로 변경하면 다른 textFrame가 이 프레임와 겹쳐도 텍스트를 회피하지 않는다.
+   * 변경 시 영향받는 형제 textFrame들을 재렌더링하도록 부모 frame에 요청한다.
    *
-   * @param value - 오버랩 모드 (`'box'` | `'none'`)
+   * @param value - 오버랩 모드 (`'frame'` | `'none'`)
    */
-  set overlapMode(value: ParagraphOverlapMode) {
-    if (this._overlapMode === value) return;
-    this._overlapMode = value;
+  set textWrapMode(value: TextFrameWrapMode) {
+    if (this._textWrapMode === value) return;
+    this._textWrapMode = value;
     this.markStructureChangedAndRender();
-    this.parentElement?.requestRerenderAffectedParagraphs();
+    this.parentElement?.requestRerenderAffectedTextFrames();
   }
 
-  get overlapMode(): ParagraphOverlapMode {
-    return this._overlapMode;
+  get textWrapMode(): TextFrameWrapMode {
+    return this._textWrapMode;
   }
 
   /**
@@ -1335,10 +1335,10 @@ export class LayoutParagraphElement extends HTMLElement {
    * 된다. 이 상태로는 DOM 렌더가 스레드 결과(빈 후속 프레임)를 표시하지
    * 못한다. `LayoutPageElement.layout()`이 엔진 배치 직후 호출한다.
    *
-   * @param enginePe - 엔진 트리의 ParagraphEngine (스레드 배치 완료 상태)
+   * @param enginePe - 엔진 트리의 TextFrameEngine (스레드 배치 완료 상태)
    * @returns 이관되었으면 true
    */
-  syncThreadEngine(enginePe: ParagraphEngine): boolean {
+  syncThreadEngine(enginePe: TextFrameEngine): boolean {
     if (!enginePe || enginePe === this._model) return false;
     this._model = enginePe;
     this._sourceContent = enginePe.textContent;
@@ -1350,7 +1350,7 @@ export class LayoutParagraphElement extends HTMLElement {
   /**
    * 드래그/리사이즈 중 영향받는 단락을 즉시 `render()`로 갱신한다.
    * `markStructureChangedAndFlushRender()`와 달리 `_perfStructureChanged`를
-   * `true`로 설정하지 않는다 — 텍스트 내용이 아닌 박스 위치만 변경된 경우,
+   * `true`로 설정하지 않는다 — 텍스트 내용이 아닌 프레임 위치만 변경된 경우,
    * Skeleton 레이아웃 캐시가 히트하면 `columnContents`가 동일하므로 diff 기반
    * `renderText()` 경로로 진입하여 `_skipSpanStyleIfUnchanged`가 모든 span을
    * 스킵하도록 한다. 전체 재생성(`replaceChildren()`)을 피한다.
@@ -1395,7 +1395,7 @@ export class LayoutParagraphElement extends HTMLElement {
 
   /**
    * 이 문단에 연결된 편집 컨트롤러를 반환한다 — EditManager의 컨트롤러
-   * 인덱스(Set)와 무관하게 실제 연결 상태의 진실이다 (focusParagraph의
+   * 인덱스(Set)와 무관하게 실제 연결 상태의 진실이다 (focusTextFrame의
    * 재생성 분기가 소비한다: 인덱스 누락 시 destroy/재생성으로 편집 세션
    * focus를 파괴하지 않도록).
    *
@@ -1428,7 +1428,7 @@ export class LayoutParagraphElement extends HTMLElement {
    *
    * @example
    * ```ts
-   * if (paragraphElement.aiProcessing) {
+   * if (textFrameElement.aiProcessing) {
    *   // AI 처리 중 로직
    * }
    * ```
@@ -1450,14 +1450,14 @@ export class LayoutParagraphElement extends HTMLElement {
    * @example
    * ```ts
    * // AI 처리 시작
-   * paragraphElement.aiProcessing = true;
+   * textFrameElement.aiProcessing = true;
    *
    * // AI 처리 완료
-   * paragraphElement.aiProcessing = false;
+   * textFrameElement.aiProcessing = false;
    * ```
    */
   set aiProcessing(value: boolean) {
     setAiProcessingActive(this._shadowRoot, value);
   }
 }
-customElements.define('x-layout-paragraph', LayoutParagraphElement);
+customElements.define('x-layout-text-frame', LayoutTextFrameElement);

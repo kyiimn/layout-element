@@ -1,6 +1,6 @@
 import { forwardRef, useEffect } from 'react';
 import { LayoutImageElement } from '@/components';
-import type { ImageData, OverlapMode } from '@/types';
+import type { ImageData, TextWrapMode } from '@/types';
 import { useLayoutElement } from '@/react/hooks';
 
 export interface LayoutImageProps {
@@ -12,13 +12,13 @@ export interface LayoutImageProps {
   dpi?: number;
   url?: string;
   zIndex?: number;
-  overlapPadding?: number | { top?: number; right?: number; bottom?: number; left?: number };
-  overlapMode?: OverlapMode;
+  textWrapOffset?: number | { top?: number; right?: number; bottom?: number; left?: number };
+  textWrapMode?: TextWrapMode;
   aiProcessing?: boolean;
 }
 
 export const LayoutImage = forwardRef<LayoutImageElement, LayoutImageProps>(
-  function LayoutImage({ data, x, y, width, height, dpi, url, zIndex, overlapPadding, overlapMode, aiProcessing }, ref) {
+  function LayoutImage({ data, x, y, width, height, dpi, url, zIndex, textWrapOffset, textWrapMode, aiProcessing }, ref) {
     const { ref: innerRef, define } = useLayoutElement<LayoutImageElement>();
 
     useEffect(() => {
@@ -75,15 +75,15 @@ export const LayoutImage = forwardRef<LayoutImageElement, LayoutImageProps>(
 
     useEffect(() => {
       const element = innerRef.current;
-      if (!element || overlapPadding === undefined) return;
-      element.overlapPadding = overlapPadding;
-    }, [innerRef, overlapPadding]);
+      if (!element || textWrapOffset === undefined) return;
+      element.textWrapOffset = textWrapOffset;
+    }, [innerRef, textWrapOffset]);
 
     useEffect(() => {
       const element = innerRef.current;
-      if (!element || overlapMode === undefined) return;
-      element.overlapMode = overlapMode;
-    }, [innerRef, overlapMode]);
+      if (!element || textWrapMode === undefined) return;
+      element.textWrapMode = textWrapMode;
+    }, [innerRef, textWrapMode]);
 
     useEffect(() => {
       const element = innerRef.current;

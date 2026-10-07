@@ -185,8 +185,8 @@ export function normalizeWidths(
  * 5. 경고 검사.
  *
  * @param rows - 행 데이터 배열 (TableRowData[])
- * @param contentWidth - 부모 box의 콘텐츠 폭 (mm). colWidths 정규화 기준.
- * @param contentHeight - 부모 box의 콘텐츠 높이 (mm). rowHeights 정규화 기준.
+ * @param contentWidth - 부모 frame의 콘텐츠 폭 (mm). colWidths 정규화 기준.
+ * @param contentHeight - 부모 frame의 콘텐츠 높이 (mm). rowHeights 정규화 기준.
  * @param colWidthsInput - 사용자 지정 colWidths (number | number[] | undefined)
  * @returns 그리드 해석 결과
  *

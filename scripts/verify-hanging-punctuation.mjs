@@ -90,18 +90,18 @@ function assert(condition, message) {
 const approx = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
 
 /**
- * PageEngine + 단일 문단 박스로 엔진 트리를 구성하고 layout을 실행한다.
+ * PageEngine + 단일 문단 프레임로 엔진 트리를 구성하고 layout을 실행한다.
  *
  * @param {string | object[]} content - 문단 텍스트
- * @param {object} [opts] - { boxWidth, boxHeight, columns, fontSize,
+ * @param {object} [opts] - { frameWidth, frameHeight, columns, fontSize,
  *   hangingPunctuation, textAlign, siblings }
- * @returns {object} ParagraphEngine 인스턴스 (layoutText까지 완료된 상태)
+ * @returns {object} TextFrameEngine 인스턴스 (layoutText까지 완료된 상태)
  * @throws 없음
  */
 function buildPara(content, opts = {}) {
   const {
-    boxWidth = 40,
-    boxHeight = 26,
+    frameWidth = 40,
+    frameHeight = 26,
     columns = 1,
     fontSize = 4,
     hangingPunctuation,
@@ -119,10 +119,10 @@ function buildPara(content, opts = {}) {
   );
   pageEngine.layout([
     {
-      type: 'box',
-      id: 'box', position: 'absolute', left: 10, top: 10, width: boxWidth, height: boxHeight, zIndex: 1,
+      type: 'frame',
+      id: 'frame', position: 'absolute', left: 10, top: 10, width: frameWidth, height: frameHeight, zIndex: 1,
       children: {
-        id: 'para', type: 'paragraph', content, column: columns, gap: 3,
+        id: 'para', type: 'text-frame', content, column: columns, gap: 3,
         paragraphStyle: childPs, textStyle: {},
       },
     },
@@ -137,7 +137,7 @@ function buildPara(content, opts = {}) {
  * columnContents의 비교용 직렬화. hangs의 undefined 슬롯은 JSON에서 누락되므로
  * OFF 기준선과의 deep equal 비교에 그대로 사용할 수 있다.
  *
- * @param {object} para - ParagraphEngine 인스턴스
+ * @param {object} para - TextFrameEngine 인스턴스
  * @returns {string} JSON 직렬화 문자열
  * @throws 없음
  */
@@ -168,9 +168,9 @@ console.log(`(실측: 가=${gaW.toFixed(4)}mm, .=${dotW.toFixed(4)}mm, (=${openW
 console.log('Test 1: OFF 기준선 — hangingPunctuation undefined/false/{} 모두 동일');
 {
   const content = ga12 + '.' + '바'.repeat(5);
-  const a = buildPara(content, { boxWidth: W_END });
-  const b = buildPara(content, { boxWidth: W_END, hangingPunctuation: false });
-  const c = buildPara(content, { boxWidth: W_END, hangingPunctuation: {} });
+  const a = buildPara(content, { frameWidth: W_END });
+  const b = buildPara(content, { frameWidth: W_END, hangingPunctuation: false });
+  const c = buildPara(content, { frameWidth: W_END, hangingPunctuation: {} });
   assert(a.paragraphStyle.hangingPunctuation === false, 'OFF 시 effective 기본값 === false');
   assert(snapshot(a) === snapshot(b), 'undefined === false (deep equal)');
   assert(snapshot(a) === snapshot(c), 'undefined === {} 빈 설정 (deep equal)');
@@ -180,8 +180,8 @@ console.log('Test 1: OFF 기준선 — hangingPunctuation undefined/false/{} 모
 console.log('\nTest 2: 행말 걸침 — 닫기 부호 당겨짐 + 금칙 push-down 대체');
 {
   const content = ga12 + '.' + '바'.repeat(5);
-  const on = buildPara(content, { boxWidth: W_END, hangingPunctuation: true, textAlign: 'left' });
-  const off = buildPara(content, { boxWidth: W_END, textAlign: 'left' });
+  const on = buildPara(content, { frameWidth: W_END, hangingPunctuation: true, textAlign: 'left' });
+  const off = buildPara(content, { frameWidth: W_END, textAlign: 'left' });
 
   const line0 = on.columnContents[0][0];
   const part0 = line0.parts[0];
@@ -214,8 +214,8 @@ console.log('\nTest 2: 행말 걸침 — 닫기 부호 당겨짐 + 금칙 push-d
 console.log('\nTest 3: 행두 걸침 — 열기 부호 내려감 + 금칙 pull-up 대체');
 {
   const content = ga12 + '(' + '바'.repeat(6);
-  const on = buildPara(content, { boxWidth: W_START, hangingPunctuation: true, textAlign: 'left' });
-  const off = buildPara(content, { boxWidth: W_START, textAlign: 'left' });
+  const on = buildPara(content, { frameWidth: W_START, hangingPunctuation: true, textAlign: 'left' });
+  const off = buildPara(content, { frameWidth: W_START, textAlign: 'left' });
 
   const line0 = on.columnContents[0][0];
   const line1 = on.columnContents[0][1];
@@ -242,7 +242,7 @@ console.log('\nTest 3: 행두 걸침 — 열기 부호 내려감 + 금칙 pull-u
 console.log('\nTest 4: justify — 걸침 글자를 분배에서 제외, visible 기준 균등 분산');
 {
   const content = ga12 + '.' + '바'.repeat(5);
-  const on = buildPara(content, { boxWidth: W_END, hangingPunctuation: true }); // 기본 justify
+  const on = buildPara(content, { frameWidth: W_END, hangingPunctuation: true }); // 기본 justify
   const part0 = on.columnContents[0][0].parts[0];
 
   // 반각 돌출: visible이 채우는 폭은 첫 걸침 부호의 안쪽 절반만큼 줄어든다
@@ -261,7 +261,7 @@ console.log('\nTest 4: justify — 걸침 글자를 분배에서 제외, visible
 console.log('\nTest 5: trailing run — ")." 연속 닫기 부호 전체 당겨짐 + 스택형 오프셋');
 {
   const content = ga12 + ').' + '바'.repeat(5);
-  const on = buildPara(content, { boxWidth: W_RUN, hangingPunctuation: true, textAlign: 'left' });
+  const on = buildPara(content, { frameWidth: W_RUN, hangingPunctuation: true, textAlign: 'left' });
   const part0 = on.columnContents[0][0].parts[0];
 
   assert(part0.content.length === 14 && part0.content[12] === ')' && part0.content[13] === '.',
@@ -278,7 +278,7 @@ console.log('\nTest 5: trailing run — ")." 연속 닫기 부호 전체 당겨�
 console.log('\nTest 6: 캐시 해시 — hangingPunctuation 토글 시 stale 캐시 없음');
 {
   const content = ga12 + '.' + '바'.repeat(5);
-  const para = buildPara(content, { boxWidth: W_END, textAlign: 'left' });
+  const para = buildPara(content, { frameWidth: W_END, textAlign: 'left' });
   const offSnapshot = snapshot(para);
 
   para.paragraphStyle = { textAlign: 'left', hangingPunctuation: true };
@@ -296,7 +296,7 @@ console.log('\nTest 6: 캐시 해시 — hangingPunctuation 토글 시 stale 캐
 console.log('\nTest 7: getCharRect — 걸침 글자 폭이 실측 swidth (음수 폭 방어)');
 {
   const content = ga12 + '.' + '바'.repeat(5);
-  const on = buildPara(content, { boxWidth: W_END, hangingPunctuation: true, textAlign: 'left' });
+  const on = buildPara(content, { frameWidth: W_END, hangingPunctuation: true, textAlign: 'left' });
   const rect = on.getCharRect(12); // '.'의 source offset
   assert(rect !== null, 'getCharRect(12) !== null');
   assert(approx(rect.width, dotW) && rect.width > 0,
@@ -308,7 +308,7 @@ console.log('\nTest 7: getCharRect — 걸침 글자 폭이 실측 swidth (음�
 console.log('\nTest 8: printPostData 패리티 — 걸침 글자 print rect === getCharRect');
 {
   const content = ga12 + '.' + '바'.repeat(5);
-  const on = buildPara(content, { boxWidth: W_END, hangingPunctuation: true, textAlign: 'left' });
+  const on = buildPara(content, { frameWidth: W_END, hangingPunctuation: true, textAlign: 'left' });
   const print = on.printPostData;
   const dotChar = print[0].chars.find(c => c.char === '.');
   const rect = on.getCharRect(12);
@@ -320,7 +320,7 @@ console.log('\nTest 8: printPostData 패리티 — 걸침 글자 print rect === 
 console.log('\nTest 9: getOffsetFromPoint — 걸침 글자 히트 범위 파트 밖 확장');
 {
   const content = ga12 + '.' + '바'.repeat(5);
-  const on = buildPara(content, { boxWidth: W_END, hangingPunctuation: true, textAlign: 'left' });
+  const on = buildPara(content, { frameWidth: W_END, hangingPunctuation: true, textAlign: 'left' });
   const yLine0 = 12; // 라인0 (10~14.8mm) 중앙 부근
   // 반각 돌출: '.'의 왼쪽 끝은 파트 경계 - 반각에서 시작
   const dotLeft = 10 + W_END - 0.5 * dotW;
@@ -334,18 +334,18 @@ console.log('\nTest 9: getOffsetFromPoint — 걸침 글자 히트 범위 파트
 console.log('\nTest 10: 엣지 게이트 — 마지막 파트가 컬럼 우측 끝 미도달 시 걸침 스킵');
 {
   // 축소된 자유 영역 S: perFit자 '가' + 0.5×dotW — '.'는 확실히 안 들어감.
-  // 오버랩 박스가 [S, W_END]를 덮어 라인0 파트가 [0, S]가 된다.
+  // 오버랩 프레임가 [S, W_END]를 덮어 라인0 파트가 [0, S]가 된다.
   const perFit = Math.floor((W_END - 8) / gaW);
   const S = perFit * gaW + 0.5 * dotW;
   const overlayW = W_END - S;
   const overlay = {
-    type: 'box', id: 'ovl', position: 'absolute',
+    type: 'frame', id: 'ovl', position: 'absolute',
     left: 10 + S, top: 11, width: overlayW, height: 3, zIndex: 10,
-    children: { id: 'ovl-para', type: 'paragraph', content: '오버랩', paragraphStyle: {}, textStyle: {} },
+    children: { id: 'ovl-para', type: 'text-frame', content: '오버랩', paragraphStyle: {}, textStyle: {} },
   };
   const content = '가'.repeat(perFit) + '.' + '바'.repeat(5);
-  const on = buildPara(content, { boxWidth: W_END, hangingPunctuation: true, textAlign: 'left', siblings: [overlay] });
-  const off = buildPara(content, { boxWidth: W_END, textAlign: 'left', siblings: [overlay] });
+  const on = buildPara(content, { frameWidth: W_END, hangingPunctuation: true, textAlign: 'left', siblings: [overlay] });
+  const off = buildPara(content, { frameWidth: W_END, textAlign: 'left', siblings: [overlay] });
 
   const line0 = on.columnContents[0][0];
   const absRight = line0.parts.reduce((s, p) => s + p.left + p.width, 0);
@@ -371,8 +371,8 @@ console.log('\nTest 10: 엣지 게이트 — 마지막 파트가 컬럼 우측 �
 console.log('\nTest 11: 블록 경계 — \\n 경계 쌍은 걸침/이동하지 않음');
 {
   const content = ga12 + '\n.' + '바'.repeat(5);
-  const on = buildPara(content, { boxWidth: W_END, hangingPunctuation: true, textAlign: 'left' });
-  const off = buildPara(content, { boxWidth: W_END, textAlign: 'left' });
+  const on = buildPara(content, { frameWidth: W_END, hangingPunctuation: true, textAlign: 'left' });
+  const off = buildPara(content, { frameWidth: W_END, textAlign: 'left' });
 
   const line0 = on.columnContents[0][0];
   const line1 = on.columnContents[0][1];
@@ -400,7 +400,7 @@ console.log('\nTest 12: prefix 캐시 — 타이핑 경로에서 걸침 마킹 �
   const boundaryIdx = 4 * charsPerLine;
   const text1 = '가'.repeat(boundaryIdx - 1) + '(' + '가'.repeat(30);
 
-  const OPTS = { boxWidth: 70, boxHeight: 30, columns: 2, hangingPunctuation: true, textAlign: 'left' };
+  const OPTS = { frameWidth: 70, frameHeight: 30, columns: 2, hangingPunctuation: true, textAlign: 'left' };
   const on = buildPara(text1, OPTS);
   const hangLineIdx = 4; // '('가 내려와 왼쪽 밖에 걸치는 라인
   const line4 = on.columnContents[0][hangLineIdx];
@@ -430,9 +430,9 @@ console.log('\nTest 12: prefix 캐시 — 타이핑 경로에서 걸침 마킹 �
 console.log('\nTest 13: API — genColumnStyle overflow 조건화 + extractData round-trip');
 {
   const content = ga12 + '.' + '바'.repeat(5);
-  const on = buildPara(content, { boxWidth: W_END, hangingPunctuation: true });
-  const off = buildPara(content, { boxWidth: W_END });
-  const onDirOnly = buildPara(content, { boxWidth: W_END, hangingPunctuation: { lineEnd: true } });
+  const on = buildPara(content, { frameWidth: W_END, hangingPunctuation: true });
+  const off = buildPara(content, { frameWidth: W_END });
+  const onDirOnly = buildPara(content, { frameWidth: W_END, hangingPunctuation: { lineEnd: true } });
 
   assert(on.genColumnStyle(0).overflow === 'visible', "ON 시 컬럼 overflow === 'visible' (클리핑 해제)");
   assert(off.genColumnStyle(0).overflow === 'hidden', "OFF 시 컬럼 overflow === 'hidden' (기존 동작)");
@@ -447,13 +447,13 @@ console.log('\nTest 13: API — genColumnStyle overflow 조건화 + extractData 
 console.log('\nTest 14: 방향별 설정 — lineEnd만 ON이면 행두 교정은 금칙 폴백');
 {
   const contentEnd = ga12 + '.' + '바'.repeat(5);
-  const endOnly = buildPara(contentEnd, { boxWidth: W_END, hangingPunctuation: { lineEnd: true }, textAlign: 'left' });
-  const both = buildPara(contentEnd, { boxWidth: W_END, hangingPunctuation: true, textAlign: 'left' });
+  const endOnly = buildPara(contentEnd, { frameWidth: W_END, hangingPunctuation: { lineEnd: true }, textAlign: 'left' });
+  const both = buildPara(contentEnd, { frameWidth: W_END, hangingPunctuation: true, textAlign: 'left' });
   assert(snapshot(endOnly) === snapshot(both), 'lineEnd 단일 설정 === 전체 ON (행말 시나리오 동일)');
 
   const contentStart = ga12 + '(' + '바'.repeat(6);
-  const endOnlyStart = buildPara(contentStart, { boxWidth: W_START, hangingPunctuation: { lineEnd: true }, textAlign: 'left' });
-  const offStart = buildPara(contentStart, { boxWidth: W_START, textAlign: 'left' });
+  const endOnlyStart = buildPara(contentStart, { frameWidth: W_START, hangingPunctuation: { lineEnd: true }, textAlign: 'left' });
+  const offStart = buildPara(contentStart, { frameWidth: W_START, textAlign: 'left' });
   const startLine1 = endOnlyStart.columnContents[0][1];
   assert(startLine1.parts[0].content[0] === '(' && startLine1.parts[0].hangs === undefined,
     "lineEnd만 ON 시 '('는 금칙 폴백으로 아래 줄 앞에 in-flow (걸침 마킹 없음)");
@@ -468,8 +468,8 @@ console.log("\nTest 15: 강제 걸침 — lineEnd: 'always' 시 들어맞은 닫
   const W_FIT = 12 * gaW + 1.5 * dotW;
   const content = ga12 + '.' + '바'.repeat(24);
 
-  const std = buildPara(content, { boxWidth: W_FIT, hangingPunctuation: { lineEnd: true }, textAlign: 'justify' });
-  const forced = buildPara(content, { boxWidth: W_FIT, hangingPunctuation: { lineEnd: 'always' }, textAlign: 'justify' });
+  const std = buildPara(content, { frameWidth: W_FIT, hangingPunctuation: { lineEnd: true }, textAlign: 'justify' });
+  const forced = buildPara(content, { frameWidth: W_FIT, hangingPunctuation: { lineEnd: 'always' }, textAlign: 'justify' });
 
   // 전제: 모든 줄이 컬럼 끝에 닿고(엣지 게이트), 어떤 줄도 '.'를 다음 줄로 넘기지
   // 않는다 — 표준 걸침은 마킹이 없어야 한다.
@@ -506,7 +506,7 @@ console.log("\nTest 15: 강제 걸침 — lineEnd: 'always' 시 들어맞은 닫
   // 곧 endOfBlock이라 제외 대상). 블록 마지막 줄도 닫기 부호로 끝나게 하여
   // 제외 동작을 부호가 있는 줄에서 검증한다.
   const contentBlock = ga12 + '.' + '바'.repeat(24) + '.' + '\n' + ga12 + '.';
-  const forcedBlock = buildPara(contentBlock, { boxWidth: W_FIT, hangingPunctuation: { lineEnd: 'always' }, textAlign: 'justify' });
+  const forcedBlock = buildPara(contentBlock, { frameWidth: W_FIT, hangingPunctuation: { lineEnd: 'always' }, textAlign: 'justify' });
   const blockLines = forcedBlock.columnContents[0];
   const blockMidLine = blockLines[0];
   const blockLastLine = blockLines.find(l => l.endOfBlock === true && l.parts[0].content.at(-1) === '.');
@@ -521,7 +521,7 @@ console.log("\nTest 15: 강제 걸침 — lineEnd: 'always' 시 들어맞은 닫
 
   // 텍스트 마지막 줄(endOfText)도 제외
   const contentTail = ga12 + '.' + '바'.repeat(24) + '.' + '\n';
-  const forcedTail = buildPara(contentTail, { boxWidth: W_FIT, hangingPunctuation: { lineEnd: 'always' }, textAlign: 'justify' });
+  const forcedTail = buildPara(contentTail, { frameWidth: W_FIT, hangingPunctuation: { lineEnd: 'always' }, textAlign: 'justify' });
   const lastCol = forcedTail.columnContents[forcedTail.columnContents.length - 1];
   const lastLine = lastCol[lastCol.length - 1];
   const tlLast = lastLine.parts[0].content.length - 1;
@@ -530,13 +530,13 @@ console.log("\nTest 15: 강제 걸침 — lineEnd: 'always' 시 들어맞은 닫
     '텍스트 마지막 줄(endOfText)은 강제 걸침 제외');
 
   // 행두 걸침(lineStart)에는 'always' 확장이 없다 — lineStart만으로는 강제 패스 미동작
-  const startOnlyAlways = buildPara(content, { boxWidth: W_FIT, hangingPunctuation: { lineStart: true }, textAlign: 'justify' });
+  const startOnlyAlways = buildPara(content, { frameWidth: W_FIT, hangingPunctuation: { lineStart: true }, textAlign: 'justify' });
   const startLine0 = startOnlyAlways.columnContents[0][0];
   assert(startLine0.parts[0].hangs?.[lastIdx] === undefined || startLine0.parts[0].hangs === undefined,
     "lineStart: 'always' 아님 — 행말 강제 걸침 미발생");
 
   // 캐시 해시: 'always' ↔ true 토글 시 재래핑 (stale 캐시 없음)
-  const toggled = buildPara(content, { boxWidth: W_FIT, hangingPunctuation: { lineEnd: true }, textAlign: 'justify' });
+  const toggled = buildPara(content, { frameWidth: W_FIT, hangingPunctuation: { lineEnd: true }, textAlign: 'justify' });
   toggled.paragraphStyle = { textAlign: 'justify', hangingPunctuation: { lineEnd: 'always' } };
   toggled.layoutText();
   const toggledLine0 = toggled.columnContents[0][0];
@@ -557,7 +557,7 @@ console.log('\nTest 16: 행두 걸침(케이스 5) — 라인 첫 글자 열기 
   // 좌측 밖으로 내보낸다.
   const W_START_LINE = 12 * gaW + 0.2;
   const content = ga12 + '바'.repeat(24) + '(' + '나'.repeat(20);
-  const on = buildPara(content, { boxWidth: W_START_LINE, hangingPunctuation: { lineStart: true }, textAlign: 'left' });
+  const on = buildPara(content, { frameWidth: W_START_LINE, hangingPunctuation: { lineStart: true }, textAlign: 'left' });
 
   // '('로 시작하는 라인 찾기
   let parenLine = null;
@@ -579,7 +579,7 @@ console.log('\nTest 16: 행두 걸침(케이스 5) — 라인 첫 글자 열기 
   assert(approx(fp.charOffsets?.[1] ?? -1, 0), '케이스 5: 두 번째 글자는 in-flow 0부터');
 
   // OFF 시 마킹 없음 (라인 첫 열기 부호는 in-flow 유지)
-  const off = buildPara(content, { boxWidth: W_START_LINE, textAlign: 'left' });
+  const off = buildPara(content, { frameWidth: W_START_LINE, textAlign: 'left' });
   let offParenLine = null;
   for (let c = 0; c < off.columnContents.length && offParenLine === null; c++) {
     for (let li = 0; li < off.columnContents[c].length; li++) {
@@ -592,7 +592,7 @@ console.log('\nTest 16: 행두 걸침(케이스 5) — 라인 첫 글자 열기 
   assert(approx(ofp?.charOffsets?.[0] ?? -1, 0), 'OFF: 라인 첫 열기 부호 offset in-flow 0');
 
   // lineEnd만 ON이면 케이스 5 미동작
-  const endOnly = buildPara(content, { boxWidth: W_START_LINE, hangingPunctuation: { lineEnd: true }, textAlign: 'left' });
+  const endOnly = buildPara(content, { frameWidth: W_START_LINE, hangingPunctuation: { lineEnd: true }, textAlign: 'left' });
   let endOnlyParen = null;
   for (let c = 0; c < endOnly.columnContents.length && endOnlyParen === null; c++) {
     for (let li = 0; li < endOnly.columnContents[c].length; li++) {

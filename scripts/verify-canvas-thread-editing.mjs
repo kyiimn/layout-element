@@ -90,7 +90,7 @@ const check = (name, ok, detail = '') => {
 const result = await page.evaluate(async () => {
   const out = {};
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-  const frameOf = (page, id) => [...page.querySelectorAll('x-layout-paragraph')].find(p => p.id === id);
+  const frameOf = (page, id) => [...page.querySelectorAll('x-layout-text-frame')].find(p => p.id === id);
 
   const page1 = document.querySelector('#page');
   const em = page1.editManager;
@@ -100,7 +100,7 @@ const result = await page.evaluate(async () => {
   out.probe = {
     renderMode: f2.renderMode,
     f2ContentFrom: f2.model?.contentFrom,
-    f2IsThreadFrame: f2.model?.isThreadFrame,
+    f2IsThreadFrame: f2.model?.isThreadtextFrame,
   };
   if (f2.renderMode !== 'canvas') return out;
 
@@ -110,7 +110,7 @@ const result = await page.evaluate(async () => {
   // frame2를 포커스하고 공백 위로 커서를 옮긴다 — canvas 편집 모드라 컬럼 span
   // 트리가 없어 getLineRect는 엔진 폴백(_getLineRectFromEngine)을 경유한다.
   // absTop 감산 결함이 있으면 폴백 top이 음수(문단 rect 위)로 배치됐다.
-  em.focusParagraph(f2);
+  em.focusTextFrame(f2);
   await sleep(300);
   const ctl2 = em.focusedController;
   // 조합 위치는 라인 중간(프레임 로컬)이어야 deco rect가 산출된다 — story
@@ -185,7 +185,7 @@ const result = await page.evaluate(async () => {
 
   // ── CT-3. 빈 문단(offset 0) 커서 (DEF-1 발화 경로 3) ──
   // thread1-frame3을 빈 문단으로 만들 수 없어(스레드 tail — story 잔여 소유)
-  // 별도 비스레드 빈 문단을 페이지 밖 테스트 페이지에 구축한다. absTop>0 박스로
+  // 별도 비스레드 빈 문단을 페이지 밖 테스트 페이지에 구축한다. absTop>0 프레임로
   // DEF-1의 (0 − absTop) 음수 발화를 재현한다.
   const tp = document.createElement('x-layout-page');
   document.body.appendChild(tp);
@@ -193,8 +193,8 @@ const result = await page.evaluate(async () => {
     width: 190, height: 100, columns: 1, gap: 0,
     paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
     children: [
-      { type: 'box', id: 'ct3-box', position: 'absolute', left: 10, top: 20, width: 170, height: 60,
-        children: { type: 'paragraph', id: 'ct3-para', content: '', paragraphStyle: {}, textStyle: {} } },
+      { type: 'frame', id: 'ct3-frame', position: 'absolute', left: 10, top: 20, width: 170, height: 60,
+        children: { type: 'text-frame', id: 'ct3-para', content: '', paragraphStyle: {}, textStyle: {} } },
     ],
   };
   await tp.render();
@@ -206,7 +206,7 @@ const result = await page.evaluate(async () => {
   await sleep(200);
   const emT = tp.editManager;
   emT.textEditMode = true;
-  emT.focusParagraph(emptyPara);
+  emT.focusTextFrame(emptyPara);
   await sleep(300);
   const ctlT = emT.focusedController;
   await sleep(100);
@@ -223,7 +223,7 @@ const result = await page.evaluate(async () => {
   out.ct3.notNegative = out.ct3.cursorTop !== null ? out.ct3.cursorTop >= 0 : false;
 
   // blur 복귀 — 픽스처 정리 (다음 리로드 무관, 스크립트 종료 전 상태 소거)
-  em.blurParagraph();
+  em.blurTextFrame();
 
   // ── CT-4. 교차 선택 + 문단 스타일(indent) 교차 전파 (DEF-3 회귀 방지) ──
   // thread-1 교차 선택에서 applyTextStyle({}, { indent })를 주입하면

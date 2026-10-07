@@ -33,7 +33,7 @@ const check = (name, ok, detail = '') => {
 
 const r = await page.evaluate(async () => {
   const em = window.bench.getEditManager();
-  const p = window.bench.getParaBox().querySelector('x-layout-paragraph');
+  const p = window.bench.getParaFrame().querySelector('x-layout-text-frame');
   em.textEditMode = true;
   // 이 검증기는 DOM span(dataset.charOffset·swidth)을 직접 조회한다 — bench
   // 문단이 기본 canvas 모드면 컬럼이 없어 FAIL한다. dom 고정이 계약이다.
@@ -42,7 +42,7 @@ const r = await page.evaluate(async () => {
   await new Promise(res => setTimeout(res, 300));
   p.editableText = true;
   await new Promise(res => setTimeout(res, 200));
-  em.blurParagraph();
+  em.blurTextFrame();
 
   const engine = p.engine;
   const byline = '기사 내용입니다\t─ 홍길동 기자';
@@ -87,7 +87,7 @@ const r = await page.evaluate(async () => {
   }
 
   // ── Shift+Tab 키 삽입 ──
-  em.focusParagraph(p, { cursorOffset: byline.length });
+  em.focusTextFrame(p, { cursorOffset: byline.length });
   await new Promise(res => setTimeout(res, 200));
   const controller = em._focusedController;
   const ta = controller._textarea;

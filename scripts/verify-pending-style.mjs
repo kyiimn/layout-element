@@ -90,7 +90,7 @@ const check = (name, ok, detail = '') => {
 
 const r = await page.evaluate(async () => {
   const em = window.bench.getEditManager();
-  const p = window.bench.getParaBox().querySelector('x-layout-paragraph');
+  const p = window.bench.getParaFrame().querySelector('x-layout-text-frame');
   em.textEditMode = true;
   // 시나리오 D가 포커스 전 비-편집 상태의 DOM span(data-source-offset)을 직접
   // 조회한다 — bench 문단이 기본 canvas 모드면 컬럼이 없어 FAIL한다.
@@ -107,7 +107,7 @@ const r = await page.evaluate(async () => {
   };
 
   // ── 시나리오 A: 설정/조회/명시 해제 ──
-  em.focusParagraph(p, { cursorOffset: 2 });
+  em.focusTextFrame(p, { cursorOffset: 2 });
   em.setPendingNextStyle({ bold: true, fontSize: 6 });
   out.checks.push({ name: 'A. 설정 직후 pendingNextStyle 조회', ok: em.pendingNextStyle?.bold === true && em.pendingNextStyle?.fontSize === 6 });
   em.setPendingNextStyle(undefined);
@@ -116,7 +116,7 @@ const r = await page.evaluate(async () => {
   // 해제될 때의 styleChange가 "커서 유효 스타일 == 설정 전 값" dedupe로 생략되지
   // 않는다 (문서 §4.1.7). _lastStyleJson은 private이므로 실제 발화로 검증한다:
   // pending 설정(italic) → 커서 이동 해제 → styleChange가 반드시 와야 한다.
-  em.focusParagraph(p, { cursorOffset: 2 });
+  em.focusTextFrame(p, { cursorOffset: 2 });
   em.setPendingNextStyle({ italic: true });
   let styleChangeFired = false;
   const scListener = () => { styleChangeFired = true; };
@@ -126,12 +126,12 @@ const r = await page.evaluate(async () => {
   out.checks.push({ name: 'A. pending 설정 후 해제 시 styleChange dedupe 생략 없음 (_lastStyleJson 리셋 효과)', ok: styleChangeFired && em.pendingNextStyle === undefined });
 
   // ── 시나리오 B: blur → 같은 위치 재포커스 → pending 유지 (핵심 회귀 방어) ──
-  em.focusParagraph(p, { cursorOffset: 2 });
+  em.focusTextFrame(p, { cursorOffset: 2 });
   em.setPendingNextStyle({ bold: true });
   const cursorBeforeBlur = em.cursorOffset;
   em.focusedController.blur();
-  const focusedAfterBlur = em.focusedParagraph !== null;
-  em.focusParagraph(p, { cursorOffset: 2 });
+  const focusedAfterBlur = em.focusedTextFrame !== null;
+  em.focusTextFrame(p, { cursorOffset: 2 });
   out.checks.push({ name: 'B. blur 직후 커서 보존', ok: focusedAfterBlur && cursorBeforeBlur === em.cursorOffset });
   out.checks.push({ name: 'B. blur → 같은 오프셋 재포커스 — pending 유지 (핵심)', ok: em.pendingNextStyle?.bold === true });
   // 유지된 pending으로 타이핑 → pending 런 삽입
@@ -148,14 +148,14 @@ const r = await page.evaluate(async () => {
   out.checks.push({ name: 'B. 삽입 직후 pending 유지 (연속 타이핑)', ok: em.pendingNextStyle?.bold === true });
 
   // ── 시나리오 C: blur → 다른 위치 재포커스 → pending 해제 ──
-  em.focusParagraph(p, { cursorOffset: 2 });
+  em.focusTextFrame(p, { cursorOffset: 2 });
   em.setPendingNextStyle({ bold: true });
   em.focusedController.blur();
-  em.focusParagraph(p, { cursorOffset: 6 });
+  em.focusTextFrame(p, { cursorOffset: 6 });
   out.checks.push({ name: 'C. blur → 다른 오프셋 재포커스 — pending 해제', ok: em.pendingNextStyle === undefined });
 
   // ── 시나리오 D: 같은 위치 mousedown 유지 / 다른 위치 mousedown 해제 ──
-  em.focusParagraph(p, { cursorOffset: 3 });
+  em.focusTextFrame(p, { cursorOffset: 3 });
   em.setPendingNextStyle({ italic: true });
   const col = p.querySelector('x-layout-column');
   const spans = col.shadowRoot.querySelectorAll('span[data-source-offset]');
@@ -184,7 +184,7 @@ const r = await page.evaluate(async () => {
   }
 
   // ── 시나리오 E: 화살표 키 커서 이동 → 해제 ──
-  em.focusParagraph(p, { cursorOffset: 2 });
+  em.focusTextFrame(p, { cursorOffset: 2 });
   em.setPendingNextStyle({ bold: true });
   const cE = em.focusedController;
   cE._textarea.focus();
@@ -192,14 +192,14 @@ const r = await page.evaluate(async () => {
   out.checks.push({ name: 'E. 화살표 키 이동 — pending 해제', ok: em.pendingNextStyle === undefined });
 
   // ── 시나리오 F: selection 형성 → 해제 (pending은 "앞으로 입력될 텍스트"에만 의미) ──
-  em.focusParagraph(p, { cursorOffset: 2 });
+  em.focusTextFrame(p, { cursorOffset: 2 });
   em.setPendingNextStyle({ bold: true });
   const cF = em.focusedController;
   cF._extendSelection(5);
   out.checks.push({ name: 'F. selection 형성 — pending 해제', ok: em.pendingNextStyle === undefined });
 
   // ── 시나리오 G: pendingBaseStyle 시드 — 최초 설정 시 현재 삽입점 유효 스타일 기저 ──
-  em.focusParagraph(p, { cursorOffset: 2 });
+  em.focusTextFrame(p, { cursorOffset: 2 });
   em.setPendingNextStyle(undefined);
   const baseBefore = em.pendingBaseStyle;
   // 기저는 시드용 복사본이어야 한다 — 호스트가 base를 직접 수정해도 currentStyle
@@ -209,7 +209,7 @@ const r = await page.evaluate(async () => {
   out.checks.push({ name: 'G. base는 복사본 반환 (currentStyle 참조 유출 없음)', ok: baseIsCopy });
 
   // ── 시나리오 H: 붙여넣기 — pending 런 삽입 ──
-  em.focusParagraph(p, { cursorOffset: 2 });
+  em.focusTextFrame(p, { cursorOffset: 2 });
   em.setPendingNextStyle({ bold: true });
   const cH = em.focusedController;
   const taH = cH._textarea;
@@ -227,7 +227,7 @@ const r = await page.evaluate(async () => {
   let restoredStyle = null;
   const restoreListener = (event) => { restoredStyle = event.style ?? null; };
   em.addEventListener('styleChange', restoreListener);
-  em.focusParagraph(p, { cursorOffset: 2 });
+  em.focusTextFrame(p, { cursorOffset: 2 });
   em.setPendingNextStyle({ bold: true });
   em.focusedController.setCursor({ textOffset: 5 });
   em.removeEventListener('styleChange', restoreListener);
@@ -242,7 +242,7 @@ const r = await page.evaluate(async () => {
   };
 
   // J1. pending 없음 + 커서 위치 underline OFF → Ctrl+U가 pending 설정
-  em.focusParagraph(p, { cursorOffset: 2 });
+  em.focusTextFrame(p, { cursorOffset: 2 });
   em.setPendingNextStyle(undefined);
   const contentBeforeJ1 = JSON.stringify(p.model.textContent);
   fireKey(em.focusedController, { key: 'u', ctrlKey: true });
@@ -292,7 +292,7 @@ const r = await page.evaluate(async () => {
   em.setPendingNextStyle(undefined);
 
   // J6. selection 있으면 기존 경로(런 즉시 토글) — pending 건드리지 않음
-  em.focusParagraph(p, { cursorOffset: 2 });
+  em.focusTextFrame(p, { cursorOffset: 2 });
   em.setPendingNextStyle(undefined);
   const cJ6 = em.focusedController;
   cJ6._extendSelection(5);
@@ -308,7 +308,7 @@ const r = await page.evaluate(async () => {
 
   // J7. 커서 삽입점이 이미 ON이고 pending 없음 → Ctrl+U가 pending을 만들지 않음
   // (유효 OFF → 제거 대상 없음). 삽입점(오프셋 2) 앞 글자에 underline 런 주입.
-  em.focusParagraph(p, { cursorOffset: 2 });
+  em.focusTextFrame(p, { cursorOffset: 2 });
   em.setPendingNextStyle(undefined);
   const modelJ7 = p.model;
   modelJ7.textContent = [
@@ -337,7 +337,7 @@ const r = await page.evaluate(async () => {
   };
 
   // K1. pending 없음 + 커서 → Ctrl+Shift+. (글자 크기 확대) → pending 설정 (기본 4 → 4.1)
-  em.focusParagraph(p, { cursorOffset: 2 });
+  em.focusTextFrame(p, { cursorOffset: 2 });
   em.setPendingNextStyle(undefined);
   const contentBeforeK1 = JSON.stringify(p.model.textContent);
   fireAdjustKey(em.focusedController, { key: '>', code: 'Period', ctrlKey: true, shiftKey: true });
@@ -383,9 +383,9 @@ const r = await page.evaluate(async () => {
   p.model.textContent = p.model.plainText;
 
   // K7. 공개 API adjustPendingMetric — 커서 상태에서 pending letterSpacing 증감 (기본 -0.1 + 0.01)
-  // 주의: focusParagraph/setCursor는 selection을 clear하지 않는다 (README 검증기 주의사항) —
+  // 주의: focusTextFrame/setCursor는 selection을 clear하지 않는다 (README 검증기 주의사항) —
   // K6의 selection이 남으면 API가 selection 경로로 위임하므로 명시 해제가 필요하다.
-  em.focusParagraph(p, { cursorOffset: 2 });
+  em.focusTextFrame(p, { cursorOffset: 2 });
   em.focusedController._cursorModel.selection = null;
   em.setPendingNextStyle(undefined);
   em.adjustPendingMetric('letterSpacing', 0.01);

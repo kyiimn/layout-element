@@ -43,7 +43,7 @@ static create(
 | 게터 | 타입 | 설명 |
 |------|------|------|
 | `data` | `PageData` | 문서 데이터 |
-| `extractData` | `PageData` | 엔진 현재 상태에서 조립한 문서 데이터. `children`은 자식 박스 엔진의 `extractData`에서 동적 조립. padding은 getter 기본값 적용 |
+| `extractData` | `PageData` | 엔진 현재 상태에서 조립한 문서 데이터. `children`은 자식 프레임 엔진의 `extractData`에서 동적 조립. padding은 getter 기본값 적용 |
 | `ppm` | `number` | pixels-per-mm (0 if not injected) |
 | `width` | `number` | 문서 너비 (mm) |
 | `height` | `number` | 문서 높이 (mm) |
@@ -52,9 +52,9 @@ static create(
 | `gap` | `number \| number[]` | 컬럼 간격 |
 | `paragraphStyle` | `ParagraphStyle` | 문서 기본 단락 스타일 |
 | `textStyle` | `TextStyle` | 문서 기본 텍스트 스타일 |
-| `childrenData` | `BoxData[]` | 설정된 자식 박스 데이터 |
+| `childrenData` | `FrameData[]` | 설정된 자식 프레임 데이터 |
 | `gridCalculator` | `GridCalculatorEngine` | 문서 레벨 그리드 계산기 |
-| `childBoxEngines` | `BoxEngine[]` | 최상위 박스 엔진 배열 |
+| `childFrameEngines` | `FrameEngine[]` | 최상위 프레임 엔진 배열 |
 | `absRect` | `AbsRect` | `{ absLeft: 0, absTop: 0, absWidth: width, absHeight: height }` |
 | `isDocument` | `true` | 루트 식별 |
 | `overlayElements` | `[]` | 루트는 오버레이 없음 |
@@ -69,8 +69,8 @@ static create(
 |------|------|------|
 | `data` | `PageData` | 데이터 갱신. `_dirty = true` (전체 교체 후에도 `layout()` 호출 필요) |
 | `ppm` | `number` | ppm 업데이트 (줌 레벨 변경) |
-| `childBoxEngines` | `BoxEngine[]` | 자식 박스 엔진 교체 |
-| `childrenData` | `BoxData[]` | 자식 박스 데이터 설정. `_dirty = true` |
+| `childFrameEngines` | `FrameEngine[]` | 자식 프레임 엔진 교체 |
+| `childrenData` | `FrameData[]` | 자식 프레임 데이터 설정. `_dirty = true` |
 | `width` | `number` | 문서 너비. GC 재생성, `_dirty = true` |
 | `height` | `number` | 문서 높이. GC 재생성, `_dirty = true` |
 | `paddingTop/Right/Bottom/Left` | `number` | 패딩. GC 재생성, `_dirty = true` |
@@ -83,25 +83,25 @@ static create(
 
 | 메서드 | 시그니처 | 설명 |
 |--------|----------|------|
-| `layout()` | `(childrenData?: BoxData[]): void` | `childrenData` setter로 주입된 데이터에서 전체 엔진 트리 재구축. 파라미터 전달 시 `childrenData` setter 호출(deprecated). `_data.children`을 읽지 않음. Node.js에서 base64 data URI 이미지의 rgbaData를 자동 주입 |
-| `childrenData` (setter) | `BoxData[]` | 자식 박스 데이터 설정. `data` setter는 페이지 자체 속성만 담당, 자식 데이터는 이 setter가 담당. 설정 시 `_dirty = true` |
+| `layout()` | `(childrenData?: FrameData[]): void` | `childrenData` setter로 주입된 데이터에서 전체 엔진 트리 재구축. 파라미터 전달 시 `childrenData` setter 호출(deprecated). `_data.children`을 읽지 않음. Node.js에서 base64 data URI 이미지의 rgbaData를 자동 주입 |
+| `childrenData` (setter) | `FrameData[]` | 자식 프레임 데이터 설정. `data` setter는 페이지 자체 속성만 담당, 자식 데이터는 이 setter가 담당. 설정 시 `_dirty = true` |
 | `prepareImageDecoder()` | `(): Promise<boolean>` | Node.js ESM 환경에서 pngjs 사전 로드. `layout()` 전 호출 필요. 브라우저 no-op |
-| `findBoxEngineById(id)` | `(id: string): BoxEngine \| undefined` | 직계 박스 엔진 중 ID 검색 (`BoxEngineParent` 인터페이스 구현) |
-| `findEngineById(id)` | `(id: string): BoxEngine \| ParagraphEngine \| ImageEngine \| TableEngine \| undefined` | 엔진 트리 전체 재귀 검색. 모든 엔진 타입 포함. 테이블 셀 내부 박스도 순회 |
-| `appendChildBoxEngine(box)` | `(box: BoxEngine): void` | 박스 엔진을 자식으로 추가. 다른 부모에 속해 있던 박스인 경우 기존 부모에서 제거 후 이동 (reparent). `_dirty = true` |
-| `removeChildBoxEngine(box)` | `(box: BoxEngine): void` | 박스 엔진을 자식에서 제거. `_dirty = true` |
-| `reparentBoxEngine(box, newParent)` | `(box: BoxEngine, newParent: BoxEngineParent): void` | 박스 엔진을 다른 부모로 이동. 양쪽 부모 모두 `_dirty = true` |
-| `findBoxEnginesByRole(role)` | `(role: BoxRole): BoxEngine[]` | 역할(`role`)으로 트리 전체에서 박스 엔진 검색. 다수 반환 |
+| `findFrameEngineById(id)` | `(id: string): FrameEngine \| undefined` | 직계 프레임 엔진 중 ID 검색 (`FrameEngineParent` 인터페이스 구현) |
+| `findEngineById(id)` | `(id: string): FrameEngine \| TextFrameEngine \| ImageEngine \| TableEngine \| undefined` | 엔진 트리 전체 재귀 검색. 모든 엔진 타입 포함. 테이블 셀 내부 프레임도 순회 |
+| `appendChildFrameEngine(frame)` | `(frame: FrameEngine): void` | 프레임 엔진을 자식으로 추가. 다른 부모에 속해 있던 프레임인 경우 기존 부모에서 제거 후 이동 (reparent). `_dirty = true` |
+| `removeChildFrameEngine(frame)` | `(frame: FrameEngine): void` | 프레임 엔진을 자식에서 제거. `_dirty = true` |
+| `reparentFrameEngine(frame, newParent)` | `(frame: FrameEngine, newParent: FrameEngineParent): void` | 프레임 엔진을 다른 부모로 이동. 양쪽 부모 모두 `_dirty = true` |
+| `findFrameEnginesByRole(role)` | `(role: FrameRole): FrameEngine[]` | 역할(`role`)으로 트리 전체에서 프레임 엔진 검색. 다수 반환 |
 
 #### 내부 메커니즘
 
-- `_buildTree(childrenData)`: 최상위 `BoxEngine` 자식들 생성, 각 박스는 재귀적으로 하위 엔진 구축. 기존 `childBoxEngines`에서 ID로 엔진 재사용. `childrenData` 파라미터에서 자식 박스 데이터를 읽음 (`_data.children` 사용 안 함).
-- `_buildBoxEngine(boxData, parent)`: 박스별 `GridCalculatorEngine` 생성 (`isBox: true`), static 박스는 부모 그리드에서 컬럼/갭 슬라이스. **GC 파라미터 동일 시 인스턴스 재사용** (`_gcParamsEqual`).
-- `_buildParagraphEngine(paraData, parentBox)`: `parentBox.overlayElements`로 오버레이 계산. `layoutStructure()`만 호출, **`layoutText()`는 호출하지 않음** — `_refreshParagraphOverlays`에서 단일 실행.
-- `_refreshParagraphOverlays(boxEngines)`: 모든 단락의 overlay 문맥을 `updateOverlayContext()`로 갱신 (`_layoutCache` 보존). `TableEngine` 내부 셀 박스도 순회.
-- `_layoutThreads()`: 스레드 프레임 순차 feed-forward 배치 (`ThreadEngine` 위임). `threads`가 없으면 no-op (기존 동작 byte-identical).
+- `_buildTree(childrenData)`: 최상위 `FrameEngine` 자식들 생성, 각 프레임는 재귀적으로 하위 엔진 구축. 기존 `childFrameEngines`에서 ID로 엔진 재사용. `childrenData` 파라미터에서 자식 프레임 데이터를 읽음 (`_data.children` 사용 안 함).
+- `_buildFrameEngine(frameData, parent)`: 프레임별 `GridCalculatorEngine` 생성 (`isFrame: true`), static 프레임는 부모 그리드에서 컬럼/갭 슬라이스. **GC 파라미터 동일 시 인스턴스 재사용** (`_gcParamsEqual`).
+- `_buildTextFrameEngine(paraData, parentFrame)`: `parentFrame.overlayElements`로 오버레이 계산. `layoutStructure()`만 호출, **`layoutText()`는 호출하지 않음** — `_refreshTextFrameOverlays`에서 단일 실행.
+- `_refreshTextFrameOverlays(frameEngines)`: 모든 단락의 overlay 문맥을 `updateOverlayContext()`로 갱신 (`_layoutCache` 보존). `TableEngine` 내부 셀 프레임도 순회.
+- `_layoutThreads()`: 스레드 프레임 순차 feed-forward 배치 (`StoryEngine` 위임). `stories`가 없으면 no-op (기존 동작 byte-identical).
 - `_buildInheritStyle()`: 문서 텍스트/단락 스타일 + 부모 dimensions/padding 머지
-- `printPostData`: 자식 박스를 z-index로 정렬 후 각 박스의 `printPostData` 위임. mm 단위 좌표를 후처리 시스템에 제공
+- `printPostData`: 자식 프레임를 z-index로 정렬 후 각 프레임의 `printPostData` 위임. mm 단위 좌표를 후처리 시스템에 제공
 
 #### 사용 예시
 
@@ -178,47 +178,47 @@ static create(data: GridCalculatorEngineOptions, ppm?: number): GridCalculatorEn
 
 - `_calcColumnGridCoords()`: `columns`/`gap`/`padding`에서 `GridRect[]` 계산
 - `columns: number` = 동일 너비 컬럼, `columns: number[]` = 명시적 컬럼 너비
-- `isBox === true`일 때 첫/마지막 명시적 컬럼 너비에서 좌/우 패딩만큼 감소
+- `isFrame === true`일 때 첫/마지막 명시적 컬럼 너비에서 좌/우 패딩만큼 감소
 - `editableHeight`는 `lineHeight`의 정수 배로 내림
-- `editableTextHeight`는 padding 제외 전체 높이(`height - paddingTop - paddingBottom`)로, 마지막 라인이 `lineHeight`가 아닌 `fontSize`만큼만 차지하는 규칙(`BoxEngine.absHeight = lineHeight * height - (lineHeight - fontSize)`)을 정확히 반영하여 N 라인 Box가 N 라인을 모두 수용하도록 보장
+- `editableTextHeight`는 padding 제외 전체 높이(`height - paddingTop - paddingBottom`)로, 마지막 라인이 `lineHeight`가 아닌 `fontSize`만큼만 차지하는 규칙(`FrameEngine.absHeight = lineHeight * height - (lineHeight - fontSize)`)을 정확히 반영하여 N 라인 Frame가 N 라인을 모두 수용하도록 보장
 
 ---
 
-### 2.3 `BoxEngine`
+### 2.3 `FrameEngine`
 
-박스 절대 좌표/오버랩 요소 계산. 부모 엔진과 직접 참조로 실시간 좌표 반영.
+프레임 절대 좌표/오버랩 요소 계산. 부모 엔진과 직접 참조로 실시간 좌표 반영.
 
 #### 타입
 
 ```ts
-type BoxEngineParent = PageEngine | BoxEngine | TableCellEngine
+type FrameEngineParent = PageEngine | FrameEngine | TableCellEngine
 ```
 
 #### 팩토리
 
 ```ts
-static create(data: BoxData, parent: BoxEngineParent): BoxEngine
-static createOrphan(data: BoxData): BoxEngine  // 부모 없이 생성. appendChildBoxEngine()로 연결 후 layout() 호출.
+static create(data: FrameData, parent: FrameEngineParent): FrameEngine
+static createOrphan(data: FrameData): FrameEngine  // 부모 없이 생성. appendChildFrameEngine()로 연결 후 layout() 호출.
 ```
 
-> **고아 엔진**: `createOrphan`으로 부모 없이 생성된 엔진은 `appendChildBoxEngine()`으로 부모에 연결하기 전에 `layout()`을 호출하면 `createNoParentError` 예외가 발생한다.
+> **고아 엔진**: `createOrphan`으로 부모 없이 생성된 엔진은 `appendChildFrameEngine()`으로 부모에 연결하기 전에 `layout()`을 호출하면 `createNoParentError` 예외가 발생한다.
 
 #### 퍼블릭 게터
 
 | 게터 | 타입 | 설명 |
 |------|------|------|
-| `data` | `BoxData` | 박스 데이터 |
-| `extractData` | `BoxData` | 엔진 현재 상태에서 조립한 박스 데이터. 모든 필드에 getter 기본값 적용 (`position ?? 'static'`, `zIndex ?? 0`, `borderTopWidth ?? 0`, `borderStyle ?? DEFAULT_BORDER_STYLE`, `priority ?? 0`, `backgroundOpacity ?? 1`, `lock ?? false`). `children`은 자식 엔진의 `extractData`에서 동적 조립 |
-| `parent` | `BoxEngineParent` | 부모 엔진 참조 |
-| `position` | `BoxPosition` | `'static'` 또는 `'absolute'` |
+| `data` | `FrameData` | 프레임 데이터 |
+| `extractData` | `FrameData` | 엔진 현재 상태에서 조립한 프레임 데이터. 모든 필드에 getter 기본값 적용 (`position ?? 'static'`, `zIndex ?? 0`, `borderTopWidth ?? 0`, `borderStyle ?? DEFAULT_BORDER_STYLE`, `priority ?? 0`, `backgroundOpacity ?? 1`, `lock ?? false`). `children`은 자식 엔진의 `extractData`에서 동적 조립 |
+| `parent` | `FrameEngineParent` | 부모 엔진 참조 |
+| `position` | `FramePosition` | `'static'` 또는 `'absolute'` |
 | `left` | `number` | static=컬럼 인덱스, absolute=mm |
 | `top` | `number` | static=라인 카운트, absolute=mm |
 | `width` | `number` | static=컬럼 스팬, absolute=mm |
 | `height` | `number` | static=라인 카운트, absolute=mm |
 | `zIndex` | `number` | role override: `'ad'`→91000, `'header'`→91001 |
-| `role` | `BoxRole` | 박스 역할 |
-| `contentUid` | `string \| undefined` | 박스 콘텐츠 UID (setter + getter) |
-| `groupMember` | `string[]` | 읽기 전용. 이 박스의 `contentUid` + 하위 박스들의 `groupMember`/`contentUid` 합산 (중복 제거). setter 없음. `extractData`에서 쉼표 구분 string으로 변환 |
+| `role` | `FrameRole` | 프레임 역할 |
+| `contentUid` | `string \| undefined` | 프레임 콘텐츠 UID (setter + getter) |
+| `groupMember` | `string[]` | 읽기 전용. 이 프레임의 `contentUid` + 하위 프레임들의 `groupMember`/`contentUid` 합산 (중복 제거). setter 없음. `extractData`에서 쉼표 구분 string으로 변환 |
 | `paddingTop/Right/Bottom/Left` | `number` | 패딩 (mm) |
 | `relLeft` | `number` | 부모 기준 상대 좌측 (mm) |
 | `relTop` | `number` | 부모 기준 상대 상단 (mm) |
@@ -227,20 +227,20 @@ static createOrphan(data: BoxData): BoxEngine  // 부모 없이 생성. appendCh
 | `absWidth` | `number` | 절대 너비 (mm) |
 | `absHeight` | `number` | 절대 높이 (mm) |
 | `absRect` | `AbsRect` | `{ absLeft, absTop, absWidth, absHeight }` |
-| `rotation` | `number \| undefined` | 박스 회전 각도 (도, 반시계 +). `undefined` = 회전 없음. omit-when-zero 규약 — 0 저장 금지 (`BOX_ROTATION.md` §8) |
-| `absTransform` | `AbsTransform` | 박스-로컬→P 아핀 변환 (`BOX_ROTATION.md` §2.1). 입력은 **자기 박스 로컬 좌표**(자기 absRect 원점 기준). 재귀 합성 `T_parent ∘ Translate(rel) ∘ Spin(W/2,H/2)` |
+| `rotation` | `number \| undefined` | 프레임 회전 각도 (도, 반시계 +). `undefined` = 회전 없음. omit-when-zero 규약 — 0 저장 금지 (`FRAME_ROTATION.md` §8) |
+| `absTransform` | `AbsTransform` | 프레임-로컬→P 아핀 변환 (`FRAME_ROTATION.md` §2.1). 입력은 **자기 프레임 로컬 좌표**(자기 absRect 원점 기준). 재귀 합성 `T_parent ∘ Translate(rel) ∘ Spin(W/2,H/2)` |
 | `absTransformS` | `AbsTransform` | S(지면 절대)→P 아핀 — absTransform의 승격 뷰 (§2.2). 지면 절대 좌표를 소비하는 경계 API는 반드시 이 게터를 사용한다 |
-| `contentType` | `BoxContentType` | `'image'` / `'paragraph'` / `'table'` / `null` |
-| `contentElement` | `ImageEngine \| ParagraphEngine \| TableEngine \| null` | 최深 콘텐츠 엔진 |
-| `overlayElements` | `BoxEngine[]` | 오버레이 박스 엔진 배열 |
-| `childEngines` | `(BoxEngine \| ImageEngine \| ParagraphEngine \| TableEngine)[]` | 자식 엔진 배열 |
-| `childBoxEngines` | `BoxEngine[]` | 자식 박스 엔진만 필터링 |
-| `gridCalculator` | `GridCalculatorEngine \| null` | 박스 레벨 그리드 계산기 |
-| `isDocument` | `false` | 박스 식별 |
+| `contentType` | `FrameContentType` | `'image'` / `'text-frame'` / `'table'` / `null` |
+| `contentElement` | `ImageEngine \| TextFrameEngine \| TableEngine \| null` | 최深 콘텐츠 엔진 |
+| `overlayElements` | `FrameEngine[]` | 오버레이 프레임 엔진 배열 |
+| `childEngines` | `(FrameEngine \| ImageEngine \| TextFrameEngine \| TableEngine)[]` | 자식 엔진 배열 |
+| `childFrameEngines` | `FrameEngine[]` | 자식 프레임 엔진만 필터링 |
+| `gridCalculator` | `GridCalculatorEngine \| null` | 프레임 레벨 그리드 계산기 |
+| `isDocument` | `false` | 프레임 식별 |
 | `printPostData` | `PrintPostData[]` | z-index 정렬된 자식 printPostData (mm 단위). 후처리 시스템용 데이터 export |
-| `absRect` | `AbsRect` | 박스 절대 사각형 (mm). padding 포함 |
+| `absRect` | `AbsRect` | 프레임 절대 사각형 (mm). padding 포함 |
 | `contentAbsRect` | `AbsRect` | 콘텐츠 영역 절대 사각형 (mm). padding 제외. ImageEngine absRect 전달용 |
-| `childrenData` | `BoxData[] \| ParagraphData \| TextData \| ImageData \| TableData \| undefined` | 설정된 자식 데이터 |
+| `childrenData` | `FrameData[] \| TextFrameData \| TextData \| ImageData \| TableData \| undefined` | 설정된 자식 데이터 |
 | `generation` | `number` | 캐시 무효화 감지용 카운터 |
 | `dirty` | `boolean` | 커밋되지 않은 변경 여부 |
 
@@ -248,21 +248,21 @@ static createOrphan(data: BoxData): BoxEngine  // 부모 없이 생성. appendCh
 
 | 세터 | 타입 | 설명 |
 |------|------|------|
-| `data` | `BoxData` | 데이터 갱신. `_dirty = true` |
-| `parent` | `BoxEngineParent` | 부모 엔진 교체 (reparent/flip 시) |
-| `childEngines` | `(BoxEngine \| ImageEngine \| ParagraphEngine \| TableEngine)[]` | 자식 엔진 교체 |
+| `data` | `FrameData` | 데이터 갱신. `_dirty = true` |
+| `parent` | `FrameEngineParent` | 부모 엔진 교체 (reparent/flip 시) |
+| `childEngines` | `(FrameEngine \| ImageEngine \| TextFrameEngine \| TableEngine)[]` | 자식 엔진 교체 |
 | `gridCalculator` | `GridCalculatorEngine \| null` | 그리드 계산기 교체 |
-| `childrenData` | `BoxData[] \| ParagraphData \| TextData \| ImageData \| TableData \| undefined` | 자식 데이터 설정. `_dirty = true` |
-| `position` | `BoxPosition` | 배치 모드. `_generation++`, `_dirty = true` |
+| `childrenData` | `FrameData[] \| TextFrameData \| TextData \| ImageData \| TableData \| undefined` | 자식 데이터 설정. `_dirty = true` |
+| `position` | `FramePosition` | 배치 모드. `_generation++`, `_dirty = true` |
 | `left` | `number` | static=컬럼 인덱스, absolute=mm. `_generation++`, `_dirty = true` |
 | `top` | `number` | mm. `_generation++`, `_dirty = true` |
 | `width` | `number` | static=컬럼 span, absolute=mm. `_generation++`, `_dirty = true` |
 | `height` | `number` | static=라인 수, absolute=mm. `_generation++`, `_dirty = true` |
 | `zIndex` | `number` | 렌더링 순서. `_generation++`, `_dirty = true` |
-| `role` | `BoxRole` | 박스 역할. `_generation++`, `_dirty = true` |
+| `role` | `FrameRole` | 프레임 역할. `_generation++`, `_dirty = true` |
 | `paddingTop/Right/Bottom/Left` | `number` | 패딩 (mm). `_dirty = true` |
 | `borderTop/Right/Bottom/LeftWidth` | `number` | 테두리 두께. `_dirty = true` |
-| `borderStyle` | `BoxBorderStyle` | 테두리 스타일. `_dirty = true` |
+| `borderStyle` | `FrameBorderStyle` | 테두리 스타일. `_dirty = true` |
 | `borderColor` | `string \| undefined` | 테두리 색상. `_dirty = true` |
 | `backgroundColor` | `string \| undefined` | 배경색. `_dirty = true` |
 | `backgroundOpacity` | `number \| undefined` | 배경 투명도. `_dirty = true` |
@@ -276,29 +276,29 @@ static createOrphan(data: BoxData): BoxEngine  // 부모 없이 생성. appendCh
 
 | 메서드 | 시그니처 | 설명 |
 |--------|----------|------|
-| `layout()` | `(ctx: BoxBuildContext, childrenData?: ..., resources?: EngineResources, docStyle?: { paragraphStyle, textStyle }): void` | `childrenData` setter로 주입된 데이터에서 자식 엔진 트리 구축. 파라미터 전달 시 setter 호출(deprecated). `_data.children`을 읽지 않음. 자식 박스는 재귀 `layout()` 호출. |
-| `childrenData` (setter) | `BoxData[] \| ParagraphData \| TextData \| ImageData \| TableData \| undefined` | 자식 데이터 설정. `data` setter는 박스 자체 속성만 담당. 설정 시 `_dirty = true` |
-| `appendChildBoxEngine(box)` | `(box: BoxEngine): void` | 자식 박스 엔진 추가. 다른 부모에 속해 있던 박스인 경우 reparent. `_dirty = true` |
-| `removeChildBoxEngine(box)` | `(box: BoxEngine): void` | 자식 박스 엔진 제거. `_dirty = true` |
-| `appendChildContentEngine(engine)` | `(engine: ParagraphEngine \| ImageEngine \| TableEngine): void` | 컨텐츠 엔진 추가/교체. 박스는 단일 컨텐츠 또는 다중 자식 박스. `_dirty = true` |
-| `removeChildContentEngine(engine)` | `(engine: ParagraphEngine \| ImageEngine \| TableEngine): void` | 컨텐츠 엔진 제거. `_dirty = true` |
-| `reparentBoxEngine(box, newParent)` | `(box: BoxEngine, newParent: BoxEngineParent): void` | 박스 엔진을 다른 부모로 이동. 양쪽 부모 모두 `_dirty = true` |
-| `findBoxEnginesByRole(role)` | `(role: BoxRole): BoxEngine[]` | 이 박스와 하위 트리에서 역할(`role`)으로 박스 엔진 검색. 다수 반환 |
+| `layout()` | `(ctx: FrameBuildContext, childrenData?: ..., resources?: EngineResources, docStyle?: { paragraphStyle, textStyle }): void` | `childrenData` setter로 주입된 데이터에서 자식 엔진 트리 구축. 파라미터 전달 시 setter 호출(deprecated). `_data.children`을 읽지 않음. 자식 프레임는 재귀 `layout()` 호출. |
+| `childrenData` (setter) | `FrameData[] \| TextFrameData \| TextData \| ImageData \| TableData \| undefined` | 자식 데이터 설정. `data` setter는 프레임 자체 속성만 담당. 설정 시 `_dirty = true` |
+| `appendChildFrameEngine(frame)` | `(frame: FrameEngine): void` | 자식 프레임 엔진 추가. 다른 부모에 속해 있던 프레임인 경우 reparent. `_dirty = true` |
+| `removeChildFrameEngine(frame)` | `(frame: FrameEngine): void` | 자식 프레임 엔진 제거. `_dirty = true` |
+| `appendChildContentEngine(engine)` | `(engine: TextFrameEngine \| ImageEngine \| TableEngine): void` | 컨텐츠 엔진 추가/교체. 프레임는 단일 컨텐츠 또는 다중 자식 프레임. `_dirty = true` |
+| `removeChildContentEngine(engine)` | `(engine: TextFrameEngine \| ImageEngine \| TableEngine): void` | 컨텐츠 엔진 제거. `_dirty = true` |
+| `reparentFrameEngine(frame, newParent)` | `(frame: FrameEngine, newParent: FrameEngineParent): void` | 프레임 엔진을 다른 부모로 이동. 양쪽 부모 모두 `_dirty = true` |
+| `findFrameEnginesByRole(role)` | `(role: FrameRole): FrameEngine[]` | 이 프레임와 하위 트리에서 역할(`role`)으로 프레임 엔진 검색. 다수 반환 |
 
 #### 내부 메커니즘
 
 - 부모 엔진을 참조로 저장 → 좌표 게터가 live 부모 상태를 읽음
 - static: `left` = 컬럼 인덱스, `width` = 컬럼 스팬, `height` = 라인 카운트
 - absolute: `left`/`top`/`width`/`height` = mm
-- **`layout(ctx, childrenData, ...)`**: `childrenData` 파라미터에서 자식 엔진을 구축. `_data.children`을 읽지 않음. 자식 박스는 `childBoxData.children`을 재귀 `layout()`에 전달.
-- `overlayElements`: 부모 오버레이 + 형제 박스(z-index 더 높고 공간 겹침, `overlapMode !== 'none'`) 머지
-- `contentType`/`contentElement`: 단일 중첩 박스를 재귀 통과
-- `absRect`: 박스 절대 사각형 (mm). padding 포함.
+- **`layout(ctx, childrenData, ...)`**: `childrenData` 파라미터에서 자식 엔진을 구축. `_data.children`을 읽지 않음. 자식 프레임는 `childFrameData.children`을 재귀 `layout()`에 전달.
+- `overlayElements`: 부모 오버레이 + 형제 프레임(z-index 더 높고 공간 겹침, `textWrapMode !== 'none'`) 머지
+- `contentType`/`contentElement`: 단일 중첩 프레임를 재귀 통과
+- `absRect`: 프레임 절대 사각형 (mm). padding 포함.
 - `contentAbsRect`: 콘텐츠 영역 절대 사각형 (mm). padding 제외. `LayoutImageElement.absLeft/absTop/absWidth/absHeight`와 동일 공식. ImageEngine `buildPrintPostData`에 전달.
-- `printPostData`: 자식을 z-index 정렬, 각 엔진 printPostData 위임, `extractData` 사용. mm 단위 좌표를 후처리 시스템에 제공. ImageEngine 자식에는 `this.contentAbsRect`를 전달 (이미지 영역, 부모 box 전체 영역 아님).
-- `findBoxEngineById(id)`: 직계 자식 박스 엔진 중 ID 검색 (`BoxEngineParent` 인터페이스 구현).
-- `findEngineById(id)`: 자신 + 자식 엔진 + 중첩 박스 + 테이블 셀 내부 박스까지 재귀 검색. 모든 엔진 타입(BoxEngine, ParagraphEngine, ImageEngine, TableEngine) 포함.
-- `findBoxEnginesByRole(role)`: 자신 + 하위 트리에서 역할이 일치하는 모든 박스 엔진 수집. 테이블 셀 내부 박스도 순회.
+- `printPostData`: 자식을 z-index 정렬, 각 엔진 printPostData 위임, `extractData` 사용. mm 단위 좌표를 후처리 시스템에 제공. ImageEngine 자식에는 `this.contentAbsRect`를 전달 (이미지 영역, 부모 frame 전체 영역 아님).
+- `findFrameEngineById(id)`: 직계 자식 프레임 엔진 중 ID 검색 (`FrameEngineParent` 인터페이스 구현).
+- `findEngineById(id)`: 자신 + 자식 엔진 + 중첩 프레임 + 테이블 셀 내부 프레임까지 재귀 검색. 모든 엔진 타입(FrameEngine, TextFrameEngine, ImageEngine, TableEngine) 포함.
+- `findFrameEnginesByRole(role)`: 자신 + 하위 트리에서 역할이 일치하는 모든 프레임 엔진 수집. 테이블 셀 내부 프레임도 순회.
 
 ---
 
@@ -321,8 +321,8 @@ static createOrphan(data: BoxData): BoxEngine  // 부모 없이 생성. appendCh
 - `'none'`: 입력 `x`/`y`/`width`/`height`를 그대로 사용. 생략된 `width`/`height`는
   `originalWidth`/`originalHeight`(1:1) 폴백.
 
-`computeOverlap()`은 `displayRect`를 기준으로 오버랩을 판정한다.
-`overlapMode: 'path'`일 때 원본 RGBA를 `displayRect`에 매핑하여 픽셀 단위 판정을 수행한다.
+`computeTextWrap()`은 `displayRect`를 기준으로 오버랩을 판정한다.
+`textWrapMode: 'contour'`일 때 원본 RGBA를 `displayRect`에 매핑하여 픽셀 단위 판정을 수행한다.
 
 #### rgbaData 소유권 (DOM 로드 실패와 무관)
 
@@ -332,13 +332,13 @@ static createOrphan(data: BoxData): BoxEngine  // 부모 없이 생성. appendCh
 Promise)만 지우고, `rgbaData = null`은 **실제 URL 변경 시에만** 허용된다
 (`data`/`url` setter의 urlChanged 분기). 인쇄/내보내기는 엔진 픽셀로 그려지므로 DOM 로드
 실패와 무관하게 이미지가 출력되며, 화면 오버랩 회피도 엔진 판정과 일치를 유지한다. 실패
-렌더는 오버랩 단락을 재갱신(`_notifyOverlapParagraphs()`)하여 화면·엔진 불일치를 해소한다.
+렌더는 오버랩 단락을 재갱신(`_notifyTextWrapTextFrames()`)하여 화면·엔진 불일치를 해소한다.
 
 #### Node.js 자동 rgbaData 주입
 
 Node.js 환경에서 `ImageData.url`이 base64 data URI(`data:image/png;base64,...`)인 경우,
 `PageEngine.layout()` 호출 시 `ImageEngine.rgbaData`가 자동 주입된다.
-이를 통해 `overlapMode: 'path'`가 정상 동작한다 (rgbaData 없으면 box 모드로 폴백).
+이를 통해 `textWrapMode: 'contour'`가 정상 동작한다 (rgbaData 없으면 frame 모드로 폴백).
 
 **ESM / tsx ESM 환경**: `await engine.prepareImageDecoder()`를 `layout()` 호출 전에 실행해야 한다.
 `import("pngjs")`는 비동기이므로, 동기 `layout()` 안에서 pngjs를 사용하려면 사전 로드가 필요하다.
@@ -362,16 +362,16 @@ static create(data: ImageEngineData): ImageEngine
 | 게터 | 타입 | 설명 |
 |------|------|------|
 | `data` | `ImageEngineData` | 이미지 데이터 |
-| `extractData` | `ImageData` | 엔진 현재 상태에서 조립한 이미지 데이터. 기본값 적용 (`dpi ?? DEFAULT_IMAGE_DPI`, `overlapMode ?? 'path'`, `objectFit ?? 'cover'`, `zIndex ?? 0`). `x`/`y`/`width`/`height`는 `displayRect`에서 산출 (모드별 단일 소스). `id`/`zIndex`는 엔진 필드에서 가져옴 |
+| `extractData` | `ImageData` | 엔진 현재 상태에서 조립한 이미지 데이터. 기본값 적용 (`dpi ?? DEFAULT_IMAGE_DPI`, `textWrapMode ?? 'contour'`, `objectFit ?? 'cover'`, `zIndex ?? 0`). `x`/`y`/`width`/`height`는 `displayRect`에서 산출 (모드별 단일 소스). `id`/`zIndex`는 엔진 필드에서 가져옴 |
 | `id` | `string \| undefined` | 이미지 고유 식별자 (엔진 필드에서 관리, `ImageEngineData`에 포함되지 않음) |
 | `zIndex` | `number \| undefined` | 렌더링 순서 (엔진 필드에서 관리) |
 | `rgbaData` | `RgbaData \| null` | RGBA 픽셀 데이터 (원본 이미지) |
-| `contentAbsRect` | `AbsRect \| null` | 부모 box 콘텐츠 영역 (object-fit 계산용) |
+| `contentAbsRect` | `AbsRect \| null` | 부모 frame 콘텐츠 영역 (object-fit 계산용) |
 | `displayRect` | `AbsRect` | object-fit으로 계산한 이미지 실제 표시 영역 (절대 좌표, mm) |
-| `overlapMode` | `OverlapMode` | `'path'` / `'box'` / `'none'` (effective getter, 기본값 `'path'`) |
-| `overlapPadding` | `number \| { top?, right?, bottom?, left? } \| undefined` | 오버랩 패딩 (mm) |
+| `textWrapMode` | `TextWrapMode` | `'contour'` / `'frame'` / `'none'` (effective getter, 기본값 `'contour'`) |
+| `textWrapOffset` | `number \| { top?, right?, bottom?, left? } \| undefined` | 오버랩 패딩 (mm) |
 | `dpi` | `number` | DPI (기본 72) |
-| `effectiveOverlapMode` | `OverlapMode` | 내부 소비용: `overlapMode ?? 'path'` |
+| `effectiveTextWrapMode` | `TextWrapMode` | 내부 소비용: `textWrapMode ?? 'contour'` |
 | `effectiveObjectFit` | `ImageObjectFit` | 내부 소비용: `objectFit ?? 'cover'` |
 | `effectiveX/Y/Width/Height` | `number` | 내부 소비용: `x/y/width/height ?? 0` |
 | `effectiveOriginalWidth/Height` | `number` | 내부 소비용: `originalWidth/Height ?? 0` |
@@ -385,15 +385,15 @@ static create(data: ImageEngineData): ImageEngine
 | `id` | `string \| undefined` | 이미지 고유 식별자 |
 | `zIndex` | `number \| undefined` | 렌더링 순서. `_dirty = true` |
 | `rgbaData` | `RgbaData \| null` | RGBA 데이터 주입 (원본 이미지 픽셀) |
-| `contentAbsRect` | `AbsRect \| null` | 부모 box 콘텐츠 영역 주입 (object-fit 계산용). `_displayRectDirty = true`, `_dirty = true` |
+| `contentAbsRect` | `AbsRect \| null` | 부모 frame 콘텐츠 영역 주입 (object-fit 계산용). `_displayRectDirty = true`, `_dirty = true` |
 | `x` | `number \| undefined` | 이미지 표시 시작 X. `_displayRectDirty = true`, `_dirty = true` |
 | `y` | `number \| undefined` | 이미지 표시 시작 Y. `_displayRectDirty = true`, `_dirty = true` |
 | `width` | `number \| undefined` | 이미지 표시 너비. `_displayRectDirty = true`, `_dirty = true` |
 | `height` | `number \| undefined` | 이미지 표시 높이. `_displayRectDirty = true`, `_dirty = true` |
 | `dpi` | `number` | DPI. `_dirty = true` |
 | `url` | `string` | 이미지 URL. `_dirty = true` |
-| `overlapMode` | `OverlapMode` | 오버랩 모드. `_dirty = true` |
-| `overlapPadding` | `number \| { top?, right?, bottom?, left? } \| undefined` | 오버랩 패딩. `_dirty = true` |
+| `textWrapMode` | `TextWrapMode` | 오버랩 모드. `_dirty = true` |
+| `textWrapOffset` | `number \| { top?, right?, bottom?, left? } \| undefined` | 오버랩 패딩. `_dirty = true` |
 | `objectFit` | `ImageObjectFit` | object-fit. `_displayRectDirty = true`, `_dirty = true` |
 | `originalWidth` | `number \| undefined` | 원본 너비. `_displayRectDirty = true`, `_dirty = true` |
 | `originalHeight` | `number \| undefined` | 원본 높이. `_displayRectDirty = true`, `_dirty = true` |
@@ -402,31 +402,31 @@ static create(data: ImageEngineData): ImageEngine
 
 | 메서드 | 시그니처 | 설명 |
 |--------|----------|------|
-| `computeOverlap` | `(lineRectMm: MmRect): OverlapResult` | 라인과 이미지 `displayRect`의 오버랩 판정. `displayRect`를 `contentAbsRect`로 클램프하여 박스 밖 잘린 부분 제외 |
+| `computeTextWrap` | `(lineRectMm: MmRect): TextWrapResult` | 라인과 이미지 `displayRect`의 오버랩 판정. `displayRect`를 `contentAbsRect`로 클램프하여 프레임 밖 잘린 부분 제외 |
 | `layout` | `(): { cropRectMm: AbsRect; displayRectMm: AbsRect }` | 크롭/디스플레이 영역 계산 |
 | `buildPrintPostData` | `(absRect: AbsRect): PrintPostData[]` | 후처리 시스템용 printPostData 생성 (mm 단위). `extractData`를 사용하여 ImageData 조립 |
 
 #### 내부 메커니즘
 
 - `displayRect`: 모드별 단일 소스. `'cover'`/`'contain'`/`'fill'`이면 `contentAbsRect` + `objectFit` + `originalWidth/Height`로 `computeObjectFit()` 계산 (입력 x/y/w/h 무시). `'none'`이면 입력 `x`/`y`/`width`/`height` 그대로 사용 (`width`/`height` 생략 시 원본 크기 폴백). `contentAbsRect`가 없으면 `none`은 입력값을 절대 좌표로, 나머지 모드는 빈 rect.
-- `computeOverlap()`: `displayRect`를 `contentAbsRect`로 클램프한 영역을 `absRect`로 사용하여 `computeOverlapSizeMm()`에 위임. 원본 `displayRect`는 `image.displayRect`로 전달하여 픽셀 매핑 기준으로 사용
-- **박스 밖 잘린 부분 제외 (클램핑)**: `cover` 모드 등에서 `displayRect`가 `contentAbsRect` 밖으로 넘칠 때, 넘친 부분은 실제로 보이지 않으므로 오버랩 영역에서 제외. `displayRect ∩ contentAbsRect`를 오버랩 판정 영역으로 사용
-- `'path'` 모드 + RGBA 데이터: `image.displayRect`(원본 표시 영역)에 매핑된 픽셀 단위 투명도 판정을 수행하되, 클램프된 영역 내 픽셀만 샘플링
-- `'box'` 모드: 클램프된 `displayRect` 기반 기하학적 판정
-- `overlapPadding` 설정 시 ellipse 기반 판정 (`ndx² + ndy² ≤ 1`). 결과를 클램프 영역으로 x축 클립
+- `computeTextWrap()`: `displayRect`를 `contentAbsRect`로 클램프한 영역을 `absRect`로 사용하여 `computeTextWrapSizeMm()`에 위임. 원본 `displayRect`는 `image.displayRect`로 전달하여 픽셀 매핑 기준으로 사용
+- **프레임 밖 잘린 부분 제외 (클램핑)**: `cover` 모드 등에서 `displayRect`가 `contentAbsRect` 밖으로 넘칠 때, 넘친 부분은 실제로 보이지 않으므로 오버랩 영역에서 제외. `displayRect ∩ contentAbsRect`를 오버랩 판정 영역으로 사용
+- `'contour'` 모드 + RGBA 데이터: `image.displayRect`(원본 표시 영역)에 매핑된 픽셀 단위 투명도 판정을 수행하되, 클램프된 영역 내 픽셀만 샘플링
+- `'frame'` 모드: 클램프된 `displayRect` 기반 기하학적 판정
+- `textWrapOffset` 설정 시 ellipse 기반 판정 (`ndx² + ndy² ≤ 1`). 결과를 클램프 영역으로 x축 클립
 - `DEFAULT_IMAGE_DPI = 72`
 - **`ImageEngineData`에서 `id`/`zIndex` 제거**: `id`/`zIndex`는 `ImageEngine._id`/`_zIndex` 필드에서 관리. `ImageEngineData`는 순수 계산용 타입이므로 메타데이터 제외. 엔진 생성 후 `id`/`zIndex` setter로 설정.
 
 ---
 
-### 2.5 `ParagraphEngine`
+### 2.5 `TextFrameEngine`
 
 텍스트 래핑 엔진 + 엔진 쿼리 API.
 
 #### 타입
 
 ```ts
-interface ParagraphEngineData {
+interface TextFrameEngineData {
   id?: string
   zIndex?: number
   content: string | (string | TextInlineData)[]
@@ -435,19 +435,19 @@ interface ParagraphEngineData {
   paragraphStyle: ParagraphStyle  // 주입값만 (부모 스타일과 병합하지 않음)
   textStyle: TextStyle            // 주입값만 (부모 스타일과 병합하지 않음)
   inheritStyle: InheritStyle      // 부모에서 상속된 스타일 + 부모 치수
-  overlayEngines: BoxEngine[]
+  overlayEngines: FrameEngine[]
   parentAbsRect: AbsRect
-  absTransform?: AbsTransform     // 소유 박스의 S(지면 절대)→P 아핀 (BOX_ROTATION.md §2.2 승격 계약). undefined = 회전 없음
+  absTransform?: AbsTransform     // 소유 프레임의 S(지면 절대)→P 아핀 (FRAME_ROTATION.md §2.2 승격 계약). undefined = 회전 없음
   resources: EngineResources
-  parentBox?: BoxEngine           // 부모 박스 엔진. 테이블 셀 내부 column/gap 보정용
+  parentFrame?: FrameEngine           // 부모 프레임 엔진. 테이블 셀 내부 column/gap 보정용
 }
 ```
 
 #### 팩토리
 
 ```ts
-static create(data: ParagraphEngineData): ParagraphEngine
-static createOrphan(content: string | (string | TextInlineData)[], resources: EngineResources): ParagraphEngine  // 부모 없이 생성. appendChildContentEngine()로 연결 후 data setter 주입.
+static create(data: TextFrameEngineData): TextFrameEngine
+static createOrphan(content: string | (string | TextInlineData)[], resources: EngineResources): TextFrameEngine  // 부모 없이 생성. appendChildContentEngine()로 연결 후 data setter 주입.
 ```
 
 #### 퍼블릭 메서드
@@ -476,8 +476,8 @@ static createOrphan(content: string | (string | TextInlineData)[], resources: En
 
 | 게터 | 타입 | 설명 |
 |------|------|------|
-| `data` | `ParagraphEngineData` | 엔진 데이터 |
-| `extractData` | `ParagraphData` | 엔진 현재 상태에서 조립한 단락 데이터. `paragraphStyle`/`textStyle`은 `effectiveParagraphStyle`/`effectiveTextStyle`이 아닌 주입값 `_paragraphStyle`/`_textStyle`만 순회하여 조립 (상속값/기본값 제외, 빈 객체면 `undefined`). `column`/`gap`은 보정된 `_columnWidths`/`_gaps`를 반환 (테이블 셀 내부에서는 부모 `gridCalculator` 기준, 그 외는 주입값). `overlapMode ?? 'box'`, `zIndex ?? 0`. 캐시 없음 — 매 호출마다 새 `ParagraphData` 객체 생성 |
+| `data` | `TextFrameEngineData` | 엔진 데이터 |
+| `extractData` | `TextFrameData` | 엔진 현재 상태에서 조립한 단락 데이터. `paragraphStyle`/`textStyle`은 `effectiveParagraphStyle`/`effectiveTextStyle`이 아닌 주입값 `_paragraphStyle`/`_textStyle`만 순회하여 조립 (상속값/기본값 제외, 빈 객체면 `undefined`). `column`/`gap`은 보정된 `_columnWidths`/`_gaps`를 반환 (테이블 셀 내부에서는 부모 `gridCalculator` 기준, 그 외는 주입값). `textWrapMode ?? 'frame'`, `zIndex ?? 0`. 캐시 없음 — 매 호출마다 새 `TextFrameData` 객체 생성 |
 | `id` | `string \| undefined` | 단락 고유 식별자 (엔진 필드에서 관리) |
 | `zIndex` | `number \| undefined` | 렌더링 순서 (엔진 필드에서 관리) |
 | `inheritStyle` | `InheritStyle` | 상속 스타일 |
@@ -504,7 +504,7 @@ static createOrphan(content: string | (string | TextInlineData)[], resources: En
 | `previousLineCount` | `number` | 이전 렌더 라인 수 |
 | `previousOverflow` | `number` | 이전 오버플로우 |
 | `scale` | `number` | 스케일 (현재 no-op) |
-| `overlapMode` | `ParagraphOverlapMode` | 단락 오버랩 모드 |
+| `textWrapMode` | `TextFrameWrapMode` | 단락 오버랩 모드 |
 | `printPostData` | `PrintPostData[]` | 문자별 printPostData (mm 단위). 후처리 시스템용 데이터 export. `verticalAlign`(top/center/bottom) 오프셋을 char rect.y에 반영. `widthRatio`/`letterSpacing`/`spaceRatio` 필드 포함 — 모두 글자별 런 오버라이드(`inlineStyle → textStyle → inheritStyle → 기본값`)로 추출. 내부 소비는 `effectiveParagraphStyle`/`effectiveTextStyle` getter 사용 |
 | `column` | `number \| number[]` | 컬럼 정의 |
 | `gap` | `number \| number[]` | 컬럼 간격 정의 |
@@ -514,10 +514,10 @@ static createOrphan(content: string | (string | TextInlineData)[], resources: En
 
 | 세터 | 타입 | 설명 |
 |------|------|------|
-| `data` | `ParagraphEngineData` | 데이터 갱신 (캐시 초기화) |
+| `data` | `TextFrameEngineData` | 데이터 갱신 (캐시 초기화) |
 | `inheritStyle` | `InheritStyle` | 상속 스타일 |
 | `textContent` | `string \| (string \| TextInlineData)[]` | 텍스트 갱신 (편집). `_dirty = true` |
-| `overlapMode` | `ParagraphOverlapMode` | 오버랩 모드 |
+| `textWrapMode` | `TextFrameWrapMode` | 오버랩 모드 |
 | `scale` | `number` | 스케일 (no-op) |
 | `textStyle` | `TextStyle` | 텍스트 스타일. `_effectiveTsDirty = true`, `_dirty = true` |
 | `paragraphStyle` | `ParagraphStyle` | 단락 스타일. `_effectivePsDirty = true`, `_dirty = true` |
@@ -527,18 +527,18 @@ static createOrphan(content: string | (string | TextInlineData)[], resources: En
 #### 내부 메커니즘
 
 - `_layoutTextIntoColumns()`: 문자 단위 래핑
-- **`data` setter column/gap 보정**: `parentBox`가 제공되고 `parentBox.parent`가 `TableCellEngine`(`isTableCellEngine === true`)인 경우, `parentBox.gridCalculator`의 `columnWidth`/`gaps`를 사용하여 column/gap을 보정한다. 테이블 셀 내부 paragraph는 명시적 `column`/`gap` 값과 무관하게 셀 크기에 맞춰진다. 보정된 값은 `_columnWidths`/`_gaps`에 저장되며 `extractData`에서 반환된다.
+- **`data` setter column/gap 보정**: `parentFrame`가 제공되고 `parentFrame.parent`가 `TableCellEngine`(`isTableCellEngine === true`)인 경우, `parentFrame.gridCalculator`의 `columnWidth`/`gaps`를 사용하여 column/gap을 보정한다. 테이블 셀 내부 textFrame는 명시적 `column`/`gap` 값과 무관하게 셀 크기에 맞춰진다. 보정된 값은 `_columnWidths`/`_gaps`에 저장되며 `extractData`에서 반환된다.
 - 스켈레톤 캐시: `_computeLayoutInputHash()`로 입력 해시 → 동일하면 재레이아웃 스킵. 런 인라인 스타일의 배치 영향 필드(fontFamily/fontSize/fontStyle/letterSpacing/widthRatio/spaceRatio)를 포함 — 오버라이드 변경 시 stale 캐시 없이 재래핑. `_computePrefixHash`도 동일 키 사용
 - LRU 캐시 (capacity 5000):
   - 문자 폭: key `${char}|${fontName}|${fontSize}`
   - 문자 외부 스타일: key `${char}|${widthRatio}|${letterSpacing}|${spaceRatio}|${fontSize}|${lineMaxFontSize}|${fontName}` (per-run 오버라이드 값 기준)
 - 한글 금칙문자 규칙: `_applyLineBreakRules()` (`LINE_START_FORBIDDEN` / `LINE_END_FORBIDDEN`)
 - 걸침표(hanging punctuation): `_applyHangingPunctuation()` — `ParagraphStyle.hangingPunctuation`가 ON이면 금칙 패스 직전에 실행되어 문장부호를 컬럼 밖에 배치(`TextPartData.hangs` 마킹). 교정한 페어는 skip set으로 금칙 패스가 재교정하지 않는다. OFF면 no-op (byte-identical). `docs/TEXT_ENGINE.md` §23 참조
-- `_detectOverlapWithCache()`: 렌더 사이클별 오버레이 rect 캐싱
+- `_detectTextWrapWithCache()`: 렌더 사이클별 오버레이 rect 캐싱
 - `_createLineWithParts()`: 오버랩 파트에서 자유 영역 계산, `minCharWidthMm = widthRatio * fontSize + letterSpacing * fontSize` — fontSize/widthRatio/letterSpacing 모두 라인 시작 런의 인라인 오버라이드 값(미정의 시 문단 effective). 런 글자 폭보다 좁은 자유 영역은 제외되어 COVER 처리된다(오버랩 요소 위로 글자가 넘치는 강제 배치 방지). `lineTopMm`에 `alignOffsetMm` 포함
 - **verticalAlign 오버랩 판정 (2-pass)**: `verticalAlign: 'center'`/`'bottom'`인 경우, Pass 1(alignOffset=0)로 라인 수를 결정한 후 `_computeAlignOffsetMm()`로 오프셋을 계산하고 Pass 2로 오버랩 판정을 재수행. 라인 수가 안정될 때까지 최대 3회 반복. `verticalAlign: 'top'`이면 단일 pass.
 - 커서/오프셋 쿼리: `getCharRect`, `getOffsetFromPoint`, `getCursorPlacement`
-- `buildParagraphPrintPostData()`: 문자별 print data 생성. mm 단위 좌표를 후처리 시스템에 제공
+- `buildTextFramePrintPostData()`: 문자별 print data 생성. mm 단위 좌표를 후처리 시스템에 제공
 - `data` setter 호출 시 `resetIncrementalState()` 자동 실행
 
 ---
@@ -550,7 +550,7 @@ static createOrphan(content: string | (string | TextInlineData)[], resources: En
 #### 팩토리
 
 ```ts
-static create(data: TableData, parentBox: BoxEngine): TableEngine
+static create(data: TableData, parentFrame: FrameEngine): TableEngine
 static createOrphan(data: TableData): TableEngine  // 부모 없이 생성. appendChildContentEngine()로 연결 후 layout() 호출.
 ```
 ```
@@ -560,11 +560,11 @@ static createOrphan(data: TableData): TableEngine  // 부모 없이 생성. appe
 | 게터 | 타입 | 설명 |
 |------|------|------|
 | `data` | `TableData` | 테이블 데이터 |
-| `extractData` | `TableData` | 엔진 현재 상태에서 조립한 테이블 데이터. `children`은 `rowEngines` → `cellEngines` → `boxEngine.extractData`에서 동적 조립 |
+| `extractData` | `TableData` | 엔진 현재 상태에서 조립한 테이블 데이터. `children`은 `rowEngines` → `cellEngines` → `frameEngine.extractData`에서 동적 조립 |
 | `gridResolution` | `GridResolution \| null` | 그리드 배치 결과 |
 | `rowEngines` | `TableRowEngine[]` | 행 엔진 배열 |
 | `cellEngines` | `TableCellEngine[]` | 셀 엔진 배열 |
-| `parentBox` | `BoxEngine` | 부모 박스 엔진 |
+| `parentFrame` | `FrameEngine` | 부모 프레임 엔진 |
 | `borderStore` | `TableBorderStore \| null` | 보더 면 저장소 |
 | `colWidths` | `number \| number[] \| undefined` | 컬럼별 너비 |
 | `borders` | `TableBorders \| undefined` | 테이블 전체 보더 면 집합 |
@@ -586,34 +586,34 @@ static createOrphan(data: TableData): TableEngine  // 부모 없이 생성. appe
 |--------|----------|------|
 | `layout` | `(rowsData?: TableRowData[]): void` | `childrenData` setter로 주입된 행 데이터에서 그리드 계산. 파라미터 전달 시 setter 호출(deprecated). `_data.children`을 읽지 않음. `setRowMetrics`에 행 ID 주입. |
 | `childrenData` (setter) | `TableRowData[]` | 행 데이터 설정. `data` setter는 테이블 자체 속성(colWidths/borders)만 담당. 설정 시 `_dirty = true` |
-| `buildCellBoxEngines` | `(parentBox: BoxEngine, ctx: BoxBuildContext): void` | `layout()` 후 셀 내부 박스 엔진을 재구축. `gridResolution.placements`를 기반으로 각 셀의 `boxEngine`을 재생성/재사용. `TableStructureEditor`의 merge/split/insert/delete 등 구조 변경 후 `TableCellEngine.boxEngine`이 null이 되는 것을 방지. 재사용 체인: (1) `cellEngine.findBoxEngineById(id)` — `layout()`의 cellLabel 복원, (2) `ctx.prevCellBoxEnginesById` box-ID stash 폴백 (라벨 시프트 시 캐시 보존), (3) 둘 다 실패 시 새 `BoxEngine` 생성. 재사용된 stash 엔트리는 consume 시 삭제. `newEnginesCreated` 플래그를 `ctx`에 반영. |
-| `collectPrevCellBoxEngines` | `(): Map<string, BoxEngine>` | 현재 셀 박스 엔진을 box ID로 수집. `TableElement._layoutStructure()`가 `ctx.prevCellBoxEnginesById`에 주입하여 `buildCellBoxEngines` 재구축 시 라벨 시프트 후에도 엔진 상태(단락 `_layoutCache`, 이미지 `rgbaData`)를 보존. |
+| `buildCellFrameEngines` | `(parentFrame: FrameEngine, ctx: FrameBuildContext): void` | `layout()` 후 셀 내부 프레임 엔진을 재구축. `gridResolution.placements`를 기반으로 각 셀의 `frameEngine`을 재생성/재사용. `TableStructureEditor`의 merge/split/insert/delete 등 구조 변경 후 `TableCellEngine.frameEngine`이 null이 되는 것을 방지. 재사용 체인: (1) `cellEngine.findFrameEngineById(id)` — `layout()`의 cellLabel 복원, (2) `ctx.prevCellFrameEnginesById` frame-ID stash 폴백 (라벨 시프트 시 캐시 보존), (3) 둘 다 실패 시 새 `FrameEngine` 생성. 재사용된 stash 엔트리는 consume 시 삭제. `newEnginesCreated` 플래그를 `ctx`에 반영. |
+| `collectPrevCellFrameEngines` | `(): Map<string, FrameEngine>` | 현재 셀 프레임 엔진을 frame ID로 수집. `TableElement._layoutStructure()`가 `ctx.prevCellFrameEnginesById`에 주입하여 `buildCellFrameEngines` 재구축 시 라벨 시프트 후에도 엔진 상태(단락 `_layoutCache`, 이미지 `rgbaData`)를 보존. |
 
 #### `TableCellEngine`
 
-`BoxEngineParent` 인터페이스 구현 — 중첩 박스가 셀을 부모로 인식.
+`FrameEngineParent` 인터페이스 구현 — 중첩 프레임가 셀을 부모로 인식.
 
-`readonly isTableCellEngine = true` 식별자를 가진다. `ParagraphEngine.data` setter가 `parentBox.parent`가 `TableCellEngine`인지 확인할 때 `instanceof` 대신 이 식별자를 사용한다 (순환 import 회피).
+`readonly isTableCellEngine = true` 식별자를 가진다. `TextFrameEngine.data` setter가 `parentFrame.parent`가 `TableCellEngine`인지 확인할 때 `instanceof` 대신 이 식별자를 사용한다 (순환 import 회피).
 
 | 멤버 | 타입 | 설명 |
 |------|------|------|
 | `absRect` | `AbsRect` | 셀 절대 rect. `TableEngine.layout()`에서 `parentAbsRect`를 설정하면 페이지 기준 절대 좌표, 미설정 시 테이블 상대 좌표 |
-| `absTransform` | `AbsTransform` | 셀 프레임(셀 absRect 원점 기준)→P 아핀 — `T_S(소유 박스) ∘ Translate(cellRect.origin)`. 셀 내부 박스의 rel 좌표가 셀 absRect 원점 기준이므로 같은 프레임의 위임이 필요 (`BOX_ROTATION.md` §2.2) |
-| `absTransformS` | `AbsTransform` | S(지면 절대)→P 아핀 — 소유 박스 absTransformS 위임. 셀 absRect 등 절대 좌표의 변환에 소비 |
+| `absTransform` | `AbsTransform` | 셀 프레임(셀 absRect 원점 기준)→P 아핀 — `T_S(소유 프레임) ∘ Translate(cellRect.origin)`. 셀 내부 프레임의 rel 좌표가 셀 absRect 원점 기준이므로 같은 프레임의 위임이 필요 (`FRAME_ROTATION.md` §2.2) |
+| `absTransformS` | `AbsTransform` | S(지면 절대)→P 아핀 — 소유 프레임 absTransformS 위임. 셀 absRect 등 절대 좌표의 변환에 소비 |
 | `isDocument` | `false` | 셀 식별 |
 | `gridCalculator` | `GridCalculatorEngine \| null` | 셀 단일 컬럼 그리드 계산기 |
 | `overlayElements` | `[]` | 셀은 오버레이 없음 |
-| `childBoxEngines` | `BoxEngine[]` | 셀 내부 박스 엔진 |
-| `boxEngine` | `BoxEngine \| null` | 셀 내부 박스 엔진 getter/setter. setter는 reparent 수행 (기존 부모에서 제거 후 셀로 이동). `_dirty = true` |
-| `appendChildBoxEngine(box)` | `(box: BoxEngine): void` | 박스 엔진을 셀 자식으로 추가. 기존 boxEngine이 있으면 교체. reparent 수행 |
-| `parentAbsRect` | setter | `TableEngine.layout()`에서 상위 박스의 절대 rect를 주입 |
+| `childFrameEngines` | `FrameEngine[]` | 셀 내부 프레임 엔진 |
+| `frameEngine` | `FrameEngine \| null` | 셀 내부 프레임 엔진 getter/setter. setter는 reparent 수행 (기존 부모에서 제거 후 셀로 이동). `_dirty = true` |
+| `appendChildFrameEngine(frame)` | `(frame: FrameEngine): void` | 프레임 엔진을 셀 자식으로 추가. 기존 frameEngine이 있으면 교체. reparent 수행 |
+| `parentAbsRect` | setter | `TableEngine.layout()`에서 상위 프레임의 절대 rect를 주입 |
 | `setCellMetrics` | `(x, y, width, height, cellLabel, labels): void` | 셀 메트릭 설정 |
 | `x`, `y`, `width`, `height` | `number` | 셀 좌표/크기 |
 | `cellLabel` | `string` | 셀 라벨 (예: `"A1"`). `TableEngine.layout()`에서 산출 |
 | `labels` | `string[]` | 셀이 커버하는 모든 라벨. span 셀의 경우 복수 |
-| `extractData` | `TableCellData` | 엔진 현재 상태에서 조립한 셀 데이터. 기본값 적용 (`colspan ?? 1`, `rowspan ?? 1`, `borderWidth ?? 0`, `borderStyle ?? 'solid'`, `padding ?? 0`). `children`은 `boxEngine.extractData`에서 조립 |
-| `findBoxEngineById` | `(id): BoxEngine \| undefined` | 셀 내부 박스 엔진 ID 검색 |
-| `findEngineById` | `(id): BoxEngine \| ParagraphEngine \| ImageEngine \| TableEngine \| undefined` | 셀 내부 박스에서 재귀 검색 |
+| `extractData` | `TableCellData` | 엔진 현재 상태에서 조립한 셀 데이터. 기본값 적용 (`colspan ?? 1`, `rowspan ?? 1`, `borderWidth ?? 0`, `borderStyle ?? 'solid'`, `padding ?? 0`). `children`은 `frameEngine.extractData`에서 조립 |
+| `findFrameEngineById` | `(id): FrameEngine \| undefined` | 셀 내부 프레임 엔진 ID 검색 |
+| `findEngineById` | `(id): FrameEngine \| TextFrameEngine \| ImageEngine \| TableEngine \| undefined` | 셀 내부 프레임에서 재귀 검색 |
 | `cellData` | `TableCellData \| undefined` | 원본 셀 데이터. getter + setter. setter: `_dirty = true` |
 | `colspan` | `number` | 셀 colspan. getter + setter. setter: `_dirty = true` |
 | `rowspan` | `number` | 셀 rowspan. getter + setter. setter: `_dirty = true` |
@@ -622,7 +622,7 @@ static createOrphan(data: TableData): TableEngine  // 부모 없이 생성. appe
 | `cellBackgroundOpacity` | `number \| undefined` | 셀 배경 투명도. getter + setter. setter: `_dirty = true` |
 | `dirty` | `boolean` | 커밋되지 않은 변경 여부 |
 
-셀의 `gridCalculator`는 `columns: 1`인 단일 컬럼 그리드이며, `TableEngine.layout()`에서 셀 메트릭 계산 후 생성된다. 이를 통해 셀 내부 BoxEngine은 `BoxEngineParent.gridCalculator`를 통해 좌표를 계산한다. `parentAbsRect`가 주입되면 `absRect`는 페이지 기준 절대 좌표를 반환하므로, 셀 내부 박스의 `BoxEngine.absRect`도 누적된 페이지 절대 좌표가 된다.
+셀의 `gridCalculator`는 `columns: 1`인 단일 컬럼 그리드이며, `TableEngine.layout()`에서 셀 메트릭 계산 후 생성된다. 이를 통해 셀 내부 FrameEngine은 `FrameEngineParent.gridCalculator`를 통해 좌표를 계산한다. `parentAbsRect`가 주입되면 `absRect`는 페이지 기준 절대 좌표를 반환하므로, 셀 내부 프레임의 `FrameEngine.absRect`도 누적된 페이지 절대 좌표가 된다.
 
 #### `TableRowEngine`
 
@@ -711,11 +711,11 @@ static create(): ColorRegistryEngineImpl
 
 | 함수 | 시그니처 | 설명 |
 |------|----------|------|
-| `checkOverlapMm` | `(a: AbsRect, b: AbsRect): boolean` | AABB 교차 판정 |
-| `computeOverlapSizeMm` | `(lineRectMm: MmRect, overlay: OverlapInput): OverlapResult` | 오버랩 크기 계산 |
-| `mergeOverlapParts` | `(parts: OverlapParts[]): OverlapParts[]` | 인접 오버랩 파트 머지 |
+| `checkTextWrapMm` | `(a: AbsRect, b: AbsRect): boolean` | AABB 교차 판정 |
+| `computeTextWrapSizeMm` | `(lineRectMm: MmRect, overlay: TextWrapInput): TextWrapResult` | 오버랩 크기 계산 |
+| `mergeTextWrapParts` | `(parts: TextWrapParts[]): TextWrapParts[]` | 인접 오버랩 파트 머지 |
 
-`OverlapInput` = `{ absRect, overlapMode, overlapPadding?, image?, contentType }`
+`TextWrapInput` = `{ absRect, textWrapMode, textWrapOffset?, image?, contentType }`
 
 ### 2.9a 행간 높이 순수 함수 (`line-height.ts`)
 
@@ -724,7 +724,7 @@ static create(): ColorRegistryEngineImpl
 | `computeLineHeightMm` | `(lineGap: number, mode: LineGapMode, maxFontSizeMm: number): number` | `ParagraphStyle.lineGapMode`별 lineHeight 단일 소스. `'ratio'` → `maxFontSizeMm × lineGap`, `'fixed'` → `lineGap`, `'fixed-min'` → `max(lineGap, maxFontSizeMm)` |
 | `resolveLineGap` | `(paragraphStyle: { lineGap?, lineGapMode? }): number` | 모드별 lineGap 기본값 보정 단일 소스. 주입/상속값이 있으면 항상 그 값, 생략 시 `'ratio'` → `DEFAULT_LINE_GAP`(1.25), `'fixed'`/`'fixed-min'` → `DEFAULT_LINE_GAP_FIXED`(6mm) |
 
-소비처: `computeLineHeightMm` — `ParagraphEngine._initLayoutMetrics`/`_createLineWithParts`/`_computePerLineHeights`/`_confirmLineHeight`, `GridCalculatorEngine._calcColumnGridCoords`, `PageEngine._documentContainerMetrics`. `'ratio'` 분기는 기존 `maxFontSizeMm × lineGap` 공식과 byte-identical. `resolveLineGap` — `ParagraphEngine.effectiveParagraphStyle`(병합 후 보정), `GridCalculatorEngine.lineGap` getter, `PageEngine._documentContainerMetrics`.
+소비처: `computeLineHeightMm` — `TextFrameEngine._initLayoutMetrics`/`_createLineWithParts`/`_computePerLineHeights`/`_confirmLineHeight`, `GridCalculatorEngine._calcColumnGridCoords`, `PageEngine._documentContainerMetrics`. `'ratio'` 분기는 기존 `maxFontSizeMm × lineGap` 공식과 byte-identical. `resolveLineGap` — `TextFrameEngine.effectiveParagraphStyle`(병합 후 보정), `GridCalculatorEngine.lineGap` getter, `PageEngine._documentContainerMetrics`.
 
 ---
 
@@ -732,9 +732,9 @@ static create(): ColorRegistryEngineImpl
 
 | 심볼 | 종류 | 설명 |
 |------|------|------|
-| `DocumentEngineParent` | 인터페이스 | 문서 엔진의 실제 표면 계약 (`absRect`/`relayoutThreads`/`ensureCommitted`). BoxEngineParent 스텁 격리 — 문서는 페이지의 부모가 아니므로 페이지 트리 엔진의 parent는 PageEngine이며, 문서를 BoxEngineParent로 기대하는 호출부는 존재하지 않는다. 스텁(`childBoxEngines`[]/`appendChildBoxEngine` no-op/`findBoxEngineById` undefined)은 제거됐고 `gridCalculator`는 불변 빈 싱글턴(`_EMPTY_GRID`)으로 교체 |
+| `DocumentEngineParent` | 인터페이스 | 문서 엔진의 실제 표면 계약 (`absRect`/`relayoutThreads`/`ensureCommitted`). FrameEngineParent 스텁 격리 — 문서는 페이지의 부모가 아니므로 페이지 트리 엔진의 parent는 PageEngine이며, 문서를 FrameEngineParent로 기대하는 호출부는 존재하지 않는다. 스텁(`childFrameEngines`[]/`appendChildFrameEngine` no-op/`findFrameEngineById` undefined)은 제거됐고 `gridCalculator`는 불변 빈 싱글턴(`_EMPTY_GRID`)으로 교체 |
 | `DocumentEngine.relayoutThreads` | 메서드 | story writeback + 체인 재배치 (스레드 조정 단일 소스 — RULES §1.10) |
-| `DocumentEngine.ensureThreadFramesFresh` | 메서드 | 범위-증명 스킵 프레임의 DOM 동기 (A-6 — 참조는 step-1에서 신선화됨) |
+| `DocumentEngine.ensureThreadtextFramesFresh` | 메서드 | 범위-증명 스킵 프레임의 DOM 동기 (A-6 — 참조는 step-1에서 신선화됨) |
 
 ---
 
@@ -745,11 +745,11 @@ static create(): ColorRegistryEngineImpl
 | `AbsRect` | `{ absLeft, absTop, absWidth, absHeight }` |
 | `MmRect` | `{ left, right, top, bottom, width, height }` |
 | `GridRect` | `{ x1, y1, x2, y2 }` |
-| `OverlapDirection` | `"NONE" \| "COVERS" \| "PART"` |
-| `OverlapResult` | `{ direction, parts: OverlapParts[] }` |
-| `OverlapInput` | `{ absRect, overlapMode, overlapPadding?, image?, contentType }` |
-| `ImageEngineRef` | `{ rgbaData, overlapMode, overlapPadding?, opaqueRowBitmap?, displayRect? }` |
-| `BoxContentType` | `"image" \| "paragraph" \| "table" \| null` |
+| `TextWrapDirection` | `"NONE" \| "COVERS" \| "PART"` |
+| `TextWrapResult` | `{ direction, parts: TextWrapParts[] }` |
+| `TextWrapInput` | `{ absRect, textWrapMode, textWrapOffset?, image?, contentType }` |
+| `ImageEngineRef` | `{ rgbaData, textWrapMode, textWrapOffset?, opaqueRowBitmap?, displayRect? }` |
+| `FrameContentType` | `"image" \| "text-frame" \| "table" \| null` |
 | `FontLoaderEngine` | 인터페이스 |
 | `ParsedFont` | 인터페이스 |
 | `ColorRegistryEngine` | 인터페이스 |
@@ -765,33 +765,33 @@ static create(): ColorRegistryEngineImpl
 
 ```
 PageEngine (root, owns ppm + resources)
-  ├─ GridCalculatorEngine (isBox: false)
-  └─ BoxEngine[] (top-level boxes)
-       ├─ GridCalculatorEngine (isBox: true, columns sliced from parent for static)
-       ├─ BoxEngine[] (nested boxes, recursive)
-       ├─ ParagraphEngine (for paragraph/text content)
-       │    └─ overlayEngines: BoxEngine[] (sibling boxes with higher z-index)
+  ├─ GridCalculatorEngine (isFrame: false)
+  └─ FrameEngine[] (top-level frames)
+       ├─ GridCalculatorEngine (isFrame: true, columns sliced from parent for static)
+       ├─ FrameEngine[] (nested frames, recursive)
+       ├─ TextFrameEngine (for textFrame/text content)
+       │    └─ overlayEngines: FrameEngine[] (sibling frames with higher z-index)
        ├─ ImageEngine (for image content)
        │    └─ rgbaData injected by browser element or pngjs
        └─ TableEngine (for table content)
             └─ TableRowEngine[]
-     └─ TableCellEngine[] (implements BoxEngineParent)
+     └─ TableCellEngine[] (implements FrameEngineParent)
                        ├─ GridCalculatorEngine (columns: 1)
-                       └─ BoxEngine (cell content, recursive)
+                       └─ FrameEngine (cell content, recursive)
 ```
 
 ### 좌표 전파
 
 - 모든 좌표 게터(`absLeft`, `absTop`, `absWidth`, `absHeight`)는 부모 엔진 참조를 통해 live 누적 좌표 계산
-- `BoxEngine.parent` setter로 reparent/flip 후 부모 교체 가능
+- `FrameEngine.parent` setter로 reparent/flip 후 부모 교체 가능
 - `PageEngine.absRect` = `{ 0, 0, width, height }`
 
 ### 리소스 전파
 
 - `EngineResources = { ppm, fontLoader, colorRegistry }`
 - `PageEngine.resources`로 하위 엔진에 전파
-- `ParagraphEngine`은 `ParagraphEngineData.resources`로 수신
-- `BoxEngine.printPostData`는 문서 엔진까지 올라가 `_colorRegistry` 접근
+- `TextFrameEngine`은 `TextFrameEngineData.resources`로 수신
+- `FrameEngine.printPostData`는 문서 엔진까지 올라가 `_colorRegistry` 접근
 
 ### printPostData 단일화 (mm)
 
@@ -831,21 +831,21 @@ PageEngine (root, owns ppm + resources)
 | Element | Engine | 엔진 생성 시점 |
 |---------|--------|---------------|
 | `LayoutPageElement` | `PageEngine` | `_layoutStructure()` |
-| `LayoutBoxElement` | `BoxEngine` + `GridCalculatorEngine` | `_layoutStructure()` / `_updateEngine()` |
-| `LayoutParagraphElement` | `ParagraphEngine` | `_layoutStructure()` |
+| `LayoutFrameElement` | `FrameEngine` + `GridCalculatorEngine` | `_layoutStructure()` / `_updateEngine()` |
+| `LayoutTextFrameElement` | `TextFrameEngine` | `_layoutStructure()` |
 | `LayoutImageElement` | `ImageEngine` | `_updateEngine()` |
 | `LayoutTableElement` | `TableEngine` | `_updateEngine()` |
 | `LayoutTableCellElement` | `TableCellEngine` + `GridCalculatorEngine` | `table.element.ts` 엔진 구축 시 |
-| `LayoutColumnElement` | (없음) | 부모 `ParagraphEngine` 위임 |
+| `LayoutColumnElement` | (없음) | 부모 `TextFrameEngine` 위임 |
 | `LayoutGuideColumnElement` | (없음) | `GridRect` 타입만 사용 |
 
 ### 엔진 접근 패턴
 
-- **Document builds the engine tree**: `LayoutPageElement._layoutStructure()`는 `PageEngine.layout(this.items.map(e => e._rawData()))`를 호출하여 자식 박스 데이터에서 전체 엔진 트리를 구축. `engine.data` setter는 자신의 속성만 설정 (children 제외), `layout()` 파라미터로 자식 데이터 전달.
-- **Box attaches to tree engine**: `LayoutBoxElement._layoutStructure()`는 부모 엔진(`PageEngine`/`BoxEngine`/`TableCellEngine.boxEngine`)에서 `findBoxEngineById(this.id)`로 미리 구축된 `BoxEngine`을 찾아 연결. `id`가 없거나 트리에 없는 경우(`appendChildData`로 새로 추가된 경우)에만 새 `BoxEngine`을 생성하고 부모 `childEngines`에 등록.
-- **Reuse in place**: 좌표/크기/role/zIndex 등의 setter가 실행되면 `LayoutBoxElement`는 `BoxEngine.data`를 갱신하여 같은 엔진 인스턴스를 재사용. `_updateEngine()`은 새 엔진을 만들지 않고 기존 엔진의 `data`/`parent`만 갱신.
-- **Parent 구축**: `box.element.ts._findParentEngine()`이 부모 요소에서 `PageEngine`/`BoxEngine`/`TableCellEngine` 추출. 테이블 셀 내부 박스는 `TableCellEngine` 자체를 부모 엔진으로 받으며, `TableCellEngine.findBoxEngineById(id)`가 셀의 `boxEngine` 자체를 반환한다 (BoxEngine.findBoxEngineById는 자식만 검색하므로 셀 내부 박스를 찾지 못함).
-- **Overlay wiring**: `paragraph.element.ts`가 `overlayElements` 박스의 `BoxEngine`을 수집해 `ParagraphEngineData.overlayEngines`로 전달
+- **Document builds the engine tree**: `LayoutPageElement._layoutStructure()`는 `PageEngine.layout(this.items.map(e => e._rawData()))`를 호출하여 자식 프레임 데이터에서 전체 엔진 트리를 구축. `engine.data` setter는 자신의 속성만 설정 (children 제외), `layout()` 파라미터로 자식 데이터 전달.
+- **Frame attaches to tree engine**: `LayoutFrameElement._layoutStructure()`는 부모 엔진(`PageEngine`/`FrameEngine`/`TableCellEngine.frameEngine`)에서 `findFrameEngineById(this.id)`로 미리 구축된 `FrameEngine`을 찾아 연결. `id`가 없거나 트리에 없는 경우(`appendChildData`로 새로 추가된 경우)에만 새 `FrameEngine`을 생성하고 부모 `childEngines`에 등록.
+- **Reuse in place**: 좌표/크기/role/zIndex 등의 setter가 실행되면 `LayoutFrameElement`는 `FrameEngine.data`를 갱신하여 같은 엔진 인스턴스를 재사용. `_updateEngine()`은 새 엔진을 만들지 않고 기존 엔진의 `data`/`parent`만 갱신.
+- **Parent 구축**: `frame.element.ts._findParentEngine()`이 부모 요소에서 `PageEngine`/`FrameEngine`/`TableCellEngine` 추출. 테이블 셀 내부 프레임는 `TableCellEngine` 자체를 부모 엔진으로 받으며, `TableCellEngine.findFrameEngineById(id)`가 셀의 `frameEngine` 자체를 반환한다 (FrameEngine.findFrameEngineById는 자식만 검색하므로 셀 내부 프레임를 찾지 못함).
+- **Overlay wiring**: `text-frame.element.ts`가 `overlayElements` 프레임의 `FrameEngine`을 수집해 `TextFrameEngineData.overlayEngines`로 전달
 - **RGBA injection**: `image.element.ts._feedRgbaToEngine()`가 원본 이미지 픽셀을 임시 canvas에서 추출하여 `ImageEngine.rgbaData`에 주입. canvas 렌더링 결과가 아닌 원본 픽셀을 주입한다.
 - **object-fit**: 엔진의 `ImageEngine.displayRect`가 단일 소스. `cover`/`contain`/`fill`은 입력 `x/y/width/height`를 무시하고 자동 계산, `none`은 입력값을 그대로 사용. `image.element.ts._drawImage()`가 `displayRect` 결과로 canvas에 표시만 수행 (DOM은 `computeObjectFit`을 직접 호출하지 않음).
 
@@ -855,14 +855,14 @@ PageEngine (root, owns ppm + resources)
 
 ```ts
 LayoutPageElement.engine: PageEngine | undefined
-LayoutBoxElement.engine: BoxEngine | undefined
-LayoutParagraphElement.engine: ParagraphEngine | undefined
+LayoutFrameElement.engine: FrameEngine | undefined
+LayoutTextFrameElement.engine: TextFrameEngine | undefined
 LayoutImageElement.engine: ImageEngine | undefined
 LayoutTableElement.engine: TableEngine | undefined
 LayoutTableCellElement.engine: TableCellEngine | undefined
 ```
 
-> **참고**: `model` 게터는 하위 호환용으로 유지되며, `GridCalculatorEngine` (document/box/td) 또는 `ParagraphEngine` (paragraph)을 반환한다.
+> **참고**: `model` 게터는 하위 호환용으로 유지되며, `GridCalculatorEngine` (document/frame/td) 또는 `TextFrameEngine` (textFrame)을 반환한다.
 
 ---
 
@@ -904,7 +904,7 @@ console.log(grid.lineHeight);    // 4.8
 console.log(engine.printPostData);
 ```
 
-### base64 이미지 overlapMode: 'path' 자동 처리
+### base64 이미지 textWrapMode: 'contour' 자동 처리
 
 `ImageData.url`에 base64 data URI를 전달하면, `layout()` 호출 시
 `ImageEngine.rgbaData`가 자동 주입된다. 별도로 `imageEngine.rgbaData = ...`를
@@ -914,13 +914,13 @@ console.log(engine.printPostData);
 const docData = {
   // ...
   children: [{
-    type: 'box',
+    type: 'frame',
     // ...
     children: {
       type: 'image',
       url: 'data:image/png;base64,iVBORw0KGgo...',  // base64 data URI
       dpi: 72,
-      overlapMode: 'path',  // ← rgbaData 자동 주입으로 path 모드 정상 동작
+      textWrapMode: 'contour',  // ← rgbaData 자동 주입으로 path 모드 정상 동작
     }
   }]
 };
@@ -963,8 +963,8 @@ npm run build           # IIFE + React ESM + Engine ESM 빌드
 |---|--------|-------------|
 | 1 | `GridCalculatorEngine` | 8 |
 | 2 | `ImageEngine` with synthetic RGBA | 2 |
-| 3 | `computeOverlapSizeMm` pure function | 2 |
-| 4 | `checkOverlapMm` | 2 |
+| 3 | `computeTextWrapSizeMm` pure function | 2 |
+| 4 | `checkTextWrapMm` | 2 |
 | 5 | `FontLoaderEngineImpl` | 3 |
 | 6 | `ColorRegistryEngineImpl` | 4 |
 | 7 | No DOM globals leaked | 4 |
@@ -976,10 +976,10 @@ npm run build           # IIFE + React ESM + Engine ESM 빌드
 vanilla 진입점에서 명시적 engine보내기:
 
 **값**:
-`GridCalculatorEngine`, `ImageEngine`, `checkOverlapMm`, `computeOverlapSizeMm`, `engineMergeOverlapParts` (alias), `BoxEngine`, `TableEngine`, `TableRowEngine`, `TableCellEngine`, `ParagraphEngine`, `PageEngine`, `FontLoaderEngineImpl`, `ColorRegistryEngineImpl`, `computeObjectFit`, `computeLineHeightMm`, `prepareImageDecoder`, `decodeBase64ImageToRgba`, `decodeBase64ImageToRgbaSync`, `isNodeJs`, `parseDataUri`
+`GridCalculatorEngine`, `ImageEngine`, `checkTextWrapMm`, `computeTextWrapSizeMm`, `engineMergeTextWrapParts` (alias), `FrameEngine`, `TableEngine`, `TableRowEngine`, `TableCellEngine`, `TextFrameEngine`, `PageEngine`, `FontLoaderEngineImpl`, `ColorRegistryEngineImpl`, `computeObjectFit`, `computeLineHeightMm`, `prepareImageDecoder`, `decodeBase64ImageToRgba`, `decodeBase64ImageToRgbaSync`, `isNodeJs`, `parseDataUri`
 
 **타입**:
-`GridRect`, `AbsRect`, `EngineMmRect` (alias), `OverlapDirection`, `OverlapResult`, `OverlapInput`, `ImageEngineRef`, `BoxContentType`, `FontLoaderEngine`, `ParsedFont`, `ColorRegistryEngine`, `EngineResources`, `GridCalculatorEngineOptions`, `ImageEngineData`, `ImageLayoutResult`, `BoxLayoutResult`, `TableLayoutResult`, `ParagraphLayoutResult`, `PageLayoutResult`, `LayoutResult`, `EngineCursorPlacement` (alias), `RgbaData`, `ObjectFitRect`, `ObjectFitInput`
+`GridRect`, `AbsRect`, `EngineMmRect` (alias), `TextWrapDirection`, `TextWrapResult`, `TextWrapInput`, `ImageEngineRef`, `FrameContentType`, `FontLoaderEngine`, `ParsedFont`, `ColorRegistryEngine`, `EngineResources`, `GridCalculatorEngineOptions`, `ImageEngineData`, `ImageLayoutResult`, `FrameLayoutResult`, `TableLayoutResult`, `TextFrameLayoutResult`, `PageLayoutResult`, `LayoutResult`, `EngineCursorPlacement` (alias), `RgbaData`, `ObjectFitRect`, `ObjectFitInput`
 
 > `MmRect`과 `CursorPlacement`은 `@/core`/`@/utils` 및 `@/edit`에 동일 이름이 있어 alias 처리됨.
 >
@@ -993,23 +993,23 @@ vanilla 진입점에서 명시적 engine보내기:
 
 ```
 src/engine/
-  types.ts                    # 공유 타입 (AbsRect, MmRect, OverlapResult, EngineResources, CursorPlacement, FlipLayoutOptions, BoxMetricsById, createDirtyError, createNoParentError, removeBoxDataFromChildren 등)
+  types.ts                    # 공유 타입 (AbsRect, MmRect, TextWrapResult, EngineResources, CursorPlacement, FlipLayoutOptions, FrameMetricsById, createDirtyError, createNoParentError, removeFrameDataFromChildren 등)
   line-height.ts              # 행간 모드 lineHeight 순수 계산 (computeLineHeightMm)
   grid-calculator-engine.ts   # 컬럼 그리드 계산 (ppm 옵셔널)
   image-engine.ts             # 이미지 오버랩 (RGBA 데이터 기반, object-fit displayRect 계산)
   image-decoder.ts            # Node.js base64 → RGBA 디코딩 (pngjs, module.createRequire)
   object-fit-engine.ts        # object-fit 순수 계산 (cover/contain/fill/none)
   overlap-engine.ts           # 순수 오버랩 판정 함수
-  box-engine.ts               # 박스 좌표/오버랩 요소 계산 + flipLayout
-  table-engine.ts             # 테이블 그리드 해석 + TableCellEngine (BoxEngineParent 구현)
-  paragraph-engine.ts         # 텍스트 래핑 + 엔진 쿼리 API + printPostData (mm) + flipLayout
+  frame-engine.ts               # 프레임 좌표/오버랩 요소 계산 + flipLayout
+  table-engine.ts             # 테이블 그리드 해석 + TableCellEngine (FrameEngineParent 구현)
+  text-frame-engine.ts         # 텍스트 래핑 + 엔진 쿼리 API + printPostData (mm) + flipLayout
   paragraph-text-utils.ts     # 순수 헬퍼 (strip 범위/인라인 스타일 동등성/trailing 공백/firstNonEmpty)
   lru-engine.ts               # LRU 캐시 컨테이너 (_LRU)
   paragraph-hanging.ts        # 걸침표(행말/행두) 패스 모듈 함수 (HangPassContext 주입)
   paragraph-print.ts          # printPostData 빌더 모듈 함수 (mm 좌표 단일 소스)
   paragraph-hash.ts           # 참조 단위 캐시 WeakMap + 해시 키 구성 본체 (digest/prefix)
   paragraph-overlap.ts        # 오버랩 회피 서브모듈 (자유 영역/판정 캐시/오버랩 해시 키)
-  page-engine.ts          # 문서 루트 (ppm/리소스 관리, 트리 자동 구축, base64 이미지 자동 디코딩, flipLayout, _collectBoxMetrics)
+  page-engine.ts          # 문서 루트 (ppm/리소스 관리, 트리 자동 구축, base64 이미지 자동 디코딩, flipLayout, _collectFrameMetrics)
   font-loader-engine.ts       # opentype.js 전용 (FontFace 없음, atob 전역 사용 — Node.js 16+ 필요, module.createRequire 지원)
   color-registry-engine.ts    # CMYK→RGB 변환 + get() (fetch 없음)
   index.ts                    # 진입점
@@ -1044,12 +1044,12 @@ src/engine/
 
 `layout-element`의 핵심 아키텍처 규칙이다. 엔진 트리가 모든 레이아웃 계산의 유일한 진실 공급원이며, DOM 요소는 그 결과를 표시하고 WYSIWYG 편집에 사용할 뿐이다.
 
-- 엔진 트리(`PageEngine` → `BoxEngine` → `ParagraphEngine` / `ImageEngine` / `TableEngine`)가 모든 레이아웃 계산의 단일 진실 공급원이다.
+- 엔진 트리(`PageEngine` → `FrameEngine` → `TextFrameEngine` / `ImageEngine` / `TableEngine`)가 모든 레이아웃 계산의 단일 진실 공급원이다.
 - DOM 요소는 엔진 결과를 표시와 WYSIWYG 편집을 위해 소비한다.
 - DOM 요소는 절대 엔진 트리를 만들거나 수정하지 않는다.
-- 편집이 발생하면 편집된 콘텐츠를 `PageData` / `BoxData`로 직렬화하고, 엔진이 이를 다시 처리한 뒤 결과를 DOM에 전파한다.
+- 편집이 발생하면 편집된 콘텐츠를 `PageData` / `FrameData`로 직렬화하고, 엔진이 이를 다시 처리한 뒤 결과를 DOM에 전파한다.
 - DOM 요소는 `engine.childEngines`를 DOM 자식으로부터 수동으로 채우는 등 엔진 트리를 우회해서는 안 된다.
-- **테이블 셀 내부 column/gap 보정은 엔진이 수행**: `ParagraphEngine.data` setter가 `parentBox.parent`가 `TableCellEngine`인지 확인하고, 맞으면 `parentBox.gridCalculator`의 `columnWidth`/`gaps`로 column/gap을 보정한다. DOM은 보정을 수행하지 않으며, 엔진에 `parentBox`를 전달하기만 한다.
+- **테이블 셀 내부 column/gap 보정은 엔진이 수행**: `TextFrameEngine.data` setter가 `parentFrame.parent`가 `TableCellEngine`인지 확인하고, 맞으면 `parentFrame.gridCalculator`의 `columnWidth`/`gaps`로 column/gap을 보정한다. DOM은 보정을 수행하지 않으며, 엔진에 `parentFrame`를 전달하기만 한다.
 - 구체적인 구현 규칙은 `RULES.md` 섹션 3을 참조한다.
 
 ---
@@ -1076,7 +1076,7 @@ src/engine/
 ```ts
 // Headless (pdf-gen) — data + childrenData setter 경로
 engine.data = newPageData;            // dirty = true (페이지 자체 속성)
-engine.childrenData = pageData.children; // dirty = true (자식 박스 데이터)
+engine.childrenData = pageData.children; // dirty = true (자식 프레임 데이터)
 engine.layout();                           // 커밋 — dirty = false, 트리 구축 + 계산
 engine.printPostData;                      // ✅ 정상
 
@@ -1099,9 +1099,9 @@ engine.printPostData;                      // ❌ throw: "PageEngine has pending
 | 엔진 | 개별 setter | 커밋 메서드 |
 |------|------------|-----------|
 | `PageEngine` | `width`, `height`, `paddingTop/Right/Bottom/Left`, `columns`, `gap`, `paragraphStyle`, `textStyle`, `childrenData` | `layout()` |
-| `BoxEngine` | `left`, `top`, `width`, `height`, `position`, `zIndex`, `role`, `paddingTop/Right/Bottom/Left`, `borderTop/Right/Bottom/LeftWidth`, `borderStyle`, `borderColor`, `backgroundColor`, `backgroundOpacity`, `priority`, `lock`, `contentUid`, `childrenData` | `layout()` |
-| `ParagraphEngine` | `textContent`, `paragraphStyle`, `textStyle`, `column`, `gap` | `layoutText()` |
-| `ImageEngine` | `x`, `y`, `width`, `height` (`'none'` 모드 입력값), `dpi`, `url`, `overlapMode`, `overlapPadding`, `objectFit`, `originalWidth`, `originalHeight`, `zIndex`, `rgbaData`, `contentAbsRect` | `layout()` |
+| `FrameEngine` | `left`, `top`, `width`, `height`, `position`, `zIndex`, `role`, `paddingTop/Right/Bottom/Left`, `borderTop/Right/Bottom/LeftWidth`, `borderStyle`, `borderColor`, `backgroundColor`, `backgroundOpacity`, `priority`, `lock`, `contentUid`, `childrenData` | `layout()` |
+| `TextFrameEngine` | `textContent`, `paragraphStyle`, `textStyle`, `column`, `gap` | `layoutText()` |
+| `ImageEngine` | `x`, `y`, `width`, `height` (`'none'` 모드 입력값), `dpi`, `url`, `textWrapMode`, `textWrapOffset`, `objectFit`, `originalWidth`, `originalHeight`, `zIndex`, `rgbaData`, `contentAbsRect` | `layout()` |
 | `TableEngine` | `colWidths`, `borders`, `childrenData` | `layout()` |
 | `TableCellEngine` | `cellData`, `colspan`, `rowspan`, `cellPaddingTop/Right/Bottom/Left`, `cellBackgroundColor`, `cellBackgroundOpacity` | `setCellMetrics()` |
 
@@ -1111,16 +1111,16 @@ engine.printPostData;                      // ❌ throw: "PageEngine has pending
 
 ```ts
 import { createDirtyError, DirtyPendingError } from "./types";
-// createDirtyError('BoxEngine') → DirtyPendingError("BoxEngine has pending changes from individual setters. ...")
+// createDirtyError('FrameEngine') → DirtyPendingError("FrameEngine has pending changes from individual setters. ...")
 ```
 
 ### `PageEngine.ensureCommitted()`
 
 모든 엔진의 개별 setter pending 변경을 커밋하는 **명시적 스냅샷 경계** API. `extractData` / `printPostData`는 순수 읽기(자가 치유 없음)로 유지되므로, 일관 스냅샷이 필요한 소비자(저장/내보내기/print 후처리)는 데이터를 읽기 **전에** 이 메서드를 호출한다.
 
-- 자기(`PageEngine`) dirty 시 `layout()`, 이후 하위 트리를 재귀 순회하며 타입별 커밋 수행: Box/Image → `layout()`, Table → `layout()` + `buildCellBoxEngines()`.
-- **단락 커밋 제외**: `hasPendingChanges`가 true인 단락은 **커밋하지 않고 건너뛴다** — 편집 파이프라인(rAF 디바운스, 커밋 → 이벤트 발행 순서 계약)이 소유 중이므로 `caretHint` 소비와 커밋 순서를 침범하지 않기 위함이다. 편집 중 단락의 스냅샷이 필요하면 `paragraph.flushRender()`를 먼저 호출할 것.
-- **테이블 하강**: `TableEngine` 커밋 후 `rowEngines → cellEngines → boxEngine`으로 재귀 하강해 셀 내부(셀 박스 → 이미지)의 pending 변경까지 커밋한다 — `TableEngine.layout()`은 셀 내부 커밋을 다루지 않기 때문이다 (D-1, `_refreshParagraphOverlays`와 동일한 순회 구조). 셀 하강에서도 단락은 동일하게 건너뛴다.
+- 자기(`PageEngine`) dirty 시 `layout()`, 이후 하위 트리를 재귀 순회하며 타입별 커밋 수행: Frame/Image → `layout()`, Table → `layout()` + `buildCellFrameEngines()`.
+- **단락 커밋 제외**: `hasPendingChanges`가 true인 단락은 **커밋하지 않고 건너뛴다** — 편집 파이프라인(rAF 디바운스, 커밋 → 이벤트 발행 순서 계약)이 소유 중이므로 `caretHint` 소비와 커밋 순서를 침범하지 않기 위함이다. 편집 중 단락의 스냅샷이 필요하면 `textFrame.flushRender()`를 먼저 호출할 것.
+- **테이블 하강**: `TableEngine` 커밋 후 `rowEngines → cellEngines → frameEngine`으로 재귀 하강해 셀 내부(셀 프레임 → 이미지)의 pending 변경까지 커밋한다 — `TableEngine.layout()`은 셀 내부 커밋을 다루지 않기 때문이다 (D-1, `_refreshTextFrameOverlays`와 동일한 순회 구조). 셀 하강에서도 단락은 동일하게 건너뛴다.
 - dirty가 없으면 O(1)로 즉시 반환한다.
 
 ```ts
@@ -1135,22 +1135,22 @@ const post = documentEngine.printPostData;
 
 ```ts
 import { createNoParentError } from "./types";
-// createNoParentError('BoxEngine', 'appendChildBoxEngine') → Error("BoxEngine has no parent. Call appendChildBoxEngine() to attach to a parent before layout().")
+// createNoParentError('FrameEngine', 'appendChildFrameEngine') → Error("FrameEngine has no parent. Call appendChildFrameEngine() to attach to a parent before layout().")
 ```
 
 ### 고아 엔진 생성 (Orphan Engine)
 
-`createOrphan` 팩토리로 부모 없이 엔진을 생성한 후, `appendChildBoxEngine()` / `appendChildContentEngine()`으로 부모에 연결하는 패턴. DOM의 `createElement` → `appendChild` 흐름과 동일하다.
+`createOrphan` 팩토리로 부모 없이 엔진을 생성한 후, `appendChildFrameEngine()` / `appendChildContentEngine()`으로 부모에 연결하는 패턴. DOM의 `createElement` → `appendChild` 흐름과 동일하다.
 
 ```ts
 // 고아 생성 → 부모 연결 → 커밋
-const box = BoxEngine.createOrphan(boxData);
-documentEngine.appendChildBoxEngine(box);  // 부모 연결, dirty = true
+const frame = FrameEngine.createOrphan(frameData);
+documentEngine.appendChildFrameEngine(frame);  // 부모 연결, dirty = true
 documentEngine.layout();                   // 커밋 — 좌표 계산
 
 // 부모 없이 layout() 호출 (예외 발생)
-const box = BoxEngine.createOrphan(boxData);
-box.layout(ctx, ...);  // ❌ throw: "BoxEngine has no parent. Call appendChildBoxEngine()..."
+const frame = FrameEngine.createOrphan(frameData);
+frame.layout(ctx, ...);  // ❌ throw: "FrameEngine has no parent. Call appendChildFrameEngine()..."
 ```
 
 ### 설계 근거
@@ -1158,7 +1158,7 @@ box.layout(ctx, ...);  // ❌ throw: "BoxEngine has no parent. Call appendChildB
 - **원자성**: `data` setter(전체 교체)와 개별 setter 모두 dirty만 표시 — `layout()` 호출 시점에 모든 프로퍼티가 동시 반영된 상태에서 계산. 부분 상태 렌더링 위험 원천 차단.
 - **전파 제어**: `layout()`이 트리 전체를 1회에 재구축 — 개별 즉시 렌더링의 N회 전파 회피.
 - **캐시 일관성**: `layout()` 진입 시 `resetIncrementalState` 단일 호출 — 무효화 분산 회피.
-- **DOM 분업 유지**: DOM 개별 세터(`box.left = 50`) → `scheduleRender` → `layout()` 자동 트리거. Headless는 `layout()` 명시적 호출.
+- **DOM 분업 유지**: DOM 개별 세터(`frame.left = 50`) → `scheduleRender` → `layout()` 자동 트리거. Headless는 `layout()` 명시적 호출.
 - **`data` setter 동일 취급**: `data` 통째 교체 후에도 `layout()` 명시 호출 필요 — 개별 setter와 동일한 커밋 경로를 가져 일관성 확보.
 
 ### 잔존 주의점 (Headless 환경)

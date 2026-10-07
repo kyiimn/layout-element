@@ -13,7 +13,7 @@ import { DEFAULT_LINE_GAP, DEFAULT_LINE_GAP_FIXED, DEFAULT_LINE_GAP_MODE } from 
  * - lineGap이 명시되어 있으면 항상 그 값을 유지 (주입값 우선)
  * - mode가 `'ratio'`(또는 생략)이면 기존 `DEFAULT_LINE_GAP` 유지 — byte-identical
  *
- * 소비처: ParagraphEngine(`_initLayoutMetrics` 등 effective 스타일 소비 지점),
+ * 소비처: TextFrameEngine(`_initLayoutMetrics` 등 effective 스타일 소비 지점),
  * GridCalculatorEngine, PageEngine._documentContainerMetrics.
  *
  * @param paragraphStyle - 병합된 문단 스타일 (주입/상속/기본 병합 결과)
@@ -46,7 +46,7 @@ export function resolveLineGap(paragraphStyle: {
 /**
  * 행간 모드에 따른 라인 높이(mm)를 계산한다.
  *
- * lineHeight 도출 공식의 단일 소스. `ParagraphEngine`
+ * lineHeight 도출 공식의 단일 소스. `TextFrameEngine`
  * (`_initLayoutMetrics`, `_createLineWithParts`, `_computePerLineHeights`,
  * `_confirmLineHeight`), `GridCalculatorEngine._calcColumnGridCoords`,
  * `PageEngine._documentContainerMetrics`가 모두 이 함수를 사용한다.

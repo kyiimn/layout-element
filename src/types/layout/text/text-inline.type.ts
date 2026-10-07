@@ -1,7 +1,7 @@
 import { TextInlineStyle } from "../../style";
 
 /**
- * `ParagraphData.content` 배열 내 스타일 런(run) 데이터.
+ * `TextFrameData.content` 배열 내 스타일 런(run) 데이터.
  *
  * 콘텐츠는 하나의 연속 텍스트 흐름이며, 일반 문자열과 `TextInlineData`를
  * 혼합하여 사용할 수 있다. 일반 문자열은 상속 스타일을 그대로 사용하고,

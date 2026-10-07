@@ -1,12 +1,12 @@
 import type { AbsTransform } from "@/engine/affine-transform";
 
 /**
- * 박스 host `style.transform`의 **단일 소유 헬퍼** (docs/BOX_ROTATION.md §5).
+ * 프레임 host `style.transform`의 **단일 소유 헬퍼** (docs/FRAME_ROTATION.md §5).
  *
  * 회전(`rotation` 속성)과 병진(reparent 드래그의 임시 translate)이 하나의
  * `style.transform`을 공유하므로, 모든 기록자는 이 헬퍼로만 쓴다 — 직접
  * `style.transform = 'translate(...)'`을 쓰면 회전을 지우고, 직접
- * `style.transform = ''`을 쓰면 병진과 회전이 함께 소거되어 회전 박스의
+ * `style.transform = ''`을 쓰면 병진과 회전이 함께 소거되어 회전 프레임의
  * reparent 드래그가 시각적으로 점프한다.
  *
  * 표현 규약:
@@ -14,18 +14,18 @@ import type { AbsTransform } from "@/engine/affine-transform";
  * - 회전 0 + 병진 ≠ 0 → `translate(Xpx, Ypx)` (기존 표현 그대로)
  * - 회전 ≠ 0 → `translate(Xpx, Ypx) rotate(Rdeg)` — CSS 규약과 동일 표현식
  *
- * @param el - 변환을 적용할 host 요소 (보통 `x-layout-box`)
+ * @param el - 변환을 적용할 host 요소 (보통 `x-layout-frame`)
  * @param options - 병진(px)과 회전(도). 생략 필드는 0 취급
  * @returns 없음. `el.style.transform`을 갱신한다
  *
  * @example
  * ```ts
  * // reparent 드래그 중 임시 병진 (회전 보존):
- * applyHostTransform(box, { translateX: 12, translateY: -4 });
+ * applyHostTransform(frame, { translateX: 12, translateY: -4 });
  * // 드래그 종료 — 병진 해제, 회전 유지:
- * applyHostTransform(box, {});
+ * applyHostTransform(frame, {});
  * // 회전 갱신:
- * applyHostTransform(box, { rotationDeg: box.rotation ?? 0 });
+ * applyHostTransform(frame, { rotationDeg: frame.rotation ?? 0 });
  * ```
  */
 export function applyHostTransform(
@@ -54,16 +54,16 @@ export function applyHostTransform(
 }
 
 /**
- * 박스의 S-abs→P 아핀을 CSS `transform-origin: center` 회전 각도(도)로
- * 환산한다 — DOM 표시는 박스 자기 중심 회전 하나로 표현되며(§5), 유효 각도는
+ * 프레임의 S-abs→P 아핀을 CSS `transform-origin: center` 회전 각도(도)로
+ * 환산한다 — DOM 표시는 프레임 자기 중심 회전 하나로 표현되며(§5), 유효 각도는
  * 합성 행렬의 atan2로 산출한다 (float 체인 드리프트 흡수).
  *
- * @param transform - 소유 박스의 S-abs 아핀 (absTransformS). null/undefined = 회전 없음
+ * @param transform - 소유 프레임의 S-abs 아핀 (absTransformS). null/undefined = 회전 없음
  * @returns 유효 각도 (도, `[-180, 180)`). 회전 없으면 0
  *
  * @example
  * ```ts
- * hostRotationDeg(box.engine?.absTransformS); // 30 (중첩 Σθ 포함)
+ * hostRotationDeg(frame.engine?.absTransformS); // 30 (중첩 Σθ 포함)
  * ```
  */
 export function hostRotationDeg(transform: AbsTransform | null | undefined): number {

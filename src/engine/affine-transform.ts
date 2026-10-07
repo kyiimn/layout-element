@@ -1,5 +1,5 @@
 /**
- * 2×3 아핀 변환 수학 — 박스 회전 기능(BOX_ROTATION.md §1~2)의 단일 소스.
+ * 2×3 아핀 변환 수학 — 프레임 회전 기능(FRAME_ROTATION.md §1~2)의 단일 소스.
  *
  * 좌표 공간:
  * - **S (skeleton space)**: 기존 병진 체인(`absLeft/absTop`)이 만드는 지면 절대 공간.
@@ -8,7 +8,7 @@
  * - **T (AbsTransform)**: S→P를 사상하는 2×3 아핀 행렬.
  *   `x' = a·x + c·y + e`, `y' = b·x + d·y + f`
  *
- * 계약 (docs/BOX_ROTATION.md §2):
+ * 계약 (docs/FRAME_ROTATION.md §2):
  * - 회전+병진만 허용 (스케일/전단 없음) — 역변환이 항상 회전+병진으로 존재한다.
  * - 회전 각도는 도(degree) 단위. 정규화 범위 `[-180, 180)`.
  * - θ=0일 때 `T = identity` — 기존 병진 체인과 byte-identical 수렴.
@@ -74,7 +74,7 @@ export function identityTransform(): AbsTransform {
 /**
  * 변환이 항등(또는 병진 전용)인지 판정한다.
  *
- * `isTranslationOnly`는 오버랩 fast-path(BOX_ROTATION.md §4.2)의 게이트다:
+ * `isTranslationOnly`는 오버랩 fast-path(FRAME_ROTATION.md §4.2)의 게이트다:
  * 선형부가 항등이면 상대 변환이 병진 전용이므로 기존 AABB 간격 수학을
  * 그대로 사용한다 (byte-identical 경로). `b`/`c`만 검사하면 회전 유무가
  * 결정된다 (a/d는 정규화된 회전에서 항상 1 근사).
@@ -124,7 +124,7 @@ export function translationTransform(dx: number, dy: number): AbsTransform {
  *
  * @example
  * ```ts
- * // (100,100) 크기 100×100 박스를 90° 회전:
+ * // (100,100) 크기 100×100 프레임를 90° 회전:
  * const t = rotationAboutCenterTransform(90, 150, 150);
  * // 로컬 (100,100) [우하단] → (100,100) 좌표계에서 (100,0) [상단] 근처로 이동
  * ```
@@ -204,7 +204,7 @@ export function applyTransform(t: AbsTransform, x: number, y: number): AbsTransf
  *
  * 회전+병진 전용 계약(§1)하에서 선형부는 항상 정규직교(cos²+sin²=1)이므로
  * 역선형부는 전치로 얻는다 — 일반 2×2 역식의 불필요한 나눗셈을 피한다.
- * 편집 역변환(클릭→캐럿, BOX_ROTATION.md §6.1)의 단일 소스.
+ * 편집 역변환(클릭→캐럿, FRAME_ROTATION.md §6.1)의 단일 소스.
  *
  * @param t - 대상 변환
  * @returns 역변환 (`applyTransform(inverseTransform(t), applyTransform(t, p)) === p`)
@@ -383,7 +383,7 @@ export function pointInConvexQuad(
  *
  * 오버랩 페어 선택(§4.3)에서 스켈레톤 absRect AABB는 회전 시 **과소 포함**
  * (회피 누락)이므로, 쿼드 AABB를 대신 사용한다. 과대 포함만 유발하는 안전한
- * 근사다. `checkOverlapMm(AbsRect)` 시그니처 호환을 위해 AbsRect로 반환한다.
+ * 근사다. `checkTextWrapMm(AbsRect)` 시그니처 호환을 위해 AbsRect로 반환한다.
  *
  * @param t - S→P 변환
  * @param rect - S 공간 사각형
@@ -391,7 +391,7 @@ export function pointInConvexQuad(
  *
  * @example
  * ```ts
- * // 45° 회전된 100×100 박스의 AABB는 ~141.4×141.4로 부풀어야 한다:
+ * // 45° 회전된 100×100 프레임의 AABB는 ~141.4×141.4로 부풀어야 한다:
  * rotatedAabb(rotationAboutCenterTransform(45, 50, 50),
  *   { absLeft: 0, absTop: 0, absWidth: 100, absHeight: 100 });
  * ```
@@ -414,7 +414,7 @@ export function rotatedAabb(t: AbsTransform, rect: AbsRect): AbsRect {
 /**
  * 두 변환이 필드 단위로 동일한지 비교한다 (exact 비교 — NaN 없음 전제).
  *
- * `ParagraphEngine.set data` 재주입 게이트의 참조 비교 보완용 — 엔진이
+ * `TextFrameEngine.set data` 재주입 게이트의 참조 비교 보완용 — 엔진이
  * `absTransform`을 매번 새 객체로 주입해도 값이 같으면 캐시 소각을 생략한다
  * (`styleShallowEqual`과 동일 역할, 변환 전용).
  *

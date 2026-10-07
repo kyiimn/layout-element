@@ -1,12 +1,12 @@
 /**
- * ParagraphEngine 텍스트 유틸리티 — 모듈-로컬 순수 함수 모음.
+ * TextFrameEngine 텍스트 유틸리티 — 모듈-로컬 순수 함수 모음.
  *
- * `paragraph-engine.ts` 하단에 있던 순수 헬퍼 함수들을 본문 그대로 이동한
+ * `text-frame-engine.ts` 하단에 있던 순수 헬퍼 함수들을 본문 그대로 이동한
  * 파일이다. 클래스 상태에 접근하지 않는 순수 로직만 수용하며, 모든 함수는
  * 파라미터 주입만으로 동작한다.
  *
  * 소비처:
- * - `paragraph-engine.ts` (재-export 유지 — `@/engine/paragraph-engine` import 경로 호환)
+ * - `text-frame-engine.ts` (재-export 유지 — `@/engine/text-frame-engine` import 경로 호환)
  * - `text-edit-controller.ts` (`firstNonEmpty` 색상 폴백 체인)
  *
  * @file src/engine/paragraph-text-utils.ts
@@ -94,7 +94,7 @@ export function computeStripRange(part: TextPartData, line: TextLineData, partId
  *
  * 스타일 색상 필드는 `undefined`(미지정)와 `''`(DEFAULT_TEXT_STYLE 기본값)가
  * 모두 "값 없음"이므로 `??` 체인으로는 폴백할 수 없다 — `''`가 nullish가
- * 아니기 때문이다. 엔진(`_computeDecorations`, `buildParagraphPrintPostData`)과
+ * 아니기 때문이다. 엔진(`_computeDecorations`, `buildTextFramePrintPostData`)과
  * 편집 레이어(`_applyOptimisticDecorations`)가 동일 색상 폴백 체인을
  * 구성하는 단일 소스다.
  *
@@ -112,7 +112,7 @@ export function firstNonEmpty(...values: (string | undefined)[]): string {
 /**
  * 두 스타일 객체가 얕은 필드 단위로 동일한지 비교한다.
  *
- * `ParagraphEngine.set data`의 재주입 게이트가 `extractData` 왕복에서
+ * `TextFrameEngine.set data`의 재주입 게이트가 `extractData` 왕복에서
  * 매번 새로 조립되는 스타일 객체(paragraphStyle/textStyle/inheritStyle)를
  * 값 동등으로 흡수하기 위한 헬퍼다. 필드 값은 원시값과 원시값 배열만 가정하며
  * 중첩 객체(hangingPunctuation 등)는 참조 비교로 처리한다 — 중첩 객체까지

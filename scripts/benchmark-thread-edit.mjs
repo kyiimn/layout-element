@@ -33,7 +33,7 @@ const { FontLoaderEngineImpl } = await import('../src/engine/font-loader-engine.
 const { ColorRegistryEngineImpl } = await import('../src/engine/color-registry-engine.ts');
 const { PageEngine } = await import('../src/engine/page-engine.ts');
 const { DocumentEngine } = await import('../src/engine/document-engine.ts');
-const { ParagraphEngine } = await import('../src/engine/paragraph-engine.ts');
+const { TextFrameEngine } = await import('../src/engine/text-frame-engine.ts');
 
 const fontLoader = FontLoaderEngineImpl.create();
 await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
@@ -53,7 +53,7 @@ for (const name of PASS_NAMES) passStats.set(name, { calls: 0, totalMs: 0 });
 /**
  * 엔진 클래스의 프로토타입 메서드에 타이밍 래퍼를 설치한다.
  *
- * @param {Function} EngineClass - 계측할 엔진 클래스 (ParagraphEngine / DocumentEngine)
+ * @param {Function} EngineClass - 계측할 엔진 클래스 (TextFrameEngine / DocumentEngine)
  * @returns {void} 부수 효과 — 프로토타입 메서드가 래핑됨
  * @throws 없음 — 미존재 메서드는 건너뛴다
  */
@@ -74,7 +74,7 @@ function instrument(EngineClass) {
     };
   }
 }
-instrument(ParagraphEngine);
+instrument(TextFrameEngine);
 instrument(DocumentEngine);
 
 /**
@@ -90,7 +90,7 @@ function makeStory(charCount) {
   return out.slice(0, charCount);
 }
 
-// 프레임 용량 캘리브레이션 (2026-10-02 실측): 6컬럼 × 350mm 박스, fontSize 4mm,
+// 프레임 용량 캘리브레이션 (2026-10-02 실측): 6컬럼 × 350mm 프레임, fontSize 4mm,
 // lineGap 1.2, KMIBMyoungjo → 프레임당 4,558자. 문서 지오메트리가 바뀌면 재실측할 것.
 const FRAME_CAP = 4558;
 
@@ -98,7 +98,7 @@ const FRAME_CAP = 4558;
  * 스레드 체인 문서를 구축한다 (프레임 수 = ceil(story/FRAME_CAP) + 1).
  *
  * @param {string} story - 스토리 전체
- * @returns {{ docEngine: object, frames: object[], frameCount: number }} 구축 결과
+ * @returns {{ docEngine: object, textFrames: object[], frameCount: number }} 구축 결과
  * @throws 없음 — PageEngine.create 실패 시 예외 전파
  */
 function buildThreadedDoc(story) {
@@ -113,10 +113,10 @@ function buildThreadedDoc(story) {
   const children = [];
   for (let i = 0; i < frameCount; i++) {
     children.push({
-      type: 'box', id: `box-${i}`, position: 'absolute',
+      type: 'frame', id: `frame-${i}`, position: 'absolute',
       left: 10, top: i * 360, width: 237, height: 350, zIndex: 1,
       children: {
-        id: `para-${i}`, type: 'paragraph',
+        id: `para-${i}`, type: 'text-frame',
         content: i === 0 ? story : '',
         column: 6, gap: 3, paragraphStyle: {}, textStyle: {},
       },
@@ -125,7 +125,7 @@ function buildThreadedDoc(story) {
   pageEngine.layout(children);
   const docEngine = DocumentEngine.create(
     {
-      id: 'doc', threads: [{ id: 't1', paragraphIds: children.map((_, i) => `para-${i}`) }],
+      id: 'doc', stories: [{ id: 't1', textFrameIds: children.map((_, i) => `para-${i}`) }],
       width: 257, height: 370, columns: 6, gap: 3,
       paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },
     },
@@ -133,8 +133,8 @@ function buildThreadedDoc(story) {
   );
   docEngine.adoptPageEngines([pageEngine]);
   docEngine.layout();
-  const frames = children.map((_, i) => pageEngine.findEngineById(`para-${i}`));
-  return { docEngine, frames, frameCount };
+  const textFrames = children.map((_, i) => pageEngine.findEngineById(`para-${i}`));
+  return { docEngine, textFrames, frameCount };
 }
 
 /**
@@ -150,14 +150,14 @@ function buildThreadedDoc(story) {
  * @throws 없음 — 계측 래퍼가 예외를 전파하므로 엔진 오류는 상위에서 드러난다
  */
 function runScenario(label, story, keystrokes) {
-  const { docEngine, frames, frameCount } = buildThreadedDoc(story);
+  const { docEngine, textFrames, frameCount } = buildThreadedDoc(story);
 
   const editOffset = Math.floor(story.length / 4);
   let editFrameIdx = 0;
-  for (let i = 0; i < frames.length; i++) {
-    if (frames[i].contentFrom <= editOffset) editFrameIdx = i;
+  for (let i = 0; i < textFrames.length; i++) {
+    if (textFrames[i].contentFrom <= editOffset) editFrameIdx = i;
   }
-  const editFrame = frames[editFrameIdx];
+  const editFrame = textFrames[editFrameIdx];
 
   for (const [, s] of passStats) { s.calls = 0; s.totalMs = 0; }
 
@@ -172,7 +172,7 @@ function runScenario(label, story, keystrokes) {
     editFrame.caretHint = caret + 1;
     const results = docEngine.relayoutThreads(new Set([`para-${editFrameIdx}`]));
     for (const r of results) {
-      if (!r.skipped) laidTotal += r.frames.length;
+      if (!r.skipped) laidTotal += r.textFrames.length;
     }
     caret++;
   }
@@ -207,10 +207,10 @@ const story50k = makeStory(50000);
 const base50k = runScenario('스토리 50k — 사용자 시나리오 (실경로)', story50k, K);
 
 // ═══ B. 장식 패스 no-op — 얼리-익시트 절감 상한 ═══
-const origDecorations = ParagraphEngine.prototype._computeDecorations;
-ParagraphEngine.prototype._computeDecorations = function () { /* no-op: 장식 없는 문단 상한 */ };
+const origDecorations = TextFrameEngine.prototype._computeDecorations;
+TextFrameEngine.prototype._computeDecorations = function () { /* no-op: 장식 없는 문단 상한 */ };
 const noDeco = runScenario('50k + _computeDecorations no-op (얼리-익시트 상한)', story50k, K);
-ParagraphEngine.prototype._computeDecorations = origDecorations;
+TextFrameEngine.prototype._computeDecorations = origDecorations;
 
 // ═══ 요약 ═══
 console.log('\n══ 스케일링 요약 (실경로 배열 주입) ══');

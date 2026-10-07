@@ -1,4 +1,4 @@
-import { LayoutParagraphElement } from "./paragraph.element";
+import { LayoutTextFrameElement } from "./text-frame.element";
 import { ColorRegistry } from "@/resource";
 import type { TextLineData, TextPartData } from "@/types/layout/text/text-line.type";
 import type { TextInlineStyle } from "@/types/style/text-inline-style.type";
@@ -89,7 +89,7 @@ function _isNonDestructiveInlineDelta(prevKey: string, nextKey: string): boolean
  * 텍스트 컬럼 렌더링 요소. `<x-layout-column>` 커스텀 엘리먼트.
  *
  * `TextLayoutEngine`에서 생성된 `TextLineData[]`를 받아 각 줄을 렌더링한다.
- * `LayoutParagraphElement.renderText()`에서 동적으로 생성된다.
+ * `LayoutTextFrameElement.renderText()`에서 동적으로 생성된다.
  */
 export class LayoutColumnElement extends HTMLElement {
   private _index?: number;
@@ -98,7 +98,7 @@ export class LayoutColumnElement extends HTMLElement {
 
   /**
    * 히트 불가 여부 — 인터랙션 레이어 계약(EDITING_TEXT.md §5.0)에서
-   * 소유자(paragraph)가 설정한다. `true`면 column shadow 전체(line/part/span)가
+   * 소유자(textFrame)가 설정한다. `true`면 column shadow 전체(line/part/span)가
    * 히트 테스트에서 제외되어 마우스 이벤트가 문단 히트 레이어로 수렴한다.
    */
   private _pointerEventsNone: boolean = false;
@@ -153,7 +153,7 @@ export class LayoutColumnElement extends HTMLElement {
         }
         // plainText는 story 전체, walk 오프셋은 프레임 로컬 — \n 판정은
         // 절대 인덱싱(+contentFrom). data-source-offset 키는 로컬 공간 유지.
-        const cf = model.isThreadFrame ? model.contentFrom : 0;
+        const cf = model.isThreadtextFrame ? model.contentFrom : 0;
         if (line.endOfBlock && sourceOffset < model.plainText.length && model.plainText[cf + sourceOffset] === '\n') sourceOffset++;
       }
     }
@@ -464,7 +464,7 @@ export class LayoutColumnElement extends HTMLElement {
    * 건드리면 다음 렌더 diff의 positionChanged 판정과 충돌하므로
    * `transform: translateX(-gapWidth)`로 시각적으로만 갭 시작 위치로 옮긴다.
    *
-   * **편집 모드에서만 표시**한다 (`x-layout-paragraph`의 `editableText` 판정).
+   * **편집 모드에서만 표시**한다 (`x-layout-text-frame`의 `editableText` 판정).
    * dataset은 변경하지 않고 style만 건드리며, 인쇄(printPostData)에는 영향이 없다.
    *
    * @param tabEl - 탭 문자 span
@@ -474,9 +474,9 @@ export class LayoutColumnElement extends HTMLElement {
     // 편집 모드가 아니면 가이드를 표시하지 않는다.
     // 이전 렌더에서 가이드가 켜져 있었다면 인라인 스타일이 잔존하므로(genCharStyleFlat의
     // visibility:hidden 경로만으로는 해제되지 않음) 원복해야 한다.
-    const paragraph = this.parentElement as { editableText?: boolean; localName?: string } | null;
+    const textFrame = this.parentElement as { editableText?: boolean; localName?: string } | null;
     const wasGuided = tabEl.dataset.tabGuide === 'true';
-    const isEditable = paragraph?.localName === 'x-layout-paragraph' && paragraph.editableText === true;
+    const isEditable = textFrame?.localName === 'x-layout-text-frame' && textFrame.editableText === true;
     if (!isEditable) {
       if (wasGuided) {
         tabEl.dataset.tabGuide = 'false';
@@ -564,7 +564,7 @@ export class LayoutColumnElement extends HTMLElement {
     tabEl.style.backgroundSize = '100% 0.3mm';
     tabEl.style.backgroundRepeat = 'no-repeat';
     // 라인의 상하 중간에 점선을 배치한다 — 배경 밴드 높이(0.3mm)의 절반만큼 보정한
-    // 중앙 정렬. %는 (박스 높이 - 이미지 높이) 기준으로 해석되므로 50%가 중앙.
+    // 중앙 정렬. %는 (프레임 높이 - 이미지 높이) 기준으로 해석되므로 50%가 중앙.
     tabEl.style.backgroundPosition = '0 calc(50% - 0.15mm)';
     tabEl.style.opacity = '0.45';
     tabEl.style.transform = `translateX(${-gapWidthMm}mm)`;
@@ -579,7 +579,7 @@ export class LayoutColumnElement extends HTMLElement {
    * 브라우저가 그대로 해석한다.
    *
    * `color`는 `ColorRegistry`에 등록된 CMYK 색상 이름(예: `'K100'`, `'red'`)이다.
-   * 문단 수준 color(`paragraph.element.ts _applyStyle`)와 동일하게
+   * 문단 수준 color(`text-frame.element.ts _applyStyle`)와 동일하게
    * `ColorRegistry.getCSSColor()`로 `#RRGGBB` hex로 변환하여 적용한다.
    * 변환하지 않으면 CSS가 인식하지 못하는 색상 이름은 무시되어 색상이 적용되지 않는다.
    *
@@ -773,7 +773,7 @@ export class LayoutColumnElement extends HTMLElement {
       }
 
       // 마지막 라인은 lineHeight가 아닌 maxFontSize만큼만 높이를 차지한다.
-      // BoxEngine.absHeight = lineHeight * height - (lineHeight - fontSize)
+      // FrameEngine.absHeight = lineHeight * height - (lineHeight - fontSize)
       const isLastLineInColumn = i === lines.length - 1;
       if (isLastLineInColumn && lineEl.style.height !== `${lineMaxFontSize}mm`) {
         lineEl.style.height = `${lineMaxFontSize}mm`;
@@ -803,7 +803,7 @@ export class LayoutColumnElement extends HTMLElement {
 
       if (line.parts.length === 0) {
         while (lineEl.firstChild) lineEl.firstChild.remove();
-        if (endOfBlock && curSourceOffset < this.model!.plainText.length && this.model!.plainText[(this.model!.isThreadFrame ? this.model!.contentFrom : 0) + curSourceOffset] === '\n') curSourceOffset++;
+        if (endOfBlock && curSourceOffset < this.model!.plainText.length && this.model!.plainText[(this.model!.isThreadtextFrame ? this.model!.contentFrom : 0) + curSourceOffset] === '\n') curSourceOffset++;
         continue;
       }
 
@@ -938,7 +938,7 @@ export class LayoutColumnElement extends HTMLElement {
         existingPartEls[p].remove();
       }
 
-      if (endOfBlock && curSourceOffset < this.model!.plainText.length && this.model!.plainText[(this.model!.isThreadFrame ? this.model!.contentFrom : 0) + curSourceOffset] === '\n') curSourceOffset++;
+      if (endOfBlock && curSourceOffset < this.model!.plainText.length && this.model!.plainText[(this.model!.isThreadtextFrame ? this.model!.contentFrom : 0) + curSourceOffset] === '\n') curSourceOffset++;
     }
 
     for (let i = lines.length; i < existingLineEls.length; i++) {
@@ -1001,7 +1001,7 @@ export class LayoutColumnElement extends HTMLElement {
       }
     }
 
-    if (line.endOfBlock && curSource < this.model!.plainText.length && this.model!.plainText[(this.model!.isThreadFrame ? this.model!.contentFrom : 0) + curSource] === '\n') {
+    if (line.endOfBlock && curSource < this.model!.plainText.length && this.model!.plainText[(this.model!.isThreadtextFrame ? this.model!.contentFrom : 0) + curSource] === '\n') {
       curSource++;
     }
 
@@ -1055,7 +1055,7 @@ export class LayoutColumnElement extends HTMLElement {
   get lastRestyledCount(): number { return this._lastRestyledCount; }
 
   get parentElement() {
-    return super.parentElement as LayoutParagraphElement;
+    return super.parentElement as LayoutTextFrameElement;
   }
 
   get left() {
@@ -1082,17 +1082,17 @@ export class LayoutColumnElement extends HTMLElement {
    * 이 컬럼의 shadow DOM 내에서 `display: none`이 아닌 line div의 수를 반환한다.
    *
    * `renderText()`가 오버플로우된 줄을 `display: none`으로 숨기므로,
-   * 이 게터는 실제로 화면에 보이는 줄 수만 센다. `TextLayoutEngine`이 paragraph
+   * 이 게터는 실제로 화면에 보이는 줄 수만 센다. `TextLayoutEngine`이 textFrame
    * 자체 `textStyle.fontSize`와 `paragraphStyle.lineGap`을 곱해 계산한
    * `lineHeight`(mm)를 기준으로 렌더링된 결과이므로, document 기본 스타일이
-   * 아닌 paragraph 자체 스타일 기반의 가시 라인 수이다.
+   * 아닌 textFrame 자체 스타일 기반의 가시 라인 수이다.
    *
    * 외부 코드는 shadow DOM 내부 구조(line div 등)를 직접 순회하지 않고
    * 이 게터를 통해 캡슐화된 가시 라인 수만 가져올 수 있다.
    *
    * @returns 보이는 라인 수. 컬럼이 연결되지 않았거나 line div가 없으면 0.
    * @example
-   * const column = paragraph.columnEl[0];
+   * const column = textFrame.columnEl[0];
    * if (column) {
    *   const visible = column.visibleLineCount;
    *   console.log(`첫 번째 단의 보이는 라인 수: ${visible}`);

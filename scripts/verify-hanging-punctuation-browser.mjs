@@ -107,7 +107,7 @@ const check = (name, ok, detail = '') => {
 
 const r = await page.evaluate(async () => {
   const out = {};
-  const p = window.bench.getParaBox().querySelector('x-layout-paragraph');
+  const p = window.bench.getParaFrame().querySelector('x-layout-text-frame');
 
   const engine = p.engine;
   // 이 검증기는 DOM 컬럼의 overflow computed style과 걸침 span rect/hit-test를

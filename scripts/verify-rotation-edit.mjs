@@ -1,10 +1,10 @@
 /**
- * 박스 회전 편집 v1 정합성 검증 (브라우저) — docs/BOX_ROTATION.md §5~7.
+ * 프레임 회전 편집 v1 정합성 검증 (브라우저) — docs/FRAME_ROTATION.md §5~7.
  *
- * 회전 박스의 화면 표시 + 편집 v1 가드의 전 계약:
+ * 회전 프레임의 화면 표시 + 편집 v1 가드의 전 계약:
  * 1. host rotate 표시 — rotation 속성 → style.transform, transform-origin center
  * 2. 클릭→캐럿 역변환 — 회전 문단의 화면 클릭이 역변환된 스켈레톤 좌표로 매핑
- * 3. 회전 AABB 클램프 — 회전 박스 드래그가 스켈레톤보다 넓은 AABB 범위 내 이동
+ * 3. 회전 AABB 클램프 — 회전 프레임 드래그가 스켈레톤보다 넓은 AABB 범위 내 이동
  * 4. 가드 — 리사이즈 핸들 비활성(rotated 속성), insert/placegun/reparent 거부
  * 5. 회전 해제 — rotation 0 → style.transform 원복, 비회전 경로 수렴
  *
@@ -77,40 +77,40 @@ await page.waitForFunction(() => window.rotEditReady === true, { timeout: 30_000
 console.log('\n[1] host rotate 표시');
 {
   const base = await page.evaluate(() => {
-    const box = document.getElementById('rotbox');
+    const frame = document.getElementById('rotframe');
     return {
-      transform: box.style.transform,
-      origin: getComputedStyle(box).transformOrigin,
-      rect: box.getBoundingClientRect().toJSON(),
+      transform: frame.style.transform,
+      origin: getComputedStyle(frame).transformOrigin,
+      rect: frame.getBoundingClientRect().toJSON(),
     };
   });
   check('1a. 회전 0 → style.transform 빈 문자열 (byte-identical DOM)', base.transform === '',
     `got "${base.transform}"`);
 
   // 회전 설정 → rotate() 적용 + origin center
-  await page.evaluate(() => { document.getElementById('rotbox').rotation = 30; });
+  await page.evaluate(() => { document.getElementById('rotframe').rotation = 30; });
   await page.waitForTimeout(120);
   const rotated = await page.evaluate(() => {
-    const box = document.getElementById('rotbox');
+    const frame = document.getElementById('rotframe');
     return {
-      transform: box.style.transform,
-      origin: getComputedStyle(box).transformOrigin,
-      attr: box.hasAttribute('rotated'),
-      rect: box.getBoundingClientRect().toJSON(),
-      engineRot: box.engine?.rotation,
-      domRot: box.rotation,
+      transform: frame.style.transform,
+      origin: getComputedStyle(frame).transformOrigin,
+      attr: frame.hasAttribute('rotated'),
+      rect: frame.getBoundingClientRect().toJSON(),
+      engineRot: frame.engine?.rotation,
+      domRot: frame.rotation,
     };
   });
   check('1b. rotation=30 → style.transform = rotate(30deg)', rotated.transform === 'rotate(30deg)',
     `got "${rotated.transform}"`);
-  // transform-origin: center는 해석 후 픽셀 = 미변환 박스 크기의 50%
+  // transform-origin: center는 해석 후 픽셀 = 미변환 프레임 크기의 50%
   const expectOriginX = 120 * (page.ppm ?? 3.78) / 2;
-  check('1c. transform-origin = 박스 중심 (px 해석)', 
+  check('1c. transform-origin = 프레임 중심 (px 해석)', 
     Math.abs(parseFloat(rotated.origin) - expectOriginX) < 2, rotated.origin);
   check('1d. rotated 속성 설정 (핸들 가드 셀렉터)', rotated.attr === true);
   check('1e. 엔진 rotation 동기화', rotated.engineRot === 30 && rotated.domRot === 30,
     `engine=${rotated.engineRot} dom=${rotated.domRot}`);
-  // 30° 회전된 120×100 박스의 AABB 부풀림 (mm): w' = 120c+100s, h' = 120s+100c
+  // 30° 회전된 120×100 프레임의 AABB 부풀림 (mm): w' = 120c+100s, h' = 120s+100c
   // 화면 rect는 ppm(px/mm) 환산 값.
   const ppm = await page.evaluate(() => document.getElementById('page').ppm);
   const rad = 30 * Math.PI / 180;
@@ -146,7 +146,7 @@ console.log('\n[2] 회전 문단 클릭 → 커서 매핑');
     // (페이지는 회전하지 않으므로 pageRect가 유효 앵커 — §6.1)
     const pageRect = pageEl.getBoundingClientRect();
     // 엔진 absTransformS로 변환
-    const t = engine.absTransform; // ParagraphEngine.absTransform = S-abs 프레임 (§2.2 승격 주입)
+    const t = engine.absTransform; // TextFrameEngine.absTransform = S-abs 프레임 (§2.2 승격 주입)
     const pX = t ? (t.a * rect.left + t.c * rect.top + t.e) : rect.left;
     const pY = t ? (t.b * rect.left + t.d * rect.top + t.f) : rect.top;
     void ppm;
@@ -166,9 +166,9 @@ console.log('\n[2] 회전 문단 클릭 → 커서 매핑');
     const afterClick = await page.evaluate(() => {
       const doc = document.getElementById('page');
       return {
-        focusedId: doc.editManager.focusedParagraph?.id,
+        focusedId: doc.editManager.focusedTextFrame?.id,
         offset: doc.editManager.cursorOffset,
-        len: doc.editManager.focusedParagraph?.model?.plainText?.length ?? 0,
+        len: doc.editManager.focusedTextFrame?.model?.plainText?.length ?? 0,
       };
     });
     check('2a. 회전 문단 클릭 → 포커스', afterClick.focusedId === 'para-1',
@@ -190,7 +190,7 @@ console.log('\n[2] 회전 문단 클릭 → 커서 매핑');
   const plainState = await page.evaluate(() => {
     const doc = document.getElementById('page');
     return {
-      focusedId: doc.editManager.focusedParagraph?.id,
+      focusedId: doc.editManager.focusedTextFrame?.id,
       offset: doc.editManager.cursorOffset,
     };
   });
@@ -204,25 +204,25 @@ console.log('\n[3] 리사이즈 핸들 가드 (§6.2)');
   const guard = await page.evaluate(() => {
     const doc = document.getElementById('page');
     const manager = doc.editManager;
-    const rotBox = document.getElementById('rotbox');
-    const plainBox = document.getElementById('plainbox');
+    const rotFrame = document.getElementById('rotframe');
+    const plainFrame = document.getElementById('plainframe');
     // 레이아웃 편집 모드 진입 후 선택 (핸들은 editable-layout + selected에서만 표시)
     manager.layoutEditMode = true;
     manager.clearLayoutSelection(false);
-    rotBox.rotation = 30;
-    manager.selectLayout(rotBox);
-    const rotHandles = Array.from(rotBox.shadowRoot.querySelectorAll('.resize-handle'));
+    rotFrame.rotation = 30;
+    manager.selectLayout(rotFrame);
+    const rotHandles = Array.from(rotFrame.shadowRoot.querySelectorAll('.resize-handle'));
     const rotVisible = rotHandles.filter(h => getComputedStyle(h).display !== 'none');
     manager.clearLayoutSelection(false);
-    manager.selectLayout(plainBox);
-    const plainHandles = Array.from(plainBox.shadowRoot.querySelectorAll('.resize-handle'));
+    manager.selectLayout(plainFrame);
+    const plainHandles = Array.from(plainFrame.shadowRoot.querySelectorAll('.resize-handle'));
     const plainVisible = plainHandles.filter(h => getComputedStyle(h).display !== 'none');
     manager.clearLayoutSelection(false);
     return { rotVisible: rotVisible.length, plainVisible: plainVisible.length, rotHandleCount: rotHandles.length };
   });
-  check('3a. 회전 박스 핸들 전부 비활성 (display:none)', guard.rotVisible === 0,
+  check('3a. 회전 프레임 핸들 전부 비활성 (display:none)', guard.rotVisible === 0,
     `visible=${guard.rotVisible}/${guard.rotHandleCount}`);
-  check('3b. 비회전 박스 핸들 정상 (선택 시)', guard.plainVisible === 8,
+  check('3b. 비회전 프레임 핸들 정상 (선택 시)', guard.plainVisible === 8,
     `visible=${guard.plainVisible}`);
 }
 
@@ -232,23 +232,23 @@ console.log('\n[4] insert/placegun v1 가드 (§6.2)');
   const insertGuard = await page.evaluate(() => {
     const doc = document.getElementById('page');
     const manager = doc.editManager;
-    // 회전 박스를 선택 상태로 만든 뒤 insert mode 진입 시도 → 거부
-    const box = document.getElementById('rotbox');
-    manager.selectLayout(box);
+    // 회전 프레임를 선택 상태로 만든 뒤 insert mode 진입 시도 → 거부
+    const frame = document.getElementById('rotframe');
+    manager.selectLayout(frame);
     const before = manager.insertMode;
-    manager.insertMode = { position: 'absolute', contentType: 'box' };
+    manager.insertMode = { position: 'absolute', contentType: 'frame' };
     const after = manager.insertMode;
     manager.clearLayoutSelection(false);
     // 비회전 선택이면 진입 성공
-    const plainBox = document.getElementById('plainbox');
-    manager.selectLayout(plainBox);
-    manager.insertMode = { position: 'absolute', contentType: 'box' };
+    const plainFrame = document.getElementById('plainframe');
+    manager.selectLayout(plainFrame);
+    manager.insertMode = { position: 'absolute', contentType: 'frame' };
     const okMode = manager.insertMode;
     manager.insertMode = null;
     return { rejected: before === null && after === null, plainAccepted: okMode !== null };
   });
-  check('4a. 회전 박스 선택 시 insert mode 진입 거부', insertGuard.rejected === true);
-  check('4b. 비회전 박스 선택 시 insert mode 진입 성공', insertGuard.plainAccepted === true);
+  check('4a. 회전 프레임 선택 시 insert mode 진입 거부', insertGuard.rejected === true);
+  check('4b. 비회전 프레임 선택 시 insert mode 진입 성공', insertGuard.plainAccepted === true);
 }
 
 // ═══ 5. 회전 해제 — 원복 수렴 ═══
@@ -258,18 +258,18 @@ console.log('\n[5] 회전 해제');
     const doc = document.getElementById('page');
     doc.editManager.insertMode = null;
     doc.editManager.clearLayoutSelection(false);
-    document.getElementById('rotbox').rotation = 0;
+    document.getElementById('rotframe').rotation = 0;
   });
   await page.waitForTimeout(120);
   const cleared = await page.evaluate(() => {
-    const box = document.getElementById('rotbox');
+    const frame = document.getElementById('rotframe');
     return {
-      transform: box.style.transform,
-      attr: box.hasAttribute('rotated'),
-      engineRot: box.engine?.rotation,
-      engineDataHasRotation: box.engine ? ('rotation' in box.engine.data) : null,
-      dataRot: box.data.rotation,
-      extractOmitted: !('rotation' in box.data),
+      transform: frame.style.transform,
+      attr: frame.hasAttribute('rotated'),
+      engineRot: frame.engine?.rotation,
+      engineDataHasRotation: frame.engine ? ('rotation' in frame.engine.data) : null,
+      dataRot: frame.data.rotation,
+      extractOmitted: !('rotation' in frame.data),
     };
   });
   check('5a. rotation=0 → style.transform 원복', cleared.transform === '', `got "${cleared.transform}"`);
@@ -282,19 +282,19 @@ console.log('\n[5] 회전 해제');
 // ═══ 6. 재회전 후 표시 복원 ═══
 console.log('\n[6] 회전 재설정 복원');
 {
-  await page.evaluate(() => { document.getElementById('rotbox').rotation = -45; });
+  await page.evaluate(() => { document.getElementById('rotframe').rotation = -45; });
   await page.waitForTimeout(120);
   const restored = await page.evaluate(() => {
-    const box = document.getElementById('rotbox');
+    const frame = document.getElementById('rotframe');
     return {
-      transform: box.style.transform,
-      engineRot: box.engine?.rotation,
+      transform: frame.style.transform,
+      engineRot: frame.engine?.rotation,
     };
   });
   check('6a. rotation=-45 재설정 → transform 복원', restored.transform === 'rotate(-45deg)',
     `got "${restored.transform}"`);
   check('6b. 엔진 rotation 유지', restored.engineRot === -45, `got ${restored.engineRot}`);
-  await page.evaluate(() => { document.getElementById('rotbox').rotation = 0; });
+  await page.evaluate(() => { document.getElementById('rotframe').rotation = 0; });
 }
 
 check('6z. 페이지 에러 없음', pageErrors.length === 0, pageErrors.join('; ').slice(0, 200));

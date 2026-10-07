@@ -2,7 +2,7 @@
 
 
 
-> 작성 기준: `src/edit/text-edit-controller.ts`, `src/edit/text-edit-coordinate-mapper.ts`, `src/edit/edit-manager.ts`, `src/types/edit/`, `src/components/edit/cursor.element.ts`, `src/components/edit/selection.element.ts`, `src/components/layout/paragraph.element.ts`
+> 작성 기준: `src/edit/text-edit-controller.ts`, `src/edit/text-edit-coordinate-mapper.ts`, `src/edit/edit-manager.ts`, `src/types/edit/`, `src/components/edit/cursor.element.ts`, `src/components/edit/selection.element.ts`, `src/components/layout/text-frame.element.ts`
 >
 > 본 문서는 `layout-element` 라이브러리의 텍스트 편집 모드 기능, 공개 API, 키보드/마우스 입력 처리, IME 조합, 렌더링 생명 주기, 글로벌 편집 관리(`EditManager`), 그리고 호스트 프로그램 연동 방법을 상세히 기술한다.
 
@@ -14,7 +14,7 @@
 
 ### 1.1 텍스트 편집 모드 아키텍처
 
-`TextEditController`는 `LayoutParagraphElement.editableText = true`로 활성화된다. 단락 수준의 직접 활성화 외에, `EditManager`의 `textEditMode`와 3단계 필터(`editableTextRoles`, `editableTextBoxIds`, `editableParagraphIds`)를 통해 문서 전체에서 어떤 단락을 편집 가능하게 할지 중앙에서 관리할 수 있다. 실제 입력 처리(IME, 커서, 선택, 키보드)는 단락에 1:1로 소속된 `TextEditController`가 담당한다.
+`TextEditController`는 `LayoutTextFrameElement.editableText = true`로 활성화된다. 단락 수준의 직접 활성화 외에, `EditManager`의 `textEditMode`와 3단계 필터(`editableTextRoles`, `editableTextFrameIds`, `editableTextFrameIds`)를 통해 문서 전체에서 어떤 단락을 편집 가능하게 할지 중앙에서 관리할 수 있다. 실제 입력 처리(IME, 커서, 선택, 키보드)는 단락에 1:1로 소속된 `TextEditController`가 담당한다.
 
 컨트롤러는 단락 요소의 `shadow root` 안에 다음 세 요소를 배치한다.
 
@@ -26,7 +26,7 @@
 
 ```mermaid
 flowchart TD
-    subgraph Paragraph["<x-layout-paragraph> shadow root"]
+    subgraph TextFrame["<x-layout-text-frame> shadow root"]
         TA["<textarea> (숨겨진 입력기)"]
         CUR["<x-layout-cursor>"]
         SEL["<x-layout-selection>"]
@@ -42,8 +42,8 @@ flowchart TD
 
     UserInput -->|이벤트| TA
     TA -->|input/composition| EC["TextEditController"]
-    EC -->|model.textContent 갱신| TLE["ParagraphEngine"]
-    TLE -->|columnContents| RENDER["paragraph.render()"]
+    EC -->|model.textContent 갱신| TLE["TextFrameEngine"]
+    TLE -->|columnContents| RENDER["textFrame.render()"]
     RENDER --> COL
     RENDER -->|postRender()| EC
     EC -->|rebuild()| ECM["TextEditCoordinateMapper"]
@@ -59,7 +59,7 @@ flowchart TD
 - 소스 오프셋: `model.textContent` 문자열 내 0-based 인덱스. `\n`과 제거되지 않은 공백을 모두 포함한다.
 - 렌더링 오프셋: 실제 DOM span의 `data-offset` 값. `\n`과 줄 앞뒤로 제거된 공백은 매핑에서 제외된다.
 
-매퍼는 `rebuild()` 호출 시 `ParagraphEngine.columnContents`를 순회하며 두 Map(`_renderedToSource`, `_sourceToRendered`)을 재구축한다. 이 매핑은 커서/선택 위치 계산, 마우스 클릭 처리, 클립보드 복사 등 거의 모든 편집 동작의 기반이 된다.
+매퍼는 `rebuild()` 호출 시 `TextFrameEngine.columnContents`를 순회하며 두 Map(`_renderedToSource`, `_sourceToRendered`)을 재구축한다. 이 매핑은 커서/선택 위치 계산, 마우스 클릭 처리, 클립보드 복사 등 거의 모든 편집 동작의 기반이 된다.
 
 ### 1.3 렌더링 엔진과 텍스트 편집 컨트롤러의 관계
 
@@ -69,8 +69,8 @@ flowchart TD
 flowchart LR
     A[사용자 입력] --> B["textarea 이벤트"]
     B --> C[TextEditController 핸들러]
-    C -->|textContent 변경| D["ParagraphEngine.model"]
-    D --> E[paragraph.render]
+    C -->|textContent 변경| D["TextFrameEngine.model"]
+    D --> E[textFrame.render]
     E -->|needsFullRecreate| F[DOM 컬럼/span 갱신]
     E --> G["editController.postRender()"]
     G --> H[mapper.rebuild]
@@ -89,8 +89,8 @@ sequenceDiagram
     participant TA as textarea
     participant EC as TextEditController
     participant ECM as TextEditCoordinateMapper
-    participant TLE as ParagraphEngine
-    paragraph P as LayoutParagraphElement
+    participant TLE as TextFrameEngine
+    textFrame P as LayoutTextFrameElement
     participant DOM as x-layout-column/spans
 
     User->>TA: 키/마우스/IME 입력
@@ -126,24 +126,24 @@ sequenceDiagram
 
 - **서식 있는 텍스트 편집 지원**한다. 굵게, 기울임, 글자 크기/색상/폰트 변경은 `EditManager.applyInlineStyle()` / `toggleInlineStyle()`로 편집하며, 내부적으로 `RunMap`(`src/edit/run-map.ts`)이 평문 오프셋 ↔ 인라인 런 매핑을 관리한다. IME 조합(한글 입력)도 인라인 런 단락에서 동작한다.
 - **단일 단락 편집**만 가능하다. 단락을 넘어가는 선택이나 여러 단락 동시 편집은 지원하지 않는다.
-- **회전 박스 내 문단 편집 v1 (BOX_ROTATION.md §6)**: 회전된 소유 박스의 문단은 클릭→캐럿/드래그가 지원된다 — 클라이언트 좌표를 페이지 rect 기준 P mm로 환산한 뒤 문단 주입 변환(`absTransform`, S-abs 프레임)의 역으로 스켈레톤 좌표로 강등해 엔진 히트테스트에 전달한다(`_getOffsetFromPointEngine`). 단, 회전 문단에서는 (a) 스레드 교차 프레임 selection이 focus 소유 프레임 범위로 강등되고(`setThreadSelection` 가드), (b) canvas 편집 모드의 조합 밑줄 overlay가 그려지지 않는다(`_renderCompositionOverlay` 가드) — 스켈레톤 rect 기반 시각 요소가 회전 화면 좌표계와 어긋나는 것을 방지한다. 조합 본문 자체는 drawList에 정상 반영된다.
+- **회전 프레임 내 문단 편집 v1 (FRAME_ROTATION.md §6)**: 회전된 소유 프레임의 문단은 클릭→캐럿/드래그가 지원된다 — 클라이언트 좌표를 페이지 rect 기준 P mm로 환산한 뒤 문단 주입 변환(`absTransform`, S-abs 프레임)의 역으로 스켈레톤 좌표로 강등해 엔진 히트테스트에 전달한다(`_getOffsetFromPointEngine`). 단, 회전 문단에서는 (a) 스레드 교차 프레임 selection이 focus 소유 프레임 범위로 강등되고(`setThreadSelection` 가드), (b) canvas 편집 모드의 조합 밑줄 overlay가 그려지지 않는다(`_renderCompositionOverlay` 가드) — 스켈레톤 rect 기반 시각 요소가 회전 화면 좌표계와 어긋나는 것을 방지한다. 조합 본문 자체는 drawList에 정상 반영된다.
 
 ---
 
 ## 2. 텍스트 편집 모드 활성화
 
-### 2.1 `LayoutParagraphElement.editableText`
+### 2.1 `LayoutTextFrameElement.editableText`
 
-`x-layout-paragraph` 요소의 `editableText` 속성으로 텍스트 편집 모드를 켜고 끈다.
+`x-layout-text-frame` 요소의 `editableText` 속성으로 텍스트 편집 모드를 켜고 끈다.
 
 ```ts
-const paragraph = document.querySelector('x-layout-paragraph') as LayoutParagraphElement;
+const textFrame = document.querySelector('x-layout-text-frame') as LayoutTextFrameElement;
 
 // 활성화
-paragraph.editableText = true;
+textFrame.editableText = true;
 
 // 비활성화
-paragraph.editableText = false;
+textFrame.editableText = false;
 ```
 
 동작:
@@ -151,59 +151,59 @@ paragraph.editableText = false;
 - `editableText = true`를 처음 설정하면 `TextEditController` 인스턴스가 생성된다.
 - `editableText = false`를 설정하면 `TextEditController.destroy()`가 호출되며, 이벤트 리스너와 DOM 요소가 모두 제거된다.
 - 같은 단락에서 다시 `editableText = true`를 설정하면 새 `TextEditController`가 생성된다.
-- **lock 제한**: 조상 box 중 하나라도 `lock`이 `true`이면, `EditManager.isParagraphEditable()`은 이 단락에 대해 `false`를 반환하므로 `EditManager`를 통해 `editableText = true`로 강제할 수 없다. 단, 호스트 프로그램이 paragraph 요소에 직접 `editableText = true`를 설정하면 `TextEditController`는 생성되지만, `EditManager`의 전역 필터와 독립적으로 동작하며 이벤트/상태가 달라질 수 있으므로 권장하지 않는다.
+- **lock 제한**: 조상 frame 중 하나라도 `lock`이 `true`이면, `EditManager.isTextFrameEditable()`은 이 단락에 대해 `false`를 반환하므로 `EditManager`를 통해 `editableText = true`로 강제할 수 없다. 단, 호스트 프로그램이 textFrame 요소에 직접 `editableText = true`를 설정하면 `TextEditController`는 생성되지만, `EditManager`의 전역 필터와 독립적으로 동작하며 이벤트/상태가 달라질 수 있으므로 권장하지 않는다.
 
 ### 2.2 더블클릭으로 텍스트 편집 모드 전환
 
-현재 모드(읽기 모드, 레이아웃 편집 모드 등)에 상관없이 paragraph를 더블클릭하면 텍스트 편집 모드로 전환되고 해당 paragraph에 포커스가 부여된다. `LayoutSelectionController`가 문서 요소 capture phase에 `dblclick` 리스너를 등록하여 처리한다.
+현재 모드(읽기 모드, 레이아웃 편집 모드 등)에 상관없이 textFrame를 더블클릭하면 텍스트 편집 모드로 전환되고 해당 textFrame에 포커스가 부여된다. `LayoutSelectionController`가 문서 요소 capture phase에 `dblclick` 리스너를 등록하여 처리한다.
 
 **동작 순서:**
 
 1. `LayoutSelectionController._onDblClick`가 `composedPath()`에서 `LayoutImageElement`를 먼저 찾는다. 이미지가 있으면 이미지 편집 모드로 전환한다 (`EDITING_IMAGE.md` 참조).
-2. `composedPath()`에서 `LayoutParagraphElement`를 찾는다. 부모 box가 `isBoxSelectable()`을 통과해야 한다 (lock된 box 내부의 paragraph는 무시된다).
-3. `EditManager.textEditMode = true`로 설정하여 다른 모드(레이아웃 편집 포함)를 모두 끄고 문서 전체의 paragraph 편집 가능 여부를 갱신한다. 이때 `modeChange` 이벤트가 발생한다.
-4. `EditManager.focusParagraph(paragraph)`로 해당 paragraph에 포커스를 부여한다. 이 호출은 `editableText = true` 설정과 `TextEditController` 생성을 내부적으로 수행한다.
+2. `composedPath()`에서 `LayoutTextFrameElement`를 찾는다. 부모 frame가 `isFrameSelectable()`을 통과해야 한다 (lock된 frame 내부의 textFrame는 무시된다).
+3. `EditManager.textEditMode = true`로 설정하여 다른 모드(레이아웃 편집 포함)를 모두 끄고 문서 전체의 textFrame 편집 가능 여부를 갱신한다. 이때 `modeChange` 이벤트가 발생한다.
+4. `EditManager.focusTextFrame(textFrame)`로 해당 textFrame에 포커스를 부여한다. 이 호출은 `editableText = true` 설정과 `TextEditController` 생성을 내부적으로 수행한다.
 5. `TextEditController.getOffsetFromPoint(event.clientX, event.clientY)`로 더블클릭한 위치의 소스 오프셋을 구한다.
 6. `controller.setCursor({ textOffset: offset })`로 커서를 더블클릭한 위치로 이동한다.
 
 **제약:**
 
 - **삽입 모드**: 삽입 모드(`insertMode !== null`)에서는 더블클릭이 무시된다.
-- **lock**: 조상 box 중 하나라도 `lock`이 `true`이면 더블클릭이 무시된다.
+- **lock**: 조상 frame 중 하나라도 `lock`이 `true`이면 더블클릭이 무시된다.
 
-> **더블클릭 진입 계약**: 레이아웃 편집 모드에서도 paragraph 더블클릭으로 텍스트 편집 모드 진입이 가능하다 — mousedown `preventDefault()`와 무관하게 Chromium은 click/dblclick을 정상 생성한다 (CDP 신뢰 이벤트 검증). 텍스트 편집 진입 시 `textEditMode = true`가 `layoutEditMode = false`를 자동 수행하므로 모드 상호 배타는 유지된다. `lock`이 `true`인 조상 box 아래의 더블클릭은 무시된다.
+> **더블클릭 진입 계약**: 레이아웃 편집 모드에서도 textFrame 더블클릭으로 텍스트 편집 모드 진입이 가능하다 — mousedown `preventDefault()`와 무관하게 Chromium은 click/dblclick을 정상 생성한다 (CDP 신뢰 이벤트 검증). 텍스트 편집 진입 시 `textEditMode = true`가 `layoutEditMode = false`를 자동 수행하므로 모드 상호 배타는 유지된다. `lock`이 `true`인 조상 frame 아래의 더블클릭은 무시된다.
 >
 > **소유 규율 (컨트롤러 존재 기준)**: 컨트롤러가 존재하는 문단의 클릭/dblclick은
 > `TextEditController`가 소유한다(자체 핸들러가 focus를 수유) — LSC 진입 경로는
-> `paragraph.editController` 존재 가드로 컨트롤러 부재 문단만 수행한다. 진입 경로에서
-> `focusParagraph` 재호출은 컨트롤러 destroy/재생성으로 편집 세션(IME 조합·pending
+> `textFrame.editController` 존재 가드로 컨트롤러 부재 문단만 수행한다. 진입 경로에서
+> `focusTextFrame` 재호출은 컨트롤러 destroy/재생성으로 편집 세션(IME 조합·pending
 > 스타일·커서)을 파괴한다 — 금지 (RULES §2.10, `verify-interaction-parity.mjs` S7이
 > 회귀 방어). 히트 레이어는 문단 rect 내부 이벤트만 흡수하므로 LSC document
 > capture(미포커스 진입·이미지 dblclick·우클릭)는 무수정으로 동작한다 — 레이어 이벤트도
-> composedPath에 paragraph 호스트가 포함되기 때문이다 (§5.0).
+> composedPath에 textFrame 호스트가 포함되기 때문이다 (§5.0).
 
 ### 2.2.1 텍스트 편집 모드에서 단일 클릭으로 포커스 이동
 
-텍스트 편집 모드(`textEditMode === true`)에서는 **미포커스 paragraph를 단일 클릭만으로** 즉시 포커스가 이동하고 클릭 위치에 커서가 설정된다 — 더블클릭 진입이 불필요하다. `LayoutSelectionController._onClick`이 처리한다.
+텍스트 편집 모드(`textEditMode === true`)에서는 **미포커스 textFrame를 단일 클릭만으로** 즉시 포커스가 이동하고 클릭 위치에 커서가 설정된다 — 더블클릭 진입이 불필요하다. `LayoutSelectionController._onClick`이 처리한다.
 
 **동작 순서:**
 
-1. `LayoutSelectionController._onClick`이 선택 가능한 box를 찾고, 텍스트 편집 모드이면 `composedPath()`에서 `LayoutParagraphElement`를 찾는다 (`_findParagraphFromEvent`).
-2. `EditManager.isParagraphEditable(paragraph)`가 참이면:
-   - `manager.focusParagraph(paragraph)`로 즉시 포커스를 이동한다 (컨트롤러 생성 + `_requestFocus` 관문 — 스레드 프레임 신선화 포함).
+1. `LayoutSelectionController._onClick`이 선택 가능한 frame를 찾고, 텍스트 편집 모드이면 `composedPath()`에서 `LayoutTextFrameElement`를 찾는다 (`_findTextFrameFromEvent`).
+2. `EditManager.isTextFrameEditable(textFrame)`가 참이면:
+   - `manager.focusTextFrame(textFrame)`로 즉시 포커스를 이동한다 (컨트롤러 생성 + `_requestFocus` 관문 — 스레드 프레임 신선화 포함).
    - `controller.getOffsetFromPoint(event.clientX, event.clientY)`로 클릭 위치의 소스 오프셋을 구해 `controller.setCursor({ textOffset: offset })`로 커서를 설정한다.
-3. 편집 불가 paragraph(lock 등)이거나 paragraph가 없는 box 클릭이면 기존 box 선택 경로로 진행한다.
+3. 편집 불가 textFrame(lock 등)이거나 textFrame가 없는 frame 클릭이면 기존 frame 선택 경로로 진행한다.
 
 **제약:**
 
-- **이미 포커스된 paragraph의 클릭**: `box.hasAttribute('text-focused')` 가드로 기존 `TextEditController._onClick/_onMouseDown` 경로가 소유한다 (커서 이동·드래그 선택·더블클릭 워드 선택).
-- **레이아웃 편집 모드**: `manager.layoutEditMode && manager.isBoxEditable(box)` 가드가 먼저 적용되어 레이아웃 편집 드래그가 우선이다.
+- **이미 포커스된 textFrame의 클릭**: `frame.hasAttribute('text-focused')` 가드로 기존 `TextEditController._onClick/_onMouseDown` 경로가 소유한다 (커서 이동·드래그 선택·더블클릭 워드 선택).
+- **레이아웃 편집 모드**: `manager.layoutEditMode && manager.isFrameEditable(frame)` 가드가 먼저 적용되어 레이아웃 편집 드래그가 우선이다.
 - **검증**: `scripts/verify-text-click-focus.mjs`.
 
 ```ts
-// 사용자가 paragraph를 더블클릭하면:
+// 사용자가 textFrame를 더블클릭하면:
 // 1. 텍스트 편집 모드로 자동 전환
-// 2. 해당 paragraph에 포커스
+// 2. 해당 textFrame에 포커스
 // 3. 커서가 더블클릭한 위치로 이동
 // 4. modeChange 이벤트 발생
 
@@ -218,7 +218,7 @@ manager.addEventListener('modeChange', (event) => {
 활성화된 `TextEditController`에 접근할 때 사용한다.
 
 ```ts
-const controller = paragraph.editController;
+const controller = textFrame.editController;
 if (controller) {
   controller.focus();
 }
@@ -236,9 +236,9 @@ if (controller) {
 
 ### 2.5 생성자 초기화 과정 상세
 
-`new TextEditController(paragraph)`는 다음 순서로 실행된다.
+`new TextEditController(textFrame)`는 다음 순서로 실행된다.
 
-1. `TextEditCoordinateMapper` 생성. `paragraph.model`이 있으면 `rebuild()`가 즉시 실행되어 초기 매핑을 구축한다.
+1. `TextEditCoordinateMapper` 생성. `textFrame.model`이 있으면 `rebuild()`가 즉시 실행되어 초기 매핑을 구축한다.
 2. `_createTextarea()`로 숨겨진 `<textarea>` 생성:
    - `position: absolute`
    - `opacity: 0`
@@ -250,9 +250,9 @@ if (controller) {
    - `tabindex="-1"`, `role="textbox"`, `aria-label="텍스트 편집 영역"`
 3. `<x-layout-cursor>` 요소 생성.
 4. `<x-layout-selection>` 요소 생성.
-5. 세 요소를 `paragraph.shadowRoot`에 `appendChild`로 추가.
+5. 세 요소를 `textFrame.shadowRoot`에 `appendChild`로 추가.
 6. 이벤트 리스너 등록:
-   - paragraph: `click`, `mousedown`, `dblclick`
+   - textFrame: `click`, `mousedown`, `dblclick`
    - document: `mouseup`
    - textarea: `focus`, `blur`, `input`, `compositionstart`, `compositionupdate`, `compositionend`, `compositioncancel`, `keydown`, `paste`
    - document: `visibilitychange`
@@ -298,13 +298,13 @@ flowchart LR
 
 ## 3. 공개 API 참조
 
-### 3.1 `LayoutParagraphElement`
+### 3.1 `LayoutTextFrameElement`
 
 | API | 타입 | 설명 |
 |-----|------|------|
 | `editableText` | `boolean` get/set | 텍스트 편집 모드를 활성화하거나 비활성화한다. `true` 설정 시 `TextEditController`가 생성되고, `false` 설정 시 제거된다. |
 | `editController` | `TextEditController \| null` get | 현재 연결된 `TextEditController` 인스턴스를 반환한다. 텍스트 편집 모드가 꺼져 있으면 `null`이다. |
-| `model` | `ParagraphEngine \| null` get | 단락에 연결된 `ParagraphEngine` 모델을 반환한다. |
+| `model` | `TextFrameEngine \| null` get | 단락에 연결된 `TextFrameEngine` 모델을 반환한다. |
 | `render()` | `void` | 단락을 다시 렌더링한다. 편집 중이면 `editController.postRender()`를 자동으로 호출한다. 렌더링 완료 후 항상 `render-complete` 커스텀 이벤트를 디스패치하여 배치/오버플로우 통계를 전달한다. 오버플로우 발생 시에는 `render-error` 커스텀 이벤트도 디스패치한다. 오버플로우 시 하단 8px 빨간 inset shadow로 시각적 표시를 적용한다. |
 
 ### 3.2 `TextEditController`
@@ -313,7 +313,7 @@ flowchart LR
 |-----|------|------|
 | `cursorOffset` | `number` get | 현재 커서 위치를 소스 텍스트 오프셋(0-based, `\n` 포함)으로 반환한다. |
 | `selection` | `SelectionRange \| null` get | 현재 선택 영역을 반환한다. 선택이 없으면 `null`이다. |
-| `currentStyle` | `CurrentStyle` get | 현재 커서/선택 위치에서 유효한 `TextStyle`과 `ParagraphStyle`을 반환한다. **엔진이 단일 소스** — `ParagraphEngine.getEffectiveStyleAt(offset)`(커서) 또는 `getCommonStyleInRange(start, end)`(선택)으로 조회하고 `effectiveParagraphStyle`을 문단 스타일로 사용한다. selection이 있으면 영역 내 공통 필드만 반환하며(상이한 필드는 생략), selection이 없으면 커서 위치의 최종 스타일을 반환한다. |
+| `currentStyle` | `CurrentStyle` get | 현재 커서/선택 위치에서 유효한 `TextStyle`과 `ParagraphStyle`을 반환한다. **엔진이 단일 소스** — `TextFrameEngine.getEffectiveStyleAt(offset)`(커서) 또는 `getCommonStyleInRange(start, end)`(선택)으로 조회하고 `effectiveParagraphStyle`을 문단 스타일로 사용한다. selection이 있으면 영역 내 공통 필드만 반환하며(상이한 필드는 생략), selection이 없으면 커서 위치의 최종 스타일을 반환한다. |
 | `computeSelectionCommonStyle(start, end)` | `CurrentStyle` | `[start, end)` 범위 내 공통 스타일을 반환한다. 엔진의 `getCommonStyleInRange`에 위임한다. 외부에서도 직접 호출 가능하다. |
 | `applyInlineStyle(style)` | `void` | 현재 선택 영역에 인라인 스타일(`Partial<TextInlineStyle>`)을 적용한다. 선택 영역이 없으면 무시. `runMap`을 갱신하고 `plainToInline`으로 `model.textContent`를 재구성한 뒤 재렌더링한다. |
 | `toggleInlineStyle(field, value)` | `void` | 현재 선택 영역의 인라인 스타일 필드를 토글한다. 선택 영역 전체가 이미 해당 값이면 제거(기본 복귀), 아니면 적용한다. |
@@ -323,20 +323,20 @@ flowchart LR
 | `setCursor(position: CursorPosition)` | `void` | 프로그래밍 방식으로 커서 위치를 설정한다. |
 | `setSelection(range: SelectionRange)` | `void` | 프로그래밍 방식으로 선택 영역을 설정한다. |
 | `getOffsetFromPoint(x: number, y: number)` | `number \| null` | 뷰포트 좌표(x, y)에서 가장 가까운 텍스트 위치의 소스 오프셋을 반환한다. 더블클릭 등 외부 이벤트에서 클릭 위치를 커서 오프셋으로 변환할 때 사용한다. 매핑할 수 없으면 `null`을 반환한다. |
-| `postRender(fullRebuild?: boolean)` | `void` | 렌더링 이후 호출한다. 좌표 매퍼를 재구축하고 커서/선택 영역을 다시 배치한다. **호스트 프로그램은 편집 중인 단락에 영향을 주는 모든 렌더링 후에 이 메서드를 호출해야 한다.** `paragraph.render()`가 자동으로 호출한다. |
+| `postRender(fullRebuild?: boolean)` | `void` | 렌더링 이후 호출한다. 좌표 매퍼를 재구축하고 커서/선택 영역을 다시 배치한다. **호스트 프로그램은 편집 중인 단락에 영향을 주는 모든 렌더링 후에 이 메서드를 호출해야 한다.** `textFrame.render()`가 자동으로 호출한다. |
 | `destroy()` | `void` | 모든 이벤트 리스너와 DOM 요소를 정리하고 컨트롤러를 제거한다. |
 
 ### 3.3 API 동작 상세
 
 #### `postRender()`
 
-`paragraph.render()` 내부에서 DOM 갱신 직후 호출된다. 다음 순서로 동작한다.
+`textFrame.render()` 내부에서 DOM 갱신 직후 호출된다. 다음 순서로 동작한다.
 
 1. `this._mapper.rebuild()` — 오프셋 매핑을 새 DOM 기준으로 재구축.
 2. `this._optimisticSpan = null` — 낙관적 span 참조 제거. 실제 렌더링된 span으로 대체된다.
 3. 조합 중이 아닌 경우 `textarea.value`를 `model.textContent`로 동기화.
 4. `_syncTextareaSelection()` — textarea의 선택 영역을 `_cursorModel` 상태에 맞춘다.
-5. `_updateCursorPosition()` — 커서를 새 DOM 위치에 재배치. `getCursorPlacement(offset, preferLineEnd=true)`를 통해 커서 배치 정보(`sourceOffset`, `atEndOfChar`)를 얻는다. **배치 판정은 `ParagraphEngine.getCursorPlacement` 엔진 쿼리 단일 경로다** — 구 DOM 배치 맵(`_sourceToPlacement`/`_lineEndPlacements`, 매핑 구멍 채우기 패스 포함)은 엔진 쿼리 전환 완료 후 소거되었다(§3.5.1). `\n` 바로 다음 위치(새 라인 시작) 등 매핑이 없는 위치는 null을 반환해 line rect 폴백으로 처리된다. **phantom end placement**: trailing space 없이 끝나는 라인의 마지막 가시 문자 다음 offset(= 다음 라인 첫 글자 offset)은 엔진이 phantom end placement(이전 라인 마지막 가시 문자, `atEndOfChar: true`)로 반환하며, `preferLineEnd=true` 조회 시 우선 적용되어 커서가 라인 끝 문자의 오른쪽에 배치된다. bias가 `'start'`(다음 라인 시작 소속)이고 same-line 가드가 phantom placement의 이전 라인 참조를 검출하면 `preferLineEnd=false` 폴백으로 다음 라인 첫 글자의 왼쪽에 배치한다 (RULES §2.4 — bias가 소유권을 판정). `getCursorPlacement()`가 null을 반환하는 경우(빈 줄 시작, offset=0 등) line rect 또는 first column rect로 폴백한다. **height≈0 span(공백 문자) 처리**: `getCharRect(placement.sourceOffset)`의 `rect.height <= 1`이면 `useFallback=true`로 전환하여 `_resolveFallbackTop()`으로 커서 top을 결정한다. `_resolveFallbackTop`은 (1) 인접 가시 문자의 `rect.top`, (2) `getLineRect()`의 라인 div top, (3) span 자체 `rect.top`, (4) `getFirstColumnRect().top` 순서로 폴백한다. `rect.top - cursorHeight`를 사용하지 않는다 — 라인 끝 스페이스에서 위 라인으로 커서가 올라가는 버그를 방지.
+5. `_updateCursorPosition()` — 커서를 새 DOM 위치에 재배치. `getCursorPlacement(offset, preferLineEnd=true)`를 통해 커서 배치 정보(`sourceOffset`, `atEndOfChar`)를 얻는다. **배치 판정은 `TextFrameEngine.getCursorPlacement` 엔진 쿼리 단일 경로다** — 구 DOM 배치 맵(`_sourceToPlacement`/`_lineEndPlacements`, 매핑 구멍 채우기 패스 포함)은 엔진 쿼리 전환 완료 후 소거되었다(§3.5.1). `\n` 바로 다음 위치(새 라인 시작) 등 매핑이 없는 위치는 null을 반환해 line rect 폴백으로 처리된다. **phantom end placement**: trailing space 없이 끝나는 라인의 마지막 가시 문자 다음 offset(= 다음 라인 첫 글자 offset)은 엔진이 phantom end placement(이전 라인 마지막 가시 문자, `atEndOfChar: true`)로 반환하며, `preferLineEnd=true` 조회 시 우선 적용되어 커서가 라인 끝 문자의 오른쪽에 배치된다. bias가 `'start'`(다음 라인 시작 소속)이고 same-line 가드가 phantom placement의 이전 라인 참조를 검출하면 `preferLineEnd=false` 폴백으로 다음 라인 첫 글자의 왼쪽에 배치한다 (RULES §2.4 — bias가 소유권을 판정). `getCursorPlacement()`가 null을 반환하는 경우(빈 줄 시작, offset=0 등) line rect 또는 first column rect로 폴백한다. **height≈0 span(공백 문자) 처리**: `getCharRect(placement.sourceOffset)`의 `rect.height <= 1`이면 `useFallback=true`로 전환하여 `_resolveFallbackTop()`으로 커서 top을 결정한다. `_resolveFallbackTop`은 (1) 인접 가시 문자의 `rect.top`, (2) `getLineRect()`의 라인 div top, (3) span 자체 `rect.top`, (4) `getFirstColumnRect().top` 순서로 폴백한다. `rect.top - cursorHeight`를 사용하지 않는다 — 라인 끝 스페이스에서 위 라인으로 커서가 올라가는 버그를 방지.
 6. `_updateSelection()` — 선택 영역을 새 DOM 위치에 재배치.
 - 조합 중이면 `_applyCompositionUnderline()`로 조합 범위 span에 underline/breakline 장식(`_applyOptimisticDecorations` — 엔진 mm rect 규칙, 색상도 엔진과 동일 4단계 `firstNonEmpty` 체인) 적용. 조합이 종료된 직후면 `_clearCompositionUnderline()`로 임시 장식 div(`div[data-deco-key^="opt-"]`) 제거. CSS `text-decoration`은 사용하지 않는다 — 장식 div 기반이 엔진 mm rect 기하와 일치한다.
 8. `_wasFocused`가 true면 `textarea.focus({ preventScroll: true })`로 포커스 복원. `preventScroll: true`로 스크롤 컨테이너의 좌상단 점프를 방지한다.
@@ -386,7 +386,7 @@ controller.focus();
 
 #### `currentStyle`
 
-커서 위치에서 유효한 `TextStyle`과 `ParagraphStyle`을 반환한다. **엔진이 단일 소스** — 컨트롤러는 `ParagraphEngine`에 위임한다:
+커서 위치에서 유효한 `TextStyle`과 `ParagraphStyle`을 반환한다. **엔진이 단일 소스** — 컨트롤러는 `TextFrameEngine`에 위임한다:
 
 1. selection이 있으면 `engine.getCommonStyleInRange(start, end)`으로 영역 내 공통 필드만 조회.
 2. selection이 없으면 `engine.getEffectiveStyleAt(cursorOffset)`으로 커서 위치의 effective 스타일 조회.
@@ -404,7 +404,7 @@ const { textStyle, paragraphStyle } = controller.currentStyle;
 
 #### `focus()` / `blur()`
 
-- `focus()`: `this._textarea.focus({ preventScroll: true })`를 호출한다. `preventScroll: true` 옵션으로 브라우저의 기본 스크롤-인토-뷰 동작을 억제하여, 포커스 시 스크롤 컨테이너가 textarea 위치(paragraph shadow root의 1x1 투명 요소)로 강제 스크롤되어 좌상단으로 점프하는 부작용을 방지한다. 커서/선택의 시각적 위치는 `_updateCursorPosition()`과 `_updateSelection()`이 별도로 관리하므로 포커스 자체의 스크롤은 불필요하다. 포커스를 받으면 `_onFocus()` 콜백이 실행되고, 선택 영역이 없을 때만 커서를 보이게 한다.
+- `focus()`: `this._textarea.focus({ preventScroll: true })`를 호출한다. `preventScroll: true` 옵션으로 브라우저의 기본 스크롤-인토-뷰 동작을 억제하여, 포커스 시 스크롤 컨테이너가 textarea 위치(textFrame shadow root의 1x1 투명 요소)로 강제 스크롤되어 좌상단으로 점프하는 부작용을 방지한다. 커서/선택의 시각적 위치는 `_updateCursorPosition()`과 `_updateSelection()`이 별도로 관리하므로 포커스 자체의 스크롤은 불필요하다. 포커스를 받으면 `_onFocus()` 콜백이 실행되고, 선택 영역이 없을 때만 커서를 보이게 한다.
 - `blur()`: `this._textarea.blur()`를 호출한다. 포커스를 잃으면 `_onBlur()` 콜백이 실행되고, 진행 중인 IME 조합이 있으면 완료 처리한 뒤 커서를 숨긴다.
 
 ### 3.4 `TextEditCoordinateMapper`
@@ -413,9 +413,9 @@ const { textStyle, paragraphStyle } = controller.currentStyle;
 
 소스 오프셋은 `textContent` 기반 0-indexed 위치이며 `\n`과 공백을 포함한다. 렌더링에서 생략된 leading/trailing space와 `\n`은 span이 생성되지 않지만 `data-source-offset`이 연속된 가시 문자에 부여되므로 소스 오프셋 기반으로 span을 직접 찾을 수 있다.
 
-**plainText 규약 (중요)**: 첫 텍스트 편집 후 `ParagraphEngine.textContent`는 `plainToInline` 결과인 **배열**(`(string | TextInlineData)[]`)이 된다. 따라서 오프셋 기반 문자 판정(`\n` 스킵, 라인 끝 검사, 커서 매핑 등)은 반드시 `model.plainText`를 사용해야 하며, `textContent[i] === '\n'` 같은 문자열 인덱싱은 배열에서 항상 실패한다. `plainText`는 `textContent`가 배열이면 런 content를 이어붙인 평문을 캐시하여 반환한다(`ParagraphEngine.plainText` — `textContent`/`data` setter에서 캐시 무효화). 이 규약을 위반하면 `\n` 스킵이 전부 무시되어, 단(column)을 넘어갈수록 커서/선택 영역/타이핑 주입 오프셋이 실제 소스 오프셋보다 작아지는 누적 드리프트(블록당 −1)가 발생한다.
+**plainText 규약 (중요)**: 첫 텍스트 편집 후 `TextFrameEngine.textContent`는 `plainToInline` 결과인 **배열**(`(string | TextInlineData)[]`)이 된다. 따라서 오프셋 기반 문자 판정(`\n` 스킵, 라인 끝 검사, 커서 매핑 등)은 반드시 `model.plainText`를 사용해야 하며, `textContent[i] === '\n'` 같은 문자열 인덱싱은 배열에서 항상 실패한다. `plainText`는 `textContent`가 배열이면 런 content를 이어붙인 평문을 캐시하여 반환한다(`TextFrameEngine.plainText` — `textContent`/`data` setter에서 캐시 무효화). 이 규약을 위반하면 `\n` 스킵이 전부 무시되어, 단(column)을 넘어갈수록 커서/선택 영역/타이핑 주입 오프셋이 실제 소스 오프셋보다 작아지는 누적 드리프트(블록당 −1)가 발생한다.
 
-**좌표계 메모**: paragraph의 shadow root 자식 요소(cursor/selection)의 `top`/`left`는 paragraph local coordinate(transform: scale 적용 전 픽셀)를 기대하지만 `getBoundingClientRect()`는 transform 적용 후 viewport 픽셀을 반환한다. `getCharRect`/`getTextRange`/`getFirstColumnRect`가 반환하는 top/left/width/height는 모두 `EditManager.scale`로 나누어 local coordinate로 변환한다.
+**좌표계 메모**: textFrame의 shadow root 자식 요소(cursor/selection)의 `top`/`left`는 textFrame local coordinate(transform: scale 적용 전 픽셀)를 기대하지만 `getBoundingClientRect()`는 transform 적용 후 viewport 픽셀을 반환한다. `getCharRect`/`getTextRange`/`getFirstColumnRect`가 반환하는 top/left/width/height는 모두 `EditManager.scale`로 나누어 local coordinate로 변환한다.
 
 | API | 타입 | 설명 |
 |-----|------|------|
@@ -472,12 +472,12 @@ type CurrentStyle = {
 소거**). 전환 완료 후 런타임 토글 사용례가 전수 확인상 0건이었으므로(감사 후보 C),
 플래그와 DOM 레거시 배치 맵(`_sourceToPlacement`/`_lineEndPlacements`) 및 placement
 walk는 제거되었다 — `getCharRect()`/`getCursorPlacement()`는
-`ParagraphEngine` 엔진 쿼리 단일 경로다.
+`TextFrameEngine` 엔진 쿼리 단일 경로다.
 
 | API | 현재 경로 |
 |----|---------------------------|
-| `getCharRect()` | `ParagraphEngine.getCharRect()` 엔진 쿼리 기반. 엔진이 mm 단위로 직접 계산한 결과를 `ppm`으로 변환하여 반환. DOM 의존성 없음. |
-| `getCursorPlacement()` | `ParagraphEngine.getCursorPlacement()` 엔진 쿼리 기반 (phantom end 계약 — §6). DOM 배치 맵은 제거됨. |
+| `getCharRect()` | `TextFrameEngine.getCharRect()` 엔진 쿼리 기반. 엔진이 mm 단위로 직접 계산한 결과를 `ppm`으로 변환하여 반환. DOM 의존성 없음. |
+| `getCursorPlacement()` | `TextFrameEngine.getCursorPlacement()` 엔진 쿼리 기반 (phantom end 계약 — §6). DOM 배치 맵은 제거됨. |
 | `getOffsetFromPoint()`/`getNearestOffsetFromPoint()` | **엔진 히트테스트 단일 경로** — 인터랙션 레이어 상시 활성(2026-09-16 상시화 소거)으로 렌더 모드 무관히 엔진 `getOffsetFromPoint`를 소비한다. 구 DOM span 순회 경로는 소거됨. |
 | `getTextRange()` | 엔진 `getSelectionRects` 단일 경로 (DOM span 순회 제거). |
 | `getTextContent()` | `model.plainText` 슬라이스 단일 소스 (span은 배치 산출물일 뿐 텍스트 소스가 아님). |
@@ -511,7 +511,7 @@ walk는 제거되었다 — `getCharRect()`/`getCursorPlacement()`는
 
 ```ts
 // 사용 예시
-const controller = paragraph.editController!;
+const controller = textFrame.editController!;
 const { textStyle, paragraphStyle } = controller.currentStyle;
 
 console.log(textStyle.fontSize);     // 커서 위치의 글자 크기 (mm)
@@ -540,8 +540,8 @@ InheritStyle (부모에서 상속)
 
 ### 3.6.1 역할
 
-- **텍스트 편집 모드 활성화 관리**: `textEditMode`와 3단계 필터(`editableTextRoles`, `editableTextBoxIds`, `editableParagraphIds`), 그리고 `editableRootId`를 통해 문서 전체에서 어떤 단락을 편집 가능하게 할지 중앙에서 제어한다.
-- **편집 잠금 상속**: 조상 box 중 하나라도 `lock`이면 해당 box 내부의 모든 paragraph는 텍스트 편집 불가이다.
+- **텍스트 편집 모드 활성화 관리**: `textEditMode`와 3단계 필터(`editableTextRoles`, `editableTextFrameIds`, `editableTextFrameIds`), 그리고 `editableRootId`를 통해 문서 전체에서 어떤 단락을 편집 가능하게 할지 중앙에서 제어한다.
+- **편집 잠금 상속**: 조상 frame 중 하나라도 `lock`이면 해당 frame 내부의 모든 textFrame는 텍스트 편집 불가이다.
 - **포커스 관리**: 한 번에 하나의 단락만 포커스를 가진다. 포커스가 B 단락으로 이동하면 A 단락의 선택 영역이 자동으로 해제된다.
 - **이벤트 시스템**: `focusChange`, `textChange`, `styleChange`, `cursorMove`, `selectionStart`, `selectionEnd` 이벤트를 외부 편집 UI에 전달한다.
 - **상태 조회**: 현재 포커스된 단락, 커서 위치, 선택 영역, 스타일을 조회할 수 있다.
@@ -552,43 +552,43 @@ InheritStyle (부모에서 상속)
 | API | 타입 | 설명 |
 |-----|------|------|
 | `getInstance()` | — | 미제공 — per-document 인스턴스는 `LayoutPageElement.editManager`로 접근 |
-| `focusedParagraph` | `LayoutParagraphElement \| null` get | 현재 포커스된 단락 요소. 없으면 `null`. |
+| `focusedTextFrame` | `LayoutTextFrameElement \| null` get | 현재 포커스된 단락 요소. 없으면 `null`. |
 | `focusedController` | `TextEditController \| null` get | 현재 포커스된 편집 컨트롤러. 없으면 `null`. |
 | `cursorOffset` | `number \| null` get | 현재 커서 위치. 포커스된 단락이 없으면 `null`. |
 | `selection` | `SelectionRange \| null` get | 현재 선택 영역. 선택이 없거나 포커스된 단락이 없으면 `null`. DOM `Selection` API와 유사하게 현재 selection 객체를 직접 조회. |
 | `currentStyle` | `CurrentStyle \| null` get | 현재 커서 위치의 유효 스타일. 포커스된 단락이 없으면 `null`. |
 | `applyInlineStyle(style)` | `void` | 포커스된 단락의 현재 선택 영역에 인라인 스타일(`Partial<TextInlineStyle>`)을 적용한다. 선택 영역이 없거나 포커스된 단락이 없으면 무시. |
 | `toggleInlineStyle(field, value)` | `void` | 포커스된 단락의 현재 선택 영역에서 인라인 스타일 필드를 토글한다. 선택 영역 전체가 이미 해당 값이면 제거, 아니면 적용. |
-| `applyTextStyle(textPatch?, paragraphPatch?)` | `boolean` | 텍스트/문단 스타일 주입의 단일 진입점. 편집 상태에 따라 주입 대상을 판별한다: (1) 포커스 + selection → 선택 범위 인라인 주입, (2) 포커스 + 커서가 런 안 → 해당 런만 업데이트, (3) 포커스 + 커서가 런 밖 → paragraph 스타일 수정 + 명시 필드 전체 캐스케이드, (4) 포커스 없이 paragraph/paragraph-box(selected) → 대상 paragraph 스타일 + 전체 캐스케이드. 문단 전용 필드(textAlign, lineGap, lineGapMode, verticalAlign, hangingPunctuation, wordWrap, indent)는 항상 paragraph로 라우팅. 처리 후 런 맵 정규화 + 커서/selection 보존. |
+| `applyTextStyle(textPatch?, paragraphPatch?)` | `boolean` | 텍스트/문단 스타일 주입의 단일 진입점. 편집 상태에 따라 주입 대상을 판별한다: (1) 포커스 + selection → 선택 범위 인라인 주입, (2) 포커스 + 커서가 런 안 → 해당 런만 업데이트, (3) 포커스 + 커서가 런 밖 → textFrame 스타일 수정 + 명시 필드 전체 캐스케이드, (4) 포커스 없이 textFrame/textFrame-frame(selected) → 대상 textFrame 스타일 + 전체 캐스케이드. 문단 전용 필드(textAlign, lineGap, lineGapMode, verticalAlign, hangingPunctuation, wordWrap, indent)는 항상 textFrame로 라우팅. 처리 후 런 맵 정규화 + 커서/selection 보존. |
 | `controllers` | `Set<TextEditController>` get | 등록된 모든 편집 컨트롤러. |
-| `focusParagraph(target, options?)` | `boolean` | 단락 요소 또는 ID로 포커스를 설정한다. 텍스트 편집 모드가 아니면 자동 활성화. `options.cursorOffset`으로 커서 위치, `options.selection`으로 선택 영역을 지정할 수 있다. 성공 시 `true`, 실패 시 `false`. |
-| `blurParagraph(target?)` | `boolean` | 단락 요소, ID, 또는 생략으로 포커스를 해제한다. 생략하면 현재 포커스된 단락을 blur. 성공 시 `true`, 실패 시 `false`. |
+| `focusTextFrame(target, options?)` | `boolean` | 단락 요소 또는 ID로 포커스를 설정한다. 텍스트 편집 모드가 아니면 자동 활성화. `options.cursorOffset`으로 커서 위치, `options.selection`으로 선택 영역을 지정할 수 있다. 성공 시 `true`, 실패 시 `false`. |
+| `blurTextFrame(target?)` | `boolean` | 단락 요소, ID, 또는 생략으로 포커스를 해제한다. 생략하면 현재 포커스된 단락을 blur. 성공 시 `true`, 실패 시 `false`. |
 | `addEventListener(type, listener)` | `void` | 이벤트 리스너를 등록한다. |
 | `removeEventListener(type, listener)` | `void` | 이벤트 리스너를 제거한다. |
 | `textEditMode` | `boolean` get/set | 전역 텍스트 편집 모드 토글. `false`이면 모든 단락의 편집을 비활성화하고 포커스를 해제한다. |
-| `editableTextRoles` | `ReadonlySet<BoxRole> \| null` get | 부모 상자의 `role` 필터. `null`이면 역할 필터가 없다. |
-| `setEditableTextRoles(roles)` | `void` | `BoxRole[] \| null`을 받아 `editableTextRoles` 필터를 설정한다. `null`이면 역할 필터를 해제한다. |
-| `editableTextBoxIds` | `ReadonlySet<string> \| null` get | 부모 상자의 `id` 필터. `null`이면 상자 ID 필터가 없다. |
-| `setEditableTextBoxIds(ids)` | `void` | `string[] \| null`을 받아 `editableTextBoxIds` 필터를 설정한다. `null`이면 상자 ID 필터를 해제한다. |
-| `editableParagraphIds` | `ReadonlySet<string> \| null` get | 단락 자체의 `id` 필터. `null`이면 단락 ID 필터가 없다. |
-| `setEditableParagraphIds(ids)` | `void` | `string[] \| null`을 받아 `editableParagraphIds` 필터를 설정한다. `null`이면 단락 ID 필터를 해제한다. |
-| `addEditableParagraph(id)` | `void` | 개별 단락 ID를 `editableParagraphIds` 필터에 추가한다. |
-| `removeEditableParagraph(id)` | `void` | 개별 단락 ID를 `editableParagraphIds` 필터에서 제거한다. |
-| `isParagraphEditable(paragraph)` | `boolean` | 3단계 AND 필터와 lock/Root 제한을 적용해 단락이 편집 가능한지 판정한다. `textEditMode`가 `false`이면 `false`를 반환한다. 조상 box 중 하나라도 lock이면 `false`를 반환한다. `editableRootId`가 지정된 경우 Root 외부 단락은 `false`를 반환한다. 세 필터가 모두 `null`이면 Root 내부의 모든 단락이 편집 가능하다. 그 외에는 `editableTextRoles`로 부모 상자 역할, `editableTextBoxIds`로 부모 상자 ID, `editableParagraphIds`로 단락 ID를 각각 검사한다. |
+| `editableTextRoles` | `ReadonlySet<FrameRole> \| null` get | 부모 상자의 `role` 필터. `null`이면 역할 필터가 없다. |
+| `setEditableTextRoles(roles)` | `void` | `FrameRole[] \| null`을 받아 `editableTextRoles` 필터를 설정한다. `null`이면 역할 필터를 해제한다. |
+| `editableTextFrameIds` | `ReadonlySet<string> \| null` get | 부모 상자의 `id` 필터. `null`이면 상자 ID 필터가 없다. |
+| `setEditableTextFrameIds(ids)` | `void` | `string[] \| null`을 받아 `editableTextFrameIds` 필터를 설정한다. `null`이면 상자 ID 필터를 해제한다. |
+| `editableTextFrameIds` | `ReadonlySet<string> \| null` get | 단락 자체의 `id` 필터. `null`이면 단락 ID 필터가 없다. |
+| `setEditableTextFrameIds(ids)` | `void` | `string[] \| null`을 받아 `editableTextFrameIds` 필터를 설정한다. `null`이면 단락 ID 필터를 해제한다. |
+| `addEditableTextFrame(id)` | `void` | 개별 단락 ID를 `editableTextFrameIds` 필터에 추가한다. |
+| `removeEditableTextFrame(id)` | `void` | 개별 단락 ID를 `editableTextFrameIds` 필터에서 제거한다. |
+| `isTextFrameEditable(textFrame)` | `boolean` | 3단계 AND 필터와 lock/Root 제한을 적용해 단락이 편집 가능한지 판정한다. `textEditMode`가 `false`이면 `false`를 반환한다. 조상 frame 중 하나라도 lock이면 `false`를 반환한다. `editableRootId`가 지정된 경우 Root 외부 단락은 `false`를 반환한다. 세 필터가 모두 `null`이면 Root 내부의 모든 단락이 편집 가능하다. 그 외에는 `editableTextRoles`로 부모 상자 역할, `editableTextFrameIds`로 부모 상자 ID, `editableTextFrameIds`로 단락 ID를 각각 검사한다. |
 | `deactivateAll()` | `void` | `textEditMode`를 `false`로 설정한 뒤, 모든 단락의 텍스트 편집 모드를 비활성화한다. |
-| `setEditableRootId(id)` | `void` | 편집 루트 box ID를 설정한다. `null`이면 문서 전체. 지정 시 해당 box 내부 paragraph만 편집 가능하며, layout/text 모드 모두에 공유 적용된다. |
-| `editableRootId` | `string \| null` get | 현재 편집 루트 box ID |
+| `setEditableRootId(id)` | `void` | 편집 루트 frame ID를 설정한다. `null`이면 문서 전체. 지정 시 해당 frame 내부 textFrame만 편집 가능하며, layout/text 모드 모두에 공유 적용된다. |
+| `editableRootId` | `string \| null` get | 현재 편집 루트 frame ID |
 
 ### 3.6.3 이벤트 시스템
 
 | 이벤트 | 발생 시점 | `EditManagerEvent` 필드 |
 |--------|----------|------------------------|
-| `focusChange` | 포커스가 다른 단락으로 이동할 때 | `paragraph`, `controller`, `previousParagraph`, `previousController` |
-| `textChange` | 텍스트 내용이 변경될 때 (입력, 삭제, 붙여넣기, 줄바꿈) | `paragraph`, `controller` |
-| `styleChange` | 커서 위치/선택 영역이 변경되어 유효 스타일이 달라질 때. **`style` 페이로드에 현재 유효 스타일이 담긴다** — selection이 없으면 커서 위치의 최종 스타일, selection이 있으면 영역 내 공통 필드만 (상이한 필드는 생략) | `paragraph`, `controller`, `style` |
-| `cursorMove` | 커서 위치가 변경될 때. 키보드 연속 입력 시 모든 KeyDown과 마지막 KeyUp에 발생 | `paragraph`, `controller` |
-| `selectionStart` | 텍스트 선택이 생성될 때 (드래그 시작, 더블클릭, Ctrl+A, triple-click) | `paragraph`, `controller` |
-| `selectionEnd` | 텍스트 선택이 확정/제거될 때 (드래그 종료, 더블클릭, Ctrl+A, triple-click, ESC 해제). 드래그 종료 시 `styleChange`도 함께 발생 | `paragraph`, `controller` |
+| `focusChange` | 포커스가 다른 단락으로 이동할 때 | `textFrame`, `controller`, `previousTextFrame`, `previousController` |
+| `textChange` | 텍스트 내용이 변경될 때 (입력, 삭제, 붙여넣기, 줄바꿈) | `textFrame`, `controller` |
+| `styleChange` | 커서 위치/선택 영역이 변경되어 유효 스타일이 달라질 때. **`style` 페이로드에 현재 유효 스타일이 담긴다** — selection이 없으면 커서 위치의 최종 스타일, selection이 있으면 영역 내 공통 필드만 (상이한 필드는 생략) | `textFrame`, `controller`, `style` |
+| `cursorMove` | 커서 위치가 변경될 때. 키보드 연속 입력 시 모든 KeyDown과 마지막 KeyUp에 발생 | `textFrame`, `controller` |
+| `selectionStart` | 텍스트 선택이 생성될 때 (드래그 시작, 더블클릭, Ctrl+A, triple-click) | `textFrame`, `controller` |
+| `selectionEnd` | 텍스트 선택이 확정/제거될 때 (드래그 종료, 더블클릭, Ctrl+A, triple-click, ESC 해제). 드래그 종료 시 `styleChange`도 함께 발생 | `textFrame`, `controller` |
 
 #### `styleChange` 이벤트의 `style` 페이로드
 
@@ -625,9 +625,9 @@ type EditManagerEventType =
 
 interface EditManagerEvent {
   type: EditManagerEventType;
-  paragraph: LayoutParagraphElement;
+  textFrame: LayoutTextFrameElement;
   controller: TextEditController;
-  previousParagraph?: LayoutParagraphElement | null;
+  previousTextFrame?: LayoutTextFrameElement | null;
   previousController?: TextEditController | null;
   style?: CurrentStyle;  // styleChange 이벤트에서만
 }
@@ -642,11 +642,11 @@ type EditManagerEventListener = (event: EditManagerEvent) => void;
 #### `setEditableRootId(id)` / `editableRootId`
 
 ```ts
-// 특정 box 내부 단락만 텍스트 편집 가능
+// 특정 frame 내부 단락만 텍스트 편집 가능
 manager.setEditableRootId('article-1');
 manager.textEditMode = true;
-// → article-1 내부의 paragraph만 editableText = true
-// → article-1 외부의 paragraph는 편집 불가
+// → article-1 내부의 textFrame만 editableText = true
+// → article-1 외부의 textFrame는 편집 불가
 
 // 제한 해제
 manager.setEditableRootId(null);
@@ -654,18 +654,18 @@ manager.setEditableRootId(null);
 
 | 매개변수 | 타입 | 설명 |
 |----------|------|------|
-| `id` | `string \| null` | 편집 루트로 지정할 box ID. `null`이면 문서 전체 |
+| `id` | `string \| null` | 편집 루트로 지정할 frame ID. `null`이면 문서 전체 |
 
-`setEditableRootId`는 레이아웃 편집 모드와 텍스트 편집 모드 모두에 동시에 적용된다. 값이 변경되면 활성화된 모드의 box/paragraph 상태를 갱신한다.
+`setEditableRootId`는 레이아웃 편집 모드와 텍스트 편집 모드 모두에 동시에 적용된다. 값이 변경되면 활성화된 모드의 frame/textFrame 상태를 갱신한다.
 
 #### `textEditMode`
 
 전역 텍스트 편집 모드 스위치이다.
 
-- `true`로 설정하면 `_applyEditableTextToAllParagraphs()`가 호출되어 조건에 맞는 단락의 `editableText`가 `true`로 설정된다.
+- `true`로 설정하면 `_applyEditableTextToAllTextFrames()`가 호출되어 조건에 맞는 단락의 `editableText`가 `true`로 설정된다.
 - `false`로 설정하면 포커스를 해제하고, 모든 단락의 `editableText`를 `false`로 설정한다.
-- 현재 포커스된 단락이 비활성화 대상이면 `blurParagraph()`로 포커스를 먼저 해제한다.
-- **기본적으로 모든 단락이 허용된다.** `textEditMode`만 켜고 세 필터(`editableTextRoles`, `editableTextBoxIds`, `editableParagraphIds`)를 모두 `null`로 두면, lock과 `editableRootId` 제한만 적용된 채 문서 전체(또는 Root 내부)의 단락이 편집 가능하다. 편집을 막으려면 `textEditMode`를 `false`로 설정해야 한다.
+- 현재 포커스된 단락이 비활성화 대상이면 `blurTextFrame()`로 포커스를 먼저 해제한다.
+- **기본적으로 모든 단락이 허용된다.** `textEditMode`만 켜고 세 필터(`editableTextRoles`, `editableTextFrameIds`, `editableTextFrameIds`)를 모두 `null`로 두면, lock과 `editableRootId` 제한만 적용된 채 문서 전체(또는 Root 내부)의 단락이 편집 가능하다. 편집을 막으려면 `textEditMode`를 `false`로 설정해야 한다.
 
 ```ts
 const manager = layoutDocEl.editManager;
@@ -675,7 +675,7 @@ manager.textEditMode = false; // 모든 단락 비활성화 + 포커스 해제
 
 #### `setEditableTextRoles(roles)` / `editableTextRoles`
 
-부모 상자의 `role`(`BoxRole`)로 편집 가능 단락을 제한한다. 예를 들어 본문(`'body'`)과 캡션(`'caption'`) 영역만 편집 가능하게 할 수 있다.
+부모 상자의 `role`(`FrameRole`)로 편집 가능 단락을 제한한다. 예를 들어 본문(`'body'`)과 캡션(`'caption'`) 영역만 편집 가능하게 할 수 있다.
 
 ```ts
 manager.setEditableTextRoles(['body', 'caption']);
@@ -684,62 +684,62 @@ console.log(manager.editableTextRoles); // ReadonlySet { 'body', 'caption' }
 manager.setEditableTextRoles(null); // 역할 필터 해제
 ```
 
-#### `setEditableTextBoxIds(ids)` / `editableTextBoxIds`
+#### `setEditableTextFrameIds(ids)` / `editableTextFrameIds`
 
 부모 상자의 `id`로 편집 가능 단락을 제한한다. 특정 기사 상자나 광고 상자 안의 단락만 편집 가능하게 할 때 사용한다.
 
 ```ts
-manager.setEditableTextBoxIds(['article-1', 'article-2']);
-console.log(manager.editableTextBoxIds); // ReadonlySet { 'article-1', 'article-2' }
+manager.setEditableTextFrameIds(['article-1', 'article-2']);
+console.log(manager.editableTextFrameIds); // ReadonlySet { 'article-1', 'article-2' }
 
-manager.setEditableTextBoxIds(null); // 상자 ID 필터 해제
+manager.setEditableTextFrameIds(null); // 상자 ID 필터 해제
 ```
 
-#### `setEditableParagraphIds(ids)` / `editableParagraphIds`
+#### `setEditableTextFrameIds(ids)` / `editableTextFrameIds`
 
 단락의 `id`로 직접 편집 가능 집합을 제한한다. 가장 세밀한 필터이다.
 
 ```ts
-manager.setEditableParagraphIds(['p-1', 'p-2', 'p-3']);
-console.log(manager.editableParagraphIds); // ReadonlySet { 'p-1', 'p-2', 'p-3' }
+manager.setEditableTextFrameIds(['p-1', 'p-2', 'p-3']);
+console.log(manager.editableTextFrameIds); // ReadonlySet { 'p-1', 'p-2', 'p-3' }
 
-manager.setEditableParagraphIds(null); // 단락 ID 필터 해제
+manager.setEditableTextFrameIds(null); // 단락 ID 필터 해제
 ```
 
-#### `addEditableParagraph(id)` / `removeEditableParagraph(id)`
+#### `addEditableTextFrame(id)` / `removeEditableTextFrame(id)`
 
-`editableParagraphIds`에 개별 단락 ID를 추가하거나 제거한다. ID 기반 필터가 `null`이면 `addEditableParagraph(id)` 호출 시 자동으로 새 집합이 생성된다.
+`editableTextFrameIds`에 개별 단락 ID를 추가하거나 제거한다. ID 기반 필터가 `null`이면 `addEditableTextFrame(id)` 호출 시 자동으로 새 집합이 생성된다.
 
 ```ts
-manager.addEditableParagraph('p-new');    // editableParagraphIds에 추가
-manager.removeEditableParagraph('p-old'); // editableParagraphIds에서 제거
+manager.addEditableTextFrame('p-new');    // editableTextFrameIds에 추가
+manager.removeEditableTextFrame('p-old'); // editableTextFrameIds에서 제거
 ```
 
-#### `isParagraphEditable(paragraph)`
+#### `isTextFrameEditable(textFrame)`
 
 세 단계 AND 필터와 lock/Root 제한을 적용해 단락이 현재 편집 가능한지 판정한다.
 
 **반환 규칙:**
 
 1. `textEditMode === false`이면 `false`.
-2. 조상 box 중 하나라도 `lock`이면 `false`.
-3. `editableRootId`가 지정된 경우, 단락이 Root box 내부의 자손이어야 한다. Root box 자체는 paragraph가 아니므로 판별 대상이 아니다.
-4. `editableTextRoles`, `editableTextBoxIds`, `editableParagraphIds`가 모두 `null`이면, Root 제한과 lock 제한을 제외한 모든 단락이 편집 가능하다 (모두 허용 규칙).
+2. 조상 frame 중 하나라도 `lock`이면 `false`.
+3. `editableRootId`가 지정된 경우, 단락이 Root frame 내부의 자손이어야 한다. Root frame 자체는 textFrame가 아니므로 판별 대상이 아니다.
+4. `editableTextRoles`, `editableTextFrameIds`, `editableTextFrameIds`가 모두 `null`이면, Root 제한과 lock 제한을 제외한 모든 단락이 편집 가능하다 (모두 허용 규칙).
 5. 각 필터가 `null`이 아니면 해당 조건을 AND로 검사:
    - `editableTextRoles`: 단락의 부모 상자 `role`이 집합에 포함되어야 한다.
-   - `editableTextBoxIds`: 단락의 부모 상자 `id`가 집합에 포함되어야 한다.
-   - `editableParagraphIds`: 단락의 `id`가 집합에 포함되어야 한다.
+   - `editableTextFrameIds`: 단락의 부모 상자 `id`가 집합에 포함되어야 한다.
+   - `editableTextFrameIds`: 단락의 `id`가 집합에 포함되어야 한다.
 
 ```ts
-const paragraph = document.getElementById('p-1') as LayoutParagraphElement;
-if (manager.isParagraphEditable(paragraph)) {
-  manager.focusParagraph(paragraph);
+const textFrame = document.getElementById('p-1') as LayoutTextFrameElement;
+if (manager.isTextFrameEditable(textFrame)) {
+  manager.focusTextFrame(textFrame);
 }
 ```
 
-#### `_applyEditableTextToAllParagraphs()`
+#### `_applyEditableTextToAllTextFrames()`
 
-`textEditMode`나 필터가 변경될 때 내부적으로 호출된다. 문서의 모든 `x-layout-paragraph`를 순회하며 `isParagraphEditable(paragraph)` 결과에 따라 `paragraph.editableText`를 갱신한다. 이 메서드는 직접 호출할 필요는 없지만, 호스트 프로그램이 동적으로 단락을 추가한 뒤에는 `textEditMode`를 다시 할당하거나 `_applyEditableTextToAllParagraphs()`를 호출해 새 단락에 필터를 적용해야 한다.
+`textEditMode`나 필터가 변경될 때 내부적으로 호출된다. 문서의 모든 `x-layout-text-frame`를 순회하며 `isTextFrameEditable(textFrame)` 결과에 따라 `textFrame.editableText`를 갱신한다. 이 메서드는 직접 호출할 필요는 없지만, 호스트 프로그램이 동적으로 단락을 추가한 뒤에는 `textEditMode`를 다시 할당하거나 `_applyEditableTextToAllTextFrames()`를 호출해 새 단락에 필터를 적용해야 한다.
 
 ### 3.6.5 포커스 이동 메커니즘
 
@@ -752,15 +752,15 @@ if (manager.isParagraphEditable(paragraph)) {
 3. B 단락의 textarea에 focus 발생
    → controllerB._onFocus() → EditManager._requestFocus(controllerB)
  4. _requestFocus 내부:
-    a. 범위-증명 신선화 가드: B가 스레드 프레임이고 ThreadEngine이 B를
+    a. 범위-증명 신선화 가드: B가 스레드 프레임이고 StoryEngine이 B를
        범위-증명 스킵으로 DOM 동기를 건너뛴 상태면
-       engine.ensureThreadFramesFresh({B.id})로 동기 + B.flushRender()
+       engine.ensureThreadtextFramesFresh({B.id})로 동기 + B.flushRender()
        (§포커스 진입의 단일 관문 — 아래 참조)
    b. previousController = controllerA
    c. controllerA._clearSelection() ← A 단락의 selection 해제!
    d. controllerA._blurInternal() → textarea.blur() + _releaseFocus(controllerA)
-   e. _clearBoxSelectionForParagraph(previousParagraph) ← A 부모 box의 selected 제거
-   f. _selectBoxForParagraph(newParagraph) ← B 부모 box를 단일 selected로 설정
+   e. _clearFrameSelectionForTextFrame(previousTextFrame) ← A 부모 frame의 selected 제거
+   f. _selectFrameForTextFrame(newTextFrame) ← B 부모 frame를 단일 selected로 설정
    g. _focusedController = controllerB
    h. focusChange + layoutSelectionChange 이벤트 발생
 ```
@@ -769,54 +769,54 @@ if (manager.isParagraphEditable(paragraph)) {
 
 #### 범위-증명 신선화 가드 — 포커스 진입의 단일 관문
 
-ThreadEngine의 범위-증명 스킵(§ TEXT_ENGINE 스레딩 — 편집 위치보다 앞쪽 slice를 갖는 프레임의 재배치 생략)은 step-1에서 clean 프레임의 참조를 `ParagraphEngine.refreshStoryReference(storyContent)`로 신선화한다 (A-6 근본 해소) — 스킵 프레임은 **현재 story 참조를 소유**하며, 구 story 참조를 보유한 채 편집 소스가 되면 writeback이 구 내용으로 `threads[].content`를 덮어쓰는 롤백 결함이 발생한다(재현 경로: 1→2→3페이지 순편집 후 2페이지 재편집 → 3페이지 편집 소실; IME 커밋·경계 backspace 스위트) — 신선화로 이 결함이 상태 자체에서 소멸한다. `refreshStoryReference`는 참조 키 없는 직접 유도 메모(`_plainTextCache`·`_styleRuns`)만 무효화하고 `_dirty`·`_layoutCache`는 불변이라 step-2 스킵 판정이 그대로 성립한다.
+StoryEngine의 범위-증명 스킵(§ TEXT_ENGINE 스레딩 — 편집 위치보다 앞쪽 slice를 갖는 프레임의 재배치 생략)은 step-1에서 clean 프레임의 참조를 `TextFrameEngine.refreshStoryReference(storyContent)`로 신선화한다 (A-6 근본 해소) — 스킵 프레임은 **현재 story 참조를 소유**하며, 구 story 참조를 보유한 채 편집 소스가 되면 writeback이 구 내용으로 `stories[].content`를 덮어쓰는 롤백 결함이 발생한다(재현 경로: 1→2→3페이지 순편집 후 2페이지 재편집 → 3페이지 편집 소실; IME 커밋·경계 backspace 스위트) — 신선화로 이 결함이 상태 자체에서 소멸한다. `refreshStoryReference`는 참조 키 없는 직접 유도 메모(`_plainTextCache`·`_styleRuns`)만 무효화하고 `_dirty`·`_layoutCache`는 불변이라 step-2 스킵 판정이 그대로 성립한다.
 
-남는 위험은 **DOM 렌더·textarea/runMap 동기의 스킵**이다 — 배치를 스킵한 프레임은 span diff·postRender 동기도 건너뛰므로, 편집 진입 전 DOM 컨트롤러를 신 모델에 동기해야 한다. 방어는 `EditManager._requestFocus`에서 수행한다 — 포커스 진입의 모든 경로(텍스트 클릭/더블클릭/`focusParagraph()`/테이블 키보드/커서 이관)가 `textarea focus → _onFocus → _requestFocus`로 수렴하므로 이 관문 하나로 전 경로가 방어된다. 가드는 `engine.ensureThreadFramesFresh({paragraph.id})`로 동기가 필요하면(`ThreadEngine.hasStaleSkippedFrames` — 참조가 아닌 **동기 스킵** 기록) 체인 전체 재배치 + 대상 프레임 커밋 후 `paragraph.flushRender()`로 textarea/runMap을 신 모델에 동기화한다. 검증: `scripts/verify-threading-browser.mjs` [10] (역방향 편집 — 상류 재편집 후 하류 편집 보존), `scripts/verify-story-reference-refresh.mjs` (30항목 — 참조 소멸/스킵 판정 유지/writeback 롤백 방어).
+남는 위험은 **DOM 렌더·textarea/runMap 동기의 스킵**이다 — 배치를 스킵한 프레임은 span diff·postRender 동기도 건너뛰므로, 편집 진입 전 DOM 컨트롤러를 신 모델에 동기해야 한다. 방어는 `EditManager._requestFocus`에서 수행한다 — 포커스 진입의 모든 경로(텍스트 클릭/더블클릭/`focusTextFrame()`/테이블 키보드/커서 이관)가 `textarea focus → _onFocus → _requestFocus`로 수렴하므로 이 관문 하나로 전 경로가 방어된다. 가드는 `engine.ensureThreadtextFramesFresh({textFrame.id})`로 동기가 필요하면(`StoryEngine.hasStaleSkippedtextFrames` — 참조가 아닌 **동기 스킵** 기록) 체인 전체 재배치 + 대상 프레임 커밋 후 `textFrame.flushRender()`로 textarea/runMap을 신 모델에 동기화한다. 검증: `scripts/verify-threading-browser.mjs` [10] (역방향 편집 — 상류 재편집 후 하류 편집 보존), `scripts/verify-story-reference-refresh.mjs` (30항목 — 참조 소멸/스킵 판정 유지/writeback 롤백 방어).
 
-#### 포커스 시 부모 box 레이아웃 선택
+#### 포커스 시 부모 frame 레이아웃 선택
 
-텍스트 편집 포커스가 들어온 paragraph의 부모 `<x-layout-box>`는 레이아웃 선택(`selected` 속성) 상태가 된다. 이는 시각적 하이라이트(빨간색 외곽선)를 표시함과 동시에, 실제 레이아웃 선택 상태로 관리된다.
+텍스트 편집 포커스가 들어온 textFrame의 부모 `<x-layout-frame>`는 레이아웃 선택(`selected` 속성) 상태가 된다. 이는 시각적 하이라이트(빨간색 외곽선)를 표시함과 동시에, 실제 레이아웃 선택 상태로 관리된다.
 
-| 동작 | 부모 box 상태 | `_selectedLayouts` |
+| 동작 | 부모 frame 상태 | `_selectedLayouts` |
 |------|--------------|---------------------|
-| paragraph 포커스 | `selected` 설정 (기존 선택 해제, 단일 선택) | `[parentBox]` |
-| 다른 paragraph로 포커스 이동 | 이전 부모 box `selected` 해제 → 새 부모 box `selected` 설정 | `[newParentBox]` |
-| `blurParagraph()` | 부모 box `selected` 유지 (`_clearBoxSelectionForParagraph`는 no-op) | `[parentBox]` (유지) |
-| `textEditMode = false` | 포커스 해제되지만 부모 box `selected` 유지 (`_lastFocusedBox`로 보존) | `[parentBox]` (유지) |
-| 비 paragraph 요소(이미지 등) 클릭 | 포커스 해제(`blurParagraph()`) 후 클릭한 box 선택 | `[clickedBox]` |
-| paragraph DOM에서 제거 | `destroy()` → `_unregister` → 부모 box `selected` 해제 | `[]` |
+| textFrame 포커스 | `selected` 설정 (기존 선택 해제, 단일 선택) | `[parentFrame]` |
+| 다른 textFrame로 포커스 이동 | 이전 부모 frame `selected` 해제 → 새 부모 frame `selected` 설정 | `[newParentFrame]` |
+| `blurTextFrame()` | 부모 frame `selected` 유지 (`_clearFrameSelectionForTextFrame`는 no-op) | `[parentFrame]` (유지) |
+| `textEditMode = false` | 포커스 해제되지만 부모 frame `selected` 유지 (`_lastFocusedFrame`로 보존) | `[parentFrame]` (유지) |
+| 비 textFrame 요소(이미지 등) 클릭 | 포커스 해제(`blurTextFrame()`) 후 클릭한 frame 선택 | `[clickedFrame]` |
+| textFrame DOM에서 제거 | `destroy()` → `_unregister` → 부모 frame `selected` 해제 | `[]` |
 
-**ctrl+클릭으로 다른 paragraph 포커스 이동 시**: `_selectBoxForParagraph`가 기존 선택을 모두 해제하고 새 부모 box만 단일 선택으로 설정한다. 텍스트 편집 모드에서는 멀티선택을 허용하지 않으므로, ctrl+클릭을 해도 포커스 이동 + 단일 선택만 발생한다.
+**ctrl+클릭으로 다른 textFrame 포커스 이동 시**: `_selectFrameForTextFrame`가 기존 선택을 모두 해제하고 새 부모 frame만 단일 선택으로 설정한다. 텍스트 편집 모드에서는 멀티선택을 허용하지 않으므로, ctrl+클릭을 해도 포커스 이동 + 단일 선택만 발생한다.
 
-**레이아웃 편집 모드로 전환 시**: 텍스트 편집으로 설정된 `selected`는 유지된다. `layoutEditMode = true`는 `clearLayoutSelection()`을 호출하지 않으므로, 사용자는 텍스트 편집 중이던 box가 그대로 레이아웃 선택된 상태로 레이아웃 편집을 이어갈 수 있다. `editableLayout = false` 설정도 `_unregisterLayout()`을 호출하지 않으므로 선택이 유지된다.
+**레이아웃 편집 모드로 전환 시**: 텍스트 편집으로 설정된 `selected`는 유지된다. `layoutEditMode = true`는 `clearLayoutSelection()`을 호출하지 않으므로, 사용자는 텍스트 편집 중이던 frame가 그대로 레이아웃 선택된 상태로 레이아웃 편집을 이어갈 수 있다. `editableLayout = false` 설정도 `_unregisterLayout()`을 호출하지 않으므로 선택이 유지된다.
 
-**포커스 상실 시 선택 유지**: 포커스가 다른 단락으로 이동하지 않고 blur되는 경우(예: 툴바 클릭), `_lastFocusedBox`를 통해 부모 box의 선택이 유지된다. `_clearBoxSelectionForParagraph`은 의도적으로 no-op으로 구현되어 있어, 포커스 해제만으로는 선택이 해제되지 않는다.
+**포커스 상실 시 선택 유지**: 포커스가 다른 단락으로 이동하지 않고 blur되는 경우(예: 툴바 클릭), `_lastFocusedFrame`를 통해 부모 frame의 선택이 유지된다. `_clearFrameSelectionForTextFrame`은 의도적으로 no-op으로 구현되어 있어, 포커스 해제만으로는 선택이 해제되지 않는다.
 
-**비 paragraph 요소 클릭 시 포커스 해제**: 텍스트 편집 중 이미지 box 등 비 paragraph 요소를 클릭하면, `LayoutSelectionController._onClick`이 `event.stopPropagation()`으로 textarea blur 이벤트 전파를 차단한다. 이 경우 브라우저가 textarea에서 포커스를 제거하더라도 `_onBlur` 핸들러가 동작하지 않아 `EditManager._focusedController`가 갱신되지 않는 문제가 있다. 이를 해결하기 위해 `_onClick`은 `stopPropagation()` 전에 현재 포커스된 paragraph의 부모 box와 클릭한 box가 다른 경우 `manager.blurParagraph()`를 명시적으로 호출하여 `_focusedController`를 정리한다.
+**비 textFrame 요소 클릭 시 포커스 해제**: 텍스트 편집 중 이미지 frame 등 비 textFrame 요소를 클릭하면, `LayoutSelectionController._onClick`이 `event.stopPropagation()`으로 textarea blur 이벤트 전파를 차단한다. 이 경우 브라우저가 textarea에서 포커스를 제거하더라도 `_onBlur` 핸들러가 동작하지 않아 `EditManager._focusedController`가 갱신되지 않는 문제가 있다. 이를 해결하기 위해 `_onClick`은 `stopPropagation()` 전에 현재 포커스된 textFrame의 부모 frame와 클릭한 frame가 다른 경우 `manager.blurTextFrame()`를 명시적으로 호출하여 `_focusedController`를 정리한다.
 
 **레이아웃 편집 모드에서 텍스트 편집 모드로 전환 시** (`textEditMode = true`): `_reduceSelectionToSingleForTextMode()`가 호출되어 다음 규칙이 적용된다.
 
-1. 현재 `_selectedLayouts` 중 `contentType === 'paragraph'`인 box(직접 paragraph 자식을 가진 box)들을 후보로 삼는다.
-2. 후보들 중 중첩 관계의 하위 box를 제외하고 가장 상위 box 1개만 `selected`로 유지한다.
-3. 유지된 box의 첫 번째 paragraph 자식으로 텍스트 편집 포커스를 이동한다.
+1. 현재 `_selectedLayouts` 중 `contentType === 'text-frame'`인 frame(직접 textFrame 자식을 가진 frame)들을 후보로 삼는다.
+2. 후보들 중 중첩 관계의 하위 frame를 제외하고 가장 상위 frame 1개만 `selected`로 유지한다.
+3. 유지된 frame의 첫 번째 textFrame 자식으로 텍스트 편집 포커스를 이동한다.
 4. 후보가 없으면 모든 레이아웃 선택을 해제한다.
 
 예시:
-- `selectedLayouts = [boxA(paragraph), boxB(image), boxC(paragraph)]`이고 boxA, boxC가 독립적이면 → boxA(첫 번째)만 유지, boxB·boxC `selected` 해제, boxA의 paragraph로 포커스.
-- `selectedLayouts = [parentBox(group, 하위에 boxA·boxB), boxA(paragraph)]`이면 → parentBox는 paragraph 자식이 없으므로 후보 아님, boxA만 유지.
-- `selectedLayouts = [boxA(image)]`이면 → 후보 없음, 모든 선택 해제.
+- `selectedLayouts = [frameA(textFrame), frameB(image), frameC(textFrame)]`이고 frameA, frameC가 독립적이면 → frameA(첫 번째)만 유지, frameB·frameC `selected` 해제, frameA의 textFrame로 포커스.
+- `selectedLayouts = [parentFrame(group, 하위에 frameA·frameB), frameA(textFrame)]`이면 → parentFrame는 textFrame 자식이 없으므로 후보 아님, frameA만 유지.
+- `selectedLayouts = [frameA(image)]`이면 → 후보 없음, 모든 선택 해제.
 
-### 3.6.6 `focusParagraph()` / `blurParagraph()` 동작 상세
+### 3.6.6 `focusTextFrame()` / `blurTextFrame()` 동작 상세
 
-#### `focusParagraph(target, options?)`
+#### `focusTextFrame(target, options?)`
 
 단락 요소 또는 ID로 포커스를 설정한다. `TextEditController`를 직접 다룰 필요 없이 `EditManager` 레벨에서 포커스를 제어할 수 있다.
 
 **시그니처:**
 
 ```ts
-focusParagraph(
-  target: LayoutParagraphElement | string,
+focusTextFrame(
+  target: LayoutTextFrameElement | string,
   options?: { cursorOffset?: number; selection?: SelectionRange },
 ): boolean
 ```
@@ -825,7 +825,7 @@ focusParagraph(
 
 | 매개변수 | 타입 | 설명 |
 |----------|------|------|
-| `target` | `LayoutParagraphElement \| string` | 포커스를 설정할 단락 요소 또는 단락 요소의 ID |
+| `target` | `LayoutTextFrameElement \| string` | 포커스를 설정할 단락 요소 또는 단락 요소의 ID |
 | `options.cursorOffset` | `number` | (선택) 포커스 후 커서를 배치할 소스 텍스트 오프셋. 생략하면 커서 위치를 변경하지 않는다 |
 | `options.selection` | `SelectionRange` | (선택) 포커스 후 설정할 선택 영역. `cursorOffset`보다 우선한다 |
 
@@ -833,8 +833,8 @@ focusParagraph(
 
 **동작 순서:**
 
-1. `target`이 문자열이면 `document.getElementById()`로 요소를 찾고 `localName === 'x-layout-paragraph'`인지 확인한다.
-2. `target`이 `LayoutParagraphElement`이면 그대로 사용한다.
+1. `target`이 문자열이면 `document.getElementById()`로 요소를 찾고 `localName === 'x-layout-text-frame'`인지 확인한다.
+2. `target`이 `LayoutTextFrameElement`이면 그대로 사용한다.
 3. 단락이 텍스트 편집 모드가 아니면 `editableText = true`로 설정하여 `TextEditController`를 생성한다.
 4. 등록된 컨트롤러 중 해당 단락의 컨트롤러를 찾는다.
 5. `controller.focus()`로 textarea에 포커스를 준다. 포커스가 `_onFocus → _requestFocus`로 전달되며, `_requestFocus`의 범위-증명 신선화 가드(§3.6.5)가 스레드 프레임을 신선화한다.
@@ -847,21 +847,21 @@ focusParagraph(
 
 **`focusChange` 이벤트:** `controller.focus()`가 트리거하는 브라우저 포커스 변경을 통해 `EditManager._requestFocus()`가 호출되고, 이 과정에서 `focusChange` 이벤트가 발생한다.
 
-#### `blurParagraph(target?)`
+#### `blurTextFrame(target?)`
 
 단락 요소, ID, 또는 생략으로 포커스를 해제한다.
 
 **시그니처:**
 
 ```ts
-blurParagraph(target?: LayoutParagraphElement | string): boolean
+blurTextFrame(target?: LayoutTextFrameElement | string): boolean
 ```
 
 **매개변수:**
 
 | 매개변수 | 타입 | 설명 |
 |----------|------|------|
-| `target` | `LayoutParagraphElement \| string \| undefined` | 포커스를 해제할 단락 요소, 단락 요소의 ID, 또는 생략 |
+| `target` | `LayoutTextFrameElement \| string \| undefined` | 포커스를 해제할 단락 요소, 단락 요소의 ID, 또는 생략 |
 
 **반환값:** `true` — 포커스 해제 성공, `false` — 포커스된 단락이 없거나 지정한 단락이 현재 포커스된 단락이 아님
 
@@ -877,36 +877,36 @@ blurParagraph(target?: LayoutParagraphElement | string): boolean
 import {
   EditManager,
   SelectionRange,
-  LayoutParagraphElement,
+  LayoutTextFrameElement,
 } from 'layout-element';
 
 const manager = layoutDocEl.editManager;
 
 // 텍스트 편집 모드 활성화 + 필터 적용
 manager.setEditableTextRoles(['body', 'caption']);
-manager.setEditableTextBoxIds(['article-1']);
-manager.setEditableRootId('root-box');
+manager.setEditableTextFrameIds(['article-1']);
+manager.setEditableRootId('root-frame');
 manager.textEditMode = true; // 위 역할/상자 ID/루트 조건을 만족하는 단락만 editableText = true
 
 // 이벤트 리스너 등록
 manager.addEventListener('focusChange', (e) => {
-  console.log('포커스 이동:', e.previousParagraph?.id, '→', e.paragraph.id);
+  console.log('포커스 이동:', e.previousTextFrame?.id, '→', e.textFrame.id);
   // 편집 UI의 스타일 패널을 새 단락의 스타일로 갱신
   updateStylePanel(manager.currentStyle);
 });
 
 manager.addEventListener('textChange', (e) => {
-  console.log('텍스트 변경:', e.paragraph.id);
+  console.log('텍스트 변경:', e.textFrame.id);
   // undo/redo 스택에 변경 이력 추가
-  pushUndoStack(e.paragraph, e.controller.cursorOffset);
+  pushUndoStack(e.textFrame, e.controller.cursorOffset);
 });
 
 manager.addEventListener('selectionStart', (e) => {
-  console.log('선택 시작:', e.paragraph.id);
+  console.log('선택 시작:', e.textFrame.id);
 });
 
 manager.addEventListener('selectionEnd', (e) => {
-  console.log('선택 종료:', e.paragraph.id);
+  console.log('선택 종료:', e.textFrame.id);
 });
 
 manager.addEventListener('cursorMove', (e) => {
@@ -915,30 +915,30 @@ manager.addEventListener('cursorMove', (e) => {
 });
 
 // 상태 조회
-const focusedP = manager.focusedParagraph;
+const focusedP = manager.focusedTextFrame;
 const cursor = manager.cursorOffset;
 const selection = manager.selection;
 const style = manager.currentStyle;
 
 // 포커스 제어
-manager.focusParagraph('paragraph-1');                          // ID로 포커스
-manager.focusParagraph('paragraph-1', { cursorOffset: 5 });    // ID + 커서 위치
-manager.focusParagraph('paragraph-1', {                          // ID + 선택 영역
+manager.focusTextFrame('textFrame-1');                          // ID로 포커스
+manager.focusTextFrame('textFrame-1', { cursorOffset: 5 });    // ID + 커서 위치
+manager.focusTextFrame('textFrame-1', {                          // ID + 선택 영역
   selection: SelectionRange.fromOffsets(3, 8),
 });
 
-const paragraph = document.querySelector('x-layout-paragraph') as LayoutParagraphElement;
-manager.focusParagraph(paragraph);                               // 요소로 포커스
-manager.focusParagraph(paragraph, { cursorOffset: 12 });        // 요소 + 커서 위치
+const textFrame = document.querySelector('x-layout-text-frame') as LayoutTextFrameElement;
+manager.focusTextFrame(textFrame);                               // 요소로 포커스
+manager.focusTextFrame(textFrame, { cursorOffset: 12 });        // 요소 + 커서 위치
 
 // 필터 세밀 조정
-manager.addEditableParagraph('paragraph-2');
-manager.removeEditableParagraph('paragraph-1');
+manager.addEditableTextFrame('textFrame-2');
+manager.removeEditableTextFrame('textFrame-1');
 
 // 포커스 해제
-manager.blurParagraph();                // 현재 포커스된 단락 blur
-manager.blurParagraph('paragraph-1');   // 특정 단락이 포커스 상태일 때만 blur
-manager.blurParagraph(paragraph);       // 요소로 지정
+manager.blurTextFrame();                // 현재 포커스된 단락 blur
+manager.blurTextFrame('textFrame-1');   // 특정 단락이 포커스 상태일 때만 blur
+manager.blurTextFrame(textFrame);       // 요소로 지정
 
 // 모든 텍스트 편집 모드 비활성화
 manager.deactivateAll();
@@ -953,23 +953,23 @@ flowchart TD
         CS["_controllers (Set)"]
         LST["_listeners (Map)"]
         TEM["_textEditMode"]
-        FIL["editableTextRoles/BoxIds/ParagraphIds"]
+        FIL["editableTextRoles/FrameIds/TextFrameIds"]
     end
 
-    subgraph P1["Paragraph A"]
+    subgraph P1["TextFrame A"]
         EC1["TextEditController A"]
         TA1["textarea A"]
     end
 
-    subgraph P2["Paragraph B"]
+    subgraph P2["TextFrame B"]
         EC2["TextEditController B"]
         TA2["textarea B"]
     end
 
-    TEM -->|"_applyEditableTextToAllParagraphs()"| P1
-    TEM -->|"_applyEditableTextToAllParagraphs()"| P2
-    FIL -->|"isParagraphEditable()"| P1
-    FIL -->|"isParagraphEditable()"| P2
+    TEM -->|"_applyEditableTextToAllTextFrames()"| P1
+    TEM -->|"_applyEditableTextToAllTextFrames()"| P2
+    FIL -->|"isTextFrameEditable()"| P1
+    FIL -->|"isTextFrameEditable()"| P2
 
     EC1 -->|"_register / _unregister"| CS
     EC2 -->|"_register / _unregister"| CS
@@ -988,7 +988,7 @@ flowchart TD
 - `TextEditController.destroy()`에서 `EditManager._unregister(this)` 호출.
 - `TextEditController._onFocus()`에서 `EditManager._requestFocus(this)` 호출.
 - `TextEditController`의 텍스트/선택/스타일 변경 시 `EditManager._notify*()` 호출.
-- `paragraph.editableText = true/false`는 하위 호환을 위해 그대로 동작하며, `EditManager._applyEditableTextToAllParagraphs()`도 이 setter를 호출한다.
+- `textFrame.editableText = true/false`는 하위 호환을 위해 그대로 동작하며, `EditManager._applyEditableTextToAllTextFrames()`도 이 setter를 호출한다.
 - `EditManager`는 이벤트 리스너를 통해 호스트 프로그램에 변경을 알림.
 
 ---
@@ -1022,7 +1022,7 @@ flowchart TD
 | `Enter` | 없음 | 줄바꿈(`\n`) 삽입. 선택 영역이 있으면 선택 영역을 대체 |
 | `Tab` | 없음 | 다음 단락으로 포커스 이동 (`EditManager.navigateByTab(false)` 호출) |
 | `Tab` | `Shift` | **Right Indent Tab**(`\t`) 삽입. 탭 이후 텍스트를 같은 라인의 파트 오른쪽 끝에 우측 정렬. 선택 영역이 있으면 대체. 상세는 §4.1.5 |
-| `Escape` | 없음 | 활성 선택 영역이 있으면 `_clearSelection()`으로 선택 영역을 해제하고 `selectionEnd` 이벤트 발생. 선택 영역이 없으면 `blurParagraph()`로 포커스를 해제한다. `textEditMode`는 유지되며, `stopPropagation()`으로 외부 핸들러(`use-editor-keyboard`)로의 전파를 차단한다 |
+| `Escape` | 없음 | 활성 선택 영역이 있으면 `_clearSelection()`으로 선택 영역을 해제하고 `selectionEnd` 이벤트 발생. 선택 영역이 없으면 `blurTextFrame()`로 포커스를 해제한다. `textEditMode`는 유지되며, `stopPropagation()`으로 외부 핸들러(`use-editor-keyboard`)로의 전파를 차단한다 |
 | `a` | `Ctrl` 또는 `Cmd` | 전체 선택 |
 | `b` | `Ctrl` 또는 `Cmd` | 선택 영역에 굵게(`fontWeight: 700`) 토글 적용 |
 | `i` | `Ctrl` 또는 `Cmd` | 선택 영역에 기울임(`fontStyle: 'italic'`) 토글 적용 |
@@ -1046,7 +1046,7 @@ flowchart TD
 
 텍스트 편집 모드에서 `Tab`과 `Shift+Tab`은 문서 내 모든 편집 가능한 단락 사이를 순환하며 포커스를 이동한다. 이 단축키는 `LayoutPageElement._onWindowKeyDown`이 `window`의 capture 단계에서 먼저 가로채며, `EditManager.navigateByTab(shiftKey)`를 호출한다. 호스트 프로그램은 동일한 공개 API를 프로그래밍 방식으로 호출할 수 있다.
 
-> **편집 중 키 라우팅 (중요)**: 단락의 편집 textarea는 paragraph shadow DOM 내부에 있어 `document.activeElement`가 host(`x-layout-paragraph`)로 retarget된다. 따라서 `_onWindowKeyDown`의 `document.activeElement instanceof HTMLTextAreaElement` 검사만으로는 편집 중을 감지할 수 없다 — **`event.composedPath()[0]`이 textarea/input인지 추가 검사**하여 편집 중에는 이벤트를 textarea의 bubble 핸들러(`TextEditController._onKeydown`)로 넘긴다. 편집 중: `Shift+Tab` → 탭 문자 삽입(§4.1.5), `Tab` → `navigateByTab(false)` 호출(포커스 이동 유지). 편집 중이 아닐 때는 `navigateByTab(shiftKey)`이 양방향 모두 처리한다.
+> **편집 중 키 라우팅 (중요)**: 단락의 편집 textarea는 textFrame shadow DOM 내부에 있어 `document.activeElement`가 host(`x-layout-text-frame`)로 retarget된다. 따라서 `_onWindowKeyDown`의 `document.activeElement instanceof HTMLTextAreaElement` 검사만으로는 편집 중을 감지할 수 없다 — **`event.composedPath()[0]`이 textarea/input인지 추가 검사**하여 편집 중에는 이벤트를 textarea의 bubble 핸들러(`TextEditController._onKeydown`)로 넘긴다. 편집 중: `Shift+Tab` → 탭 문자 삽입(§4.1.5), `Tab` → `navigateByTab(false)` 호출(포커스 이동 유지). 편집 중이 아닐 때는 `navigateByTab(shiftKey)`이 양방향 모두 처리한다.
 
 | 동작 | 키 | 결과 |
 |------|-----|------|
@@ -1061,9 +1061,9 @@ flowchart TD
 
 1. 문서 루트에서 시작해 자식 요소를 **pre-order DFS**로 순회한다.
 2. 같은 깊이의 형제 요소는 **zIndex 오름차순**으로 정렬한다. zIndex가 같으면 DOM 자식 순서를 유지한다.
-3. `<x-layout-box>` 내부에 또 다른 `<x-layout-box>`가 있으면 재귀적으로 먼저 탐색한다.
+3. `<x-layout-frame>` 내부에 또 다른 `<x-layout-frame>`가 있으면 재귀적으로 먼저 탐색한다.
 4. `<x-layout-table>` 내부의 단락은 표 셀 좌표(`gridRow` 오름차순, 같은 행 내에서는 `gridCol` 오름차순) 순서로 삽입된다.
-5. 셀 안에는 각 셀에 포함된 첫 번째 단락(`box.items`에서 `LayoutParagraphElement`)을 먼저 추가한 뒤, 셀 안의 자식 box를 재귀로 탐색한다.
+5. 셀 안에는 각 셀에 포함된 첫 번째 단락(`frame.items`에서 `LayoutTextFrameElement`)을 먼저 추가한 뒤, 셀 안의 자식 frame를 재귀로 탐색한다.
 
 따라서 순서는 "좌상단 → 우상단 → 좌하단 → 우하단"의 문서 흐름이며, 표 내부에서는 셀 좌표 순서대로 단락을 방문한다.
 
@@ -1075,7 +1075,7 @@ flowchart TD
 #### 4.1.3 제약 조건
 
 - **삽입 모드**(`insertMode !== null`): `navigateByTab`은 아무 동작도 하지 않고 `false`를 반환한다.
-- **레이아웃 편집 모드**(`textEditMode === false`, `layoutEditMode === true`): 단락이 아닌 선택 가능한 box 목록을 순환한다. 이 문서에서는 텍스트 편집 모드의 동작을 다룬다.
+- **레이아웃 편집 모드**(`textEditMode === false`, `layoutEditMode === true`): 단락이 아닌 선택 가능한 frame 목록을 순환한다. 이 문서에서는 텍스트 편집 모드의 동작을 다룬다.
 - **외부 input/textarea/button/select 포커스**: `document.activeElement`가 `HTMLInputElement`, `HTMLTextAreaElement`, `HTMLButtonElement`, 또는 `HTMLSelectElement`인 경우(예: 호스트 프로그램의 툴바 입력창, 검색어 입력 필드, 버튼, 드롭다운), `_onWindowKeyDown`은 `navigateByTab`을 호출하지 않고 즉시 반환하여 외부 입력 요소의 기본 Tab 동작을 보존한다.
 
 #### 4.1.4 프로그래밍 방식 호출
@@ -1113,7 +1113,7 @@ const handledReverse = manager.navigateByTab(true);
 4. 커서는 삽입된 탭 바로 뒤(`insertAt + 1`)로 이동한다.
 5. 일반 `Tab`(Shift 없음)은 편집 중에도 `navigateByTab(false)`을 호출하여 다음 단락 포커스 이동을 유지한다.
 
-#### 레이아웃 의미론 (`ParagraphEngine`)
+#### 레이아웃 의미론 (`TextFrameEngine`)
 
 - **폭 0 마커**: `\t`는 모든 폭 계산 경로에서 0으로 취급된다 (`_charWidthMm`, `getCharWidths`, `genCharStyle`, `genCharStyleFlat`, `_layoutColumnsPass`, `_computeCharOffsets`). 폰트 글리프 폭을 조회하지 않는다.
 - **배치**: 탭은 현재 파트에 그리디하게 배치된다 (폭 0이므로 항상 현재 파트에 들어간다). `cumulativeWidths`를 채우지 않으므로 이후 텍스트의 줄바꿈은 일반 규칙을 따른다.
@@ -1126,7 +1126,7 @@ const handledReverse = manager.navigateByTab(true);
 - **IME 조합은 항상 엔진 렌더 경로**: `_onCompositionUpdate`는 매 음절 `model.textContent`를 갱신한 뒤 **`_debouncedRender()`(rAF 프레임당 1회 병합)로 조합 중 텍스트를 실제 엔진 렌더에 반영**한다. 조합 중에 optimistic span을 쓰지 않는 이유: span 밀어내기(`_shiftFollowingSpans`)는 라인 폭 경계를 모르는 DOM 사이드채널이라 라인 끝 근처 조합 시 span을 파트/컬럼 폭 밖으로 밀어낸다 — `overflow: hidden` 컬럼에서 가려질 뿐 데이터상 라인 밖 배치가 되고, 걸침표 ON 컬럼(`overflow: visible`)에서는 눈에 보인다. 엔진 경로는 wrap·금칙·걸침·정렬을 매 프레임 정확히 계산하므로 조합 중에도 다음 라인으로 랩된다. 프레임 비용은 영문 타이핑과 동일 수준이다 — `_debouncedRender()`가 프레임당 1회로 병합하므로 음절당 다중 렌더가 발생하지 않는다. 탭 라인/우측·중앙 정렬도 동일 엔진 경로를 쓴다.
   - **조합 중 커서 폴백**: 커서 offset이 조합 텍스트 끝을 가리키며, mapper가 rAF 커밋 직후 재구축되기 전(또는 stale) 상태에서 placement가 없으면 `_isComposing && _compositionStartOffset > 0` 분기가 커서를 배치한다 — 커서가 조합 텍스트가 표시될 지점에 머무른다. 폴백은 2단계다: (1) **조합이 시작 위치보다 성장했으면** (`offset > _compositionStartOffset`) 커버리지 끝(`contentFrom + visibleChars`, 로컬 `visibleChars`)의 phantom end 주차(마지막 visible 글자 우측, atEndOfChar)로 배치 — 라인 끝에서 연속 조합으로 조합 문자열이 프레임 visible 커버리지를 넘어 성장하는 동안 커서가 조합 시작 위치로 역주행하지 않고 텍스트 흐름 끝에 유지된다 (virtualization 데모 실측: 라인 끝 조합 28키 — 수정 전 키22부터 커서가 조합 시작 위치 504.1px로 역주행·고정, 수정 후 라인 끝 주차 642.5px 유지; 커밋 시 체인 재배치 + 프레임 이관이 커서를 넘어간 텍스트 쪽으로 정착). (2) 성장하지 않았으면(조합 시작 직후·취소 직후) 기존과 같이 조합 시작 위치의 placement(phantom end 우선)로 배치한다. 엔진 `getCursorPlacement`는 커버리지 밖 offset에 null을 반환하는 시맨틱을 유지한다 — 미배치 텍스트의 위치는 엔진의 지식 밖이며, 라인 끝 주차 폴백은 컨트롤러 폴백 레이어가 소유한다.
 - **일반 타이핑 optimistic span (잔존 경로)**: 단일 글자 영문 입력은 여전히 `_optimisticSpanUpdate`로 커밋 전 1프레임 피드백을 제공한다. 탭 라인/우측·중앙 정렬에서는 생성하지 않는다 — `_shiftFollowingSpans`/`_computeTempSpanLeft`는 좌측 정렬 가정(오른쪽 밀어내기)으로 설계되어 방향이 반전되기 때문. 라인 끝 밀어남은 다음 rAF 커밋(flushRender)이 즉시 확정하므로 지연이 없다.
-- **인쇄**: `buildParagraphPrintPostData`는 `\t`를 출력에서 제외한다 (좌표는 charOffsets 기반으로 그대로 유지).
+- **인쇄**: `buildTextFramePrintPostData`는 `\t`를 출력에서 제외한다 (좌표는 charOffsets 기반으로 그대로 유지).
 - **붙여넣기**: 클립보드에서 붙여넣은 텍스트의 `\t`도 Right Indent Tab으로 동작한다 (의도된 동작).
 
 #### 검증
@@ -1172,7 +1172,7 @@ selection 없는 커서 상태에서 증감 단축키(크기/자간/장평/공�
 #### 동작 상세
 
 1. **물리 키 판별**: 브래킷·콤마·피리오드 계열은 `event.code`(`BracketLeft`/`BracketRight`/`Comma`/`Period`)로 판별한다. Shift/Alt 조합에서 `event.key`가 레이아웃 의존 문자로 변하기 때문이다 (`Shift+.` → `">"`, macOS `⌥+[` → `"‘"`). Chrome DevTools의 `Cmd+Option+[` 탭 전환과 동일한 관례. 문자 키(b/i)는 기존 a/c/x와 동일하게 `event.key`로 판별한다.
-2. **per-run 상대 증감 (옵션 B)**: `adjustStyleInRange(runMap, start, end, paragraphEffectiveTextStyle, field, adjust)`가 선택 범위 안의 **각 런의 현재값**(런 오버라이드가 없으면 문단 effective 값)을 `adjust` 콜백에 전달하고, run별 결과값을 주입한다. 혼합 선택(5.0mm run과 4.0mm run이 섞인 선택)에서도 런 간 **상대 차이가 보존**된다 — `applyStyleToRange`의 균일 절대값 주입과의 차이점.
+2. **per-run 상대 증감 (옵션 B)**: `adjustStyleInRange(runMap, start, end, textFrameEffectiveTextStyle, field, adjust)`가 선택 범위 안의 **각 런의 현재값**(런 오버라이드가 없으면 문단 effective 값)을 `adjust` 콜백에 전달하고, run별 결과값을 주입한다. 혼합 선택(5.0mm run과 4.0mm run이 섞인 선택)에서도 런 간 **상대 차이가 보존**된다 — `applyStyleToRange`의 균일 절대값 주입과의 차이점.
 3. **부동소수점 정규화**: `adjust` 콜백이 결과값을 1e-9 정밀도로 반올림한다. 연타 시 `4.0999999...` 같은 오차가 누적되어 `normalizeRunMap`의 문단 기본값 비교(정확 비교)와 `_computeLayoutInputHash`가 어긋나는 것을 방지한다. 호스트가 비십진 스텝(1U = 0.03125em, 0.5pt)을 주입해도 왕복이 안정적이다.
 4. **런 언랩 정리**: 주입 후 `normalizeRunMap`으로 문단 effective와 동일해진 필드를 제거한다 — 문단 기본 자간 −0.1에서 10회 감소 후 다시 10회 증가하면 run이 자동으로 언랩되어 인접 런과 병합된다. 데이터는 항상 최소 런 형태를 유지한다.
 5. **selection 가드**: `_adjustSelectionMetric`은 selection이 없거나 빈 selection(`start >= end`)이면 즉시 반환한다 — 커서 상태는 `_adjustOrPendingMetric` 라우터가 pending 증감으로 갈라내므로 이 가드에 도달하지 않는다. `_toggleInlineStyle`도 동일한 가드를 가진다.
@@ -1218,10 +1218,10 @@ Enter/Tab으로 삽입되는 개행·탭은 pending을 적용하지 않는다 �
 
 #### 해제 조건
 
-- **커서 이동** (사용자 조작): mousedown 커서 이동, 화살표 키, 외부 `setCursor` — `_releasePendingOnCursorMove()`. 단, **오프셋이 실제로 변경된 경우에만** 해제한다 (`_releasePendingIfCursorMoved`) — blur → 재포커스 사이 커서는 컨트롤러에 보존되므로, 같은 오프셋으로의 재진입(mousedown 재클릭, `setCursor` 복원·`focusParagraph` 커서 복원)은 커서 이동이 아니며 pending은 유지된다.
+- **커서 이동** (사용자 조작): mousedown 커서 이동, 화살표 키, 외부 `setCursor` — `_releasePendingOnCursorMove()`. 단, **오프셋이 실제로 변경된 경우에만** 해제한다 (`_releasePendingIfCursorMoved`) — blur → 재포커스 사이 커서는 컨트롤러에 보존되므로, 같은 오프셋으로의 재진입(mousedown 재클릭, `setCursor` 복원·`focusTextFrame` 커서 복원)은 커서 이동이 아니며 pending은 유지된다.
 - **selection 형성**: `_extendSelection` (Shift+화살표, Shift+클릭, 드래그)
 - **blur**: 컨트롤러 상태 유지 규칙에 따름 (커서/selection은 보존되므로 pending도 유지 — 재포커스 시 계속 적용)
-- **data setter reconcile (disconnect/reconnect)**: `LayoutParagraphElement`는 `disconnectedCallback`에서 커서 offset·**bias**(`cursorBias`)·selection을 저장하고, `connectedCallback`에서 `setCursor` + `setCursorBias` + `setSelection`으로 복원한다 — 주차 상태(라인 경계 소속)도 복원되어 커서가 같은 라인에 그려진다. bias 저장이 없으면(구현) 주차 커서가 reconnect 후 기본 경로 렌더로 빠져 이웃 라인에 그려질 수 있다.
+- **data setter reconcile (disconnect/reconnect)**: `LayoutTextFrameElement`는 `disconnectedCallback`에서 커서 offset·**bias**(`cursorBias`)·selection을 저장하고, `connectedCallback`에서 `setCursor` + `setCursorBias` + `setSelection`으로 복원한다 — 주차 상태(라인 경계 소속)도 복원되어 커서가 같은 라인에 그려진다. bias 저장이 없으면(구현) 주차 커서가 reconnect 후 기본 경로 렌더로 빠져 이웃 라인에 그려질 수 있다.
 - **입력으로 인한 커서 이동은 제외**: 타이핑 직후의 offset 갱신은 pending을 소진하지 않는다 — 연속 타이핑까지 적용된다.
 - **명시적 해제**: `setPendingNextStyle(undefined)` (툴바에서 모든 pending 필드가 제거되었을 때)
 
@@ -1286,7 +1286,7 @@ pending 스타일은 인라인 런으로 삽입되므로 `TextInlineStyle`의 14
 
   - **plain↔cc 공간 보정 게이트 (`_ccShiftFor`)**: `getCharRect` 입력은 plain(커서 모델) 공간이고 파트 합산 walk는 cc 공간(endOfBlock마다 `\n` 미소비)이다. 이 라인의 `\n`은 대상 오프셋이 그 `\n` **엄격히 이후**일 때만 보정 카운트한다 (게이트 `plainOffset > range.endOffset`) — 라인 내부 오프셋(startOffset < plainOffset ≤ endOffset)은 `\n`을 아직 지나치지 않았다. startOffset 게이트면 라인 내부 전체가 +1 보정되어 엔터 라인의 첫 글자 이후 전부가 한 글자 뒤 글자의 rect를 반환했다 (커서가 D-E 사이에 있는데 D 앞에 그려짐). 마지막 라인(endOfText, `\n` 없음)은 `plain[absIdx] === '\n'` 재확인이 보정을 건너뛴다. 검증: `scripts/verify-caret-parking.mjs` [20].
 
-  - **overflow 시 textarea 위치 클램핑**: `_updateCursorPosition()`은 paragraph visible 영역 높이(`getBoundingClientRect().height / scale`)를 구하고, `textarea.style.top`을 `0 ~ visibleHeightPx - 1`로 클램핑한다. 커서 요소(`_cursorEl`)는 overflow 영역에 그대로 표시되지만, textarea(브라우저 스크롤 유발원)만 visible 영역 내에 머물러 `focus()`/`setSelectionRange()` 시 브라우저가 상위 스크롤 컨테이너를 강제 스크롤하는 것을 방지한다.
+  - **overflow 시 textarea 위치 클램핑**: `_updateCursorPosition()`은 textFrame visible 영역 높이(`getBoundingClientRect().height / scale`)를 구하고, `textarea.style.top`을 `0 ~ visibleHeightPx - 1`로 클램핑한다. 커서 요소(`_cursorEl`)는 overflow 영역에 그대로 표시되지만, textarea(브라우저 스크롤 유발원)만 visible 영역 내에 머물러 `focus()`/`setSelectionRange()` 시 브라우저가 상위 스크롤 컨테이너를 강제 스크롤하는 것을 방지한다.
 
 - **`Shift`**: 스틱 동작 없이 `offset ± 1`로 선택 영역을 확장한다. `_extendSelection(targetOffset)` 호출.
 - **`Ctrl`/`Cmd`**: 단어 단위 이동 (`_findWordStart` / `_findWordEnd`). 스틱 동작 없음.
@@ -1376,7 +1376,7 @@ pending 스타일은 인라인 런으로 삽입되므로 `TextInlineStyle`의 14
 
 #### 오버플로 라인 커서 클램프
 
-paragraph가 오버플로된 경우(마지막 컬럼에 배치되지 못한 라인이 `display: none`으로 렌더 — `docs/TEXT_ENGINE.md` §오버플로 라인 DOM 노드 생략), 화살표 키·End 이동의 착지 offset이 **첫 오버플로 라인 직전 경계**(`ParagraphEngine.maxVisibleCursorOffset`)를 넘지 않도록 클램프한다.
+textFrame가 오버플로된 경우(마지막 컬럼에 배치되지 못한 라인이 `display: none`으로 렌더 — `docs/TEXT_ENGINE.md` §오버플로 라인 DOM 노드 생략), 화살표 키·End 이동의 착지 offset이 **첫 오버플로 라인 직전 경계**(`TextFrameEngine.maxVisibleCursorOffset`)를 넘지 않도록 클램프한다.
 
 **경계 값 (`maxVisibleCursorOffset`)**: `columnContents`를 `visibleChars`와 동일한 라인 높이 기준(`effectiveColumnHeight = parentHeight + (lineHeight - fontSize)`)으로 순회해, 첫 overflow 라인 직전까지의 plain 공간 오프셋을 누적한다. 누적 규칙은 mapper의 source offset walk와 동일하다(파트 content 길이 = 선행 공백 + 가시 문자 + 후행 공백, endOfBlock 라인 뒤 `\n` 소비). 경계는 다음 중 하나다:
 
@@ -1394,7 +1394,7 @@ paragraph가 오버플로된 경우(마지막 컬럼에 배치되지 못한 라�
 | `End` (plain/Shift) | 커서가 경계 offset 위에 있으면 논리 라인이 오버플로 라인이라 그 끝(숨김 영역)을 계산한다 — 결과가 경계를 넘으면 경계로 되돌린다. 경계 offset은 phantom end placement를 참조해 커서가 마지막 visible 문자 오른쪽에 그려진다 |
 | `Ctrl`/`Cmd`+`End` (plain/Shift) | 단일 블록 텍스트에서 문서 끝 자체가 숨김 영역이므로 경계로 클램프한다 |
 
-**스레드 프레임 무영향**: `_cursorMaxOffset()`는 `model.isThreadFrame`에서 `null`을 반환해 클램프를 스킵한다. 스레드 프레임의 커서 이동은 프레임 경계 이관(`_transferCursorAcrossThreadBoundary` → `EditManager.transferCursorToOwningThreadFrame`)이 소유하며, 기존 이관 흐름은 전혀 건드리지 않는다(§14 제약 사항 "스레드 프레임 경계 이동" 참조). 경계 getter도 프레임 로컬 오프셋을 반환하되, 클램프 소비처는 비-스레드 문단(contentFrom = 0, story 절대 오프셋과 동일)뿐이다.
+**스레드 프레임 무영향**: `_cursorMaxOffset()`는 `model.isThreadtextFrame`에서 `null`을 반환해 클램프를 스킵한다. 스레드 프레임의 커서 이동은 프레임 경계 이관(`_transferCursorAcrossThreadBoundary` → `EditManager.transferCursorToOwningThreadtextFrame`)이 소유하며, 기존 이관 흐름은 전혀 건드리지 않는다(§14 제약 사항 "스레드 프레임 경계 이동" 참조). 경계 getter도 프레임 로컬 오프셋을 반환하되, 클램프 소비처는 비-스레드 문단(contentFrom = 0, story 절대 오프셋과 동일)뿐이다.
 
 검증: `npx tsx scripts/verify-overflow-cursor-clamp.mjs` (24항목 — 엔진 경계/placement 보장/ArrowRight 반복·수렴/Shift·Ctrl 변형/ArrowDown·Up/오버플로 해제 비활성/\n 경계/Ctrl+End/End·Shift+End).
 
@@ -1438,7 +1438,7 @@ paragraph가 오버플로된 경우(마지막 컬럼에 배치되지 못한 라�
 > 레이어는 `interactionLayer` 토글의 패리티 비교용 과도 장치 시절을 거쳐 2026-09-16
 > **상시화 소거**로 확정됐다 — 레이어가 유일 경로이며 세터는 no-op 호환만 남는다.
 >
-> **히트 레이어 구조** (`LayoutParagraphElement._updateInteractionLayer`, `data-interaction-layer` 속성):
+> **히트 레이어 구조** (`LayoutTextFrameElement._updateInteractionLayer`, `data-interaction-layer` 속성):
 >
 > | 속성 | 값 | 근거 |
 > |---|---|---|
@@ -1447,17 +1447,17 @@ paragraph가 오버플로된 경우(마지막 컬럼에 배치되지 못한 라�
 > | `pointer-events` | `auto` — 유일 히트 표면 | |
 > | `z-index` | `Z_INDEX_TEXTAREA` (textarea와 동일 — textarea는 클릭 불요, focus는 컨트롤러 소유) | |
 > | `aria-hidden` | `true` (스크린리더 배제 — 히트 전용) | |
-> | mousedown 핸들러 | `event.preventDefault()` **만** — 네이티브 focus 이동 원천 차단. `stopPropagation()` 금지 — LSC capture·박스 선택 등 소유 규율이 흘러야 한다 | |
+> | mousedown 핸들러 | `event.preventDefault()` **만** — 네이티브 focus 이동 원천 차단. `stopPropagation()` 금지 — LSC capture·프레임 선택 등 소유 규율이 흘러야 한다 | |
 >
 > **렌더 서피스 무전력화** — `pointer-events`는 상속되지 않아 `:host`만으로 불충분하다:
-> - `::slotted(x-layout-column) { pointer-events: none }` (paragraph `_applyStyle` rule) +
+> - `::slotted(x-layout-column) { pointer-events: none }` (textFrame `_applyStyle` rule) +
 >   column `pointerEventsNone` 속성 → column shadow 내부 `:host, * { pointer-events: none }`
 >   (line/part/span 전체 무전력화 — 실측: span 히트 잔존 사례)
 > - canvas `pointerEvents = 'none'` (`:host` rule 반영)
 > - 렌더 후 재보장 — diff 경로의 기존 컬럼도 `render()`마다 동기화
 >
 > **컨트롤러 리스너 등록 대상** — `click`/`mousedown`/`dblclick`은 히트 레이어에
-> 등록된다(생성 시점 `interactionLayerElement ?? paragraph` — 렌더 교체와 무관).
+> 등록된다(생성 시점 `interactionLayerElement ?? textFrame` — 렌더 교체와 무관).
 > `mousemove`/`mouseup`은 document(드래그 종결 수집 — 레이어 밖 mouseup 포함).
 > 구 `retargetInteractionLayer`는 토글 소거로 제거되었다.
 >
@@ -1466,8 +1466,8 @@ paragraph가 오버플로된 경우(마지막 컬럼에 배치되지 못한 라�
 > (preventDefault — focus는 컨트롤러 `focus()`만 소유), (3) 커서/selection 오버레이는
 > shadow 소유라 light DOM 스왑과 무관, (4) 렌더 서피스 pointer-events는 영구 `none`.
 > 결함 D(미포커스 진입 focus 소실 경쟁)의 구조적 해소. 근본 원인 재확정: blur의 근원은
-> LSC 진입 경로의 `focusParagraph` 재호출 → 컨트롤러 destroy/재생성이었다 —
-> `focusParagraph` 파괴적 재생성 금지 + LSC 소유 규율은 **컨트롤러 존재 여부** 기준
+> LSC 진입 경로의 `focusTextFrame` 재호출 → 컨트롤러 destroy/재생성이었다 —
+> `focusTextFrame` 파괴적 재생성 금지 + LSC 소유 규율은 **컨트롤러 존재 여부** 기준
 > (RULES §2.10 참조).
 >
 > **매핑 단일 경로**: 클릭 좌표→오프셋은 **엔진 히트테스트** 단일 구현만 존재한다 —
@@ -1475,8 +1475,8 @@ paragraph가 오버플로된 경우(마지막 컬럼에 배치되지 못한 라�
 > (strict containment + nearest 폴백 + cc→plain 정규화). 구 span 직독 경로와
 > 모드 분기(`_isCanvasMode`)는 소거되었다 — 렌더 모드 무관히 동일 코드가 실행되는
 > 것이 패리티의 구조적 보장이다. 좌표 변환은 레이아웃 네이티브(장평 보정 금지 —
-> b238066, RULES §2.10). **히트 레이어의 소비자 제외**: box hover(`[hovered]`)는
-> box 자신 리스너 — 레이어가 문단 rect를 덮어도 유지된다(S13 실측). 이미지
+> b238066, RULES §2.10). **히트 레이어의 소비자 제외**: frame hover(`[hovered]`)는
+> frame 자신 리스너 — 레이어가 문단 rect를 덮어도 유지된다(S13 실측). 이미지
 > dblclick·마키·셀 선택은 문단 rect 밖 또는 LSC capture 소유 — 무변경.
 
 `TextEditController`는 단락 요소에서 발생하는 마우스 이벤트를 처리한다. `_onClick`, `_onMouseDown`, `_onMouseMove`, `_onMouseUp`, `_onDoubleClick`, `_onTripleClick` 메서드가 담당한다.
@@ -1495,7 +1495,7 @@ paragraph가 오버플로된 경우(마지막 컬럼에 배치되지 못한 라�
 | 마우스 드래그 | `mousedown` 위치를 anchor로, 마우스 위치를 focus로 하는 선택 영역 생성 |
 | 드래그 중 마우스 이동 | `requestAnimationFrame`과 저장된 최신 좌표를 사용해 빠른 이동에도 선택 영역이 정확히 따라간다. `_onMouseMove`는 `clientX`/`clientY`를 즉시 저장하고, 실제 계산은 `requestAnimationFrame` 콜백에서 수행한다. |
 | `MouseUp` | 드래그 상태를 종료하고 문서 전체의 `mousemove` 리스너를 제거한다. `_wasDragged === true`이면 `EditManager._suppressLayoutClick()`으로 후속 `click` 이벤트를 소비하여 `LayoutSelectionController._onClick`이 텍스트 선택을 가로채지 못하도록 한다. |
-| 문단 rect 밖 클릭 | 무시 (rect 내부 가드 — 레이어 밖은 LSC·박스 선택 소유) |
+| 문단 rect 밖 클릭 | 무시 (rect 내부 가드 — 레이어 밖은 LSC·프레임 선택 소유) |
 
 **행동 규격 원칙**: 위 표는 현행 코드 = 규격이다 — 문서 서술과 코드가 어긋나면 코드를
 따르고 이 표를 갱신한다. 회귀 방어는 `verify-interaction-parity.mjs`(21항목 — dom/canvas
@@ -1556,7 +1556,7 @@ paragraph가 오버플로된 경우(마지막 컬럼에 배치되지 못한 라�
    - `_isMouseDown = false`, `_selectionAnchor = null`.
    - 예약된 rAF를 취소.
    - document에서 `mousemove` 리스너 제거.
-   - `_wasDragged === true`이면 `EditManager._suppressLayoutClick()` 호출. 이 호출은 window capture phase에 일회성 `click` 리스너를 등록하여, 드래그 종료 직후에 발생하는 `click` 이벤트가 `LayoutSelectionController._onClick`에 도달하지 못하도록 소비한다. 마우스가 paragraph를 벗어나거나 오버랩된 다른 요소 위에서 `mouseup`이 발생해도, `mousedown`으로 시작된 드래그 시퀀스가 `mouseup`까지 마우스 이벤트의 소유권을 유지하여 텍스트 선택이 다른 요소 선택으로 가로채이지 않는다. `click`이 발생하지 않으면 200ms 타임아웃 후 자동 제거된다.
+   - `_wasDragged === true`이면 `EditManager._suppressLayoutClick()` 호출. 이 호출은 window capture phase에 일회성 `click` 리스너를 등록하여, 드래그 종료 직후에 발생하는 `click` 이벤트가 `LayoutSelectionController._onClick`에 도달하지 못하도록 소비한다. 마우스가 textFrame를 벗어나거나 오버랩된 다른 요소 위에서 `mouseup`이 발생해도, `mousedown`으로 시작된 드래그 시퀀스가 `mouseup`까지 마우스 이벤트의 소유권을 유지하여 텍스트 선택이 다른 요소 선택으로 가로채이지 않는다. `click`이 발생하지 않으면 200ms 타임아웃 후 자동 제거된다.
 
 ### 5.4 더블클릭
 
@@ -1601,7 +1601,7 @@ flowchart TD
 
 IME 입력은 `compositionstart` → `compositionupdate` (여러 번) → `compositionend` 또는 `compositioncancel`의 생명 주기를 가진다.
 
-**엔진 통합 방식**: 조합 중인 텍스트를 `model.textContent`에 즉시 반영하여 `ParagraphEngine`이 라인 넘침(overflow) 계산과 금칙어 규칙 적용에 조합 글자를 포함하도록 한다. 별도의 임시 조합 span을 사용하지 않고, `scheduleRender()`(microtask)로 엔진 재레이아웃을 즉시 트리거하여 글자 위치 변경(금칙어 규칙 등)을 지연 없이 DOM에 반영한다. 엔진이 렌더링한 결과의 조합 범위 span에 밑줄 스타일을 적용한다.
+**엔진 통합 방식**: 조합 중인 텍스트를 `model.textContent`에 즉시 반영하여 `TextFrameEngine`이 라인 넘침(overflow) 계산과 금칙어 규칙 적용에 조합 글자를 포함하도록 한다. 별도의 임시 조합 span을 사용하지 않고, `scheduleRender()`(microtask)로 엔진 재레이아웃을 즉시 트리거하여 글자 위치 변경(금칙어 규칙 등)을 지연 없이 DOM에 반영한다. 엔진이 렌더링한 결과의 조합 범위 span에 밑줄 스타일을 적용한다.
 
 **IME 피드백 마커 계약**: 조합 중 밑줄은 **런 장식(`underline`) 설정과 무관하게 항상 표시된다** — 조합 중임을 사용자에게 알리는 마커다. 밑줄 색상은 런 `underlineColor` → 문단 `underlineColor` → 런 `color` → 문단 `color` 폴백 체인을 따르며 모두 비어 있으면 ColorRegistry 기본색(K100 검정)으로 그려진다. breakline은 기존 런 스타일 폴백 체인을 유지한다(마커 대상 아님). 조합 확정 시 마커는 제거되며, 확정 텍스트에 밑줄이 필요하면 런 장식 주입(`applyInlineStyle`)이 별도로 필요하다.
 
@@ -1612,7 +1612,7 @@ sequenceDiagram
     participant User as 사용자
     participant TA as textarea
     participant EC as TextEditController
-    participant Model as ParagraphEngine
+    participant Model as TextFrameEngine
     participant DOM as 렌더링된 span
 
     User->>TA: 한글 조합 시작
@@ -1633,7 +1633,7 @@ sequenceDiagram
         TA->>EC: compositionend
         EC->>Model: textContent = textarea.value
         EC->>EC: _clearCompositionUnderline()
-        EC->>Model: paragraph.flushRender()
+        EC->>Model: textFrame.flushRender()
     else 취소
         TA->>EC: compositioncancel
         EC->>Model: textContent = _compositionBeforeContent
@@ -1644,7 +1644,7 @@ sequenceDiagram
 ### 6.1 `compositionstart` 내부 처리
 
 1. `_compositionSession`을 증가시키고 `_isComposing = true`로 설정. `_compositionData = ""` 초기화.
-2. 진행 중인 `_debounceTimer`가 있으면 취소하고 즉시 `paragraph.render()`를 호출.
+2. 진행 중인 `_debounceTimer`가 있으면 취소하고 즉시 `textFrame.render()`를 호출.
 3. 활성 선택 영역이 있으면:
    - `selection.normalized()`로 시작/끝을 구한다.
    - `_compositionStartOffset = normalized.start.textOffset`.
@@ -1653,7 +1653,7 @@ sequenceDiagram
 4. 활성 선택 영역이 없으면 `_compositionStartOffset = _cursorModel.offset`.
 5. `_compositionBeforeContent`를 선택 삭제 후의 `textarea.value`로 캡처.
 6. `_cursorModel.selection = null`, `_updateSelection()`.
-7. `paragraph.scheduleRender()` 호출 (마이크로태스크 배치).
+7. `textFrame.scheduleRender()` 호출 (마이크로태스크 배치).
 8. `_updateCursorPosition()` 호출.
 
 ### 6.2 `compositionupdate` 내부 처리
@@ -1675,7 +1675,7 @@ sequenceDiagram
 3. `composedLength = textarea.value.length - _compositionBeforeContent.length`로 조합 확정 길이 계산.
 4. textarea 값과 모델 평문이 불일치하면 `model.textContent = plainToInline(textarea.value, _runMap)`으로 동기화. 이후 `this._runMap = runMapFromContent(model.textContent)`로 런 맵 재추출.
 5. 커서 offset 계산: `_cursorModel.offset = _compositionStartOffset + composedLength`.
-6. `paragraph.flushRender()` 호출로 전체 재래핑.
+6. `textFrame.flushRender()` 호출로 전체 재래핑.
 7. `_clearCompositionUnderline()` 호출로 조합 중 임시 장식 div 제거.
 8. `_updateCursorPosition()` 호출.
 
@@ -1687,7 +1687,7 @@ sequenceDiagram
 4. `_cursorModel.offset = _compositionStartOffset`.
 5. `textarea.setSelectionRange(_compositionStartOffset, _compositionStartOffset)`.
 6. `_debounceTimer`가 있으면 취소.
-7. `paragraph.render()` 호출.
+7. `textFrame.render()` 호출.
 8. `_clearCompositionUnderline()` 호출로 조합 중 임시 장식 div 제거.
 9. `_updateCursorPosition()` 호출.
 10. `_manager._notifyTextChange(this)` 호출.
@@ -1702,7 +1702,7 @@ sequenceDiagram
 - textarea 값과 모델 평문이 불일치하면 `model.textContent = plainToInline(textarea.value, _runMap)`으로 동기화 후 `this._runMap = runMapFromContent(model.textContent)`.
 - `composedLength`로 커서 offset 갱신.
 - `_debounceTimer`가 있으면 취소.
-- `paragraph.render()` 호출.
+- `textFrame.render()` 호출.
 - `_updateCursorPosition()` 호출.
 
 ### 6.6 조합 중 키보드 제어
@@ -1727,7 +1727,7 @@ sequenceDiagram
 편집 표면은 **renderMode를 따른다** — `renderMode='canvas'`(기본, `src/constants/defaults.ts` — `DEFAULT_PARAGRAPH_RENDER_MODE`)이면 포커스 문단도 canvas 렌더로 편집한다. 구 이원 상수(`DEFAULT_CANVAS_EDITING`)와 유효 편집 모드 관문(`effectiveEditMode`)은 2026-09-17 소거되었다. 조합은 다음 차이점을 제외하고 §6과 동일하다:
 
 - **조합 본문**: 기존과 동일 — `model.textContent` 즉시 커밋 설계 덕분에 엔진 `drawList`에 조합 텍스트가 포함되어 canvas 페인트에 반영된다 (추가 작업 없음).
-- **조합 밑줄**: DOM span 밑줄(`_applyCompositionUnderline` — span 쿼리·장식 div 삽입) 대신 **엔진 게터 기반 overlay**가 그린다. 엔진 `ParagraphEngine.getCompositionMarkerRects(sourceOffset, length)`가 조합 범위의 마커 rect(지면 절대 mm, `_computeDecorations`와 동일 기하·트랙 병합 규칙, underline 강제 활성)를 단일 소스로 산출하고, 컨트롤러 `_renderCompositionOverlay`는 **mm→px 변환과 shadow overlay 배치만** 수행한다(RULES §3 엔진 단일 소스 — 구 구현의 컨트롤러 조립 경로는 px top에 lineMaxFs(mm)를 단위 혼용으로 더해 글자 상단 ~30%에 선이 그려지는 결함을 만들었다(실측: decoTop 3.76px vs 하단 기대 14.88px) — 조립 경로 소거로 재발 구조적으로 방어). shadow root 소유 절대 배치 div(`<x-layout-selection>`과 동일 패턴). **underline은 IME 피드백 마커로 런 장식 미설정 조합에서도 항상 그려진다**(§6 마커 계약 — DOM 경로와 동일 게이트), breakline은 런 설정 ON일 때만 그려진다. 해제는 `_clearCompositionUnderline`의 표면 무관 단일 관문(`_removeCompositionOverlay`)이 소유한다 — compositionend/cancel/blur/destroy가 모두 이 관문으로 수렴한다. **오프셋 공간 계약**: `getCompositionMarkerRects` 입력은 **프레임-로컬 plain 오프셋**(`getCharRect`와 동일 — contentFrom 미포함)이다. 컨트롤러는 story 절대 커서 공간 오프셋(`_compositionStartOffset`)을 `start - model.contentFrom`으로 로컬 환산 후 전달한다 (`_applyCompositionUnderline`의 DOM 경로와 동일 변환). story 절대를 원 전달하면 스레드 2번째 프레임(contentFrom > 0)부터 조합 밑줄이 overset(숨김) 라인의 잘못된 위치에 그려진다 (실측: frame2 contentFrom=1112, story 오프셋 원 전달 시 deco가 빈 rect 산출 — `verify-canvas-thread-editing.mjs` CT-1b가 잠근다). **문단 스타일 교차 전파**: 교차 선택에서 `applyTextStyle({}, paragraphPatch)`의 문단 전용 필드(indent 포함 — ParagraphStyle 소속)는 anchor와 선택이 닿는 타 프레임 모두에 반영되며 textStyle에 오주입되지 않는다 (구 textPatch→ParagraphStyle 캐스팅 합병 소거 — CT-4/CT-4b가 잠근다).
+- **조합 밑줄**: DOM span 밑줄(`_applyCompositionUnderline` — span 쿼리·장식 div 삽입) 대신 **엔진 게터 기반 overlay**가 그린다. 엔진 `TextFrameEngine.getCompositionMarkerRects(sourceOffset, length)`가 조합 범위의 마커 rect(지면 절대 mm, `_computeDecorations`와 동일 기하·트랙 병합 규칙, underline 강제 활성)를 단일 소스로 산출하고, 컨트롤러 `_renderCompositionOverlay`는 **mm→px 변환과 shadow overlay 배치만** 수행한다(RULES §3 엔진 단일 소스 — 구 구현의 컨트롤러 조립 경로는 px top에 lineMaxFs(mm)를 단위 혼용으로 더해 글자 상단 ~30%에 선이 그려지는 결함을 만들었다(실측: decoTop 3.76px vs 하단 기대 14.88px) — 조립 경로 소거로 재발 구조적으로 방어). shadow root 소유 절대 배치 div(`<x-layout-selection>`과 동일 패턴). **underline은 IME 피드백 마커로 런 장식 미설정 조합에서도 항상 그려진다**(§6 마커 계약 — DOM 경로와 동일 게이트), breakline은 런 설정 ON일 때만 그려진다. 해제는 `_clearCompositionUnderline`의 표면 무관 단일 관문(`_removeCompositionOverlay`)이 소유한다 — compositionend/cancel/blur/destroy가 모두 이 관문으로 수렴한다. **오프셋 공간 계약**: `getCompositionMarkerRects` 입력은 **프레임-로컬 plain 오프셋**(`getCharRect`와 동일 — contentFrom 미포함)이다. 컨트롤러는 story 절대 커서 공간 오프셋(`_compositionStartOffset`)을 `start - model.contentFrom`으로 로컬 환산 후 전달한다 (`_applyCompositionUnderline`의 DOM 경로와 동일 변환). story 절대를 원 전달하면 스레드 2번째 프레임(contentFrom > 0)부터 조합 밑줄이 overset(숨김) 라인의 잘못된 위치에 그려진다 (실측: frame2 contentFrom=1112, story 오프셋 원 전달 시 deco가 빈 rect 산출 — `verify-canvas-thread-editing.mjs` CT-1b가 잠근다). **문단 스타일 교차 전파**: 교차 선택에서 `applyTextStyle({}, paragraphPatch)`의 문단 전용 필드(indent 포함 — ParagraphStyle 소속)는 anchor와 선택이 닿는 타 프레임 모두에 반영되며 textStyle에 오주입되지 않는다 (구 textPatch→ParagraphStyle 캐스팅 합병 소거 — CT-4/CT-4b가 잠근다).
 - **optimistic span**: canvas 편집 모드에서는 생성 자체를 스킵한다 — 커밋 전 시각 피드백은 `_debouncedRender`의 엔진 drawList 재생성·페인트가 담당하며(rAF 1프레임 지연 수용), 조합은 엔진 커밋 설계라 본문 갭이 없다.
 - **커서/선택**: mapper가 엔진 게터(`getCharRect`/`getOffsetFromPoint`/`cursorLineRanges`) 단일 경로이므로 DOM 모드와 동일 px 좌표로 배치된다. 컬럼 부재 폴백(`getLineRect`/`getFirstColumnRect`)도 엔진 게터(`genLineStyle`/`columnContents`) 기반으로 동작한다. **좌표 공간 계약**: `genLineStyle().top`은 **문단 로컬 mm**(`alignOffsetMm + 누적 lineHeight` — `parentAbsRect.absTop` 미포함)이므로 폴백은 이 값을 그대로 `× ppm` 변환한다 (absTop 감산 금지 — 감산하면 absTop>0 문단에서 커서가 문단 rect 위 음수 top에 배치된다. `getCharRect().top`은 지면 절대 mm라 감산이 정당하다 — 두 게터의 공간이 다르다. `verify-canvas-thread-editing.mjs` CT-2/CT-3가 잠근다).
 - **DOM 전환**: `renderMode='dom'`을 설정하면 DOM span 트리가 편집 표면이 된다 — optimistic span·조합 span 밑줄 등 DOM 전용 메커니즘이 활성된다. 표면은 문단 단위로 renderMode를 따른다.
@@ -1789,7 +1789,7 @@ type RunMap = RunEntry[];
 
 ### 6A.5 정규화 (normalize)
 
-`normalizeRunMap(runMap, paragraphEffectiveTextStyle)`은 런 맵을 문단 기본 스타일 기준으로 정규화한다:
+`normalizeRunMap(runMap, textFrameEffectiveTextStyle)`은 런 맵을 문단 기본 스타일 기준으로 정규화한다:
 
 1. **런 해제**: 런에 정의된 모든 필드가 문단 유효 텍스트 스타일과 동일하면 `style: undefined`로 복귀 — 문단과 차이가 없는 런은 인라인 구조를 유지할 의미가 없다. 런의 일부 필드만 문단과 같고 다른 필드가 다르면 유지한다(전체 해제만 수행; 필드 단위 정리는 캐스케이드가 담당 — § 6A.5.1).
 2. **병합**: 인접 동일 스타일 런을 병합한다.
@@ -1824,10 +1824,10 @@ type RunMap = RunEntry[];
 | 런 맵 갱신 (`applyStyleToRange`, `runMapFromContent`) | 편집 계층 (`run-map.ts`) | textarea 평문 ↔ 인라인 런 매핑은 편집 도메인의 데이터 구조다. 엔진은 이 맵을 모른다. 텍스트 입력/삭제 후에는 `runMapFromContent(model.textContent)`로 content에서 재추출하고, 스타일 주입 후에는 `applyStyleToRange`로 갱신한다. |
 | **문단 기본중복 필드 정리** (주입 후 `effectiveTextStyle`와 동일해진 필드의 런 제거) | **편집 계층** (`TextEditController._applyTextStyle`, runMap 위에서 수행) | **의도된 편집 영역 배치다.** 이 정리는 편집 정책(사용자 주입의 해석)이며, 엔진이 받는 것은 정규화가 끝난 런 배열이다. `run-map.ts`/컨트롤러에 두는 것이 계층 규약에 부합 — `normalizeRunMap`에 흡수하지 않는다. |
 | `model.textContent = plainToInline(text, runMap)` | 편집 → 엔진 경계 | 편집 계층의 유일한 엔진 반영 지점. 여기까지만 데이터를 만들고 |
-| 래핑/금칙어/컬럼 배치 (`layoutText`) | **엔진** (`ParagraphEngine`) | 엔진이 단일 소스. DOM은 관여하지 않는다 |
+| 래핑/금칙어/컬럼 배치 (`layoutText`) | **엔진** (`TextFrameEngine`) | 엔진이 단일 소스. DOM은 관여하지 않는다 |
 | 렌더링 (`columnContents` 소비, span 스타일 적용) | DOM (`column.element.ts`) | 엔진 출력(`TextLineData.parts[].inlineStyles`)의 디스플레이만 |
 
-즉 **새 인라인 영역(런)은 반드시 엔진에 반영되며**(`model.textContent` 경유 — `ParagraphEngine.textContent` setter가 `_dirty` 플래그 후 `layoutText()`가 재계산), **스타일 주입은 엔진을 경유**해 데이터가 갱신되고 **DOM은 엔진의 출력(`columnContents`)을 표시만 한다.** 편집 계층이 수행하는 런 맵 가공(위 표 2·3행)은 엔진에 도달하기 전 편집 데이터를 정형하는 단계로, `AGENTS.md`의 "엔진 우선, 단일 소스" 원칙과 충돌하지 않는다 — 엔진은 언제나 정규화 완료된 `TextInlineData[]`만 입력받는다.
+즉 **새 인라인 영역(런)은 반드시 엔진에 반영되며**(`model.textContent` 경유 — `TextFrameEngine.textContent` setter가 `_dirty` 플래그 후 `layoutText()`가 재계산), **스타일 주입은 엔진을 경유**해 데이터가 갱신되고 **DOM은 엔진의 출력(`columnContents`)을 표시만 한다.** 편집 계층이 수행하는 런 맵 가공(위 표 2·3행)은 엔진에 도달하기 전 편집 데이터를 정형하는 단계로, `AGENTS.md`의 "엔진 우선, 단일 소스" 원칙과 충돌하지 않는다 — 엔진은 언제나 정규화 완료된 `TextInlineData[]`만 입력받는다.
 
 > ⚠️ 유지 보수 규칙: `normalizeRunMap`(run-map.ts)은 "런 전체 해제 + 인접 병합"만 담당하고, "문단 기본과 동일해진 개별 필드의 제거"는 `TextEditController._applyTextStyle`(selection 경로와 캐스케이드 경로 2곳)이 담당한다. 이 책임 분할을 run-map.ts로 흡수하거나 엔진으로 옮기지 않는다 — 편집 정책은 편집 계층에 둔다.
 
@@ -1835,20 +1835,20 @@ type RunMap = RunEntry[];
 
 | 편집 상태 | 인라인 가능 필드<sup>※1</sup> | 인라인 불가 필드<sup>※2</sup> |
 |-----------|------------------------------|------------------------------|
-| 텍스트편집모드, 포커스 + **selection 있음** | 선택 범위에 런 주입 (`applyStyleToRange`). 이미 런이 있으면 **새 런을 만들지 않고 해당 필드만 오버라이드** | paragraph |
-| 텍스트편집모드, 포커스 + selection 없음 | **paragraph 자체 스타일** 수정 + 명시 주입 필드를 **내부 모든 런에 캐스케이드** (커서 위치와 무관) | paragraph |
-| 포커스 없음 + **paragraph / paragraph-box selected (단일·복수 모두)** | **선택된 모든 대상**의 paragraph 자체 스타일 수정 + 명시 주입 필드 전체 캐스케이드. lock된 대상은 스킵. 하나라도 성공하면 `true` | paragraph |
+| 텍스트편집모드, 포커스 + **selection 있음** | 선택 범위에 런 주입 (`applyStyleToRange`). 이미 런이 있으면 **새 런을 만들지 않고 해당 필드만 오버라이드** | textFrame |
+| 텍스트편집모드, 포커스 + selection 없음 | **textFrame 자체 스타일** 수정 + 명시 주입 필드를 **내부 모든 런에 캐스케이드** (커서 위치와 무관) | textFrame |
+| 포커스 없음 + **textFrame / textFrame-frame selected (단일·복수 모두)** | **선택된 모든 대상**의 textFrame 자체 스타일 수정 + 명시 주입 필드 전체 캐스케이드. lock된 대상은 스킵. 하나라도 성공하면 `true` | textFrame |
 
 > ※1 인라인 가능 필드: `fontFamily`, `fontSize`, `fontWeight`, `fontStyle`, `color`, `letterSpacing`, `widthRatio`, `spaceRatio` (TextInlineStyle에 존재)
-> ※2 문단 전용 필드: `textAlign`, `lineGap`, `lineGapMode`, `indent`, `verticalAlign`, `hangingPunctuation`, `wordWrap` (ParagraphStyle — indent는 구 TextStyle 소속에서 이동) — **항상 paragraph에 적용** (`applyTextStyle({}, { indent: 0.1 })`)
+> ※2 문단 전용 필드: `textAlign`, `lineGap`, `lineGapMode`, `indent`, `verticalAlign`, `hangingPunctuation`, `wordWrap` (ParagraphStyle — indent는 구 TextStyle 소속에서 이동) — **항상 textFrame에 적용** (`applyTextStyle({}, { indent: 0.1 })`)
 
-#### paragraph-box 선택 시 대상 결정 (단일·복수)
+#### textFrame-frame 선택 시 대상 결정 (단일·복수)
 
-- `content-type='paragraph'` box는 바로 하위에 paragraph를 **하나만** 가진다.
-- selected 요소가 paragraph이면 그 paragraph, content-type='paragraph' box면 그 box의 `contentElement`(단일 paragraph)가 주입 대상이다.
-- **복수 선택이면 모든 selected 요소가 대상이다** — 마키/Shift+클릭으로 여러 paragraph-box를 선택한 뒤 주입하면 각 box의 paragraph에 순회 적용된다.
-- lock된 box(또는 lock 조상을 가진 paragraph)는 스킵하며, 나머지는 정상 적용된다. 부분 성공이 허용되어 **하나라도 적용되면 `true`**를 반환하고, 적용 가능한 대상이 하나도 없으면 `false`를 반환한다.
-- content-type이 paragraph가 아닌 box(이미지, 그룹 등)가 선택에 포함되면 그 요소는 무시된다.
+- `content-type='text-frame'` frame는 바로 하위에 textFrame를 **하나만** 가진다.
+- selected 요소가 textFrame이면 그 textFrame, content-type='text-frame' frame면 그 frame의 `contentElement`(단일 textFrame)가 주입 대상이다.
+- **복수 선택이면 모든 selected 요소가 대상이다** — 마키/Shift+클릭으로 여러 textFrame-frame를 선택한 뒤 주입하면 각 frame의 textFrame에 순회 적용된다.
+- lock된 frame(또는 lock 조상을 가진 textFrame)는 스킵하며, 나머지는 정상 적용된다. 부분 성공이 허용되어 **하나라도 적용되면 `true`**를 반환하고, 적용 가능한 대상이 하나도 없으면 `false`를 반환한다.
+- content-type이 textFrame가 아닌 frame(이미지, 그룹 등)가 선택에 포함되면 그 요소는 무시된다.
 
 #### 상속 회귀(inherit revert) 규칙
 
@@ -1856,64 +1856,64 @@ type RunMap = RunEntry[];
 
 | 전달 값 | 해석 | 동작 |
 |---------|------|------|
-| patch 값 === 대상 paragraph의 `inheritStyle` 같은 필드 | "사용자가 기본값을 골랐다" | 오버라이드를 생성하지 않고, 기존 오버라이드를 **제거** (기본으로 회귀) |
+| patch 값 === 대상 textFrame의 `inheritStyle` 같은 필드 | "사용자가 기본값을 골랐다" | 오버라이드를 생성하지 않고, 기존 오버라이드를 **제거** (기본으로 회귀) |
 | patch 필드 값이 **`undefined`** (명시 전달) | "해당 필드의 오버라이드를 취소" | 기존 오버라이드 **제거** |
-| patch 값이 inherit과 다른 정의된 값 | 일반 주입 | 기존 규칙대로 런/paragraph에 주입 |
+| patch 값이 inherit과 다른 정의된 값 | 일반 주입 | 기존 규칙대로 런/textFrame에 주입 |
 
 - 제거는 `stripRunFields`로 수행: **모든 런**에서 해당 필드를 delete하고, 빈 스타일 런은 해제, 인접 동일 런 병합.
-- paragraph 자체 스타일에는 "inherit과 동일한 값"을 명시로 저장하지 않는다 — `resolvedTextPatch`/`resolvedParagraphPatch`가 이미 inherit 동등 필드를 제거한 상태로 병합된다.
+- textFrame 자체 스타일에는 "inherit과 동일한 값"을 명시로 저장하지 않는다 — `resolvedTextPatch`/`resolvedTextFramePatch`가 이미 inherit 동등 필드를 제거한 상태로 병합된다.
 - 구현: `run-map.ts`의 `resolvePatchAgainstInherit()` (patch 정리) + `stripRunFields()` (런 필드 제거).
 
 > ⚠️ **구현 시 주의 (Partial 함수 함정)**: "undefined 전달" 판별은 반드시 `Object.prototype.hasOwnProperty.call(textPatch, field)`로 **명시 전달** 여부를 먼저 확인해야 한다. `Partial` 객체의 미정의 필드도 `undefined`이므로 이 체크가 없으면 patch에 없는 모든 인라인 필드가 전체 런에서 삭제되는 재앙이 발생한다.
 
-**selection 경로와 paragraph 선반영의 상호 배타**: selection 주입 시 인라인 가능 필드를 paragraph 자체 스타일에 먼저 반영하면 안 된다 — `effectiveTextStyle`이 런 값과 동일해져 `normalizeRunMap`이 방금 만든 런을 해제해버린다. paragraph 반영은 (a) 캐스케이드(selection 없음) 경로의 인라인 가능 필드, (b) 인라인 불가 필드에서만 수행한다.
+**selection 경로와 textFrame 선반영의 상호 배타**: selection 주입 시 인라인 가능 필드를 textFrame 자체 스타일에 먼저 반영하면 안 된다 — `effectiveTextStyle`이 런 값과 동일해져 `normalizeRunMap`이 방금 만든 런을 해제해버린다. textFrame 반영은 (a) 캐스케이드(selection 없음) 경로의 인라인 가능 필드, (b) 인라인 불가 필드에서만 수행한다.
 
 #### 캐스케이드(cascade) 동작
 
-selection 없이 paragraph 스타일을 수정할 때(포커스 유무 무관), **사용자가 명시적으로 주입한 필드만** paragraph 내부 **모든 인라인 런**에 일괄 적용된다:
+selection 없이 textFrame 스타일을 수정할 때(포커스 유무 무관), **사용자가 명시적으로 주입한 필드만** textFrame 내부 **모든 인라인 런**에 일괄 적용된다:
 
-- 예: `applyTextStyle({ fontFamily: 'Batang' })` → `paragraph.textStyle.fontFamily = 'Batang'` + 모든 런의 fontFamily가 'Batang'으로 교체. 런의 fontSize/색 등 **다른 필드는 유지**.
-- 이는 paragraph 레벨 변경의 시각적 결과가 전체 텍스트에 반영되도록 하기 위함이다 — 런이 fontFamily 오버라이드를 가지면 문단 폰트 변경의 영향을 받지 않기 때문.
+- 예: `applyTextStyle({ fontFamily: 'Batang' })` → `textFrame.textStyle.fontFamily = 'Batang'` + 모든 런의 fontFamily가 'Batang'으로 교체. 런의 fontSize/색 등 **다른 필드는 유지**.
+- 이는 textFrame 레벨 변경의 시각적 결과가 전체 텍스트에 반영되도록 하기 위함이다 — 런이 fontFamily 오버라이드를 가지면 문단 폰트 변경의 영향을 받지 않기 때문.
 
 #### 캐스케이드 후 필드 정리
 
-캐스케이드로 런 필드가 **주입 후의** 문단 기본값과 동일해지면 해당 필드는 런에서 **제거**된다 (문단 기본을 따르는 중복이므로). 비교는 반드시 paragraph 스타일 갱신 **이후**의 `effectiveTextStyle`로 수행한다 — 갱신 전 값으로 비교하면 캐스케이드로 기본과 같아진 필드가 런에 남는 버그가 발생한다.
+캐스케이드로 런 필드가 **주입 후의** 문단 기본값과 동일해지면 해당 필드는 런에서 **제거**된다 (문단 기본을 따르는 중복이므로). 비교는 반드시 textFrame 스타일 갱신 **이후**의 `effectiveTextStyle`로 수행한다 — 갱신 전 값으로 비교하면 캐스케이드로 기본과 같아진 필드가 런에 남는 버그가 발생한다.
 
 > 예: 문단 기본 fontSize 4, 런 A = `{ fontSize: 7 }`. `applyTextStyle({ fontSize: 7 })`을 실행하면 문단 기본이 7이 되고 캐스케이드로 런의 fontSize도 7이 된다. 주입 후 기본(7)과 비교하므로 런의 fontSize 필드는 제거되고, 런에 다른 차이 필드가 없으면 `normalizeRunMap`이 런을 완전히 해제한다.
 
 #### 테이블 셀 선택과의 경계 (TD 누락 아님)
 
-셀 클릭 시 `LayoutSelectionController._findSelectableBoxFromEvent`는 **TD 자체가 아니라 TD 내부의 box를 반환**한다 (`el.items[0]`). 따라서 `_selectedLayouts`에 들어가는 것은 box이며, box의 `contentType === 'paragraph'`이면 `_resolveSelectedParagraphTargets`가 정상 처리한다 — `LayoutTableCellElement`를 별도 처리하지 않는 것은 누락이 아니라 구조상 불필요하다.
+셀 클릭 시 `LayoutSelectionController._findSelectableFrameFromEvent`는 **TD 자체가 아니라 TD 내부의 frame를 반환**한다 (`el.items[0]`). 따라서 `_selectedLayouts`에 들어가는 것은 frame이며, frame의 `contentType === 'text-frame'`이면 `_resolveSelectedTextFrameTargets`가 정상 처리한다 — `LayoutTableCellElement`를 별도 처리하지 않는 것은 누락이 아니라 구조상 불필요하다.
 
 | 선택 요소                                      | 주입 처리                                                  |
 | ---------------------------------------------- | ---------------------------------------------------------- |
-| 셀 내부 box (content-type='paragraph') — 셀 클릭의 기본 결과 | 정상 주입 ✓                                                |
-| **빈 셀** (box 없음 — 유일하게 TD 자체가 selected) | paragraph가 없어 텍스트 스타일 대상이 아님 → 스킵 (의도됨) |
+| 셀 내부 frame (content-type='text-frame') — 셀 클릭의 기본 결과 | 정상 주입 ✓                                                |
+| **빈 셀** (frame 없음 — 유일하게 TD 자체가 selected) | textFrame가 없어 텍스트 스타일 대상이 아님 → 스킵 (의도됨) |
 | 셀 블록 선택 (`TableKeyboardController`, `cellSelectionChange`) | `_selectedLayouts`에 오지 않는 별도 상태. 호스트 UI도 텍스트 스타일 팝오버를 셀 블록에 적용하지 않으므로 미지원 유지 — 회귀 아님 |
 
-> 셀 블록 선택에 텍스트 스타일 주입이 필요해지면 별도 스펙으로 추가해야 한다 (셀 집합 → 각 셀의 paragraph 수집이 필요).
+> 셀 블록 선택에 텍스트 스타일 주입이 필요해지면 별도 스펙으로 추가해야 한다 (셀 집합 → 각 셀의 textFrame 수집이 필요).
 
 #### undo/redo 스냅샷과 런 배열 — 스냅샷은 자연 반영, 복원에는 가드 우회 필요
 
-**스냅샷 반영은 자동이다.** 런 배열(`TextInlineData[]`)은 `ParagraphEngine.extractData`가 `ParagraphData.content`에 원본 그대로 담아 반환하므로(순수 JSON 구조 — 직렬화 무손실), 호스트가 `element.data`(PageData)를 스냅샷으로 찍으면 런 구조가 별도 처리 없이 포함된다. 텍스트 입력/삭제/IME/스타일 주입 등 모든 편집 경로가 `model.textContent = plainToInline(...)`으로 끝나므로 직렬화 시점의 런 구조는 항상 최신이다.
+**스냅샷 반영은 자동이다.** 런 배열(`TextInlineData[]`)은 `TextFrameEngine.extractData`가 `TextFrameData.content`에 원본 그대로 담아 반환하므로(순수 JSON 구조 — 직렬화 무손실), 호스트가 `element.data`(PageData)를 스냅샷으로 찍으면 런 구조가 별도 처리 없이 포함된다. 텍스트 입력/삭제/IME/스타일 주입 등 모든 편집 경로가 `model.textContent = plainToInline(...)`으로 끝나므로 직렬화 시점의 런 구조는 항상 최신이다.
 
 **복원 경로(`element.data = snapshot`)에서의 런 구조 보존:**
 
-- `paragraph.data` setter가 `_sourceContent = data.content` + `_model.textContent = data.content`로 런 배열을 반영한다.
+- `textFrame.data` setter가 `_sourceContent = data.content` + `_model.textContent = data.content`로 런 배열을 반영한다.
 - `TextEditController`가 재생성되면 생성자가 `inlineToPlain(model.textContent)`로 런 맵을 모델에서 재구축한다 — 스냅샷의 런 스타일 유지.
 - 기존 컨트롤러 재사용 시 `postRender()`의 불일치 안전망(`modelText !== textarea.value`)이 런 맵을 model 기준으로 재동기화한다.
 
 **⚠️ 호스트 구현 주의 — 편집 중 복원의 `isEditingThis` 가드:**
 
-`paragraph.data` setter는 `manager.focusedParagraph === this`이면 **편집 컨트롤러의 `applyExternalContent(content)`로 위임한다**. 이 경로는 model.textContent 갱신과 함께 편집 상태(textarea/런 맵 재구축, 커서·selection 클램핑)까지 재동기화하되, **어떤 편집 이벤트도 발행하지 않는다** — 주 용도가 undo/redo 복원이므로 주입 자체가 새 변경으로 기록되어 히스토리 스택을 오염하는 것을 방지한다. 렌더 갱신(`render-complete`)만 발생한다. 편집 중 외부 주입(pageData 재주입, undo 복원 등)은 포커스 유지 상태에서 정상 반영된다. IME 조합 중에는 조합 커밋과 충돌하지 않도록 무시된다(조합 종료 후 다음 주입부터 적용).
+`textFrame.data` setter는 `manager.focusedTextFrame === this`이면 **편집 컨트롤러의 `applyExternalContent(content)`로 위임한다**. 이 경로는 model.textContent 갱신과 함께 편집 상태(textarea/런 맵 재구축, 커서·selection 클램핑)까지 재동기화하되, **어떤 편집 이벤트도 발행하지 않는다** — 주 용도가 undo/redo 복원이므로 주입 자체가 새 변경으로 기록되어 히스토리 스택을 오염하는 것을 방지한다. 렌더 갱신(`render-complete`)만 발생한다. 편집 중 외부 주입(pageData 재주입, undo 복원 등)은 포커스 유지 상태에서 정상 반영된다. IME 조합 중에는 조합 커밋과 충돌하지 않도록 무시된다(조합 종료 후 다음 주입부터 적용).
 
-편집 중 주입 시 `paragraph.data` setter는 즉시 `layout()`을 수행하지 않는다(`_promoStructureChanged` + `scheduleRender()`만). 이 시점 부모 BoxEngine의 `childEngines`에 이전 트리가 남아 있어 `_layoutStructure`의 existing 교체가 방금 갱신한 model을 구 content의 엔진으로 되돌릴 수 있기 때문이다 — 상위(`page.data` setter)의 최종 `layout()`이 모든 자식 갱신 완료 후 엔진 트리를 재구축한다.
+편집 중 주입 시 `textFrame.data` setter는 즉시 `layout()`을 수행하지 않는다(`_promoStructureChanged` + `scheduleRender()`만). 이 시점 부모 FrameEngine의 `childEngines`에 이전 트리가 남아 있어 `_layoutStructure`의 existing 교체가 방금 갱신한 model을 구 content의 엔진으로 되돌릴 수 있기 때문이다 — 상위(`page.data` setter)의 최종 `layout()`이 모든 자식 갱신 완료 후 엔진 트리를 재구축한다.
 
 단, 컨트롤러가 없는 상태(editableText 미활성)에서 포커스만 있는 경우는 기존과 같이 `model.textContent = data.content` 직접 반영을 유지한다. 호스트가 취하는 blur→복원→재포커스 순서(권장)와 별개로 편집 중 주입은 위 위임 경로로 안전하다:
 
-1. `manager.blurParagraph()` — (권장) 가드 상태 명시적 정리
+1. `manager.blurTextFrame()` — (권장) 가드 상태 명시적 정리
 2. `element.data = snapshot.pageData` — 런 배열 포함 전체 복원 (`applyExternalContent` 경로)
-3. `manager.focusParagraph(focusedParagraphId, { selection })` — 커서/selection 재복원 (스냅샷의 `cursorOffset`/`selectionOffsets` 이용)
+3. `manager.focusTextFrame(focusedTextFrameId, { selection })` — 커서/selection 재복원 (스냅샷의 `cursorOffset`/`selectionOffsets` 이용)
 
 추가 방어: 복원 후 커서 오프셋이 새 content 길이를 초과하면 컨트롤러의 오프셋 클램프(`setCursor`의 maxOffset 처리)가 방어한다. 런 배열이 바뀌어도 평문 오프셋 체계는 유지되므로, 길이가 다른 스냅샷(텍스트 편집 undo)에서만 클램프가 발동한다.
 
@@ -1929,12 +1929,12 @@ selection 없이 paragraph 스타일을 수정할 때(포커스 유무 무관), 
 
 #### 커밋 선행 불변식 (중요)
 
-`textContent`/`textStyle`/`paragraphStyle` 등 ParagraphEngine 개별 setter는 `_dirty` 플래그만 설정하고, 커밋(`layoutText()` → `_dirty = false`)은 `paragraph.render()`에서 수행된다. dirty 상태에서 `extractData`/`printPostData`를 읽으면 `createDirtyError`가 throw된다 (`src/engine/types.ts` Dirty Guard).
+`textContent`/`textStyle`/`paragraphStyle` 등 TextFrameEngine 개별 setter는 `_dirty` 플래그만 설정하고, 커밋(`layoutText()` → `_dirty = false`)은 `textFrame.render()`에서 수행된다. dirty 상태에서 `extractData`/`printPostData`를 읽으면 `createDirtyError`가 throw된다 (`src/engine/types.ts` Dirty Guard).
 
 따라서 **스타일 주입 경로는 이벤트 styleChange/textChange를 dispatch하기 전에 반드시 커밋을 완료해야 한다** — 이벤트 리스너는 동기적으로 `element.data` getter(→ extractData 체인)를 읽을 수 있다. 주입 후 `scheduleRender()`(microtask 지연) 대신 `flushRender()`(동기 렌더링 = 즉시 커밋)를 사용한다:
 
 - `TextEditController._applyTextStyle` / `_applyInlineStyle` / `_toggleInlineStyle` / `normalizeNow`
-- `EditManager._applyParagraphLevelStyle` (focus 없는 selected 경로)
+- `EditManager._applyTextFrameLevelStyle` (focus 없는 selected 경로)
 
 일반 타이핑 경로(`_onInput` 등)는 rAF 디바운스(`_debouncedRender`)를 유지하되, `textContent` 커밋 전에 리스너에 `extractData`를 노출하는 이벤트를 발행하지 않도록 유지한다. dirty 가드와 편집 계층의 책임 분할은 유지 보수 규칙에서 변경하지 않는다.
 
@@ -1943,8 +1943,8 @@ selection 없이 paragraph 스타일을 수정할 때(포커스 유무 무관), 
 | 구성 요소 | 파일 | 역할 |
 |-----------|------|------|
 | `EditManager.applyTextStyle` | `src/edit/edit-manager.ts` | 진입점. 편집 상태 판별 후 컨트롤러 위임 or selected 경로 직접 처리 |
-| `EditManager._resolveSelectedParagraphTargets` | 同 | selected paragraph / paragraph-box → 대상 paragraph 목록 수집 (복수·lock 스킴) |
-| `EditManager._applyParagraphLevelStyle` | 同 | 컨트롤러 없는 selected 경로: 부분 업데이트 + 캐스케이드 + 정규화 |
+| `EditManager._resolveSelectedTextFrameTargets` | 同 | selected textFrame / textFrame-frame → 대상 textFrame 목록 수집 (복수·lock 스킴) |
+| `EditManager._applyTextFrameLevelStyle` | 同 | 컨트롤러 없는 selected 경로: 부분 업데이트 + 캐스케이드 + 정규화 |
 | `TextEditController._applyTextStyle` | `src/edit/text-edit-controller.ts` | 포커스 있는 2방향 라우팅(selection/캐스케이드) 실행 + 커서/selection 보존 |
 | `TextEditController.normalizeNow` | 同 | 런 맵 정규화 + content 재구성 + 커서/selection 보존. 포커스/blur 시 자동 호출 |
 
@@ -1964,18 +1964,18 @@ manager.toggleInlineStyle('fontWeight', 700);
 
 // ─── applyTextStyle: 상태 기반 스타일 주입 ───
 
-// 텍스트편집모드에서 selection 없으면 paragraph + 전체 캐스케이드 (커서 위치 무관)
+// 텍스트편집모드에서 selection 없으면 textFrame + 전체 캐스케이드 (커서 위치 무관)
 manager.applyTextStyle({ fontFamily: 'Batang' });
 
-// 정렬/행간 등 인라인 불가 필드는 항상 paragraph에 적용
+// 정렬/행간 등 인라인 불가 필드는 항상 textFrame에 적용
 manager.applyTextStyle({}, { textAlign: 'center', lineGap: 1.8 });
 
 // 동시 주입: 컬러(인라인 가능) + 정렬(인라인 불가) — 커서 상태로 각각 라우팅
 manager.applyTextStyle({ color: 'darkred' }, { textAlign: 'right' });
 
-// 레이아웃 편집 모드 등 포커스 없이 box/paragraph가 selected인 상태라면
-// 동일 호출이 대상 paragraph의 자체 스타일을 수정 + 전체 캐스케이드한다
-const box = manager.selectedLayouts[0];
+// 레이아웃 편집 모드 등 포커스 없이 frame/textFrame가 selected인 상태라면
+// 동일 호출이 대상 textFrame의 자체 스타일을 수정 + 전체 캐스케이드한다
+const frame = manager.selectedLayouts[0];
 manager.applyTextStyle({ fontWeight: 500 });
 ```
 
@@ -1983,9 +1983,9 @@ manager.applyTextStyle({ fontWeight: 500 });
 
 ## 7. 렌더링 생명 주기와 `TextEditController`
 
-### 7.1 `paragraph.render()` 호출 시 흐름
+### 7.1 `textFrame.render()` 호출 시 흐름
 
-`LayoutParagraphElement.render()`는 다음 단계로 실행된다.
+`LayoutTextFrameElement.render()`는 다음 단계로 실행된다.
 
 1. `_structureDirty` 플래그를 확인.
    - true면 `this._model.resetIncrementalState()` → `this._model.layoutStructure()` → `this._model.layoutText()` 순서로 실행. 그 후 `_structureDirty = false`.
@@ -2007,7 +2007,7 @@ manager.applyTextStyle({ fontWeight: 500 });
 
 ```mermaid
 flowchart TD
-    A[paragraph.render] --> B{구조가 dirty?}
+    A[textFrame.render] --> B{구조가 dirty?}
     B -->|Yes| C[resetIncrementalState]
     B -->|Yes| D[layoutStructure]
     B -->|No| E[layoutText]
@@ -2061,14 +2061,14 @@ flowchart TD
 
 ### 7.3 호스트 프로그램의 책임
 
-호스트 프로그램은 외부에서 `model.textContent`를 변경한 후, 반드시 `paragraph.render()`를 호출해야 한다. `postRender()`는 `render()` 내부에서 자동으로 호출되므로 별도로 호출할 필요는 없다.
+호스트 프로그램은 외부에서 `model.textContent`를 변경한 후, 반드시 `textFrame.render()`를 호출해야 한다. `postRender()`는 `render()` 내부에서 자동으로 호출되므로 별도로 호출할 필요는 없다.
 
 ```ts
 // 외부에서 텍스트 변경
-paragraph.model!.textContent = "변경된 텍스트";
+textFrame.model!.textContent = "변경된 텍스트";
 
 // 렌더링 + postRender 자동 호출
-paragraph.render();
+textFrame.render();
 ```
 
 ### 7.4 렌더링 성능 향상 전략
@@ -2091,11 +2091,11 @@ paragraph.render();
 
 #### 7.4.2 디바운스 렌더링 커서 갱신 시점
 
-텍스트 변경(Backspace, Delete, 붙여넣기, 문자 입력) 후에는 `_updateCursorPosition()`을 즉시 호출하지 않고 `_debouncedRender()`만 예약한다. `_debouncedRender()`는 rAF 콜백 내에서 `_commitPendingInput()`을 호출한다 — `model.hasPendingChanges`가 true면 `paragraph.flushRender()`로 동기 커밋한 뒤 같은 프레임 안에서 `textChange`/`cursorMove`를 프레임당 1회 발행하고, 아니면 `paragraph.scheduleRender()`로 `queueMicrotask` 배치에 참여한다. 연속 타이핑 시 같은 프레임의 여러 키 입력은 하나의 rAF로 병합된다. 커서 위치는 `paragraph.render()` → `postRender()` → `_updateCursorPosition()` 흐름에서 **최신 DOM 기준**으로 갱신된다. 예외: (1) `_onInput`에서 `_optimisticSpan`이 생성된 경우(단일 문자 입력)에는 즉시 `_updateCursorPosition()`을 호출하여 즉각적인 피드백을 제공한다. (2) Enter/compositionend 핸들러는 `paragraph.flushRender()`를 사용하여 대기 중인 `scheduleRender()` 배치를 취소하고 즉시 `render()`를 실행한 후 동기적으로 `_updateCursorPosition()`을 호출한다.
+텍스트 변경(Backspace, Delete, 붙여넣기, 문자 입력) 후에는 `_updateCursorPosition()`을 즉시 호출하지 않고 `_debouncedRender()`만 예약한다. `_debouncedRender()`는 rAF 콜백 내에서 `_commitPendingInput()`을 호출한다 — `model.hasPendingChanges`가 true면 `textFrame.flushRender()`로 동기 커밋한 뒤 같은 프레임 안에서 `textChange`/`cursorMove`를 프레임당 1회 발행하고, 아니면 `textFrame.scheduleRender()`로 `queueMicrotask` 배치에 참여한다. 연속 타이핑 시 같은 프레임의 여러 키 입력은 하나의 rAF로 병합된다. 커서 위치는 `textFrame.render()` → `postRender()` → `_updateCursorPosition()` 흐름에서 **최신 DOM 기준**으로 갱신된다. 예외: (1) `_onInput`에서 `_optimisticSpan`이 생성된 경우(단일 문자 입력)에는 즉시 `_updateCursorPosition()`을 호출하여 즉각적인 피드백을 제공한다. (2) Enter/compositionend 핸들러는 `textFrame.flushRender()`를 사용하여 대기 중인 `scheduleRender()` 배치를 취소하고 즉시 `render()`를 실행한 후 동기적으로 `_updateCursorPosition()`을 호출한다.
 
 #### 7.4.2a dirty 계약과 스냅샷 읽기
 
-`extractData`/`printPostData`는 **순수 읽기**다 — dirty 상태에서 조회하면 `DirtyPendingError`(`e.name === 'DirtyPendingError'`)를 throw하며 자가 치유하지 않는다. 편집 중 단락의 dirty는 이 rAF 디바운스 커밋(커밋 → 이벤트 발행 순서)이 소유하므로, 일관 스냅샷이 필요한 외부 소비자(저장/내보내기/print)는 읽기 전에 `PageEngine.ensureCommitted()`를 호출한다 — `hasPendingChanges`인 **편집 중** 단락은 커밋하지 않고 건너뛰며(편집 파이프라인의 dirty 소유 보호), 나머지 트리(테이블 셀 내부 포함)의 pending 변경을 타입별 커밋한다(Box/Image → `layout()`, Table → `layout()` + `buildCellBoxEngines()`; 셀 하강에서도 단락은 건너뜀). 이 에러가 정상 편집 흐름에서 관찰되면 커밋 순서 버그 신호이며, 자가 치유로 흡수하지 않는다.
+`extractData`/`printPostData`는 **순수 읽기**다 — dirty 상태에서 조회하면 `DirtyPendingError`(`e.name === 'DirtyPendingError'`)를 throw하며 자가 치유하지 않는다. 편집 중 단락의 dirty는 이 rAF 디바운스 커밋(커밋 → 이벤트 발행 순서)이 소유하므로, 일관 스냅샷이 필요한 외부 소비자(저장/내보내기/print)는 읽기 전에 `PageEngine.ensureCommitted()`를 호출한다 — `hasPendingChanges`인 **편집 중** 단락은 커밋하지 않고 건너뛰며(편집 파이프라인의 dirty 소유 보호), 나머지 트리(테이블 셀 내부 포함)의 pending 변경을 타입별 커밋한다(Frame/Image → `layout()`, Table → `layout()` + `buildCellFrameEngines()`; 셀 하강에서도 단락은 건너뜀). 이 에러가 정상 편집 흐름에서 관찰되면 커밋 순서 버그 신호이며, 자가 치유로 흡수하지 않는다.
 
 #### 7.4.3 편집 델타 경로 (run-map 스플라이스)
 
@@ -2149,7 +2149,7 @@ flowchart LR
 
 - 낙관적 span은 `data-temporary="true"` 속성을 가진다.
 - 삽입된 문자 바로 이전(또는 `\n` 위치라면 이전 문자 다음)에 생성된다.
-- `TextEditController._createOptimisticSpan()`은 `ParagraphEngine.genCharStyleFlat()`으로 스타일을 적용한다.
+- `TextEditController._createOptimisticSpan()`은 `TextFrameEngine.genCharStyleFlat()`으로 스타일을 적용한다.
 - 다음 `postRender()` 호출 시 낙관적 span은 제거되고, 실제 렌더링된 span으로 대체된다.
 - **수직 하단 앵커**: `_createOptimisticSpan()`은 삽입 위치 라인의 확정 `maxFontSize`(`_getLineMaxFontSizeAt()`, 라인 데이터 없으면 문단 기본 fontSize 폴백)를 `genCharStyleFlat`의 세 번째 인자로 전달하고, 생성 지점(`_optimisticSpanUpdate` / `_insertOptimisticSpanAtLineStart` — 일반 타이핑 경로)의 `top`을 하드코딩 `'0'` 대신 `_getOptimisticTopMm()`(엔진 `_getCharVerticalOffset` = 라인 maxFontSize − 글자 fontSize)으로 계산한다. 확정 렌더 경로(`column.element.ts _applySpanStyle` → `genCharStyleFlat(char, inlineStyle, lineMaxFontSize)`)와 동일 규칙이므로, 라인 높이보다 작은 글자 타이핑 시에도 확정 렌더까지 하단(베이스라인) 기준으로 표시되고 시각 점프가 없다. 기존에는 `top: '0'`으로 라인 상단 기준 배치되어 작은 글자가 라인 상단에 붙었다가 커밋 후 아래로 떨어지는 현상이 있었다. IME 조합은 이 경로를 쓰지 않는다 (엔진 렌더 경로 통일 — § 4.1.5).
 
@@ -2170,7 +2170,7 @@ flowchart LR
 \n 바로 다음 위치(새 라인 시작)에 입력된 문자의 optimistic span을 삽입한다.
 
 1. `getLineInfoBySourceOffset(sourceOffset)`로 컬럼/라인 인덱스 획득.
-2. `paragraph.querySelectorAll('x-layout-column')`로 컬럼 요소 찾기 (light DOM).
+2. `textFrame.querySelectorAll('x-layout-column')`로 컬럼 요소 찾기 (light DOM).
 3. 컬럼의 shadowRoot에서 `lineIndex`번째 자식(line div)을 찾기.
 4. 임시 span에 `position: absolute; left: 0mm` 적용 (라인 시작이므로 offset 0). `top`은 `_getOptimisticTopMm()`으로 하단 앵커 계산 (§8 참조).
 5. line div의 첫 자식 앞에 optimistic span 삽입 (`lineDiv.insertBefore(newSpan, lineDiv.firstChild)`).
@@ -2192,8 +2192,8 @@ flowchart LR
 `_updateCursorPosition()`은 `_optimisticSpan`이 DOM에 있으면 기존 매핑보다 낙관적 span을 우선한다.
 
 1. `this._optimisticSpan.getBoundingClientRect()`로 span rect 획득.
-2. `cursorEl.top = spanRect.top - paragraphRect.top`.
-3. `cursorEl.left = localLeft + layoutWidth` (span의 레이아웃 오른쪽 끝). span은 `scale: (widthRatio × 0.88), 1`을 가지므로 `spanRect.width`는 `레이아웃 폭 × widthRatio`이다 — `dataset.widthRatio`(§8.2에서 기록한 적용 장평)로 나누어 레이아웃 폭을 복원한다. 기록이 없으면 `paragraph.model?.widthRatio ?? 1` 폴백.
+2. `cursorEl.top = spanRect.top - textFrameRect.top`.
+3. `cursorEl.left = localLeft + layoutWidth` (span의 레이아웃 오른쪽 끝). span은 `scale: (widthRatio × 0.88), 1`을 가지므로 `spanRect.width`는 `레이아웃 폭 × widthRatio`이다 — `dataset.widthRatio`(§8.2에서 기록한 적용 장평)로 나누어 레이아웃 폭을 복원한다. 기록이 없으면 `textFrame.model?.widthRatio ?? 1` 폴백.
 4. `cursorEl.height = spanRect.height`.
 5. `textarea` 위치도 span rect 기준으로 동기화.
 6. 선택 영역이 있으면 커서를 숨긴다.
@@ -2205,39 +2205,39 @@ flowchart LR
 ### 9.1 뷰포트 좌표와 단락 로컬 좌표
 
 - 마우스 이벤트의 `clientX`/`clientY`는 뷰포트 좌표이다.
-- `TextEditCoordinateMapper`는 `paragraph.getBoundingClientRect()`를 빼서 단락 로컬 좌표로 변환한다.
+- `TextEditCoordinateMapper`는 `textFrame.getBoundingClientRect()`를 빼서 단락 로컬 좌표로 변환한다.
 - `getCharRect()`와 `getTextRange()`는 단락 로컬 좌표를 반환한다.
 - `getCharOffsetFromPoint()`와 `getNearestOffsetFromPoint()`는 뷰포트 좌표를 인자로 받는다.
 
 뷰포트 좌표 → 단락 로컬 좌표 변환 공식:
 
 ```ts
-const paragraphRect = paragraph.getBoundingClientRect();
-const localX = event.clientX - paragraphRect.left;
-const localY = event.clientY - paragraphRect.top;
+const textFrameRect = textFrame.getBoundingClientRect();
+const localX = event.clientX - textFrameRect.left;
+const localY = event.clientY - textFrameRect.top;
 ```
 
 `getCharRect()` 내부 변환:
 
 ```ts
 const spanRect = span.getBoundingClientRect();
-const paragraphRect = paragraph.getBoundingClientRect();
+const textFrameRect = textFrame.getBoundingClientRect();
 const scale = layoutDocEl.editManager.scale;
 return new DOMRect(
-  (spanRect.left - paragraphRect.left) / scale,
-  (spanRect.top - paragraphRect.top) / scale,
+  (spanRect.left - textFrameRect.left) / scale,
+  (spanRect.top - textFrameRect.top) / scale,
   spanRect.width / scale,
   spanRect.height / scale,
 );
 ```
 
-> **transform: scale 환경에서의 보정**: 부모 요소에 CSS `transform: scale(s)`가 적용되어 있으면 `getBoundingClientRect()`는 transform 적용 후의 viewport 픽셀을 반환한다. 그런데 커서/선택 DOM 요소는 paragraph의 shadow root 자식이라 paragraph local coordinate(transform 적용 전 픽셀)를 기대한다. 따라서 `getCharRect` / `getFirstColumnRect` / `getTextRange`가 반환하는 top/left/width/height는 모두 `EditManager.scale`로 나누어 local coordinate로 변환한다. 단 `fontSize`는 `getComputedStyle`에서 오므로 local coordinate와 동일하여 보정하지 않는다.
+> **transform: scale 환경에서의 보정**: 부모 요소에 CSS `transform: scale(s)`가 적용되어 있으면 `getBoundingClientRect()`는 transform 적용 후의 viewport 픽셀을 반환한다. 그런데 커서/선택 DOM 요소는 textFrame의 shadow root 자식이라 textFrame local coordinate(transform 적용 전 픽셀)를 기대한다. 따라서 `getCharRect` / `getFirstColumnRect` / `getTextRange`가 반환하는 top/left/width/height는 모두 `EditManager.scale`로 나누어 local coordinate로 변환한다. 단 `fontSize`는 `getComputedStyle`에서 오므로 local coordinate와 동일하여 보정하지 않는다.
 >
 > EditContext API 어댑터는 사용하지 않는다 — Chromium 122+ 전용이고 Safari 미지원(deprecated, `create()` always `null`)이므로, 모든 브라우저에서 textarea 기반 경로로 동작한다. 어댑터 경로를 추가하지 말 것.
 
 ### 9.2 `getCharOffsetFromPoint()`의 binary search 전략
 
-1. `paragraph.querySelectorAll('x-layout-column')`으로 모든 컬럼을 구한다.
+1. `textFrame.querySelectorAll('x-layout-column')`으로 모든 컬럼을 구한다.
 2. 컬럼 범위를 기준으로 x 좌표로 binary search. 클릭한 x가 컬럼 rect 안에 들어오면 해당 컬럼을 선택.
 3. 해당 컬럼의 shadow root 내 span 목록을 얻는다.
 4. span 목록에서 y 좌표로 binary search. y가 span rect 안에 들어오면 x 좌표를 확인.
@@ -2337,13 +2337,13 @@ _taResyncAfterWindowChange`)이 textarea 접근의 전체 표면이다 — 컨�
    시 이관 없이 동일 정합. 검증: `verify-virtualization.mjs` K8 (4항목 — 커밋 커서/
    이관 정착/story 무손상/조합 해제).
 - **Tab 이관 스레드 프레임 커서 (결함 E, 2026-10-03)**: `navigateByTab`의
-  `focusParagraph(옵션 없음)`가 처음 만들어지는 스레드 프레임 컨트롤러의 기본 커서
+  `focusTextFrame(옵션 없음)`가 처음 만들어지는 스레드 프레임 컨트롤러의 기본 커서
   0으로 진입했다 — 스레드 프레임의 0은 자기 coverage `[contentFrom, ...)` 밖 체인
   시작점이다 — 그 상태 타이핑이 (a) 삽입이 첫 체인 시작 위치에 씌워지고 (b) 커밋
-  흐름의 이관이 커서를 다른 체인으로 보냈다 — 사용자 보고 "탭으로 다음 paragraph에
+  흐름의 이관이 커서를 다른 체인으로 보냈다 — 사용자 보고 "탭으로 다음 textFrame에
   가서 타이핑을 쭉 하면 커서가 첫 스레드로 넘어감" (실측: vpage-0 커서 500 → Tab →
   vpage-1 커서 0 — 텍스트 편집(커서 0)이 첫 체인의 맨 앞에 씌워짐). 수정:
-  `navigateByTab`의 텍스트 모드 이관은 타깃 프레임이 `isThreadFrame`이면
+  `navigateByTab`의 텍스트 모드 이관은 타깃 프레임이 `isThreadtextFrame`이면
   `cursorOffset = model.contentFrom`(자기 첫 글자 앞 — coverage 시작)을 지정한다 —
   비-스레드 문단은 기존 동작(커서 지정 없음) 불변. 검증: Tab 이관 후 타이핑 5키 →
   삽입이 f2 첫 위치(1095)에 정착(커서 1096→1100 단조), 길게 타이핑(300키 × 3속도
@@ -2573,13 +2573,13 @@ flowchart LR
 `_optimisticSpan`이 DOM에 존재하면 (`_optimisticSpan.parentNode !== null`), 낙관적 span의 rect를 기준으로 커서 위치를 결정하고 종료한다.
 
 1. `spanRect = _optimisticSpan.getBoundingClientRect()`.
-2. `paragraphRect = paragraph.getBoundingClientRect()`.
+2. `textFrameRect = textFrame.getBoundingClientRect()`.
 3. `scale = layoutDocEl.editManager.scale`.
-4. `localLeft = (spanRect.left - paragraphRect.left) / scale`.
+4. `localLeft = (spanRect.left - textFrameRect.left) / scale`.
 5. `visualWidth = spanRect.width / scale`.
-6. `widthRatio = span.dataset.widthRatio` (낙관적 span 생성 시점에 적용된 장평 — 런 `widthRatio` 오버라이드 포함. 기록 실패 시 `paragraph.model?.widthRatio ?? 1` 폴백).
+6. `widthRatio = span.dataset.widthRatio` (낙관적 span 생성 시점에 적용된 장평 — 런 `widthRatio` 오버라이드 포함. 기록 실패 시 `textFrame.model?.widthRatio ?? 1` 폴백).
 7. `layoutWidth = widthRatio > 0 ? visualWidth / widthRatio : visualWidth`. span은 `scale: (widthRatio × 0.88), 1` 스타일을 가지므로, `getBoundingClientRect().width`는 `레이아웃 너비 × widthRatio`이다. `widthRatio < 1`(장평 축소)일 때 시각적 right가 레이아웃 right보다 작아 커서가 왼쪽으로 어긋나는 것을 방지하기 위해 레이아웃 너비를 복원한다.
-8. `cursorEl.top = (spanRect.top - paragraphRect.top) / scale`.
+8. `cursorEl.top = (spanRect.top - textFrameRect.top) / scale`.
 9. `cursorEl.left = localLeft + layoutWidth` (span의 레이아웃 right).
 10. `cursorEl.height = spanRect.height / scale`.
 11. `textarea` 위치도 span rect 기준으로 동기화 (IME 입력기가 커서 근처에 떠 있도록).
@@ -2660,7 +2660,7 @@ flowchart TD
 
 ### 11.3 커서 좌표계
 
-커서 요소의 `top`/`left`/`height`는 모두 **paragraph local coordinate**(transform: scale 적용 전 픽셀)를 기대한다. `getBoundingClientRect()`는 transform 적용 후의 viewport 픽셀을 반환하므로, 모든 좌표를 `EditManager.scale`로 나누어 local coordinate로 변환한다. 단 `fontSize`는 `getComputedStyle`에서 오므로 local coordinate와 동일하여 보정하지 않는다.
+커서 요소의 `top`/`left`/`height`는 모두 **textFrame local coordinate**(transform: scale 적용 전 픽셀)를 기대한다. `getBoundingClientRect()`는 transform 적용 후의 viewport 픽셀을 반환하므로, 모든 좌표를 `EditManager.scale`로 나누어 local coordinate로 변환한다. 단 `fontSize`는 `getComputedStyle`에서 오므로 local coordinate와 동일하여 보정하지 않는다.
 
 ---
 
@@ -2710,7 +2710,7 @@ flowchart TD
 
 ```ts
 import {
-  LayoutParagraphElement,
+  LayoutTextFrameElement,
   SelectionRange,
   ColorRegistry,
   FontLoader,
@@ -2727,11 +2727,11 @@ async function initDocument() {
 }
 
 // 2. 텍스트 편집 모드 활성화
-const paragraph = doc.querySelector('x-layout-paragraph') as LayoutParagraphElement;
-paragraph.editableText = true;
+const textFrame = doc.querySelector('x-layout-text-frame') as LayoutTextFrameElement;
+textFrame.editableText = true;
 
 // 3. 상태 읽기
-const controller = paragraph.editController!;
+const controller = textFrame.editController!;
 console.log(controller.cursorOffset);       // 현재 커서 오프셋
 console.log(controller.selection);          // 현재 선택 영역
 
@@ -2743,7 +2743,7 @@ controller.focus();
 controller.setSelection(SelectionRange.fromOffsets(0, 10));
 
 // 6. 텍스트 변경 이벤트 감시
-paragraph.addEventListener('render-error', (e) => {
+textFrame.addEventListener('render-error', (e) => {
   const detail = (e as CustomEvent).detail;
   if (detail.type === 'text-overflow') {
     console.warn(`Text overflow: ${detail.overflow} lines`);
@@ -2751,7 +2751,7 @@ paragraph.addEventListener('render-error', (e) => {
 });
 
 // 7. 텍스트 편집 모드 비활성화
-paragraph.editableText = false;
+textFrame.editableText = false;
 ```
 
 ### 13.1 초기화 순서 상세
@@ -2760,31 +2760,31 @@ paragraph.editableText = false;
 2. `FontLoader.getInstance().init()` — `fonts.json`을 fetch하여 `FontFace`를 등록.
 3. `<x-layout-page>`를 생성하고 `data` 속성에 `PageData`를 설정.
 4. `document.render()`를 호출. `connectedCallback`에서 자동으로 `layout()`은 실행되지만, 첫 렌더링을 보장하려면 수동 호출이 필요할 수 있다.
-5. 편집할 `<x-layout-paragraph>` 요소를 찾는다.
-6. `paragraph.editableText = true`로 텍스트 편집 모드를 활성화.
+5. 편집할 `<x-layout-text-frame>` 요소를 찾는다.
+6. `textFrame.editableText = true`로 텍스트 편집 모드를 활성화.
 
 ### 13.2 외부 텍스트 변경 패턴
 
-호스트 프로그램이 단락의 텍스트를 코드로 변경할 때는 반드시 `paragraph.render()`를 호출해야 한다.
+호스트 프로그램이 단락의 텍스트를 코드로 변경할 때는 반드시 `textFrame.render()`를 호출해야 한다.
 
 ```ts
-paragraph.model!.textContent = "새 텍스트";
-paragraph.render(); // postRender() 자동 호출
+textFrame.model!.textContent = "새 텍스트";
+textFrame.render(); // postRender() 자동 호출
 ```
 
 `render()`가 실행되면 내부에서 `postRender()`를 호출하므로, 호스트는 별도로 `postRender()`를 호출할 필요가 없다.
 
 ### 13.3 편집된 텍스트 읽기
 
-`paragraph.data`의 `content` 필드는 렌더링된 실제 텍스트를 반환한다.
+`textFrame.data`의 `content` 필드는 렌더링된 실제 텍스트를 반환한다.
 편집 모드에서 텍스트가 수정된 경우, `model.textContent`의 값이 반영되며,
 모델이 아직 없는 초기 상태에서는 setter로 전달된 원본 콘텐츠를 반환한다.
 
 ```ts
-const currentText = paragraph.data.content; // 편집 반영된 실제 텍스트
+const currentText = textFrame.data.content; // 편집 반영된 실제 텍스트
 ```
 
-편집 중인 텍스트를 읽을 때 `paragraph._content`가 아닌 `paragraph.data.content`를 사용해야
+편집 중인 텍스트를 읽을 때 `textFrame._content`가 아닌 `textFrame.data.content`를 사용해야
 최신 렌더링 상태를 가져올 수 있다.
 
 ### 13.4 커서/선택 프로그래밍 방식 제어
@@ -2800,7 +2800,7 @@ controller.focus(); // 커서/선택 표시
 ### 13.5 오버플로우 처리
 
 ```ts
-paragraph.addEventListener('render-error', (e) => {
+textFrame.addEventListener('render-error', (e) => {
   const detail = (e as CustomEvent).detail;
   if (detail.type === 'text-overflow') {
     console.warn(`오버플로우: ${detail.overflow}줄`);
@@ -2808,13 +2808,13 @@ paragraph.addEventListener('render-error', (e) => {
 });
 ```
 
-`render-error` 이벤트는 `paragraph.render()` 내부에서 overflow가 0보다 클 때 `bubbles: true`, `composed: true`로 디스패치된다. 호스트는 이 이벤트를 받아 사용자에게 경고하거나 단락 높이를 조정할 수 있다.
+`render-error` 이벤트는 `textFrame.render()` 내부에서 overflow가 0보다 클 때 `bubbles: true`, `composed: true`로 디스패치된다. 호스트는 이 이벤트를 받아 사용자에게 경고하거나 단락 높이를 조정할 수 있다.
 
 ### 13.6 undo/redo 구현 가이드
 
 - 호스트 프로그램이 `model.textContent` 변경 이력을 스택으로 관리한다.
-- undo: 이전 `textContent`를 복원한 후 `paragraph.render()` 호출.
-- redo: 다음 `textContent`를 복원한 후 `paragraph.render()` 호출.
+- undo: 이전 `textContent`를 복원한 후 `textFrame.render()` 호출.
+- redo: 다음 `textContent`를 복원한 후 `textFrame.render()` 호출.
 - 커서 위치도 함께 저장/복원해야 사용자 경험이 자연스럽다.
 
 ```ts
@@ -2831,27 +2831,27 @@ function undo() {
   if (historyIndex <= 0) return;
   historyIndex--;
   const state = history[historyIndex];
-  paragraph.model!.textContent = state.content;
-  paragraph.render();
-  paragraph.editController?.setCursor({ textOffset: state.cursor });
-  paragraph.editController?.focus();
+  textFrame.model!.textContent = state.content;
+  textFrame.render();
+  textFrame.editController?.setCursor({ textOffset: state.cursor });
+  textFrame.editController?.focus();
 }
 
 function redo() {
   if (historyIndex >= history.length - 1) return;
   historyIndex++;
   const state = history[historyIndex];
-  paragraph.model!.textContent = state.content;
-  paragraph.render();
-  paragraph.editController?.setCursor({ textOffset: state.cursor });
-  paragraph.editController?.focus();
+  textFrame.model!.textContent = state.content;
+  textFrame.render();
+  textFrame.editController?.setCursor({ textOffset: state.cursor });
+  textFrame.editController?.focus();
 }
 ```
 
 호스트 프로그램은 다음 사항을 유의해야 한다.
 
 - `ColorRegistry`와 `FontLoader`를 먼저 초기화해야 한다.
-- 외부에서 텍스트를 변경하면 `paragraph.render()`를 호출해야 한다.
+- 외부에서 텍스트를 변경하면 `textFrame.render()`를 호출해야 한다.
 - `render-error` 이벤트로 텍스트 오버플로우를 감지할 수 있다.
 - undo/redo 스택은 호스트 프로그램이 직접 구현해야 한다.
 
@@ -2863,7 +2863,7 @@ function redo() {
 |------|------|------------------------|
 | 인라인 스타일 편집 (구현됨) | 굵게, 기울임, 글자 색상/크기/폰트 편집은 `EditManager.applyInlineStyle()` / `toggleInlineStyle()`로 지원한다. | 내부적으로 `RunMap`(`src/edit/run-map.ts`)이 textarea 평문 오프셋 ↔ 인라인 런 매핑을 관리한다. 텍스트 입력/삭제/IME 조합 후 `model.textContent`를 `insertTextIntoInline`/`deleteTextFromInline`으로 갱신하고 `runMapFromContent`로 런 맵을 재추출하여 항상 일관성을 유지한다. 스타일 적용은 `applyStyleToRange`로 런 맵을 갱신 후 `plainToInline`으로 엔진에 반영한다. 커서 위치의 런 경계(시작/끝)에서 입력 시 직전 런의 스타일을 상속받아 타이핑 연속성을 보장한다. |
 | 상태 기반 스타일 주입 (구현됨) | 텍스트/문단 스타일 주입은 `EditManager.applyTextStyle()` 단일 진입점이 담당한다. | 판별표와 캐스케이드 동작은 § 6A.5.1 참조. 호스트는 인라인 데이터를 직접 생성하지 않는다. 정규화(`normalizeRunMap`)가 문단 기본과 동일한 런을 자동 해제하므로 content 배열은 항상 최소 런 형태를 유지한다. 정규화는 포커스/blur/주입 시 자동 수행된다. |
-| 스레드 프레임 경계 이동 (구현됨) | 스레드 프레임의 편집 커서는 **story 절대 좌표계**를 쓴다 — `TextEditCoordinateMapper`가 placement/라인 맵을 `contentFrom` 기준으로 구축해 프레임 로컬(렌더 span·엔진 쿼리)과 절대(story) 공간을 변환한다. 화살표/Backspace/타이핑으로 커서가 프레임 coverage를 벗어나면 `EditManager.transferCursorToOwningThreadFrame`이 소유 프레임으로 포커스를 이관한다. 경계점은 **start와 end 양쪽**이 있다 — tail 오프셋은 이전 프레임의 visible 끝(end)이자 다음 프레임의 배치 시작(start)이므로 양쪽 coverage가 동시에 주장하며, 이동 방향이 소유를 결정한다: 좌측 이동(ArrowLeft/ArrowUp)은 start 경계점에서 이전 프레임으로, 우측/하측 이동(ArrowRight/ArrowDown)은 end 경계점에서 다음 프레임으로 편입한다. (결함 이력: end 경계점의 right 편입 분기 부재로 ArrowDown@tail이 "소유" 판정으로 early return해 다음 프레임 이관이 안 됐다 — verify-threading-browser [7] 7e/7f/7g가 잠근다.) IME 조합 중에는 이관하지 않는다(compositionend 후). 검증: `verify-threading-browser.mjs` [7]. | 비-스레딩 문단은 `contentFrom = 0`이라 변환이 항등이다 (스냅샷 byte-identical 방어). **story 절대 인덱싱 계약**: 스레드 프레임은 story 전체를 `textContent`/`plainText`로 소유하므로, 라인 walk(`ParagraphEngine._cursorLineWalk`)이나 렌더 span walk(`LayoutColumnElement.renderText`/_computePerfSourceOffsets/_computeSkippedLineOffsets)가 plain을 인덱싱하는 모든 지점(`\n` 소비 판정, 오버플로 경계의 공백/`\n` 조사)은 `plain[this._contentFrom + 로컬 offset]`처럼 **절대 인덱스로 읽어야 한다** — 워크의 누적 offset은 로컬(0 = contentFrom 글자)이고 plain은 story 절대 공간이므로. 로컬 오프셋을 그대로 인덱싱하면 2번째 프레임(contentFrom > 0)부터 `\n` 소비가 실패해 이후 라인 레인지·span key가 -1 시프트되고, 시프트가 렌더/엔진 양측에 자기일관적이라 **커서가 지정 offset보다 한 글자 오른쪽(+1)에 렌더**된다 (사용자 보고 "2번째 스레드부터 엔터 후 커서 +1" — 체인 배치 contentFrom은 파트 합산 기반이라 무영향이라 "배치는 맞는데 커서만 +1"). 검증: `verify-threading.mjs` [19] (엔진 레인지), `verify-threading-browser.mjs` [13] (절대 위치 기준 — span key 상대 비교는 시프트를 못 잡으므로 story 문자에서 기대값을 직접 산출). |
+| 스레드 프레임 경계 이동 (구현됨) | 스레드 프레임의 편집 커서는 **story 절대 좌표계**를 쓴다 — `TextEditCoordinateMapper`가 placement/라인 맵을 `contentFrom` 기준으로 구축해 프레임 로컬(렌더 span·엔진 쿼리)과 절대(story) 공간을 변환한다. 화살표/Backspace/타이핑으로 커서가 프레임 coverage를 벗어나면 `EditManager.transferCursorToOwningThreadtextFrame`이 소유 프레임으로 포커스를 이관한다. 경계점은 **start와 end 양쪽**이 있다 — tail 오프셋은 이전 프레임의 visible 끝(end)이자 다음 프레임의 배치 시작(start)이므로 양쪽 coverage가 동시에 주장하며, 이동 방향이 소유를 결정한다: 좌측 이동(ArrowLeft/ArrowUp)은 start 경계점에서 이전 프레임으로, 우측/하측 이동(ArrowRight/ArrowDown)은 end 경계점에서 다음 프레임으로 편입한다. (결함 이력: end 경계점의 right 편입 분기 부재로 ArrowDown@tail이 "소유" 판정으로 early return해 다음 프레임 이관이 안 됐다 — verify-threading-browser [7] 7e/7f/7g가 잠근다.) IME 조합 중에는 이관하지 않는다(compositionend 후). 검증: `verify-threading-browser.mjs` [7]. | 비-스레딩 문단은 `contentFrom = 0`이라 변환이 항등이다 (스냅샷 byte-identical 방어). **story 절대 인덱싱 계약**: 스레드 프레임은 story 전체를 `textContent`/`plainText`로 소유하므로, 라인 walk(`TextFrameEngine._cursorLineWalk`)이나 렌더 span walk(`LayoutColumnElement.renderText`/_computePerfSourceOffsets/_computeSkippedLineOffsets)가 plain을 인덱싱하는 모든 지점(`\n` 소비 판정, 오버플로 경계의 공백/`\n` 조사)은 `plain[this._contentFrom + 로컬 offset]`처럼 **절대 인덱스로 읽어야 한다** — 워크의 누적 offset은 로컬(0 = contentFrom 글자)이고 plain은 story 절대 공간이므로. 로컬 오프셋을 그대로 인덱싱하면 2번째 프레임(contentFrom > 0)부터 `\n` 소비가 실패해 이후 라인 레인지·span key가 -1 시프트되고, 시프트가 렌더/엔진 양측에 자기일관적이라 **커서가 지정 offset보다 한 글자 오른쪽(+1)에 렌더**된다 (사용자 보고 "2번째 스레드부터 엔터 후 커서 +1" — 체인 배치 contentFrom은 파트 합산 기반이라 무영향이라 "배치는 맞는데 커서만 +1"). 검증: `verify-threading.mjs` [19] (엔진 레인지), `verify-threading-browser.mjs` [13] (절대 위치 기준 — span key 상대 비교는 시프트를 못 잡으므로 story 문자에서 기대값을 직접 산출). |
 | 스레드 교차 선택 (드래그·API·키보드 지원) | 한 스레드의 프레임 경계를 넘는 텍스트 선택을 지원한다 — 마우스 드래그(체인 프레임 위로 확장), `EditManager.setThreadSelection()` 프로그래밍 API, Shift+Arrow 키보드 확장(anchor 보존 이관). 선택은 story 절대 좌표계로 관리되며 각 프레임에 mask 하이라이트가 표시되고, 교차 범위에 인라인 스타일/문단 스타일/타이핑 치환이 체인 전체에 반영된다. 상세는 § 14.1(스레드 교차 선택) 참조. | 단일 소스는 포커스 컨트롤러의 `SelectionRange`(story 절대 오프셋)이며 manager는 파생 상태(스레드 id + 타 프레임 mask)만 소유한다. 수직 이동의 x-carry는 미지원 (경계 오프셋 착지). 서로 다른 스레드를 가로지르는 선택은 미지원 (한 번에 한 스레드). |
 | undo/redo 없음 | 실행 취소/다시 실행 스택은 호스트 프로그램이 직접 구현해야 한다. | 텍스트 변경 이력을 보관하면 메모리/복잡도 증가. 라이브러리는 최소한의 상태만 유지하고, 호스트가 정책을 결정하도록 설계되었다. |
 | 드래그 앤 드롭 없음 | 텍스트를 마우스로 끌어 이동하는 기능은 지원하지 않는다. | 선택 핸들과 drop target 계산이 추가로 필요. 클립보드 기반 잘라내기/붙여넣기로 대체 가능하다. |
@@ -2889,7 +2889,7 @@ function redo() {
 - `setThreadSelection(threadId, anchor, focus): boolean` — 스레드 미발견이면
   `false`. focus 오프셋 소유 프레임을 판정해(경계는 다음 프레임 우선,
   coverage 밖은 최근접 프레임 가장자리 클램프) 포커스 컨트롤러가 체인 소속이면
-  `setSelection`하고 아니면 `focusParagraph(프레임요소, { selection })`한다.
+  `setSelection`하고 아니면 `focusTextFrame(프레임요소, { selection })`한다.
 - `clearThreadSelection()` — 전 프레임 mask 제거 + 컨트롤러 selection 해제.
 - `threadSelection` getter — `{ threadId, anchor, focus }` 또는 null.
 - `mapPointToThreadOffset(threadId, clientX, clientY)` — 체인 프레임
@@ -2904,7 +2904,7 @@ mask(`<x-layout-selection data-thread-selection>`)는 **타 프레임에만**
 부착한다.
 
 **클립 계약**: mask rect는 각 프레임이 자기 화면 구간만 잘라 그린다 —
-`threadFrameCoverage`(edit-manager-introspect.ts, 커버리지 단일 소스)와의
+`threadtextFrameCoverage`(edit-manager-introspect.ts, 커버리지 단일 소스)와의
 반개구간 `[cov.start, cov.end)` 교차로 클립되며, 프레임 경계 공유 오프셋은
 항상 이후 프레임 소속(이중 하이라이트 금지). overset(체인 어느 프레임도
 커버하지 않는 구간)으로의 확장은 클램프된다. mask rect 산출은 엔진
@@ -2916,7 +2916,7 @@ scale 나눗셈 불필요). 재동기는 rAF 1회 병합(`_scheduleThreadMaskSyn
 
 **드래그 교차 확장**: 드래그가 자기 문단 밖 좌표로 나가면(엔진 히트테스트의
 nearest 폴백이 문단 밖에서도 non-null을 반환하므로 rect 게이트로 판별) 같은
-체인의 다른 프레임을 히트테스트(`mapPointToThreadFrames` — paragraph rect
+체인의 다른 프레임을 히트테스트(`mapPointToThreadtextFrames` — textFrame rect
 게이트 + `engine.getOffsetFromPoint` + `+contentFrom` + coverage 클램프)해
 focus를 story 오프셋으로 확장한다. 체인 밖 좌표는 이전 focus를 유지한다.
 IME 조합 중에는 폴백하지 않는다(조합 상태 훼손 방지 — 이관 금지 선례 준용).
@@ -2937,18 +2937,18 @@ Shift+ArrowRight/Left/Up 경계 확장·키보드 확장 후 편집·문단 스�
 
 **Shift+Arrow 경계 확장**: 네비게이션 모듈(`text-navigation.ts`)의 Shift 분기에
 `extendSelectionAcrossThreadBoundary` 훅이 추가되었다 — 확장 목표(±1, 라인
-경계)가 현재 프레임 coverage 밖이면 `EditManager.transferSelectionToOwningThreadFrame`
+경계)가 현재 프레임 coverage 밖이면 `EditManager.transferSelectionToOwningThreadtextFrame`
 으로 소유 프레임에 포커스를 이관하고 selection을 `SelectionRange.fromOffsets(anchor,
 target)`으로 재구성한다. anchor는 story 절대 좌표라 프레임이 바뀌어도 유효하다.
 수직 이동(ArrowUp/Down)은 `computeVerticalOffset`가 null(프레임 첫/마지막
 라인)일 때 `threadBoundaryUp/Down` 경계 오프셋을 목표로 확장한다. **구현
-계약**: focusParagraph의 `selection` 옵션은 `CursorModel.offset`을 갱신하지
+계약**: focusTextFrame의 `selection` 옵션은 `CursorModel.offset`을 갱신하지
 않으므로, 이관은 `cursorOffset` 이후 `setSelection`을 이중 수행한다 — 생략하면
 offset이 이전 프레임의 옛값으로 남아 되돌아가는 이관 루프가 생긴다 (실측
 결함). 훅 진입 시 selection이 null(커서 상태)이면 anchor는 현재 cursorOffset
 에서 취득한다. overset 목표는 `clampOffsetToThreadChain`(체인 합집합 클램프)으로
 가장자리에 클램프된다. **비-Shift 커서 이동은 무변경** — 모든 확장 로직은
-`isThreadFrame && Shift` 분기 뒤에 있으며 `verify-caret-parking.mjs` 37항목이
+`isThreadtextFrame && Shift` 분기 뒤에 있으며 `verify-caret-parking.mjs` 37항목이
 잠근다.
 
 **키 hold shiftKey 재평가 방어**: 브라우저 키 hold(자동 반복) 중 경계 이관이
@@ -2961,8 +2961,8 @@ offset이 이전 프레임의 옛값으로 남아 되돌아가는 이관 루프�
 기록되며, 기록된 컨텍스트는 해당 키의 hold가 끝나면 무효다. 검증:
 `scripts/verify-thread-selection-browser.mjs` 항목 22.
 
-**transferSelectionToOwningThreadFrame(storyOffset, direction)**: 커서 이관
-(`transferCursorToOwningThreadFrame`)과 경계점 방향 소유 판정을 공유하지만
+**transferSelectionToOwningThreadtextFrame(storyOffset, direction)**: 커서 이관
+(`transferCursorToOwningThreadtextFrame`)과 경계점 방향 소유 판정을 공유하지만
 selection을 유지·확장한다. 목표가 현재 프레임 coverage 내부면 false (컨트롤러
 내부 `extendSelection` 소유), 체인 밖이면 가장자리 클램프.
 
@@ -3031,6 +3031,6 @@ unpark 후에는 v1 API로 재설정이 가능하다 — mask는 포커스가 �
 
 ## 15. 연관 문서
 
-- `docs/TEXT_ENGINE.md` — `ParagraphEngine`의 렌더링 파이프라인과 텍스트 래핑 상세 설명
+- `docs/TEXT_ENGINE.md` — `TextFrameEngine`의 렌더링 파이프라인과 텍스트 래핑 상세 설명
 - `AGENTS.md` — 프로젝트 전체 아키텍처 개요
 - `RULES.md` — 코드 수정 규칙과 의도된 설계 결정

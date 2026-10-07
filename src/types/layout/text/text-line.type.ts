@@ -31,7 +31,7 @@ export type TextDecorationRect = {
 
   /**
    * 선 색상의 원본 이름. `ColorRegistry` 등록 CMYK 색상 이름.
-   * print export(`buildParagraphPrintPostData`)가 CMYK로 재변환할 때
+   * print export(`buildTextFramePrintPostData`)가 CMYK로 재변환할 때
    * hex 역변환 없이 이 이름으로 `colorRegistry.get()`을 수행한다.
    */
   colorName: string;
@@ -54,7 +54,7 @@ export type TextDecorationRect = {
  * | | | | ✓ | 전체 텍스트의 마지막 줄 |
  */
 
-export type OverlapParts = { x1: number; x2: number; };
+export type TextWrapParts = { x1: number; x2: number; };
 
 export type TextPartData = {
   /** 이 파트(세그먼트)에 포함된 글자 배열 (글자 단위 분리) */
@@ -117,7 +117,7 @@ export type TextPartData = {
    *
    * `_applyHangingPunctuation()` 후처리 패스가 채운다. 걸침 글자는
    * 정렬(align) 폭 합계에서 제외되고, 소비처(`getCharRect`,
-   * `getOffsetFromPoint`, `buildParagraphPrintPostData`)는 이 마킹으로
+   * `getOffsetFromPoint`, `buildTextFramePrintPostData`)는 이 마킹으로
    * 걸침 글자의 실제 폭/클릭 범위를 계산한다.
    *
   * `undefined`이거나 해당 인덱스가 `undefined`이면 걸침 아님.
@@ -148,7 +148,7 @@ export type TextPartData = {
    * `undefined`이면 이 파트에 장식선이 없다.
    *
    * 소비처: `LayoutColumnElement.renderText()`(실제 선 div 렌더링),
-   * `buildParagraphPrintPostData`(인쇄 export).
+   * `buildTextFramePrintPostData`(인쇄 export).
    */
   decorationRects?: TextDecorationRect[];
 };

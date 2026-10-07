@@ -1,5 +1,5 @@
 import { LayoutCursorElement, LayoutSelectionElement } from "@/components";
-import { LayoutParagraphElement } from "@/components/layout/paragraph.element";
+import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { TextInlineStyle, ParagraphStyle, TextStyle } from "@/types/style";
 import { CursorPosition } from "@/types/edit/cursor.type";
 import { SelectionRange } from "@/types/edit/selection.type";
@@ -8,12 +8,12 @@ import type { TextInlineData } from "@/types/layout/text/text-inline.type";
 import { TextEditCoordinateMapper } from "./text-edit-coordinate-mapper";
 import { EditManager } from "./edit-manager";
 import { DEFAULT_TEXT_ALIGN, Z_INDEX_TEXTAREA, SHORTCUT_BOLD_WEIGHT, SHORTCUT_OUTLINE_THICKNESS, SHORTCUT_MIN_FONT_SIZE, SHORTCUT_MIN_SPACE_RATIO, DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM, TEXT_INLINE_STYLE_FIELDS } from "@/constants";
-import { firstNonEmpty } from "@/engine/paragraph-engine";
+import { firstNonEmpty } from "@/engine/text-frame-engine";
 import type { CursorPlacement } from "@/engine/types";
 import { RunMap, inlineToPlain, plainToInline, getStyleAtOffset, applyStyleToRange, normalizeRunMap, normalizeInlineContent, resolvePatchAgainstInherit, stripRunFields, insertTextIntoInline, deleteTextFromInline, runMapFromContent, adjustStyleInRange, NumericInlineMetricField } from "./run-map";
 import { navigateArrowLeft, navigateArrowRight, navigateVertical, navigateHome, navigateEnd, type NavContext } from "./text-navigation";
 import { ColorRegistry } from "@/resource/color-registry";
-import { resolveParagraphPpm } from "@/utils/resolve-paragraph-ppm";
+import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 
 /**
  * postRender의 커서/선택 rect 읽기를 rAF로 지연할 span 재적용 수 임계값.
@@ -50,12 +50,12 @@ export type CurrentStyle = {
 /**
  * 단락 편집 상태를 관리하는 컨트롤러.
  *
- * `LayoutParagraphElement`가 `editable = true`일 때 생성되며,
+ * `LayoutTextFrameElement`가 `editable = true`일 때 생성되며,
  * 단락의 shadow root에 숨겨진 `<textarea>`, 커서 요소, 선택 영역 요소를 추가한다.
  * 렌더링된 문자 위치와 소스 텍스트 오프셋 간의 매핑은 `TextEditCoordinateMapper`가 담당한다.
  */
 export class TextEditController {
-  private _paragraph: LayoutParagraphElement;
+  private _textFrame: LayoutTextFrameElement;
   private _manager: EditManager;
   private _mapper: TextEditCoordinateMapper;
 
@@ -145,10 +145,10 @@ export class TextEditController {
   /** 직전 커서 키 keydown의 event.key — 이관 시점 키 컨텍스트 기록용. */
   private _transferKey: string = '';
 
-  constructor(paragraph: LayoutParagraphElement, manager: EditManager) {
-    this._paragraph = paragraph;
+  constructor(textFrame: LayoutTextFrameElement, manager: EditManager) {
+    this._textFrame = textFrame;
     this._manager = manager;
-    this._mapper = new TextEditCoordinateMapper(paragraph, manager);
+    this._mapper = new TextEditCoordinateMapper(textFrame, manager);
 
     this._textarea = this._createTextarea();
     this._cursorEl = document.createElement("x-layout-cursor") as LayoutCursorElement;
@@ -172,8 +172,8 @@ export class TextEditController {
     this._handleMouseUp = (event: MouseEvent) => this._onMouseUp(event);
     this._handleDoubleClick = (event: MouseEvent) => this._onDoubleClick(event);
 
-    const shadowRoot = paragraph.shadowRoot;
-    if (!shadowRoot) throw new Error("paragraph shadow root is not initialized");
+    const shadowRoot = textFrame.shadowRoot;
+    if (!shadowRoot) throw new Error("textFrame shadow root is not initialized");
 
     shadowRoot.appendChild(this._textarea);
     shadowRoot.appendChild(this._cursorEl);
@@ -184,7 +184,7 @@ export class TextEditController {
     // 전환 계약). 레이어는 connectedCallback에서 먼저 생성되므로 이 시점에
     // 존재한다(이론상 null 불가 — 폴백만 호스트).
     this._interactionTarget =
-      (paragraph.interactionLayerElement ?? paragraph) as HTMLElement;
+      (textFrame.interactionLayerElement ?? textFrame) as HTMLElement;
     this._interactionTarget.addEventListener("click", this._handleClick);
     this._interactionTarget.addEventListener("mousedown", this._handleMouseDown);
     this._interactionTarget.addEventListener("dblclick", this._handleDoubleClick);
@@ -208,7 +208,7 @@ export class TextEditController {
         this._resetCompositionState();
 
         if (wasComposing) {
-          const model = this._paragraph.model;
+          const model = this._textFrame.model;
           if (model) {
             // 조합 diff를 window 로컬 공간에서 절대로 환산한다 — 조합 중
             // model.textContent는 이미 _onCompositionUpdate가 반영한 상태이므로
@@ -229,7 +229,7 @@ export class TextEditController {
       // destroy 시점에도 커밋(render) → 알림 순서를 유지해 구독자가 일관된 상태를 읽게 한다.
       this._commitPendingInput();
     }
-            this._paragraph.scheduleRender();
+            this._textFrame.scheduleRender();
           }
         }
       }
@@ -237,7 +237,7 @@ export class TextEditController {
     document.addEventListener("visibilitychange", this._handleVisibilityChange);
 
     // Sync textarea value with model content so _onInput can compute correct diffs
-    const model = paragraph.model;
+    const model = textFrame.model;
     if (model) {
       const { runMap } = inlineToPlain(model.textContent);
       this._runMap = runMap;
@@ -273,7 +273,7 @@ export class TextEditController {
    * 현재 유효 편집 표면이 DOM span 트리인지 — DOM 전용 메커니즘(optimistic
    * span 생성·조합 span 밑줄·span 밀어내기)의 단일 게이트.
    *
-   * 편집 표면은 paragraph의 `renderMode`를 따른다(§28.1 통합 계약). false(canvas
+   * 편집 표면은 textFrame의 `renderMode`를 따른다(§28.1 통합 계약). false(canvas
    * 편집 모드)면 커밋 전 시각 피드백은 `_debouncedRender`의 엔진 drawList
    * 재생성으로 대체되고, 조합 밑줄은 엔진 rect 기반 overlay
    * (`_renderCompositionOverlay`)가 소유한다.
@@ -281,7 +281,7 @@ export class TextEditController {
    * @returns DOM span 트리 편집이면 true (renderMode='dom')
    */
   private get _domEditing(): boolean {
-    return this._paragraph.renderMode === 'dom';
+    return this._textFrame.renderMode === 'dom';
   }
 
   /**
@@ -293,7 +293,7 @@ export class TextEditController {
   }
 
   /**
-   * 주차 상태 복원용 bias 설정 (paragraph.element의 disconnect/reconnect 복원 경로).
+   * 주차 상태 복원용 bias 설정 (text-frame.element의 disconnect/reconnect 복원 경로).
    * 커서 렌더를 다시 계산한다 — 소속 라인이 바뀔 수 있다.
    * @param bias - 복원할 소속 ('start' = 다음 라인 시작, 'end' = 이전 라인 끝)
    * @throws 없음
@@ -313,7 +313,7 @@ export class TextEditController {
   /**
    * 현재 커서 위치에서 유효한 TextStyle과 ParagraphStyle을 반환한다.
    *
-   * 엔진(`ParagraphEngine`)이 단일 소스이다. 커서 위치의 effective 스타일은
+   * 엔진(`TextFrameEngine`)이 단일 소스이다. 커서 위치의 effective 스타일은
    * `engine.getEffectiveStyleAt(offset)`, 선택 영역의 공통 스타일은
    * `engine.getCommonStyleInRange(start, end)`으로 조회한다. 문단 스타일은
    * `engine.effectiveParagraphStyle`에서 가져온다.
@@ -333,7 +333,7 @@ export class TextEditController {
    * 빈 객체를 반환한다.
    */
   get currentStyle(): CurrentStyle {
-    const engine = this._paragraph.engine;
+    const engine = this._textFrame.engine;
     if (!engine) return { textStyle: {}, paragraphStyle: {} };
 
     const sel = this._cursorModel.selection;
@@ -367,7 +367,7 @@ export class TextEditController {
    * @returns 공통 스타일. 상이한 필드는 해당 객체에서 생략됨
    */
   computeSelectionCommonStyle(startOffset: number, endOffset: number): CurrentStyle {
-    const engine = this._paragraph.engine;
+    const engine = this._textFrame.engine;
     if (!engine) return { textStyle: {}, paragraphStyle: {} };
     return {
       textStyle: engine.getCommonStyleInRange(startOffset, endOffset),
@@ -383,9 +383,9 @@ export class TextEditController {
 
     // 등록 대상은 생성 시점 히트 표면(레이어, 폴백 호스트)과 동일해야 한다 —
     // 생성 시점 스냅샷을 필드로 보관한다.
-    (this._interactionTarget ?? this._paragraph).removeEventListener("click", this._handleClick);
-    (this._interactionTarget ?? this._paragraph).removeEventListener("mousedown", this._handleMouseDown);
-    (this._interactionTarget ?? this._paragraph).removeEventListener("dblclick", this._handleDoubleClick);
+    (this._interactionTarget ?? this._textFrame).removeEventListener("click", this._handleClick);
+    (this._interactionTarget ?? this._textFrame).removeEventListener("mousedown", this._handleMouseDown);
+    (this._interactionTarget ?? this._textFrame).removeEventListener("dblclick", this._handleDoubleClick);
     document.removeEventListener("mouseup", this._handleMouseUp);
     document.removeEventListener("mousemove", this._handleMouseMove);
 
@@ -459,7 +459,7 @@ export class TextEditController {
       this._mapper.invalidateSpanCache();
     }
     this._optimisticSpan = null;
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (model) {
       if (!this._isComposing) {
         // plainText는 캐시 getter이므로 inlineToPlain 대신 사용해도 O(N) 순회가 아니다.
@@ -633,14 +633,14 @@ export class TextEditController {
 
     const sourceOffset = this._getSourceOffsetFromEvent(event);
     if (sourceOffset === null) {
-      const rect = this._paragraph.getBoundingClientRect();
+      const rect = this._textFrame.getBoundingClientRect();
       if (
         event.clientX >= rect.left &&
         event.clientX <= rect.right &&
         event.clientY >= rect.top - HALF_PX_CLICK_TOLERANCE &&
         event.clientY <= rect.bottom + HALF_PX_CLICK_TOLERANCE
       ) {
-        const content = this._paragraph.model?.textContent;
+        const content = this._textFrame.model?.textContent;
         if (content !== undefined) {
           // 빈 공간 클릭 시 가장 가까운 텍스트 위치 찾기
           const nearest = this._mapper.getNearestOffsetFromPoint(event.clientX, event.clientY);
@@ -701,14 +701,14 @@ export class TextEditController {
     const sourceOffset = this._getSourceOffsetFromEvent(event);
     event.preventDefault();
     if (sourceOffset === null) {
-      const rect = this._paragraph.getBoundingClientRect();
+      const rect = this._textFrame.getBoundingClientRect();
       if (
         event.clientX >= rect.left &&
         event.clientX <= rect.right &&
         event.clientY >= rect.top - HALF_PX_CLICK_TOLERANCE &&
         event.clientY <= rect.bottom + HALF_PX_CLICK_TOLERANCE
       ) {
-        const content = this._paragraph.model?.textContent;
+        const content = this._textFrame.model?.textContent;
         if (content !== undefined) {
           const nearest = this._mapper.getNearestOffsetFromPoint(event.clientX, event.clientY);
           const targetOffset = nearest ? nearest.textOffset : 0;
@@ -780,9 +780,9 @@ export class TextEditController {
 
       const result = this._mapper.getNearestOffsetFromPoint(this._lastMouseX, this._lastMouseY);
       let focusOffset: number | null = null;
-      if (result !== null && this._isOwnParagraphPoint(this._lastMouseX, this._lastMouseY)) {
+      if (result !== null && this._isOwnTextFramePoint(this._lastMouseX, this._lastMouseY)) {
         focusOffset = result.textOffset;
-      } else if (this._paragraph.model?.isThreadFrame) {
+      } else if (this._textFrame.model?.isThreadtextFrame) {
         // 자기 문단 밖 좌표 — 스레드 프레임만 체인 폴백으로 확장한다.
         // 엔진 getOffsetFromPoint의 nearest 폴백이 문단 밖에서도 non-null을
         // 반환하므로(라인 끝 클램프) "result === null" 트리거는 발화하지
@@ -815,7 +815,7 @@ export class TextEditController {
    * "자기 문단 내부" 판정은 rect 포함으로 수행한다 — 내부 좌표는 기존
    * mapper 경로 그대로(byte-identical), 외부 좌표만 체인 폴백 후보다.
    *
-   * 경계 규칙은 `thread-selection.ts mapPointToThreadFrames`의 rect 게이트와
+   * 경계 규칙은 `thread-selection.ts mapPointToThreadtextFrames`의 rect 게이트와
    * **의도적으로 다르다** — 이 게이트는 4변 닫힘(`<=`)으로 정확한
    * right/bottom 경계 좌표도 자기 문단 소유로 흡수하고, 체인 히트테스트는
    * right/bottom 열림(`<`)으로 경계 공유 픽셀을 이후 프레임에 귀속시킨다.
@@ -828,8 +828,8 @@ export class TextEditController {
    * @returns 자기 문단 rect 내부 여부
    * @throws 없음
    */
-  private _isOwnParagraphPoint(x: number, y: number): boolean {
-    const rect = this._paragraph.getBoundingClientRect();
+  private _isOwnTextFramePoint(x: number, y: number): boolean {
+    const rect = this._textFrame.getBoundingClientRect();
     return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
   }
 
@@ -847,11 +847,11 @@ export class TextEditController {
    */
   private _mapCrossThreadFocus(): number | null {
     if (this._isComposing) return null;
-    const model = this._paragraph.model;
-    if (!model?.isThreadFrame) return null;
-    const paragraphId = this._paragraph.id ?? '';
+    const model = this._textFrame.model;
+    if (!model?.isThreadtextFrame) return null;
+    const textFrameId = this._textFrame.id ?? '';
     const threadId = this._manager.threadSelection?.threadId
-      ?? this._manager.findThreadIdByParagraph(paragraphId);
+      ?? this._manager.findThreadIdByTextFrame(textFrameId);
     if (!threadId) return null;
     const hit = this._manager.mapPointToThreadOffset(threadId, this._lastMouseX, this._lastMouseY);
     return hit ? hit.textOffset : null;
@@ -869,7 +869,7 @@ export class TextEditController {
 
     // 텍스트 드래그 선택이 있었으면 후속 click 이벤트가 LayoutSelectionController
     // _onClick에 도달해 선택을 가로채는 것을 방지한다.
-    // 드래그 중 마우스가 paragraph를 벗어나거나 오버랩된 다른 요소 위에서
+    // 드래그 중 마우스가 textFrame를 벗어나거나 오버랩된 다른 요소 위에서
     // mouseup이 발생해도, mousedown으로 시작된 드래그 시퀀스가 mouseup까지
     // 마우스 이벤트의 소유권을 가져가야 한다.
     if (this._wasDragged) {
@@ -895,7 +895,7 @@ export class TextEditController {
     }
     if (sourceOffset === null) return;
 
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return;
     if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
 
@@ -956,7 +956,7 @@ export class TextEditController {
     this._resetCompositionState();
 
     if (wasComposing) {
-      const model = this._paragraph.model;
+      const model = this._textFrame.model;
       if (model) {
         // 조합 diff window 로컬 → 절대 커서 반영 (visibilitychange와 동일 불변식:
         // 조합 중 model.textContent는 이미 업데이트 경로가 반영한 상태다).
@@ -972,14 +972,14 @@ export class TextEditController {
       this._debounceTimer = null;
       // 보류 중 입력이 있으면 커밋+알림을 완료한 뒤 정리한다 — 미커밋 dirty 상태로
       // 엔진이 남아 이후 extractData dirty 가드가 throw되는 것을 방지.
-      const model = this._paragraph.model;
+      const model = this._textFrame.model;
       if (model?.hasPendingChanges) {
         model.textContent = model.textContent;
-        this._paragraph.flushRender();
+        this._textFrame.flushRender();
         this._manager._notifyTextChange(this);
       }
     }
-        this._paragraph.scheduleRender();
+        this._textFrame.scheduleRender();
         this._pendingTextChangeOnBlur = true;
       }
     }
@@ -1014,7 +1014,7 @@ export class TextEditController {
       isShift: isShiftOverride ?? event.shiftKey,
       cursor: this._cursorModel,
       mapper: this._mapper,
-      isThreadFrame: this._paragraph.model?.isThreadFrame ?? false,
+      isThreadtextFrame: this._textFrame.model?.isThreadtextFrame ?? false,
       cursorMaxOffset: () => this._cursorMaxOffset(),
       extendSelection: (newOffset) => this._extendSelection(newOffset),
       releasePendingOnCursorMove: () => this._releasePendingOnCursorMove(),
@@ -1048,7 +1048,7 @@ export class TextEditController {
       }
       return;
     }
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return;
 
     if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
@@ -1085,7 +1085,7 @@ export class TextEditController {
       if (this._cursorModel.selection) {
         this._clearSelection();
       } else {
-        this._manager.blurParagraph();
+        this._manager.blurTextFrame();
       }
       return;
     }
@@ -1298,7 +1298,7 @@ export class TextEditController {
   }
 
   private _deleteSelection(): void {
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return;
 
     const selection = this._cursorModel.selection;
@@ -1322,7 +1322,7 @@ export class TextEditController {
     event.preventDefault();
     if (this._isComposing) return;
 
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return;
 
     const rawPastedText = event.clipboardData?.getData("text/plain") ?? "";
@@ -1358,7 +1358,7 @@ export class TextEditController {
   }
 
   private _selectAll(): void {
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return;
 
     if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
@@ -1393,7 +1393,7 @@ export class TextEditController {
    *
    * 스레드 프레임의 커서는 story 절대 좌표계(mapper 통일)를 쓴다.
    * 화살표/Backspace로 커서가 프레임 coverage 밖으로 이동하면
-   * `EditManager.transferCursorToOwningThreadFrame`이 같은 story 오프셋으로
+   * `EditManager.transferCursorToOwningThreadtextFrame`이 같은 story 오프셋으로
    * 포커스를 이관한다. 이관되면 현재 컨트롤러는 blur되므로 이후
    * 커서/selection 갱신을 건너뛴다.
    *
@@ -1406,10 +1406,10 @@ export class TextEditController {
   private _transferCursorAcrossThreadBoundary(
     approachDirection: 'left' | 'right' | null = null,
   ): boolean {
-    const model = this._paragraph.model;
-    if (!model?.isThreadFrame) return false;
+    const model = this._textFrame.model;
+    if (!model?.isThreadtextFrame) return false;
     if (this._isComposing) return false;
-    return this._manager.transferCursorToOwningThreadFrame(
+    return this._manager.transferCursorToOwningThreadtextFrame(
       this._cursorModel.offset,
       approachDirection,
     );
@@ -1418,7 +1418,7 @@ export class TextEditController {
   /**
    * Shift 이동의 프레임 경계 선택 확장 — 목표 오프셋이 현재 프레임 coverage
    * 내부면 false (컨트롤러 내부 `_extendSelection`이 소유), 밖이면
-   * `EditManager.transferSelectionToOwningThreadFrame`으로 이관+확장한다.
+   * `EditManager.transferSelectionToOwningThreadtextFrame`으로 이관+확장한다.
    *
    * anchor는 이관 전 컨트롤러의 selection(또는 현재 offset)에서 취득되며
    * story 절대 좌표라 프레임이 바뀌어도 유효하다. IME 조합 중에는
@@ -1432,13 +1432,13 @@ export class TextEditController {
     targetOffset: number,
     direction: 'left' | 'right' | 'up' | 'down',
   ): boolean {
-    const model = this._paragraph.model;
-    if (!model?.isThreadFrame) return false;
+    const model = this._textFrame.model;
+    if (!model?.isThreadtextFrame) return false;
     if (this._isComposing) return false;
     // 키 hold 방어 — 이관 시점의 키 컨텍스트를 기록해 이후 repeat keydown의
     // shiftKey 재평가 결함을 교정할 수 있게 한다.
     this._manager.recordTransferKeyContext(this._transferKey, true);
-    return this._manager.transferSelectionToOwningThreadFrame(targetOffset, direction);
+    return this._manager.transferSelectionToOwningThreadtextFrame(targetOffset, direction);
   }
 
   /**
@@ -1450,7 +1450,7 @@ export class TextEditController {
    * @returns 다음 프레임 시작 story 오프셋 또는 null
    */
   private _threadBoundaryDown(): number | null {
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     // tail이 있으면 다음 프레임 시작점은 현재 tail
     const next = model?.overflowContentFrom;
     return next !== undefined && next >= 0 ? next : null;
@@ -1465,7 +1465,7 @@ export class TextEditController {
    * @returns 이전 프레임 끝 story 오프셋 또는 null
    */
   private _threadBoundaryUp(): number | null {
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     const from = model?.contentFrom;
     return from !== undefined && from > 0 ? from : null;
   }
@@ -1483,14 +1483,14 @@ export class TextEditController {
    * @throws 없음
    */
   private _cursorMaxOffset(): number | null {
-    const model = this._paragraph.model;
-    if (!model || model.isThreadFrame) return null;
+    const model = this._textFrame.model;
+    if (!model || model.isThreadtextFrame) return null;
     const max = model.maxVisibleCursorOffset;
     return max >= 0 ? max : null;
   }
 
   private _computeVerticalOffset(direction: -1 | 1): number | null {
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return null;
     if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return null;
 
@@ -1574,7 +1574,7 @@ export class TextEditController {
    */
   private _toFlatLineIndex(columnIndex: number, lineIndex: number): number {
     let flat = 0;
-    const columnContents = this._paragraph.model?.columnContents ?? [];
+    const columnContents = this._textFrame.model?.columnContents ?? [];
     for (let c = 0; c < columnIndex && c < columnContents.length; c++) {
       flat += columnContents[c].length;
     }
@@ -1585,7 +1585,7 @@ export class TextEditController {
    * 전체 라인 기준 평탄화 인덱스를 컬럼/라인 인덱스로 변환한다.
    */
   private _fromFlatLineIndex(flatIndex: number): { columnIndex: number; lineIndex: number } | null {
-    const columnContents = this._paragraph.model?.columnContents ?? [];
+    const columnContents = this._textFrame.model?.columnContents ?? [];
     let remaining = flatIndex;
     for (let c = 0; c < columnContents.length; c++) {
       if (remaining < columnContents[c].length) {
@@ -1603,7 +1603,7 @@ export class TextEditController {
    * 텍스트 끝(content.length)이다.
    */
   private _getLineEndSourceOffset(columnIndex: number, lineIndex: number): number {
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return 0;
     const content = this._getPlainText();
     if (typeof content !== "string") return 0;
@@ -1706,7 +1706,7 @@ export class TextEditController {
    */
   private _getEndKeyOffset(offset: number): number {
     const lineEnd = this._getLogicalLineEnd(offset);
-    const plainText = this._paragraph.model?.plainText;
+    const plainText = this._textFrame.model?.plainText;
     // lineEnd가 \n 위치이면 그대로 반환 (\n 앞에서 멈춤)
     if (plainText?.[lineEnd] === "\n") {
       return lineEnd;
@@ -1738,7 +1738,7 @@ export class TextEditController {
   }
 
   private _getPlainText(): string {
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return this._taGetValue();
     // model.plainText는 캐시 getter — textContent setter에서 무효화되므로 항상 신선하다.
     // 키 입력마다 전체 인라인 콘텐츠를 재순회하던 O(N) inlineToPlain 호출을 제거한다.
@@ -1759,13 +1759,13 @@ export class TextEditController {
 
   /** 이 프레임 textarea의 value window 시작 (story 절대). 비-스레드는 0. */
   private _taWindowStart(): number {
-    return this._paragraph.model?.isThreadFrame ? this._paragraph.model.contentFrom : 0;
+    return this._textFrame.model?.isThreadtextFrame ? this._textFrame.model.contentFrom : 0;
   }
 
   /** 이 프레임 textarea의 value window 끝 (story 절대, 배타적). 비-스레드는 story 끝. */
   private _taWindowEnd(): number {
-    const model = this._paragraph.model;
-    if (!model?.isThreadFrame) return this._getPlainText().length;
+    const model = this._textFrame.model;
+    if (!model?.isThreadtextFrame) return this._getPlainText().length;
     const tail = model.overflowContentFrom;
     // window 끝 = 배치 끝(overflow 시작). tail이 없으면(소진) story 끝.
     if (tail !== undefined && tail >= 0) return tail;
@@ -1887,14 +1887,14 @@ export class TextEditController {
    * @returns 실제로 반영되었으면 `true` (조합 중이면 `false`)
    * @example
    * ```ts
-   * // paragraph.data = {...data, content} 내부에서 편집 중 경로로 호출된다.
+   * // textFrame.data = {...data, content} 내부에서 편집 중 경로로 호출된다.
    * controller.applyExternalContent("외부에서 수정한 본문");
    * ```
    */
   applyExternalContent(content: string | (string | TextInlineData)[]): boolean {
     if (this._isComposing) return false;
 
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return false;
 
     model.textContent = content;
@@ -1921,7 +1921,7 @@ export class TextEditController {
   private _onInput(event: InputEvent): void {
     if (this._isComposing || event.isComposing) return;
 
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return;
 
     // ⑥ window 계약: 사용자 입력 diff는 window 로컬 공간에서 계산한 뒤 절대로
@@ -2043,7 +2043,7 @@ export class TextEditController {
   }
 
   private _replaceSelection(replacement: string): void {
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return;
 
     if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
@@ -2077,12 +2077,12 @@ export class TextEditController {
       cancelAnimationFrame(this._debounceTimer);
       this._debounceTimer = null;
       // 조합 시작 전 보류 변경분을 즉시 반영해 조합이 확정 렌더 상태에서 시작한다.
-      if (this._paragraph.model?.hasPendingChanges) {
-        this._paragraph.flushRender();
+      if (this._textFrame.model?.hasPendingChanges) {
+        this._textFrame.flushRender();
       }
     }
 
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
 
     if (this._cursorModel.selection) {
       const normalized = this._cursorModel.selection.normalized();
@@ -2114,7 +2114,7 @@ export class TextEditController {
     // 조합 시작: selection 삭제로 엔진 텍스트가 변경된 경우만 렌더한다.
     // (커서 이동만의 조합 시작에서는 전체 renderText가 불필요하다)
     if (model?.hasPendingChanges) {
-      this._paragraph.scheduleRender();
+      this._textFrame.scheduleRender();
     }
     this._updateCursorPosition();
   }
@@ -2122,7 +2122,7 @@ export class TextEditController {
   private _onCompositionUpdate(event: CompositionEvent): void {
     if (!this._isComposing) return;
 
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (model) {
       const start = this._compositionStartOffset;
       const data = event.data ?? "";
@@ -2163,7 +2163,7 @@ export class TextEditController {
     this._isComposing = false;
     this._compositionData = "";
 
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (model) {
       model.textContent = plainToInline(this._compositionBeforeContent, this._runMap);
       this._cursorModel.offset = this._compositionStartOffset;
@@ -2174,7 +2174,7 @@ export class TextEditController {
         this._debounceTimer = null;
         this._wasFocused = false;
       }
-      this._paragraph.flushRender();
+      this._textFrame.flushRender();
       this._updateCursorPosition();
       this._manager._notifyTextChange(this);
       this._manager._notifyCursorMove(this);
@@ -2193,7 +2193,7 @@ export class TextEditController {
       this._debounceTimer = null;
     }
 
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return;
     if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
 
@@ -2263,7 +2263,7 @@ export class TextEditController {
 
     model.caretHint = this._cursorModel.offset;
     this._taResyncAfterWindowChange();
-    this._paragraph.flushRender();
+    this._textFrame.flushRender();
     this._clearCompositionUnderline();
     this._updateCursorPosition();
     this._updateSelection();
@@ -2279,7 +2279,7 @@ export class TextEditController {
     // 넘어감" (실측 A/B 대조: 조합만 확정 — f1 유지, 조합+기호 —
     // CE 후 기호 input의 커밋에서 이관). `_commitPendingInput`과 동일 계약:
     // flush가 예약한 체인 재배치(queueMicrotask) 뒤에 소유 프레임 이관.
-    if (model.isThreadFrame) {
+    if (model.isThreadtextFrame) {
       queueMicrotask(() => {
         if (!this._isFocused) return;
         this._transferCursorAcrossThreadBoundary();
@@ -2304,7 +2304,7 @@ export class TextEditController {
     const len = this._compositionData.length;
     if (len === 0) return;
 
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return;
     // 조합 중 밑줄은 **IME 피드백 마커**다 — 런 장식 설정과 무관하게 항상
     // 그린다 (§6.2 조합 표시 계약). `_applyOptimisticDecorations`에 런 스타일을
@@ -2313,8 +2313,8 @@ export class TextEditController {
     // — compositionStart를 로컬로 환산한다 (스레드 프레임).
     const style = getStyleAtOffset(this._runMap, start);
 
-    const columns = this._paragraph.querySelectorAll('x-layout-column');
-    const localStart = model?.isThreadFrame
+    const columns = this._textFrame.querySelectorAll('x-layout-column');
+    const localStart = model?.isThreadtextFrame
       ? start - model.contentFrom
       : start;
     for (const col of columns) {
@@ -2356,7 +2356,7 @@ export class TextEditController {
       this._removeCompositionOverlay();
       return;
     }
-    const columns = this._paragraph.querySelectorAll('x-layout-column');
+    const columns = this._textFrame.querySelectorAll('x-layout-column');
     for (const col of columns) {
       if (!col.shadowRoot) continue;
       const spans = col.shadowRoot.querySelectorAll<HTMLSpanElement>('span[data-source-offset]');
@@ -2381,7 +2381,7 @@ export class TextEditController {
    */
   private _ensureCompositionOverlayEl(): void {
     if (this._compositionOverlayEl) return;
-    const shadowRoot = this._paragraph.shadowRoot;
+    const shadowRoot = this._textFrame.shadowRoot;
     if (!shadowRoot) return;
     const el = document.createElement('div');
     el.dataset.compositionOverlay = 'true';
@@ -2395,7 +2395,7 @@ export class TextEditController {
 
   /** 문단의 ppm을 조회한다 — mm→px 변환 헬퍼 (폴백·캐스팅은 공용 유틸 소유). */
   private _getMapperPpm(): number {
-    return resolveParagraphPpm(this._paragraph);
+    return resolveTextFramePpm(this._textFrame);
   }
 
   /**
@@ -2429,7 +2429,7 @@ export class TextEditController {
 
     const start = this._compositionStartOffset;
     const len = this._compositionData.length;
-    const engine = this._paragraph.engine;
+    const engine = this._textFrame.engine;
     if (!engine || len === 0) {
       overlay.replaceChildren();
       this._compositionUnderlineApplied = false;
@@ -2441,12 +2441,12 @@ export class TextEditController {
     // 오프셋(contentFrom 미포함 — getCharRect와 동일 계약)이므로 story 절대
     // 커서 공간 오프셋을 로컬로 환산해 전달한다 (스레드 프레임; 비스레드는
     // contentFrom=0 항등). `_applyCompositionUnderline`의 DOM 경로와 동일 변환.
-    const model = this._paragraph.model;
-    const localStart = model?.isThreadFrame ? start - model.contentFrom : start;
-    // 회전 박스 v1 가드 (BOX_ROTATION.md §6.2): 회전된 소유 박스의 문단에서는
+    const model = this._textFrame.model;
+    const localStart = model?.isThreadtextFrame ? start - model.contentFrom : start;
+    // 회전 프레임 v1 가드 (FRAME_ROTATION.md §6.2): 회전된 소유 프레임의 문단에서는
     // 조합 밑줄 overlay rect가 스켈레톤 좌표로 산출되어 화면(회전 좌표계)과
     // 어긋난다 — overlay를 그리지 않는다 (조합 본문은 drawList에 정상 반영).
-    if ((this._paragraph.closest('x-layout-box') as { rotation?: number } | null)?.rotation !== undefined) {
+    if ((this._textFrame.closest('x-layout-frame') as { rotation?: number } | null)?.rotation !== undefined) {
       overlay.replaceChildren();
       this._compositionUnderlineApplied = false;
       return;
@@ -2579,9 +2579,9 @@ export class TextEditController {
     this._optimisticSpanWidthMm = 0;
     this._mapper.invalidateSpanCache();
 
-    if (!this._paragraph.model) return;
+    if (!this._textFrame.model) return;
 
-    const plainText = this._paragraph.model.plainText;
+    const plainText = this._textFrame.model.plainText;
 
     const placement = this._mapper.getCursorPlacement(sourceOffset);
 
@@ -2634,9 +2634,9 @@ export class TextEditController {
     // 프레임)에 맡긴다.
     const lineInfo = this._mapper.getLineInfoBySourceOffset(usePlacement.sourceOffset);
     const cursorLine = lineInfo
-      ? this._paragraph.model.columnContents[lineInfo.columnIndex]?.[lineInfo.lineIndex]
+      ? this._textFrame.model.columnContents[lineInfo.columnIndex]?.[lineInfo.lineIndex]
       : null;
-    const textAlign = this._paragraph.paragraphStyle?.textAlign || DEFAULT_TEXT_ALIGN;
+    const textAlign = this._textFrame.paragraphStyle?.textAlign || DEFAULT_TEXT_ALIGN;
     if ((textAlign === 'right' || textAlign === 'center')
       || cursorLine?.parts.some((part) => part.content.includes("\t"))) return;
 
@@ -2731,7 +2731,7 @@ export class TextEditController {
    */
   private _computeTempSpanWidthMm(text: string, inlineStyle?: TextInlineStyle): number {
     if (!text) return 0;
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return 0;
     let total = 0;
     for (const ch of text) {
@@ -2753,7 +2753,7 @@ export class TextEditController {
    * @returns 라인 maxFontSize (mm). 라인 정보가 없으면 문단 기본 fontSize
    */
   private _getLineMaxFontSizeAt(sourceOffset: number): number {
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return 0;
     const lineInfo = this._mapper.getLineInfoBySourceOffset(sourceOffset);
     const line = lineInfo ? model.columnContents[lineInfo.columnIndex]?.[lineInfo.lineIndex] : null;
@@ -2773,7 +2773,7 @@ export class TextEditController {
    * @returns CSS `top` 문자열 (mm). 라인 데이터가 없으면 '0'
    */
   private _getOptimisticTopMm(sourceOffset: number, inlineStyle?: TextInlineStyle): string {
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return '0';
     const lineMaxFs = this._getLineMaxFontSizeAt(sourceOffset);
     const charFs = inlineStyle?.fontSize ?? model.fontSize;
@@ -2800,11 +2800,11 @@ export class TextEditController {
    * @returns 생성된 span 요소
    */
   private _createOptimisticSpan(char: string, sourceOffset: number, inlineStyle?: TextInlineStyle): HTMLSpanElement {
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     const span = document.createElement('span');
     // span의 data-source-offset은 렌더 공간(프레임 로컬)이다 — 절대 오프셋을
     // 기록하면 조합 밑줄 탐색(_applyCompositionUnderline)·렌더 diff와 어긋난다.
-    const localOffset = model?.isThreadFrame
+    const localOffset = model?.isThreadtextFrame
       ? sourceOffset - model.contentFrom
       : sourceOffset;
     span.dataset.sourceOffset = String(localOffset);
@@ -2854,12 +2854,12 @@ export class TextEditController {
    *
    * @param span - 스타일을 적용할 낙관적 span 요소
    * @param inlineStyle - 인라인 런 스타일 (undefined면 문단 기본값 사용)
-   * @param model - ParagraphEngine 인스턴스 (fontSize 기본값 확인용)
+   * @param model - TextFrameEngine 인스턴스 (fontSize 기본값 확인용)
    */
   private _applyOptimisticInlineOverrides(
     span: HTMLSpanElement,
     inlineStyle: TextInlineStyle | undefined,
-    model: import('@/engine/paragraph-engine').ParagraphEngine | null,
+    model: import('@/engine/text-frame-engine').TextFrameEngine | null,
   ): void {
     if (!inlineStyle) return;
 
@@ -2888,8 +2888,8 @@ export class TextEditController {
    *
    * 엔진 `_computeDecorations`의 산출 규칙과 동일 기하를 사용한다:
    * - 두께 = `max(fontSize × DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM)`
-   * - 밑줄 y = 글자 em box 하단 − 두께 (`lineMaxFontSize − 두께`)
-   * - 취소선 y = 글자 em box 중앙 − 두께/2 (`lineMaxFontSize/2 − 두께/2`)
+   * - 밑줄 y = 글자 em frame 하단 − 두께 (`lineMaxFontSize − 두께`)
+   * - 취소선 y = 글자 em frame 중앙 − 두께/2 (`lineMaxFontSize/2 − 두께/2`)
    * - 색상 = 런 장식색상 → 문단 장식색상 → 런 글자색상 → 문단 글자색상
    *   (`firstNonEmpty` 단일 소스 — 엔진 `_computeDecorations`와 동일 체인)
    *
@@ -2912,7 +2912,7 @@ export class TextEditController {
     inlineStyle: TextInlineStyle | undefined,
     forceUnderline: boolean = false,
   ): void {
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return;
     const eff = model.effectiveTextStyle;
     const fs = inlineStyle?.fontSize ?? eff.fontSize!;
@@ -2989,7 +2989,7 @@ export class TextEditController {
     const lineInfo = this._mapper.getLineInfoBySourceOffset(sourceOffset);
     if (!lineInfo) return;
 
-    const columns = this._paragraph.querySelectorAll('x-layout-column');
+    const columns = this._textFrame.querySelectorAll('x-layout-column');
     const column = columns[lineInfo.columnIndex];
     if (!column || !column.shadowRoot) return;
 
@@ -3044,24 +3044,24 @@ export class TextEditController {
    */
   private _commitPendingInput(): void {
     this._wasFocused = this._isFocused;
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (model?.hasPendingChanges) {
       model.caretHint = this._cursorModel.offset;
-      this._paragraph.flushRender();
+      this._textFrame.flushRender();
       this._manager._notifyTextChange(this);
       this._manager._notifyCursorMove(this);
       // 스레드 타이핑 흐름 넘김: flushRender가 예약한 스레드 체인 재배치가
       // 마이크로태스크(requestThreadRelayout)에서 실행된 뒤, 커서가 이
       // 프레임의 새 coverage 밖이 되었으면 소유 프레임으로 이관한다 —
       // head 끝에서 타이핑이 f2 영역을 채우면 커서가 따라간다.
-      if (model.isThreadFrame) {
+      if (model.isThreadtextFrame) {
         queueMicrotask(() => {
           if (!this._isFocused) return;
           this._transferCursorAcrossThreadBoundary();
         });
       }
     } else {
-      this._paragraph.scheduleRender();
+      this._textFrame.scheduleRender();
     }
   }
 
@@ -3070,9 +3070,9 @@ export class TextEditController {
 
     // overflow 시 textarea가 컨테이너 밖에 배치되어 브라우저가
     // 포커스/입력 시 스크롤을 유발하는 것을 방지하기 위해
-    // textarea 위치를 paragraph visible 영역으로 클램핑.
+    // textarea 위치를 textFrame visible 영역으로 클램핑.
     const scale = this._manager.scale || 1;
-    const visibleHeightPx = this._paragraph.getBoundingClientRect().height / scale;
+    const visibleHeightPx = this._textFrame.getBoundingClientRect().height / scale;
     const clampTop = (top: number): number => {
       if (visibleHeightPx <= 0) return top;
       return Math.max(0, Math.min(top, visibleHeightPx - 1));
@@ -3084,22 +3084,22 @@ export class TextEditController {
 
     if (this._optimisticSpan && this._optimisticSpan.parentNode) {
       const spanRect = this._optimisticSpan.getBoundingClientRect();
-      const paragraphRect = this._paragraph.getBoundingClientRect();
-      const localLeft = (spanRect.left - paragraphRect.left) / scale;
+      const textFrameRect = this._textFrame.getBoundingClientRect();
+      const localLeft = (spanRect.left - textFrameRect.left) / scale;
       const visualWidth = spanRect.width / scale;
       // 낙관적 span은 런 widthRatio 오버라이드가 적용된 scale을 가진다.
       // 생성 시점에 기록된 dataset.widthRatio(적용된 장평)로 레이아웃 폭을 복원한다.
       const wrApplied = Number(this._optimisticSpan.dataset.widthRatio);
       const widthRatio = Number.isFinite(wrApplied) && wrApplied > 0
         ? wrApplied
-        : (this._paragraph.model?.widthRatio ?? 1);
+        : (this._textFrame.model?.widthRatio ?? 1);
       const layoutWidth = widthRatio > 0 ? visualWidth / widthRatio : visualWidth;
       const layoutRight = localLeft + layoutWidth;
-      this._cursorEl.top = (spanRect.top - paragraphRect.top) / scale;
+      this._cursorEl.top = (spanRect.top - textFrameRect.top) / scale;
       this._cursorEl.left = layoutRight;
       this._cursorEl.height = spanRect.height / scale;
       this._cursorEl.visible = cursorVisible;
-      this._textarea.style.top = `${clampTop((spanRect.top - paragraphRect.top) / scale)}px`;
+      this._textarea.style.top = `${clampTop((spanRect.top - textFrameRect.top) / scale)}px`;
       this._textarea.style.left = `${localLeft}px`;
       return;
     }
@@ -3167,7 +3167,7 @@ export class TextEditController {
     if (!placement) return null;
     if (bias === 'end') return placement;
 
-    const plainText = this._paragraph.model?.plainText ?? '';
+    const plainText = this._textFrame.model?.plainText ?? '';
     const enterBoundary = plainText[offset] === '\n';
     if (enterBoundary) return placement;
 
@@ -3201,7 +3201,7 @@ export class TextEditController {
    * 전부 실패하면 커서를 숨긴다.
    *
    * @param offset - 커서 plain 오프셋
-   * @param clampTop - textarea top 클램프 함수 (paragraph visible 높이 기준)
+   * @param clampTop - textarea top 클램프 함수 (textFrame visible 높이 기준)
    * @param cursorVisible - 커서 가시 여부 (포커스 + 선택 없음)
    * @returns 배치했으면 true, 전 폴백 실패 시 false (호출자가 커서 숨김)
    * @throws 없음
@@ -3234,7 +3234,7 @@ export class TextEditController {
     if (this._isComposing && this._compositionStartOffset > 0) {
       const grewBeyondStart = offset > this._compositionStartOffset;
       if (grewBeyondStart) {
-        const model = this._paragraph.model;
+        const model = this._textFrame.model;
         const contentFrom = model?.contentFrom ?? 0;
         const visibleChars = (model as unknown as { visibleChars?: number })?.visibleChars ?? 0;
         // 커버리지 끝 boundary — 로컬 visibleChars(라인 소속 판정상 마지막
@@ -3281,7 +3281,7 @@ export class TextEditController {
     if (lineInfo !== null) {
       const lineRect = this._mapper.getLineRect(lineInfo.columnIndex, lineInfo.lineIndex);
       if (lineRect) {
-        const textAlign = this._paragraph.paragraphStyle?.textAlign || DEFAULT_TEXT_ALIGN;
+        const textAlign = this._textFrame.paragraphStyle?.textAlign || DEFAULT_TEXT_ALIGN;
         let left: number;
         if (textAlign === 'center') {
           left = lineRect.left + lineRect.width / 2;
@@ -3370,7 +3370,7 @@ export class TextEditController {
    *
    * @param sourceOffset - 커서가 참조하는 source offset (placement.sourceOffset)
    * @param cursorHeight - 폴백 없을 때 사용할 커서 높이 (현재 사용하지 않음, 시그니처 호환 유지)
-   * @returns 커서 top (paragraph local coordinate, 픽셀)
+   * @returns 커서 top (textFrame local coordinate, 픽셀)
    * @example
    * // offset 1715가 height=0인 스페이스 span이고, 같은 라인에 '다'(1713)가 있으면
    * // '다'의 rect.top(368)을 반환한다.
@@ -3460,7 +3460,7 @@ export class TextEditController {
    * controller.focus();
    */
   setCursor(position: CursorPosition): void {
-    const textContent = this._paragraph.model?.textContent;
+    const textContent = this._textFrame.model?.textContent;
     let maxOffset = 0;
     if (typeof textContent === 'string') {
       maxOffset = textContent.length;
@@ -3604,9 +3604,9 @@ export class TextEditController {
    *
    * 커서/선택 상태에 따라 주입 대상을 라우팅한다:
    * 1. selection 있음 → 선택 범위에 인라인 가능 필드를 주입 (`applyStyleToRange`,
-   *    기존 런은 필드 오버라이드). 문단 전용 필드(ParagraphStyle — indent 포함)는 paragraph에 적용.
-   * 2. selection 없음 → focus 유무와 무관하게 paragraph 전역 적용:
-   *    paragraph 자체 스타일 수정 + 명시 주입 필드를 모든 인라인 런에 캐스케이드.
+   *    기존 런은 필드 오버라이드). 문단 전용 필드(ParagraphStyle — indent 포함)는 textFrame에 적용.
+   * 2. selection 없음 → focus 유무와 무관하게 textFrame 전역 적용:
+   *    textFrame 자체 스타일 수정 + 명시 주입 필드를 모든 인라인 런에 캐스케이드.
    *
    * 처리 후 런 맵을 정규화하고(문단 기본과 동일한 런 해제 + 병합),
    * 커서/selection 위치를 보존한다. 텍스트 길이는 변하지 않으므로 오프셋은 불변.
@@ -3615,7 +3615,7 @@ export class TextEditController {
    * @param paragraphPatch - 적용할 ParagraphStyle 부분 객체
    */
   _applyTextStyle(textPatch: Partial<TextStyle>, paragraphPatch: Partial<ParagraphStyle>): void {
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return;
 
     const INLINE_FIELDS = TEXT_INLINE_STYLE_FIELDS;
@@ -3623,14 +3623,14 @@ export class TextEditController {
     // 상속 회귀(inherit revert) 규칙:
     // - patch 필드 값 === inheritStyle 같은 필드 → 오버라이드를 만들지 않고 기존 오버라이드 제거
     // - patch 필드 값 === undefined → 해당 필드 오버라이드 제거 의미
-    // 두 경우 모두 런 맵에서 필드를 delete하고, paragraph 자체 스타일에서는
+    // 두 경우 모두 런 맵에서 필드를 delete하고, textFrame 자체 스타일에서는
     // 명시 필드가 inheritStyle과 같으면 새로 저장하지 않는다.
     const inheritStyle = model.inheritStyle as Record<string, unknown> | undefined;
     const resolvedTextPatch = resolvePatchAgainstInherit(
       textPatch as Record<string, unknown>,
       inheritStyle,
     ) as Partial<TextStyle>;
-    const resolvedParagraphPatch = resolvePatchAgainstInherit(
+    const resolvedTextFramePatch = resolvePatchAgainstInherit(
       paragraphPatch as Record<string, unknown>,
       inheritStyle,
     ) as Partial<ParagraphStyle>;
@@ -3651,12 +3651,12 @@ export class TextEditController {
     // INLINE_FIELDS로 주입된다. 문단 전용 필드(indent 포함)는 ParagraphStyle
     // 소속 — paragraphPatch 경로로 전달되며 textPatch 라우팅이 없다.
     const PARAGRAPH_FIELDS = ["lineGap", "lineGapMode", "indent", "textAlign", "verticalAlign", "hangingPunctuation", "wordWrap"] as const;
-    const revertParagraphFields: string[] = [];
+    const revertTextFrameFields: string[] = [];
     for (const field of PARAGRAPH_FIELDS) {
       const isExplicitlyPassed = Object.prototype.hasOwnProperty.call(paragraphPatch, field);
       if (!isExplicitlyPassed) continue;
       if (paragraphPatch[field as keyof ParagraphStyle] === undefined || paragraphPatch[field as keyof ParagraphStyle] === inheritStyle?.[field]) {
-        revertParagraphFields.push(field);
+        revertTextFrameFields.push(field);
       }
     }
 
@@ -3667,7 +3667,7 @@ export class TextEditController {
       }
     }
 
-    const hasParagraphPatch = Object.keys(resolvedParagraphPatch).length > 0;
+    const hasTextFramePatch = Object.keys(resolvedTextFramePatch).length > 0;
 
     const offset = this._cursorModel.offset;
     const savedSelection = this._cursorModel.selection;
@@ -3675,16 +3675,16 @@ export class TextEditController {
     const hasSelection = savedSelection !== null &&
       savedSelection.normalized().start.textOffset < savedSelection.normalized().end.textOffset;
 
-    // selection이 없으면 focus 유무와 무관하게 paragraph 전역 적용(캐스케이드)한다 —
+    // selection이 없으면 focus 유무와 무관하게 textFrame 전역 적용(캐스케이드)한다 —
     // 커서 위치 기반 런 적용(구 분기 2)은 제거되었다.
     const isCascadePath = !hasSelection;
 
-    // 중요: 인라인 가능 필드(fontFamily 등)의 paragraph 반영은 캐스케이드(selection 없음) 경로에서만
-    // 수행한다. selection 경로의 의미는 "그 영역에만 적용"이므로 paragraph 기본을
+    // 중요: 인라인 가능 필드(fontFamily 등)의 textFrame 반영은 캐스케이드(selection 없음) 경로에서만
+    // 수행한다. selection 경로의 의미는 "그 영역에만 적용"이므로 textFrame 기본을
     // 바꾸면 effectiveTextStyle이 런 값과 동일해져 normalizeRunMap이 런을 해제해버린다.
     //
-    // revertTextFields(인라인 가능 필드)는 캐스케이드(selection 없음) 경로에서만 paragraph에서 제거한다.
-    // indent는 ParagraphStyle 소속이므로 resolvedParagraphPatch/revertParagraphFields가 소유한다.
+    // revertTextFields(인라인 가능 필드)는 캐스케이드(selection 없음) 경로에서만 textFrame에서 제거한다.
+    // indent는 ParagraphStyle 소속이므로 resolvedTextFramePatch/revertTextFrameFields가 소유한다.
     const paragraphOnlyTextPatch: Partial<TextStyle> = {};
     for (const key of Object.keys(resolvedTextPatch)) {
       const isInlineField = (INLINE_FIELDS as readonly string[]).includes(key);
@@ -3707,15 +3707,15 @@ export class TextEditController {
     }
     const needsTextStyleUpdate = Object.keys(paragraphOnlyTextPatch).length > 0;
     if (needsTextStyleUpdate) {
-      this._paragraph.textStyle = nextTextStyle as TextStyle;
+      this._textFrame.textStyle = nextTextStyle as TextStyle;
     }
-    const needsParagraphStyleUpdate = hasParagraphPatch || revertParagraphFields.length > 0;
+    const needsParagraphStyleUpdate = hasTextFramePatch || revertTextFrameFields.length > 0;
     if (needsParagraphStyleUpdate) {
-      const nextParagraphStyle: Partial<ParagraphStyle> = { ...model.paragraphStyle, ...resolvedParagraphPatch };
-      for (const field of revertParagraphFields) {
+      const nextParagraphStyle: Partial<ParagraphStyle> = { ...model.paragraphStyle, ...resolvedTextFramePatch };
+      for (const field of revertTextFrameFields) {
         delete (nextParagraphStyle as Record<string, unknown>)[field];
       }
-      this._paragraph.paragraphStyle = nextParagraphStyle as ParagraphStyle;
+      this._textFrame.paragraphStyle = nextParagraphStyle as ParagraphStyle;
     }
 
     // 상속 회귀 필드의 적용 범위는 편집 상태(분기)에 따라 다르다:
@@ -3774,7 +3774,7 @@ export class TextEditController {
     model.textContent = plainToInline(this._getPlainText(), this._runMap);
     // textContent setter가 _dirty만 설정하므로 styleChange/textChange 리스너가
     // extractData를 읽기 전에 커밋(layoutText)이 선행해야 한다 (dirty 가드 throw 방지).
-    this._paragraph.flushRender();
+    this._textFrame.flushRender();
 
     // 커서/selection 복원 (길이 불변이므로 오프셋 유효)
     this._cursorModel.offset = offset;
@@ -3797,7 +3797,7 @@ export class TextEditController {
    * 커서/selection 오프셋은 그대로 유효하다. 포커스 획득/blur 시 호출된다.
    */
   normalizeNow(): void {
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return;
 
     const offset = this._cursorModel.offset;
@@ -3816,7 +3816,7 @@ export class TextEditController {
     model.textContent = mapChanged
       ? plainToInline(this._getPlainText(), this._runMap)
       : normalizedContent;
-    this._paragraph.flushRender();
+    this._textFrame.flushRender();
 
     this._cursorModel.offset = offset;
     this._cursorModel.selection = savedSelection;
@@ -3844,12 +3844,12 @@ export class TextEditController {
 
     this._runMap = applyStyleToRange(this._runMap, start.textOffset, end.textOffset, style);
 
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return;
 
     const plainText = this._getPlainText();
     model.textContent = plainToInline(plainText, this._runMap);
-    this._paragraph.flushRender();
+    this._textFrame.flushRender();
     this._emitStyleChange();
     this._manager._notifyTextChange(this);
   }
@@ -4035,7 +4035,7 @@ export class TextEditController {
     const { start, end } = sel.normalized();
     if (start.textOffset >= end.textOffset) return;
 
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return;
 
     const precision = 1_000_000_000;
@@ -4058,7 +4058,7 @@ export class TextEditController {
 
     const plainText = this._getPlainText();
     model.textContent = plainToInline(plainText, this._runMap);
-    this._paragraph.flushRender();
+    this._textFrame.flushRender();
     this._emitStyleChange();
     this._manager._notifyTextChange(this);
   }
@@ -4219,12 +4219,12 @@ export class TextEditController {
       this._runMap = applyStyleToRange(this._runMap, start.textOffset, end.textOffset, { [field]: value } as Partial<TextInlineStyle>);
     }
 
-    const model = this._paragraph.model;
+    const model = this._textFrame.model;
     if (!model) return;
 
     const plainText = this._getPlainText();
     model.textContent = plainToInline(plainText, this._runMap);
-    this._paragraph.flushRender();
+    this._textFrame.flushRender();
     this._emitStyleChange();
     this._manager._notifyTextChange(this);
   }

@@ -5,7 +5,7 @@ import {
   EditManagerEventType,
   type LayoutElement,
 } from '@/edit/edit-manager';
-import { LayoutParagraphElement } from '@/components/layout/paragraph.element';
+import { LayoutTextFrameElement } from '@/components/layout/text-frame.element';
 import type { TextEditController, CurrentStyle } from '@/edit/text-edit-controller';
 import type { TextInlineStyle, TextStyle, ParagraphStyle } from '@/types/style';
 import type { SelectionRange } from '@/types/edit';
@@ -19,22 +19,22 @@ export interface UseEditManagerOptions {
   onCursorMove?: (event: EditManagerEvent) => void;
   onLayoutSelectionChange?: (event: EditManagerEvent) => void;
   onLayoutMove?: (event: EditManagerEvent) => void;
-  onBoxPropertyChange?: (event: EditManagerEvent) => void;
+  onFramePropertyChange?: (event: EditManagerEvent) => void;
 }
 
 export interface UseEditManagerReturn {
-  focusedParagraph: LayoutParagraphElement | null;
+  focusedTextFrame: LayoutTextFrameElement | null;
   focusedController: TextEditController | null;
   cursorOffset: number | null;
   selection: SelectionRange | null;
   currentStyle: CurrentStyle | null;
   selectedLayouts: LayoutElement[];
   selectedLayoutIds: string[];
-  focusParagraph: (
-    target: LayoutParagraphElement | string,
+  focusTextFrame: (
+    target: LayoutTextFrameElement | string,
     options?: { cursorOffset?: number; selection?: SelectionRange },
   ) => boolean;
-  blurParagraph: (target?: LayoutParagraphElement | string) => boolean;
+  blurTextFrame: (target?: LayoutTextFrameElement | string) => boolean;
   selectLayout: (target: LayoutElement | string | (LayoutElement | string)[]) => boolean;
   clearLayoutSelection: () => void;
   applyInlineStyle: (style: Partial<TextInlineStyle>) => void;
@@ -57,7 +57,7 @@ const EVENT_TYPES: Array<{ key: keyof UseEditManagerOptions; type: EditManagerEv
   { key: 'onCursorMove', type: 'cursorMove' },
   { key: 'onLayoutSelectionChange', type: 'layoutSelectionChange' },
   { key: 'onLayoutMove', type: 'layoutMove' },
-  { key: 'onBoxPropertyChange', type: 'boxPropertyChange' },
+  { key: 'onFramePropertyChange', type: 'framePropertyChange' },
 ];
 
 export function useEditManager(
@@ -67,8 +67,8 @@ export function useEditManager(
   const optionsRef = useRef(options);
   optionsRef.current = options;
 
-  const [focusedParagraph, setFocusedParagraph] =
-    useState<LayoutParagraphElement | null>(manager.focusedParagraph);
+  const [focusedTextFrame, setFocusedTextFrame] =
+    useState<LayoutTextFrameElement | null>(manager.focusedTextFrame);
   const [focusedController, setFocusedController] =
     useState<TextEditController | null>(manager.focusedController);
   const [cursorOffset, setCursorOffset] = useState<number | null>(manager.cursorOffset);
@@ -78,7 +78,7 @@ export function useEditManager(
   const [selectedLayoutIds, setSelectedLayoutIds] = useState<string[]>(manager.selectedLayoutIds);
 
   const syncState = useCallback(() => {
-    setFocusedParagraph(manager.focusedParagraph);
+    setFocusedTextFrame(manager.focusedTextFrame);
     setFocusedController(manager.focusedController);
     setCursorOffset(manager.cursorOffset);
     setSelection(manager.selection);
@@ -107,14 +107,14 @@ export function useEditManager(
     };
   }, [manager, syncState]);
 
-  const focusParagraph = useCallback(
-    (target: LayoutParagraphElement | string, focusOptions?: { cursorOffset?: number; selection?: SelectionRange }): boolean =>
-      manager.focusParagraph(target, focusOptions),
+  const focusTextFrame = useCallback(
+    (target: LayoutTextFrameElement | string, focusOptions?: { cursorOffset?: number; selection?: SelectionRange }): boolean =>
+      manager.focusTextFrame(target, focusOptions),
     [manager],
   );
 
-  const blurParagraph = useCallback(
-    (target?: LayoutParagraphElement | string): boolean => manager.blurParagraph(target),
+  const blurTextFrame = useCallback(
+    (target?: LayoutTextFrameElement | string): boolean => manager.blurTextFrame(target),
     [manager],
   );
 
@@ -147,15 +147,15 @@ export function useEditManager(
   );
 
   return {
-    focusedParagraph,
+    focusedTextFrame,
     focusedController,
     cursorOffset,
     selection,
     currentStyle,
     selectedLayouts,
     selectedLayoutIds,
-    focusParagraph,
-    blurParagraph,
+    focusTextFrame,
+    blurTextFrame,
     selectLayout,
     clearLayoutSelection,
     applyInlineStyle,

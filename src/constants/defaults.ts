@@ -166,7 +166,7 @@ export const DEFAULT_PARAGRAPH_RENDER_MODE: 'dom' | 'canvas' = 'canvas';
  */
 export const DEFAULT_CANVAS_DRAW_MODE: 'fillText' | 'glyph' = 'glyph';
 
-/** 테이블 보더 레이어 z-index. 셀 배경 위, 셀 컨텐츠(box) 아래. */
+/** 테이블 보더 레이어 z-index. 셀 배경 위, 셀 컨텐츠(frame) 아래. */
 export const Z_INDEX_TABLE_BORDER = 99990;
 
 /** 테이블 대각선 z-index. 셀 컨텐츠 위, 보더 레이어와 독립. */
@@ -211,7 +211,7 @@ export const TEXT_INLINE_STYLE_FIELDS = [
 /**
  * 가상화 플레이스홀더 식별 속성.
  *
- * `LayoutPageElement.parkPage()`가 DOM에서 분리한 페이지 박스 자리에 남기는
+ * `LayoutPageElement.parkPage()`가 DOM에서 분리한 페이지 프레임 자리에 남기는
  * div와 `PageMountManager`가 공유하는 계약이다. 호스트가 이 속성을 직접 부여한
  * div를 문서 요소 안에 삽입하면 안 된다 (childrenData 조립이 오판한다).
  */

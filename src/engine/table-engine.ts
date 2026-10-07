@@ -9,17 +9,17 @@
 
 import { resolveTableGrid, type GridResolution } from "./table-grid-resolver";
 import { TableBorderStore } from "./border-store";
-import type { TableData, TableRowData, TableCellData, BoxData, PrintPostData, PrintPostBorderEdge, PrintPostDiagonal, TableBorders } from "@/types";
-import { BoxEngine, type BoxBuildContext } from "./box-engine";
+import type { TableData, TableRowData, TableCellData, FrameData, PrintPostData, PrintPostBorderEdge, PrintPostDiagonal, TableBorders } from "@/types";
+import { FrameEngine, type FrameBuildContext } from "./frame-engine";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { PageEngine } from "./page-engine";
-import type { ParagraphEngine } from "./paragraph-engine";
+import type { TextFrameEngine } from "./text-frame-engine";
 import type { ImageEngine } from "./image-engine";
 import type { AbsRect, ColorRegistryEngine } from "./types";
 import { createDirtyError, createNoParentError } from "./types";
 import type { AbsTransform } from "./affine-transform";
 import { applyTransform, effectiveRotationDeg, composeTransform, translationTransform } from "./affine-transform";
-import { checkOverlapMm } from "./overlap-engine";
+import { checkTextWrapMm } from "./overlap-engine";
 
 /** 부모 테이블 부재 시의 항등 변환 폴백 — 참조 안정성(자식 캐시 감시)을 위해 재사용한다. */
 const IDENTITY_TRANSFORM_FALLBACK: AbsTransform = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
@@ -27,7 +27,7 @@ const IDENTITY_TRANSFORM_FALLBACK: AbsTransform = { a: 1, b: 0, c: 0, d: 1, e: 0
 /**
  * 테이블 셀 레이아웃 엔진.
  * 각 셀의 배치 좌표(x, y, width, height)를 보유.
- * `BoxEngineParent` 인터페이스를 구현하여 자식 박스가 부모로 참조 가능.
+ * `FrameEngineParent` 인터페이스를 구현하여 자식 프레임가 부모로 참조 가능.
  */
 export class TableCellEngine {
   readonly isTableCellEngine = true;
@@ -39,19 +39,19 @@ export class TableCellEngine {
   private _height: number = 0;
   private _cellLabel: string = '';
   private _labels: string[] = [];
-  private _boxEngine: BoxEngine | null = null;
+  private _frameEngine: FrameEngine | null = null;
   private _parentAbsRect?: AbsRect;
   private _cellData?: TableCellData;
   _gridCalculator?: GridCalculatorEngine;
   /** @internal TableEngine에서 쓰기 접근. 패키지 외부에서는 사용 금지. */
   _tableEngine: TableEngine | null = null;
 
-  /** Generation counter — incremented on setCellMetrics/parentAbsRect/boxEngine change. */
+  /** Generation counter — incremented on setCellMetrics/parentAbsRect/frameEngine change. */
   private _generation: number = 0;
 
   private _dirty: boolean = false;
 
-  /** absTransform 캐시 — 소유 박스 absTransformS 참조 + 셀 absRect 원점 값 키. */
+  /** absTransform 캐시 — 소유 프레임 absTransformS 참조 + 셀 absRect 원점 값 키. */
   private _absTransformCache: AbsTransform | null = null;
   private _absTransformCacheBaseRef: AbsTransform | null = null;
   private _absTransformCacheX: number = NaN;
@@ -104,56 +104,56 @@ export class TableCellEngine {
   get colspan(): number { return this._cellData?.colspan ?? 1; }
   set colspan(value: number) {
     if ((this._cellData?.colspan ?? 1) === value) return;
-    this._cellData = { ...(this._cellData ?? { type: 'td' as const, children: [] as BoxData[] }), colspan: value };
+    this._cellData = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }), colspan: value };
     this._dirty = true;
   }
 
   get rowspan(): number { return this._cellData?.rowspan ?? 1; }
   set rowspan(value: number) {
     if ((this._cellData?.rowspan ?? 1) === value) return;
-    this._cellData = { ...(this._cellData ?? { type: 'td' as const, children: [] as BoxData[] }), rowspan: value };
+    this._cellData = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }), rowspan: value };
     this._dirty = true;
   }
 
   get cellPaddingTop(): number { return this._cellData?.paddingTop ?? 0; }
   set cellPaddingTop(value: number) {
     if ((this._cellData?.paddingTop ?? 0) === value) return;
-    this._cellData = { ...(this._cellData ?? { type: 'td' as const, children: [] as BoxData[] }), paddingTop: value };
+    this._cellData = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }), paddingTop: value };
     this._dirty = true;
   }
 
   get cellPaddingRight(): number { return this._cellData?.paddingRight ?? 0; }
   set cellPaddingRight(value: number) {
     if ((this._cellData?.paddingRight ?? 0) === value) return;
-    this._cellData = { ...(this._cellData ?? { type: 'td' as const, children: [] as BoxData[] }), paddingRight: value };
+    this._cellData = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }), paddingRight: value };
     this._dirty = true;
   }
 
   get cellPaddingBottom(): number { return this._cellData?.paddingBottom ?? 0; }
   set cellPaddingBottom(value: number) {
     if ((this._cellData?.paddingBottom ?? 0) === value) return;
-    this._cellData = { ...(this._cellData ?? { type: 'td' as const, children: [] as BoxData[] }), paddingBottom: value };
+    this._cellData = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }), paddingBottom: value };
     this._dirty = true;
   }
 
   get cellPaddingLeft(): number { return this._cellData?.paddingLeft ?? 0; }
   set cellPaddingLeft(value: number) {
     if ((this._cellData?.paddingLeft ?? 0) === value) return;
-    this._cellData = { ...(this._cellData ?? { type: 'td' as const, children: [] as BoxData[] }), paddingLeft: value };
+    this._cellData = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }), paddingLeft: value };
     this._dirty = true;
   }
 
   get cellBackgroundColor(): string | undefined { return this._cellData?.backgroundColor; }
   set cellBackgroundColor(value: string | undefined) {
     if (this._cellData?.backgroundColor === value) return;
-    this._cellData = { ...(this._cellData ?? { type: 'td' as const, children: [] as BoxData[] }), backgroundColor: value };
+    this._cellData = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }), backgroundColor: value };
     this._dirty = true;
   }
 
   get cellBackgroundOpacity(): number | undefined { return this._cellData?.backgroundOpacity; }
   set cellBackgroundOpacity(value: number | undefined) {
     if (this._cellData?.backgroundOpacity === value) return;
-    this._cellData = { ...(this._cellData ?? { type: 'td' as const, children: [] as BoxData[] }), backgroundOpacity: value };
+    this._cellData = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }), backgroundOpacity: value };
     this._dirty = true;
   }
 
@@ -166,42 +166,42 @@ export class TableCellEngine {
     this._dirty = false;
   }
 
-  /** 셀 내용 박스 엔진 */
-  get boxEngine(): BoxEngine | null { return this._boxEngine; }
-  set boxEngine(engine: BoxEngine | null) {
+  /** 셀 내용 프레임 엔진 */
+  get frameEngine(): FrameEngine | null { return this._frameEngine; }
+  set frameEngine(engine: FrameEngine | null) {
     if (engine !== null && engine.parent !== this) {
       const oldParent = engine.parent;
-      const boxData = engine.data;
-      if (oldParent instanceof BoxEngine) {
+      const frameData = engine.data;
+      if (oldParent instanceof FrameEngine) {
         const children = oldParent.childEngines;
         const idx = children.indexOf(engine);
         if (idx >= 0) children.splice(idx, 1);
-        if (boxData.id) oldParent._removeBoxDataFromChildren(boxData.id);
+        if (frameData.id) oldParent._removeFrameDataFromChildren(frameData.id);
       } else if (oldParent instanceof PageEngine) {
-        const idx = oldParent.childBoxEngines.indexOf(engine);
-        if (idx >= 0) oldParent.childBoxEngines.splice(idx, 1);
-        if (boxData.id) oldParent._removeBoxDataFromChildren(boxData.id);
+        const idx = oldParent.childFrameEngines.indexOf(engine);
+        if (idx >= 0) oldParent.childFrameEngines.splice(idx, 1);
+        if (frameData.id) oldParent._removeFrameDataFromChildren(frameData.id);
       } else if (oldParent instanceof TableCellEngine) {
-        if (oldParent._boxEngine === engine) oldParent._boxEngine = null;
+        if (oldParent._frameEngine === engine) oldParent._frameEngine = null;
       }
       engine.parent = this;
     }
-    this._boxEngine = engine;
+    this._frameEngine = engine;
     this._generation++;
     this._dirty = true;
   }
 
   /**
-   * 박스 엔진을 셀의 자식으로 추가한다. 기존 boxEngine이 있으면 교체한다.
-   * 다른 부모에 속해 있던 박스인 경우 reparent된다.
+   * 프레임 엔진을 셀의 자식으로 추가한다. 기존 frameEngine이 있으면 교체한다.
+   * 다른 부모에 속해 있던 프레임인 경우 reparent된다.
    */
-  appendChildBoxEngine(boxEngine: BoxEngine): void {
-    this.boxEngine = boxEngine;
+  appendChildFrameEngine(frameEngine: FrameEngine): void {
+    this.frameEngine = frameEngine;
   }
 
   /**
-   * 상위 테이블(또는 상위 박스)의 절대 사각형을 설정한다.
-   * 셀 내부 박스 엔진이 누적된 페이지 절대 좌표를 계산할 수 있도록 한다.
+   * 상위 테이블(또는 상위 프레임)의 절대 사각형을 설정한다.
+   * 셀 내부 프레임 엔진이 누적된 페이지 절대 좌표를 계산할 수 있도록 한다.
    */
   set parentAbsRect(rect: AbsRect | undefined) {
     this._parentAbsRect = rect;
@@ -214,8 +214,8 @@ export class TableCellEngine {
   }
 
   /**
-   * `BoxEngineParent` 인터페이스 구현.
-   * 셀 내부 박스가 부모로 참조할 때 사용.
+   * `FrameEngineParent` 인터페이스 구현.
+   * 셀 내부 프레임가 부모로 참조할 때 사용.
    */
 
   /** 절대 사각형 (mm) — parentAbsRect가 설정되면 페이지 절대 좌표, 아니면 테이블 상대 좌표 */
@@ -231,20 +231,20 @@ export class TableCellEngine {
   }
 
   /**
-   * 셀 프레임(셀 absRect 원점 기준)→P 아핀 변환 — `BoxEngineParent` 구현
-   * (docs/BOX_ROTATION.md §2.2).
+   * 셀 프레임(셀 absRect 원점 기준)→P 아핀 변환 — `FrameEngineParent` 구현
+   * (docs/FRAME_ROTATION.md §2.2).
    *
-   * 셀 내부 박스의 `relLeft/relTop`은 **셀 absRect 원점 기준**이므로, 위임
-   * 변환도 같은 프레임을 받아야 한다: `T_cell = T_S(소유 박스) ∘
+   * 셀 내부 프레임의 `relLeft/relTop`은 **셀 absRect 원점 기준**이므로, 위임
+   * 변환도 같은 프레임을 받아야 한다: `T_cell = T_S(소유 프레임) ∘
    * Translate(cellAbsRect.origin)` — 셀 로컬 좌표를 지면 절대로 승격한 뒤
-   * 소유 박스의 S-abs→P 변환을 적용한다. 소유 박스의 `absTransform`(박스
-   * 로컬 입력)을 그대로 위임하면 셀 좌표가 박스 패딩/테이블 오프셋만큼 어긋난다.
+   * 소유 프레임의 S-abs→P 변환을 적용한다. 소유 프레임의 `absTransform`(프레임
+   * 로컬 입력)을 그대로 위임하면 셀 좌표가 프레임 패딩/테이블 오프셋만큼 어긋난다.
    *
-   * 캐시: 소유 박스 absTransformS 참조 + 셀 absRect 원점 값 — 참조가 곧 자식
+   * 캐시: 소유 프레임 absTransformS 참조 + 셀 absRect 원점 값 — 참조가 곧 자식
    * 캐시의 무효화 키이므로 값이 불변이면 동일 객체를 재사용한다.
    */
   get absTransform(): AbsTransform {
-    const pb = this._tableEngine?.parentBox;
+    const pb = this._tableEngine?.parentFrame;
     if (!pb) return IDENTITY_TRANSFORM_FALLBACK;
     const base = pb.absTransformS;
     const cellRect = this.absRect;
@@ -264,16 +264,16 @@ export class TableCellEngine {
   }
 
   /**
-   * S(지면 절대)→P 아핀 변환 — 소유 박스의 absTransformS 위임.
-   * `BoxEngineParent` 인터페이스 구현 (§2.2 승격 계약) — 셀 absRect 등
+   * S(지면 절대)→P 아핀 변환 — 소유 프레임의 absTransformS 위임.
+   * `FrameEngineParent` 인터페이스 구현 (§2.2 승격 계약) — 셀 absRect 등
    * 지면 절대 좌표의 변환에 소비된다. 셀 자체는 회전하지 않으므로
-   * 소유 박스 승격 변환과 동일하다.
+   * 소유 프레임 승격 변환과 동일하다.
    *
-   * 불변 싱글턴(항등 폴백) 또는 소유 박스 캐시 **참조 위임** — 자식 캐시의
+   * 불변 싱글턴(항등 폴백) 또는 소유 프레임 캐시 **참조 위임** — 자식 캐시의
    * 무효화 키가 되므로 새 객체를 만들지 않는다.
    */
   get absTransformS(): AbsTransform {
-    return this._tableEngine?.parentBox.absTransformS ?? IDENTITY_TRANSFORM_FALLBACK;
+    return this._tableEngine?.parentFrame.absTransformS ?? IDENTITY_TRANSFORM_FALLBACK;
   }
 
   /** document 타입 여부 (항상 false) */
@@ -281,7 +281,7 @@ export class TableCellEngine {
     return false;
   }
 
-  /** 셀 패딩은 항상 0 (셀 내부 박스가 자체 padding 처리) */
+  /** 셀 패딩은 항상 0 (셀 내부 프레임가 자체 padding 처리) */
   get paddingTop(): number {
     return 0;
   }
@@ -291,37 +291,37 @@ export class TableCellEngine {
     return this._gridCalculator ?? null;
   }
 
-  /** 오버랩 요소 목록 — 테이블 박스의 overlayElements 중 셀과 공간적으로 겹치는 것을 전파 */
-  get overlayElements(): BoxEngine[] {
+  /** 오버랩 요소 목록 — 테이블 프레임의 overlayElements 중 셀과 공간적으로 겹치는 것을 전파 */
+  get overlayElements(): FrameEngine[] {
     if (!this._tableEngine) return [];
-    const parentBox = this._tableEngine.parentBox;
+    const parentFrame = this._tableEngine.parentFrame;
     const cellRect = this.absRect;
-    return parentBox.overlayElements.filter(e => checkOverlapMm(e.absRect, cellRect));
+    return parentFrame.overlayElements.filter(e => checkTextWrapMm(e.absRect, cellRect));
   }
 
-  /** 자식 박스 엔진 목록 (셀 내부 박스, 0개 또는 1개) */
-  get childBoxEngines(): BoxEngine[] {
-    return this._boxEngine ? [this._boxEngine] : [];
+  /** 자식 프레임 엔진 목록 (셀 내부 프레임, 0개 또는 1개) */
+  get childFrameEngines(): FrameEngine[] {
+    return this._frameEngine ? [this._frameEngine] : [];
   }
 
-  findBoxEngineById(id: string): BoxEngine | undefined {
-    return this._boxEngine?.data.id === id ? this._boxEngine : undefined;
+  findFrameEngineById(id: string): FrameEngine | undefined {
+    return this._frameEngine?.data.id === id ? this._frameEngine : undefined;
   }
 
   /**
-   * 셀 내부 박스에서 ID가 일치하는 엔진을 재귀적으로 검색한다.
+   * 셀 내부 프레임에서 ID가 일치하는 엔진을 재귀적으로 검색한다.
    *
    * @param id - 검색할 엔진 ID
    * @returns 일치하는 엔진 또는 undefined
    */
-  findEngineById(id: string): BoxEngine | ParagraphEngine | ImageEngine | TableEngine | undefined {
-    return this._boxEngine?.findEngineById(id);
+  findEngineById(id: string): FrameEngine | TextFrameEngine | ImageEngine | TableEngine | undefined {
+    return this._frameEngine?.findEngineById(id);
   }
 
   get extractData(): TableCellData {
     if (this._dirty) throw createDirtyError('TableCellEngine');
-    const children: BoxData[] = this._boxEngine ? [this._boxEngine.extractData] : [];
-    const base = this._cellData ?? { type: 'td' as const, children: [] as BoxData[] };
+    const children: FrameData[] = this._frameEngine ? [this._frameEngine.extractData] : [];
+    const base = this._cellData ?? { type: 'td' as const, children: [] as FrameData[] };
     return {
       ...base,
       colspan: base.colspan ?? 1,
@@ -392,7 +392,7 @@ export class TableRowEngine {
  * @example
  * const tableEngine = TableEngine.create(
  *   { type: 'table', colWidths: [40, 30, 30], children: rows },
- *   parentBoxEngine,
+ *   parentFrameEngine,
  *   resources,
  * );
  * tableEngine.layout();
@@ -400,7 +400,7 @@ export class TableRowEngine {
  */
 export class TableEngine {
   private _data: TableData;
-  private _parentBox: BoxEngine;
+  private _parentFrame: FrameEngine;
   private _gridResolution: GridResolution | null = null;
   private _rowEngines: TableRowEngine[] = [];
   private _borderStore: TableBorderStore | null = null;
@@ -412,28 +412,28 @@ export class TableEngine {
    * 정적 팩토리 메서드.
    *
    * @param data - 테이블 데이터
-   * @param parentBox - 부모 박스 엔진
+   * @param parentFrame - 부모 프레임 엔진
    * @returns TableEngine 인스턴스
    */
-  static create(data: TableData, parentBox: BoxEngine): TableEngine {
-    return new this(data, parentBox);
+  static create(data: TableData, parentFrame: FrameEngine): TableEngine {
+    return new this(data, parentFrame);
   }
 
   /**
    * 부모 없이 테이블 엔진을 생성한다 (고아 엔진).
    *
-   * `appendChildContentEngine()`으로 부모 박스에 연결하기 전에 `layout()`을 호출하면 예외가 발생한다.
+   * `appendChildContentEngine()`으로 부모 프레임에 연결하기 전에 `layout()`을 호출하면 예외가 발생한다.
    *
    * @param data - 테이블 데이터
    * @returns 부모가 없는 TableEngine 인스턴스
    */
   static createOrphan(data: TableData): TableEngine {
-    return new this(data, null as unknown as BoxEngine);
+    return new this(data, null as unknown as FrameEngine);
   }
 
-  private constructor(data: TableData, parentBox: BoxEngine) {
+  private constructor(data: TableData, parentFrame: FrameEngine) {
     this._data = data;
-    this._parentBox = parentBox;
+    this._parentFrame = parentFrame;
   }
 
   /** 테이블 데이터 설정 */
@@ -497,9 +497,9 @@ export class TableEngine {
     return this._rowEngines.flatMap(r => r.cellEngines);
   }
 
-  /** 부모 박스 엔진 */
-  get parentBox(): BoxEngine {
-    return this._parentBox;
+  /** 부모 프레임 엔진 */
+  get parentFrame(): FrameEngine {
+    return this._parentFrame;
   }
 
   /** 보더 면 저장소 (단일 진실 소스) */
@@ -533,13 +533,13 @@ export class TableEngine {
 
   /**
    * 문서 엔진에서 ColorRegistry를 조회한다.
-   * 부모 박스 엔진 체인을 따라 PageEngine까지 올라간다.
+   * 부모 프레임 엔진 체인을 따라 PageEngine까지 올라간다.
    *
    * @returns ColorRegistryEngine 또는 null (문서 엔진 미연결 시)
    */
   private _getColorRegistry(): ColorRegistryEngine | null {
-    let p = this._parentBox.parent;
-    while (p instanceof BoxEngine) {
+    let p = this._parentFrame.parent;
+    while (p instanceof FrameEngine) {
       p = p.parent;
     }
     if (p instanceof PageEngine) return p._colorRegistry;
@@ -557,32 +557,32 @@ export class TableEngine {
   }
 
   /**
-   * 현재 셀 박스 엔진을 box id로 수집한다.
+   * 현재 셀 프레임 엔진을 frame id로 수집한다.
    *
-   * `buildCellBoxEngines()` 재구축 시 `ctx.prevCellBoxEnginesById`로 주입하여,
+   * `buildCellFrameEngines()` 재구축 시 `ctx.prevCellFrameEnginesById`로 주입하여,
    * 라벨 시프트(행/열 삭제, merge/split)로 `cellLabel` 매칭이 실패한 셀도
-   * 기존 BoxEngine을 재사용(단락 `_layoutCache`, 이미지 `rgbaData` 보존)할 수 있게 한다.
+   * 기존 FrameEngine을 재사용(단락 `_layoutCache`, 이미지 `rgbaData` 보존)할 수 있게 한다.
    *
-   * @returns boxId → BoxEngine 맵 (id가 없는 박스 엔진은 수집에서 제외)
+   * @returns frameId → FrameEngine 맵 (id가 없는 프레임 엔진은 수집에서 제외)
    * @throws 없음
    * @example
    * ```ts
    * const ctx = {
-   *   prevContentEnginesByBoxId: new Map(),
-   *   prevCellBoxEnginesById: tableEngine.collectPrevCellBoxEngines(),
+   *   prevContentEnginesByFrameId: new Map(),
+   *   prevCellFrameEnginesById: tableEngine.collectPrevCellFrameEngines(),
    *   newEnginesCreated: false,
    * };
-   * tableEngine.buildCellBoxEngines(parentBox, ctx);
+   * tableEngine.buildCellFrameEngines(parentFrame, ctx);
    * ```
    */
-  collectPrevCellBoxEngines(): Map<string, BoxEngine> {
-    const map = new Map<string, BoxEngine>();
+  collectPrevCellFrameEngines(): Map<string, FrameEngine> {
+    const map = new Map<string, FrameEngine>();
     for (const rowEngine of this._rowEngines) {
       for (const cell of rowEngine.cellEngines) {
-        const cellBox = cell.boxEngine;
-        const cellBoxId = cellBox?.data.id;
-        if (cellBox && cellBoxId) {
-          map.set(cellBoxId, cellBox);
+        const cellFrame = cell.frameEngine;
+        const cellFrameId = cellFrame?.data.id;
+        if (cellFrame && cellFrameId) {
+          map.set(cellFrameId, cellFrame);
         }
       }
     }
@@ -590,20 +590,20 @@ export class TableEngine {
   }
 
   /**
-   * `layout()` 이후 셀 박스 엔진을 재구축한다.
+   * `layout()` 이후 셀 프레임 엔진을 재구축한다.
    *
    * `TableElement._layoutStructure()`에서 `engine.layout()` 호출 후
    * 호출되어야 한다. `TableStructureEditor`에 의한 셀 병합/해제, 행/열
-   * 삽입/삭제 등 구조 변경 후 `TableCellEngine.boxEngine`이 최신 상태를
+   * 삽입/삭제 등 구조 변경 후 `TableCellEngine.frameEngine`이 최신 상태를
    * 반영하도록 보장한다.
    *
-   * `_buildTableEngine`의 셀 박스 엔진 구축 로직과 동일하게,
-   * `gridResolution.placements`를 기반으로 각 셀의 `boxEngine`을 재구축한다.
+   * `_buildTableEngine`의 셀 프레임 엔진 구축 로직과 동일하게,
+   * `gridResolution.placements`를 기반으로 각 셀의 `frameEngine`을 재구축한다.
    *
-   * @param parentBox - 테이블을 포함하는 부모 박스 엔진 (셀 박스 엔진 빌드에 필요)
-   * @param ctx - 박스 빌드 컨텍스트 (새 엔진 생성 추적용)
+   * @param parentFrame - 테이블을 포함하는 부모 프레임 엔진 (셀 프레임 엔진 빌드에 필요)
+   * @param ctx - 프레임 빌드 컨텍스트 (새 엔진 생성 추적용)
    */
-  buildCellBoxEngines(parentBox: BoxEngine, ctx: BoxBuildContext): void {
+  buildCellFrameEngines(parentFrame: FrameEngine, ctx: FrameBuildContext): void {
     const placements = this._gridResolution?.placements ?? [];
     for (const placement of placements) {
       const rowEngine = this._rowEngines[placement.gridRow];
@@ -617,15 +617,15 @@ export class TableEngine {
 
       const cellChildren = placement.cell.children;
       if (!cellChildren || cellChildren.length === 0) {
-        cellEngine.boxEngine = null;
+        cellEngine.frameEngine = null;
         continue;
       }
 
-      const cellBoxData = cellChildren.length === 1
+      const cellFrameData = cellChildren.length === 1
         ? cellChildren[0]
-        : { type: 'box' as const, left: 0, top: 0, width: 1, height: 1, children: cellChildren };
-      const cellBoxEngine = parentBox.buildCellBoxEngine(cellBoxData, cellEngine, ctx);
-      cellEngine.boxEngine = cellBoxEngine;
+        : { type: 'frame' as const, left: 0, top: 0, width: 1, height: 1, children: cellChildren };
+      const cellFrameEngine = parentFrame.buildCellFrameEngine(cellFrameData, cellEngine, ctx);
+      cellEngine.frameEngine = cellFrameEngine;
     }
     for (const row of this._rowEngines) {
       for (const cell of row.cellEngines) {
@@ -640,15 +640,15 @@ export class TableEngine {
    * 보더 면 저장소를 그리드 크기에 맞춰 구축한다.
    */
   layout(rowsData?: TableRowData[]): void {
-    if (!this._parentBox) {
+    if (!this._parentFrame) {
       throw createNoParentError('TableEngine', 'appendChildContentEngine');
     }
     if (rowsData !== undefined) {
       this._rowsData = rowsData;
     }
-    const parentAbsRect = this._parentBox.absRect;
-    const contentWidth = parentAbsRect.absWidth - this._parentBox.paddingLeft - this._parentBox.paddingRight;
-    const contentHeight = parentAbsRect.absHeight - this._parentBox.paddingTop - this._parentBox.paddingBottom;
+    const parentAbsRect = this._parentFrame.absRect;
+    const contentWidth = parentAbsRect.absWidth - this._parentFrame.paddingLeft - this._parentFrame.paddingRight;
+    const contentHeight = parentAbsRect.absHeight - this._parentFrame.paddingTop - this._parentFrame.paddingBottom;
 
     const rows = this._rowsData;
     this._gridResolution = resolveTableGrid(
@@ -662,12 +662,12 @@ export class TableEngine {
     const colCount = this._gridResolution.colCount;
     this._borderStore = TableBorderStore.create(rowCount, colCount, this._data.borders);
 
-    // 기존 셀 엔진의 boxEngine 참조를 보존하기 위한 맵.
+    // 기존 셀 엔진의 frameEngine 참조를 보존하기 위한 맵.
     // layout()이 재호출될 때마다 새 TableCellEngine이 생성되므로,
-    // cellLabel을 키로 기존 boxEngine을 새 셀 엔진에 복원한다.
-    const prevBoxEngines = new Map<string, BoxEngine | null>();
+    // cellLabel을 키로 기존 frameEngine을 새 셀 엔진에 복원한다.
+    const prevFrameEngines = new Map<string, FrameEngine | null>();
     for (const oldCell of this.cellEngines) {
-      prevBoxEngines.set(oldCell.cellLabel, oldCell.boxEngine);
+      prevFrameEngines.set(oldCell.cellLabel, oldCell.frameEngine);
     }
 
     // 행 엔진 구축
@@ -711,11 +711,11 @@ export class TableEngine {
           paddingLeft: cellData?.paddingLeft ?? 0,
           paragraphStyle: {},
           textStyle: {},
-          isBox: true,
+          isFrame: true,
         });
-        // 기존 boxEngine 참조 복원
-        if (prevBoxEngines.has(cellLabel)) {
-          cellEngine.boxEngine = prevBoxEngines.get(cellLabel) ?? null;
+        // 기존 frameEngine 참조 복원
+        if (prevFrameEngines.has(cellLabel)) {
+          cellEngine.frameEngine = prevFrameEngines.get(cellLabel) ?? null;
         }
         return cellEngine;
       });
@@ -735,7 +735,7 @@ export class TableEngine {
    * DOM `table.element.ts` / `td.element.ts`의 printPostData와 동일한 구조:
    * 1. `table` 타입 항목 (borderEdges 포함)
    * 2. 각 셀별 `td` 타입 항목 (backgroundColor/backgroundOpacity/diagonals 포함)
-   *    + 셀 내부 boxEngine의 printPostData
+   *    + 셀 내부 frameEngine의 printPostData
    *
    * @returns PrintPostData 배열 (mm 단위)
    */
@@ -743,12 +743,12 @@ export class TableEngine {
     if (this._dirty) throw createDirtyError('TableEngine');
     const data: PrintPostData[] = [];
     const colorRegistry = this._getColorRegistry();
-    const parentAbsRect = this._parentBox.absRect;
-    // 계약 (docs/BOX_ROTATION.md §3.1): 소유 박스 회전 시 모든 지면 절대
+    const parentAbsRect = this._parentFrame.absRect;
+    // 계약 (docs/FRAME_ROTATION.md §3.1): 소유 프레임 회전 시 모든 지면 절대
     // 좌표(borderEdges/td rect/diagonals)에 T 적용. 소비 좌표는 지면 절대이므로
-    // 승격된 absTransformS를 사용한다 (박스-로컬 absTransform 적용 시 조상
+    // 승격된 absTransformS를 사용한다 (프레임-로컬 absTransform 적용 시 조상
     // 병진 이중 적용). 회전 없으면 기존 경로 (byte-identical).
-    const tableTransform = this._parentBox.absTransformS;
+    const tableTransform = this._parentFrame.absTransformS;
     const rotated = !!tableTransform &&
       (Math.abs(tableTransform.b) > 1e-9 || Math.abs(tableTransform.c) > 1e-9);
     const tPoint = (x: number, y: number): { x: number; y: number } =>
@@ -794,7 +794,7 @@ export class TableEngine {
         : {}),
     });
 
-    // 2. 각 셀별 td 항목 + 내부 box printPostData
+    // 2. 각 셀별 td 항목 + 내부 frame printPostData
     for (const rowEngine of this._rowEngines) {
       for (const cellEngine of rowEngine.cellEngines) {
         const cellData = cellEngine.cellData;
@@ -887,9 +887,9 @@ export class TableEngine {
           diagonals: diagonals.length > 0 ? diagonals : undefined,
         });
 
-        const boxEngine = cellEngine.boxEngine;
-        if (boxEngine) {
-          data.push(...boxEngine.printPostData);
+        const frameEngine = cellEngine.frameEngine;
+        if (frameEngine) {
+          data.push(...frameEngine.printPostData);
         }
       }
     }
