@@ -36,6 +36,9 @@
   - [3.12 Skeleton 레이아웃 캐시](#312-skeleton-레이아웃-캐시-_layoutcache)
   - [3.13 charOffsets 단일 span 구조](#313-charoffsets-단일-span-구조)
   - [3.14 Prefix 캐시](#314-prefix-캐시-_prefixcache)
+  - [3.15 Span 델타 적용 모드](#315-span-델타-적용-모드-_applyspanstyle-mode)
+  - [3.16 정렬 변경 증분 렌더](#316-정렬-변경-증분-렌더-preserverendershapeacrossreset)
+  - [3.17 문서에 누락됐던 추가 최적화](#317-문서에-누락됐던-추가-최적화-전수-조사-보충--2026-10-09)
 - [4. 이벤트/입력 최적화](#4-이벤트입력-최적화)
   - [4.1 TextEditController 디바운스 렌더링](#41-texteditcontroller-디바운스-렌더링-_debouncedrender)
   - [4.2 낙관적 span](#42-낙관적-span-optimistic-span)
@@ -64,6 +67,10 @@
   - [6.5 flipLayout metricsById Map](#65-fliplayout-metricsbyid-map)
   - [6.6 테이블 seen Set 중복 셀 제거](#66-테이블-seen-set-중복-셀-제거)
   - [6.7 테이블 removeSet 배치 제거](#67-테이블-removeset-배치-제거)
+  - [6.8 FrameEngine GC 인스턴스 재사용](#68-frameengine-gc-인스턴스-재사용-_gcparamsequal)
+  - [6.9 테이블 셀 프레임 엔진 스태시](#69-테이블-셀-프레임-엔진-스태시-prevcellframeenginesbyid)
+  - [6.10 ThreadEngine 입력 불변 스킵 + 커밋 기록](#610-threadengine-입력-불변-스킵--커밋-기록-_lastinputbythread_committedbythread)
+  - [6.11 ThreadEngine 범위-증명 스킵](#611-threadengine-_istextframeclean-범위-증명-스킵)
 - [7. 렌더링 핫 경로 전체 흐름](#7-렌더링-핫-경로-전체-흐름)
 - [8. 캐시 용량 튜닝 가이드](#8-캐시-용량-튜닝-가이드)
 - [9. 최적화되지 않은 영역](#9-최적화되지-않은-영역)
@@ -84,10 +91,9 @@
 | 용량              | 생성자 인수 `capacity` (양의 정수)                                 |
 | 제거 정책         | LRU — 용량 초과 시 가장 오래 사용되지 않은 항목(첫 번째 항목) 제거 |
 | `get(key)`        | 값 반환 + 해당 항목을 최근 사용 위치(끝)로 이동                    |
-| `has(key)`        | 존재 여부 확인 (사용 순서 변경 없음)                               |
 | `set(key, value)` | 기존 키면 갱신(위치 이동), 신규 키면 용량 체크 후 삽입             |
-| `delete(key)`     | 특정 키 삭제                                                       |
-| `clear()`         | 전체 삭제                                                          |
+
+> **주의**: `_LRU`의 공개 API는 `get`/`set` **두 메서드뿐**이다 (`lru-engine.ts`는 65줄, 생성자 + get + set). `has`/`delete`/`clear` 메서드는 존재하지 않는다 — 캐시 제거는 전적으로 `set` 시 용량 초과 eviction(`Map.keys().next()`)으로만 일어난다. 단일 키 제거나 전체 초기화가 필요한 소비처는 `_LRU`를 쓰지 않는다 (예: `_overlayRectsMm`는 `_LRU`가 아닌 일반 `Map`이며 렌더 사이클마다 `= null` 재할당으로 초기화한다).
 
 > **주의**: `src/utils/lru-cache.ts`는 존재하지 않는다 — 어떤 모듈도 import하지 않는 데드 파일이므로 생성 금지. 엔진은 자체 `_LRU`를 사용하며, 엔진 계층은 `src/utils`를 import하지 않는 관례를 유지한다.
 
@@ -103,14 +109,14 @@
 
 | 항목   | 값                                                           |
 | ------ | ------------------------------------------------------------ |
-| 위치   | `TextFrameEngine._charWidthCache` (`text-frame-engine.ts:327`) |
+| 위치   | `TextFrameEngine._charWidthCache` (`text-frame-engine.ts:339`) |
 | 타입   | `_LRU<string, number>`                                       |
 | 용량   | 5000                                                         |
 | 키     | `${char}\|${fontName}\|${fontSize}`                          |
 | 값     | 원본 폰트 메트릭 폭 (mm, 장평 미적용)                        |
-| 호출자 | `_layoutTextIntoColumns`, `genCharStyle`, `getCharWidths`    |
+| 호출자 | 직접: `_charWidthMm`(:651, :658), `_computeCharOffsets`(:1135), `_computePendingMaxFontSize`(:2500), `_layoutColumnsPass`(:2815). 간접: `genCharStyle`/`getCharWidths`는 `_charWidthMm` 경유 |
 
-레이아웃 핫 루프(`_layoutTextIntoColumns`)에서 매 글자마다 `FontLoader.getParsedFont()` + `parsedFont.charToGlyph()`가 재호출되는 것을 방지. 장평(`widthRatio`)은 키에 포함되지 않는다 (장평 곱셈은 호출자에서 적용하므로 동일 문자/폰트/크기는 장평이 바뀌어도 캐시 적중). `minWidthMm = spaceRatio × fontSize` 하한값은 반환 시점에 적용되어 캐시에 저장되지 않는다.
+레이아웃 핫 루프(`_layoutTextIntoColumns` → `_layoutColumnsPass`)에서 매 글자마다 `FontLoader.getParsedFont()` + `parsedFont.charToGlyph()`가 재호출되는 것을 방지. **2단 캐시** `_charWidthByFontCache`(`:345`, `Map<fontFamily|fontSize, Map<char, widthMm>>`)가 이 LRU 앞에 놓여 조합 키 문자열 생성과 LRU 해시 조회를 핫 루프에서 우회한다(§2.11-B, §3 미문서 최적화 참조). 장평(`widthRatio`)은 키에 포함되지 않는다 (장평 곱셈은 호출자에서 적용하므로 동일 문자/폰트/크기는 장평이 바뀌어도 캐시 적중). `minWidthMm = spaceRatio × fontSize` 하한값은 반환 시점에 적용되어 캐시에 저장되지 않는다.
 
 #### 캐시 무효화 시나리오
 
@@ -126,15 +132,15 @@
 
 ### 2.2 글자 외부 span 스타일 캐시 (`_charOuterStyleCache`)
 
-| 항목 | 값                                                                                                      |
-| ---- | ------------------------------------------------------------------------------------------------------- |
-| 위치 | `TextFrameEngine._charOuterStyleCache` (`text-frame-engine.ts:322`)                                       |
-| 타입 | `_LRU<string, Partial<CSSStyleDeclaration>>`                                                            |
-| 용량 | 5000                                                                                                    |
-| 키   | `${char}\|${widthRatio}\|${letterSpacing}\|${spaceRatio}\|${fontSize}\|${lineMaxFontSize}\|${fontName}` |
-| 값   | `genCharStyle()` 결과 CSS 스타일 객체                                                                   |
+| 항목 | 값                                                                                                            |
+| ---- | ------------------------------------------------------------------------------------------------------------- |
+| 위치 | `TextFrameEngine._charOuterStyleCache` (`text-frame-engine.ts:334`)                                             |
+| 타입 | `_LRU<string, Partial<CSSStyleDeclaration>>`                                                                  |
+| 용량 | 5000                                                                                                          |
+| 키   | `${char}\|${widthRatio}\|${letterSpacing}\|${spaceRatio}\|${fontSize}\|${lineMaxFontSize}\|${fontName}\|${outline}` |
+| 값   | `genCharStyle()` 결과 CSS 스타일 객체                                                                         |
 
-`genCharStyle()`은 장평을 적용한 최종 `width`를 CSS 값으로 포함하므로 장평이 키에 포함된다. `width` 계산에 `letterSpacing`(`lsMm`)과 `spaceRatio`도 사용되므로 이 값들도 키에 포함된다 — 자간이나 공백 비율이 변경되면 별도 캐시 항목이 생성되어 잘못된 스타일이 반환되는 것을 방지한다. **`lineMaxFontSize`(수직 하단 앵커 계산 입력)와 `fontName`도 키에 포함된다** — `width`가 `inlineStyle.fontFamily`별 메트릭(`_charWidthMm`)에서 나오므로, 동일 수치 파라미터 + 다른 폰트 조합이 충돌하면 잘못된 `width/minWidth/maxWidth` CSS가 반환된다 (D-2 교착 폰트 충돌 수정). LRU eviction 정책을 사용한다 — 용량 초과 시 전체 clear()가 아니라 최소 사용 항목부터 제거되어 성능 cliff가 발생하지 않는다.
+`genCharStyle()`은 장평을 적용한 최종 `width`를 CSS 값으로 포함하므로 장평이 키에 포함된다. `width` 계산에 `letterSpacing`(`lsMm`)과 `spaceRatio`도 사용되므로 이 값들도 키에 포함된다 — 자간이나 공백 비율이 변경되면 별도 캐시 항목이 생성되어 잘못된 스타일이 반환되는 것을 방지한다. **`lineMaxFontSize`(수직 하단 앵커 계산 입력)와 `fontName`도 키에 포함된다** — `width`가 `inlineStyle.fontFamily`별 메트릭(`_charWidthMm`)에서 나오므로, 동일 수치 파라미터 + 다른 폰트 조합이 충돌하면 잘못된 `width/minWidth/maxWidth` CSS가 반환된다 (D-2 교착 폰트 충돌 수정). **8번째 키 성분 `outline`(`ol`)도 포함된다** — 외곽선(breakline/outline 장식)이 `genCharStyle`의 스타일 출력에 영향을 주므로, 외곽선 값이 바뀌면 별도 캐시 항목이 필요하다. 실제 키는 `text-frame-engine.ts:3636`에서 `` `${char}|${wr}|${lsEm}|${sr}|${fs}|${lmfs}|${fontName}|${ol}` ``로 조립된다. LRU eviction 정책을 사용한다 — 용량 초과 시 전체 clear()가 아니라 최소 사용 항목부터 제거되어 성능 cliff가 발생하지 않는다.
 
 #### LRU 도입 전후 비교
 
@@ -149,7 +155,7 @@
 
 | 항목 | 값                                                                                     |
 | ---- | -------------------------------------------------------------------------------------- |
-| 위치 | `TextFrameEngine._charInnerStyle` / `_charInnerStyleKey` (`text-frame-engine.ts:324-325`) |
+| 위치 | `TextFrameEngine._charInnerStyle` / `_charInnerStyleKey` (`text-frame-engine.ts:336-337`) |
 | 타입 | 단일 키 메모이제이션 (LRU 아님)                                                        |
 | 키   | `inner\|${widthRatio}`                                                                 |
 
@@ -180,11 +186,11 @@
 
 | 항목      | 값                                                                                                                                                                                            |
 | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 위치      | `TextFrameEngine._overlayRectsMm` (`text-frame-engine.ts:343`)                                                                                                                                 |
+| 위치      | `TextFrameEngine._overlayRectsMm` (`text-frame-engine.ts:355`)                                                                                                                                 |
 | 타입      | `Map<FrameEngine, MmRect> \| null`                                                                                                                                                              |
-| 생명 주기 | 렌더링 사이클 시작(`_layoutTextIntoColumns` 진입/`resetIncrementalState`/`updateOverlayContext`)마다 `null` 리셋, 첫 `_detectTextWrapWithCache()` 호출 시 구축 (`text-frame-engine.ts:1351-1355`) |
+| 생명 주기 | 렌더링 사이클 시작(`_layoutTextIntoColumns` 진입 캐시 히트 분기/`resetIncrementalState`/`updateOverlayContext`)마다 `null` 리셋, 첫 `_detectTextWrapWithCache()` 호출 시 구축 (`text-frame-engine.ts:1373-1380`) |
 
-한 렌더링 사이클 내에서 오버랩 **엔진(`FrameEngine`)**의 `absRect`를 `Map`에 캐싱하여 rect 접근을 1회로 통합. 이후 모든 라인의 오버랩 판정은 이 Map 조회로 수행된다. 엔진 우선 전환으로 키가 DOM 요소(`LayoutFrameElement`)에서 엔진(`FrameEngine`)으로 변경되었다. 오버랩 픽셀 판정 자체는 `ImageEngine.rgbaData`에서 로드 시 1회 추출한 데이터와 사전 빌드된 `opaqueRowBitmap` 비트맵으로 수행되며(`overlap-engine.ts`), 이 캐시는 이 판정에 필요한 rect 조회를 사이클당 1회로 줄인다.
+한 렌더링 사이클 내에서 오버랩 **엔진(`FrameEngine`)**의 `absRect`를 `Map`에 캐싱하여 rect 접근을 1회로 통합. 이후 모든 라인의 오버랩 판정은 이 Map 조회로 수행된다. 엔진 우선 전환으로 키가 DOM 요소(`LayoutFrameElement`)에서 엔진(`FrameEngine`)으로 변경되었다. 오버랩 픽셀 판정 자체는 `ImageEngine.rgbaData`에서 로드 시 1회 추출한 데이터와 사전 빌드된 `opaqueRowBitmap` 비트맵으로 수행된다 — 비트맵의 **소유자**는 `ImageEngine`(`image-engine.ts:65` 필드, `:128` 빌드, `:136` 게터)이고 `overlap-engine.ts:191`이 이를 **소비**한다. 이 캐시는 이 판정에 필요한 rect 조회를 사이클당 1회로 줄인다. 리셋 지점은 문서에 나열된 세 곳 외에도 `_layoutColumnsPass` 내부(`:2639`, `:2657`)와 `_applyPrefixCache`(`:2054`)에 존재한다.
 
 ### 2.7 폰트 파싱 캐시 + 시그니처 스킵
 
@@ -202,10 +208,10 @@
 
 | 캐시                | 위치                                 | 키                                    | 설명                                                                                     |
 | ------------------- | ------------------------------------ | ------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `_lineRanges`       | `text-edit-coordinate-mapper.ts:51`  | —                                     | 엔진 `cursorLineRanges`(story 절대 라인 경계)의 캐시. `rebuild`/`rebuildMappingsOnly` 시점에 갱신. 라인 소속 판정·`findVisualLineBounds`·`totalLineCount`가 이 캐시에서 읽는다 (구 mapper walk `_lineSourceOffsets`/`_columnRanges`는 엔진 walk와의 이중화라 소거됨) |
-| `_contentFrom`      | `text-edit-coordinate-mapper.ts:40`  | —                                     | 스레딩 프레임 story 절대 오프셋 기준점 (비-스레딩 문단은 0 — 항등 변환)                  |
-| `_spanCache`        | `text-edit-coordinate-mapper.ts:29`  | source offset (`number`)              | span 요소 캐싱 (optimistic span 앵커 조회 전용 — 히트테스트 아님)                        |
-| `_columnSpansCache` | `text-edit-coordinate-mapper.ts:30`  | `LayoutColumnElement`                 | 컬럼별 span 배열 캐싱. `querySelectorAll` 호출을 `rebuild()` 주기당 1회로 통합           |
+| `_lineRanges`       | `text-edit-coordinate-mapper.ts:53`  | —                                     | 엔진 `cursorLineRanges`(story 절대 라인 경계)의 캐시. `rebuild`/`rebuildMappingsOnly` 시점에 갱신. 라인 소속 판정·`findVisualLineBounds`·`totalLineCount`가 이 캐시에서 읽는다 (구 mapper walk `_lineSourceOffsets`/`_columnRanges`는 엔진 walk와의 이중화라 소거됨) |
+| `_contentFrom`      | `text-edit-coordinate-mapper.ts:44`  | —                                     | 스레딩 프레임 story 절대 오프셋 기준점 (비-스레딩 문단은 0 — 항등 변환)                  |
+| `_spanCache`        | `text-edit-coordinate-mapper.ts:31`  | source offset (`number`)              | span 요소 캐싱 (optimistic span 앵커 조회 전용 — 히트테스트 아님)                        |
+| `_columnSpansCache` | `text-edit-coordinate-mapper.ts:32`  | `LayoutColumnElement`                 | 컬럼별 span 배열 캐싱. `querySelectorAll` 호출을 `rebuild()` 주기당 1회로 통합           |
 
 `rebuild()` 호출 시 모든 캐시가 `clear()`되고 재구축. `rebuild()`는 `EditController.postRender(fullRebuild=true)`(전체 재생성 렌더)에서 호출된다.
 
@@ -217,9 +223,9 @@
 
 | 항목 | 값                             |
 | ---- | ------------------------------ |
-| 위치 | `table.element.ts:53`          |
+| 위치 | `table.element.ts:54`          |
 | 타입 | `Map<string, HTMLDivElement>`  |
-| 키   | `edge.key` (보더 엣지 고유 키) |
+| 키   | `seg.key` (보더 엣지 고유 키, `_renderBorder` `:460`/`:466` 재사용) |
 
 `_renderBorder()`에서 기존 div를 `edge.key`로 재사용하고, 새 엣지 세트에 없는 키의 div만 제거. 매 렌더마다 모든 보더 div를 재생성하는 것을 방지.
 
@@ -227,7 +233,7 @@
 
 | 항목      | 값                                                                       |
 | --------- | ------------------------------------------------------------------------ |
-| 위치      | `TextFrameEngine._drawListCache` (`text-frame-engine.ts:417-421`)         |
+| 위치      | `TextFrameEngine._drawListCache` (`text-frame-engine.ts:429-432`)         |
 | 타입      | `{ hash: string; drawList: TextFrameDrawList } \| null`                  |
 | 게이트    | `_computeLayoutInputHash` — `_layoutCache`와 동일 해시                    |
 | 소비처    | `TextFrameEngine.drawList` 게터 → `x-layout-canvas.paint()`              |
@@ -283,12 +289,22 @@ canvas 렌더 모드(기본)의 문단이 매 프레임 드로잉 명령 목록�
 | `_prefixCache` (프리픽스) | `_computePrefixHash` → computePrefixHashKey | pt(캐럿 이전 plain 슬라이스 + per-run s:), overlayKeys, cw/g/lh/lg/lgm/wr/ls/sr/fs/**ffn**/ph/ta/va/in/hp/ww/tf/tc | 동일 |
 | `_drawListCache` (canvas 명령) | `_computeLayoutInputHash` 동일 | 동일 해시 + lineSpans 라인 동등(`lineEquals` — parts/content/charOffsets/inlineStyles/hangs/decorationRects 값 비교) | paint가 runStyleRef 시점 해석이라 굵기/색상 bake 불요 |
 | `_charWidthCache` (글자 폭 LRU) | `char\|fontName\|fontSize` | 글자/폰트/크기 | — (폰트 메트릭은 이 3개로 결정) |
-| `_charOuterStyleCache` (외부 span 스타일) | `char\|widthRatio\|letterSpacing\|spaceRatio\|fontSize\|lineMaxFontSize\|fontName` | + 라인 maxFs(하단 앵커) | color/장식은 별도 소비 |
-| `_charFlatStyleTextCache`/`TopCache` | `char\|wr\|lsEm\|sr\|fs\|lmfs\|fontName\|outline` | + outline | fontWeight/color(color는 별도 결합) |
+| `_charOuterStyleCache` (외부 span 스타일) | `char\|widthRatio\|letterSpacing\|spaceRatio\|fontSize\|lineMaxFontSize\|fontName\|outline` | + 라인 maxFs(하단 앵커) + outline | color/장식 중 fontWeight/fontStyle/color는 별도 소비 |
+| `_charFlatStyleTextCache`/`_charFlatStyleTopCache` | `char\|wr\|lsEm\|sr\|fs\|lmfs\|fontName\|outline` | + outline | fontWeight/color(color는 별도 결합) |
 | `_parsedContentsCache`/`_plainTextCache`/WeakMap 3종 | **소스 참조** (WeakMap/참조 동등) | 파서가 런을 새 객체로 생성하므로 참조 키 안전 | — |
-| `_cursorLineWalkCache` | 배치 사이클 시작마다 소각(A-9) | 파생 상태(ranges/visibleCount/tail) | — |
-| `_effectivePsCache`/`_effectiveTsCache` | 주입값 소스 참조 + dirty 플래그 | 병합 결과 | — |
+| `_cursorLineWalkCache` | 배치 사이클 시작마다 소각(A-9) | 파생 상태(ranges/visibleCount/maxCursorOffset/lastVisibleLineData/overflowHadNoOverflow/threadVisibleCount) | — |
+| `_effectivePsCache`/`_effectiveTsCache` | **dirty 플래그** 메모이제이션 (`_effectivePsDirty`/`_effectiveTsDirty`) | 병합 결과 | — |
 | `_overlayRectsMm` | RULES §1.5 수명 계약 | rect | — |
+| `_charWidthByFontCache` | `fontFamily\|fontSize` → `Map<char, widthMm>` | 2단 글자 폭 캐시 (LRU 앞단 핫 루프 우회) | — |
+| `_ascentRatioCache`/`_ascentRatioCacheKey` | `ascent\|${fontName}` (단일 키) | canvas baseline 상승비 메모 | — |
+| `_lastDigestKey`/`_lastDigest` | 인스턴스 메모 | textContent digest O(1) 핫 경로 메모 (R-T1 앞단) | — |
+| `_styleRuns` | — | lazily 빌드되는 런 인덱스 (`data`/`textContent`/`refreshStoryReference`에서 무효화) | — |
+| FrameEngine `_absRectCache`/`_absTransformCache`/`_absTransformSCache`/`_overlayElementsCache` | generation 기반 무효화 | frame-engine.ts:76/87/97/109 — absRect/absTransform/overlayElements 캐시 | — |
+| TableEngine `_absTransformCache` | — | table-engine.ts:55 | — |
+| ImageEngine `_displayRectCache`/`_displayRectDirty` | dirty 플래그 메모이제이션 | image-engine.ts:61-62 — displayRect 계산 캐시 (`contentAbsRect`/`data` 변경 시 `_displayRectDirty = true`로 무효화, `:169-171` 히트) | — |
+| FrameEngine `_gcParamsEqual` (GC 재사용) | 입력 파라미터 동등 비교 (값/참조) | width/height/padding/columns/gap/paragraphStyle/textStyle/isFrame — §6.8 | — |
+| `prevCellFrameEnginesById` (셀 프레임 스태시) | frameId → FrameEngine | 테이블 구조 편집 후 셀 프레임 엔진 복원 — §6.9 | — |
+| ThreadEngine `_lastInputByThread`/`_committedByThread`/`_staleSkippedByThread` | threadKey → 입력 참조/커밋 기록/스킵 id 집합 | 스레딩 입력 불변 스킵 + 범위-증명 tail 증명 — §6.10/§6.11 | — |
 
 #### C. 누수 사례 기록 (재발 방지 — 실측 근거)
 
@@ -309,7 +325,7 @@ canvas 렌더 모드(기본)의 문단이 매 프레임 드로잉 명령 목록�
 | 항목      | 값                                                                                                                                                                           |
 | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 위치      | `LayoutColumnElement._skipSpanStyleIfUnchanged()` (`column.element.ts:654`)              |
-| 스킵 조건 | `data-offset` === renderedOffset **AND** `data-source-offset` === sourceOffset **AND** `data-char-offset` 일치 **AND** `data-inline-key` 일치 **AND** `textContent` === char |
+| 스킵 조건 | `data-offset` === renderedOffset **AND** `data-source-offset` === sourceOffset **AND** `data-char-offset` 일치 **AND** `data-inline-key` 일치 **AND** `data-line-max-fs` 일치 **AND** `textContent` === char (charOffsets 경로는 span 직접 비교, flexbox 경로는 inner span 비교) |
 
 renderText() diff 루프에서 재사용 span의 오프셋/내용/charOffset(절대 좌표 경로)/인라인 스타일 키가 모두 동일하면 `_applySpanStyle()` 전체 스킵 (`column.element.ts:869` 호출부).
 
@@ -346,6 +362,7 @@ renderText() diff 루프에서 재사용 span의 오프셋/내용/charOffset(절
 | 레거시 flexbox ↔ charOffsets 경로 전환                                       | `full`          | 전체 재적용                          |
 | `dimKey`(fontFamily/fontSize) 변경                                           | `full`          | 전체 재적용 (치수가 실제로 바뀜)     |
 | `lineMaxFs` 변경                                                             | `full`          | 전체 재적용 (수직 하단 앵커 재계산)  |
+| 같은 source-offset 슬롯에 **다른 글자** (탭 0폭 등 폭 변화 가능)             | `full`          | 전체 재적용 (`charChanged`)          |
 | inlineKey + position 동시 변경                                               | `full`          | 전체 재적용 (방어적)                 |
 | inlineKey만 변경 (치수 무영향 필드: fontWeight/fontStyle/color 값 변경/추가) | `inline-only`   | 오버라이드 property만 + dataset      |
 | charOffset만 변경 (정렬 변경)                                                | `position-only` | `left`/`top` (값이 같으면 쓰기 생략) |
@@ -375,7 +392,7 @@ renderText() diff 루프에서 재사용 span의 오프셋/내용/charOffset(절
 
 해결: `paragraphStyle` setter가 **textAlign-only 변경**을 감지하면 렌더 직전 형태(라인 수/오버플로우)를 `preserveRenderShapeAcrossReset()`으로 예약한다. `resetIncrementalState()`는 예약이 있으면 캐시 무효화는 하되 센티넬만 보존하고(1회성 소비), 이후 `layoutText()`가 커밋한 새 형태와 비교되어 diff 경로(`position-only` 델타)가 실행된다.
 
-**안전 가드**: 라인 수/오버플로우가 실제로 다르면 `_perfShouldFullRecreate()` 비교가 정상적으로 전체 재생성한다. `lineGap`/`verticalAlign` 등 래핑·라인 수에 영향을 주는 필드는 예약 대상에서 제외된다(`textAlign` 키 검사).
+**안전 가드**: 오버플로우가 실제로 다르면 `_perfShouldFullRecreate()`가 전체 재생성한다 (라인 수는 비교하지 않음 — §3.6). `lineGap`/`verticalAlign` 등 래핑·라인 수에 영향을 주는 필드는 예약 대상에서 제외된다(`textAlign` 키 검사).
 
 **fontSize 주입 — 라인 수 변화 diff 렌더링**: `_perfShouldFullRecreate()`는 라인 수 비교를 하지 않는다(overflow 비교만). 라인 수가 변해도 line div 생성/제거와 span 재사용(`data-source-offset` 키)이 라인 인덱스와 무관하게 동작하므로, 재래핑(fontSize 변경, 문단 폭 변경)에서 겹치는 span을 그대로 재사용한다 (실측: fontSize 주입 p95 32.5ms → 21.5ms). overflow 변화는 여전히 전체 재생성을 트리거한다 — 오버플로우 라인은 part/span DOM을 생략하므로 visible↔overflow 전환 시 stale span 정리가 필요하기 때문이다. DOM 정합성은 `scripts/verify-dom-diff.mjs`가 검증한다 (DOM ↔ 엔진 라인별 텍스트 일치, span source-offset 단조성·무중복, 타이핑+wrap 혼합).
 
@@ -383,7 +400,7 @@ renderText() diff 루프에서 재사용 span의 오프셋/내용/charOffset(절
 
 | 항목          | 값                                                                                          |
 | ------------- | ------------------------------------------------------------------------------------------- |
-| 위치          | `LayoutTextFrameElement.scheduleRender()` (`text-frame.element.ts:1366`)                     |
+| 위치          | `LayoutTextFrameElement.scheduleRender()` (`text-frame.element.ts:1373`)                     |
 | 배치 메커니즘 | `queueMicrotask()`                                                                          |
 | 통합 대상     | `textStyle` / `paragraphStyle` / `column` / `gap` setter, `markStructureChangedAndRender()` |
 
@@ -435,21 +452,21 @@ renderText() diff 루프에서 재사용 span의 오프셋/내용/charOffset(절
 
 #### `_pendingData` getter 캐시
 
-`frame.element.ts:89-92, 772, 865`, `page.element.ts:106, 984, 1107` — 데이터 세터 실행 중 `_rebuildingChildren = true`일 때 getter가 `_pendingData`를 반환하여 외부 코드가 중간 상태를 읽지 않도록 방지.
+`frame.element.ts:91-94`(필드) / `:790`(setter 할당) / `:886`(clear) / `:1169-1175`(getter), `page.element.ts:106`(필드) / `:988`(할당) / `:1111`(clear) / `:1195-1198`(getter) — 데이터 세터 실행 중 `_rebuildingChildren = true`일 때 getter가 `_pendingData`를 반환하여 외부 코드가 중간 상태를 읽지 않도록 방지.
 
 #### `_rebuildingChildren` 재귀 가드
 
-`frame.element.ts:748-768` — 자식 `remove()`가 부모의 `_rebuildingChildren` 플래그를 읽어, 데이터 세터의 reconcile 과정 중이면 부모의 `removeChildData()` 호출을 생략하고 `super.remove()`로 무한 재귀를 방지한다.
+`frame.element.ts:774-784` — 자식 `remove()`가 부모의 `_rebuildingChildren` 플래그를 읽어, 데이터 세터의 reconcile 과정 중이면 부모의 `removeChildData()` 호출을 생략하고 `super.remove()`로 무한 재귀를 방지한다.
 
 > **가드 구조**: 자식 DOM 변이 감시자는 없다 — 위 플래그 기반 가드(및 부모 플래그 읽기)만이 `data` setter reconcile 중 이중 layout/render를 억제한다. 외부 코드는 반드시 `appendChildData()`/`removeChildData()`를 사용해야 한다 (raw DOM `appendChild`는 엔진 트리를 어긋나게 한다).
 
 #### 프레임 value-equal setter 조기 반환
 
-`frame.element.ts:948-992` — 각 기하 setter(`left`/`top`/`width`/`height`/`zIndex`)가 `if (this._left === value) return;`로 동일 값 재설정 시 `layout()` + `render()`를 스킵.
+`frame.element.ts:969-1003` — 각 기하 setter(`left`/`top`/`width`/`height`)가 `if (this._left === value) return;`로 동일 값 재설정 시 `layout()` + `render()`를 스킵. `zIndex`(:1013-1027)·`position`(:1005)·`background`(:1029-1039)·보더(:1041-1075)·패딩(:1077-1111)도 동일 조기 반환 가드를 갖는다 (문서는 기하 4종만 나열했으나 전 setter에 적용).
 
 #### 프레임 영향 단락 재렌더링 microtask 배치
 
-`frame.element.ts:1715-1723` — `scheduleRerenderAffectedTextFrames()`는 `_rerenderScheduled` 플래그 + `queueMicrotask`로 배치. 드래그 중이 아닐 때 여러 setter가 연속 호출되어도 `_collectAffectedTextFrames()` AABB 계산을 microtask당 1회로 통합. `scheduleRender()`의 `_renderScheduled` 가드가 단락 중복 `render()`를 방지하므로 실제 렌더링은 1회만 실행.
+`frame.element.ts:1769-1777` — `scheduleRerenderAffectedTextFrames()`는 `_rerenderScheduled` 플래그 + `queueMicrotask`로 배치. 드래그 중이 아닐 때 여러 setter가 연속 호출되어도 `_collectAffectedTextFrames()` AABB 계산을 microtask당 1회로 통합. `scheduleRender()`의 `_renderScheduled` 가드가 단락 중복 `render()`를 방지하므로 실제 렌더링은 1회만 실행.
 
 ### 3.5 Diff 기반 span 렌더링 (`data-source-offset` key)
 
@@ -466,24 +483,24 @@ renderText() diff 루프에서 재사용 span의 오프셋/내용/charOffset(절
 
 | 항목 | 값                                                                                                     |
 | ---- | ------------------------------------------------------------------------------------------------------ |
-| 위치 | `LayoutTextFrameElement._perfShouldFullRecreate()` (`text-frame.element.ts:712`)                        |
-| 조건 | `lineCountBefore === -1 \|\| lineCountBefore !== lineCountAfter \|\| overflowBefore !== overflowAfter` |
+| 위치 | `LayoutTextFrameElement._perfShouldFullRecreate()` (`text-frame.element.ts:718`)                        |
+| 조건 | `lineCountBefore === -1 \|\| overflowBefore !== overflowAfter`                                          |
 
-`lineCountBefore === -1`(초기 렌더, `resetIncrementalState()` 직후)이거나 라인 수/오버플로우가 변경된 경우에만 `replaceChildren()` + 전체 컬럼 재생성. 변경이 없으면 기존 컬럼의 `renderText()`만 호출. 프레임 이동 시 Skeleton 캐시가 히트하면 `columnContents`가 동일 → 라인 수/오버플로우 불변이므로 diff 렌더링으로 충분하다.
+**라인 수 비교는 하지 않는다** — 실제 코드는 `return lineCountBefore === -1 || overflowBefore !== overflowAfter;` (`:718-725`)이며, `lineCountBefore` 파라미터는 `-1` 센티널(초기 렌더, `resetIncrementalState()` 직후) 판정에만 쓰인다. 라인 수가 변해도 diff 경로를 탄다 (fontSize 주입 등 재래핑에서 겹치는 span 재사용 — §3.16). 오버플로우만 변경될 때 `replaceChildren()` + 전체 컬럼 재생성하고, 오버플로우 불변 시 기존 컬럼의 `renderText()` diff만 호출한다. 프레임 이동 시 Skeleton 캐시가 히트하면 `columnContents`가 동일 → 오버플로우 불변이므로 diff 렌더링으로 충분하다. (구 문서는 `lineCountBefore !== lineCountAfter` 비교를 포함했으나 이는 라인 수 변화 diff 렌더링 도입으로 제거됨.)
 
 ### 3.7 단락 오버플로우 shadow change-gating
 
 | 항목 | 값                                                                 |
 | ---- | ------------------------------------------------------------------ |
-| 위치 | `LayoutTextFrameElement.render()` (`text-frame.element.ts:476-481`) |
+| 위치 | `LayoutTextFrameElement.render()` (`text-frame.element.ts:484-489`) |
 
-오버플로우 상태가 변경된 경우에만 `_applyStyle()` 호출 (하단 inset shadow 스타일 갱신). 미변경 시 스타일시트 재기록 스킵.
+오버플로우 상태가 변경된 경우에만 `_applyStyle()` 호출 (하단 inset shadow 스타일 갱신). 미변경 시 스타일시트 재기록 스킵. **게이트 기준은 "가시 tail 오버플로우"**다 — `visibleHasOverflow = renderStats.overflow.hasOverflow && this._model.isThreadTail` (`:481-482`). 스레딩 중간 프레임의 오버플로우는 다음 프레임으로 흘러 소비되므로 오류·빨간 테두리·`render-error` 이벤트는 체인 **tail 프레임에서만** 발동한다 (`:479-498`, `isOverflowError = overflow > 0 && isThreadTail`).
 
 ### 3.8 라인/파트 요소 재사용
 
 | 항목     | 위치                        |
 | -------- | --------------------------- |
-| 라인 div | `column.element.ts:767-775` |
+| 라인 div | `column.element.ts:766-773` |
 | 파트 div | `column.element.ts:833-840` |
 
 인덱스 기반 재사용 — 기존 `<div>` 자식이 있으면 재사용, 부족하면 생성, 초과하면 제거. 매 렌더마다 모든 라인/파트 div를 재생성하는 것을 방지.
@@ -503,21 +520,23 @@ renderText() diff 루프에서 재사용 span의 오프셋/내용/charOffset(절
 
 ### 3.11 AI 처리 오버레이 CSS 토글
 
-`ai-processing-overlay.ts:73-85, 105-109` — 오버레이는 한 번만 생성. `setAiProcessingActive()`는 `data-active` 속성만 토글하여 CSS `display`를 변경. `layout()`/`render()`를 트리거하지 않아 비용이 거의 없다.
+`ai-processing-overlay.ts:76-89`(생성, `:77` 1회 가드), `:109-113`(토글) — 오버레이는 한 번만 생성. `setAiProcessingActive()`는 `data-active` 속성만 토글하여 CSS `display`를 변경. `layout()`/`render()`를 트리거하지 않아 비용이 거의 없다.
 
 ### 3.12 Skeleton 레이아웃 캐시 (`_layoutCache`)
 
-| 항목      | 값                                                                             |
-| --------- | ------------------------------------------------------------------------------ |
-| 위치      | `TextFrameEngine._layoutCache` (`text-frame-engine.ts:364`)                      |
-| 타입      | `{ hash: string; columnContents: TextLineData[][]; overflow: number } \| null` |
-| 적용 대상 | `_layoutTextIntoColumns()` 진입부                                              |
+| 항목      | 값                                                                                                                                               |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 위치      | `TextFrameEngine._layoutCache` (`text-frame-engine.ts:376-398`)                                                                                     |
+| 타입      | `{ hash; columnContents; overflow; overflowContentFrom; tailClampFrom; textContentRef?; effTextStyleRef?; effParagraphStyleRef? } \| null`        |
+| 적용 대상 | `_layoutTextIntoColumns()` 진입부                                                                                                                |
+
+> `_layoutCache`는 3필드(`hash`/`columnContents`/`overflow`)가 아니라 **8필드**다. 스레딩 배치 경계(`overflowContentFrom`/`tailClampFrom`)와 R-T2 same-ref 게이트용 참조 3종(`textContentRef`/`effTextStyleRef`/`effParagraphStyleRef`)이 함께 저장된다. 캐시 히트 경로(`:1597-1617`)는 `overflowContentFrom`/`tailClampFrom`까지 전부 복원한다.
 
 `_layoutTextIntoColumns()`가 호출될 때마다 전체 텍스트를 0번째 컬럼부터 끝까지 재배치하는 것을 방지. `_computeLayoutInputHash()`로 입력 매개변수를 해시화하고, 해시가 동일하면 캐시된 `_columnContents`와 `_overflow`를 반환하여 재배치를 생략.
 
 #### 해시에 포함되는 입력 매개변수
 
-`_computeLayoutInputHash()`(`text-frame-engine.ts:3205`)의 실제 키(`text-frame-engine.ts:3205-3264`):
+`_computeLayoutInputHash()`(`text-frame-engine.ts:3308`)의 실제 키(`text-frame-engine.ts:3308-3369`):
 
 | 매개변수 (키 접두어)                                                                          | 설명                                                                                                                                                                                                                                                                                                                                                |
 | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -540,7 +559,13 @@ renderText() diff 루프에서 재사용 span의 오프셋/내용/charOffset(절
 | `tailClampFrom` (`tc:`, 조건부)                                                              | 스레드 경계 clamp — `>= 0`일 때만 키에 포함 (배치 상한이 배치 결과를 직접 결정)                                                                                                                                                                                                                                                                     |
 | 오버랩 요소 **상대 좌표** (`el.absLeft - textFrame.absLeft`, `el.absTop - textFrame.absTop`) | 단락 기준 상대 위치. 오버랩 요소가 없으면 해시에 포함되지 않음. 키 생성도 `overlayKeysFor()` 정적 헬퍼로 참조 단위 캐싱                                                                                                                                                                                                                             |
 | 오버랩 요소 `absWidth/absHeight`                                                             | 오버랩 크기                                                                                                                                                                                                                                                                                                                                         |
-| 오버랩 요소 `textWrapMode`                                                                    | 오버랩 처리 모드 (`'contour'`/`'frame'`). 모드 변경 시 캐시 무효화                                                                                                                                                                                                                                                                                       |
+| 오버랩 요소 `textWrapMode`                                                                    | 오버랩 처리 모드 (`'contour'`/`'bounding-box'`). 모드 변경 시 캐시 무효화. **값은 `'bounding-box'`다** — 구 `'box'`/`'frame'`에서 리네임됨 (`TextWrapMode = 'contour' \| 'bounding-box' \| 'none'`, `image.type.ts:36`)                                                                                                                                |
+| 오버랩 요소 `hasRgba` (`0`/`1`)                                                             | 이미지 rgbaData 존재 여부 — 픽셀 판정(`'contour'`) 가용성 결정                                                                                                                                                                                                                                                                                      |
+| 오버랩 요소 `textWrapOffset` (`paddingKey`)                                                  | 패딩 값 (`number`면 `n{val}`, 객체면 `o{top},{right},{bottom},{left}`, 없으면 `0`)                                                                                                                                                                                                                                                                    |
+| 오버랩 요소 `displayRect` (`displayRectKey`)                                                  | 실제 판정 기준 영역 — `objectFit`/`'none'` x/y/w/h 변경 감지 (`d:{relLeft},{relTop},{w},{h}`)                                                                                                                                                                                                                                                        |
+| 오버랩 요소 **회전 항** (`r:`/`ra:`)                                                         | 상대 회전각 + 회전 AABB. 회전이 없으면(identity) 항상 빈 문자열 — 기존 키와 byte 동일. 회전 존재 시 `r:{deg},ra:{left},{top},{width},{height}` (상세: `paragraph-overlap.ts:425-472`)                                                                                                                                                                  |
+
+> **오버랩 키의 실제 구성**은 `overlayHashKey`(`paragraph-overlap.ts:425-472`) 한 곳에서 결정된다: `"o:" + relLeft,relTop,absWidth,absHeight,mode,hasRgba,paddingKey,displayRectKey + relAngleKey`. 문서의 해시 입력 표는 모드·상대 좌표·크기만 나열했지만, 실제로는 `hasRgba`/`textWrapOffset`/`displayRect`/회전 항도 포함된다.
 
 > **단락 절대 위치(`textFrame.absLeft`/`absTop`)는 해시에서 제외됨**. 오버랩 판정은 단락 rect와 오버랩 요소 rect의 **상대 기하학**에만 의존하므로, 절대 좌표 대신 오버랩 요소의 단락 기준 상대 좌표를 사용한다. 이로써:
 >
@@ -551,7 +576,7 @@ renderText() diff 루프에서 재사용 span의 오프셋/내용/charOffset(절
 #### 캐시 무효화
 
 - `resetIncrementalState()` 호출 시 `_layoutCache = null` (구조 변경 시). 동시에 `_overlayRectsMm`/`_cursorLineWalkCache`/`_drawListCache`도 리셋된다 — drawList 캐시는 같은 해시 게이트를 공유하므로 `_layoutCache`와 동일 무효화 지점을 갖는다.
-- `data` setter 호출 시 → `resetIncrementalState()` → `_layoutCache = null`
+- `data` setter 호출 시 → `resetIncrementalState()` → `_layoutCache = null` — **단, 재주입 게이트가 있다**: `_dataInputEquivalent`(`text-frame-engine.ts:5090-5175`, 게이트 `:5110-5118`)가 레이아웃 입력이 동등한 재주입을 감지하면 `resetIncrementalState()`를 **건너뛰어** `_layoutCache`/`_prefixCache`/`_renderShapePreserved`를 보존한다. 동일 데이터 재주입(외부 `data` 세터 왕복 등) 시 캐시 무효화를 회피하는 게이트다 (문서 §3.12에 기존엔 미기재).
 - **`updateOverlayContext()`는 `_layoutCache`를 보존** — overlay 위치만 변경 시 사용. `_overlayRectsMm`만 null로 리셋. `PageEngine._refreshTextFrameOverlays()`와 `LayoutTextFrameElement.render()` else 분기에서 사용.
 - 입력 매개변수 변경 시 자동으로 해시가 달라져 캐시 미스 → 전체 재배치
 - **이미지 로드 완료 시**: `LayoutImageElement.render()`의 캐시 미스(첫 로드) 경로 완료 후 `_notifyTextWrapTextFrames()`가 부모 프레임의 `requestRerenderAffectedTextFrames()`를 호출 → `markStructureChangedAndRender()` → `resetIncrementalState()` → 캐시 무효화 → 재배치. 최초 로딩 시 이미지 canvas가 비어 있는 상태에서 단락이 먼저 렌더링되어 오버랩 판정이 누락되는 문제를 해결.
@@ -583,21 +608,23 @@ renderText() diff 루프에서 재사용 span의 오프셋/내용/charOffset(절
 | 인라인 `fontSize`/`fontFamily` 변경        | 전체 재배치                       | 해시 미스 → 전체 재배치 (정확함 — 폭/높이 영향)                                       |
 | 연속 타이핑 (캐럿 이후 1글자 추가)         | 전체 재배치                       | **prefix 캐시 히트 → 캐럿 이후만 재배치** (§3.14)                                     |
 
-#### 3.14 Prefix 캐시 (`_prefixCache`)
+### 3.14 Prefix 캐시 (`_prefixCache`)
 
-| 항목      | 값                                                                                                               |
-| --------- | ---------------------------------------------------------------------------------------------------------------- |
-| 위치      | `TextFrameEngine._prefixCache` (`text-frame-engine.ts`)                                                           |
-| 타입      | `{ hash, columnContents, startColumnIdx, startBlockIdx, startRunIdx, startCharIdx, cumulativeOverflow } \| null` |
-| 적용 대상 | `_layoutTextIntoColumns()` 진입부, `_caretHint`가 설정된 경우                                                    |
+| 항목      | 값                                                                                                     |
+| --------- | ------------------------------------------------------------------------------------------------------ |
+| 위치      | `TextFrameEngine._prefixCache` (`text-frame-engine.ts:411-419`)                                          |
+| 타입      | `{ caretOffset, hash, columnContents, startColumnIdx, startBlockIdx, startRunIdx, startCharIdx } \| null` |
+| 적용 대상 | `_layoutTextIntoColumns()` 진입부, `_caretHint`가 설정된 경우                                          |
+
+> 타입에 `caretOffset`이 **존재**하고, `cumulativeOverflow`는 **존재하지 않는다** (구 문서의 필드명은 오기 — `_buildPrefixCache` `:2033-2041`에서도 `cumulativeOverflow` 필드는 없다). 해시는 **캐시된** `caretOffset`(`this._prefixCache.caretOffset`)으로 계산된다.
 
 연속 타이핑 시 재배치 비용을 문단 전체 길이가 아닌 **캐럿 이후 길이**에 비례하도록 단축. `TextEditController._commitPendingInput()`이 `flushRender()` 전에 `model.caretHint = cursorOffset`으로 편집 위치를 전달하면, 엔진이 캐럿 이전 컬럼들의 배치 결과를 재사용하고 이후만 재배치.
 
-**적용 조건** (모두 만족 시):
+**적용 조건** (모두 만족 시, `text-frame-engine.ts:1622-1626`):
 
 - `_caretHint`가 `undefined`가 아니고 `> 0`
-- `verticalAlign`이 `'top'` (`'center'`/`'bottom'`은 라인 수 의존적이므로 제외)
-- `_prefixCache`가 존재하고 해시가 동일
+- `verticalAlign`이 `'center'`/`'bottom'` **이 아닐 것** (코드는 `!== 'center' && !== 'bottom'` 배제형 검사 — `VerticalAlign` 3값 체계에서 `=== 'top'`과 동치)
+- `_prefixCache`가 존재하고 해시가 동일 (해시는 **캐시된** `caretOffset` 기준)
 
 **`_computePrefixHash`** (`computePrefixHashKey` — `src/engine/paragraph-hash.ts` 단일 소스): 캐럿 이전의 plain-text + 배치 영향 인라인 필드(`fontFamily`/`fontSize`/`fontStyle`/`letterSpacing`/`widthRatio`/`spaceRatio`) + 컬럼/스타일 파라미터(`lineGap`/`lineGapMode`/`textAlign`/`verticalAlign`/`indent`/`hangingPunctuation`/`wordWrap` 포함) + 오버랩 상대 좌표를 해싱. `_computeLayoutInputHash`와 동일 키 규칙을 유지한다.
 
@@ -605,22 +632,22 @@ renderText() diff 루프에서 재사용 span의 오프셋/내용/charOffset(절
 
 **`_applyPrefixCache`**: prefix 컬럼들을 `this._columnContents`에 복원하고, `_layoutColumnsPass`를 `startColumn`부터 시작하여 재배치. 이후 `_applyLineBreakRules`/`_computeCharOffsets`/`_computePerLineHeights`로 후처리.
 
-**캐시 무효화**: `data` setter / `textContent` setter / `verticalAlign`이 `center`/`bottom`인 경우. `layoutText()` 소비 후 `_caretHint`는 자동으로 `undefined`로 리셋.
+**캐시 무효화**: `data` setter에서만 무효화(`:5133`). **`textContent` setter는 `_prefixCache`를 무효화하지 않는다** (`:5209-5215`는 `_plainTextCache`/`_styleRuns`/`_parsedContentsCache`/`_dirty`만 정리 — 필드 주석 `:408-409`에 "해시가 정확성을 보장" 명시). `verticalAlign`이 `center`/`bottom`인 것은 무효화가 아니라 **적용 게이트**다. `layoutText()` 소비 후 `_caretHint`는 자동으로 `undefined`로 리셋.
 
 #### 테이블 `refreshBorder` 증분 갱신
 
-`table.element.ts:651-658` — 보더 속성 변경 시 자식 TD/TR DOM 트리를 재구축하지 않고 엔진 `layout()` + `_layoutStructure()` + `_renderBorder()`만 실행.
+`table.element.ts:651-657` — 보더 속성 변경 시 자식 TD/TR DOM 트리를 재구축하지 않고 엔진 `layout()` + `_layoutStructure()` + `_renderBorder()`만 실행.
 
 #### 테이블 리사이즈 중 write-back 스킵
 
-`table.element.ts:336-342` — 리사이즈 핸들 드래그 중 `_resizeState`가 존재할 때 `data` write-back을 스킵하여 레이아웃 스래싱 방지.
+`table.element.ts:341`(게이트 `if (this._gridResolution && !this._resizeState)`) — 리사이즈 핸들 드래그 중 `_resizeState`가 존재할 때 `data` write-back을 스킵하여 레이아웃 스래싱 방지.
 
 ### 3.13 charOffsets 단일 span 구조
 
 | 항목      | 값                                                                |
 | --------- | ----------------------------------------------------------------- |
 | 위치      | `LayoutColumnElement._applySpanStyle()` (`column.element.ts:291`) |
-| 스타일    | `TextFrameEngine.genCharStyleFlat()` (`text-frame-engine.ts:1140`) |
+| 스타일    | `TextFrameEngine.genCharStyleFlat()` (`text-frame-engine.ts:3788`) |
 | 적용 조건 | `charOffsetMm !== undefined` (charOffsets 절대 좌표 경로)         |
 
 charOffsets 경로에서는 outer/inner 중첩 span 대신 **단일 span**을 사용한다. absolute 배치이므로 outer의 `width`/`textAlign`이 의미 없고, 정렬은 charOffsets가 직접 산출한다. inner의 `scale`/`transformOrigin`을 단일 span에 직접 적용(`genCharStyleFlat()`).
@@ -646,6 +673,35 @@ flexbox 폴백 경로(`charOffsets === undefined`, 외부에서 임의로 `TextP
 #### `printPostData` 엔진 전용 API
 
 `buildTextFramePrintPostData()`가 엔진의 `columnContents`/`charOffsets`에서 직접 char 데이터를 생성한다. `printPostData`는 엔진 전용 API이며 `PageEngine.printPostData` 엔진 트리가 단일 소스다 — DOM 요소에서 호출하지 않는다 (mm 단위).
+
+### 3.17 문서에 누락됐던 추가 최적화 (전수 조사 보충 — 2026-10-09)
+
+> 이 절은 본 문서 갱신을 위한 소스 전수 조사에서 **존재하지만 기존 문서에 누락돼 있던** 최적화를
+> 보충한다. 항목 대부분은 §2.11-B 키 대조표에 키만 등장하거나 §12에 파편적으로 언급됐을 뿐,
+> 독립 절로 정리된 적이 없다.
+
+| #   | 최적화 | 위치 | 설명 |
+| --- | ------ | ---- | ---- |
+| U1 | `_charWidthByFontCache` 2단 글자 폭 캐시 | `text-frame-engine.ts:340-345` (소비 `:1136`/`:2462`/`:2816`) | `Map<fontFamily\|fontSize, Map<char, widthMm>>` — LRU 조합 키 문자열 생성·해시 조회를 핫 루프에서 우회. §2.1의 `_charWidthCache` 앞단 |
+| U2 | cssText 단일 쓰기 경로 | `column.element.ts:341-356` + `genCharStyleFlatCss`/`getCachedCharFlatStyleTop` (`text-frame-engine.ts:3677-3753`) | full 모드 span 재적용을 `cssText` 초기화 + per-property `Object.assign` 대신 **1회 `cssText` 대입**으로 축약. 직렬화 캐시 `_charFlatStyleTextCache`/`_charFlatStyleTopCache`(LRU 5000×2)가 이 경로를 공급 (L-2) |
+| U3 | 엔진 data 재주입 게이트 `_dataInputEquivalent` | `text-frame-engine.ts:5090-5175` (게이트 `:5110-5118`) | 레이아웃 입력이 동등한 재주입은 `resetIncrementalState()`를 건너뛰어 `_layoutCache`/`_prefixCache`/`_renderShapePreserved`를 보존 |
+| U4 | canvas 글리프 Path2D 캐시 + 미매핑 문자 캐시 | `canvas.element.ts:46-65`(`glyphPathCache`, 8000), `:52-53`/`:174-190`(`unmappedCharCache`) | `(fontId\|char\|weight)`별 Path2D 재사용 + cmap 미매핑 문자 판정 캐시 |
+| U5 | canvas 페인트 스킵 + 뷰포트 밖 생략 + a11y 텍스트 게이트 | `canvas.element.ts:202-227`, `:397-426` | `_lastPaintKey`/`_lastDrawList` 참조 동등 게이트(`:422-426`), `offscreen:` 키 뷰포트 밖 fill 생략(`:418`), `_a11yTextValue` 텍스트 노드 재삽입 게이트 — §12.1 ⑦과 동일 메커니즘, 범용 canvas 경로 절에 미기재였음. **뷰포트 밖 생략의 재노출 복구는 문단 단위 `IntersectionObserver`(`_watchViewport`)가 소유** — 스크롤·호스트 zoom은 `paint()`를 재호출하지 않으므로 IO 없이는 재노출 문단이 빈 캔버스로 남는다 (2026-10-09 결함 수정) |
+| U6 | `_ascentRatioCache` | `text-frame-engine.ts:2576-2598` | `fontName`별 ascent ratio 메모 (`ascent\|${fontName}` 단일 키) — canvas baseline 경로 |
+| U7 | 장식 rect diff 렌더링 | `column.element.ts:415-455` | `data-deco-key` 키 기반 장식 div 재사용 + 조건부 스타일 쓰기 |
+| U8 | 페이지 `_structureDirty` + 문서 페이지 루프 레이아웃 게이트 | `page.element.ts:145`, `document.element.ts:283-287` | `if (page._structureDirty \|\| page.engine?.dirty \|\| !page.engine) page.layout()` — dirty 없는 페이지는 문서 레이아웃에서 구조 패스 전체 생략 |
+| U9 | 페이지 루트 `contain: layout paint style` | `page.element.ts:560-567` | 페이지 단위 paint/composite 스코프 클리핑 (L-3) |
+| U10 | 프레임 보더 방향별 재사용 `_borderEls` | `frame.element.ts:83-85`, `:622-660` | 방향별 보더 div 재사용/갱신/제거 — §2.9는 테이블 `_borderEdgeMap`만 다룸 |
+| U11 | 테이블 리사이즈 rAF 스로틀 + 3px 임계 + 이벤트 억제 | `table.element.ts:790-810`(rAF), `:790-793`(3px), `:828-831`(드래그 중 `framePropertyChange` 억제), `:867-868`(pointerup 단일 스냅숏) | §4.8/§4.9는 LayoutEditController만 다룸 |
+| U12 | `_setRowMetrics`/`_setCellMetrics` change-gated 레이아웃 | `tr.element.ts:145-154`, `td.element.ts:417-435` | 메트릭 실제 변경 시에만 `layout()` |
+| U13 | textFrame `_layoutStructure` 구조 불변 패스트패스 | `text-frame.element.ts:276-306` | content/column/gap/스타일/부모 치수 불변 시 `data` setter 대신 `updateOverlayContext`(캐시 보존) 호출 |
+| U14 | `render()` else-분기 overlayChanged 게이트 | `text-frame.element.ts:447-473` | 오버레이 배열이 실제 변경됐을 때만 `updateOverlayContext` |
+| U15 | `_computeRenderStats` model-only 통계 | `text-frame.element.ts:738-796` | `render-complete` 페이로드를 DOM/GBCR 읽기 없이 모델 데이터만으로 산출 |
+| U16 | canvas `_applyHostStyle` dataset.key 게이트 | `canvas.element.ts:306-321` | JSON 키 비교로 스타일 시트 재작성 스킵 |
+| U17 | tr/td `_rebuildingChildren` 전파 | `frame.element.ts:851-860`, `tr.element.ts:105-112`, `td.element.ts:173-180` | 테이블 복원 시 셀 하위 중복 layout/render 억제 (§3.4는 frame 단일 레벨만 기재) |
+| U18 | `_lastDigestKey`/`_lastDigest` 핫패스 메모 | `text-frame-engine.ts:330-331`, `:3288-3299` | textContent digest 인스턴스 메모 (R-T1 WeakMap 앞단) |
+| U19 | 이미지 캔버스 크기 재설정 회피 | `image.element.ts:425-430`, `:370-372` | 크기 불변 시 width/height 재설정 대신 `clearRect`+`drawImage` (깜빡임·비용 회피) — §2.5는 동기 캐시 히트 경로만 기재 |
+| U20 | 기타 가드 | `frame.element.ts:548-549`(`_ensureResizeHandles` 8개 조기 반환), `:480`(`_labelEl` dedup), `page.element.ts:340`(`_measurePpm` 조기 반환), `text-frame.element.ts:287`/엔진 `:5168`(`transformShallowEqual`), `page.element.ts:778-794`(`requestThreadRelayout` microtask 배치) | 소규모 조기 반환·배치 가드 |
 
 ---
 
@@ -681,17 +737,17 @@ Enter/compositionend 핸들러는 커서/선택 동기 갱신이 필요하므로
 
 ### 4.2 낙관적 span (optimistic span)
 
-| 항목 | 값                                      |
-| ---- | --------------------------------------- |
-| 위치 | `text-edit-controller.ts:107-109`       |
+| 항목 | 값                                         |
+| ---- | ------------------------------------------ |
+| 위치 | `text-edit-controller.ts:115`(`_optimisticSpan`), `:117`(`_optimisticSpanWidthMm`) |
 
 입력 즉시 `_optimisticSpan`에 글자를 삽입하여 사용자에게 시각적 피드백 제공. `render()` 대기 시간 동안 사용자가 입력한 글자를 즉시 볼 수 있으며, `render()` 후 `renderText()`가 실제 span으로 교체.
 
 ### 4.3 마우스 좌표 최신성
 
-| 항목 | 값                                       |
-| ---- | ---------------------------------------- |
-| 위치 | `text-edit-controller.ts:135, 676-692`   |
+| 항목 | 값                                          |
+| ---- | ------------------------------------------- |
+| 위치 | `text-edit-controller.ts:143-144`(필드), `:724-725`/`:740-741`/`:768-769`(저장), `:781`/`:856`(읽기) |
 
 `_onMouseMove`가 매 mousemove 이벤트마다 `_lastMouseX`/`_lastMouseY`를 저장하고 `requestAnimationFrame` 콜백에서 읽음. 빠른 마우스 이동 중에도 드래그 선택이 커서를 정확히 따라가도록 보장.
 
@@ -726,7 +782,7 @@ span이 담당한다. postRender의 소량 동기 배치(`POST_RENDER_DEFER_THRE
 
 | 항목 | 값                                               |
 | ---- | ------------------------------------------------ |
-| 위치 | `edit-manager.ts:233` (모든 `_dispatch*` 메서드) |
+| 위치 | `edit-manager.ts:256`(필드) (모든 `_dispatch*` 메서드) |
 
 이벤트 리스너가 추가 이벤트를 트리거할 때 무한 루프/중복 처리를 방지. `_dispatching === true`이면 즉시 반환. `try/finally`로 플래그를 리셋.
 
@@ -734,16 +790,16 @@ span이 담당한다. postRender의 소량 동기 배치(`POST_RENDER_DEFER_THRE
 
 | 항목 | 값                             |
 | ---- | ------------------------------ |
-| 위치 | `edit-manager.ts:280, 414-415` |
+| 위치 | `edit-manager.ts:353`(필드), `:585-592`/`:2002-2006`/`:2322-2326`/`:2363-2367`/`:2427-2431`/`:3136-3140` (연쇄 호출 지점) |
 
 여러 모드 세터가 내부적으로 연쇄 호출될 때 중간 `modeChange` 이벤트 발생을 억제. 플래그 설정 후 연쇄 호출, 플래그 해제 후 최종 1회만 이벤트 발생.
 
 ### 4.8 LayoutEditController rAF 스로틀링
 
-| 항목     | 위치                             |
-| -------- | -------------------------------- |
-| 드래그   | `layout-edit-controller.ts:722`  |
-| 리사이즈 | `layout-edit-controller.ts:1098` |
+| 항목     | 위치                              |
+| -------- | --------------------------------- |
+| 드래그   | `layout-edit-controller.ts:722`   |
+| 리사이즈 | `layout-edit-controller.ts:1107`  |
 
 `requestAnimationFrame`으로 프레임 위치/크기 갱신을 60fps 이내로 스로틀링. 매 mousemove마다 `layout()` + `render()`를 실행하지 않고 다음 프레임에 1회만 실행.
 
@@ -752,7 +808,7 @@ span이 담당한다. postRender의 소량 동기 배치(`POST_RENDER_DEFER_THRE
 | 항목     | 위치                                  |
 | -------- | ------------------------------------- |
 | 드래그   | `layout-edit-controller.ts:715`       |
-| 리사이즈 | `layout-edit-controller.ts:1098`      |
+| 리사이즈 | `layout-edit-controller.ts:1101`      |
 
 `Math.abs(deltaX) > 3 || Math.abs(deltaY) > 3`일 때만 `dragMoved`/`moved`를 `true`로 설정. 미세한 마우스 이동을 드래그/리사이즈로 처리하지 않음.
 
@@ -761,21 +817,21 @@ span이 담당한다. postRender의 소량 동기 배치(`POST_RENDER_DEFER_THRE
 | 항목     | 위치                                  |
 | -------- | ------------------------------------- |
 | 드래그   | `layout-edit-controller.ts:660`       |
-| 리사이즈 | `layout-edit-controller.ts:1064`      |
+| 리사이즈 | `layout-edit-controller.ts:1067`      |
 
 드래그/리사이즈 시작 시 프레임의 parent-relative rect를 캡처하고 `state.affectedTextFrames`에 영향받는 단락 집합을 한 번에 수집. 매 프레임마다 재계산하지 않음.
 
 #### Frame AABB 필터링 영향 단락 수집
 
-`frame.element.ts:1778-1800+` — 드래그/리사이즈 중 프레임의 AABB와 교차하는 형제 프레임의 자식 단락만 수집. 매 setter 호출마다 형제 전체 순회 비용을 줄임.
+`frame.element.ts:1832-1860` — 드래그/리사이즈 중 프레임의 AABB와 교차하는 형제 프레임(`checkTextWrapMm(sibling, this)` `:1853`)의 자식 단락만 수집. 매 setter 호출마다 형제 전체 순회 비용을 줄임.
 
 #### Frame 드래그/리사이즈 rAF 배치
 
-`frame.element.ts:1753-1762` — `_scheduleDragRerender`로 단일 `requestAnimationFrame`을 스케줄하고 동일 rAF 프레임 내 여러 setter 호출을 1회 갱신으로 배치.
+`frame.element.ts:1807-1820` — `_scheduleDragRerender`로 단일 `requestAnimationFrame`을 스케줄하고 동일 rAF 프레임 내 여러 setter 호출을 1회 갱신으로 배치.
 
 #### 드래그 중 diff 렌더링 경로 (`renderForDrag`)
 
-`frame.element.ts:_renderAffectedTextFrames(affected, isDrag=true)`(`frame.element.ts:1762`) — 드래그/리사이즈 중에는 `markStructureChangedAndFlushRender()` 대신 `textFrame.renderForDrag()`(`text-frame.element.ts:1356`)를 호출. `renderForDrag()`는 `_perfStructureChanged`를 `true`로 설정하지 않고 `flushRender()`만 실행.
+`frame.element.ts:_renderAffectedTextFrames(affected, isDrag=true)`(`frame.element.ts:1870-1880`) — 드래그/리사이즈 중에는 `markStructureChangedAndFlushRender()` 대신 `textFrame.renderForDrag()`(`text-frame.element.ts:1363-1366`)를 호출. `renderForDrag()`는 `_perfStructureChanged`를 명시적으로 `false`로 설정하고 `flushRender()`만 실행.
 
 > **주의**: 드래그 중 영향 문단이 canvas 모드면 `render()`가 `renderMode` 분기를 통과해 `_renderCanvas()`로 그려진다 — canvas 경로에서도 Skeleton/drawList 해시가 동일하게 히트하므로 드래그 중 재배치 스킵 계약은 유지된다.
 
@@ -786,9 +842,9 @@ span이 담당한다. postRender의 소량 동기 배치(`POST_RENDER_DEFER_THRE
 
 ### 4.11 LayoutEditController lockAxis 메모이제이션
 
-| 항목 | 값                                               |
-| ---- | ------------------------------------------------ |
-| 위치 | `layout-edit-controller.ts:1294-1300, 1357-1362` |
+| 항목 | 값                                              |
+| ---- | ----------------------------------------------- |
+| 위치 | `layout-edit-controller.ts:1310-1316, 1385-1391` |
 
 Shift 제약 드래그 중 첫 의미 있는 이동이 발생할 때 잠금 축을 한 번 결정하고 드래그 세션 종료까지 유지. 매 이벤트마다 축을 재계산하지 않음.
 
@@ -796,7 +852,7 @@ Shift 제약 드래그 중 첫 의미 있는 이동이 발생할 때 잠금 축�
 
 | 항목 | 값                                              |
 | ---- | ----------------------------------------------- |
-| 위치 | `layout-selection-controller.ts:19, 294, 419`    |
+| 위치 | `layout-selection-controller.ts:60-64`(필드), `:322`(3px 게이트), `:419`(rAF) |
 
 marquee 선택 시 3px 이동 임계값 통과 후에만 `requestAnimationFrame`으로 marquee DOM 갱신을 스케줄링. 매 mousemove마다 marquee를 갱신하지 않음.
 
@@ -812,7 +868,7 @@ marquee 선택 시 3px 이동 임계값 통과 후에만 `requestAnimationFrame`
 
 | 항목 | 값                             |
 | ---- | ------------------------------ |
-| 위치 | `insert-controller.ts:399`     |
+| 위치 | `insert-controller.ts:397-399` |
 
 드래그 영역의 네 모서리에서 `elementsFromPoint`를 호출하고 각 컨테이너의 히트 수를 `Map`으로 스코어링. 가장 깊은 완전 포함 컨테이너를 선택. 모든 요소를 반복적으로 조회하지 않음.
 
@@ -822,13 +878,15 @@ marquee 선택 시 3px 이동 임계값 통과 후에만 `requestAnimationFrame`
 | ---- | ------------------------------ |
 | 위치 | `insert-controller.ts:435`     |
 
+> `querySelectorAll('x-layout-frame')` 전체 스캔은 코너 히트 테스트가 **유효한 frame-only 후보를 못 찾을 때에만** 실행된다 (`:432` `hasValidFrameCandidate` 게이트 — `!lock && !items.some(type !== 'frame') && contentType !== 'table'`).
+
 코너 히트 테스트로 유효한 프레임 후보를 찾지 못한 경우에만 `querySelectorAll('x-layout-frame')` 전체 스캔 실행. 일반적인 경우 비용이 큰 전체 문서 프레임 스캔을 지연.
 
 ### 4.16 PlaceGun 미리보기 요소 재사용
 
 | 항목 | 값                                      |
 | ---- | --------------------------------------- |
-| 위치 | `place-gun-controller.ts:50, 57, 80-85` |
+| 위치 | `place-gun-controller.ts:49`(`_previewEl`), `:56`(`_highlightTarget`) |
 
 `_previewEl`과 `_highlightTarget` 참조를 유지하여 매 mousemove마다 미리보기 요소를 재생성하지 않음. 필요할 때만 제거.
 
@@ -836,7 +894,7 @@ marquee 선택 시 3px 이동 임계값 통과 후에만 `requestAnimationFrame`
 
 | 항목 | 값                                      |
 | ---- | --------------------------------------- |
-| 위치 | `text-edit-controller.ts:110, 3002`      |
+| 위치 | `text-edit-controller.ts:118`(필드), `:3596-3597`(비교·갱신) |
 
 `JSON.stringify`로 직렬화한 스타일 객체를 `_lastStyleJson`과 비교하여 동일하면 textarea 스타일 재적용을 스킵.
 
@@ -851,7 +909,7 @@ marquee 선택 시 3px 이동 임계값 통과 후에만 `requestAnimationFrame`
 | resolved URL     | `_cachedResolvedUrl`                                                      | `image.element.ts:105`                                                                               |
 | HTMLImageElement | `_cachedImage` + `_cachedImageSrc`                                        | `image.element.ts:87-93`                                                                             |
 | 로딩 Promise     | `_imageLoadingPromise` (동일 URL 동시 로드 통합)                          | `image.element.ts:99, 383-384`                                                                       |
-| blob URL 캐시    | `imageUrlCache` (호스트 앱 `apps/layout-ui/src/lib/layout-loader.ts:144`) | URL → blob URL Map. `releaseLayoutImageCache()`(동일 파일 :185-189)로 앱 수명 주기 종료 시 전체 해제 |
+| blob URL 캐시    | `imageUrlCache` (호스트 앱 `apps/layout-ui/src/lib/layout-loader.ts:150`) | URL → blob URL Map. `releaseLayoutImageCache()`(동일 파일 :191-195)로 앱 수명 주기 종료 시 전체 해제 |
 
 캐시 히트 시 동기 `drawImage` 경로로 진행하여 `await` 없이 빈 프레임 없이 즉시 렌더링 (`image.element.ts:293-295`).
 
@@ -899,7 +957,7 @@ blob URL의 수명은 **호스트 앱의 모듈 레벨 `imageUrlCache`**가 관�
 
 | 항목 | 값                                     |
 | ---- | -------------------------------------- |
-| 위치 | `page-engine.ts: _collectFrameMetrics()` |
+| 위치 | `page-engine.ts:686`(`_collectFrameMetrics`), `:559`(`flipLayout`) |
 
 프레임 mm 메트릭을 `metricsById` Map으로 미리 수집하여 레이아웃 플립 중 재계산을 방지. `PageEngine.flipLayout()`이 `_collectFrameMetrics()`로 엔진 트리에서 `absWidth`/`absHeight`를 수집한 후 `FrameEngine.flipLayout()`에 전달. `frame.lock === true`인 서브트리는 변경 없이 원본 반환.
 
@@ -918,6 +976,40 @@ blob URL의 수명은 **호스트 앱의 모듈 레벨 `imageUrlCache`**가 관�
 | 위치 | `table-structure-editor.ts:55-77` |
 
 셀 병합 중 제거할 물리적 인덱스를 `Set<string>`으로 수집한 후 역순으로 한 패스에 제거. 같은 행을 반복적으로 splice하는 것을 방지.
+
+### 6.8 FrameEngine GC 인스턴스 재사용 (`_gcParamsEqual`)
+
+| 항목 | 값                                          |
+| ---- | ------------------------------------------- |
+| 위치 | `frame-engine.ts:1184-1187`(재사용 판정), `:1734-1758`(`_gcParamsEqual`) |
+
+`_buildFrameEngine`이 기존 `GridCalculatorEngine`의 입력 파라미터와 새 옵션을 비교해 동일하면 GC 인스턴스를 **재사용**하고 `_calcColumnGridCoords()` 재실행을 스킵한다. 비교 필드: `width`/`height`/`paddingTop/Right/Bottom/Left`/`columns`/`gap`(`valueEqual`)/`paragraphStyle`/`textStyle`(참조 동등)/`isFrame`. `layout()`마다 GC를 재생성하면 열 좌표 재계산이 O(열)로 반복되는 것을 방지한다.
+
+### 6.9 테이블 셀 프레임 엔진 스태시 (`prevCellFrameEnginesById`)
+
+| 항목 | 값                                                                                     |
+| ---- | -------------------------------------------------------------------------------------- |
+| 위치 | `page-engine.ts:869, 992, 996, 1069-1081` + `frame-engine.ts:1670-1728` |
+
+테이블 구조 편집(병합/분할/행삽입/삭제) 후 `buildCellFrameEngines`이 셀 프레임 엔진을 재구축할 때, 이전 프레임 id 스태시(`Map<frameId, FrameEngine>`)에서 엔진을 복원한다. 소비 시 맵에서 삭제해 이중 재사용을 방지하며, 라벨 이동(행/열 삭제, 병합/분할)에도 textFrame `_layoutCache`와 image `rgbaData`가 보존된다. `TableElement._layoutStructure()`도 `TableEngine.collectPrevCellFrameEngines()`(`:577-593`)로 스냅숏을 사전 수집한다.
+
+> **이중 복원 체인**: `TableEngine.layout()`은 재호출마다 새 `TableCellEngine`을 생성하므로, **cellLabel 키 기반** 복원 맵 `prevFrameEngines`(`table-engine.ts:668-672`)으로 기존 `frameEngine` 참조를 셀 라벨별로 이어붙인다 (구조 무편집 layout 왕복 시 캐시 보존). 구조 편집(라벨 이동) 시에는 cellLabel이 깨지므로 id 기반 `prevCellFrameEnginesById` 스태시가 폴백한다 — 두 단계가 상호 보완.
+
+### 6.10 ThreadEngine 입력 불변 스킵 + 커밋 기록 (`_lastInputByThread`/`_committedByThread`)
+
+| 항목 | 값                                       |
+| ---- | ---------------------------------------- |
+| 위치 | `thread-engine.ts:103`(`_lastInputByThread`), `:110`(`_committedByThread`), `:403`/`:570`(판정·기록) |
+
+스레딩 재배치 시 **스레드별 입력 불변 스킵**을 수행한다. `_lastInputByThread`는 마지막 배치의 `[storyContent, ...contentFromChain]` 참조를 보관해, 스토리 참조가 동일하면 story 전체 직렬화·해시 구성 비용(R3)을 참조 비교로 대체한다. `_committedByThread`는 마지막 확정 contentFrom 연쇄를 기록해 **범위-증명 tail 스킵**(`_istextFrameClean`, §12.2)이 편집 범위와 무관하게 유효한 tail 증명을 재사용하게 한다. `_staleSkippedByThread`는 배치를 스킵한 프레임 id 집합으로, 포커스 진입 시 `ensureThreadtextFramesFresh`가 DOM 렌더·textarea/runMap 동기 필요성을 판정하는 잔여 경로 방어에 쓰인다.
+
+### 6.11 ThreadEngine `_istextFrameClean` 범위-증명 스킵
+
+| 항목 | 값                          |
+| ---- | --------------------------- |
+| 위치 | `thread-engine.ts:608`(판정), `:644-679`(`_lastVisibleChar` 헬퍼) |
+
+편집점 "앞" 프레임은 배치를 스킵한다 — 프레임의 마지막 가시 문자(`_lastVisibleChar`)를 비교해 편집이 해당 프레임의 가시 범위에 영향을 주지 않으면 재래핑을 생략한다. `hasLayoutCache`(`:608`)가 전제다. 하류 프레임의 재래핑은 필연(§12.2)이지만, 앞 프레임만이라도 O(프레임) 재배치를 구제한다 (③ 하류 시프트 보존과 조합).
 
 ---
 
@@ -969,12 +1061,12 @@ blob URL의 수명은 **호스트 앱의 모듈 레벨 `imageUrlCache`**가 관�
               ├─ 임시 span 제거
               ├─ 라인/파트 div 재사용 (인덱스 기반)
               ├─ 재사용 span + 동일 내용?
-              │   ├─ _skipSpanStyleIfUnchanged → true → 스킵
-              │   │   (data-offset + data-source-offset + data-char-offset
-              │   │    + data-inline-key + textContent 비교 — §3.1)
-              │   └─ false → _applySpanStyle
-              │       ├─ genCharStyle → _charOuterStyleCache
-              │       │   (LRU, 키: char|wr|ls|sr|fs)
+               │   ├─ _skipSpanStyleIfUnchanged → true → 스킵
+               │   │   (data-offset + data-source-offset + data-char-offset
+               │   │    + data-inline-key + data-line-max-fs + textContent — §3.1)
+               │   └─ false → _applySpanStyle
+               │       ├─ genCharStyle → _charOuterStyleCache
+               │       │   (LRU, 키: char|wr|ls|sr|fs|lmfs|fontName|ol)
               │       └─ genCharInnerStyle → 단일 키 메모이제이션
               └─ 신규 span → _createSpanElement
 ```
@@ -1006,7 +1098,7 @@ renderMode === 'canvas'  (canvas 문단 — 문서의 대다수)
 | 캐시                   | 용량           | 근거                                                                                                                                                               |
 | ---------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `_charWidthCache`      | 5000           | 한국어 11,172 음절 + ASCII + 기호. 폰트×크기 조합 2~3개 고려 시 충분.                                                                                              |
-| `_charOuterStyleCache` | 5000           | `${char}\|${widthRatio}\|${letterSpacing}\|${spaceRatio}\|${fontSize}\|${lineMaxFontSize}\|${fontName}` 키. 장평/자간/공백비율/폰트크기/혼용폰트 조합 × 고유 문자. |
+| `_charOuterStyleCache` | 5000           | `${char}\|${widthRatio}\|${letterSpacing}\|${spaceRatio}\|${fontSize}\|${lineMaxFontSize}\|${fontName}\|${outline}` 키. 장평/자간/공백비율/폰트크기/혼용폰트/외곽선 조합 × 고유 문자. |
 | `_charInnerStyle`      | 1              | 모든 글자 동일 내부 스타일.                                                                                                                                        |
 | `_parsedFonts`         | 무제한 (`Map`) | 등록된 폰트 패밀리 수는 제한적.                                                                                                                                    |
 | `_overlayRectsMm`      | 무제한 (`Map`) | 렌더링 사이클당 오버랩 요소 수는 제한적. 매 사이클 재구축.                                                                                                         |
@@ -1023,16 +1115,16 @@ renderMode === 'canvas'  (canvas 문단 — 문서의 대다수)
 
 | 영역                       | 메서드                      | 문제                                                                                                                                                                                                                                                               |
 | -------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `_getAllColumns()`         | `EditCoordinateMapper`      | 호출마다 `querySelectorAll('x-layout-column')` 수행 (`text-edit-coordinate-mapper.ts:472-474`) — 4개 호출 지점 (`rebuild`/`getLineRect`/`getFirstColumnRect`/`getSpanByOffset` 폴백). 히트테스트·라인 소속 판정은 엔진 단일 경로로 전환되어 이 목록을 쓰지 않는다 (§10 후보) |
+| `_getAllColumns()`         | `EditCoordinateMapper`      | 호출마다 `querySelectorAll('x-layout-column')` 수행 (`text-edit-coordinate-mapper.ts:581-583`) — **3개 호출 지점** (`getLineRect`:138, `getFirstColumnRect`:499, `getSpanByOffset` 폴백:601). 히트테스트·라인 소속 판정은 엔진 단일 경로로 전환되어 이 목록을 쓰지 않는다 (§10 후보) |
 | `getCharRect()`            | `EditCoordinateMapper`      | 엔진 쿼리 단일 경로로 전환 완료 (구 `useEngineCoordinateQueries` 플래그·DOM 배치 맵은 소거됨 — 2026-09-16)                                                                                                                                                         |
 | `getCharOffsetFromPoint()` | `EditCoordinateMapper`      | 엔진 히트테스트(`TextFrameEngine.getOffsetFromPoint`) 위임 단일 경로로 전환 완료 (2026-09-16 인터랙션 레이어 상시화 — 구 span binary search·span마다 GBCR 경로 소거). `getNearestOffsetFromPoint`도 동일 메서드 위임                                                                  |
 | `getTextRange()`           | `EditCoordinateMapper`      | 엔진 `getSelectionRects()`(mm) + ppm 변환 단일 경로로 전환 완료 — span마다 GBCR 하지 않음 (구 span 순회 경로 소거)                                                                                                                                                  |
 | `findVisualLineBounds()`   | `EditCoordinateMapper`      | 엔진 `_lineRanges`(cursorLineRanges 캐시) 조회로 전환 완료 — span GBCR 없이 라인 경계에서 O(1) 산출                                                                                                                                                                |
-| `getLineRect()`            | `EditCoordinateMapper`      | 라인 div에 GBCR 2회(라인+문단) 수행 — 드래그 커밋 후 보정 등 저빈도 경로라 잔존 허용                                                                                                                                                                               |
+| `getLineRect()`            | `EditCoordinateMapper`      | **엔진 경로로 전환 완료** — `_getLineRectFromEngine`(`:178-213`)이 엔진 `genLineStyle`/`columnWidths`/`gaps`에서 mm 좌표를 산출하고 ppm 곱셈만 수행. GBCR 2회(라인+문단) 경로는 소거됨 (구 문서의 "라인 div GBCR 2회" 주장은 stale)                                                                                 |
 | 라인 rect 측정             | `_detectTextWrapWithCache()` | `_overlayRectsMm`는 오버랩 엔진 rect만 캐싱, 라인 자체의 rect는 라인마다 측정(계산)                                                                                                                                                                                |
 | 오버랩 픽셀 스캔           | `computePixelTextWrap()`     | 재래핑마다 겹침 밴드의 rgbaData/비트맵 재스캔. `getImageData()`는 아니지만(오버랩 경로에서 제거됨) 큰 이미지 × 다수 라인에서 비용 발생                                                                                                                             |
-| `overlayElements` 게터     | `LayoutFrameElement`          | 호출마다 오버랩 요소 목록 재계산. `textWrapMode === 'none'` 이미지/textFrame는 `checkTextWrapMm()` 이전에 제외. `checkTextWrapMm()`은 mm 좌표(`absLeft`/`absTop`/`absWidth`/`absHeight`) 기반으로 동작하므로 `getBoundingClientRect()` 강제 리플로우 비용이 발생하지 않음 |
-| 키 입력 O(N) 패스          | `TextEditController`        | Phase 2로 해소: 모든 텍스트 편집 지점이 `insertTextIntoInline`/`deleteTextFromInline` 델타 스플라이스 사용 (`run-map.ts`). 편집 비용이 문단 길이가 아닌 **변경 런 수**에 비례. 잔존 해시 비용은 R-T1 참조 단위 digest 캐시로 키스트로크당 O(1)화                    |
+| `overlayElements` 게터     | `LayoutFrameElement`          | **엔진 캐시로 전환 완료** — DOM 게터(`frame.element.ts:1413-1415`)는 `this._engine.overlayElements`(FrameEngine `_overlayElementsCache`, `frame-engine.ts:109`)에 위임한다. generation 기반 무효화(`:103-109`)로 호출마다 재계산하지 않는다. `checkTextWrapMm()`은 mm 좌표 기반이라 `getBoundingClientRect()` 강제 리플로우가 없다 (구 문서의 "호출마다 재계산" 주장은 stale) |
+| 키 입력 O(N) 패스          | `TextEditController`        | Phase 2로 해소: 모든 텍스트 편집 지점이 `insertTextIntoInline`/`deleteTextFromInline` 델타 스플라이스 사용 (`run-map.ts:509, 539`). 편집 비용이 문단 길이가 아닌 **변경 런 수**에 비례. 잔존 해시 비용은 R-T1 참조 단위 digest 캐시로 키스트로크당 O(1)화                    |
 
 ### 9.1 스레드 flush 경로 (`ThreadRelayoutCoordinator`)
 
@@ -1075,10 +1167,10 @@ flush 본체는 `src/utils/thread-relayout-coordinator.ts` 단일 소스이며 d
 | #   | 문제                                                                                                                                                 | 근거                                  |
 | --- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
 | 1.1 | 페이지 추상화 부재 — 페이지 경계·흐름·"현재 페이지"가 데이터 모델에 없음                                                                             | 단일 캔버스 모델 = width/height 1세트 |
-| 1.2 | 전역 O(N) 경로 — `PageEngine._buildTree()`가 `layout()`마다 전 트리 순회, 자식마다 `findFrameEngineById` 재귀 선형 검색 → 최상위 프레임 N개에 O(N²) 성분 | `page-engine.ts`                      |
-| 1.3 | `_refreshTextFrameOverlays` 무조건 전체 갱신 — 한 페이지만 바뀌어도 수백 페이지 문단 전체 `updateOverlayContext` + 해시 재계산                       | `page-engine.ts`                      |
+| 1.2 | 전역 O(N) 경로 — `PageEngine._buildTree()`가 `layout()`마다 전 트리 순회, 자식마다 `findFrameEngineById` **직계 자식 선형 스캔**(`.find`) → 트리 재구축 전체에서 O(N²) 성분 | `page-engine.ts:383-385`, `frame-engine.ts:930-934` |
+| 1.3 | ~~`_refreshTextFrameOverlays` 무조건 전체 갱신~~ — **완화됨**: `overlayChanged` 값 비교 게이트(`:1112-1115`)가 오버레이 불변 시 `updateOverlayContext`+`layoutText`를 건너뛰고, `else if (!ce.hasLayoutCache)`(`:1127`)로 skeleton 캐시 존재 시 `layoutText` 생략 | `page-engine.ts:1112-1129`            |
 | 1.4 | 풀 스냅샷 라운드트립 — undo/redo·외부 주입이 `data` setter 전체 reconcile 경로                                                                       | AGENTS.md "data setter는 풀 복원용"   |
-| 1.5 | 스레딩 체인 순차 feed-forward — 1페이지 타이핑 → 체인 후속 페이지 전부 재배치 (`relayoutThreads(sourcetextFrameIds)`로 부분 완화)                        | `page-engine.ts`                      |
+| 1.5 | 스레딩 체인 순차 feed-forward — 1페이지 타이핑 → 체인 후속 페이지 전부 재배치 (`relayoutThreads(sourcetextFrameIds?, pinnedtextFrameIds?)`로 부분 완화) | `document-engine.ts:53, 286`          |
 | 1.6 | EditManager 전역 단일 — 포커스/커서/모드가 문서당 1세트                                                                                              | AGENTS.md Managers                    |
 
 #### 성능 문제
@@ -1190,7 +1282,7 @@ mm-only라 detach 페이지도 계산 유지). 주의점:
 
 `DocumentData.pages` 1급화 + `DocumentEngine`(스레드 문서 소유·페이지 스코프 배치) +
 `<x-layout-document>` (EditManager·park·스레드 소유) + 레거시 호환(`normalizeDocumentData`).
-스레드 정의·EditManager·보관 단위가 문서로 이동했다. 검증: `verify-page-model.mjs` 13항목 ALL PASS.
+스레드 정의·EditManager·보관 단위가 문서로 이동했다. 검증: `verify-page-model.mjs` **21항목** ALL PASS.
 
 ### 11.4 시분할 프로그레시브 레이아웃
 
@@ -1207,8 +1299,8 @@ mm-only라 detach 페이지도 계산 유지). 주의점:
   렌더 ~0.83ms → 청크당 ~9페이지, 31청크 ≈ 400ms 벽시계.
 - **공개 API**: `progressive` 프로퍼티 (document, `true` → 표시 패스를 페이지 청크로
   펌프, `false`/`undefined`는 기존 동기 경로 byte-identical), `flushProgressiveLayout()`
-  (대기열 동기 소진 — 편집 진입 관문, `EditManager._requestFocus`/`focusImage` 상단
-  호출로 전 경로 방어), `progressiveIdleYield(delayMs)`
+  (대기열 동기 소진 — 편집 진입 관문, `EditManager._requestFocus`/`focusImage`/`_scheduleThreadMaskSync` 상단
+  호출로 전 경로 방어 — `_flushProgressiveDisplay()` 헬퍼가 조상 docEl의 `flushProgressiveLayout`을 호출), `progressiveIdleYield(delayMs)`
   (`src/utils/progressive-layout.ts`, 테스트 훅 `__LAYOUT_ELEMENT_PROGRESSIVE_IDLE__`).
 
 동작 구조:
@@ -1227,19 +1319,21 @@ doc.data = bigData (progressive=true)
 - 스레드 확정 시점: `document.layout()` 내 페이지 엔진 편입 → `engine.layout()`(스레드) →
   `_syncThreadtextFramesToDom`이 기존과 동일하게 동작하므로 스레드 프레임 문단은
   **스레드 배치 후** 표시된다 (동기 경로와 동일한 표시 출력).
-- 검증: `verify-progressive-layout.mjs` 21항목 ALL PASS — (a) OFF 기준선
+- 검증: `verify-progressive-layout.mjs` 21항목 — (a) OFF 기준선
   byte-identical(span 816), (b) ON 세션 완결(엔진 완결 + 체인 + 패리티),
   (c) 재주입 3페이지 표시, (d) park/unpark 재마운트 표시 패스 + story 보존,
   (e) textStyle 교체 DOM 수렴, (f) 타이핑 seam 정합, (g) flush 관문
   (커서 좌표계 보장).
 
+> **검증 스크립트 주의 (canvas 기본화로 인한 테스트 갭)**: `G. flush: 커서 좌표계 보장` 항목은 canvas 기본화 이후 **실패 상태**다. 원인은 스크립트 자체의 테스트 갭이다 — 시나리오 C/D/E/F는 `p.renderMode = 'dom'`을 명시하지만(`:112, :148, :175`), G 시나리오의 재주입 픽스처(u1~u4)는 renderMode를 지정하지 않아 canvas 기본값으로 렌더링되어 `span[data-source-offset]` DOM 노드가 존재하지 않는다. 커서 좌표계 보장의 실체(flush가 커서 좌표계를 소진)는 엔진 회귀가 아니라 "DOM span 산출" 검사 방식이 canvas 모드와 비정합인 것이다. 검증 재개 시 G 시나리오에 `renderMode='dom'`을 추가하거나 canvas 모드 호환 검사(예: canvas의 커서 좌표)로 교체해야 한다.
+
 ### 11.5 측정 & 검증
 
 `scripts/README.md` 워크플로 (기준선 측정 → 수정 → 검증 → 재측정) 준수.
 가상화 시나리오 측정은 `benchmark-browser.mjs` 시나리오 8
-(`scripts/README.md` §시나리오 8 참조), 회귀는 `verify-virtualization.mjs`(47항목)·
-`verify-page-model.mjs`(13항목)·`verify-progressive-layout.mjs`(21항목).
-canvas 렌더 모드(기본)와의 조합 회귀는 `verify-remount-canvas.mjs`(19항목 — 재부착 문단 canvas 유지 + canvas 편집 계약)가 소유한다.
+(`scripts/README.md` §시나리오 8 참조), 회귀는 `verify-virtualization.mjs`(73항목)·
+`verify-page-model.mjs`(21항목)·`verify-progressive-layout.mjs`(21항목).
+canvas 렌더 모드(기본)와의 조합 회귀는 `verify-remount-canvas.mjs`(21항목 — 재부착 문단 canvas 유지 + canvas 편집 계약)가 소유한다.
 
 #### canvas 기본화의 문서 스케일 상호작용 (2026-09-16)
 
@@ -1353,6 +1447,7 @@ drawList/printPostData 소비), 입력 직렬화(50k story + 런 스타일 + 오
 **WASM이 이득이 되는 조건**: (a) JS 최적화 후에도 예산 초과 (b) 스토리 100k+ 헤드룸 요구
 (c) 렌더 경로까지 이식하는 비용을 감수할 때. 소스 은닉 목적의 WASM 계획
 (`.omo/plans/wasm-engine-migration.md`)과는 별개 — 그 계획은 성능 중립 예산.
+(참고: 현재 리포지토리에 `.omo/plans/` 경로 자체가 부재 — `.omo/`에는 `run-continuation/`만 존재. 해당 계획 문서는 별도 보관처로 이동했거나 제거됨.)
 
 ### 12.6 측정 원칙 (이 조사의 교훈 — 재측정 시 필독, scripts/README.md와 상호 참조)
 
@@ -1381,8 +1476,8 @@ drawList/printPostData 소비), 입력 직렬화(50k story + 런 스타일 + 오
 npx tsx scripts/benchmark-thread-edit.mjs      # 엔진 (스케일 사다리)
 npx tsx scripts/benchmark-browser.mjs          # 브라우저 전체 — 시나리오 9
 npx tsx scripts/verify-threading.mjs           # 115항목
-npx tsx scripts/verify-threading-browser.mjs   # 화면 진실
-npx tsx scripts/verify-virtualization.mjs      # 68항목 (K5-K10 결함 코퍼스)
+npx tsx scripts/verify-threading-browser.mjs   # 51항목 (화면 진실)
+npx tsx scripts/verify-virtualization.mjs      # 73항목 (K5-K10 결함 코퍼스)
 npx tsx scripts/verify-canvas-parity.mjs       # 31항목
 npx tsx scripts/snapshot-layout.mjs            # byte-identical
 ```
