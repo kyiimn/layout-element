@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <title>Canvas Viewport Repro</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #f0f0f0; }
+  </style>
+</head>
+<body>
+  <div id="scrollhost" style="height:100vh; overflow:auto;">
+    <x-layout-document id="doc"><x-layout-page id="page"></x-layout-page></x-layout-document>
+  </div>
+  <script type="module">
+    import "/src/index.ts";
+    import { ColorRegistry } from "/src/resource/color-registry";
+    import { FontLoader } from "/src/resource/font-loader";
+
+    (async () => {
+      await ColorRegistry.getInstance().init();
+      await FontLoader.getInstance().init();
+
+      const page = document.getElementById("page");
+
+      // 세로로 긴 문단 12개 (각 100mm 간격, 스크롤 재노출 결함 재현용).
+      // canvas 렌더 모드(기본) — 문단당 x-layout-canvas 1개.
+      const P = 12;
+      const children = [];
+      for (let i = 0; i < P; i++) {
+        children.push({
+          id: 'frame-' + i,
+          type: "frame",
+          left: 10, top: 10 + i * 100,
+          width: 160, height: 90,
+          position: "absolute",
+          zIndex: 1,
+          children: {
+            id: 'para-' + i,
+            type: "text-frame",
+            content: ('문단 ' + (i + 1) + '번 ' + '가나다라마바사아자차카타파하 '.repeat(80)),
+          },
+        });
+      }
+      page.data = { width: 200, height: P * 100 + 20, columns: 2, gap: 5, paragraphStyle: { lineGap: 1.2, lineGapMode: "ratio" }, textStyle: { fontSize: 4 }, children };
+      await new Promise(r => setTimeout(r, 300));
+
+      window.__repro = { doc: document.getElementById("doc"), page, scrollhost: document.getElementById("scrollhost") };
+      document.title = 'REPRO_READY';
+    })();
+  </script>
+</body>
+</html>

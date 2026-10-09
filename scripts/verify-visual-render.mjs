@@ -19,6 +19,10 @@
  *  4. 표 셀 텍스트: 각 td의 셀 단락이 화면에 비어있지 않은지
  *  5. 텍스트 편집: 타이핑 후 새 span이 화면 rect를 갖는지 (타이핑 렌더 실측)
  *  6. 이미지 위치 이동 후 오버랩 회피 재배치 (이미지 세터 notify 실측)
+ *  F. canvas 뷰포트 재노출 재페인트: 화면 밖 문단의 fill 생략 후 스크롤로 다시
+ *     노출되면 backing store에 잉크(alpha)가 복구되는지 — 문단 단위
+ *     IntersectionObserver(`_watchViewport`)의 재페인트 트리거 회귀 방어.
+ *     별도 픽스처(examples/canvas-viewport-repro.html)에서 검증한다.
  *
  * 실행: npx tsx scripts/verify-visual-render.mjs
  * dev server(5174 → 5175 → 5173 순 탐지) 필요.
@@ -322,6 +326,72 @@ console.log('\n=== 실제 화면 렌더 검증 (verify-visual-render) ===\n');
       domOk || a11yOk,
       `span ${r.before} → ${r.after}, a11y ${r.a11yBefore} → ${r.a11yAfter}, canvas=${r.debug.hasCanvas}, focused=${r.debug.isFocused}`);
   }
+}
+
+// ── F. canvas 뷰포트 재노출 재페인트 (문단 단위 IO — _watchViewport 회귀 방어) ──
+// index.html은 단일 화면 문서라 스크롤 재노출을 만들 수 없으므로, 세로로 긴
+// 12개 문단 픽스처(examples/canvas-viewport-repro.html)에서 검증한다.
+// 결함(수정 전): 화면 밖 fill 생략 후 스크롤로 재노출해도 paint()가 재호출되지
+// 않아 backing store가 빈 캔버스(alpha=0)로 남는다 — 텍스트 수정 등 render()가
+// 재실행되어야만 복구됐다. 수정 후: isIntersecting 전환 시 paint()가 재호출되어
+// fill이 복구된다.
+{
+  const reproPage = await browser.newPage({ viewport: { width: 1000, height: 600 } });
+  const reproErrors = [];
+  reproPage.on('pageerror', e => reproErrors.push(e.message));
+  await reproPage.goto(`${baseUrl}/examples/canvas-viewport-repro.html`, { waitUntil: 'networkidle' });
+  await reproPage.waitForFunction(() => document.title === 'REPRO_READY', { timeout: 30_000 }).catch(() => {});
+  await reproPage.waitForTimeout(800);
+
+  const measureAlpha = () => reproPage.evaluate(() => {
+    const page = document.getElementById('page');
+    const scrollhost = document.getElementById('scrollhost');
+    const paras = [...page.querySelectorAll('x-layout-text-frame')];
+    const alphaOf = (p) => {
+      const cv = p.querySelector('x-layout-canvas')?.shadowRoot?.querySelector('canvas');
+      if (!cv || !cv.width || !cv.height) return -1;
+      const d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+      let sum = 0;
+      for (let i = 3; i < d.length; i += 4) sum += d[i];
+      return sum;
+    };
+    const inViewport = (p) => {
+      const r = (p.querySelector('x-layout-canvas') ?? p).getBoundingClientRect();
+      return r.bottom > 0 && r.right > 0 && r.top < window.innerHeight && r.left < window.innerWidth;
+    };
+    return paras.map(p => ({ id: p.id, alpha: alphaOf(p), inVp: inViewport(p) }));
+  });
+
+  const fInitial = await measureAlpha();
+  // 뷰포트 안 문단은 잉크(alpha>0), 밖 문단은 빈 캔버스(alpha=0) 전제 확인
+  const visibleInk = fInitial.filter(x => x.inVp && x.alpha > 0).length;
+  const offscreenEmpty = fInitial.filter(x => !x.inVp && x.alpha === 0).length;
+  check('F1. 초기: 뷰포트 안 문단은 잉크, 밖 문단은 fill 생략(빈 캔버스)',
+    visibleInk > 0 && offscreenEmpty > 0,
+    `뷰포트안 잉크 ${visibleInk}, 밖 빈캔버스 ${offscreenEmpty} (전체 ${fInitial.length})`);
+
+  // 결함 시나리오: 초기 화면 밖(alpha=0)이던 하단 문단을 스크롤로 뷰포트 안으로
+  // 노출한다. 수정 전에는 paint()가 재호출되지 않아 여전히 빈 캔버스(alpha=0)로
+  // 남았다 — 문단 단위 IO(_watchViewport)가 isIntersecting 전환 시 paint()를
+  // 재호출해야 fill이 복구된다.
+  const fInitialOffscreenIds = new Set(fInitial.filter(x => !x.inVp).map(x => x.id));
+  await reproPage.evaluate(() => { window.__repro.scrollhost.scrollTop = window.__repro.scrollhost.scrollHeight; });
+  await reproPage.waitForTimeout(400);
+
+  const fScrolled = await measureAlpha();
+  // 스크롤 후 뷰포트 안에 들어온 문단 중, 초기에는 화면 밖(빈 캔버스)이었던 것들
+  const reexposed = fScrolled.filter(x => x.inVp && fInitialOffscreenIds.has(x.id));
+  const reexposedInk = reexposed.filter(x => x.alpha > 0).length;
+  check('F2. 초기 화면 밖 문단을 스크롤로 노출 시 잉크(alpha) 복구 (문단 IO 재페인트)',
+    reexposed.length > 0 && reexposedInk === reexposed.length,
+    `초기 화면 밖 → 재노출 ${reexposed.length}개 중 잉크 복구 ${reexposedInk}개` +
+    (reexposedInk !== reexposed.length
+      ? ` — 미복구: ${reexposed.filter(x => x.alpha === 0).map(x => x.id).join(', ')}` : ''));
+
+  if (reproErrors.length > 0) {
+    check('F3. 재노출 검증 중 pageerror 없음', false, reproErrors.slice(0, 2).join(' | '));
+  }
+  await reproPage.close();
 }
 
 await browser.close();

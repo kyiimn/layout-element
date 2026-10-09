@@ -13,7 +13,7 @@
 | `benchmark-browser.mjs` | 벤치마크 (브라우저) | 전체 파이프라인 5 시나리오 + 분해 계측 + 대규모 가상화(300p) + 스레딩 50k 사용자 시나리오(9) | 60fps 예산 16.7ms |
 | `snapshot-layout.mjs` | 정합성 (엔진) | `columnContents` + `overflow` 직렬화 | **byte 동일** |
 | `verify-dom-diff.mjs` | 정합성 (DOM) | DOM ↔ 엔진 텍스트/span 무결성 | ALL PASS |
-| `verify-visual-render.mjs` | 정합성 (화면) | 실제 렌더 검증 — 렌더 모드 무관 표시성 (dom=column span rect / canvas=a11y 히든 텍스트 + canvas rect — TEXT_ENGINE.md §28.1). 호스트 CSS rule stale/0폭 감지(M-1 회귀) | ALL PASS (7항목) |
+| `verify-visual-render.mjs` | 정합성 (화면) | 실제 렌더 검증 — 렌더 모드 무관 표시성 (dom=column span rect / canvas=a11y 히든 텍스트 + canvas rect — TEXT_ENGINE.md §28.1). 호스트 CSS rule stale/0폭 감지(M-1 회귀) + **F: canvas 뷰포트 재노출 재페인트(문단 IO `_watchViewport` — 화면 밖 fill 생략 후 스크롤 재노출 시 backing store alpha 복구)** | ALL PASS (9항목) |
 | `verify-ime.mjs` | 정합성 (IME) | 한글 조합 커밋/취소/혼합/엔진 렌더 경로 통일(optimistic 조합 span 제거·컬럼 밖 밀어남 방지·걸침표 ON 포함) | ALL PASS (서버 없으면 자동 기동) |
 | `verify-multicolumn.mjs` | 정합성 (멀티컬럼) | prefix 캐시 경로 === 전체 재래핑 | ALL PASS |
 | `verify-inline-metrics.mjs` | 정합성 (엔진) | 인라인 `letterSpacing`/`widthRatio`/`spaceRatio` 런 오버라이드 — 폭 공식/캐시 해시/printPostData/extractData/스타일 조회/런 맵 병합/오버랩 회피(파트 분할·좁은 영역 COVER) | ALL PASS |
@@ -204,8 +204,9 @@ npx tsx scripts/verify-dom-diff.mjs   # ALL PASS / exit 1 (서버 없으면 자�
 3. **C. 호스트 CSS 정합**: 내용 있는 단락의 `:host` rule width ≠ `0mm`, rule ↔ 렌더 표면 rect(column 또는 canvas) 정합 (M-1 회귀 직접 감지)
 4. **D. 표 셀**: 각 td의 셀 단락이 화면에 텍스트 (dom=span / canvas=a11y)
 5. **E. 타이핑 체인**: 입력 1글자 → textarea 커밋 → span 증가(dom 모드) 또는 a11y 증가 (canvas 편집 모드 — 렌더 체인 실측)
+6. **F. canvas 뷰포트 재노출 재페인트**: 화면 밖 문단의 fill 생략(빈 캔버스) 후 스크롤로 다시 노출될 때 backing store 잉크(alpha)가 복구되는지 — 문단 단위 `IntersectionObserver`(`_watchViewport`)의 재페인트 트리거 회귀 방어. 별도 픽스처(`examples/canvas-viewport-repro.html`, 세로 12문단)에서 검증한다. **a11y 텍스트 판정은 이 결함을 못 잡는다** — 화면 밖에서도 a11y는 갱신되므로(접근성·히트테스트 정합), fill 생략 여부는 backing store의 alpha 합계로만 판별 가능하다. 수정 전 검출력 실증: 초기 화면 밖 문단(alpha=0) 스크롤 재노출 시 alpha=0 잔존(F2 FAIL — para-10/11 미복구).
 
-**판별 원칙**: 스팬 존재가 아니라 **비어있지 않은 화면 사각형(dom) 또는 페인트 근거(canvas a11y)**가 기준 — 사용자가 "본다"는 것의 프로그래밍적 정의. **주의**: span 수집은 반드시 `column.shadowRoot.querySelectorAll`로 — light DOM `p.querySelectorAll('span[...]')`은 shadow 내부를 못 본다 (E1 오탐 교훈).
+**판별 원칙**: 스팬 존재가 아니라 **비어있지 않은 화면 사각형(dom) 또는 페인트 근거(canvas a11y)**가 기준 — 사용자가 "본다"는 것의 프로그래밍적 정의. **주의**: span 수집은 반드시 `column.shadowRoot.querySelectorAll`로 — light DOM `p.querySelectorAll('span[...]')`은 shadow 내부를 못 본다 (E1 오탐 교훈). canvas fill 생략 여부는 a11y가 아니라 **backing store alpha**로 판별한다 (F 시나리오).
 
 **판별 원칙**: 스팬 존재가 아니라 **비어있지 않은 화면 사각형**이 기준 — 사용자가 "본다"는 것의 프로그래밍적 정의.
 

@@ -197,6 +197,9 @@ export class LayoutCanvasElement extends HTMLElement {
   private _resolutionQuery: MediaQueryList | null = null;
   private _resolutionListener: (() => void) | null = null;
 
+  /** 뷰포트 재노출 감시 — 스크롤/줌으로 화면 밖 문단이 재진입할 때 재페인트 트리거. */
+  private _viewportObserver: IntersectionObserver | null = null;
+
   private _engine: TextFrameEngine | null = null;
 
   /**
@@ -255,6 +258,7 @@ export class LayoutCanvasElement extends HTMLElement {
   connectedCallback() {
     this._applyHostStyle();
     this._watchResolution();
+    this._watchViewport();
   }
 
   disconnectedCallback() {
@@ -263,6 +267,8 @@ export class LayoutCanvasElement extends HTMLElement {
       this._resolutionListener = null;
       this._resolutionQuery = null;
     }
+    this._viewportObserver?.disconnect();
+    this._viewportObserver = null;
   }
 
   /** 연결된 TextFrameEngine — drawList 단일 소스. */
@@ -328,6 +334,29 @@ export class LayoutCanvasElement extends HTMLElement {
       if (this._engine) this.paint();
     };
     this._resolutionQuery.addEventListener('change', this._resolutionListener);
+  }
+
+  /**
+   * 뷰포트 재진입 감시 — 화면 밖 fill 생략 후 스크롤·줌으로 다시 노출될 때
+   * 재페인트한다. `paint()`의 `inViewport` 게이트는 재호출을 전제로 재판정하지만,
+   * 스크롤·호스트 `transform: scale` 확대/축소는 `paint()`를 재호출하는 트리거가
+   * 없으므로(페이지 가상화 `PageMountManager`의 IO는 페이지 단위만 감시) 이
+   * 문단 단위 IO가 그 공백을 메운다. `isIntersecting` 전환 시에만 `paint()`를
+   * 호출하며, 재페인트 여부는 `paint()` 내부의 스킵 게이트(`offscreen:` 키)가
+   * 다시 소유한다.
+   */
+  private _watchViewport(): void {
+    if (this._viewportObserver || typeof IntersectionObserver === 'undefined') return;
+    // 2px 히스테리시스 밴드 — PageMountManager와 동일 (fractional px 경계 flapping 방지).
+    this._viewportObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting && this._engine) this.paint();
+        }
+      },
+      { root: null, threshold: 0, rootMargin: '2px' },
+    );
+    this._viewportObserver.observe(this);
   }
 
   /**
@@ -400,10 +429,12 @@ export class LayoutCanvasElement extends HTMLElement {
     // 뷰포트 교차 게이트 (⑦ 레버 3 — 제품 결정): 화면에 표시되지 않는 캔버스의
     // fill은 시각 효과가 없다 (실측: 뷰포트 밖 11/12 프레임의 alpha 해시 불변 —
     // 밖 프레임의 fill이 낭비). a11y 텍스트는 밖에서도 갱신해 접근성·히트테스트
-    // 정합을 유지하고 fill만 생략한다. 재노출 판정은 이후 paint 호출마다 rect
-    // 읽기로 재판정한다 — 별도 IntersectionObserver가 불필요하다. 밖에서 fill을
-    // 생략한 상태로 안으로 들어오면 참조/키가 불변이라 스킵 게이트가 차단하므로,
-    // **뷰포트 상태 전환은 스킵 게이트를 통과하는 경로로 별도 기록**한다.
+    // 정합을 유지하고 fill만 생략한다. 밖에서 fill을 생략한 상태로 안으로
+    // 들어오면 참조/키가 불변이라 스킵 게이트가 차단하므로, **뷰포트 상태 전환은
+    // 스킵 게이트를 통과하는 경로로 별도 기록**한다. 재진입 시의 재페인트
+    // 트리거는 `_watchViewport`의 문단 단위 IntersectionObserver가 소유한다 —
+    // 스크롤·호스트 zoom은 paint()를 재호출하지 않으므로 IO가 없으면 재노출
+    // 문단이 빈 캔버스로 남는다 (결함 수정 — 2026-10-09 실측).
     const viewportRect = this._canvas.getBoundingClientRect();
     const inViewport = viewportRect.bottom > 0 && viewportRect.right > 0
       && viewportRect.top < (window.innerHeight ?? 0)

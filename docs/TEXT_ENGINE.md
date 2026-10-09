@@ -2472,6 +2472,7 @@ first-claim-wins)/**printPostData 패리티**(seam print 판·contentAbsRect 범
 | 폰트 로드 전 그리기 (폴백 폰트 페인트) | 폰트별 `FontFace.loaded` 게이트 — `document.fonts.ready`는 1회 해석이라 후행 폰트를 커버하지 못한다 |
 | **canvas 메모리·DPR** | (a) 총 해상도 배율 = 호스트 scale × devicePixelRatio, 총 캡 ≤4 (200% × 레티나 2 커버 — `MAX_DEVICE_PIXEL_RATIO`, canvas.element.ts), (b) backing store는 로컬 px + 호스트 scale은 CSS transform(DOM 경로와 동일 컴포지팅) — paint가 `_findHostScale()`로 EditManager.scale을 덕 타이핑 해석, scale≠1 호스트에서도 배치 등가 해상도 담보(150~200% 확대 흐림 방지), scale 미발견 시 1(기존 동작), (c) `matchMedia('(resolution)')` 변경 시만 재페인트 + `EditManager.setScale()`의 전 문단 `markStructureChangedAndRender()` 경로가 scale 변경 재페인트를 소유, (d) parkPage 언마운트 시 canvas 해제 |
 | **걸침 클립** | 걸침 ON 문단의 canvas 경계를 행두 돌출량(`-swidth`)만큼 확장 (bleed) |
+| **뷰포트 밖 fill 생략 후 재노출 미복구** | 문단 단위 `IntersectionObserver`(`canvas.element.ts _watchViewport`) — `isIntersecting` 전환 시 `paint()` 재호출. 스크롤·호스트 `transform: scale` 줌은 `paint()`를 재호출하지 않으므로(페이지 가상화 `PageMountManager`의 IO는 페이지 단위만 감시), IO 없이는 화면 밖 fill 생략 후 재노출 문단이 빈 캔버스로 남는다 (결함 — 2026-10-09 실측). 재페인트 여부는 `paint()` 내부 스킵 게이트(`offscreen:` 키)가 소유한다. 2px 히스테리시스 밴드(PageMountManager와 동일 — fractional px flapping 방지) |
 | 조합(IME) 중 재그리기 지연 | 조합은 엔진 즉시 커밋 설계 — canvas 편집 모드에서도 조합 밑줄은 엔진 rect overlay 경로 |
 | DPR·transform: scale 흐림 | canvas 해상도 = mm×ppm×devicePixelRatio, `EditManager.scale` 계약 적용 |
 | **이벤트 계약 소실** | canvas 모드에서도 `render-complete`/`render-error` 동일 발화 + `:host` inset 오버플로 표시 유지 |
@@ -2504,6 +2505,7 @@ first-claim-wins)/**printPostData 패리티**(seam print 판·contentAbsRect 범
 | `verify-canvas-drawlist.mjs` (31항목, Node DOM-free) | drawList 순수 함수·캐시 게이트·runStyleRef |
 | `verify-canvas-parity.mjs` (31항목) | DOM↔canvas 렌더·클릭 매핑·선택 rect 패리티 (DOM = 상시 참조 구현) |
 | `verify-remount-canvas.mjs` (19항목) | 가상화 재부착 × 렌더 모드 = 편집 표면 (canvas 편집) |
+| `verify-visual-render.mjs` (F 시나리오) | canvas 뷰포트 재노출 재페인트 — 화면 밖 문단 fill 생략 후 스크롤 재노출 시 backing store 잉크(alpha) 복구 (문단 IO `_watchViewport` 회귀 방어) |
 | `benchmark-browser.mjs` 8f | canvas 모드 성능 실측 (타이핑 p95 0.5ms — DOM과 동등 이하) |
 
 ### 28.6 체인 분할 (스레드 성능의 구조 레버 — 구현 완료)
