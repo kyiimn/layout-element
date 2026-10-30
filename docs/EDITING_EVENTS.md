@@ -1354,17 +1354,6 @@ manager.addEventListener('cursorMove', (event) => {
 ### 17.2 레이아웃 편집 UI 연동
 
 ```typescript
-// 선택 변경 → 속성 패널 표시/숨김
-manager.addEventListener('layoutSelectionChange', (event) => {
-  if (event.selectedLayouts.length === 0) {
-    hidePropertyPanel();
-  } else if (event.selectedLayouts.length === 1) {
-    showPropertyPanel(event.selectedLayouts[0]);
-  } else {
-    showMultiSelectPanel(event.selectedLayouts.length);
-  }
-});
-
 // 드래그 이동 완료 → undo 스택
 manager.addEventListener('layoutMove', (event) => {
   if (event.canceled) {
