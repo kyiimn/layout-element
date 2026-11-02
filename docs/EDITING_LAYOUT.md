@@ -1438,6 +1438,10 @@ frame.convertPosition('static');    // absolute → static
 
 reparent 모드에서는 frame를 드래그하여 다른 컨테이너로 옮기거나 부모 밖으로 빼낼 수 있다. 일반 `move` 모드와 달리 부모 경계를 벗어날 수 있으며, mouseup 시점의 커서 위치로 새 부모를 결정한다.
 
+**페이지 간 이동 (다중 페이지 문서)**: reparent 모드는 **페이지를 가로질러** 동작한다 — 커서 아래 컨테이너가 다른 페이지의 frame/TD/페이지면 그곳으로 reparent된다(`_tryReparent`의 좌표 변환이 화면 rect 기반이라 페이지 간 오프셋이 자동 반영된다). 일반 `move` 모드에서도 커서가 드래그 중인 frame의 페이지가 아닌 **다른 페이지** 위로 넘어가면 reparent 드래그 시각화(§4.5.2 부모 밖 자유 이동 + §4.5.3 하이라이트)로 전환되고, 드롭 시 그 페이지(또는 그 페이지의 컨테이너)로 `_tryReparent`된다. 커서가 자기 페이지로 돌아오면 잔여 transform을 정리하고 기존 클램프 move로 복귀한다. 커서가 문서 배경(페이지 없음)에 있으면 일반 move로 처리된다. `editableRootId`가 설정된 편집기(면머리/광고)에서는 root frame 필터가 모든 후보를 거부하므로 페이지 간 이동이 발생하지 않는다(root 밖 보호).
+
+**히트 테스트 가림 방어 (부모 밖 드래그)**: 부모 밖으로 나온 frame(transform으로 커서를 따라감)은 드롭 지점을 가려 `elementsFromPoint` 스택에 타 페이지/컨테이너가 나타나지 않는다(스택에는 frame의 조상만 남는다). 세 가지 방어로 무력화한다: (1) 부모 밖 진입 시점에만 frame에 `pointer-events: none`을 걸어 히트 테스트에서 제외(드래그 시작 시점에 걸면 mouseup/click 타깃이 페이지로 리타깃되어 더블클릭 편집 진입이 사멸하므로 지연 적용), (2) `EditManager.resolvePageAtPoint`의 rect containment 폴백, (3) `_findReparentContainer` 최종 폴백의 커서 페이지 우선. 검증: `scripts/verify-document-edit.mjs` (31항목).
+
 ```typescript
 manager.layoutEditMode = { type: 'reparent' };
 ```

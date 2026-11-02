@@ -381,6 +381,46 @@ export class EditManager {
   get pageEl(): EditManagerHost & HTMLElement { return this._pageEl; }
 
   /**
+   * 화면 좌표 지점을 포함하는 편집 페이지를 해석한다 (다중 페이지 문서 지원).
+   *
+   * - 호스트가 독립 페이지(레거시 단일 페이지 구성)면 좌표와 무관하게 그 페이지.
+   * - 문서 호스트면 `elementsFromPoint` 스택에서 호스트 하위의 첫 페이지를
+   *   찾는다. **마우스가 처음 눌린(pressed) 지점에서 호출하면 그 페이지가
+   *   이 상호작용의 편집 페이지가 된다** — 삽입/place-gun/reparent 스코프의
+   *   단일 해석 경로다.
+   *
+   * @param clientX - 화면 X 좌표 (px)
+   * @param clientY - 화면 Y 좌표 (px)
+   * @returns 지점을 포함하는 페이지 요소. 문서 배경(페이지 없음)이면 null.
+   *
+   * @example
+   * ```ts
+   * // 삽입 드래그 시작 시 — press 지점의 페이지가 편집 페이지
+   * const page = manager.resolvePageAtPoint(event.clientX, event.clientY);
+   * if (!page) return; // 페이지 밖 — 삽입 불가
+   * ```
+   */
+  resolvePageAtPoint(clientX: number, clientY: number): LayoutPageElement | null {
+    // 독립 페이지 호스트(레거시 단일 페이지) — 좌표 무관 호스트 자신.
+    if (this._pageEl instanceof LayoutPageElement) return this._pageEl;
+    const stack = document.elementsFromPoint(clientX, clientY);
+    for (const el of stack) {
+      if (el instanceof LayoutPageElement && this._pageEl.contains(el)) return el;
+    }
+    // 기하학적 폴백 — 드래그 중인 프레임(transform으로 커서를 따라감)이 지점을
+    // 가리면 히트 스택에 타 페이지가 나타나지 않고 소속 페이지 조상만 남는다.
+    // rect containment로 지점을 포함하는 페이지를 찾아 가림을 무력화한다.
+    const pages = this._pageEl.querySelectorAll<LayoutPageElement>('x-layout-page');
+    for (const page of pages) {
+      const rect = page.getBoundingClientRect();
+      if (clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom) {
+        return page;
+      }
+    }
+    return null;
+  }
+
+  /**
    * 스레드 조정 엔진을 해석한다 (문서 엔진 우선, 독립 페이지 폴백).
    *
    * 루트가 문서 요소(`LayoutDocumentElement`)면 `DocumentEngine`을 반환하고,
@@ -3145,7 +3185,7 @@ export class EditManager {
 
       const pageEl = this._pageEl;
       if (!pageEl.isConnected) {
-        throw new Error('EditManager.insertMode: 문서 요소(x-layout-page)가 연결되어 있지 않습니다.');
+        throw new Error('EditManager.insertMode: 편집 호스트 요소(page/document)가 연결되어 있지 않습니다.');
       }
 
       if (!isDragging) {

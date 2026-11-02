@@ -27,6 +27,12 @@ export class InsertController {
    * 레이아웃 편집 모드의 reparent 하이라이트와 동일한 속성/CSS를 재사용한다.
    */
   private _insertHighlightTarget: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement | null = null;
+  /**
+   * 이 드래그의 편집 페이지 — mousedown(press) 지점이 속한 페이지.
+   * 다중 페이지 문서에서 삽입 컨테이너/후보 탐색의 스코프가 된다.
+   * 독립 페이지 호스트(레거시)에서는 호스트 자신과 동일하다.
+   */
+  private _dragPage: LayoutPageElement | null = null;
   private _boundStartDrag: (event: MouseEvent) => void;
   private _boundOnMouseMove: (event: MouseEvent) => void;
   private _boundOnMouseUp: (event: MouseEvent) => void;
@@ -87,8 +93,15 @@ export class InsertController {
     if (!this._mode) return;
     if (this._isDragging) return;
 
+    // 편집 페이지 해석 — 마우스가 처음 눌린 지점의 페이지가 이 드래그의
+    // 삽입 스코프다. 문서 배경(페이지 없음)이면 삽입을 시작하지 않는다.
+    const dragPage = this._manager.resolvePageAtPoint(event.clientX, event.clientY);
+    if (!dragPage) return;
+
     event.preventDefault();
     event.stopPropagation();
+
+    this._dragPage = dragPage;
 
     this._startClientX = event.clientX;
     this._startClientY = event.clientY;
@@ -305,6 +318,10 @@ export class InsertController {
     const rootFrame = rootId
       ? this._document.querySelector(`#${CSS.escape(rootId)}`) as LayoutFrameElement | null
       : null;
+    // 후보 탐색 스코프 — 편집 페이지(press 지점)로 한정한다. 다중 페이지 문서에서
+    // 타 페이지의 프레임/셀이 기하학적으로 후보가 되는 것을 구조적으로 차단한다.
+    // 독립 페이지 호스트(레거시)에서는 _dragPage가 호스트 자신이라 기존과 동일하다.
+    const scope: ParentNode = this._dragPage ?? this._document;
 
     if (this._mode?.position === 'static') {
       const leftPx = Math.min(startX, endX);
@@ -314,7 +331,7 @@ export class InsertController {
       const widthMm = manager.screenPxToMm(widthPx);
       const heightMm = manager.screenPxToMm(heightPx);
 
-      const allTds = this._document.querySelectorAll<LayoutTableCellElement>('x-layout-td');
+      const allTds = scope.querySelectorAll<LayoutTableCellElement>('x-layout-td');
       const tdCandidates: LayoutTableCellElement[] = [];
       for (const td of allTds) {
         if (td.items.length > 0) continue;
@@ -349,7 +366,7 @@ export class InsertController {
       }
       if (deepestTd) return deepestTd;
 
-      const allFramees = this._document.querySelectorAll<LayoutFrameElement>('x-layout-frame');
+      const allFramees = scope.querySelectorAll<LayoutFrameElement>('x-layout-frame');
       const validCandidates: LayoutFrameElement[] = [];
       for (const frame of allFramees) {
         if (frame.lock) continue;
@@ -381,9 +398,10 @@ export class InsertController {
       if (deepest) return deepest;
 
       if (rootFrame && !rootFrame.lock) return rootFrame;
-      // document 호스트는 page 컨테이너 소비(model 등)와 양립하지 않는다 —
-      // 기존에도 document의 model은 undefined로 0 크기 폴백(사실상 실패)이었다.
-      return this._document instanceof LayoutPageElement ? this._document : null;
+      // 루트 프레임 없음 — 편집 페이지(press 지점)가 삽입 컨테이너다.
+      // 독립 페이지 호스트(레거시)는 startDrag에서 _dragPage가 호스트 자신으로
+      // 해석되므로 기존 동작과 동일하다. 문서 배경 press는 startDrag에서 차단된다.
+      return this._dragPage;
     }
 
     const corners = [
@@ -432,7 +450,7 @@ export class InsertController {
       el => el instanceof LayoutFrameElement && !el.lock && !el.items.some(i => i.type !== 'frame') && el.contentType !== 'table',
     );
     if (!hasValidFrameCandidate) {
-      const allFramees = this._document.querySelectorAll<LayoutFrameElement>('x-layout-frame');
+      const allFramees = scope.querySelectorAll<LayoutFrameElement>('x-layout-frame');
       for (const frame of allFramees) {
         if (candidates.has(frame)) continue; // 이미 hit test에서 처리됨
         if (frame.lock) continue;
@@ -515,7 +533,10 @@ export class InsertController {
         return rootFrame;
       }
       {
-        const pageHost = this._document instanceof LayoutPageElement ? this._document : null;
+        // 루트 프레임 없음 — 편집 페이지(press 지점)가 삽입 컨테이너다.
+        // _finishInsert가 컨테이너 rect로 클램핑하므로 드래그가 타 페이지로
+        // 넘치더라도 삽입은 편집 페이지 안에 한정된다.
+        const pageHost = this._dragPage;
         if (pageHost) return pageHost;
       }
     }
@@ -528,9 +549,11 @@ export class InsertController {
    * EditManager에 설정된 루트 컨테이너를 반환한다.
    *
    * `editableRootId`가 설정되어 있으면 해당 ID의 frame를 찾고,
-   * 없으면 문서 루트(`_document`)를 반환한다.
+   * 없으면 편집 페이지를 반환한다 — 독립 페이지 호스트(레거시)는 호스트
+   * 자신, 문서 호스트는 press 지점에서 해석한 편집 페이지(`_dragPage`).
    *
    * @returns 루트 컨테이너 요소
+   * @throws 편집 페이지를 해석할 수 없으면 (드래그 시작 전 호출 계약 위반)
    */
   private _getRootContainer(): LayoutPageElement | LayoutFrameElement {
     const manager = this._manager;
@@ -539,11 +562,9 @@ export class InsertController {
       const rootFrame = this._document.querySelector(`#${CSS.escape(rootId)}`) as LayoutFrameElement | null;
       if (rootFrame) return rootFrame;
     }
-    // document 호스트는 주입 컨테이너 계약(구체 model 소비)과 양립하지 않는다 —
-    // page 호스트 폴백만 반환한다 (기존 document 폴백은 model undefined로
-    // 0 크기 폴백의 사실상 실패 경로였다).
     if (this._document instanceof LayoutPageElement) return this._document;
-    throw new Error('InsertController: page host fallback unavailable (document host).');
+    if (this._dragPage) return this._dragPage;
+    throw new Error('InsertController: 편집 페이지를 해석할 수 없습니다 (press 지점에 페이지 없음).');
   }
 
   /** 화면 좌표를 컨테이너 내부 mm 좌표로 변환한다. */
@@ -860,6 +881,7 @@ export class InsertController {
   /** 이벤트 리스너와 미리보기를 정리한다. */
   private _cleanup(): void {
     this._isDragging = false;
+    this._dragPage = null;
     this._lastPreviewRect = null;
     this._clearInsertHighlight();
     this._removePreview();

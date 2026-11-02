@@ -509,6 +509,10 @@ export class PlaceGunController {
       : null;
 
     const elements = document.elementsFromPoint(clientX, clientY);
+    // 클릭 지점의 페이지 — 문서 호스트(다중 페이지)에서 루트 프레임 없이
+    // 빈 영역에 배치될 때의 주입 컨테이너다. 독립 페이지 호스트(레거시)에서는
+    // 스택에 호스트 자신이 포함되어 기존 동작과 동일하다.
+    let pageHit: LayoutPageElement | null = null;
     for (const el of elements) {
       if (el instanceof LayoutTableCellElement) {
         if (position === 'static' && el.items.length > 0) continue;
@@ -547,6 +551,7 @@ export class PlaceGunController {
         return el;
       }
       if (el instanceof LayoutPageElement) {
+        pageHit = el;
         break;
       }
     }
@@ -554,9 +559,10 @@ export class PlaceGunController {
     if (rootFrame && !rootFrame.lock) {
       return rootFrame;
     }
-    // 호스트는 page 또는 document 요소다 — document 호스트는 자체적으로
-    // 주입 컨테이너가 아니다 (page 하위 트리만 주입 대상 — EditManager
-    // per-document 계약). document 호스트면 컨테이너 미발견(null)로 본다.
+    if (pageHit) {
+      return pageHit;
+    }
+    // 호스트가 독립 페이지인 안전 폴백 (스택이 비어있는 비정상 상황).
     const host = manager.pageEl;
     return host instanceof LayoutPageElement ? host : null;
   }
@@ -859,10 +865,13 @@ export class PlaceGunController {
     const rootEl = rootId
       ? manager.pageEl.querySelector(`#${CSS.escape(rootId)}`) as LayoutFrameElement | null
       : null;
-    const pageHost = manager.pageEl instanceof LayoutPageElement ? manager.pageEl : null;
+    // 커서 지점의 페이지가 미리보기 클램핑 루트다 — 클릭(press) 시
+    // `_findPatternContainer`가 같은 지점의 페이지를 주입 컨테이너로
+    // 반환하므로 미리보기와 실제 배치가 항상 일치한다.
+    const pageHost = manager.resolvePageAtPoint(clientX, clientY);
     const root = (rootEl && !rootEl.lock) ? rootEl : pageHost;
     if (!root) {
-      // document 호스트는 자체적으로 주입 컨테이너가 아니다 (page 폴백 불가)
+      // 지점 아래 주입 가능한 루트(페이지/루트 프레임)가 없다.
       this._previewEl.style.display = 'none';
       return;
     }

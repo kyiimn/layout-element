@@ -239,6 +239,21 @@ export class LayoutEditController {
   private _activeResizeFrame: LayoutFrameElement | null = null;
 
   /**
+   * 드래그 중 히트 테스트에서 제외된 frame과 원래 pointer-events 값.
+   *
+   * reparent/move 드래그에서 frame이 부모 밖으로 나와(transform으로 커서를
+   * 따라감) 드롭 지점을 가리면 `elementsFromPoint` 스택에 타 페이지와 그
+   * 컨테이너가 나타나지 않는다(스택에는 드래그 frame의 조상만 남는다).
+   * **부모 밖 진입 시점에만** frame에 `pointer-events: none`(light DOM 자손에
+   * 상속)을 걸어 드롭 지점 아래의 컨테이너가 히트 스택에 드러나게 한다.
+   *
+   * 드래그 시작 시점부터 걸면 안 된다 — mouseup/click의 브라우저 히트 테스트
+   * 대상이 프레임이 아닌 페이지로 리타깃되어 클릭/더블클릭 기반 진입
+   * (이미지/텍스트 편집 모드)이 사멸한다(실측: verify-image-edit-mode 회귀).
+   */
+  private _dragHitTestSuppressed: Array<[LayoutFrameElement, string]> = [];
+
+  /**
    * reparent 모드 드래그 중 현재 하이라이트된 컨테이너.
    * `null`이면 하이라이트 없음. 커서가 새 컨테이너로 이동하면 이전 하이라이트를 제거하고
    * 새 컨테이너에 `reparent-target` 속성을 설정한다.
@@ -675,6 +690,10 @@ export class LayoutEditController {
       target.startDragTracking();
     }
     frame.startDragTracking();
+    // 히트 테스트 억제는 드래그 시작이 아니라 frame이 부모 밖으로 나간
+    // 시점(_applyReparentDragMove outside 분기)에만 건다 — 시작 시점에 걸면
+    // mouseup/click의 브라우저 히트 타깃이 페이지로 리타깃되어 더블클릭 기반
+    // 편집 진입(이미지/텍스트 모드)이 사멸한다.
 
     this._activeDragFrame = frame;
     document.addEventListener('mousemove', this._onMouseMove);
@@ -714,6 +733,15 @@ export class LayoutEditController {
     // 3px 임계값: 단순 클릭과 실제 드래그를 구분한다
     if (!state.dragMoved && (Math.abs(deltaX) > 3 || Math.abs(deltaY) > 3)) {
       state.dragMoved = true;
+      // 다중 선택 대상도 같은 드래그로 확정한다 — mouseup의 대상별
+      // reparent 조건(targetState.dragMoved)이 동작하도록 한다. 이전에는
+      // 활성 frame에만 플래그가 설정되어 대상 reparent(모드·페이지 간 이동
+      // 모두)이 무효였고, rAF의 시각적 팔로우와 드롭 결과가 어긋났다.
+      const dragTargets = this._manager._getDragTargets();
+      for (const target of dragTargets) {
+        if (target === frame) continue;
+        this._getOrCreateDragState(target).dragMoved = true;
+      }
     }
     if (!state.dragMoved) return;
     // 중복 rAF 스케줄링 방지
@@ -728,16 +756,31 @@ export class LayoutEditController {
       const dragTargets = manager._getDragTargets();
       const isTopLevel = dragTargets.includes(frame);
 
-      // reparent 모드: 커서 위치의 컨테이너 하이라이트
-      if (manager.layoutEditType === 'reparent') {
+      // reparent 모드: 커서 위치의 컨테이너 하이라이트.
+      // 일반 move 모드에서도 커서가 frame의 페이지가 아닌 다른 페이지 위로
+      // 넘어가면 reparent 시각화(자유 이동 + 하이라이트)로 전환한다 —
+      // 드롭 시 그 페이지로 이동(reparent)된다.
+      const cursorPage = manager.resolvePageAtPoint(state.lastClientX, state.lastClientY);
+      const isOverOtherPage = (el: LayoutFrameElement): boolean => {
+        const elPage = el.closest('x-layout-page');
+        return cursorPage !== null && elPage !== null && cursorPage !== elPage;
+      };
+      const crossPageDrag = manager.layoutEditType !== 'reparent' && isOverOtherPage(frame);
+      if (manager.layoutEditType === 'reparent' || crossPageDrag) {
         this._updateReparentHighlight(frame, state.lastClientX, state.lastClientY);
       }
 
       // 활성 frame(최상위 선택) 위치 갱신
       if (isTopLevel) {
-        if (manager.layoutEditType === 'reparent') {
+        if (manager.layoutEditType === 'reparent' || crossPageDrag) {
           this._applyReparentDragMove(frame, dx, dy, state);
         } else {
+          // cross-page 시각화에서 복귀: 잔류 transform과 reparentOutside를 정리한다.
+          if (state.reparentOutside !== null) {
+            applyHostTransform(frame, {});
+            state.reparentOutside = null;
+            this._unsuppressFrameHitTesting(frame);
+          }
           const result = this._computeNewPosition(frame, dx, dy, state.startLeft, state.startTop);
           if (result.converted) {
             this._applyPositionConversion(frame, result.converted.position, result.converted.left, result.converted.top, result.converted.width, result.converted.height);
@@ -756,9 +799,15 @@ export class LayoutEditController {
       for (const target of dragTargets) {
         if (target === frame) continue;
         const targetState = this._getOrCreateDragState(target);
-        if (manager.layoutEditType === 'reparent') {
+        if (manager.layoutEditType === 'reparent' || isOverOtherPage(target)) {
           this._applyReparentDragMove(target, dx, dy, targetState);
         } else {
+          // cross-page 시각화에서 복귀: 잔류 transform과 reparentOutside를 정리한다.
+          if (targetState.reparentOutside !== null) {
+            applyHostTransform(target, {});
+            targetState.reparentOutside = null;
+            this._unsuppressFrameHitTesting(target);
+          }
           const result = this._computeNewPosition(target, dx, dy, targetState.startLeft, targetState.startTop);
           if (result.converted) {
             this._applyPositionConversion(target, result.converted.position, result.converted.left, result.converted.top, result.converted.width, result.converted.height);
@@ -799,9 +848,15 @@ export class LayoutEditController {
   private _onMouseUp = (event: MouseEvent): void => {
     const frame = this._activeDragFrame;
     this._activeDragFrame = null;
-    if (!frame) return;
+    if (!frame) {
+      this._restoreDragHitTesting();
+      return;
+    }
     const state = this._dragStates.get(frame);
-    if (!state || !state.isDragging) return;
+    if (!state || !state.isDragging) {
+      this._restoreDragHitTesting();
+      return;
+    }
 
     event.stopPropagation();
     document.removeEventListener('mousemove', this._onMouseMove);
@@ -850,6 +905,7 @@ export class LayoutEditController {
       }
       manager._suppressLayoutClick();
       manager._endLayoutDrag();
+      this._restoreDragHitTesting();
       return;
     }
 
@@ -871,7 +927,11 @@ export class LayoutEditController {
       // reparent 모드: transform이 유지된 상태에서 _tryReparent 호출.
       // frame의 left/top은 원래 값이고, transform으로 화면 이동한 상태이므로
       // getBoundingClientRect()가 transform 반영 위치를 반환 → 새 컨테이너 기준 좌표 계산.
-      const reparentResult = manager.layoutEditType === 'reparent' && state.dragMoved
+      // 일반 move 모드에서도 드롭 지점이 frame의 페이지가 아닌 다른 페이지면
+      // 그 페이지로 reparent한다 (페이지 간 이동).
+      const reparentResult = state.dragMoved
+        && (manager.layoutEditType === 'reparent'
+          || this._isCursorOverOtherPage(frame, event.clientX, event.clientY))
         ? this._tryReparent(frame, event.clientX, event.clientY, state)
         : null;
 
@@ -906,7 +966,9 @@ export class LayoutEditController {
       const targetState = this._getOrCreateDragState(target);
       const targetPreviousContainer = target.parentElement as HTMLElement | null;
 
-      const targetReparentResult = manager.layoutEditType === 'reparent' && targetState.dragMoved
+      const targetReparentResult = targetState.dragMoved
+        && (manager.layoutEditType === 'reparent'
+          || this._isCursorOverOtherPage(target, event.clientX, event.clientY))
         ? this._tryReparent(target, event.clientX, event.clientY, targetState)
         : null;
 
@@ -938,6 +1000,8 @@ export class LayoutEditController {
     }
 
     manager._endLayoutDrag();
+    // 모든 드롭 처리(reparent 판정 포함) 이후에 히트 테스트 제외를 원복한다.
+    this._restoreDragHitTesting();
   }
 
   /**
@@ -1003,6 +1067,7 @@ export class LayoutEditController {
 
     manager._endLayoutDrag();
     this._activeDragFrame = null;
+    this._restoreDragHitTesting();
   }
 
   // ─── Resize ───────────────────────────────────────────────────
@@ -2369,6 +2434,34 @@ export class LayoutEditController {
   }
 
   /**
+   * 커서 지점이 frame이 속한 페이지 외의 **다른 페이지** 위인지 확인한다.
+   *
+   * 일반 move 모드에서 커서가 다른 페이지로 넘어간 순간 reparent 드래그
+   * 시각화(부모 밖 자유 이동 + 대상 하이라이트)로 전환하고, 드롭 시
+   * `_tryReparent`로 그 페이지(또는 그 페이지의 컨테이너)로 이동하기
+   * 위한 판정이다. 같은 페이지 위이거나 문서 배경(페이지 없음)이면 false.
+   *
+   * @param frame - 드래그 중인 frame
+   * @param clientX - 커서 화면 X 좌표 (px)
+   * @param clientY - 커서 화면 Y 좌표 (px)
+   * @returns 커서가 frame 소속 페이지가 아닌 다른 페이지 위면 true
+   *
+   * @example
+   * ```ts
+   * // move 드래그 중 — 커서가 타 페이지 위면 드롭 시 그 페이지로 이동
+   * if (this._isCursorOverOtherPage(frame, event.clientX, event.clientY)) {
+   *   this._tryReparent(frame, event.clientX, event.clientY, state);
+   * }
+   * ```
+   */
+  private _isCursorOverOtherPage(frame: LayoutFrameElement, clientX: number, clientY: number): boolean {
+    const framePage = frame.closest('x-layout-page');
+    if (!framePage) return false;
+    const cursorPage = this._manager.resolvePageAtPoint(clientX, clientY);
+    return cursorPage !== null && cursorPage !== framePage;
+  }
+
+  /**
    * 커서 위치에서 reparent 대상 컨테이너를 찾는다.
    *
    * `_tryReparent`와 `_updateReparentHighlight`에서 공유하는 컨테이너 탐지 로직.
@@ -2416,7 +2509,11 @@ export class LayoutEditController {
     // 드래그 중인 frame의 rect를 완전히 포함하는 가장 안쪽 프레임를 찾는다.
     if (!newContainer || newContainer === frame.parentElement) {
       const frameRect = frame.getBoundingClientRect();
-      const pageEl = frame.closest('x-layout-page') as LayoutPageElement | null;
+      // 기하학적 보충은 커서 지점(드롭 페이지)의 페이지를 기준으로 탐색한다 —
+      // 페이지 간 reparent에서 드롭 페이지의 컨테이너가 보충 후보가 된다.
+      // 커서가 페이지 밖(문서 배경)이면 프레임 소속 페이지로 폴백한다.
+      const pageEl: LayoutPageElement | null = manager.resolvePageAtPoint(clientX, clientY)
+        ?? (frame.closest('x-layout-page') as LayoutPageElement | null);
       if (pageEl) {
         const allTds = pageEl.querySelectorAll<LayoutTableCellElement>('x-layout-td');
         let bestTd: LayoutTableCellElement | null = null;
@@ -2486,7 +2583,11 @@ export class LayoutEditController {
         if (rootFrame) {
           newContainer = rootFrame;
         } else {
-          newContainer = frame.closest('x-layout-page') as LayoutPageElement | null;
+          // 커서 지점의 편집 페이지(드래그 frame 가림·빈 히트 스택도 rect 폴백으로
+          // 해석)가 소속 페이지와 다르면 그 페이지로 reparent한다. 같은 페이지면
+          // 소속 페이지(= 현재 부모)를 반환해 부모 변경 없음 → 일반 move로 귀결.
+          const cursorPage = manager.resolvePageAtPoint(clientX, clientY);
+          newContainer = cursorPage ?? (frame.closest('x-layout-page') as LayoutPageElement | null);
         }
       }
     }
@@ -2582,6 +2683,7 @@ export class LayoutEditController {
         if (frame.top !== clamped.top) frame.top = clamped.top;
       }
       state.reparentOutside = null;
+      this._unsuppressFrameHitTesting(frame);
     } else {
       // 부모 밖: frame.left/top을 클램핑 위치로 고정, transform으로 초과분 이동
       if (!state.reparentOutside) {
@@ -2591,6 +2693,9 @@ export class LayoutEditController {
           left: clamped.left,
           top: clamped.top,
         };
+        // 부모 밖으로 나온 frame은 커서를 가린다 — 히트 테스트에서 제외해
+        // 드롭 지점 아래의 컨테이너(elementsFromPoint 스택)이 드러나게 한다.
+        this._suppressFrameHitTesting(frame);
         if (clamped.converted) {
           this._applyPositionConversion(frame, clamped.converted.position, clamped.converted.left, clamped.converted.top, clamped.converted.width, clamped.converted.height);
         } else {
@@ -2605,6 +2710,48 @@ export class LayoutEditController {
       const outsideDy = (state.lastClientY - state.reparentOutside.mouseStartY) / manager.scale;
       applyHostTransform(frame, { translateX: outsideDx, translateY: outsideDy });
     }
+  }
+
+  /**
+   * frame을 히트 테스트에서 제외한다 (부모 밖 진입 시 호출).
+   *
+   * 원래 pointer-events 값을 기록해 두었다가 `_unsuppressFrameHitTesting`/
+   * `_restoreDragHitTesting`으로 원복한다. reparent 판정(`_tryReparent`의
+   * `elementsFromPoint`)이 드롭 지점 아래의 컨테이너를 볼 수 있게 한다.
+   *
+   * @param frame - 제외할 frame
+   */
+  private _suppressFrameHitTesting(frame: LayoutFrameElement): void {
+    if (this._dragHitTestSuppressed.some(([el]) => el === frame)) return;
+    this._dragHitTestSuppressed.push([frame, frame.style.pointerEvents]);
+    frame.style.pointerEvents = 'none';
+  }
+
+  /**
+   * frame의 히트 테스트 제외를 해제한다 (부모 안 복귀 시 호출).
+   *
+   * @param frame - 해제할 frame
+   */
+  private _unsuppressFrameHitTesting(frame: LayoutFrameElement): void {
+    const idx = this._dragHitTestSuppressed.findIndex(([el]) => el === frame);
+    if (idx >= 0) {
+      const entry = this._dragHitTestSuppressed[idx]!;
+      frame.style.pointerEvents = entry[1];
+      this._dragHitTestSuppressed.splice(idx, 1);
+    }
+  }
+
+  /**
+   * 히트 테스트 제외을 전부 원복한다. 드래그 종료(mouseup/ESC/detach) 시 호출한다.
+   *
+   * reparent 확정(`_tryReparent`)보다 **먼저** 원복하면 드래그 frame이 드롭
+   * 지점을 다시 가려 판정이 실패하므로, 반드시 모든 드롭 처리 이후에 호출한다.
+   */
+  private _restoreDragHitTesting(): void {
+    for (const [el, prev] of this._dragHitTestSuppressed) {
+      el.style.pointerEvents = prev;
+    }
+    this._dragHitTestSuppressed = [];
   }
 
   private _getOrCreateDragState(frame: LayoutFrameElement): FrameDragState {
@@ -2705,6 +2852,7 @@ export class LayoutEditController {
       }
       this._activeDragFrame = null;
     }
+    this._restoreDragHitTesting();
     if (this._activeResizeFrame) {
       const state = this._resizeStates.get(this._activeResizeFrame);
       if (state) {

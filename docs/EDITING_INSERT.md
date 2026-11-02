@@ -396,7 +396,9 @@ export interface InsertEventDetail {
 
 ### 5.4 폴백: `_getRootContainer()`
 
-드래그 사각형을 완전히 포함하는 컨테이너가 하나도 없으면, `EditManager.editableRootId`로 지정된 루트 frame를 반환한다. `editableRootId`가 없으면 문서 루트(`<x-layout-page>`)를 반환한다.
+드래그 사각형을 완전히 포함하는 컨테이너가 하나도 없으면, `EditManager.editableRootId`로 지정된 루트 frame를 반환한다. `editableRootId`가 없으면 **편집 페이지**를 반환한다.
+
+**편집 페이지 (다중 페이지 문서)**: `InsertController.startDrag`는 mousedown(press) 지점에서 `EditManager.resolvePageAtPoint()`로 편집 페이지를 해석해 드래그 생애 동안 `_dragPage`로 보관한다. **마우스가 처음 눌린 페이지가 그 드래그의 삽입 스코프가 된다** — 후보 frame/TD 탐색(`querySelectorAll`)도 이 페이지로 한정되고, 어떤 컨테이너도 드래그 영역을 완전히 포함하지 않으면 이 페이지가 삽입 컨테이너가 된다(드래그가 타 페이지로 넘쳐도 `_finishInsert`의 컨테이너 rect 클램핑이 편집 페이지 안에 한정한다). 독립 페이지 호스트(레거시 단일 페이지 구성)에서는 `_dragPage`가 호스트 자신이라 기존 동작과 동일하다. 문서 배경(페이지 없음)에서의 press는 드래그를 시작하지 않는다.
 
 ### 5.5 `editableRootId` 제한 — root frame 밖으로 삽입 금지
 
