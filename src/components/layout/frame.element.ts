@@ -87,6 +87,9 @@ export class LayoutFrameElement extends HTMLElement {
   /** 선택된 프레임의 좌측상단에 표시되는 타입/role 라벨 요소. */
   private _labelEl: HTMLDivElement | null = null;
 
+  /** 비어 있는 프레임에 표시되는 안내선 X 표시 요소. */
+  private _emptyGuideEl: HTMLDivElement | null = null;
+
   /** `data` 세터에서 자식을 재구축할 때 observer 중복 트리거를 방지하는 플래그. */
   private _rebuildingChildren = false;
 
@@ -472,6 +475,10 @@ export class LayoutFrameElement extends HTMLElement {
       styleEl.sheet.insertRule('@media screen { :host([text-focused]) .type-label { display: none; } }', 27);
       styleEl.sheet.insertRule('@media screen { .type-label .parent-btn { pointer-events: auto; cursor: pointer; padding: 1px 8px 3px 0px; user-select: none; opacity: 0.85; } }', 26);
       styleEl.sheet.insertRule('@media screen { .type-label .parent-btn:hover { opacity: 1; } }', 27);
+      // 완전히 비어 있는 프레임(자식 없음)의 안내선 X — 두 대각선을 회색으로 그려
+      // "내용이 비어 있음"을 표시한다. pointer-events는 none이라 편집 이벤트를 가로채지 않는다.
+      styleEl.sheet.insertRule('@media screen { .empty-guide { position: absolute; inset: 0; pointer-events: none; display: none; background-image: linear-gradient(to top right, transparent calc(50% - 0.5px), #aaaaaa calc(50% - 0.5px), #aaaaaa calc(50% + 0.5px), transparent calc(50% + 0.5px)), linear-gradient(to bottom right, transparent calc(50% - 0.5px), #aaaaaa calc(50% - 0.5px), #aaaaaa calc(50% + 0.5px), transparent calc(50% + 0.5px)); } }', 28);
+      styleEl.sheet.insertRule('@media screen { :host([show-placeholder-borders][empty]) .empty-guide { display: block; } }', 29);
 
       if (!this._shadowRoot.querySelector('slot')) {
         this._shadowRoot.appendChild(document.createElement('slot'));
@@ -493,6 +500,12 @@ export class LayoutFrameElement extends HTMLElement {
           e.stopPropagation();
           this._selectParent();
         });
+      }
+
+      if (!this._emptyGuideEl) {
+        this._emptyGuideEl = document.createElement('div');
+        this._emptyGuideEl.classList.add('empty-guide');
+        this._shadowRoot.appendChild(this._emptyGuideEl);
       }
     }
 
@@ -715,6 +728,7 @@ export class LayoutFrameElement extends HTMLElement {
     this._renderBorder();
     this._propagateInheritStyle();
     this._updateLabelText();
+    this._updateEmptyAttr();
 
     for (const child of this.children) {
       if (child instanceof LayoutTableElement) child.layout();
@@ -1499,6 +1513,21 @@ export class LayoutFrameElement extends HTMLElement {
       this.setAttribute('content-type-null', '');
     } else {
       this.removeAttribute('content-type-null');
+    }
+  }
+
+  /**
+   * 완전히 비어 있는지(자식이 전혀 없는지)를 `[empty]` 속성으로 반영한다.
+   *
+   * `content-type-null`과 달리, 중첩된 자식 frame이 하나라도 있으면 비어 있는
+   * 것으로 간주하지 않는다 — X 안내선은 텍스트/이미지/표/중첩 frame 중
+   * **어떤 것도 없는** 프레임에만 표시되어야 한다.
+   */
+  private _updateEmptyAttr(): void {
+    if (this.items.length === 0) {
+      this.setAttribute('empty', '');
+    } else {
+      this.removeAttribute('empty');
     }
   }
 
