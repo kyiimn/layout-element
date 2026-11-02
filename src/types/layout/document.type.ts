@@ -106,8 +106,8 @@ export type DocumentData = {
   pageStart?: 'left' | 'right';
 
   /**
-   * 펼친면 구성 페이지 수 (기본값 2 — 양면 펼침).
-   * 상속값이 아니라 문서 기준값이다.
+   * 펼친면 구성 페이지 수 (기본값 1 — 단면, 한쪽씩 표시).
+   * 2 이상이면 좌우로 펼친 면을 함께 표시한다. 상속값이 아니라 문서 기준값이다.
    */
   spreadPages?: number;
 
@@ -126,7 +126,12 @@ export type DocumentData = {
  * 단일 소스 규칙: DOM `data` setter와 `DocumentEngine` 양쪽이 이 함수를 공유한다.
  * - `pages`가 있으면 그대로 반환 (신형).
  * - `pages`가 없고 `children`(레거시 PageData 배열)이 있으면 1원소 pages로 래핑.
- *   레거시 루트의 `stories`·전역 스타일은 문서 속성으로 승격되어 그대로 유지된다.
+ *   레거시 루트의 `stories`·전역 스타일은 문서 속성으로 승격되어 그대로 유지되며,
+ *   **geometry 전체(width/height/columns/gap/padding 4면)가 pages[0]에 복사된다**
+ *   (레거시 루트의 padding은 면(페이지) 속성이다 — 누락되면 페이지 그리드가
+ *   좌측 0부터 시작해 컬럼 폭 합계보다 남은 폭이 전부 우측 여백으로 보이는
+ *   좌표 붕괴가 발생한다. 인쇄(pdf-gen)도 같은 정규화를 거치므로 인쇄
+ *   패리티까지 무너뜨린다).
  * - 양쪽 모두 없으면 `pages: []`.
  *
  * 원본 객체는 변경하지 않는다 (순수 함수).
@@ -136,10 +141,11 @@ export type DocumentData = {
  *
  * @example
  * ```ts
- * // 레거시 입력 — children이 pages로 래핑된다
+ * // 레거시 입력 — children이 padding·geometry와 함께 pages로 래핑된다
  * normalizeDocumentData({ width: 257, height: 370, columns: 6, gap: 3,
- *   paragraphStyle: {}, textStyle: {}, children: [frame] });
- * // → { pages: [{ width: 257, ..., children: [frame] }] }
+ *   paddingLeft: 10, paddingRight: 10, paragraphStyle: {}, textStyle: {},
+ *   children: [frame] });
+ * // → { pages: [{ width: 257, paddingLeft: 10, ..., children: [frame] }] }
  *
  * // 신형 입력 — 무변경 반환
  * normalizeDocumentData({ pages: [{ width: 257, ... }] });
@@ -148,7 +154,7 @@ export type DocumentData = {
  */
 export function normalizeDocumentData(raw: DocumentData): Required<Pick<DocumentData, "pages">> & DocumentData {
   if (raw.pages !== undefined) {
-    return { ...raw, pages: raw.pages, pageStart: raw.pageStart ?? 'right', spreadPages: raw.spreadPages ?? 2 };
+    return { ...raw, pages: raw.pages, pageStart: raw.pageStart ?? 'right', spreadPages: raw.spreadPages ?? 1 };
   }
   const legacyChildren = raw.children ?? [];
   const legacy = raw as DocumentData & {
@@ -158,10 +164,14 @@ export function normalizeDocumentData(raw: DocumentData): Required<Pick<Document
   return {
     ...raw,
     pageStart: raw.pageStart ?? 'right',
-    spreadPages: raw.spreadPages ?? 2,
+    spreadPages: raw.spreadPages ?? 1,
     pages: [{
       width: legacy.width ?? 0,
       height: legacy.height ?? 0,
+      paddingTop: raw.paddingTop,
+      paddingRight: raw.paddingRight,
+      paddingBottom: raw.paddingBottom,
+      paddingLeft: raw.paddingLeft,
       columns: legacy.columns ?? 1,
       gap: legacy.gap ?? 0,
       paragraphStyle: raw.paragraphStyle ?? {},

@@ -408,7 +408,7 @@ export const createDocumentSkeleton = (structData: PageStructData): DocumentSkel
     ...(structData.paragraphStyle && { paragraphStyle: structData.paragraphStyle }),
     ...(structData.textStyle && { textStyle: structData.textStyle }),
     pageStart: "right",
-    spreadPages: 2,
+    spreadPages: 1,
     pages: [page],
   };
 };

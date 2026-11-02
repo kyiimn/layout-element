@@ -73,7 +73,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   private _paddingBottom: number = 0;
   private _paddingLeft: number = 0;
   private _pageStart: 'left' | 'right' = 'right';
-  private _spreadPages: number = 2;
+  private _spreadPages: number = 1;
 
   private _paragraphStyle: ParagraphStyle = {};
   private _textStyle: TextStyle = {};
@@ -573,7 +573,10 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     let lastRow = -1;
     for (const row of [...rows.keys()].sort((a, b) => a - b)) {
       const info = rows.get(row)!;
-      const skipped = row - (lastRow + 1);
+      // 선행 빈 행은 소비하지 않는다 — 첫 행은 문서 상단(0)에 붙인다.
+      // 단일 지면 문서의 pageNumber가 면 번호(예: 3면 → slot 3)이므로
+      // 선행 갭을 소비하면 지면이 면번호만큼 아래로 밀려 렌더가 깨진다.
+      const skipped = lastRow === -1 ? 0 : row - (lastRow + 1);
       if (skipped > 0) cursorTop += skipped * (docHeight > 0 ? docHeight : info.height);
       info.top = cursorTop;
       cursorTop += info.height;
