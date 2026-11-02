@@ -17,7 +17,7 @@
  * @file src/engine/layout-document.ts
  */
 
-import type { FrameData, FrameRole, PageData, ParagraphStyle, TextStyle } from "@/types";
+import type { DocumentData, FrameData, FrameRole, PageData, ParagraphStyle, TextStyle } from "@/types";
 
 /**
  * 광고 프레임 생성에 필요한 지면 구조 치수.
@@ -364,4 +364,91 @@ export const setChildren = (doc: PageSkeleton, children: FrameData[]): PageSkele
  */
 export const appendFrames = (doc: PageSkeleton, frames: FrameData[]): PageSkeleton => {
   return setChildren(doc, [...(doc.children ?? []), ...frames]);
+};
+
+/**
+ * 문서 스켈레톤.
+ *
+ * `DocumentData`와 동일하되 `paragraphStyle`/`textStyle`을 선택 필드로 둔다.
+ * 지면 구조(PageStructInfo.data)에 스타일이 없으면 생략되어야 하므로,
+ * 스켈레톤 생성 시점에는 스타일이 없을 수 있다.
+ */
+export type DocumentSkeleton = Omit<DocumentData, "paragraphStyle" | "textStyle" | "pages"> & {
+  paragraphStyle?: ParagraphStyle;
+  textStyle?: TextStyle;
+  pages?: PageSkeleton[];
+};
+
+/**
+ * PageStructInfo.data로 지면 문서 스켈레톤을 구성한다.
+ *
+ * 단일 페이지(`pages[0]`)를 포함하는 `DocumentData` 형태를 생성한다.
+ * 페이지는 `createPageSkeleton`으로 구성되고, 문서 레벨 geometry/스타일은
+ * 동일한 `structData`로부터 주입된다. 다중 페이지가 필요해지면
+ * `pages`에 페이지를 추가하는 것만으로 확장된다.
+ *
+ * @param structData - 지면 구조 데이터
+ * @returns 단일 페이지 문서 스켈레톤 DocumentSkeleton
+ *
+ * @example
+ * const skeleton = createDocumentSkeleton({ width: 350, height: 540, columns: [70, 70, 70, 70, 70], gap: 3 });
+ * // → { width: 350, ..., pages: [{ width: 350, ..., children: [] }] }
+ */
+export const createDocumentSkeleton = (structData: PageStructData): DocumentSkeleton => {
+  const page = createPageSkeleton(structData);
+  return {
+    width: structData.width,
+    height: structData.height,
+    columns: structData.columns,
+    gap: structData.gap,
+    ...(structData.paddingTop !== undefined && { paddingTop: structData.paddingTop }),
+    ...(structData.paddingBottom !== undefined && { paddingBottom: structData.paddingBottom }),
+    ...(structData.paddingLeft !== undefined && { paddingLeft: structData.paddingLeft }),
+    ...(structData.paddingRight !== undefined && { paddingRight: structData.paddingRight }),
+    ...(structData.paragraphStyle && { paragraphStyle: structData.paragraphStyle }),
+    ...(structData.textStyle && { textStyle: structData.textStyle }),
+    pageStart: "right",
+    spreadPages: 2,
+    pages: [page],
+  };
+};
+
+/**
+ * 문서의 단일 페이지(`pages[0]`) children을 교체한 새 문서를 반환한다.
+ * 원본 문서는 변경하지 않는다.
+ *
+ * @param doc - 대상 문서 (단일 페이지 가정)
+ * @param children - 새 children 배열
+ * @returns children이 교체된 새 문서
+ * @throws TypeError if pages가 비어 있는 경우
+ *
+ * @example
+ * const doc = setDocumentChildren(skeleton, headerFrames);
+ */
+export const setDocumentChildren = (doc: DocumentSkeleton, children: FrameData[]): DocumentSkeleton => {
+  const page = doc.pages?.[0];
+  if (!page) {
+    throw new TypeError("DocumentSkeleton은 최소 한 개의 페이지를 포함해야 합니다.");
+  }
+  return { ...doc, pages: [setChildren(page, children)] };
+};
+
+/**
+ * 문서의 단일 페이지(`pages[0]`) children 끝에 프레임들을 추가한 새 문서를 반환한다.
+ * 원본 문서는 변경하지 않는다.
+ *
+ * @param doc - 대상 문서 (단일 페이지 가정)
+ * @param frames - 추가할 프레임 배열
+ * @returns frames가 추가된 새 문서
+ * @throws TypeError if pages가 비어 있는 경우
+ *
+ * @example
+ * const doc = appendDocumentFrames(page, [adFrame]);
+ */
+export const appendDocumentFrames = (doc: DocumentSkeleton, frames: FrameData[]): DocumentSkeleton => {
+  const page = doc.pages?.[0];
+  if (!page) {
+    throw new TypeError("DocumentSkeleton은 최소 한 개의 페이지를 포함해야 합니다.");
+  }
+  return { ...doc, pages: [appendFrames(page, frames)] };
 };

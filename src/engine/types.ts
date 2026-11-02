@@ -34,6 +34,7 @@ import type { AbsTransform } from "./affine-transform";
 
 // 로컬에서 사용하지 않고 재내보내기만 하는 타입 (noUnusedLocals 회피)
 export type {
+  DocumentData,
   FrameData,
   PageData,
   ImageData,
@@ -44,6 +45,10 @@ export type {
   FramePosition,
   FrameBorderStyle,
 } from "@/types";
+
+// 문서 정규화는 DOM-free 순수 함수이므로 Node 소비처(api/pdf-gen)가
+// 엔진 서브패스에서 직접 사용할 수 있도록 값으로 재수출한다.
+export { normalizeDocumentData, isLegacyDocumentData } from "@/types";
 
 export type {
   TextInlineStyle,
