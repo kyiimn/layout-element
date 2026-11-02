@@ -7,6 +7,8 @@
  * 3. 회전 AABB 클램프 — 회전 프레임 드래그가 스켈레톤보다 넓은 AABB 범위 내 이동
  * 4. 가드 — 리사이즈 핸들 비활성(rotated 속성), insert/placegun/reparent 거부
  * 5. 회전 해제 — rotation 0 → style.transform 원복, 비회전 경로 수렴
+ * 6. 단순 클릭(재선택) 후 회전 유지 — mouseup 정리 reset의 rotationDeg 생략은
+ *    현재 회전을 유지한다 (§5 reset 계약 — 임시 병진 해제 시 회전 소거 결함 회귀)
  *
  * 입력 수단: CDP 신뢰 이벤트(page.mouse.*) — 합성 dispatchEvent는 계약 밖.
  *
@@ -65,7 +67,9 @@ const pageErrors = [];
 page.on('pageerror', err => { pageErrors.push(err.message); console.error('[pageerror]', err.message); });
 
 const failures = [];
+let totalChecks = 0;
 const check = (name, ok, detail = '') => {
+  totalChecks += 1;
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
   if (!ok) failures.push(name);
 };
@@ -297,9 +301,56 @@ console.log('\n[6] 회전 재설정 복원');
   await page.evaluate(() => { document.getElementById('rotframe').rotation = 0; });
 }
 
+// ═══ 7. 단순 클릭(재선택) 후 회전 유지 — §5 reset 계약 회귀 ═══
+// 재현 결함: 프레임 클릭 재선택의 mouseup 정리(applyHostTransform(frame, {}))가
+// 생략된 rotationDeg를 0으로 취급해 회전 transform을 소거 — 각도 프로퍼티는
+// 남아 "입력엔 각도, 화면엔 비회전" 상태가 된다 (2026-11 수정).
+console.log('\n[7] 단순 클릭 재선택 후 회전 유지 (reset 계약)');
+{
+  await page.evaluate(() => {
+    const manager = document.getElementById('page').editManager;
+    manager.layoutEditMode = true;
+    manager.clearLayoutSelection(false);
+    document.getElementById('rotframe').rotation = 30;
+  });
+  await page.waitForTimeout(120);
+  const before = await page.evaluate(() => document.getElementById('rotframe').style.transform);
+  check('7a. 클릭 전 rotate(30deg) 적용', before === 'rotate(30deg)', `got "${before}"`);
+
+  // CDP 신뢰 클릭: mousedown _startDrag(재선택) → mouseup 단순 클릭 분기 reset.
+  // 회전 AABB 중심 === 프레임 자기 중심(transform-origin center).
+  const pt = await page.evaluate(() => {
+    const rect = document.getElementById('rotframe').getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  });
+  await page.mouse.click(pt.x, pt.y);
+  await page.waitForTimeout(150);
+  const after = await page.evaluate(() => {
+    const doc = document.getElementById('page');
+    const frame = document.getElementById('rotframe');
+    return {
+      transform: frame.style.transform,
+      domRot: frame.rotation,
+      selected: doc.editManager.selectedLayouts.includes(frame),
+    };
+  });
+  check('7b. 클릭 재선택 후 style.transform 유지 (병진 해제·회전 유지)',
+    after.transform === 'rotate(30deg)', `got "${after.transform}"`);
+  check('7c. 클릭 경로 실증 — 재선택 + rotation 프로퍼티 무결',
+    after.selected === true && after.domRot === 30,
+    `selected=${after.selected} domRot=${after.domRot}`);
+
+  await page.evaluate(() => {
+    const manager = document.getElementById('page').editManager;
+    manager.clearLayoutSelection(false);
+    manager.layoutEditMode = false;
+    document.getElementById('rotframe').rotation = 0;
+  });
+}
+
 check('6z. 페이지 에러 없음', pageErrors.length === 0, pageErrors.join('; ').slice(0, 200));
 
-console.log(`\n=== Results: ${12 + 4 + 2 + 2 + 4 + 3} checks ===`);
+console.log(`\n=== Results: ${totalChecks} checks ===`);
 if (failures.length > 0) {
   console.error('FAILED items:');
   for (const f of failures) console.error(`  - ${f}`);

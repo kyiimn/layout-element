@@ -14,8 +14,12 @@ import type { AbsTransform } from "@/engine/affine-transform";
  * - 회전 0 + 병진 ≠ 0 → `translate(Xpx, Ypx)` (기존 표현 그대로)
  * - 회전 ≠ 0 → `translate(Xpx, Ypx) rotate(Rdeg)` — CSS 규약과 동일 표현식
  *
+ * `rotationDeg`를 생략하면 요소의 현재 `rotation` 속성에서 회전을 유지한다 —
+ * "병진 해제, 회전 유지" reset 계약 (docs/FRAME_ROTATION.md §5). 명시적 `0`은
+ * 회전 해제로 간주한다 (`??`는 0을 생략과 구분한다).
+ *
  * @param el - 변환을 적용할 host 요소 (보통 `x-layout-frame`)
- * @param options - 병진(px)과 회전(도). 생략 필드는 0 취급
+ * @param options - 병진(px)과 회전(도). translate 생략은 0, rotationDeg 생략은 현재 회전 유지
  * @returns 없음. `el.style.transform`을 갱신한다
  *
  * @example
@@ -34,7 +38,8 @@ export function applyHostTransform(
 ): void {
   const tx = options.translateX ?? 0;
   const ty = options.translateY ?? 0;
-  const rot = options.rotationDeg ?? 0;
+  // duck-typing: LayoutFrameElement 직접 import 시 frame.element → @/utils 순환 발생.
+  const rot = options.rotationDeg ?? (el as { rotation?: number | undefined }).rotation ?? 0;
   const hasTranslate = tx !== 0 || ty !== 0;
   const hasRotation = rot !== 0;
 
