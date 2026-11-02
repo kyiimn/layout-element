@@ -9,6 +9,7 @@
  */
 
 export * from "./types";
+export * from "./layout-document";
 export * from "./affine-transform";
 export * from "./line-height";
 export * from "./table-grid-resolver";
