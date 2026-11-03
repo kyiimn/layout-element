@@ -92,6 +92,7 @@ static create(
 | `removeChildFrameEngine(frame)` | `(frame: FrameEngine): void` | 프레임 엔진을 자식에서 제거. `_dirty = true` |
 | `reparentFrameEngine(frame, newParent)` | `(frame: FrameEngine, newParent: FrameEngineParent): void` | 프레임 엔진을 다른 부모로 이동. 양쪽 부모 모두 `_dirty = true` |
 | `findFrameEnginesByRole(role)` | `(role: FrameRole): FrameEngine[]` | 역할(`role`)으로 트리 전체에서 프레임 엔진 검색. 다수 반환 |
+| `releaseImagePixels()` | `(): void` | **소비 파이프라인 전용** — 문서 전체의 최종 배치 확정(스레드 분배·커밋 포함) 뒤에만 호출. 전 트리(중첩 프레임·테이블 셀 포함)의 이미지 픽셀(rgbaData)을 해제해 대량 면 문서의 메모리 피크를 끊는다. 기하 정보(displayRect·오버랩 결과·printPostData)는 유지 |
 
 #### 내부 메커니즘
 
@@ -333,6 +334,13 @@ Promise)만 지우고, `rgbaData = null`은 **실제 URL 변경 시에만** 허�
 (`data`/`url` setter의 urlChanged 분기). 인쇄/내보내기는 엔진 픽셀로 그려지므로 DOM 로드
 실패와 무관하게 이미지가 출력되며, 화면 오버랩 회피도 엔진 판정과 일치를 유지한다. 실패
 렌더는 오버랩 단락을 재갱신(`_notifyTextWrapTextFrames()`)하여 화면·엔진 불일치를 해소한다.
+
+**공식 예외 — `releasePixelData()` (소비 파이프라인 전용)**: Node 소비자(pdf-gen)가 문서
+전체의 최종 배치가 확정된 뒤 — 이후 어떤 `layout()`/`layoutText()`도 실행되지 않음이 보장된
+뒤 — 이미지 픽셀의 메모리 피크를 끊는 경로다. `PageEngine.releaseImagePixels()`가 전 트리
+이미지(중첩 프레임·테이블 셀 포함)에 대해 호출한다. 잘못된 시점(배치 잔존 중) 호출 시
+contour 회피가 frame 근사로 떨어지므로 **DOM 편집 경로에서는 사용 금지**다. 해제 후에도
+`displayRect`·오버랩 결과·`extractData`·`printPostData`는 유지된다.
 
 #### Node.js 자동 rgbaData 주입
 

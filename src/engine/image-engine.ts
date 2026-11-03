@@ -137,6 +137,32 @@ export class ImageEngine {
     return this._opaqueRowBitmap;
   }
 
+  /**
+   * 배치 입력용 픽셀 데이터(`rgbaData`)와 파생 bitmap을 해제한다.
+   *
+   * **계약 (소비 파이프라인 전용)**: 이 엔진이 속한 문서의 **최종 배치가 모두
+   * 확정된 뒤** — 이후 어떤 `layout()`/`layoutText()`도 실행되지 않음이 보장된
+   * 뒤 — 에만 호출한다. contour 오버랩 회피는 재배치 시 실제 픽셀을 다시
+   * 읽으므로, 배치가 남아 있는 상태에서 해제하면 회피가 frame 근사로 떨어진다.
+   * DOM 편집 경로(재배치 가능성 상존)에서는 사용 금지.
+   * `displayRect`·오버랩 결과·`extractData`·`printPostData` 등 기하 정보는
+   * 유지되므로, 확정 후 추출·인쇄에는 영향이 없다.
+   *
+   * "rgbaData는 URL 변경 시에만 폐기" 원칙의 공식 예외 경로로, 소비자
+   * (pdf-gen)가 문서 전체 배치 확정 후 대량 면의 픽셀 피크를 끊는 용도다.
+   *
+   * @returns 없음
+   *
+   * @example
+   * ```ts
+   * // Node 소비 파이프라인 — DocumentEngine.layout() + ensureCommitted() 이후
+   * pageEngine.releaseImagePixels(); // 전 트리 이미지 픽셀 해제
+   * ```
+   */
+  releasePixelData(): void {
+    this.rgbaData = null;
+  }
+
   get textWrapMode(): TextWrapMode {
     return this.effectiveTextWrapMode;
   }

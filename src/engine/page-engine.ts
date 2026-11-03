@@ -909,6 +909,62 @@ export class PageEngine {
     }
   }
 
+  /**
+   * 이 면 엔진 트리의 모든 이미지 픽셀(rgbaData)을 해제한다.
+   *
+   * **계약 (소비 파이프라인 전용)**: 문서 전체의 **최종 배치가 확정된 뒤** —
+   * 문서 레벨 스레드 분배(`DocumentEngine.layout()`)와 커밋
+   * (`ensureCommitted()`)까지 끝난 뒤 — 에만 호출한다. 그 전에 해제하면
+   * 스레드 재배치 중 contour 오버랩 회피가 픽셀을 다시 읽지 못해 회피
+   * 정확도가 무너진다. 중첩 프레임·테이블 셀 내부 이미지까지 재귀 해제하며,
+   * 기하 정보(displayRect·오버랩 결과·extractData·printPostData)는 유지된다.
+   *
+   * @returns 없음
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * docEngine.layout();
+   * docEngine.ensureCommitted();
+   * // 이후 어떤 배치도 없다 — 전 면의 픽셀 피크를 끊는다
+   * for (const pageEngine of docEngine.pageEngines) {
+   *   pageEngine.releaseImagePixels();
+   * }
+   * ```
+   */
+  releaseImagePixels(): void {
+    this._releaseFrameImagePixels(this._childFrameEngines);
+  }
+
+  /**
+   * 프레임 엔진 배열을 재귀 순회하며 이미지 픽셀을 해제한다.
+   * 순회 형태는 `_ensureSubtreeCommitted`와 동일하다 (프레임 재귀·이미지 직접
+   * 해제·테이블 셀 프레임 하강).
+   *
+   * @param frameEngines - 순회할 프레임 엔진 배열
+   * @returns 없음
+   */
+  private _releaseFrameImagePixels(frameEngines: FrameEngine[]): void {
+    for (const be of frameEngines) {
+      for (const ce of be.childEngines) {
+        if (ce instanceof FrameEngine) {
+          this._releaseFrameImagePixels([ce]);
+        } else if (ce instanceof ImageEngine) {
+          ce.releasePixelData();
+        } else if (ce instanceof TableEngine) {
+          for (const rowEngine of ce.rowEngines) {
+            for (const cellEngine of rowEngine.cellEngines) {
+              const cellFrame = cellEngine.frameEngine;
+              if (cellFrame) {
+                this._releaseFrameImagePixels([cellFrame]);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   /** layout() 호출 시 새 엔진이 생성/추가되었는지 여부 (외부에서 _syncEngineIdsToDom 스킵 판단용). */
   get newEnginesCreated(): boolean {
     return this._newEnginesCreated;
