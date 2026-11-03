@@ -2788,7 +2788,21 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           }
 
           if (!hasLine) {
-            if (isColumnOverflow && curColumn < this._columnWidths.length - 1) break;
+            if (isColumnOverflow && curColumn < this._columnWidths.length - 1) {
+              // 컬럼 전환 phantom 제거 — mid-block 경로(2952/2990/3035/3053의
+              // _removeTrailingEmptyLine)와 대칭. 블록 경계가 컬럼 마지막 라인과
+              // 일치해 다음 블록 첫 라인 생성이 overflow로 break하면, 방금 push된
+              // 빈 라인(cover·non-cover 모두)은 다음 컬럼에서 재배치되는 콘텐츠의
+              // placeholder다. cover+overflow(2768) 경로도 동일 — 다음 컬럼이 같은
+              // 위치의 라인을 재생성한다. 남겨두면 _cursorLineWalk가 이를 첫
+              // overflow 라인으로 판정해 overflowBoundary가 블록 마지막 \n 위치에
+              // 걸리고(maxVisibleCursorOffset), ArrowRight 클램프가 다음 컬럼
+              // 진입을 차단·개행 위치로 역행시킨다 (verify-overflow-cursor-clamp
+              // §11). 마지막 컬럼은 여기에 들어오지 않는다(2791 조건) — 그곳의
+              // overflow 라인은 genuine 숨김 콘텐츠이므로 유지된다(§8 계약).
+              columnContent = this._removeTrailingEmptyLine(columnContent);
+              break;
+            }
           }
 
           // 스레딩 overset cut (P2): 라인 생성 루프가 마지막 컬럼에서 overflow
@@ -4593,17 +4607,17 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       }
     }
 
-    // 3b. 파트 밖 — 타깃 라인의 첫 파트 시작점/마지막 파트 끝점 기준 경계 클램프.
-    // 파트가 전부 빈 라인이면 라인 시작 offset (DOM 빈 라인 규칙).
-    let lineStartOffset = 0;
-    for (let ci = 0; ci < this._columnContents.length; ci++) {
-      const col = this._columnContents[ci];
-      for (let li = 0; li < col.length; li++) {
-        if (ci === columnIdx && li === lineIdx) continue;
-        for (const part of col[li].parts) lineStartOffset += part.content.length;
-      }
-    }
-    let firstPartLeft = Infinity;
+    // ── 3b. 파트 밖 — 라인 경계 walk 단일 소스 기반 경계 클램프 ──
+    // 라인 시작 offset은 _cursorLineWalk의 startOffset(plain, 선행 공백
+    // 포함)이 단일 소스다. 파트 합계를 손으로 재유도하면 대상 라인 이후까지
+    // 더해지는(빈 라인 클릭 = cc 전체 content 수 → 텍스트 끝 매핑) 결함과,
+    // cc 공간이 빈 라인 위치를 표현하지 못하는(0글자) 제약이 매번 분기로
+    // 쌓인다. walk 기반 산식은 두 결함을 동시에 제거한다.
+    // 파트가 전부 빈 라인(엔터만 있는 라인)은 lastPartRight가 -Infinity라
+    // relLineX >= lastPartRight가 항상 참 — 일반 경로가 그대로 처리한다.
+    const targetRange = this.cursorLineRanges[columnIdx]?.[lineIdx];
+    if (!targetRange) return null;
+    const lineStartOffset = targetRange.startOffset;
     let lastPartRight = -Infinity;
     let lastPartStartOffset = 0;
     let lastPartStripEnd = 0;
@@ -4612,25 +4626,21 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       const part = line.parts[p];
       if (part.content.length === 0) continue;
       const { stripEnd } = this._computeStripRange(part, line, p);
-      firstPartLeft = Math.min(firstPartLeft, part.left);
       lastPartRight = Math.max(lastPartRight, part.left + part.width);
       lastPartStartOffset = accumulated;
       lastPartStripEnd = stripEnd;
       accumulated += part.content.length;
     }
-    if (firstPartLeft === Infinity) {
-      return { textOffset: this._ccOffsetToPlain(lineStartOffset) };
-    }
     if (relLineX >= lastPartRight) {
       // 파트 우측 빈공간 — 엔터 라인(\n 실재)이면 라인 끝 주차 offset
-      // (plain 직접 반환), 그 외는 cc 변환.
+      // (plain 직접 반환), 그 외는 라인 시작 + 라인 내 파트 오프셋.
       if (line.endOfBlock) {
         const lineEnd = this._lineEndPlainOffset(columnIdx, lineIdx);
         if (lineEnd !== null) return { textOffset: lineEnd };
       }
-      return { textOffset: this._ccOffsetToPlain(lineStartOffset + lastPartStartOffset + lastPartStripEnd) };
+      return { textOffset: lineStartOffset + lastPartStartOffset + lastPartStripEnd };
     }
-    return { textOffset: this._ccOffsetToPlain(lineStartOffset) };
+    return { textOffset: lineStartOffset };
   }
 
   /**
@@ -5575,14 +5585,21 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    *
    * `columnContents`를 `visibleChars`와 동일한 라인 높이 기준
    * (`effectiveColumnHeight = parentHeight + (lineHeight - fontSize)`)으로 순회하여
-   * 첫 overflow 라인 직전까지의 plain 공간 오프셋을 누적한다. 누적 규칙은
-   * `TextEditCoordinateMapper._rebuildMappings`의 source offset walk와 동일하다
-   * (파트 content 길이 = 선행 공백 + 가시 문자 + 후행 공백, endOfBlock 라인 뒤 `\n` 소비).
+   * **마지막 컬럼의** 첫 overflow 라인 직전까지의 plain 공간 오프셋을 누적한다.
+   * 누적 규칙은 `TextEditCoordinateMapper._rebuildMappings`의 source offset
+   * walk와 동일하다 (파트 content 길이 = 선행 공백 + 가시 문자 + 후행 공백,
+   * endOfBlock 라인 뒤 `\n` 소비).
    *
-   * 경계 값: 첫 overflow 라인 시작 오프셋의 바로 앞 문자가 `\n`이면 그 `\n` 위치
-   * (endOfBlock phantom placement 존재), 아니면 직전 라인 후행 공백을 건너뛴
-   * 첫 공백/마지막 가시 문자 다음 오프셋(trailing space atEndOfChar placement 또는
-   * 라인 끝 phantom end placement 존재). 두 경우 모두
+   * 경계 채택이 마지막 컬럼 한정인 이유: 비-마지막 컬럼의 overflow 라인은 콘텐츠가
+   * 다음 컬럼에서 보이는 컬럼 전환 phantom이지 숨김 콘텐츠가 아니다. 블록 경계가
+   * 컬럼 마지막 라인과 일치할 때 남던 빈 placeholder가 첫 overflow 라인으로
+   * 오판되면 경계가 블록 마지막 `\n`에 걸려 ArrowRight 클램프가 다음 컬럼
+   * 진입을 차단·개행 위치로 역행시켰다 (verify-overflow-cursor-clamp §11).
+   *
+   * 경계 값: 마지막 컬럼의 첫 overflow 라인 시작 오프셋의 바로 앞 문자가 `\n`이면
+   * 그 `\n` 위치 (endOfBlock phantom placement 존재), 아니면 직전 라인 후행 공백을
+   * 건너뛴 첫 공백/마지막 가시 문자 다음 오프셋(trailing space atEndOfChar placement
+   * 또는 라인 끝 phantom end placement 존재). 두 경우 모두
    * `getCursorPlacement(offset, preferLineEnd=true)`가 유효한 배치를 반환하므로
    * 이 오프셋의 커서는 항상 마지막 visible 라인에 그려진다.
    *
@@ -5590,8 +5607,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * 이 값을 소비하지 않는다. 게터는 프레임 로컬 오프셋을 반환한다 — 비-스레드 문단은
    * contentFrom이 0이므로 story 절대 오프셋과 동일하다.
    *
-   * @returns 최대 커서 오프셋. 오버플로 라인이 없으면(전체 visible, 배치 전,
-   *   부모 높이 미설정) `-1`.
+   * @returns 최대 커서 오프셋. 마지막 컬럼에 오버플로 라인이 없으면(전체 visible,
+   *   배치 전, 부모 높이 미설정) `-1`.
    * @throws 없음
    * @example
    * const model = TextFrameEngine.create({ content: "AAAA\nBBBB", ... });
@@ -5683,6 +5700,12 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     let lastVisibleLineData: TextLineData | undefined = undefined;
     let overflowBoundary: number | null = null;
     let offset = 0;
+    // 경계 채택 가능 컬럼 — 마지막 컬럼만. 비-마지막 컬럼의 overflow 라인은
+    // 콘텐츠가 다음 컬럼에서 보이는 컬럼 전환 phantom(블록 경계 placeholder,
+    // cover 라인)이지 숨김 콘텐츠가 아니다. 배치(_layoutColumnsPass)는 비-마지막
+    // 컬럼에 채워진 overflow 라인을 남기지 않으므로(전환 시 제거), 마지막 컬럼의
+    // overflow만이 genuine 숨김 콘텐츠의 시작이다.
+    const lastWalkColumnIndex = this._columnContents.length - 1;
 
     for (let c = 0; c < this._columnContents.length; c++) {
       const lines = this._columnContents[c] ?? [];
@@ -5698,9 +5721,9 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           || (effectiveColumnHeight !== Infinity
             && accumulatedHeightMm + lineHeightMm > effectiveColumnHeight + 1e-6);
         hasOverflowed = hasOverflowed || isOverflow;
-        if (isOverflow && overflowBoundary === null) {
-          // 경계는 오버플로 라인의 시작 offset 기준 — 첫 overflow 라인 시작의
-          // 바로 앞 문자가 \n이면 그 \n 위치(endOfBlock phantom placement 존재),
+        if (isOverflow && overflowBoundary === null && c === lastWalkColumnIndex) {
+          // 경계는 오버플로 라인의 시작 offset 기준 — 마지막 컬럼의 첫 overflow
+          // 라인 시작의 바로 앞 문자가 \n이면 그 \n 위치(endOfBlock phantom placement 존재),
           // 아니면 후행 공백을 건너뛴 첫 공백/마지막 가시 문자 다음 offset
           // (trailing space atEndOfChar 또는 라인 끝 phantom end placement 존재).
           // walk 오프셋은 프레임 로컬(0 = contentFrom 글자)이고 plain은 story

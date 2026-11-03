@@ -1376,12 +1376,14 @@ pending 스타일은 인라인 런으로 삽입되므로 `TextInlineStyle`의 14
 
 #### 오버플로 라인 커서 클램프
 
-textFrame가 오버플로된 경우(마지막 컬럼에 배치되지 못한 라인이 `display: none`으로 렌더 — `docs/TEXT_ENGINE.md` §오버플로 라인 DOM 노드 생략), 화살표 키·End 이동의 착지 offset이 **첫 오버플로 라인 직전 경계**(`TextFrameEngine.maxVisibleCursorOffset`)를 넘지 않도록 클램프한다.
+textFrame가 오버플로된 경우(마지막 컬럼에 배치되지 못한 라인이 `display: none`으로 렌더 — `docs/TEXT_ENGINE.md` §오버플로 라인 DOM 노드 생략), 화살표 키·End 이동의 착지 offset이 **마지막 컬럼의 첫 오버플로 라인 직전 경계**(`TextFrameEngine.maxVisibleCursorOffset`)를 넘지 않도록 클램프한다.
 
-**경계 값 (`maxVisibleCursorOffset`)**: `columnContents`를 `visibleChars`와 동일한 라인 높이 기준(`effectiveColumnHeight = parentHeight + (lineHeight - fontSize)`)으로 순회해, 첫 overflow 라인 직전까지의 plain 공간 오프셋을 누적한다. 누적 규칙은 mapper의 source offset walk와 동일하다(파트 content 길이 = 선행 공백 + 가시 문자 + 후행 공백, endOfBlock 라인 뒤 `\n` 소비). 경계는 다음 중 하나다:
+**경계 값 (`maxVisibleCursorOffset`)**: `columnContents`를 `visibleChars`와 동일한 라인 높이 기준(`effectiveColumnHeight = parentHeight + (lineHeight - fontSize)`)으로 순회해, **마지막 컬럼의** 첫 overflow 라인 직전까지의 plain 공간 오프셋을 누적한다. 누적 규칙은 mapper의 source offset walk와 동일하다(파트 content 길이 = 선행 공백 + 가시 문자 + 후행 공백, endOfBlock 라인 뒤 `\n` 소비). 경계는 다음 중 하나다:
 
-- 첫 overflow 라인 시작의 바로 앞 문자가 `\n`이면 그 `\n` 위치 — endOfBlock phantom placement가 존재해 커서가 마지막 visible 라인 끝에 그려진다.
+- 마지막 컬럼의 첫 overflow 라인 시작의 바로 앞 문자가 `\n`이면 그 `\n` 위치 — endOfBlock phantom placement가 존재해 커서가 마지막 visible 라인 끝에 그려진다.
 - 그 외에는 직전 라인의 후행 공백을 건너뛴 첫 공백/마지막 가시 문자 다음 offset — trailing space `atEndOfChar` placement 또는 라인 끝 phantom end placement가 존재해 커서가 마지막 visible 문자 오른쪽에 그려진다.
+
+**경계 채택이 마지막 컬럼 한정인 이유**: 비-마지막 컬럼의 overflow 라인은 콘텐츠가 다음 컬럼에서 보이는 **컬럼 전환 phantom**이지 숨김 콘텐츠가 아니다. 블록 경계(`\n`)가 컬럼 마지막 라인과 일치할 때 배치가 남기던 빈 placeholder 라인이 첫 overflow 라인으로 오판되면 경계가 블록 마지막 `\n`에 걸리고, ArrowRight 클램프가 (1) 다음 컬럼 첫 줄 진입을 차단하고 (2) 개행 이후 어느 위치에서든 커서를 그 `\n`으로 역행시켰다(사용자 보고 결함 — 배치는 전환 시 placeholder를 제거하고, walk는 마지막 컬럼의 overflow만 경계로 채택한다).
 
 오버플로 없음·배치 전·부모 높이 미설정이면 `-1`을 반환하고 클램프는 비활성된다.
 
@@ -1396,7 +1398,7 @@ textFrame가 오버플로된 경우(마지막 컬럼에 배치되지 못한 라�
 
 **스레드 프레임 무영향**: `_cursorMaxOffset()`는 `model.isThreadtextFrame`에서 `null`을 반환해 클램프를 스킵한다. 스레드 프레임의 커서 이동은 프레임 경계 이관(`_transferCursorAcrossThreadBoundary` → `EditManager.transferCursorToOwningThreadtextFrame`)이 소유하며, 기존 이관 흐름은 전혀 건드리지 않는다(§14 제약 사항 "스레드 프레임 경계 이동" 참조). 경계 getter도 프레임 로컬 오프셋을 반환하되, 클램프 소비처는 비-스레드 문단(contentFrom = 0, story 절대 오프셋과 동일)뿐이다.
 
-검증: `npx tsx scripts/verify-overflow-cursor-clamp.mjs` (24항목 — 엔진 경계/placement 보장/ArrowRight 반복·수렴/Shift·Ctrl 변형/ArrowDown·Up/오버플로 해제 비활성/\n 경계/Ctrl+End/End·Shift+End).
+검증: `npx tsx scripts/verify-overflow-cursor-clamp.mjs` (30항목 — 엔진 경계/placement 보장/ArrowRight 반복·수렴/Shift·Ctrl 변형/ArrowDown·Up/오버플로 해제 비활성/\n 경계/Ctrl+End/End·Shift+End/멀티컬럼 블록 경계 클램프 비활성 — 컬럼0 phantom 없음·다음 컬럼 진입·개행 역행 금지·phantom placement).
 
 #### `Backspace` / `Delete`
 

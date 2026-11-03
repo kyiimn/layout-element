@@ -90,7 +90,9 @@ await page.goto(`${BASE}/examples/bench.html`, { waitUntil: 'networkidle' });
 await page.waitForFunction(() => document.title === 'BENCH_READY', { timeout: 30_000 });
 
 const failures = [];
+let checkCount = 0;
 const check = (name, ok, detail = '') => {
+  checkCount++;
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
   if (!ok) failures.push(name);
 };
@@ -578,11 +580,122 @@ const r = await page.evaluate(async () => {
     await raf2();
   }
 
+  // ── 23. 빈 라인(엔터만 있는 라인) 클릭 — 라인 시작 주차 매핑 + 렌더 ──
+  // 결함: nearest 3b가 라인 시작 오프셋을 파트 합계로 손유도하면서 대상
+  // 라인 이후까지 합산(skip-and-continue)해 빈 라인 클릭이 cc 전체 content
+  // 수 = 텍스트 끝으로 매핑됐다 (사용자 보고: 엔터만 있는 라인 클릭 시 커서가
+  // 텍스트의 가장 마지막으로 이동). 근본 수식: 라인 시작은 _cursorLineWalk의
+  // startOffset(plain)이 단일 소스고, 파트가 전부 빈 라인은 lastPartRight가
+  // -Infinity라 일반 경로(relLineX >= lastPartRight → endOfBlock 라인 끝 =
+  // 자기 \n)가 그대로 처리한다.
+  {
+    const savedContent = p.data.content;
+    const model = p.model;
+    model.textContent = 'ABCDEFG\n\nXYZ';
+    p.flushRender();
+    await raf2();
+    await raf2();
+    const c = em.focusedController;
+    const mapper = c._mapper;
+    const engine = p.engine;
+    const ppm = window.bench.getPage?.()?.ppm ?? 3.78;
+    const parentAbs = engine.data.parentAbsRect;
+    // 빈 라인(line1)의 시각 밴드 중심 클릭 — 빈 라인은 span이 없어 라인 div
+    // 높이가 0이므로 line1 rect 자체가 아니라 line1~line2 경계 중간을 클릭한다
+    const line1TopPx = mapper.getLineRect(0, 1)?.top ?? 0;
+    const line2TopPx = mapper.getLineRect(0, 2)?.top ?? line1TopPx;
+    const line1RectX = mapper.getLineRect(0, 1);
+    const xMm = ((line1RectX?.left ?? 0) + (line1RectX?.width ?? 0) / 2) / ppm + parentAbs.absLeft;
+    const yMm = ((line1TopPx + line2TopPx) / 2) / ppm + parentAbs.absTop;
+    const mapped = engine.getOffsetFromPoint(xMm, yMm);
+    // 커서 렌더: 매핑 offset(8) = 빈 라인의 유일한 주차 위치(자기 \n) →
+    // 빈 라인(line1)에 그려진다
+    c._cursorModel.offset = mapped ? mapped.textOffset : -1;
+    c._cursorModel.selection = null;
+    c._cursorModel.bias = 'start';
+    c._textarea.setSelectionRange(c._cursorModel.offset, c._cursorModel.offset);
+    c._updateCursorPosition();
+    c._textarea.focus();
+    await raf2();
+    const line1Top = mapper.getLineRect(0, 1)?.top;
+    push('23. 빈 라인 클릭 — 매핑 = 빈 라인의 자기 \\n 위치 (라인 시작)',
+      mapped?.textOffset === 8, `mapped=${mapped?.textOffset}, expected=8`);
+    push('23b. 빈 라인 클릭 커서 렌더 — 빈 라인(line1)에 배치',
+      c._cursorEl.visible && Math.abs(c._cursorEl.top - line1Top) < 2,
+      `top=${c._cursorEl.top}, line1Top=${line1Top}, visible=${c._cursorEl.visible}`);
+    model.textContent = savedContent;
+    p.flushRender();
+    await raf2();
+    await raf2();
+  }
+
   if (em.focusedController) em.focusedController.blur();
   return out;
 });
 
 for (const chk of r.checks) {
+  check(chk.name, chk.ok, chk.detail ?? '');
+}
+
+// ── 24. 빈 라인 실제 마우스 클릭 — 인터랙션 레이어→컨트롤러→엔진 전체 경로 ──
+// [23]은 엔진 좌표(mm)를 직접 호출한다. 실사용 경로(마우스 클릭 → 히트
+// 레이어 mousedown → _getSourceOffsetFromEvent → mapper viewport→mm 변환 →
+// 엔진)를 CDP 실제 마우스로 종단 검증한다 — 매핑뿐 아니라 좌표 변환·
+// 포커스 진입 세계도 함께 실증한다 (사용자 보고 재현 경로).
+const clickTarget = await page.evaluate(async () => {
+  const em = window.bench.getEditManager();
+  const paraFrame = window.bench.getParaFrame();
+  const p = paraFrame.querySelector('x-layout-text-frame');
+  const raf2 = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const savedContent = p.data.content;
+  const model = p.model;
+  model.textContent = 'ABCDEFG\n\nXYZ';
+  p.flushRender();
+  await raf2();
+  await raf2();
+  const mapper = p._editController?._mapper ?? em.focusedController?._mapper;
+  const paraRect = p.getBoundingClientRect();
+  const scale = em.scale || 1;
+  const line1Rect = mapper.getLineRect(0, 1);
+  const line1Top = line1Rect?.top ?? 0;
+  const line2Top = mapper.getLineRect(0, 2)?.top ?? line1Top;
+  // 빈 라인 시각 밴드 중심(빈 라인 div는 높이 0)의 viewport 좌표 —
+  // 엔진 local px는 scale 불변이므로 viewport = paraRect + local × scale
+  const localX = (line1Rect?.left ?? 0) + (line1Rect?.width ?? 0) / 2;
+  const localY = (line1Top + line2Top) / 2;
+  return {
+    x: paraRect.left + localX * scale,
+    y: paraRect.top + localY * scale,
+    savedContent,
+  };
+});
+await page.mouse.click(clickTarget.x, clickTarget.y);
+const r24 = await page.evaluate(async (savedContent) => {
+  const em = window.bench.getEditManager();
+  const paraFrame = window.bench.getParaFrame();
+  const p = paraFrame.querySelector('x-layout-text-frame');
+  const raf2 = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  await raf2();
+  const c = em.focusedController;
+  const mapper = c?._mapper;
+  const out = { checks: [] };
+  const push = (name, ok, detail = '') => out.checks.push({ name, ok, detail });
+  const line1Top = mapper?.getLineRect(0, 1)?.top;
+  push('24. 빈 라인 실제 마우스 클릭 — 포커스 진입 + 매핑 = 빈 라인 자기 \\n (8)',
+    !!c && c._cursorModel.offset === 8,
+    `focused=${!!c}, offset=${c?._cursorModel.offset}, expected=8`);
+  push('24b. 빈 라인 실제 마우스 클릭 — 커서가 빈 라인(line1)에 렌더',
+    !!c && c._cursorEl.visible && Math.abs(c._cursorEl.top - (line1Top ?? -1)) < 2,
+    `top=${c?._cursorEl.top}, line1Top=${line1Top}, visible=${c?._cursorEl.visible}`);
+  if (c) c.blur();
+  const model = p.model;
+  model.textContent = savedContent;
+  p.flushRender();
+  await raf2();
+  await raf2();
+  return out;
+}, clickTarget.savedContent);
+for (const chk of r24.checks) {
   check(chk.name, chk.ok, chk.detail ?? '');
 }
 
@@ -689,4 +802,4 @@ for (const scale of [0.5, 1.5]) {
 
 await browser.close();
 if (server) server.kill();
-console.log(failures.length === 0 ? `\nALL PASS (${r.checks.length} checks)` : `\n${failures.length} FAILURES`);
+console.log(failures.length === 0 ? `\nALL PASS (${checkCount} checks)` : `\n${failures.length} FAILURES`);

@@ -19,6 +19,10 @@
  * 9. Ctrl+End — 문서 끝 이동도 경계로 클램프 (단일 블록 텍스트)
  * 10. End/Shift+End — 커서가 경계 위에 있으면 논리 라인이 오버플로 라인이라
  *     그 끝(숨김 영역)에 착지하는 케이스를 경계로 클램프
+ * 11. 멀티컬럼 블록 경계 — 컬럼0 마지막 라인이 \n으로 끝나면(블록 경계 ==
+ *     컬럼 경계) 오버플로가 아니므로 경계 -1(클램프 비활성). 컬럼0에 phantom
+ *     라인 잔류 없음 + ArrowRight 다음 컬럼 진입 + 개행 이후 역행 금지 +
+ *     다음 컬럼 첫 위치 phantom placement 존재.
  *
  * 스레드 프레임 무영향: 클램프 헬퍼는 isThreadtextFrame에서 null을 반환해
  * 프레임 경계 이관 경로를 건드리지 않는다 — 회귀 방어는
@@ -261,6 +265,64 @@ const r = await page.evaluate(async () => {
   const sel10 = c._cursorModel.selection;
   const sel10Max = sel10 ? Math.max(sel10.anchor.textOffset, sel10.focus.textOffset) : -1;
   push('10c. Shift+End — selection ≤ 경계', sel10 !== null && sel10Max <= max9, `focus=${sel10Max}, max=${max9}`);
+
+  // ── 11. 멀티컬럼 블록 경계: 컬럼0 마지막 라인이 \n으로 끝나면 클램프 비활성 ──
+  // 재현(사용자 보고): 컬럼 마지막 줄이 개행으로 끝나면 ArrowRight가 다음 컬럼
+  // 첫 줄로 넘어가지 않고, 개행 이후 어느 위치에서든 경계가 그 \n 위치로 역행했다.
+  // 원인: 블록 경계가 컬럼 마지막 라인과 일치하면 배치가 빈 overflow placeholder
+  // 라인을 컬럼0 끝에 남기고(블록 경로 break — mid-block 경로의
+  // _removeTrailingEmptyLine 미경유), _cursorLineWalk가 이를 첫 overflow 라인으로
+  // 판정해 overflowBoundary = 블록 마지막 \n 위치가 된다. ArrowRight 클램프
+  // (cursorMaxOffset)가 이후 전진을 전부 그 \n으로 되돌린다.
+  // 수정: (배치) 블록 경로 break 전 placeholder 제거 — mid-block 경로와 대칭,
+  // (walk) boundary 채택을 마지막 컬럼의 overflow로 한정 — 비-마지막 컬럼의
+  // overflow 라인은 콘텐츠가 다음 컬럼에서 보이는 phantom이지 숨김이 아니다.
+  // 픽스처: 2컬럼 × 높이 28mm(컬럼당 6라인) + 10블록(3자+\n) — 컬럼0에 블록
+  // 1~6(6라인), 컬럼1에 블록 7~10(4라인). 총 10라인 < 용량 12라인 → genuine
+  // 오버플로 없음. 바바바 뒤 \n이 offset 23 = 컬럼0 마지막 라인 끝.
+  const d11 = p.data;
+  d11.content = '가가가\n나나나\n다다다\n라라라\n마마마\n바바바\n사사사\n아아아\n자자자\n차차차';
+  p.data = d11;
+  p.column = 2;
+  paraFrame.height = 28;
+  p.flushRender();
+  await raf2();
+  const model11 = p.model;
+  const plain11 = model11.plainText;
+  const max11 = model11.maxVisibleCursorOffset;
+  const diag11 = `lines=${JSON.stringify(model11.columnContents.map(cc => cc.length))}`
+    + `, max=${max11}, vis=${model11.visibleChars}, ovf=${model11.overflow}, len=${plain11.length}`;
+  push('11. 멀티컬럼 블록 경계 — genuine 오버플로 없음 (hasOverflow false)', model11.hasOverflow === false, diag11);
+  push('11. 멀티컬럼 블록 경계 — maxVisibleCursorOffset === -1 (클램프 비활성)', max11 === -1, diag11);
+  push('11. 컬럼0 phantom 없음 (6라인) + 컬럼1 4라인',
+    model11.columnContents.length === 2
+      && model11.columnContents[0].length === 6
+      && model11.columnContents[1].length === 4, diag11);
+
+  // 11b. 개행 경계 통과: 컬럼0 마지막 블록(바바바, \n=23) 끝에서 ArrowRight가
+  //      다음 컬럼 첫 줄(사사사, offset 24~)로 진입해야 한다. 수정 전엔
+  //      {23,'end'} 주차에서 클램프가 전환·전진을 전부 차단했다.
+  em.focusTextFrame(p, { cursorOffset: 22 });
+  c = em.focusedController;
+  c._cursorModel.selection = null;
+  for (let i = 0; i < 4; i++) await press(c, 'ArrowRight');
+  push('11b. 컬럼0 마지막 블록 끝 ArrowRight ×4 — 다음 컬럼 진입 (offset > 23)',
+    c._cursorModel.offset > 23, `offset=${c._cursorModel.offset}, max=${max11}`);
+
+  // 11c. 개행 이후 역행 금지: 다음 컬럼 내부(아아아, offset 30)에서 ArrowRight는
+  //      전진(31)해야 한다 — 수정 전엔 경계(\n=23)로 역행했다.
+  em.focusTextFrame(p, { cursorOffset: 30 });
+  c = em.focusedController;
+  c._cursorModel.selection = null;
+  await press(c, 'ArrowRight');
+  push('11c. 개행 이후 위치 Right — 역행 없이 전진 (offset 31)',
+    c._cursorModel.offset === 31, `offset=${c._cursorModel.offset}, max=${max11}`);
+
+  // 11d. 다음 컬럼 첫 위치의 phantom placement — 수정 전엔 placeholder range가
+  //      offset 24를 선점해 getCursorPlacement(24, true)가 null을 반환했다
+  //      (lastVisible null → phantom 조회 폴백 강등).
+  push('11d. 다음 컬럼 첫 위치 phantom placement 존재 (getCursorPlacement(24, true))',
+    c._mapper.getCursorPlacement(24, true) !== null);
 
   if (em.focusedController) em.focusedController.blur();
   return out;
