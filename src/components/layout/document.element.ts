@@ -1,4 +1,4 @@
-import { PARKED_PAGE_ATTR } from "@/constants";
+import { PARKED_PAGE_ATTR, SPREAD_BACKDROP_ATTR, SPREAD_BACKDROP_BOX_SHADOW, SPREAD_ROW_GAP_MM } from "@/constants";
 import { DocumentData, PageData, ParagraphStyle, TextStyle, StoryData } from "@/types";
 import { normalizeDocumentData } from "@/types";
 import { LayoutPageElement, FontLoaderSingletonAdapter, ColorRegistrySingletonAdapter } from "./page.element";
@@ -496,6 +496,10 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    * 번호 구간이 행 전체를 건너뛰면 빈 행 개수만큼 문서 기준 높이의 실제
    * 공간을 소비한다 (행 사이만 — 선행 빈 행은 소비하지 않는다).
    *
+   * 스프레드 행 사이에는 `SPREAD_ROW_GAP_MM`의 세로 간격을 두고, 행별로
+   * shadow root의 backdrop div에 스프레드 단위 종이 그림자를 깐다
+   * (`_syncSpreadBackdrops`) — 간격·그림자 모두 문서 뷰 전용 값이다.
+   *
    * 문서 너비가 미정(`_width === 0`)이면 그리드 계산이 불가능하므로 배치를
    * 건너뛴다 — 마크업에 페이지를 직접 주입하는 레거시 사용은 기존 정적
    * 흐름을 유지한다. DOM 기록은 좌표가 실제로 달라질 때만 일어난다.
@@ -582,6 +586,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       // 선행 갭을 소비하면 지면이 면번호만큼 아래로 밀려 렌더가 깨진다.
       const skipped = lastRow === -1 ? 0 : row - (lastRow + 1);
       if (skipped > 0) cursorTop += skipped * (docHeight > 0 ? docHeight : info.height);
+      if (lastRow !== -1) cursorTop += SPREAD_ROW_GAP_MM;
       info.top = cursorTop;
       cursorTop += info.height;
       lastRow = row;
@@ -589,6 +594,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
 
     interface Placed extends Entry { left: number; top: number; }
     const placed: Placed[] = [];
+    const rowBackdrops = new Map<number, { top: number; height: number; width: number }>();
     let totalW = 0;
     for (const row of rows.keys()) {
       const rowSlots = slots.filter(s => rowOfSlot(s.slot) === row);
@@ -603,6 +609,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         acc += over;
       }
       totalW = Math.max(totalW, acc);
+      rowBackdrops.set(row, { top: rows.get(row)!.top, height: rows.get(row)!.height, width: acc });
       for (const s of rowSlots) {
         placed.push({ ...s.en, left: colStarts[gridColOf(s)]!, top: rows.get(row)!.top });
       }
@@ -627,7 +634,48 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       hostStyle.height = `${totalH}mm`;
       dirty = true;
     }
+    this._syncSpreadBackdrops(rowBackdrops);
     if (dirty) this._applyStyle();
+  }
+
+  /**
+   * 스프레드(행)별 backdrop div를 shadow root에 맞춘다 — 행 전체를 덮는
+   * 투명 사각형에 box-shadow를 주어 스프레드 단위 종이 그림자를 만든다.
+   *
+   * backdrop 컨테이너는 `<slot>` 앞(트리 순서)에 두어 슬롯에 투영된 불투명
+   * 페이지들보다 아래에 페인트된다 — 그림자는 행 내부 페이지 경계에 번지지
+   * 않고 스프레드 외곽에만 나타난다. `pointer-events: none`이므로 히트테스트
+   * 경로에도 관여하지 않는다. shadow root 소속이라 light DOM childNodes
+   * 수집(`items`·`_collectPagesData`)·엔진·printPostData 모두 영향 없다.
+   *
+   * @param bounds - 행 인덱스별 backdrop 경계 (문서 좌표 mm)
+   */
+  private _syncSpreadBackdrops(bounds: ReadonlyMap<number, { top: number; height: number; width: number }>): void {
+    if (!this.isConnected) return;
+    const root = this._shadowRoot;
+    let container = root.querySelector<HTMLDivElement>(`div[${SPREAD_BACKDROP_ATTR}]`);
+    if (!container) {
+      container = document.createElement('div');
+      container.setAttribute(SPREAD_BACKDROP_ATTR, '');
+      root.insertBefore(container, root.querySelector('slot'));
+    }
+    const keys = [...bounds.keys()].sort((a, b) => a - b);
+    while (container.children.length > keys.length) container.lastChild?.remove();
+    keys.forEach((key, i) => {
+      let el = container.children[i] as HTMLDivElement | undefined;
+      if (!el) {
+        el = document.createElement('div');
+        el.style.position = 'absolute';
+        el.style.pointerEvents = 'none';
+        el.style.boxShadow = SPREAD_BACKDROP_BOX_SHADOW;
+        container.appendChild(el);
+      }
+      const b = bounds.get(key)!;
+      el.style.left = '0mm';
+      el.style.top = `${b.top}mm`;
+      el.style.width = `${b.width}mm`;
+      el.style.height = `${b.height}mm`;
+    });
   }
 
   /**

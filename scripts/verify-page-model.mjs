@@ -17,6 +17,7 @@ import { chromium } from '@playwright/test';
 import { spawn } from 'node:child_process';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SPREAD_ROW_GAP_MM } from '../src/constants/defaults.ts';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(__dirname, '..');
@@ -76,7 +77,7 @@ try {
   await page.goto(`${baseUrl}/examples/bench.html?_=${Date.now()}`, { waitUntil: 'networkidle' });
   await page.waitForFunction(() => document.title === 'BENCH_READY', { timeout: 30_000 });
 
-  const r = await page.evaluate(async () => {
+  const r = await page.evaluate(async (gapMm) => {
     const out = {};
     const sleep = (ms) => new Promise(res => setTimeout(res, ms));
     const plainOf = (c) => typeof c === 'string' ? c : (c ?? []).map(r => typeof r === 'string' ? r : r.content).join('');
@@ -219,11 +220,11 @@ try {
       ],
     };
     await sleep(300);
-    // 펼침면 오프셋 배치 (spread=2, pageStart 'right' → lead 1):
-    // 행 0=[o2 단독, 앵커=right → left 190], 행 1=[o3 → left 0, top 100],
-    // 행 2=[o1(번호 5, linear 5 → pos 1) → left 190, top 200]. 번호 3·4는
-    // 행 1·2의 빈 슬롯으로 흡수된다. 배치는 항상 왼쪽→오른쪽이며 pageStart는
-    // 페이지 흐름의 시작 쪽(lead)을 결정한다.
+    // 펼침면 오프셋 배치 (spread=2, pageStart 'right' → lead 1). 행 사이
+    // 간격(gapMm)만큼 top이 누적 이동한다:
+    // 행 0=[o2 단독, 앵커=right → left 190, top 0], 행 1=[o3 → left 0,
+    // top 100+gap], 행 2=[o1(번호 5, linear 5 → pos 1) → left 190,
+    // top 200+2gap]. 번호 3·4는 행 1·2의 빈 슬롯으로 흡수된다.
     const pos = (id) => {
       const el = [...docEl.querySelectorAll('x-layout-page')].find(p => p.id === id);
       return el ? `${el.style.left}/${el.style.top}` : '(missing)';
@@ -233,15 +234,15 @@ try {
       docW: docEl.style.width, docH: docEl.style.height,
     };
     out.orderOk = out.grid.o2 === '190mm/0mm'
-      && out.grid.o3 === '0mm/100mm'
-      && out.grid.o1 === '190mm/200mm';
-    out.gapOk = parseFloat(out.grid.docH) === 300;
+      && out.grid.o3 === `0mm/${100 + gapMm}mm`
+      && out.grid.o1 === `190mm/${200 + gapMm * 2}mm`;
+    out.gapOk = parseFloat(out.grid.docH) === 300 + gapMm * 2;
     out.gapDetail = `o2=${out.grid.o2} o3=${out.grid.o3} o1=${out.grid.o1} doc=${out.grid.docW}x${out.grid.docH}`;
     out.extractOrderOk = (docEl.data.pages ?? []).map(p => p.id).join(',') === 'o2,o3,o1';
 
     // (i-2) verso 시작 배치 (spread=2, pageStart 'left' → lead 0):
     // 1페이지가 첫 슬롯을 채우고 행이 가득 차게 이어진다 —
-    // 행 0=[v1 left 0, v2 left 190], 행 1=[v3 left 0 top 100, v4 left 190 top 100].
+    // 행 0=[v1 left 0, v2 left 190, top 0], 행 1=[v3, v4 top 100+gap].
     docEl.data = {
       width: 190, height: 100, columns: 1, gap: 0,
       paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
@@ -257,11 +258,11 @@ try {
     out.gridLeft = { v1: pos('v1'), v2: pos('v2'), v3: pos('v3'), v4: pos('v4') };
     out.leftOrderOk = out.gridLeft.v1 === '0mm/0mm'
       && out.gridLeft.v2 === '190mm/0mm'
-      && out.gridLeft.v3 === '0mm/100mm'
-      && out.gridLeft.v4 === '190mm/100mm';
+      && out.gridLeft.v3 === `0mm/${100 + gapMm}mm`
+      && out.gridLeft.v4 === `190mm/${100 + gapMm}mm`;
     out.leftOrderDetail = `v1=${out.gridLeft.v1} v2=${out.gridLeft.v2} v3=${out.gridLeft.v3} v4=${out.gridLeft.v4}`;
     return out;
-  });
+  }, SPREAD_ROW_GAP_MM);
 
   check('A. 문서에 2페이지 마운트', r.pageCount === 2, `pages=${r.pageCount}`);
   check('A. stories가 문서 레벨에 존재', r.threadsAtDoc === 1, `stories=${r.threadsAtDoc}`);
@@ -281,7 +282,7 @@ try {
   check('G. 호스트 지정 번호 보존 (99)', r.hostNumberKept === true);
   check('I. pageNumber 슬롯 그리드 배치 (spread 2, pageStart right)', r.orderOk === true, r.gapDetail);
   check('I. verso 시작 배치 (spread 2, pageStart left)', r.leftOrderOk === true, r.leftOrderDetail);
-  check('I. 건너뜀 행 공간 확보 (docH 300 = 3행)', r.gapOk === true, r.gapDetail);
+  check(`I. 건너뜀 행 공간 확보 (docH ${300 + SPREAD_ROW_GAP_MM * 2} = 3행+간격)`, r.gapOk === true, r.gapDetail);
   check('I. extractData 순서 추종', r.extractOrderOk === true);
   check('H. 읽기 방향·펼침면 지정값 왕복 (left/4)', r.spreadKept === true);
   check('H. 생략 시 기본값 (right/1)', r.spreadDefaults === true);

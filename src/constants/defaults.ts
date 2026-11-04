@@ -217,4 +217,24 @@ export const TEXT_INLINE_STYLE_FIELDS = [
  */
 export const PARKED_PAGE_ATTR = 'data-parked-page';
 
+/**
+ * 스프레드(펼침면) 행 사이 세로 간격 (mm).
+ *
+ * 문서 뷰 전용 렌더 값이다 — `_layoutPageOrder`가 행 사이에 삽입하며
+ * 인쇄(printPostData)·페이지 콘텐츠 데이터에는 관여하지 않는다.
+ */
+export const SPREAD_ROW_GAP_MM = 30;
+
+/**
+ * 스프레드별 종이 그림자 box-shadow — 화면 렌더 전용.
+ *
+ * 문서 요소가 스프레드(행) 단위로 shadow root에 깔아주는 backdrop div의
+ * 그림자다. 페이지들이 불투명 배경을 가지므로 행 내부 페이지 경계에는
+ * 그림자가 번지지 않고 스프레드 외곽에만 나타난다.
+ */
+export const SPREAD_BACKDROP_BOX_SHADOW = '0 0 1px #000000, 4px 4px 24px #00000040';
+
+/** 스프레드 backdrop 컨테이너 식별 속성 (문서 요소 shadow root 전용). */
+export const SPREAD_BACKDROP_ATTR = 'data-spread-backdrops';
+
 
