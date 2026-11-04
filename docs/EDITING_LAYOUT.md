@@ -1438,7 +1438,13 @@ frame.convertPosition('static');    // absolute → static
 
 reparent 모드에서는 frame를 드래그하여 다른 컨테이너로 옮기거나 부모 밖으로 빼낼 수 있다. 일반 `move` 모드와 달리 부모 경계를 벗어날 수 있으며, mouseup 시점의 커서 위치로 새 부모를 결정한다.
 
-**페이지 간 이동 (다중 페이지 문서)**: reparent 모드는 **페이지를 가로질러** 동작한다 — 커서 아래 컨테이너가 다른 페이지의 frame/TD/페이지면 그곳으로 reparent된다(`_tryReparent`의 좌표 변환이 화면 rect 기반이라 페이지 간 오프셋이 자동 반영된다). 일반 `move` 모드에서도 커서가 드래그 중인 frame의 페이지가 아닌 **다른 페이지** 위로 넘어가면 reparent 드래그 시각화(§4.5.2 부모 밖 자유 이동 + §4.5.3 하이라이트)로 전환되고, 드롭 시 그 페이지(또는 그 페이지의 컨테이너)로 `_tryReparent`된다. 커서가 자기 페이지로 돌아오면 잔여 transform을 정리하고 기존 클램프 move로 복귀한다. 커서가 문서 배경(페이지 없음)에 있으면 일반 move로 처리된다. `editableRootId`가 설정된 편집기(면머리/광고)에서는 root frame 필터가 모든 후보를 거부하므로 페이지 간 이동이 발생하지 않는다(root 밖 보호).
+**페이지 간 이동 (다중 페이지 문서)**: reparent 모드는 **페이지를 가로질러** 동작한다 — 커서 아래 컨테이너가 다른 페이지의 frame/TD/페이지면 그곳으로 reparent된다(`_tryReparent`의 좌표 변환이 화면 rect 기반이라 페이지 간 오프셋이 자동 반영된다). 일반 `move` 모드에서도 커서가 드래그 중인 frame의 페이지가 아닌 **다른 페이지** 위로 넘어가면 reparent 드래그 시각화(§4.5.2 부모 밖 자유 이동 + §4.5.3 하이라이트)로 전환되고, 드롭 시 그 페이지(또는 그 페이지의 컨테이너)로 `_tryReparent`된다. 커서가 자기 페이지로 돌아오면 잔여 transform을 정리하고 기존 클램프 move로 복귀한다. 커서가 문서 배경(페이지 없음)에 있으면 일반 move로 처리된다.
+
+**static cross-page 스냅 프리뷰**: static frame을 다른 페이지 위로 드래그하면, `_snapCrossPageStaticPreview`가 타깃 페이지의 그리드 셀(컬럼/라인)에 시각적으로 스냅한다 — 원 페이지에서의 단/라인 단위 이동 체감이 페이지 간에도 유지된다. 스냅된 시각 위치가 곧 드롭 좌표가 되도록 `_tryReparent`와 동일한 mm↔px 변환·`clampStaticToContainer` 공식을 사용한다. 회전 frame과 absolute frame은 자유 이동으로 폴백한다.
+
+**크로스페이지 드래그 중 오버랩 회피 (임시 오버레이)**: 드래그 중인 frame이 다른 페이지 위로 넘어가면, 드롭 전(드래그 중)에도 타깃 페이지의 문단이 드래그 frame을 실시간으로 회피한다. 드래그 frame은 여전히 원 페이지의 엔진 트리에 있고 `transform`으로만 시각 이동하므로, `TransientOverlay`(`src/engine/transient-overlay.ts`)가 드래그 frame의 `contentType`/`contentElement` 의미론을 유지한 채 `absRect`만 대상 페이지 로컬(mm)로 재배치한 경량 뷰를 제공한다. **이미지(contour 픽셀 판정)**는 `TransientImageOverlay`가 이미지 `displayRect`를 대상 페이지 좌표로 병진하고, `computeTextWrap`은 문단 라인 rect를 원 페이지 좌표로 역병진해 소스 `ImageEngine`에 위임한다 — 오버랩 부분(x 오프셋)은 공통 병진에 불변이므로 픽셀 판정이 좌표계 어긋남 없이 정확하다. `LayoutEditController._applyCrossPageOverlays`가 매 rAF 이동마다 **드래그 중인 모든 frame(단일·다중 선택)**의 `getBoundingClientRect()`(transform 포함)로 대상 페이지 로컬 rect를 계산해 `TransientOverlay`들을 생성하고, `LayoutPageElement.setTransientDragOverlays`가 `PageEngine.setTransientOverlays`(→ `_refreshTextFrameOverlays`가 교차 문단의 `overlayEngines`에 병합) + 문단 `renderForDrag()`로 주입한다. 드롭 시 `_clearTransientOverlay`로 해제되고 실제 `_tryReparent`의 `appendChildData`가 동일 좌표에 실제 frame을 추가해 대체한다(중복 회피 없음). **회전 frame**은 이제 reparent가 지원된다 — `_tryReparent`가 회전 불변인 AABB 중심(드래그 중 transform translate가 이미 반영됨)을 앵커로 `(W/2, H/2)`를 빼 S-공간 원점을 정확히 복원한다(시각 중심은 회전 불변이므로 별도 보정 불필요). 임시 오버레이의 `absTransformS`는 소스 유효 회전(Σθ) 선형부를 유지해 대상 중심 기준 회전으로 재앵커한다. 단, static 그리드 스냅 프리뷰(`_snapCrossPageStaticPreview`)는 회전 frame에서 자유 이동으로 폴백한다.
+
+**editableRootId와 페이지 간 이동**: `editableRootId`가 **frame**을 가리키는 편집기(면머리/광고)에서는 root frame 필터가 모든 후보를 거부하므로 페이지 간 이동이 발생하지 않는다(root 밖 보호). 단, `editableRootId`가 **문서 id**(layout role — `resolveEditableRootId`가 `data.id`를 반환)인 경우에는 문서가 `LayoutFrameElement`가 아니므로 rootFrame으로 취급하지 않고(`instanceof` 검증) `null`로 간주한다 — 이 경우 페이지 간 이동이 정상 동작한다. (과거에는 문서를 `LayoutFrameElement`로 위장 캐스팅해 페이지 후보가 전부 스킵되고 grid 없는 문서가 컨테이너로 반환되어 static reparent가 중단되는 버그가 있었다.)
 
 **히트 테스트 가림 방어 (부모 밖 드래그)**: 부모 밖으로 나온 frame(transform으로 커서를 따라감)은 드롭 지점을 가려 `elementsFromPoint` 스택에 타 페이지/컨테이너가 나타나지 않는다(스택에는 frame의 조상만 남는다). 세 가지 방어로 무력화한다: (1) 부모 밖 진입 시점에만 frame에 `pointer-events: none`을 걸어 히트 테스트에서 제외(드래그 시작 시점에 걸면 mouseup/click 타깃이 페이지로 리타깃되어 더블클릭 편집 진입이 사멸하므로 지연 적용), (2) `EditManager.resolvePageAtPoint`의 rect containment 폴백, (3) `_findReparentContainer` 최종 폴백의 커서 페이지 우선. 검증: `scripts/verify-document-edit.mjs` (31항목).
 
@@ -1506,15 +1512,15 @@ _tryReparent(frame, clientX, clientY, state)
     │   ├── elementsFromPoint로 후보 수집
     │   ├── frame 자신/자손, lock, 비-frame 자식이 있는 frame 제외
     │   ├── `<x-layout-td>` 셀도 후보: static position 자식 frame가 없는 TD만 허용 (빈 TD이거나 absolute frame만 가진 TD)
-    │   ├── editableRootId 설정 시 root frame 내부의 컨테이너만 후보 (root 밖 reparent 금지)
+    │   ├── editableRootId가 **frame**을 가리킬 때만 root frame 내부의 컨테이너로 한정
+    │   │   (문서 id 등 비-frame id는 instanceof 검증으로 rootFrame = null 취급 → 제한 없음)
     │   ├── 기하학적 rect containment 폴백 (elementsFromPoint가 컨테이너를 찾지 못한 경우)
     │   │   ├── 드래그 중인 frame의 rect를 완전히 포함하는 가장 안쪽의 TD, 그다음 frame를 querySelectorAll로 순회
     │   │   ├── static position 자식이 있는 TD는 제외; 비-frame 자식이 있는 frame는 제외
-    │   │   ├── editableRootId 설정 시 root frame 내부의 컨테이너만 후보
+    │   │   ├── root frame이 frame일 때만 root 내부 컨테이너로 한정
     │   │   ├── 1px 허용 오차로 서브픽셀 경계 문제 흡수
     │   │   └── 가장 작은 면적(가장 안쪽) 컨테이너를 선택
-    │   └── 없으면 EditManager 루트(editableRootId 또는 document)로 폴백
-    │       (editableRootId 설정 시 document가 아닌 root frame로 폴백)
+    │   └── 없으면 커서 지점의 페이지(`resolvePageAtPoint`) 또는 소속 페이지로 폴백
     │
     ├── 2. newContainer === frame.parentElement? → return null (부모 변경 없음)
     │
@@ -1522,9 +1528,10 @@ _tryReparent(frame, clientX, clientY, state)
     │   ├── containerPaddingLeft/Top 고려
     │   └── screenPxToMm() 사용 (scale 보정 적용)
     │
-    ├── 4. 새 컨테이너 내 최대 z-index + 1 계산
+    ├── 4. 소속 페이지 엔진 `ensureCommitted()` — flush-then-read (DirtyPendingError 방지)
     │
     ├── 5. frame.data 추출 (자손 트리 포함, 원래 position/width/height 유지)
+    │   └── extractData가 dirty로 거부하면 → console.error + return null (안전 중단, 유실 없음)
     │
     ├── 6. frameData 좌표 변환 (position 유지):
     │   ├── static + newContainer.model →
@@ -1534,15 +1541,21 @@ _tryReparent(frame, clientX, clientY, state)
     │
     ├── 7. frameData.zIndex = 새 컨테이너 최대 z-index + 1
     │
-    ├── 8. frame.remove() — 기존 frame 제거
+    ├── 8. frame 제거 (removeChildData 또는 remove)
     │
     ├── 9. newContainer.appendChildData(frameData) — 새 frame 생성
     │   └── data setter 전체 파이프라인 실행 (layout + render)
     │
-    └── 10. return { container: newContainer, newFrame }
+    ├── 10. 제거→추가 도중 실패 시 롤백 (원자성):
+    │   ├── appendChildData 실패 → previousContainer.appendChildData(원본 frameData)로 복원
+    │   └── 복원 성공 → return { container: previousContainer, newFrame: 복원 frame, reverted: true }
+    │
+    └── 11. return { container: newContainer, newFrame, reverted: false }
 ```
 
 **position 유지**: 원래 `static`인 frame는 새 컨테이너에서도 `static`으로 유지되며, 컬럼/라인 스냅이 적용된다. 새 컨테이너가 `<x-layout-td>`이면 `left=0, top=0, width=1, height=1`로 설정되어 셀을 가득 채운다. 원래 `absolute`인 frame는 `absolute`로 유지되며 mm 좌표로 변환된다.
+
+**유실 없음 (원자성)**: 제거→추가는 원자적으로 처리된다. `frame.data` 추출이 dirty로 거부되면(제거 이전이므로) 안전하게 중단되고, 제거 이후 `appendChildData`가 실패하면 드래그 시작 상태(`originalLeft/Top/Width/Height/Position`)로 롤백 복원한다. 복원 실패 시 `reverted: true`와 함께 원 컨테이너·원 위치의 복원 frame을 반환하고, `_onMouseUp`이 `canceled: true`의 `layoutMove`로 통지한다.
 
 **width/height 보존**: `frame.data`에서 추출한 원래 `width`/`height`가 그대로 유지된다. 화면 위치(`getBoundingClientRect`)에서 다시 계산하지 않으므로, 부모 밖으로 드래그하여 frame 렌더링 크기가 찌그러진 상태에서도 올바른 크기로 새 frame가 생성된다.
 
@@ -1564,10 +1577,14 @@ _onMouseUp (reparent 모드)
     ├── transform 초기화하지 않은 상태에서 _tryReparent 호출
     │   └── getBoundingClientRect()가 transform 반영된 화면 위치 반환
     │
-    ├── reparent 성공 시:
+    ├── reparent 성공 시 (reverted: false):
     │   ├── frame.style.transform = '' (frame가 제거되었으므로 의미 없지만 일관성)
     │   ├── manager.selectLayout(newFrame) — 새 frame로 선택 갱신
     │   └── _dispatchLayoutMove(newFrame, ..., newContainer, previousContainer)
+    │
+    ├── reparent 롤백 복원 시 (reverted: true):
+    │   ├── manager.selectLayout(복원 frame) — 원 컨테이너·원 위치에 복원된 frame 선택
+    │   └── _dispatchLayoutMove(복원 frame, ..., canceled: true) — 취소 semantics로 통지
     │
     └── reparent 실패 시 (부모 변경 없음):
         ├── frame.style.transform = '' — 원위치 복원
@@ -1575,9 +1592,11 @@ _onMouseUp (reparent 모드)
         └── _dispatchLayoutMove(frame, ...)
 ```
 
+`_finalizeDrop`은 `_onMouseUp`의 try/catch/finally와 분리된 순수 드롭 로직이다. 처리 중 오류가 발생해도 finally가 `_endLayoutDrag()`와 `_restoreDragHitTesting()`을 보장하여 transform·pointer-events·드래그 세션이 잔류하지 않는다.
+
 #### 4.5.6 `layoutMove` 이벤트에 reparent 정보 포함
 
-reparent가 발생하면 `layoutMove` 이벤트에 `newContainer`와 `previousContainer` 필드가 추가된다. 부모 변경이 없으면 두 필드 모두 `undefined`이다.
+reparent가 발생하면 `layoutMove` 이벤트에 `newContainer`와 `previousContainer` 필드가 추가된다. 부모 변경이 없으면 두 필드 모두 `undefined`이다. **일반 `move` 모드의 cross-page 드롭에서도 `_tryReparent`를 경유하므로 동일하게 `newContainer`/`previousContainer`가 전달된다.** 롤백 복원(reverted)의 경우 `canceled: true`로 통지된다.
 
 ```typescript
 manager.addEventListener('layoutMove', (event) => {

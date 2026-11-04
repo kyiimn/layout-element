@@ -29,6 +29,7 @@ export * from "./paragraph-print";
 export * from "./paragraph-canvas";
 export * from "./paragraph-hash";
 export * from "./paragraph-overlap";
+export * from "./transient-overlay";
 export * from "./page-engine";
 export * from "./document-engine";
 export * from "./font-loader-engine";

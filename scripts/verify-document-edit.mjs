@@ -178,6 +178,12 @@ const readDoc = () => page.evaluate(() => {
     frameRepPage: pageOf('frame-rep'),
     frameMsAPage: pageOf('frame-ms-a'),
     frameMsBPage: pageOf('frame-ms-b'),
+    frameXStaticPage: pageOf('frame-xstatic'),
+    frameXNestPage: pageOf('frame-xnest'),
+    frameXDirtyPage: pageOf('frame-xdirty'),
+    frameXNestParent: pageOf('frame-xnest')
+      ? document.getElementById('frame-xnest').parentElement?.id ?? null
+      : null,
     frameMovePos: (() => {
       const f = document.getElementById('frame-move');
       return f ? { left: f.left, top: f.top, position: f.position } : null;
@@ -193,7 +199,7 @@ const p2 = await rectOf('doc-p2');
 
 {
   const s = await readDoc();
-  check('초기: p1에 프레임 4개', s.p1Children.length === 4, `p1=${JSON.stringify(s.p1Children)}`);
+  check('초기: p1에 프레임 7개', s.p1Children.length === 7, `p1=${JSON.stringify(s.p1Children)}`);
   check('초기: p2에 프레임 0개', s.p2Children.length === 0, `p2=${JSON.stringify(s.p2Children)}`);
   check('초기: document.data round-trip 일치 (p1)',
     JSON.stringify(s.dataP1) === JSON.stringify(s.p1Children), `data=${JSON.stringify(s.dataP1)}`);
@@ -221,7 +227,7 @@ const p2 = await rectOf('doc-p2');
   const s = await readDoc();
   const newFrames = s.p2Children.filter((id) => !['frame-move', 'frame-rep', 'frame-ms-a', 'frame-ms-b'].includes(id));
   check('삽입(absolute): press p2 → p2에 프레임 생성', newFrames.length === 1, `p2=${JSON.stringify(s.p2Children)}`);
-  check('삽입(absolute): p1 무변경', s.p1Children.length === 4, `p1=${JSON.stringify(s.p1Children)}`);
+  check('삽입(absolute): p1 무변경', s.p1Children.length === 7, `p1=${JSON.stringify(s.p1Children)}`);
   check('삽입(absolute): document.data에 반영', s.dataP2.length === 1 && s.dataP2[0] === newFrames[0],
     `dataP2=${JSON.stringify(s.dataP2)}`);
 
@@ -250,7 +256,7 @@ const p2 = await rectOf('doc-p2');
   });
 
   const s = await readDoc();
-  check('삽입(absolute): press p1 → p1에 프레임 생성', s.p1Children.length === 5, `p1=${JSON.stringify(s.p1Children)}`);
+  check('삽입(absolute): press p1 → p1에 프레임 생성', s.p1Children.length === 8, `p1=${JSON.stringify(s.p1Children)}`);
   check('삽입(absolute): p2 무변경', s.p2Children.length === 1);
 }
 
@@ -417,6 +423,223 @@ const p2 = await rectOf('doc-p2');
     em.layoutEditMode = false;
     em.clearLayoutSelection(false);
   });
+}
+
+// ── 8a. static cross-page (p1 → p2): 스냅 프리뷰 + 드롭 ─────────
+
+{
+  await page.evaluate(() => {
+    const em = document.getElementById('doc').editManager;
+    em.selectLayoutExclusive(document.getElementById('frame-xstatic'));
+    em.layoutEditMode = { type: 'move' };
+  });
+  const fr = await rectOf('frame-xstatic');
+  const startX = fr.x + fr.w / 2;
+  const startY = fr.y + fr.h / 2;
+  // p2 중앙 부근 — 컬럼/라인 경계에서 떨어진 지점 (스냅 미적용 시 비정렬)
+  const midX = p2.x + p2.w * 0.30;
+  const midY = p2.y + p2.h * 0.37;
+
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(midX, midY, { steps: 6 });
+  await page.waitForTimeout(150);
+
+  // mid-drag: p2 그리드 셀 정렬 확인 (스냅 프리뷰)
+  const snap = await page.evaluate(() => {
+    const doc = document.getElementById('doc');
+    const pageEl = document.getElementById('doc-p2');
+    const f = document.getElementById('frame-xstatic');
+    const ppmVal = doc.ppm;
+    const m = pageEl.model;
+    const fr = f.getBoundingClientRect();
+    const pr = pageEl.getBoundingClientRect();
+    const leftMm = (fr.left - pr.left) / ppmVal;
+    const topMm = (fr.top - pr.top) / ppmVal;
+    const colDistPx = Math.min(...m.columnCoords.map((c) => Math.abs(leftMm - c.x1))) * ppmVal;
+    const editAreaTop = m.columnCoords[0].y1;
+    const lineDistPx = Math.min(
+      ...Array.from({ length: 60 }, (_, k) => Math.abs(topMm - (editAreaTop + m.lineHeight * k))),
+    ) * ppmVal;
+    return { colDistPx, lineDistPx };
+  });
+  check('static cross-page: 프리뷰 p2 컬럼 경계 정렬',
+    snap.colDistPx < 1.5, `colDist=${snap.colDistPx.toFixed(2)}px`);
+  check('static cross-page: 프리뷰 p2 라인 경계 정렬',
+    snap.lineDistPx < 1.5, `lineDist=${snap.lineDistPx.toFixed(2)}px`);
+
+  await page.mouse.up();
+  await page.waitForTimeout(150);
+  await page.evaluate(() => {
+    const em = document.getElementById('doc').editManager;
+    em.layoutEditMode = false;
+    em.clearLayoutSelection(false);
+  });
+
+  const s = await readDoc();
+  check('static cross-page: frame-xstatic 소속 p1 → p2',
+    s.frameXStaticPage === 'doc-p2', `page=${s.frameXStaticPage}`);
+  const pos = await page.evaluate(() => {
+    const f = document.getElementById('frame-xstatic');
+    const tf = f.items[0];
+    const content = tf ? tf.content : '';
+    return {
+      left: f.left, top: f.top, width: f.width, height: f.height,
+      position: f.position,
+      hasText: typeof content === 'string' ? content.length > 0 : content.length > 0,
+      textLen: Array.isArray(content) ? content.length : content.length,
+    };
+  });
+  check('static cross-page: position static 유지', pos.position === 'static', `position=${pos.position}`);
+  check('static cross-page: 정수 그리드 좌표 (컬럼/라인)',
+    Number.isInteger(pos.left) && Number.isInteger(pos.top)
+    && Number.isInteger(pos.width) && Number.isInteger(pos.height)
+    && pos.left >= 0 && pos.left < 4 && pos.top >= 0,
+    `left=${pos.left} top=${pos.top} w=${pos.width} h=${pos.height}`);
+  check('static cross-page: 텍스트 자식 보존 (유실 없음)', pos.hasText, `textLen=${pos.textLen}`);
+}
+
+// ── 8b. static → p2 기존 static 프레임 위에 드롭 (중첩) ─────────
+
+{
+  // frame-ms-a는 시나리오 7에서 p2로 이동한 빈 static 프레임 (2x8).
+  // frame-xnest (2x6, 빈 static)를 그 위에 드롭 → 중첩 reparent.
+  const msARect = await rectOf('frame-ms-a');
+  await page.evaluate(() => {
+    const em = document.getElementById('doc').editManager;
+    em.selectLayoutExclusive(document.getElementById('frame-xnest'));
+    em.layoutEditMode = { type: 'move' };
+  });
+  const fr = await rectOf('frame-xnest');
+  await drag(fr.x + fr.w / 2, fr.y + fr.h / 2, msARect.x + msARect.w / 2, msARect.y + msARect.h / 2);
+
+  const s = await readDoc();
+  check('static 중첩: frame-xnest frame-ms-a 안으로 이동',
+    s.frameXNestPage === 'doc-p2' && s.frameXNestParent === 'frame-ms-a',
+    `page=${s.frameXNestPage} parent=${s.frameXNestParent}`);
+  const nested = await page.evaluate(() => {
+    const f = document.getElementById('frame-xnest');
+    return { left: f.left, top: f.top, position: f.position, width: f.width, height: f.height };
+  });
+  check('static 중첩: position static 유지', nested.position === 'static', `position=${nested.position}`);
+  check('static 중첩: 호스트 그리드 정수 좌표',
+    Number.isInteger(nested.left) && Number.isInteger(nested.top)
+    && nested.left === 0 && nested.top === 0,
+    `left=${nested.left} top=${nested.top}`);
+  await page.evaluate(() => {
+    const em = document.getElementById('doc').editManager;
+    em.layoutEditMode = false;
+    em.clearLayoutSelection(false);
+  });
+}
+
+// ── 8c. reparent 실패 → 롤백 (프레임 유실 없음) ─────────────────
+//
+// DOM textFrame 엔진(`tf.engine`)과 FrameEngine 트리 내부의 TextFrameEngine은
+// 별개 인스턴스다 (엔진-우선 원칙 — DOM 엘리먼트는 자체 엔진 소유). dirty 내부
+// 엔진은 검증 스크립트에서 도달 불가하므로, `_tryReparent`의 롤백 기계를 직접
+// 검증한다: appendChildData가 실패하면(1회 실패 주입) 프레임은 원 컨테이너·원
+// 위치로 복원되어야 한다 (유실 없음 — 변경 C-2/C-3 계약).
+
+{
+  // appendChildData를 실패하도록 monkey-patch — p2 페이지 + p2 내부 모든 frame.
+  // (드랍 지점이 페이지 배경이든 기존 frame 위든 항상 실패를 트리거해 롤백 검증)
+  await page.evaluate(() => {
+    const fail = () => { throw new Error('INJECT_REPARENT_FAILURE'); };
+    const p2 = document.getElementById('doc-p2');
+    p2.appendChildData = fail;
+    p2.querySelectorAll('x-layout-frame').forEach((f) => { f.appendChildData = fail; });
+  });
+  await page.evaluate(() => {
+    const em = document.getElementById('doc').editManager;
+    em.selectLayoutExclusive(document.getElementById('frame-xdirty'));
+    em.layoutEditMode = { type: 'move' };
+  });
+  const fr = await rectOf('frame-xdirty');
+  const dropX = p2.x + p2.w * 0.45;
+  const dropY = p2.y + p2.h * 0.55;
+  await drag(fr.x + fr.w / 2, fr.y + fr.h / 2, dropX, dropY);
+  await page.evaluate(() => {
+    const em = document.getElementById('doc').editManager;
+    em.layoutEditMode = false;
+    em.clearLayoutSelection(false);
+    // monkey-patch 원복: own property 제거 → prototype 메서드 복원
+    const p2 = document.getElementById('doc-p2');
+    delete p2.appendChildData;
+    p2.querySelectorAll('x-layout-frame').forEach((f) => { delete f.appendChildData; });
+  });
+
+  const s = await readDoc();
+  check('reparent 롤백: frame-xdirty 유실 없음 (p1 복원)',
+    s.frameXDirtyPage === 'doc-p1', `page=${s.frameXDirtyPage}`);
+  const restored = await page.evaluate(() => {
+    const f = document.getElementById('frame-xdirty');
+    const tf = f.items[0];
+    const content = tf ? tf.content : '';
+    return {
+      left: f.left, top: f.top, position: f.position,
+      hasText: content.length > 0, textLen: content.length,
+    };
+  });
+  check('reparent 롤백: 원위치 복원 (left=0, top=32)',
+    restored.left === 0 && restored.top === 32,
+    `left=${restored.left} top=${restored.top}`);
+  check('reparent 롤백: position static 유지', restored.position === 'static', `position=${restored.position}`);
+  check('reparent 롤백: 텍스트 자식 보존', restored.hasText, `textLen=${restored.textLen}`);
+  check('reparent 롤백: 런타임 에러 없음', pageErrors.length === 0,
+    pageErrors.length > 0 ? `errors=${JSON.stringify(pageErrors)}` : '');
+}
+
+// ── 8d. editableRootId = 문서 id → cross-page static 이동 ──────
+//
+// layout-ui는 layout role에서 setEditableRootId(문서 id)를 호출한다. 문서는
+// frame이 아니므로 `_findReparentContainer`가 문서를 LayoutFrameElement로
+// 위장하면 페이지가 전부 스킵되고 grid 없는 문서가 컨테이너로 반환되어 static
+// reparent가 중단됐다(실사용 버그). rootFrame을 instanceof로 검증하는 수정의
+// 회귀 방어다.
+
+{
+  await page.evaluate(() => {
+    const doc = document.getElementById('doc');
+    const em = doc.editManager;
+    em.setEditableRootId(doc.id);   // layout role: 문서 루트
+    em.selectLayoutExclusive(document.getElementById('frame-xdirty'));
+    em.layoutEditMode = { type: 'move' };
+  });
+  const fr = await rectOf('frame-xdirty');
+  // p2의 빈 바닥(프레임 없는 영역) — 페이지 레벨 reparent 보장
+  const dropX = p2.x + p2.w * 0.15;
+  const dropY = p2.y + p2.h * 0.5;
+  await drag(fr.x + fr.w / 2, fr.y + fr.h / 2, dropX, dropY);
+  await page.evaluate(() => {
+    const doc = document.getElementById('doc');
+    const em = doc.editManager;
+    em.layoutEditMode = false;
+    em.clearLayoutSelection(false);
+    em.setEditableRootId(null);
+  });
+
+  const s = await readDoc();
+  check('editableRootId=문서: frame-xdirty 소속 p1 → p2',
+    s.frameXDirtyPage === 'doc-p2', `page=${s.frameXDirtyPage}`);
+  const pos = await page.evaluate(() => {
+    const f = document.getElementById('frame-xdirty');
+    return { left: f.left, top: f.top, position: f.position };
+  });
+  check('editableRootId=문서: position static 유지', pos.position === 'static', `position=${pos.position}`);
+  check('editableRootId=문서: 정수 그리드 좌표',
+    Number.isInteger(pos.left) && Number.isInteger(pos.top),
+    `left=${pos.left} top=${pos.top}`);
+  const zi = await page.evaluate(() => {
+    const f = document.getElementById('frame-xdirty');
+    const p2 = document.getElementById('doc-p2');
+    const fz = f.zIndex;
+    const frames = Array.from(p2.children).filter((c) => c.localName === 'x-layout-frame');
+    const maxOther = frames.filter((x) => x !== f).reduce((m, x) => Math.max(m, x.zIndex), 0);
+    return { fz, maxOther };
+  });
+  check('editableRootId=문서: z-index 최고값 (maxZ+1)', zi.fz > zi.maxOther,
+    `zIndex=${zi.fz} maxOther=${zi.maxOther}`);
 }
 
 // ── 9. 최종 정합성 ─────────────────────────────────────────────

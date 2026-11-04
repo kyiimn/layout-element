@@ -26,6 +26,7 @@ import { TextFrameEngine } from "./text-frame-engine";
 import { TableEngine, TableCellEngine } from "./table-engine";
 import { prepareImageDecoder } from "./image-decoder";
 import { computeLineHeightMm, resolveLineGap } from "./line-height";
+import { checkTextWrapMm } from "./overlap-engine";
 import { DEFAULT_LINE_GAP_MODE } from "@/constants";
 
 let _engineIdCounter = 0;
@@ -75,6 +76,16 @@ export class PageEngine {
   private _gridCalculator: GridCalculatorEngine;
   private _childFrameEngines: FrameEngine[] = [];
   private _childrenData: FrameData[] = [];
+
+  /**
+   * 크로스페이지 드래그 중 임시 오버랩 회피 대상.
+   *
+   * 드래그 중인 frame은 아직 이 페이지의 엔진 트리에 없지만, 문단이 시각적으로
+   * 회피해야 하므로 `_refreshTextFrameOverlays`와 DOM `render()` 경로가 이 목록을
+   * `overlayElements`에 병합한다. 드래그 종료/드롭 시 비워져 실제 reparent로
+   * 대체된다. (`TransientOverlay`를 `FrameEngine`으로 캐스팅해 보관한다.)
+   */
+  private _transientOverlays: FrameEngine[] = [];
 
   /**
    * 문서 기본 스타일 (문서→페이지 상속용).
@@ -326,6 +337,24 @@ export class PageEngine {
   set childFrameEngines(engines: FrameEngine[]) {
     this._childFrameEngines = engines;
     this._generation++;
+  }
+
+  /**
+   * 크로스페이지 드래그 중 임시 오버랩 회피 대상을 설정/해제하고 문단을 재래핑한다.
+   *
+   * 다중 선택 드래그에서 드래그 중인 frame이 여럿일 수 있으므로 배열을 받는다.
+   *
+   * @param overlays - 드래그 중인 frame들의 `TransientOverlay`(대상 페이지 로컬 rect).
+   *   빈 배열이면 임시 오버레이를 해제한다.
+   */
+  setTransientOverlays(overlays: FrameEngine[]): void {
+    this._transientOverlays = overlays;
+    this._refreshTextFrameOverlays(this._childFrameEngines);
+  }
+
+  /** 현재 임시 오버랩 회피 대상 (드래그 중 0개 이상). */
+  get transientOverlays(): readonly FrameEngine[] {
+    return this._transientOverlays;
   }
 
   /** 문서는 절대 좌표가 (0, 0)에서 시작 */
@@ -1163,7 +1192,16 @@ export class PageEngine {
       const childEngines = be.childEngines;
       for (const ce of childEngines) {
         if (ce instanceof TextFrameEngine) {
-          const newOverlay = be.overlayElements;
+          const baseOverlay = be.overlayElements;
+          // 문단의 부모 프레임(be)이 임시 오버레이와 교차할 때만 병합한다 —
+          // 교차하지 않는 문단은 재래핑 비용을 지불하지 않는다 (동일 페이지
+          // 드래그의 형제 교차 수집과 동일한 관문).
+          const relevantTransient = this._transientOverlays.filter(t =>
+            checkTextWrapMm(be.absRect, t.absRect),
+          );
+          const newOverlay = relevantTransient.length === 0
+            ? baseOverlay
+            : [...baseOverlay, ...relevantTransient];
           const oldOverlay = ce.data.overlayEngines;
           const overlayChanged =
             newOverlay.length !== oldOverlay.length ||

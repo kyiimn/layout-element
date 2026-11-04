@@ -48,6 +48,9 @@ npx tsx scripts/verify-word-wrap.mjs # 워드 래핑(영문·숫자 단위 줄�
 npx tsx scripts/verify-threading.mjs # 텍스트 스레딩 엔진 전 파이프라인 정합성 (지오메트리 행렬/childrenData 계약/writeback 방어/print 패리티)
 npx tsx scripts/verify-threading-browser.mjs # 스레딩 화면 진실 (타이핑 전파 seam/테두리 tail 분기/round-trip/역방향 편집 보존/엔터 후 클릭 매핑)
 npx tsx scripts/verify-document-edit.mjs # 문서-호스트 다중 페이지 편집 (2페이지 — insert press-페이지 스코핑/크로스페이지 move·다중선택·reparent/배경 no-op/data round-trip)
+npx tsx scripts/verify-cross-page-overlap.mjs # 크로스페이지 드래그 중 오버랩 회피 (임시 오버레이 주입/드롭 후 실제 frame 대체)
+npx tsx scripts/verify-transient-image-overlay.mjs # 크로스페이지 드래그 중 이미지(contour) 임시 오버레이 병진 정합성
+npx tsx scripts/verify-rotation-reparent.mjs # 회전 frame reparent (v1 가드 해제 — p1→p2 이동/rotation 보존)
 npx tsx scripts/verify-chain-split.mjs # 자동 체인 분할 (group-article 감지 기사별 체인 — N체인/정책 OFF byte-identical/보수 게이트/writeback identity/print 패리티)
 npx tsx scripts/verify-overflow-cursor-clamp.mjs # 오버플로(숨김) 라인 커서 진입 금지 클램프 (화살표·End 이동 경계)
 npx tsx scripts/verify-caret-parking.mjs # 커서 주차 회귀 코퍼스 (End/Home/ArrowUp/Down × 커서 px 좌표+bias — 커서 내비게이션 변경 시 선행 실행)

@@ -153,7 +153,8 @@ fast-path 조건은 "same-frame"이 아니라 **"상대 변환이 병진 전용"
 |---|---|
 | 클릭→캐럿, 텍스트 이동 드래그 | **지원** (6.1 역변환) |
 | 리사이즈 핸들 | 회전≠0이면 핸들 **숨김/비활성** |
-| reparent / insert / placegun / marquee | 회전 선택 시 **거부** (v1 진입 차단) |
+| reparent | **지원** (회전 불변 중심 앵커 — `_applyReparentDragMove`가 자유 이동 위치도 `_computeNewPosition`과 동일하게 역회전해 부모 밖 진입 판정을 일관화하고, `_tryReparent`가 AABB 중심(드래그 중 translate 반영)에서 (W/2,H/2)를 빼 S-공간 원점을 복원. 시각 중심은 회전 불변이므로 별도 역회전 보정 없이 정확) |
+| insert / placegun / marquee | 회전 선택 시 **거부** (v1 진입 차단) |
 | 부모 리사이즈 × 회전 자식 | `_computeChildMinRightMm/BottomMm`이 스켈레톤 rect 사용 — 회전 자식이 시각적으로 탈출 가능 → **회전 AABB 사용 또는 차단** |
 | 스레드 교차 프레임 선택/조합 밑줄 | **한쪽이라도 회전이면 교차 프레임 마스크/장식 스킵** (또는 동일 회전 체인 요구) — verify-canvas-thread-editing DEF-1/2/3 좌표 공간 회귀 방지 |
 

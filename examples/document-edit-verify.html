@@ -47,6 +47,12 @@
               { type: 'frame', id: 'frame-rep', left: 2, top: 0, width: 2, height: 10, position: 'static' },
               { type: 'frame', id: 'frame-ms-a', left: 0, top: 12, width: 2, height: 8, position: 'static' },
               { type: 'frame', id: 'frame-ms-b', left: 2, top: 12, width: 2, height: 8, position: 'static' },
+              { type: 'frame', id: 'frame-xstatic', left: 0, top: 22, width: 2, height: 8, position: 'static',
+                children: [{ type: 'text-frame', content: '정적 프레임 본문 텍스트입니다. ' }] },
+              { type: 'frame', id: 'frame-xnest', left: 2, top: 22, width: 2, height: 6, position: 'static',
+                children: [{ type: 'text-frame', content: '중첩 드롭 검증 텍스트입니다. ' }] },
+              { type: 'frame', id: 'frame-xdirty', left: 0, top: 32, width: 2, height: 6, position: 'static',
+                children: [{ type: 'text-frame', content: '더티 엔진 검증 텍스트입니다. ' }] },
             ],
           },
           {

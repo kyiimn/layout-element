@@ -447,9 +447,24 @@ export class LayoutTextFrameElement extends HTMLElement {
       const parentFrame = this.parentElement;
       if (parentFrame) {
         const parentFrameEngine = parentFrame.engine;
-        const newOverlay: import("@/engine").FrameEngine[] = parentFrameEngine
+        const transientOverlays = this._findPageElement()?.engine?.transientOverlays ?? [];
+        const baseOverlay: import("@/engine").FrameEngine[] = parentFrameEngine
           ? parentFrameEngine.overlayElements
           : [];
+        const relevantTransient = transientOverlays.filter(t =>
+          checkTextWrapMm(
+            {
+              absLeft: parentFrame.absLeft,
+              absTop: parentFrame.absTop,
+              absWidth: parentFrame.absWidth,
+              absHeight: parentFrame.absHeight,
+            },
+            t.absRect,
+          ),
+        );
+        const newOverlay = relevantTransient.length === 0
+          ? baseOverlay
+          : [...baseOverlay, ...relevantTransient];
         const oldOverlay = this._model.data.overlayEngines;
         const overlayChanged =
           newOverlay.length !== oldOverlay.length ||

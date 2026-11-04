@@ -475,7 +475,7 @@ manager.addEventListener('layoutSelectionChange', (event) => {
 
 ### 6.2 `layoutMove`
 
-드래그 이동이 완료되거나 ESC로 취소될 때 발생한다. reparent 모드(`layoutEditType === 'reparent'`)에서 부모가 변경된 경우 `newContainer`/`previousContainer` 필드가 추가로 전달된다.
+드래그 이동이 완료되거나 ESC로 취소될 때 발생한다. 부모가 변경된 경우(reparent 모드, 또는 일반 `move` 모드의 cross-page 드롭 — 둘 다 `_tryReparent`를 경유) `newContainer`/`previousContainer` 필드가 추가로 전달된다. reparent 실패로 원 위치에 롤백 복원된 경우 `canceled: true`로 통지된다.
 
 ```typescript
 manager.addEventListener('layoutMove', (event) => {
@@ -484,8 +484,8 @@ manager.addEventListener('layoutMove', (event) => {
   console.log(event.previousTop);    // 이동 전 top 값
   console.log(event.left);           // 이동 후 left 값 (ESC 취소 시 previousLeft와 동일)
   console.log(event.top);            // 이동 후 top 값 (ESC 취소 시 previousTop와 동일)
-  console.log(event.canceled);       // ESC 취소 여부
-  // reparent 모드에서만:
+  console.log(event.canceled);       // ESC 취소 또는 롤백 복원 여부
+  // 부모 변경 시에만 (reparent 모드 또는 move 모드 cross-page 드롭):
   console.log(event.newContainer);      // 새 부모 컨테이너 (부모 변경 시에만)
   console.log(event.previousContainer); // 이전 부모 컨테이너 (부모 변경 시에만)
 });
@@ -501,17 +501,18 @@ manager.addEventListener('layoutMove', (event) => {
 | `previousTop` | `number` | 이동 전 `top` 값 (드래그 시작 위치) |
 | `left` | `number` | 이동 후 `left` 값. ESC 취소 시 `previousLeft`와 동일 |
 | `top` | `number` | 이동 후 `top` 값. ESC 취소 시 `previousTop`와 동일 |
-| `canceled` | `boolean` | ESC 키로 드래그가 취소되었으면 `true`, 정상 완료되었으면 `false` |
-| `newContainer?` | `HTMLElement \| undefined` | reparent 모드에서 부모가 변경된 경우 새 부모 컨테이너. 부모 변경이 없거나 일반 move 모드이면 `undefined` |
-| `previousContainer?` | `HTMLElement \| undefined` | reparent 모드에서 부모가 변경된 경우 이전 부모 컨테이너. `newContainer`가 있을 때만 설정됨 |
+| `canceled` | `boolean` | ESC 키로 드래그가 취소되었거나, reparent 실패로 원 위치에 롤백 복원되었으면 `true`, 정상 완료되었으면 `false` |
+| `newContainer?` | `HTMLElement \| undefined` | 부모가 변경된 경우(reparent 모드 또는 move 모드 cross-page 드롭) 새 부모 컨테이너. 부모 변경이 없으면 `undefined` |
+| `previousContainer?` | `HTMLElement \| undefined` | 부모가 변경된 경우 이전 부모 컨테이너. `newContainer`가 있을 때만 설정됨 |
 
 **발생 시점**:
 
 | 시점 | `canceled` | `left`/`top` | `newContainer`/`previousContainer` |
 |------|-----------|--------------|-----------------------------------|
-| **mouseup (드래그 완료, move 모드)** | `false` | 스냅/클램핑 적용 최종 위치 | `undefined` |
+| **mouseup (드래그 완료, move 모드 — 같은 페이지)** | `false` | 스냅/클램핑 적용 최종 위치 | `undefined` |
+| **mouseup (드래그 완료, move 모드 — cross-page)** | `false` | 새 컨테이너 기준 좌표 | 새 부모/이전 부모 |
 | **mouseup (드래그 완료, reparent 모드, 부모 변경)** | `false` | 새 컨테이너 기준 좌표 | 새 부모/이전 부모 |
-| **mouseup (드래그 완료, reparent 모드, 부모 유지)** | `false` | 최종 위치 | `undefined` |
+| **mouseup (reparent 실패 → 롤백 복원)** | `true` | 드래그 시작 위치(원위치) | `undefined` (부모 변경 없음) |
 | **ESC (드래그 취소)** | `true` | `previousLeft`/`previousTop`와 동일 | `undefined` (reparent는 mouseup 시에만 발생) |
 
 **발생 트리거**: `LayoutEditController`의 `_onMouseUp` 또는 `_onKeyDown(ESC)`에서 `EditManager._dispatchLayoutMove(element, previousLeft, previousTop, left, top, canceled, newContainer?, previousContainer?)`를 호출한다.
@@ -520,7 +521,7 @@ manager.addEventListener('layoutMove', (event) => {
 
 **발생 조건**: `FrameDragState.dragMoved === true`일 때만 발생한다. 3px 이하의 이동(클릭으로 간주)에서는 `layoutMove` 이벤트가 발생하지 않는다.
 
-**reparent 모드 감지**: `event.newContainer !== undefined`이면 reparent가 발생했음을 나타낸다. `event.previousContainer`는 항상 `newContainer`와 함께 설정된다.
+**부모 변경 감지**: `event.newContainer !== undefined`이면 reparent(또는 move 모드 cross-page 이동)가 발생했음을 나타낸다. `event.previousContainer`는 항상 `newContainer`와 함께 설정된다. 롤백 복원은 `canceled: true`이면서 `newContainer`가 `undefined`인 것으로 구분된다.
 
 ### 6.3 `layoutResize`
 

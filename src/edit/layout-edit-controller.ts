@@ -8,7 +8,8 @@ import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
 import { genUUID, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform } from "@/utils";
 import { EditManager } from "./edit-manager";
-import type { GridCalculatorEngine } from "@/engine";
+import { TransientOverlay } from "@/engine";
+import type { GridCalculatorEngine, FrameEngine, AbsRect } from "@/engine";
 import type { FrameData } from "@/types/layout/frame.type";
 import type { TableCellSelection, CellCoord } from "@/types";
 
@@ -252,6 +253,9 @@ export class LayoutEditController {
    * (이미지/텍스트 편집 모드)이 사멸한다(실측: verify-image-edit-mode 회귀).
    */
   private _dragHitTestSuppressed: Array<[LayoutFrameElement, string]> = [];
+
+  /** 크로스페이지 드래그 중 임시 오버레이를 보여주는 대상 페이지 (해제 상태면 null). */
+  private _transientOverlayPage: LayoutPageElement | null = null;
 
   /**
    * reparent 모드 드래그 중 현재 하이라이트된 컨테이너.
@@ -773,7 +777,7 @@ export class LayoutEditController {
       // 활성 frame(최상위 선택) 위치 갱신
       if (isTopLevel) {
         if (manager.layoutEditType === 'reparent' || crossPageDrag) {
-          this._applyReparentDragMove(frame, dx, dy, state);
+          this._applyReparentDragMove(frame, dx, dy, state, crossPageDrag ? cursorPage : null);
         } else {
           // cross-page 시각화에서 복귀: 잔류 transform과 reparentOutside를 정리한다.
           if (state.reparentOutside !== null) {
@@ -800,7 +804,7 @@ export class LayoutEditController {
         if (target === frame) continue;
         const targetState = this._getOrCreateDragState(target);
         if (manager.layoutEditType === 'reparent' || isOverOtherPage(target)) {
-          this._applyReparentDragMove(target, dx, dy, targetState);
+          this._applyReparentDragMove(target, dx, dy, targetState, isOverOtherPage(target) ? cursorPage : null);
         } else {
           // cross-page 시각화에서 복귀: 잔류 transform과 reparentOutside를 정리한다.
           if (targetState.reparentOutside !== null) {
@@ -818,6 +822,13 @@ export class LayoutEditController {
             if (result.top !== target.top) target.top = result.top;
           }
         }
+      }
+
+      // 드래그 중인 모든 frame(단일·다중 선택)의 크로스페이지 임시 오버레이를 갱신/해제한다.
+      if (crossPageDrag) {
+        this._applyCrossPageOverlays(dragTargets, cursorPage);
+      } else {
+        this._clearTransientOverlay();
       }
     });
   }
@@ -919,6 +930,60 @@ export class LayoutEditController {
     const deltaX = event.clientX - state.startMouseX;
     const deltaY = event.clientY - state.startMouseY;
 
+    // 드롭 처리는 세션 정리(finally)와 분리한다 — 처리 중 오류가 발생해도
+    // 잔류 transform·pointer-events·드래그 세션이 남지 않아야 프레임이 끊긴
+    // 상태로 보이지 않는다 (유실 2차 방어).
+    try {
+      this._clearTransientOverlay();
+      this._finalizeDrop(frame, event, dragTargets, deltaX, deltaY, isTopLevel);
+    } catch (error) {
+      console.error('[layout-element] 드롭 처리 중 오류:', error);
+      applyHostTransform(frame, {});
+      for (const target of dragTargets) {
+        applyHostTransform(target, {});
+        const targetState = this._dragStates.get(target);
+        if (targetState) targetState.reparentOutside = null;
+      }
+    } finally {
+      for (const target of dragTargets) {
+        target.flushDragRerender();
+        const targetState = this._dragStates.get(target);
+        if (targetState) targetState.reparentOutside = null;
+      }
+
+      manager._endLayoutDrag();
+      // 모든 드롭 처리(reparent 판정 포함) 이후에 히트 테스트 제외을 원복한다.
+      this._restoreDragHitTesting();
+    }
+  }
+
+  /**
+   * mouseup 드롭 처리 — reparent 판정(활성 frame + 다중 선택 대상)과 최종 위치 확정.
+   *
+   * `_onMouseUp`의 try/finally에서 세션 정리와 분리된 순수 드롭 로직이다.
+   * `_tryReparent`의 롤백 결과(`reverted: true`)는 부모 변경 없음이므로
+   * 취소(canceled) semantics의 `layoutMove`로 통지한다.
+   *
+   * @param frame - 활성 드래그 frame
+   * @param event - mouseup 이벤트
+   * @param dragTargets - 드래그 대상 최상위 frame 목록
+   * @param deltaX - 드래그 X 델타 (px)
+   * @param deltaY - 드래그 Y 델타 (px)
+   * @param isTopLevel - 활성 frame이 dragTargets에 포함되는지 여부
+   * @returns 없음
+   */
+  private _finalizeDrop(
+    frame: LayoutFrameElement,
+    event: MouseEvent,
+    dragTargets: LayoutFrameElement[],
+    deltaX: number,
+    deltaY: number,
+    isTopLevel: boolean,
+  ): void {
+    const manager = this._manager;
+    const state = this._dragStates.get(frame);
+    if (!state) return;
+
     if (isTopLevel) {
       const startLeft = state.startLeft;
       const startTop = state.startTop;
@@ -939,11 +1004,21 @@ export class LayoutEditController {
         // frame가 제거되고 newFrame로 교체됨 → 선택 갱신
         applyHostTransform(frame, {});
         manager.selectLayout(reparentResult.newFrame);
-        manager._dispatchLayoutMove(
-          reparentResult.newFrame, startLeft, startTop, reparentResult.newFrame.left, reparentResult.newFrame.top, false,
-          reparentResult.container,
-          previousContainer ?? undefined,
-        );
+        if (reparentResult.reverted) {
+          // 롤백 복원: 부모 변경 없음 + 드래그 시작 위치 → 취소 semantics로 통지
+          manager._dispatchLayoutMove(
+            reparentResult.newFrame,
+            state.originalLeft, state.originalTop,
+            reparentResult.newFrame.left, reparentResult.newFrame.top,
+            true,
+          );
+        } else {
+          manager._dispatchLayoutMove(
+            reparentResult.newFrame, startLeft, startTop, reparentResult.newFrame.left, reparentResult.newFrame.top, false,
+            reparentResult.container,
+            previousContainer ?? undefined,
+          );
+        }
       } else {
         // reparent 실패 (부모 변경 없음): transform 초기화 후 일반 move 처리
         applyHostTransform(frame, {});
@@ -975,11 +1050,21 @@ export class LayoutEditController {
       if (targetReparentResult) {
         applyHostTransform(target, {});
         manager.selectLayout(targetReparentResult.newFrame);
-        manager._dispatchLayoutMove(
-          targetReparentResult.newFrame, targetState.startLeft, targetState.startTop, targetReparentResult.newFrame.left, targetReparentResult.newFrame.top, false,
-          targetReparentResult.container,
-          targetPreviousContainer ?? undefined,
-        );
+        if (targetReparentResult.reverted) {
+          // 롤백 복원: 부모 변경 없음 + 드래그 시작 위치 → 취소 semantics로 통지
+          manager._dispatchLayoutMove(
+            targetReparentResult.newFrame,
+            targetState.originalLeft, targetState.originalTop,
+            targetReparentResult.newFrame.left, targetReparentResult.newFrame.top,
+            true,
+          );
+        } else {
+          manager._dispatchLayoutMove(
+            targetReparentResult.newFrame, targetState.startLeft, targetState.startTop, targetReparentResult.newFrame.left, targetReparentResult.newFrame.top, false,
+            targetReparentResult.container,
+            targetPreviousContainer ?? undefined,
+          );
+        }
       } else {
         applyHostTransform(target, {});
         const result = this._computeNewPosition(target, deltaX, deltaY, targetState.startLeft, targetState.startTop);
@@ -992,16 +1077,6 @@ export class LayoutEditController {
         manager._dispatchLayoutMove(target, targetState.startLeft, targetState.startTop, target.left, target.top, false);
       }
     }
-
-    for (const target of dragTargets) {
-      target.flushDragRerender();
-      const targetState = this._dragStates.get(target);
-      if (targetState) targetState.reparentOutside = null;
-    }
-
-    manager._endLayoutDrag();
-    // 모든 드롭 처리(reparent 판정 포함) 이후에 히트 테스트 제외를 원복한다.
-    this._restoreDragHitTesting();
   }
 
   /**
@@ -1044,6 +1119,7 @@ export class LayoutEditController {
     this._flushRerenderAffectedTextFrames(frame, state);
     frame.style.cursor = this._isFrameEditable(frame) ? 'grab' : '';
     applyHostTransform(frame, {});
+    this._clearTransientOverlay();
 
     const manager = this._manager;
     const dragTargets = manager._getDragTargets();
@@ -2305,33 +2381,68 @@ export class LayoutEditController {
    *
    * `frame.data`로 현재 상태(자손 트리 포함)를 추출한 뒤, 새 컨테이너 내부 좌표계로
    * `left`/`top`/`width`/`height`/`position`을 변환하고 `zIndex`를 새 컨테이너의
-   * 최대값 + 1로 설정한다. 기존 frame를 제거하고 `newContainer.appendChildData()`로
+   * 최댓값 + 1로 설정한다. 기존 frame를 제거하고 `newContainer.appendChildData()`로
    * 새 frame를 생성하여, `data` setter의 전체 초기화 파이프라인이 실행되도록 한다.
+   *
+   * 일반 move 모드의 cross-page 드롭도 동일 경로를 사용한다. 페이지 간 이동은
+   * 단일 페이지 시절 설계의 예외 경로가 아니라 1급 시나리오로서 다음 계약을 지킨다:
+   *
+   * - **static 유지**: static frame는 grid(`model`) 호스트로만 이동한다. grid 없는
+   *   컨테이너로의 암묵적 absolute 전환은 하지 않는다 — grid를 확보하지 못하면
+   *   reparent를 중단(no-op)하고 원 페이지 이동으로 폴백한다.
+   * - **유실 불가 (원자성)**: 하위 Frame/Image/Table 엔진의 pending 변경은 진입부에서
+   *   `ensureCommitted()`로 커밋한다 (flush-then-read). 제거→추가 도중 실패하면
+   *   드래그 시작 상태로 롤백하여 프레임이 유실되지 않는다.
    *
    * @param frame - reparenting할 frame
    * @param clientX - 마우스 업 시점의 화면 x 좌표
    * @param clientY - 마우스 업 시점의 화면 y 좌표
-   * @param state - frame의 드래그 상태
-   * @returns `{ container: 새 부모, newFrame: 생성된 새 frame }`. 부모 변경이 없으면 `null`.
+   * @param state - frame의 드래그 상태 (롤백에 `original*` 필드 사용)
+   * @returns `{ container, newFrame, reverted }`. `reverted`가 `true`면 reparent 실패
+   *   후 원 컨테이너·원 위치로 롤백된 것이다. 부모 변경이 없으면 `null`.
    */
   private _tryReparent(
     frame: LayoutFrameElement,
     clientX: number,
     clientY: number,
-    _state: FrameDragState,
-  ): { container: LayoutFrameElement | LayoutPageElement | LayoutTableCellElement; newFrame: LayoutFrameElement } | null {
-    // 회전 프레임 v1 가드 (FRAME_ROTATION.md §6.2): reparent의 getBoundingClientRect
-    // 기반 좌표 변환/클램프는 회전 좌표계를 전제하지 않는다 — 진입 차단.
-    // (드래그 이동 자체는 클램핑 스켈레톤 경로로 이미 가능하다.)
-    if (frame.rotation !== undefined) return null;
+    state: FrameDragState,
+  ): { container: LayoutFrameElement | LayoutPageElement | LayoutTableCellElement; newFrame: LayoutFrameElement; reverted: boolean } | null {
     const newContainer = this._findReparentContainer(frame, clientX, clientY);
 
     if (!newContainer || newContainer === frame.parentElement) return null;
 
-    // frame의 현재 화면 위치를 새 컨테이너 내부 mm 좌표로 변환
+    // flush-then-read (DirtyPendingError 계약): 드래그 중 개별 setter로 발생한
+    // 하위 Frame/Image/Table 엔진의 pending 변경을 커밋한다. 편집 세션이 소유한
+    // 단락(TextFrame rAF 커밋)은 ensureCommitted가 건드리지 않는 기존 계약을 유지한다.
+    const owningPage = frame.closest('x-layout-page') as LayoutPageElement | null;
+    owningPage?.engine?.ensureCommitted();
+
+    // frame.data 추출 (자손 트리 포함). dirty가 남아 extractData가 거부하면
+    // 이 시점에는 아직 제거가 없으므로 안전하게 no-op 폴백한다 (유실 없음).
+    let frameData: FrameData;
+    try {
+      frameData = frame.data;
+    } catch (error) {
+      console.error('[layout-element] reparent 중단: frame 데이터 추출 거부(pending 변경 미커밋) — 원 페이지 유지', error);
+      return null;
+    }
+    // 롤백 스냅숏 — 이 시점의 프레임 상태에서 top-level 필드만 이후 변형된다.
+    const rollbackData: FrameData = { ...frameData };
+
+    // frame의 현재 화면 위치를 새 컨테이너 내부 mm 좌표로 변환.
+    // 회전 frame은 getBoundingClientRect()가 P-공간 AABB(부풀림)를 주므로,
+    // 회전 불변인 중심(AABB 중심)을 앵커로 잡고 (W/2, H/2)만 빼 S-공간 원점을 구한다.
+    // 드래그 중 transform translate(초과분)는 이미 AABB 중심에 반영돼 있으므로,
+    // 별도 보정 없이 AABB 중심이 곧 드롭 후 시각 중심과 일치한다.
     const frameRect = frame.getBoundingClientRect();
     const containerRect = newContainer.getBoundingClientRect();
     const manager = this._manager;
+
+    const engine = frame.engine;
+    const w = engine?.absWidth ?? manager.screenPxToMm(frameRect.width);
+    const h = engine?.absHeight ?? manager.screenPxToMm(frameRect.height);
+    const centerMmX = manager.screenPxToMm(frameRect.left + frameRect.width / 2 - containerRect.left);
+    const centerMmY = manager.screenPxToMm(frameRect.top + frameRect.height / 2 - containerRect.top);
 
     let containerPaddingLeft = 0;
     let containerPaddingTop = 0;
@@ -2340,8 +2451,8 @@ export class LayoutEditController {
       containerPaddingTop = newContainer.paddingTop ?? 0;
     }
 
-    const leftMm = Math.max(0, manager.screenPxToMm(frameRect.left - containerRect.left) - containerPaddingLeft);
-    const topMm = Math.max(0, manager.screenPxToMm(frameRect.top - containerRect.top) - containerPaddingTop);
+    const leftMm = Math.max(0, centerMmX - w / 2 - containerPaddingLeft);
+    const topMm = Math.max(0, centerMmY - h / 2 - containerPaddingTop);
 
     // 새 컨테이너 내에서 가장 높은 z-index + 1 (최댓값 Z_INDEX_MAX_LAYOUT 제한)
     // role=ad/header 고정 z-index(91000/91001)는 계산에서 제외
@@ -2354,9 +2465,6 @@ export class LayoutEditController {
         return z;
       }));
     const newZIndex = Math.min(maxZ + 1, Z_INDEX_MAX_LAYOUT);
-
-    // frame.data 추출 (자손 트리 포함). width/height는 원래 값(static: 컬럼/라인 수, absolute: mm)을 그대로 유지
-    const frameData = frame.data;
 
     // 원래 position 유지: static은 static으로 스냅, absolute는 absolute로 좌표 변환
     if (frameData.position === 'static' && newContainer.model) {
@@ -2403,7 +2511,8 @@ export class LayoutEditController {
     frameData.zIndex = newZIndex;
 
     // 기존 frame 제거
-    const previousContainer = frame.parentElement;
+    const previousContainer = frame.parentElement as
+      (LayoutFrameElement | LayoutPageElement | LayoutTableCellElement) | null;
 
     // layoutRemove 이벤트: frame 제거 이전에 발생해야 리스너가 DOM 분리 전 컨텍스트에 접근 가능
     if (previousContainer) {
@@ -2414,23 +2523,57 @@ export class LayoutEditController {
       });
     }
 
-    if (previousContainer && 'removeChildData' in previousContainer && frame.id) {
-      (previousContainer as unknown as { removeChildData: (id: string) => void }).removeChildData(frame.id);
-    } else {
-      frame.remove();
+    // 제거→추가는 원자적이어야 한다 — 추가가 실패한 채 제거만 남으면 프레임 유실이다.
+    // 실패 시 드래그 시작 상태(original*)로 롤백 복원한다.
+    let removed = false;
+    let newFrame: LayoutFrameElement | null = null;
+    try {
+      if (previousContainer && 'removeChildData' in previousContainer && frame.id) {
+        (previousContainer as unknown as { removeChildData: (id: string) => void }).removeChildData(frame.id);
+      } else {
+        frame.remove();
+      }
+      removed = true;
+
+      // 새 컨테이너에 데이터 주입하여 새 frame 생성
+      newFrame = newContainer.appendChildData(frameData) as LayoutFrameElement;
+    } catch (error) {
+      console.error('[layout-element] reparent 실패 — 원 컨테이너·원 위치로 롤백:', error);
+      if (removed && previousContainer) {
+        rollbackData.position = state.originalPosition;
+        rollbackData.left = state.originalLeft;
+        rollbackData.top = state.originalTop;
+        rollbackData.width = state.originalWidth;
+        rollbackData.height = state.originalHeight;
+
+        let restoredFrame: LayoutFrameElement | null = null;
+        try {
+          restoredFrame = previousContainer.appendChildData(rollbackData) as LayoutFrameElement;
+        } catch (rollbackError) {
+          console.error('[layout-element] reparent 롤백 실패 — 프레임 복원 불가:', rollbackError);
+        }
+        if (restoredFrame) {
+          // layoutAdd 이벤트: layoutRemove(위에서 발생)와 쌍을 이뤄 복원을 알린다.
+          manager._dispatchLayoutAdd({
+            element: restoredFrame,
+            container: previousContainer as HTMLElement,
+            source: 'reparent',
+          });
+          return { container: previousContainer, newFrame: restoredFrame, reverted: true };
+        }
+      }
+      return null;
     }
 
-    // 새 컨테이너에 데이터 주입하여 새 frame 생성
-    const newFrame = newContainer.appendChildData(frameData) as LayoutFrameElement;
-
-    // layoutAdd 이벤트: 새 컨테이너에 추가됨
+    // layoutAdd 이벤트: 새 컨테이너에 추가됨. 추가 성공 이후의 리스너 오류는
+    // 프레임 배치에 영향하지 않으므로 전파한다 (롤백하면 이중 생성).
     manager._dispatchLayoutAdd({
       element: newFrame,
       container: newContainer as HTMLElement,
       source: 'reparent',
     });
 
-    return { container: newContainer, newFrame };
+    return { container: newContainer, newFrame, reverted: false };
   }
 
   /**
@@ -2471,9 +2614,14 @@ export class LayoutEditController {
   private _findReparentContainer(frame: LayoutFrameElement, clientX: number, clientY: number): LayoutFrameElement | LayoutPageElement | LayoutTableCellElement | null {
     const manager = this._manager;
     const rootId = manager.editableRootId;
-    const rootFrame = rootId
-      ? document.getElementById(rootId) as LayoutFrameElement | null
-      : null;
+    // editableRootId는 "frame-scoped 편집 루트"일 때만 reparent를 그 frame로 한정한다.
+    // layout role은 문서 id를 루트로 지정하는데, 이는 "제한 없음"을 의미한다(문서는
+    // frame이 아니므로). 문서 id(또는 기타 비-frame id)가 지정된 경우 rootFrame을
+    // null로 취급해야 페이지 간 reparent가 페이지 폴백 경로를 타고 정상 동작한다.
+    // (문서를 LayoutFrameElement로 위장하면 페이지가 전부 스킵되고, 최종 폴백이
+    //  grid 없는 문서를 컨테이너로 반환해 static reparent가 중단된다.)
+    const rootElement = rootId ? document.getElementById(rootId) : null;
+    const rootFrame = rootElement instanceof LayoutFrameElement ? rootElement : null;
 
     const elements = document.elementsFromPoint(clientX, clientY);
 
@@ -2586,7 +2734,7 @@ export class LayoutEditController {
           // 커서 지점의 편집 페이지(드래그 frame 가림·빈 히트 스택도 rect 폴백으로
           // 해석)가 소속 페이지와 다르면 그 페이지로 reparent한다. 같은 페이지면
           // 소속 페이지(= 현재 부모)를 반환해 부모 변경 없음 → 일반 move로 귀결.
-          const cursorPage = manager.resolvePageAtPoint(clientX, clientY);
+           const cursorPage = manager.resolvePageAtPoint(clientX, clientY);
           newContainer = cursorPage ?? (frame.closest('x-layout-page') as LayoutPageElement | null);
         }
       }
@@ -2635,16 +2783,42 @@ export class LayoutEditController {
    * 클램핑이 걸려 부모 밖으로 나가면 `frame.left`/`frame.top`을 클램핑 위치로 고정하고
    * `frame.style.transform`으로 초과분만 추가 이동하여 부모 렌더링 크기를 유지한다.
    * 다시 부모 안으로 돌아오면 transform을 해제하고 일반 이동으로 복귀한다.
+   *
+   * 커서가 frame 소속이 아닌 다른 페이지 위(`crossTargetPage`)에 있고 frame이 static이면
+   * `_snapCrossPageStaticPreview`로 그 페이지의 그리드 셀(단/라인)에 시각적으로 스냅한다.
+   * 스냅 실패 시 기존 자유 이동(transform)으로 폴백한다.
+   *
+   * @param frame - 이동할 frame
+   * @param dx - 마우스 X delta (px)
+   * @param dy - 마우스 Y delta (px)
+   * @param state - frame의 드래그 상태
+   * @param crossTargetPage - 커서가 위치한 타깃 페이지. 같은 페이지면 `null`
    */
-  private _applyReparentDragMove(frame: LayoutFrameElement, dx: number, dy: number, state: FrameDragState): void {
+  private _applyReparentDragMove(
+    frame: LayoutFrameElement,
+    dx: number,
+    dy: number,
+    state: FrameDragState,
+    crossTargetPage: LayoutPageElement | null = null,
+  ): void {
     const manager = this._manager;
 
     // 클램핑된 위치 계산 (부모 안에서의 최대 이동 가능 위치)
     const clamped = this._computeNewPosition(frame, dx, dy, state.startLeft, state.startTop);
 
     // 클램핑 없는 자유 이동 위치 계산 (부모 밖으로 나가는 경우)
-    const deltaMmX = manager.screenDeltaToMm(dx);
-    const deltaMmY = manager.screenDeltaToMm(dy);
+    let deltaMmX = manager.screenDeltaToMm(dx);
+    let deltaMmY = manager.screenDeltaToMm(dy);
+    // 회전 frame: _computeNewPosition과 동일하게 델타를 역회전해 스켈레톤 좌표계로
+    // 강등 — isInside 판정(클램프 vs 자유)이 일관된 좌표계에서 이뤄져야 부모 밖
+    // 진입 시점이 정확해진다 (역회전 없으면 회전 frame은 항상 "밖"으로 판정).
+    const ownTransform = frame.engine?.absTransformS;
+    if (ownTransform && (Math.abs(ownTransform.b) > 1e-9 || Math.abs(ownTransform.c) > 1e-9)) {
+      const rx = ownTransform.a * deltaMmX + ownTransform.b * deltaMmY;
+      const ry = ownTransform.c * deltaMmX + ownTransform.d * deltaMmY;
+      deltaMmX = rx;
+      deltaMmY = ry;
+    }
     let freeLeft: number;
     let freeTop: number;
     if (frame.position === 'static') {
@@ -2708,8 +2882,134 @@ export class LayoutEditController {
       // scale의 영향을 받으므로, scale로 나누어 보정한다.
       const outsideDx = (state.lastClientX - state.reparentOutside.mouseStartX) / manager.scale;
       const outsideDy = (state.lastClientY - state.reparentOutside.mouseStartY) / manager.scale;
+
+      // static + cross-page: 타깃 페이지 그리드 셀에 시각적으로 스냅한다.
+      // mouseup의 `_tryReparent`는 `getBoundingClientRect()`(transform 포함)로
+      // 드롭 좌표를 계산하므로, 프리뷰 스냅이 곧 드롭 위치가 된다.
+      // 회전 프레임은 `_tryReparent`의 가드와 동일하게 스냅에서 제외한다.
+      if (
+        frame.position === 'static'
+        && frame.rotation === undefined
+        && crossTargetPage !== null
+        && this._snapCrossPageStaticPreview(frame, state, crossTargetPage)
+      ) {
+        return;
+      }
+
       applyHostTransform(frame, { translateX: outsideDx, translateY: outsideDy });
     }
+  }
+
+  /**
+   * cross-page 드래그 중 static frame을 타깃 페이지의 그리드 셀(컬럼/라인)에
+   * 시각적으로 스냅한다.
+   *
+   * mouseup 시 `_tryReparent`가 `frame.getBoundingClientRect()`(스냅 transform
+   * 포함)에서 `nearestColumn`/`nearestLine`을 계산하므로, 여기서 스냅된 시각적
+   * top-left가 곧 드롭 후 확정될 그리드 좌표가 된다.
+   *
+   * @param frame - 드래그 중인 static frame
+   * @param state - frame의 드래그 상태 (`reparentOutside`가 설정된 상태)
+   * @param targetPage - 커서가 위치한 타깃 페이지
+   * @returns 스냅 적용 여부. `targetPage.model`이 없으면 `false` (자유 이동 폴백)
+   */
+  private _snapCrossPageStaticPreview(
+    frame: LayoutFrameElement,
+    state: FrameDragState,
+    targetPage: LayoutPageElement,
+  ): boolean {
+    const manager = this._manager;
+    const outside = state.reparentOutside;
+    const targetModel = targetPage.model;
+    if (!outside || !targetModel) return false;
+
+    // 현재 transform을 해제한 기본 rect (부모 밖 진입 시 클램핑된 위치)
+    applyHostTransform(frame, {});
+    const baseRect = frame.getBoundingClientRect();
+    const targetRect = targetPage.getBoundingClientRect();
+
+    // 자유 시각 위치: 부모 밖 진입 시점부터의 마우스 delta
+    const freePxLeft = baseRect.left + (state.lastClientX - outside.mouseStartX);
+    const freePxTop = baseRect.top + (state.lastClientY - outside.mouseStartY);
+
+    // 타깃 페이지 mm 좌표 → nearestColumn/nearestLine (드롭 공식과 동일)
+    const leftMm = manager.screenPxToMm(freePxLeft - targetRect.left);
+    const topMm = manager.screenPxToMm(freePxTop - targetRect.top);
+
+    const { columnCoords, lineHeight, editableWidth, columnCount } = targetModel;
+    const avgColWidth = editableWidth / columnCount;
+    const editAreaLeft = columnCoords[0]?.x1 ?? 0;
+    const editAreaTop = columnCoords[0]?.y1 ?? 0;
+
+    const nearestColumn = Math.round((leftMm - editAreaLeft) / avgColWidth);
+    const nearestLine = Math.round((topMm - editAreaTop) / lineHeight);
+    const clamped = clampStaticToContainer(
+      targetPage,
+      nearestColumn,
+      nearestLine,
+      frame.width,
+      frame.height,
+    );
+
+    // 스냅된 셀의 화면 px 좌표
+    const pxPerMm = 1 / manager.screenPxToMm(1);
+    const cellPxLeft = targetRect.left + pxPerMm * (columnCoords[clamped.left]?.x1 ?? 0);
+    const cellPxTop = targetRect.top + pxPerMm * (editAreaTop + lineHeight * clamped.top);
+
+    applyHostTransform(frame, {
+      translateX: (cellPxLeft - baseRect.left) / manager.scale,
+      translateY: (cellPxTop - baseRect.top) / manager.scale,
+    });
+    return true;
+  }
+
+  /**
+   * 크로스페이지 드래그 중 드래그 frame들의 임시 오버레이를 적용/갱신/해제한다.
+   *
+   * 커서가 다른 페이지(`crossTargetPage`) 위에 있으면 드래그 중인 모든 frame
+   * (단일·다중 선택)의 현재 화면 위치(transform 포함)를 대상 페이지 로컬 mm로
+   * 변환해 `TransientOverlay`를 주입하고, 대상 페이지 문단이 드래그 중에도
+   * 회피하도록 한다. 페이지를 벗어나거나 드래그가 종료되면 이전 페이지의
+   * 임시 오버레이를 해제한다.
+   *
+   * @param frames - 드래그 중인 frame들 (단일·다중 선택)
+   * @param crossTargetPage - 커서가 위치한 타깃 페이지. 없으면 `null`(해제)
+   */
+  private _applyCrossPageOverlays(
+    frames: LayoutFrameElement[],
+    crossTargetPage: LayoutPageElement | null,
+  ): void {
+    if (this._transientOverlayPage && this._transientOverlayPage !== crossTargetPage) {
+      this._transientOverlayPage.setTransientDragOverlays([]);
+      this._transientOverlayPage = null;
+    }
+    if (!crossTargetPage) return;
+
+    const targetRect = crossTargetPage.getBoundingClientRect();
+    const manager = this._manager;
+    // 매 이동마다 새 인스턴스 — 참조 변화가 overlayEngines 캐시를 무효화한다.
+    const overlays: FrameEngine[] = [];
+    for (const frame of frames) {
+      if (!frame.engine) continue;
+      const frameRect = frame.getBoundingClientRect();
+      const rect: AbsRect = {
+        absLeft: manager.screenPxToMm(frameRect.left - targetRect.left),
+        absTop: manager.screenPxToMm(frameRect.top - targetRect.top),
+        absWidth: manager.screenPxToMm(frameRect.width),
+        absHeight: manager.screenPxToMm(frameRect.height),
+      };
+      overlays.push(new TransientOverlay(frame.engine, rect) as unknown as FrameEngine);
+    }
+    this._transientOverlayPage = crossTargetPage;
+    crossTargetPage.setTransientDragOverlays(overlays);
+  }
+
+  /** 크로스페이지 드래그 중 임시 오버레이를 전부 해제한다. */
+  private _clearTransientOverlay(): void {
+    if (this._transientOverlayPage) {
+      this._transientOverlayPage.setTransientDragOverlays([]);
+    }
+    this._transientOverlayPage = null;
   }
 
   /**
@@ -2853,6 +3153,7 @@ export class LayoutEditController {
       this._activeDragFrame = null;
     }
     this._restoreDragHitTesting();
+    this._clearTransientOverlay();
     if (this._activeResizeFrame) {
       const state = this._resizeStates.get(this._activeResizeFrame);
       if (state) {

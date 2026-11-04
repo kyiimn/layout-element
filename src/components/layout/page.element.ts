@@ -892,6 +892,30 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     Element.prototype.remove.call(child);
     this.layout();
     this.render();
+    // 오버랩 회피 재계산: 제거된 frame와 겹치던 형제 단락을 재렌더링한다.
+    // frame 레벨 removeChildData와 대칭 — page에는 requestRerenderAffectedTextFrames가
+    // 없으므로 남은 frame 각각에 대해 호출해 크로스페이지 이동 시 원 페이지의
+    // 텍스트가 빈 공간을 다시 채우도록 한다.
+    for (const remaining of this.items) {
+      remaining.requestRerenderAffectedTextFrames();
+    }
+  }
+
+  /**
+   * 크로스페이지 드래그 중 임시 오버레이를 적용/해제하고 문단을 재렌더링한다.
+   *
+   * 드래그 중인 frame(다중 선택이면 여럿)을 이 페이지 문단의 `overlayEngines`에
+   * 주입하여 텍스트가 회피하도록 하고, 교차하는 문단만 즉시 재렌더링한다.
+   * 빈 배열이면 임시 오버레이를 해제해 원래 래핑으로 복귀한다.
+   *
+   * @param overlays - 드래그 중인 frame들의 `TransientOverlay` (FrameEngine으로 캐스팅).
+   *   빈 배열이면 해제.
+   */
+  setTransientDragOverlays(overlays: FrameEngine[]): void {
+    this._engine?.setTransientOverlays(overlays);
+    for (const tf of this.querySelectorAll<LayoutTextFrameElement>('x-layout-text-frame')) {
+      tf.renderForDrag();
+    }
   }
 
   /**
