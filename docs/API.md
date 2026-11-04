@@ -151,7 +151,7 @@ class LayoutDocumentElement extends HTMLElement
 | `stories` (get) | `StoryData[] \| undefined` | — | 현재 스레딩 정의. |
 | `width` / `height` (get) | `number` (mm) | — | 문서 기준 용지 크기 (새 페이지 기본값). |
 | `columns` / `gap` (get) | `number \| number[]` | — | 문서 기준 컬럼 그리드 (새 페이지 기본값). |
-| `pageStart` / `spreadPages` (get) | `'left' \| 'right'` / `number` | — | 페이지 흐름 시작 방향 (recto/verso) / 펼침면 구성 페이지 수. |
+| `pageStart` / `spreadPages` (get) | `'left' \| 'right'` / `number` | — | 페이지 흐름 시작 방향 (recto/verso) / 펼침면 구성 페이지 수 — 스프레드 행 사이 `SPREAD_ROW_GAP_MM` 간격과 행별 종이 그림자로 렌더. |
 | `parkedPageIds` (get) | `string[]` | — | 분리 보관 중인 페이지 id 목록. |
 | `items` (get) | `LayoutPageElement[]` | — | 마운트된 페이지 요소 배열 (parked 제외). |
 
