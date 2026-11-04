@@ -1,0 +1,570 @@
+{
+    "pages": [
+        {
+            "width": 391,
+            "height": 545,
+            "paddingTop": 10,
+            "paddingBottom": 10,
+            "paddingLeft": 10,
+            "paddingRight": 10,
+            "columns": [
+                57.666666666666664,
+                57.666666666666664,
+                57.666666666666664,
+                57.666666666666664,
+                57.666666666666664,
+                57.666666666666664
+            ],
+            "gap": 5,
+            "pageNumber": 1,
+            "paragraphStyle": {
+                "indent": 0,
+                "lineGap": 1.25,
+                "wordWrap": false,
+                "textAlign": "justify",
+                "lineGapMode": "ratio",
+                "verticalAlign": "top",
+                "hangingPunctuation": false
+            },
+            "textStyle": {
+                "color": "검정",
+                "outline": 0,
+                "fontSize": 4,
+                "breakline": false,
+                "fontStyle": "normal",
+                "underline": false,
+                "fontFamily": "중앙신문명조",
+                "fontWeight": 400,
+                "spaceRatio": 0.5,
+                "widthRatio": 1,
+                "outlineColor": "",
+                "letterSpacing": -0.1,
+                "breaklineColor": "",
+                "underlineColor": ""
+            },
+            "children": [
+                {
+                    "type": "frame",
+                    "left": 1,
+                    "top": 5,
+                    "width": 4,
+                    "height": 29,
+                    "position": "static",
+                    "zIndex": 2,
+                    "role": "none",
+                    "backgroundOpacity": 1,
+                    "borderTopWidth": 0,
+                    "borderBottomWidth": 0,
+                    "borderLeftWidth": 0,
+                    "borderRightWidth": 0,
+                    "borderStyle": "solid",
+                    "paddingTop": 0,
+                    "paddingRight": 0,
+                    "paddingBottom": 0,
+                    "paddingLeft": 0,
+                    "priority": 0,
+                    "children": {
+                        "type": "text-frame",
+                        "content": [
+                            "이재명 정부 임기 마지막 해인 2030년까지 총지출이 당초 정부 예상보다 약 80조원 늘어날 것이라는 국회 예산정책처의 전망이 나왔다. 현금성 복지 정책 확대와 급격한 초고령화 등으로 정부 지출이 가파르게 늘고 있지만 재정수지가 악화하는 임기 후반기 복지 지출을 과소 추계한 데 따른 것으로 분석된다. 예정처는 반도체 호황에 기댄 지출 확대 계획이 재정위험으로 작용하지 않도록 수지 개선 노력이 필요하다고 제언했다.\n3일 예정처의 2026~2030년 중기재정전망 등에 따르면 정부의 총지출은 올해 756조5000억원에서 2030년 1035조8000억원으로 급증할 것으로 전망했다. 연간 더 늘어나는 총지출 규모는 올해 3조4000억원을 비롯해 2027년 6조4000억원, 2028년 14조5000억원, 2029년 25조원, 2030년 30조6000억원 등이다.\n총지출 증가는 대부분 복지 관련 의무지출 증가에서 비롯됐다. 예정처는 복지 관련 의무지출 규모가 2030년까지 5년간 당초 정부 전망보다 51조9000억원 클 것으로 내다봤다. 항목별로 공적연금(22조7000억원)과 사회보험(15조3000억원), 공공부조(12조2000억원), 기타복지(1조7000억원) 등이다.\n예정처는 \"이 차이는 정부 예측이 최근 복지 분야 의무지출 증가 추세와 내년 이후 정책 변화 등에도 불구하고 상대적으로 낮게 계획된 것에 기인한다\"고 지적했다. 특히 국민연금, 고용보험, 기초연금 등에서 정부 추계와의 차이가 각각 21조원, 9조6000억원, 6조4000억원으로 크게 나타났다.\n총수입도 국세수입이 140조3000억원 더 걷히며 153조6000억원 증가할 것으로 예상됐다. 지난 9월 세수 재추계 기준으로 정부의 세수 추계치가 국회 추계치보다 약 90조5000억원 과소 추계됐다. 내년 예산안 등 주요 정책 변화를 반영하지 않은 현행 수준으로 봐도 세수가 10조4000억원 늘어날 전망이다\n이재명 정부는 인공지능(AI) 대전환 등에 나랏돈을 풀어 경제 성장률을 끌어올린다는 계획으로 임기 5년간 재량지출 증가폭(8.3%)을 역대 최대로 늘렸다. 최근 10년간(2015~2025년) 연평균 증가율(4.7%)을 크게 웃도는 역대 최대 수준으로, 급격한 고령화에 따라 기초연금 등 의무지출 증가로 경제 대응에 쓸 돈이 점점 부족해진다\n는 지적이 나왔다. 예정처는 \"정부의1재량지출 계획은 향후 예상되는 세수 증가를 전제로 하는데, 이러한 세수 증가가 전망에 미치지 못할 경우 이러한 재량지출 계획은 재정위험 요인이 될 수 있다\"고 짚었다.\n전문가들은 정부가 반도체 호황기에 기댄 낙관적인 세입·세출 추계와 잠재적 적자 요인을 과소평가해 구조적 재정적자 위험을 간과한 점도 있다고 지적했다. 김우철 시립대 세무학과 교수는 \"인구구조 변화(고령화)와 거시경제 여건에 강하게 연동되는 복지 분야의 의무지출은 정부의 단순 선형 추계보다 훨씬 가파르게 증가할 가능성이 높다\"고 말했다.\n꼭 봐야 할 주요 뉴스\n'제발 적당히 좀 해라' 3만5000명 뛴 마라톤에 난리…\"빵은 오늘까지, 쓰레기 난장판\"\n\"한국인만 아는 보물창고였는데\"…해외 MZ 부모도 몰려와 발품파는 '이 시장'\n\"냉동고가 50도 펄펄\" 음식 다 썩어… '식량 테러'에 유럽 마트 쑥대밭\n\"매일 밤 은밀한 사생활 털어놨는데…\" 내 '대화 기록' 팔릴 수 있다고?\n\"비싸도 한국인들은 오니까\"…일본 호텔 숙박비 1년 새 9% 급등\n예정처에 따르면 관리재정수지는 2028년 다시 적자로 전환되고 이후 그 규모 또한 2028년 41조8000억원, 2029년 78조3000억원으로 늘어나 현정부 임기 마지막 해인 2030년(92조1000억원) 100조원 안팎으로 커질 것으로 예상된다. 예정처는 \"총수입 증가 확대로 내년 관리재정수지가 올해보다 개선되나 이는 일시적인 것\"이라며 \"임기 후반기 다시 악화하는 관리재정수지 개선을 위한 노력이 필요하다\"고 제언했다"
+                        ],
+                        "column": [
+                            57.666666666666664,
+                            57.666666666666664,
+                            57.666666666666664,
+                            57.666666666666664
+                        ],
+                        "gap": [
+                            5,
+                            5,
+                            5
+                        ],
+                        "textWrapMode": "bounding-box",
+                        "zIndex": 0
+                    }
+                },
+                {
+                    "type": "frame",
+                    "left": 2,
+                    "top": 15,
+                    "width": 1,
+                    "height": 11,
+                    "position": "static",
+                    "zIndex": 3,
+                    "role": "none",
+                    "backgroundOpacity": 1,
+                    "borderTopWidth": 0,
+                    "borderBottomWidth": 0,
+                    "borderLeftWidth": 0,
+                    "borderRightWidth": 0,
+                    "borderStyle": "solid",
+                    "paddingTop": 0,
+                    "paddingRight": 0,
+                    "paddingBottom": 0,
+                    "paddingLeft": 0,
+                    "contentUid": "c61a8a74-ea7a-4a6f-bc77-44b79659022d",
+                    "groupMember": "c61a8a74-ea7a-4a6f-bc77-44b79659022d",
+                    "priority": 0,
+                    "children": {
+                        "type": "image",
+                        "url": "IMAGE/c61a8a74-ea7a-4a6f-bc77-44b79659022d",
+                        "x": -16.23284313725489,
+                        "y": 0,
+                        "width": 90.13235294117645,
+                        "height": 54,
+                        "dpi": 200,
+                        "textWrapMode": "contour",
+                        "zIndex": 0,
+                        "originalWidth": 28.828999999999997,
+                        "originalHeight": 17.272000000000002,
+                        "objectFit": "cover"
+                    }
+                }
+            ]
+        },
+        {
+            "width": 391,
+            "height": 545,
+            "paddingTop": 10,
+            "paddingBottom": 10,
+            "paddingLeft": 10,
+            "paddingRight": 10,
+            "columns": [
+                57.666666666666664,
+                57.666666666666664,
+                57.666666666666664,
+                57.666666666666664,
+                57.666666666666664,
+                57.666666666666664
+            ],
+            "gap": 5,
+            "pageNumber": 2,
+            "paragraphStyle": {
+                "indent": 0,
+                "lineGap": 1.25,
+                "wordWrap": false,
+                "textAlign": "justify",
+                "lineGapMode": "ratio",
+                "verticalAlign": "top",
+                "hangingPunctuation": false
+            },
+            "textStyle": {
+                "color": "검정",
+                "outline": 0,
+                "fontSize": 4,
+                "breakline": false,
+                "fontStyle": "normal",
+                "underline": false,
+                "fontFamily": "중앙신문명조",
+                "fontWeight": 400,
+                "spaceRatio": 0.5,
+                "widthRatio": 1,
+                "outlineColor": "",
+                "letterSpacing": -0.1,
+                "breaklineColor": "",
+                "underlineColor": ""
+            },
+            "children": [
+                {
+                    "type": "frame",
+                    "left": 1,
+                    "top": 5,
+                    "width": 4,
+                    "height": 29,
+                    "position": "static",
+                    "zIndex": 2,
+                    "role": "none",
+                    "backgroundOpacity": 1,
+                    "borderTopWidth": 0,
+                    "borderBottomWidth": 0,
+                    "borderLeftWidth": 0,
+                    "borderRightWidth": 0,
+                    "borderStyle": "solid",
+                    "paddingTop": 0,
+                    "paddingRight": 0,
+                    "paddingBottom": 0,
+                    "paddingLeft": 0,
+                    "priority": 0,
+                    "children": {
+                        "type": "text-frame",
+                        "content": [
+                            "이재명 정부 임기 마지막 해인 2030년까지 총지출이 당초 정부 예상보다 약 80조원 늘어날 것이라는 국회 예산정책처의 전망이 나왔다. 현금성 복지 정책 확대와 급격한 초고령화 등으로 정부 지출이 가파르게 늘고 있지만 재정수지가 악화하는 임기 후반기 복지 지출을 과소 추계한 데 따른 것으로 분석된다. 예정처는 반도체 호황에 기댄 지출 확대 계획이 재정위험으로 작용하지 않도록 수지 개선 노력이 필요하다고 제언했다.\n3일 예정처의 2026~2030년 중기재정전망 등에 따르면 정부의 총지출은 올해 756조5000억원에서 2030년 1035조8000억원으로 급증할 것으로 전망했다. 연간 더 늘어나는 총지출 규모는 올해 3조4000억원을 비롯해 2027년 6조4000억원, 2028년 14조5000억원, 2029년 25조원, 2030년 30조6000억원 등이다.\n총지출 증가는 대부분 복지 관련 의무지출 증가에서 비롯됐다. 예정처는 복지 관련 의무지출 규모가 2030년까지 5년간 당초 정부 전망보다 51조9000억원 클 것으로 내다봤다. 항목별로 공적연금(22조7000억원)과 사회보험(15조3000억원), 공공부조(12조2000억원), 기타복지(1조7000억원) 등이다.\n예정처는 \"이 차이는 정부 예측이 최근 복지 분야 의무지출 증가 추세와 내년 이후 정책 변화 등에도 불구하고 상대적으로 낮게 계획된 것에 기인한다\"고 지적했다. 특히 국민연금, 고용보험, 기초연금 등에서 정부 추계와의 차이가 각각 21조원, 9조6000억원, 6조4000억원으로 크게 나타났다.\n총수입도 국세수입이 140조3000억원 더 걷히며 153조6000억원 증가할 것으로 예상됐다. 지난 9월 세수 재추계 기준으로 정부의 세수 추계치가 국회 추계치보다 약 90조5000억원 과소 추계됐다. 내년 예산안 등 주요 정책 변화를 반영하지 않은 현행 수준으로 봐도 세수가 10조4000억원 늘어날 전망이다\n이재명 정부는 인공지능(AI) 대전환 등에 나랏돈을 풀어 경제 성장률을 끌어올린다는 계획으로 임기 5년간 재량지출 증가폭(8.3%)을 역대 최대로 늘렸다. 최근 10년간(2015~2025년) 연평균 증가율(4.7%)을 크게 웃도는 역대 최대 수준으로, 급격한 고령화에 따라 기초연금 등 의무지출 증가로 경제 대응에 쓸 돈이 점점 부족해진다\n는 지적이 나왔다. 예정처는 \"정부의1재량지출 계획은 향후 예상되는 세수 증가를 전제로 하는데, 이러한 세수 증가가 전망에 미치지 못할 경우 이러한 재량지출 계획은 재정위험 요인이 될 수 있다\"고 짚었다.\n전문가들은 정부가 반도체 호황기에 기댄 낙관적인 세입·세출 추계와 잠재적 적자 요인을 과소평가해 구조적 재정적자 위험을 간과한 점도 있다고 지적했다. 김우철 시립대 세무학과 교수는 \"인구구조 변화(고령화)와 거시경제 여건에 강하게 연동되는 복지 분야의 의무지출은 정부의 단순 선형 추계보다 훨씬 가파르게 증가할 가능성이 높다\"고 말했다.\n꼭 봐야 할 주요 뉴스\n'제발 적당히 좀 해라' 3만5000명 뛴 마라톤에 난리…\"빵은 오늘까지, 쓰레기 난장판\"\n\"한국인만 아는 보물창고였는데\"…해외 MZ 부모도 몰려와 발품파는 '이 시장'\n\"냉동고가 50도 펄펄\" 음식 다 썩어… '식량 테러'에 유럽 마트 쑥대밭\n\"매일 밤 은밀한 사생활 털어놨는데…\" 내 '대화 기록' 팔릴 수 있다고?\n\"비싸도 한국인들은 오니까\"…일본 호텔 숙박비 1년 새 9% 급등\n예정처에 따르면 관리재정수지는 2028년 다시 적자로 전환되고 이후 그 규모 또한 2028년 41조8000억원, 2029년 78조3000억원으로 늘어나 현정부 임기 마지막 해인 2030년(92조1000억원) 100조원 안팎으로 커질 것으로 예상된다. 예정처는 \"총수입 증가 확대로 내년 관리재정수지가 올해보다 개선되나 이는 일시적인 것\"이라며 \"임기 후반기 다시 악화하는 관리재정수지 개선을 위한 노력이 필요하다\"고 제언했다"
+                        ],
+                        "column": [
+                            57.666666666666664,
+                            57.666666666666664,
+                            57.666666666666664,
+                            57.666666666666664
+                        ],
+                        "gap": [
+                            5,
+                            5,
+                            5
+                        ],
+                        "textWrapMode": "bounding-box",
+                        "zIndex": 0
+                    }
+                },
+                {
+                    "type": "frame",
+                    "left": 2,
+                    "top": 15,
+                    "width": 1,
+                    "height": 11,
+                    "position": "static",
+                    "zIndex": 3,
+                    "role": "none",
+                    "backgroundOpacity": 1,
+                    "borderTopWidth": 0,
+                    "borderBottomWidth": 0,
+                    "borderLeftWidth": 0,
+                    "borderRightWidth": 0,
+                    "borderStyle": "solid",
+                    "paddingTop": 0,
+                    "paddingRight": 0,
+                    "paddingBottom": 0,
+                    "paddingLeft": 0,
+                    "contentUid": "c61a8a74-ea7a-4a6f-bc77-44b79659022d",
+                    "groupMember": "c61a8a74-ea7a-4a6f-bc77-44b79659022d",
+                    "priority": 0,
+                    "children": {
+                        "type": "image",
+                        "url": "IMAGE/c61a8a74-ea7a-4a6f-bc77-44b79659022d",
+                        "x": -16.23284313725489,
+                        "y": 0,
+                        "width": 90.13235294117645,
+                        "height": 54,
+                        "dpi": 200,
+                        "textWrapMode": "contour",
+                        "zIndex": 0,
+                        "originalWidth": 28.828999999999997,
+                        "originalHeight": 17.272000000000002,
+                        "objectFit": "cover"
+                    }
+                }
+            ]
+        },
+        {
+            "width": 391,
+            "height": 545,
+            "paddingTop": 10,
+            "paddingBottom": 10,
+            "paddingLeft": 10,
+            "paddingRight": 10,
+            "columns": [
+                57.666666666666664,
+                57.666666666666664,
+                57.666666666666664,
+                57.666666666666664,
+                57.666666666666664,
+                57.666666666666664
+            ],
+            "gap": 5,
+            "pageNumber": 3,
+            "paragraphStyle": {
+                "indent": 0,
+                "lineGap": 1.25,
+                "wordWrap": false,
+                "textAlign": "justify",
+                "lineGapMode": "ratio",
+                "verticalAlign": "top",
+                "hangingPunctuation": false
+            },
+            "textStyle": {
+                "color": "검정",
+                "outline": 0,
+                "fontSize": 4,
+                "breakline": false,
+                "fontStyle": "normal",
+                "underline": false,
+                "fontFamily": "중앙신문명조",
+                "fontWeight": 400,
+                "spaceRatio": 0.5,
+                "widthRatio": 1,
+                "outlineColor": "",
+                "letterSpacing": -0.1,
+                "breaklineColor": "",
+                "underlineColor": ""
+            },
+            "children": [
+                {
+                    "type": "frame",
+                    "left": 1,
+                    "top": 5,
+                    "width": 4,
+                    "height": 29,
+                    "position": "static",
+                    "zIndex": 2,
+                    "role": "none",
+                    "backgroundOpacity": 1,
+                    "borderTopWidth": 0,
+                    "borderBottomWidth": 0,
+                    "borderLeftWidth": 0,
+                    "borderRightWidth": 0,
+                    "borderStyle": "solid",
+                    "paddingTop": 0,
+                    "paddingRight": 0,
+                    "paddingBottom": 0,
+                    "paddingLeft": 0,
+                    "priority": 0,
+                    "children": {
+                        "type": "text-frame",
+                        "content": [
+                            "이재명 정부 임기 마지막 해인 2030년까지 총지출이 당초 정부 예상보다 약 80조원 늘어날 것이라는 국회 예산정책처의 전망이 나왔다. 현금성 복지 정책 확대와 급격한 초고령화 등으로 정부 지출이 가파르게 늘고 있지만 재정수지가 악화하는 임기 후반기 복지 지출을 과소 추계한 데 따른 것으로 분석된다. 예정처는 반도체 호황에 기댄 지출 확대 계획이 재정위험으로 작용하지 않도록 수지 개선 노력이 필요하다고 제언했다.\n3일 예정처의 2026~2030년 중기재정전망 등에 따르면 정부의 총지출은 올해 756조5000억원에서 2030년 1035조8000억원으로 급증할 것으로 전망했다. 연간 더 늘어나는 총지출 규모는 올해 3조4000억원을 비롯해 2027년 6조4000억원, 2028년 14조5000억원, 2029년 25조원, 2030년 30조6000억원 등이다.\n총지출 증가는 대부분 복지 관련 의무지출 증가에서 비롯됐다. 예정처는 복지 관련 의무지출 규모가 2030년까지 5년간 당초 정부 전망보다 51조9000억원 클 것으로 내다봤다. 항목별로 공적연금(22조7000억원)과 사회보험(15조3000억원), 공공부조(12조2000억원), 기타복지(1조7000억원) 등이다.\n예정처는 \"이 차이는 정부 예측이 최근 복지 분야 의무지출 증가 추세와 내년 이후 정책 변화 등에도 불구하고 상대적으로 낮게 계획된 것에 기인한다\"고 지적했다. 특히 국민연금, 고용보험, 기초연금 등에서 정부 추계와의 차이가 각각 21조원, 9조6000억원, 6조4000억원으로 크게 나타났다.\n총수입도 국세수입이 140조3000억원 더 걷히며 153조6000억원 증가할 것으로 예상됐다. 지난 9월 세수 재추계 기준으로 정부의 세수 추계치가 국회 추계치보다 약 90조5000억원 과소 추계됐다. 내년 예산안 등 주요 정책 변화를 반영하지 않은 현행 수준으로 봐도 세수가 10조4000억원 늘어날 전망이다\n이재명 정부는 인공지능(AI) 대전환 등에 나랏돈을 풀어 경제 성장률을 끌어올린다는 계획으로 임기 5년간 재량지출 증가폭(8.3%)을 역대 최대로 늘렸다. 최근 10년간(2015~2025년) 연평균 증가율(4.7%)을 크게 웃도는 역대 최대 수준으로, 급격한 고령화에 따라 기초연금 등 의무지출 증가로 경제 대응에 쓸 돈이 점점 부족해진다\n는 지적이 나왔다. 예정처는 \"정부의1재량지출 계획은 향후 예상되는 세수 증가를 전제로 하는데, 이러한 세수 증가가 전망에 미치지 못할 경우 이러한 재량지출 계획은 재정위험 요인이 될 수 있다\"고 짚었다.\n전문가들은 정부가 반도체 호황기에 기댄 낙관적인 세입·세출 추계와 잠재적 적자 요인을 과소평가해 구조적 재정적자 위험을 간과한 점도 있다고 지적했다. 김우철 시립대 세무학과 교수는 \"인구구조 변화(고령화)와 거시경제 여건에 강하게 연동되는 복지 분야의 의무지출은 정부의 단순 선형 추계보다 훨씬 가파르게 증가할 가능성이 높다\"고 말했다.\n꼭 봐야 할 주요 뉴스\n'제발 적당히 좀 해라' 3만5000명 뛴 마라톤에 난리…\"빵은 오늘까지, 쓰레기 난장판\"\n\"한국인만 아는 보물창고였는데\"…해외 MZ 부모도 몰려와 발품파는 '이 시장'\n\"냉동고가 50도 펄펄\" 음식 다 썩어… '식량 테러'에 유럽 마트 쑥대밭\n\"매일 밤 은밀한 사생활 털어놨는데…\" 내 '대화 기록' 팔릴 수 있다고?\n\"비싸도 한국인들은 오니까\"…일본 호텔 숙박비 1년 새 9% 급등\n예정처에 따르면 관리재정수지는 2028년 다시 적자로 전환되고 이후 그 규모 또한 2028년 41조8000억원, 2029년 78조3000억원으로 늘어나 현정부 임기 마지막 해인 2030년(92조1000억원) 100조원 안팎으로 커질 것으로 예상된다. 예정처는 \"총수입 증가 확대로 내년 관리재정수지가 올해보다 개선되나 이는 일시적인 것\"이라며 \"임기 후반기 다시 악화하는 관리재정수지 개선을 위한 노력이 필요하다\"고 제언했다"
+                        ],
+                        "column": [
+                            57.666666666666664,
+                            57.666666666666664,
+                            57.666666666666664,
+                            57.666666666666664
+                        ],
+                        "gap": [
+                            5,
+                            5,
+                            5
+                        ],
+                        "textWrapMode": "bounding-box",
+                        "zIndex": 0
+                    }
+                },
+                {
+                    "type": "frame",
+                    "left": 2,
+                    "top": 15,
+                    "width": 1,
+                    "height": 11,
+                    "position": "static",
+                    "zIndex": 3,
+                    "role": "none",
+                    "backgroundOpacity": 1,
+                    "borderTopWidth": 0,
+                    "borderBottomWidth": 0,
+                    "borderLeftWidth": 0,
+                    "borderRightWidth": 0,
+                    "borderStyle": "solid",
+                    "paddingTop": 0,
+                    "paddingRight": 0,
+                    "paddingBottom": 0,
+                    "paddingLeft": 0,
+                    "contentUid": "c61a8a74-ea7a-4a6f-bc77-44b79659022d",
+                    "groupMember": "c61a8a74-ea7a-4a6f-bc77-44b79659022d",
+                    "priority": 0,
+                    "children": {
+                        "type": "image",
+                        "url": "IMAGE/c61a8a74-ea7a-4a6f-bc77-44b79659022d",
+                        "x": -16.23284313725489,
+                        "y": 0,
+                        "width": 90.13235294117645,
+                        "height": 54,
+                        "dpi": 200,
+                        "textWrapMode": "contour",
+                        "zIndex": 0,
+                        "originalWidth": 28.828999999999997,
+                        "originalHeight": 17.272000000000002,
+                        "objectFit": "cover"
+                    }
+                }
+            ]
+        },
+        {
+            "width": 391,
+            "height": 545,
+            "paddingTop": 10,
+            "paddingBottom": 10,
+            "paddingLeft": 10,
+            "paddingRight": 10,
+            "columns": [
+                57.666666666666664,
+                57.666666666666664,
+                57.666666666666664,
+                57.666666666666664,
+                57.666666666666664,
+                57.666666666666664
+            ],
+            "gap": 5,
+            "pageNumber": 4,
+            "paragraphStyle": {
+                "indent": 0,
+                "lineGap": 1.25,
+                "wordWrap": false,
+                "textAlign": "justify",
+                "lineGapMode": "ratio",
+                "verticalAlign": "top",
+                "hangingPunctuation": false
+            },
+            "textStyle": {
+                "color": "검정",
+                "outline": 0,
+                "fontSize": 4,
+                "breakline": false,
+                "fontStyle": "normal",
+                "underline": false,
+                "fontFamily": "중앙신문명조",
+                "fontWeight": 400,
+                "spaceRatio": 0.5,
+                "widthRatio": 1,
+                "outlineColor": "",
+                "letterSpacing": -0.1,
+                "breaklineColor": "",
+                "underlineColor": ""
+            },
+            "children": [
+                {
+                    "type": "frame",
+                    "left": 1,
+                    "top": 5,
+                    "width": 4,
+                    "height": 29,
+                    "position": "static",
+                    "zIndex": 2,
+                    "role": "none",
+                    "backgroundOpacity": 1,
+                    "borderTopWidth": 0,
+                    "borderBottomWidth": 0,
+                    "borderLeftWidth": 0,
+                    "borderRightWidth": 0,
+                    "borderStyle": "solid",
+                    "paddingTop": 0,
+                    "paddingRight": 0,
+                    "paddingBottom": 0,
+                    "paddingLeft": 0,
+                    "priority": 0,
+                    "children": {
+                        "type": "text-frame",
+                        "content": [
+                            "이재명 정부 임기 마지막 해인 2030년까지 총지출이 당초 정부 예상보다 약 80조원 늘어날 것이라는 국회 예산정책처의 전망이 나왔다. 현금성 복지 정책 확대와 급격한 초고령화 등으로 정부 지출이 가파르게 늘고 있지만 재정수지가 악화하는 임기 후반기 복지 지출을 과소 추계한 데 따른 것으로 분석된다. 예정처는 반도체 호황에 기댄 지출 확대 계획이 재정위험으로 작용하지 않도록 수지 개선 노력이 필요하다고 제언했다.\n3일 예정처의 2026~2030년 중기재정전망 등에 따르면 정부의 총지출은 올해 756조5000억원에서 2030년 1035조8000억원으로 급증할 것으로 전망했다. 연간 더 늘어나는 총지출 규모는 올해 3조4000억원을 비롯해 2027년 6조4000억원, 2028년 14조5000억원, 2029년 25조원, 2030년 30조6000억원 등이다.\n총지출 증가는 대부분 복지 관련 의무지출 증가에서 비롯됐다. 예정처는 복지 관련 의무지출 규모가 2030년까지 5년간 당초 정부 전망보다 51조9000억원 클 것으로 내다봤다. 항목별로 공적연금(22조7000억원)과 사회보험(15조3000억원), 공공부조(12조2000억원), 기타복지(1조7000억원) 등이다.\n예정처는 \"이 차이는 정부 예측이 최근 복지 분야 의무지출 증가 추세와 내년 이후 정책 변화 등에도 불구하고 상대적으로 낮게 계획된 것에 기인한다\"고 지적했다. 특히 국민연금, 고용보험, 기초연금 등에서 정부 추계와의 차이가 각각 21조원, 9조6000억원, 6조4000억원으로 크게 나타났다.\n총수입도 국세수입이 140조3000억원 더 걷히며 153조6000억원 증가할 것으로 예상됐다. 지난 9월 세수 재추계 기준으로 정부의 세수 추계치가 국회 추계치보다 약 90조5000억원 과소 추계됐다. 내년 예산안 등 주요 정책 변화를 반영하지 않은 현행 수준으로 봐도 세수가 10조4000억원 늘어날 전망이다\n이재명 정부는 인공지능(AI) 대전환 등에 나랏돈을 풀어 경제 성장률을 끌어올린다는 계획으로 임기 5년간 재량지출 증가폭(8.3%)을 역대 최대로 늘렸다. 최근 10년간(2015~2025년) 연평균 증가율(4.7%)을 크게 웃도는 역대 최대 수준으로, 급격한 고령화에 따라 기초연금 등 의무지출 증가로 경제 대응에 쓸 돈이 점점 부족해진다\n는 지적이 나왔다. 예정처는 \"정부의1재량지출 계획은 향후 예상되는 세수 증가를 전제로 하는데, 이러한 세수 증가가 전망에 미치지 못할 경우 이러한 재량지출 계획은 재정위험 요인이 될 수 있다\"고 짚었다.\n전문가들은 정부가 반도체 호황기에 기댄 낙관적인 세입·세출 추계와 잠재적 적자 요인을 과소평가해 구조적 재정적자 위험을 간과한 점도 있다고 지적했다. 김우철 시립대 세무학과 교수는 \"인구구조 변화(고령화)와 거시경제 여건에 강하게 연동되는 복지 분야의 의무지출은 정부의 단순 선형 추계보다 훨씬 가파르게 증가할 가능성이 높다\"고 말했다.\n꼭 봐야 할 주요 뉴스\n'제발 적당히 좀 해라' 3만5000명 뛴 마라톤에 난리…\"빵은 오늘까지, 쓰레기 난장판\"\n\"한국인만 아는 보물창고였는데\"…해외 MZ 부모도 몰려와 발품파는 '이 시장'\n\"냉동고가 50도 펄펄\" 음식 다 썩어… '식량 테러'에 유럽 마트 쑥대밭\n\"매일 밤 은밀한 사생활 털어놨는데…\" 내 '대화 기록' 팔릴 수 있다고?\n\"비싸도 한국인들은 오니까\"…일본 호텔 숙박비 1년 새 9% 급등\n예정처에 따르면 관리재정수지는 2028년 다시 적자로 전환되고 이후 그 규모 또한 2028년 41조8000억원, 2029년 78조3000억원으로 늘어나 현정부 임기 마지막 해인 2030년(92조1000억원) 100조원 안팎으로 커질 것으로 예상된다. 예정처는 \"총수입 증가 확대로 내년 관리재정수지가 올해보다 개선되나 이는 일시적인 것\"이라며 \"임기 후반기 다시 악화하는 관리재정수지 개선을 위한 노력이 필요하다\"고 제언했다"
+                        ],
+                        "column": [
+                            57.666666666666664,
+                            57.666666666666664,
+                            57.666666666666664,
+                            57.666666666666664
+                        ],
+                        "gap": [
+                            5,
+                            5,
+                            5
+                        ],
+                        "textWrapMode": "bounding-box",
+                        "zIndex": 0
+                    }
+                },
+                {
+                    "type": "frame",
+                    "left": 2,
+                    "top": 15,
+                    "width": 1,
+                    "height": 11,
+                    "position": "static",
+                    "zIndex": 3,
+                    "role": "none",
+                    "backgroundOpacity": 1,
+                    "borderTopWidth": 0,
+                    "borderBottomWidth": 0,
+                    "borderLeftWidth": 0,
+                    "borderRightWidth": 0,
+                    "borderStyle": "solid",
+                    "paddingTop": 0,
+                    "paddingRight": 0,
+                    "paddingBottom": 0,
+                    "paddingLeft": 0,
+                    "contentUid": "c61a8a74-ea7a-4a6f-bc77-44b79659022d",
+                    "groupMember": "c61a8a74-ea7a-4a6f-bc77-44b79659022d",
+                    "priority": 0,
+                    "children": {
+                        "type": "image",
+                        "url": "IMAGE/c61a8a74-ea7a-4a6f-bc77-44b79659022d",
+                        "x": -16.23284313725489,
+                        "y": 0,
+                        "width": 90.13235294117645,
+                        "height": 54,
+                        "dpi": 200,
+                        "textWrapMode": "contour",
+                        "zIndex": 0,
+                        "originalWidth": 28.828999999999997,
+                        "originalHeight": 17.272000000000002,
+                        "objectFit": "cover"
+                    }
+                }
+            ]
+        }
+    ],
+    "paragraphStyle": {
+        "indent": 0,
+        "lineGap": 1.25,
+        "wordWrap": false,
+        "textAlign": "justify",
+        "lineGapMode": "ratio",
+        "verticalAlign": "top",
+        "hangingPunctuation": false
+    },
+    "textStyle": {
+        "color": "검정",
+        "outline": 0,
+        "fontSize": 4,
+        "breakline": false,
+        "fontStyle": "normal",
+        "underline": false,
+        "fontFamily": "중앙신문명조",
+        "fontWeight": 400,
+        "spaceRatio": 0.5,
+        "widthRatio": 1,
+        "outlineColor": "",
+        "letterSpacing": -0.1,
+        "breaklineColor": "",
+        "underlineColor": ""
+    },
+    "width": 391,
+    "height": 545,
+    "columns": [
+        57.666666666666664,
+        57.666666666666664,
+        57.666666666666664,
+        57.666666666666664,
+        57.666666666666664,
+        57.666666666666664
+    ],
+    "gap": 5,
+    "pageStart": "left",
+    "spreadPages": 3,
+    "_editorMetadata": {
+        "toolbarMode": "layout-edit",
+        "selectedElementIds": [
+            "5u1ewtvvh2hl"
+        ],
+        "zoom": {
+            "mode": "width",
+            "customZoom": 100
+        },
+        "scrollPosition": {
+            "scrollLeft": 0,
+            "scrollTop": 0
+        },
+        "sidebarOpen": true,
+        "sidebarTab": "image",
+        "articleFilters": {
+            "pubDate": "20261102",
+            "pageNumber": 1,
+            "editionUid": "41bcc0aa-6409-44ad-84a9-9313f240d91e",
+            "regionUid": "",
+            "isFixed": "unfixed"
+        },
+        "imageFilters": {
+            "pubDate": "20261102",
+            "pageNumber": 1,
+            "editionUid": "41bcc0aa-6409-44ad-84a9-9313f240d91e",
+            "regionUid": "",
+            "imageType": "IMAGE",
+            "isFixed": "unfixed"
+        },
+        "adFilters": {
+            "pubDate": "20261102",
+            "pageNumber": 1,
+            "editionUid": "41bcc0aa-6409-44ad-84a9-9313f240d91e",
+            "adRegionUid": "",
+            "isFixed": "unfixed"
+        },
+        "snapEnabled": true,
+        "showPlaceholderBorders": true
+    }
+}
