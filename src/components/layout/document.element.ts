@@ -482,11 +482,13 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   /**
    * 페이지를 pageNumber 슬롯 순서로 펼침면(spread) 그리드에 절대 배치한다.
    *
-   * 배치 순서는 문서 순서가 아니라 pageNumber가 소유한다. 번호 1 페이지는
-   * 첫 행(커버행)에 단독으로 배치되며, 2번부터는 판독 순서대로 이후 행에
-   * spreadPages개씩 채워진다. 행 인덱스: n=1 → 0, n≥2 → 1 + floor((n-2) /
-   * spread). 배치는 항상 왼쪽→오른쪽이며, `pageStart`는 1페이지의 시작
-   * 위치만을 결정한다 (`'right'`이면 커버행 우측 끝, `'left'`이면 좌측 끝).
+   * 배치 순서는 문서 순서가 아니라 pageNumber가 소유한다. `pageStart`는
+   * 페이지 흐름이 그리드의 어느 쪽에서 시작하는지를 결정한다 (recto/verso
+   * 시작): 선형 슬롯 인덱스는 `lead + (n - 1)`이며, `lead`는 `'left'`이면 0
+   * — 1페이지가 첫 슬롯을 채우고 스프레드가 가득 차게 이어진다 (verso
+   * 시작), `'right'`이면 `spread - 1` — 1페이지 앞에 빈 슬롯을 두고 첫 행
+   * 우측 끝에서 시작한다 (recto 시작). 행 인덱스: floor(linear / spread),
+   * 열: linear % spread. 배치는 항상 왼쪽→오른쪽이다.
    *
    * 좌표는 문서 기준 너비(`this._width`)가 소유한다: 슬롯 pitch는
    * `max(문서 너비, 페이지 폭)`이며, 문서 너비보다 넓은 페이지는 이웃 슬롯을
@@ -556,11 +558,13 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       slots.push({ en, slot: sn, pitch: Math.max(docWidth, pageWidthOf(en)), height: pageHeightOf(en) });
     }
 
-    // 커버 행 컨벤션 (국배판 펼침): 번호 1 페이지는 첫 행에 단독으로 배치되고,
-    // 2번부터는 판독 순서대로 이후 행에 spreadPages개씩 채워진다.
-    // 행 인덱스: n=1 → 0, n≥2 → 1 + floor((n-2) / spread).
-    const rowOfSlot = (slot: number): number => (slot <= 1 ? 0 : 1 + Math.floor((slot - 2) / spread));
-    const posOfSlot = (slot: number): number => (slot <= 1 ? 0 : (slot - 2) % spread);
+    // 펼침면 오프셋 컨벤션 (recto/verso): pageStart는 페이지 흐름의 시작
+    // 쪽을 결정한다. left → lead 0 (1페이지가 첫 슬롯, 행이 가득 차게
+    // 이어진다 — verso 시작), right → lead spread-1 (1페이지 앞 빈 슬롯,
+    // 첫 행 우측 끝 — recto 시작). 선형 인덱스 lead+(n-1)을 행/열로 나눈다.
+    const lead = this._pageStart === 'right' ? spread - 1 : 0;
+    const rowOfSlot = (slot: number): number => Math.floor((lead + slot - 1) / spread);
+    const posOfSlot = (slot: number): number => (lead + slot - 1) % spread;
 
     interface Row { top: number; height: number; }
     const rows = new Map<number, Row>();
@@ -588,21 +592,13 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     let totalW = 0;
     for (const row of rows.keys()) {
       const rowSlots = slots.filter(s => rowOfSlot(s.slot) === row);
-      const gridColOf = (s: (typeof slots)[number]): number => {
-        if (row === 0) return this._pageStart === 'right' ? spread - 1 : 0;
-        return posOfSlot(s.slot);
-      };
+      const gridColOf = (s: (typeof slots)[number]): number => posOfSlot(s.slot);
       const colStarts: number[] = [];
       let acc = 0;
       for (let c = 0; c < spread; c++) {
         colStarts.push(acc);
         const over = rowSlots
-          .filter(s => {
-            const p = posOfSlot(s.slot);
-            return (row === 0
-              ? (this._pageStart === 'right' ? spread - 1 : 0)
-              : p) === c;
-          })
+          .filter(s => posOfSlot(s.slot) === c)
           .reduce((mx, s) => Math.max(mx, s.pitch), docWidth);
         acc += over;
       }
@@ -1085,7 +1081,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   get paddingLeft() { return this._paddingLeft; }
   /** 페이지 시작 방향 ('right' 기본) — 펼친면 계산의 기준 */
   get pageStart() { return this._pageStart; }
-  /** 펼친면 구성 페이지 수 (2 기본) */
+  /** 펼친면 구성 페이지 수 (1 기본 — 단면) */
   get spreadPages() { return this._spreadPages; }
 
   get visibleGuide() { return this._visibleGuide; }

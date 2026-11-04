@@ -201,8 +201,8 @@ try {
       pages: [mkPage('q1', 0, '가')],
     };
     await sleep(200);
-    out.spreadDefaults = docEl2.pageStart === 'right' && docEl2.spreadPages === 2
-      && docEl2.data.pageStart === 'right' && docEl2.data.spreadPages === 2;
+    out.spreadDefaults = docEl2.pageStart === 'right' && docEl2.spreadPages === 1
+      && docEl2.data.pageStart === 'right' && docEl2.data.spreadPages === 1;
     docEl2.remove();
 
     // (i) pageNumber 슬롯 그리드 배치 + 건너뜀 공간 확보
@@ -219,11 +219,11 @@ try {
       ],
     };
     await sleep(300);
-    // 커버 행 컨벤션 + 항상-LTR 배치 (spread=2, pageStart 'right'):
+    // 펼침면 오프셋 배치 (spread=2, pageStart 'right' → lead 1):
     // 행 0=[o2 단독, 앵커=right → left 190], 행 1=[o3 → left 0, top 100],
-    // 행 2=[o1(번호 5, pos 1) → left 190, top 200]. 번호 3·4는 행 1·2의
-    // 빈 슬롯으로 흡수된다. 배치는 항상 왼쪽→오른쪽이며 pageStart는
-    // 커버행(1페이지)의 시작 위치만을 결정한다.
+    // 행 2=[o1(번호 5, linear 5 → pos 1) → left 190, top 200]. 번호 3·4는
+    // 행 1·2의 빈 슬롯으로 흡수된다. 배치는 항상 왼쪽→오른쪽이며 pageStart는
+    // 페이지 흐름의 시작 쪽(lead)을 결정한다.
     const pos = (id) => {
       const el = [...docEl.querySelectorAll('x-layout-page')].find(p => p.id === id);
       return el ? `${el.style.left}/${el.style.top}` : '(missing)';
@@ -238,6 +238,28 @@ try {
     out.gapOk = parseFloat(out.grid.docH) === 300;
     out.gapDetail = `o2=${out.grid.o2} o3=${out.grid.o3} o1=${out.grid.o1} doc=${out.grid.docW}x${out.grid.docH}`;
     out.extractOrderOk = (docEl.data.pages ?? []).map(p => p.id).join(',') === 'o2,o3,o1';
+
+    // (i-2) verso 시작 배치 (spread=2, pageStart 'left' → lead 0):
+    // 1페이지가 첫 슬롯을 채우고 행이 가득 차게 이어진다 —
+    // 행 0=[v1 left 0, v2 left 190], 행 1=[v3 left 0 top 100, v4 left 190 top 100].
+    docEl.data = {
+      width: 190, height: 100, columns: 1, gap: 0,
+      paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
+      spreadPages: 2, pageStart: 'left',
+      pages: [
+        { ...mkPage('v1', 0, '가'), pageNumber: 1 },
+        { ...mkPage('v2', 0, '나'), pageNumber: 2 },
+        { ...mkPage('v3', 0, '다'), pageNumber: 3 },
+        { ...mkPage('v4', 0, '라'), pageNumber: 4 },
+      ],
+    };
+    await sleep(300);
+    out.gridLeft = { v1: pos('v1'), v2: pos('v2'), v3: pos('v3'), v4: pos('v4') };
+    out.leftOrderOk = out.gridLeft.v1 === '0mm/0mm'
+      && out.gridLeft.v2 === '190mm/0mm'
+      && out.gridLeft.v3 === '0mm/100mm'
+      && out.gridLeft.v4 === '190mm/100mm';
+    out.leftOrderDetail = `v1=${out.gridLeft.v1} v2=${out.gridLeft.v2} v3=${out.gridLeft.v3} v4=${out.gridLeft.v4}`;
     return out;
   });
 
@@ -258,10 +280,11 @@ try {
   check('G. 페이지 번호 자동 부여 (1,2)', r.autoNumbered === true);
   check('G. 호스트 지정 번호 보존 (99)', r.hostNumberKept === true);
   check('I. pageNumber 슬롯 그리드 배치 (spread 2, pageStart right)', r.orderOk === true, r.gapDetail);
+  check('I. verso 시작 배치 (spread 2, pageStart left)', r.leftOrderOk === true, r.leftOrderDetail);
   check('I. 건너뜀 행 공간 확보 (docH 300 = 3행)', r.gapOk === true, r.gapDetail);
   check('I. extractData 순서 추종', r.extractOrderOk === true);
   check('H. 읽기 방향·펼침면 지정값 왕복 (left/4)', r.spreadKept === true);
-  check('H. 생략 시 기본값 (right/2)', r.spreadDefaults === true);
+  check('H. 생략 시 기본값 (right/1)', r.spreadDefaults === true);
 
   await browser.close();
 } finally {
