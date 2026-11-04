@@ -193,14 +193,12 @@
     };
 
     const stories = [];
-    const stories = [];
     for (let c = 0; c < CHAINS; c++) {
       const ids = [];
       for (let f = 0; f < FRAMES_PER_CHAIN; f++) {
         ids.push(`vpage-${c * FRAMES_PER_CHAIN + f}-para`);
       }
       const story = buildStory(c);
-      stories.push(story);
       stories.push({ id: `story-${c}`, textFrameIds: ids, content: story });
     }
 
@@ -229,7 +227,7 @@
           children: {
             type: "text-frame",
             id: `vpage-${i}-para`,
-            content: frameInChain === 0 ? stories[chain] : "",
+            content: frameInChain === 0 ? stories[chain].content : "",
             paragraphStyle: {},
             textStyle: {},
           },
