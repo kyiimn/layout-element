@@ -30,7 +30,4 @@ export default defineConfig({
       insertTypesEntry: true,
     }),
   ],
-  server: {
-    open: '/examples/index.html',
-  },
 });
