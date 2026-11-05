@@ -24,11 +24,12 @@
  */
 
 import type { FrameEngine } from "./frame-engine";
-import type { ImageEngine } from "./image-engine";
-import { computeTextWrapSizeMm, mergeTextWrapParts } from "./overlap-engine";
+import { computeTextWrapSizeMm, mergeTextWrapParts, clampAbsRectToContent } from "./overlap-engine";
 import type {
   ImageEngineRef,
+  ImageOverlapSource,
   MmRect,
+  AbsRect,
   TextWrapMode,
   TextWrapParts,
   TextFrameWrapMode,
@@ -226,6 +227,11 @@ export function detectTextWrapWithCache(
     // 기울어진 라인 밴드와 정확히 교차 판정된다.
     const rel = relativeTransform(paraTransform, el.absTransformS);
     const relativeRotated = !isRelativeTranslationOnly(rel);
+    // 이미지 오버랩 간격(textWrapOffset) — 회전 경로에서도 반영해야 하므로
+    // y-밴드 스킵·쿼드/픽셀 판정 전에 미리 읽어 정규화한다 (비회전 경로는
+    // computeTextWrapSizeMm이 내부 정규화하므로 여기서만 쓰인다).
+    const overlayImg = el.contentType === "image" ? (el.contentElement as ImageOverlapSource | null) : null;
+    const pad = overlayImg ? normalizeWrapOffset(overlayImg.textWrapOffset) : null;
     // 문단 로컬 밴드 — rel 적용 쿼드와 같은 프레임 (lineRect − parentAbs.origin).
     // paraTransform이 항등(비회전 문단)이면 문단 로컬 === S-abs (기존 좌표 그대로).
     const localBand = paraOrigin
@@ -253,7 +259,7 @@ export function detectTextWrapWithCache(
         if (c.y < qMinY) qMinY = c.y;
         if (c.y > qMaxY) qMaxY = c.y;
       }
-      if (localBand.bottom <= qMinY || localBand.top >= qMaxY) continue;
+      if (localBand.bottom <= qMinY - (pad?.top ?? 0) || localBand.top >= qMaxY + (pad?.bottom ?? 0)) continue;
     } else {
       // fast-path: 기존 수직 밴드 스킵 그대로 (byte-identical)
       if (lineRectMm.bottom <= elRect.top || lineRectMm.top >= elRect.bottom) {
@@ -268,13 +274,22 @@ export function detectTextWrapWithCache(
     let type: { direction: "NONE" | "COVERS" | "PART"; parts: TextWrapParts[] };
 
     if (contentType === "image") {
-      const img = el.contentElement as ImageEngine | null;
+      const img = overlayImg;
       if (img) {
         mode = img.textWrapMode;
         padding = img.textWrapOffset;
+        // 'none' 조기 반환 — 회전/비회전 무관하게 오버랩 회피를 하지 않는다.
+        // overlayElements 목록 제외가 캐시 stale로 누락될 수 있으므로 이 관문이
+        // 세이프티 넷 역할을 한다 (computeTextWrapSizeMm의 'none' 조기 반환과 동일 계약).
+        if (mode === 'none') continue;
         if (relativeRotated) {
-          // 회전 상대각 ≠ 0: 쿼드 폴백 (v1 — 보수적, 문서화됨) — 문단 로컬 프레임
-          type = rotatedQuadTextWrap(localBand, rel, textFrameOrigin, el);
+          if (mode === 'contour') {
+            // 회전 상대각 ≠ 0 + contour: v2 픽셀 윤곽 샘플링 (쿼드 폴백 대신)
+            type = rotatedPixelTextWrap(localBand, rel, textFrameOrigin, el, img, pad);
+          } else {
+            // 회전 상대각 ≠ 0 + frame: 쿼드 스캔라인 (기하 AABB)
+            type = rotatedQuadTextWrap(localBand, rel, textFrameOrigin, el, pad);
+          }
         } else {
           // fast-path: 이미지 판정은 S-abs absRect/displayRect와 비교하므로
           // 라인 rect의 **S-abs 원본**을 전달한다 (문단 로컬 강등 금지 —
@@ -333,7 +348,24 @@ function relQuadInParaFrame(
   el: FrameEngine,
   paraOrigin: AbsTransformPoint | null,
 ): [AbsTransformPoint, AbsTransformPoint, AbsTransformPoint, AbsTransformPoint] {
-  const rect = el.absRect;
+  return relQuadFromRect(rel, el.absRect, paraOrigin);
+}
+
+/**
+ * 임의의 S-abs 사각형을 상대 아핀으로 문단 로컬 프레임 쿼드로 변환한다.
+ * `relQuadInParaFrame`의 rect 주입 버전 — 오버랩 간격(textWrapOffset)으로
+ * 확장된 사각형을 변환할 때 사용한다.
+ *
+ * @param rel - 상대 아핀 (T_para⁻¹ ∘ T_overlayS)
+ * @param rect - S-abs 사각형
+ * @param paraOrigin - 문단 프레임 원점 (없으면 null)
+ * @returns 문단 로컬 프레임 쿼드 4점
+ */
+function relQuadFromRect(
+  rel: AbsTransform,
+  rect: AbsRect,
+  paraOrigin: AbsTransformPoint | null,
+): [AbsTransformPoint, AbsTransformPoint, AbsTransformPoint, AbsTransformPoint] {
   const shift = (p: AbsTransformPoint): AbsTransformPoint =>
     paraOrigin
       ? { x: p.x - paraOrigin.x, y: p.y - paraOrigin.y }
@@ -344,6 +376,27 @@ function relQuadInParaFrame(
     shift(applyTransform(rel, rect.absLeft + rect.absWidth, rect.absTop + rect.absHeight)),
     shift(applyTransform(rel, rect.absLeft, rect.absTop + rect.absHeight)),
   ];
+}
+
+/**
+ * textWrapOffset(오버랩 간격)을 방향별 숫자로 정규화한다.
+ *
+ * @param offset - number(전방향) 또는 { top?, right?, bottom?, left? }
+ * @returns `{ top, right, bottom, left }` (mm), 미설정이면 null
+ */
+function normalizeWrapOffset(
+  offset: number | { top?: number; right?: number; bottom?: number; left?: number } | undefined,
+): { top: number; right: number; bottom: number; left: number } | null {
+  if (offset === undefined) return null;
+  if (typeof offset === "number") {
+    return { top: offset, right: offset, bottom: offset, left: offset };
+  }
+  return {
+    top: offset.top ?? 0,
+    right: offset.right ?? 0,
+    bottom: offset.bottom ?? 0,
+    left: offset.left ?? 0,
+  };
 }
 
 /**
@@ -370,8 +423,18 @@ function rotatedQuadTextWrap(
   rel: AbsTransform,
   paraOrigin: AbsTransformPoint | null,
   el: FrameEngine,
+  padding: { top: number; right: number; bottom: number; left: number } | null = null,
 ): { direction: "NONE" | "COVERS" | "PART"; parts: TextWrapParts[] } {
-  const quad = relQuadInParaFrame(rel, el, paraOrigin);
+  const rect = el.absRect;
+  const expanded = padding
+    ? {
+        absLeft: rect.absLeft - padding.left,
+        absTop: rect.absTop - padding.top,
+        absWidth: rect.absWidth + padding.left + padding.right,
+        absHeight: rect.absHeight + padding.top + padding.bottom,
+      }
+    : rect;
+  const quad = relQuadFromRect(rel, expanded, paraOrigin);
 
   // cover: 라인 rect 4모서리가 모두 쿼드 내부 (문단 로컬 프레임)
   const lineCorners: [AbsTransformPoint, AbsTransformPoint, AbsTransformPoint, AbsTransformPoint] = [
@@ -401,6 +464,133 @@ function rotatedQuadTextWrap(
   const x2 = Math.min(localBand.width, band.maxX - localBand.left);
   if (x2 <= x1) return { direction: "NONE", parts: [] };
   return { direction: "PART", parts: [{ x1, x2 }] };
+}
+
+/**
+ * 회전 상대각 ≠ 0인 이미지(contour 픽셀 판정)의 라인 밴드 오버랩 판정 (v2).
+ *
+ * v1 쿼드 폴백은 이미지 AABB 쿼드 전체를 회피하므로 `textWrapMode: 'contour'`
+ * 의 픽셀 윤곽이 무시된다. 이 함수는 라인 밴드(문단 프레임)를 `rel⁻¹`로 이미지
+ * 픽셀 프레임에 역변환해 회전된 밴드를 얻고, 밴드 내 불투명 픽셀을 스캔라인으로
+ * 샘플링한 뒤 다시 문단 프레임의 라인-상대 x로 역매핑한다 (FRAME_ROTATION.md §4.3 v2).
+ *
+ * 픽셀 데이터가 없으면 v1 쿼드 폴백으로 강등한다.
+ *
+ * @param localBand - 라인 사각형 (문단 로컬 프레임 mm)
+ * @param rel - 상대 아핀 (overlay → para frame)
+ * @param paraOrigin - 문단 프레임 원점 (없으면 null)
+ * @param el - 오버레이 프레임 엔진 (쿼드 폴백용)
+ * @param img - 오버레이 이미지 픽셀 참조 (ImageEngineRef — ImageEngine 또는 TransientImageOverlay)
+ * @param padding - 정규화된 오버랩 간격. null이면 간격 없음
+ * @returns 오버랩 판정 결과
+ */
+function rotatedPixelTextWrap(
+  localBand: MmRect,
+  rel: AbsTransform,
+  paraOrigin: AbsTransformPoint | null,
+  el: FrameEngine,
+  img: ImageEngineRef,
+  padding: { top: number; right: number; bottom: number; left: number } | null = null,
+): { direction: "NONE" | "COVERS" | "PART"; parts: TextWrapParts[] } {
+  const rgba = img.rgbaData;
+  if (!rgba) {
+    return rotatedQuadTextWrap(localBand, rel, paraOrigin, el, padding);
+  }
+  const displayRect = img.displayRect;
+  if (!displayRect || displayRect.absWidth <= 0 || displayRect.absHeight <= 0) {
+    return { direction: "NONE", parts: [] };
+  }
+
+  const scaleX = rgba.width / displayRect.absWidth;
+  const scaleY = rgba.height / displayRect.absHeight;
+  // 프레임 콘텐츠 영역(contentAbsRect)으로 픽셀 스캔 범위를 클램프한다 — cover 등에서
+  // displayRect가 contentAbsRect 밖으로 넘치면 넘친 부분은 프레임에 잘려 보이지
+  // 않으므로 오버랩에서 제외해야 한다 (clampAbsRectToContent 단일 소스 — 비회전
+  // computeTextWrap과 동일 계약). 회전 프레임에서도 contentAbsRect(스켈레톤 공간)와
+  // displayRect는 같은 공간이므로 단순 AABB 교차로 정확하다.
+  const clamp = clampAbsRectToContent(displayRect, img.contentAbsRect);
+  const clipPxMin = Math.max(0, (clamp.absLeft - displayRect.absLeft) * scaleX);
+  const clipPxMax = Math.min(rgba.width, (clamp.absLeft + clamp.absWidth - displayRect.absLeft) * scaleX);
+  const clipPyMin = Math.max(0, (clamp.absTop - displayRect.absTop) * scaleY);
+  const clipPyMax = Math.min(rgba.height, (clamp.absTop + clamp.absHeight - displayRect.absTop) * scaleY);
+  const invRel = inverseTransform(rel);
+  const ox = paraOrigin?.x ?? 0;
+  const oy = paraOrigin?.y ?? 0;
+
+  // 라인 밴드(문단 S-abs = localBand + paraOrigin) → 이미지 픽셀 좌표
+  const toPx = (x: number, y: number) => {
+    const p = applyTransform(invRel, x + ox, y + oy);
+    return { x: (p.x - displayRect.absLeft) * scaleX, y: (p.y - displayRect.absTop) * scaleY };
+  };
+  const corners = [
+    toPx(localBand.left, localBand.top),
+    toPx(localBand.right, localBand.top),
+    toPx(localBand.right, localBand.bottom),
+    toPx(localBand.left, localBand.bottom),
+  ];
+
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const c of corners) {
+    if (c.x < minX) minX = c.x;
+    if (c.x > maxX) maxX = c.x;
+    if (c.y < minY) minY = c.y;
+    if (c.y > maxY) maxY = c.y;
+  }
+
+  // 밴드 내 불투명 픽셀 → 라인-상대 x 수집
+  const lineXs: number[] = [];
+  const bitmap = img.opaqueRowBitmap;
+  const yStart = Math.max(0, Math.floor(minY), Math.floor(clipPyMin));
+  const yEnd = Math.min(rgba.height, Math.ceil(maxY), Math.ceil(clipPyMax));
+  for (let py = yStart; py < yEnd; py++) {
+    const band = quadScanlineBand(corners, py - 0.5, py + 0.5);
+    if (!band) continue;
+    const xStart = Math.max(0, Math.floor(band.minX), Math.floor(clipPxMin));
+    const xEnd = Math.min(rgba.width, Math.ceil(band.maxX), Math.ceil(clipPxMax));
+    if (xEnd <= xStart) continue;
+    for (let px = xStart; px < xEnd; px++) {
+      const opaque = bitmap
+        ? ((bitmap[py]?.[px >> 3] ?? 0) & (1 << (px & 7))) !== 0
+        : rgba.data[(py * rgba.width + px) * 4 + 3] > 0;
+      if (!opaque) continue;
+      const p = applyTransform(rel, displayRect.absLeft + px / scaleX, displayRect.absTop + py / scaleY);
+      // 이미지 S-abs → 문단 S-abs(rel) → 문단 로컬(-paraOrigin) → 라인-상대(-localBand.left)
+      lineXs.push(p.x - ox - localBand.left);
+    }
+  }
+
+  if (lineXs.length === 0) return { direction: "NONE", parts: [] };
+
+  // 라인-상대 x 정렬 → 인접 픽셀(투영 폭 이내) 병합 → 구간
+  const sorted = [...lineXs].sort((a, b) => a - b);
+  const mmPerCol = displayRect.absWidth / rgba.width;
+  let parts: TextWrapParts[] = [];
+  let start = sorted[0];
+  let prev = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i] - prev <= mmPerCol * 1.5) {
+      prev = sorted[i];
+    } else {
+      parts.push({ x1: Math.max(0, start), x2: Math.min(localBand.width, prev + mmPerCol) });
+      start = sorted[i];
+      prev = sorted[i];
+    }
+  }
+  parts.push({ x1: Math.max(0, start), x2: Math.min(localBand.width, prev + mmPerCol) });
+
+  // 오버랩 간격(textWrapOffset) — 이미지 로컬 프레임의 좌/우 패딩으로 각 구간을
+  // 수평 확장한다 (회전에 의한 방향 회전은 근사 — 균일 패딩·소회전에서 정확).
+  if (padding && (padding.left > 0 || padding.right > 0)) {
+    parts = parts.map((p) => ({
+      x1: Math.max(0, p.x1 - padding.left),
+      x2: Math.min(localBand.width, p.x2 + padding.right),
+    }));
+  }
+
+  if (parts.length === 1 && parts[0].x1 <= 0 && parts[0].x2 >= localBand.width) {
+    return { direction: "COVERS", parts: [{ x1: 0, x2: localBand.width }] };
+  }
+  return { direction: "PART", parts: mergeTextWrapParts(parts) };
 }
 
 /**

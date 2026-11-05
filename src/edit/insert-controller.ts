@@ -5,7 +5,7 @@ import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutFrameElement } from "@/components/layout/frame.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { FrameData, TableData, TableRowData, TableCellData } from "@/types";
-import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer } from "@/utils";
+import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer, snapMmToGrid } from "@/utils";
 import type { InsertMode, InsertEventDetail } from "@/types/edit";
 
 /** 드래그-삽입을 통한 새 요소 생성을 관리하는 컨트롤러. */
@@ -593,20 +593,16 @@ export class InsertController {
       return { left: 0, top: 0, width: 1, height: 1 };
     }
 
-    const { columnCoords, lineHeight, editableWidth, columnCount } = model;
+    const { lineHeight, editableWidth, columnCount } = model;
     const avgColWidth = editableWidth / columnCount;
 
-    const editAreaLeft = columnCoords[0]?.x1 ?? 0;
-    const editAreaTop = columnCoords[0]?.y1 ?? 0;
-
-    const nearestColumn = Math.round((leftMm - editAreaLeft) / avgColWidth);
-    const nearestLine = Math.round((topMm - editAreaTop) / lineHeight);
+    const { column, line } = snapMmToGrid(model, leftMm, topMm);
     const widthCols = Math.max(1, Math.round(widthMm / avgColWidth));
     const heightLines = Math.max(1, Math.round(heightMm / lineHeight));
 
     return {
-      left: nearestColumn,
-      top: nearestLine,
+      left: column,
+      top: line,
       width: widthCols,
       height: heightLines,
     };
@@ -783,17 +779,15 @@ export class InsertController {
       containerPaddingTop = container.paddingTop ?? 0;
     }
 
-    const editAreaLeftMm = columnCoords[0]?.x1 ?? 0;
-    const editAreaTopMm = columnCoords[0]?.y1 ?? 0;
     const screenPpm = manager.pageEl.ppm * manager.scale;
+    const editAreaTopMm = columnCoords[0]?.y1 ?? 0;
 
     const leftMm = Math.max(0, manager.screenPxToMm(leftPx - rect.left) - containerPaddingLeft);
     const topMm = Math.max(0, manager.screenPxToMm(topPx - rect.top) - containerPaddingTop);
     const widthMm = manager.screenPxToMm(widthPx);
     const heightMm = manager.screenPxToMm(heightPx);
 
-    const nearestColumn = Math.round((leftMm - editAreaLeftMm) / avgColWidth);
-    const nearestLine = Math.round((topMm - editAreaTopMm) / lineHeight);
+    const { column: nearestColumn, line: nearestLine } = snapMmToGrid(model, leftMm, topMm);
     const widthCols = Math.max(1, Math.min(Math.round(widthMm / avgColWidth), columnCount));
     const heightLines = Math.max(1, Math.round(heightMm / lineHeight));
 

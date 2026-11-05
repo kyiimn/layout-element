@@ -40,6 +40,35 @@ export function checkTextWrapMm(a: AbsRect, b: AbsRect): boolean {
 }
 
 /**
+ * 이미지 표시 영역(displayRect)을 소유 프레임의 콘텐츠 영역(contentAbsRect)으로
+ * 클램프한다. cover 등에서 displayRect가 contentAbsRect를 넘치면 넘친 부분은
+ * 프레임에 잘려 보이지 않으므로 오버랩 판정에서 제외한다 (단일 소스).
+ *
+ * @param displayRect - 이미지 실제 표시 영역 (mm)
+ * @param contentAbsRect - 소유 프레임 콘텐츠 영역 (mm). 없으면 클램프 생략
+ * @returns 교차 영역 (mm). contentAbsRect가 없으면 displayRect 그대로
+ *
+ * @example
+ * ```ts
+ * clampAbsRectToContent(
+ *   { absLeft: 20, absTop: 20, absWidth: 100, absHeight: 80 },
+ *   { absLeft: 40, absTop: 40, absWidth: 50, absHeight: 40 },
+ * ); // → { absLeft: 40, absTop: 40, absWidth: 50, absHeight: 40 }
+ * ```
+ */
+export function clampAbsRectToContent(
+  displayRect: AbsRect,
+  contentAbsRect: AbsRect | null | undefined,
+): AbsRect {
+  if (!contentAbsRect) return displayRect;
+  const absLeft = Math.max(displayRect.absLeft, contentAbsRect.absLeft);
+  const absTop = Math.max(displayRect.absTop, contentAbsRect.absTop);
+  const right = Math.min(displayRect.absLeft + displayRect.absWidth, contentAbsRect.absLeft + contentAbsRect.absWidth);
+  const bottom = Math.min(displayRect.absTop + displayRect.absHeight, contentAbsRect.absTop + contentAbsRect.absHeight);
+  return { absLeft, absTop, absWidth: right - absLeft, absHeight: bottom - absTop };
+}
+
+/**
  * 라인 사각형과 오버랩 요소 사이의 겹침을 mm 단위로 계산한다.
  *
  * 모든 오버랩 판정(이미지 `ImageEngine.computeTextWrap`, 문단
@@ -190,10 +219,10 @@ function computePixelTextWrap(
 
   const bitmap = image.opaqueRowBitmap;
   if (bitmap) {
-    return computeSimplePixelTextWrapFromBitmap(r1, imgRectMm, pixelRectMm, rgba, scaleX, scaleY, bitmap);
+    return computeSimplePixelTextWrap(r1, imgRectMm, pixelRectMm, rgba, scaleX, scaleY, bitmap);
   }
 
-  return computeSimplePixelTextWrap(r1, imgRectMm, pixelRectMm, rgba, scaleX, scaleY);
+  return computeSimplePixelTextWrap(r1, imgRectMm, pixelRectMm, rgba, scaleX, scaleY, null);
 }
 
 /**
@@ -339,17 +368,29 @@ function computeEllipseTextWrap(
 }
 
 /**
- * bitmap 기반 단순 픽셀 오버랩 판정 (패딩 없음).
- * 사전 빌드된 행별 bitmap을 사용하여 O(H_line) lookups로 opaque 컬럼을 머지.
+ * 단순 픽셀 오버랩 판정 (패딩 없음).
+ *
+ * 사전 빌드된 행별 bitmap이 제공되면 O(H_line) bit lookups로 opaque 컬럼을
+ * 머지하고, 없으면 rgba alpha 채널을 직접 스캔한다 — 두 경로는 동일한
+ * opaque 컬럼 집합을 산출한다(단일 소스).
+ *
+ * @param r1 - 라인 사각형 (mm)
+ * @param imgMmRect - contentAbsRect로 클램프된 이미지 영역 (mm)
+ * @param pixelRectMm - 원본 displayRect (픽셀 매핑 기준, mm)
+ * @param rgba - 원본 RGBA 데이터
+ * @param scaleX - 픽셀→mm x 스케일 (px/mm)
+ * @param scaleY - 픽셀→mm y 스케일 (px/mm)
+ * @param bitmap - 행별 opaque 컬럼 bitmap. null이면 rgba.data 직접 스캔 폴백
+ * @returns 오버랩 판정 결과
  */
-function computeSimplePixelTextWrapFromBitmap(
+function computeSimplePixelTextWrap(
   r1: MmRect,
   imgMmRect: MmRect,
   pixelRectMm: MmRect,
-  _rgba: { data: Uint8Array; width: number; height: number },
+  rgba: { data: Uint8Array; width: number; height: number },
   scaleX: number,
   scaleY: number,
-  bitmap: Uint8Array[],
+  bitmap: Uint8Array[] | null,
 ): TextWrapResult {
   const imgIntersectionStart = Math.max(r1.left, imgMmRect.left);
   const imgIntersectionEnd = Math.min(r1.right, imgMmRect.right);
@@ -375,92 +416,13 @@ function computeSimplePixelTextWrapFromBitmap(
   const opaqueColumns = new Set<number>();
   const endX = sx + sw;
   for (let y = 0; y < sh; y++) {
-    const row = bitmap[sy + y];
-    if (!row) continue;
+    const row = bitmap ? bitmap[sy + y] : null;
+    if (bitmap && !row) continue;
     for (let x = sx; x < endX; x++) {
-      if (row[x >> 3] & (1 << (x & 7))) {
-        opaqueColumns.add(x);
-      }
-    }
-  }
-
-  if (opaqueColumns.size === 0) {
-    return { direction: 'NONE', parts: [] };
-  }
-
-  const isFullyCovering = opaqueColumns.size === sw
-    && imgIntersectionStart <= r1.left
-    && imgIntersectionEnd >= r1.right;
-  if (isFullyCovering) {
-    return { direction: 'COVERS', parts: [{ x1: 0, x2: r1.width }] };
-  }
-
-  const sortedCols = Array.from(opaqueColumns).sort((a, b) => a - b);
-  const mmPerColumn = pixelRectMm.width / _rgba.width;
-  const imgRelStart = pixelRectMm.left - r1.left;
-
-  const parts: TextWrapParts[] = [];
-  let partStart = sortedCols[0];
-  let prevCol = sortedCols[0];
-
-  for (let i = 1; i < sortedCols.length; i++) {
-    if (sortedCols[i] === prevCol + 1) {
-      prevCol = sortedCols[i];
-    } else {
-      parts.push({
-        x1: imgRelStart + partStart * mmPerColumn,
-        x2: imgRelStart + (prevCol + 1) * mmPerColumn,
-      });
-      partStart = sortedCols[i];
-      prevCol = sortedCols[i];
-    }
-  }
-  parts.push({
-    x1: imgRelStart + partStart * mmPerColumn,
-    x2: imgRelStart + (prevCol + 1) * mmPerColumn,
-  });
-
-  return { direction: 'PART', parts };
-}
-
-/**
- * 단순 픽셀 오버랩 판정 (패딩 없음, bitmap 없을 때 폴백).
- */
-function computeSimplePixelTextWrap(
-  r1: MmRect,
-  imgMmRect: MmRect,
-  pixelRectMm: MmRect,
-  rgba: { data: Uint8Array; width: number; height: number },
-  scaleX: number,
-  scaleY: number,
-): TextWrapResult {
-  const imgIntersectionStart = Math.max(r1.left, imgMmRect.left);
-  const imgIntersectionEnd = Math.min(r1.right, imgMmRect.right);
-  const imgRawTextWrapWidth = imgIntersectionEnd - imgIntersectionStart;
-  if (imgRawTextWrapWidth <= 0) {
-    return { direction: 'NONE', parts: [] };
-  }
-
-  const relativeX = imgIntersectionStart - pixelRectMm.left;
-  const relativeY = Math.max(r1.top, imgMmRect.top) - pixelRectMm.top;
-  const relativeHeight = Math.min(r1.bottom, imgMmRect.bottom) - Math.max(r1.top, imgMmRect.top);
-
-  const sx = Math.floor(relativeX * scaleX);
-  const sy = Math.floor(relativeY * scaleY);
-  const sw = Math.ceil(imgRawTextWrapWidth * scaleX);
-  const sh = Math.ceil(relativeHeight * scaleY);
-
-  if (sw <= 0 || sh <= 0) {
-    return { direction: 'NONE', parts: [] };
-  }
-
-  const opaqueColumns = new Set<number>();
-  for (let y = 0; y < sh; y++) {
-    for (let x = 0; x < sw; x++) {
-      const alphaIndex = ((y + sy) * rgba.width + (x + sx)) * 4 + 3;
-      if (rgba.data[alphaIndex] > 0) {
-        opaqueColumns.add(x + sx);
-      }
+      const opaque = bitmap
+        ? (row![x >> 3] & (1 << (x & 7))) !== 0
+        : rgba.data[((y + sy) * rgba.width + x) * 4 + 3] > 0;
+      if (opaque) opaqueColumns.add(x);
     }
   }
 

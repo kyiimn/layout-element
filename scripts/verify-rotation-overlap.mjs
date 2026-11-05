@@ -45,6 +45,7 @@ const {
   isRelativeTranslationOnly,
   detectTextWrapWithCache,
 } = await import('../src/engine/paragraph-overlap.ts');
+const { TransientOverlay } = await import('../src/engine/transient-overlay.ts');
 
 const fontLoader = FontLoaderEngineImpl.create();
 await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);
@@ -354,6 +355,332 @@ console.log('\n[8] 회전 문단 × 비회전 오버레이 — 문단 로컬 프
   check('8e. 오버레이 교차 라인이 축소/분할 배치 (회피 실측)',
     line3Total < para._columnWidths[0] - 0.5 || line3Split,
     `line3 widths=${line3 ? line3.parts.map(p => Math.round(p.width * 10) / 10).join(',') : 'n/a'} colW=${para._columnWidths[0]}`);
+}
+
+// ═══ 9. 회전 이미지 오버레이 — textWrapMode none/contour/frame (v2 픽셀 윤곽) ═══
+console.log('\n[9] 회전 이미지 오버레이 — textWrapMode none/frame/contour 판정');
+{
+  // 비회전 문단 + 형제 회전 이미지(45°) — 오버랩 회피가 textWrapMode를 준수해야 한다:
+  // 'none'은 회피 없음, 'frame'은 기하 AABB 쿼드, 'contour'는 픽셀 윤곽(v2) 판정.
+  const W = 10, H = 10;
+  const rgba = new Uint8Array(W * H * 4);
+  for (let i = 3; i < rgba.length; i += 4) rgba[i] = 255;
+
+  const pageEngine = PageEngine.create(
+    {
+      id: 'page', width: 257, height: 370, columns: 6, gap: 3,
+      paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },
+    },
+    fontLoader, colorRegistry, 3.78,
+  );
+  pageEngine.layout([
+    { type: 'frame', id: 'frame9', position: 'absolute', left: 10, top: 10, width: 60, height: 26, zIndex: 1,
+      children: { id: 'para9', type: 'text-frame', content: '가'.repeat(60), column: 1, gap: 3, paragraphStyle: {}, textStyle: {} } },
+    { type: 'frame', id: 'imgframe9', position: 'absolute', left: 60, top: 10, width: 40, height: 40, rotation: 45, zIndex: 10,
+      children: { type: 'image', textWrapMode: 'frame', objectFit: 'none', x: 0, y: 0, width: 40, height: 40, url: 'data:test' } },
+  ]);
+  const para9 = pageEngine.findEngineById('para9');
+  const imgFrame9 = pageEngine.findEngineById('imgframe9');
+  const img9 = imgFrame9.contentElement;
+  img9.rgbaData = { data: rgba, width: W, height: H };
+  para9.layoutText();
+
+  const ovlEls9 = para9._data.overlayEngines;
+  check('9a. 회전 이미지 페어 선택됨', ovlEls9.length === 1 && ovlEls9[0] === imgFrame9,
+    `got ${ovlEls9.length}`);
+
+  const pAbs9 = para9._data.parentAbsRect;
+  const lineRectMm9 = {
+    left: pAbs9.absLeft,
+    right: pAbs9.absLeft + para9._columnWidths[0],
+    top: pAbs9.absTop,
+    bottom: pAbs9.absTop + 4.8,
+    width: para9._columnWidths[0],
+    height: 4.8,
+  };
+
+  const detectFor = (mode) => {
+    img9.textWrapMode = mode;
+    img9.contentAbsRect = imgFrame9.contentAbsRect;
+    img9.layout();
+    para9.layoutText();
+    return detectTextWrapWithCache(ovlEls9, lineRectMm9, null, para9.absTransform, null);
+  };
+
+  const noneDetect = detectFor('none');
+  check('9b. none 모드 — 회피 없음 (parts 0)', noneDetect.textWrapParts.length === 0,
+    `parts=${JSON.stringify(noneDetect.textWrapParts)}`);
+
+  const frameDetect = detectFor('frame');
+  check('9c. frame 모드 — 쿼드 AABB 회피 (PART)', frameDetect.textWrapParts.length > 0,
+    `parts=${JSON.stringify(frameDetect.textWrapParts)}`);
+
+  const contourDetect = detectFor('contour');
+  check('9d. contour 모드 — 픽셀 윤곽 회피 (PART)', contourDetect.textWrapParts.length > 0,
+    `parts=${JSON.stringify(contourDetect.textWrapParts)}`);
+  // contour(픽셀 윤곽)가 frame(쿼드 AABB)과 다른 판정이어야 픽셀 경로가 실제로 쓰인다
+  check('9e. contour ≠ frame 판정 (픽셀 경로 실증)',
+    JSON.stringify(contourDetect.textWrapParts) !== JSON.stringify(frameDetect.textWrapParts),
+    `contour=${JSON.stringify(contourDetect.textWrapParts)} frame=${JSON.stringify(frameDetect.textWrapParts)}`);
+}
+
+// ═══ 10. 회전 문단 × 비회전 이미지 — contour 픽셀 역매핑 (paraOrigin 보정) ═══
+console.log('\n[10] 회전 문단 × 비회전 이미지 — contour 픽셀 역매핑');
+{
+  // 문단 프레임 30° 회전 + 비회전 이미지 오버레이(contour). 라인 밴드는 문단
+  // 로컬 프레임이므로 픽셀 역매핑 시 paraOrigin을 빼야 문단 로컬 x가 정확하다
+  // (이 보정이 누락되면 회전 문단에서 판정 x-구간이 어긋나 텍스트가 겹친다).
+  const W = 10, H = 10;
+  const rgba = new Uint8Array(W * H * 4);
+  for (let i = 3; i < rgba.length; i += 4) rgba[i] = 255;
+
+  const pageEngine = PageEngine.create(
+    {
+      id: 'page', width: 257, height: 370, columns: 6, gap: 3,
+      paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },
+    },
+    fontLoader, colorRegistry, 3.78,
+  );
+  pageEngine.layout([
+    { type: 'frame', id: 'rframe10', position: 'absolute', left: 20, top: 20, width: 80, height: 50, rotation: 30, zIndex: 1,
+      children: { id: 'rpara10', type: 'text-frame', content: '가'.repeat(200), column: 1, gap: 3, paragraphStyle: {}, textStyle: {} } },
+    { type: 'frame', id: 'imgframe10', position: 'absolute', left: 55, top: 35, width: 30, height: 12, zIndex: 10,
+      children: { type: 'image', textWrapMode: 'contour', objectFit: 'none', x: 0, y: 0, width: 30, height: 12, url: 'data:test' } },
+  ]);
+  const para10 = pageEngine.findEngineById('rpara10');
+  const imgFrame10 = pageEngine.findEngineById('imgframe10');
+  const img10 = imgFrame10.contentElement;
+  img10.rgbaData = { data: rgba, width: W, height: H };
+  para10.layoutText();
+
+  const ovlEls10 = para10._data.overlayEngines;
+  check('10a. 회전 문단 × 이미지 페어 선택됨', ovlEls10.length === 1 && ovlEls10[0] === imgFrame10,
+    `got ${ovlEls10.length}`);
+
+  const pAbs10 = para10._data.parentAbsRect;
+  const paraOrigin10 = { x: pAbs10.absLeft, y: pAbs10.absTop };
+  const lineTop10 = pAbs10.absTop + 3 * 4.8;
+  const lineRectMm10 = {
+    left: pAbs10.absLeft, right: pAbs10.absLeft + para10._columnWidths[0],
+    top: lineTop10, bottom: lineTop10 + 4.8, width: para10._columnWidths[0], height: 4.8,
+  };
+  const detect10 = detectTextWrapWithCache(ovlEls10, lineRectMm10, null, para10.absTransform, paraOrigin10);
+  check('10b. contour PART 판정 (회전 문단 × 비회전 이미지)',
+    detect10.textWrapParts.length > 0 && detect10.cover === false,
+    `parts=${JSON.stringify(detect10.textWrapParts)} cover=${detect10.cover}`);
+  // 판정 구간이 라인 폭으로 클립되어야 한다
+  check('10c. 판정 구간 라인 폭 클립',
+    detect10.textWrapParts.every(p => p.x1 >= 0 && p.x2 <= lineRectMm10.width + 1e-6),
+    `parts=${JSON.stringify(detect10.textWrapParts)} width=${lineRectMm10.width}`);
+  // 실제 배치 — 라인 3이 분할되어 이미지를 회피 (밀려난 텍스트 겹침 방지)
+  const line3_10 = para10.columnContents[0][3];
+  check('10d. 라인 3 분할 배치 (회피 실측)',
+    line3_10 && line3_10.parts.length >= 2,
+    `parts=${line3_10 ? line3_10.parts.length : 'n/a'}`);
+}
+
+// ═══ 11. 회전 변경 → 레이아웃 캐시 무효화 (실시간 재계산) ═══
+console.log('\n[11] 회전 변경 시 레이아웃 캐시 무효화');
+{
+  // 문단 소유 프레임을 회전시키면 T_para가 바뀌어 오버랩 상대각이 변한다.
+  // 레이아웃 해시가 회전 성분을 담지 않으면 _layoutCache가 stale 재사용되어
+  // 회전 후에도 회피가 갱신되지 않는다 (사용자 보고: 회전 시 실시간 미반영,
+  // 다른 변화(이동 등)를 줘야 적용). 여기서는 updateOverlayContext로 회전된
+  // absTransformS를 주입(DOM 회전 경로와 동일)하고 재배치가 일어나는지 확인한다.
+  const W = 10, H = 10;
+  const rgba = new Uint8Array(W * H * 4);
+  for (let i = 3; i < rgba.length; i += 4) rgba[i] = 255;
+
+  const pageEngine = PageEngine.create(
+    {
+      id: 'page', width: 257, height: 370, columns: 6, gap: 3,
+      paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },
+    },
+    fontLoader, colorRegistry, 3.78,
+  );
+  pageEngine.layout([
+    { type: 'frame', id: 'rframe11', position: 'absolute', left: 20, top: 20, width: 80, height: 50, zIndex: 1,
+      children: { id: 'rpara11', type: 'text-frame', content: '가'.repeat(200), column: 1, gap: 3, paragraphStyle: {}, textStyle: {} } },
+    { type: 'frame', id: 'imgframe11', position: 'absolute', left: 55, top: 35, width: 30, height: 12, zIndex: 10,
+      children: { type: 'image', textWrapMode: 'contour', objectFit: 'none', x: 0, y: 0, width: 30, height: 12, url: 'data:test' } },
+  ]);
+  const para11 = pageEngine.findEngineById('rpara11');
+  const img11 = pageEngine.findEngineById('imgframe11').contentElement;
+  img11.rgbaData = { data: rgba, width: W, height: H };
+  para11.layoutText();
+
+  const before11 = JSON.stringify(para11.columnContents[0][3]);
+
+  // 회전 발생 — 회전된 absTransformS 주입 (DOM 회전 경로와 동일한 갱신)
+  const pAbs11 = para11._data.parentAbsRect;
+  const rotated11 = rotationAboutCenterTransform(
+    30, pAbs11.absLeft + pAbs11.absWidth / 2, pAbs11.absTop + pAbs11.absHeight / 2,
+  );
+  para11.updateOverlayContext(
+    para11._data.overlayEngines, para11._data.parentAbsRect, para11._inheritStyle, rotated11,
+  );
+  para11.layoutText();
+
+  const after11 = JSON.stringify(para11.columnContents[0][3]);
+  check('11a. 회전 후 재배치 (레이아웃 캐시 무효화 — stale 재사용 금지)',
+    before11 !== after11,
+    'before/after identical (stale cache reuse)');
+}
+
+// ═══ 12. 회전 이미지 프레임 오버플로 → 콘텐츠 영역 클램프 ═══
+console.log('\n[12] 회전 이미지 프레임 오버플로 클램프');
+{
+  // 회전 이미지 프레임(45°)의 콘텐츠 영역(40×40)을 넘는 이미지(h=80, 하단 40mm 오버플로).
+  // contour 판정은 프레임에 잘려 보이지 않는 오버플로 영역을 제외해야 한다
+  // (비회전 computeTextWrap의 contentAbsRect 클램프와 동일 계약). 오버플로 픽셀을
+  // 불투명/투명으로 바꿔도 판정 결과가 동일하면 클램프가 적용된 것이다.
+  const makeRgba = (opaqueRows) => {
+    const W = 10, H = 10;
+    const d = new Uint8Array(W * H * 4);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      if (y < opaqueRows) d[(y * W + x) * 4 + 3] = 255;
+    }
+    return d;
+  };
+  const buildClip = (overflowOpaque) => {
+    const pageEngine = PageEngine.create(
+      {
+        id: 'page', width: 257, height: 370, columns: 6, gap: 3,
+        paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },
+      },
+      fontLoader, colorRegistry, 3.78,
+    );
+    pageEngine.layout([
+      { type: 'frame', id: 'frame12', position: 'absolute', left: 10, top: 10, width: 60, height: 26, zIndex: 1,
+        children: { id: 'para12', type: 'text-frame', content: '가'.repeat(60), column: 1, gap: 3, paragraphStyle: {}, textStyle: {} } },
+      { type: 'frame', id: 'imgframe12', position: 'absolute', left: 60, top: 10, width: 40, height: 40, rotation: 45, zIndex: 10,
+        children: { type: 'image', textWrapMode: 'contour', objectFit: 'none', x: 0, y: 0, width: 40, height: 80, url: 'data:test' } },
+    ]);
+    const para12 = pageEngine.findEngineById('para12');
+    const img12 = pageEngine.findEngineById('imgframe12').contentElement;
+    img12.rgbaData = { data: makeRgba(overflowOpaque ? 10 : 5), width: 10, height: 10 };
+    para12.layoutText();
+    const ovlEls12 = para12._data.overlayEngines;
+    const pAbs12 = para12._data.parentAbsRect;
+    const out = [];
+    for (let ln = 0; ln < 6; ln++) {
+      const lineRectMm = {
+        left: pAbs12.absLeft, right: pAbs12.absLeft + para12._columnWidths[0],
+        top: pAbs12.absTop + ln * 4.8, bottom: pAbs12.absTop + ln * 4.8 + 4.8,
+        width: para12._columnWidths[0], height: 4.8,
+      };
+      out.push(JSON.stringify(detectTextWrapWithCache(ovlEls12, lineRectMm, null, para12.absTransform, null).textWrapParts));
+    }
+    return out;
+  };
+
+  const clipTransparent = buildClip(false);
+  const clipOpaque = buildClip(true);
+  check('12a. 오버플로 영역이 판정에서 제외 (클램프 적용)',
+    JSON.stringify(clipTransparent) === JSON.stringify(clipOpaque),
+    `transparent≠opaque`);
+}
+
+// ═══ 13. 회전 프레임 오버랩 간격(textWrapOffset) 반영 ═══
+console.log('\n[13] 회전 프레임 오버랩 간격 반영');
+{
+  const W = 10, H = 10;
+  const rgba = new Uint8Array(W * H * 4);
+  for (let i = 3; i < rgba.length; i += 4) rgba[i] = 255;
+
+  const buildPad = (mode, offset) => {
+    const pageEngine = PageEngine.create(
+      {
+        id: 'page', width: 257, height: 370, columns: 6, gap: 3,
+        paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },
+      },
+      fontLoader, colorRegistry, 3.78,
+    );
+    pageEngine.layout([
+      { type: 'frame', id: 'frame13', position: 'absolute', left: 10, top: 10, width: 60, height: 26, zIndex: 1,
+        children: { id: 'para13', type: 'text-frame', content: '가'.repeat(60), column: 1, gap: 3, paragraphStyle: {}, textStyle: {} } },
+      { type: 'frame', id: 'imgframe13', position: 'absolute', left: 60, top: 10, width: 40, height: 40, rotation: 45, zIndex: 10,
+        children: { type: 'image', textWrapMode: mode, textWrapOffset: offset, objectFit: 'none', x: 0, y: 0, width: 40, height: 40, url: 'data:test' } },
+    ]);
+    const para13 = pageEngine.findEngineById('para13');
+    const img13 = pageEngine.findEngineById('imgframe13').contentElement;
+    img13.rgbaData = { data: rgba, width: W, height: H };
+    para13.layoutText();
+    const ovlEls13 = para13._data.overlayEngines;
+    const pAbs13 = para13._data.parentAbsRect;
+    const lineRectMm13 = {
+      left: pAbs13.absLeft, right: pAbs13.absLeft + para13._columnWidths[0],
+      top: pAbs13.absTop, bottom: pAbs13.absTop + 4.8,
+      width: para13._columnWidths[0], height: 4.8,
+    };
+    return detectTextWrapWithCache(ovlEls13, lineRectMm13, null, para13.absTransform, null).textWrapParts;
+  };
+
+  for (const mode of ['frame', 'contour']) {
+    const noPad = buildPad(mode, undefined);
+    const pad5 = buildPad(mode, 5);
+    // 간격이 반영되면 판정 구간이 확장(좌측 경계가 더 왼쪽)되어야 한다
+    const expanded = pad5.length > 0 && noPad.length > 0 && pad5[0].x1 < noPad[0].x1 - 1;
+    check(`13. ${mode} 모드 간격 반영 (구간 확장)`, expanded,
+      `noPad=${JSON.stringify(noPad)} pad5=${JSON.stringify(pad5)}`);
+  }
+}
+
+// ═══ 14. 크로스페이지 드래그(TransientOverlay) 회전 이미지 클램프 ═══
+console.log('\n[14] 크로스페이지 드래그 회전 이미지 클램프');
+{
+  // 드래그 중 이미지 프레임이 다른 페이지로 넘어갈 때 TransientOverlay로 감싸
+  // 오버랩 판정이 이뤄진다. 회전 이미지 프레임은 rotatedPixelTextWrap이
+  // contentAbsRect를 소비해 프레임에 잘린 영역을 제외해야 하는데,
+  // TransientImageOverlay가 contentAbsRect를 노출하지 않으면 클램프가 누락된다.
+  const makeRgba14 = (opaqueRows) => {
+    const W = 10, H = 10;
+    const d = new Uint8Array(W * H * 4);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (y < opaqueRows) d[(y * W + x) * 4 + 3] = 255;
+    return d;
+  };
+  const buildTransient = (overflowOpaque) => {
+    const pageEngine = PageEngine.create(
+      {
+        id: 'page', width: 257, height: 370, columns: 6, gap: 3,
+        paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },
+      },
+      fontLoader, colorRegistry, 3.78,
+    );
+    pageEngine.layout([
+      { type: 'frame', id: 'frame14', position: 'absolute', left: 10, top: 10, width: 60, height: 26, zIndex: 1,
+        children: { id: 'para14', type: 'text-frame', content: '가'.repeat(60), column: 1, gap: 3, paragraphStyle: {}, textStyle: {} } },
+      { type: 'frame', id: 'imgframe14', position: 'absolute', left: 60, top: 10, width: 40, height: 40, rotation: 45, zIndex: 10,
+        children: { type: 'image', textWrapMode: 'contour', objectFit: 'none', x: 0, y: 0, width: 40, height: 80, url: 'data:test' } },
+    ]);
+    const para14 = pageEngine.findEngineById('para14');
+    const imgFrame14 = pageEngine.findEngineById('imgframe14');
+    imgFrame14.contentElement.rgbaData = { data: makeRgba14(overflowOpaque ? 10 : 5), width: 10, height: 10 };
+    const r = imgFrame14.absRect;
+    const overlay = new TransientOverlay(imgFrame14, { absLeft: r.absLeft, absTop: r.absTop, absWidth: r.absWidth, absHeight: r.absHeight });
+    const tio = overlay.contentElement;
+    const tioContentAbs = tio.contentAbsRect;
+    para14.layoutText();
+    const pAbs14 = para14._data.parentAbsRect;
+    const out = [];
+    for (let ln = 0; ln < 6; ln++) {
+      const lineRectMm = {
+        left: pAbs14.absLeft, right: pAbs14.absLeft + para14._columnWidths[0],
+        top: pAbs14.absTop + ln * 4.8, bottom: pAbs14.absTop + ln * 4.8 + 4.8,
+        width: para14._columnWidths[0], height: 4.8,
+      };
+      out.push(JSON.stringify(detectTextWrapWithCache([overlay], lineRectMm, null, para14.absTransform, null).textWrapParts));
+    }
+    return { out, hasContentAbs: !!tioContentAbs };
+  };
+
+  const tTransparent = buildTransient(false);
+  const tOpaque = buildTransient(true);
+  check('14a. TransientImageOverlay가 contentAbsRect 노출 (병진)',
+    tTransparent.hasContentAbs && tOpaque.hasContentAbs, 'contentAbsRect null');
+  check('14b. 오버플로 영역이 판정에서 제외 (클램프 적용)',
+    JSON.stringify(tTransparent.out) === JSON.stringify(tOpaque.out),
+    `transparent≠opaque`);
 }
 
 /**

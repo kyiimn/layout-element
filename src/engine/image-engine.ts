@@ -5,7 +5,7 @@ import type { ImageEngineData, MmRect, TextWrapResult, AbsRect } from "./types";
 import { createDirtyError } from "./types";
 import type { AbsTransform } from "./affine-transform";
 import { applyTransform, effectiveRotationDeg } from "./affine-transform";
-import { computeTextWrapSizeMm } from "./overlap-engine";
+import { computeTextWrapSizeMm, clampAbsRectToContent } from "./overlap-engine";
 import { computeObjectFit } from "./object-fit-engine";
 
 export interface RgbaData {
@@ -130,6 +130,22 @@ export class ImageEngine {
 
   get rgbaData(): RgbaData | null {
     return this._rgbaData;
+  }
+
+  /**
+   * this 엔진에 rgbaData가 없으면 주어진 픽셀 데이터를 이관한다.
+   *
+   * 엔진 재구축(reparent) 또는 재사용(element reconcile) 시 이미지의 픽셀 진실
+   * (rgbaData)이 유실되면 윤곽(contour) 오버랩이 테두리상자(frame)로 폴백했다가
+   * 비동기 재로드 후 복귀해 깜빡인다. 이 관문이 "이미 rgbaData가 있으면 덮지
+   * 않고, 없으면 이관"하는 단일 소스다.
+   *
+   * @param source - 이관할 픽셀 데이터 (없으면 no-op)
+   * @returns 없음
+   */
+  setRgbaIfAbsent(source: RgbaData | null): void {
+    if (!source || this._rgbaData) return;
+    this.rgbaData = source;
   }
 
   /** 행별 opaque 컬럼 bitmap (rgbaData 설정 시 자동 빌드). */
@@ -263,17 +279,7 @@ export class ImageEngine {
     // displayRect를 contentAbsRect로 클램프하여 프레임 밖 잘린 부분을 오버랩 판정에서 제외.
     // cover 모드 등에서 displayRect가 contentAbsRect 밖으로 넘칠 때,
     // 넘친 부분은 실제로 보이지 않으므로 오버랩 영역에서 제외되어야 한다.
-    const clip = this._contentAbsRect;
-    const clampedAbsRect: AbsRect = clip
-      ? {
-          absLeft: Math.max(displayRect.absLeft, clip.absLeft),
-          absTop: Math.max(displayRect.absTop, clip.absTop),
-          absWidth: Math.min(displayRect.absLeft + displayRect.absWidth, clip.absLeft + clip.absWidth) -
-            Math.max(displayRect.absLeft, clip.absLeft),
-          absHeight: Math.min(displayRect.absTop + displayRect.absHeight, clip.absTop + clip.absHeight) -
-            Math.max(displayRect.absTop, clip.absTop),
-        }
-      : displayRect;
+    const clampedAbsRect = clampAbsRectToContent(displayRect, this._contentAbsRect);
 
     if (clampedAbsRect.absWidth <= 0 || clampedAbsRect.absHeight <= 0) {
       return { direction: 'NONE', parts: [] };

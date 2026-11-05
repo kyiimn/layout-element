@@ -93,11 +93,13 @@ await page.waitForTimeout(200);
 const after = await page.evaluate(() => {
   const f = document.getElementById('frame-move');
   const p = f.closest('x-layout-page');
-  return { page: p ? p.id : null, rotation: f.rotation, position: f.position };
+  return { page: p ? p.id : null, rotation: f.rotation, position: f.position, left: f.left, top: f.top };
 });
 check('회전 frame: p1 → p2 이동', after.page === 'doc-p2', `page=${after.page}`);
 check('회전 frame: rotation 보존', after.rotation === 30, `rotation=${after.rotation}`);
 check('회전 frame: position 유지', after.position === 'static', `position=${after.position}`);
+check('회전 static frame: 단/라인 정수 스냅', Number.isInteger(after.left) && Number.isInteger(after.top),
+  `left=${after.left} top=${after.top}`);
 check('런타임 에러 없음', pageErrors.length === 0,
   pageErrors.length > 0 ? `errors=${JSON.stringify(pageErrors)}` : '');
 

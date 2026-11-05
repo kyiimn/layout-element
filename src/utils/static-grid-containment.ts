@@ -114,6 +114,42 @@ export function clampStaticToContainer(
 }
 
 /**
+ * absolute mm 좌표를 static 그리드의 가장 가까운 컬럼/라인 인덱스로 스냅한다.
+ *
+ * 드롭·삽입·place-gun·위치 변환 등 여러 경로가 "mm → nearestColumn/nearestLine"
+ * 변환을 각자 인라인 계산하던 것을 단일 소스로 모은다 (단/라인 스냅 중복 제거).
+ * `avgColWidth = editableWidth / columnCount`, 편집 영역 원점은 `columnCoords[0]`이다.
+ *
+ * @param model - 그리드 모델 (columnCoords/lineHeight/editableWidth/columnCount)
+ * @param leftMm - 컨테이너 로컬 mm X
+ * @param topMm - 컨테이너 로컬 mm Y
+ * @returns `{ column, line }` — 스냅된 컬럼/라인 인덱스 (클램프 없음, 반올림만)
+ *
+ * @example
+ * ```ts
+ * snapMmToGrid(page.model, 25.3, 12.1); // → { column: 1, line: 3 }
+ * ```
+ */
+export function snapMmToGrid(
+  model: {
+    columnCoords: readonly { x1: number; y1: number }[];
+    lineHeight: number;
+    editableWidth: number;
+    columnCount: number;
+  },
+  leftMm: number,
+  topMm: number,
+): { column: number; line: number } {
+  const avgColWidth = model.editableWidth / model.columnCount;
+  const editAreaLeft = model.columnCoords[0]?.x1 ?? 0;
+  const editAreaTop = model.columnCoords[0]?.y1 ?? 0;
+  return {
+    column: Math.round((leftMm - editAreaLeft) / avgColWidth),
+    line: Math.round((topMm - editAreaTop) / model.lineHeight),
+  };
+}
+
+/**
  * absolute 좌표계에서 요소의 left/top/width/height를 컨테이너 편집 영역 내에 맞춘다.
  *
  * - `left`는 `0 ~ editableWidth - width` 범위로 clamp.

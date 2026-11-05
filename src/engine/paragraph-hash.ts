@@ -105,6 +105,7 @@ export function computePrefixHashKey(m: {
   contentFrom: number;
   tailClampFrom: number;
   overlayKeys: string[];
+  ownRotationKey: string;
 }): string {
   const parts: string[] = [];
   const prefixText = m.plainText.slice(0, m.caretOffset);
@@ -140,6 +141,7 @@ export function computePrefixHashKey(m: {
   for (const overlayKey of m.overlayKeys) {
     parts.push(overlayKey);
   }
+  if (m.ownRotationKey) parts.push(m.ownRotationKey);
 
   parts.push(
     "cw:" + m.columnWidths.join(","),

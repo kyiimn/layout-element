@@ -6,10 +6,10 @@ import { LayoutImageElement } from "@/components/layout/image.element";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
-import { genUUID, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform } from "@/utils";
+import { genUUID, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid } from "@/utils";
 import { EditManager } from "./edit-manager";
-import { TransientOverlay } from "@/engine";
-import type { GridCalculatorEngine, FrameEngine, AbsRect } from "@/engine";
+import { TransientOverlay, inverseRotateDelta } from "@/engine";
+import type { GridCalculatorEngine, FrameEngine, AbsRect, ImageEngine } from "@/engine";
 import type { FrameData } from "@/types/layout/frame.type";
 import type { TableCellSelection, CellCoord } from "@/types";
 
@@ -934,7 +934,6 @@ export class LayoutEditController {
     // 잔류 transform·pointer-events·드래그 세션이 남지 않아야 프레임이 끊긴
     // 상태로 보이지 않는다 (유실 2차 방어).
     try {
-      this._clearTransientOverlay();
       this._finalizeDrop(frame, event, dragTargets, deltaX, deltaY, isTopLevel);
     } catch (error) {
       console.error('[layout-element] 드롭 처리 중 오류:', error);
@@ -945,6 +944,11 @@ export class LayoutEditController {
         if (targetState) targetState.reparentOutside = null;
       }
     } finally {
+      // 드롭(reparent) 후에 임시 오버레이를 해제한다 — 먼저 해제하면 대상 페이지
+      // 문단이 "오버레이 없음"으로 1회 재래핑된 뒤 실제 프레임 추가로 다시 재래핑되어
+      // 드롭 순간 깜빡인다. 임시 오버레이는 곧 드롭될 프레임이므로, 실제 프레임 배치
+      // 후 해제하면 재래핑이 1회로 수렴해 부드럽게 전환된다.
+      this._clearTransientOverlay();
       for (const target of dragTargets) {
         target.flushDragRerender();
         const targetState = this._dragStates.get(target);
@@ -1427,18 +1431,13 @@ export class LayoutEditController {
     let deltaMmX = manager.screenDeltaToMm(deltaPxX);
     let deltaMmY = manager.screenDeltaToMm(deltaPxY);
 
-    // 회전 프레임 드래그 역변환 (FRAME_ROTATION.md §6.1):
-    // Δlocal = R(−θ_eff) · Δclient / (scale·ppm) — 선형부만으로 정확.
-    // 소유 프레임의 S-abs 아핀 선형부의 역(전치)을 픽셀 델타에 적용해
-    // 스켈레톤(mm) 좌표계의 이동 델타로 강등한다. 회전 없으면 무영향.
-    const ownTransform = frame.engine?.absTransformS;
-    if (ownTransform && (Math.abs(ownTransform.b) > 1e-9 || Math.abs(ownTransform.c) > 1e-9)) {
-      // Rᵀ = [[a, b], [c, d]] (회전 전치) — 델타는 병진 무관 선형 사상
-      const rx = ownTransform.a * deltaMmX + ownTransform.b * deltaMmY;
-      const ry = ownTransform.c * deltaMmX + ownTransform.d * deltaMmY;
-      deltaMmX = rx;
-      deltaMmY = ry;
-    }
+    // 회전 프레임 드래그 역변환: left/top은 **부모 로컬 좌표계**이므로 클라이언트
+    // 델타를 부모 로컬로 강등할 때는 **부모**의 회전만 역회전해야 한다. 프레임 자체
+    // 회전은 중심 기준이라 left/top 병진에 무관하며, 소유 프레임 absTransformS(자신
+    // 회전 포함)를 쓰면 자체 회전이 이중 역회전되어 드래그 방향이 어긋난다.
+    const rotated = inverseRotateDelta(frame.engine?.parent.absTransform, deltaMmX, deltaMmY);
+    deltaMmX = rotated.dx;
+    deltaMmY = rotated.dy;
 
     const isPageChild = frame.parentElement?.type === 'page';
 
@@ -2401,6 +2400,18 @@ export class LayoutEditController {
    * @returns `{ container, newFrame, reverted }`. `reverted`가 `true`면 reparent 실패
    *   후 원 컨테이너·원 위치로 롤백된 것이다. 부모 변경이 없으면 `null`.
    */
+  private _aabbCenterToOriginMm(
+    centerPxX: number,
+    centerPxY: number,
+    containerRect: { left: number; top: number },
+    wMm: number,
+    hMm: number,
+  ): { leftMm: number; topMm: number } {
+    const centerMmX = this._manager.screenPxToMm(centerPxX - containerRect.left);
+    const centerMmY = this._manager.screenPxToMm(centerPxY - containerRect.top);
+    return { leftMm: centerMmX - wMm / 2, topMm: centerMmY - hMm / 2 };
+  }
+
   private _tryReparent(
     frame: LayoutFrameElement,
     clientX: number,
@@ -2441,8 +2452,13 @@ export class LayoutEditController {
     const engine = frame.engine;
     const w = engine?.absWidth ?? manager.screenPxToMm(frameRect.width);
     const h = engine?.absHeight ?? manager.screenPxToMm(frameRect.height);
-    const centerMmX = manager.screenPxToMm(frameRect.left + frameRect.width / 2 - containerRect.left);
-    const centerMmY = manager.screenPxToMm(frameRect.top + frameRect.height / 2 - containerRect.top);
+    const { leftMm: rawLeftMm, topMm: rawTopMm } = this._aabbCenterToOriginMm(
+      frameRect.left + frameRect.width / 2,
+      frameRect.top + frameRect.height / 2,
+      containerRect,
+      w,
+      h,
+    );
 
     let containerPaddingLeft = 0;
     let containerPaddingTop = 0;
@@ -2451,8 +2467,8 @@ export class LayoutEditController {
       containerPaddingTop = newContainer.paddingTop ?? 0;
     }
 
-    const leftMm = Math.max(0, centerMmX - w / 2 - containerPaddingLeft);
-    const topMm = Math.max(0, centerMmY - h / 2 - containerPaddingTop);
+    const leftMm = Math.max(0, rawLeftMm - containerPaddingLeft);
+    const topMm = Math.max(0, rawTopMm - containerPaddingTop);
 
     // 새 컨테이너 내에서 가장 높은 z-index + 1 (최댓값 Z_INDEX_MAX_LAYOUT 제한)
     // role=ad/header 고정 z-index(91000/91001)는 계산에서 제외
@@ -2474,18 +2490,12 @@ export class LayoutEditController {
         frameData.width = 1;
         frameData.height = 1;
       } else {
-        const { columnCoords, lineHeight, editableWidth, columnCount } = newContainer.model;
-        const avgColWidth = editableWidth / columnCount;
-        const editAreaLeft = columnCoords[0]?.x1 ?? 0;
-        const editAreaTop = columnCoords[0]?.y1 ?? 0;
-
-        const nearestColumn = Math.round((leftMm - editAreaLeft) / avgColWidth);
-        const nearestLine = Math.round((topMm - editAreaTop) / lineHeight);
+        const { column, line } = snapMmToGrid(newContainer.model, leftMm, topMm);
 
         const clamped = clampStaticToContainer(
           newContainer as LayoutFrameElement | LayoutPageElement,
-          nearestColumn,
-          nearestLine,
+          column,
+          line,
           frameData.width,
           frameData.height,
         );
@@ -2509,6 +2519,14 @@ export class LayoutEditController {
       frameData.height = clamped.height;
     }
     frameData.zIndex = newZIndex;
+
+    // 이미지 윤곽(contour) rgbaData 보존 — reparent 시 새 ImageEngine이 생성되어
+    // rgbaData가 유실되면 오버랩이 테두리상자(frame)로 폴백했다가 비동기 재로드 후
+    // 윤곽(contour)으로 복귀해 드롭 순간 깜빡인다. 드롭 전후로 픽셀을 이관한다.
+    const srcImgEngine = frame.engine?.contentType === 'image'
+      ? (frame.engine.contentElement as ImageEngine | null)
+      : null;
+    const preservedRgba = srcImgEngine?.rgbaData ?? null;
 
     // 기존 frame 제거
     const previousContainer = frame.parentElement as
@@ -2537,6 +2555,14 @@ export class LayoutEditController {
 
       // 새 컨테이너에 데이터 주입하여 새 frame 생성
       newFrame = newContainer.appendChildData(frameData) as LayoutFrameElement;
+      // 보존한 rgbaData를 새 ImageEngine에 이관 — 윤곽(contour) 오버랩이
+      // 테두리상자(frame)로 폴백하지 않고 드롭 즉시 정확히 판정되게 한다.
+      if (preservedRgba && newFrame) {
+        const newImgEngine = newFrame.engine?.contentType === 'image'
+          ? (newFrame.engine.contentElement as ImageEngine | null)
+          : null;
+        newImgEngine?.setRgbaIfAbsent(preservedRgba);
+      }
     } catch (error) {
       console.error('[layout-element] reparent 실패 — 원 컨테이너·원 위치로 롤백:', error);
       if (removed && previousContainer) {
@@ -2809,29 +2835,25 @@ export class LayoutEditController {
     // 클램핑 없는 자유 이동 위치 계산 (부모 밖으로 나가는 경우)
     let deltaMmX = manager.screenDeltaToMm(dx);
     let deltaMmY = manager.screenDeltaToMm(dy);
-    // 회전 frame: _computeNewPosition과 동일하게 델타를 역회전해 스켈레톤 좌표계로
-    // 강등 — isInside 판정(클램프 vs 자유)이 일관된 좌표계에서 이뤄져야 부모 밖
-    // 진입 시점이 정확해진다 (역회전 없으면 회전 frame은 항상 "밖"으로 판정).
-    const ownTransform = frame.engine?.absTransformS;
-    if (ownTransform && (Math.abs(ownTransform.b) > 1e-9 || Math.abs(ownTransform.c) > 1e-9)) {
-      const rx = ownTransform.a * deltaMmX + ownTransform.b * deltaMmY;
-      const ry = ownTransform.c * deltaMmX + ownTransform.d * deltaMmY;
-      deltaMmX = rx;
-      deltaMmY = ry;
-    }
+    // 회전 frame: _computeNewPosition과 동일하게 델타를 **부모 회전**만 역회전해
+    // 스켈레톤 좌표계로 강등 — isInside 판정(클램프 vs 자유)이 일관된 좌표계에서
+    // 이뤄져야 부모 밖 진입 시점이 정확해진다. 프레임 자체 회전은 중심 기준이라
+    // left/top 병진에 무관하므로 소유 absTransformS가 아닌 부모 absTransform을 쓴다.
+    const rotated = inverseRotateDelta(frame.engine?.parent.absTransform, deltaMmX, deltaMmY);
+    deltaMmX = rotated.dx;
+    deltaMmY = rotated.dy;
     let freeLeft: number;
     let freeTop: number;
     if (frame.position === 'static') {
       const parentModel = frame.parentModel;
       if (parentModel) {
-        const { columnCoords, lineHeight, editableWidth, columnCount } = parentModel;
-        const avgColWidth = editableWidth / columnCount;
-        const editAreaLeft = columnCoords[0]?.x1 ?? 0;
+        const { columnCoords, lineHeight } = parentModel;
         const editAreaTop = columnCoords[0]?.y1 ?? 0;
         const startAbsLeft = columnCoords[state.startLeft]?.x1 ?? 0;
         const startAbsTop = editAreaTop + lineHeight * state.startTop;
-        freeLeft = Math.round((startAbsLeft + deltaMmX - editAreaLeft) / avgColWidth);
-        freeTop = Math.round((startAbsTop + deltaMmY - editAreaTop) / lineHeight);
+        const { column, line } = snapMmToGrid(parentModel, startAbsLeft + deltaMmX, startAbsTop + deltaMmY);
+        freeLeft = column;
+        freeTop = line;
       } else {
         freeLeft = state.startLeft;
         freeTop = state.startTop;
@@ -2886,10 +2908,8 @@ export class LayoutEditController {
       // static + cross-page: 타깃 페이지 그리드 셀에 시각적으로 스냅한다.
       // mouseup의 `_tryReparent`는 `getBoundingClientRect()`(transform 포함)로
       // 드롭 좌표를 계산하므로, 프리뷰 스냅이 곧 드롭 위치가 된다.
-      // 회전 프레임은 `_tryReparent`의 가드와 동일하게 스냅에서 제외한다.
       if (
         frame.position === 'static'
-        && frame.rotation === undefined
         && crossTargetPage !== null
         && this._snapCrossPageStaticPreview(frame, state, crossTargetPage)
       ) {
@@ -2928,37 +2948,47 @@ export class LayoutEditController {
     const baseRect = frame.getBoundingClientRect();
     const targetRect = targetPage.getBoundingClientRect();
 
-    // 자유 시각 위치: 부모 밖 진입 시점부터의 마우스 delta
-    const freePxLeft = baseRect.left + (state.lastClientX - outside.mouseStartX);
-    const freePxTop = baseRect.top + (state.lastClientY - outside.mouseStartY);
+    // 회전 frame은 getBoundingClientRect()가 P-공간 AABB(부풀림)를 주므로,
+    // 회전 불변인 중심(AABB 중심)을 앵커로 잡고 (W/2, H/2)를 빼 S-공간 원점을
+    // 구한다 (_tryReparent의 중심 앵커와 동일 계약). 비회전 frame은
+    // baseRect.left/top === S-공간 원점이라 기존 수학과 byte 동일하다.
+    const engine = frame.engine;
+    const pxPerMm = 1 / manager.screenPxToMm(1);
+    const wMm = engine?.absWidth ?? manager.screenPxToMm(baseRect.width);
+    const hMm = engine?.absHeight ?? manager.screenPxToMm(baseRect.height);
+    const baseCenterPxX = baseRect.left + baseRect.width / 2;
+    const baseCenterPxY = baseRect.top + baseRect.height / 2;
+
+    // 자유 시각 위치: 부모 밖 진입 시점부터의 마우스 delta (중심 기준)
+    const freeCenterPxX = baseCenterPxX + (state.lastClientX - outside.mouseStartX);
+    const freeCenterPxY = baseCenterPxY + (state.lastClientY - outside.mouseStartY);
 
     // 타깃 페이지 mm 좌표 → nearestColumn/nearestLine (드롭 공식과 동일)
-    const leftMm = manager.screenPxToMm(freePxLeft - targetRect.left);
-    const topMm = manager.screenPxToMm(freePxTop - targetRect.top);
+    const { leftMm, topMm } = this._aabbCenterToOriginMm(freeCenterPxX, freeCenterPxY, targetRect, wMm, hMm);
 
-    const { columnCoords, lineHeight, editableWidth, columnCount } = targetModel;
-    const avgColWidth = editableWidth / columnCount;
-    const editAreaLeft = columnCoords[0]?.x1 ?? 0;
+    const { columnCoords, lineHeight } = targetModel;
     const editAreaTop = columnCoords[0]?.y1 ?? 0;
 
-    const nearestColumn = Math.round((leftMm - editAreaLeft) / avgColWidth);
-    const nearestLine = Math.round((topMm - editAreaTop) / lineHeight);
+    const { column, line } = snapMmToGrid(targetModel, leftMm, topMm);
     const clamped = clampStaticToContainer(
       targetPage,
-      nearestColumn,
-      nearestLine,
+      column,
+      line,
       frame.width,
       frame.height,
     );
 
-    // 스냅된 셀의 화면 px 좌표
-    const pxPerMm = 1 / manager.screenPxToMm(1);
+    // 스냅된 셀의 화면 px 좌표 — 프레임 중심을 셀 중심으로 이동시킨다.
+    // translate는 transform-origin: center 기준(중심 이동)이므로, 중심을 셀
+    // 중심으로 보내면 S-공간 원점이 셀 원점에 정렬된다.
     const cellPxLeft = targetRect.left + pxPerMm * (columnCoords[clamped.left]?.x1 ?? 0);
     const cellPxTop = targetRect.top + pxPerMm * (editAreaTop + lineHeight * clamped.top);
+    const cellCenterPxX = cellPxLeft + (wMm * pxPerMm) / 2;
+    const cellCenterPxY = cellPxTop + (hMm * pxPerMm) / 2;
 
     applyHostTransform(frame, {
-      translateX: (cellPxLeft - baseRect.left) / manager.scale,
-      translateY: (cellPxTop - baseRect.top) / manager.scale,
+      translateX: (cellCenterPxX - baseCenterPxX) / manager.scale,
+      translateY: (cellCenterPxY - baseCenterPxY) / manager.scale,
     });
     return true;
   }

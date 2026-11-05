@@ -4,7 +4,7 @@ import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { LayoutImageElement } from "@/components/layout/image.element";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
-import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer, appendBylineToBody } from "@/utils";
+import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer, appendBylineToBody, snapMmToGrid } from "@/utils";
 import { DEFAULT_IMAGE_DPI, Z_INDEX_INSERT_PREVIEW, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT } from "@/constants";
 import type { PlaceGunItem, ArticleContent, ImageContent, ElementPatternContent, StylePatternContent } from "@/types/edit";
 import type { FrameData } from "@/types/layout/frame.type";
@@ -616,16 +616,8 @@ export class PlaceGunController {
     const model = container.model;
     if (!model) return { left: 0, top: 0 };
 
-    const { columnCoords, lineHeight, editableWidth, columnCount } = model;
-    const avgColWidth = editableWidth / columnCount;
-
-    const editAreaLeft = columnCoords[0]?.x1 ?? 0;
-    const editAreaTop = columnCoords[0]?.y1 ?? 0;
-
-    const nearestColumn = Math.round((leftMm - editAreaLeft) / avgColWidth);
-    const nearestLine = Math.round((topMm - editAreaTop) / lineHeight);
-
-    return { left: nearestColumn, top: nearestLine };
+    const { column, line } = snapMmToGrid(model, leftMm, topMm);
+    return { left: column, top: line };
   }
 
   /**
@@ -914,13 +906,10 @@ export class PlaceGunController {
     const leftMm = Math.max(0, manager.screenPxToMm(cx - rect.left) - rootPaddingLeft);
     const topMm = Math.max(0, manager.screenPxToMm(cy - rect.top) - rootPaddingTop);
 
-    const { columnCoords, lineHeight, editableWidth, columnCount } = model;
-    const avgColWidth = editableWidth / columnCount;
-    const editAreaLeftMm = columnCoords[0]?.x1 ?? 0;
+    const { columnCoords, lineHeight, columnCount } = model;
     const editAreaTopMm = columnCoords[0]?.y1 ?? 0;
 
-    const nearestColumn = Math.round((leftMm - editAreaLeftMm) / avgColWidth);
-    const nearestLine = Math.round((topMm - editAreaTopMm) / lineHeight);
+    const { column: nearestColumn, line: nearestLine } = snapMmToGrid(model, leftMm, topMm);
     const span = Math.max(1, Math.min(frameData.width, columnCount));
 
     const containerLineCount = lineHeight > 0

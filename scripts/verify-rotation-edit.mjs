@@ -348,6 +348,55 @@ console.log('\n[7] 단순 클릭 재선택 후 회전 유지 (reset 계약)');
   });
 }
 
+// ═══ 8. 회전 프레임 수평 드래그 — 방향 드리프트 없음 ═══
+// 재현 결함: 드래그 델타 역회전에 소유 프레임 absTransformS(자신 회전 포함)를 쓰면
+// 자체 회전이 이중 역회전되어 순수 수평 드래그가 좌하단 드리프트를 만든다
+// (마우스 왼쪽 → 프레임 왼쪽아래). left/top은 부모 로컬 좌표계이므로 부모 회전만
+// 역회전해야 한다 (top-level absolute 프레임은 부모=페이지 → 역회전 없음).
+console.log('\n[8] 회전 프레임 수평 드래그 방향 정합');
+{
+  await page.evaluate(() => {
+    const manager = document.getElementById('page').editManager;
+    manager.clearLayoutSelection(false);
+    document.getElementById('rotframe').rotation = 30;
+    manager.snapEnabled = false;
+    manager.layoutEditMode = true;
+    manager.selectLayout(document.getElementById('rotframe'));
+  });
+  await page.waitForTimeout(120);
+  const before = await page.evaluate(() => {
+    const f = document.getElementById('rotframe');
+    return { left: f.left, top: f.top };
+  });
+  const ctr = await page.evaluate(() => {
+    const r = document.getElementById('rotframe').getBoundingClientRect();
+    return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+  });
+  // 순수 수평 왼쪽으로 40px 드래그 (y 불변)
+  await page.mouse.move(ctr.cx, ctr.cy);
+  await page.mouse.down();
+  await page.mouse.move(ctr.cx - 40, ctr.cy, { steps: 8 });
+  await page.waitForTimeout(150);
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  const after = await page.evaluate(() => {
+    const f = document.getElementById('rotframe');
+    return { left: f.left, top: f.top };
+  });
+  const dLeft = after.left - before.left;
+  const dTop = after.top - before.top;
+  check('8a. 수평 왼쪽 드래그 → left 감소 (방향 정합)', dLeft < -1, `dLeft=${dLeft.toFixed(2)}mm`);
+  check('8b. 수평 드래그 → top 드리프트 없음', Math.abs(dTop) < 0.1, `dTop=${dTop.toFixed(3)}mm`);
+
+  await page.evaluate(() => {
+    const manager = document.getElementById('page').editManager;
+    manager.clearLayoutSelection(false);
+    manager.layoutEditMode = false;
+    manager.snapEnabled = true;
+    document.getElementById('rotframe').rotation = 0;
+  });
+}
+
 check('6z. 페이지 에러 없음', pageErrors.length === 0, pageErrors.join('; ').slice(0, 200));
 
 console.log(`\n=== Results: ${totalChecks} checks ===`);

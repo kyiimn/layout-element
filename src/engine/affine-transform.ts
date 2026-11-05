@@ -231,6 +231,36 @@ export function inverseTransform(t: AbsTransform): AbsTransform {
 }
 
 /**
+ * 변환의 선형부 역(회전 전치 Rᵀ)을 이동 델타에 적용한다.
+ *
+ * 드래그 등 **병진 무관** 델타(px/mm 이동량)를 소유 프레임의 회전을 제거한
+ * 좌표계로 강등할 때 쓴다 — `applyTransform(inverseTransform(t), dx, dy)`는
+ * 병진(e/f)까지 적용해 델타에 원치 않는 이동을 더하므로, 델타에는 선형부만
+ * 적용해야 한다. 회전 성분이 없으면(번역 전용/항등) 항등 반환.
+ *
+ * @param t - 대상 변환 (S→P 아핀). null/undefined면 항등
+ * @param dx - X 델타
+ * @param dy - Y 델타
+ * @returns 역회전된 델타
+ *
+ * @example
+ * ```ts
+ * const t = rotationAboutCenterTransform(30, 0, 0);
+ * inverseRotateDelta(t, 10, 0); // → { dx: 8.66, dy: -5 }
+ * ```
+ */
+export function inverseRotateDelta(
+  t: AbsTransform | null | undefined,
+  dx: number,
+  dy: number,
+): { dx: number; dy: number } {
+  if (!t || (Math.abs(t.b) <= 1e-9 && Math.abs(t.c) <= 1e-9)) {
+    return { dx, dy };
+  }
+  return { dx: t.a * dx + t.b * dy, dy: t.c * dx + t.d * dy };
+}
+
+/**
  * 변환의 유효 회전 각도를 도 단위로 산출한다.
  *
  * 합성 행렬에서 산출하므로 체인 각도의 float 누적 드리프트를 흡수한다

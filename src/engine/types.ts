@@ -150,6 +150,22 @@ export interface ImageEngineRef {
    * undefined면 `absRect`와 동일한 영역으로 간주 (기존 동작).
    */
   displayRect?: AbsRect | null;
+  /**
+   * 이미지 소유 프레임의 콘텐츠 영역 (mm) — displayRect가 이 영역을 넘치면
+   * 넘친 부분은 프레임에 잘려 보이지 않으므로 오버랩 판정에서 제외한다.
+   * 없으면(undefined/null) 클램프 생략.
+   */
+  contentAbsRect?: AbsRect | null;
+}
+
+/**
+ * 오버랩 판정이 소비하는 이미지 참조 — `ImageEngineRef`(픽셀 접근)에
+ * `computeTextWrap`(contentAbsRect 클램프 + 픽셀/기하 분기 진입점)을 더한
+ * 공통 인터페이스. `ImageEngine`과 `TransientImageOverlay` 모두 이를 만족한다.
+ */
+export interface ImageOverlapSource extends ImageEngineRef {
+  /** 라인 rect에 대한 오버랩 판정 (contentAbsRect 클램프 + 픽셀/기하 분기). */
+  computeTextWrap(lineRectMm: MmRect): TextWrapResult;
 }
 
 // ─────────────────────────────────────────────────────────────

@@ -83,6 +83,24 @@ export class TransientImageOverlay {
   }
 
   /**
+   * 대상 페이지 좌표로 병진된 프레임 콘텐츠 영역(contentAbsRect).
+   *
+   * 회전 이미지 프레임의 contour 판정(`rotatedPixelTextWrap`)은 프레임에 잘린
+   * 영역을 제외하기 위해 `contentAbsRect`를 소비하는데, 이 뷰가 이를 노출하지
+   * 않으면 클램프가 누락되어 잘린 영역까지 오버랩으로 계산된다.
+   */
+  get contentAbsRect(): AbsRect | null {
+    const src = this._source.contentAbsRect;
+    if (!src) return null;
+    return {
+      absLeft: src.absLeft + this._deltaX,
+      absTop: src.absTop + this._deltaY,
+      absWidth: src.absWidth,
+      absHeight: src.absHeight,
+    };
+  }
+
+  /**
    * 라인 rect(대상 페이지 좌표)를 원 페이지 좌표로 역병진해 소스 엔진에 위임한다.
    *
    * @param lineRectMm - 문단 라인 사각형 (대상 페이지 좌표, mm)

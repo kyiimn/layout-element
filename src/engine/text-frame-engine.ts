@@ -73,7 +73,7 @@ import { applyHangingPass, hangingConfig, computeHangExtents } from "./paragraph
 import { buildTextFramePrintPostData, sliceInlineContent } from "./paragraph-print";
 import { buildTextFrameDrawList, type TextFrameDrawList } from "./paragraph-canvas";
 import { _TEXT_DIGEST_BY_REF, _PLAIN_TEXT_BY_REF, _PARSED_CONTENTS_BY_REF, textContentSegs, computePrefixHashKey, overlayKeysFor } from "./paragraph-hash";
-import { computeFreeRegions, detectTextWrapWithCache, overlayHashKey, FreeRegion } from "./paragraph-overlap";
+import { computeFreeRegions, detectTextWrapWithCache, overlayHashKey, isRelativeTranslationOnly, FreeRegion } from "./paragraph-overlap";
 
 // 순수 헬퍼 재-export — 기존 소비처 import 경로(`@/engine/text-frame-engine`) 호환 유지
 export { firstNonEmpty, inlineStyleEqual, countTrailingSpaces, computeStripRange };
@@ -1794,6 +1794,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       contentFrom: this._contentFrom,
       tailClampFrom: this._tailClampFrom,
       overlayKeys: this._data.overlayEngines.map((el) => this._overlayHashKey(el, pAbsLeft, pAbsTop)),
+      ownRotationKey: this._ownRotationKey(),
     });
   }
 
@@ -3280,6 +3281,22 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   }
 
   /**
+   * 텍스트 프레임 자체 회전(S→P 아핀의 회전 성분)의 레이아웃 해시 키.
+   *
+   * 오버랩 상대각은 `relativeTransform(T_para, T_overlay)`의 회전 차이로
+   * 결정되지만, `overlayHashKey`(오버레이 회전)와 `parentAbsRect` 원점(위치)은
+   * 문단 소유 프레임의 회전을 담지 못한다. 회전만 바꾸면 해시가 불변하여
+   * `_layoutCache`가 stale 재사용되므로 회전 성분(a,b,c,d)을 키에 포함한다.
+   *
+   * @returns 회전이 있으면 `"ot:a,b,c,d"`, 없으면 빈 문자열(무영향)
+   */
+  private _ownRotationKey(): string {
+    const t = this._data.absTransform;
+    if (!t || isRelativeTranslationOnly(t)) return "";
+    return "ot:" + t.a.toFixed(6) + "," + t.b.toFixed(6) + "," + t.c.toFixed(6) + "," + t.d.toFixed(6);
+  }
+
+  /**
    * `textContent` 직렬화(해시 텍스트 부분)를 참조 단위 캐시에서 조회한다.
    *
    * 직렬화 규칙은 기존 `_computeLayoutInputHash` 인라인 코드와 byte 동일:
@@ -3337,6 +3354,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     for (const overlayKey of overlayKeysFor(this._data.overlayEngines, (el) => this._overlayHashKey(el, pAbsLeft, pAbsTop))) {
       parts.push(overlayKey);
     }
+    const ownRotationKey = this._ownRotationKey();
+    if (ownRotationKey) parts.push(ownRotationKey);
 
     parts.push(
       "cw:" + this._columnWidths.join(","),

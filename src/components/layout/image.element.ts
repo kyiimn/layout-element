@@ -556,9 +556,7 @@ export class LayoutImageElement extends HTMLElement {
     if (existing && this._engine !== existing) {
       const preservedRgba = this._engine?.rgbaData ?? null;
       this._engine = existing;
-      if (preservedRgba && !existing.rgbaData) {
-        existing.rgbaData = preservedRgba;
-      }
+      existing.setRgbaIfAbsent(preservedRgba);
     }
 
     const engineData = {

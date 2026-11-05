@@ -1,7 +1,7 @@
 import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_TYPE_LABEL, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT } from "@/constants";
 import { ColorRegistry } from "@/resource";
 import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameRole } from "@/types";
-import { genUUID, applyHostTransform } from "@/utils";
+import { genUUID, applyHostTransform, snapMmToGrid } from "@/utils";
 import { checkTextWrapMm } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutPageElement } from "./page.element";
@@ -1758,14 +1758,11 @@ export class LayoutFrameElement extends HTMLElement {
    * parentModel이 필요하다.
    */
   private _absoluteToStaticCoords(left: number, top: number, width: number, height: number): { left: number; top: number; width: number; height: number } {
-    const { columnCoords, lineHeight, editableWidth, editableHeight, columnCount } = this.parentModel!;
+    const { lineHeight, editableWidth, editableHeight, columnCount } = this.parentModel!;
     const avgColWidth = editableWidth / columnCount;
-    const editAreaLeft = columnCoords[0].x1;
-    const editAreaTop = columnCoords[0].y1;
 
-    const nearestColumn = Math.round((left - editAreaLeft) / avgColWidth);
+    const { column: nearestColumn, line: nearestLine } = snapMmToGrid(this.parentModel!, left, top);
     const clampedColumn = Math.max(0, Math.min(columnCount - Math.round(width / avgColWidth), nearestColumn));
-    const nearestLine = Math.round((top - editAreaTop) / lineHeight);
     const staticHeight = Math.max(1, Math.round(height / lineHeight));
     // 프레임 top의 최대 위치: 프레임 bottom(top + staticHeight × lineHeight)이
     // 부모 하단(floor(editableHeight / lineHeight) × lineHeight)에 닿도록 계산.
