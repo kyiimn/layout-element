@@ -1,7 +1,7 @@
 import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_TYPE_LABEL, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT } from "@/constants";
 import { ColorRegistry } from "@/resource";
 import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameRole } from "@/types";
-import { genUUID, applyHostTransform, snapMmToGrid } from "@/utils";
+import { genUUID, applyHostTransform, snapMmToGrid, mmToColumns } from "@/utils";
 import { checkTextWrapMm } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutPageElement } from "./page.element";
@@ -1758,11 +1758,10 @@ export class LayoutFrameElement extends HTMLElement {
    * parentModel이 필요하다.
    */
   private _absoluteToStaticCoords(left: number, top: number, width: number, height: number): { left: number; top: number; width: number; height: number } {
-    const { lineHeight, editableWidth, editableHeight, columnCount } = this.parentModel!;
-    const avgColWidth = editableWidth / columnCount;
+    const { lineHeight, editableHeight, columnCount } = this.parentModel!;
 
     const { column: nearestColumn, line: nearestLine } = snapMmToGrid(this.parentModel!, left, top);
-    const clampedColumn = Math.max(0, Math.min(columnCount - Math.round(width / avgColWidth), nearestColumn));
+    const clampedColumn = Math.max(0, Math.min(columnCount - mmToColumns(this.parentModel!, width), nearestColumn));
     const staticHeight = Math.max(1, Math.round(height / lineHeight));
     // 프레임 top의 최대 위치: 프레임 bottom(top + staticHeight × lineHeight)이
     // 부모 하단(floor(editableHeight / lineHeight) × lineHeight)에 닿도록 계산.
@@ -1772,7 +1771,7 @@ export class LayoutFrameElement extends HTMLElement {
     // 원점 보존이 목적이므로 변환 전 위치를 최대한 보존하는 라인 기반 계산을 쓴다.
     const maxTop = Math.max(0, Math.floor(editableHeight / lineHeight) - staticHeight);
     const clampedLine = Math.max(0, Math.min(maxTop, nearestLine));
-    const staticWidth = Math.max(1, Math.round(width / avgColWidth));
+    const staticWidth = Math.max(1, mmToColumns(this.parentModel!, width));
 
     return {
       left: clampedColumn,

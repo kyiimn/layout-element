@@ -34,6 +34,7 @@ import type {
   TextWrapParts,
   TextFrameWrapMode,
 } from "./types";
+import { absRectToMmRect } from "./types";
 import type { AbsTransform, AbsTransformPoint } from "./affine-transform";
 import {
   inverseTransform,
@@ -202,15 +203,7 @@ export function detectTextWrapWithCache(
   if (cache === null) {
     cache = new Map();
     for (const el of textWrapEls) {
-      const rect = el.absRect;
-      cache.set(el, {
-        left: rect.absLeft,
-        right: rect.absLeft + rect.absWidth,
-        top: rect.absTop,
-        bottom: rect.absTop + rect.absHeight,
-        width: rect.absWidth,
-        height: rect.absHeight,
-      });
+      cache.set(el, absRectToMmRect(el.absRect));
     }
   }
 

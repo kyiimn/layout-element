@@ -91,6 +91,57 @@ export interface MmRect {
 }
 
 /**
+ * 좌상단 원점 + 크기(mm)로 MmRect(모서리 표현)를 구성한다.
+ *
+ * `AbsRect`(원점+크기) 또는 스칼라 좌표로부터 `MmRect`의 파생 모서리
+ * (left/right/top/bottom)를 계산하는 단일 소스. 오버랩 판정 등 모서리
+ * 기반 교차 연산에서 사용하는 표현을 만들 때 호출한다.
+ *
+ * @param left - 좌상단 X (mm)
+ * @param top - 좌상단 Y (mm)
+ * @param width - 너비 (mm)
+ * @param height - 높이 (mm)
+ * @returns `{ left, right, top, bottom, width, height }` (mm)
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * mmRectFromOriginSize(10, 20, 30, 40);
+ * // → { left: 10, right: 40, top: 20, bottom: 60, width: 30, height: 40 }
+ * ```
+ */
+export function mmRectFromOriginSize(
+  left: number,
+  top: number,
+  width: number,
+  height: number,
+): MmRect {
+  return { left, right: left + width, top, bottom: top + height, width, height };
+}
+
+/**
+ * AbsRect(절대 원점 + 크기)를 MmRect(모서리 표현)로 변환한다.
+ *
+ * 오버랩 판정 계층이 `absRect`를 모서리 표현(`left/right/top/bottom`)으로
+ * 각자 인라인 변환하던 중복을 단일 소스로 제거한다 (AbsRect↔MmRect 변환 단일화).
+ * `left = absLeft`, `right = absLeft + absWidth`, `top = absTop`,
+ * `bottom = absTop + absHeight`로 파생한다.
+ *
+ * @param absRect - 절대 좌표 사각형 (mm)
+ * @returns `{ left, right, top, bottom, width, height }` (mm)
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * absRectToMmRect({ absLeft: 10, absTop: 20, absWidth: 30, absHeight: 40 });
+ * // → { left: 10, right: 40, top: 20, bottom: 60, width: 30, height: 40 }
+ * ```
+ */
+export function absRectToMmRect(absRect: AbsRect): MmRect {
+  return mmRectFromOriginSize(absRect.absLeft, absRect.absTop, absRect.absWidth, absRect.absHeight);
+}
+
+/**
  * 컬럼 그리드 좌표.
  * GridCalculatorEngine이 각 컬럼의 경계를 계산한 결과.
  * @/core의 `Rect`와 동일 구조이나 엔진 계층에서 독립적으로 정의.

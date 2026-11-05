@@ -6,7 +6,7 @@ import { LayoutImageElement } from "@/components/layout/image.element";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
-import { genUUID, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid } from "@/utils";
+import { genUUID, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid, mmToColumns, mmToColumnsCeil } from "@/utils";
 import { EditManager } from "./edit-manager";
 import { TransientOverlay, inverseRotateDelta } from "@/engine";
 import type { GridCalculatorEngine, FrameEngine, AbsRect, ImageEngine } from "@/engine";
@@ -1964,13 +1964,12 @@ export class LayoutEditController {
 
     const { columnCount, lineHeight, fontSize } = parentModel;
     const editableTextHeight = parentModel.editableTextHeight;
-    const avgColWidth = parentModel.editableWidth / parentModel.columnCount;
     const manager = this._manager;
     const deltaMmX = manager.screenDeltaToMm(deltaPxX);
     const deltaMmY = manager.screenDeltaToMm(deltaPxY);
 
     // 픽셀 단위 델타를 컬럼/라인 정수 단위로 변환 (스냅)
-    const deltaCols = Math.round(deltaMmX / avgColWidth);
+    const deltaCols = mmToColumns(parentModel, deltaMmX);
     const deltaLines = Math.round(deltaMmY / lineHeight);
     // static frame 렌더링 원칙: (N-1)*lineHeight + fontSize.
     // 프레임 렌더링 하단이 editableTextHeight를 넘지 않도록:
@@ -1979,7 +1978,7 @@ export class LayoutEditController {
     const maxLines = Math.floor((editableTextHeight - fontSize) / lineHeight) + 1;
 
     // static: mm 기준 하위 요소 최대 right/bottom을 컬럼/라인 수로 역변환
-    const effectiveMinCols = Math.max(1, Math.ceil(childMinRightMm / avgColWidth));
+    const effectiveMinCols = Math.max(1, mmToColumnsCeil(parentModel, childMinRightMm));
     const effectiveMinLines = Math.max(1, Math.ceil(childMinBottomMm / lineHeight));
 
     switch (handle) {

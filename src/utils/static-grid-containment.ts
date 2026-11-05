@@ -114,6 +114,20 @@ export function clampStaticToContainer(
 }
 
 /**
+ * 단일 컬럼 폭(mm) = `editableWidth / columnCount`.
+ *
+ * `snapMmToGrid`·`mmToColumns`·`mmToColumnsCeil`이 공유하는 컬럼 폭 단일 소스.
+ * 폭/델타를 컬럼 수로 변환하는 모든 경로가 동일한 컬럼 폭 기준을 쓰도록 보장한다.
+ *
+ * @param model - 그리드 모델 (editableWidth/columnCount)
+ * @returns 단일 컬럼 폭 (mm)
+ * @throws 없음
+ */
+function columnWidthMm(model: { editableWidth: number; columnCount: number }): number {
+  return model.editableWidth / model.columnCount;
+}
+
+/**
  * absolute mm 좌표를 static 그리드의 가장 가까운 컬럼/라인 인덱스로 스냅한다.
  *
  * 드롭·삽입·place-gun·위치 변환 등 여러 경로가 "mm → nearestColumn/nearestLine"
@@ -124,6 +138,7 @@ export function clampStaticToContainer(
  * @param leftMm - 컨테이너 로컬 mm X
  * @param topMm - 컨테이너 로컬 mm Y
  * @returns `{ column, line }` — 스냅된 컬럼/라인 인덱스 (클램프 없음, 반올림만)
+ * @throws 없음
  *
  * @example
  * ```ts
@@ -140,13 +155,64 @@ export function snapMmToGrid(
   leftMm: number,
   topMm: number,
 ): { column: number; line: number } {
-  const avgColWidth = model.editableWidth / model.columnCount;
+  const avgColWidth = columnWidthMm(model);
   const editAreaLeft = model.columnCoords[0]?.x1 ?? 0;
   const editAreaTop = model.columnCoords[0]?.y1 ?? 0;
   return {
     column: Math.round((leftMm - editAreaLeft) / avgColWidth),
     line: Math.round((topMm - editAreaTop) / model.lineHeight),
   };
+}
+
+/**
+ * absolute mm 폭(또는 mm 델타)을 static 그리드의 컬럼 수로 변환한다 (반올림).
+ *
+ * "폭→컬럼 수"와 "델타→컬럼 수" 변환을 각자 `Math.round(mm / avgColWidth)`로
+ * 인라인 계산하던 중복을 단일 소스로 제거한다 (폭→컬럼 변환 중복 제거).
+ * 반올림이므로 `snapMmToGrid`의 nearest column과 일관된다.
+ * 클램프(`Math.max(1, …)`/`Math.min(…, columnCount)`)는 호출처에서 적용한다.
+ *
+ * @param model - 그리드 모델 (editableWidth/columnCount)
+ * @param mm - 변환할 mm 폭(또는 mm 델타). 음수면 음수 컬럼 델타.
+ * @returns 가장 가까운 컬럼 수
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * // editableWidth=200mm, columnCount=4 → 단일 컬럼 폭 50mm
+ * mmToColumns(page.model, 80); // → 2 (80mm ≈ 1.6컬럼 → 반올림 2)
+ * mmToColumns(page.model, -120); // → -2 (리사이즈 left 델타)
+ * ```
+ */
+export function mmToColumns(
+  model: { editableWidth: number; columnCount: number },
+  mm: number,
+): number {
+  return Math.round(mm / columnWidthMm(model));
+}
+
+/**
+ * absolute mm 폭을 static 그리드의 최소 필요 컬럼 수로 변환한다 (올림).
+ *
+ * 하위 콘텐츠가 요구하는 최소 폭(`childMinRightMm`)을 컬럼 수로 역변환할 때 사용.
+ * `Math.ceil`로 "적어도 이만큼의 컬럼"을 보장해 하위 콘텐츠 잘림을 방지한다.
+ *
+ * @param model - 그리드 모델 (editableWidth/columnCount)
+ * @param mm - 변환할 mm 폭
+ * @returns 최소 필요 컬럼 수 (≥ `mmToColumns` 반올림 결과)
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * // 단일 컬럼 폭 50mm, 하위 콘텐츠 최소 폭 110mm
+ * mmToColumnsCeil(page.model, 110); // → 3 (110/50 = 2.2 → 올림 3)
+ * ```
+ */
+export function mmToColumnsCeil(
+  model: { editableWidth: number; columnCount: number },
+  mm: number,
+): number {
+  return Math.ceil(mm / columnWidthMm(model));
 }
 
 /**

@@ -62,6 +62,7 @@ import {
   CursorPosition,
   EngineResources,
   MmRect,
+  mmRectFromOriginSize,
   TextFrameWrapMode,
   ParsedFont,
   createDirtyError,
@@ -1430,14 +1431,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const lineGapMode = this.effectiveParagraphStyle.lineGapMode ?? DEFAULT_LINE_GAP_MODE;
     const lineHeightMm = computeLineHeightMm(lineGap, lineGapMode, pendingMaxFontSizeMm);
 
-    const lineRectMm: MmRect = {
-      left: lineLeftMm,
-      right: lineLeftMm + lineWidthMm,
-      top: lineTopMm,
-      bottom: lineTopMm + lineHeightMm,
-      width: lineWidthMm,
-      height: lineHeightMm,
-    };
+    const lineRectMm: MmRect = mmRectFromOriginSize(lineLeftMm, lineTopMm, lineWidthMm, lineHeightMm);
 
     const { cover, textWrapParts } = this._detectTextWrapWithCache(lineRectMm);
 

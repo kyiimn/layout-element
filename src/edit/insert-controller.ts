@@ -5,7 +5,7 @@ import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutFrameElement } from "@/components/layout/frame.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { FrameData, TableData, TableRowData, TableCellData } from "@/types";
-import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer, snapMmToGrid } from "@/utils";
+import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer, snapMmToGrid, mmToColumns } from "@/utils";
 import type { InsertMode, InsertEventDetail } from "@/types/edit";
 
 /** 드래그-삽입을 통한 새 요소 생성을 관리하는 컨트롤러. */
@@ -593,11 +593,10 @@ export class InsertController {
       return { left: 0, top: 0, width: 1, height: 1 };
     }
 
-    const { lineHeight, editableWidth, columnCount } = model;
-    const avgColWidth = editableWidth / columnCount;
+    const { lineHeight } = model;
 
     const { column, line } = snapMmToGrid(model, leftMm, topMm);
-    const widthCols = Math.max(1, Math.round(widthMm / avgColWidth));
+    const widthCols = Math.max(1, mmToColumns(model, widthMm));
     const heightLines = Math.max(1, Math.round(heightMm / lineHeight));
 
     return {
@@ -768,8 +767,7 @@ export class InsertController {
     }
 
     const manager = this._manager;
-    const { columnCoords, lineHeight, editableWidth, columnCount } = model;
-    const avgColWidth = editableWidth / columnCount;
+    const { columnCoords, lineHeight, columnCount } = model;
 
     const rect = container.getBoundingClientRect();
     let containerPaddingLeft = 0;
@@ -788,7 +786,7 @@ export class InsertController {
     const heightMm = manager.screenPxToMm(heightPx);
 
     const { column: nearestColumn, line: nearestLine } = snapMmToGrid(model, leftMm, topMm);
-    const widthCols = Math.max(1, Math.min(Math.round(widthMm / avgColWidth), columnCount));
+    const widthCols = Math.max(1, Math.min(mmToColumns(model, widthMm), columnCount));
     const heightLines = Math.max(1, Math.round(heightMm / lineHeight));
 
     const containerLineCount = lineHeight > 0

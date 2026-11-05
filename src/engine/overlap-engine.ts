@@ -17,6 +17,7 @@ import type {
   TextWrapResult,
   ImageEngineRef,
 } from "./types";
+import { absRectToMmRect } from "./types";
 
 /**
  * 두 사각형이 교차하는지 판정한다.
@@ -107,14 +108,7 @@ export function computeTextWrapSizeMm(lineRectMm: MmRect, overlay: TextWrapInput
   }
 
   const r1 = lineRectMm;
-  const r2: MmRect = {
-    left: overlay.absRect.absLeft,
-    right: overlay.absRect.absLeft + overlay.absRect.absWidth,
-    top: overlay.absRect.absTop,
-    bottom: overlay.absRect.absTop + overlay.absRect.absHeight,
-    width: overlay.absRect.absWidth,
-    height: overlay.absRect.absHeight,
-  };
+  const r2: MmRect = absRectToMmRect(overlay.absRect);
 
   let padTop = 0, padRight = 0, padBottom = 0, padLeft = 0;
   let hasTextWrapOffset = false;
@@ -192,14 +186,7 @@ function computePixelTextWrap(
   // r2 (imgRectMm)는 contentAbsRect로 클램프된 영역이므로,
   // RGBA 픽셀 매핑은 원본 displayRect 기준이어야 정확한 픽셀을 샘플링.
   const pixelRectMm: MmRect = image.displayRect
-    ? {
-        left: image.displayRect.absLeft,
-        right: image.displayRect.absLeft + image.displayRect.absWidth,
-        top: image.displayRect.absTop,
-        bottom: image.displayRect.absTop + image.displayRect.absHeight,
-        width: image.displayRect.absWidth,
-        height: image.displayRect.absHeight,
-      }
+    ? absRectToMmRect(image.displayRect)
     : imgRectMm;
 
   if (pixelRectMm.width <= 0 || pixelRectMm.height <= 0) {
