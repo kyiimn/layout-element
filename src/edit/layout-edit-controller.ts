@@ -99,6 +99,16 @@ interface FrameDragState {
    * 드래그 종료 시까지 유지된다 (사용자가 의도치 않게 축이 전환되는 현상 방지).
    */
   lockAxis: 'x' | 'y' | null;
+  /**
+   * 크로스페이지 드래그의 "sticky" 활성 상태.
+   *
+   * 일반 move 모드에서 커서가 frame 소속 페이지를 벗어나 다른 페이지 위에
+   * 올라간 순간 `true`가 되고, frame 소속 페이지로 복귀할 때만 `false`로
+   * 되돌아간다. 스프레드 사이의 거터(페이지가 없는 문서 배경)를 지나는 동안에는
+   * 이 상태를 유지해, 드래그 모드가 크로스페이지 ⇄ 정상 move로 토글되며
+   * 프레임 좌표·transform이 오염되는 결함을 방지한다.
+   */
+  crossPageActive: boolean;
 }
 
 /**
@@ -167,6 +177,7 @@ function createDragState(): FrameDragState {
     reparentOutside: null,
     shiftKey: false,
     lockAxis: null,
+    crossPageActive: false,
   };
 }
 
@@ -657,6 +668,7 @@ export class LayoutEditController {
     state.dragMoved = false;
     state.wasSelectedOnMouseDown = wasSelected;
     state.lockAxis = null;
+    state.crossPageActive = false;
     state.startMouseX = event.clientX;
     state.startMouseY = event.clientY;
     state.startLeft = frame.left;
@@ -765,11 +777,8 @@ export class LayoutEditController {
       // 넘어가면 reparent 시각화(자유 이동 + 하이라이트)로 전환한다 —
       // 드롭 시 그 페이지로 이동(reparent)된다.
       const cursorPage = manager.resolvePageAtPoint(state.lastClientX, state.lastClientY);
-      const isOverOtherPage = (el: LayoutFrameElement): boolean => {
-        const elPage = el.closest('x-layout-page');
-        return cursorPage !== null && elPage !== null && cursorPage !== elPage;
-      };
-      const crossPageDrag = manager.layoutEditType !== 'reparent' && isOverOtherPage(frame);
+      const crossPageDrag = manager.layoutEditType !== 'reparent'
+        && this._resolveCrossPageDrag(frame, cursorPage);
       if (manager.layoutEditType === 'reparent' || crossPageDrag) {
         this._updateReparentHighlight(frame, state.lastClientX, state.lastClientY);
       }
@@ -803,8 +812,10 @@ export class LayoutEditController {
       for (const target of dragTargets) {
         if (target === frame) continue;
         const targetState = this._getOrCreateDragState(target);
-        if (manager.layoutEditType === 'reparent' || isOverOtherPage(target)) {
-          this._applyReparentDragMove(target, dx, dy, targetState, isOverOtherPage(target) ? cursorPage : null);
+        const targetCrossPage = manager.layoutEditType !== 'reparent'
+          && this._resolveCrossPageDrag(target, cursorPage);
+        if (manager.layoutEditType === 'reparent' || targetCrossPage) {
+          this._applyReparentDragMove(target, dx, dy, targetState, targetCrossPage ? cursorPage : null);
         } else {
           // cross-page 시각화에서 복귀: 잔류 transform과 reparentOutside를 정리한다.
           if (targetState.reparentOutside !== null) {
@@ -2597,6 +2608,46 @@ export class LayoutEditController {
     });
 
     return { container: newContainer, newFrame, reverted: false };
+  }
+
+  /**
+   * 커서 위치 기반 크로스페이지 드래그 여부를 "sticky"하게 판정한다.
+   *
+   * 일반 move 모드에서 커서가 frame 소속 페이지가 아닌 다른 페이지 위로 넘어가면
+   * 크로스페이지 드래그(reparent 시각화)로 전환한다. 반면 스프레드 사이의 거터
+   * (페이지가 없는 문서 배경)에서는 `resolvePageAtPoint`가 `null`을 반환하는데,
+   * 이 `null`을 "frame 소속 페이지 복귀"와 동일하게 취급하면(기존 동작) 드래그
+   * 모드가 매 프레임마다 크로스페이지 ⇄ 정상 move로 토글되어 프레임 좌표·transform이
+   * 오염된다. 따라서 거터(`null`)에서는 직전 상태를 유지(sticky)하고, frame 소속
+   * 페이지로 복귀할 때만 크로스페이지 상태를 해제한다.
+   *
+   * @param frame - 드래그 중인 frame
+   * @param cursorPage - 커서가 위치한 페이지. 거터(페이지 없음)면 `null`
+   * @returns 크로스페이지 드래그 활성 여부
+   *
+   * @example
+   * ```ts
+   * // move 드래그 중 — 커서가 타 페이지 → 크로스페이지, 거터 → 직전 상태 유지
+   * const cursorPage = manager.resolvePageAtPoint(event.clientX, event.clientY);
+   * const cross = this._resolveCrossPageDrag(frame, cursorPage);
+   * ```
+   */
+  private _resolveCrossPageDrag(frame: LayoutFrameElement, cursorPage: LayoutPageElement | null): boolean {
+    const framePage = frame.closest('x-layout-page');
+    if (!framePage) return false;
+    const state = this._getOrCreateDragState(frame);
+    if (cursorPage === framePage) {
+      // 커서가 frame 소속 페이지로 복귀 → 정상 move 복귀
+      state.crossPageActive = false;
+      return false;
+    }
+    if (cursorPage !== null) {
+      // 커서가 다른 페이지 위 → 크로스페이지 드래그 활성
+      state.crossPageActive = true;
+      return true;
+    }
+    // cursorPage === null (거터/문서 배경): 직전 상태 유지 (sticky)
+    return state.crossPageActive;
   }
 
   /**

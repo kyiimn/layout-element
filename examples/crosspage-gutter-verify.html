@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Crosspage Gutter Verify</title>
+  <style>
+    body { margin: 16px; font-family: sans-serif; }
+    x-layout-page { display: block; border: 1px solid #ccc; }
+    #ready-flag { position: fixed; top: 4px; right: 4px; font-size: 11px; color: #888; }
+  </style>
+</head>
+<body>
+  <div id="ready-flag">LOADING</div>
+  <x-layout-document id="doc"></x-layout-document>
+
+  <script type="module">
+    import { FontLoader, ColorRegistry } from '/src/index.ts';
+
+    const doc = document.getElementById('doc');
+    const flag = document.getElementById('ready-flag');
+
+    const PAGE_STYLE = {
+      paragraphStyle: { lineGap: 1.2, textAlign: 'left', verticalAlign: 'top' },
+      textStyle: { color: '', fontSize: 4, fontFamily: '중앙신문명조', fontWeight: 400, spaceRatio: 0.25, widthRatio: 0.8 },
+    };
+
+    async function init() {
+      await FontLoader.getInstance().init();
+      await ColorRegistry.getInstance().init();
+
+      // spreadPages: 2, pageStart: left → 1행(펼침면)에 p1 | p2, 2행에 p3.
+      // 행 사이에는 SPREAD_ROW_GAP_MM(30mm)의 세로 거터가 생긴다.
+      doc.data = {
+        width: 150, height: 180,
+        columns: 4, gap: 5,
+        pageStart: 'left',
+        spreadPages: 2,
+        paragraphStyle: PAGE_STYLE.paragraphStyle,
+        textStyle: PAGE_STYLE.textStyle,
+        pages: [
+          {
+            id: 'doc-p1',
+            width: 150, height: 180,
+            columns: 4, gap: 5,
+            paragraphStyle: PAGE_STYLE.paragraphStyle,
+            textStyle: PAGE_STYLE.textStyle,
+            children: [],
+          },
+          {
+            id: 'doc-p2',
+            width: 150, height: 180,
+            columns: 4, gap: 5,
+            paragraphStyle: PAGE_STYLE.paragraphStyle,
+            textStyle: PAGE_STYLE.textStyle,
+            children: [
+              { type: 'frame', id: 'drag-frame', left: 0, top: 0, width: 2, height: 8, position: 'static' },
+            ],
+          },
+          {
+            id: 'doc-p3',
+            width: 150, height: 180,
+            columns: 4, gap: 5,
+            paragraphStyle: PAGE_STYLE.paragraphStyle,
+            textStyle: PAGE_STYLE.textStyle,
+            children: [],
+          },
+        ],
+      };
+      await doc.render();
+      flag.textContent = 'GUTTER_VERIFY_READY';
+    }
+
+    init().catch((e) => { flag.textContent = 'INIT_ERROR: ' + e.message; });
+  </script>
+</body>
+</html>

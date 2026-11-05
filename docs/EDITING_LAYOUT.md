@@ -632,7 +632,7 @@ private _resizeStates = new Map<LayoutFrameElement, FrameResizeState>();
 
 | 상태 | 필드 | 설명 |
 |------|------|------|
-| 드래그 | `FrameDragState` | `isDragging`, `dragMoved`, `wasSelectedOnMouseDown`, `startMouseX/Y`, `startLeft/Top`, `originalLeft/Top/Width/Height/Position`, `lastClientX/Y`, `rafId`, `affectedTextFrames`, `reparentOutside` |
+| 드래그 | `FrameDragState` | `isDragging`, `dragMoved`, `wasSelectedOnMouseDown`, `startMouseX/Y`, `startLeft/Top`, `originalLeft/Top/Width/Height/Position`, `lastClientX/Y`, `rafId`, `affectedTextFrames`, `reparentOutside`, `crossPageActive` |
 | 리사이즈 | `FrameResizeState` | `isResizing`, `handle`, `moved`, `startMouseX/Y`, `startLeft/Top/Width/Height`, `lastClientX/Y`, `rafId`, `affectedTextFrames` |
 
 #### 삽입 모드 위임
@@ -1438,7 +1438,7 @@ frame.convertPosition('static');    // absolute → static
 
 reparent 모드에서는 frame를 드래그하여 다른 컨테이너로 옮기거나 부모 밖으로 빼낼 수 있다. 일반 `move` 모드와 달리 부모 경계를 벗어날 수 있으며, mouseup 시점의 커서 위치로 새 부모를 결정한다.
 
-**페이지 간 이동 (다중 페이지 문서)**: reparent 모드는 **페이지를 가로질러** 동작한다 — 커서 아래 컨테이너가 다른 페이지의 frame/TD/페이지면 그곳으로 reparent된다(`_tryReparent`의 좌표 변환이 화면 rect 기반이라 페이지 간 오프셋이 자동 반영된다). 일반 `move` 모드에서도 커서가 드래그 중인 frame의 페이지가 아닌 **다른 페이지** 위로 넘어가면 reparent 드래그 시각화(§4.5.2 부모 밖 자유 이동 + §4.5.3 하이라이트)로 전환되고, 드롭 시 그 페이지(또는 그 페이지의 컨테이너)로 `_tryReparent`된다. 커서가 자기 페이지로 돌아오면 잔여 transform을 정리하고 기존 클램프 move로 복귀한다. 커서가 문서 배경(페이지 없음)에 있으면 일반 move로 처리된다.
+**페이지 간 이동 (다중 페이지 문서)**: reparent 모드는 **페이지를 가로질러** 동작한다 — 커서 아래 컨테이너가 다른 페이지의 frame/TD/페이지면 그곳으로 reparent된다(`_tryReparent`의 좌표 변환이 화면 rect 기반이라 페이지 간 오프셋이 자동 반영된다). 일반 `move` 모드에서도 커서가 드래그 중인 frame의 페이지가 아닌 **다른 페이지** 위로 넘어가면 reparent 드래그 시각화(§4.5.2 부모 밖 자유 이동 + §4.5.3 하이라이트)로 전환되고, 드롭 시 그 페이지(또는 그 페이지의 컨테이너)로 `_tryReparent`된다. 커서가 자기 페이지로 돌아오면 잔여 transform을 정리하고 기존 클램프 move로 복귀한다. **커서가 문서 배경(페이지 없음 — 스프레드 행 사이의 거터 포함)에 있으면 직전 상태를 유지한다(sticky, `_resolveCrossPageDrag`)**: 이미 크로스페이지 드래그 중이면 transform을 유지한 채 계속 따라가고(임시 오버레이·하이라이트만 해제), 소속 페이지로 복귀할 때만 정상 move로 전환한다. 과거에는 배경(`null` 페이지)을 "소속 페이지 복귀"와 동일하게 취급해, 거터를 지날 때마다 크로스페이지 ⇄ 정상 move가 토글되며 프레임 좌표·transform이 오염되어 드롭 위치가 어긋나는 버그가 있었다. 검증: `scripts/verify-crosspage-gutter.mjs`.
 
 **static cross-page 스냅 프리뷰**: static frame을 다른 페이지 위로 드래그하면, `_snapCrossPageStaticPreview`가 타깃 페이지의 그리드 셀(컬럼/라인)에 시각적으로 스냅한다 — 원 페이지에서의 단/라인 단위 이동 체감이 페이지 간에도 유지된다. 스냅된 시각 위치가 곧 드롭 좌표가 되도록 `_tryReparent`와 동일한 mm↔px 변환·`clampStaticToContainer` 공식을 사용한다. 회전 frame과 absolute frame은 자유 이동으로 폴백한다.
 

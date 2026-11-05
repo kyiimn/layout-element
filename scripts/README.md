@@ -31,6 +31,7 @@
 | `verify-cross-page-overlap.mjs` | 정합성 (브라우저) | 크로스페이지 드래그 중 오버랩 회피 — 드래그 중(drag, mouseup 전) 대상 페이지 문단 `overlayEngines`에 `TransientOverlay` 주입, 드롭 후 실제 `FrameEngine`으로 대체 + 임시 오버레이 해제, 런타임 에러 0 | ALL PASS (서버 없으면 자동 스폰) |
 | `verify-transient-image-overlay.mjs` | 정합성 (Node) | 크로스페이지 드래그 중 이미지(contour) 임시 오버레이 병진 — `TransientImageOverlay.displayRect` 대상 페이지 좌표 병진, `computeTextWrap` 병진 불변(부분 x 오프셋 byte-identical), 비교차 라인 NONE | ALL PASS |
 | `verify-rotation-reparent.mjs` | 정합성 (브라우저) | 회전 frame reparent(v1 가드 해제) — 회전 frame 드롭 시 p1→p2 이동/rotation 보존/position 유지/런타임 에러 0 | ALL PASS (서버 없으면 자동 스폰) |
+| `verify-crosspage-gutter.mjs` | 정합성 (브라우저) | 크로스페이지 드래그 × 스프레드 거터 통과 — 거터(행 사이 30mm, `resolvePageAtPoint` null)를 지나도 `_resolveCrossPageDrag` sticky 상태로 크로스페이지 모드 유지. 차등 검증(A 직행 vs B 거터 경유 드롭 위치 동일) + mid-drag transform 유지(원 페이지 튕김 없음) | ALL PASS (서버 없으면 자동 스폰 — 포트 5212) |
 | `verify-textWrap-none.mjs` | 정합성 (엔진) | textWrapMode 'none' 시맨틱 — 단일 관문(computeTextWrapSizeMm)에서 NONE 조기 반환, frame/path 회피 유지 | ALL PASS |
 | `verify-threading.mjs` | 정합성 (엔진) | 텍스트 스레딩 — 비-스레드 회귀/단일 프레임 기준선/feed-forward/콘텐츠 무결성/런 슬라이싱/pull-back/extractData round-trip/overset/threadTail 마킹/**지오메트리 행렬 81조합**/childrenData 삼분 계약/writeback 방어/printPostData 패리티/**변경 감지 스킵**/**프레임 경계 금칙 교정**/**테이블 셀 프레임 행 삭제**/**프레임 내부 \n 커서 레인지 정합([19] — 엔터 후 커서 +1 회귀 방어)** | ALL PASS |
 | `verify-story-reference-refresh.mjs` | 정합성 (엔진) | 스킵 프레임 참조 신선화(A-6) — 폴백 판정(스킵 판정 참조 비교 통과)/hasLayoutCache·dirty 불변/해시 무영향 캐시 히트 유지/내용 변경 자가 치유/구 story 참조 시스템 소멸/writeback 롤백 방어/직접 유도 메모 무효화 | ALL PASS (30항목) |
