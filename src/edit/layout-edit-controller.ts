@@ -2051,11 +2051,10 @@ export class LayoutEditController {
     for (const child of frame.items) {
       if (child instanceof LayoutFrameElement) {
         // 회전 자식(FRAME_ROTATION.md §6.2): 스켈레톤 absRect는 과소 포함이므로
-        // 쿼드 AABB(화면 rect = CSS transform 반영)를 사용한다 — 과대 포함 방향.
+        // 쿼드 AABB(rotatedAabbOf — 엔진 값)를 사용한다 — 과대 포함 방향.
         if (child.rotation !== undefined) {
-          const childRect = child.getBoundingClientRect();
-          const frameRect = frame.getBoundingClientRect();
-          const childRightMm = this._manager.screenPxToMm(childRect.right - frameRect.left);
+          const aabb = child.engine?.rotatedAabbOf();
+          const childRightMm = aabb ? aabb.absLeft + aabb.absWidth : 0;
           if (childRightMm > maxRightMm) maxRightMm = childRightMm;
           continue;
         }
@@ -2080,9 +2079,8 @@ export class LayoutEditController {
         // 회전 자식(FRAME_ROTATION.md §6.2): 쿼드 AABB로 과소 포함 해소 —
         // right 방향과 동일 계약.
         if (child.rotation !== undefined) {
-          const childRect = child.getBoundingClientRect();
-          const frameRect = frame.getBoundingClientRect();
-          const childBottomMm = this._manager.screenPxToMm(childRect.bottom - frameRect.top);
+          const aabb = child.engine?.rotatedAabbOf();
+          const childBottomMm = aabb ? aabb.absTop + aabb.absHeight : 0;
           if (childBottomMm > maxBottomMm) maxBottomMm = childBottomMm;
           continue;
         }
@@ -3015,19 +3013,28 @@ export class LayoutEditController {
     if (!crossTargetPage) return;
 
     const targetRect = crossTargetPage.getBoundingClientRect();
-    const manager = this._manager;
     // 매 이동마다 새 인스턴스 — 참조 변화가 overlayEngines 캐시를 무효화한다.
     const overlays: FrameEngine[] = [];
     for (const frame of frames) {
       if (!frame.engine) continue;
+      const engine = frame.engine;
+      // 회전 frame은 getBoundingClientRect()가 P-공간 AABB(부풀림)를 주므로,
+      // 회전 불변인 중심(AABB 중심)을 앵커로 S-공간 스켈레톤 rect를 구한다.
+      // absRect는 스켈레톤이어야 relQuadFromRect가 회전을 1회만 적용한다
+      // (AABB를 넣으면 회전 이중 적용 → 과대 오버랩 상단/하단 여백 버그).
       const frameRect = frame.getBoundingClientRect();
+      const wMm = engine.absWidth;
+      const hMm = engine.absHeight;
+      const centerPxX = frameRect.left + frameRect.width / 2;
+      const centerPxY = frameRect.top + frameRect.height / 2;
+      const { leftMm, topMm } = this._aabbCenterToOriginMm(centerPxX, centerPxY, targetRect, wMm, hMm);
       const rect: AbsRect = {
-        absLeft: manager.screenPxToMm(frameRect.left - targetRect.left),
-        absTop: manager.screenPxToMm(frameRect.top - targetRect.top),
-        absWidth: manager.screenPxToMm(frameRect.width),
-        absHeight: manager.screenPxToMm(frameRect.height),
+        absLeft: leftMm,
+        absTop: topMm,
+        absWidth: wMm,
+        absHeight: hMm,
       };
-      overlays.push(new TransientOverlay(frame.engine, rect) as unknown as FrameEngine);
+      overlays.push(new TransientOverlay(engine, rect) as unknown as FrameEngine);
     }
     this._transientOverlayPage = crossTargetPage;
     crossTargetPage.setTransientDragOverlays(overlays);

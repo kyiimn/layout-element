@@ -28,7 +28,7 @@ import type { TextFrameEngine } from "./text-frame-engine";
 import type { TableEngine } from "./table-engine";
 import type { AbsRect, FrameContentType, MmRect, TextWrapResult } from "./types";
 import type { AbsTransform } from "./affine-transform";
-import { identityTransform } from "./affine-transform";
+import { identityTransform, rotatedAabb } from "./affine-transform";
 
 /**
  * 크로스페이지 드래그 중 이미지 frame의 오버랩 판정용 경량 이미지 뷰.
@@ -194,8 +194,11 @@ export class TransientOverlay {
     return this._source.contentElement;
   }
 
-  /** 비회전이므로 absRect 그대로 반환한다. */
+  /**
+   * 회전 쿼드의 AABB — `absRect`(스켈레톤)에 `absTransformS`(회전)를 적용해 계산.
+   * 비회전이면 `absTransformS`가 항등이라 `absRect`와 동일 값(byte-identical).
+   */
   rotatedAabbOf(): AbsRect {
-    return this._rect;
+    return rotatedAabb(this.absTransformS, this._rect);
   }
 }

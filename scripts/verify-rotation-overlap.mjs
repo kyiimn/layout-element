@@ -683,6 +683,60 @@ console.log('\n[14] 크로스페이지 드래그 회전 이미지 클램프');
     `transparent≠opaque`);
 }
 
+// ═══ 15. TransientOverlay 회전 정합 (스켈레톤 absRect → 회전 1회 적용) ═══
+console.log('\n[15] TransientOverlay 회전 정합');
+{
+  // 크로스페이지 드래그 시 _applyCrossPageOverlays가 스켈레톤 absRect를 넘긴다.
+  // 회전 frame의 absRect는 스켈레톤(미회전)이어야 relQuadFromRect가 회전을 1회만
+  // 적용해 실제 frame과 동일한 오버랩을 만든다. AABB(getBoundingClientRect)를
+  // 넘기면 회전이 이중 적용돼 오버랩 영역이 실제보다 커진다(상단/하단 여백).
+  const pageEngine15 = PageEngine.create(
+    {
+      id: 'page15', width: 257, height: 370, columns: 6, gap: 3,
+      paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },
+    },
+    fontLoader, colorRegistry, 3.78,
+  );
+  pageEngine15.layout([
+    { type: 'frame', id: 'para15f', position: 'absolute', left: 10, top: 10, width: 50, height: 26, zIndex: 1,
+      children: { id: 'para15', type: 'text-frame', content: '가'.repeat(60), column: 1, gap: 3, paragraphStyle: {}, textStyle: {} } },
+    { type: 'frame', id: 'rotframe15', position: 'absolute', left: 60, top: 10, width: 40, height: 40, rotation: 45, zIndex: 10,
+      children: { id: 'rot15tf', type: 'text-frame', content: '나'.repeat(20), column: 1, gap: 3, paragraphStyle: {}, textStyle: {} } },
+  ]);
+  const para15 = pageEngine15.findEngineById('para15');
+  const rotFrame15 = pageEngine15.findEngineById('rotframe15');
+  const skeleton = rotFrame15.absRect;
+
+  // Fix 계약: 스켈레톤 absRect로 TransientOverlay 구성
+  const overlay15 = new TransientOverlay(rotFrame15, {
+    absLeft: skeleton.absLeft, absTop: skeleton.absTop, absWidth: skeleton.absWidth, absHeight: skeleton.absHeight,
+  });
+
+  const realAabb15 = rotFrame15.rotatedAabbOf();
+  const overlayAabb15 = overlay15.rotatedAabbOf();
+  const near15 = (a, b, eps = 1e-6) => Math.abs(a - b) < eps;
+
+  check('15a. 회전 AABB가 스켈레톤보다 부풀음 (회전 1회 적용)',
+    overlayAabb15.absWidth > skeleton.absWidth + 1e-6 && overlayAabb15.absHeight > skeleton.absHeight + 1e-6,
+    `w=${overlayAabb15.absWidth} h=${overlayAabb15.absHeight} (skeleton w=${skeleton.absWidth} h=${skeleton.absHeight})`);
+  check('15b. TransientOverlay 회전 AABB === 실제 frame.rotatedAabbOf()',
+    near15(overlayAabb15.absLeft, realAabb15.absLeft) && near15(overlayAabb15.absTop, realAabb15.absTop)
+    && near15(overlayAabb15.absWidth, realAabb15.absWidth) && near15(overlayAabb15.absHeight, realAabb15.absHeight),
+    `overlay=${JSON.stringify(overlayAabb15)} real=${JSON.stringify(realAabb15)}`);
+
+  // 오버랩 판정 동등성 — 스켈레톤 rect overlay가 실제 frame과 동일한 오버랩 산출
+  const lineRectMm15 = {
+    left: skeleton.absLeft, right: skeleton.absLeft + skeleton.absWidth,
+    top: skeleton.absTop + skeleton.absHeight / 2 - 2, bottom: skeleton.absTop + skeleton.absHeight / 2 + 2,
+    width: skeleton.absWidth, height: 4,
+  };
+  const realParts15 = JSON.stringify(detectTextWrapWithCache([rotFrame15], lineRectMm15, null, para15.absTransform, null).textWrapParts);
+  const overlayParts15 = JSON.stringify(detectTextWrapWithCache([overlay15], lineRectMm15, null, para15.absTransform, null).textWrapParts);
+  check('15c. 스켈레톤 rect overlay의 오버랩 판정 === 실제 회전 frame',
+    realParts15 === overlayParts15,
+    `real=${realParts15} overlay=${overlayParts15}`);
+}
+
 /**
  * 테스트용 rotatedAabb 위임.
  *
