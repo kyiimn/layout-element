@@ -393,6 +393,18 @@ interface ForeignOverlapSource {
 
 ---
 
+
+### 7.6 구현 노트 (P5 — 2026-11-06)
+
+- **합성 소스 = `TransientOverlay` 재사용** (신규 클래스 없음): 레지스트리의 `sourceFrameEngine` + 소비자 소유-로컬 rect로 생성한다. 회전은 `TransientOverlay.absTransformS`가 rect 중심으로 재앵커한다.
+- **이미지 contour 좌표 보정**: `TransientOverlay.contentElement`가 `TransientImageOverlay`로 `displayRect`를 소비자 좌표로 병진한다 (기존 드래그 오버레이 패턴 재사용).
+- **주입 경로**: `PageEngine.setForeignOverlays(map)` + `PageEngine.refreshOverlays()` — 기존 `updateOverlayContext`·캐시 해시 경로를 그대로 탄다 (신규 배관 없음).
+- **게이팅은 P-로컬, 주입 rect는 소비자 소유-로컬**: 교차 판정은 같은 면 좌표에서, 주입은 `offset(소유→P)` 병진 후 수행한다. (구현 중 게이팅에 주입 rect를 사용해 역방향/스팬×스팬이 누락되는 결함을 발견·수정.)
+- **회전 소스**: 레지스트리에 회전 전 **선언 rect**(`declaredRect`)를 보존해 쿼드를 재구성한다 (AABB를 다시 회전하지 않는다).
+- **0비용**: 걸침 해석 결과가 없으면 외래 맵을 만들지 않고 `_refreshTextFrameOverlays`의 배열 참조도 그대로 유지한다 (R4).
+
+---
+
 ## 8. 회전 — 자동 걸침 (descriptor 없음)
 
 | 규칙          | 내용                                                                                                       |
@@ -479,6 +491,20 @@ interface ForeignOverlapSource {
 ### 10.5 앱(layout-ui) 속성 UI
 
 stash의 `frame-style-dialog.tsx`(destCount/destWidth 입력) + `layout-editor-utils.ts`(추출/적용)을 복원하되, **stale-dist 브리지(`CrossPageCarrier`/`crossPageOf`/`withCrossPage`)는 제거** — P1 이후 dist 타입에 `crossPage`가 있으므로 직접 접근. 변경 후 T5. (layout-ui는 dist 사용 — **layout-element 변경 시 dist 재빌드 + 서버 재시작 필수**, 회고 §6.)
+
+---
+
+
+### 10.6 P4 보완·알려진 제한 (2026-11-06)
+
+| 항목 | 상태 |
+| --- | --- |
+| **리사이즈 라이브 프리뷰** | **해결** — rAF에서 `_applyCrossPageResize(..., commit=false)`로 `destWidth`/`destWidthMm`·프레임 폭을 실시간 재인코딩하고 문서 레이아웃을 트리거한다. 브라우저 검증: 드래그 중 destWidth 증가 + DOM 우단 이동. |
+| **move 소유 면 변경** | **해결** — 드롭 rect가 페이지 테두리와 1~2px만 접촉하는 경우 `CROSS_PAGE_EDGE_TOLERANCE_PX = 4`로 제외한다 (테두리 픽셀 때문에 이전 면이 "걸침"으로 오판되던 결함). 완전 이동 시 descriptor 소거 + 소유 면 변경을 브라우저에서 검증. |
+| **layout-ui 속성 UI 런타임** | 타입체크 + dist 재빌드 완료. 실제 앱 런타임 입력 검증은 P9 예제/수동 검증에 포함. |
+| 남은 제한 | 좌측 리사이즈의 **소유 면 변경**은 mouseup 커밋 시점에 적용된다(드래그 중에는 소유 면 내 클램프). 다중 선택 리사이즈는 단일 프레임 걸침 재인코딩만 수행한다. |
+
+> 공통 원칙: 모든 편집 경로(insert/reparent/resize/속성 변경)는 데이터 변경 직후 `documentElement.layout()`을 명시 호출한다 (T1~T5).
 
 ---
 

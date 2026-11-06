@@ -152,6 +152,12 @@ const snapshot = await page.evaluate(() => {
     zHighZ: getComputedStyle(zHigh).zIndex,
     projectionCount: document.querySelectorAll("x-layout-cross-projection").length,
     ownerIds: doc.crossPageOwnerPageIds,
+    foreignOverlays: (() => {
+      const frame = doc.querySelector("#cp-3");
+      const content = frame?.engine?.contentElement;
+      const overlays = content?.data?.overlayEngines ?? [];
+      return overlays.filter((e) => e?.constructor?.name === "TransientOverlay").length;
+    })(),
   };
 });
 
@@ -198,6 +204,12 @@ check(
   "비관여 면 자식이 면 내부에 머묾 (의도치 않은 넘침 없음)",
   snapshot.plain.left >= snapshot.p3.left - 1 && snapshot.plain.right <= snapshot.p3.right + 1,
   `${snapshot.plain.left}..${snapshot.plain.right} vs ${snapshot.p3.left}..${snapshot.p3.right}`,
+);
+
+check(
+  "P5 — 걸침 텍스트에 외래 오버랩 소스 주입",
+  snapshot.foreignOverlays >= 1,
+  JSON.stringify(await page.evaluate(() => globalThis.__foreignDebug)),
 );
 
 check(

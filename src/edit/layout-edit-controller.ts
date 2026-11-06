@@ -26,6 +26,12 @@ import type { TableCellSelection, CellCoord, CrossPageDescriptor } from "@/types
 const SNAP_THRESHOLD_PX = 10;
 
 /**
+ * 걸침 드롭에서 "실제로 걸친 면"으로 인정할 최소 겹침(px).
+ * 페이지 테두리·클램프로 생기는 1~2px 접촉은 제외해 소유 면을 오판하지 않는다.
+ */
+const CROSS_PAGE_EDGE_TOLERANCE_PX = 4;
+
+/**
  * 드래그 이동 중 frame별 상태를 보관하는 인터페이스.
  *
  * `LayoutEditController`는 각 frame의 드래그 상태를 `Map<LayoutFrameElement, FrameDragState>`로 관리한다.
@@ -1288,6 +1294,7 @@ export class LayoutEditController {
       if (top !== frame.top) frame.top = top;
       if (width !== frame.width) frame.width = width;
       if (height !== frame.height) frame.height = height;
+      this._applyCrossPageResize(frame, state, state.lastClientX, false);
       const deltaLeft = frame.left - prevLeft;
       const deltaTop = frame.top - prevTop;
       const deltaWidth = frame.width - prevWidth;
@@ -1358,7 +1365,7 @@ export class LayoutEditController {
     if (height !== frame.height) frame.height = height;
 
     // 걸침 재인코딩 (§10.3) — 정상 리사이즈 적용 후, 소유 면 변경은 새 요소를 반환한다.
-    const adjusted = this._applyCrossPageResizeCommit(frame, state, event);
+    const adjusted = this._applyCrossPageResize(frame, state, event.clientX, true);
     state.handle = null;
     const finalFrame = adjusted.frame;
     if (finalFrame === frame) {
@@ -1851,13 +1858,14 @@ export class LayoutEditController {
    *
    * @example
    * ```ts
-   * const { frame: finalFrame } = this._applyCrossPageResizeCommit(frame, state, event);
+   * const { frame: finalFrame } = this._applyCrossPageResize(frame, state, event.clientX, true);
    * ```
    */
-  private _applyCrossPageResizeCommit(
+  private _applyCrossPageResize(
     frame: LayoutFrameElement,
     state: FrameResizeState,
-    event: MouseEvent,
+    clientX: number,
+    commit: boolean,
   ): { frame: LayoutFrameElement; changed: boolean } {
     const handle = state.handle;
     if (!handle) return { frame, changed: false };
@@ -1890,7 +1898,7 @@ export class LayoutEditController {
     };
 
     const manager = this._manager;
-    const dx = event.clientX - state.startMouseX;
+    const dx = clientX - state.startMouseX;
     const intendedRightPx = affectsRight ? state.startRectRightPx + dx : state.startRectRightPx;
     const intendedLeftPx = affectsLeft ? state.startRectLeftPx + dx : state.startRectLeftPx;
     const isStatic = frame.position === 'static';
@@ -1900,7 +1908,7 @@ export class LayoutEditController {
 
     if (affectsLeft) {
       const newOwner = pageAt(intendedLeftPx);
-      if (newOwner && newOwner !== owner) {
+      if (newOwner && newOwner !== owner && commit) {
         resultFrame = this._reparentCrossPageOwner(frame, owner, newOwner, rowPages, intendedLeftPx, intendedRightPx);
         changed = true;
       } else if (frame.crossPage !== undefined) {
@@ -2709,7 +2717,7 @@ export class LayoutEditController {
     if (rowPages.length < 2) return null;
     const overlapped = rowPages.filter((p) => {
       const r = p.getBoundingClientRect();
-      return r.right > frameRect.left + 2 && r.left < frameRect.right - 2;
+      return r.right > frameRect.left + CROSS_PAGE_EDGE_TOLERANCE_PX && r.left < frameRect.right - CROSS_PAGE_EDGE_TOLERANCE_PX;
     });
     if (overlapped.length < 2) return null;
     const origin = overlapped[0]!;

@@ -82,6 +82,7 @@ export class PageEngine {
    * `DocumentEngine._resolveCrossPage()`가 매 문서 레이아웃마다 소거 후 재생성한다.
    */
   private _crossPageInbound: CrossPageInboundEntry[] = [];
+
   private _childrenData: FrameData[] = [];
 
   /**
@@ -374,6 +375,21 @@ export class PageEngine {
   clearCrossPageInbound(): void {
     if (this._crossPageInbound.length === 0) return;
     this._crossPageInbound = [];
+  }
+
+  /**
+   * 외래 오버랩 주입 후 문단 오버랩 컨텍스트를 재적용한다 (§7.4).
+   *
+   * @returns 없음
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * pageEngine.refreshOverlays();
+   * ```
+   */
+  refreshOverlays(): void {
+    this._refreshTextFrameOverlays(this._childFrameEngines);
   }
 
   /**
