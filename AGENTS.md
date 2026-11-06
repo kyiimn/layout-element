@@ -49,6 +49,12 @@ npx tsx scripts/verify-threading.mjs # 텍스트 스레딩 엔진 전 파이프�
 npx tsx scripts/verify-threading-browser.mjs # 스레딩 화면 진실 (타이핑 전파 seam/테두리 tail 분기/round-trip/역방향 편집 보존/엔터 후 클릭 매핑)
 npx tsx scripts/verify-document-edit.mjs # 문서-호스트 다중 페이지 편집 (2페이지 — insert press-페이지 스코핑/크로스페이지 move·다중선택·reparent/배경 no-op/data round-trip)
 npx tsx scripts/verify-cross-page-overlap.mjs # 크로스페이지 드래그 중 오버랩 회피 (임시 오버레이 주입/드롭 후 실제 frame 대체)
+npx tsx scripts/verify-cross-page-resolver.mjs # 걸침 해석기 기하·소거·round-trip (65)
+npx tsx scripts/verify-cross-page-composite.mjs # 복합 단 주입·타이핑·선언값 계약 (32)
+npx tsx scripts/verify-cross-page-overlap-node.mjs # 정방향/역방향/스팬×스팬 외래 오버랩 (11)
+npx tsx scripts/verify-cross-page-threading.mjs # 걸침 스레딩 5 시나리오 (26)
+npx tsx scripts/verify-cross-page-render-browser.mjs # Option C 렌더·z 교차·가상화 pin·회전 (25)
+npx tsx scripts/verify-cross-page-edit-browser.mjs # insert/move/resize/D3 편집 (18)
 npx tsx scripts/verify-transient-image-overlay.mjs # 크로스페이지 드래그 중 이미지(contour) 임시 오버레이 병진 정합성
 npx tsx scripts/verify-rotation-reparent.mjs # 회전 frame reparent (v1 가드 해제 — p1→p2 이동/rotation 보존)
 npx tsx scripts/verify-chain-split.mjs # 자동 체인 분할 (group-article 감지 기사별 체인 — N체인/정책 OFF byte-identical/보수 게이트/writeback identity/print 패리티)
@@ -84,7 +90,7 @@ Before working on any feature, you **must** read the corresponding documentation
 | Vanilla JS API reference | `docs/API.md` | Custom Element public API (properties, methods, events), utility functions, constants |
 | React component layer | `docs/REACT_COMPONENT.md` | React wrapper components, props, hooks (`useEditManager`, `useLayoutElement`, `useEditableText`) |
 | Engine layer (Node.js) | `docs/ENGINE.md` | `src/engine/` classes, ppm injection, RGBA data, overlap detection, Node.js compatibility |
-| Cross-page frames (스프레드 N면 걸침 — 설계 완료, 구현 미착수) | `docs/CROSS_PAGE_FRAME.md` | MUST LOAD before touching cross-page frame geometry, composite columns, fold split, or projection: 원본 면 소유 + 건넌 면 투영 계약 (Model A), **N면 걸침 (destCount — 중간 면 전체 관통, 끝 면 부분 폭)**, 세그먼트 O 공간 좌표계, 면 쌍마다 거터 `F_i = prev.paddingRight + next.paddingLeft`, 복합 단 주입 (`TextFrameEngineData.crossPageColumns` — extractData는 선언값만 반환하는 예외 계약), 인쇄 세그먼트별 fragment 분할 (임계값 = 콘텐츠 우측 에지), v1 제외 목록 (absolute/rotation/이미지/스레딩/오버랩 회피/prev/비연속 슬롯), Phase 1~5 순서 계약 (인쇄 먼저, 화면 투영 나중) |
+| Cross-page frames (스프레드 N면 걸침 — **구현 완료 P1~P8**) | `docs/CROSS_PAGE_FRAME.md`(rev 3) · `docs/CROSS_PAGE_FRAME_RETROSPECTIVE.md` | MUST LOAD before touching cross-page frame geometry, composite columns, registry, overlap injection, print snippets, or rotation spans: **Option C** — 소유 면의 단일 실제 프레임이 페이지 경계를 넘어 페인트(투영 없음). `resolveCrossPage`(축정렬)/`resolveRotatedCrossPage`(쿼드 SAT) → `FrameEngine.setCrossPageSpan`(absRect만 오버라이드, 선언 data 불변) + `PageEngine.crossPageInbound`(파생 레지스트리) + `TextFrameEngine.crossPageColumns`(정적=페이지 그리드, 절대=선언 단 스케일, 3경로 주입) + `DocumentEngine._buildForeignOverlays`(정/역/스팬×스팬, `TransientOverlay` 재사용) + `DocumentEngine.crossPagePrintSpans`/pdf-gen 통일 스니펫(embed+클립, 회전 배치) + `PageMountManager` 소유 면 pin. D-12 z≥1, extractData 선언값 반환, T1~T5 문서 레이아웃 명시 트리거. 검증: `scripts/verify-cross-page-*.mjs` · 예제: `examples/cross-page-verify.html`(렌더) · `examples/cross-page-edit-verify.html`(편집) |
 
 ## Build Output
 
