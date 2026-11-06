@@ -70,7 +70,7 @@ import {
 } from "./types";
 import { _LRU } from "./lru-engine";
 import { inlineStyleEqual, countTrailingSpaces, computeStripRange, firstNonEmpty, styleShallowEqual } from "./paragraph-text-utils";
-import { applyHangingPass, hangingConfig, computeHangExtents } from "./paragraph-hanging";
+import { applyHangingPass, hangingConfig, computeHangExtents, isLastPartAtColumnRightEdge } from "./paragraph-hanging";
 import { buildTextFramePrintPostData, sliceInlineContent } from "./paragraph-print";
 import { buildTextFrameDrawList, type TextFrameDrawList } from "./paragraph-canvas";
 import { _TEXT_DIGEST_BY_REF, _PLAIN_TEXT_BY_REF, _PARSED_CONTENTS_BY_REF, textContentSegs, computePrefixHashKey, overlayKeysFor } from "./paragraph-hash";
@@ -3116,12 +3116,23 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
                 const prevLastPart = prevLine?.parts[prevLine.parts.length - 1];
                 const prevLastChar = prevLastPart?.content[prevLastPart.content.length - 1];
                 const prevIsBlockStart = prevLine?.firstOfBlock === true || prevLine === undefined;
+                // 걸침(lineEnd)이 이 위반을 실제로 처리할 수 있을 때만 블록 첫
+                // 라인의 追い出し를 후처리에 위임한다. 엣지 게이트(라인 우측 끝)를
+                // 통과하지 못하면 걸침 패스가 스킵하고, 후처리 금칙 push-down은
+                // 대상 줄의 잔여 폭을 검사하지 않아 가득 찬 다음 줄의 마지막
+                // 글자를 라인 밖으로 밀어낸다. 그 경우 배치 단계에서 追い出し 처리해
+                // 후속 글자를 자연 재배치한다.
+                const hangingHandlesLineEnd =
+                  this._hangingConfig().lineEnd &&
+                  prevLine !== undefined &&
+                  prevLine.endOfBlock !== true &&
+                  isLastPartAtColumnRightEdge(prevLine, columnWidthMm);
                 if (
                   prevLastPart !== undefined &&
                   prevLastPart.content.length >= 2 &&
                   prevLastChar !== undefined &&
                   !isLineEndForbidden(prevLastChar) &&
-                  !prevIsBlockStart &&
+                  (!prevIsBlockStart || !hangingHandlesLineEnd) &&
                   // word-wrap: pop 후보가 워드 글자면 교정 포기 — 워드를
                   // 쪼개는 것보다 행두 위반을 남기는 것이 우선이다.
                   // pop 1 후보(prevLastChar)와 pop 2 후보 모두 매 이터레이션

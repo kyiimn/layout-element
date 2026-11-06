@@ -34,6 +34,9 @@
  *     effective 기본값 false
  * 14. 방향별 설정 — lineEnd만 ON일 때 행두 교정은 금칙 폴백 유지
  *     (라인 수 불변 ON/OFF 동일성은 Test 2에서 함께 검증)
+ * 17. 블록 첫 줄 追い出し — 걸침 lineEnd가 처리할 수 없을 때(걸침 OFF/엣지
+ *     게이트 실패) 배치 단계에서 교정해, 후처리 push-down이 가득 찬 다음
+ *     줄의 마지막 글자를 라인 밖으로 밀어내지 않음을 검증
  *
  * 실행: npx tsx scripts/verify-hanging-punctuation.mjs
  *
@@ -602,6 +605,46 @@ console.log('\nTest 16: 행두 걸침(케이스 5) — 라인 첫 글자 열기 
   }
   assert(endOnlyParen?.parts[0]?.hangs?.[0] === undefined || endOnlyParen?.parts[0]?.hangs === undefined,
     "lineEnd만 ON: 케이스 5 미동작 (라인 첫 '(' 마킹 없음)");
+}
+
+// ═══ 17. 블록 첫 줄 追い出し — 걸침 OFF에서 배치 단계 처리 (라인 폭 위반 방지) ═══
+console.log('\nTest 17: 블록 첫 줄 + 가득 찬 다음 줄 — 걸침 OFF 배치 단계 追い出し');
+{
+  // 블록 첫 줄(12자) 다음에 행두금칙 '.'가 새 줄 첫 글자가 되고, 그 줄이
+  // '바'로 가득 찬다. 수정 전에는 배치 가드가 블록 첫 줄의 追い出し를
+  // 스킵하고 후처리 push-down이 가득 찬 다음 줄 앞에 마지막 '가'를
+  // 삽입해 마지막 글자가 라인 밖으로 밀려난다. 수정 후에는 걸침이 처리할
+  // 수 없으므로 배치 단계에서 追い出し 처리해 후속 글자가 자연 재배치된다.
+  const W_BLOCK = 12 * gaW + 0.5 * dotW;
+  const content = ga12 + '.' + '바'.repeat(20);
+  const para = buildPara(content, { frameWidth: W_BLOCK, textAlign: 'left' });
+
+  let overflowParts = 0;
+  for (const col of para.columnContents) {
+    for (const line of col) {
+      for (const part of line.parts) {
+        let lead = 0;
+        while (lead < part.content.length && part.content[lead] === ' ') lead++;
+        let trail = part.content.length;
+        while (trail > lead && part.content[trail - 1] === ' ') trail--;
+        const offsets = part.charOffsets ?? [];
+        for (let k = 0; k < trail - lead; k++) {
+          const offset = offsets[k];
+          if (offset === undefined) continue;
+          const width = para.getCharWidths(part.content[lead + k], part.inlineStyles?.[lead + k]).swidth;
+          if (offset + width > part.width + 1e-6) overflowParts++;
+        }
+      }
+    }
+  }
+  assert(overflowParts === 0, `라인 폭 위반 0 (got ${overflowParts})`);
+
+  const line0 = para.columnContents[0][0];
+  const line1 = para.columnContents[0][1];
+  assert(line0.parts[0].content.length === 11,
+    `블록 첫 줄 追い出し — 11자 (got ${line0.parts[0].content.length})`);
+  assert(line1.parts[0].content[0] === '가' && line1.parts[0].content[1] === '.',
+    `아래 줄이 "가."로 시작 (got ${line1.parts[0].content.slice(0, 2).join('')})`);
 }
 
 console.log(`\n${failCount === 0 ? 'ALL PASS' : 'FAIL'} (${passCount} pass, ${failCount} fail)`);
