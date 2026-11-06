@@ -15,8 +15,9 @@
  */
 
 import { DocumentData, PageData, normalizeDocumentData } from "@/types";
-import { ParagraphStyle, TextStyle } from "@/types";
-import type { AbsRect, FlipLayoutOptions, FontLoaderEngine, ColorRegistryEngine } from "./types";
+import { ParagraphStyle, TextStyle, TextWrapMode } from "@/types";
+import type { AbsRect, FlipLayoutOptions, FontLoaderEngine, ColorRegistryEngine, MmRect } from "./types";
+import { mmRectFromOriginSize } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { StoryEngine, StoryLayoutOptions, StoryLayoutResult } from "./thread-engine";
 import { collectAutoThreadChains } from "./auto-thread-splitter";
@@ -27,6 +28,8 @@ import type { ImageEngine } from "./image-engine";
 import type { TableEngine } from "./table-engine";
 import type { PrintPostData } from "@/types/print";
 import { createDirtyError } from "./types";
+import { resolveCrossPage, resolveRotatedCrossPage } from "./cross-page-span";
+import type { CrossPageInboundEntry } from "./cross-page-span";
 
 /**
  * 문서 전용 계약 (감사 D-7 — FrameEngineParent 스텁 격리).
@@ -161,6 +164,7 @@ export class DocumentEngine {
    */
   layout(): void {
     this._ensureAutoThreads();
+    this._resolveCrossPage();
     this._layoutThreads();
   }
 
@@ -190,6 +194,219 @@ export class DocumentEngine {
     const auto = collectAutoThreadChains(this._pageEngines, stories);
     if (auto.length === 0) return;
     this._data = { ...this._data, stories: auto };
+  }
+
+  /**
+   * 다중 면 걸침 해석 단계 (§5.1-②) — 매 문서 레이아웃마다 실행.
+   *
+   * 순서 계약상 이 단계는 페이지 트리 구축(①) 이후·스레딩(③) 이전에 실행된다.
+   * 하는 일:
+   * 1. 모든 면의 유입 레지스트리와 최상위 프레임의 걸침 오버라이드를 소거한다
+   *    (declarative 재파생 — 잔재 방지).
+   * 2. 면 직속 프레임을 축정렬 descriptor 경로/회전 쿼드 경로로 해석한다.
+   * 3. 유효 해석에 대해 소유 `FrameEngine` 렌더 오버라이드를 주입하고,
+   *    각 관여 면에 유입 레지스트리 항목(로컬 좌표 환산)을 추가한다.
+   *
+   * 걸침 후보가 하나도 없으면 레지스트리 소거 후 즉시 반환한다 —
+   * 비걸침 문서는 0비용이며 기존 레이아웃과 byte-identical하다 (R4).
+   *
+   * @returns 없음
+   * @throws 없음 — 무효 descriptor는 해석기가 `null`로 수렴시킨다.
+   *
+   * @example
+   * ```ts
+   * engine.layout();
+   * engine.pageEngines[0].crossPageInbound; // [{ frameId, renderRectLocal, … }]
+   * ```
+   */
+  private _resolveCrossPage(): void {
+    const candidates = new Set<FrameEngine>();
+    for (const pageEngine of this._pageEngines) {
+      pageEngine.clearCrossPageInbound();
+      for (const frameEngine of pageEngine.childFrameEngines) {
+        frameEngine.clearCrossPageSpan();
+        if (frameEngine.crossPage !== undefined || frameEngine.rotation !== undefined) {
+          candidates.add(frameEngine);
+        } else {
+          this._clearCrossPageComposite(frameEngine);
+        }
+      }
+    }
+    if (candidates.size === 0) return;
+
+    const docData = { ...this._data, pages: this._pageEngines.map((pe) => pe.data) };
+    const pageByNumber = new Map<number, PageEngine>();
+    for (const pageEngine of this._pageEngines) {
+      const number = pageEngine.data.pageNumber;
+      if (number !== undefined) pageByNumber.set(number, pageEngine);
+    }
+
+    type ResolvedSpan = {
+      frame: FrameEngine;
+      ownerPageNumber: number;
+      pageNumbers: number[];
+      offsets: number[];
+      renderRectOwner: MmRect;
+      rotationDeg?: number;
+    };
+    const resolved: ResolvedSpan[] = [];
+
+    for (const pageEngine of this._pageEngines) {
+      const ownerPage = pageEngine.data;
+      const ownerNumber = ownerPage.pageNumber;
+      if (ownerNumber === undefined) continue;
+
+      for (const frameEngine of pageEngine.childFrameEngines) {
+        const frameData = frameEngine.data;
+
+        if (frameData.rotation !== undefined) {
+          const rotated = resolveRotatedCrossPage(docData, ownerPage, frameData);
+          if (rotated === null) continue;
+          resolved.push({
+            frame: frameEngine,
+            ownerPageNumber: ownerNumber,
+            pageNumbers: rotated.pageNumbers,
+            offsets: rotated.offsets,
+            renderRectOwner: rotated.aabb,
+            rotationDeg: frameData.rotation,
+          });
+          continue;
+        }
+
+        if (frameData.crossPage === undefined) continue;
+        const span = resolveCrossPage(docData, ownerPage, frameData);
+        if (span === null) continue;
+
+        frameEngine.setCrossPageSpan({
+          renderRect: span.renderRect,
+          spanWidthMm: span.spanWidthMm,
+          spanHeightMm: span.renderRect.height,
+          ...(span.composite ? { composite: span.composite } : {}),
+        });
+        if (span.composite) {
+          this._applyCrossPageComposite(frameEngine, span.composite);
+        }
+        resolved.push({
+          frame: frameEngine,
+          ownerPageNumber: ownerNumber,
+          pageNumbers: span.pageNumbers,
+          offsets: span.offsets,
+          renderRectOwner: span.renderRect,
+        });
+      }
+    }
+
+    const resolvedFrames = new Set(resolved.map((item) => item.frame));
+    for (const frameEngine of candidates) {
+      if (!resolvedFrames.has(frameEngine)) this._clearCrossPageComposite(frameEngine);
+    }
+
+    for (const item of resolved) {
+      const frameId = item.frame.data.id;
+      if (frameId === undefined) continue;
+
+      const contentType = item.frame.contentType;
+      const textWrapMode = this._crossPageTextWrapMode(item.frame);
+
+      for (let i = 0; i < item.pageNumbers.length; i++) {
+        const target = pageByNumber.get(item.pageNumbers[i]!);
+        if (target === undefined) continue;
+
+        const offset = item.offsets[i]!;
+        const renderRectLocal = mmRectFromOriginSize(
+          item.renderRectOwner.left - offset,
+          item.renderRectOwner.top,
+          item.renderRectOwner.width,
+          item.renderRectOwner.height,
+        );
+
+        const entry: CrossPageInboundEntry = {
+          frameId,
+          ownerPageNumber: item.ownerPageNumber,
+          zIndex: Math.max(1, item.frame.zIndex),
+          contentType,
+          textWrapMode,
+          renderRectLocal,
+          renderRectOwner: item.renderRectOwner,
+          sourceFrameEngine: item.frame,
+          ...(item.rotationDeg !== undefined ? { rotationDeg: item.rotationDeg } : {}),
+        };
+        target.setCrossPageInbound([...target.crossPageInbound, entry]);
+      }
+    }
+  }
+
+  /**
+   * 걸침 프레임 텍스트 엔진에 복합 단을 주입하고 재래핑한다 (§4.4 해석 패스 경로).
+   *
+   * @param frame - 소유 프레임 엔진
+   * @param composite - 해석기가 산출한 복합 단
+   * @returns 없음
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * this._applyCrossPageComposite(frame, { widths: [37, 37, 37, 37], gaps: [3, 20, 3] });
+   * ```
+   */
+  private _applyCrossPageComposite(
+    frame: FrameEngine,
+    composite: { widths: number[]; gaps: number[] },
+  ): void {
+    const content = frame.contentElement;
+    if (!(content instanceof TextFrameEngine)) return;
+    content.setCrossPageColumns(composite.widths, composite.gaps);
+    content.layoutText();
+  }
+
+  /**
+   * 걸침 복합 단을 해제하고 선언 column/gap 파생으로 복귀시킨다 (§4.6 소거 폴백).
+   *
+   * @param frame - 소유 프레임 엔진
+   * @returns 없음
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * clearCrossPageComposite(frame); // 무효 descriptor → 일반 프레임으로 degrade
+   * ```
+   */
+  private _clearCrossPageComposite(frame: FrameEngine): void {
+    const content = frame.contentElement;
+    if (!(content instanceof TextFrameEngine)) return;
+    if (content.clearCrossPageColumns()) content.layoutText();
+  }
+
+  /**
+   * 프레임 콘텐츠의 오버랩 소스 자격(`textWrapMode`)을 판정한다 (§7.2).
+   *
+   * 이미지/텍스트는 실제 엔진 값, 표는 `'frame'`, 빈/중첩 프레임은 자식
+   * 텍스트 프레임 값을 사용한다(없으면 `'frame'`).
+   *
+   * @param frame - 대상 프레임 엔진
+   * @returns 실타입 `TextWrapMode` (`'contour' | 'bounding-box' | 'none'`)
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * this._crossPageTextWrapMode(imageFrame); // 'contour' | 'bounding-box' | 'none'
+   * ```
+   */
+  private _crossPageTextWrapMode(frame: FrameEngine): TextWrapMode {
+    const contentType = frame.contentType;
+    if (contentType === "image") {
+      const image = frame.contentElement as ImageEngine | null;
+      return image?.textWrapMode ?? "contour";
+    }
+    if (contentType === "text-frame") {
+      const text = frame.contentElement as TextFrameEngine | null;
+      return text?.textWrapMode ?? "bounding-box";
+    }
+    if (contentType === "table") return "bounding-box";
+    const text = frame.childEngines.find(
+      (engine): engine is TextFrameEngine => engine instanceof TextFrameEngine,
+    );
+    return text?.textWrapMode ?? "bounding-box";
   }
 
   /**

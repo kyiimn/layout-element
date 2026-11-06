@@ -138,6 +138,14 @@ export interface TextFrameEngineData {
   absTransform?: AbsTransform;
   resources: EngineResources;
   parentFrame?: FrameEngine;
+  /**
+   * 걸침 프레임의 복합 단 (파생 — `resolveCrossPage` 산출, docs/CROSS_PAGE_FRAME.md §4.4).
+   *
+   * 존재 시 `_applyColumnGapFromData`가 column/gap 대신 이 폭·간격을 그대로
+   * `_columnWidths`/`_gaps`로 쓴다. `TextFrameData.column`(선언값)은 치환되지 않고
+   * 보존된다 (§3.2 — extractData는 선언값 반환 예외).
+   */
+  crossPageColumns?: { widths: number[]; gaps: number[] };
 }
 
 /**
@@ -5191,6 +5199,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       && transformShallowEqual(next.absTransform, prev.absTransform)
       && valueEqual(next.column, prev.column)
       && valueEqual(next.gap, prev.gap)
+      && valueEqual(next.crossPageColumns?.widths, prev.crossPageColumns?.widths)
+      && valueEqual(next.crossPageColumns?.gaps, prev.crossPageColumns?.gaps)
       && styleShallowEqual(next.paragraphStyle, prev.paragraphStyle)
       && styleShallowEqual(next.textStyle, prev.textStyle)
       && styleShallowEqual(next.inheritStyle as Record<string, unknown>, prev.inheritStyle as Record<string, unknown>)
@@ -5203,6 +5213,11 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    */
   private _applyColumnGapFromData(): void {
     const options = this._data;
+    if (options.crossPageColumns !== undefined) {
+      this._columnWidths = options.crossPageColumns.widths.slice();
+      this._gaps = options.crossPageColumns.gaps.slice();
+      return;
+    }
     const gc = options.parentFrame?.gridCalculator;
     const parentParent = options.parentFrame?.parent as { isTableCellEngine?: boolean } | undefined;
     const inTableCell = !!parentParent?.isTableCellEngine && !!gc;
@@ -5222,6 +5237,62 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
         () => (this.inheritStyle.parentWidth - this._gaps.reduce((a, b) => a + b, 0)) / colCount,
       );
     })();
+  }
+
+  /**
+   * 걸침 프레임 복합 단을 주입하고 파생 상태를 재계산한다 (§4.4).
+   *
+   * `data` setter를 우회해 `_data.crossPageColumns`만 갱신하므로 선언 column/gap·
+   * content·스타일을 건드리지 않는다. `_layoutCache`를 소각해 복합 재파생을
+   * 강제 재래핑한다. 호출자는 이어서 `layoutText()`를 실행해야 한다.
+   *
+   * @param widths - 복합 단 폭 배열 (전 세그먼트 열 너비 연결)
+   * @param gaps - 복합 단 간격 배열 (내부 갭 + 거터 F 항목, `gaps[i]`는 column i 뒤)
+   * @returns 없음
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * textEngine.setCrossPageColumns([37, 37, 37, 37], [3, 20, 3]);
+   * textEngine.layoutText();
+   * ```
+   */
+  public setCrossPageColumns(widths: number[], gaps: number[]): void {
+    if (
+      valueEqual(this._data.crossPageColumns?.widths, widths)
+      && valueEqual(this._data.crossPageColumns?.gaps, gaps)
+    ) return;
+    this._data = { ...this._data, crossPageColumns: { widths: widths.slice(), gaps: gaps.slice() } };
+    this._applyColumnGapFromData();
+    this.resetIncrementalState();
+    this._dirty = true;
+  }
+
+  /**
+   * 걸침 복합 단을 해제하고 선언 column/gap 파생으로 복귀한다 (§4.6 소거 폴백).
+   *
+   * @returns 실제로 해제했으면 true (호출자가 `layoutText()`를 실행해야 함)
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * if (textEngine.clearCrossPageColumns()) textEngine.layoutText();
+   * ```
+   */
+  public clearCrossPageColumns(): boolean {
+    if (this._data.crossPageColumns === undefined) return false;
+    const { crossPageColumns: _removed, ...rest } = this._data;
+    void _removed;
+    this._data = rest;
+    this._applyColumnGapFromData();
+    this.resetIncrementalState();
+    this._dirty = true;
+    return true;
+  }
+
+  /** 현재 주입된 복합 단 (없으면 `undefined`). */
+  public get crossPageColumns(): { widths: number[]; gaps: number[] } | undefined {
+    return this._data.crossPageColumns;
   }
 
   /**
@@ -6181,12 +6252,17 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     }
     const content = this._textContent;
     const isThreadtextFrame = this._isThreadtextFrame && this._contentFrom > 0;
+    const hasCrossPageColumns = this._data.crossPageColumns !== undefined;
     return {
       type: 'text-frame',
       id: this._id,
       content: isThreadtextFrame ? undefined : content,
-      column: this._columnWidths,
-      gap: this._gaps,
+      column: hasCrossPageColumns
+        ? (typeof this._data.column === 'number' ? this._data.column : undefined)
+        : this._columnWidths,
+      gap: hasCrossPageColumns
+        ? (typeof this._data.gap === 'number' ? this._data.gap : undefined)
+        : this._gaps,
       paragraphStyle: Object.keys(paragraphStyle).length > 0 ? paragraphStyle as ParagraphStyle : undefined,
       textStyle: Object.keys(textStyle).length > 0 ? textStyle as TextStyle : undefined,
       textWrapMode: this._textWrapMode ?? 'bounding-box',
