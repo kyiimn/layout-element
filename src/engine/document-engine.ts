@@ -60,6 +60,22 @@ export interface DocumentEngineParent {
   ensureCommitted(): void;
 }
 
+/**
+ * 인쇄 파이프라인이 소비하는 걸침 스팬 데이터 (§9.2).
+ * `frameEngine.printPostData`는 스팬 전폭 좌표이므로, pdf-gen이 스니펫을 만들 때
+ * `rectOwner` 원점을 빼서 스니펫 로컬로 평행이동한다.
+ */
+export type CrossPagePrintSpan = {
+  frameId: string;
+  frameEngine: FrameEngine;
+  ownerPageNumber: number;
+  pageNumbers: number[];
+  offsets: number[];
+  rectOwner: MmRect;
+  rotationDeg?: number;
+  zIndex: number;
+};
+
 export class DocumentEngine {
   private _data: DocumentData;
   private _ppm: number;
@@ -67,6 +83,7 @@ export class DocumentEngine {
   private _colorRegistry: ColorRegistryEngine;
   private _pageEngines: PageEngine[] = [];
   private _storyEngine: StoryEngine | null = null;
+  private _crossPagePrintSpans: CrossPagePrintSpan[] = [];
 
   private constructor(
     data: DocumentData,
@@ -222,6 +239,7 @@ export class DocumentEngine {
    * ```
    */
   private _resolveCrossPage(): void {
+    this._crossPagePrintSpans = [];
     const candidates = new Set<FrameEngine>();
     for (const pageEngine of this._pageEngines) {
       pageEngine.clearCrossPageInbound();
@@ -337,6 +355,19 @@ export class DocumentEngine {
         target.setCrossPageInbound([...target.crossPageInbound, entry]);
       }
     }
+
+    this._crossPagePrintSpans = resolved
+      .filter((item) => (item.frame.data.id ?? "") !== "")
+      .map((item) => ({
+        frameId: item.frame.data.id!,
+        frameEngine: item.frame,
+        ownerPageNumber: item.ownerPageNumber,
+        pageNumbers: item.pageNumbers,
+        offsets: item.offsets,
+        rectOwner: item.renderRectOwner,
+        ...(item.rotationDeg !== undefined ? { rotationDeg: item.rotationDeg } : {}),
+        zIndex: item.frame.renderZIndex,
+      }));
 
     if (resolved.length > 0) {
       const foreign = this._buildForeignOverlays();
@@ -593,6 +624,21 @@ export class DocumentEngine {
     for (const pageEngine of this._pageEngines) {
       pageEngine.ensureCommitted();
     }
+  }
+
+  /**
+   * 인쇄용 걸침 스팬 목록 (§9.2 — 파생·미저장).
+   *
+   * @returns 현재 문서 레이아웃에서 해석된 걸침 프레임 목록
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * docEngine.crossPagePrintSpans; // [{ frameId, frameEngine, rectOwner, pageNumbers, offsets, zIndex }]
+   * ```
+   */
+  get crossPagePrintSpans(): readonly CrossPagePrintSpan[] {
+    return this._crossPagePrintSpans;
   }
 
   /**
