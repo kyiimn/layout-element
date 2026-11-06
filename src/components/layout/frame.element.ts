@@ -1444,6 +1444,25 @@ export class LayoutFrameElement extends HTMLElement {
 
   /** 선언형 다중 면 걸침 descriptor (없으면 `undefined`). */
   get crossPage(): CrossPageDescriptor | undefined { return this._crossPage; }
+
+  /**
+   * 걸침 descriptor를 갱신한다 (편집 경로 전용 — 문서 레이아웃 트리거는 호출자 책임).
+   *
+   * @param value - 새 descriptor 또는 `undefined`(소거)
+   * @returns 없음
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * frameEl.crossPage = { direction: 'next', destCount: 1, destWidth: 2 };
+   * documentEl.layout(); // T5 — 재해석
+   * ```
+   */
+  set crossPage(value: CrossPageDescriptor | undefined) {
+    if (this._crossPage === value) return;
+    this._crossPage = value;
+    this._syncEngineFrameData();
+  }
   set rotation(value: number | undefined) {
     const normalized = value === 0 || value === undefined ? undefined : value;
     if (this._rotation === normalized) return;
