@@ -419,6 +419,15 @@ interface ForeignOverlapSource {
 
 ---
 
+### 8.1 구현 노트 (P7 — 2026-11-06)
+
+- **D3 소거**: descriptor 보유 프레임에 `rotation`이 설정되면 **DOM·엔진 양쪽에서 descriptor를 데이터에서 제거**하고 경고한다 (`frame.element` rotation setter / `FrameEngine.rotation`·`data` setter). 회전 자동 걸침(R-1)으로 전환된다.
+- **쿼드 스캔·레지스트리**: P1의 `resolveRotatedCrossPage`(SAT) + P3의 z 하한/containment를 그대로 사용한다. 회전 스팬은 **폭 오버라이드가 없다**(R-4) — 선언 rect + CSS 회전이 넘침을 만든다.
+- **인쇄 회전 배치**: 스니펫은 회전 전 로컬로 그린다(postData 원점 평행이동 + `rotation` 필드 제거). 배치 시 중심 회전과 등가가 되도록 **회전 후 좌하단 앵커**를 계산해 `drawPage({ rotate: -θ })`로 그린다(스니펫 자체 회전 + 페이지 경계 클립).
+- **편집 R-7**: 회전 프레임 리사이즈는 FRAME_ROTATION §6.2의 v1 가드(핸들 숨김/비활성)를 유지한다 — P7은 회전 스팬의 이동·표시·인쇄를 검증하며, 회전 리사이즈 활성화는 별도 과제다. 소유 면 변경은 move에만 적용된다.
+
+---
+
 ## 9. 인쇄 — 통일 스니펫 + 면별 크롭 (D-8)
 
 ### 9.1 파이프라인
@@ -464,7 +473,7 @@ interface ForeignOverlapSource {
 - **스니펫 조립**: 스팬 `printPostData`를 `rectOwner` 원점만큼 평행이동해 스팬 크기 PDF 1장에 그린다(`drawPageContent` 재사용 — 신규 렌더러 없음). 텍스트·이미지·표·빈 프레임 전부 동일 경로.
 - **embed + 클립**: 스니펫은 `Uint8Array`로 캐시하고 **청크 문서마다** `pdfDoc.embedPdf()`로 1회 임베드한다(청크 간 pdf-lib 객체 공유 불가 문제 해결). 면 경계 클립은 `moveTo/lineTo/closePath → clip → endPath` 그래픽 상태 안에서 수행한다.
 - **z 병합**: 로컬 항목을 스팬 z 기준 버킷(`z < span.z` → 스니펫 → 나머지)으로 나눠 그린다. 같은 z는 로컬이 나중에 그려져 위로 온다(D-12).
-- **남은 제한**: **회전 스팬 스니펫 배치**는 P7(회전 자동 걸침)에서 구현한다. 현재 회전 스팬은 경고 후 스니펫 배치를 건너뛴다(비회전 스팬은 완료).
+- **회전 스팬**: P7에서 스니펫 회전 배치를 구현했다(비회전과 동일한 `embedPdf` + 페이지 클립, 배치만 `rotate: -θ`).
 
 ---
 

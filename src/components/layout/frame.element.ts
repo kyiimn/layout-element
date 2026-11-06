@@ -888,7 +888,12 @@ export class LayoutFrameElement extends HTMLElement {
       // omit-when-zero 규약 (FRAME_ROTATION.md §8): 0 주입은 필드 소거.
       // `data.rotation === undefined`도 기존 회전을 해제한다 (data setter는 전체 교체).
       this._rotation = data.rotation === 0 || data.rotation === undefined ? undefined : data.rotation;
-      this._crossPage = data.crossPage;
+      this._crossPage = this._rotation !== undefined ? undefined : data.crossPage;
+      if (this._rotation !== undefined && data.crossPage !== undefined) {
+        if (typeof console !== "undefined" && typeof console.warn === "function") {
+          console.warn("[cross-page] descriptor removed: rotation set (D3)", { frameId: data.id });
+        }
+      }
 
       this._left = data.left;
       this._top = data.top;
@@ -1467,6 +1472,12 @@ export class LayoutFrameElement extends HTMLElement {
     const normalized = value === 0 || value === undefined ? undefined : value;
     if (this._rotation === normalized) return;
     this._rotation = normalized;
+    if (normalized !== undefined && this._crossPage !== undefined) {
+      this._crossPage = undefined;
+      if (typeof console !== "undefined" && typeof console.warn === "function") {
+        console.warn("[cross-page] descriptor removed: rotation set (D3)", { frameId: this.id });
+      }
+    }
     this._syncEngineFrameData();
     this.layout();
     this.scheduleRerenderAffectedTextFrames();

@@ -190,6 +190,14 @@ export class FrameEngine {
    * @param d - 새 프레임 데이터
    */
   set data(d: FrameData) {
+    if (d.rotation !== undefined && d.crossPage !== undefined) {
+      const { crossPage: _removed, ...rest } = d;
+      void _removed;
+      d = rest;
+      if (typeof console !== "undefined" && typeof console.warn === "function") {
+        console.warn("[cross-page] descriptor removed: rotation set (D3)", { frameId: d.id });
+      }
+    }
     const old = this._data;
     const cacheInvalidating =
       old.left !== d.left ||
@@ -401,7 +409,16 @@ export class FrameEngine {
   set rotation(value: number | undefined) {
     const normalized = value === 0 ? undefined : value;
     if ((this._data.rotation ?? undefined) === normalized) return;
-    this._data = { ...this._data, rotation: normalized };
+    if (normalized !== undefined && this._data.crossPage !== undefined) {
+      const { crossPage: _removed, ...rest } = this._data;
+      void _removed;
+      this._data = { ...rest, rotation: normalized };
+      if (typeof console !== "undefined" && typeof console.warn === "function") {
+        console.warn("[cross-page] descriptor removed: rotation set (D3)", { frameId: this._data.id });
+      }
+    } else {
+      this._data = { ...this._data, rotation: normalized };
+    }
     this._generation++;
     this._dirty = true;
   }

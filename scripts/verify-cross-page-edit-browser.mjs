@@ -268,6 +268,24 @@ try {
   check("move — 새 소유 면으로 이동", moveResult.pageNumber === 2, String(moveResult.pageNumber));
   check("move — 비걸침 복귀 (descriptor 소거)", moveResult.crossPage === null, JSON.stringify(moveResult.crossPage));
 
+  // ═══ 5. D3 — descriptor 보유 프레임에 rotation 설정 → descriptor 소거 ═══
+  const d3 = await page.evaluate(() => {
+    const doc = window.__doc;
+    const p1 = doc.items.find((p) => p.pageNumber === 1);
+    const el = p1.appendChildData({
+      type: "frame", id: "d3-frame", left: 3, top: 60, width: 2, height: 4,
+      position: "static", zIndex: 1,
+      crossPage: { direction: "next", destCount: 1, destWidth: 2 },
+    });
+    doc.layout();
+    const before = el.crossPage ?? null;
+    el.rotation = 30;
+    doc.layout();
+    return { before, after: el.crossPage ?? null };
+  });
+  check("D3 — 회전 설정 전 descriptor 존재", d3.before !== null, JSON.stringify(d3.before));
+  check("D3 — 회전 설정 후 descriptor 소거", d3.after === null, JSON.stringify(d3.after));
+
   check("페이지 에러 없음", pageErrors.length === 0, pageErrors.join(" | "));
 } catch (error) {
   failed++;
