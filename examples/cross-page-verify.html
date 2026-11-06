@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Cross Page Render Verify</title>
+  <style>
+    body { margin: 0; font-family: sans-serif; }
+    x-layout-page { display: block; border: 1px solid #ccc; }
+    #ready-flag { position: fixed; top: 4px; right: 4px; font-size: 11px; color: #888; }
+  </style>
+</head>
+<body>
+  <div id="ready-flag">LOADING</div>
+  <x-layout-document id="doc"></x-layout-document>
+
+  <script type="module">
+    import { FontLoader, ColorRegistry } from '/src/index.ts';
+    import { PageMountManager } from '/src/utils/page-mount-manager.ts';
+
+    const doc = document.getElementById('doc');
+    const flag = document.getElementById('ready-flag');
+
+    const PAGE_STYLE = {
+      paragraphStyle: { lineGap: 1.2, textAlign: 'left', verticalAlign: 'top' },
+      textStyle: { color: '', fontSize: 4, fontFamily: '중앙신문명조', fontWeight: 400, spaceRatio: 0.25, widthRatio: 0.8 },
+    };
+
+    const LONG_TEXT = '가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허'.repeat(120);
+
+    function pageData(id, number, columns, gap, children) {
+      return {
+        id,
+        pageNumber: number,
+        width: 150,
+        height: 180,
+        columns,
+        gap,
+        paragraphStyle: PAGE_STYLE.paragraphStyle,
+        textStyle: PAGE_STYLE.textStyle,
+        children,
+      };
+    }
+
+    async function init() {
+      await FontLoader.getInstance().init();
+      await ColorRegistry.getInstance().init();
+
+      doc.data = {
+        width: 150,
+        height: 180,
+        columns: 5,
+        gap: 4,
+        pageStart: 'left',
+        spreadPages: 2,
+        paragraphStyle: PAGE_STYLE.paragraphStyle,
+        textStyle: PAGE_STYLE.textStyle,
+        pages: [
+          pageData('doc-p1', 1, 5, 4, [
+            {
+              type: 'frame', id: 'cp-3', left: 0, top: 0, width: 5, height: 12, position: 'static',
+              crossPage: { direction: 'next', destCount: 1, destWidth: 2 },
+              borderColor: 'black', borderTopWidth: 1, borderBottomWidth: 1, borderLeftWidth: 1, borderRightWidth: 1,
+              children: { type: 'text-frame', content: LONG_TEXT },
+            },
+            {
+              type: 'frame', id: 'cp-partial', left: 3, top: 14, width: 2, height: 10, position: 'static',
+              crossPage: { direction: 'next', destCount: 1, destWidth: 2 },
+              borderColor: 'black', borderTopWidth: 1, borderBottomWidth: 1, borderLeftWidth: 1, borderRightWidth: 1,
+              children: { type: 'text-frame', content: LONG_TEXT },
+            },
+          ]),
+          pageData('doc-p2', 2, 5, 4, [
+            {
+              type: 'frame', id: 'z-local', left: 0, top: 0, width: 5, height: 20, position: 'static', zIndex: 0,
+              borderColor: 'black', borderTopWidth: 1, borderBottomWidth: 1, borderLeftWidth: 1, borderRightWidth: 1,
+            },
+            {
+              type: 'frame', id: 'z-high', left: 0, top: 0, width: 2, height: 20, position: 'static', zIndex: 5,
+              borderColor: 'black', borderTopWidth: 1, borderBottomWidth: 1, borderLeftWidth: 1, borderRightWidth: 1,
+            },
+          ]),
+          pageData('doc-p3', 3, 4, 3, [
+            {
+              type: 'frame', id: 'plain-1', left: 0, top: 0, width: 2, height: 6, position: 'static',
+              borderColor: 'black', borderTopWidth: 1, borderBottomWidth: 1, borderLeftWidth: 1, borderRightWidth: 1,
+            },
+          ]),
+        ],
+      };
+
+      await doc.render();
+
+      window.__doc = doc;
+      window.__attachManager = () => {
+        const manager = new PageMountManager({ page: doc, window: 0, scale: () => 1 });
+        manager.attach();
+        doc.setMountManager(manager);
+        manager.refresh();
+        window.__manager = manager;
+        return true;
+      };
+      flag.textContent = 'CROSS_PAGE_RENDER_READY';
+    }
+
+    init().catch((e) => { flag.textContent = 'INIT_ERROR: ' + e.message; });
+  </script>
+</body>
+</html>

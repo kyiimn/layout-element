@@ -99,6 +99,13 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   private _root?: HTMLDivElement;
   private _labelEl: HTMLDivElement | null = null;
 
+  /**
+   * 다중 면 걸침 관여 면 여부 — `docs/CROSS_PAGE_FRAME.md` §6.1.
+   * `true`면 `contain: style`만 남겨 paint 클립·스태킹 컨텍스트를 해제한다
+   * (전역 z-index 교차 성립). 비관여 면은 기존 `layout paint style` 유지.
+   */
+  private _spanActive: boolean = false;
+
   /** `data` 세터에서 자식을 재구축할 때 observer 중복 트리거를 방지하는 플래그. */
   private _rebuildingChildren = false;
 
@@ -564,7 +571,34 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     // 벤치마크로는 측정되지 않는다 (사용자 판정 — 실제 화면에서 체감 검증).
     // paint 클립 범위는 루트 div이고 걸침 돌출은 페이지 안쪽이므로 걸침표
     // 시각 계약과 충돌하지 않음은 verify-hanging-punctuation-browser 11P로 확인.
-    this._root.style.contain = 'layout paint style';
+    this._root.style.contain = this._spanActive ? 'style' : 'layout paint style';
+  }
+
+  /**
+   * 걸침 관여 면 여부를 설정한다 (§6.1 — Option C containment 완화).
+   *
+   * `_applyStyle`이 매 페이지 레이아웃마다 이 값을 소비하므로, 문서 레이아웃이
+   * 페이지 레이아웃 **이후** 호출하면 상태가 유지된다.
+   *
+   * @param active - 소유 면 또는 걸친 면이면 true
+   * @returns 없음
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * pageEl.setSpanActive(true);  // contain: style
+   * pageEl.setSpanActive(false); // contain: layout paint style
+   * ```
+   */
+  setSpanActive(active: boolean): void {
+    if (this._spanActive === active) return;
+    this._spanActive = active;
+    if (this._root) this._root.style.contain = active ? 'style' : 'layout paint style';
+  }
+
+  /** 걸침 관여 면 여부 (파생 표시 상태). */
+  get spanActive(): boolean {
+    return this._spanActive;
   }
 
   /**

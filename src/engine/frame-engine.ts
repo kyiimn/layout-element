@@ -80,6 +80,12 @@ export class FrameEngine {
    */
   private _crossPageSpan: CrossPageSpanOverride | null = null;
 
+  /**
+   * 걸침 활성 플래그 — 회전 자동 걸침은 폭 오버라이드가 없으므로(R-4)
+   * 레지스트리 등록 여부를 별도로 보유한다. `renderZIndex`(D-12)의 게이트.
+   */
+  private _crossPageActive: boolean = false;
+
   /** 엔진 트리 구축 시 필요한 리소스. layout() 호출 시 주입된다. */
   private _resources: EngineResources | null = null;
 
@@ -410,7 +416,31 @@ export class FrameEngine {
 
   /** 걸침 렌더 오버라이드 활성 여부 (D-12 z-index 하한 등의 게이트). */
   get isCrossPageSpanActive(): boolean {
-    return this._crossPageSpan !== null;
+    return this._crossPageSpan !== null || this._crossPageActive;
+  }
+
+  /**
+   * 렌더 z-index — 걸침 프레임은 D-12 하한(≥ 1)을 적용한다.
+   *
+   * 선언 `zIndex`(및 `extractData`)는 불변이며, 이 값은 DOM 페인트·오버랩
+   * 비교·인쇄 드로우 순서의 단일 소스다. 후속 면 `:host` 배경(Step 5)이
+   * z-index 0 프레임을 덮는 문제를 구조적으로 제거한다.
+   *
+   * @returns role override 또는 D-12 하한이 적용된 렌더 z-index
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * frame.zIndex;       // 선언값 0
+   * frame.renderZIndex; // 걸침 활성 시 1
+   * ```
+   */
+  get renderZIndex(): number {
+    const role = this._data.role;
+    if (role === 'ad') return 91000;
+    if (role === 'header') return 91001;
+    const declared = this._data.zIndex ?? 0;
+    return this._crossPageActive ? Math.max(1, declared) : declared;
   }
 
   /**
@@ -434,14 +464,35 @@ export class FrameEngine {
    * ```
    */
   setCrossPageSpan(span: CrossPageSpanOverride | null): void {
-    if (span === null && this._crossPageSpan === null) return;
+    const active = span !== null;
+    if (span === null && this._crossPageSpan === null && !this._crossPageActive) return;
     this._crossPageSpan = span;
+    this._crossPageActive = active;
+    this._generation++;
+  }
+
+  /**
+   * 회전 자동 걸침 활성 상태를 설정한다 (§8 R-1 — 폭 오버라이드 없음).
+   *
+   * @param active - 걸침 레지스트리에 등록되면 true
+   * @returns 없음
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * frame.setCrossPageActive(true); // renderZIndex ≥ 1
+   * ```
+   */
+  setCrossPageActive(active: boolean): void {
+    if (this._crossPageActive === active) return;
+    this._crossPageActive = active;
     this._generation++;
   }
 
   /** 걸침 렌더 오버라이드를 소거한다. */
   clearCrossPageSpan(): void {
     this.setCrossPageSpan(null);
+    this.setCrossPageActive(false);
   }
 
   set role(value: FrameRole) {
