@@ -617,7 +617,7 @@ export class StoryEngine {
    * 프레임 경계(직전 프레임 마지막 visible 라인 ↔ 이번 프레임 첫 라인)는
    * 라인 경계와 동일한 금칙 시맨틱을 따른다 — 프레임 배치가 독립 실행되므로
    * `_applyLineBreakRules`가 이 경계를 보지 못해, StoryEngine이 경계에서만
-   * 교정한다. 이동은 追い出し 단방향(직전 프레임의 마지막 visible 글자를
+   * 교정한다. 이동은 밀어내기 단방향(직전 프레임의 마지막 visible 글자를
    * contentFrom 앞으로 내보냄)이므로 head는 길어지지 않고 재배치가 유한
    * 수렴한다. 워드 글자는 이동하지 않는다 (워드 무결성 > 금칙 — 기존
    * 컨벤션의 경계 판).
@@ -650,7 +650,7 @@ export class StoryEngine {
       return 1;
     }
     // 행두금칙: next가 닫기 부호로 시작함 → prev 마지막 일반 글자와 닫기
-    // 부호를 함께 내보낸다 (追い出し — 라인 경계의 `_applyLineBreakRules`가
+    // 부호를 함께 내보낸다 (밀어내기 — 라인 경계의 `_applyLineBreakRules`가
     // outChar 뒤에 금칙 글자를 붙여 내보내는 것과 동일 시맨틱). 1자만
     // 내보내면 next 행두가 여전히 금칙 글자다.
     if (isLineStartForbidden(nextFirst)) {

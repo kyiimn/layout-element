@@ -1153,7 +1153,7 @@ CSS `transform: scale(s)`가 적용된 환경에서 `getBoundingClientRect()`는
 | `_initStructureAndMeasureColumns()` | 구조 측정 진입점 (컬럼 폭/간격은 `data` setter가 `_columnWidths`/`_gaps`로 설정) |
 | `_parseContents()` | 입력 콘텐츠를 `\n` 단위로 분리하여 `_contents` 생성. R-T3 정적 공유 캐시(`_PARSED_CONTENTS_BY_REF`)로 체인 프레임 간 파싱 공유 |
 | `_layoutTextIntoColumns()` | 메인 래핑 메서드. 라인 생성, 오버랩 적용, 글자 배치를 한 번에 수행. 종료 시 `_applyHangingPunctuation()` → `_applyLineBreakRules()` → `_computeCharOffsets()` 순서로 후처리 호출 |
-| `_layoutColumnsPass()` | 컬럼 배치 본체 (charLoop + 워드 래핑 eager lookahead + 追い出し) |
+| `_layoutColumnsPass()` | 컬럼 배치 본체 (charLoop + 워드 래핑 eager lookahead + 밀어내기) |
 | `_createLineWithParts(...)` | 라인 rect(mm) 구성 + 오버랩 감지 + 파트/데이터 생성 (DOM-free — 라인 요소는 `LayoutColumnElement`가 생성) |
 | `_computeFreeRegions(lineWidth, textWrapParts)` | 오버랩 영역의 여집합으로 자유 영역 계산 (`paragraph-overlap.ts` 위임) |
 | `_detectTextWrapWithCache(lineRectMm)` | 오버랩 요소와의 겹침 계산. COVER/PART 판정. `_overlayRectsMm` 캐시 사용 |
@@ -1775,7 +1775,7 @@ flowchart TD
    - 위 줄의 마지막 글자를 아래 줄 앞으로 이동
    - 단, 위 줄 마지막 글자 자체가 행말 금지면 **이동하지 않음** (두 금칙 충돌 시 안전 쪽 택함)
    - 단, 위 줄 마지막 파트에 글자가 2개 이상 있어야 함 (1개면 이동 후 빈 줄 방지)
-   - **폭 게이트** (배치 단계 追い出し 통합 후 잔여 위반 폴백): 아래 줄 첫 글자를 위 줄에 합쳤을 때 파트 폭을 초과하면 합치지 않는다. 대신 위 줄의 마지막 글자를 아래 줄로 내보내 금칙 글자와 함께 배치한다(후술 追い出し). 위 줄 파트에 잔여 1자뿐이면 내보낼 수 없으므로 기존 pull-up(넘침 허용)으로 폴백한다. **게이트 폭 공식은 배치 패스와 동일하다**: `_partContentWidthMm`/`nextCharWidth`는 `_charConsumedWidthMm`(raw 폭 × per-run widthRatio + per-run letterSpacing, 탭 0 — charLoop 소비 폭 공식의 헬퍼)로 누산한다. raw 폭만 누산하면 기본 자간(-0.1em)에서 게이트가 과소평가되어(들어맞는 pull-up 누락) 장평 확대 시 파트 폭 초과가 된다 — 소비 폭 공식과 동일 누산이 필수다.
+   - **폭 게이트** (배치 단계 밀어내기 통합 후 잔여 위반 폴백): 아래 줄 첫 글자를 위 줄에 합쳤을 때 파트 폭을 초과하면 합치지 않는다. 대신 위 줄의 마지막 글자를 아래 줄로 내보내 금칙 글자와 함께 배치한다(후술 밀어내기). 위 줄 파트에 잔여 1자뿐이면 내보낼 수 없으므로 기존 pull-up(넘침 허용)으로 폴백한다. **게이트 폭 공식은 배치 패스와 동일하다**: `_partContentWidthMm`/`nextCharWidth`는 `_charConsumedWidthMm`(raw 폭 × per-run widthRatio + per-run letterSpacing, 탭 0 — charLoop 소비 폭 공식의 헬퍼)로 누산한다. raw 폭만 누산하면 기본 자간(-0.1em)에서 게이트가 과소평가되어(들어맞는 pull-up 누락) 장평 확대 시 파트 폭 초과가 된다 — 소비 폭 공식과 동일 누산이 필수다.
 
 2. **행말 금지 위반** (위 줄의 마지막 글자가 행말 금지):
    - 아래 줄의 첫 글자를 위 줄 뒤로 이동
@@ -1788,15 +1788,15 @@ flowchart TD
 
 4. **단일 패스**: 한 번의 순회로 처리. 이동으로 인해 새로 발생하는 위반은 추가 패스 없이 허용한다. 시각적으로 1글자 어긋남이 전체 깨짐보다 낫기 때문이다.
 
-### 22.2.1 배치 단계 行頭금칙 追い出し
+### 22.2.1 배치 단계 행두금칙 밀어내기
 
-행두 금지 위반의 **1차 해소는 배치 단계에서 이루어진다** — `_layoutColumnsPass`가 새 라인을 생성할 때 적재할 글자가 행두 금지 부호이면, 직전 라인의 마지막 글자들을 그 글자와 함께 새 라인 앞으로 내보낸다 (전통 追い出し/おいだし).
+행두 금지 위반의 **1차 해소는 배치 단계에서 이루어진다** — `_layoutColumnsPass`가 새 라인을 생성할 때 적재할 글자가 행두 금지 부호이면, 직전 라인의 마지막 글자들을 그 글자와 함께 새 라인 앞으로 내보낸다 (전통 밀어내기).
 
-- **가드**: 컬럼 경계 제외, 직전 파트 잔여 2자 이상, 직전 마지막 글자가 행말금칙이면 후처리 위임, 연쇄 pop은 최대 2자(`.”` 같은 연속 부호; 잔여 위반은 후처리 금칙 패스가 폴백). **블록 첫 라인**은 걸침 lineEnd 패스가 이 위반을 실제로 처리할 수 있을 때만(걸침 lineEnd ON + 라인 우측 끝 엣지 게이트 통과 + 블록 경계 아님) 후처리에 위임한다 — 걸침 OFF이거나 엣지 게이트를 통과하지 못하면 배치 단계에서 追い出し 처리한다. 후처리 금칙 push-down은 대상 줄의 잔여 폭을 검사하지 않으므로, 가득 찬 다음 줄에 글자를 밀어넣으면 그 줄의 마지막 글자가 라인 밖으로 나가기 때문이다.
+- **가드**: 컬럼 경계 제외, 직전 파트 잔여 2자 이상, 직전 마지막 글자가 행말금칙이면 후처리 위임, 연쇄 pop은 최대 2자(`.”` 같은 연속 부호; 잔여 위반은 후처리 금칙 패스가 폴백). **블록 첫 라인**은 걸침 lineEnd 패스가 이 위반을 실제로 처리할 수 있을 때만(걸침 lineEnd ON + 라인 우측 끝 엣지 게이트 통과 + 블록 경계 아님) 후처리에 위임한다 — 걸침 OFF이거나 엣지 게이트를 통과하지 못하면 배치 단계에서 밀어내기 처리한다. 후처리 금칙 push-down은 대상 줄의 잔여 폭을 검사하지 않으므로, 가득 찬 다음 줄에 글자를 밀어넣으면 그 줄의 마지막 글자가 라인 밖으로 나가기 때문이다.
 - **효과**: 배치 시점에 해소되므로 후속 글자들이 자연 재배치된다. 후처리 지역 교정(이후 줄에 초과 전이)이 원천 차단되고, **라인 폭 위반이 발생하지 않는다** — "라인을 넘어간다면 다음 라인으로" 불변식.
-- **후처리 금칙 패스의 역할 변화**: 배치 追い出し 가드가 스킵한 잔여 위반(블록 경계, 잔여 1자 등)만 후처리에서 교정하며, 폭 게이트(위 규칙 1)로 라인 폭 위반을 만들지 않는다.
+- **후처리 금칙 패스의 역할 변화**: 배치 단계 밀어내기 가드가 스킵한 잔여 위반(블록 경계, 잔여 1자 등)만 후처리에서 교정하며, 폭 게이트(위 규칙 1)로 라인 폭 위반을 만들지 않는다.
 
-### 22.3 설계 결정: 후처리 방식 + 배치 追い出し 통합
+### 22.3 설계 결정: 후처리 방식 + 배치 단계 밀어내기 통합
 
 `_layoutTextIntoColumns()`는 매우 복잡한 문자 배치 로직을 가진다:
 
@@ -1805,17 +1805,17 @@ flowchart TD
 - COVER/PART/오버플로우 분기 처리
 - `endOfBlock`/`endOfText` 플래그 설정
 
-행두 금지 위반은 **새 라인 생성 지점에서만 발생**하므로 배치에 追い出し를 통합해도 분기가 늘지 않는다 (새 라인 생성 직후 1곳). 나머지 위반(행말 금지, 배치 가드가 스킵한 잔여 위반)은 기존 후처리 `_applyLineBreakRules()`가 그대로 담당한다:
+행두 금지 위반은 **새 라인 생성 지점에서만 발생**하므로 배치에 밀어내기를 통합해도 분기가 늘지 않는다 (새 라인 생성 직후 1곳). 나머지 위반(행말 금지, 배치 가드가 스킵한 잔여 위반)은 기존 후처리 `_applyLineBreakRules()`가 그대로 담당한다:
 
-- 배치: 行頭금칙 1차 해소 (폭 위반 없음 보장)
-- 후처리: 행말 금지 + 잔여 行頭금칙 (폭 게이트 + 追い出し 폴백)
+- 배치: 행두금칙 1차 해소 (폭 위반 없음 보장)
+- 후처리: 행말 금지 + 잔여 행두금칙 (폭 게이트 + 밀어내기 폴백)
 - 금칙 검사 로직 독립 유지 (테스트/수정 용이), 단일 패스 성능 영향 미미 (O(라인 수))
 
 ### 22.4 한계
 
 - **컬럼 경계 미처리**: 마지막 컬럼의 마지막 줄과 첫 컬럼의 첫 줄은 다른 컬럼이므로 검사하지 않는다. (컬럼 간 텍스트 흐름은 없으므로 올바름)
-- **블록 경계**: 배치 단계 追い出し는 블록 첫 라인의 追い出し를 걸침 lineEnd가 실제 교정할 수 있을 때만 후처리에 위임한다(읽기 순서 보존 + 폭 위반 방지). 걸침이 처리하지 못하는 경우(걸침 OFF·엣지 게이트 실패)는 배치 단계에서 追い出し 처리한다. 후처리 금칙은 블록 경계 쌍에서도 이동한다 — 기존 동작.
-- **폴백 넘침**: 후처리 폴백(잔여 1자 파트의 pull-up)에서만 시각적 1글자 넘침이 남을 수 있다. 배치 단계 追い出し 경로는 라인 폭 위반을 만들지 않는다. 회귀: `scripts/verify-hanging-punctuation.mjs` Test 17(블록 첫 줄 + 가득 찬 다음 줄, 걸침 OFF).
+- **블록 경계**: 배치 단계 밀어내기는 블록 첫 라인의 밀어내기를 걸침 lineEnd가 실제 교정할 수 있을 때만 후처리에 위임한다(읽기 순서 보존 + 폭 위반 방지). 걸침이 처리하지 못하는 경우(걸침 OFF·엣지 게이트 실패)는 배치 단계에서 밀어내기 처리한다. 후처리 금칙은 블록 경계 쌍에서도 이동한다 — 기존 동작.
+- **폴백 넘침**: 후처리 폴백(잔여 1자 파트의 pull-up)에서만 시각적 1글자 넘침이 남을 수 있다. 배치 단계 밀어내기 경로는 라인 폭 위반을 만들지 않는다. 회귀: `scripts/verify-hanging-punctuation.mjs` Test 17(블록 첫 줄 + 가득 찬 다음 줄, 걸침 OFF).
 - **동일 문자 양쪽 포함**: 따옴표(`'` `"`)는 행두·행말 양쪽에 포함된다. 이 경우 충돌 회피 규칙이 적용되어 이동하지 않는다.
 
 ---
@@ -1843,7 +1843,7 @@ hangingPunctuation?: boolean | HangingPunctuationConfig;
 | `{ lineEnd: true }` 등 | 방향별 설정 (생략 필드 = OFF) |
 | `{ lineEnd: 'always' }` | **행말 강제 걸침** — 표준 걸침 동작을 포함하되, 컬럼 폭 안에 들어맞은 닫기 부호도 우측 밖으로 내보낸다 |
 
-`lineEnd: 'always'`는 InDesign ぶら下げ「強制」/ CSS `hanging-punctuation: force-end`에 대응하고, `true`는 InDesign「標準」/ CSS `allow-end`(전통 burasagari — 오버플로우 시에만 걸침)에 대응한다. `'always'`는 행말 방향 전용 확장이며 `lineStart`에는 없다.
+`lineEnd: 'always'`는 InDesign 걸침 '강제'/ CSS `hanging-punctuation: force-end`에 대응하고, `true`는 InDesign '표준'/ CSS `allow-end`(전통 걸침 — 오버플로우 시에만 걸침)에 대응한다. `'always'`는 행말 방향 전용 확장이며 `lineStart`에는 없다.
 
 effective 체인(주입값 → 상속값 → 기본값 `false`)을 따르며, 문단 스타일이므로 InheritStyle 캐스케이드로 전파된다. 캐시 해시(`_computeLayoutInputHash`, `_computePrefixHash`)에 `hp:` 키로 포함되어 토글 시 stale 캐시 없이 재래핑된다.
 
@@ -1902,7 +1902,7 @@ flowchart TD
 `TextPartData.hangs?: ('start' | 'end' | undefined)[]`는 `content`/`inlineStyles`와 평행한 raw 인덱스 배열로 걸침 글자를 마킹한다. `_computeCharOffsets()`는 이를 소비한다:
 
 - **정렬 산출**: 걸침 글자를 폭 합계(`totalWidth`)와 justify 분모에서 **제외**하고, visible 글자만으로 정렬(left/right/center/justify)을 계산한다. justify의 균등 간격은 `remaining / (visibleCount - 1)` — 걸침 글자가 없을 때와 공식이 연속된다. 행말 걸침 시 visible이 채우는 기준 폭은 첫 부호의 안쪽 절반만큼 줄어든다(아래).
-- **행말 걸침 배치 (반각 돌출, InDesign ぶら下げ二分 방식)**: 첫 걸침 글자는 `charOffsets[k] = partWidth - 0.5 × w₀` — 부호 폭의 **50%만** 파트 우측 밖으로 나가고 나머지 절반은 파트 안쪽에 걸친다. run이면 이후 글자는 전체 폭만큼 스택형으로 밀린다 (`+ w` 누적). visible 글자의 정렬 기준 폭도 첫 부호의 안쪽 절반만큼 줄어든다(`partWidth - 0.5 × w₀`) — visible 텍스트 가장자리와 부호의 왼쪽 끝이 맞닿는다.
+- **행말 걸침 배치 (반각 돌출, InDesign 걸침 반각 돌출 방식)**: 첫 걸침 글자는 `charOffsets[k] = partWidth - 0.5 × w₀` — 부호 폭의 **50%만** 파트 우측 밖으로 나가고 나머지 절반은 파트 안쪽에 걸친다. run이면 이후 글자는 전체 폭만큼 스택형으로 밀린다 (`+ w` 누적). visible 글자의 정렬 기준 폭도 첫 부호의 안쪽 절반만큼 줄어든다(`partWidth - 0.5 × w₀`) — visible 텍스트 가장자리와 부호의 왼쪽 끝이 맞닿는다.
 - **행두 걸침 배치**: `charOffsets[0] = -swidth` — 부호의 오른쪽 끝이 파트 좌측 경계(0)에 붙고, 이후 글자는 0부터 시작한다 (걸침 글자가 파트 내 자리를 차지하지 않는다).
 
 걸침 글자는 문장부호이므로 공백이 아니며, 항상 strip 범위(`_computeStripRange`) 안에 있다.
@@ -1929,7 +1929,7 @@ flowchart TD
 - **단일 패스**: 한 번의 순회로 처리한다. 걸침 이동으로 새로 발생하는 위반은 추가 패스 없이 허용한다 (금칙 §22.2 규칙 4와 동일 철학).
 - **인라인 스타일 이동**: 걸침 이동은 `inlineStyles` 평행 배열을 함께 이동하므로 런 오버라이드가 유지된다 (금칙 이동과 동일 패턴).
 
-검증: `npx tsx scripts/verify-hanging-punctuation.mjs` (82항목 — OFF 기준선/행말·행두/trailing run/justify/getCharRect/print 패리티/히트테스트/엣지 게이트/블록 경계/prefix 캐시/API/강제 걸침), `npx tsx scripts/verify-hanging-punctuation-browser.mjs` (11항목 — 실제 화면 페인트: 파트 밖 span rect, overflow 해제, shadowRoot 히트테스트, 원상 복구).
+검증: `npx tsx scripts/verify-hanging-punctuation.mjs` (85항목 — OFF 기준선/행말·행두/trailing run/justify/getCharRect/print 패리티/히트테스트/엣지 게이트/블록 경계/prefix 캐시/API/강제 걸침), `npx tsx scripts/verify-hanging-punctuation-browser.mjs` (11항목 — 실제 화면 페인트: 파트 밖 span rect, overflow 해제, shadowRoot 히트테스트, 원상 복구).
 
 ## 24. 워드 래핑 (Word Wrap, `ParagraphStyle.wordWrap`)
 
@@ -1969,9 +1969,9 @@ flowchart TD
 
 | 교정 통로 | 가드 |
 |---|---|
-| 배치 단계 追い出し (`_layoutColumnsPass` 내) | pop 후보(`from`)가 워드 글자면 pop 중단 — pop 1·pop 2 모두 매 이터레이션 검사 |
+| 배치 단계 밀어내기 (`_layoutColumnsPass` 내) | pop 후보(`from`)가 워드 글자면 pop 중단 — pop 1·pop 2 모두 매 이터레이션 검사 |
 | 금칙 pull-up (`_applyLineBreakRules`) | 이동 대상 `nextFirstChar`가 워드 글자(조인터 포함)면 skip |
-| 금칙 追い出し 폴백 | 내보낼 `outChar`가 워드 글자면 교정 포기 (후처리에는 폭 재검증이 없다) |
+| 금칙 밀어내기 폴백 | 내보낼 `outChar`가 워드 글자면 교정 포기 (후처리에는 폭 재검증이 없다) |
 | 금칙 push-down | 무가드 — 이동 글자가 열기 부호(워드 글자 아님) |
 | 걸침 행말 pull-up (`_applyHangingPunctuation` 케이스 2) | 당겨올 런의 첫 글자가 워드 글자면 skip |
 | 걸침 행말 강제 마킹 (케이스 4, `lineEnd: 'always'`) | 마킹 대상 라인 마지막 글자가 워드 글자면 skip |
@@ -2326,7 +2326,7 @@ flush 중 파생 relayout이 유실될 수 있는 경로는 없다 — (a) 파�
   동작하고, **행 삭제(라벨 시프트) 후 체인·identity 유지는
   `verify-threading.mjs` [18]이 검증한다** (prevCellFrameEnginesById 재사용).
 - **금칙 경계**: `StoryEngine._boundaryCorrection`이 프레임 경계에 라인 경계와 동일한
-  追い出し 시맨틱을 적용한다 (`TextFrameEngine.shiftVisibleTail`).
+  밀어내기 시맨틱을 적용한다 (`TextFrameEngine.shiftVisibleTail`).
   검증: `verify-threading.mjs` [17]. 경계 걸침(행말 닫기 부호 반각 돌출)은
   여전히 미구현 — 프레임 경계는 컬럼 경계와 달리 컬럼 밖이 프레임 밖이라
   걸침의 지오메트리가 성립하지 않는다.
@@ -2369,7 +2369,7 @@ flush 중 파생 relayout이 유실될 수 있는 경로는 없다 — (a) 파�
   5.18 → **2.02ms**(frameH=20), 12.98 → **4.40ms**(frameH=40).
 - **프레임 단위 소비 구간 digest 스킵은 불건전 (거부된 접근)**: "프레임의
   소비 구간 `[contentFrom, nextFrom)` digest가 불변이면 그 프레임 재배치를
-  스킵"하는 접근은 워드랩 eager lookahead와 금칙 追い出し가 **구간 밖
+  스킵"하는 접근은 워드랩 eager lookahead와 금칙 밀어내기가 **구간 밖
   콘텐츠**(프레임 경계 너머)에 의존할 수 있어 기각했다 — 구간 내부만
   비교하면 스킵 판정이 sound하지 않다. 프레임 단위 스킵의 실질 효과는
   R-T2 게이트(입력 불변 프레임의 캐시 히트를 O(1)화)가 대신 수행한다.

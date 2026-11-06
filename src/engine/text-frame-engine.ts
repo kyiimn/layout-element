@@ -259,7 +259,7 @@ export class TextFrameEngine {
   /**
    * 스레딩 경계 교정 clamp: 이 프레임 배치의 배타적 상한(story plain 오프셋).
    * -1 = 제한 없음. `updateThreadContext`가 설정하고 배치 패스(charLoop)가
-   * 소비한다 — 금칙 追い出し를 출력 변이가 아닌 배치 입력으로 인코딩한다.
+   * 소비한다 — 금칙 밀어내기를 출력 변이가 아닌 배치 입력으로 인코딩한다.
    */
   private _tailClampFrom: number = -1;
 
@@ -769,7 +769,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * 강제 걸침 여부로 변환한다. effective 체인(주입값 → 상속값 → 기본값
    * `false`)을 따른다.
    *
-   * `lineEnd: 'always'`는 **강제 걸침**(InDesign ぶら下げ「強制」/ CSS
+   * `lineEnd: 'always'`는 **강제 걸침**(InDesign 걸침 '강제'/ CSS
    * `force-end`) — `lineEnd: true`(표준 걸침)의 동작을 포함하되, 줄 안에
    * 들어맞는 닫기 부호도 컬럼 밖으로 내보낸다.
    *
@@ -805,7 +805,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * 3. 둘 다 해당 없으면 금칙 패스가 기존대로 교정한다.
    *
    * `lineEnd: 'always'`(강제 걸침)에서는 위 페어 패스 후 **per-line 패스**가
-   * 추가로 실행된다 (InDesign ぶら下げ「強制」/ CSS `force-end` 대응):
+   * 추가로 실행된다 (InDesign 걸침 '강제'/ CSS `force-end` 대응):
    * 4. **행말 강제 걸침**: 블록의 마지막 줄이 아닌 줄의 끝에서, 이미 컬럼
    *    폭 안에 들어맞은 닫기 부호 run도 `hangs='end'`로 마킹해 컬럼 우측
    *    밖으로 내보낸다. 글자 이동은 없다 — 줄 구성은 그대로 두고 마킹만
@@ -1045,7 +1045,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           }
           if (!isLineEndForbidden(curLastChar)) {
             // 폭 게이트: 금칙 글자를 cur 끝에 올렸을 때 파트 폭을 초과하는지
-            // 미리 계산한다. 초과하면 넘겨받지 않고 追い出시(おいだし)로
+            // 미리 계산한다. 초과하면 넘겨받지 않고 밀어내기로
             // 전환한다 — cur의 마지막 글자를 next 앞으로 내려 금칙 글자와
             // 함께 배치함으로써 cur의 폭 위반을 만들지 않는다.
             const nextCharWidth = this._charConsumedWidthMm(nextFirstChar, nextFirstPart.inlineStyles?.[0]);
@@ -1064,7 +1064,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
               }
               if (curLastPart.hangs) curLastPart.hangs.push(movedHang);
             } else {
-              // 追い出시: cur의 마지막 글자를 next 앞으로 내보낸 뒤 금칙 글자를
+              // 밀어내기: cur의 마지막 글자를 next 앞으로 내보낸 뒤 금칙 글자를
               // 그 뒤에 붙인다 — next 행두가 일반 글자가 되고 cur은 폭 이내로
               // 줄어든다. cur 파트가 빌 수 있으므로 잔여 1자 미만이면 금칙
               // 글자만 유지하는 기존 동작(넘침)으로 폴백한다.
@@ -1277,7 +1277,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
             // 정렬 대상은 걸침 글자를 제외한 visible 글자만이다. 폭 합계와
             // justify 분모 모두 visible 기준으로 산출한다.
             //
-            // 행말 걸침('end')은 **반각 돌출**이다 (InDesign ぶら下げ二分 방식):
+            // 행말 걸침('end')은 **반각 돌출**이다 (InDesign 걸침 반각 돌출 방식):
             // 걸침 run의 첫 부호가 파트 우측 경계에 폭의 50%만 걸치도록
             // 배치한다 (`offset₀ = partWidth - 0.5 × w₀`) — 부호의 안쪽
             // 절반은 파트 안, 바깥 절반은 컬럼 밖. visible 글자는 첫 부호의
@@ -2677,7 +2677,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     // 스레딩 경계 교정 clamp: 이 프레임의 배치가 끝나는 story plain 오프셋
     // (배타적 상한). -1이면 제한 없음. 지정되면 charLoop가 이 위치의 글자를
     // 배치하지 않고 종료해 tail이 clamp 위치에서 재산출된다 — 프레임 경계
-    // 금칙 追い出し를 "출력 변이(shiftVisibleTail)"가 아니라 "배치 입력
+    // 금칙 밀어내기를 "출력 변이(shiftVisibleTail)"가 아니라 "배치 입력
     // 인코딩"으로 수행하는 단일소스 경로다 (charOffsets가 항상 파생 상태를
     // 유지한다 — 소거 시 getCharRect/print 좌표가 x=0 폴백으로 붕괴).
     const clampFrom = this._tailClampFrom;
@@ -3100,7 +3100,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
               const newLine = columnContent[columnContent.length - 1];
 
-              // 행두금칙 追い出し (배치 단계 통합): 새 라인의 첫 글자가 행두에
+              // 행두금칙 밀어내기 (배치 단계 통합): 새 라인의 첫 글자가 행두에
               // 올 수 없는 부호이면, 직전 라인의 마지막 글자들을 함께 새 라인
               // 앞으로 내보낸다. 배치 시점에 해소하므로 후속 글자들이 자연
               // 재배치되어 후처리 지역 교정의 초과 전이(다음 줄 폭 위반)가
@@ -3117,10 +3117,10 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
                 const prevLastChar = prevLastPart?.content[prevLastPart.content.length - 1];
                 const prevIsBlockStart = prevLine?.firstOfBlock === true || prevLine === undefined;
                 // 걸침(lineEnd)이 이 위반을 실제로 처리할 수 있을 때만 블록 첫
-                // 라인의 追い出し를 후처리에 위임한다. 엣지 게이트(라인 우측 끝)를
+                // 라인의 밀어내기를 후처리에 위임한다. 엣지 게이트(라인 우측 끝)를
                 // 통과하지 못하면 걸침 패스가 스킵하고, 후처리 금칙 push-down은
                 // 대상 줄의 잔여 폭을 검사하지 않아 가득 찬 다음 줄의 마지막
-                // 글자를 라인 밖으로 밀어낸다. 그 경우 배치 단계에서 追い出し 처리해
+                // 글자를 라인 밖으로 밀어낸다. 그 경우 배치 단계에서 밀어내기 처리해
                 // 후속 글자를 자연 재배치한다.
                 const hangingHandlesLineEnd =
                   this._hangingConfig().lineEnd &&

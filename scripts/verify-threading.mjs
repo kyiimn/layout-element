@@ -1011,7 +1011,7 @@ console.log('\n[16] relayoutThreads 사이클 — 첫 배치 후 입력 불변 �
 // ═══ 17. 프레임 경계 금칙 교정 (P2-9/10) ═══
 // 프레임 배치는 독립 실행되므로 _applyLineBreakRules가 프레임 경계(head
 // 마지막 visible 라인 ↔ f2 첫 라인)를 교정하지 못한다 (R7). StoryEngine의
-// 경계 교정(追い出し)이 라인 경계와 동일 시맨틱을 유지하는지 검증한다.
+// 경계 교정(밀어내기)이 라인 경계와 동일 시맨틱을 유지하는지 검증한다.
 // 위반 유도: 순수 tail 측정 → story[tail]을 전각 닫기 부호(」)로 치환해
 // f2 행두금칙 위반을 결정론적으로 만든다.
 console.log('\n[17] 프레임 경계 금칙 교정');
@@ -1065,10 +1065,10 @@ console.log('\n[17] 프레임 경계 금칙 교정');
   check('B(교정 ON) f2 행두금칙 위반 해소',
     firstB !== undefined && !isLineStartForbidden(firstB),
     `first="${firstB}"`);
-  check('B seam 정합 (追い出し 후 head tail === f2 contentFrom)',
+  check('B seam 정합 (밀어내기 후 head tail === f2 contentFrom)',
     f2B.contentFrom === f1B.overflowContentFrom,
     `f1.tail=${f1B.overflowContentFrom} f2.from=${f2B.contentFrom}`);
-  check('B head 마지막 visible 라인이 닫기 부호 **앞** 글자로 끝 (追い出し — prev 마지막 일반 글자와 닫기 부호를 모두 내보냄)',
+  check('B head 마지막 visible 라인이 닫기 부호 **앞** 글자로 끝 (밀어내기 — prev 마지막 일반 글자와 닫기 부호를 모두 내보냄)',
     (() => {
       const parentHeight = f1B.inheritStyle?.parentHeight ?? 0;
       const eff = parentHeight + (f1B.baseLineHeight - f1B.fontSize);
@@ -1083,7 +1083,7 @@ console.log('\n[17] 프레임 경계 금칙 교정');
       }
       const chars = last.parts.flatMap(p => p.content);
       const lastChar = chars[chars.length - 1];
-      // 追い出し: '나」'가 f2로 이동 → head 끝은 그 앞 글자('가')
+      // 밀어내기: '나」'가 f2로 이동 → head 끝은 그 앞 글자('가')
       // f2 첫 글자('차') === head 마지막 글자의 story 다음 위치와 일치해야 한다
       return lastChar !== '」' && !isLineStartForbidden(lastChar);
     })(),
@@ -1212,8 +1212,8 @@ console.log('\n[17] 프레임 경계 금칙 교정');
     check('A-10 (ii) clamp 단조 감소 (clamp[n+1] < clamp[n])',
       monotonic, `calls=${JSON.stringify(clampCalls.slice(0, 6))}`);
     // (iii) head contentFrom 불증가: clamp는 head의 배치 상한이므로 교정 후
-    //       head contentFrom(=0)과 tail이 증가하지 않는다 — 追い出し 단방향.
-    check('A-10 (iii) 교정 후 head contentFrom 불증가 (추い出し 단방향)',
+    //       head contentFrom(=0)과 tail이 증가하지 않는다 — 밀어내기 단방향.
+    check('A-10 (iii) 교정 후 head contentFrom 불증가 (밀어내기 단방향)',
       f1B.contentFrom === 0,
       `head.contentFrom=${f1B.contentFrom}`);
   }

@@ -73,7 +73,7 @@ export interface HangPassContext {
  * `hangingPunctuation` 스타일 값(`true`/`false`/객체)을 방향별 boolean과
  * 강제 걸침 여부로 변환한다.
  *
- * `lineEnd: 'always'`는 **강제 걸침**(InDesign ぶら下げ「強制」/ CSS
+ * `lineEnd: 'always'`는 **강제 걸침**(InDesign 걸침 '강제'/ CSS
  * `force-end`) — `lineEnd: true`(표준 걸침)의 동작을 포함하되, 줄 안에
  * 들어맞는 닫기 부호도 컬럼 밖으로 내보낸다.
  *
@@ -151,7 +151,7 @@ export function isFirstPartAtColumnLeftEdge(line: TextLineData): boolean {
  * 3. 둘 다 해당 없으면 금칙 패스가 기존대로 교정한다.
  *
  * `lineEnd: 'always'`(강제 걸침)에서는 위 페어 패스 후 **per-line 패스**가
- * 추가로 실행된다 (InDesign ぶら下げ「強制」/ CSS `force-end` 대응):
+ * 추가로 실행된다 (InDesign 걸침 '강제'/ CSS `force-end` 대응):
  * 4. **행말 강제 걸침**: 블록의 마지막 줄이 아닌 줄의 끝에서, 이미 컬럼
  *    폭 안에 들어맞은 닫기 부호 run도 `hangs='end'`로 마킹해 컬럼 우측
  *    밖으로 내보낸다. 글자 이동은 없다 — 줄 구성은 그대로 두고 마킹만

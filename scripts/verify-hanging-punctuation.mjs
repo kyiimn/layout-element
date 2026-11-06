@@ -34,7 +34,7 @@
  *     effective 기본값 false
  * 14. 방향별 설정 — lineEnd만 ON일 때 행두 교정은 금칙 폴백 유지
  *     (라인 수 불변 ON/OFF 동일성은 Test 2에서 함께 검증)
- * 17. 블록 첫 줄 追い出し — 걸침 lineEnd가 처리할 수 없을 때(걸침 OFF/엣지
+ * 17. 블록 첫 줄 밀어내기 — 걸침 lineEnd가 처리할 수 없을 때(걸침 OFF/엣지
  *     게이트 실패) 배치 단계에서 교정해, 후처리 push-down이 가득 찬 다음
  *     줄의 마지막 글자를 라인 밖으로 밀어내지 않음을 검증
  *
@@ -198,13 +198,13 @@ console.log('\nTest 2: 행말 걸침 — 닫기 부호 당겨짐 + 금칙 push-d
     `아래 줄이 '.'로 시작하지 않음 ('${on.columnContents[0][1].parts[0].content[0]}')`);
 
   const offLine0 = off.columnContents[0][0];
-  // OFF(금칙) 시 폭 게이트: '.' pull-up이 파트 폭을 초과하므로 追い出시로
+  // OFF(금칙) 시 폭 게이트: '.' pull-up이 파트 폭을 초과하므로 밀어내기로
   // 전환 — 마지막 '가'가 '.'와 함께 다음 줄로 내려간다 (라인 폭 초과 없음).
   assert(offLine0.parts[0].content.length === 11,
-    `OFF(금칙) 追い出시 — 폭 위반 시 '가'+'.'가 함께 다음 줄로 (${offLine0.parts[0].content.length}자, 라인 폭 이내)`);
+    `OFF(금칙) 밀어내기 — 폭 위반 시 '가'+'.'가 함께 다음 줄로 (${offLine0.parts[0].content.length}자, 라인 폭 이내)`);
   const offLine1 = off.columnContents[0][1];
   assert(offLine1.parts[0].content[0] === '가' && offLine1.parts[0].content[1] === '.',
-    `OFF(금칙) 追い出시 — 아래 줄이 "가."로 시작 ('${offLine1.parts[0].content[0]}${offLine1.parts[0].content[1]}')`);
+    `OFF(금칙) 밀어내기 — 아래 줄이 "가."로 시작 ('${offLine1.parts[0].content[0]}${offLine1.parts[0].content[1]}')`);
   let offSum = 0;
   for (let i = 0; i < offLine0.parts[0].content.length; i++) offSum += off.getCharWidths(offLine0.parts[0].content[i]).swidth;
   assert(offSum <= offLine0.parts[0].width + 1e-6,
@@ -357,16 +357,16 @@ console.log('\nTest 10: 엣지 게이트 — 마지막 파트가 컬럼 우측 �
   assert(!anyHang, '게이트 실패 라인은 걸침 미발생 (hangs 전무)');
   const line0Part = line0.parts[0];
   const line1Part = on.columnContents[0][1]?.parts[0];
-  // 폭 게이트 + 追い出시: '.' pull-up이 축소 파트 폭을 초과하므로 마지막
+  // 폭 게이트 + 밀어내기: '.' pull-up이 축소 파트 폭을 초과하므로 마지막
   // '가'가 '.'와 함께 다음 줄로 내려간다. 라인 폭 위반은 없다.
   assert(line1Part && line1Part.content[0] === '가' && line1Part.content[1] === '.',
-    `게이트 실패 + 폭 위반 시 追い出시 — 아래 줄이 "가."로 시작 ('${line1Part?.content[0] ?? '?'}${line1Part?.content[1] ?? ''}')`);
+    `게이트 실패 + 폭 위반 시 밀어내기 — 아래 줄이 "가."로 시작 ('${line1Part?.content[0] ?? '?'}${line1Part?.content[1] ?? ''}')`);
   let t10Sum = 0;
   for (const ch of line0Part.content) t10Sum += on.getCharWidths(ch).swidth;
   assert(t10Sum <= line0Part.width + 1e-6,
-    `追い出시 후 라인 폭 위반 없음 (${t10Sum.toFixed(3)} ≤ ${line0Part.width.toFixed(3)})`);
+    `밀어내기 후 라인 폭 위반 없음 (${t10Sum.toFixed(3)} ≤ ${line0Part.width.toFixed(3)})`);
   assert(on.columnContents.flat().every(line => line.parts.every(p => p.hangs === undefined || p.hangs.every(h => h === undefined))),
-    '폴백(追い出시) 경로에서 걸침 마킹 없음 (hangs 전무)');
+    '폴백(밀어내기) 경로에서 걸침 마킹 없음 (hangs 전무)');
   assert(snapshot(on) === snapshot(off), '게이트 실패 시 OFF(금칙 폴백)와 deep equal');
 }
 
@@ -380,7 +380,7 @@ console.log('\nTest 11: 블록 경계 — \\n 경계 쌍은 걸침/이동하지 
   const line0 = on.columnContents[0][0];
   const line1 = on.columnContents[0][1];
   // 블록 경계 쌍의 금칙(기존 동작)에 폭 게이트가 적용된다 — '.' pull-up이
-  // 폭을 초과하면 追い出시로 전환, 마지막 '가'가 함께 내려간다.
+  // 폭을 초과하면 밀어내기로 전환, 마지막 '가'가 함께 내려간다.
   const line1First = line1?.parts[0]?.content[0];
   const line1Second = line1?.parts[0]?.content[1];
   assert(line1First === '가' && line1Second === '.',
@@ -395,7 +395,7 @@ console.log('\nTest 12: prefix 캐시 — 타이핑 경로에서 걸침 마킹 �
   const COL_W = 33.5; // (70 - 3) / 2
   const charsPerLine = Math.floor((COL_W + 1e-6) / gaW);
   // 행두 걸침(케이스 1) 기반 캐시 시나리오: col0 라인3의 마지막 글자가
-  // '('(행말금칙)이 되도록 배치한다. 행말금칙은 배치 단계 追い出し가 다루지
+  // '('(행말금칙)이 되도록 배치한다. 행말금칙은 배치 단계 밀어내기가 다루지
   // 않으므로 후처리 걸침 패스가 '('를 라인4 시작 왼쪽 밖으로 내보내
   // hangs='start' 마킹한다 — prefix 캐시 경로의 마킹 보존을 검증한다.
   // 라인4는 마지막 라인이 아니므로 같은 컬럼 내 페어 (라인3, 라인4)가
@@ -607,14 +607,14 @@ console.log('\nTest 16: 행두 걸침(케이스 5) — 라인 첫 글자 열기 
     "lineEnd만 ON: 케이스 5 미동작 (라인 첫 '(' 마킹 없음)");
 }
 
-// ═══ 17. 블록 첫 줄 追い出し — 걸침 OFF에서 배치 단계 처리 (라인 폭 위반 방지) ═══
-console.log('\nTest 17: 블록 첫 줄 + 가득 찬 다음 줄 — 걸침 OFF 배치 단계 追い出し');
+// ═══ 17. 블록 첫 줄 밀어내기 — 걸침 OFF에서 배치 단계 처리 (라인 폭 위반 방지) ═══
+console.log('\nTest 17: 블록 첫 줄 + 가득 찬 다음 줄 — 걸침 OFF 배치 단계 밀어내기');
 {
   // 블록 첫 줄(12자) 다음에 행두금칙 '.'가 새 줄 첫 글자가 되고, 그 줄이
-  // '바'로 가득 찬다. 수정 전에는 배치 가드가 블록 첫 줄의 追い出し를
+  // '바'로 가득 찬다. 수정 전에는 배치 가드가 블록 첫 줄의 밀어내기를
   // 스킵하고 후처리 push-down이 가득 찬 다음 줄 앞에 마지막 '가'를
   // 삽입해 마지막 글자가 라인 밖으로 밀려난다. 수정 후에는 걸침이 처리할
-  // 수 없으므로 배치 단계에서 追い出し 처리해 후속 글자가 자연 재배치된다.
+  // 수 없으므로 배치 단계에서 밀어내기 처리해 후속 글자가 자연 재배치된다.
   const W_BLOCK = 12 * gaW + 0.5 * dotW;
   const content = ga12 + '.' + '바'.repeat(20);
   const para = buildPara(content, { frameWidth: W_BLOCK, textAlign: 'left' });
@@ -642,7 +642,7 @@ console.log('\nTest 17: 블록 첫 줄 + 가득 찬 다음 줄 — 걸침 OFF �
   const line0 = para.columnContents[0][0];
   const line1 = para.columnContents[0][1];
   assert(line0.parts[0].content.length === 11,
-    `블록 첫 줄 追い出し — 11자 (got ${line0.parts[0].content.length})`);
+    `블록 첫 줄 밀어내기 — 11자 (got ${line0.parts[0].content.length})`);
   assert(line1.parts[0].content[0] === '가' && line1.parts[0].content[1] === '.',
     `아래 줄이 "가."로 시작 (got ${line1.parts[0].content.slice(0, 2).join('')})`);
 }
