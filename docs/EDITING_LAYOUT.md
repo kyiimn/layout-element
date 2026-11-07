@@ -463,17 +463,18 @@ manager.navigateByTab(true);     // Shift+Tab: 이전 요소
 
 `▲` 버튼(`<span class="parent-btn">`)은 `pointer-events: auto`로 클릭 가능하며, 라벨의 드래그 동작과 별개로 동작한다. `LayoutEditController._onMouseDown`은 mousedown 시점에 `composedPath()`로 `parent-btn`을 감지하여 `_startDrag`로의 진입을 건너뛴다 (line 363 가드). 이는 mousedown의 `preventDefault()`가 click 이벤트 발생을 막을 수 있고, mouseup의 단순 클릭 분기에서 `selectLayout`이 호출되어 부모 선택을 덮어쓸 위험을 방지하기 위함이다. 결과적으로 `parent-btn`의 click 핸들러(`stopPropagation` → `_selectParent()`)가 정상 실행되어, 현재 선택을 모두 해제하고(`EditManager.clearLayoutSelection(false)`) 이 프레임의 부모 프레임를 선택한다(`EditManager.selectLayout(parent)`) — 멀티 선택이거나 다른 프레임가 선택되어 있어도 모두 해제되고 부모만 단일 선택된다. 부모가 `<x-layout-page>`인 경우(루트 프레임) 부모 선택이 무시된다. `LayoutSelectionController._onClick`도 `composedPath()`로 `parent-btn`을 감지하여 자체 selectLayout 호출을 건너뛴다.
 
-라벨 텍스트는 프레임의 `contentType`과 `role`에 의해 결정된다 (`LayoutFrameElement._updateLabelText()`):
+라벨 텍스트는 프레임의 **직접 자식** 타입과 `role`에 의해 결정된다 (`LayoutFrameElement._updateLabelText()`). `contentType` getter는 오버랩 감지 등을 위해 중첩 frame을 재귀하지만, 라벨은 재귀하지 않고 `items[0]`(직접 자식)만 본다 — 따라서 `frame > frame > text`의 바깥 frame은 `텍스트`가 아니라 `프레임`으로 표기된다.
 
-| `contentType` | 기본 텍스트 | 의미 |
+| 직접 자식 타입 | 기본 텍스트 | 의미 |
 |---|---|---|
-| `'image'` | `이미지` | 단일 `x-layout-image`를 자식으로 가진 프레임 |
-| `'text-frame'` | `텍스트` | 단일 `x-layout-text-frame`를 자식으로 가진 프레임 |
-| `null` | `프레임` | 자식이 없거나 2개 이상(다중 자식/중첩 프레임) |
+| `image` | `이미지` | 단일 `x-layout-image`를 **직접** 자식으로 가진 프레임 |
+| `text-frame` | `텍스트` | 단일 `x-layout-text-frame`를 **직접** 자식으로 가진 프레임 |
+| `table` | `표` | 단일 `x-layout-table`을 **직접** 자식으로 가진 프레임 |
+| 그 외 | `프레임` | 자식 없음·2개 이상·직접 자식이 frame(중첩 `frame > frame > text` 포함) |
 
 - `role`이 `'none'`이 아닌 경우 `[role=XXX]` 접미사가 붙는다. 예: `텍스트[role=body]`, `프레임[role=group-article]`, `이미지[role=image]`.
 - 라벨은 `layout()` 호출 시, `role` 속성 변경 시(`attributeChangedCallback`), `appendChildData`/`data` 세터로 자식이 변경될 때(=`_childObserver` → `layout()` 흐름) 자동 갱신된다.
-- **`content-type-null` 속성**: `_updateLabelText()`는 `contentType === null`인 경우 `content-type-null` DOM 속성을 설정하고, 아닌 경우 제거한다. 이 속성은 `:host([content-type-null][selected])` CSS 규칙과 함께 `contentType`이 `null`인 frame가 선택되었을 때 3px 두께의 빨간색 테두리를 적용하기 위해 사용된다. `td-static` 프레임에도 동일한 3px 규칙이 적용된다(`:host([td-static][content-type-null][selected])`).
+- **`content-type-null` 속성**: `_updateLabelText()`는 **재귀 `contentType`**이 `null`인 경우 `content-type-null` DOM 속성을 설정하고, 아닌 경우 제거한다. 라벨 텍스트(직접 자식 기준)와 달리 재귀 기준이므로, 중첩 frame 내부에 콘텐츠가 있으면 `content-type-null`이 설정되지 않는다. 이 속성은 `:host([content-type-null][selected])` CSS 규칙과 함께 `contentType`이 `null`인 frame가 선택되었을 때 3px 두께의 빨간색 테두리를 적용하기 위해 사용된다. `td-static` 프레임에도 동일한 3px 규칙이 적용된다(`:host([td-static][content-type-null][selected])`).
 
 **지면 라벨** — `<x-layout-page>`에도 동일한 `.type-label` 요소가 shadow DOM(루트 div 내부)에 존재하며, `reparent-target` 속성이 설정된 경우에만 `지면`이라는 텍스트로 표시된다. reparent/insert 드래그 중 후보 컨테이너가 document일 때 주황색 라벨이 노출된다.
 

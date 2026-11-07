@@ -1204,7 +1204,7 @@ export class LayoutFrameElement extends HTMLElement {
    */
   private _readChildren(): FrameData[] | TextFrameData | TextData | ImageData | TableData | undefined {
     const items = this.items;
-    if (items.length === 0) return undefined;
+    if (items.length === 0) return [];
     if (items.length === 1 && items[0].type !== 'frame') {
       return items[0]._rawData();
     }
@@ -1578,22 +1578,27 @@ export class LayoutFrameElement extends HTMLElement {
 
   /**
    * 선택 시 좌측상단에 표시할 라벨 텍스트를 갱신한다.
-   * - 자식이 하나인 textFrame/image 프레임: `텍스트` / `이미지`
-   * - 그 외: `프레임`
+   * - "직접" 자식이 하나인 textFrame/image/table: `텍스트` / `이미지` / `표`
+   * - 그 외(자식 없음·여럿·중첩 frame): `프레임` — `frame > frame > text` 도 `프레임`
    * - role이 'none'이 아닐 경우 `[role=XXX]` 접미사를 붙인다.
    * @returns 없음
    * @example 단일 textFrame + role=body → `텍스트[role=body]`
    * @example 자식이 여러 frame → `프레임[role=group-article]`
+   * @example 중첩 frame(A→B→text) → A 라벨은 `프레임` (직접 자식은 frame)
    */
   private _updateLabelText(): void {
     if (!this._labelEl) return;
 
-    const contentType = this.contentType;
-    const base = contentType === 'image'
+    // 라벨은 "직접 자식"만 기준으로 판정한다. `contentType` getter는 오버랩 감지
+    // 등을 위해 중첩 frame을 재귀하므로, 라벨에 쓰면 `frame > frame > text`가
+    // `텍스트`로 잘못 표기된다. 여기서는 재귀하지 않는다.
+    const items = this.items;
+    const directType = items.length === 1 && items[0].type !== 'frame' ? items[0].type : null;
+    const base = directType === 'image'
       ? '이미지'
-      : contentType === 'text-frame'
+      : directType === 'text-frame'
         ? '텍스트'
-        : contentType === 'table'
+        : directType === 'table'
           ? '표'
           : '프레임';
     const role = this._role && this._role !== 'none' ? this._role : undefined;
@@ -1603,7 +1608,8 @@ export class LayoutFrameElement extends HTMLElement {
       span.textContent = text;
     }
 
-    if (contentType === null) {
+    // content-type-null(빈 프레임 시각 표시)은 재귀 contentType 기준을 유지한다.
+    if (this.contentType === null) {
       this.setAttribute('content-type-null', '');
     } else {
       this.removeAttribute('content-type-null');
