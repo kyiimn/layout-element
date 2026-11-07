@@ -8,7 +8,7 @@ import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
 import { genUUID, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid, mmToColumns, mmToColumnsCeil } from "@/utils";
 import { EditManager } from "./edit-manager";
-import { TransientOverlay, inverseRotateDelta, buildRowTable, rowPagesOf, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop } from "@/engine";
+import { TransientOverlay, inverseRotateDelta, buildRowTable, rowPagesOf, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, resolveCrossPage } from "@/engine";
 import type { GridCalculatorEngine, FrameEngine, AbsRect, ImageEngine, RowPageEntry } from "@/engine";
 import type { FrameData } from "@/types/layout/frame.type";
 import type { PageData, ParagraphStyle, TextStyle } from "@/types";
@@ -53,6 +53,8 @@ type SpanRowCtx = {
   ownerPageEl: LayoutPageElement;
   originLeft: number;
   originTop: number;
+  originLeftMm: number;
+  originTopMm: number;
 };
 
 /**
@@ -1299,6 +1301,14 @@ export class LayoutEditController {
       state.rafId = null;
       const dx = state.lastClientX - state.startMouseX;
       const dy = state.lastClientY - state.startMouseY;
+      // 걸침 프리뷰(C-5): 좌/우 핸들에서 인코더+해석기가 산출한 렌더 사각형을
+      // 호스트 inline 박스에만 반영한다(엔진/자식 무개입, C-3 준수).
+      const spanPreview = this._spanResizePreview(frame, state);
+      if (spanPreview) {
+        this._applySpanInline(frame, spanPreview);
+        return;
+      }
+      this._clearSpanInline(frame);
       const { left, top, width, height } = this._computeNewSize(frame, state, dx, dy);
       const prevLeft = frame.left;
       const prevTop = frame.top;
@@ -1348,6 +1358,7 @@ export class LayoutEditController {
       state.rafId = null;
     }
     state.isResizing = false;
+    this._clearSpanInline(frame);
 
     // 리사이즈 중 보류된 단락 재렌더링을 즉시 실행
     this._flushRerenderAffectedTextFrames(frame, state);
@@ -1427,6 +1438,7 @@ export class LayoutEditController {
     document.removeEventListener('keydown', this._onResizeKeyDown);
     state.isResizing = false;
     state.handle = null;
+    this._clearSpanInline(frame);
     this._flushRerenderAffectedTextFrames(frame, state);
     this._manager._endLayoutResize();
 
@@ -2502,6 +2514,8 @@ export class LayoutEditController {
       ownerPageEl: pageEl,
       originLeft: Math.min(...rowEls.map(el => el.getBoundingClientRect().left)),
       originTop: Math.min(...rowEls.map(el => el.getBoundingClientRect().top)),
+      originLeftMm: Math.min(...rowPages.map(e => e.leftMm)),
+      originTopMm: 0,
     };
   }
 
@@ -2523,6 +2537,97 @@ export class LayoutEditController {
   }
 
   /**
+   * 걸침 리사이즈 rAF 프리뷰(§10.1, C-5 WYSIWYP).
+   *
+   * 좌/우 핸들에서 커밋과 동일한 인코더·해석기를 통과시킨 렌더 사각형(소유 면
+   * 로컬)을 반환한다. 호출자는 이를 호스트 inline 박스에만 반영한다 — 선언
+   * 데이터·descriptor·엔진은 건드리지 않는다(C-3).
+   */
+  private _spanResizePreview(
+    frame: LayoutFrameElement,
+    state: { handle: 'top' | 'bottom' | 'left' | 'right' | 'nw' | 'ne' | 'sw' | 'se' | null; lastClientX: number },
+  ): { left: number; top: number; width: number; height: number } | null {
+    const handle = state.handle;
+    if (!handle) return null;
+    const isLeft = handle === 'left' || handle === 'nw' || handle === 'sw';
+    const isRight = handle === 'right' || handle === 'ne' || handle === 'se';
+    if (!isLeft && !isRight) return null;
+    if (!(frame.parentElement instanceof LayoutPageElement)) return null;
+    const ctx = this._spanCtxForPage(frame.parentElement as LayoutPageElement);
+    if (!ctx) return null;
+    const data = frame.engine?.data ?? frame.data;
+    const isSpan = !!data.crossPage;
+    const manager = this._manager;
+    const edgeRowMm = ctx.originLeftMm + manager.screenPxToMm(state.lastClientX - ctx.originLeft);
+    if (!isSpan) {
+      const terminal = pageAtRowX(ctx.rowPages, edgeRowMm);
+      if (!terminal || terminal.pageNumber === ctx.ownerEntry.pageNumber) return null; // 아직 단일 면
+    }
+    const placement = isLeft
+      ? encodeSpanResizeLeft(ctx.rowPages, ctx.ownerEntry.pageNumber, data, edgeRowMm)
+      : encodeSpanResizeRight(ctx.rowPages, ctx.ownerEntry.pageNumber, data, edgeRowMm);
+    const newOwnerEntry = ctx.rowPages.find(e => e.pageIndex === placement.ownerPageIndex);
+    const offsetMm = (newOwnerEntry?.leftMm ?? 0) - ctx.ownerEntry.leftMm;
+    const meta = ctx.engine.data;
+    const resolution = resolveCrossPage(
+      {
+        width: meta.width, height: meta.height, spread: meta.spreadPages, pageStart: meta.pageStart,
+        paragraphStyle: meta.paragraphStyle, textStyle: meta.textStyle,
+      },
+      ctx.engine.pageEngines.map(pe => pe.data),
+      placement.ownerPageIndex,
+      placement.frameData,
+    );
+    if (resolution) {
+      return {
+        left: resolution.renderRect.left + offsetMm,
+        top: resolution.renderRect.top,
+        width: resolution.renderRect.width,
+        height: resolution.renderRect.height,
+      };
+    }
+    // 단일 면(축소/소거) 결과 — descriptor가 없으므로 선언 기하로 프리뷰 rect를
+    // 계산한다(해석기 `declaredRectOf`와 동일 규칙).
+    const fd = placement.frameData;
+    const ownerEntry = newOwnerEntry ?? ctx.ownerEntry;
+    const gc = ownerEntry.gridCalculator;
+    if ((fd.position ?? 'static') === 'absolute') {
+      return {
+        left: (fd.paddingLeft ?? 0) + fd.left + offsetMm,
+        top: (fd.paddingTop ?? 0) + fd.top,
+        width: fd.width,
+        height: fd.height,
+      };
+    }
+    const leftIdx = Math.max(0, Math.min(gc.columnCount - 1, fd.left));
+    const x1 = gc.columnCoords[leftIdx]?.x1 ?? 0;
+    const x2 = gc.columnCoords[Math.min(gc.columnCount - 1, leftIdx + fd.width - 1)]?.x2 ?? x1;
+    const y1 = gc.columnCoords[leftIdx]?.y1 ?? 0;
+    return {
+      left: x1 + offsetMm,
+      top: y1 + gc.lineHeight * fd.top,
+      width: x2 - x1,
+      height: Math.max(0, fd.height * gc.lineHeight - (gc.lineHeight - gc.fontSize)),
+    };
+  }
+
+  /** 프리뷰 렌더 사각형(mm, 부모 로컬)을 호스트 inline 박스에 반영한다. */
+  private _applySpanInline(frame: LayoutFrameElement, rect: { left: number; top: number; width: number; height: number }): void {
+    frame.style.left = `${rect.left}mm`;
+    frame.style.top = `${rect.top}mm`;
+    frame.style.width = `${rect.width}mm`;
+    frame.style.height = `${rect.height}mm`;
+  }
+
+  /** 프리뷰 inline 박스를 해제해 `:host` 규칙(엔진 기하)으로 복귀시킨다. */
+  private _clearSpanInline(frame: LayoutFrameElement): void {
+    frame.style.left = '';
+    frame.style.top = '';
+    frame.style.width = '';
+    frame.style.height = '';
+  }
+
+  /**
    * 걸침 리사이즈 커밋 (§10.3). 좌/우 핸들에서만 동작하며, 스팬이 아니고
    * 끝점이 소유 면 안이면 null을 반환해 기존 단일 면 경로를 그대로 둔다.
    */
@@ -2533,28 +2638,50 @@ export class LayoutEditController {
     computed: { left: number; top: number; width: number; height: number },
   ): { left: number; top: number; width: number; height: number } | null {
     const handle = state.handle;
-    const isLeftHandle = handle === 'left' || handle === 'nw' || handle === 'sw';
-    const isRightHandle = handle === 'right' || handle === 'ne' || handle === 'se';
-    if (!isLeftHandle && !isRightHandle) return null;
+    if (!handle) return null;
     if (!(frame.parentElement instanceof LayoutPageElement)) return null;
     const ctx = this._spanCtxForPage(frame.parentElement as LayoutPageElement);
     if (!ctx) return null;
     const data = frame.engine?.data ?? frame.data;
-    if (isLeftHandle && !data.crossPage) return null;
-    const manager = this._manager;
-    const edgeRowMm = manager.screenPxToMm(event.clientX - ctx.originLeft);
-    if (isRightHandle && !data.crossPage) {
-      const terminal = pageAtRowX(ctx.rowPages, edgeRowMm);
-      if (!terminal || terminal.pageNumber === ctx.ownerEntry.pageNumber) return null;
+    const isSpan = !!data.crossPage;
+    const isLeft = handle === 'left' || handle === 'nw' || handle === 'sw';
+    const isRight = handle === 'right' || handle === 'ne' || handle === 'se';
+    const isTop = handle === 'top' || handle === 'nw' || handle === 'ne';
+    const isBottom = handle === 'bottom' || handle === 'sw' || handle === 'se';
+
+    if (!isLeft && !isRight) {
+      // 상/하 핸들: 걸침 프레임 높이 조절 — descriptor 유지, 수직 기하만 반영하고
+      // foreign overlay 높이를 갱신한다.
+      if (!isSpan) return null;
+      frame.top = computed.top;
+      frame.height = computed.height;
+      ctx.doc.layout?.();
+      return { left: frame.left, top: computed.top, width: frame.width, height: computed.height };
     }
-    const placement = isLeftHandle
+
+    const manager = this._manager;
+    const edgeRowMm = ctx.originLeftMm + manager.screenPxToMm(event.clientX - ctx.originLeft);
+    if (isRight && !isSpan) {
+      const terminal = pageAtRowX(ctx.rowPages, edgeRowMm);
+      if (!terminal || terminal.pageNumber === ctx.ownerEntry.pageNumber) return null; // 단일 면 → 기존 경로
+    }
+    if (isLeft && !isSpan) {
+      // 좌측으로 끌어 이전 면으로 넘어가면 걸침 생성(D-9) — 소유 면 안이면 기존 경로.
+      const newOwner = pageAtRowX(ctx.rowPages, edgeRowMm);
+      if (!newOwner || newOwner.pageNumber === ctx.ownerEntry.pageNumber) return null;
+    }
+    const placement = isLeft
       ? encodeSpanResizeLeft(ctx.rowPages, ctx.ownerEntry.pageNumber, data, edgeRowMm)
       : encodeSpanResizeRight(ctx.rowPages, ctx.ownerEntry.pageNumber, data, edgeRowMm);
     const applied = this._applySpanPlacement(frame, placement, ctx);
     if (applied !== frame) this._manager.selectLayout(applied);
     const fd = placement.frameData;
-    void computed;
-    return { left: fd.left, top: fd.top, width: fd.width, height: fd.height };
+    const top = isTop ? computed.top : fd.top;
+    const height = (isTop || isBottom) ? computed.height : fd.height;
+    if (top !== applied.top) applied.top = top;
+    if (height !== applied.height) applied.height = height;
+    if (isTop || isBottom) ctx.doc.layout?.();
+    return { left: fd.left, top, width: fd.width, height };
   }
 
   /**
@@ -2565,7 +2692,7 @@ export class LayoutEditController {
    */
   private _applySpanDrop(
     frame: LayoutFrameElement,
-    event: MouseEvent,
+    _event: MouseEvent,
     startLeft: number,
     startTop: number,
   ): boolean {
@@ -2576,8 +2703,8 @@ export class LayoutEditController {
     const manager = this._manager;
     const rect = frame.getBoundingClientRect();
     const dropRect = {
-      left: manager.screenPxToMm(rect.left - ctx.originLeft),
-      top: manager.screenPxToMm(rect.top - ctx.originTop),
+      left: ctx.originLeftMm + manager.screenPxToMm(rect.left - ctx.originLeft),
+      top: ctx.originTopMm + manager.screenPxToMm(rect.top - ctx.originTop),
       width: manager.screenPxToMm(rect.width),
       height: manager.screenPxToMm(rect.height),
     };
@@ -2598,12 +2725,11 @@ export class LayoutEditController {
       );
       return true;
     }
+    // 1면 내 완전 포함 → descriptor 소거(명시적 전환). 어느 면이든 단일 면 드롭이면
+    // 일반 배치로 전환한다 — 위치/재부모는 이후 일반 move/reparent 경로가 처리한다.
     if (data.crossPage) {
-      const under = manager.resolvePageAtPoint(event.clientX, event.clientY);
-      if (under === ownerPageEl) {
-        frame.crossPage = undefined;
-        ctx.doc.layout?.();
-      }
+      frame.crossPage = undefined;
+      ctx.doc.layout?.();
     }
     return false;
   }

@@ -147,6 +147,25 @@ console.log('5. sticky 클린업');
   check('레지스트리 클린업', pageEngines[0].crossPageInbound.length === 0 && pageEngines[1].crossPageInbound.length === 0);
 }
 
+console.log('6. 우→좌 회전 자동 걸침 (M7)');
+{
+  const pages = [
+    page(1, []),
+    page(2, [{
+      type: 'frame', id: 'rot-leftward', position: 'absolute',
+      left: -60, top: 40, width: 120, height: 100, rotation: 20, zIndex: 1,
+      children: { type: 'text-frame', id: 'rot-leftward-text', content: TEXT },
+    }]),
+  ];
+  const lw = build(pages);
+  const frame = lw.pageEngines[1].childFrameEngines[0];
+  check('우→좌 회전 스팬 활성', frame.crossPageSpan !== null);
+  check('소유 면(page2) 레지스트리 등록', lw.pageEngines[1].crossPageInbound.length >= 1);
+  check('좌측 면(page1) 레지스트리 등록', lw.pageEngines[0].crossPageInbound.length >= 1, `n=${lw.pageEngines[0].crossPageInbound.length}`);
+  const owners = new Set([...lw.pageEngines[0].crossPageInbound, ...lw.pageEngines[1].crossPageInbound].map(e => e.ownerPageNumber));
+  check('ownerPageNumber = 2 (선언 부모 면)', owners.size === 1 && owners.has(2), JSON.stringify([...owners]));
+}
+
 console.log('');
 if (failures.length > 0) {
   console.log(`FAILURES: ${failures.join(', ')}`);

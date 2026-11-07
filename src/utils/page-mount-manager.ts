@@ -104,6 +104,11 @@ export class PageMountManager {
   private readonly _mounted = new Set<string>();
   private readonly _pinned = new Set<string>();
   /**
+   * 걸침 프레임 소유 면 resolver(§8.4) — 마운트 대상 면 id를 받아, 스팬이
+   * 걸쳐 있으므로 함께 마운트 상태로 유지해야 하는 소유 면 id를 반환한다.
+   */
+  private _crossPageOwnersResolver: ((mountedIds: readonly string[]) => string[]) | null = null;
+  /**
    * 최신 가시 집합. IO 배치마다 갱신되고 `_apply()`가 소비한다.
    * 경계 flapping은 2px 히스테리시스 밴드가 흡수하므로, 배치마다 직접 적용해도
    * DOM surgery가 반복되지 않는다. rAF 같은 프레임 생산 의존 매커니즘은 쓰지
@@ -208,6 +213,21 @@ export class PageMountManager {
   }
 
   /**
+   * 걸침 소유 면 resolver를 설정한다(§8.4).
+   *
+   * `_apply`가 언마운트(보관)를 결정할 때, resolver가 반환한 소유 면은
+   * `wanted`(마운트 대상)에 없어도 pin된 것처럼 보관에서 제외된다 — 걸친
+   * 면이 화면에 남는 동안 소유 면이 park되면 스팬이 통째로 사라지기 때문이다.
+   *
+   * @param resolver - 마운트 대상 면 id → 함께 유지할 소유 면 id. null이면 해제.
+   */
+  setCrossPageOwnersResolver(
+    resolver: ((mountedIds: readonly string[]) => string[]) | null,
+  ): void {
+    this._crossPageOwnersResolver = resolver;
+  }
+
+  /**
    * 현재 마운트된 페이지 id 목록을 문서 순서로 반환한다.
    *
    * @returns 마운트된 페이지 id 배열
@@ -280,8 +300,13 @@ export class PageMountManager {
     for (const id of wanted) {
       if (!this._mounted.has(id)) this._mount(id);
     }
+    // 걸침 소유 면 pin(§8.4): 마운트 대상(wanted)에 걸친 면이 있으면 그 소유 면도
+    // 보관에서 제외한다.
+    const spanOwners = this._crossPageOwnersResolver
+      ? new Set(this._crossPageOwnersResolver([...wanted]))
+      : new Set<string>();
     for (const id of [...this._mounted]) {
-      if (!wanted.has(id) && !this._pinned.has(id)) this._unmount(id);
+      if (!wanted.has(id) && !this._pinned.has(id) && !spanOwners.has(id)) this._unmount(id);
     }
   }
 

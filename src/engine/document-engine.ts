@@ -115,6 +115,9 @@ export class DocumentEngine {
   /** 이전 레이아웃에서 foreign overlay가 적용되었는지 — 플래그 OFF 클린업 트리거. */
   private _hadForeignOverlays = false;
 
+  /** 직전 해석에서 스팬/foreign overlay가 바뀌어 DOM 재렌더가 필요한 면 id 집합(§7.1-④-d). */
+  private _crossPageDirtyPageIds = new Set<string>();
+
   /** foreign overlay 토폴로지 캐시 — 쌍 후보는 시그니처 변경 시에만 재열거한다(§11.2). */
   private _foreignTopologyKey = '';
   private _foreignPairs: Array<{
@@ -191,6 +194,11 @@ export class DocumentEngine {
    *
    * @returns 소유 페이지 중 하나라도 dirty이면 true
    */
+  /** 직전 레이아웃에서 DOM 텍스트 재렌더가 필요한 면 id 목록(파생, 소비 후에도 유지). */
+  get crossPageDirtyPageIds(): ReadonlySet<string> {
+    return this._crossPageDirtyPageIds;
+  }
+
   get dirty(): boolean {
     return this._pageEngines.some(pageEngine => pageEngine.dirty);
   }
@@ -325,6 +333,16 @@ export class DocumentEngine {
     for (const pageEngine of overlayChanged) pageEngine.refreshOverlaysAfterCrossPage();
 
     this._hadCrossPageSpans = hadSpans;
+
+    // DOM 재렌더 대상 면 — 스팬 관여 면(소유/걸친) + foreign overlay 변경 면.
+    const dirtyIds = new Set<string>();
+    for (const pageEngine of touchedPages) {
+      if (pageEngine.data.id) dirtyIds.add(pageEngine.data.id);
+    }
+    for (const pageEngine of overlayChanged) {
+      if (pageEngine.data.id) dirtyIds.add(pageEngine.data.id);
+    }
+    this._crossPageDirtyPageIds = dirtyIds;
   }
 
   /** foreign overlay 대상 프레임의 textWrapMode (콘텐츠 엔진 위임). */
@@ -474,7 +492,11 @@ export class DocumentEngine {
 
   /** 플래그 OFF 전환 시 잔존 오버라이드/레지스트리를 소거한다(D-20 sticky 클린업). */
   private _clearCrossPageState(): void {
+    const dirtyIds = new Set<string>();
     for (const pageEngine of this._pageEngines) {
+      const hadSpan = pageEngine.crossPageInbound.length > 0 || pageEngine.foreignOverlays.length > 0
+        || pageEngine.childFrameEngines.some(f => f.crossPageSpan);
+      if (hadSpan && pageEngine.data.id) dirtyIds.add(pageEngine.data.id);
       for (const frame of pageEngine.childFrameEngines) {
         if (frame.crossPageSpan) frame.applyCrossPageSpan(null);
       }
@@ -482,6 +504,7 @@ export class DocumentEngine {
       if (pageEngine.foreignOverlays.length > 0) pageEngine.setForeignOverlays([]);
       pageEngine.refreshOverlaysAfterCrossPage();
     }
+    this._crossPageDirtyPageIds = dirtyIds;
     this._foreignPageCache.clear();
     this._foreignPairs = [];
     this._foreignTopologyKey = '';
@@ -537,7 +560,7 @@ export class DocumentEngine {
       const list = inbound.get(resolution.pageNumbers[k]) ?? [];
       list.push({
         frameId: frame.data.id ?? '',
-        ownerPageNumber: resolution.pageNumbers[0],
+        ownerPageNumber: resolution.ownerPageNumber,
         zIndex: Math.max(1, frame.zIndex),
         rotationDeg: frame.data.rotation,
         contentType: frame.contentType,

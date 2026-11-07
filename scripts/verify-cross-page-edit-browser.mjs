@@ -212,9 +212,15 @@ try {
     });
     await page.mouse.move(resizeInfo.ownerInnerX, resizeInfo.hy, { steps: 8 });
     const during = await page.evaluate(() => window.__layoutCounts);
+    const midWidth = await page.evaluate(() => {
+      const docEl = document.getElementById('xc-doc');
+      const f = [...docEl.querySelectorAll('x-layout-frame')].find(x => x.engine?.crossPageSpan);
+      return f ? f.getBoundingClientRect().width / docEl.ppm : null;
+    });
     await page.mouse.up();
     const after = await page.evaluate(() => window.__layoutCounts);
     check('G-6: 제스처 중 DocumentEngine.layout 0회', during.engine === 0, JSON.stringify(during));
+    check('C-5: 드래그 중 폭 라이브 갱신(축소)', midWidth !== null && midWidth < 150, `midWidth=${midWidth?.toFixed(1)}mm`);
     check('G-6: 커밋 시 DocumentEngine.layout >=1회', after.engine > during.engine, JSON.stringify(after));
     await page.waitForTimeout(450);
     const afterResize = await page.evaluate(() => {

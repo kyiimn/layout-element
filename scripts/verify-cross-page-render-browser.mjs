@@ -148,6 +148,7 @@ try {
     out.containTarget = rootOf(pageEls[1])?.style.contain ?? '';
     out.spanZ = spanEngine?.renderZIndex ?? 0;
     out.pageErrorCount = 0;
+    out.dirtyPages = [...docEl.engine.crossPageDirtyPageIds];
     out.hasFixedInsidePage = [...pageEls[0].shadowRoot.querySelectorAll('*')]
       .some(el => getComputedStyle(el).position === 'fixed');
     out.p2OverlayNames = (docEl.engine.findEngineById('rp2-text-inner')?.data?.overlayEngines ?? [])
@@ -194,6 +195,7 @@ try {
   check('A1: 관여 면 containment 완화', result.containOwner === 'style' && result.containTarget === 'style', `owner=${result.containOwner} target=${result.containTarget}`);
   check('A3: 페이지 shadow 내 position:fixed 부재', result.hasFixedInsidePage === false);
   check('A8: 스팬 z >= 1', result.spanZ >= 1);
+  check('C2: 관여 면이 DOM 재렌더 대상으로 표기', (result.dirtyPages ?? []).includes('rp2'), JSON.stringify(result.dirtyPages));
   check('G-5: 걸친 면 텍스트가 foreign overlay 회피', (result.p2OverlayNames ?? []).includes('TransientOverlay'), (result.p2OverlayNames ?? []).join(','));
   check('G-5: DOM render() 후 회피 유지 (F-4)', (result.p2OverlayAfterRender ?? []).includes('TransientOverlay'), (result.p2OverlayAfterRender ?? []).join(','));
   check('플래그 OFF: 스팬 해제', result.afterSpan === null);

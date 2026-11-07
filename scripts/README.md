@@ -33,6 +33,8 @@
 | `verify-rotation-reparent.mjs` | 정합성 (브라우저) | 회전 frame reparent(v1 가드 해제) — 회전 frame 드롭 시 p1→p2 이동/rotation 보존/position 유지/런타임 에러 0 | ALL PASS (서버 없으면 자동 스폰) |
 | `verify-row-table.mjs` | 정합성 (브라우저) | 행 테이블 ↔ `_layoutPageOrder` 배치 일치 — `buildRowTable` leftMm/row 예측 vs 실제 문서 DOM(spread 1/2/4 × pageStart left/right, A7 행 내 상단 정렬) | ALL PASS (26항목) |
 | `verify-cross-page-overflow-indicator-browser.mjs` | 정합성 (브라우저) | A6 오버플로 표시(§8.3) — 걸침은 호스트 스트립 제거·마지막 컬럼 하단만 빨강·앞선 컬럼 무표시, 비걸침은 기존 호스트 스트립 유지, 오버플로 없는 스팬 무표시, 런타임 에러 0 | ALL PASS (8항목) |
+| `verify-cross-page-multipage-edit-browser.mjs` | 정합성 (브라우저) | 다중 면·우측 시작 insert 좌표 — 3면 좌측 시작(2면→3면)과 spread2 pageStart:right(2면→3면)에서 소유 면이 1면으로 튀지 않고 2면에 생성됨(H4 회귀) | ALL PASS |
+| `verify-cross-page-vpin-browser.mjs` | 정합성 (브라우저) | C3 가상화 소유 면 pin(§8.4) — setMountManager 배선·타깃 면 마운트 시 소유 면 pin·소유 면만 마운트 시 무pin·빈 입력 (5항목) | ALL PASS |
 | `verify-cross-page-render-browser.mjs` | 정합성 (브라우저) | 걸침 프레임 렌더 — 스팬 폭/좌표(mm)·텍스트 호스트 폭·복합 단 컬럼(7)·관여 면 containment 완화(A1)·z>=1(A8)·플래그 OFF 클린업·G-5 걸친 면 foreign overlay 회피 및 DOM render() 후 유지(F-4)·런타임 에러 0 | ALL PASS |
 | `verify-cross-page-edit-browser.mjs` | 정합성 (브라우저) | 걸침 편집 — 다중 면 insert(descriptor 생성·스팬 렌더·레지스트리)·스팬 이동(부작용 소거 없음)·우측 리사이즈 축소(descriptor 소거·클린업)·G-6 제스처 중 DocumentEngine.layout 0회/커밋 1회 계측 실 마우스 이벤트 | ALL PASS |
 | `verify-cross-page-print-node.mjs` | 정합성 (엔진) | 걸침 인쇄 스니펫 — 소유 면 printPostData에서 스팬 제외·문서 레벨 1회 추출·면별 Δx(0/-190) 배치·비걸침 ON/OFF byte-identical·스팬 해제 시 복귀 (14항목) | ALL PASS |

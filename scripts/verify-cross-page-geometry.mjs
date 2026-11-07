@@ -459,6 +459,102 @@ console.log('16. 무작위 속성 코퍼스 (G-1)');
   check('인코더 멱등 (해석 rect 재인코딩)', idempotenceFailure === 0, `fail=${idempotenceFailure}`);
 }
 
+console.log('17. 리사이즈/드롭 인코더 정합 (H4/H5 회귀)');
+{
+  const mulberry32 = (seed) => () => {
+    seed += 0x6d2b79f5; let t = seed;
+    t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const rand = mulberry32(9917);
+  const pick = (a) => a[Math.floor(rand() * a.length)];
+  const int = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
+
+  let checked = 0;
+  let widthMismatch = 0;
+  let collapseMismatch = 0;
+
+  for (let iter = 0; iter < 400; iter++) {
+    const spread = pick([2, 3, 4]);
+    const pageStart = pick(['left', 'right']);
+    const pageCount = int(3, 4);
+    const docWidth = pick([190, 200]);
+    const padding = int(0, 12);
+    const columns = int(4, 8);
+    const gap = int(2, 4);
+    const meta = { width: docWidth, height: 260, spread, pageStart, paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 } };
+    const pgs = Array.from({ length: pageCount }, (_, i) => ({
+      id: `r-p${i + 1}`, pageNumber: i + 1, width: docWidth, height: 260, columns, gap,
+      paddingTop: padding, paddingRight: padding, paddingBottom: padding, paddingLeft: padding,
+      paragraphStyle: {}, textStyle: {}, children: [],
+    }));
+    const table = buildRowTable(meta, pgs);
+    const all = [...table.values()];
+    const rows = new Map();
+    for (const e of all) { const l = rows.get(e.row) ?? []; l.push(e); rows.set(e.row, l); }
+    // 걸침이 가능한(2+ 면) 행을 고른다.
+    let rowPages = null;
+    for (const r of rows.values()) if (r.length >= 2) { rowPages = r.sort((a, b) => a.pos - b.pos); break; }
+    if (!rowPages) continue;
+    const owner = rowPages[int(0, rowPages.length - 2)]; // 마지막 면은 우측 걸침 불가
+    const position = pick(['static', 'absolute']);
+    const base = position === 'absolute'
+      ? { type: 'frame', position: 'absolute', left: 40, top: 20, width: 100, height: 40, paddingLeft: 5, paddingTop: 3 }
+      : { type: 'frame', left: int(0, columns - 2), top: 2, width: columns - 1, height: 6 };
+    const terminalIndex = rowPages.findIndex(e => e.pageNumber === owner.pageNumber) + 1;
+    const terminal = rowPages[terminalIndex];
+    const terminalContentLeft = terminal.gridCalculator.columnCoords[0]?.x1 ?? 0;
+    const destWidthMm = 30;
+    const spanFrame = {
+      ...base,
+      crossPage: position === 'absolute'
+        ? { direction: 'next', destCount: 1, destWidthMm }
+        : { direction: 'next', destCount: 1, destWidth: 2 },
+    };
+
+    // 우측 리사이즈: 끝 면 content 끝을 넘겨 클램프가 걸리게 한다.
+    const overshoot = terminal.leftMm + terminalContentLeft + terminal.gridCalculator.editableWidth + 40;
+    const grow = encodeSpanResizeRight(rowPages, owner.pageNumber, spanFrame, overshoot);
+    if (grow.frameData.crossPage) {
+      const res = resolveCrossPage(meta, pgs, grow.ownerPageIndex, grow.frameData);
+      if (!res) { widthMismatch++; continue; }
+      if (position === 'absolute' && !near(res.spanWidthMm, grow.frameData.width)) widthMismatch++;
+      checked++;
+    }
+
+    // 우측 리사이즈: 소유 면 내로 축소 → descriptor 소거.
+    const shrinkRight = owner.leftMm + 30;
+    const shrink = encodeSpanResizeRight(rowPages, owner.pageNumber, spanFrame, shrinkRight);
+    if (('crossPage' in shrink.frameData)) collapseMismatch++;
+    checked++;
+
+    // 좌측 리사이즈: 이전 면으로 이동(걸침 유지 or 확장).
+    const prevIndex = rowPages.findIndex(e => e.pageNumber === owner.pageNumber) - 1;
+    if (prevIndex >= 0) {
+      const prev = rowPages[prevIndex];
+      const leftEdge = prev.leftMm + 20;
+      const leftRes = encodeSpanResizeLeft(rowPages, owner.pageNumber, spanFrame, leftEdge);
+      if (leftRes.frameData.crossPage) {
+        const res = resolveCrossPage(meta, pgs, leftRes.ownerPageIndex, leftRes.frameData);
+        if (!res) { widthMismatch++; continue; }
+        if (position === 'absolute' && !near(res.spanWidthMm, leftRes.frameData.width)) widthMismatch++;
+      }
+      checked++;
+    }
+
+    // 좌측 리사이즈: 끝 면까지 밀어 단일 면으로 축소(destCount 0).
+    const terminalForCollapse = rowPages[terminalIndex];
+    const collapseLeft = terminalForCollapse.leftMm + 15;
+    const collapse = encodeSpanResizeLeft(rowPages, owner.pageNumber, spanFrame, collapseLeft);
+    if (('crossPage' in collapse.frameData)) collapseMismatch++;
+    checked++;
+  }
+
+  check('리사이즈 케이스 실행', checked > 300, `checked=${checked}`);
+  check('absolute 폭 == 해석 spanWidth (우/좌)', widthMismatch === 0, `mismatch=${widthMismatch}`);
+  check('소유 면 내 축소 시 descriptor 소거', collapseMismatch === 0, `mismatch=${collapseMismatch}`);
+}
+
 console.log('');
 if (failures.length > 0) {
   console.log(`FAILURES: ${failures.join(', ')}`);

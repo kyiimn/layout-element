@@ -31,6 +31,9 @@ export type CrossPageResolution = {
   pageNumbers: number[];
   pageIndices: number[];
   offsets: number[];
+  /** 소유 면(데이터가 사는 면) 번호·인덱스 — 회전 자동 걸침은 최좌측 교차 면과 다를 수 있다(R-2). */
+  ownerPageNumber: number;
+  ownerPageIndex: number;
   renderRect: CrossPageRect;
   composite?: CompositeColumns;
   spanWidthMm: number;
@@ -206,9 +209,10 @@ export function resolveRotatedCrossPage(
 
   const row = rowPagesOf(table, owner.pageNumber);
   const ownerIndexInRow = row.findIndex(e => e.pageNumber === owner.pageNumber);
+  // 좌·우 양방향 교차 감지 — 회전 AABB는 소유 면을 기준으로 좌측으로도 삐져나갈 수 있다.
   const hits: number[] = [];
   for (let k = 0; k < row.length; k++) {
-    if (k <= ownerIndexInRow) continue;
+    if (k === ownerIndexInRow) continue;
     const entry = row[k];
     const box = {
       left: entry.leftMm - owner.leftMm,
@@ -219,11 +223,13 @@ export function resolveRotatedCrossPage(
     if (quadIntersectsBox(quad, box)) hits.push(k);
   }
   if (hits.length === 0) return null;
-  const terminalIndexInRow = hits[hits.length - 1];
+  const involved = [ownerIndexInRow, ...hits].sort((a, b) => a - b);
   return {
-    pageNumbers: row.slice(ownerIndexInRow, terminalIndexInRow + 1).map(e => e.pageNumber),
-    pageIndices: row.slice(ownerIndexInRow, terminalIndexInRow + 1).map(e => e.pageIndex),
-    offsets: row.slice(ownerIndexInRow, terminalIndexInRow + 1).map(e => e.leftMm - owner.leftMm),
+    pageNumbers: involved.map(k => row[k].pageNumber),
+    pageIndices: involved.map(k => row[k].pageIndex),
+    offsets: involved.map(k => row[k].leftMm - owner.leftMm),
+    ownerPageNumber: owner.pageNumber,
+    ownerPageIndex: owner.pageIndex,
     renderRect: rect,
     spanWidthMm: rect.width,
     rotated: true,
@@ -345,6 +351,8 @@ export function resolveCrossPage(
     pageNumbers,
     pageIndices,
     offsets,
+    ownerPageNumber: owner.pageNumber,
+    ownerPageIndex: owner.pageIndex,
     renderRect: { left: startLocalMm, top: topMm, width: spanWidthMm, height: heightMm },
     composite: buildCompositeColumns(
       row,

@@ -39,6 +39,8 @@ export class InsertController {
   private _currentClientY = 0;
   private _previewEl: HTMLDivElement | null = null;
   private _lastPreviewRect: { left: number; top: number; width: number; height: number } | null = null;
+  /** 커밋용 행-로컬(mm) 드래그 사각형 — 프리뷰와 동일 인코더 입력으로 WYSIWYP를 보장. */
+  private _lastSpanRowRect: { left: number; top: number; width: number; height: number } | null = null;
   /**
    * 삽입 드래그 중 현재 하이라이트된 컨테이너.
    * `null`이면 하이라이트 없음. 드래그 영역이 다른 컨테이너를 가리키면 이전 하이라이트를
@@ -594,6 +596,8 @@ export class InsertController {
     rowPages: RowPageEntry[];
     originLeft: number;
     originTop: number;
+    originLeftMm: number;
+    originTopMm: number;
   } | null {
     const doc = this._resolveSpanDoc();
     if (!doc || !doc.engine) return null;
@@ -630,6 +634,9 @@ export class InsertController {
       rowPages,
       originLeft: Math.min(...rowEls.map(el => el.getBoundingClientRect().left)),
       originTop: Math.min(...rowEls.map(el => el.getBoundingClientRect().top)),
+      // 행-로컬 mm 원점 — 좌측 빈 슬롯(pageStart:'right')이 있으면 leftMm은 0이 아니다.
+      originLeftMm: Math.min(...rowPages.map(e => e.leftMm)),
+      originTopMm: 0,
     };
   }
 
@@ -662,18 +669,18 @@ export class InsertController {
     const ctx = this._spanRowContext();
     if (!ctx) return null;
     const manager = this._manager;
-    const x1 = manager.screenPxToMm(dragRect.left - ctx.originLeft);
-    const y1 = manager.screenPxToMm(dragRect.top - ctx.originTop);
-    const x2 = manager.screenPxToMm(dragRect.left + dragRect.width - ctx.originLeft);
-    const y2 = manager.screenPxToMm(dragRect.top + dragRect.height - ctx.originTop);
+    // 행-로컬 mm: 원점(originLeftMm)은 행의 최소 leftMm이며, 좌측 빈 슬롯이 있으면 0이 아니다.
+    const x1 = ctx.originLeftMm + manager.screenPxToMm(dragRect.left - ctx.originLeft);
+    const y1 = ctx.originTopMm + manager.screenPxToMm(dragRect.top - ctx.originTop);
+    const x2 = ctx.originLeftMm + manager.screenPxToMm(dragRect.left + dragRect.width - ctx.originLeft);
+    const y2 = ctx.originTopMm + manager.screenPxToMm(dragRect.top + dragRect.height - ctx.originTop);
+    const rowRect = { left: x1, top: y1, width: x2 - x1, height: y2 - y1 };
     const template = this._buildFrameTemplate(mode, 0, 0, 1, 1, 1);
-    const placement = encodeSpanInsert(
-      ctx.rowPages,
-      { left: x1, top: y1, width: x2 - x1, height: y2 - y1 },
-      mode.position,
-      template,
-    );
-    if (!placement) return null;
+    const placement = encodeSpanInsert(ctx.rowPages, rowRect, mode.position, template);
+    if (!placement) {
+      this._lastSpanRowRect = null;
+      return null;
+    }
     const meta = ctx.engine.data;
     const resolution = resolveCrossPage({
       width: meta.width,
@@ -683,11 +690,18 @@ export class InsertController {
       paragraphStyle: meta.paragraphStyle,
       textStyle: meta.textStyle,
     }, ctx.engine.pageEngines.map(pe => pe.data), placement.ownerPageIndex, placement.frameData);
-    if (!resolution) return null;
+    if (!resolution) {
+      this._lastSpanRowRect = null;
+      return null;
+    }
+    this._lastSpanRowRect = rowRect;
+    const ownerEntry = ctx.rowPages.find(e => e.pageIndex === placement.ownerPageIndex);
+    const renderLeftMm = (ownerEntry?.leftMm ?? 0) + resolution.renderRect.left;
+    const renderTopMm = resolution.renderRect.top;
     const screenPpm = manager.pageEl.ppm * manager.scale;
     return {
-      left: ctx.originLeft + resolution.renderRect.left * screenPpm,
-      top: ctx.originTop + resolution.renderRect.top * screenPpm,
+      left: ctx.originLeft + (renderLeftMm - ctx.originLeftMm) * screenPpm,
+      top: ctx.originTop + (renderTopMm - ctx.originTopMm) * screenPpm,
       width: resolution.renderRect.width * screenPpm,
       height: resolution.renderRect.height * screenPpm,
     };
@@ -699,23 +713,14 @@ export class InsertController {
    * @returns true면 이 경로가 삽입을 완료했다(호출자는 반환).
    */
   private _trySpanInsert(mode: InsertMode): boolean {
-    const previewRect = this._lastPreviewRect;
-    if (!previewRect) return false;
+    const rowRect = this._lastSpanRowRect;
+    if (!rowRect) return false;
     const ctx = this._spanRowContext();
     if (!ctx) return false;
     const manager = this._manager;
-    const x1 = manager.screenPxToMm(previewRect.left - ctx.originLeft);
-    const y1 = manager.screenPxToMm(previewRect.top - ctx.originTop);
-    const x2 = manager.screenPxToMm(previewRect.left + previewRect.width - ctx.originLeft);
-    const y2 = manager.screenPxToMm(previewRect.top + previewRect.height - ctx.originTop);
     const zIndex = this._getNextZIndex(this._getRootContainer() as LayoutPageElement);
     const template = this._buildFrameTemplate(mode, 0, 0, 1, 1, zIndex);
-    const placement = encodeSpanInsert(
-      ctx.rowPages,
-      { left: x1, top: y1, width: x2 - x1, height: y2 - y1 },
-      mode.position,
-      template,
-    );
+    const placement = encodeSpanInsert(ctx.rowPages, rowRect, mode.position, template);
     if (!placement) return false;
     const ownerEl = ctx.pageEls.find(
       el => (el.engine?.data.pageNumber ?? el.pageNumber) === placement.ownerPageNumber,
@@ -1071,6 +1076,7 @@ export class InsertController {
     this._isDragging = false;
     this._dragPage = null;
     this._lastPreviewRect = null;
+    this._lastSpanRowRect = null;
     this._clearInsertHighlight();
     this._removePreview();
     document.removeEventListener('mousemove', this._boundOnMouseMove);

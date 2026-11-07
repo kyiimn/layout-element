@@ -406,8 +406,9 @@ export function encodeSpanResizeRight(
 ): SpanPlacement {
   const ownerIndexInRow = rowPages.findIndex(e => e.pageNumber === ownerPageNumber);
   const owner = rowPages[ownerIndexInRow] ?? rowPages[0];
-  const ownerLocalRight = rightEdgeRowMm - owner.leftMm;
   const terminal = pageAtRowX(rowPages, rightEdgeRowMm);
+  const position: SpanPosition = (frameData.position ?? 'static') === 'absolute' ? 'absolute' : 'static';
+  const ownerLocalRight = rightEdgeRowMm - owner.leftMm;
   if (!terminal || terminal.pageNumber === owner.pageNumber) {
     return {
       ownerPageNumber: owner.pageNumber,
@@ -415,38 +416,41 @@ export function encodeSpanResizeRight(
       frameData: encodeSinglePageRight(owner, frameData, ownerLocalRight),
     };
   }
-  const span = locateSpan(rowPages, owner.pageNumber, owner.leftMm, rightEdgeRowMm);
-  if (!span) {
-    return {
-      ownerPageNumber: owner.pageNumber,
-      ownerPageIndex: owner.pageIndex,
-      frameData: encodeSinglePageRight(owner, frameData, ownerLocalRight),
-    };
-  }
-  const descriptor = { direction: 'next' as const, destCount: span.destCount, ...descriptorFor(span, frameData.position === 'absolute' ? 'absolute' : 'static') };
-  if ((frameData.position ?? 'static') === 'static') {
-    const left = Math.max(0, Math.min(owner.gridCalculator.columnCount - 1, frameData.left));
+  const terminalIndexInRow = rowPages.findIndex(e => e.pageNumber === terminal.pageNumber);
+  const destCount = Math.max(1, terminalIndexInRow - ownerIndexInRow);
+  const terminalLocalRight = rightEdgeRowMm - terminal.leftMm;
+  const terminalGc = terminal.gridCalculator;
+  const terminalContentLeft = terminalGc.columnCoords[0]?.x1 ?? 0;
+
+  if (position === 'absolute') {
+    // 해석기와 동일 클램프: 끝 면 content 좌측 + destWidthMm가 렌더 종점이다.
+    const destWidthMm = Math.min(terminalGc.editableWidth, Math.max(1, terminalLocalRight - terminalContentLeft));
+    const startLocal = padLeftOf(frameData) + frameData.left;
+    const width = (terminal.leftMm - owner.leftMm) + terminalContentLeft + destWidthMm - startLocal;
     return {
       ownerPageNumber: owner.pageNumber,
       ownerPageIndex: owner.pageIndex,
       frameData: {
         ...frameData,
-        left,
-        width: owner.gridCalculator.columnCount - left,
+        width: Math.max(1, width),
         zIndex: Math.max(1, frameData.zIndex ?? 0),
-        crossPage: descriptor,
+        crossPage: { direction: 'next', destCount, destWidthMm },
       },
     };
   }
-  const absLeft = ownerLocalRight;
+
+  const ownerGc = owner.gridCalculator;
+  const left = Math.max(0, Math.min(ownerGc.columnCount - 1, frameData.left));
+  const destWidth = Math.min(terminalGc.columnCount, Math.max(1, columnCountUntil(terminalGc, terminalLocalRight)));
   return {
     ownerPageNumber: owner.pageNumber,
     ownerPageIndex: owner.pageIndex,
     frameData: {
       ...frameData,
-      width: absLeft - frameData.left,
+      left,
+      width: ownerGc.columnCount - left,
       zIndex: Math.max(1, frameData.zIndex ?? 0),
-      crossPage: descriptor,
+      crossPage: { direction: 'next', destCount, destWidth },
     },
   };
 }
@@ -471,44 +475,65 @@ export function encodeSpanResizeLeft(
   frameData: FrameData,
   leftEdgeRowMm: number,
 ): SpanPlacement {
-  const newOwner = pageAtRowX(rowPages, leftEdgeRowMm) ?? rowPages[0];
+  const position: SpanPosition = (frameData.position ?? 'static') === 'absolute' ? 'absolute' : 'static';
   const ownerIndexInRow = rowPages.findIndex(e => e.pageNumber === ownerPageNumber);
-  const oldTerminalIndex = ownerIndexInRow + Math.max(1, frameData.crossPage?.destCount ?? 1);
-  const gc = newOwner.gridCalculator;
+  const owner = rowPages[ownerIndexInRow] ?? rowPages[0];
+  const newOwner = pageAtRowX(rowPages, leftEdgeRowMm) ?? owner;
+  const newOwnerIndex = rowPages.findIndex(e => e.pageNumber === newOwner.pageNumber);
+  const oldDestCount = Math.max(0, Math.floor(frameData.crossPage?.destCount ?? 0));
+  const terminalIndex = ownerIndexInRow + oldDestCount;
+  const newDestCount = terminalIndex - newOwnerIndex;
   const localLeft = leftEdgeRowMm - newOwner.leftMm;
-  const destCount = Math.max(1, Math.min(rowPages.length - 1, oldTerminalIndex) - rowPages.indexOf(newOwner));
-  if ((frameData.position ?? 'static') === 'static') {
-    const left = columnIndexAt(gc, localLeft);
-    const destWidth = frameData.crossPage?.destWidth
-      ?? Math.min(gc.columnCount, Math.max(1, columnCountUntil(gc, gc.columnCoords[gc.columnCount - 1]?.x2 ?? 0)));
+  const zIndex = Math.max(1, frameData.zIndex ?? 0);
+
+  if (position === 'absolute') {
+    const terminalEntry = rowPages[Math.min(terminalIndex, rowPages.length - 1)];
+    const terminalGc = terminalEntry.gridCalculator;
+    const terminalContentLeft = terminalGc.columnCoords[0]?.x1 ?? 0;
+    const destWidthMm = frameData.crossPage?.destWidthMm ?? 1;
+    // 기존 우측 종점(행-로컬) — 구 소유 면 로컬이 아니라 행 좌표로 보정한다.
+    const rowRight = terminalEntry.leftMm + terminalContentLeft + destWidthMm;
+    const left = localLeft - padLeftOf(frameData);
+    const width = Math.max(1, rowRight - (newOwner.leftMm + localLeft));
+    if (newDestCount <= 0) {
+      return {
+        ownerPageNumber: newOwner.pageNumber,
+        ownerPageIndex: newOwner.pageIndex,
+        frameData: { ...clearSpan(frameData), left, width, zIndex },
+      };
+    }
     return {
       ownerPageNumber: newOwner.pageNumber,
       ownerPageIndex: newOwner.pageIndex,
       frameData: {
         ...frameData,
         left,
-        width: gc.columnCount - left,
-        zIndex: Math.max(1, frameData.zIndex ?? 0),
-        crossPage: { direction: 'next', destCount, destWidth },
+        width,
+        zIndex,
+        crossPage: { direction: 'next', destCount: newDestCount, destWidthMm },
       },
     };
   }
-  const terminalRight = frameData.left + frameData.width + padLeftOf(frameData);
+
+  const newOwnerGc = newOwner.gridCalculator;
+  const left = Math.max(0, Math.min(newOwnerGc.columnCount - 1, columnIndexAt(newOwnerGc, localLeft)));
+  const destWidth = frameData.crossPage?.destWidth ?? 1;
+  if (newDestCount <= 0) {
+    return {
+      ownerPageNumber: newOwner.pageNumber,
+      ownerPageIndex: newOwner.pageIndex,
+      frameData: { ...clearSpan(frameData), left, width: newOwnerGc.columnCount - left, zIndex },
+    };
+  }
   return {
     ownerPageNumber: newOwner.pageNumber,
     ownerPageIndex: newOwner.pageIndex,
     frameData: {
       ...frameData,
-      left: localLeft - padLeftOf(frameData),
-      width: terminalRight - localLeft,
-      zIndex: Math.max(1, frameData.zIndex ?? 0),
-      crossPage: {
-        direction: 'next',
-        destCount,
-        ...(frameData.crossPage?.destWidthMm !== undefined
-          ? { destWidthMm: frameData.crossPage.destWidthMm }
-          : { destWidth: 1 }),
-      } as FrameData['crossPage'],
+      left,
+      width: newOwnerGc.columnCount - left,
+      zIndex,
+      crossPage: { direction: 'next', destCount: newDestCount, destWidth },
     },
   };
 }

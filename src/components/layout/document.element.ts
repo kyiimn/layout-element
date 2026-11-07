@@ -11,6 +11,7 @@ import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
 import { flushThreadRelayout, syncThreadtextFramesToDom, hasUnsyncedThreadtextFrames, type StoryRelayoutContext } from "@/utils/thread-relayout-coordinator";
 import { resolveProgressiveOptions, progressiveIdleYield, type ProgressiveLayoutResolvedOptions } from "@/utils/progressive-layout";
+import type { PageMountManager } from "@/utils/page-mount-manager";
 
 const HOST_STYLE_ID = '__layout_host_style__';
 
@@ -44,6 +45,9 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
 
   /** 이전 레이아웃의 걸침 프레임 id — 스팬 해제 프레임의 DOM 복원에 사용한다. */
   private _spanFrameIds = new Set<string>();
+
+  /** 가상화 마운트 매니저 (§8.4) — 걸침 소유 면 pin resolver를 주입한다. */
+  private _mountManager: PageMountManager | null = null;
 
   private _rebuildingChildren = false;
   private _pendingData: DocumentData | null = null;
@@ -309,13 +313,68 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   }
 
   /**
+   * 가상화 마운트 매니저를 연결하고 걸침 소유 면 resolver를 주입한다(§8.4).
+   *
+   * 매니저의 언마운트(보관) 결정에서, 마운트 대상 면 중 하나라도 스팬이 걸친
+   * 면이면 그 스팬의 소유 면을 함께 마운트 상태로 유지한다.
+   */
+  /** 연결된 가상화 마운트 매니저 (없으면 null). */
+  get mountManager(): PageMountManager | null {
+    return this._mountManager;
+  }
+
+  setMountManager(manager: PageMountManager | null): void {
+    this._mountManager = manager;
+    if (manager) {
+      manager.setCrossPageOwnersResolver((mountedIds) => this._resolveCrossPageOwners(mountedIds));
+    }
+  }
+
+  /** 마운트 대상 면 id로부터 함께 유지할 스팬 소유 면 id를 도출한다. */
+  private _resolveCrossPageOwners(mountedIds: readonly string[]): string[] {
+    const engine = this._engine;
+    if (!engine) return [];
+    const mounted = new Set(mountedIds);
+    const numberById = new Map<string, number>();
+    const idByNumber = new Map<number, string>();
+    for (const pe of engine.pageEngines) {
+      if (pe.data.id && pe.data.pageNumber !== undefined) {
+        numberById.set(pe.data.id, pe.data.pageNumber);
+        idByNumber.set(pe.data.pageNumber, pe.data.id);
+      }
+    }
+    // ownerPageNumber -> 이 스팬이 걸친 면 번호 집합
+    const involvedByOwner = new Map<number, Set<number>>();
+    for (const pe of engine.pageEngines) {
+      const n = pe.data.pageNumber;
+      if (n === undefined) continue;
+      for (const entry of pe.crossPageInbound) {
+        const set = involvedByOwner.get(entry.ownerPageNumber) ?? new Set<number>();
+        set.add(n);
+        involvedByOwner.set(entry.ownerPageNumber, set);
+      }
+    }
+    const owners = new Set<string>();
+    for (const [ownerNumber, involved] of involvedByOwner) {
+      const ownerId = idByNumber.get(ownerNumber);
+      if (!ownerId) continue;
+      // 걸친 면(소유 면이 아닌 관여 면)이 마운트 대상일 때만 소유 면을 pin한다.
+      const targetIds = [...involved]
+        .filter(n => n !== ownerNumber)
+        .map(n => idByNumber.get(n))
+        .filter((x): x is string => x !== undefined);
+      if (targetIds.some(id => mounted.has(id))) owners.add(ownerId);
+    }
+    return [...owners];
+  }
+
+  /**
    * 걸침 프레임 DOM 상태 동기화 (§7.1-④).
    *
    * - 관여 면 containment 토글(§8.1)
    * - 스팬 프레임 호스트 기하·자식 레이아웃 재적용(§9.3)
    * - 이전 레이아웃에서 스팬이던 프레임의 선언 기하 복원
-   *
-   * 클린 면 재렌더(④-d)와 foreign overlay(§11)는 R2 범위다.
+   * - 스팬/foreign overlay가 변경된 면의 `<x-layout-text-frame>` scheduleRender(§7.1-④-d)
    */
   private _syncCrossPageDomState(): void {
     const engine = this._engine;
@@ -342,6 +401,17 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       frameEl?.refreshCrossPageLayout?.();
     }
     this._spanFrameIds = nextSpanIds;
+
+    // §7.1-④-d: foreign overlay가 바뀐 면(clean 면 포함)의 문단 DOM을 재렌더한다.
+    // 엔진은 이미 재래핑했지만, 편집 경로는 `layout()`만 호출하므로 DOM 캔버스는
+    // 별도로 갱신해야 회피/복귀가 화면에 반영된다.
+    for (const pageId of engine.crossPageDirtyPageIds) {
+      const pageEl = pageElById.get(pageId);
+      if (!pageEl) continue;
+      for (const textEl of pageEl.querySelectorAll<LayoutTextFrameElement>('x-layout-text-frame')) {
+        textEl.scheduleRender();
+      }
+    }
   }
 
   /**
