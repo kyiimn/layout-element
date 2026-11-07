@@ -16,22 +16,20 @@
 
 import { DocumentData, PageData, normalizeDocumentData } from "@/types";
 import { ParagraphStyle, TextStyle, TextWrapMode } from "@/types";
-import type { AbsRect, FlipLayoutOptions, FontLoaderEngine, ColorRegistryEngine, MmRect, FrameContentType } from "./types";
-import { mmRectFromOriginSize, absRectToMmRect } from "./types";
+import type { AbsRect, FlipLayoutOptions, FontLoaderEngine, ColorRegistryEngine, MmRect } from "./types";
+import { mmRectFromOriginSize } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { StoryEngine, StoryLayoutOptions, StoryLayoutResult } from "./thread-engine";
 import { collectAutoThreadChains } from "./auto-thread-splitter";
 import { PageEngine } from "./page-engine";
 import { TextFrameEngine } from "./text-frame-engine";
-import { FrameEngine } from "./frame-engine";
+import type { FrameEngine } from "./frame-engine";
 import type { ImageEngine } from "./image-engine";
 import type { TableEngine } from "./table-engine";
 import type { PrintPostData } from "@/types/print";
 import { createDirtyError } from "./types";
 import { resolveCrossPage, resolveRotatedCrossPage } from "./cross-page-span";
 import type { CrossPageInboundEntry } from "./cross-page-span";
-import { checkTextWrapMm } from "./overlap-engine";
-import { TransientOverlay } from "./transient-overlay";
 
 /**
  * 문서 전용 계약 (감사 D-7 — FrameEngineParent 스텁 격리).
@@ -270,7 +268,7 @@ export class DocumentEngine {
             ownerPageNumber: ownerNumber,
             pageNumbers: rotated.pageNumbers,
             offsets: rotated.offsets,
-            renderRectOwner: rotated.declaredRect,
+            renderRectOwner: rotated.aabb,
             rotationDeg: frameData.rotation,
           });
           continue;
@@ -337,136 +335,6 @@ export class DocumentEngine {
         target.setCrossPageInbound([...target.crossPageInbound, entry]);
       }
     }
-
-    if (resolved.length > 0) {
-      const foreign = this._buildForeignOverlays();
-      const touchedPages = new Set<PageEngine>();
-      for (const [frameId, overlays] of foreign) {
-        const engine = this.findEngineById(frameId);
-        if (!(engine instanceof FrameEngine)) continue;
-        engine.setForeignOverlays(overlays);
-        for (const pageEngine of this._pageEngines) {
-          if (pageEngine.findEngineById(frameId) === engine) touchedPages.add(pageEngine);
-        }
-      }
-      for (const pageEngine of touchedPages) pageEngine.refreshOverlays();
-    }
-  }
-
-  /**
-   * 걸침 프레임의 외래 오버랩 소스를 계산한다 (§7.2 — 정/역/스팬×스팬 단일 알고리즘).
-   *
-   * 각 면의 엔티티(로컬 프레임 + 유입 걸침 프레임)를 열거하고, 텍스트 소비자 T가
-   * z가 엄격히 높은 교차 소스 U를 회피하도록 합성 `TransientOverlay`(소비자
-   * 소유-로컬 좌표)를 만든다. 같은 소유 면 쌍은 기존 형제 `overlayElements`가
-   * 처리하므로 제외한다(이중 주입 방지).
-   *
-   * @returns 소비자 프레임 id → 외래 오버랩 소스 배열 (파생·미저장)
-   * @throws 없음
-   *
-   * @example
-   * ```ts
-   * const foreign = this._buildForeignOverlays();
-   * pageEngine.setForeignOverlays(foreign);
-   * pageEngine.refreshOverlays();
-   * ```
-   */
-  private _buildForeignOverlays(): Map<string, FrameEngine[]> {
-    type Entity = {
-      frameId: string;
-      ownerPageNumber: number;
-      z: number;
-      contentType: FrameContentType;
-      textWrapMode: TextWrapMode;
-      source: FrameEngine;
-      rectLocal: MmRect;
-      ownerOffset: number;
-    };
-
-    const byPage = new Map<number, Entity[]>();
-    const ensureList = (pageNumber: number): Entity[] => {
-      const existing = byPage.get(pageNumber);
-      if (existing) return existing;
-      const created: Entity[] = [];
-      byPage.set(pageNumber, created);
-      return created;
-    };
-
-    for (const pageEngine of this._pageEngines) {
-      const pageNumber = pageEngine.data.pageNumber;
-      if (pageNumber === undefined) continue;
-      const list = ensureList(pageNumber);
-      for (const frame of pageEngine.childFrameEngines) {
-        const frameId = frame.data.id;
-        if (frameId === undefined) continue;
-        list.push({
-          frameId,
-          ownerPageNumber: pageNumber,
-          z: frame.renderZIndex,
-          contentType: frame.contentType,
-          textWrapMode: this._crossPageTextWrapMode(frame),
-          source: frame,
-          rectLocal: absRectToMmRect(frame.absRect),
-          ownerOffset: 0,
-        });
-      }
-      for (const entry of pageEngine.crossPageInbound) {
-        list.push({
-          frameId: entry.frameId,
-          ownerPageNumber: entry.ownerPageNumber,
-          z: entry.zIndex,
-          contentType: entry.contentType,
-          textWrapMode: entry.textWrapMode,
-          source: entry.sourceFrameEngine,
-          rectLocal: entry.renderRectLocal,
-          ownerOffset: entry.renderRectOwner.left - entry.renderRectLocal.left,
-        });
-      }
-    }
-
-    const out = new Map<string, FrameEngine[]>();
-    const seen = new Set<string>();
-    for (const entities of byPage.values()) {
-      for (const consumer of entities) {
-        if (!(consumer.source.contentElement instanceof TextFrameEngine)) continue;
-        for (const source of entities) {
-          if (source.source === consumer.source) continue;
-          if (consumer.ownerPageNumber === source.ownerPageNumber) continue;
-          if (source.z <= consumer.z) continue;
-          if (source.textWrapMode === "none") continue;
-          const key = `${consumer.frameId}|${source.frameId}`;
-          if (seen.has(key)) continue;
-
-          const consumerRect: AbsRect = {
-            absLeft: consumer.rectLocal.left,
-            absTop: consumer.rectLocal.top,
-            absWidth: consumer.rectLocal.width,
-            absHeight: consumer.rectLocal.height,
-          };
-          const localSourceRect = {
-            absLeft: source.rectLocal.left,
-            absTop: source.rectLocal.top,
-            absWidth: source.rectLocal.width,
-            absHeight: source.rectLocal.height,
-          };
-          const localOverlay = new TransientOverlay(source.source, localSourceRect);
-          if (!checkTextWrapMm(consumerRect, localOverlay.rotatedAabbOf())) continue;
-
-          const injectedRect = {
-            absLeft: source.rectLocal.left + consumer.ownerOffset,
-            absTop: source.rectLocal.top,
-            absWidth: source.rectLocal.width,
-            absHeight: source.rectLocal.height,
-          };
-          const overlay = new TransientOverlay(source.source, injectedRect);
-          seen.add(key);
-          const list = out.get(consumer.frameId);
-          if (list) list.push(overlay as unknown as FrameEngine);
-          else out.set(consumer.frameId, [overlay as unknown as FrameEngine]);
-        }
-      }
-    }
-    return out;
   }
 
   /**

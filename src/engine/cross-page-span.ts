@@ -65,8 +65,6 @@ export type RotatedCrossPageResolution = {
   quad: CrossPagePoint[];
   /** 쿼드 AABB — 소유 면 로컬. */
   aabb: MmRect;
-  /** 회전 전 선언 사각형 (소유 면 로컬) — 오버랩 소스 재구성 기준. */
-  declaredRect: MmRect;
 };
 
 /**
@@ -840,7 +838,7 @@ export const resolveRotatedCrossPage = (
 
   if (pageNumbers.length < 2) return null;
 
-  return { pageNumbers, offsets: hitOffsets, quad, aabb, declaredRect: declared };
+  return { pageNumbers, offsets: hitOffsets, quad, aabb };
 };
 
 /**

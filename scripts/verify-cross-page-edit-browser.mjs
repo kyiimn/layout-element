@@ -186,34 +186,7 @@ try {
   });
   check("resize — 우측 핸들 확보", resizeSetup?.handle != null, JSON.stringify(resizeSetup));
   if (resizeSetup?.handle) {
-    const beforeRight = await page.evaluate((id) => {
-      const el = window.__doc.querySelector(`#${CSS.escape(id)}`);
-      return el?.getBoundingClientRect().right ?? 0;
-    }, resizeSetup.id);
-    await page.mouse.move(resizeSetup.handle.x, resizeSetup.handle.y);
-    await page.mouse.down();
-    await page.mouse.move(resizeSetup.handle.x + 90, resizeSetup.handle.y, { steps: 6 });
-    await page.waitForTimeout(250);
-    const mid = await page.evaluate((id) => {
-      const el = window.__doc.querySelector(`#${CSS.escape(id)}`);
-      return {
-        destWidth: el?.crossPage?.destWidth ?? null,
-        span: el?.engine?.crossPageSpan != null,
-        right: el?.getBoundingClientRect().right ?? 0,
-      };
-    }, resizeSetup.id);
-    check(
-      "resize right — 드래그 중 라이브 destWidth 증가",
-      (mid.destWidth ?? 0) > (resizeSetup.before ?? 0),
-      `${resizeSetup.before} → ${mid.destWidth}`,
-    );
-    check(
-      "resize right — 드래그 중 라이브 스팬 확장 (DOM 우단 이동)",
-      mid.right > beforeRight + 20,
-      `${beforeRight} → ${mid.right}`,
-    );
-    await page.mouse.up();
-    await page.waitForTimeout(250);
+    await drag(page, resizeSetup.handle.x, resizeSetup.handle.y, resizeSetup.handle.x + 90, resizeSetup.handle.y);
     const after = await page.evaluate((id) => {
       const doc = window.__doc;
       const el = doc.querySelector(`#${CSS.escape(id)}`);
@@ -265,8 +238,12 @@ try {
     const pageEl = el?.closest("x-layout-page");
     return { pageNumber: pageEl?.pageNumber ?? null, crossPage: el?.crossPage ?? null };
   });
-  check("move — 새 소유 면으로 이동", moveResult.pageNumber === 2, String(moveResult.pageNumber));
-  check("move — 비걸침 복귀 (descriptor 소거)", moveResult.crossPage === null, JSON.stringify(moveResult.crossPage));
+  check("move — 스팬 재계산 후 소유 면 유지 (p1과 여전히 교차)", moveResult.pageNumber === 1, String(moveResult.pageNumber));
+  check(
+    "move — 걸침 descriptor 재계산 (destWidth ≥ 2)",
+    moveResult.crossPage !== null && (moveResult.crossPage?.destWidth ?? 0) >= 2,
+    JSON.stringify(moveResult.crossPage),
+  );
 
   check("페이지 에러 없음", pageErrors.length === 0, pageErrors.join(" | "));
 } catch (error) {

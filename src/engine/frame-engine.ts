@@ -86,13 +86,6 @@ export class FrameEngine {
    */
   private _crossPageActive: boolean = false;
 
-  /**
-   * 외래(걸침) 오버랩 소스 — `DocumentEngine._buildForeignOverlays()`가 주입하는
-   * 합성 소스(TransientOverlay). `overlayElements` 결과 뒤에 합류해 엔진·DOM
-   * 모든 오버랩 소비 경로가 동일 목록을 본다 (§7.3).
-   */
-  private _foreignOverlays: FrameEngine[] = [];
-
   /** 엔진 트리 구축 시 필요한 리소스. layout() 호출 시 주입된다. */
   private _resources: EngineResources | null = null;
 
@@ -493,27 +486,6 @@ export class FrameEngine {
   setCrossPageActive(active: boolean): void {
     if (this._crossPageActive === active) return;
     this._crossPageActive = active;
-    this._generation++;
-  }
-
-  /**
-   * 외래 오버랩 소스를 교체한다 (§7.3 — 파생 상태, 저장 금지).
-   *
-   * `overlayElements` 캐시를 무효화하고 generation을 올려 문단 재래핑을 유도한다.
-   *
-   * @param overlays - 새 외래 합성 소스 배열
-   * @returns 없음
-   * @throws 없음
-   *
-   * @example
-   * ```ts
-   * frameEngine.setForeignOverlays(foreignSources);
-   * ```
-   */
-  setForeignOverlays(overlays: FrameEngine[]): void {
-    if (this._foreignOverlays === overlays) return;
-    this._foreignOverlays = overlays;
-    this._overlayElementsCache = null;
     this._generation++;
   }
 
@@ -1062,7 +1034,6 @@ export class FrameEngine {
     overlay = overlay.filter(e => checkTextWrapMm(e.rotatedAabbOf(), this.rotatedAabbOf()));
 
     list.push(...overlay);
-    if (this._foreignOverlays.length > 0) list.push(...this._foreignOverlays);
 
     this._overlayElementsCache = list;
     this._overlaySelfGen = selfGen;
