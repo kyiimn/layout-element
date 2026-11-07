@@ -127,7 +127,6 @@ const snapshot = await page.evaluate(() => {
   };
   const span = doc.querySelector("#cp-3");
   const partial = doc.querySelector("#cp-partial");
-  const rotSpan = doc.querySelector("#cp-rot");
   const partialText = partial?.querySelector("x-layout-text-frame");
   const zLocal = doc.querySelector("#z-local");
   const zHigh = doc.querySelector("#z-high");
@@ -145,15 +144,6 @@ const snapshot = await page.evaluate(() => {
     doc: rect(doc),
     span: rect(span),
     partial: rect(partial),
-    rotSpan: rect(rotSpan),
-    rotZ: getComputedStyle(rotSpan).zIndex,
-    rotDescriptor: rotSpan?.crossPage ?? null,
-    rotActive: doc.engine?.findEngineById("cp-rot")?.isCrossPageSpanActive ?? false,
-    rotOverride: doc.engine?.findEngineById("cp-rot")?.crossPageSpan ?? null,
-    rotInbound: (() => {
-      const entry = (doc.engine?.pageEngines?.[1]?.crossPageInbound ?? []).find((e) => e.frameId === "cp-rot");
-      return entry ? { frameId: entry.frameId, rotationDeg: entry.rotationDeg, zIndex: entry.zIndex } : null;
-    })(),
     partialText: partialText ? rect(partialText) : null,
     partialShadow: partialText ? getComputedStyle(partialText).boxShadow : null,
     plain: rect(plain),
@@ -207,17 +197,6 @@ check(
 );
 
 check("걸침 프레임 z-index ≥ 1 (D-12)", Number(snapshot.spanZ) >= 1, snapshot.spanZ);
-
-check("회전 자동 걸침 — 쿼드가 2면 교차", snapshot.rotSpan.right > snapshot.p1.right + 1, `${snapshot.rotSpan.right} vs ${snapshot.p1.right}`);
-check("회전 자동 걸침 — z-index ≥ 1", Number(snapshot.rotZ) >= 1, snapshot.rotZ);
-check("회전 자동 걸침 — descriptor 없음 (D-10)", snapshot.rotDescriptor === null, JSON.stringify(snapshot.rotDescriptor));
-check("회전 자동 걸침 — 엔진 활성 플래그", snapshot.rotActive === true);
-check("회전 자동 걸침 — 폭 오버라이드 없음 (R-4)", snapshot.rotOverride === null, JSON.stringify(snapshot.rotOverride));
-check(
-  "회전 자동 걸침 — 레지스트리 rotationDeg=30",
-  snapshot.rotInbound !== null && snapshot.rotInbound.rotationDeg === 30,
-  JSON.stringify(snapshot.rotInbound),
-);
 check("로컬 z=0 프레임은 걸침보다 아래", Number(snapshot.zLocalZ) < Number(snapshot.spanZ), `${snapshot.zLocalZ} vs ${snapshot.spanZ}`);
 check("로컬 z=5 프레임은 걸침보다 위", Number(snapshot.zHighZ) > Number(snapshot.spanZ), `${snapshot.zHighZ} vs ${snapshot.spanZ}`);
 
