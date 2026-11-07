@@ -1,0 +1,572 @@
+/**
+ * 다중 면 걸침 편집 기하 서비스 (CROSS_PAGE_FRAME.md §5, 계약 C-1).
+ *
+ * 편집 기하(면 소속·행 판정·스냅·인코딩)의 유일 소스다. 모든 함수는 순수하고
+ * mm 기반이라 Node에서 검증 가능하다. 화면 좌표(px)는 컨트롤러가 진입 시
+ * 1회만 mm로 변환해 넘긴다.
+ *
+ * 좌표 규약(현행 `GridCalculatorEngine` 실측에 맞춘다):
+ * - 페이지 그리드의 `columnCoords[i].x1`은 **이미 페이지 패딩을 포함**한다
+ *   (`GridCalculatorEngine._calcColumnGridCoords`가 `paddingLeft`에서 시작).
+ *   따라서 면-로컬 x는 `columnCoords[i].x1` 그대로이고 패딩을 다시 더하지 않는다.
+ * - `static` 프레임의 `left`는 면-로컬 컬럼 경계, `top`은 라인 인덱스,
+ *   `width`는 컬럼 수, `height`는 라인 수다.
+ * - `absolute` 프레임의 `left`/`top`은 `FrameEngine.relLeft`/`relTop`과 동일하게
+ *   **프레임 자체 패딩을 포함**한다(`paddingLeft + left`). 인코더가 선언값을
+ *   산출할 때 프레임 패딩을 빼야 스팬↔비스팬 전환에서 위치가 튀지 않는다.
+ *
+ * @file src/engine/cross-page-geometry.ts
+ */
+
+import type { FrameData, PageData, ParagraphStyle, TextStyle } from "@/types";
+import { GridCalculatorEngine } from "./grid-calculator-engine";
+
+/** 면-로컬 또는 행-로컬 mm 사각형. */
+export type CrossPageRect = { left: number; top: number; width: number; height: number };
+
+/** 스팬 프레임의 선언 position. */
+export type SpanPosition = 'static' | 'absolute';
+
+/** 인코더 결과 — 소유 면 번호 + descriptor가 반영된 FrameData. */
+export type SpanPlacement = {
+  ownerPageNumber: number;
+  frameData: FrameData;
+  /** 해석기(`resolveCrossPage`) 통과용 — 소유 면의 pages 배열 인덱스. */
+  ownerPageIndex: number;
+};
+
+/** `buildRowTable` 입력 문서 메타. `spread` 미지정 시 1. */
+export interface RowTableDocMeta {
+  width: number;
+  height: number;
+  spread?: number;
+  pageStart?: 'left' | 'right';
+  /** 라인 높이 정합용 — `PageEngine.effectiveParagraphStyle`과 동일 병합 규칙으로 소비된다. */
+  paragraphStyle?: ParagraphStyle;
+  /** 라인 높이 정합용 — `PageEngine.effectiveTextStyle`과 동일 병합 규칙으로 소비된다. */
+  textStyle?: TextStyle;
+}
+
+/** 행 테이블의 면 엔트리. `pageData`는 참조, `gridCalculator`는 파생(저장 금지). */
+export interface RowPageEntry {
+  /** `pages` 배열 내 0-based 인덱스 */
+  pageIndex: number;
+  /** 명시 또는 가상 부여된 페이지 번호(1-based) */
+  pageNumber: number;
+  /** 스프레드 행 인덱스(0-based) */
+  row: number;
+  /** 행 내 슬롯 위치(0 .. spread-1) */
+  pos: number;
+  /** 행-로컬 좌측(= `_layoutPageOrder`의 colStarts[pos]) */
+  leftMm: number;
+  /** 행 내 상단 오프셋 — 행 내 상단 정렬이므로 항상 0 */
+  topMm: number;
+  /** 물리 폭(패딩 포함) */
+  widthMm: number;
+  /** 물리 높이 */
+  heightMm: number;
+  pageData: PageData;
+  /** 이 면의 단일 면 그리드 — `PageEngine._createGridCalculator()`와 동일 옵션 */
+  gridCalculator: GridCalculatorEngine;
+}
+
+const EPS = 1e-6;
+
+function pageWidthOf(docWidth: number, page: PageData): number {
+  return Math.max(docWidth, page.width || docWidth);
+}
+
+function pageHeightOf(docHeight: number, page: PageData): number {
+  return page.height || docHeight;
+}
+
+function createGridCalculator(
+  entry: Pick<RowPageEntry, 'widthMm' | 'heightMm' | 'pageData'>,
+  docMeta: RowTableDocMeta,
+): GridCalculatorEngine {
+  const page = entry.pageData;
+  return GridCalculatorEngine.create({
+    width: page.width,
+    height: page.height,
+    paddingTop: page.paddingTop,
+    paddingBottom: page.paddingBottom,
+    paddingLeft: page.paddingLeft,
+    paddingRight: page.paddingRight,
+    columns: page.columns,
+    gap: page.gap,
+    paragraphStyle: { ...docMeta.paragraphStyle, ...page.paragraphStyle },
+    textStyle: { ...docMeta.textStyle, ...page.textStyle },
+    isFrame: false,
+  });
+}
+
+/**
+ * 행 테이블을 구성한다 (`_layoutPageOrder`의 슬롯 부여·피치 공식과 동일).
+ *
+ * 페이지 번호가 없는 면은 `_layoutPageOrder`와 동일하게 미사용 양의 정수를
+ * 문서 순서대로 가상 부여한다. 반환 Map의 key는 pageNumber다.
+ */
+export function buildRowTable(
+  docMeta: RowTableDocMeta,
+  pages: ReadonlyArray<PageData>,
+): Map<number, RowPageEntry> {
+  const table = new Map<number, RowPageEntry>();
+  if (pages.length === 0) return table;
+
+  const spread = Math.max(1, Math.floor(docMeta.spread ?? 1));
+  const docWidth = docMeta.width;
+  const docHeight = docMeta.height;
+
+  const ordered = pages
+    .map((pageData, pageIndex) => ({ pageData, pageIndex }))
+    .sort((a, b) => {
+      const na = a.pageData.pageNumber;
+      const nb = b.pageData.pageNumber;
+      if (na === undefined && nb === undefined) return a.pageIndex - b.pageIndex;
+      if (na === undefined) return 1;
+      if (nb === undefined) return -1;
+      return na - nb || a.pageIndex - b.pageIndex;
+    });
+
+  let numberedMax = 0;
+  for (const { pageData } of ordered) {
+    if (pageData.pageNumber !== undefined && pageData.pageNumber > numberedMax) {
+      numberedMax = pageData.pageNumber;
+    }
+  }
+  let nextVirtual = Math.max(1, Math.floor(numberedMax) + 1);
+
+  const lead = (docMeta.pageStart ?? 'right') === 'left' ? 0 : spread - 1;
+  const rowOf = (num: number) => Math.floor((lead + num - 1) / spread);
+  const posOf = (num: number) => (lead + num - 1) % spread;
+
+  const slots = ordered.map(({ pageData, pageIndex }) => {
+    const num = pageData.pageNumber !== undefined
+      ? Math.max(1, Math.floor(pageData.pageNumber))
+      : nextVirtual++;
+    return {
+      pageData,
+      pageIndex,
+      pageNumber: num,
+      row: rowOf(num),
+      pos: posOf(num),
+      pitch: pageWidthOf(docWidth, pageData),
+    };
+  });
+
+  const pitchAt = new Map<string, number>();
+  for (const s of slots) {
+    const key = `${s.row}:${s.pos}`;
+    pitchAt.set(key, Math.max(pitchAt.get(key) ?? docWidth, s.pitch, docWidth));
+  }
+
+  const colStartsByRow = new Map<number, number[]>();
+  const rows = new Set(slots.map(s => s.row));
+  for (const row of rows) {
+    const starts: number[] = [];
+    let acc = 0;
+    for (let c = 0; c < spread; c++) {
+      starts.push(acc);
+      acc += pitchAt.get(`${row}:${c}`) ?? docWidth;
+    }
+    colStartsByRow.set(row, starts);
+  }
+
+  for (const s of slots) {
+    const widthMm = pageWidthOf(docWidth, s.pageData);
+    const heightMm = pageHeightOf(docHeight, s.pageData);
+    const entry: RowPageEntry = {
+      pageIndex: s.pageIndex,
+      pageNumber: s.pageNumber,
+      row: s.row,
+      pos: s.pos,
+      leftMm: colStartsByRow.get(s.row)![s.pos],
+      topMm: 0,
+      widthMm,
+      heightMm,
+      pageData: s.pageData,
+      gridCalculator: createGridCalculator({ widthMm, heightMm, pageData: s.pageData }, docMeta),
+    };
+    table.set(s.pageNumber, entry);
+  }
+  return table;
+}
+
+/** 같은 행의 면들을 pos 오름차순으로 반환한다. */
+export function rowPagesOf(table: Map<number, RowPageEntry>, ownerPageNumber: number): RowPageEntry[] {
+  const owner = table.get(ownerPageNumber);
+  if (!owner) return [];
+  return [...table.values()]
+    .filter(e => e.row === owner.row)
+    .sort((a, b) => a.pos - b.pos);
+}
+
+/**
+ * 행-로컬 x가 속한 면을 반환한다.
+ *
+ * 판정은 닫힌 구간 `[leftMm, leftMm + widthMm]`이다. 경계 x(폴드가 정확히
+ * 끝나는 지점)는 **좌측 면** 소속이므로 가장 왼쪽의 일치 면을 고른다.
+ */
+export function pageAtRowX(rowPages: RowPageEntry[], xMm: number): RowPageEntry | null {
+  for (const entry of rowPages) {
+    if (xMm >= entry.leftMm - EPS && xMm <= entry.leftMm + entry.widthMm + EPS) return entry;
+  }
+  return null;
+}
+
+/** 사각형을 좌상단 기준으로 정규화한다(상방향/좌방향 드래그 부정합 봉쇄). */
+export function normalizeRect(rect: CrossPageRect): CrossPageRect {
+  const left = Math.min(rect.left, rect.left + rect.width);
+  const top = Math.min(rect.top, rect.top + rect.height);
+  return { left, top, width: Math.abs(rect.width), height: Math.abs(rect.height) };
+}
+
+function columnIndexAt(gc: GridCalculatorEngine, localX: number): number {
+  const coords = gc.columnCoords;
+  let index = 0;
+  for (let i = 0; i < coords.length; i++) {
+    if (localX >= coords[i].x1 - EPS) index = i;
+    else break;
+  }
+  return index;
+}
+
+function columnCountUntil(gc: GridCalculatorEngine, localRight: number): number {
+  const coords = gc.columnCoords;
+  let count = 0;
+  for (let i = 0; i < coords.length; i++) {
+    if (coords[i].x1 < localRight - EPS) count = i + 1;
+    else break;
+  }
+  return count;
+}
+
+function contentRight(gc: GridCalculatorEngine): number {
+  const coords = gc.columnCoords;
+  return coords.length > 0 ? coords[coords.length - 1].x2 : 0;
+}
+
+function lineIndexAt(gc: GridCalculatorEngine, localY: number): number {
+  if (gc.lineHeight <= 0) return 0;
+  return Math.max(0, Math.floor((localY - (gc.columnCoords[0]?.y1 ?? 0)) / gc.lineHeight + EPS));
+}
+
+function lineCountFor(gc: GridCalculatorEngine, rectHeightMm: number): number {
+  if (gc.lineHeight <= 0) return 1;
+  return Math.max(1, Math.round(rectHeightMm / gc.lineHeight));
+}
+
+function padLeftOf(frameData: FrameData): number {
+  return frameData.paddingLeft ?? 0;
+}
+
+function padTopOf(frameData: FrameData): number {
+  return frameData.paddingTop ?? 0;
+}
+
+/** 인코더 공통 — 면 구간을 훑어 소유/끝 면과 각 면 로컬 좌표를 구한다. */
+type SpanSpan = {
+  owner: RowPageEntry;
+  terminal: RowPageEntry;
+  ownerLocalLeft: number;
+  ownerLocalRight: number;
+  terminalLocalRight: number;
+  destCount: number;
+  rowPages: RowPageEntry[];
+  ownerIndexInRow: number;
+  terminalIndexInRow: number;
+};
+
+function locateSpan(
+  rowPages: RowPageEntry[],
+  ownerPageNumber: number,
+  leftRowMm: number,
+  rightRowMm: number,
+): SpanSpan | null {
+  const ownerIndexInRow = rowPages.findIndex(e => e.pageNumber === ownerPageNumber);
+  if (ownerIndexInRow < 0) return null;
+  const owner = rowPages[ownerIndexInRow];
+  const terminal = pageAtRowX(rowPages, rightRowMm);
+  if (!terminal) return null;
+  const terminalIndexInRow = rowPages.findIndex(e => e.pageNumber === terminal.pageNumber);
+  if (terminalIndexInRow <= ownerIndexInRow) return null;
+  return {
+    owner,
+    terminal,
+    ownerLocalLeft: leftRowMm - owner.leftMm,
+    ownerLocalRight: rightRowMm - owner.leftMm,
+    terminalLocalRight: rightRowMm - terminal.leftMm,
+    destCount: terminalIndexInRow - ownerIndexInRow,
+    rowPages,
+    ownerIndexInRow,
+    terminalIndexInRow,
+  };
+}
+
+function descriptorFor(
+  span: SpanSpan,
+  position: SpanPosition,
+): { destWidth?: number; destWidthMm?: number } {
+  if (position === 'static') {
+    return { destWidth: Math.min(span.terminal.gridCalculator.columnCount, Math.max(1, columnCountUntil(span.terminal.gridCalculator, span.terminalLocalRight))) };
+  }
+  const gc = span.terminal.gridCalculator;
+  const contentLeft = gc.columnCoords[0]?.x1 ?? 0;
+  const widthMm = Math.min(gc.editableWidth, Math.max(1, span.terminalLocalRight - contentLeft));
+  return { destWidthMm: widthMm };
+}
+
+/**
+ * insert 드래그 사각형을 스팬 배치로 인코딩한다.
+ *
+ * @returns `null`이면 단일 면 내 드래그 — 호출자는 기존 일반 insert 경로를 쓴다.
+ * @param template 새로 만들 프레임의 선언 데이터(스타일/패딩/자식). 절대 좌표
+ *   인코딩이 프레임 자체 패딩을 빼야 하므로 필요하다.
+ */
+export function encodeSpanInsert(
+  rowPages: RowPageEntry[],
+  dragRectRowMm: CrossPageRect,
+  position: SpanPosition,
+  template: FrameData,
+): SpanPlacement | null {
+  const rect = normalizeRect(dragRectRowMm);
+  const leftPage = pageAtRowX(rowPages, rect.left);
+  const rightPage = pageAtRowX(rowPages, rect.left + rect.width);
+  if (!leftPage || !rightPage) return null;
+  if (rightPage.pageNumber === leftPage.pageNumber) return null;
+  const span = locateSpan(rowPages, leftPage.pageNumber, rect.left, rect.left + rect.width);
+  if (!span) return null;
+  return encodeSpanGeometry(span, position, template, rect);
+}
+
+function encodeSpanGeometry(
+  span: SpanSpan,
+  position: SpanPosition,
+  template: FrameData,
+  rect: CrossPageRect,
+): SpanPlacement {
+  const ownerGc = span.owner.gridCalculator;
+  const descriptor = { direction: 'next' as const, destCount: span.destCount, ...descriptorFor(span, position) };
+  if (position === 'static') {
+    const left = columnIndexAt(ownerGc, span.ownerLocalLeft);
+    const top = lineIndexAt(ownerGc, rect.top - span.owner.topMm);
+    const height = lineCountFor(ownerGc, rect.height);
+    const frameData: FrameData = {
+      ...template,
+      position: 'static',
+      left,
+      top,
+      width: ownerGc.columnCount - left,
+      height,
+      zIndex: Math.max(1, template.zIndex ?? 0),
+      crossPage: descriptor,
+    };
+    return { ownerPageNumber: span.owner.pageNumber, ownerPageIndex: span.owner.pageIndex, frameData };
+  }
+  const left = span.ownerLocalLeft - padLeftOf(template);
+  const top = rect.top - span.owner.topMm - padTopOf(template);
+  const width = (span.terminal.leftMm + span.terminalLocalRight) - (span.owner.leftMm + span.ownerLocalLeft);
+  const frameData: FrameData = {
+    ...template,
+    position: 'absolute',
+    left,
+    top,
+    width,
+    height: rect.height,
+    zIndex: Math.max(1, template.zIndex ?? 0),
+    crossPage: descriptor,
+  };
+  return { ownerPageNumber: span.owner.pageNumber, ownerPageIndex: span.owner.pageIndex, frameData };
+}
+
+function clearSpan(frameData: FrameData): FrameData {
+  if (!('crossPage' in frameData)) return frameData;
+  const { crossPage: _removed, ...rest } = frameData;
+  return rest;
+}
+
+/**
+ * 우측 리사이즈 커밋을 인코딩한다.
+ *
+ * 끝점이 소유 면 안이면 descriptor를 소거하고 소유 그리드 폭으로 재인코딩한다
+ * (명시적 전환). 다른 면까지 넘으면 `destCount`/`destWidth`를 갱신하고 static
+ * 폭은 소유 면 풀폭을 유지한다.
+ */
+export function encodeSpanResizeRight(
+  rowPages: RowPageEntry[],
+  ownerPageNumber: number,
+  frameData: FrameData,
+  rightEdgeRowMm: number,
+): SpanPlacement {
+  const ownerIndexInRow = rowPages.findIndex(e => e.pageNumber === ownerPageNumber);
+  const owner = rowPages[ownerIndexInRow] ?? rowPages[0];
+  const ownerLocalRight = rightEdgeRowMm - owner.leftMm;
+  const terminal = pageAtRowX(rowPages, rightEdgeRowMm);
+  if (!terminal || terminal.pageNumber === owner.pageNumber) {
+    return {
+      ownerPageNumber: owner.pageNumber,
+      ownerPageIndex: owner.pageIndex,
+      frameData: encodeSinglePageRight(owner, frameData, ownerLocalRight),
+    };
+  }
+  const span = locateSpan(rowPages, owner.pageNumber, owner.leftMm, rightEdgeRowMm);
+  if (!span) {
+    return {
+      ownerPageNumber: owner.pageNumber,
+      ownerPageIndex: owner.pageIndex,
+      frameData: encodeSinglePageRight(owner, frameData, ownerLocalRight),
+    };
+  }
+  const descriptor = { direction: 'next' as const, destCount: span.destCount, ...descriptorFor(span, frameData.position === 'absolute' ? 'absolute' : 'static') };
+  if ((frameData.position ?? 'static') === 'static') {
+    const left = Math.max(0, Math.min(owner.gridCalculator.columnCount - 1, frameData.left));
+    return {
+      ownerPageNumber: owner.pageNumber,
+      ownerPageIndex: owner.pageIndex,
+      frameData: {
+        ...frameData,
+        left,
+        width: owner.gridCalculator.columnCount - left,
+        zIndex: Math.max(1, frameData.zIndex ?? 0),
+        crossPage: descriptor,
+      },
+    };
+  }
+  const absLeft = ownerLocalRight;
+  return {
+    ownerPageNumber: owner.pageNumber,
+    ownerPageIndex: owner.pageIndex,
+    frameData: {
+      ...frameData,
+      width: absLeft - frameData.left,
+      zIndex: Math.max(1, frameData.zIndex ?? 0),
+      crossPage: descriptor,
+    },
+  };
+}
+
+function encodeSinglePageRight(owner: RowPageEntry, frameData: FrameData, ownerLocalRight: number): FrameData {
+  const cleared = clearSpan(frameData);
+  const gc = owner.gridCalculator;
+  if ((frameData.position ?? 'static') === 'static') {
+    const width = Math.max(1, columnCountUntil(gc, ownerLocalRight) - frameData.left);
+    return { ...cleared, width };
+  }
+  const right = Math.max(1, ownerLocalRight - padLeftOf(frameData) - frameData.left);
+  return { ...cleared, width: right };
+}
+
+/**
+ * 좌측 리사이즈 커밋을 인코딩한다. 새 좌단이 다른 면이면 소유 면이 바뀐다(D-9).
+ */
+export function encodeSpanResizeLeft(
+  rowPages: RowPageEntry[],
+  ownerPageNumber: number,
+  frameData: FrameData,
+  leftEdgeRowMm: number,
+): SpanPlacement {
+  const newOwner = pageAtRowX(rowPages, leftEdgeRowMm) ?? rowPages[0];
+  const ownerIndexInRow = rowPages.findIndex(e => e.pageNumber === ownerPageNumber);
+  const oldTerminalIndex = ownerIndexInRow + Math.max(1, frameData.crossPage?.destCount ?? 1);
+  const gc = newOwner.gridCalculator;
+  const localLeft = leftEdgeRowMm - newOwner.leftMm;
+  const destCount = Math.max(1, Math.min(rowPages.length - 1, oldTerminalIndex) - rowPages.indexOf(newOwner));
+  if ((frameData.position ?? 'static') === 'static') {
+    const left = columnIndexAt(gc, localLeft);
+    const destWidth = frameData.crossPage?.destWidth
+      ?? Math.min(gc.columnCount, Math.max(1, columnCountUntil(gc, gc.columnCoords[gc.columnCount - 1]?.x2 ?? 0)));
+    return {
+      ownerPageNumber: newOwner.pageNumber,
+      ownerPageIndex: newOwner.pageIndex,
+      frameData: {
+        ...frameData,
+        left,
+        width: gc.columnCount - left,
+        zIndex: Math.max(1, frameData.zIndex ?? 0),
+        crossPage: { direction: 'next', destCount, destWidth },
+      },
+    };
+  }
+  const terminalRight = frameData.left + frameData.width + padLeftOf(frameData);
+  return {
+    ownerPageNumber: newOwner.pageNumber,
+    ownerPageIndex: newOwner.pageIndex,
+    frameData: {
+      ...frameData,
+      left: localLeft - padLeftOf(frameData),
+      width: terminalRight - localLeft,
+      zIndex: Math.max(1, frameData.zIndex ?? 0),
+      crossPage: {
+        direction: 'next',
+        destCount,
+        ...(frameData.crossPage?.destWidthMm !== undefined
+          ? { destWidthMm: frameData.crossPage.destWidthMm }
+          : { destWidth: 1 }),
+      } as FrameData['crossPage'],
+    },
+  };
+}
+
+/**
+ * 드롭 사각형을 인코딩한다.
+ *
+ * 같은 행의 2개 이상 면과 실질 교차(교차 폭 > 1mm)하면 스팬 배치(소유 = 최좌측
+ * 교차 면), 1면 내 완전 포함이면 `null`(일반 배치 — 이때만 descriptor 소거).
+ */
+export function encodeSpanDrop(
+  rowPages: RowPageEntry[],
+  frameData: FrameData,
+  dropRectRowMm: CrossPageRect,
+): SpanPlacement | null {
+  const rect = normalizeRect(dropRectRowMm);
+  const leftPage = pageAtRowX(rowPages, rect.left);
+  const rightPage = pageAtRowX(rowPages, rect.left + rect.width);
+  if (!leftPage || !rightPage) return null;
+  if (leftPage.pageNumber === rightPage.pageNumber) return null;
+  const rightInLeft = leftPage.leftMm + leftPage.widthMm - rect.left;
+  if (rightInLeft <= 1) return null;
+  const span = locateSpan(rowPages, leftPage.pageNumber, rect.left, rect.left + rect.width);
+  if (!span) return null;
+  const position: SpanPosition = (frameData.position ?? 'static') === 'absolute' ? 'absolute' : 'static';
+  return encodeSpanGeometry(span, position, frameData, rect);
+}
+
+/**
+ * 속성 UI 전환 인코딩. `destCount <= 0`이면 descriptor를 소거한다.
+ */
+export function encodeSpanFromProperty(
+  frameData: FrameData,
+  destCount: number,
+  destWidth?: number,
+  destWidthMm?: number,
+): FrameData {
+  if (!Number.isFinite(destCount) || destCount <= 0) return clearSpan(frameData);
+  const position: SpanPosition = (frameData.position ?? 'static') === 'absolute' ? 'absolute' : 'static';
+  const descriptor = position === 'static'
+    ? { direction: 'next' as const, destCount: Math.floor(destCount), destWidth: destWidth ?? 1 }
+    : { direction: 'next' as const, destCount: Math.floor(destCount), destWidthMm: destWidthMm ?? 1 };
+  return {
+    ...frameData,
+    zIndex: Math.max(1, frameData.zIndex ?? 0),
+    crossPage: descriptor,
+  };
+}
+
+/** 행 폭 경계 — 드래그 사각형을 행 좌우로 클램프한다. */
+export function clampRectToRow(rowPages: RowPageEntry[], rect: CrossPageRect): CrossPageRect {
+  if (rowPages.length === 0) return rect;
+  const first = rowPages[0];
+  const last = rowPages[rowPages.length - 1];
+  const minX = first.leftMm;
+  const maxX = last.leftMm + last.widthMm;
+  const left = Math.min(Math.max(rect.left, minX), maxX);
+  const right = Math.min(Math.max(rect.left + rect.width, left), maxX);
+  const top = Math.min(Math.max(rect.top, first.topMm), first.topMm + first.heightMm);
+  const bottom = Math.min(Math.max(rect.top + rect.height, top), first.topMm + first.heightMm);
+  return { left, top, width: right - left, height: bottom - top };
+}
+
+/** 정적 스팬의 소유 면 풀폭 종료 좌표를 반환한다(프리뷰 보조). */
+export function ownerContentRight(rowPage: RowPageEntry): number {
+  return rowPage.leftMm + contentRight(rowPage.gridCalculator);
+}

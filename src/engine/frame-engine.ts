@@ -35,6 +35,15 @@ import {
   type AbsTransform,
 } from "./affine-transform";
 
+/** 걸침 렌더 오버라이드 — 소유 면 기준 해석 기하(§9.1). */
+export type CrossPageSpanOverride = {
+  renderRect: import("./cross-page-geometry").CrossPageRect;
+  spanWidthMm: number;
+  spanHeightMm: number;
+  /** 패딩 차감 전 원시 복합 단 (§6.3). */
+  composite?: { widths: number[]; gaps: number[] };
+};
+
 /**
  * 프레임 레이아웃과 좌표를 계산하는 순수 엔진.
  *
@@ -53,6 +62,12 @@ export class FrameEngine {
   private _parent: FrameEngineParent;
   private _childEngines: (FrameEngine | ImageEngine | TextFrameEngine | TableEngine)[] = [];
   private _gridCalculator: GridCalculatorEngine | null = null;
+
+  /** 걸침 렌더 오버라이드 — `DocumentEngine._resolveCrossPage`만 주입/소거한다. */
+  private _crossPageSpan: CrossPageSpanOverride | null = null;
+
+  /** 선언 단 의도 메모(§9.5) — 스팬 중 추출 시 복원해 composite 유입을 막는다. */
+  private _declaredTextGeometry: { column?: number | number[]; gap?: number | number[] } | null = null;
 
   /** 엔진 트리 구축 시 필요한 리소스. layout() 호출 시 주입된다. */
   private _resources: EngineResources | null = null;
@@ -160,7 +175,8 @@ export class FrameEngine {
       (old.position ?? 'static') !== (d.position ?? 'static') ||
       old.zIndex !== d.zIndex ||
       old.role !== d.role ||
-      (old.rotation ?? 0) !== (d.rotation ?? 0);
+      (old.rotation ?? 0) !== (d.rotation ?? 0) ||
+      old.crossPage !== d.crossPage;
     // omit-when-zero 규약 (docs/FRAME_ROTATION.md §8): 회전 0은 필드 소거로
     // 정규화한다 — `rotation: 0`이 data round-trip에 영구 고착되는 것을 방지.
     // `undefined` 주입도 소거한다 — `{ rotation: undefined }` 스프레드는
@@ -227,6 +243,8 @@ export class FrameEngine {
 
     const groupMember = this.groupMember;
 
+    const guardedChildren = this._guardDeclaredTextGeometry(children);
+
     return {
       ...this._data,
       position: this.position,
@@ -245,7 +263,7 @@ export class FrameEngine {
       priority: this._data.priority ?? 0,
       lock: this._data.lock ?? false,
       ...(groupMember.length > 0 ? { groupMember: groupMember.join(',') } : {}),
-      children,
+      children: guardedChildren,
     };
   }
 
@@ -292,6 +310,14 @@ export class FrameEngine {
     if (role === 'ad') return 91000;
     if (role === 'header') return 91001;
     return this._data.zIndex ?? 0;
+  }
+
+  /**
+   * 렌더 z-순서 — 걸침 프레임은 최소 1(후속 면 `:host` 배경에 덮임 방지, D-12).
+   * 오버랩 쌍 열거와 `overlayElements` 게터 필터가 같은 값을 보도록 단일화한다.
+   */
+  get renderZIndex(): number {
+    return this._data.crossPage ? Math.max(1, this.zIndex) : this.zIndex;
   }
 
   /** 프레임 role */
@@ -561,6 +587,7 @@ export class FrameEngine {
    * 부모가 document면 relLeft와 동일, 아니면 부모 absLeft + relLeft.
    */
   get absLeft(): number {
+    if (this._crossPageSpan) return this._crossPageSpan.renderRect.left;
     if (this._parent.isDocument) return this.relLeft;
     return this._parent.absRect.absLeft + this.relLeft;
   }
@@ -570,6 +597,7 @@ export class FrameEngine {
    * 부모가 document면 relTop과 동일, 아니면 부모 absTop + relTop.
    */
   get absTop(): number {
+    if (this._crossPageSpan) return this._crossPageSpan.renderRect.top;
     if (this._parent.isDocument) return this.relTop;
     return this._parent.absRect.absTop + this.relTop;
   }
@@ -580,6 +608,7 @@ export class FrameEngine {
    * absolute: width 그대로.
    */
   get absWidth(): number {
+    if (this._crossPageSpan) return this._crossPageSpan.spanWidthMm;
     if (this.position !== 'absolute') {
       const gc = this._parent.gridCalculator;
       if (!gc) return 0;
@@ -600,6 +629,7 @@ export class FrameEngine {
    * absolute: height 그대로.
    */
   get absHeight(): number {
+    if (this._crossPageSpan) return this._crossPageSpan.spanHeightMm;
     if (this.position !== 'absolute') {
       const gc = this._parent.gridCalculator;
       if (!gc) return 0;
@@ -1167,8 +1197,8 @@ export class FrameEngine {
       ? parentGc.gaps.slice(frameData.left, frameData.left + frameData.width - 1)
       : [];
     const gcOptions: GridCalculatorEngineOptions = {
-      width: this.absWidth,
-      height: this.absHeight,
+      width: this._declaredAbsWidth(),
+      height: this._declaredAbsHeight(),
       paddingTop: frameData.paddingTop,
       paddingBottom: frameData.paddingBottom,
       paddingLeft: frameData.paddingLeft,
@@ -1232,6 +1262,219 @@ export class FrameEngine {
     this._childEngines = childEngines;
     this._generation++;
     this._dirty = false;
+
+    // 선언 기하로 재구축한 직후 스팬 오버라이드를 자기 상태로 다시 적용한다 —
+    // DOM 드리븐 재레이아웃(드래그/선택/속성 변경)이 스팬을 조용히 해제하면
+    // 다음 문서 레이아웃까지 시각 상태가 어긋난다(§7.1-②, C-4).
+    if (this._crossPageSpan) {
+      this._syncGridCalculatorForSpan();
+      this._syncContentEnginesForSpan();
+    }
+  }
+
+  /** 걸침 렌더 오버라이드 (`null`이면 비걸침). */
+  get crossPageSpan(): CrossPageSpanOverride | null {
+    return this._crossPageSpan;
+  }
+
+  /**
+   * 걸침 렌더 오버라이드를 적용/해제한다 (§9.1).
+   *
+   * 동일 오버라이드는 no-op. 변경 시 `_generation++`(캐시 무효화)만 수행하고
+   * `_dirty`는 세우지 않는다 — 스냅숏 경계는 커밋 경로가 소유한다.
+   *
+   * @returns 실제로 변경되었으면 true
+   */
+  applyCrossPageSpan(span: CrossPageSpanOverride | null, ctx?: FrameBuildContext): boolean {
+    if (spanOverrideEqual(this._crossPageSpan, span)) return false;
+    this._crossPageSpan = span;
+    this._generation++;
+    this._syncGridCalculatorForSpan();
+    this._syncContentEnginesForSpan(ctx);
+    return true;
+  }
+
+  /**
+   * `gridCalculator`를 해석 폭/복합 단으로 **in-place** 갱신한다.
+   *
+   * `frameEl._model === engine.gridCalculator` 참조 동일성을 보존해야 DOM
+   * (`text-frame.element.ts`의 `parentModel` 조회)이 같은 인스턴스를 계속 본다.
+   * `GridCalculatorEngine(isFrame: true)`가 첫/끝 단의 프레임 패딩을 자동
+   * 차감하므로 I-1/I-2가 성립한다.
+   */
+  private _syncGridCalculatorForSpan(): void {
+    const gcOptions = this._spanGridOptions(this._crossPageSpan);
+    if (this._gridCalculator) {
+      this._gridCalculator.data = gcOptions;
+    } else {
+      this._gridCalculator = GridCalculatorEngine.create(gcOptions, this._resources?.ppm);
+    }
+  }
+
+  /** 스팬 활성/비활성 양쪽의 GC 옵션. 비활성은 `layout()`과 동일 공식이다. */
+  private _spanGridOptions(span: CrossPageSpanOverride | null): GridCalculatorEngineOptions {
+    const frameData = this._data;
+    const parentGc = this._parent.gridCalculator;
+    const isStatic = (frameData.position ?? 'static') !== 'absolute';
+    const columns = span?.composite
+      ? [...span.composite.widths]
+      : isStatic && parentGc
+        ? parentGc.columnWidth.slice(frameData.left, frameData.left + frameData.width)
+        : [frameData.width];
+    const gap = span?.composite
+      ? [...span.composite.gaps]
+      : isStatic && parentGc
+        ? parentGc.gaps.slice(frameData.left, frameData.left + frameData.width - 1)
+        : [];
+    return {
+      width: span ? span.spanWidthMm : this._declaredAbsWidth(),
+      height: span ? span.spanHeightMm : this._declaredAbsHeight(),
+      paddingTop: frameData.paddingTop,
+      paddingBottom: frameData.paddingBottom,
+      paddingLeft: frameData.paddingLeft,
+      paddingRight: frameData.paddingRight,
+      columns,
+      gap,
+      paragraphStyle: this._docStyle?.paragraphStyle ?? {},
+      textStyle: this._docStyle?.textStyle ?? {},
+      isFrame: true,
+    };
+  }
+
+  /** 스팬 오버라이드를 무시한 선언 기하 폭. */
+  private _declaredAbsWidth(): number {
+    if (this._data.position === 'absolute') return this._data.width;
+    const gc = this._parent.gridCalculator;
+    if (!gc) return 0;
+    const { columnCoords, columnCount } = gc;
+    const col = Math.min(columnCount, this._data.left + this._data.width) - 1;
+    if (col < 0 || !columnCoords[col] || !columnCoords[this._data.left]) return 0;
+    return columnCoords[col].x2 - columnCoords[this._data.left].x1;
+  }
+
+  /** 스팬 오버라이드를 무시한 선언 기하 높이 (`absHeight`와 동일 공식). */
+  private _declaredAbsHeight(): number {
+    if (this._data.position === 'absolute') return this._data.height;
+    const gc = this._parent.gridCalculator;
+    if (!gc) return 0;
+    if ((this._parent as { isTableCellEngine?: boolean }).isTableCellEngine) {
+      return Math.max(0, gc.contentHeight);
+    }
+    const { fontSize, lineHeight, contentHeight } = gc;
+    let calcHeight = lineHeight * this._data.height - (lineHeight - fontSize);
+    if (contentHeight) {
+      const parentPadTop = this._parent.paddingTop;
+      const relTop = (gc.columnCoords[this._data.left]?.y1 ?? 0) + lineHeight * this._data.top;
+      calcHeight = Math.min(calcHeight, contentHeight - (relTop - parentPadTop));
+    }
+    return Math.max(0, calcHeight);
+  }
+
+  /** 콘텐츠 엔진 동기화 — 이미지 재빌드 금지, 표는 셀 프레임 재구축(§7.1-②-e). */
+  private _syncContentEnginesForSpan(ctx?: FrameBuildContext): void {
+    for (const child of this._childEngines) {
+      if (child instanceof TextFrameEngine) {
+        this._syncTextFrameForSpan(child);
+      } else if (child instanceof ImageEngine) {
+        child.contentAbsRect = this.contentAbsRect;
+        child.absTransform = this.absTransformS;
+        child.layout();
+      } else if (child instanceof TableEngine) {
+        const prevCells = ctx?.prevCellFrameEnginesById ?? child.collectPrevCellFrameEngines();
+        child.layout();
+        child.buildCellFrameEngines(this, {
+          prevContentEnginesByFrameId: new Map(),
+          prevCellFrameEnginesById: prevCells,
+          newEnginesCreated: false,
+        });
+      }
+    }
+  }
+
+  /** 텍스트 자식의 단/간격/상속 폭을 해석 기하로 재주입한다 (§9.2). */
+  private _syncTextFrameForSpan(pe: TextFrameEngine): void {
+    const gc = this._gridCalculator;
+    if (!gc) return;
+    const { column, gap } = this._spanTextGeometry(gc);
+    const inheritStyle = this._buildInheritStyle(this._parent);
+    pe.data = {
+      ...pe.data,
+      column,
+      gap,
+      inheritStyle: {
+        ...inheritStyle,
+        parentHeight: this.absHeight,
+        parentWidth: this.absWidth,
+      },
+      overlayEngines: this.overlayElements,
+      parentAbsRect: this.absRect,
+      absTransform: this.absTransformS,
+      resources: this._resources ?? pe.data.resources,
+      parentFrame: this,
+    };
+    pe.layoutStructure();
+    pe.layoutText();
+  }
+
+  /**
+   * 해석 폭 위의 단 구성을 결정한다 (§9.2).
+   *
+   * 그리드 정렬 단(선언 `column` 없음)은 GC의 복합 단을 그대로 쓰고,
+   * 사용자 지정 단 수(예: 1단 제목)는 해석 폭을 등분해 유지하며,
+   * 사용자 지정 폭 배열은 비율을 보존해 스케일링한다.
+   */
+  private _spanTextGeometry(gc: GridCalculatorEngine): { column: number | number[]; gap: number | number[] } {
+    const declared = this._declaredTextGeometry;
+    const declaredColumn = declared?.column;
+    if (typeof declaredColumn === 'number') {
+      const n = Math.max(1, Math.floor(declaredColumn));
+      if (n === 1) return { column: [gc.editableWidth], gap: [] };
+      const gapValue = typeof declared?.gap === 'number' ? declared.gap : 0;
+      return {
+        column: Array.from({ length: n }, () => gc.editableWidth / n),
+        gap: Array.from({ length: n - 1 }, () => gapValue),
+      };
+    }
+    if (Array.isArray(declaredColumn)) {
+      const total = declaredColumn.reduce((a, b) => a + b, 0);
+      const scale = total > 0 ? gc.editableWidth / total : 1;
+      return {
+        column: declaredColumn.map(w => w * scale),
+        gap: Array.isArray(declared?.gap) ? [...declared.gap] : [],
+      };
+    }
+    return { column: [...gc.columnWidth], gap: [...gc.gaps] };
+  }
+
+  /** 선언 단 의도를 메모한다(§9.5). 그리드 정렬이면 `undefined`로 정규화한다. */
+  private _captureDeclaredTextGeometry(paraData: TextFrameData): void {
+    const gc = this._gridCalculator;
+    const column = paraData.column;
+    const aligned = column === undefined
+      || (Array.isArray(column) && gc !== null && widthsEqual(column, gc.columnWidth));
+    this._declaredTextGeometry = {
+      column: aligned ? undefined : column,
+      gap: aligned ? undefined : paraData.gap,
+    };
+  }
+
+  /**
+   * 스팬 중 추출에서 선언 단을 복원한다 (§9.5, D-18).
+   *
+   * `TextFrameEngine.extractData`는 항상 구체화된 `column`/`gap`을 반환하므로,
+   * 스팬 복합 단이 저장 데이터에 박히면 스팬 해제 후에도 이전 스팬의 단이
+   * 선언값으로 고착된다. 자기 스팬 상태를 아는 프레임이 경계에서 치환한다.
+   */
+  private _guardDeclaredTextGeometry(
+    children: FrameData[] | TextFrameData | ImageData | TableData | undefined,
+  ): FrameData[] | TextFrameData | ImageData | TableData | undefined {
+    if (!this._crossPageSpan || !this._declaredTextGeometry || !children) return children;
+    if (Array.isArray(children) || children.type !== 'text-frame') return children;
+    return {
+      ...children,
+      column: this._declaredTextGeometry.column,
+      gap: this._declaredTextGeometry.gap,
+    };
   }
 
   /**
@@ -1469,6 +1712,7 @@ export class FrameEngine {
     if (!paraData.id) {
       paraData = { ...paraData, id: generateEngineId() };
     }
+    this._captureDeclaredTextGeometry(paraData);
     const gc = this._gridCalculator;
     if (!gc) {
       throw new Error('FrameEngine.gridCalculator must be set before building TextFrameEngine');
@@ -1789,4 +2033,24 @@ export interface FrameBuildContext {
   prevContentEnginesByFrameId: Map<string, (ImageEngine | TextFrameEngine | TableEngine)[]>;
   prevCellFrameEnginesById: Map<string, FrameEngine>;
   newEnginesCreated: boolean;
+}
+/** 걸침 오버라이드 동등 비교 (수치 허용오차 1e-6). */
+function spanOverrideEqual(a: CrossPageSpanOverride | null, b: CrossPageSpanOverride | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.spanWidthMm === b.spanWidthMm
+    && a.spanHeightMm === b.spanHeightMm
+    && a.renderRect.left === b.renderRect.left
+    && a.renderRect.top === b.renderRect.top
+    && a.renderRect.width === b.renderRect.width
+    && a.renderRect.height === b.renderRect.height
+    && widthsEqual(a.composite?.widths, b.composite?.widths)
+    && widthsEqual(a.composite?.gaps, b.composite?.gaps);
+}
+
+function widthsEqual(a: number[] | undefined, b: number[] | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.length !== b.length) return false;
+  return a.every((v, i) => Math.abs(v - b[i]) <= 1e-6);
 }

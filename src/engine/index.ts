@@ -36,3 +36,5 @@ export * from "./font-loader-engine";
 export * from "./color-registry-engine";
 export * from "./thread-engine";
 export * from "./auto-thread-splitter";
+export * from "./cross-page-geometry";
+export * from "./cross-page-span";

@@ -393,11 +393,35 @@ export class LayoutTextFrameElement extends HTMLElement {
         width: `${this.absWidth}mm`,
         zIndex: `${this.zIndex}`,
         overflow: hangOn ? 'visible' : 'hidden',
-        boxShadow: this._hasOverflow
+        boxShadow: this._hasOverflow && !this._isSpanChild()
           ? 'inset 0 -8px 0 0 #ff0000'
           : '',
       }
     );
+    this._applySpanOverflowIndicator();
+  }
+
+  /** 부모 프레임이 걸침(스팬) 활성인지 — 호스트 박스가 폴드 거터를 가로지른다. */
+  private _isSpanChild(): boolean {
+    const parent = this.parentElement as unknown as
+      { engine?: { crossPageSpan?: unknown } | null } | null;
+    const span = parent?.engine?.crossPageSpan;
+    return span !== undefined && span !== null;
+  }
+
+  /**
+   * 걸침 프레임의 오버플로 표시를 마지막 단 하단으로 내린다 (§8.3).
+   *
+   * 스팬 텍스트의 호스트 박스는 폴드 거터를 포함한 전폭이므로 호스트
+   * `boxShadow`로 표시하면 빨간 줄이 거터까지 이어져 인쇄 경계와 어긋난다.
+   */
+  private _applySpanOverflowIndicator(): void {
+    const columns = Array.from(this.querySelectorAll('x-layout-column')) as HTMLElement[];
+    if (columns.length === 0) return;
+    const last = columns[columns.length - 1];
+    last.style.boxShadow = this._hasOverflow && this._isSpanChild()
+      ? 'inset 0 -8px 0 0 #ff0000'
+      : '';
   }
 
   /**
@@ -578,6 +602,8 @@ export class LayoutTextFrameElement extends HTMLElement {
     for (let i = 0; i < colElsForPE.length; i++) {
       (colElsForPE[i] as LayoutColumnElement & { pointerEventsNone: boolean }).pointerEventsNone = true;
     }
+
+    this._applySpanOverflowIndicator();
 
     this.dispatchEvent(new CustomEvent('render-complete', {
       detail: renderStats,

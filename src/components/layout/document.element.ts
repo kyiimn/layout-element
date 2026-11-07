@@ -42,6 +42,9 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   private _engine?: DocumentEngine;
   private _ppm: number = 0;
 
+  /** 이전 레이아웃의 걸침 프레임 id — 스팬 해제 프레임의 DOM 복원에 사용한다. */
+  private _spanFrameIds = new Set<string>();
+
   private _rebuildingChildren = false;
   private _pendingData: DocumentData | null = null;
 
@@ -298,10 +301,47 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       );
       this._engine?.layout();
       this._syncThreadtextFramesToDom();
+      this._syncCrossPageDomState();
     } finally {
       this._suppressThreadConfirm = false;
     }
     return this;
+  }
+
+  /**
+   * 걸침 프레임 DOM 상태 동기화 (§7.1-④).
+   *
+   * - 관여 면 containment 토글(§8.1)
+   * - 스팬 프레임 호스트 기하·자식 레이아웃 재적용(§9.3)
+   * - 이전 레이아웃에서 스팬이던 프레임의 선언 기하 복원
+   *
+   * 클린 면 재렌더(④-d)와 foreign overlay(§11)는 R2 범위다.
+   */
+  private _syncCrossPageDomState(): void {
+    const engine = this._engine;
+    if (!engine) return;
+    const pageElById = new Map<string, LayoutPageElement>();
+    for (const pageEl of this.items) {
+      if (pageEl.id) pageElById.set(pageEl.id, pageEl);
+    }
+    const nextSpanIds = new Set<string>();
+    for (const pe of engine.pageEngines) {
+      const pageEl = pe.data.id ? pageElById.get(pe.data.id) : undefined;
+      pageEl?.setSpanActive(pe.crossPageInbound.length > 0);
+      if (!pageEl) continue;
+      for (const frameEl of pageEl.items) {
+        if (!frameEl.engine?.crossPageSpan) continue;
+        nextSpanIds.add(frameEl.id);
+        frameEl.refreshCrossPageLayout();
+      }
+    }
+    for (const id of this._spanFrameIds) {
+      if (nextSpanIds.has(id)) continue;
+      const frameEl = this.querySelector(`#${CSS.escape(id)}`) as unknown as
+        { refreshCrossPageLayout?: () => void } | null;
+      frameEl?.refreshCrossPageLayout?.();
+    }
+    this._spanFrameIds = nextSpanIds;
   }
 
   /**

@@ -4,9 +4,28 @@ import type { EditManagerHost } from "./edit-manager-host";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutFrameElement } from "@/components/layout/frame.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
-import { FrameData, TableData, TableRowData, TableCellData } from "@/types";
+import { FrameData, TableData, TableRowData, TableCellData, PageData, ParagraphStyle, TextStyle } from "@/types";
+import { buildRowTable, rowPagesOf, encodeSpanInsert, resolveCrossPage, type RowPageEntry } from "@/engine";
 import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer, snapMmToGrid, mmToColumns } from "@/utils";
 import type { InsertMode, InsertEventDetail } from "@/types/edit";
+
+/** 걸침 삽입 판정에 필요한 문서 엔진 표면 (순환 import 회피 — 덕타이핑). */
+type SpanDocEngine = {
+  data: {
+    width: number;
+    height: number;
+    spreadPages?: number;
+    pageStart?: 'left' | 'right';
+    paragraphStyle?: ParagraphStyle;
+    textStyle?: TextStyle;
+  };
+  pageEngines: Array<{ data: PageData }>;
+};
+type SpanDocHost = EditManagerHost & HTMLElement & {
+  crossPageSpan?: boolean;
+  engine?: SpanDocEngine;
+  layout?: () => void;
+};
 
 /** 드래그-삽입을 통한 새 요소 생성을 관리하는 컨트롤러. */
 export class InsertController {
@@ -173,6 +192,8 @@ export class InsertController {
     const startY = previewRect.top;
     const endX = previewRect.left + previewRect.width;
     const endY = previewRect.top + previewRect.height;
+
+    if (this._trySpanInsert(mode)) return;
 
     const container = this._resolveInsertContainer(startX, startY, endX, endY);
     if (!container) {
@@ -555,6 +576,174 @@ export class InsertController {
    * @returns 루트 컨테이너 요소
    * @throws 편집 페이지를 해석할 수 없으면 (드래그 시작 전 호출 계약 위반)
    */
+  /** 문서 호스트 + 걸침 플래그 (단일 페이지 레거시면 문서 없음). */
+  private _resolveSpanDoc(): SpanDocHost | null {
+    const host = this._manager.pageEl;
+    const doc = host.localName === 'x-layout-document'
+      ? host
+      : host.closest?.('x-layout-document');
+    const spanDoc = (doc as unknown as SpanDocHost | null) ?? null;
+    return spanDoc?.crossPageSpan === true && spanDoc.engine ? spanDoc : null;
+  }
+
+  /** 드래그 시작 면이 속한 스프레드 행의 기하 문맥 (걸침 비활성 시 null). */
+  private _spanRowContext(): {
+    doc: SpanDocHost;
+    engine: SpanDocEngine;
+    pageEls: LayoutPageElement[];
+    rowPages: RowPageEntry[];
+    originLeft: number;
+    originTop: number;
+  } | null {
+    const doc = this._resolveSpanDoc();
+    if (!doc || !doc.engine) return null;
+    const engine = doc.engine;
+    const pageEls = [...doc.querySelectorAll<LayoutPageElement>('x-layout-page')];
+    const pagesData = pageEls
+      .map(el => el.engine?.data)
+      .filter((p): p is PageData => p !== undefined);
+    if (pagesData.length === 0) return null;
+    const meta = engine.data;
+    const table = buildRowTable({
+      width: meta.width,
+      height: meta.height,
+      spread: meta.spreadPages,
+      pageStart: meta.pageStart,
+      paragraphStyle: meta.paragraphStyle,
+      textStyle: meta.textStyle,
+    }, pagesData);
+    const startPage = this._manager.resolvePageAtPoint(this._startClientX, this._startClientY);
+    if (!startPage) return null;
+    const entries = [...table.values()];
+    const entry = entries.find(e => e.pageData.id !== undefined && e.pageData.id === startPage.id)
+      ?? entries.find(e => e.pageNumber === startPage.pageNumber);
+    if (!entry) return null;
+    const rowPages = rowPagesOf(table, entry.pageNumber);
+    const rowEls = rowPages
+      .map(e => pageEls.find(el => (el.engine?.data.pageNumber ?? el.pageNumber) === e.pageNumber))
+      .filter((el): el is LayoutPageElement => el !== undefined);
+    if (rowEls.length === 0) return null;
+    return {
+      doc,
+      engine,
+      pageEls,
+      rowPages,
+      originLeft: Math.min(...rowEls.map(el => el.getBoundingClientRect().left)),
+      originTop: Math.min(...rowEls.map(el => el.getBoundingClientRect().top)),
+    };
+  }
+
+  /** 걸침 드래그 허용 경계 — 시작 면이 속한 행의 페이지 합집합. */
+  private _spanDragBounds(): { left: number; top: number; right: number; bottom: number } | null {
+    const ctx = this._spanRowContext();
+    if (!ctx) return null;
+    const rowEls = ctx.rowPages
+      .map(e => ctx.pageEls.find(el => (el.engine?.data.pageNumber ?? el.pageNumber) === e.pageNumber))
+      .filter((el): el is LayoutPageElement => el !== undefined);
+    if (rowEls.length === 0) return null;
+    const rects = rowEls.map(el => el.getBoundingClientRect());
+    return {
+      left: Math.min(...rects.map(r => r.left)),
+      top: Math.min(...rects.map(r => r.top)),
+      right: Math.max(...rects.map(r => r.right)),
+      bottom: Math.max(...rects.map(r => r.bottom)),
+    };
+  }
+
+  /**
+   * 걸침 insert 프리뷰 (C-5 WYSIWYP).
+   *
+   * 커밋과 동일한 인코더·해석기를 통과시킨 렌더 사각형(해석 폭·풀폭 스냅)을
+   * 화면 px로 변환한다. 단일 면 드래그면 null — 호출자는 기존 스냅 경로를 쓴다.
+   */
+  private _spanPreviewPx(dragRect: { left: number; top: number; width: number; height: number }): { left: number; top: number; width: number; height: number } | null {
+    const mode = this._mode;
+    if (!mode) return null;
+    const ctx = this._spanRowContext();
+    if (!ctx) return null;
+    const manager = this._manager;
+    const x1 = manager.screenPxToMm(dragRect.left - ctx.originLeft);
+    const y1 = manager.screenPxToMm(dragRect.top - ctx.originTop);
+    const x2 = manager.screenPxToMm(dragRect.left + dragRect.width - ctx.originLeft);
+    const y2 = manager.screenPxToMm(dragRect.top + dragRect.height - ctx.originTop);
+    const template = this._buildFrameTemplate(mode, 0, 0, 1, 1, 1);
+    const placement = encodeSpanInsert(
+      ctx.rowPages,
+      { left: x1, top: y1, width: x2 - x1, height: y2 - y1 },
+      mode.position,
+      template,
+    );
+    if (!placement) return null;
+    const meta = ctx.engine.data;
+    const resolution = resolveCrossPage({
+      width: meta.width,
+      height: meta.height,
+      spread: meta.spreadPages,
+      pageStart: meta.pageStart,
+      paragraphStyle: meta.paragraphStyle,
+      textStyle: meta.textStyle,
+    }, ctx.engine.pageEngines.map(pe => pe.data), placement.ownerPageIndex, placement.frameData);
+    if (!resolution) return null;
+    const screenPpm = manager.pageEl.ppm * manager.scale;
+    return {
+      left: ctx.originLeft + resolution.renderRect.left * screenPpm,
+      top: ctx.originTop + resolution.renderRect.top * screenPpm,
+      width: resolution.renderRect.width * screenPpm,
+      height: resolution.renderRect.height * screenPpm,
+    };
+  }
+
+  /**
+   * 다중 면 드래그 커밋 — 인코더 결과를 소유 면에 그대로 append 한다(T1).
+   *
+   * @returns true면 이 경로가 삽입을 완료했다(호출자는 반환).
+   */
+  private _trySpanInsert(mode: InsertMode): boolean {
+    const previewRect = this._lastPreviewRect;
+    if (!previewRect) return false;
+    const ctx = this._spanRowContext();
+    if (!ctx) return false;
+    const manager = this._manager;
+    const x1 = manager.screenPxToMm(previewRect.left - ctx.originLeft);
+    const y1 = manager.screenPxToMm(previewRect.top - ctx.originTop);
+    const x2 = manager.screenPxToMm(previewRect.left + previewRect.width - ctx.originLeft);
+    const y2 = manager.screenPxToMm(previewRect.top + previewRect.height - ctx.originTop);
+    const zIndex = this._getNextZIndex(this._getRootContainer() as LayoutPageElement);
+    const template = this._buildFrameTemplate(mode, 0, 0, 1, 1, zIndex);
+    const placement = encodeSpanInsert(
+      ctx.rowPages,
+      { left: x1, top: y1, width: x2 - x1, height: y2 - y1 },
+      mode.position,
+      template,
+    );
+    if (!placement) return false;
+    const ownerEl = ctx.pageEls.find(
+      el => (el.engine?.data.pageNumber ?? el.pageNumber) === placement.ownerPageNumber,
+    );
+    if (!ownerEl) return false;
+
+    const frameEl = ownerEl.appendChildData(placement.frameData);
+    ctx.doc.layout?.();
+    this._cleanup();
+
+    const frameData = placement.frameData;
+    const detail: InsertEventDetail = {
+      type: mode.type,
+      position: mode.position,
+      element: frameEl,
+      container: ownerEl,
+      left: frameData.left,
+      top: frameData.top,
+      width: frameData.width,
+      height: frameData.height,
+      zIndex: frameData.zIndex ?? 1,
+      canceled: false,
+    };
+    manager._dispatchInsert(detail);
+    manager._dispatchLayoutAdd({ element: frameEl, container: ownerEl, source: 'insert' });
+    return true;
+  }
+
   private _getRootContainer(): LayoutPageElement | LayoutFrameElement {
     const manager = this._manager;
     const rootId = manager.editableRootId;
@@ -636,8 +825,8 @@ export class InsertController {
     return Math.min(maxZ + 1, Z_INDEX_MAX_LAYOUT);
   }
 
-  /** 삽입할 DOM 요소를 생성한다. */
-  private _createElement(mode: InsertMode, container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement, left: number, top: number, width: number, height: number, zIndex: number): HTMLElement {
+  /** 삽입 모드의 선언 FrameData를 만든다 (일반·걸침 인코더 공통 템플릿). */
+  private _buildFrameTemplate(mode: InsertMode, left: number, top: number, width: number, height: number, zIndex: number): FrameData {
     const frameData: FrameData = {
       type: 'frame',
       left,
@@ -660,10 +849,13 @@ export class InsertController {
       const fillCells = mode.tableFillCells ?? true;
       frameData.children = this._createTableData(rows, cols, fillCells);
     }
+    return frameData;
+  }
 
-    const frameEl = container.appendChildData(frameData);
-
-    return frameEl;
+  /** 삽입할 DOM 요소를 생성한다. */
+  private _createElement(mode: InsertMode, container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement, left: number, top: number, width: number, height: number, zIndex: number): HTMLElement {
+    const frameData = this._buildFrameTemplate(mode, left, top, width, height, zIndex);
+    return container.appendChildData(frameData);
   }
 
   private _createTableData(rows: number, cols: number, fillCells: boolean): TableData {
@@ -707,7 +899,8 @@ export class InsertController {
   private _updatePreview(startX: number, startY: number, currentX: number, currentY: number): { left: number; top: number; width: number; height: number } | null {
     if (!this._previewEl) return null;
 
-    const rootRect = this._getRootContainer().getBoundingClientRect();
+    const bounds = this._spanDragBounds() ?? this._getRootContainer().getBoundingClientRect();
+    const rootRect = bounds;
     const cx = Math.max(rootRect.left, Math.min(currentX, rootRect.right));
     const cy = Math.max(rootRect.top, Math.min(currentY, rootRect.bottom));
     const sx = Math.max(rootRect.left, Math.min(startX, rootRect.right));
@@ -724,7 +917,10 @@ export class InsertController {
     }
 
     let rect: { left: number; top: number; width: number; height: number };
-    if (this._mode?.position === 'static') {
+    const spanRect = this._spanPreviewPx({ left, top, width, height });
+    if (spanRect) {
+      rect = spanRect;
+    } else if (this._mode?.position === 'static') {
       const centerX = left + width / 2;
       const centerY = top + height / 2;
       const elements = document.elementsFromPoint(centerX, centerY);

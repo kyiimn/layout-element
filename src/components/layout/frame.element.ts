@@ -1,6 +1,6 @@
 import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_TYPE_LABEL, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT } from "@/constants";
 import { ColorRegistry } from "@/resource";
-import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameRole } from "@/types";
+import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameRole, CrossPageDescriptor } from "@/types";
 import { genUUID, applyHostTransform, snapMmToGrid, mmToColumns } from "@/utils";
 import { checkTextWrapMm } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
@@ -64,6 +64,9 @@ export class LayoutFrameElement extends HTMLElement {
   private _editableLayout: boolean = false;
   /** 프레임 회전 각도 (도, 반시계 +). `undefined` = 회전 없음 (omit-when-zero 규약). */
   private _rotation?: number;
+
+  /** 다중 면 걸침 선언 (docs/CROSS_PAGE_FRAME.md §4.1) — 선언만 보관한다. */
+  private _crossPage?: CrossPageDescriptor;
 
   private _savedColumns: number | number[] = 1;
   private _savedGap: number | number[] = 0;
@@ -237,6 +240,7 @@ export class LayoutFrameElement extends HTMLElement {
       priority: this._priority,
       lock: this._lock || undefined,
       rotation: this._rotation,
+      ...(this._crossPage ? { crossPage: this._crossPage } : {}),
     };
 
     const found = this.id ? parentEngine.findFrameEngineById(this.id) : undefined;
@@ -545,8 +549,14 @@ export class LayoutFrameElement extends HTMLElement {
     const styleWidth = isStaticInTd && this._model
       ? `${this._model.editableWidth}mm`
       : `${this.absWidth}mm`;
-    const styleLeft = isStaticInTd ? `${tdParent!.paddingLeft}mm` : `${this.relLeft}mm`;
-    const styleTop = isStaticInTd ? `${tdParent!.paddingTop}mm` : `${this.relTop}mm`;
+    // 걸침 프레임은 해석 사각형(소유 면 로컬)이 선언 좌표를 대체한다 (§9.3).
+    const span = this._engine?.crossPageSpan;
+    const styleLeft = isStaticInTd
+      ? `${tdParent!.paddingLeft}mm`
+      : `${span ? this.absLeft : this.relLeft}mm`;
+    const styleTop = isStaticInTd
+      ? `${tdParent!.paddingTop}mm`
+      : `${span ? this.absTop : this.relTop}mm`;
 
     const hostRule = styleEl!.sheet!.cssRules[0] as CSSStyleRule;
     Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(
@@ -709,6 +719,45 @@ export class LayoutFrameElement extends HTMLElement {
    * 프레임/단락/이미지 자식마다 다른 `parentHeight`를 적용한다.
    * 내부 전용. `layout()`에서만 호출된다.
    */
+  /**
+   * 걸침 해석 후 DOM 기하를 재적용한다 (§9.3 — 커밋 후에만 호출).
+   *
+   * 엔진 GC가 해석 폭/복합 단으로 갱신되어 있으므로 DOM `_model`을 같은
+   * 값으로 in-place 동기화하고, 호스트 박스 스타일·상속 폭·자식 레이아웃을
+   * 다시 적용한다. rAF 경로에서는 호출 금지(C-3).
+   */
+  refreshCrossPageLayout(): void {
+    if (!this.isConnected || !this._engine) return;
+    const span = this._engine.crossPageSpan;
+    const gc = this._engine.gridCalculator;
+    if (span && gc && this._model) {
+      this._model.data = {
+        width: span.spanWidthMm,
+        height: span.spanHeightMm,
+        paddingTop: this.paddingTop,
+        paddingRight: this.paddingRight,
+        paddingBottom: this.paddingBottom,
+        paddingLeft: this.paddingLeft,
+        columns: span.composite ? [...span.composite.widths] : [gc.editableWidth],
+        gap: span.composite ? [...span.composite.gaps] : [],
+        paragraphStyle: this.paragraphStyle,
+        textStyle: this.textStyle,
+        isFrame: true,
+      };
+    } else if (this._model) {
+      this._syncGridCalculatorData();
+    }
+    this._applyStyle();
+    this._renderBorder();
+    this._propagateInheritStyle();
+    for (const child of this.items) {
+      (child as unknown as { layout?: () => void }).layout?.();
+      if (child.localName === 'x-layout-text-frame') {
+        (child as unknown as { scheduleRender?: () => void }).scheduleRender?.();
+      }
+    }
+  }
+
   private _propagateInheritStyle() {
     if (!this.isConnected || !this.parentModel || !this._model) return;
 
@@ -852,6 +901,7 @@ export class LayoutFrameElement extends HTMLElement {
       // omit-when-zero 규약 (FRAME_ROTATION.md §8): 0 주입은 필드 소거.
       // `data.rotation === undefined`도 기존 회전을 해제한다 (data setter는 전체 교체).
       this._rotation = data.rotation === 0 || data.rotation === undefined ? undefined : data.rotation;
+      this._crossPage = data.crossPage;
 
       this._left = data.left;
       this._top = data.top;
@@ -1198,6 +1248,7 @@ export class LayoutFrameElement extends HTMLElement {
       priority: this._priority,
       lock: this._lock || undefined,
       rotation: this._rotation,
+      ...(this._crossPage ? { crossPage: this._crossPage } : {}),
     };
     this._engine.data = frameData;
   }
@@ -1238,7 +1289,14 @@ export class LayoutFrameElement extends HTMLElement {
       priority: this.priority,
       lock: this._lock || undefined,
       rotation: this._rotation,
+      ...(this._crossPage ? { crossPage: this._crossPage } : {}),
     };
+  }
+
+  get crossPage(): CrossPageDescriptor | undefined { return this._crossPage; }
+  set crossPage(value: CrossPageDescriptor | undefined) {
+    this._crossPage = value;
+    this._syncEngineFrameData();
   }
 
   get left() { return this._left; }

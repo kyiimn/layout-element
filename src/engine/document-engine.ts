@@ -14,13 +14,21 @@
  * @file src/engine/document-engine.ts
  */
 
-import { DocumentData, PageData, normalizeDocumentData } from "@/types";
+import { DocumentData, PageData, FrameData, normalizeDocumentData } from "@/types";
 import { ParagraphStyle, TextStyle } from "@/types";
 import type { AbsRect, FlipLayoutOptions, FontLoaderEngine, ColorRegistryEngine } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { StoryEngine, StoryLayoutOptions, StoryLayoutResult } from "./thread-engine";
 import { collectAutoThreadChains } from "./auto-thread-splitter";
 import { PageEngine } from "./page-engine";
+import { buildRowTable, type RowPageEntry, type RowTableDocMeta } from "./cross-page-geometry";
+import {
+  localRectOf,
+  resolveCrossPage,
+  type CrossPageInboundEntry,
+  type CrossPageResolution,
+} from "./cross-page-span";
+import type { CrossPageSpanOverride } from "./frame-engine";
 import { TextFrameEngine } from "./text-frame-engine";
 import type { FrameEngine } from "./frame-engine";
 import type { ImageEngine } from "./image-engine";
@@ -71,6 +79,9 @@ export class DocumentEngine {
    * 데이터에는 선언 descriptor만 존재해야 한다.
    */
   private _crossPageSpan = false;
+
+  /** 이전 레이아웃에서 스팬을 적용했는지 — 플래그 OFF 시 명시적 클린업 트리거(D-20). */
+  private _hadCrossPageSpans = false;
 
   private constructor(
     data: DocumentData,
@@ -188,9 +199,155 @@ export class DocumentEngine {
    * 비-스레드 텍스트 재레이아웃도 이 지점의 책임이다(§7.1-②-e).
    */
   private _resolveCrossPage(): void {
-    if (!this._crossPageSpan) return;
-    // R1 착수 지점: buildRowTable → descriptor 검증(§6.4)·회전 쿼드 스캔 →
-    // 레지스트리 재생성 → applyCrossPageSpan → foreign overlay 주입(§11).
+    if (!this._crossPageSpan) {
+      if (this._hadCrossPageSpans) this._clearCrossPageState();
+      return;
+    }
+    if (this._pageEngines.length === 0) return;
+
+    const pages = this._pageEngines.map(pe => pe.data);
+    const docMeta: RowTableDocMeta = {
+      width: this._data.width,
+      height: this._data.height,
+      spread: this._data.spreadPages,
+      pageStart: this._data.pageStart,
+      paragraphStyle: this._data.paragraphStyle ?? {},
+      textStyle: this._data.textStyle ?? {},
+    };
+    const table = buildRowTable(docMeta, pages);
+    const entryByPageIndex = new Map<number, RowPageEntry>();
+    for (const entry of table.values()) entryByPageIndex.set(entry.pageIndex, entry);
+
+    // 선언 데이터 보충: clean 페이지는 `page.layout()`이 스킵되어 엔진 트리가
+    // descriptor 주입 이전 상태로 남을 수 있다(F-7 계열). 문서 소유 데이터가
+    // 선언의 최신 소스이므로 프레임 id로 보충한다 — 증분 편집(insert/속성 UI)은
+    // 엔진이 이미 descriptor를 보유하므로 primary 경로가 그대로 동작한다.
+    const declaredById = new Map<string, FrameData>();
+    for (const pageData of this._data.pages ?? []) {
+      for (const child of pageData.children ?? []) {
+        if (child.id) declaredById.set(child.id, child);
+      }
+    }
+
+    const inbound = new Map<number, CrossPageInboundEntry[]>();
+    const touchedPages = new Set<PageEngine>();
+
+    for (let pageIndex = 0; pageIndex < this._pageEngines.length; pageIndex++) {
+      const pageEngine = this._pageEngines[pageIndex];
+      for (const frame of pageEngine.childFrameEngines) {
+        this._eraseNestedCrossPageDescriptors(frame);
+        let data = frame.data;
+        let override: CrossPageSpanOverride | null = null;
+        if (!data.crossPage && data.id) {
+          const declared = declaredById.get(data.id);
+          if (declared?.crossPage) {
+            data = { ...data, crossPage: declared.crossPage };
+            frame.data = data;
+          }
+        }
+        if (data.crossPage) {
+          const resolution = this._resolveOneFrame(docMeta, pages, pageIndex, frame);
+          if (resolution) {
+            override = {
+              renderRect: resolution.renderRect,
+              spanWidthMm: resolution.spanWidthMm,
+              spanHeightMm: resolution.renderRect.height,
+              composite: resolution.composite,
+            };
+            this._registerInbound(inbound, resolution, frame);
+            for (const index of resolution.pageIndices) {
+              const involved = this._pageEngines[index];
+              if (involved) touchedPages.add(involved);
+            }
+          }
+        }
+        frame.applyCrossPageSpan(override);
+      }
+    }
+
+    let hadSpans = false;
+    for (let pageIndex = 0; pageIndex < this._pageEngines.length; pageIndex++) {
+      const pageEngine = this._pageEngines[pageIndex];
+      const number = entryByPageIndex.get(pageIndex)?.pageNumber ?? pageEngine.data.pageNumber;
+      if (number === undefined) continue;
+      const list = inbound.get(number) ?? [];
+      if (list.length > 0) hadSpans = true;
+      pageEngine.setCrossPageInbound(list);
+      if (touchedPages.has(pageEngine)) pageEngine.refreshOverlaysAfterCrossPage();
+    }
+    this._hadCrossPageSpans = hadSpans;
+  }
+
+  /** 플래그 OFF 전환 시 잔존 오버라이드/레지스트리를 소거한다(D-20 sticky 클린업). */
+  private _clearCrossPageState(): void {
+    for (const pageEngine of this._pageEngines) {
+      for (const frame of pageEngine.childFrameEngines) {
+        if (frame.crossPageSpan) frame.applyCrossPageSpan(null);
+      }
+      if (pageEngine.crossPageInbound.length > 0) pageEngine.setCrossPageInbound([]);
+      pageEngine.refreshOverlaysAfterCrossPage();
+    }
+    this._hadCrossPageSpans = false;
+  }
+
+  /** 단일 프레임의 descriptor를 검증·해석한다. 실패 시 descriptor를 소거한다(§6.4). */
+  private _resolveOneFrame(
+    docMeta: RowTableDocMeta,
+    pages: PageData[],
+    pageIndex: number,
+    frame: FrameEngine,
+  ): CrossPageResolution | null {
+    const data = frame.data;
+    if (!data.crossPage) return null;
+    if ((data.rotation ?? 0) !== 0) {
+      this._eraseCrossPageDescriptor(frame, 'D3 rotation');
+      return null;
+    }
+    const resolution = resolveCrossPage(docMeta, pages, pageIndex, data, true);
+    if (!resolution) {
+      this._eraseCrossPageDescriptor(frame, 'D1/D2/D4/D5');
+      return null;
+    }
+    return resolution;
+  }
+
+  /** 중첩 프레임의 descriptor는 소거한다(D5) — 걸침은 면 직속 프레임 전용이다. */
+  private _eraseNestedCrossPageDescriptors(frame: FrameEngine): void {
+    for (const child of frame.childFrameEngines) {
+      if (child.data.crossPage) this._eraseCrossPageDescriptor(child, 'D5 nested');
+      this._eraseNestedCrossPageDescriptors(child);
+    }
+  }
+
+  private _eraseCrossPageDescriptor(frame: FrameEngine, reason: string): void {
+    const { crossPage: _removed, ...rest } = frame.data;
+    const id = frame.data.id ?? '(no id)';
+    frame.data = rest;
+    console.warn(`[cross-page] crossPage descriptor erased (${reason}) — frame ${id}`);
+  }
+
+  /** 해석 결과를 관여 면별 유입 레지스트리에 등록한다(§4.3). */
+  private _registerInbound(
+    inbound: Map<number, CrossPageInboundEntry[]>,
+    resolution: CrossPageResolution,
+    frame: FrameEngine,
+  ): void {
+    const content = frame.contentElement as { textWrapMode?: 'contour' | 'frame' | 'none' } | null;
+    for (let k = 0; k < resolution.pageNumbers.length; k++) {
+      const list = inbound.get(resolution.pageNumbers[k]) ?? [];
+      list.push({
+        frameId: frame.data.id ?? '',
+        ownerPageNumber: resolution.pageNumbers[0],
+        zIndex: frame.renderZIndex,
+        rotationDeg: frame.data.rotation,
+        contentType: frame.contentType,
+        textWrapMode: content?.textWrapMode ?? 'frame',
+        renderRectLocal: localRectOf(resolution, resolution.offsets[k]),
+        renderRectOwner: resolution.renderRect,
+        sourceFrameEngine: frame,
+      });
+      inbound.set(resolution.pageNumbers[k], list);
+    }
   }
 
   /**

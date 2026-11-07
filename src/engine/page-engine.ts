@@ -18,6 +18,7 @@ import { createDirtyError, removeFrameDataFromChildren } from "./types";
 import type { FlipLayoutOptions, FrameMetricsById } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { FrameEngine, type FrameBuildContext } from "./frame-engine";
+import type { CrossPageInboundEntry } from "./cross-page-span";
 
 /** 페이지의 불변 항등 변환 — absTransform 게터가 참조 안정성을 위해 재사용한다. */
 const PAGE_IDENTITY_TRANSFORM: AbsTransform = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
@@ -86,6 +87,14 @@ export class PageEngine {
    * 대체된다. (`TransientOverlay`를 `FrameEngine`으로 캐스팅해 보관한다.)
    */
   private _transientOverlays: FrameEngine[] = [];
+
+  /**
+   * 걸친 면으로 유입되는 스팬 프레임 레지스트리 (§4.3).
+   *
+   * **파생 상태** — 매 문서 레이아웃에서 소거 후 재생성되며 저장 데이터에
+   * 유입되지 않는다. 엔진 기하 캐시와 무관하므로 `_generation`을 올리지 않는다.
+   */
+  private _crossPageInbound: CrossPageInboundEntry[] = [];
 
   /**
    * 문서 기본 스타일 (문서→페이지 상속용).
@@ -355,6 +364,27 @@ export class PageEngine {
   /** 현재 임시 오버랩 회피 대상 (드래그 중 0개 이상). */
   get transientOverlays(): readonly FrameEngine[] {
     return this._transientOverlays;
+  }
+
+  /** 이 면으로 유입되는 걸침 프레임 레지스트리 (파생, 읽기 전용). */
+  get crossPageInbound(): readonly CrossPageInboundEntry[] {
+    return this._crossPageInbound;
+  }
+
+  /**
+   * 레지스트리를 교체한다 — `DocumentEngine._resolveCrossPage`만 호출한다.
+   * 빈 배열 주입은 클린업(이전 스팬 소거)을 의미한다.
+   */
+  setCrossPageInbound(entries: CrossPageInboundEntry[]): void {
+    this._crossPageInbound = entries;
+  }
+
+  /**
+   * 걸침 해석 후 오버레이 문맥을 재동기화하고 비-스레드 텍스트 프레임을 재배치한다.
+   * (§7.1-②-f — `_layoutThreads`가 stories만 처리하므로 명시 호출이 필요하다.)
+   */
+  refreshOverlaysAfterCrossPage(): void {
+    this._refreshTextFrameOverlays(this._childFrameEngines);
   }
 
   /** 문서는 절대 좌표가 (0, 0)에서 시작 */

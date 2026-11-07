@@ -97,6 +97,9 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
 
   private _shadowRoot: ShadowRoot;
   private _root?: HTMLDivElement;
+
+  /** 걸침 관여 면 여부 (§8.1) — containment 완화 상태. */
+  private _spanActive = false;
   private _labelEl: HTMLDivElement | null = null;
 
   /** `data` 세터에서 자식을 재구축할 때 observer 중복 트리거를 방지하는 플래그. */
@@ -211,6 +214,19 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    * @returns PageEngine 인스턴스. 연결 전이면 undefined.
    */
   get engine(): PageEngine | undefined { return this._engine; }
+
+  /**
+   * 걸침 프레임 관여 면의 containment 완화 (§8.1, C-4).
+   *
+   * 걸침 프레임은 소유 면 호스트 박스를 넘어 페인트되므로 `paint` 클립을
+   * 해제해야 한다. `layout` containment는 유지한다 — 자식 배치 계산은
+   * 페이지 내부에서 끝난다.
+   */
+  setSpanActive(active: boolean): void {
+    if (this._spanActive === active) return;
+    this._spanActive = active;
+    if (this._root) this._root.style.contain = active ? 'style' : 'layout paint style';
+  }
 
   /**
    * 이 문서의 GridCalculatorEngine을 반환한다 (엔진 기반).

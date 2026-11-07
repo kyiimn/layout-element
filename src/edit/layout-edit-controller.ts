@@ -8,9 +8,10 @@ import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
 import { genUUID, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid, mmToColumns, mmToColumnsCeil } from "@/utils";
 import { EditManager } from "./edit-manager";
-import { TransientOverlay, inverseRotateDelta } from "@/engine";
-import type { GridCalculatorEngine, FrameEngine, AbsRect, ImageEngine } from "@/engine";
+import { TransientOverlay, inverseRotateDelta, buildRowTable, rowPagesOf, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop } from "@/engine";
+import type { GridCalculatorEngine, FrameEngine, AbsRect, ImageEngine, RowPageEntry } from "@/engine";
 import type { FrameData } from "@/types/layout/frame.type";
+import type { PageData, ParagraphStyle, TextStyle } from "@/types";
 import type { TableCellSelection, CellCoord } from "@/types";
 
 /**
@@ -24,6 +25,35 @@ import type { TableCellSelection, CellCoord } from "@/types";
  * 값 조정 시 이 상수만 변경하면 된다.
  */
 const SNAP_THRESHOLD_PX = 10;
+
+/** 걸침 편집 판정용 문서 엔진 표면 (순환 import 회피 — 덕타이핑). */
+type SpanEditDocEngine = {
+  data: {
+    width: number;
+    height: number;
+    spreadPages?: number;
+    pageStart?: 'left' | 'right';
+    paragraphStyle?: ParagraphStyle;
+    textStyle?: TextStyle;
+  };
+  pageEngines: Array<{ data: PageData }>;
+};
+type SpanEditDocHost = HTMLElement & {
+  crossPageSpan?: boolean;
+  engine?: SpanEditDocEngine;
+  layout?: () => void;
+};
+
+type SpanRowCtx = {
+  doc: SpanEditDocHost;
+  engine: SpanEditDocEngine;
+  pageEls: LayoutPageElement[];
+  rowPages: RowPageEntry[];
+  ownerEntry: RowPageEntry;
+  ownerPageEl: LayoutPageElement;
+  originLeft: number;
+  originTop: number;
+};
 
 /**
  * 드래그 이동 중 frame별 상태를 보관하는 인터페이스.
@@ -1004,6 +1034,11 @@ export class LayoutEditController {
       const startTop = state.startTop;
       const previousContainer = frame.parentElement as HTMLElement | null;
 
+      if (state.dragMoved && this._applySpanDrop(frame, event, startLeft, startTop)) {
+        applyHostTransform(frame, {});
+        return;
+      }
+
       // reparent 모드: transform이 유지된 상태에서 _tryReparent 호출.
       // frame의 left/top은 원래 값이고, transform으로 화면 이동한 상태이므로
       // getBoundingClientRect()가 transform 반영 위치를 반환 → 새 컨테이너 기준 좌표 계산.
@@ -1332,7 +1367,9 @@ export class LayoutEditController {
     // 최종 크기 계산 및 적용
     const deltaX = event.clientX - state.startMouseX;
     const deltaY = event.clientY - state.startMouseY;
-    const { left, top, width, height } = this._computeNewSize(frame, state, deltaX, deltaY);
+    const computedSize = this._computeNewSize(frame, state, deltaX, deltaY);
+    const spanSize = this._applySpanResize(frame, state, event, computedSize);
+    const { left, top, width, height } = spanSize ?? computedSize;
     state.handle = null;
     const prevLeft = frame.left;
     const prevTop = frame.top;
@@ -2418,6 +2455,157 @@ export class LayoutEditController {
     const centerMmX = this._manager.screenPxToMm(centerPxX - containerRect.left);
     const centerMmY = this._manager.screenPxToMm(centerPxY - containerRect.top);
     return { leftMm: centerMmX - wMm / 2, topMm: centerMmY - hMm / 2 };
+  }
+
+  /** 걸침 편집 문서 호스트 (플래그 OFF/단일 페이지면 null). */
+  private _resolveSpanDocHost(): SpanEditDocHost | null {
+    const host = this._manager.pageEl;
+    const doc = host.localName === 'x-layout-document' ? host : host.closest('x-layout-document');
+    const spanDoc = (doc as unknown as SpanEditDocHost | null) ?? null;
+    return spanDoc?.crossPageSpan === true && spanDoc.engine ? spanDoc : null;
+  }
+
+  /** 페이지가 속한 스프레드 행의 기하 문맥 (행 테이블 단일 소스). */
+  private _spanCtxForPage(pageEl: LayoutPageElement): SpanRowCtx | null {
+    const doc = this._resolveSpanDocHost();
+    if (!doc || !doc.engine) return null;
+    const engine = doc.engine;
+    const pageEls = [...doc.querySelectorAll<LayoutPageElement>('x-layout-page')];
+    const pagesData = pageEls
+      .map(el => el.engine?.data)
+      .filter((p): p is PageData => p !== undefined);
+    if (pagesData.length === 0) return null;
+    const meta = engine.data;
+    const table = buildRowTable({
+      width: meta.width,
+      height: meta.height,
+      spread: meta.spreadPages,
+      pageStart: meta.pageStart,
+      paragraphStyle: meta.paragraphStyle,
+      textStyle: meta.textStyle,
+    }, pagesData);
+    const entries = [...table.values()];
+    const ownerEntry = entries.find(e => e.pageData.id !== undefined && e.pageData.id === pageEl.id)
+      ?? entries.find(e => e.pageNumber === pageEl.pageNumber);
+    if (!ownerEntry) return null;
+    const rowPages = rowPagesOf(table, ownerEntry.pageNumber);
+    const rowEls = rowPages
+      .map(e => pageEls.find(el => (el.engine?.data.pageNumber ?? el.pageNumber) === e.pageNumber))
+      .filter((el): el is LayoutPageElement => el !== undefined);
+    if (rowEls.length === 0) return null;
+    return {
+      doc,
+      engine,
+      pageEls,
+      rowPages,
+      ownerEntry,
+      ownerPageEl: pageEl,
+      originLeft: Math.min(...rowEls.map(el => el.getBoundingClientRect().left)),
+      originTop: Math.min(...rowEls.map(el => el.getBoundingClientRect().top)),
+    };
+  }
+
+  /** 인코더 결과를 DOM에 적용한다. 소유 면이 바뀌면 재부모화한다(D-9). */
+  private _applySpanPlacement(frame: LayoutFrameElement, placement: { ownerPageNumber: number; frameData: FrameData }, ctx: SpanRowCtx): LayoutFrameElement {
+    const targetOwner = ctx.pageEls.find(
+      el => (el.engine?.data.pageNumber ?? el.pageNumber) === placement.ownerPageNumber,
+    ) ?? ctx.ownerPageEl;
+    const currentParent = frame.parentElement;
+    if (targetOwner !== currentParent) {
+      (currentParent as unknown as { removeChildData?: (id: string) => void } | null)?.removeChildData?.(frame.id);
+      const newFrame = targetOwner.appendChildData(placement.frameData);
+      ctx.doc.layout?.();
+      return newFrame;
+    }
+    frame.data = placement.frameData;
+    ctx.doc.layout?.();
+    return frame;
+  }
+
+  /**
+   * 걸침 리사이즈 커밋 (§10.3). 좌/우 핸들에서만 동작하며, 스팬이 아니고
+   * 끝점이 소유 면 안이면 null을 반환해 기존 단일 면 경로를 그대로 둔다.
+   */
+  private _applySpanResize(
+    frame: LayoutFrameElement,
+    state: { handle: 'top' | 'bottom' | 'left' | 'right' | 'nw' | 'ne' | 'sw' | 'se' | null },
+    event: MouseEvent,
+    computed: { left: number; top: number; width: number; height: number },
+  ): { left: number; top: number; width: number; height: number } | null {
+    const handle = state.handle;
+    const isLeftHandle = handle === 'left' || handle === 'nw' || handle === 'sw';
+    const isRightHandle = handle === 'right' || handle === 'ne' || handle === 'se';
+    if (!isLeftHandle && !isRightHandle) return null;
+    if (!(frame.parentElement instanceof LayoutPageElement)) return null;
+    const ctx = this._spanCtxForPage(frame.parentElement as LayoutPageElement);
+    if (!ctx) return null;
+    const data = frame.engine?.data ?? frame.data;
+    if (isLeftHandle && !data.crossPage) return null;
+    const manager = this._manager;
+    const edgeRowMm = manager.screenPxToMm(event.clientX - ctx.originLeft);
+    if (isRightHandle && !data.crossPage) {
+      const terminal = pageAtRowX(ctx.rowPages, edgeRowMm);
+      if (!terminal || terminal.pageNumber === ctx.ownerEntry.pageNumber) return null;
+    }
+    const placement = isLeftHandle
+      ? encodeSpanResizeLeft(ctx.rowPages, ctx.ownerEntry.pageNumber, data, edgeRowMm)
+      : encodeSpanResizeRight(ctx.rowPages, ctx.ownerEntry.pageNumber, data, edgeRowMm);
+    const applied = this._applySpanPlacement(frame, placement, ctx);
+    if (applied !== frame) this._manager.selectLayout(applied);
+    const fd = placement.frameData;
+    void computed;
+    return { left: fd.left, top: fd.top, width: fd.width, height: fd.height };
+  }
+
+  /**
+   * 걸침 드롭 커밋 (§10.4). 드롭 사각형이 2+ 면과 실질 교차하면 스팬 배치,
+   * 스팬 프레임이 1면 내로 떨어지면 descriptor를 소거한다(명시적 전환).
+   *
+   * @returns true면 스팬 배치가 적용되어 호출자가 일반 이동 경로를 건너뛴다.
+   */
+  private _applySpanDrop(
+    frame: LayoutFrameElement,
+    event: MouseEvent,
+    startLeft: number,
+    startTop: number,
+  ): boolean {
+    if (!(frame.parentElement instanceof LayoutPageElement)) return false;
+    const ownerPageEl = frame.parentElement as LayoutPageElement;
+    const ctx = this._spanCtxForPage(ownerPageEl);
+    if (!ctx) return false;
+    const manager = this._manager;
+    const rect = frame.getBoundingClientRect();
+    const dropRect = {
+      left: manager.screenPxToMm(rect.left - ctx.originLeft),
+      top: manager.screenPxToMm(rect.top - ctx.originTop),
+      width: manager.screenPxToMm(rect.width),
+      height: manager.screenPxToMm(rect.height),
+    };
+    const data = frame.engine?.data ?? frame.data;
+    const placement = encodeSpanDrop(ctx.rowPages, data, dropRect);
+    if (placement) {
+      const applied = this._applySpanPlacement(frame, placement, ctx);
+      manager.selectLayout(applied);
+      manager._dispatchLayoutMove(
+        applied,
+        startLeft,
+        startTop,
+        applied.left,
+        applied.top,
+        false,
+        (applied.parentElement as HTMLElement | null) ?? undefined,
+        ownerPageEl,
+      );
+      return true;
+    }
+    if (data.crossPage) {
+      const under = manager.resolvePageAtPoint(event.clientX, event.clientY);
+      if (under === ownerPageEl) {
+        frame.crossPage = undefined;
+        ctx.doc.layout?.();
+      }
+    }
+    return false;
   }
 
   private _tryReparent(

@@ -31,6 +31,11 @@
 | `verify-cross-page-overlap.mjs` | 정합성 (브라우저) | 크로스페이지 드래그 중 오버랩 회피 — 드래그 중(drag, mouseup 전) 대상 페이지 문단 `overlayEngines`에 `TransientOverlay` 주입, 드롭 후 실제 `FrameEngine`으로 대체 + 임시 오버레이 해제, 런타임 에러 0 | ALL PASS (서버 없으면 자동 스폰) |
 | `verify-transient-image-overlay.mjs` | 정합성 (Node) | 크로스페이지 드래그 중 이미지(contour) 임시 오버레이 병진 — `TransientImageOverlay.displayRect` 대상 페이지 좌표 병진, `computeTextWrap` 병진 불변(부분 x 오프셋 byte-identical), 비교차 라인 NONE | ALL PASS |
 | `verify-rotation-reparent.mjs` | 정합성 (브라우저) | 회전 frame reparent(v1 가드 해제) — 회전 frame 드롭 시 p1→p2 이동/rotation 보존/position 유지/런타임 에러 0 | ALL PASS (서버 없으면 자동 스폰) |
+| `verify-row-table.mjs` | 정합성 (브라우저) | 행 테이블 ↔ `_layoutPageOrder` 배치 일치 — `buildRowTable` leftMm/row 예측 vs 실제 문서 DOM(spread 1/2/4 × pageStart left/right, A7 행 내 상단 정렬) | ALL PASS (26항목) |
+| `verify-cross-page-render-browser.mjs` | 정합성 (브라우저) | 걸침 프레임 렌더 — 스팬 폭/좌표(mm)·텍스트 호스트 폭·복합 단 컬럼(7)·관여 면 containment 완화(A1)·z>=1(A8)·플래그 OFF 클린업·런타임 에러 0 | ALL PASS |
+| `verify-cross-page-edit-browser.mjs` | 정합성 (브라우저) | 걸침 편집 — 다중 면 insert(descriptor 생성·스팬 렌더·레지스트리)·스팬 이동(부작용 소거 없음)·우측 리사이즈 축소(descriptor 소거·클린업) 실 마우스 이벤트 | ALL PASS |
+| `verify-cross-page-geometry.mjs` | 정합성 (엔진) | 다중 면 걸침 기하 서비스 — 행 테이블(`_layoutPageOrder` 공식)·경계 면 판정·정규화·4경로 인코더(insert/resize-right/resize-left/drop/property)·해석기 복합 단/I-1/I-2/소거 D1~D5/회전 SAT (71항목) | ALL PASS |
+| `verify-cross-page-fidelity.mjs` | 정합성 (엔진) | 걸침 프레임 엔진 정합성 — 스팬 기하 적용(I-1)·텍스트 복합 단(I-2)·유입 레지스트리·1단 제목 보호·플래그 OFF 무영향·G-8 round-trip/undo·descriptor 소거·스레딩 무수정 (38항목) | ALL PASS |
 | `verify-crosspage-gutter.mjs` | 정합성 (브라우저) | 크로스페이지 드래그 × 스프레드 거터 통과 — 거터(행 사이 30mm, `resolvePageAtPoint` null)를 지나도 `_resolveCrossPageDrag` sticky 상태로 크로스페이지 모드 유지. 차등 검증(A 직행 vs B 거터 경유 드롭 위치 동일) + mid-drag transform 유지(원 페이지 튕김 없음) | ALL PASS (서버 없으면 자동 스폰 — 포트 5212) |
 | `verify-textWrap-none.mjs` | 정합성 (엔진) | textWrapMode 'none' 시맨틱 — 단일 관문(computeTextWrapSizeMm)에서 NONE 조기 반환, frame/path 회피 유지 | ALL PASS |
 | `verify-threading.mjs` | 정합성 (엔진) | 텍스트 스레딩 — 비-스레드 회귀/단일 프레임 기준선/feed-forward/콘텐츠 무결성/런 슬라이싱/pull-back/extractData round-trip/overset/threadTail 마킹/**지오메트리 행렬 81조합**/childrenData 삼분 계약/writeback 방어/printPostData 패리티/**변경 감지 스킵**/**프레임 경계 금칙 교정**/**테이블 셀 프레임 행 삭제**/**프레임 내부 \n 커서 레인지 정합([19] — 엔터 후 커서 +1 회귀 방어)** | ALL PASS |
