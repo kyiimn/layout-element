@@ -84,7 +84,6 @@ Before working on any feature, you **must** read the corresponding documentation
 | Vanilla JS API reference | `docs/API.md` | Custom Element public API (properties, methods, events), utility functions, constants |
 | React component layer | `docs/REACT_COMPONENT.md` | React wrapper components, props, hooks (`useEditManager`, `useLayoutElement`, `useEditableText`) |
 | Engine layer (Node.js) | `docs/ENGINE.md` | `src/engine/` classes, ppm injection, RGBA data, overlap detection, Node.js compatibility |
-| Cross-page frames (스프레드 N면 걸침 — 설계 완료, 구현 미착수) | `docs/CROSS_PAGE_FRAME.md` | MUST LOAD before touching cross-page frame geometry, composite columns, fold split, or projection: 원본 면 소유 + 건넌 면 투영 계약 (Model A), **N면 걸침 (destCount — 중간 면 전체 관통, 끝 면 부분 폭)**, 세그먼트 O 공간 좌표계, 면 쌍마다 거터 `F_i = prev.paddingRight + next.paddingLeft`, 복합 단 주입 (`TextFrameEngineData.crossPageColumns` — extractData는 선언값만 반환하는 예외 계약), 인쇄 세그먼트별 fragment 분할 (임계값 = 콘텐츠 우측 에지), v1 제외 목록 (absolute/rotation/이미지/스레딩/오버랩 회피/prev/비연속 슬롯), Phase 1~5 순서 계약 (인쇄 먼저, 화면 투영 나중) |
 
 ## Build Output
 
