@@ -92,6 +92,9 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   private _progressive?: boolean;
   private _progressiveOptions: ProgressiveLayoutResolvedOptions = resolveProgressiveOptions(undefined);
 
+  /** 다중 면 걸침 피처 플래그 (기본 OFF) — `DocumentEngine` 게이트로 전달된다. */
+  private _crossPageSpan = false;
+
   /**
    * 문서 `data` 세터 reconcile 중 페이지의 조기 표시 패스를 억제하는 플래그.
    * 세터 진입에서 인상되어 세터 반환 시점(동기 범위)에 해제된다 — 비동기 청크 펌프와 겹치지 않는다.
@@ -256,6 +259,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         res.colorRegistry,
         this._ppm,
       );
+      this._engine.crossPageSpan = this._crossPageSpan;
     } else {
       this._engine.data = docData;
       this._engine.ppm = this._ppm;
@@ -977,6 +981,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
           res.colorRegistry,
           this._ppm,
         );
+        this._engine.crossPageSpan = this._crossPageSpan;
       } else {
         this._engine.data = docData;
         this._engine.ppm = this._ppm;
@@ -1176,6 +1181,24 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     if (!this._progressiveOptions.enabled && (this._displayPassQueue.size > 0 || this._deferDisplayPass)) {
       this.flushProgressiveLayout();
     }
+  }
+
+  /**
+   * 다중 면 걸침(스팬) 활성화 여부. 기본 OFF (CROSS_PAGE_FRAME.md D-21).
+   *
+   * 게이트는 엔진 레이아웃 패스 안에 있으므로, 토글 시 재레이아웃해야 해석
+   * 결과가 즉시 반영된다. OFF에서는 스팬 해석이 즉시 반환되어 비걸침 문서가
+   * 기존 동작과 byte-identical을 유지한다.
+   */
+  get crossPageSpan(): boolean { return this._crossPageSpan; }
+
+  set crossPageSpan(value: boolean) {
+    const next = value === true;
+    if (this._crossPageSpan === next) return;
+    this._crossPageSpan = next;
+    if (!this._engine) return;
+    this._engine.crossPageSpan = next;
+    this.layout();
   }
 
   set paragraphStyle(value: ParagraphStyle) {

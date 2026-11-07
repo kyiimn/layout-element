@@ -30,6 +30,37 @@ export type FrameBorderStyle = 'solid' | 'dotted' | 'dashed';
 export type FrameRole = 'group-article' | 'body' | 'image' | 'title' | 'caption' | 'group-image' | 'header' | 'ad' | 'none';
 
 /**
+ * 다중 면 걸침(스팬) 선언형 descriptor — `FrameData.crossPage`.
+ *
+ * 선언만 저장한다 (파생 렌더 기하는 저장 금지 — `docs/CROSS_PAGE_FRAME.md` §4).
+ * 소유 면은 항상 스팬의 최좌측 면으로 정규화되므로 `direction`은 `'next'` 고정이다.
+ * 적용 대상은 면 직속(페이지 자식)이며 회전 없는 프레임뿐이다 — 중첩 프레임
+ * descriptor는 소거된다(§6.4 D5).
+ *
+ * @example
+ * ```ts
+ * // static: 2면에 걸치고 끝 면에서 3단 차지
+ * { left: 2, top: 0, width: 4, height: 10, crossPage: { direction: 'next', destCount: 1, destWidth: 3 } }
+ *
+ * // absolute: 2면을 60mm 폭으로 걸침
+ * { left: 10, top: 20, width: 80, height: 30, position: 'absolute', crossPage: { direction: 'next', destCount: 1, destWidthMm: 60 } }
+ * ```
+ */
+export type CrossPageDescriptor = {
+  /** 걸침 방향 — 소유 면 = 최좌측 정규화이므로 항상 `'next'` */
+  direction: 'next';
+
+  /** 걸친 면 수 n (≥ 1) */
+  destCount: number;
+
+  /** `position: 'static'` 전용 — 끝 면에서 차지할 단 수 */
+  destWidth?: number;
+
+  /** `position: 'absolute'` 전용 — 끝 면 content 좌측 기준 mm 폭 */
+  destWidthMm?: number;
+};
+
+/**
  * 위치 지정 가능한 컨테이너 데이터.
  *
  * `position` 값에 따라 `left`/`width`의 의미가 달라진다:
@@ -194,6 +225,12 @@ export type FrameData = {
    * ```
    */
   rotation?: number;
+
+  /**
+   * 다중 면 걸침 선언 (descriptor). 생략 시 단일 면 프레임 — 기존 동작과
+   * byte-identical. 렌더 기하는 이 선언에서 파생되며 저장되지 않는다.
+   */
+  crossPage?: CrossPageDescriptor;
 
   /** 자식 요소들. 복수의 중첩 프레임이거나 단일 컨텐츠(문단, 텍스트, 이미지, 테이블)이다. */
   children?: FrameData[] | TextFrameData | TextData | ImageData | TableData;

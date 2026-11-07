@@ -63,6 +63,15 @@ export class DocumentEngine {
   private _pageEngines: PageEngine[] = [];
   private _storyEngine: StoryEngine | null = null;
 
+  /**
+   * 다중 면 걸침(스팬) 피처 플래그 (CROSS_PAGE_FRAME.md D-21).
+   *
+   * 기본 OFF. OFF이면 `_resolveCrossPage`가 즉시 반환하므로 비걸침 문서는
+   * 0비용·byte-identical이다. `DocumentData`에 저장하지 않는다 — 직렬화
+   * 데이터에는 선언 descriptor만 존재해야 한다.
+   */
+  private _crossPageSpan = false;
+
   private constructor(
     data: DocumentData,
     fontLoader: FontLoaderEngine,
@@ -108,6 +117,10 @@ export class DocumentEngine {
 
   get ppm(): number { return this._ppm; }
   set ppm(v: number) { this._ppm = v; }
+
+  /** 다중 면 걸침 피처 플래그 (기본 OFF). 다음 `layout()`부터 적용된다. */
+  get crossPageSpan(): boolean { return this._crossPageSpan; }
+  set crossPageSpan(v: boolean) { this._crossPageSpan = v === true; }
 
   get paragraphStyle(): ParagraphStyle | undefined { return this._data.paragraphStyle; }
   get textStyle(): TextStyle | undefined { return this._data.textStyle; }
@@ -161,7 +174,23 @@ export class DocumentEngine {
    */
   layout(): void {
     this._ensureAutoThreads();
+    this._resolveCrossPage();
     this._layoutThreads();
+  }
+
+  /**
+   * 다중 면 걸침 해석·레지스트리·foreign overlay 주입 (CROSS_PAGE_FRAME.md §7.1-②).
+   *
+   * 삽입 지점은 `_layoutThreads()` 직전이다 — 진입 시점에 각 페이지의
+   * `page.layout()`은 이미 완료되어 있다(DOM: `document.element.ts`,
+   * Node/pdf-gen: 페이지별 `engine.layout()` → `adoptPageEngines`).
+   * `_layoutThreads()`는 stories만 처리하므로, 스팬 자식 엔진 동기화와
+   * 비-스레드 텍스트 재레이아웃도 이 지점의 책임이다(§7.1-②-e).
+   */
+  private _resolveCrossPage(): void {
+    if (!this._crossPageSpan) return;
+    // R1 착수 지점: buildRowTable → descriptor 검증(§6.4)·회전 쿼드 스캔 →
+    // 레지스트리 재생성 → applyCrossPageSpan → foreign overlay 주입(§11).
   }
 
   /**

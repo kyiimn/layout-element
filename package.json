@@ -36,8 +36,8 @@
   },
   "scripts": {
     "dev": "vite dev",
-    "build": "vite build && vite build --config vite.config.react.ts && vite build --config vite.config.engine.ts",
-    "build:obfuscate": "vite build && vite build --config vite.config.react.ts && vite build --config vite.config.engine.ts && node scripts/obfuscate.mjs",
+    "build": "vite build && vite build --config vite.config.react.ts && vite build --config vite.config.engine.ts && node scripts/check-dist-stamp.mjs --write",
+    "build:obfuscate": "vite build && vite build --config vite.config.react.ts && vite build --config vite.config.engine.ts && node scripts/obfuscate.mjs && node scripts/check-dist-stamp.mjs --write",
     "preview": "vite preview",
     "verify:engine": "npx tsx scripts/verify-engine-node.mjs",
     "test": "npx playwright test",
