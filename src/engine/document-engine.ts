@@ -25,10 +25,12 @@ import { buildRowTable, type RowPageEntry, type RowTableDocMeta } from "./cross-
 import {
   localRectOf,
   resolveCrossPage,
+  resolveRotatedCrossPage,
   type CrossPageInboundEntry,
   type CrossPageResolution,
 } from "./cross-page-span";
 import type { CrossPageSpanOverride } from "./frame-engine";
+import { TransientOverlay } from "./transient-overlay";
 import { TextFrameEngine } from "./text-frame-engine";
 import type { FrameEngine } from "./frame-engine";
 import type { ImageEngine } from "./image-engine";
@@ -82,6 +84,21 @@ export class DocumentEngine {
 
   /** 이전 레이아웃에서 스팬을 적용했는지 — 플래그 OFF 시 명시적 클린업 트리거(D-20). */
   private _hadCrossPageSpans = false;
+
+  /** 이전 레이아웃에서 foreign overlay가 적용되었는지 — 플래그 OFF 클린업 트리거. */
+  private _hadForeignOverlays = false;
+
+  /** foreign overlay 토폴로지 캐시 — 쌍 후보는 시그니처 변경 시에만 재열거한다(§11.2). */
+  private _foreignTopologyKey = '';
+  private _foreignPairs: Array<{
+    source: FrameEngine;
+    sourcePageNumber: number;
+    targetPageNumber: number;
+    targetPageIndex: number;
+  }> = [];
+
+  /** 면별 foreign overlay 적용 목록 캐시 — 시그니처 동일 시 인스턴스를 재사용한다. */
+  private _foreignPageCache = new Map<number, { sig: string; list: FrameEngine[] }>();
 
   private constructor(
     data: DocumentData,
@@ -200,7 +217,7 @@ export class DocumentEngine {
    */
   private _resolveCrossPage(): void {
     if (!this._crossPageSpan) {
-      if (this._hadCrossPageSpans) this._clearCrossPageState();
+      if (this._hadCrossPageSpans || this._hadForeignOverlays) this._clearCrossPageState();
       return;
     }
     if (this._pageEngines.length === 0) return;
@@ -245,7 +262,8 @@ export class DocumentEngine {
             frame.data = data;
           }
         }
-        if (data.crossPage) {
+        const rotated = (data.rotation ?? 0) !== 0;
+        if (data.crossPage || rotated) {
           const resolution = this._resolveOneFrame(docMeta, pages, pageIndex, frame);
           if (resolution) {
             override = {
@@ -275,7 +293,156 @@ export class DocumentEngine {
       pageEngine.setCrossPageInbound(list);
       if (touchedPages.has(pageEngine)) pageEngine.refreshOverlaysAfterCrossPage();
     }
+    const overlayChanged = this._buildForeignOverlays(table);
+    this._hadForeignOverlays = this._foreignPageCache.size > 0;
+    for (const pageEngine of overlayChanged) pageEngine.refreshOverlaysAfterCrossPage();
+
     this._hadCrossPageSpans = hadSpans;
+  }
+
+  /** foreign overlay 대상 프레임의 textWrapMode (콘텐츠 엔진 위임). */
+  private _wrapModeOf(frame: FrameEngine): 'contour' | 'frame' | 'none' {
+    const content = frame.contentElement as { textWrapMode?: 'contour' | 'frame' | 'none' } | null;
+    return content?.textWrapMode ?? 'frame';
+  }
+
+  /**
+   * 양방향 대칭 쌍을 열거한다(§11.1).
+   *
+   * 같은 행의 서로 다른 두 면 (Pa, Pb)에서, Pb 소속 프레임 U의 행-로컬 수평
+   * 구간이 Pa 소속 프레임 T의 구간과 교차하고 `U.renderZIndex > T.renderZIndex`
+   * 이면 U를 Pa의 foreign overlay로 등록한다. 이 단일 공식이 정방향(스팬→걸친 면),
+   * 역방향(고-z 광고/이미지→스팬 텍스트), 스팬×스팬을 모두 커버한다.
+   */
+  private _enumerateForeignPairs(
+    rows: Map<number, RowPageEntry[]>,
+    pageEngines: PageEngine[],
+  ): Array<{ source: FrameEngine; sourcePageNumber: number; targetPageNumber: number; targetPageIndex: number }> {
+    const EPS = 1e-6;
+    const pairs: Array<{ source: FrameEngine; sourcePageNumber: number; targetPageNumber: number; targetPageIndex: number }> = [];
+    for (const row of rows.values()) {
+      for (const targetEntry of row) {
+        const targetPage = pageEngines[targetEntry.pageIndex];
+        if (!targetPage) continue;
+        for (const sourceEntry of row) {
+          if (sourceEntry.pageIndex === targetEntry.pageIndex) continue;
+          const sourcePage = pageEngines[sourceEntry.pageIndex];
+          if (!sourcePage) continue;
+          for (const source of sourcePage.childFrameEngines) {
+            if (this._wrapModeOf(source) === 'none') continue;
+            const sa = source.rotatedAabbOf();
+            const sx1 = sourceEntry.leftMm + sa.absLeft;
+            const sx2 = sx1 + sa.absWidth;
+            let inject = false;
+            for (const target of targetPage.childFrameEngines) {
+              if (target === source) continue;
+              const ta = target.rotatedAabbOf();
+              const tx1 = targetEntry.leftMm + ta.absLeft;
+              const tx2 = tx1 + ta.absWidth;
+              if (!(sx1 < tx2 - EPS && tx1 < sx2 - EPS)) continue;
+              if (!(sa.absTop < ta.absTop + ta.absHeight - EPS && ta.absTop < sa.absTop + sa.absHeight - EPS)) continue;
+              if (source.renderZIndex > target.renderZIndex) {
+                inject = true;
+                break;
+              }
+            }
+            if (inject) {
+              pairs.push({
+                source,
+                sourcePageNumber: sourceEntry.pageNumber,
+                targetPageNumber: targetEntry.pageNumber,
+                targetPageIndex: targetEntry.pageIndex,
+              });
+            }
+          }
+        }
+      }
+    }
+    return pairs;
+  }
+
+  /**
+   * 면별 foreign overlay 목록을 재구성·diff 적용한다(§11.2).
+   *
+   * 토폴로지(프레임 id/z/textWrapMode 구성)가 불변이면 쌍 재열거를 생략하고,
+   * rect만 갱신한다. 시그니처가 같은 면은 이전 래퍼 인스턴스를 재사용해
+   * `_generation` bump(문단 재래핑)을 막는다. 목록이 빈 면은 명시적 `[]`로
+   * 클린업한다(sticky).
+   *
+   * @returns foreign overlay가 실제로 바뀐 면 엔진 집합
+   */
+  private _buildForeignOverlays(table: Map<number, RowPageEntry>): Set<PageEngine> {
+    const pageEngines = this._pageEngines;
+    const rows = new Map<number, RowPageEntry[]>();
+    for (const entry of table.values()) {
+      const list = rows.get(entry.row) ?? [];
+      list.push(entry);
+      rows.set(entry.row, list);
+    }
+    for (const list of rows.values()) list.sort((a, b) => a.pos - b.pos);
+
+    const sigParts: string[] = [];
+    for (const entry of table.values()) {
+      const pe = pageEngines[entry.pageIndex];
+      if (!pe) continue;
+      for (const frame of pe.childFrameEngines) {
+        sigParts.push(`${entry.pageIndex}:${frame.data.id ?? ''}:${frame.renderZIndex}:${this._wrapModeOf(frame)}`);
+      }
+    }
+    sigParts.sort();
+    const topologyKey = sigParts.join('|');
+    if (topologyKey !== this._foreignTopologyKey) {
+      this._foreignTopologyKey = topologyKey;
+      this._foreignPairs = this._enumerateForeignPairs(rows, pageEngines);
+    }
+
+    const nextCache = new Map<number, { sig: string; list: FrameEngine[] }>();
+    const changed = new Set<PageEngine>();
+    for (const entry of table.values()) {
+      const pe = pageEngines[entry.pageIndex];
+      if (!pe) continue;
+      const entries: Array<{ source: FrameEngine; id: string; rect: AbsRect }> = [];
+      const sourceEntry = table.get(entry.pageNumber);
+      for (const pair of this._foreignPairs) {
+        if (pair.targetPageNumber !== entry.pageNumber) continue;
+        const sourceGeometry = table.get(pair.sourcePageNumber);
+        const targetGeometry = sourceEntry;
+        if (!sourceGeometry || !targetGeometry) continue;
+        const dx = sourceGeometry.leftMm - targetGeometry.leftMm;
+        const abs = pair.source.absRect;
+        entries.push({
+          source: pair.source,
+          id: pair.source.data.id ?? '',
+          rect: { absLeft: abs.absLeft + dx, absTop: abs.absTop, absWidth: abs.absWidth, absHeight: abs.absHeight },
+        });
+      }
+      entries.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      const sig = entries
+        .map(e => `${e.id}:${e.rect.absLeft.toFixed(3)}:${e.rect.absTop.toFixed(3)}:${e.rect.absWidth.toFixed(3)}:${e.rect.absHeight.toFixed(3)}`)
+        .join('|');
+      const prev = this._foreignPageCache.get(entry.pageNumber);
+      let list: FrameEngine[];
+      if (prev && prev.sig === sig) {
+        list = prev.list;
+      } else {
+        list = entries.map(e => new TransientOverlay(e.source, e.rect) as unknown as FrameEngine);
+      }
+      if (entries.length > 0 || prev) nextCache.set(entry.pageNumber, { sig, list });
+      if (!prev || prev.sig !== sig) {
+        pe.setForeignOverlays(list);
+        changed.add(pe);
+      }
+    }
+    for (const [pageNumber, prev] of this._foreignPageCache) {
+      if (nextCache.has(pageNumber)) continue;
+      const pe = pageEngines.find(p => p.data.pageNumber === pageNumber);
+      if (pe) {
+        pe.setForeignOverlays([]);
+        if (prev.list.length > 0) changed.add(pe);
+      }
+    }
+    this._foreignPageCache = nextCache;
+    return changed;
   }
 
   /** 플래그 OFF 전환 시 잔존 오버라이드/레지스트리를 소거한다(D-20 sticky 클린업). */
@@ -285,9 +452,14 @@ export class DocumentEngine {
         if (frame.crossPageSpan) frame.applyCrossPageSpan(null);
       }
       if (pageEngine.crossPageInbound.length > 0) pageEngine.setCrossPageInbound([]);
+      if (pageEngine.foreignOverlays.length > 0) pageEngine.setForeignOverlays([]);
       pageEngine.refreshOverlaysAfterCrossPage();
     }
+    this._foreignPageCache.clear();
+    this._foreignPairs = [];
+    this._foreignTopologyKey = '';
     this._hadCrossPageSpans = false;
+    this._hadForeignOverlays = false;
   }
 
   /** 단일 프레임의 descriptor를 검증·해석한다. 실패 시 descriptor를 소거한다(§6.4). */
@@ -298,10 +470,11 @@ export class DocumentEngine {
     frame: FrameEngine,
   ): CrossPageResolution | null {
     const data = frame.data;
-    if (!data.crossPage) return null;
+    if (!data.crossPage && (data.rotation ?? 0) === 0) return null;
     if ((data.rotation ?? 0) !== 0) {
-      this._eraseCrossPageDescriptor(frame, 'D3 rotation');
-      return null;
+      // D3: 회전 프레임의 descriptor는 소거하고 쿼드 기하 자동 걸침으로 전환한다(R4).
+      if (data.crossPage) this._eraseCrossPageDescriptor(frame, 'D3 rotation');
+      return resolveRotatedCrossPage(docMeta, pages, pageIndex, frame.data);
     }
     const resolution = resolveCrossPage(docMeta, pages, pageIndex, data, true);
     if (!resolution) {
@@ -338,7 +511,7 @@ export class DocumentEngine {
       list.push({
         frameId: frame.data.id ?? '',
         ownerPageNumber: resolution.pageNumbers[0],
-        zIndex: frame.renderZIndex,
+        zIndex: Math.max(1, frame.zIndex),
         rotationDeg: frame.data.rotation,
         contentType: frame.contentType,
         textWrapMode: content?.textWrapMode ?? 'frame',

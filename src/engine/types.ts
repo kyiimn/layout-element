@@ -247,6 +247,13 @@ export interface FrameEngineParent {
   isDocument: boolean;
   overlayElements: FrameEngine[];
   childFrameEngines: FrameEngine[];
+  /**
+   * 걸친 면으로 유입되는 foreign overlay 소스 (PageEngine만 제공).
+   *
+   * `FrameEngine.overlayElements`가 이 목록을 형제 프레임과 병합해 단일
+   * 게이트웨이를 이룬다(§11.4). 문서/프레임/셀은 미제공(undefined).
+   */
+  readonly foreignOverlays?: readonly FrameEngine[];
   findFrameEngineById(id: string): FrameEngine | undefined;
   paddingTop: number;
   /** Generation counter — child FrameEngine uses this to detect parent changes for cache invalidation. */

@@ -317,7 +317,8 @@ export class FrameEngine {
    * 오버랩 쌍 열거와 `overlayElements` 게터 필터가 같은 값을 보도록 단일화한다.
    */
   get renderZIndex(): number {
-    return this._data.crossPage ? Math.max(1, this.zIndex) : this.zIndex;
+    const isSpan = this._data.crossPage !== undefined || this._crossPageSpan !== null;
+    return isSpan ? Math.max(1, this.zIndex) : this.zIndex;
   }
 
   /** 프레임 role */
@@ -866,6 +867,7 @@ export class FrameEngine {
     const parentGen = this._parent.generation;
     const selfGen = this._generation;
     const siblingFramees = this._parent.childFrameEngines;
+    const foreignFramees = this._parent.foreignOverlays ?? [];
     let siblingGenSum = 0;
     for (const s of siblingFramees) siblingGenSum += s._generation;
 
@@ -885,7 +887,9 @@ export class FrameEngine {
     }
 
     const self = this;
-    let overlay = siblingFramees.filter(e => e !== self && e.zIndex > this.zIndex);
+    let overlay = [...siblingFramees, ...foreignFramees].filter(
+      e => e !== self && e.zIndex > this.renderZIndex,
+    );
     overlay = overlay.filter(e => {
       const ct = e.contentType;
       if (ct === 'image') {

@@ -97,6 +97,14 @@ export class PageEngine {
   private _crossPageInbound: CrossPageInboundEntry[] = [];
 
   /**
+   * 다른 면 소속 프레임의 페이지-로컬 뷰 목록 (foreign overlay, §11.4).
+   *
+   * `FrameEngine.overlayElements`가 형제 목록과 병합하는 단일 게이트웨이의
+   * 입력이다. 파생 상태 — 매 문서 레이아웃에서 재생성/클린업된다.
+   */
+  private _foreignOverlays: FrameEngine[] = [];
+
+  /**
    * 문서 기본 스타일 (문서→페이지 상속용).
    *
    * `DocumentEngine.adoptPageEngines()`가 주입한다. effective 스타일
@@ -377,6 +385,24 @@ export class PageEngine {
    */
   setCrossPageInbound(entries: CrossPageInboundEntry[]): void {
     this._crossPageInbound = entries;
+  }
+
+  /** 이 면으로 유입되는 foreign overlay 소스 (읽기 전용). */
+  get foreignOverlays(): readonly FrameEngine[] {
+    return this._foreignOverlays;
+  }
+
+  /**
+   * foreign overlay 목록을 교체한다. 목록이 실제로 바뀐 경우에만
+   * `_generation`을 올려 자식 프레임의 `overlayElements` 캐시를 무효화한다.
+   */
+  setForeignOverlays(overlays: FrameEngine[]): void {
+    if (this._foreignOverlays.length === overlays.length
+      && overlays.every((o, i) => o === this._foreignOverlays[i])) {
+      return;
+    }
+    this._foreignOverlays = overlays;
+    this._generation++;
   }
 
   /**

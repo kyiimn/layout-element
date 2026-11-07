@@ -171,6 +171,19 @@ export class TransientOverlay {
     };
   }
 
+  /**
+   * 렌더 z-순서 (소스 위임). `overlayElements`의 `e.zIndex > this.zIndex`
+   * 필터가 이 값을 읽어야 승인된 쌍이 이중 게이트에서 탈락하지 않는다(§11.3).
+   */
+  get zIndex(): number {
+    return this._source.renderZIndex;
+  }
+
+  /** 자식 엔진 (소스 위임) — `contentType === null` 컨테이너 분기 대응. */
+  get childEngines() {
+    return this._source.childEngines;
+  }
+
   /** 콘텐츠 타입 (소스 frame 위임). 이미지면 픽셀 판정 경로가 활성화된다. */
   get contentType(): FrameContentType {
     return this._source.contentType;

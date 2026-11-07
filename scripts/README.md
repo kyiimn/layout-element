@@ -34,6 +34,8 @@
 | `verify-row-table.mjs` | 정합성 (브라우저) | 행 테이블 ↔ `_layoutPageOrder` 배치 일치 — `buildRowTable` leftMm/row 예측 vs 실제 문서 DOM(spread 1/2/4 × pageStart left/right, A7 행 내 상단 정렬) | ALL PASS (26항목) |
 | `verify-cross-page-render-browser.mjs` | 정합성 (브라우저) | 걸침 프레임 렌더 — 스팬 폭/좌표(mm)·텍스트 호스트 폭·복합 단 컬럼(7)·관여 면 containment 완화(A1)·z>=1(A8)·플래그 OFF 클린업·런타임 에러 0 | ALL PASS |
 | `verify-cross-page-edit-browser.mjs` | 정합성 (브라우저) | 걸침 편집 — 다중 면 insert(descriptor 생성·스팬 렌더·레지스트리)·스팬 이동(부작용 소거 없음)·우측 리사이즈 축소(descriptor 소거·클린업) 실 마우스 이벤트 | ALL PASS |
+| `verify-cross-page-rotation.mjs` | 정합성 (엔진) | 회전 자동 걸침 — 쿼드 2면 등록·R-4 폭 오버라이드 없음·frame-local 단·D3 descriptor 소거 후 자동 전환·역방향 회전 소스 AABB 병진·sticky 클린업 (17항목) | ALL PASS |
+| `verify-cross-page-overlap-node.mjs` | 정합성 (엔진) | 걸침 오버랩 — 양방향 대칭 쌍(정방향·역방향·스팬×스팬)·z 타이 무회피·표 셀 내부 회피·토폴로지 캐시(참조 유지/generation 무변화)·sticky 클린업 (16항목) | ALL PASS |
 | `verify-cross-page-geometry.mjs` | 정합성 (엔진) | 다중 면 걸침 기하 서비스 — 행 테이블(`_layoutPageOrder` 공식)·경계 면 판정·정규화·4경로 인코더(insert/resize-right/resize-left/drop/property)·해석기 복합 단/I-1/I-2/소거 D1~D5/회전 SAT (71항목) | ALL PASS |
 | `verify-cross-page-fidelity.mjs` | 정합성 (엔진) | 걸침 프레임 엔진 정합성 — 스팬 기하 적용(I-1)·텍스트 복합 단(I-2)·유입 레지스트리·1단 제목 보호·플래그 OFF 무영향·G-8 round-trip/undo·descriptor 소거·스레딩 무수정 (38항목) | ALL PASS |
 | `verify-crosspage-gutter.mjs` | 정합성 (브라우저) | 크로스페이지 드래그 × 스프레드 거터 통과 — 거터(행 사이 30mm, `resolvePageAtPoint` null)를 지나도 `_resolveCrossPageDrag` sticky 상태로 크로스페이지 모드 유지. 차등 검증(A 직행 vs B 거터 경유 드롭 위치 동일) + mid-drag transform 유지(원 페이지 튕김 없음) | ALL PASS (서버 없으면 자동 스폰 — 포트 5212) |
