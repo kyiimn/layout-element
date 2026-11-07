@@ -913,3 +913,42 @@ layout-ui는 **dist**를 import한다. 2차 구현에서 페이즈별 재빌드 
 **신규 회귀**: `verify-cross-page-geometry` **81**(+리사이즈 1,022케이스 — absolute 폭=spanWidth·소유 면 내 축소 소거) · `verify-cross-page-rotation` **21**(+우→좌 4항목) · `verify-cross-page-render-browser`(+C2 dirty 표기) · **신규** `verify-cross-page-multipage-edit-browser`(3면 좌측 시작·우측 시작, 소유 면=2면) · pdf-gen **39**(+z-merge 단위) · dist 재빌드(스탬프 `135c343e`).
 
 **후속 보완(2차)**: ① **rAF 실시간 걸침 프리뷰** 구현(§10.1 C-5) — 좌/우 리사이즈 드래그 중 인코더+해석기 산출 렌더 사각형을 호스트 inline 박스에만 반영(엔진/자식 무개입, C-3 준수), 단일 면 축소도 선언 기하로 프리뷰. 검증: verify-cross-page-edit-browser의 드래그-중-폭-라이브-갱신(축소 80.7mm) + DocumentEngine.layout 0회. ② **회전 우→좌 bleed 인쇄 검증** — pdf-gen e2e: 회전 프레임이 좌측 면으로 삐져나가면 양면 스니펫(Δ+190/Δ0)으로 클립 인쇄(소유 면 일반 postData 제외). ③ **layout-ui 가상화**: 앱이 IntersectionObserver/parkPage/PageMountManager를 전혀 사용하지 않아(전 페이지 마운트) pin은 라이브러리 수준 완결·테스트(verify-cross-page-vpin-browser) 후 앱에선 dormant — 가상화 도입은 별개 제품 과제로 남김.
+
+
+---
+
+## 23. 추후 과제 — 즉시 착수 가능한 구현 지침 (미착수)
+
+### 23.1 ① 실앱 인쇄 미리보기 (layout-ui)
+
+**현황**: pdf-gen 파이프라인(`extractPostData` → `renderPdf`)은 e2e로 검증 완료(텍스트/표/회전 스팬, z-병합, 회전 bleed 클리핑 — `apps/pdf-gen/src/document-pdf/cross-page-span-print.test.ts`). layout-ui에는 **클라이언트 PDF 미리보기가 없고**, 현재 "교정출력"은 `handleProofConfirm`이 `POST /editor/page-layout/{uid}/proof`(`{ printerUid, pageData }`)로 출력만 요청한다(`apps/layout-ui/src/routes/editor/{-$uid}.tsx` L448~468).
+
+**구현 지침**:
+1. **서버 측 미리보기 API**: `apps/api/src/modules/editor/page-layout/`에 `POST /editor/page-layout/{uid}/preview`(body `{ pageData: DocumentData }`) 추가. `apps/pdf-gen`의 `extractPostData`+`renderPdf`(임시 outputDir, chunkPages 기본)로 임시 PDF를 생성해 `storage`에 기록하고 `{ uid, url }`(또는 바이트) 반환. `proof`와 달리 저장/압판/교정출력 **아무 부작용 없음**.
+2. **클라이언트 표시**: `layout-editor` 사이드바(또는 `ProofPrinterSelectDialog` 옆)에 "미리보기" 액션 → `editorRef.current?.getPageData()`로 읽은 `pageData`를 preview API에 POST → 반환 URL을 새 탭/`<iframe>`으로 표시.
+3. **검증(Playwright)**: 스팬(텍스트·표·회전) 지면에서 미리보기 PDF가 (a) 면 물리 경계 클립, (b) D-12 z 순서(고-z 로컬 프레임/광고가 걸침 위), (c) 회전 우→좌 bleed, (d) 비걸침 byte-identical 을 재현하는지 단언. 콘솔 무에러.
+4. **데이터 비변이**: `pageData`는 `getPageData()` 읽기 전용, 저장 없음.
+
+### 23.2 ② layout-ui 가상화 도입 (PageMountManager 연결)
+
+**현황**: layout-ui는 가상화 코드 0건(전 페이지 상시 마운트). 라이브러리 `PageMountManager`(`src/utils/page-mount-manager.ts`)·`LayoutDocumentElement.setMountManager`·소유 면 pin resolver(`_resolveCrossPageOwners`)는 완결·테스트 완료(`scripts/verify-cross-page-vpin-browser.mjs`).
+
+**구현 지침**(`apps/layout-ui/src/components/editor/layout-editor.tsx`):
+1. **스크롤 루트**: `previewScrollRef`(`className="h-full overflow-auto p-4"`, L1528)를 `PageMountManager`의 `root`로 사용. 주의 — 줌 `transform: scale(previewScale)`이 스크롤 루트 **자식**에 적용되므로, IO `root`는 scaled 서브트리 **밖**(스크롤 컨테이너)에 두고 `scale` getter로 보정한다(매니저 주석 참고).
+2. **생성·연결**: `handleLayoutDocumentRef`에서 요소 확보 후
+   ```ts
+   const manager = new PageMountManager({
+     page: el, root: previewScrollRef.current, window: 1,
+     scale: () => editManagerRef.current?.scale ?? 1,
+   });
+   el.setMountManager(manager); // C3 소유 면 pin resolver 자동 주입
+   manager.attach();
+   ```
+   (`PageMountManager`는 `layout-element`에서 export.)
+3. **focus pin**: `usePageFocus`(`src/hooks/editor/use-page-focus.ts`)의 `activePageId` 변화에 `manager.pin(id)`/`manager.unpin(prevId)` — 포커스 면의 IME/편집 상태 보호(매니저 기존 계약).
+4. **구조 변경 후 refresh**: `appendChildData`/undo/redo/압판/reparent 등 호스트가 문서 구조를 바꾼 뒤 `manager.refresh()`.
+5. **검증**: `scripts/verify-virtualization.mjs` 시나리오를 실앱 4면 지면에서 재현 + 걸침 지면에서 **소유 면이 park되지 않음**을 `verify-cross-page-vpin-browser`의 시나리오로 확인.
+
+### 23.3 (기록) 본 기능 범위 밖
+- `scripts/verify-progressive-layout.mjs`의 `G. flush: 커서 좌표계 보장` — baseline HEAD에서도 재현되는 기존 결함(미변경 경로).
+- `scripts/benchmark-browser.mjs`의 타이핑 rAF 100ms·이미지 이동 701ms 등 기존 핫패스 — 걸침 플래그 OFF·미변경 경로.
