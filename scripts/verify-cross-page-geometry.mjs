@@ -307,6 +307,158 @@ console.log('15. 회전 쿼드 자동 걸침 (SAT)');
   check('1면 내 회전 → null', noHit === null);
 }
 
+console.log('16. 무작위 속성 코퍼스 (G-1)');
+{
+  const mulberry32 = (seed) => () => {
+    seed += 0x6d2b79f5;
+    let t = seed;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const rand = mulberry32(20261108);
+  const pick = (arr) => arr[Math.floor(rand() * arr.length)];
+  const int = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
+
+  let cases = 0;
+  let spanCases = 0;
+  let directionMismatch = 0;
+  let coverageFailure = 0;
+  let nullFailure = 0;
+  let snapJumpFailure = 0;
+  let resolveFailure = 0;
+  let idempotenceFailure = 0;
+
+  for (let iter = 0; iter < 2000; iter++) {
+    const spread = pick([1, 2, 3, 4]);
+    const pageStart = pick(['left', 'right']);
+    const pageCount = int(2, 4);
+    const docWidth = pick([190, 200, 257]);
+    const padding = int(0, 12);
+    const columns = int(4, 8);
+    const gap = int(2, 4);
+    const meta = {
+      width: docWidth,
+      height: 260,
+      spread,
+      pageStart,
+      paragraphStyle: { lineGap: 1.2 },
+      textStyle: { fontSize: 4 },
+    };
+    const pgs = Array.from({ length: pageCount }, (_, i) => ({
+      id: `fz-p${i + 1}`,
+      pageNumber: i + 1,
+      width: docWidth,
+      height: 260,
+      columns,
+      gap,
+      paddingTop: padding,
+      paddingRight: padding,
+      paddingBottom: padding,
+      paddingLeft: padding,
+      paragraphStyle: {},
+      textStyle: {},
+      children: [],
+    }));
+    const table = buildRowTable(meta, pgs);
+    const all = [...table.values()];
+    const first = all[0];
+    const rowPages = rowPagesOf(table, first.pageNumber);
+    if (rowPages.length < 2) continue;
+
+    const maxX = rowPages[rowPages.length - 1].leftMm + rowPages[rowPages.length - 1].widthMm;
+    const x1 = first.leftMm + rand() * (maxX - first.leftMm);
+    const y1 = rand() * 200;
+    const w = (rand() - 0.5) * maxX;
+    const h = (rand() - 0.5) * 120;
+    const rect = { left: x1, top: y1, width: w, height: h };
+    const normalized = normalizeRect(rect);
+    const template = {
+      type: 'frame', left: 0, top: 0, width: 1, height: 1,
+      paddingLeft: int(0, 6), paddingTop: int(0, 6),
+    };
+    const position = pick(['static', 'absolute']);
+    const placement = encodeSpanInsert(rowPages, rect, position, template);
+    cases++;
+
+    const leftPage = pageAtRowX(rowPages, normalized.left);
+    const rightPage = pageAtRowX(rowPages, normalized.left + normalized.width);
+    const crossesPages = leftPage && rightPage && leftPage.pageNumber !== rightPage.pageNumber;
+    if (crossesPages && placement === null) {
+      nullFailure++;
+      continue;
+    }
+    if (!placement) continue;
+    spanCases++;
+
+    const res = resolveCrossPage(meta, pgs, placement.ownerPageIndex, placement.frameData);
+    if (!res) { resolveFailure++; continue; }
+
+    // 방향 독립: 시작/끝을 뒤집은 동일 사각형은 같은 배치를 낸다.
+    const swapped = encodeSpanInsert(
+      rowPages,
+      { left: normalized.left + normalized.width, top: normalized.top + normalized.height, width: -normalized.width, height: -normalized.height },
+      position,
+      template,
+    );
+    if (!swapped || swapped.frameData.left !== placement.frameData.left
+      || swapped.frameData.width !== placement.frameData.width
+      || swapped.ownerPageNumber !== placement.ownerPageNumber) {
+      directionMismatch++;
+    }
+
+    // 커버리지/스냅: 해석 rect는 소유 면 로컬이므로 행-로컬로 변환해 비교한다.
+    const dragRight = normalized.left + normalized.width;
+    const ownerEntry = rowPages.find(e => e.pageIndex === placement.ownerPageIndex);
+    if (!ownerEntry) { resolveFailure++; continue; }
+    const renderLeftRow = ownerEntry.leftMm + res.renderRect.left;
+    const renderRightRow = ownerEntry.leftMm + res.renderRect.left + res.renderRect.width;
+    const ownerGc = ownerEntry.gridCalculator;
+    const colPitch = ownerGc.columnWidth[0] + gap;
+    const paddingLeft = ownerGc.columnCoords[0]?.x1 ?? 0;
+    const paddingRight = ownerEntry.widthMm - (ownerGc.columnCoords[ownerGc.columnCount - 1]?.x2 ?? 0);
+    if (position === 'absolute') {
+      if (!near(renderLeftRow, normalized.left, 1e-6)) coverageFailure++;
+      if (dragRight - renderRightRow > Math.max(paddingRight, 1) + 1e-6) snapJumpFailure++;
+    } else {
+      // 좌측은 컬럼 경계로 내림 — 좌패딩 안에서 시작하면 최대 1단 우측 이동.
+      if (renderLeftRow - normalized.left > colPitch + paddingRight + 1e-6) coverageFailure++;
+      if (normalized.left - renderLeftRow > colPitch + paddingLeft + 1e-6) coverageFailure++;
+      if (dragRight - renderRightRow > colPitch + 1e-6) snapJumpFailure++;
+    }
+
+    // 멱등: 해석 rect를 행-로컬로 되돌려 재인코딩하면 같은 배치.
+    const idemRect = {
+      left: ownerEntry.leftMm + res.renderRect.left,
+      top: res.renderRect.top,
+      width: res.renderRect.width,
+      height: res.renderRect.height,
+    };
+    // 경계 소유 규칙(경계 x는 좌측 면 소속) 때문에 해석 rect의 좌/우 끝이
+    // 페이지 경계와 정확히 일치하면 재인코딩은 이전/소유 면으로 귀속된다 —
+    // 이는 계약된 규칙이므로 멱등 비교에서 제외한다.
+    const atLeftBoundary = Math.abs(renderLeftRow - ownerEntry.leftMm) <= 1e-6;
+    const atRightBoundary = Math.abs(renderRightRow - (ownerEntry.leftMm + ownerEntry.widthMm)) <= 1e-6;
+    const reencoded = encodeSpanInsert(rowPages, idemRect, position, template);
+    if (!atLeftBoundary && !atRightBoundary && (!reencoded
+      || reencoded.ownerPageNumber !== placement.ownerPageNumber
+      || !near(reencoded.frameData.left, placement.frameData.left)
+      || !near(reencoded.frameData.width, placement.frameData.width)
+      || reencoded.frameData.crossPage?.destWidth !== placement.frameData.crossPage?.destWidth
+      || !near(reencoded.frameData.crossPage?.destWidthMm ?? 0, placement.frameData.crossPage?.destWidthMm ?? 0))) {
+      idempotenceFailure++;
+    }
+  }
+
+  check('무작위 케이스 실행 (2000)', cases > 500, `cases=${cases} span=${spanCases}`);
+  check('다중 면 드래그 → null 없음', nullFailure === 0, `fail=${nullFailure}`);
+  check('해석 실패 0', resolveFailure === 0, `fail=${resolveFailure}`);
+  check('방향 독립 (상하/좌우 뒤집기)', directionMismatch === 0, `fail=${directionMismatch}`);
+  check('렌더 rect ⊇ 드래그 rect (스냅 전)', coverageFailure === 0, `fail=${coverageFailure}`);
+  check('스냅 점프 ≤ 1단', snapJumpFailure === 0, `fail=${snapJumpFailure}`);
+  check('인코더 멱등 (해석 rect 재인코딩)', idempotenceFailure === 0, `fail=${idempotenceFailure}`);
+}
+
 console.log('');
 if (failures.length > 0) {
   console.log(`FAILURES: ${failures.join(', ')}`);

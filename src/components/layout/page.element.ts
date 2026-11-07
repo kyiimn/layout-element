@@ -580,7 +580,9 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     // 벤치마크로는 측정되지 않는다 (사용자 판정 — 실제 화면에서 체감 검증).
     // paint 클립 범위는 루트 div이고 걸침 돌출은 페이지 안쪽이므로 걸침표
     // 시각 계약과 충돌하지 않음은 verify-hanging-punctuation-browser 11P로 확인.
-    this._root.style.contain = 'layout paint style';
+    // 걸침 관여 면은 페인트 클립을 해제한 상태를 레이아웃마다 유지한다 —
+    // `setSpanActive`의 early-return이 재적용을 막으므로 여기서 단일 소스로 반영한다.
+    this._root.style.contain = this._spanActive ? 'style' : 'layout paint style';
   }
 
   /**

@@ -37,7 +37,9 @@ const BASE_URL_CANDIDATES = [
 async function probe(url) {
   try {
     const res = await fetch(url + '/examples/bench.html');
-    return res.ok;
+    if (!res.ok) return false;
+    const html = await res.text();
+    return html.includes('<title>Layout Element Benchmark</title>');
   } catch { return false; }
 }
 

@@ -115,7 +115,10 @@ try {
           id: 'rp2', pageNumber: 2, width: 190, height: 200, columns: 6, gap: 3,
           paddingTop: 10, paddingRight: 10, paddingBottom: 10, paddingLeft: 10,
           paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
-          children: [],
+          children: [{
+            type: 'frame', id: 'rp2-text-frame', left: 0, top: 0, width: 3, height: 10, zIndex: 0,
+            children: { type: 'text-frame', id: 'rp2-text-inner', content: TEXT },
+          }],
         },
       ],
     };
@@ -145,6 +148,17 @@ try {
     out.containTarget = rootOf(pageEls[1])?.style.contain ?? '';
     out.spanZ = spanEngine?.renderZIndex ?? 0;
     out.pageErrorCount = 0;
+    out.hasFixedInsidePage = [...pageEls[0].shadowRoot.querySelectorAll('*')]
+      .some(el => getComputedStyle(el).position === 'fixed');
+    out.p2OverlayNames = (docEl.engine.findEngineById('rp2-text-inner')?.data?.overlayEngines ?? [])
+      .map(e => e?.constructor?.name ?? '?');
+    const p2TextEl = docEl.querySelector('#rp2-text-inner');
+    if (p2TextEl) {
+      await p2TextEl.render();
+      await sleep(200);
+    }
+    out.p2OverlayAfterRender = (docEl.engine.findEngineById('rp2-text-inner')?.data?.overlayEngines ?? [])
+      .map(e => e?.constructor?.name ?? '?');
     out.debug = {
       flag: docEl.engine.crossPageSpan,
       frameCross: spanEngine?.data?.crossPage ?? null,
@@ -178,7 +192,10 @@ try {
   check('텍스트 호스트 폭 == spanWidth (≤1px)', Math.abs(result.textWidthMm - result.spanWidthMm) <= 1 / 3.78, `${result.textWidthMm.toFixed(2)}`);
   check('복합 단 컬럼 수 (4+3=7)', result.columnCount === 7, `n=${result.columnCount}`);
   check('A1: 관여 면 containment 완화', result.containOwner === 'style' && result.containTarget === 'style', `owner=${result.containOwner} target=${result.containTarget}`);
+  check('A3: 페이지 shadow 내 position:fixed 부재', result.hasFixedInsidePage === false);
   check('A8: 스팬 z >= 1', result.spanZ >= 1);
+  check('G-5: 걸친 면 텍스트가 foreign overlay 회피', (result.p2OverlayNames ?? []).includes('TransientOverlay'), (result.p2OverlayNames ?? []).join(','));
+  check('G-5: DOM render() 후 회피 유지 (F-4)', (result.p2OverlayAfterRender ?? []).includes('TransientOverlay'), (result.p2OverlayAfterRender ?? []).join(','));
   check('플래그 OFF: 스팬 해제', result.afterSpan === null);
   check('플래그 OFF: 선언 폭 복귀', result.afterWidthMm > 0 && result.afterWidthMm < result.spanWidthMm, `after=${result.afterWidthMm.toFixed(2)}`);
   const containTokens = (v) => v.split(/\s+/).filter(Boolean).sort().join(' ');

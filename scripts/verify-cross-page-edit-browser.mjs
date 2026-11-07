@@ -200,8 +200,22 @@ try {
   if (resizeInfo?.hasHandle) {
     await page.mouse.move(resizeInfo.hx, resizeInfo.hy);
     await page.mouse.down();
+    // G-6: 제스처(rAF) 구간의 문서 레이아웃 호출 계측 — mousedown 이후부터.
+    await page.evaluate(() => {
+      const docEl = document.getElementById('xc-doc');
+      const engine = docEl.engine;
+      window.__layoutCounts = { doc: 0, engine: 0 };
+      const origDoc = docEl.layout.bind(docEl);
+      docEl.layout = (...args) => { window.__layoutCounts.doc++; return origDoc(...args); };
+      const origEngine = engine.layout.bind(engine);
+      engine.layout = (...args) => { window.__layoutCounts.engine++; return origEngine(...args); };
+    });
     await page.mouse.move(resizeInfo.ownerInnerX, resizeInfo.hy, { steps: 8 });
+    const during = await page.evaluate(() => window.__layoutCounts);
     await page.mouse.up();
+    const after = await page.evaluate(() => window.__layoutCounts);
+    check('G-6: 제스처 중 DocumentEngine.layout 0회', during.engine === 0, JSON.stringify(during));
+    check('G-6: 커밋 시 DocumentEngine.layout >=1회', after.engine > during.engine, JSON.stringify(after));
     await page.waitForTimeout(450);
     const afterResize = await page.evaluate(() => {
       const docEl = document.getElementById('xc-doc');

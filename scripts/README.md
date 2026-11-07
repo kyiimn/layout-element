@@ -32,12 +32,13 @@
 | `verify-transient-image-overlay.mjs` | 정합성 (Node) | 크로스페이지 드래그 중 이미지(contour) 임시 오버레이 병진 — `TransientImageOverlay.displayRect` 대상 페이지 좌표 병진, `computeTextWrap` 병진 불변(부분 x 오프셋 byte-identical), 비교차 라인 NONE | ALL PASS |
 | `verify-rotation-reparent.mjs` | 정합성 (브라우저) | 회전 frame reparent(v1 가드 해제) — 회전 frame 드롭 시 p1→p2 이동/rotation 보존/position 유지/런타임 에러 0 | ALL PASS (서버 없으면 자동 스폰) |
 | `verify-row-table.mjs` | 정합성 (브라우저) | 행 테이블 ↔ `_layoutPageOrder` 배치 일치 — `buildRowTable` leftMm/row 예측 vs 실제 문서 DOM(spread 1/2/4 × pageStart left/right, A7 행 내 상단 정렬) | ALL PASS (26항목) |
-| `verify-cross-page-render-browser.mjs` | 정합성 (브라우저) | 걸침 프레임 렌더 — 스팬 폭/좌표(mm)·텍스트 호스트 폭·복합 단 컬럼(7)·관여 면 containment 완화(A1)·z>=1(A8)·플래그 OFF 클린업·런타임 에러 0 | ALL PASS |
-| `verify-cross-page-edit-browser.mjs` | 정합성 (브라우저) | 걸침 편집 — 다중 면 insert(descriptor 생성·스팬 렌더·레지스트리)·스팬 이동(부작용 소거 없음)·우측 리사이즈 축소(descriptor 소거·클린업) 실 마우스 이벤트 | ALL PASS |
+| `verify-cross-page-overflow-indicator-browser.mjs` | 정합성 (브라우저) | A6 오버플로 표시(§8.3) — 걸침은 호스트 스트립 제거·마지막 컬럼 하단만 빨강·앞선 컬럼 무표시, 비걸침은 기존 호스트 스트립 유지, 오버플로 없는 스팬 무표시, 런타임 에러 0 | ALL PASS (8항목) |
+| `verify-cross-page-render-browser.mjs` | 정합성 (브라우저) | 걸침 프레임 렌더 — 스팬 폭/좌표(mm)·텍스트 호스트 폭·복합 단 컬럼(7)·관여 면 containment 완화(A1)·z>=1(A8)·플래그 OFF 클린업·G-5 걸친 면 foreign overlay 회피 및 DOM render() 후 유지(F-4)·런타임 에러 0 | ALL PASS |
+| `verify-cross-page-edit-browser.mjs` | 정합성 (브라우저) | 걸침 편집 — 다중 면 insert(descriptor 생성·스팬 렌더·레지스트리)·스팬 이동(부작용 소거 없음)·우측 리사이즈 축소(descriptor 소거·클린업)·G-6 제스처 중 DocumentEngine.layout 0회/커밋 1회 계측 실 마우스 이벤트 | ALL PASS |
 | `verify-cross-page-print-node.mjs` | 정합성 (엔진) | 걸침 인쇄 스니펫 — 소유 면 printPostData에서 스팬 제외·문서 레벨 1회 추출·면별 Δx(0/-190) 배치·비걸침 ON/OFF byte-identical·스팬 해제 시 복귀 (14항목) | ALL PASS |
 | `verify-cross-page-rotation.mjs` | 정합성 (엔진) | 회전 자동 걸침 — 쿼드 2면 등록·R-4 폭 오버라이드 없음·frame-local 단·D3 descriptor 소거 후 자동 전환·역방향 회전 소스 AABB 병진·sticky 클린업 (17항목) | ALL PASS |
 | `verify-cross-page-overlap-node.mjs` | 정합성 (엔진) | 걸침 오버랩 — 양방향 대칭 쌍(정방향·역방향·스팬×스팬)·z 타이 무회피·표 셀 내부 회피·토폴로지 캐시(참조 유지/generation 무변화)·sticky 클린업 (16항목) | ALL PASS |
-| `verify-cross-page-geometry.mjs` | 정합성 (엔진) | 다중 면 걸침 기하 서비스 — 행 테이블(`_layoutPageOrder` 공식)·경계 면 판정·정규화·4경로 인코더(insert/resize-right/resize-left/drop/property)·해석기 복합 단/I-1/I-2/소거 D1~D5/회전 SAT (71항목) | ALL PASS |
+| `verify-cross-page-geometry.mjs` | 정합성 (엔진) | 다중 면 걸침 기하 서비스 — 행 테이블(`_layoutPageOrder` 공식)·경계 면 판정·정규화·4경로 인코더(insert/resize-right/resize-left/drop/property)·해석기 복합 단/I-1/I-2/소거 D1~D5/회전 SAT (78항목 + G-1 무작위 코퍼스 2,000회/690 유효 케이스: 방향 독립·커버리지·스냅≤1단·인코더 멱등) | ALL PASS |
 | `verify-cross-page-fidelity.mjs` | 정합성 (엔진) | 걸침 프레임 엔진 정합성 — 스팬 기하 적용(I-1)·텍스트 복합 단(I-2)·유입 레지스트리·1단 제목 보호·플래그 OFF 무영향·G-8 round-trip/undo·descriptor 소거·스레딩 무수정 (38항목) | ALL PASS |
 | `verify-crosspage-gutter.mjs` | 정합성 (브라우저) | 크로스페이지 드래그 × 스프레드 거터 통과 — 거터(행 사이 30mm, `resolvePageAtPoint` null)를 지나도 `_resolveCrossPageDrag` sticky 상태로 크로스페이지 모드 유지. 차등 검증(A 직행 vs B 거터 경유 드롭 위치 동일) + mid-drag transform 유지(원 페이지 튕김 없음) | ALL PASS (서버 없으면 자동 스폰 — 포트 5212) |
 | `verify-textWrap-none.mjs` | 정합성 (엔진) | textWrapMode 'none' 시맨틱 — 단일 관문(computeTextWrapSizeMm)에서 NONE 조기 반환, frame/path 회피 유지 | ALL PASS |

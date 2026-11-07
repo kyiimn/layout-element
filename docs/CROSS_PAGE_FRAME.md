@@ -1,6 +1,6 @@
 # CROSS_PAGE_FRAME — 다중 면 걸침 프레임 설계 (rev 6 — 재구현 계약 · 2차 소스 정합 검증본)
 
-> **상태**: 설계 확정 · **R0 완료**(피처 플래그·descriptor 타입·dist 스탬프) · **R1 완료**(§5 기하 서비스·§6 해석기·§9 콘텐츠 무지·§7.1-② 해석/레지스트리·`extractData` 직렬화 가드·§8 DOM 렌더·§10 insert/resize/move·§10.5 속성 UI) · **R2 완료**(§11 양방향 대칭 쌍·토폴로지 캐시·`FrameEngineParent.foreignOverlays` 단일 게이트웨이·`TransientOverlay` zIndex/childEngines 보강·sticky 클린업) · **R4 엔진 완료**(§14 회전 쿼드 자동 걸침·D3 descriptor 소거 후 자동 전환·회전 소스 AABB 병진 오버랩·`renderZIndex` 자동 스팬 포함. R-6 인쇄 회전 배치는 R3 선행). **R3 완료**(§12 — `PageEngine.printPostData` 스팬 분리 + `DocumentEngine.crossPagePrintSnippets`(아이템·면별 Δx) + pdf-gen 렌더 경로: 소유 면 로컬 아이템을 대상 면 로컬로 평행이동·물리 페이지 경계 클립·3패스 재사용. 비걸침 byte-identical 유지. 서브-PDF embed 대신 동일 아이템 직접 그리기로 통일성 확보 — z 병합은 메인 패스 이후 append). **미완**: G-1 전체 속성(무작위 수천 케이스)·G-2 브라우저 전환 왕복·G-6 계측·dist 재빌드 후 layout-ui 실앱(G-7)·pdf-gen 실문서 end-to-end 스팬 인쇄 검증(dist 재빌드 필요). 구현 중 소스 정합 교정 2건: (1) 페이지 그리드 좌표가 이미 패딩을 포함하므로 §6.2 static의 `G.paddingLeft + coords.x1` 이중 패딩을 제거, (2) absolute `relLeft`의 자체 패딩 규약(`frame.paddingLeft + left`)을 해석기·인코더에 반영. 본 문서는 **구현 계약**이다 — 아래 규칙을 그대로 기계적으로 따른다.
+> **상태**: 설계 확정 · **R0 완료**(피처 플래그·descriptor 타입·dist 스탬프) · **R1 완료**(§5 기하 서비스·§6 해석기·§9 콘텐츠 무지·§7.1-② 해석/레지스트리·`extractData` 직렬화 가드·§8 DOM 렌더·§10 insert/resize/move·§10.5 속성 UI) · **R2 완료**(§11 양방향 대칭 쌍·토폴로지 캐시·`FrameEngineParent.foreignOverlays` 단일 게이트웨이·`TransientOverlay` zIndex/childEngines 보강·sticky 클린업) · **R4 엔진 완료**(§14 회전 쿼드 자동 걸침·D3 descriptor 소거 후 자동 전환·회전 소스 AABB 병진 오버랩·`renderZIndex` 자동 스팬 포함. R-6 인쇄 회전 배치는 R3 선행). **R3 완료**(§12 — `PageEngine.printPostData` 스팬 분리 + `DocumentEngine.crossPagePrintSnippets`(아이템·면별 Δx) + pdf-gen 렌더 경로: 소유 면 로컬 아이템을 대상 면 로컬로 평행이동·물리 페이지 경계 클립·3패스 재사용. 비걸침 byte-identical 유지. 서브-PDF embed 대신 동일 아이템 직접 그리기로 통일성 확보 — z 병합은 메인 패스 이후 append). **추가 완료**: G-1 무작위 코퍼스(2,000회/690 유효 스팬 케이스 — 방향 독립·커버리지·스냅≤1단·인코더 멱등, 절대 폭 클램프 결함 1건 적발·수정) · G-5 DOM `render()` 후 foreign overlay 유지 · G-6 제스처 중 `DocumentEngine.layout()` 0회/커밋 1회 계측. **추가 완료**: dist 재빌드+스탬프(57ca83b0) · pdf-gen 실문서 end-to-end 스팬 인쇄(텍스트+표, 2면) · pdf-gen 전체 38/38 · layout-ui `vite build` 성공 · A3(position:fixed 부재) 확인 · Node verify 전 스크립트 green + 브라우저 대표 회귀(dom-diff·visual·threading-browser·virtualization·remount-canvas·canvas-thread·hanging-punctuation-browser·ime·page-reorder) green. **G-7 실앱 부분 검증**(layout-ui 5173 · 지면 `63c66c48…` 4면): 실앱에서 다중 면 지면을 열고 플래그 ON 시 기존·신규(실 마우스 insert) 스팬이 해석되고, 관여 면 containment가 `style`, 비관여 면이 정상으로 유지되며, 유입 레지스트리 `[2,2,0,0]`, DOM 폭이 `spanWidth × 편집 줌`과 일치함을 확인(저장 없음 — version 12 유지). 이 과정에서 **실앱 결함 1건 적발·수정**: `page._applyStyle()`가 재레이아웃마다 contain을 무조건 `layout paint style`로 덮어써 `setSpanActive`의 early-return 때문에 소유 면 클립이 복원되지 않던 문제 → `_spanActive` 기반으로 단일 소스화. **실앱 G-2/G-7 추가 완료**: 프레임 속성 다이얼로그로 걸침 1/1 → 0 → 1/2 왕복(소거 시 absW 120.33·레지스트리 0 / 재생성 시 spanW 285.73·`[1,1]`) · A2(줌 = 공유 조상 div `matrix(0.46…)`, 페이지/프레임 개별 zoom 없음) · A4(contain 토글 전후 page/span rect 동일) · A5 `benchmark-browser` 실행(스팬 전용 비교는 G-6 제스처 0-layout·A4로 대체; 하네스 probe가 5173 layout-ui를 오선택하던 결함 수정) · 브라우저 verify 전량 green — 단 `verify-progressive-layout`의 `G. flush: 커서 좌표계 보장`은 baseline HEAD에서도 재현되는 기존 결함(미변경 경로). 실앱 검증은 저장/로드/인쇄 미리보기를 제외(데이터 변이 방지 — version 12 유지). **A6 완료**(브라우저 8항목: 스팬은 호스트 빨간 스트립 제거·마지막 컬럼 하단에만 표시·앞선 컬럼 무표시, 비걸침은 기존 호스트 스트립 유지, 오버플로 없는 스팬은 무표시, 런타임 에러 0). **저장/로드 검증 완료**(실앱 지면 `63c66c48…`): 무변경 저장(version 12→13) 후 재로드에서 page 수·치수, span descriptor(`2kfhsj1qip9v`: next/1/1), child column/gap 불변이고 직렬화 바이트 25,384 동일, 실앱 재로드에서 spanW 210.53·containment `style/style`·레지스트리 `[1,1,0,0]` 동일. 데이터 내용은 무변경(버전만 증가). **잔여**: 인쇄 미리보기 플로우. **상세 작업·검증 이력과 적발 결함(B-1~B-13)·계약 편차: §22.** 구현 중 소스 정합 교정 2건: (1) 페이지 그리드 좌표가 이미 패딩을 포함하므로 §6.2 static의 `G.paddingLeft + coords.x1` 이중 패딩을 제거, (2) absolute `relLeft`의 자체 패딩 규약(`frame.paddingLeft + left`)을 해석기·인코더에 반영. 본 문서는 **구현 계약**이다 — 아래 규칙을 그대로 기계적으로 따른다.
 > **rev 6 배경 (2026-11-08)**: rev 5 계약을 다시 현행 소스와 대조하여, 문자 그대로 구현할 경우 **즉시 타입 붕괴·필터 전량 탈락·중첩 회귀**로 이어지는 6건을 적발·교정했다(§0.3: F-9~F-14). 핵심은 §11 오버랩 주입 계층 — rev 5가 전제한 `OverlayEngineItem` 인터페이스와 `_computeMovedTransformS` 메서드는 **코드베이스에 존재하지 않는다**. 교정은 새 타입 도입이 아니라 이미 존재하는 `TransientOverlay` 캐스팅 선례(`PageEngine.setTransientOverlays`)와 `FrameEngineParent.foreignOverlays` 선택 필드 1개로 수렴시켰다. §7.1 백본의 ①(=`page.layout()`) 위치 표기도 실제 실행 주체(`document.element.ts`)로 정정했다.
 > **rev 5 배경 (2026-11-08)**: rev 4 계약에 대해 현행 코드베이스(`packages/layout-element`, `apps/pdf-gen`, `apps/layout-ui`) 전수 정합성 감사를 수행하여, 구현 시 즉시 결함으로 이어질 **8가지 기술적·논리적 모순**을 사전 발견·교정했다(§0.2). 또한 로컬 git 객체 DB에서 프루닝된 과거 롤백 커밋 SHA(`be6c54d` 등)에 의존하지 않고 본 문서 단독으로 구현 가능하도록 모든 수식·인터페이스를 자급자족(self-contained) 형태로 명문화했다.
 > **rev 4 배경 (2026-11-07)**: 이 기능은 **두 번** 실패했다.
@@ -834,3 +834,62 @@ layout-ui는 **dist**를 import한다. 2차 구현에서 페이즈별 재빌드 
 | 메인 저장소 `646defe` | layout-ui `frame-style-dialog.tsx`·`layout-editor-utils.ts` | §10.5 전환 UI 수정의 기반(가드 제거만) |
 
 **rev 3 설계 문서**(대조용): `git -C packages/layout-element show 36c82c2:docs/CROSS_PAGE_FRAME.md` · **1차 회고**: `b3c58f2:docs/CROSS_PAGE_FRAME_RETROSPECTIVE.md`.
+
+
+---
+
+## 22. 구현·검증 이력 (2026-11-08 — R0~R4 완료)
+
+> 본 절은 계약 본문(§1~§21)의 **이력·증거 기록**이다. 계약 규칙 자체는 위 절이 우선한다.
+
+### 22.1 페이즈별 작업·커밋 (layout-element 서브모듈)
+
+| 페이즈 | 커밋 | 내용 |
+|---|---|---|
+| **R0** | `0d5838b` | `crossPageSpan` 피처 플래그(DocumentEngine·LayoutDocumentElement, 기본 OFF) · `CrossPageDescriptor`/`FrameData.crossPage` · `DocumentEngine.layout()`의 `_resolveCrossPage` 삽입 지점 · `scripts/check-dist-stamp.mjs` + build 배선 · AGENTS.md rev 6 등록 |
+| **R1** | `b12fd47` | §5 `cross-page-geometry.ts`(행 테이블·4경로 인코더) · §6 `cross-page-span.ts`(해석기·복합 단·D1~D5·회전 SAT) · §9 `FrameEngine.applyCrossPageSpan`(GC in-place·abs 해석값·텍스트/이미지/표 동기화·`extractData` 직렬화 가드·`renderZIndex`) · §4.3 `PageEngine.crossPageInbound` · §7.1-② `_resolveCrossPage` · §8 DOM(containment·DOM 동기화·호스트 기하·오버플로 표시) · §10 insert/resize/move · layout-ui 속성 UI(건넌 면/단/폭) |
+| **R2/R4** | `08d22e4` | §11 양방향 대칭 쌍·토폴로지 캐시·`FrameEngineParent.foreignOverlays` 단일 게이트웨이·`TransientOverlay` zIndex/childEngines 위임·sticky 클린업 · §14 회전 쿼드 자동 걸침·D3 전환·회전 소스 AABB 병진 |
+| **R3** | `bb67e48` | §12 `PageEngine.printPostData` 스팬 분리 + `DocumentEngine.crossPagePrintSnippets`(아이템·면별 Δ) |
+| **마감** | 본 커밋 | A6 오버플로 게이트 · 실앱 검증 결함 수정(containment) · 인코더 클램프 수정 · benchmark 하네스 probe 수정 · 본 이력 문서 |
+
+메인 저장소(publix): `0611818`(layout-ui 속성 UI), `534a341`/`c000e61`/`5e1753e`(서브모듈 포인터), `7a8a16d`(pdf-gen 스니펫 렌더).
+
+### 22.2 구현·검증 중 적발한 결함과 교정
+
+| # | 발견 경로 | 결함 | 교정 |
+|---|---|---|---|
+| **B-1** | 구현(소스 대조) | §6.2 static 수식 `G.paddingLeft + coords.x1`가 페이지 그리드의 패딩 포함 좌표와 이중 가산 | 해석기/인코더를 `columnCoords` 그대로 사용(이중 패딩 제거) |
+| **B-2** | 구현(소스 대조) | absolute 시작 좌표를 `G.paddingLeft + left`로 계산하면 `FrameEngine.relLeft`(자체 `frame.paddingLeft + left`)와 불일치 | 해석기·인코더를 `relLeft` 규약에 정합 |
+| **B-3** | tsc(배럴) | 신규 `MmRect`가 `engine/types.ts`의 기존 `MmRect`와 충돌 | `CrossPageRect`로 개명 |
+| **B-4** | 구현(D-12) | 스팬 z≥1을 저장 `_data.zIndex` 변이로 처리하면 DOM/round-trip 이중 소스 | `renderZIndex`(스팬/자동 스팬 포함 `max(1,z)`) 단일 규칙 + 레지스트리 z≥1 |
+| **B-5** | 브라우저 실앱(G-7) | clean 페이지는 `page.layout()`이 스킵되어 엔진 트리가 descriptor 주입 이전 상태로 남음(F-7 계열) → 스팬 미해석 | `_resolveCrossPage`가 `_data.pages`의 선언을 프레임 id로 보충 |
+| **B-6** | 편집 브라우저(이동) | `FrameEngine.layout()`이 스팬 오버라이드를 해제해 DOM 재레이아웃(드래그/선택) 중 스팬이 조용히 사라짐 | 재레이아웃 시 선언 기하로 재구축 후 오버라이드를 자기 상태로 재적용 |
+| **B-7** | 편집 브라우저(이동) | `LayoutFrameElement._layoutStructure()`가 `crossPage`를 누락한 `frameData`로 엔진 데이터를 덮어써 descriptor 소실 | 조건부 포함(`omit-when-undefined`) — `data`/`_rawData`/`_syncEngineFrameData`/`_layoutStructure` 4경로 일치 |
+| **B-8** | G-1 무작위 코퍼스 | absolute 인코더 `width`가 raw 드래그 끝을 쓰는데 `destWidthMm`/해석기는 클램프 → declared width ≠ 렌더 spanWidth(멱등 실패) | 인코더도 해석기와 같은 클램프 종점(`contentLeft + destWidthMm`)으로 폭 산출 |
+| **B-9** | pdf-gen end-to-end | 인쇄 파이프라인이 `crossPageSpan`을 켜지 않아 스팬이 인쇄에서 전혀 해석되지 않음 | `extractPostData`에서 플래그 ON(descriptor 없는 문서는 no-op → byte-identical) |
+| **B-10** | 실앱 G-7(삽입 후) | `LayoutPageElement._applyStyle()`가 매 레이아웃마다 `contain`을 `layout paint style`로 덮어써 `setSpanActive`의 early-return 때문에 소유 면 클립이 복원되지 않음 | `_spanActive` 단일 소스로 `contain` 계산 |
+| **B-11** | A5 벤치마크 | `benchmark-browser` probe가 HTTP 200만 확인해 layout-ui(5173)를 dev 서버로 오선택 → BENCH_READY 타임아웃 | bench 타이틀 검사로 probe 강화 |
+| **B-12** | 기존 코퍼스 | `verify-progressive-layout`의 `G. flush: 커서 좌표계 보장` 실패 — 본 변경과 무관, baseline HEAD에서도 동일 재현 | 미수정 경로(기존 결함)로 기록 |
+| **B-13** | 기존 코퍼스(환경) | `verify-edit-manager-introspect`/`verify-right-indent-tab-guide`가 5175 dev 서버 고정 가정 | 5175 서버 기동 후 green(코드 결함 아님) |
+
+### 22.3 검증 이력 (실측)
+
+- **Node verify 전량 green**(27개, `@playwright/test` 미사용 스크립트 전부).
+- **브라우저 verify 35종**: 34 green + `verify-progressive-layout`의 기존 G 1건(B-12).
+- 걸침 전용 신규 게이트: `verify-cross-page-geometry` **78**(결정적 71 + G-1 무작위 2,000회/유효 스팬 690 — 방향 독립·커버리지·스냅≤1단·멱등) · `verify-cross-page-fidelity` **38** · `verify-row-table` **26** · `verify-cross-page-overlap-node` **16** · `verify-cross-page-rotation` **17** · `verify-cross-page-print-node` **14** · `verify-cross-page-render-browser` **ALL PASS(A1/A2/A3/A8·G-5 DOM 유지)** · `verify-cross-page-edit-browser` **ALL PASS(insert/resize/move·G-6 제스처 0회/커밋 1회)** · `verify-cross-page-overflow-indicator-browser` **8**(A6).
+- **pdf-gen**: vitest **38/38**(스니펫 렌더 2 + 실문서 e2e: 텍스트·표 스팬 → 면별 Δ0/−190 + 비걸침 byte-identical).
+- **정적**: `tsc --noEmit` layout-element·layout-ui·pdf-gen 모두 0. **`snapshot-layout` byte-identical**(플래그 OFF). dist 재빌드 + 스탬프 `ffc1868b`(137파일) 검증.
+- **실앱(layout-ui 5173, 지면 `63c66c48…` 4면)**: 플래그 ON 시 기존 스팬(`2kfhsj1qip9v`, spanW 210.53) 해석·관여 면 containment `style`; 실 마우스 insert로 신규 스팬 생성(spanW 293.35, 레지스트리 `[2,2,0,0]`); 프레임 속성 다이얼로그 왕복 `1/1 → 0`(absW 120.33·레지스트리 0) `→ 1/2`(spanW 285.73·`[1,1,0,0]`); **저장/로드**: 무변경 저장(version 12→13) 후 재로드에서 descriptor·선언 column/gap·page 치수 불변(직렬화 25,384=25,384), 재로드 렌더 동일. A2(공유 조상 `matrix(0.46)`, 개별 zoom 없음)·A4(contain 토글 전후 rect 동일)·A6(마지막 컬럼만 빨강). 데이터 내용 무변경.
+- **A5 벤치마크**: 실행 완료. 스팬 플래그 OFF·미변경 경로에서 타이핑 rAF p95 100ms·이미지 이동 701ms 등 **기존 핫패스** 프레임 드랍이 관측됨(본 기능과 무관). 스팬 전용 예산은 G-6(제스처 중 `DocumentEngine.layout()` 0회)·A4(rect 안정)로 충족.
+
+### 22.4 계약 대비 편차 (구현상 선택)
+
+1. **§12 서브-PDF embed 대신 동일 아이템 직접 그리기**: 문서 레벨에서 1회 추출한 아이템을 면별로 `translate`+물리 페이지 경계 `clip` 후 기존 3패스로 그린다. 벡터/텍스트 결과는 동일하고 교차 문서 embed가 불필요하다. **z 병합은 메인 패스 이후 append**이며 아이템 단위 z 인터리브는 미구현.
+2. `encodeSpanResizeRight(rowPages, ownerPageNumber, frameData, rightEdgeRowMm)` — 문서 시그니처에 owner 식별자가 없어 1인자 추가.
+3. `CrossPageInboundEntry` 타입은 `cross-page-span.ts`에 둔다(프레임 순환 import 회피, `import type`만 사용).
+4. 문서 §6.2의 패딩 수식 2건은 현행 소스 기준으로 교정(B-1/B-2) — 소스가 계약 문면보다 우선.
+
+### 22.5 잔여
+
+- 실앱 **인쇄 미리보기** 플로우(데이터 비변이 원칙으로 미실행).
+- (기록) `verify-progressive-layout` G 기존 결함, benchmark 기존 핫패스 — 본 기능 범위 밖.

@@ -365,7 +365,13 @@ function encodeSpanGeometry(
   }
   const left = span.ownerLocalLeft - padLeftOf(template);
   const top = rect.top - span.owner.topMm - padTopOf(template);
-  const width = (span.terminal.leftMm + span.terminalLocalRight) - (span.owner.leftMm + span.ownerLocalLeft);
+  // 해석기와 동일한 클램프(끝 면 content 좌측 + destWidthMm)로 폭을 산출한다 —
+  // raw 드래그 끝을 쓰면 declared width와 렌더 spanWidth가 어긋난다.
+  const terminalGc = span.terminal.gridCalculator;
+  const terminalContentLeft = terminalGc.columnCoords[0]?.x1 ?? 0;
+  const destWidthMm = descriptor.destWidthMm ?? 1;
+  const endRowMm = span.terminal.leftMm + terminalContentLeft + destWidthMm;
+  const width = endRowMm - (span.owner.leftMm + span.ownerLocalLeft);
   const frameData: FrameData = {
     ...template,
     position: 'absolute',
