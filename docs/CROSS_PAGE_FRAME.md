@@ -456,18 +456,6 @@ interface ForeignOverlapSource {
 
 ---
 
-
-### 9.5 구현 노트 (P6 — 2026-11-06)
-
-- **엔진 소유 경계**: `PageEngine.printPostData`가 걸침 활성 프레임(`isCrossPageSpanActive`)을 직접 emit에서 제외하고, `DocumentEngine.crossPagePrintSpans`가 스팬별 `frameEngine.printPostData` + `rectOwner`/`pageNumbers`/`offsets`/`zIndex`를 노출한다.
-- **수집 시점**: `extractPostData`가 페이지 스트림 생성 **전에** 스팬 데이터를 수집한다(스트림은 엔진을 순차 해제하므로). `pageNumbers`를 스트림과 병렬 배열로 반환해 `PagePostData` 형태는 불변 — 비걸침 문서의 기존 테스트 **byte-identical**(pdf-gen 38 tests).
-- **스니펫 조립**: 스팬 `printPostData`를 `rectOwner` 원점만큼 평행이동해 스팬 크기 PDF 1장에 그린다(`drawPageContent` 재사용 — 신규 렌더러 없음). 텍스트·이미지·표·빈 프레임 전부 동일 경로.
-- **embed + 클립**: 스니펫은 `Uint8Array`로 캐시하고 **청크 문서마다** `pdfDoc.embedPdf()`로 1회 임베드한다(청크 간 pdf-lib 객체 공유 불가 문제 해결). 면 경계 클립은 `moveTo/lineTo/closePath → clip → endPath` 그래픽 상태 안에서 수행한다.
-- **z 병합**: 로컬 항목을 스팬 z 기준 버킷(`z < span.z` → 스니펫 → 나머지)으로 나눠 그린다. 같은 z는 로컬이 나중에 그려져 위로 온다(D-12).
-- **남은 제한**: **회전 스팬 스니펫 배치**는 P7(회전 자동 걸침)에서 구현한다. 현재 회전 스팬은 경고 후 스니펫 배치를 건너뛴다(비회전 스팬은 완료).
-
----
-
 ## 10. 편집
 
 ### 10.1 insert — 미리보기 (참조 구현: stash `insert-controller.ts`)

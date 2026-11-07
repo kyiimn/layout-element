@@ -1098,8 +1098,6 @@ export class PageEngine {
     const data: PrintPostData[] = [];
     const sorted = [...this._childFrameEngines].sort((a, b) => a.zIndex - b.zIndex);
     for (const frameEngine of sorted) {
-      // 걸침 프레임은 문서 단위 스니펫(§9)이 소유 면 몫까지 덮는다 — 직접 emit 제외.
-      if (frameEngine.isCrossPageSpanActive) continue;
       data.push(...frameEngine.printPostData);
     }
     return data;
