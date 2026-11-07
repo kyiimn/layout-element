@@ -93,8 +93,8 @@ export type CrossPageInboundEntry = {
   zIndex: number;                  // 걸침 프레임 z-index (오버랩 비교·인쇄 드로우 순서용. 항상 ≥ 1 강제 — D-12)
   rotationDeg?: number;            // 회전 각 (회전 자동 걸침, §8)
   contentType: 'text-frame' | 'image' | 'table' | null;
-  /** 오버랩 소스 자격 — 'none'이면 §7.2 주입에서 제외. 원본: contentElement의 데이터(ImageData/TextFrameData.textWrapMode). 실타입 `TextWrapMode`('contour' | 'bounding-box' | 'none') — 텍스트 소스의 `TextFrameWrapMode`('bounding-box' | 'none')는 이 타입의 부분집합이다(어휘 'frame'은 코드에 존재하지 않는다). */
-  textWrapMode: TextWrapMode;
+  /** 오버랩 소스 자격 — 'none'이면 §7.2 주입에서 제외. 원본: contentElement의 데이터(ImageData/TextFrameData.textWrapMode). */
+  textWrapMode: 'contour' | 'frame' | 'none';
   /** **이 면(P) 로컬 mm**로 환산된 렌더 사각형 — 오버랩 쌍 판정의 기준. 음수 x 허용(스팬이 좌측 면에서 시작). 빌더 공식: left = renderRectOwner.left − offset(owner→P), top = renderRectOwner.top(A7). */
   renderRectLocal: { left: number; top: number; width: number; height: number };
   /** 소유-로컬 원본 렌더 사각형(=§4.1 renderRect) — 인쇄 배치·좌측 재인코딩 기준. */
@@ -145,7 +145,7 @@ type CrossPageResolution = {
 **정적** (단 = mm 환산은 소유/각 면의 `GridCalculatorEngine`으로 — `gridOf` 헬퍼: stash 참조):
 
 - 검증: `frameData.left + frameData.width === ownerGrid.columnCount` (소유측은 소유 면 end에서 끝남)
-- 검증: `destWidth ∈ [1, terminalGrid.columnCount]` (초과 시 **소거** — §4.6 D2. 클램프는 생성·편집 시점 §10.2의 책임)
+- 검증: `destWidth ∈ [1, terminalGrid.columnCount]` (초과 시 clamp + warn)
 - 렌더 사각형:
   - `left = ownerGrid.columnCoords[left].x1`
   - `top = ownerGrid.columnCoords[left].y1 + frameData.top × lineHeight`
@@ -160,11 +160,9 @@ type CrossPageResolution = {
 - 렌더 사각형: `left = paddingLeft + frameData.left`, `top = paddingTop + frameData.top`, `width = width + ΣFᵢ + Σ(중간 editableWidth) + destWidthMm`, `height = frameData.height`
 - 절대 `left`는 content 기준임(`FrameEngine.relLeft = paddingLeft + left` — frame-engine.ts L544 검증됨).
 
-### 4.4 복합 단 (정적·절대 텍스트) 및 거터 덮어쓰기
+### 4.4 복합 단 (정적 텍스트 전용) 및 거터 덮어쓰기
 
 소유 면에서 **1회** 텍스트 레이아웃하기 위해 TextFrameEngine에 전폭 단 배열을 주입한다. **거터는 gap 항목**(텍스트는 거터 무점유 — Model A 계승; **프레임 표면(배경색/테두리/이미지/빈 프레임/표)은 거터를 관통하여 덮어쓴다(D-14)** — 렌더 사각형이 거터 영역을 포함하므로 프레임 표면이 연속적으로 칠해진다).
-
-**정적 (단 = 페이지 그리드)**:
 
 ```
 widths = [소유 col left..end 폭들] + [D₁ 전체 폭들] + … + [Dₙ col 0..destWidth 폭들]
@@ -172,24 +170,11 @@ gaps   = 컬럼 사이 내부 gap들; 세그먼트 경계 위치에는 내부 ga
 인덱스 규약: gaps[i]는 column i **뒤**의 gap — `colLeftMm += columnWidths[i] + gaps[i]` (paragraph-print.ts 검증됨)
 ```
 
-**절대 (단 = 선언 텍스트 모델, 페이지 그리드 없음)**:
-
-```
-세그먼트 폭 = [소유 width, 중간 면 editableWidth…, 끝 destWidthMm]
-각 세그먼트에 선언 column/gap을 스케일 적용해 그 폭을 정확히 채운다:
-  column 배열  → 배열 비율 유지, Σwidths = 세그먼트폭 − Σ내부gap
-  column 수 N  → 단폭 = (세그먼트폭 − (N−1)G) / N
-  선언 없음    → 세그먼트당 1단
-gaps = 세그먼트 내부 gap들; 세그먼트 경계에는 거터 Fᵢ
-```
-
-> 정적은 페이지 그리드가 단을 공급하고, 절대는 선언 텍스트 모델이 단을 공급한다 — 두 경우 모두 **동일한 복합 단 소비 경로**(3경로 주입·해시·extractData 선언값)를 탄다.
-
 **주입 경로 3곳 (단일 소스 동기화 — stash v2가 검증한 계약)**:
 1. 해석 패스: 소유 FrameEngine → `TextFrameEngine.setCrossPageColumns(widths, gaps)` (기존 문단 증분 주입)
 2. 재구축 경로: `FrameEngine._buildTextFrameEngine`의 `TextFrameEngineData`에 composite 전달
 3. DOM 편집 재레이아웃: `text-frame.element._layoutStructure`에서 composite 재주입 (편집 모드에서 홀 유지)
-- `extractData`는 **선언값만** 반환(§3.2 — 선언 column/gap이 number면 그 값을, 그리드 유도 배열이면 `undefined`). 레이아웃 해시에 `widths/gaps` 포함(타이핑 prefix 캐시 정합).
+- `extractData`는 **선언값만** 반환(§3.2). 레이아웃 해시에 `widths/gaps` 포함(타이핑 prefix 캐시 정합).
 
 ### 4.5 회전 쿼드 · OBB (§8에서 사용)
 

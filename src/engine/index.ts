@@ -32,7 +32,6 @@ export * from "./paragraph-overlap";
 export * from "./transient-overlay";
 export * from "./page-engine";
 export * from "./document-engine";
-export * from "./cross-page-span";
 export * from "./font-loader-engine";
 export * from "./color-registry-engine";
 export * from "./thread-engine";

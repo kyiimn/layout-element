@@ -30,33 +30,6 @@ export type FrameBorderStyle = 'solid' | 'dotted' | 'dashed';
 export type FrameRole = 'group-article' | 'body' | 'image' | 'title' | 'caption' | 'group-image' | 'header' | 'ad' | 'none';
 
 /**
- * 다중 면 걸침 선언형 descriptor — `docs/CROSS_PAGE_FRAME.md` rev 3 §3.1.
- *
- * 소유 면은 스팬의 **최좌측 면**으로 정규화되므로 방향은 항상 `'next'`다.
- * 파생 상태(복합 단·레지스트리·렌더 사각형)는 저장하지 않는다 — 매 문서
- * 레이아웃에서 해석기가 재생성한다.
- *
- * @example
- * ```ts
- * // 정적: 끝 면에서 2단을 차지한다.
- * const staticDesc: CrossPageDescriptor = { direction: 'next', destCount: 1, destWidth: 2 };
- *
- * // 절대: 끝 면 content 좌측에서 40mm를 차지한다.
- * const absoluteDesc: CrossPageDescriptor = { direction: 'next', destCount: 2, destWidthMm: 40 };
- * ```
- */
-export type CrossPageDescriptor = {
-  /** 걸침 방향 — 소유 면 정규화로 항상 `'next'`. */
-  direction: 'next';
-  /** 걸친 면 수 n ≥ 1 (소유 면 제외). */
-  destCount: number;
-  /** [정적 전용] 끝 면 Dₙ에서 차지할 단 수. */
-  destWidth?: number;
-  /** [절대 전용] 끝 면 Dₙ의 content 좌측에서 차지할 mm 폭. */
-  destWidthMm?: number;
-};
-
-/**
  * 위치 지정 가능한 컨테이너 데이터.
  *
  * `position` 값에 따라 `left`/`width`의 의미가 달라진다:
@@ -221,37 +194,6 @@ export type FrameData = {
    * ```
    */
   rotation?: number;
-
-  /**
-   * 다중 면 걸침(크로스 페이지) 선언형 descriptor — `docs/CROSS_PAGE_FRAME.md` rev 3 §3.1.
-   *
-   * **선언형 데이터만 저장한다.** 복합 단·레지스트리·렌더 사각형 등 파생 상태는
-   * `DocumentEngine._resolveCrossPage()`가 매 문서 레이아웃마다 재생성하며
-   * `extractData`/스냅숏에는 포함되지 않는다 (undo/round-trip 안전).
-   *
-   * 적용 대상은 **면 직속 + 비회전(`rotation === undefined`) 프레임**뿐이다.
-   * 회전 프레임은 descriptor 없이 쿼드 기하로 자동 걸침한다 (§8, D-10).
-   * 중첩 프레임은 해석 단계에서 소거된다 (§4.6 D5).
-   *
-   * @example
-   * ```ts
-   * // 6단 좌측 면의 5·6번 단에서 우측 면 첫 2단으로 걸치는 정적 프레임
-   * const frame: FrameData = {
-   *   type: 'frame', position: 'static',
-   *   left: 4, top: 0, width: 2, height: 20, zIndex: 1,
-   *   crossPage: { direction: 'next', destCount: 1, destWidth: 2 },
-   *   children: { type: 'text-frame', content: '…' },
-   * };
-   *
-   * // 절대 좌표 프레임 — 끝 면에서 40mm 폭을 차지한다.
-   * const absolute: FrameData = {
-   *   type: 'frame', position: 'absolute',
-   *   left: 200, top: 10, width: 47, height: 30, zIndex: 1,
-   *   crossPage: { direction: 'next', destCount: 1, destWidthMm: 40 },
-   * };
-   * ```
-   */
-  crossPage?: CrossPageDescriptor;
 
   /** 자식 요소들. 복수의 중첩 프레임이거나 단일 컨텐츠(문단, 텍스트, 이미지, 테이블)이다. */
   children?: FrameData[] | TextFrameData | TextData | ImageData | TableData;

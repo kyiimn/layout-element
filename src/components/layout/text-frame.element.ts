@@ -194,7 +194,6 @@ export class LayoutTextFrameElement extends HTMLElement {
     const overlayFrameEngines: import("@/engine").FrameEngine[] = parentFrameEngine
       ? parentFrameEngine.overlayElements
       : [];
-    const crossPageColumns = parentFrameEngine.crossPageSpan?.composite;
 
     // 소유 프레임의 S(지면 절대)→P 아핀 — 승격 계약 (FRAME_ROTATION.md §2.2).
     // 문단 소비 좌표(parentAbsRect/char rect)는 지면 절대이므로 absTransformS를
@@ -261,7 +260,6 @@ export class LayoutTextFrameElement extends HTMLElement {
         absTransform: parentAbsTransform,
         resources,
         parentFrame: parentFrameEngine,
-        ...(crossPageColumns ? { crossPageColumns } : {}),
       };
       this._model = TextFrameEngine.create(engineData);
       if (parentFrameEngine) {
@@ -279,8 +277,6 @@ export class LayoutTextFrameElement extends HTMLElement {
         oldContentForCompare === newContent &&
         oldData.column === newColumn &&
         oldData.gap === newGap &&
-        valueEqual(oldData.crossPageColumns?.widths, crossPageColumns?.widths) &&
-        valueEqual(oldData.crossPageColumns?.gaps, crossPageColumns?.gaps) &&
         oldData.paragraphStyle === this._paragraphStyle &&
         oldData.textStyle === this._textStyle &&
         oldData.inheritStyle.parentWidth === newInheritStyle.parentWidth &&
@@ -304,7 +300,6 @@ export class LayoutTextFrameElement extends HTMLElement {
           absTransform: parentAbsTransform,
           resources,
           parentFrame: parentFrameEngine,
-          ...(crossPageColumns ? { crossPageColumns } : {}),
         };
         this._model.data = engineData;
       }

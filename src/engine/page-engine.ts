@@ -18,7 +18,6 @@ import { createDirtyError, removeFrameDataFromChildren } from "./types";
 import type { FlipLayoutOptions, FrameMetricsById } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { FrameEngine, type FrameBuildContext } from "./frame-engine";
-import type { CrossPageInboundEntry } from "./cross-page-span";
 
 /** 페이지의 불변 항등 변환 — absTransform 게터가 참조 안정성을 위해 재사용한다. */
 const PAGE_IDENTITY_TRANSFORM: AbsTransform = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
@@ -76,12 +75,6 @@ export class PageEngine {
   /** @internal */ _colorRegistry: ColorRegistryEngine;
   private _gridCalculator: GridCalculatorEngine;
   private _childFrameEngines: FrameEngine[] = [];
-
-  /**
-   * 다중 면 걸침 유입 레지스트리 (파생 — 저장 안 함).
-   * `DocumentEngine._resolveCrossPage()`가 매 문서 레이아웃마다 소거 후 재생성한다.
-   */
-  private _crossPageInbound: CrossPageInboundEntry[] = [];
   private _childrenData: FrameData[] = [];
 
   /**
@@ -333,47 +326,6 @@ export class PageEngine {
   /** 자식 프레임 엔진 목록 */
   get childFrameEngines(): FrameEngine[] {
     return this._childFrameEngines;
-  }
-
-  /**
-   * 이 면으로 유입하는 걸침 프레임 레지스트리 (파생 — 저장 금지).
-   *
-   * `DocumentEngine._resolveCrossPage()`가 매 문서 레이아웃마다 소거 후 재생성한다
-   * (`docs/CROSS_PAGE_FRAME.md` §3.3). 소비자: 정방향 오버랩(§7), 인쇄 스니펫
-   * 배치(§9), 소유 면 변경 판정(§10).
-   *
-   * @returns 유입 걸침 프레임 항목 배열 (없으면 빈 배열)
-   * @throws 없음
-   *
-   * @example
-   * ```ts
-   * pageEngine.crossPageInbound.forEach(entry => entry.renderRectLocal);
-   * ```
-   */
-  get crossPageInbound(): readonly CrossPageInboundEntry[] {
-    return this._crossPageInbound;
-  }
-
-  /**
-   * 유입 레지스트리를 교체한다 — `DocumentEngine` 전용 (파생 상태).
-   *
-   * @param entries - 새 유입 항목 배열
-   * @returns 없음
-   * @throws 없음
-   *
-   * @example
-   * ```ts
-   * pageEngine.setCrossPageInbound([]);
-   * ```
-   */
-  setCrossPageInbound(entries: CrossPageInboundEntry[]): void {
-    this._crossPageInbound = entries;
-  }
-
-  /** 유입 레지스트리를 비운다 — 매 문서 레이아웃 시작 시 호출. */
-  clearCrossPageInbound(): void {
-    if (this._crossPageInbound.length === 0) return;
-    this._crossPageInbound = [];
   }
 
   /**

@@ -11,8 +11,8 @@
  * @file src/engine/frame-engine.ts
  */
 
-import type { FrameData, FramePosition, FrameRole, FrameBorderStyle, TextFrameData, ImageData, TableData, InheritStyle, ParagraphStyle, TextStyle, TextData, CrossPageDescriptor } from "@/types";
-import type { AbsRect, FrameContentType, EngineResources, GridCalculatorEngineOptions, MmRect } from "./types";
+import type { FrameData, FramePosition, FrameRole, FrameBorderStyle, TextFrameData, ImageData, TableData, InheritStyle, ParagraphStyle, TextStyle, TextData } from "@/types";
+import type { AbsRect, FrameContentType, EngineResources, GridCalculatorEngineOptions } from "./types";
 import type { PrintPostData } from "@/types";
 import { createDirtyError, createNoParentError, removeFrameDataFromChildren } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
@@ -36,23 +36,6 @@ import {
 } from "./affine-transform";
 
 /**
- * 다중 면 걸침 렌더 오버라이드 — `DocumentEngine._resolveCrossPage()` 산출.
- *
- * 소유 면 로컬 렌더 사각형과 스팬 전폭/높이만 담는다. 파생 상태이므로
- * `extractData`/직렬화에 포함되지 않는다.
- */
-export type CrossPageSpanOverride = {
-  /** 소유 면 로컬 렌더 사각형 (mm). */
-  renderRect: MmRect;
-  /** 스팬 전폭 (mm) — `renderRect.width`와 동일. */
-  spanWidthMm: number;
-  /** 스팬 렌더 높이 (mm) — `renderRect.height`와 동일. */
-  spanHeightMm: number;
-  /** 정적 텍스트 복합 단 (§4.4) — 콘텐츠 엔진 재구축 경로로 전달된다. */
-  composite?: { widths: number[]; gaps: number[] };
-};
-
-/**
  * 프레임 레이아웃과 좌표를 계산하는 순수 엔진.
  *
  * 부모 엔진 객체를 직접 참조하여 실시간으로 부모의 absRect/gridCalculator를 읽는다.
@@ -70,15 +53,6 @@ export class FrameEngine {
   private _parent: FrameEngineParent;
   private _childEngines: (FrameEngine | ImageEngine | TextFrameEngine | TableEngine)[] = [];
   private _gridCalculator: GridCalculatorEngine | null = null;
-
-  /**
-   * 다중 면 걸침 렌더 오버라이드 (`docs/CROSS_PAGE_FRAME.md` §6.3).
-   *
-   * `DocumentEngine._resolveCrossPage()`가 매 문서 레이아웃마다 주입/소거한다.
-   * **선언 기하(`_data`)는 불변**이며, 이 값은 `absWidth`/`absHeight`/`absRect`
-   * 파생에만 쓰인다 — `extractData`는 선언값을 반환한다 (§3.2).
-   */
-  private _crossPageSpan: CrossPageSpanOverride | null = null;
 
   /** 엔진 트리 구축 시 필요한 리소스. layout() 호출 시 주입된다. */
   private _resources: EngineResources | null = null;
@@ -398,52 +372,6 @@ export class FrameEngine {
     return this._data.rotation;
   }
 
-  /** 선언형 다중 면 걸침 descriptor (없으면 `undefined`). */
-  get crossPage(): CrossPageDescriptor | undefined {
-    return this._data.crossPage;
-  }
-
-  /** 현재 주입된 걸침 렌더 오버라이드 (파생 — 미저장). */
-  get crossPageSpan(): CrossPageSpanOverride | null {
-    return this._crossPageSpan;
-  }
-
-  /** 걸침 렌더 오버라이드 활성 여부 (D-12 z-index 하한 등의 게이트). */
-  get isCrossPageSpanActive(): boolean {
-    return this._crossPageSpan !== null;
-  }
-
-  /**
-   * 걸침 렌더 오버라이드를 주입/소거한다 (`DocumentEngine._resolveCrossPage()` 전용).
-   *
-   * `_data`는 건드리지 않고 `_generation`만 증가시켜 `absRect`·`overlayElements`
-   * 캐시를 무효화한다. `_dirty`는 세우지 않는다 — 스냅숏 경계를 깨지 않기 위함.
-   *
-   * @param span - 새 오버라이드 또는 `null`(소거)
-   * @returns 없음
-   * @throws 없음
-   *
-   * @example
-   * ```ts
-   * frame.setCrossPageSpan({
-   *   renderRect: mmRectFromOriginSize(10, 20, 300, 60),
-   *   spanWidthMm: 300,
-   *   spanHeightMm: 60,
-   * });
-   * frame.absWidth; // 300 (선언 폭 오버라이드)
-   * ```
-   */
-  setCrossPageSpan(span: CrossPageSpanOverride | null): void {
-    if (span === null && this._crossPageSpan === null) return;
-    this._crossPageSpan = span;
-    this._generation++;
-  }
-
-  /** 걸침 렌더 오버라이드를 소거한다. */
-  clearCrossPageSpan(): void {
-    this.setCrossPageSpan(null);
-  }
-
   set role(value: FrameRole) {
     if (this._data.role === value) return;
     this._data = { ...this._data, role: value };
@@ -652,26 +580,6 @@ export class FrameEngine {
    * absolute: width 그대로.
    */
   get absWidth(): number {
-    if (this._crossPageSpan !== null) return this._crossPageSpan.spanWidthMm;
-    return this._baseAbsWidth;
-  }
-
-  /**
-   * 선언 기하 기반 절대 너비 — 걸침 오버라이드를 제외한 값.
-   *
-   * 그리드 계산(`layout()`의 GC 옵션)과 콘텐츠 레이아웃 입력은 이 값을 쓴다 —
-   * P1에서는 오버라이드가 렌더 기하(`absRect`)에만 작용하고, 복합 단 주입(P2)이
-   * 콘텐츠 레이아웃을 스팬 폭으로 확장한다.
-   *
-   * @returns 선언 기하 절대 너비 (mm)
-   * @throws 없음
-   *
-   * @example
-   * ```ts
-   * frame._baseAbsWidth; // 걸침 여부와 무관한 선언 폭
-   * ```
-   */
-  private get _baseAbsWidth(): number {
     if (this.position !== 'absolute') {
       const gc = this._parent.gridCalculator;
       if (!gc) return 0;
@@ -692,22 +600,6 @@ export class FrameEngine {
    * absolute: height 그대로.
    */
   get absHeight(): number {
-    if (this._crossPageSpan !== null) return this._crossPageSpan.spanHeightMm;
-    return this._baseAbsHeight;
-  }
-
-  /**
-   * 선언 기하 기반 절대 높이 — 걸침 오버라이드를 제외한 값.
-   *
-   * @returns 선언 기하 절대 높이 (mm)
-   * @throws 없음
-   *
-   * @example
-   * ```ts
-   * frame._baseAbsHeight; // 걸침 여부와 무관한 선언 높이
-   * ```
-   */
-  private get _baseAbsHeight(): number {
     if (this.position !== 'absolute') {
       const gc = this._parent.gridCalculator;
       if (!gc) return 0;
@@ -1275,8 +1167,8 @@ export class FrameEngine {
       ? parentGc.gaps.slice(frameData.left, frameData.left + frameData.width - 1)
       : [];
     const gcOptions: GridCalculatorEngineOptions = {
-      width: this._baseAbsWidth,
-      height: this._baseAbsHeight,
+      width: this.absWidth,
+      height: this.absHeight,
       paddingTop: frameData.paddingTop,
       paddingBottom: frameData.paddingBottom,
       paddingLeft: frameData.paddingLeft,
@@ -1585,7 +1477,6 @@ export class FrameEngine {
     const gap = paraData.gap ?? gc.gaps;
 
     const overlayEngines = this.overlayElements;
-    const crossPageColumns = this._crossPageSpan?.composite;
     // 문단 소비 좌표(parentAbsRect, char rect 등)는 지면 절대이므로 문단에는
     // 승격된 S-abs→P 변환을 주입한다 (docs/FRAME_ROTATION.md §2.2 —
     // T_para = T_frame ∘ Translate(−parentAbsRect.origin)).
@@ -1593,8 +1484,8 @@ export class FrameEngine {
 
     const newInheritStyle = {
       ...inheritStyle,
-      parentHeight: this._baseAbsHeight,
-      parentWidth: this._baseAbsWidth,
+      parentHeight: this.absHeight,
+      parentWidth: this.absWidth,
     };
     const parentAbsRect = this.absRect;
     const resources = this._resources!;
@@ -1608,8 +1499,6 @@ export class FrameEngine {
         oldData.content === paraData.content &&
         oldData.column === column &&
         oldData.gap === gap &&
-        valueEqual(oldData.crossPageColumns?.widths, crossPageColumns?.widths) &&
-        valueEqual(oldData.crossPageColumns?.gaps, crossPageColumns?.gaps) &&
         oldData.paragraphStyle === paraData.paragraphStyle &&
         oldData.textStyle === paraData.textStyle &&
         oldData.inheritStyle.parentWidth === newInheritStyle.parentWidth &&
@@ -1636,7 +1525,6 @@ export class FrameEngine {
           absTransform: parentAbsTransform,
           resources,
           parentFrame: this,
-          ...(crossPageColumns ? { crossPageColumns } : {}),
         };
         pe.layoutStructure();
       }
@@ -1658,7 +1546,6 @@ export class FrameEngine {
       absTransform: parentAbsTransform,
       resources,
       parentFrame: this,
-      ...(crossPageColumns ? { crossPageColumns } : {}),
     };
     const pe = TextFrameEngine.create(engineData);
     pe.layoutStructure();
