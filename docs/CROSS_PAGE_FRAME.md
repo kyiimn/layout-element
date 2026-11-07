@@ -1,6 +1,7 @@
-# CROSS_PAGE_FRAME — 다중 면 걸침 프레임 설계 (rev 5 — 재구현 계약 · 소스 정합 검증본)
+# CROSS_PAGE_FRAME — 다중 면 걸침 프레임 설계 (rev 6 — 재구현 계약 · 2차 소스 정합 검증본)
 
 > **상태**: 설계 확정 · 구현 미착수. 본 문서는 **구현 계약**이다 — 아래 규칙을 그대로 기계적으로 따른다.
+> **rev 6 배경 (2026-11-08)**: rev 5 계약을 다시 현행 소스와 대조하여, 문자 그대로 구현할 경우 **즉시 타입 붕괴·필터 전량 탈락·중첩 회귀**로 이어지는 6건을 적발·교정했다(§0.3: F-9~F-14). 핵심은 §11 오버랩 주입 계층 — rev 5가 전제한 `OverlayEngineItem` 인터페이스와 `_computeMovedTransformS` 메서드는 **코드베이스에 존재하지 않는다**. 교정은 새 타입 도입이 아니라 이미 존재하는 `TransientOverlay` 캐스팅 선례(`PageEngine.setTransientOverlays`)와 `FrameEngineParent.foreignOverlays` 선택 필드 1개로 수렴시켰다. §7.1 백본의 ①(=`page.layout()`) 위치 표기도 실제 실행 주체(`document.element.ts`)로 정정했다.
 > **rev 5 배경 (2026-11-08)**: rev 4 계약에 대해 현행 코드베이스(`packages/layout-element`, `apps/pdf-gen`, `apps/layout-ui`) 전수 정합성 감사를 수행하여, 구현 시 즉시 결함으로 이어질 **8가지 기술적·논리적 모순**을 사전 발견·교정했다(§0.2). 또한 로컬 git 객체 DB에서 프루닝된 과거 롤백 커밋 SHA(`be6c54d` 등)에 의존하지 않고 본 문서 단독으로 구현 가능하도록 모든 수식·인터페이스를 자급자족(self-contained) 형태로 명문화했다.
 > **rev 4 배경 (2026-11-07)**: 이 기능은 **두 번** 실패했다.
 > 1차 — v2(복합 단)/v3(투영) 이원화 모델 → "될 때도 있고 안 될 때도" → 전면 롤백.
@@ -41,11 +42,24 @@ rev 4 문서를 현행 코드베이스와 대조 검증한 결과, rev 4를 문�
 | **F-1** | §9.1에서 `FrameEngine.gridCalculator`를 선언 폭(`declaredAbsWidth`)으로 고정하고 `text-frame.element.ts`는 무수정(§17.1)이라 가정 | 1) `LayoutTextFrameElement._layoutStructure()`(`text-frame.element.ts` L220–244)가 매 DOM 레이아웃마다 `this.parentModel`(`frameEl._model === frameEngine.gridCalculator`)의 `columnWidth`/`gaps`로 `TextFrameEngine`의 `column`/`gap`을 덮어쓰거나(`_column === undefined`일 때) `totalParentWidth`(1면 폭) 비율로 6단을 50% 축소 스케일링함.<br>2) `buildCompositeColumns`가 프레임 좌우 패딩(`paddingLeft`/`paddingRight`)을 첫/끝 단에서 차감하지 않아 패딩 존재 시 불변식 **I-2(`Σ columnWidths + Σ gaps == contentAbsRect.width`) 즉시 깨짐**. | 정적 스팬 프레임의 `FrameEngine.gridCalculator`(`isFrame: true`)도 해석 폭(`this.absWidth`)과 `composite.widths`/`gaps`로 **in-place 갱신**(`existingGc.data = gcOptions`, `frameEl._model` 참조 동일성 유지). `GridCalculatorEngine`이 첫/끝 단 패딩 차감을 자동 수행하며, `text-frame.element.ts` 무수정 상태에서 DOM/엔진 완전 일치 달성(§9.1). 중첩 프레임 폴드 금지는 `resolveCrossPage`의 `parent instanceof PageEngine` 가드(D5)로 이미 보장됨. |
 | **F-2** | §9.2에서 `composite ? composite.widths : ...`로 무조건 덮어씀 | **1단 제목 프레임**(`draw-title`, `column: 1`)이나 사용자가 `ColumnSettingDialog`로 단 수를 명시 지정한 프레임(`column: 2` 등)이 걸침 시 6단 본문으로 강제 쪼개짐. 반대로 일반 본문 프레임은 최초 `extractData` 직후 `column: number[]`가 구체화되므로 리사이즈 시 이전 단 배열이 고착됨. | **그리드 정렬 단(`isGridAligned`) vs 사용자 지정 단(`column: number`) 구분 규칙** 명문화(§9.2·§9.5): `content.column === undefined`이면 `gridCalculator.columnWidth`/`gaps`(복합 단) 사용, `typeof content.column === 'number'`(예: `draw-title`의 `column: 1`)이면 해석된 `editableWidth`를 해당 단 수로 분할(1단 제목은 전폭 1단 유지). |
 | **F-3** | §7.1에서 Step ①(`page.layout()`) 실행 후 Step ②(`_resolveCrossPage()`)가 `setCrossPageSpan`만 호출하고 Step ③(`_layoutThreads()`)로 넘어감 | Step ①에서 자식 엔진(`TextFrameEngine`·`ImageEngine`·`TableEngine`)이 이미 `_crossPageSpan = null`(1면 기하)로 빌드·레이아웃됨. Step ③(`_layoutThreads`)은 **비-스레드(`!threadId`) 텍스트 프레임을 건너뛰므로**(`document-engine.ts` L169) 일반 걸침 텍스트·이미지·표가 1면 폭에 머무름. 또한 `pdf-gen`의 `releaseInlinedImageUris`(`extract-post-data.ts` L184)가 Step ① 직후 `imgData.url = ''`로 비우므로 Step ②에서 `_buildImageEngine`을 재호출하면 `rgbaData`(contour wrap 데이터)가 증발함. | Step ②-d에서 `frameEngine.applyCrossPageSpan(override)` 호출: `gridCalculator` in-place 갱신 + 자식 `TextFrameEngine` 구조/단 동기화 + `ImageEngine`은 **재빌드 없이 in-place**(`contentAbsRect`/`absTransform` 갱신 후 `layout()`만 호출해 `rgbaData` 보존) + `TableEngine.layout()`·`buildCellFrameEngines()` 재실행. Step ②-e 직후 관여 면의 비-스레드 텍스트 프레임 `layoutText()` 재실행(§7.1). |
-| **F-4** | §11.4에서 `ForeignOverlapSource`를 `TextFrameEngine.updateOverlayContext`에 직접 append하도록 규정 | 브라우저에서 `LayoutTextFrameElement._layoutStructure()`(L195) 및 `render()`(L452)가 매 렌더마다 `parentFrameEngine.overlayElements` + `pageEngine.transientOverlays`만 읽어 `updateOverlayContext`를 덮어쓰므로 **DOM 렌더 즉시 foreign overlay가 증발**함. 또한 `TableCellEngine.overlayElements`(`table-engine.ts` L299)와 중첩 프레임도 `parentFrame.overlayElements`를 읽으므로 표 셀 내부 텍스트 회피가 누락됨. | `PageEngine.foreignOverlays`를 **`FrameEngine.overlayElements`(`frame-engine.ts` L838) 내부에서 병합**(`[...this._parent.childFrameEngines, ...this._parent.foreignOverlays]`)하고, 변경 시 `PageEngine._generation++`로 캐시 무효화. 이로써 `text-frame.element.ts`·`table-engine.ts` 수정 0줄로 Node/DOM/표 셀/중첩 프레임 전 경로 단일 소스 달성(§11.4). |
+| **F-4** | §11.4에서 `ForeignOverlapSource`를 `TextFrameEngine.updateOverlayContext`에 직접 append하도록 규정 | 브라우저에서 `LayoutTextFrameElement._layoutStructure()`(L195) 및 `render()`(L452)가 매 렌더마다 `parentFrameEngine.overlayElements` + `pageEngine.transientOverlays`만 읽어 `updateOverlayContext`를 덮어쓰므로 **DOM 렌더 즉시 foreign overlay가 증발**함. 또한 `TableCellEngine.overlayElements`(`table-engine.ts` L299)와 중첩 프레임도 `parentFrame.overlayElements`를 읽으므로 표 셀 내부 텍스트 회피가 누락됨. | `PageEngine.foreignOverlays`를 **`FrameEngine.overlayElements`(`frame-engine.ts` L835) 내부에서 병합**한다. → **병합 방식은 rev 6 §11.4 / F-11로 교정됨**(`instanceof` 금지, `siblingGenSum`은 `childFrameEngines`만). 변경 시 `PageEngine._generation++`로 캐시 무효화. 이로써 `text-frame.element.ts`·`table-engine.ts` **로직** 0줄로 Node/DOM/표 셀/중첩 프레임 전 경로 단일 소스 달성(§11.4). |
 | **F-5** | §3·§5.1에서 `buildRowTable(docData)`이 `docData.children`을 읽고 `offset(i→j) = Σ pages[k].width`로만 계산 | 1) `DocumentEngine`은 생성 시 `_data.children`을 제거하고 `adoptPageEngines(pageEngines)`로 페이지를 보유함(`document-engine.ts` L117, L143).<br>2) `LayoutDocumentElement._layoutPageOrder()`(`document.element.ts` L507–617)는 슬롯 피치를 `Math.max(docWidth, page.width \|\| docWidth)`로 계산하며, `pageStart === 'right'`(기본값)·2면 스프레드일 때 0행 좌측 빈 슬롯(pos=0)이 `docWidth`만큼 오프셋을 차지함. | `buildRowTable(docMeta, pages)`가 `this._pageEngines.map(pe => pe.data)`를 입력받고, `_layoutPageOrder()`와 동일한 가상 페이지 번호 부여·슬롯 피치(`colStarts[pos]`) 공식을 공유하도록 통일(§3, §5.1). |
 | **F-6** | §10.1·§10.3에서 리사이즈 rAF 중 호스트에 `transform: scaleX/scaleY` 적용 | 1) `<x-layout-frame>`은 `transformOrigin: 'center center'`(`frame.element.ts` L563)이므로 `scaleX` 적용 시 양쪽 끝이 동시에 늘어남.<br>2) Shadow DOM 내부의 `.resize-handle`(8×8px 원), `.type-label` 배지 텍스트, `[border]` 선 두께, 자식 텍스트 글리프 비트맵이 2배로 찌그러짐. | 리사이즈 rAF 중에는 `scaleX/scaleY` 대신 **`SpanGeometryService`로 산출한 해석 사각형(mm)을 호스트 인라인 박스 스타일(`style.left`/`style.top`/`style.width`/`style.height`)에 직접 적용**(엔진 setter·`_data`·`DocumentEngine.layout()` 호출 0회). 핸들·테두리·라벨 왜곡 0 및 C-3·C-5 동시 충족(§10.1, §10.3). |
 | **F-7** | §7.1-④·§8.3에서 clean 타깃 면의 DOM 텍스트 재렌더 누락 및 오버플로 CSS 파일 오기재 | 1) `LayoutDocumentElement.layout()`(`document.element.ts` L283–287)은 `page._structureDirty \|\| page.engine.dirty`인 면만 순회하므로, 1면의 스팬이 2면 텍스트를 밀어낼 때 clean 상태인 2면의 `<x-layout-text-frame>` 캔버스가 재렌더되지 않음.<br>2) `:host { box-shadow: inset 0 -8px 0 0 #ff0000 }`는 `frame.element.ts`가 아니라 `text-frame.element.ts` L397에 위치함. | §7.1-④ `_syncCrossPageDomState`에서 `foreignOverlays`가 변경된 면의 자식 `<x-layout-text-frame>`들에 `scheduleRender()`를 호출하도록 명시(§7.1, §8.1). 오버플로 표시 위치를 `text-frame.element.ts` L397로 바로잡음(§8.3, §17.1). |
 | **F-8** | §6·§8.4·§12·§17·§20에서 롤백된 git SHA(`be6c54d` 등)를 **저장소 한정자 없이** `git show`로 복원하라고 지시 | 해당 SHA들은 **layout-element 서브모듈 커밋**이다. 메인 저장소(publix) 루트에서 `git show be6c54d`를 실행하면 즉시 `fatal: bad object`가 발생한다(실측 — 서브모듈 SHA는 메인 저장소에 존재하지 않음). **객체가 GC된 것은 아니다**: 서브모듈에서는 `git -C packages/layout-element show be6c54d`가 정상 동작한다(2026-11-08 재검증 — revert는 커밋을 제거하지 않으므로 원본은 HEAD의 조상으로 영구 보존). | 본 문서 명세를 1차 소스로 완결 명문화(§6, §11, §12, §14 — 승계) + 과거 구현은 **§21 자산표의 한정자 있는 커맨드**로 대조 참고자료로만 병행 사용. |
+
+### 0.3 rev 5 → rev 6 2차 소스 정합성 감사에서 적발·교정된 6건
+
+rev 5를 현행 소스와 재대조한 결과. rev 5를 문자 그대로 구현하면 **R1/R2 착수 즉시** 다음이 터진다:
+
+| # | rev 5의 전제 | 현행 소스 실측 (2026-11-08) | rev 6 교정 |
+|---|---|---|---|
+| **F-9** | §11.3에서 `TransientOverlay`/`TransientImageOverlay`가 `OverlayEngineItem` 인터페이스를 구현한다고 전제하고, §11.4에서 그 배열을 `OverlayEngineItem[]`로 선언 | `OverlayEngineItem`이라는 타입은 `src/engine/` 전체에 **0건**. 실제 오버레이 채널은 전부 `FrameEngine[]`로 고정: `types.ts` L248(`FrameEngineParent.overlayElements`), `text-frame-engine.ts` L128(`overlayEngines`)·L3448(`updateOverlayContext`)·L3284(`_overlayHashKey`), `page-engine.ts` L404, `table-engine.ts` L295 | 새 타입을 만들지 않는다. **`TransientOverlay`를 `as unknown as FrameEngine` 캐스팅해 주입** — `PageEngine.setTransientOverlays(overlays: FrameEngine[])`(`page-engine.ts` L346–357)가 이미 쓰는 선례이며 `transient-overlay.ts` 파일 헤더에 명문화되어 있다("실제로는 `FrameEngine` 타입으로 캐스팅되어 `overlayEngines` 배열에 주입된다"). 타입 확장 0건 |
+| **F-10** | §11.3의 `ForeignOverlapSource`가 `id`/`zIndex`/`textWrapMode`/`shape`/`padding`/`borderWidth`를 "동일 인터페이스로 구현"한다고 기술 | `TransientOverlay`가 실제 제공하는 것은 `absRect`·`absTransformS`·`contentType`·`contentElement`·`rotatedAabbOf()`뿐. **`zIndex` 게터 없음** → `overlayElements`의 `filter(e => e.zIndex > this.zIndex)`에서 `undefined > n`은 `false`라 **주입분이 전량 필터 탈락**한다. `childEngines` 없음 → `contentType === null`(컨테이너 프레임) 분기에서 크래시 | `TransientOverlay`에 `get zIndex() { return this._source.renderZIndex }`(D-12 강제 포함 — §11.1 쌍 열거의 `renderZIndex` 비교와 동일 기준. 선언 `zIndex`를 위임하면 승인된 쌍이 게터 필터에서 이중 탈락한다)와 `get childEngines()` 위임을 **추가**한다(§11.3). 게다가 이건 잠재 결함 수정이기도 하다 — 현재 `transientOverlays`는 `overlayElements`를 거치지 않아 드러나지 않았을 뿐이다 |
+| **F-11** | §11.4 병합 스니펫이 `this._parent instanceof PageEngine`으로 분기 | `frame-engine.ts`는 순환 import를 피하려고 `this._parent.isDocument` 덕타이핑을 쓴다(L842). `instanceof PageEngine`은 런타임 import를 요구해 순환 의존을 만든다. 또한 문서의 폴백 `this._parent?.childFrameEngines ?? []`를 문자 그대로 넣으면 중첩 컨테이너 프레임의 **상위 오버레이 전파(`parentOverlay` 분기)가 회귀**한다 | `FrameEngineParent`에 `readonly foreignOverlays?: readonly FrameEngine[]` 1필드 추가 후 `this._parent.foreignOverlays ?? []`로 무조건 읽는다. `siblingGenSum`은 `childFrameEngines`만 합산하고, `parentOverlay` 분기는 **삭제하지 않는다**(§11.4) |
+| **F-12** | §11.3이 회전 소스 재앵커링을 `TransientOverlay._computeMovedTransformS` "동일 공식"으로 규정 | 해당 메서드는 `transient-overlay.ts`에 **존재하지 않는다**. 회전 AABB는 이미 `rotatedAabbOf()` = `rotatedAabb(this.absTransformS, this._rect)`로 산출된다(`transient-overlay.ts` L198–203) | 재앵커링 행렬을 새로 만들지 않는다. 병진된 rect로 래퍼를 생성하면 `rotatedAabbOf()`가 회전 AABB를 자동 정합한다(R4 확장은 `absTransformS` 병진 성분만 확인) |
+| **F-13** | §7.1 백본이 `DocumentEngine.layout()` 안에 ① `page.layout()` → ② resolve → ③ `_layoutThreads()`가 있다고 서술하고, "비-스레드 스킵"을 `document-engine.ts` L169로 인용 | `DocumentEngine.layout()`(`document-engine.ts` L162–165)은 `_ensureAutoThreads()` + `_layoutThreads()`뿐이고 **`page.layout()`을 호출하지 않는다**. `page.layout()`은 `document.element.ts` L281–287에서 dirty 면만 실행된 뒤 L288–295에서 `_layoutPageOrder()` → `adoptPageEngines()`. L169는 자동 체인 주석이다. Node/pdf-gen도 같은 형태(`extract-post-data.ts`: 페이지별 `engine.layout()` → `adoptPageEngines` → `docEngine.layout()`) | §7.1을 실행 주체별로 다시 쓴다. ②의 삽입 지점은 `DocumentEngine.layout()` 내부 `_layoutThreads()` **직전**이며, 진입 시점에 ①은 이미 끝나 있다. "③이 비-스레드 프레임을 재레이아웃하지 않는" 이유는 `StoryEngine.layoutThreads`가 stories만 처리하기 때문이다(결론 유지, 인용 정정) |
+| **F-14** | §16 G-1이 "프리뷰 rect == 커밋 렌더 rect(**px 동등**)"을 요구하고, §8.3이 오버플로 표시를 `:host { box-shadow: … }` CSS 규칙으로 기술 | §5.1이 스스로 "mm 공간은 정확하므로 px tolerance 불필요"라 선언 — px 동등 게이트는 ppm·서브픽셀 반올림 때문에 구조적으로 불성립. 오버플로 표시는 CSS 규칙이 아니라 `text-frame.element.ts` `_applyStyle()`의 인라인 스타일 항목 `boxShadow: this._hasOverflow ? 'inset 0 -8px 0 0 #ff0000' : ''`(L397–399)이다 | G-1을 **mm 동등 + px 허용오차(≤1px, ppm 반올림분)** 로 교체. §8.3은 위치·메커니즘을 인라인 스타일로 정정하고, 걸침 프레임에서는 호스트 박스가 전폭이므로 "마지막 단 하단"은 컬럼 레이어에서 표현해야 함을 명시 |
 
 ---
 
@@ -322,11 +336,22 @@ export type CrossPageResolution = {
 
 ## 7. 문서 레이아웃 순서 계약 (백본)
 
-### 7.1 1패스 순서 (rev 3 §5.1 승계 + F-3 자식 엔진 동기화·F-7 DOM 재렌더 교정)
+### 7.1 1패스 순서 (rev 3 §5.1 승계 + F-3 자식 엔진 동기화·F-7 DOM 재렌더·F-13 백본 위치 교정)
 
 ```
-DocumentEngine.layout():
-  ① 전 페이지 빌드/기하 확정 (page.layout — 기존)
+실행 주체별 실제 순서 (rev 6 — 현행 소스 실측):
+
+DocumentElement.layout() (`components/layout/document.element.ts` L281–296):
+  ① `_layoutStructure()` → `_applyStyle()` → **dirty 면만** `page.layout()`
+     (L283–287: `page._structureDirty || page.engine?.dirty || !page.engine`)
+     · clean 면은 여기서 재레이아웃되지 않는다 → ④-d의 명시적 scheduleRender가 필수인 이유(F-7)
+  ①b `_layoutPageOrder()`(L288, §3 슬롯 배치) → `adoptPageEngines(...)`(L289–295, pageNumber 순)
+
+DocumentEngine.layout() (`engine/document-engine.ts` L162–165) = `_ensureAutoThreads()` → `_layoutThreads()`
+  · **page.layout()을 호출하지 않는다.** Node/pdf-gen도 동일 형태다:
+    `apps/pdf-gen/src/document-pdf/extract-post-data.ts` — 페이지별 `engine.layout()`(L183) → `releaseInlinedImageUris`(L184)
+    → `adoptPageEngines`(L192) → `docEngine.layout()`(L195)
+  ⇒ ②는 `DocumentEngine.layout()` 내부, `_layoutThreads()` **직전**에 삽입한다. 진입 시점에 ①은 이미 완료다.
   ② _resolveCrossPage() (걸침 해석 — 플래그 ON일 때만, D-21):
      a. buildRowTable(this._data, this._pageEngines.map(pe => pe.data)) 생성
      b. descriptor 검증(§6.4) + 회전 쿼드 스캔(R4)
@@ -345,12 +370,14 @@ DocumentEngine.layout():
         - sticky(hadSpans || hasSpans) 조건(D-20), 토폴로지 캐시 소비
         - 스팬 오버라이드 또는 foreignOverlays가 변경된 면에 대해:
           pageEngine.refreshOverlaysAfterCrossPage() 호출(_refreshTextFrameOverlays + 비-스레드 텍스트 프레임 layoutText() 재실행)
-  ③ 스레딩 배분 + 텍스트 레이아웃 (_layoutThreads — 기존, ②의 복합 단·오버레이 결과 소비)
-DocumentElement.layout() 뒤 ④ (_syncCrossPageDomState):
+  ③ _layoutThreads() (기존 — stories만 배분한다. **비-스레드 텍스트 프레임은 여기서 재레이아웃되지 않는다**
+     — `StoryEngine.layoutThreads`가 `_data.stories`만 처리하므로 ②-e의 명시적 layoutText 재실행이 필요, F-3)
+
+DocumentElement.layout() ④ (_syncCrossPageDomState — `_engine.layout()` 직후):
   a. 관여 면 containment 토글(§8.1) — pageEl.setSpanActive(active)
   b. 가상화 pin 갱신(§8.4)
   c. 스팬 상태가 변경된 걸침 프레임 DOM 기하 재적용(§9.3) — frameEl.refreshCrossPageLayout()
-  d. foreignOverlays가 변경된 타깃 면(Step ①에서 dirty가 아니었던 clean 면 포함)의 자식 <x-layout-text-frame>들에 scheduleRender() 호출(F-7 교정)
+  d. foreignOverlays가 변경된 타깃 면(①에서 dirty가 아니었던 clean 면 포함)의 자식 <x-layout-text-frame>들에 scheduleRender() 호출(F-7 교정)
 ```
 
 **비걸침 문서(플래그 OFF 또는 `hadSpans === false && hasSpans === false`)는 ②가 0비용**이어야 한다(R4 byte-identity).
@@ -396,7 +423,7 @@ A1 호스트 스태킹 컨텍스트 부재(z-index auto 제외/transform/opacity
 
 ### 8.3 오버플로 표시 교정 (F-7 파일 위치 정정)
 
-현행 텍스트 오버플로 표시 CSS는 `src/components/layout/text-frame.element.ts` L397에 `:host { box-shadow: inset 0 -8px 0 0 #ff0000 }`로 정의되어 있다(`frame.element.ts`가 아님). 걸침 프레임에서 `<x-layout-text-frame>`이 폴드 거터(`Fᵢ`)를 가로질러 넓어질 때 하단 전체에 빨간 줄이 거터까지 이어지거나 경계에서 비치는 현상을 막기 위해, 필요 시 `text-frame.element.ts`의 오버플로 표시를 마지막 단 하단(또는 내부 스트립)에만 표시되도록 한정한다. A6에 "비정상 빨강 새어나옴 없음" 포함.
+현행 텍스트 오버플로 표시는 CSS 규칙이 아니라 `src/components/layout/text-frame.element.ts` `_applyStyle()`의 **인라인 스타일 항목**이다: `boxShadow: this._hasOverflow ? 'inset 0 -8px 0 0 #ff0000' : ''`(L397–399 — `frame.element.ts`가 아님). 걸침 프레임에서 `<x-layout-text-frame>`이 폴드 거터(`Fᵢ`)를 가로질러 넓어질 때 하단 전체에 빨간 줄이 거터까지 이어지거나 경계에서 비치는 현상을 막기 위해, 호스트 박스(스팬 전폭) 단위 표시를 **컬럼 레이어의 마지막 단 하단**(또는 내부 스트립)으로 내려 표시한다 — 호스트 `boxShadow` 한 줄 수정으로는 "마지막 단"을 표현할 수 없으므로 컬럼 요소 스타일 경로를 쓴다. A6에 "비정상 빨강 새어나옴 없음" 포함.
 
 ### 8.4 가상화 pin (rev 3 §6.5 승계)
 
@@ -590,35 +617,48 @@ _buildForeignOverlays():
 ```
 면별 **diff 적용**: 각 `PageEngine`의 이전 `foreignOverlays` 목록(`(sourceFrameId, dx, dy, sourceGen)`)과 비교해 실제 변경된 면만 `pageEngine.setForeignOverlays(nextList)` 호출 → `PageEngine._generation++` 및 해당 면 텍스트 프레임만 정밀 재래핑. 마지막 스팬이 소거되면 이전에 `foreignOverlays`를 가졌던 모든 면에 빈 배열 `[]`을 주입하고 `hadSpans = false`로 리셋(유령 회피 원천 봉쇄 — 증상 ⑤).
 
-### 11.3 합성 소스 (`ForeignOverlapSource` — `TransientOverlay` 패턴 재사용)
+### 11.3 합성 소스 (`ForeignOverlapSource` — `TransientOverlay` 재사용, rev 6 전면 교정)
 
-- `ForeignOverlapSource`는 `src/engine/transient-overlay.ts`의 `TransientOverlay` / `TransientImageOverlay`와 동일한 `OverlayEngineItem` 인터페이스를 구현한다:
-  - `id`, `zIndex`(`source.renderZIndex`), `textWrapMode`, `shape`, `padding`, `borderWidth`
-  - `absRect`: `{ left: source.absLeft + dx, top: source.absTop + dy, width: source.absWidth, height: source.absHeight }`
-  - `absTransformS`: 회전 프레임(R4)일 때 병진된 중심점 `(cx + dx, cy + dy)` 기준으로 재앵커링된 아핀 행렬(`TransientOverlay._computeMovedTransformS`와 동일 공식)
-  - `contentType` / `contentElement`: 이미지 프레임일 때 `displayRect`를 `(+dx, +dy)` 병진시킨 `TransientImageOverlay` 래퍼 반환 → `ImageEngine` 무수정으로 contour wrap 동작.
+> **선례**: `PageEngine.setTransientOverlays(overlays: FrameEngine[])`(`page-engine.ts` L346–357)는 이미 "원 페이지에 남아 있는 프레임을 대상 페이지 로컬 rect로 본 뷰"를 **`FrameEngine`으로 캐스팅해** 보관한다. `transient-overlay.ts` 파일 헤더(L19–20)가 이를 명문화한다: *"실제로는 `FrameEngine` 타입으로 캐스팅되어 `overlayEngines` 배열에 주입된다."* `ForeignOverlapSource`도 새 인터페이스를 만들지 않고 **이 선례를 그대로 쓴다** — `OverlayEngineItem` 같은 타입은 코드베이스에 존재하지 않는다(F-9).
 
-### 11.4 주입 경로 — `FrameEngine.overlayElements` 단일 게이트웨이 (F-4 핵심 교정)
+- 구현: `new TransientOverlay(sourceFrameEngine, ownerRectTranslatedToTargetPage) as unknown as FrameEngine`
+  - `absRect` = 병진된 대상 면 로컬 rect (생성자 인자)
+  - `absTransformS` = 소스에서 파생, `rotatedAabbOf()` = `rotatedAabb(this.absTransformS, this._rect)`(`transient-overlay.ts` L198–203) → **회전 소스 병진 AABB 자동 정합**. 별도 재앵커링 행렬 메서드(`_computeMovedTransformS`)는 만들지 않는다 — 그런 메서드는 존재하지 않는다(F-12).
+  - `contentType` / `contentElement` = 소스 위임. 이미지 프레임이면 `TransientImageOverlay`가 `displayRect`를 `(+dx, +dy)` 병진 → `ImageEngine` 무수정 contour wrap.
+- **필수 보강 2건 — 현행 `TransientOverlay`에 없으며, 이대로 주입하면 전량 탈락/크래시한다(F-10)**:
+  1. `get zIndex() { return this._source.renderZIndex }` — `overlayElements`의 `filter(e => e !== self && e.zIndex > this.zIndex)`(L858)에서 `undefined > n`은 `false`이므로 **주입분이 전부 제외**된다. **위임 대상은 선언 `zIndex`가 아니라 `renderZIndex`다** — §11.1의 쌍 열거가 `renderZIndex` 비교로 쌍을 승인하므로, 필터가 선언값을 읽으면 승인된 쌍이 이중 게이트에서 조용히 탈락한다(선언 z 0 스팬 소스 vs z 0 소비자: 열거 `1 > 0` 승인 → 필터 `0 > 0` 탈락 — 걸침 오버랩 "간헐적" 버그의 정확한 재생산 경로). D-12의 `Math.max(1, …)` 강제는 이 위임으로 자동 반영된다(래퍼 자체에 별도 필드를 두지 않는다 — `renderZIndex`는 R1 §9.1에서 `FrameEngine`에 추가된다). (`transientOverlays` 채널은 `overlayElements`를 경유하지 않아 지금까지 드러나지 않았을 뿐이다.)
+  2. `get childEngines()` — `contentType === null`(내부에 텍스트 프레임을 감싼 컨테이너 프레임) 분기가 `e.childEngines.find(...)`(L870)를 호출한다. 위임이 없으면 크래시한다.
 
-> **금지**: `TextFrameEngine.updateOverlayContext`에 직접 append하는 별도 배관을 만들지 않는다(브라우저 `text-frame.element.ts`의 `render()`가 `parentFrameEngine.overlayElements`로 덮어써서 즉시 증발함 — F-4).
+### 11.4 주입 경로 — `FrameEngine.overlayElements` 단일 게이트웨이 (F-4 핵심 교정 + rev 6 타입 교정)
 
-**단일 게이트웨이**: `src/engine/frame-engine.ts` L835의 `FrameEngine.overlayElements` getter에서 부모가 `PageEngine`일 때 `this._parent.foreignOverlays`를 형제 목록에 합친다:
+> **금지**: `TextFrameEngine.updateOverlayContext`에 직접 append하는 별도 배관을 만들지 않는다(브라우저 `text-frame.element.ts`의 `render()` L452가 `parentFrameEngine.overlayElements`로 덮어써서 즉시 증발함 — F-4).
+
+**단일 게이트웨이**: `FrameEngineParent`에 선택 필드 1개를 추가하고 `frame-engine.ts` L835 getter에서 병합한다. **`instanceof PageEngine` 금지** — 순환 import를 만들고, 현행 덕타이핑 규율(`this._parent.isDocument`, L842)을 깬다(F-11).
 
 ```ts
-// FrameEngine.overlayElements (src/engine/frame-engine.ts):
-const siblingFrames: ReadonlyArray<OverlayEngineItem> = this._parent instanceof PageEngine
-  ? [...this._parent.childFrameEngines, ...this._parent.foreignOverlays]
-  : (this._parent?.childFrameEngines ?? []);
+// src/engine/types.ts — FrameEngineParent (L230–250) 에 1줄 추가
+readonly foreignOverlays?: readonly FrameEngine[];   // PageEngine만 제공. 문서/프레임은 미제공(undefined)
+
+// src/engine/frame-engine.ts — overlayElements (L835)
+const siblingFramees = this._parent.childFrameEngines;                        // 기존 라인 유지
+const foreign = this._parent.foreignOverlays ?? [];                           // 신규
+let siblingGenSum = 0;
+for (const s of siblingFramees) siblingGenSum += s._generation;               // foreign은 합산 대상 아님
+const parentOverlay = this._parent.isDocument ? null : this._parent.overlayElements;  // 기존 라인 유지 (중첩 상위 전파 보존)
+...
+let overlay = [...siblingFramees, ...foreign].filter(e => e !== self && e.zIndex > this.zIndex);
 ```
 
-- `PageEngine.setForeignOverlays(overlays)`가 호출되면 `this._foreignOverlays = overlays; this._generation++;`를 수행한다.
-- `FrameEngine.overlayElements`의 캐시 키는 이미 `parentGen = this._parent?._generation`을 포함하므로(`frame-engine.ts` L829) 캐시가 자동 무효화된다.
-- 이 단 3줄로 다음 **모든 소비자 경로가 0줄 수정으로 자동 작동**한다:
-  1. Node/엔진 경로: `PageEngine._refreshTextFrameOverlays()` (`page-engine.ts` L1381)
+- `siblingGenSum`은 **`childFrameEngines`만** 합산한다(전부 `FrameEngine`). `foreignOverlays` 무효화는 `setForeignOverlays`의 `_generation++` → `_overlayParentGen` 비교로 이미 성립하므로 별도 캐시 키가 불필요하다.
+- **`parentOverlay` 분기를 삭제하지 않는다.** 문서의 폴백(`this._parent?.childFrameEngines ?? []`)으로 대체하면 중첩 컨테이너 프레임의 상위 오버레이 전파가 회귀한다.
+- `PageEngine.setForeignOverlays(overlays)` → `this._foreignOverlays = overlays; this._generation++;`
+- 다음 **모든 소비자 경로가 로직 0줄 수정**으로 자동 작동한다(타입 확장 0건 — §11.3의 캐스팅 선례):
+  1. Node/엔진 경로: `PageEngine._refreshTextFrameOverlays()` (`page-engine.ts` L1189)
   2. DOM 구조 경로: `LayoutTextFrameElement._layoutStructure()` (`text-frame.element.ts` L195)
   3. DOM 렌더 경로: `LayoutTextFrameElement.render()` (`text-frame.element.ts` L452)
-  4. 표 셀 내부 텍스트 경로: `TableCellEngine.overlayElements` (`table-engine.ts` L299)
-  5. 중첩 컨테이너 프레임 내부 경로: 자식 `FrameEngine.overlayElements` (`frame-engine.ts` L852)
+  4. 표 셀 내부 텍스트 경로: `TableCellEngine.overlayElements` (`table-engine.ts` L295–299)
+  5. 중첩 컨테이너 프레임 내부 경로: 자식 `FrameEngine.overlayElements` (`frame-engine.ts` L842)
+- **R2 확인 항목**: `frame.element.ts` L1449–1451 `get overlayElements()`는 엔진 항목을 DOM 요소로 해석해 "재렌더 대상 수집"에 쓴다. 래퍼(`TransientOverlay`)는 대응 DOM 요소가 없으므로 **매핑 실패 시 크래시 없이 조용히 무시**되어야 한다(단언 항목으로 고정).
 
 ---
 
@@ -665,10 +705,10 @@ R-1 쿼드 2+ 면 교차 시 descriptor 없이 레지스트리 자동 등록 · 
 
 | 게이트 | 내용 | 위반 시 |
 |---|---|---|
-| **G-1 기하 속성** | 무작위 드래그 사각형 수천 개(방향×시작 사분면×세로 위치×면 수×`pageStart`) × position 2종: `프리뷰 rect == 커밋 렌더 rect`(px 동등), `렌더 rect ⊇ 드래그 rect`, 스냅 점프 ≤ 1단, 상방향/하방향 드래그 결과 동등. **리사이즈 ESC 취소**: 인라인 프리뷰 스타일·임시 `setSpanActive` 토글이 시작 상태로 원복됨을 단언(취소 후 완화 containment 잔존 0건) | R1 출구 불가 |
+| **G-1 기하 속성** | 무작위 드래그 사각형 수천 개(방향×시작 사분면×세로 위치×면 수×`pageStart`) × position 2종: `프리뷰 rect == 커밋 렌더 rect`(**mm 동등** — px 동등이 아니다. 화면 표시값 비교가 필요하면 ppm 반올림 허용오차 ≤1px를 적용하며, 이는 §5.1의 "mm 공간은 정확" 규율과 정합한다), `렌더 rect ⊇ 드래그 rect`, 스냅 점프 ≤ 1단, 상방향/하방향 드래그 결과 동등. **리사이즈 ESC 취소**: 인라인 프리뷰 스타일·임시 `setSpanActive` 토글이 시작 상태로 원복됨을 단언(취소 후 완화 containment 잔존 0건) | R1 출구 불가 |
 | **G-2 전환** | 4경로 각각 일반↔걸침 왕복: descriptor·렌더·undo 스냅숏 동등. **"전환 시도 후 descriptor가 사라져 있으면" 실패**(부작용 소거 봉쇄) | R1 출구 불가 |
 | **G-3 콘텐츠 동등** | 같은 총폭·같은 컬럼 폭 배열의 일반 프레임 vs 걸침 프레임(패딩 유/무, 본문 다단 및 `column: 1` 제목 프레임 포함): 텍스트/이미지/표 렌더링 동등(거터 gap 분배 차만 허용) | R1 출구 불가 |
-| **G-4 회귀** | ① 기존 verify 전 스크립트 green(현재 scripts/ 전체) ② 비걸침 문서 snapshot-layout byte-identical ③ **기존 텍스트/이미지/표 코퍼스를 "부모가 걸침인 프레임" 픽스처로 수정 없이 재실행** — 콘텐츠 무지의 구조적 증명 | 매 페이즈 |
+| **G-4 회귀** | ① 기존 verify 전 스크립트 green(현재 scripts/ 전체) — **move/drop 경로의 최근접 회귀이므로 `scripts/verify-crosspage-gutter.mjs`(스프레드 거터 통과 중 드래그 상태 오염)와 `scripts/repro-crosspage-loss.mjs`(실 저장본 4면 드랍 유실 추적)를 이름으로 명시 실행** ② 비걸침 문서 snapshot-layout byte-identical ③ **기존 텍스트/이미지/표 코퍼스를 "부모가 걸침인 프레임" 픽스처로 수정 없이 재실행** — 콘텐츠 무지의 구조적 증명 | 매 페이즈 |
 | **G-5 부정 & 양방향 오버랩** | ① 스팬 생성→삭제: inbound 0건·foreign overlay 0건·텍스트 회피 원복(마지막 스팬 소거 시 sticky 클린업 단언) ② 정방향(1면 스팬→2면 텍스트) + **역방향(2면 고-z 광고/이미지→1면 저-z 스팬 텍스트)** + 표 셀 내부 텍스트 회피 + DOM `render()` 후 회피 유지 단언 ③ 해석 불가 descriptor는 일반 프레임 폴백 | R2 출구 불가 |
 | **G-6 성능** | ① 제스처(리사이즈 3초) 중 `DocumentEngine.layout()` 호출 **0회**(계측 카운터), 커밋 시 **1회**, 리사이즈 중 핸들/라벨 스케일 왜곡 0 ② 100문단+스팬1 문서: 프레임 p95 < 16.7ms ③ 토폴로지 불변 시 쌍 재열거 0회 ④ 플래그 OFF/비걸침 문서 0비용 | R2 출구 불가 |
 | **G-7 실앱** | layout-ui(dist 빌드 스탬프 일치 자동 확인) Playwright: insert→전환 4경로→속성 변경→저장/로드→인쇄 미리보기, 콘솔 무에러 | 출시 불가 |
@@ -686,16 +726,17 @@ R-1 쿼드 2+ 면 교차 시 descriptor 없이 레지스트리 자동 등록 · 
 | `src/engine/cross-page-span.ts` | **신규** | §6 전체: `resolveCrossPage`/`resolveRotatedCrossPage`/복합 단 계산/소거 규칙 D1~D5. |
 | `src/types/layout/frame.type.ts` | 수정 | `CrossPageDescriptor` 타입(§4.1) 및 `FrameData.crossPage?: CrossPageDescriptor`. |
 | `src/engine/document-engine.ts` | 수정 | §7.1-② `_resolveCrossPage`(플래그 게이트·sticky·토폴로지 버전) + 레지스트리 + `applyCrossPageSpan` 호출 + R2 `_buildForeignOverlays`(양방향 대칭 공식) + 변경 면 `refreshOverlaysAfterCrossPage()`. |
-| `src/engine/page-engine.ts` | 수정 | §4.3 `crossPageInbound` 레지스트리 필드 + §11 `foreignOverlays` 필드·`setForeignOverlays`(`_generation++` 포함)·`refreshOverlaysAfterCrossPage()` + §12 `printPostData`에서 스팬 직접 emit 분리. |
-| `src/engine/frame-engine.ts` | 수정 | §9.1: `CrossPageSpanOverride`·`applyCrossPageSpan`(`_generation++`, `_gridCalculator` in-place 갱신, 자식 엔진 동기화)·abs 계열 해석값 반환·`renderZIndex`·`isGridAligned` 기반 복합 단/`column: 1` 처리(§9.2)·**§9.5 직렬화 가드**(`_declaredTextGeometry` 메모 + `extractData` 치환)·**§11.4 `overlayElements`에 `this._parent.foreignOverlays` 병합**. |
-| `src/engine/text-frame-engine.ts` | **수정 금지** | 콘텐츠 무지(C-2) — 파일을 열지 않는다. |
+| `src/engine/page-engine.ts` | 수정 | §4.3 `crossPageInbound` 레지스트리 필드 + §11 `foreignOverlays` 필드·`setForeignOverlays`(`_generation++` 포함, 원소는 `TransientOverlay` 래퍼) + `refreshOverlaysAfterCrossPage()` + §12 `printPostData`에서 스팬 직접 emit 분리. |
+| `src/engine/frame-engine.ts` | 수정 | §9.1: `CrossPageSpanOverride`·`applyCrossPageSpan`(`_generation++`, `_gridCalculator` in-place 갱신, 자식 엔진 동기화)·abs 계열 해석값 반환·`renderZIndex`·`isGridAligned` 기반 복합 단/`column: 1` 처리(§9.2)·**§9.5 직렬화 가드**(`_declaredTextGeometry` 메모 + `extractData` 치환)·**§11.4 `overlayElements`에 `this._parent.foreignOverlays` 병합**(`instanceof` 금지, `siblingGenSum`은 `childFrameEngines`만, `parentOverlay` 분기 보존). |
+| `src/engine/types.ts` | 수정 | §11.4 `FrameEngineParent`에 `readonly foreignOverlays?: readonly FrameEngine[]` 1줄 추가(PageEngine만 제공). 그 외 타입 신설 금지 — 오버레이 소스는 `TransientOverlay` 캐스팅 선례(§11.3). |
+| `src/engine/text-frame-engine.ts` | **수정 금지** | 콘텐츠 무지(C-2) — 파일을 열지 않는다. 오버레이 소스는 `FrameEngine` 캐스팅 선례로 주입되므로 `overlayEngines`/`updateOverlayContext`/`_overlayHashKey`의 **타입 확장도 필요 없다**(§11.3). |
 | `src/engine/image-engine.ts` | **수정 금지** | 콘텐츠 무지(C-2) — 파일을 열지 않는다. |
 | `src/engine/table-engine.ts` | **수정 금지** | 콘텐츠 무지(C-2) — 파일을 열지 않는다(`TableCellEngine.overlayElements`는 `parentFrame.overlayElements`를 통해 자동으로 `foreignOverlays`를 소비함). |
-| `src/engine/transient-overlay.ts` | 수정(소폭) | §11.3 `ForeignOverlapSource`(또는 `TransientOverlay` export 확장) — 기존 드래그 오버레이 래퍼 재사용. |
+| `src/engine/transient-overlay.ts` | 수정 | §11.3 `ForeignOverlapSource` = 기존 `TransientOverlay` 재사용 + **필수 보강 2건**: `get zIndex()`(`_source.zIndex`) · `get childEngines()`(컨테이너 프레임 `contentType === null` 분기 대응). 회전 재앵커링 메서드는 추가하지 않는다(`rotatedAabbOf()`가 이미 처리). |
 | `src/components/layout/page.element.ts` | 수정 | §8.1 `setSpanActive(active)`. |
 | `src/components/layout/document.element.ts` | 수정 | §7.1-④ `_syncCrossPageDomState`(토글·pin·`refreshCrossPageLayout`·`foreignOverlays` 변경 면의 `<x-layout-text-frame>` `scheduleRender()`) + `setMountManager`/`_resolveCrossPageOwners`. |
 | `src/components/layout/frame.element.ts` | 수정 | descriptor plumbing(`data`/`_rawData`/`_layoutStructure`/data getter)·`refreshCrossPageLayout`·`_syncGridCalculatorData`(스팬 composite 연동)·`crossPage` setter. |
-| `src/components/layout/text-frame.element.ts` | 수정(CSS 1곳만) | §8.3 오버플로 표시 CSS(L397) 거터 비침 방지 교정 외 **스팬/오버레이 관련 로직 수정 금지**(`FrameEngine.gridCalculator` 및 `FrameEngine.overlayElements`를 통해 자동 정합). |
+| `src/components/layout/text-frame.element.ts` | 수정(스타일 1곳) | §8.3 오버플로 표시를 호스트 인라인 `boxShadow`(L397–399)에서 **컬럼 레이어 마지막 단 하단**으로 이동(거터 비침 방지). 그 외 **스팬/오버레이 관련 로직 수정 금지**(`FrameEngine.gridCalculator` 및 `FrameEngine.overlayElements`를 통해 자동 정합). |
 | `src/utils/page-mount-manager.ts` | 수정 | §8.4 `setCrossPageOwnersResolver` pin. |
 | `src/edit/insert-controller.ts` | **수정** | §10.2: `SpanGeometryService` 기반 WYSIWYP 프리뷰 및 커밋 경로. 행 클램프는 `buildRowTable` 소비. |
 | `src/edit/layout-edit-controller.ts` | **수정** | §10.1~10.4: `SpanGeometryService` 인코더 + 왜곡 없는 인라인 박스 기하 리사이즈 프리뷰 + 다중 면 드래그 `TransientOverlay` 주입. **기존 `_tryReparent` 롤백 기계·cross-page 드래그 시각화는 유지·재사용**. |
@@ -733,11 +774,12 @@ R-1 쿼드 2+ 면 교차 시 descriptor 없이 레지스트리 자동 등록 · 
 4. 호스트 `<x-layout-frame>`에 `transform: scaleX/scaleY` 리사이즈 프리뷰 적용 — 금지(핸들/라벨/글리프 왜곡 및 center origin 문제 — 인라인 `style.left/top/width/height` 박스 프리뷰만 허용).
 5. presence-gate(`resolved.length > 0` 클린업 skip) — 금지(sticky).
 6. `FrameEngine.gridCalculator`를 선언 폭(`declaredAbsWidth`)으로 남겨두는 분리 — 금지(`text-frame.element.ts`가 1면 폭으로 덮어쓰고 패딩 차감 불변식 I-2가 깨짐 — 해석 폭 및 `composite`로 in-place 일원화).
-7. `ForeignOverlapSource`를 `TextFrameEngine.updateOverlayContext`에 직접 주입 — 금지(DOM `render()`가 덮어써서 증발함 — 반드시 `PageEngine.foreignOverlays` → `FrameEngine.overlayElements` 단일 경로 사용).
-8. 프리뷰와 커밋의 분리 계산 — 금지(동일 인코더 출력만).
+7. `ForeignOverlapSource`를 `TextFrameEngine.updateOverlayContext`에 직접 주입 — 금지(DOM `render()`가 덮어써서 증발함 — 반드시 `PageEngine.foreignOverlays` → `FrameEngine.overlayElements` 단일 경로 사용).8. 프리뷰와 커밋의 분리 계산 — 금지(동일 인코더 출력만).
 9. 투영/히트 라우팅 요소 — 금지(D-5).
 10. 콘텐츠 엔진(`text-frame-engine`/`image-engine`/`table-engine`) 내 걸침 분기·필드 — 금지(C-2).
 11. 페이즈 dist 미재빌드 상태로 layout-ui 검증 — 금지(§18 스탬프).
+12. **존재하지 않는 타입·메서드로 새 계약 만들기 — 금지**(rev 6 F-9/F-12): `OverlayEngineItem`, `TransientOverlay._computeMovedTransformS`, `declaredAbsWidth` GC 분리. 오버레이 계층은 `FrameEngineParent.foreignOverlays` + `TransientOverlay` → `FrameEngine` 캐스팅 선례만 쓴다.
+13. `FrameEngine.overlayElements` 병합 시 `this._parent instanceof PageEngine` — 금지(순환 import, F-11). `this._parent.foreignOverlays ?? []` + `isDocument` 덕타이핑만.
 
 ---
 
@@ -769,7 +811,7 @@ layout-ui는 **dist**를 import한다. 2차 구현에서 페이즈별 재빌드 
 ```
 1. 기준선 확인: npx tsx scripts/verify-engine-node.mjs + 전 verify green + node scripts/snapshot-layout.mjs 기록
 2. R0 시작: 플래그 배관 + CrossPageDescriptor 타입 + 본 문서 AGENTS.md 등록 + check-dist-stamp.mjs → 커밋
-3. R1 착수 전: §0(실패 분석 및 rev 5 8대 모순 교정표)·§1(계약)·§5~§10 재독.
+3. R1 착수 전: §0(실패 분석 및 rev 5 8대 모순 교정표)·**§0.3(rev 6 6건 교정 — §11 오버레이 계층은 이 표가 최종)**·§1(계약)·§5~§10 재독.
    (주의: 과거 구현 참조 시 반드시 서브모듈 저장소에서 열 것 — `git -C packages/layout-element show <sha>:<path>`. 메인 저장소 루트에서 실행하면 bad object. 명세와 어긋나면 본 문서 §5~§14가 우선. §21 자산표 참고.)
 4. 각 인코더/불변식 구현 즉시 verify-cross-page-geometry.mjs 및 verify-cross-page-fidelity.mjs 항목 추가 — 테스트가 먼저 서 있어야 한다(C-6)
 ```
