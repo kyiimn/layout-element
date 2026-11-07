@@ -11,7 +11,7 @@ import { EditManager } from "./edit-manager";
 import { TransientOverlay, inverseRotateDelta } from "@/engine";
 import type { GridCalculatorEngine, FrameEngine, AbsRect, ImageEngine } from "@/engine";
 import type { FrameData } from "@/types/layout/frame.type";
-import type { TableCellSelection, CellCoord, CrossPageDescriptor } from "@/types";
+import type { TableCellSelection, CellCoord } from "@/types";
 
 /**
  * 자석(Snap) 기능의 임계값 (단위: 화면 픽셀).
@@ -135,11 +135,6 @@ interface FrameResizeState {
   startWidth: number;
   /** 리사이즈 시작 시점의 frame height 값. ESC 취소 시 복원에 사용 */
   startHeight: number;
-  /** 리사이즈 시작 시점의 frame 화면 AABB (px) — 걸침 재인코딩 기준. */
-  startRectLeftPx: number;
-  startRectTopPx: number;
-  startRectRightPx: number;
-  startRectBottomPx: number;
   /** rAF 콜백에서 사용하는 최신 마우스 X 좌표 */
   lastClientX: number;
   /** rAF 콜백에서 사용하는 최신 마우스 Y 좌표 */
@@ -202,10 +197,6 @@ function createResizeState(): FrameResizeState {
     startTop: 0,
     startWidth: 0,
     startHeight: 0,
-    startRectLeftPx: 0,
-    startRectTopPx: 0,
-    startRectRightPx: 0,
-    startRectBottomPx: 0,
     lastClientX: 0,
     lastClientY: 0,
     rafId: null,
@@ -1224,12 +1215,6 @@ export class LayoutEditController {
     state.lastClientX = event.clientX;
     state.lastClientY = event.clientY;
 
-    const screenRect = frame.getBoundingClientRect();
-    state.startRectLeftPx = screenRect.left;
-    state.startRectTopPx = screenRect.top;
-    state.startRectRightPx = screenRect.right;
-    state.startRectBottomPx = screenRect.bottom;
-
     manager._startLayoutResize();
     frame.startDragTracking();
     // 시작 시점의 frame 부모 좌표계 AABB를 캡처한다. 리사이즈도 move 모드와 동일하게
@@ -1348,6 +1333,7 @@ export class LayoutEditController {
     const deltaX = event.clientX - state.startMouseX;
     const deltaY = event.clientY - state.startMouseY;
     const { left, top, width, height } = this._computeNewSize(frame, state, deltaX, deltaY);
+    state.handle = null;
     const prevLeft = frame.left;
     const prevTop = frame.top;
     const prevWidth = frame.width;
@@ -1356,23 +1342,16 @@ export class LayoutEditController {
     if (top !== frame.top) frame.top = top;
     if (width !== frame.width) frame.width = width;
     if (height !== frame.height) frame.height = height;
-
-    // 걸침 재인코딩 (§10.3) — 정상 리사이즈 적용 후, 소유 면 변경은 새 요소를 반환한다.
-    const adjusted = this._applyCrossPageResizeCommit(frame, state, event);
-    state.handle = null;
-    const finalFrame = adjusted.frame;
-    if (finalFrame === frame) {
-      const deltaLeft = frame.left - prevLeft;
-      const deltaTop = frame.top - prevTop;
-      const deltaWidth = frame.width - prevWidth;
-      const deltaHeight = frame.height - prevHeight;
-      this._applyMultiResize(frame, deltaLeft, deltaTop, deltaWidth, deltaHeight);
-    }
+    const deltaLeft = frame.left - prevLeft;
+    const deltaTop = frame.top - prevTop;
+    const deltaWidth = frame.width - prevWidth;
+    const deltaHeight = frame.height - prevHeight;
+    this._applyMultiResize(frame, deltaLeft, deltaTop, deltaWidth, deltaHeight);
 
     this._manager._dispatchLayoutResize(
-      finalFrame,
+      frame,
       state.startLeft, state.startTop, state.startWidth, state.startHeight,
-      finalFrame.left, finalFrame.top, finalFrame.width, finalFrame.height,
+      left, top, width, height,
       false,
     );
   }
@@ -1836,247 +1815,6 @@ export class LayoutEditController {
    * @param deltaPxY - 마우스 세로 이동량 (픽셀)
    * @returns 스냅/클램핑이 적용된 새 위치와 크기 `{ left, top, width, height }`
    */
-  /**
-   * 리사이즈 커밋 시 걸침 기하를 재인코딩한다 (§10.3).
-   *
-   * - 우측: 끝 면 `destWidth`/`destWidthMm` 갱신, 소유 면 내로 축소되면 descriptor 소거.
-   * - 좌측: 새 좌단이 다른 면에 진입하면 소유 면 변경(재부모 + 재인코딩).
-   * - 상/하: descriptor 불변, 문서 레이아웃만 트리거.
-   *
-   * @param frame - 리사이즈 대상 프레임 (정상 리사이즈 적용 후)
-   * @param state - 리사이즈 시작 상태
-   * @param event - mouseup 이벤트
-   * @returns 최종 프레임(소유 변경 시 새 요소)과 변경 여부
-   * @throws 없음
-   *
-   * @example
-   * ```ts
-   * const { frame: finalFrame } = this._applyCrossPageResizeCommit(frame, state, event);
-   * ```
-   */
-  private _applyCrossPageResizeCommit(
-    frame: LayoutFrameElement,
-    state: FrameResizeState,
-    event: MouseEvent,
-  ): { frame: LayoutFrameElement; changed: boolean } {
-    const handle = state.handle;
-    if (!handle) return { frame, changed: false };
-    const owner = frame.parentElement;
-    if (!(owner instanceof LayoutPageElement) || !owner.model) return { frame, changed: false };
-
-    const affectsRight = handle === 'right' || handle === 'ne' || handle === 'se';
-    const affectsLeft = handle === 'left' || handle === 'nw' || handle === 'sw';
-    if (!affectsRight && !affectsLeft) {
-      if (frame.crossPage !== undefined) {
-        this._requestDocumentLayout();
-        return { frame, changed: true };
-      }
-      return { frame, changed: false };
-    }
-
-    const pages = Array.from(this._document.querySelectorAll<LayoutPageElement>('x-layout-page'));
-    const ownerRect = owner.getBoundingClientRect();
-    const rowPages = pages
-      .filter((p) => Math.abs(p.getBoundingClientRect().top - ownerRect.top) < 1)
-      .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-    const ownerIndex = rowPages.indexOf(owner);
-    if (ownerIndex < 0) return { frame, changed: false };
-    const pageAt = (x: number): LayoutPageElement | null => {
-      for (const p of rowPages) {
-        const r = p.getBoundingClientRect();
-        if (x >= r.left && x <= r.right) return p;
-      }
-      return null;
-    };
-
-    const manager = this._manager;
-    const dx = event.clientX - state.startMouseX;
-    const intendedRightPx = affectsRight ? state.startRectRightPx + dx : state.startRectRightPx;
-    const intendedLeftPx = affectsLeft ? state.startRectLeftPx + dx : state.startRectLeftPx;
-    const isStatic = frame.position === 'static';
-    const ownerModel = owner.model;
-    let changed = false;
-    let resultFrame = frame;
-
-    if (affectsLeft) {
-      const newOwner = pageAt(intendedLeftPx);
-      if (newOwner && newOwner !== owner) {
-        resultFrame = this._reparentCrossPageOwner(frame, owner, newOwner, rowPages, intendedLeftPx, intendedRightPx);
-        changed = true;
-      } else if (frame.crossPage !== undefined) {
-        if (isStatic) frame.width = Math.max(1, ownerModel.columnCount - frame.left);
-        else frame.width = Math.max(1, ownerModel.editableWidth - frame.left);
-        changed = true;
-      }
-    }
-
-    if (affectsRight) {
-      const terminal = pageAt(intendedRightPx) ?? rowPages[rowPages.length - 1]!;
-      const terminalIndex = rowPages.indexOf(terminal);
-      const terminalModel = terminal.model;
-      if (!terminalModel) return { frame: resultFrame, changed };
-      const terminalRect = terminal.getBoundingClientRect();
-      const terminalContentLeft = terminalModel.columnCoords[0]?.x1 ?? 0;
-      const target = resultFrame;
-
-      if (terminalIndex <= ownerIndex) {
-        if (target.crossPage !== undefined) {
-          target.crossPage = undefined;
-          const rightMm = manager.screenPxToMm(intendedRightPx - ownerRect.left) - (ownerModel.columnCoords[0]?.x1 ?? 0);
-          if (isStatic) {
-            const endCol = mmToColumns(ownerModel, Math.max(0, rightMm));
-            target.width = Math.max(1, Math.min(ownerModel.columnCount - target.left, endCol));
-          } else {
-            target.width = Math.max(1, Math.min(ownerModel.editableWidth - target.left, rightMm));
-          }
-          changed = true;
-        }
-      } else {
-        const destCount = terminalIndex - ownerIndex;
-        const destWidth = Math.max(
-          1,
-          Math.min(
-            terminalModel.columnCount,
-            mmToColumns(
-              terminalModel,
-              Math.max(0, manager.screenPxToMm(intendedRightPx - terminalRect.left) - terminalContentLeft),
-            ),
-          ),
-        );
-        const destWidthMm = Math.max(
-          1,
-          Math.min(
-            terminalModel.editableWidth,
-            manager.screenPxToMm(intendedRightPx - terminalRect.left) - terminalContentLeft,
-          ),
-        );
-        target.crossPage = isStatic
-          ? { direction: 'next', destCount, destWidth }
-          : { direction: 'next', destCount, destWidthMm };
-        if (isStatic) target.width = Math.max(1, ownerModel.columnCount - target.left);
-        else target.width = Math.max(1, ownerModel.editableWidth - target.left);
-        if (target.zIndex < 1 && target.zIndex !== Z_INDEX_ROLE_AD && target.zIndex !== Z_INDEX_ROLE_HEADER) {
-          target.zIndex = 1;
-        }
-        changed = true;
-      }
-    }
-
-    if (changed) this._requestDocumentLayout();
-    return { frame: resultFrame, changed };
-  }
-
-  /**
-   * 좌측 리사이즈로 소유 면이 바뀔 때 데이터를 재부모·재인코딩한다 (§10.3).
-   *
-   * @param frame - 기존 소유 면의 프레임
-   * @param oldOwner - 기존 소유 면
-   * @param newOwner - 새 소유 면
-   * @param rowPages - 행 내 페이지 목록 (좌→우)
-   * @param leftPx - 새 좌단 (px)
-   * @param rightPx - 현재 우단 (px)
-   * @returns 새 프레임 요소 (실패 시 원래 프레임)
-   * @throws 없음
-   *
-   * @example
-   * ```ts
-   * const newFrame = this._reparentCrossPageOwner(frame, owner, leftPage, rowPages, x, right);
-   * ```
-   */
-  private _reparentCrossPageOwner(
-    frame: LayoutFrameElement,
-    oldOwner: LayoutPageElement,
-    newOwner: LayoutPageElement,
-    rowPages: LayoutPageElement[],
-    leftPx: number,
-    rightPx: number,
-  ): LayoutFrameElement {
-    const newModel = newOwner.model;
-    if (!newModel) return frame;
-    oldOwner.engine?.ensureCommitted();
-    let data: FrameData;
-    try {
-      data = frame.data;
-    } catch {
-      return frame;
-    }
-    const manager = this._manager;
-    const newOwnerRect = newOwner.getBoundingClientRect();
-    const newContentLeft = newModel.columnCoords[0]?.x1 ?? 0;
-    const newOwnerIndex = rowPages.indexOf(newOwner);
-    const terminal = (() => {
-      for (const p of rowPages) {
-        const r = p.getBoundingClientRect();
-        if (rightPx >= r.left && rightPx <= r.right) return p;
-      }
-      return rowPages[rowPages.length - 1]!;
-    })();
-    const terminalIndex = rowPages.indexOf(terminal);
-    const destCount = terminalIndex - newOwnerIndex;
-    const isStatic = (data.position ?? 'static') === 'static';
-
-    if (isStatic) {
-      const snap = snapMmToGrid(
-        newModel,
-        manager.screenPxToMm(leftPx - newOwnerRect.left),
-        manager.screenPxToMm(frame.getBoundingClientRect().top - newOwnerRect.top),
-      );
-      const left = Math.max(0, Math.min(newModel.columnCount - 1, snap.column));
-      data.left = left;
-      data.top = Math.max(0, snap.line);
-      data.width = newModel.columnCount - left;
-      if (destCount >= 1) {
-        const terminalModel = terminal.model;
-        const terminalContentLeft = terminalModel?.columnCoords[0]?.x1 ?? 0;
-        const terminalRect = terminal.getBoundingClientRect();
-        const destWidth = Math.max(
-          1,
-          Math.min(
-            terminalModel?.columnCount ?? 1,
-            mmToColumns(
-              terminalModel!,
-              Math.max(0, manager.screenPxToMm(rightPx - terminalRect.left) - terminalContentLeft),
-            ),
-          ),
-        );
-        data.crossPage = { direction: 'next', destCount, destWidth };
-      } else {
-        delete data.crossPage;
-      }
-    } else {
-      data.position = 'absolute';
-      data.left = Math.max(
-        0,
-        Math.min(newModel.editableWidth, manager.screenPxToMm(leftPx - newOwnerRect.left) - newContentLeft),
-      );
-      data.top = Math.max(0, manager.screenPxToMm(frame.getBoundingClientRect().top - newOwnerRect.top));
-      data.width = Math.max(1, newModel.editableWidth - data.left);
-      if (destCount >= 1) {
-        const terminalModel = terminal.model;
-        const terminalContentLeft = terminalModel?.columnCoords[0]?.x1 ?? 0;
-        const terminalRect = terminal.getBoundingClientRect();
-        const destWidthMm = Math.max(
-          1,
-          Math.min(
-            terminalModel?.editableWidth ?? 1,
-            manager.screenPxToMm(rightPx - terminalRect.left) - terminalContentLeft,
-          ),
-        );
-        data.crossPage = { direction: 'next', destCount, destWidthMm };
-      } else {
-        delete data.crossPage;
-      }
-    }
-    data.zIndex = Math.max(1, data.zIndex ?? 0);
-
-    const id = frame.id;
-    if (!id) return frame;
-    oldOwner.removeChildData(id);
-    const newFrame = newOwner.appendChildData(data) as LayoutFrameElement;
-    this._requestDocumentLayout();
-    return newFrame;
-  }
-
   private _computeNewSize(
     frame: LayoutFrameElement,
     state: FrameResizeState,
@@ -2682,111 +2420,15 @@ export class LayoutEditController {
     return { leftMm: centerMmX - wMm / 2, topMm: centerMmY - hMm / 2 };
   }
 
-  /**
-   * 드롭된 프레임이 같은 행의 여러 면을 덮으면 걸침 배치 정보를 산출한다 (§10.4).
-   *
-   * 소유 면 = 좌측끝 교차 면(스팬 정규화), 끝 면 = 우측끝 교차 면. 행 경계를
-   * 넘으면 `null`(일반 reparent 폴백). static은 `destWidth`(단), absolute는
-   * `destWidthMm`(mm)로 끝 면 폭을 인코딩한다.
-   *
-   * @param frame - 드롭된 프레임 요소
-   * @returns 걸침 배치 정보 또는 null
-   * @throws 없음
-   *
-   * @example
-   * ```ts
-   * const cross = this._resolveCrossPageDrop(frame);
-   * if (cross) newContainer = cross.origin;
-   * ```
-   */
-  private _resolveCrossPageDrop(frame: LayoutFrameElement): { origin: LayoutPageElement; left: number; top: number; width: number; height: number; crossPage: CrossPageDescriptor } | null {
-    const frameRect = frame.getBoundingClientRect();
-    const pages = Array.from(this._document.querySelectorAll<LayoutPageElement>('x-layout-page'));
-    if (pages.length < 2) return null;
-    const rowPages = pages
-      .filter((p) => Math.abs(p.getBoundingClientRect().top - frameRect.top) < Math.max(1, frameRect.height / 2))
-      .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-    if (rowPages.length < 2) return null;
-    const overlapped = rowPages.filter((p) => {
-      const r = p.getBoundingClientRect();
-      return r.right > frameRect.left + 2 && r.left < frameRect.right - 2;
-    });
-    if (overlapped.length < 2) return null;
-    const origin = overlapped[0]!;
-    const terminal = overlapped[overlapped.length - 1]!;
-    const destCount = rowPages.indexOf(terminal) - rowPages.indexOf(origin);
-    if (destCount < 1) return null;
-    const originModel = origin.model;
-    const terminalModel = terminal.model;
-    if (!originModel || !terminalModel) return null;
-    const manager = this._manager;
-    const originRect = origin.getBoundingClientRect();
-    const terminalRect = terminal.getBoundingClientRect();
-    const originContentLeft = originModel.columnCoords[0]?.x1 ?? 0;
-    const terminalContentLeft = terminalModel.columnCoords[0]?.x1 ?? 0;
-    const frameData = frame.data;
-
-    if ((frameData.position ?? 'static') === 'static') {
-      const snap = snapMmToGrid(
-        originModel,
-        manager.screenPxToMm(frameRect.left - originRect.left),
-        manager.screenPxToMm(frameRect.top - originRect.top),
-      );
-      const left = Math.max(0, Math.min(originModel.columnCount - 1, snap.column));
-      const width = originModel.columnCount - left;
-      const destWidth = Math.max(
-        1,
-        Math.min(
-          terminalModel.columnCount,
-          mmToColumns(
-            terminalModel,
-            Math.max(0, manager.screenPxToMm(frameRect.right - terminalRect.left) - terminalContentLeft),
-          ),
-        ),
-      );
-      return {
-        origin,
-        left,
-        top: Math.max(0, snap.line),
-        width,
-        height: Math.max(1, frameData.height ?? 1),
-        crossPage: { direction: 'next', destCount, destWidth },
-      };
-    }
-
-    const left = Math.max(
-      0,
-      Math.min(originModel.editableWidth, manager.screenPxToMm(frameRect.left - originRect.left) - originContentLeft),
-    );
-    const destWidthMm = Math.max(
-      1,
-      Math.min(terminalModel.editableWidth, manager.screenPxToMm(frameRect.right - terminalRect.left) - terminalContentLeft),
-    );
-    return {
-      origin,
-      left,
-      top: Math.max(0, manager.screenPxToMm(frameRect.top - originRect.top)),
-      width: Math.max(1, originModel.editableWidth - left),
-      height: Math.max(1, frameData.height ?? 1),
-      crossPage: { direction: 'next', destCount, destWidthMm },
-    };
-  }
-
-  /** 문서 레벨 레이아웃을 명시 트리거한다 (T2~T5 — 증분 경로는 해석을 돌리지 않는다). */
-  private _requestDocumentLayout(): void {
-    (this._document as unknown as { layout?: () => void }).layout?.();
-  }
-
   private _tryReparent(
     frame: LayoutFrameElement,
     clientX: number,
     clientY: number,
     state: FrameDragState,
   ): { container: LayoutFrameElement | LayoutPageElement | LayoutTableCellElement; newFrame: LayoutFrameElement; reverted: boolean } | null {
-    const cross = this._resolveCrossPageDrop(frame);
-    const newContainer = cross !== null ? cross.origin : this._findReparentContainer(frame, clientX, clientY);
+    const newContainer = this._findReparentContainer(frame, clientX, clientY);
 
-    if (!newContainer || (newContainer === frame.parentElement && cross === null)) return null;
+    if (!newContainer || newContainer === frame.parentElement) return null;
 
     // flush-then-read (DirtyPendingError 계약): 드래그 중 개별 setter로 발생한
     // 하위 Frame/Image/Table 엔진의 pending 변경을 커밋한다. 편집 세션이 소유한
@@ -2850,12 +2492,7 @@ export class LayoutEditController {
 
     // 원래 position 유지: static은 static으로 스냅, absolute는 absolute로 좌표 변환
     if (frameData.position === 'static' && newContainer.model) {
-      if (cross !== null) {
-        frameData.left = cross.left;
-        frameData.top = cross.top;
-        frameData.width = cross.width;
-        frameData.height = cross.height;
-      } else if (newContainer instanceof LayoutTableCellElement) {
+      if (newContainer instanceof LayoutTableCellElement) {
         frameData.left = 0;
         frameData.top = 0;
         frameData.width = 1;
@@ -2889,9 +2526,7 @@ export class LayoutEditController {
       frameData.width = clamped.width;
       frameData.height = clamped.height;
     }
-    if (cross !== null) frameData.crossPage = cross.crossPage;
-    else if (newContainer !== frame.parentElement) delete frameData.crossPage;
-    frameData.zIndex = cross !== null ? Math.max(1, newZIndex) : newZIndex;
+    frameData.zIndex = newZIndex;
 
     // 이미지 윤곽(contour) rgbaData 보존 — reparent 시 새 ImageEngine이 생성되어
     // rgbaData가 유실되면 오버랩이 테두리상자(frame)로 폴백했다가 비동기 재로드 후
@@ -2971,8 +2606,6 @@ export class LayoutEditController {
       container: newContainer as HTMLElement,
       source: 'reparent',
     });
-
-    this._requestDocumentLayout();
 
     return { container: newContainer, newFrame, reverted: false };
   }

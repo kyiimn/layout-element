@@ -5,7 +5,6 @@ import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutFrameElement } from "@/components/layout/frame.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { FrameData, TableData, TableRowData, TableCellData } from "@/types";
-import type { CrossPageDescriptor } from "@/types";
 import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer, snapMmToGrid, mmToColumns } from "@/utils";
 import type { InsertMode, InsertEventDetail } from "@/types/edit";
 
@@ -175,13 +174,6 @@ export class InsertController {
     const endX = previewRect.left + previewRect.width;
     const endY = previewRect.top + previewRect.height;
 
-    const cross = this._resolveCrossPageInsert(this._startClientX, this._startClientY, this._currentClientX, this._currentClientY)
-      ?? this._resolveCrossPageInsert(startX, startY, endX, endY);
-    if (cross !== null) {
-      this._finishCrossPageInsert(mode, cross);
-      return;
-    }
-
     const container = this._resolveInsertContainer(startX, startY, endX, endY);
     if (!container) {
       this._cleanup();
@@ -306,160 +298,6 @@ export class InsertController {
     endY: number,
   ): LayoutPageElement | LayoutFrameElement | LayoutTableCellElement | null {
     return this._findTargetContainer(startX, startY, endX, endY);
-  }
-
-  /**
-   * 드래그가 같은 행의 인접 페이지로 넘어가면 걸침 프레임 삽입 정보를 산출한다 (§10.1).
-   *
-   * 원본 = 좌표를 포함하는 최좌측 페이지(스팬 정규화), 끝 면 = 우측 좌표 포함 페이지.
-   * 행(row) 경계를 넘으면 `null`(일반 클램프 경로 폴백). static은 `destWidth`(단),
-   * absolute는 `destWidthMm`(mm)로 끝 면 폭을 인코딩한다.
-   *
-   * @param startX - 드래그 시작 화면 x (px, 클램프 전)
-   * @param startY - 드래그 시작 화면 y (px)
-   * @param endX - 드래그 끝 화면 x (px)
-   * @param endY - 드래그 끝 화면 y (px)
-   * @returns 걸침 삽입 정보 또는 null
-   * @throws 없음
-   *
-   * @example
-   * ```ts
-   * const cross = this._resolveCrossPageInsert(100, 200, 600, 260);
-   * if (cross) this._finishCrossPageInsert(mode, cross);
-   * ```
-   */
-  private _resolveCrossPageInsert(
-    startX: number,
-    startY: number,
-    endX: number,
-    endY: number,
-  ): { origin: LayoutPageElement; left: number; top: number; width: number; height: number; crossPage: CrossPageDescriptor } | null {
-    const dragPage = this._dragPage;
-    const mode = this._mode;
-    if (!mode) return null;
-
-    const pages = Array.from(this._document.querySelectorAll<LayoutPageElement>('x-layout-page'));
-    if (pages.length < 2) return null;
-    const leftX = Math.min(startX, endX);
-    const rightX = Math.max(startX, endX);
-    const minY = Math.min(startY, endY);
-    const maxY = Math.max(startY, endY);
-    const rowPages = pages
-      .filter((p) => {
-        if (p === dragPage) return true;
-        const r = p.getBoundingClientRect();
-        return r.bottom > minY - 1 && r.top < maxY + 1;
-      })
-      .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-    if (rowPages.length < 2) return null;
-
-    const pageContaining = (x: number): LayoutPageElement | null => {
-      for (const p of rowPages) {
-        const r = p.getBoundingClientRect();
-        if (x >= r.left && x <= r.right) return p;
-      }
-      return null;
-    };
-    const origin = pageContaining(leftX) ?? rowPages[0]!;
-    const terminal = pageContaining(rightX) ?? rowPages[rowPages.length - 1]!;
-    if (origin === terminal) return null;
-    const destCount = rowPages.indexOf(terminal) - rowPages.indexOf(origin);
-    if (destCount < 1) return null;
-    const originModel = origin.model;
-    const terminalModel = terminal.model;
-    if (!originModel || !terminalModel) return null;
-
-    const manager = this._manager;
-    const originRect = origin.getBoundingClientRect();
-    const terminalRect = terminal.getBoundingClientRect();
-    const originContentLeft = originModel.columnCoords[0]?.x1 ?? 0;
-    const terminalContentLeft = terminalModel.columnCoords[0]?.x1 ?? 0;
-    const heightMm = Math.max(1, manager.screenPxToMm(Math.abs(endY - startY)));
-
-    if (mode.position === 'static') {
-      const snap = snapMmToGrid(
-        originModel,
-        manager.screenPxToMm(leftX - originRect.left),
-        manager.screenPxToMm(startY - originRect.top),
-      );
-      const left = Math.max(0, Math.min(originModel.columnCount - 1, snap.column));
-      const top = Math.max(0, snap.line);
-      const width = originModel.columnCount - left;
-      const height = Math.max(1, Math.round(heightMm / originModel.lineHeight));
-      const destWidth = Math.max(
-        1,
-        Math.min(
-          terminalModel.columnCount,
-          mmToColumns(terminalModel, Math.max(0, manager.screenPxToMm(rightX - terminalRect.left) - terminalContentLeft)),
-        ),
-      );
-      return { origin, left, top, width, height, crossPage: { direction: 'next', destCount, destWidth } };
-    }
-
-    const left = Math.max(0, Math.min(originModel.editableWidth, manager.screenPxToMm(leftX - originRect.left) - originContentLeft));
-    const top = Math.max(0, manager.screenPxToMm(startY - originRect.top));
-    const width = Math.max(1, originModel.editableWidth - left);
-    const destWidthMm = Math.max(
-      1,
-      Math.min(terminalModel.editableWidth, manager.screenPxToMm(rightX - terminalRect.left) - terminalContentLeft),
-    );
-    return {
-      origin,
-      left,
-      top,
-      width,
-      height: heightMm,
-      crossPage: { direction: 'next', destCount, destWidthMm },
-    };
-  }
-
-  /**
-   * 걸침 프레임을 원본(최좌측) 페이지에 생성하고 이벤트를 디스패치한다 (§10.2).
-   *
-   * z-index를 최소 1로 강제하고(D-12), 증분 `appendChildData`는 문서 레이아웃을
-   * 돌리지 않으므로 **문서 레이아웃을 명시 호출**(T1)해 스팬을 해석시킨다.
-   *
-   * @param mode - 삽입 모드
-   * @param cross - `_resolveCrossPageInsert` 산출 정보
-   * @returns 없음
-   * @throws 없음
-   *
-   * @example
-   * ```ts
-   * this._finishCrossPageInsert(mode, cross);
-   * ```
-   */
-  private _finishCrossPageInsert(
-    mode: InsertMode,
-    cross: { origin: LayoutPageElement; left: number; top: number; width: number; height: number; crossPage: CrossPageDescriptor },
-  ): void {
-    const zIndex = Math.max(1, this._getNextZIndex(cross.origin));
-    const element = this._createElement(
-      mode,
-      cross.origin,
-      cross.left,
-      cross.top,
-      cross.width,
-      cross.height,
-      zIndex,
-      cross.crossPage,
-    );
-    (this._document as unknown as { layout?: () => void }).layout?.();
-    this._cleanup();
-    const manager = this._manager;
-    manager._dispatchInsert({
-      type: mode.type,
-      position: mode.position,
-      element,
-      container: cross.origin,
-      left: cross.left,
-      top: cross.top,
-      width: cross.width,
-      height: cross.height,
-      zIndex,
-      canceled: false,
-    });
-    manager._dispatchLayoutAdd({ element, container: cross.origin, source: 'insert' });
   }
 
   /**
@@ -799,7 +637,7 @@ export class InsertController {
   }
 
   /** 삽입할 DOM 요소를 생성한다. */
-  private _createElement(mode: InsertMode, container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement, left: number, top: number, width: number, height: number, zIndex: number, crossPage?: CrossPageDescriptor): HTMLElement {
+  private _createElement(mode: InsertMode, container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement, left: number, top: number, width: number, height: number, zIndex: number): HTMLElement {
     const frameData: FrameData = {
       type: 'frame',
       left,
@@ -808,7 +646,6 @@ export class InsertController {
       height,
       position: mode.position,
       zIndex,
-      ...(crossPage !== undefined ? { crossPage } : {}),
     };
 
     if (mode.type === 'text') {
@@ -867,119 +704,14 @@ export class InsertController {
   }
 
   /** 미리보기 사각형의 위치와 크기를 업데이트하고 스냅된 픽셀 좌표를 반환한다. */
-  private _getRowBounds(dragPage: LayoutPageElement): { left: number; top: number; right: number; bottom: number } {
-    const pages = Array.from(this._document.querySelectorAll<LayoutPageElement>('x-layout-page'));
-    const dragTop = dragPage.getBoundingClientRect().top;
-    const rowPages = pages.filter((p) => Math.abs(p.getBoundingClientRect().top - dragTop) < 1);
-    if (rowPages.length === 0) {
-      const r = dragPage.getBoundingClientRect();
-      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
-    }
-    let left = Infinity;
-    let top = Infinity;
-    let right = -Infinity;
-    let bottom = -Infinity;
-    for (const p of rowPages) {
-      const r = p.getBoundingClientRect();
-      left = Math.min(left, r.left);
-      top = Math.min(top, r.top);
-      right = Math.max(right, r.right);
-      bottom = Math.max(bottom, r.bottom);
-    }
-    return { left, top, right, bottom };
-  }
-
-  /**
-   * 걸침 미리보기를 소유 면 좌측 단 경계 ~ 끝 면 우측 단 경계로 스냅한다 (§10.1).
-   *
-   * 상/하는 소유 면 라인 스냅이며, 가로 드래그(height≈0)도 최소 1라인으로
-   * 스냅한다 — `_finishInsert`의 `height <= 1` 조기 종료 함정 방지.
-   *
-   * @param leftPx - 미리보기 좌측 (px)
-   * @param topPx - 미리보기 상단 (px)
-   * @param widthPx - 미리보기 폭 (px)
-   * @param heightPx - 미리보기 높이 (px)
-   * @returns 스냅된 미리보기 사각형 (px)
-   * @throws 없음
-   *
-   * @example
-   * ```ts
-   * this._snapCrossPreview(100, 200, 500, 0);
-   * ```
-   */
-  private _snapCrossPreview(leftPx: number, topPx: number, widthPx: number, heightPx: number): { left: number; top: number; width: number; height: number } {
-    const manager = this._manager;
-    const rightPx = leftPx + widthPx;
-    const bottomPx = topPx + heightPx;
-    const pages = Array.from(this._document.querySelectorAll<LayoutPageElement>('x-layout-page'));
-    const rowPages = pages
-      .filter((p) => {
-        const r = p.getBoundingClientRect();
-        return r.bottom >= topPx && r.top <= bottomPx;
-      })
-      .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-    const fallback = { left: leftPx, top: topPx, width: widthPx, height: Math.max(1, heightPx) };
-    if (rowPages.length === 0) return fallback;
-
-    const pageAt = (x: number): LayoutPageElement | null => {
-      for (const p of rowPages) {
-        const r = p.getBoundingClientRect();
-        if (x >= r.left && x <= r.right) return p;
-      }
-      return null;
-    };
-    const origin = pageAt(leftPx) ?? rowPages[0]!;
-    const terminal = pageAt(rightPx) ?? rowPages[rowPages.length - 1]!;
-    const originModel = origin.model;
-    const terminalModel = terminal.model;
-    if (!originModel || !terminalModel) return fallback;
-
-    const ppm = manager.pageEl.ppm * manager.scale;
-    const originRect = origin.getBoundingClientRect();
-    const terminalRect = terminal.getBoundingClientRect();
-    const originLeftMm = manager.screenPxToMm(leftPx - originRect.left);
-    const originTopMm = manager.screenPxToMm(topPx - originRect.top);
-    const originSnap = snapMmToGrid(originModel, originLeftMm, originTopMm);
-    const leftCol = Math.max(0, Math.min(originModel.columnCount - 1, originSnap.column));
-    const snapLeftPx = originRect.left + originModel.columnCoords[leftCol]!.x1 * ppm;
-    const rightCol = Math.max(
-      0,
-      Math.min(
-        terminalModel.columnCount - 1,
-        snapMmToGrid(
-          terminalModel,
-          manager.screenPxToMm(rightPx - terminalRect.left),
-          manager.screenPxToMm(topPx - terminalRect.top),
-        ).column,
-      ),
-    );
-    const snapRightPx = terminalRect.left + terminalModel.columnCoords[rightCol]!.x2 * ppm;
-    const lineHeight = originModel.lineHeight;
-    const topLine = Math.max(0, originSnap.line);
-    const editAreaTopPx = originRect.top + (originModel.columnCoords[0]?.y1 ?? 0) * ppm;
-    const lines = Math.max(1, Math.round(manager.screenPxToMm(heightPx) / lineHeight));
-    return {
-      left: snapLeftPx,
-      top: editAreaTopPx + topLine * lineHeight * ppm,
-      width: Math.max(1, snapRightPx - snapLeftPx),
-      height: lines * lineHeight * ppm,
-    };
-  }
-
   private _updatePreview(startX: number, startY: number, currentX: number, currentY: number): { left: number; top: number; width: number; height: number } | null {
     if (!this._previewEl) return null;
 
-    const dragPage = this._dragPage;
-    const bounds = dragPage
-      ? this._getRowBounds(dragPage)
-      : (() => {
-          const r = this._getRootContainer().getBoundingClientRect();
-          return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
-        })();
-    const cx = Math.max(bounds.left, Math.min(currentX, bounds.right));
-    const cy = Math.max(bounds.top, Math.min(currentY, bounds.bottom));
-    const sx = Math.max(bounds.left, Math.min(startX, bounds.right));
-    const sy = Math.max(bounds.top, Math.min(startY, bounds.bottom));
+    const rootRect = this._getRootContainer().getBoundingClientRect();
+    const cx = Math.max(rootRect.left, Math.min(currentX, rootRect.right));
+    const cy = Math.max(rootRect.top, Math.min(currentY, rootRect.bottom));
+    const sx = Math.max(rootRect.left, Math.min(startX, rootRect.right));
+    const sy = Math.max(rootRect.top, Math.min(startY, rootRect.bottom));
 
     const left = Math.min(sx, cx);
     const top = Math.min(sy, cy);
@@ -992,10 +724,7 @@ export class InsertController {
     }
 
     let rect: { left: number; top: number; width: number; height: number };
-    const dragPageRect = dragPage ? dragPage.getBoundingClientRect() : null;
-    const isCross = dragPageRect !== null
-      && (Math.min(sx, cx) < dragPageRect.left - 1 || Math.max(sx, cx) > dragPageRect.right + 1);
-    if (this._mode?.position === 'static' && !isCross) {
+    if (this._mode?.position === 'static') {
       const centerX = left + width / 2;
       const centerY = top + height / 2;
       const elements = document.elementsFromPoint(centerX, centerY);
@@ -1017,8 +746,6 @@ export class InsertController {
       } else {
         rect = this._snapPreviewToGrid(left, top, width, height, this._getRootContainer());
       }
-    } else if (isCross) {
-      rect = this._snapCrossPreview(left, top, width, height);
     } else {
       rect = { left, top, width, height };
     }
