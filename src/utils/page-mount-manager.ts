@@ -103,13 +103,6 @@ export class PageMountManager {
   private readonly _nodeToId = new Map<Element, string>();
   private readonly _mounted = new Set<string>();
   private readonly _pinned = new Set<string>();
-
-  /**
-   * 걸침 소유 면 해석기 — 마운트 윈도우(`wanted`) 밖이어도 함께 마운트해야 하는
-   * 페이지 id를 반환한다 (`docs/CROSS_PAGE_FRAME.md` §6.5). 호스트(문서 요소)가
-   * 주입하며, `null`이면 비활성(기존 동작 byte-identical).
-   */
-  private _crossPageOwnersResolver: ((mountedIds: readonly string[]) => string[]) | null = null;
   /**
    * 최신 가시 집합. IO 배치마다 갱신되고 `_apply()`가 소비한다.
    * 경계 flapping은 2px 히스테리시스 밴드가 흡수하므로, 배치마다 직접 적용해도
@@ -215,27 +208,6 @@ export class PageMountManager {
   }
 
   /**
-   * 걸침 소유 면 해석기를 연결한다 (§6.5).
-   *
-   * 매니저는 마운트 윈도우 확장 직후 해석기 결과를 `wanted`에 합류시킨다 —
-   * 걸친 면이 마운트되는 동안 소유 면도 함께 마운트되어 프레임 증발을 막는다.
-   *
-   * @param resolver - 마운트 id 목록 → 추가 마운트할 id 목록, 또는 해제 시 `null`
-   * @returns 없음
-   * @throws 없음
-   *
-   * @example
-   * ```ts
-   * manager.setCrossPageOwnersResolver((ids) => ids); // 해석기는 문서 요소가 주입
-   * ```
-   */
-  setCrossPageOwnersResolver(
-    resolver: ((mountedIds: readonly string[]) => string[]) | null,
-  ): void {
-    this._crossPageOwnersResolver = resolver;
-  }
-
-  /**
    * 현재 마운트된 페이지 id 목록을 문서 순서로 반환한다.
    *
    * @returns 마운트된 페이지 id 배열
@@ -303,10 +275,6 @@ export class PageMountManager {
       for (let i = Math.max(0, idx - this._window); i <= Math.min(last, idx + this._window); i++) {
         wanted.add(this._order[i]);
       }
-    }
-
-    if (this._crossPageOwnersResolver) {
-      for (const id of this._crossPageOwnersResolver([...wanted])) wanted.add(id);
     }
 
     for (const id of wanted) {

@@ -262,7 +262,6 @@ export class DocumentEngine {
         if (frameData.rotation !== undefined) {
           const rotated = resolveRotatedCrossPage(docData, ownerPage, frameData);
           if (rotated === null) continue;
-          frameEngine.setCrossPageActive(true);
           resolved.push({
             frame: frameEngine,
             ownerPageNumber: ownerNumber,
@@ -324,7 +323,7 @@ export class DocumentEngine {
         const entry: CrossPageInboundEntry = {
           frameId,
           ownerPageNumber: item.ownerPageNumber,
-          zIndex: item.frame.renderZIndex,
+          zIndex: Math.max(1, item.frame.zIndex),
           contentType,
           textWrapMode,
           renderRectLocal,

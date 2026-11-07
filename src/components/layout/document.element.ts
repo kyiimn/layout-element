@@ -11,7 +11,6 @@ import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
 import { flushThreadRelayout, syncThreadtextFramesToDom, hasUnsyncedThreadtextFrames, type StoryRelayoutContext } from "@/utils/thread-relayout-coordinator";
 import { resolveProgressiveOptions, progressiveIdleYield, type ProgressiveLayoutResolvedOptions } from "@/utils/progressive-layout";
-import type { PageMountManager } from "@/utils/page-mount-manager";
 
 const HOST_STYLE_ID = '__layout_host_style__';
 
@@ -55,9 +54,6 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    * 스냅샷을 합류시켜 스레딩·printPostData는 완결을 유지한다.
    */
   private _parkedPages = new Map<string, { element: LayoutPageElement }>();
-
-  /** 가상화 매니저 (호스트 주입) — 걸침 소유 면 pin 연동(§6.5)에 사용. */
-  private _mountManager: PageMountManager | null = null;
 
   private _visibleGuide: boolean;
 
@@ -298,7 +294,6 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       );
       this._engine?.layout();
       this._syncThreadtextFramesToDom();
-      this._syncCrossPageDomState();
     } finally {
       this._suppressThreadConfirm = false;
     }
@@ -482,141 +477,6 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     return Array.from(this.children).filter(
       (c): c is LayoutPageElement => c.localName === 'x-layout-page',
     );
-  }
-
-  /**
-   * 가상화 매니저를 연결한다 (§6.5 — 걸친 면 마운트 시 소유 면 강제 마운트 유지).
-   *
-   * 매니저는 마운트 윈도우(`wanted`)를 계산한 직후 이 문서의 해석기에 질의해
-   * 걸침 소유 면 id를 추가로 마운트한다 — 소유 면이 DOM에서 분리되면 걸친 면의
-   * 화면에서 프레임이 통째로 증발하는 문제를 구조적으로 막는다.
-   *
-   * @param manager - 연결할 `PageMountManager` 또는 해제 시 `null`
-   * @returns 없음
-   * @throws 없음
-   *
-   * @example
-   * ```ts
-   * const manager = new PageMountManager({ page: docEl, window: 1 });
-   * manager.attach();
-   * docEl.setMountManager(manager);
-   * ```
-   */
-  setMountManager(manager: PageMountManager | null): void {
-    this._mountManager?.setCrossPageOwnersResolver(null);
-    this._mountManager = manager;
-    manager?.setCrossPageOwnersResolver((ids) => this._resolveCrossPageOwners(ids));
-  }
-
-  /**
-   * 현재 마운트된 페이지 기준으로 유지해야 할 걸침 소유 면 id 목록.
-   *
-   * @returns 소유 면 요소 id 배열 (중복 없음)
-   * @throws 없음
-   *
-   * @example
-   * ```ts
-   * docEl.crossPageOwnerPageIds; // ['doc-p1']
-   * ```
-   */
-  get crossPageOwnerPageIds(): string[] {
-    return this._resolveCrossPageOwners(this.items.map((page) => page.id));
-  }
-
-  /**
-   * 마운트 예정/현재 페이지 id 목록에서 걸침 소유 면 id를 파생한다 (§6.5).
-   *
-   * 걸친 면(D)이 마운트 대상이면 그 프레임의 소유 면(A)을 추가 마운트한다.
-   * 소유 면이 park 상태여도 id를 찾아 반환하므로 매니저가 unpark할 수 있다.
-   *
-   * @param mountedIds - 마운트 윈도우에 포함된 페이지 id 목록
-   * @returns 추가로 마운트해야 할 소유 면 id 목록
-   * @throws 없음
-   *
-   * @example
-   * ```ts
-   * resolveCrossPageOwners(['doc-p2']); // → ['doc-p1'] (p1이 p2로 걸침)
-   * ```
-   */
-  private _resolveCrossPageOwners(mountedIds: readonly string[]): string[] {
-    const engine = this._engine;
-    if (!engine) return [];
-
-    const idByNumber = new Map<number, string>();
-    for (const page of this.items) {
-      if (page.pageNumber !== undefined) idByNumber.set(page.pageNumber, page.id);
-    }
-    for (const [id, parked] of this._parkedPages) {
-      const number = parked.element.pageNumber;
-      if (number !== undefined) idByNumber.set(number, id);
-    }
-    const numberById = new Map<string, number>();
-    for (const [number, id] of idByNumber) numberById.set(id, number);
-
-    const wantedNumbers = new Set<number>();
-    for (const id of mountedIds) {
-      const number = numberById.get(id);
-      if (number !== undefined) wantedNumbers.add(number);
-    }
-
-    const ownerNumbers = new Set<number>();
-    for (const pageEngine of engine.pageEngines) {
-      const number = pageEngine.data.pageNumber;
-      if (number === undefined || !wantedNumbers.has(number)) continue;
-      for (const entry of pageEngine.crossPageInbound) {
-        if (entry.ownerPageNumber !== number) ownerNumbers.add(entry.ownerPageNumber);
-      }
-    }
-
-    const out: string[] = [];
-    for (const number of ownerNumbers) {
-      const id = idByNumber.get(number);
-      if (id !== undefined) out.push(id);
-    }
-    return out;
-  }
-
-  /**
-   * 걸침 관여 면 containment 토글 (§6.1 ④-a).
-   *
-   * @returns 없음
-   * @throws 없음
-   *
-   * @example
-   * ```ts
-   * engine.layout();
-   * this._syncCrossPageDomState(); // 관여 면 setSpanActive(true)
-   * ```
-   */
-  private _syncCrossPageDomState(): void {
-    const engine = this._engine;
-    if (!engine) return;
-
-    const involved = new Set<number>();
-    for (const pageEngine of engine.pageEngines) {
-      const number = pageEngine.data.pageNumber;
-      if (number === undefined) continue;
-      if (pageEngine.crossPageInbound.length > 0) involved.add(number);
-    }
-
-    for (const page of this.items) {
-      const number = page.pageNumber;
-      page.setSpanActive(number !== undefined && involved.has(number));
-      if (number === undefined || !involved.has(number)) continue;
-      const pageEngine = page.engine;
-      if (!pageEngine) continue;
-      for (const frameEngine of pageEngine.childFrameEngines) {
-        if (!frameEngine.isCrossPageSpanActive) continue;
-        const id = frameEngine.data.id;
-        if (id === undefined) continue;
-        const frameEl = page.querySelector(`#${CSS.escape(id)}`) as unknown as
-          | { refreshCrossPageLayout?: () => void }
-          | null;
-        if (frameEl && typeof frameEl.refreshCrossPageLayout === 'function') {
-          frameEl.refreshCrossPageLayout();
-        }
-      }
-    }
   }
 
   /**
