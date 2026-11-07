@@ -34,6 +34,7 @@
 | `verify-row-table.mjs` | 정합성 (브라우저) | 행 테이블 ↔ `_layoutPageOrder` 배치 일치 — `buildRowTable` leftMm/row 예측 vs 실제 문서 DOM(spread 1/2/4 × pageStart left/right, A7 행 내 상단 정렬) | ALL PASS (26항목) |
 | `verify-cross-page-render-browser.mjs` | 정합성 (브라우저) | 걸침 프레임 렌더 — 스팬 폭/좌표(mm)·텍스트 호스트 폭·복합 단 컬럼(7)·관여 면 containment 완화(A1)·z>=1(A8)·플래그 OFF 클린업·런타임 에러 0 | ALL PASS |
 | `verify-cross-page-edit-browser.mjs` | 정합성 (브라우저) | 걸침 편집 — 다중 면 insert(descriptor 생성·스팬 렌더·레지스트리)·스팬 이동(부작용 소거 없음)·우측 리사이즈 축소(descriptor 소거·클린업) 실 마우스 이벤트 | ALL PASS |
+| `verify-cross-page-print-node.mjs` | 정합성 (엔진) | 걸침 인쇄 스니펫 — 소유 면 printPostData에서 스팬 제외·문서 레벨 1회 추출·면별 Δx(0/-190) 배치·비걸침 ON/OFF byte-identical·스팬 해제 시 복귀 (14항목) | ALL PASS |
 | `verify-cross-page-rotation.mjs` | 정합성 (엔진) | 회전 자동 걸침 — 쿼드 2면 등록·R-4 폭 오버라이드 없음·frame-local 단·D3 descriptor 소거 후 자동 전환·역방향 회전 소스 AABB 병진·sticky 클린업 (17항목) | ALL PASS |
 | `verify-cross-page-overlap-node.mjs` | 정합성 (엔진) | 걸침 오버랩 — 양방향 대칭 쌍(정방향·역방향·스팬×스팬)·z 타이 무회피·표 셀 내부 회피·토폴로지 캐시(참조 유지/generation 무변화)·sticky 클린업 (16항목) | ALL PASS |
 | `verify-cross-page-geometry.mjs` | 정합성 (엔진) | 다중 면 걸침 기하 서비스 — 행 테이블(`_layoutPageOrder` 공식)·경계 면 판정·정규화·4경로 인코더(insert/resize-right/resize-left/drop/property)·해석기 복합 단/I-1/I-2/소거 D1~D5/회전 SAT (71항목) | ALL PASS |

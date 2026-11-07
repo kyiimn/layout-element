@@ -56,6 +56,33 @@ import { createDirtyError } from "./types";
  * }
  * ```
  */
+/** 인쇄 스니펫의 면별 배치 (delta = 소유 면 로컬 → 대상 면 로컬). */
+export type CrossPagePrintPlacement = {
+  pageNumber: number;
+  deltaXMm: number;
+  deltaYMm: number;
+};
+
+/**
+ * 인쇄용 걸침 프레임 스니펫 (§12).
+ *
+ * `items`는 소유 면 로컬(mm) 좌표의 일반 `printPostData`이고, 각 면은
+ * `deltaXMm`만큼 평행이동해 물리 페이지 경계로 클립해 그린다. 소유 면의
+ * 일반 `printPostData`에서는 이 프레임이 제외되어 중복 출력이 없다.
+ */
+export type CrossPagePrintSnippet = {
+  frameId: string;
+  ownerPageNumber: number;
+  zIndex: number;
+  rotationDeg?: number;
+  widthMm: number;
+  heightMm: number;
+  ownerLeftMm: number;
+  ownerTopMm: number;
+  items: PrintPostData[];
+  placements: CrossPagePrintPlacement[];
+};
+
 export interface DocumentEngineParent {
   /** 문서 자체는 절대 (0,0) 사각형이 아니다 — 표시 계층이 좌표를 소유 */
   readonly absRect: AbsRect;
@@ -593,6 +620,63 @@ export class DocumentEngine {
       out.push(...pageEngine.printPostData);
     }
     return out;
+  }
+
+  /**
+   * 인쇄용 걸침 프레임 스니펫 목록 (§12).
+   *
+   * 문서 레이아웃 후 한 번만 호출한다 — 면별 스트리밍 렌더 전에 스팬 프레임의
+   * 아이템(소유 면 로컬)과 면별 배치(Δx)를 확정해야, 대상 면 렌더 시점에
+   * 소유 면 엔진이 GC된 뒤에도 스니펫을 그릴 수 있다.
+   *
+   * @throws DirtyPendingError dirty 페이지가 있으면
+   */
+  get crossPagePrintSnippets(): CrossPagePrintSnippet[] {
+    if (this.dirty) throw createDirtyError('DocumentEngine');
+    const pages = this._pageEngines.map(pe => pe.data);
+    const table = buildRowTable({
+      width: this._data.width,
+      height: this._data.height,
+      spread: this._data.spreadPages,
+      pageStart: this._data.pageStart,
+      paragraphStyle: this._data.paragraphStyle ?? {},
+      textStyle: this._data.textStyle ?? {},
+    }, pages);
+    const snippets = new Map<FrameEngine, CrossPagePrintSnippet>();
+    for (const pageEngine of this._pageEngines) {
+      for (const entry of pageEngine.crossPageInbound) {
+        const frame = entry.sourceFrameEngine;
+        const span = frame.crossPageSpan;
+        if (!span) continue;
+        const ownerEntry = table.get(entry.ownerPageNumber);
+        const targetEntry = pageEngine.data.pageNumber !== undefined
+          ? table.get(pageEngine.data.pageNumber)
+          : undefined;
+        if (!ownerEntry || !targetEntry) continue;
+        let snippet = snippets.get(frame);
+        if (!snippet) {
+          snippet = {
+            frameId: frame.data.id ?? '',
+            ownerPageNumber: entry.ownerPageNumber,
+            zIndex: Math.max(1, frame.zIndex),
+            rotationDeg: frame.data.rotation,
+            widthMm: span.spanWidthMm,
+            heightMm: span.spanHeightMm,
+            ownerLeftMm: span.renderRect.left,
+            ownerTopMm: span.renderRect.top,
+            items: frame.printPostData,
+            placements: [],
+          };
+          snippets.set(frame, snippet);
+        }
+        snippet.placements.push({
+          pageNumber: targetEntry.pageNumber,
+          deltaXMm: ownerEntry.leftMm - targetEntry.leftMm,
+          deltaYMm: ownerEntry.topMm - targetEntry.topMm,
+        });
+      }
+    }
+    return [...snippets.values()].sort((a, b) => a.zIndex - b.zIndex);
   }
 
   /**

@@ -1090,6 +1090,9 @@ export class PageEngine {
     const data: PrintPostData[] = [];
     const sorted = [...this._childFrameEngines].sort((a, b) => a.zIndex - b.zIndex);
     for (const frameEngine of sorted) {
+      // 걸침 프레임은 면 경계를 넘어 그려지므로 일반 아이템에서 제외하고
+      // 문서 레벨 `crossPagePrintSnippets`로 1회 추출한다(§12).
+      if (frameEngine.crossPageSpan) continue;
       data.push(...frameEngine.printPostData);
     }
     return data;
