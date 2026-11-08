@@ -17,6 +17,7 @@ import {
   encodeSpanResizeRight,
   encodeSpanResizeLeft,
   encodeSpanDrop,
+  encodeSpanCollapse,
   encodeSpanFromProperty,
   clampRectToRow,
 } from '../src/engine/cross-page-geometry.ts';
@@ -185,6 +186,52 @@ console.log('9. 드롭 인코더');
   check('1면 포함 → null (일반 배치)', inside === null);
   const barely = encodeSpanDrop(row, frame, { left: 185, top: 20, width: 4, height: 40 });
   check('경계 1mm 이하 교차 → null', barely === null);
+}
+
+console.log('9b. 드롭 인코더 — 크기 불변 이동 (B-19)');
+{
+  const row = rowPagesOf(table, 1);
+  // 원본 resolved: 시작 col3 x1=96.5 → 단 col1.x2(행 254.67) — 렌더 폭 158.17mm
+  const spanFrame = {
+    type: 'frame', left: 3, top: 2, width: 3, height: 10, zIndex: 3,
+    crossPage: { direction: 'next', destCount: 1, destWidth: 2 },
+  };
+  // 아단(+20mm) 이동 — raw 종점은 단 col2를 넘지만 스냅 시작+강체 폭이 보존된다
+  const sub = encodeSpanDrop(row, spanFrame, { left: 116.5, top: 30, width: 158.17, height: 40 });
+  check('아단 이동 → destWidth 보존 (raw 종점 재유도 시 3으로 성장하던 결함)',
+    sub !== null && sub.frameData.crossPage?.destWidth === 2 && sub.frameData.left === 3,
+    `left=${sub?.frameData.left} destWidth=${sub?.frameData.crossPage?.destWidth}`);
+  // 1단 pitch 평행이동 — left+1, destWidth+1, 렌더 폭 동일
+  const pitch = 125.33333333333333 - 96.5;
+  const byCol = encodeSpanDrop(row, spanFrame, { left: 96.5 + pitch, top: 30, width: 158.17, height: 40 });
+  check('1단 평행이동 → (left,destWidth) 동반 시프트',
+    byCol !== null && byCol.frameData.left === 4 && byCol.frameData.crossPage?.destWidth === 3,
+    `left=${byCol?.frameData.left} destWidth=${byCol?.frameData?.crossPage?.destWidth}`);
+  const baseRes = resolveCrossPage(docMeta, pages, 0, spanFrame);
+  const movedRes = byCol ? resolveCrossPage(docMeta, pages, byCol.ownerPageIndex, byCol.frameData) : null;
+  check('1단 평행이동 → 렌더 폭 동일 (강체)',
+    baseRes !== null && movedRes !== null && near(baseRes.renderRect.width, movedRes.renderRect.width, 0.01),
+    `${baseRes?.renderRect.width.toFixed(2)} vs ${movedRes?.renderRect.width.toFixed(2)}`);
+  // 강체 종점이 소유 면 안에 남으면 → null (명시적 전환 경계)
+  const converge = encodeSpanDrop(row, spanFrame, { left: 100, top: 30, width: 60, height: 40 });
+  check('수렴 드롭 → null (호출자 collapse 경로)', converge === null);
+}
+
+console.log('9c. 수렴 드롭 인코더 (B-19)');
+{
+  const row = rowPagesOf(table, 1);
+  const spanFrame = {
+    type: 'frame', left: 3, top: 2, width: 3, height: 10, zIndex: 3,
+    crossPage: { direction: 'next', destCount: 1, destWidth: 2 },
+  };
+  const collapse = encodeSpanCollapse(row, spanFrame, { left: 100, top: 20, width: 60, height: 40 });
+  check('수렴 → descriptor 소거 + 크기 보존 (60mm 상자 → 폭 최근접 2단)',
+    collapse !== null && !('crossPage' in collapse.frameData) && collapse.frameData.left === 3 && collapse.frameData.width === 2,
+    `left=${collapse?.frameData.left} width=${collapse?.frameData.width}`);
+  const absCollapse = encodeSpanCollapse(row, { ...spanFrame, position: 'absolute' }, { left: 100, top: 20, width: 60, height: 40 });
+  check('absolute 수렴 → mm 크기 보존',
+    absCollapse !== null && absCollapse.frameData.width === 60 && absCollapse.frameData.height === 40 && !('crossPage' in absCollapse.frameData),
+    `w=${absCollapse?.frameData.width} h=${absCollapse?.frameData.height}`);
 }
 
 console.log('10. 속성 UI 인코더');

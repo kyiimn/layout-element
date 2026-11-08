@@ -70,7 +70,10 @@ export interface RowPageEntry {
   gridCalculator: GridCalculatorEngine;
 }
 
-const EPS = 1e-6;
+// mm 허용 오차. 인라인 프리뷰(B-21)가 CSS mm → 레이아웃 px(1/64px ≈ 0.004mm
+// 양자화) → mm 왕복을 거쳐 커밋에 들어오므로 스냐프 판정은 이 오차를 흡수해야
+// 한다. 도메인 최소 임계(rightInLeft 1mm)보다 50배 작아 안전하다.
+const EPS = 0.02;
 
 function pageWidthOf(docWidth: number, page: PageData): number {
   return Math.max(docWidth, page.width || docWidth);
@@ -539,10 +542,16 @@ export function encodeSpanResizeLeft(
 }
 
 /**
- * 드롭 사각형을 인코딩한다.
+ * 드롭(이동) 사각형을 인코딩한다.
  *
  * 같은 행의 2개 이상 면과 실질 교차(교차 폭 > 1mm)하면 스팬 배치(소유 = 최좌측
  * 교차 면), 1면 내 완전 포함이면 `null`(일반 배치 — 이때만 descriptor 소거).
+ *
+ * static 이동은 **크기 불변**(B-19): 시작점만 그리드에 스냅하고 종점은
+ * 스냅된 시작 + 드롭 상자 폭(강체 이동)으로 보존한 뒤 destCount/destWidth를
+ * 보존된 종점에서 유도한다. raw 드롭 rect의 양끝을 독립적으로 열 경계에
+ * 양자화하면 단 경계를 넘는 순간 상자가 최대 1단 폭만큼 변형됐다.
+ * absolute는 mm 연속이라 raw rect 그대로(양변이 동일 평행이동 — 이미 불변).
  */
 export function encodeSpanDrop(
   rowPages: RowPageEntry[],
@@ -559,7 +568,100 @@ export function encodeSpanDrop(
   const span = locateSpan(rowPages, leftPage.pageNumber, rect.left, rect.left + rect.width);
   if (!span) return null;
   const position: SpanPosition = (frameData.position ?? 'static') === 'absolute' ? 'absolute' : 'static';
+  if (position === 'static') return encodeSpanMoveStatic(span, frameData, rect);
   return encodeSpanGeometry(span, position, frameData, rect);
+}
+
+/** 크기 불변 static 이동 배치 — 스냅 시작 + 강체 폭의 종점에서 descriptor를 유도한다. */
+function encodeSpanMoveStatic(span: SpanSpan, template: FrameData, rect: CrossPageRect): SpanPlacement | null {
+  const ownerGc = span.owner.gridCalculator;
+  const left = columnIndexAt(ownerGc, span.ownerLocalLeft);
+  const startRowMm = span.owner.leftMm + (ownerGc.columnCoords[left]?.x1 ?? 0);
+  const endRowMm = startRowMm + rect.width;
+  const terminal = pageAtRowX(span.rowPages, endRowMm);
+  const terminalIndexInRow = terminal ? span.rowPages.findIndex(e => e.pageNumber === terminal.pageNumber) : -1;
+  // 보존된 종점이 소유 면 안에 남으면 스팬이 성립하지 않는다 → 명시적 전환(호출자의
+  // collapse/소거 경로).
+  if (!terminal || terminalIndexInRow <= span.ownerIndexInRow) return null;
+  const terminalGc = terminal.gridCalculator;
+  const destWidth = Math.min(
+    terminalGc.columnCount,
+    Math.max(1, columnCountUntil(terminalGc, endRowMm - terminal.leftMm)),
+  );
+  const frameData: FrameData = {
+    ...template,
+    position: 'static',
+    left,
+    top: lineIndexAt(ownerGc, rect.top - span.owner.topMm),
+    width: ownerGc.columnCount - left,
+    height: lineCountFor(ownerGc, rect.height),
+    zIndex: Math.max(1, template.zIndex ?? 0),
+    crossPage: { direction: 'next', destCount: terminalIndexInRow - span.ownerIndexInRow, destWidth },
+  };
+  return { ownerPageNumber: span.owner.pageNumber, ownerPageIndex: span.owner.pageIndex, frameData };
+}
+
+/**
+ * 스팬이 단일 면으로 수렴하는 드롭의 배치 인코딩(B-19) — 상자 크기를 그대로
+ * 유지하는 단일 면 배치. descriptor는 소거된다(명시적 전환). 드롭 상자의
+ * 중심 면을 소유 면으로 삼는다.
+ */
+export function encodeSpanCollapse(
+  rowPages: RowPageEntry[],
+  frameData: FrameData,
+  dropRectRowMm: CrossPageRect,
+): SpanPlacement | null {
+  const rect = normalizeRect(dropRectRowMm);
+  const page = pageAtRowX(rowPages, rect.left + rect.width / 2);
+  if (!page) return null;
+  const gc = page.gridCalculator;
+  const localLeft = rect.left - page.leftMm;
+  const localTop = rect.top - page.topMm;
+  const position: SpanPosition = (frameData.position ?? 'static') === 'absolute' ? 'absolute' : 'static';
+  const { crossPage: _removed, ...rest } = frameData;
+  if (position === 'absolute') {
+    return {
+      ownerPageNumber: page.pageNumber,
+      ownerPageIndex: page.pageIndex,
+      frameData: {
+        ...rest,
+        position: 'absolute',
+        left: Math.max(0, localLeft - padLeftOf(frameData)),
+        top: Math.max(0, localTop - padTopOf(frameData)),
+        width: Math.max(1, rect.width),
+        height: Math.max(1, rect.height),
+        zIndex: Math.max(1, frameData.zIndex ?? 0),
+      },
+    };
+  }
+  const left = columnIndexAt(gc, localLeft);
+  // 크기 보존(B-19): 이동 수렴은 렌더 폭이 상자 폭에 가장 가까운 단 수로
+  // 양자화한다. 커버 규칙(경계 통과 시 상위 단 claiming — 리사이즈 소관)을 쓰면
+  // 우측 경계 부근에서 최대 1단 이상 커질 뿐 아니라 프리뷰 폭이 커밋에 재유입되며
+  // 단마다 상방 드리프트한다. 폭 기준 최근접은 자기 자신이 고정점이 된다.
+  const x1 = gc.columnCoords[left]?.x1 ?? 0;
+  let width = 1;
+  let bestDist = Infinity;
+  for (let n = 1; n <= gc.columnCount - left; n++) {
+    const dist = Math.abs((gc.columnCoords[left + n - 1]?.x2 ?? x1) - x1 - rect.width);
+    if (dist < bestDist) {
+      bestDist = dist;
+      width = n;
+    }
+  }
+  return {
+    ownerPageNumber: page.pageNumber,
+    ownerPageIndex: page.pageIndex,
+    frameData: {
+      ...rest,
+      position: 'static',
+      left,
+      top: lineIndexAt(gc, localTop),
+      width: Math.max(1, width),
+      height: lineCountFor(gc, rect.height),
+      zIndex: Math.max(1, frameData.zIndex ?? 0),
+    },
+  };
 }
 
 /**

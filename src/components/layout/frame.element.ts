@@ -758,6 +758,14 @@ export class LayoutFrameElement extends HTMLElement {
     }
   }
 
+  // 자식에 전파할 부모 콘텐츠 폭. 걸침 프레임은 해석된 스팬 콘텐츠 폭을 쓴다(B-17) —
+  // 선언 GC 폭을 전파하면 재레이아웃마다 이미지 자식 상자가 소유 면 폭으로 수축한다.
+  private _inheritParentWidth(): number {
+    const engine = this.engine;
+    if (engine?.crossPageSpan && engine.contentAbsRect) return engine.contentAbsRect.absWidth;
+    return this._model!.editableWidth;
+  }
+
   private _propagateInheritStyle() {
     if (!this.isConnected || !this.parentModel || !this._model) return;
 
@@ -768,7 +776,7 @@ export class LayoutFrameElement extends HTMLElement {
         paddingRight: this.paddingRight || 0,
         paddingBottom: this.paddingBottom || 0,
         paddingLeft: this.paddingLeft || 0,
-        parentWidth: this._model!.editableWidth,
+        parentWidth: this._inheritParentWidth(),
         parentHeight: this._model!.editableHeight,
       };
       if (childEl.type === 'frame' || childEl.type === 'table') {
@@ -826,7 +834,7 @@ export class LayoutFrameElement extends HTMLElement {
         paddingRight: this.paddingRight || 0,
         paddingBottom: this.paddingBottom || 0,
         paddingLeft: this.paddingLeft || 0,
-        parentWidth: this.model.editableWidth,
+        parentWidth: this._inheritParentWidth(),
         parentHeight: this.model.editableHeight,
       };
       if (node.nodeName === 'X-LAYOUT-FRAME') {

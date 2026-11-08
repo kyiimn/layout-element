@@ -522,9 +522,12 @@ const p2 = await rectOf('doc-p2');
     return { left: f.left, top: f.top, position: f.position, width: f.width, height: f.height };
   });
   check('static 중첩: position static 유지', nested.position === 'static', `position=${nested.position}`);
+  // 드롭 지점(ms-a 중심) 기준 중심 착지 — 6라인 프레임이 8라인 컨테이너 중심에
+  // 놓이면 top=1이 정확하다. 과거 top=0은 outside 진입 시점 앵커의 사전 이동
+  // 무시(경계 걸침 오프셋) 산물이었다(B-23: 시작 상자+전체 델타 의미로 교정).
   check('static 중첩: 호스트 그리드 정수 좌표',
     Number.isInteger(nested.left) && Number.isInteger(nested.top)
-    && nested.left === 0 && nested.top === 0,
+    && nested.left === 0 && nested.top === 1,
     `left=${nested.left} top=${nested.top}`);
   await page.evaluate(() => {
     const em = document.getElementById('doc').editManager;
