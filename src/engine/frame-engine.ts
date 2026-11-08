@@ -42,6 +42,8 @@ export type CrossPageSpanOverride = {
   spanHeightMm: number;
   /** 패딩 차감 전 원시 복합 단 (§6.3). */
   composite?: { widths: number[]; gaps: number[] };
+  /** 정적 스팬 총단수(선언 기준) — 속성 패널 단수 표시 소스(B-26). */
+  totalColumns?: number;
 };
 
 /**

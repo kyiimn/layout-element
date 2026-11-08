@@ -544,70 +544,108 @@ export function encodeSpanResizeLeft(
 /**
  * 드롭(이동) 사각형을 인코딩한다.
  *
- * 같은 행의 2개 이상 면과 실질 교차(교차 폭 > 1mm)하면 스팬 배치(소유 = 최좌측
- * 교차 면), 1면 내 완전 포함이면 `null`(일반 배치 — 이때만 descriptor 소거).
+ * static: **단수 보존**(B-25) — 드롭 상자는 위치(좌상단 열·상단 라인)만
+ * 제공하고 크기는 선언 총단수에서 온다. 렌더 mm 폭을 다시 단수로 유도하면
+ * 단 너비가 다른 면들 사이에서 소유 면 풀폭 강제와 종점 커버 규칙이 맞물려
+ * 왕복마다 단수가 자란다(B-24 실측: 3단 프레임 → 재걸침 3+1=4단 → 수렴
+ * 4단). 소유 면 잔여 단수가 총단수를 못 담으면 잔여분이 다음 면(들)의
+ * 단수로 이어지고, 한 면이면 `null`(호출자의 일반 배치/수렴 경로).
  *
- * static 이동은 **크기 불변**(B-19): 시작점만 그리드에 스냅하고 종점은
- * 스냅된 시작 + 드롭 상자 폭(강체 이동)으로 보존한 뒤 destCount/destWidth를
- * 보존된 종점에서 유도한다. raw 드롭 rect의 양끝을 독립적으로 열 경계에
- * 양자화하면 단 경계를 넘는 순간 상자가 최대 1단 폭만큼 변형됐다.
- * absolute는 mm 연속이라 raw rect 그대로(양변이 동일 평행이동 — 이미 불변).
+ * absolute: mm 연속 좌표라 드롭 상자 폭이 곧 선언 폭이다 — raw 그대로
+ * 통과한다(양변이 동일 평행이동).
  */
 export function encodeSpanDrop(
   rowPages: RowPageEntry[],
+  ownerPageNumber: number,
   frameData: FrameData,
   dropRectRowMm: CrossPageRect,
 ): SpanPlacement | null {
   const rect = normalizeRect(dropRectRowMm);
   const leftPage = pageAtRowX(rowPages, rect.left);
-  const rightPage = pageAtRowX(rowPages, rect.left + rect.width);
-  if (!leftPage || !rightPage) return null;
-  if (leftPage.pageNumber === rightPage.pageNumber) return null;
-  const rightInLeft = leftPage.leftMm + leftPage.widthMm - rect.left;
-  if (rightInLeft <= 1) return null;
-  const span = locateSpan(rowPages, leftPage.pageNumber, rect.left, rect.left + rect.width);
-  if (!span) return null;
+  if (!leftPage) return null;
   const position: SpanPosition = (frameData.position ?? 'static') === 'absolute' ? 'absolute' : 'static';
-  if (position === 'static') return encodeSpanMoveStatic(span, frameData, rect);
-  return encodeSpanGeometry(span, position, frameData, rect);
-}
-
-/** 크기 불변 static 이동 배치 — 스냅 시작 + 강체 폭의 종점에서 descriptor를 유도한다. */
-function encodeSpanMoveStatic(span: SpanSpan, template: FrameData, rect: CrossPageRect): SpanPlacement | null {
-  const ownerGc = span.owner.gridCalculator;
-  const left = columnIndexAt(ownerGc, span.ownerLocalLeft);
-  const startRowMm = span.owner.leftMm + (ownerGc.columnCoords[left]?.x1 ?? 0);
-  const endRowMm = startRowMm + rect.width;
-  const terminal = pageAtRowX(span.rowPages, endRowMm);
-  const terminalIndexInRow = terminal ? span.rowPages.findIndex(e => e.pageNumber === terminal.pageNumber) : -1;
-  // 보존된 종점이 소유 면 안에 남으면 스팬이 성립하지 않는다 → 명시적 전환(호출자의
-  // collapse/소거 경로).
-  if (!terminal || terminalIndexInRow <= span.ownerIndexInRow) return null;
-  const terminalGc = terminal.gridCalculator;
-  const destWidth = Math.min(
-    terminalGc.columnCount,
-    Math.max(1, columnCountUntil(terminalGc, endRowMm - terminal.leftMm)),
-  );
-  const frameData: FrameData = {
-    ...template,
+  if (position === 'absolute') {
+    const rightPage = pageAtRowX(rowPages, rect.left + rect.width);
+    if (!rightPage) return null;
+    if (rightPage.pageNumber === leftPage.pageNumber) return null;
+    const rightInLeft = leftPage.leftMm + leftPage.widthMm - rect.left;
+    if (rightInLeft <= 1) return null;
+    const span = locateSpan(rowPages, leftPage.pageNumber, rect.left, rect.left + rect.width);
+    if (!span) return null;
+    return encodeSpanGeometry(span, position, frameData, rect);
+  }
+  const ownerIdx = rowPages.findIndex(e => e.pageNumber === leftPage.pageNumber);
+  if (ownerIdx < 0 || ownerIdx >= rowPages.length - 1) return null;
+  const ownerGc = leftPage.gridCalculator;
+  const left = columnIndexAt(ownerGc, rect.left - leftPage.leftMm);
+  let remaining = staticSpanTotalColumns(rowPages, ownerPageNumber, frameData) - (ownerGc.columnCount - left);
+  if (remaining < 1) return null;
+  let idx = ownerIdx + 1;
+  while (idx < rowPages.length && remaining > rowPages[idx].gridCalculator.columnCount) {
+    remaining -= rowPages[idx].gridCalculator.columnCount;
+    idx++;
+  }
+  if (idx >= rowPages.length) idx = rowPages.length - 1;
+  const terminalGc = rowPages[idx].gridCalculator;
+  const frameDataOut: FrameData = {
+    ...frameData,
     position: 'static',
     left,
-    top: lineIndexAt(ownerGc, rect.top - span.owner.topMm),
+    top: lineIndexAt(ownerGc, rect.top - leftPage.topMm),
     width: ownerGc.columnCount - left,
     height: lineCountFor(ownerGc, rect.height),
-    zIndex: Math.max(1, template.zIndex ?? 0),
-    crossPage: { direction: 'next', destCount: terminalIndexInRow - span.ownerIndexInRow, destWidth },
+    zIndex: Math.max(1, frameData.zIndex ?? 0),
+    crossPage: {
+      direction: 'next',
+      destCount: idx - ownerIdx,
+      destWidth: Math.max(1, Math.min(terminalGc.columnCount, remaining)),
+    },
   };
-  return { ownerPageNumber: span.owner.pageNumber, ownerPageIndex: span.owner.pageIndex, frameData };
+  return { ownerPageNumber: leftPage.pageNumber, ownerPageIndex: leftPage.pageIndex, frameData: frameDataOut };
 }
 
 /**
- * 스팬이 단일 면으로 수렴하는 드롭의 배치 인코딩(B-19) — 상자 크기를 그대로
- * 유지하는 단일 면 배치. descriptor는 소거된다(명시적 전환). 드롭 상자의
- * 중심 면을 소유 면으로 삼는다.
+ * static 프레임의 총 단 수 — 선언 기준(B-25). 스팬이면 소유 면 잔여 단수 +
+ * 체인 면들의 단수(끝 면은 destWidth), 비걸침이면 `width` 그 자체.
+ * 렌더 mm 폭에서 유도하지 않는다 — 단은 단이고 렌더 폭은 렌더 폭이다.
+ */
+function staticSpanTotalColumns(
+  rowPages: RowPageEntry[],
+  ownerPageNumber: number,
+  frameData: FrameData,
+): number {
+  const ownerIdx = rowPages.findIndex(e => e.pageNumber === ownerPageNumber);
+  if (ownerIdx < 0) return 1;
+  const ownerGc = rowPages[ownerIdx].gridCalculator;
+  const cp = frameData.crossPage;
+  if (!cp || cp.direction !== 'next') {
+    return Math.max(1, Math.min(ownerGc.columnCount, Math.floor(frameData.width ?? 1)));
+  }
+  const left = Math.max(0, Math.min(ownerGc.columnCount - 1, Math.floor(frameData.left ?? 0)));
+  let total = ownerGc.columnCount - left;
+  const destCount = Math.max(0, Math.floor(cp.destCount));
+  for (let k = 1; k <= destCount; k++) {
+    const entry = rowPages[ownerIdx + k];
+    if (!entry) break;
+    total += k < destCount
+      ? entry.gridCalculator.columnCount
+      : Math.max(1, Math.floor(cp.destWidth ?? 1));
+  }
+  return total;
+}
+
+/**
+ * 스팬이 단일 면으로 수렴하는 드롭의 배치 인코딩 — descriptor를 소거한다
+ * (명시적 전환). 드롭 상자의 중심 면을 소유 면으로 삼는다.
+ *
+ * static: **총단수 보존**(B-19/B-25) — 선언 총단수를 중심 면 그리드에 그대로
+ * 얹는다(면 수용량 초과분은 클램프). 렌더 mm 폭을 다시 양자화하면 면 경계
+ * 패딩이 재유입되고(B-24) 단 너비가 다른 면에서 상방 드리프트한다.
+ * absolute: mm 폭을 그대로 통과한다(거터 위에 있든 없든 크기 불변).
  */
 export function encodeSpanCollapse(
   rowPages: RowPageEntry[],
+  ownerPageNumber: number,
   frameData: FrameData,
   dropRectRowMm: CrossPageRect,
 ): SpanPlacement | null {
@@ -635,20 +673,10 @@ export function encodeSpanCollapse(
     };
   }
   const left = columnIndexAt(gc, localLeft);
-  // 크기 보존(B-19): 이동 수렴은 렌더 폭이 상자 폭에 가장 가까운 단 수로
-  // 양자화한다. 커버 규칙(경계 통과 시 상위 단 claiming — 리사이즈 소관)을 쓰면
-  // 우측 경계 부근에서 최대 1단 이상 커질 뿐 아니라 프리뷰 폭이 커밋에 재유입되며
-  // 단마다 상방 드리프트한다. 폭 기준 최근접은 자기 자신이 고정점이 된다.
-  const x1 = gc.columnCoords[left]?.x1 ?? 0;
-  let width = 1;
-  let bestDist = Infinity;
-  for (let n = 1; n <= gc.columnCount - left; n++) {
-    const dist = Math.abs((gc.columnCoords[left + n - 1]?.x2 ?? x1) - x1 - rect.width);
-    if (dist < bestDist) {
-      bestDist = dist;
-      width = n;
-    }
-  }
+  const width = Math.max(1, Math.min(
+    gc.columnCount - left,
+    staticSpanTotalColumns(rowPages, ownerPageNumber, frameData),
+  ));
   return {
     ownerPageNumber: page.pageNumber,
     ownerPageIndex: page.pageIndex,
@@ -657,7 +685,7 @@ export function encodeSpanCollapse(
       position: 'static',
       left,
       top: lineIndexAt(gc, localTop),
-      width: Math.max(1, width),
+      width,
       height: lineCountFor(gc, rect.height),
       zIndex: Math.max(1, frameData.zIndex ?? 0),
     },

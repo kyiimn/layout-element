@@ -821,20 +821,24 @@ export class LayoutEditController {
       const isTopLevel = dragTargets.includes(frame);
 
       // reparent 모드: 커서 위치의 컨테이너 하이라이트.
-      // 일반 move 모드에서도 커서가 frame의 페이지가 아닌 다른 페이지 위로
-      // 넘어가면 reparent 시각화(자유 이동 + 하이라이트)로 전환한다 —
-      // 드롭 시 그 페이지로 이동(reparent)된다.
+      // 일반 move 모드에서는 드래그 상자가 소유 면 경계를 넘는 순간
+      // reparent 시각화(자유 이동 + 하이라이트 + 스냅 프리뷰)로 전환한다(B-28)
+      // — 하이라이트·착지 판정은 상자가 뻗은 면 기준이다.
       const cursorPage = manager.resolvePageAtPoint(state.lastClientX, state.lastClientY);
-      const crossPageDrag = manager.layoutEditType !== 'reparent'
-        && this._resolveCrossPageDrag(frame, cursorPage);
-      if (manager.layoutEditType === 'reparent' || crossPageDrag) {
+      const cross = manager.layoutEditType !== 'reparent'
+        ? this._resolveCrossPageDrag(frame, cursorPage, state, dx, dy)
+        : { active: false, target: null as LayoutPageElement | null, anchorX: state.lastClientX, anchorY: state.lastClientY };
+      const crossPageDrag = cross.active;
+      if (manager.layoutEditType === 'reparent') {
         this._updateReparentHighlight(frame, state.lastClientX, state.lastClientY);
+      } else if (crossPageDrag) {
+        this._updateReparentHighlight(frame, cross.anchorX, cross.anchorY);
       }
 
       // 활성 frame(최상위 선택) 위치 갱신
       if (isTopLevel) {
         if (manager.layoutEditType === 'reparent' || crossPageDrag || frame.engine?.crossPageSpan) {
-          this._applyReparentDragMove(frame, dx, dy, state, crossPageDrag ? cursorPage : null);
+          this._applyReparentDragMove(frame, dx, dy, state, cross.target);
         } else {
           // cross-page 시각화에서 복귀: 잔류 transform·인라인 프리뷰·reparentOutside를 정리한다.
           this._clearSpanInline(frame);
@@ -861,10 +865,11 @@ export class LayoutEditController {
       for (const target of dragTargets) {
         if (target === frame) continue;
         const targetState = this._getOrCreateDragState(target);
-        const targetCrossPage = manager.layoutEditType !== 'reparent'
-          && this._resolveCrossPageDrag(target, cursorPage);
-        if (manager.layoutEditType === 'reparent' || targetCrossPage || target.engine?.crossPageSpan) {
-          this._applyReparentDragMove(target, dx, dy, targetState, targetCrossPage ? cursorPage : null);
+        const targetCross = manager.layoutEditType !== 'reparent'
+          ? this._resolveCrossPageDrag(target, cursorPage, targetState, dx, dy)
+          : { active: false, target: null as LayoutPageElement | null, anchorX: state.lastClientX, anchorY: state.lastClientY };
+        if (manager.layoutEditType === 'reparent' || targetCross.active || target.engine?.crossPageSpan) {
+          this._applyReparentDragMove(target, dx, dy, targetState, targetCross.target);
         } else {
           // cross-page 시각화에서 복귀: 잔류 transform·인라인 프리뷰·reparentOutside를 정리한다.
           this._clearSpanInline(target);
@@ -887,7 +892,7 @@ export class LayoutEditController {
 
       // 드래그 중인 모든 frame(단일·다중 선택)의 크로스페이지 임시 오버레이를 갱신/해제한다.
       if (crossPageDrag) {
-        this._applyCrossPageOverlays(dragTargets, cursorPage);
+        this._applyCrossPageOverlays(dragTargets, cross.target);
       } else {
         this._clearTransientOverlay();
       }
@@ -1056,8 +1061,9 @@ export class LayoutEditController {
       const startTop = state.startTop;
       const previousContainer = frame.parentElement as HTMLElement | null;
 
-      if (state.dragMoved && this._applySpanDrop(frame, event, startLeft, startTop)) {
-        // 커밋이 인라인 프리뷰 rect를 읽었으므로 이후 재렌더 결과를 덮지 않게 해제한다.
+      if (state.dragMoved && this._applySpanDrop(frame, event, state, startLeft, startTop)) {
+        // 커밋은 시작 상자+델타로 파생하므로 인라인 프리뷰는 이후 재렌더 결과를
+        // 덮지 않게 해제한다.
         this._clearSpanInline(frame);
         applyHostTransform(frame, {});
         return;
@@ -1067,11 +1073,20 @@ export class LayoutEditController {
       // frame의 left/top은 원래 값이고, transform으로 화면 이동한 상태이므로
       // getBoundingClientRect()가 transform 반영 위치를 반환 → 새 컨테이너 기준 좌표 계산.
       // 일반 move 모드에서도 드롭 지점이 frame의 페이지가 아닌 다른 페이지면
-      // 그 페이지로 reparent한다 (페이지 간 이동).
+      // 그 페이지로 reparent한다 (페이지 간 이동). 드롭 판정도 상자 기준이다(B-28)
+      // — 커서가 소유 면에 남아 있어도 상자가 다른 면에 있으면 상자 중심으로
+      // 컨테이너를 찾는다(역방향 드래그에서 커서 지연이 드롭을 되돌리던 결함).
+      // 커서가 다른 면 위에 있으면 커서 앵커(기존 의미)를 그대로 쓰고, 상자
+      // 앵커는 커서가 소유 면에 남아 있는 역방향 드래그의 폴백이다(B-28) —
+      // 우선순위를 바꾸면 커서가 빈 면을 가리켜도 상자 좌단 아래 프레임으로
+      // 중첩 reparent된다.
+      const cursorOverOther = this._isCursorOverOtherPage(frame, event.clientX, event.clientY);
+      const boxDrop = cursorOverOther ? null : this._boxDropAnchor(frame, state, event.clientX, event.clientY);
       const reparentResult = state.dragMoved
         && (manager.layoutEditType === 'reparent'
-          || this._isCursorOverOtherPage(frame, event.clientX, event.clientY))
-        ? this._tryReparent(frame, event.clientX, event.clientY, state)
+          || cursorOverOther
+          || boxDrop !== null)
+        ? this._tryReparent(frame, boxDrop ? boxDrop.x : event.clientX, boxDrop ? boxDrop.y : event.clientY, state)
         : null;
 
       if (reparentResult) {
@@ -1117,10 +1132,13 @@ export class LayoutEditController {
       const targetState = this._getOrCreateDragState(target);
       const targetPreviousContainer = target.parentElement as HTMLElement | null;
 
+      const targetCursorOverOther = this._isCursorOverOtherPage(target, event.clientX, event.clientY);
+      const targetBoxDrop = targetCursorOverOther ? null : this._boxDropAnchor(target, targetState, event.clientX, event.clientY);
       const targetReparentResult = targetState.dragMoved
         && (manager.layoutEditType === 'reparent'
-          || this._isCursorOverOtherPage(target, event.clientX, event.clientY))
-        ? this._tryReparent(target, event.clientX, event.clientY, targetState)
+          || targetCursorOverOther
+          || targetBoxDrop !== null)
+        ? this._tryReparent(target, targetBoxDrop ? targetBoxDrop.x : event.clientX, targetBoxDrop ? targetBoxDrop.y : event.clientY, targetState)
         : null;
 
       if (targetReparentResult) {
@@ -2739,11 +2757,16 @@ export class LayoutEditController {
    * 걸침 드롭 커밋 (§10.4). 드롭 사각형이 2+ 면과 실질 교차하면 스팬 배치,
    * 스팬 프레임이 1면 내로 떨어지면 descriptor를 소거한다(명시적 전환).
    *
+   * 드롭 사각형은 프리뷰와 동일하게 시작 상자 + 전체 마우스 델타로 파생한다
+   * (B-24) — 인라인 프리뷰 박스를 다시 읽으면 px 왕복 왜곡과 프리뷰 상태
+   * 의존(수렴 셀은 콘텐츠 폭, 스팬 박스는 패딩 포함 폭)이 커밋에 재유입된다.
+   *
    * @returns true면 스팬 배치가 적용되어 호출자가 일반 이동 경로를 건너뛴다.
    */
   private _applySpanDrop(
     frame: LayoutFrameElement,
-    _event: MouseEvent,
+    event: MouseEvent,
+    state: FrameDragState,
     startLeft: number,
     startTop: number,
   ): boolean {
@@ -2752,18 +2775,18 @@ export class LayoutEditController {
     const ctx = this._spanCtxForPage(ownerPageEl);
     if (!ctx) return false;
     const manager = this._manager;
-    const rect = frame.getBoundingClientRect();
-    const dropRect = {
-      left: ctx.originLeftMm + manager.screenPxToMm(rect.left - ctx.originLeft),
-      top: ctx.originTopMm + manager.screenPxToMm(rect.top - ctx.originTop),
-      width: manager.screenPxToMm(rect.width),
-      height: manager.screenPxToMm(rect.height),
-    };
     // 자손(content) 포함 데이터 추출 — raw `engine.data`(자손 제외)로 인코딩하면
     // 재부모/재배치 시 텍스트·이미지·표 자식이 유실된다(B-14).
     ownerPageEl.engine?.ensureCommitted();
     const data = frame.data;
-    const placement = encodeSpanDrop(ctx.rowPages, data, dropRect);
+    const dropRect = this._spanDropRect(
+      state,
+      ctx,
+      event.clientX - state.startMouseX,
+      event.clientY - state.startMouseY,
+    );
+    if (!dropRect) return false;
+    const placement = encodeSpanDrop(ctx.rowPages, ctx.ownerEntry.pageNumber, data, dropRect);
     if (placement) {
       const applied = this._applySpanPlacement(frame, placement, ctx);
       manager.selectLayout(applied);
@@ -2783,7 +2806,7 @@ export class LayoutEditController {
     // 단일 면 배치로 전환한다(B-19) — 종래 경로는 선언 width만 남겨 상자가
     // 소유 면 폭으로 수축했다. 페이지 밖 드롭은 기존 소거+일반 move 폴백.
     if (data.crossPage) {
-      const collapse = encodeSpanCollapse(ctx.rowPages, data, dropRect);
+      const collapse = encodeSpanCollapse(ctx.rowPages, ctx.ownerEntry.pageNumber, data, dropRect);
       if (collapse) {
         const applied = this._applySpanPlacement(frame, collapse, ctx);
         manager.selectLayout(applied);
@@ -3017,43 +3040,100 @@ export class LayoutEditController {
   }
 
   /**
-   * 커서 위치 기반 크로스페이지 드래그 여부를 "sticky"하게 판정한다.
+   * 드롭 시점 reparent 앵커 — 상자 **좌단**(드롭 셀 위치)이 소유 면이 아닌 다른
+   * 면에 있으면 그 좌표를 반환한다(B-28). span 인코더가 드롭 상자의 left로
+   * 소유 면과 배치 셀을 정하는 것과 동일한 자다 — 상자 중심은 걸친 상자에서
+   * 소유 면 쪽에 떨어져 착지를 되돌리므로 쓰지 않는다.
+   */
+  private _boxDropAnchor(
+    frame: LayoutFrameElement,
+    state: FrameDragState,
+    clientX: number,
+    clientY: number,
+  ): { x: number; y: number } | null {
+    const manager = this._manager;
+    const framePage = frame.closest('x-layout-page');
+    const start = state.spanStartRect;
+    if (!framePage || !start) return null;
+    const freeLeft = start.left + (clientX - state.startMouseX);
+    const freeY = start.top + (clientY - state.startMouseY) + start.height / 2;
+    const leftPage = manager.resolvePageAtPoint(freeLeft, freeY);
+    if (!leftPage || leftPage === framePage) return null;
+    return { x: freeLeft, y: freeY };
+  }
+
+  /**
+   * 드래그 상자의 자유 위치(시작 상자 + 델타)가 소유 면 밖의 면에 닿았는지 —
+   * 닿았으면 그 면과 상자 중심(px)을 반환한다(B-28). 프리뷰 게이트가 쓴다.
+   */
+  private _boxCrossState(
+    frame: LayoutFrameElement,
+    state: FrameDragState,
+    dxPx: number,
+    dyPx: number,
+  ): { target: LayoutPageElement; anchorX: number; anchorY: number } | null {
+    const manager = this._manager;
+    const framePage = frame.closest('x-layout-page');
+    const start = state.spanStartRect;
+    if (!framePage || !start) return null;
+    const freeLeft = start.left + dxPx;
+    const freeRight = start.left + start.width + dxPx;
+    const anchorY = start.top + dyPx + start.height / 2;
+    const leftPage = manager.resolvePageAtPoint(freeLeft, anchorY);
+    const rightPage = manager.resolvePageAtPoint(freeRight, anchorY);
+    const target = leftPage && leftPage !== framePage
+      ? leftPage
+      : rightPage && rightPage !== framePage
+        ? rightPage
+        : null;
+    if (!target) return null;
+    return { target, anchorX: (freeLeft + freeRight) / 2, anchorY };
+  }
+
+  /**
+   * 크로스페이지 드래그 여부를 "sticky"하게 판정한다 — **상자 기준**(B-28).
    *
-   * 일반 move 모드에서 커서가 frame 소속 페이지가 아닌 다른 페이지 위로 넘어가면
-   * 크로스페이지 드래그(reparent 시각화)로 전환한다. 반면 스프레드 사이의 거터
-   * (페이지가 없는 문서 배경)에서는 `resolvePageAtPoint`가 `null`을 반환하는데,
-   * 이 `null`을 "frame 소속 페이지 복귀"와 동일하게 취급하면(기존 동작) 드래그
-   * 모드가 매 프레임마다 크로스페이지 ⇄ 정상 move로 토글되어 프레임 좌표·transform이
-   * 오염된다. 따라서 거터(`null`)에서는 직전 상태를 유지(sticky)하고, frame 소속
-   * 페이지로 복귀할 때만 크로스페이지 상태를 해제한다.
+   * 드래그 상자의 자유 위치가 소유 면 경계를 넘는 순간 커서 위치와 무관하게
+   * 크로스페이지 드래그(reparent 시각화 + 스냅 프리뷰)로 전환한다. 커서 기준
+   * 게이트에서는 역방향 드래그(2면 → 1면)에서 커서가 그랩 오프셋(상자 절반폭)
+   * 만큼 늦게 진입해 상자가 소유 면에 얼어붙은 채 걸침 전환 구간을 통과해
+   * 버려 전환이 거의 일어나지 않았다 — 순방향(1면 → 2면)은 같은 오프셋이
+   * 우연히 구간 안쪽으로 데려가 전환이 잘 돼 방향 비대칭으로 체감됐다.
+   * 상자 기준 전환이 양방향을 같은 자로 만든다. 커서 판정은 보조로 유지하고
+   * 거터(페이지 없음)에서는 직전 상태를 유지(sticky)한다.
    *
    * @param frame - 드래그 중인 frame
    * @param cursorPage - 커서가 위치한 페이지. 거터(페이지 없음)면 `null`
-   * @returns 크로스페이지 드래그 활성 여부
-   *
-   * @example
-   * ```ts
-   * // move 드래그 중 — 커서가 타 페이지 → 크로스페이지, 거터 → 직전 상태 유지
-   * const cursorPage = manager.resolvePageAtPoint(event.clientX, event.clientY);
-   * const cross = this._resolveCrossPageDrag(frame, cursorPage);
-   * ```
+   * @param state - frame의 드래그 상태 (시작 상자 사용)
+   * @param dxPx - 드래그 x 델타(px)
+   * @param dyPx - 드래그 y 델타(px)
+   * @returns 활성 여부·타깃 면·하이라이트/앵커 좌표
    */
-  private _resolveCrossPageDrag(frame: LayoutFrameElement, cursorPage: LayoutPageElement | null): boolean {
+  private _resolveCrossPageDrag(
+    frame: LayoutFrameElement,
+    cursorPage: LayoutPageElement | null,
+    state: FrameDragState,
+    dxPx: number,
+    dyPx: number,
+  ): { active: boolean; target: LayoutPageElement | null; anchorX: number; anchorY: number } {
     const framePage = frame.closest('x-layout-page');
-    if (!framePage) return false;
-    const state = this._getOrCreateDragState(frame);
+    if (!framePage) return { active: false, target: null, anchorX: state.lastClientX, anchorY: state.lastClientY };
+    const boxCross = this._boxCrossState(frame, state, dxPx, dyPx);
+    if (boxCross) {
+      state.crossPageActive = true;
+      return { active: true, target: boxCross.target, anchorX: boxCross.anchorX, anchorY: boxCross.anchorY };
+    }
     if (cursorPage === framePage) {
-      // 커서가 frame 소속 페이지로 복귀 → 정상 move 복귀
+      // 상자도 커서도 소유 면 → 정상 move 복귀
       state.crossPageActive = false;
-      return false;
+      return { active: false, target: null, anchorX: state.lastClientX, anchorY: state.lastClientY };
     }
     if (cursorPage !== null) {
-      // 커서가 다른 페이지 위 → 크로스페이지 드래그 활성
       state.crossPageActive = true;
-      return true;
+      return { active: true, target: cursorPage, anchorX: state.lastClientX, anchorY: state.lastClientY };
     }
     // cursorPage === null (거터/문서 배경): 직전 상태 유지 (sticky)
-    return state.crossPageActive;
+    return { active: state.crossPageActive, target: null, anchorX: state.lastClientX, anchorY: state.lastClientY };
   }
 
   /**
@@ -3426,6 +3506,33 @@ export class LayoutEditController {
   }
 
   /**
+   * 드래그 시작 상자 + 전체 마우스 델타의 드롭 사각형(행-로컬 mm) — 프리뷰와
+   * 커밋이 동일 입력으로 인코딩한다(커밋 ≡ 프리뷰, 구성으로 보장).
+   *
+   * 단과 렌더 폭은 분리된다(B-25). static 인코딩은 이 상자에서 **위치**(좌상단
+   * 열·상단 라인)만 소비하고 크기는 선언 총단수에서 온다 — 상자 폭(렌더 mm,
+   * 걸침 시 면 경계 패딩 포함)을 단수 유도에 쓰면 왕복마다 단수가 자란다.
+   * 상자 폭은 수렴의 중심 면 판정에만 쓰인다. absolute는 mm 연속 좌표라
+   * 상자 폭이 곧 선언 폭이다 — 그대로 통과한다(거터 위에 있든 없든 불변).
+   */
+  private _spanDropRect(
+    state: FrameDragState,
+    ctx: SpanRowCtx,
+    dxPx: number,
+    dyPx: number,
+  ): { left: number; top: number; width: number; height: number } | null {
+    const manager = this._manager;
+    const start = state.spanStartRect;
+    if (!start) return null;
+    return {
+      left: ctx.originLeftMm + manager.screenPxToMm(start.left - ctx.originLeft) + manager.screenPxToMm(dxPx),
+      top: ctx.originTopMm + manager.screenPxToMm(start.top - ctx.originTop) + manager.screenPxToMm(dyPx),
+      width: Math.max(1, manager.screenPxToMm(start.width)),
+      height: manager.screenPxToMm(start.height),
+    };
+  }
+
+  /**
    * 걸침/면 경계 드래그의 스냅 프리뷰 사각형(B-18/B-20/B-21).
    *
    * 커밋(`_applySpanDrop`)과 동일한 파이프라인으로 스냅된 **완전한 렌더 사각형**
@@ -3452,13 +3559,9 @@ export class LayoutEditController {
     if (!ctx) return null;
     const start = state.spanStartRect;
     if (!start) return null;
-    const dropRect = {
-      left: ctx.originLeftMm + manager.screenPxToMm(start.left - ctx.originLeft) + manager.screenPxToMm(dxPx),
-      top: ctx.originTopMm + manager.screenPxToMm(start.top - ctx.originTop) + manager.screenPxToMm(dyPx),
-      width: manager.screenPxToMm(start.width),
-      height: manager.screenPxToMm(start.height),
-    };
-    const placement = encodeSpanDrop(ctx.rowPages, data, dropRect);
+    const dropRect = this._spanDropRect(state, ctx, dxPx, dyPx);
+    if (!dropRect) return null;
+    const placement = encodeSpanDrop(ctx.rowPages, ctx.ownerEntry.pageNumber, data, dropRect);
     if (placement) {
       const meta = ctx.engine.data;
       const resolution = resolveCrossPage(
@@ -3483,7 +3586,7 @@ export class LayoutEditController {
     // 걸침 해소 구간(스팬 한정) — 커밋의 collapse 배치를 그대로 프리뷰한다(B-20).
     // 비걸침 프레임의 한 면 안 착지는 기존 reparent 시각화 소관(B-21에서 제외).
     if (!data.crossPage) return null;
-    const collapse = encodeSpanCollapse(ctx.rowPages, data, dropRect);
+    const collapse = encodeSpanCollapse(ctx.rowPages, ctx.ownerEntry.pageNumber, data, dropRect);
     if (!collapse) return null;
     const newOwnerEntry = ctx.rowPages.find(e => e.pageNumber === collapse.ownerPageNumber);
     if (!newOwnerEntry) return null;

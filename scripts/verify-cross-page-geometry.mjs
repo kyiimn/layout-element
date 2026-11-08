@@ -176,34 +176,38 @@ console.log('8. 좌측 리사이즈 인코더 (소유 면 변경)');
   check('좌단이 이전 면 → 클램프(1면 유지)', other.ownerPageNumber === 1);
 }
 
-console.log('9. 드롭 인코더');
+console.log('9. 드롭 인코더 — 단수 보존 (B-25)');
 {
   const row = rowPagesOf(table, 1);
   const frame = { type: 'frame', left: 2, top: 2, width: 2, height: 6 };
-  const crossing = encodeSpanDrop(row, frame, { left: 120, top: 20, width: 120, height: 40 });
-  check('2면 교차 → 스팬 배치', crossing !== null && crossing.frameData.crossPage?.destCount === 1);
-  const inside = encodeSpanDrop(row, frame, { left: 20, top: 20, width: 120, height: 40 });
-  check('1면 포함 → null (일반 배치)', inside === null);
-  const barely = encodeSpanDrop(row, frame, { left: 185, top: 20, width: 4, height: 40 });
-  check('경계 1mm 이하 교차 → null', barely === null);
+  // 드롭 셀 col5 — 소유 잔여 1단 < 총단수 2 → 1+1 스팬
+  const crossing = encodeSpanDrop(row, 1, frame, { left: 160, top: 20, width: 120, height: 40 });
+  check('잔여 단수 부족 → 스팬 배치 (1+1)', crossing !== null && crossing.frameData.crossPage?.destCount === 1 && crossing.frameData.crossPage?.destWidth === 1 && crossing.frameData.left === 5,
+    `left=${crossing?.frameData.left} dest=${JSON.stringify(crossing?.frameData.crossPage)}`);
+  // 드롭 셀 col3 — 잔여 3단 ≥ 총단수 2 → 한 면 안 (상자가 면 경계를 넘어도 단수는 총단수)
+  const inside = encodeSpanDrop(row, 1, frame, { left: 120, top: 20, width: 120, height: 40 });
+  check('잔여 단수 충분 → null (일반 배치 — 상자 폭 무시)', inside === null);
+  // 드롭 셀 col4 — 잔여 2단 = 총단수 2 → 경계(정확히 맞음) → 한 면 안
+  const fits = encodeSpanDrop(row, 1, frame, { left: 130, top: 20, width: 120, height: 40 });
+  check('잔여 = 총단수(정확히 맞음) → null', fits === null);
 }
 
-console.log('9b. 드롭 인코더 — 크기 불변 이동 (B-19)');
+console.log('9b. 드롭 인코더 — 단수 불변 이동 (B-19/B-25)');
 {
   const row = rowPagesOf(table, 1);
-  // 원본 resolved: 시작 col3 x1=96.5 → 단 col1.x2(행 254.67) — 렌더 폭 158.17mm
+  // 총단수 = 소유 잔여 3 + dest 2 = 5 — 드롭 상자 폭(158.17mm)과 무관하게 5단이 이전된다
   const spanFrame = {
     type: 'frame', left: 3, top: 2, width: 3, height: 10, zIndex: 3,
     crossPage: { direction: 'next', destCount: 1, destWidth: 2 },
   };
-  // 아단(+20mm) 이동 — raw 종점은 단 col2를 넘지만 스냅 시작+강체 폭이 보존된다
-  const sub = encodeSpanDrop(row, spanFrame, { left: 116.5, top: 30, width: 158.17, height: 40 });
-  check('아단 이동 → destWidth 보존 (raw 종점 재유도 시 3으로 성장하던 결함)',
+  // 아단(+20mm) 이동 — 드롭 셀은 여전히 col3 → 3+2 동일 분할
+  const sub = encodeSpanDrop(row, 1, spanFrame, { left: 116.5, top: 30, width: 158.17, height: 40 });
+  check('아단 이동 → 총단수 분할 불변 (렌더 폭 재유입 시 3으로 성장하던 결함)',
     sub !== null && sub.frameData.crossPage?.destWidth === 2 && sub.frameData.left === 3,
     `left=${sub?.frameData.left} destWidth=${sub?.frameData.crossPage?.destWidth}`);
-  // 1단 pitch 평행이동 — left+1, destWidth+1, 렌더 폭 동일
+  // 1단 pitch 평행이동 — left+1 → 소유 잔여 2, 잔여 3단이 다음 면으로 (left,destWidth) 동반 시프트
   const pitch = 125.33333333333333 - 96.5;
-  const byCol = encodeSpanDrop(row, spanFrame, { left: 96.5 + pitch, top: 30, width: 158.17, height: 40 });
+  const byCol = encodeSpanDrop(row, 1, spanFrame, { left: 96.5 + pitch, top: 30, width: 158.17, height: 40 });
   check('1단 평행이동 → (left,destWidth) 동반 시프트',
     byCol !== null && byCol.frameData.left === 4 && byCol.frameData.crossPage?.destWidth === 3,
     `left=${byCol?.frameData.left} destWidth=${byCol?.frameData?.crossPage?.destWidth}`);
@@ -212,23 +216,33 @@ console.log('9b. 드롭 인코더 — 크기 불변 이동 (B-19)');
   check('1단 평행이동 → 렌더 폭 동일 (강체)',
     baseRes !== null && movedRes !== null && near(baseRes.renderRect.width, movedRes.renderRect.width, 0.01),
     `${baseRes?.renderRect.width.toFixed(2)} vs ${movedRes?.renderRect.width.toFixed(2)}`);
-  // 강체 종점이 소유 면 안에 남으면 → null (명시적 전환 경계)
-  const converge = encodeSpanDrop(row, spanFrame, { left: 100, top: 30, width: 60, height: 40 });
-  check('수렴 드롭 → null (호출자 collapse 경로)', converge === null);
+  // 총단수 5가 소유 잔여에 들어맞는 드롭 셀(col0-col1) → 한 면 안 (명시적 전환 경계)
+  const converge = encodeSpanDrop(row, 1, spanFrame, { left: 20, top: 30, width: 60, height: 40 });
+  check('수렴 가능 셀 드롭 → null (호출자 collapse 경로)', converge === null);
+  // 드롭 셀 col2 — 잔여 4단 < 총단수 5 → 여전히 스팬 (상자 폭 60mm여도)
+  const mustSpan = encodeSpanDrop(row, 1, spanFrame, { left: 70, top: 30, width: 60, height: 40 });
+  check('잔여 부족 셀 → 상자 폭과 무관하게 스팬', mustSpan !== null && mustSpan.frameData.crossPage?.destWidth === 1,
+    `left=${mustSpan?.frameData.left} dest=${JSON.stringify(mustSpan?.frameData.crossPage)}`);
 }
 
-console.log('9c. 수렴 드롭 인코더 (B-19)');
+console.log('9c. 수렴 드롭 인코더 — 총단수 보존 (B-19/B-25)');
 {
   const row = rowPagesOf(table, 1);
   const spanFrame = {
     type: 'frame', left: 3, top: 2, width: 3, height: 10, zIndex: 3,
     crossPage: { direction: 'next', destCount: 1, destWidth: 2 },
   };
-  const collapse = encodeSpanCollapse(row, spanFrame, { left: 100, top: 20, width: 60, height: 40 });
-  check('수렴 → descriptor 소거 + 크기 보존 (60mm 상자 → 폭 최근접 2단)',
-    collapse !== null && !('crossPage' in collapse.frameData) && collapse.frameData.left === 3 && collapse.frameData.width === 2,
-    `left=${collapse?.frameData.left} width=${collapse?.frameData.width}`);
-  const absCollapse = encodeSpanCollapse(row, { ...spanFrame, position: 'absolute' }, { left: 100, top: 20, width: 60, height: 40 });
+  // 총단수 5, 드롭 셀 col3 → 잔여 3단 클램프 (수용량 초과)
+  const clamp = encodeSpanCollapse(row, 1, spanFrame, { left: 100, top: 20, width: 60, height: 40 });
+  check('수렴 → 총단수(5)가 잔여(3) 초과 → 클램프 3단',
+    clamp !== null && !('crossPage' in clamp.frameData) && clamp.frameData.left === 3 && clamp.frameData.width === 3,
+    `left=${clamp?.frameData.left} width=${clamp?.frameData.width}`);
+  // 드롭 셀 col0 → 잔여 6단 ≥ 총단수 5 → 총단수 그대로
+  const full = encodeSpanCollapse(row, 1, spanFrame, { left: 15, top: 20, width: 260, height: 40 });
+  check('수렴 → 잔여 충분 시 총단수 그대로 (5단)',
+    full !== null && !('crossPage' in full.frameData) && full.frameData.left === 0 && full.frameData.width === 5,
+    `left=${full?.frameData.left} width=${full?.frameData.width}`);
+  const absCollapse = encodeSpanCollapse(row, 1, { ...spanFrame, position: 'absolute' }, { left: 100, top: 20, width: 60, height: 40 });
   check('absolute 수렴 → mm 크기 보존',
     absCollapse !== null && absCollapse.frameData.width === 60 && absCollapse.frameData.height === 40 && !('crossPage' in absCollapse.frameData),
     `w=${absCollapse?.frameData.width} h=${absCollapse?.frameData.height}`);
@@ -256,6 +270,7 @@ console.log('11. 해석기 — static 복합 단 · I-2');
   const res = resolveCrossPage(docMeta, pages, 0, fd);
   check('해석됨', res !== null);
   if (res) {
+    check('totalColumns = 5 (소유 잔여 3 + dest 2 — 패널 단수 소스, B-26)', res.totalColumns === 5, `totalColumns=${res.totalColumns}`);
     check('pageNumbers = [1,2]', JSON.stringify(res.pageNumbers) === '[1,2]', JSON.stringify(res.pageNumbers));
     check('offsets = [0,190]', res.offsets.length === 2 && near(res.offsets[0], 0) && near(res.offsets[1], 190));
     check('spanWidth == renderRect.width', near(res.spanWidthMm, res.renderRect.width));

@@ -40,6 +40,11 @@
  * - M. 단 수 상이 면(4단) 이동 — 프리뷰에 해당 면 단 너비 적용(B-21)
  * - N. 비걸침 프레임의 타 면 착지(한 면 안) — 프리뷰에 대상 면 단 크기 적용(B-22)
  * - O. 타 면 드래그 중 단 전진 — outside 진입 앵커 부패로 스킵/고정 없음(B-23)
+ * - P. 왕복 드래그(수렴↔재걸침) — 콘텐츠 폭 불변, 단 수 성장 없음(B-24)
+ * - Q. 절대 스팬 왕복 — 선언 mm 폭 그대로 유지(거터 가감 없음, B-24)
+ * - R. 단 너비 상이 면(실지면 63c66c48 재현: 6단/5단) 왕복 — 총단수 불변(B-25)
+ * - S. 좌향(p2→p1) 실제 제스처 — 커서 지연 무관 걸침 전환 프리뷰·드롭(B-28)
+ * - T. 걸침 스팬 드래그→드롭 후 정지 상태 오버랩 회피 — foreign overlay(B-27)
  *
  * @example
  * ```bash
@@ -156,6 +161,21 @@ async function boot(page) {
             type: 'frame', id: 'xcm-plain', left: 4, top: 48, width: 2, height: 4, zIndex: 1,
             children: { type: 'text-frame', id: 'xcm-plain-text', content: CELL_TEXT },
           },
+          // 왕복 드래그(수렴↔재걸침) 크기 안정성 검증용 2+2 스팬(B-24) —
+          // 콘텐츠 폭 109.33mm, 렌더 폭 129.33mm(면 경계 패딩 20mm 포함)
+          {
+            type: 'frame', id: 'xcm-span-rt', left: 4, top: 42, width: 2, height: 2, zIndex: 1,
+            crossPage: { direction: 'next', destCount: 1, destWidth: 2 },
+            children: { type: 'text-frame', id: 'xcm-rt-text', content: CELL_TEXT },
+          },
+          // 절대 스팬 왕복 검증(B-24) — 선언 폭 129.33mm(연속 상자, 거터 20mm 포함),
+          // 시작 125.33mm(p1) → 종점 64.67mm(p2), destWidthMm 54.67
+          {
+            type: 'frame', id: 'xcm-span-abs', position: 'absolute',
+            left: 125.33, top: 100, width: 129.33, height: 30, zIndex: 1,
+            crossPage: { direction: 'next', destCount: 1, destWidthMm: 54.67 },
+            children: { type: 'text-frame', id: 'xcm-abs-text', content: CELL_TEXT },
+          },
         ]),
       mkPage(2, [
         // 비걸침 정적 프레임(p2 소속) — 단 수 상이 면(p3 4단) 착지 프리뷰 검증(B-22)
@@ -197,10 +217,13 @@ function snap(page) {
           return el ? el.getBoundingClientRect().width / docEl.ppm : null;
         })(),
         domWidthMm: r.width / docEl.ppm,
+        declaredLeft: frame.left,
+        declaredWidth: frame.width,
+        totalColumns: frame.engine?.crossPageSpan?.totalColumns ?? null,
         rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
       };
     };
-    return { text: grab('xcm-span'), table: grab('xcm-span-tbl'), image: grab('xcm-span-img'), narrowL: grab('xcm-span-nl'), narrowR: grab('xcm-span-nr'), plain: grab('xcm-plain'), plain2: grab('xcm-plain2') };
+    return { text: grab('xcm-span'), table: grab('xcm-span-tbl'), image: grab('xcm-span-img'), narrowL: grab('xcm-span-nl'), narrowR: grab('xcm-span-nr'), plain: grab('xcm-plain'), plain2: grab('xcm-plain2'), rt: grab('xcm-span-rt'), abs: grab('xcm-span-abs') };
   });
 }
 
@@ -239,14 +262,14 @@ async function drag(page, x, y, dx, dy, steps = 8) {
  * 선택 후 노출되는 타입 라벨(프레임 그랩 핸들)의 좌표를 구한다.
  * 표·이미지 몸체는 자식 요소가 mousedown을 삼키므로 라벨로 그랩한다.
  */
-function labelGrabPoint(page, id) {
-  return page.evaluate((id) => {
-    const docEl = document.getElementById('xcm-doc');
+function labelGrabPoint(page, id, docId = 'xcm-doc') {
+  return page.evaluate(({ id, docId }) => {
+    const docEl = document.getElementById(docId);
     const f = docEl.querySelector(`x-layout-frame#${id}`);
     docEl.editManager.selectLayout(f);
     const lr = f.shadowRoot.querySelector('.type-label').getBoundingClientRect();
     return { lx: lr.left + 10, ly: lr.top + lr.height / 2, visible: lr.width > 0 };
-  }, id);
+  }, { id, docId });
 }
 
 try {
@@ -523,6 +546,225 @@ try {
   check('O: 드래그 중 단 전진 — 깊이에 따라 프리뷰 전진 (B-23)', Math.abs(midO2.left - midO1.left) > pitchPx * 0.8, `mid1=${midO1.left.toFixed(0)}px → mid2=${midO2.left.toFixed(0)}px (Δ=${(midO2.left - midO1.left).toFixed(0)}px, pitch=${pitchPx.toFixed(0)}px)`);
   check('O: 커밋 ≡ 최종 프리뷰', Math.abs(afterO.rect.left - midO2.left) < 0.6 && Math.abs(afterO.rect.top - midO2.top) < 0.6, `left ${midO2.left.toFixed(1)} → ${afterO.rect.left.toFixed(1)}`);
   check('O: 착지 — p3 → p2 전환·비걸침 유지·콘텐츠 보존', afterO.ownerId === 'xcm-p2' && afterO.spanAlive === false && afterO.descriptor === null && afterO.textFrameCount === 1 && afterO.textLens[0] === CELL_TEXT.length, `owner=${afterO.ownerId} alive=${afterO.spanAlive} tf=${afterO.textFrameCount} len=${afterO.textLens[0]}`);
+
+  // ── P. 왕복 드래그 크기 안정성 — 수렴↔재걸침 반복 (B-24) ──
+  const ppmP = hMetrics.pxPerMm;
+  const p0 = (await snap(page)).rt;
+  const rtGrossMm = p0.domWidthMm;
+  const rtContentMm = rtGrossMm - 20;
+  const rtCycle = async () => {
+    let s = (await snap(page)).rt;
+    await drag(page, s.rect.left + 10, s.rect.top + 8, Math.round(75 * ppmP), 0, 10);
+    const collapsed = (await snap(page)).rt;
+    await drag(page, collapsed.rect.left + 10, collapsed.rect.top + 8, -Math.round(61 * ppmP), 0, 10);
+    return { collapsed, restored: (await snap(page)).rt };
+  };
+  const c1 = await rtCycle();
+  check('P1: 수렴 — 콘텐츠 폭 최근접 양자화 4단 (B-24)', c1.collapsed.spanAlive === false && c1.collapsed.ownerId === 'xcm-p2' && c1.collapsed.declaredWidth === 4, `alive=${c1.collapsed.spanAlive} owner=${c1.collapsed.ownerId} width=${c1.collapsed.declaredWidth}`);
+  check('P1: 수렴 크기 — 경계 패딩 재유입 없음', Math.abs(c1.collapsed.domWidthMm - 112.33) < 1.5, `콘텐츠 ${rtContentMm.toFixed(1)}mm → ${c1.collapsed.domWidthMm.toFixed(1)}mm (버그 시 141.2mm=5단)`);
+  check('P2: 재걸침 — 원래 2+2 복원', c1.restored.spanAlive === true && c1.restored.ownerId === 'xcm-p1' && c1.restored.declaredLeft === 4 && c1.restored.descriptor?.destWidth === 2, `alive=${c1.restored.spanAlive} owner=${c1.restored.ownerId} left=${c1.restored.declaredLeft} dest=${JSON.stringify(c1.restored.descriptor)}`);
+  check('P2: 재걸침 — 패널 단수 소스 총단수 4 (B-26)', c1.restored.totalColumns === 4, `totalColumns=${c1.restored.totalColumns}`);
+  check('P2: 재걸침 콘텐츠 폭 불변', Math.abs(c1.restored.domWidthMm - rtGrossMm) < 1.5, `${rtGrossMm.toFixed(1)} → ${c1.restored.domWidthMm.toFixed(1)}mm`);
+  const c2 = await rtCycle();
+  check('P3: 2왕복째 수렴값 동일 — 단 수 성장 없음 (B-24)', c2.collapsed.declaredWidth === 4 && c2.collapsed.ownerId === 'xcm-p2' && c2.collapsed.spanAlive === false, `width=${c2.collapsed.declaredWidth} owner=${c2.collapsed.ownerId}`);
+  check('P4: 2왕복째 재걸침 동일 — 누적 없음', c2.restored.spanAlive === true && c2.restored.declaredLeft === 4 && c2.restored.descriptor?.destWidth === 2 && Math.abs(c2.restored.domWidthMm - rtGrossMm) < 1.5, `left=${c2.restored.declaredLeft} dest=${c2.restored.descriptor?.destWidth} w=${c2.restored.domWidthMm.toFixed(1)}mm`);
+  check('P: 왕복 후 콘텐츠·라벨 보존', c2.restored.textFrameCount === 1 && c2.restored.textLens[0] === CELL_TEXT.length && c2.restored.label === '텍스트', `tf=${c2.restored.textFrameCount} len=${c2.restored.textLens[0]} label=${c2.restored.label}`);
+
+  // ── Q. 절대 스팬 왕복 — 선언 mm 폭 불변 (B-24) ──
+  const q0 = (await snap(page)).abs;
+  const ABS_W = 129.33;
+  await drag(page, q0.rect.left + 10, q0.rect.top + 10, Math.round(40 * ppmP), 0, 8);
+  const afterQ1 = (await snap(page)).abs;
+  check('Q1: 걸침 이동(가터 위 유지) — 선언 폭 불변', afterQ1.spanAlive === true && Math.abs(afterQ1.declaredWidth - ABS_W) < 0.5, `alive=${afterQ1.spanAlive} w=${afterQ1.declaredWidth.toFixed(2)}mm`);
+  // +50mm: 박스 전체가 p2 안으로(잔여 190mm 폭보다 좁게) — p3 경계 안 넘음
+  await drag(page, afterQ1.rect.left + 10, afterQ1.rect.top + 10, Math.round(50 * ppmP), 0, 10);
+  const afterQ2 = (await snap(page)).abs;
+  check('Q2: 한 면 수렴(가터 밖) — 선언 폭 불변·descriptor 소거', afterQ2.spanAlive === false && afterQ2.descriptor === null && afterQ2.ownerId === 'xcm-p2' && Math.abs(afterQ2.declaredWidth - ABS_W) < 0.5, `alive=${afterQ2.spanAlive} owner=${afterQ2.ownerId} w=${afterQ2.declaredWidth.toFixed(2)}mm`);
+  // -90mm: 폴드 위치로 복귀(시작 125.33mm) — 재걸침 destWidthMm 원복
+  await drag(page, afterQ2.rect.left + 10, afterQ2.rect.top + 10, -Math.round(90 * ppmP), 0, 10);
+  const afterQ3 = (await snap(page)).abs;
+  check('Q3: 재걸침 복귀 — 폭·destWidthMm 원복', afterQ3.spanAlive === true && afterQ3.ownerId === 'xcm-p1' && Math.abs(afterQ3.declaredWidth - ABS_W) < 0.5 && Math.abs((afterQ3.descriptor?.destWidthMm ?? -1) - 54.67) < 0.5, `alive=${afterQ3.spanAlive} owner=${afterQ3.ownerId} w=${afterQ3.declaredWidth.toFixed(2)} dest=${JSON.stringify(afterQ3.descriptor)}`);
+  check('Q4: 절대 왕복 후 콘텐츠·라벨 보존', afterQ3.textFrameCount === 1 && afterQ3.textLens[0] === CELL_TEXT.length && afterQ3.label === '텍스트', `tf=${afterQ3.textFrameCount} len=${afterQ3.textLens[0]} label=${afterQ3.label}`);
+  // ── S. 좌향(p2→p1) 실제 제스처 — 상자 기준 게이트로 걸침 전환 가시 (B-28) ──
+  // 커서 기준 게이트는 역방향에서 커서가 그랩 오프셋만큼 늦게 진입해 상자가
+  // 소유 면에 얼어붙은 채 걸침 전환 구간을 통과해 버렸다 — 프리뷰가 뜨지
+  // 않아 전환이 거의 일어나지 않는 것으로 체감됐다.
+  const s0 = (await snap(page)).plain2;
+  const grabS = { x: (s0.rect.left + s0.rect.right) / 2, y: (s0.rect.top + s0.rect.bottom) / 2 };
+  await page.mouse.move(grabS.x, grabS.y);
+  await page.mouse.down();
+  await page.mouse.move(grabS.x - Math.round(15 * hMetrics.pxPerMm), grabS.y, { steps: 3 });
+  await page.mouse.move(grabS.x - Math.round(30 * hMetrics.pxPerMm), grabS.y, { steps: 4 });
+  await page.waitForTimeout(100);
+  const midS = await frameRect(page, 'xcm-plain2');
+  check('S: 좌향 드래그 중 걸침 전환 프리뷰 가시 (커서가 소유 면에 남아도)',
+    midS.left < p1.right - 2 && midS.right > p1.right + 2,
+    `box=[${midS.left.toFixed(0)}, ${midS.right.toFixed(0)}] fold=${p1.right.toFixed(0)}`);
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  const afterS = (await snap(page)).plain2;
+  check('S: 좌향 드롭 — 걸침 전환 (1+1)', afterS.spanAlive === true && afterS.ownerId === 'xcm-p1' && afterS.declaredLeft === 5 && afterS.descriptor?.destWidth === 1,
+    `alive=${afterS.spanAlive} owner=${afterS.ownerId} left=${afterS.declaredLeft} dest=${JSON.stringify(afterS.descriptor)}`);
+  // 전환 구간 통과 — 총단수가 소유 면 잔여에 맞으면 단일 면으로 착지한다
+  const grabS2 = { x: afterS.rect.left + (afterS.rect.right - afterS.rect.left) / 4, y: (afterS.rect.top + afterS.rect.bottom) / 2 };
+  await page.mouse.move(grabS2.x, grabS2.y);
+  await page.mouse.down();
+  await page.mouse.move(grabS2.x - Math.round(60 * hMetrics.pxPerMm), grabS2.y, { steps: 6 });
+  await page.waitForTimeout(100);
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  const afterS2 = (await snap(page)).plain2;
+  check('S: 전환 구간 통과 드롭 — 단일 면 착지(총단수는 소유 면에 맞음)',
+    afterS2.spanAlive === false && afterS2.ownerId === 'xcm-p1' && afterS2.declaredWidth === 2 && afterS2.descriptor === null,
+    `alive=${afterS2.spanAlive} owner=${afterS2.ownerId} w=${afterS2.declaredWidth} dest=${JSON.stringify(afterS2.descriptor)}`);
+
+  // ── R. 단 너비 상이 면 왕복 — 실지면 63c66c48 재현, 총단수 불변 (B-25) ──
+  // 실지면 지오메트리: p1 6단(57.67mm)·p2 5단(70.2mm)·391×545mm. 이미지 스팬 2+1(총 3단).
+  const rMetrics = await page.evaluate(async ({ IMG_DATA_URI }) => {
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    // R는 마지막 시나리오 — 기존 문서를 치워 새 문서가 뷰포트 안에 오게 한다.
+    document.querySelectorAll('x-layout-document').forEach(el => el.remove());
+    const docEl = document.createElement('x-layout-document');
+    docEl.id = 'xcr-doc';
+    document.body.appendChild(docEl);
+    docEl.crossPageSpan = true;
+    const c6 = [57.666666666666664, 57.666666666666664, 57.666666666666664, 57.666666666666664, 57.666666666666664, 57.666666666666664];
+    const c5 = [70.2, 70.2, 70.2, 70.2, 70.2];
+    // 페이지 GC는 페이지 데이터의 paragraphStyle/textStyle를 읽는다 — 명시 주입.
+    const ps = { lineGap: 1.25, lineGapMode: 'ratio', textAlign: 'justify' };
+    const ts = { fontSize: 4 };
+    const page6 = (n, children) => ({ id: `xcr-p${n}`, pageNumber: n, width: 391, height: 545, columns: c6, gap: 5, paddingTop: 10, paddingRight: 10, paddingBottom: 10, paddingLeft: 10, paragraphStyle: ps, textStyle: ts, children });
+    docEl.data = {
+      id: 'xcr-doc', width: 391, height: 545, columns: c6, gap: 5, spreadPages: 3, pageStart: 'left',
+      paragraphStyle: ps, textStyle: ts,
+      pages: [
+        page6(1, [
+          { type: 'frame', id: 'xcr-img', left: 4, top: 71, width: 2, height: 28, zIndex: 1,
+            crossPage: { direction: 'next', destCount: 1, destWidth: 1 },
+            children: { type: 'image', id: 'xcr-image', url: IMG_DATA_URI, objectFit: 'none', x: 0, y: 0, width: 60, height: 30 } },
+        ]),
+        { id: 'xcr-p2', pageNumber: 2, width: 391, height: 545, columns: c5, gap: 5, paddingTop: 10, paddingRight: 10, paddingBottom: 10, paddingLeft: 10, paragraphStyle: ps, textStyle: ts, children: [] },
+        page6(3, []),
+      ],
+    };
+    await docEl.render();
+    await sleep(600);
+    // 전체 지면 축소(사용자 지시) — 앱과 동일하게 CSS transform + setScale.
+    // 실지면 행(3×391mm≈4430px)이 기본 뷰포트(2200px)를 넘기 때문이며,
+    // 드래그 파이프라인의 scale 보정 경로(manager.scale)도 함께 검증된다.
+    // bench body는 flex 중앙 정렬이라 레이아웃 박스가 뷰포트보다 넓으면 좌단이
+    // x<0으로 밀린다(transform은 레이아웃 위치 기준이라 음수가 유지된다) —
+    // 좌측 고정 후 top-left 원점으로 축소한다.
+    docEl.style.alignSelf = 'flex-start';
+    docEl.style.transform = 'scale(0.45)';
+    docEl.style.transformOrigin = 'top left';
+    docEl.editManager.setScale(0.45);
+    docEl.editManager.layoutEditMode = { type: 'move' };
+    const pr = docEl.querySelector('x-layout-page#xcr-p1').getBoundingClientRect();
+    return { pxPerMm: pr.width / 391 };
+  }, { IMG_DATA_URI });
+  const snapR = () => page.evaluate(() => {
+    const docEl = document.getElementById('xcr-doc');
+    const f = docEl.querySelector('x-layout-frame#xcr-img');
+    const r = f.getBoundingClientRect();
+    // 지면이 setScale으로 축소돼 있다 — rect를 ppm×scale으로 나눠 mm를 얻는다.
+    const scale = docEl.editManager.scale;
+    return {
+      ownerId: f.parentElement?.id ?? null,
+      spanAlive: !!f.engine?.crossPageSpan,
+      descriptor: f.engine?.data?.crossPage ?? null,
+      declaredLeft: f.left,
+      declaredWidth: f.width,
+      totalColumns: f.engine?.crossPageSpan?.totalColumns ?? null,
+      domWidthMm: r.width / (docEl.ppm * scale),
+      hasImage: !!f.querySelector('x-layout-image'),
+      label: f.shadowRoot?.querySelector('.type-label span')?.textContent ?? null,
+      rect: { left: r.left, top: r.top },
+    };
+  });
+  const ppmR = rMetrics.pxPerMm;
+  const r0 = await snapR();
+  check('R0: 실지면 재현 — 초기 2+1 스팬 해석', r0.spanAlive === true && r0.ownerId === 'xcr-p1' && r0.declaredLeft === 4 && r0.descriptor?.destWidth === 1, `alive=${r0.spanAlive} owner=${r0.ownerId} left=${r0.declaredLeft} dest=${JSON.stringify(r0.descriptor)}`);
+  // R1: 2페이지로 완전 이동 → 수렴 — 총단수 3이 5단 그리드에 그대로 (3×75.2-5=220.6mm)
+  const rGrab1 = await labelGrabPoint(page, 'xcr-img', 'xcr-doc');
+  await drag(page, rGrab1.lx, rGrab1.ly, Math.round(160 * ppmR), 0, 12);
+  const r1 = await snapR();
+  check('R1: 2p 수렴 — 총단수 3 보존 (값 3 = 실제 3)', r1.spanAlive === false && r1.ownerId === 'xcr-p2' && r1.declaredWidth === 3 && Math.abs(r1.domWidthMm - 220.6) < 2.5, `alive=${r1.spanAlive} owner=${r1.ownerId} w=${r1.declaredWidth} dom=${r1.domWidthMm.toFixed(1)}mm`);
+  // R2: 폴드로 당겨 재걸침 — 원래 2+1 복원 (mm 강체 재유입 시 3+1=4단이 되던 결함)
+  const rGrab2 = await labelGrabPoint(page, 'xcr-img', 'xcr-doc');
+  await drag(page, rGrab2.lx, rGrab2.ly, -Math.round(140 * ppmR), 0, 12);
+  const r2 = await snapR();
+  const r2Total = r2.spanAlive ? (6 - r2.declaredLeft) + (r2.descriptor?.destWidth ?? 0) : r2.declaredWidth;
+  check('R2: 재걸침 — 총단수 3 (2+1 원복, 4단 성장 없음)', r2.spanAlive === true && r2.ownerId === 'xcr-p1' && r2Total === 3 && r2.declaredLeft === 4 && r2.descriptor?.destWidth === 1, `alive=${r2.spanAlive} owner=${r2.ownerId} left=${r2.declaredLeft} w=${r2.declaredWidth} dest=${JSON.stringify(r2.descriptor)} total=${r2Total}`);
+  check('R2: 패널 단수 소스 총단수 3 — 소유 쪽 width(2) 아님 (B-26)', r2.totalColumns === 3, `totalColumns=${r2.totalColumns} (declaredWidth=${r2.declaredWidth})`);
+  // R3: 1페이지로 완전 이동 → 수렴 — 총단수 3이 6단 그리드에 (3×62.67-5=183mm)
+  const rGrab3 = await labelGrabPoint(page, 'xcr-img', 'xcr-doc');
+  await drag(page, rGrab3.lx, rGrab3.ly, -Math.round(125 * ppmR), 0, 12);
+  const r3 = await snapR();
+  check('R3: 1p 수렴 — 총단수 3 (4단 점유 없음)', r3.spanAlive === false && r3.ownerId === 'xcr-p1' && r3.declaredWidth === 3 && Math.abs(r3.domWidthMm - 183) < 2.5, `alive=${r3.spanAlive} owner=${r3.ownerId} w=${r3.declaredWidth} dom=${r3.domWidthMm.toFixed(1)}mm`);
+  check('R4: 왕복 후 이미지·라벨 보존', r3.hasImage === true && r3.label === '이미지', `img=${r3.hasImage} label=${r3.label}`);
+
+  // ── T. 걸침 스팬 드래그→드롭 후 정지 상태 오버랩 회피 (B-27) ──
+  // 스팬 이미지(z5, 2+2)를 p1에, 문단(z1)을 p2에 주입 — 초기 비접촉이라
+  // foreign 페어 열거가 비어 있고 그대로 캐시된다(결함의 전제). 위로 드래그해
+  // dest 부분(p2 cols 0-1)이 문단(0-14 라인)과 겹치게 드롭하면 토폴로지 캐시
+  // 무효화(기하 포함 키)→재열거→foreign overlay→문단 회피가 이어져야 한다.
+  // z 비교는 유지된다(스팬 z5 > 문단 z1 — 상면 z-index 설계).
+  await page.evaluate(({ IMG_DATA_URI, TEXT }) => {
+    const docEl = document.getElementById('xcr-doc');
+    docEl.querySelector('x-layout-page#xcr-p2').appendChildData({
+      type: 'frame', id: 'xcr-p2-text', left: 0, top: 0, width: 3, height: 14, zIndex: 1,
+      children: { type: 'text-frame', id: 'xcr-p2-text-t', content: TEXT.repeat(8) },
+    });
+    docEl.querySelector('x-layout-page#xcr-p1').appendChildData({
+      type: 'frame', id: 'xcr-span-ov', left: 4, top: 20, width: 2, height: 8, zIndex: 5,
+      crossPage: { direction: 'next', destCount: 1, destWidth: 2 },
+      children: { type: 'image', id: 'xcr-span-ov-i', url: IMG_DATA_URI, objectFit: 'none', x: 0, y: 0, width: 240, height: 40, textWrapMode: 'frame' },
+    });
+    docEl.layout?.();
+  }, { IMG_DATA_URI, TEXT });
+  await page.waitForTimeout(300);
+  const preT = await page.evaluate(() => {
+    const tf = document.getElementById('xcr-doc').querySelector('x-layout-frame#xcr-p2-text x-layout-text-frame');
+    return { names: (tf.engine?.data?.overlayEngines ?? []).map(o => o.constructor.name) };
+  });
+  check('T: 사전 — 비접촉 스팬, foreign overlay 미유입(빈 페어 캐시 전제)',
+    !preT.names.includes('TransientOverlay'), `names=${JSON.stringify(preT.names)}`);
+  // top 20 → 2 라인: 18 라인 × 5.25mm 상향 드래그
+  const tGrab = await labelGrabPoint(page, 'xcr-span-ov', 'xcr-doc');
+  await page.mouse.move(tGrab.lx, tGrab.ly);
+  await page.mouse.down();
+  await page.mouse.move(tGrab.lx, tGrab.ly - 47 * ppmR, { steps: 4 });
+  await page.mouse.move(tGrab.lx, tGrab.ly - 94.5 * ppmR, { steps: 5 });
+  await page.mouse.up();
+  await page.waitForTimeout(450);
+  const postT = await page.evaluate(() => {
+    const docEl = document.getElementById('xcr-doc');
+    const span = docEl.querySelector('x-layout-frame#xcr-span-ov');
+    const tf = docEl.querySelector('x-layout-frame#xcr-p2-text x-layout-text-frame');
+    const names = (tf.engine?.data?.overlayEngines ?? []).map(o => o.constructor.name);
+    const col0 = tf.engine.columnContents?.[0] ?? [];
+    // 스팬 렌더 y 대역(top 라인 × 5.25, 렌더 높이 7×5.25+4)과 겹치는
+    // 문단 라인만 대상 — 착지 스냅과 무관하게 동적으로 산출한다.
+    const spanY1 = 10 + span.top * 5.25 + 0.5;
+    const spanY2 = 10 + span.top * 5.25 + 7 * 5.25 + 4 - 0.5;
+    let bandContent = 0, bandLines = 0;
+    for (let i = 0; i < col0.length; i++) {
+      const y = 10 + i * 5.25;  // 문단 top=0
+      if (y > spanY1 && y < spanY2) {
+        bandLines++;
+        const w = col0[i]?.parts?.reduce((a, pp) => a + (pp.width ?? 0), 0) ?? 0;
+        if (w > 0.5) bandContent++;
+      }
+    }
+    return { alive: !!span.engine?.crossPageSpan, top: span.top, names, bandContent, bandLines };
+  });
+  check('T: 드롭 후 정지 상태 회피 — foreign overlay 유입(z 비교 유지: 스팬 z5 > 문단 z1)',
+    postT.names.includes('TransientOverlay'),
+    `alive=${postT.alive} top=${postT.top} names=${JSON.stringify(postT.names)}`);
+  check('T: 드롭 후 문단이 스팬 dest 부분을 회피(대역 라인 콘텐츠 소멸)',
+    postT.bandContent === 0 && postT.bandLines >= 5,
+    `bandContent=${postT.bandContent}/${postT.bandLines} top=${postT.top}`);
 
   check('런타임 페이지 에러 0', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
 

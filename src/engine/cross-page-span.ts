@@ -37,6 +37,12 @@ export type CrossPageResolution = {
   renderRect: CrossPageRect;
   composite?: CompositeColumns;
   spanWidthMm: number;
+  /**
+   * 정적 스팬의 총 단 수(소유 잔여 + 체인 면 단수 — 선언 기준, B-25 파생).
+   * UI 속성 패널의 단수 표시 소스다 — 소유 면 쪽 `width`만 표시하면 걸쳤을 때
+   * 원래 단수에서 dest 단수만큼 모자라 보인다(B-26). absolute는 mm 의미라 미정의.
+   */
+  totalColumns?: number;
   /** 회전 자동 걸침(R4) 여부 */
   rotated: boolean;
 };
@@ -337,6 +343,17 @@ export function resolveCrossPage(
   const spanWidthMm = (terminal.leftMm - owner.leftMm) + endLocalMm - startLocalMm;
   if (!(spanWidthMm > 0)) return null;
 
+  let totalColumns: number | undefined;
+  if (position === 'static') {
+    const left = Math.floor(frameData.left);
+    totalColumns = ownerGc.columnCount - left;
+    for (let k = 1; k <= destCount; k++) {
+      const entry = row[ownerIndexInRow + k];
+      if (!entry) break;
+      totalColumns += k < destCount ? entry.gridCalculator.columnCount : destWidth;
+    }
+  }
+
   const pageNumbers: number[] = [];
   const pageIndices: number[] = [];
   const offsets: number[] = [];
@@ -362,6 +379,7 @@ export function resolveCrossPage(
       terminal.leftMm + endLocalMm,
     ),
     spanWidthMm,
+    totalColumns,
     rotated: false,
   };
 }

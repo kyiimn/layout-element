@@ -306,6 +306,7 @@ export class DocumentEngine {
               spanWidthMm: resolution.spanWidthMm,
               spanHeightMm: resolution.renderRect.height,
               composite: resolution.composite,
+              totalColumns: resolution.totalColumns,
             };
             this._registerInbound(inbound, resolution, frame);
             for (const index of resolution.pageIndices) {
@@ -431,7 +432,16 @@ export class DocumentEngine {
       const pe = pageEngines[entry.pageIndex];
       if (!pe) continue;
       for (const frame of pe.childFrameEngines) {
-        sigParts.push(`${entry.pageIndex}:${frame.data.id ?? ''}:${frame.renderZIndex}:${this._wrapModeOf(frame)}`);
+        // 페어 열거는 기하 교차로 (source, target) 쌍을 고르므로 캐시 키에
+        // 프레임 AABB도 담는다(B-27) — id/z/wrapMode만으로 키를 걸면 스팬이
+        // 드래그로 겹치는 위치로 이동해도 빈 쌍 목록이 재사용돼 정지 상태
+        // 회피가 사라진다(드래그 중 임시 오버레이는 무캐시라 회피가 되는
+        // 것과 불일치). 타이핑 등 기하 불변 경로는 여전히 캐시 히트다.
+        const a = frame.rotatedAabbOf();
+        sigParts.push(
+          `${entry.pageIndex}:${frame.data.id ?? ''}:${frame.renderZIndex}:${this._wrapModeOf(frame)}`
+          + `:${a.absLeft.toFixed(3)}:${a.absTop.toFixed(3)}:${a.absWidth.toFixed(3)}:${a.absHeight.toFixed(3)}`,
+        );
       }
     }
     sigParts.sort();
