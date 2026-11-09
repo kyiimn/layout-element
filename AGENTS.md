@@ -49,6 +49,7 @@ npx tsx scripts/verify-threading.mjs # 텍스트 스레딩 엔진 전 파이프�
 npx tsx scripts/verify-threading-browser.mjs # 스레딩 화면 진실 (타이핑 전파 seam/테두리 tail 분기/round-trip/역방향 편집 보존/엔터 후 클릭 매핑)
 npx tsx scripts/verify-document-edit.mjs # 문서-호스트 다중 페이지 편집 (2페이지 — insert press-페이지 스코핑/크로스페이지 move·다중선택·reparent/배경 no-op/data round-trip)
 npx tsx scripts/verify-cross-page-overlap.mjs # 크로스페이지 드래그 중 오버랩 회피 (임시 오버레이 주입/드롭 후 실제 frame 대체)
+npx tsx scripts/verify-cross-page-threading.mjs # 걸침 × 스레딩 체인 (일반↔걸침 전환 재분배·용량·타이핑·print 패리티)
 npx tsx scripts/verify-transient-image-overlay.mjs # 크로스페이지 드래그 중 이미지(contour) 임시 오버레이 병진 정합성
 npx tsx scripts/verify-rotation-reparent.mjs # 회전 frame reparent (v1 가드 해제 — p1→p2 이동/rotation 보존)
 npx tsx scripts/verify-chain-split.mjs # 자동 체인 분할 (group-article 감지 기사별 체인 — N체인/정책 OFF byte-identical/보수 게이트/writeback identity/print 패리티)
@@ -72,7 +73,7 @@ Before working on any feature, you **must** read the corresponding documentation
 | Text editing mode | `docs/EDITING_TEXT.md` | TextEditController, TextEditCoordinateMapper, EditManager text-mode API, cursor, selection, IME composition, keyboard shortcuts |
 | Layout editing mode | `docs/EDITING_LAYOUT.md` | LayoutEditController, LayoutSelectionController, frame positioning, drag/resize, selection |
 | Insert mode | `docs/EDITING_INSERT.md` | InsertController, insert mode activation, drag-to-insert, target container selection |
-| Cross-page span frames (다중 면 걸침 프레임 — rev 6 구현 계약) | `docs/CROSS_PAGE_FRAME.md` | MUST LOAD before touching anything 걸침-related: `crossPage` descriptor, span frame geometry/edit/render/overlap/print, `_resolveCrossPage`, containment, composite columns. 6대 계약(C-1~C-6: 기하 단일 소스·콘텐츠 무지·제스처 무변이·상태 총화·WYSIWYP·fidelity 검증), SpanGeometryService, Option C 렌더, 4경로 전환, 오버랩 토폴로지 캐시(`FrameEngineParent.foreignOverlays` 단일 게이트웨이 — `OverlayEngineItem`·`_computeMovedTransformS` 금지), 인쇄 스니펫, 페이즈 R0~R4·검증 게이트·DO NOT 목록 포함. **피처 플래그 `crossPageSpan`(DocumentEngine/DocumentElement) 기본 OFF — OFF 경로 byte-identical. dist 스탬프: `node scripts/check-dist-stamp.mjs` (§18). R0~R4 구현·검증 완료 — 작업/검증 이력·적발 결함(B-1~B-13)·계약 편차는 문서 §22** |
+| Cross-page span frames (다중 면 걸침 프레임 — rev 7 연속 공간 계약) | `docs/CROSS_PAGE_FRAME.md` | MUST LOAD before touching anything 걸침-related: `crossPage` descriptor, span frame geometry/edit/render/overlap/print, `_resolveCrossPage`, containment, **연속 균등 단 (rev 7 — composite/거터 gap 폐지, 스팬 내부 그리드는 일반 프레임과 동일 구성)**. 6대 계약(C-1~C-6: 기하 단일 소스·콘텐츠 무지·제스처 무변이·상태 총화·WYSIWYP·fidelity 검증), SpanGeometryService, Option C 렌더, 4경로 전환, 오버랩 토폴로지 캐시(`FrameEngineParent.foreignOverlays` 단일 게이트웨이 — `OverlayEngineItem`·`_computeMovedTransformS`·composite 재도입 금지), 인쇄 스니펫, 페이즈 R0~R4·검증 게이트·DO NOT 목록 포함. **피처 플래그 `crossPageSpan`(DocumentEngine/DocumentElement) 기본 OFF — OFF 경로 byte-identical. dist 스탬프: `node scripts/check-dist-stamp.mjs` (§18). R0~R4 + rev 7 연속 공간 구현·검증 완료 — 작업/검증 이력·적발 결함(B-1~B-29)·계약 편차는 문서 §22(§22.7 = rev 7)** |
 | Image editing mode | `docs/EDITING_IMAGE.md` | ImageEditController, imageEditMode, focusImage/blurImage, image drag move, wheel resize, objectFit auto-switch to none |
 | EditManager events | `docs/EDITING_EVENTS.md` | EditManager event types, payload fields, event dispatch, reentrancy guard |
 | Place Gun | `docs/EDITING_PLACE_GUN.md` | PlaceGunController, item loading/unloading, click-to-place, pause, reorder |
