@@ -1056,6 +1056,16 @@ LEC·InsertController가 각자 유지하던 걸침 편집 기하 코드를 공�
 
 **검증**: 전 크로스페이지 패밀리 ALL PASS(항목 수 §22.13과 동일) · tsc 0에러 · dist 스탬프 `59a27ae93cbe` · pdf-gen 40/40.
 
+### 22.15 B-35 — 단일 면 폴백 프리뷰 클램프 정합 (2026-11-09, §22.14 발견·판정 실행)
+
+R1 조사에서 발견해 후보로 보고했던 B-35를 수정했다. `declaredRenderRectOf`(§22.14 R1 통합)의 static 분기에 contentHeight 클램프를 추가했다 — 커밋 렌더(`FrameEngine.absHeight`)와 해석기 뷰(`declaredRectOf`)가 모두 `min(raw, contentHeight − 선언 top)`로 자르는데 프리뷰 폴백만 raw를 그대로 보여, 선언 높이가 소유 면 잔여 콘텐츠를 넘는 배치(리사이즈 축소·collapse)에서 **프리뷰 ≡ 커밋이 어긋났다(C-5 위반)**. 클램프 공간은 세 뷰 공통의 콘텐츠 로컬(선언 top 라인 오프셋) 기준이다.
+
+**회귀 표본** (move-content **V·W 섹션 신설 → 111항목**):
+- **V(§22.14 커버리스 갭 폐쇄)**: 우측 다중면 리사이즈 — 리부트 후 xcm-span의 우측 에지를 p2 1단 우측(행-로컬 225.833mm)으로 축소(다중면 유지), 프리뷰 owner 로컬 rect(col2 x1=67.667 기점·폭 158.167)와 커밋 descriptor(destWidth 3→1)·선언(left 2·width 4)·콘텐츠 보존 단언. **검출력**: `spanPlacementOf` ownerPageIndex 오염 변이 → 프리뷰 left 257.7mm로 어긋나 **FAIL**(§22.14의 0-FAIL 갭 폐쇄 실증).
+- **W(B-35)**: 선언 top 44 + height 8(잔여 28.8mm 초과) 배치의 우측 리사이즈 단일 면 축소 — 프리뷰 **28.80mm**(커밋 렌더와 동일 자)·커밋 DOM 28.80mm·선언 보존 단언. **검출력**: 클램프 되돌림 변이 → 프리뷰 raw **37.60mm** FAIL.
+
+**검증**: move-content 111 ALL PASS · document-edit 55 · geometry 104 · overlap 6 · threading 17 · fidelity 42 · print-node 14 · rotation 21 · overlap-node 16 · 브라우저 5종 · gutter 11 · rotation-reparent 5 · transient-image-overlay 4 · row-table · engine-node 25 ALL PASS · tsc 0에러 · dist 스탬프 `e2b8912f550b` · pdf-gen 40/40.
+
 ---
 
 ## 23. 추후 과제 — 즉시 착수 가능한 구현 지침 (미착수)
