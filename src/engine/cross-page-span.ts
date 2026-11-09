@@ -17,11 +17,9 @@
  */
 
 import type { FrameData, PageData } from "@/types";
-import type { AbsRect } from "./types";
 import type { FrameEngine } from "./frame-engine";
 import {
   buildRowTable,
-  pageAtRowX,
   rowPagesOf,
   type CrossPageRect,
   type RowPageEntry,
@@ -313,14 +311,4 @@ export function localRectOf(resolution: CrossPageResolution, pageOffsetMm: numbe
     width: resolution.renderRect.width,
     height: resolution.renderRect.height,
   };
-}
-
-/** AABB 기반 회전 소스의 대상 면 로컬 사각형. */
-export function localAabbOf(aabb: AbsRect, pageOffsetMm: number): CrossPageRect {
-  return { left: aabb.absLeft - pageOffsetMm, top: aabb.absTop, width: aabb.absWidth, height: aabb.absHeight };
-}
-
-/** 행-로컬 x → 해당 면 (해석기 보조). */
-export function pageAtX(rowPages: RowPageEntry[], xMm: number): RowPageEntry | null {
-  return pageAtRowX(rowPages, xMm);
 }

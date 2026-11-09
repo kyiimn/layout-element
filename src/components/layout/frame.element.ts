@@ -725,14 +725,10 @@ export class LayoutFrameElement extends HTMLElement {
   }
 
   /**
-   * 자식 요소에 InheritStyle 전파.
-   * 프레임/단락/이미지 자식마다 다른 `parentHeight`를 적용한다.
-   * 내부 전용. `layout()`에서만 호출된다.
-   */
-  /**
    * 걸침 해석 후 DOM 기하를 재적용한다 (§9.3 — 커밋 후에만 호출).
    *
-   * 엔진 GC가 해석 폭/복합 단으로 갱신되어 있으므로 DOM `_model`을 같은
+   * 엔진 GC가 해석 폭/연속 균등 단(rev 7 — composite 폐지, 스팬 그리드는
+   * 일반 프레임과 동일 구성)으로 갱신되어 있으므로 DOM `_model`을 같은
    * 값으로 in-place 동기화하고, 호스트 박스 스타일·상속 폭·자식 레이아웃을
    * 다시 적용한다. rAF 경로에서는 호출 금지(C-3).
    */
@@ -767,6 +763,11 @@ export class LayoutFrameElement extends HTMLElement {
     return this._model!.editableWidth;
   }
 
+  /**
+   * 자식 요소에 InheritStyle 전파.
+   * 프레임/표/단락/이미지 자식마다 다른 `parentHeight`를 적용한다.
+   * 내부 전용. `layout()`과 `refreshCrossPageLayout()`에서 호출된다.
+   */
   private _propagateInheritStyle() {
     if (!this.isConnected || !this.parentModel || !this._model) return;
 
@@ -983,11 +984,6 @@ export class LayoutFrameElement extends HTMLElement {
   }
 
   /**
-   * 자식 데이터를 받아 적절한 커스텀 엘리먼트를 생성하여 추가한다.
-   *
-   * @param child - FrameData | TextFrameData | TextData | ImageData
-   */
-  /**
    * 자식 데이터를 받아 적절한 커스텀 엘리먼트를 생성하여 추가하고, 생성된 요소를 반환한다.
    *
    * `_appendChildData`의 public 래퍼로, 외부(예: `LayoutEditController`의 reparent)에서
@@ -1001,13 +997,13 @@ export class LayoutFrameElement extends HTMLElement {
    * // newFrame는 parentFrame의 자식으로 완전히 초기화됨
    * ```
    *
-    * @param child - 추가할 자식 데이터 (FrameData | TextFrameData | TextData | ImageData)
-    * @returns 생성된 커스텀 엘리먼트. 타입별로 LayoutFrameElement | LayoutTextFrameElement | LayoutImageElement
-    *
-    * 자식 추가 후 형제 프레임/단락의 오버랩 회피 재계산을 위해
-    * `requestRerenderAffectedTextFrames()`를 호출한다. 새 자식이 높은 zIndex를 가지면
-    * 기존 단락들이 새 자식과 겹치는 영역을 회피하도록 재렌더링된다.
-    */
+   * @param child - 추가할 자식 데이터 (FrameData | TextFrameData | TextData | ImageData)
+   * @returns 생성된 커스텀 엘리먼트. 타입별로 LayoutFrameElement | LayoutTextFrameElement | LayoutImageElement
+   *
+   * 자식 추가 후 형제 프레임/단락의 오버랩 회피 재계산을 위해
+   * `requestRerenderAffectedTextFrames()`를 호출한다. 새 자식이 높은 zIndex를 가지면
+   * 기존 단락들이 새 자식과 겹치는 영역을 회피하도록 재렌더링된다.
+   */
   appendChildData(child: FrameData | TextFrameData | TextData | ImageData | TableData): LayoutFrameElement | LayoutTextFrameElement | LayoutImageElement | HTMLElement {
     this._appendChildData(child);
     this.layout();

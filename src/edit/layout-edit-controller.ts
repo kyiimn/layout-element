@@ -2482,39 +2482,6 @@ export class LayoutEditController {
   // ─── Helpers ──────────────────────────────────────────────────
 
   /**
-   * frame의 `FrameDragState`를 가져오거나, 없으면 새로 생성하여 반환한다.
-   *
-   * 다중 선택 드래그 시 각 frame의 시작 위치를 기록하기 위해 사용된다.
-   *
-   * @param frame - 상태를 조회/생성할 frame 요소
-   * @returns frame의 `FrameDragState`
-   */
-  /**
-   * reparent 모드에서 frame를 커서 위치의 컨테이너로 이동시킨다.
-   *
-   * `frame.data`로 현재 상태(자손 트리 포함)를 추출한 뒤, 새 컨테이너 내부 좌표계로
-   * `left`/`top`/`width`/`height`/`position`을 변환하고 `zIndex`를 새 컨테이너의
-   * 최댓값 + 1로 설정한다. 기존 frame를 제거하고 `newContainer.appendChildData()`로
-   * 새 frame를 생성하여, `data` setter의 전체 초기화 파이프라인이 실행되도록 한다.
-   *
-   * 일반 move 모드의 cross-page 드롭도 동일 경로를 사용한다. 페이지 간 이동은
-   * 단일 페이지 시절 설계의 예외 경로가 아니라 1급 시나리오로서 다음 계약을 지킨다:
-   *
-   * - **static 유지**: static frame는 grid(`model`) 호스트로만 이동한다. grid 없는
-   *   컨테이너로의 암묵적 absolute 전환은 하지 않는다 — grid를 확보하지 못하면
-   *   reparent를 중단(no-op)하고 원 페이지 이동으로 폴백한다.
-   * - **유실 불가 (원자성)**: 하위 Frame/Image/Table 엔진의 pending 변경은 진입부에서
-   *   `ensureCommitted()`로 커밋한다 (flush-then-read). 제거→추가 도중 실패하면
-   *   드래그 시작 상태로 롤백하여 프레임이 유실되지 않는다.
-   *
-   * @param frame - reparenting할 frame
-   * @param clientX - 마우스 업 시점의 화면 x 좌표
-   * @param clientY - 마우스 업 시점의 화면 y 좌표
-   * @param state - frame의 드래그 상태 (롤백에 `original*` 필드 사용)
-   * @returns `{ container, newFrame, reverted }`. `reverted`가 `true`면 reparent 실패
-   *   후 원 컨테이너·원 위치로 롤백된 것이다. 부모 변경이 없으면 `null`.
-   */
-  /**
    * static 프레임이 대상 그리드에 착지할 때의 렌더 크기(mm) — 선언 단/라인 수를
    * 대상 그리드의 피치로 양자화한 값. 드롭 앵커와 착지 프리뷰가 공유한다(B-22).
    */
@@ -2840,6 +2807,32 @@ export class LayoutEditController {
     return false;
   }
 
+  /**
+   * reparent 모드에서 frame를 커서 위치의 컨테이너로 이동시킨다.
+   *
+   * `frame.data`로 현재 상태(자손 트리 포함)를 추출한 뒤, 새 컨테이너 내부 좌표계로
+   * `left`/`top`/`width`/`height`/`position`을 변환하고 `zIndex`를 새 컨테이너의
+   * 최댓값 + 1로 설정한다. 기존 frame를 제거하고 `newContainer.appendChildData()`로
+   * 새 frame를 생성하여, `data` setter의 전체 초기화 파이프라인이 실행되도록 한다.
+   *
+   * 일반 move 모드의 cross-page 드롭도 동일 경로를 사용한다. 페이지 간 이동은
+   * 단일 페이지 시절 설계의 예외 경로가 아니라 1급 시나리오로서 다음 계약을 지킨다:
+   *
+   * - **static 유지**: static frame는 grid(`model`) 호스트로만 이동한다. grid 없는
+   *   컨테이너로의 암묵적 absolute 전환은 하지 않는다 — grid를 확보하지 못하면
+   *   reparent를 중단(no-op)하고 원 페이지 이동으로 폴백한다.
+   * - **유실 불가 (원자성)**: 하위 Frame/Image/Table 엔진의 pending 변경은 진입부에서
+   *   `ensureCommitted()`로 커밋한다 (flush-then-read). 제거→추가 도중 실패하면
+   *   드래그 시작 상태로 롤백하여 프레임이 유실되지 않는다.
+   *
+   * @param frame - reparenting할 frame
+   * @param clientX - 마우스 업 시점의 화면 x 좌표
+   * @param clientY - 마우스 업 시점의 화면 y 좌표
+   * @param state - frame의 드래그 상태 (롤백에 `original*` 필드 사용)
+   * @returns `{ container, newFrame, reverted }`. `reverted`가 `true`면 reparent 실패
+   *   후 원 컨테이너·원 위치로 롤백된 것이다. 부모 변경이 없으면 `null`.
+   * @throws 없음 — 실패는 `reverted: true` 롤백 또는 `null` 반환으로 처리한다.
+   */
   private _tryReparent(
     frame: LayoutFrameElement,
     clientX: number,
@@ -3808,6 +3801,15 @@ export class LayoutEditController {
     this._dragHitTestSuppressed = [];
   }
 
+  /**
+   * frame의 `FrameDragState`를 가져오거나, 없으면 새로 생성하여 반환한다.
+   *
+   * 다중 선택 드래그 시 각 frame의 시작 위치를 기록하기 위해 사용된다.
+   *
+   * @param frame - 상태를 조회/생성할 frame 요소
+   * @returns frame의 `FrameDragState`
+   * @throws 없음
+   */
   private _getOrCreateDragState(frame: LayoutFrameElement): FrameDragState {
     let state = this._dragStates.get(frame);
     if (!state) {
@@ -3818,19 +3820,16 @@ export class LayoutEditController {
   }
 
   /**
-   * 마우스 이벤트의 `composedPath()`를 순회하여 편집 가능한 frame를 찾는다.
+   * 마우스 이벤트의 `composedPath()`를 순회하여 편집 가능한(드래그/이동 대상) frame를 찾는다.
    *
-   * shadow DOM 내부의 frame도 `composedPath()`를 통해 추적할 수 있다.
-   * 가장 먼저 발견된 편집 가능한 frame를 반환한다 (이벤트 타겟에 가장 가까운 frame).
+   * shadow DOM 내부의 frame도 `composedPath()`를 통해 추적할 수 있으며, 가장 먼저
+   * 발견된 편집 가능한 frame를 반환한다 (이벤트 타깃에 가장 가까운 frame).
+   * TD 내부의 static frame는 드래그(이동, reparent) 대상이 아니므로 건너뛰고
+   * 셀을 감싼 부모 frame로 귀결하며, TD 내부의 absolute frame는 드래그 가능하다.
    *
    * @param event - 마우스 이벤트
    * @returns 편집 가능한 frame 요소. 없으면 `null`
-   */
-  /**
-   * 이벤트 경로에서 편집 가능한(드래그/이동 대상) frame를 찾는다.
-   *
-   * TD 내부의 static frame는 드래그(일반 이동, reparent)가 불가하므로 제외한다.
-   * TD 내부의 absolute frame는 여전히 드래그 가능하다.
+   * @throws 없음
    */
   private _findEditableFrameFromEvent(event: MouseEvent): LayoutFrameElement | null {
     const path = event.composedPath();
