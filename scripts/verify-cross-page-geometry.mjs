@@ -1,7 +1,9 @@
 /**
- * 걸침 기하 서비스 검증 (CROSS_PAGE_FRAME.md §5, G-1/G-2의 mm 부분).
+ * 걸침 기하 서비스 검증 (CROSS_PAGE_FRAME.md §5, G-1/G-2의 mm 부분, rev 7 연속 공간).
  *
- * 행 테이블·면 판정·4경로 인코더·해석기 복합 단을 순수 mm로 단언한다.
+ * 행 테이블·면 판정·4경로 인코더·해석기를 순수 mm로 단언한다. 스팬 콘텐츠
+ * 그리드는 **연속 균등 단**(거터 무주입)이며, 이동 시 내부 그리드가 강체성을
+ * 유지하는지(쏠림·거터 구멍 회귀 방지)까지 단언한다.
  *
  * @example
  * ```bash
@@ -260,7 +262,7 @@ console.log('10. 속성 UI 인코더');
   check('absolute는 destWidthMm 필드', abs.crossPage?.destWidthMm === 55 && abs.crossPage?.destWidth === undefined);
 }
 
-console.log('11. 해석기 — static 복합 단 · I-2');
+console.log('11. 해석기 — static 연속 균등 단 (rev 7)');
 {
   const row = rowPagesOf(table, 1);
   const fd = {
@@ -277,18 +279,80 @@ console.log('11. 해석기 — static 복합 단 · I-2');
     const gc = row[0].gridCalculator;
     const expectedStart = gc.columnCoords[3].x1;
     check('renderRect.left = 컬럼 3 x1', near(res.renderRect.left, expectedStart), `left=${res.renderRect.left} expect=${expectedStart}`);
-    const widths = res.composite.widths;
-    const gaps = res.composite.gaps;
-    check('복합 단 길이 (3+2=5)', widths.length === 5, `n=${widths.length}`);
-    check('gap 길이 = widths-1', gaps.length === widths.length - 1);
-    const sumW = widths.reduce((a, b) => a + b, 0);
-    const sumG = gaps.reduce((a, b) => a + b, 0);
-    check('Σwidths + Σgaps == spanWidth', near(sumW + sumG, res.spanWidthMm), `${(sumW + sumG).toFixed(4)} vs ${res.spanWidthMm.toFixed(4)}`);
-    check('폴드 거터 = padR+gap+padL = 20', near(gaps[gaps.length - 2], 20) || gaps.some(g => near(g, 20)), `gaps=${gaps.map(g => g.toFixed(2))}`);
+    check('composite 폐지 (rev 7 — 연속 공간)', res.composite === undefined);
+    // rev 7: 스팬 GC = 총단수 균등 단 + 소유 면 그리드 gap 균일 적용
+    // (FrameEngine._spanGridOptions 공식 그대로 재현).
+    const gapValue = gc.gaps[0] ?? 0;
+    const spanGc = GridCalculatorEngine.create({
+      width: res.spanWidthMm,
+      height: res.renderRect.height,
+      columns: res.totalColumns,
+      gap: gapValue,
+      paragraphStyle: {},
+      textStyle: {},
+      isFrame: true,
+    });
+    check('연속 균등 단 수 = totalColumns', spanGc.columnWidth.length === 5, `n=${spanGc.columnWidth.length}`);
+    check('균등 단 — 전 단 동일 폭', spanGc.columnWidth.every(w => near(w, spanGc.columnWidth[0])), `widths=${spanGc.columnWidth.map(w => w.toFixed(2))}`);
+    check('균일 gap — 전부 소유 면 그리드 gap', spanGc.gaps.every(g => near(g, gapValue)), `gaps=${spanGc.gaps}`);
+    check('거터 무주입 — fold gap(20mm) 부재', spanGc.gaps.every(g => g < 20), `maxGap=${Math.max(...spanGc.gaps)}`);
+    const sumW = spanGc.columnWidth.reduce((a, b) => a + b, 0);
+    const sumG = spanGc.gaps.reduce((a, b) => a + b, 0);
+    check('I-2: Σwidths + Σgaps == spanWidth', near(sumW + sumG, res.spanWidthMm), `${(sumW + sumG).toFixed(4)} vs ${res.spanWidthMm.toFixed(4)}`);
   }
 }
 
-console.log('12. 해석기 — 프레임 패딩 I-1/I-2 (GC in-place 차감)');
+console.log('11b. 연속 공간 — 이동 강체성 (쏠림·거터 구멍 회귀 방지, rev 7)');
+{
+  // 이기종 그리드(6단/5단) 2면 — 면마다 단 폭이 달라 이동 시 spanWidth가 변해도
+  // 내부 그리드는 균등 단·균일 gap을 유지해야 한다(방향성 쏠림 원천 봉쇄).
+  const pagesHet = [page(1, 6, 3, 10), page(2, 5, 3, 10)];
+  const tableHet = buildRowTable(docMeta, pagesHet);
+  const row = rowPagesOf(tableHet, 1);
+  const fd = {
+    type: 'frame', left: 3, top: 2, width: 3, height: 10,
+    crossPage: { direction: 'next', destCount: 1, destWidth: 2 },
+  };
+  const resA = resolveCrossPage(docMeta, pagesHet, 0, fd);
+  check('이동 전 해석', resA !== null);
+  const ownerLeft = row[0].leftMm;
+  const pitch = row[0].gridCalculator.columnCoords[1].x1 - row[0].gridCalculator.columnCoords[0].x1;
+  const dropRect = resA ? {
+    left: ownerLeft + resA.renderRect.left + pitch,
+    top: resA.renderRect.top,
+    width: resA.renderRect.width,
+    height: resA.renderRect.height,
+  } : null;
+  const moved = dropRect ? encodeSpanDrop(row, 1, fd, dropRect) : null;
+  check('1단 우측 이동 — 스팬 유지(총단수 보존)', moved !== null && moved.frameData.crossPage?.destCount === 1, `moved=${JSON.stringify(moved?.frameData.crossPage ?? null)}`);
+  const resB = moved ? resolveCrossPage(docMeta, pagesHet, moved.ownerPageIndex, moved.frameData) : null;
+  check('이동 후 해석', resB !== null);
+  const gapValue = row[0].gridCalculator.gaps[0] ?? 0;
+  const gridOf = (res) => GridCalculatorEngine.create({
+    width: res.spanWidthMm,
+    height: res.renderRect.height,
+    columns: res.totalColumns,
+    gap: gapValue,
+    paragraphStyle: {},
+    textStyle: {},
+    isFrame: true,
+  });
+  const gcA = resA ? gridOf(resA) : null;
+  const gcB = resB ? gridOf(resB) : null;
+  if (gcA && gcB) {
+    check('gap 균일·불변 (거터 구멍 이동 없음)',
+      gcA.gaps.length === gcB.gaps.length
+      && gcA.gaps.every((g, i) => near(g, gcB.gaps[i]))
+      && gcA.gaps.every(g => near(g, gapValue)),
+      `A=${gcA.gaps} B=${gcB.gaps}`);
+    check('거터 무주입 (fold 20mm 부재)', Math.max(...gcA.gaps, ...gcB.gaps) < 20, `maxGap=${Math.max(...gcA.gaps, ...gcB.gaps)}`);
+    const deltas = gcB.columnWidth.map((w, i) => w - gcA.columnWidth[i]);
+    check('균등 재분배 — 단 폭 변화 전단 동일(쏠림 없음)', deltas.length > 0 && deltas.every(d => near(d, deltas[0], 1e-6)), `deltas=${deltas.map(d => d.toFixed(4))}`);
+    check('총단수 불변', resA.totalColumns === resB.totalColumns, `A=${resA.totalColumns} B=${resB.totalColumns}`);
+  }
+}
+
+console.log('12. 해석기 — 프레임 패딩 I-1/I-2 (연속 균등 단)');
 {
   const fd = {
     type: 'frame', left: 2, top: 0, width: 4, height: 8,
@@ -298,16 +362,15 @@ console.log('12. 해석기 — 프레임 패딩 I-1/I-2 (GC in-place 차감)');
   const res = resolveCrossPage(docMeta, pages, 0, fd);
   check('해석됨', res !== null);
   if (res) {
-    const sumW = res.composite.widths.reduce((a, b) => a + b, 0);
-    const sumG = res.composite.gaps.reduce((a, b) => a + b, 0);
-    check('원시 단 합(패딩 차감 전) == spanWidth', near(sumW + sumG, res.spanWidthMm), `${(sumW + sumG).toFixed(4)} vs ${res.spanWidthMm.toFixed(4)}`);
+    check('composite 폐지', res.composite === undefined);
+    const row = rowPagesOf(table, 1);
     const gc = GridCalculatorEngine.create({
       width: res.spanWidthMm,
       height: res.renderRect.height,
       paddingLeft: 4,
       paddingRight: 6,
-      columns: res.composite.widths,
-      gap: res.composite.gaps,
+      columns: res.totalColumns,
+      gap: row[0].gridCalculator.gaps[0] ?? 0,
       paragraphStyle: {},
       textStyle: {},
       isFrame: true,
@@ -316,6 +379,8 @@ console.log('12. 해석기 — 프레임 패딩 I-1/I-2 (GC in-place 차감)');
     const gapSum = gc.gaps.reduce((a, b) => a + b, 0);
     check('I-2: Σ columnWidths + Σ gaps == contentAbs.width', near(colSum + gapSum, res.spanWidthMm - 10), `${(colSum + gapSum).toFixed(4)} vs ${(res.spanWidthMm - 10).toFixed(4)}`);
     check('I-1: editableWidth == contentAbs.width', near(gc.editableWidth, res.spanWidthMm - 10), `${gc.editableWidth.toFixed(4)}`);
+    check('첫 단 x1 == paddingLeft (패딩 안쪽 시작)', near(gc.columnCoords[0].x1, 4), `x1=${gc.columnCoords[0].x1}`);
+    check('패딩 있어도 균등 단', gc.columnWidth.every(w => near(w, gc.columnWidth[0])), `widths=${gc.columnWidth.map(w => w.toFixed(2))}`);
   }
 }
 
@@ -347,9 +412,18 @@ console.log('14. 해석기 — absolute');
     check('top = paddingTop + top', near(res.renderRect.top, 20));
     check('height = 선언값', near(res.renderRect.height, 40));
     check('spanWidth 산출', res.spanWidthMm > 0, `width=${res.spanWidthMm.toFixed(3)}`);
-    const sumW = res.composite.widths.reduce((a, b) => a + b, 0);
-    const sumG = res.composite.gaps.reduce((a, b) => a + b, 0);
-    check('복합 단 합 == spanWidth', near(sumW + sumG, res.spanWidthMm), `${(sumW + sumG).toFixed(3)} vs ${res.spanWidthMm.toFixed(3)}`);
+    check('composite 폐지 (absolute도 연속 공간)', res.composite === undefined);
+    // rev 7: absolute 스팬 GC = 1단 전폭 (비걸침 absolute와 동일 구성).
+    const gcAbs = GridCalculatorEngine.create({
+      width: res.spanWidthMm,
+      height: res.renderRect.height,
+      columns: [res.spanWidthMm],
+      gap: [],
+      paragraphStyle: {},
+      textStyle: {},
+      isFrame: true,
+    });
+    check('absolute 스팬 = 1단 전폭', gcAbs.columnCount === 1 && near(gcAbs.editableWidth, res.spanWidthMm), `n=${gcAbs.columnCount} w=${gcAbs.editableWidth.toFixed(3)}`);
   }
 }
 

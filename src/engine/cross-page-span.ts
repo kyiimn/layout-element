@@ -1,9 +1,14 @@
 /**
- * 다중 면 걸침 해석기 (CROSS_PAGE_FRAME.md §6).
+ * 다중 면 걸침 해석기 (CROSS_PAGE_FRAME.md §6, rev 7 연속 공간).
  *
- * 선언 descriptor(`FrameData.crossPage`)를 소유 면 기준 렌더 기하 + 복합 단으로
- * 해석한다. 순수 함수이며 입력 데이터를 변이하지 않는다 — 소거(D1~D5)는
- * `null` 반환으로 알리고, 데이터 정리는 호출자(`DocumentEngine`)가 수행한다.
+ * 선언 descriptor(`FrameData.crossPage`)를 소유 면 기준 렌더 기하로 해석한다.
+ * 순수 함수이며 입력 데이터를 변이하지 않는다 — 소거(D1~D5)는 `null` 반환으로
+ * 알리고, 데이터 정리는 호출자(`DocumentEngine`)가 수행한다.
+ *
+ * rev 7: 콘텐츠가 볼 그리드는 **연속 공간**(스팬 콘텐츠 폭 위 균등 단 —
+ * FrameEngine._spanGridOptions)이며, 해석기는 렌더 사각형·관여 면·총단수만
+ * 산출한다. 면 경계 거터를 단 간격에 주입하던 복합 단(composite)은 폐지됐다
+ * — 콘텐츠는 걸침 여부를 기하로 알 수 없다(C-2 기하 레벨 강화).
  *
  * 좌표 규약은 `cross-page-geometry.ts`와 동일하다: 페이지 그리드 좌표는
  * 페이지 패딩을 이미 포함하므로 면-로컬 x에 패딩을 다시 더하지 않는다.
@@ -23,9 +28,6 @@ import {
   type RowTableDocMeta,
 } from "./cross-page-geometry";
 
-/** 복합 단(패딩 차감 전 원시 폭 + 거터 포함 간격). */
-export type CompositeColumns = { widths: number[]; gaps: number[] };
-
 /** 해석 결과 — 소유 면 기준 렌더 기하 + 레지스트리 메타. */
 export type CrossPageResolution = {
   pageNumbers: number[];
@@ -35,7 +37,6 @@ export type CrossPageResolution = {
   ownerPageNumber: number;
   ownerPageIndex: number;
   renderRect: CrossPageRect;
-  composite?: CompositeColumns;
   spanWidthMm: number;
   /**
    * 정적 스팬의 총 단 수(소유 잔여 + 체인 면 단수 — 선언 기준, B-25 파생).
@@ -79,79 +80,6 @@ function pageEntryOf(table: Map<number, RowPageEntry>, pages: ReadonlyArray<Page
   const number = pageData.pageNumber ?? [...table.values()].find(e => e.pageIndex === pageIndex)?.pageNumber;
   if (number === undefined) return null;
   return table.get(number) ?? null;
-}
-
-type Segment = { kind: 'col' | 'gap'; start: number; end: number };
-
-function pageSegments(entry: RowPageEntry): Segment[] {
-  const gc = entry.gridCalculator;
-  const base = entry.leftMm;
-  const coords = gc.columnCoords;
-  const segments: Segment[] = [];
-  for (let i = 0; i < coords.length; i++) {
-    if (i > 0) {
-      segments.push({ kind: 'gap', start: base + coords[i - 1].x2, end: base + coords[i].x1 });
-    }
-    segments.push({ kind: 'col', start: base + coords[i].x1, end: base + coords[i].x2 });
-  }
-  return segments;
-}
-
-function foldGap(leftEntry: RowPageEntry, rightEntry: RowPageEntry): Segment {
-  const leftCoords = leftEntry.gridCalculator.columnCoords;
-  const rightCoords = rightEntry.gridCalculator.columnCoords;
-  const leftEnd = leftEntry.leftMm + (leftCoords[leftCoords.length - 1]?.x2 ?? 0);
-  const rightStart = rightEntry.leftMm + (rightCoords[0]?.x1 ?? 0);
-  return { kind: 'gap', start: leftEnd, end: rightStart };
-}
-
-/**
- * 스팬 구간의 원시 복합 단을 만든다(§6.3).
- *
- * 각 면의 컬럼 세그먼트와 컬럼 간 갭, 면 사이 폴드 거터를 하나의 전역 축으로
- * 펼친 뒤 스팬 구간으로 클립한다. 정적 스팬은 컬럼이 완전히 포함되어 §6.3의
- * `widths`/`F_k` 공식과 정확히 일치하고, 절대 스팬은 부분 교차 컬럼/거터가
- * 비율대로 잘린다.
- */
-export function buildCompositeColumns(
-  rowPages: RowPageEntry[],
-  ownerIndexInRow: number,
-  terminalIndexInRow: number,
-  startRowMm: number,
-  endRowMm: number,
-): CompositeColumns {
-  const segments: Segment[] = [];
-  for (let k = ownerIndexInRow; k <= terminalIndexInRow; k++) {
-    const entry = rowPages[k];
-    if (!entry) continue;
-    if (k > ownerIndexInRow) segments.push(foldGap(rowPages[k - 1], entry));
-    segments.push(...pageSegments(entry));
-  }
-
-  const clipped: Segment[] = [];
-  for (const seg of segments) {
-    const start = Math.max(seg.start, startRowMm);
-    const end = Math.min(seg.end, endRowMm);
-    if (end - start <= EPS) continue;
-    clipped.push({ kind: seg.kind, start, end });
-  }
-  while (clipped.length > 0 && clipped[0].kind === 'gap') clipped.shift();
-  while (clipped.length > 0 && clipped[clipped.length - 1].kind === 'gap') clipped.pop();
-
-  const widths: number[] = [];
-  const gaps: number[] = [];
-  let pendingGap = 0;
-  for (const seg of clipped) {
-    if (seg.kind === 'gap') {
-      pendingGap += seg.end - seg.start;
-      continue;
-    }
-    if (widths.length > 0) gaps.push(pendingGap);
-    pendingGap = 0;
-    widths.push(seg.end - seg.start);
-  }
-  while (gaps.length < widths.length - 1) gaps.push(0);
-  return { widths, gaps };
 }
 
 function staticVerticalMm(frameData: FrameData, gc: RowPageEntry['gridCalculator']): { top: number; height: number } {
@@ -371,13 +299,6 @@ export function resolveCrossPage(
     ownerPageNumber: owner.pageNumber,
     ownerPageIndex: owner.pageIndex,
     renderRect: { left: startLocalMm, top: topMm, width: spanWidthMm, height: heightMm },
-    composite: buildCompositeColumns(
-      row,
-      ownerIndexInRow,
-      ownerIndexInRow + destCount,
-      owner.leftMm + startLocalMm,
-      terminal.leftMm + endLocalMm,
-    ),
     spanWidthMm,
     totalColumns,
     rotated: false,

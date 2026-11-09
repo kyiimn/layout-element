@@ -205,6 +205,97 @@ try {
   check('플래그 OFF: 컬럼 수 복귀 (4)', result.afterColumnCount === 4, `n=${result.afterColumnCount}`);
   check('런타임 페이지 에러 0', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
 
+  // ═══ rev 7 연속 공간 — canvas 렌더 모드 잉크 관통 (앱 기본 모드) ═══
+  // renderMode='dom' 검증은 컬럼 DOM만 보므로, 앱 기본 canvas의 실제 비트맵
+  // 잉크가 스팬 전폭(소유 면 경계 밖)까지 페인트되는지 픽셀로 단언한다.
+  // 주의: 픽스처의 소유 면 p2는 pageStart:'right' 스프레드의 row1(≈y 985px)에
+  // 있고 canvas fill은 오프스크린 스킵이므로 뷰포트를 세로로 확대해 가시권을
+  // 확보한다 (position:fixed 문서는 scrollIntoView로 이동하지 않는다).
+  await page.setViewportSize({ width: 1600, height: 1800 });
+  const canvasResult = await page.evaluate(async ({ TEXT }) => {
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const out = {};
+    const docEl = document.createElement('x-layout-document');
+    docEl.style.cssText = 'position:fixed;top:0;left:0;z-index:1;background:white;';
+    document.body.appendChild(docEl);
+    docEl.crossPageSpan = true;
+    docEl.data = {
+      id: 'render-doc-cv', width: 190, height: 260, columns: 6, gap: 3,
+      spreadPages: 2, pageStart: 'right',
+      paragraphStyle: { lineGap: 1.2, textAlign: 'justify' },
+      textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },
+      stories: [{ id: 'cv-chain', textFrameIds: ['cv-span-text'], content: TEXT }],
+      pages: [
+        { id: 'cvp1', pageNumber: 1, width: 190, height: 260, columns: 6, gap: 3,
+          paddingTop: 10, paddingRight: 10, paddingBottom: 10, paddingLeft: 10,
+          paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4, fontFamily: 'Myoungjo' }, children: [] },
+        { id: 'cvp2', pageNumber: 2, width: 190, height: 260, columns: 6, gap: 3,
+          paddingTop: 10, paddingRight: 10, paddingBottom: 10, paddingLeft: 10,
+          paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },
+          children: [{ type: 'frame', id: 'cv-span', left: 2, top: 2, width: 4, height: 40,
+            crossPage: { direction: 'next', destCount: 1, destWidth: 3 },
+            children: { type: 'text-frame', id: 'cv-span-text' } }] },
+        { id: 'cvp3', pageNumber: 3, width: 190, height: 260, columns: 6, gap: 3,
+          paddingTop: 10, paddingRight: 10, paddingBottom: 10, paddingLeft: 10,
+          paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4, fontFamily: 'Myoungjo' }, children: [] },
+      ],
+    };
+    // 스팬 프레임(row1 스프레드의 p2)이 뷰포트 안에 들어오도록 — canvas fill은
+    // 오프스크린 스킵 게이트가 있어 잉크 측정 전 가시 상태여야 한다.
+    docEl.querySelector('#cv-span-text')?.scrollIntoView({ block: 'center' });
+    await docEl.render();
+    await sleep(400);
+
+    const spanEngine = docEl.engine.findEngineById('cv-span');
+    const te = docEl.engine.findEngineById('cv-span-text');
+    const textEl = docEl.querySelector('#cv-span-text');
+    const ppm = docEl.ppm || 3.78;
+    out.spanWidthMm = spanEngine?.crossPageSpan?.spanWidthMm ?? 0;
+    out.renderLeft = spanEngine?.crossPageSpan?.renderRect?.left ?? 0;
+    out.ownerBoundaryMm = 180 - out.renderLeft;
+    const col = te?.data?.column;
+    out.colN = Array.isArray(col) ? col.length : 0;
+    out.colSum = Array.isArray(col) ? col.reduce((a, b) => a + b, 0) : 0;
+    out.gapSum = Array.isArray(te?.data?.gap) ? te.data.gap.reduce((a, b) => a + b, 0) : 0;
+    out.parentW = te?.data?.inheritStyle?.parentWidth ?? 0;
+    const cvColChars = (te?.columnContents ?? []).map(c => (c ?? []).length);
+    out.colsWithLines = cvColChars.filter(n => n > 0).length;
+    const canvasHost = textEl?.querySelector('x-layout-canvas') ?? null;
+    const canvas = canvasHost?.shadowRoot?.querySelector('canvas') ?? null;
+    out.hasCanvas = !!canvas;
+    if (canvas) {
+      const ctx = canvas.getContext('2d');
+      const W = canvas.width, H = canvas.height;
+      const d = ctx.getImageData(0, 0, W, H).data;
+      let maxInkX = -1;
+      for (let x = W - 1; x >= 0; x--) {
+        let hit = false;
+        for (let y = 0; y < H; y += 4) {
+          if (d[(y * W + x) * 4 + 3] > 8) { hit = true; break; }
+        }
+        if (hit) { maxInkX = x; break; }
+      }
+      const cssWmm = canvas.getBoundingClientRect().width / ppm;
+      const pxPerMm = W / cssWmm;
+      const bleedMm = (cssWmm - out.parentW) / 2;
+      out.inkMaxMm = maxInkX >= 0 ? maxInkX / pxPerMm - bleedMm : -1;
+    } else {
+      out.inkMaxMm = -1;
+    }
+    docEl.remove();
+    return out;
+  }, { TEXT: '가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허'.repeat(80) });
+
+  check('canvas: 스팬 해석 (연속 균등 단)', canvasResult.colN === 7 && Math.abs(canvasResult.colSum + canvasResult.gapSum - canvasResult.spanWidthMm) < 0.01,
+    `colN=${canvasResult.colN} Σcol+Σgap=${(canvasResult.colSum + canvasResult.gapSum).toFixed(2)} vs span=${canvasResult.spanWidthMm.toFixed(2)}`);
+  check('canvas: 체인 콘텐츠 전 단 유입 (라인 있는 단 ≥ 5)', canvasResult.colsWithLines >= 5, `colsWithLines=${canvasResult.colsWithLines}`);
+  check('canvas: 캔버스 폭 == parentWidth + bleed', canvasResult.hasCanvas && Math.abs(canvasResult.parentW - canvasResult.spanWidthMm) < 0.01,
+    `parentW=${canvasResult.parentW.toFixed(2)}`);
+  check('canvas: 잉크 관통 — 소유 면 경계 통과 (rev 7)', canvasResult.inkMaxMm > canvasResult.ownerBoundaryMm,
+    `잉크=${canvasResult.inkMaxMm.toFixed(2)}mm > 경계=${canvasResult.ownerBoundaryMm.toFixed(2)}mm (span=${canvasResult.spanWidthMm.toFixed(2)})`);
+  check('canvas: 잉크 ≈ 스팬 전폭 (±2mm)', canvasResult.inkMaxMm > canvasResult.spanWidthMm - 2,
+    `잉크=${canvasResult.inkMaxMm.toFixed(2)} vs span=${canvasResult.spanWidthMm.toFixed(2)}`);
+
   await browser.close();
 } finally {
   if (server) server.kill();

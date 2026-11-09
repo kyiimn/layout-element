@@ -305,7 +305,6 @@ export class DocumentEngine {
               renderRect: resolution.renderRect,
               spanWidthMm: resolution.spanWidthMm,
               spanHeightMm: resolution.renderRect.height,
-              composite: resolution.composite,
               totalColumns: resolution.totalColumns,
             };
             this._registerInbound(inbound, resolution, frame);

@@ -237,6 +237,39 @@ console.log('8. G-8 undo — descriptor 소거 시 단일 면 복귀');
   check('레지스트리 클린업', peUndo[0].crossPageInbound.length === 0 && peUndo[1].crossPageInbound.length === 0);
 }
 
+console.log('8.5. B-30 이동 왕복 오염 — 수렴(일반) 상태 추출이 grid 정렬을 보존한다');
+{
+  // 스팬 → 수렴(일반) → 재스팬 왕복: rev 6 가드는 `_crossPageSpan !== null`일 때만
+  // 작동해 수렴 상태 추출의 materialized column이 이동 커밋 재주입으로 유입되면
+  // DOM 텍스트프레임의 grid 정렬이 영구 소실했다(사용자 증상: 이동 후 텍스트가
+  // 소유 면 폭으로 압축, 재오픈하면 정상). rev 7 가드는 span 상태와 무관하게
+  // 선언 의도로 복원한다(§9.5 일반화).
+  const extracted0 = docEngine.extractData;
+  const collapsedPages = JSON.parse(JSON.stringify(extracted0.pages));
+  delete collapsedPages[0].children[0].crossPage;
+  const { pageEngines: peC, docEngine: docC } = buildDoc(collapsedPages, true);
+  const collapsedText = peC[0].childFrameEngines[0].childEngines.find(e => e.constructor.name === 'TextFrameEngine');
+  check('수렴 후 텍스트 배치됨', (collapsedText.columnContents ?? []).some(c => (c ?? []).length > 0));
+  const extractedCollapsed = docC.extractData;
+  const collapsedChild = extractedCollapsed.pages[0].children[0].children;
+  check('B-30: 수렴(span=null) 상태 추출도 선언 column 복원',
+    collapsedChild.column === undefined && collapsedChild.gap === undefined,
+    `column=${JSON.stringify(collapsedChild.column)}`);
+  const respanPages = JSON.parse(JSON.stringify(extractedCollapsed.pages));
+  respanPages[0].children[0].crossPage = { direction: 'next', destCount: 1, destWidth: 3 };
+  const { pageEngines: peR } = buildDoc(respanPages, true);
+  const spanR = peR[0].childFrameEngines[0];
+  const textR = spanR.childEngines.find(e => e.constructor.name === 'TextFrameEngine');
+  const cw = textR.columnWidths;
+  const gw = Array.isArray(textR.data.gap) ? textR.data.gap : [];
+  check('왕복 후 연속 균등 단 (7단 동일 폭)',
+    spanR.crossPageSpan !== null && cw.length === 7 && cw.every(w => near(w, cw[0])),
+    `n=${cw.length} widths=${cw.map(w => w.toFixed(2)).join(',')}`);
+  check('왕복 후 I-2: Σcol + Σgap == contentAbs',
+    near(cw.reduce((a, b) => a + b, 0) + gw.reduce((a, b) => a + b, 0), spanR.contentAbsRect.absWidth),
+    `${(cw.reduce((a, b) => a + b, 0) + gw.reduce((a, b) => a + b, 0)).toFixed(2)} vs ${spanR.contentAbsRect.absWidth.toFixed(2)}`);
+}
+
 console.log('9. 소거 규칙 — D1 행 초과 descriptor 자동 소거');
 {
   const badPages = [makePage(1, [spanFrame({ crossPage: { direction: 'next', destCount: 3, destWidth: 2 } })]), makePage(2, [])];

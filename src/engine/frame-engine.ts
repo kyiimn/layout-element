@@ -35,14 +35,15 @@ import {
   type AbsTransform,
 } from "./affine-transform";
 
-/** 걸침 렌더 오버라이드 — 소유 면 기준 해석 기하(§9.1). */
+/** 걸침 렌더 오버라이드 — 소유 면 기준 해석 기하(§9.1, rev 7 연속 공간). */
 export type CrossPageSpanOverride = {
   renderRect: import("./cross-page-geometry").CrossPageRect;
   spanWidthMm: number;
   spanHeightMm: number;
-  /** 패딩 차감 전 원시 복합 단 (§6.3). */
-  composite?: { widths: number[]; gaps: number[] };
-  /** 정적 스팬 총단수(선언 기준) — 속성 패널 단수 표시 소스(B-26). */
+  /**
+   * 정적 스팬 총단수(선언 기준) — 연속 공간 그리드의 균등 단 수이자 속성
+   * 패널 단수 표시 소스(B-26). absolute·rotated는 미정의(1단/선언 슬라이스).
+   */
   totalColumns?: number;
 };
 
@@ -1284,6 +1285,16 @@ export class FrameEngine {
   }
 
   /**
+   * 스팬 활성 시 현재 연속 공간 GC 옵션, 비활성이면 `null`.
+   *
+   * DOM `refreshCrossPageLayout`이 엔진 GC와 다른 `_model` 인스턴스를 가리킬
+   * 때(재구축으로 갈라진 경우) 같은 공식으로 동기화하기 위한 단일 소스다.
+   */
+  get activeSpanGridOptions(): GridCalculatorEngineOptions | null {
+    return this._crossPageSpan ? this._spanGridOptions(this._crossPageSpan) : null;
+  }
+
+  /**
    * 걸침 렌더 오버라이드를 적용/해제한다 (§9.1).
    *
    * 동일 오버라이드는 no-op. 변경 시 `_generation++`(캐시 무효화)만 수행하고
@@ -1301,12 +1312,10 @@ export class FrameEngine {
   }
 
   /**
-   * `gridCalculator`를 해석 폭/복합 단으로 **in-place** 갱신한다.
+   * `gridCalculator`를 현재 상태의 그리드로 **in-place** 갱신한다.
    *
    * `frameEl._model === engine.gridCalculator` 참조 동일성을 보존해야 DOM
    * (`text-frame.element.ts`의 `parentModel` 조회)이 같은 인스턴스를 계속 본다.
-   * `GridCalculatorEngine(isFrame: true)`가 첫/끝 단의 프레임 패딩을 자동
-   * 차감하므로 I-1/I-2가 성립한다.
    */
   private _syncGridCalculatorForSpan(): void {
     const gcOptions = this._spanGridOptions(this._crossPageSpan);
@@ -1317,33 +1326,72 @@ export class FrameEngine {
     }
   }
 
-  /** 스팬 활성/비활성 양쪽의 GC 옵션. 비활성은 `layout()`과 동일 공식이다. */
+  /**
+   * 현재(스팬 활성/비활성) 상태의 GC 옵션 — 그리드 구성의 단일 소스.
+   *
+   * 스팬 활성 시 **연속 공간 그리드**(rev 7): 스팬 렌더 사각형 위에 균등 단을
+   * 얹는다. 면 경계 거터와 면별 그리드 단폭은 콘텐츠 기하에서 완전히 제거된다
+   * (C-2 기하 레벨 — 콘텐츠는 걸침 여부를 알 수 없다).
+   * - static: `totalColumns` 균등 단 + 소유 면 그리드 gap 1개 값을 균일 적용
+   * - absolute: `[spanWidthMm]` 1단 (비걸침 absolute와 동일 구성)
+   * - rotated static: 선언 단일 면 그리드 슬라이스 (R-3 프레임 로컬 단)
+   *
+   * 비활성 시 `layout()`의 선언 공식과 동일하다.
+   *
+   * @param span - 현재 오버라이드 (`null`이면 선언 기하)
+   * @returns GridCalculatorEngine 생성/갱신 옵션
+   */
   private _spanGridOptions(span: CrossPageSpanOverride | null): GridCalculatorEngineOptions {
     const frameData = this._data;
     const parentGc = this._parent.gridCalculator;
     const isStatic = (frameData.position ?? 'static') !== 'absolute';
-    const columns = span?.composite
-      ? [...span.composite.widths]
-      : isStatic && parentGc
-        ? parentGc.columnWidth.slice(frameData.left, frameData.left + frameData.width)
-        : [frameData.width];
-    const gap = span?.composite
-      ? [...span.composite.gaps]
-      : isStatic && parentGc
-        ? parentGc.gaps.slice(frameData.left, frameData.left + frameData.width - 1)
-        : [];
-    return {
-      width: span ? span.spanWidthMm : this._declaredAbsWidth(),
-      height: span ? span.spanHeightMm : this._declaredAbsHeight(),
+    const padding = {
       paddingTop: frameData.paddingTop,
       paddingBottom: frameData.paddingBottom,
       paddingLeft: frameData.paddingLeft,
       paddingRight: frameData.paddingRight,
-      columns,
-      gap,
+    };
+    const style = {
       paragraphStyle: this._docStyle?.paragraphStyle ?? {},
       textStyle: this._docStyle?.textStyle ?? {},
+    };
+
+    if (!span) {
+      return {
+        width: this._declaredAbsWidth(),
+        height: this._declaredAbsHeight(),
+        ...padding,
+        ...style,
+        columns: isStatic && parentGc
+          ? parentGc.columnWidth.slice(frameData.left, frameData.left + frameData.width)
+          : [frameData.width],
+        gap: isStatic && parentGc
+          ? parentGc.gaps.slice(frameData.left, frameData.left + frameData.width - 1)
+          : [],
+        isFrame: true,
+      };
+    }
+
+    const base = {
+      width: span.spanWidthMm,
+      height: span.spanHeightMm,
+      ...padding,
+      ...style,
       isFrame: true,
+    };
+    if (isStatic && span.totalColumns !== undefined) {
+      // number 컬럼 경로가 (spanWidth − 패딩 − Σgap)을 N등분 — 균등 단.
+      const gapValue = parentGc && parentGc.gaps.length > 0 ? parentGc.gaps[0] : 0;
+      return { ...base, columns: Math.max(1, Math.floor(span.totalColumns)), gap: gapValue };
+    }
+    return {
+      ...base,
+      columns: isStatic && parentGc
+        ? parentGc.columnWidth.slice(frameData.left, frameData.left + frameData.width)
+        : [span.spanWidthMm],
+      gap: isStatic && parentGc
+        ? parentGc.gaps.slice(frameData.left, frameData.left + frameData.width - 1)
+        : [],
     };
   }
 
@@ -1425,7 +1473,7 @@ export class FrameEngine {
   /**
    * 해석 폭 위의 단 구성을 결정한다 (§9.2).
    *
-   * 그리드 정렬 단(선언 `column` 없음)은 GC의 복합 단을 그대로 쓰고,
+   * 그리드 정렬 단(선언 `column` 없음)은 GC의 연속 균등 단을 그대로 쓰고,
    * 사용자 지정 단 수(예: 1단 제목)는 해석 폭을 등분해 유지하며,
    * 사용자 지정 폭 배열은 비율을 보존해 스케일링한다.
    */
@@ -1456,8 +1504,13 @@ export class FrameEngine {
   private _captureDeclaredTextGeometry(paraData: TextFrameData): void {
     const gc = this._gridCalculator;
     const column = paraData.column;
+    // 비교 대상 2종(§9.2 이원 비교): ① 현시점 GC ② 선얭 단일 면 그리드 파생.
+    // ①만 비교하면 "저장 폭 배열 + 이후 걸침 전환" 조합에서 커스텀 단으로
+    // 오분류돼 D-3 연속 단 계약을 위반한다.
+    const declaredGcWidths = this._declaredSinglePageColumns();
     const aligned = column === undefined
-      || (Array.isArray(column) && gc !== null && widthsEqual(column, gc.columnWidth));
+      || (Array.isArray(column) && gc !== null
+        && (widthsEqual(column, gc.columnWidth) || widthsEqual(column, declaredGcWidths)));
     this._declaredTextGeometry = {
       column: aligned ? undefined : column,
       gap: aligned ? undefined : paraData.gap,
@@ -1465,16 +1518,39 @@ export class FrameEngine {
   }
 
   /**
-   * 스팬 중 추출에서 선언 단을 복원한다 (§9.5, D-18).
+   * 선얭 단일 면 그리드의 단 폭 슬라이스 — 소유 면 페이지 그리드에서 프레임의
+   * `left..left+width` 구간을 재파생한다(§9.2 비교 대상 ②).
+   *
+   * @returns 단 폭 배열 (파생 불가 시 빈 배열)
+   */
+  private _declaredSinglePageColumns(): number[] {
+    const frameData = this._data;
+    if ((frameData.position ?? 'static') === 'absolute') return [];
+    const parentGc = this._parent.gridCalculator;
+    if (!parentGc) return [];
+    return parentGc.columnWidth.slice(frameData.left, frameData.left + frameData.width);
+  }
+
+  /**
+   * 추출에서 선언 단 의도를 복원한다 (§9.5, D-18 — rev 7 B-30 일반화).
    *
    * `TextFrameEngine.extractData`는 항상 구체화된 `column`/`gap`을 반환하므로,
-   * 스팬 복합 단이 저장 데이터에 박히면 스팬 해제 후에도 이전 스팬의 단이
-   * 선언값으로 고착된다. 자기 스팬 상태를 아는 프레임이 경계에서 치환한다.
+   * 이를 그대로 재주입하면 DOM 텍스트프레임 요소의 `column` 프로퍼티가 배열로
+   * 구체화되어 **그리드 정렬(`column === undefined`)이 영구 소실**된다. rev 6까지
+   * 이 가드는 `_crossPageSpan !== null`일 때만 작동해, 스팬→일반(수렴) 상태에서
+   * 추출된 materialized 배열이 이동 커밋 재주입으로 유입되면 재스팬 후 모든
+   * 레이아웃이 오염 배열을 기준으로 재스케일되어 텍스트가 소유 면 폭으로
+   * 압축됐다(사용자 증상: 이동 후 텍스트 소유 면 제한, 재오픈하면 정상).
+   * rev 7부터 **스팬 상태와 무관하게** 메모된 선언 의도로 항상 복원한다 —
+   * 이동 왕복이 재주입 과정에서 그리드 정렬을 자가 치유한다.
+   *
+   * @param children - 추출된 자식 데이터
+   * @returns 선언 단 의도로 치환된 자식 데이터
    */
   private _guardDeclaredTextGeometry(
     children: FrameData[] | TextFrameData | ImageData | TableData | undefined,
   ): FrameData[] | TextFrameData | ImageData | TableData | undefined {
-    if (!this._crossPageSpan || !this._declaredTextGeometry || !children) return children;
+    if (!this._declaredTextGeometry || !children) return children;
     if (Array.isArray(children) || children.type !== 'text-frame') return children;
     return {
       ...children,
@@ -2040,7 +2116,7 @@ export interface FrameBuildContext {
   prevCellFrameEnginesById: Map<string, FrameEngine>;
   newEnginesCreated: boolean;
 }
-/** 걸침 오버라이드 동등 비교 (수치 허용오차 1e-6). */
+/** 걸침 오버라이드 동등 비교 (수치 허용오차 1e-6). `totalColumns`는 그리드 구성 입력이므로 비교에 포함한다. */
 function spanOverrideEqual(a: CrossPageSpanOverride | null, b: CrossPageSpanOverride | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
@@ -2050,8 +2126,7 @@ function spanOverrideEqual(a: CrossPageSpanOverride | null, b: CrossPageSpanOver
     && a.renderRect.top === b.renderRect.top
     && a.renderRect.width === b.renderRect.width
     && a.renderRect.height === b.renderRect.height
-    && widthsEqual(a.composite?.widths, b.composite?.widths)
-    && widthsEqual(a.composite?.gaps, b.composite?.gaps);
+    && a.totalColumns === b.totalColumns;
 }
 
 function widthsEqual(a: number[] | undefined, b: number[] | undefined): boolean {

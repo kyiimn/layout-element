@@ -349,6 +349,16 @@ export class LayoutFrameElement extends HTMLElement {
       return;
     }
 
+    // 걸침 활성 시 엔진의 연속 공간 그리드로 동기화한다(§9.3, rev 7 B-30).
+    // 선언 슬라이스를 덮어쓰면 스팬 중 DOM `_model`이 소유 면 폭으로 되돌아가,
+    // 자식 텍스트프레임의 저장 배열 재스케일이 잘못된 폭을 기준으로 실행돼
+    // 텍스트가 소유 면 폭으로 압축된다.
+    const spanGridOptions = this._engine?.activeSpanGridOptions;
+    if (spanGridOptions && this._model) {
+      this._model.data = spanGridOptions;
+      return;
+    }
+
     const parentModel = this.parentModel;
     if (!parentModel) return;
     const { columnWidth, gaps } = parentModel;
@@ -729,21 +739,12 @@ export class LayoutFrameElement extends HTMLElement {
   refreshCrossPageLayout(): void {
     if (!this.isConnected || !this._engine) return;
     const span = this._engine.crossPageSpan;
-    const gc = this._engine.gridCalculator;
-    if (span && gc && this._model) {
-      this._model.data = {
-        width: span.spanWidthMm,
-        height: span.spanHeightMm,
-        paddingTop: this.paddingTop,
-        paddingRight: this.paddingRight,
-        paddingBottom: this.paddingBottom,
-        paddingLeft: this.paddingLeft,
-        columns: span.composite ? [...span.composite.widths] : [gc.editableWidth],
-        gap: span.composite ? [...span.composite.gaps] : [],
-        paragraphStyle: this.paragraphStyle,
-        textStyle: this.textStyle,
-        isFrame: true,
-      };
+    const gridOptions = this._engine.activeSpanGridOptions;
+    if (span && gridOptions && this._model) {
+      // 엔진의 연속 공간 공식과 동일 값을 `_model`에 적용한다 — 그리드 구성의
+      // 단일 소스는 FrameEngine이다(엔진 GC와 DOM `_model` 인스턴스가 갈라진
+      // 재구축 흐름에서 양쪽이 같은 값을 갖는다).
+      this._model.data = gridOptions;
     } else if (this._model) {
       this._syncGridCalculatorData();
     }
