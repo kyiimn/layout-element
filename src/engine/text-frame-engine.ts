@@ -226,7 +226,7 @@ export class TextFrameEngine {
    * columnLeftOffset(2); // → 125.3 (57.7×2 + 5×2)
    * ```
    */
-  private columnLeftOffset(idx: number): number {
+  public columnLeftOffset(idx: number): number {
     if (idx >= 0 && idx < this._columnLeftOffsets.length) {
       return this._columnLeftOffsets[idx]!;
     }

@@ -626,6 +626,7 @@ export class LayoutTextFrameElement extends HTMLElement {
     }
     canvasEl.engine = this._model ?? null;
     canvasEl.drawMode = this._drawMode;
+    canvasEl.overflowIndicator = this._hasOverflow && this._isSpanChild();
     canvasEl.pointerEvents = 'none';
     canvasEl.paint();
     if (this._editController) {

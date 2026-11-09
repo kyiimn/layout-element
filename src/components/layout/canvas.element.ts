@@ -235,6 +235,23 @@ export class LayoutCanvasElement extends HTMLElement {
    */
   private _drawMode: 'fillText' | 'glyph' = DEFAULT_CANVAS_DRAW_MODE;
 
+  /**
+   * 오버플로 표시 여부 (§8.3) — 걸침 텍스트는 호스트(폴드 거터 포함 전폭) 대신
+   * **마지막 단 하단**에만 빨간 스트립을 그린다. 비걸침은 호스트 boxShadow가
+   * 담당하므로 이 플래그는 걸침 텍스트프레임이 설정한다.
+   */
+  private _overflowIndicator: boolean = false;
+
+  set overflowIndicator(value: boolean) {
+    if (this._overflowIndicator === value) return;
+    this._overflowIndicator = value;
+    if (this._engine) this.paint();
+  }
+
+  get overflowIndicator(): boolean {
+    return this._overflowIndicator;
+  }
+
   constructor() {
     super();
     this._shadowRoot = this.attachShadow({ mode: 'open' });
@@ -423,7 +440,7 @@ export class LayoutCanvasElement extends HTMLElement {
     // _fontsReadyFor가 통과한 상태라 해시 키(fontName) 이상 동작이 없고, 색상은
     // name → hex 치환이 ColorRegistry 단일 소스라 해시(fontName 커밋)와 무관하게
     // 동일 결과가 보장된다.
-    const dprKey = `${backingW}x${backingH}@${dpr}`;
+    const dprKey = `${backingW}x${backingH}@${dpr}:ovf${this._overflowIndicator ? 1 : 0}`;
     const drawList = engine.drawList;
 
     // 뷰포트 교차 게이트 (⑦ 레버 3 — 제품 결정): 화면에 표시되지 않는 캔버스의
@@ -480,6 +497,43 @@ export class LayoutCanvasElement extends HTMLElement {
     for (const cmd of drawList.decos as Extract<DrawCommand, { kind: 'deco' }>[]) {
       this._paintDeco(ctx, cmd, colorRegistry, ppm, bleedMm);
     }
+
+    if (this._overflowIndicator) {
+      this._paintOverflowIndicator(ctx, engine, ppm, bleedMm, heightLocalPx);
+    }
+  }
+
+  /**
+   * 걸침 텍스트의 오버플로 표시 스트립을 마지막 단 하단에 그린다 (§8.3).
+   *
+   * 호스트 boxShadow는 폴드 거터를 포함한 전폭에 그려져 인쇄 경계와 어긋나므로
+   * 마지막 단(우측 끝 단)의 하단 8px만 빨강으로 채운다 — DOM 모드의 마지막
+   * `x-layout-column` boxShadow와 동일 시맨틱.
+   *
+   * @param ctx - canvas 2D 컨텍스트 (setTransform(dpr) 적용 후, 로컬 px)
+   * @param engine - TextFrameEngine (columnLeftOffset/columnWidths 단일 소스)
+   * @param ppm - px/mm
+   * @param bleedMm - 좌측 걸침표 bleed (mm)
+   * @param heightLocalPx - 캔버스 로컬 높이 (px)
+   * @returns 없음
+   * @throws 없음
+   */
+  private _paintOverflowIndicator(
+    ctx: CanvasRenderingContext2D,
+    engine: TextFrameEngine,
+    ppm: number,
+    bleedMm: number,
+    heightLocalPx: number,
+  ): void {
+    const widths = engine.columnWidths;
+    const n = widths.length;
+    if (n === 0) return;
+    const lastColLeftMm = engine.columnLeftOffset(n - 1);
+    const lastColWidthMm = widths[n - 1]!;
+    const xPx = (bleedMm + lastColLeftMm) * ppm;
+    const wPx = lastColWidthMm * ppm;
+    ctx.fillStyle = '#ff0000';
+    ctx.fillRect(xPx, heightLocalPx - 8, wPx, 8);
   }
 
   /**
