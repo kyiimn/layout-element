@@ -92,8 +92,11 @@ export class GridCalculatorEngine {
     const paddingBottom = this._paddingBottom || 0;
     const paddingLeft = this._paddingLeft || 0;
 
+    // _gaps도 함께 리셋한다 — number 단 경로는 push로 채우므로, in-place
+    // 재사용(.data 재설정)에서 이전 구성의 gaps가 누적된다(B-29).
     this._columnCoords = [];
     this._columnWidths = [];
+    this._gaps = [];
 
     if (typeof this._inputColumns === 'number') {
       const gaps = typeof this._inputGap === 'number'
