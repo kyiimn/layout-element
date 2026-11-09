@@ -243,6 +243,7 @@ function snap(page) {
         declaredLeft: frame.left,
         declaredTop: frame.top,
         declaredWidth: frame.width,
+        declaredHeight: frame.height,
         totalColumns: frame.engine?.crossPageSpan?.totalColumns ?? null,
         rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
       };
@@ -1007,6 +1008,210 @@ try {
     check('W: 커밋 선언 — 단일 면 축소 (left 2·width 4·top 44)',
       afterW.text.declaredLeft === 2 && afterW.text.declaredWidth === 4 && afterW.text.declaredTop === 44,
       `L=${afterW.text.declaredLeft} W=${afterW.text.declaredWidth} T=${afterW.text.declaredTop}`);
+  }
+
+  // ── X. 걸침 수직 리사이즈 프리뷰 (B-36 — 비걸침과 동등한 실시간 미리보기) ──
+  // 걸침 프레임은 선언 setter가 해석 렌더 박스를 갱신하지 못해(B-16/C-3) 상/하
+  // 핸들 드래그 중 화면이 동결되고 커밋 때 점프했다(실측: mid 142.1px → 커밋
+  // 196.5px 점프). 프리뷰가 커밋과 동일한 재해석 렌더 사각형을 보이는지, 모서리(sw)의
+  // 수직 성분도 배치와 함께 병합되는지 단언한다.
+  await boot(page);
+  {
+    const xSpan = await page.evaluate(async () => {
+      const sleep = ms => new Promise(r => setTimeout(r, ms));
+      const docEl = document.getElementById('xcm-doc');
+      const em = docEl.editManager;
+      em.layoutEditMode = { type: 'move' };
+      const span = docEl.querySelector('x-layout-frame#xcm-span');
+      em.selectLayout(span);
+      await sleep(200);
+      const h = span.shadowRoot?.querySelector('.resize-handle[data-handle="bottom"]');
+      if (!h) return null;
+      const hr = h.getBoundingClientRect();
+      return { hx: hr.left + hr.width / 2, hy: hr.top + hr.height / 2 };
+    });
+    check('X: 하단 핸들 확보', xSpan !== null, xSpan ? 'ok' : 'no-handle');
+    if (xSpan) {
+      await page.mouse.move(xSpan.hx, xSpan.hy);
+      await page.mouse.down();
+      await page.mouse.move(xSpan.hx, xSpan.hy + 60, { steps: 8 });
+      await page.waitForTimeout(150);
+      const xMid = await page.evaluate(() => {
+        const f = document.getElementById('xcm-doc').querySelector('x-layout-frame#xcm-span');
+        const r = f.getBoundingClientRect();
+        return { domH: r.height, styleH: parseFloat(f.style.height), alive: !!f.engine?.crossPageSpan };
+      });
+      await page.mouse.up();
+      await page.waitForTimeout(450);
+      const xAfter = await snap(page);
+      // 기대: 하단 +60px(≈3.3라인) → 양자화 +3라인 = height 11 → 렌더 52.0mm.
+      // 프리뷰는 커밋과 동일 자이므로 mid DOM ≈ after DOM (동결·점프 없음).
+      check('X: 걸침 수직 프리뷰 실시간 (B-36 — 동결 해소, 비걸침과 동등)',
+        Number.isFinite(xMid.styleH) && Math.abs(xMid.styleH - 52) < 0.5 && xMid.domH > 150,
+        `midStyle=${xMid.styleH?.toFixed(1) ?? 'none'}mm midDom=${xMid.domH.toFixed(1)}px`);
+      check('X: 수직 프리뷰 ≡ 커밋 (mid DOM ≈ after DOM)',
+        Math.abs(xMid.domH - (xAfter.text.rect.bottom - xAfter.text.rect.top)) < 2,
+        `mid=${xMid.domH.toFixed(1)}px after=${(xAfter.text.rect.bottom - xAfter.text.rect.top).toFixed(1)}px`);
+      check('X: 수직 커밋 선언·descriptor (height 11·destWidth 3 유지)',
+        xAfter.text.declaredHeight === 11 && xAfter.text.spanAlive === true && xAfter.text.descriptor?.destWidth === 3 && xAfter.text.ownerId === 'xcm-p1',
+        `H=${xAfter.text.declaredHeight} desc=${JSON.stringify(xAfter.text.descriptor)}`);
+      check('X: 수직 리사이즈 후 콘텐츠 보존',
+        xAfter.text.label === '텍스트' && xAfter.text.textFrameCount === 1 && xAfter.text.textLens[0] === TEXT.length,
+        `label=${xAfter.text.label} len=${xAfter.text.textLens[0]}`);
+    }
+  }
+
+  // sw 모서리 — 좌측 배치(에지 후퇴)와 수직 성분이 프리뷰에 함께 반영되는지.
+  await boot(page);
+  {
+    const xCorner = await page.evaluate(async () => {
+      const sleep = ms => new Promise(r => setTimeout(r, ms));
+      const docEl = document.getElementById('xcm-doc');
+      const em = docEl.editManager;
+      em.layoutEditMode = { type: 'move' };
+      const span = docEl.querySelector('x-layout-frame#xcm-span');
+      em.selectLayout(span);
+      await sleep(200);
+      const h = span.shadowRoot?.querySelector('.resize-handle[data-handle="sw"]');
+      if (!h) return null;
+      const hr = h.getBoundingClientRect();
+      return { hx: hr.left + hr.width / 2, hy: hr.top + hr.height / 2 };
+    });
+    check('X: sw 모서리 핸들 확보', xCorner !== null, xCorner ? 'ok' : 'no-handle');
+    if (xCorner) {
+      const cBeforeCols = await page.evaluate(() => {
+        const tf = document.getElementById('xcm-doc').querySelector('x-layout-text-frame#xcm-text');
+        return tf?.engine?.cursorLineRanges?.length ?? -1;
+      });
+      await page.mouse.move(xCorner.hx, xCorner.hy);
+      await page.mouse.down();
+      await page.mouse.move(xCorner.hx - 40, xCorner.hy + 60, { steps: 10 });
+      await page.waitForTimeout(150);
+      const cMid = await page.evaluate(() => {
+        const f = document.getElementById('xcm-doc').querySelector('x-layout-frame#xcm-span');
+        const tf = f.querySelector('x-layout-text-frame');
+        return { left: parseFloat(f.style.left), height: parseFloat(f.style.height), textCols: tf?.engine?.cursorLineRanges?.length ?? -1 };
+      });
+      await page.mouse.up();
+      await page.waitForTimeout(450);
+      const cAfter = await snap(page);
+      const cAfterCols = await page.evaluate(() => {
+        const tf = document.getElementById('xcm-doc').querySelector('x-layout-text-frame#xcm-text');
+        return tf?.engine?.cursorLineRanges?.length ?? -1;
+      });
+      // 기대: 좌측 에지 col2→col1 후퇴(67.667→38.833mm) + 수직 병합(height 52mm).
+      check('X: 모서리(sw) 프리뷰 — 좌측 배치·수직 성분 동시 반영 (B-36)',
+        Number.isFinite(cMid.left) && cMid.left < 60 && Math.abs(cMid.left - 38.833) < 1.5 && Math.abs(cMid.height - 52) < 0.5,
+        `midLeft=${cMid.left?.toFixed(1) ?? 'none'}mm midH=${cMid.height?.toFixed(1) ?? 'none'}mm`);
+      check('X: 모서리 텍스트 리플로우 (B-36 — 콘텐츠가 드래그 중 재래핑)',
+        cBeforeCols === 7 && cMid.textCols === 8 && cAfterCols === 8,
+        `before=${cBeforeCols} mid=${cMid.textCols} after=${cAfterCols}단`);
+      check('X: 모서리 커밋 — 선언(left 1·width 5·height 11)·descriptor 유지',
+        cAfter.text.declaredLeft === 1 && cAfter.text.declaredWidth === 5 && cAfter.text.declaredHeight === 11
+          && cAfter.text.spanAlive === true && cAfter.text.descriptor?.destWidth === 3,
+        `L=${cAfter.text.declaredLeft} W=${cAfter.text.declaredWidth} H=${cAfter.text.declaredHeight} desc=${JSON.stringify(cAfter.text.descriptor)}`);
+      check('X: 모서리 리사이즈 후 콘텐츠 보존',
+        cAfter.text.label === '텍스트' && cAfter.text.textFrameCount === 1 && cAfter.text.textLens[0] === TEXT.length,
+        `label=${cAfter.text.label} len=${cAfter.text.textLens[0]}`);
+    }
+  }
+
+  // ── Y. 걸침↔비걸침 전환 리사이즈 콘텐츠 리플로우 (B-36 전환) ──
+  // 전환(걸침→비걸침 축소·비걸침→걸침 확대)에서도 드래그 중 텍스트가 계속
+  // 재래핑되는지 단언한다 — 단일 면 축소는 de-span(소유 면 그리드 복귀),
+  // 스팬 확대는 해석 오버라이드로 전환한다(이전엔 단일 면 축소에서 재래핑이
+  // 끊겨 콘텐츠가 동결됐다).
+  const yTextCols = (frameId) => page.evaluate((frameId) => {
+    const f = document.getElementById('xcm-doc').querySelector(`x-layout-frame#${frameId}`);
+    const tf = f?.querySelector('x-layout-text-frame');
+    return { cols: tf?.engine?.cursorLineRanges?.length ?? -1, span: !!f?.engine?.crossPageSpan, desc: !!f?.engine?.data?.crossPage };
+  }, frameId);
+
+  // Y1: 걸침→비걸침 — xcm-span(7단) 우측 에지를 p1 안(행-로컬 180mm)으로 축소.
+  await boot(page);
+  {
+    const ySpanHandle = await page.evaluate(async () => {
+      const sleep = ms => new Promise(r => setTimeout(r, ms));
+      const docEl = document.getElementById('xcm-doc');
+      const em = docEl.editManager;
+      em.layoutEditMode = { type: 'move' };
+      const span = docEl.querySelector('x-layout-frame#xcm-span');
+      em.selectLayout(span);
+      await sleep(200);
+      const h = span.shadowRoot?.querySelector('.resize-handle[data-handle="right"]');
+      if (!h) return null;
+      const hr = h.getBoundingClientRect();
+      return { hx: hr.left + hr.width / 2, hy: hr.top + hr.height / 2 };
+    });
+    check('Y: 걸침→비걸침 핸들 확보', ySpanHandle !== null, ySpanHandle ? 'ok' : 'no-handle');
+    if (ySpanHandle) {
+      const rr = await page.evaluate(() => {
+        const d = document.getElementById('xcm-doc');
+        const p1 = d.querySelector('x-layout-page#xcm-p1').getBoundingClientRect();
+        const p2 = d.querySelector('x-layout-page#xcm-p2').getBoundingClientRect();
+        return { p1Left: p1.left, ppm: (p2.left - p1.left) / 190 };
+      });
+      const before = await yTextCols('xcm-span');
+      await page.mouse.move(ySpanHandle.hx, ySpanHandle.hy);
+      await page.mouse.down();
+      // 단일 면 진입 후에도 계속 축소하며 텍스트가 쪼그라드는지 다중 지점 샘플.
+      const ySamples = [];
+      for (const mm of [180, 150, 120]) {
+        await page.mouse.move(rr.p1Left + mm * rr.ppm, ySpanHandle.hy, { steps: 8 });
+        await page.waitForTimeout(130);
+        ySamples.push({ mm, ...(await yTextCols('xcm-span')) });
+      }
+      await page.mouse.up();
+      await page.waitForTimeout(450);
+      const after = await yTextCols('xcm-span');
+      // 기대: 7단(걸침) → 단일 면 4단 → 3단 → 2단 — 단일 면 진입 후에도 축소 폭을
+      // 계속 추적한다(단일 면 오버라이드). 커밋 시 descriptor 소거(비걸침).
+      check('Y: 걸침→비걸침 전환 콘텐츠 연속 재래핑 (B-36 — 단일 면 오버라이드)',
+        before.cols === 7 && ySamples[0].cols === 4 && ySamples[1].cols === 3 && ySamples[2].cols === 2
+          && ySamples.every(s => s.desc === true)
+          && after.cols === 2 && after.span === false && after.desc === false,
+        `before=${before.cols} samples=${ySamples.map(s => `${s.mm}mm:${s.cols}단`).join(',')} after=${after.cols}단/span=${after.span}/desc=${after.desc}`);
+    }
+  }
+
+  // Y2: 비걸침→걸침 — xcm-plain(2단) 우측 에지를 p2 2단(행-로컬 250mm)으로 확대.
+  await boot(page);
+  {
+    const yPlainHandle = await page.evaluate(async () => {
+      const sleep = ms => new Promise(r => setTimeout(r, ms));
+      const docEl = document.getElementById('xcm-doc');
+      const em = docEl.editManager;
+      em.layoutEditMode = { type: 'move' };
+      const plain = docEl.querySelector('x-layout-frame#xcm-plain');
+      em.selectLayout(plain);
+      await sleep(200);
+      const h = plain.shadowRoot?.querySelector('.resize-handle[data-handle="right"]');
+      if (!h) return null;
+      const hr = h.getBoundingClientRect();
+      return { hx: hr.left + hr.width / 2, hy: hr.top + hr.height / 2 };
+    });
+    check('Y: 비걸침→걸침 핸들 확보', yPlainHandle !== null, yPlainHandle ? 'ok' : 'no-handle');
+    if (yPlainHandle) {
+      const rr = await page.evaluate(() => {
+        const d = document.getElementById('xcm-doc');
+        const p1 = d.querySelector('x-layout-page#xcm-p1').getBoundingClientRect();
+        const p2 = d.querySelector('x-layout-page#xcm-p2').getBoundingClientRect();
+        return { p1Left: p1.left, ppm: (p2.left - p1.left) / 190 };
+      });
+      const before = await yTextCols('xcm-plain');
+      await page.mouse.move(yPlainHandle.hx, yPlainHandle.hy);
+      await page.mouse.down();
+      await page.mouse.move(rr.p1Left + 250 * rr.ppm, yPlainHandle.hy, { steps: 10 });
+      await page.waitForTimeout(150);
+      const mid = await yTextCols('xcm-plain');
+      await page.mouse.up();
+      await page.waitForTimeout(450);
+      const after = await yTextCols('xcm-plain');
+      // 기대: 2단(비걸침) → 4단 걸침(2 소유 + 2 dest) — 드래그 중 재래핑 + 스팬 전환.
+      check('Y: 비걸침→걸침 전환 콘텐츠 재래핑 (B-36 — 해석 오버라이드 전환)',
+        before.cols === 2 && mid.cols === 4 && mid.span === true && mid.desc === false && after.cols === 4 && after.span === true && after.desc === true,
+        `before=${before.cols} mid=${mid.cols}단/span=${mid.span}/desc=${mid.desc} after=${after.cols}단/span=${after.span}/desc=${after.desc}`);
+    }
   }
 
   check('런타임 페이지 에러 0', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));

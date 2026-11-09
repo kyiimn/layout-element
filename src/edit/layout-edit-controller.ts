@@ -11,7 +11,7 @@ import { EditManager } from "./edit-manager";
 import { TransientOverlay, inverseRotateDelta, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage, declaredRenderRectOf } from "@/engine";
 import { resolveSpanDocHost, buildSpanRowContext, spanRowDocMeta, spanRowPagesData, ownerLeftMm } from "./span-edit-context";
 import type { SpanRowCtx } from "./span-edit-context";
-import type { GridCalculatorEngine, FrameEngine, AbsRect, ImageEngine } from "@/engine";
+import type { GridCalculatorEngine, FrameEngine, AbsRect, ImageEngine, CrossPageSpanOverride } from "@/engine";
 import type { FrameData } from "@/types/layout/frame.type";
 import type { TableCellSelection, CellCoord } from "@/types";
 
@@ -1315,11 +1315,14 @@ export class LayoutEditController {
       state.rafId = null;
       const dx = state.lastClientX - state.startMouseX;
       const dy = state.lastClientY - state.startMouseY;
-      // 걸침 프리뷰(C-5): 좌/우 핸들에서 인코더+해석기가 산출한 렌더 사각형을
-      // 호스트 inline 박스에만 반영한다(엔진/자식 무개입, C-3 준수).
-      const spanPreview = this._spanResizePreview(frame, state);
+      // 걸침 프리뷰(C-5/B-36): 전 방향 핸들에서 인코더+해석기가 산출한 렌더
+      // 사각형을 호스트 inline 박스에만 반영한다(엔진/자식 무개입, C-3 준수).
+      const spanPreview = this._spanResizePreview(frame, state, dx, dy);
       if (spanPreview) {
-        this._applySpanInline(frame, spanPreview);
+        this._applySpanInline(frame, spanPreview.rect);
+        // B-36 텍스트 리플로우: 스팬 텍스트를 예정 기하로 재래핑해 비걸침과
+        // 동등한 실시간 콘텐츠 프리뷰를 보인다(단일 스팬 타깃, doc.layout 0회).
+        this._applySpanResizeContentPreview(frame, spanPreview.override);
         return;
       }
       this._clearSpanInline(frame);
@@ -2495,24 +2498,63 @@ export class LayoutEditController {
   /**
    * 걸침 리사이즈 rAF 프리뷰(§10.1, C-5 WYSIWYP).
    *
-   * 좌/우 핸들에서 커밋과 동일한 인코더·해석기를 통과시킨 렌더 사각형(소유 면
-   * 로컬)을 반환한다. 호출자는 이를 호스트 inline 박스에만 반영한다 — 선언
-   * 데이터·descriptor·엔진은 건드리지 않는다(C-3).
+   * 전 방향(좌/우/상/하/모서리) 핸들에서 커밋과 동일한 인코더·해석기를 통과시킨
+   * 렌더 사각형(소유 면 로컬)을 반환한다. 호출자는 이를 호스트 inline 박스에만
+   * 반영한다 — 선언 데이터·descriptor·엔진은 건드리지 않는다(C-3).
+   *
+   * - 좌/우·모서리: 스팬 배치 인코더(encodeSpanResizeLeft/Right)가 산출한
+   *   배치를 재해석해 보인다. 모서리의 수직 성분은 커밋과 동일 규칙
+   *   (top: 상단 성분만, height: 상/하 성분 모두)으로 프리뷰 데이터에 병합한다(B-36).
+   * - 상/하(B-36): 걸침 프레임은 선언 setter가 해석 렌더 박스를 갱신하지
+   *   못하므로(B-16/C-3) 수직 리사이즈 중 화면이 동결됐다 — descriptor 불변,
+   *   양자화된 top/height만 현재 data에 덮어 재해석한 렌더 사각형을 보인다.
+   *   비걸침 프레임은 선언 setter 경로가 이미 화면을 갱신하므로 null을 돌려
+   *   기존 경로에 맡긴다.
+   *
+   * @param frame - 리사이즈 대상 frame
+   * @param state - 리사이즈 상태 (핸들·시작 기하·최신 커서)
+   * @param dx - rAF 시점 마우스 X 델타 (px)
+   * @param dy - rAF 시점 마우스 Y 델타 (px)
+   * @returns 프리뷰 렌더 사각형 (mm, 소유 면 로컬). 개입 대상이 아니면 null.
+   * @throws 없음
    */
   private _spanResizePreview(
     frame: LayoutFrameElement,
-    state: { handle: 'top' | 'bottom' | 'left' | 'right' | 'nw' | 'ne' | 'sw' | 'se' | null; lastClientX: number },
-  ): { left: number; top: number; width: number; height: number } | null {
+    state: FrameResizeState,
+    dx: number,
+    dy: number,
+  ): { rect: { left: number; top: number; width: number; height: number }; override: CrossPageSpanOverride | null } | null {
     const handle = state.handle;
     if (!handle) return null;
     const isLeft = handle === 'left' || handle === 'nw' || handle === 'sw';
     const isRight = handle === 'right' || handle === 'ne' || handle === 'se';
-    if (!isLeft && !isRight) return null;
+    const isTop = handle === 'top' || handle === 'nw' || handle === 'ne';
+    const isBottom = handle === 'bottom' || handle === 'sw' || handle === 'se';
     if (!(frame.parentElement instanceof LayoutPageElement)) return null;
     const ctx = this._spanCtxForPage(frame.parentElement as LayoutPageElement);
     if (!ctx) return null;
     const data = frame.engine?.data ?? frame.data;
     const isSpan = !!data.crossPage;
+    // 수직 성분(상/하·모서리) 프리뷰용 양자화 크기 — 커밋(_applySpanResize)이
+    // mouseup에 다시 계산하는 것과 동일한 `_computeNewSize` 규칙으로 파생한다.
+    const needsVertical = (!isLeft && !isRight) || isTop || isBottom;
+    const computed = needsVertical ? this._computeNewSize(frame, state, dx, dy) : null;
+
+    if (!isLeft && !isRight) {
+      if (!isSpan || !computed) return null;
+      const vertical = resolveCrossPage(
+        spanRowDocMeta(ctx.engine),
+        spanRowPagesData(ctx.engine),
+        ctx.ownerEntry.pageIndex,
+        { ...data, top: computed.top, height: computed.height },
+      );
+      if (!vertical) return null;
+      return {
+        rect: { left: vertical.renderRect.left, top: vertical.renderRect.top, width: vertical.renderRect.width, height: vertical.renderRect.height },
+        override: { renderRect: vertical.renderRect, spanWidthMm: vertical.spanWidthMm, spanHeightMm: vertical.renderRect.height, totalColumns: vertical.totalColumns },
+      };
+    }
+
     const manager = this._manager;
     const edgeRowMm = ctx.originLeftMm + manager.screenPxToMm(state.lastClientX - ctx.originLeft);
     if (!isSpan) {
@@ -2522,6 +2564,13 @@ export class LayoutEditController {
     const placement = isLeft
       ? encodeSpanResizeLeft(ctx.rowPages, ctx.ownerEntry.pageNumber, data, edgeRowMm)
       : encodeSpanResizeRight(ctx.rowPages, ctx.ownerEntry.pageNumber, data, edgeRowMm);
+    // B-36: 모서리의 수직 성분을 커밋과 동일 규칙(top: isTop만, height: 상/하
+    // 성분 모두)으로 프리뷰 배치에 병합한다 — 커밋은 placement 적용 후
+    // computed.top/height를 덮어쓴다.
+    const fd = placement.frameData;
+    const previewFd = (isTop || isBottom) && computed
+      ? { ...fd, top: isTop ? computed.top : fd.top, height: computed.height }
+      : fd;
     // 폴백(단일 면 결과)이 gridCalculator를 소유한 엔트리 객체 자체를 필요로 하므로
     // find를 유지한다 — leftMm만 소비하는 사이트들은 공유 ownerLeftMm을 쓴다.
     const newOwnerEntry = ctx.rowPages.find(e => e.pageIndex === placement.ownerPageIndex);
@@ -2530,21 +2579,56 @@ export class LayoutEditController {
       spanRowDocMeta(ctx.engine),
       spanRowPagesData(ctx.engine),
       placement.ownerPageIndex,
-      placement.frameData,
+      previewFd,
     );
     if (resolution) {
       return {
-        left: resolution.renderRect.left + offsetMm,
-        top: resolution.renderRect.top,
-        width: resolution.renderRect.width,
-        height: resolution.renderRect.height,
+        rect: { left: resolution.renderRect.left + offsetMm, top: resolution.renderRect.top, width: resolution.renderRect.width, height: resolution.renderRect.height },
+        override: { renderRect: resolution.renderRect, spanWidthMm: resolution.spanWidthMm, spanHeightMm: resolution.renderRect.height, totalColumns: resolution.totalColumns },
       };
     }
     // 단일 면(축소/소거) 결과 — descriptor가 없으므로 선언 기하 렌더 공식
-    // (declaredRenderRectOf)으로 프리뷰 rect를 계산한다.
-    const fd = placement.frameData;
+    // (declaredRenderRectOf)으로 프리뷰 rect를 계산한다. 콘텐츠 재래핑은 단일 면
+    // 오버라이드(totalColumns = 단일 면 width)로 균등 단 그리드를 만들어 단일 면
+    // 기하를 추적한다 — 균등 페이지에서 소유 면 그리드와 동일 열 폭이라
+    // 커밋(비걸침 소유 면 그리드)과 정합한다. de-span(null)은 _data.width(원본)로
+    // 한 번만 재래핑하고 이후 no-op이라 축소 폭을 추적하지 못한다.
     const ownerEntry = newOwnerEntry ?? ctx.ownerEntry;
-    return declaredRenderRectOf(fd, ownerEntry, offsetMm);
+    const rect = declaredRenderRectOf(previewFd, ownerEntry, offsetMm);
+    const singleFaceOverride: CrossPageSpanOverride = {
+      renderRect: rect,
+      spanWidthMm: rect.width,
+      spanHeightMm: rect.height,
+      totalColumns: (previewFd.position ?? 'static') === 'static' ? Math.max(1, previewFd.width) : undefined,
+    };
+    return { rect, override: singleFaceOverride };
+  }
+
+  /**
+   * 걸침 리사이즈 중 스팬 텍스트를 예정 기하로 재래핑한다 (콘텐츠 프리뷰).
+   *
+   * 프리뷰 해석 오버라이드를 프레임 엔진에 일시 적용한다. `applyCrossPageSpan`
+   * 은 descriptor(`_data.crossPage`)와 `_dirty`를 건드리지 않아(스냅숏 경계는
+   * 커밋 소유) 제스처 중 일시 오버라이드로 안전하며, mouseup 커밋
+   * (`_applySpanResize` → doc.layout)이 실제 해석으로 재적용한다.
+   * 단일 면 축소 폴백도 단일 면 오버라이드(totalColumns = 단일 면 width)로
+   * 전달돼 텍스트가 축소 폭을 계속 추적한다(de-span(null)은 _data.width 원본으로
+   * 한 번만 재래핑해 축소 폭을 추적하지 못한다).
+   * C-3은 F-6의 **문서 전체 재해석**(descriptor 변이 → `_requestDocumentLayout`
+   * → O(면수×프레임수²) + 관여 면 전 문단 재래핑)을 금지하며, 여기는 단일
+   * 스팬 텍스트만 재래핑한다(비걸침 리사이즈와 동일 비용, `DocumentEngine.layout()` 0회).
+   *
+   * @param frame - 리사이즈 대상 frame
+   * @param override - 프리뷰 해석 오버라이드 (단일 면도 오버라이드로 전달)
+   * @returns 없음
+   * @throws 없음
+   */
+  private _applySpanResizeContentPreview(frame: LayoutFrameElement, override: CrossPageSpanOverride | null): void {
+    const engine = frame.engine;
+    if (!engine) return;
+    if (engine.applyCrossPageSpan(override)) {
+      frame.refreshCrossPageLayout();
+    }
   }
 
   /** 프리뷰 렌더 사각형(mm, 부모 로컬)을 호스트 inline 박스에 반영한다. */
