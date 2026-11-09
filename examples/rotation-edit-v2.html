@@ -82,6 +82,53 @@
             type: 'frame', id: 'emptyframe', position: 'absolute',
             left: 130, top: 200, width: 40, height: 40, zIndex: 1,
           },
+          {
+            // V2-16: 원점 밖(absLeft=90) 부모 + 45° 회전 자식 — 자식 min-bound가
+            // 페이지 절대 right가 아닌 부모 로컬 right로 계산되는지 검증한다.
+            // 부모 우측 핸들 (px 511, 872)은 다른 테스트의 mousedown 지점과 무겹침.
+            type: 'frame', id: 'parentframe', position: 'absolute',
+            left: 80, top: 195, width: 40, height: 40, zIndex: 1,
+            children: [
+              {
+                type: 'frame', id: 'childframe', position: 'absolute',
+                left: 10, top: 10, width: 20, height: 20, rotation: 45, zIndex: 1,
+              },
+            ],
+          },
+          {
+            // V2-17: 90° 회전 프레임 + 이미지(objectFit none — 명시 x/y/w/h) —
+            // 화면 우측 드래그가 이미지 로컬 y(부모 absTransform 역회전)로 강등되는지.
+            // 이미지 중심 (px 341, 527)은 static/rotframe 핸들 대역과 무겹침.
+            type: 'frame', id: 'imgframe', position: 'absolute',
+            left: 60, top: 115, width: 40, height: 18, rotation: 90, zIndex: 1,
+            children: {
+              id: 'img-1', type: 'image',
+              x: 20, y: 12, width: 8, height: 4, objectFit: 'none',
+              url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+            },
+          },
+          {
+            // V2-18: 90° 회전 프레임 + 2열 테이블 — 화면 세로 드래그가 로컬 x
+            // (컬럼 폭)로 강등되는지. 실측教训: staticframe 좌측 핸들(성장 전·후
+            // 모두 px y≈522) 대역과 겹치면 DOM-마지막 tabframe이 mousedown을
+            // 탈취한다 — 좌하단 밴드(px 133..360, 737..813)로 200px+ 분리.
+            // plainframe 영역 안에 있으나 tabframe이 위에 그려지고 plain은 8e에서
+            // 프로그래밍 선택만 사용(마우스 무관)하므로 영향이 없다.
+            type: 'frame', id: 'tabframe', position: 'absolute',
+            left: 20, top: 180, width: 60, height: 20, rotation: 90, zIndex: 1,
+            children: {
+              id: 'tbl-1', type: 'table', colWidths: [30, 30],
+              children: [
+                {
+                  id: 'tbl-tr-1', type: 'tr', height: 20,
+                  children: [
+                    { id: 'tbl-td-a', type: 'td', children: [{ type: 'frame' }] },
+                    { id: 'tbl-td-b', type: 'td', children: [{ type: 'frame' }] },
+                  ],
+                },
+              ],
+            },
+          },
         ],
       };
       window.rotV2Ready = true;

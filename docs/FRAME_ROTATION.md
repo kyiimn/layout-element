@@ -236,6 +236,12 @@ fast-path 조건은 "same-frame"이 아니라 **"상대 변환이 병진 전용"
   기존 회귀 전량(transform 44/print 29/overlap 46/cross-page-rotation 21/geometry 104/
   engine-node 25/reparent 5/canvas-thread 10/thread-selection 22/document-edit 55/
   image-edit-mode 64/move-content 128/threading 115/fidelity 42/ime).
+- **v2 구현 중 발견·수정(소급)**: `_computeChildMinRightMm/BottomMm`의 회전 자식 분기가
+  자식 `rotatedAabbOf()`의 **페이지 절대** right를 `frameAbsLeft/Top` 감산 없이 부모 최소
+  폭과 비교하던 좌표 혼용 결함(V2-16 표본이 발견) — 부모 로컬 right로 강등 수정.
+  원점(absLeft=0) 부모에서만 우연히 정상이었던 v1 잠복 결함이다.
 - **v2.1 유예(명시)**: 회전 컨테이너 내 insert 드래그의 **프리뷰 박스 표시**는 AABB 역방향
-  렌더링 유지(배치 확정 좌표는 변환 매핑 소유 — B-3), 오버행 클램프의 후보 크기 재계산(R-9).
+  렌더링 유지(배치 확정 좌표는 변환 매핑 소유 — B-3), 오버행 클램프의 후보 크기 재계산(R-9),
+  브라우저 SAT 걸침 표본(V2-11~13 — 엔진 계약은 verify-cross-page-rotation 21/0 실증)·
+  회전 스레드/IME 표본(V2-14/15 — G-7/G-8 shadow 상속 구조 + 기존 suite 방어).
 3. `rotation` 단위 도, 정규화 `[-180, 180)`.

@@ -707,6 +707,143 @@ console.log('\n[8f] 회전 컨테이너 placegun 배치 (V2-10, B-3)');
     `left=${r.left} top=${r.top} expect≈15/15`);
 }
 
+// ═══ 8g. 회전 자식 min-bound (V2-16 — 부모 로컬 좌표 강등) ═══
+// 결함 재현 계약: 감산 누락(구 코드) 시 페이지 절대 right(~174mm)가 최소 폭이 되어
+// 축소 드래그가 부모를 시작 폭(40)보다 크게 점프시킨다 — 수정 후 부모 로컬
+// 자식 AABB right(~34.14)에 클램프된다.
+console.log('\n[8g] 회전 자식 min-bound (V2-16)');
+{
+  await page.reload();
+  await page.waitForFunction(() => window.rotV2Ready === true, { timeout: 30_000 });
+  const prep = await page.evaluate(() => {
+    const doc = document.getElementById('page');
+    const manager = doc.editManager;
+    manager.layoutEditMode = true;
+    manager.snapEnabled = false;
+    manager.clearLayoutSelection(false);
+    const parent = document.getElementById('parentframe');
+    const child = document.getElementById('childframe');
+    manager.selectLayout(parent);
+    const aabb = child.engine.rotatedAabbOf();
+    const hr = parent.shadowRoot.querySelector('.resize-handle[data-handle="right"]').getBoundingClientRect();
+    return {
+      hx: hr.left + hr.width / 2, hy: hr.top + hr.height / 2,
+      startW: parent.width,
+      expectedMin: (aabb.absLeft + aabb.absWidth) - parent.absLeft,
+      skeletonRight: child.left + child.width,
+    };
+  });
+  await page.waitForTimeout(150);
+  await page.mouse.move(prep.hx, prep.hy);
+  await page.mouse.down();
+  await page.mouse.move(prep.hx - 600, prep.hy, { steps: 8 });
+  await page.waitForTimeout(150);
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  const after = await page.evaluate(() => {
+    const doc = document.getElementById('page');
+    const manager = doc.editManager;
+    const w = document.getElementById('parentframe').width;
+    manager.clearLayoutSelection(false);
+    manager.layoutEditMode = false;
+    manager.snapEnabled = true;
+    return w;
+  });
+  check('8g-a. 회전 자식 min-bound — 부모 로컬 AABB right에 클램프 (V2-16)',
+    Math.abs(after - prep.expectedMin) <= 0.1,
+    `w=${after.toFixed(2)} expect=${prep.expectedMin.toFixed(2)}`);
+  check('8g-b. 축소 성립 (페이지 절대 right 점프 결함 방어 — w < 시작 폭)',
+    after < prep.startW && after > prep.skeletonRight,
+    `w=${after.toFixed(2)} start=${prep.startW} skeletonRight=${prep.skeletonRight} (과대 포함 방향)`);
+}
+
+// ═══ 8h. 회전 프레임 내부 이미지 드래그 (V2-17, §4-12) ═══
+console.log('\n[8h] 회전(90°) 프레임 내부 이미지 드래그 (V2-17)');
+{
+  await page.reload();
+  await page.waitForFunction(() => window.rotV2Ready === true, { timeout: 30_000 });
+  const prep = await page.evaluate(() => {
+    const doc = document.getElementById('page');
+    const manager = doc.editManager;
+    manager.clearLayoutSelection(false);
+    manager.layoutEditMode = false;
+    const img = document.querySelector('#imgframe x-layout-image');
+    const frame = document.getElementById('imgframe');
+    const ok = manager.focusImage(img);
+    const ir = img.getBoundingClientRect();
+    return {
+      focused: ok && manager.focusedImage === img,
+      x: ir.left + ir.width / 2, y: ir.top + ir.height / 2,
+      startX: img.x, startY: img.y,
+      expect: window.__rotV2.inverseRotateDelta(frame.engine.absTransform, manager.screenDeltaToMm(40), 0),
+    };
+  });
+  check('8h-전. 이미지 편집 모드 진입 (focusImage)', prep.focused === true);
+  await page.waitForTimeout(200);
+  await page.mouse.move(prep.x, prep.y);
+  await page.mouse.down();
+  await page.mouse.move(prep.x + 40, prep.y, { steps: 8 });
+  await page.waitForTimeout(150);
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  const after = await page.evaluate(() => {
+    const doc = document.getElementById('page');
+    const manager = doc.editManager;
+    const img = document.querySelector('#imgframe x-layout-image');
+    const r = { x: img.x, y: img.y };
+    manager.blurImage();
+    return r;
+  });
+  check('8h-a. 화면 우측 드래그 → 이미지 x 불변 (θ=90: 화면 우측 = 로컬 ±y)',
+    Math.abs(after.x - prep.startX) <= 0.05,
+    `x ${prep.startX}→${after.x} (expect ${prep.startX + prep.expect.dx.toFixed(2)})`);
+  check('8h-b. 화면 우측 드래그 → 로컬 y 강등 정합 (소유 프레임 역회전)',
+    Math.abs(after.y - (prep.startY + prep.expect.dy)) <= 0.05,
+    `y ${prep.startY}→${after.y} expect ${prep.startY + prep.expect.dy.toFixed(2)}`);
+}
+
+// ═══ 8i. 회전 프레임 내부 테이블 리사이즈 (V2-18, §4-12) ═══
+console.log('\n[8i] 회전(90°) 프레임 내부 테이블 리사이즈 (V2-18)');
+{
+  await page.reload();
+  await page.waitForFunction(() => window.rotV2Ready === true, { timeout: 30_000 });
+  const prep = await page.evaluate(() => {
+    const doc = document.getElementById('page');
+    const manager = doc.editManager;
+    manager.layoutEditMode = true;
+    manager.clearLayoutSelection(false);
+    const frame = document.getElementById('tabframe');
+    const table = document.querySelector('#tabframe x-layout-table');
+    const tdA = table.items[0].items[0];
+    const h = table.shadowRoot.querySelector('.table-resize-handle[data-handle="v-1"]');
+    const hr = h.getBoundingClientRect();
+    return {
+      hx: hr.left + hr.width / 2, hy: hr.top + hr.height / 2,
+      startColW: tdA.engine.absRect.absWidth,
+      expectDx: window.__rotV2.inverseRotateDelta(frame.engine.absTransform, 0, manager.screenDeltaToMm(40)).dx,
+    };
+  });
+  await page.waitForTimeout(150);
+  await page.mouse.move(prep.hx, prep.hy);
+  await page.mouse.down();
+  await page.mouse.move(prep.hx, prep.hy + 40, { steps: 8 });
+  await page.waitForTimeout(150);
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  const after = await page.evaluate(() => {
+    const doc = document.getElementById('page');
+    const manager = doc.editManager;
+    const table = document.querySelector('#tabframe x-layout-table');
+    const w = table.items[0].items[0].engine.absRect.absWidth;
+    manager.clearLayoutSelection(false);
+    manager.layoutEditMode = false;
+    return w;
+  });
+  check('8i-a. 화면 세로 드래그 → 컬럼 폭(로컬 x) 강등 정합 (θ=90, V2-18)',
+    Math.abs((after - prep.startColW) - prep.expectDx) <= 0.1,
+    `colW ${prep.startColW}→${after} expectΔ=${prep.expectDx.toFixed(2)}`);
+}
+
 // ═══ 10. 통합 — θ=180 printPostData (V2-19 인쇄 측면, A-1/isTranslationOnly) ═══
 console.log('\n[10] θ=180 printPostData rotation 포함 (V2-19)');
 {
@@ -719,20 +856,26 @@ console.log('\n[10] θ=180 printPostData rotation 포함 (V2-19)');
     if (typeof pd === 'function') pd = pd.call(eng);
     const serialized = JSON.stringify(pd);
     const m = serialized.match(/"rotation"\s*:\s*(-?\d+(?:\.\d+)?)/g) ?? [];
+    const allRotations = m.map(s => parseFloat(s.split(':')[1]));
     f.rotation = 0;
     await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
-    const cleared = JSON.stringify(
-      (() => { let p2 = eng.printPostData; if (typeof p2 === 'function') p2 = p2.call(eng); return p2; })(),
-    );
-    return { matches: m.map(s => parseFloat(s.split(':')[1])), clearedHasRotation: /"rotation"\s*:/.test(cleared) };
+    let p2 = eng.printPostData;
+    if (typeof p2 === 'function') p2 = p2.call(eng);
+    const cleared = JSON.stringify(p2).match(/"rotation"\s*:\s*(-?\d+(?:\.\d+)?)/g) ?? [];
+    const clearedRotations = cleared.map(s => parseFloat(s.split(':')[1]));
+    return { rotations: allRotations, clearedRotations };
   });
-  const has180 = r.matches.some(v => Math.abs(Math.abs(v) - 180) < 0.001);
+  const has180 = r.rotations.some(v => Math.abs(Math.abs(v) - 180) < 0.001);
   // 프레임 항목(isTranslationOnly 게이트 — A-1)과 문단 항목(effectiveRotationDeg)이
   // 모두 rotation을 내야 정합이다. M-6 변이 시 프레임 항목만 소실되어 1건이 된다.
+  const count180 = r.rotations.filter(v => Math.abs(Math.abs(v) - 180) < 0.001).length;
   check('10a. θ=180 printPostData에 rotation ±180 포함 (A-1 — print 미회전 결함 방어)',
-    has180 === true && r.matches.length >= 2, `rotations=[${r.matches.join(',')}]`);
-  check('10b. rotation=0 복귀 후 printPostData rotation 필드 부재 (omit-when-zero)',
-    r.clearedHasRotation === false);
+    has180 === true && count180 >= 2, `rot180=[${r.rotations.filter(v => Math.abs(Math.abs(v) - 180) < 0.001).join(',')}] all=[${r.rotations.join(',')}]`);
+  // 픽스처에 상시 회전 프레임(45°/90°)이 있으므로 "전체 부재"가 아니라
+  // rotframe의 ±180 항목 소멸(omit-when-zero)을 단언한다.
+  const clearedHas180 = r.clearedRotations.some(v => Math.abs(Math.abs(v) - 180) < 0.001);
+  check('10b. rotation=0 복귀 후 ±180 항목 부재 (omit-when-zero)',
+    clearedHas180 === false, `cleared=[${r.clearedRotations.join(',')}]`);
 }
 
 check('9z. 페이지 에러 없음', pageErrors.length === 0, pageErrors.join('; ').slice(0, 200));

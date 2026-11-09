@@ -2199,9 +2199,13 @@ export class LayoutEditController {
       if (child instanceof LayoutFrameElement) {
         // 회전 자식(FRAME_ROTATION.md §6.2): 스켈레톤 absRect는 과소 포함이므로
         // 쿼드 AABB(rotatedAabbOf — 엔진 값)를 사용한다 — 과대 포함 방향.
+        // rotatedAabbOf는 **페이지 절대** 좌표를 반환하므로 비회전 분기와 동일하게
+        // 부모 절대 원점을 감산해 부모 로컬 right로 강등한다 (V2-16 결함 수정 —
+        // 감산 누락 시 원점 밖 부모에서 페이지 절대 right가 최소 폭이 되어
+        // 축소가 시작 폭보다 큰 값으로 점프했다).
         if (child.rotation !== undefined) {
           const aabb = child.engine?.rotatedAabbOf();
-          const childRightMm = aabb ? aabb.absLeft + aabb.absWidth : 0;
+          const childRightMm = aabb ? (aabb.absLeft - frameAbsLeft) + aabb.absWidth : 0;
           if (childRightMm > maxRightMm) maxRightMm = childRightMm;
           continue;
         }
@@ -2227,7 +2231,7 @@ export class LayoutEditController {
         // right 방향과 동일 계약.
         if (child.rotation !== undefined) {
           const aabb = child.engine?.rotatedAabbOf();
-          const childBottomMm = aabb ? aabb.absTop + aabb.absHeight : 0;
+          const childBottomMm = aabb ? (aabb.absTop - frameAbsTop) + aabb.absHeight : 0;
           if (childBottomMm > maxBottomMm) maxBottomMm = childBottomMm;
           continue;
         }
