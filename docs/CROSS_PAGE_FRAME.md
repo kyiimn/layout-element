@@ -1107,6 +1107,18 @@ R1 조사에서 발견해 후보로 보고했던 B-35를 수정했다. `declared
 
 **검증**: move-content 128 ALL PASS · document-edit 55 · geometry 104 · edit/render/multipage/vpin/overflow 브라우저 5종 · fidelity 42 · threading 17 · print-node 14 · rotation 21 · overlap-node 16 · overlap 6 · transient-image-overlay 4 · rotation-reparent 5 · gutter 11 · engine-node 25 ALL PASS · tsc 0에러 · dist 스탬프 `c7da6ace20b5` · pdf-gen 40/40.
 
+### 22.18 B-38 — 걸침 텍스트 오버플로 표시 canvas 모드 누락 (2026-11-09, 사용자 보고)
+
+**사용자 보고**: "걸침 텍스트프레임에서는 텍스트 오버플로 처리가 안됩니다."
+
+**실측 재현**: `render-error` 이벤트와 `overflow` 값(261)은 정상 발화하지만, **시각적 오버플로 표시(빨간 스트립)가 canvas 기본 렌더 모드에서 통째로 누락**됐다. §8.3의 걸침 표시(`_applySpanOverflowIndicator`)는 DOM 모드의 마지막 `x-layout-column` boxShadow를 썼는데, 기본 렌더 모드(`DEFAULT_PARAGRAPH_RENDER_MODE='canvas'`)에는 컬럼 요소가 없어 `querySelectorAll('x-layout-column')`이 0개 → 표시 미적용. 비걸침은 호스트 boxShadow(렌더 모드 무관)라 정상 동작해 비대칭이었다. 기존 검증(`verify-cross-page-overflow-indicator-browser`)은 `renderMode='dom'`을 강제해 이 공백을 못 잡았다.
+
+**수정**: canvas 페인트에 걸침 오버플로 스트립을 그린다 — `LayoutCanvasElement`에 `overflowIndicator` 플래그(setter가 재페인트 예약, skip 게이트 키에 `:ovf{0|1}` 포함)를 추가하고, `_paintOverflowIndicator`가 마지막 단 하단 8px(`engine.columnLeftOffset(n-1)`·`columnWidths[n-1]` — drawList와 동일 0-기반 콘텐츠 좌표)를 빨강으로 채운다. `_renderCanvas`가 `overflowIndicator = _hasOverflow && _isSpanChild()`로 설정 — §8.3의 기존 분기(걸침=마지막 단/비걸침=호스트)를 canvas가 소비한다. `columnLeftOffset`을 public으로 승격.
+
+**회귀 표본** (overflow-indicator 8→12항목): canvas 기본 모드에서 스팬 오버플로 플래그 ON·호스트 무스트립(거터 비침 방지)·비걸침 호스트 스트립 유지·오버플로 없는 스팬 무표시 단언 + 마지막 단 하단 픽셀 실측(stripAlpha 255·이전 단 0).
+
+**검증**: overflow-indicator 12 ALL PASS · render-browser·remount-canvas·canvas-thread-editing·visual-render ALL PASS · 전 패밀리(move-content 128·geometry 104·fidelity 42·threading 17·print-node 14·rotation 21·overlap-node 16·overlap 6·transient-image-overlay 4·rotation-reparent 5·gutter 11·edit/render/multipage/vpin 브라우저) ALL PASS · engine-node 25 · tsc 0에러 · dist 스탬프 `f5722b9121cd` · pdf-gen 40/40.
+
 ---
 
 ## 23. 추후 과제 — 즉시 착수 가능한 구현 지침 (미착수)

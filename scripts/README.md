@@ -32,7 +32,7 @@
 | `verify-transient-image-overlay.mjs` | 정합성 (Node) | 크로스페이지 드래그 중 이미지(contour) 임시 오버레이 병진 — `TransientImageOverlay.displayRect` 대상 페이지 좌표 병진, `computeTextWrap` 병진 불변(부분 x 오프셋 byte-identical), 비교차 라인 NONE | ALL PASS |
 | `verify-rotation-reparent.mjs` | 정합성 (브라우저) | 회전 frame reparent(v1 가드 해제) — 회전 frame 드롭 시 p1→p2 이동/rotation 보존/position 유지/런타임 에러 0 | ALL PASS (서버 없으면 자동 스폰) |
 | `verify-row-table.mjs` | 정합성 (브라우저) | 행 테이블 ↔ `_layoutPageOrder` 배치 일치 — `buildRowTable` leftMm/row 예측 vs 실제 문서 DOM(spread 1/2/4 × pageStart left/right, A7 행 내 상단 정렬) | ALL PASS (26항목) |
-| `verify-cross-page-overflow-indicator-browser.mjs` | 정합성 (브라우저) | A6 오버플로 표시(§8.3) — 걸침은 호스트 스트립 제거·마지막 컬럼 하단만 빨강·앞선 컬럼 무표시, 비걸침은 기존 호스트 스트립 유지, 오버플로 없는 스팬 무표시, 런타임 에러 0 | ALL PASS (8항목) |
+| `verify-cross-page-overflow-indicator-browser.mjs` | 정합성 (브라우저) | A6 오버플로 표시(§8.3) — 걸침은 호스트 스트립 제거·마지막 컬럼 하단만 빨강·앞선 컬럼 무표시, 비걸침은 기존 호스트 스트립 유지, 오버플로 없는 스팬 무표시, **canvas 기본 모드 오버플로 표시**(마지막 단 하단 canvas 스트립, B-38), 런타임 에러 0 | ALL PASS (12항목) |
 | `verify-cross-page-multipage-edit-browser.mjs` | 정합성 (브라우저) | 다중 면·우측 시작 insert 좌표 — 3면 좌측 시작(2면→3면)과 spread2 pageStart:right(2면→3면)에서 소유 면이 1면으로 튀지 않고 2면에 생성됨(H4 회귀) | ALL PASS |
 | `verify-cross-page-vpin-browser.mjs` | 정합성 (브라우저) | C3 가상화 소유 면 pin(§8.4) — setMountManager 배선·타깃 면 마운트 시 소유 면 pin·소유 면만 마운트 시 무pin·빈 입력 (5항목) | ALL PASS |
 | `verify-cross-page-render-browser.mjs` | 정합성 (브라우저) | 걸침 프레임 렌더 — 스팬 폭/좌표(mm)·텍스트 호스트 폭·연속 균등 단 컬럼(7)·관여 면 containment 완화(A1)·z>=1(A8)·플래그 OFF 클린업·G-5 걸친 면 foreign overlay 회피 및 DOM render() 후 유지(F-4)·**canvas 모드 잉크 관통(rev 7 — 앱 기본 canvas + 스토리 체인 + pageStart:'right' 스프레드에서 비트맵 잉크가 소유 면 경계 통과·스팬 전폭 ±2mm)**·런타임 에러 0 | ALL PASS |
