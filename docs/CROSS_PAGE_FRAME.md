@@ -1033,6 +1033,16 @@ B-32가 활성/타깃 확정 경로를 미러로 만든 것을 전제로, 드래
 
 **검증**: 전 크로스페이지 패밀리 ALL PASS(move-content 101 — U 7항목 포함 · document-edit 55 · geometry 104 · overlap 6 · threading 17 · fidelity 42 · print-node 14 · rotation 21 · overlap-node 16 · 브라우저 5종 · gutter 11 · rotation-reparent 5 · transient-image-overlay 4 · row-table · engine-node 25) · **검출력 재실증**: 헬퍼의 스팬 pre-check 제거 변이 → A·B·D·E·F·U 다중 FAIL(수트 전체가 재구조된 경로를 감지) → 복원 후 ALL PASS · tsc 0에러 · dist 스탬프 `0027afc749b3` · pdf-gen 40/40.
 
+### 22.13 R3 — 걸침 편집 공유 기하 문맥 `span-edit-context.ts` (2026-11-09, 리팩터링 조사 A3·A4·A6)
+
+LEC·InsertController가 각자 유지하던 걸침 편집 기하 코드를 공유 모듈(`src/edit/span-edit-context.ts`)로 통합했다. 문서 엔진 표면은 순환 import 회피를 위해 덕타이핑을 유지한다(DocumentEngine 직접 import 금지 — 기존 두 타입 블록의 주석 계약 승계). **행동 불변.**
+
+1. **쌍둥이 소거 (A3)**: `_spanCtxForPage`(LEC) ≈ `_spanRowContext`(IC) ~45행 2중 → 공유 `buildSpanRowContext`(행 테이블 단일 소스 — 페이지 수집·메타·소유 엔트리 id 우선/pageNumber 폴백 매칭·행 페이지·화면/mm 원점). 컨트롤러 특화 입력만 잔류: LEC는 소유 면 파라미터, IC는 시작 커서 좌표의 면 해석. `_resolveSpanDocHost`/`_resolveSpanDoc`(~8행 ×2) → 공유 `resolveSpanDocHost`. 타입 2중(SpanEditDocEngine/SpanEditDocHost + IC SpanDocEngine/SpanDocHost) → SpanDocEngine·SpanDocHost·SpanRowCtx 단일화 — IC 문맥에 ownerEntry/ownerPageEl 가산 필드(소비부 영향 없음).
+2. **메타 조립 5중 (A4)**: buildRowTable 2중 + resolveCrossPage 3중의 `{width, height, spread, pageStart, paragraphStyle: ?? {}, textStyle: ?? {}}` 조립 → `spanRowDocMeta`(B-34 `?? {}` 정규화의 단일 소스) + `spanRowPagesData`.
+3. **소유 면 leftMm 조립 (A6)**: `rowPages.find(pageIndex)→?.leftMm ?? 0` 3중 중 2곳(드롭 프리뷰 오프셋·insert 렌더 기준) → 공유 `ownerLeftMm`. **1곳(리사이즈 프리뷰의 단일 면 폴백)은 gridCalculator를 소유한 엔트리 객체 자체를 소비하므로 find를 유지**했다 — 헬퍼 치환 시 tsc가 잔존 소비를 적발해 즉시 원문 복구 + 이탈 방어 주석("왜 이 사이트만 통합 안 했는가")을 남겼다. 이것이 R3 실행 중 유일한 실제 함정이었다.
+
+**검증**: 전 크로스페이지 패밀리 ALL PASS(move-content 101 · document-edit 55 · geometry 104 · overlap 6 · threading 17 · fidelity 42 · print-node 14 · rotation 21 · overlap-node 16 · 브라우저 5종 · gutter 11 · rotation-reparent 5 · transient-image-overlay 4 · row-table · engine-node 25) · **검출력**: `resolveSpanDocHost` 항상 null 변이 → 44 FAIL(공유 경로 부하 실증) → 복원 ALL PASS · tsc 0에러 · dist 스탬프 `9d46cf75a552`(137→138 파일 — 신규 모듈 .d.ts) · pdf-gen 40/40.
+
 ---
 
 ## 23. 추후 과제 — 즉시 착수 가능한 구현 지침 (미착수)
