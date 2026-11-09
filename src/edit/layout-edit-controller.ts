@@ -8,10 +8,11 @@ import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
 import { genUUID, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid, mmToColumns, mmToColumnsCeil } from "@/utils";
 import { EditManager } from "./edit-manager";
-import { TransientOverlay, inverseRotateDelta, buildRowTable, rowPagesOf, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage } from "@/engine";
-import type { GridCalculatorEngine, FrameEngine, AbsRect, ImageEngine, RowPageEntry } from "@/engine";
+import { TransientOverlay, inverseRotateDelta, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage } from "@/engine";
+import { resolveSpanDocHost, buildSpanRowContext, spanRowDocMeta, spanRowPagesData, ownerLeftMm } from "./span-edit-context";
+import type { SpanRowCtx } from "./span-edit-context";
+import type { GridCalculatorEngine, FrameEngine, AbsRect, ImageEngine } from "@/engine";
 import type { FrameData } from "@/types/layout/frame.type";
-import type { PageData, ParagraphStyle, TextStyle } from "@/types";
 import type { TableCellSelection, CellCoord } from "@/types";
 
 /**
@@ -25,37 +26,6 @@ import type { TableCellSelection, CellCoord } from "@/types";
  * 값 조정 시 이 상수만 변경하면 된다.
  */
 const SNAP_THRESHOLD_PX = 10;
-
-/** 걸침 편집 판정용 문서 엔진 표면 (순환 import 회피 — 덕타이핑). */
-type SpanEditDocEngine = {
-  data: {
-    width: number;
-    height: number;
-    spreadPages?: number;
-    pageStart?: 'left' | 'right';
-    paragraphStyle?: ParagraphStyle;
-    textStyle?: TextStyle;
-  };
-  pageEngines: Array<{ data: PageData }>;
-};
-type SpanEditDocHost = HTMLElement & {
-  crossPageSpan?: boolean;
-  engine?: SpanEditDocEngine;
-  layout?: () => void;
-};
-
-type SpanRowCtx = {
-  doc: SpanEditDocHost;
-  engine: SpanEditDocEngine;
-  pageEls: LayoutPageElement[];
-  rowPages: RowPageEntry[];
-  ownerEntry: RowPageEntry;
-  ownerPageEl: LayoutPageElement;
-  originLeft: number;
-  originTop: number;
-  originLeftMm: number;
-  originTopMm: number;
-};
 
 /**
  * 드래그 이동 중 frame별 상태를 보관하는 인터페이스.
@@ -2496,56 +2466,10 @@ export class LayoutEditController {
     return { leftMm: centerMmX - wMm / 2, topMm: centerMmY - hMm / 2 };
   }
 
-  /** 걸침 편집 문서 호스트 (플래그 OFF/단일 페이지면 null). */
-  private _resolveSpanDocHost(): SpanEditDocHost | null {
-    const host = this._manager.pageEl;
-    const doc = host.localName === 'x-layout-document' ? host : host.closest('x-layout-document');
-    const spanDoc = (doc as unknown as SpanEditDocHost | null) ?? null;
-    return spanDoc?.crossPageSpan === true && spanDoc.engine ? spanDoc : null;
-  }
-
-  /** 페이지가 속한 스프레드 행의 기하 문맥 (행 테이블 단일 소스). */
+  /** 페이지가 속한 스프레드 행의 기하 문맥 (행 테이블 단일 소스 — 공유 `buildSpanRowContext`). */
   private _spanCtxForPage(pageEl: LayoutPageElement): SpanRowCtx | null {
-    const doc = this._resolveSpanDocHost();
-    if (!doc || !doc.engine) return null;
-    const engine = doc.engine;
-    const pageEls = [...doc.querySelectorAll<LayoutPageElement>('x-layout-page')];
-    const pagesData = pageEls
-      .map(el => el.engine?.data)
-      .filter((p): p is PageData => p !== undefined);
-    if (pagesData.length === 0) return null;
-    const meta = engine.data;
-    // B-34: 문서 스타일 미주입 시에도 엔진 경로(DocumentEngine)와 동일한 `?? {}`
-    // 정규화 — 편집/엔진 두 경로의 행 테이블 해석이 구조적으로 같다.
-    const table = buildRowTable({
-      width: meta.width,
-      height: meta.height,
-      spread: meta.spreadPages,
-      pageStart: meta.pageStart,
-      paragraphStyle: meta.paragraphStyle ?? {},
-      textStyle: meta.textStyle ?? {},
-    }, pagesData);
-    const entries = [...table.values()];
-    const ownerEntry = entries.find(e => e.pageData.id !== undefined && e.pageData.id === pageEl.id)
-      ?? entries.find(e => e.pageNumber === pageEl.pageNumber);
-    if (!ownerEntry) return null;
-    const rowPages = rowPagesOf(table, ownerEntry.pageNumber);
-    const rowEls = rowPages
-      .map(e => pageEls.find(el => (el.engine?.data.pageNumber ?? el.pageNumber) === e.pageNumber))
-      .filter((el): el is LayoutPageElement => el !== undefined);
-    if (rowEls.length === 0) return null;
-    return {
-      doc,
-      engine,
-      pageEls,
-      rowPages,
-      ownerEntry,
-      ownerPageEl: pageEl,
-      originLeft: Math.min(...rowEls.map(el => el.getBoundingClientRect().left)),
-      originTop: Math.min(...rowEls.map(el => el.getBoundingClientRect().top)),
-      originLeftMm: Math.min(...rowPages.map(e => e.leftMm)),
-      originTopMm: 0,
-    };
+    const doc = resolveSpanDocHost(this._manager.pageEl);
+    return doc ? buildSpanRowContext(doc, pageEl) : null;
   }
 
   /** 인코더 결과를 DOM에 적용한다. 소유 면이 바뀌면 재부모화한다(D-9). */
@@ -2598,15 +2522,13 @@ export class LayoutEditController {
     const placement = isLeft
       ? encodeSpanResizeLeft(ctx.rowPages, ctx.ownerEntry.pageNumber, data, edgeRowMm)
       : encodeSpanResizeRight(ctx.rowPages, ctx.ownerEntry.pageNumber, data, edgeRowMm);
+    // 폴백(단일 면 결과)이 gridCalculator를 소유한 엔트리 객체 자체를 필요로 하므로
+    // find를 유지한다 — leftMm만 소비하는 사이트들은 공유 ownerLeftMm을 쓴다.
     const newOwnerEntry = ctx.rowPages.find(e => e.pageIndex === placement.ownerPageIndex);
     const offsetMm = (newOwnerEntry?.leftMm ?? 0) - ctx.ownerEntry.leftMm;
-    const meta = ctx.engine.data;
     const resolution = resolveCrossPage(
-      {
-        width: meta.width, height: meta.height, spread: meta.spreadPages, pageStart: meta.pageStart,
-        paragraphStyle: meta.paragraphStyle ?? {}, textStyle: meta.textStyle ?? {},
-      },
-      ctx.engine.pageEngines.map(pe => pe.data),
+      spanRowDocMeta(ctx.engine),
+      spanRowPagesData(ctx.engine),
       placement.ownerPageIndex,
       placement.frameData,
     );
@@ -3543,19 +3465,14 @@ export class LayoutEditController {
     if (!dropRect) return null;
     const placement = encodeSpanDrop(ctx.rowPages, ctx.ownerEntry.pageNumber, data, dropRect);
     if (placement) {
-      const meta = ctx.engine.data;
       const resolution = resolveCrossPage(
-        {
-          width: meta.width, height: meta.height, spread: meta.spreadPages, pageStart: meta.pageStart,
-          paragraphStyle: meta.paragraphStyle ?? {}, textStyle: meta.textStyle ?? {},
-        },
-        ctx.engine.pageEngines.map(pe => pe.data),
+        spanRowDocMeta(ctx.engine),
+        spanRowPagesData(ctx.engine),
         placement.ownerPageIndex,
         placement.frameData,
       );
       if (!resolution) return null;
-      const newOwnerEntry = ctx.rowPages.find(e => e.pageIndex === placement.ownerPageIndex);
-      const offsetMm = (newOwnerEntry?.leftMm ?? 0) - ctx.ownerEntry.leftMm;
+      const offsetMm = ownerLeftMm(ctx.rowPages, placement.ownerPageIndex) - ctx.ownerEntry.leftMm;
       return {
         left: resolution.renderRect.left + offsetMm,
         top: resolution.renderRect.top,

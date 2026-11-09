@@ -4,28 +4,12 @@ import type { EditManagerHost } from "./edit-manager-host";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutFrameElement } from "@/components/layout/frame.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
-import { FrameData, TableData, TableRowData, TableCellData, PageData, ParagraphStyle, TextStyle } from "@/types";
-import { buildRowTable, rowPagesOf, encodeSpanInsert, resolveCrossPage, type RowPageEntry } from "@/engine";
+import { FrameData, TableData, TableRowData, TableCellData } from "@/types";
+import { encodeSpanInsert, resolveCrossPage } from "@/engine";
+import { resolveSpanDocHost, buildSpanRowContext, spanRowDocMeta, spanRowPagesData, ownerLeftMm } from "./span-edit-context";
+import type { SpanRowCtx } from "./span-edit-context";
 import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer, snapMmToGrid, mmToColumns } from "@/utils";
 import type { InsertMode, InsertEventDetail } from "@/types/edit";
-
-/** 걸침 삽입 판정에 필요한 문서 엔진 표면 (순환 import 회피 — 덕타이핑). */
-type SpanDocEngine = {
-  data: {
-    width: number;
-    height: number;
-    spreadPages?: number;
-    pageStart?: 'left' | 'right';
-    paragraphStyle?: ParagraphStyle;
-    textStyle?: TextStyle;
-  };
-  pageEngines: Array<{ data: PageData }>;
-};
-type SpanDocHost = EditManagerHost & HTMLElement & {
-  crossPageSpan?: boolean;
-  engine?: SpanDocEngine;
-  layout?: () => void;
-};
 
 /** 드래그-삽입을 통한 새 요소 생성을 관리하는 컨트롤러. */
 export class InsertController {
@@ -568,66 +552,13 @@ export class InsertController {
     return this._getRootContainer();
   }
 
-  /** 문서 호스트 + 걸침 플래그 (단일 페이지 레거시면 문서 없음). */
-  private _resolveSpanDoc(): SpanDocHost | null {
-    const host = this._manager.pageEl;
-    const doc = host.localName === 'x-layout-document'
-      ? host
-      : host.closest?.('x-layout-document');
-    const spanDoc = (doc as unknown as SpanDocHost | null) ?? null;
-    return spanDoc?.crossPageSpan === true && spanDoc.engine ? spanDoc : null;
-  }
-
-  /** 드래그 시작 면이 속한 스프레드 행의 기하 문맥 (걸침 비활성 시 null). */
-  private _spanRowContext(): {
-    doc: SpanDocHost;
-    engine: SpanDocEngine;
-    pageEls: LayoutPageElement[];
-    rowPages: RowPageEntry[];
-    originLeft: number;
-    originTop: number;
-    originLeftMm: number;
-    originTopMm: number;
-  } | null {
-    const doc = this._resolveSpanDoc();
-    if (!doc || !doc.engine) return null;
-    const engine = doc.engine;
-    const pageEls = [...doc.querySelectorAll<LayoutPageElement>('x-layout-page')];
-    const pagesData = pageEls
-      .map(el => el.engine?.data)
-      .filter((p): p is PageData => p !== undefined);
-    if (pagesData.length === 0) return null;
-    const meta = engine.data;
-    const table = buildRowTable({
-      width: meta.width,
-      height: meta.height,
-      spread: meta.spreadPages,
-      pageStart: meta.pageStart,
-      paragraphStyle: meta.paragraphStyle ?? {},
-      textStyle: meta.textStyle ?? {},
-    }, pagesData);
+  /** 드래그 시작 면이 속한 스프레드 행의 기하 문맥 (걸침 비활성 시 null — 공유 `buildSpanRowContext`). */
+  private _spanRowContext(): SpanRowCtx | null {
+    const doc = resolveSpanDocHost(this._manager.pageEl);
+    if (!doc) return null;
     const startPage = this._manager.resolvePageAtPoint(this._startClientX, this._startClientY);
     if (!startPage) return null;
-    const entries = [...table.values()];
-    const entry = entries.find(e => e.pageData.id !== undefined && e.pageData.id === startPage.id)
-      ?? entries.find(e => e.pageNumber === startPage.pageNumber);
-    if (!entry) return null;
-    const rowPages = rowPagesOf(table, entry.pageNumber);
-    const rowEls = rowPages
-      .map(e => pageEls.find(el => (el.engine?.data.pageNumber ?? el.pageNumber) === e.pageNumber))
-      .filter((el): el is LayoutPageElement => el !== undefined);
-    if (rowEls.length === 0) return null;
-    return {
-      doc,
-      engine,
-      pageEls,
-      rowPages,
-      originLeft: Math.min(...rowEls.map(el => el.getBoundingClientRect().left)),
-      originTop: Math.min(...rowEls.map(el => el.getBoundingClientRect().top)),
-      // 행-로컬 mm 원점 — 좌측 빈 슬롯(pageStart:'right')이 있으면 leftMm은 0이 아니다.
-      originLeftMm: Math.min(...rowPages.map(e => e.leftMm)),
-      originTopMm: 0,
-    };
+    return buildSpanRowContext(doc, startPage);
   }
 
   /** 걸침 드래그 허용 경계 — 시작 면이 속한 행의 페이지 합집합. */
@@ -671,22 +602,18 @@ export class InsertController {
       this._lastSpanRowRect = null;
       return null;
     }
-    const meta = ctx.engine.data;
-    const resolution = resolveCrossPage({
-      width: meta.width,
-      height: meta.height,
-      spread: meta.spreadPages,
-      pageStart: meta.pageStart,
-      paragraphStyle: meta.paragraphStyle ?? {},
-      textStyle: meta.textStyle ?? {},
-    }, ctx.engine.pageEngines.map(pe => pe.data), placement.ownerPageIndex, placement.frameData);
+    const resolution = resolveCrossPage(
+      spanRowDocMeta(ctx.engine),
+      spanRowPagesData(ctx.engine),
+      placement.ownerPageIndex,
+      placement.frameData,
+    );
     if (!resolution) {
       this._lastSpanRowRect = null;
       return null;
     }
     this._lastSpanRowRect = rowRect;
-    const ownerEntry = ctx.rowPages.find(e => e.pageIndex === placement.ownerPageIndex);
-    const renderLeftMm = (ownerEntry?.leftMm ?? 0) + resolution.renderRect.left;
+    const renderLeftMm = ownerLeftMm(ctx.rowPages, placement.ownerPageIndex) + resolution.renderRect.left;
     const renderTopMm = resolution.renderRect.top;
     const screenPpm = manager.pageEl.ppm * manager.scale;
     return {
