@@ -785,6 +785,7 @@ R-1 쿼드 2+ 면 교차 시 descriptor 없이 레지스트리 자동 등록 · 
 12. **존재하지 않는 타입·메서드로 새 계약 만들기 — 금지**(rev 6 F-9/F-12): `OverlayEngineItem`, `TransientOverlay._computeMovedTransformS`, `declaredAbsWidth` GC 분리. 오버레이 계층은 `FrameEngineParent.foreignOverlays` + `TransientOverlay` → `FrameEngine` 캐스팅 선례만 쓴다. **rev 7 추가: composite(면별 단 슬라이스 + 거터 gap) 재도입 금지** — 스팬 내부 그리드는 `_spanGridOptions`의 연속 균등 단만 허용한다.
 13. `FrameEngine.overlayElements` 병합 시 `this._parent instanceof PageEngine` — 금지(순환 import, F-11). `this._parent.foreignOverlays ?? []` + `isDocument` 덕타이핑만.
 14. **타 면 셀 스냅(`_snapCrossPageStaticPreview`)의 활성화만 기반 발동 — 금지**(B-31): 스냅 프리뷰는 cross-page 활성화(`_boxCrossState` — 상자 우단 기준)만으로 발동하지 않으며 **커밋의 reparent 조건(커서 ∪ 상자 좌단이 타 면 위 — mouseup의 `cursorOverOther` ∪ `_boxDropAnchor`와 동일 자)** 로 게이트된다. 활성화 기준을 변경하는 수정(커서→상자 등)은 [활성화 직후 ~ `encodeSpanDrop` remaining≥1 임계] 사각지대를 정밀 스텝 드래그 표본으로 같은 커밋에 포함해야 한다(L2 — 게이트 제거 시 teleport=7/8 FAIL로 검출력 실증). 활성화 도메인만 넓히고 하위 프리뷰 분기의 암묵 전제를 재검증하지 않으면 프리뷰 ≢ 커밋이 재발한다 — 상세 규칙: `RULES.md` §2.11.
+15. **다중 선택 커밋 경로의 활성 전용 조기 return — 금지**(B-32): `_finalizeDrop`에서 활성 frame의 스팬 커밋(`_applySpanDrop` true)이 `return`으로 다중 선택 타깃 루프를 우회하면 타깃이 인라인 프리뷰 잔채·중간 클램프 값에 방치된다(미통지·미종결). 활성 커밋은 플래그로 마치고 타깃 루프는 **항상** 실행해야 하며, 타깃도 활성과 동일한 `_applySpanDrop` 선행으로 커밋한다(프리뷰가 타깃에도 B-21 스트래들을 보이므로 프리뷰 ≡ 커밋). 검출력: move-content U 섹션(변이 A·B로 FAIL 실증).
 
 ---
 
@@ -992,6 +993,22 @@ layout-ui는 **dist**를 import한다. 2차 구현에서 페이즈별 재빌드 
 2. `_onMouseMove` — 다중 선택 대상 state의 `lastClientX/Y` 갱신(활성 frame만 갱신되던 잠복 결함 — 대상은 (0,0)에 잔류해 freeCenter 파생이 타 면 좌상단 클램프되는 B-23 계열 앵커 부패). document-edit 시나리오 7이 이 결함의 ms-b 착지(타 면 좌상단 클램프)에 암묵적으로 기대고 있어 드롭 지점을 **클램프 없이 나란히 착지**(ms-a 0-1단·ms-b 2-3단)로 교정하고 **보조 프레임 상대 오프셋 보존 단언**을 신설, 8b 중첩 reparent 대상 모호성을 해소했다.
 
 **검증**: 재현 스크립트로 순간이동 소거 확인(decl 추종 → tfm 자유 추종 → inline 스트래들 — 모드 전이 연속). **move-content L2 신설** (캐치 구간 순간이동 0·자유 추종 drift 11.9mm·캐치 돌파 스트래들 w=86.1mm 폴드 관통·드롭 커밋≡프리뷰·콘텐츠 보존 — **94항목**). **검출력**: 게이트 제거 시 L2가 teleport=7/8 샘플·drift=74.7mm로 즉시 FAIL. document-edit **55항목**(신설 2항목 포함) 전 수트 ALL PASS · 브라우저 12종 ALL PASS · Node 크로스페이지 전 수트 ALL PASS · tsc 0에러 · dist 스탬프 `6c492a177104` (엔진 무변경 — snapshot·pdf-gen은 rev 7 결과 승계).
+
+### 22.10 B-32~B-34 — 다중 선택 스팬 커밋·사문 전환 분기·docMeta 정합 (2026-11-09, 리팩터링 사전 조사 파생)
+
+리팩터링 가능성 조사(중복 A1~A10·사문 B·비대칭 C1~C3)의 판정을 받아 수정했다. 조사 중 발견된 사실: 마우스 커밋 경로의 position 변환(`converted`) 분기는 **생산부가 전체 src에 0곳**인 사문이었다 — `_computeNewPosition`·`clampStaticToContainer` 어디서도 `converted`를 만들지 않아 6개 소비 분기(활성/타깃 mousemove·mouseup 4곳 + `_applyReparentDragMove` 2곳)가 전부 도달 불가능했다. C2로 보고했던 "전환 시 startMouse 리셋·spanStartRect 미갱신 페어링 어긋남"은 이 사문 안의 잠재 결함이었다.
+
+**B-32 다중 선택 타깃 스팬 커밋 (C1)** — 다중 선택 드래그에서 비걸침 타깃의 프리뷰는 `_spanDragPreviewRect`가 활성과 동일한 B-21 스트래들을 보이는데 커밋은 활성 frame만 `_applySpanDrop`을 통과했다. 실측 재현으로 **2계층**임을 확인했다:
+1. `_finalizeDrop` 활성 스팬 커밋의 조기 `return;`가 **다중 선택 타깃 루프 전체를 우회** — 타깃은 드래그 중간 값(인라인 프리뷰 잔채 `style.left="154.167mm"`·중간 스텝 클램프 left=4)에 방치되고 `layoutMove` 미통지·미종결이었다.
+2. 타깃 루프 자체에 `_applySpanDrop` 선행이 없어 활성이 스팬이 아닌 경로에서도 타깃은 reparent(단면 착지)로만 귀결되었다.
+
+**수정 (`layout-edit-controller.ts`)**: ① 활성 스팬 커밋을 `return` 대신 `spanCommitted` 플래그로 마치고 reparent/일반 move 블록을 `if (!spanCommitted)`로 감싸 타깃 루프가 항상 실행되게 했다. ② 타깃 루프에 활성 경로의 미러로 `_applySpanDrop(target, …)` 선행을 추가(타깃의 시작 상자·시작 마우스는 mousedown 캡처, B-23).
+
+**B-33 사문 전환 분기 제거 (C2)** — `converted` 소비 분기 6곳 제거 + `_computeNewPosition` 반환 타입에서 `converted?` 필드 삭제. 재도입은 tsc 컴파일 에러로 차단된다(행동 불변 — 도달 불가능 분기 제거이므로). `_applyPositionConversion`은 ESC 취소 복원 경로(1217/1227)에서 사용 중이라 유지.
+
+**B-34 docMeta 스타일 정합 (C3)** — 편집 계층 5곳(LEC `_spanCtxForPage`/`_spanResizePreview`/`_spanDragPreviewRect`, IC `_spanRowContext`/`_spanPreviewPx`)이 raw `meta.paragraphStyle`를 전달하던 것을 엔진 경로(`DocumentEngine`)와 동일한 `?? {}` 정규화로 통일. 현재 `buildRowTable` 소비가 스프레드 병합(`{...docMeta.paragraphStyle, ...page.paragraphStyle}`)이라 undefined ≡ {}가 행동 동치지만, 향후 비스프레드 소비 유입 시 경로 분기 가능성을 구조적으로 차단한다.
+
+**검증**: move-content **U 섹션 신설 7항목 → 101항목**(다중 선택 폴드 드래그: 타깃 스트래들 프리뷰 대칭·타깃 스팬 커밋 descriptor·커밋≡프리뷰·상대 오프셋 6라인 보존·콘텐츠 보존). **검출력 변이 실증**: (A) 타깃 pre-check 제거 → 타깃 단면 클램프 귀결 FAIL, (B) 조기 return 복원 → 타깃 인라인 잔채·미종결 FAIL. geometry **§18 신설 2항목 → 104항목**(buildRowTable·resolveCrossPage의 undefined≡{} 기하 동치 단언). 전 크로스페이지 패밀리(move-content 101·document-edit 55·geometry 104·overlap 6·threading 17·fidelity 42·print-node 14·rotation 21·overlap-node 16·edit/render/multipage/vpin/overflow 브라우저·gutter 11·rotation-reparent 5·transient-image-overlay 4·row-table) ALL PASS · tsc 0에러 · dist 스탬프 `a0a9a52d6229` · pdf-gen 40/40.
 
 ---
 
