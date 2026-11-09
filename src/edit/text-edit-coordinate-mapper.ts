@@ -324,14 +324,6 @@ export class TextEditCoordinateMapper {
   }
 
   /**
-   * 엔진 쿼리 경로: `TextFrameEngine.getCursorPlacement()`(walk 기반 라인
-   * 소속·가시 경계 클램프)으로 배치를 조회한다.
-   *
-   * @param sourceOffset - story 절대 오프셋
-   * @param preferLineEnd - true면 줄 마지막 가시 문자 우측 배치 우선
-   * @returns 커서 배치 정보 또는 null
-   */
-  /**
    * 엔진 쿼리 경로의 배치 조회 — `TextFrameEngine.getCursorPlacement`로 위임한다.
    *
    * 엔진 게터는 story 절대 오프셋을 소비하고(walk 기반 소속 판정 + preferLineEnd

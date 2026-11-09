@@ -568,16 +568,6 @@ export class InsertController {
     return this._getRootContainer();
   }
 
-  /**
-   * EditManager에 설정된 루트 컨테이너를 반환한다.
-   *
-   * `editableRootId`가 설정되어 있으면 해당 ID의 frame를 찾고,
-   * 없으면 편집 페이지를 반환한다 — 독립 페이지 호스트(레거시)는 호스트
-   * 자신, 문서 호스트는 press 지점에서 해석한 편집 페이지(`_dragPage`).
-   *
-   * @returns 루트 컨테이너 요소
-   * @throws 편집 페이지를 해석할 수 없으면 (드래그 시작 전 호출 계약 위반)
-   */
   /** 문서 호스트 + 걸침 플래그 (단일 페이지 레거시면 문서 없음). */
   private _resolveSpanDoc(): SpanDocHost | null {
     const host = this._manager.pageEl;
@@ -749,6 +739,16 @@ export class InsertController {
     return true;
   }
 
+  /**
+   * EditManager에 설정된 루트 컨테이너를 반환한다.
+   *
+   * `editableRootId`가 설정되어 있으면 해당 ID의 frame를 찾고,
+   * 없으면 편집 페이지를 반환한다 — 독립 페이지 호스트(레거시)는 호스트
+   * 자신, 문서 호스트는 press 지점에서 해석한 편집 페이지(`_dragPage`).
+   *
+   * @returns 루트 컨테이너 요소
+   * @throws 편집 페이지를 해석할 수 없으면 (드래그 시작 전 호출 계약 위반)
+   */
   private _getRootContainer(): LayoutPageElement | LayoutFrameElement {
     const manager = this._manager;
     const rootId = manager.editableRootId;

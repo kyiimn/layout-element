@@ -312,17 +312,21 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     return this;
   }
 
-  /**
-   * 가상화 마운트 매니저를 연결하고 걸침 소유 면 resolver를 주입한다(§8.4).
-   *
-   * 매니저의 언마운트(보관) 결정에서, 마운트 대상 면 중 하나라도 스팬이 걸친
-   * 면이면 그 스팬의 소유 면을 함께 마운트 상태로 유지한다.
-   */
   /** 연결된 가상화 마운트 매니저 (없으면 null). */
   get mountManager(): PageMountManager | null {
     return this._mountManager;
   }
 
+  /**
+   * 가상화 마운트 매니저를 연결하고 걸침 소유 면 resolver를 주입한다(§8.4).
+   *
+   * 매니저의 언마운트(보관) 결정에서, 마운트 대상 면 중 하나라도 스팬이 걸친
+   * 면이면 그 스팬의 소유 면을 함께 마운트 상태로 유지한다.
+   *
+   * @param manager - 연결할 가상화 마운트 매니저 (해제 시 null)
+   * @returns void
+   * @throws 없음
+   */
   setMountManager(manager: PageMountManager | null): void {
     this._mountManager = manager;
     if (manager) {

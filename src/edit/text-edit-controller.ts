@@ -2338,12 +2338,6 @@ export class TextEditController {
    * 조합 종료 후 모든 span에서 밑줄 스타일을 제거한다.
    *
    * renderText의 diff 기반 span 재사용으로 밑줄이 남아 있을 수 있으므로
-   * 명시적으로 제거해야 한다.
-   */
-  /**
-   * 조합 종료 후 모든 span에서 밑줄 스타일을 제거한다.
-   *
-   * renderText의 diff 기반 span 재사용으로 밑줄이 남아 있을 수 있으므로
    * 명시적으로 제거해야 한다. canvas 편집 모드의 overlay도 함께 제거한다
    * (표면 무관 단일 해제 관문 — postRender·compositionend·compositioncancel·
    * destroy가 모두 이 메서드를 소비한다).
