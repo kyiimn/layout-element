@@ -1275,8 +1275,56 @@ try {
     }
   }
 
-  // ── Z. 걸침 좌측 핸들 경계 축소 (B-37 — 소유 면이 넘어가면 커지던 결함) ──
-  // 좌측 핸들을 오른쪽으로 끌어 소유 면(p1)이 종점 면(p2)으로 넘어가는 순간,
+  // ── Y3. 비걸침 좌측 리사이즈 왕복 — 걸침 진입 후 단일 면 복귀 시 오버라이드 원복 (B-41) ──
+  // xcm-plain2(p2 비걸침, left 0·width 2)의 좌측 핸들을 p1으로 넘겨 걸침을 만들었다가
+  // 다시 p2로 되돌리면, 걸침 프리뷰가 걸었던 콘텐츠 오버라이드(`crossPageSpan`)가 원복되어
+  // 단일 면 콘텐츠로 재래핑돼야 한다(이전엔 오버라이드가 잔존해 복귀 후에도 텍스트가
+  // 걸침 폭으로 동결됐다).
+  await boot(page);
+  {
+    const y3Handle = await page.evaluate(async () => {
+      const sleep = ms => new Promise(r => setTimeout(r, ms));
+      const docEl = document.getElementById('xcm-doc');
+      const em = docEl.editManager;
+      em.layoutEditMode = { type: 'move' };
+      const plain = docEl.querySelector('x-layout-frame#xcm-plain2');
+      em.selectLayout(plain);
+      await sleep(200);
+      const h = plain.shadowRoot?.querySelector('.resize-handle[data-handle="left"]');
+      if (!h) return null;
+      const hr = h.getBoundingClientRect();
+      return { hx: hr.left + hr.width / 2, hy: hr.top + hr.height / 2 };
+    });
+    check('Y3: 좌측 핸들 확보', y3Handle !== null, y3Handle ? 'ok' : 'no-handle');
+    if (y3Handle) {
+      const rr = await page.evaluate(() => {
+        const d = document.getElementById('xcm-doc');
+        const p1 = d.querySelector('x-layout-page#xcm-p1').getBoundingClientRect();
+        const p2 = d.querySelector('x-layout-page#xcm-p2').getBoundingClientRect();
+        return { p1Left: p1.left, ppm: (p2.left - p1.left) / 190 };
+      });
+      const before = await yTextCols('xcm-plain2');
+      await page.mouse.move(y3Handle.hx, y3Handle.hy);
+      await page.mouse.down();
+      // 좌측 에지를 p1(행-로컬 100mm)으로 넘김 → 걸침 생성.
+      await page.mouse.move(rr.p1Left + 100 * rr.ppm, y3Handle.hy, { steps: 8 });
+      await page.waitForTimeout(150);
+      const spanMid = await yTextCols('xcm-plain2');
+      // 다시 p2(행-로컬 200mm)로 복귀 — 오버라이드 원복 + 단일 면 재래핑.
+      await page.mouse.move(rr.p1Left + 200 * rr.ppm, y3Handle.hy, { steps: 8 });
+      await page.waitForTimeout(150);
+      const returnMid = await yTextCols('xcm-plain2');
+      await page.mouse.up();
+      await page.waitForTimeout(450);
+      const after = await yTextCols('xcm-plain2');
+      check('Y3: 비걸침→걸침→비걸침 왕복 — 복귀 시 오버라이드 원복 (B-41)',
+        before.span === false && spanMid.span === true && returnMid.span === false
+          && after.span === false && after.desc === false && after.cols === before.cols,
+        `before=${before.cols}단/span=${before.span} mid=${spanMid.cols}단/span=${spanMid.span} return=${returnMid.cols}단/span=${returnMid.span} after=${after.cols}단/span=${after.span}/desc=${after.desc}`);
+    }
+  }
+
+  // ── Z. 걸침 좌측 핸들 경계 축소 (B-37 — 소유 면이 넘어가면 커지던 결함) ──  // 좌측 핸들을 오른쪽으로 끌어 소유 면(p1)이 종점 면(p2)으로 넘어가는 순간,
   // 단일 면 축소 인코더가 우측 종점을 버리고 "면 우단까지" 확장해 폭이 커지고
   // 커밋도 전체 폭(엉뚱한 위치)으로 갔다. 우측 종점 보존 + reparent 시 delta
   // 이중 적용 제거로 연속 축소 + 커밋 정합을 단언한다.

@@ -491,7 +491,10 @@ export function encodeSpanResizeLeft(
     const terminalEntry = rowPages[Math.min(terminalIndex, rowPages.length - 1)];
     const terminalGc = terminalEntry.gridCalculator;
     const terminalContentLeft = terminalGc.columnCoords[0]?.x1 ?? 0;
-    const destWidthMm = frameData.crossPage?.destWidthMm ?? 1;
+    // 비걸침: 우측 끝점 보존 — 원본 left+width(=relLeft+width)를 끝 면(구 소유 면)
+    // content 좌측 기준 mm로 환산한다. descriptor가 있으면 그대로 유지한다.
+    const destWidthMm = frameData.crossPage?.destWidthMm
+      ?? Math.max(1, Math.min(terminalGc.editableWidth, padLeftOf(frameData) + (frameData.left ?? 0) + (frameData.width ?? 1) - terminalContentLeft));
     // 기존 우측 종점(행-로컬) — 구 소유 면 로컬이 아니라 행 좌표로 보정한다.
     const rowRight = terminalEntry.leftMm + terminalContentLeft + destWidthMm;
     const left = localLeft - padLeftOf(frameData);
@@ -518,13 +521,16 @@ export function encodeSpanResizeLeft(
 
   const newOwnerGc = newOwner.gridCalculator;
   const left = Math.max(0, Math.min(newOwnerGc.columnCount - 1, columnIndexAt(newOwnerGc, localLeft)));
-  const destWidth = frameData.crossPage?.destWidth ?? 1;
+  const terminalEntry = rowPages[Math.min(terminalIndex, rowPages.length - 1)];
+  const terminalGc = terminalEntry.gridCalculator;
+  // 비걸침: 우측 끝점 보존 — 원본 단 범위(left+width)가 끝 면(구 소유 면)의 단수다.
+  // descriptor가 있으면 그대로 유지한다.
+  const destWidth = frameData.crossPage?.destWidth
+    ?? Math.max(1, Math.min(terminalGc.columnCount, Math.floor((frameData.left ?? 0) + (frameData.width ?? 1))));
   if (newDestCount <= 0) {
     // 단일 면 축소: 구 스팬 우측 종점을 보존한다. `newOwnerGc.columnCount - left`는
     // 새 소유 면 우단까지 확장돼 좌단이 면을 넘어가는 순간 폭이 커지는 오류를
     // 낸다(B-37 — 절대 분기의 `rowRight` 보존과 대칭).
-    const terminalEntry = rowPages[Math.min(terminalIndex, rowPages.length - 1)];
-    const terminalGc = terminalEntry.gridCalculator;
     const rightLocal = terminalGc.columnCoords[Math.max(0, destWidth - 1)]?.x2 ?? (terminalGc.columnCoords[0]?.x1 ?? 0);
     const rowRight = terminalEntry.leftMm + rightLocal;
     const width = Math.max(1, columnCountUntil(newOwnerGc, rowRight - newOwner.leftMm) - left);

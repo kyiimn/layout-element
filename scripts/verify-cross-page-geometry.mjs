@@ -178,6 +178,35 @@ console.log('8. 좌측 리사이즈 인코더 (소유 면 변경)');
   check('좌단이 이전 면 → 클램프(1면 유지)', other.ownerPageNumber === 1);
 }
 
+console.log('8b. 좌측 리사이즈 — 비걸침 → 걸침 전환 (우측 끝점 보존)');
+{
+  const row = rowPagesOf(table, 1); // [1면, 2면]
+  // 비걸침 프레임(오른편 2면): left=2, width=3 → 단 2,3,4 점유, 우측 끝 = 단 4 x2
+  const nonSpan = { type: 'frame', left: 2, top: 2, width: 3, height: 10, zIndex: 3 };
+  // 좌측 핸들을 1면(행-로컬 x=100)으로 끎 → 소유 면 2 → 1 전환 + 걸침 생성
+  const p = encodeSpanResizeLeft(row, 2, nonSpan, 100);
+  check('소유 면 2 → 1 전환', p.ownerPageNumber === 1, `owner=${p.ownerPageNumber}`);
+  check('걸침 descriptor 생성 (destCount=1)', p.frameData.crossPage?.destCount === 1, JSON.stringify(p.frameData.crossPage));
+  check('우측 끝점 보존 — destWidth = 2+3 = 5', p.frameData.crossPage?.destWidth === 5, `destWidth=${p.frameData.crossPage?.destWidth}`);
+  const ownerGc = row[1].gridCalculator; // 2면(구 소유) 그리드
+  const originalRightRowMm = row[1].leftMm + ownerGc.columnCoords[4].x2;
+  const res = resolveCrossPage(docMeta, pages, p.ownerPageIndex, p.frameData);
+  const resolvedRightRowMm = res ? row[0].leftMm + res.renderRect.left + res.renderRect.width : NaN;
+  check('렌더 우측 끝 == 원본 우측 끝 (mm)', res !== null && near(resolvedRightRowMm, originalRightRowMm, 0.01),
+    `${resolvedRightRowMm.toFixed(2)} vs ${originalRightRowMm.toFixed(2)}`);
+  // absolute 변형 — 우측 끝점(paddingLeft+left+width)을 끝 면 content 좌측 기준 mm로 보존
+  const nonSpanAbs = { type: 'frame', position: 'absolute', left: 30, top: 20, width: 50, height: 40, paddingLeft: 4, zIndex: 3 };
+  const pa = encodeSpanResizeLeft(row, 2, nonSpanAbs, 100);
+  check('absolute 소유 면 2 → 1 전환', pa.ownerPageNumber === 1, `owner=${pa.ownerPageNumber}`);
+  check('absolute destWidthMm = 4+30+50-10 = 74', near(pa.frameData.crossPage?.destWidthMm ?? 0, 74, 0.01),
+    `destWidthMm=${pa.frameData.crossPage?.destWidthMm}`);
+  const absOriginalRightRowMm = row[1].leftMm + 4 + 30 + 50;
+  const resA = resolveCrossPage(docMeta, pages, pa.ownerPageIndex, pa.frameData);
+  const absResolvedRightRowMm = resA ? row[0].leftMm + resA.renderRect.left + resA.renderRect.width : NaN;
+  check('absolute 렌더 우측 끝 == 원본 우측 끝 (mm)', resA !== null && near(absResolvedRightRowMm, absOriginalRightRowMm, 0.01),
+    `${absResolvedRightRowMm.toFixed(2)} vs ${absOriginalRightRowMm.toFixed(2)}`);
+}
+
 console.log('9. 드롭 인코더 — 단수 보존 (B-25)');
 {
   const row = rowPagesOf(table, 1);

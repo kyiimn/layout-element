@@ -1164,6 +1164,31 @@ R1 조사에서 발견해 후보로 보고했던 B-35를 수정했다. `declared
 
 ---
 
+### 22.21 B-41 — 비걸침 프레임 좌측 리사이즈로 걸침 전환 시 우측 끝점 수축·복귀 잔존 (2026-11-10, 사용자 보고)
+
+**사용자 보고 ①**: "비걸침 프레임의 왼쪽면을 왼쪽으로 늘려 왼편 페이지와 걸침상태로 만들면 비정상적으로 동작한다(소유 페이지가 오른편에서 왼편으로 전환되며 걸침 프레임으로 전환되는 상황)."
+**사용자 보고 ②**: "마우스를 떼지 않고 다시 오른쪽으로 이동시켜 왼쪽 끝을 오른쪽 면으로 가져가면 비정상 동작한다(왼쪽 면으로 왔다가 다시 오른쪽 면으로 돌아갈 때)."
+
+**원인 ①(전환 인코딩)**: `encodeSpanResizeLeft`(`cross-page-geometry.ts`)는 좌측 리사이즈의 **고정된 우측 끝점**을 끝 면(구 소유 면) 폭으로 인코딩해야 하는데, 끝 면 폭을 기존 descriptor에서 읽었다. 비걸침 프레임은 `crossPage` descriptor가 없어 `frameData.crossPage?.destWidth ?? 1` / `destWidthMm ?? 1`이 **기본값 1**로 떨어져, 끝 면 부분이 원래 폭(예: 3단) 대신 **1단/1mm로 수축**했다. `oldDestCount = 0` → `terminalIndex = ownerIndexInRow`(구 소유 면)라 소유 면·`destCount` 판정은 정확했고, 끝 면 폭 유도만 누락됐다. B-37은 반대 방향(걸침→단일 면 수렴, `newDestCount <= 0`)만 수정했고 비걸침→걸침(`newDestCount > 0` + descriptor 부재) 방향은 공백이었다.
+
+**원인 ②(복귀 잔존)**: 리사이즈 프리뷰는 걸침 구간에서 `applyCrossPageSpan(spanOverride)`로 `_crossPageSpan` 콘텐츠 오버라이드를 걸었다. move/drop 경로(B-40)는 `FrameDragState.spanStartOverride`로 시작 오버라이드를 캡처하고 취소/단일 면 낙하 시 복원하지만, **리사이즈 경로(`FrameResizeState`)에는 이 캡처·복원이 없었다**. 따라서 같은 제스처에서 왼쪽 끝이 왼편 면으로 갔다가 다시 오른편 면으로 돌아오면 `_spanResizePreview`가 null(단일 면)을 반환해 `_clearSpanInline`만 하고 콘텐츠 오버라이드는 잔존했다 — 텍스트가 걸침 폭으로 동결된 채 박스만 단일 면 기하로 돌아갔다. mouseup 커밋(단일 면 → `_applySpanResize` null)과 ESC 취소도 동일하게 오버라이드를 복원하지 않았다.
+
+**수정 ① (`cross-page-geometry.ts` — `encodeSpanResizeLeft`)**:
+1. static: `destWidth = frameData.crossPage?.destWidth ?? clamp(left + width, 1, terminalGc.columnCount)` — 비걸침의 우측 끝점(단 `left+width-1`)을 끝 면(구 소유 면) 단수로 환산.
+2. absolute: `destWidthMm = frameData.crossPage?.destWidthMm ?? clamp(paddingLeft + left + width - terminalContentLeft, 1, editableWidth)` — `relLeft(=paddingLeft+left)+width`(border 우측 끝)를 끝 면 content 좌측 기준 mm로 환산.
+
+descriptor가 있으면 기존 값 그대로 유지(걸침 프레임 리사이즈 무영향). `terminalEntry`/`terminalGc`를 static 분기 상단으로 호이스트해 `newDestCount <= 0`(B-37) 분기와 동일 엔트리를 공유한다.
+
+**수정 ② (`layout-edit-controller.ts` — 리사이즈 오버라이드 캡처·복원)**:
+1. `FrameResizeState`에 `spanStartOverride` 필드 추가, `_startResize`에서 `frame.engine?.crossPageSpan ?? null` 캡처(move 경로와 대칭).
+2. `_onResizeMouseMove` null 분기(단일 면)에서 `_applySpanContentPreview(frame, state.spanStartOverride)`로 복원 — 걸침 프리뷰가 걸었던 오버라이드를 단일 면 기하로 원복.
+3. `_onResizeMouseUp`에서 `_applySpanResize`가 null(단일 면 커밋)이면 동일하게 복원.
+4. `_onResizeKeyDown`(ESC)에서 `state.spanStartOverride`로 복원 — 비걸침 시작이면 null, 기존 걸침 프레임이면 커밋 스팬으로 복귀.
+
+**검증**: tsc 0에러 · geometry **111/111**(신설 8b — static/absolute 비걸침→걸침: 소유 면 전환·destCount=1·우측 끝점 보존(destWidth=5/destWidthMm=74)·렌더 우측 끝 == 원본 우측 끝 mm 단언) · fidelity 42 · overlap-node 16 · move-content **ALL PASS**(신설 Y3 — 비걸침→걸침→비걸침 왕복: `before=2단/span=false → mid=5단/span=true → return=2단/span=false → after=2단/desc=false` — 복귀 시 오버라이드 원복 단언) · edit-browser ALL PASS(G-6) · document-edit 55.
+
+---
+
 ## 23. 추후 과제 — 즉시 착수 가능한 구현 지침 (미착수)
 
 ### 23.1 ① 실앱 인쇄 미리보기 (layout-ui)

@@ -158,6 +158,8 @@ interface FrameResizeState {
    * rAF 콜백에서 읽기 위해 state에 보관한다.
    */
   shiftKey: boolean;
+  /** 리사이즈 시작 시점의 걸침 렌더 오버라이드 — 취소·단일 면 복귀 시 원복 기준. */
+  spanStartOverride: CrossPageSpanOverride | null;
 }
 
 /**
@@ -213,6 +215,7 @@ function createResizeState(): FrameResizeState {
     rafId: null,
     affectedTextFrames: null,
     shiftKey: false,
+    spanStartOverride: null,
   };
 }
 
@@ -1288,6 +1291,7 @@ export class LayoutEditController {
     state.startTop = frame.top;
     state.startWidth = frame.width;
     state.startHeight = frame.height;
+    state.spanStartOverride = frame.engine?.crossPageSpan ?? null;
     state.lastClientX = event.clientX;
     state.lastClientY = event.clientY;
 
@@ -1351,6 +1355,7 @@ export class LayoutEditController {
         return;
       }
       this._clearSpanInline(frame);
+      this._applySpanContentPreview(frame, state.spanStartOverride);
       const { left, top, width, height } = this._computeNewSize(frame, state, dx, dy);
       const prevLeft = frame.left;
       const prevTop = frame.top;
@@ -1422,6 +1427,7 @@ export class LayoutEditController {
     const deltaY = event.clientY - state.startMouseY;
     const computedSize = this._computeNewSize(frame, state, deltaX, deltaY);
     const spanSize = this._applySpanResize(frame, state, event, computedSize);
+    if (!spanSize) this._applySpanContentPreview(frame, state.spanStartOverride);
     const { left, top, width, height } = spanSize ?? computedSize;
     // 재부모(reparent) 시 _applySpanPlacement가 새 frame을 생성해 배치하므로,
     // delta/dispatch는 구(舊·detached) frame이 아닌 실제 배치 frame을 대상으로
@@ -1486,6 +1492,7 @@ export class LayoutEditController {
     state.isResizing = false;
     state.handle = null;
     this._clearSpanInline(frame);
+    this._applySpanContentPreview(frame, state.spanStartOverride);
     this._flushRerenderAffectedTextFrames(frame, state);
     this._manager._endLayoutResize();
 
