@@ -1,9 +1,10 @@
 /**
- * A6 — 걸침 프레임 오버플로 표시 검증 (CROSS_PAGE_FRAME.md §8.3).
+ * A6 — 텍스트 오버플로 표시 검증 (CROSS_PAGE_FRAME.md §8.3).
  *
- * 비걸침 텍스트는 기존처럼 호스트 하단 빨간 스트립(`inset 0 -8px 0 0 #ff0000`)을
- * 유지하고, 걸침 텍스트는 호스트(폴드 거터 포함 전폭) 대신 **마지막 컬럼 하단**에만
- * 표시되어 거터로 빨강이 새지 않는지 단언한다. 오버플로가 없으면 표시도 없어야 한다.
+ * 걸침·비걸침 모두 호스트 하단 빨간 스트립(`inset 0 -8px 0 0 #ff0000`)으로
+ * 동일 표시한다 — rev 7 "연속 공간"이 면 경계 거터(composite)를 폐지했으므로
+ * 걸침 호스트 박스도 콘텐츠(균등 단) 전폭이라 거터 비침이 없다. DOM/canvas
+ * 양 렌더 모드에서 동일 동작을 단언한다. 오버플로가 없으면 표시도 없어야 한다.
  *
  * @example
  * ```bash
@@ -138,18 +139,12 @@ try {
   }, { LONG });
 
   const red = (s) => typeof s === 'string' && /(255,\s*0,\s*0|#ff0000|inset 0 -8px)/i.test(s);
-  check('스팬 텍스트 오버플로 발생', result.span?.hasOverflow === true, `hasOverflow=${result.span?.hasOverflow} engineOverflow=${result.span?.overflow} columns=${result.span?.columns}`);
-  check('스팬 호스트에 빨간 스트립 없음 (거터 비침 방지)', !red(result.span?.hostShadow), `host=${result.span?.hostShadow}`);
-  check('스팬 마지막 컬럼 하단에만 표시', red(result.span?.lastShadow), `last=${result.span?.lastShadow}`);
-  check('스팬 앞선 컬럼에 빨강 없음', (result.span?.otherShadows ?? []).every(s => !red(s)), JSON.stringify(result.span?.otherShadows));
+  check('스팬 텍스트 오버플로 발생', result.span?.hasOverflow === true, `hasOverflow=${result.span?.hasOverflow} engineOverflow=${result.span?.overflow}`);
+  check('스팬(dom) 호스트 빨간 스트립 — 비걸침과 동일 (rev 7 거터 폐지)', red(result.span?.hostShadow), `host=${result.span?.hostShadow}`);
   check('비걸침 텍스트는 기존 호스트 스트립 유지', red(result.plain?.hostShadow), `host=${result.plain?.hostShadow}`);
-  check('비걸침 텍스트 마지막 컬럼 부가 표시 없음', !red(result.plain?.lastShadow), `last=${result.plain?.lastShadow}`);
-  check('오버플로 없는 스팬은 표시 없음', !red(result.fit?.hostShadow) && !red(result.fit?.lastShadow), `host=${result.fit?.hostShadow} last=${result.fit?.lastShadow}`);
+  check('오버플로 없는 스팬은 표시 없음', !red(result.fit?.hostShadow), `host=${result.fit?.hostShadow}`);
 
-  // ── B-38: canvas 기본 렌더 모드에서 걸침 텍스트 오버플로 표시 ──
-  // 기존 DOM 모드 표시(마지막 단 boxShadow)는 canvas 모드(기본)에서 컬럼 요소가
-  // 없어 미작동했다 — 걸침 텍스트는 오버플로 표시가 통째로 누락됐다. canvas
-  // 페인트에 마지막 단 하단 빨간 스트립을 그려 DOM 모드와 동일 시맨틱을 만든다.
+  // canvas 기본 렌더 모드 — 걸침도 호스트 boxShadow로 비걸침과 동일 표시.
   const canvasResult = await page.evaluate(async ({ LONG }) => {
     const sleep = ms => new Promise(r => setTimeout(r, ms));
     const mkPage = (pageNumber, children) => ({
@@ -179,26 +174,17 @@ try {
     const read = (id) => {
       const tf = docEl.querySelector(`#${id}`);
       if (!tf) return null;
-      const cv = tf.querySelector('x-layout-canvas');
-      const eng = tf.engine;
-      return { id, overflow: tf.overflow, overflowIndicator: cv?.overflowIndicator ?? false, hostShadow: getComputedStyle(tf).boxShadow };
+      return { id, overflow: tf.overflow, hostShadow: getComputedStyle(tf).boxShadow };
     };
     const out = { span: read('ovc-span-text'), plain: read('ovc-plain-text'), fit: read('ovc-fit-text') };
     docEl.remove();
     return out;
   }, { LONG });
 
-  check('canvas 스팬 텍스트 오버플로 발생 + 표시 플래그 ON (B-38)',
-    canvasResult.span?.overflow > 0 && canvasResult.span?.overflowIndicator === true,
-    `overflow=${canvasResult.span?.overflow} flag=${canvasResult.span?.overflowIndicator}`);
-  check('canvas 스팬 호스트에 빨간 스트립 없음 (거터 비침 방지)',
-    !red(canvasResult.span?.hostShadow), `host=${canvasResult.span?.hostShadow}`);
-  check('canvas 비걸침 텍스트는 기존 호스트 스트립 유지',
-    red(canvasResult.plain?.hostShadow) && canvasResult.plain?.overflowIndicator === false,
-    `host=${canvasResult.plain?.hostShadow} flag=${canvasResult.plain?.overflowIndicator}`);
-  check('canvas 오버플로 없는 스팬은 표시 없음',
-    !red(canvasResult.fit?.hostShadow) && canvasResult.fit?.overflowIndicator === false,
-    `host=${canvasResult.fit?.hostShadow} flag=${canvasResult.fit?.overflowIndicator}`);
+  check('canvas 스팬 텍스트 오버플로 발생', canvasResult.span?.overflow > 0, `overflow=${canvasResult.span?.overflow}`);
+  check('canvas 스팬 호스트 빨간 스트립 — 비걸침과 동일', red(canvasResult.span?.hostShadow), `host=${canvasResult.span?.hostShadow}`);
+  check('canvas 비걸침 텍스트는 기존 호스트 스트립 유지', red(canvasResult.plain?.hostShadow), `host=${canvasResult.plain?.hostShadow}`);
+  check('canvas 오버플로 없는 스팬은 표시 없음', !red(canvasResult.fit?.hostShadow), `host=${canvasResult.fit?.hostShadow}`);
 
   check('런타임 페이지 에러 0', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
 
