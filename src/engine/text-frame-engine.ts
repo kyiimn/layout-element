@@ -4292,6 +4292,27 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   }
 
   /**
+   * 라인 끝 주차 offset(plain, 프레임 로컬)을 반환한다 — walk range endOffset.
+   * endOfBlock 라인에서 `\n`이 실제로 존재하면 그 위치(= 마지막 가시 글자 뒤
+   * 주차 offset)다. 히트테스트가 말미 글자 우측(라인 끝 주차)을 매핑할 때
+   * 소비한다 — cc 공간은 "G 우측"과 "X 좌측"을 구분할 수 없어(같은 cc 값)
+   * plain 변환을 일괄 적용하면 `\n`을 지나쳐 다음 라인 시작으로 매핑된다.
+   *
+   * @param columnIdx - 컬럼 인덱스
+   * @param lineIdx - 라인 인덱스
+   * @returns 라인 끝 주차 offset(프레임 로컬 plain). `\n`이 없는 라인이면 null.
+   * @throws 없음
+   */
+  private _lineEndPlainOffset(columnIdx: number, lineIdx: number): number | null {
+    const range = this.cursorLineRanges[columnIdx]?.[lineIdx];
+    if (!range) return null;
+    const absIdx = this._contentFrom + range.endOffset;
+    const plain = this.plainText;
+    if (absIdx >= plain.length || plain[absIdx] !== '\n') return null;
+    return range.endOffset;
+  }
+
+  /**
    * mm 좌표에 가장 가까운 source offset을 반환한다.
    *
    * 2단계 조회다:
@@ -4299,7 +4320,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    *    포함) 안에 있을 때 정확한 글자 중심 매핑을 반환한다. 기존 동작 그대로다.
    * 2. **nearest 폴백** — strict가 놓친 지점(라인 사이 행간, 마지막 라인 뒤
    *    여백, 마지막 라인 파트 우측 빈 공간, 문단 하단 여백)에서 DOM 경로
-   *    (`getCharOffsetFromPoint`의 라인 밴드 중심 거리 스냅)와 동일한
+   *    (`getCharOffsetFromPoint`의 라인 밴드 중심 거리 스냅)과 동일한
    *    사용자 경험을 제공한다. 캔버스 모드 문단은 span 트리가 없어 이 엔진
    *    쿼리가 유일한 클릭 매핑 경로이므로, 폴백 부재는 빈 공간 클릭 시
    *    커서가 offset 0으로 폭주하는 UX 결함이 된다 (실측: DOM nearest=31,
@@ -4329,27 +4350,6 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * model.getOffsetFromPoint(absLeft + 10, absTop + 999); // { textOffset: 4 }
    * ```
    */
-  /**
-   * 라인 끝 주차 offset(plain, 프레임 로컬)을 반환한다 — walk range endOffset.
-   * endOfBlock 라인에서 `\n`이 실제로 존재하면 그 위치(= 마지막 가시 글자 뒤
-   * 주차 offset)다. 히트테스트가 말미 글자 우측(라인 끝 주차)을 매핑할 때
-   * 소비한다 — cc 공간은 "G 우측"과 "X 좌측"을 구분할 수 없어(같은 cc 값)
-   * plain 변환을 일괄 적용하면 `\n`을 지나쳐 다음 라인 시작으로 매핑된다.
-   *
-   * @param columnIdx - 컬럼 인덱스
-   * @param lineIdx - 라인 인덱스
-   * @returns 라인 끝 주차 offset(프레임 로컬 plain). `\n`이 없는 라인이면 null.
-   * @throws 없음
-   */
-  private _lineEndPlainOffset(columnIdx: number, lineIdx: number): number | null {
-    const range = this.cursorLineRanges[columnIdx]?.[lineIdx];
-    if (!range) return null;
-    const absIdx = this._contentFrom + range.endOffset;
-    const plain = this.plainText;
-    if (absIdx >= plain.length || plain[absIdx] !== '\n') return null;
-    return range.endOffset;
-  }
-
   public getOffsetFromPoint(xMm: number, yMm: number): CursorPosition | null {
     // 반환값은 plain(프레임 로컬) — 라인 끝 주차는 walk endOffset(plain)을
     // 직접 반환하므로 일괄 cc 변환을 적용하면 이중 변환이 된다.
@@ -5568,6 +5568,20 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   }
 
   /**
+   * 마지막 visible 라인 (라인 경계 walk 파생 — A-7). 스레딩 경계 교정
+   * (StoryEngine)이 프레임 경계의 금칙 상태를 읽는 단일 소스다.
+   *
+   * 구 자체 walk(`effectiveHeight + 1e-6` 누적)는 `_cursorLineWalk`의 오버플로
+   * 판정과 동일 산식을 복제한 제3 walk였다 — 파생으로 교체해 발산을 구조적으로
+   * 소거한다 (감사 A-7).
+   *
+   * @returns 마지막 visible 라인 데이터 (visible 라인이 없으면 undefined)
+   */
+  public get lastVisibleLine(): TextLineData | undefined {
+    return this._cursorLineWalk().lastVisibleLineData;
+  }
+
+  /**
    * 컬럼 영역 내에 실제로 보이는(visible) 문자 수.
    *
    * `_layoutTextIntoColumns`가 산출한 `columnContents`에서 컬럼 유효 높이를
@@ -5586,20 +5600,6 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * console.log(model.visibleChars); // 예: 1800
    * console.log(model.totalChars - model.visibleChars); // 오버플로우 문자 수
    */
-  /**
-   * 마지막 visible 라인 (라인 경계 walk 파생 — A-7). 스레딩 경계 교정
-   * (StoryEngine)이 프레임 경계의 금칙 상태를 읽는 단일 소스다.
-   *
-   * 구 자체 walk(`effectiveHeight + 1e-6` 누적)는 `_cursorLineWalk`의 오버플로
-   * 판정과 동일 산식을 복제한 제3 walk였다 — 파생으로 교체해 발산을 구조적으로
-   * 소거한다 (감사 A-7).
-   *
-   * @returns 마지막 visible 라인 데이터 (visible 라인이 없으면 undefined)
-   */
-  public get lastVisibleLine(): TextLineData | undefined {
-    return this._cursorLineWalk().lastVisibleLineData;
-  }
-
   public get visibleChars(): number {
     return this._cursorLineWalk().visibleCount;
   }

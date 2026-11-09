@@ -678,34 +678,6 @@ export class FrameEngine {
   }
 
   /**
-   * S→P 아핀 변환 (docs/FRAME_ROTATION.md §2.1).
-   *
-   * 스켈레톤 지면 절대 공간(S)을 회전이 실제 적용된 최종 지면 공간(P)으로
-   * 사상한다. 재귀 공식:
-   * ```
-   * T_frame = T_parent ∘ Translate(relLeft, relTop) ∘ RotateAboutCenter(θ, W/2, H/2)
-   * T_page = identity
-   * ```
-   *
-   * - **앵커는 `relLeft`/`relTop`(부모 로컬)** — `absLeft`(지면 절대)를 앵커로
-   *   쓰면 조상 병진이 이중 적용된다 (Oracle 반례: 정답 (180,120) vs 오류 (80,220)).
-   * - θ=0이면 `RotateAboutCenter`가 항등이므로 `T = Translate(absLeft, absTop)` —
-   *   기존 병진 체인과 정확히 수렴 (구조적 byte-identity).
-   * - `relLeft/relTop`은 기존 게터를 재사용한다 (static: 그리드 컬럼 좌표,
-   *   absolute: `paddingLeft + left` 자체패딩 퀴크 포함).
-   * - 회전 중심은 border-box 중심(W/2, H/2).
-   *
-   * 메모이제이션: absRect와 동일한 generation 키(own + parent gen).
-   *
-   * @returns S→P 아핀 변환
-   *
-   * @example
-   * ```ts
-   * // 90° 회전된 부모의 자식 중심은 공전한다:
-   * const p = applyTransform(childFrame.absTransform, childFrame.absLeft, childFrame.absTop);
-   * ```
-   */
-  /**
    * 프레임-로컬→P 아핀 변환 (docs/FRAME_ROTATION.md §2.1).
    *
    * 스켈레톤 공간에서 자기 프레임 로컬(= 자기 absRect 원점 기준) 좌표를
@@ -720,7 +692,9 @@ export class FrameEngine {
    *   합성하는 표준 변환 계층 구조다.
    * - **앵커는 `relLeft/relTop`(부모 로컬)** — Oracle 반례(B 중심 (180,120))가
    *   이 앵커로만 해소된다. absLeft(지면 절대) 앵커는 조상 병진을 이중 적용해
-   *   (80,220)을 낳는다 (리스크 레지스터 #2 — 절대 금지).
+   *   (80,220)을 낳는다 (리스크 레지스터 #2 — 절대 금지). `relLeft/relTop`은
+   *   기존 게터를 재사용한다 (static: 그리드 컬럼 좌표, absolute:
+   *   `paddingLeft + left` 자체패딩 퀴크 포함).
    * - θ=0이면 `T = Translate(relLeft, relTop)` — 부모가 병진만이면
    *   `Translate(absLeft, absTop)`과 동치 (기존 체인 수렴).
    * - 회전 중심은 프레임 로컬 border-box 중심(W/2, H/2).

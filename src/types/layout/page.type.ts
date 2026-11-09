@@ -76,8 +76,7 @@ export type PageData = {
   /**
    * 텍스트 스레딩 정의 (옵셔널 — 생략 시 스레딩 미사용, 기존 동작 byte-identical).
    * thread가 story 콘텐츠의 단일 소스이며, 프레임 문단은 표시 범위만 소유한다.
-   */
-  /**
+   *
    * @deprecated Phase B(페이지 모델)에서 문서 계층으로 이동. 레거시 입력
    * 호환을 위해 타입에만 유지 — 엔진은 `DocumentData.stories`만 읽는다.
    * 신규 코드는 문서 데이터의 `stories`를 사용할 것.

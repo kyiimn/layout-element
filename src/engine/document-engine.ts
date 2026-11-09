@@ -38,24 +38,6 @@ import type { TableEngine } from "./table-engine";
 import type { PrintPostData } from "@/types/print";
 import { createDirtyError } from "./types";
 
-/**
- * 문서 전용 계약 (감사 D-7 — FrameEngineParent 스텁 격리).
- *
- * DocumentEngine이 FrameEngineParent를 "암시적으로 만족"하기 위해 두던
- * 스텁들(childFrameEngines[]/appendChildFrameEngine 등 no-op/absRect 0/
- * gridCalculator 매호출 생성)은 실제 소비처가 0건인 설계 부채였다. 페이지
- * 트리에 진입하는 엔진의 부모는 PageEngine이므로 문서는 FrameEngineParent
- * 계약에서 격리되고, 이 인터페이스는 문서 엔진의 **실제 표면**만 선언한다.
- *
- * @example
- * ```ts
- * // 호출부는 문서 엔진을 FrameEngineParent로 기대하지 않는다 —
- * // DocumentEngineParent로 소비하거나 구체 DocumentEngine을 쓴다.
- * function orchestrate(doc: DocumentEngineParent): void {
- *   doc.relayoutThreads();
- * }
- * ```
- */
 /** 인쇄 스니펫의 면별 배치 (delta = 소유 면 로컬 → 대상 면 로컬). */
 export type CrossPagePrintPlacement = {
   pageNumber: number;
@@ -83,6 +65,24 @@ export type CrossPagePrintSnippet = {
   placements: CrossPagePrintPlacement[];
 };
 
+/**
+ * 문서 전용 계약 (감사 D-7 — FrameEngineParent 스텁 격리).
+ *
+ * DocumentEngine이 FrameEngineParent를 "암시적으로 만족"하기 위해 두던
+ * 스텁들(childFrameEngines[]/appendChildFrameEngine 등 no-op/absRect 0/
+ * gridCalculator 매호출 생성)은 실제 소비처가 0건인 설계 부채였다. 페이지
+ * 트리에 진입하는 엔진의 부모는 PageEngine이므로 문서는 FrameEngineParent
+ * 계약에서 격리되고, 이 인터페이스는 문서 엔진의 **실제 표면**만 선언한다.
+ *
+ * @example
+ * ```ts
+ * // 호출부는 문서 엔진을 FrameEngineParent로 기대하지 않는다 —
+ * // DocumentEngineParent로 소비하거나 구체 DocumentEngine을 쓴다.
+ * function orchestrate(doc: DocumentEngineParent): void {
+ *   doc.relayoutThreads();
+ * }
+ * ```
+ */
 export interface DocumentEngineParent {
   /** 문서 자체는 절대 (0,0) 사각형이 아니다 — 표시 계층이 좌표를 소유 */
   readonly absRect: AbsRect;
@@ -183,6 +183,11 @@ export class DocumentEngine {
   get paragraphStyle(): ParagraphStyle | undefined { return this._data.paragraphStyle; }
   get textStyle(): TextStyle | undefined { return this._data.textStyle; }
 
+  /** 직전 레이아웃에서 DOM 텍스트 재렌더가 필요한 면 id 목록(파생, 소비 후에도 유지). */
+  get crossPageDirtyPageIds(): ReadonlySet<string> {
+    return this._crossPageDirtyPageIds;
+  }
+
   /**
    * 문서 dirty 여부 — 소유 페이지 엔진 dirty의 집계 (단일 소스: PageEngine._dirty).
    *
@@ -194,11 +199,6 @@ export class DocumentEngine {
    *
    * @returns 소유 페이지 중 하나라도 dirty이면 true
    */
-  /** 직전 레이아웃에서 DOM 텍스트 재렌더가 필요한 면 id 목록(파생, 소비 후에도 유지). */
-  get crossPageDirtyPageIds(): ReadonlySet<string> {
-    return this._crossPageDirtyPageIds;
-  }
-
   get dirty(): boolean {
     return this._pageEngines.some(pageEngine => pageEngine.dirty);
   }
