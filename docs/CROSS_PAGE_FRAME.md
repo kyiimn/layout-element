@@ -1010,6 +1010,20 @@ layout-ui는 **dist**를 import한다. 2차 구현에서 페이즈별 재빌드 
 
 **검증**: move-content **U 섹션 신설 7항목 → 101항목**(다중 선택 폴드 드래그: 타깃 스트래들 프리뷰 대칭·타깃 스팬 커밋 descriptor·커밋≡프리뷰·상대 오프셋 6라인 보존·콘텐츠 보존). **검출력 변이 실증**: (A) 타깃 pre-check 제거 → 타깃 단면 클램프 귀결 FAIL, (B) 조기 return 복원 → 타깃 인라인 잔채·미종결 FAIL. geometry **§18 신설 2항목 → 104항목**(buildRowTable·resolveCrossPage의 undefined≡{} 기하 동치 단언). 전 크로스페이지 패밀리(move-content 101·document-edit 55·geometry 104·overlap 6·threading 17·fidelity 42·print-node 14·rotation 21·overlap-node 16·edit/render/multipage/vpin/overflow 브라우저·gutter 11·rotation-reparent 5·transient-image-overlay 4·row-table) ALL PASS · tsc 0에러 · dist 스탬프 `a0a9a52d6229` · pdf-gen 40/40.
 
+### 22.11 사문/dead 정리 (2026-11-09, 리팩터링 사전 조사 항목 — R6 선행 실행)
+
+리팩터링 조사가 적발한 사문 3종을 정리했다. **전 행동 무변경**(소비 0건 export 제거·주석 수선)이며, 전수 src 스캔으로 조사 보고(3곳)보다 넓은 **연적 JSDoc 16곳**을 발견했다 — 이번 배치는 접촉 파일(LEC·frame.element.ts) 5곳을 정리했고 나머지 **11곳은 신규 발견(B5)** 로 판정 대기한다.
+
+1. **Dead export 제거** (`cross-page-span.ts`): `pageAtX`(행-로컬 x→면, `pageAtRowX`의 1행 래퍼)·`localAabbOf`(AABB 회전 소스 로컬 사각형) — src·scripts·docs 전체 소비 0건. 전용 `AbsRect` import와 `pageAtRowX` 재import도 함께 정리(noUnusedLocals tsc 에러로 적발·확인).
+2. **연적(이중) JSDoc 정리**: LEC `_getOrCreateDragState`·`_tryReparent` 문서가 Helpers 섹션 위에 떨어져 **어느 메서드에도 부착돼 있지 않은 고아**로 쌓여 있었다(실 메서드는 무문서) — 제자리 재부착(본문 실측으로 `@throws 없음` 추가). LEC `_findEditableFrameFromEvent` 이중 블록은 내용 병합(composedPath 순회 + TD static 제외 예외 서술 — 구 블록 2개 모두 보존). frame.element.ts `_propagateInheritStyle` 고아 문서 재부착 시 호출부 서술을 본문 실측으로 교정(`layout()`에서만 → `layout()`과 `refreshCrossPageLayout()`에서, 프레임/표/단락/이미지 4종 parentHeight). frame.element.ts `appendChildData` 중복 블록은 live 블록이 stale 블록을 완전 포함 → stale 삭제.
+3. **사문 주석 갱신** (`frame.element.ts` `refreshCrossPageLayout`): "엔진 GC가 해석 폭/복합 단으로 갱신" → rev 7 연속 균등 단 계약으로 표현 교정. docs 내 "복합 단" 잔존 언급은 전부 역사 서술(§9.1 rev 5 기록·결함 표·커밋 표)로 판정 — 수정하지 않았다.
+
+**검증(1차 배치)**: tsc 0에러 · engine-node 25 · geometry 104 · move-content 101 · document-edit 55 · threading 17 · print-node 14 · fidelity 42 · rotation 21 · overlap-node 16 ALL PASS · dist 스탬프 `13b4158b3e52` · pdf-gen 40/40.
+
+**B5 완료 (연적 JSDoc 잔여 11곳 전수 정리)**: 고아/live 판별 결과 — **재부착 6**: document.element.ts `setMountManager`(tags 보강), insert-controller.ts `_getRootContainer`, document-engine.ts `DocumentEngineParent` 인터페이스·`get dirty()`(전사 오탈자 1건 교정), text-frame-engine.ts `getOffsetFromPoint`·`visibleChars`. **중복 삭제 4**: text-frame.element.ts 히트레이어 쌍둥이(부착본 유지), text-edit-controller.ts `_clearCompositionUnderline`(canvas overlay 관문 확장본이 stale 축약본을 포함), mapper `_getCursorPlacementFromEngine`(주차 시맨틱 확장본이 stale 앞블록을 포함), frame-engine.ts `absTransform` 구계약 블록(S→P 구버전 — @example이 절대 좌표 입력을 권해 §2.2 승격 계약 위반; 유일 순정 정보인 relLeft/relTop 게터 재사용 퀴크만 live 블록 앵커 불릿에 흡수). **병합 1**: page.type.ts `stories`(의미 서술 + `@deprecated` 태그 단일화). 전 src 재스캔 **연적 0건**.
+
+**검증(B5)**: tsc 0에러 · engine-node 25 · geometry 104 · caret-parking 48 · ime ALL · text-click-focus ALL · move-content 101 · document-edit 55 ALL PASS · dist 스탬프 `7b40e5d8e140` · pdf-gen 40/40.
+
 ---
 
 ## 23. 추후 과제 — 즉시 착수 가능한 구현 지침 (미착수)
