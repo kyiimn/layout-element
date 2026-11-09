@@ -343,6 +343,39 @@ export class DocumentEngine {
     this._crossPageDirtyPageIds = dirtyIds;
   }
 
+  /**
+   * 제스처(리사이즈·드래그) 중 foreign overlay 프리뷰 재계산 (§10.3 보완).
+   *
+   * 제스처 중에는 `DocumentEngine.layout()`이 0회여야 하므로(C-3, G-6),
+   * `FrameEngine.applyCrossPageSpan`이 프리뷰 기하(해석 오버라이드)를 걸어둔
+   * 상태에서 foreign overlay 쌍만 재열거·주입하고 영향 면의 텍스트 오버레이를
+   * 재동기화한다. 프리뷰 스팬 AABB는 `applyCrossPageSpan`이 `_crossPageSpan`을
+   * 갱신했으므로 `_buildForeignOverlays`가 `rotatedAabbOf()`로 자동 소비한다.
+   *
+   * 커밋은 `layout()`(→`_resolveCrossPage`)이 동일 기하(프리뷰 ≡ 커밋, C-5)로
+   * 재계산하므로 이 프리뷰 주입이 잔존해도 정합하다. 복원(비걸침 수렴/취소)도
+   * 같은 경로를 거쳐 비걸침 AABB로 재열거되어 목록이 비워진다(sticky 클린업).
+   *
+   * @returns foreign overlay가 실제로 바뀐 면 엔진 집합 (호출자 재렌더 판정용)
+   */
+  refreshForeignOverlayPreview(): Set<PageEngine> {
+    if (!this._crossPageSpan || this._pageEngines.length === 0) return new Set();
+    const pages = this._pageEngines.map(pe => pe.data);
+    const docMeta: RowTableDocMeta = {
+      width: this._data.width,
+      height: this._data.height,
+      spread: this._data.spreadPages,
+      pageStart: this._data.pageStart,
+      paragraphStyle: this._data.paragraphStyle ?? {},
+      textStyle: this._data.textStyle ?? {},
+    };
+    const table = buildRowTable(docMeta, pages);
+    const overlayChanged = this._buildForeignOverlays(table);
+    this._hadForeignOverlays = this._foreignPageCache.size > 0;
+    for (const pageEngine of overlayChanged) pageEngine.refreshOverlaysAfterCrossPage();
+    return overlayChanged;
+  }
+
   /** foreign overlay 대상 프레임의 textWrapMode (콘텐츠 엔진 위임). */
   private _wrapModeOf(frame: FrameEngine): 'contour' | 'frame' | 'none' {
     const content = frame.contentElement as { textWrapMode?: 'contour' | 'frame' | 'none' } | null;

@@ -11,7 +11,7 @@ import { EditManager } from "./edit-manager";
 import { TransientOverlay, inverseRotateDelta, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage, declaredRenderRectOf } from "@/engine";
 import { resolveSpanDocHost, buildSpanRowContext, spanRowDocMeta, spanRowPagesData, ownerLeftMm } from "./span-edit-context";
 import type { SpanRowCtx } from "./span-edit-context";
-import type { GridCalculatorEngine, FrameEngine, AbsRect, ImageEngine, CrossPageSpanOverride } from "@/engine";
+import type { GridCalculatorEngine, FrameEngine, AbsRect, ImageEngine, CrossPageSpanOverride, DocumentEngine } from "@/engine";
 import type { FrameData } from "@/types/layout/frame.type";
 import type { TableCellSelection, CellCoord } from "@/types";
 
@@ -2746,8 +2746,14 @@ export class LayoutEditController {
     const engine = frame.engine;
     if (!engine) return;
     if (engine.applyCrossPageSpan(override)) {
+      this._refreshForeignOverlayPreview(frame);
       frame.refreshCrossPageLayout();
     }
+  }
+
+  private _refreshForeignOverlayPreview(frame: LayoutFrameElement): void {
+    const docEl = frame.closest('x-layout-document') as (HTMLElement & { engine?: DocumentEngine }) | null;
+    docEl?.engine?.refreshForeignOverlayPreview();
   }
 
   /** 프리뷰 렌더 사각형(mm, 부모 로컬)을 호스트 inline 박스에 반영한다. */

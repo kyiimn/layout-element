@@ -1158,7 +1158,7 @@ R1 조사에서 발견해 후보로 보고했던 B-35를 수정했다. `declared
 3. **역방향(걸침→비걸침 수렴)도 동일 적용**: collapse 구간(`encodeSpanCollapse`)은 `override: null`(de-span) 대신 **단일 면 오버라이드**(`totalColumns = 단일 면 width`, B-36과 동일)를 반환해 콘텐츠가 수렴 폭을 드래그 중 연속 추적한다 — de-span(null)은 `_data.width` 원본으로 한 번만 재래핑해 수렴 폭을 놓치고 선언 데이터를 흔들므로 금지(초기 구현의 K·S·R3 회귀 원인).
 4. 복원 경로: `FrameDragState.spanStartOverride`에 드래그 시작 시점의 커밋 스팬 오버라이드를 캡처하고, 스팬 커밋 미수렴 드롭(일반 move/reparent)·ESC·중도 실패에서 `applyCrossPageSpan(spanStartOverride)`로 복원(스팬이면 커밋 기하, 비스팬이면 null) — 잔여 프리뷰 오버라이드가 프레임을 스팬으로 계속 렌더하는 것과, 복원 전 `getBoundingClientRect`를 읽는 reparent 좌표 계산이 스팬 기하를 읽는 것을 동시에 봉쇄.
 
-**계약 메모**: C-3(제스처 무변이)의 "문서 전체 재해석 금지"는 유지 — 단일 스팬 프레임의 콘텐츠 재래핑만 허용(resize B-36과 동일 비용, `DocumentEngine.layout()` 0회 — G-6 단언 통과). 이번 변경은 §10.4 move 드래그에 resize와 동일한 단일 스팬 콘텐츠 프리뷰를 적용한 것이며, 외부 면 오버랩(foreign overlay) 재계산은 기존대로 커밋(doc.layout) 소관이다.
+**계약 메모**: C-3(제스처 무변이)의 "문서 전체 재해석 금지"는 유지 — 단일 스팬 프레임의 콘텐츠 재래핑만 허용(resize B-36과 동일 비용, `DocumentEngine.layout()` 0회 — G-6 단언 통과). 이번 변경은 §10.4 move 드래그에 resize와 동일한 단일 스팬 콘텐츠 프리뷰를 적용한 것이며, 외부 면 오버랩(foreign overlay) 재계산은 기존대로 커밋(doc.layout) 소관이다. (이후 §22.22에서 제스처 중에도 `refreshForeignOverlayPreview`로 재계산하도록 확장)
 
 **검증**: tsc 0에러 · move-content **ALL PASS**(K·S·R3 수렴·프리뷰≡커밋 포함) · cross-page-edit-browser ALL PASS(G-6 제스처 layout 0회/커밋 1회) · cross-page-overlap 6 · document-edit 55 · geometry 104 · fidelity 42.
 
@@ -1186,6 +1186,22 @@ descriptor가 있으면 기존 값 그대로 유지(걸침 프레임 리사이�
 4. `_onResizeKeyDown`(ESC)에서 `state.spanStartOverride`로 복원 — 비걸침 시작이면 null, 기존 걸침 프레임이면 커밋 스팬으로 복귀.
 
 **검증**: tsc 0에러 · geometry **111/111**(신설 8b — static/absolute 비걸침→걸침: 소유 면 전환·destCount=1·우측 끝점 보존(destWidth=5/destWidthMm=74)·렌더 우측 끝 == 원본 우측 끝 mm 단언) · fidelity 42 · overlap-node 16 · move-content **ALL PASS**(신설 Y3 — 비걸침→걸침→비걸침 왕복: `before=2단/span=false → mid=5단/span=true → return=2단/span=false → after=2단/desc=false` — 복귀 시 오버라이드 원복 단언) · edit-browser ALL PASS(G-6) · document-edit 55.
+
+---
+
+### 22.22 B-42 — 리사이즈/드래그 걸침 전환 중 foreign overlay 프리뷰 재계산 (2026-11-10, 사용자 보고)
+
+**사용자 보고**: "비걸침 텍스트 프레임을 리사이즈해 걸침으로 전환할 때, 제스처 중(마우스업 전)에는 프레임 폭(스팬 폭)은 실시간 재래핑되지만 타 면 이미지에 대한 텍스트 오버랩 회피(foreign overlay)가 적용되지 않는다. 커밋(마우스업) 후에는 정상이다."
+
+**원인**: B-40의 move 콘텐츠 프리뷰는 내부 콘텐츠(단/폭) 재래핑만 실시간화했고, foreign overlay 재계산은 커밋(`doc.layout`) 소관으로 남겨뒀다(§22.20 계약 메모). 제스처 중 `applyCrossPageSpan` → `_syncTextFrameForSpan`이 `overlayEngines: this.overlayElements`를 재주입하지만, 이 시점의 `PageEngine.foreignOverlays`는 프리뷰 스팬 기하로 아직 재열거되지 않아(커밋 전) 빈 목록이다 → 타 면 이미지가 주입되지 않는다. 크기(단/폭)는 그리드 체인(X grid → 텍스트 `parentModel`)으로 따라가므로 정상 재래핑되는 것과 대비된다.
+
+**수정**:
+1. `DocumentEngine.refreshForeignOverlayPreview()` 신설 — `layout()` 전체 재해석 없이(제스처 중 `DocumentEngine.layout()` 0회, C-3/G-6 유지) `buildRowTable` + `_buildForeignOverlays` + `refreshOverlaysAfterCrossPage`만 수행. 프리뷰 스팬 AABB는 `applyCrossPageSpan`이 `_crossPageSpan`을 갱신하므로 `_buildForeignOverlays`가 `rotatedAabbOf()`로 자동 소비한다.
+2. `_applySpanContentPreview`(move/resize 공용 단일 진입점)가 `applyCrossPageSpan` 직후 이 메서드를 호출 — 스팬 적용과 복원(단일 면 수렴/취소) 양방향 모두 재열거되어, 비걸침 AABB에서는 목록이 비워진다(sticky 클린업).
+
+**계약**: 프리뷰 ≡ 커밋(C-5)이므로 커밋의 `_resolveCrossPage → _buildForeignOverlays`가 동일 기하로 재계산해 정합하다. G-6 단언(제스처 중 layout 0회/커밋 1회)은 그대로 유지된다. **별첨 — (b) 중첩 콘텐츠 검증**: 프레임 내 텍스트+이미지(중첩 FrameEngine)의 **내부** 오버랩은 이 변경과 무관하게 이미 정상 동작한다(제스처 중에도) — `_syncContentEnginesForSpan`이 직계 콘텐츠만 순회해도, DOM `refreshCrossPageLayout` → 자식 `frame.layout()` 재귀와 엔진 `refreshOverlaysAfterCrossPage` → `_refreshTextFrameOverlays` 재귀가 중첩 리프 텍스트의 overlay·기하를 재주입하기 때문. `verify-cross-page-nested-overlap-node.mjs`(6항목)·`verify-cross-page-nested-overlap-browser.mjs`(7항목)로 고정(별도 수정 불필요).
+
+**검증**: tsc 0에러 · `verify-cross-page-resize-overlap-preview.mjs` 신설 6항목(사전 비접촉·드래그 중 스팬 프리뷰 활성·드래그 중 foreign overlay 주입·커밋 대조·런타임 에러 0) · overlap-node 16 · move-content ALL PASS · edit-browser ALL PASS(G-6) · cross-page-overlap 6.
 
 ---
 
