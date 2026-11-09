@@ -107,15 +107,14 @@ function declaredRectOf(frameData: FrameData, owner: RowPageEntry): CrossPageRec
 }
 
 /**
- * 선언 기하의 렌더 사각형 (편집 프리뷰 폴백용 뷰 — R1).
+ * 선언 기하의 렌더 사각형 (편집 프리뷰 폴백용 뷰 — R1·B-35).
  *
- * `declaredRectOf`(해석기 뷰 — contentHeight 클램프 포함, 스팬 해석 전용)와의
- * 구분: 이 함수는 편집 계층이 descriptor 없는 단일 면 배치(리사이즈 축소·
- * collapse)의 프리뷰 인라인 박스를 그리는 렌더 공식 `(N-1)×lineHeight +
- * fontSize`를 그대로 반환한다 — 클램프 미포함. 커밋 렌더(absHeight)는
- * contentHeight를 클램프하므로 선언 높이가 소유 면 잔여 콘텐츠 높이를
- * 넘는 배치에서는 프리뷰 ≡ 커밋이 어긋난다(B-35 결함 후보 — 클램프 정합은
- * 행동 변경이라 별도 판정 대기).
+ * descriptor 없는 단일 면 배치(리사이즈 축소·collapse)의 프리뷰 인라인 박스용
+ * 렌더 공식 `(N-1)×lineHeight + fontSize`를 contentHeight로 클램프해 반환한다
+ * — 커밋 렌더(`FrameEngine.absHeight`)와 해석기 뷰(`declaredRectOf`)가 모두
+ * contentHeight를 클램프하므로 프리뷰도 같은 자로 잘라야 프리뷰 ≡ 커밋
+ * (C-5 WYSIWYP)이다. 클램프 공간은 콘텐츠 로컬(선언 top 라인 오프셋) 기준으로
+ * 세 뷰가 동일하다.
  *
  * @param frameData - 선언 프레임 데이터 (배치 결과)
  * @param owner - 소유 면 행 엔트리 (그리드 계산기 보유)
@@ -137,11 +136,14 @@ export function declaredRenderRectOf(frameData: FrameData, owner: RowPageEntry, 
   const x1 = gc.columnCoords[leftIdx]?.x1 ?? 0;
   const x2 = gc.columnCoords[Math.min(gc.columnCount - 1, leftIdx + frameData.width - 1)]?.x2 ?? x1;
   const y1 = gc.columnCoords[leftIdx]?.y1 ?? 0;
+  const lineTop = gc.lineHeight * frameData.top;
+  const rawHeight = frameData.height * gc.lineHeight - (gc.lineHeight - gc.fontSize);
+  const height = gc.contentHeight > 0 ? Math.min(rawHeight, gc.contentHeight - lineTop) : rawHeight;
   return {
     left: x1 + offsetLeftMm,
-    top: y1 + gc.lineHeight * frameData.top,
+    top: y1 + lineTop,
     width: x2 - x1,
-    height: Math.max(0, frameData.height * gc.lineHeight - (gc.lineHeight - gc.fontSize)),
+    height: Math.max(0, height),
   };
 }
 

@@ -46,6 +46,8 @@
  * - R. 단 너비 상이 면(실지면 63c66c48 재현: 6단/5단) 왕복 — 총단수 불변(B-25)
  * - S. 좌향(p2→p1) 실제 제스처 — 커서 지연 무관 걸침 전환 프리뷰·드롭(B-28)
  * - T. 걸침 스팬 드래그→드롭 후 정지 상태 오버랩 회피 — foreign overlay(B-27)
+ * - V. 우측 다중면 리사이즈 — spanPlacementOf 다중면 분기 커버리스 갭 표본(§22.14): 프리뷰 ownerPageIndex 정합 + 커밋 descriptor/선언
+ * - W. 단일 면 폴백 프리뷰 클램프 — B-35: 선언 초과 높이를 absHeight와 동일 자(contentHeight)로 절단해 프리뷰 ≡ 커밋
  *
  * @example
  * ```bash
@@ -887,6 +889,125 @@ try {
   check('T: 드롭 후 문단이 스팬 dest 부분을 회피(대역 라인 콘텐츠 소멸)',
     postT.bandContent === 0 && postT.bandLines >= 5,
     `bandContent=${postT.bandContent}/${postT.bandLines} top=${postT.top}`);
+
+  // ── V. 우측 다중면 리사이즈 — 커버리스 갭 표본 (§22.14: spanPlacementOf 다중면 분기) ──
+  // 리부트로 초기 스팬(owner p1 col2-5 + p2 3단)을 확보하고 우측 에지를
+  // p2 1단 우측(행-로컬 225.833mm)까지 축소한다 — 다중면이 유지되므로
+  // encodeSpanResizeRight의 스팬 배치 조립이 프리뷰·커밋 양쪽에서 소비된다.
+  // ownerPageIndex 오염 시 프리뷰의 owner 해석이 어긋나 폭이 p3(4단) 기준으로 샌다.
+  await boot(page);
+  const v0 = await snap(page);
+  check('V: 픽스처(리부트) — xcm-span 다중면 복원 (owner p1·destWidth 3)',
+    v0.text.spanAlive === true && v0.text.descriptor?.destWidth === 3 && v0.text.ownerId === 'xcm-p1',
+    `alive=${v0.text.spanAlive} desc=${JSON.stringify(v0.text.descriptor)} owner=${v0.text.ownerId}`);
+  const vHandle = await page.evaluate(async () => {
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const docEl = document.getElementById('xcm-doc');
+    const em = docEl.editManager;
+    em.layoutEditMode = { type: 'move' };
+    const span = docEl.querySelector('x-layout-frame#xcm-span');
+    em.selectLayout(span);
+    await sleep(200);
+    const h = span.shadowRoot?.querySelector('.resize-handle[data-handle="right"]');
+    if (!h) return null;
+    const hr = h.getBoundingClientRect();
+    return { hx: hr.left + hr.width / 2, hy: hr.top + hr.height / 2 };
+  });
+  check('V: 우측 리사이즈 핸들 확보', vHandle !== null, vHandle ? 'ok' : 'no-handle');
+  if (vHandle) {
+    const vRects = await page.evaluate(() => {
+      const docEl = document.getElementById('xcm-doc');
+      const p1 = docEl.querySelector('x-layout-page#xcm-p1').getBoundingClientRect();
+      const p2 = docEl.querySelector('x-layout-page#xcm-p2').getBoundingClientRect();
+      return { p1Left: p1.left, ppm: (p2.left - p1.left) / 190 };
+    });
+    const targetX = vRects.p1Left + 225.833 * vRects.ppm;
+    await page.mouse.move(vHandle.hx, vHandle.hy);
+    await page.mouse.down();
+    await page.mouse.move((vHandle.hx + targetX) / 2, vHandle.hy, { steps: 4 });
+    await page.mouse.move(targetX, vHandle.hy, { steps: 8 });
+    await page.waitForTimeout(150);
+    const vPreview = await page.evaluate(() => {
+      const f = document.getElementById('xcm-doc').querySelector('x-layout-frame#xcm-span');
+      return { left: parseFloat(f.style.left), top: parseFloat(f.style.top), width: parseFloat(f.style.width), height: parseFloat(f.style.height) };
+    });
+    // 기대(프리뷰 ≡ 커밋): owner p1 로컬 col2 x1=67.667mm, top 19.6mm(line 2),
+    // 폭 158.167mm(col2 x1 → p2 col0 x2 = 행-로컬 225.833mm)
+    check('V: 다중면 프리뷰 — owner 로컬 col2 x1 기점 (ownerPageIndex 정합)',
+      Math.abs(vPreview.left - 67.667) < 1.5 && Math.abs(vPreview.top - 19.6) < 1.5 && Math.abs(vPreview.width - 158.167) < 2,
+      `left=${Number.isFinite(vPreview.left) ? vPreview.left.toFixed(1) : vPreview.left} top=${Number.isFinite(vPreview.top) ? vPreview.top.toFixed(1) : vPreview.top} w=${Number.isFinite(vPreview.width) ? vPreview.width.toFixed(1) : vPreview.width}mm`);
+    await page.mouse.up();
+    await page.waitForTimeout(450);
+    const afterV = await snap(page);
+    check('V: 다중면 리사이즈 커밋 — destWidth 3→1 (다중면 유지)',
+      afterV.text.spanAlive === true && afterV.text.descriptor?.destWidth === 1 && afterV.text.descriptor?.destCount === 1,
+      JSON.stringify(afterV.text.descriptor));
+    check('V: 커밋 선언 — owner p1·left 2·width 4 유지',
+      afterV.text.ownerId === 'xcm-p1' && afterV.text.declaredLeft === 2 && afterV.text.declaredWidth === 4,
+      `owner=${afterV.text.ownerId} L=${afterV.text.declaredLeft} W=${afterV.text.declaredWidth}`);
+    check('V: 콘텐츠 보존 (라벨·텍스트)',
+      afterV.text.label === '텍스트' && afterV.text.textFrameCount === 1 && afterV.text.textLens[0] === TEXT.length,
+      `label=${afterV.text.label} len=${afterV.text.textLens[0]}`);
+  }
+
+  // ── W. 단일 면 폴백 프리뷰 클램프 (B-35 — 프리뷰 ≡ 커밋 렌더 absHeight) ──
+  // 선언 top 44 + height 8은 p1 잔여 콘텐츠(28.8mm)를 초과한다 — 커밋 렌더
+  // (absHeight)는 28.8mm로 클램프하므로 단일 면 폴백 프리뷰(declaredRenderRectOf)도
+  // 같은 자로 잘라야 한다. 클램프 부재 시 프리뷰가 raw 37.6mm로 커밋보다 크다.
+  await boot(page);
+  await page.evaluate(() => {
+    const docEl = document.getElementById('xcm-doc');
+    docEl.editManager.layoutEditMode = { type: 'move' };
+    docEl.querySelector('x-layout-frame#xcm-span').top = 44;
+  });
+  await page.waitForTimeout(150);
+  const wHandle = await page.evaluate(async () => {
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const docEl = document.getElementById('xcm-doc');
+    const em = docEl.editManager;
+    em.layoutEditMode = { type: 'move' };
+    const span = docEl.querySelector('x-layout-frame#xcm-span');
+    em.selectLayout(span);
+    await sleep(200);
+    const h = span.shadowRoot?.querySelector('.resize-handle[data-handle="right"]');
+    if (!h) return null;
+    const hr = h.getBoundingClientRect();
+    return { hx: hr.left + hr.width / 2, hy: hr.top + hr.height / 2 };
+  });
+  check('W: 픽스처 — top 44 선언 (잔여 28.8mm 초과 배치) + 핸들 확보', wHandle !== null, wHandle ? 'ok' : 'no-handle');
+  if (wHandle) {
+    const wRects = await page.evaluate(() => {
+      const docEl = document.getElementById('xcm-doc');
+      const p1 = docEl.querySelector('x-layout-page#xcm-p1').getBoundingClientRect();
+      const p2 = docEl.querySelector('x-layout-page#xcm-p2').getBoundingClientRect();
+      return { p1Left: p1.left, ppm: (p2.left - p1.left) / 190 };
+    });
+    // 우측 에지를 p1 콘텐츠 우측 끝(행-로컬 180mm)으로 축소 — 단일 면 폴백.
+    const targetX = wRects.p1Left + 180 * wRects.ppm;
+    await page.mouse.move(wHandle.hx, wHandle.hy);
+    await page.mouse.down();
+    await page.mouse.move((wHandle.hx + targetX) / 2, wHandle.hy, { steps: 4 });
+    await page.mouse.move(targetX, wHandle.hy, { steps: 8 });
+    await page.waitForTimeout(150);
+    const wPreview = await page.evaluate(() => {
+      const f = document.getElementById('xcm-doc').querySelector('x-layout-frame#xcm-span');
+      return { left: parseFloat(f.style.left), top: parseFloat(f.style.top), width: parseFloat(f.style.width), height: parseFloat(f.style.height) };
+    });
+    check('W: 단일 면 폴백 프리뷰 클램프 — 28.8mm (raw 37.6mm 절단, B-35)',
+      Math.abs(wPreview.height - 28.8) < 0.6,
+      `h=${Number.isFinite(wPreview.height) ? wPreview.height.toFixed(2) : wPreview.height}mm (raw=37.6 clamp=28.8)`);
+    await page.mouse.up();
+    await page.waitForTimeout(450);
+    const afterW = await snap(page);
+    const wPpm = await page.evaluate(() => document.getElementById('xcm-doc').ppm);
+    const commitH = (afterW.text.rect.bottom - afterW.text.rect.top) / wPpm;
+    check('W: 커밋 렌더 동일 클램프 (프리뷰 ≡ 커밋, C-5)',
+      afterW.text.spanAlive === false && afterW.text.descriptor === null && Math.abs(commitH - 28.8) < 0.6,
+      `alive=${afterW.text.spanAlive} commitH=${commitH.toFixed(2)}mm`);
+    check('W: 커밋 선언 — 단일 면 축소 (left 2·width 4·top 44)',
+      afterW.text.declaredLeft === 2 && afterW.text.declaredWidth === 4 && afterW.text.declaredTop === 44,
+      `L=${afterW.text.declaredLeft} W=${afterW.text.declaredWidth} T=${afterW.text.declaredTop}`);
+  }
 
   check('런타임 페이지 에러 0', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
 
