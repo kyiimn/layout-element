@@ -558,7 +558,7 @@ if (this._childTextFrameEngine && this._declaredTextGeometry) {
 | 제스처 | rAF에서 허용 | rAF에서 금지 | 커밋(mouseup) |
 |---|---|---|---|
 | insert 드래그 | 프리뷰 div 갱신(§10.2, `encodeSpanInsert` + `resolveCrossPage` 결과 사각형 표시) | 데이터·descriptor 변이, 문서 레이아웃 | `encodeSpanInsert` → `appendChildData` → T1 |
-| move 드래그 | 기존 크로스페이지 드래그 기계(translate + 교차하는 모든 면에 `TransientOverlay` 주입 + `renderForDrag`) | 데이터 변이, descriptor 소거, `_resolveCrossPageDrop` 같은 휴리스틱 판정 | `encodeSpanDrop` → 재부모/재인코딩 → T2 |
+| move 드래그 | 기존 크로스페이지 드래그 기계(translate + 교차하는 모든 면에 `TransientOverlay` 주입 + `renderForDrag`) + **스팬 전환 구간의 단일 스팬 콘텐츠 재래핑**(`applyCrossPageSpan` + `refreshCrossPageLayout` — resize와 동일, B-40) | 데이터 변이, descriptor 소거, `_resolveCrossPageDrop` 같은 휴리스틱 판정, 문서 레이아웃 | `encodeSpanDrop` → 재부모/재인코딩 → T2 |
 | resize 드래그 | **인라인 박스 기하 프리뷰**(§5.3 인코더 + `resolveCrossPage`로 계산한 소유-로컬 mm 사각형을 호스트 `style.left/top/width/height`에 직접 반영 — 엔진/자식 무개입) | **호스트 `transform: scaleX/scaleY`(핸들/라벨/글리프 왜곡 및 center origin 양방향 팽창 금지 — F-6)**, descriptor 변이, `applyCrossPageSpan` per-rAF, 문서 레이아웃, 자식 `layout()` | 인라인 프리뷰 스타일 정리 후 §5.3 인코더 결과 → setter/재부모 → T3 |
 
 > **왜 `scaleX/scaleY` 대신 인라인 박스 기하 프리뷰인가(F-6)**: `<x-layout-frame>`은 `:host`에 `transformOrigin: 'center center'`(`frame.element.ts` L563)가 설정되어 있고 Shadow DOM 내부에 `.resize-handle`(8×8px 원), `.type-label`, `[border]` 및 자식 캔버스를 포함한다. `:host`에 `scaleX`를 걸면 양옆으로 동시에 늘어나며 핸들·라벨·테두리·텍스트가 찌그러진다. 반면 `SpanGeometryService` 인코더 + `resolveCrossPage`로 구한 해석 사각형(소유 면 기준 `leftMm`, `topMm`, `widthMm`, `heightMm`)을 `:host`의 `style.left`/`style.top`/`style.width`/`style.height`에만 직접 쓰면(프레임 프로퍼티 setter 호출 없음):
@@ -585,6 +585,7 @@ if (this._childTextFrameEngine && this._declaredTextGeometry) {
 ### 10.4 move/drop (`layout-edit-controller.ts` — 재작성)
 
 - **드래그 중(`rAF`)**: 기존 크로스페이지 드래그 기계(`translate` + `TransientOverlay` 주입 + `renderForDrag`)를 그대로 사용하되, 드래그 중인 프레임(단일 면 프레임이든 스팬 프레임이든)의 행-로컬 AABB와 교차하는 **같은 행의 모든 면**에 각 면 로컬 오프셋으로 병진된 `TransientOverlay`를 주입한다(기존처럼 커서 아래 1개 면에만 주입하면 스팬 프레임 이동 시 걸친 면의 텍스트가 실시간 회피하지 않는 문제 해결).
+- **드래그 중 콘텐츠 프리뷰(B-40)**: 드래그 프레임이 스팬 배치로 전환/이동되는 구간(`_spanDragPreviewRect`가 `override` 반환)에서는 resize와 동일하게 `_applySpanContentPreview`(`applyCrossPageSpan` + `refreshCrossPageLayout`)로 **내부 하위 프레임·텍스트·표·이미지를 예정 스팬 폭으로 실시간 재래핑**한다. 자식 텍스트의 오버랩 회피는 `applyCrossPageSpan` → `overlayElements`(z-index 우선순위) 경로로 함께 재주입된다. 스팬 커밋이 아닌 드롭(일반 move/reparent)·ESC·중도 실패에서는 시작 시점에 캡처한 `spanStartOverride`(스팬이면 그 커밋 기하, 비스팬이면 null)로 복원해 잔여 오버라이드가 프레임을 스팬으로 계속 렌더하는 것을 막는다.
 - **드롭(`mouseup`)**: `encodeSpanDrop` — 드롭 사각형이 같은 행의 2개 이상 면과 실질 교차(교차 폭 > 1mm)하면 스팬 배치(소유 면 = 최좌측 교차 면, 기하 재인코딩), 1개 면 내부에 포함되면 일반 배치(이때만 `crossPage` descriptor 소거 — 명시적 전환). **mm 정확 판정이므로 세로 중앙 프레임에서도 판정 실패가 절대 발생하지 않는다**(증상 ③ 봉쇄). 적용 후 **T2**.
 
 ### 10.5 속성 UI 전환 (`apps/layout-ui` — D-15)
@@ -1135,6 +1136,22 @@ R1 조사에서 발견해 후보로 보고했던 B-35를 수정했다. `declared
 **회귀 표본 (move-content L3 신설 4항목 → 132항목)**: 우측 그랩(`rect.right - 10`)으로 `xcm-catch-r`(p2 플러시 우측 4-5단, B-31의 `xcm-catch`와 동일 기하)을 p2|p3 폴드로 끌어 ① 캐치 구간 순간이동 0 ② 자유 추종 drift ③ 캐치 돌파 스트래들(w=86.1mm 폴드 관통) ④ 드롭 커밋≡프리뷰·걸침 전환·콘텐츠 보존을 단언한다. **검출력**: 수정 전 게이트("커서 ∪ 상자 좌단")에서 L3 2항 FAIL(teleport=8/8) — 우측 그랩 순간이동 재현.
 
 **검증**: move-content **132 ALL PASS**(L2 좌측 그랩·L3 우측 그랩 모두) · document-edit **55**(일반 move·static cross-page·editableRootId reparent — 커서 우선 앵커·거터 좌단 착지 보존) · gutter 11 · rotation-reparent 5 · cross-page-overlap 6 · cross-page-edit-browser ALL PASS · tsc 0에러. (엔진 무변경 — snapshot·pdf-gen은 rev 7 결과 승계. dist 재빌드 필요: `npm run build`.)
+
+### 22.20 B-40 — move 드래그 걸침 전환 중 내부 콘텐츠 실시간 재래핑 (2026-11-10, 사용자 보고)
+
+**사용자 보고**: "정적 비걸침 프레임을 옆페이지로 드래그해 걸침 프레임으로 전환할 때, 드래그 중 단 너비/거터 때문에 프레임 폭이 바뀌는데도 내부 하위 프레임·텍스트·표·이미지가 변경 전 모습 그대로 유지됩니다. 텍스트라면 오버랩도 적용돼야 합니다."
+
+**원인**: resize 경로(`_onResizeMouseMove`)는 B-36에서 `_applySpanResizeContentPreview`(`applyCrossPageSpan` + `refreshCrossPageLayout`)로 스팬 텍스트를 예정 기하로 실시간 재래핑했지만, **move/drop 경로(`_applyReparentDragMove`)는 `_spanDragPreviewRect`가 반환하는 인라인 박스(`left/top/width/height`)만 호스트에 반영하고 내부 콘텐츠를 재래핑하지 않았다**(§10.4, B-18/B-21은 위치/크기 프리뷰만). 따라서 드래그 중 폭 변경이 화면 콘텐츠에 반영되지 않고 mouseup 커밋(`doc.layout`)에서야 재래핑됐다.
+
+**수정 (`layout-edit-controller.ts`)**:
+1. `_spanDragPreviewRect`가 스팬 배치 구간에서 `override: CrossPageSpanOverride`(`encodeSpanDrop`+`resolveCrossPage`의 `renderRect`/`spanWidthMm`/`totalColumns`)를 함께 반환하도록 확장 — 콘텐츠 프리뷰가 resize와 동일 인코더를 소비해 프리뷰 ≡ 커밋 유지.
+2. `_applyReparentDragMove`가 스팬 구간·스트래들 구간 모두에서 `_applySpanContentPreview`(구 `_applySpanResizeContentPreview` — move/resize 공용으로 일반화)로 내부 콘텐츠를 실시간 재래핑. 자식 텍스트 오버랩은 `applyCrossPageSpan` → `overlayElements`(z-index 우선순위) 경로로 재주입.
+3. **역방향(걸침→비걸침 수렴)도 동일 적용**: collapse 구간(`encodeSpanCollapse`)은 `override: null`(de-span) 대신 **단일 면 오버라이드**(`totalColumns = 단일 면 width`, B-36과 동일)를 반환해 콘텐츠가 수렴 폭을 드래그 중 연속 추적한다 — de-span(null)은 `_data.width` 원본으로 한 번만 재래핑해 수렴 폭을 놓치고 선언 데이터를 흔들므로 금지(초기 구현의 K·S·R3 회귀 원인).
+4. 복원 경로: `FrameDragState.spanStartOverride`에 드래그 시작 시점의 커밋 스팬 오버라이드를 캡처하고, 스팬 커밋 미수렴 드롭(일반 move/reparent)·ESC·중도 실패에서 `applyCrossPageSpan(spanStartOverride)`로 복원(스팬이면 커밋 기하, 비스팬이면 null) — 잔여 프리뷰 오버라이드가 프레임을 스팬으로 계속 렌더하는 것과, 복원 전 `getBoundingClientRect`를 읽는 reparent 좌표 계산이 스팬 기하를 읽는 것을 동시에 봉쇄.
+
+**계약 메모**: C-3(제스처 무변이)의 "문서 전체 재해석 금지"는 유지 — 단일 스팬 프레임의 콘텐츠 재래핑만 허용(resize B-36과 동일 비용, `DocumentEngine.layout()` 0회 — G-6 단언 통과). 이번 변경은 §10.4 move 드래그에 resize와 동일한 단일 스팬 콘텐츠 프리뷰를 적용한 것이며, 외부 면 오버랩(foreign overlay) 재계산은 기존대로 커밋(doc.layout) 소관이다.
+
+**검증**: tsc 0에러 · move-content **ALL PASS**(K·S·R3 수렴·프리뷰≡커밋 포함) · cross-page-edit-browser ALL PASS(G-6 제스처 layout 0회/커밋 1회) · cross-page-overlap 6 · document-edit 55 · geometry 104 · fidelity 42.
 
 ---
 

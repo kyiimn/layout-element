@@ -116,6 +116,8 @@ interface FrameDragState {
    * 마우스 델타에 상관없이 시작 상자 기준으로 스냅 변위를 산출하는 데 쓴다.
    */
   spanStartRect: { left: number; top: number; width: number; height: number } | null;
+  /** 드래그 시작 시점의 커밋된 스팬 오버라이드 — ESC 취소 시 이 값(스팬이면 그 기하, 비스팬이면 null)으로 복원. */
+  spanStartOverride: CrossPageSpanOverride | null;
 }
 
 /**
@@ -186,6 +188,7 @@ function createDragState(): FrameDragState {
     lockAxis: null,
     crossPageActive: false,
     spanStartRect: null,
+    spanStartOverride: null,
   };
 }
 
@@ -680,6 +683,7 @@ export class LayoutEditController {
     // 드래그 시작 상자 — 프리뷰가 이 상자 기준 델타로 스냅 배치를 계산한다.
     // 지금이 transform/inline이 없는 확정 시점이므로 여기서 캡처한다.
     state.spanStartRect = frame.getBoundingClientRect();
+    state.spanStartOverride = frame.engine?.crossPageSpan ?? null;
     state.startMouseX = event.clientX;
     state.startMouseY = event.clientY;
     state.startLeft = frame.left;
@@ -712,6 +716,7 @@ export class LayoutEditController {
       // startMouseX/Y 미설정 시 파생이 `lastClient − 0`을 계산해 대상이 수백 px
       // 표류한다.
       targetState.spanStartRect = target.getBoundingClientRect();
+      targetState.spanStartOverride = target.engine?.crossPageSpan ?? null;
       targetState.startMouseX = event.clientX;
       targetState.startMouseY = event.clientY;
       targetState.startLeft = target.left;
@@ -984,11 +989,13 @@ export class LayoutEditController {
     } catch (error) {
       console.error('[layout-element] 드롭 처리 중 오류:', error);
       this._clearSpanInline(frame);
+      this._applySpanContentPreview(frame, state.spanStartOverride);
       applyHostTransform(frame, {});
       for (const target of dragTargets) {
         this._clearSpanInline(target);
-        applyHostTransform(target, {});
         const targetState = this._dragStates.get(target);
+        this._applySpanContentPreview(target, targetState?.spanStartOverride ?? null);
+        applyHostTransform(target, {});
         if (targetState) targetState.reparentOutside = null;
       }
     } finally {
@@ -1090,6 +1097,10 @@ export class LayoutEditController {
       applyHostTransform(frame, {});
       return;
     }
+
+    // 스팬 커밋 미수렴 드롭: 잔여 프리뷰 오버라이드가 스팬 기하를 계속 렌더하지 않도록 시작 상태로
+    // 복원해야 이후 _tryReparent/일반 move의 좌표 계산이 선언 기하를 정확히 읽는다.
+    this._applySpanContentPreview(frame, state.spanStartOverride);
 
     // reparent 모드: transform이 유지된 상태에서 _tryReparent 호출.
     // frame의 left/top은 원래 값이고, transform으로 화면 이동한 상태이므로
@@ -1197,6 +1208,7 @@ export class LayoutEditController {
     this._flushRerenderAffectedTextFrames(frame, state);
     frame.style.cursor = this._isFrameEditable(frame) ? 'grab' : '';
     this._clearSpanInline(frame);
+    this._applySpanContentPreview(frame, state.spanStartOverride);
     applyHostTransform(frame, {});
     this._clearTransientOverlay();
 
@@ -1215,6 +1227,7 @@ export class LayoutEditController {
       if (target === frame) continue;
       const targetState = this._getOrCreateDragState(target);
       this._clearSpanInline(target);
+      this._applySpanContentPreview(target, targetState.spanStartOverride);
       applyHostTransform(target, {});
       this._applyPositionConversion(target, targetState.originalPosition, targetState.originalLeft, targetState.originalTop, targetState.originalWidth, targetState.originalHeight);
       manager._dispatchLayoutMove(target, targetState.originalLeft, targetState.originalTop, targetState.originalLeft, targetState.originalTop, true);
@@ -1334,7 +1347,7 @@ export class LayoutEditController {
         this._applySpanInline(frame, spanPreview.rect);
         // B-36 텍스트 리플로우: 스팬 텍스트를 예정 기하로 재래핑해 비걸침과
         // 동등한 실시간 콘텐츠 프리뷰를 보인다(단일 스팬 타깃, doc.layout 0회).
-        this._applySpanResizeContentPreview(frame, spanPreview.override);
+        this._applySpanContentPreview(frame, spanPreview.override);
         return;
       }
       this._clearSpanInline(frame);
@@ -2702,25 +2715,28 @@ export class LayoutEditController {
   }
 
   /**
-   * 걸침 리사이즈 중 스팬 텍스트를 예정 기하로 재래핑한다 (콘텐츠 프리뷰).
+   * 제스처(리사이즈·드래그) 중 스팬 콘텐츠를 예정 기하로 재래핑한다 (콘텐츠 프리뷰).
    *
    * 프리뷰 해석 오버라이드를 프레임 엔진에 일시 적용한다. `applyCrossPageSpan`
    * 은 descriptor(`_data.crossPage`)와 `_dirty`를 건드리지 않아(스냅숏 경계는
    * 커밋 소유) 제스처 중 일시 오버라이드로 안전하며, mouseup 커밋
-   * (`_applySpanResize` → doc.layout)이 실제 해석으로 재적용한다.
+   * (`_applySpanResize`/`_applySpanDrop` → doc.layout)이 실제 해석으로 재적용한다.
    * 단일 면 축소 폴백도 단일 면 오버라이드(totalColumns = 단일 면 width)로
    * 전달돼 텍스트가 축소 폭을 계속 추적한다(de-span(null)은 _data.width 원본으로
    * 한 번만 재래핑해 축소 폭을 추적하지 못한다).
    * C-3은 F-6의 **문서 전체 재해석**(descriptor 변이 → `_requestDocumentLayout`
    * → O(면수×프레임수²) + 관여 면 전 문단 재래핑)을 금지하며, 여기는 단일
-   * 스팬 텍스트만 재래핑한다(비걸침 리사이즈와 동일 비용, `DocumentEngine.layout()` 0회).
+   * 스팬 프레임만 재래핑한다(비걸침 리사이즈/이동과 동일 비용,
+   * `DocumentEngine.layout()` 0회). 자식 텍스트의 오버랩 회피는
+   * `applyCrossPageSpan` → `overlayElements`(z-index 우선순위) 경로로 함께
+   * 재주입된다.
    *
-   * @param frame - 리사이즈 대상 frame
+   * @param frame - 리사이즈/드래그 대상 frame
    * @param override - 프리뷰 해석 오버라이드 (단일 면도 오버라이드로 전달)
    * @returns 없음
    * @throws 없음
    */
-  private _applySpanResizeContentPreview(frame: LayoutFrameElement, override: CrossPageSpanOverride | null): void {
+  private _applySpanContentPreview(frame: LayoutFrameElement, override: CrossPageSpanOverride | null): void {
     const engine = frame.engine;
     if (!engine) return;
     if (engine.applyCrossPageSpan(override)) {
@@ -3483,8 +3499,10 @@ export class LayoutEditController {
         // transform이 남으면 인라인 위치에 겹쳐 상자가 이중 이동된다.
         applyHostTransform(frame, {});
         this._applySpanInline(frame, preview);
+        this._applySpanContentPreview(frame, preview.override);
       } else {
         applyHostTransform(frame, { translateX: dx / scale, translateY: dy / scale });
+        this._applySpanContentPreview(frame, state.spanStartOverride);
       }
       // 훅이 크로스페이지 구간을 가로채면 outside 분기의 진입 예약(히트테스트
       // 서프레션·앵커)이 생략된다 — mouseup의 `elementsFromPoint` 컨테이너 탐지가
@@ -3501,12 +3519,14 @@ export class LayoutEditController {
     if (nonSpanPreview) {
       applyHostTransform(frame, {});
       this._applySpanInline(frame, nonSpanPreview);
+      this._applySpanContentPreview(frame, nonSpanPreview.override);
       this._reserveReparentOutside(frame, state, frame.left, frame.top);
       return;
     }
 
     // 인라인 프리뷰 잔류 정리 — 이하 일반 시각화(선언 setter/transform)가 우세하도록.
     this._clearSpanInline(frame);
+    this._applySpanContentPreview(frame, state.spanStartOverride);
 
     // 클램핑된 위치 계산 (부모 안에서의 최대 이동 가능 위치)
     const clamped = this._computeNewPosition(frame, dx, dy, state.startLeft, state.startTop);
@@ -3616,10 +3636,12 @@ export class LayoutEditController {
    *
    * 커밋(`_applySpanDrop`)과 동일한 파이프라인으로 스냅된 **완전한 렌더 사각형**
    * (위치+크기 — 해당 면들의 단 너비가 반영된다)을 현재 소유 면 로컬 mm로
-   * 반환한다 — 프리뷰 ≡ 커밋. 호출자는 `_applySpanInline`으로 반영한다.
-   * - 스팬이 유지되는 구간: `encodeSpanDrop`+해석기의 `renderRect`
-   * - 걸침이 해소되는 구간(스팬 한정): 커밋의 collapse 배치(격자 양자화)
-   * - 면 경계를 넘는 비걸침 프레임: 전환될 스팬 배치(B-21)
+   * 반환한다 — 프리뷰 ≡ 커밋. 호출자는 `_applySpanInline`으로 반영하고,
+   * 스팬 전환 구간에서는 `override`로 내부 콘텐츠를 실시간 재래핑한다
+   * (`_applySpanContentPreview`).
+   * - 스팬이 유지되는 구간: `encodeSpanDrop`+해석기의 `renderRect` (+ `override`)
+   * - 걸침이 해소되는 구간(스팬 한정): 커밋의 collapse 배치(격자 양자화, 단일 면 `override`)
+   * - 면 경계를 넘는 비걸침 프레임: 전환될 스팬 배치(B-21, + `override`)
    * 절대 프레임·스냅 비활성·한 면 안의 비걸침(기존 시각화 소관)은 null.
    */
   private _spanDragPreviewRect(
@@ -3627,7 +3649,7 @@ export class LayoutEditController {
     state: FrameDragState,
     dxPx: number,
     dyPx: number,
-  ): { left: number; top: number; width: number; height: number } | null {
+  ): { left: number; top: number; width: number; height: number; override: CrossPageSpanOverride | null } | null {
     if ((frame.rotation ?? 0) !== 0) return null; // 회전 프레임은 descriptor 없음 (§4-6)
     const manager = this._manager;
     if (!manager.snapEnabled) return null;
@@ -3656,6 +3678,12 @@ export class LayoutEditController {
         top: resolution.renderRect.top,
         width: resolution.renderRect.width,
         height: resolution.renderRect.height,
+        override: {
+          renderRect: resolution.renderRect,
+          spanWidthMm: resolution.spanWidthMm,
+          spanHeightMm: resolution.renderRect.height,
+          totalColumns: resolution.totalColumns,
+        },
       };
     }
     // 걸침 해소 구간(스팬 한정) — 커밋의 collapse 배치를 그대로 프리뷰한다(B-20).
@@ -3665,7 +3693,16 @@ export class LayoutEditController {
     if (!collapse) return null;
     const newOwnerEntry = ctx.rowPages.find(e => e.pageNumber === collapse.ownerPageNumber);
     if (!newOwnerEntry) return null;
-    return declaredRenderRectOf(collapse.frameData, newOwnerEntry, newOwnerEntry.leftMm - ctx.ownerEntry.leftMm);
+    const collapseRect = declaredRenderRectOf(collapse.frameData, newOwnerEntry, newOwnerEntry.leftMm - ctx.ownerEntry.leftMm);
+    // 단일 면 오버라이드로 수렴 폭을 추적한다(B-36 동일) — de-span(null)은 _data.width 원본으로
+    // 한 번만 재래핑해 수렴 폭을 추적하지 못한다.
+    const singleFaceOverride: CrossPageSpanOverride = {
+      renderRect: collapseRect,
+      spanWidthMm: collapseRect.width,
+      spanHeightMm: collapseRect.height,
+      totalColumns: (collapse.frameData.position ?? 'static') === 'static' ? Math.max(1, collapse.frameData.width) : undefined,
+    };
+    return { ...collapseRect, override: singleFaceOverride };
   }
 
   /**

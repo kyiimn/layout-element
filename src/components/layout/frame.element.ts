@@ -761,12 +761,14 @@ export class LayoutFrameElement extends HTMLElement {
   }
 
   /**
-   * 걸침 해석 후 DOM 기하를 재적용한다 (§9.3 — 커밋 후에만 호출).
+   * 걸침 해석 후 DOM 기하를 재적용한다 (§9.3).
    *
    * 엔진 GC가 해석 폭/연속 균등 단(rev 7 — composite 폐지, 스팬 그리드는
    * 일반 프레임과 동일 구성)으로 갱신되어 있으므로 DOM `_model`을 같은
    * 값으로 in-place 동기화하고, 호스트 박스 스타일·상속 폭·자식 레이아웃을
-   * 다시 적용한다. rAF 경로에서는 호출 금지(C-3).
+   * 다시 적용한다. 커밋(doc.layout 후)에서 호출하며, 제스처 중에는 단일 스팬
+   * 콘텐츠 프리뷰(B-36 리사이즈·B-40 move — `applyCrossPageSpan` 직후)에 한해
+   * 호출한다. 문서 전체 재해석 경로에서의 호출은 여전히 금지(C-3).
    */
   refreshCrossPageLayout(): void {
     if (!this.isConnected || !this._engine) return;
