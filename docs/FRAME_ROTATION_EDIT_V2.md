@@ -1,6 +1,6 @@
 # FRAME_ROTATION 편집 v2 — 회전 1급 통합 설계 (A안)
 
-> **상태**: 설계 확정(2026-11-09, 사용자 승인 "A안으로 하도록 합니다") · 구현 미착수.
+> **상태**: 설계 확정(2026-11-09, 사용자 승인 "A안으로 하도록 합니다") · 구현 미착수 · **정합성 리뷰 반영(§9)**.
 > 본 문서는 **구현 계약**이다 — 본 문서 + 아래 "선행 문서"만으로 신규(그린필드) 에이전트가
 > 구현할 수 있도록, 모든 구현 지점·수식·경계 조건·검증 표본을 명시한다. 구현 중 본 문서의
 > 규칙과 기존 코드가 어긋나면 본 문서를 우선하되, 어긋난 지점을 본 문서에 소급 기록한다.
@@ -9,7 +9,7 @@
 > 1. `docs/FRAME_ROTATION.md` — 좌표 공간(S/P/T)·변환 체인(§2)·직렬화 omit-when-zero(§8)·클램프(§7)·v1 가드(§6.2)
 > 2. `docs/CROSS_PAGE_FRAME.md` — rev 7 연속 공간·6대 계약(C-1~C-6)·§8.3 오버플로 호스트 boxShadow 통일
 > 3. `docs/EDITING_LAYOUT.md` §9 (v1 가드 서술 — 본 v2가 대체한다)
-> 4. `RULES.md` §1.8 (static 렌더 높이 원칙 — `fontSize` 누락 금지 공식)
+> 4. `packages/layout-element/RULES.md` §1.8 (static 렌더 높이 원칙 — `fontSize` 누락 금지 공식. 루트 `RULES.md`에는 §1.8이 없음 — 리뷰 C-10)
 
 ---
 
@@ -55,6 +55,14 @@ v1은 회전 프레임을 "비회전 루틴에 차단 가드를 덧붙인" 상�
 - `inverseRotateDelta(t, dx, dy)` (`src/engine/affine-transform.ts:252`)는 `t.b, t.c ≈ 0`이면
   **항등**(델타 그대로)을 반환한다 — 이 fast-path가 RC-3 byte-identity를 구조적으로 보증한다.
   회전 0 문서에서 이 함수는 비용도 변화도 없다.
+- ⚠️ **180° 경계 (리뷰 A-1)**: fast-path 술어 `|b|≤ε ∧ |c|≤ε`은 θ=180°(또는 −180°)에서도 참이다
+  (`cos π = −1`, `sin π ≈ 1.22e−16`). 그러나 180°의 선형부는 `−I`이므로 역회전은
+  `(−dx, −dy)`여야 한다 — fast-path가 이를 항등으로 오판해 이동/리사이즈 방향이 반전된다.
+  `isTranslationOnly`(`affine-transform.ts:93`)도 동일 술어라 180° 프레임이
+  `printPostData`에서 `rotated=false`로 처리된다(`frame-engine.ts:1066-1074`) — **화면은 회전,
+  인쇄는 미회전**(WYSIWYP 위반). 회전 0 byte-identity(a=1)는 유지되므로 RC-3은 안전하다.
+  **확정(2026-11-09, A-1→(a))**: fast-path에 `t.a > 0`(또는 `a≈1 ∧ d≈1`) 조건을 추가하고
+  `isTranslationOnly`에도 동일하게 반영한다(180° 정규화 없음). 검증: V2-19, 변이 M-6.
 - 델타의 px→mm 변환(`manager.screenDeltaToMm`)은 **회전보다 먼저** 한다. px→mm는 균등
   스케일이라 회전과 교환한다(순서 무관) — 현행 move 경로(L1520)와 동일한 순서를 유지한다.
 - `inverseRotateDelta`는 순수 회전 선형부(직교)에만 유효하다. 변환 체인은 회전+병진만
@@ -69,9 +77,14 @@ v1은 회전 프레임을 "비회전 루틴에 차단 가드를 덧붙인" 상�
 1. **엔진 단일 소스**: 회전 프레임의 걸침은 `resolveRotatedCrossPage`(`src/engine/cross-page-span.ts:155`)의
    **SAT 자동 감지**가 유일한 정의다. 선언 rect를 회전한 쿼드가 인접 면 사각형과 교차하면
    걸침(관여 면·렌더 rect·`rotated: true` 해석), 교차가 소멸하면 자동 해제. 커밋
-   `doc.layout()` → `DocumentEngine._resolveOneFrame`(`src/engine/document-engine.ts:529`)이
-   매 레이아웃마다 재감지한다. **이건 가드가 아니라 모델이다** — 회전 쿼드의 "몇 단을
-   걸치는가"는 descriptor(destCount/destWidth)로 표현할 수 없고 기하 교차가 유일한 정의다.
+   `doc.layout()` → `DocumentEngine._resolveOneFrame`(`src/engine/document-engine.ts:525`)이
+    매 레이아웃마다 재감지한다. **이건 가드가 아니라 모델이다** — 회전 쿼드의 "몇 단을
+    걸치는가"는 descriptor(destCount/destWidth)로 표현할 수 없고 기하 교차가 유일한 정의다.
+    ⚠️ **SAT 부호 전제 (리뷰 B-6, 확정 2026-11-09)**: `resolveRotatedCrossPage`는 `rad = (-rotation·π)/180`
+    (`cross-page-span.ts:169`)로 쿼드를 회전하지만, 렌더/transform은 `rotationAboutCenterTransform`
+    (`affine-transform.ts:137-147`, `+θ`)을 쓴다 — 같은 `frameData.rotation`을 반대 부호로
+    해석한다. **결정**: 4사분면 실측으로 부호를 확정한 뒤 **transform 관례(CSS 시계방향, `+θ`)에
+    맞춰 SAT를 통일**한다(반대쪽 부호 제거, 리스크 R-10).
 2. **편집 레이어 규칙 (v2 신규)**: `rotation !== 0` 프레임은 **선언형 스팬 인코딩 경로 전부를
    조기 스킵**한다 — `encodeSpanDrop`/`encodeSpanInsert`/`encodeSpanResizeLeft/Right`/
    `encodeSpanCollapse`를 부르는 모든 편집 지점(§4-7 표)에서 `rotation !== 0`이면 그 경로를
@@ -107,12 +120,12 @@ v1은 회전 프레임을 "비회전 루틴에 차단 가드를 덧붙인" 상�
 | G-2 | `src/components/layout/frame.element.ts:470` (`_applyStyle` 주입 CSS) | `@media screen { :host([rotated]) .resize-handle { display: none !important; } }` | **삭제** — 회전 프레임도 8개 핸들 표시. 핸들은 호스트 shadow 내부라 `rotate(θ)` transform을 공짜로 승계한다(위치 수정 불요). |
 | G-3 | `src/edit/edit-manager.ts:3168` (`set insertMode`) | `if (mode && this._selectedLayouts.some(isRotatedFrame)) return;` | **삭제** — insert 모드 진입 허용 (§4-4) |
 | G-4 | `src/edit/edit-manager.ts:4113` (`loadPlaceGun`) | `if (this._selectedLayouts.some(isRotatedFrame)) return;` | **삭제** — placegun 장전 허용 (§4-5) |
-| G-5 | `src/edit/edit-manager.ts:240` (`isRotatedFrame` 함수) | 진입 차단용 술어 | **함수 삭제**(G-3/G-4 제거로 사용처 소멸. 만약 다른 사용처가 남으면 그 호출 지점의 가드도 본 표에 추가해 제거) |
+| G-5 | `src/edit/edit-manager.ts:240` (`isRotatedFrame` 함수) | 진입 차단용 술어 | **함수 삭제**(G-3/G-4 제거로 사용처 소멸. 만약 다른 사용처가 남으면 그 호출 지점의 가드도 본 표에 추가해 제거). ⚠️ **공개 API 주의 (리뷰 B-4)**: `isRotatedFrame`은 `export function`이며 `src/edit/index.ts`→`src/index.ts`의 `export *`로 재수출된다. 삭제는 호스트 앱 대상 파괴적 변경이므로 **deprecate(1 릴리스 유지) 또는 barrel 정리**를 병행한다. |
 | G-6 | `src/edit/layout-selection-controller.ts:548` (마키 `_findIntersectingFramees`) | `if (frame.rotation !== undefined) continue;` | **삭제** — 마키 교차 판정은 `frame.getBoundingClientRect()`가 이미 회전 AABB(transform 반영)를 반환하므로 기존 AABB 교차 코드가 그대로 정합(과대 포함 방향, §4-3) |
 | G-7 | `src/edit/edit-manager.ts:1719-1745` (`setThreadSelection` 강등) | 회전 소유 프레임 포함 시 교차 구성 거부→focus 소유 프레임 coverage로 강등 | **강등 분기 삭제** — 교차 구성 허용, 마스크 rect 좌표 변환 추가 (§4-9) |
 | G-8 | `src/edit/text-edit-controller.ts:2443` (조합 밑줄) | 회전 소유 프레임이면 overlay 미표시 | **가드 삭제** — marker rect에 T_para 적용 (§4-10) |
 | G-9 | `src/engine/cross-page-span.ts:269` (`resolveCrossPage`) | `if ((frameData.rotation ?? 0) !== 0) return null;` | **유지하되 주석 교정** — 이건 차단 가드가 아니라 "선언형 해석기는 비회전 descriptor 전용"이라는 모델 정의다(§2-1). 회전 프레임은 이 함수에 descriptor와 함께 들어오지 않는다(편집 레이어가 쓰지 않음, 외부 주입 descriptor는 D3가 먼저 소거). 주석을 "모델 정의"로 서술 변경. |
-| G-10 | `src/engine/document-engine.ts:536` (D3 erase) | `console.warn('[cross-page] crossPage descriptor erased (D3 rotation) …')` | **유지**(외부 데이터 방어) — 단 v2 편집 경로가 회전 프레임에 descriptor를 쓰지 않으므로 편집 중 warn이 발생하지 않는 것을 표본으로 단언한다(§6 V2-11). |
+| G-10 | `src/engine/document-engine.ts` D3 소거(분기 `:533`·호출 `:535`, `console.warn`은 `:558`) | `console.warn('[cross-page] crossPage descriptor erased (D3 rotation) …')` | **유지**(외부 데이터 방어) — v2 편집 경로가 회전 프레임에 descriptor를 쓰지 않으므로 편집 중 warn이 발생하지 않는 것을 표본으로 단언한다(§6 V2-11). ⚠️ **재발 주의 (리뷰 B-5)**: `_resolveCrossPage`의 declared-data backfill(`document-engine.ts:293-299`)이 문서 데이터에 남은 descriptor를 매 `layout()`마다 재주입하면 소거→warn이 **매번 반복**될 수 있다. V2-11(c)는 편집 생성 데이터로 한정하거나 소거 멱등성을 함께 단언한다. |
 
 그 외 **이미 동작하는 회전 경로**(v2에서 불변, 회귀 표본으로만 방어):
 클릭→캐럿(`_getOffsetFromPointEngine` 역변환)·드래그 이동(`inverseRotateDelta(parent.absTransform)`)·
@@ -156,8 +169,8 @@ printPostData·가상화(회전 AABB footprint + §7 클램프).
 
 **구현 지점**:
 - `_startResize` — G-1 삭제.
-- `_computeNewSize(frame, state, deltaPxX, deltaPxY)` — **시그니처 불변**. 함수 첫머리(핸들
-  파생 후, absolute/static 분기 전)에 [1] 역회전을 삽입한다:
+- `_computeNewSize(frame, state, deltaPxX, deltaPxY)` — **시그니처 불변**. 함수 머리
+  (`isAbs`·자식 min-bound 산출 후, absolute/static 분기 전)에 [1] 역회전을 삽입한다:
 
 ```ts
 const manager = this._manager;
@@ -171,13 +184,21 @@ const deltaMmY = local.dy;
 ```
 
   이후 기존 `const deltaMmX = manager.screenDeltaToMm(deltaPxX)` 줄을 위 값으로 대체한다
-  (absolute 분기 L1923-1924, static 분기 L2036-2037 두 곳 — 역회전은 분기 공통 앞에서 1회).
+  (실제 호출 지점은 absolute 분기 **1916-1917**, static 분기 **2050-2051** 두 곳 — 역회전은
+  분기 공통 앞에서 1회. 리뷰 C-1: 초안의 "1923-1924/2036-2037"은 주석·brace 라인으로 부정확).
+  ⚠️ `_computeNewSize`는 mousemove(1329)·mouseup(1398) 외에도 **`_spanResizePreview`(2546)가
+  세 번째 호출처**다(리뷰 C-3) — §4-7 조기 스킵을 진입부에 두므로 회전 프레임은 이 경로를
+  타지 않지만, 호출처 전수 파악을 위해 기록한다.
 - 마우스업 커밋 `_onResizeMouseUp`의 `computedSize = this._computeNewSize(frame, state, deltaX, deltaY)`는
   그대로 호출된다(`_computeNewSize` 내부에서 역회전이 일어나므로 호출부 수정 불요).
 - **프리뷰는 공짜**: 비회전과 동일하게 리사이즈 중 `frame.left/width` 선언 setter가 DOM을
   갱신하고, 호스트 `rotate(θ)` transform이 그 위에 적용되므로 회전된 박스가 실시간으로
   리사이즈된다. 회전 전용 프리뷰 경로를 새로 만들지 않는다.
 - **ESC 취소**: 기존 `_onResizeKeyDown`(start* 복원)이 선언 공간이라 수정 불요.
+- **리사이즈 핸들 커서 방향 (확정 2026-11-09, 리뷰 B-8(ii))**: 핸들은 회전하지만 CSS 커서는
+  축정렬이므로, 유효 회전각(θ mod 90°)에 따라 핸들별 커서를 회전 매핑한다 — 90° 배수에서
+  `ew↔ns`·`nwse↔nesw` 스왑, 45° 배수에서 축↔대각 전환. 구현 지점은 `frame.element.ts`
+  핸들 스타일 주입(§5 step 2).
 - **Shift 비율 유지(absolute 코너)**: 기존 수학이 역회전된 로컬 델타 위에서 그대로 동작
   (로컬 축 비율이므로 오히려 회전 프레임에서 더 자연스럽다).
 
@@ -189,23 +210,29 @@ const deltaMmY = local.dy;
 (L1564-1572 — 오버행/2만큼 max 넓힘). 리사이즈 absolute 분기에 동일 패턴을 적용:
 
 ```ts
-// 이동 경로(L1566-1572)와 동일 패턴 — 선언 rect 대비 회전 AABB의 오버행.
+// 회전 AABB를 부모 안에 가두려면 선언 rect가 아니라 회전 쿼드 AABB로 판정한다.
 // 중심 회전이라 오버행은 대칭 → 확장분/2.
+// ⚠️ (리뷰 A-4) 오버행은 **리사이즈 후 후보 크기**의 rotatedAabbOf()로 계산한다 — 시작
+//    크기로 계산하면 확대 시 상한이 과소가 된다. 또 rotatedAabbOf()는 **P 공간 AABB**이므로
+//    parentW/H(부모 로컬)와 동차 비교는 **부모 체인이 비회전**일 때만 정확하다(리스크 R-9,
+//    V2-5는 페이지 부모 전제). 회전 부모 중첩 시 부모 로컬로 재강등 필요.
 let overhangW = 0, overhangH = 0;
 if ((frame.rotation ?? 0) !== 0 && frame.engine) {
-  const aabb = frame.engine.rotatedAabbOf();
+  const aabb = frame.engine.rotatedAabbOf();  // 후보 크기 반영 후 재계산
   overhangW = Math.max(0, aabb.absWidth - frame.absWidth);
   overhangH = Math.max(0, aabb.absHeight - frame.absHeight);
 }
-// 각 핸들 분기의 상한을 오버행/2만큼 넗힌다:
-//   right:  maxWidth = parentW - sLeft + overhangW/2
+// 각 핸들 분기의 상/하한을 오버행/2만큼 확장한다:
+//   right:  maxWidth  = parentW - sLeft + overhangW/2
 //   bottom: maxHeight = parentH - sTop + overhangH/2
-//   left:   left 하한 0은 -overhangW/2까지 (Math.max(-overhangW/2, …) — 단, left가 음수가
-//           되면 선언 rect가 부모 좌측으로 나가는 것과 동일하므로 현행 left 클램프는
-//           0 유지 + width 상한만 넗힌다. 단순화: **left/top 하한은 0 유지**,
-//           right/bottom 상한만 오버행/2 확장. (이동 경로도 min은 0, max만 넗힌다 — 대칭.)
-// static 분기는 그리드 양자화가 부모 그리드 밖을 만들지 않으므로 확장하지 않는다
-// (오늘날 static 회전 프레임도 리사이즈 없이 동일 AABB 오버행을 가질 수 있다 — 등급 동일).
+//   left:   left 하한 = -overhangW/2  (선언 rect가 부모 좌측으로 나가더라도 회전 AABB는
+//           부모 안에 남는다 — 회전에서 "left < 0"은 AABB 유지의 정당한 수단이다)
+//   top:    top  하한 = -overhangH/2
+// 회전 0이면 overhang = 0 → 기존 0-하한과 byte-identical (RC-3).
+// ⚠️ (리뷰 A-3) 이 하한(−overhang/2)은 이동 경로(min 0 유지, L1576-1588)와 **의도적으로
+//    다르다**: 이동은 "선언 좌표를 0 이상으로" 두고 AABB 좌측 오버행을 수용하는 기존 동작을
+//    유지한다. 리사이즈만 AABB 완전 내포(§4-2 재클램프와 일관)를 목표로 한다.
+// static 분기는 그리드 양자화가 부모 그리드 밖을 만들지 않으므로 확장하지 않는다.
 ```
 
 **경계 조건 요약**: 최소 크기(자식 min-bound 포함)는 선언 공간 — 불변. 자식 보존
@@ -213,18 +240,26 @@ if ((frame.rotation ?? 0) !== 0 && frame.engine) {
 
 **멀티 선택 리사이즈 전파 (`_applyMultiResize`)**: 메인 프레임의 선언 델타를 다른 선택
 프레임에 그대로 적용한다(`el.left + deltaLeft`). **혼합 회전 다중 선택**에서 각 프레임의
-화면 축이 다르므로, 대상 프레임마다 전파 델타를 역회전한다:
+화면 축이 다르다. 단, 전파 델타(`deltaLeft = frame.left - prevLeft` 등,
+`layout-edit-controller.ts:1338-1342, 1415-1419`)는 **메인 프레임의 로컬 공간** 차분이므로,
+대상 프레임 로컬로 옮기려면 `R_target⁻¹ · R_main`을 적용해야 한다(리뷰 B-1 — `R_target⁻¹`만
+쓰면 `R_main`이 누락된다):
 
 ```ts
-// _applyMultiResize 루프 내 — 각 대상 프레임의 로컬 축으로 강등.
+// _applyMultiResize 루프 내 — 각 대상 프레임의 로컬 축으로 재강등.
 // 회전 0이면 항등 → 기존 동작 byte-identical.
-const d = inverseRotateDelta(el.engine?.absTransform, deltaLeft, deltaTop);
+// 1) 메인 로컬 병진 델타를 메인 absTransform 선형부로 화면(P) 공간에 올리고,
+// 2) 대상 absTransform 선형부의 역으로 대상 로컬로 내린다. (forward 선형 델타 회전 헬퍼가
+//    필요 — inverseRotateDelta는 역만 제공하므로 순방향은 행렬 곱으로 inline)
+const d = inverseRotateDelta(
+  el.engine?.absTransform,
+  rotateDeltaLinear(mainFrame.engine?.absTransform, deltaLeft, deltaTop),
+);
 const newLeft = el.left + d.dx;  // …기존 minSize 클램프 유지
 ```
-(델타 4종 모두 동일 변환의 선형부로 강등 — left/top은 병진 성분이라 부모 회전이 무관하나,
-전파되는 것은 "메인 프레임의 로컬 축 델타"이므로 대상 프레임의 로컬 축으로 재강등한다.
-이동 멀티 전파는 `_applyDragMoveForFrame`이 프레임별 `_computeNewPosition`을 부르므로
-이미 프레임별 강등이다 — 리사이즈 전파만 이 패턴을 추가한다.)
+- **크기 델타**(`deltaWidth`/`deltaHeight`)는 프레임 로컬 축의 스칼라 치수 변화라 회전
+  불변(단순 전파) — 변환 대상은 **병진 델타**(`deltaLeft`/`deltaTop`)만이다.
+- 회전 0이면 R_main·R_target 모두 항등 → byte-identical. 검증: V2-21.
 
 **검증**: V2-1 ~ V2-8, V2-16.
 
@@ -276,31 +311,40 @@ R(θ)는 CSS 관례(양의 각도 = 시계방향): `R(θ) = [[cosθ, −sinθ],[
 θ=0 → (0,0)  [RC-3 byte-identity]
 ```
 
+⚠️ **이 일반 항은 원점이 고정되는 핸들(right/bottom/se)에서만 성립**한다(리뷰 A-2).
+left/top/nw/ne/sw는 보정 전 새 원점이 이동하므로, 아래 "적용 지점"의 **원점 재산출** 방식을
+써야 `(L0−L1)` 항이 누락되지 않는다.
+
 **검증용 worked example (θ=90°, right, W→W′)**: `Δleft = (W−W′)/2`, `Δtop = (W′−W)/2`.
 W=100→W′=120이면 `Δleft=−10`, `Δtop=+10` — V2-3 표본이 이 값으로 부호를 고정한다.
 구현 시 부호가 어긋나면 **테스트를 고치지 말고** R(θ) 부호 관례(CSS 시계방향)와
 q_fix 표를 재확인한다.
 
-**적용 지점**: `_computeNewSize`의 **absolute 분기 return 직전** — 클램프·스냅이 끝난
-최종 (left, top, width, height)에 대해:
+**적용 지점**: `_computeNewSize`의 **absolute 분기 return 직전** — 크기 클램프·스냅이 끝난 뒤,
+**원점을 옛 원점에서 재산출**한다(가산 방식이 아니라 원점 재계산 — 리뷰 A-2). 보정량을
+`left += dl`로 더하면 원점 이동 핸들(left/top/nw/ne/sw)에서 `(L0−L1)` 항이 누락되고, 클램프가
+걸리면 크기 차로 이를 역산할 수도 없다. 따라서 `anchorDelta`는 크기만 받는 시그니처가
+아니라 **옛 원점(sLeft/sTop)과 옛/새 크기로 직접 재산출**한다:
 
 ```ts
-// 시각 앵커 보정 (RC: 회전 0 → 0, no-op) — absolute 전용.
+// 시각 앵커 보정 (RC: 회전 0 → 항등, no-op) — absolute 전용. 원점 재산출 방식.
 const th = (frame.rotation ?? 0) * Math.PI / 180;
 if (th !== 0) {
-  const fix = VISUAL_ANCHOR_FIX[handle];  // 위 q_fix 표 — {ox, oy} 함수형: (W,H)→로컬점
-  const [dl, dt] = anchorDelta(th, handle, sWidth, sHeight, width, height);
-  left += dl; top += dt;
-  // 보정 후 부모 경계 재클램프(§4-1b 오버행 확장 상한으로) — 반대편 고정이 부모 밖으로
+  // q_fix 표: q0 = (sWidth,sHeight) 로컬, q1 = (width,height) 로컬 (핸들별 고정점)
+  // B(q,W,H) = (W/2,H/2) + R(θ)·(q − (W/2,H/2))   (부모-로컬, 원점 제외)
+  left = sLeft + B.x(q0, sWidth, sHeight) - B.x(q1, width, height);
+  top  = sTop  + B.y(q0, sWidth, sHeight) - B.y(q1, width, height);
+  // 보정 후 부모 경계 재클램프(§4-1b 오버행 확장 상/하한) — 반대편 고정이 부모 밖으로
   // 밀면 클램프가 우선한다 (드물지만 대형 각도·페이지 가장자리에서 발생).
-  left = Math.max(-overhangW/2, Math.min(parentW - width + overhangW/2, left));  // 등급은 §4-1b와 동일
+  left = Math.max(-overhangW/2, Math.min(parentW - width + overhangW/2, left));
   top  = Math.max(-overhangH/2, Math.min(parentH - height + overhangH/2, top));
 }
 ```
 
-`anchorDelta`는 순수 함수로 `src/utils/host-transform.ts`(변환 유틸 소속)에 추가하고
-`inverseRotateDelta`와 같은 항등 fast-path(`th===0 → (0,0)`)를 둔다. **static 분기에는
-적용하지 않는다**(§4-1 — 그리드 셀 앵커).
+`anchorDelta(handle, θ, sWidth, sHeight, sLeft, sTop, width, height) → { left, top }`는 위 원점
+재산출을 순수 함수로 래핑한 것으로 `src/utils/host-transform.ts`에 추가하고 `inverseRotateDelta`와
+같은 항등 fast-path(`θ===0 → (sLeft, sTop)`)를 둔다. **static 분기에는 적용하지 않는다**
+(§4-1 — 그리드 셀 앵커).
 
 **프리뷰 일관성**: rAF 프리뷰(mousemove)와 커밋(mouseup)이 같은 `_computeNewSize`를
 통과하므로 보정도 양쪽에 동일하게 적용된다 — 프리뷰 ≡ 커밋(C-5).
@@ -360,7 +404,7 @@ transform 반영)다. 축정렬 마키 ∩ 회전 AABB는 과대 포함 방향(�
 | 지점 (layout-edit-controller.ts) | 스킵 규칙 |
 |---|---|
 | `_spanDragPreviewRect` (L3521) | 진입부에 `if ((frame.rotation ?? 0) !== 0) return null;` — 프리뷰는 표준 이동 transform(`applyHostTransform` 병진)이 소유. |
-| `_applySpanDrop` (L2720 부근) | 동일 조기 `return false` — 커밋은 표준 move/reparent 경로로. |
+| `_applySpanDrop` (L2725) | 동일 조기 `return false` — 커밋은 표준 move/reparent 경로로. |
 | `_snapCrossPageStaticPreview` (L3587) | 동일 조기 `return false` (문서화된 "회전 자유 이동 폴백"이 코드가 된다 — EDITING_LAYOUT L1444 서술 갱신). |
 | 크로스페이지 모드 진입 판정(`_resolveCrossPageDrag`) | 회전 프레임은 임시 오버레이 경로는 유지하되(이미 회전 지원 — TransientOverlay.absTransformS 재앵커), descriptor 커밋만 위 규칙으로 차단. |
 
@@ -381,8 +425,8 @@ transform) → 드롭 → `doc.layout()` → SAT 자동 등록(관여 면 레지
 
 | 지점 | 스킵 규칙 |
 |---|---|
-| `_spanResizePreview` (L2521) | 진입부에 `if ((frame.rotation ?? 0) !== 0) return null;` — 프리뷰는 선언 setter(회전 호스트가 공짜 회전)가 소유. |
-| `_applySpanResize` (L2654) | 진입부에 동일 조기 `return null` — 커밋은 일반 리사이즈 경로(`_onResizeMouseUp`의 computedSize 적용)가 소유. |
+| `_spanResizePreview` (L2526) | 진입부에 `if ((frame.rotation ?? 0) !== 0) return null;` — 프리뷰는 선언 setter(회전 호스트가 공짜 회전)가 소유. |
+| `_applySpanResize` (L2659) | 진입부에 동일 조기 `return null` — 커밋은 일반 리사이즈 경로(`_onResizeMouseUp`의 computedSize 적용)가 소유. |
 
 **결과 동작**: 회전 스팬 상태에서 리사이즈 → 선언 rect 변경 → 커밋 `doc.layout()` → SAT
 재감지(교차 유지/확대/해소 자동). "크기 고정" 시맨틱(§2-4)도 이 경로에서 자동 성립.
@@ -408,24 +452,19 @@ S 공간으로 강등하므로 기존 스냅 수학이 그대로 동작한다. �
 **현 상태**: 체인에 회전 소유 프레임이 하나라도 있으면 교차 구성 거부 → focus 프레임
 coverage로 강등(DEF-1/2/3 회귀 방지 목적).
 
-**v2**: 강등 분기 삭제. 마스크/선택 rect의 **좌표 변환**을 추가한다:
+**v2**: 강등 분기 삭제. **오버레이 회전 변환은 추가하지 않는다**(리뷰 B-2 — 이중 회전 방지):
 
+- **확정 (리뷰 B-2)**: 스레드 마스크는 `_acquireThreadMask`(`edit-manager.ts:1963-1973`)가
+  `textFrame.shadowRoot`에 `<x-layout-selection data-thread-selection>`을 append한다(1969).
+  문단 shadow는 회전 프레임 호스트(`style.transform = rotate(θ)`, `frame.element.ts:594`)의
+  **자손**이므로 회전을 **상속**한다. rect는 로컬 px(페이지 절대 mm − `parentAbsRect` 원점
+  × ppm)로 두면 회전이 공짜로 적용된다 — `overlay.style.transform = rotate(θ)`를 **추가하면
+  이중 회전**이 된다. 따라서 구현은 **강등 분기 삭제만**이고 변환 추가는 금지(§8 DO NOT #8).
 - **요구**: 타 프레임 마스크(`data-thread-selection` overlay)와 교차 선택 하이라이트가
-  **화면의 회전된 텍스트와 정확히 일치**(±0.5px — thread-selection-browser 관례).
-- **구현 방식 (권장 B)**: 마스크 overlay는 각 프레임의 shadow 내부에 `left/top/width/height`
-  사각형(DOM)으로 그려진다(`getSelectionRects` = S 절대 mm). 회전 소유 프레임의 overlay에는
-  **소유 프레임과 동일한 회전**을 적용한다: `overlay.style.transform = rotate(θdeg)` +
-  `transform-origin`을 프레임 로컬 원점 기준으로 계산해 지정(또는 overlay를 프레임 host
-  좌표계에 맞춰 left/top을 조정 후 rotate). 프레임의 화면 배치가 이미
-  `T_p ∘ (left,top) ∘ R(θ)_center`이므로, "rect의 S 절대 좌표 − 프레임 absRect.origin"를
-  로컬화한 뒤 동일 rotate를 쓰면 화면 정합이 구조적으로 성립한다.
-- **구현 전 확인 체크리스트**: (a) `getSelectionRects`의 좌표계(S 절대 mm)와 overlay
-  배치 좌표계를 `src/edit/edit-manager.ts` `_paintThreadMask`(실제 함수명은 구현 시
-  grep: `data-thread-selection` 문자열)에서 확인, (b) 프레임 로컬화 공식
-  `local = rect − ownerFrame.engine.absRect.origin`, (c) rotate 적용 후
-  `verify-thread-selection-browser` 기존 21항목(비회전) 회귀.
+  **화면의 회전된 텍스트와 정확히 일치**(±0.5px — thread-selection-browser 관례). 이 정합은
+  상속에 의해 구조적으로 성립한다.
 - **동일 회전 체인 완화**: v1 대안("동일 회전 체인 요구")은 폐기 — 혼합 회전 체인도
-  프레임별 변환으로 정합한다.
+  프레임별 상속으로 정합한다.
 
 **검증**: V2-14 + 기존 thread-selection-browser/canvas-thread-editing 전체 회귀.
 
@@ -433,18 +472,14 @@ coverage로 강등(DEF-1/2/3 회귀 방지 목적).
 
 **현 상태**: 회전 소유 프레임이면 overlay를 그리지 않음(조합 본문은 drawList에 정상 반영).
 
-**v2**: 가드 삭제 + marker rect 변환:
+**v2**: 가드 삭제만 (marker rect 변환 불요 — 리뷰 B-2):
 
 - `text-edit-controller.ts` L2443 가드 제거.
-- `engine.getCompositionMarkerRects(localStart, len)`가 반환하는 rect의 좌표계를 구현 시
-  확인(문단 rect 기반 S 절대 또는 문단 로컬 — `text-edit-coordinate-mapper.ts`의
-  `_ccShiftFor`/rect 소비부 참조). 회전 소유 프레임이면 rect 4코너에
-  `applyTransform(ownerFrame.engine.absTransformS, x, y)`를 적용(코너 변환 후
-  axis-aligned overlay가 아니라 rotate overlay — §4-9 방식 B와 동일)하거나, 문단
-  로컬 rect에 소유 프레임 rotate를 동일 적용한다(문단 host가 이미 rotate 내부에 있으므로
-  **로컬 rect는 변환 불요**일 가능성이 높다 — overlay가 문단 shadow 내부에 있으면 공짜
-  회전. **구현 전 체크리스트**: overlay의 DOM 부모가 회전 host 내부인지 먼저 확인하고,
-  내부라면 가드 삭제만으로 완결된다).
+- **확정**: 조합 밑줄 overlay는 `_ensureCompositionOverlayEl`(`text-edit-controller.ts:2376-2388`)이
+  `this._textFrame.shadowRoot`에 append한다(2386) — 문단 shadow는 회전 프레임 호스트의 자손이라
+  회전을 **상속**한다. rect는 로컬 px(페이지 절대 mm − `parentAbsRect` 원점 × ppm)로 두면
+  회전이 공짜로 적용된다. `applyTransform(...)/rotate`를 **추가하면 이중 회전**이 된다
+  (§8 DO NOT #8). `_ccShiftFor`는 offset 정규화 헬퍼(좌표 변환이 아님)다.
 - DEF-1/2/3 회귀: `verify-canvas-thread-editing` 10항목 전체 회귀로 방어.
 
 **검증**: V2-15.
@@ -476,7 +511,7 @@ coverage로 강등(DEF-1/2/3 회귀 방지 목적).
 | 지점 | 현재 코드 | 문제 |
 |---|---|---|
 | `src/edit/image-edit-controller.ts:241-242` | `dxMm = screenDeltaToMm(ΔclientX)` → `image.x = start + dxMm` | 이미지 x/y는 소유 프레임 S-로컬 공간 — 회전 프레임 내부에서 드래그하면 화면 축≠프레임 로컬 축이라 **방향이 틀린다** (예: θ=90°에서 화면 우측 드래그가 이미지 y축 이동이어야 하는데 x에 적용). |
-| `src/components/layout/table.element.ts:782-788` (`_onTableResizeMouseMove`) | `dx = event.clientX - startMouseX` → 테이블 width 적용 | 동일 — 테이블 리사이즈 핸들(테이블 shadow 내부라 회전은 공짜)의 드래그 델타가 원시 화면 축. |
+| `src/components/layout/table.element.ts:782-811` (`_onTableResizeMouseMove`) | `dx = clientX - startMouseX` → **컬럼 폭(v-핸들)/행 높이(h-핸들)** 에 적용(`_applyColumnResize`/`_applyRowResize`, 801-808) | 동일 — 테이블 리사이즈 핸들(테이블 shadow 내부라 회전은 공짜)의 드래그 델타가 원시 화면 축. (문서 초안의 "테이블 width 적용"은 부정확 — 실제는 컬럼/행 단위) |
 
 **전수 감사 규칙 (구현자는 이 grep을 재실행해 신규 경로를 잡는다)**:
 
@@ -485,9 +520,25 @@ grep -rn "screenDeltaToMm" src/edit/ src/components/
 grep -rn "event.clientX - .*startMouse\|clientY - .*startMouse" src/components/layout/
 ```
 
-→ 소비자가 **S-공간 선언 좌표를 쓰는 경우**(이미지 x/y·테이블 width) 반드시 §1 표의
+→ 소비자가 **S-공간 선언 좌표를 쓰는 경우**(이미지 x/y·테이블 컬럼/행) 반드시 §1 표의
 역회전 패턴을 적용한다. `layout-edit-controller.ts`의 L1513/L3411(이동 — 이미 역회전됨)과
 L1916/L2050(리사이즈 — §4-1에서 수정)은 제외 목록.
+
+⚠️ **점 매핑(point-mapping) 경로도 회전 감사 대상 (리뷰 B-3)**: 위 grep은 "델타"만 잡는다.
+회전 컨테이너에서 **점을 로컬 mm로 매핑**하는 아래 경로는 AABB(축정렬)를 쓰므로 회전 시
+로컬 좌표가 틀린다 — insert/placegun의 컨테이너 배치 시나리오에서 회전 컨테이너를 허용한다면
+역회전 강등이 필요하다(또는 v2.1로 유예하고 명시):
+
+| 경로 | 현재 | 회전 시 |
+|---|---|---|
+| `insert-controller.ts` `_screenToContainerMm`(692-705)·`_updatePreview`(831-914) | `screenPxToMm(clientX - rect.left)` (AABB) | 회전 컨테이너에서 로컬 mm 오매핑 |
+| `place-gun-controller.ts` `_screenToContainerMm`(580-596)·`_findPatternContainer`(498-528) | `screenPxToMm(clientX - rect.left)` (AABB) | 동일 |
+
+⚠️ **테이블 ppm/scale (리뷰 B-7)**: `_onTableResizeMouseMove`는 `this._getPpm()`(페이지 ppm,
+scale 미반영, `table.element.ts:400`)으로 나누지만, `EditManager.screenDeltaToMm`
+(`edit-manager.ts:729`)은 `ppm * scale`을 쓴다. 줌(scale≠1)에서 테이블 리사이즈가 이미
+어긋난다(기존 결함). v2의 역회전 패치 후에도 남으므로, scale 반영 여부를 확인·보정하거나
+V2-18을 scale>1로 확장한다.
 
 **v2 수정** — §4-1과 동일한 패턴(소유 프레임 absTransform 역회전, 회전 0 항등):
 
@@ -519,9 +570,11 @@ const nextY = this._clampY(state.startY + d.dy);
 > 순서는 의존성 정렬이다. 각 단계 끝에 §7의 해당 회귀를 실행한다.
 
 **1단계 — 리사이즈 코어** (§4-1, §4-2, §4-12):
-1. `src/utils/host-transform.ts` — `anchorDelta(handle, θ, oldW, oldH, newW, newH) → {dl, dt}`
-   순수 함수 추가(§4-2 수식·q_fix 표·항등 fast-path·JSDoc with @example 90°).
-2. `src/components/layout/frame.element.ts` — G-2 CSS 규칙 삭제.
+1. `src/utils/host-transform.ts` — `anchorDelta(handle, θ, sWidth, sHeight, sLeft, sTop, width, height)
+   → { left, top }` 순수 함수 추가(§4-2 원점 재산출 수식·q_fix 표·항등 fast-path(θ=0→원점 그대로)·
+   JSDoc with @example 90° right·left).
+2. `src/components/layout/frame.element.ts` — G-2 CSS 규칙 삭제 + 회전 프레임 리사이즈 핸들의
+   CSS 커서를 θ에 따라 회전 매핑(리뷰 B-8(ii), §4-1).
 3. `src/edit/layout-edit-controller.ts` — G-1 삭제; `_computeNewSize` 진입부 역회전 [1];
    absolute 분기 오버행 클램프 [4-1b]; absolute return 직전 앵커 보정 [4-2];
    `_applyMultiResize` per-frame 역회전.
@@ -544,11 +597,13 @@ const nextY = this._clampY(state.startY + d.dy);
 11. V2-14/V2-15 표본.
 
 **5단계 — 문서 갱신**:
-12. `FRAME_ROTATION.md` §6.2 → "v2 전환(가드 소거)"로 재작성 + §11(v2 이력) 추가.
+12. `FRAME_ROTATION.md` §6.2 → "v2 전환(가드 소거)"로 재작성 + **§12(v2 이력) 추가** (⚠️ §11은
+    이미 "검증 계획"으로 점유 — 리뷰 C-6).
 13. `EDITING_LAYOUT.md` — L1444("회전 폴백" 서술 → 조기 스킵 규칙), L2089(v1 가드 나열 → v2).
-14. `AGENTS.md` — 문서 표 Frame rotation 행 갱신(`FRAME_ROTATION_EDIT_V2.md` 추가)·
-    scripts 표 `verify-rotation-edit-v2.mjs` 추가.
-15. `scripts/README.md` — 신규 스크립트 행 추가.
+14. `AGENTS.md` — 문서 표 Frame rotation 행은 **이미 존재**(`AGENTS.md:78`)이므로 갱신 불요
+    (리뷰 C-7). scripts 목록에 `verify-rotation-edit-v2.mjs` 추가만 남음.
+15. `scripts/README.md` — 신규 스크립트 행 추가(⚠️ 기존 `verify-rotation-edit/transform/print/
+    overlap` 행도 누락돼 있고 `reparent`·`cross-page-rotation`만 있음 — 리뷰 C-8, 함께 정리 권장).
 
 ---
 
@@ -577,17 +632,24 @@ const nextY = this._clampY(state.startY + d.dy);
 | V2-15 | θ=30 문단 2번째 스레드 프레임 IME 조합 | 조합 밑줄 overlay 존재 + 회전된 글자 아래 ±0.5px 정합(CT-1류) |
 | V2-16 | 회전 자식(θ=45) 가진 부모 리사이즈 축소 | 자식 min-bound가 rotatedAabb 기준 — 부모가 자식 회전 AABB를 자르지 않음 |
 | V2-17 | θ=90 회전 프레임 내부 이미지 드래그(화면 우측) | 이미지 **y**(프레임 로컬)가 증가하고 x 불변 — 방향 정합(§4-12; θ=0에서 기존 image-edit-mode 64항목이 회귀 방어) |
-| V2-18 | θ=90 회전 프레임 내부 테이블 리사이즈 핸들 드래그 | 화면 세로 드래그가 테이블 width에 적용 — 방향 정합(§4-12) |
+| V2-18 | θ=90 회전 프레임 내부 테이블 리사이즈 핸들 드래그 | 화면 세로 드래그가 **행 높이**(h-핸들)/가로가 **컬럼 폭**(v-핸들)에 적용 — 방향 정합(§4-12) |
+| V2-19 | θ=180(또는 −180) 프레임 이동·리사이즈·printPostData | 델타가 `(−dx,−dy)`로 반전·printPostData에 `rotation` 포함(또는 fast-path 결정에 따른 정합 단언) — 리뷰 A-1 |
+| V2-20 | absolute θ=45, **left/top/nw/ne/sw** 핸들 각각 리사이즈 | 반대편(고정점) 화면 좌표 불변(±0.5px) — 리뷰 A-2 (right/se는 V2-2/3/4가 커버) |
+| V2-21 | 혼합 회전 다중 선택(메인 θ=30 + 대상 θ=90) 리사이즈 | 병진 델타가 R_target⁻¹·R_main으로 재강등 — 대상 원점 이동이 화면 축과 정합(리뷰 B-1) |
 
 **검출력 변이 (수정 되돌림 → 해당 표본 FAIL 실측 — B-관례)**:
 - M-1: 앵커 보정 제거 → V2-2/V2-3/V2-4 FAIL(반대 코너 흐름).
-- M-2: `_computeNewSize` 역회전 제거 → V2-2 FAIL(45°에서 화면 우측 드래그가 width 미변화).
+- M-2: `_computeNewSize` 역회전 제거 → V2-2 FAIL. (단, 45°에서 역회전 제거 시 width는 "0"이
+  아니라 **dx/√2**만큼 변하므로, 단언은 "width 미변화"가 아니라 **정확한 로컬 델타**여야
+  검출력이 생긴다 — 리뷰 D.)
 - M-3: overhang 클램프 제거 → V2-5 FAIL.
 - M-4: 걸침 스킵 제거(회전이 descriptor를 씀) → V2-11 FAIL(warn 1건+descriptor 기입).
 - M-5: 이미지 드래그 역회전 제거 → V2-17 FAIL(θ=90에서 화면 우측 드래그가 x에 적용).
+- M-6: fast-path 180° 경계 처리 미반영 → V2-19 FAIL(이동 방향 반전/print rotation 누락).
+- M-7: `anchorDelta` 원점 재산출을 크기-only 보정으로 퇴행 → V2-20 FAIL(left/top 원점 이동 누락).
 
 **기존 회귀 관문(전량)**: tsc 0에러 · move-content 128 · document-edit 55 · geometry 104 ·
-fidelity 42 · threading 17+104 · print-node 14 · rotation(transform 44/print 29/textWrap 23/
+fidelity 42 · threading 17+104 · print-node 14 · rotation(transform 44/print 29/overlap 23/
 edit 23/reparent 5) · overflow-indicator 9 · 브라우저 5종+remount-canvas·canvas-thread-editing·
 thread-selection 21·interaction-parity 21·visual-render 9·virtualization·engine-node 25 ·
 snapshot byte 동일 · dist 스탬프 · pdf-gen 40.
@@ -599,12 +661,15 @@ snapshot byte 동일 · dist 스탬프 · pdf-gen 40.
 | # | 리스크 | 등급 | 완화 |
 |---|---|---|---|
 | R-1 | 앵커 보정 부호 오류(CSS 시계방향 vs 수학 반시계) | 상 | V2-3 worked example이 부호 고정 — 부호 어긋 시 테스트가 아니라 R(θ) 관례 재확인(§4-2) |
-| R-2 | 마스크/조합 밑줄 좌표계 오염(DEF-1/2/3 재발) | 상 | §4-9/4-10 "구현 전 확인 체크리스트" 선행 + canvas-thread-editing·thread-selection 전체 회귀 |
+| R-2 | 마스크/조합 밑줄 좌표계 오염(DEF-1/2/3 재발) | 상 | **상속 확정(리뷰 B-2)** — overlay는 문단 shadow 내부라 회전 상속, 가드 삭제만 + canvas-thread-editing·thread-selection 전체 회귀 |
 | R-3 | static 앵커 부재의 시각 드리프트 체감 | 중 | 명시적 스펙(그리드 셀 앵커, §4-1) — 체감 불만 시 v2.1에서 static에도 mm 보상을 absolute 전환으로 해결하는 별도 안 |
-| R-4 | 혼합 회전 다중 선택 전파 왜곡 | 중 | `_applyMultiResize` per-frame 역회전(§4-1) + 표본 |
+| R-4 | 혼합 회전 다중 선택 전파 왜곡 | 중 | `_applyMultiResize` 병진 델타를 **R_target⁻¹·R_main**으로 재강등(§4-1, 리뷰 B-1) + V2-21 |
 | R-5 | 회전 스팬 SAT 재감지가 리사이즈 중 프리뷰와 커밋 어긋남 | 중 | 회전은 descriptor가 없어 인라인 스팬 프리뷰 자체가 없음 — 선언 setter 프리뷰(공짜 회전) ≡ 커밋(§4-7) |
 | R-6 | 마키/컨테이너 히트 과대 포인(45° 최대 √2) | 하 | 허용 등급 명시(§4-3/4-5) — 쿼드 정밀판정은 v2.1 옵션 |
-| R-7 | D3 warn 소멸 확인 누락 | 하 | V2-11(c)로 단언 |
+| R-7 | D3 warn 소멸 확인 누락 | 하 | V2-11(c)로 단언(단, declared-data backfill 재주입 주의 — 리뷰 B-5) |
+| R-8 | 180° fast-path 오판(이동·리사이즈 방향 반전, print rotation 누락) | 상 | fast-path에 `a>0`/`a≈1` 조건 추가(**확정**, §1) + V2-19/M-6 |
+| R-9 | 오버행 클램프의 후보 크기·좌표 공간(P vs parent-local) | 중 | 후보 크기 기준 rotatedAabbOf 재계산 + 회전 부모 중첩 시 부모 로컬 강등(§4-1b, 리뷰 A-4) |
+| R-10 | SAT 회전 부호 불일치(`resolveRotatedCrossPage` `-rotation` vs transform `+rotation`) | 상 | **기존 엔진 불일치**(리뷰 B-6, **확정**) — 4사분면 실측 → transform 관례(`+θ`)로 SAT 통일(§2-1, §9) |
 
 ---
 
@@ -623,3 +688,55 @@ snapshot byte 동일 · dist 스탬프 · pdf-gen 40.
    리사이즈는 자기 `absTransform`(§1 표). 이 구분이 본 설계에서 가장 자주 틀릴 지점이다.
 6. **기존 회귀 스냅샷(rotation=0)을 타협하지 않는다** — 어떤 표본도 기존 suite 통과를
    전제로 한다(RC-3).
+7. **180°를 fast-path로 소거하지 않는다** — `inverseRotateDelta`/`isTranslationOnly`의
+   `|b|,|c|≤ε` 술어를 180°에 그대로 쓰면 화면·인쇄가 갈린다(리뷰 A-1). fast-path는
+   반드시 `a>0`(또는 `a≈1 ∧ d≈1`)을 함께 확인한다.
+8. **shadow 내부 오버레이에 회전 transform을 추가하지 않는다** — 스레드 마스크·조합 밑줄
+   overlay는 회전 프레임 호스트의 자손이라 회전을 상속한다(리뷰 B-2). `rotate(θ)`를 또
+   적용하면 이중 회전이 된다.
+
+---
+
+## 9. 리뷰 반영 (2026-11-09 — 설계 정합성 재검증)
+
+> 구현 전 **정적 코드 대조 + 수식 재유도**로 검증한 결과를 소급 반영했다. 각 항목의 근거와
+> 반영 지점을 기록한다(문서 우선 원칙: 본 절이 상위 절의 규칙을 정정한 경우 여기가 최신).
+
+| # | 결함 | 등급 | 반영 지점 |
+|---|---|---|---|
+| A-1 | 180° fast-path 오판 (`inverseRotateDelta`·`isTranslationOnly`) — 이동/리사이즈 반전·print 미회전 | 상 | §1 핵심규칙, §8 DO NOT #7, R-8, V2-19, M-6 |
+| A-2 | `anchorDelta`가 원점 이동 핸들 표현 불가 + V2 사각지대(right/se만) | 상 | §4-2 일반 항 주의·적용 지점(원점 재산출), §5 step 1, V2-20, M-7 |
+| A-3 | §4-1b/§4-2 클램프 하한 모순(0 vs −overhang/2) + V2-5 범위 | 상 | §4-1b(하한 −overhang/2로 통일), V2-5는 페이지 부모 전제 |
+| A-4 | 오버행 후보 크기·P vs parent-local 불일치 | 중 | §4-1b 주석, R-9 |
+| B-1 | 멀티 선택 전파식 `R_main` 누락 | 중 | §4-1, R-4, V2-21 |
+| B-2 | §4-9/§4-10 오버레이 이중 회전 위험 | 중 | §4-9/§4-10(가드 삭제만), R-2, §8 DO NOT #8 |
+| B-3 | §4-12 감사가 insert/placegun 점 매핑 누락, "테이블 width" 오기 | 중 | §4-12 표·감사 문단 |
+| B-4 | G-5 `isRotatedFrame` 공개 API 파괴 | 중 | §3 G-5 행 |
+| B-5 | G-10 라인 오기 + declared backfill 재주입 warn 재발 | 중 | §3 G-10 행, R-7 |
+| B-6 | SAT 회전 부호 불일치(기존 엔진) | 상 | §2-1 주의, R-10 |
+| B-7 | 테이블 `_getPpm` scale 미반영(기존 결함) | 중 | §4-12 감사 문단 |
+| B-8 | G-2 삭제 후 `rotated` 속성 잔존 + 커서 축정렬 UX | 하 | (i) `rotated` 속성은 **유지**(관찰점) · (ii) 커서는 **θ 회전 매핑으로 v2 범위 포함**(확정) — §4-1·§5 step 2 |
+| C-1 | §4-1 delta 라인 오기(1923-1924/2036-2037) | 하 | §4-1 구현 지점(1916-1917/2050-2051로 정정) |
+| C-2 | §4-1 "함수 첫머리(핸들 파생 후)" 서술 부정확(핸들은 함수 머리에서 파생되지 않음) | 하 | §4-1 구현 지점 문구 정정 |
+| C-3 | `_computeNewSize` 세 번째 호출처(`_spanResizePreview` 2546) 누락 | 하 | §4-1 구현 지점 |
+| C-4 | span 라인 2521/2654/≈2720 오기 | 하 | §4-6/§4-7 표(2526/2659/2725로 정정) |
+| C-5 | `_resolveOneFrame` 529 / D3 warn 536 오기 | 하 | §2-1(525), §3 G-10(533/535/558) |
+| C-6 | checklist §11(v2 이력)가 기존 §11 "검증 계획"과 충돌 | 하 | §5 step 12(§12로 정정) |
+| C-7 | AGENTS.md v2 행 "추가" 지시가 실제로 이미 존재 | 하 | §5 step 14 |
+| C-8 | scripts/README rotation 행 누락(edit/transform/print/overlap) | 하 | §5 step 15 |
+| C-9 | `verify-rotation-textWrap.mjs` 미존재(실제 `-overlap`) → 게이트 "textWrap 23" stale | 하 | §6 회귀 관문("overlap 23"으로 정정) |
+| C-10 | `RULES.md §1.8` 경로 모호(루트에는 §1.8 없음, 패키지 RULES.md에만) | 하 | §9 본 절에만 기록(선행 목록은 패키지 기준으로 해석) |
+| C-11 | `AbsTransform` JSDoc "반시계 방향 +" vs 실제 시계방향 행렬 | 하 | §9 본 절에만 기록(코드 주석 정정은 FRAME_ROTATION.md 소관) |
+| C-12 | §4-1 static 설명이 maxLines/fontSize 클램프 미언급 | 하 | V2-6/7에서 §1.8 공식 고정 권고(§9 본 절) |
+| C-13 | `quadIntersectsBox`는 module-private(재사용하려면 export 필요) | 하 | §4-3 재사용 문구(v2.1 옵션)에 전제 기록 |
+
+**결정 사항 (2026-11-09, 사용자 확정)**:
+1. **A-1 → (a) `a > 0` 조건 추가** — `inverseRotateDelta`/`isTranslationOnly`의 fast-path에
+   `t.a > 0`(또는 `a≈1 ∧ d≈1`)를 추가해 180°를 항등으로 오판하지 않도록 한다(180° 정규화 없음).
+   `affine-transform.ts`는 엔진 소유이므로 이 수정은 `FRAME_ROTATION.md`와 함께 회전 엔진 오너가 반영.
+2. **B-6 → (a) 실측 후 transform 관례(`+θ`)로 통일** — 4사분면 실측으로 `resolveRotatedCrossPage`의
+   `-rotation` 부호를 확정한 뒤, CSS 시계방향(transform) 관례에 맞춰 SAT를 `+θ`로 통일한다.
+3. **B-8 → (ii) 커서 방향 θ 회전 매핑** — 리사이즈 핸들 커서를 유효 회전각에 따라 회전 매핑해
+   v2 범위에 포함한다. (i) `rotated` 속성은 관찰점으로 **유지**한다.
+
+> A/B/C 식별자는 리뷰 보고서와 동일하다. inline 반영이 없는 항목은 위 표의 "반영 지점"을 따른다.
