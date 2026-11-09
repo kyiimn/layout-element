@@ -785,7 +785,7 @@ R-1 쿼드 2+ 면 교차 시 descriptor 없이 레지스트리 자동 등록 · 
 12. **존재하지 않는 타입·메서드로 새 계약 만들기 — 금지**(rev 6 F-9/F-12): `OverlayEngineItem`, `TransientOverlay._computeMovedTransformS`, `declaredAbsWidth` GC 분리. 오버레이 계층은 `FrameEngineParent.foreignOverlays` + `TransientOverlay` → `FrameEngine` 캐스팅 선례만 쓴다. **rev 7 추가: composite(면별 단 슬라이스 + 거터 gap) 재도입 금지** — 스팬 내부 그리드는 `_spanGridOptions`의 연속 균등 단만 허용한다.
 13. `FrameEngine.overlayElements` 병합 시 `this._parent instanceof PageEngine` — 금지(순환 import, F-11). `this._parent.foreignOverlays ?? []` + `isDocument` 덕타이핑만.
 14. **타 면 셀 스냅(`_snapCrossPageStaticPreview`)의 활성화만 기반 발동 — 금지**(B-31): 스냅 프리뷰는 cross-page 활성화(`_boxCrossState` — 상자 우단 기준)만으로 발동하지 않으며 **커밋의 reparent 조건(커서 ∪ 상자 좌단이 타 면 위 — mouseup의 `cursorOverOther` ∪ `_boxDropAnchor`와 동일 자)** 로 게이트된다. 활성화 기준을 변경하는 수정(커서→상자 등)은 [활성화 직후 ~ `encodeSpanDrop` remaining≥1 임계] 사각지대를 정밀 스텝 드래그 표본으로 같은 커밋에 포함해야 한다(L2 — 게이트 제거 시 teleport=7/8 FAIL로 검출력 실증). 활성화 도메인만 넓히고 하위 프리뷰 분기의 암묵 전제를 재검증하지 않으면 프리뷰 ≢ 커밋이 재발한다 — 상세 규칙: `RULES.md` §2.11.
-15. **다중 선택 커밋 경로의 활성 전용 조기 return — 금지**(B-32): `_finalizeDrop`에서 활성 frame의 스팬 커밋(`_applySpanDrop` true)이 `return`으로 다중 선택 타깃 루프를 우회하면 타깃이 인라인 프리뷰 잔채·중간 클램프 값에 방치된다(미통지·미종결). 활성 커밋은 플래그로 마치고 타깃 루프는 **항상** 실행해야 하며, 타깃도 활성과 동일한 `_applySpanDrop` 선행으로 커밋한다(프리뷰가 타깃에도 B-21 스트래들을 보이므로 프리뷰 ≡ 커밋). 검출력: move-content U 섹션(변이 A·B로 FAIL 실증).
+15. **다중 선택 커밋 경로의 활성 전용 조기 return — 금지**(B-32, R2 구조화): `_finalizeDrop`에서 활성 frame의 스팬 커밋(`_applySpanDrop` true)이 타깃 루프를 우회하면 타깃이 인라인 프리뷰 잔채·중간 클램프 값에 방치된다(미통지·미종결). 확정은 공통 헬퍼 `_finalizeFrameDrop`(스팬→reparent→일반 move)로 프레임별로 수행하고 헬퍼의 early return은 **프레임 국소**여야 하며, 호출부의 타깃 루프는 **항상** 실행된다 — 타깃도 활성과 동일한 `_applySpanDrop` 선행으로 커밋한다(프리뷰가 타깃에도 B-21 스트래들을 보이므로 프리뷰 ≡ 커밋). 검출력: move-content U 섹션(변이 A·B로 FAIL 실증 — R2 재구조 후 헬퍼 pre-check 제거 변이로 재실증, §22.12).
 
 ---
 
@@ -1023,6 +1023,15 @@ layout-ui는 **dist**를 import한다. 2차 구현에서 페이즈별 재빌드 
 **B5 완료 (연적 JSDoc 잔여 11곳 전수 정리)**: 고아/live 판별 결과 — **재부착 6**: document.element.ts `setMountManager`(tags 보강), insert-controller.ts `_getRootContainer`, document-engine.ts `DocumentEngineParent` 인터페이스·`get dirty()`(전사 오탈자 1건 교정), text-frame-engine.ts `getOffsetFromPoint`·`visibleChars`. **중복 삭제 4**: text-frame.element.ts 히트레이어 쌍둥이(부착본 유지), text-edit-controller.ts `_clearCompositionUnderline`(canvas overlay 관문 확장본이 stale 축약본을 포함), mapper `_getCursorPlacementFromEngine`(주차 시맨틱 확장본이 stale 앞블록을 포함), frame-engine.ts `absTransform` 구계약 블록(S→P 구버전 — @example이 절대 좌표 입력을 권해 §2.2 승격 계약 위반; 유일 순정 정보인 relLeft/relTop 게터 재사용 퀴크만 live 블록 앵커 불릿에 흡수). **병합 1**: page.type.ts `stories`(의미 서술 + `@deprecated` 태그 단일화). 전 src 재스캔 **연적 0건**.
 
 **검증(B5)**: tsc 0에러 · engine-node 25 · geometry 104 · caret-parking 48 · ime ALL · text-click-focus ALL · move-content 101 · document-edit 55 ALL PASS · dist 스탬프 `7b40e5d8e140` · pdf-gen 40/40.
+
+### 22.12 R2 — 드래그 확정·추종 공통 헬퍼 추출 (2026-11-09, 리팩터링 조사 A1·A2·A9)
+
+B-32가 활성/타깃 확정 경로를 미러로 만든 것을 전제로, 드래그 코드의 2중 복제를 공통 헬퍼로 추출했다. **행동 불변** — 모든 게이트 조건·통지 페이로드·방어 주석(B-21·B-23·B-28·B-32)은 원문 그대로 이동했다.
+
+1. **`_finalizeFrameDrop`** (A1·A9): `_finalizeDrop`의 활성 확정 블록(스팬 `spanCommitted` 플래그 + reparent/일반 move ~50행)과 타깃 루프 몸체(스팬 `continue` + 동일 시퀀스 ~50행)를 단일 헬퍼로 통합. 스팬 커밋의 early return은 이제 **프레임 국소**이고, B-32 불변식(타깃 루프 항상 실행)은 호출부의 무조건 루프 구조로 승격돼 우회가 구조적으로 불가능해졌다(플래그 변수 소거). 커밋/정리 시퀀스 `_clearSpanInline`+`applyHostTransform` 6곳 → 헬퍼 내 3곳.
+2. **`_applyDragMoveForFrame`** (A2): mousemove rAF의 활성/타깃 이동 블록(~17행 ×2 — `_applyReparentDragMove` | cross-page 복귀 정리 + 그리드 스냅 대입)을 단일 헬퍼로. cross 해석 삼항은 앵커 폴백 값(활성 state의 lastClient)을 정확히 보존하기 위해 호출부에 유지했다.
+
+**검증**: 전 크로스페이지 패밀리 ALL PASS(move-content 101 — U 7항목 포함 · document-edit 55 · geometry 104 · overlap 6 · threading 17 · fidelity 42 · print-node 14 · rotation 21 · overlap-node 16 · 브라우저 5종 · gutter 11 · rotation-reparent 5 · transient-image-overlay 4 · row-table · engine-node 25) · **검출력 재실증**: 헬퍼의 스팬 pre-check 제거 변이 → A·B·D·E·F·U 다중 FAIL(수트 전체가 재구조된 경로를 감지) → 복원 후 ALL PASS · tsc 0에러 · dist 스탬프 `0027afc749b3` · pdf-gen 40/40.
 
 ---
 
