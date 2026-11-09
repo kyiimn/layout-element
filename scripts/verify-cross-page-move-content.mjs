@@ -192,6 +192,18 @@ async function boot(page) {
           type: 'frame', id: 'xcm-catch', left: 4, top: 10, width: 2, height: 4, zIndex: 1,
           children: { type: 'text-frame', id: 'xcm-catch-text', content: CELL_TEXT },
         },
+        // 다중 선택 폴드 드래그 스팬 전환 검증(B-32) — ms-a(0-1단·line 20)·
+        // ms-b(동일 좌단·line 26): 동일 dx로 두 상자가 함께 p2|p3 폴드를
+        // 스트래들한다(좌단은 같은 열 범위). 타깃도 활성과 동일하게 스팬
+        // 커밋을 통과하는지 + 상대 오프셋(6라인) 보존을 단언한다.
+        {
+          type: 'frame', id: 'xcm-ms-a', left: 0, top: 20, width: 2, height: 4, zIndex: 1,
+          children: { type: 'text-frame', id: 'xcm-ms-a-text', content: CELL_TEXT },
+        },
+        {
+          type: 'frame', id: 'xcm-ms-b', left: 0, top: 26, width: 2, height: 4, zIndex: 1,
+          children: { type: 'text-frame', id: 'xcm-ms-b-text', content: CELL_TEXT },
+        },
       ]),
       mkPage(3, [], 4),
       ],
@@ -227,12 +239,13 @@ function snap(page) {
         })(),
         domWidthMm: r.width / docEl.ppm,
         declaredLeft: frame.left,
+        declaredTop: frame.top,
         declaredWidth: frame.width,
         totalColumns: frame.engine?.crossPageSpan?.totalColumns ?? null,
         rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
       };
     };
-    return { text: grab('xcm-span'), table: grab('xcm-span-tbl'), image: grab('xcm-span-img'), narrowL: grab('xcm-span-nl'), narrowR: grab('xcm-span-nr'), plain: grab('xcm-plain'), plain2: grab('xcm-plain2'), rt: grab('xcm-span-rt'), abs: grab('xcm-span-abs'), catch: grab('xcm-catch') };
+    return { text: grab('xcm-span'), table: grab('xcm-span-tbl'), image: grab('xcm-span-img'), narrowL: grab('xcm-span-nl'), narrowR: grab('xcm-span-nr'), plain: grab('xcm-plain'), plain2: grab('xcm-plain2'), rt: grab('xcm-span-rt'), abs: grab('xcm-span-abs'), catch: grab('xcm-catch'), msa: grab('xcm-ms-a'), msb: grab('xcm-ms-b') };
   });
 }
 
@@ -671,6 +684,61 @@ try {
   check('S: 전환 구간 통과 드롭 — 단일 면 착지(총단수는 소유 면에 맞음)',
     afterS2.spanAlive === false && afterS2.ownerId === 'xcm-p1' && afterS2.declaredWidth === 2 && afterS2.descriptor === null,
     `alive=${afterS2.spanAlive} owner=${afterS2.ownerId} w=${afterS2.declaredWidth} dest=${JSON.stringify(afterS2.descriptor)}`);
+
+  // ── U. 다중 선택 폴드 드래그 — 타깃도 활성과 동일하게 스팬 커밋 (B-32) ──
+  // 다중 선택 드래그에서 비걸침 타깃의 프리뷰는 활성과 동일한 B-21 스트래들을
+  // 보여주는데, 커밋이 활성 frame만 _applySpanDrop을 통과하면 타깃은 클램프
+  // 단면 착지로 귀결돼 프리뷰 ≢ 커밋이었다. ms-a(활성)·ms-b(타깃)을 함께
+  // p2|p3 폴드로 드래그해 두 frame 모두 스팬 descriptor로 커밋되는지, 커밋이
+  // 프리뷰와 일치하는지, 상대 오프셋(6라인)이 보존되는지 검증한다.
+  // 그랩은 ms-a 몸체(좌측) — 커서가 폴드를 넘지 않는 시그니처로, 타깃의
+  // 커밋 게이트(cursorOverOther)가 아니라 스팬 인코딩만으로 전환을 증명한다.
+  const uMetrics = await page.evaluate(() => {
+    const docEl = document.getElementById('xcm-doc');
+    const pageRect = docEl.querySelector('x-layout-page#xcm-p2').getBoundingClientRect();
+    return { pxPerMm: pageRect.width / 190 };
+  });
+  const u0 = await snap(page);
+  check('U: 픽스처 — ms-a·ms-b 비걸침·p2 소속·동일 좌단',
+    u0.msa.found === true && u0.msa.spanAlive === false && u0.msb.spanAlive === false
+      && u0.msa.ownerId === 'xcm-p2' && u0.msb.ownerId === 'xcm-p2' && u0.msa.declaredLeft === u0.msb.declaredLeft,
+    `a=${u0.msa.ownerId}/${u0.msa.spanAlive} b=${u0.msb.ownerId}/${u0.msb.spanAlive}`);
+  await page.evaluate(() => {
+    document.getElementById('xcm-doc').editManager.selectLayout(['xcm-ms-a', 'xcm-ms-b']);
+  });
+  const p3u = pageRects.find(r => r.id === 'xcm-p3');
+  // dx=150mm: 상자 좌단이 p2 마지막 단(col5)에 착지 — static 인코딩의
+  // remaining = 총단수(2) − 잔여(1) = 1 ≥ 1로 스팬 전환이 성립하는 유일 창
+  // (L2와 동일 계약). 커서(그랩 +15px ≈ 161mm)는 소유 면 p2에 잔류한다.
+  const uDx = 150 * uMetrics.pxPerMm;
+  await page.mouse.move(u0.msa.rect.left + 15, u0.msa.rect.top + 10);
+  await page.mouse.down();
+  await page.mouse.move(u0.msa.rect.left + 15 + uDx / 2, u0.msa.rect.top + 10, { steps: 6 });
+  await page.mouse.move(u0.msa.rect.left + 15 + uDx, u0.msa.rect.top + 10, { steps: 6 });
+  await page.waitForTimeout(80);
+  const midUa = await frameRect(page, 'xcm-ms-a');
+  const midUb = await frameRect(page, 'xcm-ms-b');
+  await page.mouse.up();
+  await page.waitForTimeout(450);
+  const afterU = await snap(page);
+  check('U: 드래그 중 타깃도 스트래들 프리뷰 (활성과 대칭)',
+    midUb.left < p3u.left && midUb.right > p3u.left + 10 * uMetrics.pxPerMm && midUb.width > 65 * uMetrics.pxPerMm,
+    `b left=${(midUb.left / uMetrics.pxPerMm).toFixed(1)}mm right=${(midUb.right / uMetrics.pxPerMm).toFixed(1)}mm w=${(midUb.width / uMetrics.pxPerMm).toFixed(1)}mm fold=${(p3u.left / uMetrics.pxPerMm).toFixed(1)}mm`);
+  check('U: 활성(ms-a) 스팬 전환 커밋',
+    afterU.msa.spanAlive === true && afterU.msa.descriptor?.destCount === 1 && afterU.msa.ownerId === 'xcm-p2',
+    `alive=${afterU.msa.spanAlive} owner=${afterU.msa.ownerId} desc=${JSON.stringify(afterU.msa.descriptor)}`);
+  check('U: 타깃(ms-b)도 동일하게 스팬 커밋 (B-32 — 프리뷰 ≡ 커밋)',
+    afterU.msb.spanAlive === true && afterU.msb.descriptor?.destCount === 1 && afterU.msb.ownerId === 'xcm-p2',
+    `alive=${afterU.msb.spanAlive} owner=${afterU.msb.ownerId} desc=${JSON.stringify(afterU.msb.descriptor)}`);
+  check('U: 타깃 커밋 ≡ 프리뷰 (위치·폭)',
+    Math.abs(afterU.msb.rect.left - midUb.left) < 0.6 && Math.abs(afterU.msb.rect.top - midUb.top) < 0.6 && Math.abs(afterU.msb.domWidthMm - midUb.width / uMetrics.pxPerMm) < 1.5,
+    `left ${midUb.left.toFixed(1)} → ${afterU.msb.rect.left.toFixed(1)}, w ${(midUb.width / uMetrics.pxPerMm).toFixed(1)} → ${afterU.msb.domWidthMm.toFixed(1)}mm`);
+  check('U: 상대 오프셋 보존 — 6라인 수직 간격·동일 좌단',
+    afterU.msb.declaredLeft === afterU.msa.declaredLeft && afterU.msb.declaredTop - afterU.msa.declaredTop === 6,
+    `a=(${afterU.msa.declaredLeft},${afterU.msa.declaredTop}) b=(${afterU.msb.declaredLeft},${afterU.msb.declaredTop})`);
+  check('U: 타깃 콘텐츠·라벨 보존',
+    afterU.msb.textFrameCount === 1 && afterU.msb.textLens[0] === CELL_TEXT.length && afterU.msb.label === '텍스트',
+    `tf=${afterU.msb.textFrameCount} len=${afterU.msb.textLens[0]} label=${afterU.msb.label}`);
 
   // ── R. 단 너비 상이 면 왕복 — 실지면 63c66c48 재현, 총단수 불변 (B-25) ──
   // 실지면 지오메트리: p1 6단(57.67mm)·p2 5단(70.2mm)·391×545mm. 이미지 스팬 2+1(총 3단).

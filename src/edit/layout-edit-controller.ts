@@ -860,16 +860,8 @@ export class LayoutEditController {
             this._unsuppressFrameHitTesting(frame);
           }
           const result = this._computeNewPosition(frame, dx, dy, state.startLeft, state.startTop);
-          if (result.converted) {
-            this._applyPositionConversion(frame, result.converted.position, result.converted.left, result.converted.top, result.converted.width, result.converted.height);
-            state.startLeft = result.converted.left;
-            state.startTop = result.converted.top;
-            state.startMouseX = state.lastClientX;
-            state.startMouseY = state.lastClientY;
-          } else {
-            if (frame.left !== result.left) frame.left = result.left;
-            if (frame.top !== result.top) frame.top = result.top;
-          }
+          if (frame.left !== result.left) frame.left = result.left;
+          if (frame.top !== result.top) frame.top = result.top;
         }
       }
 
@@ -891,14 +883,8 @@ export class LayoutEditController {
             this._unsuppressFrameHitTesting(target);
           }
           const result = this._computeNewPosition(target, dx, dy, targetState.startLeft, targetState.startTop);
-          if (result.converted) {
-            this._applyPositionConversion(target, result.converted.position, result.converted.left, result.converted.top, result.converted.width, result.converted.height);
-            targetState.startLeft = result.converted.left;
-            targetState.startTop = result.converted.top;
-          } else {
-            if (result.left !== target.left) target.left = result.left;
-            if (result.top !== target.top) target.top = result.top;
-          }
+          if (target.left !== result.left) target.left = result.left;
+          if (target.top !== result.top) target.top = result.top;
         }
       }
 
@@ -1073,66 +1059,68 @@ export class LayoutEditController {
       const startTop = state.startTop;
       const previousContainer = frame.parentElement as HTMLElement | null;
 
+      // B-32: 활성 frame의 스팬 커밋은 return이 아니라 플래그로 마친다 —
+      // 다중 선택 타깃 루프를 건너뛰면 타깃이 드래그 중간 값(인라인 프리뷰·
+      // 클램프 left)에 방치돼 프리뷰 잔채·미통지·미종결이 된다.
+      let spanCommitted = false;
       if (state.dragMoved && this._applySpanDrop(frame, event, state, startLeft, startTop)) {
         // 커밋은 시작 상자+델타로 파생하므로 인라인 프리뷰는 이후 재렌더 결과를
         // 덮지 않게 해제한다.
         this._clearSpanInline(frame);
         applyHostTransform(frame, {});
-        return;
+        spanCommitted = true;
       }
 
-      // reparent 모드: transform이 유지된 상태에서 _tryReparent 호출.
-      // frame의 left/top은 원래 값이고, transform으로 화면 이동한 상태이므로
-      // getBoundingClientRect()가 transform 반영 위치를 반환 → 새 컨테이너 기준 좌표 계산.
-      // 일반 move 모드에서도 드롭 지점이 frame의 페이지가 아닌 다른 페이지면
-      // 그 페이지로 reparent한다 (페이지 간 이동). 드롭 판정도 상자 기준이다(B-28)
-      // — 커서가 소유 면에 남아 있어도 상자가 다른 면에 있으면 상자 중심으로
-      // 컨테이너를 찾는다(역방향 드래그에서 커서 지연이 드롭을 되돌리던 결함).
-      // 커서가 다른 면 위에 있으면 커서 앵커(기존 의미)를 그대로 쓰고, 상자
-      // 앵커는 커서가 소유 면에 남아 있는 역방향 드래그의 폴백이다(B-28) —
-      // 우선순위를 바꾸면 커서가 빈 면을 가리켜도 상자 좌단 아래 프레임으로
-      // 중첩 reparent된다.
-      const cursorOverOther = this._isCursorOverOtherPage(frame, event.clientX, event.clientY);
-      const boxDrop = cursorOverOther ? null : this._boxDropAnchor(frame, state, event.clientX, event.clientY);
-      const reparentResult = state.dragMoved
-        && (manager.layoutEditType === 'reparent'
-          || cursorOverOther
-          || boxDrop !== null)
-        ? this._tryReparent(frame, boxDrop ? boxDrop.x : event.clientX, boxDrop ? boxDrop.y : event.clientY, state)
-        : null;
+      if (!spanCommitted) {
+        // reparent 모드: transform이 유지된 상태에서 _tryReparent 호출.
+        // frame의 left/top은 원래 값이고, transform으로 화면 이동한 상태이므로
+        // getBoundingClientRect()가 transform 반영 위치를 반환 → 새 컨테이너 기준 좌표 계산.
+        // 일반 move 모드에서도 드롭 지점이 frame의 페이지가 아닌 다른 페이지면
+        // 그 페이지로 reparent한다 (페이지 간 이동). 드롭 판정도 상자 기준이다(B-28)
+        // — 커서가 소유 면에 남아 있어도 상자가 다른 면에 있으면 상자 중심으로
+        // 컨테이너를 찾는다(역방향 드래그에서 커서 지연이 드롭을 되돌리던 결함).
+        // 커서가 다른 면 위에 있으면 커서 앵커(기존 의미)를 그대로 쓰고, 상자
+        // 앵커는 커서가 소유 면에 남아 있는 역방향 드래그의 폴백이다(B-28) —
+        // 우선순위를 바꾸면 커서가 빈 면을 가리켜도 상자 좌단 아래 프레임으로
+        // 중첩 reparent된다.
+        const cursorOverOther = this._isCursorOverOtherPage(frame, event.clientX, event.clientY);
+        const boxDrop = cursorOverOther ? null : this._boxDropAnchor(frame, state, event.clientX, event.clientY);
+        const reparentResult = state.dragMoved
+          && (manager.layoutEditType === 'reparent'
+            || cursorOverOther
+            || boxDrop !== null)
+          ? this._tryReparent(frame, boxDrop ? boxDrop.x : event.clientX, boxDrop ? boxDrop.y : event.clientY, state)
+          : null;
 
-      if (reparentResult) {
-        // frame가 제거되고 newFrame로 교체됨 → 선택 갱신
-        this._clearSpanInline(frame);
-        applyHostTransform(frame, {});
-        manager.selectLayout(reparentResult.newFrame);
-        if (reparentResult.reverted) {
-          // 롤백 복원: 부모 변경 없음 + 드래그 시작 위치 → 취소 semantics로 통지
-          manager._dispatchLayoutMove(
-            reparentResult.newFrame,
-            state.originalLeft, state.originalTop,
-            reparentResult.newFrame.left, reparentResult.newFrame.top,
-            true,
-          );
+        if (reparentResult) {
+          // frame가 제거되고 newFrame로 교체됨 → 선택 갱신
+          this._clearSpanInline(frame);
+          applyHostTransform(frame, {});
+          manager.selectLayout(reparentResult.newFrame);
+          if (reparentResult.reverted) {
+            // 롤백 복원: 부모 변경 없음 + 드래그 시작 위치 → 취소 semantics로 통지
+            manager._dispatchLayoutMove(
+              reparentResult.newFrame,
+              state.originalLeft, state.originalTop,
+              reparentResult.newFrame.left, reparentResult.newFrame.top,
+              true,
+            );
+          } else {
+            manager._dispatchLayoutMove(
+              reparentResult.newFrame, startLeft, startTop, reparentResult.newFrame.left, reparentResult.newFrame.top, false,
+              reparentResult.container,
+              previousContainer ?? undefined,
+            );
+          }
         } else {
-          manager._dispatchLayoutMove(
-            reparentResult.newFrame, startLeft, startTop, reparentResult.newFrame.left, reparentResult.newFrame.top, false,
-            reparentResult.container,
-            previousContainer ?? undefined,
-          );
-        }
-      } else {
-        // reparent 실패 (부모 변경 없음): transform 초기화 후 일반 move 처리
-        this._clearSpanInline(frame);
-        applyHostTransform(frame, {});
-        const result = this._computeNewPosition(frame, deltaX, deltaY, state.startLeft, state.startTop);
-        if (result.converted) {
-          this._applyPositionConversion(frame, result.converted.position, result.converted.left, result.converted.top, result.converted.width, result.converted.height);
-        } else {
+          // reparent 실패 (부모 변경 없음): transform 초기화 후 일반 move 처리
+          this._clearSpanInline(frame);
+          applyHostTransform(frame, {});
+          const result = this._computeNewPosition(frame, deltaX, deltaY, state.startLeft, state.startTop);
           if (frame.left !== result.left) frame.left = result.left;
           if (frame.top !== result.top) frame.top = result.top;
+          manager._dispatchLayoutMove(frame, startLeft, startTop, frame.left, frame.top, false);
         }
-        manager._dispatchLayoutMove(frame, startLeft, startTop, frame.left, frame.top, false);
       }
     } else {
       applyHostTransform(frame, {});
@@ -1143,6 +1131,20 @@ export class LayoutEditController {
       if (target === frame) continue;
       const targetState = this._getOrCreateDragState(target);
       const targetPreviousContainer = target.parentElement as HTMLElement | null;
+
+      // B-32: 다중 선택 타깃도 활성 frame과 동일하게 스팬 드롭 커밋을 우선한다.
+      // 프리뷰(_spanDragPreviewRect)가 타깃에도 B-21 전환 예정 배치(스트래들)를
+      // 보여주므로 커밋이 같은 인코더를 통과해야 프리뷰 ≡ 커밋이다 — 타깃만
+      // reparent(단면 착지)로 귀결되면 스트래들 프리뷰와 어긋난다. 활성 경로
+      // (_applySpanDrop 선행)의 미러이며, 타깃의 시작 상자·시작 마우스는
+      // mousedown에서 각각 캡처됐다(B-23).
+      if (targetState.dragMoved && this._applySpanDrop(target, event, targetState, targetState.startLeft, targetState.startTop)) {
+        // 커밋은 시작 상자+델타로 파생하므로 인라인 프리뷰는 이후 재렌더 결과를
+        // 덮지 않게 해제한다(활성 경로와 동일).
+        this._clearSpanInline(target);
+        applyHostTransform(target, {});
+        continue;
+      }
 
       const targetCursorOverOther = this._isCursorOverOtherPage(target, event.clientX, event.clientY);
       const targetBoxDrop = targetCursorOverOther ? null : this._boxDropAnchor(target, targetState, event.clientX, event.clientY);
@@ -1176,12 +1178,8 @@ export class LayoutEditController {
         this._clearSpanInline(target);
         applyHostTransform(target, {});
         const result = this._computeNewPosition(target, deltaX, deltaY, targetState.startLeft, targetState.startTop);
-        if (result.converted) {
-          this._applyPositionConversion(target, result.converted.position, result.converted.left, result.converted.top, result.converted.width, result.converted.height);
-        } else {
-          if (result.left !== target.left) target.left = result.left;
-          if (result.top !== target.top) target.top = result.top;
-        }
+        if (target.left !== result.left) target.left = result.left;
+        if (target.top !== result.top) target.top = result.top;
         manager._dispatchLayoutMove(target, targetState.startLeft, targetState.startTop, target.left, target.top, false);
       }
     }
@@ -1532,17 +1530,17 @@ export class LayoutEditController {
    * @param frame - 위치를 이동할 frame 요소
    * @param deltaPxX - 마우스 가로 이동량 (픽셀)
    * @param deltaPxY - 마우스 세로 이동량 (픽셀)
-   * @param startLeft - 드래그 시작 left 값. 생략 시 frame의 `FrameDragState.startLeft` 사용
-   * @param startTop - 드래그 시작 top 값. 생략 시 frame의 `FrameDragState.startTop` 사용
-   * @returns 새 위치 `{ left, top }`. `converted` 필드는 position 변환 시에만 존재
-   */
+    * @param startLeft - 드래그 시작 left 값. 생략 시 frame의 `FrameDragState.startLeft` 사용
+    * @param startTop - 드래그 시작 top 값. 생략 시 frame의 `FrameDragState.startTop` 사용
+    * @returns 새 위치 `{ left, top }`
+    */
   private _computeNewPosition(
     frame: LayoutFrameElement,
     deltaPxX: number,
     deltaPxY: number,
     startLeft?: number,
     startTop?: number,
-  ): { left: number; top: number; converted?: { position: FramePosition; left: number; top: number; width: number; height: number } } {
+  ): { left: number; top: number } {
     const state = this._dragStates.get(frame);
     const sLeft = startLeft ?? (state ? state.startLeft : frame.left);
     const sTop = startTop ?? (state ? state.startTop : frame.top);
@@ -2563,13 +2561,15 @@ export class LayoutEditController {
       .filter((p): p is PageData => p !== undefined);
     if (pagesData.length === 0) return null;
     const meta = engine.data;
+    // B-34: 문서 스타일 미주입 시에도 엔진 경로(DocumentEngine)와 동일한 `?? {}`
+    // 정규화 — 편집/엔진 두 경로의 행 테이블 해석이 구조적으로 같다.
     const table = buildRowTable({
       width: meta.width,
       height: meta.height,
       spread: meta.spreadPages,
       pageStart: meta.pageStart,
-      paragraphStyle: meta.paragraphStyle,
-      textStyle: meta.textStyle,
+      paragraphStyle: meta.paragraphStyle ?? {},
+      textStyle: meta.textStyle ?? {},
     }, pagesData);
     const entries = [...table.values()];
     const ownerEntry = entries.find(e => e.pageData.id !== undefined && e.pageData.id === pageEl.id)
@@ -2650,7 +2650,7 @@ export class LayoutEditController {
     const resolution = resolveCrossPage(
       {
         width: meta.width, height: meta.height, spread: meta.spreadPages, pageStart: meta.pageStart,
-        paragraphStyle: meta.paragraphStyle, textStyle: meta.textStyle,
+        paragraphStyle: meta.paragraphStyle ?? {}, textStyle: meta.textStyle ?? {},
       },
       ctx.engine.pageEngines.map(pe => pe.data),
       placement.ownerPageIndex,
@@ -3465,16 +3465,8 @@ export class LayoutEditController {
     if (isInside) {
       // 부모 안: frame.left/top으로 이동, transform 해제 (회전 유지)
       applyHostTransform(frame, {});
-      if (clamped.converted) {
-        this._applyPositionConversion(frame, clamped.converted.position, clamped.converted.left, clamped.converted.top, clamped.converted.width, clamped.converted.height);
-        state.startLeft = clamped.converted.left;
-        state.startTop = clamped.converted.top;
-        state.startMouseX = state.lastClientX;
-        state.startMouseY = state.lastClientY;
-      } else {
-        if (frame.left !== clamped.left) frame.left = clamped.left;
-        if (frame.top !== clamped.top) frame.top = clamped.top;
-      }
+      if (frame.left !== clamped.left) frame.left = clamped.left;
+      if (frame.top !== clamped.top) frame.top = clamped.top;
       state.reparentOutside = null;
       this._unsuppressFrameHitTesting(frame);
     } else {
@@ -3489,12 +3481,8 @@ export class LayoutEditController {
         // 부모 밖으로 나온 frame은 커서를 가린다 — 히트 테스트에서 제외해
         // 드롭 지점 아래의 컨테이너(elementsFromPoint 스택)이 드러나게 한다.
         this._suppressFrameHitTesting(frame);
-        if (clamped.converted) {
-          this._applyPositionConversion(frame, clamped.converted.position, clamped.converted.left, clamped.converted.top, clamped.converted.width, clamped.converted.height);
-        } else {
-          if (frame.left !== clamped.left) frame.left = clamped.left;
-          if (frame.top !== clamped.top) frame.top = clamped.top;
-        }
+        if (frame.left !== clamped.left) frame.left = clamped.left;
+        if (frame.top !== clamped.top) frame.top = clamped.top;
       }
       // 진입 시점부터의 마우스 delta를 transform으로 적용.
       // 부모에 CSS transform: scale(s)이 적용되어 있으면 자식의 transform도
@@ -3579,7 +3567,7 @@ export class LayoutEditController {
       const resolution = resolveCrossPage(
         {
           width: meta.width, height: meta.height, spread: meta.spreadPages, pageStart: meta.pageStart,
-          paragraphStyle: meta.paragraphStyle, textStyle: meta.textStyle,
+          paragraphStyle: meta.paragraphStyle ?? {}, textStyle: meta.textStyle ?? {},
         },
         ctx.engine.pageEngines.map(pe => pe.data),
         placement.ownerPageIndex,

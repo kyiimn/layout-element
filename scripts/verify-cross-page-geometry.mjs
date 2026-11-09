@@ -691,6 +691,45 @@ console.log('17. 리사이즈/드롭 인코더 정합 (H4/H5 회귀)');
   check('소유 면 내 축소 시 descriptor 소거', collapseMismatch === 0, `mismatch=${collapseMismatch}`);
 }
 
+console.log('18. docMeta 스타일 정규화 패리티 — undefined ≡ {} (B-34)');
+{
+  // 편집 계층(컨트롤러 — B-34까지 raw undefined 전달)과 엔진 계층
+  // (DocumentEngine — `?? {}` 정규화)의 행 테이블 해석이 동일함을 단언한다.
+  // 향후 buildRowTable/resolveCrossPage 내부에 비스프레드(직접 프로퍼티 접근)
+  // 소비가 생기면 undefined 경로가 폭발/분기해 이 패리티가 깨진다.
+  const metaUndef = { width: 190, height: 260, spread: 2, pageStart: 'left', paragraphStyle: undefined, textStyle: undefined };
+  const metaEmpty = { width: 190, height: 260, spread: 2, pageStart: 'left', paragraphStyle: {}, textStyle: {} };
+  const strip = (t) => JSON.stringify([...t.values()].map((e) => ({
+    pageNumber: e.pageNumber,
+    row: e.row,
+    pos: e.pos,
+    leftMm: e.leftMm,
+    topMm: e.topMm,
+    widthMm: e.widthMm,
+    gc: {
+      lineHeight: e.gridCalculator.lineHeight,
+      fontSize: e.gridCalculator.fontSize,
+      columnCount: e.gridCalculator.columnCount,
+      coords: e.gridCalculator.columnCoords.map((c) => [c.x1, c.x2, c.y1, c.y2]),
+    },
+  })));
+  const tUndef = strip(buildRowTable(metaUndef, pages));
+  const tEmpty = strip(buildRowTable(metaEmpty, pages));
+  check('buildRowTable undefined 스타일 ≡ {} 스타일 (그리드 기하 동일)', tUndef === tEmpty, `undef=${tUndef.length}B empty=${tEmpty.length}B`);
+
+  const spanData = {
+    type: 'frame', left: 4, top: 2, width: 2, height: 8, zIndex: 1,
+    crossPage: { direction: 'next', destCount: 1, destWidth: 2 },
+  };
+  const resUndef = resolveCrossPage(metaUndef, pages, 0, spanData, true);
+  const resEmpty = resolveCrossPage(metaEmpty, pages, 0, spanData, true);
+  const resStrip = (r) => JSON.stringify(r && {
+    left: r.renderRect.left, top: r.renderRect.top, width: r.renderRect.width, height: r.renderRect.height,
+    spanWidthMm: r.spanWidthMm, totalColumns: r.totalColumns, pageIndices: r.pageIndices,
+  });
+  check('resolveCrossPage undefined 스타일 ≡ {} 스타일 (해석 기하 동일)', resStrip(resUndef) === resStrip(resEmpty), `undef=${resStrip(resUndef)?.length ?? 0}B empty=${resStrip(resEmpty)?.length ?? 0}B`);
+}
+
 console.log('');
 if (failures.length > 0) {
   console.log(`FAILURES: ${failures.join(', ')}`);

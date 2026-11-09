@@ -613,8 +613,8 @@ export class InsertController {
       height: meta.height,
       spread: meta.spreadPages,
       pageStart: meta.pageStart,
-      paragraphStyle: meta.paragraphStyle,
-      textStyle: meta.textStyle,
+      paragraphStyle: meta.paragraphStyle ?? {},
+      textStyle: meta.textStyle ?? {},
     }, pagesData);
     const startPage = this._manager.resolvePageAtPoint(this._startClientX, this._startClientY);
     if (!startPage) return null;
@@ -687,8 +687,8 @@ export class InsertController {
       height: meta.height,
       spread: meta.spreadPages,
       pageStart: meta.pageStart,
-      paragraphStyle: meta.paragraphStyle,
-      textStyle: meta.textStyle,
+      paragraphStyle: meta.paragraphStyle ?? {},
+      textStyle: meta.textStyle ?? {},
     }, ctx.engine.pageEngines.map(pe => pe.data), placement.ownerPageIndex, placement.frameData);
     if (!resolution) {
       this._lastSpanRowRect = null;
