@@ -8,7 +8,7 @@ import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
 import { genUUID, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid, mmToColumns, mmToColumnsCeil } from "@/utils";
 import { EditManager } from "./edit-manager";
-import { TransientOverlay, inverseRotateDelta, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage } from "@/engine";
+import { TransientOverlay, inverseRotateDelta, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage, declaredRenderRectOf } from "@/engine";
 import { resolveSpanDocHost, buildSpanRowContext, spanRowDocMeta, spanRowPagesData, ownerLeftMm } from "./span-edit-context";
 import type { SpanRowCtx } from "./span-edit-context";
 import type { GridCalculatorEngine, FrameEngine, AbsRect, ImageEngine } from "@/engine";
@@ -2540,29 +2540,11 @@ export class LayoutEditController {
         height: resolution.renderRect.height,
       };
     }
-    // 단일 면(축소/소거) 결과 — descriptor가 없으므로 선언 기하로 프리뷰 rect를
-    // 계산한다(해석기 `declaredRectOf`와 동일 규칙).
+    // 단일 면(축소/소거) 결과 — descriptor가 없으므로 선언 기하 렌더 공식
+    // (declaredRenderRectOf)으로 프리뷰 rect를 계산한다.
     const fd = placement.frameData;
     const ownerEntry = newOwnerEntry ?? ctx.ownerEntry;
-    const gc = ownerEntry.gridCalculator;
-    if ((fd.position ?? 'static') === 'absolute') {
-      return {
-        left: (fd.paddingLeft ?? 0) + fd.left + offsetMm,
-        top: (fd.paddingTop ?? 0) + fd.top,
-        width: fd.width,
-        height: fd.height,
-      };
-    }
-    const leftIdx = Math.max(0, Math.min(gc.columnCount - 1, fd.left));
-    const x1 = gc.columnCoords[leftIdx]?.x1 ?? 0;
-    const x2 = gc.columnCoords[Math.min(gc.columnCount - 1, leftIdx + fd.width - 1)]?.x2 ?? x1;
-    const y1 = gc.columnCoords[leftIdx]?.y1 ?? 0;
-    return {
-      left: x1 + offsetMm,
-      top: y1 + gc.lineHeight * fd.top,
-      width: x2 - x1,
-      height: Math.max(0, fd.height * gc.lineHeight - (gc.lineHeight - gc.fontSize)),
-    };
+    return declaredRenderRectOf(fd, ownerEntry, offsetMm);
   }
 
   /** 프리뷰 렌더 사각형(mm, 부모 로컬)을 호스트 inline 박스에 반영한다. */
@@ -3085,6 +3067,27 @@ export class LayoutEditController {
    * frame 자신/자손, lock된 frame, 비-frame 자식이 있는 frame는 제외한다.
    * 적합한 컨테이너가 없으면 EditManager 루트로 폴백한다.
    */
+  /**
+   * frame-only 컨테이너 자격 — reparent 타깃 frame의 공통 자격 검사.
+   *
+   * lock 해제·frame 전용 자식(비-frame 자식 부재)·비-table·편집 루트 스코프
+   * (editableRootId가 frame일 때 그 하위만 후보)를 모두 만족해야 한다.
+   * `elementsFromPoint` 탐지와 기하 보충 탐색 양쪽이 동일 자격을 써야
+   * 탐지 경로에 따라 컨테이너 판정이 달라지지 않는다.
+   *
+   * @param el - 후보 frame
+   * @param rootFrame - 편집 루트 frame (없으면 스코프 제한 없음)
+   * @returns 자격 만족 여부
+   * @throws 없음
+   */
+  private _isFrameHostCandidate(el: LayoutFrameElement, rootFrame: LayoutFrameElement | null): boolean {
+    if (el.lock) return false;
+    if (el.items.some(item => item.type !== 'frame')) return false;
+    if (el.contentType === 'table') return false;
+    if (rootFrame && !rootFrame.contains(el)) return false;
+    return true;
+  }
+
   private _findReparentContainer(frame: LayoutFrameElement, clientX: number, clientY: number): LayoutFrameElement | LayoutPageElement | LayoutTableCellElement | null {
     const manager = this._manager;
     const rootId = manager.editableRootId;
@@ -3116,11 +3119,7 @@ export class LayoutEditController {
         break;
       }
       if (el instanceof LayoutFrameElement) {
-        if (el.lock) continue;
-        const hasNonFrameChild = el.items.some(item => item.type !== 'frame');
-        if (hasNonFrameChild) continue;
-        if (el.contentType === 'table') continue;
-        if (rootFrame && !rootFrame.contains(el)) continue;
+        if (!this._isFrameHostCandidate(el, rootFrame)) continue;
         newContainer = el;
         break;
       }
@@ -3174,12 +3173,7 @@ export class LayoutEditController {
           for (const candidate of allFramees) {
             if (candidate === frame) continue;
             if (frame.contains(candidate)) continue;
-            if (candidate.lock) continue;
-            // editableRootId가 설정된 경우 root frame 내부의 frame만 후보
-            if (rootFrame && !rootFrame.contains(candidate)) continue;
-            const hasNonFrameChild = candidate.items.some(item => item.type !== 'frame');
-            if (hasNonFrameChild) continue;
-            if (candidate.contentType === 'table') continue;
+            if (!this._isFrameHostCandidate(candidate, rootFrame)) continue;
 
             const rect = candidate.getBoundingClientRect();
             // 1px 허용 오차로 서브픽셀 경계 문제를 흡수한다.
@@ -3303,10 +3297,7 @@ export class LayoutEditController {
       // 서프레션·앵커)이 생략된다 — mouseup의 `elementsFromPoint` 컨테이너 탐지가
       // 드래그 프레임에 가려져 중첩 컨테이너를 오 탐지한다. 진입 예약을 동일하게
       // 수행한다(리셋은 금지 — B-23: 앵커 부패로 착지 셀이 폭만큼 밀린다).
-      if (state.reparentOutside === null) {
-        this._suppressFrameHitTesting(frame);
-        state.reparentOutside = { mouseStartX: state.lastClientX, mouseStartY: state.lastClientY, left: frame.left, top: frame.top };
-      }
+      this._reserveReparentOutside(frame, state, frame.left, frame.top);
       return;
     }
 
@@ -3317,11 +3308,7 @@ export class LayoutEditController {
     if (nonSpanPreview) {
       applyHostTransform(frame, {});
       this._applySpanInline(frame, nonSpanPreview);
-      // 위와 동일 — outside 진입 예약(서프레션·앵커)을 보장한다(B-23).
-      if (state.reparentOutside === null) {
-        this._suppressFrameHitTesting(frame);
-        state.reparentOutside = { mouseStartX: state.lastClientX, mouseStartY: state.lastClientY, left: frame.left, top: frame.top };
-      }
+      this._reserveReparentOutside(frame, state, frame.left, frame.top);
       return;
     }
 
@@ -3373,24 +3360,21 @@ export class LayoutEditController {
       this._unsuppressFrameHitTesting(frame);
     } else {
       // 부모 밖: frame.left/top을 클램핑 위치로 고정, transform으로 초과분 이동
-      if (!state.reparentOutside) {
-        state.reparentOutside = {
-          mouseStartX: state.lastClientX,
-          mouseStartY: state.lastClientY,
-          left: clamped.left,
-          top: clamped.top,
-        };
-        // 부모 밖으로 나온 frame은 커서를 가린다 — 히트 테스트에서 제외해
-        // 드롭 지점 아래의 컨테이너(elementsFromPoint 스택)이 드러나게 한다.
-        this._suppressFrameHitTesting(frame);
+      // 부모 밖으로 나온 frame은 커서를 가린다 — 히트 테스트에서 제외해
+      // 드롭 지점 아래의 컨테이너(elementsFromPoint 스택)이 드러나게 한다.
+      // 위치 고정 대입은 신규 예약 시에만 수행한다(기존 예약 앵커 보존).
+      const hadReservation = state.reparentOutside !== null;
+      const reservation = state.reparentOutside
+        ?? this._reserveReparentOutside(frame, state, clamped.left, clamped.top);
+      if (!hadReservation) {
         if (frame.left !== clamped.left) frame.left = clamped.left;
         if (frame.top !== clamped.top) frame.top = clamped.top;
       }
       // 진입 시점부터의 마우스 delta를 transform으로 적용.
       // 부모에 CSS transform: scale(s)이 적용되어 있으면 자식의 transform도
       // scale의 영향을 받으므로, scale로 나누어 보정한다.
-      const outsideDx = (state.lastClientX - state.reparentOutside.mouseStartX) / manager.scale;
-      const outsideDy = (state.lastClientY - state.reparentOutside.mouseStartY) / manager.scale;
+      const outsideDx = (state.lastClientX - reservation.mouseStartX) / manager.scale;
+      const outsideDy = (state.lastClientY - reservation.mouseStartY) / manager.scale;
 
       // static + cross-page: 타깃 페이지 그리드 셀에 시각적으로 스냅한다.
       // mouseup의 `_tryReparent`는 `getBoundingClientRect()`(transform 포함)로
@@ -3487,17 +3471,7 @@ export class LayoutEditController {
     if (!collapse) return null;
     const newOwnerEntry = ctx.rowPages.find(e => e.pageNumber === collapse.ownerPageNumber);
     if (!newOwnerEntry) return null;
-    const fd = collapse.frameData;
-    const gc = newOwnerEntry.gridCalculator;
-    const leftIdx = Math.max(0, Math.min(gc.columnCount - 1, fd.left));
-    const x1 = gc.columnCoords[leftIdx]?.x1 ?? 0;
-    const x2 = gc.columnCoords[Math.min(gc.columnCount - 1, leftIdx + fd.width - 1)]?.x2 ?? x1;
-    return {
-      left: x1 + (newOwnerEntry.leftMm - ctx.ownerEntry.leftMm),
-      top: (gc.columnCoords[leftIdx]?.y1 ?? 0) + gc.lineHeight * fd.top,
-      width: x2 - x1,
-      height: Math.max(0, fd.height * gc.lineHeight - (gc.lineHeight - gc.fontSize)),
-    };
+    return declaredRenderRectOf(collapse.frameData, newOwnerEntry, newOwnerEntry.leftMm - ctx.ownerEntry.leftMm);
   }
 
   /**
@@ -3690,6 +3664,28 @@ export class LayoutEditController {
       frame.style.pointerEvents = entry[1];
       this._dragHitTestSuppressed.splice(idx, 1);
     }
+  }
+
+  /**
+   * outside 진입 예약 — 히트테스트 서프레션 + B-23 앵커 캡처 (이미 예약됐으면 no-op).
+   *
+   * 스팬 프리뷰가 outside 분기를 가로채는 경로(스팬 훅·비걸침 전환 프리뷰)도
+   * mouseup의 `elementsFromPoint` 컨테이너 탐지가 드래그 프레임에 가려지지
+   * 않도록 동일하게 예약해야 한다. 앵커는 진입 시점 상자 — 리셋은 금지
+   * (B-23: 앵커 부패로 착지 셀이 폭만큼 밀린다).
+   *
+   * @param frame - 드래그 frame (히트테스트에서 제외)
+   * @param state - frame의 드래그 상태 (예약 앵커 기록)
+   * @param anchorLeft - 예약 앵커 left (일반 경로: 클램프 위치)
+   * @param anchorTop - 예약 앵커 top (일반 경로: 클램프 위치)
+   * @returns 예약 객체 (신규 또는 기존 — 소비부의 null 좁힉 소스)
+   * @throws 없음
+   */
+  private _reserveReparentOutside(frame: LayoutFrameElement, state: FrameDragState, anchorLeft: number, anchorTop: number): NonNullable<FrameDragState['reparentOutside']> {
+    if (state.reparentOutside !== null) return state.reparentOutside;
+    this._suppressFrameHitTesting(frame);
+    state.reparentOutside = { mouseStartX: state.lastClientX, mouseStartY: state.lastClientY, left: anchorLeft, top: anchorTop };
+    return state.reparentOutside;
   }
 
   /**

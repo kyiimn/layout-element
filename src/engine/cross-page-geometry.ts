@@ -267,6 +267,16 @@ function padTopOf(frameData: FrameData): number {
   return frameData.paddingTop ?? 0;
 }
 
+/** 인코더 공통 — 선언 position을 스팬 인코딩 position('static'|'absolute')으로 정규화한다. */
+function spanPositionOf(frameData: FrameData): SpanPosition {
+  return (frameData.position ?? 'static') === 'absolute' ? 'absolute' : 'static';
+}
+
+/** 인코더 공통 — 소유 면 엔트리와 배치된 frameData로 SpanPlacement를 조립한다. */
+function spanPlacementOf(owner: RowPageEntry, frameData: FrameData): SpanPlacement {
+  return { ownerPageNumber: owner.pageNumber, ownerPageIndex: owner.pageIndex, frameData };
+}
+
 /** 인코더 공통 — 면 구간을 훑어 소유/끝 면과 각 면 로컬 좌표를 구한다. */
 type SpanSpan = {
   owner: RowPageEntry;
@@ -410,14 +420,10 @@ export function encodeSpanResizeRight(
   const ownerIndexInRow = rowPages.findIndex(e => e.pageNumber === ownerPageNumber);
   const owner = rowPages[ownerIndexInRow] ?? rowPages[0];
   const terminal = pageAtRowX(rowPages, rightEdgeRowMm);
-  const position: SpanPosition = (frameData.position ?? 'static') === 'absolute' ? 'absolute' : 'static';
+  const position: SpanPosition = spanPositionOf(frameData);
   const ownerLocalRight = rightEdgeRowMm - owner.leftMm;
   if (!terminal || terminal.pageNumber === owner.pageNumber) {
-    return {
-      ownerPageNumber: owner.pageNumber,
-      ownerPageIndex: owner.pageIndex,
-      frameData: encodeSinglePageRight(owner, frameData, ownerLocalRight),
-    };
+    return spanPlacementOf(owner, encodeSinglePageRight(owner, frameData, ownerLocalRight));
   }
   const terminalIndexInRow = rowPages.findIndex(e => e.pageNumber === terminal.pageNumber);
   const destCount = Math.max(1, terminalIndexInRow - ownerIndexInRow);
@@ -430,32 +436,24 @@ export function encodeSpanResizeRight(
     const destWidthMm = Math.min(terminalGc.editableWidth, Math.max(1, terminalLocalRight - terminalContentLeft));
     const startLocal = padLeftOf(frameData) + frameData.left;
     const width = (terminal.leftMm - owner.leftMm) + terminalContentLeft + destWidthMm - startLocal;
-    return {
-      ownerPageNumber: owner.pageNumber,
-      ownerPageIndex: owner.pageIndex,
-      frameData: {
-        ...frameData,
-        width: Math.max(1, width),
-        zIndex: Math.max(1, frameData.zIndex ?? 0),
-        crossPage: { direction: 'next', destCount, destWidthMm },
-      },
-    };
+    return spanPlacementOf(owner, {
+      ...frameData,
+      width: Math.max(1, width),
+      zIndex: Math.max(1, frameData.zIndex ?? 0),
+      crossPage: { direction: 'next', destCount, destWidthMm },
+    });
   }
 
   const ownerGc = owner.gridCalculator;
   const left = Math.max(0, Math.min(ownerGc.columnCount - 1, frameData.left));
   const destWidth = Math.min(terminalGc.columnCount, Math.max(1, columnCountUntil(terminalGc, terminalLocalRight)));
-  return {
-    ownerPageNumber: owner.pageNumber,
-    ownerPageIndex: owner.pageIndex,
-    frameData: {
-      ...frameData,
-      left,
-      width: ownerGc.columnCount - left,
-      zIndex: Math.max(1, frameData.zIndex ?? 0),
-      crossPage: { direction: 'next', destCount, destWidth },
-    },
-  };
+  return spanPlacementOf(owner, {
+    ...frameData,
+    left,
+    width: ownerGc.columnCount - left,
+    zIndex: Math.max(1, frameData.zIndex ?? 0),
+    crossPage: { direction: 'next', destCount, destWidth },
+  });
 }
 
 function encodeSinglePageRight(owner: RowPageEntry, frameData: FrameData, ownerLocalRight: number): FrameData {
@@ -478,7 +476,7 @@ export function encodeSpanResizeLeft(
   frameData: FrameData,
   leftEdgeRowMm: number,
 ): SpanPlacement {
-  const position: SpanPosition = (frameData.position ?? 'static') === 'absolute' ? 'absolute' : 'static';
+  const position: SpanPosition = spanPositionOf(frameData);
   const ownerIndexInRow = rowPages.findIndex(e => e.pageNumber === ownerPageNumber);
   const owner = rowPages[ownerIndexInRow] ?? rowPages[0];
   const newOwner = pageAtRowX(rowPages, leftEdgeRowMm) ?? owner;
@@ -563,7 +561,7 @@ export function encodeSpanDrop(
   const rect = normalizeRect(dropRectRowMm);
   const leftPage = pageAtRowX(rowPages, rect.left);
   if (!leftPage) return null;
-  const position: SpanPosition = (frameData.position ?? 'static') === 'absolute' ? 'absolute' : 'static';
+  const position: SpanPosition = spanPositionOf(frameData);
   if (position === 'absolute') {
     const rightPage = pageAtRowX(rowPages, rect.left + rect.width);
     if (!rightPage) return null;
@@ -655,7 +653,7 @@ export function encodeSpanCollapse(
   const gc = page.gridCalculator;
   const localLeft = rect.left - page.leftMm;
   const localTop = rect.top - page.topMm;
-  const position: SpanPosition = (frameData.position ?? 'static') === 'absolute' ? 'absolute' : 'static';
+  const position: SpanPosition = spanPositionOf(frameData);
   const { crossPage: _removed, ...rest } = frameData;
   if (position === 'absolute') {
     return {
@@ -702,7 +700,7 @@ export function encodeSpanFromProperty(
   destWidthMm?: number,
 ): FrameData {
   if (!Number.isFinite(destCount) || destCount <= 0) return clearSpan(frameData);
-  const position: SpanPosition = (frameData.position ?? 'static') === 'absolute' ? 'absolute' : 'static';
+  const position: SpanPosition = spanPositionOf(frameData);
   const descriptor = position === 'static'
     ? { direction: 'next' as const, destCount: Math.floor(destCount), destWidth: destWidth ?? 1 }
     : { direction: 'next' as const, destCount: Math.floor(destCount), destWidthMm: destWidthMm ?? 1 };

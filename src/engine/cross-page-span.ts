@@ -107,6 +107,45 @@ function declaredRectOf(frameData: FrameData, owner: RowPageEntry): CrossPageRec
 }
 
 /**
+ * 선언 기하의 렌더 사각형 (편집 프리뷰 폴백용 뷰 — R1).
+ *
+ * `declaredRectOf`(해석기 뷰 — contentHeight 클램프 포함, 스팬 해석 전용)와의
+ * 구분: 이 함수는 편집 계층이 descriptor 없는 단일 면 배치(리사이즈 축소·
+ * collapse)의 프리뷰 인라인 박스를 그리는 렌더 공식 `(N-1)×lineHeight +
+ * fontSize`를 그대로 반환한다 — 클램프 미포함. 커밋 렌더(absHeight)는
+ * contentHeight를 클램프하므로 선언 높이가 소유 면 잔여 콘텐츠 높이를
+ * 넘는 배치에서는 프리뷰 ≡ 커밋이 어긋난다(B-35 결함 후보 — 클램프 정합은
+ * 행동 변경이라 별도 판정 대기).
+ *
+ * @param frameData - 선언 프레임 데이터 (배치 결과)
+ * @param owner - 소유 면 행 엔트리 (그리드 계산기 보유)
+ * @param offsetLeftMm - 소유 면 전환에 따른 행-로컬 x 오프셋 (기본 0)
+ * @returns 렌더 사각형 (mm, 소유 면 로컬 + offsetLeftMm)
+ * @throws 없음
+ */
+export function declaredRenderRectOf(frameData: FrameData, owner: RowPageEntry, offsetLeftMm = 0): CrossPageRect {
+  const gc = owner.gridCalculator;
+  if ((frameData.position ?? 'static') === 'absolute') {
+    return {
+      left: (frameData.paddingLeft ?? 0) + frameData.left + offsetLeftMm,
+      top: (frameData.paddingTop ?? 0) + frameData.top,
+      width: frameData.width,
+      height: frameData.height,
+    };
+  }
+  const leftIdx = Math.max(0, Math.min(gc.columnCount - 1, frameData.left));
+  const x1 = gc.columnCoords[leftIdx]?.x1 ?? 0;
+  const x2 = gc.columnCoords[Math.min(gc.columnCount - 1, leftIdx + frameData.width - 1)]?.x2 ?? x1;
+  const y1 = gc.columnCoords[leftIdx]?.y1 ?? 0;
+  return {
+    left: x1 + offsetLeftMm,
+    top: y1 + gc.lineHeight * frameData.top,
+    width: x2 - x1,
+    height: Math.max(0, frameData.height * gc.lineHeight - (gc.lineHeight - gc.fontSize)),
+  };
+}
+
+/**
  * 회전 프레임의 자동 걸침(R4) — 선언 사각형 쿼드를 같은 행의 각 면 사각형과
  * SAT(4축)로 교차 판정한다. 폭 오버라이드 없음(R-4): 렌더 기하는 선언 사각형
  * 그대로이고 회전은 CSS가 적용한다.
