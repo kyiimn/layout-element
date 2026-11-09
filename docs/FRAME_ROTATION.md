@@ -149,6 +149,11 @@ fast-path 조건은 "same-frame"이 아니라 **"상대 변환이 병진 전용"
 
 ### 6.2 v1 가드 (구체 명시)
 
+> ⚠️ **v2 전환 (2026-11-09)**: 본 절의 가드는 `docs/FRAME_ROTATION_EDIT_V2.md`(A안)에 의해
+> **전면 소거**됐다 — 회전은 차단 플래그가 아니라 변환 체인의 연속 파라미터(RC-1)이며,
+> 아래 "v1 처리"의 거부/강등 항목은 모두 단일 코드 경로로 통합됐다. v2의 구현·검증 계약은
+> FRAME_ROTATION_EDIT_V2.md가 단일 소스다. 본 표는 v1 이력으로만 남긴다.
+
 | 조작 | v1 처리 |
 |---|---|
 | 클릭→캐럿, 텍스트 이동 드래그 | **지원** (6.1 역변환) |
@@ -214,4 +219,23 @@ fast-path 조건은 "same-frame"이 아니라 **"상대 변환이 병진 전용"
 
 1. printPostData: `rotation` 신규 필드 (additive — 구버전 소비자 무시 가능) + **회전 존재 시 rect가 변환 적용 좌표로 전환** (계약 브레이킹 → 소비자 갱신 필요).
 2. 재구성 공식: `p_page = (x, y) + R(θ) · p_local` (문서 명시). PDF는 `cm/Tm` 회전 행렬로 직접 대응.
+
+## 13. v2 전환 이력 (FRAME_ROTATION_EDIT_V2 — 2026-11-09 구현)
+
+편집 v2(회전 1급 통합, A안)가 구현 완료됐다 — 단일 소스는 `docs/FRAME_ROTATION_EDIT_V2.md`.
+
+- **소거**: §6.2 v1 가드 전량(G-1~G-8) 삭제. `isRotatedFrame`은 공개 API 호환을 위해 `@deprecated` 유지.
+- **신규**: 리사이즈 역회전 강등(자기 `absTransform`), absolute 시각 앵커 보정(`anchorDelta` — §4-2),
+  회전 AABB 클램프(오버행/2), 핸들 커서 θ 회전 매핑(유효 회전각 Σθ), 이미지/테이블 내부
+  델타 역회전(§4-12), insert/placegun 점 매핑 `screenPointToContainerMm`(B-3),
+  테이블 리사이즈 scale 보정(B-7).
+- **엔진 정합**: 180° fast-path 오판 수정(`inverseRotateDelta`/`isTranslationOnly`에 `a > 0`,
+  리뷰 A-1 — print 미회전 결함 해소), `resolveRotatedCrossPage` SAT 부호 transform 관례(+θ) 통일(B-6).
+- **검증**: `verify-rotation-edit-v2.mjs`(24항목 — 변이 M-1/M-2/M-6 검출력 실측 포함),
+  `verify-rotation-edit.mjs` 가드 단언 v2 전환(25항목), snapshot byte-identical,
+  기존 회귀 전량(transform 44/print 29/overlap 46/cross-page-rotation 21/geometry 104/
+  engine-node 25/reparent 5/canvas-thread 10/thread-selection 22/document-edit 55/
+  image-edit-mode 64/move-content 128/threading 115/fidelity 42/ime).
+- **v2.1 유예(명시)**: 회전 컨테이너 내 insert 드래그의 **프리뷰 박스 표시**는 AABB 역방향
+  렌더링 유지(배치 확정 좌표는 변환 매핑 소유 — B-3), 오버행 클램프의 후보 크기 재계산(R-9).
 3. `rotation` 단위 도, 정규화 `[-180, 180)`.

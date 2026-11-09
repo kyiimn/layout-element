@@ -166,7 +166,7 @@ export function resolveRotatedCrossPage(
   const rect = declaredRectOf(frameData, owner);
   const cx = rect.left + rect.width / 2;
   const cy = rect.top + rect.height / 2;
-  const rad = (-rotation * Math.PI) / 180;
+  const rad = (rotation * Math.PI) / 180;
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
   const quad = [
@@ -266,6 +266,9 @@ export function resolveCrossPage(
   const cp = frameData.crossPage;
   if (!cp || cp.direction !== 'next') return null;
   if (!isTopLevelOnPage) return null;
+  // 모델 정의(FRAME_ROTATION_EDIT_V2 §2-1, G-9): 선언형 해석기는 비회전 descriptor
+  // 전용이다. 회전 프레임의 걸침은 resolveRotatedCrossPage(SAT)가 유일한 정의다 —
+  // 이는 진입 차단 가드가 아니며 편집 레이어도 회전 프레임에 descriptor를 쓰지 않는다.
   if ((frameData.rotation ?? 0) !== 0) return null;
   if (cp.destCount < 1) return null;
 

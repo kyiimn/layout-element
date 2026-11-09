@@ -1,11 +1,11 @@
 /**
- * 프레임 회전 편집 v1 정합성 검증 (브라우저) — docs/FRAME_ROTATION.md §5~7.
+ * 프레임 회전 편집 정합성 검증 (브라우저) — docs/FRAME_ROTATION.md §5~7.
  *
- * 회전 프레임의 화면 표시 + 편집 v1 가드의 전 계약:
+ * 회전 프레임의 화면 표시 + 편집 계약 (v1 기능 회귀 + v2 가드 소거 전환):
  * 1. host rotate 표시 — rotation 속성 → style.transform, transform-origin center
  * 2. 클릭→캐럿 역변환 — 회전 문단의 화면 클릭이 역변환된 스켈레톤 좌표로 매핑
  * 3. 회전 AABB 클램프 — 회전 프레임 드래그가 스켈레톤보다 넓은 AABB 범위 내 이동
- * 4. 가드 — 리사이즈 핸들 비활성(rotated 속성), insert/placegun/reparent 거부
+ * 4. 핸들 표시·insert 진입 — v2 가드 소거(G-2/G-3, FRAME_ROTATION_EDIT_V2)
  * 5. 회전 해제 — rotation 0 → style.transform 원복, 비회전 경로 수렴
  * 6. 단순 클릭(재선택) 후 회전 유지 — mouseup 정리 reset의 rotationDeg 생략은
  *    현재 회전을 유지한다 (§5 reset 계약 — 임시 병진 해제 시 회전 소거 결함 회귀)
@@ -202,8 +202,8 @@ console.log('\n[2] 회전 문단 클릭 → 커서 매핑');
     `focused=${plainState.focusedId} offset=${plainState.offset}`);
 }
 
-// ═══ 3. 리사이즈 가드 ═══
-console.log('\n[3] 리사이즈 핸들 가드 (§6.2)');
+// ═══ 3. 리사이즈 핸들 표시 (v2 전환 — FRAME_ROTATION_EDIT_V2 G-2) ═══
+console.log('\n[3] 회전 프레임 리사이즈 핸들 (v2 — 가드 소거)');
 {
   const guard = await page.evaluate(() => {
     const doc = document.getElementById('page');
@@ -224,34 +224,35 @@ console.log('\n[3] 리사이즈 핸들 가드 (§6.2)');
     manager.clearLayoutSelection(false);
     return { rotVisible: rotVisible.length, plainVisible: plainVisible.length, rotHandleCount: rotHandles.length };
   });
-  check('3a. 회전 프레임 핸들 전부 비활성 (display:none)', guard.rotVisible === 0,
+  check('3a. 회전 프레임 핸들 8개 표시 (v2 — G-2 소거)', guard.rotVisible === 8,
     `visible=${guard.rotVisible}/${guard.rotHandleCount}`);
   check('3b. 비회전 프레임 핸들 정상 (선택 시)', guard.plainVisible === 8,
     `visible=${guard.plainVisible}`);
 }
 
-// ═══ 4. 삽입/placegun 가드 ═══
-console.log('\n[4] insert/placegun v1 가드 (§6.2)');
+// ═══ 4. 삽입/placegun 진입 (v2 전환 — FRAME_ROTATION_EDIT_V2 G-3/G-4) ═══
+console.log('\n[4] insert/placegun 회전 선택 허용 (v2 — 가드 소거)');
 {
   const insertGuard = await page.evaluate(() => {
     const doc = document.getElementById('page');
     const manager = doc.editManager;
-    // 회전 프레임를 선택 상태로 만든 뒤 insert mode 진입 시도 → 거부
+    // 회전 프레임를 선택 상태로 만든 뒤 insert mode 진입 → v2는 거부하지 않는다
     const frame = document.getElementById('rotframe');
     manager.selectLayout(frame);
     const before = manager.insertMode;
     manager.insertMode = { position: 'absolute', contentType: 'frame' };
     const after = manager.insertMode;
+    manager.insertMode = null;
     manager.clearLayoutSelection(false);
-    // 비회전 선택이면 진입 성공
+    // 비회전 선택이면 진입 성공 (회귀)
     const plainFrame = document.getElementById('plainframe');
     manager.selectLayout(plainFrame);
     manager.insertMode = { position: 'absolute', contentType: 'frame' };
     const okMode = manager.insertMode;
     manager.insertMode = null;
-    return { rejected: before === null && after === null, plainAccepted: okMode !== null };
+    return { rejected: before === null && after !== null, plainAccepted: okMode !== null };
   });
-  check('4a. 회전 프레임 선택 시 insert mode 진입 거부', insertGuard.rejected === true);
+  check('4a. 회전 프레임 선택 시 insert mode 진입 허용 (v2 — G-3 소거)', insertGuard.rejected === true);
   check('4b. 비회전 프레임 선택 시 insert mode 진입 성공', insertGuard.plainAccepted === true);
 }
 

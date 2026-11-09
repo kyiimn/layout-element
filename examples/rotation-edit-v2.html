@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rotation Edit v2 Verify</title>
+  <style>
+    body { margin: 0; padding: 20px; background: #fff; }
+    #stage { position: relative; width: 900px; }
+  </style>
+</head>
+<body>
+  <div id="stage"></div>
+  <script type="module">
+    import "/src/index.ts";
+    import { ColorRegistry } from "/src/resource/color-registry";
+    import { FontLoader } from "/src/resource/font-loader";
+    import { anchorDelta } from "/src/utils/host-transform";
+    import { inverseRotateDelta, isTranslationOnly, effectiveRotationDeg, rotationAboutCenterTransform } from "/src/engine/affine-transform";
+
+    // v2 검증용 순수 함수 노출 (page.evaluate 접근)
+    window.__rotV2 = { anchorDelta, inverseRotateDelta, isTranslationOnly, effectiveRotationDeg, rotationAboutCenterTransform };
+
+    (async () => {
+      await ColorRegistry.getInstance().init();
+      await FontLoader.getInstance().init();
+
+      const stage = document.getElementById('stage');
+      const page = document.createElement('x-layout-page');
+      page.id = 'page';
+      stage.appendChild(page);
+
+      // §6 픽스처: 190×260 · 6단 · gap 3 · padding 10 · fontSize 4 · lineGap 1.2
+      page.data = {
+        id: 'page',
+        width: 190, height: 260, columns: 6, gap: 3,
+        paddingTop: 10, paddingBottom: 10, paddingLeft: 10, paddingRight: 10,
+        paragraphStyle: { lineGap: 1.2 },
+        textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },
+        children: [
+          {
+            type: 'frame', id: 'rotframe', position: 'absolute',
+            left: 40, top: 40, width: 100, height: 50, zIndex: 1,
+            children: {
+              id: 'para-1', type: 'text-frame',
+              content: '가나다라마바사아자차카타파하가나다라마바사아자차카타파하가나다라마바사아자차카타파하',
+              column: 1, gap: 0,
+              paragraphStyle: {}, textStyle: {},
+            },
+          },
+          {
+            type: 'frame', id: 'plainframe', position: 'absolute',
+            left: 20, top: 180, width: 120, height: 40, zIndex: 1,
+            children: {
+              id: 'para-2', type: 'text-frame',
+              content: '비회전 문단 — 회귀 기준선',
+              column: 1, gap: 0,
+              paragraphStyle: {}, textStyle: {},
+            },
+          },
+          {
+            // line 26 (page-abs y 145..186mm → px 566..721): rotframe 회전 AABB 하단
+            // (px ~479)과 plainframe 상단 (px ~737) 사이 밴드 — rotframe의 회전된
+            // se 핸들(성장 후 포함)이 staticframe 영역에 들어가 mousedown을 탈취하지
+            // 않게 한다 (8d-se 실측 회귀).
+            type: 'frame', id: 'staticframe', position: 'static',
+            left: 1, top: 26, width: 3, height: 8, zIndex: 1,
+            children: {
+              id: 'para-3', type: 'text-frame',
+              content: 'static 회전 프레임 — 단수 리사이즈 검증',
+              column: 1, gap: 0,
+              paragraphStyle: {}, textStyle: {},
+            },
+          },
+          {
+            // placegun 회전 컨테이너 배치 검증용 빈 프레임 (패턴 컨테이너는
+            // 비프레임 자식을 갖지 않아야 한다 — _findPatternContainer 계약).
+            // 위치 주의: 다른 프레임의 리사이즈 핸들 좌표(성장 후 포함)와 겹치면
+            // mousedown을 탈취한다 — rotframe·staticframe(성장 후)의 핸들 대역
+            // (y≤700px) 밖 우하단. plainframe과 겹치나 emptyframe이 DOM 마지막이라
+            // 8f의 클릭 지점(자기 쿼드 내부) 소유에는 영향이 없다.
+            type: 'frame', id: 'emptyframe', position: 'absolute',
+            left: 130, top: 200, width: 40, height: 40, zIndex: 1,
+          },
+        ],
+      };
+      window.rotV2Ready = true;
+    })();
+  </script>
+</body>
+</html>

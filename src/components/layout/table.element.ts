@@ -8,6 +8,7 @@ import {
 import {
   GridResolution,
   TableEngine,
+  inverseRotateDelta,
   type BorderSegment,
   type FrameBuildContext,
 } from "@/engine";
@@ -796,16 +797,25 @@ export class LayoutTableElement extends HTMLElement {
     this._resizeState.rafId = requestAnimationFrame(() => {
       if (!this._resizeState) return;
       this._resizeState.rafId = null;
-      const ppm = this._getPpm();
       const handle = this._resizeState.handle!;
+      // B-7(리뷰): 화면 델타 변환은 manager의 ppm·scale 기반을 쓴다(줌 정합).
+      // manager 부재 폴백의 페이지 ppm은 scale 미반영이나 scale=1에서 동일값이다.
+      const em = this.editManager;
+      const dxPx = this._resizeState.lastClientX - this._resizeState.startMouseX;
+      const dyPx = this._resizeState.lastClientY - this._resizeState.startMouseY;
+      const screenDxMm = em ? em.screenDeltaToMm(dxPx) : dxPx / this._getPpm();
+      const screenDyMm = em ? em.screenDeltaToMm(dyPx) : dyPx / this._getPpm();
+      // 회전 소유 프레임 내부 테이블 리사이즈(FRAME_ROTATION_EDIT_V2 §4-12): 컬럼/행
+      // 델타는 소유 프레임 S-로컬 공간이라 화면 델타를 소유 프레임 absTransform(Σθ)의
+      // 역으로 강등한다. 회전 0이면 항등 → 기존 경로와 byte-identical.
+      const ownerFrame = this.closest('x-layout-frame') as LayoutFrameElement | null;
+      const local = inverseRotateDelta(ownerFrame?.engine?.absTransform, screenDxMm, screenDyMm);
       if (handle.startsWith('v-')) {
         const col = parseInt(handle.slice(2), 10);
-        const deltaMm = (this._resizeState.lastClientX - this._resizeState.startMouseX) / ppm;
-        this._applyColumnResize(col, deltaMm);
+        this._applyColumnResize(col, local.dx);
       } else if (handle.startsWith('h-')) {
         const row = parseInt(handle.slice(2), 10);
-        const deltaMm = (this._resizeState.lastClientY - this._resizeState.startMouseY) / ppm;
-        this._applyRowResize(row, deltaMm);
+        this._applyRowResize(row, local.dy);
       }
     });
   };

@@ -52,6 +52,7 @@ npx tsx scripts/verify-cross-page-overlap.mjs # 크로스페이지 드래그 중
 npx tsx scripts/verify-cross-page-threading.mjs # 걸침 × 스레딩 체인 (일반↔걸침 전환 재분배·용량·타이핑·print 패리티)
 npx tsx scripts/verify-transient-image-overlay.mjs # 크로스페이지 드래그 중 이미지(contour) 임시 오버레이 병진 정합성
 npx tsx scripts/verify-rotation-reparent.mjs # 회전 frame reparent (v1 가드 해제 — p1→p2 이동/rotation 보존)
+npx tsx scripts/verify-rotation-edit-v2.mjs # 회전 편집 v2 통합 (anchorDelta 수식/180° fast-path/가드 소거/회전 리사이즈 정밀·앵커 불변/회전 static/θ=180 print — FRAME_ROTATION_EDIT_V2)
 npx tsx scripts/verify-chain-split.mjs # 자동 체인 분할 (group-article 감지 기사별 체인 — N체인/정책 OFF byte-identical/보수 게이트/writeback identity/print 패리티)
 npx tsx scripts/verify-overflow-cursor-clamp.mjs # 오버플로(숨김) 라인 커서 진입 금지 클램프 (화살표·End 이동 경계)
 npx tsx scripts/verify-caret-parking.mjs # 커서 주차 회귀 코퍼스 (End/Home/ArrowUp/Down × 커서 px 좌표+bias — 커서 내비게이션 변경 시 선행 실행)

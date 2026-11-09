@@ -79,6 +79,11 @@ export function identityTransform(): AbsTransform {
  * 그대로 사용한다 (byte-identical 경로). `b`/`c`만 검사하면 회전 유무가
  * 결정된다 (a/d는 정규화된 회전에서 항상 1 근사).
  *
+ * ⚠️ 180° 경계 (FRAME_ROTATION_EDIT_V2 §1, 리뷰 A-1): θ=180°(또는 −180°)에서도
+ * `sin`은 ≈0이므로 `|b|,|c|≤ε`가 참이 된다. 그러나 선형부는 `−I`(a=d=−1)다 —
+ * `a > 0`을 함께 확인하지 않으면 180°를 "병진 전용"으로 오판해 이동/리사이즈
+ * 방향 반전과 printPostData 미회전(WYSIWYP 위반)이 발생한다.
+ *
  * @param t - 판정할 변환
  * @param epsilon - 선형부 허용 오차 (기본 1e-9)
  * @returns 병진 전용(회전 없음)이면 true
@@ -91,7 +96,8 @@ export function identityTransform(): AbsTransform {
  * ```
  */
 export function isTranslationOnly(t: AbsTransform, epsilon: number = 1e-9): boolean {
-  return Math.abs(t.b) <= epsilon && Math.abs(t.c) <= epsilon;
+  // `a > 0`는 180°(선형부 −I)를 병진 전용으로 오판하지 않게 한다 (리뷰 A-1).
+  return t.a > 0 && Math.abs(t.b) <= epsilon && Math.abs(t.c) <= epsilon;
 }
 
 /**
@@ -254,7 +260,8 @@ export function inverseRotateDelta(
   dx: number,
   dy: number,
 ): { dx: number; dy: number } {
-  if (!t || (Math.abs(t.b) <= 1e-9 && Math.abs(t.c) <= 1e-9)) {
+  // `a > 0`는 180°(선형부 −I)를 항등으로 오판하지 않게 한다 (리뷰 A-1).
+  if (!t || (t.a > 0 && Math.abs(t.b) <= 1e-9 && Math.abs(t.c) <= 1e-9)) {
     return { dx, dy };
   }
   return { dx: t.a * dx + t.b * dy, dy: t.c * dx + t.d * dy };

@@ -542,10 +542,6 @@ export class LayoutSelectionController {
     for (const frame of allFramees) {
       if (!(frame instanceof LayoutFrameElement)) continue;
       if (!manager.isFrameSelectable(frame)) continue;
-      // 회전 프레임 v1 가드 (FRAME_ROTATION.md §6.2): 마키 선택 대상에서 제외 —
-      // 마키는 viewport rect 축정렬 교차만 판정하므로 회전 프레임의 선택이
-      // 레이아웃 조작(reparent 등)로 이어지면 좌표계 불일치가 발생한다.
-      if (frame.rotation !== undefined) continue;
       const frameRect = frame.getBoundingClientRect();
       if (frameRect.width === 0 || frameRect.height === 0) continue;
       const intersects =

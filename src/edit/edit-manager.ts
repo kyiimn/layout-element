@@ -223,19 +223,14 @@ export type EditManagerEventListener = (event: EditManagerEvent) => void;
  */
 
 /**
- * 회전된 프레임인지 판정한다 (docs/FRAME_ROTATION.md §6.2 v1 가드 공용 술어).
+ * 회전된 프레임인지 판정한다.
  *
- * 회전 프레임는 v1에서 삽입/placegun/reparent/마키 등 축정렬 좌표계를 전제하는
- * 편집 조작을 거부한다. `rotation !== undefined` 판정은 omit-when-zero 규약과
- * 정확히 대응한다.
+ * @deprecated FRAME_ROTATION_EDIT_V2에서 회전이 차단 가드가 아니라 연속 파라미터로
+ * 통합됨에 따라 진입 차단 용법은 폐지됐다(§3 G-5). 호스트 앱 호환성을 위해 유지하며,
+ * 신규 코드에서는 `(frame.rotation ?? 0) !== 0` 소비 시점 규약을 쓴다.
  *
  * @param el - 판정할 요소
  * @returns 회전된 프레임면 true
- *
- * @example
- * ```ts
- * if (manager.selectedLayouts.some(isRotatedFrame)) return; // v1 진입 차단
- * ```
  */
 export function isRotatedFrame(el: LayoutElement): boolean {
   return el instanceof LayoutFrameElement && el.rotation !== undefined;
@@ -1715,36 +1710,6 @@ export class EditManager {
     if (!thread) return false;
     const textFrameIds = thread.textFrameIds ?? [];
 
-    // 회전 프레임 v1 가드 (FRAME_ROTATION.md §6.2): 체인 프레임 중 하나라도 회전된
-    // 소유 프레임를 두면 교차 프레임 mask/selection의 좌표 공간(getSelectionRects
-    // 스켈레톤 rect ↔ 회전 화면)이 어긋난다 — 교차 프레임 구성을 거부하고
-    // focus 소유 프레임 범위로 강등한다 (DEF-1/2/3 좌표 공간 회귀 방지).
-    const rotatedtextFrames = textFrameIds.filter((id) => {
-      const el = this._pageEl.querySelector('#' + CSS.escape(id));
-      if (!(el instanceof LayoutTextFrameElement)) return false;
-      return (el.closest('x-layout-frame') as LayoutFrameElement | null)?.rotation !== undefined;
-    });
-    if (rotatedtextFrames.length > 0) {
-      // focus 소유 프레임을 판정한 뒤 구간을 해당 프레임 coverage로 클립한다.
-      let degradedOwner: string | null = null;
-      for (const id of textFrameIds) {
-        const cov = this._threadtextFrameCoverage(id);
-        if (cov && focus >= cov.start && focus < cov.end) { degradedOwner = id; break; }
-      }
-      if (!degradedOwner && textFrameIds.length > 0) {
-        degradedOwner = focus <= (this._threadtextFrameCoverage(textFrameIds[0])?.start ?? 0)
-          ? textFrameIds[0]
-          : textFrameIds[textFrameIds.length - 1];
-      }
-      const cov = degradedOwner ? this._threadtextFrameCoverage(degradedOwner) : null;
-      if (!cov) return false;
-      const clampedAnchor = Math.max(cov.start, Math.min(anchor, cov.end));
-      const clampedFocus = Math.max(cov.start, Math.min(focus, cov.end));
-      if (clampedAnchor === clampedFocus) return false;
-      anchor = clampedAnchor;
-      focus = clampedFocus;
-    }
-
     // focus 오프셋 소유 프레임 판정: 경계 오프셋은 다음 프레임 우선(이전
     // 프레임 cov.end == 다음 cov.start). coverage 밖은 최근접 프레임으로
     // 소유 프레임만 결정한다 — selection은 요청 anchor/focus 그대로 적용되고
@@ -3162,11 +3127,6 @@ export class EditManager {
   set insertMode(mode: InsertMode | null) {
     if (this._insertMode === mode) return;
 
-    // 회전 프레임 v1 가드 (FRAME_ROTATION.md §6.2): 삽입 모드 진입 시 회전된
-    // 프레임가 선택되어 있으면 거부한다 (삽입 드래그의 축정렬 프리뷰/클램프가
-    // 회전 좌표계를 전제하지 않는다 — v1 진입 차단).
-    if (mode && this._selectedLayouts.some(isRotatedFrame)) return;
-
     const isDragging = this._insertController?.isDragging ?? false;
     const prevMode = this._getModeState();
 
@@ -4107,10 +4067,6 @@ export class EditManager {
    * ```
    */
   loadPlaceGun(items: readonly PlaceGunItem[]): void {
-    // 회전 프레임 v1 가드 (FRAME_ROTATION.md §6.2): placegun 발사의 컨테이너
-    // 선택/클램프는 축정렬 좌표계를 전제하므로 회전된 프레임가 선택되어 있으면
-    // 장전을 거부한다 (v1 진입 차단).
-    if (this._selectedLayouts.some(isRotatedFrame)) return;
     this._placeGunItems = [...items];
     this._placeGunPaused = false;
     this._syncPlaceGunController();

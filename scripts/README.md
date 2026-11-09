@@ -31,6 +31,11 @@
 | `verify-cross-page-overlap.mjs` | 정합성 (브라우저) | 크로스페이지 드래그 중 오버랩 회피 — 드래그 중(drag, mouseup 전) 대상 페이지 문단 `overlayEngines`에 `TransientOverlay` 주입, 드롭 후 실제 `FrameEngine`으로 대체 + 임시 오버레이 해제, 런타임 에러 0 | ALL PASS (서버 없으면 자동 스폰) |
 | `verify-transient-image-overlay.mjs` | 정합성 (Node) | 크로스페이지 드래그 중 이미지(contour) 임시 오버레이 병진 — `TransientImageOverlay.displayRect` 대상 페이지 좌표 병진, `computeTextWrap` 병진 불변(부분 x 오프셋 byte-identical), 비교차 라인 NONE | ALL PASS |
 | `verify-rotation-reparent.mjs` | 정합성 (브라우저) | 회전 frame reparent(v1 가드 해제) — 회전 frame 드롭 시 p1→p2 이동/rotation 보존/position 유지/런타임 에러 0 | ALL PASS (서버 없으면 자동 스폰) |
+| `verify-rotation-transform.mjs` | 정합성 (엔진) | 회전 변환 체인 — 재귀 합성(relLeft 앵커)/승격 absTransformS/셀 프레임 정렬/θ=0 항등/유효 각도 | ALL PASS (44항목) |
+| `verify-rotation-print.mjs` | 정합성 (엔진) | 회전 printPostData — 변환 적용 원점 rect/rotation 필드/omit-when-zero/재구성 공식 | ALL PASS (29항목) |
+| `verify-rotation-overlap.mjs` | 정합성 (엔진) | 회전 오버랩 쿼드 — 상대 아핀 해시/쿼드 스캔라인/쿼드 AABB 페어/path 폴백 | ALL PASS (46항목) |
+| `verify-rotation-edit.mjs` | 정합성 (브라우저) | 회전 편집 — host rotate 표시/클릭→캐럿 역변환/드래그 방향/reset 계약(재선택 회전 유지)/가드 v2 전환(핸들 표시·insert 허용 — FRAME_ROTATION_EDIT_V2) | ALL PASS (25항목) |
+| `verify-rotation-edit-v2.mjs` | 정합성 (브라우저) | 회전 편집 v2 통합 — `anchorDelta` 수식(§4-2 worked example)/180° fast-path(A-1)/핸들·커서(G-2·B-8)/insert·placegun 허용(G-3/G-4)/회전 리사이즈 정밀(로컬 델타 정합 + 반대 nw 코너 화면 불변 ±0.5px — M-1/M-2 검출력 실측)/회전 static 단수(V2-6)/rotation=0 회귀(V2-8)/θ=180 printPostData rotation 포함(V2-19) | ALL PASS (24항목, 서버 없으면 자동 스폰) |
 | `verify-row-table.mjs` | 정합성 (브라우저) | 행 테이블 ↔ `_layoutPageOrder` 배치 일치 — `buildRowTable` leftMm/row 예측 vs 실제 문서 DOM(spread 1/2/4 × pageStart left/right, A7 행 내 상단 정렬) | ALL PASS (26항목) |
 | `verify-cross-page-overflow-indicator-browser.mjs` | 정합성 (브라우저) | A6 오버플로 표시(§8.3) — 걸침·비걸침 모두 호스트 하단 빨간 스트립(`inset 0 -8px 0 0 #ff0000`)으로 동일 표시(rev 7 거터 폐지 — DOM/canvas 양 모드 동일), 오버플로 없는 스팬 무표시, 런타임 에러 0 | ALL PASS (9항목) |
 | `verify-cross-page-multipage-edit-browser.mjs` | 정합성 (브라우저) | 다중 면·우측 시작 insert 좌표 — 3면 좌측 시작(2면→3면)과 spread2 pageStart:right(2면→3면)에서 소유 면이 1면으로 튀지 않고 2면에 생성됨(H4 회귀) | ALL PASS |

@@ -4,7 +4,7 @@ import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { LayoutImageElement } from "@/components/layout/image.element";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
-import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer, appendBylineToBody, snapMmToGrid } from "@/utils";
+import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer, appendBylineToBody, snapMmToGrid, screenPointToContainerMm } from "@/utils";
 import { DEFAULT_IMAGE_DPI, Z_INDEX_INSERT_PREVIEW, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT } from "@/constants";
 import type { PlaceGunItem, ArticleContent, ImageContent, ElementPatternContent, StylePatternContent } from "@/types/edit";
 import type { FrameData } from "@/types/layout/frame.type";
@@ -582,7 +582,6 @@ export class PlaceGunController {
     clientY: number,
     container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement,
   ): { left: number; top: number } {
-    const rect = container.getBoundingClientRect();
     const manager = this._manager;
 
     let containerPaddingLeft = 0;
@@ -592,10 +591,12 @@ export class PlaceGunController {
       containerPaddingTop = container.paddingTop ?? 0;
     }
 
-    const leftMm = Math.max(0, manager.screenPxToMm(clientX - rect.left) - containerPaddingLeft);
-    const topMm = Math.max(0, manager.screenPxToMm(clientY - rect.top) - containerPaddingTop);
-
-    return { left: leftMm, top: topMm };
+    const mapped = screenPointToContainerMm(
+      container, clientX, clientY,
+      (px) => manager.screenPxToMm(px),
+      containerPaddingLeft, containerPaddingTop,
+    );
+    return { left: Math.max(0, mapped.left), top: Math.max(0, mapped.top) };
   }
 
   /**

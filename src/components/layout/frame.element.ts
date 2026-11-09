@@ -1,7 +1,7 @@
 import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_TYPE_LABEL, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT } from "@/constants";
 import { ColorRegistry } from "@/resource";
 import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameRole, CrossPageDescriptor } from "@/types";
-import { genUUID, applyHostTransform, snapMmToGrid, mmToColumns } from "@/utils";
+import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns } from "@/utils";
 import { checkTextWrapMm } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutPageElement } from "./page.element";
@@ -465,9 +465,6 @@ export class LayoutFrameElement extends HTMLElement {
       styleEl.sheet.insertRule('@media screen { .resize-handle { position: absolute; width: 8px; height: 8px; background: white; border: 1px solid #4a90d9; border-radius: 50%; z-index: ' + Z_INDEX_RESIZE_HANDLE + '; pointer-events: auto; display: none; } }', 6);
       styleEl.sheet.insertRule('@media screen { :host([editable-layout][selected]) .resize-handle { display: block; } }', 7);
       styleEl.sheet.insertRule('@media screen { :host([td-static]) .resize-handle { display: none !important; } }', 8);
-      // 회전 프레임 v1 가드 (FRAME_ROTATION.md §6.2): 리사이즈 핸들은 축정렬 좌표계를
-      // 전제하므로 회전 ≠ 0이면 비활성.
-      styleEl.sheet.insertRule('@media screen { :host([rotated]) .resize-handle { display: none !important; } }', 8);
       styleEl.sheet.insertRule('@media screen { :host([td-static][hovered]) { outline: #4a90d9 solid 1px !important; outline-offset: -1px !important; box-shadow: none !important; } }', 9);
       styleEl.sheet.insertRule('@media screen { :host([td-static][selected]) { outline: red solid 1px !important; outline-offset: -1px !important; box-shadow: none !important; } }', 10);
       styleEl.sheet.insertRule('@media screen { :host([td-static][content-type-null][selected]) { outline: red solid 3px !important; outline-offset: -2px !important; box-shadow: none !important; } }', 11);
@@ -546,6 +543,7 @@ export class LayoutFrameElement extends HTMLElement {
     }
 
     this._ensureResizeHandles();
+    this._updateResizeHandleCursors();
     const colorRegistry = ColorRegistry.getInstance();
 
     const tdParent = this.parentElement instanceof LayoutTableCellElement
@@ -613,6 +611,44 @@ export class LayoutFrameElement extends HTMLElement {
       this._shadowRoot.appendChild(handle);
       this._resizeHandles.push(handle);
     }
+  }
+
+  /**
+   * 회전 프레임 리사이즈 핸들의 CSS 커서를 회전각에 맞게 재매핑한다
+   * (docs/FRAME_ROTATION_EDIT_V2.md §4-1, 리뷰 B-8(ii)).
+   *
+   * 핸들은 호스트 `rotate(θ)`를 상속해 시각적으로 회전하지만 CSS 커서는 축정렬이라,
+   * 유효 회전각(θ mod 90°, 45° 단위로 스냅)에 따라 ew↔ns·nwse↔nesw 스왑 및
+   * 축↔대각 전환을 인라인 스타일로 적용한다. 회전 0이면 인라인 커서를 지워
+   * 기존 CSS 규칙을 그대로 따른다 (RC-3 byte-identity).
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  private _updateResizeHandleCursors(): void {
+    // 유효 회전각(Σθ = 조상+자기, B-8(ii)): 중첩 회전 프레임에서 핸들의 화면 방향은
+    // 체인 합이므로 absTransform에서 산출한다. 회전 0이면 인라인 커서를 지운다.
+    const rot = hostRotationDeg(this._engine?.absTransform);
+    for (const handle of this._resizeHandles) {
+      if (rot === 0) {
+        handle.style.cursor = '';
+        continue;
+      }
+      handle.style.cursor = this._rotatedCursor(handle.getAttribute('data-handle') ?? '', rot);
+    }
+  }
+
+  /** 핸들 방향의 base 각도(도, mod 180)를 회전각만큼 돌린 뒤 nearest 45° 커서로 매핑한다. */
+  private _rotatedCursor(handle: string, degrees: number): string {
+    const baseAngle: Record<string, number> = {
+      top: 90, bottom: 90, left: 0, right: 0,
+      nw: 135, se: 135, ne: 45, sw: 45,
+    };
+    const angle = ((((baseAngle[handle] ?? 0) + degrees) % 180) + 180) % 180;
+    if (angle < 22.5 || angle >= 157.5) return 'ew-resize';
+    if (angle < 67.5) return 'nesw-resize';
+    if (angle < 112.5) return 'ns-resize';
+    return 'nwse-resize';
   }
 
   /**

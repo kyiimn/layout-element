@@ -2437,14 +2437,6 @@ export class TextEditController {
     // contentFrom=0 항등). `_applyCompositionUnderline`의 DOM 경로와 동일 변환.
     const model = this._textFrame.model;
     const localStart = model?.isThreadtextFrame ? start - model.contentFrom : start;
-    // 회전 프레임 v1 가드 (FRAME_ROTATION.md §6.2): 회전된 소유 프레임의 문단에서는
-    // 조합 밑줄 overlay rect가 스켈레톤 좌표로 산출되어 화면(회전 좌표계)과
-    // 어긋난다 — overlay를 그리지 않는다 (조합 본문은 drawList에 정상 반영).
-    if ((this._textFrame.closest('x-layout-frame') as { rotation?: number } | null)?.rotation !== undefined) {
-      overlay.replaceChildren();
-      this._compositionUnderlineApplied = false;
-      return;
-    }
     const markerRects = engine.getCompositionMarkerRects(localStart, len);
     if (markerRects.length === 0) {
       overlay.replaceChildren();

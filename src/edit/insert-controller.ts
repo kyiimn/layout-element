@@ -8,7 +8,7 @@ import { FrameData, TableData, TableRowData, TableCellData } from "@/types";
 import { encodeSpanInsert, resolveCrossPage } from "@/engine";
 import { resolveSpanDocHost, buildSpanRowContext, spanRowDocMeta, spanRowPagesData, ownerLeftMm } from "./span-edit-context";
 import type { SpanRowCtx } from "./span-edit-context";
-import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer, snapMmToGrid, mmToColumns } from "@/utils";
+import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer, snapMmToGrid, mmToColumns, screenPointToContainerMm } from "@/utils";
 import type { InsertMode, InsertEventDetail } from "@/types/edit";
 
 /** 드래그-삽입을 통한 새 요소 생성을 관리하는 컨트롤러. */
@@ -690,7 +690,6 @@ export class InsertController {
 
   /** 화면 좌표를 컨테이너 내부 mm 좌표로 변환한다. */
   private _screenToContainerMm(clientX: number, clientY: number, container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement): { left: number; top: number } {
-    const rect = container.getBoundingClientRect();
     const manager = this._manager;
 
     let containerPaddingLeft = 0;
@@ -701,10 +700,11 @@ export class InsertController {
       containerPaddingTop = container.paddingTop ?? 0;
     }
 
-    const leftMm = manager.screenPxToMm(clientX - rect.left) - containerPaddingLeft;
-    const topMm = manager.screenPxToMm(clientY - rect.top) - containerPaddingTop;
-
-    return { left: leftMm, top: topMm };
+    return screenPointToContainerMm(
+      container, clientX, clientY,
+      (px) => manager.screenPxToMm(px),
+      containerPaddingLeft, containerPaddingTop,
+    );
   }
 
   /** mm 좌표를 static 그리드 좌표로 변환한다. */
@@ -897,7 +897,6 @@ export class InsertController {
     const manager = this._manager;
     const { columnCoords, lineHeight, columnCount } = model;
 
-    const rect = container.getBoundingClientRect();
     let containerPaddingLeft = 0;
     let containerPaddingTop = 0;
     if (container instanceof LayoutFrameElement) {
@@ -905,11 +904,20 @@ export class InsertController {
       containerPaddingTop = container.paddingTop ?? 0;
     }
 
-    const screenPpm = manager.pageEl.ppm * manager.scale;
     const editAreaTopMm = columnCoords[0]?.y1 ?? 0;
 
-    const leftMm = Math.max(0, manager.screenPxToMm(leftPx - rect.left) - containerPaddingLeft);
-    const topMm = Math.max(0, manager.screenPxToMm(topPx - rect.top) - containerPaddingTop);
+    // 프리뷰 박스 px 렌더링용 역방향 앵커 — 회전 컨테이너의 프리뷰 표시는 v2.1 유예
+    // (FRAME_ROTATION_EDIT_V2 §4-12 B-3). 배치 확정 좌표는 mapped(변환 매핑)이 소유한다.
+    const rect = container.getBoundingClientRect();
+    const screenPpm = manager.pageEl.ppm * manager.scale;
+
+    const mapped = screenPointToContainerMm(
+      container, leftPx, topPx,
+      (px) => manager.screenPxToMm(px),
+      containerPaddingLeft, containerPaddingTop,
+    );
+    const leftMm = Math.max(0, mapped.left);
+    const topMm = Math.max(0, mapped.top);
     const widthMm = manager.screenPxToMm(widthPx);
     const heightMm = manager.screenPxToMm(heightPx);
 

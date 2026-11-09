@@ -6,7 +6,7 @@ import { LayoutImageElement } from "@/components/layout/image.element";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
-import { genUUID, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid, mmToColumns, mmToColumnsCeil } from "@/utils";
+import { genUUID, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid, mmToColumns, mmToColumnsCeil, anchorDelta } from "@/utils";
 import { EditManager } from "./edit-manager";
 import { TransientOverlay, inverseRotateDelta, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage, declaredRenderRectOf } from "@/engine";
 import { resolveSpanDocHost, buildSpanRowContext, spanRowDocMeta, spanRowPagesData, ownerLeftMm } from "./span-edit-context";
@@ -1237,9 +1237,6 @@ export class LayoutEditController {
     const manager = this._manager;
     if (manager.insertMode) return;
     if (!frame.hasAttribute('selected')) return;
-    // 회전 프레임 v1 가드 (FRAME_ROTATION.md §6.2): 핸들이 숨겨져 있어도 키보드
-    // 경로 등에서 진입할 수 있으므로 이중 방어로 시작을 차단한다.
-    if (frame.rotation !== undefined) return;
 
     event.preventDefault();
     event.stopPropagation();
@@ -1911,10 +1908,18 @@ export class LayoutEditController {
     const effectiveMinW = Math.max(minSizeW, childMinRightMm);
     const effectiveMinH = Math.max(minSizeH, childMinBottomMm);
 
+    // RC-4 역회전 강등 (FRAME_ROTATION_EDIT_V2 §4-1): 리사이즈 핸들은 프레임의 회전된
+    // 로컬 축(Σθ = 조상+자기)을 따라 움직이므로 자기 absTransform(Σθ 포함)의 역으로
+    // 화면 델타를 선언(S) 공간 델타로 강등한다. 회전 0이면 inverseRotateDelta가 항등이라
+    // 기존 경로와 byte-identical (RC-3).
+    const manager = this._manager;
+    const rawDx = manager.screenDeltaToMm(deltaPxX);
+    const rawDy = manager.screenDeltaToMm(deltaPxY);
+    const localDelta = inverseRotateDelta(frame.engine?.absTransform, rawDx, rawDy);
+    const deltaMmX = localDelta.dx;
+    const deltaMmY = localDelta.dy;
+
     if (frame.position === 'absolute') {
-      const manager = this._manager;
-      const deltaMmX = manager.screenDeltaToMm(deltaPxX);
-      const deltaMmY = manager.screenDeltaToMm(deltaPxY);
       // parentWidth/parentHeight는 editableWidth/editableHeight로부터 온 값으로
       // 이미 부모의 padding이 차감되어 있다. 따라서 padding을 다시 빼면 이중 차감이 된다.
       const parentW = frame.inheritStyle?.parentWidth || 0;
@@ -1928,44 +1933,62 @@ export class LayoutEditController {
       const thresholdMm = manager.screenPxToMm(SNAP_THRESHOLD_PX);
       const snapEnabled = manager.snapEnabled;
 
+      // 회전 AABB 클램프 (FRAME_ROTATION_EDIT_V2 §4-1b): 회전 프레임은 선언 rect가
+      // 부모 안이어도 회전 AABB가 부모를 벗어날 수 있다. 이동 경로(L1566)와 동일하게
+      // 쿼드 AABB 오버행/2만큼 상/하한을 확장한다. 회전 0이면 0 → 기존 경로와 byte-identical.
+      // ⚠️ (리뷰 A-4/R-9) 오버행은 **호출 시점 프레임 크기**의 rotatedAabbOf()로 계산한다.
+      // 드래그 중 rAF 프리뷰가 직전 후보 크기를 프레임에 커밋하므로 오버행은 후보 크기를
+      // 추적해 A-4가 요구한 "후보 크기 기준" 상한의 고정점
+      // W* = (2·(parentW−sLeft) + H·|sinΣθ|)/(3−|cosΣθ|)에 수렴한다 (V2-5 실측 정합).
+      // mouseup은 항상 전체 델타로 재계산하므로 최종 커밋도 동일 고정점에 착지한다.
+      let overhangW = 0;
+      let overhangH = 0;
+      if ((frame.rotation ?? 0) !== 0 && frame.engine) {
+        const aabb = frame.engine.rotatedAabbOf();
+        overhangW = Math.max(0, aabb.absWidth - frame.absWidth);
+        overhangH = Math.max(0, aabb.absHeight - frame.absHeight);
+      }
+      const finalize = (result: { left: number; top: number; width: number; height: number }) =>
+        this._finalizeAbsoluteResize(frame, handle, sLeft, sTop, sWidth, sHeight, result, parentW, parentH, overhangW, overhangH);
+
       switch (handle) {
         case 'right': {
-          const maxWidth = parentW - sLeft;
+          const maxWidth = parentW - sLeft + overhangW / 2;
           const rawWidth = sWidth + deltaMmX;
           const minWidth = effectiveMinW;
           const width = Math.max(minWidth, Math.min(maxWidth, rawWidth));
           const result = { left: sLeft, top: sTop, width, height: sHeight };
-          if (!snapEnabled) return result;
-          return this._snapAbsoluteResize('right', result.left, result.top, result.width, result.height, parentModel, thresholdMm);
+          if (!snapEnabled) return finalize(result);
+          return finalize(this._snapAbsoluteResize('right', result.left, result.top, result.width, result.height, parentModel, thresholdMm));
         }
         case 'left': {
           const maxWidth = sLeft + sWidth;
           const rawWidth = sWidth - deltaMmX;
           const minWidth = effectiveMinW;
           const width = Math.max(minWidth, Math.min(maxWidth, rawWidth));
-          const left = Math.max(0, Math.min(sLeft + sWidth - width, sLeft + deltaMmX));
+          const left = Math.max(-overhangW / 2, Math.min(sLeft + sWidth - width, sLeft + deltaMmX));
           const result = { left, top: sTop, width, height: sHeight };
-          if (!snapEnabled) return result;
-          return this._snapAbsoluteResize('left', result.left, result.top, result.width, result.height, parentModel, thresholdMm);
+          if (!snapEnabled) return finalize(result);
+          return finalize(this._snapAbsoluteResize('left', result.left, result.top, result.width, result.height, parentModel, thresholdMm));
         }
         case 'bottom': {
-          const maxHeight = parentH - sTop;
+          const maxHeight = parentH - sTop + overhangH / 2;
           const rawHeight = sHeight + deltaMmY;
           const minHeight = effectiveMinH;
           const height = Math.max(minHeight, Math.min(maxHeight, rawHeight));
           const result = { left: sLeft, top: sTop, width: sWidth, height };
-          if (!snapEnabled) return result;
-          return this._snapAbsoluteResize('bottom', result.left, result.top, result.width, result.height, parentModel, thresholdMm);
+          if (!snapEnabled) return finalize(result);
+          return finalize(this._snapAbsoluteResize('bottom', result.left, result.top, result.width, result.height, parentModel, thresholdMm));
         }
         case 'top': {
           const maxHeight = sTop + sHeight;
           const rawHeight = sHeight - deltaMmY;
           const minHeight = effectiveMinH;
           const height = Math.max(minHeight, Math.min(maxHeight, rawHeight));
-          const top = Math.max(0, Math.min(sTop + sHeight - height, sTop + deltaMmY));
+          const top = Math.max(-overhangH / 2, Math.min(sTop + sHeight - height, sTop + deltaMmY));
           const result = { left: sLeft, top, width: sWidth, height };
-          if (!snapEnabled) return result;
-          return this._snapAbsoluteResize('top', result.left, result.top, result.width, result.height, parentModel, thresholdMm);
+          if (!snapEnabled) return finalize(result);
+          return finalize(this._snapAbsoluteResize('top', result.left, result.top, result.width, result.height, parentModel, thresholdMm));
         }
         case 'nw':
         case 'ne':
@@ -1985,18 +2008,18 @@ export class LayoutEditController {
           let newLeft = sLeft;
           if (isLeftHandle) {
             newWidth = Math.max(minChildW, Math.min(fixedRight, sWidth - deltaMmX));
-            newLeft = Math.max(0, Math.min(fixedRight - newWidth, sLeft + deltaMmX));
+            newLeft = Math.max(-overhangW / 2, Math.min(fixedRight - newWidth, sLeft + deltaMmX));
           } else {
-            const maxWidth = parentW - sLeft;
+            const maxWidth = parentW - sLeft + overhangW / 2;
             newWidth = Math.max(minChildW, Math.min(maxWidth, sWidth + deltaMmX));
           }
           let newHeight: number;
           let newTop = sTop;
           if (isTopHandle) {
             newHeight = Math.max(minChildH, Math.min(fixedBottom, sHeight - deltaMmY));
-            newTop = Math.max(0, Math.min(fixedBottom - newHeight, sTop + deltaMmY));
+            newTop = Math.max(-overhangH / 2, Math.min(fixedBottom - newHeight, sTop + deltaMmY));
           } else {
-            const maxHeight = parentH - sTop;
+            const maxHeight = parentH - sTop + overhangH / 2;
             newHeight = Math.max(minChildH, Math.min(maxHeight, sHeight + deltaMmY));
           }
           // Shift 비례 제한 (absolute 전용)
@@ -2023,19 +2046,19 @@ export class LayoutEditController {
             }
             // 클램핑 재적용
             if (isLeftHandle) {
-              newLeft = Math.max(0, Math.min(fixedRight - minChildW, newLeft));
+              newLeft = Math.max(-overhangW / 2, Math.min(fixedRight - minChildW, newLeft));
               newWidth = Math.max(minChildW, Math.min(fixedRight - newLeft, newWidth));
             } else {
-              newWidth = Math.max(minChildW, Math.min(parentW - sLeft, newWidth));
+              newWidth = Math.max(minChildW, Math.min(parentW - sLeft + overhangW / 2, newWidth));
             }
             if (isTopHandle) {
-              newTop = Math.max(0, Math.min(fixedBottom - minChildH, newTop));
+              newTop = Math.max(-overhangH / 2, Math.min(fixedBottom - minChildH, newTop));
               newHeight = Math.max(minChildH, Math.min(fixedBottom - newTop, newHeight));
             } else {
-              newHeight = Math.max(minChildH, Math.min(parentH - sTop, newHeight));
+              newHeight = Math.max(minChildH, Math.min(parentH - sTop + overhangH / 2, newHeight));
             }
           }
-          return { left: newLeft, top: newTop, width: newWidth, height: newHeight };
+          return finalize({ left: newLeft, top: newTop, width: newWidth, height: newHeight });
         }
       }
     }
@@ -2046,9 +2069,6 @@ export class LayoutEditController {
 
     const { columnCount, lineHeight, fontSize } = parentModel;
     const editableTextHeight = parentModel.editableTextHeight;
-    const manager = this._manager;
-    const deltaMmX = manager.screenDeltaToMm(deltaPxX);
-    const deltaMmY = manager.screenDeltaToMm(deltaPxY);
 
     // 픽셀 단위 델타를 컬럼/라인 정수 단위로 변환 (스냅)
     const deltaCols = mmToColumns(parentModel, deltaMmX);
@@ -2119,6 +2139,51 @@ export class LayoutEditController {
     }
 
     return { left: sLeft, top: sTop, width: sWidth, height: sHeight };
+  }
+
+  /**
+   * absolute 리사이즈 결과에 시각 앵커 보정 + 회전 AABB 재클램프를 적용한다
+   * (docs/FRAME_ROTATION_EDIT_V2.md §4-2).
+   *
+   * 중심 회전 모델(R2)에서 선언만 고정하면 반대편 핸들의 화면 위치가 흐르므로,
+   * `anchorDelta`(자기 회전 θ만 사용)로 원점을 재산출한 뒤 부모 경계로 재클램프한다
+   * (보정 후 원점이 부모 밖으로 밀리는 드문 경우에 클램프가 우선 — §4-2).
+   *
+   * @param frame - 리사이즈 대상 프레임
+   * @param handle - 리사이즈 핸들
+   * @param sLeft - 옛 left
+   * @param sTop - 옛 top
+   * @param sWidth - 옛 width
+   * @param sHeight - 옛 height
+   * @param result - 클램프·스냅이 끝난 후보 `{ left, top, width, height }`
+   * @param parentW - 부모 편집 폭 (mm)
+   * @param parentH - 부모 편집 높이 (mm)
+   * @param overhangW - 회전 AABB 수평 오버행 (0 = 비회전)
+   * @param overhangH - 회전 AABB 수직 오버행
+   * @returns 보정·재클램프된 `{ left, top, width, height }`. 회전 0이면 `result` 그대로
+   */
+  private _finalizeAbsoluteResize(
+    frame: LayoutFrameElement,
+    handle: 'top' | 'bottom' | 'left' | 'right' | 'nw' | 'ne' | 'sw' | 'se',
+    sLeft: number,
+    sTop: number,
+    sWidth: number,
+    sHeight: number,
+    result: { left: number; top: number; width: number; height: number },
+    parentW: number,
+    parentH: number,
+    overhangW: number,
+    overhangH: number,
+  ): { left: number; top: number; width: number; height: number } {
+    const rotation = frame.rotation ?? 0;
+    if (rotation === 0) return result;
+    const anchored = anchorDelta(handle, rotation, sWidth, sHeight, sLeft, sTop, result.width, result.height);
+    return {
+      left: Math.max(-overhangW / 2, Math.min(parentW - result.width + overhangW / 2, anchored.left)),
+      top: Math.max(-overhangH / 2, Math.min(parentH - result.height + overhangH / 2, anchored.top)),
+      width: result.width,
+      height: result.height,
+    };
   }
 
   /**
@@ -2200,8 +2265,15 @@ export class LayoutEditController {
       if (el.position !== mainFrame.position) continue;
       if (!el.isConnected) continue;
 
-      const newLeft = el.left + deltaLeft;
-      const newTop = el.top + deltaTop;
+      // 혼합 회전 다중 선택 (FRAME_ROTATION_EDIT_V2 §4-1, 리뷰 B-1): 병진 델타는
+      // 메인 로컬 공간 차분이므로, 대상 로컬로 옮기려면 R_target⁻¹ · R_main을 적용한다.
+      // 크기 델타는 프레임 로컬 스칼라 치수라 회전 불변(단순 전파). 회전 0이면 항등.
+      const mainTransform = mainFrame.engine?.absTransform;
+      const screenDx = mainTransform ? mainTransform.a * deltaLeft + mainTransform.c * deltaTop : deltaLeft;
+      const screenDy = mainTransform ? mainTransform.b * deltaLeft + mainTransform.d * deltaTop : deltaTop;
+      const localDelta = inverseRotateDelta(el.engine?.absTransform, screenDx, screenDy);
+      const newLeft = el.left + localDelta.dx;
+      const newTop = el.top + localDelta.dy;
       const newWidth = Math.max(minSize, el.width + deltaWidth);
       const newHeight = Math.max(minSize, el.height + deltaHeight);
 
@@ -2529,6 +2601,7 @@ export class LayoutEditController {
     dx: number,
     dy: number,
   ): { rect: { left: number; top: number; width: number; height: number }; override: CrossPageSpanOverride | null } | null {
+    if ((frame.rotation ?? 0) !== 0) return null; // 회전 프레임은 descriptor 없음 (§4-7)
     const handle = state.handle;
     if (!handle) return null;
     const isLeft = handle === 'left' || handle === 'nw' || handle === 'sw';
@@ -2662,6 +2735,7 @@ export class LayoutEditController {
     event: MouseEvent,
     computed: { left: number; top: number; width: number; height: number },
   ): { left: number; top: number; width: number; height: number; applied: LayoutFrameElement } | null {
+    if ((frame.rotation ?? 0) !== 0) return null; // 회전 프레임은 descriptor 없음 (§4-7)
     const handle = state.handle;
     if (!handle) return null;
     if (!(frame.parentElement instanceof LayoutPageElement)) return null;
@@ -2729,6 +2803,7 @@ export class LayoutEditController {
     startLeft: number,
     startTop: number,
   ): boolean {
+    if ((frame.rotation ?? 0) !== 0) return false; // 회전 프레임은 descriptor 없음 (§4-6)
     if (!(frame.parentElement instanceof LayoutPageElement)) return false;
     const ownerPageEl = frame.parentElement as LayoutPageElement;
     const ctx = this._spanCtxForPage(ownerPageEl);
@@ -3524,6 +3599,7 @@ export class LayoutEditController {
     dxPx: number,
     dyPx: number,
   ): { left: number; top: number; width: number; height: number } | null {
+    if ((frame.rotation ?? 0) !== 0) return null; // 회전 프레임은 descriptor 없음 (§4-6)
     const manager = this._manager;
     if (!manager.snapEnabled) return null;
     const ownerPage = frame.parentElement;
@@ -3589,6 +3665,7 @@ export class LayoutEditController {
     state: FrameDragState,
     targetPage: LayoutPageElement,
   ): boolean {
+    if ((frame.rotation ?? 0) !== 0) return false; // 회전 프레임은 descriptor 없음 (§4-6)
     const manager = this._manager;
     const targetModel = targetPage.model;
     const start = state.spanStartRect;
