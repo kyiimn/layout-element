@@ -784,7 +784,7 @@ R-1 쿼드 2+ 면 교차 시 descriptor 없이 레지스트리 자동 등록 · 
 11. 페이즈 dist 미재빌드 상태로 layout-ui 검증 — 금지(§18 스탬프).
 12. **존재하지 않는 타입·메서드로 새 계약 만들기 — 금지**(rev 6 F-9/F-12): `OverlayEngineItem`, `TransientOverlay._computeMovedTransformS`, `declaredAbsWidth` GC 분리. 오버레이 계층은 `FrameEngineParent.foreignOverlays` + `TransientOverlay` → `FrameEngine` 캐스팅 선례만 쓴다. **rev 7 추가: composite(면별 단 슬라이스 + 거터 gap) 재도입 금지** — 스팬 내부 그리드는 `_spanGridOptions`의 연속 균등 단만 허용한다.
 13. `FrameEngine.overlayElements` 병합 시 `this._parent instanceof PageEngine` — 금지(순환 import, F-11). `this._parent.foreignOverlays ?? []` + `isDocument` 덕타이핑만.
-14. **타 면 셀 스냅(`_snapCrossPageStaticPreview`)의 활성화만 기반 발동 — 금지**(B-31): 스냅 프리뷰는 cross-page 활성화(`_boxCrossState` — 상자 우단 기준)만으로 발동하지 않으며 **커밋의 reparent 조건(커서 ∪ 상자 좌단이 타 면 위 — mouseup의 `cursorOverOther` ∪ `_boxDropAnchor`와 동일 자)** 로 게이트된다. 활성화 기준을 변경하는 수정(커서→상자 등)은 [활성화 직후 ~ `encodeSpanDrop` remaining≥1 임계] 사각지대를 정밀 스텝 드래그 표본으로 같은 커밋에 포함해야 한다(L2 — 게이트 제거 시 teleport=7/8 FAIL로 검출력 실증). 활성화 도메인만 넓히고 하위 프리뷰 분기의 암묵 전제를 재검증하지 않으면 프리뷰 ≢ 커밋이 재발한다 — 상세 규칙: `RULES.md` §2.11.
+14. **타 면 셀 스냅(`_snapCrossPageStaticPreview`)의 활성화만 기반 발동 — 금지**(B-31/B-39): 스냅 프리뷰는 cross-page 활성화(`_boxCrossState` — 상자 우단 기준)만으로 발동하지 않으며 **커밋의 reparent 조건과 동일한 자 — `상자 좌단이 타 면` ∪ `커서가 타 면 && 상자 좌단이 소유 면 밖`(mouseup의 `boxDrop` ∪ `cursorOverOther && boxLeftOffOwner`)** 로 게이트된다. "커서 ∪ 상자 좌단"으로 되돌리면 우측 그랩에서 캐치 구간 순간이동(B-39)이 재발한다. 활성화 기준을 변경하는 수정(커서→상자 등)은 [활성화 직후 ~ `encodeSpanDrop` remaining≥1 임계] 사각지대를 좌측·우측 그랩 정밀 스텝 드래그 표본으로 같은 커밋에 포함해야 한다(L2/L3 — 게이트 제거 시 teleport FAIL로 검출력 실증). 활성화 도메인만 넓히고 하위 프리뷰 분기의 암묵 전제를 재검증하지 않으면 프리뷰 ≢ 커밋이 재발한다 — 상세 규칙: `RULES.md` §2.11.
 15. **다중 선택 커밋 경로의 활성 전용 조기 return — 금지**(B-32, R2 구조화): `_finalizeDrop`에서 활성 frame의 스팬 커밋(`_applySpanDrop` true)이 타깃 루프를 우회하면 타깃이 인라인 프리뷰 잔채·중간 클램프 값에 방치된다(미통지·미종결). 확정은 공통 헬퍼 `_finalizeFrameDrop`(스팬→reparent→일반 move)로 프레임별로 수행하고 헬퍼의 early return은 **프레임 국소**여야 하며, 호출부의 타깃 루프는 **항상** 실행된다 — 타깃도 활성과 동일한 `_applySpanDrop` 선행으로 커밋한다(프리뷰가 타깃에도 B-21 스트래들을 보이므로 프리뷰 ≡ 커밋). 검출력: move-content U 섹션(변이 A·B로 FAIL 실증 — R2 재구조 후 헬퍼 pre-check 제거 변이로 재실증, §22.12).
 
 ---
@@ -1118,6 +1118,23 @@ R1 조사에서 발견해 후보로 보고했던 B-35를 수정했다. `declared
 **회귀 표본** (overflow-indicator 9항목): DOM·canvas 양 모드에서 걸침 호스트 빨간 스트립(비걸침과 동일)·비걸침 호스트 스트립 유지·오버플로 없는 스팬 무표시 단언.
 
 **검증**: overflow-indicator 9 ALL PASS · 전 패밀리(move-content 128·geometry 104·fidelity 42·threading 17·print-node 14·rotation 21·overlap-node 16·overlap 6·transient-image-overlay 4·rotation-reparent 5·gutter 11·edit/render/multipage/vpin 브라우저·remount-canvas·canvas-thread-editing·visual-render 9) ALL PASS · engine-node 25 · tsc 0에러 · dist 스탬프 `fe3d89a1c2bf` · pdf-gen 40/40.
+
+### 22.19 B-39 — 우측 그랩 걸침 캐치 순간이동 잔여 (2026-11-09, 사용자 보고)
+
+**사용자 보고**: "비걸침 프레임을 끌고 옆페이지로 이동시키고 있으면 페이지를 넘어서 걸쳐지는 순간 순간적으로 프레임 전체가 옆쪽 페이지로 넘어갔다가 다시 돌아옵니다."
+
+**실측 재현 (정밀 스텝 드래그 — 우측 그랩)**: B-31이 좌측(라벨) 그랩으로 캐치 구간 순간이동을 막았지만, **그랩점이 상자 우단 근처**인 우측 그랩에서는 상자 우단이 폴드를 넘는 순간 커서(그랩점)도 함께 타 면에 있어 B-31 게이트("커서 ∪ 상자 좌단이 타 면 위")가 캐치 구간에서도 열린다 — 상자 전체가 타 면 1단으로 순간이동했다가 좌단이 걸침 가능 단(col5)에 도달해야 스트래들로 돌아온다. B-31의 L2는 좌측 그랩으로 커서를 소유 면에 고정해 이 구멍을 방치했다(스크립트 주석에 "우측 그랩이면 커서가 폴드를 넘어 게이트가 정당히 열린다"고 명시).
+
+**원인 (B-31 게이트의 과포함)**: B-31의 "커서 ∪ 상자 좌단" 게이트는 커밋의 reparent 트리거(`cursorOverOther ∪ boxDrop`)를 그대로 미러했지만, 이 트리거 자체가 **커서 우선**이라 상자가 소유 면에 남아 있는 캐치 구간(스팬 인코딩 remaining<1)에서 커서만 타 면에 있어도 reparent/스냅이 발동했다. 커밋이 잔류 no-op인데 프리뷰만 타 면으로 순간이동하는 프리뷰 ≢ 커밋 위반이다.
+
+**수정 (`layout-edit-controller.ts` 2곳 + 헬퍼)**:
+1. **reparent 트리거 교정** (`_finalizeFrameDrop`): 커서 판정(`cursorOverOther`)을 단독 트리거에서 제거하고, **상자가 소유 면을 벗어난 뒤**(상자 좌단이 거터 또는 타 면)에만 열리도록 게이트한다 — `boxDrop`(좌단 타 면 착지) ∪ `cursorOverOther && boxLeftOffOwner`(커서가 타 면 + 상자 좌단이 소유 면 밖). 상자 좌단이 소유 면에 남아 있으면(캐치 구간) 그랩 위치와 무관하게 잔류 no-op. 커서 판정은 트리거가 아니라 앵커 선택(커서 우선 — B-28)에만 쓴다.
+2. **스냅 프리뷰 게이트 교정** (`_snapCrossPageStaticPreview`): B-31의 "커서 ∪ 상자 좌단"을 커밋과 동일한 자(`상자 좌단이 타 면` ∪ `커서가 타 면 && 상자 좌단이 소유 면 밖`)로 좁힌다 — 캐치 구간은 자유 추종 transform이 맡아 추종→스트래들로 연속 전환된다.
+3. **공유 헬퍼 `_boxLeftPageOf`**: 상자 좌단 자유 위치의 면·좌표를 반환(소유 면/거터(null)/타 면 구분 없이 원면) — `_finalizeFrameDrop`이 "소유 면 밖"(거터·타 면)과 "타 면 착지"(비소유 면)를 한 번의 `resolvePageAtPoint`로 판정한다. 기존 `_boxDropAnchor`(타 면일 때만 좌표)를 흡수·제거(dead code, B-28 "좌단·중심 아님" 계약은 헬퍼 문서로 승계).
+
+**회귀 표본 (move-content L3 신설 4항목 → 132항목)**: 우측 그랩(`rect.right - 10`)으로 `xcm-catch-r`(p2 플러시 우측 4-5단, B-31의 `xcm-catch`와 동일 기하)을 p2|p3 폴드로 끌어 ① 캐치 구간 순간이동 0 ② 자유 추종 drift ③ 캐치 돌파 스트래들(w=86.1mm 폴드 관통) ④ 드롭 커밋≡프리뷰·걸침 전환·콘텐츠 보존을 단언한다. **검출력**: 수정 전 게이트("커서 ∪ 상자 좌단")에서 L3 2항 FAIL(teleport=8/8) — 우측 그랩 순간이동 재현.
+
+**검증**: move-content **132 ALL PASS**(L2 좌측 그랩·L3 우측 그랩 모두) · document-edit **55**(일반 move·static cross-page·editableRootId reparent — 커서 우선 앵커·거터 좌단 착지 보존) · gutter 11 · rotation-reparent 5 · cross-page-overlap 6 · cross-page-edit-browser ALL PASS · tsc 0에러. (엔진 무변경 — snapshot·pdf-gen은 rev 7 결과 승계. dist 재빌드 필요: `npm run build`.)
 
 ---
 

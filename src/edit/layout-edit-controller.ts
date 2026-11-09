@@ -1103,12 +1103,27 @@ export class LayoutEditController {
     // 우선순위를 바꾸면 커서가 빈 면을 가리켜도 상자 좌단 아래 프레임으로
     // 중첩 reparent된다.
     const cursorOverOther = this._isCursorOverOtherPage(frame, event.clientX, event.clientY);
-    const boxDrop = cursorOverOther ? null : this._boxDropAnchor(frame, state, event.clientX, event.clientY);
+    const boxHit = this._boxLeftPageOf(frame, state, event.clientX, event.clientY);
+    const framePage = frame.closest('x-layout-page');
+    const boxDrop = boxHit !== null && boxHit.page !== null && boxHit.page !== framePage
+      ? { x: boxHit.x, y: boxHit.y }
+      : null;
+    const boxLeftOffOwner = boxHit !== null && boxHit.page !== framePage;
+    // B-39: reparent는 상자가 소유 면을 벗어난 뒤(상자 좌단이 거터 또는 타 면)에만
+    // 열린다. 커서(그랩점)가 타 면에 있어도 상자가 소유 면에 남아 있으면(캐치 구간)
+    // 잔류 no-op이어야 한다 — B-31의 "커서 ∪ 상자 좌단" 트리거가 우측 그랩 순간이동을
+    // 남긴 결함. 커서 판정은 상자 좌단이 소유 면 밖일 때의 트리거와 앵커 선택
+    // (커서 우선 — B-28)에만 쓴다.
     const reparentResult = state.dragMoved
       && (manager.layoutEditType === 'reparent'
-        || cursorOverOther
-        || boxDrop !== null)
-      ? this._tryReparent(frame, boxDrop ? boxDrop.x : event.clientX, boxDrop ? boxDrop.y : event.clientY, state)
+        || boxDrop !== null
+        || (cursorOverOther && boxLeftOffOwner))
+      ? this._tryReparent(
+          frame,
+          cursorOverOther ? event.clientX : (boxDrop ? boxDrop.x : event.clientX),
+          cursorOverOther ? event.clientY : (boxDrop ? boxDrop.y : event.clientY),
+          state,
+        )
       : null;
 
     if (reparentResult) {
@@ -3104,26 +3119,36 @@ export class LayoutEditController {
   }
 
   /**
-   * 드롭 시점 reparent 앵커 — 상자 **좌단**(드롭 셀 위치)이 소유 면이 아닌 다른
-   * 면에 있으면 그 좌표를 반환한다(B-28). span 인코더가 드롭 상자의 left로
-   * 소유 면과 배치 셀을 정하는 것과 동일한 자다 — 상자 중심은 걸친 상자에서
-   * 소유 면 쪽에 떨어져 착지를 되돌리므로 쓰지 않는다.
+   * 드래그 상자 좌단(자유 위치)이 놓인 면과 좌표를 반환한다.
+   *
+   * reparent 앵커로 쓰는 자는 상자 **좌단**(드롭 셀 위치)이다(B-28) — span 인코더가
+   * 드롭 상자의 left로 소유 면과 배치 셀을 정하는 것과 동일하며, 상자 중심은 걸친
+   * 상자에서 소유 면 쪽에 떨어져 착지를 되돌리므로 쓰지 않는다. 좌단 y는 상자 수직
+   * 중심(`top + height/2`) — 세로 스택 문서에서 좌단의 세로 소속을 가린다.
+   *
+   * B-39: reparent 게이트가 "상자 좌단이 소유 면을 벗어났는지"를 알아야 하므로
+   * 소유 면·거터(null)·타 면을 구분하지 않고 원면을 그대로 반환한다 — 호출자가
+   * `page !== 소유 면`으로 "소유 면 밖"(거터 또는 타 면)을, `page !== null && page
+   * !== 소유 면`으로 "타 면 착지"를 각각 판정한다.
+   *
+   * @param frame - 드래그 대상 frame
+   * @param state - frame의 드래그 상태 (시작 상자·시작 마우스 캡처 필요)
+   * @param clientX - 마우스 업 시점의 화면 x 좌표
+   * @param clientY - 마우스 업 시점의 화면 y 좌표
+   * @returns `{ page, x, y }`. 시작 상자/소속 면이 없으면 `null`
    */
-  private _boxDropAnchor(
+  private _boxLeftPageOf(
     frame: LayoutFrameElement,
     state: FrameDragState,
     clientX: number,
     clientY: number,
-  ): { x: number; y: number } | null {
-    const manager = this._manager;
+  ): { page: LayoutPageElement | null; x: number; y: number } | null {
     const framePage = frame.closest('x-layout-page');
     const start = state.spanStartRect;
     if (!framePage || !start) return null;
     const freeLeft = start.left + (clientX - state.startMouseX);
     const freeY = start.top + (clientY - state.startMouseY) + start.height / 2;
-    const leftPage = manager.resolvePageAtPoint(freeLeft, freeY);
-    if (!leftPage || leftPage === framePage) return null;
-    return { x: freeLeft, y: freeY };
+    return { page: this._manager.resolvePageAtPoint(freeLeft, freeY), x: freeLeft, y: freeY };
   }
 
   /**
@@ -3651,13 +3676,16 @@ export class LayoutEditController {
    * 포함)에서 착지 크기 앵커로 셀을 계산하므로, 여기서 보여준 셀이 곧 드롭 후
    * 확정될 그리드 좌표가 된다 — 프리뷰 ≡ 커밋.
    *
-   * B-31: 셀 스냅은 **착지가 타깃 면 reparent일 때만** 보여준다 — 커서 또는
-   * 상자 좌단이 타깃 면 위일 때(mouseup 커밋의 `cursorOverOther` ∪ `_boxDropAnchor`
-   * 앵커와 동일한 자). 우측 끝만 폴드를 넘은 걸침 캐치 구간(커서도 좌단도 소유
-   * 면 위, 스팬 인코딩 remaining<1)에서 스냅이 우기면 상자 전체가 타깃 면 첫 단으로
+   * B-31/B-39: 셀 스냅은 **착지가 타깃 면 reparent일 때만** 보여준다 — 상자가
+   * 소유 면을 벗어난 뒤(상자 좌단이 거터 또는 타 면) 커서 또는 상자 좌단이 타깃
+   * 면을 가리킬 때(mouseup 커밋의 `boxDrop` ∪ `cursorOverOther && boxLeftOffOwner`
+   * 와 동일한 자). 우측 끝만 폴드를 넘은 걸침 캐치 구간(상자 좌단이 소유 면에
+   * 남음, 스팬 인코딩 remaining<1)에서 스냅이 우기면 상자 전체가 타깃 면 첫 단으로
    * 순간이동했다가, 좌단이 걸침 가능 단에 도달해 B-21 스트래들 프리뷰가 결합될 때
    * 돌아온다 — 커밋(소유 면 잔류 no-op)과 어긋나는 프리뷰 ≢ 커밋 위반이다.
-   * 이 구간은 호출자의 기존 자유 추종 transform이 맡는다.
+   * B-39는 B-31의 "커서 ∪ 상자 좌단"이 우측 그랩(그랩점이 상자 우단 근처)에서
+   * 커서가 폴드를 먼저 넘어 캐치 구간에서도 열리는 구멍을 닫는다. 이 구간은
+   * 호출자의 기존 자유 추종 transform이 맡는다.
    *
    * @param frame - 드래그 중인 static frame
    * @param state - frame의 드래그 상태 (`spanStartRect` 캡처 필요)
@@ -3675,13 +3703,12 @@ export class LayoutEditController {
     const start = state.spanStartRect;
     if (!start || !targetModel) return false;
 
-    // B-31 게이트 — 커서도 상자 좌단도 타깃 면 위가 아니면 스냅하지 않는다.
     const freeLeftPx = start.left + (state.lastClientX - state.startMouseX);
     const freeYPx = start.top + (state.lastClientY - state.startMouseY) + start.height / 2;
-    if (
-      manager.resolvePageAtPoint(state.lastClientX, state.lastClientY) !== targetPage
-      && manager.resolvePageAtPoint(freeLeftPx, freeYPx) !== targetPage
-    ) {
+    const framePage = frame.closest('x-layout-page');
+    const boxLeftPage = manager.resolvePageAtPoint(freeLeftPx, freeYPx);
+    const cursorOnTarget = manager.resolvePageAtPoint(state.lastClientX, state.lastClientY) === targetPage;
+    if (!(boxLeftPage === targetPage || (cursorOnTarget && boxLeftPage !== framePage))) {
       return false;
     }
 

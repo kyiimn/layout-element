@@ -206,6 +206,12 @@ async function boot(page) {
           type: 'frame', id: 'xcm-ms-b', left: 0, top: 26, width: 2, height: 4, zIndex: 1,
           children: { type: 'text-frame', id: 'xcm-ms-b-text', content: CELL_TEXT },
         },
+        // 우측 그랩 캐치 구간 검증(B-39) — B-31 좌측 그랩과 동일 기하(좌단 col4 →
+        // remaining=0)로 그랩점만 우단으로 바꿔 커서가 폴드를 넘는 시그니처를 재현한다.
+        {
+          type: 'frame', id: 'xcm-catch-r', left: 4, top: 32, width: 2, height: 4, zIndex: 1,
+          children: { type: 'text-frame', id: 'xcm-catch-r-text', content: CELL_TEXT },
+        },
       ]),
       mkPage(3, [], 4),
       ],
@@ -248,7 +254,7 @@ function snap(page) {
         rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
       };
     };
-    return { text: grab('xcm-span'), table: grab('xcm-span-tbl'), image: grab('xcm-span-img'), narrowL: grab('xcm-span-nl'), narrowR: grab('xcm-span-nr'), plain: grab('xcm-plain'), plain2: grab('xcm-plain2'), rt: grab('xcm-span-rt'), abs: grab('xcm-span-abs'), catch: grab('xcm-catch'), msa: grab('xcm-ms-a'), msb: grab('xcm-ms-b') };
+    return { text: grab('xcm-span'), table: grab('xcm-span-tbl'), image: grab('xcm-span-img'), narrowL: grab('xcm-span-nl'), narrowR: grab('xcm-span-nr'), plain: grab('xcm-plain'), plain2: grab('xcm-plain2'), rt: grab('xcm-span-rt'), abs: grab('xcm-span-abs'), catch: grab('xcm-catch'), catchR: grab('xcm-catch-r'), msa: grab('xcm-ms-a'), msb: grab('xcm-ms-b') };
   });
 }
 
@@ -562,6 +568,46 @@ try {
       && afterL2.ownerId === 'xcm-p2' && afterL2.textLens[0] === CELL_TEXT.length
       && Math.abs(afterL2.rect.left - midL2.left) < 0.6,
     `alive=${afterL2.spanAlive} owner=${afterL2.ownerId} desc=${JSON.stringify(afterL2.descriptor)} len=${afterL2.textLens[0]} left ${midL2.left.toFixed(1)} → ${afterL2.rect.left.toFixed(1)}`);
+
+  // ── L3. 우측 그랩 캐치 구간 — 순간이동 없음 (B-39, B-31 후속) ──
+  // B-31 게이트는 "커서 ∪ 상자 좌단이 타 면 위"로 열리는데, 우측 그랩(그랩점이
+  // 상자 우단 근처)이면 상자 우단이 폴드를 넘는 순간 커서도 함께 타 면에 있어
+  // 캐치 구간(좌단 col4 → remaining=0)에서 스냅이 우겨 상자 전체가 타 면 1단으로
+  // 순간이동했다가 좌단이 걸침 가능 단(col5)에 도달해야 스트래들로 돌아온다 —
+  // 커밋은 소유 면 잔류 no-op이라 프리뷰 ≢ 커밋. 게이트를 "상자 좌단이 타 면 위"
+  // 로 좁혀 그랩 위치와 무관하게 캐치 구간은 자유 추종만 보인다.
+  const l3g = (await snap(page)).catchR;
+  await page.mouse.move(l3g.rect.right - 10, l3g.rect.top + 10);
+  await page.mouse.down();
+  const l3samples = [];
+  for (let dxmm = 2; dxmm <= 26; dxmm += 2) {
+    await page.mouse.move(l3g.rect.right - 10 + dxmm * l2ppm, l3g.rect.top + 10);
+    await page.evaluate(() => new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res))));
+    if (dxmm >= 12) l3samples.push({ dx: dxmm, rect: await frameRect(page, 'xcm-catch-r') });
+  }
+  const l3teleport = l3samples.filter(s => s.rect.left >= p3.left - 2);
+  check('L3: 우측 그랩 캐치 구간 순간이동 없음 — 상자 전체가 타 면으로 가지 않음 (B-39)',
+    l3samples.length > 0 && l3teleport.length === 0,
+    `samples=${l3samples.length} teleport=${l3teleport.length} first=${(l3samples[0]?.rect.left ?? 0).toFixed(0)}px last=${(l3samples[l3samples.length - 1]?.rect.left ?? 0).toFixed(0)}px fold=${p3.left.toFixed(0)}px`);
+  const l3driftMm = (l3samples[l3samples.length - 1].rect.left - l3samples[0].rect.left) / l2ppm;
+  check('L3: 우측 그랩 캐치 구간 자유 추종 — 상자가 커서를 따라 연속 이동',
+    l3driftMm > 6 && l3driftMm < 20,
+    `drift=${l3driftMm.toFixed(1)}mm (커서 Δ14mm)`);
+  await page.mouse.move(l3g.rect.right - 10 + 31 * l2ppm, l3g.rect.top + 10);
+  await page.waitForTimeout(80);
+  const midL3 = await frameRect(page, 'xcm-catch-r');
+  const midL3Wmm = midL3.width / l2ppm;
+  check('L3: 캐치 돌파 — 스트래들 프리뷰 결합(총단수 폭 관통)',
+    midL3Wmm > 65 && midL3.right > p3.left + 10 * l2ppm && midL3.left < p3.left,
+    `w=${midL3Wmm.toFixed(1)}mm left=${(midL3.left / l2ppm).toFixed(1)}mm right=${(midL3.right / l2ppm).toFixed(1)}mm fold=${(p3.left / l2ppm).toFixed(1)}mm`);
+  await page.mouse.up();
+  await page.waitForTimeout(450);
+  const afterL3 = (await snap(page)).catchR;
+  check('L3: 드롭 커밋 — 걸침 전환·소유 면 유지·콘텐츠 보존 (프리뷰 ≡ 커밋)',
+    afterL3.spanAlive === true && afterL3.descriptor?.destCount === 1 && afterL3.descriptor?.destWidth === 1
+      && afterL3.ownerId === 'xcm-p2' && afterL3.textLens[0] === CELL_TEXT.length
+      && Math.abs(afterL3.rect.left - midL3.left) < 0.6,
+    `alive=${afterL3.spanAlive} owner=${afterL3.ownerId} desc=${JSON.stringify(afterL3.descriptor)} len=${afterL3.textLens[0]} left ${midL3.left.toFixed(1)} → ${afterL3.rect.left.toFixed(1)}`);
 
   // ── M. 단 수 상이 면(4단 p3)으로의 이동 — 프리뷰에 해당 면 단 너비 적용 (B-21) ──
   const m0 = (await snap(page)).image;
