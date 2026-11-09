@@ -381,14 +381,32 @@ const p2 = await rectOf('doc-p2');
     em.layoutEditMode = { type: 'move' };
   });
   const fr = await rectOf('frame-ms-a');
-  // p2의 프레임 없는 영역 (하단 우측)
-  const dropX = p2.x + p2.w * 0.70;
-  const dropY = p2.y + p2.h * 0.80;
+  // p2의 프레임 없는 영역 (상단 좌측) — ms-a는 0-1단, ms-b는 2-3단으로
+  // 클램프 없이 나란히 착지해야 한다(B-31). 하단 우측(70%) 드롭은 우측
+  // 가장자리 containment 클램프로 ms-b가 ms-a와 같은 셀에 겹치고, 8b의
+  // elementsFromPoint가 최상위 ms-b를 컨테이너로 오선해 중첩 reparent
+  // 대상이 모호해진다.
+  const dropX = p2.x + p2.w * 0.25;
+  const dropY = p2.y + p2.h * 0.15;
   await drag(fr.x + fr.w / 2, fr.y + fr.h / 2, dropX, dropY);
 
   const s = await readDoc();
   check('다중 선택 move: frame-ms-a 소속 p1 → p2', s.frameMsAPage === 'doc-p2', `page=${s.frameMsAPage}`);
   check('다중 선택 move: frame-ms-b 소속 p1 → p2', s.frameMsBPage === 'doc-p2', `page=${s.frameMsBPage}`);
+  const msPos = await page.evaluate(() => {
+    const a = document.getElementById('frame-ms-a');
+    const b = document.getElementById('frame-ms-b');
+    return { aLeft: a.left, aTop: a.top, bLeft: b.left, bTop: b.top };
+  });
+  // B-31 회귀 방어 — 보조 프레임의 상대 오프셋 보존: stale lastClient(0,0)
+  // 파생이 보조 프레임을 타깃 면 좌상단 셀로 클램프시키던 B-23 계열 결함의
+  // 방어망. 두 프레임은 p1 배치와 같은 +2단 오프셋으로, 클램프 없이 착지한다.
+  check('다중 선택 move: 클램프 없는 나란히 착지 (ms-a 0-1단·ms-b 2-3단)',
+    msPos.aLeft === 0 && msPos.bLeft === 2,
+    `aLeft=${msPos.aLeft} bLeft=${msPos.bLeft}`);
+  check('다중 선택 move: 보조 프레임 상대 오프셋 보존 (B-31)',
+    msPos.bLeft - msPos.aLeft === 2 && msPos.bTop === msPos.aTop,
+    `a=(${msPos.aLeft},${msPos.aTop}) b=(${msPos.bLeft},${msPos.bTop})`);
   check('다중 선택 move: document.data에 반영',
     s.dataP2.includes('frame-ms-a') && s.dataP2.includes('frame-ms-b')
     && !s.dataP1.includes('frame-ms-a') && !s.dataP1.includes('frame-ms-b'),

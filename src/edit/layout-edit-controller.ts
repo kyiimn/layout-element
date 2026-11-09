@@ -791,6 +791,18 @@ export class LayoutEditController {
     state.lastClientX = event.clientX;
     state.lastClientY = event.clientY;
     state.shiftKey = event.shiftKey;
+    // 다중 선택 대상 state의 최신 커서 좌표도 같이 갱신한다(B-31) — 대상
+    // 프리뷰의 freeCenter 파생과 스냅 게이트가 활성 frame과 같은 자(현재
+    // 커서)로 계산되어야 한다. 미갱신 시 대상 lastClient가 0,0에 남아 스냅
+    // 셀이 타깃 면 좌상단으로 클램프되고(B-23 계열 앵커 부패) B-31 게이트가
+    // 대상 스냅을 거짓으로 기각한다.
+    for (const target of this._manager._getDragTargets()) {
+      if (target === frame) continue;
+      const targetState = this._dragStates.get(target);
+      if (!targetState) continue;
+      targetState.lastClientX = event.clientX;
+      targetState.lastClientY = event.clientY;
+    }
     const deltaX = event.clientX - state.startMouseX;
     const deltaY = event.clientY - state.startMouseY;
 
@@ -3611,10 +3623,18 @@ export class LayoutEditController {
    * 포함)에서 착지 크기 앵커로 셀을 계산하므로, 여기서 보여준 셀이 곧 드롭 후
    * 확정될 그리드 좌표가 된다 — 프리뷰 ≡ 커밋.
    *
+   * B-31: 셀 스냅은 **착지가 타깃 면 reparent일 때만** 보여준다 — 커서 또는
+   * 상자 좌단이 타깃 면 위일 때(mouseup 커밋의 `cursorOverOther` ∪ `_boxDropAnchor`
+   * 앵커와 동일한 자). 우측 끝만 폴드를 넘은 걸침 캐치 구간(커서도 좌단도 소유
+   * 면 위, 스팬 인코딩 remaining<1)에서 스냅이 우기면 상자 전체가 타깃 면 첫 단으로
+   * 순간이동했다가, 좌단이 걸침 가능 단에 도달해 B-21 스트래들 프리뷰가 결합될 때
+   * 돌아온다 — 커밋(소유 면 잔류 no-op)과 어긋나는 프리뷰 ≢ 커밋 위반이다.
+   * 이 구간은 호출자의 기존 자유 추종 transform이 맡는다.
+   *
    * @param frame - 드래그 중인 static frame
    * @param state - frame의 드래그 상태 (`spanStartRect` 캡처 필요)
    * @param targetPage - 커서가 위치한 타깃 페이지
-   * @returns 스냅 적용 여부. `targetPage.model`이 없으면 `false` (자유 이동 폴백)
+   * @returns 스냅 적용 여부. `targetPage.model`이 없거나 착지가 reparent가 아니면 `false` (자유 이동 폴백)
    */
   private _snapCrossPageStaticPreview(
     frame: LayoutFrameElement,
@@ -3625,6 +3645,16 @@ export class LayoutEditController {
     const targetModel = targetPage.model;
     const start = state.spanStartRect;
     if (!start || !targetModel) return false;
+
+    // B-31 게이트 — 커서도 상자 좌단도 타깃 면 위가 아니면 스냅하지 않는다.
+    const freeLeftPx = start.left + (state.lastClientX - state.startMouseX);
+    const freeYPx = start.top + (state.lastClientY - state.startMouseY) + start.height / 2;
+    if (
+      manager.resolvePageAtPoint(state.lastClientX, state.lastClientY) !== targetPage
+      && manager.resolvePageAtPoint(freeLeftPx, freeYPx) !== targetPage
+    ) {
+      return false;
+    }
 
     // 현재 transform을 해제한다 — 인라인 프리뷰가 이어서 위치를 지정한다.
     applyHostTransform(frame, {});

@@ -37,6 +37,7 @@
  * - I. 1단 평행이동 — (left,destWidth) 동반 시프트, 렌더 폭 동일(B-19)
  * - J/K. 우측·좌측 완전 이동 — 걸침 해소(수렴) 순간의 스냅 연속(B-20)
  * - L. 비걸침 프레임 면 경계 드래그 — 전환될 스팬 배치 프리뷰 + 커밋 전환(B-21)
+ * - L2. 걸침 캐치 진입 연속성 — 캐치 구간(스팬 인코딩 remaining<1)에서 상자 전체가 타 면으로 순간이동하지 않고 자유 추종 후 스트래들 프리뷰로 결합(B-31)
  * - M. 단 수 상이 면(4단) 이동 — 프리뷰에 해당 면 단 너비 적용(B-21)
  * - N. 비걸침 프레임의 타 면 착지(한 면 안) — 프리뷰에 대상 면 단 크기 적용(B-22)
  * - O. 타 면 드래그 중 단 전진 — outside 진입 앵커 부패로 스킵/고정 없음(B-23)
@@ -183,6 +184,14 @@ async function boot(page) {
           type: 'frame', id: 'xcm-plain2', left: 0, top: 2, width: 2, height: 4, zIndex: 1,
           children: { type: 'text-frame', id: 'xcm-plain2-text', content: CELL_TEXT },
         },
+        // 비걸침 정적 프레임(p2 플러시 우측 4-5단) — 걸침 캐치 진입 연속성 검증(B-31).
+        // 좌단이 col4(remaining=0, 프리뷰 null)에 머무는 캐치 구간에서 타 면 셀
+        // 스냅이 우기면 상자 전체가 타 면 1단으로 순간이동한다. p1에는 라인
+        // 여지가 없어(top 48-52가 마지막 슬롯) p2→p3 폴드로 동일 구조를 만든다.
+        {
+          type: 'frame', id: 'xcm-catch', left: 4, top: 10, width: 2, height: 4, zIndex: 1,
+          children: { type: 'text-frame', id: 'xcm-catch-text', content: CELL_TEXT },
+        },
       ]),
       mkPage(3, [], 4),
       ],
@@ -223,7 +232,7 @@ function snap(page) {
         rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
       };
     };
-    return { text: grab('xcm-span'), table: grab('xcm-span-tbl'), image: grab('xcm-span-img'), narrowL: grab('xcm-span-nl'), narrowR: grab('xcm-span-nr'), plain: grab('xcm-plain'), plain2: grab('xcm-plain2'), rt: grab('xcm-span-rt'), abs: grab('xcm-span-abs') };
+    return { text: grab('xcm-span'), table: grab('xcm-span-tbl'), image: grab('xcm-span-img'), narrowL: grab('xcm-span-nl'), narrowR: grab('xcm-span-nr'), plain: grab('xcm-plain'), plain2: grab('xcm-plain2'), rt: grab('xcm-span-rt'), abs: grab('xcm-span-abs'), catch: grab('xcm-catch') };
   });
 }
 
@@ -492,6 +501,51 @@ try {
   check('L: 커밋 ≡ 프리뷰 (위치)', Math.abs(afterL.rect.left - midL.left) < 0.6 && Math.abs(afterL.rect.top - midL.top) < 0.6, `left ${midL.left.toFixed(1)} → ${afterL.rect.left.toFixed(1)}`);
   check('L: 스팬 전환 (descriptor 생성)', afterL.spanAlive === true && afterL.descriptor?.destCount === 1, JSON.stringify(afterL.descriptor));
   check('L: 전환 후 콘텐츠·라벨 보존', afterL.textFrameCount === 1 && afterL.textLens[0] === CELL_TEXT.length && afterL.label === '텍스트', `tf=${afterL.textFrameCount} len=${afterL.textLens[0]} label=${afterL.label}`);
+
+  // ── L2. 걸침 캐치 진입 연속성 — 캐치 구간 순간이동 없음 (B-31) ──
+  // 비걸침 프레임을 우측으로 끌어 걸침으로 전환하려는 제스처에서, 상자 우단만
+  // 폴드를 넘은 캐치 구간(좌단 col4 → 스팬 인코딩 remaining=0 → 프리뷰 null)에
+  // 타깃 면 셀 스냅이 우기면 상자 전체가 타 면 1단으로 순간이동했다가 좌단이
+  // 걸침 가능 단(col5)에 도달해야 스트래들로 돌아온다 — 커밋(커서·상자좌단이
+  // 소유 면 위 → 잔류 no-op)과 어긋나는 프리뷰 ≢ 커밋 위반. 게이트: 커서와
+  // 상자 좌단이 모두 소유 면 위면 자유 추종 transform만 보인다. 라벨 그랩
+  // (좌측)으로 커서가 캐치 구간 내내 소유 면에 남게 한다 — 우측 그랩이면
+  // 커서가 폴드를 넘어 게이트가 정당히 열린다(그 제스처는 S/N이 소유).
+  // 픽스처: xcm-catch(p2 플러시 우측 4-5단) → p2|p3 폴드.
+  const p3 = pageRects.find(r => r.id === 'xcm-p3');
+  const l2g = await labelGrabPoint(page, 'xcm-catch');
+  const l2ppm = hMetrics.pxPerMm;
+  const l2samples = [];
+  await page.mouse.move(l2g.lx, l2g.ly);
+  await page.mouse.down();
+  for (let dxmm = 2; dxmm <= 26; dxmm += 2) {
+    await page.mouse.move(l2g.lx + dxmm * l2ppm, l2g.ly);
+    await page.evaluate(() => new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res))));
+    if (dxmm >= 12) l2samples.push({ dx: dxmm, rect: await frameRect(page, 'xcm-catch') });
+  }
+  const l2teleport = l2samples.filter(s => s.rect.left >= p3.left - 2);
+  check('L2: 캐치 구간 순간이동 없음 — 상자 전체가 타 면으로 가지 않음 (B-31)',
+    l2samples.length > 0 && l2teleport.length === 0,
+    `samples=${l2samples.length} teleport=${l2teleport.length} first=${(l2samples[0]?.rect.left ?? 0).toFixed(0)}px last=${(l2samples[l2samples.length - 1]?.rect.left ?? 0).toFixed(0)}px fold=${p3.left.toFixed(0)}px`);
+  const l2driftMm = (l2samples[l2samples.length - 1].rect.left - l2samples[0].rect.left) / l2ppm;
+  check('L2: 캐치 구간 자유 추종 — 상자가 커서를 따라 연속 이동',
+    l2driftMm > 6 && l2driftMm < 20,
+    `drift=${l2driftMm.toFixed(1)}mm (커서 Δ14mm, 폴드 진입 앵커 이후 1:1)`);
+  await page.mouse.move(l2g.lx + 31 * l2ppm, l2g.ly);
+  await page.waitForTimeout(80);
+  const midL2 = await frameRect(page, 'xcm-catch');
+  const midL2Wmm = midL2.width / l2ppm;
+  check('L2: 캐치 돌파 — 스트래들 프리뷰 결합(총단수 폭 관통)',
+    midL2Wmm > 65 && midL2.right > p3.left + 10 * l2ppm && midL2.left < p3.left,
+    `w=${midL2Wmm.toFixed(1)}mm left=${(midL2.left / l2ppm).toFixed(1)}mm right=${(midL2.right / l2ppm).toFixed(1)}mm fold=${(p3.left / l2ppm).toFixed(1)}mm`);
+  await page.mouse.up();
+  await page.waitForTimeout(450);
+  const afterL2 = (await snap(page)).catch;
+  check('L2: 드롭 커밋 — 걸침 전환·소유 면 유지·콘텐츠 보존 (프리뷰 ≡ 커밋)',
+    afterL2.spanAlive === true && afterL2.descriptor?.destCount === 1 && afterL2.descriptor?.destWidth === 1
+      && afterL2.ownerId === 'xcm-p2' && afterL2.textLens[0] === CELL_TEXT.length
+      && Math.abs(afterL2.rect.left - midL2.left) < 0.6,
+    `alive=${afterL2.spanAlive} owner=${afterL2.ownerId} desc=${JSON.stringify(afterL2.descriptor)} len=${afterL2.textLens[0]} left ${midL2.left.toFixed(1)} → ${afterL2.rect.left.toFixed(1)}`);
 
   // ── M. 단 수 상이 면(4단 p3)으로의 이동 — 프리뷰에 해당 면 단 너비 적용 (B-21) ──
   const m0 = (await snap(page)).image;
