@@ -520,10 +520,18 @@ export function encodeSpanResizeLeft(
   const left = Math.max(0, Math.min(newOwnerGc.columnCount - 1, columnIndexAt(newOwnerGc, localLeft)));
   const destWidth = frameData.crossPage?.destWidth ?? 1;
   if (newDestCount <= 0) {
+    // 단일 면 축소: 구 스팬 우측 종점을 보존한다. `newOwnerGc.columnCount - left`는
+    // 새 소유 면 우단까지 확장돼 좌단이 면을 넘어가는 순간 폭이 커지는 오류를
+    // 낸다(B-37 — 절대 분기의 `rowRight` 보존과 대칭).
+    const terminalEntry = rowPages[Math.min(terminalIndex, rowPages.length - 1)];
+    const terminalGc = terminalEntry.gridCalculator;
+    const rightLocal = terminalGc.columnCoords[Math.max(0, destWidth - 1)]?.x2 ?? (terminalGc.columnCoords[0]?.x1 ?? 0);
+    const rowRight = terminalEntry.leftMm + rightLocal;
+    const width = Math.max(1, columnCountUntil(newOwnerGc, rowRight - newOwner.leftMm) - left);
     return {
       ownerPageNumber: newOwner.pageNumber,
       ownerPageIndex: newOwner.pageIndex,
-      frameData: { ...clearSpan(frameData), left, width: newOwnerGc.columnCount - left, zIndex },
+      frameData: { ...clearSpan(frameData), left, width, zIndex },
     };
   }
   return {

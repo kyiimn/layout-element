@@ -1214,6 +1214,64 @@ try {
     }
   }
 
+  // ── Z. 걸침 좌측 핸들 경계 축소 (B-37 — 소유 면이 넘어가면 커지던 결함) ──
+  // 좌측 핸들을 오른쪽으로 끌어 소유 면(p1)이 종점 면(p2)으로 넘어가는 순간,
+  // 단일 면 축소 인코더가 우측 종점을 버리고 "면 우단까지" 확장해 폭이 커지고
+  // 커밋도 전체 폭(엉뚱한 위치)으로 갔다. 우측 종점 보존 + reparent 시 delta
+  // 이중 적용 제거로 연속 축소 + 커밋 정합을 단언한다.
+  await boot(page);
+  {
+    const zHandle = await page.evaluate(async () => {
+      const sleep = ms => new Promise(r => setTimeout(r, ms));
+      const docEl = document.getElementById('xcm-doc');
+      const em = docEl.editManager;
+      em.layoutEditMode = { type: 'move' };
+      const span = docEl.querySelector('x-layout-frame#xcm-span');
+      em.selectLayout(span);
+      await sleep(200);
+      const h = span.shadowRoot?.querySelector('.resize-handle[data-handle="left"]');
+      if (!h) return null;
+      const hr = h.getBoundingClientRect();
+      return { hx: hr.left + hr.width / 2, hy: hr.top + hr.height / 2 };
+    });
+    check('Z: 좌측 핸들 확보', zHandle !== null, zHandle ? 'ok' : 'no-handle');
+    if (zHandle) {
+      const rr = await page.evaluate(() => {
+        const d = document.getElementById('xcm-doc');
+        const p1 = d.querySelector('x-layout-page#xcm-p1').getBoundingClientRect();
+        const p2 = d.querySelector('x-layout-page#xcm-p2').getBoundingClientRect();
+        return { p1Left: p1.left, ppm: (p2.left - p1.left) / 190 };
+      });
+      const zWidthMm = () => page.evaluate(() => {
+        const f = document.getElementById('xcm-doc').querySelector('x-layout-frame#xcm-span');
+        return f.getBoundingClientRect().width / document.getElementById('xcm-doc').ppm;
+      });
+      const beforeW = await zWidthMm();
+      await page.mouse.move(zHandle.hx, zHandle.hy);
+      await page.mouse.down();
+      // 좌단 67.7mm(소유 p1) → 150/200/230mm(p2 진입)로 연속 축소.
+      const samples = [];
+      for (const mm of [150, 200, 230]) {
+        await page.mouse.move(rr.p1Left + mm * rr.ppm, zHandle.hy, { steps: 6 });
+        await page.waitForTimeout(130);
+        samples.push(await zWidthMm());
+      }
+      await page.mouse.up();
+      await page.waitForTimeout(450);
+      const after = await snap(page);
+      // 기대: 215.8mm(7단) → 158.2mm(5단) → 83.5mm(3단) → 54.7mm(2단) 연속 축소
+      // (경계에서 커지지 않음 — 인코더 우측 종점 보존). 커밋은 p2 소유, left 1(2열)·
+      // width 2(2단)·descriptor 소거 (delta 이중 적용 없음).
+      const [w150, w200, w230] = samples;
+      check('Z: 좌측 핸들 경계 연속 축소 (B-37 — 넘어가도 커지지 않음)',
+        beforeW > 210 && w150 > 150 && w150 < 165 && w200 < 90 && w230 < 62 && w200 > w230,
+        `before=${beforeW.toFixed(1)} samples=${samples.map(s => s.toFixed(1)).join('/')}mm`);
+      check('Z: 커밋 소유 면 전환·우측 종점 보존 (B-37 — 엉뚱한 위치 없음)',
+        after.text.ownerId === 'xcm-p2' && after.text.declaredLeft === 1 && after.text.declaredWidth === 2 && after.text.descriptor === null,
+        `owner=${after.text.ownerId} L=${after.text.declaredLeft} W=${after.text.declaredWidth} desc=${after.text.descriptor === null ? 'none' : 'set'}`);
+    }
+  }
+
   check('런타임 페이지 에러 0', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
 
   await browser.close();

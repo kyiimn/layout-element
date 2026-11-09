@@ -1398,23 +1398,28 @@ export class LayoutEditController {
     const computedSize = this._computeNewSize(frame, state, deltaX, deltaY);
     const spanSize = this._applySpanResize(frame, state, event, computedSize);
     const { left, top, width, height } = spanSize ?? computedSize;
+    // 재부모(reparent) 시 _applySpanPlacement가 새 frame을 생성해 배치하므로,
+    // delta/dispatch는 구(舊·detached) frame이 아닌 실제 배치 frame을 대상으로
+    // 해야 한다 — 구 frame으로 산출한 delta를 _applyMultiResize에 흘리면 새
+    // frame에 이중 적용돼 기하가 붕괴한다(B-37).
+    const applied = spanSize?.applied ?? frame;
     state.handle = null;
-    const prevLeft = frame.left;
-    const prevTop = frame.top;
-    const prevWidth = frame.width;
-    const prevHeight = frame.height;
-    if (left !== frame.left) frame.left = left;
-    if (top !== frame.top) frame.top = top;
-    if (width !== frame.width) frame.width = width;
-    if (height !== frame.height) frame.height = height;
-    const deltaLeft = frame.left - prevLeft;
-    const deltaTop = frame.top - prevTop;
-    const deltaWidth = frame.width - prevWidth;
-    const deltaHeight = frame.height - prevHeight;
-    this._applyMultiResize(frame, deltaLeft, deltaTop, deltaWidth, deltaHeight);
+    const prevLeft = applied.left;
+    const prevTop = applied.top;
+    const prevWidth = applied.width;
+    const prevHeight = applied.height;
+    if (left !== applied.left) applied.left = left;
+    if (top !== applied.top) applied.top = top;
+    if (width !== applied.width) applied.width = width;
+    if (height !== applied.height) applied.height = height;
+    const deltaLeft = applied.left - prevLeft;
+    const deltaTop = applied.top - prevTop;
+    const deltaWidth = applied.width - prevWidth;
+    const deltaHeight = applied.height - prevHeight;
+    this._applyMultiResize(applied, deltaLeft, deltaTop, deltaWidth, deltaHeight);
 
     this._manager._dispatchLayoutResize(
-      frame,
+      applied,
       state.startLeft, state.startTop, state.startWidth, state.startHeight,
       left, top, width, height,
       false,
@@ -2656,7 +2661,7 @@ export class LayoutEditController {
     state: { handle: 'top' | 'bottom' | 'left' | 'right' | 'nw' | 'ne' | 'sw' | 'se' | null },
     event: MouseEvent,
     computed: { left: number; top: number; width: number; height: number },
-  ): { left: number; top: number; width: number; height: number } | null {
+  ): { left: number; top: number; width: number; height: number; applied: LayoutFrameElement } | null {
     const handle = state.handle;
     if (!handle) return null;
     if (!(frame.parentElement instanceof LayoutPageElement)) return null;
@@ -2679,7 +2684,7 @@ export class LayoutEditController {
       frame.top = computed.top;
       frame.height = computed.height;
       ctx.doc.layout?.();
-      return { left: frame.left, top: computed.top, width: frame.width, height: computed.height };
+      return { left: frame.left, top: computed.top, width: frame.width, height: computed.height, applied: frame };
     }
 
     const manager = this._manager;
@@ -2704,7 +2709,7 @@ export class LayoutEditController {
     if (top !== applied.top) applied.top = top;
     if (height !== applied.height) applied.height = height;
     if (isTop || isBottom) ctx.doc.layout?.();
-    return { left: fd.left, top, width: fd.width, height };
+    return { left: fd.left, top, width: fd.width, height, applied };
   }
 
   /**
