@@ -1,5 +1,9 @@
 /**
- * 회전 프레임 자동 걸침 Node 검증 (CROSS_PAGE_FRAME.md §14 — R4 R-1/R-2/R-4/D3).
+ * 회전 프레임 descriptor 걸침 Node 검증 (회전 걸침 단일화 — b안).
+ *
+ * 회전은 표시 파라미터(FRAME_ROTATION RC-6)다. 걸침 descriptor(destCount/destWidth)는
+ * S-공간 선언이며 회전과 무관하므로, 회전 프레임도 비회전과 동일한 descriptor 경로로
+ * 걸침을 해석한다(SAT `resolveRotatedCrossPage`는 제거).
  *
  * @example
  * ```bash
@@ -60,11 +64,13 @@ function build(pages) {
   return { docEngine, pageEngines };
 }
 
-console.log('1. 회전 쿼드 2면 자동 걸침 (R-1/R-2)');
+// 절대 스팬 기하: left=15, destWidthMm=60 → spanWidth = 190(면 피치) + (10 + 60) - 15 = 245.
+console.log('1. 회전 프레임 descriptor 걸침 (단일화 — 가드 제거)');
 const forwardPages = [
   page(1, [{
     type: 'frame', id: 'rot-cross', position: 'absolute',
     left: 15, top: 40, width: 140, height: 200, rotation: 35, zIndex: 0,
+    crossPage: { direction: 'next', destCount: 1, destWidthMm: 60 },
     children: { type: 'text-frame', id: 'rot-cross-text', content: TEXT },
   }]),
   page(2, []),
@@ -72,31 +78,23 @@ const forwardPages = [
 const fwd = build(forwardPages);
 const rotEngine = fwd.pageEngines[0].childFrameEngines[0];
 {
-  check('자동 걸침 적용', rotEngine.crossPageSpan !== null);
-  check('렌더 rect = 선언 rect (폭 오버라이드 없음, R-4)', near(rotEngine.crossPageSpan.renderRect.left, 15) && near(rotEngine.crossPageSpan.spanWidthMm, 140), `left=${rotEngine.crossPageSpan?.renderRect.left} w=${rotEngine.crossPageSpan?.spanWidthMm}`);
+  check('걸침 적용 (rotation 무관)', rotEngine.crossPageSpan !== null);
+  check('렌더 rect = 선언 스팬 기하 (좌단 15)', near(rotEngine.crossPageSpan.renderRect.left, 15), `left=${rotEngine.crossPageSpan?.renderRect.left}`);
+  check('스팬 폭 = 면 피치 + 종점 (245)', near(rotEngine.crossPageSpan.spanWidthMm, 245), `w=${rotEngine.crossPageSpan?.spanWidthMm}`);
+  check('descriptor 보존 (D3 소거 제거)', rotEngine.data.crossPage?.destCount === 1, JSON.stringify(rotEngine.data.crossPage));
+  check('rotation 보존 (표시 파라미터)', rotEngine.data.rotation === 35, `rot=${rotEngine.data.rotation}`);
   check('소유 면 = 선언 부모 면 (page1)', fwd.pageEngines[0].crossPageInbound.length === 1 && fwd.pageEngines[1].crossPageInbound.length === 1);
   check('레지스트리 zIndex >= 1', fwd.pageEngines[1].crossPageInbound[0]?.zIndex >= 1, `${fwd.pageEngines[1].crossPageInbound[0]?.zIndex}`);
-  check('composite 없음 (프레임 로컬 단, R-3)', rotEngine.crossPageSpan.composite === undefined);
-  check('absolute 선언 단 = [width]', rotEngine.gridCalculator.columnWidth.length === 1, `n=${rotEngine.gridCalculator.columnWidth.length}`);
+  check('레지스트리 rotationDeg 전달', fwd.pageEngines[1].crossPageInbound[0]?.rotationDeg === 35, `rot=${fwd.pageEngines[1].crossPageInbound[0]?.rotationDeg}`);
+  check('absolute 선언 단 = [spanWidthMm]', rotEngine.gridCalculator.columnWidth.length === 1, `n=${rotEngine.gridCalculator.columnWidth.length}`);
 }
 
-console.log('2. D3 — descriptor + rotation → descriptor 소거 + 자동 걸침');
-{
-  const pages = JSON.parse(JSON.stringify(forwardPages));
-  pages[0].children[0].crossPage = { direction: 'next', destCount: 1, destWidth: 2 };
-  const d3 = build(pages);
-  const frame = d3.pageEngines[0].childFrameEngines[0];
-  check('descriptor 소거됨', frame.data.crossPage === undefined);
-  check('자동 걸침은 유지', frame.crossPageSpan !== null);
-  check('레지스트리 유지', d3.pageEngines[1].crossPageInbound.length === 1);
-}
-
-console.log('3. 1면 내 회전 → 걸침 없음');
+console.log('2. 회전 프레임 descriptor 없음 → 걸침 없음 (SAT 제거)');
 {
   const pages = [
     page(1, [{
       type: 'frame', id: 'rot-inside', position: 'absolute',
-      left: 20, top: 20, width: 40, height: 40, rotation: 10, zIndex: 0,
+      left: 15, top: 40, width: 140, height: 200, rotation: 35, zIndex: 0,
       children: { type: 'text-frame', id: 'rot-inside-text', content: TEXT },
     }]),
     page(2, []),
@@ -105,6 +103,14 @@ console.log('3. 1면 내 회전 → 걸침 없음');
   const frame = inside.pageEngines[0].childFrameEngines[0];
   check('스팬 없음', frame.crossPageSpan === null);
   check('레지스트리 없음', inside.pageEngines[0].crossPageInbound.length === 0 && inside.pageEngines[1].crossPageInbound.length === 0);
+}
+
+console.log('3. 회전 스팬 print 스니펫 rotationDeg 전달');
+{
+  const snippets = fwd.docEngine.crossPagePrintSnippets;
+  check('스니펫 1개', snippets.length === 1, `n=${snippets.length}`);
+  check('스니펫 rotationDeg = 35', snippets[0]?.rotationDeg === 35, `rot=${snippets[0]?.rotationDeg}`);
+  check('스니펫 면 배치 2개', snippets[0]?.placements.length === 2, `n=${snippets[0]?.placements.length}`);
 }
 
 console.log('4. 역방향 회전 소스 오버랩 (AABB 병진)');
@@ -135,6 +141,7 @@ console.log('5. sticky 클린업');
     page(1, [{
       type: 'frame', id: 'rot-clean', position: 'absolute',
       left: 15, top: 40, width: 140, height: 200, rotation: 35, zIndex: 0,
+      crossPage: { direction: 'next', destCount: 1, destWidthMm: 60 },
       children: { type: 'text-frame', id: 'rot-clean-text', content: TEXT },
     }]),
     page(2, []),
@@ -145,25 +152,6 @@ console.log('5. sticky 클린업');
   docEngine.layout();
   check('스팬 해제', pageEngines[0].childFrameEngines[0].crossPageSpan === null);
   check('레지스트리 클린업', pageEngines[0].crossPageInbound.length === 0 && pageEngines[1].crossPageInbound.length === 0);
-}
-
-console.log('6. 우→좌 회전 자동 걸침 (M7)');
-{
-  const pages = [
-    page(1, []),
-    page(2, [{
-      type: 'frame', id: 'rot-leftward', position: 'absolute',
-      left: -60, top: 40, width: 120, height: 100, rotation: 20, zIndex: 1,
-      children: { type: 'text-frame', id: 'rot-leftward-text', content: TEXT },
-    }]),
-  ];
-  const lw = build(pages);
-  const frame = lw.pageEngines[1].childFrameEngines[0];
-  check('우→좌 회전 스팬 활성', frame.crossPageSpan !== null);
-  check('소유 면(page2) 레지스트리 등록', lw.pageEngines[1].crossPageInbound.length >= 1);
-  check('좌측 면(page1) 레지스트리 등록', lw.pageEngines[0].crossPageInbound.length >= 1, `n=${lw.pageEngines[0].crossPageInbound.length}`);
-  const owners = new Set([...lw.pageEngines[0].crossPageInbound, ...lw.pageEngines[1].crossPageInbound].map(e => e.ownerPageNumber));
-  check('ownerPageNumber = 2 (선언 부모 면)', owners.size === 1 && owners.has(2), JSON.stringify([...owners]));
 }
 
 console.log('');

@@ -72,6 +72,15 @@ v1은 회전 프레임을 "비회전 루틴에 차단 가드를 덧붙인" 상�
 
 ## 2. 걸침(스팬) × 회전 — 모델 계약 (D3 v2)
 
+> ⚠️ **b안 전환 (2026-11-10, 사용자 확정 "b로 하도록")**: 본 절의 "회전 프레임은
+> descriptor를 쓰지 않고 SAT 자동 감지" 모델은 **폐기**됐다. 회전은 표시 파라미터
+> (RC-6 — 엔진 S-공간 수학 불변)이고, 걸침 descriptor(destCount/destWidth)는 S-공간
+> 선언이므로 회전과 무관하다. 따라서 회전 프레임도 비회전과 **동일한 descriptor 경로**
+> (`encodeSpanDrop/Resize/Collapse` → `resolveCrossPage`)로 걸침을 해석한다. SAT
+> (`resolveRotatedCrossPage`/`quadIntersectsBox`)와 `CrossPageResolution.rotated`
+> 필드는 제거됐고, 편집 레이어의 조기 스킵 가드(§4-6/§4-7)도 전면 제거됐다. 아래
+> §2 본문은 v2(폐기 전) 이력으로만 남긴다. 상세는 §10 "b안 전환" 기록 참조.
+
 회전 프레임의 걸침 모델은 **선언형 descriptor를 쓰지 않는다**(v1 D3 승계, 성격 재정의):
 
 1. **엔진 단일 소스**: 회전 프레임의 걸침은 `resolveRotatedCrossPage`(`src/engine/cross-page-span.ts:155`)의
@@ -757,3 +766,36 @@ snapshot byte 동일 · dist 스탬프 · pdf-gen 40.
 (V2-1/2/4/5/6/7/9/10/16/17/18/19/20/21 + §4-12 전 경로) · 변이 검출력 **6종 실측**
 (M-1/2/3/5/6/7 — M-4는 V2-11 브라우저 표본과 함께 v2.1) · 기존 회귀 전량 통과
 (snapshot byte-identical 포함).
+
+---
+
+## 11. b안 전환 기록 (2026-11-10 — 회전 걸침 descriptor 단일화)
+
+사용자 보고("회전 프레임 비걸침→걸침 전환 불가, 정적 회전 프레임 걸침→비걸침 시 단수 변화")
+에 대한 조사 결과, v2의 회전 걸침은 §2의 SAT 자동 감지 모델로 분기됐고 그 브라우저 전환
+표본(V2-11~13)은 v2.1로 유예된 상태였다. 사용자가 **b안(회전 걸침도 descriptor 기반으로
+비회전과 완전 단일화)** 을 확정했다.
+
+| # | 변경 | 위치 |
+|---|---|---|
+| B-1 | `resolveCrossPage`의 G-9 회전 가드 제거 — 회전 프레임도 descriptor로 해석 | `cross-page-span.ts` |
+| B-2 | SAT 제거 — `resolveRotatedCrossPage`/`quadIntersectsBox`/`hasSeparatingAxis`/`declaredRectOf`/`EPS` + `CrossPageResolution.rotated` 필드 삭제 | `cross-page-span.ts` |
+| B-3 | `_resolveOneFrame`의 회전→SAT 라우팅·D3 descriptor 소거 제거 — 회전 프레임 descriptor 보존 | `document-engine.ts` |
+| B-4 | `_resolveCrossPage`의 `rotated` 특수 분기 제거 — descriptor 존재 시에만 해석 | `document-engine.ts` |
+| B-5 | 편집 레이어 회전 조기 스킵 가드 5곳 제거(`_applySpanDrop`/`_applySpanResize`/`_spanResizePreview`/`_spanDragPreviewRect`/`_snapCrossPageStaticPreview`) — 회전 프레임도 인코더 경로 진입 | `layout-edit-controller.ts` |
+| B-6 | `_spanGridOptions`의 stale "rotated static R-3" 주석 제거 (회전 스팬도 연속 균등 단) | `frame-engine.ts` |
+
+**의미론**: 회전은 표시 파라미터(회전 0 = 항등)다. 걸침 descriptor는 S-공간 선언이며
+회전과 무관하므로, 회전 프레임의 걸침/비걸침 전환은 비회전과 **byte-identical한 기하**를
+낸다. 회전이 걸침 descriptor의 생성·해석·소거 어디에도 개입하지 않는다. 회전은 여전히
+`rotationDeg`(인바운드 레지스트리)·print 스니펫·호스트 `rotate(θ)`로 전달된다.
+
+**검증**: `verify-cross-page-geometry.mjs` 104항목 ALL PASS(§13 D3 단언 → "회전 +
+descriptor → 해석", §15 SAT → "회전 descriptor 기하 = 비회전 동일"로 교체) ·
+`verify-cross-page-rotation.mjs` 20항목 ALL PASS(descriptor 걸침·descriptor 보존·
+rotationDeg 전달·foreign overlay·sticky 클린업) · `verify-cross-page-fidelity` 42 ·
+`overlap-node` 16 · `print-node` 14 · `threading` 17 ALL PASS.
+
+**잔여 과제**: 브라우저 CDP 실마우스 회전 걸침 드래그 표본(구 V2-11~13에 대응) — 엔진
+계약은 위 검증으로 실증됐고, 드래그→`encodeSpanDrop`은 `...frameData` 확산으로 rotation을
+보존하므로 브라우저 경로도 단일화돼 있다. 브라우저 표본은 후속 회귀 방어로 추가 권장.

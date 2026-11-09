@@ -1308,7 +1308,6 @@ export class FrameEngine {
    * (C-2 기하 레벨 — 콘텐츠는 걸침 여부를 알 수 없다).
    * - static: `totalColumns` 균등 단 + 소유 면 그리드 gap 1개 값을 균일 적용
    * - absolute: `[spanWidthMm]` 1단 (비걸침 absolute와 동일 구성)
-   * - rotated static: 선언 단일 면 그리드 슬라이스 (R-3 프레임 로컬 단)
    *
    * 비활성 시 `layout()`의 선언 공식과 동일하다.
    *

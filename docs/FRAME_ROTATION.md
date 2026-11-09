@@ -244,4 +244,10 @@ fast-path 조건은 "same-frame"이 아니라 **"상대 변환이 병진 전용"
   렌더링 유지(배치 확정 좌표는 변환 매핑 소유 — B-3), 오버행 클램프의 후보 크기 재계산(R-9),
   브라우저 SAT 걸침 표본(V2-11~13 — 엔진 계약은 verify-cross-page-rotation 21/0 실증)·
   회전 스레드/IME 표본(V2-14/15 — G-7/G-8 shadow 상속 구조 + 기존 suite 방어).
+- **b안 전환 (2026-11-10, 사용자 확정)**: 회전 걸침을 descriptor 기반으로 비회전과 완전
+  단일화 — SAT(`resolveRotatedCrossPage`)와 `CrossPageResolution.rotated` 필드 제거,
+  `resolveCrossPage`의 G-9 회전 가드 제거, 편집 레이어 회전 조기 스킵 가드 5곳 제거.
+  회전은 표시 파라미터(RC-6)이므로 걸침 기하는 비회전과 동일하다. 상세는
+  `FRAME_ROTATION_EDIT_V2.md` §11. `verify-cross-page-rotation.mjs`는 descriptor 의미론으로
+  재작성(20항목).
 3. `rotation` 단위 도, 정규화 `[-180, 180)`.

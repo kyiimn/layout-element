@@ -2633,7 +2633,6 @@ export class LayoutEditController {
     dx: number,
     dy: number,
   ): { rect: { left: number; top: number; width: number; height: number }; override: CrossPageSpanOverride | null } | null {
-    if ((frame.rotation ?? 0) !== 0) return null; // 회전 프레임은 descriptor 없음 (§4-7)
     const handle = state.handle;
     if (!handle) return null;
     const isLeft = handle === 'left' || handle === 'nw' || handle === 'sw';
@@ -2770,7 +2769,6 @@ export class LayoutEditController {
     event: MouseEvent,
     computed: { left: number; top: number; width: number; height: number },
   ): { left: number; top: number; width: number; height: number; applied: LayoutFrameElement } | null {
-    if ((frame.rotation ?? 0) !== 0) return null; // 회전 프레임은 descriptor 없음 (§4-7)
     const handle = state.handle;
     if (!handle) return null;
     if (!(frame.parentElement instanceof LayoutPageElement)) return null;
@@ -2838,7 +2836,6 @@ export class LayoutEditController {
     startLeft: number,
     startTop: number,
   ): boolean {
-    if ((frame.rotation ?? 0) !== 0) return false; // 회전 프레임은 descriptor 없음 (§4-6)
     if (!(frame.parentElement instanceof LayoutPageElement)) return false;
     const ownerPageEl = frame.parentElement as LayoutPageElement;
     const ctx = this._spanCtxForPage(ownerPageEl);
@@ -3650,7 +3647,6 @@ export class LayoutEditController {
     dxPx: number,
     dyPx: number,
   ): { left: number; top: number; width: number; height: number; override: CrossPageSpanOverride | null } | null {
-    if ((frame.rotation ?? 0) !== 0) return null; // 회전 프레임은 descriptor 없음 (§4-6)
     const manager = this._manager;
     if (!manager.snapEnabled) return null;
     const ownerPage = frame.parentElement;
@@ -3734,7 +3730,6 @@ export class LayoutEditController {
     state: FrameDragState,
     targetPage: LayoutPageElement,
   ): boolean {
-    if ((frame.rotation ?? 0) !== 0) return false; // 회전 프레임은 descriptor 없음 (§4-6)
     const manager = this._manager;
     const targetModel = targetPage.model;
     const start = state.spanStartRect;

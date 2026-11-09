@@ -326,14 +326,23 @@ export type CrossPageResolution = {
 
 ### 6.4 회전 쿼드(R4) · 소거 규칙
 
-- **쿼드 OBB SAT(4축)**: `frameData.rotation`이 0이 아닌 면 직속 프레임은 선언 사각형 `{ left: absLeft, top: absTop, width: absWidth, height: absHeight }`를 중심 기준으로 `rotation`도 회전한 4개 꼭짓점 쿼드를 구하고, 같은 스프레드 행의 다른 면 사각형 `[E_k.leftMm - E_0.leftMm, 0, E_k.widthMm, E_k.heightMm]`과 2D SAT(분리축 정리)로 교차 판정하여 교차 면 목록을 산출한다(`resolveRotatedCrossPage`).
+> ⚠️ **b안 전환 (2026-11-10)**: 회전 프레임도 descriptor 기반 걸침으로 단일화됐다 —
+> 아래 "쿼드 OBB SAT(R4)"와 D3의 "rotation + descriptor → 소거 + 회전 자동 걸침"은
+> **폐지**됐다. 회전은 표시 파라미터이므로 걸침 기하는 비회전과 동일하고,
+> `resolveRotatedCrossPage`는 제거됐다. D1/D2/D4/D5 소거 규칙은 비회전·회전 공통으로
+> 유지된다(회전 프레임의 descriptor는 D3로 소거되지 않고 보존). 상세:
+> `FRAME_ROTATION_EDIT_V2.md` §11.
+
+- **쿼드 OBB SAT(4축) — 폐지(2026-11-10)**: `frameData.rotation`이 0이 아닌 면 직속 프레임의
+  회전 쿼드 교차로 걸침을 감지하던 SAT 경로는 제거됐다. 회전 프레임은 비회전과 동일하게
+  선언 descriptor(`crossPage.destCount/destWidth`)로 걸침을 해석한다.
 - **소거 D1~D5(rev 3 §4.6 승계)**:
   - D1: `destCount < 1` 또는 소유 면 우측 같은 행에 `destCount`개의 면이 존재하지 않음(행 초과)
   - D2: 소유 면부터 끝 면까지 슬롯 위치 `pos`가 1씩 연속 증가하지 않음(슬롯 비연속)
-  - D3: `rotation`이 설정된 프레임에 `crossPage` descriptor가 함께 존재함 → descriptor 소거 + warn 후 회전 자동 걸침(R4)으로 처리
+  - ~~D3: `rotation`이 설정된 프레임에 `crossPage` descriptor가 함께 존재함 → descriptor 소거 + warn 후 회전 자동 걸침(R4)으로 처리~~ — **폐지(b안)**: 회전 프레임의 descriptor는 보존·해석된다.
   - D4: 정적 프레임에서 `left < 0 || left >= G_0.columnCount`
   - D5: 면 직속 프레임이 아님(`!isTopLevelOnPage`, 즉 부모가 `FrameEngine`)
-  → 위 D1~D5 해당 시 `delete frameData.crossPage` + logger.warn 후 일반 단일 면 프레임으로 폴백 렌더·인쇄(데이터 거부 아님).
+  → 위 D1/D2/D4/D5 해당 시 `delete frameData.crossPage` + logger.warn 후 일반 단일 면 프레임으로 폴백 렌더·인쇄(데이터 거부 아님).
 
 ---
 

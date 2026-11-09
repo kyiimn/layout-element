@@ -25,7 +25,6 @@ import { buildRowTable, type RowPageEntry, type RowTableDocMeta } from "./cross-
 import {
   localRectOf,
   resolveCrossPage,
-  resolveRotatedCrossPage,
   type CrossPageInboundEntry,
   type CrossPageResolution,
 } from "./cross-page-span";
@@ -297,8 +296,7 @@ export class DocumentEngine {
             frame.data = data;
           }
         }
-        const rotated = (data.rotation ?? 0) !== 0;
-        if (data.crossPage || rotated) {
+        if (data.crossPage) {
           const resolution = this._resolveOneFrame(docMeta, pages, pageIndex, frame);
           if (resolution) {
             override = {
@@ -529,12 +527,7 @@ export class DocumentEngine {
     frame: FrameEngine,
   ): CrossPageResolution | null {
     const data = frame.data;
-    if (!data.crossPage && (data.rotation ?? 0) === 0) return null;
-    if ((data.rotation ?? 0) !== 0) {
-      // D3: 회전 프레임의 descriptor는 소거하고 쿼드 기하 자동 걸침으로 전환한다(R4).
-      if (data.crossPage) this._eraseCrossPageDescriptor(frame, 'D3 rotation');
-      return resolveRotatedCrossPage(docMeta, pages, pageIndex, frame.data);
-    }
+    if (!data.crossPage) return null;
     const resolution = resolveCrossPage(docMeta, pages, pageIndex, data, true);
     if (!resolution) {
       this._eraseCrossPageDescriptor(frame, 'D1/D2/D4/D5');

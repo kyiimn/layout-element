@@ -23,7 +23,7 @@ import {
   encodeSpanFromProperty,
   clampRectToRow,
 } from '../src/engine/cross-page-geometry.ts';
-import { resolveCrossPage, resolveRotatedCrossPage } from '../src/engine/cross-page-span.ts';
+import { resolveCrossPage } from '../src/engine/cross-page-span.ts';
 import { GridCalculatorEngine } from '../src/engine/grid-calculator-engine.ts';
 
 let passed = 0;
@@ -396,7 +396,7 @@ console.log('13. 해석기 — 소거 규칙');
   const d5 = resolveCrossPage(docMeta, pages, 0, { ...base, left: 0, width: 6, crossPage: { direction: 'next', destCount: 1, destWidth: 1 } }, false);
   check('D5 중첩 프레임 → null', d5 === null);
   const d3 = resolveCrossPage(docMeta, pages, 0, { ...base, left: 0, width: 6, rotation: 10, crossPage: { direction: 'next', destCount: 1, destWidth: 1 } });
-  check('D3 회전 + descriptor → null', d3 === null);
+  check('회전 + descriptor → 해석 (단일화)', d3 !== null && JSON.stringify(d3.pageNumbers) === JSON.stringify([1, 2]));
 }
 
 console.log('14. 해석기 — absolute');
@@ -427,20 +427,32 @@ console.log('14. 해석기 — absolute');
   }
 }
 
-console.log('15. 회전 쿼드 자동 걸침 (SAT)');
+console.log('15. 회전 descriptor 걸침 (단일화 — 회전은 표시, 기하는 비회전과 동일)');
 {
   const pages2 = [page(1, 4, 4, 10), page(2, 4, 4, 10)];
-  const fd = { type: 'frame', position: 'absolute', left: 15, top: 40, width: 140, height: 200, rotation: 35 };
-  const res = resolveRotatedCrossPage(docMeta, pages2, 0, fd);
-  check('2면 교차 감지', res !== null);
-  if (res) {
-    check('pageNumbers = [1,2]', JSON.stringify(res.pageNumbers) === '[1,2]', JSON.stringify(res.pageNumbers));
-    check('rotated 플래그', res.rotated === true);
-    check('폭 오버라이드 없음', near(res.spanWidthMm, 140), `w=${res.spanWidthMm}`);
-    check('composite 없음 (프레임 로컬 단)', res.composite === undefined);
+  const base = { type: 'frame', position: 'absolute', left: 15, top: 40, width: 140, height: 200 };
+  const desc = { direction: 'next', destCount: 1, destWidthMm: 60 };
+  const plain = resolveCrossPage(docMeta, pages2, 0, { ...base, crossPage: desc });
+  const rotated = resolveCrossPage(docMeta, pages2, 0, { ...base, rotation: 35, crossPage: desc });
+  check('회전 프레임 descriptor 해석 (가드 제거)', rotated !== null);
+  if (plain && rotated) {
+    check('기하 동일 (회전 무관)', near(rotated.spanWidthMm, plain.spanWidthMm) && near(rotated.renderRect.width, plain.renderRect.width) && JSON.stringify(rotated.pageNumbers) === JSON.stringify(plain.pageNumbers),
+      `w=${rotated.spanWidthMm.toFixed(3)} vs ${plain.spanWidthMm.toFixed(3)}`);
+    check('pageNumbers = [1,2]', JSON.stringify(rotated.pageNumbers) === '[1,2]', JSON.stringify(rotated.pageNumbers));
   }
-  const noHit = resolveRotatedCrossPage(docMeta, pages2, 0, { type: 'frame', position: 'absolute', left: 10, top: 10, width: 40, height: 40, rotation: 5 });
-  check('1면 내 회전 → null', noHit === null);
+  // 회전 프레임 + descriptor 없음 → 스팬 없음 (SAT 제거)
+  const noDescriptor = resolveCrossPage(docMeta, pages2, 0, { ...base, rotation: 35 });
+  check('descriptor 없으면 회전 무관 null', noDescriptor === null);
+  // 회전 static 프레임 + descriptor → 단수 기하 동일
+  const staticBase = { type: 'frame', position: 'static', left: 2, top: 0, width: 2, height: 10 };
+  const staticDesc = { direction: 'next', destCount: 1, destWidth: 2 };
+  const plainStatic = resolveCrossPage(docMeta, pages2, 0, { ...staticBase, crossPage: staticDesc });
+  const rotatedStatic = resolveCrossPage(docMeta, pages2, 0, { ...staticBase, rotation: 20, crossPage: staticDesc });
+  check('회전 static 프레임 descriptor 해석', rotatedStatic !== null);
+  if (plainStatic && rotatedStatic) {
+    check('static 기하·총단수 동일', near(rotatedStatic.spanWidthMm, plainStatic.spanWidthMm) && rotatedStatic.totalColumns === plainStatic.totalColumns,
+      `cols=${rotatedStatic.totalColumns}`);
+  }
 }
 
 console.log('16. 무작위 속성 코퍼스 (G-1)');

@@ -48,6 +48,8 @@
  * - T. 걸침 스팬 드래그→드롭 후 정지 상태 오버랩 회피 — foreign overlay(B-27)
  * - V. 우측 다중면 리사이즈 — spanPlacementOf 다중면 분기 커버리스 갭 표본(§22.14): 프리뷰 ownerPageIndex 정합 + 커밋 descriptor/선언
  * - W. 단일 면 폴백 프리뷰 클램프 — B-35: 선언 초과 높이를 absHeight와 동일 자(contentHeight)로 절단해 프리뷰 ≡ 커밋
+ * - AA. 회전 프레임 비걸침→걸침 전환 (b안) — 회전도 descriptor 경로로 스팬 생성·rotation 보존
+ * - AB. 회전 프레임 걸침→비걸침 해소 (b안) — 단수 보존(총단수)·rotation 보존
  *
  * @example
  * ```bash
@@ -179,6 +181,18 @@ async function boot(page) {
             crossPage: { direction: 'next', destCount: 1, destWidthMm: 54.67 },
             children: { type: 'text-frame', id: 'xcm-abs-text', content: CELL_TEXT },
           },
+          // b안 회전 걸침 회귀 — 비걸침 회전 정적 프레임(면 경계 드래그 → 스팬 전환).
+          // 회전은 표시 파라미터이므로 비회전(xcm-plain)과 동일하게 descriptor 경로를 탄다.
+          {
+            type: 'frame', id: 'xcm-rot-plain', left: 4, top: 44, width: 2, height: 4, rotation: 30, zIndex: 1,
+            children: { type: 'text-frame', id: 'xcm-rot-plain-text', content: CELL_TEXT },
+          },
+          // b안 회전 걸침 회귀 — 걸침 회전 정적 프레임(걸침 해소 → 단수 보존).
+          {
+            type: 'frame', id: 'xcm-rot-span', left: 4, top: 45, width: 2, height: 4, rotation: 30, zIndex: 1,
+            crossPage: { direction: 'next', destCount: 1, destWidth: 2 },
+            children: { type: 'text-frame', id: 'xcm-rot-span-text', content: CELL_TEXT },
+          },
         ]),
       mkPage(2, [
         // 비걸침 정적 프레임(p2 소속) — 단 수 상이 면(p3 4단) 착지 프리뷰 검증(B-22)
@@ -250,11 +264,12 @@ function snap(page) {
         declaredTop: frame.top,
         declaredWidth: frame.width,
         declaredHeight: frame.height,
+        rotation: frame.rotation ?? null,
         totalColumns: frame.engine?.crossPageSpan?.totalColumns ?? null,
         rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
       };
     };
-    return { text: grab('xcm-span'), table: grab('xcm-span-tbl'), image: grab('xcm-span-img'), narrowL: grab('xcm-span-nl'), narrowR: grab('xcm-span-nr'), plain: grab('xcm-plain'), plain2: grab('xcm-plain2'), rt: grab('xcm-span-rt'), abs: grab('xcm-span-abs'), catch: grab('xcm-catch'), catchR: grab('xcm-catch-r'), msa: grab('xcm-ms-a'), msb: grab('xcm-ms-b') };
+    return { text: grab('xcm-span'), table: grab('xcm-span-tbl'), image: grab('xcm-span-img'), narrowL: grab('xcm-span-nl'), narrowR: grab('xcm-span-nr'), plain: grab('xcm-plain'), plain2: grab('xcm-plain2'), rt: grab('xcm-span-rt'), abs: grab('xcm-span-abs'), catch: grab('xcm-catch'), catchR: grab('xcm-catch-r'), msa: grab('xcm-ms-a'), msb: grab('xcm-ms-b'), rotPlain: grab('xcm-rot-plain'), rotSpan: grab('xcm-rot-span') };
   });
 }
 
@@ -1316,6 +1331,51 @@ try {
         after.text.ownerId === 'xcm-p2' && after.text.declaredLeft === 1 && after.text.declaredWidth === 2 && after.text.descriptor === null,
         `owner=${after.text.ownerId} L=${after.text.declaredLeft} W=${after.text.declaredWidth} desc=${after.text.descriptor === null ? 'none' : 'set'}`);
     }
+  }
+
+  // ── AA. 회전 프레임 비걸침→걸침 전환 (b안 — descriptor 단일화) ──
+  // b안으로 회전 프레임도 descriptor 경로를 타므로, 비회전(xcm-plain, L절)과
+  // 동일하게 면 경계 드래그 시 스팬이 생성된다. 회전은 표시 파라미터로 보존된다.
+  await boot(page);
+  {
+    await page.evaluate(() => {
+      document.getElementById('xcm-doc').editManager.layoutEditMode = { type: 'move' };
+    });
+    const r0 = (await snap(page)).rotPlain;
+    check('AA: 회전 비걸침 프레임 확보', r0.found === true && r0.rotation === 30 && r0.spanAlive === false, `rot=${r0.rotation} span=${r0.spanAlive}`);
+    // 회전 불변인 AABB 중심(프레임 중심)을 그랩해 우측 폴드 너머로 드래그.
+    const cx = (r0.rect.left + r0.rect.right) / 2;
+    const cy = (r0.rect.top + r0.rect.bottom) / 2;
+    await drag(page, cx, cy, 160, 0);
+    const r1 = (await snap(page)).rotPlain;
+    check('AA: 회전 비걸침→걸침 스팬 전환 (descriptor 생성)', r1.spanAlive === true && r1.descriptor?.destCount === 1, `span=${r1.spanAlive} desc=${JSON.stringify(r1.descriptor)}`);
+    check('AA: 회전 보존 (표시 파라미터)', r1.rotation === 30, `rot=${r1.rotation}`);
+    check('AA: 전환 후 콘텐츠·라벨 보존', r1.textFrameCount === 1 && r1.textLens[0] === CELL_TEXT.length && r1.label === '텍스트', `tf=${r1.textFrameCount} len=${r1.textLens[0]} label=${r1.label}`);
+  }
+
+  // ── AB. 회전 프레임 걸침→비걸침 해소 시 단수 보존 (b안) ──
+  // 회전 걸침 프레임을 좌측으로 끌어 단일 면으로 수렴시켜도 선언 단수(width)가
+  // 유지된다 — 회전이 descriptor 경로에 개입해 단수가 바뀌던 결함(사용자 보고)의 회귀 방어.
+  await boot(page);
+  {
+    await page.evaluate(() => {
+      document.getElementById('xcm-doc').editManager.layoutEditMode = { type: 'move' };
+    });
+    const s0 = (await snap(page)).rotSpan;
+    check('AB: 회전 걸침 프레임 확보', s0.found === true && s0.rotation === 30 && s0.spanAlive === true, `rot=${s0.rotation} span=${s0.spanAlive}`);
+    const cx = (s0.rect.left + s0.rect.right) / 2;
+    const cy = (s0.rect.top + s0.rect.bottom) / 2;
+    // 좌측으로 약 2.5단 이동 → 단일 면 수렴(걸침 해소).
+    const ppm = await page.evaluate(() => document.getElementById('xcm-doc').ppm);
+    await drag(page, cx, cy, -Math.round(2.5 * 28.33 * ppm), 0);
+    const s1 = (await snap(page)).rotSpan;
+    check('AB: 회전 걸침→비걸침 해소 (descriptor 소거)', s1.spanAlive === false && s1.descriptor === null, `span=${s1.spanAlive} desc=${JSON.stringify(s1.descriptor)}`);
+    // 단수 보존(B-25) = 선언 총단수(소유 2 + dest 2 = 4)가 단일 면 폭으로 보존된다.
+    // 회전이 descriptor 경로에 개입해 거터 mm→단 환산으로 단수가 뒤틀리던 결함(사용자 보고)의
+    // 회귀 방어 — 비회전과 동일한 총단수 보존을 단언한다.
+    check('AB: 단수 보존 (총단수 4 유지, 비회전 B-25와 동일)', s1.declaredWidth === 4, `W ${s0.declaredWidth}→${s1.declaredWidth}`);
+    check('AB: 회전 보존 (표시 파라미터)', s1.rotation === 30, `rot=${s1.rotation}`);
+    check('AB: 수렴 후 콘텐츠·라벨 보존', s1.textFrameCount === 1 && s1.textLens[0] === CELL_TEXT.length && s1.label === '텍스트', `tf=${s1.textFrameCount} len=${s1.textLens[0]} label=${s1.label}`);
   }
 
   check('런타임 페이지 에러 0', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
