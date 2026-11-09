@@ -1094,6 +1094,19 @@ R1 조사에서 발견해 후보로 보고했던 B-35를 수정했다. `declared
 
 **회귀 표본 (Y 섹션 → 125항목)**: Y1 걸침→비걸침 **연속 축소**(7단→단일 면 4단→3단→2단, 드래그 중 다중 지점 단언·커밋 descriptor 소거)·Y2 비걸침→걸침(2단→4단 걸침, 해석 오버라이드·커밋 descriptor 생성) — 전환 중 텍스트 연속 재래핑 + 상태 전이 단언. **검출력**: de-span 되돌림 변이 → Y1 `samples=4단,4단,4단`(텍스트 동결) **FAIL** — "전환 후 틀만 리사이즈" 정밀 귀속.
 
+### 22.17 B-37 — 걸침 좌측 핸들 경계 축소 시 폭 폭주·커밋 오배치 (2026-11-09, 사용자 보고)
+
+**사용자 보고**: "걸침프레임의 왼쪽면에서 오른쪽으로 크기를 줄일때 왼쪽면이 아예 옆면으로 넘어가면 오히려 크기가 커져버리고 드랍을 하면 프레임자체가 엉뚱한 위치로 가버립니다."
+
+**실측 재현** (좌측 핸들을 오른쪽으로, 7단 스팬: p1 4단 + p2 3단): 좌단 67.7mm → 180mm까지는 정상 축소(215.8→129.3mm), **190mm(p1/p2 경계)에서 동결**, **200mm(p2 진입)에서 170mm로 점프·확대**, 커밋은 p2 전체 폭(6단)으로 오배치. 두 개의 독립 결함이 중첩됐다:
+
+1. **인코더 결함** (`encodeSpanResizeLeft` static 단일 면 축소 분기): `newDestCount <= 0`(좌단이 종점 면으로 넘어감)에서 `width = newOwnerGc.columnCount - left`(새 소유 면 **우단까지** 확장)를 써 **우측 종점을 버렸다**. 우측 핸들의 `encodeSinglePageRight`(ownerLocalRight 보존)와 absolute 분기(`rowRight` 보존)와 비대칭이었다. 수정: 구 스팬 우측 종점(`terminal.columnCoords[destWidth-1].x2` 행-로컬)을 새 소유 면 로컬로 환산해 `columnCountUntil(...) - left`로 폭을 산출한다.
+2. **reparent delta 이중 적용** (`_applySpanResize` → mouseup): 좌측 핸들은 소유 면이 바뀌므로 `_applySpanPlacement`가 새 frame을 생성(removeChildData + appendChildData)한다. 그런데 mouseup이 여전히 **구(舊·detached) frame**으로 `frame.left=...`를 적용하고 그로부터 delta(-1, -2)를 산출해 `_applyMultiResize`에 흘렸다 — `el !== mainFrame`이라 새 frame(선택된)에 **이중 적용**돼 left 1→0·width 2→1로 붕괴했다(드롭 경로 `_applySpanDrop`은 `applied`를 직접 쓰는 올바른 패턴이었음). 수정: `_applySpanResize`가 `applied`(실제 배치 frame)를 반환하고 mouseup이 delta/dispatch를 `applied` 기준으로 수행한다 — reparent 시 prevLeft=applied.left=최종값이라 delta=0, 이중 적용 소거.
+
+**회귀 표본 (Z 섹션 신설 3항목 → 128항목)**: 좌측 핸들 150/200/230mm 연속 축소의 DOM 폭(158.2/83.5/54.7mm)이 경계에서 커지지 않음 + 커밋 소유 면 전환(owner xcm-p2)·우측 종점 보존(left 1·width 2)·descriptor 소거 단언. **검출력 변이 실증**: (1) 인코더 보존 되돌림 → samples `158.2/170.0/141.2`(폭주)·커밋 W=5 **FAIL**, (2) `applied`→`frame` 되돌림 → 커밋 L=0·W=1(이중 적용) **FAIL** — 두 결함 정밀 귀속.
+
+**검증**: move-content 128 ALL PASS · document-edit 55 · geometry 104 · edit/render/multipage/vpin/overflow 브라우저 5종 · fidelity 42 · threading 17 · print-node 14 · rotation 21 · overlap-node 16 · overlap 6 · transient-image-overlay 4 · rotation-reparent 5 · gutter 11 · engine-node 25 ALL PASS · tsc 0에러 · dist 스탬프 `c7da6ace20b5` · pdf-gen 40/40.
+
 ---
 
 ## 23. 추후 과제 — 즉시 착수 가능한 구현 지침 (미착수)
