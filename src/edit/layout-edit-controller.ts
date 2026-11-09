@@ -849,20 +849,7 @@ export class LayoutEditController {
 
       // 활성 frame(최상위 선택) 위치 갱신
       if (isTopLevel) {
-        if (manager.layoutEditType === 'reparent' || crossPageDrag || frame.engine?.crossPageSpan) {
-          this._applyReparentDragMove(frame, dx, dy, state, cross.target);
-        } else {
-          // cross-page 시각화에서 복귀: 잔류 transform·인라인 프리뷰·reparentOutside를 정리한다.
-          this._clearSpanInline(frame);
-          if (state.reparentOutside !== null) {
-            applyHostTransform(frame, {});
-            state.reparentOutside = null;
-            this._unsuppressFrameHitTesting(frame);
-          }
-          const result = this._computeNewPosition(frame, dx, dy, state.startLeft, state.startTop);
-          if (frame.left !== result.left) frame.left = result.left;
-          if (frame.top !== result.top) frame.top = result.top;
-        }
+        this._applyDragMoveForFrame(frame, state, dx, dy, cross);
       }
 
       // 다중 선택된 다른 frame들도 동일한 delta만큼 이동
@@ -872,20 +859,7 @@ export class LayoutEditController {
         const targetCross = manager.layoutEditType !== 'reparent'
           ? this._resolveCrossPageDrag(target, cursorPage, targetState, dx, dy)
           : { active: false, target: null as LayoutPageElement | null, anchorX: state.lastClientX, anchorY: state.lastClientY };
-        if (manager.layoutEditType === 'reparent' || targetCross.active || target.engine?.crossPageSpan) {
-          this._applyReparentDragMove(target, dx, dy, targetState, targetCross.target);
-        } else {
-          // cross-page 시각화에서 복귀: 잔류 transform·인라인 프리뷰·reparentOutside를 정리한다.
-          this._clearSpanInline(target);
-          if (targetState.reparentOutside !== null) {
-            applyHostTransform(target, {});
-            targetState.reparentOutside = null;
-            this._unsuppressFrameHitTesting(target);
-          }
-          const result = this._computeNewPosition(target, dx, dy, targetState.startLeft, targetState.startTop);
-          if (target.left !== result.left) target.left = result.left;
-          if (target.top !== result.top) target.top = result.top;
-        }
+        this._applyDragMoveForFrame(target, targetState, dx, dy, targetCross);
       }
 
       // 드래그 중인 모든 frame(단일·다중 선택)의 크로스페이지 임시 오버레이를 갱신/해제한다.
@@ -895,6 +869,44 @@ export class LayoutEditController {
         this._clearTransientOverlay();
       }
     });
+  }
+
+  /**
+   * 드래그 중 단일 frame의 화면 추종을 갱신한다 (mousemove rAF — 활성/다중 선택 타깃 공통).
+   *
+   * reparent 모드·cross-page 드래그·기존 걸침 프레임은 `_applyReparentDragMove`
+   * (자유 이동 + 컨테이너 하이라이트 + 스냅 프리뷰) 경로로, 그 외 일반 move는
+   * 그리드 스냅(`_computeNewPosition` 선언 대입) 경로로 갱신한다.
+   *
+   * @param frame - 위치를 갱신할 drag 대상 frame
+   * @param state - frame의 드래그 상태 (시작 상자·`reparentOutside`)
+   * @param dx - 드래그 X 델타 (px)
+   * @param dy - 드래그 Y 델타 (px)
+   * @param cross - 이 frame의 cross-page 드래그 해석 (활성화·타깃 면·앵커)
+   * @returns 없음
+   * @throws 없음
+   */
+  private _applyDragMoveForFrame(
+    frame: LayoutFrameElement,
+    state: FrameDragState,
+    dx: number,
+    dy: number,
+    cross: { active: boolean; target: LayoutPageElement | null; anchorX: number; anchorY: number },
+  ): void {
+    if (this._manager.layoutEditType === 'reparent' || cross.active || frame.engine?.crossPageSpan) {
+      this._applyReparentDragMove(frame, dx, dy, state, cross.target);
+    } else {
+      // cross-page 시각화에서 복귀: 잔류 transform·인라인 프리뷰·reparentOutside를 정리한다.
+      this._clearSpanInline(frame);
+      if (state.reparentOutside !== null) {
+        applyHostTransform(frame, {});
+        state.reparentOutside = null;
+        this._unsuppressFrameHitTesting(frame);
+      }
+      const result = this._computeNewPosition(frame, dx, dy, state.startLeft, state.startTop);
+      if (frame.left !== result.left) frame.left = result.left;
+      if (frame.top !== result.top) frame.top = result.top;
+    }
   }
 
   /**
@@ -1030,9 +1042,11 @@ export class LayoutEditController {
   /**
    * mouseup 드롭 처리 — reparent 판정(활성 frame + 다중 선택 대상)과 최종 위치 확정.
    *
-   * `_onMouseUp`의 try/finally에서 세션 정리와 분리된 순수 드롭 로직이다.
-   * `_tryReparent`의 롤백 결과(`reverted: true`)는 부모 변경 없음이므로
-   * 취소(canceled) semantics의 `layoutMove`로 통지한다.
+    * `_onMouseUp`의 try/finally에서 세션 정리와 분리된 순수 드롭 로직이다.
+    * 활성 frame과 각 다중 선택 타깃의 확정 절차는 공통 헬퍼 `_finalizeFrameDrop`가
+    * 수행한다 (스팬 드롭 → reparent → 일반 move 우선순위).
+    * `_tryReparent`의 롤백 결과(`reverted: true`)는 부모 변경 없음이므로
+    * 취소(canceled) semantics의 `layoutMove`로 통지한다.
    *
    * @param frame - 활성 드래그 frame
    * @param event - mouseup 이벤트
@@ -1050,138 +1064,111 @@ export class LayoutEditController {
     deltaY: number,
     isTopLevel: boolean,
   ): void {
-    const manager = this._manager;
     const state = this._dragStates.get(frame);
     if (!state) return;
 
     if (isTopLevel) {
-      const startLeft = state.startLeft;
-      const startTop = state.startTop;
-      const previousContainer = frame.parentElement as HTMLElement | null;
-
-      // B-32: 활성 frame의 스팬 커밋은 return이 아니라 플래그로 마친다 —
-      // 다중 선택 타깃 루프를 건너뛰면 타깃이 드래그 중간 값(인라인 프리뷰·
-      // 클램프 left)에 방치돼 프리뷰 잔채·미통지·미종결이 된다.
-      let spanCommitted = false;
-      if (state.dragMoved && this._applySpanDrop(frame, event, state, startLeft, startTop)) {
-        // 커밋은 시작 상자+델타로 파생하므로 인라인 프리뷰는 이후 재렌더 결과를
-        // 덮지 않게 해제한다.
-        this._clearSpanInline(frame);
-        applyHostTransform(frame, {});
-        spanCommitted = true;
-      }
-
-      if (!spanCommitted) {
-        // reparent 모드: transform이 유지된 상태에서 _tryReparent 호출.
-        // frame의 left/top은 원래 값이고, transform으로 화면 이동한 상태이므로
-        // getBoundingClientRect()가 transform 반영 위치를 반환 → 새 컨테이너 기준 좌표 계산.
-        // 일반 move 모드에서도 드롭 지점이 frame의 페이지가 아닌 다른 페이지면
-        // 그 페이지로 reparent한다 (페이지 간 이동). 드롭 판정도 상자 기준이다(B-28)
-        // — 커서가 소유 면에 남아 있어도 상자가 다른 면에 있으면 상자 중심으로
-        // 컨테이너를 찾는다(역방향 드래그에서 커서 지연이 드롭을 되돌리던 결함).
-        // 커서가 다른 면 위에 있으면 커서 앵커(기존 의미)를 그대로 쓰고, 상자
-        // 앵커는 커서가 소유 면에 남아 있는 역방향 드래그의 폴백이다(B-28) —
-        // 우선순위를 바꾸면 커서가 빈 면을 가리켜도 상자 좌단 아래 프레임으로
-        // 중첩 reparent된다.
-        const cursorOverOther = this._isCursorOverOtherPage(frame, event.clientX, event.clientY);
-        const boxDrop = cursorOverOther ? null : this._boxDropAnchor(frame, state, event.clientX, event.clientY);
-        const reparentResult = state.dragMoved
-          && (manager.layoutEditType === 'reparent'
-            || cursorOverOther
-            || boxDrop !== null)
-          ? this._tryReparent(frame, boxDrop ? boxDrop.x : event.clientX, boxDrop ? boxDrop.y : event.clientY, state)
-          : null;
-
-        if (reparentResult) {
-          // frame가 제거되고 newFrame로 교체됨 → 선택 갱신
-          this._clearSpanInline(frame);
-          applyHostTransform(frame, {});
-          manager.selectLayout(reparentResult.newFrame);
-          if (reparentResult.reverted) {
-            // 롤백 복원: 부모 변경 없음 + 드래그 시작 위치 → 취소 semantics로 통지
-            manager._dispatchLayoutMove(
-              reparentResult.newFrame,
-              state.originalLeft, state.originalTop,
-              reparentResult.newFrame.left, reparentResult.newFrame.top,
-              true,
-            );
-          } else {
-            manager._dispatchLayoutMove(
-              reparentResult.newFrame, startLeft, startTop, reparentResult.newFrame.left, reparentResult.newFrame.top, false,
-              reparentResult.container,
-              previousContainer ?? undefined,
-            );
-          }
-        } else {
-          // reparent 실패 (부모 변경 없음): transform 초기화 후 일반 move 처리
-          this._clearSpanInline(frame);
-          applyHostTransform(frame, {});
-          const result = this._computeNewPosition(frame, deltaX, deltaY, state.startLeft, state.startTop);
-          if (frame.left !== result.left) frame.left = result.left;
-          if (frame.top !== result.top) frame.top = result.top;
-          manager._dispatchLayoutMove(frame, startLeft, startTop, frame.left, frame.top, false);
-        }
-      }
+      this._finalizeFrameDrop(frame, event, state, deltaX, deltaY);
     } else {
       applyHostTransform(frame, {});
     }
 
-    // 다중 선택된 다른 frame들의 최종 위치 확정 및 이동 이벤트 발생
+    // 다중 선택된 다른 frame들의 최종 위치 확정 및 이동 이벤트 발생 —
+    // B-32: 활성 frame의 커밋 결과(스팬/reparent/일반)와 무관하게 항상 실행한다.
     for (const target of dragTargets) {
       if (target === frame) continue;
-      const targetState = this._getOrCreateDragState(target);
-      const targetPreviousContainer = target.parentElement as HTMLElement | null;
+      this._finalizeFrameDrop(target, event, this._getOrCreateDragState(target), deltaX, deltaY);
+    }
+  }
 
-      // B-32: 다중 선택 타깃도 활성 frame과 동일하게 스팬 드롭 커밋을 우선한다.
-      // 프리뷰(_spanDragPreviewRect)가 타깃에도 B-21 전환 예정 배치(스트래들)를
-      // 보여주므로 커밋이 같은 인코더를 통과해야 프리뷰 ≡ 커밋이다 — 타깃만
-      // reparent(단면 착지)로 귀결되면 스트래들 프리뷰와 어긋난다. 활성 경로
-      // (_applySpanDrop 선행)의 미러이며, 타깃의 시작 상자·시작 마우스는
-      // mousedown에서 각각 캡처됐다(B-23).
-      if (targetState.dragMoved && this._applySpanDrop(target, event, targetState, targetState.startLeft, targetState.startTop)) {
-        // 커밋은 시작 상자+델타로 파생하므로 인라인 프리뷰는 이후 재렌더 결과를
-        // 덮지 않게 해제한다(활성 경로와 동일).
-        this._clearSpanInline(target);
-        applyHostTransform(target, {});
-        continue;
-      }
+  /**
+   * 단일 frame의 드롭을 확정한다 (mouseup — 활성/다중 선택 타깃 공통).
+   *
+   * 우선순위: 스팬 드롭(`_applySpanDrop` — 걸침 전환/유지) → reparent(모드·
+   * 커서 앵커·상자 앵커) → 일반 move. 스팬 커밋 성공의 early return은 이
+   * frame의 나머지 확정 절차만 건너뛴다 — B-32: 다중 선택 타깃 루프는
+   * 호출부(`_finalizeDrop`)가 활성 커밋 결과와 무관하게 항상 실행하므로
+   * 활성 스팬 커밋이 타깃을 우회할 수 없다(우회 시 타깃이 인라인 프리뷰
+   * 잔채·중간 클램프 값에 방치돼 미통지·미종결이 된다). 시작 상자·시작
+   * 마우스는 mousedown에서 각 frame별로 캡처된다(B-23).
+   *
+   * @param frame - 확정할 drag 대상 frame
+   * @param event - mouseup 이벤트 (커서 좌표 소스)
+   * @param state - frame의 드래그 상태
+   * @param deltaX - 드래그 X 델타 (px)
+   * @param deltaY - 드래그 Y 델타 (px)
+   * @returns 없음
+   * @throws 없음
+   */
+  private _finalizeFrameDrop(
+    frame: LayoutFrameElement,
+    event: MouseEvent,
+    state: FrameDragState,
+    deltaX: number,
+    deltaY: number,
+  ): void {
+    const manager = this._manager;
+    const previousContainer = frame.parentElement as HTMLElement | null;
 
-      const targetCursorOverOther = this._isCursorOverOtherPage(target, event.clientX, event.clientY);
-      const targetBoxDrop = targetCursorOverOther ? null : this._boxDropAnchor(target, targetState, event.clientX, event.clientY);
-      const targetReparentResult = targetState.dragMoved
-        && (manager.layoutEditType === 'reparent'
-          || targetCursorOverOther
-          || targetBoxDrop !== null)
-        ? this._tryReparent(target, targetBoxDrop ? targetBoxDrop.x : event.clientX, targetBoxDrop ? targetBoxDrop.y : event.clientY, targetState)
-        : null;
+    // B-21/B-32: 스팬 커밋은 시작 상자+델타로 파생하므로 인라인 프리뷰는 이후
+    // 재렌더 결과를 덮지 않게 해제한다. 프리뷰(_spanDragPreviewRect)가 활성과
+    // 타깃 모두에게 동일한 전환 예정 배치(스트래들)를 보여주므로 커밋도 동일
+    // 인코더를 통과해야 프리뷰 ≡ 커밋이다 — 타깃만 reparent(단면 착지)로
+    // 귀결되면 스트래들 프리뷰와 어긋난다.
+    if (state.dragMoved && this._applySpanDrop(frame, event, state, state.startLeft, state.startTop)) {
+      this._clearSpanInline(frame);
+      applyHostTransform(frame, {});
+      return;
+    }
 
-      if (targetReparentResult) {
-        this._clearSpanInline(target);
-        applyHostTransform(target, {});
-        manager.selectLayout(targetReparentResult.newFrame);
-        if (targetReparentResult.reverted) {
-          // 롤백 복원: 부모 변경 없음 + 드래그 시작 위치 → 취소 semantics로 통지
-          manager._dispatchLayoutMove(
-            targetReparentResult.newFrame,
-            targetState.originalLeft, targetState.originalTop,
-            targetReparentResult.newFrame.left, targetReparentResult.newFrame.top,
-            true,
-          );
-        } else {
-          manager._dispatchLayoutMove(
-            targetReparentResult.newFrame, targetState.startLeft, targetState.startTop, targetReparentResult.newFrame.left, targetReparentResult.newFrame.top, false,
-            targetReparentResult.container,
-            targetPreviousContainer ?? undefined,
-          );
-        }
+    // reparent 모드: transform이 유지된 상태에서 _tryReparent 호출.
+    // frame의 left/top은 원래 값이고, transform으로 화면 이동한 상태이므로
+    // getBoundingClientRect()가 transform 반영 위치를 반환 → 새 컨테이너 기준 좌표 계산.
+    // 일반 move 모드에서도 드롭 지점이 frame의 페이지가 아닌 다른 페이지면
+    // 그 페이지로 reparent한다 (페이지 간 이동). 드롭 판정도 상자 기준이다(B-28)
+    // — 커서가 소유 면에 남아 있어도 상자가 다른 면에 있으면 상자 중심으로
+    // 컨테이너를 찾는다(역방향 드래그에서 커서 지연이 드롭을 되돌리던 결함).
+    // 커서가 다른 면 위에 있으면 커서 앵커(기존 의미)를 그대로 쓰고, 상자
+    // 앵커는 커서가 소유 면에 남아 있는 역방향 드래그의 폴백이다(B-28) —
+    // 우선순위를 바꾸면 커서가 빈 면을 가리켜도 상자 좌단 아래 프레임으로
+    // 중첩 reparent된다.
+    const cursorOverOther = this._isCursorOverOtherPage(frame, event.clientX, event.clientY);
+    const boxDrop = cursorOverOther ? null : this._boxDropAnchor(frame, state, event.clientX, event.clientY);
+    const reparentResult = state.dragMoved
+      && (manager.layoutEditType === 'reparent'
+        || cursorOverOther
+        || boxDrop !== null)
+      ? this._tryReparent(frame, boxDrop ? boxDrop.x : event.clientX, boxDrop ? boxDrop.y : event.clientY, state)
+      : null;
+
+    if (reparentResult) {
+      // frame가 제거되고 newFrame로 교체됨 → 선택 갱신
+      this._clearSpanInline(frame);
+      applyHostTransform(frame, {});
+      manager.selectLayout(reparentResult.newFrame);
+      if (reparentResult.reverted) {
+        // 롤백 복원: 부모 변경 없음 + 드래그 시작 위치 → 취소 semantics로 통지
+        manager._dispatchLayoutMove(
+          reparentResult.newFrame,
+          state.originalLeft, state.originalTop,
+          reparentResult.newFrame.left, reparentResult.newFrame.top,
+          true,
+        );
       } else {
-        this._clearSpanInline(target);
-        applyHostTransform(target, {});
-        const result = this._computeNewPosition(target, deltaX, deltaY, targetState.startLeft, targetState.startTop);
-        if (target.left !== result.left) target.left = result.left;
-        if (target.top !== result.top) target.top = result.top;
-        manager._dispatchLayoutMove(target, targetState.startLeft, targetState.startTop, target.left, target.top, false);
+        manager._dispatchLayoutMove(
+          reparentResult.newFrame, state.startLeft, state.startTop, reparentResult.newFrame.left, reparentResult.newFrame.top, false,
+          reparentResult.container,
+          previousContainer ?? undefined,
+        );
       }
+    } else {
+      // reparent 실패 (부모 변경 없음): transform 초기화 후 일반 move 처리
+      this._clearSpanInline(frame);
+      applyHostTransform(frame, {});
+      const result = this._computeNewPosition(frame, deltaX, deltaY, state.startLeft, state.startTop);
+      if (frame.left !== result.left) frame.left = result.left;
+      if (frame.top !== result.top) frame.top = result.top;
+      manager._dispatchLayoutMove(frame, state.startLeft, state.startTop, frame.left, frame.top, false);
     }
   }
 
