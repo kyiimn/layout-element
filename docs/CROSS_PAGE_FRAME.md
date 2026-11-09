@@ -784,6 +784,7 @@ R-1 쿼드 2+ 면 교차 시 descriptor 없이 레지스트리 자동 등록 · 
 11. 페이즈 dist 미재빌드 상태로 layout-ui 검증 — 금지(§18 스탬프).
 12. **존재하지 않는 타입·메서드로 새 계약 만들기 — 금지**(rev 6 F-9/F-12): `OverlayEngineItem`, `TransientOverlay._computeMovedTransformS`, `declaredAbsWidth` GC 분리. 오버레이 계층은 `FrameEngineParent.foreignOverlays` + `TransientOverlay` → `FrameEngine` 캐스팅 선례만 쓴다. **rev 7 추가: composite(면별 단 슬라이스 + 거터 gap) 재도입 금지** — 스팬 내부 그리드는 `_spanGridOptions`의 연속 균등 단만 허용한다.
 13. `FrameEngine.overlayElements` 병합 시 `this._parent instanceof PageEngine` — 금지(순환 import, F-11). `this._parent.foreignOverlays ?? []` + `isDocument` 덕타이핑만.
+14. **타 면 셀 스냅(`_snapCrossPageStaticPreview`)의 활성화만 기반 발동 — 금지**(B-31): 스냅 프리뷰는 cross-page 활성화(`_boxCrossState` — 상자 우단 기준)만으로 발동하지 않으며 **커밋의 reparent 조건(커서 ∪ 상자 좌단이 타 면 위 — mouseup의 `cursorOverOther` ∪ `_boxDropAnchor`와 동일 자)** 로 게이트된다. 활성화 기준을 변경하는 수정(커서→상자 등)은 [활성화 직후 ~ `encodeSpanDrop` remaining≥1 임계] 사각지대를 정밀 스텝 드래그 표본으로 같은 커밋에 포함해야 한다(L2 — 게이트 제거 시 teleport=7/8 FAIL로 검출력 실증). 활성화 도메인만 넓히고 하위 프리뷰 분기의 암묵 전제를 재검증하지 않으면 프리뷰 ≢ 커밋이 재발한다 — 상세 규칙: `RULES.md` §2.11.
 
 ---
 
@@ -975,6 +976,22 @@ layout-ui는 **dist**를 import한다. 2차 구현에서 페이즈별 재빌드 
 **잔여 (§23)**: 인쇄 미리보기 통합(§23.1)·가상화 도입(§23.2) — pdf-gen e2e 2건은 본 rev에서 해소.
 
 **검출력**: composite 재주입 시 geometry §11 'composite 폐지'·'거터 무주입', §11b 'gap 균일·불변', fidelity I-2가 즉시 FAIL한다.
+
+### 22.9 B-31 — 걸침 캐치 순간 순간이동 (2026-11-09, rev 7 후속)
+
+**사용자 재보고**: "좌측면 걸침이 아닌 프레임을 오른쪽으로 끌어당겨 걸침으로 하려 할 때, 우측면의 첫 번째 단에 걸리는 순간 프레임 전체가 우측으로 아예 갔다가 다시 돌아온다."
+
+**실측 재현 (정밀 스텝 드래그 — 4px 스텝 × 매 스텝 박스 샘플링)**: 플러시 우측 비걸침 프레임(2단, 좌단 col4 → remaining=0)을 우측으로 끌면 ① 상자 우단이 폴드를 넘는 직후(d=12.7mm) **박스 전체가 타 면 1단(행 로컬 200mm = 타 면 col0 x1)으로 순간이동**, ② 좌단이 걸침 가능 단(col5)에 도달하는 d=28.8mm까지 **16mm 동안 그대로 고정**, ③ 그제야 B-21 스트래들 프리뷰로 복귀. 이 구간(커서도 상자 좌단도 소유 면 위)의 커밋은 잔류 no-op — `_applySpanDrop` remaining<1 → false, `cursorOverOther`·`_boxDropAnchor` 모두 null → 클램프 복귀 — 라서 **프리뷰 ≢ 커밋**.
+
+**원인 (2계층)**:
+1. **캐치 사각지대** — `_boxCrossState`는 상자 **우단** 기준으로 cross-page 드래그를 활성화하지만 `encodeSpanDrop`은 **좌단** 소유 면과 잔여 단수(remaining ≥ 1)로 스팬 배치를 인코딩한다. 플러시 우측 프레임의 캐치 구간(우단만 폴드 통과, 좌단 col4 → remaining = 총단수 − 잔여 = 0)에서는 스팬 프리뷰가 null로 떨어진다.
+2. **타깃 면 셀 스냅 무게** — 프리뷰 null이면 outside 분기의 `_snapCrossPageStaticPreview`(B-22 착지 셀 프리뷰)가 **발동 조건 없이** 우기고, 자유 중심이 타깃 면 왼쪽에 있어 `clampStaticToContainer` col 0 클램프 → 상자 전체가 타 면 1단 셀로 끌려간다.
+
+**수정 (`layout-edit-controller.ts` 2곳)**:
+1. `_snapCrossPageStaticPreview` 진입부에 **착지 조건 게이트** — 커서 또는 상자 좌단이 타깃 면 위일 때(mouseup 커밋의 `cursorOverOther` ∪ `_boxDropAnchor`와 동일한 자)만 셀 스냅을 보인다. 캐치 구간은 호출자의 기존 자유 추종 transform이 맡아 추종→스트래들로 연속 전환된다.
+2. `_onMouseMove` — 다중 선택 대상 state의 `lastClientX/Y` 갱신(활성 frame만 갱신되던 잠복 결함 — 대상은 (0,0)에 잔류해 freeCenter 파생이 타 면 좌상단 클램프되는 B-23 계열 앵커 부패). document-edit 시나리오 7이 이 결함의 ms-b 착지(타 면 좌상단 클램프)에 암묵적으로 기대고 있어 드롭 지점을 **클램프 없이 나란히 착지**(ms-a 0-1단·ms-b 2-3단)로 교정하고 **보조 프레임 상대 오프셋 보존 단언**을 신설, 8b 중첩 reparent 대상 모호성을 해소했다.
+
+**검증**: 재현 스크립트로 순간이동 소거 확인(decl 추종 → tfm 자유 추종 → inline 스트래들 — 모드 전이 연속). **move-content L2 신설** (캐치 구간 순간이동 0·자유 추종 drift 11.9mm·캐치 돌파 스트래들 w=86.1mm 폴드 관통·드롭 커밋≡프리뷰·콘텐츠 보존 — **94항목**). **검출력**: 게이트 제거 시 L2가 teleport=7/8 샘플·drift=74.7mm로 즉시 FAIL. document-edit **55항목**(신설 2항목 포함) 전 수트 ALL PASS · 브라우저 12종 ALL PASS · Node 크로스페이지 전 수트 ALL PASS · tsc 0에러 · dist 스탬프 `6c492a177104` (엔진 무변경 — snapshot·pdf-gen은 rev 7 결과 승계).
 
 ---
 
