@@ -1043,6 +1043,19 @@ LEC·InsertController가 각자 유지하던 걸침 편집 기하 코드를 공�
 
 **검증**: 전 크로스페이지 패밀리 ALL PASS(move-content 101 · document-edit 55 · geometry 104 · overlap 6 · threading 17 · fidelity 42 · print-node 14 · rotation 21 · overlap-node 16 · 브라우저 5종 · gutter 11 · rotation-reparent 5 · transient-image-overlay 4 · row-table · engine-node 25) · **검출력**: `resolveSpanDocHost` 항상 null 변이 → 44 FAIL(공유 경로 부하 실증) → 복원 ALL PASS · tsc 0에러 · dist 스탬프 `9d46cf75a552`(137→138 파일 — 신규 모듈 .d.ts) · pdf-gen 40/40.
 
+### 22.14 R1·R4·R5 — 선언 기하 렌더 뷰·인코더 헬퍼·outside 예약 통합 (2026-11-09, 리팩터링 조사 A5·A7·A8)
+
+**R1 — `declaredRenderRectOf` 엔진 export (A5)**: descriptor 없는 단일 면 배치(리사이즈 축소·collapse)의 프리뷰 rect 계산이 LEC에 2중(~15행)으로 재구현돼 있던 것을 엔진 순수 함수로 통합했다. **주의 — 이것은 `declaredRectOf`(해석기 뷰)와의 의도적 포크다**: 해석기 뷰는 contentHeight 클램프를 포함하지만 렌더 뷰는 클램프 없는 공식 `(N-1)×lineHeight + fontSize`다. 실측 결과 **커밋 렌더(`FrameEngine.absHeight`)는 contentHeight를 클램프하므로 선언 높이가 소유 면 잔여 콘텐츠 높이를 넘는 배치에서 프리뷰 ≡ 커밋이 어긋난다 — B-35 결함 후보** (클램프 정합은 행동 변경이라 별도 판정 대기. R1은 현행 시맨틱을 그대로 보존하는 순수 통합으로 수행).
+
+**R4 — 자유 좌단 파생 (A7) — 통합 대상 아님 판정**: 조사 보고의 "4중"은 실측 결과 **1~3행 산술의 패턴 공유**(시작 상자+마우스 델타 파생)일 뿐 코드 블록 중복이 아니었다. 좌단/중심/양변 앵커로 소비 의미가 각기 달라 헬퍼화는 파라미터 수프가 된다 — 과도한 추상화 회피로 미수행.
+
+**R5 — 인코더 헬퍼·outside 예약·컨테이너 자격 (A5·A8)**:
+1. 인코더 공통 헬퍼(cross-page-geometry.ts): `spanPositionOf`(position 정규화 5중)·`spanPlacementOf`(SpanPlacement 조립 3중 — encodeSpanResizeRight 내부). 검출력: `spanPositionOf` 항상 static 변이 → move-content **4 FAIL**(Drop/Collapse absolute 인코딩 경로 실증). `spanPlacementOf` ownerPageIndex 오염 변이 → **0 FAIL — 선존 커버리지 갭 발견**(우측 다중면 리사이즈 샘플 부재; 리팩터링과 무관한 기존 공백, 회귀 표본 후보).
+2. A8 outside 진입 예약 3중 → `_reserveReparentOutside`(B-23 앵커 캡처·히트테스트 서프레션·중복 예약 no-op — 예약 객체 반환형으로 소비부 null 좁힘 제공). 2사이트는 완전 동일 블록, 1사이트(일반 outside 진입)는 클램프 앵커 + 위치 고정 대입을 동반 — 고정 대입은 신규 예약 시에만 수행(기존 앵커 보존)을 가드+주석으로 명시.
+3. `_findReparentContainer`의 frame 자격 검사 2중(`elementsFromPoint` 분기 ≡ 기하 보충 루프) → `_isFrameHostCandidate`(lock·비-frame 자식·table·편집 루트 스코프 — 탐지 경로 무관 동일 자격).
+
+**검증**: 전 크로스페이지 패밀리 ALL PASS(항목 수 §22.13과 동일) · tsc 0에러 · dist 스탬프 `59a27ae93cbe` · pdf-gen 40/40.
+
 ---
 
 ## 23. 추후 과제 — 즉시 착수 가능한 구현 지침 (미착수)
