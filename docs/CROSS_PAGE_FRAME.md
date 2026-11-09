@@ -1066,6 +1066,34 @@ R1 조사에서 발견해 후보로 보고했던 B-35를 수정했다. `declared
 
 **검증**: move-content 111 ALL PASS · document-edit 55 · geometry 104 · overlap 6 · threading 17 · fidelity 42 · print-node 14 · rotation 21 · overlap-node 16 · 브라우저 5종 · gutter 11 · rotation-reparent 5 · transient-image-overlay 4 · row-table · engine-node 25 ALL PASS · tsc 0에러 · dist 스탬프 `e2b8912f550b` · pdf-gen 40/40.
 
+### 22.16 B-36 — 걸침 수직 리사이즈 프리뷰 동등화 (2026-11-09, 사용자 보고)
+
+**사용자 보고**: "걸침 프레임에 대해 리사이즈 시에도 걸침이 아닌 프레임과 같이 미리보기가 가능해야 합니다."
+
+**실측 재현**: 걸침 프레임의 **하단 핸들** 드래그 중 DOM 박스 높이가 142.1px → 142.1px(동결), mouseup 커밋 때 196.5px로 점프. 비걸침 프레임은 같은 제스처에서 69.5px → 124.0px 실시간 추종. **원인**: `_spanResizePreview`가 상/하 핸들에서 `return null`(`if (!isLeft && !isRight)`)이라 수직 리사이즈가 프리뷰 없는 일반 setter 폴백으로 흘렀는데, 걸침 프레임은 선언 setter가 해석 렌더 박스를 갱신하지 못한다(B-16/C-3 — 해석은 문서 layout에서만 갱신) — 결과적으로 화면 동결 + 커밋 점프. 모서리(nw/ne/sw/se)도 수평 배치만 프리뷰하고 수직 성분을 무시했다(커밋은 `_applySpanResize`가 placement 후 computed.top/height를 덮어쓴다).
+
+**수정 (`_spanResizePreview` — 전 방향 프리뷰)**:
+1. **상/하 핸들**: descriptor 불변(수직 리사이즈는 걸침 배치를 바꾸지 않음)이므로, 커밋과 동일한 `_computeNewSize` 양자화 top/height를 현재 data에 덮어 `resolveCrossPage`로 재해석한 렌더 사각형을 인라인 박스로 보인다 — **프리뷰 ≡ 커밋(단일 소스 재해석)**. 비걸침 프레임은 기존 setter 경로가 이미 화면을 갱신하므로 계속 null로 개입하지 않는다.
+2. **모서리 수직 병합**: 스팬 배치 인코더 결과(좌/우)에 커밋과 동일 규칙(top: isTop만, height: 상/하 성분 모두)으로 computed.top/height를 병합해 재해석한다 — 단일 면 폴백(`declaredRenderRectOf`)에도 병합된 데이터를 쓴다.
+
+**회귀 표본** (move-content **X 섹션 신설 9항목 → 120항목**): 하단 핸들 +60px(≈3.3라인 → 양자화 +3)의 프리뷰 실시간성(mid inline 52.0mm·mid DOM 196.5px)·프리뷰≡커밋(mid DOM ≈ after DOM)·커밋 선언(height 11·descriptor 유지)·콘텐츠 보존, sw 모서리의 좌측 배치(col2→col1, 67.667→38.833mm)와 수직(52.0mm) 동시 반영·커밋(left 1·width 5·height 11)·콘텐츠 보존. **검출력 변이 실증**: (1) 수직 분기 되돌림 → mid 142.1px 동결·midStyle NaN **FAIL**(수정 전 결함 그대로 재현), (2) 코너 병합 제거 → midH 37.6mm(수평만) **FAIL** — 좌측 배치 단언은 통과해 정밀 귀속.
+
+**검증**: move-content 120 ALL PASS · document-edit 55 · geometry 104 · overlap 6 · threading 17 · fidelity 42 · print-node 14 · rotation 21 · overlap-node 16 · 브라우저 5종 · gutter 11 · rotation-reparent 5 · transient-image-overlay 4 · row-table · engine-node 25 ALL PASS · tsc 0에러 · dist 스탬프 `3cab12d4f1f8` · pdf-gen 40/40.
+
+**후속 보강 (텍스트 콘텐츠 리플로우)**: 사용자가 "미리보기 = 박스 외곽선이 아니라 크기 조정 중 **내용(특히 텍스트)이 실제 그 크기로 리플로우**되는 것"으로 명시했다. 실측: 비걸침은 리사이즈 중 텍스트가 실시간 재래핑(2단→1단, [4,6]→[10] 라인)인데 걸침은 동결(박스만 인라인 프리뷰, 텍스트 무변화)이었다. **원인**: 스팬 텍스트의 단/간격은 문서 레벨 해석(연속 균등 단)에서 오는데, 기존 프리뷰는 C-3(제스처 중 문단 재래핑·엔진 변이 금지)에 따라 인라인 박스만 반영했기 때문.
+
+**수정 (`_spanResizePreview` 오버라이드 반환 + `_applySpanResizeContentPreview`)**: 프리뷰 해석(`resolveCrossPage` 결과)을 `CrossPageSpanOverride`로 변환해 프레임 엔진에 `applyCrossPageSpan`으로 일시 적용 + `refreshCrossPageLayout`으로 DOM 재렌더 — 스팬 텍스트가 예정 기하로 재래핑된다. `applyCrossPageSpan`은 descriptor(`_data.crossPage`)와 `_dirty`를 건드리지 않는 일시 오버라이드(스냅숏 경계는 커밋 소유)라 제스처 중 안전하고, mouseup 커밋이 실제 해석으로 재적용한다. **단일 면 폴백(해석 null)은 재래핑을 건너뛴다** — 일시 de-span(`applyCrossPageSpan(null)`)은 제스처 중 `crossPageSpan` getter를 소거해 커밋 전 조회가 비걸침으로 보이는 부작용이 있었다(edit-browser C-5 "드래그 중 폭 라이브 갱신"이 이걸 적발 — span을 find로 못 잡아 midWidth undefined). 박스는 inline이 이미 단일 면 rect를 보이므로 콘텐츠만 마지막 다중 면 기하를 유지하고 커밋이 재적용한다.
+
+**C-3 스코핑 정리**: C-3의 "문단 재래핑 금지"는 F-6의 **문서 전체 재해석**(descriptor 변이 → `_requestDocumentLayout` → O(면수×프레임수²) + 관여 면 전 문단 재래핑)을 막는 계약이며, 여기서는 **단일 스팬 텍스트만 재래핑**한다(비걸침 리사이즈와 동일 비용 — 프레임 레벨, `DocumentEngine.layout()` 0회). edit-browser G-6(제스처 중 DocumentEngine.layout 0회)이 계속 통과해 스코핑을 실증한다.
+
+**회귀 표본 (X 섹션 +1 → 121항목)**: sw 모서리 좌측 배치 변경(총단수 7→8)에서 **드래그 중 텍스트 재래핑** 단언(before=7 · mid=8 · after=8 — 프리뷰≡커밋) 추가. **검출력**: `_applySpanResizeContentPreview` 호출 제거 변이 → mid=7(미재래핑)·after=8(커밋만) **FAIL** — 라이브 재래핑 부재 정밀 귀속.
+
+**후속 결함 (전환 콘텐츠 재래핑)**: 사용자 재보고 — "비걸침·걸침 리사이즈는 OK인데 비걸침↔걸침 **전환 후**부터 내용에 리사이즈 반영이 안 된다". 실측: 걸침→비걸침 축소(단일 면)에서 **재래핑이 끊겨** 콘텐츠가 마지막 다중 면 기하에 동결(7단 유지)했다. 원인은 단일 면 폴백에서 재래핑을 스킵(`if (!override) return`)한 것 — 일시 de-span의 `crossPageSpan` getter 소거 부작용(edit-browser C-5)을 회피하려던 조치였다.
+
+**수정 (최종 — 단일 면 오버라이드)**: 단일 면 폴백에서 `override: null`(de-span) 대신 **단일 면 오버라이드**(`totalColumns = 단일 면 width`, `spanWidthMm/spanHeightMm = 단일 면 rect`)를 반환한다 — `_spanGridOptions(span)`의 균등 단 그리드가 균등 페이지에서 소유 면 그리드와 **동일 열 폭**이라 커밋(비걸침 소유 면 그리드)과 정합하면서, 매 rAF 다른 오버라이드로 텍스트가 **축소 폭을 연속 추적**한다. de-span은 `_data.width`(원본)로 한 번만 재래핑하고 이후 `applyCrossPageSpan(null)`이 no-op이라 "전환 후 프레임 틀만 리사이즈"가 됐다. edit-browser C-5 find는 단일 면 오버라이드가 `crossPageSpan`을 유지하므로 원복했다. 이로써 비걸침→걸침(해석 오버라이드)과 걸침→비걸침(단일 면 오버라이드 연속 추적) **양방향**이 드래그 중 연속 재래핑된다.
+
+**회귀 표본 (Y 섹션 → 125항목)**: Y1 걸침→비걸침 **연속 축소**(7단→단일 면 4단→3단→2단, 드래그 중 다중 지점 단언·커밋 descriptor 소거)·Y2 비걸침→걸침(2단→4단 걸침, 해석 오버라이드·커밋 descriptor 생성) — 전환 중 텍스트 연속 재래핑 + 상태 전이 단언. **검출력**: de-span 되돌림 변이 → Y1 `samples=4단,4단,4단`(텍스트 동결) **FAIL** — "전환 후 틀만 리사이즈" 정밀 귀속.
+
 ---
 
 ## 23. 추후 과제 — 즉시 착수 가능한 구현 지침 (미착수)
