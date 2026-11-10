@@ -2,7 +2,6 @@ import { TableRowData, TableCellData, InheritStyle } from "@/types";
 import { genUUID } from "@/utils";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutPageElement } from "./page.element";
-import { LayoutFrameElement } from "./frame.element";
 import { LayoutTableCellElement } from "./td.element";
 
 const HOST_STYLE_ID = '__layout_host_style__';
@@ -306,12 +305,6 @@ export class LayoutTableRowElement extends HTMLElement {
     return Array.from(this.children).filter(
       (c): c is LayoutTableCellElement => c instanceof LayoutTableCellElement,
     );
-  }
-
-  get overlayElements(): LayoutFrameElement[] {
-    if (!this.parentElement) return [];
-    const parent = this.parentElement as unknown as { overlayElements?: LayoutFrameElement[] };
-    return parent.overlayElements ?? [];
   }
 }
 

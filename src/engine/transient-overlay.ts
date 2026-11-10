@@ -179,6 +179,11 @@ export class TransientOverlay {
     return this._source.renderZIndex;
   }
 
+  /** 유효 렌더 z-순서(소스 위임) — 단일 규칙 `renderZIndex`(D-12) 소비. */
+  get renderZIndex(): number {
+    return this._source.renderZIndex;
+  }
+
   /** 자식 엔진 (소스 위임) — `contentType === null` 컨테이너 분기 대응. */
   get childEngines() {
     return this._source.childEngines;

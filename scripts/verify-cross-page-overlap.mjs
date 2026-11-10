@@ -131,7 +131,7 @@ await page.evaluate(() => {
   });
   const p1 = document.getElementById('doc-p1');
   p1.appendChildData({
-    type: 'frame', id: 'frame-drag-over', left: 0, top: 22, width: 2, height: 8, position: 'static',
+    type: 'frame', id: 'frame-drag-over', left: 0, top: 22, width: 2, height: 8, position: 'static', zIndex: 5,
     children: [{ type: 'text-frame', content: '드래그 프레임 본문 텍스트입니다. ' }],
   });
 });
@@ -169,11 +169,11 @@ check('드롭 후: 임시 오버레이 해제 + 실제 FrameEngine으로 대체'
 await page.evaluate(() => {
   const p1 = document.getElementById('doc-p1');
   p1.appendChildData({
-    type: 'frame', id: 'frame-ms-ov-a', left: 0, top: 20, width: 2, height: 8, position: 'static',
+    type: 'frame', id: 'frame-ms-ov-a', left: 0, top: 20, width: 2, height: 8, position: 'static', zIndex: 5,
     children: [{ type: 'text-frame', content: '다중 A.' }],
   });
   p1.appendChildData({
-    type: 'frame', id: 'frame-ms-ov-b', left: 2, top: 20, width: 2, height: 8, position: 'static',
+    type: 'frame', id: 'frame-ms-ov-b', left: 2, top: 20, width: 2, height: 8, position: 'static', zIndex: 5,
     children: [{ type: 'text-frame', content: '다중 B.' }],
   });
 });

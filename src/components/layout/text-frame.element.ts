@@ -3,10 +3,8 @@ import { EditManager } from "@/edit/edit-manager";
 import { ColorRegistry, FontLoader } from "@/resource";
 import { InheritStyle, TextFrameData, TextFrameWrapMode, ParagraphStyle, RenderCompleteEventDetail, TextInlineData, TextStyle } from "@/types";
 import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay } from "@/utils";
-import { checkTextWrapMm } from "@/engine";
 import { DEFAULT_PARAGRAPH_RENDER_MODE, DEFAULT_CANVAS_DRAW_MODE, Z_INDEX_TEXTAREA } from "@/constants/defaults";
 import { LayoutFrameElement } from "./frame.element";
-import { LayoutImageElement } from "./image.element";
 import { LayoutColumnElement } from "./column.element";
 import { LayoutCanvasElement } from "./canvas.element";
 
@@ -447,43 +445,9 @@ export class LayoutTextFrameElement extends HTMLElement {
       const parentFrame = this.parentElement;
       if (parentFrame) {
         const parentFrameEngine = parentFrame.engine;
-        const transientOverlays = this._findPageElement()?.engine?.transientOverlays ?? [];
-        const baseOverlay: import("@/engine").FrameEngine[] = parentFrameEngine
-          ? parentFrameEngine.overlayElements
-          : [];
-        const relevantTransient = transientOverlays.filter(t =>
-          checkTextWrapMm(
-            {
-              absLeft: parentFrame.absLeft,
-              absTop: parentFrame.absTop,
-              absWidth: parentFrame.absWidth,
-              absHeight: parentFrame.absHeight,
-            },
-            t.absRect,
-          ),
-        );
-        const newOverlay = relevantTransient.length === 0
-          ? baseOverlay
-          : [...baseOverlay, ...relevantTransient];
-        const oldOverlay = this._model.data.overlayEngines;
-        const overlayChanged =
-          newOverlay.length !== oldOverlay.length ||
-          newOverlay.some((e, i) => e !== oldOverlay[i]);
-        if (overlayChanged) {
-          this._model.updateOverlayContext(
-            newOverlay,
-            {
-              absLeft: parentFrame.absLeft,
-              absTop: parentFrame.absTop,
-              absWidth: parentFrame.absWidth,
-              absHeight: parentFrame.absHeight,
-            },
-            {
-              ...this._inheritStyle!,
-              parentHeight: this.absHeight,
-              parentWidth: this.absWidth,
-            },
-          );
+        const pageEngine = this._findPageElement()?.engine;
+        if (pageEngine && parentFrameEngine) {
+          pageEngine.refreshTextFrameOverlay(parentFrameEngine);
         }
       }
       this._model.layoutText();
@@ -1203,52 +1167,6 @@ export class LayoutTextFrameElement extends HTMLElement {
   get absHeight() {
     if (!this._inheritStyle) return 0;
     return this._inheritStyle.parentHeight;
-  }
-
-  get overlayElements() {
-    // 부모의 overlayElements는 부모 frame 기준으로 교차를 판정하므로,
-    // textFrame 자체와 교차하지 않는 frame가 포함될 수 있다.
-    // textFrame 기준으로 다시 한 번 필터링한다.
-    const list: LayoutFrameElement[] = this.parentElement.overlayElements
-      .filter(el => {
-        if (el.contentType === 'image') {
-          const imgEl = el.contentElement as LayoutImageElement | null;
-          if (imgEl && imgEl.textWrapMode === 'none') return false;
-        }
-        if (el.contentType === 'text-frame') {
-          const paraEl = el.contentElement as LayoutTextFrameElement | null;
-          if (paraEl && paraEl.textWrapMode === 'none') return false;
-        }
-        if (el.contentType === null) {
-          const paraEl = el.querySelector('x-layout-text-frame') as LayoutTextFrameElement | null;
-          if (paraEl && paraEl.textWrapMode === 'none') return false;
-        }
-        return checkTextWrapMm(el, this);
-      });
-
-    const self: any = this;
-
-    let overlay = this.parentElement.items.filter(i => i.type === 'frame' && i !== self && i.zIndex > this.zIndex) as LayoutFrameElement[];
-    overlay = overlay.filter(i => {
-      if (i.contentType === 'image') {
-        const imgEl = i.contentElement as LayoutImageElement | null;
-        if (imgEl && imgEl.textWrapMode === 'none') return false;
-      }
-      if (i.contentType === 'text-frame') {
-        const paraEl = i.contentElement as LayoutTextFrameElement | null;
-        if (paraEl && paraEl.textWrapMode === 'none') return false;
-      }
-      if (i.contentType === null) {
-        const paraEl = i.querySelector('x-layout-text-frame') as LayoutTextFrameElement | null;
-        if (paraEl && paraEl.textWrapMode === 'none') return false;
-      }
-      return true;
-    });
-    overlay = overlay.filter(i => checkTextWrapMm(i, this));
-
-    list.push(...overlay);
-
-    return list;
   }
 
   get type() { return 'text-frame' as const; }

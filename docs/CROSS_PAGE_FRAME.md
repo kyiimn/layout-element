@@ -1223,6 +1223,112 @@ descriptor가 있으면 기존 값 그대로 유지(걸침 프레임 리사이�
 
 **검증**: tsc 0에러 · `verify-cross-page-owner-transition-overlap.mjs` 신설 6항목(사전 sibling 오버랩·좌향 드래그 중 소유 면 전환·드래그 중 foreign overlay 주입·커밋 대조·런타임 에러 0) · `verify-cross-page-resize-overlap-preview-sources.mjs` 신설 11항목(문제 A — 텍스트/빈 프레임 foreign overlay source 일반화) · overlap-node 16 · nested-overlap node 6/browser 7 · rotation-overlap 46 · rotation-transform 44 · cross-page-rotation 20 · move-content ALL PASS.
 
+### 22.24 오버랩 후보 필터 단일 루틴 통합 (`overlay-filter.ts`) (2026-11-10, 사용자 보고)
+
+**사용자 보고**: "걸침프레임(교차 페이지 스팬)의 오버랩 처리(z-index)가 이동(드래그)·커밋/배치·리사이즈 상태별로 다르다. 커밋/배치가 의도된 설계이므로 그것에 맞춰, 상태별로 루틴을 따로 두지 말고 공통 루틴으로 통합하라."
+
+**근본 원인**: 커밋/배치는 `FrameEngine.overlayElements` 게터가 z-순서(`e.zIndex > this.renderZIndex`)·textWrapMode(`none` 제외)·기하 교차(`checkTextWrapMm`) 3-게이트를 적용한다. 그러나 드래그 중 임시 오버레이 병합(`PageEngine._refreshTextFrameOverlays`)은 `_transientOverlays`를 `overlayElements`를 경유하지 않고 `checkTextWrapMm`(기하 교차)만 걸어 직접 concat했다. 결과적으로 드래그 중에는 z가 낮은 프레임도 회피되고, 커밋 후에는 게이트를 통과하지 못해 회피가 사라지는 불일치가 있었다. 이는 `§11.3`이 "(`transientOverlays` 채널은 `overlayElements`를 경유하지 않아 지금까지 드러나지 않았을 뿐)"이라고 이미 예고한 경로다.
+
+**수정**:
+1. `src/engine/overlay-filter.ts` 신설 — `OverlayCandidate`·`OverlayConsumer` 구조 인터페이스 + `filterOverlayCandidates(consumer, candidates)` 순수 함수. `overlayElements`의 3-게이트 로직을 그대로 추출(제네릭 `T extends OverlayCandidate`로 입력 타입 보존).
+2. `frame-engine.ts` `overlayElements` — 후보(형제 + foreign)에서 `e !== this` 제외 후 `filterOverlayCandidates(this, candidates)` 호출로 대체. 커밋/배치 경로 동작 byte-identical.
+3. `page-engine.ts` `_refreshTextFrameOverlays` — `checkTextWrapMm(be.absRect, t.absRect)` 단독 필터를 `filterOverlayCandidates(be, this._transientOverlays)`로 대체해 z-게이트·textWrapMode 게이트를 드래그 경로에도 동일 적용.
+
+**계약**: `TransientOverlay.zIndex`가 `source.renderZIndex`를 위임(§11.3)하므로, 드래그 후보가 커밋 경로와 동일한 `renderZIndex` 비교를 받는다. 엔진-우선 원칙 유지(순수 함수, DOM 무참조, `verify-engine-node.mjs` 통과). 기하 게이트 기준이 `be.absRect` → `be.rotatedAabbOf()`로 승격되어 회전 소비자 프레임에서도 커밋 경로와 정합(비회전은 byte-identical). 문서/표 엔진 파일 수정 0건.
+
+**검증**: tsc 0에러 · `verify-engine-node.mjs` 25 · `verify-cross-page-overlap.mjs` 6(드래그 중 TransientOverlay 주입 → 드롭 후 FrameEngine 대체) · `verify-cross-page-overlap-node.mjs` 16 · `verify-cross-page-nested-overlap-node.mjs` 6 · `verify-cross-page-resize-overlap-preview.mjs` 6 · `verify-cross-page-resize-overlap-preview-sources.mjs` 11 · `verify-transient-image-overlay.mjs` 4 · `verify-overlap-none.mjs` 7 · `verify-document-edit.mjs` 55 ALL PASS.
+
+### 22.25 렌더 z-순서 단일 규칙 통합 (`renderZIndex` — 페인트·회피·인쇄) (2026-11-10, 사용자 보고)
+
+**사용자 보고**: "2·3페이지 사이에 걸친 프레임이 이동(드래그) 시에는 3페이지 텍스트프레임 위에, 놓으면(커밋) 그 아래로 온다." — 시각 페인트 순서가 드래그/커밋 간에 불일치.
+
+**근본 원인**: D-12(스팬 z≥1)를 구현하는 데 **이중 소스**가 있었다 — B-4가 이미 "스팬 z≥1을 `_data.zIndex` 변이로 처리하면 DOM/round-trip 이중 소스"로 경고하고 `renderZIndex` 단일 규칙을 택했지만, 그 규칙이 **텍스트 회피에만** 적용되고 있었다. DOM 페인트(`frame.element.ts _applyStyle`의 `this.zIndex`)·인쇄(`Math.max(1, frame.zIndex)` 직접 복사)·회피 후보(선언 `zIndex`)는 여전히 선언값을 써서, 스팬의 유효 z가 커밋/드래그 간에 갈렸다.
+
+**수정** — 렌더 결정 전부를 `renderZIndex`(스팬 `max(1, zIndex)`) 단일 규칙으로 통합:
+1. `frame.element.ts` — `renderZIndex` getter 신설(엔진 위임, 엔진 없으면 `zIndex` 폴백), `_applyStyle` 페인트 `zIndex: ${this.renderZIndex}`.
+2. `overlay-filter.ts` — 후보 인터페이스·필터를 `renderZIndex`로(양쪽 모두 유효 렌더 z 비교 — §22.24의 후속).
+3. `transient-overlay.ts` — `renderZIndex` getter 추가(소스 `renderZIndex` 위임).
+4. `document-engine.ts`(676·796)·`page-engine.ts`(1091) — 인쇄 z 순서를 `Math.max(1, …)` 직접 복사 → `frame.renderZIndex`로.
+
+**계약**: 선언 `zIndex`는 사용자 순서(bring-to-front `maxZ+1`, reparent, role 복원, 직렬화) 전용으로 유지하고, 렌더 페인트·회피·인쇄는 `renderZIndex`만 쓴다. 인코더의 `zIndex = Math.max(1, …)` 강제는 유지(직렬화 값 보존·역호환)하되 이제 무해한 중복이 됐다. 렌더 정렬(`frame/page/td.element.ts`의 `render()` 재귀 순서)은 중첩 콘텐츠(비스팬) 정렬이라 선언 `zIndex` 그대로 — 페인트와 무관.
+
+**검증**: tsc 0에러 · `verify-engine-node.mjs` 25 · `verify-cross-page-overlap.mjs` 6 · `verify-cross-page-overlap-node.mjs` 16 · `verify-cross-page-print-node.mjs` 14(zIndex ≥ 1·비걸침 byte-identical) · `verify-cross-page-fidelity.mjs` 42 · `verify-cross-page-render-browser.mjs` ALL PASS(A8 스팬 z≥1·containment·canvas bleed) · `verify-rotation-overlap.mjs` 46 · `verify-cross-page-nested-overlap-node.mjs` 6 · `verify-print-image-overlap.mjs` 18 · `verify-overlap-none.mjs` 7 · `verify-document-edit.mjs` 55 ALL PASS.
+
+### 22.26 오버랩 wrapMode 판정 단일 헬퍼 (`getOverlayWrapMode`) (2026-11-10, 리팩터링 요청)
+
+**요청**: "textWrapMode none 제외·z 비교·교차 판정이 여러 곳에 반복 구현돼 관리 포인트가 많다 — 오버랩 엔진에 통합하라."
+
+**근본 원인**: "후보가 textWrapMode 'none'이면 회피에서 제외"라는 3분기(image/text-frame/컨테이너) 판정이 (1) `filterOverlayCandidates` 인라인, (2) `document-engine._wrapModeOf`(단순 1분기 — 컨테이너 누락 + 기본값 `'frame'` 오기재), (3) `_registerInbound` 인라인으로 3벌 중복돼 있었다. 더불어 실제 값은 `'bounding-box'`인데 `document-engine`/`cross-page-span` 타입이 `'frame'`(유효하지 않은 값)으로 남아 불일치했다.
+
+**수정**:
+1. `overlay-filter.ts` — `getOverlayWrapMode(candidate)` 단일 헬퍼 신설(image `?? 'contour'`, text-frame `?? 'bounding-box'`, 컨테이너는 자식 `TextFrameEngine` 위임, table 'bounding-box'). `filterOverlayCandidates`가 이를 소비해 인라인 3분기 제거.
+2. `document-engine.ts` — `_wrapModeOf` 메서드 제거, `_spanOverlaySet`·`_enumerateForeignPairs`·토폴로지 키·`_registerInbound` 전부 `getOverlayWrapMode`로 교체. 컨테이너 프레임 누락 + `'frame'` 기본값 오기재 교정.
+3. `cross-page-span.ts` — `CrossPageInboundEntry.textWrapMode` 타입 `'frame'` → `'bounding-box'`.
+
+**계약**: `getOverlayWrapMode`는 구조 인터페이스(`WrapModeCandidate` = contentType/contentElement/childEngines)로 동작해 `FrameEngine`·`TransientOverlay` 양쪽이 충족 — `TransientOverlay`는 `contentType`/`contentElement`/`childEngines`를 소스에 위임.
+
+**검증**: tsc 0에러 · `verify-engine-node.mjs` 25 · `verify-cross-page-overlap-node.mjs` 16 · `verify-cross-page-fidelity.mjs` 42 · `verify-cross-page-print-node.mjs` 14 · `verify-overlap-none.mjs` 7 · `verify-cross-page-render-browser.mjs` ALL PASS · `verify-document-edit.mjs` 55 · `verify-rotation-overlap.mjs` 46 · `verify-cross-page-nested-overlap-node.mjs` 6 · `verify-print-image-overlap.mjs` 18 ALL PASS.
+
+### 22.27 미사용 DOM `overlayElements` 게터 제거 (2026-11-10, 호출 여부 조사)
+
+**요청**: "DOM `overlayElements` getter의 실제 호출 여부를 조사해 사용하지 않으면 제거하라."
+
+**조사 결과**: DOM 측 `overlayElements` 게터 6개(`frame.element.ts`·`text-frame.element.ts`·`image.element.ts`·`table.element.ts`·`td.element.ts`·`tr.element.ts`)는 전부 **미호출(dead)**이었다 — 실제 렌더링/편집은 전부 엔진 `overlayElements`(`parentFrameEngine.overlayElements`, `this._engine.overlayElements`)를 소비하고, DOM 게터들은 서로 위임만 할 뿐 최종 소비자가 없었다. "재렌더 대상 수집"으로 문서화돼 있던 `_collectAffectedTextFrames`도 `overlayElements`를 사용하지 않았다(문서 stale).
+
+**수정**:
+1. `frame.element.ts`·`text-frame.element.ts`·`image.element.ts`·`table.element.ts`·`td.element.ts`·`tr.element.ts` — `get overlayElements()` 게터 6개 제거.
+2. `text-frame.element.ts` — `LayoutImageElement` import 제거, `tr.element.ts` — `LayoutFrameElement` import 제거(게터 시그니처 전용이던 것).
+3. `docs/API.md` — `LayoutFrameElement.overlayElements`·`LayoutTextFrameElement.overlayElements` 항목 2개 제거.
+
+**계약**: DOM 요소는 오버랩을 계산하지 않는다 — 엔진 `FrameEngine.overlayElements`가 단일 소스(엔진-우선 원칙). 엔진 `overlayElements`(FrameEngine/PageEngine/TableCellEngine)는 유지.
+
+**검증**: tsc 0에러 · `verify-engine-node.mjs` 25 · `verify-cross-page-render-browser.mjs` ALL PASS · `verify-document-edit.mjs` 55 ALL PASS.
+
+### 22.28 DOM 렌더 경로 임시 오버레이 z-게이트 누락 (2026-11-10, 사용자 보고 beaefe7c)
+
+**사용자 보고**: "걸친 텍스트프레임을 드래그로 이동할 때, 3페이지 텍스트프레임이 이동 중인 프레임을 회피한다(상호 회피). 커밋하면 정상(단방향)."
+
+**근본 원인**: 드래그 중 임시 오버레이(`TransientOverlay`)를 문단 `overlayEngines`에 병합하는 지점이 **두 곳** 있었는데, §22.24에서 `PageEngine._refreshTextFrameOverlays`(엔진)만 z-게이트로 통합하고, **`LayoutTextFrameElement.render()`의 else 분기(DOM 재렌더 경로, `text-frame.element.ts` L449~463)는 `checkTextWrapMm` 단독 필터(z-게이트 없음)로 남아** 있었다. 실데이터(beaefe7c v8)에서 스팬 z=1 vs 3페이지 텍스트 z=2이므로, DOM 경로가 z 무관하게 주입해 3페이지 텍스트가 스팬을 잘못 회피했다(커밋 경로는 `_enumerateForeignPairs`의 `renderZIndex >` 게이트로 정상).
+
+**수정** (1차 z-게이트 교정 후, 병합·갱신 로직 자체를 엔진 단일 소스로 승격):
+1. `overlay-filter.ts`(신설) — `filterOverlayCandidates`(z·wrapMode·기하 게이트 순수 함수) + `getOverlayWrapMode` + `OverlayCandidate`/`WrapModeCandidate`/`OverlayConsumer`. 커밋 경로와 드래그 경로가 동일 게이트를 공유.
+2. `page-engine.ts` — 단일 소스 메서드 2개 신설:
+   - `computeOverlayForTextFrame(frameEngine)`: `FrameEngine.overlayElements` + `_transientOverlays`를 `filterOverlayCandidates`로 병합해 최종 오버랩 목록 반환.
+   - `refreshTextFrameOverlay(frameEngine)`: 병합 + `updateOverlayContext`(absRect·`_buildInheritStyle`·**`absTransformS`** 포함) + `layoutText`를 한 번에 수행하는 단일 프레임 갱신. `_refreshTextFrameOverlays`가 이를 호출.
+3. `text-frame.element.ts` — DOM `render()` else 분기의 자체 병합·`updateOverlayContext` 로직을 **전부 제거**하고 `pageEngine.refreshTextFrameOverlay(parentFrameEngine)` 호출로 대체(엔진 소비만, 중복 구현·`absTransform` 인자 누락 없음).
+4. `engine/index.ts` — `overlay-filter` export 추가.
+5. `verify-cross-page-overlap.mjs` — 드래그 프레임에 `zIndex: 5` 부여(동률 z=0이던 픽스처가 D-7 '엄격히 높은 z만 회피'와 모순됐던 옛 동작을 검증했음 — 메커니즘 검증은 유지하되 유효한 z-게이트 통과 케이스로 교정).
+
+**계약**: D-7("텍스트는 z가 엄격히 높은 교차 프레임만 회피")을 드래그 임시 오버레이에도 동일 적용. 오버랩 **병합·갱신 규칙의 단일 소스는 `PageEngine.refreshTextFrameOverlay`(내부 `computeOverlayForTextFrame`)** — 엔진 일괄 갱신(`_refreshTextFrameOverlays`)과 DOM 문단 재렌더(`render()`)가 동일 메서드를 호출하므로, 규칙·`absTransform` 인자 불일치가 구조적으로 재발하지 않는다.
+
+**검증**: tsc 0에러 · `verify-cross-page-overlap.mjs` 6 · `verify-cross-page-overlap-node.mjs` 16 · `verify-cross-page-fidelity.mjs` 42 · `verify-cross-page-render-browser.mjs` ALL PASS · `verify-cross-page-move-content.mjs` 128 ALL PASS · `verify-document-edit.mjs` 55 · `verify-engine-node.mjs` 25 ALL PASS.
+
+### 22.29 걸침→비걸침(단일 면 수렴) 좌측 리사이즈 중 foreign overlay 좌표 발산 (2026-11-10, 사용자 보고)
+
+**사용자 보고**: "2·3페이지에 걸친 텍스트프레임(2페이지 소유)이 있고 3페이지에 오버랩된 이미지가 있을 때, 걸침 프레임의 좌측면을 우향 리사이즈 드래그해 2페이지 소유 스팬이 3페이지 비걸침(단일 면) 상태로 수렴하면, 드래그 중(계속 드래그중) 오버랩 회피가 누락된다. 커밋하면 정상."
+
+**근본 원인**: `_spanResizePreview`의 **단일 면(수렴) 분기**가 `singleFaceOverride.renderRect`를 `declaredRenderRectOf(previewFd, ownerEntry, offsetMm)`로 계산해 **`offsetMm`이 섞인 좌표**를 주입했다. 반면 걸침 유지(resolution) 분기는 `override.renderRect`에 `resolution.renderRect`(offset 없는 소유 면 로컬)를 주입하고 인라인 `rect`에만 `+offsetMm`을 더했다 — 두 분기의 `renderRect` 좌표계가 불일치. 수렴 시 `absLeft`/`rotatedAabbOf()`가 소유 면(3페이지) 로컬이 아니라 offset(≈페이지 폭)만큼 밀린 좌표를 반환해, 3페이지 이미지(`rotatedAabbOf` = 페이지 로컬)와의 `checkTextWrapMm` 교차 판정이 어긋나 `_spanOverlaySet`이 이미지를 놓쳤다(오버랩 회피 누락). 커밋은 `doc.layout`이 프레임을 3페이지로 reparent해 페이지 로컬 좌표가 재정렬되므로 정상이었다.
+
+**수정**:
+1. `layout-edit-controller.ts` — `_spanResizePreview` 단일 면 분기에서 오버라이드용 `renderRect`를 `declaredRenderRectOf(previewFd, ownerEntry, 0)`(offset 없는 소유 면 로컬)으로 분리하고, 인라인 `rect`는 기존대로 `offsetMm` 적용(물리 부모 기준 표시). `spanWidthMm`/`spanHeightMm`은 offset 무관(폭·높이 동일)이라 동일 값.
+
+**계약**: `CrossPageSpanOverride.renderRect`는 **항상 소유 면 로컬** — 걸침 유지·수렴 양 분기 공통. `absLeft`/`absTop`/`absRect`/`rotatedAabbOf()`/`absTransform`은 이 renderRect를 단일 소스로 하므로, 오버랩 판정 좌표계가 소유 면 전환(걸침→비걸침)과 무관하게 타 면 프레임과 정합한다. 프리뷰 ≡ 커밋(C-5) — 커밋 reparent의 페이지 로컬 재정렬과 동일 좌표계.
+
+**검증**: tsc 0에러 · `verify-cross-page-resize-collapse-overlap.mjs` 신설 6항목(사전 foreign 주입·좌측 리사이즈 단일 면 수렴(owner=2)·드래그 중 오버랩 유지·커밋 대조·런타임 에러 0 — 수정 전 검출력 실증: offset 복원 시 "드래그 중 오버랩 유지" FAIL) · `verify-cross-page-geometry.mjs` 111 · `verify-cross-page-fidelity.mjs` 42 · `verify-cross-page-overlap-node.mjs` 16 · `verify-cross-page-resize-overlap-preview.mjs` 6 · `verify-cross-page-owner-transition-overlap.mjs` 6 · `verify-cross-page-move-content.mjs` ALL PASS · `verify-document-edit.mjs` 55 ALL PASS.
+
+### 22.30 걸침→비걸침(단일 면 수렴) move(드래그) 중 foreign overlay 좌표 발산 (2026-11-10, 사용자 보고)
+
+**사용자 보고**: "리사이즈는 정상인데, 걸침→비걸침 move(드래그) 시 오버랩 처리가 이상해진다." (§22.29 리사이즈 수렴 수정 후 후속 보고 — move 경로에도 동일 결함 존재.)
+
+**근본 원인**: §22.29와 **동일한 좌표 발산**이 move 경로(`_spanDragPreviewRect`의 단일 면 수렴 분기)에도 있었다. `collapseRect = declaredRenderRectOf(collapse.frameData, newOwnerEntry, newOwnerEntry.leftMm - ctx.ownerEntry.leftMm)`로 offset이 섞인 좌표를 `singleFaceOverride.renderRect`에 주입 → `absLeft`/`rotatedAabbOf`가 소유 면(3페이지) 로컬이 아니라 offset(≈페이지 폭)만큼 밀려 타 면 이미지와 교차 판정 누락. 걸침 유지(resolution) 분기는 `override.renderRect = resolution.renderRect`(offset 없는 소유 면 로컬)라 정상이었다.
+
+**수정**:
+1. `layout-edit-controller.ts` — `_spanDragPreviewRect` 단일 면 분기에서 오버라이드용 `renderRect`를 `declaredRenderRectOf(collapse.frameData, newOwnerEntry, 0)`(offset 없는 소유 면 로컬)으로 분리. 인라인 반환(`{ ...collapseRect, override }`)은 offset 유지(물리 부모 기준 표시).
+
+**계약**: §22.29와 동일 — `CrossPageSpanOverride.renderRect`는 항상 소유 면 로컬. 리사이즈·move 양 경로의 수렴 분기가 같은 규칙을 공유한다.
+
+**검증**: tsc 0에러 · `verify-cross-page-move-collapse-overlap.mjs` 신설 6항목(사전 foreign 주입·우향 move 단일 면 수렴(owner=2)·드래그 중 오버랩 유지·커밋 대조·런타임 에러 0) · `verify-cross-page-geometry.mjs` 111 · `verify-cross-page-fidelity.mjs` 42 · `verify-cross-page-overlap-node.mjs` 16 · `verify-cross-page-resize-overlap-preview.mjs` 6 · `verify-cross-page-owner-transition-overlap.mjs` 6 · `verify-cross-page-resize-collapse-overlap.mjs` 6 · `verify-cross-page-move-content.mjs` ALL PASS · `verify-cross-page-render-browser.mjs` ALL PASS · `verify-document-edit.mjs` 55 ALL PASS.
+
 ---
 
 ## 23. 추후 과제 — 즉시 착수 가능한 구현 지침 (미착수)

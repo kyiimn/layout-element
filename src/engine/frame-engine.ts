@@ -21,6 +21,7 @@ import type { RgbaData } from "./image-engine";
 import { TextFrameEngine } from "./text-frame-engine";
 import { TableEngine, TableCellEngine } from "./table-engine";
 import { checkTextWrapMm } from "./overlap-engine";
+import { filterOverlayCandidates } from "./overlay-filter";
 import type { FrameEngineParent } from "./types";
 import { PageEngine, generateEngineId } from "./page-engine";
 import { DEFAULT_BORDER_STYLE } from "@/constants";
@@ -890,29 +891,9 @@ export class FrameEngine {
       list.push(...parentOverlay.filter(e => checkTextWrapMm(e.rotatedAabbOf(), this.rotatedAabbOf())));
     }
 
-    const self = this;
-    let overlay = [...siblingFramees, ...foreignFramees].filter(
-      e => e !== self && e.zIndex > this.renderZIndex,
-    );
-    overlay = overlay.filter(e => {
-      const ct = e.contentType;
-      if (ct === 'image') {
-        const img = e.contentElement as ImageEngine | null;
-        if (img && img.textWrapMode === 'none') return false;
-      }
-      if (ct === 'text-frame') {
-        const para = e.contentElement as TextFrameEngine | null;
-        if (para && para.textWrapMode === 'none') return false;
-      }
-      if (ct === null) {
-        const para = e.childEngines.find(ce => ce instanceof TextFrameEngine) as TextFrameEngine | undefined;
-        if (para && para.textWrapMode === 'none') return false;
-      }
-      return true;
-    });
-    overlay = overlay.filter(e => checkTextWrapMm(e.rotatedAabbOf(), this.rotatedAabbOf()));
-
-    list.push(...overlay);
+    // 자기 자신을 제외한 후보를 단일 오버랩 필터 루틴으로 거른다(커밋/드래그 공유).
+    const candidates = [...siblingFramees, ...foreignFramees].filter(e => e !== this);
+    list.push(...filterOverlayCandidates(this, candidates));
 
     this._overlayElementsCache = list;
     this._overlaySelfGen = selfGen;

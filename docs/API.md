@@ -431,7 +431,6 @@ class LayoutFrameElement extends HTMLElement
 | `parentModel` | `GridCalculatorEngine \| undefined` | — | 부모 계산기. |
 | `engine` | `FrameEngine \| undefined` | — | 프레임 엔진 (절대 좌표, 오버레이, contentType). |
 | `items` | `(Frame \| TextFrame \| Image)[]` | — | 직속 자식 요소 배열. |
-| `overlayElements` | `LayoutFrameElement[]` | — | 오버랩된 형제 프레임들. |
 | `contentType` | `'image' \| 'text-frame' \| 'table' \| null` | — | 자식이 1개일 때 그 타입. `'table'`은 `LayoutTableElement` 자식을 나타냄. |
 | `type` | `'frame'` | — | 타입 리터럴. |
 
@@ -561,7 +560,6 @@ class LayoutTextFrameElement extends HTMLElement
 | `relLeft` / `relTop` | `number` (mm) | 부모 기준 상대 위치. |
 | `absLeft` / `absTop` | `number` (mm) | 루트 기준 절대 위치. |
 | `absWidth` / `absHeight` | `number` (mm) | 절대 크기 (InheritStyle 기준). |
-| `overlayElements` | `LayoutFrameElement[]` | 오버랩된 형제 프레임. |
 | `type` | `'text-frame'` | 타입 리터럴. |
 | `zIndex` | `number` | 렌더링 순서. |
 | `totalChars` | `number` | 입력된 텍스트의 총 문자 수 (`\n` 제외). 엔진의 `totalChars` 전달. 엔진이 없으면 0. |

@@ -577,7 +577,7 @@ export class LayoutFrameElement extends HTMLElement {
         position: 'absolute',
         top: styleTop,
         width: styleWidth,
-        zIndex: `${this.zIndex}`,
+        zIndex: `${this.renderZIndex}`,
         transformOrigin: 'center center',
         backgroundColor: this._backgroundColor
           ? colorRegistry.getCSSColor(this._backgroundColor) +
@@ -1352,6 +1352,10 @@ export class LayoutFrameElement extends HTMLElement {
     if (this._role === 'header') return Z_INDEX_ROLE_HEADER;
     return this._zIndex;
   }
+  /** 렌더 z-순서 — 걸침(스팬) 프레임은 최소 1(D-12). 엔진 `renderZIndex` 단일 규칙 위임. */
+  get renderZIndex(): number {
+    return this._engine?.renderZIndex ?? this.zIndex;
+  }
   get backgroundColor() { return this._backgroundColor; }
   get backgroundOpacity() { return this._backgroundOpacity; }
   get borderColor() { return this._borderColor; }
@@ -1546,19 +1550,6 @@ export class LayoutFrameElement extends HTMLElement {
   get absWidth() { return this._engine?.absWidth ?? 0; }
 
   get absHeight(): number { return this._engine?.absHeight ?? 0; }
-
-  get overlayElements(): LayoutFrameElement[] {
-    if (!this._engine) return [];
-    const engineOverlay = this._engine.overlayElements;
-    return engineOverlay
-      .map(e => {
-        const id = e.data.id;
-        if (!id) return undefined;
-        const pageEl = this._findPageElement();
-        return pageEl?.querySelector('#' + CSS.escape(id)) as LayoutFrameElement | null;
-      })
-      .filter((el): el is LayoutFrameElement => el instanceof LayoutFrameElement);
-  }
 
   get type() { return 'frame' as const; }
 

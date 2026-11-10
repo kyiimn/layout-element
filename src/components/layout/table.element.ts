@@ -1113,12 +1113,6 @@ export class LayoutTableElement extends HTMLElement {
       (c): c is LayoutTableRowElement => c instanceof LayoutTableRowElement,
     );
   }
-
-  get overlayElements(): LayoutFrameElement[] {
-    if (!this.parentElement) return [];
-    const parent = this.parentElement as unknown as { overlayElements?: LayoutFrameElement[] };
-    return parent.overlayElements ?? [];
-  }
 }
 
 customElements.define('x-layout-table', LayoutTableElement);

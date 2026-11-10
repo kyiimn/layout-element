@@ -27,7 +27,7 @@ import { TextFrameEngine } from "./text-frame-engine";
 import { TableEngine, TableCellEngine } from "./table-engine";
 import { prepareImageDecoder } from "./image-decoder";
 import { computeLineHeightMm, resolveLineGap } from "./line-height";
-import { checkTextWrapMm } from "./overlap-engine";
+import { filterOverlayCandidates } from "./overlay-filter";
 import { DEFAULT_LINE_GAP_MODE } from "@/constants";
 
 let _engineIdCounter = 0;
@@ -1088,7 +1088,7 @@ export class PageEngine {
   get printPostData(): PrintPostData[] {
     if (this._dirty) throw createDirtyError('PageEngine');
     const data: PrintPostData[] = [];
-    const sorted = [...this._childFrameEngines].sort((a, b) => a.zIndex - b.zIndex);
+    const sorted = [...this._childFrameEngines].sort((a, b) => a.renderZIndex - b.renderZIndex);
     for (const frameEngine of sorted) {
       // 걸침 프레임은 면 경계를 넘어 그려지므로 일반 아이템에서 제외하고
       // 문서 레벨 `crossPagePrintSnippets`로 1회 추출한다(§12).
@@ -1234,6 +1234,72 @@ export class PageEngine {
   }
 
   /**
+   * 문단을 감싸는 프레임의 최종 오버랩 목록(커밋 기본 + 드래그 임시)을 계산한다.
+   *
+   * `FrameEngine.overlayElements`(커밋/배치)와 `_transientOverlays`(크로스페이지
+   * 드래그 임시)를 `filterOverlayCandidates` 단일 게이트로 병합한다. 오버랩 병합
+   * 규칙의 단일 소스로, 엔진 일괄 갱신과 DOM 문단 재렌더가 동일 결과를 공유한다.
+   *
+   * `frameEngine`은 문단을 직접 감싸는 부모 프레임 엔진이며, 그 내부의 모든
+   * textFrame에 동일한 오버랩 목록이 적용된다(overlay 판정은 부모 프레임 기준).
+   *
+   * @param frameEngine - 문단을 감싸는 부모 프레임 엔진
+   * @returns 병합된 오버랩 엔진 배열 (기본 + 임시, z·wrapMode·기하 게이트 통과분)
+   *
+   * @example
+   * ```ts
+   * const overlay = this.computeOverlayForTextFrame(parentFrameEngine);
+   * textFrameEngine.updateOverlayContext(overlay, parentFrameEngine.absRect, inheritStyle);
+   * ```
+   */
+  public computeOverlayForTextFrame(frameEngine: FrameEngine): FrameEngine[] {
+    const baseOverlay = frameEngine.overlayElements;
+    const relevantTransient = filterOverlayCandidates(frameEngine, this._transientOverlays);
+    return relevantTransient.length === 0
+      ? baseOverlay
+      : [...baseOverlay, ...relevantTransient];
+  }
+
+  /**
+   * 단일 프레임의 문단(textFrame) 오버랩 문맥을 갱신하고 재래핑한다.
+   *
+   * `computeOverlayForTextFrame`으로 오버랩을 병합하고, 변경 시 `updateOverlayContext`를
+   * `frameEngine.absRect`·`_buildInheritStyle`·`absTransformS`(승격된 소유 프레임
+   * 아핀)로 호출한 뒤 `layoutText()`로 재래핑한다. 오버랩 변경이 없고 레이아웃 캐시가
+   * 있으면 갱신을 스킵한다. 엔진 일괄 갱신(`_refreshTextFrameOverlays`)과 DOM 문단
+   * 재렌더(`render()`)가 동일한 이 메서드를 호출하여, `absTransform` 등 인자 누락으로
+   * 인한 경로 간 불일치가 발생하지 않는다.
+   *
+   * @param frameEngine - 문단을 감싸는 부모 프레임 엔진
+   */
+  public refreshTextFrameOverlay(frameEngine: FrameEngine): void {
+    const newOverlay = this.computeOverlayForTextFrame(frameEngine);
+    const inheritStyle = this._buildInheritStyle(frameEngine.data, frameEngine.parent);
+    for (const ce of frameEngine.childEngines) {
+      if (!(ce instanceof TextFrameEngine)) continue;
+      const oldOverlay = ce.data.overlayEngines;
+      const overlayChanged =
+        newOverlay.length !== oldOverlay.length ||
+        newOverlay.some((e, i) => e !== oldOverlay[i]);
+      if (overlayChanged) {
+        ce.updateOverlayContext(
+          newOverlay,
+          frameEngine.absRect,
+          {
+            ...inheritStyle,
+            parentHeight: frameEngine.absHeight,
+            parentWidth: frameEngine.absWidth,
+          },
+          frameEngine.absTransformS,
+        );
+        ce.layoutText();
+      } else if (!ce.hasLayoutCache) {
+        ce.layoutText();
+      }
+    }
+  }
+
+  /**
    * 모든 프레임의 textFrame overlayEngines를 갱신한다.
    *
    * 엔진 우선 원칙: 엔진 트리가 단일 소스 오브 트루스로 overlay 관계를 결정한다.
@@ -1247,40 +1313,9 @@ export class PageEngine {
    */
   private _refreshTextFrameOverlays(frameEngines: FrameEngine[]): void {
     for (const be of frameEngines) {
-      const inheritStyle = this._buildInheritStyle(be.data, be.parent);
-      const childEngines = be.childEngines;
-      for (const ce of childEngines) {
-        if (ce instanceof TextFrameEngine) {
-          const baseOverlay = be.overlayElements;
-          // 문단의 부모 프레임(be)이 임시 오버레이와 교차할 때만 병합한다 —
-          // 교차하지 않는 문단은 재래핑 비용을 지불하지 않는다 (동일 페이지
-          // 드래그의 형제 교차 수집과 동일한 관문).
-          const relevantTransient = this._transientOverlays.filter(t =>
-            checkTextWrapMm(be.absRect, t.absRect),
-          );
-          const newOverlay = relevantTransient.length === 0
-            ? baseOverlay
-            : [...baseOverlay, ...relevantTransient];
-          const oldOverlay = ce.data.overlayEngines;
-          const overlayChanged =
-            newOverlay.length !== oldOverlay.length ||
-            newOverlay.some((e, i) => e !== oldOverlay[i]);
-          if (overlayChanged) {
-            ce.updateOverlayContext(
-              newOverlay,
-              be.absRect,
-              {
-                ...inheritStyle,
-                parentHeight: be.absHeight,
-                parentWidth: be.absWidth,
-              },
-              be.absTransformS,
-            );
-            ce.layoutText();
-          } else if (!ce.hasLayoutCache) {
-            ce.layoutText();
-          }
-        } else if (ce instanceof TableEngine) {
+      this.refreshTextFrameOverlay(be);
+      for (const ce of be.childEngines) {
+        if (ce instanceof TableEngine) {
           for (const rowEngine of ce.rowEngines) {
             for (const cellEngine of rowEngine.cellEngines) {
               const cellFrame = cellEngine.frameEngine;

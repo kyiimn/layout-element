@@ -912,12 +912,6 @@ export class LayoutTableCellElement extends HTMLElement {
     return this._cellEngine?.height ?? this._height;
   }
 
-  get overlayElements(): LayoutFrameElement[] {
-    if (!this.parentElement) return [];
-    const parent = this.parentElement as unknown as { overlayElements?: LayoutFrameElement[] };
-    return parent.overlayElements ?? [];
-  }
-
   get model(): GridCalculatorEngine | undefined {
     return this._cellEngine?.gridCalculator ?? this._model;
   }

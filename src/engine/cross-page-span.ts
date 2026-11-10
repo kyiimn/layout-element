@@ -56,7 +56,7 @@ export type CrossPageInboundEntry = {
   zIndex: number;
   rotationDeg?: number;
   contentType: 'text-frame' | 'image' | 'table' | null;
-  textWrapMode: 'contour' | 'frame' | 'none';
+  textWrapMode: 'contour' | 'bounding-box' | 'none';
   /** 이 면 로컬 mm (음수 x 허용) */
   renderRectLocal: CrossPageRect;
   /** 소유-로컬 원본 (인쇄·재인코딩 기준) */

@@ -902,9 +902,5 @@ export class LayoutImageElement extends HTMLElement {
     if (!this._inheritStyle) return 0;
     return this._inheritStyle.parentHeight;
   }
-
-  get overlayElements() {
-    return this.parentElement.overlayElements;
-  }
 }
 customElements.define("x-layout-image", LayoutImageElement);

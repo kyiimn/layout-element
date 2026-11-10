@@ -2712,10 +2712,11 @@ export class LayoutEditController {
     // 한 번만 재래핑하고 이후 no-op이라 축소 폭을 추적하지 못한다.
     const ownerEntry = newOwnerEntry ?? ctx.ownerEntry;
     const rect = declaredRenderRectOf(previewFd, ownerEntry, offsetMm);
+    const ownerLocalRect = declaredRenderRectOf(previewFd, ownerEntry, 0);
     const singleFaceOverride: CrossPageSpanOverride = {
-      renderRect: rect,
-      spanWidthMm: rect.width,
-      spanHeightMm: rect.height,
+      renderRect: ownerLocalRect,
+      spanWidthMm: ownerLocalRect.width,
+      spanHeightMm: ownerLocalRect.height,
       totalColumns: (previewFd.position ?? 'static') === 'static' ? Math.max(1, previewFd.width) : undefined,
       ownerPageIndex: placement.ownerPageIndex,
     };
@@ -3749,12 +3750,13 @@ export class LayoutEditController {
     const newOwnerEntry = ctx.rowPages.find(e => e.pageNumber === collapse.ownerPageNumber);
     if (!newOwnerEntry) return null;
     const collapseRect = declaredRenderRectOf(collapse.frameData, newOwnerEntry, newOwnerEntry.leftMm - ctx.ownerEntry.leftMm);
+    const ownerLocalRect = declaredRenderRectOf(collapse.frameData, newOwnerEntry, 0);
     // 단일 면 오버라이드로 수렴 폭을 추적한다(B-36 동일) — de-span(null)은 _data.width 원본으로
     // 한 번만 재래핑해 수렴 폭을 추적하지 못한다.
     const singleFaceOverride: CrossPageSpanOverride = {
-      renderRect: collapseRect,
-      spanWidthMm: collapseRect.width,
-      spanHeightMm: collapseRect.height,
+      renderRect: ownerLocalRect,
+      spanWidthMm: ownerLocalRect.width,
+      spanHeightMm: ownerLocalRect.height,
       totalColumns: (collapse.frameData.position ?? 'static') === 'static' ? Math.max(1, collapse.frameData.width) : undefined,
       ownerPageIndex: newOwnerEntry.pageIndex,
     };

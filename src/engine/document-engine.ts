@@ -28,6 +28,7 @@ import {
   type CrossPageInboundEntry,
   type CrossPageResolution,
 } from "./cross-page-span";
+import { getOverlayWrapMode } from "./overlay-filter";
 import type { CrossPageSpanOverride } from "./frame-engine";
 import { TransientOverlay } from "./transient-overlay";
 import { TextFrameEngine } from "./text-frame-engine";
@@ -425,18 +426,12 @@ export class DocumentEngine {
     const overlays = [...ownerPage.foreignOverlays];
     for (const s of ownerPage.childFrameEngines) {
       if (s === frame) continue;
-      if (this._wrapModeOf(s) === 'none') continue;
+      if (getOverlayWrapMode(s) === 'none') continue;
       if (!(s.renderZIndex > frame.renderZIndex)) continue;
       if (!checkTextWrapMm(s.rotatedAabbOf(), frame.rotatedAabbOf())) continue;
       overlays.push(s);
     }
     return overlays;
-  }
-
-  /** foreign overlay 대상 프레임의 textWrapMode (콘텐츠 엔진 위임). */
-  private _wrapModeOf(frame: FrameEngine): 'contour' | 'frame' | 'none' {
-    const content = frame.contentElement as { textWrapMode?: 'contour' | 'frame' | 'none' } | null;
-    return content?.textWrapMode ?? 'frame';
   }
 
   /**
@@ -479,7 +474,7 @@ export class DocumentEngine {
           if (sourceEntry.pageIndex === targetEntry.pageIndex) continue;
           if (!pageEngines[sourceEntry.pageIndex]) continue;
           for (const source of ownedByIndex.get(sourceEntry.pageIndex) ?? []) {
-            if (this._wrapModeOf(source) === 'none') continue;
+            if (getOverlayWrapMode(source) === 'none') continue;
             const sa = source.rotatedAabbOf();
             const sx1 = sourceEntry.leftMm + sa.absLeft;
             const sx2 = sx1 + sa.absWidth;
@@ -546,7 +541,7 @@ export class DocumentEngine {
         const a = frame.rotatedAabbOf();
         const ownerIdx = frame.crossPageSpan?.ownerPageIndex ?? entry.pageIndex;
         sigParts.push(
-          `${ownerIdx}:${frame.data.id ?? ''}:${frame.renderZIndex}:${this._wrapModeOf(frame)}`
+          `${ownerIdx}:${frame.data.id ?? ''}:${frame.renderZIndex}:${getOverlayWrapMode(frame)}`
           + `:${a.absLeft.toFixed(3)}:${a.absTop.toFixed(3)}:${a.absWidth.toFixed(3)}:${a.absHeight.toFixed(3)}`,
         );
       }
@@ -667,16 +662,15 @@ export class DocumentEngine {
     resolution: CrossPageResolution,
     frame: FrameEngine,
   ): void {
-    const content = frame.contentElement as { textWrapMode?: 'contour' | 'frame' | 'none' } | null;
     for (let k = 0; k < resolution.pageNumbers.length; k++) {
       const list = inbound.get(resolution.pageNumbers[k]) ?? [];
       list.push({
         frameId: frame.data.id ?? '',
         ownerPageNumber: resolution.ownerPageNumber,
-        zIndex: Math.max(1, frame.zIndex),
+        zIndex: frame.renderZIndex,
         rotationDeg: frame.data.rotation,
         contentType: frame.contentType,
-        textWrapMode: content?.textWrapMode ?? 'frame',
+        textWrapMode: getOverlayWrapMode(frame),
         renderRectLocal: localRectOf(resolution, resolution.offsets[k]),
         renderRectOwner: resolution.renderRect,
         sourceFrameEngine: frame,
@@ -793,7 +787,7 @@ export class DocumentEngine {
           snippet = {
             frameId: frame.data.id ?? '',
             ownerPageNumber: entry.ownerPageNumber,
-            zIndex: Math.max(1, frame.zIndex),
+            zIndex: frame.renderZIndex,
             rotationDeg: frame.data.rotation,
             widthMm: span.spanWidthMm,
             heightMm: span.spanHeightMm,
