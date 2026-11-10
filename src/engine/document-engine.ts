@@ -402,7 +402,14 @@ export class DocumentEngine {
       for (const frame of pe.childFrameEngines) {
         const ownerIndex = frame.crossPageSpan?.ownerPageIndex;
         if (ownerIndex === undefined) continue;
-        if (ownerIndex === peIndex) continue;
+        if (ownerIndex === peIndex) {
+          // reverse→forward(소유 면 복귀) 전환 시 이전 reverse 단계에서 채워진
+          // `_spanForeignOverlays`가 잔류하면 `isSpanReverse`가 거짓 참이 되어
+          // 부모 foreignOverlays(정방향) 대신 stale 좌표를 소비한다. 소거 후
+          // 정방향으로 재동기화한다.
+          frame.clearSpanForeignOverlays();
+          continue;
+        }
         const ownerPage = this._pageEngines[ownerIndex];
         if (!ownerPage) continue;
         frame.applySpanForeignOverlays(this._spanOverlaySet(frame, ownerPage));

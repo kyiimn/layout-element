@@ -1329,6 +1329,20 @@ descriptor가 있으면 기존 값 그대로 유지(걸침 프레임 리사이�
 
 **검증**: tsc 0에러 · `verify-cross-page-move-collapse-overlap.mjs` 신설 6항목(사전 foreign 주입·우향 move 단일 면 수렴(owner=2)·드래그 중 오버랩 유지·커밋 대조·런타임 에러 0) · `verify-cross-page-geometry.mjs` 111 · `verify-cross-page-fidelity.mjs` 42 · `verify-cross-page-overlap-node.mjs` 16 · `verify-cross-page-resize-overlap-preview.mjs` 6 · `verify-cross-page-owner-transition-overlap.mjs` 6 · `verify-cross-page-resize-collapse-overlap.mjs` 6 · `verify-cross-page-move-content.mjs` ALL PASS · `verify-cross-page-render-browser.mjs` ALL PASS · `verify-document-edit.mjs` 55 ALL PASS.
 
+### 22.31 B-44 — reverse→forward(소유 면 복귀) 시 `_spanForeignOverlays` stale 잔류 (2026-11-10, 사용자 보고 beaefe7c v8)
+
+**사용자 보고**: "2·3페이지에 이미지/텍스트 프레임이 각각 있고 2·3페이지에 걸친 텍스트 프레임이 있을 때, 걸침 프레임을 우향 드래그해 걸침을 해제했다가 다시 좌향 드래그해 걸치게 하면(걸침→해제→재걸침), 오버랩되는 텍스트프레임들과의 좌표가 어긋난다. 전부 드래그 상태에서 벌어진다."
+
+**근본 원인**: `_spanForeignOverlays`(B-43 역방향 소유 면 foreign overlay 목록)가 **reverse→forward 전환 시 비워지지 않아 stale 잔류**했다. `_syncSpanForeignOverlays`는 `ownerIndex === peIndex`(forward)면 `continue`로 건너뛰고 `applySpanForeignOverlays`를 호출하지 않아, collapse(소유 면 p2→p3, reverse) 단계에서 채워진 p3 로컬 좌표의 형제 FrameEngine이 재걸침(소유 면 p3→p2, forward) 후에도 남았다. `overlayElements`는 `_spanForeignOverlays.length > 0`만으로 `isSpanReverse`를 판정하므로, stale 목록이 있으면 부모 `foreignOverlays`(정방향, p2 로컬 병진 완료) 대신 p3 로컬 좌표를 소비해 오버랩 좌표가 한 면 폭(≈391mm)만큼 밀리고, collapse 시 교차하지 않던 이미지(`6inm5w3n2x1p`)가 누락됐다.
+
+**수정**:
+1. `frame-engine.ts` — `clearSpanForeignOverlays()` 신설. `_spanForeignOverlays`를 비운 뒤(→ `isSpanReverse` false → `overlayElements`가 부모 foreignOverlays로 폴백) `overlayElements`를 텍스트 자식에 재주입한다. `applySpanForeignOverlays([])`는 **빈 목록**을 주입해 정방향 foreignOverlays를 잃게 하므로 쓰지 않는다. 정방향(이미 빈 목록)이면 no-op.
+2. `document-engine.ts` — `_syncSpanForeignOverlays` forward 분기(`ownerIndex === peIndex`)에서 `clearSpanForeignOverlays()` 호출.
+
+**계약**: `_spanForeignOverlays`는 reverse(소유 면 ≠ 물리 부모) 제스처에서만 비어있지 않고, forward 복귀 시 즉시 소거되어 `overlayElements`가 항상 정방향(부모 foreignOverlays)으로 폴백한다. 정방향 상태의 no-op 덕분에 forward 전용 경로는 byte-identical. 리사이즈(좌측 핸들 — 소유 면 전환 D-9)도 동일 `_applySpanContentPreview → refreshForeignOverlayPreview → _syncSpanForeignOverlays` 경로를 타므로 함께 수정된다.
+
+**검증**: tsc 0에러 · 실데이터(beaefe7c v8) Node 재현(재걸침 후 `_spanForeignOverlays` 3→1 stale 재현 → 수정 후 3개 복원: `33kqh602rwl8`/`30u9rtf74gd4`@463.7/`6inm5w3n2x1p`@463.7) · 리사이즈 재현(좌측 핸들 소유 면 왕복 — forward 복귀 시 소거 확인) · `verify-cross-page-move-collapse-overlap.mjs` 9항목(신설 3항목: 재걸침 복귀(owner=1)·재걸침 후 `_spanForeignOverlays` 소거·재걸침 후 회피 유지) · `verify-cross-page-overlap-node.mjs` 16 · `verify-cross-page-geometry.mjs` 111 · `verify-cross-page-fidelity.mjs` 42 · `verify-cross-page-owner-transition-overlap.mjs` 6 · `verify-cross-page-resize-collapse-overlap.mjs` 6 · `verify-cross-page-move-content.mjs` 128 ALL PASS.
+
 ---
 
 ## 23. 추후 과제 — 즉시 착수 가능한 구현 지침 (미착수)

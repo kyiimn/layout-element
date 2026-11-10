@@ -1334,6 +1334,44 @@ export class FrameEngine {
   }
 
   /**
+   * reverse→forward(소유 면 복귀) 전환 시 잔류 reverse overlay를 소거하고,
+   * 정방향 `overlayElements`(부모 foreignOverlays + 형제 기반)로 텍스트를
+   * 재동기화한다.
+   *
+   * `applySpanForeignOverlays([])`는 텍스트에 **빈 목록**을 주입해 정방향
+   * foreignOverlays를 잃게 하므로 사용하지 않는다 — 여기서는 `_spanForeignOverlays`를
+   * 비운 뒤(→ `isSpanReverse` false → `overlayElements`가 부모 foreignOverlays로
+   * 폴백) 그 결과를 재주입한다. 정방향 상태(`_spanForeignOverlays`가 이미 빈)면
+   * no-op이다.
+   *
+   * @returns 텍스트 자식 오버레이 문맥을 실제로 갱신했는지 여부
+   */
+  clearSpanForeignOverlays(): boolean {
+    if (this._spanForeignOverlays.length === 0) return false;
+    this._spanForeignOverlays = [];
+    this._generation++;
+    let changed = false;
+    for (const child of this._childEngines) {
+      if (child instanceof TextFrameEngine) {
+        const inheritStyle = this._buildInheritStyle(this._parent);
+        child.updateOverlayContext(
+          this.overlayElements,
+          this.absRect,
+          {
+            ...inheritStyle,
+            parentHeight: this.absHeight,
+            parentWidth: this.absWidth,
+          },
+          this.absTransformS,
+        );
+        child.layoutText();
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  /**
    * `gridCalculator`를 현재 상태의 그리드로 **in-place** 갱신한다.
    *
    * `frameEl._model === engine.gridCalculator` 참조 동일성을 보존해야 DOM

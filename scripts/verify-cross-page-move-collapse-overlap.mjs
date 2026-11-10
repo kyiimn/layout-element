@@ -148,6 +148,16 @@ const mid = await state();
 check('드래그 중: 단일 면(비걸침) 수렴 (owner = p3 인덱스 2)', mid.spanAlive === true && mid.owner === 2, JSON.stringify(mid));
 check('드래그 중: 수렴 후에도 이미지 오버랩 회피 유지 (foreign overlay 주입)', mid.names.length > 0, `names=${JSON.stringify(mid.names)}`);
 
+// ── 재걸침 왕복: 좌향 드래그로 스팬을 p2로 복귀 → reverse→forward 전환 ──
+// B-44(§22.31): collapse 단계에서 채워진 `_spanForeignOverlays`가 forward 복귀 시
+// 잔류하면(stale) 부모 foreignOverlays 대신 p3 로컬 좌표를 소비해 오버랩이 어긋난다.
+await page.mouse.move(grab.x, grab.y, { steps: 8 });
+await page.waitForTimeout(200);
+const respan = await state();
+check('드래그 중: 재걸침 복귀 (owner = p2 인덱스 1)', respan.spanAlive === true && respan.owner === 1, JSON.stringify(respan));
+check('드래그 중: 재걸침 후 _spanForeignOverlays 소거 (stale 없음)', respan.sfos.length === 0, `sfos=${JSON.stringify(respan.sfos)}`);
+check('드래그 중: 재걸침 후에도 이미지 오버랩 회피 유지', respan.names.length > 0, `names=${JSON.stringify(respan.names)}`);
+
 await page.mouse.up();
 await page.waitForTimeout(300);
 
