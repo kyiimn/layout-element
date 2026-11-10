@@ -1364,6 +1364,10 @@ export class FrameEngine {
   applyCrossPageSpan(span: CrossPageSpanOverride | null, ctx?: FrameBuildContext): boolean {
     if (spanOverrideEqual(this._crossPageSpan, span)) return false;
     this._crossPageSpan = span;
+    // `_transientSizeOverride`(비스팬 착지 크기)와의 상호 배타성 복원 — 비스팬 단일 면
+    // 착지에서 transient가 남은 채 스팬으로 전환되면 `absWidth`/`absHeight`가 stale
+    // 착지 크기를 반환해 오버랩 기하가 어긋난다(잔상).
+    this._transientSizeOverride = null;
     this._generation++;
     this._syncGridCalculatorForSpan();
     this._syncContentEnginesForSpan(ctx);

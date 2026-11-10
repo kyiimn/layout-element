@@ -1413,6 +1413,8 @@ descriptor가 있으면 기존 값 그대로 유지(걸침 프레임 리사이�
 
 **계약**: `_transientSizeOverride`는 비스팬 프레임의 크기(폭/높이)만 재해석한다 — 위치(`absLeft`/`absTop`)·라우팅(`crossPageSpan`)·스팬 reverse(`overlayElements`)는 선언값 유지. `_crossPageSpan`과 상호 배타적이며 커밋/ESC 전에 반드시 null 해제된다(printPostData가 `absRect`를 읽으므로). 엔진 착지 폭을 transient가 소유하므로 `_applyCrossPageOverlays`(드래그 rAF에서 `_applyDragMoveForFrame` 이후 실행)가 목표 폭의 transient 오버랩 rect를 자동 산출한다.
 
+**회귀 수정(상호 배타성 강제)**: 비스팬 단일 면 착지에서 `_snapCrossPageStaticPreview`가 `_transientSizeOverride`를 남긴 채 프레임이 스팬으로 전환되면(`applyCrossPageSpan`) transient가 해제되지 않아 `absWidth`/`absHeight`가 stale 착지 크기를 반환 — 비걸침→걸침→비걸침 드래그 중 오버랩 잔상이 발생했다(회전·비회전 공통). 수정: `applyCrossPageSpan`이 `_crossPageSpan`을 설정할 때 `_transientSizeOverride`를 null로 소거해 상호 배타성을 엔진 레벨에서 강제한다.
+
 **검증**: tsc 0에러 · `verify-cross-page-move-content.mjs` 135(신설 7항목 — 드래그 중 엔진 착지 폭/텍스트 자식 재래핑 = 목표 4단 2단폭 83.5mm, 회전 N2 포함) · `verify-cross-page-geometry.mjs` 116 · `verify-cross-page-overlap.mjs` 6 · `verify-cross-page-move-collapse-overlap.mjs` 9 · `verify-cross-page-owner-transition-overlap.mjs` 6 · `verify-cross-page-resize-collapse-overlap.mjs` 6 · `verify-cross-page-overlap-node.mjs` 17 · `verify-cross-page-nested-overlap-node.mjs` 6 · `verify-cross-page-fidelity.mjs` 42 · `verify-cross-page-print-node.mjs` 14 · `verify-cross-page-threading.mjs` 17 · `verify-cross-page-rotation.mjs` 20 · `verify-rotation-reparent.mjs` 5 · `verify-rotation-overlap.mjs` 46 · `verify-document-edit.mjs` 55 ALL PASS.
 
 ---
