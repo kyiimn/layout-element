@@ -149,6 +149,14 @@ export class TransientOverlay {
     return this._rect;
   }
 
+  /**
+   * 소스 프레임의 선언 데이터 위임 — foreign 쌍 열거/토폴로지 캐시 키가
+   * `data.id`로 드래그 소스를 식별하도록 `FrameEngine` 표면과 정합한다.
+   */
+  get data() {
+    return this._source.data;
+  }
+
   /** 드래그 중 위치 갱신. */
   set rect(value: AbsRect) {
     this._rect = value;
@@ -172,11 +180,17 @@ export class TransientOverlay {
   }
 
   /**
-   * 렌더 z-순서 (소스 위임). `overlayElements`의 `e.zIndex > this.zIndex`
-   * 필터가 이 값을 읽어야 승인된 쌍이 이중 게이트에서 탈락하지 않는다(§11.3).
+   * 오버랩 순서용 z (소스 선언 z 위임 — D-12 스팬 bump 미포함).
+   *
+   * 오버랩 게이트(`filterOverlayCandidates`·`_enumerateForeignPairs`)는
+   * 프레임의 **선언 z**(역할 보정, 스팬 가시성 bump 제외)로 위/아래를 비교해야
+   * 같은 선언 z를 가진 프레임들이 걸침 여부와 무관하게 동일하게 동작한다.
+   * 스팬 프레임은 렌더 z(`renderZIndex`)만 `max(1, …)`로 올라가므로(페이지 배경
+   * 가림 방지) 이 bump를 오버랩 비교에 누수시키면 기본 z 이미지가 스팬 문단
+   * 아래로 오판정되어 회피가 누락된다. 따라서 오버랩 순서는 선언 z를 쓴다.
    */
   get zIndex(): number {
-    return this._source.renderZIndex;
+    return this._source.zIndex;
   }
 
   /** 유효 렌더 z-순서(소스 위임) — 단일 규칙 `renderZIndex`(D-12) 소비. */

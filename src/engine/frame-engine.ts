@@ -872,8 +872,14 @@ export class FrameEngine {
     // 보유한 경우에만(역방향 제스처) 그걸 소비한다. 커밋 후 reparent로 소유 면 ==
     // 물리 부모가 되면 _spanForeignOverlays가 비어, 물리 부모 기반(정방향)으로 폴백.
     const isSpanReverse = this._crossPageSpan !== null && this._spanForeignOverlays.length > 0;
-    const siblingFramees = isSpanReverse ? [] : this._parent.childFrameEngines;
+    const rawSiblingFramees = isSpanReverse ? [] : this._parent.childFrameEngines;
     const foreignFramees = isSpanReverse ? this._spanForeignOverlays : (this._parent.foreignOverlays ?? []);
+    // 크로스페이지 드래그 중인 형제는 커밋 위치가 stale하므로 제외한다 — 그 프레임은
+    // transient overlay(대상 면)로만 오버랩에 참여한다(소스 면 잔상 방지).
+    const draggedIds = this._parent.draggedFrameIds;
+    const siblingFramees = draggedIds && draggedIds.size > 0
+      ? rawSiblingFramees.filter(f => !(f.data.id && draggedIds.has(f.data.id)))
+      : rawSiblingFramees;
     let siblingGenSum = 0;
     for (const s of siblingFramees) siblingGenSum += s._generation;
 

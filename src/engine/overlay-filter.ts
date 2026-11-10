@@ -71,8 +71,15 @@ export function getOverlayWrapMode(
  * 프레임(`contentType === null`)의 자식 엔진을 노출한다.
  */
 export interface OverlayCandidate extends WrapModeCandidate {
-  /** 후보의 유효 렌더 z-순서 — 걸침(스팬) 후보는 `max(1, zIndex)`(D-12). */
-  readonly renderZIndex: number;
+  /**
+   * 후보의 오버랩 순서용 z — **선언 z**(역할 보정, D-12 스팬 bump 미포함).
+   *
+   * 렌더 z(`renderZIndex`)는 스팬 프레임이 후속 면 배경에 가려지지 않도록
+   * `max(1, zIndex)`로 올라가는데(D-12), 이 bump를 오버랩 위/아래 비교에 쓰면
+   * 같은 선언 z의 이미지가 스팬 문단 아래로 오판정되어 걸침 면 회피가 누락된다.
+   * 오버랩 순서는 렌더 z가 아니라 선언 z로만 판정한다.
+   */
+  readonly zIndex: number;
   rotatedAabbOf(): AbsRect;
 }
 
@@ -80,7 +87,7 @@ export interface OverlayCandidate extends WrapModeCandidate {
  * 오버랩 소비자(문단을 감싸는 프레임)가 필터에 필요한 최소 멤버.
  */
 export interface OverlayConsumer {
-  readonly renderZIndex: number;
+  readonly zIndex: number;
   rotatedAabbOf(): AbsRect;
 }
 
@@ -88,9 +95,9 @@ export interface OverlayConsumer {
  * 오버랩 후보 배열을 커밋/배치 경로와 동일한 규칙으로 필터링한다.
  *
  * 게이트(순서대로):
- * 1. z-순서: `candidate.renderZIndex > consumer.renderZIndex` — 양쪽 모두
- *    유효 렌더 z(`renderZIndex`)로 비교한다. 걸침 후보는 `max(1, zIndex)`
- *    (D-12)를 노출하므로 승인된 쌍이 이중 게이트에서 탈락하지 않는다.
+ * 1. z-순서: `candidate.zIndex > consumer.zIndex` — 양쪽 모두 선언 z(역할 보정,
+ *    D-12 스팬 bump 미포함)로 비교한다. 렌더 z bump를 배제하므로 걸침 면/동일 면
+ *    상관없이 같은 선언 z는 동일하게 판정된다.
  * 2. textWrapMode: `none`인 이미지/문단 프레임 제외.
  * 3. 기하 교차: `checkTextWrapMm(후보 회전 AABB, 소비자 회전 AABB)`.
  *
@@ -113,7 +120,7 @@ export function filterOverlayCandidates<T extends OverlayCandidate>(
   consumer: OverlayConsumer,
   candidates: readonly T[],
 ): T[] {
-  let overlay = candidates.filter(e => e.renderZIndex > consumer.renderZIndex);
+  let overlay = candidates.filter(e => e.zIndex > consumer.zIndex);
 
   overlay = overlay.filter(e => getOverlayWrapMode(e) !== "none");
 

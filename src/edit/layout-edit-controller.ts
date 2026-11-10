@@ -847,6 +847,9 @@ export class LayoutEditController {
       } else {
         this._clearTransientOverlay();
       }
+
+      // 비걸침 드래그도 스팬 소유 면(건넌 면)의 foreign 오버랩을 실시간 갱신한다.
+      this._refreshForeignOverlayDuringDrag(frame);
     });
   }
 
@@ -923,6 +926,12 @@ export class LayoutEditController {
       this._restoreDragHitTesting();
       return;
     }
+
+    // 드롭(reparent)으로 frame이 detached되기 전에 문서 요소를 캡처한다 — 드롭 후
+    // foreign overlay 재계산이 잔상(이동한 이미지의 이전 위치 회피)을 소거한다.
+    const docEl = frame.closest('x-layout-document') as
+      | (HTMLElement & { engine?: DocumentEngine; items?: LayoutPageElement[] })
+      | null;
 
     event.stopPropagation();
     document.removeEventListener('mousemove', this._onMouseMove);
@@ -1018,6 +1027,11 @@ export class LayoutEditController {
       // 모든 드롭 처리(reparent 판정 포함) 이후에 히트 테스트 제외을 원복한다.
       this._restoreDragHitTesting();
     }
+
+    // 드롭 커밋 후 foreign overlay를 재계산한다 — 리파렌트(옆 페이지 이동)는
+    // 페이지 로컬 layout만 유발하고 `document.layout()`을 트리거하지 않으므로,
+    // 커밋 기하로 재열거하지 않으면 이동한 이미지의 이전 위치 회피(잔상)가 남는다.
+    this._refreshForeignOverlays(docEl);
   }
 
   /**
@@ -2711,6 +2725,57 @@ export class LayoutEditController {
   private _refreshForeignOverlayPreview(frame: LayoutFrameElement): void {
     const docEl = frame.closest('x-layout-document') as (HTMLElement & { engine?: DocumentEngine }) | null;
     docEl?.engine?.refreshForeignOverlayPreview();
+  }
+
+  /**
+   * 드래그 중 foreign overlay를 실시간 재계산하고 영향 면 문단을 재렌더한다.
+   *
+   * 일반(비걸침) 프레임을 걸침 프레임의 건넌 면 위로 드래그할 때, 드래그 대상의
+   * 엔진 위치는 setter 경로(`frame.left/top`)로 실시간 반영되지만 foreign overlay
+   * 쌍(`DocumentEngine._buildForeignOverlays`)은 `document.layout()`에서만 재열거되므로
+   * 스팬 소유 면 문단이 드래그 중 회피하지 못한다(C-3: 제스처 중 layout 0회).
+   * `refreshForeignOverlayPreview()`는 layout 없이 foreign 쌍만 재열거·주입·재래핑하므로,
+   * 드래그 rAF마다 이를 호출하고 실제로 foreign overlay가 바뀐 면의 문단 DOM을
+   * `renderForDrag()`로 즉시 재렌더한다 — 모든 프레임 유형(이미지/문단/표/컨테이너)에
+   * 동일하게 적용된다.
+   *
+   * @param frame - 드래그 중인 frame (문서 요소 조회 기준)
+   * @returns 없음
+   * @throws 없음
+   */
+  private _refreshForeignOverlayDuringDrag(frame: LayoutFrameElement): void {
+    const docEl = frame.closest('x-layout-document') as
+      | (HTMLElement & { engine?: DocumentEngine; items?: LayoutPageElement[] })
+      | null;
+    this._refreshForeignOverlays(docEl);
+  }
+
+  /**
+   * foreign overlay를 재계산하고 변경된 면의 문단 DOM을 즉시 재렌더한다.
+   *
+   * 드래그 rAF(위치 실시간 반영)와 드롭 커밋 후(리파렌트 등으로 커밋 기하가
+   * 바뀌는 지점) 양쪽에서 호출되는 공통 헬퍼다. `refreshForeignOverlayPreview()`는
+   * layout 없이 foreign 쌍만 재열거·주입·재래핑하므로(C-3 준수), 드래그 중에는
+   * 실시간 회피를, 드롭 후에는 잔상(이동한 이미지의 이전 위치 회피)을 소거한다.
+   *
+   * @param docEl - 문서 요소 (드롭 후에는 드래그 frame이 detached일 수 있어 호출자가 미리 캡처)
+   * @returns 없음
+   * @throws 없음
+   */
+  private _refreshForeignOverlays(
+    docEl: (HTMLElement & { engine?: DocumentEngine; items?: LayoutPageElement[] }) | null,
+  ): void {
+    const engine = docEl?.engine;
+    if (!engine || !engine.crossPageSpan) return;
+    const changedPages = engine.refreshForeignOverlayPreview();
+    if (changedPages.size === 0 || !docEl) return;
+    for (const pageEl of docEl.items ?? []) {
+      const pageEngine = pageEl.engine;
+      if (!pageEngine || !changedPages.has(pageEngine)) continue;
+      for (const tf of pageEl.querySelectorAll<LayoutTextFrameElement>('x-layout-text-frame')) {
+        tf.renderForDrag();
+      }
+    }
   }
 
   /** 프리뷰 렌더 사각형(mm, 부모 로컬)을 호스트 inline 박스에 반영한다. */

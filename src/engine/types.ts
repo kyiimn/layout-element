@@ -254,6 +254,14 @@ export interface FrameEngineParent {
    * 게이트웨이를 이룬다(§11.4). 문서/프레임/셀은 미제공(undefined).
    */
   readonly foreignOverlays?: readonly FrameEngine[];
+  /**
+   * 크로스페이지 드래그 중인 프레임 id 집합 (PageEngine만 제공).
+   *
+   * 드래그 프레임의 커밋 위치는 transform으로만 이동해 stale하므로, `overlayElements`
+   * 가 형제 목록(`childFrameEngines`)에서 이 id들을 제외해 소스 면 문단이 stale
+   * 형제를 회피(잔상)하지 않게 한다. 문서/프레임/셀은 미제공(undefined).
+   */
+  readonly draggedFrameIds?: ReadonlySet<string>;
   findFrameEngineById(id: string): FrameEngine | undefined;
   paddingTop: number;
   /** Generation counter — child FrameEngine uses this to detect parent changes for cache invalidation. */

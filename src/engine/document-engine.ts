@@ -407,7 +407,7 @@ export class DocumentEngine {
     for (const s of ownerPage.childFrameEngines) {
       if (s === frame) continue;
       if (getOverlayWrapMode(s) === 'none') continue;
-      if (!(s.renderZIndex > frame.renderZIndex)) continue;
+      if (!(s.zIndex > frame.zIndex)) continue;
       if (!checkTextWrapMm(s.rotatedAabbOf(), frame.rotatedAabbOf())) continue;
       overlays.push(s);
     }
@@ -418,7 +418,7 @@ export class DocumentEngine {
    * 양방향 대칭 쌍을 열거한다(§11.1).
    *
    * 같은 행의 서로 다른 두 면 (Pa, Pb)에서, Pb 소속 프레임 U의 행-로컬 수평
-   * 구간이 Pa 소속 프레임 T의 구간과 교차하고 `U.renderZIndex > T.renderZIndex`
+   * 구간이 Pa 소속 프레임 T의 구간과 교차하고 `U.zIndex > T.zIndex`
    * 이면 U를 Pa의 foreign overlay로 등록한다. 이 단일 공식이 정방향(스팬→걸친 면),
    * 역방향(고-z 광고/이미지→스팬 텍스트), 스팬×스팬을 모두 커버한다.
    *
@@ -430,16 +430,32 @@ export class DocumentEngine {
   private _enumerateForeignPairs(
     rows: Map<number, RowPageEntry[]>,
     pageEngines: PageEngine[],
+    draggedIds: ReadonlySet<string>,
   ): Array<{ source: FrameEngine; sourcePageNumber: number; targetPageNumber: number; targetPageIndex: number }> {
     const EPS = 1e-6;
     const pairs: Array<{ source: FrameEngine; sourcePageNumber: number; targetPageNumber: number; targetPageIndex: number }> = [];
 
+    // 크로스페이지 드래그 중인 프레임(TransientOverlay)은 엔진 위치가 transform으로만
+    // 이동해 커밋 기하(childFrameEngines)가 stale하다. 드래그 프레임의 실시간 rect를
+    // foreign 쌍의 **source**(위에 얹는 쪽)로만 합류시켜, 스팬 소유 면 문단이 드래그
+    // 중에도 회피/해제하도록 한다. target(아래 깔리는 쪽)으로는 합류하지 않는다 —
+    // 드래그 프레임 자신의 텍스트 회피는 소속 페이지 `setTransientOverlays`가 담당한다.
+    const transientByIndex = new Map<number, FrameEngine[]>();
+    for (let i = 0; i < pageEngines.length; i++) {
+      const transients = pageEngines[i].transientOverlays as unknown as FrameEngine[];
+      if (transients.length > 0) transientByIndex.set(i, [...transients]);
+    }
+
     // 논리 소유 면별 프레임 그룹(1회 구축) — 스팬 프레임은 ownerPageIndex로 재배정,
     // 비스팬 프레임은 물리 부모 index. 행-로컬 수평 좌표는 프레임 AABB(absLeft가
     // 스팬이면 소유 면 로컬)와 논리 소유 면 leftMm을 합산해 올바르게 산출된다.
+    // 드래그 중인 프레임은 커밋 위치가 stale하므로 제외하고, 위 transient로만 참여한다.
+    // 단 스팬 프레임은 `applyCrossPageSpan` override로 기하가 라이브(crossPageSpan 비어
+    // 있지 않음)이므로 제외하지 않는다 — target으로 남아 타 면 foreign overlay를 받아야 한다.
     const ownedByIndex = new Map<number, FrameEngine[]>();
     for (let i = 0; i < pageEngines.length; i++) {
       for (const frame of pageEngines[i].childFrameEngines) {
+        if (frame.data.id && draggedIds.has(frame.data.id) && !frame.crossPageSpan) continue;
         const owner = frame.crossPageSpan?.ownerPageIndex ?? i;
         let list = ownedByIndex.get(owner);
         if (!list) { list = []; ownedByIndex.set(owner, list); }
@@ -453,7 +469,11 @@ export class DocumentEngine {
         for (const sourceEntry of row) {
           if (sourceEntry.pageIndex === targetEntry.pageIndex) continue;
           if (!pageEngines[sourceEntry.pageIndex]) continue;
-          for (const source of ownedByIndex.get(sourceEntry.pageIndex) ?? []) {
+          const sources = [
+            ...(ownedByIndex.get(sourceEntry.pageIndex) ?? []),
+            ...(transientByIndex.get(sourceEntry.pageIndex) ?? []),
+          ];
+          for (const source of sources) {
             if (getOverlayWrapMode(source) === 'none') continue;
             const sa = source.rotatedAabbOf();
             const sx1 = sourceEntry.leftMm + sa.absLeft;
@@ -466,7 +486,7 @@ export class DocumentEngine {
               const tx2 = tx1 + ta.absWidth;
               if (!(sx1 < tx2 - EPS && tx1 < sx2 - EPS)) continue;
               if (!(sa.absTop < ta.absTop + ta.absHeight - EPS && ta.absTop < sa.absTop + sa.absHeight - EPS)) continue;
-              if (source.renderZIndex > target.renderZIndex) {
+              if (source.zIndex > target.zIndex) {
                 inject = true;
                 break;
               }
@@ -506,6 +526,21 @@ export class DocumentEngine {
     }
     for (const list of rows.values()) list.sort((a, b) => a.pos - b.pos);
 
+    // 전역 드래그 프레임 id 집합 산출 후 각 면에 전파한다 — `overlayElements`가
+    // 소스 면의 stale 커밋 형제를 제외하도록(드래그 중 잔상 방지). 집합이 바뀐 면은
+    // 형제 오버랩 문맥이 달라지므로 재래핑 대상으로 합류시킨다.
+    const globalDraggedIds = new Set<string>();
+    for (const pe of pageEngines) {
+      for (const t of pe.transientOverlays as unknown as FrameEngine[]) {
+        const id = t.data?.id;
+        if (id) globalDraggedIds.add(id);
+      }
+    }
+    const draggedChanged = new Set<PageEngine>();
+    for (const pe of pageEngines) {
+      if (pe.setDraggedFrameIds(globalDraggedIds)) draggedChanged.add(pe);
+    }
+
     const sigParts: string[] = [];
     for (const entry of table.values()) {
       const pe = pageEngines[entry.pageIndex];
@@ -521,7 +556,15 @@ export class DocumentEngine {
         const a = frame.rotatedAabbOf();
         const ownerIdx = frame.crossPageSpan?.ownerPageIndex ?? entry.pageIndex;
         sigParts.push(
-          `${ownerIdx}:${frame.data.id ?? ''}:${frame.renderZIndex}:${getOverlayWrapMode(frame)}`
+          `${ownerIdx}:${frame.data.id ?? ''}:${frame.zIndex}:${getOverlayWrapMode(frame)}`
+          + `:${a.absLeft.toFixed(3)}:${a.absTop.toFixed(3)}:${a.absWidth.toFixed(3)}:${a.absHeight.toFixed(3)}`,
+        );
+      }
+      // 드래그 중 transient overlay(실시간 위치)도 키에 합류시켜 이동 시 재열거한다.
+      for (const frame of pe.transientOverlays as unknown as FrameEngine[]) {
+        const a = frame.rotatedAabbOf();
+        sigParts.push(
+          `tr:${frame.data.id ?? ''}:${frame.zIndex}:${getOverlayWrapMode(frame)}`
           + `:${a.absLeft.toFixed(3)}:${a.absTop.toFixed(3)}:${a.absWidth.toFixed(3)}:${a.absHeight.toFixed(3)}`,
         );
       }
@@ -530,7 +573,7 @@ export class DocumentEngine {
     const topologyKey = sigParts.join('|');
     if (topologyKey !== this._foreignTopologyKey) {
       this._foreignTopologyKey = topologyKey;
-      this._foreignPairs = this._enumerateForeignPairs(rows, pageEngines);
+      this._foreignPairs = this._enumerateForeignPairs(rows, pageEngines, globalDraggedIds);
     }
 
     const nextCache = new Map<number, { sig: string; list: FrameEngine[] }>();
@@ -579,6 +622,7 @@ export class DocumentEngine {
       }
     }
     this._foreignPageCache = nextCache;
+    for (const pe of draggedChanged) changed.add(pe);
     return changed;
   }
 

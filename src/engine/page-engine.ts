@@ -105,6 +105,14 @@ export class PageEngine {
   private _foreignOverlays: FrameEngine[] = [];
 
   /**
+   * 크로스페이지 드래그 중인 프레임 id 집합 — `overlayElements`가 형제 목록에서
+   * 이 id들을 제외하도록 한다. 드래그 프레임의 커밋 위치는 stale하므로 소스 면
+   * 문단이 stale 형제를 회피(잔상)하지 않아야 한다. `DocumentEngine`이 드래그 중
+   * transient overlay로부터 산출해 전파한다.
+   */
+  private _draggedFrameIds: ReadonlySet<string> = new Set();
+
+  /**
    * 문서 기본 스타일 (문서→페이지 상속용).
    *
    * `DocumentEngine.adoptPageEngines()`가 주입한다. effective 스타일
@@ -403,6 +411,28 @@ export class PageEngine {
     }
     this._foreignOverlays = overlays;
     this._generation++;
+  }
+
+  /** 크로스페이지 드래그 중인 프레임 id 집합 (읽기 전용, `overlayElements` 소비). */
+  get draggedFrameIds(): ReadonlySet<string> {
+    return this._draggedFrameIds;
+  }
+
+  /**
+   * 드래그 중인 프레임 id 집합을 교체한다. 집합이 실제로 바뀐 경우에만
+   * `_generation`을 올려 자식 프레임의 `overlayElements` 캐시를 무효화한다.
+   *
+   * @param ids - 드래그 중인 프레임 id 집합
+   * @returns 집합이 실제로 바뀌었는지 여부
+   */
+  setDraggedFrameIds(ids: ReadonlySet<string>): boolean {
+    if (ids.size === this._draggedFrameIds.size
+      && [...ids].every((id) => this._draggedFrameIds.has(id))) {
+      return false;
+    }
+    this._draggedFrameIds = ids;
+    this._generation++;
+    return true;
   }
 
   /**
