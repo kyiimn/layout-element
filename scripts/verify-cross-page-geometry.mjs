@@ -141,7 +141,7 @@ console.log('5. insert 인코더 (static)');
     check('descriptor.destWidth 산출', fd.crossPage?.destWidth === 2, `destWidth=${fd.crossPage?.destWidth}`);
     check('static left = 컬럼 3', fd.left === 3, `left=${fd.left}`);
     check('static width = 풀폭 (6-3)', fd.width === 3, `width=${fd.width}`);
-    check('zIndex >= 1', (fd.zIndex ?? 0) >= 1);
+    check('zIndex 보존 (강제 없음)', (fd.zIndex ?? 0) === 0, `zIndex=${fd.zIndex}`);
     check('height = 라인 수', fd.height >= 1, `height=${fd.height}`);
   }
   const single = encodeSpanInsert(row, { left: 20, top: 20, width: 80, height: 30 }, 'static', template);
@@ -297,7 +297,7 @@ console.log('10. 속성 UI 인코더');
   const frame = { type: 'frame', left: 1, top: 2, width: 5, height: 6 };
   const on = encodeSpanFromProperty(frame, 2, 3);
   check('0→N descriptor 생성', on.crossPage?.destCount === 2 && on.crossPage?.destWidth === 3);
-  check('zIndex>=1 강제', (on.zIndex ?? 0) >= 1);
+  check('zIndex 보존 (강제 없음)', (on.zIndex ?? 0) === 0, `zIndex=${on.zIndex}`);
   const off = encodeSpanFromProperty(on, 0);
   check('N→0 descriptor 소거', !('crossPage' in off));
   const abs = encodeSpanFromProperty({ ...frame, position: 'absolute' }, 1, undefined, 55);

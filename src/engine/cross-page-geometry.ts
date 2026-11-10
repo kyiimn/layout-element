@@ -366,7 +366,7 @@ function encodeSpanGeometry(
       top,
       width: ownerGc.columnCount - left,
       height,
-      zIndex: Math.max(1, template.zIndex ?? 0),
+      zIndex: template.zIndex ?? 0,
       crossPage: descriptor,
     };
     return { ownerPageNumber: span.owner.pageNumber, ownerPageIndex: span.owner.pageIndex, frameData };
@@ -387,7 +387,7 @@ function encodeSpanGeometry(
     top,
     width,
     height: rect.height,
-    zIndex: Math.max(1, template.zIndex ?? 0),
+    zIndex: template.zIndex ?? 0,
     crossPage: descriptor,
   };
   return { ownerPageNumber: span.owner.pageNumber, ownerPageIndex: span.owner.pageIndex, frameData };
@@ -434,7 +434,7 @@ export function encodeSpanResizeRight(
     return spanPlacementOf(owner, {
       ...frameData,
       width: Math.max(1, width),
-      zIndex: Math.max(1, frameData.zIndex ?? 0),
+      zIndex: frameData.zIndex ?? 0,
       crossPage: { direction: 'next', destCount, destWidthMm },
     });
   }
@@ -446,7 +446,7 @@ export function encodeSpanResizeRight(
     ...frameData,
     left,
     width: ownerGc.columnCount - left,
-    zIndex: Math.max(1, frameData.zIndex ?? 0),
+    zIndex: frameData.zIndex ?? 0,
     crossPage: { direction: 'next', destCount, destWidth },
   });
 }
@@ -480,7 +480,7 @@ export function encodeSpanResizeLeft(
   const terminalIndex = ownerIndexInRow + oldDestCount;
   const newDestCount = terminalIndex - newOwnerIndex;
   const localLeft = leftEdgeRowMm - newOwner.leftMm;
-  const zIndex = Math.max(1, frameData.zIndex ?? 0);
+  const zIndex = frameData.zIndex ?? 0;
 
   if (position === 'absolute') {
     const terminalEntry = rowPages[Math.min(terminalIndex, rowPages.length - 1)];
@@ -601,7 +601,7 @@ export function encodeSpanDrop(
     top: lineIndexAt(ownerGc, rect.top - leftPage.topMm),
     width: ownerGc.columnCount - left,
     height: lineCountFor(ownerGc, rect.height),
-    zIndex: Math.max(1, frameData.zIndex ?? 0),
+    zIndex: frameData.zIndex ?? 0,
     crossPage: {
       direction: 'next',
       destCount: idx - ownerIdx,
@@ -675,7 +675,7 @@ export function encodeSpanCollapse(
         top: Math.max(0, localTop - padTopOf(frameData)),
         width: Math.max(1, rect.width),
         height: Math.max(1, rect.height),
-        zIndex: Math.max(1, frameData.zIndex ?? 0),
+        zIndex: frameData.zIndex ?? 0,
       },
     };
   }
@@ -694,7 +694,7 @@ export function encodeSpanCollapse(
       top: lineIndexAt(gc, localTop),
       width,
       height: lineCountFor(gc, rect.height),
-      zIndex: Math.max(1, frameData.zIndex ?? 0),
+      zIndex: frameData.zIndex ?? 0,
     },
   };
 }
@@ -715,7 +715,7 @@ export function encodeSpanFromProperty(
     : { direction: 'next' as const, destCount: Math.floor(destCount), destWidthMm: destWidthMm ?? 1 };
   return {
     ...frameData,
-    zIndex: Math.max(1, frameData.zIndex ?? 0),
+    zIndex: frameData.zIndex ?? 0,
     crossPage: descriptor,
   };
 }

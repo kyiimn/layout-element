@@ -1386,6 +1386,19 @@ descriptor가 있으면 기존 값 그대로 유지(걸침 프레임 리사이�
 
 **검증**: tsc 0에러 · `verify-cross-page-overlap-node.mjs` 17(신설 1항목 — 커밋 후 `_spanForeignOverlays` 소거, 수정 전 FAIL 실증) · `verify-cross-page-print-node.mjs` 14 · `verify-cross-page-fidelity.mjs` 42 · `verify-cross-page-overlap.mjs` 6 · `verify-cross-page-move-content.mjs` 128 · `verify-document-edit.mjs` 55 · `verify-cross-page-owner-transition-overlap.mjs` 6 · `verify-cross-page-move-collapse-overlap.mjs` 9 ALL PASS.
 
+### 22.35 스팬 인코더의 zIndex `Math.max(1, …)` 강제 제거 (zIndex 오염) (2026-11-10, 사용자 보고)
+
+**사용자 보고**: "걸침/비걸침 전환·이동을 반복하면 zIndex가 오염되는 경우가 발생한다."
+
+**근본 원인**: 스팬 인코더(`cross-page-geometry.ts`의 `encodeSpanInsert`/`encodeSpanDrop`/`encodeSpanResizeLeft/Right`/`encodeSpanCollapse`/`encodeSpanFromProperty`)가 `zIndex = Math.max(1, zIndex)`로 **저장 zIndex를 강제 ≥1**했다(D-12 잔재). `clearSpan`/콜랩스가 이 강제값을 되돌리지 않아, 원래 zIndex 0인 프레임이 걸침 전환을 거치면 영구히 1로 변형됐다(오염). §22.32가 "무해한 중복"으로 판단했으나 실제로는 저장값 변형(오염)을 일으키는 유해 중복이었다.
+
+**수정**:
+1. `cross-page-geometry.ts` — 스팬/콜랩스 인코더 전 사이트(9곳)의 `zIndex: Math.max(1, …)` 강제를 제거하고 `zIndex: (template|frameData).zIndex ?? 0`으로 원본 보존.
+
+**계약**: 저장(선언) `zIndex`는 스팬 전환·인코더가 **변형하지 않는다** — 걸침 여부와 무관하게 사용자가 지정한 값이 보존된다. 렌더 z ≥1(배경 위 배치)은 `renderZIndex`(= 선언 z + 1, §22.32)가 단일 소스로 보장하므로, 저장값 강제는 더 이상 필요 없다(비걸침 프레임도 renderZIndex ≥1). 구 데이터(z ≥1 저장)는 그대로 round-trip되므로 역호환 유지.
+
+**검증**: tsc 0에러 · `verify-cross-page-geometry.mjs` 116(2항목 갱신 — `zIndex 보존 (강제 없음)`) · `verify-cross-page-fidelity.mjs` 42 · `verify-cross-page-print-node.mjs` 14 · `verify-cross-page-move-content.mjs` 128 · `verify-document-edit.mjs` 55 · `verify-cross-page-rotation.mjs` 20 ALL PASS.
+
 ---
 
 ## 23. 추후 과제 — 즉시 착수 가능한 구현 지침 (미착수)
