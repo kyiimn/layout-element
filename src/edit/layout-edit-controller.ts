@@ -3856,7 +3856,11 @@ export class LayoutEditController {
     }
     // 걸침 해소 구간(스팬 한정) — 커밋의 collapse 배치를 그대로 프리뷰한다(B-20).
     // 비걸침 프레임의 한 면 안 착지는 기존 reparent 시각화 소관(B-21에서 제외).
-    if (!data.crossPage) return null;
+    // 단, 드래그 중 스트래들로 전환된 프레임은 `data.crossPage`가 아직 미기입
+    // (커밋 전)이라 `engine.crossPageSpan`만으로 걸침 상태를 판정해야 한다 —
+    // data.crossPage만 보면 수렴(collapse) 프리뷰가 누락되어 단 너비 상이 면에서
+    // 소스 면 폭으로 착지한다(오버랩 잔상).
+    if (!data.crossPage && !frame.engine?.crossPageSpan) return null;
     const collapse = encodeSpanCollapse(ctx.rowPages, ctx.ownerEntry.pageNumber, data, dropRect);
     if (!collapse) return null;
     const newOwnerEntry = ctx.rowPages.find(e => e.pageNumber === collapse.ownerPageNumber);

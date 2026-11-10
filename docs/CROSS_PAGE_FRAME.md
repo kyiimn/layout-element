@@ -1413,9 +1413,23 @@ descriptor가 있으면 기존 값 그대로 유지(걸침 프레임 리사이�
 
 **계약**: `_transientSizeOverride`는 비스팬 프레임의 크기(폭/높이)만 재해석한다 — 위치(`absLeft`/`absTop`)·라우팅(`crossPageSpan`)·스팬 reverse(`overlayElements`)는 선언값 유지. `_crossPageSpan`과 상호 배타적이며 커밋/ESC 전에 반드시 null 해제된다(printPostData가 `absRect`를 읽으므로). 엔진 착지 폭을 transient가 소유하므로 `_applyCrossPageOverlays`(드래그 rAF에서 `_applyDragMoveForFrame` 이후 실행)가 목표 폭의 transient 오버랩 rect를 자동 산출한다.
 
-**회귀 수정(상호 배타성 강제)**: 비스팬 단일 면 착지에서 `_snapCrossPageStaticPreview`가 `_transientSizeOverride`를 남긴 채 프레임이 스팬으로 전환되면(`applyCrossPageSpan`) transient가 해제되지 않아 `absWidth`/`absHeight`가 stale 착지 크기를 반환 — 비걸침→걸침→비걸침 드래그 중 오버랩 잔상이 발생했다(회전·비회전 공통). 수정: `applyCrossPageSpan`이 `_crossPageSpan`을 설정할 때 `_transientSizeOverride`를 null로 소거해 상호 배타성을 엔진 레벨에서 강제한다.
+**방어 보강(상호 배타성 엔진 강제)**: `applyCrossPageSpan`이 `_crossPageSpan`을 설정할 때 `_transientSizeOverride`를 null로 소거해, 상호 배타 불변식을 엔진 레벨에서 강제한다. (초기에는 이것이 "비걸침→걸침→비걸침 오버랩 잔상"의 원인으로 추정됐으나, 실제 원인은 스트래들 중 수렴(collapse) 프리뷰 누락 — **§22.37** 참조. 이 방어는 그와 무관하게 유효한 불변식 보강으로 유지한다.)
 
 **검증**: tsc 0에러 · `verify-cross-page-move-content.mjs` 135(신설 7항목 — 드래그 중 엔진 착지 폭/텍스트 자식 재래핑 = 목표 4단 2단폭 83.5mm, 회전 N2 포함) · `verify-cross-page-geometry.mjs` 116 · `verify-cross-page-overlap.mjs` 6 · `verify-cross-page-move-collapse-overlap.mjs` 9 · `verify-cross-page-owner-transition-overlap.mjs` 6 · `verify-cross-page-resize-collapse-overlap.mjs` 6 · `verify-cross-page-overlap-node.mjs` 17 · `verify-cross-page-nested-overlap-node.mjs` 6 · `verify-cross-page-fidelity.mjs` 42 · `verify-cross-page-print-node.mjs` 14 · `verify-cross-page-threading.mjs` 17 · `verify-cross-page-rotation.mjs` 20 · `verify-rotation-reparent.mjs` 5 · `verify-rotation-overlap.mjs` 46 · `verify-document-edit.mjs` 55 ALL PASS.
+
+---
+
+### 22.37 비걸침→걸침→비걸침(단 너비 상이 면) 드래그 수렴 폭·오버랩 재양자화 누락 (2026-11-11, 사용자 보고)
+
+**사용자 보고**: 비스팬 프레임을 **단 너비가 다른** 페이지로 드래그해 걸침(스트래들)을 거쳐 타 면에 착지할 때, 대상 문단이 이동한 프레임의 **옛 자리(소스 면 단 피치 폭)** 를 계속 회피하는 오버랩 잔상이 발생한다. 회전·비회전 공통.
+
+**근본 원인**: `_spanDragPreviewRect`의 수렴(collapse) 분기가 `if (!data.crossPage) return null`로 걸쳐져 있었다. 드래그 중 스트래들로 전환된 프레임은 **커밋 전**이라 선언 descriptor(`data.crossPage`)가 아직 미기입(undefined)이고, 엔진의 라이브 오버라이드(`engine.crossPageSpan`)만 세팅된다. 따라서 스트래들 프레임이 단일 면으로 수렴하는 순간(collapse) `data.crossPage`가 거짓이라 분기를 타지 못하고 `state.spanStartOverride`(비스팬 시작 = null)로 폴백 — `applyCrossPageSpan(null)`로 걸침 상태가 해제되고 **소스 면 단 피치의 선언 폭**(6단 2단폭 54.7mm)으로 착지했다(목표 4단 2단폭 83.5mm가 아님). 이 잘못된 폭으로 `_applyCrossPageOverlays`가 transient 오버랩 rect를 산출해 대상 문단이 잘못된 폭을 회피했다(오버랩 잔상).
+
+**수정**: 수렴 분기 게이트를 `if (!data.crossPage && !frame.engine?.crossPageSpan) return null`로 넓혀, 드래그 중 스트래들로 전환된 프레임(선언 descriptor 미기입·엔진 걸침 라이브)도 수렴 분기를 타도록 한다. `encodeSpanCollapse`는 `crossPage`가 없는 `frameData`도 `staticSpanTotalColumns`의 비스팬 분기(`min(ownerGc.columnCount, width)`)로 정상 처리하고, `declaredRenderRectOf`가 **목표 면 그리드**(`owner.gridCalculator`)로 재양자화하므로 수렴 폭이 목표 단 피치(83.5mm)로 정확히 산출된다.
+
+**계약**: 걸침 해소(수렴) 프리뷰의 소속 판정은 **선언 descriptor(`data.crossPage`)와 드래그 중 라이브 오버라이드(`engine.crossPageSpan`)의 합집합**이다 — 커밋 전 스트래들 프레임은 후자만으로 걸침 상태를 인식해야 하며, 둘 다 없을 때만(진짜 비걸침 한 면 안 착지) 기존 reparent 시각화(B-21)로 폴백한다. 수렴 폭은 항상 **목표 면 그리드**로 재양자화된다(소스 면 단 피치 잔류 금지).
+
+**검증**: tsc 0에러 · `verify-cross-page-straddle-converge-width.mjs`(신설 7항목 — 스트래들 프리뷰 활성/수렴 소유 면 p2 전환/엔진 착지 폭 83.5mm/대상 문단 회피 오버레이 폭 83.5mm 동기화/커밋 ≡ 프리뷰·폭 보존) · 기존 크로스페이지 전 스위트(`move-content` 135 · `fidelity` 42 · `overlap` 6 · `move-collapse-overlap` 9 · `owner-transition-overlap` 6 · `geometry` 116 · `print-node` 14 · `threading` 17 · `rotation` 20 · `rotation-reparent` 5 · `rotation-overlap` 46 · `document-edit` 55) ALL PASS.
 
 ---
 

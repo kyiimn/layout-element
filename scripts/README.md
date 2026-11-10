@@ -32,6 +32,7 @@
 | `verify-cross-page-resize-overlap-preview.mjs` | 정합성 (브라우저) | 리사이즈(비걸침→걸침 전환) 중 foreign overlay 프리뷰 — 제스처 중(마우스업 전) 문단 `overlayEngines`에 타 면 이미지(TransientOverlay)가 주입되는지 + 커밋 대조(B-42, §22.22) | ALL PASS (서버 없으면 자동 스폰) |
 | `verify-cross-page-resize-overlap-preview-sources.mjs` | 정합성 (브라우저) | foreign overlay source 타입 일반화(문제 A) — 텍스트 프레임·빈 프레임이 foreign overlay source로 주입되는지(제스처 중 + 커밋 대조, 11항목) | ALL PASS (서버 없으면 자동 스폰) |
 | `verify-cross-page-owner-transition-overlap.mjs` | 정합성 (브라우저) | 걸침 전환(소유 면 전환) 중 foreign overlay 프리뷰 — 우페이지 T+I 사전 오버랩 → 좌향 드래그로 소유 면 전환 시 제스처 중 I가 foreign overlay로 주입되는지 + 커밋 대조(B-43, §22.23) | ALL PASS (서버 없으면 자동 스폰) |
+| `verify-cross-page-straddle-converge-width.mjs` | 정합성 (브라우저) | 비걸침→걸침→비걸침(단 너비 상이 면) 드래그 수렴 폭·오버랩 재양자화 — 스트래들 중 수렴(collapse) 프리뷰가 선언 descriptor 미기입(커밋 전) 프레임에도 발동해 소유 면 전환 + 착지 폭/회피 오버레이 폭이 목표 면 단 피치(83.5mm)로 재양자화되는지 + 커밋 ≡ 프리뷰(§22.37) | ALL PASS (서버 없으면 자동 스폰) |
 | `verify-transient-image-overlay.mjs` | 정합성 (Node) | 크로스페이지 드래그 중 이미지(contour) 임시 오버레이 병진 — `TransientImageOverlay.displayRect` 대상 페이지 좌표 병진, `computeTextWrap` 병진 불변(부분 x 오프셋 byte-identical), 비교차 라인 NONE | ALL PASS |
 | `verify-rotation-reparent.mjs` | 정합성 (브라우저) | 회전 frame reparent(v1 가드 해제) — 회전 frame 드롭 시 p1→p2 이동/rotation 보존/position 유지/런타임 에러 0 | ALL PASS (서버 없으면 자동 스폰) |
 | `verify-rotation-transform.mjs` | 정합성 (엔진) | 회전 변환 체인 — 재귀 합성(relLeft 앵커)/승격 absTransformS/셀 프레임 정렬/θ=0 항등/유효 각도 | ALL PASS (44항목) |
