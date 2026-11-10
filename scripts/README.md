@@ -11,6 +11,7 @@
 | `benchmark-hotloop.mjs` | 벤치마크 (Node) | `_layoutColumnsPass` 핫 루프 세분 계측 | 수치 기록 |
 | `benchmark-thread-edit.mjs` | 벤치마크 (Node) | 스레딩 체인 story 1/4 지점 타이핑 (12.5k/25k/50k 사다리 + 장식 패스 no-op 절감 상한) — 재현 조건·측정 함정·결론은 `docs/PERFORMANCE.md` §12 | 수치 기록 (60fps 예산 16.7ms) |
 | `benchmark-browser.mjs` | 벤치마크 (브라우저) | 전체 파이프라인 5 시나리오 + 분해 계측 + 대규모 가상화(300p) + 스레딩 50k 사용자 시나리오(9) | 60fps 예산 16.7ms |
+| `benchmark-crosspage-drag.mjs` | 벤치마크 (브라우저) | 크로스페이지 드래그 리프레시 동기 시간(`applyCrossPageSpan`/`applyTransientSize`/`refreshForeignOverlayPreview` 프로토타입 래핑) + rAF 프레임 드랍 지표 — 비걸침→걸침→비걸침 왕복 20회 | 60fps 예산 16.7ms |
 | `snapshot-layout.mjs` | 정합성 (엔진) | `columnContents` + `overflow` 직렬화 | **byte 동일** |
 | `verify-dom-diff.mjs` | 정합성 (DOM) | DOM ↔ 엔진 텍스트/span 무결성 | ALL PASS |
 | `verify-visual-render.mjs` | 정합성 (화면) | 실제 렌더 검증 — 렌더 모드 무관 표시성 (dom=column span rect / canvas=a11y 히든 텍스트 + canvas rect — TEXT_ENGINE.md §28.1). 호스트 CSS rule stale/0폭 감지(M-1 회귀) + **F: canvas 뷰포트 재노출 재페인트(문단 IO `_watchViewport` — 화면 밖 fill 생략 후 스크롤 재노출 시 backing store alpha 복구)** | ALL PASS (9항목) |
@@ -181,6 +182,42 @@ dev server(5175 → 5173 → 자동 스폰)를 자동 탐지한다. `examples/be
 아니라 "분리+보유"다 — 즉각 재마운트(~7ms)가 이 보유의 대가이자 효과다.
 프로세스 RSS급 해제를 원하면 보관 트리 eviction(LRU)이 필요하며 미구현이다
 (향후 과제 후보 — PERFORMANCE.md § 11.5 참조).
+
+---
+
+### `benchmark-crosspage-drag.mjs` — 크로스페이지 드래그 리프레시 비용 벤치마크 (브라우저)
+
+**목적**: 비걸침→걸침→비걸침(단 너비 상이 면) 드래그의 리프레시 루틴이 60fps
+예산(16.7ms)을 지키는지 실측한다. 리프레시 진입점 셋(`FrameEngine.applyCrossPageSpan`/
+`applyTransientSize` + `DocumentEngine.refreshForeignOverlayPreview`)을 **프로토타입
+래핑**으로 호출별 동기 시간을 기록하고, 동시에 연속 rAF 루프로 프레임 델타(프레임 드랍
+지표)를 기록한다. 대용량 텍스트(드래그 프레임 ~800자 + 회피 대상 ~1200자) 픽스처에서
+실제 Playwright 마우스 드래그(스트래들↔착지 왕복 20회)를 수행한다.
+
+**측정 주의 (rAF 델타 ≠ 동기 시간)**:
+- rAF 델타는 60Hz 주기(≈16.67ms)가 바닥이라, 리프레시가 한 프레임 안에 끝나면 항상
+  16.67ms로 보인다(프레임 드랍 여부만 판정 가능). **동기 비용은 프로토타입 래핑으로
+  직접 재야 한다.**
+- rAF 델타 판정: >17.5ms면 드랍, ≈16.67ms면 60fps 유지.
+
+**실행**:
+```bash
+npx tsx scripts/benchmark-crosspage-drag.mjs   # dev server 필요 (없으면 자동 스폰)
+```
+
+**기준선 (2026-11-11 실측, ~800/1200자 텍스트)**:
+
+| 리프레시 진입점 | avg | p95 | max |
+|---|---|---|---|
+| `applyCrossPageSpan` (엔진 재동기화+재래핑) | 0.20ms | 0.50ms | 1.40ms |
+| `applyTransientSize` (비스팬 착지) | ~0ms | — | — |
+| `refreshForeignOverlayPreview` (foreign 재열거) | 0.32ms | 1.00ms | 3.00ms |
+
+- 왕복 20회 리프레시 호출 445회 · 누적 ~120ms (왕복당 ~6ms)
+- rAF p95 = 16.70ms = 60Hz 주기 수준 → **프레임 드랍 없음**
+- 결론: 리프레시는 프레임 예산의 약 1~18%(평균 1~2%, 최대 8~18%)로 **무시 가능**.
+  비용은 텍스트 길이에 선형(O(글자수))이므로 더 큰 문단은 비례 증가하나, 실측상
+  60fps를 위협하지 않는다.
 
 ---
 
