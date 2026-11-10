@@ -332,6 +332,11 @@ export class DocumentEngine {
     const overlayChanged = this._buildForeignOverlays(table);
     this._hadForeignOverlays = this._foreignPageCache.size > 0;
     for (const pageEngine of overlayChanged) pageEngine.refreshOverlaysAfterCrossPage();
+    // 커밋 레이아웃에서도 걸침 프레임의 `_spanForeignOverlays`를 재동기화한다 —
+    // 드래그 경로(refreshForeignOverlayPreview)와 동일 규칙으로, 소유 면 전환/
+    // reverse→forward 전환 후 stale reverse 좌표가 형제 오버랩에 누수되어
+    // 텍스트가 한 면 폭만큼 밀리는(오버랩 위치 어긋남) 것을 방지한다.
+    this._syncSpanForeignOverlays(overlayChanged);
 
     this._hadCrossPageSpans = hadSpans;
 

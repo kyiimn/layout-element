@@ -1373,6 +1373,19 @@ descriptor가 있으면 기존 값 그대로 유지(걸침 프레임 리사이�
 
 **검증**: tsc 0에러 · `verify-engine-node.mjs` 25 · `verify-cross-page-overlap-node.mjs` 16 · `verify-cross-page-print-node.mjs` 14 · `verify-cross-page-fidelity.mjs` 42 · `verify-cross-page-overlap.mjs` 6 · `verify-cross-page-move-content.mjs` 128 · `verify-document-edit.mjs` 55(reparent 포함) · `verify-cross-page-owner-transition-overlap.mjs` 6 · `verify-cross-page-move-collapse-overlap.mjs` 9 · `verify-cross-page-resize-overlap-preview.mjs` 6 ALL PASS.
 
+### 22.34 커밋 레이아웃에서 `_spanForeignOverlays` 재동기화 (오버랩 위치 어긋남) (2026-11-10, 사용자 보고)
+
+**사용자 보고**: "걸침/비걸침 전환 + 이 페이지 저 페이지를 계속 왔다갔다 하면 오버랩 위치가 불규칙하게 어긋난다."
+
+**근본 원인**: `_spanForeignOverlays`(역방향 소유 면 foreign overlay 목록, B-43/B-44)는 드래그 경로(`refreshForeignOverlayPreview` → `_syncSpanForeignOverlays`)에서만 재동기화되고, **커밋 레이아웃(`layout()` → `_resolveCrossPage`)에서는 재동기화되지 않았다**. 드래그 중 reverse 상태(소유 면 ≠ 물리 부모)로 채워진 stale 좌표가 커밋 후(소유 면 전환/reverse→forward)에도 잔류해, `overlayElements`의 `isSpanReverse`가 거짓 참이 되어 물리 부모(정방향) foreignOverlays 대신 stale reverse 좌표를 소비 — 텍스트가 한 면 폭(≈페이지 폭)만큼 밀렸다(오버랩 위치 어긋남).
+
+**수정**:
+1. `document-engine.ts` — `_resolveCrossPage`의 `_buildForeignOverlays` + `refreshOverlaysAfterCrossPage` 이후에 `_syncSpanForeignOverlays(overlayChanged)`를 호출해 커밋 경로도 드래그 경로와 동일하게 stale reverse 좌표를 소거/갱신한다.
+
+**계약**: `_spanForeignOverlays`는 드래그 경로(`refreshForeignOverlayPreview`)와 커밋 경로(`_resolveCrossPage`) 양쪽에서 `_syncSpanForeignOverlays`로 재동기화된다 — forward(소유 면 == 물리 부모)면 소거, reverse면 소유 면 좌표로 재주입. 어느 경로로도 stale reverse 좌표가 형제 오버랩에 누수되지 않는다.
+
+**검증**: tsc 0에러 · `verify-cross-page-overlap-node.mjs` 17(신설 1항목 — 커밋 후 `_spanForeignOverlays` 소거, 수정 전 FAIL 실증) · `verify-cross-page-print-node.mjs` 14 · `verify-cross-page-fidelity.mjs` 42 · `verify-cross-page-overlap.mjs` 6 · `verify-cross-page-move-content.mjs` 128 · `verify-document-edit.mjs` 55 · `verify-cross-page-owner-transition-overlap.mjs` 6 · `verify-cross-page-move-collapse-overlap.mjs` 9 ALL PASS.
+
 ---
 
 ## 23. 추후 과제 — 즉시 착수 가능한 구현 지침 (미착수)

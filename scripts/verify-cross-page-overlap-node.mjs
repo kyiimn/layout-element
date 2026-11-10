@@ -184,7 +184,19 @@ console.log('5. 토폴로지 캐시 — 재레이아웃 시 목록 참조 유지
   check('page generation 무변화 (문단 재래핑 없음)', pageEngines[0].generation === beforeGen, `${pageEngines[0].generation} vs ${beforeGen}`);
 }
 
-console.log('6. sticky 클린업 — 플래그 OFF');
+console.log('6. 커밋 레이아웃 _spanForeignOverlays 재동기화 (§22.34)');
+{
+  // span-A는 forward(owner == 물리 부모) — applySpanForeignOverlays로 reverse
+  // 상태를 인위 주입한 뒤 재레이아웃하면, 커밋 경로(_resolveCrossPage)가 stale를
+  // 소거해야 한다. 소거되면 clearSpanForeignOverlays가 no-op(false)을 반환한다.
+  const spanA = docEngine.findEngineById('span-A');
+  const revU = docEngine.findEngineById('rev-u');
+  spanA.applySpanForeignOverlays([revU]); // reverse 상태 인위 주입
+  docEngine.layout(); // 커밋 레이아웃 — _resolveCrossPage가 _spanForeignOverlays 재동기화
+  check('커밋 후 _spanForeignOverlays 소거 (clear no-op)', spanA.clearSpanForeignOverlays() === false);
+}
+
+console.log('7. sticky 클린업 — 플래그 OFF');
 {
   docEngine.crossPageSpan = false;
   docEngine.layout();
