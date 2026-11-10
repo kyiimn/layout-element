@@ -200,6 +200,12 @@ async function boot(page) {
           type: 'frame', id: 'xcm-plain2', left: 0, top: 2, width: 2, height: 4, zIndex: 1,
           children: { type: 'text-frame', id: 'xcm-plain2-text', content: CELL_TEXT },
         },
+        // 회전 비걸침 정적 프레임(p2 소속) — 회전 × 단 수 상이 면(p3 4단) 착지 프리뷰 검증
+        // (회전 중심이 transient 착지 크기로 어긋나지 않는지 — §22.36 회전 보완).
+        {
+          type: 'frame', id: 'xcm-rot-plain2', left: 0, top: 34, width: 2, height: 4, rotation: 30, zIndex: 1,
+          children: { type: 'text-frame', id: 'xcm-rot-plain2-text', content: CELL_TEXT },
+        },
         // 비걸침 정적 프레임(p2 플러시 우측 4-5단) — 걸침 캐치 진입 연속성 검증(B-31).
         // 좌단이 col4(remaining=0, 프리뷰 null)에 머무는 캐치 구간에서 타 면 셀
         // 스냅이 우기면 상자 전체가 타 면 1단으로 순간이동한다. p1에는 라인
@@ -269,7 +275,7 @@ function snap(page) {
         rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
       };
     };
-    return { text: grab('xcm-span'), table: grab('xcm-span-tbl'), image: grab('xcm-span-img'), narrowL: grab('xcm-span-nl'), narrowR: grab('xcm-span-nr'), plain: grab('xcm-plain'), plain2: grab('xcm-plain2'), rt: grab('xcm-span-rt'), abs: grab('xcm-span-abs'), catch: grab('xcm-catch'), catchR: grab('xcm-catch-r'), msa: grab('xcm-ms-a'), msb: grab('xcm-ms-b'), rotPlain: grab('xcm-rot-plain'), rotSpan: grab('xcm-rot-span') };
+    return { text: grab('xcm-span'), table: grab('xcm-span-tbl'), image: grab('xcm-span-img'), narrowL: grab('xcm-span-nl'), narrowR: grab('xcm-span-nr'), plain: grab('xcm-plain'), plain2: grab('xcm-plain2'), rotPlain2: grab('xcm-rot-plain2'), rt: grab('xcm-span-rt'), abs: grab('xcm-span-abs'), catch: grab('xcm-catch'), catchR: grab('xcm-catch-r'), msa: grab('xcm-ms-a'), msb: grab('xcm-ms-b'), rotPlain: grab('xcm-rot-plain'), rotSpan: grab('xcm-rot-span') };
   });
 }
 
@@ -674,6 +680,29 @@ try {
   check('N: 커밋 ≡ 프리뷰 (폭)', Math.abs(afterN.domWidthMm - midNWmm) < 1.5, `mid=${midNWmm.toFixed(1)} commit=${afterN.domWidthMm.toFixed(1)}mm`);
   check('N: 소유 면 전환 (p2 → p3)', afterN.ownerId === 'xcm-p3', `owner=${afterN.ownerId}`);
   check('N: 비걸침 유지 + 콘텐츠·라벨 보존', afterN.spanAlive === false && afterN.descriptor === null && afterN.textFrameCount === 1 && afterN.textLens[0] === CELL_TEXT.length && afterN.label === '텍스트', `alive=${afterN.spanAlive} tf=${afterN.textFrameCount} len=${afterN.textLens[0]}`);
+
+  // ── N2. 회전 비걸침 프레임 타 면 착지(한 면 안) — 회전 × 대상 면 단 크기 프리뷰 ──
+  // 회전 중심이 transient 착지 크기로 어긋나지 않는지 검증 — 회전은 표시 파라미터로
+  // 보존되고, 드래그 중 엔진 착지 폭(목표 단 피치)이 실시간 반영돼야 한다.
+  const nr0 = (await snap(page)).rotPlain2;
+  check('N2: 회전 비걸침 프레임 확보', nr0.found === true && nr0.rotation === 30 && nr0.spanAlive === false, `rot=${nr0.rotation} span=${nr0.spanAlive}`);
+  {
+    const nrCx = (nr0.rect.left + nr0.rect.right) / 2;
+    const nrCy = (nr0.rect.top + nr0.rect.bottom) / 2;
+    await page.mouse.move(nrCx, nrCy);
+    await page.mouse.down();
+    await page.mouse.move(nrCx + 340, nrCy, { steps: 6 });
+    await page.mouse.move(nrCx + 730, nrCy, { steps: 8 });
+    await page.waitForTimeout(80);
+    const midN2Ctx = await transientContentState(page, 'xcm-rot-plain2');
+    await page.mouse.up();
+    await page.waitForTimeout(450);
+    const afterN2 = (await snap(page)).rotPlain2;
+    check('N2: 회전 드래그 중 내부 콘텐츠 재래핑 (엔진 착지 폭)', Math.abs(midN2Ctx.engineWidthMm - 83.5) < 1.5, `engine=${midN2Ctx.engineWidthMm.toFixed(1)}mm (착지 4단 2단폭=83.5mm)`);
+    check('N2: 회전 보존 (표시 파라미터)', afterN2.rotation === 30, `rot=${afterN2.rotation}`);
+    check('N2: 소유 면 전환 (p2 → p3)', afterN2.ownerId === 'xcm-p3', `owner=${afterN2.ownerId}`);
+    check('N2: 비걸침 유지 + 콘텐츠 보존', afterN2.spanAlive === false && afterN2.descriptor === null && afterN2.textFrameCount === 1 && afterN2.textLens[0] === CELL_TEXT.length, `alive=${afterN2.spanAlive} tf=${afterN2.textFrameCount} len=${afterN2.textLens[0]}`);
+  }
 
   // ── O. 타 면 드래그 중 단 전진 — 스킵/고정 없음 (B-23) ──
   const o0 = (await snap(page)).plain2;

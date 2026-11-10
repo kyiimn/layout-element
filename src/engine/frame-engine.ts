@@ -763,9 +763,18 @@ export class FrameEngine {
     }
 
     const rotation = this._data.rotation ?? 0;
+    // 회전 중심은 스켈레톤(선언) 크기의 절반이어야 한다 — transient 착지 크기
+    // 오버라이드가 `absWidth`/`absHeight`를 목표 기하로 바꿔도, 비스팬 병진 앵커
+    // (`relLeft`/`relTop`, 아래)는 소스 선언 위치 그대로이므로 회전 중심을 착지
+    // 크기로 재유도하면 `Translate(소스) ∘ Rotate(θ, 착지중심)`가 되어 자식
+    // `absTransformS`(char 좌표·오버랩·print)의 회전 중심이 어긋난다. 선언 크기로
+    // 고정하면 transient 활성/비활성 모두 byte-identical(비스팬 비오버라이드 시
+    // `absWidth` === `_declaredAbsWidth()`).
+    const spinW = this._transientSizeOverride ? this._declaredAbsWidth() : this.absWidth;
+    const spinH = this._transientSizeOverride ? this._declaredAbsHeight() : this.absHeight;
     const spin = rotation === 0
       ? { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }
-      : rotationAboutCenterTransform(rotation, this.absWidth / 2, this.absHeight / 2);
+      : rotationAboutCenterTransform(rotation, spinW / 2, spinH / 2);
 
     let result: AbsTransform;
     if (this._crossPageSpan) {
