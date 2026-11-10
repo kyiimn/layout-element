@@ -772,12 +772,12 @@ export class LayoutFrameElement extends HTMLElement {
    */
   refreshCrossPageLayout(): void {
     if (!this.isConnected || !this._engine) return;
-    const span = this._engine.crossPageSpan;
     const gridOptions = this._engine.activeSpanGridOptions;
-    if (span && gridOptions && this._model) {
+    if (gridOptions && this._model) {
       // 엔진의 연속 공간 공식과 동일 값을 `_model`에 적용한다 — 그리드 구성의
       // 단일 소스는 FrameEngine이다(엔진 GC와 DOM `_model` 인스턴스가 갈라진
-      // 재구축 흐름에서 양쪽이 같은 값을 갖는다).
+      // 재구축 흐름에서 양쪽이 같은 값을 갖는다). 스팬·착지 크기(transient) 오버라이드
+      // 모두 이 경로를 탄다(activeSpanGridOptions가 둘을 단일 소스로 반환).
       this._model.data = gridOptions;
     } else if (this._model) {
       this._syncGridCalculatorData();

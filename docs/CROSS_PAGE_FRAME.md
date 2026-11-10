@@ -1399,6 +1399,21 @@ descriptor가 있으면 기존 값 그대로 유지(걸침 프레임 리사이�
 
 **검증**: tsc 0에러 · `verify-cross-page-geometry.mjs` 116(2항목 갱신 — `zIndex 보존 (강제 없음)`) · `verify-cross-page-fidelity.mjs` 42 · `verify-cross-page-print-node.mjs` 14 · `verify-cross-page-move-content.mjs` 128 · `verify-document-edit.mjs` 55 · `verify-cross-page-rotation.mjs` 20 ALL PASS.
 
+### 22.36 비스팬 크로스페이지 이동 드래그 중 착지 폭 콘텐츠·오버랩 미전파 (단 크기 상이 면) (2026-11-10, 사용자 보고)
+
+**사용자 보고**: "이동드래그로 프레임을 다른 페이지로 옮기면 단 크기 때문에 프레임 폭이 바뀌는데, 드래그 중에 내부 프레임·텍스트·표·이미지 너비와 오버랩 좌표가 갱신되지 않는다(드롭 후에야 반영)."
+
+**근본 원인**: `_snapCrossPageStaticPreview`(비스팬 static 프레임의 타 면 착지 프리뷰, B-22)가 목표 페이지 단 피치의 착지 폭을 **시각 인라인 박스(`_applySpanInline`)에만** 반영하고 엔진에는 전파하지 않았다. 드래그 중 (1) 내부 콘텐츠 재래핑(`absWidth`/`absHeight` 소비)과 (2) transient 오버랩 폭(`_applyCrossPageOverlays`가 `engine.absWidth`를 읽음)이 소스 페이지 단 피치로 동결됐다. B-40은 **스팬 전환 경로**만 커버했고, 비스팬 단일 면 착지는 B-21에서 명시적으로 제외(`if (!data.crossPage) return null`)되어 누락됐다.
+
+**수정**:
+1. `frame-engine.ts` — `_transientSizeOverride`(크기 전용 임시 오버라이드, `_crossPageSpan`과 분리) + `applyTransientSize()`. `absWidth`/`absHeight`/`activeSpanGridOptions`/`_syncGridCalculatorForSpan`이 transient를 소비. `_crossPageSpan` 비접촉으로 `crossPageSpan` getter가 null 유지 — `_applyReparentDragMove`의 스팬/비스팬 라우팅이 뒤집히지 않는다(모드 플립 방지).
+2. `frame.element.ts` — `refreshCrossPageLayout()`이 transient 오버라이드도 소비(`activeSpanGridOptions` 단일 소스 — `span && gridOptions` 조건 제거).
+3. `layout-edit-controller.ts` — `_applyTransientSizePreview()` 헬퍼 + `_snapCrossPageStaticPreview`에서 착지 크기 오버라이드 적용 + 모든 복원 지점(이동 mousemove·드롭·ESC·catch)에서 null 해제.
+
+**계약**: `_transientSizeOverride`는 비스팬 프레임의 크기(폭/높이)만 재해석한다 — 위치(`absLeft`/`absTop`)·라우팅(`crossPageSpan`)·스팬 reverse(`overlayElements`)는 선언값 유지. `_crossPageSpan`과 상호 배타적이며 커밋/ESC 전에 반드시 null 해제된다(printPostData가 `absRect`를 읽으므로). 엔진 착지 폭을 transient가 소유하므로 `_applyCrossPageOverlays`(드래그 rAF에서 `_applyDragMoveForFrame` 이후 실행)가 목표 폭의 transient 오버랩 rect를 자동 산출한다.
+
+**검증**: tsc 0에러 · `verify-cross-page-move-content.mjs` 130(신설 2항목 — 드래그 중 엔진 착지 폭/텍스트 자식 재래핑 = 목표 4단 2단폭 83.5mm) · `verify-cross-page-geometry.mjs` 116 · `verify-cross-page-overlap.mjs` 6 · `verify-cross-page-move-collapse-overlap.mjs` 9 · `verify-cross-page-owner-transition-overlap.mjs` 6 · `verify-cross-page-resize-collapse-overlap.mjs` 6 · `verify-cross-page-overlap-node.mjs` 17 · `verify-cross-page-nested-overlap-node.mjs` 6 · `verify-cross-page-fidelity.mjs` 42 · `verify-cross-page-print-node.mjs` 14 · `verify-cross-page-threading.mjs` 17 · `verify-cross-page-rotation.mjs` 20 · `verify-document-edit.mjs` 55 ALL PASS.
+
 ---
 
 ## 23. 추후 과제 — 즉시 착수 가능한 구현 지침 (미착수)

@@ -79,6 +79,24 @@ export class FrameEngine {
   /** 걸침 렌더 오버라이드 — `DocumentEngine._resolveCrossPage`만 주입/소거한다. */
   private _crossPageSpan: CrossPageSpanOverride | null = null;
 
+  /**
+   * 비걸침 크로스페이지 이동 드래그의 "착지 크기" 전용 임시 오버라이드.
+   *
+   * 스팬 오버라이드(`_crossPageSpan`)와 달리 **크기(폭/높이)만** 재해석한다 —
+   * `absWidth`/`absHeight`/`activeSpanGridOptions`/그리드 계산·콘텐츠 재래핑이
+   * 이 값을 소비하지만, `absLeft`/`absTop`(위치)·`crossPageSpan` getter(라우팅)·
+   * `overlayElements`(스팬 reverse)·`absTransformS`는 소비하지 않는다. 따라서
+   * 비걸침 프레임에 일시 적용해도 `engine.crossPageSpan`이 null로 유지되어
+   * `_applyReparentDragMove`의 스팬/비스팬 라우팅이 뒤집히지 않는다(모드 플립 방지).
+   *
+   * 단 너비가 다른 페이지로 static 프레임을 이동할 때 착지 폭(목표 단 피치)이
+   * 선언 폭과 달라, 이 오버라이드가 드래그 중 내부 콘텐츠 재래핑과 transient
+   * 오버랩 폭(`_applyCrossPageOverlays`가 `engine.absWidth`를 읽음)을 목표 기하로
+   * 동기화한다. `_crossPageSpan`과 상호 배타적이며(스팬 프레임은 이 경로에
+   * 진입하지 않음) 커밋/ESC 전에 반드시 null로 해제된다.
+   */
+  private _transientSizeOverride: CrossPageSpanOverride | null = null;
+
   /** 소유 면 전환 스팬의 논리 소유 면 foreign overlay (B-43 — overlayElements 소비용). */
   private _spanForeignOverlays: FrameEngine[] = [];
 
@@ -631,6 +649,7 @@ export class FrameEngine {
    * absolute: width 그대로.
    */
   get absWidth(): number {
+    if (this._transientSizeOverride) return this._transientSizeOverride.spanWidthMm;
     if (this._crossPageSpan) return this._crossPageSpan.spanWidthMm;
     if (this.position !== 'absolute') {
       const gc = this._parent.gridCalculator;
@@ -652,6 +671,7 @@ export class FrameEngine {
    * absolute: height 그대로.
    */
   get absHeight(): number {
+    if (this._transientSizeOverride) return this._transientSizeOverride.spanHeightMm;
     if (this._crossPageSpan) return this._crossPageSpan.spanHeightMm;
     if (this.position !== 'absolute') {
       const gc = this._parent.gridCalculator;
@@ -1302,7 +1322,7 @@ export class FrameEngine {
     // 선언 기하로 재구축한 직후 스팬 오버라이드를 자기 상태로 다시 적용한다 —
     // DOM 드리븐 재레이아웃(드래그/선택/속성 변경)이 스팬을 조용히 해제하면
     // 다음 문서 레이아웃까지 시각 상태가 어긋난다(§7.1-②, C-4).
-    if (this._crossPageSpan) {
+    if (this._crossPageSpan || this._transientSizeOverride) {
       this._syncGridCalculatorForSpan();
       this._syncContentEnginesForSpan();
     }
@@ -1320,7 +1340,8 @@ export class FrameEngine {
    * 때(재구축으로 갈라진 경우) 같은 공식으로 동기화하기 위한 단일 소스다.
    */
   get activeSpanGridOptions(): GridCalculatorEngineOptions | null {
-    return this._crossPageSpan ? this._spanGridOptions(this._crossPageSpan) : null;
+    const override = this._transientSizeOverride ?? this._crossPageSpan;
+    return override ? this._spanGridOptions(override) : null;
   }
 
   /**
@@ -1337,6 +1358,26 @@ export class FrameEngine {
     this._generation++;
     this._syncGridCalculatorForSpan();
     this._syncContentEnginesForSpan(ctx);
+    return true;
+  }
+
+  /**
+   * 비걸침 크로스페이지 이동 드래그의 "착지 크기" 임시 오버라이드를 적용/해제한다.
+   *
+   * 스팬 오버라이드와 동일한 그리드·콘텐츠 재래핑 파이프라인을 쓰되 `_crossPageSpan`
+   * 은 건드리지 않는다 — 크기(`absWidth`/`absHeight`)만 목표 기하로 바꾸고 위치·라우팅·
+   * 스팬 reverse는 선언값을 유지한다. `_crossPageSpan`이 활성(스팬 프레임)이면 호출되지
+   * 않아야 하며, 커밋/ESC 전에 반드시 null로 해제된다.
+   *
+   * @param override - 착지 크기 오버라이드(단일 면). null이면 선언 기하로 복원.
+   * @returns 실제로 변경되었으면 true
+   */
+  applyTransientSize(override: CrossPageSpanOverride | null): boolean {
+    if (spanOverrideEqual(this._transientSizeOverride, override)) return false;
+    this._transientSizeOverride = override;
+    this._generation++;
+    this._syncGridCalculatorForSpan();
+    this._syncContentEnginesForSpan();
     return true;
   }
 
@@ -1425,7 +1466,7 @@ export class FrameEngine {
    * (`text-frame.element.ts`의 `parentModel` 조회)이 같은 인스턴스를 계속 본다.
    */
   private _syncGridCalculatorForSpan(): void {
-    const gcOptions = this._spanGridOptions(this._crossPageSpan);
+    const gcOptions = this._spanGridOptions(this._transientSizeOverride ?? this._crossPageSpan);
     if (this._gridCalculator) {
       this._gridCalculator.data = gcOptions;
     } else {

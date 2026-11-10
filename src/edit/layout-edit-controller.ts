@@ -1010,11 +1010,13 @@ export class LayoutEditController {
       console.error('[layout-element] 드롭 처리 중 오류:', error);
       this._clearSpanInline(frame);
       this._applySpanContentPreview(frame, state.spanStartOverride);
+      this._applyTransientSizePreview(frame, null);
       applyHostTransform(frame, {});
       for (const target of dragTargets) {
         this._clearSpanInline(target);
         const targetState = this._dragStates.get(target);
         this._applySpanContentPreview(target, targetState?.spanStartOverride ?? null);
+        this._applyTransientSizePreview(target, null);
         applyHostTransform(target, {});
         if (targetState) targetState.reparentOutside = null;
       }
@@ -1130,6 +1132,7 @@ export class LayoutEditController {
     // 스팬 커밋 미수렴 드롭: 잔여 프리뷰 오버라이드가 스팬 기하를 계속 렌더하지 않도록 시작 상태로
     // 복원해야 이후 _tryReparent/일반 move의 좌표 계산이 선언 기하를 정확히 읽는다.
     this._applySpanContentPreview(frame, state.spanStartOverride);
+    this._applyTransientSizePreview(frame, null);
 
     // reparent 모드: transform이 유지된 상태에서 _tryReparent 호출.
     // frame의 left/top은 원래 값이고, transform으로 화면 이동한 상태이므로
@@ -1238,6 +1241,7 @@ export class LayoutEditController {
     frame.style.cursor = this._isFrameEditable(frame) ? 'grab' : '';
     this._clearSpanInline(frame);
     this._applySpanContentPreview(frame, state.spanStartOverride);
+    this._applyTransientSizePreview(frame, null);
     applyHostTransform(frame, {});
     this._clearTransientOverlay();
 
@@ -1257,6 +1261,7 @@ export class LayoutEditController {
       const targetState = this._getOrCreateDragState(target);
       this._clearSpanInline(target);
       this._applySpanContentPreview(target, targetState.spanStartOverride);
+      this._applyTransientSizePreview(target, null);
       applyHostTransform(target, {});
       this._applyPositionConversion(target, targetState.originalPosition, targetState.originalLeft, targetState.originalTop, targetState.originalWidth, targetState.originalHeight);
       manager._dispatchLayoutMove(target, targetState.originalLeft, targetState.originalTop, targetState.originalLeft, targetState.originalTop, true);
@@ -2733,6 +2738,27 @@ export class LayoutEditController {
     }
   }
 
+  /**
+   * 비걸침 크로스페이지 이동 드래그의 "착지 크기" 임시 오버라이드를 적용/해제한다.
+   *
+   * 스팬 오버라이드와 달리 크기만 재래핑한다(`applyTransientSize` — `_crossPageSpan`
+   * 비접촉). 단 너비가 다른 페이지로 static 프레임을 이동할 때 착지 폭으로 내부
+   * 콘텐츠를 재래핑하고, 이후 `_applyCrossPageOverlays`가 `engine.absWidth`를 읽어
+   * transient 오버랩 폭도 목표 기하로 동기화된다. null이면 선언 기하로 복원한다.
+   *
+   * @param frame - 드래그 중인 frame
+   * @param override - 착지 크기 오버라이드(단일 면). null이면 복원.
+   * @returns 없음
+   * @throws 없음
+   */
+  private _applyTransientSizePreview(frame: LayoutFrameElement, override: CrossPageSpanOverride | null): void {
+    const engine = frame.engine;
+    if (!engine) return;
+    if (engine.applyTransientSize(override)) {
+      frame.refreshCrossPageLayout();
+    }
+  }
+
   private _refreshForeignOverlayPreview(frame: LayoutFrameElement): void {
     const docEl = frame.closest('x-layout-document') as (HTMLElement & { engine?: DocumentEngine }) | null;
     docEl?.engine?.refreshForeignOverlayPreview();
@@ -3597,6 +3623,7 @@ export class LayoutEditController {
     // 인라인 프리뷰 잔류 정리 — 이하 일반 시각화(선언 setter/transform)가 우세하도록.
     this._clearSpanInline(frame);
     this._applySpanContentPreview(frame, state.spanStartOverride);
+    this._applyTransientSizePreview(frame, null);
 
     // 클램핑된 위치 계산 (부모 안에서의 최대 이동 가능 위치)
     const clamped = this._computeNewPosition(frame, dx, dy, state.startLeft, state.startTop);
@@ -3951,6 +3978,15 @@ export class LayoutEditController {
       top: cellTop + pageOffTopMm,
       width: cellX2 - cellX1,
       height: cellHeight,
+    });
+    // 착지 크기(목표 단 피치)로 내부 콘텐츠를 실시간 재래핑하고, 이후 rAF의
+    // `_applyCrossPageOverlays`가 `engine.absWidth`를 읽어 transient 오버랩 폭도
+    // 목표 기하로 동기화한다(비스팬 → `_crossPageSpan` 비접촉, 라우팅 불변).
+    this._applyTransientSizePreview(frame, {
+      renderRect: { left: 0, top: 0, width: cellX2 - cellX1, height: cellHeight },
+      spanWidthMm: cellX2 - cellX1,
+      spanHeightMm: cellHeight,
+      totalColumns: Math.max(1, Math.floor(frame.width ?? 1)),
     });
     return true;
   }

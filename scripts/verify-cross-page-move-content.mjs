@@ -281,6 +281,20 @@ function frameRect(page, id) {
   }, id);
 }
 
+/** 드래그 중 엔진 착지 폭(mm)과 텍스트 자식 재래핑 폭(mm)을 읽는다. */
+function transientContentState(page, id) {
+  return page.evaluate((id) => {
+    const f = document.getElementById('xcm-doc').querySelector(`x-layout-frame#${id}`);
+    const tf = f?.querySelector('x-layout-text-frame');
+    const pageEl = f?.closest('x-layout-page');
+    const pxPerMm = pageEl ? (pageEl.getBoundingClientRect().width / (pageEl.engine?.data.width ?? 190)) : 1;
+    return {
+      engineWidthMm: f?.engine?.absWidth ?? -1,
+      textWidthMm: tf ? (tf.getBoundingClientRect().width / pxPerMm) : -1,
+    };
+  }, id);
+}
+
 /** 지점의 페이지 로컬 mm 좌표가 열 시작(x1)에 정렬됐는지(±tolMm) 검사한다. */
 function columnAlignment(page, pageId, leftPx, tolMm) {
   return page.evaluate(({ pageId, leftPx, tolMm }) => {
@@ -649,11 +663,14 @@ try {
   await page.mouse.move(n0.rect.right + 730, n0.rect.top + 10, { steps: 8 });
   await page.waitForTimeout(80);
   const midN = await frameRect(page, 'xcm-plain2');
+  const midNCtx = await transientContentState(page, 'xcm-plain2');
   await page.mouse.up();
   await page.waitForTimeout(450);
   const afterN = (await snap(page)).plain2;
   const midNWmm = midN.width / hMetrics.pxPerMm;
   check('N: 드래그 중 대상 면(4단) 단 크기 프리뷰', Math.abs(midNWmm - 83.5) < 1.5, `mid=${midNWmm.toFixed(1)}mm (출발 면 6단 2단폭=54.7mm, 4단 2단폭=83.5mm)`);
+  check('N: 드래그 중 내부 콘텐츠 재래핑 (엔진 착지 폭)', Math.abs(midNCtx.engineWidthMm - 83.5) < 1.5, `engine=${midNCtx.engineWidthMm.toFixed(1)}mm (착지 4단 2단폭=83.5mm)`);
+  check('N: 드래그 중 텍스트 자식 폭 갱신 (재래핑)', Math.abs(midNCtx.textWidthMm - 83.5) < 2.5, `text=${midNCtx.textWidthMm.toFixed(1)}mm (착지 4단 2단폭=83.5mm)`);
   check('N: 커밋 ≡ 프리뷰 (폭)', Math.abs(afterN.domWidthMm - midNWmm) < 1.5, `mid=${midNWmm.toFixed(1)} commit=${afterN.domWidthMm.toFixed(1)}mm`);
   check('N: 소유 면 전환 (p2 → p3)', afterN.ownerId === 'xcm-p3', `owner=${afterN.ownerId}`);
   check('N: 비걸침 유지 + 콘텐츠·라벨 보존', afterN.spanAlive === false && afterN.descriptor === null && afterN.textFrameCount === 1 && afterN.textLens[0] === CELL_TEXT.length && afterN.label === '텍스트', `alive=${afterN.spanAlive} tf=${afterN.textFrameCount} len=${afterN.textLens[0]}`);
