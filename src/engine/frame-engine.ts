@@ -1042,6 +1042,58 @@ export class FrameEngine {
     return this._childEngines.filter((e): e is FrameEngine => e instanceof FrameEngine);
   }
 
+  /**
+   * 자식 프레임의 부모-로컬 최대 right(mm) — 리사이즈 최소 폭 게이트의 단일 소스
+   * (FRAME_ROTATION_EDIT_V2 §10 I-1 / V2-16).
+   *
+   * 회전 자식은 스켈레톤 absRect가 과소 포함하므로 `rotatedAabbOf()`(쿼드 AABB,
+   * 페이지 절대)로 판정하고, 비회전 자식은 `absLeft + absWidth`로 판정한다. 둘 다
+   * 부모 절대 원점을 감산해 부모-로컬 right로 강등한다 — 편집 계층이 이 산술을
+   * 재계산하던 것을 엔진으로 끌어올린다.
+   *
+   * @returns 부모-로컬 mm 최대 right (자식 프레임이 없으면 0)
+   */
+  get childMinRightMm(): number {
+    let maxRightMm = 0;
+    const frameAbsLeft = this.absLeft;
+    for (const child of this.childFrameEngines) {
+      let childRightMm: number;
+      if (child.rotation !== undefined) {
+        const aabb = child.rotatedAabbOf();
+        childRightMm = (aabb.absLeft - frameAbsLeft) + aabb.absWidth;
+      } else {
+        childRightMm = (child.absLeft - frameAbsLeft) + child.absWidth;
+      }
+      if (childRightMm > maxRightMm) maxRightMm = childRightMm;
+    }
+    return maxRightMm;
+  }
+
+  /**
+   * 자식 프레임의 부모-로컬 최대 bottom(mm) — 리사이즈 최소 높이 게이트의 단일 소스
+   * (FRAME_ROTATION_EDIT_V2 §10 I-1 / V2-16).
+   *
+   * `childMinRightMm`과 동일 계약 — 회전 자식은 `rotatedAabbOf()`, 비회전 자식은
+   * `absTop + absHeight`로 판정하고 부모 절대 원점을 감산한다.
+   *
+   * @returns 부모-로컬 mm 최대 bottom (자식 프레임이 없으면 0)
+   */
+  get childMinBottomMm(): number {
+    let maxBottomMm = 0;
+    const frameAbsTop = this.absTop;
+    for (const child of this.childFrameEngines) {
+      let childBottomMm: number;
+      if (child.rotation !== undefined) {
+        const aabb = child.rotatedAabbOf();
+        childBottomMm = (aabb.absTop - frameAbsTop) + aabb.absHeight;
+      } else {
+        childBottomMm = (child.absTop - frameAbsTop) + child.absHeight;
+      }
+      if (childBottomMm > maxBottomMm) maxBottomMm = childBottomMm;
+    }
+    return maxBottomMm;
+  }
+
   /** 그리드 계산기 (자식 프레임 배치용) */
   get gridCalculator(): GridCalculatorEngine | null {
     return this._gridCalculator;

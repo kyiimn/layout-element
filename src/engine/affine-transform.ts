@@ -268,6 +268,38 @@ export function inverseRotateDelta(
 }
 
 /**
+ * 변환의 선형부를 이동 델타에 **순방향** 적용한다 (`inverseRotateDelta`의
+ * 대칭 — FRAME_ROTATION_EDIT_V2 §4-1 "순방향 선형 델타 회전"의 단일 소스).
+ *
+ * 다중 선택 리사이즈/이동에서 메인 프레임 로컬(S 공간) 델타를 화면(P 공간) 델타로
+ * 승격한 뒤 타깃 프레임 로컬로 재강등하는 2단 합성(R_target⁻¹ · R_main)의 첫 단계로
+ * 쓰인다. 편집 계층이 행렬 곱을 inline으로 수행하던 것을 엔진으로 끌어올린다.
+ * 회전 성분이 없으면(번역 전용/항등/180° 제외) 항등 반환.
+ *
+ * @param t - 대상 변환 (S→P 아핀). null/undefined면 항등
+ * @param dx - X 델타 (S 공간)
+ * @param dy - Y 델타 (S 공간)
+ * @returns P 공간 델타
+ *
+ * @example
+ * ```ts
+ * const t = rotationAboutCenterTransform(30, 0, 0);
+ * rotateDelta(t, 10, 0); // → { dx: 8.66, dy: 5 }
+ * ```
+ */
+export function rotateDelta(
+  t: AbsTransform | null | undefined,
+  dx: number,
+  dy: number,
+): { dx: number; dy: number } {
+  // `a > 0`는 180°(선형부 −I)를 항등으로 오판하지 않게 한다 (리뷰 A-1).
+  if (!t || (t.a > 0 && Math.abs(t.b) <= 1e-9 && Math.abs(t.c) <= 1e-9)) {
+    return { dx, dy };
+  }
+  return { dx: t.a * dx + t.c * dy, dy: t.b * dx + t.d * dy };
+}
+
+/**
  * 변환의 유효 회전 각도를 도 단위로 산출한다.
  *
  * 합성 행렬에서 산출하므로 체인 각도의 float 누적 드리프트를 흡수한다
@@ -474,4 +506,79 @@ export function transformShallowEqual(
   if (a === undefined || b === undefined) return false;
   return a.a === b.a && a.b === b.b && a.c === b.c
     && a.d === b.d && a.e === b.e && a.f === b.f;
+}
+
+/** 리사이즈 핸들 방향 식별자 (8방향). */
+export type AnchorHandle = 'top' | 'bottom' | 'left' | 'right' | 'nw' | 'ne' | 'sw' | 'se';
+
+/**
+ * 시각 앵커 보정 (docs/FRAME_ROTATION_EDIT_V2.md §4-2) — absolute 리사이즈에서
+ * 반대편 핸들의 화면(P 공간) 위치를 고정하기 위한 원점(left/top) 재산출의
+ * 엔진 단일 소스.
+ *
+ * 수식 (§4-2): 프레임 로컬 점 q의 부모-로컬 화면 위치
+ * `A(q, C) = (left,top) + C + R(θ)·(q − C)` (C = (W/2, H/2)). 고정점 q_fix의
+ * P 위치 보존 ⟺ `Δleft = B.x(q0,W0,H0) − B.x(q1,W1,H1)`, 여기서
+ * `B(q,W,H) = (W/2,H/2) + R(θ)·(q − (W/2,H/2))` — `rotationAboutCenterTransform`
+ * 를 중심 (W/2,H/2)에 적용한 점과 동치이므로 그 엔진 함수로만 계산한다
+ * (cos/sin inline 재구현 금지 — 단일 소스).
+ *
+ * @param handle - 리사이즈 핸들 (고정점 q0/q1 결정)
+ * @param degrees - 프레임 자기 회전 각도 (도)
+ * @param sWidth - 옛 width (선언 공간)
+ * @param sHeight - 옛 height
+ * @param sLeft - 옛 left
+ * @param sTop - 옛 top
+ * @param width - 새 width
+ * @param height - 새 height
+ * @returns 보정된 `{ left, top }`. θ=0이면 `{ sLeft, sTop }` 그대로 (RC-3 byte-identity)
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * // θ=90°, right 핸들, W 100→120: Δleft = (100−120)/2 = −10, Δtop = (120−100)/2 = +10
+ * anchorDelta('right', 90, 100, 50, 0, 0, 120, 50);
+ * // → { left: -10, top: 10 }  (부호는 CSS 시계방향 R(θ) 관례 고정 — §4-2 worked example)
+ * ```
+ */
+export function anchorDelta(
+  handle: AnchorHandle,
+  degrees: number,
+  sWidth: number,
+  sHeight: number,
+  sLeft: number,
+  sTop: number,
+  width: number,
+  height: number,
+): { left: number; top: number } {
+  if (degrees === 0) return { left: sLeft, top: sTop };
+
+  // q_fix 표 (§4-2): 핸들별 고정점 — 옛 rect 로컬 q0, 새 rect 로컬 q1.
+  let q0x: number;
+  let q0y: number;
+  let q1x: number;
+  let q1y: number;
+  switch (handle) {
+    case 'right':
+    case 'bottom':
+    case 'se':
+      q0x = 0; q0y = 0; q1x = 0; q1y = 0;
+      break;
+    case 'left':
+    case 'sw':
+      q0x = sWidth; q0y = 0; q1x = width; q1y = 0;
+      break;
+    case 'top':
+    case 'ne':
+      q0x = 0; q0y = sHeight; q1x = 0; q1y = height;
+      break;
+    case 'nw':
+      q0x = sWidth; q0y = sHeight; q1x = width; q1y = height;
+      break;
+  }
+
+  const b0 = applyTransform(rotationAboutCenterTransform(degrees, sWidth / 2, sHeight / 2), q0x, q0y);
+  const b1 = applyTransform(rotationAboutCenterTransform(degrees, width / 2, height / 2), q1x, q1y);
+
+  return { left: sLeft + b0.x - b1.x, top: sTop + b0.y - b1.y };
 }

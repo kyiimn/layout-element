@@ -1,0 +1,152 @@
+#!/usr/bin/env node
+/**
+ * 엔진 계층 DOM 참조 정적 감시 (엔진 우선 원칙 §3.0 규칙 1).
+ *
+ * `src/engine/` 내 소스가 DOM API/요소를 참조하지 않는지 **정적으로** 검사한다.
+ * 런타임 검사(`verify-engine-node.mjs`)가 일부 엔진 파일만 import하는 것과 달리,
+ * 이 스크립트는 걸침(cross-page-span/cross-page-geometry)·회전(affine-transform) 등
+ * 신규 엔진 파일을 포함해 **전수** 스캔한다.
+ *
+ * 검사 방식:
+ *   1. 주석(라인 주석·블록 주석)과 문자열 리터럴을 제거한다 (오탐 제거).
+ *   2. 잔여 코드에서 DOM 전용 토큰(전역 객체·타입명·API 메서드)을 탐지한다.
+ *   3. 일치가 있으면 파일:라인과 토큰을 보고하고 비정상 종료한다.
+ *
+ * 주의: `textContent`·`style`·`children`은 엔진의 데이터 프로퍼티명
+ * (`TextFrameEngine.textContent`, `BorderFace.style`, `FrameData.children`)과
+ * 충돌하므로 감시 대상에서 제외한다.
+ *
+ * 실행: node scripts/verify-engine-dom-free.mjs
+ * @file scripts/verify-engine-dom-free.mjs
+ */
+
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, dirname, extname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'engine');
+
+// DOM 전용 토큰 (엔진에서 정당하게 등장할 수 없는 것만).
+const TOKENS = [
+  /\bdocument\./,
+  /\bwindow\./,
+  /\bnavigator\./,
+  /\blocation\./,
+  /\bscreen\./,
+  /\bglobalThis\.(window|document)\b/,
+  /\blocalStorage\b/,
+  /\bsessionStorage\b/,
+  /\bHTMLElement\b/,
+  /\bHTMLCanvasElement\b/,
+  /\bHTMLImageElement\b/,
+  /\bHTMLDivElement\b/,
+  /\bSVGElement\b/,
+  /\bHTMLOrSVGElement\b/,
+  /\bHTMLElementTagNameMap\b/,
+  /\bElement\b/,
+  /\bquerySelector(All)?\b/,
+  /\bgetAttribute\b/,
+  /\bsetAttribute\b/,
+  /\bgetBoundingClientRect\b/,
+  /\baddEventListener\b/,
+  /\bremoveEventListener\b/,
+  /\bdispatchEvent\b/,
+  /\bclassList\b/,
+  /\bdataset\b/,
+  /\bcreateElement(NS)?\b/,
+  /\bgetElementById\b/,
+  /\bappendChild\b/,
+  /\bremoveChild\b/,
+  /\binsertBefore\b/,
+  /\breplaceChild\b/,
+  /\binnerHTML\b/,
+  /\binnerText\b/,
+  /\bgetComputedStyle\b/,
+  /\bshadowRoot\b/,
+  /\battachShadow\b/,
+  /\brequestAnimationFrame\b/,
+  /\bcancelAnimationFrame\b/,
+  /\blocalName\b/,
+  /\boffset(Width|Height|Left|Top)\b/,
+  /\bclient(Width|Height)\b/,
+  /\bscroll(Width|Height)\b/,
+  /\bFontFace\b/,
+  /\bCustomEvent\b/,
+  /\bMouseEvent\b/,
+  /\bKeyboardEvent\b/,
+  /\bPointerEvent\b/,
+  /\b_rawData\b/,
+  /\.items\b/,
+  /\bnew\s+Image\b/,
+];
+
+/** 재귀적으로 `.ts` 파일을 수집한다. */
+function collectTs(dir, out = []) {
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) collectTs(p, out);
+    else if (extname(p) === '.ts') out.push(p);
+  }
+  return out;
+}
+
+/** 주석(`//`, `/* *\/`)과 문자열 리터럴을 공백으로 치환한 코드를 반환한다. */
+function stripCommentsAndStrings(src) {
+  const out = [];
+  let i = 0;
+  const n = src.length;
+  let inBlock = false;
+  while (i < n) {
+    if (inBlock) {
+      if (src[i] === '*' && src[i + 1] === '/') { inBlock = false; i += 2; out.push(' '); out.push(' '); }
+      else { out.push('\n'.includes(src[i]) ? src[i] : ' '); i++; }
+      continue;
+    }
+    if (src[i] === '/' && src[i + 1] === '*') { inBlock = true; i += 2; out.push(' '); out.push(' '); continue; }
+    if (src[i] === '/' && src[i + 1] === '/') {
+      while (i < n && src[i] !== '\n') { out.push(' '); i++; }
+      continue;
+    }
+    if (src[i] === '"' || src[i] === "'" || src[i] === '`') {
+      const q = src[i];
+      out.push(' ');
+      i++;
+      while (i < n) {
+        if (src[i] === '\\') { out.push(' '); out.push(' '); i += 2; continue; }
+        if (src[i] === q) { out.push(' '); i++; break; }
+        out.push(src[i] === '\n' ? '\n' : ' ');
+        i++;
+      }
+      continue;
+    }
+    out.push(src[i]);
+    i++;
+  }
+  return out.join('');
+}
+
+const files = collectTs(ROOT);
+let violations = 0;
+
+for (const file of files) {
+  const src = readFileSync(file, 'utf8');
+  const stripped = stripCommentsAndStrings(src);
+  const lines = stripped.split('\n');
+  for (let lineNo = 0; lineNo < lines.length; lineNo++) {
+    const line = lines[lineNo];
+    for (const token of TOKENS) {
+      if (token.test(line)) {
+        violations++;
+        const rel = file.replace(ROOT + '/', 'src/engine/');
+        console.error(`  ✗ ${rel}:${lineNo + 1} — ${token.source}  →  ${line.trim()}`);
+        break; // 라인당 한 번만 보고
+      }
+    }
+  }
+}
+
+if (violations > 0) {
+  console.error(`\nFAIL: src/engine/ 에서 DOM 참조 ${violations}건 발견 — 엔진 우선 원칙 §3.0 위반.`);
+  process.exit(1);
+}
+console.log('✓ 엔진 계층 DOM 참조 없음 (정적 감시 통과)');

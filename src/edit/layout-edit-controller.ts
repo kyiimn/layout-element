@@ -6,9 +6,9 @@ import { LayoutImageElement } from "@/components/layout/image.element";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
-import { genUUID, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid, mmToColumns, mmToColumnsCeil, anchorDelta } from "@/utils";
+import { genUUID, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid, mmToColumns, mmToColumnsCeil } from "@/utils";
 import { EditManager } from "./edit-manager";
-import { TransientOverlay, inverseRotateDelta, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage, declaredRenderRectOf } from "@/engine";
+import { TransientOverlay, inverseRotateDelta, rotateDelta, anchorDelta, staticLandingSizeMm, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage, declaredRenderRectOf } from "@/engine";
 import { resolveSpanDocHost, buildSpanRowContext, spanRowDocMeta, spanRowPagesData, ownerLeftMm } from "./span-edit-context";
 import type { SpanRowCtx } from "./span-edit-context";
 import type { GridCalculatorEngine, FrameEngine, AbsRect, ImageEngine, CrossPageSpanOverride, DocumentEngine } from "@/engine";
@@ -2229,27 +2229,9 @@ export class LayoutEditController {
    * @returns 부모 기준 mm 단위 최대 right (하위 요소가 없으면 0)
    */
   private _computeChildMinRightMm(frame: LayoutFrameElement): number {
-    let maxRightMm = 0;
-    const frameAbsLeft = frame.absLeft;
-    for (const child of frame.items) {
-      if (child instanceof LayoutFrameElement) {
-        // 회전 자식(FRAME_ROTATION.md §6.2): 스켈레톤 absRect는 과소 포함이므로
-        // 쿼드 AABB(rotatedAabbOf — 엔진 값)를 사용한다 — 과대 포함 방향.
-        // rotatedAabbOf는 **페이지 절대** 좌표를 반환하므로 비회전 분기와 동일하게
-        // 부모 절대 원점을 감산해 부모 로컬 right로 강등한다 (V2-16 결함 수정 —
-        // 감산 누락 시 원점 밖 부모에서 페이지 절대 right가 최소 폭이 되어
-        // 축소가 시작 폭보다 큰 값으로 점프했다).
-        if (child.rotation !== undefined) {
-          const aabb = child.engine?.rotatedAabbOf();
-          const childRightMm = aabb ? (aabb.absLeft - frameAbsLeft) + aabb.absWidth : 0;
-          if (childRightMm > maxRightMm) maxRightMm = childRightMm;
-          continue;
-        }
-        const childRightMm = (child.absLeft - frameAbsLeft) + child.absWidth;
-        if (childRightMm > maxRightMm) maxRightMm = childRightMm;
-      }
-    }
-    return maxRightMm;
+    // 엔진 단일 소스 — 회전 AABB·부모-로컬 강등을 `FrameEngine.childMinRightMm`가
+    // 담당한다(V2-16). 편집 계층은 재계산하지 않는다.
+    return frame.engine?.childMinRightMm ?? 0;
   }
 
   /**
@@ -2259,23 +2241,7 @@ export class LayoutEditController {
    * @returns 부모 기준 mm 단위 최대 bottom (하위 요소가 없으면 0)
    */
   private _computeChildMinBottomMm(frame: LayoutFrameElement): number {
-    let maxBottomMm = 0;
-    const frameAbsTop = frame.absTop;
-    for (const child of frame.items) {
-      if (child instanceof LayoutFrameElement) {
-        // 회전 자식(FRAME_ROTATION.md §6.2): 쿼드 AABB로 과소 포함 해소 —
-        // right 방향과 동일 계약.
-        if (child.rotation !== undefined) {
-          const aabb = child.engine?.rotatedAabbOf();
-          const childBottomMm = aabb ? (aabb.absTop - frameAbsTop) + aabb.absHeight : 0;
-          if (childBottomMm > maxBottomMm) maxBottomMm = childBottomMm;
-          continue;
-        }
-        const childBottomMm = (child.absTop - frameAbsTop) + child.absHeight;
-        if (childBottomMm > maxBottomMm) maxBottomMm = childBottomMm;
-      }
-    }
-    return maxBottomMm;
+    return frame.engine?.childMinBottomMm ?? 0;
   }
 
   /**
@@ -2309,9 +2275,8 @@ export class LayoutEditController {
       // 메인 로컬 공간 차분이므로, 대상 로컬로 옮기려면 R_target⁻¹ · R_main을 적용한다.
       // 크기 델타는 프레임 로컬 스칼라 치수라 회전 불변(단순 전파). 회전 0이면 항등.
       const mainTransform = mainFrame.engine?.absTransform;
-      const screenDx = mainTransform ? mainTransform.a * deltaLeft + mainTransform.c * deltaTop : deltaLeft;
-      const screenDy = mainTransform ? mainTransform.b * deltaLeft + mainTransform.d * deltaTop : deltaTop;
-      const localDelta = inverseRotateDelta(el.engine?.absTransform, screenDx, screenDy);
+      const screenDelta = rotateDelta(mainTransform, deltaLeft, deltaTop);
+      const localDelta = inverseRotateDelta(el.engine?.absTransform, screenDelta.dx, screenDelta.dy);
       const newLeft = el.left + localDelta.dx;
       const newTop = el.top + localDelta.dy;
       const newWidth = Math.max(minSize, el.width + deltaWidth);
@@ -2557,22 +2522,6 @@ export class LayoutEditController {
   }
 
   // ─── Helpers ──────────────────────────────────────────────────
-
-  /**
-   * static 프레임이 대상 그리드에 착지할 때의 렌더 크기(mm) — 선언 단/라인 수를
-   * 대상 그리드의 피치로 양자화한 값. 드롭 앵커와 착지 프리뷰가 공유한다(B-22).
-   */
-  private _staticLandingSize(model: GridCalculatorEngine, widthCols: number, heightLines: number): { width: number; height: number } {
-    const coords = model.columnCoords;
-    if (coords.length < 1) return { width: 0, height: 0 };
-    const pitch = coords.length >= 2 ? coords[1].x1 - coords[0].x1 : coords[0].x2 - coords[0].x1;
-    const gap = coords.length >= 2 ? pitch - (coords[0].x2 - coords[0].x1) : 0;
-    const cols = Math.max(1, Math.floor(widthCols));
-    return {
-      width: Math.max(1, cols * pitch - gap),
-      height: Math.max(0, Math.floor(heightLines) * model.lineHeight - (model.lineHeight - model.fontSize)),
-    };
-  }
 
   private _aabbCenterToOriginMm(
     centerPxX: number,
@@ -2994,7 +2943,7 @@ export class LayoutEditController {
       ? newContainer.model ?? null
       : null;
     if ((frameData.position ?? 'static') === 'static' && anchorModel) {
-      const landing = this._staticLandingSize(anchorModel, Math.floor(frameData.width ?? 1), Math.floor(frameData.height ?? 1));
+      const landing = staticLandingSizeMm(anchorModel, Math.floor(frameData.width ?? 1), Math.floor(frameData.height ?? 1));
       w = landing.width;
       h = landing.height;
     }
@@ -3812,7 +3761,7 @@ export class LayoutEditController {
 
     // 앵커 크기는 착지 크기(타깃 그리드 피치) — `_tryReparent`의 착지 크기
     // 앵커(B-22)와 동일해야 프리뷰 셀 = 커밋 셀이 된다.
-    const landing = this._staticLandingSize(targetModel, frame.width, frame.height);
+    const landing = staticLandingSizeMm(targetModel, frame.width, frame.height);
     const isStaticPreview = (frame.engine?.data?.position ?? 'static') === 'static';
     const engine = frame.engine;
     const baseW = engine?.absWidth ?? manager.screenPxToMm(start.width);

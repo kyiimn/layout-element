@@ -40,6 +40,7 @@
     "build:obfuscate": "vite build && vite build --config vite.config.react.ts && vite build --config vite.config.engine.ts && node scripts/obfuscate.mjs && node scripts/check-dist-stamp.mjs --write",
     "preview": "vite preview",
     "verify:engine": "npx tsx scripts/verify-engine-node.mjs",
+    "verify:engine-dom-free": "node scripts/verify-engine-dom-free.mjs",
     "test": "npx playwright test",
     "test:headed": "npx playwright test --headed"
   },

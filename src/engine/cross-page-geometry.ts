@@ -795,3 +795,31 @@ export function clampRectToRow(rowPages: RowPageEntry[], rect: CrossPageRect): C
 export function ownerContentRight(rowPage: RowPageEntry): number {
   return rowPage.leftMm + contentRight(rowPage.gridCalculator);
 }
+
+/**
+ * static 프레임이 대상 그리드에 착지할 때의 렌더 크기(mm) — 선언 단/라인 수를
+ * 대상 그리드의 피치로 양자화한 값의 엔진 단일 소스 (드롭 앵커·착지 프리뷰 공유,
+ * B-22). 편집 계층(`_staticLandingSize`)이 `columnCoords`를 직접 재계산하던 것을
+ * 끌어올린다.
+ *
+ * @param gc - 대상 면 그리드
+ * @param widthCols - 선언 단 수
+ * @param heightLines - 선언 라인 수
+ * @returns 대상 그리드에서의 렌더 `{ width, height }` (mm)
+ * @throws 없음
+ */
+export function staticLandingSizeMm(
+  gc: GridCalculatorEngine,
+  widthCols: number,
+  heightLines: number,
+): { width: number; height: number } {
+  const coords = gc.columnCoords;
+  if (coords.length < 1) return { width: 0, height: 0 };
+  const pitch = coords.length >= 2 ? coords[1].x1 - coords[0].x1 : coords[0].x2 - coords[0].x1;
+  const gap = coords.length >= 2 ? pitch - (coords[0].x2 - coords[0].x1) : 0;
+  const cols = Math.max(1, Math.floor(widthCols));
+  return {
+    width: Math.max(1, cols * pitch - gap),
+    height: Math.max(0, Math.floor(heightLines) * gc.lineHeight - (gc.lineHeight - gc.fontSize)),
+  };
+}
