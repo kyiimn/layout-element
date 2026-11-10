@@ -1,4 +1,4 @@
-import { GridCalculatorEngine, TableCellEngine } from "@/engine";
+import { GridCalculatorEngine, TableCellEngine, DEFAULT_BORDER_FACE } from "@/engine";
 import { ColorRegistry } from "@/resource";
 import {
   TableCellData,
@@ -7,7 +7,7 @@ import {
   BorderFace,
   InheritStyle,
 } from "@/types";
-import { Z_INDEX_TABLE_DIAGONAL, Z_INDEX_TYPE_LABEL } from "@/constants";
+import { Z_INDEX_TABLE_DIAGONAL, Z_INDEX_TYPE_LABEL, DEFAULT_PPM } from "@/constants";
 import { genUUID } from "@/utils";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutFrameElement } from "./frame.element";
@@ -18,8 +18,6 @@ import { LayoutTableElement } from "./table.element";
 import { LayoutTableRowElement } from "./tr.element";
 
 const HOST_STYLE_ID = '__layout_host_style__';
-
-const DEFAULT_BORDER_FACE: BorderFace = { width: 0, color: 'black', style: 'solid' };
 
 /**
  * 테이블 셀 요소. `<x-layout-td>` 커스텀 엘리먼트.
@@ -538,7 +536,7 @@ export class LayoutTableCellElement extends HTMLElement {
       }
       el = el.parentElement;
     }
-    return 3.78;
+    return DEFAULT_PPM;
   }
 
   private _applyStyle(): void {

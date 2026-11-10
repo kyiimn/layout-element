@@ -5,6 +5,7 @@ import type { CursorLineRange, CursorPlacement } from "@/engine/types";
 import { EditManager } from "./edit-manager";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 import { applyTransform, inverseTransform } from "@/engine/affine-transform";
+import { DEFAULT_PPM } from "@/constants";
 
 export type { CursorPlacement };
 
@@ -192,7 +193,7 @@ export class TextEditCoordinateMapper {
     const heightMm = isLastLine ? lineMaxFs : lineH;
 
     const pageEl = (this._textFrame as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
-    const ppm = pageEl?.engine?.ppm ?? 3.78;
+    const ppm = pageEl?.engine?.ppm ?? DEFAULT_PPM;
 
     let leftMm = 0;
     for (let i = 0; i < columnIndex; i++) {
@@ -313,7 +314,7 @@ export class TextEditCoordinateMapper {
     const localTopMm = mmRect.top - (parentAbsRect?.absTop ?? 0);
 
     const pageEl = (this._textFrame as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
-    const ppm = pageEl?.engine?.ppm ?? 3.78;
+    const ppm = pageEl?.engine?.ppm ?? DEFAULT_PPM;
 
     return new DOMRect(
       localLeftMm * ppm,
@@ -408,7 +409,7 @@ export class TextEditCoordinateMapper {
     const paraRect = this._textFrame.getBoundingClientRect();
     const scale = this._manager.scale || 1;
     const pageEl = (this._textFrame as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
-    const ppm = pageEl?.engine?.ppm ?? 3.78;
+    const ppm = pageEl?.engine?.ppm ?? DEFAULT_PPM;
     const parentAbsRect = engine.data?.parentAbsRect;
     // 클라이언트 px → (문단 로컬 mm + parentAbsRect 원점) = 지면 절대 mm.
     // 장평 보정 불필요 — paint가 translate(charOffset) 후 scale(wr×0.88)로
@@ -451,7 +452,7 @@ export class TextEditCoordinateMapper {
     const engine = this._textFrame.engine;
     if (!engine) return [];
     const pageEl = (this._textFrame as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
-    const ppm = pageEl?.engine?.ppm ?? 3.78;
+    const ppm = pageEl?.engine?.ppm ?? DEFAULT_PPM;
     const parentAbsRect = engine.data?.parentAbsRect;
     const mmRects = engine.getSelectionRects(
       startOffset - this._contentFrom,

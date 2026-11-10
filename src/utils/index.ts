@@ -2,6 +2,7 @@ export * from "./ai-processing-overlay";
 export * from "./append-byline";
 export * from "./gen-uuid";
 export * from "./host-transform";
+export * from "./measure-ppm";
 export * from "./resolve-paragraph-ppm";
 export * from "./page-mount-manager";
 export * from "./progressive-layout";

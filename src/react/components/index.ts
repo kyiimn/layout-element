@@ -7,4 +7,3 @@ export { LayoutGuideColumn, type LayoutGuideColumnProps } from './layout-guide-c
 export { LayoutTable, type LayoutTableProps } from './layout-table';
 export { LayoutTableRow, type LayoutTableRowProps } from './layout-table-row';
 export { LayoutTableCell, type LayoutTableCellProps } from './layout-table-cell';
-export { Logo, type LogoProps } from './logo';

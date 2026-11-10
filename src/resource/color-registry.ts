@@ -1,4 +1,5 @@
-import { CMYKColor, CMYKColorSet, ColorMap, RGBColor } from "@/types";
+import { CMYKColor, CMYKColorSet, ColorMap } from "@/types";
+import { cmykToRgb, opacityToHex, rgbToHex } from "@/engine/color-conversion";
 
 /**
  * 색상 데이터 로드 함수 타입.
@@ -100,52 +101,6 @@ export class ColorRegistry {
     }
   }
 
-  /** RGB를 16진수 문자열로 변환 */
-  private _rgbHex(rgb: RGBColor) {
-    const { r, g, b } = rgb;
-    return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`.toUpperCase();
-  }
-
-  /**
-   * CMYK(0~255 범위)를 RGB(0~255)로 변환한다.
-   *
-   * 표준 인쇄 변환 공식을 사용한다:
-   *   r = round(255 * (1 - c/255) * (1 - k/255))
-   *   g = round(255 * (1 - m/255) * (1 - k/255))
-   *   b = round(255 * (1 - y/255) * (1 - k/255))
-   *
-   * 검은 잉크(k)가 포함된 중간 톤이 검은색으로 붕괴하는 이전 버그를 수정.
-   *
-   * @param cmyk - CMYK 색상값 (0~255). 생략 시 `_defaultColor`(K100 검정) 사용.
-   * @returns RGB 색상값 (0~255)
-   *
-   * @example
-   * ```ts
-   * // K100 검정 → #000000
-   * registry._cmykToRgb({ c: 0, m: 0, y: 0, k: 255 }); // { r: 0, g: 0, b: 0 }
-   *
-   * // C128 + K128 (중간 톤) → 약 #404040
-   * registry._cmykToRgb({ c: 128, m: 0, y: 0, k: 128 });
-   * // → { r: 64, g: 128, b: 128 } (이전: { r: 0, g: 128, b: 128 } — 붕괴)
-   * ```
-   */
-  private _cmykToRgb = (cmyk?: CMYKColor): RGBColor => {
-    cmyk ??= this._defaultColor;
-
-    const { c, m, y, k } = cmyk;
-
-    const c_ = Math.min(1, Math.max(0, c / 255));
-    const m_ = Math.min(1, Math.max(0, m / 255));
-    const y_ = Math.min(1, Math.max(0, y / 255));
-    const k_ = Math.min(1, Math.max(0, k / 255));
-
-    const r = Math.round(255 * (1 - c_) * (1 - k_));
-    const g = Math.round(255 * (1 - m_) * (1 - k_));
-    const b = Math.round(255 * (1 - y_) * (1 - k_));
-
-    return { r, g, b };
-  }
-
   /** 싱글턴 인스턴스 반환 */
   public static getInstance() {
     if (!this._instance) {
@@ -201,8 +156,8 @@ export class ColorRegistry {
       throw new Error("ColorRegistry.getCSSColor: 'default' is a reserved name and cannot be used as a color name");
     }
     return Object.keys(this._colorSet).includes(name)
-      ? this._rgbHex(this._cmykToRgb(this._colorSet[name]))
-      : this._rgbHex(this._cmykToRgb(this._defaultColor));
+      ? rgbToHex(cmykToRgb(this._colorSet[name]))
+      : rgbToHex(cmykToRgb(this._defaultColor));
   }
 
   /**
@@ -224,8 +179,7 @@ export class ColorRegistry {
    * ```
    */
   public getOpacityHex(opacity: number) {
-    const clamped = Math.min(1, Math.max(0, opacity));
-    return Math.round(clamped * 255).toString(16).padStart(2, '0').toUpperCase();
+    return opacityToHex(opacity);
   }
 
   /**
@@ -252,11 +206,11 @@ export class ColorRegistry {
   get colorMap(): ColorMap[] {
     if (!this.ready) throw new Error('color map is not ready');
     return [...Object.keys(this._colorSet).map(cmyk => ({
-      rgb: this._cmykToRgb(this._colorSet[cmyk]),
+      rgb: cmykToRgb(this._colorSet[cmyk]),
       cmyk: this._colorSet[cmyk],
     })),
     {
-      rgb: this._cmykToRgb(this._defaultColor),
+      rgb: cmykToRgb(this._defaultColor),
       cmyk: this._defaultColor,
     }];
   }

@@ -117,24 +117,3 @@ export function decodeBase64ImageToRgbaSync(url: string): RgbaData | null {
     return null;
   }
 }
-
-export async function decodeBase64ImageToRgba(url: string): Promise<RgbaData | null> {
-  if (!isNodeJs()) return null;
-  const parsed = parseDataUri(url);
-  if (!parsed) return null;
-
-  const pngjs = await ensurePngJsAsync();
-  if (!pngjs) return null;
-
-  try {
-    const buffer = decodeBase64ToBuffer(parsed.base64);
-    const result = pngjs.PNG.sync.read(buffer);
-    return {
-      data: new Uint8Array(result.data),
-      width: result.width,
-      height: result.height,
-    };
-  } catch {
-    return null;
-  }
-}

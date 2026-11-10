@@ -222,20 +222,6 @@ export type EditManagerEventListener = (event: EditManagerEvent) => void;
  * ```
  */
 
-/**
- * 회전된 프레임인지 판정한다.
- *
- * @deprecated FRAME_ROTATION_EDIT_V2에서 회전이 차단 가드가 아니라 연속 파라미터로
- * 통합됨에 따라 진입 차단 용법은 폐지됐다(§3 G-5). 호스트 앱 호환성을 위해 유지하며,
- * 신규 코드에서는 `(frame.rotation ?? 0) !== 0` 소비 시점 규약을 쓴다.
- *
- * @param el - 판정할 요소
- * @returns 회전된 프레임면 true
- */
-export function isRotatedFrame(el: LayoutElement): boolean {
-  return el instanceof LayoutFrameElement && el.rotation !== undefined;
-}
-
 export class EditManager {
   /**
    * 이 EditManager가 관리하는 호스트 요소 (page/document 공통 계약 — E-1).

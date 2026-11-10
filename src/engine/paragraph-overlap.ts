@@ -38,6 +38,7 @@ import { absRectToMmRect } from "./types";
 import type { AbsTransform, AbsTransformPoint } from "./affine-transform";
 import {
   inverseTransform,
+  composeTransform,
   applyTransform,
   quadScanlineBand,
   pointInConvexQuad,
@@ -75,32 +76,7 @@ export function relativeTransform(
 ): AbsTransform {
   const para = paraTransform ?? identityTransform();
   const overlay = overlayTransform ?? identityTransform();
-  return composeRelative(para, overlay);
-}
-
-/**
- * 두 아핀의 합성 역(T_para⁻¹ ∘ T_overlay)을 계산한다.
- *
- * @param para - 문단 프레임 아핀
- * @param overlay - 오버레이 프레임 아핀
- * @returns 상대 아핀
- * @throws 없음
- *
- * @example
- * ```ts
- * relativeTransform(paraT, overlayT); // R_rel = T_para⁻¹ ∘ T_overlayframe
- * ```
- */
-function composeRelative(para: AbsTransform, overlay: AbsTransform): AbsTransform {
-  const inv = inverseTransform(para);
-  return {
-    a: inv.a * overlay.a + inv.c * overlay.b,
-    b: inv.b * overlay.a + inv.d * overlay.b,
-    c: inv.a * overlay.c + inv.c * overlay.d,
-    d: inv.b * overlay.c + inv.d * overlay.d,
-    e: inv.a * overlay.e + inv.c * overlay.f + inv.e,
-    f: inv.b * overlay.e + inv.d * overlay.f + inv.f,
-  };
+  return composeTransform(inverseTransform(para), overlay);
 }
 
 /**

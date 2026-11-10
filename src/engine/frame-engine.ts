@@ -33,6 +33,7 @@ import {
   isTranslationOnly,
   applyTransform,
   effectiveRotationDeg,
+  rotatedAabb,
   type AbsTransform,
 } from "./affine-transform";
 
@@ -920,26 +921,8 @@ export class FrameEngine {
    * ```
    */
   rotatedAabbOf(): AbsRect {
-    const t = this.absTransform;
-    const w = this.absRect.absWidth;
-    const h = this.absRect.absHeight;
-    const corners = [
-      applyTransform(t, 0, 0),
-      applyTransform(t, w, 0),
-      applyTransform(t, w, h),
-      applyTransform(t, 0, h),
-    ];
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const p of corners) {
-      if (p.x < minX) minX = p.x;
-      if (p.y < minY) minY = p.y;
-      if (p.x > maxX) maxX = p.x;
-      if (p.y > maxY) maxY = p.y;
-    }
-    return { absLeft: minX, absTop: minY, absWidth: maxX - minX, absHeight: maxY - minY };
+    const { absWidth, absHeight } = this.absRect;
+    return rotatedAabb(this.absTransform, { absLeft: 0, absTop: 0, absWidth, absHeight });
   }
 
   /**

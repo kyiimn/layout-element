@@ -66,33 +66,6 @@ export type CrossPagePrintSnippet = {
   placements: CrossPagePrintPlacement[];
 };
 
-/**
- * 문서 전용 계약 (감사 D-7 — FrameEngineParent 스텁 격리).
- *
- * DocumentEngine이 FrameEngineParent를 "암시적으로 만족"하기 위해 두던
- * 스텁들(childFrameEngines[]/appendChildFrameEngine 등 no-op/absRect 0/
- * gridCalculator 매호출 생성)은 실제 소비처가 0건인 설계 부채였다. 페이지
- * 트리에 진입하는 엔진의 부모는 PageEngine이므로 문서는 FrameEngineParent
- * 계약에서 격리되고, 이 인터페이스는 문서 엔진의 **실제 표면**만 선언한다.
- *
- * @example
- * ```ts
- * // 호출부는 문서 엔진을 FrameEngineParent로 기대하지 않는다 —
- * // DocumentEngineParent로 소비하거나 구체 DocumentEngine을 쓴다.
- * function orchestrate(doc: DocumentEngineParent): void {
- *   doc.relayoutThreads();
- * }
- * ```
- */
-export interface DocumentEngineParent {
-  /** 문서 자체는 절대 (0,0) 사각형이 아니다 — 표시 계층이 좌표를 소유 */
-  readonly absRect: AbsRect;
-  /** 스레드 조정 — story writeback + 체인 재배치 (문서 스코프 단일 소스) */
-  relayoutThreads(sourcetextFrameIds?: ReadonlySet<string>, pinnedtextFrameIds?: ReadonlySet<string>): StoryLayoutResult[];
-  /** 문서 전체 dirty 소진 (명시적 스냅샷 경계) */
-  ensureCommitted(): void;
-}
-
 export class DocumentEngine {
   private _data: DocumentData;
   private _ppm: number;

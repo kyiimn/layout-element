@@ -14,6 +14,7 @@ import type { FontLoaderEngine, ColorRegistryEngine, ParsedFont, GridCalculatorE
 import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
 import { flushThreadRelayout, syncThreadtextFramesToDom, hasUnsyncedThreadtextFrames, type StoryRelayoutContext } from "@/utils/thread-relayout-coordinator";
+import { measurePpm } from "@/utils/measure-ppm";
 
 /**
  * `FontLoader` 싱글톤을 `FontLoaderEngine` 인터페이스로 래핑하는 어댑터.
@@ -348,26 +349,9 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     manager.handlePlaceGunDocumentMouseDown(this, event);
   };
 
-  /**
-   * 브라우저 DPI를 측정하여 ppm(pixels-per-mm)을 계산한다.
-   * 100mm div를 DOM에 추가하여 getBoundingClientRect로 픽셀 폭을 측정.
-   */
   private _measurePpm(): void {
     if (this._ppm > 0) return;
-    const div = document.createElement('div');
-    div.style.width = '100mm';
-    div.style.height = '1px';
-    div.style.position = 'absolute';
-    div.style.top = '-10000px';
-    div.style.left = '-10000px';
-    div.style.visibility = 'hidden';
-    document.body.appendChild(div);
-    const pxWidth100mm = div.getBoundingClientRect().width;
-    document.body.removeChild(div);
-    this._ppm = pxWidth100mm / 100;
-    if (this._ppm <= 0) {
-      throw new Error(`LayoutPageElement: ppm 측정 실패 (${this._ppm}). 브라우저 렌더링 컨텍스트를 확인하세요.`);
-    }
+    this._ppm = measurePpm('LayoutPageElement');
   }
 
   /**

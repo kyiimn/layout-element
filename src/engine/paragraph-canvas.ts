@@ -13,15 +13,10 @@
  * @file src/engine/paragraph-canvas.ts
  */
 
+import { RIGHT_INDENT_TAB_CHAR } from "@/constants";
 import { computeStripRange, firstNonEmpty } from "./paragraph-text-utils";
 import type { TextLineData } from "@/types";
 import type { TextFrameEngine } from "./text-frame-engine";
-
-/**
- * 좌우 밀기 탭 문자 (`\t`) — 폭 0 마커. 드로잉에서 제외한다
- * (printPostData의 탭 스킵과 동일 규칙).
- */
-const RIGHT_INDENT_TAB_CHAR = "\t";
 
 /**
  * canvas paint가 페인트 시점에 해석하는 글자 런 스타일 참조.

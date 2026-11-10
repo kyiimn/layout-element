@@ -27,7 +27,7 @@ import type { DrawCommand, TextFrameDrawList } from "@/engine/paragraph-canvas";
 import type { TextStyle, InheritStyle } from "@/types";
 import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
-import { DEFAULT_CANVAS_DRAW_MODE } from "@/constants/defaults";
+import { DEFAULT_CANVAS_DRAW_MODE, DEFAULT_PPM } from "@/constants/defaults";
 
 const HOST_STYLE_ID = '__layout_canvas_style__';
 
@@ -375,7 +375,7 @@ export class LayoutCanvasElement extends HTMLElement {
 
     const pageEl = (this.parentElement as unknown as { _findPageElement?: () => { engine?: { ppm: number } } | null } | null)
       ?._findPageElement?.() ?? this._findPageElement();
-    const ppm = pageEl?.engine?.ppm ?? 3.78;
+    const ppm = pageEl?.engine?.ppm ?? DEFAULT_PPM;
     const hostScale = this._findHostScale();
     // 총 해상도 배율 = 호스트 CSS scale × devicePixelRatio (§28.3 DPR·scale 계약).
     // 호스트 transform: scale(1.5)에서 backing store가 local px × DPR뿐이면

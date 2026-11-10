@@ -13,7 +13,7 @@ import {
   type FrameBuildContext,
 } from "@/engine";
 import { ColorRegistry } from "@/resource";
-import { Z_INDEX_TABLE_BORDER, Z_INDEX_TABLE_RESIZE, Z_INDEX_TABLE_SELECTION, MIN_TABLE_COL_WIDTH, MIN_TABLE_ROW_HEIGHT } from "@/constants";
+import { Z_INDEX_TABLE_BORDER, Z_INDEX_TABLE_RESIZE, Z_INDEX_TABLE_SELECTION, MIN_TABLE_COL_WIDTH, MIN_TABLE_ROW_HEIGHT, DEFAULT_PPM } from "@/constants";
 import { genUUID } from "@/utils";
 import { EditManager } from "@/edit/edit-manager";
 import { TableKeyboardController } from "@/edit/table-keyboard-controller";
@@ -399,7 +399,7 @@ export class LayoutTableElement extends HTMLElement {
   }
 
   private _getPpm(): number {
-    return this._findPageElement()?.ppm ?? 3.78;
+    return this._findPageElement()?.ppm ?? DEFAULT_PPM;
   }
 
   private _applyStyle(): void {

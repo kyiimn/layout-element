@@ -244,11 +244,6 @@ function columnCountUntil(gc: GridCalculatorEngine, localRight: number): number 
   return count;
 }
 
-function contentRight(gc: GridCalculatorEngine): number {
-  const coords = gc.columnCoords;
-  return coords.length > 0 ? coords[coords.length - 1].x2 : 0;
-}
-
 function lineIndexAt(gc: GridCalculatorEngine, localY: number): number {
   if (gc.lineHeight <= 0) return 0;
   return Math.max(0, Math.floor((localY - (gc.columnCoords[0]?.y1 ?? 0)) / gc.lineHeight + EPS));
@@ -840,11 +835,6 @@ export function clampSpanMoveToRow(rowPages: RowPageEntry[], rect: CrossPageRect
     width: rect.width,
     height: rect.height,
   };
-}
-
-/** 정적 스팬의 소유 면 풀폭 종료 좌표를 반환한다(프리뷰 보조). */
-export function ownerContentRight(rowPage: RowPageEntry): number {
-  return rowPage.leftMm + contentRight(rowPage.gridCalculator);
 }
 
 /**

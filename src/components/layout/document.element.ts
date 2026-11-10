@@ -12,6 +12,7 @@ import { ColorRegistry } from "@/resource/color-registry";
 import { flushThreadRelayout, syncThreadtextFramesToDom, hasUnsyncedThreadtextFrames, type StoryRelayoutContext } from "@/utils/thread-relayout-coordinator";
 import { resolveProgressiveOptions, progressiveIdleYield, type ProgressiveLayoutResolvedOptions } from "@/utils/progressive-layout";
 import type { PageMountManager } from "@/utils/page-mount-manager";
+import { measurePpm } from "@/utils/measure-ppm";
 
 const HOST_STYLE_ID = '__layout_host_style__';
 
@@ -219,20 +220,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
 
   private _measurePpm(): void {
     if (this._ppm > 0) return;
-    const div = document.createElement('div');
-    div.style.width = '100mm';
-    div.style.height = '1px';
-    div.style.position = 'absolute';
-    div.style.top = '-10000px';
-    div.style.left = '-10000px';
-    div.style.visibility = 'hidden';
-    document.body.appendChild(div);
-    const pxWidth100mm = div.getBoundingClientRect().width;
-    document.body.removeChild(div);
-    this._ppm = pxWidth100mm / 100;
-    if (this._ppm <= 0) {
-      throw new Error(`LayoutDocumentElement: ppm 측정 실패 (${this._ppm}). 브라우저 렌더링 컨텍스트를 확인하세요.`);
-    }
+    this._ppm = measurePpm('LayoutDocumentElement');
   }
 
   /**

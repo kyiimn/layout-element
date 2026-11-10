@@ -529,12 +529,6 @@ export interface TextFrameLayoutResult {
   lineHeight: number;
 }
 
-/** 문서 레이아웃 결과 */
-export interface PageLayoutResult {
-  /** 자식 프레임 레이아웃 결과 */
-  children: FrameLayoutResult[];
-}
-
 /** 모든 레이아웃 결과의 유니언 */
 export type LayoutResult =
   | FrameLayoutResult

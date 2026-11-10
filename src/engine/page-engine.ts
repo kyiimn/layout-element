@@ -28,7 +28,7 @@ import { TableEngine, TableCellEngine } from "./table-engine";
 import { prepareImageDecoder } from "./image-decoder";
 import { computeLineHeightMm, resolveLineGap } from "./line-height";
 import { filterOverlayCandidates } from "./overlay-filter";
-import { DEFAULT_LINE_GAP_MODE } from "@/constants";
+import { DEFAULT_LINE_GAP_MODE, DEFAULT_FONT_SIZE } from "@/constants";
 
 let _engineIdCounter = 0;
 
@@ -730,7 +730,7 @@ export class PageEngine {
       typeof this._data.columns === 'number' ? this._data.columns : this._data.columns.length;
     const innerWidth = this._data.width - (this._data.paddingLeft ?? 0) - (this._data.paddingRight ?? 0);
     const innerHeight = this._data.height - (this._data.paddingTop ?? 0) - (this._data.paddingBottom ?? 0);
-    const fontSize = this.effectiveTextStyle?.fontSize ?? 4;
+    const fontSize = this.effectiveTextStyle?.fontSize ?? DEFAULT_FONT_SIZE;
     const lineGap = resolveLineGap(this.effectiveParagraphStyle ?? {});
     const lineGapMode = this.effectiveParagraphStyle?.lineGapMode ?? DEFAULT_LINE_GAP_MODE;
     const lineHeight = computeLineHeightMm(lineGap, lineGapMode, fontSize);

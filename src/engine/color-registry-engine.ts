@@ -7,8 +7,9 @@
  * @file src/engine/color-registry-engine.ts
  */
 
-import type { CMYKColor, CMYKColorSet, RGBColor } from "@/types";
+import type { CMYKColor, CMYKColorSet } from "@/types";
 import type { ColorRegistryEngine } from "./types";
+import { cmykToRgb, opacityToHex, rgbToHex } from "./color-conversion";
 
 /**
  * Node.js 호환 색상 변환 엔진.
@@ -24,7 +25,7 @@ import type { ColorRegistryEngine } from "./types";
  */
 export class ColorRegistryEngineImpl implements ColorRegistryEngine {
   private _colorSet: CMYKColorSet = {};
-  private _defaultColor: CMYKColor = { c: 0, m: 0, y: 0, k: 0 };
+  private _defaultColor: CMYKColor = { c: 0, m: 0, y: 0, k: 255 };
   private _ready: boolean = false;
 
   /**
@@ -54,40 +55,6 @@ export class ColorRegistryEngineImpl implements ColorRegistryEngine {
   }
 
   /**
-   * RGB를 16진수 문자열로 변환한다.
-   *
-   * @param rgb - RGB 색상 값
-   * @returns #RRGGBB hex 문자열 (대문자)
-   */
-  private _rgbHex(rgb: RGBColor): string {
-    const { r, g, b } = rgb;
-    return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`.toUpperCase();
-  }
-
-  /**
-   * CMYK를 RGB로 변환한다.
-   *
-   * @param cmyk - CMYK 색상 값. 생략 시 기본 색상.
-   * @returns RGB 색상 값
-   */
-  private _cmykToRgb(cmyk?: CMYKColor): RGBColor {
-    cmyk ??= this._defaultColor;
-
-    const { c, m, y, k } = cmyk;
-
-    const c_ = Math.min(1, Math.max(0, c / 255));
-    const m_ = Math.min(1, Math.max(0, m / 255));
-    const y_ = Math.min(1, Math.max(0, y / 255));
-    const k_ = Math.min(1, Math.max(0, k / 255));
-
-    const r = Math.round(255 * (1 - Math.min(1, c_ + k_)));
-    const g = Math.round(255 * (1 - Math.min(1, m_ + k_)));
-    const b = Math.round(255 * (1 - Math.min(1, y_ + k_)));
-
-    return { r, g, b };
-  }
-
-  /**
    * 색상 이름으로 #RRGGBB hex 문자열을 반환한다.
    *
    * @param name - CMYKColorSet에 등록된 키
@@ -97,8 +64,8 @@ export class ColorRegistryEngineImpl implements ColorRegistryEngine {
   getCSSColor(name: string): string {
     if (!this._ready) throw new Error('color map is not ready');
     return Object.keys(this._colorSet).includes(name)
-      ? this._rgbHex(this._cmykToRgb(this._colorSet[name]))
-      : this._rgbHex(this._cmykToRgb(this._defaultColor));
+      ? rgbToHex(cmykToRgb(this._colorSet[name]))
+      : rgbToHex(cmykToRgb(this._defaultColor));
   }
 
   /**
@@ -108,8 +75,7 @@ export class ColorRegistryEngineImpl implements ColorRegistryEngine {
    * @returns 00~FF hex 문자열
    */
   getOpacityHex(opacity: number): string {
-    const clamped = Math.min(1, Math.max(0, opacity));
-    return Math.round(clamped * 255).toString(16).padStart(2, '0').toUpperCase();
+    return opacityToHex(opacity);
   }
 
   /**

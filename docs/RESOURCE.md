@@ -308,10 +308,12 @@ ColorRegistry.resetLoader();
 
 ### 3.6 CMYK → RGB 변환
 
-`_cmykToRgb()`는 CMYK 값을 RGB로 변환한다.
+CMYK→RGB 변환은 `src/engine/color-conversion.ts`의 순수 함수 `cmykToRgb()`가 담당한다.
+`ColorRegistry`(브라우저)와 `ColorRegistryEngineImpl`(Node 엔진)이 이 단일 소스를 공유한다
+(과거 두 레지스트리가 승산식/가산식을 각자 구현해 중간 톤이 어긋나던 문제의 통합).
 
 ```ts
-_cmykToRgb(cmyk?: CMYKColor): RGBColor
+cmykToRgb(cmyk: CMYKColor): RGBColor
 ```
 
 변환 공식 (표준 인쇄 변환):
@@ -327,7 +329,7 @@ g = round(255 * (1 - m_) * (1 - k_))
 b = round(255 * (1 - y_) * (1 - k_))
 ```
 
-- `cmyk`가 생략되면 `_defaultColor`({ c: 0, m: 0, y: 0, k: 255 }, K100 검정)를 사용한다.
+- 미등록 이름 폴백 시 `_defaultColor`({ c: 0, m: 0, y: 0, k: 255 }, K100 검정)가 `cmykToRgb()`에 전달된다.
 - 검은 잉크(k)가 포함된 중간 톤도 올바르게 변환된다 (예: C128 + K128 → R64).
 
 ### 3.7 색상 변환 및 적용

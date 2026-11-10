@@ -293,33 +293,6 @@ export function adjustStyleInRange(
 }
 
 /**
- * 런 맵의 특정 위치에 텍스트가 삽입되거나 삭제될 때 offset을 조정한다.
- *
- * `at` 위치 이후의 모든 런의 `start`/`end`를 `delta`만큼 이동한다.
- * `at` 위치에 걸쳐 있는 런은 `end`만 이동한다 (삽입 시 연장, 삭제 시 단축).
- *
- * @param runMap - 원본 런 맵
- * @param at - 삽입/삭제 위치 (평문 오프셋)
- * @param delta - 길이 변화 (삽입: 양수, 삭제: 음수)
- * @returns 조정된 런 맵
- */
-export function shiftRunMap(runMap: RunMap, at: number, delta: number): RunMap {
-  if (delta === 0) return runMap;
-
-  const result: RunMap = [];
-  for (const entry of runMap) {
-    if (entry.end <= at) {
-      result.push(entry);
-    } else if (entry.start >= at) {
-      result.push({ start: entry.start + delta, end: entry.end + delta, style: entry.style });
-    } else {
-      result.push({ start: entry.start, end: entry.end + delta, style: entry.style });
-    }
-  }
-  return mergeAdjacentSameStyle(result);
-}
-
-/**
  * 인접한 같은 스타일 런을 병합하여 런 맵을 정규화한다.
  *
  * @param runMap - 원본 런 맵

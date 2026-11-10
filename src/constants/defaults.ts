@@ -23,6 +23,21 @@ export const DEFAULT_INDENT = 0;
 export const DEFAULT_TEXT_ALIGN = 'justify';
 export const DEFAULT_VERTICAL_ALIGN = 'top';
 
+/**
+ * 좌우 밀기 탭 문자 (`\t`).
+ *
+ * InDesign의 Shift+Tab(좌우 밀기 탭)과 동일한 의미론을 가지는
+ * 특수 마커 문자이다. 레이아웃 폭은 항상 **0**이며, `_computeCharOffsets()`
+ * 후처리에서 이 문자 이후의 같은 파트 내 텍스트를 파트 오른쪽 끝에
+ * 우측 정렬시키는 기준점으로 사용된다.
+ *
+ * 폭 0 규칙: 모든 폭 계산 경로(`_charWidthMm`, `_layoutColumnsPass`,
+ * `_computeCharOffsets`, `getCharWidths`, `genCharStyle`, `genCharStyleFlat`)는
+ * 이 문자를 특수 처리하여 0을 반환해야 한다. 폰트 글리프 조회 폴백
+ * (`minWidthMm`)이 적용되면 의도치 않은 공백 폭이 생기므로 금지.
+ */
+export const RIGHT_INDENT_TAB_CHAR = "\t";
+
 /** 걸침표 기본값. false = OFF (기존 레이아웃과 byte-identical) */
 export const DEFAULT_HANGING_PUNCTUATION: boolean = false;
 
