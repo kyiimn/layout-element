@@ -18,7 +18,7 @@
  * @file src/engine/cross-page-geometry.ts
  */
 
-import type { FrameData, PageData, ParagraphStyle, TextStyle } from "@/types";
+import type { CrossPageDescriptor, FrameData, PageData, ParagraphStyle, TextStyle } from "@/types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 
 /** 면-로컬 또는 행-로컬 mm 사각형. */
@@ -723,6 +723,58 @@ export function encodeSpanFromProperty(
     zIndex: Math.max(1, frameData.zIndex ?? 0),
     crossPage: descriptor,
   };
+}
+
+/**
+ * position 전환(static ↔ absolute) 시 스팬 descriptor의 위치 전용 필드를 변환한다.
+ *
+ * descriptor의 폭 필드는 position별로 다르다(§4.2): `static` → `destWidth`(단 수),
+ * `absolute` → `destWidthMm`(끝 면 content 좌측 기준 mm). `convertPosition`이
+ * position만 바꾸고 descriptor를 그대로 두면 `resolveCrossPage`가 반대쪽 필드를
+ * 읽지 못해(무시+warn) 끝 면 폭이 기본값(`columnWidth[0]`/`1`)으로 떨어지고,
+ * 이후 이동 인코더가 그 오염된 폭을 재입력해 너비가 표류한다.
+ *
+ * 끝 면 렌더 종점(`endLocalMm`)을 보존하도록 양방향으로 변환한다 — static은
+ * `columnCoords[destWidth−1].x2`, absolute는 `contentLeft + destWidthMm`가 종점이므로
+ * 같은 종점을 유지하면 렌더 spanWidth가 변환 전후로 동일하다(WYSIWYG).
+ *
+ * @param rowPages - 소유 면이 속한 스프레드 행의 페이지 엔트리 목록
+ * @param ownerPageNumber - 소유 면 페이지 번호
+ * @param descriptor - 변환할 스팬 descriptor
+ * @param targetPosition - 변환 목표 position (`'static'` | `'absolute'`)
+ * @returns 변환된 descriptor. 대상이 아니거나(비걸침·방향 불일치) 끝 면 미발견 시 `null`.
+ * @example
+ * ```ts
+ * // static → absolute: destWidth 3단을 끝 면 mm 폭으로 변환
+ * convertSpanDescriptor(rowPages, 1, { direction: 'next', destCount: 1, destWidth: 3 }, 'absolute');
+ * // → { direction: 'next', destCount: 1, destWidthMm: 120 }
+ * ```
+ */
+export function convertSpanDescriptor(
+  rowPages: RowPageEntry[],
+  ownerPageNumber: number,
+  descriptor: CrossPageDescriptor,
+  targetPosition: SpanPosition,
+): CrossPageDescriptor | null {
+  if (descriptor.direction !== 'next') return null;
+  const ownerIdx = rowPages.findIndex(e => e.pageNumber === ownerPageNumber);
+  if (ownerIdx < 0) return null;
+  const destCount = Math.max(1, Math.floor(descriptor.destCount));
+  const terminal = rowPages[ownerIdx + destCount];
+  if (!terminal) return null;
+  const terminalGc = terminal.gridCalculator;
+  const contentLeft = terminalGc.columnCoords[0]?.x1 ?? 0;
+
+  if (targetPosition === 'absolute') {
+    // static → absolute: destWidth(단) → destWidthMm(mm) — 끝 면 우측 끝 보존.
+    const destWidth = Math.max(1, Math.min(terminalGc.columnCount, Math.round(descriptor.destWidth ?? 1)));
+    const endLocalMm = terminalGc.columnCoords[destWidth - 1]?.x2 ?? 0;
+    return { direction: 'next', destCount, destWidthMm: Math.max(1, endLocalMm - contentLeft) };
+  }
+  // absolute → static: destWidthMm(mm) → destWidth(단) — 같은 종점을 단 수로 환산.
+  const destWidthMm = descriptor.destWidthMm ?? terminalGc.columnWidth[0];
+  const destWidth = Math.max(1, columnCountUntil(terminalGc, contentLeft + destWidthMm));
+  return { direction: 'next', destCount, destWidth };
 }
 
 /** 행 폭 경계 — 드래그 사각형을 행 좌우로 클램프한다. */

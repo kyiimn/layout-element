@@ -796,6 +796,14 @@ descriptor → 해석", §15 SAT → "회전 descriptor 기하 = 비회전 동�
 rotationDeg 전달·foreign overlay·sticky 클린업) · `verify-cross-page-fidelity` 42 ·
 `overlap-node` 16 · `print-node` 14 · `threading` 17 ALL PASS.
 
-**잔여 과제**: 브라우저 CDP 실마우스 회전 걸침 드래그 표본(구 V2-11~13에 대응) — 엔진
-계약은 위 검증으로 실증됐고, 드래그→`encodeSpanDrop`은 `...frameData` 확산으로 rotation을
-보존하므로 브라우저 경로도 단일화돼 있다. 브라우저 표본은 후속 회귀 방어로 추가 권장.
+**잔여 과제 (부분 해소)**: 브라우저 CDP 실마우스 회전 걸침 드래그 표본(구 V2-11~13에 대응) —
+엔진 계약은 위 검증으로 실증됐고, 드래그→`encodeSpanDrop`은 `...frameData` 확산으로 rotation을
+보존하므로 브라우저 경로도 단일화돼 있다.
+
+**브라우저 드래그 높이 부풀림 수정 (2026-11-10, 사용자 보고)**: 회전 걸침 프레임을 드래그로
+이동하면 press 순간 높이가 점점 커지는 결함 — `_startDrag`가 `spanStartRect`를
+`getBoundingClientRect()`(회전 AABB, 부풀림)로 캡처해 `_spanDropRect` → `encodeSpanDrop`/
+`encodeSpanGeometry`의 `lineCountFor(rect.height)`/`rect.height`가 회전분만큼 부풀렸다.
+`_captureSpanStartRect` 헬퍼를 추가해 AABB 중심(회전 불변) + 엔진 스켈레톤 치수
+(`absWidth`/`absHeight`, mm→px)로 스켈레톤 rect를 재구성한다. 회전 0은 원래 AABB 그대로라
+byte-identical(RC-3). 브라우저 CDP 실마우스 표본은 여전히 후속 회귀 방어로 추가 권장.

@@ -9,8 +9,8 @@ import { LayoutImageElement } from "./image.element";
 import { LayoutTextFrameElement } from "./text-frame.element";
 import { LayoutTableElement } from "./table.element";
 import { LayoutTableCellElement } from "./td.element";
-import { FrameEngine, PageEngine, GridCalculatorEngine, TextFrameEngine, ImageEngine, TableEngine, TableCellEngine } from "@/engine";
-import type { FrameEngineParent, FrameBuildContext } from "@/engine";
+import { FrameEngine, PageEngine, GridCalculatorEngine, TextFrameEngine, ImageEngine, TableEngine, TableCellEngine, buildRowTable, rowPagesOf, convertSpanDescriptor, resolveCrossPage } from "@/engine";
+import type { FrameEngineParent, FrameBuildContext, DocumentEngine } from "@/engine";
 
 const HOST_STYLE_ID = '__layout_host_style__';
 
@@ -1910,11 +1910,98 @@ export class LayoutFrameElement extends HTMLElement {
 
     if (this._position === 'static' && targetPosition === 'absolute') {
       const { left: absLeft, top: absTop, width: absWidth, height: absHeight } = this._staticToAbsoluteCoords(this._left, this._top);
+      if (this._crossPage) {
+        // 스팬: absWidth는 `_crossPageSpan` 오버라이드가 없을 때 소유 면 폭으로 떨어져
+        // 전체 스팬 폭을 잃는다. descriptor 재해석으로 전체 스팬 폭/높이를 직접 얻는다.
+        const span = this._convertSpanDescriptor('absolute');
+        if (span) {
+          this._crossPage = span.crossPage;
+          this._applyPositionConversion('absolute', absLeft, absTop, span.spanWidthMm, span.spanHeightMm);
+          this._requestDocLayout();
+          return;
+        }
+      }
       this._applyPositionConversion('absolute', absLeft, absTop, absWidth, absHeight);
     } else if (this._position === 'absolute' && targetPosition === 'static') {
-      const { left: clampedColumn, top: clampedLine, width: staticWidth, height: staticHeight } = this._absoluteToStaticCoords(this._left, this._top, this._width, this._height);
-      this._applyPositionConversion('static', clampedColumn, clampedLine, staticWidth, staticHeight);
+      if (this._crossPage) {
+        // 스팬: 전체 스팬 폭을 mmToColumns로 환산하면 소유 면 단수보다 커져
+        // left가 0으로 클램프되고 width가 과대해진다. 소유 면 잔여 단수를
+        // 직접 산출한다(렌더 위치 relLeft/relTop에서 컬럼/라인 스냅).
+        // descriptor 변환은 position 변경 전(절대 상태)에 수행한다.
+        const span = this._convertSpanDescriptor('static');
+        if (span) this._crossPage = span.crossPage;
+        const { column: nearestColumn, line: nearestLine } = snapMmToGrid(parentModel, this.relLeft, this.relTop);
+        const left = Math.max(0, Math.min(parentModel.columnCount - 1, nearestColumn));
+        const width = Math.max(1, parentModel.columnCount - left);
+        const height = Math.max(1, Math.round(this._height / parentModel.lineHeight));
+        this._applyPositionConversion('static', left, nearestLine, width, height);
+        this._requestDocLayout();
+      } else {
+        const { left: clampedColumn, top: clampedLine, width: staticWidth, height: staticHeight } = this._absoluteToStaticCoords(this._left, this._top, this._width, this._height);
+        this._applyPositionConversion('static', clampedColumn, clampedLine, staticWidth, staticHeight);
+      }
     }
+  }
+
+  /**
+   * position 전환 시 스팬 descriptor의 위치 전용 폭 필드(`destWidth` ↔ `destWidthMm`)를 변환하고,
+   * descriptor에서 재해석한 **전체 스팬 기하**(폭/높이)를 반환한다.
+   *
+   * `absWidth`/`absHeight`는 `_crossPageSpan` 오버라이드가 세팅된 상태에서만 전체 스팬 폭을 반환하고,
+   * 오버라이드가 없으면(회전 설정 직후 등) 소유 면 폭으로 떨어져 절대 전환 시 스팬이 소유 면 폭으로
+   * 줄어든다. 이 메서드는 descriptor를 단일 소스로 `resolveCrossPage`를 재해석해 오버라이드 상태와
+   * 무관하게 전체 스팬 폭/높이를 산출한다. 비걸침·걸침 비활성 문서·끝 면 미발견·해석 실패는 null이다.
+   *
+   * @param targetPosition - 변환 목표 position (`'static'` | `'absolute'`)
+   * @returns 변환된 descriptor와 전체 스팬 폭/높이(mm). 대상이 아니면 `null`.
+   */
+  private _convertSpanDescriptor(targetPosition: FramePosition): { crossPage: CrossPageDescriptor; spanWidthMm: number; spanHeightMm: number } | null {
+    if (!this._crossPage) return null;
+    const doc = this.closest('x-layout-document') as (HTMLElement & { engine?: DocumentEngine; crossPageSpan?: boolean }) | null;
+    const engine = doc?.engine;
+    if (!engine || doc?.crossPageSpan !== true) return null;
+    const ownerPageEl = this.closest('x-layout-page') as LayoutPageElement | null;
+    if (!ownerPageEl) return null;
+    const docMeta = {
+      width: engine.data.width,
+      height: engine.data.height,
+      spread: engine.data.spreadPages,
+      pageStart: engine.data.pageStart,
+      paragraphStyle: engine.data.paragraphStyle ?? {},
+      textStyle: engine.data.textStyle ?? {},
+    };
+    const pagesData = engine.pageEngines.map(pe => pe.data);
+    const table = buildRowTable(docMeta, pagesData);
+    // 소유 면 엔트리는 id 우선, pageNumber 폴백으로 찾는다(행 테이블은 명시 pageNumber가
+    // 없어도 가상 번호를 부여하므로, DOM getter의 undefined에 의존하지 않는다).
+    const entries = [...table.values()];
+    const ownerEntry = entries.find(e => e.pageData.id !== undefined && e.pageData.id === ownerPageEl.id)
+      ?? entries.find(e => e.pageNumber === ownerPageEl.pageNumber);
+    if (!ownerEntry) return null;
+    const rowPages = rowPagesOf(table, ownerEntry.pageNumber);
+    const crossPage = convertSpanDescriptor(rowPages, ownerEntry.pageNumber, this._crossPage, targetPosition === 'absolute' ? 'absolute' : 'static');
+    if (!crossPage) return null;
+    const frameData: FrameData = {
+      type: 'frame',
+      id: this.id || undefined,
+      position: this._position,
+      left: this._left,
+      top: this._top,
+      width: this._width,
+      height: this._height,
+      paddingLeft: this.paddingLeft,
+      paddingTop: this.paddingTop,
+      crossPage: this._crossPage,
+    };
+    const resolution = resolveCrossPage(docMeta, pagesData, ownerEntry.pageIndex, frameData);
+    if (!resolution) return null;
+    return { crossPage, spanWidthMm: resolution.spanWidthMm, spanHeightMm: resolution.renderRect.height };
+  }
+
+  /** 걸침 재해석이 필요한 문서를 재레이아웃한다 (스팬 descriptor 변경 반영). */
+  private _requestDocLayout(): void {
+    const doc = this.closest('x-layout-document') as (HTMLElement & { layout?: () => void }) | null;
+    doc?.layout?.();
   }
 
   /**

@@ -685,7 +685,8 @@ export class LayoutEditController {
     state.crossPageActive = false;
     // 드래그 시작 상자 — 프리뷰가 이 상자 기준 델타로 스냅 배치를 계산한다.
     // 지금이 transform/inline이 없는 확정 시점이므로 여기서 캡처한다.
-    state.spanStartRect = frame.getBoundingClientRect();
+    // 회전 프레임은 getBoundingClientRect()가 AABB(부풀림)를 주므로 스켈레톤으로 재구성한다.
+    state.spanStartRect = this._captureSpanStartRect(frame);
     state.spanStartOverride = frame.engine?.crossPageSpan ?? null;
     state.startMouseX = event.clientX;
     state.startMouseY = event.clientY;
@@ -718,7 +719,7 @@ export class LayoutEditController {
       // frame뿐 아니라 대상에서도 시작 상자 기준으로 계산되어야 한다(B-23).
       // startMouseX/Y 미설정 시 파생이 `lastClient − 0`을 계산해 대상이 수백 px
       // 표류한다.
-      targetState.spanStartRect = target.getBoundingClientRect();
+      targetState.spanStartRect = this._captureSpanStartRect(target);
       targetState.spanStartOverride = target.engine?.crossPageSpan ?? null;
       targetState.startMouseX = event.clientX;
       targetState.startMouseY = event.clientY;
@@ -3618,6 +3619,44 @@ export class LayoutEditController {
 
       applyHostTransform(frame, { translateX: outsideDx, translateY: outsideDy });
     }
+  }
+
+  /**
+   * 드래그 시작 프레임의 스켈레톤(비회전) 시작 상자를 캡처한다 (viewport px).
+   *
+   * 걸침 드롭 인코더(`encodeSpanDrop`/`encodeSpanGeometry`/`encodeSpanCollapse`)는
+   * S-공간 선언 기하를 소비한다(RC-6: 회전은 표시 파라미터). 그러나
+   * `getBoundingClientRect()`는 회전 프레임의 **AABB**(회전분 부풀림)를 반환하므로,
+   * 이 값을 그대로 드롭 상자로 쓰면 `lineCountFor(rect.height)`(static) 또는
+   * `rect.height`(absolute)가 회전분만큼 부풀어 드래그/커밋마다 높이가 커진다.
+   *
+   * 회전은 중심 기준이므로 AABB 중심은 스켈레톤 중심과 일치한다(회전 불변).
+   * 따라서 AABB 중심에서 스켈레톤 치수(`engine.absWidth`/`absHeight`, mm → px)의
+   * 절반을 빼 스켈레톤 rect를 재구성한다. 회전 0이면 원래 AABB(= 스켈레톤)를
+   * 그대로 반환해 기존 경로와 byte-identical하다.
+   *
+   * @param frame - 드래그 시작 프레임
+   * @returns 스켈레톤(비회전) 시작 상자 (viewport px)
+   * @example
+   * ```ts
+   * // 회전 90° 프레임: getBoundingClientRect()는 폭/높이가 뒤바뀐 AABB지만,
+   * // 이 헬퍼는 엔진 absWidth/absHeight로 원래 스켈레톤 폭/높이를 복원한다.
+   * const rect = this._captureSpanStartRect(frame);
+   * ```
+   */
+  private _captureSpanStartRect(frame: LayoutFrameElement): { left: number; top: number; width: number; height: number } {
+    const rect = frame.getBoundingClientRect();
+    const rotation = frame.rotation ?? 0;
+    if (rotation === 0 || !frame.engine) {
+      return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+    }
+    // px → mm의 역(pxPerMm = ppm × scale). screenPxToMm(1) = 1 / (ppm × scale).
+    const pxPerMm = 1 / this._manager.screenPxToMm(1);
+    const wPx = frame.engine.absWidth * pxPerMm;
+    const hPx = frame.engine.absHeight * pxPerMm;
+    const centerX = rect.left + rect.width / 2;
+    const centerY = rect.top + rect.height / 2;
+    return { left: centerX - wPx / 2, top: centerY - hPx / 2, width: wPx, height: hPx };
   }
 
   /**
