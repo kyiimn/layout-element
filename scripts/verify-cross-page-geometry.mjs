@@ -22,6 +22,7 @@ import {
   encodeSpanCollapse,
   encodeSpanFromProperty,
   clampRectToRow,
+  clampSpanMoveToRow,
 } from '../src/engine/cross-page-geometry.ts';
 import { resolveCrossPage } from '../src/engine/cross-page-span.ts';
 import { GridCalculatorEngine } from '../src/engine/grid-calculator-engine.ts';
@@ -113,6 +114,18 @@ console.log('4. 정규화 · 행 클램프');
   const row = rowPagesOf(table, 1);
   const clamped = clampRectToRow(row, { left: -50, top: -10, width: 500, height: 999 });
   check('행 좌우 클램프', near(clamped.left, 0) && near(clamped.width, 380), `left=${clamped.left} w=${clamped.width}`);
+
+  // 걸침(move) 클램프 — 크기 보존(강체 이동). 콘텐츠 영역(패딩 제외) 경계 기준.
+  const smR = clampSpanMoveToRow(row, { left: 250, top: 50, width: 200, height: 40 });
+  check('걸침 move 좌단 클램프 (left → maxX − width, 콘텐츠 경계)', near(smR.left, 170) && near(smR.width, 200), `left=${smR.left} w=${smR.width}`);
+  const smL = clampSpanMoveToRow(row, { left: -30, top: 50, width: 200, height: 40 });
+  check('걸침 move 우단 클램프 (left → minX = paddingLeft)', near(smL.left, 10) && near(smL.width, 200), `left=${smL.left} w=${smL.width}`);
+  const smB = clampSpanMoveToRow(row, { left: 100, top: 300, width: 200, height: 40 });
+  check('걸침 move 하단 클램프 (top → maxY − height, 아래 여백 반영)', near(smB.top, 210) && near(smB.height, 40), `top=${smB.top} h=${smB.height}`);
+  const smT = clampSpanMoveToRow(row, { left: 100, top: 0, width: 200, height: 40 });
+  check('걸침 move 상단 클램프 (top → paddingTop)', near(smT.top, 10), `top=${smT.top}`);
+  const smIn = clampSpanMoveToRow(row, { left: 100, top: 50, width: 200, height: 40 });
+  check('행 내부는 위치·크기 보존', near(smIn.left, 100) && near(smIn.top, 50) && near(smIn.width, 200) && near(smIn.height, 40), `left=${smIn.left} top=${smIn.top} w=${smIn.width} h=${smIn.height}`);
 }
 
 console.log('5. insert 인코더 (static)');

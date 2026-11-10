@@ -791,6 +791,57 @@ export function clampRectToRow(rowPages: RowPageEntry[], rect: CrossPageRect): C
   return { left, top, width: right - left, height: bottom - top };
 }
 
+/**
+ * 걸침(move) 드래그의 행(스프레드) 경계 클램프 — 강체 이동(크기 보존) 전용.
+ *
+ * insert용 `clampRectToRow`는 드래그 영역이 곧 새 프레임 크기이므로 폭/높이까지
+ * 행 안으로 축소한다. 반면 걸침 프레임의 **이동**은 스팬 폭/높이가 고정이므로
+ * 위치(`left`/`top`)만 행 좌우·상하 경계로 밀어 넣고 크기는 보존해야 한다 —
+ * 크기를 축소하면 스팬이 무너진다(계약 D-4 "걸침은 스프레드 한 줄 내에서만").
+ * 크기 불변이므로 프리뷰 ≡ 커밋(C-5)이 구조적으로 유지된다.
+ *
+ * 경계는 페이지 **콘텐츠 영역**(페이지 패딩 제외)이다 — 페이지 그리드 좌표는
+ * 이미 패딩을 포함하므로(`columnCoords[0].x1 === paddingLeft`,
+ * `y1 === paddingTop`, 마지막 `x2 === width − paddingRight`) 그대로 쓴다.
+ * 수직 하단은 `contentHeight`(= height − paddingTop − paddingBottom)로
+ * 아래 여백(paddingBottom)을 반영한다. 물리 `widthMm`/`heightMm`를 그대로 쓰면
+ * 우/하 여백까지 프레임이 넘어간다.
+ *
+ * 수평: `left ∈ [minX, maxX − width]` (스팬 좌우 끝이 콘텐츠 영역 밖으로 나가지 않음).
+ * 수직: `top ∈ [minY, maxY − height]` (행 상하 콘텐츠 경계 — `topMm`은 항상 0).
+ *
+ * @param rowPages - 소유 면이 속한 스프레드 행의 페이지 엔트리 (pos 오름차순)
+ * @param rect - 행-로컬 mm 드롭 사각형 (정규화된 좌상단 기준)
+ * @returns left/top이 콘텐츠 영역 경계로 클램프된 사각형. width/height는 입력 그대로 보존.
+ * @throws 없음 — rowPages가 비어 있으면 rect를 그대로 반환한다.
+ * @example
+ * ```ts
+ * // 2면 스프레드(각 폭 210mm, 좌우 패딩 10mm → 콘텐츠 폭 190mm씩).
+ * // 콘텐츠 우측 경계 maxX = 210 + 190 = 400mm, 스팬 폭 300mm.
+ * // left는 maxX − width(= 400 − 300 = 100mm)로 클램프되어 우측 여백을 넘지 않는다.
+ * clampSpanMoveToRow(rowPages, { left: 150, top: 0, width: 300, height: 40 });
+ * // → { left: 100, top: 10, width: 300, height: 40 } (top도 콘텐츠 상단 paddingTop으로 클램프)
+ * ```
+ */
+export function clampSpanMoveToRow(rowPages: RowPageEntry[], rect: CrossPageRect): CrossPageRect {
+  if (rowPages.length === 0) return rect;
+  const first = rowPages[0];
+  const last = rowPages[rowPages.length - 1];
+  const firstGc = first.gridCalculator;
+  const lastGc = last.gridCalculator;
+  // 콘텐츠 경계 — 페이지 그리드 좌표는 패딩을 이미 포함한다.
+  const minX = first.leftMm + (firstGc.columnCoords[0]?.x1 ?? 0);
+  const maxX = last.leftMm + (lastGc.columnCoords[lastGc.columnCoords.length - 1]?.x2 ?? last.widthMm);
+  const minY = firstGc.columnCoords[0]?.y1 ?? 0;
+  const maxY = Math.max(...rowPages.map((e) => (e.gridCalculator.columnCoords[0]?.y1 ?? 0) + e.gridCalculator.contentHeight));
+  return {
+    left: Math.min(Math.max(rect.left, minX), Math.max(minX, maxX - rect.width)),
+    top: Math.min(Math.max(rect.top, minY), Math.max(minY, maxY - rect.height)),
+    width: rect.width,
+    height: rect.height,
+  };
+}
+
 /** 정적 스팬의 소유 면 풀폭 종료 좌표를 반환한다(프리뷰 보조). */
 export function ownerContentRight(rowPage: RowPageEntry): number {
   return rowPage.leftMm + contentRight(rowPage.gridCalculator);

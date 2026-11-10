@@ -8,7 +8,7 @@ import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
 import { genUUID, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid, mmToColumns, mmToColumnsCeil } from "@/utils";
 import { EditManager } from "./edit-manager";
-import { TransientOverlay, inverseRotateDelta, rotateDelta, anchorDelta, staticLandingSizeMm, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage, declaredRenderRectOf } from "@/engine";
+import { TransientOverlay, inverseRotateDelta, rotateDelta, anchorDelta, staticLandingSizeMm, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage, declaredRenderRectOf, clampSpanMoveToRow } from "@/engine";
 import { resolveSpanDocHost, buildSpanRowContext, spanRowDocMeta, spanRowPagesData, ownerLeftMm } from "./span-edit-context";
 import type { SpanRowCtx } from "./span-edit-context";
 import type { GridCalculatorEngine, FrameEngine, AbsRect, ImageEngine, CrossPageSpanOverride, DocumentEngine } from "@/engine";
@@ -2820,6 +2820,7 @@ export class LayoutEditController {
       ctx,
       event.clientX - state.startMouseX,
       event.clientY - state.startMouseY,
+      frame,
     );
     if (!dropRect) return false;
     const placement = encodeSpanDrop(ctx.rowPages, ctx.ownerEntry.pageNumber, data, dropRect);
@@ -3618,22 +3619,55 @@ export class LayoutEditController {
    * 걸침 시 면 경계 패딩 포함)을 단수 유도에 쓰면 왕복마다 단수가 자란다.
    * 상자 폭은 수렴의 중심 면 판정에만 쓰인다. absolute는 mm 연속 좌표라
    * 상자 폭이 곧 선언 폭이다 — 그대로 통과한다(거터 위에 있든 없든 불변).
+   *
+   * 걸침 프레임(`alreadySpanning`) 및 **전환 중인 프레임**(비걸침 → 걸침, 상자
+   * 폭이 2+ 면에 걸친 순간)은 자유 위치를 `clampSpanMoveToRow`로 행(스프레드)
+   * 좌우·상하 경계에 클램프한다 — 강체 이동(크기 보존)이므로 스팬이 스프레드
+   * 밖으로 밀려나가거나 소거되는 것을 막는다(계약 D-4). `alreadySpanning`만
+   * 보면 전환 순간(`crossPage`가 아직 미기입)에 클램프가 빠지므로, 상자의
+   * 좌·우단이 서로 다른 면을 가리키는지(`wouldSpan`)를 함께 게이트한다.
+   * 프리뷰·커밋이 같은 이 함수를 쓰므로 클램프도 동일하게 적용되어 WYSIWYP(C-5)가 유지된다.
+   *
+   * 폭/높이는 px(`start.width/height`)이 아니라 **엔진의 정확한 mm**(`absWidth`/
+   * `absHeight` — 걸침 시 `spanWidthMm`/`spanHeightMm`)을 쓴다. px→mm 왕복
+   * 반올림이 `maxX − width`를 한 칸 밀어내 컬럼 스냅(`columnIndexAt`)이 1단
+   * 짧게 잘리는 것을 막는다(정확한 스팬 폭이면 `maxX − width`가 정확히 단 경계에
+   * 떨어진다).
+   *
+   * @param state - 드래그 상태 (시작 상자 `spanStartRect` 소비)
+   * @param ctx - 스프레드 행 기하 문맥 (rowPages·원점)
+   * @param dxPx - 드래그 x 델타(px)
+   * @param dyPx - 드래그 y 델타(px)
+   * @param frame - 드래그 중인 프레임 (정확한 폭/높이·걸침 판정 소스)
+   * @returns 행-로컬 mm 드롭 사각형. 시작 상자가 없으면 null.
+   * @throws 없음
    */
   private _spanDropRect(
     state: FrameDragState,
     ctx: SpanRowCtx,
     dxPx: number,
     dyPx: number,
+    frame: LayoutFrameElement,
   ): { left: number; top: number; width: number; height: number } | null {
     const manager = this._manager;
     const start = state.spanStartRect;
     if (!start) return null;
-    return {
-      left: ctx.originLeftMm + manager.screenPxToMm(start.left - ctx.originLeft) + manager.screenPxToMm(dxPx),
-      top: ctx.originTopMm + manager.screenPxToMm(start.top - ctx.originTop) + manager.screenPxToMm(dyPx),
-      width: Math.max(1, manager.screenPxToMm(start.width)),
-      height: manager.screenPxToMm(start.height),
-    };
+    const engine = frame.engine;
+    const width = engine && engine.absWidth > 0 ? engine.absWidth : Math.max(1, manager.screenPxToMm(start.width));
+    const height = engine ? engine.absHeight : manager.screenPxToMm(start.height);
+    let left = ctx.originLeftMm + manager.screenPxToMm(start.left - ctx.originLeft) + manager.screenPxToMm(dxPx);
+    let top = ctx.originTopMm + manager.screenPxToMm(start.top - ctx.originTop) + manager.screenPxToMm(dyPx);
+    // 전환(비걸침→걸침)도 클램프: 상자 좌단·우단이 다른 면을 가리키면 스팬 후보다.
+    const alreadySpanning = engine?.data?.crossPage !== undefined;
+    const leftPage = pageAtRowX(ctx.rowPages, left);
+    const rightPage = pageAtRowX(ctx.rowPages, left + width);
+    const wouldSpan = leftPage !== null && rightPage !== null && rightPage.pageNumber !== leftPage.pageNumber;
+    if (alreadySpanning || wouldSpan) {
+      const clamped = clampSpanMoveToRow(ctx.rowPages, { left, top, width, height });
+      left = clamped.left;
+      top = clamped.top;
+    }
+    return { left, top, width, height };
   }
 
   /**
@@ -3665,7 +3699,7 @@ export class LayoutEditController {
     if (!ctx) return null;
     const start = state.spanStartRect;
     if (!start) return null;
-    const dropRect = this._spanDropRect(state, ctx, dxPx, dyPx);
+    const dropRect = this._spanDropRect(state, ctx, dxPx, dyPx, frame);
     if (!dropRect) return null;
     const placement = encodeSpanDrop(ctx.rowPages, ctx.ownerEntry.pageNumber, data, dropRect);
     if (placement) {
