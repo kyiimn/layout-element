@@ -96,7 +96,7 @@ rev 5를 현행 소스와 재대조한 결과. rev 5를 문자 그대로 구현�
 | D-9 | 좌측 리사이즈 시 **소유 면 변경**(재부모+재인코딩). 우측 리사이즈 = 끝 면 폭 변경 |
 | D-10 | **회전 프레임 걸침 지원** — descriptor 없이 쿼드 기하로 자동 걸침(§14, R4 단계) |
 | D-11 | **스레딩 지원** — thread 엔진 변경 0. 걸침 텍스트 프레임은 "복합 단이 주입된 넓은 텍스트 프레임"일 뿐 |
-| D-12 | z-순서: 전역 z-index 교차. **걸침 프레임 `zIndex = Math.max(1, …)` 강제**(후속 면 `:host` 배경에 덮임 방지) |
+| D-12 | z-순서: 전역 z-index 교차. **렌더 z(`renderZIndex`) = 선언 z에 단조 +1**(배경 `:host` z=0 위 배치 — 걸침/비걸침 무차별 일괄, §22.32) |
 | D-13 | 스팬 영향 변경 후 반드시 **문서 레이아웃 명시 트리거**(T-rules §7.2) |
 | D-14 | **연속 공간 (rev 7)**: 프레임 표면(배경/테두리)과 **콘텐츠(텍스트·이미지·표) 모두** 거터를 관통해 연속으로 배치된다 — 거터를 단 간격에 주입하는 어떤 경로도 금지. 인쇄는 면 물리 경계 클립(§12)이 유일한 면 분리 지점이다 |
 
@@ -165,7 +165,7 @@ export type CrossPageDescriptor = {
 export type CrossPageInboundEntry = {
   frameId: string;
   ownerPageNumber: number;
-  zIndex: number;                  // Math.max(1, …) 강제 (D-12)
+  zIndex: number;                  // renderZIndex (선언 z + 1, D-12)
   rotationDeg?: number;            // 회전 자동 걸침 (R4)
   contentType: 'text-frame' | 'image' | 'table' | null;
   textWrapMode: 'contour' | 'frame' | 'none';
@@ -1342,6 +1342,36 @@ descriptor가 있으면 기존 값 그대로 유지(걸침 프레임 리사이�
 **계약**: `_spanForeignOverlays`는 reverse(소유 면 ≠ 물리 부모) 제스처에서만 비어있지 않고, forward 복귀 시 즉시 소거되어 `overlayElements`가 항상 정방향(부모 foreignOverlays)으로 폴백한다. 정방향 상태의 no-op 덕분에 forward 전용 경로는 byte-identical. 리사이즈(좌측 핸들 — 소유 면 전환 D-9)도 동일 `_applySpanContentPreview → refreshForeignOverlayPreview → _syncSpanForeignOverlays` 경로를 타므로 함께 수정된다.
 
 **검증**: tsc 0에러 · 실데이터(beaefe7c v8) Node 재현(재걸침 후 `_spanForeignOverlays` 3→1 stale 재현 → 수정 후 3개 복원: `33kqh602rwl8`/`30u9rtf74gd4`@463.7/`6inm5w3n2x1p`@463.7) · 리사이즈 재현(좌측 핸들 소유 면 왕복 — forward 복귀 시 소거 확인) · `verify-cross-page-move-collapse-overlap.mjs` 9항목(신설 3항목: 재걸침 복귀(owner=1)·재걸침 후 `_spanForeignOverlays` 소거·재걸침 후 회피 유지) · `verify-cross-page-overlap-node.mjs` 16 · `verify-cross-page-geometry.mjs` 111 · `verify-cross-page-fidelity.mjs` 42 · `verify-cross-page-owner-transition-overlap.mjs` 6 · `verify-cross-page-resize-collapse-overlap.mjs` 6 · `verify-cross-page-move-content.mjs` 128 ALL PASS.
+
+### 22.32 렌더 z 단조 +1로 단일화 (걸침 조건 분기 제거) (2026-11-10, 사용자 보고)
+
+**사용자 보고**: "걸침/비걸침 전환, 양쪽 페이지 이동을 반복 조작하면 오버랩이 불규칙하게 오동작한다. `renderZIndex`와 `zIndex`가 혼용되고 있다."
+
+**근본 원인**: §22.25가 페인트·회피·인쇄를 `renderZIndex`로 통합하려 했으나, 그 공식 `isSpan ? Math.max(1, zIndex) : zIndex`는 **비단조**(z=0 스팬→1, z=1 비스팬→1 — 서로 다른 선언 z가 렌더 z에서 충돌)라서 오버랩 위/아래 비교에 쓸 수 없었다. 그 결과 오버랩 비교만 선언 `zIndex`로 되돌아가(overlay-filter.ts) 페인트/인쇄(renderZIndex)와 갈렸고, 걸침↔비걸침 전환 시 renderZIndex가 급변하며 불규칙한 오동작으로 드러났다.
+
+**수정** — `renderZIndex`를 **단조 +1**로 바꿔 조건 분기 자체를 제거:
+1. `frame-engine.ts` — `renderZIndex` = `role(ad/header, 91000/91001) ?? (선언 z + 1)`. 배경(페이지 `:host`, z=0) 위 배치를 위해 모든 프레임에 +1을 일괄 적용한다(단조 변환이라 상대 순서 보존 — 걸침/비걸침 무차별). role은 예약 밴드라 +1 제외(선언 z와 동일). `zIndex` getter의 하드코딩 91000/91001도 상수(`Z_INDEX_ROLE_AD/HEADER`)로 교체.
+2. `overlay-filter.ts` — `OverlayCandidate`/`OverlayConsumer` 필드와 필터 비교를 `renderZIndex`로 전환(이제 단조라 안전).
+3. `document-engine.ts` — `_spanOverlaySet`·`_enumerateForeignPairs` 비교를 `renderZIndex`로 전환.
+4. `transient-overlay.ts`·`cross-page-span.ts` — stale 주석(옛 `max(1,…)`/선언 z 언급) 갱신.
+
+**계약**: 선언 `zIndex`(0..90000, role 91000/91001)는 사용자 순서(bring-to-front·reparent·직렬화) 전용으로 유지하고, **페인트·회피·인쇄는 단일 값 `renderZIndex`(= 선언 z + 1)만** 소비한다. +1은 단조 변환이므로 오버랩 위/아래 판정이 선언 z 비교와 완전히 동일하면서도 걸침 조건 분기가 소멸한다. 인코더(`cross-page-geometry.ts`)의 `zIndex = Math.max(1, …)` 직렬화 강제는 유지(역호환, 이제 무해한 중복). 비걸침 인쇄 byte-identical 보존(내장 z는 `extractData`의 선언 z, 정렬만 renderZIndex — 단조라 순서 동일).
+
+**검증**: tsc 0에러 · `verify-engine-node.mjs` 25 · `verify-cross-page-overlap-node.mjs` 16 · `verify-cross-page-print-node.mjs` 14(비걸침 byte-identical 72064·zIndex ≥ 1) · `verify-cross-page-fidelity.mjs` 42 · `verify-overlap-none.mjs` 7 · `verify-rotation-overlap.mjs` 46 · `verify-cross-page-overlap.mjs` 6 · `verify-cross-page-nested-overlap-node.mjs` 6 · `verify-print-image-overlap.mjs` 18 · `verify-cross-page-owner-transition-overlap.mjs` 6 · `verify-cross-page-move-collapse-overlap.mjs` 9 ALL PASS.
+
+### 22.33 transform 드래그 stale 커밋 위치 제외 포괄화 (reparent 잔상) (2026-11-10, 사용자 보고)
+
+**사용자 보고**: "이동 테스트 중 이동 프레임에 이전 오버랩 잔상이 불규칙하게 남는다. 드랍(커밋)하면 해소."
+
+**근본 원인**: `draggedFrameIds`(이동 중 프레임의 stale 커밋 위치를 형제/foreign 오버랩 열거에서 제외하는 장치)가 `_buildForeignOverlays`에서 **cross-page transient 오버레이에서만 파생**됐다. transient는 크로스페이지 드래그에서만 세팅되므로, **reparent 모드**(transient 없이 `_applyReparentDragMove`가 CSS transform으로만 이동 — 엔진 `_data` 좌표는 구 컨테이너 기준으로 stale)에서는 stale 위치가 형제 오버랩에 그대로 노출되어, 이동 전 위치를 문단이 계속 회피했다(잔상). 커밋은 `document.layout()`이 전체 재열거로 소거하므로 해소됐다.
+
+**수정** — 컨트롤러가 transform 드래그 프레임을 직접 등록해 transient 파생과 합집합:
+1. `document-engine.ts` — `_controllerDraggedIds` 필드 + `setControllerDraggedIds(ids)` 신설. `_buildForeignOverlays`가 컨트롤러 등록분을 transient 파생 `globalDraggedIds`에 우선 합집합한다.
+2. `layout-edit-controller.ts` — `_syncControllerDraggedIds()`가 reparent 모드 드래그 프레임 id를 매 rAF마다 등록하고, `_clearTransientOverlay()`(취소/종료 공통)와 `_finalizeDrop()`(커밋 레이아웃 전)에서 해제한다. cross-page는 transient 파생이 이미 커버하므로 reparent만 등록한다.
+
+**계약**: `draggedFrameIds` = "현재 transform으로 이동 중(커밋 기하 stale)인 프레임 id"로, transient 파생 + 컨트롤러 등록의 합집합. 걸침(스팬) 프레임은 기하가 override로 라이브라 제외 대상이 아니다. 커밋 레이아웃 전에 반드시 해제해 커밋 프레임이 stale 제외로 오판정되지 않도록 한다.
+
+**검증**: tsc 0에러 · `verify-engine-node.mjs` 25 · `verify-cross-page-overlap-node.mjs` 16 · `verify-cross-page-print-node.mjs` 14 · `verify-cross-page-fidelity.mjs` 42 · `verify-cross-page-overlap.mjs` 6 · `verify-cross-page-move-content.mjs` 128 · `verify-document-edit.mjs` 55(reparent 포함) · `verify-cross-page-owner-transition-overlap.mjs` 6 · `verify-cross-page-move-collapse-overlap.mjs` 9 · `verify-cross-page-resize-overlap-preview.mjs` 6 ALL PASS.
 
 ---
 

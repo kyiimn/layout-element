@@ -180,20 +180,16 @@ export class TransientOverlay {
   }
 
   /**
-   * 오버랩 순서용 z (소스 선언 z 위임 — D-12 스팬 bump 미포함).
+   * 소스의 선언 z 위임 — 사용자 순서(bring-to-front·reparent·직렬화) 전용.
    *
-   * 오버랩 게이트(`filterOverlayCandidates`·`_enumerateForeignPairs`)는
-   * 프레임의 **선언 z**(역할 보정, 스팬 가시성 bump 제외)로 위/아래를 비교해야
-   * 같은 선언 z를 가진 프레임들이 걸침 여부와 무관하게 동일하게 동작한다.
-   * 스팬 프레임은 렌더 z(`renderZIndex`)만 `max(1, …)`로 올라가므로(페이지 배경
-   * 가림 방지) 이 bump를 오버랩 비교에 누수시키면 기본 z 이미지가 스팬 문단
-   * 아래로 오판정되어 회피가 누락된다. 따라서 오버랩 순서는 선언 z를 쓴다.
+   * 오버랩 위/아래 비교는 `renderZIndex`(아래)로 수행하므로, 이 getter는
+   * 렌더/회피 경로에서 소비되지 않는다(선언 z 접근자로만 존재).
    */
   get zIndex(): number {
     return this._source.zIndex;
   }
 
-  /** 유효 렌더 z-순서(소스 위임) — 단일 규칙 `renderZIndex`(D-12) 소비. */
+  /** 유효 렌더 z-순서(소스 위임) — 단일 규칙 `renderZIndex`(선언 z + 1) 소비. */
   get renderZIndex(): number {
     return this._source.renderZIndex;
   }

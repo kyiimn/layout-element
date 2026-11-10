@@ -52,7 +52,7 @@ export type CrossPageResolution = {
 export type CrossPageInboundEntry = {
   frameId: string;
   ownerPageNumber: number;
-  /** `renderZIndex` — D-12의 `Math.max(1, …)` 반영 */
+  /** `renderZIndex` — 선언 z에 단조 +1 반영(배경 z=0 위 배치) */
   zIndex: number;
   rotationDeg?: number;
   contentType: 'text-frame' | 'image' | 'table' | null;

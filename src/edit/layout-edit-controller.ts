@@ -282,6 +282,9 @@ export class LayoutEditController {
   /** 크로스페이지 드래그 중 임시 오버레이를 보여주는 대상 페이지 (해제 상태면 null). */
   private _transientOverlayPage: LayoutPageElement | null = null;
 
+  /** transform 드래그 stale 제외 등록 대상 문서 엔진 (드래그 종료 시 해제용). */
+  private _draggedDocEngine: DocumentEngine | null = null;
+
   /**
    * reparent 모드 드래그 중 현재 하이라이트된 컨테이너.
    * `null`이면 하이라이트 없음. 커서가 새 컨테이너로 이동하면 이전 하이라이트를 제거하고
@@ -848,6 +851,10 @@ export class LayoutEditController {
         this._clearTransientOverlay();
       }
 
+      // transform 드래그(reparent 등)로 커밋 기하가 stale한 프레임을 형제 오버랩
+      // 열거에서 제외한다 — cross-page transient 파생만으로는 reparent가 누락됐다(잔상).
+      this._syncControllerDraggedIds(frame, dragTargets);
+
       // 비걸침 드래그도 스팬 소유 면(건넌 면)의 foreign 오버랩을 실시간 갱신한다.
       this._refreshForeignOverlayDuringDrag(frame);
     });
@@ -1061,6 +1068,10 @@ export class LayoutEditController {
   ): void {
     const state = this._dragStates.get(frame);
     if (!state) return;
+
+    // 드롭 커밋 레이아웃 전에 transform 드래그 stale 제외를 해제한다 — 커밋된
+    // 프레임이 stale 제외로 인해 형제 오버랩에서 오판정되지 않도록.
+    this._draggedDocEngine?.setControllerDraggedIds(new Set());
 
     if (isTopLevel) {
       this._finalizeFrameDrop(frame, event, state, deltaX, deltaY);
@@ -2751,6 +2762,32 @@ export class LayoutEditController {
   }
 
   /**
+   * transform 드래그로 커밋 기하가 stale한 프레임 id를 엔진에 등록한다.
+   *
+   * `DocumentEngine.setControllerDraggedIds`를 통해 `draggedFrameIds`(형제
+   * 오버랩에서 stale 커밋 위치 제외)에 reparent 모드 드래그 프레임을 합류시킨다.
+   * cross-page는 transient 파생으로 이미 커버되므로 reparent 모드만 등록한다.
+   *
+   * @param frame - 드래그 활성 frame (문서 요소 조회 기준)
+   * @param dragTargets - 드래그 대상 frame 배열
+   */
+  private _syncControllerDraggedIds(frame: LayoutFrameElement, dragTargets: LayoutFrameElement[]): void {
+    const docEl = frame.closest('x-layout-document') as
+      | (HTMLElement & { engine?: DocumentEngine })
+      | null;
+    const engine = docEl?.engine;
+    if (!engine) return;
+    const ids = new Set<string>();
+    if (this._manager.layoutEditType === 'reparent') {
+      for (const t of dragTargets) {
+        if (t.id) ids.add(t.id);
+      }
+    }
+    engine.setControllerDraggedIds(ids);
+    this._draggedDocEngine = engine;
+  }
+
+  /**
    * foreign overlay를 재계산하고 변경된 면의 문단 DOM을 즉시 재렌더한다.
    *
    * 드래그 rAF(위치 실시간 반영)와 드롭 커밋 후(리파렌트 등으로 커밋 기하가
@@ -3974,6 +4011,8 @@ export class LayoutEditController {
       this._transientOverlayPage.setTransientDragOverlays([]);
     }
     this._transientOverlayPage = null;
+    this._draggedDocEngine?.setControllerDraggedIds(new Set());
+    this._draggedDocEngine = null;
   }
 
   /**

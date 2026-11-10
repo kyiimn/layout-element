@@ -24,7 +24,7 @@ import { checkTextWrapMm } from "./overlap-engine";
 import { filterOverlayCandidates } from "./overlay-filter";
 import type { FrameEngineParent } from "./types";
 import { PageEngine, generateEngineId } from "./page-engine";
-import { DEFAULT_BORDER_STYLE } from "@/constants";
+import { DEFAULT_BORDER_STYLE, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER } from "@/constants";
 import { valueEqual } from "@/utils/value-equal";
 import { isNodeJs, decodeBase64ImageToRgbaSync } from "./image-decoder";
 import {
@@ -323,18 +323,24 @@ export class FrameEngine {
   /** z-index (role 기반 override 적용) */
   get zIndex(): number {
     const role = this._data.role;
-    if (role === 'ad') return 91000;
-    if (role === 'header') return 91001;
+    if (role === 'ad') return Z_INDEX_ROLE_AD;
+    if (role === 'header') return Z_INDEX_ROLE_HEADER;
     return this._data.zIndex ?? 0;
   }
 
   /**
-   * 렌더 z-순서 — 걸침 프레임은 최소 1(후속 면 `:host` 배경에 덮임 방지, D-12).
-   * 오버랩 쌍 열거와 `overlayElements` 게터 필터가 같은 값을 보도록 단일화한다.
+   * 렌더 z-순서 — 배경(페이지 `:host`, z=0) 위에 놓기 위해 **선언 z에 단조 +1**을
+   * 일괄 적용한다. 단조 변환이므로 모든 프레임의 상대 순서가 보존되어, 걸침/비걸침
+   * 구분 없이 페인트·회피·인쇄가 단일 값(`renderZIndex`)을 공유할 수 있다.
+   *
+   * role(`ad`/`header`)은 이미 예약 밴드(91000/91001)에 있어 배경에 가려지지 않으므로
+   * +1 대상에서 제외한다(role은 선언 `zIndex`와 동일 값).
    */
   get renderZIndex(): number {
-    const isSpan = this._data.crossPage !== undefined || this._crossPageSpan !== null;
-    return isSpan ? Math.max(1, this.zIndex) : this.zIndex;
+    const role = this._data.role;
+    if (role === 'ad') return Z_INDEX_ROLE_AD;
+    if (role === 'header') return Z_INDEX_ROLE_HEADER;
+    return (this._data.zIndex ?? 0) + 1;
   }
 
   /** 프레임 role */

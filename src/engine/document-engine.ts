@@ -104,6 +104,33 @@ export class DocumentEngine {
   /** 면별 foreign overlay 적용 목록 캐시 — 시그니처 동일 시 인스턴스를 재사용한다. */
   private _foreignPageCache = new Map<number, { sig: string; list: FrameEngine[] }>();
 
+  /**
+   * 컨트롤러가 직접 등록한 transform 드래그 프레임 id 집합.
+   *
+   * `draggedFrameIds`(stale 커밋 위치 제외)는 그동안 cross-page transient 오버레이에서만
+   * 파생되어, reparent 모드 등 transient가 없는 transform 드래그의 stale 위치가
+   * 형제 오버랩에 노출됐다(잔상). 컨트롤러가 "현재 transform으로 이동 중인(커밋
+   * 기하가 stale한) 프레임"을 직접 등록해 transient 파생과 합집합한다.
+   */
+  private _controllerDraggedIds: ReadonlySet<string> = new Set();
+
+  /**
+   * 컨트롤러가 transform 드래그 프레임 id 집합을 직접 등록한다.
+   *
+   * `_buildForeignOverlays`가 transient 파생 id와 합집합해 `draggedFrameIds`로 전파하므로,
+   * reparent 모드처럼 transient가 없는 transform 드래그도 stale 커밋 위치가
+   * 형제 오버랩 열거에서 제외된다.
+   *
+   * @param ids - 현재 transform으로 이동 중인(커밋 기하 stale) 프레임 id 집합
+   */
+  setControllerDraggedIds(ids: ReadonlySet<string>): void {
+    if (ids.size === this._controllerDraggedIds.size
+      && [...ids].every((id) => this._controllerDraggedIds.has(id))) {
+      return;
+    }
+    this._controllerDraggedIds = ids;
+  }
+
   private constructor(
     data: DocumentData,
     fontLoader: FontLoaderEngine,
@@ -407,7 +434,7 @@ export class DocumentEngine {
     for (const s of ownerPage.childFrameEngines) {
       if (s === frame) continue;
       if (getOverlayWrapMode(s) === 'none') continue;
-      if (!(s.zIndex > frame.zIndex)) continue;
+      if (!(s.renderZIndex > frame.renderZIndex)) continue;
       if (!checkTextWrapMm(s.rotatedAabbOf(), frame.rotatedAabbOf())) continue;
       overlays.push(s);
     }
@@ -418,7 +445,7 @@ export class DocumentEngine {
    * 양방향 대칭 쌍을 열거한다(§11.1).
    *
    * 같은 행의 서로 다른 두 면 (Pa, Pb)에서, Pb 소속 프레임 U의 행-로컬 수평
-   * 구간이 Pa 소속 프레임 T의 구간과 교차하고 `U.zIndex > T.zIndex`
+   * 구간이 Pa 소속 프레임 T의 구간과 교차하고 `U.renderZIndex > T.renderZIndex`
    * 이면 U를 Pa의 foreign overlay로 등록한다. 이 단일 공식이 정방향(스팬→걸친 면),
    * 역방향(고-z 광고/이미지→스팬 텍스트), 스팬×스팬을 모두 커버한다.
    *
@@ -486,7 +513,7 @@ export class DocumentEngine {
               const tx2 = tx1 + ta.absWidth;
               if (!(sx1 < tx2 - EPS && tx1 < sx2 - EPS)) continue;
               if (!(sa.absTop < ta.absTop + ta.absHeight - EPS && ta.absTop < sa.absTop + sa.absHeight - EPS)) continue;
-              if (source.zIndex > target.zIndex) {
+              if (source.renderZIndex > target.renderZIndex) {
                 inject = true;
                 break;
               }
@@ -530,6 +557,8 @@ export class DocumentEngine {
     // 소스 면의 stale 커밋 형제를 제외하도록(드래그 중 잔상 방지). 집합이 바뀐 면은
     // 형제 오버랩 문맥이 달라지므로 재래핑 대상으로 합류시킨다.
     const globalDraggedIds = new Set<string>();
+    // 컨트롤러 등록분(transform 드래그 — reparent 등 transient 미포함 경로) 우선 합집합.
+    for (const id of this._controllerDraggedIds) globalDraggedIds.add(id);
     for (const pe of pageEngines) {
       for (const t of pe.transientOverlays as unknown as FrameEngine[]) {
         const id = t.data?.id;
