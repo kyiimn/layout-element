@@ -32,6 +32,7 @@ import type { CrossPageSpanOverride } from "./frame-engine";
 import { TransientOverlay } from "./transient-overlay";
 import { TextFrameEngine } from "./text-frame-engine";
 import type { FrameEngine } from "./frame-engine";
+import { checkTextWrapMm } from "./overlap-engine";
 import type { ImageEngine } from "./image-engine";
 import type { TableEngine } from "./table-engine";
 import type { PrintPostData } from "@/types/print";
@@ -304,6 +305,7 @@ export class DocumentEngine {
               spanWidthMm: resolution.spanWidthMm,
               spanHeightMm: resolution.renderRect.height,
               totalColumns: resolution.totalColumns,
+              ownerPageIndex: resolution.ownerPageIndex,
             };
             this._registerInbound(inbound, resolution, frame);
             for (const index of resolution.pageIndices) {
@@ -373,7 +375,62 @@ export class DocumentEngine {
     const overlayChanged = this._buildForeignOverlays(table);
     this._hadForeignOverlays = this._foreignPageCache.size > 0;
     for (const pageEngine of overlayChanged) pageEngine.refreshOverlaysAfterCrossPage();
+    this._syncSpanForeignOverlays(overlayChanged);
     return overlayChanged;
+  }
+
+   /**
+   * 소유 면이 바뀐 스팬 프레임의 텍스트를 논리 소유 면 오버레이로 재동기화한다
+   * (B-43 문제 B — 제스처 중 소유 면 전환).
+   *
+   * `_buildForeignOverlays`는 foreign overlay를 논리 소유 면에 주입하지만, 스팬
+   * 프레임은 물리 부모(원래 면)의 `overlayElements`를 읽으므로 그 주입을 보지 못한다.
+   * `refreshCrossPageLayout`의 `_layoutStructure`가 매 rAF마다 물리 부모 기준으로
+   * overlayEngines를 재파생해 덮어쓰므로, foreign 주입이 이미 이뤄진(overlayChanged
+   * 빈 Set) 상태에서도 재주입해야 한다. 따라서 changedPages에 의존하지 않고,
+   * **소유 면 ≠ 물리 부모**인 스팬 프레임을 항상 찾아, 논리 소유 면의 foreign
+   * overlay + 논리 소유 면의 교차 sibling(높은 z)을 합친 전체 오버레이 집합을
+   * 재주입한다. 정방향(소유 면 == 물리 부모)은 DOM 파생이 이미 정합하므로 제외해
+   * sibling 오버랩이 foreign로 대체되는 회귀를 막는다.
+   *
+   * @param _changedPages - (미사용) foreign overlay가 실제로 바뀐 면 엔진 집합
+   */
+  private _syncSpanForeignOverlays(_changedPages: Set<PageEngine>): void {
+    for (let peIndex = 0; peIndex < this._pageEngines.length; peIndex++) {
+      const pe = this._pageEngines[peIndex];
+      for (const frame of pe.childFrameEngines) {
+        const ownerIndex = frame.crossPageSpan?.ownerPageIndex;
+        if (ownerIndex === undefined) continue;
+        if (ownerIndex === peIndex) continue;
+        const ownerPage = this._pageEngines[ownerIndex];
+        if (!ownerPage) continue;
+        frame.applySpanForeignOverlays(this._spanOverlaySet(frame, ownerPage));
+      }
+    }
+  }
+
+  /**
+   * 소유 면 전환 스팬 프레임의 논리 소유 면 오버레이 집합을 조립한다(B-43 보조).
+   *
+   * foreign overlay(타 면에서 넘어온 높은 z)와, 논리 소유 면의 직속 sibling 중
+   * 이 스팬 프레임과 교차하고 더 높은 z인 프레임을 합친다. 스팬 프레임은 소유 면
+   * 전환 후 논리 소유 면의 형제 프레임도 피해야 하므로, foreign만 주입하면 그
+   * sibling 오버랩이 누락된다.
+   *
+   * @param frame - 소유 면 전환된 스팬 프레임
+   * @param ownerPage - 논리 소유 면 엔진
+   * @returns foreign + 교차 sibling 합집합 (중복 없음)
+   */
+  private _spanOverlaySet(frame: FrameEngine, ownerPage: PageEngine): FrameEngine[] {
+    const overlays = [...ownerPage.foreignOverlays];
+    for (const s of ownerPage.childFrameEngines) {
+      if (s === frame) continue;
+      if (this._wrapModeOf(s) === 'none') continue;
+      if (!(s.renderZIndex > frame.renderZIndex)) continue;
+      if (!checkTextWrapMm(s.rotatedAabbOf(), frame.rotatedAabbOf())) continue;
+      overlays.push(s);
+    }
+    return overlays;
   }
 
   /** foreign overlay 대상 프레임의 textWrapMode (콘텐츠 엔진 위임). */
@@ -389,6 +446,11 @@ export class DocumentEngine {
    * 구간이 Pa 소속 프레임 T의 구간과 교차하고 `U.renderZIndex > T.renderZIndex`
    * 이면 U를 Pa의 foreign overlay로 등록한다. 이 단일 공식이 정방향(스팬→걸친 면),
    * 역방향(고-z 광고/이미지→스팬 텍스트), 스팬×스팬을 모두 커버한다.
+   *
+   * B-43(문제 B): 소속 판정을 **물리 멤버십**(`childFrameEngines`)이 아니라
+   * **논리 소유 면**(`crossPageSpan.ownerPageIndex`, 없으면 물리 멤버십)으로
+   * 수행한다. 걸침 전환 제스처 중 프레임은 물리적으로 원래 면에 남지만 논리
+   * 소유 면이 바뀌므로, 멤버십만 보면 역방향(소유 면 전환) 쌍을 놓친다.
    */
   private _enumerateForeignPairs(
     rows: Map<number, RowPageEntry[]>,
@@ -396,21 +458,33 @@ export class DocumentEngine {
   ): Array<{ source: FrameEngine; sourcePageNumber: number; targetPageNumber: number; targetPageIndex: number }> {
     const EPS = 1e-6;
     const pairs: Array<{ source: FrameEngine; sourcePageNumber: number; targetPageNumber: number; targetPageIndex: number }> = [];
+
+    // 논리 소유 면별 프레임 그룹(1회 구축) — 스팬 프레임은 ownerPageIndex로 재배정,
+    // 비스팬 프레임은 물리 부모 index. 행-로컬 수평 좌표는 프레임 AABB(absLeft가
+    // 스팬이면 소유 면 로컬)와 논리 소유 면 leftMm을 합산해 올바르게 산출된다.
+    const ownedByIndex = new Map<number, FrameEngine[]>();
+    for (let i = 0; i < pageEngines.length; i++) {
+      for (const frame of pageEngines[i].childFrameEngines) {
+        const owner = frame.crossPageSpan?.ownerPageIndex ?? i;
+        let list = ownedByIndex.get(owner);
+        if (!list) { list = []; ownedByIndex.set(owner, list); }
+        list.push(frame);
+      }
+    }
+
     for (const row of rows.values()) {
       for (const targetEntry of row) {
-        const targetPage = pageEngines[targetEntry.pageIndex];
-        if (!targetPage) continue;
+        if (!pageEngines[targetEntry.pageIndex]) continue;
         for (const sourceEntry of row) {
           if (sourceEntry.pageIndex === targetEntry.pageIndex) continue;
-          const sourcePage = pageEngines[sourceEntry.pageIndex];
-          if (!sourcePage) continue;
-          for (const source of sourcePage.childFrameEngines) {
+          if (!pageEngines[sourceEntry.pageIndex]) continue;
+          for (const source of ownedByIndex.get(sourceEntry.pageIndex) ?? []) {
             if (this._wrapModeOf(source) === 'none') continue;
             const sa = source.rotatedAabbOf();
             const sx1 = sourceEntry.leftMm + sa.absLeft;
             const sx2 = sx1 + sa.absWidth;
             let inject = false;
-            for (const target of targetPage.childFrameEngines) {
+            for (const target of ownedByIndex.get(targetEntry.pageIndex) ?? []) {
               if (target === source) continue;
               const ta = target.rotatedAabbOf();
               const tx1 = targetEntry.leftMm + ta.absLeft;
@@ -467,9 +541,12 @@ export class DocumentEngine {
         // 드래그로 겹치는 위치로 이동해도 빈 쌍 목록이 재사용돼 정지 상태
         // 회피가 사라진다(드래그 중 임시 오버레이는 무캐시라 회피가 되는
         // 것과 불일치). 타이핑 등 기하 불변 경로는 여전히 캐시 히트다.
+        // B-43: 논리 소유 면도 키에 담아 소유 면 전환(걸침 전환)이 쌍 재열거를
+        // 트리거한다(멤버십 pageIndex만 담으면 소유 면이 바뀌어도 정지).
         const a = frame.rotatedAabbOf();
+        const ownerIdx = frame.crossPageSpan?.ownerPageIndex ?? entry.pageIndex;
         sigParts.push(
-          `${entry.pageIndex}:${frame.data.id ?? ''}:${frame.renderZIndex}:${this._wrapModeOf(frame)}`
+          `${ownerIdx}:${frame.data.id ?? ''}:${frame.renderZIndex}:${this._wrapModeOf(frame)}`
           + `:${a.absLeft.toFixed(3)}:${a.absTop.toFixed(3)}:${a.absWidth.toFixed(3)}:${a.absHeight.toFixed(3)}`,
         );
       }

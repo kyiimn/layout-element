@@ -45,6 +45,14 @@ export type CrossPageSpanOverride = {
    * 패널 단수 표시 소스(B-26). absolute·rotated는 미정의(1단/선언 슬라이스).
    */
   totalColumns?: number;
+  /**
+   * 스팬 소유 면 0-based pageIndex — 걸침 전환 제스처 중 논리 소유 면 판정용.
+   *
+   * 걸침 프레임은 제스처 중 물리적으로는 원래 면의 `childFrameEngines`에 남지만,
+   * 좌측 걸침 전환 시 논리 소유 면이 바뀐다. foreign overlay 쌍 열거(B-42 보완)가
+   * 이 논리 소유 면을 단일 소스로 소비하도록 명시적으로 보존한다.
+   */
+  ownerPageIndex?: number;
 };
 
 /**
@@ -68,6 +76,9 @@ export class FrameEngine {
 
   /** 걸침 렌더 오버라이드 — `DocumentEngine._resolveCrossPage`만 주입/소거한다. */
   private _crossPageSpan: CrossPageSpanOverride | null = null;
+
+  /** 소유 면 전환 스팬의 논리 소유 면 foreign overlay (B-43 — overlayElements 소비용). */
+  private _spanForeignOverlays: FrameEngine[] = [];
 
   /** 선언 단 의도 메모(§9.5) — 스팬 중 추출 시 복원해 composite 유입을 막는다. */
   private _declaredTextGeometry: { column?: number | number[]; gap?: number | number[] } | null = null;
@@ -727,9 +738,21 @@ export class FrameEngine {
     const spin = rotation === 0
       ? { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }
       : rotationAboutCenterTransform(rotation, this.absWidth / 2, this.absHeight / 2);
-    const translate = { a: 1, b: 0, c: 0, d: 1, e: this.relLeft, f: this.relTop };
-    const local = composeTransform(translate, spin);
-    const result = composeTransform(parentTransform, local);
+
+    let result: AbsTransform;
+    if (this._crossPageSpan) {
+      // 스팬 프레임은 소유 면 절대 공간에 detach된다 — 병진 앵커는 absLeft/absTop
+      // (소유 면 로컬 = 지면 절대)이고 부모(페이지, identity) 변환을 생략한다.
+      // relLeft는 물리 부모(원래 면) 로컬이라 소유 면 전환 시 absRect(renderRect
+      // = 소유 면 로컬)와 발산한다(B-43 — rotatedAabbOf/foreign 쌍 열거의 좌표
+      // 이중 소스 제거).
+      const translate = { a: 1, b: 0, c: 0, d: 1, e: this.absLeft, f: this.absTop };
+      result = composeTransform(translate, spin);
+    } else {
+      const translate = { a: 1, b: 0, c: 0, d: 1, e: this.relLeft, f: this.relTop };
+      const local = composeTransform(translate, spin);
+      result = composeTransform(parentTransform, local);
+    }
 
     this._absTransformCache = result;
     this._absTransformParentGen = parentGen;
@@ -843,8 +866,12 @@ export class FrameEngine {
   get overlayElements(): FrameEngine[] {
     const parentGen = this._parent.generation;
     const selfGen = this._generation;
-    const siblingFramees = this._parent.childFrameEngines;
-    const foreignFramees = this._parent.foreignOverlays ?? [];
+    // B-43: 스팬 프레임이 논리 소유 면 foreign overlay(_spanForeignOverlays)를
+    // 보유한 경우에만(역방향 제스처) 그걸 소비한다. 커밋 후 reparent로 소유 면 ==
+    // 물리 부모가 되면 _spanForeignOverlays가 비어, 물리 부모 기반(정방향)으로 폴백.
+    const isSpanReverse = this._crossPageSpan !== null && this._spanForeignOverlays.length > 0;
+    const siblingFramees = isSpanReverse ? [] : this._parent.childFrameEngines;
+    const foreignFramees = isSpanReverse ? this._spanForeignOverlays : (this._parent.foreignOverlays ?? []);
     let siblingGenSum = 0;
     for (const s of siblingFramees) siblingGenSum += s._generation;
 
@@ -1283,6 +1310,46 @@ export class FrameEngine {
     this._syncGridCalculatorForSpan();
     this._syncContentEnginesForSpan(ctx);
     return true;
+  }
+
+  /**
+   * 스팬 프레임의 텍스트 오버레이 문맥을 **논리 소유 면**의 foreign overlay로
+   * 재동기화한다(B-43 문제 B — 제스처 중 소유 면 전환).
+   *
+   * `_syncTextFrameForSpan`이 주입한 `overlayElements`는 물리 부모(원래 면)의
+   * 형제·foreign을 합치므로, 소유 면이 전환된 스팬 프레임에서는 형제 좌표가
+   * 혼합 공간(물리 부모 로컬 vs 소유 면 로컬)이 된다. 문서 엔진이 논리 소유 면의
+   * foreign overlay(`TransientOverlay` — 이미 소유 면 좌표로 병진)를 전달하면
+   * 이 메서드가 이를 텍스트 자식의 유일한 오버레이로 재주입한다.
+   *
+   * @param overlays - 논리 소유 면의 foreign overlay 목록(소유 면 좌표 병진 완료)
+   * @returns 텍스트 자식 오버레이 문맥을 실제로 갱신했는지 여부
+   */
+  applySpanForeignOverlays(overlays: readonly FrameEngine[]): boolean {
+    const next = [...overlays];
+    const refChanged = next.length !== this._spanForeignOverlays.length
+      || next.some((o, i) => o !== this._spanForeignOverlays[i]);
+    this._spanForeignOverlays = next;
+    if (refChanged) this._generation++;
+    let changed = false;
+    for (const child of this._childEngines) {
+      if (child instanceof TextFrameEngine) {
+        const inheritStyle = this._buildInheritStyle(this._parent);
+        child.updateOverlayContext(
+          next,
+          this.absRect,
+          {
+            ...inheritStyle,
+            parentHeight: this.absHeight,
+            parentWidth: this.absWidth,
+          },
+          this.absTransformS,
+        );
+        child.layoutText();
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   /**

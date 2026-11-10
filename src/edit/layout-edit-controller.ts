@@ -2667,7 +2667,7 @@ export class LayoutEditController {
       if (!vertical) return null;
       return {
         rect: { left: vertical.renderRect.left, top: vertical.renderRect.top, width: vertical.renderRect.width, height: vertical.renderRect.height },
-        override: { renderRect: vertical.renderRect, spanWidthMm: vertical.spanWidthMm, spanHeightMm: vertical.renderRect.height, totalColumns: vertical.totalColumns },
+        override: { renderRect: vertical.renderRect, spanWidthMm: vertical.spanWidthMm, spanHeightMm: vertical.renderRect.height, totalColumns: vertical.totalColumns, ownerPageIndex: vertical.ownerPageIndex },
       };
     }
 
@@ -2700,7 +2700,7 @@ export class LayoutEditController {
     if (resolution) {
       return {
         rect: { left: resolution.renderRect.left + offsetMm, top: resolution.renderRect.top, width: resolution.renderRect.width, height: resolution.renderRect.height },
-        override: { renderRect: resolution.renderRect, spanWidthMm: resolution.spanWidthMm, spanHeightMm: resolution.renderRect.height, totalColumns: resolution.totalColumns },
+        override: { renderRect: resolution.renderRect, spanWidthMm: resolution.spanWidthMm, spanHeightMm: resolution.renderRect.height, totalColumns: resolution.totalColumns, ownerPageIndex: resolution.ownerPageIndex },
       };
     }
     // 단일 면(축소/소거) 결과 — descriptor가 없으므로 선언 기하 렌더 공식
@@ -2716,6 +2716,7 @@ export class LayoutEditController {
       spanWidthMm: rect.width,
       spanHeightMm: rect.height,
       totalColumns: (previewFd.position ?? 'static') === 'static' ? Math.max(1, previewFd.width) : undefined,
+      ownerPageIndex: placement.ownerPageIndex,
     };
     return { rect, override: singleFaceOverride };
   }
@@ -2746,8 +2747,13 @@ export class LayoutEditController {
     const engine = frame.engine;
     if (!engine) return;
     if (engine.applyCrossPageSpan(override)) {
-      this._refreshForeignOverlayPreview(frame);
+      // B-43: foreign 주입을 DOM 레이아웃 이후에 실행한다. refreshCrossPageLayout의
+      // text-frame._layoutStructure가 overlayEngines를 물리 부모(원래 면) 기준으로
+      // 재파생해 덮어쓰므로, 소유 면 전환 중에는 foreign overlay가 소실된다. 엔진
+      // 측 foreign 주입(_syncSpanForeignOverlays → applySpanForeignOverlays)이
+      // 최종 승리하도록 뒤에 배치한다.
       frame.refreshCrossPageLayout();
+      this._refreshForeignOverlayPreview(frame);
     }
   }
 
@@ -3692,6 +3698,7 @@ export class LayoutEditController {
           spanWidthMm: resolution.spanWidthMm,
           spanHeightMm: resolution.renderRect.height,
           totalColumns: resolution.totalColumns,
+          ownerPageIndex: resolution.ownerPageIndex,
         },
       };
     }
@@ -3710,6 +3717,7 @@ export class LayoutEditController {
       spanWidthMm: collapseRect.width,
       spanHeightMm: collapseRect.height,
       totalColumns: (collapse.frameData.position ?? 'static') === 'static' ? Math.max(1, collapse.frameData.width) : undefined,
+      ownerPageIndex: newOwnerEntry.pageIndex,
     };
     return { ...collapseRect, override: singleFaceOverride };
   }

@@ -1203,6 +1203,26 @@ descriptor가 있으면 기존 값 그대로 유지(걸침 프레임 리사이�
 
 **검증**: tsc 0에러 · `verify-cross-page-resize-overlap-preview.mjs` 신설 6항목(사전 비접촉·드래그 중 스팬 프리뷰 활성·드래그 중 foreign overlay 주입·커밋 대조·런타임 에러 0) · overlap-node 16 · move-content ALL PASS · edit-browser ALL PASS(G-6) · cross-page-overlap 6.
 
+### 22.23 B-43 — 걸침 전환(소유 면 전환) 중 foreign overlay 프리뷰 재계산 (2026-11-10, 사용자 보고)
+
+**사용자 보고**: "좌/우 스프레드에서 우페이지(R)에 텍스트 프레임 T와 이미지 프레임 I가 이미 오버랩(I의 z > T의 z, T가 I를 피해 래핑 — 같은-페이지 sibling 오버랩)되어 있을 때, T를 좌향 드래그로 좌페이지(L)에 걸치게 전환하면(소유 면 R→L), 드래그 중에는 T↔I 오버랩이 갱신되지 않는다. 드랍(커밋)하면 정상."
+
+**근본 원인** (3중):
+1. **소유 면 판정 이중 소스**: `_enumerateForeignPairs`가 소속을 물리 멤버십(`childFrameEngines`)으로 판정해, 제스처 중 T가 여전히 R에 남아 있는 동안 T↔I를 "같은 면"으로 skip했다. (B-42의 `refreshForeignOverlayPreview`는 foreign "재열거"만 하므로, 같은 면에 남은 두 프레임에 대해 foreign 쌍을 만들 수 없다.)
+2. **좌표 이중 소스**: 스팬 프레임의 `rotatedAabbOf()`/`absTransform`이 병진 앵커로 `relLeft`(물리 부모 로컬)를 쓰는 반면 `absRect`/`absLeft`는 `renderRect`(소유 면 로컬)를 쓴다. 정방향(소유 면 == 물리 부모)은 두 값이 같아 발산이 가려지고, 역방향(소유 면 전환)에서만 드러난다.
+3. **DOM 재파생 덮어쓰기**: `refreshCrossPageLayout` → `text-frame._layoutStructure`(및 비동기 `render()`의 `_layoutStructure`)가 `overlayEngines`를 `parentFrameEngine.overlayElements`(물리 부모)로 재파생해, foreign 주입을 덮어쓴다.
+
+**수정**:
+1. `CrossPageSpanOverride`에 `ownerPageIndex?: number` 추가 — 커밋(`_resolveCrossPage`)·프리뷰(리사이즈/드래그 5곳) 양쪽에 동일 주입(C-5).
+2. `_enumerateForeignPairs`를 논리 소유 면(`ownerPageIndex`) 기준 재배정(`ownedByIndex` 그룹) + `_buildForeignOverlays` 토폴로지 키에 논리 소유 면 반영.
+3. `FrameEngine.absTransform` 스팬 인식 — 스팬이면 병진 앵커를 `absLeft`/`absTop`(소유 면 로컬)으로, 부모(페이지, identity) 변환 생략. `rotatedAabbOf`·`absTransformS`가 자동 정합.
+4. `FrameEngine.applySpanForeignOverlays` + `_spanForeignOverlays` 필드 + `overlayElements`가 스팬(역방향)에서 논리 소유 면 오버레이만 소비. `_syncSpanForeignOverlays`(DocumentEngine)가 소유 면 ≠ 물리 부모인 스팬 프레임을 항상 재주입하며, `_spanOverlaySet`이 foreign + 논리 소유 면 교차 sibling(높은 z) 합집합을 조립해 sibling 오버랩 누락을 방지.
+5. `_applySpanContentPreview` 순서 — foreign 주입을 `refreshCrossPageLayout` 이후로.
+
+**계약**: 제스처 중 `DocumentEngine.layout()` 0회(G-6) 유지. 프리뷰 ≡ 커밋(C-5) — 정방향(소유 면 == 물리 부모)은 `_spanForeignOverlays`가 비어 물리 부모 기반으로 폴백해 byte-identical.
+
+**검증**: tsc 0에러 · `verify-cross-page-owner-transition-overlap.mjs` 신설 6항목(사전 sibling 오버랩·좌향 드래그 중 소유 면 전환·드래그 중 foreign overlay 주입·커밋 대조·런타임 에러 0) · `verify-cross-page-resize-overlap-preview-sources.mjs` 신설 11항목(문제 A — 텍스트/빈 프레임 foreign overlay source 일반화) · overlap-node 16 · nested-overlap node 6/browser 7 · rotation-overlap 46 · rotation-transform 44 · cross-page-rotation 20 · move-content ALL PASS.
+
 ---
 
 ## 23. 추후 과제 — 즉시 착수 가능한 구현 지침 (미착수)
