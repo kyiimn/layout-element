@@ -3966,7 +3966,8 @@ export class LayoutEditController {
     const cellX1 = columnCoords[clamped.left]?.x1 ?? 0;
     const cellX2 = columnCoords[Math.min(columnCoords.length - 1, clamped.left + frame.width - 1)]?.x2 ?? cellX1;
     const cellTop = editAreaTop + lineHeight * clamped.top;
-    const cellHeight = Math.max(0, frame.height * lineHeight - (lineHeight - targetModel.fontSize));
+    // 착지 높이는 엔진 `staticLandingSizeMm`의 `landing.height`(위 `hMm`)이 단일 소스다 —
+    // 정적 프레임 높이 공식((N-1)·lineHeight + fontSize)을 인라인으로 재계산하지 않는다.
     // 페이지 오프셋(x·y) — 프레임은 아직 현재 소유 면 DOM에 있으므로 인라인
     // 좌표는 현재 면 기준이다. 세로 스택 문서에서는 y 오프셋도 필요하다(B-22).
     const currentOwnerPage = frame.closest('x-layout-page');
@@ -3981,15 +3982,15 @@ export class LayoutEditController {
       left: cellX1 + pageOffLeftMm,
       top: cellTop + pageOffTopMm,
       width: cellX2 - cellX1,
-      height: cellHeight,
+      height: hMm,
     });
     // 착지 크기(목표 단 피치)로 내부 콘텐츠를 실시간 재래핑하고, 이후 rAF의
     // `_applyCrossPageOverlays`가 `engine.absWidth`를 읽어 transient 오버랩 폭도
     // 목표 기하로 동기화한다(비스팬 → `_crossPageSpan` 비접촉, 라우팅 불변).
     this._applyTransientSizePreview(frame, {
-      renderRect: { left: 0, top: 0, width: cellX2 - cellX1, height: cellHeight },
+      renderRect: { left: 0, top: 0, width: cellX2 - cellX1, height: hMm },
       spanWidthMm: cellX2 - cellX1,
-      spanHeightMm: cellHeight,
+      spanHeightMm: hMm,
       totalColumns: Math.max(1, Math.floor(frame.width ?? 1)),
     });
     return true;
