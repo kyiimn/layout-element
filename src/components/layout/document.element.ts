@@ -285,11 +285,21 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         }
       }
       this._layoutPageOrder();
+      // 전 페이지(마운트 + park)의 엔진을 편입한다 — `this.items`는 마운트된
+      // 페이지만 반환하므로(park된 페이지는 placeholder로 대체됨) items-only로
+      // 편입하면 `_pageEngines`(= extractData.pages)가 마운트 페이지로 축소되어,
+      // 이후 `data` 재주입(스프레드 변경·undo·저장) 시 park된 페이지가 데이터에서
+      // 소실된다. "Never revert to items-only assembly" 계약(AGENTS.md DOM
+      // Virtualization) — park 페이지 엔진도 pageNumber 순서로 합류시킨다.
+      const allPageElements: LayoutPageElement[] = [
+        ...this.items,
+        ...[...this._parkedPages.values()].map(({ element }) => element),
+      ];
+      allPageElements.sort(
+        (a, b) => (a.pageNumber ?? Number.MAX_SAFE_INTEGER) - (b.pageNumber ?? Number.MAX_SAFE_INTEGER),
+      );
       this._engine?.adoptPageEngines(
-        [...this.items]
-          .sort((a, b) => (a.pageNumber ?? Number.MAX_SAFE_INTEGER) - (b.pageNumber ?? Number.MAX_SAFE_INTEGER))
-          .map(e => e.engine)
-          .filter((e): e is PageEngine => e !== undefined),
+        allPageElements.map(e => e.engine).filter((e): e is PageEngine => e !== undefined),
       );
       this._engine?.layout();
       this._syncThreadtextFramesToDom();
@@ -1021,8 +1031,17 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   unparkPage(id: string): LayoutPageElement | null {
     const parked = this._parkedPages.get(id);
     if (!parked) return this.items.find(e => e.id === id) ?? null;
-    const placeholder = this.querySelector(`div[${PARKED_PAGE_ATTR}="${CSS.escape(id)}"]`);
+    const placeholder = this.querySelector<HTMLElement>(`div[${PARKED_PAGE_ATTR}="${CSS.escape(id)}"]`);
     if (placeholder) {
+      // 분리 중 스프레드 변경 시 _layoutPageOrder는 placeholder 좌표만 갱신하고
+      // 분리 요소는 이전 좌표를 유지한다 — placeholder의 최신 좌표를 복사해
+      // stale 좌표로 복귀하는 것을 방지한다 (스프레드 변경 후 재마운트 페이지가
+      // 이전 행에 잔류하는 회귀).
+      const elStyle = parked.element.style;
+      const phStyle = placeholder.style;
+      elStyle.position = phStyle.position;
+      elStyle.left = phStyle.left;
+      elStyle.top = phStyle.top;
       placeholder.replaceWith(parked.element);
     } else {
       this.appendChild(parked.element);
