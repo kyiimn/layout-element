@@ -1,5 +1,5 @@
 /**
- * 프레임 회전 편집 v2 정합성 검증 (브라우저) — docs/FRAME_ROTATION_EDIT_V2.md.
+ * 프레임 회전 편집 v2 정합성 검증 (브라우저) — docs/EDITING_LAYOUT.md § 9.1.
  *
  * v2(A안)의 핵심 계약을 검증한다:
  * 1. 순수 함수 — `anchorDelta`(§4-2 시각 앵커 보정)·`inverseRotateDelta`/`isTranslationOnly`

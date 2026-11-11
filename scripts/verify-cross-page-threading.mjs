@@ -1,5 +1,5 @@
 /**
- * 걸침 프레임 × 텍스트 스레딩 검증 (CROSS_PAGE_FRAME.md §13 — verify-cross-page-threading).
+ * 걸침 프레임 × 텍스트 스레딩 검증 (ENGINE.md § 14.10 — verify-cross-page-threading).
  *
  * 계약: "thread 엔진/자동 체인 스플리터 변경 금지. 걸침 텍스트는 '연속 균등 단이
  * 주입된 넓은 텍스트 프레임'일 뿐." 핵심은 ② 스팬 해석 → ③ 스레드 배분 순서에서

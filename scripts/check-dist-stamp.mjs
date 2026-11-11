@@ -1,5 +1,5 @@
 /**
- * layout-element dist 스탬프 검사 (CROSS_PAGE_FRAME.md §18).
+ * layout-element dist 스탬프 검사 (scripts/README.md — dist 스큐 방지).
  *
  * layout-ui는 layout-element의 `dist`를 소비한다. 소스만 바꾸고 재빌드하지
  * 않으면 실앱은 구 빌드를 계속 보여준다(2차 구현 실패의 프로세스 원인).

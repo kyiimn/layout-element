@@ -1,5 +1,5 @@
 /**
- * 프레임 회전 오버랩 평가 검증 (Node, DOM-free) — docs/FRAME_ROTATION.md §4.
+ * 프레임 회전 오버랩 평가 검증 (Node, DOM-free) — docs/ENGINE.md § 13.4.
  *
  * 회전된 모양 기준 오버랩 판정의 전 계약:
  * 1. 쿼드 기하 단위 — quadScanlineBand/pointInConvexQuad

@@ -1,7 +1,7 @@
 /**
  * 회전 frame reparent (v1 가드 해제) 검증 (브라우저).
  *
- * FRAME_ROTATION.md §6.2의 reparent v1 가드(회전 frame 진입 차단)를 해제하여,
+ * 구 reparent v1 가드(FRAME_HISTORY.md § 2.3)(회전 frame 진입 차단)를 해제하여,
  * 회전 frame도 페이지 간/컨테이너 간 이동이 가능해졌다. 드롭 좌표는 회전 불변인
  * 중심(AABB 중심) 앵커 + 초과분 역회전으로 S-공간 원점을 복원한다.
  *

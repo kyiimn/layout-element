@@ -1,5 +1,5 @@
 /**
- * 프레임 회전 변환 체인 검증 (Node, DOM-free) — docs/FRAME_ROTATION.md §2.
+ * 프레임 회전 변환 체인 검증 (Node, DOM-free) — docs/ENGINE.md § 13.2.
  *
  * FrameEngine.absTransform의 전 계약을 검증한다:
  * 1. 아핀 수학 단위 — identity/translate/rotate-about-center/compose/inverse

@@ -1,7 +1,7 @@
 /**
  * 회전 프레임 descriptor 걸침 Node 검증 (회전 걸침 단일화 — b안).
  *
- * 회전은 표시 파라미터(FRAME_ROTATION RC-6)다. 걸침 descriptor(destCount/destWidth)는
+ * 회전은 표시 파라미터(EDITING_LAYOUT.md § 9.1.0 RC-6)다. 걸침 descriptor(destCount/destWidth)는
  * S-공간 선언이며 회전과 무관하므로, 회전 프레임도 비회전과 동일한 descriptor 경로로
  * 걸침을 해석한다(SAT `resolveRotatedCrossPage`는 제거).
  *

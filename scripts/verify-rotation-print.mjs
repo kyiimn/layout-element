@@ -1,5 +1,5 @@
 /**
- * 프레임 회전 printPostData 계약 검증 (Node, DOM-free) — docs/FRAME_ROTATION.md §3.
+ * 프레임 회전 printPostData 계약 검증 (Node, DOM-free) — docs/ENGINE.md § 13.3.
  *
  * 회전 체인의 print 데이터가 변환 적용 좌표 + 유효 각도를 수출하는지, 그리고
  * 비회전 문서가 기존 계약과 byte-identical을 유지하는지 검증한다:

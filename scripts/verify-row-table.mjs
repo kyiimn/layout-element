@@ -1,5 +1,5 @@
 /**
- * 행 테이블 ↔ DOM `_layoutPageOrder` 배치 일치 검증 (CROSS_PAGE_FRAME.md §5.1, D-22).
+ * 행 테이블 ↔ DOM `_layoutPageOrder` 배치 일치 검증 (ENGINE.md § 14.1, D-22).
  *
  * `buildRowTable`의 `leftMm`/`row` 예측을 실제 문서 DOM의 페이지 배치와 비교한다.
  * 드리프트가 발견되면 `_layoutPageOrder`가 이 표를 소비하도록 리팩터링해야 한다.

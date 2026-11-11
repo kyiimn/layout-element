@@ -1,5 +1,5 @@
 /**
- * 걸침 편집 브라우저 검증 (CROSS_PAGE_FRAME.md §10 — insert/resize/move 4경로 중 3경로).
+ * 걸침 편집 브라우저 검증 (EDITING_LAYOUT.md § 13 — insert/resize/move 4경로 중 3경로).
  *
  * 실 마우스 이벤트로 (1) 다중 면 insert → descriptor 생성·스팬 렌더,
  * (2) 스팬 이동 → descriptor 유지(부작용 소거 없음), (3) 우측 리사이즈로
