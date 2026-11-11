@@ -178,8 +178,9 @@ v1은 회전≠0에서 리사이즈 핸들 숨김·reparent 지원만 허용·in
 1. **실앱 인쇄 미리보기 (layout-ui)**: pdf-gen 파이프라인은 e2e 검증 완료 — 클라이언트 미리보기 부재.
    지침: `POST /editor/page-layout/{uid}/preview`(`pageData` 읽기 전용, 부작용 0) + 사이드바 미리보기 액션 +
    Playwright(면 경계 클립·z 순서·회전 bleed·비걸침 byte-identical 재현) 검증.
-2. **layout-ui 가상화 도입**: `PageMountManager` + `setMountManager` + focus pin은 라이브러리 수준 완결
-   (`verify-cross-page-vpin-browser`) — 앱은 전 페이지 상시 마운트(별개 제품 과제).
+2. **layout-ui 가상화 도입 — ✅ 완료 (루트 a9bfba1, 2026-11-11)**: 스프레드 단위 마운트
+   (`setGroups` + focus pin + `setMountManager` + `use-page-mount-manager` 훅). 라이브러리 자원은
+   `8f7a7c2`로 확장(스프레드 단위·`ensureMounted` 원자 API·`mountchange` 이벤트 — `PERFORMANCE.md` § 11 P5).
 3. **브라우저 CDP 실마우스 회전 걸침 드래그 표본**: 엔진 계약은 `verify-cross-page-rotation` 20항목 실증 —
    후속 회귀 방어 표본 추가 권장.
 4. **React 래퍼 `rotation`/`crossPage` 전용 prop 문서화**: 현재 `data` 주입 경로만 지원(공백 명시됨).

@@ -1419,7 +1419,7 @@ DocumentElement.layout() ④ _syncCrossPageDomState:
 - **Option C**: 소유 면에서 넓게 **한 번만** 그린다. 투영(projection) 요소·히트 라우팅·커서 미러는 **존재하지 않는다**(구현 금지 — 1차 실패의 원인). 빈 프레임 placeholder 점선·히트/선택/리사이즈 핸들/커서/IME는 소유 면 실제 요소에서 동작한다.
 - **containment 완화** `page.setSpanActive(active)`: 관여 면(소유+걸친 면 전부 — 레지스트리에 owner 포함)은 `contain = 'style'`, 비관여 면은 현행 `'layout paint style'` 유지(페인트 성능 보존). `page._applyStyle()`가 contain을 무조건 덮어쓰지 않도록 `_spanActive` 단일 소스로 계산한다.
 - **오버플로 표시**: 걸침도 비걸침과 동일한 **호스트 boxShadow**(`text-frame.element.ts _applyStyle` 인라인 스타일)로 표시한다 — rev 7 연속 공간이 거터를 폐지했으므로 스팬 호스트 박스도 콘텐츠 전폭이고, 렌더 모드(DOM/canvas)·회전과 무관하다. "마지막 단 하단" 특수 분기는 composite 거터 모델의 잔재로 제거됐다.
-- **가상화 pin**: 걸친 면이 마운트 대상이면 소유 면을 `PageMountManager` pin한다 — 소유 면 park 시 스팬이 통체로 증발하는 문제를 구조적으로 방지(`setCrossPageOwnersResolver`, `LayoutDocumentElement.setMountManager`). 상세는 `PERFORMANCE.md` § 11·§ 13.
+- **가상화 pin**: 걸친 면이 마운트 대상이면 소유 면을 `PageMountManager` pin한다 — 소유 면 park 시 스팬이 통체로 증발하는 문제를 구조적으로 방지(`setCrossPageOwnersResolver`, `LayoutDocumentElement.setMountManager`). 소유 면은 보관 면제를 넘어 **마운트 대상에 합류**한다 — 이미 park된 소유 면도 관여 면이 마운트 대상인 동안 재마운트되며(소유 면의 그룹 폐포, fixpoint 수렴) 스팬이 표시 중 누락될 여지가 없다. 상세는 `PERFORMANCE.md` § 11·§ 13.
 - 배치 전제 감사(A1~A8): A1 호스트 스태킹 컨텍스트 부재 · A2 줌 transform이 문서 레벨(공유 조상) · A3 `_root` 내 `position:fixed` 부재 · A4 contain 제거 무해성 · A5 벤치마크 전후 비교 · A6 의도치 않은 넘침 회귀 없음 · A7 행 내 페이지 상단 정렬 · A8 걸침 프레임 렌더 z ≥ 1.
 
 ### 14.7 콘텐츠 무지 구현 (C-2 — `applyCrossPageSpan`)

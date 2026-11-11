@@ -274,9 +274,10 @@ export class PageMountManager extends EventTarget {
   /**
    * 걸침 소유 면 resolver를 설정한다(§8.4).
    *
-   * `_apply`가 언마운트(보관)를 결정할 때, resolver가 반환한 소유 면은
-   * `wanted`(마운트 대상)에 없어도 pin된 것처럼 보관에서 제외된다 — 걸친
-   * 면이 화면에 남는 동안 소유 면이 park되면 스팬이 통째로 사라지기 때문이다.
+   * resolver가 반환한 소유 면은 마운트 대상(wanted)에 없어도 **마운트 대상에
+   * 합류**한다 — 이미 park된 소유 면도 관여 면이 마운트 대상인 동안 재마운트된다
+   * (그룹 폐포 포함). 소유 면이 park되면 스팬이 통째로 사라지므로 보관 면제만으로는
+   * 부족하기 때문이다.
    *
    * @param resolver - 마운트 대상 면 id → 함께 유지할 소유 면 id. null이면 해제.
    */
