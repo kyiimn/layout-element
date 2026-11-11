@@ -1244,7 +1244,20 @@ P1~P4로 해소되어 있다:
 - **P4**: `PageMountManager`(`src/utils/page-mount-manager.ts`) — IntersectionObserver +
   인덱스 윈도우(가시 ±N) 마운트. 마운트: `unparkPage()` + `void frame.render()`.
   언마운트: 분리 전 footprint를 플레이스홀더에 지정. `pin()`으로 편집 중 페이지 고정
-  (IME 조합 상태 보호 — 호스트가 focusChange에서 pin/unpin).
+  (IME 조합 상태 보호 — 호스트가 focusChange에서 pin/unpin). pin/unpin은 즉시
+  수렴하고, `ensureMounted(id)`가 원거리 명령용 원자 마운트 API다. 마운트 집합
+  변화는 `mountchange` 이벤트로 노출된다.
+- **P5 (스프레드 단위)**: `setGroups()` — 그룹(스프레드) 마운트 단위. 기본 마운트
+  단위는 페이지(평탄 인덱스 윈도우)지만, 신문 스프레드가 열람·편집 단위이므로
+  윈도우 경계에서 스프레드의 절반만 마운트되는 상태(반쪽 스프레드)가 편집 맥락을
+  파편화한다. 그룹 설정 시 가시 id → 소속 그룹 전체가 마운트 대상이 되고, 윈도우는
+  그룹 인덱스 ±N(스프레드 수 단위)으로 확장되며, `pin`·걸침 소유 면(`spanOwners`)도
+  그룹 폐포로 유지된다 — 마운트 유지 집합이 항상 스프레드 단위로 닫힌다. 소유 면은
+  보관 면제가 아니라 **마운트 대상에 합류한다** (이미 park된 소유 면도 재마운트 —
+  pin 즉시 수렴 도입으로 keep-only 잔류 창이 사라지며 드러난 구멍의 구조적 방지
+  완성, resolver 소유·그룹 폐포는 유한 fixpoint로 확정).
+  그룹 미지정 id(구조 변경 과도기)는 페이지 인덱스 윈도우 폴백. 미설정 시 기존
+  페이지 단위 경로와 byte-identical (회귀는 `verify-virtualization.mjs` L 시나리오).
 
 가상화에 유리한 기존 설계 (그대로 수혜): 엔진 무 splice 원칙(disconnect 시 엔진 트리·
 `_layoutCache`·`columnContents`·rgbaData 생존 → 재마운트 비용 ≈ 0 — Skeleton 해시 히트,
@@ -1331,7 +1344,7 @@ doc.data = bigData (progressive=true)
 
 `scripts/README.md` 워크플로 (기준선 측정 → 수정 → 검증 → 재측정) 준수.
 가상화 시나리오 측정은 `benchmark-browser.mjs` 시나리오 8
-(`scripts/README.md` §시나리오 8 참조), 회귀는 `verify-virtualization.mjs`(73항목)·
+(`scripts/README.md` §시나리오 8 참조), 회귀는 `verify-virtualization.mjs`(85항목)·
 `verify-page-model.mjs`(21항목)·`verify-progressive-layout.mjs`(21항목).
 canvas 렌더 모드(기본)와의 조합 회귀는 `verify-remount-canvas.mjs`(21항목 — 재부착 문단 canvas 유지 + canvas 편집 계약)가 소유한다.
 
@@ -1477,7 +1490,7 @@ npx tsx scripts/benchmark-thread-edit.mjs      # 엔진 (스케일 사다리)
 npx tsx scripts/benchmark-browser.mjs          # 브라우저 전체 — 시나리오 9
 npx tsx scripts/verify-threading.mjs           # 115항목
 npx tsx scripts/verify-threading-browser.mjs   # 51항목 (화면 진실)
-npx tsx scripts/verify-virtualization.mjs      # 73항목 (K5-K10 결함 코퍼스)
+npx tsx scripts/verify-virtualization.mjs      # 85항목 (K5-K10 결함 코퍼스 + L 스프레드 단위·원자 API·이벤트)
 npx tsx scripts/verify-canvas-parity.mjs       # 31항목
 npx tsx scripts/snapshot-layout.mjs            # byte-identical
 ```

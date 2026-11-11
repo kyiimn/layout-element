@@ -16,6 +16,9 @@ export type PageMountRoot =
 /** 마운트 추적 단위 노드명. 페이지 루트면 프레임, 문서 루트면 페이지. */
 const PAGE_UNIT_TAGS = new Set(['X-LAYOUT-FRAME', 'X-LAYOUT-PAGE']);
 
+/** 마운트 집합 변화 이벤트명 — detail은 `{ mountedIds: readonly string[] }`. */
+export const MOUNT_CHANGE_EVENT = 'mountchange';
+
 /**
  * `PageMountManager` 생성 옵션.
  */
@@ -33,6 +36,8 @@ export interface PageMountManagerOptions {
   /**
    * 가시 페이지 앞뒤로 유지할 페이지 수. 기본값 `1`.
    * 마운트 판정은 인덱스 윈도우 방식이므로 `transform: scale`과 무관하다.
+   * `setGroups()`로 그룹(스프레드)을 설정하면 윈도우 단위가 페이지에서
+   * 그룹(스프레드)으로 전환된다 — 값은 그대로 쓰되 확장 대상이 그룹 인덱스다.
    */
   window?: number;
   /**
@@ -76,6 +81,18 @@ export interface PageMountManagerOptions {
  *   호출해야 한다.
  * - 편집 중인 페이지는 `pin()`으로 고정한다. 포커스된 페이지가 언마운트되면
  *   IME 조합 상태가 소실되므로, 호스트는 focusChange에서 pin/unpin해야 한다.
+ *   pin/unpin은 즉시 `_apply`로 수렴한다 — 해제 후 다음 IO 배치까지 잔류
+ *   마운트가 남지 않는다.
+ * - `ensureMounted(id)`는 지정 페이지가 속한 그룹 전체를 즉시 마운트하는 원자
+ *   API다 (원거리 페이지 명령 직전 사용 — 호스트 unpark+refresh 우회 대체).
+ * - 마운트 집합이 변화하면 `mountchange` 이벤트(`MOUNT_CHANGE_EVENT`,
+ *   detail `{ mountedIds }`)를 발화한다.
+ * - 그룹(스프레드) 단위 마운트: `setGroups()`로 페이지 id → 스프레드 행 매핑을
+ *   전달하면 마운트 판정이 그룹 단위로 전환된다 — 가시 id가 속한 그룹 전체가
+ *   마운트 대상이 되고, 윈도우는 그룹 인덱스 ± `window`(스프레드 수 단위)로
+ *   확장된다. `pin`·걸침 소유 면(`spanOwners`)도 그룹 폐포로 유지되어 스프레드의
+ *   절반만 마운트되는 상태가 구조적으로 발생하지 않는다. 미설정 시 기존
+ *   페이지(평탄 인덱스) 단위 경로와 byte-identical하다.
  *
  * @example
  * ```ts
@@ -89,7 +106,7 @@ export interface PageMountManagerOptions {
  * });
  * ```
  */
-export class PageMountManager {
+export class PageMountManager extends EventTarget {
   private readonly _page: PageMountRoot;
   private readonly _root: Element | null;
   private readonly _window: number;
@@ -115,6 +132,8 @@ export class PageMountManager {
    * 않는다 — 정적 페이지에서는 프레임이 생산되지 않아 적용이 starve될 수 있다.
    */
   private readonly _visible = new Set<string>();
+  private readonly _groupOf = new Map<string, number>();
+  private _groups: readonly (readonly string[])[] = [];
 
   /**
    * @param options - 매니저 옵션
@@ -122,6 +141,7 @@ export class PageMountManager {
    * @throws {RangeError} `window`가 0 미만의 정수가 아닐 경우
    */
   constructor(options: PageMountManagerOptions) {
+    super();
     if (!options || !options.page) {
       throw new Error('PageMountManager: options.page가 필요합니다.');
     }
@@ -196,20 +216,59 @@ export class PageMountManager {
 
   /**
    * 페이지를 언마운트 대상에서 제외한다 (편집 중 페이지 고정).
+   * 즉시 `_apply`로 수렴한다.
    *
    * @param id - 고정할 페이지 id
+   * @returns void
+   * @throws 없음 — 이미 고정된 id는 no-op이다
    */
   pin(id: string): void {
+    if (this._pinned.has(id)) return;
     this._pinned.add(id);
+    this._apply();
   }
 
   /**
-   * `pin()`을 해제한다.
+   * `pin()`을 해제하고 즉시 윈도우 밖 페이지를 보관한다 (다음 IO 배시 대기 없음).
    *
    * @param id - 해제할 페이지 id
+   * @returns void
+   * @throws 없음 — 고정되지 않은 id는 no-op이다
    */
   unpin(id: string): void {
-    this._pinned.delete(id);
+    if (!this._pinned.delete(id)) return;
+    this._apply();
+  }
+
+  /**
+   * 지정 페이지가 속한 그룹(스프레드) 전체를 즉시 마운트한다.
+   *
+   * 원거리 페이지 대상 명령(reveal·면 설정·반전 등) 직전에 사용한다. 호스트가
+   * `unparkPage()` + `refresh()`를 조합하는 우회를 대체하는 원자 API로, 매니저
+   * 부기(`_mounted`/`_nodes`/IO observe)를 정합 상태로 유지한다. 이미 마운트된
+   * 멤버는 no-op이며, 다음 IO 배치의 `_apply`에서 윈도우 밖이면 평소처럼
+   * 언마운트된다 (지속 유지가 필요하면 `pin`을 함께 사용한다).
+   *
+   * @param id - 마운트할 페이지 id (그룹 미지정 시 해당 페이지만)
+   * @returns void
+   * @throws 없음 — 문서에 없는 id는 no-op이다
+   *
+   * @example
+   * ```ts
+   * manager.ensureMounted('p15'); // p15가 속한 스프레드 전체 마운트
+   * ```
+   */
+  ensureMounted(id: string): void {
+    const groupIndex = this._groupOf.get(id);
+    const members = groupIndex === undefined ? [id] : this._groups[groupIndex];
+    let changed = false;
+    for (const member of members) {
+      if (this._mounted.has(member)) continue;
+      if (!this._page.parkedPageIds.includes(member)) continue;
+      this._mount(member);
+      changed = true;
+    }
+    if (changed) this._dispatchMountChange();
   }
 
   /**
@@ -225,6 +284,40 @@ export class PageMountManager {
     resolver: ((mountedIds: readonly string[]) => string[]) | null,
   ): void {
     this._crossPageOwnersResolver = resolver;
+  }
+
+  /**
+   * 그룹(스프레드) 마운트 단위를 설정한다.
+   *
+   * 가시 id가 속한 그룹 전체가 마운트 대상이 되고, 윈도우는 그룹 인덱스를
+   * 기준으로 ±`window`만큼 확장된다. `pin()`·걸침 소유 면(`spanOwners`)도
+   * 그룹 폐포로 함께 유지되므로, 스프레드의 절반만 마운트되는 상태가
+   * 구조적으로 발생하지 않는다.
+   *
+   * - 호스트는 `_layoutPageOrder`/`buildPageStripRows`와 동일한 행 배정 규칙으로
+   *   그룹을 계산해 전달한다 (문서 배열 순서가 아니라 시각적 스프레드 행 순서).
+   * - 그룹에 속하지 않은 id(구조 변경 직후 과도기)는 기존 페이지 인덱스
+   *   윈도우로 확장되어 마운트 구멍이 생기지 않는다.
+   * - 같은 id가 여러 그룹에 중복되면 마지막 그룹이 승자다 (Map 재기입).
+   * - 문서에 없는 id는 마운트 시 no-op으로 무시된다 (`_mount`의 unpark 실패 경로).
+   *
+   * @param groups - 스프레드 행별 페이지 id 목록 (빈 배열이면 그룹 해제)
+   * @returns void
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * // 2면 스프레드: [p1,p2]·[p3,p4]가 스프레드 단위로 함께 마운트/언마운트된다
+   * manager.setGroups([['p1', 'p2'], ['p3', 'p4']]);
+   * ```
+   */
+  setGroups(groups: readonly (readonly string[])[]): void {
+    this._groups = groups.map((members) => [...members]);
+    this._groupOf.clear();
+    this._groups.forEach((members, groupIndex) => {
+      for (const id of members) this._groupOf.set(id, groupIndex);
+    });
+    this._apply();
   }
 
   /**
@@ -279,6 +372,10 @@ export class PageMountManager {
   /**
    * 최신 가시 집합을 인덱스 윈도우로 확장해 마운트 상태를 수렴시킨다.
    * IO 배치는 프레임당 최대 1회이므로 직접 적용해도 프레임당 1회로 수렴한다.
+   *
+   * 그룹(스프레드)이 설정된 경우: 가시 id가 속한 그룹 전체를 마운트하고
+   * 윈도우는 그룹 인덱스 ±`window`로 확장한다. 그룹 미지정 id는 기존
+   * 페이지 인덱스 윈도우 폴백으로 확장한다 (구조 변경 과도기 방어).
    */
   private _apply(): void {
     if (!this._observer) return;
@@ -288,8 +385,26 @@ export class PageMountManager {
     if (this._visible.size === 0) return;
 
     const wanted = new Set<string>();
+    // 그룹(스프레드) 윈도우 — 가시 그룹의 멤버 전체를 그룹 인덱스 ±window로 확장.
+    const visibleGroupIndexes = new Set<number>();
+    for (const id of this._visible) {
+      const groupIndex = this._groupOf.get(id);
+      if (groupIndex !== undefined) visibleGroupIndexes.add(groupIndex);
+    }
+    const lastGroup = this._groups.length - 1;
+    for (const groupIndex of visibleGroupIndexes) {
+      for (
+        let g = Math.max(0, groupIndex - this._window);
+        g <= Math.min(lastGroup, groupIndex + this._window);
+        g++
+      ) {
+        for (const member of this._groups[g]) wanted.add(member);
+      }
+    }
+    // 그룹 미지정 id 폴백 — 기존 평탄 인덱스 윈도우 (그룹 미설정 시 유일 경로).
     const last = this._order.length - 1;
     for (const id of this._visible) {
+      if (this._groupOf.has(id)) continue;
       const idx = this._order.indexOf(id);
       if (idx < 0) continue;
       for (let i = Math.max(0, idx - this._window); i <= Math.min(last, idx + this._window); i++) {
@@ -297,16 +412,69 @@ export class PageMountManager {
       }
     }
 
-    for (const id of wanted) {
-      if (!this._mounted.has(id)) this._mount(id);
+    // 걸침 소유 면(§8.4) — 마운트 대상에 걸친 면이 있으면 그 소유 면도 마운트
+    // 대상에 합류시킨다: 소유 면이 park되면 스팬이 통째로 사라지므로 보관 면제만으로는
+    // 부족하고 마운트 자체를 보장해야 한다. 소유 면이 다른 스팬의 관여 면일 수
+    // 있으므로 신규 소유 면이 없을 때까지 반복한다 (유한 수렴).
+    const mountSet = new Set<string>(wanted);
+    if (this._crossPageOwnersResolver) {
+      let frontier = [...wanted];
+      while (frontier.length > 0) {
+        const fresh = this._crossPageOwnersResolver(frontier)
+          .filter((id) => !mountSet.has(id));
+        for (const id of fresh) mountSet.add(id);
+        frontier = fresh;
+      }
     }
-    // 걸침 소유 면 pin(§8.4): 마운트 대상(wanted)에 걸친 면이 있으면 그 소유 면도
-    // 보관에서 제외한다.
-    const spanOwners = this._crossPageOwnersResolver
-      ? new Set(this._crossPageOwnersResolver([...wanted]))
-      : new Set<string>();
+
+    let changed = false;
+    // 마운트 — 대상 집합을 그룹(스프레드) 폐포로 확장한다.
+    const mountTargets = new Set<string>();
+    this._closeGroupsInto(mountTargets, mountSet);
+    for (const id of mountTargets) {
+      if (!this._mounted.has(id)) {
+        this._mount(id);
+        changed = true;
+      }
+    }
+    // pin의 그룹 폐포까지 유지 집합에 담아 보관 여부를 결정한다.
+    const keep = new Set<string>(mountTargets);
+    this._closeGroupsInto(keep, this._pinned);
     for (const id of [...this._mounted]) {
-      if (!wanted.has(id) && !this._pinned.has(id) && !spanOwners.has(id)) this._unmount(id);
+      if (!keep.has(id)) {
+        this._unmount(id);
+        changed = true;
+      }
+    }
+    if (changed) this._dispatchMountChange();
+  }
+
+  /**
+   * 마운트 집합 변화를 `mountchange` 이벤트로 발화한다.
+   *
+   * @returns void
+   * @throws 없음
+   */
+  private _dispatchMountChange(): void {
+    this.dispatchEvent(new CustomEvent(MOUNT_CHANGE_EVENT, {
+      detail: { mountedIds: this.mountedIds },
+    }));
+  }
+
+  /**
+   * id 목록과 그 id가 속한 그룹(스프레드)의 멤버 전체를 keep 집합에 추가한다
+   * (그룹 폐포). 그룹 미지정 id는 자기 자신만 추가한다.
+   *
+   * @param target - 폐포를 추가할 집합 (원본 수정)
+   * @param ids - 그룹 폐포를 적용할 id 목록
+   * @returns void — target을 수정한다
+   */
+  private _closeGroupsInto(target: Set<string>, ids: Iterable<string>): void {
+    for (const id of ids) {
+      target.add(id);
+      const groupIndex = this._groupOf.get(id);
+      if (groupIndex === undefined) continue;
+      for (const member of this._groups[groupIndex]) target.add(member);
     }
   }
 

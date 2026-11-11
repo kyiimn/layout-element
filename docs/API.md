@@ -305,6 +305,9 @@ import { PageMountManager } from 'layout-element';
 
 const manager = new PageMountManager({ page: doc, window: 1 });
 manager.attach();
+// 스프레드 단위 마운트(선택) — 페이지 패널 스트립과 동일한 행 배정 규칙으로
+// 스프레드 행별 페이지 id를 전달한다 (그룹 미설정 시 페이지 단위 동작)
+manager.setGroups(spreadGroups);
 
 // 편집 중인 페이지는 고정 (포커스된 페이지가 언마운트되면 IME 상태 소실)
 // pin 대상은 최상위 프레임 id이다
@@ -330,12 +333,19 @@ manager.detach();
 | `new PageMountManager({ page, root?, window?, scale?, onMount?, onUnmount? })` | `page` = 가상화를 적용할 루트 요소 (페이지 요소면 최상위 `x-layout-frame`가, 문서 요소면 `x-layout-page`가 마운트 단위). `window` = 가시 페이지 앞뒤 유지 페이지 수 (기본 1). `root` = 스크롤 컨테이너 (생략 시 뷰포트). 마운트 판정은 인덱스 윈도우 방식이라 `transform: scale` 줌과 무관 (경계 flapping 방지 2px 히스테리시스 — IO 배치마다 직접 적용, rAF 의존 없음). `scale` = 화면 scale getter (기본 1, 줌 환경은 `() => doc.editManager.scale`) — 플레이스홀더 footprint 환산용. |
 | `manager.attach()` / `detach()` | 감시 시작/중단. `detach()`은 마운트 상태를 그대로 둔다. |
 | `manager.refresh()` | 문서 구조 재스캔 (호스트가 구조를 바꾼 뒤 호출). |
-| `manager.pin(id)` / `unpin(id)` | 언마운트 제외/해제. |
+| `manager.pin(id)` / `unpin(id)` | 언마운트 제외/해제 — 즉시 윈도우로 수렴한다 (해제 후 다음 IO 배치까지 잔류하지 않는다). |
+| `manager.ensureMounted(id)` | 지정 페이지가 속한 그룹(스프레드) 전체를 즉시 마운트한다 — 원거리 페이지 명령(reveal·면 설정 등) 직전용 원자 API. 이미 마운트된 멤버는 no-op이며 매니저 부기를 정합 상태로 유지한다. |
+| `manager.setGroups(groups)` | 그룹(스프레드) 마운트 단위 설정 — 가시 id가 속한 그룹 전체가 마운트 대상이 되고 윈도우는 그룹 인덱스 ±`window`(스프레드 수 단위)로 확장된다. `pin`·걸침 소유 면도 그룹 폐포로 유지되어 스프레드의 절반만 마운트되는 상태가 발생하지 않는다. 빈 배열이면 그룹 해제 (기존 페이지 인덱스 윈도우로 복귀). |
 | `manager.mountedIds` / `pinnedIds` | 현재 마운트/고정 페이지 id 목록. |
+
+매니저는 `EventTarget`이다 — 마운트 집합이 변화할 때마다 `mountchange` 이벤트
+(`CustomEvent<{ mountedIds: readonly string[] }>`·상수 `MOUNT_CHANGE_EVENT`)를 발화한다.
 
 제약:
 - `data` setter 풀 복원 중에도 분리 페이지는 재생성되지 않고 보관 스냅샷이
   갱신된다. 보관 중 삭제된 페이지는 보관소·플레이스홀더와 함께 정리된다.
+- `setGroups`로 그룹을 설정하면 그룹에 속하지 않은 id(구조 변경 직후 과도기)는
+  기존 페이지 인덱스 윈도우로 확장되어 마운트 구멍이 생기지 않는다.
 - 분리된 서브트리 내부의 잔류 레이아웃 선택·이미지 포커스는 detach 시점에
   자동 해제된다 (`EditManager._unregisterLayoutSubtree`). 텍스트 포커스는
   컨트롤러 destroy 경로에서 정리된다.

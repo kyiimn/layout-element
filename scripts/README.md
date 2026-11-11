@@ -71,7 +71,7 @@
 | `verify-right-indent-tab-guide.mjs` | 정합성 (브라우저) | 탭 점선 가이드 (편집 모드 전용 표시·원복) | ALL PASS |
 | `verify-right-indent-tab-single-source.mjs` | 정합성 (원칙) | 탭 좌표 단일 소스: DOM === 엔진 === print | ALL PASS |
 | `verify-engine-node.mjs` | 정합성 (Node) | 엔진 계층 DOM-free 동작 | ALL PASS |
-| `verify-virtualization.mjs` | 정합성 (브라우저) | DOM 가상화 — park/unpark 엔진 완결, data 세터 부활 방지(G1), 재마운트 커서 복원+예약 렌더(P1), detach 서브트리 정리(P3), PageMountManager 윈도우/pin, parked 오버레이 회피(H), 리사이즈 attach/detach(I), 성능 실측(J), 스레드+park story 보존·체인 전파(K), 라인 끝 조합 커서 주차(K5 — 역주행 방지), 라인 중간 조합 무결성(K6 — 커밋 중복 방지) | ALL PASS (54항목, 서버 없으면 자동 기동) |
+| `verify-virtualization.mjs` | 정합성 (브라우저) | DOM 가상화 — park/unpark 엔진 완결, data 세터 부활 방지(G1), 재마운트 커서 복원+예약 렌더(P1), detach 서브트리 정리(P3), PageMountManager 윈도우/pin, parked 오버레이 회피(H), 리사이즈 attach/detach(I), 성능 실측(J), 스레드+park story 보존·체인 전파(K), 라인 끝 조합 커서 주차(K5 — 역주행 방지), 라인 중간 조합 무결성(K6 — 커밋 중복 방지), 스프레드(그룹) 단위 마운트 all-or-nothing·pin/소유 면 폐포·소유 면 마운트 합류·ghost 행·미지정 폴백·스프레드 윈도우(L1-L9), ensureMounted 원자 마운트·부기 무누출(L10), unpin 즉시 수렴(L11), mountchange 이벤트 발화·detail 정합(L12) | ALL PASS (85항목, 서버 없으면 자동 기동) |
 | `verify-page-reorder-parked.mjs` | 정합성 (브라우저) | parked placeholder 순서 추적 — parked 페이지 존재 시 data setter가 pages 순서를 재배치하면 placeholder도 이동해 수집 순서(= 엔진 입력 순서)가 데이터 순서와 일치, unpark 후 최종 순서 보존 | ALL PASS (4항목, 서버 없으면 자동 기동) |
 | `verify-progressive-layout.mjs` | 정합성 (브라우저) | ③′ 시분할 프로그레시브 표시 패스 — OFF 기준선 byte-identical, ON 세션 완결(엔진 완결+체인+패리티), 재주입 표시, park/unpark 재마운트 표시 패스, 풀 리플로우 DOM 수렴, 타이핑 seam, flush 관문 | ALL PASS (21항목, 서버 없으면 자동 기동 — 포트 5205) |
 | `verify-remount-canvas.mjs` | 정합성 (브라우저) | 가상화 재부착 × canvas 렌더 모드 — 재부착(unpark) 문단 canvas 기본값 유지 + **렌더 모드 = 편집 표면 통합 계약(편집 표면 = `renderMode`, 2026-09-17 상수 통합)**: 포커스 문단이 canvas로 편집(포커스 진입 canvas 유지/타이핑 커밋+커서 표시/optimistic 스킵/조합 밑줄 overlay 생성·취소 제거·커밋 해제/blur canvas 유지). 픽스처 주의: bench.html 자체 데모 페이지(#page)가 존재하므로 `querySelector('x-layout-page')`가 아닌 문단 `closest('x-layout-page')`로 EditManager를 얻는다 | ALL PASS (19항목, 서버 없으면 자동 기동) |
@@ -453,7 +453,7 @@ npx tsx scripts/verify-engine-node.mjs
 조작**으로 검증한다 (park/unpark는 프로그래밍 API이므로 합성 스크롤 외에
 직접 호출 경로도 검증).
 
-**검증 항목** (47항목, 11 시나리오):
+**검증 항목** (85항목, 12 시나리오):
 1. **A. 기준선** — 6페이지 마운트 + 엔진 6엔트리 + 전 페이지 DOM===엔진
 2. **B. park** — 플레이스홀더 교체 + 원래 인덱스 유지 + 엔진·extractData 6유지
    + 나머지 페이지 정합
@@ -508,6 +508,19 @@ npx tsx scripts/verify-engine-node.mjs
     EDITING_TEXT.md §9.3-b), 커서 정착 + 조합 해제. 결함 발견 실측: ㅎ→하
     조합 커밋이 "하하" 중복 삽입을 만들었다 (after가 window 길이를 1자 초과하는
     상태 그대로 diff 반영 — 클램프 없을 때).
+14. **L. 스프레드(그룹) 단위 마운트 (P5)** — `setGroups()` 계약: 가시 id가 속한
+    그룹 전체가 마운트 단위(all-or-nothing — 반쪽 스프레드 금지, L1/L2), pin·걸침
+    소유 면의 그룹 폐포(L3/L4), ghost 행(1인 그룹) 단독 마운트(L5), 그룹 미지정
+    id의 평탄 인덱스 윈도우 폴백(L6), 그룹+보관 상태 data 세터 부활 방지(L7),
+    윈도우 확장 단위가 그룹 인덱스 ±`window`임의 실증(L8 — page-2 유입이
+    페이지 ±1과 구별되는 스프레드 윈도우 증거), 원복(L9).
+    **L4 소유 면 마운트 합류**: pin 즉시 수렴 도입으로 keep-only 잔류 창이
+    사라지며 드러난 구멍 — 관여 면이 마운트 대상일 때 이미 park된 소유 면도
+    재마운트한다 (보관 면제만으로는 스팬이 화면에서 사라진다).
+15. **L10-L12. 원자 API·즉시 수렴·이벤트** — `ensureMounted` 원자 그룹 마운트
+    (호스트 unpark+refresh 우회 대체 — 부기 무누출: 다음 수렴에서 원상 복구,
+    L10), `unpin` 즉시 수렴(IO 대기 없이 동기 — L11), `mountchange` 이벤트
+    (변화 시 1회 발화·무변화 무발화·detail `{ mountedIds }` 정합, L12).
 
 **검증기 작성 주의**: bench 페이지와 픽스처 문서를 공유하므로 절대 스크롤 좌표가
 아니라 `scrollIntoView`로 대상 페이지를 뷰포트에 둔다. 픽스처 텍스트는
@@ -515,7 +528,7 @@ npx tsx scripts/verify-engine-node.mjs
 
 **실행**:
 ```bash
-npx tsx scripts/verify-virtualization.mjs   # 54항목 ALL PASS (서버 없으면 자동 기동 — 포트 5203)
+npx tsx scripts/verify-virtualization.mjs   # 85항목 ALL PASS (서버 없으면 자동 기동 — 포트 5203)
 ```
 
 ### `verify-hangul-glyph-fallback.mjs` — cmap 미등록 한글 음절 폭 폴백

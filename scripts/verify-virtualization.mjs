@@ -1,6 +1,6 @@
 /**
  * DOM 가상화 검증: park/unpark, data 세터 부활 방지(G1), 재마운트 커서 복원(P1),
- * detach 서브트리 정리(P3), PageMountManager 마운트 윈도우.
+ * detach 서브트리 정리(P3), PageMountManager 마운트 윈도우, 스프레드(그룹) 단위 마운트(P5).
  *
  * P1~P4 보강(parkPage/unparkPage/_collectChildrenData/_unregisterLayoutSubtree/
  * PageMountManager)의 정합성을 브라우저에서 검증한다. 회귀(기존 경로)는
@@ -1194,9 +1194,175 @@ const ri3 = await page.evaluate(async () => {
   return { largeMounted: m.mountedIds.join(','), largeCount: m.mountedIds.length };
 });
 await page.setViewportSize({ width: 800, height: 600 });
-await page.evaluate(async () => {
-  await new Promise(r => setTimeout(r, 600));
+await page.evaluate(() => {
+  void new Promise(r => setTimeout(r, 600));
   window.__mgr2.detach();
+});
+
+// ── L. 스프레드(그룹) 단위 마운트 + 원자 API·이벤트 (P5) ──
+// setGroups 계약: 가시 id가 속한 그룹 전체가 마운트 단위, 윈도우는 그룹 인덱스
+// ±window, pin·걸침 소유 면도 그룹 폐포 — 반쪽 스프레드가 구조적으로 금지된다.
+// ensureMounted 원자 마운트, pin/unpin 즉시 수렴, mountchange 이벤트도 검증한다.
+// 픽스처 page-0..5를 2면 페어 3그룹으로 구성한다 (I 시나리오 종료 스크롤 ≈ page-2).
+const rl = await page.evaluate(async () => {
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const out = {};
+  const page = window.__vdoc;
+  const { PageMountManager } = await import('/src/utils/page-mount-manager.ts');
+  const frameOf = (id) =>
+    [...page.querySelectorAll('x-layout-frame')].find(b => b.id === id)
+    ?? page.querySelector(`div[data-parked-page="${id}"]`);
+  const scrollInto = (id, block) => {
+    const node = frameOf(id);
+    if (node) node.scrollIntoView({ block: block ?? 'start' });
+  };
+  const PAIRS = [['page-0', 'page-1'], ['page-2', 'page-3'], ['page-4', 'page-5']];
+  const allOrNothing = (mgr, groups) => groups.every(
+    (g) => g.every((m) => mgr.mountedIds.includes(m))
+      || g.every((m) => !mgr.mountedIds.includes(m)),
+  );
+
+  const mgr3 = new PageMountManager({ page: page, window: 0 });
+  mgr3.setGroups(PAIRS);
+  mgr3.attach();
+  await sleep(400);
+
+  // L1: 하단 스크롤 — 가시 그룹 C 전체만 마운트, 인접 그룹 B는 멤버 0개
+  scrollInto('page-5', 'end');
+  await sleep(600);
+  out.L1 = {
+    mounted: [...mgr3.mountedIds],
+    allOrNothing: allOrNothing(mgr3, PAIRS),
+    groupBEmpty: !mgr3.mountedIds.includes('page-2') && !mgr3.mountedIds.includes('page-3'),
+    groupCWhole: mgr3.mountedIds.includes('page-4') && mgr3.mountedIds.includes('page-5'),
+  };
+
+  // L2: 그룹 전환 — page-2로 스크롤하면 그룹 B 전체로 교체
+  scrollInto('page-2', 'start');
+  await sleep(600);
+  out.L2 = {
+    mounted: [...mgr3.mountedIds],
+    groupBWhole: mgr3.mountedIds.includes('page-2') && mgr3.mountedIds.includes('page-3'),
+    othersEmpty: !mgr3.mountedIds.includes('page-0') && !mgr3.mountedIds.includes('page-4'),
+  };
+
+  // L3: pin 그룹 폐포 — 마운트된 page-0을 pin하면 그룹 동료 page-1도 유지
+  scrollInto('page-0', 'start');
+  await sleep(600);
+  mgr3.pin('page-0');
+  scrollInto('page-5', 'end');
+  await sleep(600);
+  out.L3 = {
+    mounted: [...mgr3.mountedIds],
+    pinnedGroupWhole: mgr3.mountedIds.includes('page-0') && mgr3.mountedIds.includes('page-1'),
+    groupBEmpty: !mgr3.mountedIds.includes('page-2') && !mgr3.mountedIds.includes('page-3'),
+  };
+  mgr3.unpin('page-0');
+
+  // L4: 걸침 소유 면 그룹 폐포 — resolver 반환 면(page-0)의 그룹 동료까지 유지
+  mgr3.setCrossPageOwnersResolver(() => ['page-0']);
+  scrollInto('page-2', 'start');
+  await sleep(600);
+  out.L4 = {
+    mounted: [...mgr3.mountedIds],
+    ownerGroupWhole: mgr3.mountedIds.includes('page-0') && mgr3.mountedIds.includes('page-1'),
+    wantedGroupWhole: mgr3.mountedIds.includes('page-2') && mgr3.mountedIds.includes('page-3'),
+    groupCEmpty: !mgr3.mountedIds.includes('page-4') && !mgr3.mountedIds.includes('page-5'),
+  };
+  mgr3.setCrossPageOwnersResolver(null);
+
+  // L5: ghost 행(1인 그룹) — 뒤쪽 2그룹을 싱글톤으로 구성해 단독 마운트
+  const GHOST = [['page-0', 'page-1'], ['page-2', 'page-3'], ['page-4'], ['page-5']];
+  mgr3.setGroups(GHOST);
+  await sleep(400);
+  scrollInto('page-5', 'end');
+  await sleep(600);
+  out.L5 = {
+    mounted: [...mgr3.mountedIds],
+    allOrNothing: allOrNothing(mgr3, GHOST),
+    singletonsMounted: mgr3.mountedIds.includes('page-4') && mgr3.mountedIds.includes('page-5'),
+    pairGroupsEmpty: !mgr3.mountedIds.includes('page-0') && !mgr3.mountedIds.includes('page-2'),
+  };
+
+  // L6: 그룹 미지정 id 폴백 — 앞 2페이지만 그룹화, 가시 미지정 페이지는 평탄 윈도우
+  mgr3.setGroups([['page-0', 'page-1']]);
+  await sleep(400);
+  out.L6 = {
+    mounted: [...mgr3.mountedIds],
+    ungroupedVisibleMounted: mgr3.mountedIds.includes('page-4') && mgr3.mountedIds.includes('page-5'),
+    ungroupedGroupAbsent: !mgr3.mountedIds.includes('page-0'),
+  };
+
+  // L7: 그룹+보관 상태에서 data 세터 풀 라운드트립 (G1 부활 방지)
+  const mountedBefore = mgr3.mountedIds.length;
+  page.data = page.data;
+  await sleep(300);
+  out.L7 = {
+    mountedCountStable: mgr3.mountedIds.length === mountedBefore,
+    engines: page.engine.childFrameEngines.length,
+    extractChildren: page.data.children.length,
+  };
+
+  // L10: ensureMounted 원자 API — 그룹 폐포 즉시 마운트 + 부기 무누출
+  mgr3.setGroups(PAIRS);
+  await sleep(400);
+  const l10Before = [...mgr3.mountedIds];
+  mgr3.ensureMounted('page-0');
+  const l10Mounted = [...mgr3.mountedIds];
+  mgr3.ensureMounted('page-4');
+  const l10Noop = [...mgr3.mountedIds];
+  scrollInto('page-2', 'start');
+  await sleep(600);
+  const l10After = [...mgr3.mountedIds];
+  out.L10 = { before: l10Before, mounted: l10Mounted, noop: l10Noop, after: l10After };
+
+  // L11: pin/unpin 즉시 수렴 — unpin 후 IO 대기 없이 동기 수렴한다
+  mgr3.ensureMounted('page-0');
+  mgr3.pin('page-0');
+  scrollInto('page-5', 'end');
+  await sleep(600);
+  const l11Pinned = [...mgr3.mountedIds];
+  mgr3.unpin('page-0');
+  const l11Unpinned = [...mgr3.mountedIds];
+  out.L11 = { pinned: l11Pinned, unpinned: l11Unpinned };
+
+  // L12: mountchange 이벤트 — 변화 시 발화·무변화 무발화·detail 정합
+  let l12Events = 0;
+  let l12Detail = '';
+  let l12DetailMatches = true;
+  mgr3.addEventListener('mountchange', (e) => {
+    l12Events++;
+    l12Detail = e.detail.mountedIds.join(',');
+    if (l12Detail !== mgr3.mountedIds.join(',')) l12DetailMatches = false;
+  });
+  mgr3.ensureMounted('page-2');
+  const l12AfterEnsure = l12Events;
+  mgr3.ensureMounted('page-2');
+  const l12AfterNoop = l12Events;
+  out.L12 = { afterEnsure: l12AfterEnsure, afterNoop: l12AfterNoop, detail: l12Detail, detailMatches: l12DetailMatches };
+  mgr3.detach();
+
+  // L8: 윈도우 단위 = 스프레드 — window=1은 그룹 인덱스 ±1 (page-2 유입이 증거)
+  const mgr4 = new PageMountManager({ page: page, window: 1 });
+  mgr4.setGroups(PAIRS);
+  mgr4.attach();
+  await sleep(600);
+  out.L8 = {
+    mounted: [...mgr4.mountedIds],
+    spreadWindow: ['page-2', 'page-3', 'page-4', 'page-5']
+      .every((id) => mgr4.mountedIds.includes(id)),
+    groupAEmpty: !mgr4.mountedIds.includes('page-0') && !mgr4.mountedIds.includes('page-1'),
+  };
+  mgr4.detach();
+
+  // 원복: 전부 재마운트
+  for (const id of [...page.parkedPageIds]) {
+    const el = page.unparkPage(id);
+    if (el) await el.render();
+  }
+  await sleep(300);
+  out.restored = page.items.length;
+  return out;
 });
 
 // ── 판정 ──
@@ -1279,6 +1445,18 @@ check('I. 확대(1400px): 마운트 확대', ri3.largeCount > ri2.smallCount, `l
 check('J. 픽스처 규모', r.J.fullSpans > 10000, `spans=${r.J.fullSpans}, fullRender=${r.J.fullRenderMs}ms`);
 check('J. 윈도우 노드 절감', r.J.windowedSpans < r.J.fullSpans * 0.25, `${r.J.windowedSpans}/${r.J.fullSpans} (park ${r.J.parkTotalMs}ms)`);
 check('J. 재마운트 비용', r.J.remountMs.every(ms => ms < 1000) && r.J.sampleMatch === true, `remount=[${r.J.remountMs.join(',')}]ms`);
+check('L1. 스프레드 all-or-nothing (하단) + 인접 그룹 공백', rl.L1.groupCWhole === true && rl.L1.groupBEmpty === true && rl.L1.allOrNothing === true, `mounted=${rl.L1.mounted.join(',')}`);
+check('L2. 스프레드 전환 — 그룹 B 전체 교체', rl.L2.groupBWhole === true && rl.L2.othersEmpty === true, `mounted=${rl.L2.mounted.join(',')}`);
+check('L3. pin 그룹 폐포 — 그룹 동료까지 유지', rl.L3.pinnedGroupWhole === true && rl.L3.groupBEmpty === true, `mounted=${rl.L3.mounted.join(',')}`);
+check('L4. 걸침 소유 면 그룹 폐포', rl.L4.ownerGroupWhole === true && rl.L4.wantedGroupWhole === true && rl.L4.groupCEmpty === true, `mounted=${rl.L4.mounted.join(',')}`);
+check('L5. ghost(1인 그룹) 마운트 + 페어 그룹 공백', rl.L5.singletonsMounted === true && rl.L5.pairGroupsEmpty === true && rl.L5.allOrNothing === true, `mounted=${rl.L5.mounted.join(',')}`);
+check('L6. 그룹 미지정 id 평탄 윈도우 폴백', rl.L6.ungroupedVisibleMounted === true && rl.L6.ungroupedGroupAbsent === true, `mounted=${rl.L6.mounted.join(',')}`);
+check('L7. 그룹+보관 상태 data 세터 부활 방지', rl.L7.mountedCountStable === true && rl.L7.engines === 6 && rl.L7.extractChildren === 6);
+check('L8. 윈도우 단위 = 스프레드 (±1 스프레드 확장)', rl.L8.spreadWindow === true && rl.L8.groupAEmpty === true, `mounted=${rl.L8.mounted.join(',')}`);
+check('L9. 원복 — 전 페이지 재마운트', rl.restored === 6, `items=${rl.restored}`);
+check('L10. ensureMounted 원자 그룹 마운트 + 부기 무누출', rl.L10.mounted.includes('page-0') && rl.L10.mounted.includes('page-1') && rl.L10.noop.join(',') === rl.L10.mounted.join(',') && rl.L10.after.join(',') === 'page-2,page-3', `mounted=${rl.L10.mounted.join(',')} after=${rl.L10.after.join(',')}`);
+check('L11. unpin 즉시 수렴 (IO 대기 없이 동기)', rl.L11.pinned.join(',') === 'page-0,page-1,page-4,page-5' && rl.L11.unpinned.join(',') === 'page-4,page-5', `pinned=${rl.L11.pinned.join(',')} unpinned=${rl.L11.unpinned.join(',')}`);
+check('L12. mountchange — 변화 발화·무변화 무발화·detail 정합', rl.L12.afterEnsure === 1 && rl.L12.afterNoop === rl.L12.afterEnsure && rl.L12.detailMatches === true, `events=${rl.L12.afterEnsure}/${rl.L12.afterNoop} detail=${rl.L12.detail}`);
 
 await browser.close();
 if (server) server.kill();
