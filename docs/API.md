@@ -152,6 +152,7 @@ class LayoutDocumentElement extends HTMLElement
 | `width` / `height` (get) | `number` (mm) | — | 문서 기준 용지 크기 (새 페이지 기본값). |
 | `columns` / `gap` (get) | `number \| number[]` | — | 문서 기준 컬럼 그리드 (새 페이지 기본값). |
 | `pageStart` / `spreadPages` (get) | `'left' \| 'right'` / `number` | — | 페이지 흐름 시작 방향 (recto/verso) / 펼침면 구성 페이지 수 — 스프레드 행 사이 `SPREAD_ROW_GAP_MM` 간격과 행별 종이 그림자로 렌더. |
+| `crossPageSpan` (set/get) | `boolean` | — | 다중 면 걸침 프레임 피처 플래그 (기본 `false`). `true`면 문서 레이아웃마다 `_resolveCrossPage`가 descriptor를 해석해 렌더·오버랩·인쇄에 반영한다 (`ENGINE.md` § 14.5). `false`면 해석 0비용 — 비걸침 문서와 byte-identical. |
 | `parkedPageIds` (get) | `string[]` | — | 분리 보관 중인 페이지 id 목록. |
 | `items` (get) | `LayoutPageElement[]` | — | 마운트된 페이지 요소 배열 (parked 제외). |
 
@@ -389,7 +390,8 @@ class LayoutFrameElement extends HTMLElement
 | `width` | `number` | mm (static: 컬럼 수) | 너비. |
 | `height` | `number` | mm (static: 줄 수) | 높이. |
 | `position` | `'static' \| 'absolute'` | — | 배치 모드. |
-| `rotation` | `number \| undefined` | 도 | 프레임 회전 각도 (반시계 방향 +, 중심 기준). `undefined` = 회전 없음 (기본). omit-when-zero 규약 — `0` 주입은 필드 소거로 정규화되어 data round-trip에 `rotation: 0`이 고착되지 않는다. 자식 프레임는 부모 중심 둘레를 공전하며 유효 각도는 체인 합(Σθ). `printPostData`는 회전 존재 시 변환 적용 좌표 + `rotation` 필드를 수출한다 (`FRAME_ROTATION.md`). 회전 프레임는 편집 v1 가드가 적용된다 (리사이즈/insert/placegun/reparent/마키 제한 — `EDITING_LAYOUT.md` § 9). |
+| `rotation` | `number \| undefined` | 도 | 프레임 회전 각도 (CSS 관례 — 양의 각도 = 화면 기준 시계 방향 +, border-box 중심 기준). `undefined` = 회전 없음 (기본). omit-when-zero 규약 — `0` 주입은 필드 소거로 정규화되어 data round-trip에 `rotation: 0`이 고착되지 않는다. 자식 프레임는 부모 중심 둘레를 공전하며 유효 각도는 체인 합(Σθ). `printPostData`는 회전 존재 시 변환 적용 좌표 + `rotation` 필드를 수출한다 (엔진 계약 — `ENGINE.md` § 13). 회전 프레임의 편집은 v2부터 **차단 가드 없이** 모든 기능이 동일하게 적용된다 (리사이즈·insert·placegun·reparent·마키 — `EDITING_LAYOUT.md` § 9). |
+| `crossPage` | `CrossPageDescriptor \| undefined` | — | 다중 면 걸침 선언 (`{ direction: 'next', destCount, destWidth? / destWidthMm? }`). 소유 면(데이터가 사는 면)에만 존재. 읽기 전용 — 생성·수정·소거는 편집 인코더(`encodeSpan*`)와 속성 UI 경유로만 일어난다 (`EDITING_LAYOUT.md` § 13). 해석·렌더·오버랩·인쇄 계약은 `ENGINE.md` § 14. 문서 요소의 `crossPageSpan` 플래그가 OFF면 해석되지 않는다. |
 | `zIndex` | `number` | — | 렌더링 순서. |
 | `backgroundColor` | `string \| undefined` | — | 배경색. `ColorRegistry`에 등록된 CMYK 색상 이름만 사용 가능. |
 | `backgroundOpacity` | `number \| undefined` | 0~1 | 배경색 투명도. CSS `opacity`와 동일 범위. 생략 시 1(불투명). |
@@ -3193,11 +3195,20 @@ type FrameData = {
   groupMember?: string;
   priority?: number;
   lock?: boolean;
+  rotation?: number;                   // 프레임 회전 각도 (도, CSS 시계 방향 +). omit-when-zero — 0 저장 금지 (ENGINE.md § 13.6)
+  crossPage?: CrossPageDescriptor;     // 다중 면 걸침 선언 (면 직속 프레임만 — ENGINE.md § 14.2)
   children?: FrameData[] | TextFrameData | TextData | ImageData | TableData;
 };
 
 type FramePosition = 'static' | 'absolute';
 type FrameBorderStyle = 'solid' | 'dotted' | 'dashed';
+
+type CrossPageDescriptor = {
+  direction: 'next';        // 항상 'next' (소유 면 = 최좌측 정규화)
+  destCount: number;        // 걸친 면 수 (≥ 1)
+  destWidth?: number;       // [static] 끝 면에서 차지할 단 수
+  destWidthMm?: number;     // [absolute] 끝 면 content 좌측에서의 mm 폭
+};
 type FrameRole =
   | 'group-article' | 'body' | 'image' | 'title' | 'caption'
   | 'group-image' | 'header' | 'ad' | 'none';
@@ -3931,6 +3942,14 @@ doc.data = exampleData;
 3. **DOM 독립**: DOM `getBoundingClientRect()`에 의존하지 않는다.
 4. **z-index 오름차순**: 자식 요소를 z-index **오름차순**(낮은 것부터)으로 재귀 수집한다.
    PDF 콘텐츠 스트림은 나중에 추가된 것이 위에 렌더링되므로, CSS z-index 동작과 일치한다.
+5. **회전 계약**: 회전 체인에 회전이 하나라도 있으면 각 엔트리의 rect는 변환 적용 원점 `T · (0,0)`이고
+   `rotation` 필드(유효 각도, 도)가 수반된다. 재구성 공식 `p_page = (x, y) + R(θ) · p_local` —
+   PDF `cm/Tm` 회전 행렬에 직접 대응. `Σθ === 0`이면 `rotation` 필드는 생략된다 (omit-when-zero).
+   상세: `ENGINE.md` § 13.3.
+6. **다중 면 걸침 스니펫**: 걸침 프레임은 소유 면의 일반 아이템 배열에서 제외되고
+   `DocumentEngine.crossPagePrintSnippets`(아이템 + 관여 면별 `{pageNumber, zIndex, localLeftMm,
+   localTopMm, widthMm, heightMm, rotationDeg}`)로 1회 추출된다 — 소비자는 면별 **물리 페이지 경계
+   클립** 후 대상 면 로컬 좌표에 배치한다. 상세: `ENGINE.md` § 14.9.
 
 ```ts
 // Headless 환경에서 엔진 직접 사용

@@ -1441,7 +1441,7 @@ reparent 모드에서는 frame를 드래그하여 다른 컨테이너로 옮기�
 
 **페이지 간 이동 (다중 페이지 문서)**: reparent 모드는 **페이지를 가로질러** 동작한다 — 커서 아래 컨테이너가 다른 페이지의 frame/TD/페이지면 그곳으로 reparent된다(`_tryReparent`의 좌표 변환이 화면 rect 기반이라 페이지 간 오프셋이 자동 반영된다). 일반 `move` 모드에서도 커서가 드래그 중인 frame의 페이지가 아닌 **다른 페이지** 위로 넘어가면 reparent 드래그 시각화(§4.5.2 부모 밖 자유 이동 + §4.5.3 하이라이트)로 전환되고, 드롭 시 그 페이지(또는 그 페이지의 컨테이너)로 `_tryReparent`된다. 커서가 자기 페이지로 돌아오면 잔여 transform을 정리하고 기존 클램프 move로 복귀한다. **커서가 문서 배경(페이지 없음 — 스프레드 행 사이의 거터 포함)에 있으면 직전 상태를 유지한다(sticky, `_resolveCrossPageDrag`)**: 이미 크로스페이지 드래그 중이면 transform을 유지한 채 계속 따라가고(임시 오버레이·하이라이트만 해제), 소속 페이지로 복귀할 때만 정상 move로 전환한다. 과거에는 배경(`null` 페이지)을 "소속 페이지 복귀"와 동일하게 취급해, 거터를 지날 때마다 크로스페이지 ⇄ 정상 move가 토글되며 프레임 좌표·transform이 오염되어 드롭 위치가 어긋나는 버그가 있었다. 검증: `scripts/verify-crosspage-gutter.mjs`.
 
-**static cross-page 스냅 프리뷰**: static frame을 다른 페이지 위로 드래그하면, `_snapCrossPageStaticPreview`가 타깃 페이지의 그리드 셀(컬럼/라인)에 시각적으로 스냅한다 — 원 페이지에서의 단/라인 단위 이동 체감이 페이지 간에도 유지된다. 스냅된 시각 위치가 곧 드롭 좌표가 되도록 `_tryReparent`와 동일한 mm↔px 변환·`clampStaticToContainer` 공식을 사용한다. absolute frame은 자유 이동으로 폴백한다. 회전 frame은 descriptor를 쓰지 않으므로(FRAME_ROTATION_EDIT_V2 §4-6) `_snapCrossPageStaticPreview`·`_spanDragPreviewRect`·`_applySpanDrop`이 조기 스킵되어 표준 이동/reparent 경로가 커밋을 소유하고, 커밋 후 `doc.layout()`의 SAT가 걸침을 자동 등록/해제한다.
+**static cross-page 스냅 프리뷰**: static frame을 다른 페이지 위로 드래그하면, `_snapCrossPageStaticPreview`가 타깃 페이지의 그리드 셀(컬럼/라인)에 시각적으로 스냅한다 — 원 페이지에서의 단/라인 단위 이동 체감이 페이지 간에도 유지된다. 스냅된 시각 위치가 곧 드롭 좌표가 되도록 `_tryReparent`와 동일한 mm↔px 변환·`clampStaticToContainer` 공식을 사용한다. absolute frame은 자유 이동으로 폴백한다. 회전 frame도 비회전과 **동일한 인코더 경로**를 탄다(b안 — § 9.1.8): 걸침 전환은 descriptor 인코딩(`encodeSpanDrop`/`encodeSpanCollapse` → `resolveCrossPage`)으로 일어나고 회전은 표시에만 관여한다. 걸침 드래그의 전체 규칙(상자 기준 게이트·스트래들/착지 크기 프리뷰·단수 보존·콘텐츠 실시간 재래핑)은 § 13을 참조한다.
 
 **크로스페이지 드래그 중 오버랩 회피 (임시 오버레이)**: 드래그 중인 frame이 다른 페이지 위로 넘어가면, 드롭 전(드래그 중)에도 타깃 페이지의 문단이 드래그 frame을 실시간으로 회피한다. 드래그 frame은 여전히 원 페이지의 엔진 트리에 있고 `transform`으로만 시각 이동하므로, `TransientOverlay`(`src/engine/transient-overlay.ts`)가 드래그 frame의 `contentType`/`contentElement` 의미론을 유지한 채 `absRect`만 대상 페이지 로컬(mm)로 재배치한 경량 뷰를 제공한다. **이미지(contour 픽셀 판정)**는 `TransientImageOverlay`가 이미지 `displayRect`를 대상 페이지 좌표로 병진하고, `computeTextWrap`은 문단 라인 rect를 원 페이지 좌표로 역병진해 소스 `ImageEngine`에 위임한다 — 오버랩 부분(x 오프셋)은 공통 병진에 불변이므로 픽셀 판정이 좌표계 어긋남 없이 정확하다. `LayoutEditController._applyCrossPageOverlays`가 매 rAF 이동마다 **드래그 중인 모든 frame(단일·다중 선택)**의 `getBoundingClientRect()`(transform 포함)로 대상 페이지 로컬 rect를 계산해 `TransientOverlay`들을 생성하고, `LayoutPageElement.setTransientDragOverlays`가 `PageEngine.setTransientOverlays`(→ `_refreshTextFrameOverlays`가 교차 문단의 `overlayEngines`에 병합) + 문단 `renderForDrag()`로 주입한다. 드롭 시 `_clearTransientOverlay`로 해제되고 실제 `_tryReparent`의 `appendChildData`가 동일 좌표에 실제 frame을 추가해 대체한다(중복 회피 없음). **회전 frame**은 이제 reparent가 지원된다 — `_tryReparent`가 회전 불변인 AABB 중심(드래그 중 transform translate가 이미 반영됨)을 앵커로 `(W/2, H/2)`를 빼 S-공간 원점을 정확히 복원한다(시각 중심은 회전 불변이므로 별도 보정 불필요). 임시 오버레이의 `absTransformS`는 소스 유효 회전(Σθ) 선형부를 유지해 대상 중심 기준 회전으로 재앵커한다. 단, static 그리드 스냅 프리뷰(`_snapCrossPageStaticPreview`)는 회전 frame에서 자유 이동으로 폴백한다.
 
@@ -2086,7 +2086,164 @@ private _onKeyDown = (event: KeyboardEvent): void => {
 - **`maxTop` 계산 (static frame 렌더링 높이 원칙)**: static frame 렌더링 높이 N라인 = `(N-1) * lineHeight + fontSize` (마지막 라인 line gap 제외). 프레임 렌더링 하단이 `editableTextHeight`를 넘지 않도록 `maxTop = floor((editableTextHeight - fontSize) / lineHeight) - height + 1`로 계산한다. `fontSize`를 누락하면 프레임가 부모 하단까지 내려가지 않는 버그가 재발한다. (`RULES.md § 1.8` 참조)
 - **문서 영역 밖 드래그**: 문서 직계 자식 프레임(`this.parentElement?.type === 'document'`)만 위치 변환 대상이다. 다른 프레임 안에 중첩된 프레임는 이 동작의 대상이 아니다.
 - **absolute → static 변환 시 크기 근사**: 절대 위치에서 static으로 복귀할 때 `width = round(absWidth / avgColWidth)`, `height = round(absHeight / lineHeight)`로 근사 변환한다. 정밀한 값이 아닐 수 있으므로 사용자가 조정해야 할 수 있다.
-- **회전 프레임 편집 (v2 — FRAME_ROTATION_EDIT_V2.md, 구 §6.2 v1 가드 대체)**: 회전은 차단 플래그가 아니라 변환 체인의 연속 파라미터로 통합됐다 — v1의 가드((a) 리사이즈 핸들 비활성, (b) reparent 거부, (c) insert mode 거부, (d) placegun 거부, (e) 마키 제외)는 전면 소거됐다. 리사이즈는 화면 델타를 자기 `absTransform` 역회전으로 선언 공간 강등 후 기존 수학을 통과시키고, absolute는 시각 앵커 보정(`anchorDelta`) + 회전 AABB 클램프(오버행/2)를 적용한다. 걸침은 **b안(2026-11-10)으로 descriptor 기반 단일화** — 회전 프레임도 비회전과 동일하게 `encodeSpanDrop/Resize/Collapse` → `resolveCrossPage` 경로를 쓰며, SAT(`resolveRotatedCrossPage`)와 편집 레이어 회전 조기 스킵 가드는 제거됐다(회전은 표시 파라미터라 걸침 기하가 비회전과 동일). 상세 계약·가드 소거 전수 목록(G-1~G-10)·검증 표본(V2-1~21)은 FRAME_ROTATION_EDIT_V2.md가 단일 소스다. 드래그 이동은 델타가 부모 S-abs 아핀 선형부의 역으로 회전 보정된다(§6.1). absolute 드래그 클램프는 쿼드 AABB 오버행의 절반만큼 max를 넓힌다(§7).
+- **회전 프레임 편집 (v2)**: 회전은 차단 플래그가 아니라 변환 체인의 연속 파라미터로 통합됐다 — v1의 가드(리사이즈 핸들 비활성·reparent 거부·insert 거부·placegun 거부·마키 제외)는 전면 소거됐고, 모든 편집 기능이 회전 프레임에 동일하게 적용된다. 전체 계약(연산별 변환 소스·시각 앵커 보정·회전 AABB 클램프·상속 계약·DO NOT)은 아래 **§ 9.1**을 참조한다.
+
+### 9.1 회전 프레임 편집 (v2 — 1급 통합)
+
+> **통합 기록**: 본 절은 구 독립 설계 문서 `FRAME_ROTATION_EDIT_V2.md`(2026-11-09 설계 확정·구현, 2026-11-10 b안 확정)을 2026-11-11 흡수 통합한 것이다. 가드 소거 전수 목록(G-1~G-10)·리뷰 반영(A/B/C)·소급 기록(I-1~I-3)은 `FRAME_HISTORY.md` 참조. 엔진 변환 체인 계약은 `ENGINE.md` § 13.
+
+#### 9.1.0 원칙 (RC 계약)
+
+| # | 계약 | 내용 |
+|---|---|---|
+| RC-1 | 회전은 연속 파라미터 | `rotation`(기본 0)은 차단 플래그가 아니라 변환 체인의 파라미터다. 0 = 항등 변환. `isRotatedFrame`류 술어의 진입 차단 용법은 전면 폐지(공개 API 호환으로 `@deprecated` 존치) |
+| RC-2 | 가드 전면 제거 | 어떤 편집 기능도 회전 때문에 거부/제외되지 않는다 — "누락 없이 기존의 모든 기능을 회전 프레임에 동일하게 적용" |
+| RC-3 | rotation=0 byte-identity | 회전 0 프레임의 모든 편집 동작은 현행과 byte-identical(역회전 항등·앵커 보정 0·클램프 확장 0). 전체 기존 verify 패밀리가 검증관 |
+| RC-4 | 화면→선언: 역회전 후 기존 수학 | 화면 델타는 `inverseRotateDelta`(역회전, 회전 0이면 항등)로 선언(S) 공간 델타로 강등한 뒤 **기존 수학을 그대로** 통과시킨다. `_computeNewSize`·`_computeNewPosition`의 내부 수학을 회전 때문에 수정하지 않는다 |
+| RC-5 | 선언→화면: 회전 AABB/쿼드 | 화면 좌표가 필요한 곳(히트·클램프·프리뷰)은 `rotatedAabbOf()`/`getBoundingClientRect()`(회전 transform 반영)을 쓴다 — 스켈레톤 rect는 회전 시 과소 포함 |
+| RC-6 | 엔진 S-공간 수학 불변 | 엔진 내부(래핑·그리드·오버랩 간격·absRect)는 계속 S 공간에서 계산한다. v2 변경은 편집 레이어 + 프레임 DOM에 국한 |
+
+**크기 고정 시맨틱**: static 프레임의 선언은 **단수(컬럼 개수·라인 수)**이고 단 너비→mm 변환은 렌더 시점 공식(`absWidth` 등)이 소유한다 — 리사이즈는 단수를 바꾸지 mm을 직접 바꾸지 않는다. absolute는 mm가 선언이다. 이 시맨틱은 회전 여부와 무관하게 동일하다.
+
+#### 9.1.1 연산별 변환 소스 (핵심 표 — 이 표가 틀리면 전부 틀린다)
+
+| 연산 | 화면 델타 → 선언(S) 공간 | 변환 소스 | 근거 |
+|---|---|---|---|
+| **이동 (move)** | `inverseRotateDelta(frame.engine.parent.absTransform, dxMm, dyMm)` | **부모** absTransform | 프레임 자기 회전은 중심 기준이라 left/top 병진에 무관. 부모 체인의 회전(Σθ_조상)이 부모 로컬 공간을 회전시키므로 그 역만 필요 |
+| **리사이즈** | `inverseRotateDelta(frame.engine.absTransform, dxMm, dyMm)` | **자기** absTransform | 리사이즈 핸들은 프레임의 회전된 로컬 축(Σθ = 조상+자기)을 따라 움직인다. 선언 rect의 축은 화면에서 R(Σθ) 방향 |
+| **시각 앵커 보정 (absolute)** | 보정량 산출에 **자기 `rotation`만** 사용 | 호스트 transform | 보정은 "부모 로컬 점의 보존"이고 부모 변환은 강체라 양변에 동일 적용돼 상쇄 |
+
+- px→mm 변환(`manager.screenDeltaToMm`)은 **회전보다 먼저** 한다(균등 스케일이라 회전과 교환 — 현행 move 경로와 동일 순서).
+- `inverseRotateDelta`는 병진 전용(`t.b, t.c ≈ 0`)이면서 **`t.a > 0`**일 때만 항등을 반환한다 — `a > 0` 게이트가 180°(선형부 `−I`)를 항등으로 오판해 이동/리사이즈 방향을 반전시키는 것을 막는다(`ENGINE.md` § 13.2 · V2-19/M-6).
+- 클릭→캐럿·텍스트 드래그 점 매핑: `true_mm = (client − pageOrigin) / (ppm·scale)` → `local = T_para⁻¹ · true_mm` → `S_mm = parentAbsRect.origin + local` (`_getOffsetFromPointEngine`).
+
+#### 9.1.2 리사이즈 파이프라인 (8핸들)
+
+3단계 — `_computeNewSize` 내부 수학은 **불변**:
+
+1. **역회전 강등**(진입부, absolute/static 분기 공통 1회): `screenDeltaToMm` → `inverseRotateDelta(frame.engine.absTransform, …)`.
+2. **기존 수학 통과**: absolute는 switch(handle) 8분기(코너/Shift 비율 포함), static은 단/라인 양자화. 최소 크기(static 1단/1라인, absolute 5mm/5mm — 자식 min-bound 포함, 회전 자식은 `rotatedAabbOf` 기준)도 기존 그대로.
+3. **시각 앵커 보정**(absolute 전용, § 9.1.3) + **회전 AABB 클램프**(§ 9.1.4). static은 앵커 보정 없음 — 앵커는 "반대쪽 그리드 셀"(선언 인덱스)이며, 시각 드리프트(중심 이동으로 반대 모서리가 화면에서 움직이는 것)는 중심 회전 모델의 귀결로 명시적으로 수용한다.
+
+- **프리뷰는 공짜**: 리사이즈 중 `frame.left/width` 선언 setter가 DOM을 갱신하고 호스트 `rotate(θ)` transform이 그 위에 적용되므로 회전된 박스가 실시간 리사이즈된다 — 회전 전용 프리뷰 경로를 만들지 않는다. ESC 취소도 선언 공간이라 수정 불요.
+- **핸들 커서 방향 매핑**: 핸들은 회전하지만 CSS 커서는 축정렬이므로 유효 회전각(θ mod 90°)에 따라 핸들별 커서를 회전 매핑한다 — 90° 배수에서 `ew↔ns`·`nwse↔nesw` 스왑, 45° 배수에서 축↔대각 전환(`frame.element.ts` 핸들 스타일 주입).
+- **멀티 선택 전파(`_applyMultiResize`)**: 크기 델타는 프레임 로컬 축의 스칼라라 회전 불변(단순 전파). **병진 델타**(`deltaLeft/Top`)는 메인 프레임 로컬 공간의 차분이므로 대상 프레임 로컬로 재강등한다: `inverseRotateDelta(el.engine.absTransform, rotateDeltaLinear(mainFrame.engine.absTransform, dLeft, dTop))` — `R_target⁻¹ · R_main`. 회전 0이면 양변 항등 → byte-identical(V2-21).
+
+#### 9.1.3 시각 앵커 보정 (absolute — 반대 핸들 화면 고정)
+
+리사이즈 중 **반대편 핸들의 화면(P 공간) 위치가 고정**돼야 한다(PowerPoint/InDesign 관례). 회전 0에서는 "반대 모서리 선언 좌표 고정"과 동치라 현행이 곧 정답이지만, 회전≠0에서는 중심 회전 모델 때문에 선언만 고정하면 반대 모서리가 화면에서 흐른다. 호스트 변환은 프레임 자기 θ만 선형부로 적용한다(부모 회전은 양변에 동일 적용돼 상쇄). 프레임 로컬 점 q의 부모-로컬 위치:
+
+```
+A(q, C) = (left, top) + C + R(θ)·(q − C),   C = (W/2, H/2)
+```
+
+고정점 q_fix(핸들별 — 각 rect의 로컬 좌표):
+
+| 핸들 | 고정 대상 | q_fix (old rect) | q_fix (new rect) |
+|---|---|---|---|
+| right | 좌측 모서리선 | (0, 0) | (0, 0) |
+| left | 우측 모서리선 | (W, 0) | (W′, 0) |
+| bottom | 상단 모서리선 | (0, 0) | (0, 0) |
+| top | 하단 모서리선 | (0, H) | (0, H′) |
+| se | nw 코너 | (0, 0) | (0, 0) |
+| nw | se 코너 | (W, H) | (W′, H′) |
+| ne | sw 코너 | (0, H) | (0, H′) |
+| sw | ne 코너 | (W, 0) | (W′, 0) |
+
+**적용 방식 — 원점 재산출**(`anchorDelta`, `src/utils/host-transform.ts`): 보정량을 `left += dl`로 가산하면 원점 이동 핸들(left/top/nw/ne/sw)에서 `(L0−L1)` 항이 누락되고, 클램프가 걸리면 크기 차로 역산할 수도 없다. 크기 클램프·스냅이 끝난 뒤 **옛 원점(sLeft/sTop)과 옛/새 크기로 원점을 직접 재산출**한다:
+
+```ts
+// B(q, W, H) = (W/2, H/2) + R(θ)·(q − (W/2, H/2))   (부모-로컬, 원점 제외)
+left = sLeft + B.x(q0, sWidth, sHeight) − B.x(q1, width, height);
+top  = sTop  + B.y(q0, sWidth, sHeight) − B.y(q1, width, height);
+// 보정 후 § 9.1.4 클램프 상/하한으로 재클램프 — 반대편 고정이 부모 밖으로 밀면 클램프가 우선.
+```
+
+**worked example(θ=90°, right 핸들, W 100→W′ 120)**: `Δleft = (W−W′)/2 = −10`, `Δtop = (W′−W)/2 = +10` — 부호 고정 표본(V2-3). 부호가 어긋나면 테스트를 고치지 말고 R(θ) 관례(CSS 시계방향)와 q_fix 표를 재확인한다. θ=0이면 항등(RC-3). rAF 프리뷰와 mouseup 커밋이 같은 `_computeNewSize`를 통과하므로 보정도 양쪽에 동일 적용(프리뷰 ≡ 커밋).
+
+#### 9.1.4 회전 AABB 클램프 (absolute)
+
+선언 rect를 부모 안에 가두는 현행 클램프는 회전 프레임에서 **회전 AABB**가 부모를 벗어날 수 있다(footprint/가상화 히스테리시스/인쇄 블리드 방지 — `ENGINE.md` § 13.7). 이동 경로의 패턴(오버행/2만큼 상/하한 확장)을 리사이즈 absolute 분기에도 적용:
+
+```
+overhangW = max(0, aabb.absWidth − frame.absWidth)   // aabb = 후보 크기 기준 rotatedAabbOf()
+  right:  maxWidth  = parentW − sLeft + overhangW/2
+  bottom: maxHeight = parentH − sTop  + overhangH/2
+  left:   left 하한 = −overhangW/2   (선언 rect가 부모 좌측으로 나가도 회전 AABB는 부모 안에 남는다)
+  top:    top  하한 = −overhangH/2
+```
+
+- 회전 0이면 overhang = 0 → 기존 0-하한과 byte-identical(RC-3).
+- 이 하한(−overhang/2)은 **이동 경로(min 0 유지)와 의도적으로 다르다**: 이동은 기존 동작을 유지하고 리사이즈만 AABB 완전 내포를 목표로 한다.
+- 후보 크기 기준 재계산은 별도 구현 없이 **증분 드래그 수렴**으로 달성된다(rAF 프리뷰가 직전 후보 크기를 커밋 → 오버행이 후보를 추적 — 고정점 수렴 실측 확인).
+- static 분기는 그리드 양자화가 부모 그리드 밖을 만들지 않으므로 확장하지 않는다.
+
+#### 9.1.5 마키·insert 모드·placegun
+
+- **마키**: 교차 판정은 `frame.getBoundingClientRect()`(회전 AABB, CSS transform 반영)을 그대로 쓴다 — 축정렬 마키 ∩ 회전 AABB는 과대 포함 방향(45°에서 최대 √2배, 90°에서 정확). 허용 등급으로 명시한다.
+- **insert 모드**: 회전 프레임 선택 상태에서도 진입 허용 — insert 드래그는 신규 프레임(회전 0)의 프리뷰/클램프/스냅만 다루고 선택된 회전 프레임의 기하를 소비하지 않는다.
+- **placegun**: 장전·회전 컨테이너 배치 모두 허용 — 컨테이너 히트는 회전 AABB(과대 포함), 배치된 콘텐츠는 컨테이너 호스트 transform을 자동 상속(공짜 회전). 클램프(`clampStaticToContainer` 등)는 컨테이너 **선언** bounds를 쓰므로 회전 무관.
+
+#### 9.1.6 스레드 교차 선택·조합 밑줄 — 상속 계약
+
+- **스레드 교차 프레임 선택**: 강등 분기 없이 교차 구성을 허용한다. 타 프레임 마스크(`data-thread-selection` overlay)는 문단 shadow root에 append되고, 문단 shadow는 회전 프레임 호스트(`style.transform = rotate(θ)`)의 **자손**이므로 회전을 **상속**한다 — rect를 로컬 px(페이지 절대 mm − `parentAbsRect` 원점 × ppm)로 두면 회전이 공짜로 적용된다. **overlay에 `rotate(θ)`를 추가하면 이중 회전**이 된다(금지).
+- **조합(IME) 밑줄**: 동일한 상속 계약 — 조합 밑줄 overlay도 문단 shadow 내부라 회전을 상속한다. 변환 추가 금지.
+- 혼합 회전 체인(비회전 + 회전 프레임)도 프레임별 상속으로 각각 정합한다. 검증: `verify-thread-selection` · `verify-canvas-thread-editing`(DEF-1/2/3 회귀 방어).
+
+#### 9.1.7 회전 프레임 내부 콘텐츠 드래그 (이미지 이동·테이블 리사이즈)
+
+화면 델타를 S-공간 선언 좌표에 원시로 적용하던 경로들 — 소비자가 S-공간 선언 좌표를 쓰면 반드시 소유(조상) 프레임 `absTransform`의 역회전을 적용한다(회전 0 항등 → byte-identical):
+
+| 경로 | 대상 | 규칙 |
+|---|---|---|
+| `image-edit-controller.ts` 이미지 드래그 | 이미지 x/y (소유 프레임 S-로컬) | `inverseRotateDelta(ownerFrame.engine.absTransform, dxMm, dyMm)` 후 기존 `_clampX/_clampY` 적용(contentAbsRect는 S-공간이라 정합). **휠 비율 리사이즈**는 균등 스케일이라 회전 불변 |
+| `table.element.ts` 테이블 리사이즈 핸들 | 컬럼 폭(v-핸들)/행 높이(h-핸들) | 소유(조상) 프레임 absTransform 역회전 후 기존 수학에 적용. 테이블 행 편집·셀 선택·키보드는 회전 host 내부 DOM이라 공짜 회전 — 수정 불요 |
+| insert/placegun 점 매핑(`_screenToContainerMm`) | 컨테이너 로컬 mm | 회전 컨테이너에서 AABB 기반 로컬 mm 오매핑 — 배치 확정 좌표는 역회전 변환 매핑이 소유(프리뷰 박스 표시는 AABB 역방향 렌더링 유지) |
+
+**감사 규칙**: 회전 관련 화면 좌표 경로 수정 시 `grep -rn "screenDeltaToMm" src/edit/ src/components/` · `grep -rn "clientX - .*startMouse" src/components/layout/`를 재실행해 S-공간 선언 좌표 소비자를 전수 확인한다.
+
+#### 9.1.8 걸침 × 회전 (b안 — descriptor 단일화)
+
+회전은 **표시 파라미터**(RC-6)이고 걸침 descriptor는 S-공간 선언이므로 회전과 무관하다 — 회전 프레임도 비회전과 **완전히 동일한 인코더 경로**(`encodeSpanDrop/Resize/Collapse` → `resolveCrossPage`)로 걸침을 생성·수정·해제한다. SAT 자동 감지 모델(`resolveRotatedCrossPage`)과 편집 레이어 회전 조기 스킵 가드 5곳은 제거됐다. 회전은 `rotationDeg`(레지스트리)·print 스니펫·호스트 `rotate(θ)`로 표시에만 전달된다. 걸침 편집 계약은 § 13, 해석은 `ENGINE.md` § 14.
+
+- **드래그 시작 rect 캡처**: `getBoundingClientRect()`(회전 AABB — 부풀림)를 그대로 캡처하면 `lineCountFor(rect.height)`가 회전분만큼 부풀려진다. `_captureSpanStartRect`가 **AABB 중심(회전 불변) + 엔진 스켈레톤 치수**(`absWidth`/`absHeight`, mm→px)으로 시작 rect를 재구성한다(회전 0은 원래 AABB 그대로 — byte-identical).
+
+#### 9.1.9 회귀 표본 매핑 (이미 지원되는 경로 방어)
+
+| 기능 | 회귀 스크립트 |
+|---|---|
+| 클릭→캐럿·텍스트 드래그 | caret-parking 48 · interaction-parity |
+| 이동(단일·다중) | move-content 135 · document-edit 55 |
+| Reparent | rotation-reparent 5 |
+| absolute 이동 클램프 | rotation-edit 25 |
+| Tab 프레임 순환 | interaction-parity(`isFrameSelectable`은 lock/role만 판정) |
+| 크로스페이지 드래그 임시 오버레이 | cross-page-overlap 6 · transient-image-overlay 4 |
+| 오버랩 회피(쿼드) | rotation-overlap 46 · cross-page-overlap-node 17 |
+| 부모 리사이즈 × 회전 자식 min-bound | rotation-edit-v2 V2-16(부모 로컬 강등) |
+| 오버플로 표시 | overflow-indicator 9(호스트 boxShadow — rotate가 같이 회전) |
+| 가상화 park/unpark·pin | virtualization · cross-page-vpin |
+| printPostData 회전 | rotation-print 29 · pdf-gen 40 |
+| 직렬화 round-trip | rotation-transform 44 · cross-page-fidelity 42 |
+| 이미지 objectFit·휠 비율 리사이즈 | image-edit-mode 64 |
+| Undo/redo | document-edit 55 · engine-node 25(선언 setter 경로 불변 — 자동) |
+
+#### 9.1.10 DO NOT
+
+1. **엔진 S-공간 수학을 회전 때문에 수정하지 않는다**(RC-6).
+2. **회전 프레임에 걸침 특수 분기를 만들지 않는다**(§ 9.1.8 — descriptor 경로 단일).
+3. **`?? 0` 직렬화를 넣지 않는다** — omit-when-zero 위반. 회전 판정은 항상 `(rotation ?? 0)` 소비 시점 규약.
+4. **회전 전용 프리뷰 경로를 새로 만들지 않는다** — 선언 setter + 호스트 rotate transform이 이미 회전 프리뷰를 공짜로 소유한다.
+5. **`inverseRotateDelta`의 변환 소스를 혼동하지 않는다** — 이동은 `parent.absTransform`, 리사이즈는 자기 `absTransform`. 이 구분이 가장 자주 틀릴 지점이다.
+6. **기존 회귀 스냅샷(rotation=0)을 타협하지 않는다**(RC-3).
+7. **180°를 fast-path로 소거하지 않는다** — fast-path는 반드시 `a > 0`을 함께 확인한다(`ENGINE.md` § 13.2).
+8. **shadow 내부 오버레이에 회전 transform을 추가하지 않는다** — 스레드 마스크·조합 밑줄 overlay는 호스트 회전을 상속한다(§ 9.1.6).
+
+#### 9.1.11 알려진 제약
+
+- **static 리사이즈의 시각 드리프트**: 그리드 셀 앵커(선언 인덱스)이므로 mm 보정을 인덱스로 표현할 수 없다 — 중심 회전 모델의 귀결로 수용한다.
+- **마키/컨테이너 히트 과대 포함**: 45°에서 최대 √2배 — 허용 등급, 쿼드 정밀 판정은 후보 과제.
+- **브라우저 CDP 실마우스 회전 걸침 드래그 표본**: 엔진 계약은 `verify-cross-page-rotation` 20항목으로 실증 — 후속 회귀 방어 표본 추가 권장.
+- **IME 후보창 극단 각도 가독성**: 브라우저 처리 관찰 과제.
 
 ---
 
@@ -2534,3 +2691,69 @@ top handle:
 - 미리보기 사각형 (`_createPreview`, `_updatePreview`, static 모드 스냅)
 - ESC 취소, 드래그 임계값, mousedown 위임, 빈 공간 처리
 - 핵심 파일, 주의사항
+---
+
+## 13. 다중 면 걸침 프레임 편집 (Cross-Page Span Editing)
+
+> **통합 기록**: 본 절은 구 독립 설계 문서 `CROSS_PAGE_FRAME.md` § 10(편집)과 § 22의 편집 계약 개선(B-16~B-44)을 2026-11-11 흡수 통합한 것이다. 엔진 계약(해석·렌더·오버랩·인쇄)은 `ENGINE.md` § 14, 결함 보완 이력은 `FRAME_HISTORY.md`, insert 드래그는 `EDITING_INSERT.md`를 참조한다.
+
+### 13.0 개요
+
+- **피처 플래그**: `document.crossPageSpan = true`(`LayoutDocumentElement`) — OFF면 걸침 편집 경로 전체가 비활성이고 비걸침 문서와 byte-identical.
+- 걸침 편집은 **기하는 `SpanGeometryService` 인코더가, 시각은 인라인 박스 프리뷰가, 상태는 커밋 시 문서 레이아웃 1회가** 소유한다(6대 계약 — `ENGINE.md` § 14.0: C-1 기하 단일 소스 · C-3 제스처 무변이 · C-5 WYSIWYP).
+- **회전 프레임도 동일 경로를 탄다**(§ 9.1.8 — descriptor 단일화).
+
+### 13.1 4경로 전환 (일반 ↔ 걸침)
+
+일반↔걸침 전환은 **4경로 모두 동일 인코더**로 작동한다(D-15) — insert 드래그(`encodeSpanInsert`) · 우측/좌측 리사이즈(`encodeSpanResizeRight/Left`) · 이동 드롭(`encodeSpanDrop`/`encodeSpanCollapse`) · 속성 UI(`encodeSpanFromProperty`). 인코더 명세는 `ENGINE.md` § 14.3. **전환 실패의 부작용(descriptor 소거) 금지** — descriptor 소거는 명시적 전환 의도일 때만 일어난다.
+
+### 13.2 제스처 매트릭스 (C-3/C-5)
+
+| 제스처 | rAF에서 허용 | rAF에서 금지 | 커밋(mouseup) |
+|---|---|---|---|
+| insert 드래그 | 프리뷰 div(인코더+해석기 산출 렌더 사각형) | 데이터·descriptor 변이, 문서 레이아웃 | `encodeSpanInsert` → `appendChildData` → T1 |
+| move 드래그 | translate/인라인 박스 + 교차 면 `TransientOverlay` 주입 + 스팬 전환 구간 콘텐츠 재래핑(§ 13.4) | 데이터 변이, descriptor 소거, 휴리스틱 판정, 문서 레이아웃 | `encodeSpanDrop`/`encodeSpanCollapse` → 재부모/재인코딩 → T2 |
+| resize 드래그 | **인라인 박스 기하 프리뷰**(`style.left/top/width/height`) + 콘텐츠 재래핑(§ 13.4) | 호스트 `scaleX/scaleY`(핸들/라벨/글리프 왜곡), descriptor 변이, 문서 레이아웃 | 인코더 결과 → setter/재부모 → T3 |
+
+- **왜 인라인 박스 기하 프리뷰인가**: `:host`에 `scaleX`를 걸면 `transformOrigin: center`로 양쪽이 동시에 늘어나며 shadow 내부 핸들(8×8px 원)·라벨·테두리·글리프가 왜곡된다. 인코더+해석기가 산출한 소유 면 기준 mm 사각형을 호스트 인라인 스타일에만 직접 쓰면 엔진 데이터·문서 레이아웃·문단 재래핑 0회(C-3) + 핸들 정배율 유지 + 커밋 위치 100% 일치(C-5)가 동시에 성립한다.
+- **프리뷰의 containment 임시 완화**: 소유 면에 `setSpanActive(true)`를 임시 활성화해 우측 면으로 넘쳐 보이게 할 수 있다 — 시각 토글일 뿐이며 ESC 취소·중도 실패 시 시작 시점 값으로 즉시 원복한다.
+
+### 13.3 이동 드래그 — 게이트·프리뷰 규칙
+
+- **상자 기준 게이트 (B-28)**: 크로스페이지 드래그 활성화는 커서가 아니라 **드래그 상자의 자유 위치**가 소유 면 경계를 넘는 순간 전환한다(좌향 드래그에서 커서 그랩 오프셋 때문에 전환 구간을 통과해 버리는 방향 비대칭을 봉쇄). 드롭 reparent 트리거는 **상자가 소유 면을 벗어난 뒤**에만 열린다 — `상자 좌단이 타 면` ∪ `커서가 타 면 && 상자 좌단이 소유 면 밖`(B-31/B-39). 커서 판정은 트리거가 아니라 착지 앵커 선택(커서 우선 폴백: 상자 좌단)에만 쓴다.
+- **캐치 구간**: 상자 우단만 폴드를 통과하고 좌단 잔여 단수가 0인 구간(스팬 인코딩 불가)에서는 자유 추종 transform이 맡는다 — 타 면 셀 스냅 프리뷰는 커밋의 reparent 조건과 **동일한 자**로만 게이트되어 순간이동 없이 추종→스트래들로 연속 전환된다.
+- **스트래들 프리뷰 (B-21)**: 비걸침 프레임도 상자가 면을 넘으면 전환될 스팬 배치를 프리뷰한다 — translate가 아니라 **완전한 렌더 사각형 인라인 박스**(해당 면 단 너비 반영)로. 인라인 적용 시 잔류 transform 해제 대칭(이중 이동 방지)이 필요하다.
+- **착지 크기 스냅 (B-22)**: 한 면 안 착지(reparent) 프리뷰도 타깃 그리드 단 피치의 **착지 크기 인라인 박스**로 — 앵커·프리뷰가 동일 크기를 써야 프리뷰 셀 = 커밋 셀(출발 면 크기 앵커는 단 수 차의 절반이 스냅을 밀어 ±1단 표류). 착지 높이는 엔진 `staticLandingSizeMm`가 단일 소스다.
+- **해석 rect 추종 (B-16)**: 걸침 프레임은 DOM 상자가 해석 렌더 사각형이라 선언 left/top setter로 움직이지 않는다(해석은 문서 레이아웃에서만 갱신 — C-3) — 드래그 중 마우스 전체 델타 transform 추종 + mouseup 시 transform 포함 rect 재인코딩.
+- **스냅 프리뷰 (B-18/B-20)**: 정적 스팬 이동은 커밋과 동일 파이프라인이 산출한 스냅 렌더 사각형을 transform 변위로 표시한다 — 스팬/수렴(걸침 해소) 어느 구간이든 스냅이 연결된다. 수렴 구간은 `encodeSpanCollapse` 배치(격자 양자화)를 그대로 프리뷰한다.
+- **단수 보존 (B-19/B-25)**: static 드롭/수렴 인코딩은 렌더 mm 폭이 아니라 **선언 총단수를 직접 이전**한다 — 단 너비가 다른 이기종 그리드에서 mm 재양자화로 왕복마다 단수가 누적 증가하던 결함을 구조적으로 봉쇄한다. absolute는 선언 mm 폭을 가감 없이 통과(거터 포함이 데이터 모델 자체).
+- **다중 선택 (B-23/B-32)**: 다중 선택 타깃도 활성과 동일한 `_applySpanDrop` 선행으로 커밋한다 — 공통 헬퍼 `_finalizeFrameDrop`(스팬→reparent→일반 move)의 early return은 **프레임 국소**이고 타깃 루프는 항상 실행된다. 대상의 시작 상자·`startMouse`는 mousedown 캡처, 착지 크기 앵커는 페이지 컨테이너로 한정한다(중첩 frame은 프리뷰 일관성 없음).
+
+### 13.4 콘텐츠 실시간 재래핑 (프리뷰 중 텍스트·표·이미지)
+
+- **요구**: "미리보기는 박스 외곽선이 아니라 크기 조정 중 내용(특히 텍스트)이 실제 그 크기로 리플로우되는 것"(B-36) — 비걸침 프레임과 대등해야 한다.
+- **기계**: `_applySpanContentPreview`(move/resize 공용 단일 진입점)이 프리뷰 해석(`resolveCrossPage` 결과)을 `CrossPageSpanOverride`로 변환해 `applyCrossPageSpan` + `refreshCrossPageLayout` + `DocumentEngine.refreshForeignOverlayPreview()`를 호출한다(`ENGINE.md` § 14.7·14.8). `applyCrossPageSpan`은 descriptor(`_data.crossPage`)와 `_dirty`를 건드리지 않는 일시 오버라이드라 제스처 중 안전하고, mouseup 커밋이 실제 해석으로 재적용한다.
+- **양방향**: 비걸침→걸침(해석 오버라이드)과 걸침→비걸침(단일 면 오버라이드 — `totalColumns = 단일 면 width`, 매 rAF 폭 연속 추적) 모두 드래그 중 재래핑된다. **일시 de-span(`applyCrossPageSpan(null)`)은 금지** — 원본 폭으로 한 번만 재래핑하고 이후 no-op이라 폭 추적이 끊기며, `crossPageSpan` getter 소거 부작용이 있다.
+- **수렴 소속 판정**: 걸침 해소(수렴) 프리뷰의 소속 판정은 **선언 descriptor(`data.crossPage`)와 드래그 중 라이브 오버라이드(`engine.crossPageSpan`)의 합집합** — 커밋 전 스트래들 프레임은 후자만으로 걸침 상태를 인식한다. 수렴 폭은 항상 **목표 면 그리드**로 재양자화한다(소스 면 단 피치 잔류 금지).
+- **오버라이드 복원 (B-41)**: `FrameDragState`/`FrameResizeState`가 시작 시점의 커밋 스팬 오버라이드를 `spanStartOverride`로 캡처한다 — 스팬 커밋 미수렴 드롭(일반 move/reparent)·ESC·중도 실패·리사이즈 단일 면 수렴에서 시작 오버라이드로 복원해, 잔여 프리뷰 오버라이드가 프레임을 스팬으로 계속 렌더하는 것을 막는다(move·resize 양 경로 동일).
+- **비스팬 착지 폭 전파**: 비스팬 프레임의 타 면 착지 드래그 중에는 `_transientSizeOverride`(`applyTransientSize`)가 목표 면 단 피치의 착지 폭을 엔진에 일시 전파해 콘텐츠·transient 오버랩이 실시간 갱신된다(위치·라우팅은 선언값 유지, 커밋/ESC 전 해제 — `ENGINE.md` § 14.7).
+
+### 13.5 리사이즈
+
+- **걸침 리사이즈**: `encodeSpanResizeRight`(끝 면 폭 변경)/`encodeSpanResizeLeft`(**소유 면 변경** — 재부모+재인코딩, 구 스팬 우측 종점 보존) + `resolveCrossPage` 렌더 사각형을 인라인 박스로만 적용. 상/하·모서리의 수직 성분은 descriptor 불변 — 커밋과 동일 규칙으로 computed.top/height를 병합해 전 방향 프리뷰한다(B-36). 소유 면이 바뀌는 좌측 커밋은 `applied`(실제 배치 frame) 기준으로 delta/dispatch를 수행한다(구 frame 이중 적용 방지 — B-37).
+- **비걸침→걸침 전환 리사이즈(B-41)**: descriptor 부재 시 끝 면 폭을 기존 우측 끝점(단 수/mm)에서 유도한다(기본값 1 폭수 축소 방지 — `ENGINE.md` § 14.3).
+- **회전 프레임 리사이즈**: § 9.1.2 파이프라인이 그대로 적용된다(역회전 → 기존 수학 → 앵커 보정/클램프).
+
+### 13.6 속성 UI 전환
+
+호스트 앱(layout-ui)의 프레임 속성 다이얼로그는 **모든 면 직속 static/absolute 프레임**에 "건넌 면/건넌 단/건넌 폭" 입력을 노출한다(피처 플래그 ON 시) — `0→N`은 `encodeSpanFromProperty` 생성, `N→0`은 소거, 수치 변경은 갱신. 적용 후 **T5**(`documentElement.layout()`). 정적 스팬의 총단수 표시·편집은 `CrossPageResolution.totalColumns` 단일 소스를 소비한다(소유 면 `width`만 읽어 총단수가 −1로 보이던 결함 폐지 — B-26).
+
+### 13.7 DO NOT (편집 관점)
+
+1. **커서 기준 크로스페이지 게이트 복원 — 금지**(상자 기준 유지, B-28/B-39 — "커서 ∪ 상자 좌단"으로 되돌리면 우측 그랩에서 캐치 구간 순간이동이 재발한다).
+2. **타 면 셀 스냅 프리뷰의 활성화만 기반 발동 — 금지**(커밋 reparent 조건과 동일한 자로 게이트, B-31 — 활성화 도메인만 넓히면 프리뷰 ≢ 커밋 재발, `RULES.md` § 2.11).
+3. **다중 선택 커밋의 활성 전용 조기 return — 금지**(타깃 루프 항상 실행, B-32).
+4. **제스처 중 `DocumentEngine.layout()`·descriptor 변이 — 금지**(§ 13.2 매트릭스; 단일 스팬 콘텐츠 재래핑만 허용).
+5. **일시 de-span(null) 프리뷰 — 금지**(단일 면 오버라이드 사용, § 13.4).
+6. **스팬 시작 rect의 `getBoundingClientRect()` 직접 캡처 — 금지**(회전 AABB 부풀림 — `_captureSpanStartRect` 스켈레톤 재구성 사용, § 9.1.8).
+7. **콘텐츠 엔진의 걸침 인지 코딩 — 금지**(콘텐츠는 부모의 해석 기하만 소비 — C-2, `ENGINE.md` § 14.7).

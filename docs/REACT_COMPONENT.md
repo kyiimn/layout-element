@@ -1157,6 +1157,11 @@ function WithRefs() {
 
 ## 주의사항
 
+> **`rotation`/`crossPage` 전용 prop 미제공**: React 래퍼(`LayoutFrame` 등)는 프레임 회전(`FrameData.rotation`)과
+> 다중 면 걸침(`FrameData.crossPage`)을 위한 전용 prop을 노출하지 않는다 — `data` 주입 경로로 전달한다
+> (`<LayoutFrame data={{ ...frameData, rotation: 30 }} />`). 바닐라 데이터 모델 계약은 `API.md`(FrameData)와
+> `ENGINE.md` § 13·§ 14를 참조한다. 전용 prop 문서화는 별도 과제다.
+
 1. **JSX Intrinsic Elements**: `globals.d.ts`가 `<x-layout-page>` 등 7개 태그를
    `DetailedHTMLProps`로 등록합니다. `data` 속성과 `role`/`groupMember`/`priority`/
    `lock`/`onTextOverflow`가 자동 인식됩니다. wrapper 컴포넌트(`<LayoutPage>`)를

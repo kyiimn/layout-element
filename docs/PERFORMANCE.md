@@ -1484,3 +1484,40 @@ npx tsx scripts/snapshot-layout.mjs            # byte-identical
 
 수정 전 필독: `docs/TEXT_ENGINE.md` §27 (스레딩 flush 라이프사이클), `docs/EDITING_TEXT.md`
 §9.3-b (textarea window 계약 + 결함 A~G), `scripts/README.md` (측정 원칙).
+
+---
+
+## 13. 다중 면 걸침 프레임 성능 예산 (Cross-Page Span)
+
+> **통합 기록**: 본 절은 구 독립 설계 문서 `CROSS_PAGE_FRAME.md` § 19(성능 예산)·§ 11.2(토폴로지 캐시)와 검증 매트릭스 G-6을 2026-11-11 흡수 통합한 것이다. 기능 계약은 `ENGINE.md` § 14, 편집 계약은 `EDITING_LAYOUT.md` § 13.
+
+### 13.1 성능 예산 (G-6 게이트)
+
+| 항목 | 예산 |
+|---|---|
+| 제스처(리사이즈·move 드래그) 중 `DocumentEngine.layout()` 호출 | **0회** (커밋 시 정확히 1회 — T-트리거) |
+| 제스처 중 문단 재래핑 | 원칙 0회 — 단 **단일 스팬 프레임의 콘텐츠 재래핑**만 허용(비걸침 리사이즈와 동일 비용, `EDITING_LAYOUT.md` § 13.4) |
+| 제스처 중 foreign overlay 재계산 | `refreshForeignOverlayPreview`(전체 문서 재해석 없이 쌍 재열거만) |
+| 커밋 1회 비용 | 관여 소비자 면 문단만 재래핑(diff 적용) — 무관 면 재래핑 금지 |
+| 오버랩 쌍 재열거 | 토폴로지 시그니처 + 프레임 AABB 불변 시 **0회** (기하 변화·소유 면 전환은 재열거) |
+| 프레임 시간 | 100문단 + 스팬 1 리사이즈 rAF p95 < 16.7ms |
+| 비걸침/플래그 OFF | `_resolveCrossPage` 즉시 반환 — **0비용** · snapshot byte-identical |
+| containment 완화(`setSpanActive`) | 관여 면 한정 — 완화 자체는 ±1ms 노이즈 수준(실측 A5) |
+
+### 13.2 토폴로지 캐시
+
+`_buildForeignOverlays`의 쌍 재열거는 시그니처 `{frameId, ownerPageIdx, pageIndices[], renderZIndex, textWrapMode}` + **프레임 AABB(`rotatedAabbOf`)** 로 캐시한다 — 리사이즈·이동 등 기하 변화도 무효화 조건이고, 타이핑 등 기하 불변 경로는 캐시 히트한다. sticky 클린업(마지막 스팬 소거 시 이전 관여 면에 빈 목록 주입)은 presence-gate 금지 계약과 결합된다. 상세: `ENGINE.md` § 14.8.
+
+### 13.3 관련 검증 (수정 시 실행 목록)
+
+```bash
+npx tsx scripts/verify-cross-page-edit-browser.mjs   # G-6: 제스처 중 layout 0회/커밋 1회 계측
+npx tsx scripts/verify-cross-page-geometry.mjs      # 인코더/불변식 (이동 강체성 포함)
+npx tsx scripts/verify-cross-page-move-content.mjs  # 드래그 프리뷰≡커밋·콘텐츠 보존
+npx tsx scripts/verify-cross-page-fidelity.mjs      # 콘텐츠 동등·round-trip
+npx tsx scripts/verify-cross-page-vpin-browser.mjs  # 가상화 pin (소유 면 park 방지)
+npx tsx scripts/snapshot-layout.mjs                 # 비걸침 byte-identical
+```
+
+- 스팬 드래그 리프레시 비용 벤치마크: `scripts/benchmark-crosspage-drag.mjs`.
+- `benchmark-browser.mjs`의 기존 핫패스(타이핑 rAF·이미지 이동)는 걸침 플래그 OFF·미변경 경로의 선존재 관찰값이다(걸침 기능 범위 밖 — `FRAME_HISTORY.md` 잔여 기록).

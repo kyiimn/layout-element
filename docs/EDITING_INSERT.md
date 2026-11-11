@@ -702,6 +702,19 @@ _updateInsertHighlight(previewRect)
 
 ---
 
+### 8.6 다중 면 걸침 드래그 (`crossPageSpan` ON)
+
+다중 면 문서(스프레드)에서 insert 드래그 사각형이 **2개 이상 면에 걸치면** 걸침 프레임(`crossPage` descriptor)을 생성한다. 계약은 `ENGINE.md` § 14(6대 계약·인코더·해석기)과 `EDITING_LAYOUT.md` § 13을 따른다.
+
+- **진입 판정**: `mousemove`마다 화면 좌표를 행-로컬 mm로 1회 변환한 뒤 `encodeSpanInsert(rowPages, dragRectRowMm, position)`을 호출한다 — 반환 `null`(단일 면)이면 기존 일반 insert 경로가 그대로 동작한다(비걸침 byte-identical).
+- **프리뷰 = 커밋의 미래 (C-5/WYSIWYP)**: 반환된 `SpanPlacement.frameData`를 `resolveCrossPage`에 통과해 얻은 렌더 사각형을 px로 변환해 프리뷰 div에 적용한다 — 프리뷰와 커밋이 다른 계산 경로를 갖는 것 자체가 금지다.
+- **행 클램프**: 드래그 사각형을 시작 면이 속한 스프레드 행의 좌우 경계(`[rowPages[0].leftMm, rowPages[last].leftMm + widthMm]`)로 클램프한다(행 초과 걸침 차단).
+- **높이 스냅**: static은 라인 양자화 + 최소 1라인(가로 드래그 height≈0 함정 봉쇄). 가로는 단 경계 스냅(`ENGINE.md` § 14.3).
+- **커밋**: 스팬이면 소유 면(`ownerPageNumber`)에 `appendChildData(frameData)`(descriptor 포함) 후 **T1** — `documentElement.layout()` 동기 호출. zIndex는 기존 `_getNextZIndex` 규칙 그대로(인코더가 저장 zIndex를 변형하지 않는다).
+- **회전 프레임 선택 상태에서도 insert 진입이 허용된다**(편집 v2 — insert 드래그는 신규 프레임(회전 0)의 기하만 다룬다, `EDITING_LAYOUT.md` § 9.1.5).
+
+---
+
 ## 9. 드래그 임계값
 
 이동 거리가 3px 미만이면 클릭으로 간주하여 요소를 생성하지 않는다. 이 값은 레이아웃 드래그 이동과 동일하다.

@@ -126,7 +126,7 @@ sequenceDiagram
 
 - **서식 있는 텍스트 편집 지원**한다. 굵게, 기울임, 글자 크기/색상/폰트 변경은 `EditManager.applyInlineStyle()` / `toggleInlineStyle()`로 편집하며, 내부적으로 `RunMap`(`src/edit/run-map.ts`)이 평문 오프셋 ↔ 인라인 런 매핑을 관리한다. IME 조합(한글 입력)도 인라인 런 단락에서 동작한다.
 - **단일 단락 편집**만 가능하다. 단락을 넘어가는 선택이나 여러 단락 동시 편집은 지원하지 않는다.
-- **회전 프레임 내 문단 편집 v1 (FRAME_ROTATION.md §6)**: 회전된 소유 프레임의 문단은 클릭→캐럿/드래그가 지원된다 — 클라이언트 좌표를 페이지 rect 기준 P mm로 환산한 뒤 문단 주입 변환(`absTransform`, S-abs 프레임)의 역으로 스켈레톤 좌표로 강등해 엔진 히트테스트에 전달한다(`_getOffsetFromPointEngine`). 단, 회전 문단에서는 (a) 스레드 교차 프레임 selection이 focus 소유 프레임 범위로 강등되고(`setThreadSelection` 가드), (b) canvas 편집 모드의 조합 밑줄 overlay가 그려지지 않는다(`_renderCompositionOverlay` 가드) — 스켈레톤 rect 기반 시각 요소가 회전 화면 좌표계와 어긋나는 것을 방지한다. 조합 본문 자체는 drawList에 정상 반영된다.
+- **회전 프레임 내 문단 편집 (v2 — 1급 통합)**: 회전된 소유 프레임의 문단은 클릭→캐럿/드래그가 지원된다 — 클라이언트 좌표를 페이지 rect 기준 P mm로 환산한 뒤 문단 주입 변환(`TextFrameEngineData.absTransform` — 소유 프레임 `absTransformS` 승격 뷰)의 역으로 스켈레톤 좌표로 강등해 엔진 히트테스트에 전달한다(`_getOffsetFromPointEngine`). 편집 v2부터 회전 문단에도 **모든 편집 기능이 동일하게 적용**된다 — 스레드 교차 프레임 selection이 강등 없이 교차 구성되고(`setThreadSelection` 가드 소거), canvas 편집 모드의 조합 밑줄 overlay도 정상 표시된다. 두 오버레이 모두 문단 shadow root에 append되어 회전 프레임 호스트의 `rotate(θ)` transform을 **상속**하므로 rect를 로컬 px로 두면 회전이 공짜로 적용된다 — overlay에 별도 `rotate`를 추가하면 이중 회전이 된다(금지). 상세 계약: `EDITING_LAYOUT.md` § 9.1.
 
 ---
 

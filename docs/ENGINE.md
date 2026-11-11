@@ -228,8 +228,8 @@ static createOrphan(data: FrameData): FrameEngine  // 부모 없이 생성. appe
 | `absWidth` | `number` | 절대 너비 (mm) |
 | `absHeight` | `number` | 절대 높이 (mm) |
 | `absRect` | `AbsRect` | `{ absLeft, absTop, absWidth, absHeight }` |
-| `rotation` | `number \| undefined` | 프레임 회전 각도 (도, 반시계 +). `undefined` = 회전 없음. omit-when-zero 규약 — 0 저장 금지 (`FRAME_ROTATION.md` §8) |
-| `absTransform` | `AbsTransform` | 프레임-로컬→P 아핀 변환 (`FRAME_ROTATION.md` §2.1). 입력은 **자기 프레임 로컬 좌표**(자기 absRect 원점 기준). 재귀 합성 `T_parent ∘ Translate(rel) ∘ Spin(W/2,H/2)` |
+| `rotation` | `number \| undefined` | 프레임 회전 각도 (도, CSS 시계 방향 + — § 13.2). `undefined` = 회전 없음. omit-when-zero 규약 — 0 저장 금지 (§ 13.6) |
+| `absTransform` | `AbsTransform` | 프레임-로컬→P 아핀 변환 (§ 13.2). 입력은 **자기 프레임 로컬 좌표**(자기 absRect 원점 기준). 재귀 합성 `T_parent ∘ Translate(rel) ∘ Spin(W/2,H/2)` |
 | `absTransformS` | `AbsTransform` | S(지면 절대)→P 아핀 — absTransform의 승격 뷰 (§2.2). 지면 절대 좌표를 소비하는 경계 API는 반드시 이 게터를 사용한다 |
 | `contentType` | `FrameContentType` | `'image'` / `'text-frame'` / `'table'` / `null` |
 | `contentElement` | `ImageEngine \| TextFrameEngine \| TableEngine \| null` | 최深 콘텐츠 엔진 |
@@ -445,7 +445,7 @@ interface TextFrameEngineData {
   inheritStyle: InheritStyle      // 부모에서 상속된 스타일 + 부모 치수
   overlayEngines: FrameEngine[]
   parentAbsRect: AbsRect
-  absTransform?: AbsTransform     // 소유 프레임의 S(지면 절대)→P 아핀 (FRAME_ROTATION.md §2.2 승격 계약). undefined = 회전 없음
+  absTransform?: AbsTransform     // 소유 프레임의 S(지면 절대)→P 아핀 (§ 13.2 승격 계약). undefined = 회전 없음
   resources: EngineResources
   parentFrame?: FrameEngine           // 부모 프레임 엔진. 테이블 셀 내부 column/gap 보정용
 }
@@ -606,7 +606,7 @@ static createOrphan(data: TableData): TableEngine  // 부모 없이 생성. appe
 | 멤버 | 타입 | 설명 |
 |------|------|------|
 | `absRect` | `AbsRect` | 셀 절대 rect. `TableEngine.layout()`에서 `parentAbsRect`를 설정하면 페이지 기준 절대 좌표, 미설정 시 테이블 상대 좌표 |
-| `absTransform` | `AbsTransform` | 셀 프레임(셀 absRect 원점 기준)→P 아핀 — `T_S(소유 프레임) ∘ Translate(cellRect.origin)`. 셀 내부 프레임의 rel 좌표가 셀 absRect 원점 기준이므로 같은 프레임의 위임이 필요 (`FRAME_ROTATION.md` §2.2) |
+| `absTransform` | `AbsTransform` | 셀 프레임(셀 absRect 원점 기준)→P 아핀 — `T_S(소유 프레임) ∘ Translate(cellRect.origin)`. 셀 내부 프레임의 rel 좌표가 셀 absRect 원점 기준이므로 같은 프레임의 위임이 필요 (§ 13.2) |
 | `absTransformS` | `AbsTransform` | S(지면 절대)→P 아핀 — 소유 프레임 absTransformS 위임. 셀 absRect 등 절대 좌표의 변환에 소비 |
 | `isDocument` | `false` | 셀 식별 |
 | `gridCalculator` | `GridCalculatorEngine \| null` | 셀 단일 컬럼 그리드 계산기 |
@@ -1172,3 +1172,319 @@ frame.layout(ctx, ...);  // ❌ throw: "FrameEngine has no parent. Call appendCh
 ### 잔존 주의점 (Headless 환경)
 
 Headless(`pdf-gen` 등)에서는 `layout()` 명시적 호출이 필요하다. DOM 환경과 달리 자동 `layout()` 트리거가 없으므로, `layout()` 누락 시 `printPostData` 조회에서 예외 발생. 이 예외는 부분 갱신된 데이터가 인쇄 후처리로 전파되는 것을 차단하는 안전망이다.
+
+---
+
+## 13. 프레임 회전 기하 (Frame Rotation — 엔진 계약)
+
+> **통합 기록**: 본 섹션은 구 독립 설계 문서 `FRAME_ROTATION.md`(2026-09-17 구현 · 2026-11-09 편집 v2 통합 · 2026-11-10 b안 확정)를 2026-11-11 흡수 통합한 것이다. 구현 단계·리뷰·결함 보완 이력은 `FRAME_HISTORY.md` 참조. 편집 인터랙션 계약(리사이즈·이동·마키·앵커 보정)은 `EDITING_LAYOUT.md` § 9, 걸침 프레임과의 결합은 § 14에 있다.
+
+### 13.0 요구사항 (고정)
+
+| # | 요구 |
+|---|---|
+| R1 | 프레임만 회전 (`FrameData.rotation`). 문단/이미지/테이블 개별 회전 불가 |
+| R2 | 회전 원점 = 프레임 border-box 중심 |
+| R3 | 자식은 부모 중심 둘레 **공전** + 자전. 유효 각도 = 체인 합(Σθ) |
+| R4 | 오버랩 평가는 회전된 모양 기준 (쿼드) |
+| R5 | `printPostData`는 모든 하위 요소에 대해 ① 회전 적용 후 지면 절대 좌표 + ② 유효 누적 각도를 계산 |
+| R6 | `rotation=0`일 때 기존 동작과 **byte-identical** — 전체 기존 verify 계열이 회귀 관문 |
+
+### 13.1 좌표 공간 — S / P / T
+
+- **S (skeleton space)**: 기존 병진 체인이 만드는 지면 절대 공간. **엔진 내부 계산(래핑·그리드·오버랩 간격·absRect·라인 rect)은 회전이 있든 없든 전부 S에서 수행한다.** 기존 `absLeft/absTop/absRect/contentAbsRect` 코드는 회전과 무관하다(회전은 표시 파라미터 — 편집 v2 RC-6).
+- **P (true page)**: 회전이 실제 적용된 최종 화면/출력 공간.
+- **T (absTransform)**: S→P를 사상하는 2×3 아핀 행렬 `{a,b,c,d,e,f}` (`x′ = a·x + c·y + e`, `y′ = b·x + d·y + f`). 회전+병진만 허용(스케일/전단 금지 — 역변환 가능성 보장).
+- **불변식**: "S의 어떤 점 p의 P 좌표 = T·p". 엔진 내부는 S, 경계 API만 T를 적용한다.
+
+### 13.2 변환 체인
+
+**재귀 공식** — 앵커는 부모 로컬 `relLeft/relTop`이어야 한다(지면 절대 `absLeft/absTop`을 앵커로 쓰면 조상 병진이 이중 적용된다):
+
+```
+T_frame = T_parent ∘ Translate(relLeft, relTop) ∘ Translate(W/2, H/2) ∘ R(θ) ∘ Translate(-W/2, -H/2)
+T_page  = identity (페이지는 회전하지 않는다 — R1)
+```
+
+- `FrameEngine.absTransform`의 **입력은 자기 프레임 로컬 좌표**(자기 absRect 원점 기준). `absTransform(0,0)` = 프레임 원점의 P 좌표. 중첩 검증 표본: A(100,100) 100×100 θ=90°, 자식 B rel(10,10) 20×20 θ=0 → B 중심 **(180,120)** (`verify-rotation-transform.mjs` 반례 포함).
+- **승격 계약**: 지면 절대 좌표(absRect·char rect·displayRect 등)를 소비하는 모든 경계 API는 `absTransformS = absTransform ∘ Translate(−absLeft, −absTop)` 게터를 소비한다. 프레임-로컬 `absTransform`을 절대 좌표에 직접 적용하면 조상 병진이 이중 적용된다.
+- **θ=0 수렴**: 부모가 병진만이면 `T_frame ≡ Translate(absLeft, absTop)` — 구조적 byte-identity(R6).
+- 회전 중심 = border-box 중심 `(W/2, H/2)`(프레임 로컬). content는 자전 안에서 상대 위치를 유지하며 공전한다.
+
+**소비자 전파 계약** (각 엔진이 받는 변환 — 양변 프레임 일치 필수):
+
+| 엔진 | 수신 변환 | 비고 |
+|---|---|---|
+| `FrameEngine` | `absTransform`(프레임-로컬) / `absTransformS`(절대 소비자용 승격 뷰) | 양쪽 캐시. `rotation` setter → `_generation++`로 무효화 |
+| `TextFrameEngine` | 소유 프레임의 `absTransformS` (`TextFrameEngineData.absTransform` 주입) | char rect 등 지면 절대 좌표에 직접 적용 |
+| `ImageEngine` | 소유 프레임의 `absTransformS` | contentAbsRect/displayRect는 S 공간 좌표 |
+| `TableEngine`/`TableCellEngine` | `TableCellEngine.absTransform` = 소유 프레임 absTransformS ∘ Translate(cellRect.origin) — **셀 프레임 정렬 위임** | 셀 내부 rel 좌표는 셀 absRect 원점 기준이므로 직접 위임하면 셀 오프셋만큼 어긋난다 |
+| `PageEngine` | identity | — |
+
+**유효 각도 (Σθ)**: 유효 각도는 체인 각도의 합이지만 위치는 항상 **풀 행렬**로 계산한다("Σθ 자기중심 회전 + 위치" 근사 금지 — 중첩 회전의 합성은 원격 중심 회전이라 근사로 재구성할 수 없다). 판정용 각도는 합성 행렬의 `atan2(b, a)`로 산출(부동소수 누적 드리프트 방지). 단위는 **도(degree)**, **CSS 관례 — 양의 각도 = 화면 기준 시계 방향**(`rotate(θdeg)`와 동일), 정규화 범위 `[-180, 180)`.
+
+**180° 경계 (fast-path 게이트)**: `inverseRotateDelta`/`isTranslationOnly`의 병진 전용 술어(`|b|,|c| ≤ ε`)는 θ=180°에서도 참이지만(cos π = −1) 180°의 선형부는 `−I`이므로 항등으로 오판하면 이동/리사이즈 방향이 반전되고 `printPostData`에서 회전이 누락된다(화면 회전·인쇄 미회전 비정합). fast-path는 **반드시 `a > 0`을 함께 확인**한다(180° 정규화는 수행하지 않는다). 검증: `verify-rotation-edit-v2.mjs` V2-19 · 변이 M-6.
+
+### 13.3 printPostData 계약
+
+회전 체인에 회전이 하나라도 있으면 각 엔트리는:
+
+```
+rect.x/y = T · (로컬 (0,0))     — 변환 적용된 최종 원점
+rect.w/h = 로컬 크기             — 회전은 크기를 바꾸지 않는다
+rotation = 유효 각도 (도)
+재구성 공식: p_page = (x, y) + R(θ) · p_local   — 외부 PDF 후처리의 cm/Tm 회전 행렬에 직접 대응
+```
+
+- **omit-when-zero**: `Σθ === 0`이면 `rotation` 필드를 생략한다(§ 13.6). `?? 0` 기본값 패턴을 쓰면 모든 엔트리에 `rotation: 0`이 주입되어 print 패리티 스냅샷·`extractData` 라운드트립 byte-identity가 깨진다.
+- char/이미지/테이블 경계: char rect 원점에 `T_para` 적용(문단 엔트리의 유효 각도 상속), 이미지 rect에 `T_frame`, 테이블 `borderEdges`/`diagonals` 끝점에 `T_table` 적용.
+- **항목 정합**: 프레임 항목은 `isTranslationOnly` 게이트, 문단 항목은 `effectiveRotationDeg` 게이트로 rotation 필드를 결정한다 — 한쪽만 적용하면 프레임 rect만 미회전으로 emit되는 항목 간 비정합이 된다(V2-19 표본 10a: 프레임+문단 양쪽 ±180 ≥ 2건 단언).
+- z-order: `printPostData`는 zIndex 오름차순 — 회전은 z-order를 바꾸지 않으며, 회전된 형제 간 겹침도 기존 zIndex 순서가 권위를 가진다.
+
+### 13.4 오버랩 평가 (회전된 모양 기준 — R4)
+
+문단 내부 수학(라인 밴드·x-구간 파트·래핑)은 S 공간에서 전혀 바뀌지 않는다. 회전 오버레이는 오버레이 모양을 **문단 작업 프레임으로 역변환한 볼록 쿼드(quad)**로 판정한다:
+
+```
+rel = T_para⁻¹ ∘ T_overlayS        (양변 모두 S-abs 프레임이어야 한다 — 한쪽만 프레임-로컬이면 상대 판정이 무의미해진다)
+overlay_shape_in_para_frame = rel · overlay_absRect → 볼록 사각형
+```
+
+- 라인 밴드 ∩ 볼록 쿼드 → 볼록성에 의해 단일 x-구간. 쿼드 정점의 밴드 내 y 판정 + 에지-밴드 교차로 O(1) 산출(Sutherland-Hodgman 불필요).
+- **fast-path — byte-identity의 실질 보증**: 상대 변환이 병진 전용(`|b|,|c| ≈ 0 ∧ a≈d≈1`)이면 기존 간격/픽셀 수학 경로를 그대로 탄다. 회전 0 문서 전체 + 같은 회전 체인의 형제(동일 조상 회전)가 이 조건을 만족한다. 상대 각도 ≈0 → 기존 경로, ≠0 → 쿼드 폴백.
+- `textWrapOffset` 패딩은 이미지 로컬에서 확장한 뒤 변환한다(패딩 방향은 이미지와 함께 회전). 상대 회전 존재 시 쿼드 폴백은 패딩 없는 보수 판정(허용 등급).
+- **페어 선택 AABB는 변환된 쿼드의 AABB** — 스켈레톤 absRect AABB는 회전 시 과소 포함(회피 누락 false negative). 쿼드 4코너 기반 AABB는 과대 포함만 유발(안전).
+- **오버랩 해시**(`_computeLayoutInputHash`/`_computePrefixHash`): 오버레이 키에 완전한 **상대 아핀**(또는 변환된 쿼드 코너)을 반영한다 — "각도만"으로는 같은 각도+다른 중심을 구분하지 못한다. identity일 때 기존 키와 동일 값(내부 값이므로 외부 출력 불변 → 기존 verify 유지).
+- **캐시/무효화**: 자기 프레임 회전 변경은 `_layoutCache`를 **유효 유지**(스켈레톤 기하 불변)하고 `_generation++` + host transform 갱신 + 해당 프레임을 overlayElements에 포함하는 문단만 재렌더한다. 자기 자손은 재렌더 불필요(조상 CSS transform은 시각 전용). 오버레이 형제의 회전은 absRect/배열 참조가 불변이므로 상대 아핀 해시 항으로 stale 간격을 방지한다.
+
+### 13.5 DOM 표시
+
+- 프레임 host에 `style.transform = rotate(θdeg)` + `transform-origin: center` — 자식(문단/컬럼/라인/커서/selection/textarea/canvas)은 전부 로컬 좌표라 **표시는 공짜 회전**. ppm 측정(100mm div)은 회전 무영향. `[rotated]` 속성은 관찰점으로 유지된다.
+- **`style.transform` 단일 소유자 — `applyHostTransform()`** (`src/utils/host-transform.ts`): reparent 드래그의 임시 `translate(...)`가 회전을 지우는 충돌을 봉쇄한다. translate+rotate 합성은 이 헬퍼 경로만 쓴다. rotation 인자를 생략하면 요소의 현재 회전을 유지한다 — 생략을 0으로 취급하면 단순 클릭 재선택의 mouseup 정리가 회전 transform을 소거한다(각도 프로퍼티는 잔존하는 비정합 — `verify-rotation-edit.mjs` [7] 단언).
+
+### 13.6 데이터 직렬화 (omit-when-zero)
+
+| 위치 | 규칙 |
+|---|---|
+| `FrameData.rotation` | `undefined` = 회전 없음(기본). **0을 저장하지 않는다** — 주입 시 0이면 필드 소거 |
+| `extractData` | `?? 0` 패턴 금지 — 회전 0이면 필드 생략 (round-trip byte-identity) |
+| printPostData 엔트리 | `Σθ === 0` → `rotation` 생략 + rect는 기존 절대 원점(구 계약 byte-identical) |
+| 오버랩 해시 키 | 상대 아핀 항은 identity일 때 기존 키와 동일 문자열 |
+| 소비 규약 | 회전 판정은 항상 `(rotation ?? 0)` **소비 시점** 규약만 사용 |
+
+### 13.7 포함 클램프 (회전 AABB)
+
+회전 프레임의 **회전 AABB**(`rotatedAabbOf()`)가 부모/페이지를 벗어나는 정책: 회전 AABB 기반 클램프를 적용한다. 비클램프 시 (a) page-mount footprint 측정(`getBoundingClientRect / scale` 분수 px) 오동작, (b) 가상화 히스테리시스 붕괴, (c) 인쇄 블리드가 발생한다. static 높이 클램프(`maxTop = floor((editableTextHeight − fontSize)/lineHeight) − height + 1` 등)는 스켈레톤 그대로 — **회전은 클램프 이후 시각 효과로만 작용한다**(RULES.md § 1.8 원칙 유지). 편집 경로의 클램프 상세(오버행/2 확장·앵커 보정과의 결합)는 `EDITING_LAYOUT.md` § 9.
+
+### 13.8 검증
+
+| 스크립트 | 항목 | 커버 |
+|---|---|---|
+| `verify-rotation-transform.mjs` | 44 | 재귀 공식·중첩 반례·θ=0 항등·셀 프레임 정렬 |
+| `verify-rotation-print.mjs` | 29 | 재구성 공식 물리적 동치·omit-when-zero |
+| `verify-rotation-overlap.mjs` | 46 | 상대 아핀 해시·쿼드 스캔라인·엔진 end-to-end |
+| `verify-rotation-edit.mjs` | 25 | 클릭 수렴·가드 v2 전환 단언·reset 회전 유지 계약 |
+| `verify-rotation-edit-v2.mjs` | 45 | 편집 v2 전체(역회전·앵커 보정·클램프·커서·180°) |
+| `verify-cross-page-rotation.mjs` | 20 | 회전 걸침 descriptor 기하 (§ 14.4) |
+| `verify-rotation-reparent.mjs` | 5 | 회전 프레임 reparent |
+
+- 기존 회귀 코퍼스의 피처는 **회전시키지 않는다**(byte-identity 관문). 회전 케이스는 위 신규 스크립트로 분리한다.
+- `verify-visual-render.mjs`는 rect 기반이므로 회전 피처 추가 금지(AABB 오판) — 회전의 진실은 쿼드 기반 스크립트로만 검증한다.
+
+---
+
+## 14. 다중 면 걸침 프레임 (Cross-Page Span — 엔진 계약)
+
+> **통합 기록**: 본 섹션은 구 독립 설계 문서 `CROSS_PAGE_FRAME.md`(rev 3~7 · 2026-11-08 R0~R4 구현 완료 · 2026-11-09 rev 7 연속 공간 전환 · 2026-11-10 b안 회전 단일화)를 2026-11-11 흡수 통합한 것이다. 실패 분석·결함 보완 이력(B-1~B-44)은 `FRAME_HISTORY.md` 참조. 편집 인터랙션(4경로 전환·프리뷰·콘텐츠 실시간 재래핑)은 `EDITING_LAYOUT.md` § 13, insert 드래그는 `EDITING_INSERT.md`, 성능 예산은 `PERFORMANCE.md` § 13에 있다.
+
+### 14.0 6대 계약 (C-1 ~ C-6 — 위반 시 구현 중단)
+
+| # | 계약 | 내용 |
+|---|---|---|
+| **C-1** | **기하 단일 소스** | 편집 기하(면 소속·행 판정·스냅·인코딩)는 `SpanGeometryService`(§ 14.3, mm 순수 함수)가 유일 소스. `getBoundingClientRect()` 기반 면/행 판정 금지 |
+| **C-2** | **콘텐츠 무지** | 텍스트/이미지/표 콘텐츠 엔진 내부에 걸침 코드 0 — 분기·필드·가변 API 전부 금지. 콘텐츠는 부모 프레임의 해석 기하를 기존 채널(`contentAbsRect`, `column`/`gap`, `inheritStyle`)로 빌드 시점에 1회 소비한다 |
+| **C-3** | **제스처 무변이** | 제스처(rAF) 중 금지: 선언 데이터·descriptor 변이, `DocumentEngine.layout()` 호출, 호스트 `scaleX/scaleY`. 허용: 인라인 박스 기하 프리뷰, `TransientOverlay` 주입+`renderForDrag`, **단일 스팬 콘텐츠 재래핑**(§ 14.7·`EDITING_LAYOUT.md` § 13). 커밋(mouseup) 시 `documentElement.layout()` 정확히 1회 |
+| **C-4** | **상태 총화** | 걸침 해석+레지스트리+foreign overlay 주입은 `hadSpans \|\| hasSpans`(sticky)일 때 매 문서 레이아웃마다 실행 — presence-gate 금지. 쌍 열거는 토폴로지 버전(§ 14.8) 변경 시만 |
+| **C-5** | **WYSIWYP** | 프리뷰는 **커밋될 FrameData를 인코더로 산출하고 그것을 해석기에 통과시켜 렌더한 결과**만 보여준다. 프리뷰와 커밋이 다른 계산 경로를 갖는 것 자체를 금지 |
+| **C-6** | **검증은 fidelity** | 출구 기준은 descriptor 필드값이 아니라 기하 동등(프리뷰≡커밋)·콘텐츠 동등(같은 폭 일반 vs 걸침)·성능 수치·기존 코퍼스 회귀 |
+
+### 14.1 용어 · 좌표계
+
+| 용어 | 정의 |
+|---|---|
+| **면(page)** | 스프레드 슬롯의 한 페이지. 명시 `pageNumber`가 없으면 `_layoutPageOrder`와 동일하게 미사용 양의 정수를 순서대로 가상 부여 |
+| **소유 면 A** | 걸침 프레임 데이터가 사는 면. 축정렬 스팬에서 항상 최좌측(정규화 보장) |
+| **걸친 면 D₁..Dₙ** | 소유 면 우측으로 프레임이 걸치는 면들. `destCount = n` |
+| **거터 Fᵢ** | 인접 슬롯 폴드 i의 접합부. rev 7 연속 공간에서는 콘텐츠 기하에 **주입되지 않는다**(인쇄 물리 경계 클립이 유일한 면 분리 지점 — § 14.9) |
+| **소유-로컬 mm** | 소유 면 좌상단 원점. 기존 페이지 절대 좌표와 동일 |
+| **행-로컬 mm** | 행의 슬롯 0 좌상단 원점(`colStarts[pos]`). 면 j 로컬 `x′ = x − leftMm(j)`. **편집 서비스의 기본 좌표계** |
+| **렌더 사각형** | 소유-로컬에서 프레임이 실제 페인트되는 사각형(회전 프레임은 선언 사각형 + 회전) |
+
+**행·슬롯 배치 공식** (`LayoutDocumentElement._layoutPageOrder`와 100% 일치 — `verify-row-table.mjs`가 드리프트를 단언):
+
+- `spread = Math.max(1, docMeta.spread || 1)`, `docWidth = docMeta.width`, `lead = (docMeta.pageStart ?? 'right') === 'left' ? 0 : spread − 1`.
+- 가상 `pageNumber`에 대해 `slot = (pageNumber − 1) + lead`, `row = floor(slot / spread)`, `pos = slot % spread`.
+- 슬롯 컬럼 폭(pitch) = 해당 슬롯 면 폭 `Math.max(docWidth, page.width || docWidth)`(빈 슬롯이면 `docWidth`).
+- `leftMm(page) = colStarts[pos] = Σ pitch(c < pos)`. 같은 행 면 i, j (j ≥ i) 사이 오프셋 `offset(i→j) = leftMm(j) − leftMm(i)` — `pageStart: 'right'` 0행 빈 슬롯에서도 DOM `page.style.left` 차이와 오차 0.
+
+### 14.2 데이터 모델 — descriptor(선언형) + 레지스트리(파생)
+
+**descriptor** (`FrameData.crossPage` — `CrossPageDescriptor`):
+
+```ts
+type CrossPageDescriptor = {
+  direction: 'next';        // 항상 'next' (소유 면 = 최좌측 정규화)
+  destCount: number;        // 걸친 면 수 n ≥ 1
+  destWidth?: number;       // [static] 끝 면에서 차지할 단 수
+  destWidthMm?: number;     // [absolute] 끝 면 content 좌측에서의 mm 폭
+};
+```
+
+- 적용 대상: **면 직속 프레임만**(중첩 프레임 descriptor는 소거 D5). position별 필드: static → `destWidth`, absolute → `destWidthMm`(반대쪽 필드는 무시+warn).
+- **회전 프레임의 descriptor는 보존·해석된다(b안 — 2026-11-10 확정)**: 회전은 표시 파라미터(§ 13)이고 descriptor는 S-공간 선언이므로 회전과 무관하다. 과거의 "회전 자동 걸침(SAT)" 모델과 D3 descriptor 소거는 **폐기**됐다 — 회전 걸침의 생성·해석·소거 어디에도 회전이 개입하지 않는다.
+- **round-trip 계약**: descriptor는 `_data`에 선언형으로만 존재(`FrameEngine.extractData`의 spread가 보존). 파생 값(스팬 렌더 폭·그리드)은 `extractData`가 절대 반환하지 않는다. undo/redo·앱 `normalizeDocumentData`(spread 기반)는 descriptor를 자연 보존한다.
+- 인코더/스팬 전환은 저장 `zIndex`를 **변형하지 않는다** — 렌더 z는 `renderZIndex`가 소유한다(§ 14.8).
+
+**파생 레지스트리** (`PageEngine.crossPageInbound` — 저장 금지, 매 레이아웃 소거 후 재생성):
+
+```ts
+type CrossPageInboundEntry = {
+  frameId: string;
+  ownerPageNumber: number;
+  zIndex: number;                  // renderZIndex (선언 z + 1)
+  rotationDeg?: number;           // 회전 표시 전달 (§ 13)
+  contentType: 'text-frame' | 'image' | 'table' | null;
+  textWrapMode: 'contour' | 'bounding-box' | 'none';
+  renderRectLocal: MmRect;         // 이 면 로컬 mm (음수 x 허용)
+  renderRectOwner: MmRect;         // 소유-로컬 원본 (인쇄·재인코딩 기준)
+  sourceFrameEngine: FrameEngine;
+};
+```
+
+**피처 플래그**: `crossPageSpan`(`DocumentEngine`/`LayoutDocumentElement`, 기본 OFF). OFF 시 `_resolveCrossPage` 즉시 반환 — 0비용·비걸침 문서 byte-identical. `apps/pdf-gen`은 `extractPostData`에서 플래그를 ON 한다(descriptor 없는 문서 no-op).
+
+### 14.3 SpanGeometryService (`src/engine/cross-page-geometry.ts`)
+
+편집 기하의 **유일 소스**(C-1). 전 함수가 순수·mm 기반·Node 테스트 가능. 컨트롤러는 화면 좌표(px)를 진입 시 1회만 행-로컬 mm로 변환하고 이후 모든 판정은 서비스가 수행한다.
+
+- `buildRowTable(docMeta, pages)` → `Map<pageNumber, RowPageEntry>` — 행 구성·면 좌표(mm)의 유일 소스. **입력 소스 주의**: `DocumentEngine`은 생성 시 `_data.children`을 분리하고 `adoptPageEngines`로 페이지를 보유하므로 `buildRowTable(this._data, this._pageEngines.map(pe => pe.data))`로 호출한다.
+- `rowPagesOf(table, ownerPageNumber)` → 같은 행 면들(pos 오름차순). `pageAtRowX(rowPages, xMm)` → 닫힌 구간 `[leftMm, leftMm + widthMm]` 판정, **경계 x는 좌측 면 소속**(폴드 정확히 끝나면 일반 프레임). mm 공간은 정확하므로 px tolerance 불필요.
+- **4경로 인코더** — 입출력 계약 통일(입력 = 행-로컬 mm 사각형(정규화됨) + 기존 FrameData, 출력 = `{ ownerPageNumber, frameData }`에 descriptor 포함/소거 반영):
+  - `encodeSpanInsert(rowPages, dragRectRowMm, position)` — `null` = 단일 면 드래그 → 기존 일반 insert 경로.
+  - `encodeSpanResizeRight / encodeSpanResizeLeft` — 끝점이 소유 면 내로 들어오면 descriptor 소거(명시적 전환), 다른 면이면 `destCount`/`destWidth`(또는 `destWidthMm`) 갱신. 좌측은 **소유 면 변경**(재부모+재인코딩): 새 좌단이 다른 면이면 새 소유 그리드로 left/top 재스냅하고 구 스팬 우측 종점을 보존한다. **비걸침→걸침 전환 시** descriptor가 없으므로 끝 면 폭을 기존 우측 끝점(단 수/mm)에서 유도한다(기본값 1 폭수 축소 방지).
+  - `encodeSpanDrop / encodeSpanCollapse` — 드롭 사각형이 같은 행 2+ 면과 실질 교차(교차 폭 > 1mm) → 스팬 배치(소유 = 최좌측 교차 면), 1면 내 완전 포함 → 단일 면 배치(이때만 descriptor 소거). **단수 보존 시맨틱**: static 드롭/수렴은 렌더 mm 폭이 아니라 **선언 총단수**(소유 잔여 + 체인 면 단수, 비걸침이면 `width`)를 직접 이전한다 — 단 너비가 다른 이기종 그리드에서 mm 폭은 단수의 충실한 캐리어가 아니다. absolute는 선언 mm 폭을 가감 없이 통과한다(거터 포함이 데이터 모델 자체).
+  - `encodeSpanFromProperty(frameData, destCount, destWidth?, destWidthMm?)` — 속성 UI의 0→N 생성 / N→0 소거 / 수치 변경.
+- **스냅 규칙**(position별 — 프리뷰·커밋 공통): static 좌측 = 소유 면 그리드 **단 경계**, 우측 = 끝 면 **단 우측 경계**, 상/하 = 소유 면 **라인 스냅**(최소 1라인). absolute는 자유 mm(최소 1라인 상당). 방향 정규화(`left = min(sx,ex)`)는 서비스에서 1회 — 상방향/좌방향 드래그 부정합 원천 봉쇄.
+- **WYSIWYP(C-5)**: insert·resize·move 프리뷰는 인코더 출력 `FrameData`를 `resolveCrossPage`에 통과해 얻은 렌더 사각형으로만 그린다. 프리뷰 요소와 커밋 결과가 다른 계산 경로를 갖는 코드는 리뷰에서 즉시 거부한다.
+
+### 14.4 해석기 (`resolveCrossPage` — `src/engine/cross-page-span.ts`)
+
+```ts
+resolveCrossPage(docMeta, pages, ownerPageIndex, frameData, isTopLevelOnPage = true): CrossPageResolution | null
+// CrossPageResolution = { pageNumbers, pageIndices, offsets, renderRect, spanWidthMm,
+//                          totalColumns?, ownerPageNumber, ownerPageIndex }
+```
+
+- **축정렬 기하**(descriptor 경로): static `startLocalMm = G₀.columnCoords[left].x1`(coords는 패딩 포함 좌표 — 이중 가산 금지), `endLocalMm = Gₙ.columnCoords[destWidth − 1].x2`, `spanWidthMm = (Eₙ.leftMm − E₀.leftMm) + endLocalMm − startLocalMm`. 수직 `topMm = coords[left].y1 + top·lineHeight`, `heightMm = height·lineHeight − (lineHeight − baselineHeight)`(RULES.md § 1.8 — 마지막 라인 lineGap 제외). absolute `startLocalMm = relLeft 규약`(프레임 자체 `paddingLeft + left` — 페이지 그리드 패딩과 이중 가산 금지), 끝 면 폭 `destWidthMm` 클램프 `[1, editableWidth]`.
+- **연속 균등 단 (rev 7)**: 스팬 프레임의 내부 그리드는 렌더 사각형을 **하나의 연속 사각형**로 취급한다 — 면 경계 거터·면별 단폭은 콘텐츠 기하에서 완전히 제거된다(C-2 기하 레벨). `FrameEngine._spanGridOptions(span)`이 그리드 구성의 단일 소스다:
+  - **static**: `columns: totalColumns`(number) + `gap: 소유 면 그리드 gaps[0] ?? 0` — number 컬럼 경로가 `(spanWidth − 패딩 − Σgap)`을 N균등분(일반 프레임의 균등 단과 동일 구성). 거터 무주입, 이동 시 gap 불변, 단 폭 변화는 전단 균등(ΔW/N) → **방향성 쏠림이 구조적으로 불가능**.
+  - **absolute**: `columns: [spanWidthMm]`, `gap: []` — 1단 전폭(다단은 textFrame 자체 `column` 선언이 소유).
+  - **커스텀 단 보호**: `column: 1` 제목 프레임(draw-title)이나 사용자 지정 단(`typeof column === 'number'`)은 해석 `editableWidth` 위에서 해당 단 수를 유지한다(6단으로 강제 쪼개짐 방지).
+- **소거 규칙** — 해당 시 `delete frameData.crossPage` + logger.warn 후 일반 단일 면 프레임으로 폴백 렌더·인쇄(데이터 거부 아님): **D1** `destCount < 1` 또는 소유 면 우측 같은 행에 destCount개 면 부족(행 초과) · **D2** 슬롯 `pos`가 1씩 연속 증가하지 않음 · **D4** static `left < 0 \|\| left ≥ G₀.columnCount` · **D5** 면 직속 프레임이 아님(`!isTopLevelOnPage`).
+- **회전 프레임**: descriptor 기반으로 비회전과 **동일하게** 해석한다 — 회전은 `rotationDeg`(레지스트리)·print 스니펫·호스트 `rotate(θ)`로 표시에만 전달된다.
+
+### 14.5 문서 레이아웃 파이프라인 (`_resolveCrossPage`)
+
+매 문서 레이아웃의 실행 순서(피처 플래그 ON일 때):
+
+```
+DocumentElement.layout() ① _layoutStructure → dirty 면만 page.layout() → ①b _layoutPageOrder → adoptPageEngines
+DocumentEngine.layout() = _ensureAutoThreads() → [② _resolveCrossPage — _layoutThreads 직전 삽입] → _layoutThreads()
+  ② a. buildRowTable         b. descriptor 검증(§ 14.4 소거 규칙)
+     d. 각 PageEngine.crossPageInbound 소거 후 재생성
+     e. 소유 FrameEngine.applyCrossPageSpan(override | null) (§ 14.7)
+     f. _buildForeignOverlays 쌍 계산 + PageEngine.setForeignOverlays 주입(§ 14.8)
+        → 관여 면 refreshOverlaysAfterCrossPage + _syncSpanForeignOverlays(§ 14.8)
+  ③ _layoutThreads — stories만 배분한다. 비-스레드 프레임은 ②-e의 명시적 재래핑이 담당
+DocumentElement.layout() ④ _syncCrossPageDomState:
+     a. 관여 면 containment 토글(§ 14.6)   b. 가상화 pin 갱신   c. 스팬 상태 변경 프레임 refreshCrossPageLayout
+     d. foreignOverlays가 변경된 면(clean 면 포함)의 자식 textFrame scheduleRender
+```
+
+- 비걸침 문서(플래그 OFF 또는 sticky 무스팬)는 ②가 **0비용**이어야 한다(byte-identity).
+- **T-트리거**: 걸침 영향 변경 직후 반드시 `documentElement.layout()` 동기 호출 — **T1** insert 생성 직후 · **T2** move/reparent·소유 면 변경 직후 · **T3** 좌/우 리사이즈 커밋 직후 · **T4** rotation 설정/변경 직후 · **T5** 속성 UI 변경 직후 · **T6** 면 추가/삭제/재배치 직후 · **T7** 관여 프레임 zIndex/role 변경 직후. undo 복원·앱 `element.data = applied` 재주입 경로도 문서 레이아웃을 돌린다(`verify-cross-page-fidelity` round-trip 게이트).
+
+### 14.6 렌더링 — Option C
+
+- **Option C**: 소유 면에서 넓게 **한 번만** 그린다. 투영(projection) 요소·히트 라우팅·커서 미러는 **존재하지 않는다**(구현 금지 — 1차 실패의 원인). 빈 프레임 placeholder 점선·히트/선택/리사이즈 핸들/커서/IME는 소유 면 실제 요소에서 동작한다.
+- **containment 완화** `page.setSpanActive(active)`: 관여 면(소유+걸친 면 전부 — 레지스트리에 owner 포함)은 `contain = 'style'`, 비관여 면은 현행 `'layout paint style'` 유지(페인트 성능 보존). `page._applyStyle()`가 contain을 무조건 덮어쓰지 않도록 `_spanActive` 단일 소스로 계산한다.
+- **오버플로 표시**: 걸침도 비걸침과 동일한 **호스트 boxShadow**(`text-frame.element.ts _applyStyle` 인라인 스타일)로 표시한다 — rev 7 연속 공간이 거터를 폐지했으므로 스팬 호스트 박스도 콘텐츠 전폭이고, 렌더 모드(DOM/canvas)·회전과 무관하다. "마지막 단 하단" 특수 분기는 composite 거터 모델의 잔재로 제거됐다.
+- **가상화 pin**: 걸친 면이 마운트 대상이면 소유 면을 `PageMountManager` pin한다 — 소유 면 park 시 스팬이 통체로 증발하는 문제를 구조적으로 방지(`setCrossPageOwnersResolver`, `LayoutDocumentElement.setMountManager`). 상세는 `PERFORMANCE.md` § 11·§ 13.
+- 배치 전제 감사(A1~A8): A1 호스트 스태킹 컨텍스트 부재 · A2 줌 transform이 문서 레벨(공유 조상) · A3 `_root` 내 `position:fixed` 부재 · A4 contain 제거 무해성 · A5 벤치마크 전후 비교 · A6 의도치 않은 넘침 회귀 없음 · A7 행 내 페이지 상단 정렬 · A8 걸침 프레임 렌더 z ≥ 1.
+
+### 14.7 콘텐츠 무지 구현 (C-2 — `applyCrossPageSpan`)
+
+**`FrameEngine.applyCrossPageSpan(span: CrossPageSpanOverride | null, ctx?)`** — `DocumentEngine._resolveCrossPage`(커밋)와 `_applySpanContentPreview`(제스처 중 프리뷰)만 주입/소거한다:
+
+- `CrossPageSpanOverride = { renderRect, spanWidthMm, spanHeightMm, totalColumns?, ownerPageIndex? }`. 이전 override와 동등하면 no-op. 변경 시 `_crossPageSpan` 갱신 + `_generation++` — 단, **`_dirty`는 세우지 않는다**(스냅숏 경계는 커밋이 소유).
+- `absLeft/absTop/absWidth/absHeight/absRect/contentAbsRect`는 **해석값 반환**(스팬 활성 시 renderRect 기반, 아니면 선언 기반). `absTransform`은 스팬 시 병진 앵커를 `absLeft/absTop`(소유 면 로컬)로 삼는다(§ 14.8 논리 소유 면).
+- **그리드 일원화**: `FrameEngine.gridCalculator`(`isFrame: true`, `frameEl._model`)를 `activeSpanGridOptions`로 **in-place 갱신**한다(참조 동일성 유지 — `_propagateInheritStyle`의 `parentWidth = _model.editableWidth`, `text-frame.element._layoutStructure`의 `parentModel.columnWidth/gaps` 조회가 모두 단일 소스로 정합). `GridCalculatorEngine`이 첫/끝 단 패딩을 자동 차감하여 불변식 **I-1**(`contentAbsRect.width == spanWidth − 좌우 패딩`)·**I-2**(`Σ columnWidths + Σ gaps == contentAbsRect.width`)가 항상 성립한다. DOM은 `refreshCrossPageLayout()`(커밋 후에만 호출 — 제스처 rAF 금지)이 같은 옵션을 소비한다.
+- **자식 엔진 동기화**: TextFrame은 갱신된 GC의 `columnWidth/gaps`(또는 사용자 지정 단)로 구조 동기화. **ImageEngine은 재빌드 금지**(pdf-gen의 `rgbaData` 보존) — 기존 엔진의 `contentAbsRect`/`absTransform` 갱신 후 `layout()`만 호출. TableEngine은 `layout()` + `buildCellFrameEngines()` 재실행. 콘텐츠 엔진 파일 3종은 걸침 코드 0이어야 한다(C-2).
+- **직렬화 가드(`_declaredTextGeometry`)**: 빌드 시 선언 단 의도(그리드 정렬이면 `undefined`, 사용자 지정이면 그 값)를 메모하고 `extractData`가 **항상**(스팬 상태 무관) 선언값으로 치환해 반환한다 — 구체화된 column 폭 배열이 이동 커밋 재주입으로 유입되어 그리드 정렬을 영구 소실하는 것을 구조적으로 차단한다. 인코더도 전환 시 자식 텍스트 `column: undefined, gap: undefined`로 초기화해 새 그리드를 깨끗하게 상속받게 한다.
+- **단일 면 임시 오버라이드(`_transientSizeOverride` + `applyTransientSize()`)**: 비스팬 프레임의 **크기 전용** 임시 오버라이드 — 타 면 착지 드래그 중 목표 면 단 피치의 착지 폭을 콘텐츠·transient 오버랩에 실시간 전파한다. 위치(`absLeft/absTop`)·라우팅(`crossPageSpan` getter)·스팬 reverse는 선언값 유지, `_crossPageSpan`과 **상호 배타**(엔진이 강제 — `applyCrossPageSpan`이 상대를 소거), 커밋/ESC 전에 반드시 해제한다(printPostData가 `absRect`를 읽으므로). 회전 프레임에서 `absTransform`의 spin 중심은 **선언 크기**로 고정한다(착지 크기로 회전 중심이 어긋나 char 좌표·오버랩·print가 틀어지는 것 방지 — 병진 앵커 relLeft/relTop와 일관, 비활성 시 `absWidth === _declaredAbsWidth()`라 byte-identical).
+
+### 14.8 오버랩 — 양방향 대칭 쌍 + 단일 게이트웨이
+
+- **규칙(D-7)**: "모든 텍스트 프레임(및 표 셀·중첩 프레임 내부 텍스트)은 z가 자신보다 **엄격히 높은** 교차 프레임을 피해 흐른다 — 면 소속 무관. 동일 z 타이는 무회피." 정방향(소유 면 스팬 → 걸친 면 텍스트)·역방향(걸친 면 고-z 프레임 → 소유 면 스팬 텍스트)·스팬×스팬이 **하나의 대칭 공식**으로 해결된다: 교차 시 소스를 대상 면 로컬로 병진한 foreign 소스를 대상 면 `foreignOverlays`에 등록(`(P_a, U.id)` 중복 제거). 같은 소유 면 형제는 기존 intra-page `overlayElements`가 담당한다.
+- **주입 단일 경로**: `FrameEngineParent.foreignOverlays`(선택 필드 1개 — PageEngine만 제공) → `FrameEngine.overlayElements` getter가 `[...siblingFramees, ...foreign]`로 병합한다. `instanceof PageEngine` 금지(순환 import — `isDocument` 덕타이핑 유지), `siblingGenSum`은 `childFrameEngines`만 합산, `parentOverlay` 분기(중첩 프레임 상위 전파)는 보존. 모든 소비자(Node `_refreshTextFrameOverlays`·DOM 구조/렌더·표 셀·중첩 프레임)가 로직 0줄로 자동 소비한다.
+- **합성 소스 = `TransientOverlay` 캐스팅 선례**: `new TransientOverlay(sourceFrameEngine, translatedRect) as unknown as FrameEngine`(신규 타입 금지). 필수 위임 2건: `get zIndex()` → 소스의 **`renderZIndex`**(선언 z를 위임하면 승인된 쌍이 게이트에서 이중 탈락), `get childEngines()`(컨테이너 프레임 `contentType === null` 분기 크래시 방지). 회전 소스의 병진 AABB는 `rotatedAabbOf()`가 자동 정합한다.
+- **필터 단일 루틴** (`src/engine/overlay-filter.ts`): `filterOverlayCandidates`가 3-게이트 — z 비교(`renderZIndex` 엄격 초과) · wrapMode(`getOverlayWrapMode`: image `?? 'contour'`, text-frame `?? 'bounding-box'`, 컨테이너는 자식 TextFrameEngine 위임, table `'bounding-box'` / `'none'` 제외) · 기하 교차(`rotatedAabbOf`) — 를 커밋 경로(`overlayElements`)와 드래그 경로 양쪽에 동일 적용한다. **오버랩 병합·갱신의 단일 소스는 `PageEngine.refreshTextFrameOverlay`**(내부 `computeOverlayForTextFrame`) — 엔진 일괄 갱신과 DOM 문단 `render()`가 같은 메서드를 호출하므로 z-게이트 누락·`absTransformS` 인자 누락이 구조적으로 재발하지 않는다.
+- **토폴로지 캐시**: 쌍 시그니처 `{frameId, ownerPageIdx, pageIndices[], renderZIndex, textWrapMode}` + **프레임 AABB(`rotatedAabbOf`)** 를 키로 한다 — 기하 변화(이동)도 쌍 재열거를 유발하고(누락 방지), 타이핑 등 기하 불변 경로는 캐시 히트한다. sticky 클린업(D-20): 마지막 스팬 소거 시 이전 관여 면 전부에 빈 목록을 주입해 유령 회피를 봉쇄한다.
+- **렌더 z 단일 규칙 (D-12)**: `renderZIndex = role('ad' 91000 / 'header' 91001) ?? (선언 z + 1)` — 단조 변환이라 오버랩 위/아래 판정이 선언 z 비교와 동일하면서 걸침 조건 분기가 소멸하고 배경(페이지 `:host` z=0) 위 배치가 보장된다. **페인트·회피·인쇄는 전부 `renderZIndex`만** 소비하고, 선언 `zIndex`(0~90000)는 사용자 순서(bring-to-front·reparent·role 복원·직렬화) 전용이다.
+- **논리 소유 면(역방향)**: 소유 면 ≠ 물리 부모인 스팬(좌향 드래그로 소유 면이 전환된 제스처 중 상태)은 `CrossPageSpanOverride.ownerPageIndex` 기준으로 쌍을 재배정하고, `FrameEngine`에 `_spanForeignOverlays`(논리 소유 면 오버레이 목록)를 주입한다. **`CrossPageSpanOverride.renderRect`는 항상 소유 면 로컬** — 걸침 유지·단일 면 수렴 양 분기 공통(오버랩 판정 좌표계가 소유 면 전환과 무관하게 정합). `_spanForeignOverlays`는 드래그 경로(`refreshForeignOverlayPreview`)와 커밋 경로(`_resolveCrossPage`) 양쪽에서 `_syncSpanForeignOverlays`로 재동기화되며, forward(소유 면 == 물리 부모) 복귀 시 `clearSpanForeignOverlays()`로 즉시 소거한다(stale 역방향 좌표 누수 방지).
+- **드래그 중 stale 위치 제외**: `draggedFrameIds` = transient 파생 + 커트롤러 등록(reparent transform 드래그 — 엔진 `_data` 좌표가 구 컨테이너 기준으로 stale)의 **합집합**. 형제/foreign 쌍 열거에서 제외하고, 커밋 레이아웃 전에 반드시 해제한다(커밋 프레임 오판정 방지). 스팬 프레임은 기하가 override로 라이브라 제외 대상이 아니다.
+- **제스처 중 foreign 프리뷰**: `_applySpanContentPreview`(move/resize 공용)가 `applyCrossPageSpan` 직후 `DocumentEngine.refreshForeignOverlayPreview()`를 호출한다 — 전체 `layout()` 없이 행 테이블 + 쌍 재열거 + 관여 면 갱신만 수행해 타 면 이미지 회피가 드래그 중에도 실시간 적용된다(G-6: 제스처 중 `DocumentEngine.layout()` 0회 유지).
+
+### 14.9 인쇄 (WYSIWYP)
+
+- **파이프라인**: 스팬 프레임은 소유 면의 일반 `printPostData` 아이템 배열에서 제외하고 `DocumentEngine.crossPagePrintSnippets`(아이템 + 관여 면별 `{pageNumber, zIndex, localLeftMm, localTopMm, widthMm, heightMm, rotationDeg}`)로 1회 추출한다(중복 출력 방지).
+- **pdf-gen 렌더**: 동일 아이템을 관여 면별로 물리 페이지 경계(`[0, 0, pageW, pageH]`) 클립 후 대상 면 로컬 좌표에 그린다 — 서브-PDF embed 대신 **동일 아이템 직접 그리기**(벡터/텍스트 결과 동일, 교차 문서 embed 불필요). z 순서는 `buildDrawUnits`로 메인 아이템과 스니펫을 zIndex 오름차순 안정 병합해 고-z 로컬 프레임/광고가 걸침 위에 그려진다.
+- **면 경계 클립 = 유일한 면 분리 지점 (rev 7 명문화)**: 편집기 화면(연속 공간)이 진실이며, 인쇄는 물리 면 경계로 자른다 — **거터 영역에 놓인 콘텐츠(텍스트 포함)는 해당 물리 면에 출력되지 않는다**(연속 공간을 요구한 설계 선택의 귀결).
+- 회전 스팬은 선언 폭 로컬 스니펫 + `rotationDeg` 배치로 처리하며, 우→좌 bleed(회전 프레임이 좌측 면으로 삐져나옴)도 양면 스니펫 클립으로 인쇄한다.
+- **비걸침 인쇄는 현행과 byte-identical**(`verify-cross-page-print-node.mjs` 게이트).
+
+### 14.10 스레딩
+
+thread 엔진/자동 체인 스플리터는 **변경 금지** — 걸침 텍스트 프레임은 "연속 균등 단이 주입된 넓은 텍스트 프레임"일 뿐이다(용량 계산을 프레임 엔진에 위임하는 구조가 그대로 동작). 요구사항은 문서 레이아웃 순서 하나(② 스팬 적용 → ③ 스레드 배분). 시나리오 5종(노말↔걸침 체인 전환·자동 체인 걸침 포함·타이핑 prefix 캐시·print 패리티)은 `verify-cross-page-threading.mjs`가 방어한다. 상세는 `TEXT_ENGINE.md` § 27.
+
+### 14.11 핵심 소스 파일
+
+| 파일 | 역할 |
+|---|---|
+| `src/engine/cross-page-geometry.ts` | `SpanGeometryService` — 행 테이블·4경로 인코더·스냅 (§ 14.3) |
+| `src/engine/cross-page-span.ts` | `resolveCrossPage`·소거 규칙·`CrossPageInboundEntry` (§ 14.4) |
+| `src/engine/document-engine.ts` | `_resolveCrossPage` 파이프라인·`_buildForeignOverlays`·`_syncSpanForeignOverlays`·`refreshForeignOverlayPreview`·`crossPagePrintSnippets` (§ 14.5·14.8·14.9) |
+| `src/engine/page-engine.ts` | `crossPageInbound` 레지스트리·`setForeignOverlays`·`refreshTextFrameOverlay`·printPostData 스팬 분리 (§ 14.8·14.9) |
+| `src/engine/frame-engine.ts` | `applyCrossPageSpan`·`_spanGridOptions`/`activeSpanGridOptions`·`renderZIndex`·`overlayElements` 게이트웨이·`_declaredTextGeometry` 가드·`_transientSizeOverride`·`_spanForeignOverlays`/`clearSpanForeignOverlays` (§ 14.7·14.8) |
+| `src/engine/overlay-filter.ts` | `filterOverlayCandidates`·`getOverlayWrapMode` (§ 14.8) |
+| `src/engine/transient-overlay.ts` | foreign 합성 소스(캐스팅 선례 + `renderZIndex`/`childEngines` 위임) |
+| `src/edit/span-edit-context.ts` | 걸침 편집 공유 기하 문맥(컨트롤러측 — `EDITING_LAYOUT.md` § 13) |
+| `src/components/layout/document.element.ts` | `_syncCrossPageDomState`·`setMountManager`/소유 면 pin resolver |
+| `src/components/layout/page.element.ts` | `setSpanActive` |
+| `src/components/layout/frame.element.ts` | descriptor plumbing(`data`/`_rawData`/`_layoutStructure`)·`refreshCrossPageLayout`·`renderZIndex` 위임 |
+| `src/utils/page-mount-manager.ts` | `setCrossPageOwnersResolver` pin (§ 14.6) |
+
+### 14.12 DO NOT (엔진 관점)
+
+1. `getBoundingClientRect()` 기반 면/행 판정 — 금지(서비스 mm 테이블만, C-1).
+2. 콘텐츠 엔진(`text-frame-engine.ts`/`image-engine.ts`/`table-engine.ts`) 내 걸침 분기·필드·가변 API(`setCrossPageColumns`류) — 금지(C-2).
+3. 제스처(rAF) 중 선언 데이터·descriptor 변이, `applyCrossPageSpan`의 `_dirty` 설정 — 금지(커밋 1회, C-3).
+4. composite(면별 단 슬라이스 + 거터 gap) 재도입 — 금지(스팬 내부 그리드는 `_spanGridOptions`의 연속 균등 단만).
+5. 호스트 `<x-layout-frame>`에 `transform: scaleX/scaleY` 리사이즈 프리뷰 — 금지(핸들/라벨/글리프 왜곡. 인라인 `style.left/top/width/height` 박스 프리뷰만).
+6. presence-gate(`resolved.length > 0`일 때만 클린업) — 금지(sticky, C-4).
+7. foreign 소스를 `TextFrameEngine.updateOverlayContext`에 직접 주입 — 금지(DOM `render()`가 덮어써서 증발. `PageEngine.foreignOverlays` → `overlayElements` 단일 경로만).
+8. 투영(projection)/히트 라우팅 요소 — 금지(Option C).
+9. 존재하지 않는 타입·메서드로 새 오버레이 계약 만들기 — 금지(`FrameEngineParent.foreignOverlays` + `TransientOverlay` 캐스팅 선례만).
+10. `overlayElements` 병합 시 `this._parent instanceof PageEngine` — 금지(순환 import. `foreignOverlays ?? []` + `isDocument` 덕타이핑만).
+11. 스팬 전환·인코더의 저장 `zIndex` 변형(`Math.max(1, …)` 강제) — 금지(렌더 z는 `renderZIndex` 소관, 저장값은 사용자 순서 전용).
+12. **회전 프레임의 걸침 특수 분기** — 금지(b안: 회전은 descriptor 해석에 개입하지 않는다. SAT(`resolveRotatedCrossPage`)·`CrossPageResolution.rotated` 재도입 금지).
