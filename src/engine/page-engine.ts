@@ -439,8 +439,8 @@ export class PageEngine {
    * 걸침 해석 후 오버레이 문맥을 재동기화하고 비-스레드 텍스트 프레임을 재배치한다.
    * (§7.1-②-f — `_layoutThreads`가 stories만 처리하므로 명시 호출이 필요하다.)
    */
-  refreshOverlaysAfterCrossPage(): void {
-    this._refreshTextFrameOverlays(this._childFrameEngines);
+   refreshOverlaysAfterCrossPage(): void {
+    this._refreshTextFrameOverlays(this._childFrameEngines, true);
   }
 
   /** 문서는 절대 좌표가 (0, 0)에서 시작 */
@@ -1301,8 +1301,11 @@ export class PageEngine {
    * 인한 경로 간 불일치가 발생하지 않는다.
    *
    * @param frameEngine - 문단을 감싸는 부모 프레임 엔진
+   * @param force - true면 오버랩 목록이 동일해도 `updateOverlayContext`+`layoutText()`를
+   *   강제 실행한다. 걸침 해석이 끝난 뒤(스팬 프레임의 기하가 커진 뒤) 오버랩 목록은
+   *   같지만 형제/foreign 오버레이의 `absRect`가 바뀐 경우 stale 래핑을 갱신한다.
    */
-  public refreshTextFrameOverlay(frameEngine: FrameEngine): void {
+  public refreshTextFrameOverlay(frameEngine: FrameEngine, force = false): void {
     const newOverlay = this.computeOverlayForTextFrame(frameEngine);
     const inheritStyle = this._buildInheritStyle(frameEngine.data, frameEngine.parent);
     for (const ce of frameEngine.childEngines) {
@@ -1311,7 +1314,7 @@ export class PageEngine {
       const overlayChanged =
         newOverlay.length !== oldOverlay.length ||
         newOverlay.some((e, i) => e !== oldOverlay[i]);
-      if (overlayChanged) {
+      if (overlayChanged || force) {
         ce.updateOverlayContext(
           newOverlay,
           frameEngine.absRect,
@@ -1341,16 +1344,16 @@ export class PageEngine {
    *
    * @param frameEngines - 갱신할 프레임 엔진 배열 (재귀 순회)
    */
-  private _refreshTextFrameOverlays(frameEngines: FrameEngine[]): void {
+  private _refreshTextFrameOverlays(frameEngines: FrameEngine[], force = false): void {
     for (const be of frameEngines) {
-      this.refreshTextFrameOverlay(be);
+      this.refreshTextFrameOverlay(be, force);
       for (const ce of be.childEngines) {
         if (ce instanceof TableEngine) {
           for (const rowEngine of ce.rowEngines) {
             for (const cellEngine of rowEngine.cellEngines) {
               const cellFrame = cellEngine.frameEngine;
               if (cellFrame) {
-                this._refreshTextFrameOverlays([cellFrame]);
+                this._refreshTextFrameOverlays([cellFrame], force);
               }
             }
           }
@@ -1358,7 +1361,7 @@ export class PageEngine {
       }
       const childFramees = be.childFrameEngines;
       if (childFramees.length > 0) {
-        this._refreshTextFrameOverlays(childFramees);
+        this._refreshTextFrameOverlays(childFramees, force);
       }
     }
   }
