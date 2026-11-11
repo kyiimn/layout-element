@@ -1,5 +1,5 @@
 /**
- * 2×3 아핀 변환 수학 — 프레임 회전 기능(FRAME_ROTATION.md §1~2)의 단일 소스.
+ * 2×3 아핀 변환 수학 — 프레임 회전 기능(ENGINE.md § 13.1~13.2)의 단일 소스.
  *
  * 좌표 공간:
  * - **S (skeleton space)**: 기존 병진 체인(`absLeft/absTop`)이 만드는 지면 절대 공간.
@@ -8,7 +8,7 @@
  * - **T (AbsTransform)**: S→P를 사상하는 2×3 아핀 행렬.
  *   `x' = a·x + c·y + e`, `y' = b·x + d·y + f`
  *
- * 계약 (docs/FRAME_ROTATION.md §2):
+ * 계약 (docs/ENGINE.md § 13 §2):
  * - 회전+병진만 허용 (스케일/전단 없음) — 역변환이 항상 회전+병진으로 존재한다.
  * - 회전 각도는 도(degree) 단위. 정규화 범위 `[-180, 180)`.
  * - θ=0일 때 `T = identity` — 기존 병진 체인과 byte-identical 수렴.
@@ -74,12 +74,12 @@ export function identityTransform(): AbsTransform {
 /**
  * 변환이 항등(또는 병진 전용)인지 판정한다.
  *
- * `isTranslationOnly`는 오버랩 fast-path(FRAME_ROTATION.md §4.2)의 게이트다:
+ * `isTranslationOnly`는 오버랩 fast-path(ENGINE.md § 13.4)의 게이트다:
  * 선형부가 항등이면 상대 변환이 병진 전용이므로 기존 AABB 간격 수학을
  * 그대로 사용한다 (byte-identical 경로). `b`/`c`만 검사하면 회전 유무가
  * 결정된다 (a/d는 정규화된 회전에서 항상 1 근사).
  *
- * ⚠️ 180° 경계 (FRAME_ROTATION_EDIT_V2 §1, 리뷰 A-1): θ=180°(또는 −180°)에서도
+ * ⚠️ 180° 경계 (ENGINE.md § 13.2, 리뷰 A-1): θ=180°(또는 −180°)에서도
  * `sin`은 ≈0이므로 `|b|,|c|≤ε`가 참이 된다. 그러나 선형부는 `−I`(a=d=−1)다 —
  * `a > 0`을 함께 확인하지 않으면 180°를 "병진 전용"으로 오판해 이동/리사이즈
  * 방향 반전과 printPostData 미회전(WYSIWYP 위반)이 발생한다.
@@ -123,7 +123,7 @@ export function translationTransform(dx: number, dy: number): AbsTransform {
  * 부모 체인 합성(§2.1 공식의 `Translate(W/2,H/2) ∘ R(θ) ∘ Translate(-W/2,-H/2)`
  * 부분)을 한 번의 행렬 곱으로 축약한 값이다.
  *
- * @param degrees - 회전 각도 (도, 반시계 방향 +)
+ * @param degrees - 회전 각도 (도, CSS 관례 — 양의 각도 = 화면 기준 시계 방향 +)
  * @param cx - 회전 중심 X (mm)
  * @param cy - 회전 중심 Y (mm)
  * @returns 중심 회전 AbsTransform
@@ -210,7 +210,7 @@ export function applyTransform(t: AbsTransform, x: number, y: number): AbsTransf
  *
  * 회전+병진 전용 계약(§1)하에서 선형부는 항상 정규직교(cos²+sin²=1)이므로
  * 역선형부는 전치로 얻는다 — 일반 2×2 역식의 불필요한 나눗셈을 피한다.
- * 편집 역변환(클릭→캐럿, FRAME_ROTATION.md §6.1)의 단일 소스.
+ * 편집 역변환(클릭→캐럿, EDITING_LAYOUT.md § 9.1.1)의 단일 소스.
  *
  * @param t - 대상 변환
  * @returns 역변환 (`applyTransform(inverseTransform(t), applyTransform(t, p)) === p`)
@@ -269,7 +269,7 @@ export function inverseRotateDelta(
 
 /**
  * 변환의 선형부를 이동 델타에 **순방향** 적용한다 (`inverseRotateDelta`의
- * 대칭 — FRAME_ROTATION_EDIT_V2 §4-1 "순방향 선형 델타 회전"의 단일 소스).
+ * 대칭 — EDITING_LAYOUT.md § 9.1.2 "순방향 선형 델타 회전"의 단일 소스).
  *
  * 다중 선택 리사이즈/이동에서 메인 프레임 로컬(S 공간) 델타를 화면(P 공간) 델타로
  * 승격한 뒤 타깃 프레임 로컬로 재강등하는 2단 합성(R_target⁻¹ · R_main)의 첫 단계로
@@ -512,7 +512,7 @@ export function transformShallowEqual(
 export type AnchorHandle = 'top' | 'bottom' | 'left' | 'right' | 'nw' | 'ne' | 'sw' | 'se';
 
 /**
- * 시각 앵커 보정 (docs/FRAME_ROTATION_EDIT_V2.md §4-2) — absolute 리사이즈에서
+ * 시각 앵커 보정 (docs/EDITING_LAYOUT.md § 9.1.3) — absolute 리사이즈에서
  * 반대편 핸들의 화면(P 공간) 위치를 고정하기 위한 원점(left/top) 재산출의
  * 엔진 단일 소스.
  *

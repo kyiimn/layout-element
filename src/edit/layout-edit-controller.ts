@@ -1619,7 +1619,7 @@ export class LayoutEditController {
       // parentModel.contentHeight(= height - paddingTop - paddingBottom)를 사용하여
       // 부모의 실제 하단까지 이동할 수 있도록 한다.
       const parentModel = frame.parentModel ?? null;
-      // 회전 프레임 클램프 (FRAME_ROTATION.md §7): static 클램프는 스켈레톤(로컬) 그대로 —
+      // 회전 프레임 클램프 (EDITING_LAYOUT.md § 9.1.4): static 클램프는 스켈레톤(로컬) 그대로 —
       // RULES §1.8 원칙 유지. absolute 드래그 클램프는 회전 AABB가 부모를 벗어나는
       // 것을 방지해야 한다(page-mount footprint/가상화 히스테리시스/인쇄 블리드) —
       // 스켈레톤 rect 대비 쿼드 AABB의 오버행(확장분)만큼 max를 넓히고 min을
@@ -1974,7 +1974,7 @@ export class LayoutEditController {
     const effectiveMinW = Math.max(minSizeW, childMinRightMm);
     const effectiveMinH = Math.max(minSizeH, childMinBottomMm);
 
-    // RC-4 역회전 강등 (FRAME_ROTATION_EDIT_V2 §4-1): 리사이즈 핸들은 프레임의 회전된
+    // RC-4 역회전 강등 (EDITING_LAYOUT.md § 9.1.2): 리사이즈 핸들은 프레임의 회전된
     // 로컬 축(Σθ = 조상+자기)을 따라 움직이므로 자기 absTransform(Σθ 포함)의 역으로
     // 화면 델타를 선언(S) 공간 델타로 강등한다. 회전 0이면 inverseRotateDelta가 항등이라
     // 기존 경로와 byte-identical (RC-3).
@@ -1999,7 +1999,7 @@ export class LayoutEditController {
       const thresholdMm = manager.screenPxToMm(SNAP_THRESHOLD_PX);
       const snapEnabled = manager.snapEnabled;
 
-      // 회전 AABB 클램프 (FRAME_ROTATION_EDIT_V2 §4-1b): 회전 프레임은 선언 rect가
+      // 회전 AABB 클램프 (EDITING_LAYOUT.md § 9.1.4): 회전 프레임은 선언 rect가
       // 부모 안이어도 회전 AABB가 부모를 벗어날 수 있다. 이동 경로(L1566)와 동일하게
       // 쿼드 AABB 오버행/2만큼 상/하한을 확장한다. 회전 0이면 0 → 기존 경로와 byte-identical.
       // ⚠️ (리뷰 A-4/R-9) 오버행은 **호출 시점 프레임 크기**의 rotatedAabbOf()로 계산한다.
@@ -2209,7 +2209,7 @@ export class LayoutEditController {
 
   /**
    * absolute 리사이즈 결과에 시각 앵커 보정 + 회전 AABB 재클램프를 적용한다
-   * (docs/FRAME_ROTATION_EDIT_V2.md §4-2).
+   * (docs/EDITING_LAYOUT.md § 9.1.3).
    *
    * 중심 회전 모델(R2)에서 선언만 고정하면 반대편 핸들의 화면 위치가 흐르므로,
    * `anchorDelta`(자기 회전 θ만 사용)로 원점을 재산출한 뒤 부모 경계로 재클램프한다
@@ -2301,7 +2301,7 @@ export class LayoutEditController {
       if (el.position !== mainFrame.position) continue;
       if (!el.isConnected) continue;
 
-      // 혼합 회전 다중 선택 (FRAME_ROTATION_EDIT_V2 §4-1, 리뷰 B-1): 병진 델타는
+      // 혼합 회전 다중 선택 (EDITING_LAYOUT.md § 9.1.2, 리뷰 B-1): 병진 델타는
       // 메인 로컬 공간 차분이므로, 대상 로컬로 옮기려면 R_target⁻¹ · R_main을 적용한다.
       // 크기 델타는 프레임 로컬 스칼라 치수라 회전 불변(단순 전파). 회전 0이면 항등.
       const mainTransform = mainFrame.engine?.absTransform;

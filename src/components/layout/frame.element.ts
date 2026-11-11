@@ -65,7 +65,7 @@ export class LayoutFrameElement extends HTMLElement {
   /** 프레임 회전 각도 (도, 반시계 +). `undefined` = 회전 없음 (omit-when-zero 규약). */
   private _rotation?: number;
 
-  /** 다중 면 걸침 선언 (docs/CROSS_PAGE_FRAME.md §4.1) — 선언만 보관한다. */
+  /** 다중 면 걸침 선언 (docs/ENGINE.md § 14 §4.1) — 선언만 보관한다. */
   private _crossPage?: CrossPageDescriptor;
 
   private _savedColumns: number | number[] = 1;
@@ -586,7 +586,7 @@ export class LayoutFrameElement extends HTMLElement {
       }
     );
 
-    // 회전 표시 (FRAME_ROTATION.md §5) — host에 자기 중심 회전. transform-origin은
+    // 회전 표시 (ENGINE.md § 13.5) — host에 자기 중심 회전. transform-origin은
     // 프레임 중심(border-box). 자식(문단/컬럼/라인/스팬/커서)은 전부 로컬 좌표라
     // 표시는 공짜 회전. applyHostTransform 단일 소유 — reparent 임시 병진 보존.
     applyHostTransform(this, { rotationDeg: this._rotation ?? 0 });
@@ -615,7 +615,7 @@ export class LayoutFrameElement extends HTMLElement {
 
   /**
    * 회전 프레임 리사이즈 핸들의 CSS 커서를 회전각에 맞게 재매핑한다
-   * (docs/FRAME_ROTATION_EDIT_V2.md §4-1, 리뷰 B-8(ii)).
+   * (docs/EDITING_LAYOUT.md § 9.1 §4-1, 리뷰 B-8(ii)).
    *
    * 핸들은 호스트 `rotate(θ)`를 상속해 시각적으로 회전하지만 CSS 커서는 축정렬이라,
    * 유효 회전각(θ mod 90°, 45° 단위로 스냅)에 따라 ew↔ns·nwse↔nesw 스왑 및
@@ -946,7 +946,7 @@ export class LayoutFrameElement extends HTMLElement {
       // `data.lock`을 `undefined`로 만들기 때문에, 조건부 할당을 사용하면 이전 잠금
       // 상태가 남아 선택/편집 이벤트가 비활성화되는 버그가 발생한다.
       this.lock = data.lock === true;
-      // omit-when-zero 규약 (FRAME_ROTATION.md §8): 0 주입은 필드 소거.
+      // omit-when-zero 규약 (ENGINE.md § 13.6): 0 주입은 필드 소거.
       // `data.rotation === undefined`도 기존 회전을 해제한다 (data setter는 전체 교체).
       this._rotation = data.rotation === 0 || data.rotation === undefined ? undefined : data.rotation;
       this._crossPage = data.crossPage;
@@ -1488,7 +1488,7 @@ export class LayoutFrameElement extends HTMLElement {
   /**
    * 프레임 회전 각도 (도, 반시계 방향 +). `undefined` = 회전 없음 (기본).
    *
-   * setter 계약 (docs/FRAME_ROTATION.md §5):
+   * setter 계약 (docs/ENGINE.md § 13.5):
    * - omit-when-zero — `0` 주입은 필드 소거로 정규화한다 (`rotation: 0`이
    *   data round-trip에 고착되는 것을 방지).
    * - `_syncEngineFrameData()`로 엔진 `rotation` 세터를 경유한다 — 엔진이

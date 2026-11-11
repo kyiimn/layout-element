@@ -253,7 +253,7 @@ export function buildTextFramePrintPostData(
 /**
  * 로컬 rect(부모-로컬 mm)에 소유 프레임의 S→P 아핀을 적용한 print rect를 만든다.
  *
- * 계약 (docs/FRAME_ROTATION.md §3.1): 회전이 있으면 `x`/`y`는 T·로컬 원점,
+ * 계약 (docs/ENGINE.md § 13.3): 회전이 있으면 `x`/`y`는 T·로컬 원점,
  * `width`/`height`는 로컬 크기. 회전이 없으면 기존 원점 그대로
  * (byte-identical — 기존 경로와 동일한 값).
  *
@@ -287,7 +287,7 @@ function printRectOf(
 
 /**
  * 유효 각도가 0(ε 이내)이면 undefined를 반환한다 (omit-when-zero 규약 —
- * print 스냅샷 byte-identity의 뼈대, docs/FRAME_ROTATION.md §8).
+ * print 스냅샷 byte-identity의 뼈대, docs/ENGINE.md § 13.6).
  *
  * @param transform - 소유 프레임 아핀 (undefined 허용)
  * @returns 유효 각도 (도) 또는 undefined
@@ -308,7 +308,7 @@ function rotationFieldOf(transform: AbsTransform | undefined): number | undefine
 /**
  * 로컬 mm 점 rect(char/deco)에 소유 프레임의 S→P 아핀을 적용한다.
  *
- * 계약 (docs/FRAME_ROTATION.md §3.1): 회전이 있으면 원점은 T·로컬 점,
+ * 계약 (docs/ENGINE.md § 13.3): 회전이 있으면 원점은 T·로컬 점,
  * 크기는 로컬 유지 (글자 각도는 엔트리 `rotation` 상속).
  * 회전이 없으면 기존 원점 그대로 (byte-identical).
  *

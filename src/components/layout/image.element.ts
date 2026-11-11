@@ -585,7 +585,7 @@ export class LayoutImageElement extends HTMLElement {
       this._engine.zIndex = this._zIndex;
       if (parentFrameEngine) {
         this._engine.contentAbsRect = parentFrameEngine.contentAbsRect;
-        // 소유 프레임의 S-abs→P 아핀 (FRAME_ROTATION.md §2.2 승격 계약) —
+        // 소유 프레임의 S-abs→P 아핀 (ENGINE.md § 13.2 승격 계약) —
         // contentAbsRect가 지면 절대이므로 absTransformS를 주입한다.
         this._engine.absTransform = parentFrameEngine.absTransformS;
       }

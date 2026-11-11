@@ -135,7 +135,7 @@ export function computeFreeRegions(lineWidth: number, textWrapParts: TextWrapPar
  * 오버랩 요소의 mm rect를 한 번 구성 후 재사용한다.
  * COVER면 라인 전체가 덮인 것이고, PART면 일부만 덮인 것이다.
  *
- * **회전 경로 (docs/FRAME_ROTATION.md §4)**: paraTransform이 주어지면 각
+ * **회전 경로 (docs/ENGINE.md § 13 §4)**: paraTransform이 주어지면 각
  * 오버레이의 **상대 아핀**을 구해 오버레이 모양을 문단 작업 프레임으로
  * 변환한다 — 상대각 ≈ 0이면 기존 간격 수학(fast-path, byte-identical),
  * 상대 회전이 있으면 쿼드 스캔라인으로 라인 밴드 ∩ 오버레이 쿼드의
@@ -191,7 +191,7 @@ export function detectTextWrapWithCache(
     // 라인 rect는 S-abs 좌표지만 래핑이 소비하는 것은 **문단 프레임**
     // (parentAbsRect 원점 기준 — 라인 y 누적·파트 x 모두 문단 로컬)이므로,
     // 오버레이 쿼드를 rel = T_para⁻¹ ∘ T_overlayS로 문단 프레임으로
-    // 변환해 비교한다 (docs/FRAME_ROTATION.md §4.1). 회전 문단에서
+    // 변환해 비교한다 (docs/ENGINE.md § 13.4). 회전 문단에서
     // 비회전 오버레이는 이 프레임에서 −Σθ 기울어진 쿼드가 되어
     // 기울어진 라인 밴드와 정확히 교차 판정된다.
     const rel = relativeTransform(paraTransform, el.absTransformS);
@@ -441,7 +441,7 @@ function rotatedQuadTextWrap(
  * v1 쿼드 폴백은 이미지 AABB 쿼드 전체를 회피하므로 `textWrapMode: 'contour'`
  * 의 픽셀 윤곽이 무시된다. 이 함수는 라인 밴드(문단 프레임)를 `rel⁻¹`로 이미지
  * 픽셀 프레임에 역변환해 회전된 밴드를 얻고, 밴드 내 불투명 픽셀을 스캔라인으로
- * 샘플링한 뒤 다시 문단 프레임의 라인-상대 x로 역매핑한다 (FRAME_ROTATION.md §4.3 v2).
+ * 샘플링한 뒤 다시 문단 프레임의 라인-상대 x로 역매핑한다 (ENGINE.md § 13.4 v2).
  *
  * 픽셀 데이터가 없으면 v1 쿼드 폴백으로 강등한다.
  *

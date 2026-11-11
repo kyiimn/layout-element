@@ -231,7 +231,7 @@ export interface FrameEngineParent {
   gridCalculator: GridCalculatorEngine | null;
   absRect: AbsRect;
   /**
-   * 프레임-로컬→P 아핀 변환 (docs/FRAME_ROTATION.md §2) — 자식 FrameEngine.absTransform이
+   * 프레임-로컬→P 아핀 변환 (docs/ENGINE.md § 13 §2) — 자식 FrameEngine.absTransform이
    * 부모 변환 위에 자신의 로컬 변환을 합성할 때 소비한다.
    * PageEngine은 identity (페이지는 회전하지 않음), FrameEngine은 재귀 합성,
    * TableCellEngine은 셀 프레임(셀 absRect 원점 기준) 정렬 위임.

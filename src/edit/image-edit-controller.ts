@@ -242,7 +242,7 @@ export class ImageEditController {
       const manager = this._manager;
       const dxMm = manager.screenDeltaToMm(state.lastClientX - state.startMouseX);
       const dyMm = manager.screenDeltaToMm(state.lastClientY - state.startMouseY);
-      // 회전 소유 프레임 내부 드래그(FRAME_ROTATION_EDIT_V2 §4-12): 이미지 x/y는 소유
+      // 회전 소유 프레임 내부 드래그(EDITING_LAYOUT.md § 9.1.7): 이미지 x/y는 소유
       // 프레임 S-로컬 공간이라 화면 델타를 소유 프레임 absTransform(Σθ)의 역으로 강등한다.
       const ownerFrame = image.closest('x-layout-frame') as LayoutFrameElement | null;
       const d = inverseRotateDelta(ownerFrame?.engine?.absTransform, dxMm, dyMm);

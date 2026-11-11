@@ -232,7 +232,7 @@ export class TableCellEngine {
 
   /**
    * 셀 프레임(셀 absRect 원점 기준)→P 아핀 변환 — `FrameEngineParent` 구현
-   * (docs/FRAME_ROTATION.md §2.2).
+   * (docs/ENGINE.md § 13.2).
    *
    * 셀 내부 프레임의 `relLeft/relTop`은 **셀 absRect 원점 기준**이므로, 위임
    * 변환도 같은 프레임을 받아야 한다: `T_cell = T_S(소유 프레임) ∘
@@ -744,7 +744,7 @@ export class TableEngine {
     const data: PrintPostData[] = [];
     const colorRegistry = this._getColorRegistry();
     const parentAbsRect = this._parentFrame.absRect;
-    // 계약 (docs/FRAME_ROTATION.md §3.1): 소유 프레임 회전 시 모든 지면 절대
+    // 계약 (docs/ENGINE.md § 13.3): 소유 프레임 회전 시 모든 지면 절대
     // 좌표(borderEdges/td rect/diagonals)에 T 적용. 소비 좌표는 지면 절대이므로
     // 승격된 absTransformS를 사용한다 (프레임-로컬 absTransform 적용 시 조상
     // 병진 이중 적용). 회전 없으면 기존 경로 (byte-identical).

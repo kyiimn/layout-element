@@ -805,7 +805,7 @@ export class LayoutTableElement extends HTMLElement {
       const dyPx = this._resizeState.lastClientY - this._resizeState.startMouseY;
       const screenDxMm = em ? em.screenDeltaToMm(dxPx) : dxPx / this._getPpm();
       const screenDyMm = em ? em.screenDeltaToMm(dyPx) : dyPx / this._getPpm();
-      // 회전 소유 프레임 내부 테이블 리사이즈(FRAME_ROTATION_EDIT_V2 §4-12): 컬럼/행
+      // 회전 소유 프레임 내부 테이블 리사이즈(EDITING_LAYOUT.md § 9.1.7): 컬럼/행
       // 델타는 소유 프레임 S-로컬 공간이라 화면 델타를 소유 프레임 absTransform(Σθ)의
       // 역으로 강등한다. 회전 0이면 항등 → 기존 경로와 byte-identical.
       const ownerFrame = this.closest('x-layout-frame') as LayoutFrameElement | null;

@@ -1,5 +1,5 @@
 /**
- * 다중 면 걸침 해석기 (CROSS_PAGE_FRAME.md §6, rev 7 연속 공간).
+ * 다중 면 걸침 해석기 (ENGINE.md § 14.4, rev 7 연속 공간).
  *
  * 선언 descriptor(`FrameData.crossPage`)를 소유 면 기준 렌더 기하로 해석한다.
  * 순수 함수이며 입력 데이터를 변이하지 않는다 — 소거(D1~D5)는 `null` 반환으로

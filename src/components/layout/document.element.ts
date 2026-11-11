@@ -1286,7 +1286,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   }
 
   /**
-   * 다중 면 걸침(스팬) 활성화 여부. 기본 OFF (CROSS_PAGE_FRAME.md D-21).
+   * 다중 면 걸침(스팬) 활성화 여부. 기본 OFF (ENGINE.md § 14 D-21).
    *
    * 게이트는 엔진 레이아웃 패스 안에 있으므로, 토글 시 재레이아웃해야 해석
    * 결과가 즉시 반영된다. OFF에서는 스팬 해석이 즉시 반환되어 비걸침 문서가

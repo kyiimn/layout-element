@@ -129,7 +129,7 @@ export interface TextFrameEngineData {
   overlayEngines: FrameEngine[];
   parentAbsRect: AbsRect;
   /**
-   * 소유 프레임의 S(지면 절대)→P 아핀 변환 (docs/FRAME_ROTATION.md §2.2).
+   * 소유 프레임의 S(지면 절대)→P 아핀 변환 (docs/ENGINE.md § 13.2).
    *
    * 문단의 모든 소비 좌표(parentAbsRect, char rect, 라인 rect)는 지면 절대이므로
    * 소유 프레임의 **승격된** absTransformS가 주입된다 — 프레임-로컬 absTransform을
@@ -3427,7 +3427,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * @param parentAbsRect - 새 부모 프레임 절대 사각형
    * @param inheritStyle - 새 상속 스타일 (parentHeight/parentWidth 포함)
    * @param absTransform - 새 소유 프레임 S(지면 절대)→P 아핀 — 승격된
-   *   absTransformS 주입 (docs/FRAME_ROTATION.md §2.2).
+   *   absTransformS 주입 (docs/ENGINE.md § 13.2).
    *   생략 시 기존 값 유지 — 회전 0 문서에서는 항상 생략된다 (기존 계약 무영향).
    */
   public updateOverlayContext(
@@ -5502,7 +5502,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   }
 
   /**
-   * 소유 프레임의 S(지면 절대)→P 아핀 변환 (docs/FRAME_ROTATION.md §2.2) —
+   * 소유 프레임의 S(지면 절대)→P 아핀 변환 (docs/ENGINE.md § 13.2) —
    * 주입된 승격 변환(absTransformS)을 반환한다.
    *
    * `undefined` = 조상에 회전 없음 — 경계 API는 항등으로 수렴

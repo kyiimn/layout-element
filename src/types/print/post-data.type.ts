@@ -148,7 +148,7 @@ export type PrintPostData<T = FrameData | ImageData | TextFrameData | TableData 
    * 이 요소의 유효 누적 회전 각도 (도, `[-180, 180)`) —
    * 조상 프레임들의 `rotation` 합(Σθ) + 자기 자신의 회전 (frame인 경우).
    *
-   * **계약 (docs/FRAME_ROTATION.md §3.1)**:
+   * **계약 (docs/ENGINE.md § 13.3)**:
    * - **omit-when-zero**: 체인 전체의 Σθ가 0이면 이 필드는 **생략**된다
    *   (`undefined`) — `rotation: 0`을 채우면 기존 비회전 문서의 print
    *   스냅샷 byte-identity가 깨진다. 소비자는 필드 존재 여부로 회전 존재를 판정한다.

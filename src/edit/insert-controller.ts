@@ -907,7 +907,7 @@ export class InsertController {
     const editAreaTopMm = columnCoords[0]?.y1 ?? 0;
 
     // 프리뷰 박스 px 렌더링용 역방향 앵커 — 회전 컨테이너의 프리뷰 표시는 v2.1 유예
-    // (FRAME_ROTATION_EDIT_V2 §4-12 B-3). 배치 확정 좌표는 mapped(변환 매핑)이 소유한다.
+    // (EDITING_LAYOUT.md § 9.1.7 B-3). 배치 확정 좌표는 mapped(변환 매핑)이 소유한다.
     const rect = container.getBoundingClientRect();
     const screenPpm = manager.pageEl.ppm * manager.scale;
 

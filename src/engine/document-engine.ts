@@ -75,7 +75,7 @@ export class DocumentEngine {
   private _storyEngine: StoryEngine | null = null;
 
   /**
-   * 다중 면 걸침(스팬) 피처 플래그 (CROSS_PAGE_FRAME.md D-21).
+   * 다중 면 걸침(스팬) 피처 플래그 (ENGINE.md § 14 D-21).
    *
    * 기본 OFF. OFF이면 `_resolveCrossPage`가 즉시 반환하므로 비걸침 문서는
    * 0비용·byte-identical이다. `DocumentData`에 저장하지 않는다 — 직렬화
@@ -243,7 +243,7 @@ export class DocumentEngine {
   }
 
   /**
-   * 다중 면 걸침 해석·레지스트리·foreign overlay 주입 (CROSS_PAGE_FRAME.md §7.1-②).
+   * 다중 면 걸침 해석·레지스트리·foreign overlay 주입 (ENGINE.md § 14.5-②).
    *
    * 삽입 지점은 `_layoutThreads()` 직전이다 — 진입 시점에 각 페이지의
    * `page.layout()`은 이미 완료되어 있다(DOM: `document.element.ts`,

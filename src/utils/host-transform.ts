@@ -1,7 +1,7 @@
 import { applyTransform, inverseTransform, effectiveRotationDeg, type AbsTransform } from "@/engine/affine-transform";
 
 /**
- * 프레임 host `style.transform`의 **단일 소유 헬퍼** (docs/FRAME_ROTATION.md §5).
+ * 프레임 host `style.transform`의 **단일 소유 헬퍼** (docs/ENGINE.md § 13.5).
  *
  * 회전(`rotation` 속성)과 병진(reparent 드래그의 임시 translate)이 하나의
  * `style.transform`을 공유하므로, 모든 기록자는 이 헬퍼로만 쓴다 — 직접
@@ -15,7 +15,7 @@ import { applyTransform, inverseTransform, effectiveRotationDeg, type AbsTransfo
  * - 회전 ≠ 0 → `translate(Xpx, Ypx) rotate(Rdeg)` — CSS 규약과 동일 표현식
  *
  * `rotationDeg`를 생략하면 요소의 현재 `rotation` 속성에서 회전을 유지한다 —
- * "병진 해제, 회전 유지" reset 계약 (docs/FRAME_ROTATION.md §5). 명시적 `0`은
+ * "병진 해제, 회전 유지" reset 계약 (docs/ENGINE.md § 13.5). 명시적 `0`은
  * 회전 해제로 간주한다 (`??`는 0을 생략과 구분한다).
  *
  * @param el - 변환을 적용할 host 요소 (보통 `x-layout-frame`)
@@ -85,13 +85,13 @@ interface ContainerTransformSource {
 
 /**
  * 화면 좌표를 컨테이너 **콘텐츠 영역** mm 좌표로 매핑한다
- * (docs/FRAME_ROTATION_EDIT_V2.md §4-12, 리뷰 B-3 — insert/placegun 공용).
+ * (docs/EDITING_LAYOUT.md § 9.1.7, 리뷰 B-3 — insert/placegun 공용).
  *
  * 비회전 컨테이너는 기존 AABB 경로(`clientX − rect.left`)를 그대로 쓴다
  * (byte-identity). **회전 컨테이너**(유효 회전 ≠ 0, 180° 포함)는 AABB가 로컬 mm를
  * 오매핑하므로 소유 페이지 rect를 앵커로 지면 절대 mm를 산출한 뒤 컨테이너의
  * `absTransformS` 역변환으로 S-절대 좌표를 복원하고 원점(`absRect`)·패딩을 차감한다
- * — FRAME_ROTATION.md §6.1 클릭 공식과 동일한 좌표 계약.
+ * — EDITING_LAYOUT.md § 9.1.1 클릭 공식과 동일한 좌표 계약.
  *
  * @param container - 대상 컨테이너 요소 (page/frame/td — `engine` 노출)
  * @param clientX - 화면 X 좌표

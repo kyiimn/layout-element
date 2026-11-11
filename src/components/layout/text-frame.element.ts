@@ -193,7 +193,7 @@ export class LayoutTextFrameElement extends HTMLElement {
       ? parentFrameEngine.overlayElements
       : [];
 
-    // 소유 프레임의 S(지면 절대)→P 아핀 — 승격 계약 (FRAME_ROTATION.md §2.2).
+    // 소유 프레임의 S(지면 절대)→P 아핀 — 승격 계약 (ENGINE.md § 13.2).
     // 문단 소비 좌표(parentAbsRect/char rect)는 지면 절대이므로 absTransformS를
     // 주입한다. `undefined` = 회전 없음 (기존 문서 무영향 — 생략 계약).
     const parentAbsTransform = parentFrameEngine.absTransformS;

@@ -32,7 +32,7 @@ export type FrameRole = 'group-article' | 'body' | 'image' | 'title' | 'caption'
 /**
  * 다중 면 걸침(스팬) 선언형 descriptor — `FrameData.crossPage`.
  *
- * 선언만 저장한다 (파생 렌더 기하는 저장 금지 — `docs/CROSS_PAGE_FRAME.md` §4).
+ * 선언만 저장한다 (파생 렌더 기하는 저장 금지 — `docs/ENGINE.md § 14` §4).
  * 소유 면은 항상 스팬의 최좌측 면으로 정규화되므로 `direction`은 `'next'` 고정이다.
  * 적용 대상은 면 직속(페이지 자식)이며 회전 없는 프레임뿐이다 — 중첩 프레임
  * descriptor는 소거된다(§6.4 D5).
@@ -204,7 +204,7 @@ export type FrameData = {
 
   /**
    * 프레임 회전 각도 (도, 반시계 방향 +). 프레임 **중심**(border-box 중심)을
-   * 기준으로 회전한다 (docs/FRAME_ROTATION.md §2.1).
+   * 기준으로 회전한다 (docs/ENGINE.md § 13.2).
    *
    * 계약:
    * - **프레임만 회전 가능** (`undefined` = 회전 없음 기본). 문단/이미지/테이블은
@@ -213,7 +213,7 @@ export type FrameData = {
    *   유효 각도는 체인 각도의 합(Σθ)이 된다.
    * - **omit-when-zero 규약**: 회전 0은 `0`이 아니라 필드 생략(`undefined`)으로
    *   표현한다. 주입 시 `0`이면 소거하는 것이 data round-trip byte-identity
-   *   계약의 뼈대다 (FRAME_ROTATION.md §8).
+   *   계약의 뼈대다 (ENGINE.md § 13.6).
    *
    * @example
    * ```ts

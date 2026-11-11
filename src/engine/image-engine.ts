@@ -470,7 +470,7 @@ export class ImageEngine {
       height: height,
     };
 
-    // 계약 (docs/FRAME_ROTATION.md §3.1): 소유 프레임 회전 시 rect 원점에 T 적용.
+    // 계약 (docs/ENGINE.md § 13.3): 소유 프레임 회전 시 rect 원점에 T 적용.
     // 주입 변환은 S-abs 프레임(absTransformS)이므로 absRect 절대 좌표에 직접
     // 적용한다. data.x/y는 로컬 값 유지(§3.1 — 회전이 크기/로컬 좌표를 바꾸지 않음).
     const t = this._absTransform;

@@ -454,7 +454,7 @@ export class PageEngine {
   }
 
   /**
-   * S→P 아핀 변환 — 페이지는 회전하지 않으므로 항등 (docs/FRAME_ROTATION.md §2).
+   * S→P 아핀 변환 — 페이지는 회전하지 않으므로 항등 (docs/ENGINE.md § 13 §2).
    * `FrameEngineParent` 인터페이스 구현.
    *
    * 불변 싱글턴 반환 — 자식 FrameEngine.absTransform 캐시가 부모 변환을

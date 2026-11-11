@@ -393,7 +393,7 @@ export class TextEditCoordinateMapper {
    * 클라이언트 px를 문단 로컬 mm로 환산해 전달하고, 결과는 story 절대 오프셋으로
    * 변환해 반환한다. 레이어 상시화로 전 문단의 단일 경로다(렌더 모드 무관).
    *
-   * **회전 프레임 (docs/FRAME_ROTATION.md §6.1)**: 소유 프레임의 S-abs 아핀
+   * **회전 프레임 (docs/EDITING_LAYOUT.md § 9.1.1)**: 소유 프레임의 S-abs 아핀
    * (absTransformS)이 회전을 포함하면 클라이언트 좌표를 역변환한다 —
    * `S_mm = T_S⁻¹ · P_mm` (P = 지면 절대 mm는 페이지 원점 기준 동일
    * 좌표계의 스켈레톤 위치). 페이지는 회전하지 않으므로 페이지 rect가
@@ -419,7 +419,7 @@ export class TextEditCoordinateMapper {
     // diff -3~-4 — verify-canvas-parity J 판정이 이 실측으로 확정됨).
     const xMm = (x - paraRect.left) / (scale * ppm) + (parentAbsRect?.absLeft ?? 0);
     const yMm = (y - paraRect.top) / (scale * ppm) + (parentAbsRect?.absTop ?? 0);
-    // 회전 역변환 (FRAME_ROTATION.md §6.1) — 조상 회전이 있으면 (a) 앵커를
+    // 회전 역변환 (EDITING_LAYOUT.md § 9.1.1) — 조상 회전이 있으면 (a) 앵커를
     // 문단 rect(AABB 부풀림)에서 페이지 rect로 교체해 P mm(지면 절대)를 산출하고,
     // (b) 문단 주입 변환(S-abs 프레임)의 역으로 P mm를 S(스켈레톤) mm로 강등한다.
     // identity 게이트 — 회전 없으면 기존 좌표 그대로 (무영향).
