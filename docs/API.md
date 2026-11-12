@@ -148,7 +148,7 @@ class LayoutDocumentElement extends HTMLElement
 | `progressive` (set/get) | `boolean` | — | 시분할 표시 패스 (§11.4 — PERFORMANCE.md). `true`면 페이지 청크 펌프. |
 | `paragraphStyle` / `textStyle` (set) | `ParagraphStyle` / `TextStyle` | — | 문서 전역 기본 스타일 (페이지·프레임에서 오버라이드). |
 | `visibleGuide` (set/get) | `boolean` | — | 가이드 컬럼 표시 토글. |
-| `stories` (get) | `StoryData[] \| undefined` | — | 현재 스레딩 정의. |
+| `stories` (get/set) | `StoryData[] \| undefined` | — | 스레딩 정의. **setter는 스레드 편집 커밋 단일 경로** — 엔진 스토리 교체 후 체인 재배치·DOM 동기화·영향 프레임 렌더·방출 프레임 초기화를 전체 `layout()` 없이 수행한다 (`TEXT_ENGINE.md` §28.7). |
 | `width` / `height` (get) | `number` (mm) | — | 문서 기준 용지 크기 (새 페이지 기본값). |
 | `columns` / `gap` (get) | `number \| number[]` | — | 문서 기준 컬럼 그리드 (새 페이지 기본값). |
 | `pageStart` / `spreadPages` (get) | `'left' \| 'right'` / `number` | — | 페이지 흐름 시작 방향 (recto/verso) / 펼침면 구성 페이지 수 — 스프레드 행 사이 `SPREAD_ROW_GAP_MM` 간격과 행별 종이 그림자로 렌더. |
@@ -2105,6 +2105,15 @@ class EditManager {
   mapPointToThreadOffset(threadId: string, clientX: number, clientY: number): { textOffset: number; textFrameId: string } | null;
   findThreadIdByTextFrame(textFrameId: string): string | null;
 
+  // 스레드 편집 (수동 스레딩)
+  linkTextFrames(source: ThreadTarget, target: ThreadTarget, options?: { position?: 'after' | 'before' }): boolean;
+  unlinkTextFrame(target: ThreadTarget): boolean;
+  splitThread(target: ThreadTarget, at: 'before' | 'after'): boolean;
+  getThreadState(target: ThreadTarget): ThreadFrameState | null;
+  getStories(): StoryData[];
+  getSelectedThreadFrameId(): string | null;
+  createThreadTextFrameAt(sourceFrame: LayoutFrameElement, clientX: number, clientY: number): LayoutFrameElement | null;
+
   // 휘발성 표시 토글
   get showPlaceholderBorders: boolean;
   set showPlaceholderBorders(value: boolean): void;
@@ -2158,6 +2167,60 @@ const manager = page.editManager;
 manager.setThreadSelection('thread-1', 50, 150);  // frame1 시작 ~ frame2 중간
 manager.threadSelection;  // { threadId: 'thread-1', anchor: 50, focus: 150 }
 manager.clearThreadSelection();
+```
+
+#### `showThreadConnectors` — 연결선 표시 토글 (휘발성)
+
+```ts
+get showThreadConnectors(): boolean;
+set showThreadConnectors(value: boolean): void;
+```
+
+선택 시 표시되는 스레드 연결선(P3)의 표시 여부. 기본 `true`. 문서 데이터에
+저장되지 않는 **휘발성 UI 상태**이며, 호스트는 프리퍼런스(예: `editorMetadata`)로
+영속화하고 로드 시 setter로 복원한다. 값 변경 시 연결선 오버레이를 즉시 갱신한다.
+(비교: `showPlaceholderBorders` — 동일한 휘발성 토글 패턴)
+
+#### 스레드 편집 API (수동 스레딩)
+
+```ts
+type ThreadTarget = LayoutTextFrameElement | LayoutFrameElement | string;  // string = 단락 id
+
+linkTextFrames(source: ThreadTarget, target: ThreadTarget, options?: { position?: 'after' | 'before' }): boolean;
+unlinkTextFrame(target: ThreadTarget): boolean;
+splitThread(target: ThreadTarget, at: 'before' | 'after'): boolean;
+getThreadState(target: ThreadTarget): ThreadFrameState | null;
+```
+
+지면편집 화면에서 프레임 간 스레드를 생성·해제·분할한다 (의미론·id 규칙·freeze
+커밋: `TEXT_ENGINE.md` §28.7). 컨테이너 `LayoutFrameElement`는 자동 분할기와 동일
+규칙으로 첫 `x-layout-text-frame` 자손을 대상으로 해석한다.
+
+- **`linkTextFrames`** — `'after'`(out-port) / `'before'`(in-port prepend) 삽입. 소스
+  무소속이면 신규 2프레임 스토리. **대상은 자기 콘텐츠가 비어 있어야 한다**
+  (`target-has-content` 거절 — 텍스트 소실 금지). 타 스토리 소속 대상은
+  `target-threaded` 거절(병합은 v1 비지원). 1프레임 대상 스토리는 용해 후 편입.
+- **`unlinkTextFrame`** — 단일 프레임 excise. 잔여 체인 텍스트는 재류(tail 오버셋
+  가능), 방출 프레임은 빈 비-스레드 상태. 1프레임 잔여는 스토리 유지(자동 분할
+  재클레임 방지), 0프레임이면 스토리 제거.
+- **`splitThread`** — 상류 content 불변(오버셋 보존) + 하류 신규 스토리(빈
+  프레임). 경계 무효는 `invalid` 거절.
+- **`getThreadState`** — `{ storyId, index, prevId, nextId, isHead, isTail,
+  isOverset, totalFrames }`. 포트 상태·체인 탐색·메뉴 활성화의 단일 소스.
+- **`createThreadTextFrameAt`** — 포트 드래그 빈 캔버스 드롭 시 소스와 같은 배치 모드·크기·
+  단락 구성의 text-frame 프레임 생성(P4). 연결은 호출자가 `linkTextFrames`로 수행.
+- **`getStories`/`getSelectedThreadFrameId`** — 스레드 엔진 스토리 배열(레거시 `PageEngine.data.stories` 아님) ·
+  선택 스코프 단락 id(P3 연결선 시각화 소스).
+- **거절** — `false` 반환 + `threadChange{kind:'reject', reason}` 이벤트. 성공 시
+  `threadChange{kind:'link'|'unlink'|'split'}` → 호스트 undo 스냅샷 갱신.
+
+```js
+const manager = doc.editManager;
+manager.linkTextFrames(frameA, frameB);                                  // A → B (after)
+manager.linkTextFrames(frameB, frameC, { position: 'before' });          // C를 B 앞에
+manager.splitThread(frameB, 'after');                                    // B까지 상류 / 이후 하류
+manager.unlinkTextFrame(frameB);                                         // B만 체인에서 제거
+manager.getThreadState(frameB);                                          // { index, prevId, nextId, isOverset, ... }
 ```
 
 #### 이벤트

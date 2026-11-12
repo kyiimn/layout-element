@@ -174,7 +174,8 @@ export type EditManagerEventType =
   | 'cellSelectionChange'
   | 'imageMove'
   | 'imageResize'
-  | 'imagePropertyChange';
+  | 'imagePropertyChange'
+  | 'threadChange';
 ```
 
 ### 3.2 `EditManagerEvent`
@@ -234,6 +235,8 @@ export interface EditManagerEvent {
   imageDetail?: ImageMoveResizeEventDetail;
   /** 이미지 속성 변경 상세 정보 (imagePropertyChange 이벤트에서만) */
   imagePropertyDetail?: ImagePropertyChangeEventDetail;
+  /** 스레드 변경 상세 정보 (threadChange 이벤트에서만) */
+  threadChangeDetail?: ThreadChangeEventDetail;
 }
 ```
 
@@ -270,6 +273,7 @@ export type EditManagerEventListener = (event: EditManagerEvent) => void;
 | **이미지 편집** | `imageMove`, `imageResize`, `imagePropertyChange` | `ImageEditController` (`EditManager._dispatchImageMove`/`_dispatchImageResize`/`_dispatchImagePropertyChange`) |
 | **모드 전환** | `modeChange` | `EditManager` (textEditMode/layoutEditMode/imageEditMode/insertMode setter) |
 | **Frame 속성 변경** | `framePropertyChange` | `LayoutFrameElement` (role/contentUid/groupMember/priority/zIndex setter) |
+| **스레드 편집** | `threadChange` | `EditManager` (`linkTextFrames`/`unlinkTextFrame`/`splitThread` — `_dispatchThreadChange`) |
 | **Place Gun** | `placeGunChange`, `placeGunBefore`, `placeGunAfter` | `EditManager` (load/unload/remove/reorder/pause), `PlaceGunController` (click-to-place) |
 | **셀 블록 선택** | `cellSelectionChange` | `TableKeyboardController._updateSelection` (F5/F7/F8/화살표/M/S/ESC, `selectCell` API) |
 
@@ -1279,6 +1283,7 @@ window capture 리스너가 click 소비 (stopPropagation + preventDefault)
 | `imageMove` | 이미지 편집 | `imageDetail.image`, `imageDetail.previousX/Y`, `imageDetail.x/y`, `imageDetail.canceled` | 이미지 드래그 완료/ESC 취소 |
 | `imageResize` | 이미지 편집 | `imageDetail.image`, `imageDetail.previousWidth/Height`, `imageDetail.width/height` | 이미지 휠 크기 조절 |
 | `imagePropertyChange` | 이미지 편집 | `imagePropertyDetail.image`, `imagePropertyDetail.property`, `imagePropertyDetail.oldValue`, `imagePropertyDetail.newValue`, `imagePropertyDetail.source` | 이미지 x/y/width/height/objectFit 개별 변경 |
+| `threadChange` | 스레드 편집 | `threadChangeDetail.kind`, `threadChangeDetail.storyId`, `threadChangeDetail.textFrameIds`, `threadChangeDetail.sourceId`, `threadChangeDetail.targetId`, `threadChangeDetail.reason` | 스레드 link/unlink/split 완료 또는 reject |
 
 ---
 
@@ -1286,7 +1291,7 @@ window capture 리스너가 click 소비 (stopPropagation + preventDefault)
 
 | 파일 | 역할 |
 |------|------|
-| `src/edit/edit-manager.ts` | `EditManager`: 이벤트 시스템, `addEventListener`/`removeEventListener`, `_dispatch*` 디스패처, `_dispatching` 재진입 보호, `_suppressLayoutClick` 편집 액션(삽입/취소/드래그/리사이즈/Place Gun) 후 window capture 클릭 소비, `_clickConsumeHandler`/`_clickConsumeTimer`, `modeChange` 이벤트 발생 (`_dispatchModeChange` 호출), `_modeChangeSuppressed` 중간 상태 이벤트 억제 |
+| `src/edit/edit-manager.ts` | `EditManager`: 이벤트 시스템, `addEventListener`/`removeEventListener`, `_dispatch*` 디스패처, `_dispatching` 재진입 보호, `_suppressLayoutClick` 편집 액션(삽입/취소/드래그/리사이즈/Place Gun) 후 window capture 클릭 소비, `_clickConsumeHandler`/`_clickConsumeTimer`, `modeChange` 이벤트 발생 (`_dispatchModeChange` 호출), `_modeChangeSuppressed` 중간 상태 이벤트 억제. 스레드 편집 연산(`linkTextFrames`/`unlinkTextFrame`/`splitThread`/`getThreadState`)과 `threadChange` 이벤트 발생(`_dispatchThreadChange`) |
 | `src/edit/text-edit-controller.ts` | `TextEditController`: 텍스트 편집 이벤트 발생 (`_notifyTextChange`, `_notifyStyleChange`, `_notifySelectionStart`, `_notifySelectionEnd`, `_notifyCursorMove`, `_requestFocus`, `_releaseFocus`), `getOffsetFromPoint` 좌표→오프셋 변환 |
 | `src/edit/layout-edit-controller.ts` | `LayoutEditController`: `layoutMove`, `layoutResize` 이벤트 발생 (`_dispatchLayoutMove`, `_dispatchLayoutResize` 호출), `layoutAdd`/`layoutRemove` 이벤트 발생 (reparent 시 `_dispatchLayoutAdd`/`_dispatchLayoutRemove` 호출, Alt+드래그 복제 시 `_dispatchLayoutAdd({ source: 'insert' })` 호출), `_suppressLayoutClick` 호출 (드래그/리사이즈 완료 후 클릭 억제) |
 | `src/edit/layout-selection-controller.ts` | `LayoutSelectionController`: `layoutSelectionChange` 간접 발생 (`selectLayout`/`selectLayoutExclusive` 호출). 컨텍스트 메뉴 우클릭 시 `selectLayoutExclusive`로 원자적 단일 선택. 편집 액션(삽입/취소/드래그/리사이즈/Place Gun) 후 click은 `_suppressLayoutClick`의 window capture 리스너가 먼저 소비하여 `_onClick`이 호출되지 않음. 더블클릭 시 텍스트 편집 모드 전환 + 포커스 부여 (`_onDblClick`) |
@@ -1494,3 +1499,45 @@ manager.addEventListener('framePropertyChange', (event) => {
   }
 });
 ```
+---
+
+## 18. 스레드 변경 이벤트 (`threadChange`)
+
+스레드 편집 연산(`EditManager.linkTextFrames`/`unlinkTextFrame`/`splitThread`)이
+완료되거나 거절될 때 발생한다. 호스트는 이 이벤트 하나로 undo 스냅샷(스냅샷
+`pageData`에 `stories` 포함)을 갱신하고 포트·연결선·오버셋 표시를 재계산한다.
+
+### 18.1 `threadChange`
+
+```typescript
+manager.addEventListener('threadChange', (event) => {
+  const detail = event.threadChangeDetail!;
+  if (detail.kind === 'reject') {
+    showToast(`스레드 연결 불가: ${detail.reason}`);
+    return;
+  }
+  // kind: 'link' | 'unlink' | 'split'
+  console.log(detail.storyId, detail.textFrameIds);
+});
+```
+
+| 필드 | 타입 | 설명 |
+|------|------|------|
+| `type` | `'threadChange'` | 이벤트 타입 |
+| `threadChangeDetail.kind` | `'link' \| 'unlink' \| 'split' \| 'reject'` | 변경 종류 |
+| `threadChangeDetail.storyId` | `string \| undefined` | 변경/생성된 스토리 id. `reject`면 undefined |
+| `threadChangeDetail.textFrameIds` | `string[] \| undefined` | 변경 후 체인 (link/unlink: 주 스토리, split: **하류** 스토리) |
+| `threadChangeDetail.sourceId` | `string \| undefined` | 연산 출발 프레임 문단 id |
+| `threadChangeDetail.targetId` | `string \| undefined` | 연산 대상 프레임 문단 id |
+| `threadChangeDetail.reason` | `string \| undefined` | 거절 사유 (`self`/`target-threaded`/`same-story`/`target-has-content`/`locked`/`invalid`/`not-found`) |
+
+**거절(`reject`)은 데이터 변경이 없다** — 텍스트/스토리 배열 불변. 호스트 undo
+리스너는 `kind === 'reject'`를 무시해야 한다 (불필요한 스냅샷 방지).
+
+**재진입 보호**: 다른 이벤트 디스패치 중에는 `threadChange`가 발생하지 않는다
+(`_dispatching` 플래그). **연산은 동기**이며, 성공 시 데이터 커밋(`stories`
+setter) → 체인 재배치 → DOM 동기화 → 방출 프레임 초기화 → 이벤트 순으로 완료된다
+(`TEXT_ENGINE.md` §28.7).
+
+**관련 타입**: `ThreadChangeEventDetail`, `ThreadChangeKind`, `ThreadRejectReason`,
+`ThreadTarget`, `ThreadFrameState` (`src/types/edit/thread-change.type.ts`).

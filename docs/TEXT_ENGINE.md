@@ -2520,11 +2520,51 @@ first-claim-wins)/**printPostData 패리티**(seam print 판·contentAbsRect 범
 (자동 감지 분할) 구현 완료(2026-09-15)**: `src/engine/auto-thread-splitter.ts`
 (`collectAutoThreadChains` — group-article 감지 → body 프레임을 `contentUid`(기사
 UID) 우선·프레임 id 폴백 그룹핑키로 기사별 체인 조립, 순수 함수 DOM-free) +
-`DocumentEngine._ensureAutoThreads()`(`layout()` 진입 시 materialize — **명시적
-stories 존재 시 정책 OFF**, 기존 동작 byte-identical). 감지 근거는 Place Gun이
+`DocumentEngine._ensureAutoThreads()`(`layout()` 진입 시 **증분 materialize** —
+기존 stories의 프레임 전체를 claimed로 제외하고 **미클레임 기사 체인만 append**한다.
+동일 id의 기존 체인은 재생성하지 않는다). 수동 스레드 편집(§28.7)과 공존하며,
+수동 연산이 파생한 스토리는 `story-*` id를 받으므로(§28.7 id 규칙) 재수집이
+사용자 편집을 되돌릴 수 없다. **stories 없음/빈 문서는 기존과 byte-identical**
+(전량 수집). 감지 근거는 Place Gun이
 기사 주입 시 기록하는 `role === 'group-article'` + `contentUid` — UI 워크플로에서
 주입된 기사가 자동으로 스레딩된다. story 무발명(`content: undefined` → head
 `textContent` 폴백), materialize-once identity(writeback 대상 객체 재사용), 보수
 게이트 5종(≥2프레임/기존 stories 제외/id 없는 문단 제외/빈 기사 제외/독립 콘텐츠
 보호). 검증: `verify-chain-split.mjs`(33항목) + threading/virtualization/dom-diff
 전수 PASS. 스레드 체인 데이터 계약은 §26/§27 참조.
+
+### 28.7 스레드 편집 API (수동 스레딩 — P0)
+
+편집 화면에서 사용자가 프레임 간 스레드를 생성·해제·분할할 수 있는 데이터
+경로. **순수 변환은 `src/engine/thread-edit.ts`가 단일 소스**이며(원본 배열·
+스토리 객체 불변, 변경 스토리만 새 객체), 커밋은 `LayoutDocumentElement.stories`
+setter(독립 페이지는 `LayoutPageElement.stories` setter)가 담당한다. 편집
+파사드는 `EditManager`의 `linkTextFrames`/`unlinkTextFrame`/`splitThread`/
+`getThreadState`다.
+
+**연산 의미론 (InDesign 패리티 + 본 엔진 계약)**
+
+| 연산 | 의미론 |
+| --- | --- |
+| `linkTextFrames(source, target, {position})` | 대상 프레임을 소스 스토리에 `after`(out-port) / `before`(in-port prepend) 삽입. 소스 무소속이면 신규 2프레임 스토리. **대상은 자기 콘텐츠가 비어 있어야 한다**(텍스트 소실 금지) — 아니면 `target-has-content` 거절. 대상이 타 스토리 소속이면 `target-threaded` 거절(P6 병합). 1프레임 대상 스토리는 용해 후 편입. |
+| `unlinkTextFrame(target)` | 단일 프레임 excise. 잔여 체인의 `content` 불변(텍스트 재류, tail 오버셋 가능). 결과 체인이 1프레임이면 **스토리 유지**(자동 분할 재클레임 방지 — `StoryEngine.validate` ≥1). 0프레임이면 스토리 제거. |
+| `splitThread(target, at)` | 경계 분할. **상류 content 불변**(오버셋 보존), **하류는 신규 스토리 `content: ''`** — `content: undefined`면 step-1 폴백(`thread.content ?? head.textContent`)이 분할 전 텍스트를 되살리므로 반드시 명시적 빈 문자열이다. 경계 무효(체인 끝)는 `invalid` 거절. |
+
+**id 규칙**: 연산으로 파생된 스토리 id가 없거나 `auto-thread-*`이면
+`story-{uuid}`로 교체한다. 근거: (a) id 없는 스토리는 재정렬 시
+`threadKeyOf`/`originOf` 매칭이 깨져 writeback이 소실되고, (b) `auto-thread-*`는
+"수정되지 않은 자동 체인" 전용으로 예약되어야 자동 수집(§28.6)이 사용자 편집을
+되돌리지 않는다.
+
+**커밋 경로 (freeze 세만틱)**: 연산은 `engine.data.stories`(명시 + materialize된
+자동 체인 전체)를 읽어 수정하고 **결과 전체를 `_threads`에 커밋**한다. 스토리
+배열에서 사라진 체인의 프레임 엔진은 feed-forward가 주입한 story 전체
+`textContent`를 보유하므로, 전체 커밋 + 방출 프레임 초기화(`release-thread-frames.ts`
+— `updateThreadContext({contentFrom:0, isThreadtextFrame:false})` + `textContent=''`
++ `layoutText`)가 **중복 렌더를 구조적으로 차단**한다. 첫 수동 연산 시점의 자동
+체인은 `_threads`로 freeze(명시화)되어 writeback이 영속된다.
+
+**이벤트**: `threadChange` (`kind: link|unlink|split|reject`) — 호스트 undo
+히스토리(`pageData`에 stories 포함)와 포트/연결선 UI 갱신의 단일 신호.
+검증: `verify-thread-link.mjs`(46항목 — 연산 의미론/불변성/엔진 재배치/공존) +
+`verify-threading.mjs`/`verify-chain-split.mjs`/threading-browser 계열 전수 PASS.

@@ -831,6 +831,11 @@ function EditableTextFrame({ data }: { data: TextFrameData }) {
 
 ### `useThreadSelection`
 
+> ⚠️ **현재 미구현 (문서 선행 기술)**: `src/react/hooks/`에는 `useLayoutElement`만
+> 존재한다. `useThreadSelection`/`useEditManager`/`useEditableText`는 아래 계약으로
+> **향후 제공 예정**이며, 그때까지는 `EditManager.threadSelection`/`setThreadSelection`/
+> `clearThreadSelection`을 직접 사용해야 한다 (동일 상태·API).
+
 스레드 교차 텍스트 선택 상태를 구독·제어하는 훅 (v2). `EditManager.threadSelection`
 파생 뷰를 구독하며, 포커스 교체·편집(체인 재배치)·선택 종료 이벤트에 재동기됩니다.
 좌표계·mask 계약은 `EDITING_TEXT.md` § 14.1 참조.

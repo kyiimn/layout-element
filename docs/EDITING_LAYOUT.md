@@ -553,6 +553,69 @@ manager.navigateByTab(true);     // Shift+Tab: 이전 요소
 
 > **참고**: `editable-layout` 속성은 `EditManager.layoutEditMode = true`일 때 `_applyEditableLayoutToAllFramees()`를 통해 설정된다. 따라서 텍스트 편집 모드에서 textFrame 포커스로 인해 부모 frame가 `selected`가 되더라도 `editable-layout`이 없으면 리사이즈 핸들은 표시되지 않는다. 레이아웃 편집 모드에서만 리사이즈 핸들이 노출된다.
 
+#### 스레드 포트 (Thread Ports — P1)
+
+`text-frame` 프레임(직계 자식이 단일 `<x-layout-text-frame>`)의 모서리에 스레드
+연결 조작점 2개를 표시한다 — **in-port**(좌상단) / **out-port**(우하단).
+리사이즈 핸들과 동일한 **정적 DOM + 문서 capture 컨트롤러 소유** 패턴이다
+(포트 자체에는 리스너가 없다).
+
+| 항목 | 값 |
+|------|-----|
+| 생성 | `LayoutFrameElement._ensureThreadPorts()` — 직계 자식이 단일 text-frame일 때만. 형태 변경 시 제거 |
+| DOM | `<div class="thread-port" data-thread-port data-port-kind="in\|out" data-port-state="empty\|linked\|overset">` (frame shadow root) |
+| 위치/크기 | 코너 중심 10px(반절 프레임 밖) + `::after` 히트 확장(18px). z-index `Z_INDEX_THREAD_PORT`(99999 — 핸들과 동일 값, DOM 후순으로 포트 우선) |
+| 표시 | `:host([selected]) .thread-port { display: block }` — 선택 시에만(모든 모드). `td-static` 제외 |
+| 상태 | `EditManager.getThreadState()` 단일 소스 — `empty` / `linked`(체인 내 prev·next 존재) / `overset`(tail `overflowContentFrom >= 0`, 빨간 +). 1프레임 스토리는 연결 표시상 무소속이되 오버셋은 표시 |
+| 갱신 | `selected` attribute 변경(`observedAttributes`, `_refreshThreadPortsState`), `layout()`, `stories` setter(스레드 변경 커밋) 후 `refreshThreadPorts()` |
+| 회전 | shadow 자식 → 호스트 transform 상속으로 공짜 회전(핸들·라벨 동일 계약) |
+| 이벤트 가드 | `LayoutSelectionController._onMouseDown`/`_onDblClick` 및 `LayoutEditController._onMouseDown`이 `composedPath()`로 `.thread-port`를 감지해 early-return — 마키·프레임 드래그·insert 위임·텍스트 편집 진입을 차단한다 (P2 드래그 컨트롤러가 이 지점을 소유) |
+
+검증: `scripts/verify-thread-port.mjs` (13항목 — 생성/표시/상태/가드/갱신).
+상세 계약: `docs/TEXT_ENGINE.md` §28.7, 설계는 `.omo/plans/thread-ui-design.md` §3.
+
+#### 포트 드래그 연결 (`ThreadLinkController` — P2)
+
+포트에서 시작하는 **드래그** 또는 **클릭(STICKY)** 으로 스레드를 연결하고,
+포트 **더블클릭**으로 분할한다. `src/edit/thread-link-controller.ts`가
+`EditManager` 생성자에서 상시 부착(선택 컨트롤러 직후)되고 `reset()`에서 detach된다.
+
+| 상태 | 전이 | 동작 |
+|------|------|------|
+| `pending` | 포트 mousedown | 소스 포트 `data-port-state="source"`, 추적 리스너 등록 |
+| `dragging` | mousemove ≥ 3px | body-fixed 프리뷰 연결선(포트 중심→커서, `z-index 99994`) + 유효 타겟 하이라이트 |
+| `sticky` | mouseup(이동 없음) | InDesign loaded-cursor 대응 — 프리뷰 유지, 다음 mouseup에서 커밋 (ESC 취소) |
+| 완료 | mouseup(dragging/sticky) | 유효 타겟이면 `linkTextFrames`(out=`after` / in=`before`) → `threadChange` → `_suppressLayoutClick()` |
+
+- **유효 타겟**: 자기 자신 제외 · lock 제외 · 직계 자식 단일 `x-layout-text-frame` · 대상이 2프레임 이상 스토리 소속이면 제외(병합 v1 비지원). 콘텐츠 보유 대상은 API가 `target-has-content`로 거절.
+- **시각 피드백**: 후보 프레임에 `thread-link-target` 속성(`:host([thread-link-target])` 파란 점선 외곽선), 소스 포트는 `source`(주황). 프리뷰는 body에 `position: fixed`로 생성되어 줌 transform과 무관하게 화면 좌표를 쓴다.
+- **취소**: ESC · 무효 드롭 · detach — 프리뷰/하이라이트 제거 + 소스 포트 상태 복원(`refreshThreadPorts`), 데이터 무변경.
+- **더블클릭 분할**: dblclick capture에서 sticky를 먼저 취소한 뒤 `splitThread`(out=`after` / in=`before`) — LSC dblclick 가드(P1)가 텍스트 편집 진입을 막는다.
+- **이벤트 소유**: 포트 리스너 없음 — 문서 capture `composedPath()` 감지(리사이즈 핸들·table-resize-handle 선례).
+- **빈 캔버스 드롭 → 새 프레임 (P4)**: 드래그(=`dragging`) 드롭 지점이 어떤 프레임도 아니고 페이지 위이면 `InsertController.createTextFrameLike`로 **소스와 같은 배치 모드·크기·단락 구성(column/gap/스타일)**의 text-frame 프레임을 생성한 뒤 즉시 연결한다(`EditManager.createThreadTextFrameAt` — 문서 호스트는 `layout()`으로 엔진 편입 보장, 좌표는 `clampAbsoluteToContainer`/`clampStaticToContainer`). STICKY(클릭) 경로와 페이지 밖 드롭은 생성하지 않는다(v1 취소).
+
+검증: `scripts/verify-thread-link-drag.mjs` (26항목 — 드래그/프리뷰/하이라이트/STICKY/ESC/더블클릭 분할/클릭 억제/빈 캔버스 생성·상속/페이지 밖·STICKY 미생성).
+
+#### 스레드 연결선 시각화 (P3 — InDesign Show Text Threads)
+
+선택된 프레임(또는 텍스트 포커스된 단락의 부모 프레임)이 속한 **스토리 체인**을
+페이지 로컬 오버레이에 그린다. `LayoutPageElement.refreshThreadConnectors()`가
+단일 소스이며, `EditManager`가 선택 변경(`layoutSelectionChange`)/텍스트 포커스
+(`focusChange`)/스레드 변경(`threadChange`)/페이지 `layout()`에서 갱신한다.
+
+| 항목 | 값 |
+|------|-----|
+| 오버레이 | 페이지 light DOM의 `<svg class="thread-connector-layer">` — `position:absolute; inset:0`, `pointer-events:none`, `z-index 99993`(`Z_INDEX_THREAD_CONNECTOR`). 페이지 transform 상속으로 **줌·스크롤 무료** |
+| 스코프 | 포커스 단락 우선, 없으면 선택 프레임의 직계 text-frame → 그 id가 속한 스토리만. 선택 없음/1프레임 스토리 → 선 없음 |
+| 세그먼트 | 체인 인접 쌍(out-port → in-port) `프레임 수-1`개: `<line>` + 도착 `<polygon>` 화살표 |
+| 기하 | 엔진 `FrameEngine.absTransform`(프레임-로컬→P)으로 in=(0,0)/out=(absWidth,absHeight)를 사상 후 페이지 ppm 곱 — **회전 코너 정확**, 포트 중심과 일치 |
+| 크로스페이지 | 두 프레임이 다른 면이면 이 면 가장자리까지 **스텁**(`edgeIntersection` 순수 유틸, 페이지 중심 방향) — 페이지별 오버레이 구조상 세그먼트를 면 단위로 나눈다 |
+| 가상화 | 마운트되지 않은(parked) 프레임이 낀 세그먼트는 생략 |
+| 데이터 | 스토리 소스는 `EditManager.getStories()`(스레드 엔진 — `PageEngine.data.stories` 레거시 필드 아님) |
+| 토글 | `EditManager.showThreadConnectors`(휘발성, 기본 true) — false면 선택 시에도 표시하지 않는다. 호스트 프리퍼런스(`editorMetadata.showThreadConnectors`)로 영속화 |
+
+검증: `scripts/verify-thread-connector.mjs` (11항목 — 세그먼트 수/좌표 정합 ±2px/선택 해제/포커스/1프레임/오버레이 계약) + `verify-thread-link.mjs` [7] 기하 유틸.
+
 ### 2.2 `LayoutEditController` 중앙 이벤트 처리
 
 `LayoutEditController`는 `EditManager.layoutEditMode`가 활성화될 때 생성되어 문서(document) 수준에서 마우스 이벤트를 캡처 단계로 처리한다. 모든 드래그/리사이즈/선택 로직이 여기에 집중된다 — per-frame 핸들러를 요소에 두지 않는다.
