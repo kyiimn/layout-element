@@ -2360,8 +2360,19 @@ flush 중 파생 relayout이 유실될 수 있는 경로는 없다 — (a) 파�
   prev 가시 끝의 열기 부호 run 전체, 행두금지는 prev 가시 끝의 닫기 부호 run 전체 +
   그 앞 일반 글자 1자다. prev 마지막 글자 자체가 닫기 부호여도(`.` + `」` 경계) run
   계산에 포함해 이동하고, 렌더 비가시 글자(trailing space·블록 구분자 `\n`)도 raw
-  clamp 공간이므로 함께 민다. clamp는 단방향 감소·cap 2회(A-10).
-  검증: `verify-threading.mjs` [17] (A/B + 경계 코퍼스 + 개행/공백 + seam).
+  clamp 공간이므로 함께 민다. clamp는 단방향 감소·cap 2회(A-10). **교정 결과는
+  committed 상태다** — 배치 캐시 키는 clamp를 제외한 base 입력이고 pending clamp는
+  캐시를 우회하므로, 교정 직후 `text-frame.render()`가 호출하는 `layoutText()`가
+  교정을 되돌리지 않는다(키에 clamp를 넣으면 캐시 미스 → 앞 프레임이 밀어낸 글자를
+  되가져와 경계 글자가 양쪽 프레임에 중복 — 사용자 보고).
+  **clamp로 끊긴 줄은 블록/텍스트의 마지막 줄이 아니다** — clamp 이후 다음 블록의
+  라인 생성이 직전 라인을 `endOfBlock`으로 마킹하면 justify가 좌측 정렬로 빠져
+  밀어낸 글자가 남긴 뒷 공백이 분산되지 않는다. 마킹은 `!clampHit`로 금지하고,
+  clamp 줄에 `clampTruncated` 마커를 달아 걸침 패스가 인위적 경계에서 컬럼 밖으로
+  돌출하지 않게 한다.
+  검증: `verify-threading.mjs` [17] (A/B + 경계 코퍼스 + 개행/공백 + seam +
+  render-path 재배치 안정성 + clamp 줄 justify), `verify-threading-browser.mjs` [14]
+  (화면 span 중복 없음 + 다중 문단 clamp 줄 justify).
   경계 걸침(행말 닫기 부호 반각 돌출)은
   여전히 미구현 — 프레임 경계는 컬럼 경계와 달리 컬럼 밖이 프레임 밖이라
   걸침의 지오메트리가 성립하지 않는다.
@@ -2437,7 +2448,7 @@ flush 중 파생 relayout이 유실될 수 있는 경로는 없다 — (a) 파�
 - 검증: `verify-threading.mjs` [15]/[16] (layoutText 0회 실측),
   `verify-threading-browser.mjs` [5] (연속 10키 스트레스 dirty 소진).
 
-검증: `npx tsx scripts/verify-threading.mjs` (141항목 — 비-스레드 회귀/단일 프레임
+검증: `npx tsx scripts/verify-threading.mjs` (165항목 — 비-스레드 회귀/단일 프레임
 기준선/feed-forward/콘텐츠 무결성/런 슬라이싱/pull-back/extractData round-trip/
 overset/thread 검증/슬라이싱 엣지/threadTail 마킹/**지오메트리 행렬 81조합**
 (seam·단조성·커버·tail 유일성 일괄 + 이중 스킵 검출력 증명)/**childrenData

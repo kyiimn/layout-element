@@ -1018,7 +1018,7 @@ console.log('\n[17] 프레임 경계 금칙 교정');
 {
   const { isLineStartForbidden, isLineEndForbidden } = await import('../src/constants/line-break.ts');
   const unit = '가나다라마바사아자차';
-  const layoutNoCorrection = (storyText) => {
+  const layoutNoCorrection = (storyText, frameHeight = 4) => {
     const proto = StoryEngine.prototype;
     const orig = proto._boundaryCorrection;
     proto._boundaryCorrection = function () { return 0; };
@@ -1026,7 +1026,7 @@ console.log('\n[17] 프레임 경계 금칙 교정');
       return buildThreadedDoc({
         contents: [storyText, ''],
         columns: [1, 1],
-        frameHeight: 4,
+        frameHeight,
         stories: [{ id: 'tb', textFrameIds: ['para-0', 'para-1'] }],
       });
     } finally {
@@ -1125,23 +1125,38 @@ console.log('\n[17] 프레임 경계 금칙 교정');
   // 아니라 "새 경계의 상태"(next 가시 행두 / prev 가시 행말)로 한다.
   {
     const baseStory = plain;
-    const noCorrTailOf = (storyText) => {
-      const { textFrames: [f] } = layoutNoCorrection(storyText);
+    const noCorrTailOf = (storyText, frameHeight = 4) => {
+      const { textFrames: [f] } = layoutNoCorrection(storyText, frameHeight);
       return f.overflowContentFrom;
     };
     // tail 상대 위치 치환 — 치환이 폭을 바꿔 tail이 흔들리면 재수렴한다.
-    const storyWith = (offsets) => {
-      let t = noCorrTailOf(baseStory);
-      let storyCase = baseStory;
+    const storyWith = (offsets, base = baseStory, frameHeight = 4) => {
+      let t = noCorrTailOf(base, frameHeight);
+      let storyCase = base;
       for (let iter = 0; iter < 6; iter++) {
-        const chars = [...baseStory];
+        const chars = [...base];
         for (const [rel, ch] of offsets) chars[t + rel] = ch;
         storyCase = chars.join('');
-        const next = noCorrTailOf(storyCase);
+        const next = noCorrTailOf(storyCase, frameHeight);
         if (next === t) return storyCase;
         t = next;
       }
       return storyCase;
+    };
+    // 마지막 visible 라인 데이터 (정렬/플래그 검사용).
+    const lastVisibleLineOf = (engine) => {
+      const parentHeight = engine.inheritStyle?.parentHeight ?? 0;
+      const eff = parentHeight + (engine.baseLineHeight - engine.fontSize);
+      let last;
+      for (const col of engine.columnContents) {
+        let cum = 0, ov = false;
+        for (const line of col) {
+          const h = line?.lineHeight ?? engine.baseLineHeight;
+          if (ov || cum + h > eff + 1e-6) { ov = true; break; }
+          cum += h; last = line;
+        }
+      }
+      return last;
     };
     // 배치와 동일한 가시 규칙: 마지막 visible 라인 + trailing space strip.
     const headVisibleChars = (engine) => {
@@ -1174,11 +1189,11 @@ console.log('\n[17] 프레임 경계 금칙 교정');
       }
       return chars[i];
     };
-    const checkBoundary = (name, storyCase) => {
+    const checkBoundary = (name, storyCase, frameHeight = 4) => {
       const { textFrames: [fh, fn] } = buildThreadedDoc({
         contents: [storyCase, ''],
         columns: [1, 1],
-        frameHeight: 4,
+        frameHeight,
         stories: [{ id: 'tkc', textFrameIds: ['para-0', 'para-1'] }],
       });
       const headChars = headVisibleChars(fh);
@@ -1193,6 +1208,47 @@ console.log('\n[17] 프레임 경계 금칙 교정');
       check(`경계 ${name} — seam 정합 (head tail === next contentFrom)`,
         fn.contentFrom === fh.overflowContentFrom,
         `tail=${fh.overflowContentFrom} from=${fn.contentFrom}`);
+
+      // 렌더 경로 재배치: DOM textFrame.render()가 교정 직후 engine.layoutText()를
+      // 호출한다. clamp는 소모된 일회성 입력이므로 캐시 키에 남아 있으면 이
+      // 재배치가 캐시 미스로 교정을 잃고, 앞 프레임이 밀어낸 글자를 되가져와
+      // 같은 글자가 앞/다음 프레임에 **중복**된다 (사용자 보고: 경계 '(' 중복).
+      // 교정 결과는 committed 상태로 유지돼야 한다.
+      const tailBefore = fh.overflowContentFrom;
+      fh.layoutText();
+      fh.layoutText();
+      const settledChars = headVisibleChars(fh);
+      const settledLast = settledChars[settledChars.length - 1];
+      const settledFirst = nextVisibleFirst(fn);
+      check(`경계 ${name} — render-path 재배치 후 교정 유지 (경계 중복 없음)`,
+        fh.overflowContentFrom === tailBefore
+        && fn.contentFrom === fh.overflowContentFrom
+        && (settledLast === undefined || !isLineEndForbidden(settledLast))
+        && (settledFirst === undefined || !isLineStartForbidden(settledFirst)),
+        `tail ${tailBefore}→${fh.overflowContentFrom} from=${fn.contentFrom} headLast="${settledLast}" nextFirst="${settledFirst}"`);
+
+      // 사용자 보고: clamp로 마지막 글자가 빠진 라인은 블록/텍스트의 마지막
+      // 줄이 아니므로 justify의 마지막-줄 예외(endOfBlock)가 적용되면 안 되고,
+      // 남은 글자가 파트 폭을 채워야 한다 (뒷 공백 분산). clamp 줄은 인위적
+      // 경계이므로 clampTruncated 마커로 걸침 패스만 스킵한다.
+      const lastLine = lastVisibleLineOf(fh);
+      const lastPart = lastLine?.parts[lastLine.parts.length - 1];
+      const offsets = lastPart?.charOffsets ?? [];
+      const lastVisibleChar = lastPart !== undefined && offsets.length > 0
+        ? lastPart.content[offsets.length - 1]
+        : undefined;
+      const lastCharWidth = lastVisibleChar !== undefined
+        ? fh.getCharWidths(lastVisibleChar).swidth
+        : 0;
+      const filled = offsets.length > 0 ? offsets[offsets.length - 1] + lastCharWidth : -1;
+      check(`경계 ${name} — clamp 줄 justify 유지 (뒷 공백 분산, 마지막 줄 예외 제외)`,
+        lastLine !== undefined
+        && lastLine.endOfBlock !== true
+        && lastLine.endOfText !== true
+        && lastLine.clampTruncated === true
+        && lastPart !== undefined
+        && Math.abs(filled - lastPart.width) < 1e-3,
+        `endOfBlock=${lastLine?.endOfBlock} endOfText=${lastLine?.endOfText} clamp=${lastLine?.clampTruncated} filled=${filled} width=${lastPart?.width}`);
     };
 
     checkBoundary("prev '.' + next '」' (양쪽 행두금지)",
@@ -1201,8 +1257,19 @@ console.log('\n[17] 프레임 경계 금칙 교정');
       storyWith([[-1, '」'], [0, '」']]));
     checkBoundary("prev '.」' + next '」' (닫기 부호 run 2)",
       storyWith([[-2, '.'], [-1, '」'], [0, '」']]));
+    checkBoundary("prev '(' (열기 부호 단독 — 사용자 보고 경계)",
+      storyWith([[-1, '(']]));
     checkBoundary("prev '(((' (열기 부호 run 3)",
       storyWith([[-3, '('], [-2, '('], [-1, '(']]));
+
+    // 실제 신문 본문 형태(문단 \n 다수) — clamp 이후 다음 블록 라인 생성이
+    // 앞 라인을 endOfBlock으로 잘못 마킹하면 justify가 좌측 정렬로 빠져
+    // 뒷 공백이 남는다 (사용자 보고 재현 조건).
+    // 문단이 라인 폭보다 길어 clamp가 문단 **중간**에 걸리는 형태.
+    const paraStory = Array.from({ length: 20 }, () => unit.repeat(20)).join('\n');
+    const PARA_FRAME_HEIGHT = 24; // 6라인 — clamp가 문단 중간에 걸리도록
+    checkBoundary("다중 문단(\\n) — clamp 줄 justify (마지막-줄 오마킹 방어)",
+      storyWith([[-1, '(']], paraStory, PARA_FRAME_HEIGHT), PARA_FRAME_HEIGHT);
     checkBoundary("prev '(' + trailing space 2",
       storyWith([[-3, '('], [-2, ' '], [-1, ' ']]));
 

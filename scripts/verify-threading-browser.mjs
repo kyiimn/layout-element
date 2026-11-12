@@ -1140,6 +1140,152 @@ console.log('\n[4] round-trip — 직렬화 → 재주입 체인 동등');
     r.roundTrip.afterDomSpans.map(f => `${f.id.slice(-7)}:${f.chars}`).join(' '));
 }
 
+// ═══ [14] 경계 금칙 교정 후 render-path 재배치 — 경계 중복 없음 ═══
+// 사용자 보고: 앞 스레드 프레임 마지막 글자가 '('(행말금지)인데 그 글자가
+// 앞 프레임에 남고 다음 프레임 첫 글자도 '('로 시작해 **같은 글자가 두 번**
+// 표시된다. 원인: 경계 교정 clamp가 소모되는데 배치 캐시 키가 clamp를 포함해,
+// render()가 호출하는 engine.layoutText()가 캐시 미스로 교정을 잃는다.
+// 여기서는 실제 화면(섀도우 span)으로 교정 유지 + 경계 중복 없음을 측정한다.
+console.log('\n[14] 경계 금칙 교정 후 render-path 재배치 (화면 진실)');
+{
+  await page.reload({ waitUntil: 'networkidle' });
+  const seam = await page.evaluate(`
+    (async () => {
+      ${pageUtils}
+      const page = document.querySelector('x-layout-page');
+      const docEl = document.querySelector('x-layout-document');
+      const engine = docEl?.engine ?? page.engine;
+      for (let i = 0; i < 100; i++) {
+        if (page.querySelectorAll('x-layout-text-frame').length >= 8) break;
+        await new Promise(r => setTimeout(r, 100));
+      }
+      await page.render();
+      await applyDomMode(page);
+
+      const ids = threadtextFrameIds(page);
+      const headId = ids[0];
+      const nextId = ids[1];
+      const visibleChars = (para) => {
+        const out = [];
+        for (const col of para.querySelectorAll('x-layout-column')) {
+          const lines = [...col.shadowRoot.children].filter(c => c.tagName === 'DIV');
+          for (const line of lines) {
+            if (line.style.display === 'none') continue;
+            for (const span of line.querySelectorAll('span[data-source-offset]:not([data-temporary])')) {
+              out.push(...span.textContent);
+            }
+          }
+        }
+        return out;
+      };
+      const applyStory = async (story) => {
+        engine.ensureCommitted();
+        const data = JSON.parse(JSON.stringify(engine.extractData));
+        data.stories[0] = { ...data.stories[0], content: story };
+        docEl.data = data;
+        // 변경 감지 스킵 우회 — 동일 story 값을 반복 측정(교정 ON/OFF)하므로
+        // force 없이는 두 번째 호출이 스킵되어 교정 결과를 관측할 수 없다.
+        docEl.requestThreadRelayout(headId, true);
+        await new Promise(r => setTimeout(r, 0));
+        await docEl.render();
+        await new Promise(r => setTimeout(r, 120));
+        return engine.findEngineById(headId).overflowContentFrom;
+      };
+
+      // 실제 신문 본문 형태(문단 구분 다수) — clamp가 문단 중간에 걸려
+      // 블록 마지막-줄 오마킹이 justify를 좌측 정렬로 떨어뜨리는 조건.
+      const withParagraphs = (text) => (text.match(/[\\s\\S]{1,200}/g) ?? [text]).join('\\n');
+      let story = withParagraphs(plainOf(engine.data.stories[0].content));
+      // 1) 교정 OFF로 앞 프레임의 자연 tail을 관측하고 tail-1을 '('로 치환한다.
+      const storyEngine = engine._storyEngine;
+      const seProto = Object.getPrototypeOf(storyEngine);
+      const origCorrection = seProto._boundaryCorrection;
+      let naturalTail = -1;
+      try {
+        seProto._boundaryCorrection = function () { return 0; };
+        for (let iter = 0; iter < 6; iter++) {
+          naturalTail = await applyStory(story);
+          if (naturalTail <= 0) break;
+          story = story.slice(0, naturalTail - 1) + '(' + story.slice(naturalTail);
+          const again = await applyStory(story);
+          if (again === naturalTail) break;
+        }
+      } finally {
+        seProto._boundaryCorrection = origCorrection;
+      }
+      if (naturalTail <= 0) return { fixtureFailed: true };
+
+      // 2) 교정 ON — doc.data 주입 → layout(경계 교정) → render(layoutText 재실행).
+      const tailAfter = await applyStory(story);
+      const readSeam = () => {
+        const f1 = engine.findEngineById(headId);
+        const f2 = engine.findEngineById(nextId);
+        const f1Chars = visibleChars(frameOf(page, headId));
+        const f2Chars = visibleChars(frameOf(page, nextId));
+        return {
+          f1Tail: f1.overflowContentFrom,
+          f2From: f2.contentFrom,
+          f1Last: f1Chars[f1Chars.length - 1],
+          f2First: f2Chars[0],
+          f1LastStory: story[f1.overflowContentFrom - 1],
+          f2FirstStory: story[f2.contentFrom],
+        };
+      };
+      const first = readSeam();
+      const justify = (() => {
+        const f1 = engine.findEngineById(headId);
+        // clamp는 프레임 tail(마지막 컬럼)에서 발생한다 — lastVisibleLine 단일 소스.
+        const line = f1.lastVisibleLine;
+        if (!line) return { missing: true };
+        const part = line.parts[line.parts.length - 1];
+        const offs = part?.charOffsets ?? [];
+        const lastCh = part ? part.content[offs.length - 1] : undefined;
+        const lastW = lastCh !== undefined ? f1.getCharWidths(lastCh).swidth : 0;
+        const filled = offs.length ? offs[offs.length - 1] + lastW : -1;
+        return { endOfBlock: line.endOfBlock === true, endOfText: line.endOfText === true,
+          clampTruncated: line.clampTruncated === true,
+          filled, width: part?.width ?? null, textAlign: f1.effectiveParagraphStyle.textAlign };
+      })();
+      // render-path 재배치를 한 번 더 강제 — 이전에는 여기서 교정이 풀렸다.
+      await docEl.render();
+      await new Promise(r => setTimeout(r, 150));
+      const second = readSeam();
+      return { naturalTail, tailAfter, first, second, justify };
+    })()
+  `);
+
+  if (seam.fixtureFailed) {
+    check('[14] 픽스처 유도 — 앞 프레임 자연 tail 확보', false, JSON.stringify(seam));
+  } else {
+    check('[14] 픽스처 유도 — 자연 경계 글자가 "("', seam.first.f2FirstStory === '(',
+      `naturalTail=${seam.naturalTail} tailAfter=${seam.tailAfter} f2FirstStory=${JSON.stringify(seam.first.f2FirstStory)}`);
+    check('[14] 교정 후 앞 프레임 마지막 가시 글자가 "(" 아님',
+      seam.first.f1Last !== undefined && seam.first.f1Last !== '(',
+      `f1Last=${JSON.stringify(seam.first.f1Last)}`);
+    check('[14] 교정 후 다음 프레임 첫 가시 글자 === "("',
+      seam.first.f2First === '(', `f2First=${JSON.stringify(seam.first.f2First)}`);
+    check('[14] render 후 seam 정합 (f1 tail === f2 contentFrom)',
+      seam.first.f1Tail === seam.first.f2From && seam.first.f1Tail >= 0,
+      `f1Tail=${seam.first.f1Tail} f2From=${seam.first.f2From}`);
+    check('[14] render 후 앞 프레임 마지막 글자 = story[f1.tail-1] (교정 유지)',
+      seam.first.f1Last === seam.first.f1LastStory,
+      `f1Last=${JSON.stringify(seam.first.f1Last)} story=${JSON.stringify(seam.first.f1LastStory)}`);
+    check('[14] 반복 render 후에도 경계 중복 없음 (f1 last !== f2 first)',
+      seam.second.f1Last !== seam.second.f2First
+      && seam.second.f1Tail === seam.second.f2From
+      && seam.second.f1Last === seam.second.f1LastStory,
+      `first=${JSON.stringify(seam.first)} second=${JSON.stringify(seam.second)}`);
+    check('[14] clamp 줄 justify — 문단 중간 경계에서도 뒷 공백이 분산됨 (화면 진실)',
+      seam.justify.textAlign === 'justify'
+      && seam.justify.endOfBlock !== true
+      && seam.justify.endOfText !== true
+      && seam.justify.clampTruncated === true
+      && seam.justify.width !== null
+      && Math.abs(seam.justify.filled - seam.justify.width) < 1e-3,
+      JSON.stringify(seam.justify));
+  }
+}
+
 if (server) server.kill();
 await browser.close();
 console.log(failures.length === 0 ? '\nALL PASS' : `\n${failures.length} FAILURES: ${failures.join(', ')}`);

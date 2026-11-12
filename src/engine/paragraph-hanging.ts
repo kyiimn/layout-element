@@ -295,7 +295,8 @@ export function applyHangingPass(ctx: HangPassContext): ReadonlySet<string> {
         // 블록의 마지막 줄(endOfBlock/endOfText)은 좌측 정렬로 렌더링되어
         // 우측 끝을 채우지 않는다 — 강제 걸침하면 텍스트 가장자리가
         // 어긋나므로 제외한다.
-        if (line.endOfBlock === true || line.endOfText === true) continue;
+        if (line.endOfBlock === true || line.endOfText === true
+          || line.clampTruncated === true) continue;
         if (!isLastPartAtColumnRightEdge(line, columnWidth)) continue;
 
         const lastPart = line.parts[line.parts.length - 1];

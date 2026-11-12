@@ -556,7 +556,7 @@ renderText() diff 루프에서 재사용 span의 오프셋/내용/charOffset(절
 | `hangingPunctuation` (`hp:`)                                                                 | 걸침 여부 — 라인 경계 교정(걸침/금칙)과 charOffsets에 직접 개입 (§TEXT_ENGINE 23 참조)                                                                                                                                                                                                                                                              |
 | `wordWrap` (`ww:`)                                                                           | 워드 래핑 여부 — 배치(워드 단위 라인 브레이크)에 직접 개입 (§TEXT_ENGINE 24 참조)                                                                                                                                                                                                                                                                   |
 | `contentFrom` (`tf:`, 조건부)                                                                | 스레딩 배치 시작점 — `contentFrom > 0`일 때만 키에 반영 (비-스레딩 문단은 해시 byte 동일 유지)                                                                                                                                                                                                                                                      |
-| `tailClampFrom` (`tc:`, 조건부)                                                              | 스레드 경계 clamp — `>= 0`일 때만 키에 포함 (배치 상한이 배치 결과를 직접 결정)                                                                                                                                                                                                                                                                     |
+| `tailClampFrom` (`tc:`)                                                                      | **배치 캐시 키에서 제외** — clamp는 StoryEngine 경계 교정의 일회성 입력이고 소모되며, 그 결과(교정된 `columnContents`/tail)가 committed 상태다. pending clamp(`>= 0`)는 캐시 조회를 우회해 반드시 적용된다. 키에 넣으면 소모 직후 render-path `layoutText()`가 캐시 미스로 교정을 잃어 밀어낸 글자가 앞/다음 프레임에 **중복**된다 (§12.2). `_computePrefixHash`의 `tc:`는 prefix 경로가 pending clamp에서 스킵되므로 실사용 키에는 등장하지 않는다 |
 | 오버랩 요소 **상대 좌표** (`el.absLeft - textFrame.absLeft`, `el.absTop - textFrame.absTop`) | 단락 기준 상대 위치. 오버랩 요소가 없으면 해시에 포함되지 않음. 키 생성도 `overlayKeysFor()` 정적 헬퍼로 참조 단위 캐싱                                                                                                                                                                                                                             |
 | 오버랩 요소 `absWidth/absHeight`                                                             | 오버랩 크기                                                                                                                                                                                                                                                                                                                                         |
 | 오버랩 요소 `textWrapMode`                                                                    | 오버랩 처리 모드 (`'contour'`/`'bounding-box'`). 모드 변경 시 캐시 무효화. **값은 `'bounding-box'`다** — 구 `'box'`/`'frame'`에서 리네임됨 (`TextWrapMode = 'contour' \| 'bounding-box' \| 'none'`, `image.type.ts:36`)                                                                                                                                |
@@ -1420,6 +1420,19 @@ canvas 렌더 모드(기본)와의 조합 회귀는 `verify-remount-canvas.mjs`(
 - 잠복 결함 기록(③ 중 발견): 경계 교정 clamp(`tailClampFrom`)가 일회성 배치 상한인데
   소모되지 않음 — 소진 경로에서 stale 오프셋 상한 → 0자 배치·story 유실. 수정: 배치
   완료 시 clamp 소모(인스턴스·캐시 쌍방).
+- 경계 교정 결과의 committed 안정성(사용자 보고): clamp를 소모하면서 배치 캐시 키가
+  clamp를 포함하면, 소모 직후 `text-frame.render()`가 호출하는 `layoutText()`가
+  무clamp 해시로 캐시 미스 → 교정 전 배치로 되돌아가 **앞 프레임이 밀어낸 글자를
+  되가져온다** (앞 프레임 마지막 `(` + 다음 프레임 첫 `(` 중복). 수정: 배치 캐시 키는
+  clamp 제외 base 입력, pending clamp는 캐시 조회 우회(항상 적용), clamp가 만든 배치는
+  drawList 캐시 명시 무효화. 검증: `verify-threading.mjs` [17] render-path 재배치
+  안정성 + `verify-threading-browser.mjs` [14] 화면 span 중복 없음.
+- clamp 줄의 마지막-줄 오마킹(사용자 보고): clamp 이후 다음 블록의 라인 생성이
+  직전 라인을 `endOfBlock`으로 마킹하면 justify가 "블록 마지막 라인 = 좌측 정렬"로
+  빠져, 밀어낸 글자가 남긴 뒷 공백이 분산되지 않는다(다중 문단 `\n` 스토리에서
+  재현). 수정: `clampHit` 시 이후 블록 마킹 금지 + `endOfText` 미설정 +
+  `clampTruncated` 마커(걸침 패스 스킵). 검증: `verify-threading.mjs` [17] clamp 줄
+  justify(수정 전 18항목 FAIL) + `verify-threading-browser.mjs` [14] 화면 진실.
 
 ### 12.3 레버 이력 (재시도 금지 포함)
 

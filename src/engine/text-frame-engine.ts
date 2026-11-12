@@ -1573,8 +1573,16 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     // K3 실측 결함 — Q 삽입 후 head tail이 stale walk에서 산출됨).
     this._cursorLineWalkCache = null;
 
-    const inputHash = this._computeLayoutInputHash();
-    if (this._layoutCache && this._layoutCache.hash === inputHash) {
+    // 배치 캐시 키는 clamp를 제외한 **기본 입력**이다. clamp는 StoryEngine이
+    // 경계 교정 시 잠깐 심는 일회성 상한이라 소모되지만, 그 결과(교정된
+    // columnContents/tail)는 committed 상태다. 캐시 키에 clamp를 넣으면
+    // 소모 직후의 render-path layoutText(무clamp)가 캐시 미스로 재배치되어
+    // 앞 프레임이 밀어낸 글자를 되가져와 다음 프레임과 **중복**된다
+    // (실측: 경계 '(' 가 양쪽 프레임에 동시 표시). pending clamp가 있으면
+    // 아래에서 캐시를 우회해 반드시 clamp를 적용한 새 배치를 만든다.
+    const baseHash = this._computeLayoutInputHash();
+    const pendingClamp = this._tailClampFrom >= 0;
+    if (!pendingClamp && this._layoutCache && this._layoutCache.hash === baseHash) {
       this._columnContents = this._layoutCache.columnContents;
       this._overflow = this._layoutCache.overflow;
       this._overflowContentFrom = this._layoutCache.overflowContentFrom;
@@ -1600,6 +1608,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const verticalAlign = this.effectiveParagraphStyle.verticalAlign!;
     const caretOffset = this._caretHint;
     if (
+      !pendingClamp &&
       caretOffset !== undefined && caretOffset > 0 &&
       this._prefixCache !== null &&
       verticalAlign !== 'center' && verticalAlign !== 'bottom'
@@ -1659,9 +1668,12 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     // ⑦ clamp 유지(clamp 시프트 동조) 설계는 실측 반증: 유지가 preserve
     // 실패를 21→35로 늘려 재래핑 증가 — 원복 (docs/PERFORMANCE.md §12.3 L9).
     this._tailClampFrom = -1;
+    // clamp는 캐시 키에서 제외되므로 drawList 캐시 키(동일 baseHash)가
+    // 교정 전후 배치를 구분하지 못한다 — clamp가 만든 배치는 명시 무효화.
+    if (pendingClamp) this._drawListCache = null;
 
     this._layoutCache = {
-      hash: inputHash,
+      hash: baseHash,
       columnContents: this._columnContents,
       overflow: this._overflow,
       overflowContentFrom: this._overflowContentFrom,
@@ -2733,6 +2745,9 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       let currentPartIdx = 0;
       let cumulativeWidths: number[] = [];
       let isColumnOverflow = false;
+      // 경계 교정 clamp가 배치를 끊었는지 — clamp는 배치 절대 상한이므로
+      // 이후 블록의 "직전 라인 = 블록 마지막 라인" 마킹을 금지한다.
+      let clampHit = false;
       // per-line 라인 rect 계산 상태: 컬럼 내 확정 라인 높이 누적합 (mm).
       // 미확정(undefined)인 마지막 라인만 확정 대상이며, 확정은 다음 라인
       // 생성 직전에 이루어진다. 균일 경로에서는 사용되지 않는다.
@@ -2781,7 +2796,12 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
             );
             isColumnOverflow = result.overflow;
 
-            if (columnContent.length > 0 && !result.cover) {
+            if (columnContent.length > 0 && !result.cover && !clampHit) {
+              // clamp로 끊긴 라인은 블록의 마지막 라인이 아니다 — 이 라인을
+              // endOfBlock으로 마킹하면 `_computeCharOffsets`의 justify가
+              // "블록 마지막 라인 = 좌측 정렬"로 빠져, 밀어낸 글자가 남긴
+              // 뒷 공백이 정렬로 처리되지 않는다 (사용자 보고: 경계 `(` 이동
+              // 후 앞 프레임 마지막 라인의 빈 공간 미처리).
               columnContent[columnContent.length - 1].endOfBlock = true;
             }
 
@@ -2882,6 +2902,14 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
             // charLoop를 탈출하면 남은 컬럼 용량과 무관하게 tail이 clamp
             // 위치에서 확정된다 (이후 프레임이 이 지점부터 이어받는다).
             if (clampFrom >= 0 && blockPlainStart + flatIdxInBlock >= clampFrom) {
+              clampHit = true;
+              // 이 줄은 clamp로 인위적으로 끊긴다 — 블록/텍스트 마지막 줄이
+              // 아니므로 정렬·걸침 패스에 명시적으로 알린다 (endOfBlock/
+              // endOfText 플래그는 실제 텍스트 경계만 나타내야 한다).
+              const clampLine = columnContent[columnContent.length - 1];
+              if (clampLine !== undefined && clampLine.parts.some((p) => p.content.length > 0)) {
+                clampLine.clampTruncated = true;
+              }
               break charLoop;
             }
 
@@ -3273,7 +3301,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       }
 
       if (columnContent.length > 0) {
-        const isEndOfText = idxBlock === this.contents.length
+        const isEndOfText = !clampHit
+          && idxBlock === this.contents.length
           && runIdx >= this.contents[this.contents.length - 1].length;
         if (isEndOfText || isColumnOverflow) {
           columnContent[columnContent.length - 1].endOfText = true;
@@ -3429,8 +3458,9 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       // 스레딩: 배치 시작점(contentFrom)이 0이 아닐 때만 키에 반영 —
       // 비-스레딩 문단은 해시가 기존과 byte 동일하게 유지된다.
       ...(this._contentFrom > 0 ? ["tf:" + this._contentFrom] : [] as string[]),
-      // 경계 교정 clamp — 배치 상한이 배치 결과를 직접 결정하므로 포함.
-      ...(this._tailClampFrom >= 0 ? ["tc:" + this._tailClampFrom] : [] as string[]),
+      // 경계 교정 clamp는 키에 넣지 않는다 — clamp는 소모되는 일회성 입력이고,
+      // 그 결과는 committed 상태다. pending clamp는 캐시 조회를 우회해
+      // (`_layoutTextIntoColumns`의 pendingClamp 분기) 반드시 적용된다.
     );
 
     return parts.join("|");

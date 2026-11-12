@@ -146,6 +146,7 @@ function lineEquals(
   if ((prev.maxFontSize ?? -1) !== (next.maxFontSize ?? -1)) return false;
   if ((prev.endOfBlock ?? undefined) !== (next.endOfBlock ?? undefined)) return false;
   if ((prev.endOfText ?? undefined) !== (next.endOfText ?? undefined)) return false;
+  if ((prev.clampTruncated ?? undefined) !== (next.clampTruncated ?? undefined)) return false;
   for (let pi = 0; pi < prev.parts.length; pi++) {
     const a = prev.parts[pi];
     const b = next.parts[pi];

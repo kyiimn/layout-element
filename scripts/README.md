@@ -63,7 +63,7 @@
 | `verify-thread-blank-lines.mjs` | 정합성 (엔진) | 스레딩 프레임 경계 × 엔터만 있는 라인 — tail이 빈 라인 시작을 가리킬 때 뒷 프레임이 선행 빈 라인을 보존/텍스트 위치/체인 무중복/연속·선두·후행 빈 라인/구분자 위치 재개/전 plain 오프셋 음수 charIdx·undefined 글자 부재 | ALL PASS (24항목) |
 | `verify-story-reference-refresh.mjs` | 정합성 (엔진) | 스킵 프레임 참조 신선화(A-6) — 폴백 판정(스킵 판정 참조 비교 통과)/hasLayoutCache·dirty 불변/해시 무영향 캐시 히트 유지/내용 변경 자가 치유/구 story 참조 시스템 소멸/writeback 롤백 방어/직접 유도 메모 무효화 | ALL PASS (30항목) |
 | `verify-chain-split.mjs` | 정합성 (엔진) | 자동 체인 분할(옵션 B) — group-article 감지 N체인/contentUid·프레임 id 그룹핑(페이지 경계 기사 통합)/체인 스코프 타이핑(타 체인 skipped)/feed-forward·tail 유일성/정책 OFF byte-identical/보수 게이트(1프레임·빈 기사·독립 콘텐츠·id 없는 문단)/재호출 멱등+writeback identity/print 패리티 | ALL PASS (33항목) |
-| `verify-threading-browser.mjs` | 정합성 (브라우저) | 스레딩 화면 진실 — 초기 로드 3계층(엔진↔DOM span)/타이핑 전파 seam/테두리 tail 분기/round-trip 체인 동등/**타이핑 스트레스 flush 통합**/**IME 조합 × flush**/**키보드 프레임 경계 이동(절대 좌표계)**/**엔터 후 커서 +1 절대 위치 기준([13] — 레인지 \n 소비 시프트 방어)** | ALL PASS |
+| `verify-threading-browser.mjs` | 정합성 (브라우저) | 스레딩 화면 진실 — 초기 로드 3계층(엔진↔DOM span)/타이핑 전파 seam/테두리 tail 분기/round-trip 체인 동등/**타이핑 스트레스 flush 통합**/**IME 조합 × flush**/**키보드 프레임 경계 이동(절대 좌표계)**/**엔터 후 커서 +1 절대 위치 기준([13] — 레인지 \n 소비 시프트 방어)**/**경계 금칙 교정 × render 재배치([14] — 앞 프레임 마지막 `(`와 다음 프레임 첫 `(` 중복 없음)** | ALL PASS |
 | `verify-overflow-cursor-clamp.mjs` | 정합성 (브라우저) | 오버플로(숨김) 라인 커서 진입 금지 클램프 — 엔진 경계(`maxVisibleCursorOffset`)/경계 placement 보장/ArrowRight 반복·수렴·bias 'end' 주차 유지/Shift·Ctrl 변형/ArrowDown·Up 방향성/오버플로 해제 비활성/\n 경계/Ctrl+End/End·Shift+End | ALL PASS (서버 없으면 자동 기동) |
 | `verify-caret-parking.mjs` | 정합성 (브라우저) | 커서 주차 회귀 코퍼스 — 키 시퀀스 × 커서 px 좌표 + bias: End/Home 단일·연타(제자리)/라인 맨앞→Up/라인 끝→Down·Up/라인 맨앞→Down 전 라인 스캔 + End 반복 입력 이벤트 스트림(cursorMove 발화·styleChange dedupe) + 동일 글자 런 caret 삽입 귀속(_computeTextChange caret 재분할 — "ddddddd" 앞에서 'd') + 마지막 라인 End 주차 px(part.width 잔여 금지 — swidth) + 라인 끝 주차 ArrowRight 소속 전환(1회 전환/2회 다음 라인) + 엔터 라인 getCharRect 정합(_ccShiftFor 라인 내부 \n 보정 금지) + 엔터 라인 말미 빈공간 클릭(매핑 = \n 주차 오프셋, 커서는 말미 글자 잉크 우측 [21/21b]) + 엔터 라인 말미 연속 타이핑(optimistic 커서 라인 이탈 금지 [22]) + 여유/가득 엔터 라인 말미 타이핑([23]/[24]) + 빈 라인(엔터만 있는 라인) 클릭 — nearest 3b 라인 경계 walk 단일 소스: 매핑 = 빈 라인 자기 \n(라인 시작, 수정 전 skip-and-continue 손유도로 텍스트 끝 역행 — 사용자 보고 결함 재현) + 커서 라인 렌더 + CDP 실제 마우스 클릭 종단(히트 레이어→컨트롤러→mapper viewport→mm 변환→엔진 전체 경로, 시나리오 23/23b/24/24b). **커서 내비게이션 변경 시 선행 실행** — bias 이행·placement 리졸버 변경의 동작 동일성 증명망. **픽스처는 `renderMode='dom'` 핀이 의도** — DOM 경로의 px 단언 코퍼스이며, canvas 편집 모드 좌표 계약은 `verify-canvas-thread-editing.mjs`가 소유한다 (검증 공백이 아님) | ALL PASS (48항목, 서버 없으면 자동 기동) |
 | `verify-print-image-textWrap.mjs` | 정합성 (엔진) | 이미지/오버랩 수정의 printPostData 반영 — 모드별 print 좌표 === displayRect, objectFit 갱신, textWrapMode none 관통 | ALL PASS |
@@ -673,7 +673,7 @@ npx tsx scripts/verify-textWrap-none.mjs   # 7항목 ALL PASS
 
 **핵심 설계 교훈 — 지오메트리 행렬**: B1(이중 스킵)·B5(소진 조합)는 단일 시나리오를 우회 통과했다 — 프레임 용량이 잔여보다 작으면 이중 스킵이 배치를 소진시키지 않아 `visibleChars>0` 어설션이 통과한다. 스레딩은 **지오메트리 변수**(컬럼 수·높이·프레임 수·story 길이)가 결함을 은폐할 수 있는 도메인이므로 [11]은 81조합 행렬(columns×height×textFrames×story)에 공통 어설션 5종을 일괄 적용한다. 이 행렬이 실제로 발견한 결함: 소진 경로의 잔여 중간 프레임까지 `threadTail: true`로 마킹되어 tail이 다중 생성되는 것([8b]의 f=3 단일 시나리오는 이를 우회했다).
 
-검증 항목 (141항목, 19그룹):
+검증 항목 (165항목, 19그룹):
 1. 비-스레드 회귀 — stories 없는 문단 tail 없음/isThreadtextFrame false
 2. 단일 프레임 기준선 — 스레드 없는 배치와 byte-identical + overset tail (**P2 컷의 제외 대상 — tail 프레임은 레거시 카운트 유지**)
 3. 2프레임 feed-forward — head tail이 next contentFrom으로 정확 전달
@@ -699,7 +699,7 @@ npx tsx scripts/verify-textWrap-none.mjs   # 7항목 ALL PASS
 
 **실행**:
 ```bash
-npx tsx scripts/verify-threading.mjs   # 141항목 ALL PASS
+npx tsx scripts/verify-threading.mjs   # 165항목 ALL PASS
 ```
 
 ### `verify-thread-blank-lines.mjs` — 스레딩 프레임 경계 × 엔터만 있는 라인 (엔진)
@@ -787,7 +787,7 @@ npx tsx scripts/verify-chain-split.mjs   # 33항목 ALL PASS
 8. **f2 클릭(CDP) 진입 → 실제 타이핑 — 컨트롤러 직접 파싱 경로** — `_getSourceOffsetFromEvent`가 span dataset(프레임 로컬)을 직접 파싱한다: 절대 변환이 없으면 f2 클릭이 로컬 오프셋을 커서로 주고, 타이핑이 head 영역에 삽입돼 **"커서만 이동하고 글자가 안 써지는"** 회귀가 난다 (실측 재현). 합성 dispatchEvent로는 span 히트가 재현되지 않으므로 독립 페이지 로드에서 CDP 마우스·키보드로 검증한다: (a) f2 span 클릭 → f2 편집 포커스 (b) 클릭 커서가 절대 오프셋 (c) 실제 타이핑 → f2 화면 렌더 + 포커스 유지
 9. **f2 연속 타이핑 — prefix 캐시 좌표계 (비-헤드 프레임)** — `_buildPrefixCache`가 절대 캐럿과 로컬 컬럼 글자수를 비교하면 전 컬럼이 prefix로 분류돼 재배치가 0회가 된다 — **두 번째 키스트로크부터 새 글자가 화면에 안 쓰지는 회귀** (영문: 커서만 이동 / 한글: 조합 span이 커밋 순간 사라지는 플리커 = "원본으로 돌아갔다가"). (a) 영문 5자 연속 타이핑 → "abcde" 전부 렌더 (b) 한글 2단어 연속 조합 → 커밋 전부 렌더
 
-**검증 항목 확장 (범위-증명 편집 안전장치 + 엔터 커서)**: 브라우저 검증은 49항목으로 확장되었다 (아래 10~13):
+**검증 항목 확장 (범위-증명 편집 안전장치 + 엔터 커서 + 경계 금칙 중복/정렬)**: 브라우저 검증은 56항목으로 확장되었다 (아래 10~14):
 10. **스킵 프레임 편집 소싱 안전장치 (범위-증명 §4.6)** — 스트레스 타이핑으로
     스킵 프레임을 만든 뒤 (a) `focusTextFrame` 재포커스가 `ensureThreadtextFramesFresh`
     가드를 발화(조건부 가드의 재포커스 누락 방어) (b) 신선화 후 focused 문단
@@ -823,10 +823,23 @@ npx tsx scripts/verify-chain-split.mjs   # 33항목 ALL PASS
     `+contentFrom` (결과값은 로컬 공간 유지 — 비-스레드 문단은 항등, 스냅샷
     byte-identical). 체인 배치(contentFrom)는 파트 합산 기반이라 무영향 —
     "배치는 맞는데 커서만 +1"인 증상과 일치. 엔진 정합은 `verify-threading.mjs` [19].
+14. **경계 금칙 교정 × render-path 재배치 — 경계 글자 중복 없음 (사용자 보고)** —
+    앞 스레드 프레임 마지막 글자가 `(`(행말금지)인데 그 글자가 앞 프레임에 남고
+    다음 프레임 첫 글자도 `(`로 시작해 같은 글자가 두 번 표시됐다. 원인: 경계
+    교정 clamp가 소모되는데 배치 캐시 키가 clamp를 포함해, `text-frame.render()`가
+    호출하는 `engine.layoutText()`가 무clamp 해시로 캐시 미스 → 교정 전 배치로
+    회귀. 검증: 교정 OFF로 자연 경계를 유도한 story를 주입한 뒤(force relayout)
+    교정 ON 배치 + render 후 **섀도우 span**에서 (a) 앞 프레임 마지막 가시 글자
+    ≠ `(` (b) 다음 프레임 첫 가시 글자 = `(` (c) `f1.tail === f2.contentFrom`
+    (d) 반복 render 후에도 중복 없음. 추가로 주입 story를 다중 문단(200자마다 개행)으로
+    만들어 clamp가 문단 중간에 걸리는 조건에서 **clamp 줄 justify**(마지막-줄 오마킹
+    방어)를 엔진 `lastVisibleLine`의 `charOffsets`가 파트 폭을 채우는지로 검증한다
+    (endOfBlock/endOfText false + clampTruncated). 수정 전 3항목 FAIL(양쪽 `(`) +
+    justify FAIL, 수정 후 ALL PASS.
 
 **실행**:
 ```bash
-npx tsx scripts/verify-threading-browser.mjs   # 49항목 ALL PASS (서버 없으면 자동 기동)
+npx tsx scripts/verify-threading-browser.mjs   # 56항목 ALL PASS (서버 없으면 자동 기동)
 ```
 
 ### `verify-print-image-textWrap.mjs` — 이미지/오버랩 수정의 print 반영 (엔진)

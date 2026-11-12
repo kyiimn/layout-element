@@ -166,6 +166,16 @@ export type TextLineData = {
   /** 이 줄이 전체 텍스트의 마지막 줄인지 */
   endOfText?: boolean;
 
+  /**
+   * 이 줄이 **스레드 경계 교정 clamp**로 인위적으로 끊긴 줄인지.
+   *
+   * 스토리는 다음 프레임에서 계속되므로 이 줄은 블록/텍스트의 마지막 줄이
+   * 아니다 — 정렬(justify)은 마지막 줄 예외를 적용하지 않고, 걸침 패스는
+   * 인위적 경계에서 컬럼 밖으로 내보내지 않도록 이 줄을 스킵한다.
+   * `_layoutColumnsPass`가 clamp에 닿은 줄에만 설정한다 (일반 배치에는 없음).
+   */
+  clampTruncated?: boolean;
+
   /** 이 줄을 구성하는 수평 파트(오버랩 영역 사이의 세그먼트) 목록 */
   parts: TextPartData[];
 
