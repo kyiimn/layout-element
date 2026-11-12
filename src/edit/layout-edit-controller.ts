@@ -468,7 +468,8 @@ export class LayoutEditController {
     if (event.altKey) event.preventDefault();
 
     for (const el of event.composedPath()) {
-      if (el instanceof HTMLElement && el.classList.contains('table-resize-handle')) {
+      if (el instanceof HTMLElement
+        && (el.classList.contains('table-resize-handle') || el.classList.contains('thread-port'))) {
         return;
       }
     }
@@ -857,6 +858,9 @@ export class LayoutEditController {
 
       // 비걸침 드래그도 스팬 소유 면(건넌 면)의 foreign 오버랩을 실시간 갱신한다.
       this._refreshForeignOverlayDuringDrag(frame);
+
+      // 드래그로 프레임 위치가 바뀌면 스레드 연결선이 실시간 추종하도록 갱신한다.
+      this._manager.refreshThreadConnectors();
     });
   }
 
@@ -1401,6 +1405,9 @@ export class LayoutEditController {
       const deltaWidth = frame.width - prevWidth;
       const deltaHeight = frame.height - prevHeight;
       this._applyMultiResize(frame, deltaLeft, deltaTop, deltaWidth, deltaHeight);
+
+      // 리사이즈로 프레임 위치/크기가 바뀌면 스레드 연결선이 실시간 추종하도록 갱신한다.
+      this._manager.refreshThreadConnectors();
     });
   }
 

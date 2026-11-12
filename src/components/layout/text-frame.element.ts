@@ -1260,9 +1260,14 @@ export class LayoutTextFrameElement extends HTMLElement {
    * @returns 이관되었으면 true
    */
   syncThreadEngine(enginePe: TextFrameEngine): boolean {
-    if (!enginePe || enginePe === this._model) return false;
-    this._model = enginePe;
+    if (!enginePe) return false;
+    // 해제(release) 경로에서 `enginePe.textContent`가 이미 비워진 뒤 호출되므로,
+    // `enginePe === this._model`이어도 `_sourceContent`를 갱신해야 한다 —
+    // 그렇지 않으면 해제 전 스토리 전체 텍스트가 `_sourceContent`에 잔존해
+    // model 재생성 시 되살아난다.
     this._sourceContent = enginePe.textContent;
+    if (enginePe === this._model) return false;
+    this._model = enginePe;
     this._engine = enginePe;
     this._perfStructureChanged = false;
     return true;

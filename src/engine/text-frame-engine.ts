@@ -1906,11 +1906,11 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     threadTail?: boolean;
     tailClampFrom?: number;
   }): void {
+    const threadTailChanged = ctx.threadTail !== undefined && ctx.threadTail !== this._threadTail;
     this._threadTail = ctx.threadTail ?? this._threadTail;
     const contentFrom = ctx.contentFrom ?? this._contentFrom;
     const isThreadtextFrame = ctx.isThreadtextFrame ?? this._isThreadtextFrame;
     const tailClampFrom = ctx.tailClampFrom ?? this._tailClampFrom;
-    const threadTailChanged = ctx.threadTail !== undefined && ctx.threadTail !== this._threadTail;
     if (contentFrom !== this._contentFrom || isThreadtextFrame !== this._isThreadtextFrame
       || tailClampFrom !== this._tailClampFrom || threadTailChanged) {
       this._contentFrom = contentFrom;

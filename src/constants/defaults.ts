@@ -120,6 +120,18 @@ export const Z_INDEX_MAX_LAYOUT = 90000;
 /** 예약: 리사이즈 핸들 (resize-handle) z-index */
 export const Z_INDEX_RESIZE_HANDLE = 99999;
 
+/** 예약: 프레임 border 오버레이 z-index — 핸들·포트(99999)보다 아래, 콘텐츠(≤90000)보다 위 */
+export const Z_INDEX_FRAME_BORDER = 99990;
+
+/** 예약: 스레드 포트 (thread-port) z-index — 핸들과 동일 값, shadow DOM 후순(포트가 위) */
+export const Z_INDEX_THREAD_PORT = 99999;
+
+/** 예약: 스레드 연결 드래그 프리뷰 (body fixed) z-index */
+export const Z_INDEX_THREAD_DRAG_PREVIEW = 99994;
+
+/** 예약: 스레드 연결선 오버레이 (페이지 로컬, 페이지 내 프레임 위) z-index */
+export const Z_INDEX_THREAD_CONNECTOR = 99993;
+
 /** 예약: 타입 라벨 (type-label) z-index */
 export const Z_INDEX_TYPE_LABEL = 99998;
 

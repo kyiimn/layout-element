@@ -1,4 +1,4 @@
-import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_TYPE_LABEL, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT, DEFAULT_PPM } from "@/constants";
+import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_FRAME_BORDER, Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_PORT, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT, DEFAULT_PPM } from "@/constants";
 import { ColorRegistry } from "@/resource";
 import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameRole, CrossPageDescriptor } from "@/types";
 import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns } from "@/utils";
@@ -72,6 +72,10 @@ export class LayoutFrameElement extends HTMLElement {
   private _savedGap: number | number[] = 0;
 
   private _resizeHandles: HTMLDivElement[] = [];
+
+  /** 스레드 포트 (in/out) — `contentType === 'text-frame'` 직계 자식 프레임에만 생성. */
+  private _threadPortIn: HTMLDivElement | null = null;
+  private _threadPortOut: HTMLDivElement | null = null;
 
   /** 드래그/리사이즈 중 한 번이라도 오버랩된 단락 집합. null이면 비활성. */
   private _dragAffectedTextFrames: DragAffectedSet = null;
@@ -158,9 +162,12 @@ export class LayoutFrameElement extends HTMLElement {
     this.removeEventListener('mousedown', this._onPlaceGunMouseDown);
     const editManager = this._editManagerRef;
     if (editManager) {
-      editManager._unregisterLayout(this);
       // G3(가상화 장기 detach): 서브트리 내부의 잔류 선택·이미지 포커스를 정리한다.
-      // 활성 상태가 없으면 fast path로 즉시 복귀하므로 reconcile churn 비용은 없다.
+      // `_unregisterLayoutSubtree`는 `inSubtree(el) = el === root || root.contains(el)`
+      // 로 root 자신의 선택도 함께 정리하므로 `_unregisterLayout`은 별도 호출하지
+      // 않는다 — 둘 다 호출하면 중첩 프레임 detach에서 layoutSelectionChange가
+      // 2회 발화한다. 활성 상태가 없으면 fast path로 즉시 복귀하므로 reconcile
+      // churn 비용은 없다.
       editManager._unregisterLayoutSubtree(this);
     }
     this._editManagerRef = null;
@@ -175,7 +182,7 @@ export class LayoutFrameElement extends HTMLElement {
   }
 
   static get observedAttributes() {
-    return ['role', 'content-uid', 'group-member', 'priority', 'lock'] as const;
+    return ['role', 'content-uid', 'group-member', 'priority', 'lock', 'selected'] as const;
   }
 
   attributeChangedCallback(name: string, _oldVal: string | null, newVal: string | null) {
@@ -193,6 +200,8 @@ export class LayoutFrameElement extends HTMLElement {
         this._priority = newVal !== null ? Number(newVal) : undefined;
       } else if (name === 'lock') {
         this._lock = newVal !== null;
+      } else if (name === 'selected') {
+        this._refreshThreadPortsState();
       }
     } finally {
       this._isSyncingAttribute = false;
@@ -491,6 +500,31 @@ export class LayoutFrameElement extends HTMLElement {
       styleEl.sheet.insertRule('@media screen { .empty-guide { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; display: none; } }', 28);
       styleEl.sheet.insertRule('@media screen { :host([show-placeholder-borders][empty]) .empty-guide { display: block; } }', 29);
 
+      const threadPortRules = [
+        `@media screen { .thread-port { position: absolute; width: 10px; height: 10px; box-sizing: border-box; border: 1px solid #4a90d9; background: #ffffff; border-radius: 2px; z-index: ${Z_INDEX_THREAD_PORT}; pointer-events: auto; display: none; cursor: crosshair; } }`,
+        '@media screen { .thread-port::after { content: ""; position: absolute; inset: -4px; } }',
+        '@media screen { :host([selected]) .thread-port { display: block; } }',
+        // 선택 없이도(기본 선택 모드) 포트를 호버로 노출해 드래그 체결을 바로 시작할
+        // 수 있게 한다 — in-port는 아래 empty 규칙(!important)이 여전히 우선한다.
+        '@media screen { :host(:hover) .thread-port { display: block; } }',
+        '@media screen { :host([thread-linking]) .thread-port { display: block; } }',
+        '@media screen { :host([td-static]) .thread-port { display: none !important; } }',
+        // in-port는 "이전 프레임과 연결됨" 지표 전용이다 — 미연결(empty) 시 숨긴다.
+        '@media screen { .thread-port[data-port-kind="in"][data-port-state="empty"] { display: none !important; } }',
+        // 리사이저(모서리 핸들)를 가리지 않도록 in-port는 상단에서 20%, out-port는
+        // 하단에서 20%(= 상단 80%) 위치에 둔다 (포트 10px의 중심을 기준).
+        '@media screen { .thread-port[data-port-kind="in"] { left: -5px; top: calc(20% - 5px); } }',
+        '@media screen { .thread-port[data-port-kind="out"] { right: -5px; bottom: calc(20% - 5px); } }',
+        '@media screen { .thread-port[data-port-state="linked"] { background: #4a90d9; } }',
+        '@media screen { .thread-port[data-port-state="overset"] { background: #ff3b30; border-color: #ff3b30; } }',
+        '@media screen { .thread-port[data-port-state="overset"]::before { content: "+"; position: absolute; inset: 0; color: #ffffff; font-size: 10px; line-height: 8px; text-align: center; } }',
+        '@media screen { .thread-port[data-port-state="source"] { background: #ffb300; border-color: #ffb300; } }',
+        '@media screen { :host([thread-link-target]) { outline: #4a90d9 dashed 2px !important; outline-offset: -2px !important; box-shadow: none !important; } }',
+      ];
+      for (const rule of threadPortRules) {
+        styleEl.sheet.insertRule(rule, styleEl.sheet.cssRules.length);
+      }
+
       if (!this._shadowRoot.querySelector('slot')) {
         this._shadowRoot.appendChild(document.createElement('slot'));
       }
@@ -544,6 +578,8 @@ export class LayoutFrameElement extends HTMLElement {
 
     this._ensureResizeHandles();
     this._updateResizeHandleCursors();
+    this._ensureThreadPorts();
+    this._refreshThreadPortsState();
     const colorRegistry = ColorRegistry.getInstance();
 
     const tdParent = this.parentElement instanceof LayoutTableCellElement
@@ -614,6 +650,115 @@ export class LayoutFrameElement extends HTMLElement {
   }
 
   /**
+   * 스레드 포트 노드의 존재를 프레임 content 형태에 맞춘다.
+   *
+   * 포트는 직계 자식이 정확히 하나이고 그것이 `x-layout-text-frame`인 프레임에만
+   * 생성된다 (설계 §3.1 — 중첩 frame·다중 자식 프레임은 v1 미표시, API는 동작).
+   * 형태가 바뀌면 기존 포트를 제거한다.
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  private _ensureThreadPorts(): void {
+    if (this._threadPortTextFrame() === null) {
+      this._threadPortIn?.remove();
+      this._threadPortOut?.remove();
+      this._threadPortIn = null;
+      this._threadPortOut = null;
+      return;
+    }
+    if (this._threadPortIn !== null && this._threadPortOut !== null) return;
+    this._threadPortIn = this._createThreadPort('in');
+    this._threadPortOut = this._createThreadPort('out');
+    this._shadowRoot.appendChild(this._threadPortIn);
+    this._shadowRoot.appendChild(this._threadPortOut);
+  }
+
+  /**
+   * 포트 요소 하나를 생성한다 (리스너 없음 — 컨트롤러가 composedPath로 소유).
+   *
+   * @param kind - `'in'`(좌상단) / `'out'`(우하단)
+   * @returns 생성된 포트 요소
+   * @throws 없음
+   */
+  private _createThreadPort(kind: 'in' | 'out'): HTMLDivElement {
+    const port = document.createElement('div');
+    port.classList.add('thread-port');
+    port.setAttribute('data-thread-port', '');
+    port.setAttribute('data-port-kind', kind);
+    port.setAttribute('data-port-state', 'empty');
+    return port;
+  }
+
+  /**
+   * 포트가 대표할 단락 id를 반환한다 — 직계 자식이 단일 `x-layout-text-frame`일 때만.
+   *
+   * @returns 단락 id. 포트 대상이 아니면 null
+   * @throws 없음
+   */
+  private _threadPortTextFrame(): LayoutTextFrameElement | null {
+    const items = this.items;
+    if (items.length !== 1) return null;
+    const only = items[0]!;
+    if (only.localName !== 'x-layout-text-frame') return null;
+    return only as LayoutTextFrameElement;
+  }
+
+  /**
+   * 포트를 생성·갱신한다 (호스트/컨트롤러 커밋 경로용 공개 진입점).
+   *
+   * 스레드 변경(link/unlink/split) 후 문서/페이지 `stories` setter가 호출한다.
+   * 선택 중이 아니면 상태 계산은 생략되고(포트 숨김), 선택 시
+   * `selected` attribute 변경이 상태를 갱신한다.
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  refreshThreadPorts(): void {
+    this._ensureThreadPorts();
+    this._refreshThreadPortsState();
+  }
+
+  /**
+   * 포트 상태(`data-port-state`)를 엔진 스레드 상태로 갱신한다.
+   *
+   * 상태 단일 소스는 `EditManager.getThreadState`(엔진 getter 소비). 선택 중일
+   * 때만 계산한다 (포트는 `[selected]`에서만 표시). 1프레임 스토리는 연결
+   * 표시상 무소속(empty)이되 tail 오버셋은 표시한다 — 포트의 연결 어포던스와
+   * 오버셋 정보는 별개다.
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  private _refreshThreadPortsState(): void {
+    const inPort = this._threadPortIn;
+    const outPort = this._threadPortOut;
+    if (inPort === null || outPort === null) return;
+    if (!this.hasAttribute('selected') && !this.hasAttribute('thread-linking')) return;
+
+    const textFrame = this._threadPortTextFrame();
+    const manager = textFrame !== null ? this.editManager : null;
+    const state = manager !== null && textFrame !== null ? manager.getThreadState(textFrame) : null;
+    if (state === null) {
+      inPort.setAttribute('data-port-state', 'empty');
+      outPort.setAttribute('data-port-state', 'empty');
+      inPort.title = '이전 프레임과 연결됨';
+      outPort.title = '다음 프레임에 연결 (드래그)';
+      return;
+    }
+    const linked = state.totalFrames > 1;
+    if (inPort.getAttribute('data-port-state') !== 'source') {
+      inPort.setAttribute('data-port-state', linked && state.index > 0 ? 'linked' : 'empty');
+    }
+    if (outPort.getAttribute('data-port-state') !== 'source') {
+      outPort.setAttribute('data-port-state',
+        state.isOverset ? 'overset' : (linked && state.index < state.totalFrames - 1 ? 'linked' : 'empty'));
+    }
+    inPort.title = '이전 프레임과 연결됨';
+    outPort.title = state.isOverset ? '넘친 텍스트 있음 (out-port)' : '다음 프레임에 연결 (드래그)';
+  }
+
+  /**
    * 회전 프레임 리사이즈 핸들의 CSS 커서를 회전각에 맞게 재매핑한다
    * (docs/EDITING_LAYOUT.md § 9.1 §4-1, 리뷰 B-8(ii)).
    *
@@ -667,7 +812,7 @@ export class LayoutFrameElement extends HTMLElement {
       const borderStyle: Partial<CSSStyleDeclaration> = {
         overflow: 'hidden',
         position: 'absolute',
-        zIndex: String(Z_INDEX_RESIZE_HANDLE),
+        zIndex: String(Z_INDEX_FRAME_BORDER),
       };
       const borderInsideStyle: Partial<CSSStyleDeclaration> = {
         borderColor: colorRegistry.getCSSColor(this.borderColor),

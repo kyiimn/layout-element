@@ -3,6 +3,7 @@ import { EditManager } from "./edit-manager";
 import type { EditManagerHost } from "./edit-manager-host";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutFrameElement } from "@/components/layout/frame.element";
+import type { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { FrameData, TableData, TableRowData, TableCellData } from "@/types";
 import { encodeSpanInsert, resolveCrossPage } from "@/engine";
@@ -782,6 +783,85 @@ export class InsertController {
       frameData.children = this._createTableData(rows, cols, fillCells);
     }
     return frameData;
+  }
+
+  /**
+   * 포트 드래그 드롭 지점에 소스 프레임과 같은 구성의 text-frame 프레임을 생성한다 (P4).
+   *
+   * 새 프레임은 소스의 배치 모드(absolute/static)·크기를 따르고, 단락의
+   * column/gap/스타일을 상속한다. 컨테이너는 `container`(그룹 등)가 주어지면 그
+   * 내부, 아니면 드롭 지점의 페이지이며, 좌표는 `clampAbsoluteToContainer`/
+   * `clampStaticToContainer`로 컨테이너 상대 클램프된다.
+   * 생성 후 연결은 호출자(`ThreadLinkController` → `linkTextFrames`)가 수행한다.
+   *
+   * @param sourceFrame - 소스 컨테이너 프레임
+   * @param clientX - 드롭 화면 X
+   * @param clientY - 드롭 화면 Y
+   * @param container - 생성 대상 컨테이너 프레임(group-article 등). 없으면 페이지.
+   * @returns 생성된 프레임 요소. 컨테이너 밖/엔진 미발견이면 null
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * const created = insertCtrl.createTextFrameLike(frameA, dropX, dropY);
+   * if (created) manager.linkTextFrames(frameA, created, { position: 'after' });
+   * ```
+   */
+  public createTextFrameLike(
+    sourceFrame: LayoutFrameElement,
+    clientX: number,
+    clientY: number,
+    container?: LayoutFrameElement,
+  ): LayoutFrameElement | null {
+    const targetContainer: LayoutPageElement | LayoutFrameElement | null =
+      container ?? this._manager.resolvePageAtPoint(clientX, clientY);
+    if (!targetContainer) return null;
+    const sourceEngine = sourceFrame.engine;
+    if (!sourceEngine) return null;
+
+    const position = sourceFrame.position === 'static' ? 'static' : 'absolute';
+    const mode: InsertMode = { type: 'text-frame', position };
+    const widthMm = sourceEngine.absWidth;
+    const heightMm = sourceEngine.absHeight;
+    const { left: leftMm, top: topMm } = this._screenToContainerMm(clientX, clientY, targetContainer);
+
+    const coords = position === 'static'
+      ? (() => {
+        const raw = this._mmToStatic(leftMm, topMm, widthMm, heightMm, targetContainer);
+        return clampStaticToContainer(targetContainer, raw.left, raw.top, raw.width, raw.height);
+      })()
+      : clampAbsoluteToContainer(
+        targetContainer,
+        Math.round(leftMm * 100) / 100,
+        Math.round(topMm * 100) / 100,
+        Math.round(widthMm * 100) / 100,
+        Math.round(heightMm * 100) / 100,
+      );
+
+    const zIndex = this._getNextZIndex(targetContainer);
+    const frameEl = this._createElement(
+      mode, targetContainer, coords.left, coords.top, coords.width, coords.height, zIndex,
+    ) as LayoutFrameElement;
+
+    const sourcePara = sourceFrame.querySelector<LayoutTextFrameElement>('x-layout-text-frame');
+    const newPara = frameEl.querySelector<LayoutTextFrameElement>('x-layout-text-frame');
+    if (sourcePara !== null && newPara !== null) {
+      const sourceData = sourcePara.data;
+      newPara.data = {
+        ...newPara.data,
+        // 원본 단수(`column` getter)를 보존한다 — `sourceData.column`은 `extractData`가
+        // 반환하는 계산된 단 너비 배열(`_columnWidths`)이므로 새 프레임(폭이 다를 수
+        // 있음)에 그대로 주입하면 단 너비가 왜곡된다.
+        column: sourcePara.column,
+        gap: sourcePara.gap,
+        paragraphStyle: sourceData.paragraphStyle,
+        textStyle: sourceData.textStyle,
+      };
+      // data setter가 세운 미커밋 dirty를 동기 소진한다 — 호출 직후
+      // `doc.data`를 읽을 때 DirtyPendingError가 나지 않도록 한다.
+      newPara.flushRender();
+    }
+    return frameEl;
   }
 
   /** 삽입할 DOM 요소를 생성한다. */

@@ -1,5 +1,5 @@
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
-import { DocumentEngine } from "@/engine";
+import { DocumentEngine, TextFrameEngine, findStoryFrameSlot, linkStoryFrames, splitStory, unlinkStoryFrame } from "@/engine";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutFrameElement } from "@/components/layout/frame.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
@@ -12,12 +12,14 @@ import { InsertController } from "./insert-controller";
 import { LayoutEditController } from "./layout-edit-controller";
 import { LayoutSelectionController } from "./layout-selection-controller";
 import { PlaceGunController } from "./place-gun-controller";
+import { ThreadLinkController } from "./thread-link-controller";
 import { threadtextFrameCoverage, filterTopLevelLayouts } from "./edit-manager-introspect";
 import { clipRangeTotextFrame, computeThreadSelectionMaskRects, clampOffsetToThreadChain, findThreadByTextFrameId, mapPointToThreadtextFrames, type ThreadtextFrameHit } from "./thread-selection";
 import type { LayoutSelectionElement } from "@/components/edit/selection.element";
 import { SelectionRange } from "@/types/edit";
 import type { StorySelectionState } from "@/types/edit";
-import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail } from "@/types/edit";
+import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState } from "@/types/edit";
+import type { StoryData } from "@/types";
 import type { FrameRole } from "@/types/layout";
 import { LayoutImageElement } from "@/components/layout/image.element";
 import { ImageEditController } from "./image-edit-controller";
@@ -62,7 +64,8 @@ export type EditManagerEventType =
   | 'cellSelectionChange'
   | 'imageMove'
   | 'imageResize'
-  | 'imagePropertyChange';
+  | 'imagePropertyChange'
+  | 'threadChange';
 
 /**
  * 글로벌 편집 관리 이벤트.
@@ -156,6 +159,8 @@ export interface EditManagerEvent {
   imageDetail?: ImageMoveResizeEventDetail;
   /** 이미지 속성 변경 상세 정보 (imagePropertyChange 이벤트에서만) */
   imagePropertyDetail?: ImagePropertyChangeEventDetail;
+  /** 스레드 변경 상세 정보 (threadChange 이벤트에서만) */
+  threadChangeDetail?: ThreadChangeEventDetail;
 }
 
 /**
@@ -250,6 +255,11 @@ export class EditManager {
   /** 이미지 편집 모드 진입 이전 모드. ESC/blur 시 복귀용. */
   private _imageEditModeRestoreTarget: 'layout' | null = null;
   private _selectionController: LayoutSelectionController | null = null;
+  private _threadLinkController: ThreadLinkController | null = null;
+  /** 스레드 연결선 표시 여부 (휘발성 — 기본 true). */
+  private _showThreadConnectors = true;
+  /** P4 전용 삽입 컨트롤러 (생성 전용 — 리스너 미부착). */
+  private _threadInsertController: InsertController | null = null;
   private _layoutEditController: LayoutEditController | null = null;
   private _editableRoles: Set<FrameRole> | null = null;
   private _editableFrameIds: Set<string> | null = null;
@@ -461,6 +471,8 @@ export class EditManager {
     this._pageEl = pageEl;
     this._selectionController = new LayoutSelectionController(this._pageEl, this);
     this._selectionController.attach();
+    this._threadLinkController = new ThreadLinkController(this._pageEl, this);
+    this._threadLinkController.attach();
   }
 
   /**
@@ -472,6 +484,10 @@ export class EditManager {
    */
   reattachControllers(): void {
     this._selectionController?.attach();
+    // 스레드 포트 드래그 연결 컨트롤러도 재등록한다 — 누락 시 reset() 후
+    // layoutEditMode=false(선택 모드)에서는 _updateControllers()가 no-op이라
+    // 포트 드래그 체결이 영구히 비활성화된다.
+    this._threadLinkController?.attach();
     if (this._layoutEditController) {
       this._layoutEditController.attach();
     }
@@ -615,6 +631,7 @@ export class EditManager {
     if (this._selectionController) {
       this._selectionController.detach();
     }
+    this._threadLinkController?.detach();
 
     this._editableRoles = null;
     this._editableFrameIds = null;
@@ -637,6 +654,7 @@ export class EditManager {
       this._imageEditController = null;
     }
     this._insertController = null;
+    this._threadInsertController = null;
     this._placeGunController = null;
 
     this._removeClickConsumeHandler();
@@ -1810,6 +1828,513 @@ export class EditManager {
   }
 
   /**
+   * 두 프레임을 스레드로 연결한다 (스레드 생성/확장).
+   *
+   * 대상 프레임은 자기 콘텐츠가 비어 있어야 한다 — 스레딩은 story 텍스트를
+   * 대상 프레임에 주입하므로, 기존 콘텐츠가 있으면 소실되기 때문이다
+   * (텍스트 소실 금지 불변식). 대상이 다른 스토리(2프레임 이상)에 소속된
+   * 경우 병합은 v1 비지원이며 `threadChange{kind:'reject', reason:'target-threaded'}`
+   * 로 거절된다. 성공 시 `threadChange{kind:'link'}`가 발생하고 호스트
+   * undo 히스토리가 스냅샷을 갱신한다.
+   *
+    * @param source - 삽입 기준 프레임 (`ThreadTarget`)
+    * @param target - 삽입할 프레임 (`ThreadTarget`)
+    * @param options - 삽입 위치. 기본 `{ position: 'after' }`
+    * @param options.position - 소스 기준 `'after'`(out-port) / `'before'`(in-port prepend)
+    * @param options.force - true면 대상 콘텐츠가 있어도 `target-has-content` 거절을
+    *   건너뛰고 강제 연결한다. 대상의 기존 텍스트는 story 주입으로 폐기되므로
+    *   호출자는 사용자 확인 후에만 사용해야 한다 (텍스트 소실 명시 승인).
+    * @returns 성공 시 true. 거절 시 false (+`threadChange` reject 디스패치)
+    * @throws 없음
+   *
+   * @example
+   * ```ts
+   * // A의 out-port → B (A 뒤에 B 삽입)
+   * manager.linkTextFrames(frameA, frameB);
+   * // B의 in-port → A (B 앞에 A 삽입)
+   * manager.linkTextFrames(frameB, frameA, { position: 'before' });
+   * ```
+   */
+  linkTextFrames(
+    source: ThreadTarget,
+    target: ThreadTarget,
+    options?: { position?: 'after' | 'before'; force?: boolean },
+  ): boolean {
+    const resolvedSource = this._resolveThreadTarget(source);
+    const resolvedTarget = this._resolveThreadTarget(target);
+    const sourceId = resolvedSource.frameId;
+    const targetId = resolvedTarget.frameId;
+    const reject = (reason: ThreadRejectReason): false => {
+      this._dispatchThreadChange({
+        kind: 'reject',
+        reason,
+        sourceId: sourceId ?? undefined,
+        targetId: targetId ?? undefined,
+      });
+      return false;
+    };
+
+    const engine = this._storyEngine;
+    if (!engine || !sourceId || !targetId) return reject('not-found');
+    if (this._isThreadTargetLocked(resolvedSource.element)
+      || this._isThreadTargetLocked(resolvedTarget.element)) return reject('locked');
+    const host = this._resolveThreadCommitHost();
+    if (!host) return reject('not-found');
+
+    host.confirmThreadChain();
+    const stories = engine.data.stories ?? [];
+    const resolvableIds = this._collectThreadResolvableIds(engine, stories, [sourceId, targetId]);
+    const sourcePe = engine.findEngineById(sourceId);
+    const sourceContent = sourcePe instanceof TextFrameEngine ? sourcePe.textContent : undefined;
+    const result = linkStoryFrames(
+      stories,
+      sourceId,
+      targetId,
+      options?.position ?? 'after',
+      resolvableIds,
+      {
+        targetIsEmpty: this._isThreadFrameEmpty(engine, targetId) || (options?.force ?? false),
+        sourceContent,
+      },
+    );
+    if (!result.ok) return reject(result.reason);
+
+    this.clearThreadSelection();
+    host.stories = result.stories;
+    this._dispatchThreadChange({
+      kind: 'link',
+      storyId: result.storyId,
+      textFrameIds: result.textFrameIds,
+      sourceId,
+      targetId,
+    });
+    return true;
+  }
+
+  /**
+   * 프레임을 소속 스토리에서 제거한다 (excise — 단일 프레임 해제).
+   *
+   * 잔여 체인의 텍스트는 재류하며, 해제된 프레임은 무소속·빈 상태로 방출된다
+   * (텍스트 소실 없음). 결과 체인이 1프레임이면 스토리를 유지해 자동 분할의
+   * 재클레임을 막는다.
+   *
+   * @param target - 해제할 프레임 (`ThreadTarget`)
+   * @returns 성공 시 true. 미소속/미발견/잠김이면 false (+reject 디스패치)
+   * @throws 없음
+   */
+  unlinkTextFrame(target: ThreadTarget): boolean {
+    const resolved = this._resolveThreadTarget(target);
+    const targetId = resolved.frameId;
+    const reject = (reason: ThreadRejectReason): false => {
+      this._dispatchThreadChange({ kind: 'reject', reason, targetId: targetId ?? undefined });
+      return false;
+    };
+
+    const engine = this._storyEngine;
+    if (!engine || !targetId) return reject('not-found');
+    if (this._isThreadTargetLocked(resolved.element)) return reject('locked');
+    const host = this._resolveThreadCommitHost();
+    if (!host) return reject('not-found');
+
+    host.confirmThreadChain();
+    const stories = engine.data.stories ?? [];
+    const resolvableIds = this._collectThreadResolvableIds(engine, stories, [targetId]);
+    const result = unlinkStoryFrame(stories, targetId, resolvableIds);
+    if (!result.ok) return reject(result.reason);
+
+    this.clearThreadSelection();
+    host.stories = result.stories;
+    this._dispatchThreadChange({
+      kind: 'unlink',
+      storyId: result.storyId,
+      textFrameIds: result.textFrameIds,
+      targetId,
+    });
+    return true;
+  }
+
+  /**
+   * 스토리를 대상 프레임 경계에서 분할한다 ("스레드 해제").
+   *
+   * 상류는 전체 텍스트를 유지하고(새 tail에서 오버셋 가능), 하류는 빈 프레임
+   * 체인으로 분리된다. InDesign의 "연결 해제 후 하류 프레임은 비어 있음"
+   * 패리티이며 텍스트는 소실되지 않는다.
+   *
+   * @param target - 분할 기준 프레임 (`ThreadTarget`)
+   * @param at - `'after'` = target까지 상류 / `'before'` = target부터 하류
+   * @returns 성공 시 true. 경계 무효(체인 끝)면 false (+reject `'invalid'`)
+   * @throws 없음
+   */
+  splitThread(target: ThreadTarget, at: 'before' | 'after'): boolean {
+    const resolved = this._resolveThreadTarget(target);
+    const targetId = resolved.frameId;
+    const reject = (reason: ThreadRejectReason): false => {
+      this._dispatchThreadChange({ kind: 'reject', reason, targetId: targetId ?? undefined });
+      return false;
+    };
+
+    const engine = this._storyEngine;
+    if (!engine || !targetId) return reject('not-found');
+    if (this._isThreadTargetLocked(resolved.element)) return reject('locked');
+    const host = this._resolveThreadCommitHost();
+    if (!host) return reject('not-found');
+
+    host.confirmThreadChain();
+    const stories = engine.data.stories ?? [];
+    const resolvableIds = this._collectThreadResolvableIds(engine, stories, [targetId]);
+    const result = splitStory(stories, targetId, at, resolvableIds);
+    if (!result.ok) return reject(result.reason);
+
+    this.clearThreadSelection();
+    host.stories = result.stories;
+    this._dispatchThreadChange({
+      kind: 'split',
+      storyId: result.storyId,
+      textFrameIds: result.textFrameIds,
+      targetId,
+    });
+    return true;
+  }
+
+  /**
+   * 포트 드래그 드롭 지점에 새 text-frame 프레임을 생성한다 (P4).
+   *
+   * 삽입 컨트롤러의 생성 로직을 재사용하며(`InsertController.createTextFrameLike`),
+   * 문서 호스트에서는 `layout()`으로 엔진 트리 편입까지 보장한다. `container`가
+   * 주어지면(group-article 등) 그 내부에, 아니면 드롭 지점 페이지에 생성한다.
+   * 연결은 호출자가 `linkTextFrames`로 수행한다.
+   *
+   * @param sourceFrame - 소스 컨테이너 프레임
+   * @param clientX - 드롭 화면 X
+   * @param clientY - 드롭 화면 Y
+   * @param container - 생성 대상 컨테이너 프레임. 없으면 페이지.
+   * @returns 생성된 프레임 요소. 컨테이너 밖이면 null
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * const created = manager.createThreadTextFrameAt(frameA, dropX, dropY);
+   * ```
+   */
+  createThreadTextFrameAt(
+    sourceFrame: LayoutFrameElement,
+    clientX: number,
+    clientY: number,
+    container?: LayoutFrameElement,
+  ): LayoutFrameElement | null {
+    if (!this._threadInsertController) {
+      this._threadInsertController = new InsertController(this._pageEl, this);
+    }
+    const created = this._threadInsertController.createTextFrameLike(sourceFrame, clientX, clientY, container);
+    if (!created) return null;
+    // 신규 프레임의 문단에 편집 가능 상태를 반영한다 (텍스트 편집 모드에서
+    // 생성된 문단이 편집 불가로 남는 것을 방지 — insert/placegun과 동일 계약).
+    this._applyEditableTextToAllTextFrames();
+    let el: Element | null = this._pageEl;
+    while (el) {
+      if ((el as unknown as { isDocumentHost?: () => boolean }).isDocumentHost?.() === true) {
+        (el as unknown as { layout?: () => void }).layout?.();
+        break;
+      }
+      el = el.parentElement;
+    }
+    return created;
+  }
+
+  /**
+   * 스레드 연결선 표시 여부 (휘발성 UI 상태 — 문서 데이터에 저장되지 않는다).
+   *
+   * `false`면 선택 시에도 연결선 오버레이를 그리지 않는다. 호스트 프리퍼런스가
+   * `editorMetadata`로 영속화하고 로드 시 이 setter로 복원한다.
+   *
+   * @example
+   * ```ts
+   * manager.showThreadConnectors = false;   // 연결선 숨김
+   * manager.showThreadConnectors;          // false
+   * ```
+   */
+  get showThreadConnectors(): boolean {
+    return this._showThreadConnectors;
+  }
+
+  set showThreadConnectors(value: boolean) {
+    if (value === this._showThreadConnectors) return;
+    this._showThreadConnectors = value;
+    this._refreshThreadConnectors();
+  }
+
+  /**
+   * 현재 유효 스토리 배열을 반환한다 (스레드 엔진 단일 소스).
+   *
+   * 문서 호스트는 `DocumentEngine`, 독립 페이지는 암묵 문서 엔진의
+   * `data.stories`를 반환한다 — `PageEngine.data.stories`(레거시 폐기 필드)가
+   * 아니다. 연결 전이면 빈 배열.
+   *
+   * @returns 스토리 배열 (읽기 전용 소비)
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * const story = manager.getStories().find((s) => s.textFrameIds?.includes(frameId));
+   * ```
+   */
+  getStories(): StoryData[] {
+    return this._storyEngine?.data.stories ?? [];
+  }
+
+  /**
+   * 현재 선택이 가리키는 스레드 프레임(단락) id를 반환한다.
+   *
+   * 포커스된 단락 우선, 없으면 선택된 프레임들 중 첫 직계 text-frame 자식.
+   * 스레드 연결선(P3) 시각화의 선택 스코프 소스다.
+   *
+   * @returns 단락 id. 선택 없음/대상 없음이면 null
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * const frameId = manager.getSelectedThreadFrameId();
+   * ```
+   */
+  getSelectedThreadFrameId(): string | null {
+    const focused = this.focusedTextFrame;
+    if (focused?.id) return focused.id;
+    for (const element of this._selectedLayouts) {
+      if (element.localName !== 'x-layout-frame') continue;
+      const para = (element as LayoutFrameElement).querySelector('x-layout-text-frame');
+      const id = para?.id;
+      if (id) return id;
+    }
+    return null;
+  }
+
+  /**
+   * 프레임의 스레드 상태를 조회한다 — 포트 상태·체인 탐색·메뉴 활성화의 단일 소스.
+   *
+   * @param target - 조회할 프레임 (`ThreadTarget`)
+   * @returns 상태. 미소속/미발견이면 null
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * const state = manager.getThreadState(frame);
+   * // state.isOverset === true → out-port 빨간 + 표시
+   * ```
+   */
+  getThreadState(target: ThreadTarget): ThreadFrameState | null {
+    const { frameId } = this._resolveThreadTarget(target);
+    const engine = this._storyEngine;
+    if (!engine || !frameId) return null;
+    const stories = engine.data.stories ?? [];
+    const slot = findStoryFrameSlot(stories, frameId);
+    if (slot === null) return null;
+    const story = stories[slot.storyIndex]!;
+    const ids = story.textFrameIds ?? [];
+    // 삭제된 프레임(stale id)을 제외한다 — 엔진이 해석하는 프레임만으로 체인
+    // 판정해야 마지막 프레임 삭제 후 실질 tail이 된 프레임의 오버셋이 누락되지
+    // 않는다 (설계 §1 stale id 계약).
+    const resolvableIds = ids.filter((id) => engine.findEngineById(id) instanceof TextFrameEngine);
+    const index = resolvableIds.indexOf(frameId);
+    if (index < 0) return null;
+    const pe = engine.findEngineById(frameId);
+    const isTail = index === resolvableIds.length - 1;
+    return {
+      storyId: story.id ?? ids.join('\u0000'),
+      index,
+      prevId: index > 0 ? resolvableIds[index - 1]! : null,
+      nextId: index < resolvableIds.length - 1 ? resolvableIds[index + 1]! : null,
+      isHead: index === 0,
+      isTail,
+      isOverset: pe instanceof TextFrameEngine && isTail && pe.overflowContentFrom >= 0,
+      totalFrames: resolvableIds.length,
+    };
+  }
+
+  /**
+   * `ThreadTarget`을 프레임 문단 id와 잠금 판정용 요소로 해석한다.
+   *
+   * 컨테이너 프레임은 자동 분할기와 동일하게 첫 `x-layout-text-frame` 자손을
+   * 사용한다 (중첩 frame·테이블 셀 관통).
+   *
+   * @param target - 해석 대상 (`ThreadTarget`)
+   * @returns `{ frameId, element }`. 해석 실패 시 frameId null
+   * @throws 없음
+   */
+  private _resolveThreadTarget(target: ThreadTarget): { frameId: string | null; element: HTMLElement | null } {
+    if (typeof target === 'string') {
+      if (!target) return { frameId: null, element: null };
+      const el = this._threadDomScope().querySelector<HTMLElement>('#' + CSS.escape(target));
+      return { frameId: target, element: el };
+    }
+    const el = target as HTMLElement;
+    if (el.localName === 'x-layout-text-frame') {
+      return { frameId: el.id || null, element: el };
+    }
+    if (el.localName === 'x-layout-frame') {
+      const para = el.querySelector<HTMLElement>('x-layout-text-frame');
+      return { frameId: para?.id || null, element: el };
+    }
+    return { frameId: null, element: null };
+  }
+
+  /**
+   * 요소 자신 또는 조상 프레임 중 하나라도 lock이면 true.
+   *
+   * @param element - 검사 시작 요소 (null이면 false)
+   * @returns 잠김 여부
+   * @throws 없음
+   */
+  private _isThreadTargetLocked(element: HTMLElement | null): boolean {
+    let el: Element | null = element;
+    while (el) {
+      if (el.localName === 'x-layout-frame' && (el as LayoutFrameElement).lock === true) return true;
+      el = el.parentElement;
+    }
+    return false;
+  }
+
+  /**
+   * 모든 페이지의 스레드 연결선 오버레이를 갱신한다 (P3).
+   *
+   * 선택·포커스·스레드 변경 시 호출된다. 페이지가 없으면 no-op.
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  private _refreshThreadConnectors(): void {
+    // 단독 페이지 호스트(`_pageEl`이 `x-layout-page` 자신)일 때는 자손 검색이
+    // 빈 결과를 반환하므로 자기 자신의 오버레이를 직접 갱신한다 (커밋 호스트
+    // `_resolveThreadCommitHost`의 독립 페이지 폴백과 일치).
+    if (this._pageEl.localName === 'x-layout-page') {
+      (this._pageEl as unknown as { refreshThreadConnectors?: () => void }).refreshThreadConnectors?.();
+      return;
+    }
+    // 문서 호스트: 문서 레벨 크로스페이지 연속선 + 페이지별 동일 페이지 선.
+    (this._pageEl as unknown as { refreshThreadConnectors?: () => void }).refreshThreadConnectors?.();
+    this._pageEl
+      .querySelectorAll<HTMLElement & { refreshThreadConnectors?: () => void }>('x-layout-page')
+      .forEach((page) => page.refreshThreadConnectors?.());
+  }
+
+  /**
+   * 모든 페이지의 스레드 연결선 오버레이를 갱신한다 (공개 진입점).
+   *
+   * 드래그·리사이즈 중 프레임 위치/크기 변경 시 연결선이 실시간 추종하도록
+   * 편집 컨트롤러가 호출한다. 선택 스코프가 없으면 no-op.
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  refreshThreadConnectors(): void {
+    this._refreshThreadConnectors();
+  }
+
+  /**
+   * 스토리 커밋 대상을 해석한다 — 문서 요소(우선) 또는 독립 페이지 요소.
+   *
+   * 두 요소 모두 `stories` setter와 `confirmThreadChain()`을 제공한다 (P0 API).
+   *
+   * @returns 커밋 호스트. 미발견이면 null
+   * @throws 없음
+   */
+  private _resolveThreadCommitHost():
+    | (HTMLElement & { confirmThreadChain(): void; stories?: StoryData[] })
+    | null {
+    let el: Element | null = this._pageEl;
+    while (el) {
+      if ((el as unknown as { isDocumentHost?: () => boolean }).isDocumentHost?.() === true) {
+        return el as unknown as HTMLElement & { confirmThreadChain(): void; stories?: StoryData[] };
+      }
+      el = el.parentElement;
+    }
+    if (this._pageEl.localName === 'x-layout-page') {
+      return this._pageEl as unknown as HTMLElement & { confirmThreadChain(): void; stories?: StoryData[] };
+    }
+    return null;
+  }
+
+  /**
+   * 스레드 대상 id 조회·잠금 판정을 수행할 DOM 스코프를 반환한다.
+   *
+   * 문서 호스트가 있으면 문서 전체(전 페이지), 독립 페이지면 페이지 요소.
+   *
+   * @returns 조회 스코프 (문서 요소 또는 페이지 요소)
+   * @throws 없음
+   */
+  private _threadDomScope(): ParentNode {
+    let el: Element | null = this._pageEl;
+    while (el) {
+      if ((el as unknown as { isDocumentHost?: () => boolean }).isDocumentHost?.() === true) return el;
+      el = el.parentElement;
+    }
+    return this._pageEl;
+  }
+
+  /**
+   * 엔진 트리에서 해석 가능한 스레드 프레임 문단 id 집합을 배치 조회로 만든다.
+   *
+   * @param engine - 스토리 소유 엔진
+   * @param stories - 현재 유효 스토리 배열
+   * @param extraIds - 추가로 포함할 프레임 id (소스/대상)
+   * @returns 해석 가능한 `TextFrameEngine` id 집합
+   * @throws 없음
+   */
+  private _collectThreadResolvableIds(
+    engine: DocumentEngine,
+    stories: readonly StoryData[],
+    extraIds: readonly string[],
+  ): Set<string> {
+    const candidates = new Set<string>();
+    for (const id of extraIds) {
+      if (id) candidates.add(id);
+    }
+    for (const story of stories) {
+      for (const id of story.textFrameIds ?? []) {
+        if (id) candidates.add(id);
+      }
+    }
+    const lookup = engine.findEnginesByIds(candidates);
+    const resolvableIds = new Set<string>();
+    for (const [id, found] of lookup) {
+      if (found instanceof TextFrameEngine) resolvableIds.add(id);
+    }
+    return resolvableIds;
+  }
+
+  /**
+   * 프레임 엔진의 평문 콘텐츠가 비어 있는지 판정한다 (link 대상 검증).
+   *
+   * @param engine - 스토리 소유 엔진
+   * @param frameId - 프레임 문단 id
+   * @returns 비어 있으면 true. 엔진 미발견/비-문단이면 false
+   * @throws 없음
+   */
+  private _isThreadFrameEmpty(engine: DocumentEngine, frameId: string): boolean {
+    const pe = engine.findEngineById(frameId);
+    if (!(pe instanceof TextFrameEngine)) return false;
+    return pe.plainText.length === 0;
+  }
+
+  /**
+   * 대상 프레임 문단의 평문 콘텐츠가 비어 있는지 판정한다.
+   *
+   * link 대상의 사전 검증(`target-has-content` 거절)과 드래그 중 유효 대상
+   * 하이라이트가 같은 판정을 공유하도록 공개한다. 콘텐츠 있는 프레임은 연결
+   * 대상이 될 수 없으므로(`ThreadLinkController._isValidTarget`) 하이라이트에서
+   * 제외된다.
+   *
+   * @param target - 검사 대상 (`ThreadTarget`)
+   * @returns 비어 있으면 true. 미발견/비-문단이면 false
+   * @throws 없음
+   */
+  isThreadFrameEmpty(target: ThreadTarget): boolean {
+    const { frameId } = this._resolveThreadTarget(target);
+    const engine = this._storyEngine;
+    if (!engine || !frameId) return false;
+    return this._isThreadFrameEmpty(engine, frameId);
+  }
+
+  /**
    * mask 재동기를 rAF 1회로 병합 예약한다.
    *
    * 실행 시점(rAF 콜백)에 컨트롤러 selection을 다시 읽으므로, 편집 → 체인
@@ -2601,6 +3126,7 @@ export class EditManager {
     if (this._selectionController) {
       this._selectionController.attach();
     }
+    this._threadLinkController?.attach();
 
     if (this._layoutEditMode) {
       if (!this._layoutEditController) {
@@ -3526,18 +4052,29 @@ export class EditManager {
   _unregisterLayoutSubtree(root: Element): void {
     if (this._selectedLayouts.length === 0 && !this._focusedImage && !this._imageEditMode) return;
 
-    const inSubtree = (el: Element | null): boolean =>
-      !!el && (el === root || root.contains(el));
+    const inSubtree = (el: Element | null): boolean => {
+      if (!el) return false;
+      if (el === root) return true;
+      if (root.contains(el)) return true;
+      // detach(replaceWith) 처리 순서에 따라 부모가 먼저 분리되기 전 자식이 이미
+      // 분리되어 `contains`가 false를 반환하는 타이밍이 있다. 둘 다 분리 중이면
+      // 같은 detach 서브트리로 간주해 함께 스위프한다.
+      return !el.isConnected && !root.isConnected;
+    };
 
     const previousLayouts = [...this._selectedLayouts];
-    const kept = previousLayouts.filter(el => !inSubtree(el));
-    if (kept.length !== previousLayouts.length) {
-      for (const el of previousLayouts) {
-        if (!kept.includes(el)) {
-          el.removeAttribute('selected');
-          el.removeAttribute('text-focused');
-        }
-      }
+    // removeAttribute가 중첩 detach(자식 frame)의 재진입 disconnectedCallback을
+    // 유발해 자식이 먼저 선택을 제거할 수 있다 — 스위프 대상 결정과 반영을 분리해
+    // 실제 변화가 있을 때만 디스패치한다 (중복 layoutSelectionChange 방지).
+    for (const el of previousLayouts) {
+      if (!inSubtree(el)) continue;
+      el.removeAttribute('selected');
+      el.removeAttribute('text-focused');
+    }
+
+    const current = [...this._selectedLayouts];
+    const kept = current.filter(el => !inSubtree(el));
+    if (kept.length !== current.length) {
       this._selectedLayouts = kept;
       this._dispatchLayoutSelection(previousLayouts);
     }
@@ -3570,6 +4107,7 @@ export class EditManager {
     previousContainer?: HTMLElement,
   ): void {
     if (this._dispatching) return;
+    this._refreshThreadConnectors();
     const listeners = this._listeners.get('layoutMove');
     if (!listeners || listeners.size === 0) return;
 
@@ -3616,6 +4154,7 @@ export class EditManager {
     canceled: boolean,
   ): void {
     if (this._dispatching) return;
+    this._refreshThreadConnectors();
     const listeners = this._listeners.get('layoutResize');
     if (!listeners || listeners.size === 0) return;
 
@@ -3764,6 +4303,37 @@ export class EditManager {
     }
   }
 
+  /**
+   * 스레드 변경 이벤트를 발생시킨다.
+   *
+   * @param detail - 스레드 변경 상세 (link/unlink/split/reject)
+   * @internal
+   */
+  _dispatchThreadChange(detail: ThreadChangeEventDetail): void {
+    if (this._dispatching) return;
+    this._refreshThreadConnectors();
+    const listeners = this._listeners.get('threadChange');
+    if (!listeners || listeners.size === 0) return;
+
+    this._dispatching = true;
+    try {
+      for (const listener of listeners) {
+        try {
+          listener({
+            type: 'threadChange',
+            textFrame: null as unknown as LayoutTextFrameElement,
+            controller: null,
+            threadChangeDetail: detail,
+          });
+        } catch (e) {
+          console.error(e);
+        }
+      }
+    } finally {
+      this._dispatching = false;
+    }
+  }
+
   private _resolveLayoutElement(target: LayoutElement | string): LayoutElement | null {
     if (typeof target === 'string') {
       const element = this._pageEl.querySelector('#' + CSS.escape(target));
@@ -3864,6 +4434,7 @@ export class EditManager {
 
   private _dispatchLayoutSelection(previousLayouts: LayoutElement[]): void {
     if (this._dispatching) return;
+    this._refreshThreadConnectors();
     const listeners = this._listeners.get('layoutSelectionChange');
     if (!listeners || listeners.size === 0) return;
 
@@ -3961,6 +4532,7 @@ export class EditManager {
     previousController?: TextEditController | null,
   ): void {
     if (this._dispatching) return;
+    if (type === 'focusChange') this._refreshThreadConnectors();
     const listeners = this._listeners.get(type);
     if (!listeners || listeners.size === 0) return;
 

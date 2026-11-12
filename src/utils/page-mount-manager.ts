@@ -120,6 +120,8 @@ export class PageMountManager extends EventTarget {
   private readonly _nodeToId = new Map<Element, string>();
   private readonly _mounted = new Set<string>();
   private readonly _pinned = new Set<string>();
+  /** pin 참조 카운트 — id별 pin 소유자 수 (0 초과면 `_pinned`에 존재). */
+  private readonly _pinRefs = new Map<string, number>();
   /**
    * 걸침 프레임 소유 면 resolver(§8.4) — 마운트 대상 면 id를 받아, 스팬이
    * 걸쳐 있으므로 함께 마운트 상태로 유지해야 하는 소유 면 id를 반환한다.
@@ -218,25 +220,41 @@ export class PageMountManager extends EventTarget {
    * 페이지를 언마운트 대상에서 제외한다 (편집 중 페이지 고정).
    * 즉시 `_apply`로 수렴한다.
    *
+   * **참조 카운트**: 같은 id를 여러 소유자(포커스 pin·스레드 연결선 pin 등)가
+   * 각각 `pin`하면 참조 수가 누적되고, 어느 한쪽만 `unpin`해도 다른 소유자의
+   * 참조가 남아 있으면 페이지는 계속 마운트 상태로 유지된다. 마지막 참조가
+   * 해제될 때만 실제 언마운트가 일어난다. 각 소유자는 자신의 pin을 정확히 1회
+   * unpin하면 된다 (균형 계약).
+   *
    * @param id - 고정할 페이지 id
    * @returns void
-   * @throws 없음 — 이미 고정된 id는 no-op이다
+   * @throws 없음 — 고정 불가 id는 no-op이다
    */
   pin(id: string): void {
-    if (this._pinned.has(id)) return;
+    const refs = (this._pinRefs.get(id) ?? 0) + 1;
+    this._pinRefs.set(id, refs);
+    if (refs > 1) return;
     this._pinned.add(id);
     this._apply();
   }
 
   /**
-   * `pin()`을 해제하고 즉시 윈도우 밖 페이지를 보관한다 (다음 IO 배시 대기 없음).
+   * `pin()` 참조를 하나 해제하고, 마지막 참조가 사라지면 즉시 윈도우 밖 페이지를
+   * 보관한다 (다음 IO 배치 대기 없음). 참조가 남아 있으면 유지된다.
    *
    * @param id - 해제할 페이지 id
    * @returns void
    * @throws 없음 — 고정되지 않은 id는 no-op이다
    */
   unpin(id: string): void {
-    if (!this._pinned.delete(id)) return;
+    const refs = this._pinRefs.get(id) ?? 0;
+    if (refs <= 0) return;
+    if (refs > 1) {
+      this._pinRefs.set(id, refs - 1);
+      return;
+    }
+    this._pinRefs.delete(id);
+    this._pinned.delete(id);
     this._apply();
   }
 

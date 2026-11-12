@@ -122,6 +122,9 @@ export class LayoutSelectionController {
    */
   private _onMouseDown = (event: MouseEvent): void => {
     const manager = this._manager;
+    for (const el of event.composedPath()) {
+      if (el instanceof HTMLElement && el.classList.contains('thread-port')) return;
+    }
     if (manager.insertMode) return;
     if (manager.placeGunActive) return;
     if (manager.spacePressed) return;
@@ -874,6 +877,9 @@ export class LayoutSelectionController {
    */
   private _onDblClick = (event: MouseEvent): void => {
     const manager = this._manager;
+    for (const el of event.composedPath()) {
+      if (el instanceof HTMLElement && el.classList.contains('thread-port')) return;
+    }
     if (manager.insertMode) return;
 
     const image = this._findImageFromEvent(event);

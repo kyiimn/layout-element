@@ -1,4 +1,4 @@
-import { Z_INDEX_TYPE_LABEL, PARKED_PAGE_ATTR } from "@/constants";
+import { Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_CONNECTOR, PARKED_PAGE_ATTR } from "@/constants";
 import { PageData, ParagraphStyle, TextStyle, FrameData, Font, CMYKColorSet, StoryData } from "@/types";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutTextFrameElement } from "./text-frame.element";
@@ -9,11 +9,14 @@ import type { LayoutDocumentElement } from "./document.element";
 import type { FlipLayoutOptions } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
 import type { EditManagerHost } from "@/edit/edit-manager-host";
-import { PageEngine, FrameEngine, DocumentEngine } from "@/engine";
+import { PageEngine, FrameEngine, DocumentEngine, applyTransform } from "@/engine";
+import { collectStoryFrameIds } from "@/engine";
 import type { FontLoaderEngine, ColorRegistryEngine, ParsedFont, GridCalculatorEngine } from "@/engine";
 import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
 import { flushThreadRelayout, syncThreadtextFramesToDom, hasUnsyncedThreadtextFrames, type StoryRelayoutContext } from "@/utils/thread-relayout-coordinator";
+import { releaseThreadFrames } from "@/utils/release-thread-frames";
+import { arrowPoints } from "@/utils/thread-connector";
 import { measurePpm } from "@/utils/measure-ppm";
 
 /**
@@ -137,6 +140,9 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
 
   /** 스레딩 정의 (옵셔널). `data` 세터에서 설정되어 엔진에 전달된다. */
   private _threads?: StoryData[];
+
+  /** 스레드 연결선 오버레이 (페이지 로컬 SVG — 선택 스토리 체인 시각화). */
+  private _threadConnectorEl: SVGSVGElement | null = null;
 
   /**
    * 페이지 구조 변경 플래그 — 문서 `layout()`의 페이지 루프 게이트가 소비한다.
@@ -660,6 +666,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       this._relayoutThreads();
       this._syncThreadtextFramesToDom();
     }
+    this.refreshThreadConnectors();
     return this;
   }
 
@@ -751,6 +758,182 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     }
     this._relayoutThreads();
     this._syncThreadtextFramesToDom();
+  }
+
+  /**
+   * 선택된 프레임이 속한 스토리의 연결선을 다시 그린다 (P3 — InDesign Show Text Threads).
+   *
+   * 선택 스코프: 포커스된 단락 또는 선택된 프레임의 직계 text-frame이 속한
+   * 스토리만 표시한다. 체인 인접 쌍(out-port → in-port)을 페이지 로컬 px로
+   * 그리며, 두 프레임이 다른 면에 있으면 이 면 가장자리까지 스텁을 그린다
+   * (페이지별 오버레이 구조 — 줌·스크롤은 페이지 transform 상속으로 무료).
+   * 마운트되지 않은(parked) 프레임이 낀 세그먼트는 생략한다.
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  refreshThreadConnectors(): void {
+    const layer = this._ensureThreadConnectorLayer();
+    for (const child of Array.from(layer.children)) child.remove();
+
+    const manager = this.editManager;
+    if (!manager || manager.showThreadConnectors === false) return;
+    const selectedFrameId = manager.getSelectedThreadFrameId();
+    if (selectedFrameId === null) return;
+
+    const story = manager.getStories().find((s) => (s.textFrameIds ?? []).includes(selectedFrameId));
+    if (!story) return;
+    const ids = story.textFrameIds ?? [];
+    if (ids.length < 2) return;
+
+    for (let i = 0; i < ids.length - 1; i++) {
+      const fromFrame = this._threadFrameElement(ids[i]!);
+      const toFrame = this._threadFrameElement(ids[i + 1]!);
+      if (fromFrame === null || toFrame === null) continue;
+      const fromPage = this._threadPageOf(fromFrame);
+      const toPage = this._threadPageOf(toFrame);
+      const fromPoint = this._threadPortPoint(fromFrame, 'out');
+      const toPoint = this._threadPortPoint(toFrame, 'in');
+      if (fromPoint === null || toPoint === null) continue;
+
+      // 동일 페이지 세그먼트만 그린다 — 크로스페이지 세그먼트는 문서 레벨
+      // 오버레이가 연속선으로 그린다 (페이지별 스텁은 문서 연속선으로 대체).
+      if (fromPage === this && toPage === this) {
+        this._drawThreadSegment(layer, fromPoint, toPoint);
+      }
+    }
+  }
+
+  /**
+   * 연결선 오버레이(SVG)를 확보한다 — 페이지 로컬 좌표, pointer-events none.
+   *
+   * @returns 오버레이 SVG
+   * @throws 없음
+   */
+  private _ensureThreadConnectorLayer(): SVGSVGElement {
+    if (this._threadConnectorEl !== null && this._threadConnectorEl.isConnected) {
+      return this._threadConnectorEl;
+    }
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.classList.add('thread-connector-layer');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('width', '100%');
+    svg.setAttribute('height', '100%');
+    svg.style.cssText = [
+      'position: absolute',
+      'left: 0',
+      'top: 0',
+      'width: 100%',
+      'height: 100%',
+      'overflow: visible',
+      'pointer-events: none',
+      `z-index: ${Z_INDEX_THREAD_CONNECTOR}`,
+      'display: block',
+    ].join(';');
+    this._shadowRoot.appendChild(svg);
+    this._threadConnectorEl = svg;
+    return svg;
+  }
+
+  /**
+   * 문단 id의 소유 프레임 요소를 찾는다 (마운트된 경우만).
+   *
+   * @param textFrameId - 단락 id
+   * @returns 컨테이너 프레임 요소. parked/미발견이면 null
+   * @throws 없음
+   */
+  private _threadFrameElement(textFrameId: string): LayoutFrameElement | null {
+    const para = this.ownerDocument.getElementById(textFrameId);
+    const parent = para?.parentElement ?? null;
+    return parent !== null && parent.localName === 'x-layout-frame'
+      ? parent as LayoutFrameElement
+      : null;
+  }
+
+  /**
+   * 요소가 속한 페이지 요소를 찾는다 (조상 순회).
+   *
+   * @param el - 대상 요소
+   * @returns 페이지 요소. 없으면 null
+   * @throws 없음
+   */
+  private _threadPageOf(el: Element): LayoutPageElement | null {
+    let node: Element | null = el;
+    while (node) {
+      if (node.localName === 'x-layout-page') return node as LayoutPageElement;
+      node = node.parentElement;
+    }
+    return null;
+  }
+
+  /**
+   * 프레임 포트 앵커를 페이지 로컬 px로 계산한다 (엔진 absTransform — 회전 정확).
+   *
+   * in-port = 프레임 로컬 (0,0), out-port = (absWidth, absHeight)의 P 공간 사상.
+   *
+   * @param frameEl - 컨테이너 프레임 요소
+   * @param kind - `'in'` | `'out'`
+   * @returns 페이지 로컬 px. 엔진/페이지 미발견이면 null
+   * @throws 없음
+   */
+  private _threadPortPoint(frameEl: LayoutFrameElement, kind: 'in' | 'out'): { x: number; y: number } | null {
+    const engine = frameEl.engine;
+    const page = this._threadPageOf(frameEl);
+    if (!engine || !page) return null;
+    const local = engine.absTransform;
+    // in-port는 상단 20%, out-port는 상단 80%(하단 20%) 높이 — 리사이저(모서리
+    // 핸들)와 겹치지 않도록 CSS 포트 위치와 동일한 앵커를 사용한다.
+    const point = kind === 'in'
+      ? applyTransform(local, 0, engine.absHeight * 0.2)
+      : applyTransform(local, engine.absWidth, engine.absHeight * 0.8);
+    const ppm = page.ppm;
+    return { x: point.x * ppm, y: point.y * ppm };
+  }
+
+  /**
+   * 연결선 세그먼트(선 + 도착 화살표)를 오버레이에 그린다.
+   *
+   * @param layer - 오버레이 SVG
+   * @param from - 시작점 (페이지 로컬 px)
+   * @param to - 도착점 (페이지 로컬 px)
+   * @returns 없음
+   * @throws 없음
+   */
+  private _drawThreadSegment(
+    layer: SVGSVGElement,
+    from: { x: number; y: number },
+    to: { x: number; y: number },
+  ): void {
+    const NS = 'http://www.w3.org/2000/svg';
+    const line = document.createElementNS(NS, 'line');
+    line.setAttribute('x1', from.x.toFixed(2));
+    line.setAttribute('y1', from.y.toFixed(2));
+    line.setAttribute('x2', to.x.toFixed(2));
+    line.setAttribute('y2', to.y.toFixed(2));
+    line.setAttribute('stroke', '#4a90d9');
+    line.setAttribute('stroke-width', '1.5');
+    line.setAttribute('data-thread-connector', '');
+    layer.appendChild(line);
+
+    const polygon = document.createElementNS(NS, 'polygon');
+    const points = arrowPoints(from, to).map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' ');
+    polygon.setAttribute('points', points);
+    polygon.setAttribute('fill', '#4a90d9');
+    polygon.setAttribute('data-thread-connector', '');
+    layer.appendChild(polygon);
+  }
+
+  /**
+   * 스레드 체인 확정 — 독립 루트는 자체 엔진, 문서 아래는 문서 위임.
+   *
+   * `EditManager` 스레드 편집 연산이 커밋 전 최신 체인 상태를 보장하기 위해
+   * 호출한다 (document 요소의 동명 메서드와 동일 계약).
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  confirmThreadChain(): void {
+    this._delegateThreadChainConfirm();
   }
 
   /**
@@ -1260,6 +1443,49 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   get textStyle() { return this._textStyle; }
   /** 스레딩 정의 (옵셔널) */
   get stories() { return this._threads; }
+
+  /**
+   * 스레딩 정의를 갱신하고 체인을 재배치한다 (독립 페이지 경로).
+   *
+   * 문서 아래의 페이지는 문서가 스레드를 소유하므로 이 setter는 `_threads`만
+   * 저장한다 (문서 요소의 `stories` setter가 커밋 경로다). 독립 루트에서는
+   * 암묵 문서 엔진에 스토리를 주입하고 체인 재배치 · DOM 동기화 · 방출 프레임
+   * 초기화를 수행한다.
+   *
+   * @param value - 새 스토리 배열 (undefined/빈 배열이면 스레딩 해제)
+   * @throws 없음
+   */
+  set stories(value: StoryData[] | undefined) {
+    const engine = this._resolveThreadDocEngine();
+    const previous = engine?.data.stories ?? [];
+    const previousIds = collectStoryFrameIds(previous);
+    this._threads = value;
+    if (!engine) return;
+
+    const nextIds = collectStoryFrameIds(value ?? []);
+    const releasedIds: string[] = [];
+    for (const id of previousIds) {
+      if (!nextIds.has(id)) releasedIds.push(id);
+    }
+
+    engine.data = { ...engine.data, stories: value };
+    this._relayoutThreads();
+    this._syncThreadtextFramesToDom();
+    if (releasedIds.length > 0) {
+      releaseThreadFrames(engine, releasedIds, (id) =>
+        this.querySelector<LayoutTextFrameElement>(`#${CSS.escape(id)}`) ?? undefined,
+      );
+    }
+
+    const releasedSet = new Set(releasedIds);
+    this.querySelectorAll<LayoutTextFrameElement>('x-layout-text-frame').forEach((para) => {
+      if (para.engine?.isThreadtextFrame || (para.id !== '' && releasedSet.has(para.id))) {
+        para.render();
+      }
+      (para.parentElement as (HTMLElement & { refreshThreadPorts?: () => void }) | null)
+        ?.refreshThreadPorts?.();
+    });
+  }
 
   get visibleGuide() { return this._visibleGuide; }
   get type() { return 'page' as const; }

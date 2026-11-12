@@ -8,5 +8,6 @@ export * from "./layout-edit-controller";
 export * from "./layout-selection-controller";
 export * from "./image-edit-controller";
 export * from "./place-gun-controller";
+export * from "./thread-link-controller";
 export * from "./table-keyboard-controller";
 export * from "./table-structure-editor";

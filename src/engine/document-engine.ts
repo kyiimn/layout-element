@@ -739,11 +739,20 @@ export class DocumentEngine {
 
   /**
    * 자동 체인 분할(감사 §6.7.5 옵션 B) — group-article 감지 기반 기사별
-   * 체인을 engine.data.stories에 materialize한다.
+   * 체인을 engine.data.stories에 **증분 materialize**한다.
    *
-   * **정책 게이트**: 데이터에 명시적 stories가 존재하면 정책 OFF — 호스트
-   * 정의가 우선하며 기존 동작은 byte-identical이다. 명시적 stories가 없고
-   * group-article 프레임 감지 결과가 있을 때만 자동 체인을 주입한다.
+   * **정책 (스레드 편집 공존 모드)**: 명시적/수동 stories가 존재해도 정책을
+   * 끄지 않는다. `collectAutoThreadChains`는 기존 stories의 프레임 id 전체를
+   * claimed 집합으로 받아 **미클레임 기사 프레임만** 새 체인으로 수집한다.
+   * 동일 id의 기존 체인(이전 layout에서 materialize된 자동 체인 포함)은
+   * 재생성하지 않는다 (id 중복 가드). 결과:
+   * - stories 없음/빈 → 기존과 byte-identical (전량 수집).
+   * - stories 있고 새 미클레임 기사 없음 → no-op (기존과 동일).
+   * - stories 있고 새 기사 존재 → 새 체인만 append (수동 스레딩과 공존).
+   *
+   * 수동 스레드 편집(`thread-edit.ts`)은 파생 스토리에 `story-*` id를
+   * 부여하므로 자동 체인 id(`auto-thread-*`)는 "수정되지 않은 자동 체인"
+   * 전용으로 예약된다 — 재수집이 사용자 편집을 되돌릴 수 없다.
    *
    * **반영 대상은 이 엔진의 `_data.stories`뿐이다** — 모든 스레드 소비자
    * (thread-relayout-coordinator, edit-manager, document/page 요소)가
@@ -758,11 +767,16 @@ export class DocumentEngine {
    * materialize는 최초 1회이고 이후 재사용하므로 writeback 기록이 유지된다).
    */
   private _ensureAutoThreads(): void {
-    const stories = this._data.stories;
-    if (stories !== undefined && stories.length > 0) return;
+    const stories = this._data.stories ?? [];
     const auto = collectAutoThreadChains(this._pageEngines, stories);
     if (auto.length === 0) return;
-    this._data = { ...this._data, stories: auto };
+    const existingIds = new Set<string>();
+    for (const story of stories) {
+      if (story.id !== undefined) existingIds.add(story.id);
+    }
+    const newChains = auto.filter(chain => chain.id === undefined || !existingIds.has(chain.id));
+    if (newChains.length === 0) return;
+    this._data = { ...this._data, stories: [...stories, ...newChains] };
   }
 
   /**

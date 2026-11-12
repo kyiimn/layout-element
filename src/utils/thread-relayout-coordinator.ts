@@ -101,6 +101,16 @@ export function flushThreadRelayout(ctx: StoryRelayoutContext, sources: Set<stri
     }
   }
 
+  // 오버셋 상태 변화를 선택 프레임의 포트 아이콘에 반영한다 — 타이핑으로
+  // overset 발생/해소 시 재선택 없이 out-port `+`가 즉시 갱신되도록 한다.
+  for (const textFrameId of affectedtextFrames) {
+    const domPe = domById.get(textFrameId);
+    const frame = domPe?.parentElement;
+    if (frame && frame.localName === 'x-layout-frame') {
+      (frame as unknown as { refreshThreadPorts?: () => void }).refreshThreadPorts?.();
+    }
+  }
+
   // dirty 소진 assert — debug 게이트 (B-1b: 프로덕션 키 입력 경로의 트리
   // 순회 제거). 온 상태에서만 findEnginesByIds(전체 트리 순회)를 수행한다.
   if (THREAD_RELAYOUT_ASSERT) {
