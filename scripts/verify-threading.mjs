@@ -1016,7 +1016,7 @@ console.log('\n[16] relayoutThreads 사이클 — 첫 배치 후 입력 불변 �
 // f2 행두금칙 위반을 결정론적으로 만든다.
 console.log('\n[17] 프레임 경계 금칙 교정');
 {
-  const { isLineStartForbidden } = await import('../src/constants/line-break.ts');
+  const { isLineStartForbidden, isLineEndForbidden } = await import('../src/constants/line-break.ts');
   const unit = '가나다라마바사아자차';
   const layoutNoCorrection = (storyText) => {
     const proto = StoryEngine.prototype;
@@ -1117,6 +1117,115 @@ console.log('\n[17] 프레임 경계 금칙 교정');
     const fallbacks = f1Print.chars.filter((c, i) => i > 0 && Math.abs(c.rect.x - absLeft) < 1e-6 && Math.abs(c.rect.y - absTop) < 1e-6).length;
     check('교정 후 print 좌표 폴백 없음 (getCharRect와 동일 파생)',
       fallbacks === 0, `fallbacks=${fallbacks}`);
+  }
+
+  // 경계 코퍼스 — prev의 **마지막 글자 자체가 금칙 문자**인 경우와 행말금지
+  // run. 과거 교정은 (a) prev 마지막이 닫기 부호면 `return 0`으로 포기했고,
+  // (b) 행말금지를 1자만 밀어 `(((` run에서 상한(2회)에 걸렸다. 판정은 이동량이
+  // 아니라 "새 경계의 상태"(next 가시 행두 / prev 가시 행말)로 한다.
+  {
+    const baseStory = plain;
+    const noCorrTailOf = (storyText) => {
+      const { textFrames: [f] } = layoutNoCorrection(storyText);
+      return f.overflowContentFrom;
+    };
+    // tail 상대 위치 치환 — 치환이 폭을 바꿔 tail이 흔들리면 재수렴한다.
+    const storyWith = (offsets) => {
+      let t = noCorrTailOf(baseStory);
+      let storyCase = baseStory;
+      for (let iter = 0; iter < 6; iter++) {
+        const chars = [...baseStory];
+        for (const [rel, ch] of offsets) chars[t + rel] = ch;
+        storyCase = chars.join('');
+        const next = noCorrTailOf(storyCase);
+        if (next === t) return storyCase;
+        t = next;
+      }
+      return storyCase;
+    };
+    // 배치와 동일한 가시 규칙: 마지막 visible 라인 + trailing space strip.
+    const headVisibleChars = (engine) => {
+      const parentHeight = engine.inheritStyle?.parentHeight ?? 0;
+      const eff = parentHeight + (engine.baseLineHeight - engine.fontSize);
+      let last;
+      for (const col of engine.columnContents) {
+        let cum = 0, ov = false;
+        for (const line of col) {
+          const h = line?.lineHeight ?? engine.baseLineHeight;
+          if (ov || cum + h > eff + 1e-6) { ov = true; break; }
+          cum += h; last = line;
+        }
+      }
+      if (last === undefined) return [];
+      const chars = last.parts.flatMap(p => p.content);
+      if (last.endOfBlock !== true) {
+        while (chars.length > 0 && chars[chars.length - 1] === ' ') chars.pop();
+      }
+      return chars;
+    };
+    // 다음 프레임 첫 라인의 첫 가시 글자 (연속 라인의 선행 공백은 비가시).
+    const nextVisibleFirst = (engine) => {
+      const line = engine.columnContents[0]?.[0];
+      if (line === undefined) return undefined;
+      const chars = line.parts.flatMap(p => p.content);
+      let i = 0;
+      if (line.firstOfBlock !== true) {
+        while (i < chars.length && chars[i] === ' ') i++;
+      }
+      return chars[i];
+    };
+    const checkBoundary = (name, storyCase) => {
+      const { textFrames: [fh, fn] } = buildThreadedDoc({
+        contents: [storyCase, ''],
+        columns: [1, 1],
+        frameHeight: 4,
+        stories: [{ id: 'tkc', textFrameIds: ['para-0', 'para-1'] }],
+      });
+      const headChars = headVisibleChars(fh);
+      const headLast = headChars[headChars.length - 1];
+      const nextFirst = nextVisibleFirst(fn);
+      check(`경계 ${name} — next 가시 행두 금칙 해소`,
+        nextFirst !== undefined && !isLineStartForbidden(nextFirst),
+        `nextFirst="${nextFirst}"`);
+      check(`경계 ${name} — prev 가시 행말 금칙 해소`,
+        headLast !== undefined && !isLineEndForbidden(headLast),
+        `headLast="${headLast}" tail=${fh.overflowContentFrom}`);
+      check(`경계 ${name} — seam 정합 (head tail === next contentFrom)`,
+        fn.contentFrom === fh.overflowContentFrom,
+        `tail=${fh.overflowContentFrom} from=${fn.contentFrom}`);
+    };
+
+    checkBoundary("prev '.' + next '」' (양쪽 행두금지)",
+      storyWith([[-1, '.'], [0, '」']]));
+    checkBoundary("prev '」' + next '」' (양쪽 행두금지)",
+      storyWith([[-1, '」'], [0, '」']]));
+    checkBoundary("prev '.」' + next '」' (닫기 부호 run 2)",
+      storyWith([[-2, '.'], [-1, '」'], [0, '」']]));
+    checkBoundary("prev '(((' (열기 부호 run 3)",
+      storyWith([[-3, '('], [-2, '('], [-1, '(']]));
+    checkBoundary("prev '(' + trailing space 2",
+      storyWith([[-3, '('], [-2, ' '], [-1, ' ']]));
+
+    // 블록 개행(\n) 경계 — clamp는 plain(raw) 공간이므로 가시 글자가 아닌 `\n`도
+    // 함께 밀어야 앞 글자가 실제로 이동한다.
+    const t0 = noCorrTailOf(baseStory);
+    const nlLineEnd = baseStory.slice(0, t0 - 1) + '(\n' + baseStory.slice(t0);
+    {
+      const { textFrames: [fOff] } = layoutNoCorrection(nlLineEnd);
+      const offLast = headVisibleChars(fOff).at(-1);
+      check('경계 (\\n) 픽스처 유도 — 교정 OFF에서 prev가 "("로 끝남',
+        offLast === '(' && isLineEndForbidden(offLast), `offLast="${offLast}"`);
+    }
+    checkBoundary("prev '(\\n' (블록 개행)", nlLineEnd);
+
+    const nlLineStart = baseStory.slice(0, t0 - 1) + '.\n」' + baseStory.slice(t0);
+    {
+      const { textFrames: [, fNext] } = layoutNoCorrection(nlLineStart);
+      const offFirst = nextVisibleFirst(fNext);
+      check('경계 (\\n) 픽스처 유도 — 교정 OFF에서 next가 "」"로 시작',
+        offFirst === '」' && isLineStartForbidden(offFirst), `offFirst="${offFirst}"`);
+    }
+    checkBoundary("prev '.\\n' + next '」' (블록 개행)", nlLineStart);
   }
 
   // 워드 가드: 내보낼 prev 마지막 글자가 워드(alnum)를 구성하면 교정 스킵

@@ -2332,8 +2332,14 @@ flush 중 파생 relayout이 유실될 수 있는 경로는 없다 — (a) 파�
   동작하고, **행 삭제(라벨 시프트) 후 체인·identity 유지는
   `verify-threading.mjs` [18]이 검증한다** (prevCellFrameEnginesById 재사용).
 - **금칙 경계**: `StoryEngine._boundaryCorrection`이 프레임 경계에 라인 경계와 동일한
-  밀어내기 시맨틱을 적용한다 (`TextFrameEngine.shiftVisibleTail`).
-  검증: `verify-threading.mjs` [17]. 경계 걸침(행말 닫기 부호 반각 돌출)은
+  밀어내기 시맨틱을 적용한다. 교정은 배치 입력 인코딩(`tailClampFrom` 재배치)이며,
+  이동량은 고정 자수가 아니라 **새 경계가 금칙이 아니게 되는 최소량**이다 — 행말금지는
+  prev 가시 끝의 열기 부호 run 전체, 행두금지는 prev 가시 끝의 닫기 부호 run 전체 +
+  그 앞 일반 글자 1자다. prev 마지막 글자 자체가 닫기 부호여도(`.` + `」` 경계) run
+  계산에 포함해 이동하고, 렌더 비가시 글자(trailing space·블록 구분자 `\n`)도 raw
+  clamp 공간이므로 함께 민다. clamp는 단방향 감소·cap 2회(A-10).
+  검증: `verify-threading.mjs` [17] (A/B + 경계 코퍼스 + 개행/공백 + seam).
+  경계 걸침(행말 닫기 부호 반각 돌출)은
   여전히 미구현 — 프레임 경계는 컬럼 경계와 달리 컬럼 밖이 프레임 밖이라
   걸침의 지오메트리가 성립하지 않는다.
 
@@ -2408,12 +2414,13 @@ flush 중 파생 relayout이 유실될 수 있는 경로는 없다 — (a) 파�
 - 검증: `verify-threading.mjs` [15]/[16] (layoutText 0회 실측),
   `verify-threading-browser.mjs` [5] (연속 10키 스트레스 dirty 소진).
 
-검증: `npx tsx scripts/verify-threading.mjs` (78항목 — 비-스레드 회귀/단일 프레임
+검증: `npx tsx scripts/verify-threading.mjs` (141항목 — 비-스레드 회귀/단일 프레임
 기준선/feed-forward/콘텐츠 무결성/런 슬라이싱/pull-back/extractData round-trip/
 overset/thread 검증/슬라이싱 엣지/threadTail 마킹/**지오메트리 행렬 81조합**
 (seam·단조성·커버·tail 유일성 일괄 + 이중 스킵 검출력 증명)/**childrenData
 삼분 계약**(undefined 보존/`[]` 소거/제외 재주입)/**writeback 방어**(중복 소속
-first-claim-wins)/**printPostData 패리티**(seam print 판·contentAbsRect 범위·
+first-claim-wins)/**프레임 경계 금칙 코퍼스**(양쪽 행두금지·부호 run·trailing
+space·블록 개행 — 새 경계 상태 판정)/**printPostData 패리티**(seam print 판·contentAbsRect 범위·
 스토리 문자 동일성·getCharRect 좌표 일치·R8 로컬 오프셋=story[contentFrom]) 및
 `npx tsx scripts/verify-threading-browser.mjs` (17항목 — 초기 로드 3계층 일치/
 타이핑 전파 seam/테두리 tail 분기/round-trip 체인 동등, 브라우저 실측).

@@ -632,6 +632,14 @@ export class StoryEngine {
    * 수렴한다. 워드 글자는 이동하지 않는다 (워드 무결성 > 금칙 — 기존
    * 컨벤션의 경계 판).
    *
+   * 교정량은 "몇 자 고정"이 아니라 **새 라인의 첫 글자가 금칙이 아니게 되는
+   * 최소 이동량**이다:
+   * - 행말금칙: prev 가시 끝의 열기 부호 run 길이 전체
+   * - 행두금칙: prev 가시 끝의 닫기 부호 run 전체 + 그 앞 일반 글자 1자
+   *
+   * clamp는 plain(raw) 공간이므로 렌더에서 보이지 않는 글자(trailing space,
+   * 블록 구분자 `\n`)도 함께 이동량에 포함한다 (`_visibleTail`).
+   *
    * @param prevEngine - 직전 프레임 엔진 (배치 완료 상태)
    * @param nextEngine - 이번 프레임 엔진 (아직 이번 배치 전 — 이전 배치 상태)
    * @param contentFrom - 이번 프레임의 예상 시작 오프셋 (prev tail)
@@ -651,63 +659,94 @@ export class StoryEngine {
     const nextFirst = plain[contentFrom];
     if (nextFirst === undefined) return 0;
 
-    const prevLast = this._lastVisibleChar(prevEngine);
-    if (prevLast === undefined) return 0;
+    const tail = this._visibleTail(prevEngine, contentFrom);
+    if (tail === undefined || tail.chars.length === 0) return 0;
+    const { chars, rawPad } = tail;
 
-    // 행말금칙: prev가 열기 부호로 끝남 → 마지막 글자를 next로 내보낸다.
-    if (isLineEndForbidden(prevLast)) {
-      if (isWordChar(undefined, prevLast, nextFirst)) return 0;
-      return 1;
-    }
-    // 행두금칙: next가 닫기 부호로 시작함 → prev 마지막 일반 글자와 닫기
-    // 부호를 함께 내보낸다 (밀어내기 — 라인 경계의 `_applyLineBreakRules`가
-    // outChar 뒤에 금칙 글자를 붙여 내보내는 것과 동일 시맨틱). 1자만
-    // 내보내면 next 행두가 여전히 금칙 글자다.
+    // 행말금칙: prev 가시 끝의 열기 부호 run 전체를 내보낸다. 이동 글자가 전부
+    // 금칙 부호(괄호·따옴표)라 워드 무결성은 훼손되지 않는다. 1자 고정이면
+    // `(((` 같은 run이 교정 루프 상한(2회)에 걸려 prev가 여전히 열기 부호로
+    // 끝난다 — run 길이를 한 번에 반영한다.
+    let endRun = 0;
+    while (endRun < chars.length && isLineEndForbidden(chars[endRun])) endRun++;
+    if (endRun > 0) return rawPad + endRun;
+
+    // 행두금칙: next 행두가 닫기 부호면 prev의 trailing 닫기 부호 run **전부**와
+    // 그 앞 일반 글자 1자를 함께 내보내 새 행두가 일반 글자가 되게 한다.
+    // prev 마지막 글자 자체가 닫기 부호여도(예: `.` + `」`) run 계산에 포함되므로
+    // 이동량이 0이 되지 않는다 — 과거 "붙을 짝이 없다" early-return은 이 경계의
+    // 위반을 그대로 남겼다. clamp가 prev 시작에 닿으면 호출부 루프가 중단한다.
     if (isLineStartForbidden(nextFirst)) {
-      const prevSecond = this._secondLastVisibleChar(prevEngine);
-      if (prevSecond !== undefined && isWordChar(prevSecond, prevLast, nextFirst)) {
-        // 워드 무결성 > 금칙: 내보낼 prev 마지막 글자가 워드를 구성하면
-        // 교정을 건너뛴다 (행두 위반 잔존 허용 — 기존 라인 경계 규칙과 동일).
-        return 0;
+      let ordinaryIdx = 0;
+      while (ordinaryIdx < chars.length
+        && (isLineStartForbidden(chars[ordinaryIdx]) || chars[ordinaryIdx] === ' ')) {
+        ordinaryIdx++;
       }
-      if (prevLast !== undefined && isLineStartForbidden(prevLast)) {
-        // prev 마지막 글자 자체가 닫기 부호면 이미 "붙을 짝"이 없다 —
-        // 이동 없음 (무한 이동 방지).
-        return 0;
-      }
-      return 2;
+      const ordinary = chars[ordinaryIdx];
+      if (ordinary === undefined) return 0; // prev가 전부 금칙·공백 — 이동할 짝 없음
+      // 워드 무결성 > 금칙: 새 행두가 될 글자가 워드를 구성하면 교정을 건너뛴다
+      // (기존 라인 경계 규칙과 동일 — 행두 위반 잔존 허용).
+      const before = chars[ordinaryIdx + 1];
+      const after = ordinaryIdx === 0 ? nextFirst : chars[ordinaryIdx - 1];
+      if (isWordChar(before, ordinary, after)) return 0;
+      return rawPad + ordinaryIdx + 1;
     }
     return 0;
   }
 
   /**
-   * 마지막 visible 라인의 마지막 글자 (경계 금칙 판정용).
+   * 마지막 visible 라인의 가시 꼬리를 뒤에서부터 수집한다 (경계 금칙 판정용).
+   *
+   * 렌더·커서 walk(`_cursorLineWalk`)와 동일한 가시 규칙을 쓴다 — 마지막 파트의
+   * trailing space는 `endOfBlock`이 아니면 렌더에서 제외되고, 라인 끝의 블록
+   * 구분자 `\n`도 가시 글자가 아니다. clamp는 plain(raw) 공간이므로 보이지 않는
+   * 글자 수를 `rawPad`로 함께 반환해 호출자가 이동량에 더한다.
    *
    * @param engine - 배치 완료 상태의 프레임 엔진
-   * @returns 마지막 visible 글자 (없으면 undefined)
+   * @param contentFrom - 이번 배치의 tail(plain 절대 오프셋). 블록 구분자 판정용
+   * @returns `chars`(index 0 = 마지막 가시 글자, tail-first) + `rawPad`(trailing
+   *   space + 블록 구분자 수). visible 라인이 없으면 undefined
    */
-  private _lastVisibleChar(engine: TextFrameEngine): string | undefined {
+  private _visibleTail(
+    engine: TextFrameEngine,
+    contentFrom: number,
+  ): { chars: string[]; rawPad: number } | undefined {
     const line = engine.lastVisibleLine;
     if (line === undefined) return undefined;
-    for (let p = line.parts.length - 1; p >= 0; p--) {
-      const part = line.parts[p];
-      if (part.content.length > 0) return part.content[part.content.length - 1];
-    }
-    return undefined;
-  }
 
-  /**
-   * 마지막 visible 라인의 끝에서 두 번째 글자 (워드 가드 판정용).
-   *
-   * @param engine - 배치 완료 상태의 프레임 엔진
-   * @returns 끝에서 두 번째 visible 글자 (없으면 undefined)
-   */
-  private _secondLastVisibleChar(engine: TextFrameEngine): string | undefined {
-    const line = engine.lastVisibleLine;
-    if (line === undefined) return undefined;
+    // 렌더 strip 규칙(`_cursorLineWalk` trailingStrip): 마지막 파트의 trailing
+    // space는 endOfBlock이 아니면 가시 범위에서 제외된다.
+    let trailingSpaces = 0;
+    if (line.endOfBlock !== true) {
+      for (let p = line.parts.length - 1; p >= 0; p--) {
+        const content = line.parts[p].content;
+        let i = content.length - 1;
+        while (i >= 0 && content[i] === ' ') {
+          trailingSpaces++;
+          i--;
+        }
+        if (i >= 0) break;
+      }
+    }
+
+    // 라인 끝의 블록 구분자 `\n`은 tail 산식(endOfBlock마다 +1)에 포함되지만
+    // 가시 글자가 아니다 — raw clamp에서는 함께 밀어야 앞 글자가 실제로 이동한다.
+    const blockBreak = line.endOfBlock === true
+      && engine.plainText[contentFrom - 1] === '\n' ? 1 : 0;
+
     const chars: string[] = [];
-    for (const part of line.parts) chars.push(...part.content);
-    return chars.length >= 2 ? chars[chars.length - 2] : undefined;
+    let skip = trailingSpaces;
+    for (let p = line.parts.length - 1; p >= 0; p--) {
+      const content = line.parts[p].content;
+      for (let i = content.length - 1; i >= 0; i--) {
+        if (skip > 0) {
+          skip--;
+          continue;
+        }
+        chars.push(content[i]);
+      }
+    }
+    return { chars, rawPad: trailingSpaces + blockBreak };
   }
 
   /**

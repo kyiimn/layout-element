@@ -58,7 +58,7 @@
 | `verify-cross-page-fidelity.mjs` | 정합성 (엔진) | 걸침 프레임 엔진 정합성 — 스팬 기하 적용(I-1)·텍스트 연속 균등 단(I-2)·유입 레지스트리·1단 제목 보호·플래그 OFF 무영향·G-8 round-trip/undo·descriptor 소거·스레딩 무수정·**B-30 이동 왕복 grid 정렬 보존(수렴 상태 추출 선언 복원·왕복 후 연속 균등 단)** (42항목) | ALL PASS |
 | `verify-crosspage-gutter.mjs` | 정합성 (브라우저) | 크로스페이지 드래그 × 스프레드 거터 통과 — 거터(행 사이 30mm, `resolvePageAtPoint` null)를 지나도 `_resolveCrossPageDrag` sticky 상태로 크로스페이지 모드 유지. 차등 검증(A 직행 vs B 거터 경유 드롭 위치 동일) + mid-drag transform 유지(원 페이지 튕김 없음) | ALL PASS (서버 없으면 자동 스폰 — 포트 5212) |
 | `verify-textWrap-none.mjs` | 정합성 (엔진) | textWrapMode 'none' 시맨틱 — 단일 관문(computeTextWrapSizeMm)에서 NONE 조기 반환, frame/path 회피 유지 | ALL PASS |
-| `verify-threading.mjs` | 정합성 (엔진) | 텍스트 스레딩 — 비-스레드 회귀/단일 프레임 기준선/feed-forward/콘텐츠 무결성/런 슬라이싱/pull-back/extractData round-trip/overset/threadTail 마킹/**지오메트리 행렬 81조합**/childrenData 삼분 계약/writeback 방어/printPostData 패리티/**변경 감지 스킵**/**프레임 경계 금칙 교정**/**테이블 셀 프레임 행 삭제**/**프레임 내부 \n 커서 레인지 정합([19] — 엔터 후 커서 +1 회귀 방어)** | ALL PASS |
+| `verify-threading.mjs` | 정합성 (엔진) | 텍스트 스레딩 — 비-스레드 회귀/단일 프레임 기준선/feed-forward/콘텐츠 무결성/런 슬라이싱/pull-back/extractData round-trip/overset/threadTail 마킹/**지오메트리 행렬 81조합**/childrenData 삼분 계약/writeback 방어/printPostData 패리티/**변경 감지 스킵**/**프레임 경계 금칙 교정(경계 코퍼스 — 양쪽 행두금지·부호 run·trailing space·블록 개행)**/**테이블 셀 프레임 행 삭제**/**프레임 내부 \n 커서 레인지 정합([19] — 엔터 후 커서 +1 회귀 방어)** | ALL PASS |
 | `verify-story-reference-refresh.mjs` | 정합성 (엔진) | 스킵 프레임 참조 신선화(A-6) — 폴백 판정(스킵 판정 참조 비교 통과)/hasLayoutCache·dirty 불변/해시 무영향 캐시 히트 유지/내용 변경 자가 치유/구 story 참조 시스템 소멸/writeback 롤백 방어/직접 유도 메모 무효화 | ALL PASS (30항목) |
 | `verify-chain-split.mjs` | 정합성 (엔진) | 자동 체인 분할(옵션 B) — group-article 감지 N체인/contentUid·프레임 id 그룹핑(페이지 경계 기사 통합)/체인 스코프 타이핑(타 체인 skipped)/feed-forward·tail 유일성/정책 OFF byte-identical/보수 게이트(1프레임·빈 기사·독립 콘텐츠·id 없는 문단)/재호출 멱등+writeback identity/print 패리티 | ALL PASS (33항목) |
 | `verify-threading-browser.mjs` | 정합성 (브라우저) | 스레딩 화면 진실 — 초기 로드 3계층(엔진↔DOM span)/타이핑 전파 seam/테두리 tail 분기/round-trip 체인 동등/**타이핑 스트레스 flush 통합**/**IME 조합 × flush**/**키보드 프레임 경계 이동(절대 좌표계)**/**엔터 후 커서 +1 절대 위치 기준([13] — 레인지 \n 소비 시프트 방어)** | ALL PASS |
@@ -671,7 +671,7 @@ npx tsx scripts/verify-textWrap-none.mjs   # 7항목 ALL PASS
 
 **핵심 설계 교훈 — 지오메트리 행렬**: B1(이중 스킵)·B5(소진 조합)는 단일 시나리오를 우회 통과했다 — 프레임 용량이 잔여보다 작으면 이중 스킵이 배치를 소진시키지 않아 `visibleChars>0` 어설션이 통과한다. 스레딩은 **지오메트리 변수**(컬럼 수·높이·프레임 수·story 길이)가 결함을 은폐할 수 있는 도메인이므로 [11]은 81조합 행렬(columns×height×textFrames×story)에 공통 어설션 5종을 일괄 적용한다. 이 행렬이 실제로 발견한 결함: 소진 경로의 잔여 중간 프레임까지 `threadTail: true`로 마킹되어 tail이 다중 생성되는 것([8b]의 f=3 단일 시나리오는 이를 우회했다).
 
-검증 항목 (104항목, 18그룹):
+검증 항목 (141항목, 19그룹):
 1. 비-스레드 회귀 — stories 없는 문단 tail 없음/isThreadtextFrame false
 2. 단일 프레임 기준선 — 스레드 없는 배치와 byte-identical + overset tail (**P2 컷의 제외 대상 — tail 프레임은 레거시 카운트 유지**)
 3. 2프레임 feed-forward — head tail이 next contentFrom으로 정확 전달
@@ -690,14 +690,14 @@ npx tsx scripts/verify-textWrap-none.mjs   # 7항목 ALL PASS
 14. **printPostData 패리티** — print 첫 글자 === story[contentFrom](seam print 판)/chars 전부 contentAbsRect 내부(mm)/스토리 문자 동일성(strip 규칙 포함 기대 스트림)/getCharRect === print rect(좌표 일치)/R8 로컬 오프셋 0 = story[contentFrom]
 15. **스레드 단위 변경 감지 (P1-6) + R-T2 same-ref 게이트** — 변경 없는 재호출은 `skipped: true`로 프레임 `layoutText`를 통째로 스킵(래핑 카운터 0회 실측)/story 편집(참조 변경)·캐시 무효화(`hasLayoutCache` 소실)는 재배치/재배치 후 시그니처 수렴. 스킵 판정은 **참조 동등성**(story 참조 + contentFrom 연쇄 + hasLayoutCache) — 해시 직렬화 비용 0. **R-T2 게이트**: 캐시 히트 layoutText 재진입에서 동일 참조(textContent + effective 스타일)면 inlineStyles 재매핑 생략(재매핑 호출 카운터 0회 실측 — DOM flush가 비-소스 프레임 render()로 재진입하는 경로의 O(placed) 제거)/해시 무영향 스타일 변경(굵기)은 참조만 바뀌어 재매핑 강제 + inlineStyles 최신화 (호출 1회 실측). **배치 조회(P2-2)**: 체인 배치·DOM 동기화가 `findEnginesByIds`(트리 1회 순회)로 전 프레임 엔진을 수집 — 프레임별 재귀 검색(F×트리) 제거
 16. **relayoutThreads 사이클 (P1-7)** — 첫 배치 후 연속 재호출 모두 스킵 + 배치 상태 byte 불변 (DOM render() 진입의 재실행은 제거 — unsynced 판정이 초기 로드를 방어)
-17. **프레임 경계 금칙 교정 (P2-9/10)** — 위반 유도 스토리(story[tail] = 전각 닫기 부호 `」`)에서 A/B: 교정 OFF는 f2 행두금칙 위반 잔존, 교정 ON은 해소 + seam 정합(head tail === f2 contentFrom). 이동은 밀어내기(prev 마지막 일반 글자와 닫기 부호를 함께 내보냄 — 라인 경계 `_applyLineBreakRules`와 동일 시맨틱). 워드 가드: prev 마지막이 워드 글자면 위반 잔존 허용(워드 무결성 > 금칙)
+17. **프레임 경계 금칙 교정 (P2-9/10)** — 위반 유도 스토리(story[tail] = 전각 닫기 부호 `」`)에서 A/B: 교정 OFF는 f2 행두금칙 위반 잔존, 교정 ON은 해소 + seam 정합(head tail === f2 contentFrom). 이동은 밀어내기(prev 마지막 일반 글자와 닫기 부호를 함께 내보냄 — 라인 경계 `_applyLineBreakRules`와 동일 시맨틱). **경계 코퍼스**: prev 마지막 글자 자체가 금칙인 경우(양쪽 행두금지 `.`+`」`, `」`+`」`, `.」`+`」`), 열기 부호 run `(((`, trailing space, 블록 개행(`(\n`, `.\n`+`」`) — 판정은 이동량이 아니라 **새 경계의 상태**(prev 가시 행말 / next 가시 행두) + seam 정합. 워드 가드: prev 마지막이 워드 글자면 위반 잔존 허용(워드 무결성 > 금칙)
 18. **테이블 셀 프레임 × 행 삭제 (P2-11)** — 셀 내 2프레임 스레드 체인 배치/행 삭제(라벨 시프트) 후 잔여 프레임 엔진 identity 보존 + stories 데이터로 체인 재배치 + story 배치 지속
 
 **print 스트림 비교 주의 (오탐 방지)**: print chars는 라인 경계 공백(strip 규칙)과 탭이 제외된다 — raw story 슬라이스와 직접 비교하면 오탐이다. `printWalk` 측정 유틸이 print와 동일한 워크(overflow 게이팅 + stripRange + 탭 스킵 + source offset 누적)로 기대 스트림을 산출한다. 또한 **justify 정렬은 charOffsets 차분 ≠ swidth가 기하학적으로 정상**(분산 gap)이므로 getCharRect↔print 폭 비교는 left 정렬 문서로 수행하고, 파트 마지막 글자는 getCharRect가 커서 시맨틱(파트 잔여 폭)을 주는 사전 존재 동작이므로 폭 비교에서 제외한다.
 
 **실행**:
 ```bash
-npx tsx scripts/verify-threading.mjs   # 104항목 ALL PASS
+npx tsx scripts/verify-threading.mjs   # 141항목 ALL PASS
 ```
 
 ### `verify-story-reference-refresh.mjs` — 스킵 프레임 참조 신선화 전제 실증 (엔진)
