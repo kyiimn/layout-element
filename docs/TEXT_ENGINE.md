@@ -2146,6 +2146,26 @@ thread의 story가 head `textContent` 배치 시점에 첫 thread story로
 덮어써지는 소실이 발생하므로 (writeback 방어와 짝을 이루는 소유권
 단일 소스), 소속 확정 없이 배치하지 않는다.
 
+### 26.2.1 plain 오프셋 → 배치 재개 위치 (엔터 라인 소유권)
+
+`contentFrom`(이전 프레임이 소비한 글자 수 — `\n` 포함 plain 오프셋)은
+`_plainOffsetToContentsPos()`가 `(blockIdx, runIdx, charIdx)`로 환산한다.
+`_layoutColumnsPass`(프레임 시작)와 `_buildPrefixCache`(재배치 재개점)가 이
+매핑을 공유하며, 매핑 계약은 **"그 오프셋부터 배치를 재개할 첫 라인"** 이다.
+라인/구분자 소유권은 다음과 같다:
+
+- **내용이 있는 라인**: 글자 구간 `[S, S+L)`. 구분자 `\n`은 그 라인의 끝에
+  속하므로 `contentFrom === S+L`이면 다음 라인 시작(`charIdx 0`)에서 재개한다.
+- **엔터만 있는 라인(길이 0)**: 구분자 위치가 곧 라인 시작(`S`)이므로 그 위치는
+  **그 빈 라인 자신**이 소유한다. 이 위치를 건너뛰면 뒷 프레임의 선행 엔터
+  라인들이 통째로 소실되고 다음 블록을 음수 `charIdx`로 가리켜
+  `content[-1]`(undefined)을 읽는다 — 프레임 간 엔터 라인 무시/글자 폭 조회
+  예외의 원인이다.
+- **story 끝 이후**(마지막 라인의 구분자 포함) → `null`(배치 없음).
+
+반환 `charIdx`는 항상 `>= 0`이다. 검증: `scripts/verify-thread-blank-lines.mjs`
+(tail 연쇄/선행·후행 엔터 라인/구분자 재개/전 오프셋 안전성).
+
 ### 26.3 tail 산식 — 라인 높이 기준
 
 `_captureThreadTail()`은 **표시 영역에 들어가는 마지막 라인까지의 누적 글자 수**
@@ -2153,6 +2173,9 @@ thread의 story가 head `textContent` 배치 시점에 첫 thread story로
 기록한다. 배치 패스는 전체 텍스트를 컬럼에 배치하고 `overflow`는 라인 높이 초과
 라인의 글자 수이므로, 배치 커서가 아니라 `columnContents` 라인 높이 순회가
 정확한 단일 소스다. tail 오프셋은 `contentFrom`을 더한 **story plain 공간 절대값**이다.
+엔터만 있는 visible 라인도 `endOfBlock` 1자로 집계되므로 tail은 항상 **다음
+라인 시작**에 놓인다 — 그 위치가 빈 라인이면 §26.2.1의 소유권 규칙으로 그 빈
+라인부터 재개한다.
 
 ### 26.4 캐시 무효화
 

@@ -60,6 +60,7 @@
 | `verify-crosspage-gutter.mjs` | 정합성 (브라우저) | 크로스페이지 드래그 × 스프레드 거터 통과 — 거터(행 사이 30mm, `resolvePageAtPoint` null)를 지나도 `_resolveCrossPageDrag` sticky 상태로 크로스페이지 모드 유지. 차등 검증(A 직행 vs B 거터 경유 드롭 위치 동일) + mid-drag transform 유지(원 페이지 튕김 없음) | ALL PASS (서버 없으면 자동 스폰 — 포트 5212) |
 | `verify-textWrap-none.mjs` | 정합성 (엔진) | textWrapMode 'none' 시맨틱 — 단일 관문(computeTextWrapSizeMm)에서 NONE 조기 반환, frame/path 회피 유지 | ALL PASS |
 | `verify-threading.mjs` | 정합성 (엔진) | 텍스트 스레딩 — 비-스레드 회귀/단일 프레임 기준선/feed-forward/콘텐츠 무결성/런 슬라이싱/pull-back/extractData round-trip/overset/threadTail 마킹/**지오메트리 행렬 81조합**/childrenData 삼분 계약/writeback 방어/printPostData 패리티/**변경 감지 스킵**/**프레임 경계 금칙 교정(경계 코퍼스 — 양쪽 행두금지·부호 run·trailing space·블록 개행)**/**테이블 셀 프레임 행 삭제**/**프레임 내부 \n 커서 레인지 정합([19] — 엔터 후 커서 +1 회귀 방어)** | ALL PASS |
+| `verify-thread-blank-lines.mjs` | 정합성 (엔진) | 스레딩 프레임 경계 × 엔터만 있는 라인 — tail이 빈 라인 시작을 가리킬 때 뒷 프레임이 선행 빈 라인을 보존/텍스트 위치/체인 무중복/연속·선두·후행 빈 라인/구분자 위치 재개/전 plain 오프셋 음수 charIdx·undefined 글자 부재 | ALL PASS (24항목) |
 | `verify-story-reference-refresh.mjs` | 정합성 (엔진) | 스킵 프레임 참조 신선화(A-6) — 폴백 판정(스킵 판정 참조 비교 통과)/hasLayoutCache·dirty 불변/해시 무영향 캐시 히트 유지/내용 변경 자가 치유/구 story 참조 시스템 소멸/writeback 롤백 방어/직접 유도 메모 무효화 | ALL PASS (30항목) |
 | `verify-chain-split.mjs` | 정합성 (엔진) | 자동 체인 분할(옵션 B) — group-article 감지 N체인/contentUid·프레임 id 그룹핑(페이지 경계 기사 통합)/체인 스코프 타이핑(타 체인 skipped)/feed-forward·tail 유일성/정책 OFF byte-identical/보수 게이트(1프레임·빈 기사·독립 콘텐츠·id 없는 문단)/재호출 멱등+writeback identity/print 패리티 | ALL PASS (33항목) |
 | `verify-threading-browser.mjs` | 정합성 (브라우저) | 스레딩 화면 진실 — 초기 로드 3계층(엔진↔DOM span)/타이핑 전파 seam/테두리 tail 분기/round-trip 체인 동등/**타이핑 스트레스 flush 통합**/**IME 조합 × flush**/**키보드 프레임 경계 이동(절대 좌표계)**/**엔터 후 커서 +1 절대 위치 기준([13] — 레인지 \n 소비 시프트 방어)** | ALL PASS |
@@ -699,6 +700,28 @@ npx tsx scripts/verify-textWrap-none.mjs   # 7항목 ALL PASS
 **실행**:
 ```bash
 npx tsx scripts/verify-threading.mjs   # 141항목 ALL PASS
+```
+
+### `verify-thread-blank-lines.mjs` — 스레딩 프레임 경계 × 엔터만 있는 라인 (엔진)
+
+**목적**: 앞 프레임 tail이 엔터만 있는 라인의 시작 오프셋에 도달했을 때 뒷 프레임이 그 빈 라인들을 배치하는지 검증한다. 과거 `_plainOffsetToContentsPos`는 길이 0 블록을 통과할 수 없어 빈 라인들을 건너뛰고 다음 텍스트 블록을 음수 `charIdx`로 반환했다 — 현재 소스에서는 글자 폭 조회(`codePointAt`) 예외, 번들/예외 흡수 경로에서는 "뒷 프레임의 선행 엔터 라인 무시"로 나타났다.
+
+**핵심 계약**: plain 오프셋은 "이미 소비한 글자 수"이고 매핑 결과는 "재개할 첫 라인"이다. 내용 라인의 구분자(`S+L`)는 그 라인 소유이므로 다음 라인 시작으로 귀속되고, 길이 0 라인의 구분자 위치(`S`)는 그 빈 라인 자신이 소유한다. 반환 `charIdx >= 0`이 불변식이다.
+
+검증 항목 (24항목, 9그룹):
+1. tail 오프셋 — 첫 엔터 라인 시작(`\n` 위치) + head의 빈 라인 표시
+2. 뒷 프레임 — 선행 빈 라인 보존, 텍스트 위치(3번째 빈 라인 뒤), `endOfBlock`
+3. 체인 무중복 — 프레임별 라인 스트림 합성 === story 글자
+4. 연속 엔터 라인 다수 — 경계 분할 후 빈 라인 수 보존
+5. story 선두 엔터 라인 — 경계에서 보존
+6. 라인 구분자 위치 재개 — 다음 라인(빈 라인)부터
+7. story 끝 엔터 라인(trailing `\n`) — 뒷 프레임 보존 + tail 없음
+8. 전 오프셋 재개 — 예외/음수 charIdx/undefined 글자 부재
+9. prefix 캐시 재개점 — 빈 라인 시작 블록에서 재개한 배치 === 전체 재배치
+
+**실행**:
+```bash
+npx tsx scripts/verify-thread-blank-lines.mjs   # 24항목 ALL PASS
 ```
 
 ### `verify-story-reference-refresh.mjs` — 스킵 프레임 참조 신선화 전제 실증 (엔진)

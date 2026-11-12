@@ -1932,21 +1932,65 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
   /**
    * plain-text 오프셋을 `_contents`의 (blockIdx, runIdx, charIdx)로 변환한다.
-   * plain-text는 `\n`을 포함하므로, 각 블록 후 `offset++`로 `\n`을 건너뛴다.
+   *
+   * **계약 — plain 오프셋 = 이미 소비한 글자 수, 반환값 = 그 오프셋부터 배치를
+   * 재개할 첫 라인 위치다.** plain 텍스트는 블록(라인)들을 `\n`으로 연결한 것이고
+   * 블록 b의 시작을 `S_b`, content 길이를 `L_b`라 하면 라인이 소유하는 구간은:
+   *
+   * - 내용이 있는 라인 (`L_b > 0`): 글자 구간 `[S_b, S_b + L_b)`. 구분자
+   *   `\n`(=`S_b + L_b`)은 **이 라인의 끝**에 속하므로, 그 위치에서 재개하면
+   *   다음 라인 시작(`S_{b+1}`, charIdx 0)이다.
+   * - 엔터만 있는 라인 (`L_b === 0`): 글자가 없으므로 구분자 위치 == 라인
+   *   시작(`S_b`). 이 위치는 **그 빈 라인 자신**이 소유한다 — 건너뛰면 프레임
+   *   시작의 빈 라인들이 통째로 소실된다.
+   * - `plainOffset`이 텍스트 끝 이후(마지막 라인의 구분자 포함) → `null`.
+   *
+   * 반환 `charIdx`는 **항상 0 이상**이다. 과거 구현은 `offset + runLen >
+   * plainOffset`만 검사해 빈 블록(런 0개)을 통과할 수 없었고, 그 결과 빈 라인
+   * 시작 오프셋이 다음 텍스트 블록에 음수 `charIdx`로 매핑됐다 —
+   * `_layoutColumnsPass`가 `content[-1]`(undefined)을 읽어 프레임 시작 빈
+   * 라인들이 사라지고(스레드 프레임 간 엔터 라인 무시), 현재 소스에서는 글자
+   * 폭 조회(`_charWidthMmFromFont` → `codePointAt`)가 예외를 던졌다.
+   *
+   * 호출처는 `_layoutColumnsPass`(프레임 시작 `contentFrom`)와
+   * `_buildPrefixCache`(재배치 재개점) — 두 경로가 이 단일 매핑을 공유한다.
+   *
+   * @param plainOffset - plain 텍스트 오프셋 (`\n` 포함, 0 기반)
+   * @returns 매핑 위치 또는 `null` (텍스트 소진/범위 밖)
    */
   private _plainOffsetToContentsPos(plainOffset: number): { blockIdx: number; runIdx: number; charIdx: number } | null {
-    let offset = 0;
+    let blockStart = 0;
     for (let blockIdx = 0; blockIdx < this._contents.length; blockIdx++) {
       const runs = this._contents[blockIdx];
-      for (let runIdx = 0; runIdx < runs.length; runIdx++) {
-        const run = runs[runIdx];
-        const runLen = run.content.length;
-        if (offset + runLen > plainOffset) {
-          return { blockIdx, runIdx, charIdx: plainOffset - offset };
+      let blockLen = 0;
+      for (const run of runs) blockLen += run.content.length;
+
+      if (blockLen === 0) {
+        // 엔터만 있는 라인: 구분자 위치 == 라인 시작 → 이 빈 라인이 소유한다.
+        if (plainOffset === blockStart) return { blockIdx, runIdx: 0, charIdx: 0 };
+      } else if (plainOffset < blockStart + blockLen) {
+        // 아직 배치하지 않은 글자가 이 라인에 남아 있다. 라인 시작(또는 앞
+        // 라인 구분자 위치 — 구분자는 앞 라인 소유이므로 이 라인 시작으로
+        // 귀속)이면 charIdx 0, 내부면 해당 런/글자로 매핑한다.
+        if (plainOffset <= blockStart) return { blockIdx, runIdx: 0, charIdx: 0 };
+        let runStart = blockStart;
+        for (let runIdx = 0; runIdx < runs.length; runIdx++) {
+          const runLen = runs[runIdx].content.length;
+          if (plainOffset < runStart + runLen) {
+            return { blockIdx, runIdx, charIdx: plainOffset - runStart };
+          }
+          runStart += runLen;
         }
-        offset += runLen;
+      } else if (plainOffset === blockStart + blockLen) {
+        // 내용이 있는 라인의 구분자 위치 — 이 라인은 전부 소비됐고 다음 라인부터
+        // 재개한다. 다음 블록이 없으면 마지막 라인의 끝 = story 소진(null).
+        const nextBlockIdx = blockIdx + 1;
+        return nextBlockIdx < this._contents.length
+          ? { blockIdx: nextBlockIdx, runIdx: 0, charIdx: 0 }
+          : null;
       }
-      offset++;
+
+      blockStart += blockLen + 1; // 라인 구분자 '\n'
     }
     return null;
   }

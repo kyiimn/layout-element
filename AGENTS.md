@@ -46,6 +46,7 @@ npx tsx scripts/verify-hanging-punctuation.mjs # 걸침표(행말/행두) 엔진
 npx tsx scripts/verify-hanging-punctuation-browser.mjs # 걸침표 ON 상태 실제 화면 페인트 (파트 밖 span/클리핑/히트테스트)
 npx tsx scripts/verify-word-wrap.mjs # 워드 래핑(영문·숫자 단위 줄바꿈) 엔진 전 파이프라인 정합성
 npx tsx scripts/verify-threading.mjs # 텍스트 스레딩 엔진 전 파이프라인 정합성 (지오메트리 행렬/childrenData 계약/writeback 방어/print 패리티)
+npx tsx scripts/verify-thread-blank-lines.mjs # 스레딩 프레임 경계 × 엔터만 있는 라인 (tail 연쇄/선행·후행 빈 라인/구분자 재개/전 오프셋 안전성)
 npx tsx scripts/verify-thread-link.mjs # 수동 스레드 편집 API 정합성 (link/unlink/split 의미론·id 규칙·불변성·엔진 재배치·자동분할 증분 공존/방출 프레임 초기화)
 npx tsx scripts/verify-thread-port.mjs # 스레드 포트 어포던스 (생성/선택 표시/체인 상태/이벤트 가드/스레드 변경 갱신)
 npx tsx scripts/verify-thread-link-drag.mjs # 포트 드래그 연결 (프리뷰/타겟 하이라이트/STICKY/ESC 취소/더블클릭 분할/클릭 억제)
