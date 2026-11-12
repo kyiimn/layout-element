@@ -488,7 +488,11 @@ export class TextEditController {
     if (this._pendingTypingBoundary) {
       this._pendingTypingBoundary = false;
       const pe = this._mapper.getCursorPlacement(this._cursorModel.offset, true);
-      if (pe && pe.sourceOffset === this._cursorModel.offset - 1 && pe.atEndOfChar) {
+      // 라인 끝 주차 확정은 phantom이 참조하는 글자가 직전에 입력한 글자와 같은
+      // 라인인지로 판정한다 — `pe.sourceOffset === offset - 1`은 라인이 후행 공백으로
+      // 끝나(stripped) `lastVisible`이 `offset - 1`보다 앞일 때 누락해 bias가 'start'로
+      // 남아 커서가 다음 라인으로 튄다.
+      if (pe && pe.atEndOfChar && this._isSameLine(this._cursorModel.offset - 1, pe.sourceOffset)) {
         this._cursorModel.bias = 'end';
       }
     }
@@ -2495,6 +2499,23 @@ export class TextEditController {
     const pe = this._mapper.getCursorPlacement(newOffset, true);
     if (pe && pe.sourceOffset === newOffset - 1 && pe.atEndOfChar) return 'end';
     return 'start';
+  }
+
+  /**
+   * 두 소스 오프셋이 같은 논리 라인(컬럼·라인)에 속하는지 판정한다.
+   * 라인 끝 주차 bias 확정에서 phantom 참조 글자와 직전 입력 글자의 라인 일치를
+   * 판정하는 데 사용한다.
+   *
+   * @param a - 첫 오프셋
+   * @param b - 둘째 오프셋
+   * @returns 같은 라인이면 true
+   * @throws 없음
+   */
+  private _isSameLine(a: number, b: number): boolean {
+    const la = this._mapper.getLineInfoBySourceOffset(a);
+    const lb = this._mapper.getLineInfoBySourceOffset(b);
+    return la !== null && lb !== null &&
+      la.columnIndex === lb.columnIndex && la.lineIndex === lb.lineIndex;
   }
 
   private _computeTextChange(

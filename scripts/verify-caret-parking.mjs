@@ -629,6 +629,63 @@ const r = await page.evaluate(async () => {
     await raf2();
   }
 
+  // ── 25. soft-wrap 라인 끝 공백 타이핑 — 커서가 같은 라인에 머묾 ──
+  // 결함: soft-wrap 경계(라인 끝, 문서 끝 아님)에 공백을 입력하면 공백이 후행
+  // 공백(stripped)이 되어 타이핑 경계 bias 확정 검사(pe.sourceOffset === offset-1)가
+  // phantom 참조(마지막 가시 글자)를 놓쳐 bias가 'start'로 남고 커서가 다음 라인으로 튄다.
+  {
+    const savedContent = p.data.content;
+    const savedColumn = p.column;
+    const nd = p.data;
+    // 공백 없는 연속 글자 — column=3(120mm)에서 36자/라인 soft-wrap이 발생한다.
+    nd.content = '가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허혀호가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허혀호';
+    p.data = nd;
+    p.column = 3;
+    paraFrame.height = 500;
+    p.renderMode = 'dom';
+    p.flushRender();
+    await raf2();
+    await raf2();
+    em.focusTextFrame(p);
+    const c = em.focusedController;
+    const mapper = c._mapper;
+    const model = p.model;
+    const line1Start = mapper.getLineStartSourceOffset(0, 1);
+    const line0Top = mapper.getLineRect(0, 0)?.top;
+    push('25. soft-wrap 2라인 존재 (전제)', line1Start !== null && line1Start > 0,
+      `line1Start=${line1Start}`);
+    if (line1Start !== null && line1Start > 0) {
+      const boundary = line1Start;
+      c._cursorModel.offset = boundary;
+      c._cursorModel.selection = null;
+      c._cursorModel.bias = 'end';
+      c._textarea.value = model.plainText;
+      c._textarea.setSelectionRange(boundary, boundary);
+      c._updateCursorPosition();
+      await raf2();
+      await raf2();
+      // 공백 타이핑 — 공백이 soft-wrap 경계에서 후행 공백(stripped)이 된다.
+      const v = c._textarea.value;
+      c._textarea.value = v.slice(0, boundary) + ' ' + v.slice(boundary);
+      c._textarea.setSelectionRange(boundary + 1, boundary + 1);
+      c._textarea.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: ' ', inputType: 'insertText' }));
+      await new Promise(r => setTimeout(r, 150));
+      await raf2();
+      await raf2();
+      push('25. soft-wrap 라인 끝 공백 타이핑 — 커서가 같은 라인에 머묾',
+        c._cursorModel.bias === 'end' && Math.abs(c._cursorEl.top - line0Top) < 2,
+        `bias=${c._cursorModel.bias}, top=${c._cursorEl.top}, line0Top=${line0Top}, boundary=${boundary}`);
+    }
+    // 원복
+    const rd = p.data;
+    rd.content = savedContent;
+    p.data = rd;
+    p.column = savedColumn;
+    p.flushRender();
+    await raf2();
+    await raf2();
+  }
+
   if (em.focusedController) em.focusedController.blur();
   return out;
 });
