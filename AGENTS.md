@@ -47,6 +47,7 @@ npx tsx scripts/verify-hanging-punctuation-browser.mjs # 걸침표 ON 상태 실
 npx tsx scripts/verify-word-wrap.mjs # 워드 래핑(영문·숫자 단위 줄바꿈) 엔진 전 파이프라인 정합성
 npx tsx scripts/verify-threading.mjs # 텍스트 스레딩 엔진 전 파이프라인 정합성 (지오메트리 행렬/childrenData 계약/writeback 방어/print 패리티)
 npx tsx scripts/verify-threading-browser.mjs # 스레딩 화면 진실 (타이핑 전파 seam/테두리 tail 분기/round-trip/역방향 편집 보존/엔터 후 클릭 매핑)
+npx tsx scripts/verify-threading-virtualization.mjs # 스레딩 × 가상화 정합성 (park 엔진 상태 보존/head 타이핑→park tail 오버셋 재계산/unpark 오버플로 표시·render-error 복원)
 npx tsx scripts/verify-document-edit.mjs # 문서-호스트 다중 페이지 편집 (2페이지 — insert press-페이지 스코핑/크로스페이지 move·다중선택·reparent/배경 no-op/data round-trip)
 npx tsx scripts/verify-cross-page-overlap.mjs # 크로스페이지 드래그 중 오버랩 회피 (임시 오버레이 주입/드롭 후 실제 frame 대체)
 npx tsx scripts/verify-cross-page-threading.mjs # 걸침 × 스레딩 체인 (일반↔걸침 전환 재분배·용량·타이핑·print 패리티)
