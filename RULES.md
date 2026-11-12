@@ -282,6 +282,13 @@ containerLineCount = floor(editableHeight / lineHeight) + 1
 - **경계 창 표본화**: 활성화 직후~각 하위 분기 전환 임계 사이(사각지대)를 정밀 스텝(≤0.2단 피치) 드래그로 매 스텝 샘플링해 (a) 커밋 조건 불충족 구간에서 프리뷰가 커밋을 앞서지 않는지 (b) 시각화 전이가 연속인지(순간이동·동결 없음)를 단언한다. **기존 깊은 드래그 표본은 사각지대를 통과해버리므로 이 변경의 증거가 될 수 없다.** 검증: `scripts/verify-cross-page-move-content.mjs` L2(게이트 제거 시 teleport=7/8·drift=74.7mm로 즉시 FAIL — 검출력 실증).
 - **프로세스 원칙**: "A를 고치며 B의 숨은 전제를 깨는" 패턴 방지 — 활성화/게이트 조건을 건드린 커밋은 그 변경으로 새로 도달 가능해진 경계 창의 검증 표본을 **같은 커밋에** 포함해야 한다.
 
+### 2.12 복제(duplicate)는 전 자손 id 재발급 — 루트 id 교체 금지
+
+- **복제 입력은 `FrameEngine.extractData`이고 `children`은 자식 엔진 `extractData`의 조립이다** — 루트 `id`만 교체하면 중첩 frame·text-frame·image·table(tr/td/셀 내부 프레임·문단) id가 원본과 중복된다. DOM `id` 속성, 엔진 트리 조회(`findEngineById`), `data` setter의 ID 키 reconcile, 직렬화 데이터가 모두 id를 키로 소비하므로 중복은 조회를 원본으로 해석시키고, 같은 부모 안의 reconcile에서는 자식 병합·소실을 만든다.
+- **단일 소스는 `cloneFrameDataWithNewIds`(`src/utils/clone-layout-data.ts`)** — Alt+드래그 복제(`LayoutEditController._cloneFrameForAltDrag`)를 포함한 모든 프레임 복제 경로는 이 함수를 통과해야 한다. 자식 유니온(배열/단일 leaf)과 테이블 행·셀 재귀를 소유하며, 자식 타입 추가는 소진 검사(`never`)로 빌드 단계에서 차단된다.
+- **보존 계약**: id 외 필드(내용·기하·스타일·`contentUid`/`groupMember` 콘텐츠 메타데이터)는 그대로 복사한다. 복제본은 story에 자동 소속되지 않는다(스레드 소속은 `stories[].textFrameIds`가 소유). 원본 데이터는 변이하지 않는다.
+- 검증: `scripts/verify-alt-drag-clone.mjs` (35항목 — 데이터 계층 전 자손 재발급/구조 보존/원본 불변 + 실제 Alt+드래그 `document.data` id 유일 + data 라운드트립 + 테이블 + 다중 선택). 검출력: 루트 id만 교체하던 구 구현에서 8항목 FAIL.
+
 ---
 
 ## 3. 엔진-DOM 동기화 규칙 (엔진 우선 원칙)

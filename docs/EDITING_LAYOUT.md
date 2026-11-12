@@ -1707,6 +1707,16 @@ TD 내부 frame mousedown (reparent 모드)
 
 이 협동 없이는 `LayoutSelectionController._onMouseDown`이 `stopImmediatePropagation()`으로 이벤트를 소비하여 `LayoutEditController`의 frame drag가 실행되지 않는다. reparent 모드에서만 이 협동 분기가 활성화되며, 일반 move 모드와 읽기 모드에서는 기존대로 cell drag가 동작한다.
 
+### 4.6 Alt+드래그 복제 (Duplicate)
+
+편집 가능한 frame에서 `Alt`를 누른 채 mousedown하면 `LayoutEditController._cloneFrameForAltDrag()`가 선택된 최상위 프레임들을 **같은 부모**에 복제하고, 복제본만 선택한 뒤 그 복제본으로 드래그를 시작한다. 복제본의 z-index는 형제 최대 + 1(`Z_INDEX_MAX_LAYOUT` 클램프)이며 원본은 유지된다.
+
+**정체성 계약 — 루트 id만 교체하면 안 된다.** 복제 입력은 `target.data`(= `FrameEngine.extractData`)이고, `children`은 자식 엔진의 `extractData`로 조립되어 **자손 id가 그대로 실려 있다**. 루트 id만 교체하면 중첩 frame, text-frame, image, table과 그 tr/td/셀 내부 프레임·문단 id가 원본과 중복된다. DOM `id` 속성·엔진 트리 조회(`findEngineById`)·`data` setter의 ID 키 reconcile·직렬화 데이터가 모두 id를 키로 소비하므로, 중복은 복제본 조회를 원본으로 해석시키고 같은 부모 reconcile에서 자식 병합·소실을 만든다.
+
+따라서 복제 데이터는 **단일 소스 `cloneFrameDataWithNewIds`(`src/utils/clone-layout-data.ts`)를 통과**시켜 모든 노드에 새 `genUUID()`를 발급한다. 자식 유니온(배열/단일 leaf)과 테이블 행·셀 재귀를 소유하며, 새 자식 타입은 `never` 소진 검사로 빌드에서 차단된다. id 외 필드(내용·기하·스타일·`contentUid`/`groupMember` 콘텐츠 메타데이터)는 그대로 보존하고 원본 데이터는 변이하지 않는다. 복제본은 `stories[].textFrameIds`에 추가되지 않으므로 스레드 소속을 상속하지 않는다.
+
+검증: `scripts/verify-alt-drag-clone.mjs` (35항목 — 데이터 계층 중첩 frame/문단/테이블 전 자손 재발급·구조 보존·원본 불변, 실제 Alt+드래그 후 `document.data` id 유일, `doc.data = doc.data` 라운드트립 후 복제본 생존, 테이블 프레임, 다중 선택). **검출력**: 루트 id만 교체하던 구 구현에서 중복 id 관련 8항목이 FAIL한다.
+
 ---
 
 ## 5. 텍스트 회피 (Text Reflow) 상세

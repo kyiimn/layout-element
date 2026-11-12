@@ -6,7 +6,7 @@ import { LayoutImageElement } from "@/components/layout/image.element";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
-import { genUUID, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid, mmToColumns, mmToColumnsCeil } from "@/utils";
+import { cloneFrameDataWithNewIds, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid, mmToColumns, mmToColumnsCeil } from "@/utils";
 import { EditManager } from "./edit-manager";
 import { TransientOverlay, inverseRotateDelta, rotateDelta, anchorDelta, staticLandingSizeMm, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage, declaredRenderRectOf, clampSpanMoveToRow } from "@/engine";
 import { resolveSpanDocHost, buildSpanRowContext, spanRowDocMeta, spanRowPagesData, ownerLeftMm } from "./span-edit-context";
@@ -556,7 +556,8 @@ export class LayoutEditController {
    *
    * 클릭한 프레임가 미선택 상태면 먼저 단일 선택으로 전환한 뒤,
    * 선택된 모든 최상위 프레임를 동일한 부모 내에 복제한다.
-   * 복제본은 새 ID, 새 z-index(형제 최대 + 1)를 가지며,
+   * 복제본은 **루트와 모든 자손**(중첩 frame/문단/이미지/테이블 행·셀 포함)이
+   * 새 ID(`cloneFrameDataWithNewIds`)와 새 z-index(형제 최대 + 1)를 가지며,
    * 원본은 유지되고 복제본만 선택된다.
    *
    * @param frame - 복제를 시작할 기준 frame 요소
@@ -583,9 +584,10 @@ export class LayoutEditController {
       const maxZ = siblings
         .filter((c) => !c.lock && (c.zIndex ?? 0) < Z_INDEX_MAX_LAYOUT)
         .reduce((max, c) => Math.max(max, c.zIndex ?? 0), 0);
+      // extractData의 children은 자식 엔진 id를 보유한다 — 루트만 교체하면
+      // 전역 id 중복(DOM·엔진 조회·data reconcile 키)이 생기므로 전 자손 재발급.
       const newData: FrameData = {
-        ...data,
-        id: genUUID(),
+        ...cloneFrameDataWithNewIds(data),
         zIndex: Math.min(maxZ + 1, Z_INDEX_MAX_LAYOUT),
       };
       const created = parent.appendChildData(newData);

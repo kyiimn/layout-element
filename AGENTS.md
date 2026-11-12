@@ -53,6 +53,7 @@ npx tsx scripts/verify-thread-connector.mjs # 스레드 연결선 시각화 (선
 npx tsx scripts/verify-threading-browser.mjs # 스레딩 화면 진실 (타이핑 전파 seam/테두리 tail 분기/round-trip/역방향 편집 보존/엔터 후 클릭 매핑)
 npx tsx scripts/verify-threading-virtualization.mjs # 스레딩 × 가상화 정합성 (park 엔진 상태 보존/head 타이핑→park tail 오버셋 재계산/unpark 오버플로 표시·render-error 복원)
 npx tsx scripts/verify-document-edit.mjs # 문서-호스트 다중 페이지 편집 (2페이지 — insert press-페이지 스코핑/크로스페이지 move·다중선택·reparent/배경 no-op/data round-trip)
+npx tsx scripts/verify-alt-drag-clone.mjs # Alt+드래그 복제 정체성 (전 자손 id 재발급/실제 드래그 document.data id 유일/data 라운드트립/테이블/다중선택)
 npx tsx scripts/verify-cross-page-overlap.mjs # 크로스페이지 드래그 중 오버랩 회피 (임시 오버레이 주입/드롭 후 실제 frame 대체)
 npx tsx scripts/verify-cross-page-threading.mjs # 걸침 × 스레딩 체인 (일반↔걸침 전환 재분배·용량·타이핑·print 패리티)
 npx tsx scripts/verify-transient-image-overlay.mjs # 크로스페이지 드래그 중 이미지(contour) 임시 오버레이 병진 정합성

@@ -29,6 +29,7 @@
 | `verify-image-displayrect-cache.mjs` | 정합성 (엔진) | 이미지 displayRect(objectFit/none x/y/w/h) 변화 시 오버랩 회피 재계산 — layout input hash 무효화 | ALL PASS |
 | `verify-image-edit-mode.mjs` | 정합성 (브라우저) | 이미지 편집 모드 전 동작 — dblclick 진입(일반/레이아웃 모드), 부모 frame 빨간테두리+라벨 숨김, 드래그/objectFit 자동전환, 휠 비율 유지, ESC 취소/복귀, Tab 순회, selection 이동 시 포커스 상실, 클램핑, **extractData/printPostData 3소스 일치, 오버랩 회피 갱신 A/B** | ALL PASS |
 | `verify-document-edit.mjs` | 정합성 (브라우저) | 문서-호스트 다중 페이지 편집 — 2페이지 문서에서 신뢰 마우스 이벤트로 insert press-페이지 스코핑(absolute mm 좌표/static 그리드 스냅/문서 배경 no-op), 같은 페이지 move 회귀 방어, **크로스페이지 move(단일·다중 선택 — 보조 프레임 상대 오프셋 보존 단언 포함, B-31)·reparent**, `document.data` round-trip 일치, 레거시 정규화 geometry(padding 4면) 보존, 런타임 에러 0 | ALL PASS (55항목, 서버 없으면 자동 스폰) |
+| `verify-alt-drag-clone.mjs` | 정합성 (브라우저+엔진) | Alt+드래그 프레임 복제 정체성 — 데이터 계층 `cloneFrameDataWithNewIds`(중첩 frame/문단/table/tr/td/셀 프레임 전 자손 id 재발급·구조 보존·원본 불변) + 실제 Alt+드래그 `document.data` id 유일 + 복제 서브트리 id 비충돌 + `doc.data` 라운드트립 생존 + 테이블 프레임 + 다중 선택 | ALL PASS (35항목, 서버 없으면 자동 스폰 — 포트 5207) |
 | `verify-cross-page-overlap.mjs` | 정합성 (브라우저) | 크로스페이지 드래그 중 오버랩 회피 — 드래그 중(drag, mouseup 전) 대상 페이지 문단 `overlayEngines`에 `TransientOverlay` 주입, 드롭 후 실제 `FrameEngine`으로 대체 + 임시 오버레이 해제, 런타임 에러 0 | ALL PASS (서버 없으면 자동 스폰) |
 | `verify-cross-page-resize-overlap-preview.mjs` | 정합성 (브라우저) | 리사이즈(비걸침→걸침 전환) 중 foreign overlay 프리뷰 — 제스처 중(마우스업 전) 문단 `overlayEngines`에 타 면 이미지(TransientOverlay)가 주입되는지 + 커밋 대조(B-42 — `FRAME_HISTORY.md`) | ALL PASS (서버 없으면 자동 스폰) |
 | `verify-cross-page-resize-overlap-preview-sources.mjs` | 정합성 (브라우저) | foreign overlay source 타입 일반화(문제 A) — 텍스트 프레임·빈 프레임이 foreign overlay source로 주입되는지(제스처 중 + 커밋 대조, 11항목) | ALL PASS (서버 없으면 자동 스폰) |
@@ -827,6 +828,25 @@ npx tsx scripts/verify-print-image-textWrap.mjs   # 18항목 ALL PASS
 **실행**:
 ```bash
 npm run build:obfuscate && npx tsx scripts/verify-obfuscated.mjs
+```
+
+### `verify-alt-drag-clone.mjs` — Alt+드래그 복제 정체성 (엔진 + 브라우저)
+
+**목적**: Alt+드래그 프레임 복제가 원본과 **중복 id**를 만들지 않는지 검증한다. 복제 입력 `target.data`(`FrameEngine.extractData`)의 `children`에는 자손 엔진 id가 실려 있으므로, 루트 id만 교체하는 구현은 중첩 frame·text-frame·image·table(tr/td/셀 내부 프레임·문단) id를 그대로 재사용한다. DOM `id`·엔진 트리 조회·`data` setter의 ID 키 reconcile이 모두 id를 키로 쓰므로 중복은 복제본을 원본으로 해석시키고 같은 부모 reconcile에서 자식 병합·소실을 만든다.
+
+**검증 항목** (35항목):
+1. **데이터 계층** — `cloneFrameDataWithNewIds`가 노드 수를 보존하며 **모든** 노드 id를 새로 발급(원본과 교집합 0, 복제본 내 유일). 테이블 행/셀/셀 프레임/문단 포함. id 제외 deep-equal 보존, `contentUid` 등 콘텐츠 메타데이터 보존, 원본 불변, 자식 참조 비공유, 단일 `text-frame` 자식 경로.
+2. **기준선** — 초기 `document.data` id 유일, data ↔ DOM 자식 일치.
+3. **중첩 frame 실제 Alt+드래그** — 복제본 1개 생성, 전 문서 id 유일, 복제 서브트리 id가 원본과 비충돌, 문단 내용 보존, 새 DOM id로 조회 가능.
+4. **flush-then-read 라운드트립** — `ensureCommitted()` + `flushRender()`(앱 `readPageDataFlushed` 계약) 후 `doc.data = doc.data` → render. 프레임 수 보존, id 유일, 복제본 생존(data ↔ DOM 일치) — ID 키 reconcile 병합 방어.
+5. **테이블 프레임** — table/tr/td/셀 프레임/문단 id 전부 재발급, 셀 내용 보존.
+6. **다중 선택** — 선택된 2프레임이 모두 복제되고 각 서브트리 id가 원본과 비충돌. 런타임 에러 0.
+
+**검출력 실증**: `_cloneFrameForAltDrag`를 루트 `id: genUUID()`만 교체하던 구 구현으로 되돌리면 [3]/[4]/[5]/[6]의 중복 id 관련 8항목이 FAIL한다(복제본 서브트리 overlap: `dup-nested-child`, `dup-nested-para`, 테이블 9개 id 등).
+
+**실행**:
+```bash
+npx tsx scripts/verify-alt-drag-clone.mjs   # 35항목 ALL PASS (서버 없으면 자동 스폰 — 포트 5207)
 ```
 
 ---
