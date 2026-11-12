@@ -925,14 +925,15 @@ export class DocumentEngine {
    *
    * @param sourcetextFrameIds - 편집이 발생한 프레임 id 집합
    * @param pinnedtextFrameIds - 스킵 금지 프레임 id 집합 (포커스된 문단)
+   * @param force - 변경 감지·범위-증명 스킵을 우회해 전체 재배치 (리사이즈 등 지오메트리 변경)
    * @returns 스레드별 배치 결과 배열
    */
-  public relayoutThreads(sourcetextFrameIds?: ReadonlySet<string>, pinnedtextFrameIds?: ReadonlySet<string>): StoryLayoutResult[] {
+  public relayoutThreads(sourcetextFrameIds?: ReadonlySet<string>, pinnedtextFrameIds?: ReadonlySet<string>, force?: boolean): StoryLayoutResult[] {
     let editPsByThreadKey: Map<string, number> | undefined;
     if (sourcetextFrameIds && sourcetextFrameIds.size > 0) {
       editPsByThreadKey = this._writebackThreadStory(sourcetextFrameIds);
     }
-    return this._layoutThreads({ editPsByThreadKey, pinnedtextFrameIds });
+    return this._layoutThreads({ editPsByThreadKey, pinnedtextFrameIds, force });
   }
 
   /**

@@ -96,6 +96,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   /** 스레드 체인 재배치 예약 소스(편집 프레임 id) 집합. 마이크로태스크에서 소비. */
   private _threadRelayoutSources: Set<string> | null = null;
   private _threadRelayoutFlushing = false;
+  /** 예약된 flush 중 force(지오메트리 변경) 요청 여부 — 소스와 함께 이월된다. */
+  private _threadRelayoutForce = false;
 
   /** 자기 layout() 진행 중 페이지의 조기 thread 확정 요청을 흡수한다. */
   private _suppressThreadConfirm = false;
@@ -1122,15 +1124,21 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    * 스레드 프레임 편집(타이핑) 전파 — 체인 재배치를 예약한다.
    *
    * @param sourcetextFrameId - 편집이 발생한 스레드 프레임 id
+   * @param force - 변경 감지 스킵을 우회해 전체 재배치 (프레임 리사이즈 등 지오메트리 변경)
    */
-  requestThreadRelayout(sourcetextFrameId: string): void {
+  requestThreadRelayout(sourcetextFrameId: string, force: boolean = false): void {
     if (!this._threadRelayoutSources) {
       const sources = new Set<string>();
       this._threadRelayoutSources = sources;
+      this._threadRelayoutForce = force;
       queueMicrotask(() => {
+        const carryForce = this._threadRelayoutForce;
         this._threadRelayoutSources = null;
-        this._flushThreadRelayout(sources);
+        this._threadRelayoutForce = false;
+        this._flushThreadRelayout(sources, carryForce);
       });
+    } else if (force) {
+      this._threadRelayoutForce = true;
     }
     this._threadRelayoutSources.add(sourcetextFrameId);
   }
@@ -1143,12 +1151,13 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    * 요소별 인스턴스 상태로 유지한다 (flush 중 파생 relayout 이월 계약 — E-2).
    *
    * @param sources - 편집이 발생한 프레임 id 집합
+   * @param force - 변경 감지 스킵 우회 여부
    */
-  private _flushThreadRelayout(sources: Set<string>): void {
+  private _flushThreadRelayout(sources: Set<string>, force: boolean = false): void {
     if (this._threadRelayoutFlushing) return;
     this._threadRelayoutFlushing = true;
     try {
-      flushThreadRelayout(this._threadRelayoutContext(), sources);
+      flushThreadRelayout(this._threadRelayoutContext(), sources, force);
     } finally {
       this._threadRelayoutFlushing = false;
     }

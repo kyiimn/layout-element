@@ -1393,7 +1393,7 @@ console.log('\n[19] 2번째 프레임 내부 \\n — cursorLineRanges 로컬/절
 console.log('\n[20] _ccShiftFor contentFrom 보정 — getCharRect 오프셋 공간 정합');
 {
   const storyText = '가'.repeat(3000);
-  const probe = buildThreadedDoc({ contents: [storyText, '', ''], columns: [1, 1, 1], frameHeight: 6,
+  const probe = buildThreadedDoc({ contents: [storyText, '', ''], columns: [1, 1, 1], frameHeight: 100,
     stories: [{ id: 't1', textFrameIds: ['para-0', 'para-1', 'para-2'] }] });
   const headCap = probe.textFrames[0].overflowContentFrom;
 

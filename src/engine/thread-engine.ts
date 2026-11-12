@@ -88,6 +88,14 @@ export interface StoryLayoutResult {
      * 편집을 덮어쓰므로, 포커스된 프레임은 절대 스킵하지 않는다.
      */
     pinnedtextFrameIds?: ReadonlySet<string>;
+    /**
+     * 변경 감지·범위-증명 스킵을 우회해 전체 체인을 강제 재배치한다.
+     * 지오메트리 변경(프레임 리사이즈)은 story 참조·contentFrom 연쇄가 불변이라
+     * `_threadInputUnchanged`가 변경을 감지하지 못한다 — `hasLayoutCache`가
+     * 리사이즈 재래핑으로 새 캐시를 세워 "불변"으로 오판하기 때문이다. force는
+     * 이 두 스킵을 모두 우회한다.
+     */
+    force?: boolean;
   }
 
 /**
@@ -377,7 +385,8 @@ export class StoryEngine {
     const head = engines[0];
     const storyContent = thread.content ?? head.textContent;
     const committedForAssign = this._committedByThread.get(threadKey);
-    const committedChain = committedForAssign !== undefined
+    const committedChain = !opts?.force
+      && committedForAssign !== undefined
       && committedForAssign.contentFrom.length === engines.length
       ? committedForAssign
       : null;
@@ -401,7 +410,8 @@ export class StoryEngine {
     // 스킵한다 — layoutText의 내부 캐시 히트조차 해시 문자열 구성
     // 비용(story 전체 직렬화, 프레임당)을 지불하므로 (R3).
     const lastInput = this._lastInputByThread.get(threadKey);
-    if (lastInput !== undefined
+    if (!opts?.force
+      && lastInput !== undefined
       && this._threadInputUnchanged(engines, lastInput)) {
       // stale 집합의 의미("구 story 참조 보유")는 step-1 재주입이 끝난
       // 이 시점에 성립하지 않는다 — 스킵 판정 통과 = 전 프레임 동일 참조.
@@ -417,7 +427,7 @@ export class StoryEngine {
     // 2. 순차 feed-forward 배치 — 이전 프레임의 tail 오프셋이 다음 시작점.
     //    threadTail: 중간 프레임의 overflow는 다음 프레임으로 흘러 소비되므로
     //    오류가 아니다. 마지막 프레임(또는 소진 지점)만 tail로 마킹한다.
-    const storyPlainLen = head.totalChars;
+    const storyPlainLen = head.plainText.length;
     const placedtextFrames: string[] = [];
     const laidOuttextFrameIds: string[] = [];
     const preservedtextFrameIds: string[] = [];

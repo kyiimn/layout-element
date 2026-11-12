@@ -1265,6 +1265,7 @@ export class LayoutFrameElement extends HTMLElement {
     this.layout();
     if (this._dragAffectedTextFrames !== null) this._scheduleDragRerender();
     else this.scheduleRerenderAffectedTextFrames();
+    this._requestThreadRelayoutOnCapacityChange();
   }
 
   set height(value: number) {
@@ -1274,6 +1275,7 @@ export class LayoutFrameElement extends HTMLElement {
     this.layout();
     if (this._dragAffectedTextFrames !== null) this._scheduleDragRerender();
     else this.scheduleRerenderAffectedTextFrames();
+    this._requestThreadRelayoutOnCapacityChange();
   }
 
   set position(value: FramePosition) {
@@ -1355,6 +1357,7 @@ export class LayoutFrameElement extends HTMLElement {
     this.layout();
     if (this._dragAffectedTextFrames !== null) this._scheduleDragRerender();
     else this.scheduleRerenderAffectedTextFrames();
+    this._requestThreadRelayoutOnCapacityChange();
   }
 
   set paddingRight(value: number) {
@@ -1364,6 +1367,7 @@ export class LayoutFrameElement extends HTMLElement {
     this.layout();
     if (this._dragAffectedTextFrames !== null) this._scheduleDragRerender();
     else this.scheduleRerenderAffectedTextFrames();
+    this._requestThreadRelayoutOnCapacityChange();
   }
 
   set paddingBottom(value: number) {
@@ -1373,6 +1377,7 @@ export class LayoutFrameElement extends HTMLElement {
     this.layout();
     if (this._dragAffectedTextFrames !== null) this._scheduleDragRerender();
     else this.scheduleRerenderAffectedTextFrames();
+    this._requestThreadRelayoutOnCapacityChange();
   }
 
   set paddingLeft(value: number) {
@@ -1382,6 +1387,7 @@ export class LayoutFrameElement extends HTMLElement {
     this.layout();
     if (this._dragAffectedTextFrames !== null) this._scheduleDragRerender();
     else this.scheduleRerenderAffectedTextFrames();
+    this._requestThreadRelayoutOnCapacityChange();
   }
 
   set inheritStyle(style: InheritStyle | undefined) {
@@ -2143,6 +2149,27 @@ export class LayoutFrameElement extends HTMLElement {
   /**
    * 영향받는 단락 요소를 즉시 다시 렌더링한다. (외부 API용)
    */
+  /**
+   * 스레드 프레임의 용량(폭/높이/패딩) 변경 시 뒤쪽 스레드 체인 재배치를 예약한다.
+   *
+   * 리사이즈(진행 중·완료)로 프레임 용량이 바뀌면 이 프레임의 `overflowContentFrom`
+   * (tail)이 변하고, 뒤쪽 프레임의 `contentFrom` 연쇄가 추종해야 한다. 단순
+   * `scheduleRerenderAffectedTextFrames()`는 이 프레임·오버랩 형제의 재렌더만
+   * 수행하고 스레드 재배치(`relayoutThreads`)를 트리거하지 않으므로, 별도로
+   * 예약한다. writeback은 리사이즈 시 story 내용이 불변이라 무해(참조 동일 —
+   * no-op)하고, `requestThreadRelayout`이 마이크로태스크로 통합되어 연속 리사이즈의
+   * 재배치를 한 번으로 묶는다.
+   *
+   * @returns 없음
+   */
+  private _requestThreadRelayoutOnCapacityChange(): void {
+    const content = this.contentElement;
+    if (!(content instanceof LayoutTextFrameElement)) return;
+    if (!content.engine?.isThreadtextFrame) return;
+    const pageEl = this._findPageElement();
+    pageEl?.requestThreadRelayout(content.id, true);
+  }
+
   private scheduleRerenderAffectedTextFrames(): void {
     if (this._rerenderScheduled) return;
     this._rerenderScheduled = true;

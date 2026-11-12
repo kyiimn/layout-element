@@ -52,7 +52,7 @@ export const THREAD_RELAYOUT_ASSERT = (() => {
  * @param ctx - 엔진·포커스 소스
  * @param sources - 편집이 발생한 프레임 id 집합
  */
-export function flushThreadRelayout(ctx: StoryRelayoutContext, sources: Set<string>): void {
+export function flushThreadRelayout(ctx: StoryRelayoutContext, sources: Set<string>, force: boolean = false): void {
   const engine = ctx.engine;
   const stories = engine?.data.stories;
   if (!engine || !stories || stories.length === 0) return;
@@ -69,7 +69,7 @@ export function flushThreadRelayout(ctx: StoryRelayoutContext, sources: Set<stri
   const pinned = focusedId !== undefined && focusedId !== ''
     ? new Set<string>([focusedId])
     : undefined;
-  const results = engine.relayoutThreads(sources, pinned);
+  const results = engine.relayoutThreads(sources, pinned, force);
   syncThreadtextFramesToDom(ctx);
 
   const correctedtextFrames = new Set<string>();
