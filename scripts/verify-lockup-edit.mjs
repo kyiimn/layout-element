@@ -290,17 +290,18 @@ await reset();
   check('왕복 후 상대 열 간격 보존', (staticState.b.left - staticState.a.left) === (before.b.left - before.a.left));
 }
 
-console.log('\n5. disband z 무연산');
+console.log('\n5. disband 연속 z 재할당');
 await reset();
 {
   const uid = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-a', 'frame-b']));
-  const before = await readLockup(uid);
   const ok = await page.evaluate((lockupUid) => document.getElementById('doc').editManager.disbandLockup(lockupUid), uid);
   const after = await readLockup(uid);
   check('disbandLockup 성공', ok === true);
   check('레지스트리 제거', after.lockups.length === 0);
   check('멤버 lockupId 제거', after.a?.lockupId === undefined && after.b?.lockupId === undefined);
-  check('z 무연산', after.a?.zIndex === before.a.zIndex && after.b?.zIndex === before.b.zIndex);
+  // frame-a(z=1), frame-b(z=3) → shared=3 → disband: a=2, b=3 (연속, 상대 순서 유지)
+  check('연속 z 재할당', after.a?.zIndex === 2 && after.b?.zIndex === 3,
+    `a=${after.a?.zIndex}, b=${after.b?.zIndex}`);
   check('lockup-selected 제거', after.a?.lockupSelected === false && after.b?.lockupSelected === false);
 }
 
@@ -332,6 +333,8 @@ await reset();
     `a=${state.a?.pageId}, b=${state.b?.pageId}`);
   check('reparent: 레지스트리 parentId 갱신', state.lockup?.parentId === 'doc-p2', `parentId=${state.lockup?.parentId}`);
   check('reparent: 공유 z 유지', state.a?.zIndex === state.b?.zIndex && state.a?.lockupId === uid);
+  check('reparent: 상대 간격 보존 (단위 이동)', (state.b?.left ?? 0) - (state.a?.left ?? 0) === 2,
+    `a=${state.a?.left}, b=${state.b?.left}`);
   const reparentContent = await page.evaluate(() => {
     const textA = document.getElementById('text-a');
     return {

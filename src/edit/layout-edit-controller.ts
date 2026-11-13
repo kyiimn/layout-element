@@ -902,10 +902,25 @@ export class LayoutEditController {
       // 활성 frame(최상위 선택) 위치 갱신
       const lockupDrag = this._activeLockupDrag;
       const lockupUnitDrag = lockupDrag !== null && lockupDrag.anchor === frame;
-      if (lockupUnitDrag && manager.layoutEditType === 'reparent') {
-        this._applyLockupReparentMove(frame, state, dx, dy, cross.target);
-      } else if (lockupUnitDrag && !crossPageDrag) {
-        this._applyLockupMove(frame, dx, dy);
+      if (lockupUnitDrag) {
+        // lockup은 언제나 단위 이동 — 멤버별 독립 경로(else)로 빠지면 상대 배치가
+        // 깨지고, 개별 멤버가 걸침(span) 프리뷰를 타거나 A/B 면으로 분리된다
+        // (ENGINE.md §15 R2/R13, EDITING_LAYOUT.md §14.3 DO NOT #1).
+        if (manager.layoutEditType === 'reparent') {
+          this._applyLockupReparentMove(frame, state, dx, dy, cross.target);
+        } else if (crossPageDrag) {
+          // move 모드 크로스페이지: 앵커의 cross 결정을 전 멤버에 동일 적용해
+          // 유닛 전체가 같은 면으로 착지한다(멤버별 _resolveCrossPageDrag 금지 —
+          // 일부만 타 면으로 넘어가 A/B로 갈라지는 것 방지).
+          this._applyDragMoveForFrame(frame, state, dx, dy, cross);
+          for (const target of dragTargets) {
+            if (target === frame) continue;
+            const targetState = this._getOrCreateDragState(target);
+            this._applyDragMoveForFrame(target, targetState, dx, dy, cross);
+          }
+        } else {
+          this._applyLockupMove(frame, dx, dy);
+        }
       } else {
         if (isTopLevel) {
           this._applyDragMoveForFrame(frame, state, dx, dy, cross);
@@ -4316,13 +4331,17 @@ export class LayoutEditController {
     // 비걸침 프레임도 드래그 상자로 면 경계를 넘으면 커밋에서 스팬으로 전환된다(D-9) —
     // 전환 예정 배치(해당 면 단 너비 반영)를 똑같이 프리뷰한다(B-21). 상자가 한 면 안에
     // 남으면 null을 반환해 기존 정상/reparent 시각화를 그대로 쓴다.
-    const nonSpanPreview = this._spanDragPreviewRect(frame, state, dx, dy);
-    if (nonSpanPreview) {
-      applyHostTransform(frame, {});
-      this._applySpanInline(frame, nonSpanPreview);
-      this._applySpanContentPreview(frame, nonSpanPreview.override);
-      this._reserveReparentOutside(frame, state, frame.left, frame.top);
-      return;
+    // lockup 멤버는 걸침(span)이 금지(ENGINE.md §15 R13)이므로 스팬 프리뷰를 건너뛰고
+    // 자유 이동/클램프 경로로 내려간다 — 개별 멤버가 걸침으로 시각화되는 것을 차단한다.
+    if (frame.lockupId === undefined) {
+      const nonSpanPreview = this._spanDragPreviewRect(frame, state, dx, dy);
+      if (nonSpanPreview) {
+        applyHostTransform(frame, {});
+        this._applySpanInline(frame, nonSpanPreview);
+        this._applySpanContentPreview(frame, nonSpanPreview.override);
+        this._reserveReparentOutside(frame, state, frame.left, frame.top);
+        return;
+      }
     }
 
     // 인라인 프리뷰 잔류 정리 — 이하 일반 시각화(선언 setter/transform)가 우세하도록.

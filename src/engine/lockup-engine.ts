@@ -9,7 +9,7 @@
 
 import type { DocumentData, FrameData, FramePosition, LockupData, LockupValidationResult, PageData } from "@/types";
 import { normalizeDocumentData } from "@/types";
-import { collectFrameLocations, hasLockupDescendant, readFrameId, readParentChildOrder, rewritePages, type FrameLocation } from "@/types/layout/lockup-data";
+import { collectFrameLocations, hasLockupDescendant, readFrameId, readParentChildOrder, reorderChildrenByOrder, rewritePages, type FrameLocation } from "@/types/layout/lockup-data";
 
 /**
  * lockup 생성 명령의 데이터 불변식(§6.1)을 검증한다.
@@ -90,8 +90,11 @@ export const validateLockupCreation = (
 /**
  * lockup 생성 결과 문서를 조립한다 (검증 통과 시에만).
  *
- * 전 멤버에 공유 z(`max(멤버 zIndex)`)와 새 `lockupId`를 부여하고,
- * `memberIds`를 부모 `children` 순서로 정렬한다. 원본 문서는 변경하지 않는다.
+ * 전 멤버에 공유 z(`max(멤버 zIndex)`)와 새 `lockupId`를 부여하고, `memberIds`를
+ * 기존 z-index **오름차순**(동률 시 부모 `children` 순서)으로 정렬해 저장한다.
+ * 같은 부모의 children도 그 순서로 재배열해, lockup 동안 공유 z로 동률인 멤버의
+ * 내부 스택킹이 생성 시점의 z 순서를 보존하도록 한다(ENGINE.md §15). 원본 문서는
+ * 변경하지 않는다.
  *
  * @param doc - 현재 문서 데이터
  * @param memberIds - 선택된 프레임 id 목록
@@ -116,7 +119,15 @@ export const buildLockupDocument = (
   const locations = collectFrameLocations(pages);
   const parentId = locations.get(uniqueIds[0]!)!.parentId!;
   const order = readParentChildOrder(pages, locations, parentId) ?? [];
-  const orderedIds = order.filter(id => uniqueIds.includes(id));
+  // 기존 z-index 오름차순 (동률 시 현재 부모 children 순서) — 생성 시점 순서를 불변으로 저장
+  const orderedIds = order
+    .filter(id => uniqueIds.includes(id))
+    .sort((a, b) => {
+      const za = locations.get(a)!.frame.zIndex ?? 0;
+      const zb = locations.get(b)!.frame.zIndex ?? 0;
+      if (za !== zb) return za - zb;
+      return order.indexOf(a) - order.indexOf(b);
+    });
   const sharedZIndex = Math.max(...uniqueIds.map(id => locations.get(id)!.frame.zIndex ?? 0));
 
   const rewrittenFrames = new Map<string, FrameData>();
@@ -125,9 +136,12 @@ export const buildLockupDocument = (
     rewrittenFrames.set(memberId, { ...frame, lockupId: uid, zIndex: sharedZIndex });
   }
 
+  const rewrittenPages = rewritePages(pages, rewrittenFrames);
+  const reorderedPages = reorderChildrenByOrder(rewrittenPages, parentId, orderedIds);
+
   const next = normalizeDocumentData({
     ...doc,
-    pages: rewritePages(pages, rewrittenFrames),
+    pages: reorderedPages,
     lockups: [...(doc.lockups ?? []), { uid, parentId, memberIds: orderedIds }],
   });
   const lockup = next.lockups?.find(candidate => candidate.uid === uid);
@@ -137,8 +151,11 @@ export const buildLockupDocument = (
 /**
  * lockup 해제 결과 문서를 조립한다.
  *
- * z는 무연산이다 — 멤버가 이미 공유 z를 보유하므로 계산 없이 그대로 둔다.
- * 레지스트리 엔트리와 멤버 `lockupId`만 제거한다.
+ * 멤버에 생성 시점 순서(`memberIds`, z 오름차순)대로 **연속 z**를 재할당한다 —
+ * 최상단 멤버는 현재 공유 z(`shared`)를 유지하고 아래로 `shared-1, …, shared-N+1`
+ * (N = 멤버 수). 유닛이 다른 프레임 사이에 끼어 있는 경우(같은 부모의 비멤버
+ * 형제가 하단 멤버 z 이상을 점유) 그 하위 형제 전부를 아래로 shift해
+ * lockup 동안의 스택킹 순서를 disband 후에도 보존한다(현상 유지).
  *
  * @param doc - 현재 문서 데이터
  * @param uid - 해제할 lockup id
@@ -159,13 +176,44 @@ export const buildDisbandLockupDocument = (
 
   const pages = doc.pages ?? [];
   const locations = collectFrameLocations(pages);
+  const memberIds = source.memberIds;
+  const memberSet = new Set(memberIds);
+  const count = memberIds.length;
+  // 현재 공유 z (전 멤버 동일) — 첫 멤버 기준
+  const shared = locations.get(memberIds[0]!)?.frame.zIndex ?? 0;
+
   const rewrittenFrames = new Map<string, FrameData>();
-  for (const memberId of source.memberIds) {
+  for (let index = 0; index < count; index++) {
+    const memberId = memberIds[index]!;
     const frameLoc = locations.get(memberId);
     if (!frameLoc || frameLoc.frame.lockupId === undefined) continue;
-    const rest = { ...frameLoc.frame };
+    const rest = { ...frameLoc.frame, zIndex: shared - count + 1 + index };
     delete rest.lockupId;
     rewrittenFrames.set(memberId, rest);
+  }
+
+  // 하위 형제 충돌 해소 — 비멤버 형제(z < shared) 중 최대값이 하단 멤버
+  // (shared - count + 1) 이상이면, 그 하위 형제 전부를 아래로 shift해 순서를 보존한다.
+  const parentOrder = readParentChildOrder(pages, locations, source.parentId) ?? [];
+  let maxBelow = -Infinity;
+  for (const childId of parentOrder) {
+    if (memberSet.has(childId)) continue;
+    const childZ = locations.get(childId)?.frame.zIndex ?? 0;
+    if (childZ < shared && childZ > maxBelow) maxBelow = childZ;
+  }
+  const shift = Number.isFinite(maxBelow)
+    ? Math.max(0, maxBelow - (shared - count))
+    : 0;
+  if (shift > 0) {
+    for (const childId of parentOrder) {
+      if (memberSet.has(childId)) continue;
+      const childLoc = locations.get(childId);
+      if (!childLoc) continue;
+      const childZ = childLoc.frame.zIndex ?? 0;
+      if (childZ < shared) {
+        rewrittenFrames.set(childId, { ...childLoc.frame, zIndex: Math.max(0, childZ - shift) });
+      }
+    }
   }
 
   const next = normalizeDocumentData({

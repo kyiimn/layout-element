@@ -222,17 +222,19 @@ console.log('\n7. 한 프레임의 중복 소속 제거');
 
 console.log('\n8. createLockup 문서 조립');
 {
-  const input = documentWith([page([frame('a', { zIndex: 2 }), frame('b', { zIndex: 7 })])]);
-  const built = buildLockupDocument(input, ['b', 'a'], 'L');
+  // 부모 children 순서 [a, b] ≠ z 오름차순 [b(2), a(7)]
+  const input = documentWith([page([frame('a', { zIndex: 7 }), frame('b', { zIndex: 2 })])]);
+  const built = buildLockupDocument(input, ['a', 'b'], 'L');
   assert(built !== null, '유효 입력이 생성된다');
-  assert(jsonEqual(built?.lockup.memberIds, ['a', 'b']), 'memberIds가 부모 순서로 정렬된다');
+  assert(jsonEqual(built?.lockup.memberIds, ['b', 'a']), 'memberIds가 z 오름차순으로 정렬된다');
   const frames = built.document.pages[0].children;
+  assert(jsonEqual(frames.map(f => f.id), ['b', 'a']), 'children이 z 오름차순으로 재배열된다');
   assert(frames.every(f => f.zIndex === 7), '전 멤버 공유 z = max(멤버 z)');
   assert(frames.every(f => f.lockupId === 'L'), '전 멤버 lockupId가 부여된다');
   assert(input.pages[0].children.every(f => !('lockupId' in f)), '원본 문서가 변이되지 않는다');
 }
 
-console.log('\n9. disbandLockup 문서 조립 (z 무연산)');
+console.log('\n9. disbandLockup 문서 조립 (연속 z 재할당)');
 {
   const created = buildLockupDocument(
     documentWith([page([frame('a', { zIndex: 2 }), frame('b', { zIndex: 7 })])]),
@@ -244,9 +246,32 @@ console.log('\n9. disbandLockup 문서 조립 (z 무연산)');
   assert(jsonEqual(disbanded?.lockup.memberIds, ['a', 'b']), '해제 이벤트용 멤버 목록이 보존된다');
   assert(!('lockups' in disbanded.document), '마지막 lockup 해제 시 레지스트리 필드가 생략된다');
   const frames = disbanded.document.pages[0].children;
-  assert(frames.every(f => f.zIndex === 7), '해제가 z를 변경하지 않는다');
   assert(frames.every(f => !('lockupId' in f)), '멤버 lockupId가 제거된다');
-  assert(frames[0].zIndex === frames[1].zIndex, '해제 후에도 공유 z가 유지된다');
+  // memberIds ['a', 'b'](z 오름차순) → a = shared-1, b = shared (연속, 최상단 유지)
+  const a = frames.find(f => f.id === 'a');
+  const b = frames.find(f => f.id === 'b');
+  assert(a.zIndex === 6, `a z 재할당 = 6 (actual ${a.zIndex})`);
+  assert(b.zIndex === 7, `b z 재할당 = 7 (actual ${b.zIndex})`);
+  assert(b.zIndex === a.zIndex + 1, '연속 z (b = a + 1)');
+}
+
+console.log('\n9b. disbandLockup 하위 형제 shift (끼어있는 경우)');
+{
+  // 멤버 a(5), b(2) + 비멤버 d(4)가 사이에 끼임
+  const input = documentWith([page([
+    frame('a', { zIndex: 5 }),
+    frame('b', { zIndex: 2 }),
+    frame('d', { zIndex: 4 }),
+  ])]);
+  const created = buildLockupDocument(input, ['a', 'b'], 'L');
+  const disbanded = buildDisbandLockupDocument(created.document, 'L');
+  const frames = disbanded.document.pages[0].children;
+  const a = frames.find(f => f.id === 'a');
+  const b = frames.find(f => f.id === 'b');
+  const d = frames.find(f => f.id === 'd');
+  assert(a.zIndex === 5 && b.zIndex === 4, `멤버 연속 z (a=5, b=4) — a=${a.zIndex}, b=${b.zIndex}`);
+  assert(d.zIndex === 3, `하위 형제 shift (d=3) — d=${d.zIndex}`);
+  assert(a.zIndex > b.zIndex && b.zIndex > d.zIndex, '스택킹 순서 보존 (a > b > d)');
 }
 
 console.log('\n10. §6.1 검증 코드');

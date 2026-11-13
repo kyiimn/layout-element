@@ -308,6 +308,85 @@ export const rewritePages = (
 };
 
 /**
+ * 부모 컨테이너(페이지 또는 프레임)의 직계 자식을 `orderedIds` 순서로 재배열한다.
+ *
+ * 멤버가 아닌 자식은 원래 위치를 유지하고, 멤버 자식만 서로의 슬롯에서
+ * `orderedIds`(z 오름차순) 순서로 교체된다. lockup 동안 멤버가 공유 z를 가지므로
+ * 내부 스택킹이 DOM children 순서로 결정되는데, 이 순서를 생성 시점의 z 순서와
+ * 일치시켜 멤버 간 상대 스택킹을 보존한다(ENGINE.md §15).
+ *
+ * @param pages - 문서 페이지 배열
+ * @param parentId - 재배열할 부모 id (페이지 또는 프레임)
+ * @param orderedIds - 멤버 프레임 id의 목표 순서 (z 오름차순)
+ * @returns 재배열 적용 페이지 배열 (변경 없으면 원본 참조)
+ * @throws 없음
+ * @example
+ * ```ts
+ * // children [A, X, B] + orderedIds [B, A] → [B, X, A] (X는 위치 유지)
+ * const next = reorderChildrenByOrder(pages, 'container-1', ['b', 'a']);
+ * ```
+ */
+export const reorderChildrenByOrder = (
+  pages: readonly PageData[],
+  parentId: string,
+  orderedIds: readonly string[],
+): PageData[] => {
+  const orderMap = new Map(orderedIds.map((id, index) => [id, index]));
+
+  const reorderArray = (children: unknown[]): unknown[] => {
+    const members: FrameData[] = [];
+    for (const child of children) {
+      if (!isFrameData(child)) continue;
+      const id = readFrameId(child);
+      if (id !== undefined && orderMap.has(id)) members.push(child);
+    }
+    if (members.length === 0) return children;
+    const sorted = [...members].sort(
+      (a, b) => (orderMap.get(readFrameId(a)!) ?? 0) - (orderMap.get(readFrameId(b)!) ?? 0),
+    );
+    let cursor = 0;
+    return children.map(child => {
+      if (!isFrameData(child)) return child;
+      const id = readFrameId(child);
+      if (id !== undefined && orderMap.has(id)) return sorted[cursor++]!;
+      return child;
+    });
+  };
+
+  const visitFrame = (frame: FrameData): FrameData => {
+    if (frame.id === parentId) {
+      const children = Array.isArray(frame.children) ? reorderArray(frame.children) : frame.children;
+      return children !== frame.children ? { ...frame, children: children as FrameData[] } : frame;
+    }
+    if (!Array.isArray(frame.children)) return frame;
+    let changed = false;
+    const children = frame.children.map(child => {
+      if (!isFrameData(child)) return child;
+      const next = visitFrame(child);
+      if (next !== child) changed = true;
+      return next;
+    });
+    return changed ? { ...frame, children: children as FrameData[] } : frame;
+  };
+
+  return pages.map(page => {
+    if (page.id === parentId) {
+      const children = Array.isArray(page.children) ? reorderArray(page.children) : page.children;
+      return children !== page.children ? { ...page, children: children as FrameData[] } : page;
+    }
+    if (!Array.isArray(page.children)) return page;
+    let changed = false;
+    const children = page.children.map(child => {
+      if (!isFrameData(child)) return child;
+      const next = visitFrame(child);
+      if (next !== child) changed = true;
+      return next;
+    });
+    return changed ? { ...page, children } : page;
+  });
+};
+
+/**
  * 프레임 서브트리에 lockup 멤버(또는 레지스트리 등록 멤버)가 있는지 판정한다.
  *
  * @param frame - 검사 대상 프레임

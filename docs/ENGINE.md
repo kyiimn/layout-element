@@ -1509,7 +1509,7 @@ lockup은 **동일 부모·동일 position의 직계 프레임 집합**이며 �
 | R5 | lockup 단위 z-index | 전 멤버 **동일 z 공유**. 별도 lockup z 저장소 없음 |
 | R6 | lockup은 페이지 내 데이터 | 페이지 간 멤버십 불가. 걸침 프레임 **내부**의 lockup은 허용 |
 | R7 | 실제 데이터에 계층 존재 | `DocumentData.lockups[]` + `FrameData.lockupId` |
-| R8 | 해제 시 z 상속 | 멤버가 이미 공유 z를 보유 → 해제 시 계산 없음 |
+| R8 | 해제 시 z 재할당 | 생성 순서(`memberIds`)대로 연속 z 재할당 + 하위 형제 shift(현상 유지) |
 | R9 | lockup 단위 reparent | 허용. 페이지 간 이동 포함. `parentId` 동반 갱신 |
 | R10 | lockup 단위 position 모드 변경 | 허용. absolute→static은 앵커 스냅 + 동일 열/행 델타 |
 | R11 | 개별 멤버 reparent/프레임 속성 편집 | 금지 |
@@ -1538,9 +1538,9 @@ lockup은 **동일 부모·동일 position의 직계 프레임 집합**이며 �
 | ID | 불변식 | 강제 지점 |
 |---|---|---|
 | I1 | lockup 미사용 문서는 기존 직렬화와 **byte-identical**. `lockupId`/`lockups`는 omit-when-empty | `extractData`, `_rawData`, `normalizeDocumentData` |
-| I2 | 멤버 전원 동일 `zIndex`. 생성 시 `max(멤버 z)`, 해제 시 z 무연산 | create/disband/재정렬 |
+| I2 | 멤버 전원 동일 `zIndex`. 생성 시 `max(멤버 z)`, 해제 시 생성 순서 기반 연속 z 재할당 | create/disband/재정렬 |
 | I3 | 멤버는 동일 부모의 직계 프레임, 동일 `position`, `ad/header` 불가, 중첩 불가 | 데이터 검증 |
-| I4 | `memberIds`가 단일 소스, 부모 `children` 순서로 정규화. `lockupId`는 파생 인덱스 | 커밋 직전 정규화 |
+| I4 | `memberIds`가 단일 소스, 생성 시 z 오름차순(= 재배열된 부모 `children` 순서)으로 정규화. `lockupId`는 파생 인덱스 | 커밋 직전 정규화 |
 | I5 | 모든 lockup 구조 변경은 **문서 1회 커밋 + 이벤트 1회** | EditManager API |
 | I6 | lockup은 `lock`/`editableText`/텍스트 포커스 경로에 개입하지 않음 | `isTextFrameEditable`, `_selectFrameForTextFrame` 불변 |
 | I7 | `lockupId` 변경은 레이아웃 무효화(`_generation`/`_dirty`)를 유발하지 않음 | `FrameEngine.data` 비교에서 제외 |
@@ -1629,7 +1629,9 @@ export type FrameData = {
 
 1. 프레임 요소/데이터 수집, 부모 확인, §15.5.1 검증.
 2. `sharedZ = max(member.zIndex ?? 0)`.
-3. `memberIds` 정규 순서 = 부모 `children` 인덱스 오름차순.
+3. `memberIds` 정규 순서 = 기존 `zIndex` 오름차순(동률 시 부모 `children` 순서).
+   같은 부모의 `children`도 그 순서로 **재배열**해, 공유 z 동률 시 멤버 간
+   스택킹이 생성 시점 z 순서를 보존한다(내부 순서 불변).
 4. `uid = genUUID()`.
 5. 문서 사본 조립 — `lockups.push({ uid, parentId, memberIds })`, 각 멤버
    `lockupId = uid`, `zIndex = sharedZ`.
@@ -1643,7 +1645,11 @@ export type FrameData = {
 #### 15.6.2 `disbandLockup(uid)` → `boolean`
 
 1. 레지스트리에서 `uid` 제거.
-2. 멤버의 `lockupId` 제거. `zIndex`는 그대로 둔다.
+2. 멤버 `lockupId` 제거 + `memberIds` 순서대로 **연속 z 재할당**
+   (`shared, shared-1, …, shared-N+1`, 최상단 멤버는 `shared` 유지). 유닛이
+   다른 프레임 사이에 끼어 있는 경우(같은 부모의 비멤버 형제가 하단 멤버 z
+   이상 점유) 그 하위 형제 전부를 아래로 shift해 disband 전후 스택킹 순서를
+   보존한다(현상 유지).
 3. 문서 1회 커밋.
 4. `lockupChange { operation:'delete', uid, parentId, memberIds }`.
 

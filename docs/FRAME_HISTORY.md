@@ -286,6 +286,40 @@ reparent/position/z만. 비목표: 리사이즈(스케일), 멤버 추가/제거
   제거하면 `normalizeDocumentData`가 orphan lockup을 prune함을
   `verify-lockup` §14로 검증했다.
 
+#### 5.4.4 move 모드 크로스페이지 단위 이동 결함 (2026-11-13)
+
+- **증상**: move 모드에서 lockup을 페이지 경계 너머로 드래그하면 멤버가 개별
+  이동·개별 `_resolveCrossPageDrag`로 A/B 면으로 갈라지고, static 멤버는
+  `_spanDragPreviewRect`(걸침 프리뷰)를 타 개별 프레임이 걸침으로 시각화됐다.
+- **원인**: `_onMouseMove` rAF 분기가 `lockupUnitDrag && crossPageDrag && !reparent`
+  케이스를 `else`(멤버별 독립 `_applyDragMoveForFrame`)로 빠뜨렸다. `_applyReparentDragMove`
+  의 비걸침→걸침 전환 프리뷰도 lockup 멤버를 걸림없이 통과시켰다.
+- **수정**:
+  1. `_onMouseMove` 분기를 `lockupUnitDrag` 단위로 재구성 — move 크로스페이지는
+     앵커의 `cross` 결정을 전 멤버에 동일 적용(멤버별 `_resolveCrossPageDrag` 금지),
+     reparent는 기존 `_applyLockupReparentMove`, 일반 move는 `_applyLockupMove`.
+  2. `_applyReparentDragMove`에서 `frame.lockupId !== undefined`면 스팬 프리뷰
+     (`_spanDragPreviewRect`)를 건너뛴다(ENGINE.md §15 R13 — 멤버 걸침 금지).
+- **검증**: `verify-lockup-edit.mjs` 65/65(테스트 7 상대 간격 보존 추가),
+  `verify-lockup.mjs` 59/59, `verify-document-edit.mjs` 55/55,
+  `verify-alt-drag-clone.mjs` 35/35, `verify-cross-page-overlap.mjs` 6/6.
+
+#### 5.4.5 lockup 내부 z 순서 확정·해제 연속 z 재할당 (2026-11-13)
+
+- **배경**: 생성 시 전 멤버를 `max`로 붕괴하면 (1) 내부 스택킹 순서가 DOM 순서에
+  종속되고 (2) disband 후 상대 z 관계가 소실된다.
+- **수정**:
+  1. `buildLockupDocument` — `memberIds`를 기존 z 오름차순(동률 시 부모 순서)으로
+     정렬하고 같은 부모 children을 그 순서로 재배열(`reorderChildrenByOrder`).
+     공유 z 동률 시 내부 스택킹이 생성 순서를 보존한다.
+  2. `buildDisbandLockupDocument` — `memberIds` 순서대로 연속 z 재할당
+     (`shared, shared-1, …, shared-N+1`) + 하위 형제가 하단 멤버와 충돌하면
+     그 하위 형제 전부를 아래로 shift(현상 유지).
+- **검증**: `verify-lockup.mjs` 64/64(연속 z·하위 shift 시나리오 추가),
+  `verify-lockup-edit.mjs` 66/66, `verify-document-edit.mjs` 55/55,
+  `verify-alt-drag-clone.mjs` 35/35.
+- **잔여**: lockup 내부 오버랩 회피(동일 z 멤버 간 텍스트 회피) — 미착수.
+
 #### 5.4.3 2차 재검증 수정
 
 1. **생명주기 순서**: `_layoutStructure()`는 기존 lockup을 검증 없이 보존하고
