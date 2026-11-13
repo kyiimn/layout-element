@@ -4,6 +4,36 @@ import { PageData } from "./page.type";
 import { StoryData } from "./thread.type";
 
 /**
+ * 프레임 lockup 레지스트리 엔트리.
+ *
+ * lockup은 동일 부모·동일 배치 모드의 직계 프레임 집합이며, 하나의 z 슬래브로
+ * 동작한다. `memberIds`가 단일 소스이고 `FrameData.lockupId`는 파생 인덱스다.
+ * z는 이 레지스트리에 저장하지 않는다 — 멤버 전원이 동일 `zIndex`를 보유한다.
+ *
+ * @example
+ * ```ts
+ * const lockup: LockupData = {
+ *   uid: 'lockup-1',
+ *   parentId: 'page-1',
+ *   memberIds: ['frame-a', 'frame-b'],
+ * };
+ * ```
+ */
+export type LockupData = {
+  /** lockup 고유 id */
+  uid: string;
+
+  /** 멤버들의 직계 부모 id (`PageData.id` 또는 `FrameData.id`) */
+  parentId: string;
+
+  /** 멤버 프레임 id 목록 — 부모 `children` 순서로 정규화된 순서 */
+  memberIds: string[];
+
+  /** 선택적 표시 이름 (v1 UI에서는 사용하지 않아도 된다) */
+  label?: string;
+};
+
+/**
  * 문서 전체의 루트 데이터. 페이지 배열과 스레드 정의, 전역 기본 스타일을 정의한다.
  *
  * 계층 구조 (Phase B — 페이지 모델):
@@ -120,7 +150,31 @@ export type DocumentData = {
    */
   children?: FrameData[];
 
+  /**
+   * 프레임 lockup 레지스트리 (문서 레벨 단일 배열, 단일 소스).
+   *
+   * omit-when-empty: lockup이 하나도 없으면 이 필드 자체를 방출하지 않는다
+   * (lockup 미사용 문서의 직렬화 byte-identity 계약). 의미상 각 lockup은
+   * 항상 한 페이지 서브트리 내부에 존재하며 `parentId`가 이를 보장한다.
+   *
+   * @example
+   * ```ts
+   * // lockup 미사용 — 필드 생략
+   * { pages: [{ width: 257, height: 370, columns: 6, gap: 3, ... }] }
+   *
+   * // lockup 사용
+   * {
+   *   pages: [{ id: 'page-1', ... }],
+   *   lockups: [{ uid: 'lockup-1', parentId: 'page-1', memberIds: ['a', 'b'] }],
+   * }
+   * ```
+   */
+  lockups?: LockupData[];
+
 };
+
+/** lockup 검증 중 수집한 프레임 위치 정보 (부모·조상 체인). */
+import { collectFrameLocations, normalizeLockupRegistry, rewritePages } from "./lockup-data";
 
 /**
  * 문서 데이터를 신형(페이지 모델)으로 정규화한다.
@@ -136,10 +190,16 @@ export type DocumentData = {
  *   패리티까지 무너뜨린다).
  * - 양쪽 모두 없으면 `pages: []`.
  *
+ * lockup 레지스트리도 이 함수에서 검증·치유한다: 유효하지 않은 엔트리는
+ * drop하고, 유효 엔트리 기준으로 프레임 `lockupId`를 정합하며, `memberIds`를
+ * 부모 `children` 순서로 재정렬한다. lockup이 하나도 없으면 `lockups` 필드를
+ * 방출하지 않는다 (byte-identity 계약).
+ *
  * 원본 객체는 변경하지 않는다 (순수 함수).
  *
  * @param raw - 정규화 전 문서 데이터 (레거시 또는 신형)
  * @returns 정규화된 신형 문서 데이터 (pages 필드 보장)
+ * @throws 없음 — 잘못된 lockup은 폐기로 치유한다
  *
  * @example
  * ```ts
@@ -155,32 +215,54 @@ export type DocumentData = {
  * ```
  */
 export function normalizeDocumentData(raw: DocumentData): Required<Pick<DocumentData, "pages">> & DocumentData {
-  if (raw.pages !== undefined) {
-    return { ...raw, pages: raw.pages, pageStart: raw.pageStart ?? 'right', spreadPages: raw.spreadPages ?? 1 };
+  const base: Required<Pick<DocumentData, "pages">> & DocumentData = raw.pages !== undefined
+    ? { ...raw, pages: raw.pages, pageStart: raw.pageStart ?? 'right', spreadPages: raw.spreadPages ?? 1 }
+    : (() => {
+        const legacyChildren = raw.children ?? [];
+        const legacy = raw as DocumentData & {
+          width?: number; height?: number;
+          columns?: number | number[]; gap?: number | number[];
+        };
+        return {
+          ...raw,
+          pageStart: raw.pageStart ?? 'right',
+          spreadPages: raw.spreadPages ?? 1,
+          pages: [{
+            width: legacy.width ?? 0,
+            height: legacy.height ?? 0,
+            paddingTop: raw.paddingTop,
+            paddingRight: raw.paddingRight,
+            paddingBottom: raw.paddingBottom,
+            paddingLeft: raw.paddingLeft,
+            columns: legacy.columns ?? 1,
+            gap: legacy.gap ?? 0,
+            paragraphStyle: raw.paragraphStyle ?? {},
+            textStyle: raw.textStyle ?? {},
+            children: legacyChildren,
+          }],
+        };
+      })();
+
+  const pages = base.pages;
+  const locations = collectFrameLocations(pages);
+  const rawLockups: unknown = raw.lockups;
+  const hasLockupMetadata = rawLockups !== undefined
+    || [...locations.values()].some(location =>
+      location.frame.lockupId !== undefined || 'lockupId' in location.frame);
+
+  if (!hasLockupMetadata && !('lockups' in base)) return base;
+
+  const { lockups, rewrittenFrames, discarded } = normalizeLockupRegistry(rawLockups, pages);
+  if (discarded > 0) {
+    console.warn(`[lockup] dropped ${discarded} invalid lockup ${discarded === 1 ? 'entry' : 'entries'}`);
   }
-  const legacyChildren = raw.children ?? [];
-  const legacy = raw as DocumentData & {
-    width?: number; height?: number;
-    columns?: number | number[]; gap?: number | number[];
-  };
-  return {
-    ...raw,
-    pageStart: raw.pageStart ?? 'right',
-    spreadPages: raw.spreadPages ?? 1,
-    pages: [{
-      width: legacy.width ?? 0,
-      height: legacy.height ?? 0,
-      paddingTop: raw.paddingTop,
-      paddingRight: raw.paddingRight,
-      paddingBottom: raw.paddingBottom,
-      paddingLeft: raw.paddingLeft,
-      columns: legacy.columns ?? 1,
-      gap: legacy.gap ?? 0,
-      paragraphStyle: raw.paragraphStyle ?? {},
-      textStyle: raw.textStyle ?? {},
-      children: legacyChildren,
-    }],
-  };
+
+  const nextPages = rewritePages(pages, rewrittenFrames);
+  const withoutLockups = { ...base };
+  delete withoutLockups.lockups;
+  if (lockups.length > 0) withoutLockups.lockups = lockups;
+  withoutLockups.pages = nextPages;
+  return withoutLockups;
 }
 
 /**
@@ -197,3 +279,25 @@ export function isLegacyDocumentData(raw: DocumentData): boolean {
 
 /** FrameData 재수출 (정규화 계약 문서용 — 실제 소비는 page.type.ts). */
 export type { FrameData };
+
+/**
+ * lockup 사용자 명령 거부 코드 (§6.1).
+ *
+ * 로드/외부 데이터 경로는 이 코드를 사용하지 않는다 — 그 경로는 throw 없이
+ * 엔트리를 폐기해 치유한다.
+ */
+export type LockupErrorCode =
+  | 'LOCKUP_TOO_FEW'
+  | 'LOCKUP_PARENT_MISMATCH'
+  | 'LOCKUP_POSITION_MISMATCH'
+  | 'LOCKUP_ROLE_FORBIDDEN'
+  | 'LOCKUP_ALREADY_MEMBER'
+  | 'LOCKUP_NESTED'
+  | 'LOCKUP_CROSSPAGE_MEMBER'
+  | 'LOCKUP_NO_PARENT'
+  | 'LOCKUP_FIT_REJECTED';
+
+/** lockup 생성/변환 검증 결과. */
+export type LockupValidationResult =
+  | { ok: true }
+  | { ok: false; code: LockupErrorCode };

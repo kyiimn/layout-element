@@ -192,6 +192,25 @@ export type FrameData = {
   /** 그룹 멤버 ID 목록. 쉼표로 구분된 문자열로 직렬화됨 (요소의 JS getter/setter는 string[]로 동작) */
   groupMember?: string;
 
+  /**
+   * 소속 lockup id. **파생 인덱스**이며 `DocumentData.lockups[].memberIds`가
+   * 진실이다. lockup 미사용 프레임에는 이 필드가 존재하지 않는다
+   * (omit-when-undefined — 직렬화 byte-identity 계약).
+   *
+   * `lockupId` 변경은 레이아웃 무효화(`FrameEngine._generation`/`_dirty`)를
+   * 유발하지 않는다 — lockup은 z 슬래브 메타데이터일 뿐 기하를 바꾸지 않는다.
+   *
+   * @example
+   * ```ts
+   * // lockup 미사용 (필드 생략)
+   * { left: 0, top: 0, width: 2, height: 5, type: 'frame' }
+   *
+   * // lockup 멤버
+   * { left: 0, top: 0, width: 2, height: 5, type: 'frame', lockupId: 'lockup-1' }
+   * ```
+   */
+  lockupId?: string;
+
   /** 정렬 우선순위 (높을수록 중요). 렌더링 및 레이아웃 배치 시 참조 */
   priority?: number;
 

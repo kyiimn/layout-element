@@ -613,22 +613,46 @@ export class LayoutSelectionController {
     }
     marquee.highlightedFramees.clear();
 
+    const expanded = this._expandLockupMembers(candidates);
     if (!additive) {
       manager.clearLayoutSelection(false);
-      if (candidates.length === 0) return;
+      if (expanded.length === 0) return;
       manager._setMultiSelect(true);
-      for (const frame of candidates) manager.selectLayout(frame);
+      for (const frame of expanded) manager.selectLayout(frame);
       manager._setMultiSelect(false);
       return;
     }
 
     manager._setMultiSelect(true);
-    for (const frame of candidates) {
+    for (const frame of expanded) {
       if (!manager.selectedLayouts.includes(frame)) {
         manager.selectLayout(frame);
       }
     }
     manager._setMultiSelect(false);
+  }
+
+  /**
+   * 마키 후보에 lockup 멤버가 포함되면 해당 lockup 전체로 확장한다.
+   *
+   * 마키가 lockup 일부만 걸쳐도 불변식(z/position 공유)이 깨지지 않도록
+   * 선택 단계에서 유닛 전체를 포함시킨다.
+   *
+   * @param frames - 마키와 교차한 프레임 후보
+   * @returns lockup 멤버가 확장된 중복 없는 프레임 목록
+   * @throws 없음
+   */
+  private _expandLockupMembers(frames: readonly LayoutFrameElement[]): LayoutFrameElement[] {
+    const expanded = new Set<LayoutFrameElement>();
+    for (const frame of frames) {
+      expanded.add(frame);
+      const lockup = frame.id ? this._manager.getLockupOfFrame(frame.id) : undefined;
+      if (!lockup) continue;
+      const members = this._manager.getLockupMembers(lockup.uid);
+      if (members.length < 2) continue;
+      for (const member of members) expanded.add(member);
+    }
+    return [...expanded];
   }
 
   /**
@@ -840,9 +864,17 @@ export class LayoutSelectionController {
 
     frame.removeAttribute('hovered');
 
-    manager._setMultiSelect(event.ctrlKey || event.metaKey);
-    manager.selectLayout(frame);
-    manager._setMultiSelect(false);
+    const additive = event.ctrlKey || event.metaKey;
+    const lockup = frame instanceof LayoutFrameElement && !manager.textEditMode && frame.id
+      ? manager.getLockupOfFrame(frame.id)
+      : undefined;
+    if (lockup) {
+      manager.selectLockup(lockup.uid, additive);
+    } else {
+      manager._setMultiSelect(additive);
+      manager.selectLayout(frame);
+      manager._setMultiSelect(false);
+    }
   }
 
   // ─── Double-Click Handling ─────────────────────────────────────
@@ -938,7 +970,13 @@ export class LayoutSelectionController {
 
     if (frame) {
       const isSelected = manager.selectedLayouts.includes(frame);
-      if (!isSelected) {
+      const lockup = !manager.textEditMode && frame.id ? manager.getLockupOfFrame(frame.id) : undefined;
+      if (lockup) {
+        const members = manager.getLockupMembers(lockup.uid);
+        const complete = members.length >= 2
+          && members.every(member => manager.selectedLayouts.includes(member));
+        if (!complete) manager.selectLockup(lockup.uid, false);
+      } else if (!isSelected) {
         manager.selectLayoutExclusive(frame);
       }
     } else {

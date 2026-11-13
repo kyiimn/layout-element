@@ -1,0 +1,669 @@
+/**
+ * lockup 편집 상호작용 검증 (브라우저).
+ *
+ * 선택 확장, lockup 생성/해제, 공유 z, `lockup-selected` 시각 상태, 핸들 숨김,
+ * 균일 nudge/드래그, 단위 position 변환, 페이지 간 단위 reparent, 멤버 삭제
+ * cascade prune을 실제 DOM/마우스 이벤트로 검증한다.
+ *
+ * 실행: npx tsx scripts/verify-lockup-edit.mjs
+ * dev server(5174 → 5175 → 5173 탐지) 필요. 없으면 포트 5208 자체 스폰.
+ *
+ * @file scripts/verify-lockup-edit.mjs
+ */
+import { chromium } from '@playwright/test';
+import { spawn } from 'node:child_process';
+import { resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const pkgRoot = resolve(__dirname, '..');
+
+const BASE_PORT = 5208;
+const BASE_URL_CANDIDATES = [
+  'http://localhost:5174',
+  'http://localhost:5175',
+  'http://localhost:5173',
+];
+const VERIFY_PAGE = '/examples/lockup-edit-verify.html';
+
+/**
+ * 후보 URL이 이 패키지의 Vite 서버인지 검증한다.
+ *
+ * @param {string} url - 후보 base URL
+ * @returns {Promise<boolean>} 검증 페이지 서빙 여부
+ * @throws 없음
+ */
+async function probe(url) {
+  try {
+    const res = await fetch(`${url}${VERIFY_PAGE}`);
+    if (!res.ok) return false;
+    const html = await res.text();
+    return html.includes('<title>Lockup Edit Verify</title>');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 스폰한 Vite 서버가 응답할 때까지 폴링한다.
+ *
+ * @param {string} url - 서버 base URL
+ * @returns {Promise<boolean>} 준비 여부
+ * @throws 없음
+ */
+async function waitForServer(url) {
+  for (let i = 0; i < 60; i++) {
+    if (await probe(url)) return true;
+    await new Promise(resolveWait => setTimeout(resolveWait, 500));
+  }
+  return false;
+}
+
+let baseUrl = null;
+let server = null;
+for (const candidate of BASE_URL_CANDIDATES) {
+  if (await probe(candidate)) {
+    baseUrl = candidate;
+    break;
+  }
+}
+if (!baseUrl) {
+  server = spawn('npx', ['vite', 'dev', '--port', String(BASE_PORT), '--strictPort'], {
+    cwd: pkgRoot,
+    stdio: 'pipe',
+    shell: true,
+  });
+  const spawnedUrl = `http://localhost:${BASE_PORT}`;
+  if (await waitForServer(spawnedUrl)) baseUrl = spawnedUrl;
+  else {
+    server.kill();
+    throw new Error(`vite dev server not ready on ${spawnedUrl}`);
+  }
+}
+
+const browser = await chromium.launch();
+const page = await browser.newPage({ viewport: { width: 1700, height: 1500 } });
+const pageErrors = [];
+page.on('pageerror', error => pageErrors.push(error.message));
+
+let passCount = 0;
+let failCount = 0;
+const failures = [];
+
+/**
+ * 검증 항목을 기록한다.
+ *
+ * @param {string} name - 항목명
+ * @param {boolean} ok - 통과 여부
+ * @param {string} [detail] - 부가 정보
+ * @returns {void}
+ * @throws 없음
+ */
+function check(name, ok, detail = '') {
+  console.log(`${ok ? '✓' : '✗'} ${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
+  if (ok) passCount++;
+  else {
+    failCount++;
+    failures.push(name);
+  }
+}
+
+/**
+ * 검증 페이지를 새로 로드해 초기 상태로 되돌린다.
+ *
+ * @returns {Promise<void>}
+ * @throws 없음
+ */
+async function reset() {
+  await page.goto(`${baseUrl}${VERIFY_PAGE}`, { waitUntil: 'networkidle' });
+  await page.waitForFunction(
+    () => document.getElementById('ready-flag')?.textContent === 'LOCKUP_VERIFY_READY',
+    { timeout: 30_000 },
+  );
+  await page.waitForTimeout(300);
+  await page.evaluate(() => {
+    const doc = document.getElementById('doc');
+    doc.editManager.layoutEditMode = { type: 'move' };
+    doc.layout();
+  });
+}
+
+/**
+ * lockup 생성 후 공통 상태를 조회한다.
+ *
+ * @param {string} uid - lockup id
+ * @returns {Promise<object>} lockup/프레임 상태
+ * @throws 없음
+ */
+const readLockup = (uid) => page.evaluate((lockupUid) => {
+  const doc = document.getElementById('doc');
+  doc.layout();
+  const data = doc.data;
+  const lockup = (data.lockups ?? []).find(entry => entry.uid === lockupUid) ?? null;
+  const frame = (id) => {
+    const el = document.getElementById(id);
+    return el ? {
+      left: el.left,
+      top: el.top,
+      zIndex: el.zIndex,
+      position: el.position,
+      lockupId: el.lockupId,
+      selected: el.hasAttribute('selected'),
+      lockupSelected: el.hasAttribute('lockup-selected'),
+      pageId: el.closest('x-layout-page')?.id ?? null,
+      handleDisplay: (() => {
+        const handle = el.shadowRoot?.querySelector('.resize-handle');
+        return handle ? getComputedStyle(handle).display : 'missing';
+      })(),
+    } : null;
+  };
+  return {
+    lockup,
+    lockups: data.lockups ?? [],
+    a: frame('frame-a'),
+    b: frame('frame-b'),
+    c: frame('frame-c'),
+    d: frame('frame-d'),
+  };
+}, uid);
+
+/**
+ * 신뢰 마우스 드래그를 수행한다.
+ *
+ * @param {{x:number,y:number,w:number,h:number}} from - 시작 rect
+ * @param {{x:number,y:number,w:number,h:number}} to - 끝 rect
+ * @returns {Promise<void>}
+ * @throws 없음
+ */
+async function drag(from, to) {
+  await page.mouse.move(from.x + from.w / 2, from.y + from.h / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.w / 2, to.y + to.h / 2, { steps: 8 });
+  await page.waitForTimeout(120);
+  await page.mouse.up();
+  await page.waitForTimeout(250);
+}
+
+/**
+ * 요소 화면 rect를 조회한다.
+ *
+ * @param {string} id - 요소 id
+ * @returns {Promise<{x:number,y:number,w:number,h:number}>} rect
+ * @throws 없음
+ */
+const rectOf = (id) => page.evaluate((elementId) => {
+  const rect = document.getElementById(elementId).getBoundingClientRect();
+  return { x: rect.x, y: rect.y, w: rect.width, h: rect.height };
+}, id);
+
+console.log('\n=== lockup edit verification ===\n');
+
+console.log('1. lockup 생성/공유 z/선택 시각 상태');
+await reset();
+{
+  const uid = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-b', 'frame-a']));
+  check('createLockup이 uid를 반환한다', typeof uid === 'string' && uid.length > 0);
+  await page.evaluate((lockupUid) => document.getElementById('doc').editManager.selectLockup(lockupUid, false), uid);
+  const state = await readLockup(uid);
+  check('레지스트리 1건', state.lockups.length === 1);
+  check('memberIds가 부모 순서로 정렬된다', JSON.stringify(state.lockup?.memberIds) === JSON.stringify(['frame-a', 'frame-b']));
+  check('멤버 전원 lockupId 보유', state.a?.lockupId === uid && state.b?.lockupId === uid);
+  check('공유 z = max(멤버 z) = 3', state.a?.zIndex === 3 && state.b?.zIndex === 3);
+  check('멤버 전원 선택됨', state.a?.selected === true && state.b?.selected === true);
+  check('lockup-selected 속성 부여', state.a?.lockupSelected === true && state.b?.lockupSelected === true);
+  check('리사이즈 핸들 숨김', state.a?.handleDisplay === 'none' && state.b?.handleDisplay === 'none');
+}
+
+console.log('\n2. 클릭 선택 확장 / Ctrl 토글');
+await reset();
+{
+  await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-a', 'frame-b']));
+  await page.evaluate(() => {
+    const manager = document.getElementById('doc').editManager;
+    manager.clearLayoutSelection(false);
+    manager.selectLayout('frame-a');
+  });
+  const before = await page.evaluate(() => {
+    const el = document.getElementById('frame-a');
+    return { selected: el.hasAttribute('selected'), lockup: el.hasAttribute('lockup-selected') };
+  });
+  check('단일 멤버 선택은 lockup 선택이 아니다', before.selected === true && before.lockup === false);
+
+  const rectA = await rectOf('frame-a');
+  await page.mouse.click(rectA.x + rectA.w / 2, rectA.y + rectA.h / 2);
+  await page.waitForTimeout(120);
+  const clicked = await page.evaluate(() => {
+    const a = document.getElementById('frame-a');
+    const b = document.getElementById('frame-b');
+    return { a: a.hasAttribute('selected'), b: b.hasAttribute('selected') };
+  });
+  check('멤버 클릭 → lockup 전체 선택', clicked.a === true && clicked.b === true);
+
+  await page.keyboard.down('Control');
+  await page.mouse.click(rectA.x + rectA.w / 2, rectA.y + rectA.h / 2);
+  await page.keyboard.up('Control');
+  await page.waitForTimeout(120);
+  const toggledOff = await page.evaluate(() => ({
+    a: document.getElementById('frame-a').hasAttribute('selected'),
+    b: document.getElementById('frame-b').hasAttribute('selected'),
+  }));
+  check('Ctrl+클릭 → lockup 전체 해제', toggledOff.a === false && toggledOff.b === false);
+
+  await page.keyboard.down('Control');
+  await page.mouse.click(rectA.x + rectA.w / 2, rectA.y + rectA.h / 2);
+  await page.keyboard.up('Control');
+  await page.waitForTimeout(120);
+  const toggledOn = await page.evaluate(() => ({
+    a: document.getElementById('frame-a').hasAttribute('selected'),
+    b: document.getElementById('frame-b').hasAttribute('selected'),
+  }));
+  check('Ctrl+클릭 재토글 → lockup 전체 선택', toggledOn.a === true && toggledOn.b === true);
+}
+
+console.log('\n3. nudge 균일 델타');
+await reset();
+{
+  const uid = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-a', 'frame-b']));
+  await page.evaluate((lockupUid) => document.getElementById('doc').editManager.selectLockup(lockupUid, false), uid);
+  const before = await readLockup(uid);
+  await page.evaluate(() => document.getElementById('doc').editManager.nudgeSelectedLayouts(0, 1, 1, 10, false));
+  const after = await readLockup(uid);
+  const da = after.a.top - before.a.top;
+  const db = after.b.top - before.b.top;
+  check('두 멤버가 동일 행 델타로 이동', da === 1 && db === 1, `da=${da}, db=${db}`);
+  check('상대 간격 보존', (after.b.top - after.a.top) === (before.b.top - before.a.top));
+}
+
+console.log('\n4. 단위 position 변환');
+await reset();
+{
+  const uid = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-a', 'frame-b']));
+  const before = await readLockup(uid);
+  await page.evaluate((lockupUid) => document.getElementById('doc').editManager.convertLockupPosition(lockupUid, 'absolute'), uid);
+  const absolute = await readLockup(uid);
+  check('static → absolute: 전 멤버 모드 일치', absolute.a?.position === 'absolute' && absolute.b?.position === 'absolute');
+  check('z 불변', absolute.a?.zIndex === before.a.zIndex && absolute.b?.zIndex === before.b.zIndex);
+
+  await page.evaluate((lockupUid) => document.getElementById('doc').editManager.convertLockupPosition(lockupUid, 'static'), uid);
+  const staticState = await readLockup(uid);
+  check('absolute → static: 전 멤버 모드 일치', staticState.a?.position === 'static' && staticState.b?.position === 'static');
+  check('왕복 후 상대 열 간격 보존', (staticState.b.left - staticState.a.left) === (before.b.left - before.a.left));
+}
+
+console.log('\n5. disband z 무연산');
+await reset();
+{
+  const uid = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-a', 'frame-b']));
+  const before = await readLockup(uid);
+  const ok = await page.evaluate((lockupUid) => document.getElementById('doc').editManager.disbandLockup(lockupUid), uid);
+  const after = await readLockup(uid);
+  check('disbandLockup 성공', ok === true);
+  check('레지스트리 제거', after.lockups.length === 0);
+  check('멤버 lockupId 제거', after.a?.lockupId === undefined && after.b?.lockupId === undefined);
+  check('z 무연산', after.a?.zIndex === before.a.zIndex && after.b?.zIndex === before.b.zIndex);
+  check('lockup-selected 제거', after.a?.lockupSelected === false && after.b?.lockupSelected === false);
+}
+
+console.log('\n6. lockup 단위 드래그 (동일 델타)');
+await reset();
+{
+  const uid = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-a', 'frame-b']));
+  await page.evaluate((lockupUid) => document.getElementById('doc').editManager.selectLockup(lockupUid, false), uid);
+  const before = await readLockup(uid);
+  const from = await rectOf('frame-a');
+  await drag(from, { x: from.x, y: from.y + 80, w: from.w, h: from.h });
+  const after = await readLockup(uid);
+  const da = after.a.top - before.a.top;
+  const db = after.b.top - before.b.top;
+  check('드래그 후 두 멤버 행 델타 동일', da === db && da !== 0, `da=${da}, db=${db}`);
+  check('드래그 후 상대 행 간격 보존', (after.b.top - after.a.top) === (before.b.top - before.a.top));
+  check('드래그 후 공유 z 유지', after.a.zIndex === after.b.zIndex);
+}
+
+console.log('\n7. 페이지 간 단위 reparent');
+await reset();
+{
+  const uid = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-a', 'frame-b']));
+  const from = await rectOf('frame-a');
+  const p2 = await rectOf('doc-p2');
+  await drag(from, { x: p2.x + p2.w * 0.3, y: p2.y + p2.h * 0.3, w: 1, h: 1 });
+  const state = await readLockup(uid);
+  check('reparent: 두 멤버 모두 p2 소속', state.a?.pageId === 'doc-p2' && state.b?.pageId === 'doc-p2',
+    `a=${state.a?.pageId}, b=${state.b?.pageId}`);
+  check('reparent: 레지스트리 parentId 갱신', state.lockup?.parentId === 'doc-p2', `parentId=${state.lockup?.parentId}`);
+  check('reparent: 공유 z 유지', state.a?.zIndex === state.b?.zIndex && state.a?.lockupId === uid);
+  const reparentContent = await page.evaluate(() => {
+    const textA = document.getElementById('text-a');
+    return {
+      textA: !!textA,
+      nestedB: !!document.getElementById('nested-b'),
+      content: textA?.data?.content ?? null,
+    };
+  });
+  check('reparent 후 자식 콘텐츠 보존', reparentContent.textA && reparentContent.nestedB && reparentContent.content === '보존 텍스트 A');
+}
+
+console.log('\n8. 멤버 삭제 cascade prune');
+await reset();
+{
+  const uid = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-a', 'frame-b']));
+  await page.evaluate(() => {
+    document.getElementById('frame-b').remove();
+    const manager = document.getElementById('doc').editManager;
+    manager.pruneLockups();
+    document.getElementById('doc').layout();
+  });
+  const state = await readLockup(uid);
+  check('멤버 1개 → lockup 제거', state.lockups.length === 0);
+  check('남은 멤버 lockupId 제거', state.a?.lockupId === undefined);
+}
+
+console.log('\n9. 자식 콘텐츠 보존 (P0)');
+await reset();
+{
+  const uid = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-a', 'frame-b']));
+  await page.evaluate((lockupUid) => document.getElementById('doc').editManager.selectLockup(lockupUid, false), uid);
+  const afterCreate = await page.evaluate(() => {
+    const doc = document.getElementById('doc');
+    doc.layout();
+    const data = doc.data;
+    const frameA = data.pages[0].children.find(child => child.id === 'frame-a');
+    const frameB = data.pages[0].children.find(child => child.id === 'frame-b');
+    const childId = (frame) => {
+      const children = frame?.children;
+      if (!children) return null;
+      return Array.isArray(children) ? (children[0]?.id ?? null) : (children.id ?? null);
+    };
+    const textA = document.getElementById('text-a');
+    return {
+      textAExists: !!textA,
+      textAContent: textA?.data?.content ?? null,
+      nestedBExists: !!document.getElementById('nested-b'),
+      dataChildA: childId(frameA),
+      dataChildB: childId(frameB),
+      lockups: (data.lockups ?? []).length,
+    };
+  });
+  check('createLockup 후 텍스트 자식 보존', afterCreate.textAExists && afterCreate.textAContent === '보존 텍스트 A');
+  check('createLockup 후 중첩 프레임 자식 보존', afterCreate.nestedBExists);
+  check('createLockup 후 엔진 children 보존', afterCreate.dataChildA === 'text-a' && afterCreate.dataChildB === 'nested-b');
+  check('lockup 유지', afterCreate.lockups === 1);
+
+  await page.evaluate((lockupUid) => document.getElementById('doc').editManager.convertLockupPosition(lockupUid, 'absolute'), uid);
+  await page.evaluate((lockupUid) => document.getElementById('doc').editManager.convertLockupPosition(lockupUid, 'static'), uid);
+  const afterPosition = await page.evaluate(() => {
+    const textA = document.getElementById('text-a');
+    return {
+      textA: !!textA,
+      nestedB: !!document.getElementById('nested-b'),
+      content: textA?.data?.content ?? null,
+    };
+  });
+  check('position 왕복 후 자식 보존', afterPosition.textA && afterPosition.nestedB && afterPosition.content === '보존 텍스트 A');
+
+  await page.evaluate((lockupUid) => document.getElementById('doc').editManager.disbandLockup(lockupUid), uid);
+  const afterDisband = await page.evaluate(() => {
+    const textA = document.getElementById('text-a');
+    return {
+      textA: !!textA,
+      nestedB: !!document.getElementById('nested-b'),
+      content: textA?.data?.content ?? null,
+    };
+  });
+  check('disband 후 자식 보존', afterDisband.textA && afterDisband.nestedB && afterDisband.content === '보존 텍스트 A');
+}
+
+console.log('\n10. 컨테이너 내부 lockup (전체 트리 스냅샷)');
+await reset();
+{
+  const uid = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['nested-a', 'nested-a2']));
+  check('컨테이너 내부 lockup 생성', typeof uid === 'string' && uid.length > 0);
+  const state = await page.evaluate((lockupUid) => {
+    const doc = document.getElementById('doc');
+    doc.layout();
+    const data = doc.data;
+    const lockup = (data.lockups ?? []).find(entry => entry.uid === lockupUid);
+    return {
+      lockups: (data.lockups ?? []).length,
+      parentId: lockup?.parentId ?? null,
+      memberIds: lockup?.memberIds ?? null,
+    };
+  }, uid);
+  check('컨테이너 lockup이 layout 후에도 유지', state.lockups === 1 && state.parentId === 'frame-container');
+  check('memberIds 부모 순서 정렬', JSON.stringify(state.memberIds) === JSON.stringify(['nested-a', 'nested-a2']));
+}
+
+console.log('\n11. absolute lockup reparent — 상대 간격 보존');
+await reset();
+{
+  const uid = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-c', 'frame-d']));
+  const before = await readLockup(uid);
+  const from = await rectOf('frame-c');
+  const p2 = await rectOf('doc-p2');
+  await drag(from, { x: p2.x + 8, y: p2.y + 40, w: 1, h: 1 });
+  const after = await readLockup(uid);
+  check('absolute reparent: 두 멤버 p2 소속', after.c?.pageId === 'doc-p2' && after.d?.pageId === 'doc-p2');
+  check('absolute reparent: 상대 간격 보존', Math.abs((after.d.left - after.c.left) - (before.d.left - before.c.left)) < 0.01,
+    `gap=${after.d.left - after.c.left}, before=${before.d.left - before.c.left}`);
+  check('absolute reparent: lockup parentId 갱신', after.lockup?.parentId === 'doc-p2');
+}
+
+console.log('\n12. 우클릭 확장 / 부분 선택 nudge 차단');
+await reset();
+{
+  const uid = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-a', 'frame-b']));
+  await page.evaluate(() => document.getElementById('doc').editManager.clearLayoutSelection(false));
+  const rectA = await rectOf('frame-a');
+  await page.mouse.click(rectA.x + rectA.w / 2, rectA.y + rectA.h / 2, { button: 'right' });
+  await page.waitForTimeout(120);
+  const selected = await page.evaluate(() => ({
+    a: document.getElementById('frame-a').hasAttribute('selected'),
+    b: document.getElementById('frame-b').hasAttribute('selected'),
+  }));
+  check('우클릭 → lockup 전체 선택', selected.a === true && selected.b === true);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(80);
+
+  await page.evaluate(() => {
+    const manager = document.getElementById('doc').editManager;
+    manager.clearLayoutSelection(false);
+    manager.selectLayout('frame-a');
+  });
+  const before = await readLockup(uid);
+  await page.evaluate(() => document.getElementById('doc').editManager.nudgeSelectedLayouts(0, 1, 1, 10, false));
+  const after = await readLockup(uid);
+  check('부분 선택 nudge는 lockup 멤버를 이동하지 않는다', after.a.top === before.a.top,
+    `before=${before.a.top}, after=${after.a.top}`);
+}
+
+console.log('\n13. Ctrl+드래그 후 Escape — 전 멤버 복원');
+await reset();
+{
+  const uid = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-a', 'frame-b']));
+  await page.evaluate(() => document.getElementById('doc').editManager.clearLayoutSelection(false));
+  const before = await readLockup(uid);
+  const from = await rectOf('frame-a');
+  await page.keyboard.down('Control');
+  await page.mouse.move(from.x + from.w / 2, from.y + from.h / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + from.w / 2, from.y + from.h / 2 + 100, { steps: 6 });
+  await page.waitForTimeout(100);
+  await page.keyboard.press('Escape');
+  await page.keyboard.up('Control');
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  const after = await readLockup(uid);
+  check('Escape 후 두 멤버 모두 원위치', after.a.top === before.a.top && after.b.top === before.b.top,
+    `a=${after.a.top}/${before.a.top}, b=${after.b.top}/${before.b.top}`);
+}
+
+console.log('\n14. 페이지 삭제 prune / 새 페이지 lockup 재주입');
+await reset();
+{
+  const uid = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-a', 'frame-b']));
+  const snapshot = await page.evaluate(() => structuredClone(document.getElementById('doc').data));
+  await page.evaluate(() => document.getElementById('doc').removeChildData('doc-p1'));
+  const afterDelete = await readLockup(uid);
+  check('페이지 삭제 후 고아 lockup 제거', afterDelete.lockups.length === 0);
+
+  await page.evaluate((data) => {
+    const doc = document.getElementById('doc');
+    doc.data = data;
+    doc.layout();
+  }, snapshot);
+  const afterInject = await readLockup(uid);
+  check('삭제 페이지 재주입 시 lockup 유지', afterInject.lockups.length === 1, `lockups=${afterInject.lockups.length}`);
+  check('재주입 멤버 lockupId 유지', afterInject.a?.lockupId === uid && afterInject.b?.lockupId === uid);
+  check('재주입 멤버 선택/공유 z 유지', afterInject.a?.zIndex === afterInject.b?.zIndex);
+}
+
+console.log('\n15. 미선택 lockup Ctrl+드래그 — 전체 유닛 reparent');
+await reset();
+{
+  const uid = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-a', 'frame-b']));
+  await page.evaluate(() => document.getElementById('doc').editManager.clearLayoutSelection(false));
+  const before = await readLockup(uid);
+  await page.evaluate(() => {
+    document.getElementById('doc').editManager.layoutEditMode = { type: 'reparent' };
+  });
+  const from = await rectOf('frame-a');
+  const p2 = await rectOf('doc-p2');
+  await page.keyboard.down('Control');
+  await drag(from, { x: p2.x + 4, y: p2.y + p2.h * 0.5, w: 1, h: 1 });
+  await page.keyboard.up('Control');
+  const after = await readLockup(uid);
+  check('Ctrl+드래그: 두 멤버 p2 소속', after.a?.pageId === 'doc-p2' && after.b?.pageId === 'doc-p2',
+    `a=${after.a?.pageId}, b=${after.b?.pageId}`);
+  check('Ctrl+드래그: 상대 간격 보존', Math.abs((after.b.left - after.a.left) - (before.b.left - before.a.left)) < 0.01,
+    `gap=${after.b.left - after.a.left}, before=${before.b.left - before.a.left}`);
+  check('Ctrl+드래그: 멤버 전원 선택', after.a?.selected === true && after.b?.selected === true);
+}
+
+console.log('\n16. 비앵커 멤버 Shift+드래그 — 축 고정');
+await reset();
+{
+  const uid = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-c', 'frame-d']));
+  await page.evaluate(() => document.getElementById('doc').editManager.clearLayoutSelection(false));
+  const before = await readLockup(uid);
+  await page.evaluate(() => { document.getElementById('doc').editManager.snapEnabled = false; });
+  const from = await rectOf('frame-d');
+  await page.keyboard.down('Shift');
+  await page.mouse.move(from.x + from.w / 2, from.y + from.h / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + from.w / 2 + 80, from.y + from.h / 2 + 8, { steps: 8 });
+  await page.waitForTimeout(100);
+  await page.mouse.up();
+  await page.keyboard.up('Shift');
+  await page.waitForTimeout(200);
+  const after = await readLockup(uid);
+  check('Shift: 두 멤버 top 불변', after.c.top === before.c.top && after.d.top === before.d.top,
+    `c=${after.c.top}/${before.c.top}, d=${after.d.top}/${before.d.top}`);
+  check('Shift: 두 멤버 left 델타 동일', Math.abs((after.c.left - before.c.left) - (after.d.left - before.d.left)) < 0.01,
+    `dc=${after.c.left - before.c.left}, dd=${after.d.left - before.d.left}`);
+  check('Shift: 실제 수평 이동 발생', after.c.left !== before.c.left);
+}
+
+console.log('\n17. 컨테이너 Alt+드래그 — 자손 lockupId 제거');
+await reset();
+{
+  const uid = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['nested-a', 'nested-a2']));
+  const from = await rectOf('frame-container');
+  await page.keyboard.down('Alt');
+  await page.mouse.move(from.x + from.w / 2, from.y + from.h / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + from.w / 2, from.y + from.h / 2 + 80, { steps: 8 });
+  await page.waitForTimeout(100);
+  await page.mouse.up();
+  await page.keyboard.up('Alt');
+  await page.waitForTimeout(250);
+  const result = await page.evaluate((lockupUid) => {
+    const data = document.getElementById('doc').data;
+    let count = 0;
+    const walk = (frame) => {
+      if (!frame || typeof frame !== 'object') return;
+      if (frame.lockupId) count++;
+      if (Array.isArray(frame.children)) frame.children.forEach(walk);
+    };
+    for (const page of data.pages ?? []) (page.children ?? []).forEach(walk);
+    const lockup = (data.lockups ?? []).find(entry => entry.uid === lockupUid);
+    return { count, lockups: (data.lockups ?? []).length, uidPresent: !!lockup };
+  }, uid);
+  check('Alt+드래그 후 원본 lockup만 유지', result.lockups === 1 && result.uidPresent);
+  check('복제 자손에 lockupId가 남지 않는다', result.count === 2, `lockupId count=${result.count}`);
+}
+
+console.log('\n18. 유니온 비수용 reparent 거부 — 부분 이동 없음');
+await reset();
+{
+  const uid = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-a', 'frame-b']));
+  await page.evaluate(() => document.getElementById('doc').editManager.clearLayoutSelection(false));
+  const before = await readLockup(uid);
+  await page.evaluate(() => {
+    document.getElementById('doc').editManager.layoutEditMode = { type: 'reparent' };
+  });
+  const from = await rectOf('frame-a');
+  const p2 = await rectOf('doc-p2');
+  await drag(from, { x: p2.x + p2.w * 0.5, y: p2.y + p2.h * 0.5, w: 1, h: 1 });
+  const after = await readLockup(uid);
+  check('유니온 비수용 드롭은 p1에 유지', after.a?.pageId === 'doc-p1' && after.b?.pageId === 'doc-p1',
+    `a=${after.a?.pageId}, b=${after.b?.pageId}`);
+  check('유니온 비수용 드롭은 위치/간격 불변',
+    after.a?.left === before.a.left && after.b?.left === before.b.left
+    && after.a?.top === before.a.top && after.b?.top === before.b.top,
+    `a=${after.a?.left},${after.a?.top} b=${after.b?.left},${after.b?.top}`);
+  check('유니온 비수용 드롭 후 lockup 유지', after.lockups.length === 1 && after.a?.lockupId === uid);
+}
+
+console.log('\n19. Tab/Shift+Tab — lockup 유닛 순회');
+await reset();
+{
+  const uid = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-a', 'frame-b']));
+  const order = await page.evaluate(() => {
+    const manager = document.getElementById('doc').editManager;
+    const candidates = [];
+    manager._flattenFramees(document.getElementById('doc'), candidates);
+    return candidates.map(candidate => candidate.id || '').filter(Boolean);
+  });
+  const memberIds = await page.evaluate((lockupUid) => {
+    const data = document.getElementById('doc').data;
+    return (data.lockups ?? []).find(entry => entry.uid === lockupUid)?.memberIds ?? [];
+  }, uid);
+  const memberSet = new Set(memberIds);
+  const memberIndices = order
+    .map((id, index) => (memberSet.has(id) ? index : -1))
+    .filter(index => index >= 0);
+  const after = order.slice(Math.max(...memberIndices) + 1).find(id => !memberSet.has(id))
+    ?? order.find(id => !memberSet.has(id));
+  const before = order.slice(0, Math.min(...memberIndices)).reverse().find(id => !memberSet.has(id))
+    ?? [...order].reverse().find(id => !memberSet.has(id));
+
+  await page.evaluate((lockupUid) => document.getElementById('doc').editManager.selectLockup(lockupUid, false), uid);
+  const forward = await page.evaluate(() => {
+    const manager = document.getElementById('doc').editManager;
+    const ok = manager.navigateByTab(false);
+    return { ok, selected: manager.selectedLayouts.map(layout => layout.id).filter(Boolean) };
+  });
+  check('Tab이 lockup 다음 유닛으로 이동', forward.ok === true && forward.selected.length === 1 && forward.selected[0] === after,
+    `selected=${forward.selected.join(',')}, expected=${after}`);
+
+  await page.evaluate((lockupUid) => document.getElementById('doc').editManager.selectLockup(lockupUid, false), uid);
+  const backward = await page.evaluate(() => {
+    const manager = document.getElementById('doc').editManager;
+    const ok = manager.navigateByTab(true);
+    return { ok, selected: manager.selectedLayouts.map(layout => layout.id).filter(Boolean) };
+  });
+  check('Shift+Tab이 lockup 이전 유닛으로 이동', backward.ok === true && backward.selected.length === 1 && backward.selected[0] === before,
+    `selected=${backward.selected.join(',')}, expected=${before}`);
+}
+
+await page.evaluate(() => { document.getElementById('doc').editManager.clearLayoutSelection(false); });
+check('페이지 런타임 에러 없음', pageErrors.length === 0, pageErrors.join(' | '));
+
+console.log(`\n결과: ${passCount} passed, ${failCount} failed\n`);
+if (failCount > 0) {
+  console.log('실패 항목:', failures.join(', '));
+  process.exitCode = 1;
+}
+
+await browser.close();
+if (server) server.kill();

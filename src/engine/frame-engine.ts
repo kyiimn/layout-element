@@ -215,10 +215,30 @@ export class FrameEngine {
     // 정규화한다 — `rotation: 0`이 data round-trip에 영구 고착되는 것을 방지.
     // `undefined` 주입도 소거한다 — `{ rotation: undefined }` 스프레드는
     // 키가 존재하게 만들어 (in 연산자 참) round-trip byte-identity가 깨진다.
-    this._data = this._normalizeRotation(d);
+    this._data = this._normalizeOptionalFields(d);
     if (cacheInvalidating) {
       this._generation++;
     }
+  }
+
+  /**
+   * 선택 필드의 omit-when-undefined 규약을 적용한다.
+   *
+   * `rotation`은 0/undefined를 소거하고, `lockupId`는 undefined 키를 소거한다.
+   * 키가 남으면 spread 기반 `extractData`가 `lockupId: undefined`를 방출해
+   * lockup 미사용 문서의 byte-identity가 깨진다.
+   *
+   * @param d - 주입 프레임 데이터
+   * @returns 선택 필드가 정규화된 프레임 데이터
+   * @throws 없음
+   */
+  private _normalizeOptionalFields(d: FrameData): FrameData {
+    const normalized = this._normalizeRotation(d);
+    if (normalized.lockupId !== undefined) return normalized;
+    if (!('lockupId' in normalized)) return normalized;
+    const rest = { ...normalized };
+    delete rest.lockupId;
+    return rest;
   }
 
   /** rotation이 0 또는 undefined인 경우 필드를 소거한다 (omit-when-zero 규약). */

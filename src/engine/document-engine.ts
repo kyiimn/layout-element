@@ -14,7 +14,7 @@
  * @file src/engine/document-engine.ts
  */
 
-import { DocumentData, PageData, FrameData, normalizeDocumentData } from "@/types";
+import { DocumentData, LockupData, PageData, FrameData, normalizeDocumentData } from "@/types";
 import { ParagraphStyle, TextStyle } from "@/types";
 import type { AbsRect, FlipLayoutOptions, FontLoaderEngine, ColorRegistryEngine } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
@@ -29,10 +29,9 @@ import {
   type CrossPageResolution,
 } from "./cross-page-span";
 import { getOverlayWrapMode } from "./overlay-filter";
-import type { CrossPageSpanOverride } from "./frame-engine";
+import { FrameEngine, type CrossPageSpanOverride } from "./frame-engine";
 import { TransientOverlay } from "./transient-overlay";
 import { TextFrameEngine } from "./text-frame-engine";
-import type { FrameEngine } from "./frame-engine";
 import { checkTextWrapMm } from "./overlap-engine";
 import type { ImageEngine } from "./image-engine";
 import type { TableEngine } from "./table-engine";
@@ -172,6 +171,60 @@ export class DocumentEngine {
   /** 정규화된 페이지 데이터 배열 (단일 소스) */
   get pages(): PageData[] {
     return this._data.pages ?? [];
+  }
+
+  /**
+   * 정규화된 lockup 레지스트리 (단일 소스: `_data.lockups`).
+   *
+   * z는 lockup에 저장하지 않는다 — 멤버 전원이 동일 `zIndex`를 보유한다.
+   *
+   * @returns lockup 배열 (없으면 빈 배열)
+   * @throws 없음
+   */
+  get lockups(): LockupData[] {
+    return this._data.lockups ?? [];
+  }
+
+  /**
+   * lockup 레지스트리를 엔진의 전체 페이지 트리 기준으로 재검증해 설정한다.
+   *
+   * `LayoutDocumentElement._layoutStructure()`가 DOM 얕은 수집본으로 `data`를
+   * 재구성할 때 기존 lockup을 보존하기 위한 경로다. 검증은 페이지 엔진의
+   * committed `extractData`(자식 포함)를 기준으로 수행한다.
+   *
+   * @param lockups - 설정할 lockup 배열
+   * @param validate - true면 페이지 엔진 트리와 대조해 무효 엔트리를 prune한다.
+   *   `false`는 `_layoutStructure()`처럼 페이지 엔진 편입 전 보존 경로에서만 쓴다.
+   * @throws 없음 — 무효 엔트리는 정규화가 drop한다
+   */
+  setLockups(lockups: LockupData[], validate = true): void {
+    const next = { ...this._data };
+    if (lockups.length === 0) {
+      delete next.lockups;
+      this._data = next;
+      return;
+    }
+    if (!validate) {
+      next.lockups = lockups;
+      this._data = next;
+      return;
+    }
+    let pages: PageData[] = [];
+    try {
+      this.ensureCommitted();
+      pages = this._pageEngines.map(pageEngine => pageEngine.extractData);
+    } catch (error) {
+      console.warn('[lockup] engine lockup validation failed', error);
+    }
+    if (pages.length === 0) {
+      next.lockups = lockups;
+      this._data = next;
+      return;
+    }
+    const normalized = normalizeDocumentData({ ...this._data, pages, lockups });
+    if (normalized.lockups && normalized.lockups.length > 0) next.lockups = normalized.lockups;
+    else delete next.lockups;
+    this._data = next;
   }
 
   get ppm(): number { return this._ppm; }
@@ -807,6 +860,58 @@ export class DocumentEngine {
       }
     }
     return out;
+  }
+
+  /**
+   * lockup uid로 레지스트리 엔트리를 조회한다.
+   *
+   * @param uid - lockup id
+   * @returns 일치하는 lockup 또는 undefined
+   * @throws 없음
+   * @example
+   * ```ts
+   * const lockup = engine.getLockup('lockup-1');
+   * ```
+   */
+  getLockup(uid: string): LockupData | undefined {
+    return this.lockups.find(lockup => lockup.uid === uid);
+  }
+
+  /**
+   * 프레임 id가 속한 lockup을 조회한다.
+   *
+   * @param frameId - 프레임 id
+   * @returns 소속 lockup 또는 undefined
+   * @throws 없음
+   * @example
+   * ```ts
+   * const lockup = engine.getLockupOfFrame('frame-a');
+   * ```
+   */
+  getLockupOfFrame(frameId: string): LockupData | undefined {
+    return this.lockups.find(lockup => lockup.memberIds.includes(frameId));
+  }
+
+  /**
+   * lockup의 멤버 프레임 엔진을 `memberIds` 순서대로 반환한다.
+   *
+   * @param uid - lockup id
+   * @returns 멤버 FrameEngine 배열 (미발견 id는 건너뛴다)
+   * @throws 없음
+   * @example
+   * ```ts
+   * const members = engine.getLockupMembers('lockup-1');
+   * ```
+   */
+  getLockupMembers(uid: string): FrameEngine[] {
+    const lockup = this.getLockup(uid);
+    if (!lockup) return [];
+    const members: FrameEngine[] = [];
+    for (const memberId of lockup.memberIds) {
+      const engine = this.findEngineById(memberId);
+      if (engine instanceof FrameEngine) members.push(engine);
+    }
+    return members;
   }
 
   /**

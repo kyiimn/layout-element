@@ -4047,3 +4047,24 @@ const postData = engine.printPostData;
 - **lock 의미**: 프레임 자신과 모든 자손이 drag/resize/text edit에서 제외됨.
 - **편집기 자동 생성**: `textFrame.editableText = true` 시 `TextEditController`가 자동 생성되고 `EditManager`에 등록.
 - **React 사용자**: [`REACT_COMPONENT.md`](./REACT_COMPONENT.md) 참고.
+
+---
+
+## Frame Lockup API
+
+`DocumentData.lockups[]`가 단일 소스이고 `FrameData.lockupId`는 파생 인덱스다.
+
+| API | 설명 |
+|---|---|
+| `createLockup(memberIds)` | §6.1 검증 후 생성. 공유 z = max(멤버 z). uid 반환/실패 null |
+| `disbandLockup(uid)` | 레지스트리·`lockupId` 제거. z 무연산 |
+| `selectLockup(uid, additive)` | lockup 전체 선택/토글 |
+| `getLockupState()` | 선택이 한 lockup 전체일 때 엔트리 반환 |
+| `getLockupOfFrame(frameId)` | 프레임 소속 lockup 조회 |
+| `getLockupMembers(uid)` | 멤버 프레임 요소 목록 |
+| `validateLockupCreation(memberIds)` | `{ ok }` 또는 `{ ok:false, code }` |
+| `convertLockupPosition(uid, target)` | 단위 position 변환(union fit 거부) |
+| `pruneLockups()` | 멤버<2/orphan 엔트리 prune + 1회 커밋 |
+
+이벤트: `lockupChange` (`EDITING_EVENTS.md` §19).
+검증: `scripts/verify-lockup.mjs`, `scripts/verify-lockup-edit.mjs`.

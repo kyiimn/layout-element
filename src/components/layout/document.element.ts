@@ -268,8 +268,14 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       );
       this._engine.crossPageSpan = this._crossPageSpan;
     } else {
+      const existingLockups = this._engine.lockups;
       this._engine.data = docData;
       this._engine.ppm = this._ppm;
+      // 페이지 엔진은 아직 이번 사이클에 편입되기 전이므로 검증하지 않고 보존만 한다.
+      // 검증은 `layout()`에서 `adoptPageEngines` 이후에 수행한다 — stale
+      // `_pageEngines` 기준으로 prune하면 새 페이지의 lockup이 증발하고 삭제된
+      // 페이지의 고아 lockup이 잔류한다.
+      if (existingLockups.length > 0) this._engine.setLockups(existingLockups, false);
     }
 
     return this;
@@ -313,6 +319,11 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       this._engine?.adoptPageEngines(
         allPageElements.map(e => e.engine).filter((e): e is PageEngine => e !== undefined),
       );
+      // 편입된 페이지 엔진 트리 기준으로 lockup 레지스트리를 재검증한다 —
+      // 새 페이지 lockup 유지 + 삭제 페이지 고아 lockup prune.
+      if (this._engine && this._engine.lockups.length > 0) {
+        this._engine.setLockups(this._engine.lockups);
+      }
       this._engine?.layout();
       this._syncThreadtextFramesToDom();
       this._syncCrossPageDomState();

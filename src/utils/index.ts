@@ -3,6 +3,7 @@ export * from "./append-byline";
 export * from "./clone-layout-data";
 export * from "./gen-uuid";
 export * from "./host-transform";
+export * from "./lockup-delta";
 export * from "./measure-ppm";
 export * from "./resolve-paragraph-ppm";
 export * from "./page-mount-manager";

@@ -188,3 +188,33 @@ export interface ImagePropertyChangeEventDetail {
    */
   source: 'drag' | 'wheel' | 'programmatic';
 }
+
+/**
+ * lockup 변경 이벤트 상세 정보.
+ *
+ * `lockupChange` 이벤트는 `EditManager.createLockup`/`disbandLockup`과
+ * lockup 단위 구조 변경(reparent/position/z 재정렬)이 문서 데이터를 1회
+ * 커밋한 뒤 발생한다.
+ *
+ * @example
+ * ```ts
+ * manager.addEventListener('lockupChange', (event) => {
+ *   const detail = event.lockupDetail!;
+ *   if (detail.operation === 'create') console.log(detail.uid, detail.memberIds);
+ * });
+ * ```
+ */
+export type LockupChangeEventDetail = {
+  /** 변경 종류 */
+  operation: 'create' | 'update' | 'delete';
+  /** lockup id */
+  uid: string;
+  /** 변경 후 부모 id */
+  parentId: string;
+  /** 변경 후 멤버 id 목록 (부모 children 순서) */
+  memberIds: string[];
+  /** 변경 전 멤버 id 목록 (update/delete에서 유용) */
+  previousMemberIds?: string[];
+  /** 변경 전 부모 id (reparent에서 유용) */
+  previousParentId?: string;
+};

@@ -514,3 +514,14 @@ containerLineCount = floor(editableHeight / lineHeight) + 1
 ### 8.5 React 래퍼 변경 후 빌드 검증
 
 - `src/react/` 수정 후 `npm run build` 실행. IIFE + React ESM 빌드 모두 성공 확인.
+
+---
+
+## 9. FRAME LOCKUP {#lockup}
+
+- lockup 멤버는 **동일 z**를 공유한다. 레지스트리에 z를 저장하지 않는다.
+- `FrameData.lockupId` 변경은 레이아웃 무효화(`_generation`/`_dirty`)를 유발하지 않는다.
+- z 재정렬 시 lockup은 한 유닛이다. 멤버별로 순서를 계산하지 않는다.
+- lockup은 `lock`(편집 잠금)과 무관하다. lockup 구현이 `lock`을 설정/해제하지 않는다.
+- 멤버 개별 reparent/position 변환 금지 — lockup 단위 API만 사용한다.
+- 신규 도메인 식별자로 `group`을 사용하지 않는다(기존 role/마운트 그룹과 충돌).

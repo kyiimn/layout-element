@@ -59,6 +59,8 @@ export class LayoutFrameElement extends HTMLElement {
   private _role?: FrameRole;
   private _contentUid?: string;
   private _groupMember?: string;
+  /** 소속 lockup id (파생 인덱스, omit-when-undefined). */
+  private _lockupId?: string;
   private _priority?: number;
   private _lock: boolean = false;
   private _editableLayout: boolean = false;
@@ -249,6 +251,7 @@ export class LayoutFrameElement extends HTMLElement {
       priority: this._priority,
       lock: this._lock || undefined,
       rotation: this._rotation,
+      ...(this._lockupId ? { lockupId: this._lockupId } : {}),
       ...(this._crossPage ? { crossPage: this._crossPage } : {}),
     };
 
@@ -499,6 +502,8 @@ export class LayoutFrameElement extends HTMLElement {
       // "내용이 비어 있음"을 표시한다. pointer-events는 none이라 편집 이벤트를 가로채지 않는다.
       styleEl.sheet.insertRule('@media screen { .empty-guide { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; display: none; } }', 28);
       styleEl.sheet.insertRule('@media screen { :host([show-placeholder-borders][empty]) .empty-guide { display: block; } }', 29);
+      styleEl.sheet.insertRule('@media screen { :host([lockup-selected]) { outline: red dashed 1px !important; outline-offset: -1px !important; box-shadow: none !important; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { :host([lockup-selected]) .resize-handle { display: none !important; } }', styleEl.sheet.cssRules.length);
 
       const threadPortRules = [
         `@media screen { .thread-port { position: absolute; width: 10px; height: 10px; box-sizing: border-box; border: 1px solid #4a90d9; background: #ffffff; border-radius: 2px; z-index: ${Z_INDEX_THREAD_PORT}; pointer-events: auto; display: none; cursor: crosshair; } }`,
@@ -1085,6 +1090,7 @@ export class LayoutFrameElement extends HTMLElement {
       if (data.role !== undefined) this.role = data.role;
       if (data.contentUid !== undefined) this.contentUid = data.contentUid;
       if (data.groupMember !== undefined) this.groupMember = data.groupMember.split(',').filter(s => s.length > 0);
+      this._lockupId = data.lockupId || undefined;
       if (data.priority !== undefined) this.priority = data.priority;
       // `lock`은 명시적으로 `true`일 때만 잠금. `undefined`/`false`는 모두 잠금 해제.
       // role 전환(viewer→layout 등) 시 setFrameLockDeep(false)가 `delete next.lock`으로
@@ -1442,6 +1448,7 @@ export class LayoutFrameElement extends HTMLElement {
       priority: this._priority,
       lock: this._lock || undefined,
       rotation: this._rotation,
+      ...(this._lockupId ? { lockupId: this._lockupId } : {}),
       ...(this._crossPage ? { crossPage: this._crossPage } : {}),
     };
     this._engine.data = frameData;
@@ -1483,8 +1490,28 @@ export class LayoutFrameElement extends HTMLElement {
       priority: this.priority,
       lock: this._lock || undefined,
       rotation: this._rotation,
+      ...(this._lockupId ? { lockupId: this._lockupId } : {}),
       ...(this._crossPage ? { crossPage: this._crossPage } : {}),
     };
+  }
+
+  /**
+   * 소속 lockup id (파생 인덱스).
+   *
+   * lockup 변경은 기하·z를 바꾸지 않으므로 `layout()`을 호출하지 않는다 —
+   * 엔진 데이터만 동기화한다.
+   *
+   * @returns lockup id 또는 undefined
+   * @throws 없음
+   */
+  get lockupId(): string | undefined {
+    return this._lockupId;
+  }
+
+  set lockupId(value: string | undefined) {
+    if (this._lockupId === value) return;
+    this._lockupId = value;
+    this._syncEngineFrameData();
   }
 
   get crossPage(): CrossPageDescriptor | undefined { return this._crossPage; }

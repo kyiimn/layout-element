@@ -2839,3 +2839,37 @@ top handle:
 5. **일시 de-span(null) 프리뷰 — 금지**(단일 면 오버라이드 사용, § 13.4).
 6. **스팬 시작 rect의 `getBoundingClientRect()` 직접 캡처 — 금지**(회전 AABB 부풀림 — `_captureSpanStartRect` 스켈레톤 재구성 사용, § 9.1.8).
 7. **콘텐츠 엔진의 걸침 인지 코딩 — 금지**(콘텐츠는 부모의 해석 기하만 소비 — C-2, `ENGINE.md` § 14.7).
+
+---
+
+## 14. FRAME LOCKUP (편집)
+
+### 14.1 선택
+
+- 멤버 클릭/드래그 시작 시 lockup 전체로 선택을 확장한다.
+- Ctrl/Cmd+클릭은 lockup 전체 토글(전원 선택 시 전원 해제).
+- 텍스트 편집 모드에서는 확장하지 않는다 — 문단 포커스/IME 경로 불변.
+- `lockup-selected`(휘발성) 속성 + 점선 아웃라인. 리사이즈 핸들은 CSS로
+  숨기고 `_startResize`에서 2차 차단한다. `editable-layout`은 끄지 않는다.
+
+### 14.2 이동·nudge
+
+- 앵커(멤버 union bbox)에 대해서만 1회 스냅하고 전 멤버에 동일 델타를 적용한다.
+- union이 부모 경계를 벗어나면 전체를 균일 시프트한다(`clampLockupDelta`).
+- 개별 멤버 스냅 금지(상대 배치 드리프트).
+
+### 14.3 reparent·position·z
+
+- lockup 단위 reparent만 허용한다. union fit 실패 시 전체 거부(무변경).
+  대상 컨테이너의 형제 max+1 z를 전 멤버에 부여하고 레지스트리 `parentId`를 갱신한다.
+- position 변환도 단위로 수행한다. absolute→static은 union 좌상단 앵커 스냅 +
+  동일 열/행 델타, z 불변.
+- z 재정렬은 lockup을 한 유닛으로 취급한다(호스트 `applyZIndexOrderChange`).
+- 멤버 삭제로 2개 미만이 되면 `pruneLockups()`가 자동 해제한다.
+
+### 14.4 DO NOT
+
+1. 멤버별 개별 reparent/스냅 — 금지.
+2. `editable-layout`을 꺼서 핸들 숨김 — 금지.
+3. 텍스트 모드 선택 경로에 확장 삽입 — 금지.
+4. 부분 적용 — 금지(전부 또는 무변경).

@@ -1541,3 +1541,22 @@ setter) → 체인 재배치 → DOM 동기화 → 방출 프레임 초기화 �
 
 **관련 타입**: `ThreadChangeEventDetail`, `ThreadChangeKind`, `ThreadRejectReason`,
 `ThreadTarget`, `ThreadFrameState` (`src/types/edit/thread-change.type.ts`).
+
+---
+
+## 19. lockupChange
+
+lockup 구조 변경(생성/해제/reparent/position)이 **문서 데이터 1회 커밋**을 마친 뒤
+1회 발생한다. 재진입 가드(`_dispatching`)를 준수한다.
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `operation` | `'create' \| 'update' \| 'delete'` | 변경 종류 |
+| `uid` | `string` | lockup id |
+| `parentId` | `string` | 변경 후 부모 id |
+| `memberIds` | `string[]` | 변경 후 멤버 (부모 children 순서) |
+| `previousMemberIds?` | `string[]` | 변경 전 멤버 |
+| `previousParentId?` | `string` | 변경 전 부모 |
+
+호스트는 `layoutMove`/`layoutAdd`/`layoutRemove`와 동일한 rAF 병합·JSON dedupe
+경로로 1 undo 스텝을 만든다. payload는 `event.lockupDetail`에 담긴다.

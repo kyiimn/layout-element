@@ -18,8 +18,14 @@ import { clipRangeTotextFrame, computeThreadSelectionMaskRects, clampOffsetToThr
 import type { LayoutSelectionElement } from "@/components/edit/selection.element";
 import { SelectionRange } from "@/types/edit";
 import type { StorySelectionState } from "@/types/edit";
-import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState } from "@/types/edit";
+import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail } from "@/types/edit";
 import type { StoryData } from "@/types";
+import type { DocumentData, LockupData, LockupValidationResult, FramePosition } from "@/types";
+import { normalizeDocumentData } from "@/types";
+import { buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, validateLockupCreation as validateLockupCreationInDocument } from "@/engine";
+import { genUUID } from "@/utils/gen-uuid";
+import { clampLockupDelta } from "@/utils/lockup-delta";
+import { mmToColumns, mmToColumnsCeil, snapMmToGrid } from "@/utils/static-grid-containment";
 import type { FrameRole } from "@/types/layout";
 import { LayoutImageElement } from "@/components/layout/image.element";
 import { ImageEditController } from "./image-edit-controller";
@@ -27,6 +33,18 @@ import { DEFAULT_SHORTCUT_METRIC_STEPS, TEXT_INLINE_STYLE_FIELDS, type ShortcutM
 
 /** 레이아웃 편집 대상 요소 (frame 및 TD) */
 export type LayoutElement = LayoutFrameElement | LayoutTableCellElement;
+
+/**
+ * lockup 커밋 대상 문서 요소의 최소 계약.
+ *
+ * `_rawData()`는 DOM 현재 상태(프레임 lockupId 포함)를 조립하므로 lockup
+ * 구조 변경의 커밋 소스로 사용한다. `data` setter가 문서 1회 커밋이다.
+ */
+type LockupCommitHost = HTMLElement & {
+  _rawData(): DocumentData;
+  data: DocumentData;
+  engine?: DocumentEngine;
+};
 
 /**
  * flatten 순회 컨테이너 최소 계약 (items + localName).
@@ -65,7 +83,8 @@ export type EditManagerEventType =
   | 'imageMove'
   | 'imageResize'
   | 'imagePropertyChange'
-  | 'threadChange';
+  | 'threadChange'
+  | 'lockupChange';
 
 /**
  * 글로벌 편집 관리 이벤트.
@@ -161,6 +180,8 @@ export interface EditManagerEvent {
   imagePropertyDetail?: ImagePropertyChangeEventDetail;
   /** 스레드 변경 상세 정보 (threadChange 이벤트에서만) */
   threadChangeDetail?: ThreadChangeEventDetail;
+  /** lockup 변경 상세 정보 (lockupChange 이벤트에서만) */
+  lockupDetail?: LockupChangeEventDetail;
 }
 
 /**
@@ -3891,6 +3912,16 @@ export class EditManager {
 
     const mm = shiftKey ? shiftDeltaMm : deltaMm;
 
+    const lockup = this.getLockupState();
+    if (lockup) {
+      const members = this.getLockupMembers(lockup.uid);
+      if (members.length >= 2) {
+        this._nudgeLockup(members, directionX, directionY, mm);
+        return;
+      }
+    }
+    if (targets.some(frame => frame.lockupId !== undefined)) return;
+
     for (const frame of targets) {
       const prevLeft = frame.left;
       const prevTop = frame.top;
@@ -3918,6 +3949,67 @@ export class EditManager {
 
       if (frame.left !== prevLeft || frame.top !== prevTop) {
         this._dispatchLayoutMove(frame, prevLeft, prevTop, frame.left, frame.top, false);
+      }
+    }
+  }
+
+  /**
+   * lockup 선택을 균일 델타로 누지 이동한다 (union 경계 클램프).
+   *
+   * @param members - lockup 멤버 프레임 요소
+   * @param directionX - 가로 방향 (-1, 0, 1)
+   * @param directionY - 세로 방향 (-1, 0, 1)
+   * @param mm - absolute 이동량 (mm)
+   * @throws 없음
+   */
+  private _nudgeLockup(
+    members: LayoutFrameElement[],
+    directionX: number,
+    directionY: number,
+    mm: number,
+  ): void {
+    const first = members[0];
+    if (!first) return;
+    const isAbsolute = first.position === 'absolute';
+    const deltaLeft = isAbsolute ? directionX * mm : directionX;
+    const deltaTop = isAbsolute ? directionY * mm : directionY;
+
+    const rects = members.map(member => ({
+      left: member.left + deltaLeft,
+      top: member.top + deltaTop,
+      width: member.width,
+      height: member.height,
+    }));
+
+    let bounds: Parameters<typeof clampLockupDelta>[3];
+    if (isAbsolute) {
+      bounds = {
+        mode: 'absolute',
+        parentWidth: first.inheritStyle?.parentWidth ?? 0,
+        parentHeight: first.parentModel
+          ? first.parentModel.contentHeight
+          : (first.inheritStyle?.parentHeight ?? 0),
+      };
+    } else {
+      const parentModel = first.parentModel;
+      if (!parentModel) return;
+      bounds = {
+        mode: 'static',
+        columnCount: parentModel.columnCount,
+        maxLineBottom: Math.floor(
+          (parentModel.editableTextHeight - parentModel.fontSize) / parentModel.lineHeight,
+        ) + 1,
+      };
+    }
+
+    const clamped = clampLockupDelta(rects, deltaLeft, deltaTop, bounds);
+    for (const member of members) {
+      const previousLeft = member.left;
+      const previousTop = member.top;
+      member.left = previousLeft + clamped.deltaLeft;
+      member.top = previousTop + clamped.deltaTop;
+      if (member.left !== previousLeft || member.top !== previousTop) {
+        this._dispatchLayoutMove(member, previousLeft, previousTop, member.left, member.top, false);
       }
     }
   }
@@ -4404,6 +4496,383 @@ export class EditManager {
   }
 
   /**
+   * 현재 선택이 정확히 한 lockup의 전체 멤버 집합과 일치하면 그 lockup을 반환한다.
+   *
+   * 부분 선택·혼합 선택(두 lockup)·비-frame 선택은 lockup 선택이 아니다.
+   *
+   * @returns lockup 엔트리 또는 null
+   * @throws 없음
+   * @example
+   * ```ts
+   * const lockup = manager.getLockupState();
+   * if (lockup) console.log(lockup.memberIds);
+   * ```
+   */
+  getLockupState(): LockupData | null {
+    if (this._selectedLayouts.length === 0) return null;
+    const host = this._resolveLockupCommitHost();
+    if (!host) return null;
+    const lockups = host.engine?.lockups ?? [];
+    if (lockups.length === 0) return null;
+
+    const frameIds: string[] = [];
+    for (const element of this._selectedLayouts) {
+      if (!(element instanceof LayoutFrameElement) || !element.id) return null;
+      frameIds.push(element.id);
+    }
+    const frameIdSet = new Set(frameIds);
+    return lockups.find(lockup =>
+      lockup.memberIds.length === frameIds.length
+      && lockup.memberIds.every(memberId => frameIdSet.has(memberId))) ?? null;
+  }
+
+  /**
+   * lockup 전체를 선택하거나(추가 선택) 토글한다.
+   *
+   * `additive`가 `false`면 lockup 멤버만 선택한다(기존 선택 교체).
+   * `additive`가 `true`면 전원이 이미 선택된 경우 전원 해제, 아니면 미선택
+   * 멤버만 추가한다(lockup 단위 토글).
+   *
+   * @param uid - lockup id
+   * @param additive - Ctrl/Cmd 추가 선택 여부
+   * @throws 없음
+   */
+  selectLockup(uid: string, additive: boolean): void {
+    const members = this.getLockupMembers(uid);
+    if (members.length < 2) return;
+    if (!additive) {
+      if (this.getLockupState()?.uid === uid) return;
+      this._setMultiSelect(false);
+      this.selectLayout(members);
+      return;
+    }
+    const allSelected = members.every(member => member.hasAttribute('selected'));
+    this._setMultiSelect(true);
+    if (allSelected) {
+      for (const member of members) this.selectLayout(member);
+    } else {
+      for (const member of members) {
+        if (!member.hasAttribute('selected')) this.selectLayout(member);
+      }
+    }
+    this._setMultiSelect(false);
+  }
+
+  /**
+   * 프레임 id가 속한 lockup을 조회한다.
+   *
+   * @param frameId - 프레임 id
+   * @returns 소속 lockup 또는 undefined
+   * @throws 없음
+   */
+  getLockupOfFrame(frameId: string): LockupData | undefined {
+    const host = this._resolveLockupCommitHost();
+    if (!host) return undefined;
+    const lockups = host.engine?.lockups ?? [];
+    return lockups.find(lockup => lockup.memberIds.includes(frameId));
+  }
+
+  /**
+   * lockup uid로 레지스트리 엔트리를 조회한다.
+   *
+   * @param uid - lockup id
+   * @returns lockup 엔트리 또는 undefined
+   * @throws 없음
+   */
+  getLockup(uid: string): LockupData | undefined {
+    const host = this._resolveLockupCommitHost();
+    if (!host) return undefined;
+    const lockups = host.engine?.lockups ?? [];
+    return lockups.find(lockup => lockup.uid === uid);
+  }
+
+  /**
+   * lockup 멤버 프레임 요소를 `memberIds` 순서대로 반환한다.
+   *
+   * @param uid - lockup id
+   * @returns 멤버 프레임 요소 배열 (미발견 id는 건너뛴다)
+   * @throws 없음
+   */
+  getLockupMembers(uid: string): LayoutFrameElement[] {
+    const lockup = this.getLockup(uid);
+    if (!lockup) return [];
+    const members: LayoutFrameElement[] = [];
+    for (const memberId of lockup.memberIds) {
+      const element = this._resolveLayoutElement(memberId);
+      if (element instanceof LayoutFrameElement) members.push(element);
+    }
+    return members;
+  }
+
+  /**
+   * lockup 생성 가능 여부를 §6.1 규칙으로 검증한다 (문서 무변경).
+   *
+   * @param memberIds - 선택된 프레임 id 목록
+   * @returns 통과 시 `{ ok: true }`, 위반 시 거부 코드
+   * @throws 없음
+   * @example
+   * ```ts
+   * if (manager.validateLockupCreation(ids).ok) manager.createLockup(ids);
+   * ```
+   */
+  validateLockupCreation(memberIds: readonly string[]): LockupValidationResult {
+    const host = this._resolveLockupCommitHost();
+    if (!host) return { ok: false, code: 'LOCKUP_NO_PARENT' };
+    const doc = this._readFullDocument(host);
+    if (!doc) return { ok: false, code: 'LOCKUP_NO_PARENT' };
+    return validateLockupCreationInDocument(doc, memberIds);
+  }
+
+  /**
+   * 선택한 프레임들을 하나의 lockup으로 묶는다.
+   *
+   * 멤버 전원에 공유 z(`max(멤버 zIndex)`)와 새 `lockupId`를 부여하고,
+   * 문서 데이터를 **1회 커밋**한 뒤 `lockupChange`를 1회 발생시킨다.
+   *
+   * @param memberIds - 묶을 프레임 id 목록 (≥2, 동일 부모·동일 position)
+   * @returns 생성된 lockup uid, 검증 실패/문서 호스트 부재 시 null
+   * @throws 없음 — 검증 실패는 null 반환으로 처리한다
+   * @example
+   * ```ts
+   * const uid = manager.createLockup(['frame-a', 'frame-b']);
+   * ```
+   */
+  createLockup(memberIds: readonly string[]): string | null {
+    const host = this._resolveLockupCommitHost();
+    if (!host) return null;
+    const doc = this._readFullDocument(host);
+    if (!doc) return null;
+    const uid = genUUID();
+    const built = buildLockupDocument(doc, memberIds, uid);
+    if (!built) return null;
+    host.data = built.document;
+    this._syncLockupSelectedAttribute();
+    this._dispatchLockupChange({
+      operation: 'create',
+      uid,
+      parentId: built.lockup.parentId,
+      memberIds: [...built.lockup.memberIds],
+    });
+    return uid;
+  }
+
+  /**
+   * lockup을 해제한다. z는 무연산이며 문서 데이터를 1회 커밋한다.
+   *
+   * @param uid - 해제할 lockup id
+   * @returns 해제 성공 여부 (미발견/문서 호스트 부재 시 false)
+   * @throws 없음
+   * @example
+   * ```ts
+   * manager.disbandLockup('lockup-1');
+   * ```
+   */
+  disbandLockup(uid: string): boolean {
+    const host = this._resolveLockupCommitHost();
+    if (!host) return false;
+    const doc = this._readFullDocument(host);
+    if (!doc) return false;
+    const built = buildDisbandLockupDocument(doc, uid);
+    if (!built) return false;
+    host.data = built.document;
+    this._syncLockupSelectedAttribute();
+    this._dispatchLockupChange({
+      operation: 'delete',
+      uid,
+      parentId: built.lockup.parentId,
+      memberIds: [...built.lockup.memberIds],
+    });
+    return true;
+  }
+
+  /**
+   * lockup 전체의 position 모드를 단위로 변환한다.
+   *
+   * static → absolute는 각 멤버의 기존 변환을 적용한 뒤 문서를 1회 커밋한다.
+   * absolute → static은 union bbox 좌상단을 앵커로 1회 스냅하고, 앵커 기준
+   * 열/행 델타를 전 멤버에 적용해 상대 배치를 보존한다. union이 부모 그리드에
+   * 들어가지 않으면 전체를 거부하고 아무것도 변경하지 않는다. z는 불변이다.
+   *
+   * @param uid - lockup id
+   * @param target - 변환 목표 position
+   * @returns 변환 성공 여부
+   * @throws 없음 — 실패는 false로 처리한다
+   * @example
+   * ```ts
+   * manager.convertLockupPosition(uid, 'absolute');
+   * ```
+   */
+  convertLockupPosition(uid: string, target: FramePosition): boolean {
+    const lockup = this.getLockup(uid);
+    if (!lockup) return false;
+    const members = this.getLockupMembers(uid);
+    if (members.length < 2) return false;
+    const host = this._resolveLockupCommitHost();
+    if (!host) return false;
+
+    const first = members[0]!;
+    if (first.position === target) return true;
+    if (!members.every(member => member.parentModel)) return false;
+
+    const placements = new Map<string, {
+      position: FramePosition;
+      left: number;
+      top: number;
+      width: number;
+      height: number;
+    }>();
+
+    if (target === 'absolute') {
+      for (const member of members) {
+        if (!member.id) return false;
+        placements.set(member.id, {
+          position: 'absolute',
+          left: member.relLeft,
+          top: member.relTop,
+          width: member.absWidth,
+          height: member.absHeight,
+        });
+      }
+    } else {
+      const model = first.parentModel!;
+      const origin = model.columnCoords[0];
+      if (!origin) return false;
+      const minLeft = Math.min(...members.map(member => member.left));
+      const minTop = Math.min(...members.map(member => member.top));
+      const { column: anchorColumn, line: anchorLine } = snapMmToGrid(model, minLeft, minTop);
+      const anchorRawColumn = mmToColumns(model, minLeft);
+      const anchorRawLine = Math.round((minTop - origin.y1) / model.lineHeight);
+      const maxLineBottom = Math.floor(
+        (model.editableTextHeight - model.fontSize) / model.lineHeight,
+      ) + 1;
+
+      for (const member of members) {
+        if (!member.id) return false;
+        const rawColumn = mmToColumns(model, member.left);
+        const rawLine = Math.round((member.top - origin.y1) / model.lineHeight);
+        const left = anchorColumn + (rawColumn - anchorRawColumn);
+        const top = anchorLine + (rawLine - anchorRawLine);
+        const width = Math.max(1, mmToColumnsCeil(model, member.width));
+        const height = Math.max(1, Math.round(member.height / model.lineHeight));
+        if (
+          left < 0
+          || left + width > model.columnCount
+          || top < 0
+          || top + height > maxLineBottom
+        ) {
+          return false;
+        }
+        placements.set(member.id, { position: 'static', left, top, width, height });
+      }
+    }
+
+    const doc = this._readFullDocument(host);
+    if (!doc) return false;
+    const nextDoc = buildLockupPositionDocument(doc, uid, placements);
+    if (!nextDoc) return false;
+    host.data = nextDoc;
+    this.selectLockup(uid, false);
+    this._dispatchLockupChange({
+      operation: 'update',
+      uid,
+      parentId: lockup.parentId,
+      memberIds: [...lockup.memberIds],
+    });
+    return true;
+  }
+
+  /**
+   * 레지스트리에서 무효 lockup 엔트리를 prune하고 필요한 경우 문서를 1회 커밋한다.
+   *
+   * 멤버 삭제(개별/부모 cascade)로 멤버가 2개 미만이 되거나 부모가 사라진
+   * 엔트리는 `normalizeDocumentData`가 drop한다. 삭제 경로에서 명시 호출한다.
+   *
+   * @returns 레지스트리가 실제로 변경되어 커밋했으면 true
+   * @throws 없음
+   */
+  pruneLockups(): boolean {
+    const host = this._resolveLockupCommitHost();
+    if (!host) return false;
+    const doc = this._readFullDocument(host);
+    if (!doc) return false;
+    if (!doc.lockups || doc.lockups.length === 0) return false;
+    const normalized = normalizeDocumentData(doc);
+    if (JSON.stringify(doc.lockups) === JSON.stringify(normalized.lockups ?? [])) return false;
+    host.data = normalized;
+    this._syncLockupSelectedAttribute();
+    return true;
+  }
+
+  /**
+   * lockup 변경 이벤트를 발생시킨다.
+   *
+   * @param detail - lockup 변경 상세
+   * @throws 없음 — 리스너 예외는 로그만 남긴다
+   * @internal
+   */
+  _dispatchLockupChange(detail: LockupChangeEventDetail): void {
+    if (this._dispatching) return;
+    const listeners = this._listeners.get('lockupChange');
+    if (!listeners || listeners.size === 0) return;
+
+    this._dispatching = true;
+    try {
+      for (const listener of listeners) {
+        try {
+          listener({
+            type: 'lockupChange',
+            textFrame: null as unknown as LayoutTextFrameElement,
+            controller: null,
+            lockupDetail: detail,
+          });
+        } catch (e) {
+          console.error(e);
+        }
+      }
+    } finally {
+      this._dispatching = false;
+    }
+  }
+
+  /**
+   * lockup 명령용 전체 문서 스냅샷을 읽는다 (프레임 자식 포함).
+   *
+   * `_rawData()`는 프레임 `children`을 포함하지 않으므로 문서 커밋에 쓰면
+   * 자식 콘텐츠가 유실된다. 엔진의 committed `extractData`를 단일 소스로 쓴다.
+   *
+   * @param host - 문서 호스트
+   * @returns 전체 문서 데이터 또는 엔진 부재/추출 실패 시 null
+   * @throws 없음
+   */
+  private _readFullDocument(host: LockupCommitHost): DocumentData | null {
+    if (!host.engine) return null;
+    try {
+      host.engine.ensureCommitted();
+      return host.engine.extractData;
+    } catch (error) {
+      console.error('[layout-element] lockup 문서 스냅샷 추출 실패', error);
+      return null;
+    }
+  }
+
+  /**
+   * lockup 커밋 대상 문서 요소를 찾는다 (문서 호스트 없으면 null).
+   *
+   * @returns 문서 요소 또는 null (독립 페이지 구성)
+   * @throws 없음
+   */
+  private _resolveLockupCommitHost(): LockupCommitHost | null {
+    let el: Element | null = this._pageEl;
+    while (el) {
+      if ((el as unknown as { isDocumentHost?: () => boolean }).isDocumentHost?.() === true) {
+        return el as unknown as LockupCommitHost;
+      }
+      el = el.parentElement;
+    }
+    return null;
+  }
+
+  /**
    * Frame 속성(role, groupMember, priority) 변경 이벤트를 발생시킨다.
    * 프로그래밍 방식으로 속성이 변경될 때 호출된다.
    * @internal
@@ -4432,8 +4901,26 @@ export class EditManager {
     }
   }
 
+  /**
+   * lockup 선택 파생 속성(`lockup-selected`)을 프레임에 반영한다.
+   *
+   * 선택 집합이 한 lockup의 전체 멤버와 일치할 때만 멤버에 속성을 부여한다.
+   * 이 속성은 휘발성이며 저장되지 않는다 — 리사이즈 핸들 숨김 CSS가 소비한다.
+   *
+   * @throws 없음
+   */
+  private _syncLockupSelectedAttribute(): void {
+    const lockup = this.getLockupState();
+    const memberIds = new Set(lockup?.memberIds ?? []);
+    for (const frame of this._pageEl.querySelectorAll<LayoutFrameElement>('x-layout-frame')) {
+      if (frame.id && memberIds.has(frame.id)) frame.setAttribute('lockup-selected', '');
+      else frame.removeAttribute('lockup-selected');
+    }
+  }
+
   private _dispatchLayoutSelection(previousLayouts: LayoutElement[]): void {
     if (this._dispatching) return;
+    this._syncLockupSelectedAttribute();
     this._refreshThreadConnectors();
     const listeners = this._listeners.get('layoutSelectionChange');
     if (!listeners || listeners.size === 0) return;
@@ -4955,14 +5442,51 @@ export class EditManager {
       const current = this._selectedLayouts.length > 0
         ? this._selectedLayouts[this._selectedLayouts.length - 1]
         : null;
-      const currentIdx = current ? candidates.indexOf(current) : -1;
+
+      // 후보를 lockup 단위로 묶는다. lockup 멤버를 개별 필터링하면 current가
+      // 사라져 currentIdx가 -1이 되고(항상 첫/마지막으로 점프), 빈 표 셀까지
+      // 필터링된다. 유닛은 첫 멤버 위치에 한 번만 만들고, 선택 시 멤버 전원을
+      // 선택한다. 비-lockup 후보(빈 표 셀 포함)는 단일 유닛으로 유지한다.
+      type TabUnit = { elements: LayoutElement[] };
+      const units: TabUnit[] = [];
+      const lockupUnitIndex = new Map<string, number>();
+      for (const candidate of candidates) {
+        const lockup = candidate instanceof LayoutFrameElement && candidate.id
+          ? this.getLockupOfFrame(candidate.id)
+          : undefined;
+        if (!lockup) {
+          units.push({ elements: [candidate] });
+          continue;
+        }
+        if (lockupUnitIndex.has(lockup.uid)) continue;
+        const members = this.getLockupMembers(lockup.uid);
+        lockupUnitIndex.set(lockup.uid, units.length);
+        units.push({ elements: members.length >= 2 ? members : [candidate] });
+      }
+      if (units.length === 0) return false;
+
+      let currentIdx = -1;
+      if (current instanceof LayoutFrameElement && current.id) {
+        const currentLockup = this.getLockupOfFrame(current.id);
+        if (currentLockup) currentIdx = lockupUnitIndex.get(currentLockup.uid) ?? -1;
+      }
+      if (currentIdx < 0 && current) {
+        currentIdx = units.findIndex(unit => unit.elements.includes(current));
+      }
 
       const nextIdx = shiftKey
-        ? (currentIdx <= 0 ? candidates.length - 1 : currentIdx - 1)
-        : (currentIdx < 0 ? 0 : (currentIdx + 1) % candidates.length);
+        ? (currentIdx <= 0 ? units.length - 1 : currentIdx - 1)
+        : (currentIdx < 0 ? 0 : (currentIdx + 1) % units.length);
 
+      const nextUnit = units[nextIdx];
+      if (!nextUnit) return false;
+      if (nextUnit.elements.length >= 2) {
+        this._setMultiSelect(false);
+        this.selectLayout(nextUnit.elements);
+        return true;
+      }
       // Tab은 항상 단일 선택 — _setMultiSelect(true) 호출 없이 selectLayout만 호출.
-      this.selectLayout(candidates[nextIdx]);
+      this.selectLayout(nextUnit.elements[0]!);
       return true;
     }
   }

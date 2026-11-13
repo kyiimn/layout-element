@@ -1488,3 +1488,43 @@ thread 엔진/자동 체인 스플리터는 **변경 금지** — 걸침 텍스�
 10. `overlayElements` 병합 시 `this._parent instanceof PageEngine` — 금지(순환 import. `foreignOverlays ?? []` + `isDocument` 덕타이핑만).
 11. 스팬 전환·인코더의 저장 `zIndex` 변형(`Math.max(1, …)` 강제) — 금지(렌더 z는 `renderZIndex` 소관, 저장값은 사용자 순서 전용).
 12. **회전 프레임의 걸침 특수 분기** — 금지(b안: 회전은 descriptor 해석에 개입하지 않는다. SAT(`resolveRotatedCrossPage`)·`CrossPageResolution.rotated` 재도입 금지).
+
+---
+
+## 15. FRAME LOCKUP (엔진 계약)
+
+lockup은 **동일 부모·동일 position의 직계 프레임 집합**이며 하나의 z 슬래브로
+동작한다. `group`은 기존 role(`group-article`/`group-image`)·마운트 그룹과
+충돌하므로 신규 도메인 식별자로 사용하지 않는다.
+
+### 15.1 데이터 모델
+
+- `DocumentData.lockups?: LockupData[]` — 문서 레벨 단일 레지스트리
+  (`{ uid, parentId, memberIds, label? }`).
+- `FrameData.lockupId?: string` — 파생 인덱스. `memberIds`가 진실이다.
+- **omit-when-empty**: lockup이 없으면 `lockups`/`lockupId` 키를 방출하지 않는다
+  (lockup 미사용 문서 byte-identity).
+- z는 레지스트리에 저장하지 않는다. 멤버 전원이 동일 `zIndex`를 보유한다.
+
+### 15.2 정규화·치유 (`normalizeDocumentData`)
+
+로드는 throw하지 않는다. 다음 위반 엔트리는 drop + warn: 멤버 <2/중복,
+부모 불일치, position 불일치, role `ad`/`header`, `crossPage`, 존재하지 않는
+멤버, 중첩 lockup, 한 프레임의 중복 소속. 유효 엔트리는 `memberIds`를 부모
+`children` 순서로 정렬하고 멤버 `lockupId`를 강제 정합한다. 레지스트리에 없는
+`lockupId`는 제거한다.
+
+### 15.3 엔진 API
+
+- `DocumentEngine.lockups` / `getLockup(uid)` / `getLockupOfFrame(frameId)` /
+  `getLockupMembers(uid)`.
+- `FrameEngine.data` setter는 `lockupId`를 통과시키되 `_generation`/`_dirty`를
+  올리지 않는다 — lockup은 기하를 바꾸지 않는다.
+- `extractData`는 `lockupId`가 undefined면 키를 방출하지 않는다.
+
+### 15.4 DO NOT
+
+1. 레지스트리에 z 저장 — 금지(공유 z가 단일 소스).
+2. `lockupId` 변경으로 `FrameEngine` 레이아웃 무효화 — 금지.
+3. lockup을 `group`으로 명명 — 금지.
+4. lockup 미사용 문서에 `lockups: []`/`lockupId: undefined` 방출 — 금지.
