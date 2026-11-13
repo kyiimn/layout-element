@@ -2206,13 +2206,13 @@ thread의 story가 head `textContent` 배치 시점에 첫 thread story로
 ### 27.1 flush 파이프라인 개요
 
 ```
-편집(타이핑/붙여넣기/IME 커밋)
-  → controller가 engine PE 갱신 (textContent setter, dirty)
-  → LayoutDocumentElement.requestThreadRelayout(sourcetextFrameId)   [또는 page.element의 독립 루트 폴백]
-  → (microtask 통합 — 틱 내 다중 소스를 1개 Set으로 병합)
-  → _flushThreadRelayout(sources)
+편집(타이핑/붙여넣기/IME 커밋)  → controller가 engine PE 갱신 (textContent setter, dirty)
+프레임 용량 변경(리사이즈·패딩)  → 프레임 setter가 _requestThreadRelayoutOnCapacityChange()로 force 예약
+  → LayoutDocumentElement.requestThreadRelayout(sourcetextFrameId, force?)   [또는 page.element의 독립 루트 폴백]
+  → (microtask 통합 — 틱 내 다중 소스를 1개 Set으로 병합, force는 OR로 이월)
+  → _flushThreadRelayout(sources, force)
       → flushThreadRelayout(coordinator)                          [src/utils/thread-relayout-coordinator.ts]
-          1. writeback: engine.relayoutThreads(sources, pinned)
+          1. writeback: engine.relayoutThreads(sources, pinned, force)
              - _writebackThreadStory: 소스 frame textContent → stories[].content (first-claim-wins)
              - StoryEngine._layoutOneThread: step-1 참조 신선화(A-6) → 변경 감지 스킵
                → step-2 feed-forward + 범위-증명 스킵 + 경계 금칙 교정(tailClampFrom)
@@ -2251,6 +2251,11 @@ microtask A: _flushThreadRelayout(sources={p0})  ← _threadRelayoutFlushing = t
 microtask B: 다음 편집/렌더가 requestThreadRelayout('p2') → 새 예약 → flush B가 소진
 ```
 
+**force(지오메트리 변경)도 같은 예약 큐에 이월된다.** `requestThreadRelayout(id, force)`는
+`_threadRelayoutForce`를 예약과 함께 보관하고, flush가 소비할 때 sources와 함께 전달한다.
+동일 microtask에 일반 편집과 force 요청이 섞이면 force는 OR로 승격되어 **한 번의 전체
+재배치**로 소진된다 — 리사이즈 중 연속 setter가 재배치를 프레임당 1회로 묶는다.
+
 flush 중 파생 relayout이 유실될 수 있는 경로는 없다 — (a) 파생 요청이 이미
 실행 중인 microtask 예약(`_threadRelayoutSources`)에 병합되면 **다음 예약 flush**가
 소비하고, (b) 예약이 이미 소비된 뒤 도착한 요청은 자체 microtask를 새로 예약한다.
@@ -2264,6 +2269,14 @@ flush 중 파생 relayout이 유실될 수 있는 경로는 없다 — (a) 파�
   참조 신선화(A-6), clamp 단방향 수렴(A-10).
 - `src/utils/thread-relayout-coordinator.ts` — flush 본체 단일 소스 (C-1).
 - 요소 측 소유물: `_threadRelayoutSources`(예약 큐) + `_threadRelayoutFlushing`(재진입 게이트).
+- **지오메트리 변경은 force로 스킵을 우회한다**: `width`/`height`/`padding*` setter는
+  `_requestThreadRelayoutOnCapacityChange()`로 `force=true`를 예약한다. 리사이즈는 story
+  참조·contentFrom 연쇄를 바꾸지 않아 참조 동등성 스킵과 `hasLayoutCache`(재래핑이 새
+  캐시를 세움)가 모두 "입력 불변"으로 오판하므로, force 없이는 tail·후속 `contentFrom`이
+  갱신되지 않는다. force는 `_committedByThread` 재사용과 `_lastInputByThread` 스킵을 모두
+  우회한다. `storyPlainLen`도 `head.totalChars`(개행 제외)가 아니라 `head.plainText.length`
+  (개행 포함 plain 오프셋)를 써야 체인 중복 배치가 없다. 검증: `verify-threading.mjs`
+  (기하 행렬/리사이즈 시나리오).
 - **캐시 히트 경로 same-ref 게이트 (R-T2)**: `_layoutCache`가 `textContentRef`와
   effective 스타일 참조(`effTextStyleRef`/`effParagraphStyleRef`)를 저장하고, 히트
   시 전부 동일 참조면 `_refreshInlineStylesOnly`(O(placed) 스트림 재매핑 + 장식
@@ -2456,8 +2469,9 @@ overset/thread 검증/슬라이싱 엣지/threadTail 마킹/**지오메트리 �
 first-claim-wins)/**프레임 경계 금칙 코퍼스**(양쪽 행두금지·부호 run·trailing
 space·블록 개행 — 새 경계 상태 판정)/**printPostData 패리티**(seam print 판·contentAbsRect 범위·
 스토리 문자 동일성·getCharRect 좌표 일치·R8 로컬 오프셋=story[contentFrom]) 및
-`npx tsx scripts/verify-threading-browser.mjs` (17항목 — 초기 로드 3계층 일치/
-타이핑 전파 seam/테두리 tail 분기/round-trip 체인 동등, 브라우저 실측).
+`npx tsx scripts/verify-threading-browser.mjs` (56항목 — 초기 로드 3계층 일치/
+타이핑 전파 seam/테두리 tail 분기/round-trip 체인 동등/경계 clamp 화면 중복 없음,
+브라우저 실측).
 
 ---
 
@@ -2605,7 +2619,79 @@ setter(독립 페이지는 `LayoutPageElement.stories` setter)가 담당한다. 
 + `layoutText`)가 **중복 렌더를 구조적으로 차단**한다. 첫 수동 연산 시점의 자동
 체인은 `_threads`로 freeze(명시화)되어 writeback이 영속된다.
 
+**공통 절차 (모든 연산)**
+
+1. 대상 해석 — `LayoutTextFrameElement` 직접 / `LayoutFrameElement`는 첫
+   `TextFrameEngine` / 단락 id. 포트 표시는 `contentType === 'text-frame'`(직계 자식
+   단일 단락) 프레임으로 한정한다 — 중첩 `frame>frame>text`는 포트 미표시, API는 동작.
+2. `confirmThreadChain()` — 대기 중 flush를 소진해 최신 체인 배치를 보장한다.
+3. 교차 스레드 선택 정리 — 활성 thread selection의 스토리가 변경 대상이면
+   `clearThreadSelection()` (stale mask 방지, §1.10 v2 강등 계약).
+4. `engine.data.stories ?? []` 읽기 (명시 + materialize된 자동 전체).
+5. 변경 스토리만 새 객체(무변형 스토리는 동일 참조 유지 — writeback identity 보존).
+6. `documentElement.stories = newArray` 전체 커밋.
+7. `threadChange` 디스패치 후 `true` 반환.
+
+**v1 범위 / 비목표**
+
+- **포함**: link/unlink/split 데이터 연산, in/out 포트, 포트 드래그·STICKY·더블클릭
+  분할, 선택 스코프 연결선(크로스페이지 엣지 스텁 포함), 호스트 메뉴/리본/오버셋 칩/
+  단축키/프리퍼런스, undo 통합(`threadChange` → `handleMutation`).
+- **비목표(v1)**: 스토리 에디터, autoflow(오버셋 시 면 자동 추가), 걸침 프레임의 신규
+  생성 경로(기존 걸침 프레임은 스레딩 대상), 마스터 페이지 자동 연결.
+- **P6 후속**: 스토리 병합(merge), 동일 스토리 재정렬, 호버 스토리 하이라이트,
+  "모든 스레드 표시" 토글, STICKY 빈 캔버스 클릭 생성, 걸침 오버레이 면 뱃지.
+
+**엣지 케이스**
+
+| # | 상황 | 동작 |
+|---|---|---|
+| 1 | link `source === target` | reject `self` |
+| 2 | target이 소속(동일/타 스토리) | v1 reject `target-threaded` (P6 merge/reorder) |
+| 3 | source·target 모두 무소속 | 신규 2프레임 스토리 |
+| 4 | in-port 드래그(prepend) | source **앞에** splice |
+| 5 | unlink head | head 방출(빈), 잔여 체인이 content 재류 시작 |
+| 6 | unlink tail | 방출 + 새 tail 오버셋 가능(빨간 + 자동) |
+| 7 | unlink 결과 1프레임 | **스토리 유지**(클레임 보호, 시각적 무소속) |
+| 8 | split 경계 무효(tail 뒤/head 앞) | reject `invalid` |
+| 9 | split 후 양쪽 ≥1 | 상류 content 불변(오버셋 보존), 하류 빈 신규 스토리 |
+| 10 | stale id(삭제된 프레임) | 연산 대상 스토리에서만 이번 기회 정리(`findEnginesByIds` 해석 실패분) |
+| 11 | lock 프레임 | 선택 불가 → 포트 미표시; API 직접 호출 시 reject `locked` |
+| 12 | parked 면의 프레임 | UI 경로(드래그/포트) 비대상; API는 엔진 트리로 정상 동작(writeback도 parked head에 기록) |
+| 13 | 걸침 프레임 | wide 단일 요소 — 포트=걸침 rect 코너, 용량=전체 폭 |
+| 14 | 회전 프레임 | 포트는 shadow 상속으로 공짜 회전, 연결선 끝점은 `absTransform` 코너 |
+| 15 | 텍스트 편집 세션 중 링크 | 편집 상태 불개입; 교차 thread selection만 정리 |
+| 16 | 활성 배치(place gun) | 포트 비활성(표시·컨트롤러 무시) |
+| 17 | insert 모드 중 포트 mousedown | LEC 가드가 insert 위임보다 **앞서** 차단 |
+| 18 | undo/redo | `element.data` 재주입 경로 — stories 포함 snapshot round-trip(`pageDataEqual` JSON 비교) |
+| 19 | 타 기사(contentUid) 프레임 간 수동 링크 | 허용. 각 기사 잔여 프레임은 자동분할이 **별도 체인으로 재수집** |
+| 20 | 사전 수동 스레딩된 프레임에 place-gun 주입 | 기존 content setter 가드로 무시 — **"배치 먼저, 스레딩 나중"** |
+| 21 | 1프레임 스토리 링크 | 해당 스토리에 append(신규 스토리 아님) |
+| 22 | link 직후 자동분할 재클레임 | 수정 스토리 id가 `story-*`로 교체되어 claimed → 재클레임 불가 |
+| 23 | 첫 수동 연산 시점의 타 기사 자동 체인 | freeze — 전체 커밋으로 `_threads`에 편입, id `auto-thread-*` 유지 → 이후 writeback 영속 |
+
+**구현·검증 이력**
+
+| 단계/커밋 | 내용 | 검증 |
+|---|---|---|
+| P0 | 엔진 데이터 API(stories setter, link/unlink/split, getThreadState) + `_ensureAutoThreads` 증분 게이트 + `threadChange` + 앱 undo 리스너 | `verify-thread-link` **52** + browser **19** |
+| P1 | 포트 DOM/상태/CSS + LSC·LEC·dblclick 가드 | `verify-thread-port` **13** |
+| P2 | `ThreadLinkController`(드래그/STICKY/더블클릭 분할/프리뷰/억제) | `verify-thread-link-drag` **26** |
+| P3 | 연결선 오버레이(선택 스코프·크로스페이지 스텁) | `verify-thread-connector` **13** |
+| P4 | 빈 캔버스 드롭 → 새 프레임 생성 후 즉시 연결 | drag 6-1~6-6 |
+| P5 (`7fd4b86`) | 호스트 UI(컨텍스트 메뉴·리본·오버셋 칩·단축키·메타데이터) | 앱 vitest **169/169** |
+| P5.1 (`6c5e44c`) | 리사이즈/패딩 지오메트리 전파 — `force` 재배치·`storyPlainLen` 개행 포함 | `verify-threading` **165** |
+| P5.1 (`bca497c`) | 경계 금칙 최소 이동량(`_visibleTail`) | `verify-threading` 141(경계 코퍼스 23) |
+| P5.1 (`f9f3aa7`) | 엔터만 있는 라인 소유권(`_plainOffsetToContentsPos`) | `verify-thread-blank-lines` **24** |
+| P5.1 (`f670233`) | clamp 캐시 키/중복·`clampTruncated`·clamp 줄 justify | `verify-threading` 165 + browser **56** |
+| P5.1 (`0efde65`) | 스레딩 × 가상화 상태 보존/오버셋 재계산 | `verify-threading-virtualization` **16** |
+| 인접 (`f881daf`) | Alt+드래그 복제 전 자손 id 재발급(`cloneFrameDataWithNewIds`) | `verify-alt-drag-clone` **35** |
+
+**구현 위치**: `src/engine/thread-edit.ts`(순수 변환) · `src/engine/{document,thread,text-frame,paragraph-hanging,paragraph-canvas}-engine.ts`(증분 게이트·force·경계 교정/clamp) · `src/components/layout/{document,page,frame}.element.ts`(setter·포트·force 예약) · `src/edit/{edit-manager,thread-link-controller,layout-selection-controller,layout-edit-controller}.ts` · `src/utils/{release-thread-frames,thread-connector,thread-relayout-coordinator,clone-layout-data}.ts` · `src/types/edit/thread-change.type.ts`. 호스트 UI 배선은 `apps/layout-ui/ARCHITECTURE.md` "Thread Editing UI".
+
+**알려진 제한**: 포트가 코너 리사이즈 핸들을 덮는다(엣지 핸들 6개로 리사이즈 — InDesign 동일). STICKY(클릭) 빈 캔버스는 프레임을 생성하지 않는다(v1, 드래그만 생성). STICKY 커서 썸네일은 생략(라인+하이라이트만). v1 링크 대상 = 무소속/1프레임 스토리만(병합·동일 스토리 재정렬 미지원). 크로스페이지 연결선은 엣지 스텁(면 번호 뱃지 없음). 사전 수동 스레딩된 프레임은 place-gun 주입이 기존 content setter 가드로 무시된다. 시각 토큰(`#4a90d9`/10px)은 디자인 시스템 확정 시 교체 가능.
+
 **이벤트**: `threadChange` (`kind: link|unlink|split|reject`) — 호스트 undo
 히스토리(`pageData`에 stories 포함)와 포트/연결선 UI 갱신의 단일 신호.
-검증: `verify-thread-link.mjs`(46항목 — 연산 의미론/불변성/엔진 재배치/공존) +
+검증: `verify-thread-link.mjs`(52항목 — 연산 의미론/불변성/엔진 재배치/공존) +
 `verify-threading.mjs`/`verify-chain-split.mjs`/threading-browser 계열 전수 PASS.

@@ -1433,6 +1433,13 @@ canvas 렌더 모드(기본)와의 조합 회귀는 `verify-remount-canvas.mjs`(
   재현). 수정: `clampHit` 시 이후 블록 마킹 금지 + `endOfText` 미설정 +
   `clampTruncated` 마커(걸침 패스 스킵). 검증: `verify-threading.mjs` [17] clamp 줄
   justify(수정 전 18항목 FAIL) + `verify-threading-browser.mjs` [14] 화면 진실.
+- 스레드 프레임 지오메트리 변경(리사이즈·패딩)은 참조 동등성 스킵의 사각지대:
+  story 참조·`contentFrom` 연쇄가 불변이고 리사이즈 재래핑이 `hasLayoutCache`를 새로
+  세워 "입력 불변"으로 오판한다 → tail·후속 `contentFrom` 미전파·체인 중복 배치.
+  수정: `requestThreadRelayout(id, force=true)`가 `_committedByThread` 재사용과
+  `_lastInputByThread` 스킵을 모두 우회하고, 연속 리사이즈는 microtask OR로 1회 재배치에
+  통합한다. `storyPlainLen`은 개행 제외 `totalChars`가 아니라 개행 포함
+  `plainText.length`를 쓴다. 검증: `verify-threading.mjs` 기하 시나리오.
 
 ### 12.3 레버 이력 (재시도 금지 포함)
 

@@ -137,7 +137,7 @@ class LayoutDocumentElement extends HTMLElement
 | `appendChildData(child)` | `(child: PageData): LayoutPageElement` | 페이지를 O(1) 추가 (data setter 전체 reconcile 회피). |
 | `removeChildData(id)` | `(id: string): void` | 페이지 제거 (parked 엔트리/플레이스홀더도 정리). |
 | `confirmThreadChain()` | `(): void` | 스레드 체인 재확정 (초기 로드·구조 변경 후). |
-| `requestThreadRelayout(sourcetextFrameId)` | `(id: string): void` | 스레드 체인 재배치 예약 (microtask 통합 — flush 중 파생 요청은 이월, E-2 계약). |
+| `requestThreadRelayout(sourcetextFrameId, force?)` | `(id: string, force?: boolean): void` | 스레드 체인 재배치 예약 (microtask 통합 — flush 중 파생 요청은 이월, E-2 계약). `force=true`는 변경 감지·범위-증명 스킵을 우회해 프레임 리사이즈·패딩 같은 지오메트리 변경을 tail·후속 `contentFrom`까지 전파한다. |
 | `hasUnsyncedThreadtextFrames()` | `(): boolean` | 엔진 배치 후 미동기화 프레임 존재 여부. |
 
 #### 데이터 프로퍼티
@@ -1562,11 +1562,15 @@ class TextFrameEngine {
 }
 ```
 
-> **타이핑 전파**: `PageEngine.relayoutThreads(sourcetextFrameIds?, pinnedtextFrameIds?)` —
+> **타이핑 전파**: `PageEngine.relayoutThreads(sourcetextFrameIds?, pinnedtextFrameIds?, force?)` —
 > 편집 프레임 id 집합을 전달하면 `_writebackThreadStory`가 소스 프레임의
 > `textContent`를 소속 thread의 story(`content`)에 기록한 뒤 체인을 재배치한다.
 > story writeback은 엔진이 소유한다 (엔진-우선 원칙). DOM `LayoutPageElement`는
-> `requestThreadRelayout(sourcetextFrameId)`로 이 경로를 예약(마이크로태스크 통합)한다.
+> `requestThreadRelayout(sourcetextFrameId, force?)`로 이 경로를 예약(마이크로태스크 통합)한다.
+> `force=true`는 `_committedByThread` 재사용과 `_lastInputByThread` 스킵을 모두 우회한다 —
+> 프레임 리사이즈·패딩은 story 참조·`contentFrom` 연쇄를 바꾸지 않아 참조 동등성 스킵이
+> 변경을 감지하지 못하기 때문이다. 연속 리사이즈의 force 요청은 microtask에서 OR로 승격되어
+> 재배치 1회로 통합된다.
 >
 > **범위-증명 스킵 (§4.6)**: 키스트로크 시 `_writebackThreadStory`가 구 story vs
 > 소스 `textContent`의 평문 공간 prefix/suffix 비교로 편집 범위 `[Ps, Pe)`를
