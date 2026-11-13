@@ -41,7 +41,8 @@
     "preview": "vite preview",
     "verify:engine": "npx tsx scripts/verify-engine-node.mjs",
     "verify:engine-dom-free": "node scripts/verify-engine-dom-free.mjs",
-    "test": "npx playwright test",
+    "test": "vitest run",
+    "test:e2e": "npx playwright test",
     "test:headed": "npx playwright test --headed"
   },
   "dependencies": {
@@ -65,7 +66,8 @@
     "javascript-obfuscator": "^5.5.0",
     "typescript": "^7.0.2",
     "vite": "^8",
-    "vite-plugin-dts": "^5.0.3"
+    "vite-plugin-dts": "^5.0.3",
+    "vitest": "^3.2.6"
   },
   "allowScripts": {
     "esbuild@0.25.12": true

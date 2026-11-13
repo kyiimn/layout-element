@@ -1,0 +1,581 @@
+/**
+ * 프레임 z-order 사용자 명령 순수 변환 (엔진 계층).
+ *
+ * 겹침 순서 정책(lockup 단위 원자성, role 예약 밴드, lock/예약 z 제외, 0..90000
+ * 클램프, 걸침 프레임의 관여 면 합집합 스코프)은 전부 이 파일이 소유한다.
+ * DOM을 참조하지 않고 `DocumentData` 전체 트리를 입력/출력으로 사용한다.
+ *
+ * @file src/engine/z-order.ts
+ */
+
+import { Z_INDEX_MAX_LAYOUT } from "@/constants";
+import type { DocumentData, FrameData, PageData } from "@/types";
+import type { ZIndexOrder, ZOrderChangeGroup } from "@/types/edit";
+import { isFrameData, readFrameId } from "@/types/layout/lockup-data";
+
+/** 테이블 데이터 최소 구조 (셀 내부 프레임 순회용). */
+type TableRowLike = { children?: TableCellLike[] };
+type TableCellLike = { id?: string; children?: FrameData[] };
+type TableLike = { type: string; children?: TableRowLike[] };
+
+/** 문서 트리에서 프레임 하나가 놓인 위치 — 부모·면·형제 배열. */
+type FrameEntry = {
+  frame: FrameData;
+  parentId: string;
+  parentChildren: FrameData[];
+  isPageChild: boolean;
+  pageIndex: number;
+};
+
+/** 방향 연산 결과 — 새 z와(스왑 시) 스왑 대상 z, 동률 해소 시 shift 시작 z. */
+type ZOrderStep = {
+  newZ: number;
+  swapFrom?: number;
+  /** `z >= shiftUpFrom`인 비교 대상 형제 전부를 1씩 shift해 공간을 확보한다. */
+  shiftUpFrom?: number;
+};
+
+/** 변경 그룹 누적기. */
+type GroupAccumulator = {
+  parentId: string;
+  idOrder: string[];
+  idSet: Set<string>;
+  involvedPageNumbers: Set<number>;
+};
+
+/**
+ * 값이 테이블 데이터인지 판정한다.
+ *
+ * @param value - 판정 대상
+ * @returns `type === 'table'`인 객체이면 true
+ * @throws 없음
+ */
+const isTableData = (value: unknown): value is TableLike =>
+  typeof value === 'object' && value !== null && (value as { type?: unknown }).type === 'table';
+
+/**
+ * 페이지 자식에서 프레임 배열만 추출한다.
+ *
+ * @param page - 페이지 데이터
+ * @returns 직계 프레임 배열 (자식이 없으면 빈 배열)
+ * @throws 없음
+ */
+const pageFrameChildren = (page: PageData): FrameData[] =>
+  Array.isArray(page.children) ? page.children.filter(isFrameData) : [];
+
+/**
+ * 테이블 셀 내부 프레임 배열을 추출한다.
+ *
+ * @param table - 테이블 데이터
+ * @returns 셀 직계 프레임 배열 (셀 id가 있으면 재사용)
+ * @throws 없음
+ */
+const tableCellFrames = (table: TableLike): { cellId: string | undefined; frames: FrameData[] }[] => {
+  const result: { cellId: string | undefined; frames: FrameData[] }[] = [];
+  for (const row of table.children ?? []) {
+    for (const cell of row.children ?? []) {
+      result.push({
+        cellId: typeof cell.id === 'string' && cell.id.length > 0 ? cell.id : undefined,
+        frames: Array.isArray(cell.children) ? cell.children.filter(isFrameData) : [],
+      });
+    }
+  }
+  return result;
+};
+
+/**
+ * 프레임 트리를 순회해 id → 위치 정보를 만든다.
+ *
+ * 중첩 프레임(`FrameData.children`)과 테이블 셀(`TableData → tr → td → FrameData`)
+ * 내부 프레임까지 순회한다.
+ *
+ * @param pages - 페이지 배열
+ * @returns 프레임 id → 위치 정보 (중복 id는 첫 항목 우선)
+ * @throws 없음
+ */
+const indexFrames = (pages: readonly PageData[]): Map<string, FrameEntry> => {
+  const entries = new Map<string, FrameEntry>();
+  const visit = (frames: readonly FrameData[], parentId: string, isPageChild: boolean, pageIndex: number): void => {
+    for (const frame of frames) {
+      const id = readFrameId(frame);
+      if (id !== undefined && !entries.has(id)) {
+        entries.set(id, { frame, parentId, parentChildren: frames.slice(), isPageChild, pageIndex });
+      }
+      if (id === undefined) continue;
+      if (Array.isArray(frame.children)) {
+        visit(frame.children.filter(isFrameData), id, false, pageIndex);
+      } else if (isTableData(frame.children)) {
+        for (const cell of tableCellFrames(frame.children)) {
+          visit(cell.frames, cell.cellId ?? id, false, pageIndex);
+        }
+      }
+    }
+  };
+  pages.forEach((page, pageIndex) => {
+    const parentId = typeof page.id === 'string' && page.id.length > 0
+      ? page.id
+      : `page-${page.pageNumber ?? pageIndex + 1}`;
+    visit(pageFrameChildren(page), parentId, true, pageIndex);
+  });
+  return entries;
+};
+
+/**
+ * 프레임을 변경 가능한 사본으로 복제한다 (중첩 프레임·테이블 셀 포함).
+ *
+ * children 배열 순서는 그대로 보존한다.
+ *
+ * @param frame - 복제할 프레임
+ * @returns 새 프레임
+ * @throws 없음
+ */
+const cloneFrame = (frame: FrameData): FrameData => {
+  const cloned: FrameData = { ...frame };
+  if (Array.isArray(frame.children)) {
+    cloned.children = frame.children.map(child => (isFrameData(child) ? cloneFrame(child) : child));
+  } else if (isTableData(frame.children)) {
+    cloned.children = {
+      ...frame.children,
+      children: (frame.children.children ?? []).map(row => ({
+        ...row,
+        children: (row.children ?? []).map(cell => ({
+          ...cell,
+          children: Array.isArray(cell.children)
+            ? cell.children.map(child => (isFrameData(child) ? cloneFrame(child) : child))
+            : cell.children,
+        })),
+      })),
+    };
+  }
+  return cloned;
+};
+
+/**
+ * 페이지 배열을 변경 가능한 사본으로 복제한다.
+ *
+ * @param pages - 복제할 페이지 배열
+ * @returns 새 페이지 배열
+ * @throws 없음
+ */
+const clonePages = (pages: readonly PageData[]): PageData[] =>
+  pages.map(page => ({
+    ...page,
+    ...(Array.isArray(page.children) ? { children: page.children.map(child => (isFrameData(child) ? cloneFrame(child) : child)) } : {}),
+  }));
+
+/**
+ * 선언 z를 읽는다 (미지정은 0).
+ *
+ * @param frame - 프레임 데이터
+ * @returns 선언 zIndex
+ * @throws 없음
+ */
+const declaredZ = (frame: FrameData): number =>
+  typeof frame.zIndex === 'number' && Number.isFinite(frame.zIndex) ? frame.zIndex : 0;
+
+/**
+ * role 예약 밴드(`ad`/`header`) 프레임인지 판정한다.
+ *
+ * @param frame - 프레임 데이터
+ * @returns 예약 role이면 true
+ * @throws 없음
+ */
+const hasReservedRole = (frame: FrameData): boolean =>
+  frame.role === 'ad' || frame.role === 'header';
+
+/**
+ * 형제 비교 대상인지 판정한다 (RULES.md#z-index 제외 필터).
+ *
+ * @param frame - 형제 후보
+ * @returns role 예약 아님 · lock 아님 · z < Z_INDEX_MAX_LAYOUT이면 true
+ * @throws 없음
+ */
+const isComparableSibling = (frame: FrameData): boolean =>
+  !hasReservedRole(frame) && frame.lock !== true && declaredZ(frame) < Z_INDEX_MAX_LAYOUT;
+
+/**
+ * 값을 레이아웃 z 범위로 클램프한다.
+ *
+ * @param value - 원시 z 값
+ * @returns 0..Z_INDEX_MAX_LAYOUT 범위 값
+ * @throws 없음
+ */
+const clampZ = (value: number): number => Math.max(0, Math.min(value, Z_INDEX_MAX_LAYOUT));
+
+/**
+ * 걸침 프레임의 관여 면 인덱스 목록을 만든다 (소유 면 + 우측 destCount 면).
+ *
+ * @param ownerIndex - 소유 면 인덱스
+ * @param destCount - 걸친 면 수
+ * @param pageCount - 문서 전체 면 수
+ * @returns 관여 면 인덱스 (문서 범위로 클램프)
+ * @throws 없음
+ */
+const spanPageIndices = (ownerIndex: number, destCount: number, pageCount: number): number[] => {
+  const indices = [ownerIndex];
+  const count = Math.max(0, Math.floor(destCount));
+  for (let offset = 1; offset <= count; offset += 1) {
+    const index = ownerIndex + offset;
+    if (index >= pageCount) break;
+    indices.push(index);
+  }
+  return indices;
+};
+
+/**
+ * 걸침 프레임인지 판정한다 (면 직속 + descriptor 보유).
+ *
+ * @param entry - 프레임 위치 정보
+ * @returns 걸침 스코프를 적용해야 하면 true
+ * @throws 없음
+ */
+const isSpanFrame = (entry: FrameEntry): boolean =>
+  entry.isPageChild
+  && entry.frame.crossPage !== undefined
+  && entry.frame.crossPage.destCount > 0;
+
+/**
+ * 대상 프레임의 관여 면 인덱스 집합을 계산한다.
+ *
+ * 대상 자신이 걸침 프레임이면 소유 면 + 우측 destCount 면을 시드로 두고,
+ * 대상 면을 덮는 다른 걸침 프레임의 관여 면까지 고정점으로 확장한다. 이로써
+ * 상대면(비소유 면) 프레임을 재정렬할 때도 걸침 프레임이 형제 집합에 포함된다.
+ *
+ * @param entry - 대상 프레임 위치 정보
+ * @param pages - 작업 사본 페이지 배열
+ * @param entries - 프레임 위치 맵
+ * @returns 관여 면 인덱스 집합
+ * @throws 없음
+ */
+const collectInvolvedPages = (
+  entry: FrameEntry,
+  pages: readonly PageData[],
+  entries: ReadonlyMap<string, FrameEntry>,
+): Set<number> => {
+  const set = new Set<number>();
+  const seed = isSpanFrame(entry)
+    ? spanPageIndices(entry.pageIndex, entry.frame.crossPage!.destCount, pages.length)
+    : [entry.pageIndex];
+  for (const index of seed) set.add(index);
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const candidate of entries.values()) {
+      if (candidate === entry) continue;
+      if (!candidate.isPageChild) continue;
+      const cp = candidate.frame.crossPage;
+      if (!cp || cp.destCount < 1) continue;
+      const scope = spanPageIndices(candidate.pageIndex, cp.destCount, pages.length);
+      if (!scope.some(index => set.has(index))) continue;
+      for (const index of scope) {
+        if (!set.has(index)) {
+          set.add(index);
+          changed = true;
+        }
+      }
+    }
+  }
+  return set;
+};
+
+/**
+ * 대상의 형제 z 분포를 계산한다.
+ *
+ * 면 직속 대상은 관여 면(대상 자신의 스코프 + 대상 면을 덮는 걸침의 관여 면)
+ * 합집합 children을 쓰고, 중첩/셀 프레임은 부모 children을 쓴다.
+ *
+ * @param entry - 대상 프레임 위치 정보
+ * @param excludedIds - 형제 집합에서 제외할 id (대상·lockup 유닛)
+ * @param pages - 작업 사본 페이지 배열
+ * @param entries - 프레임 위치 맵
+ * @returns 비교 가능한 형제 프레임 배열
+ * @throws 없음
+ */
+const collectSiblings = (
+  entry: FrameEntry,
+  excludedIds: ReadonlySet<string>,
+  pages: readonly PageData[],
+  entries: ReadonlyMap<string, FrameEntry>,
+): FrameData[] => {
+  const candidates: FrameData[] = [];
+  if (entry.isPageChild) {
+    for (const index of collectInvolvedPages(entry, pages, entries)) {
+      const page = pages[index];
+      if (page) candidates.push(...pageFrameChildren(page));
+    }
+  } else {
+    candidates.push(...entry.parentChildren);
+  }
+  return candidates.filter(frame => {
+    const id = readFrameId(frame);
+    if (id !== undefined && excludedIds.has(id)) return false;
+    return isComparableSibling(frame);
+  });
+};
+
+/**
+ * 방향별 새 z와 스왑 대상을 계산한다.
+ *
+ * `bring-to-front`는 동률 z(기본값 0 등)에서도 비교 대상 형제 최상단 위로
+ * 올라가도록 tie-break한다 — 걸침 생성/확장의 관여 면 회피가 동률에서
+ * 무연산으로 불발되는 회귀를 방지한다.
+ *
+ * @param currentZ - 대상(또는 lockup 유닛)의 현재 z
+ * @param siblingZs - 형제 z 분포
+ * @param order - 변경 방향
+ * @returns 새 z와 스왑 대상 z (경계 no-op이면 `newZ === currentZ`)
+ * @throws 없음
+ * @example
+ * ```ts
+ * // 형제 z가 [1, 3, 8]이고 대상 z=5일 때
+ * computeStep(5, [1, 3, 8], 'bring-forward'); // { newZ: 8, swapFrom: 8 }
+ * computeStep(5, [1, 3, 8], 'send-backward'); // { newZ: 3, swapFrom: 3 }
+ * ```
+ */
+const computeStep = (currentZ: number, siblingZs: readonly number[], order: ZIndexOrder): ZOrderStep => {
+  const sorted = siblingZs.slice().sort((a, b) => a - b);
+  const higher = siblingZs.filter(z => z > currentZ).sort((a, b) => a - b);
+  const lower = siblingZs.filter(z => z < currentZ).sort((a, b) => b - a);
+  const tied = siblingZs.some(z => z === currentZ);
+  switch (order) {
+    case 'bring-to-front': {
+      const maxSibling = sorted.length > 0 ? sorted[sorted.length - 1]! : undefined;
+      if (maxSibling === undefined) return { newZ: currentZ };
+      return maxSibling < currentZ ? { newZ: currentZ } : { newZ: maxSibling + 1 };
+    }
+    case 'bring-forward': {
+      if (tied) {
+        // 동률이면 한 칸 위로 — currentZ+1이 점유(밀집)되면 그 위를 shift해 공간 확보.
+        return { newZ: currentZ + 1, shiftUpFrom: currentZ + 1 };
+      }
+      const minHigher = higher[0];
+      if (minHigher !== undefined) return { newZ: minHigher, swapFrom: minHigher };
+      return { newZ: currentZ };
+    }
+    case 'send-backward': {
+      if (tied) {
+        // 동률이면 한 칸 아래로 — tied peer(및 상위)를 shift해 대상을 그 아래에 놓는다.
+        return { newZ: currentZ, shiftUpFrom: currentZ };
+      }
+      const maxLower = lower[0];
+      if (maxLower !== undefined) return { newZ: maxLower, swapFrom: maxLower };
+      return { newZ: currentZ };
+    }
+    case 'send-to-back': {
+      const minSibling = sorted.length > 0 ? sorted[0]! : undefined;
+      if (minSibling === undefined) return { newZ: currentZ };
+      if (minSibling > currentZ) return { newZ: currentZ };
+      if (minSibling > 0) return { newZ: minSibling - 1 };
+      // 최하단 형제가 z=0이면 음수 클램프 동률이 생긴다 — 비교 대상 형제 전부를 1씩 shift해
+      // (단조 변환이라 형제 간 상대 순서 보존) 대상을 0에 놓는다.
+      return { newZ: 0, shiftUpFrom: 0 };
+    }
+  }
+};
+
+/**
+ * lockup 레지스트리와 프레임 `lockupId`에서 유닛 멤버 집합을 만든다.
+ *
+ * 레지스트리(`DocumentData.lockups`)가 단일 소스이며, 누락된 `lockupId`는
+ * 같은 값을 가진 프레임을 모아 폴백한다.
+ *
+ * @param doc - 문서 데이터
+ * @param entries - 프레임 위치 정보
+ * @returns lockup id → 멤버 id 배열
+ * @throws 없음
+ */
+const collectLockupMembers = (
+  doc: DocumentData,
+  entries: ReadonlyMap<string, FrameEntry>,
+): Map<string, string[]> => {
+  const members = new Map<string, string[]>();
+  for (const lockup of doc.lockups ?? []) {
+    if (typeof lockup.uid !== 'string' || lockup.uid.length === 0) continue;
+    if (!Array.isArray(lockup.memberIds) || lockup.memberIds.length === 0) continue;
+    members.set(lockup.uid, [...lockup.memberIds]);
+  }
+  for (const entry of entries.values()) {
+    const uid = entry.frame.lockupId;
+    if (uid === undefined || members.has(uid)) continue;
+    const group: string[] = [];
+    for (const [candidateId, candidate] of entries) {
+      if (candidate.frame.lockupId === uid) group.push(candidateId);
+    }
+    if (group.length > 0) members.set(uid, group);
+  }
+  return members;
+};
+
+/**
+ * 문서 데이터에서 프레임 z-order를 계산해 새 DocumentData를 반환한다.
+ *
+ * - children 배열 순서는 절대 변경하지 않고 zIndex 값만 변경한다.
+ * - lockup 단위 원자성, role 예약 밴드, lock/예약 제외, 0..90000 클램프,
+ *   걸침 프레임의 관여 면 합집합 스코프(양방향)를 전부 내부에서 적용한다.
+ *
+ * @param doc - 커밋된 DocumentData (호출부가 `_readFullDocument`로 읽은 것)
+ * @param memberIds - 재정렬 대상 프레임 id (선택 순서 보존)
+ * @param order - 변경 방향
+ * @returns 변경이 있으면 `{ document, changes }`, 검증 no-op이면 null
+ * @throws 없음 — 잘못된 입력은 null 반환으로 처리한다
+ * @example
+ * ```ts
+ * const built = buildZOrderDocument(doc, ['frame-a'], 'bring-to-front');
+ * if (!built) return false;
+ * host.data = built.document;
+ * ```
+ */
+export const buildZOrderDocument = (
+  doc: DocumentData,
+  memberIds: readonly string[],
+  order: ZIndexOrder,
+): { document: DocumentData; changes: ZOrderChangeGroup[] } | null => {
+  const sourcePages = doc.pages ?? [];
+  if (sourcePages.length === 0) return null;
+
+  const originalEntries = indexFrames(sourcePages);
+  const originalZ = new Map<string, number>();
+  for (const [frameId, entry] of originalEntries) originalZ.set(frameId, declaredZ(entry.frame));
+
+  const requestedIds = [...new Set(memberIds)];
+  const targetIds: string[] = [];
+  for (const frameId of requestedIds) {
+    const entry = originalEntries.get(frameId);
+    if (!entry) return null;
+    if (!hasReservedRole(entry.frame)) targetIds.push(frameId);
+  }
+  if (targetIds.length === 0) return null;
+
+  const lockupMembers = collectLockupMembers(doc, originalEntries);
+  const selectedLockupIds = new Set<string>();
+  for (const frameId of targetIds) {
+    const uid = originalEntries.get(frameId)!.frame.lockupId;
+    if (uid !== undefined) selectedLockupIds.add(uid);
+  }
+
+  let unitIds: string[] | null = null;
+  if (selectedLockupIds.size > 0) {
+    if (selectedLockupIds.size !== 1) return null;
+    const uid = [...selectedLockupIds][0]!;
+    if (targetIds.some(frameId => originalEntries.get(frameId)!.frame.lockupId !== uid)) return null;
+    const fullMemberIds = lockupMembers.get(uid);
+    if (!fullMemberIds || fullMemberIds.length < 2) return null;
+    const selectedIdSet = new Set(targetIds);
+    if (fullMemberIds.length !== selectedIdSet.size) return null;
+    if (fullMemberIds.some(memberId => !selectedIdSet.has(memberId))) return null;
+    unitIds = fullMemberIds;
+  }
+
+  const pages = clonePages(sourcePages);
+  const entries = indexFrames(pages);
+  const groups: GroupAccumulator[] = [];
+  const groupsByParent = new Map<string, GroupAccumulator>();
+
+  const groupFor = (parentId: string): GroupAccumulator => {
+    const existing = groupsByParent.get(parentId);
+    if (existing) return existing;
+    const created: GroupAccumulator = {
+      parentId,
+      idOrder: [],
+      idSet: new Set(),
+      involvedPageNumbers: new Set(),
+    };
+    groupsByParent.set(parentId, created);
+    groups.push(created);
+    return created;
+  };
+
+  const recordChanges = (parentId: string, changedFrames: readonly FrameData[], involvedPageNumbers: readonly number[]): void => {
+    const group = groupFor(parentId);
+    for (const pageNumber of involvedPageNumbers) group.involvedPageNumbers.add(pageNumber);
+    for (const frame of changedFrames) {
+      const id = readFrameId(frame);
+      if (id === undefined || group.idSet.has(id)) continue;
+      group.idSet.add(id);
+      group.idOrder.push(id);
+    }
+  };
+
+  const applyUnit = (
+    unit: readonly FrameEntry[],
+    currentZ: number,
+    siblings: readonly FrameData[],
+    step: ZOrderStep,
+  ): void => {
+    const newZ = clampZ(step.newZ);
+    if (step.swapFrom !== undefined) {
+      for (const sibling of siblings) {
+        if (declaredZ(sibling) === step.swapFrom) sibling.zIndex = currentZ;
+      }
+    }
+    if (step.shiftUpFrom !== undefined) {
+      for (const sibling of siblings) {
+        if (declaredZ(sibling) >= step.shiftUpFrom) sibling.zIndex = declaredZ(sibling) + 1;
+      }
+    }
+    for (const entry of unit) entry.frame.zIndex = newZ;
+  };
+
+  const processTarget = (targetId: string): void => {
+    const unit = (unitIds ?? [targetId])
+      .map(memberId => entries.get(memberId))
+      .filter((entry): entry is FrameEntry => entry !== undefined);
+    if (unit.length === 0) return;
+    const anchor = unit[0]!;
+    const currentZ = declaredZ(anchor.frame);
+    const excludedIds = new Set(unit.map(entry => readFrameId(entry.frame)).filter((id): id is string => id !== undefined));
+    const siblings = collectSiblings(anchor, excludedIds, pages, entries);
+    const siblingZs = siblings.map(declaredZ);
+    const step = computeStep(currentZ, siblingZs, order);
+    const affected = [...unit.map(entry => entry.frame), ...siblings];
+    const beforeStep = new Map<FrameData, number>(affected.map(frame => [frame, declaredZ(frame)]));
+
+    applyUnit(unit, currentZ, siblings, step);
+
+    const changedInStep = affected.filter(frame => beforeStep.get(frame) !== declaredZ(frame));
+    const involvedIndices = anchor.isPageChild
+      ? collectInvolvedPages(anchor, pages, entries)
+      : new Set<number>();
+    const involvedPageNumbers = involvedIndices.size > 1
+      ? [...involvedIndices]
+        .map(index => pages[index]?.pageNumber ?? index + 1)
+        .sort((a, b) => a - b)
+      : [];
+    recordChanges(anchor.parentId, changedInStep, involvedPageNumbers);
+  };
+
+  if (unitIds !== null) {
+    processTarget(unitIds[0]!);
+  } else {
+    for (const targetId of targetIds) processTarget(targetId);
+  }
+
+  const changes: ZOrderChangeGroup[] = [];
+  for (const group of groups) {
+    const memberIdsInGroup: string[] = [];
+    const zBefore: Record<string, number> = {};
+    const zAfter: Record<string, number> = {};
+    for (const frameId of group.idOrder) {
+      const before = originalZ.get(frameId);
+      const entry = entries.get(frameId);
+      if (before === undefined || !entry) continue;
+      const after = declaredZ(entry.frame);
+      if (before === after) continue;
+      memberIdsInGroup.push(frameId);
+      zBefore[frameId] = before;
+      zAfter[frameId] = after;
+    }
+    if (memberIdsInGroup.length === 0) continue;
+    changes.push({
+      parentId: group.parentId,
+      memberIds: memberIdsInGroup,
+      involvedPageNumbers: [...group.involvedPageNumbers].sort((a, b) => a - b),
+      zBefore,
+      zAfter,
+    });
+  }
+  if (changes.length === 0) return null;
+
+  return { document: { ...doc, pages }, changes };
+};

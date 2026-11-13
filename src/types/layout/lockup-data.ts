@@ -34,7 +34,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
  * @returns `type === 'frame'`인 객체이면 true
  * @throws 없음
  */
-const isFrameData = (value: unknown): value is FrameData =>
+export const isFrameData = (value: unknown): value is FrameData =>
   isRecord(value) && value.type === 'frame';
 
 /**

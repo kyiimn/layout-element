@@ -18,11 +18,13 @@ import { clipRangeTotextFrame, computeThreadSelectionMaskRects, clampOffsetToThr
 import type { LayoutSelectionElement } from "@/components/edit/selection.element";
 import { SelectionRange } from "@/types/edit";
 import type { StorySelectionState } from "@/types/edit";
-import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail } from "@/types/edit";
+import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail, ZIndexOrder, ZOrderChangeEventDetail, ZOrderChangeGroup } from "@/types/edit";
 import type { StoryData } from "@/types";
 import type { DocumentData, LockupData, LockupValidationResult, FramePosition } from "@/types";
 import { normalizeDocumentData } from "@/types";
-import { buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, validateLockupCreation as validateLockupCreationInDocument } from "@/engine";
+import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument } from "@/engine";
+import type { SpanTransitionInput } from "@/engine";
+import { collectFrameLocations } from "@/types/layout/lockup-data";
 import { genUUID } from "@/utils/gen-uuid";
 import { clampLockupDelta } from "@/utils/lockup-delta";
 import { mmToColumns, mmToColumnsCeil, snapMmToGrid } from "@/utils/static-grid-containment";
@@ -84,7 +86,8 @@ export type EditManagerEventType =
   | 'imageResize'
   | 'imagePropertyChange'
   | 'threadChange'
-  | 'lockupChange';
+  | 'lockupChange'
+  | 'zOrderChange';
 
 /**
  * 글로벌 편집 관리 이벤트.
@@ -182,6 +185,8 @@ export interface EditManagerEvent {
   threadChangeDetail?: ThreadChangeEventDetail;
   /** lockup 변경 상세 정보 (lockupChange 이벤트에서만) */
   lockupDetail?: LockupChangeEventDetail;
+  /** z-order 변경 상세 정보 (zOrderChange 이벤트에서만) */
+  zOrderDetail?: ZOrderChangeEventDetail;
 }
 
 /**
@@ -4686,6 +4691,142 @@ export class EditManager {
   }
 
   /**
+   * 현재 선택 프레임의 겹침 순서를 변경한다.
+   *
+   * `getTopLevelDragTargets()` 기준으로 대상을 모으고, lockup/role/걸침 규칙은
+   * `buildZOrderDocument`가 적용한다. 문서를 1회 커밋하고 `zOrderChange`를
+   * 1회 발생시킨다 — 프레임별 setter 루프(N 이벤트/N 레이아웃)는 금지된다.
+   *
+   * @param order - 변경 방향
+   * @returns true = 실제 변경 발생, false = 대상 없음 또는 검증 no-op
+   * @throws 없음 — 실패는 false로 처리한다
+   * @example
+   * ```ts
+   * manager.reorderSelectedLayouts('bring-to-front');
+   * ```
+   */
+  reorderSelectedLayouts(order: ZIndexOrder): boolean {
+    const memberIds = this.getTopLevelDragTargets()
+      .map(target => target.id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
+    if (memberIds.length === 0) return false;
+    const host = this._resolveLockupCommitHost();
+    if (!host) return false;
+    const doc = this._readFullDocument(host);
+    if (!doc) return false;
+    const built = buildZOrderDocument(doc, memberIds, order);
+    if (!built) return false;
+    host.data = built.document;
+    this._syncLockupSelectedAttribute();
+    this._dispatchZOrderChange({
+      order,
+      trigger: 'command',
+      changes: built.changes,
+      unchanged: false,
+    });
+    return true;
+  }
+
+  /**
+   * 걸침 전환 정합 루틴 — 걸침 descriptor 생성/확장 커밋 직후 호출한다.
+   *
+   * `placement: 'front'`(기본)는 관여 면 합집합 기준 최상단 배치를 수행한다
+   * (`buildZOrderDocument(doc, [frameId], 'bring-to-front')` 재사용). 커밋이
+   * 문서 레이아웃을 돌리므로 걸침 파생 상태(registry/foreign overlay/인쇄
+   * 스니펫)가 같은 트랜잭션에서 재계산된다(T7). `placement: 'preserve'`는
+   * z를 유지하고 파생 재계산만 커밋 경로에 맡긴다.
+   *
+   * @param frameIds - 걸침 프레임 id 또는 id 배열 (다중 선택 확장을 1회 커밋으로 처리)
+   * @param options - placement 기본값 `'front'`
+   * @returns true = z 배치가 수반된 실제 변경 발생
+   * @throws 없음 — 실패는 false로 처리한다
+   * @example
+   * ```ts
+   * // 걸침 생성/확장 커밋 직후
+   * manager.normalizeSpanZ(frameId);
+   * manager.normalizeSpanZ([frameA, frameB]);
+   * ```
+   */
+  normalizeSpanZ(frameIds: string | readonly string[], options?: { placement?: 'front' | 'preserve' }): boolean {
+    const placement = options?.placement ?? 'front';
+    if (placement === 'preserve') return false;
+    const host = this._resolveLockupCommitHost();
+    if (!host) return false;
+    const doc = this._readFullDocument(host);
+    if (!doc) return false;
+    const locations = collectFrameLocations(doc.pages ?? []);
+    const requestedIds = typeof frameIds === 'string' ? [frameIds] : [...new Set(frameIds)];
+    const spanIds = requestedIds.filter(frameId => {
+      const frame = locations.get(frameId)?.frame;
+      return frame?.crossPage !== undefined && frame.crossPage.destCount >= 1;
+    });
+    if (spanIds.length === 0) return false;
+    const built = buildZOrderDocument(doc, spanIds, 'bring-to-front');
+    if (!built) return false;
+    host.data = built.document;
+    this._syncLockupSelectedAttribute();
+    this._dispatchZOrderChange({
+      order: 'bring-to-front',
+      trigger: 'span-transition',
+      changes: built.changes,
+      unchanged: false,
+    });
+    return true;
+  }
+
+  /**
+   * 걸침 descriptor 전환을 엔진에서 조립하고 1회 커밋한다.
+   *
+   * `buildCrossPageTransitionDocument`로 descriptor를 조립하고, 걸침 생성/확장된
+   * 프레임은 `placement: 'front'`(기본)에서 `buildZOrderDocument(..., 'bring-to-front')`
+   * 로 관여 면 최상단 배치(tie-break)를 같은 커밋에 흡수한다. 커밋 후
+   * `zOrderChange`를 1회 발행한다 — 걸침 전환 경로의 엔진 소유화 진입점이다.
+   *
+   * @param frameIds - 대상 프레임 id 또는 id 배열 (면 직속 프레임만 처리)
+   * @param partial - 걸침 전환 입력 (crossPageCount/destWidth/destWidthMm)
+   * @param options - placement 기본값 'front', positionChanged 기본값 false
+   * @returns true = 문서 커밋 발생
+   * @throws 없음 — 실패는 false로 처리한다
+   * @example
+   * ```ts
+   * manager.applyCrossPageSpan(['frame-a'], { crossPageCount: 1 });
+   * ```
+   */
+  applyCrossPageSpan(
+    frameIds: string | readonly string[],
+    partial: SpanTransitionInput,
+    options?: { placement?: 'front' | 'preserve'; positionChanged?: boolean },
+  ): boolean {
+    const host = this._resolveLockupCommitHost();
+    if (!host) return false;
+    const doc = this._readFullDocument(host);
+    if (!doc) return false;
+    const ids = typeof frameIds === 'string' ? [frameIds] : [...new Set(frameIds)];
+    const built = buildCrossPageTransitionDocument(doc, ids, partial, options?.positionChanged ?? false);
+    if (!built || !built.changed) return false;
+
+    let next = built.document;
+    let changes: ZOrderChangeGroup[] = [];
+    if ((options?.placement ?? 'front') === 'front' && built.expandedIds.length > 0) {
+      const zBuilt = buildZOrderDocument(next, built.expandedIds, 'bring-to-front');
+      if (zBuilt) {
+        next = zBuilt.document;
+        changes = zBuilt.changes;
+      }
+    }
+
+    host.data = next;
+    this._syncLockupSelectedAttribute();
+    this._dispatchZOrderChange({
+      order: 'bring-to-front',
+      trigger: 'span-transition',
+      changes,
+      unchanged: changes.length === 0,
+    });
+    return true;
+  }
+
+  /**
    * lockup 전체의 position 모드를 단위로 변환한다.
    *
    * static → absolute는 각 멤버의 기존 변환을 적용한 뒤 문서를 1회 커밋한다.
@@ -4824,6 +4965,37 @@ export class EditManager {
             textFrame: null as unknown as LayoutTextFrameElement,
             controller: null,
             lockupDetail: detail,
+          });
+        } catch (e) {
+          console.error(e);
+        }
+      }
+    } finally {
+      this._dispatching = false;
+    }
+  }
+
+  /**
+   * z-order 변경 이벤트를 발생시킨다 (문서 커밋 이후 1회).
+   *
+   * @param detail - z-order 변경 상세
+   * @throws 없음 — 리스너 예외는 로그만 남긴다
+   * @internal
+   */
+  private _dispatchZOrderChange(detail: ZOrderChangeEventDetail): void {
+    if (this._dispatching) return;
+    const listeners = this._listeners.get('zOrderChange');
+    if (!listeners || listeners.size === 0) return;
+
+    this._dispatching = true;
+    try {
+      for (const listener of listeners) {
+        try {
+          listener({
+            type: 'zOrderChange',
+            textFrame: null as unknown as LayoutTextFrameElement,
+            controller: null,
+            zOrderDetail: detail,
           });
         } catch (e) {
           console.error(e);

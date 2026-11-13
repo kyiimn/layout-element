@@ -22,6 +22,8 @@ import { computeTextWrapSizeMm, checkTextWrapMm } from '../src/engine/overlap-en
 import { FrameEngine } from '../src/engine/frame-engine.ts';
 import { FontLoaderEngineImpl } from '../src/engine/font-loader-engine.ts';
 import { ColorRegistryEngineImpl } from '../src/engine/color-registry-engine.ts';
+import { buildZOrderDocument } from '../src/engine/z-order.ts';
+import { buildCrossPageTransitionDocument } from '../src/engine/cross-page-transition.ts';
 
 let passCount = 0;
 let failCount = 0;
@@ -170,8 +172,84 @@ try {
   console.error(`  ✗ ColorRegistryEngineImpl threw: ${e.message}`);
 }
 
-// ── Test 7: No DOM globals leaked ──
-console.log('\nTest 7: No DOM globals leaked');
+// ── Test 7: buildZOrderDocument (DOM-free z-order) ──
+console.log('\nTest 7: buildZOrderDocument');
+try {
+  const doc = {
+    width: 100,
+    height: 200,
+    columns: 4,
+    gap: 2,
+    paragraphStyle: {},
+    textStyle: {},
+    pages: [
+      {
+        id: 'p1',
+        pageNumber: 1,
+        width: 100,
+        height: 200,
+        columns: 4,
+        gap: 2,
+        paragraphStyle: {},
+        textStyle: {},
+        children: [
+          { type: 'frame', id: 'a', left: 0, top: 0, width: 1, height: 1, zIndex: 1 },
+          { type: 'frame', id: 'b', left: 0, top: 0, width: 1, height: 1, zIndex: 2 },
+        ],
+      },
+    ],
+  };
+  const built = buildZOrderDocument(doc, ['a'], 'bring-to-front');
+  assert(built !== null, 'bring-to-front returns a document');
+  assert(built.document.pages[0].children[0].zIndex === 3, 'target z becomes max + 1');
+  assert(doc.pages[0].children[0].zIndex === 1, 'input document is not mutated');
+  assert(buildZOrderDocument(doc, ['b'], 'bring-to-front') === null, 'boundary no-op returns null');
+} catch (e) {
+  failCount++;
+  console.error(`  ✗ buildZOrderDocument threw: ${e.message}`);
+}
+
+// ── Test 8: buildCrossPageTransitionDocument (DOM-free span transition) ──
+console.log('\nTest 8: buildCrossPageTransitionDocument');
+try {
+  const doc = {
+    width: 100,
+    height: 200,
+    columns: 4,
+    gap: 2,
+    paragraphStyle: {},
+    textStyle: {},
+    pages: [
+      {
+        id: 'p1',
+        pageNumber: 1,
+        width: 100,
+        height: 200,
+        columns: 4,
+        gap: 2,
+        paragraphStyle: {},
+        textStyle: {},
+        children: [
+          { type: 'frame', id: 'a', left: 0, top: 0, width: 1, height: 1, zIndex: 3 },
+        ],
+      },
+    ],
+  };
+  const built = buildCrossPageTransitionDocument(doc, ['a'], { crossPageCount: 1 }, false);
+  assert(built !== null, 'crossPage transition returns a result');
+  assert(built.changed === true, 'span creation is a change');
+  assert(built.expandedIds.includes('a'), 'created span frame is reported as expanded');
+  assert(built.document.pages[0].children[0].crossPage.destCount === 1, 'descriptor destCount set');
+  assert(doc.pages[0].children[0].crossPage === undefined, 'input document is not mutated');
+  const unchanged = buildCrossPageTransitionDocument(doc, ['a'], { crossPageCount: 0 }, false);
+  assert(unchanged !== null && unchanged.changed === false, 'no-op transition reports unchanged');
+} catch (e) {
+  failCount++;
+  console.error(`  ✗ buildCrossPageTransitionDocument threw: ${e.message}`);
+}
+
+// ── Test 9: No DOM globals leaked ──
+console.log('\nTest 9: No DOM globals leaked');
 try {
   assert(typeof document === 'undefined', 'document is undefined');
   assert(typeof window === 'undefined', 'window is undefined');

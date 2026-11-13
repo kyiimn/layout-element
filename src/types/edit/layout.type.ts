@@ -218,3 +218,58 @@ export type LockupChangeEventDetail = {
   /** 변경 전 부모 id (reparent에서 유용) */
   previousParentId?: string;
 };
+
+/**
+ * 프레임 겹침 순서 변경 방향.
+ *
+ * `EditManager.reorderSelectedLayouts`의 입력이며, UI(리본/컨텍스트 메뉴/단축키)는
+ * 방향 값만 전달한다. 정책 계산은 엔진(`buildZOrderDocument`)이 소유한다.
+ */
+export type ZIndexOrder = 'bring-to-front' | 'bring-forward' | 'send-backward' | 'send-to-back';
+
+/**
+ * z-order 변경 그룹 — 부모(또는 걸침 스코프)별 1개.
+ *
+ * 하나의 사용자 명령이 서로 다른 부모의 프레임을 함께 변경할 수 있으므로
+ * (`getTopLevelDragTargets()`가 여러 페이지/컨테이너를 포함할 수 있다) 그룹으로
+ * 나눠 전달한다. `memberIds`는 이동 대상뿐 아니라 스왑으로 z가 바뀐 형제까지
+ * 포함한다.
+ */
+export type ZOrderChangeGroup = {
+  /** 대상의 부모 컨테이너 id (페이지 또는 프레임) */
+  parentId: string;
+  /** z가 변경된 프레임 id 전체 (이동 대상 + 스왑된 형제 포함) */
+  memberIds: string[];
+  /** 관여 면 번호 — 걸침 프레임이 포함된 그룹만 채움, 일반 그룹은 빈 배열 */
+  involvedPageNumbers: number[];
+  /** memberId → 변경 전 declared zIndex */
+  zBefore: Record<string, number>;
+  /** memberId → 변경 후 declared zIndex */
+  zAfter: Record<string, number>;
+};
+
+/**
+ * z-order 변경 이벤트 상세 정보.
+ *
+ * `zOrderChange` 이벤트는 `reorderSelectedLayouts`/`normalizeSpanZ`가 문서를
+ * **1회 커밋**한 뒤 1회 발생한다(중간 프레임별 이벤트 금지 — I5). 호스트는
+ * 기존 rAF 병합·JSON dedupe 경로로 1 undo 스텝을 만든다.
+ *
+ * @example
+ * ```ts
+ * manager.addEventListener('zOrderChange', (event) => {
+ *   const detail = event.zOrderDetail!;
+ *   if (detail.trigger === 'command') console.log(detail.order, detail.changes);
+ * });
+ * ```
+ */
+export type ZOrderChangeEventDetail = {
+  /** 프레임 배치 방향 */
+  order: ZIndexOrder;
+  /** 'command': 사용자 reorder 명령, 'span-transition': 걸침 전환 정합 루틴 */
+  trigger: 'command' | 'span-transition';
+  /** 부모(또는 걸침 스코프)별 변경 그룹 */
+  changes: ZOrderChangeGroup[];
+  /** true = 검증 결과 변경 없음 (no-op) */
+  unchanged: boolean;
+};
