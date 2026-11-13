@@ -1547,7 +1547,8 @@ setter) → 체인 재배치 → DOM 동기화 → 방출 프레임 초기화 �
 ## 19. lockupChange
 
 lockup 구조 변경(생성/해제/reparent/position)이 **문서 데이터 1회 커밋**을 마친 뒤
-1회 발생한다. 재진입 가드(`_dispatching`)를 준수한다.
+1회 발생한다. 재진입 가드(`_dispatching`)를 준수하며, 검증 실패/무변경 명령은
+이벤트를 발생시키지 않는다.
 
 | 필드 | 타입 | 설명 |
 |---|---|---|
@@ -1555,8 +1556,35 @@ lockup 구조 변경(생성/해제/reparent/position)이 **문서 데이터 1회
 | `uid` | `string` | lockup id |
 | `parentId` | `string` | 변경 후 부모 id |
 | `memberIds` | `string[]` | 변경 후 멤버 (부모 children 순서) |
-| `previousMemberIds?` | `string[]` | 변경 전 멤버 |
-| `previousParentId?` | `string` | 변경 전 부모 |
+| `previousMemberIds?` | `string[]` | 변경 전 멤버 (update/delete) |
+| `previousParentId?` | `string` | 변경 전 부모 (update) |
+
+### 19.1 발생 규칙
+
+- `createLockup` → `operation:'create'`, `previous*` 없음.
+- `disbandLockup` → `operation:'delete'`, `parentId`/`memberIds`는 해제 직전 값.
+- `reparentLockup`/`convertLockupPosition` → `operation:'update'`.
+  `previousParentId`/`previousMemberIds`로 이전 상태를 전달한다.
+- 이벤트는 문서 커밋(`host.data = next`) **이후** 1회. 커밋 전 이벤트나
+  멤버별 이벤트(N회)는 금지(I5).
+- `operation:'update'`는 reparent와 position 변환을 모두 포함한다 — 호스트는
+  `previous*`로 차이를 판별한다.
+
+### 19.2 호스트 undo 계약
 
 호스트는 `layoutMove`/`layoutAdd`/`layoutRemove`와 동일한 rAF 병합·JSON dedupe
 경로로 1 undo 스텝을 만든다. payload는 `event.lockupDetail`에 담긴다.
+`memberIds`의 정규 순서(부모 `children` 순서)가 dedupe 안정성의 전제다.
+`lockupChange` 리스너가 스냅샷을 push하므로 명령 핸들러에서 이중 push하지
+않는다.
+
+```jsonc
+// create
+{ "operation": "create", "uid": "lockup-…", "parentId": "page-1",
+  "memberIds": ["frame-a", "frame-b"] }
+
+// reparent (update)
+{ "operation": "update", "uid": "lockup-…", "parentId": "page-2",
+  "memberIds": ["frame-a", "frame-b"],
+  "previousParentId": "page-1", "previousMemberIds": ["frame-a", "frame-b"] }
+```

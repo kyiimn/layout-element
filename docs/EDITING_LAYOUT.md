@@ -2844,32 +2844,120 @@ top handle:
 
 ## 14. FRAME LOCKUP (편집)
 
+lockup 데이터 계약·검증·연산 명세는 `ENGINE.md` § 15. 본 절은 편집 상호작용만
+다룬다. 핵심 원칙: lockup은 **선택·이동·reparent·position·z의 단위**이며,
+텍스트 편집 경로에는 개입하지 않는다.
+
 ### 14.1 선택
 
-- 멤버 클릭/드래그 시작 시 lockup 전체로 선택을 확장한다.
+- `LayoutSelectionController`에서 프레임 해석 직후, `manager.textEditMode`이면
+  **확장하지 않는다**(문단 포커스/IME 경로 보존).
+- 대상 프레임에 `lockupId`가 있고 lockup이 유효하면 그 lockup 전체 멤버로
+  선택을 확장한다(클릭/드래그 시작).
 - Ctrl/Cmd+클릭은 lockup 전체 토글(전원 선택 시 전원 해제).
-- 텍스트 편집 모드에서는 확장하지 않는다 — 문단 포커스/IME 경로 불변.
-- `lockup-selected`(휘발성) 속성 + 점선 아웃라인. 리사이즈 핸들은 CSS로
-  숨기고 `_startResize`에서 2차 차단한다. `editable-layout`은 끄지 않는다.
+- 마키 선택은 후보를 lockup 단위로 확장한다(일부만 걸쳐도 불변식 보호).
+- 우클릭은 부분 선택을 전체로 확장한다.
+- `Tab`/`Shift+Tab`은 lockup 유닛 단위로 순회한다(멤버 개별 필터링 금지).
+- 공용 `EditManager.selectLayout()`은 element 단위 동작을 유지한다.
+- **lockup 선택 판정(파생)**: 선택이 비어 있지 않고, 모든 선택 요소가 같은
+  `lockupId`를 가지며, 선택 id 집합 == `memberIds` 집합. 두 lockup 혼합 선택은
+  lockup 선택이 아니다. 별도 저장 상태를 두지 않는다.
 
-### 14.2 이동·nudge
+### 14.2 시각 표시·리사이즈 차단
 
-- 앵커(멤버 union bbox)에 대해서만 1회 스냅하고 전 멤버에 동일 델타를 적용한다.
-- union이 부모 경계를 벗어나면 전체를 균일 시프트한다(`clampLockupDelta`).
-- 개별 멤버 스냅 금지(상대 배치 드리프트).
+- 기존 `selected` 속성 유지 + 휘발성 `lockup-selected` 속성을 멤버에 추가.
+- CSS `:host([lockup-selected])` — 리사이즈 핸들 `display: none`, 점선 아웃라인.
+- 방어: `_startResize` 진입 시 lockup 선택이면 return(2차 차단).
+- **`editable-layout`을 끄지 않는다**(드래그 대상이 죽는다).
 
-### 14.3 reparent·position·z
+### 14.3 이동·nudge
 
-- lockup 단위 reparent만 허용한다. union fit 실패 시 전체 거부(무변경).
-  대상 컨테이너의 형제 max+1 z를 전 멤버에 부여하고 레지스트리 `parentId`를 갱신한다.
-- position 변환도 단위로 수행한다. absolute→static은 union 좌상단 앵커 스냅 +
-  동일 열/행 델타, z 불변.
-- z 재정렬은 lockup을 한 유닛으로 취급한다(호스트 `applyZIndexOrderChange`).
-- 멤버 삭제로 2개 미만이 되면 `pruneLockups()`가 자동 해제한다.
+- lockup 선택 시 앵커 = 멤버 union bbox 좌상단(부모-로컬). 앵커에 대해서만
+  기존 스냅 로직을 1회 적용 → `snappedDelta`.
+- 전 멤버에 동일 `snappedDelta` 적용 — static은 열/행 정수 델타, absolute는 mm
+  델타. 개별 멤버 스냅 금지(상대 배치 드리프트).
+- union bbox가 부모 범위를 벗어나면 **전체를 균일 시프트**해 클램프
+  (`clampLockupDelta` — 드래그와 nudge가 같은 구현을 공유).
+- Shift 축 고정·드롭 확정(`_finalizeLockupDrop`)도 동일한 union/Shift 규칙.
+- 키보드 nudge는 lockup 선택이면 균일 델타. 부분/혼합 선택 nudge는 차단.
+- z 불변.
 
-### 14.4 DO NOT
+### 14.4 reparent
+
+- lockup 단위 reparent만 허용한다. 개별 멤버 reparent 금지.
+- `LayoutEditController._tryReparentLockup` 반환: `'moved' | 'no-target' |
+  'rejected'`. `no-target`은 동일/부적합 컨테이너로 일반 이동 폴백,
+  `rejected`는 union fit 실패/롤백(원 컨테이너 복원, 무커밋).
+- Ctrl+드래그(reparent 모드)에서 미선택 lockup을 만나면 전체 유닛으로 선택하고,
+  앵커 left/top 델타·transform을 전 멤버에 복제한다. 부모 밖 멤버는 히트
+  테스트에서 제외해 드롭 컨테이너 오탐을 막는다.
+- 페이지 간 이동도 동일. 대상 형제 `max+1` z, 레지스트리 `parentId` 갱신,
+  `memberIds` 재정렬, 문서 1회 커밋.
+- union 미적합 시 무변경.
+
+### 14.5 position 변환
+
+- lockup 선택 시 단위 변환만 허용한다.
+- static→absolute: 각 멤버 변환 적용, 상대 mm 오프셋 보존, z 불변.
+- absolute→static: union 좌상단 앵커 스냅 + 동일 열/행 델타. union 미적합 시
+  전체 거부.
+- 호스트는 `convertLockupPosition(uid, target)` 1회 호출 + `lockupChange` 1회.
+  멤버별 setter N회 금지.
+
+### 14.6 z 재정렬
+
+- z 재정렬은 lockup을 한 유닛으로 취급한다(호스트
+  `applyZIndexOrderChange`/`applyLockupZIndexOrderChange`).
+- bring-to-front/send-to-back/forward/backward 모두 유닛 원자 적용 — lockup을
+  찢지 않는다. 인접 유닛과는 z 값 스왑.
+- 선택에 lockup 멤버가 하나라도 있으면 lockup 유닛 규칙만 적용하고, 혼합/다중
+  lockup 선택은 무연산. lock/`z >= 90000` 유닛 제외, 최종 clamp 0..90000.
+- **1개 멤버 부분 선택 가드**: `frames.length >= 2` 조건으로 우회하지 않는다 —
+  선택 집합의 lockup 일치 여부로 판정한다.
+
+### 14.7 삭제·복제·붙여넣기
+
+- 부모 삭제 → 멤버 cascade, `pruneLockups()`가 orphan/멤버<2 엔트리 자동 해제.
+- Alt+드래그 복제 → 전 멤버 복제 + 새 프레임 id + 새 lockup uid + `lockupId`
+  재매핑. 자손 `lockupId`는 재귀 제거.
+- 붙여넣기 → `lockupId` 제거(미묶음). `pruneLockups()`로 고아 정리.
+- 개별 멤버 삭제로 2개 미만이 되면 자동 disband + warn.
+
+### 14.8 텍스트 편집 보존
+
+- 텍스트 모드는 LSC early-return으로 선택 확장을 우회한다.
+- `_selectFrameForTextFrame`은 element 단위 선택 유지.
+- `isTextFrameEditable`/`editableText`/`lock`에 lockup 개입 금지.
+- Ctrl+드래그 Escape 시 전 멤버 원복.
+
+### 14.9 개별 프레임 속성 편집 금지
+
+- lockup 선택 시 프레임 속성 패널/팝오버 비활성(`frame-style-dialog`
+  `lockupSelected`, `applyPopoverFrameStyle` 가드).
+- 리본 속성(X/Y/W/H·패딩·테두리·배경·회전) 비활성.
+- 컨텍스트 메뉴 role/영역맞춤 비활성. lockup 단위 명령만 노출: 묶음 풀기,
+  z 순서, 삭제.
+- 호스트 `handleFrameDimensionChange`/`handlePaddingChange` 진입부에도 동일
+  가드(`lockupState !== null || hasLockupMember`).
+- role을 `ad`/`header`로 변경 거부.
+
+### 14.10 호스트 명령·활성 조건
+
+- 선택/검증 파생은 `apps/layout-ui/src/lib/lockup-actions.ts`
+  `deriveLockupActionState` 단일 함수 — context menu/keyboard/ribbon이 공유한다.
+- 명령: `createLockup`/`disbandLockup`/`convertLockupPosition`/`selectLockup`/
+  `pruneLockups`(모두 `EditManager`).
+- 단축키: `Ctrl/Cmd+G` 묶기, `Ctrl/Cmd+Shift+G` 풀기.
+- undo: 모든 lockup 구조 변경은 문서 1회 커밋 + `lockupChange` 1회 → 호스트
+  rAF 병합·JSON dedupe로 1 undo 스텝. `lockupChange` 리스너가 스냅샷을
+  push하므로 핸들러에서 이중 push 금지.
+
+### 14.11 DO NOT
 
 1. 멤버별 개별 reparent/스냅 — 금지.
 2. `editable-layout`을 꺼서 핸들 숨김 — 금지.
 3. 텍스트 모드 선택 경로에 확장 삽입 — 금지.
 4. 부분 적용 — 금지(전부 또는 무변경).
+5. `lockupId` 변경으로 `FrameEngine` 레이아웃 무효화 — 금지(`ENGINE.md` § 15.9).
+6. lockup 선택 시 개별 프레임 속성 편집 허용 — 금지.
+7. 혼합/다중 lockup 선택에 z 재정렬 적용 — 금지(무연산).

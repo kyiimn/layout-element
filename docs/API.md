@@ -4053,18 +4053,72 @@ const postData = engine.printPostData;
 ## Frame Lockup API
 
 `DocumentData.lockups[]`가 단일 소스이고 `FrameData.lockupId`는 파생 인덱스다.
+전체 계약(요구사항·불변식·검증·연산 명세)은 `ENGINE.md` § 15, 편집 상호작용은
+`EDITING_LAYOUT.md` § 14.
+
+### 데이터 타입
+
+```ts
+type LockupData = {
+  uid: string;
+  parentId: string;      // PageData.id 또는 FrameData.id
+  memberIds: string[];   // 부모 children 순서로 정규화된 단일 소스
+  label?: string;
+};
+
+type LockupValidationResult =
+  | { ok: true }
+  | { ok: false; code: LockupErrorCode };
+```
+
+`DocumentData.lockups`/`FrameData.lockupId`는 **omit-when-empty** — lockup이
+없으면 키를 방출하지 않는다(미사용 문서 byte-identical).
+
+### `EditManager` API
 
 | API | 설명 |
 |---|---|
-| `createLockup(memberIds)` | §6.1 검증 후 생성. 공유 z = max(멤버 z). uid 반환/실패 null |
+| `createLockup(memberIds)` | §15.5.1 검증 후 생성. 공유 z = max(멤버 z). uid 반환/실패 null |
 | `disbandLockup(uid)` | 레지스트리·`lockupId` 제거. z 무연산 |
 | `selectLockup(uid, additive)` | lockup 전체 선택/토글 |
 | `getLockupState()` | 선택이 한 lockup 전체일 때 엔트리 반환 |
+| `getLockup(uid)` | uid로 레지스트리 엔트리 조회 |
 | `getLockupOfFrame(frameId)` | 프레임 소속 lockup 조회 |
 | `getLockupMembers(uid)` | 멤버 프레임 요소 목록 |
-| `validateLockupCreation(memberIds)` | `{ ok }` 또는 `{ ok:false, code }` |
+| `validateLockupCreation(memberIds)` | `{ ok }` 또는 `{ ok:false, code }` (문서 무변경) |
 | `convertLockupPosition(uid, target)` | 단위 position 변환(union fit 거부) |
 | `pruneLockups()` | 멤버<2/orphan 엔트리 prune + 1회 커밋 |
+
+모든 구조 변경은 **문서 1회 커밋 → `lockupChange` 1회**다. 검증 실패 시 문서를
+변경하지 않고 `null`/`false`를 반환한다.
+
+### `DocumentEngine` API
+
+| API | 설명 |
+|---|---|
+| `lockups` | `_data.lockups` 단일 소스 getter |
+| `setLockups(lockups, validate?)` | 전체 페이지 트리 기준 재검증·설정 |
+| `getLockup(uid)` | 레지스트리 엔트리 |
+| `getLockupOfFrame(frameId)` | 프레임 소속 엔트리 |
+| `getLockupMembers(uid)` | 멤버 `FrameEngine[]` |
+
+`FrameEngine.data` setter는 `lockupId`를 통과시키되 레이아웃 무효화
+(`_generation`/`_dirty`)를 유발하지 않는다.
+
+### 요소 속성
+
+| 속성 | 영속 | 설명 |
+|---|---|---|
+| `lockupId` | ✓ (`FrameData.lockupId`) | 소속 lockup id(파생 인덱스) |
+| `lockup-selected` | ✗ (휘발성) | lockup 단위 선택 표시 — 점선 아웃라인, 리사이즈 핸들 숨김 |
+
+### 검증 오류 코드
+
+`LOCKUP_TOO_FEW` · `LOCKUP_PARENT_MISMATCH` · `LOCKUP_POSITION_MISMATCH` ·
+`LOCKUP_ROLE_FORBIDDEN` · `LOCKUP_ALREADY_MEMBER` · `LOCKUP_NESTED` ·
+`LOCKUP_CROSSPAGE_MEMBER` · `LOCKUP_NO_PARENT` · `LOCKUP_FIT_REJECTED`
+
+조건·메시지 전문은 `ENGINE.md` § 15.5.1.
 
 이벤트: `lockupChange` (`EDITING_EVENTS.md` §19).
 검증: `scripts/verify-lockup.mjs`, `scripts/verify-lockup-edit.mjs`.

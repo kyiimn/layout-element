@@ -1494,37 +1494,264 @@ thread 엔진/자동 체인 스플리터는 **변경 금지** — 걸침 텍스�
 ## 15. FRAME LOCKUP (엔진 계약)
 
 lockup은 **동일 부모·동일 position의 직계 프레임 집합**이며 하나의 z 슬래브로
-동작한다. `group`은 기존 role(`group-article`/`group-image`)·마운트 그룹과
-충돌하므로 신규 도메인 식별자로 사용하지 않는다.
+동작한다. 공식 명칭은 **lockup**이다. `group`은 기존 role
+(`group-article`/`group-image`)·마운트 그룹(`PageMountManager.setGroups`)·
+`RibbonGroup`과 충돌하므로 신규 도메인 식별자로 사용하지 않는다.
 
-### 15.1 데이터 모델
+### 15.1 제품 요구사항
 
-- `DocumentData.lockups?: LockupData[]` — 문서 레벨 단일 레지스트리
-  (`{ uid, parentId, memberIds, label? }`).
-- `FrameData.lockupId?: string` — 파생 인덱스. `memberIds`가 진실이다.
-- **omit-when-empty**: lockup이 없으면 `lockups`/`lockupId` 키를 방출하지 않는다
-  (lockup 미사용 문서 byte-identity).
-- z는 레지스트리에 저장하지 않는다. 멤버 전원이 동일 `zIndex`를 보유한다.
+| # | 요구 | 확정 사항 |
+|---|---|---|
+| R1 | 여러 프레임을 선택해 lockup 생성 | ≥2, 동일 부모, 동일 `position`, `role ad/header` 불가, 중첩 불가 |
+| R2 | lockup 단위 이동 | 앵커 1회 스냅 + 전 멤버 동일 델타. 개별 스냅 금지 |
+| R3 | 멤버 개별 이동/리사이즈 금지 | 리사이즈 핸들 숨김 + 이동 경로 차단. **텍스트 편집은 허용** |
+| R4 | lockup 해제 | z 무연산(전 멤버가 공유 z를 그대로 보유) |
+| R5 | lockup 단위 z-index | 전 멤버 **동일 z 공유**. 별도 lockup z 저장소 없음 |
+| R6 | lockup은 페이지 내 데이터 | 페이지 간 멤버십 불가. 걸침 프레임 **내부**의 lockup은 허용 |
+| R7 | 실제 데이터에 계층 존재 | `DocumentData.lockups[]` + `FrameData.lockupId` |
+| R8 | 해제 시 z 상속 | 멤버가 이미 공유 z를 보유 → 해제 시 계산 없음 |
+| R9 | lockup 단위 reparent | 허용. 페이지 간 이동 포함. `parentId` 동반 갱신 |
+| R10 | lockup 단위 position 모드 변경 | 허용. absolute→static은 앵커 스냅 + 동일 열/행 델타 |
+| R11 | 개별 멤버 reparent/프레임 속성 편집 | 금지 |
+| R12 | 부모 삭제 시 lockup·멤버 | 함께 삭제(cascade) |
+| R13 | `crossPage` 프레임을 멤버로 포함 | **금지(v1)** |
+| R14 | lockup 중첩(묶음 재묶기·멤버 서브트리 내 lockup) | **금지** |
+| R15 | 구버전 클라이언트 호환 | 불필요(미릴리즈). `schemaVersion` 미도입 |
 
-### 15.2 정규화·치유 (`normalizeDocumentData`)
+**비목표**: lockup 리사이즈(스케일), lockup bbox의 면 관통(`crossPage` bbox),
+멤버 추가/제거(생성 시 고정), lockup 중첩, `ad`/`header` 멤버, `crossPage` 멤버.
 
-로드는 throw하지 않는다. 다음 위반 엔트리는 drop + warn: 멤버 <2/중복,
-부모 불일치, position 불일치, role `ad`/`header`, `crossPage`, 존재하지 않는
-멤버, 중첩 lockup, 한 프레임의 중복 소속. 유효 엔트리는 `memberIds`를 부모
-`children` 순서로 정렬하고 멤버 `lockupId`를 강제 정합한다. 레지스트리에 없는
-`lockupId`는 제거한다.
+### 15.2 용어
 
-### 15.3 엔진 API
+| 용어 | 정의 |
+|---|---|
+| **lockup** | 동일 부모의 직계 프레임 집합. 하나의 z 슬래브로 동작 |
+| **멤버** | lockup에 속한 `FrameData`/`LayoutFrameElement` |
+| **부모** | 멤버들의 직계 부모. `PageData` 또는 `FrameData`(컨테이너·걸침 프레임 포함) |
+| **lockup 선택** | 선택 집합이 정확히 한 lockup의 전체 멤버와 일치하는 파생 상태(별도 저장 없음) |
+| **공유 z** | 멤버 전원이 보유한 동일 `zIndex`. lockup의 z는 이 값 |
+| **앵커** | 이동/변환 시 스냅 기준점(멤버 union bbox의 좌상단) |
+| **union bbox** | 모든 멤버의 부모-로컬 사각형을 합친 경계 사각형. 클램프/적합성 판정 단위 |
 
-- `DocumentEngine.lockups` / `getLockup(uid)` / `getLockupOfFrame(frameId)` /
-  `getLockupMembers(uid)`.
+### 15.3 불변식 (위반 시 구현 중단)
+
+| ID | 불변식 | 강제 지점 |
+|---|---|---|
+| I1 | lockup 미사용 문서는 기존 직렬화와 **byte-identical**. `lockupId`/`lockups`는 omit-when-empty | `extractData`, `_rawData`, `normalizeDocumentData` |
+| I2 | 멤버 전원 동일 `zIndex`. 생성 시 `max(멤버 z)`, 해제 시 z 무연산 | create/disband/재정렬 |
+| I3 | 멤버는 동일 부모의 직계 프레임, 동일 `position`, `ad/header` 불가, 중첩 불가 | 데이터 검증 |
+| I4 | `memberIds`가 단일 소스, 부모 `children` 순서로 정규화. `lockupId`는 파생 인덱스 | 커밋 직전 정규화 |
+| I5 | 모든 lockup 구조 변경은 **문서 1회 커밋 + 이벤트 1회** | EditManager API |
+| I6 | lockup은 `lock`/`editableText`/텍스트 포커스 경로에 개입하지 않음 | `isTextFrameEditable`, `_selectFrameForTextFrame` 불변 |
+| I7 | `lockupId` 변경은 레이아웃 무효화(`_generation`/`_dirty`)를 유발하지 않음 | `FrameEngine.data` 비교에서 제외 |
+| I8 | `crossPage` 프레임은 멤버 불가. 걸침 프레임 **내부** lockup은 허용 | 데이터 검증 |
+| I9 | lockup은 페이지 내부 데이터. 멤버 부모 체인은 항상 한 페이지 서브트리 | 검증 + `parentId` 일치 |
+| I10 | lockup 선택은 "선택 집합 == 한 lockup 전체"로만 성립. 부분 선택은 일반 선택 | 선택 파생 유틸 |
+| I11 | 개별 멤버 reparent/프레임 속성 변경 금지. reparent는 lockup 단위 | 드래그/속성 UI |
+| I12 | 부모 삭제 시 lockup·멤버 cascade. orphan 엔트리는 로드 시 prune | `normalizeDocumentData`, 문서 커밋 |
+
+### 15.4 데이터 모델
+
+```ts
+export type DocumentData = {
+  // ... 기존 필드 ...
+  /** 프레임 lockup 레지스트리. 단일 소스. omit-when-empty. */
+  lockups?: LockupData[];
+};
+
+export type LockupData = {
+  /** lockup 고유 id (`genUUID`) */
+  uid: string;
+  /** 멤버들의 직계 부모 id (`PageData.id` 또는 `FrameData.id`) */
+  parentId: string;
+  /** 멤버 프레임 id 목록. 부모 `children` 순서로 정규화. 단일 소스. */
+  memberIds: string[];
+  /** 선택적 표시 이름. v1 UI에서는 사용하지 않아도 된다. */
+  label?: string;
+};
+
+export type FrameData = {
+  // ... 기존 필드 ...
+  /** 소속 lockup id. 파생 인덱스 — `memberIds`가 진실. omit-when-undefined. */
+  lockupId?: string;
+};
+```
+
+- 레지스트리는 **`DocumentData.lockups[]`**(문서 레벨 단일 배열). `DocumentEngine.lockups`
+  getter는 `_data.lockups`를 그대로 노출한다(별도 `_lockups` 이중 소스 없음).
+- lockup은 항상 **한 페이지 서브트리 내부**에 존재한다(`parentId`로 보장).
+- z는 레지스트리에 저장하지 않는다.
+- 페이지 간 이동 시 레지스트리 배열을 옮기지 않고 **`parentId`만 갱신**한다.
+- 걸침 프레임 컨테이너의 lockup: `parentId = 그 프레임 id`. 프레임 id는
+  불변이므로 소유 면이 바뀌어도 메타 이동이 필요 없다.
+- **멤버십 수명**: 생성 시 고정. 멤버 추가/제거 API를 만들지 않는다. 변경이
+  필요하면 `disbandLockup` 후 `createLockup`. 멤버가 2개 미만이 되는 외부
+  변경은 로드/커밋 검증에서 자동 해제(disband) + warn.
+
+### 15.5 검증 규칙
+
+#### 15.5.1 사용자 명령 — 전부 또는 무변경(거부)
+
+`createLockup`/`reparentLockup`/`convertLockupPosition` 등 사용자 명령은 아래
+중 하나라도 위반하면 **전체 거부**하고 문서를 변경하지 않는다.
+
+| 코드 | 조건 | 사용자 메시지(예) |
+|---|---|---|
+| `LOCKUP_TOO_FEW` | 멤버 < 2 | "두 개 이상의 프레임을 선택해야 합니다." |
+| `LOCKUP_PARENT_MISMATCH` | 부모가 다름 | "같은 영역(같은 부모)의 프레임만 묶을 수 있습니다." |
+| `LOCKUP_POSITION_MISMATCH` | `position` 모드가 다름 | "배치 방식이 같은 프레임만 묶을 수 있습니다." |
+| `LOCKUP_ROLE_FORBIDDEN` | `role ad/header` 포함 | "광고/면머리 프레임은 묶을 수 없습니다." |
+| `LOCKUP_ALREADY_MEMBER` | 이미 `lockupId` 보유 | "이미 묶인 프레임은 먼저 풀어야 합니다." |
+| `LOCKUP_NESTED` | 부모 체인/서브트리에 다른 lockup 멤버 존재 | "묶음 안의 프레임은 다시 묶을 수 없습니다." |
+| `LOCKUP_CROSSPAGE_MEMBER` | 멤버가 `crossPage` 프레임 | "걸침 프레임은 묶음 멤버가 될 수 없습니다." |
+| `LOCKUP_NO_PARENT` | 부모 프레임/페이지 해석 실패 | "묶을 수 없는 프레임이 포함되어 있습니다." |
+| `LOCKUP_FIT_REJECTED` | 단위 reparent/position 변환 시 union bbox가 대상에 안 들어감 | "대상 영역에 묶음 전체가 들어가지 않습니다." |
+
+#### 15.5.2 로드/외부 데이터 — 자동 치유
+
+`normalizeDocumentData` 및 `DocumentEngine.setLockups(lockups, validate)`:
+
+1. `lockups`가 배열이 아니면 제거.
+2. 각 엔트리 검증 — `uid` 문자열, `parentId` 문자열, `memberIds` 문자열 배열
+   (길이 ≥2, 중복 없음), 모든 멤버 존재 + `type === 'frame'`, 모든 멤버의
+   직계 부모 id === `parentId`, 동일 `position`, `ad/header` 없음, `crossPage`
+   없음, 부모 체인에 다른 lockup 멤버 없음. 위반 시 **해당 엔트리 drop + warn**.
+3. 유효 엔트리의 멤버 `lockupId`를 `uid`로 강제 정합.
+4. `lockupId`는 있으나 레지스트리에 없는 프레임은 `lockupId` 제거.
+5. `memberIds`를 부모 `children` 순서로 재정렬.
+
+> **원칙**: 로드는 절대 throw하지 않는다(치유). 사용자 명령은 절대 부분
+> 적용하지 않는다(거부).
+
+### 15.6 연산 명세
+
+#### 15.6.1 `createLockup(memberIds)` → `string | null`
+
+1. 프레임 요소/데이터 수집, 부모 확인, §15.5.1 검증.
+2. `sharedZ = max(member.zIndex ?? 0)`.
+3. `memberIds` 정규 순서 = 부모 `children` 인덱스 오름차순.
+4. `uid = genUUID()`.
+5. 문서 사본 조립 — `lockups.push({ uid, parentId, memberIds })`, 각 멤버
+   `lockupId = uid`, `zIndex = sharedZ`.
+6. `element.data = 사본` (**문서 1회 커밋**).
+7. `lockupChange { operation:'create', uid, parentId, memberIds }` 1회.
+8. `uid` 반환.
+
+주의: DOM 프레임 setter를 멤버 수만큼 호출하지 않는다(이벤트 N개·레이아웃 N회
+금지). 부모 `children`이 배열이 아니면(단일 콘텐츠) 생성 불가.
+
+#### 15.6.2 `disbandLockup(uid)` → `boolean`
+
+1. 레지스트리에서 `uid` 제거.
+2. 멤버의 `lockupId` 제거. `zIndex`는 그대로 둔다.
+3. 문서 1회 커밋.
+4. `lockupChange { operation:'delete', uid, parentId, memberIds }`.
+
+#### 15.6.3 `reparentLockup(uid, targetParentId)`
+
+내부 빌더: `buildReparentedLockupDocument`.
+
+1. `targetParent`가 프레임 자식을 받을 수 있는지 확인.
+2. 전 멤버를 `targetParent` 기준으로 좌표 재해석.
+3. union bbox가 `targetParent`에 들어가는지 확인. 아니면 거부
+   (`LOCKUP_FIT_REJECTED`) — 전 멤버 원위치 복원, lockup 유지.
+4. 전 멤버에 `targetParent` 형제 `max+1` z 부여(90000 상한).
+5. 레지스트리 `parentId = targetParentId`, `memberIds`를 대상 `children`
+   순서로 재정렬.
+6. 문서 1회 커밋 + `lockupChange { operation:'update' }`.
+
+페이지 간 이동도 동일하다. 레지스트리 배열 이동은 없다.
+
+#### 15.6.4 `convertLockupPosition(uid, target)`
+
+내부 빌더: `buildLockupPositionDocument`.
+
+- **static → absolute**: 각 멤버의 기존 position 변환을 적용한다. 동일 부모
+  그리드에서 결정적이며 상대 mm 오프셋이 보존된다. z 불변.
+- **absolute → static**:
+  1. `anchor` = union bbox 좌상단(mm).
+  2. `anchor`를 부모 그리드에 스냅 → `anchorColumn`, `anchorLine`.
+  3. 각 멤버 `i`: `rawCol_i`/`rawLine_i` 근사,
+     `deltaCol_i = rawCol_i − anchorRawCol`,
+     `deltaLine_i = rawLine_i − anchorRawLine`,
+     `col_i = anchorColumn + deltaCol_i`, `line_i = anchorLine + deltaLine_i`.
+  4. union이 부모에 안 들어가면 전체 거부.
+  5. 문서 1회 커밋 + `lockupChange`.
+- z 불변.
+
+#### 15.6.5 z 재정렬(호스트 `applyZIndexOrderChange`)
+
+lockup 선택이면 멤버 집합을 **한 유닛**으로 취급한다. 유닛 목록 = 같은 부모의
+형제들을 "lockup 유닛 또는 단일 프레임"으로 묶은 목록. 정렬 키 =
+`(zIndex, DOM 순서)`.
+
+- bring-to-front: 유닛 z = `max(전체 유닛 z) + 1`, 멤버 전원 동일 부여.
+- send-to-back: `min − 1`.
+- bring-forward / send-backward: 인접 유닛과 **z 값 스왑**(유닛의 모든 멤버에
+  상대 유닛 z 부여).
+- lock/`z >= 90000` 유닛은 제외(기존 규칙 유지). 최종 clamp 0..90000.
+- 선택에 lockup 멤버가 하나라도 포함되면 lockup 유닛 규칙만 허용한다 —
+  혼합/다중 lockup 선택은 무연산.
+
+#### 15.6.6 삭제 cascade
+
+- 부모(페이지/컨테이너) 삭제 → 자식 멤버 삭제 → 레지스트리 엔트리 prune.
+- 개별 멤버 삭제가 외부에서 발생 → 멤버 수 < 2면 자동 disband + warn.
+- `normalizeDocumentData`와 문서 커밋 검증에서 orphan prune.
+
+#### 15.6.7 복제·붙여넣기
+
+- **Alt+드래그**: 전 멤버 복제 + 새 프레임 id + **새 lockup uid** + 레지스트리
+  엔트리 복제 + 클론의 `lockupId` 재매핑. 자손 프레임의 `lockupId`는 재귀
+  제거(`stripLockupIds`) — 원본 lockup과 alias 금지.
+- **클립보드 복사/붙여넣기**: `lockupId`를 제거하고 붙여넣는다(붙여넣은 프레임은
+  미묶음). v1 정책.
+
+### 15.7 엔진 API
+
+- `DocumentEngine.lockups` — `_data.lockups` 단일 소스.
+- `DocumentEngine.setLockups(lockups, validate = true)` — 전체 페이지 트리 기준
+  재검증. `validate=false`는 `_layoutStructure()`의 기존 lockup 보존 경로에서만
+  사용하고, `adoptPageEngines()` 이후 `layout()`이 재검증한다.
+- `DocumentEngine.getLockup(uid)` / `getLockupOfFrame(frameId)` /
+  `getLockupMembers(uid)` (멤버 `FrameEngine[]`).
 - `FrameEngine.data` setter는 `lockupId`를 통과시키되 `_generation`/`_dirty`를
   올리지 않는다 — lockup은 기하를 바꾸지 않는다.
 - `extractData`는 `lockupId`가 undefined면 키를 방출하지 않는다.
+- 순수 로직 위치: `src/types/layout/lockup-data.ts`(순회·정규화·재작성),
+  `src/engine/lockup-engine.ts`(사용자 명령 빌더 5종). 둘 다 DOM-free —
+  Node에서 실행 가능해야 한다(`verify-engine-dom-free.mjs`).
 
-### 15.4 DO NOT
+### 15.8 엣지 케이스
+
+| 케이스 | 기대 동작 |
+|---|---|
+| 선택에 서로 다른 lockup 멤버가 섞임 | 생성 거부(`LOCKUP_ALREADY_MEMBER`) |
+| 선택이 한 lockup의 부분 집합 | 생성 거부(부분 묶기 금지) |
+| 두 lockup을 함께 선택 | lockup 선택 아님. 일반 다중 선택 |
+| 부모 `children`이 단일 콘텐츠 | 생성 불가(`LOCKUP_NO_PARENT`) |
+| 멤버 프레임이 잠금(`lock`) | 생성 시 선택 불가(기존 `isFrameSelectable`). 이미 멤버인데 잠금 발생 시 해제만 허용 |
+| role을 `ad`/`header`로 변경 | 거부(UI disabled + 데이터 검증) |
+| 멤버 수 < 2로 감소(외부 변경) | 자동 disband + warn |
+| 페이지 간 이동 후 z 충돌 | 대상 형제 `max+1`로 전원 재부여 |
+| absolute→static 양자화 | 앵커 스냅 + 동일 델타. union 미적합 시 거부 |
+| 걸침 프레임 내부 lockup | `parentId = 프레임 id`. 프레임 소유 면 변경과 무관하게 메타 유지 |
+| `crossPage` 프레임을 멤버로 선택 | 거부 |
+| 복제/붙여넣기 | 복제는 새 uid, 붙여넣기는 미묶음 |
+| 구버전 문서 | 필드 없음 = 미묶음. 마이그레이션 없음 |
+
+### 15.9 DO NOT
 
 1. 레지스트리에 z 저장 — 금지(공유 z가 단일 소스).
 2. `lockupId` 변경으로 `FrameEngine` 레이아웃 무효화 — 금지.
 3. lockup을 `group`으로 명명 — 금지.
 4. lockup 미사용 문서에 `lockups: []`/`lockupId: undefined` 방출 — 금지.
+5. `lock`/`editableText`를 lockup 구현에 사용 — 금지.
+6. 멤버별 개별 스냅으로 lockup 이동 — 금지(상대 배치 드리프트).
+7. DOM 프레임 setter를 멤버 수만큼 호출해 N 이벤트/N 레이아웃 생성 — 금지.
+8. `editable-layout`을 꺼서 핸들 숨김 — 금지(`lockup-selected` + CSS를 쓴다).
+9. 텍스트 모드 선택 경로에 lockup 확장 삽입 — 금지.
+10. 멤버 추가/제거 API(v1) — 금지.
+11. `crossPage` 프레임을 lockup 멤버로 허용(v1) — 금지.
+12. `schemaVersion` 도입 — 금지(미릴리즈).
+13. lockup 구조 변경 부분 적용 — 금지(전부 또는 무변경).

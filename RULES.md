@@ -519,9 +519,22 @@ containerLineCount = floor(editableHeight / lineHeight) + 1
 
 ## 9. FRAME LOCKUP {#lockup}
 
+- `DocumentData.lockups[]`가 단일 소스, `FrameData.lockupId`는 파생 인덱스다.
+  별도 `_lockups` 이중 상태를 만들지 않는다.
+- lockup 미사용 문서는 **byte-identical**해야 한다. `lockups`/`lockupId`는
+  omit-when-empty — 빈 배열/`undefined` 키를 방출하지 않는다.
 - lockup 멤버는 **동일 z**를 공유한다. 레지스트리에 z를 저장하지 않는다.
 - `FrameData.lockupId` 변경은 레이아웃 무효화(`_generation`/`_dirty`)를 유발하지 않는다.
 - z 재정렬 시 lockup은 한 유닛이다. 멤버별로 순서를 계산하지 않는다.
+  혼합/다중 lockup 선택은 무연산.
 - lockup은 `lock`(편집 잠금)과 무관하다. lockup 구현이 `lock`을 설정/해제하지 않는다.
+- 텍스트 편집 경로(`isTextFrameEditable`, `_selectFrameForTextFrame`, LSC
+  early-return)에 lockup 확장을 삽입하지 않는다.
 - 멤버 개별 reparent/position 변환 금지 — lockup 단위 API만 사용한다.
+- **사용자 명령은 전부 또는 무변경**: 검증 실패 시 문서를 부분 적용하지 않는다.
+  **로드는 throw하지 않고 치유**한다(drop + warn, prune).
+- 멤버 추가/제거 API를 만들지 않는다(v1). 변경은 disband → create로만.
+- lockup 구조 변경은 **문서 1회 커밋 + 이벤트 1회**. 멤버별 setter N회 금지.
+- 순수 로직은 `types/layout/lockup-data.ts`(순회·정규화)와
+  `engine/lockup-engine.ts`(사용자 명령 빌더)에 두고 DOM-free를 유지한다.
 - 신규 도메인 식별자로 `group`을 사용하지 않는다(기존 role/마운트 그룹과 충돌).

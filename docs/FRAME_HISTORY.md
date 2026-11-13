@@ -186,3 +186,161 @@ v1은 회전≠0에서 리사이즈 핸들 숨김·reparent 지원만 허용·in
 4. **React 래퍼 `rotation`/`crossPage` 전용 prop 문서화**: 현재 `data` 주입 경로만 지원(공백 명시됨).
 5. **(기록) 본 기능 범위 밖**: `verify-progressive-layout` G flush 기존 결함(baseline 재현) ·
    `benchmark-browser` 기존 핫패스(타이핑 rAF·이미지 이동) — 걸침 플래그 OFF·미변경 경로 관찰값.
+
+---
+
+## 5. Frame lockup 이력 (2026-11-13)
+
+> **현재 계약**: 엔진 `ENGINE.md` § 15 · 편집 `EDITING_LAYOUT.md` § 14 ·
+> 이벤트 `EDITING_EVENTS.md` § 19 · API `API.md` "Frame Lockup API" ·
+> 호스트 `apps/layout-ui/ARCHITECTURE.md` "Frame Lockup UI" · 규칙 `RULES.md` § 9.
+> 본 절은 근거(why)·설계 편차·재작업 기록만 보존한다.
+
+### 5.1 배경·범위
+
+여러 프레임을 하나의 단위로 선택·이동·정렬하기 위한 **lockup**(묶음) 도입.
+`group` 명칭은 기존 role(`group-article`/`group-image`)·마운트 그룹
+(`PageMountManager.setGroups`)·`RibbonGroup`과 충돌하므로 배제했다. v1 범위는
+동일 부모·동일 position의 직계 프레임 ≥2, 페이지 내부 데이터, 공유 z, 단위
+reparent/position/z만. 비목표: 리사이즈(스케일), 멤버 추가/제거, 중첩,
+`ad`/`header` 멤버, `crossPage` 멤버.
+
+### 5.2 구현 페이즈
+
+| Phase | 범위 | 결과 |
+|---|---|---|
+| 0 | 데이터 모델·직렬화(`LockupData`/`lockups`/`lockupId`, 정규화·치유, 엔진 조회, DOM 스레딩) | 완료 |
+| 1 | 생명주기 API·공유 z·`lockupChange` 이벤트 | 완료 |
+| 2 | 선택 확장·`lockup-selected`·균일 드래그/nudge·리사이즈 가드·Alt+드래그·paste strip | 완료 |
+| 3 | 단위 reparent(페이지 간)·position 변환·z 재정렬·cascade/prune | 완료 |
+| 4 | 호스트 UI(컨텍스트 메뉴·리본·단축키·속성 비활성·undo 배선) | 완료 |
+| 5 | 검증 하네스·문서 | 완료(빌드 제외) |
+
+### 5.3 설계 대비 편차·구현 결정
+
+1. **레지스트리 소유**: 별도 `_lockups` 이중 소스를 두지 않고
+   `DocumentEngine._data.lockups`를 단일 소스로 사용하며 `lockups` getter로
+   노출한다. `extractData`/`data` setter 경유 동작은 동일하다.
+2. **순수 로직 분리**: 순회·정규화·재작성 유틸은
+   `src/types/layout/lockup-data.ts`, 사용자 명령 빌더
+   (`validateLockupCreation`/`buildLockupDocument`/`buildDisbandLockupDocument`/
+   `buildReparentedLockupDocument`/`buildLockupPositionDocument`)는
+   `src/engine/lockup-engine.ts`. `document.type.ts`는 계약 타입과
+   `normalizeDocumentData`만 유지한다. union 경계 클램프는
+   `utils/lockup-delta.ts`의 `clampLockupDelta`로 분리해 드래그와 nudge가 같은
+   구현을 쓴다.
+3. **선택 파생**: `lockup-selected` 속성 동기화는
+   `EditManager._dispatchLayoutSelection` 진입점에서 수행 — 선택 변경 경로를
+   하나로 수렴시킨다.
+4. **단위 reparent**: `LayoutEditController._tryReparentLockup`이
+   `'moved' | 'no-target' | 'rejected'`를 반환한다. `no-target`은 동일/부적합
+   컨테이너로 일반 이동 폴백, `rejected`는 union fit 실패/롤백이다. 실패 시 원
+   컨테이너로 복원하고 아무것도 커밋하지 않는다.
+5. **호스트 타입**: `apps/layout-ui`는 패키지의 빌드된 `.d.ts`를 소비하므로,
+   재빌드 전까지 신규 API를 구조적 타입 캐스트
+   (`LockupCapableManager`)로 사용한다. **패키지 재빌드 후 정식 타입으로
+   교체해야 한다.**
+6. **검증 범위**: 브라우저 하네스는 선택 확장/Ctrl 토글/공유 z/핸들 숨김/
+   nudge/드래그/position 왕복/페이지 간 reparent/cascade를 자동화했다.
+   Alt+드래그 복제, 붙여넣기 strip, 속성 UI 비활성, 히스토리 1스텝은 호스트
+   통합 영역으로 이번 자동화에서 제외했다.
+
+### 5.4 재작업 이력
+
+#### 5.4.1 1차 검증 리뷰
+
+- **P0 자식 콘텐츠 유실**: 문서 스냅샷을 `host._rawData()`(프레임 `children`
+  없음)에서 `engine.extractData` 전체 트리(`_readFullDocument`)로 전환.
+  `LayoutDocumentElement._lockups` 이중 상태를 제거하고, `_layoutStructure()`는
+  엔진 lockup을 `DocumentEngine.setLockups()`로 전체 트리 기준 재검증해
+  보존한다. 텍스트/중첩 프레임/컨테이너 내부 lockup이
+  create/disband/position/reparent/prune 후에도 유지됨을 브라우저로 검증.
+- **union 앵커**: 드래그/드롭/reparent의 스냅 기준을 클릭 멤버가 아니라 union
+  bbox 좌상단 멤버로 변경(`_lockupSnapMember`).
+- **absolute reparent 간격**: 멤버별 `Math.max(0, …)` 클램프를 제거하고 union
+  전체 균일 시프트로 변경. union이 부모보다 크면 전체 거부.
+- **z-index 찢어짐**: 일반 프레임 bring-forward/send-backward가 `targetZ`
+  형제 **전원**의 z를 교체하도록 수정. lockup z 유닛은 전체 멤버 선택을
+  검증한 뒤에만 적용.
+- **선택 우회**: 우클릭 시 lockup 확장, 혼합 선택 드래그 차단, 부분 선택
+  nudge 차단, Ctrl+드래그 Escape 시 전 멤버 복원.
+- **호스트 UI**: 리본 속성(X/Y/W/H·패딩·테두리·배경·회전) 비활성, 컨텍스트
+  메뉴 role/영역맞춤 비활성, 단축키 도움말(Ctrl+G/Ctrl+Shift+G) 추가, lockup
+  변환 시 중복 스냅샷 제거.
+- **계층 분리**: `lockup-data.ts`/`lockup-engine.ts` 분리.
+- **원자화**: `buildReparentedLockupDocument`/`buildLockupPositionDocument`로
+  reparent·position을 문서 1회 변환·1회 커밋으로 통일. 멤버별
+  `removeChildData`/`appendChildData`/layoutRemove/Add 루프 제거.
+- **중복 파생 제거**: `deriveLockupActionState`(`lib/lockup-actions.ts`)로
+  선택/검증 파생을 일원화하고 `useLockupActions`/context menu/keyboard가 같은
+  구현을 소비.
+
+#### 5.4.2 호스트 z-order 자동화
+
+- `apps/layout-ui/src/components/editor/lockup-z-order.test.ts`(jsdom/vitest)
+  추가 — lockup 유닛 bring-to-front, 인접 z 스왑(bring-forward/send-backward),
+  부분 선택 무시를 실제 `applyZIndexOrderChange`로 검증.
+- 테스트가 **1개 멤버 부분 선택 시 z 가드가 우회되는 실제 버그**를 발견해
+  수정(`frames.length >= 2` 조건 제거).
+- 페이지 삭제는 편집기에 명시 경로가 없으며, 문서 데이터에서 페이지를
+  제거하면 `normalizeDocumentData`가 orphan lockup을 prune함을
+  `verify-lockup` §14로 검증했다.
+
+#### 5.4.3 2차 재검증 수정
+
+1. **생명주기 순서**: `_layoutStructure()`는 기존 lockup을 검증 없이 보존하고
+   (`setLockups(..., false)`), `layout()`이 `adoptPageEngines()` **이후** 페이지
+   엔진 트리 기준으로 재검증한다. 페이지 삭제 시 고아 lockup이 남지 않고, 새
+   페이지가 포함된 `doc.data` 재주입 시 lockup이 증발하지 않는다.
+2. **Ctrl+드래그 reparent**: `additive` 여부와 무관하게 미선택 lockup을 전체
+   유닛으로 선택(`lockupSelectionChanged`로 mouseup 토글 중복 방지). reparent
+   모드에서 `_applyLockupReparentMove`가 앵커 left/top 델타와 transform을 전
+   멤버에 복제하고, 부모 밖 멤버도 히트 테스트에서 제외해 드롭 컨테이너 오탐을
+   막는다.
+3. **선택 엣지**: 마키 선택과 `Tab` 이동이 lockup 멤버를 만나면 유닛 전체로
+   확장/이동한다. 우클릭은 부분 선택을 전체로 확장한다. 호스트는
+   `hasLockupMember`로 부분/혼합 선택의 속성 편집을 비활성화하고,
+   혼합/다중 lockup z-order는 무연산 처리한다.
+4. **유니온 스냅**: `_lockupUnionStart`로 좌상단·폭·높이를 계산하고,
+   `_computeNewPosition`에 유니온 크기와 **실제 앵커의 드래그 상태**를
+   전달한다. 드롭 확정(`_finalizeLockupDrop`)도 동일한 유니온/Shift 규칙을
+   사용한다.
+5. **Alt+드래그 복제**: `stripLockupIds`가 복제 프레임 트리의 모든 자손에서
+   `lockupId`를 재귀 제거한다. 유니온 비수용 reparent는 전 멤버를 원위치로
+   되돌리고 lockup을 유지한다.
+6. **코드 표준**: `lockup-engine.ts`의 사용자 명령 3종을 arrow-first로 전환.
+7. **Tab/Shift+Tab 유닛 순회**: 후보를 lockup 단위로 묶어 현재 lockup 유닛의
+   인덱스를 보존한다. 기존 멤버 개별 필터링으로 `currentIdx === -1`이 되어
+   첫/마지막으로 점프하던 문제와, 빈 표 셀이 필터링되던 문제를 함께 해결.
+8. **프레임 속성 다이얼로그 방어**: 우클릭 `프레임 속성` 항목을
+   `lockupState !== null || hasLockupMember`로 비활성화하고, 호스트의
+   `handleFrameDimensionChange`/`handlePaddingChange` 진입부에도 동일 가드를
+   추가.
+9. **엔진 DOM-free 정적 검사**: `lockup-engine.ts`의 `FrameLocation` 지역 변수
+   `location` → `frameLoc`으로 변경해 `window.location` 감시 정규식 오탐을
+   제거.
+
+### 5.5 최종 검증 결과
+
+| 게이트 | 결과 |
+|---|---|
+| `packages/layout-element` `tsc --noEmit` | clean |
+| `apps/layout-ui` `tsc --noEmit` | clean |
+| `verify-lockup.mjs` | 59/59 |
+| `verify-lockup-edit.mjs` | 65/65 |
+| `apps/layout-ui` vitest | 16/16 (`lockup-z-order` 5 + `layout-editor-utils` 11) |
+| `verify-document-edit.mjs` | 55/55 |
+| `verify-alt-drag-clone.mjs` | 35/35 |
+| `verify-text-click-focus.mjs` / `verify-ime.mjs` / `verify-cross-page-overlap.mjs` | ALL PASS |
+| `verify-engine-node.mjs` | 25/25 |
+| `verify-engine-dom-free.mjs` | PASS |
+| `snapshot-layout.mjs` | HEAD 대비 byte-identical |
+
+### 5.6 남은 항목
+
+1. **`pnpm --filter layout-element build`** — AGENTS.md 승인 규칙에 따라 미실행.
+2. **호스트 구조적 타입 캐스트 제거** — 패키지 재빌드 후 정식 `EditManager`/
+   `FrameData` 타입으로 교체.
+3. **`verify-lockup-edit.mjs` 확장** — Alt+드래그 복제/붙여넣기 strip/속성 UI
+   비활성/히스토리 1스텝을 브라우저 자동화로 추가.
+4. **lockup 리사이즈(스케일)** — v1 비목표.
