@@ -378,3 +378,128 @@ reparent/position/z만. 비목표: 리사이즈(스케일), 멤버 추가/제거
 3. **`verify-lockup-edit.mjs` 확장** — Alt+드래그 복제/붙여넣기 strip/속성 UI
    비활성/히스토리 1스텝을 브라우저 자동화로 추가.
 4. **lockup 리사이즈(스케일)** — v1 비목표.
+
+---
+
+## 6. z-order 엔진 소유화 이력 (2026-11-13)
+
+> **현재 계약**: 엔진 `ENGINE.md` § 14.5(걸침 z 정합)·§ 15.6.5(z 재정렬) ·
+> 이벤트 `EDITING_EVENTS.md` § 20(`zOrderChange`) · 규칙 `RULES.md` § 6.4(패키지)·
+> 루트 `RULES.md`#z-index · 호스트 `apps/layout-ui/ARCHITECTURE.md`.
+> 본 절은 근거(why)·설계 편차·재작업 기록만 보존한다.
+
+### 6.1 배경·범위
+
+프레임 겹침 순서(z-order) 4명령(맨 앞/앞/뒤/맨 뒤)의 **정책 계산이 전부 UI**
+(`apps/layout-ui/.../layout-editor-utils.ts`의 `applyZIndexOrderChange`/
+`applyLockupZIndexOrderChange`)에 존재했다. 엔진은 `LayoutFrameElement.zIndex`
+setter(숫자 대입 원시)만 제공했다. 이로 인한 결함:
+
+1. **규칙 이중 유지보수**: lockup 공유 z, role 예약 밴드(ad=91000/header=91001),
+   `Z_INDEX_MAX_LAYOUT=90000` 클램프, lock/예약 제외 필터를 UI가 엔진 규칙과 중복.
+2. **이중 undo 스냅샷**: `frame.zIndex = …` 대입마다 setter가
+   `framePropertyChange`를 동기 발행 → UI가 즉시 `pushSnapshot(중간 상태)`. 다중
+   프레임 재정렬 시 첫 대입의 중간 상태가 undo 스택에 잔존.
+3. **걸침 비소유 면 무시**: 형제 비교가 소유 면 `parent.items`로 한정 → 걸친
+   면(상대면) 프레임과 순서 불일치. z 변경 후 `DocumentEngine.layout()` 미실행 →
+   `crossPageInbound[].zIndex`/foreign overlay 쌍이 stale(**T7 위반**).
+4. **DO NOT#11 위반**: `applyCrossPagePatch`가 `zIndex: Math.max(1, frame.zIndex)`
+   로 저장 z 강제 변형.
+
+목표: UI는 `reorderSelectedLayouts`/`applyCrossPageSpan` 시맨틱 호출만 남기고,
+정책 계산·규칙·원자성·이벤트 발행을 엔진으로 이전. 비목표: undo/history 스택의
+엔진 이전(호스트 `use-editor-history.ts` 유지), 인쇄 z-공간 비대칭 통일.
+
+### 6.2 구현 페이즈
+
+| Phase | 범위 | 결과 |
+|---|---|---|
+| 1 | 엔진: `engine/z-order.ts`(`buildZOrderDocument`), `engine/cross-page-transition.ts`, `edit-manager.ts` 3 API(`reorderSelectedLayouts`/`normalizeSpanZ`/`applyCrossPageSpan`), 타입, `zOrderChange` 이벤트, vitest 인프라 | 완료 |
+| 2 | 호스트: 핸들러 경량화, `zOrderChange` 리스너, 레거시 제거, `mutation-batch.ts` | 완료 |
+| 3 | 문서: ENGINE/EDITING_EVENTS/EDITING_LAYOUT/RULES/AGENTS/ARCHITECTURE | 완료 |
+
+### 6.3 설계 대비 편차·구현 결정
+
+1. **`normalizeSpanZ` 입력 확장**: 설계는 `string`이었으나 `string | readonly
+   string[]`로 확장 — 다중 선택 걸침 확장을 프레임별 N회 커밋/N 이벤트가 아닌
+   1회 커밋·1회 이벤트로 처리.
+2. **shift 프리미티브 일반화**: `shiftAllUp: boolean` → `shiftUpFrom: number`
+   (`z >= shiftUpFrom` 형제 전부 +1). 단조 변환이라 형제 간 상대 순서 보존,
+   `z=0` 바닥을 건드리지 않는다.
+3. **`applyCrossPageSpan` 신설**: 걸침 전환 경로의 엔진 소유화 진입점 —
+   descriptor 조립(생성/확장/축소/해제) + `bring-to-front` 배치를 **1회 커밋**에
+   흡수. `normalizeSpanZ`는 "커밋된 descriptor의 z만 정합"하는 저수준 API로 잔존
+   (호스트는 `applyCrossPageSpan`만 호출).
+4. **tie-break 전 방향 확대**: `bring-to-front`(및 `send-to-back`)뿐 아니라
+   `bring-forward`/`send-backward`도 동률(tie)을 `±1 + shiftUpFrom`으로 해소.
+5. **테이블 셀 지원**: `indexFrames`/`cloneFrame`이 `TableData → tr → td →
+   FrameData`를 순회 — 기존 UI의 `parent.items`(td 포함)와 패리티. 셀 id를 부모
+   키로 사용.
+6. **양방향 걸침 스코프**: `collectInvolvedPages`가 고정점 확장 — 대상 자신이
+   span이 아니어도 대상 면을 덮는 span의 관여 면 합집합을 형제 집합에 포함.
+7. **`mutation-batch.ts`**: `applyPopoverFrameStyle` 배치 구간에서
+   `framePropertyChange` 스냅샷을 억제해 1명령=1스냅샷을 보장. 명시적 `zIndex`
+   입력은 `placement:'preserve'`로 사용자 값 우선.
+
+### 6.4 재작업 이력
+
+#### 6.4.1 1차 검증 에이전트 리뷰 반영
+
+- **P0-1 동률 z 무연산**: `computeStep` `bring-to-front`가 `current > max ?
+  current : max + 1`로 tie-break — 기본값 `z=0`/면별 동률에서 상대면 회피가
+  무연산으로 불발되는 회귀 방지.
+- **P0-2 단방향 스코프**: `collectInvolvedPages` 고정점 확장으로 상대면(비소유
+  면) 프레임 재정렬 시 걸침 프레임을 형제 집합에 포함.
+- **P1-1 테이블 셀 누락**: `indexFrames`/`cloneFrame`에 `TableData` 순회 추가.
+- **P1-2 undo 2스텝**: `mutation-batch.ts` 도입으로 중간 스냅샷 억제.
+- **규칙 정리**: `ribbon/shared.ts` pass-through 재수출 제거(4개 소비처
+  `layout-element` 직접 import), `ZOrderChangeGroup`/`ZOrderChangeEventDetail`
+  `type` 전환, `_dispatchZOrderChange` `private`, 구조적 캐스트 제거.
+- **테스트 보강**: 동률/양방향/테이블/클램프/다중선택/`foreignOverlays`/
+  `crossPagePrintSnippets` 시나리오 추가.
+
+#### 6.4.2 잔여 비목표 구현
+
+- **`send-to-back` 하단 클램프**: 최하단 형제 `z=0`이면 음수 클램프 동률 →
+  `shiftUpFrom:0`(전체 +1)으로 대상을 0에 놓고 상대 순서 보존.
+- **걸침 전환 경로 엔진 소유화**: `buildCrossPageTransitionDocument` +
+  `EditManager.applyCrossPageSpan` — 호스트 `applyCrossPagePatch` 제거.
+
+#### 6.4.3 forward/backward 동률·밀집 해소
+
+- `computeStep`이 `tied`(같은 z 형제)를 swap보다 먼저 판정:
+  - `bring-forward` tied → `newZ = currentZ+1`, `shiftUpFrom: currentZ+1`.
+  - `send-backward` tied → `newZ = currentZ`, `shiftUpFrom: currentZ`.
+  - 밀집(틈 없음)이어도 단조 shift라 상대 순서 보존.
+
+#### 6.4.4 2차 검증 리뷰(경미·문서)
+
+- 루트 `RULES.md`#z-index: `normalizeSpanZ` → `applyCrossPageSpan`(호스트 진입점)
+  정정, 두 API 관계 명시.
+- `editor-ribbon.tsx`: 인라인 union → `ZIndexOrder` 타입.
+- `verify-engine-node.mjs`: `buildCrossPageTransitionDocument` DOM-free 검증 추가.
+- §12.4 후속과제(동일부모 다중선택 그룹 이동) 기록.
+
+### 6.5 최종 검증 결과
+
+| 게이트 | 결과 |
+|---|---|
+| `packages/layout-element` `tsc --noEmit` | clean |
+| `apps/layout-ui` `tsc --noEmit` | clean |
+| `packages/layout-element` vitest | 39/39 (`z-order` 29 · `z-order-engine` 4 · `cross-page-transition` 6) |
+| `apps/layout-ui` vitest | 173/173 |
+| `verify-engine-node.mjs` | 35/35 (Test 7 z-order · Test 8 cross-page-transition) |
+| `verify-engine-dom-free.mjs` | PASS (정적 감사) |
+| `pnpm --filter layout-element build` | 성공 (dist 재생성) |
+
+### 6.6 남은 항목
+
+1. **인쇄 z-공간 비대칭**: 페이지 인쇄 아이템 z=선언 vs 스니펫 z=renderZIndex가
+   `buildDrawUnits` 단일 정렬 공간에 섞임 — renderZIndex 통일 권장.
+2. **undo/history 스택의 엔진 이전**: 현재 호스트(`use-editor-history.ts`) 소유.
+3. **동일부모 다중선택 forward/backward 그룹 이동**: 비-lockup 다중선택에서
+   `bring-forward`/`send-backward`는 순차 독립 처리(레거시)라 net no-op 가능 —
+   "선택 집합 그룹 이동" 의미론 필요 시 재설계.
+4. **브라우저 undo 통합 테스트**: `zOrderChange` 1회 + 호스트 단일 스냅샷 경로는
+   코드 정합으로 확인했으나, jsdom CSSOM 제약으로 자동화된 undo-stack 통합
+   테스트는 미착수(Playwright 하네스 후속).

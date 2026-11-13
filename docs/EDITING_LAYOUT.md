@@ -2906,12 +2906,22 @@ lockup 데이터 계약·검증·연산 명세는 `ENGINE.md` § 15. 본 절은 
 
 ### 14.6 z 재정렬
 
-- z 재정렬은 lockup을 한 유닛으로 취급한다(호스트
-  `applyZIndexOrderChange`/`applyLockupZIndexOrderChange`).
+- 정책 계산은 엔진이 소유한다 — 호스트는
+  `EditManager.reorderSelectedLayouts(order)`만 호출한다(`src/engine/z-order.ts`
+  `buildZOrderDocument`). 문서 1회 커밋 + `zOrderChange` 1회.
+- z 재정렬은 lockup을 한 유닛으로 취급한다.
 - bring-to-front/send-to-back/forward/backward 모두 유닛 원자 적용 — lockup을
   찢지 않는다. 인접 유닛과는 z 값 스왑.
 - 선택에 lockup 멤버가 하나라도 있으면 lockup 유닛 규칙만 적용하고, 혼합/다중
   lockup 선택은 무연산. lock/`z >= 90000` 유닛 제외, 최종 clamp 0..90000.
+- 걸침(면 직속 `crossPage`) 프레임은 관여 면 합집합 스코프로 비교한다 —
+  상대면 최상단/인접 z와 직접 스왑한다(양방향: 대상 면을 덮는 span도 포함).
+  z는 선언 1회 기록으로 전 면에 전파된다. `bring-to-front`는 동률 z에서도
+  tie-break한다.
+- 걸침 **생성/확장**은 `EditManager.applyCrossPageSpan(frameIds, partial, options)`
+  가 descriptor 조립 + 관여 면 최상단 배치(`placement:'front'`) + 파생 재계산(T7)을
+  하나의 커밋·undo 스텝으로 수행한다. 명시적 zIndex 입력은 `placement:'preserve'`로
+  사용자 값을 보존한다. 축소/해제·로드·undo 복원은 z를 유지한다.
 - **1개 멤버 부분 선택 가드**: `frames.length >= 2` 조건으로 우회하지 않는다 —
   선택 집합의 lockup 일치 여부로 판정한다.
 

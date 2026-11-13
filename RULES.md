@@ -475,6 +475,26 @@ containerLineCount = floor(editableHeight / lineHeight) + 1
 - role 해제 시 `_zIndex`를 형제 중 역할 고정 값 제외한 최댓값 + 1로 복원 (`Z_INDEX_MAX_LAYOUT` 한계).
 - 새 요소 생성 / reparent 시 `91000`/`91001`은 0으로 취급하여 `max` 계산.
 
+### 6.4 z-order 정책 소유 (엔진)
+
+- 겹침 순서 정책은 `src/engine/z-order.ts`의 `buildZOrderDocument`가 단일 소유한다 —
+  lockup 유닛 원자성, role 예약 밴드 제외, lock/`z >= 90000` 제외, 0..90000 클램프,
+  걸침 프레임의 관여 면 합집합 스코프.
+- 호스트는 `EditManager.reorderSelectedLayouts(order)`와 걸침 전환 시
+  `normalizeSpanZ(frameId)`만 호출한다. 프레임별 `zIndex` setter 루프로 정책을
+  재구현하지 않는다(중간 undo 스냅샷·파생 상태 stale).
+- 걸침 인코더/전환 경로는 저장 z를 암묵 변형하지 않는다. 명시적 배치 정책
+  `normalizeSpanZ`는 걸침 생성/확장 커밋에서만 호출한다(`ENGINE.md` § 14.12 #11).
+- 걸침 스코프는 **양방향**이다 — 대상 자신이 span이 아니어도 대상 면을 덮는
+  span의 관여 면 합집합을 형제 집합에 포함한다. `bring-to-front`는 동률 z에서도
+  tie-break하고, `send-to-back`은 하단 클램프 동률을 비교 대상 형제 전부의
+  단조 shift(`shiftUpFrom: 0`)로 해소한다. `bring-forward`/`send-backward`도
+  동률을 `currentZ ± 1`과 단조 shift(`shiftUpFrom`)로 해소한다(밀집·틈 없음 포함).
+  테이블 셀(`TableData → tr → td → FrameData`) 내부 프레임도 z-order 대상이다.
+- 걸침 descriptor 전환은 엔진이 소유한다 — `engine/cross-page-transition.ts`의
+  `buildCrossPageTransitionDocument` + `EditManager.applyCrossPageSpan`이 descriptor
+  조립·z 배치·1회 커밋을 수행한다. 호스트는 걸침 필드를 직접 조립하지 않는다.
+
 ---
 
 ## 7. 빌드 및 검증 규칙

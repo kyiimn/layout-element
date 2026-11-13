@@ -390,6 +390,7 @@ The engine layer is designed for future **canvas rendering** — it must remain 
 - Layout element `zIndex`: `0 ~ 90000` (`Z_INDEX_MAX_LAYOUT`).
 - `90001 ~ 99999`: reserved for UI elements (edit handles, labels, overlays, table chrome). See `src/constants/defaults.ts`.
 - Role-based override: `role: 'ad'` → `91000` (`Z_INDEX_ROLE_AD`), `role: 'header'` → `91001` (`Z_INDEX_ROLE_HEADER`). Setter and `data` setter's zIndex assignment are blocked when role is `ad`/`header`.
+- Reorder policy is engine-owned: `buildZOrderDocument` (`src/engine/z-order.ts`) applies lockup unit atomicity, role/lock/reserved-z exclusion, 0..90000 clamp, and the cross-page involved-page union scope. Hosts call `EditManager.reorderSelectedLayouts` and, for span create/expand/collapse, `EditManager.applyCrossPageSpan` (which assembles the descriptor and absorbs front-placement in one commit). `normalizeSpanZ` is a lower-level entry for z-only normalization of an already-committed descriptor.
 - `Z_INDEX_TEXTAREA = 9999` is intentionally below `90001` (editing affordance, not layout data).
 
 ### Other Constraints

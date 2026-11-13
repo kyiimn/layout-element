@@ -1575,8 +1575,8 @@ lockup 구조 변경(생성/해제/reparent/position)이 **문서 데이터 1회
 호스트는 `layoutMove`/`layoutAdd`/`layoutRemove`와 동일한 rAF 병합·JSON dedupe
 경로로 1 undo 스텝을 만든다. payload는 `event.lockupDetail`에 담긴다.
 `memberIds`의 정규 순서(부모 `children` 순서)가 dedupe 안정성의 전제다.
-`lockupChange` 리스너가 스냅샷을 push하므로 명령 핸들러에서 이중 push하지
-않는다.
+`lockupChange`/`zOrderChange` 리스너가 스냅샷을 push하므로 명령 핸들러에서
+이중 push하지 않는다.
 
 ```jsonc
 // create
@@ -1587,4 +1587,65 @@ lockup 구조 변경(생성/해제/reparent/position)이 **문서 데이터 1회
 { "operation": "update", "uid": "lockup-…", "parentId": "page-2",
   "memberIds": ["frame-a", "frame-b"],
   "previousParentId": "page-1", "previousMemberIds": ["frame-a", "frame-b"] }
+```
+
+---
+
+## 20. zOrderChange
+
+프레임 겹침 순서(z-order) 변경이 **문서 데이터 1회 커밋**을 마친 뒤 1회 발생한다.
+발행 주체는 `EditManager.reorderSelectedLayouts`(사용자 명령),
+`applyCrossPageSpan`(걸침 descriptor 전환 + z 정합) 그리고 저수준
+`normalizeSpanZ`(커밋된 descriptor의 z만 정합)이며, 검증 no-op/대상 없음은
+이벤트를 발생시키지 않는다.
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `order` | `ZIndexOrder` | `'bring-to-front' \| 'bring-forward' \| 'send-backward' \| 'send-to-back'` |
+| `trigger` | `'command' \| 'span-transition'` | 사용자 reorder 명령 / 걸침 생성·확장 정합 |
+| `changes` | `ZOrderChangeGroup[]` | 부모(또는 걸침 스코프)별 변경 그룹 |
+| `unchanged` | `boolean` | 검증 결과 변경 없음 (현재 발행 경로에서는 항상 `false`) |
+
+`ZOrderChangeGroup`:
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `parentId` | `string` | 대상의 부모 컨테이너 id (페이지 또는 프레임) |
+| `memberIds` | `string[]` | z가 변경된 프레임 id (이동 대상 + 스왑된 형제) |
+| `involvedPageNumbers` | `number[]` | 관여 면 번호 — 걸침 프레임이 포함된 그룹만 채움 |
+| `zBefore` | `Record<string, number>` | memberId → 변경 전 declared zIndex |
+| `zAfter` | `Record<string, number>` | memberId → 변경 후 declared zIndex |
+
+### 20.1 발생 규칙
+
+- `reorderSelectedLayouts` → `trigger:'command'`, 커밋 이후 1회.
+- `applyCrossPageSpan(frameIds, partial, options)` → `trigger:'span-transition'`,
+  `order:'bring-to-front'` — descriptor 조립과 z 배치를 1회 커밋·1회 발행으로
+  흡수한다(걸침 생성/확장). `placement:'preserve'`면 z 배치 없이 descriptor만
+  커밋한다.
+- `normalizeSpanZ(frameId | frameIds)` — descriptor가 이미 커밋된 상태에서 z만
+  정합하는 저수준 진입점. 축소/해제·문서 로드·undo 복원 경로에서는 호출하지 않는다.
+- 프레임별 setter 루프(N 이벤트/N 레이아웃)는 금지(I5). 정책 계산·클램프·제외
+  필터는 `buildZOrderDocument`(`src/engine/z-order.ts`)가 단일 소유한다.
+
+### 20.2 호스트 undo 계약
+
+호스트는 `layoutMove`/`layoutAdd`/`layoutRemove`/`lockupChange`와 동일한 rAF
+병합·JSON dedupe 경로로 1 undo 스텝을 만든다. payload는 `event.zOrderDetail`에
+담긴다. `zOrderChange` 리스너가 스냅샷을 push하므로 명령 핸들러에서 이중
+push하지 않는다 — 걸침 descriptor 변경과 z 배치가 같은 스냅샷에 포함된다.
+
+```jsonc
+{
+  "order": "bring-forward",
+  "trigger": "command",
+  "changes": [{
+    "parentId": "page-1",
+    "memberIds": ["frame-a", "frame-b"],
+    "involvedPageNumbers": [],
+    "zBefore": { "frame-a": 3, "frame-b": 5 },
+    "zAfter": { "frame-a": 5, "frame-b": 3 }
+  }],
+  "unchanged": false
+}
 ```

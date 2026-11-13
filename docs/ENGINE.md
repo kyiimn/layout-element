@@ -1413,6 +1413,7 @@ DocumentElement.layout() ④ _syncCrossPageDomState:
 
 - 비걸침 문서(플래그 OFF 또는 sticky 무스팬)는 ②가 **0비용**이어야 한다(byte-identity).
 - **T-트리거**: 걸침 영향 변경 직후 반드시 `documentElement.layout()` 동기 호출 — **T1** insert 생성 직후 · **T2** move/reparent·소유 면 변경 직후 · **T3** 좌/우 리사이즈 커밋 직후 · **T4** rotation 설정/변경 직후 · **T5** 속성 UI 변경 직후 · **T6** 면 추가/삭제/재배치 직후 · **T7** 관여 프레임 zIndex/role 변경 직후. undo 복원·앱 `element.data = applied` 재주입 경로도 문서 레이아웃을 돌린다(`verify-cross-page-fidelity` round-trip 게이트).
+- **걸침 z 정합 루틴**: 걸침 descriptor **생성/확장**은 `EditManager.applyCrossPageSpan(frameIds, partial, options)`가 엔진에서 조립하고(`buildCrossPageTransitionDocument`), `placement:'front'`(기본)에서 `buildZOrderDocument(..., 'bring-to-front')`를 **같은 커밋에 흡수**한다. `normalizeSpanZ(frameId)`는 descriptor가 이미 커밋된 상태에서 z만 정합하는 저수준 진입점이다. 커밋이 문서 레이아웃을 돌려 T7 파생 상태(registry/foreign overlay/인쇄 스니펫)를 같은 트랜잭션에서 재계산한다. 걸침 **축소/해제**·문서 로드·undo 복원 경로는 z를 유지한다(`placement:'preserve'` 또는 미호출).
 
 ### 14.6 렌더링 — Option C
 
@@ -1486,7 +1487,7 @@ thread 엔진/자동 체인 스플리터는 **변경 금지** — 걸침 텍스�
 8. 투영(projection)/히트 라우팅 요소 — 금지(Option C).
 9. 존재하지 않는 타입·메서드로 새 오버레이 계약 만들기 — 금지(`FrameEngineParent.foreignOverlays` + `TransientOverlay` 캐스팅 선례만).
 10. `overlayElements` 병합 시 `this._parent instanceof PageEngine` — 금지(순환 import. `foreignOverlays ?? []` + `isDocument` 덕타이핑만).
-11. 스팬 전환·인코더의 저장 `zIndex` 변형(`Math.max(1, …)` 강제) — 금지(렌더 z는 `renderZIndex` 소관, 저장값은 사용자 순서 전용).
+11. 인코더·전환 경로의 **암묵적** 저장 `zIndex` 변형(`Math.max(1, …)` 강제) — 금지(렌더 z는 `renderZIndex` 소관, 저장값은 사용자 순서 전용). 걸침 생성/확장의 **명시적** 배치 정책 `EditManager.normalizeSpanZ`와 사용자 명령 `reorderSelectedLayouts`는 저장 z를 변경하는 정당한 경로다 — undo 스냅샷 대상이며 규칙은 `buildZOrderDocument`가 소유한다.
 12. **회전 프레임의 걸침 특수 분기** — 금지(b안: 회전은 descriptor 해석에 개입하지 않는다. SAT(`resolveRotatedCrossPage`)·`CrossPageResolution.rotated` 재도입 금지).
 
 ---
@@ -1685,11 +1686,14 @@ export type FrameData = {
   5. 문서 1회 커밋 + `lockupChange`.
 - z 불변.
 
-#### 15.6.5 z 재정렬(호스트 `applyZIndexOrderChange`)
+#### 15.6.5 z 재정렬(엔진 `buildZOrderDocument` / `EditManager.reorderSelectedLayouts`)
 
-lockup 선택이면 멤버 집합을 **한 유닛**으로 취급한다. 유닛 목록 = 같은 부모의
-형제들을 "lockup 유닛 또는 단일 프레임"으로 묶은 목록. 정렬 키 =
-`(zIndex, DOM 순서)`.
+정책 계산·클램프·제외 필터·걸침 스코프는 `src/engine/z-order.ts`의 순수 함수
+`buildZOrderDocument`가 단일 소유한다. 호스트는
+`manager.reorderSelectedLayouts(order)`만 호출하고, 엔진이 문서를 1회 커밋한 뒤
+`zOrderChange`를 1회 발행한다. lockup 선택이면 멤버 집합을 **한 유닛**으로
+취급한다. 유닛 목록 = 같은 부모의 형제들을 "lockup 유닛 또는 단일 프레임"으로
+묶은 목록. 정렬 키 = `(zIndex, DOM 순서)`.
 
 - bring-to-front: 유닛 z = `max(전체 유닛 z) + 1`, 멤버 전원 동일 부여.
 - send-to-back: `min − 1`.
@@ -1698,6 +1702,24 @@ lockup 선택이면 멤버 집합을 **한 유닛**으로 취급한다. 유닛 �
 - lock/`z >= 90000` 유닛은 제외(기존 규칙 유지). 최종 clamp 0..90000.
 - 선택에 lockup 멤버가 하나라도 포함되면 lockup 유닛 규칙만 허용한다 —
   혼합/다중 lockup 선택은 무연산.
+- 걸침(면 직속 `crossPage`) 프레임이 대상/형제이면 형제 집합이 **관여 면
+  합집합**으로 확장된다 — 대상 자신이 span이 아니어도 대상 면을 덮는 span의
+  관여 면까지 고정점으로 확장한다(양방향). 상대면의 최상단/인접 z와 직접
+  비교·스왑한다. z는 소유 `FrameData`에 1회만 기록되고 `renderZIndex`가 전 면에
+  전파된다(면별 z 저장·재번호 없음).
+- `bring-to-front`는 **동률 z에서도 tie-break**한다 — 비교 대상 형제의 `max`를
+  기준으로 `current > max ? current : max + 1`. 기본값 `z = 0` 또는 면별 동률
+  `z`에서 걸침 생성/확장의 상대면 회피가 무연산으로 불발되는 회귀를 방지한다.
+- `send-to-back`은 **하단 클램프 동률을 해소**한다 — 최하단 형제가 `z=0`이면
+  음수 클램프 동률이 생기므로, 비교 대상 형제 전부를 1씩 shift(`shiftUpFrom: 0`,
+  단조 변환이라 형제 간 상대 순서 보존)하고 대상을 0에 놓는다.
+- `bring-forward`/`send-backward`도 **동률(tie)을 해소**한다 — 대상과 같은 z인
+  형제가 있으면 한 칸 이동한다: `bring-forward`는 `currentZ + 1`(그 위를
+  `shiftUpFrom: currentZ + 1`로 확보), `send-backward`는 tied peer를
+  `shiftUpFrom: currentZ`로 올려 대상을 그 아래에 놓는다. 밀집(틈 없음)이어도
+  단조 shift라 형제 간 상대 순서가 보존된다.
+- 테이블 셀(`TableData → tr → td → FrameData`) 내부 프레임도 z-order 대상이며,
+  셀 id를 부모 키로 형제 집합을 구성한다.
 
 #### 15.6.6 삭제 cascade
 
@@ -1725,8 +1747,10 @@ lockup 선택이면 멤버 집합을 **한 유닛**으로 취급한다. 유닛 �
   올리지 않는다 — lockup은 기하를 바꾸지 않는다.
 - `extractData`는 `lockupId`가 undefined면 키를 방출하지 않는다.
 - 순수 로직 위치: `src/types/layout/lockup-data.ts`(순회·정규화·재작성),
-  `src/engine/lockup-engine.ts`(사용자 명령 빌더 5종). 둘 다 DOM-free —
-  Node에서 실행 가능해야 한다(`verify-engine-dom-free.mjs`).
+  `src/engine/lockup-engine.ts`(사용자 명령 빌더 5종),
+  `src/engine/z-order.ts`(z-order 정책 — `buildZOrderDocument`),
+  `src/engine/cross-page-transition.ts`(걸침 descriptor 전환 —
+  `buildCrossPageTransitionDocument`). 모두 DOM-free — Node에서 실행 가능해야 한다(`verify-engine-dom-free.mjs`).
 
 ### 15.8 엣지 케이스
 
