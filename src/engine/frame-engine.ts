@@ -321,6 +321,7 @@ export class FrameEngine {
    */
   get extractData(): FrameData {
     if (this._dirty) throw createDirtyError('FrameEngine');
+    const { lock: declaredLock, ...baseData } = this._data;
     const children: FrameData[] | TextFrameData | ImageData | TableData | undefined = (() => {
       if (this._childEngines.length === 0) return undefined;
       const childData = this._childEngines.map(e => e.extractData);
@@ -335,7 +336,7 @@ export class FrameEngine {
     const guardedChildren = this._guardDeclaredTextGeometry(children);
 
     return {
-      ...this._data,
+      ...baseData,
       position: this.position,
       zIndex: this.zIndex,
       role: this.role,
@@ -350,7 +351,7 @@ export class FrameEngine {
       borderStyle: this._data.borderStyle ?? DEFAULT_BORDER_STYLE,
       backgroundOpacity: this._data.backgroundOpacity ?? 1,
       priority: this._data.priority ?? 0,
-      lock: this._data.lock ?? false,
+      ...(declaredLock === true ? { lock: true } : {}),
       ...(groupMember.length > 0 ? { groupMember: groupMember.join(',') } : {}),
       children: guardedChildren,
     };

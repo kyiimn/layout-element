@@ -968,6 +968,40 @@ const frameData: FrameData = {
   적용하며, 역할 기반 강제 잠금(`ad`/`header` 서브트리·`viewer`)은
   `apps/layout-ui`의 `applyRoleToDocumentData`가 부여하고 사이드바가 해제를 막는다.
 
+#### 영속성 계약 (`lock`은 문서 상태)
+
+`lock`은 **문서 데이터**다 — InDesign `Object > Lock`과 동일하게 저장·재오픈 시
+유지된다. 잠금 변경은 문서 dirty/undo 대상이며 `framePropertyChange
+{ property:'lock' }` 1회로 통지된다. 저장 시 `lock: false`는 방출하지 않는다
+(omit-when-false, `FrameEngine.extractData`) — 잠금을 쓰지 않은 문서의
+byte-identity를 보존한다.
+
+**역할 우선순위** (`applyRoleToDocumentData`, apps/layout-ui):
+
+| 역할 | 잠금 |
+|---|---|
+| `viewer` | 전 프레임 강제 잠금 (저장값 무시) |
+| `layout` / `template` | 페이지 직속 `ad`·`header` 서브트리 강제 잠금. 나머지는 저장된 사용자 잠금 유지 |
+| `header` / `ad` | 해당 역할 프레임만 표시. 저장된 잠금 유지 (사이드바에서 해제 가능) |
+
+역할은 분업 장치다 — 역할이 강제한 잠금은 저장값을 이기고, 강제 대상이 아닌
+프레임의 잠금은 문서 상태로 보존된다. 강제 여부는 트리의 `lockForced`로 파생하며
+사이드바 토글은 `lockForced`에서 비활성화된다 (lockup은 유닛 전체). 역할 강제 범위는
+`applyRoleToDocumentData`와 동일하다 — 비보호 부모 아래의 중첩 `ad`/`header`는
+역할 강제가 아니라 사용자 잠금으로 취급한다.
+
+**저장 경계**: 역할 강제 잠금은 로드 시 재계산되는 파생 상태이므로 저장 데이터에서
+제거한다 (`apps/layout-ui` `stripRoleForcedLocks` — `viewer` 전체, `layout`/`template`
+의 페이지 직속 `ad`·`header` 서브트리). 남겨 두면 layout 편집자가 저장한 강제 잠금을
+header 편집자가 사용자 잠금으로 물려받아 분업이 막힌다. **역할 적용 전 원본에서
+사용자 잠금이던 프레임은 id로 복원**(`preserveLockIds`)하므로 ad/header 편집자의
+잠금이 layout 저장에서 유실되지 않고, viewer 저장도 강제 전체 잠금 대신 원본 잠금만
+남긴다. 강제 대상이 아닌 사용자 잠금은 저장·재오픈 시 유지된다.
+
+**일시 잠금**(AI 자동 피팅 등 문서 상태를 남기지 않아야 하는 보호)은 공개
+`lock` setter 대신 `lock` 어트리뷰트를 직접 쓴다 — `attributeChangedCallback`이
+`_lock`만 갱신하므로 엔진 동기화·이벤트·dirty·문서 데이터 포함이 발생하지 않는다.
+
 ### 2.5 React API
 
 #### `useEditManager` 훅
@@ -2886,9 +2920,13 @@ lockup 데이터 계약·검증·연산 명세는 `ENGINE.md` § 15. 본 절은 
   그 프레임 단일 선택(lockup 선택 해제) 후 단일 드래그로 진행하고, 이미 선택된
   혼합 선택이면 선택을 유지한 채 lockup 유닛과 비멤버를 **함께 이동**한다
   (§14.3). Ctrl/Cmd(additive) 클릭은 혼합 선택 토글만 하고 드래그는 시작하지
-  않는다 — 선택된 프레임을 눌러 그룹 이동을 시작한다. `layoutEditMode`에서
+  않는다 — 선택된 프레임을 눌러 그룹 이동을 시작한다. **단, reparent 모드에서는
+  Ctrl/Cmd가 additive가 아니라 모드 전환 키이므로 드래그를 시작한다** (호스트가
+  Ctrl hold로 reparent 모드를 켜는 계약과 충돌하지 않도록). `layoutEditMode`에서
   선택의 소유자는 LSC `click`이 아니라 LEC `mousedown`(`_startDrag`)이므로,
   이 경로에서 선택을 갱신하지 않으면 다른 프레임을 고를 수 없다.
+- 잠긴 lockup은 **유닛 전체가 선택 불가**다 — 멤버 중 하나라도 `lock`이면
+  `selectLockup`/마키 확장/Tab 순회가 유닛을 통째로 건너뛴다.
 - 공용 `EditManager.selectLayout()`은 element 단위 동작을 유지한다.
 - **lockup 선택 판정(파생)**: 선택이 비어 있지 않고, 모든 선택 요소가 같은
   `lockupId`를 가지며, 선택 id 집합 == `memberIds` 집합. 두 lockup 혼합 선택은
@@ -2933,7 +2971,15 @@ lockup 데이터 계약·검증·연산 명세는 `ENGINE.md` § 15. 본 절은 
 - 키보드 nudge도 동일 규칙: lockup 유닛은 균일 델타, 비멤버는 개별 델타.
   **부분 선택**된 lockup(멤버 일부만 선택)은 차단한다.
 - reparent/크로스페이지는 앵커 유닛만 시각 추종한다(착지 대상이 유닛별로
-  갈리므로) — 혼합 동반 이동은 정규 move 한정.
+  갈리므로) — 혼합 동반 이동은 정규 move 한정. 크로스페이지 lockup 드래그에서
+  비멤버·동반 유닛은 좌표·inline/transform 프리뷰를 건드리지 않는다.
+- **ESC 취소**: 앵커 lockup 멤버뿐 아니라 혼합 선택의 동반 유닛·비멤버도 시작
+  위치로 복원하고 `layoutMove(canceled: true)`를 각각 발행한다. reparent 성공/거부
+  확정 시에도 이동하지 않은 대상의 프리뷰를 같은 복원 경로로 정리한다.
+- **잠금**: lockup은 이동·선택의 단위이므로 `EditManager.isLockupLocked(uid)`
+  (멤버 중 하나라도 잠김)를 단일 술어로 쓴다. 잠긴 유닛은 선택 확장·마키·Tab·
+  드래그·nudge 대상이 아니다 — 부분 잠금 상태에서 잠긴 멤버만 빼고 움직이지
+  않는다.
 - z 불변.
 
 ### 14.4 reparent
@@ -3031,6 +3077,7 @@ lockup 데이터 계약·검증·연산 명세는 `ENGINE.md` § 15. 본 절은 
 5. `lockupId` 변경으로 `FrameEngine` 레이아웃 무효화 — 금지(`ENGINE.md` § 15.9).
 6. lockup 선택 시 개별 프레임 속성 편집 허용 — 금지.
 7. 혼합/다중 lockup 선택에 z 재정렬 적용 — 금지(무연산).
+8. lockup 일부 멤버만 잠근 상태로 유닛을 선택·이동 — 금지(`isLockupLocked` 단일 술어).
 
 ---
 

@@ -4090,6 +4090,7 @@ type LockupValidationResult =
 | `getLockup(uid)` | uid로 레지스트리 엔트리 조회 |
 | `getLockupOfFrame(frameId)` | 프레임 소속 lockup 조회 |
 | `getLockupMembers(uid)` | 멤버 프레임 요소 목록 |
+| `isLockupLocked(uid)` | 유닛 잠금 판정 — 멤버 중 하나라도 `lock`이면 `true` |
 | `validateLockupCreation(memberIds)` | `{ ok }` 또는 `{ ok:false, code }` (문서 무변경) |
 | `convertLockupPosition(uid, target)` | 단위 position 변환(union fit 거부) |
 | `pruneLockups()` | 멤버<2/orphan 엔트리 prune + 1회 커밋 |
@@ -4134,6 +4135,14 @@ setFrameLock(frameIds: readonly string[], locked: boolean): boolean;
 엔진은 요청된 잠금 상태를 그대로 적용한다. 편집 모드별 **해제 금지** 규칙(지면/템플릿
 모드의 `ad`·`header` 서브트리, `viewer` 전체)은 앱 계층(`applyRoleToDocumentData`)이
 부여하고 사이드바가 토글을 비활성화한다.
+
+`lock`은 **문서 상태**다 — InDesign `Object > Lock`과 동일하게 저장·재오픈 시
+유지된다. 잠금 변경은 dirty/undo 대상이며, 저장 시 `lock: false`는 방출하지 않는다
+(omit-when-false). 역할 우선순위(`EDITING_LAYOUT.md` §2.4.2): `viewer`는 전체 강제
+잠금, `layout`/`template`은 `ad`·`header` 서브트리 강제 잠금 + 나머지 저장값 유지,
+`header`/`ad`는 해당 역할 프레임만 표시하고 저장값 유지. AI 피팅 등의 **일시
+잠금**은 공개 setter 대신 `lock` 어트리뷰트를 직접 써서 엔진 동기화·이벤트·dirty를
+피한다.
 
 #### `reorderLayoutsToPosition(frameIds, parentId, anchor)`
 

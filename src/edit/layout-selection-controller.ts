@@ -645,8 +645,10 @@ export class LayoutSelectionController {
   private _expandLockupMembers(frames: readonly LayoutFrameElement[]): LayoutFrameElement[] {
     const expanded = new Set<LayoutFrameElement>();
     for (const frame of frames) {
-      expanded.add(frame);
       const lockup = frame.id ? this._manager.getLockupOfFrame(frame.id) : undefined;
+      // 잠긴 유닛은 일부만 선택할 수 없다 — 전원이 선택 불가이므로 통째로 제외한다.
+      if (lockup !== undefined && this._manager.isLockupLocked(lockup.uid)) continue;
+      expanded.add(frame);
       if (!lockup) continue;
       const members = this._manager.getLockupMembers(lockup.uid);
       if (members.length < 2) continue;

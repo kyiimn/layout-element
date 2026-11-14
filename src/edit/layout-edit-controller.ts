@@ -775,15 +775,23 @@ export class LayoutEditController {
    */
   private _startDrag(event: MouseEvent, frame: LayoutFrameElement): void {
     const manager = this._manager;
-    const frameLockup = frame.id ? manager.getLockupOfFrame(frame.id) : undefined;
+    const lockup = !manager.textEditMode && frame.id ? manager.getLockupOfFrame(frame.id) : undefined;
+    // 잠긴 lockup은 유닛 전체가 잠긴 것으로 취급한다 — 부분 잠금 상태에서
+    // 잠긴 멤버가 끌려가지 않도록 드래그 세션 자체를 열지 않는다(§14.3).
+    if (lockup && manager.isLockupLocked(lockup.uid)) return;
+    // reparent 모드에서 Ctrl/Cmd는 "추가 선택(additive)"이 아니라 모드 전환
+    // 키다(apps/layout-ui는 Ctrl hold → layoutEditMode reparent). additive로
+    // 소비하면 lockup이 섞인 선택에서 비멤버 Ctrl+드래그 reparent가 선택
+    // 토글로 끝난다 — reparent 모드에서는 additive를 끈다.
+    const additive = (event.ctrlKey || event.metaKey) && manager.layoutEditType !== 'reparent';
     const selectionHasLockupMember = manager.selectedLayouts.some(
       layout => layout instanceof LayoutFrameElement && layout.lockupId !== undefined,
     );
-    if (selectionHasLockupMember && !frameLockup) {
+    if (selectionHasLockupMember && !lockup) {
       // layoutEditMode에서 선택은 LSC click이 아니라 이 mousedown 경로가
       // 소유한다. 미선택 프레임은 선택을 교체하고, 이미 선택된 프레임은
       // 혼합 선택 그대로 유지해 그룹 이동을 시작한다.
-      if (event.ctrlKey || event.metaKey) {
+      if (additive) {
         // additive는 토글만 — 그룹 이동은 선택된 프레임을 눌러 시작한다.
         manager._setMultiSelect(true);
         manager.selectLayout(frame);
@@ -814,8 +822,6 @@ export class LayoutEditController {
     // Ctrl/Meta가 눌려있으면 multi-select 모드로 호출하여 추가한다.
     // ("Ctrl+클릭으로 미선택 frame를 다중 선택에 추가")
     const wasSelected = frame.hasAttribute('selected');
-    const additive = event.ctrlKey || event.metaKey;
-    const lockup = !manager.textEditMode && frame.id ? manager.getLockupOfFrame(frame.id) : undefined;
     const lockupMembers = lockup ? manager.getLockupMembers(lockup.uid) : [];
     state.lockupUid = lockupMembers.length >= 2 ? lockup!.uid : undefined;
     const lockupSelectionChanged = lockupMembers.length >= 2
@@ -998,14 +1004,14 @@ export class LayoutEditController {
         if (manager.layoutEditType === 'reparent') {
           this._applyLockupReparentMove(frame, state, dx, dy, cross.target);
         } else if (crossPageDrag) {
-          // move 모드 크로스페이지: 앵커의 cross 결정을 전 멤버에 동일 적용해
-          // 유닛 전체가 같은 면으로 착지한다(멤버별 _resolveCrossPageDrag 금지 —
-          // 일부만 타 면으로 넘어가 A/B로 갈라지는 것 방지).
+          // move 모드 크로스페이지: 앵커 유닛만 시각 추종한다 — 비멤버·동반
+          // 유닛은 착지 대상이 다르므로 따라오지 않는다(§14.3). 따라오게 두면
+          // 확정 경로가 없는 대상에 inline/transform 프리뷰가 잔류한다.
           this._applyDragMoveForFrame(frame, state, dx, dy, cross);
-          for (const target of dragTargets) {
-            if (target === frame) continue;
-            const targetState = this._getOrCreateDragState(target);
-            this._applyDragMoveForFrame(target, targetState, dx, dy, cross);
+          for (const member of lockupDrag.members) {
+            if (member === frame) continue;
+            const memberState = this._getOrCreateDragState(member);
+            this._applyDragMoveForFrame(member, memberState, dx, dy, cross);
           }
           this._manager.refreshLockupBox();
         } else {
@@ -1119,6 +1125,7 @@ export class LayoutEditController {
   } | null {
     const members = this._manager.getLockupMembers(uid);
     if (members.length < 2 || !members.includes(anchor)) return null;
+    if (this._manager.isLockupLocked(uid)) return null;
     return {
       uid,
       anchor,
@@ -1145,6 +1152,7 @@ export class LayoutEditController {
     for (const lockup of manager.getSelectedLockupUnits()) {
       const members = manager.getLockupMembers(lockup.uid);
       if (members.length < 2) continue;
+      if (manager.isLockupLocked(lockup.uid)) continue;
       if (!members.every(member => dragTargets.includes(member))) continue;
       units.push({
         uid: lockup.uid,
@@ -1933,7 +1941,18 @@ export class LayoutEditController {
       if (outcome === 'no-target') {
         this._finalizeLockupDrop(context, deltaX, deltaY);
         this._finalizeMixedSelectionTargets(context.uid, frame, dragTargets, event, deltaX, deltaY, !state.crossPageActive);
-      } else if (outcome === 'rejected') this._rejectLockupDrop(context);
+        return;
+      }
+      if (outcome === 'rejected') this._rejectLockupDrop(context);
+      // reparent 계열(성공/거부)은 앵커 유닛만 시각 추종한다(§14.3). 정규
+      // move에서 박스만 면을 넘어 함께 움직였다면 delta로 확정하고, 크로스페이지/
+      // 리페어런트 모드에서 움직이지 않았다면 시작 상태로 복원한다 — 어느 쪽도
+      // 비멤버·동반 유닛에 프리뷰 잔류를 남기지 않는다.
+      if (this._manager.layoutEditType !== 'reparent' && !state.crossPageActive) {
+        this._finalizeMixedSelectionTargets(context.uid, frame, dragTargets, event, deltaX, deltaY, true);
+      } else {
+        this._restoreMixedSelectionTargets(context.members, dragTargets);
+      }
       return;
     }
 
@@ -1987,6 +2006,68 @@ export class LayoutEditController {
     for (const target of dragTargets) {
       if (target === anchorFrame || this._isLockupUnitMember(target)) continue;
       this._finalizeFrameDrop(target, event, this._getOrCreateDragState(target), deltaX, deltaY);
+    }
+  }
+
+  /**
+   * 드래그 중이던 프레임 하나를 시작 상태로 되돌린다 (취소·프리뷰 정리 공통).
+   *
+   * 걸침 인라인 박스·임시 크기 프리뷰·host transform·선언 기하를 모두 시작
+   * 값으로 복원하고 `reparentOutside` 예약을 해제한다. 취소 통지와 확정 후
+   * 잔류 정리가 같은 복원 규칙을 공유하도록 단일 경로로 둔다.
+   *
+   * @param frame - 되돌릴 대상 프레임
+   * @param state - 대상의 드래그 상태 (시작 값 소유)
+   * @returns 없음
+   * @throws 없음
+   * @example
+   * ```ts
+   * controller._restoreFrameToDragStart(frame, state);
+   * manager._dispatchLayoutMove(frame, state.originalLeft, state.originalTop,
+   *   state.originalLeft, state.originalTop, true);
+   * ```
+   */
+  private _restoreFrameToDragStart(frame: LayoutFrameElement, state: FrameDragState): void {
+    this._clearSpanInline(frame);
+    this._applySpanContentPreview(frame, state.spanStartOverride);
+    this._applyTransientSizePreview(frame, null);
+    applyHostTransform(frame, {});
+    this._applyPositionConversion(
+      frame,
+      state.originalPosition,
+      state.originalLeft,
+      state.originalTop,
+      state.originalWidth,
+      state.originalHeight,
+    );
+    state.reparentOutside = null;
+  }
+
+  /**
+   * reparent 계열 확정 후 이동하지 않은 혼합 선택 대상을 시작 상태로 복원한다.
+   *
+   * 앵커 lockup 멤버는 호출자가 이미 reparent/원복으로 확정했으므로 제외한다.
+   * 나머지(동반 lockup 멤버·비멤버)는 크로스페이지/리페어런트에서 시각 추종하지
+   * 않지만, 이전 프레임의 잔류 프리뷰가 남아 있을 수 있어 무조건 복원한다.
+   *
+   * @param exclude - 이미 확정된 프레임(앵커 lockup 멤버 전체)
+   * @param dragTargets - 드래그 대상 최상위 프레임 목록
+   * @returns 없음
+   * @throws 없음
+   * @example
+   * ```ts
+   * // lockup reparent 성공 후 비멤버·동반 유닛의 프리뷰만 정리한다.
+   * this._restoreMixedSelectionTargets(context.members, dragTargets);
+   * ```
+   */
+  private _restoreMixedSelectionTargets(
+    exclude: readonly LayoutFrameElement[],
+    dragTargets: readonly LayoutFrameElement[],
+  ): void {
+    const excluded = new Set(exclude);
+    for (const target of dragTargets) {
+      if (excluded.has(target)) continue;
+      this._restoreFrameToDragStart(target, this._getOrCreateDragState(target));
     }
   }
 
@@ -2159,6 +2240,20 @@ export class LayoutEditController {
         applyHostTransform(member, {});
         manager._dispatchLayoutMove(member, start.left, start.top, start.left, start.top, true);
       }
+      // 혼합 선택: 앵커 lockup만 복원하면 동반 유닛·비멤버가 드래그 중 좌표에
+      // 남는다. 모든 드래그 대상의 시작 상태를 복원하고 취소를 통지한다.
+      for (const target of manager._getDragTargets()) {
+        if (lockupDrag.members.includes(target)) continue;
+        const targetState = this._getOrCreateDragState(target);
+        this._restoreFrameToDragStart(target, targetState);
+        manager._dispatchLayoutMove(
+          target,
+          targetState.originalLeft, targetState.originalTop,
+          targetState.originalLeft, targetState.originalTop,
+          true,
+        );
+      }
+      state.reparentOutside = null;
       manager._endLayoutDrag();
       this._activeDragFrame = null;
       this._activeLockupDrag = null;
@@ -2179,13 +2274,13 @@ export class LayoutEditController {
     for (const target of dragTargets) {
       if (target === frame) continue;
       const targetState = this._getOrCreateDragState(target);
-      this._clearSpanInline(target);
-      this._applySpanContentPreview(target, targetState.spanStartOverride);
-      this._applyTransientSizePreview(target, null);
-      applyHostTransform(target, {});
-      this._applyPositionConversion(target, targetState.originalPosition, targetState.originalLeft, targetState.originalTop, targetState.originalWidth, targetState.originalHeight);
-      manager._dispatchLayoutMove(target, targetState.originalLeft, targetState.originalTop, targetState.originalLeft, targetState.originalTop, true);
-      targetState.reparentOutside = null;
+      this._restoreFrameToDragStart(target, targetState);
+      manager._dispatchLayoutMove(
+        target,
+        targetState.originalLeft, targetState.originalTop,
+        targetState.originalLeft, targetState.originalTop,
+        true,
+      );
     }
     state.reparentOutside = null;
 

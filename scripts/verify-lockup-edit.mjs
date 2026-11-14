@@ -736,6 +736,7 @@ await reset();
       aTop: frame('frame-a').top,
       bTop: frame('frame-b').top,
       cTop: frame('frame-c').top,
+      cLeft: frame('frame-c').left,
       aSel: frame('frame-a').hasAttribute('selected'),
       bSel: frame('frame-b').hasAttribute('selected'),
       cSel: frame('frame-c').hasAttribute('selected'),
@@ -788,6 +789,152 @@ await reset();
     `c.top ${beforeNudge.cTop}→${afterNudge.cTop}`);
   check('혼합 선택 nudge: 유닛 상대 간격 보존',
     (afterNudge.bTop - afterNudge.aTop) === (beforeNudge.bTop - beforeNudge.aTop));
+
+  await reset();
+  const uidEsc = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-a', 'frame-b']));
+  await selectMixed(uidEsc);
+  const beforeEsc = await readMixed();
+  const escFrom = await rectOf('frame-a');
+  await page.mouse.move(escFrom.x + escFrom.w / 2, escFrom.y + escFrom.h / 2);
+  await page.mouse.down();
+  await page.mouse.move(escFrom.x + escFrom.w / 2, escFrom.y + escFrom.h / 2 + 100, { steps: 8 });
+  await page.waitForTimeout(120);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  const afterEsc = await readMixed();
+  check('혼합 선택 ESC: lockup 멤버 전원 원복',
+    afterEsc.aTop === beforeEsc.aTop && afterEsc.bTop === beforeEsc.bTop,
+    `a ${beforeEsc.aTop}→${afterEsc.aTop}, b ${beforeEsc.bTop}→${afterEsc.bTop}`);
+  check('혼합 선택 ESC: 비멤버 원복',
+    afterEsc.cTop === beforeEsc.cTop && afterEsc.cLeft === beforeEsc.cLeft,
+    `c ${beforeEsc.cLeft}/${beforeEsc.cTop}→${afterEsc.cLeft}/${afterEsc.cTop}`);
+
+  await reset();
+  await page.evaluate(() => {
+    const manager = document.getElementById('doc').editManager;
+    manager.createLockup(['frame-a', 'frame-b']);
+    manager.createLockup(['frame-c', 'frame-d']);
+    manager.selectLayout(['frame-a', 'frame-b', 'frame-c', 'frame-d']);
+  });
+  const readUnitTops = () => page.evaluate(() => {
+    const top = (id) => document.getElementById(id).top;
+    return { a: top('frame-a'), b: top('frame-b'), c: top('frame-c'), d: top('frame-d') };
+  });
+  const beforeUnitEsc = await readUnitTops();
+  const unitEscFrom = await rectOf('frame-a');
+  await page.mouse.move(unitEscFrom.x + unitEscFrom.w / 2, unitEscFrom.y + unitEscFrom.h / 2);
+  await page.mouse.down();
+  await page.mouse.move(unitEscFrom.x + unitEscFrom.w / 2, unitEscFrom.y + unitEscFrom.h / 2 + 100, { steps: 8 });
+  await page.waitForTimeout(120);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  const afterUnitEsc = await readUnitTops();
+  check('혼합 선택 ESC: 동반 lockup 유닛 원복',
+    afterUnitEsc.c === beforeUnitEsc.c && afterUnitEsc.d === beforeUnitEsc.d,
+    `c ${beforeUnitEsc.c}→${afterUnitEsc.c}, d ${beforeUnitEsc.d}→${afterUnitEsc.d}`);
+
+  await reset();
+  const uidCross = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-a', 'frame-b']));
+  await selectMixed(uidCross);
+  const beforeCross = await readMixed();
+  const p2 = await rectOf('doc-p2');
+  const crossFrom = await rectOf('frame-a');
+  await drag(crossFrom, { x: p2.x + p2.w * 0.3, y: p2.y + p2.h * 0.3, w: 1, h: 1 });
+  const afterCross = await page.evaluate(() => {
+    const c = document.getElementById('frame-c');
+    return {
+      aPage: document.getElementById('frame-a').closest('x-layout-page')?.id ?? null,
+      bPage: document.getElementById('frame-b').closest('x-layout-page')?.id ?? null,
+      cLeft: c.left,
+      cTop: c.top,
+      cInlineLeft: c.style.left,
+      cInlineTop: c.style.top,
+      cTransform: getComputedStyle(c).transform,
+    };
+  });
+  check('혼합 크로스페이지: 앵커 유닛 p2 착지',
+    afterCross.aPage === 'doc-p2' && afterCross.bPage === 'doc-p2',
+    `a=${afterCross.aPage}, b=${afterCross.bPage}`);
+  check('혼합 크로스페이지: 비멤버 좌표 불변',
+    afterCross.cLeft === beforeCross.cLeft && afterCross.cTop === beforeCross.cTop,
+    `c ${beforeCross.cLeft}/${beforeCross.cTop}→${afterCross.cLeft}/${afterCross.cTop}`);
+  check('혼합 크로스페이지: 비멤버 프리뷰 잔류 없음',
+    afterCross.cInlineLeft === '' && afterCross.cInlineTop === '' && afterCross.cTransform === 'none',
+    `inline=${afterCross.cInlineLeft}/${afterCross.cInlineTop}, transform=${afterCross.cTransform}`);
+}
+
+console.log('\n22. lockup 유닛 잠금 — 부분 잠금 이동 차단');
+await reset();
+{
+  const uid = await page.evaluate(() => {
+    const manager = document.getElementById('doc').editManager;
+    const lockupUid = manager.createLockup(['frame-a', 'frame-b']);
+    manager.setFrameLock(['frame-a'], true);
+    return lockupUid;
+  });
+  const lockState = await page.evaluate((id) => {
+    const manager = document.getElementById('doc').editManager;
+    manager.clearLayoutSelection(false);
+    manager.selectLockup(id, false);
+    return {
+      unitLocked: manager.isLockupLocked(id),
+      aSel: document.getElementById('frame-a').hasAttribute('selected'),
+      bSel: document.getElementById('frame-b').hasAttribute('selected'),
+    };
+  }, uid);
+  check('멤버 하나 잠금 → 유닛 잠금', lockState.unitLocked === true);
+  check('잠긴 유닛은 선택되지 않는다(부분 선택 금지)', lockState.aSel === false && lockState.bSel === false);
+
+  const readPersistedLock = () => page.evaluate(() => {
+    const doc = document.getElementById('doc');
+    doc.layout();
+    const findFrame = (frames) => {
+      for (const frame of frames ?? []) {
+        if (frame.id === 'frame-a') return frame;
+        if (Array.isArray(frame.children)) {
+          const nested = findFrame(frame.children);
+          if (nested) return nested;
+        }
+      }
+      return null;
+    };
+    const frame = findFrame(doc.data.pages?.[0]?.children);
+    return { lock: frame?.lock, hasKey: frame !== null && 'lock' in frame };
+  });
+  const persistedLocked = await readPersistedLock();
+  check('잠금 저장: data에 lock:true 방출', persistedLocked.lock === true && persistedLocked.hasKey === true,
+    `lock=${persistedLocked.lock}, hasKey=${persistedLocked.hasKey}`);
+
+  const beforeLockDrag = await page.evaluate(() => ({
+    a: document.getElementById('frame-a').top,
+    b: document.getElementById('frame-b').top,
+  }));
+  const lockedFrom = await rectOf('frame-b');
+  await drag(lockedFrom, { ...lockedFrom, y: lockedFrom.y + 80 });
+  const afterLockDrag = await page.evaluate(() => ({
+    a: document.getElementById('frame-a').top,
+    b: document.getElementById('frame-b').top,
+  }));
+  check('잠긴 유닛 드래그는 무이동(잠긴 멤버 포함)',
+    afterLockDrag.a === beforeLockDrag.a && afterLockDrag.b === beforeLockDrag.b,
+    `a ${beforeLockDrag.a}→${afterLockDrag.a}, b ${beforeLockDrag.b}→${afterLockDrag.b}`);
+
+  const unlocked = await page.evaluate((id) => {
+    const manager = document.getElementById('doc').editManager;
+    manager.setFrameLock(['frame-a', 'frame-b'], false);
+    manager.selectLockup(id, false);
+    return {
+      unitLocked: manager.isLockupLocked(id),
+      aSel: document.getElementById('frame-a').hasAttribute('selected'),
+      bSel: document.getElementById('frame-b').hasAttribute('selected'),
+    };
+  }, uid);
+  check('유닛 잠금 해제 후 선택 복구', unlocked.unitLocked === false && unlocked.aSel && unlocked.bSel);
+  const persistedUnlocked = await readPersistedLock();
+  check('해제 저장: lock 키 미방출(omit-when-false)', persistedUnlocked.hasKey === false,
+    `lock=${persistedUnlocked.lock}, hasKey=${persistedUnlocked.hasKey}`);
 }
 
 await page.evaluate(() => { document.getElementById('doc').editManager.clearLayoutSelection(false); });

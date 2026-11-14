@@ -209,7 +209,7 @@ static createOrphan(data: FrameData): FrameEngine  // 부모 없이 생성. appe
 | 게터 | 타입 | 설명 |
 |------|------|------|
 | `data` | `FrameData` | 프레임 데이터 |
-| `extractData` | `FrameData` | 엔진 현재 상태에서 조립한 프레임 데이터. 모든 필드에 getter 기본값 적용 (`position ?? 'static'`, `zIndex ?? 0`, `borderTopWidth ?? 0`, `borderStyle ?? DEFAULT_BORDER_STYLE`, `priority ?? 0`, `backgroundOpacity ?? 1`, `lock ?? false`). `visible`은 **omit-when-true** — `visible: false`만 방출하고 표시 상태는 키를 남기지 않는다 (§16.2, V-2). `children`은 자식 엔진의 `extractData`에서 동적 조립 |
+| `extractData` | `FrameData` | 엔진 현재 상태에서 조립한 프레임 데이터. 모든 필드에 getter 기본값 적용 (`position ?? 'static'`, `zIndex ?? 0`, `borderTopWidth ?? 0`, `borderStyle ?? DEFAULT_BORDER_STYLE`, `priority ?? 0`, `backgroundOpacity ?? 1`). `lock`은 **omit-when-false** — `lock: true`만 방출하고 잠금 없음은 키를 남기지 않는다 (영속 잠금 byte-identity, `EDITING_LAYOUT.md` §2.4.2). `visible`은 **omit-when-true** — `visible: false`만 방출하고 표시 상태는 키를 남기지 않는다 (§16.2, V-2). `children`은 자식 엔진의 `extractData`에서 동적 조립 |
 | `parent` | `FrameEngineParent` | 부모 엔진 참조 |
 | `position` | `FramePosition` | `'static'` 또는 `'absolute'` |
 | `left` | `number` | static=컬럼 인덱스, absolute=mm |

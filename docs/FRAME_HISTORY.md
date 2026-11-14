@@ -517,13 +517,14 @@ lockup 선택의 시각 표시를 멤버별 점선 아웃라인에서 **단일 u
 
 > 2026-11-14 재실행 기준. 호스트(`apps/layout-ui`) 게이트는 이번 범위 밖이며
 > § 5.4.6 시점 기록(아래 "이전 스냅샷")을 유지한다.
-> 2026-11-15: `verify-lockup-edit` 84/84 · `tsc --noEmit` clean 재확인(§ 5.4.9~5.4.10).
+> 2026-11-15: `verify-lockup-edit` 94/94 · `tsc --noEmit` clean · vitest 61/61 재확인
+> (§ 5.7 혼합 선택 확정·유닛 잠금 수정 포함).
 
 | 게이트 | 결과 |
 |---|---|
 | `packages/layout-element` `tsc --noEmit` | clean |
 | `verify-lockup.mjs` | 80/80 |
-| `verify-lockup-edit.mjs` | 84/84 |
+| `verify-lockup-edit.mjs` | 94/94 |
 | `verify-lockup-overlap.mjs` | 53/53 |
 | `verify-document-edit.mjs` | 55/55 |
 | `verify-cross-page-overlap.mjs` | 6/6 |
@@ -532,7 +533,7 @@ lockup 선택의 시각 표시를 멤버별 점선 아웃라인에서 **단일 u
 | `verify-image-displayrect-cache.mjs` | 4/4 |
 | `verify-engine-node.mjs` | 35/35 |
 | `verify-engine-dom-free.mjs` | PASS |
-| 패키지 vitest (engine) | 39/39 |
+| 패키지 vitest (engine) | 61/61 |
 
 **이전 스냅샷(§ 5.4.6 시점, 2026-11-14)**: `apps/layout-ui` tsc clean,
 `verify-lockup.mjs` 59/59, `verify-lockup-edit.mjs` 65/65,
@@ -548,6 +549,88 @@ lockup 선택의 시각 표시를 멤버별 점선 아웃라인에서 **단일 u
 3. **`verify-lockup-edit.mjs` 확장** — Alt+드래그 복제/붙여넣기 strip/속성 UI
    비활성/히스토리 1스텝을 브라우저 자동화로 추가.
 4. **lockup 리사이즈(스케일)** — v1 비목표.
+
+### 5.7 후속 수정 — 혼합 선택 확정·유닛 잠금 (2026-11-15)
+
+혼합 선택(lockup + 비멤버/동반 유닛)과 잠금 토글의 상호작용에서 발견된 6건을
+두 뿌리로 정리해 수정했다.
+
+1. **혼합 선택 확정 경로 비대칭** — `e798d06`가 동반 유닛·비멤버 이동을 추가했지만
+   `_finalizeDrop`의 lockup 분기는 `no-target`에서만 `_finalizeMixedSelectionTargets`를
+   호출했고, ESC는 앵커 멤버만 복원했다.
+   - ESC: 모든 drag 대상(동반 유닛·비멤버 포함)을 시작 상태로 복원하고
+     `layoutMove(canceled:true)` 발행 (`_restoreFrameToDragStart` 단일 경로).
+   - 크로스페이지 rAF: 앵커 유닛 멤버로 한정 — 비멤버·동반 유닛은 추종하지 않는다
+     (§14.3 계약). 이전에는 앵커의 cross 판정을 전 drag 대상에 적용해 비멤버의
+     선언 좌표가 페이지 경계로 클램프·커밋되고 프리뷰가 잔류했다.
+   - reparent 성공/거부: 이동한 대상은 delta로 확정, 이동하지 않은 대상은 복원
+     (`_restoreMixedSelectionTargets`). 실측 검출력: 소스 원복 시 ESC 2항·크로스페이지
+     1항 FAIL(비멤버 c가 10/80 → -131/330로 이동).
+2. **`lock`이 유닛/세션 상태로 모델링되지 않음** — lockup 멤버 개별 잠금이 부분
+   선택을 만들고 잠긴 멤버가 끌려갔다.
+   - `EditManager.isLockupLocked(uid)` 단일 술어 — `selectLockup`/마키 확장/Tab/
+     드래그 진입/`_captureLockupDrag*`/nudge가 유닛 단위로 차단.
+   - 트리: 멤버 행 잠금 토글도 유닛 전체 적용, 조상 lock을 `lock`/`lockForced`/
+     `draggable`로 상속 미러, 잠긴 행 더블클릭은 텍스트 모드 진입 금지.
+   - 호스트: `lock` 이벤트를 dirty/undo로 승격하지 않고(세션 상태 계약, §2.4.2),
+     AI 피팅은 `lock` 어트리뷰트 일시 잠금으로 전환.
+
+검증: `verify-lockup-edit` 94/94(신규 10항목 — 혼합 ESC 3·크로스페이지 3·유닛 잠금 4),
+`packages/layout-element` vitest 61/61, `apps/layout-ui` vitest 232/232, 양쪽
+`tsc --noEmit` clean.
+
+> **5.8에서 전환됨**: 5.7의 "세션 상태 계약"(lock 이벤트를 dirty/undo로 승격하지
+> 않음)은 폐기됐다. 현재는 잠금이 문서 상태로 저장되고 dirty/undo 대상이다.
+
+### 5.8 잠금 영속화 — 방안 B (2026-11-15, 사용자 확정)
+
+InDesign `Object > Lock`과 동일하게 `lock`을 **문서 상태**로 승격했다. 5.7의
+세션 계약(방안 A)은 폐기하고, 역할(분업 장치)은 유지한다.
+
+- **직렬화**: `FrameEngine.extractData`가 `lock: true`만 방출한다(omit-when-false).
+  잠금 미사용 문서의 byte-identity를 보존하고, 저장 JSON에 `lock: false`가
+  번지지 않는다(`_rawData`의 `lock || undefined`와 일치).
+- **저장**: `getPageData`가 사용자 잠금을 유지한다(`stripLocksDeep` 삭제).
+  역할이 강제한 잠금(`viewer` 전체, `layout`/`template`의 `ad`·`header` 서브트리)만
+  `stripRoleForcedLocks`로 제거한다 — 강제 잠금은 로드 시 재계산되는 파생 상태라
+  저장하면 다른 역할 세션에 사용자 잠금처럼 새어든다. **역할 적용 전 원본에서
+  잠겨 있던 프레임은 `preserveLockIds`로 복원**하므로, ad/header 편집자가 설정한
+  잠금이 layout 저장에서 유실되지 않고 viewer(강제 전체) 저장도 원본 잠금만 남긴다.
+  잠금 변경은 dirty/undo 대상이며, lockup 유닛 토글은 rAF로 coalesce해 부분 잠금
+  중간 상태가 undo 스택에 남지 않는다.
+- **역할 우선순위** (`applyRoleToDocumentData`): `viewer` 전 프레임 강제 잠금 /
+  `layout`·`template`은 페이지 직속 `ad`·`header` 서브트리만 강제하고 나머지는 저장값
+  유지 / `header`·`ad`는 해당 역할 프레임만 남기고 저장값 유지. 역할이 강제한 잠금은
+  저장값을 이기고, 강제 대상이 아닌 사용자 잠금은 문서와 함께 이동한다. 트리 모델의
+  `lockForced`도 같은 범위(페이지 직속 보호 role + viewer 전체 + 조상 상속)를
+  미러한다 — 비보호 부모 아래 중첩 ad/header는 사용자 잠금이다.
+- **일시 잠금**(AI 피팅)은 `lock` 어트리뷰트 경로 유지 — 문서 데이터에 포함되지
+  않는다. 피팅 종료 시 1회 문서 레이아웃으로 엔진의 실제 잠금 상태를 재동기화한다
+  (transient 구간에 전체 레이아웃이 실행된 경우의 잔류 방어).
+
+검증: `verify-lockup-edit` 96/96(잠금 저장 방출/omit 2항 추가) ·
+`verify-document-edit` 55/55 · `verify-lockup` 80/80 · `verify-engine-node` 35/35 ·
+`verify-frame-visibility-browser` 57/57 · 엔진 vitest 65/65(`frame-lock.test.ts` 4항
+신규) · `apps/layout-ui` vitest 246/246 · 양쪽 `tsc --noEmit` clean.
+
+#### 5.8.1 전문 리뷰(Oracle/Explore) 보정
+
+- **부분 잠금 undo 제거**: lockup 유닛 잠금이 프레임별 이벤트를 연속 발화해 첫
+  멤버만 잠긴 중간 스냅샷이 undo에 남던 문제 — `lock` 이벤트의 스냅샷을 rAF로
+  coalesce해 1스텝으로 기록.
+- **강제 대상 내 사용자 잠금 보존**: `ad`/`header` 편집자가 설정한 잠금이 layout
+  저장에서 유실되던 문제 — 역할 적용 전 원본의 잠금 id(`preserveLockIds`)를
+  `stripRoleForcedLocks`가 복원. viewer 저장도 원본 잠금만 남긴다(pressed 페이지
+  저장이 전체 잠금을 지우던 경로 포함).
+- **트리/역할 범위 일치**: `lockForced`를 `applyRoleToDocumentData`와 같은 페이지
+  직속 범위로 정렬(비보호 부모 아래 중첩 ad/header는 사용자 잠금), span-inbound
+  스냅샷에 조상 lock 상속을 추가.
+- **토글 판정 단일화**: lockup 헤더/멤버 토글이 모두 DOM 실제 잠금을 기준으로
+  방향을 결정(pageData 지연 구간 오판 방지).
+- **AI 일시 잠금 잔류 방어**: 피팅 종료 시 1회 문서 레이아웃으로 엔진 잠금 상태
+  재동기화(transient 구간 전체 레이아웃 실행 대비).
+- **문서**: `AGENTS.md` extractData `lock ?? false` 잔재, FRAME_HISTORY 5.7 세션
+  계약, migration 문서의 "lock 미제거" 서술 정정.
 
 ---
 

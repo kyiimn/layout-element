@@ -4138,7 +4138,7 @@ export class EditManager {
     if (lockup) {
       const members = this.getLockupMembers(lockup.uid);
       if (members.length >= 2) {
-        this._nudgeLockup(members, directionX, directionY, mm);
+        if (!this.isLockupLocked(lockup.uid)) this._nudgeLockup(members, directionX, directionY, mm);
         return;
       }
     }
@@ -4148,7 +4148,9 @@ export class EditManager {
       const unitMemberIds = new Set(units.flatMap(unit => unit.memberIds));
       for (const unit of units) {
         const members = this.getLockupMembers(unit.uid).filter(member => targets.includes(member));
-        if (members.length >= 2) this._nudgeLockup(members, directionX, directionY, mm);
+        if (members.length >= 2 && !this.isLockupLocked(unit.uid)) {
+          this._nudgeLockup(members, directionX, directionY, mm);
+        }
       }
       for (const frame of targets) {
         if (frame.id && unitMemberIds.has(frame.id)) continue;
@@ -4830,6 +4832,9 @@ export class EditManager {
   selectLockup(uid: string, additive: boolean): void {
     const members = this.getLockupMembers(uid);
     if (members.length < 2) return;
+    // 잠긴 유닛은 선택/토글 대상이 아니다 — selectLayout이 잠긴 멤버를
+    // 건너뛰어 부분 선택을 만들면 이후 드래그에서 잠긴 멤버가 끌려간다.
+    if (this.isLockupLocked(uid)) return;
     if (!additive) {
       if (this.getLockupState()?.uid === uid) return;
       this._setMultiSelect(false);
@@ -4892,6 +4897,28 @@ export class EditManager {
       if (element instanceof LayoutFrameElement) members.push(element);
     }
     return members;
+  }
+
+  /**
+   * lockup 유닛의 잠금 상태를 판정한다.
+   *
+   * lockup은 선택·이동·reparent의 단위이므로, 멤버 중 하나라도 잠겨 있으면
+   * 유닛 전체가 잠긴 것으로 취급한다 (`EDITING_LAYOUT.md` §14.3). 부분 잠금
+   * 상태에서 잠긴 멤버만 빼고 유닛을 움직이면 상대 배치가 깨지므로, 선택
+   * 확장·드래그·nudge는 이 술어로 유닛 단위 차단한다.
+   *
+   * @param uid - lockup id
+   * @returns 유닛이 잠겼으면 `true`. 미발견/멤버 2개 미만은 `false`
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * if (manager.isLockupLocked(lockup.uid)) return; // 드래그 세션 미개시
+   * ```
+   */
+  isLockupLocked(uid: string): boolean {
+    const members = this.getLockupMembers(uid);
+    return members.length >= 2 && members.some(member => member.lock);
   }
 
   /**
@@ -6048,6 +6075,8 @@ export class EditManager {
           units.push({ elements: [candidate] });
           continue;
         }
+        // 잠긴 유닛은 Tab 후보에서 제외한다 — 부분 선택을 만들지 않는다(§14.3).
+        if (this.isLockupLocked(lockup.uid)) continue;
         if (lockupUnitIndex.has(lockup.uid)) continue;
         const members = this.getLockupMembers(lockup.uid);
         lockupUnitIndex.set(lockup.uid, units.length);
