@@ -1104,7 +1104,11 @@ export class LayoutFrameElement extends HTMLElement {
       // role 전환(viewer→layout 등) 시 setFrameLockDeep(false)가 `delete next.lock`으로
       // `data.lock`을 `undefined`로 만들기 때문에, 조건부 할당을 사용하면 이전 잠금
       // 상태가 남아 선택/편집 이벤트가 비활성화되는 버그가 발생한다.
-      this.lock = data.lock === true;
+      // setter를 거치지 않고 직접 반영한다 — 대량 주입 중 이벤트/부수효과 금지.
+      const nextLock = data.lock === true;
+      this._lock = nextLock;
+      if (nextLock) this.setAttribute('lock', '');
+      else this.removeAttribute('lock');
       // 표시/숨김은 full-replacement 정규화 — 키 부재(레거시 문서)·`true` 모두 표시.
       this._visible = nextVisible;
       // omit-when-zero 규약 (ENGINE.md § 13.6): 0 주입은 필드 소거.
@@ -1729,14 +1733,46 @@ export class LayoutFrameElement extends HTMLElement {
   }
 
   get lock(): boolean { return this._lock; }
+
+  /**
+   * 편집 잠금을 설정한다 (`docs/EDITING_LAYOUT.md` §2.4.2).
+   *
+   * 잠금 시 엔진 데이터 동기화 → 편집 상태 정리(진행 중 드래그/리사이즈 취소,
+   * 하위 텍스트/이미지 포커스 blur, 선택 프룬, `editable-layout` 재적용) →
+   * `framePropertyChange { property:'lock' }` 1회 발화. 해제 시에도 편집성
+   * 재적용과 이벤트가 발생해 잠금 해제 즉시 편집·선택이 가능해진다.
+   * 값이 동일하면 아무 일도 일어나지 않는다 (이벤트 미발생).
+   *
+   * 데이터 주입(`data` setter) 경로는 이 setter를 거치지 않는다 — 대량 주입
+   * 중 이벤트/부수효과가 프레임 수만큼 발생하는 것을 막는다.
+   *
+   * @param value 잠금 여부 (`true` = 편집 잠금)
+   * @throws 없음 — 잠금은 데이터 파괴가 없는 가역 연산이다
+   *
+   * @example
+   * ```ts
+   * frame.lock = true;  // 잠금 — 프레임과 하위 전체가 편집·선택 불가
+   * frame.lock = false; // 해제 — 즉시 편집 가능
+   * ```
+   */
   set lock(value: boolean) {
-    this._lock = value;
-    if (value) {
+    const next = value === true;
+    if (this._lock === next) return;
+    const previous = this._lock;
+    this._lock = next;
+    if (next) {
       this.setAttribute('lock', '');
     } else {
       this.removeAttribute('lock');
     }
     this._syncEngineFrameData();
+    this.editManager?._applyLockSideEffects([this]);
+    this.editManager?._dispatchFramePropertyChange({
+      frame: this,
+      property: 'lock',
+      oldValue: previous,
+      newValue: next,
+    });
   }
 
   /**

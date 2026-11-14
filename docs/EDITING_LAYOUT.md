@@ -946,6 +946,28 @@ const frameData: FrameData = {
 
 `LayoutFrameElement`는 `lock`을 DOM 속성(`[lock]`)과 JS getter/setter로 노출한다. `data` setter로 `FrameData.lock`을 설정하거나, `element.lock = true`로 직접 설정할 수 있다. lock이 변경되면 `EditManager`가 활성화된 편집 모드에 따라 모든 frame/textFrame의 `editableLayout`/`editableText`를 재평가한다.
 
+#### 런타임 토글 (사이드바 잠금 컬럼)
+
+`frame.lock = value` setter 1회 안에서 순서대로 완결한다.
+
+1. 엔진 데이터 동기화(`_syncEngineFrameData`)
+2. 편집 상태 정리(`EditManager._applyLockSideEffects([frame])`): 진행 중
+   드래그/리사이즈 취소 → 대상 하위 텍스트/이미지 포커스 blur →
+   `_lastFocusedFrame` 폴백 해제 → `_pruneSelectionsInSubtrees` →
+   `_applyEditableLayoutToAllFramees`
+3. `framePropertyChange { property:'lock' }` 1회
+
+해제(`true → false`) 시에도 2~3단계를 수행해 즉시 편집·선택이 가능해진다. 값이
+동일하면 이벤트도 발생하지 않는다. **`data` setter(문서 주입) 경로는 이 setter를
+거치지 않는다** — 대량 주입 중 프레임 수만큼 이벤트/부수효과가 발생하는 것을 막고,
+초기 잠금은 `FrameData.lock`으로만 반영한다.
+
+- `EditManager.setFrameLock(frameIds, locked): boolean` — 프레임별 `lock` setter
+  경유. 불명 id는 스킵, 하나라도 변경되면 `true`, 무변경/전원 미발견이면 `false`.
+- **해제 가능 여부는 호출자(편집 모드 정책)의 몫**이다. 엔진은 요청 상태를 그대로
+  적용하며, 역할 기반 강제 잠금(`ad`/`header` 서브트리·`viewer`)은
+  `apps/layout-ui`의 `applyRoleToDocumentData`가 부여하고 사이드바가 해제를 막는다.
+
 ### 2.5 React API
 
 #### `useEditManager` 훅

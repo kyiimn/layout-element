@@ -272,7 +272,7 @@ export type EditManagerEventListener = (event: EditManagerEvent) => void;
 | **삽입 모드** | `insert`, `insertCancel` | `InsertController` |
 | **이미지 편집** | `imageMove`, `imageResize`, `imagePropertyChange` | `ImageEditController` (`EditManager._dispatchImageMove`/`_dispatchImageResize`/`_dispatchImagePropertyChange`) |
 | **모드 전환** | `modeChange` | `EditManager` (textEditMode/layoutEditMode/imageEditMode/insertMode setter) |
-| **Frame 속성 변경** | `framePropertyChange` | `LayoutFrameElement` (role/contentUid/groupMember/priority/zIndex setter) |
+| **Frame 속성 변경** | `framePropertyChange` | `LayoutFrameElement` (role/contentUid/groupMember/priority/zIndex/lock/visible setter) |
 | **스레드 편집** | `threadChange` | `EditManager` (`linkTextFrames`/`unlinkTextFrame`/`splitThread` — `_dispatchThreadChange`) |
 | **Place Gun** | `placeGunChange`, `placeGunBefore`, `placeGunAfter` | `EditManager` (load/unload/remove/reorder/pause), `PlaceGunController` (click-to-place) |
 | **셀 블록 선택** | `cellSelectionChange` | `TableKeyboardController._updateSelection` (F5/F7/F8/화살표/M/S/ESC, `selectCell` API) |
@@ -768,7 +768,7 @@ manager.addEventListener('framePropertyChange', (event) => {
 **`FramePropertyChangeEventDetail` 타입:**
 
 ```typescript
-type FramePropertyName = 'role' | 'contentUid' | 'groupMember' | 'priority' | 'zIndex' | 'visible';
+type FramePropertyName = 'role' | 'contentUid' | 'groupMember' | 'priority' | 'zIndex' | 'visible' | 'lock';
 
 interface FramePropertyChangeEventDetail {
   frame: HTMLElement;                                       // 속성이 변경된 LayoutFrameElement
@@ -788,6 +788,7 @@ interface FramePropertyChangeEventDetail {
 | `priority` | `frame.priority = 5` | `number` (기본값 `0`) |
 | `zIndex` | `frame.zIndex = 5` | `number` (기본값 `0`). `role`이 `'ad'`/`'header'`이면 setter가 무시되어 이벤트도 발생하지 않는다. |
 | `visible` | `frame.visible = false` / `EditManager.setFrameVisibility(ids, visible)` | `boolean` (기본값 `true`). 값이 동일하면 미발생. attribute 경로 미발생 (`EDITING_LAYOUT.md` §15). |
+| `lock` | `frame.lock = true` / `EditManager.setFrameLock(ids, locked)` | `boolean` (기본값 `false`). 값이 동일하면 미발생. `data` setter 주입 경로 미발생 (`EDITING_LAYOUT.md` §2.4.2). |
 
 **값이 동일한 경우 이벤트 미발생**: `role`과 `priority` setter는 값이 변경되지 않으면 이벤트를 발생시키지 않는다. `contentUid` setter는 값이 동일하면 이벤트를 발생시키지 않는다. `groupMember` setter는 배열 요소가 동일하면 이벤트를 발생시키지 않는다. `attributeChangedCallback`을 통한 DOM 속성 변경에서는 이벤트가 발생하지 않는다 (setter를 통해서만 발생).
 
@@ -1275,7 +1276,7 @@ window capture 리스너가 click 소비 (stopPropagation + preventDefault)
 | `insert` | 삽입 | `position`, `element`, `container`, `left/top/width/height`, `zIndex`, `canceled` | 요소 삽입 완료 |
 | `insertCancel` | 삽입 | (없음) | 삽입 드래그 ESC 취소 |
 | `modeChange` | 모드 전환 | `previousMode`, `mode` | textEditMode/layoutEditMode/insertMode 변경 |
-| `framePropertyChange` | Frame 속성 | `framePropertyDetail.frame`, `framePropertyDetail.property`, `framePropertyDetail.oldValue`, `framePropertyDetail.newValue` | frame의 role/contentUid/groupMember/priority/zIndex/visible 변경 |
+| `framePropertyChange` | Frame 속성 | `framePropertyDetail.frame`, `framePropertyDetail.property`, `framePropertyDetail.oldValue`, `framePropertyDetail.newValue` | frame의 role/contentUid/groupMember/priority/zIndex/visible/lock 변경 |
 | `contextMenu` | 컨텍스트 메뉴 | `contextMenuDetail.element`, `contextMenuDetail.mouseX`, `contextMenuDetail.mouseY`, `contextMenuDetail.selectedLayouts` | frame/document 우클릭 (선택 룰 적용 후) |
 | `placeGunChange` | Place Gun | `placeGunDetail.items`, `placeGunDetail.paused` | Place Gun 장전/비우기/삭제/재정렬/일시정지/소비 |
 | `placeGunBefore` | Place Gun | `placeGunBeforeDetail.item`, `placeGunBeforeDetail.frame` | Place Gun 항목 주입 직전 (클릭 배치 시작) |
@@ -1303,7 +1304,7 @@ window capture 리스너가 click 소비 (stopPropagation + preventDefault)
 | `src/types/edit/layout.type.ts` | `LayoutEditModeConfig`, `LayoutAddEventDetail`, `LayoutRemoveEventDetail`, `EditModeState`, `FramePropertyChangeEventDetail`, `ContextMenuEventDetail`, `ImagePropertyChangeEventDetail` 타입 정의 |
 | `src/types/edit/place-gun.type.ts` | `PlaceGunItem`, `PlaceGunChangeEventDetail`, `PlaceGunBeforeEventDetail`, `PlaceGunAfterEventDetail` 타입 정의 (`placeGunChange`/`placeGunBefore`/`placeGunAfter` 이벤트 payload) |
 | `src/edit/edit-manager.ts` (타입) | `ImageMoveResizeEventDetail` (`imageMove`/`imageResize` payload) 타입 정의 |
-| `src/components/layout/frame.element.ts` | `LayoutFrameElement`: `role`, `contentUid`, `groupMember`, `priority`, `zIndex` setter에서 `framePropertyChange` 이벤트 발생 |
+| `src/components/layout/frame.element.ts` | `LayoutFrameElement`: `role`, `contentUid`, `groupMember`, `priority`, `zIndex`, `visible`, `lock` setter에서 `framePropertyChange` 이벤트 발생 |
 | `src/edit/layout-selection-controller.ts` | `LayoutSelectionController`: `contextmenu` 이벤트 리스너 등록 (capture phase), 선택 룰 적용 후 `_dispatchContextMenu` 호출 → `contextMenu` 이벤트 발생 |
 | `src/components/layout/text-frame.element.ts` | `LayoutTextFrameElement`: `render()` 완료 후 `render-complete` CustomEvent 디스패치 (항상), 오버플로우 시 `render-error` CustomEvent 디스패치. `EditManager` 이벤트 시스템과 독립적 |
 | `src/types/layout/render-complete-event.type.ts` | `RenderCompleteEventDetail` 타입 정의 (`render-complete` 이벤트 payload) |
@@ -1324,7 +1325,7 @@ window capture 리스너가 click 소비 (stopPropagation + preventDefault)
 - **리스너 제거 시점**: 리스너를 제거하면 현재 디스패치 중인 `Set`에서도 즉시 제외되지만, 이미 실행 중인 리스너는 완료된다.
 - **`modeChange` 중간 상태 억제**: 모드 setter가 내부적으로 다른 모드 setter를 호출할 때 `_modeChangeSuppressed` 플래그로 중간 상태의 이벤트가 억제된다. 최종적으로 모드가 확정된 후 한 번만 `modeChange` 이벤트가 발생한다. 예: `textEditMode = true` 호출 시 내부적으로 `layoutEditMode = false`와 `insertMode = null`이 호출되지만, `modeChange` 이벤트는 최종적으로 `textEditMode = true`가 확정된 후 한 번만 발생한다.
 - **`modeChange` 동일 상태 no-op**: setter가 현재 값과 동일한 값을 받으면 `_dispatchModeChange`를 호출하지 않아 `modeChange` 이벤트가 발생하지 않는다.
-- **`framePropertyChange` 값 동일 시 미발생**: `role`, `contentUid`, `priority`, `zIndex`, `visible` setter는 값이 동일하면 이벤트를 발생시키지 않는다. `groupMember` setter는 배열 내용이 동일하면 이벤트를 발생시키지 않는다. `zIndex` setter는 `role`이 `'ad'`/`'header'`이면 setter 자체가 무시되어 이벤트도 발생하지 않는다. `attributeChangedCallback`을 통한 DOM 속성 변경에서는 이벤트가 발생하지 않는다 (setter를 통해서만 발생).
+- **`framePropertyChange` 값 동일 시 미발생**: `role`, `contentUid`, `priority`, `zIndex`, `visible`, `lock` setter는 값이 동일하면 이벤트를 발생시키지 않는다. `groupMember` setter는 배열 내용이 동일하면 이벤트를 발생시키지 않는다. `zIndex` setter는 `role`이 `'ad'`/`'header'`이면 setter 자체가 무시되어 이벤트도 발생하지 않는다. `attributeChangedCallback`을 통한 DOM 속성 변경에서는 이벤트가 발생하지 않는다 (setter를 통해서만 발생).
 - **요소 자체 CustomEvent와의 독립성**: `LayoutTextFrameElement`가 디스패치하는 `render-error`/`render-complete` CustomEvent는 `EditManager` 이벤트 시스템과 독립적이다. 이 이벤트들은 `EditManager.addEventListener`가 아닌 요소의 `addEventListener`로 수신해야 하며, `EditManager`의 `_dispatching` 재진입 가드의 적용을 받지 않는다. `render-complete`는 `render()` 완료 후 항상 디스패치되므로, 리스너 내에서 `EditManager` 이벤트를 발생시켜도 정상적으로 처리된다.
 
 ---

@@ -901,3 +901,37 @@ foreign 쌍 조건). 사전 실패는 별도 기록하며 본 이력의 수용 �
 | V-13 | Browser | undo — 문서 `data` 복원으로 표시 상태 복구 |
 
 검증 스크립트·항목 수는 §9.4 및 `scripts/README.md` 참조.
+
+## 10. Frame lock 토글 (사이드바 잠금 컬럼) 이력 (2026-11-15)
+
+### 10.1 배경
+
+`lock`은 `FrameData.lock`(omit-when-false)으로 저장되고 편집 predicate만 차단하는
+상태였으나, 런타임에 바꾸는 공개 수단이 없었다(sidebar 잠금 컬럼은 표시 전용).
+앱이 잠금을 토글하려면 (a) `pageData` 재동기화 신호 (b) 선택/포커스 정리
+(c) `editable-layout` 재적용이 한 번에 필요하다.
+
+### 10.2 구현 범위
+
+| 항목 | 내용 |
+|---|---|
+| `LayoutFrameElement.lock` setter | 엔진 데이터 동기화 → `EditManager._applyLockSideEffects` → `framePropertyChange { property:'lock' }`. 값 동일 시 무발생 |
+| `EditManager._applyLockSideEffects` | 가시성과 동일한 정리 본문을 `_resetEditStateInSubtrees`로 공통화(제스처 취소·포커스 blur·`_lastFocusedFrame` 해제·선택 프룬·`editable-layout` 재적용) |
+| `EditManager.setFrameLock(frameIds, locked)` | 사이드바 공식 진입점. 프레임별 setter 경유, 불명 id 스킵, 무변경 `false` |
+| `FramePropertyName` | `'lock'` 추가 (`EDITING_EVENTS.md` §9.1) |
+| `FrameData` 주입 경로 | `data` setter는 setter를 거치지 않고 `_lock`/`[lock]`을 직접 반영 — 대량 주입 중 이벤트 폭주 방지 |
+
+### 10.3 앱 정책 (강제 잠금)
+
+강제 잠금은 엔진이 아니라 `apps/layout-ui`의 `applyRoleToDocumentData`가 부여한다.
+
+| 편집 모드 | 잠금 해제 금지 대상 |
+|---|---|
+| `layout` / `template` | `ad`·`header` 역할 프레임과 그 서브트리 (`PROTECTED_ROLES`) |
+| `viewer` | 모든 프레임 |
+| `header` / `ad` | 없음 — 룰이 해당 역할만 남기고 전부 잠금 해제한다 |
+
+사이드바는 `FrameTreeNode.lockForced`(자신 또는 조상 역할이 강제 대상)로 토글을
+비활성화하고, 강제가 아닌 프레임만 `setFrameLock`을 호출한다. lockup 헤더 행은
+전 멤버 일괄이며 멤버 중 하나라도 강제면 비활성화한다. 걸침 유입 행은 소유면
+프레임 id로 적용한다(가시성 토글과 동일 규칙).

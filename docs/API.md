@@ -4096,6 +4096,7 @@ type LockupValidationResult =
 | `reorderLayoutsToPosition(frameIds, parentId, anchor)` | 같은 부모 z 재정렬(트리 DnD). 성공 시 커밋·`zOrderChange` 1회, no-op/검증 실패 `false` |
 | `normalizeZOrder(parentId?)` | z 단편화 정리(명시 커맨드). 앵커 고정 구간 압축, 변경 시 커밋·`zOrderChange('normalize')` 1회 |
 | `setFrameVisibility(frameIds, visible)` | 프레임 표시/숨김 일괄 변경 (사이드바 눈 토글). 프레임별 `framePropertyChange` 1회. 변경 없으면 `false` |
+| `setFrameLock(frameIds, locked)` | 프레임 편집 잠금 일괄 변경 (사이드바 잠금 토글). 프레임별 `framePropertyChange` 1회. 변경 없으면 `false` |
 
 모든 구조 변경은 **문서 1회 커밋 → `lockupChange` 1회**다. 검증 실패 시 문서를
 변경하지 않고 `null`/`false`를 반환한다.
@@ -4116,6 +4117,23 @@ setFrameVisibility(frameIds: readonly string[], visible: boolean): boolean;
 토글 정리·사이드바 상호작용은 `EDITING_LAYOUT.md` §15, 스레딩 세부는
 `TEXT_ENGINE.md` §28.7이 단일 소스다. 숨김 프레임은 데이터/엔진 트리/DOM에서
 제거되지 않으며, `printPostData`·오버랩·편집 이벤트에서만 게이트로 제외된다.
+
+#### `setFrameLock(frameIds, locked)`
+
+```ts
+setFrameLock(frameIds: readonly string[], locked: boolean): boolean;
+```
+
+프레임(들)의 편집 잠금을 일괄 변경한다 (`EDITING_LAYOUT.md` §2.4.2). 각 프레임의
+`lock` setter를 경유하므로 엔진 데이터 동기화 → 편집 상태 정리(선택 프룬·blur·
+드래그 취소) → `editable-layout` 재적용 → `framePropertyChange { property:'lock' }`
+발화가 프레임별 1회씩 일어난다. 불명 id는 스킵하며, 하나라도 실제 변경되면 `true`를
+반환한다. 조회 API(`getFrameLock`)는 없다 — 사이드바는 `pageData`에서 `frame.lock`을
+파생한다.
+
+엔진은 요청된 잠금 상태를 그대로 적용한다. 편집 모드별 **해제 금지** 규칙(지면/템플릿
+모드의 `ad`·`header` 서브트리, `viewer` 전체)은 앱 계층(`applyRoleToDocumentData`)이
+부여하고 사이드바가 토글을 비활성화한다.
 
 #### `reorderLayoutsToPosition(frameIds, parentId, anchor)`
 

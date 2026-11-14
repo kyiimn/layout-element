@@ -2784,6 +2784,42 @@ export class EditManager {
   }
 
   /**
+   * 프레임(들)의 편집 잠금을 일괄 변경한다.
+   *
+   * 사이드바 잠금(Lock) 컬럼의 공식 진입점이다 (`docs/EDITING_LAYOUT.md` §2.4.2).
+   * 대상 프레임의 `lock` setter를 경유하므로 편집 상태 정리(선택 프룬·blur·제스처
+   * 취소)·`editable-layout` 재적용·`framePropertyChange` 발화가 프레임별로 정확히
+   * 1회씩 일어난다. 불명 id는 스킵하며, 전원 미발견/무변경이면 `false`다.
+   *
+   * 잠금 **해제 가능 여부**는 호출자(편집 모드 정책)의 몫이다 — 엔진은 요청된
+   * 상태를 그대로 적용한다. 문서 로드 시 역할 기반 강제 잠금은
+   * `applyRoleToDocumentData`(apps/layout-ui)가 부여한다.
+   *
+   * @param frameIds - 대상 프레임 id 목록 (빈 배열/불명 id는 no-op 스킵)
+   * @param locked - 잠금 여부 (`true` = 잠금)
+   * @returns 하나라도 실제 변경되었으면 `true`, 무변경이면 `false`
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * manager.setFrameLock(['frame-a'], true);  // 잠금
+   * manager.setFrameLock(node.memberFrameIds ?? [node.frameId], !node.lock);
+   * ```
+   */
+  setFrameLock(frameIds: readonly string[], locked: boolean): boolean {
+    const next = locked === true;
+    let changed = false;
+    for (const id of frameIds) {
+      const element = this._resolveLayoutElement(id);
+      if (!(element instanceof LayoutFrameElement)) continue;
+      if (element.lock === next) continue;
+      element.lock = next;
+      changed = true;
+    }
+    return changed;
+  }
+
+  /**
    * 표시/숨김 토글 시점의 편집 상태 정리 (docs/EDITING_LAYOUT.md §15, V-5).
    *
    * 숨김 대상 서브트리에 걸린 선택·텍스트 포커스·이미지 포커스·진행 중
@@ -2800,6 +2836,42 @@ export class EditManager {
    * ```
    */
   _applyVisibilitySideEffects(frames: readonly LayoutFrameElement[]): void {
+    this._resetEditStateInSubtrees(frames);
+  }
+
+  /**
+   * 잠금 토글 시점의 편집 상태 정리 (`docs/EDITING_LAYOUT.md` §2.4.2).
+   *
+   * 잠금은 숨김과 동일하게 대상 프레임을 편집·선택 불가로 만든다. 따라서 숨김과
+   * 같은 정리(진행 중 제스처 취소·포커스 blur·선택 프룬·`editable-layout` 재적용)를
+   * 거쳐야 잠금 직후 선택 핸들/편집 커서가 남지 않는다. 해제 시에는 정리 대상이
+   * 없어 `editable-layout` 재적용만 실효를 가진다.
+   *
+   * @param frames - 잠금 상태가 변경된 프레임 요소 목록
+   * @returns 없음
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * frame.lock = true; // setter가 내부에서 호출한다
+   * ```
+   */
+  _applyLockSideEffects(frames: readonly LayoutFrameElement[]): void {
+    this._resetEditStateInSubtrees(frames);
+  }
+
+  /**
+   * 표시/숨김·잠금 토글의 공통 편집 상태 정리.
+   *
+   * 진행 중 드래그/리사이즈 취소 → 대상 하위 텍스트/이미지 포커스 blur →
+   * `_lastFocusedFrame` 폴백 해제 → `_pruneSelectionsInSubtrees` →
+   * `_applyEditableLayoutToAllFramees`.
+   *
+   * @param frames - 상태가 변경된 프레임 목록
+   * @returns 없음
+   * @throws 없음
+   */
+  private _resetEditStateInSubtrees(frames: readonly LayoutFrameElement[]): void {
     if (frames.length === 0) return;
     const inSubtree = (element: Element | null): boolean =>
       element !== null && frames.some((frame) => frame === element || frame.contains(element));
