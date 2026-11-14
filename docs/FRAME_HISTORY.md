@@ -486,17 +486,44 @@ lockup 선택의 시각 표시를 멤버별 점선 아웃라인에서 **단일 u
   `lockup-selected` 해제·이어진 드래그·Ctrl 혼합 선택). 검출력 실증 — 가드
   원복 시 5 FAIL.
 
+#### 5.4.10 혼합 선택 이동(lockup + 비멤버) (2026-11-15)
+
+- **요구**: lockup과 일반 프레임을 함께 선택했을 때 리사이즈는 lockup을 제외하되
+  (기존 `_startResize` 가드), **이동은 함께** 되어야 한다.
+- **이전 동작**: `_startDrag`의 혼합 가드(§5.4.9 이전)가 비멤버 앵커 드래그를
+  막았고, lockup 멤버 앵커 드래그는 `_activeLockupDrag`만 이동해 비멤버가
+  따라오지 않았다. nudge는 `getLockupState()`가 null인 혼합 선택을 무연산으로
+  차단했다.
+- **수정**:
+  1. LEC `_lockupDragUnits` — 드래그 대상(최상위)에 전 멤버가 포함된 lockup을
+     유닛 컨텍스트로 캡처(앵커 포함). `_applyLockupMove`를
+     `_applyLockupUnitMove(context)`로 분리해 앵커/동반 유닛이 같은 유니온
+     스냅·균일 델타·유니온 클램프를 공유한다.
+  2. 정규 move rAF에서 앵커 lockup 이동 후 동반 유닛·비멤버를 함께 이동하고,
+     비멤버 앵커일 때도 유닛을 이동한다. 개별 이동 루프는 유닛 멤버를 건너뛴다
+     (`_isLockupUnitMember`). reparent/크로스페이지는 앵커 유닛만 추종(변경 없음).
+  3. `_finalizeDrop` — `_finalizeMixedSelectionTargets`가 앵커 유닛을 제외한
+     lockup 유닛을 유니온 규칙으로, 비멤버를 기존 단일 경로로 확정한다.
+     `_finalizeFrameDrop`은 reparent 여부를 boolean으로 반환한다.
+  4. `EditManager.getSelectedLockupUnits()`(선택 ⊇ 멤버) + nudge 분기 — 혼합
+     선택에서 lockup 유닛 균일 델타, 비멤버 개별 델타. 부분 선택 nudge는 차단
+     유지.
+- **검증**: `verify-lockup-edit.mjs` **84/84** (테스트 21 추가 — 비멤버 앵커
+  드래그의 유닛 동반 이동·상대 간격, 멤버 앵커 드래그의 비멤버 동반 이동,
+  혼합 nudge 균일/개별). 검출력 실증 — 가드·유닛 캡처·`getSelectedLockupUnits`
+  원복 시 11 FAIL(신규 항목 포함).
+
 ### 5.5 최종 검증 결과
 
 > 2026-11-14 재실행 기준. 호스트(`apps/layout-ui`) 게이트는 이번 범위 밖이며
 > § 5.4.6 시점 기록(아래 "이전 스냅샷")을 유지한다.
-> 2026-11-15: `verify-lockup-edit` 72/72 · `tsc --noEmit` clean 재확인(§ 5.4.9).
+> 2026-11-15: `verify-lockup-edit` 84/84 · `tsc --noEmit` clean 재확인(§ 5.4.9~5.4.10).
 
 | 게이트 | 결과 |
 |---|---|
 | `packages/layout-element` `tsc --noEmit` | clean |
 | `verify-lockup.mjs` | 80/80 |
-| `verify-lockup-edit.mjs` | 72/72 |
+| `verify-lockup-edit.mjs` | 84/84 |
 | `verify-lockup-overlap.mjs` | 53/53 |
 | `verify-document-edit.mjs` | 55/55 |
 | `verify-cross-page-overlap.mjs` | 6/6 |

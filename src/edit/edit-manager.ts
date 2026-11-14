@@ -4070,36 +4070,72 @@ export class EditManager {
         return;
       }
     }
+    // 혼합 선택(lockup + 비멤버): lockup은 유닛 균일 델타, 나머지는 개별 누지.
+    const units = this.getSelectedLockupUnits();
+    if (units.length > 0) {
+      const unitMemberIds = new Set(units.flatMap(unit => unit.memberIds));
+      for (const unit of units) {
+        const members = this.getLockupMembers(unit.uid).filter(member => targets.includes(member));
+        if (members.length >= 2) this._nudgeLockup(members, directionX, directionY, mm);
+      }
+      for (const frame of targets) {
+        if (frame.id && unitMemberIds.has(frame.id)) continue;
+        this._nudgeFrame(frame, directionX, directionY, mm);
+      }
+      return;
+    }
     if (targets.some(frame => frame.lockupId !== undefined)) return;
 
     for (const frame of targets) {
-      const prevLeft = frame.left;
-      const prevTop = frame.top;
+      this._nudgeFrame(frame, directionX, directionY, mm);
+    }
+  }
 
-      if (frame.position === 'absolute') {
-        const parentModel = frame.parentModel;
-        const parentW = frame.inheritStyle?.parentWidth ?? 0;
-        const parentH = parentModel ? parentModel.contentHeight : (frame.inheritStyle?.parentHeight ?? 0);
-        const maxLeft = Math.max(0, parentW - frame.width);
-        const maxTop = Math.max(0, parentH - frame.height);
-        frame.left = Math.max(0, Math.min(maxLeft, prevLeft + directionX * mm));
-        frame.top = Math.max(0, Math.min(maxTop, prevTop + directionY * mm));
-      } else {
-        const parentModel = frame.parentModel;
-        if (!parentModel) continue;
-        const { columnCount } = parentModel;
-        const editableTextHeight = parentModel.editableTextHeight;
-        const lineHeight = parentModel.lineHeight;
-        const maxTop = Math.max(0, Math.floor(editableTextHeight / lineHeight) - frame.height);
-        const newLeft = Math.max(0, Math.min(columnCount - frame.width, prevLeft + directionX));
-        const newTop = Math.max(0, Math.min(maxTop, prevTop + directionY));
-        frame.left = newLeft;
-        frame.top = newTop;
-      }
+  /**
+   * 단일 frame을 방향키 누지 델타만큼 이동한다 (부모 경계 클램프).
+   *
+   * `position: 'absolute'`는 mm, `'static'`은 단/라인 단위로 이동하며 이동이
+   * 발생한 경우에만 `layoutMove`를 발생시킨다.
+   *
+   * @param frame - 이동할 frame
+   * @param directionX - 가로 방향 (-1, 0, 1)
+   * @param directionY - 세로 방향 (-1, 0, 1)
+   * @param mm - absolute 이동량 (mm)
+   * @returns 없음
+   * @throws 없음
+   */
+  private _nudgeFrame(
+    frame: LayoutFrameElement,
+    directionX: number,
+    directionY: number,
+    mm: number,
+  ): void {
+    const prevLeft = frame.left;
+    const prevTop = frame.top;
 
-      if (frame.left !== prevLeft || frame.top !== prevTop) {
-        this._dispatchLayoutMove(frame, prevLeft, prevTop, frame.left, frame.top, false);
-      }
+    if (frame.position === 'absolute') {
+      const parentModel = frame.parentModel;
+      const parentW = frame.inheritStyle?.parentWidth ?? 0;
+      const parentH = parentModel ? parentModel.contentHeight : (frame.inheritStyle?.parentHeight ?? 0);
+      const maxLeft = Math.max(0, parentW - frame.width);
+      const maxTop = Math.max(0, parentH - frame.height);
+      frame.left = Math.max(0, Math.min(maxLeft, prevLeft + directionX * mm));
+      frame.top = Math.max(0, Math.min(maxTop, prevTop + directionY * mm));
+    } else {
+      const parentModel = frame.parentModel;
+      if (!parentModel) return;
+      const { columnCount } = parentModel;
+      const editableTextHeight = parentModel.editableTextHeight;
+      const lineHeight = parentModel.lineHeight;
+      const maxTop = Math.max(0, Math.floor(editableTextHeight / lineHeight) - frame.height);
+      const newLeft = Math.max(0, Math.min(columnCount - frame.width, prevLeft + directionX));
+      const newTop = Math.max(0, Math.min(maxTop, prevTop + directionY));
+      frame.left = newLeft;
+      frame.top = newTop;
+    }
+
+    if (frame.left !== prevLeft || frame.top !== prevTop) {
+      this._dispatchLayoutMove(frame, prevLeft, prevTop, frame.left, frame.top, false);
     }
   }
 
@@ -4674,6 +4710,38 @@ export class EditManager {
     return lockups.find(lockup =>
       lockup.memberIds.length === frameIds.length
       && lockup.memberIds.every(memberId => frameIdSet.has(memberId))) ?? null;
+  }
+
+  /**
+   * 선택 집합이 **전원 포함**하고 있는 lockup들을 반환한다 (혼합 선택 포함).
+   *
+   * `getLockupState()`가 "선택 == 한 lockup 전체"일 때만 lockup을 반환하는 것과
+   * 달리, 이 함수는 혼합 선택(lockup + 비멤버, 두 lockup)에서도 각 lockup을
+   * 찾아낸다. 이동(nudge)에서 lockup을 유닛으로 취급하는 판정에 쓴다 — 부분
+   * 선택된 lockup은 반환되지 않아 개별 이동이 차단된다.
+   *
+   * @returns 전 멤버가 선택된 lockup 엔트리 배열 (없으면 빈 배열)
+   * @throws 없음
+   * @example
+   * ```ts
+   * // lockup A(memberIds: ['a1','a2']) + 비멤버 'b' 선택
+   * manager.getSelectedLockupUnits(); // → [{ uid: 'lockup-1', memberIds: ['a1','a2'] }]
+   * ```
+   */
+  getSelectedLockupUnits(): LockupData[] {
+    if (this._selectedLayouts.length === 0) return [];
+    const host = this._resolveLockupCommitHost();
+    if (!host) return [];
+    const lockups = host.engine?.lockups ?? [];
+    if (lockups.length === 0) return [];
+
+    const frameIds = new Set<string>();
+    for (const element of this._selectedLayouts) {
+      if (element instanceof LayoutFrameElement && element.id) frameIds.add(element.id);
+    }
+    return lockups.filter(lockup =>
+      lockup.memberIds.length >= 2
+      && lockup.memberIds.every(memberId => frameIds.has(memberId)));
   }
 
   /**

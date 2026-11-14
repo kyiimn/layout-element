@@ -245,6 +245,24 @@ function createResizeState(): FrameResizeState {
 }
 
 /**
+ * lockup 드래그 컨텍스트 — 앵커와 멤버 시작 위치.
+ *
+ * 앵커 lockup(`_activeLockupDrag`)과 혼합 선택의 전 lockup 유닛
+ * (`_lockupDragUnits`)이 같은 형태를 공유한다. 이동은 항상 유니온 앵커 1회
+ * 스냅 + 전 멤버 동일 델타 + 유니온 클램프로 수행된다.
+ */
+interface LockupDragContext {
+  /** lockup id */
+  uid: string;
+  /** 유니온 스냅 기준이 되는 드래그 앵커 프레임 */
+  anchor: LayoutFrameElement;
+  /** lockup 멤버 프레임 (`memberIds` 순서) */
+  members: LayoutFrameElement[];
+  /** 멤버별 드래그 시작 위치 */
+  startPositions: Map<LayoutFrameElement, { left: number; top: number }>;
+}
+
+/**
  * 레이아웃 편집 컨트롤러.
  *
  * `EditManager.layoutEditMode`가 활성화되면 문서 레벨에서 마우스 이벤트를 위임받아
@@ -288,12 +306,15 @@ export class LayoutEditController {
   private _activeDragFrame: LayoutFrameElement | null = null;
 
   /** lockup 단위 드래그 컨텍스트 (멤버 전원 동일 델타 — 앵커 1회 스냅). */
-  private _activeLockupDrag: {
-    uid: string;
-    anchor: LayoutFrameElement;
-    members: LayoutFrameElement[];
-    startPositions: Map<LayoutFrameElement, { left: number; top: number }>;
-  } | null = null;
+  private _activeLockupDrag: LockupDragContext | null = null;
+
+  /**
+   * 혼합 선택(lockup + 비멤버)에서 함께 이동하는 lockup 유닛 컨텍스트.
+   *
+   * 드래그 대상(최상위)에 전 멤버가 포함된 lockup만 담는다 — 앵커 lockup도
+   * 포함되므로 `_activeLockupDrag`와 uid로 구분해 중복 이동을 막는다.
+   */
+  private _lockupDragUnits: LockupDragContext[] = [];
   /** 현재 리사이즈가 진행 중인 frame. `null`이면 리사이즈 중이 아니다 */
   private _activeResizeFrame: LayoutFrameElement | null = null;
 
@@ -721,10 +742,10 @@ export class LayoutEditController {
    *   있으므로 선택을 유지한다. drag 시 `getTopLevelDragTargets()`로 필터된 최상위
    *   frame만 이동. ("다중 선택 그룹의 자식 frame를 끌어도 조상만 이동")
    * - **lockup 선택 중 비멤버 frame**: 선택은 일반 규칙대로 갱신한다 —
-   *   비-additive면 그 frame만 단일 선택(lockup 선택 해제) 후 단일 드래그를
-   *   진행하고, additive(Ctrl/Meta)면 혼합 선택 토글만 하고 드래그는 시작하지
-   *   않는다. lockup 멤버와 비멤버를 섞은 채 개별 이동하면 멤버별 스냅/클램프가
-   *   상대 배치를 깨기 때문이다(§14.3 DO NOT #1).
+   *   미선택이면 그 frame만 단일 선택(lockup 선택 해제) 후 단일 드래그를
+   *   진행하고, 이미 선택된 혼합 선택이면 선택을 유지한 채 lockup 유닛과
+   *   비멤버를 함께 이동한다. additive(Ctrl/Meta) 클릭은 혼합 선택 토글만 하고
+   *   드래그는 시작하지 않는다(선택된 프레임을 눌러 그룹 이동을 시작한다).
    *
    * mouseup 시점의 동작:
    * - 단순 클릭 (`!state.dragMoved`): `state.wasSelectedOnMouseDown`에 따라 분기.
@@ -759,20 +780,22 @@ export class LayoutEditController {
       layout => layout instanceof LayoutFrameElement && layout.lockupId !== undefined,
     );
     if (selectionHasLockupMember && !frameLockup) {
-      // 과거에는 여기서 무조건 return했으나, layoutEditMode에서 선택은 LSC click이
-      // 아니라 이 mousedown 경로가 소유하므로 선택 자체가 막혔다(결함). 선택은
-      // 갱신하고, lockup + 비멤버 혼합 선택이 남는 드래그만 차단한다.
+      // layoutEditMode에서 선택은 LSC click이 아니라 이 mousedown 경로가
+      // 소유한다. 미선택 프레임은 선택을 교체하고, 이미 선택된 프레임은
+      // 혼합 선택 그대로 유지해 그룹 이동을 시작한다.
       if (event.ctrlKey || event.metaKey) {
-        // 혼합 선택(additive) — 토글만 하고 드래그는 시작하지 않는다.
+        // additive는 토글만 — 그룹 이동은 선택된 프레임을 눌러 시작한다.
         manager._setMultiSelect(true);
         manager.selectLayout(frame);
         manager._setMultiSelect(false);
         return;
       }
-      // 비-additive — lockup 선택을 해제하고 이 frame만 선택한 뒤 단일 드래그.
-      manager.selectLayout(frame);
-      if (!frame.hasAttribute('selected')) return;
+      if (!frame.hasAttribute('selected')) {
+        manager.selectLayout(frame);
+        if (!frame.hasAttribute('selected')) return;
+      }
     }
+    this._lockupDragUnits = [];
     let state = this._dragStates.get(frame);
     if (!state) {
       state = createDragState();
@@ -835,6 +858,7 @@ export class LayoutEditController {
 
     // EditManager에 드래그 시작을 알리고, 다중 선택된 frame들을 드래그 대상으로 설정
     manager._startLayoutDrag();
+    this._lockupDragUnits = this._captureLockupDragUnits(frame);
     // 시작 시점의 frame 부모 좌표계 AABB를 캡처하여 _collectAffectedTextFrames의
     // AABB union 비교에 사용한다. move 모드에서 이동 전/후 위치와 교차하는
     // 형제 frame만 재렌더링 대상이 된다.
@@ -964,6 +988,9 @@ export class LayoutEditController {
       // 활성 frame(최상위 선택) 위치 갱신
       const lockupDrag = this._activeLockupDrag;
       const lockupUnitDrag = lockupDrag !== null && lockupDrag.anchor === frame;
+      // 혼합 선택의 동반 유닛은 정규 move에서만 함께 이동한다 — reparent/
+      // 크로스페이지는 앵커 유닛만 시각 추종한다(착지 대상이 유닛별로 갈린다).
+      const moveCompanionUnits = manager.layoutEditType !== 'reparent' && !crossPageDrag;
       if (lockupUnitDrag) {
         // lockup은 언제나 단위 이동 — 멤버별 독립 경로(else)로 빠지면 상대 배치가
         // 깨지고, 개별 멤버가 걸침(span) 프리뷰를 타거나 A/B 면으로 분리된다
@@ -983,6 +1010,16 @@ export class LayoutEditController {
           this._manager.refreshLockupBox();
         } else {
           this._applyLockupMove(frame, dx, dy);
+          for (const unit of this._lockupDragUnits) {
+            if (unit.uid === lockupDrag.uid) continue;
+            this._applyLockupUnitMove(unit, dx, dy);
+          }
+          for (const target of dragTargets) {
+            if (this._isLockupUnitMember(target)) continue;
+            const targetState = this._getOrCreateDragState(target);
+            const targetCross = this._resolveCrossPageDrag(target, cursorPage, targetState, dx, dy);
+            this._applyDragMoveForFrame(target, targetState, dx, dy, targetCross);
+          }
         }
       } else {
         if (isTopLevel) {
@@ -992,11 +1029,17 @@ export class LayoutEditController {
         // 다중 선택된 다른 frame들도 동일한 delta만큼 이동
         for (const target of dragTargets) {
           if (target === frame) continue;
+          if (this._isLockupUnitMember(target)) continue;
           const targetState = this._getOrCreateDragState(target);
           const targetCross = manager.layoutEditType !== 'reparent'
             ? this._resolveCrossPageDrag(target, cursorPage, targetState, dx, dy)
             : { active: false, target: null as LayoutPageElement | null, anchorX: state.lastClientX, anchorY: state.lastClientY };
           this._applyDragMoveForFrame(target, targetState, dx, dy, targetCross);
+        }
+
+        // 앵커가 비멤버인 혼합 선택: lockup 유닛도 함께 이동한다.
+        if (moveCompanionUnits) {
+          for (const unit of this._lockupDragUnits) this._applyLockupUnitMove(unit, dx, dy);
         }
       }
 
@@ -1082,6 +1125,49 @@ export class LayoutEditController {
       members,
       startPositions: new Map(members.map(member => [member, { left: member.left, top: member.top }])),
     };
+  }
+
+  /**
+   * 혼합 선택에서 유닛으로 함께 이동할 lockup 컨텍스트를 수집한다.
+   *
+   * 드래그 대상(최상위 선택)에 전 멤버가 포함된 lockup만 유닛이다 — 일부
+   * 멤버가 다른 선택 프레임의 자손이면 조상 이동이 이미 멤버를 옮기므로
+   * 유닛에서 제외해 이중 이동을 막는다. 앵커가 비멤버여도 유닛은 함께 움직인다.
+   *
+   * @param anchorFrame - mousedown 된 프레임
+   * @returns lockup 유닛 컨텍스트 배열 (없으면 빈 배열)
+   * @throws 없음
+   */
+  private _captureLockupDragUnits(anchorFrame: LayoutFrameElement): LockupDragContext[] {
+    const manager = this._manager;
+    const dragTargets = manager._getDragTargets();
+    const units: LockupDragContext[] = [];
+    for (const lockup of manager.getSelectedLockupUnits()) {
+      const members = manager.getLockupMembers(lockup.uid);
+      if (members.length < 2) continue;
+      if (!members.every(member => dragTargets.includes(member))) continue;
+      units.push({
+        uid: lockup.uid,
+        anchor: members.includes(anchorFrame) ? anchorFrame : members[0]!,
+        members,
+        startPositions: new Map(members.map(member => [member, { left: member.left, top: member.top }])),
+      });
+    }
+    return units;
+  }
+
+  /**
+   * 프레임이 드래그 중 lockup 유닛 소속인지 판별한다.
+   *
+   * 개별 이동 루프에서 유닛 멤버를 건너뛰기 위한 필터다 — 유닛은
+   * `_applyLockupUnitMove`만 이동해야 상대 배치가 보존된다.
+   *
+   * @param frame - 판정 대상 프레임
+   * @returns 유닛 멤버이면 true
+   * @throws 없음
+   */
+  private _isLockupUnitMember(frame: LayoutFrameElement): boolean {
+    return this._lockupDragUnits.some(unit => unit.members.includes(frame));
   }
 
   /**
@@ -1216,6 +1302,22 @@ export class LayoutEditController {
   private _applyLockupMove(anchor: LayoutFrameElement, dx: number, dy: number): void {
     const context = this._activeLockupDrag;
     if (!context || context.anchor !== anchor) return;
+    this._applyLockupUnitMove(context, dx, dy);
+  }
+
+  /**
+   * lockup 유닛 하나를 유니온 앵커 1회 스냅 + 전 멤버 동일 델타로 이동한다.
+   *
+   * 앵커 lockup과 혼합 선택의 동반 유닛이 같은 구현을 공유한다 — 유닛별
+   * 유니온·스냅 상태만 다르다.
+   *
+   * @param context - 이동할 lockup 드래그 컨텍스트
+   * @param dx - 드래그 X 델타 (px)
+   * @param dy - 드래그 Y 델타 (px)
+   * @returns 없음
+   * @throws 없음
+   */
+  private _applyLockupUnitMove(context: LockupDragContext, dx: number, dy: number): void {
     const snapMember = this._lockupSnapMember(context);
     if (!snapMember) return;
     const union = this._lockupUnionStart(context);
@@ -1230,7 +1332,7 @@ export class LayoutEditController {
       union.left,
       union.top,
       { width: union.width, height: union.height },
-      this._dragStates.get(anchor),
+      this._dragStates.get(context.anchor),
     );
     const clamped = this._clampLockupDelta(
       context,
@@ -1649,12 +1751,14 @@ export class LayoutEditController {
     this._activeDragFrame = null;
     if (!frame) {
       this._activeLockupDrag = null;
+      this._lockupDragUnits = [];
       this._restoreDragHitTesting();
       return;
     }
     const state = this._dragStates.get(frame);
     if (!state || !state.isDragging) {
       this._activeLockupDrag = null;
+      this._lockupDragUnits = [];
       this._restoreDragHitTesting();
       return;
     }
@@ -1712,6 +1816,7 @@ export class LayoutEditController {
         manager._endLayoutDrag();
         this._restoreDragHitTesting();
         this._activeLockupDrag = null;
+        this._lockupDragUnits = [];
         return;
       }
       if (state.wasSelectedOnMouseDown) {
@@ -1774,6 +1879,7 @@ export class LayoutEditController {
       // 모든 드롭 처리(reparent 판정 포함) 이후에 히트 테스트 제외을 원복한다.
       this._restoreDragHitTesting();
       this._activeLockupDrag = null;
+      this._lockupDragUnits = [];
     }
 
     // 드롭 커밋 후 foreign overlay를 재계산한다 — 리파렌트(옆 페이지 이동)는
@@ -1820,11 +1926,14 @@ export class LayoutEditController {
         || (boxHit !== null && boxHit.page !== null && boxHit.page !== framePage);
       if (!wantsReparent) {
         this._finalizeLockupDrop(context, deltaX, deltaY);
+        this._finalizeMixedSelectionTargets(context.uid, frame, dragTargets, event, deltaX, deltaY, !state.crossPageActive);
         return;
       }
       const outcome = this._tryReparentLockup(context, frame, event.clientX, event.clientY);
-      if (outcome === 'no-target') this._finalizeLockupDrop(context, deltaX, deltaY);
-      else if (outcome === 'rejected') this._rejectLockupDrop(context);
+      if (outcome === 'no-target') {
+        this._finalizeLockupDrop(context, deltaX, deltaY);
+        this._finalizeMixedSelectionTargets(context.uid, frame, dragTargets, event, deltaX, deltaY, !state.crossPageActive);
+      } else if (outcome === 'rejected') this._rejectLockupDrop(context);
       return;
     }
 
@@ -1832,16 +1941,51 @@ export class LayoutEditController {
     // 프레임이 stale 제외로 인해 형제 오버랩에서 오판정되지 않도록.
     this._draggedDocEngine?.setControllerDraggedIds(new Set());
 
-    if (isTopLevel) {
-      this._finalizeFrameDrop(frame, event, state, deltaX, deltaY);
-    } else {
-      applyHostTransform(frame, {});
-    }
+    const anchorReparented = isTopLevel
+      ? this._finalizeFrameDrop(frame, event, state, deltaX, deltaY)
+      : false;
+    if (!isTopLevel) applyHostTransform(frame, {});
 
     // 다중 선택된 다른 frame들의 최종 위치 확정 및 이동 이벤트 발생 —
     // B-32: 활성 frame의 커밋 결과(스팬/reparent/일반)와 무관하게 항상 실행한다.
+    // lockup 유닛은 reparent되지 않은 일반 move에서만 delta로 확정한다.
+    this._finalizeMixedSelectionTargets(null, frame, dragTargets, event, deltaX, deltaY, !anchorReparented);
+  }
+
+  /**
+   * 혼합 선택의 남은 확정 대상을 처리한다 (활성 frame/앵커 유닛 제외).
+   *
+   * lockup 유닛은 유니온 규칙으로 한 번에 확정하고, 비멤버 frame은 기존
+   * 단일 확정 경로(`_finalizeFrameDrop`)를 그대로 탄다. `anchorUnitUid`로
+   * 이미 확정된 앵커 lockup을 건너뛴다.
+   *
+   * @param anchorUnitUid - 이미 확정된 앵커 lockup id (없으면 null)
+   * @param anchorFrame - 활성 드래그 frame
+   * @param dragTargets - 드래그 대상 최상위 frame 목록
+   * @param event - mouseup 이벤트
+   * @param deltaX - 드래그 X 델타 (px)
+   * @param deltaY - 드래그 Y 델타 (px)
+   * @param includeUnits - lockup 유닛을 delta로 확정할지 여부 (일반 move만 true)
+   * @returns 없음
+   * @throws 없음
+   */
+  private _finalizeMixedSelectionTargets(
+    anchorUnitUid: string | null,
+    anchorFrame: LayoutFrameElement,
+    dragTargets: readonly LayoutFrameElement[],
+    event: MouseEvent,
+    deltaX: number,
+    deltaY: number,
+    includeUnits: boolean,
+  ): void {
+    if (includeUnits) {
+      for (const unit of this._lockupDragUnits) {
+        if (unit.uid === anchorUnitUid) continue;
+        this._finalizeLockupDrop(unit, deltaX, deltaY);
+      }
+    }
     for (const target of dragTargets) {
-      if (target === frame) continue;
+      if (target === anchorFrame || this._isLockupUnitMember(target)) continue;
       this._finalizeFrameDrop(target, event, this._getOrCreateDragState(target), deltaX, deltaY);
     }
   }
@@ -1862,7 +2006,7 @@ export class LayoutEditController {
    * @param state - frame의 드래그 상태
    * @param deltaX - 드래그 X 델타 (px)
    * @param deltaY - 드래그 Y 델타 (px)
-   * @returns 없음
+   * @returns reparent로 프레임이 교체되면 true, 그 외 false
    * @throws 없음
    */
   private _finalizeFrameDrop(
@@ -1871,7 +2015,7 @@ export class LayoutEditController {
     state: FrameDragState,
     deltaX: number,
     deltaY: number,
-  ): void {
+  ): boolean {
     const manager = this._manager;
     const previousContainer = frame.parentElement as HTMLElement | null;
 
@@ -1883,7 +2027,7 @@ export class LayoutEditController {
     if (state.dragMoved && this._applySpanDrop(frame, event, state, state.startLeft, state.startTop)) {
       this._clearSpanInline(frame);
       applyHostTransform(frame, {});
-      return;
+      return false;
     }
 
     // 스팬 커밋 미수렴 드롭: 잔여 프리뷰 오버라이드가 스팬 기하를 계속 렌더하지 않도록 시작 상태로
@@ -1955,6 +2099,7 @@ export class LayoutEditController {
       if (frame.top !== result.top) frame.top = result.top;
       manager._dispatchLayoutMove(frame, state.startLeft, state.startTop, frame.left, frame.top, false);
     }
+    return reparentResult !== null;
   }
 
   /**
@@ -2017,6 +2162,7 @@ export class LayoutEditController {
       manager._endLayoutDrag();
       this._activeDragFrame = null;
       this._activeLockupDrag = null;
+      this._lockupDragUnits = [];
       this._restoreDragHitTesting();
       return;
     }
@@ -2046,6 +2192,7 @@ export class LayoutEditController {
     manager._endLayoutDrag();
     this._activeDragFrame = null;
     this._activeLockupDrag = null;
+    this._lockupDragUnits = [];
     this._restoreDragHitTesting();
   }
 
@@ -5014,6 +5161,8 @@ export class LayoutEditController {
       }
       this._activeDragFrame = null;
     }
+    this._activeLockupDrag = null;
+    this._lockupDragUnits = [];
     this._restoreDragHitTesting();
     this._clearTransientOverlay();
     if (this._activeResizeFrame) {

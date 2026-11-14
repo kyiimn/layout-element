@@ -2860,12 +2860,13 @@ lockup 데이터 계약·검증·연산 명세는 `ENGINE.md` § 15. 본 절은 
 - 마키 선택은 후보를 lockup 단위로 확장한다(일부만 걸쳐도 불변식 보호).
 - 우클릭은 부분 선택을 전체로 확장한다.
 - `Tab`/`Shift+Tab`은 lockup 유닛 단위로 순회한다(멤버 개별 필터링 금지).
-- **lockup 선택 중 비멤버 프레임**: 선택은 일반 규칙대로 갱신한다 —
-  비-additive는 그 프레임 단일 선택(lockup 선택 해제) 후 단일 드래그로 진행하고,
-  Ctrl/Cmd(additive)는 혼합 선택 토글만 하고 드래그는 시작하지 않는다(혼합
-  개별 드래그 금지 — §14.3 DO NOT #1). `layoutEditMode`에서 선택의 소유자는 LSC
-  `click`이 아니라 LEC `mousedown`(`_startDrag`)이므로, 이 경로에서 선택을
-  갱신하지 않으면 다른 프레임을 고를 수 없다.
+- **lockup 선택 중 비멤버 프레임**: 선택은 일반 규칙대로 갱신한다 — 미선택이면
+  그 프레임 단일 선택(lockup 선택 해제) 후 단일 드래그로 진행하고, 이미 선택된
+  혼합 선택이면 선택을 유지한 채 lockup 유닛과 비멤버를 **함께 이동**한다
+  (§14.3). Ctrl/Cmd(additive) 클릭은 혼합 선택 토글만 하고 드래그는 시작하지
+  않는다 — 선택된 프레임을 눌러 그룹 이동을 시작한다. `layoutEditMode`에서
+  선택의 소유자는 LSC `click`이 아니라 LEC `mousedown`(`_startDrag`)이므로,
+  이 경로에서 선택을 갱신하지 않으면 다른 프레임을 고를 수 없다.
 - 공용 `EditManager.selectLayout()`은 element 단위 동작을 유지한다.
 - **lockup 선택 판정(파생)**: 선택이 비어 있지 않고, 모든 선택 요소가 같은
   `lockupId`를 가지며, 선택 id 집합 == `memberIds` 집합. 두 lockup 혼합 선택은
@@ -2889,7 +2890,9 @@ lockup 데이터 계약·검증·연산 명세는 `ENGINE.md` § 15. 본 절은 
 - **표시 조건(편집 오버레이)**: 박스는 안내선(`showPlaceholderBorders`)이 켜져
   있을 때 그린다(선택 모드·레이아웃 편집 모드 모두). 안내선 숨김에서는
   해제된다. `showPlaceholderBorders` setter가 변경 시 박스를 재평가한다.
-- 방어: `_startResize` 진입 시 lockup 선택이면 return(2차 차단).
+- 방어: `_startResize` 진입 시 lockup 멤버면 return(2차 차단). 혼합 선택에서는
+  비멤버 핸들만 단일 프레임 리사이즈를 수행하고 lockup 유닛은 크기가 변하지
+  않는다.
 - **`editable-layout`을 끄지 않는다**(드래그 대상이 죽는다).
 
 ### 14.3 이동·nudge
@@ -2901,7 +2904,14 @@ lockup 데이터 계약·검증·연산 명세는 `ENGINE.md` § 15. 본 절은 
 - union bbox가 부모 범위를 벗어나면 **전체를 균일 시프트**해 클램프
   (`clampLockupDelta` — 드래그와 nudge가 같은 구현을 공유).
 - Shift 축 고정·드롭 확정(`_finalizeLockupDrop`)도 동일한 union/Shift 규칙.
-- 키보드 nudge는 lockup 선택이면 균일 델타. 부분/혼합 선택 nudge는 차단.
+- **혼합 선택(lockup + 비멤버) 이동**: 선택에 전원 포함된 lockup은 각각 유닛으로
+  움직이고(유니온 1회 스냅·균일 델타·유니온 클램프), 비멤버는 개별 스냅/클램프로
+  같은 마우스 델타를 따른다. 드래그 앵커는 멤버·비멤버 어느 쪽이어도 된다 —
+  드래그 대상(최상위)에 전 멤버가 포함된 lockup만 유닛(`_lockupDragUnits`).
+- 키보드 nudge도 동일 규칙: lockup 유닛은 균일 델타, 비멤버는 개별 델타.
+  **부분 선택**된 lockup(멤버 일부만 선택)은 차단한다.
+- reparent/크로스페이지는 앵커 유닛만 시각 추종한다(착지 대상이 유닛별로
+  갈리므로) — 혼합 동반 이동은 정규 move 한정.
 - z 불변.
 
 ### 14.4 reparent

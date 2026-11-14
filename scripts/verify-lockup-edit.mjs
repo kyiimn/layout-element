@@ -719,6 +719,77 @@ await reset();
     `a=${mixed.a}, b=${mixed.b}, c=${mixed.c}`);
 }
 
+console.log('\n21. 혼합 선택 이동 — lockup 유닛 + 비멤버');
+await reset();
+{
+  const uid = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-a', 'frame-b']));
+  const selectMixed = (lockupUid) => page.evaluate((id) => {
+    const manager = document.getElementById('doc').editManager;
+    manager.selectLockup(id, false);
+    manager._setMultiSelect(true);
+    manager.selectLayout('frame-c');
+    manager._setMultiSelect(false);
+  }, lockupUid);
+  const readMixed = () => page.evaluate(() => {
+    const frame = (id) => document.getElementById(id);
+    return {
+      aTop: frame('frame-a').top,
+      bTop: frame('frame-b').top,
+      cTop: frame('frame-c').top,
+      aSel: frame('frame-a').hasAttribute('selected'),
+      bSel: frame('frame-b').hasAttribute('selected'),
+      cSel: frame('frame-c').hasAttribute('selected'),
+      aLockup: frame('frame-a').hasAttribute('lockup-selected'),
+    };
+  });
+
+  await selectMixed(uid);
+  const mixed = await readMixed();
+  check('사전 조건: lockup + 비멤버 혼합 선택', mixed.aSel && mixed.bSel && mixed.cSel);
+  check('혼합 선택은 lockup 선택이 아니다', mixed.aLockup === false);
+
+  const rectC = await rectOf('frame-c');
+  const beforeC = await readMixed();
+  await drag(rectC, { ...rectC, y: rectC.y + 180 });
+  const afterC = await readMixed();
+  check('비멤버 앵커 드래그: 비멤버 이동', afterC.cTop > beforeC.cTop,
+    `c.top ${beforeC.cTop}→${afterC.cTop}`);
+  check('비멤버 앵커 드래그: lockup 유닛 동반 이동',
+    afterC.aTop > beforeC.aTop && afterC.bTop > beforeC.bTop,
+    `a.top ${beforeC.aTop}→${afterC.aTop}, b.top ${beforeC.bTop}→${afterC.bTop}`);
+  check('비멤버 앵커 드래그: 유닛 상대 간격 보존',
+    (afterC.bTop - afterC.aTop) === (beforeC.bTop - beforeC.aTop));
+  check('드래그 후 혼합 선택 유지', afterC.aSel && afterC.bSel && afterC.cSel);
+
+  await reset();
+  const uidA = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-a', 'frame-b']));
+  await selectMixed(uidA);
+  const rectA = await rectOf('frame-a');
+  const beforeA = await readMixed();
+  await drag(rectA, { ...rectA, y: rectA.y + 180 });
+  const afterA = await readMixed();
+  check('멤버 앵커 드래그: lockup 유닛 이동', afterA.aTop > beforeA.aTop && afterA.bTop > beforeA.bTop,
+    `a.top ${beforeA.aTop}→${afterA.aTop}, b.top ${beforeA.bTop}→${afterA.bTop}`);
+  check('멤버 앵커 드래그: 비멤버 동반 이동', afterA.cTop > beforeA.cTop,
+    `c.top ${beforeA.cTop}→${afterA.cTop}`);
+  check('멤버 앵커 드래그: 유닛 상대 간격 보존',
+    (afterA.bTop - afterA.aTop) === (beforeA.bTop - beforeA.aTop));
+
+  await reset();
+  const uidNudge = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-a', 'frame-b']));
+  await selectMixed(uidNudge);
+  const beforeNudge = await readMixed();
+  await page.evaluate(() => document.getElementById('doc').editManager.nudgeSelectedLayouts(0, 1, 1, 10, false));
+  const afterNudge = await readMixed();
+  check('혼합 선택 nudge: lockup 유닛 균일 이동',
+    afterNudge.aTop === beforeNudge.aTop + 1 && afterNudge.bTop === beforeNudge.bTop + 1,
+    `a ${beforeNudge.aTop}→${afterNudge.aTop}, b ${beforeNudge.bTop}→${afterNudge.bTop}`);
+  check('혼합 선택 nudge: 비멤버 개별 이동', afterNudge.cTop > beforeNudge.cTop,
+    `c.top ${beforeNudge.cTop}→${afterNudge.cTop}`);
+  check('혼합 선택 nudge: 유닛 상대 간격 보존',
+    (afterNudge.bTop - afterNudge.aTop) === (beforeNudge.bTop - beforeNudge.aTop));
+}
+
 await page.evaluate(() => { document.getElementById('doc').editManager.clearLayoutSelection(false); });
 check('페이지 런타임 에러 없음', pageErrors.length === 0, pageErrors.join(' | '));
 
