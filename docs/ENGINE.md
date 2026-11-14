@@ -1506,7 +1506,7 @@ lockup은 **동일 부모·동일 position의 직계 프레임 집합**이며 �
 | R1 | 여러 프레임을 선택해 lockup 생성 | ≥2, 동일 부모, 동일 `position`, `role ad/header` 불가, 중첩 불가 |
 | R2 | lockup 단위 이동 | 앵커 1회 스냅 + 전 멤버 동일 델타. 개별 스냅 금지 |
 | R3 | 멤버 개별 이동/리사이즈 금지 | 리사이즈 핸들 숨김 + 이동 경로 차단. **텍스트 편집은 허용** |
-| R4 | lockup 해제 | z 무연산(전 멤버가 공유 z를 그대로 보유) |
+| R4 | lockup 해제 | 레지스트리 제거 + `memberIds` 순서 연속 z 재할당(바닥 0 보정 포함 — R8/§ 15.6.2) |
 | R5 | lockup 단위 z-index | 전 멤버 **동일 z 공유**. 별도 lockup z 저장소 없음 |
 | R6 | lockup은 페이지 내 데이터 | 페이지 간 멤버십 불가. 걸침 프레임 **내부**의 lockup은 허용 |
 | R7 | 실제 데이터에 계층 존재 | `DocumentData.lockups[]` + `FrameData.lockupId` |
@@ -1518,6 +1518,7 @@ lockup은 **동일 부모·동일 position의 직계 프레임 집합**이며 �
 | R13 | `crossPage` 프레임을 멤버로 포함 | **금지(v1)** |
 | R14 | lockup 중첩(묶음 재묶기·멤버 서브트리 내 lockup) | **금지** |
 | R15 | 구버전 클라이언트 호환 | 불필요(미릴리즈). `schemaVersion` 미도입 |
+| R16 | lockup 내부 순서에 따른 오버랩 회피 | 동률 shared z 멤버 간 위/아래는 `memberIds` 순서로 판정(§ 15.6.8) |
 
 **비목표**: lockup 리사이즈(스케일), lockup bbox의 면 관통(`crossPage` bbox),
 멤버 추가/제거(생성 시 고정), lockup 중첩, `ad`/`header` 멤버, `crossPage` 멤버.
@@ -1544,7 +1545,7 @@ lockup은 **동일 부모·동일 position의 직계 프레임 집합**이며 �
 | I4 | `memberIds`가 단일 소스, 생성 시 z 오름차순(= 재배열된 부모 `children` 순서)으로 정규화. `lockupId`는 파생 인덱스 | 커밋 직전 정규화 |
 | I5 | 모든 lockup 구조 변경은 **문서 1회 커밋 + 이벤트 1회** | EditManager API |
 | I6 | lockup은 `lock`/`editableText`/텍스트 포커스 경로에 개입하지 않음 | `isTextFrameEditable`, `_selectFrameForTextFrame` 불변 |
-| I7 | `lockupId` 변경은 레이아웃 무효화(`_generation`/`_dirty`)를 유발하지 않음 | `FrameEngine.data` 비교에서 제외 |
+| I7′ | `lockupId` 변경은 `_dirty`를 유발하지 않지만, lockup 내부 오버랩 회피의 판정 입력이므로 `_generation`을 올려 캐시(absRect/overlayElements/lockupOrderKey)를 무효화한다. lockupId는 기하(위치·크기·z)를 바꾸지 않는다 | `FrameEngine.data` 비교에서 `lockupId` 포함 |
 | I8 | `crossPage` 프레임은 멤버 불가. 걸침 프레임 **내부** lockup은 허용 | 데이터 검증 |
 | I9 | lockup은 페이지 내부 데이터. 멤버 부모 체인은 항상 한 페이지 서브트리 | 검증 + `parentId` 일치 |
 | I10 | lockup 선택은 "선택 집합 == 한 lockup 전체"로만 성립. 부분 선택은 일반 선택 | 선택 파생 유틸 |
@@ -1647,10 +1648,20 @@ export type FrameData = {
 
 1. 레지스트리에서 `uid` 제거.
 2. 멤버 `lockupId` 제거 + `memberIds` 순서대로 **연속 z 재할당**
-   (`shared, shared-1, …, shared-N+1`, 최상단 멤버는 `shared` 유지). 유닛이
+   (`shared-N+1, …, shared`, 최상단 멤버는 `shared` 유지). 유닛이
    다른 프레임 사이에 끼어 있는 경우(같은 부모의 비멤버 형제가 하단 멤버 z
    이상 점유) 그 하위 형제 전부를 아래로 shift해 disband 전후 스택킹 순서를
    보존한다(현상 유지).
+   - **바닥(z=0) 보정**: `shared < N-1`(하단 멤버가 음수)이거나 **서로 다른
+     하위 z 그룹 2개 이상이 shift 후 0으로 뭉개지는** 배치는 z 순서 보존과 0
+     하한을 동시에 위반한다. 이 경우 멤버 블록을
+     `max(0, 하위 형제 최대 z + 1)`로 **들어올리고**, 들어올린 델타만큼
+     `z >= shared` 형제(상위·동률)를 함께 올려 상대 순서를 보존한다. 상한은
+     `Z_INDEX_MAX_LAYOUT`(90000)으로 클램프한다. 음수 z를 방출하지 않는다.
+   - **제외 규칙**: z 재배치는 루트 `RULES.md#z-index`의 비교 가능 형제 필터
+     (`isComparableSibling`)를 공유한다 — `ad`/`header`(예약 밴드), `lock`,
+     예약 z(`>= 90000`) 프레임의 z는 변조하지 않는다. 제외 프레임은 기존 z를
+     유지하며, 발생하는 동률은 children 순서가 결정한다.
 3. 문서 1회 커밋.
 4. `lockupChange { operation:'delete', uid, parentId, memberIds }`.
 
@@ -1720,6 +1731,10 @@ export type FrameData = {
   단조 shift라 형제 간 상대 순서가 보존된다.
 - 테이블 셀(`TableData → tr → td → FrameData`) 내부 프레임도 z-order 대상이며,
   셀 id를 부모 키로 형제 집합을 구성한다.
+- **내부 오버랩 순서 불변**: 재정렬은 `children` 배열 순서를 바꾸지 않고 zIndex만
+  변경한다. lockup 유닛 원자 이동으로 내부 `memberIds` 순서가 유지되므로 내부
+  tie-break(§ 15.6.8) 결과는 불변이고, 상대 z가 뒤집힌 비멤버와의 회피만 strict
+  `>` 경로로 갱신된다.
 
 #### 15.6.6 삭제 cascade
 
@@ -1735,6 +1750,58 @@ export type FrameData = {
 - **클립보드 복사/붙여넣기**: `lockupId`를 제거하고 붙여넣는다(붙여넣은 프레임은
   미묶음). v1 정책.
 
+#### 15.6.8 내부 오버랩 회피 (동률 shared z tie-break)
+
+lockup 멤버는 공유 z(R5/I2)를 가지므로 `renderZIndex`가 항상 동률이다. 종전
+z-게이트(`candidate.renderZIndex > consumer.renderZIndex`)는 이 동률에서 전부
+실패해 **내부 순서가 오버랩 회피에 전혀 반영되지 않았다**(텍스트가 위 멤버 밑에
+덮이는데도 회피 없음). R16은 판정을 **2-키 비교**로 확장한다.
+
+- **판정 규칙** (`src/engine/overlay-filter.ts` `isOverlayAbove`)
+  1. `renderZIndex`가 다르면 기존 strict `>` 비교 — byte-identical 경로.
+  2. 동률이면 **같은 lockup 멤버 쌍에 한해** 내부 순서 비교:
+     `candidate.order > consumer.order` → 위(회피).
+  3. 그 외(비lockup·서로 다른 lockup·transient)는 무회피 — 기존 동작 유지.
+- **게이트 불변(F5)**: `textWrapMode: 'none'` 제외, 기하 교차
+  (`checkTextWrapMm`), 회전 AABB(`rotatedAabbOf`) 게이트는 종전 그대로다 —
+  tie-break은 z-게이트에만 개입한다.
+- **불변 보존(F4/F6)**: lockup 미사용 문서는 직렬화·판정 전부 byte-identical하다.
+  create는 기존 z-순서가 명확했던 쌍의 회피를 보존하고(INV-A), disband는 연속 z
+  재할당이 `memberIds` 순서를 보존하므로 회피 결과가 동일하다(INV-B). 유일한
+  의도된 변화는 create 전 동률이던 쌍이 내부 순서 기반 회피를 얻는 것이다.
+- **데이터 흐름**: create → `document.data` 1회 커밋 → `FrameEngine.data`의
+  `lockupId` 변화 → `_generation` 증가(I7′) → 형제 gen 합계 변화 →
+  `overlayElements` 캐시 무효 → `_refreshTextFrameOverlays`/
+  `updateOverlayContext`(레이아웃 캐시는 보존) → `layoutText` 상대좌표 해시
+  변화 → 재래핑(파트 분할).
+- **순서 소스**: `memberIds`(I4)가 단일 소스. 엔진 트리는 부모 `children` 데이터
+  순서로 구축되므로 부모 자식 배열 내 **프레임 상대 위치** 비교가 곧
+  `memberIds` 상대 순서다(`FrameEngine.lockupOrderKey`). 레지스트리 조회는
+  불필요하며, 캐시는 (자기 gen, 부모 gen, `siblings[order] === this` 위치
+  검증)으로 무효화된다 — 부모 `FrameEngine`은 안정 배열(`childEngines`)을 써서
+  히트 경로 할당을 피한다.
+- **스코프(F3)**: 비lockup 동률 z와 서로 다른 lockup 간 동률 shared z는 lockup
+  도입과 무관하게 정착된 동작이므로 tie-break 대상이 아니다.
+- **캐시 무효화(I7′)**: all-equal-z create는 z를 바꾸지 않으므로 종전에는
+  `overlayElements` 캐시가 stale했다 — `data` setter가 `lockupId` 변화를
+  `cacheInvalidating`에 포함해 전 멤버 `_generation`을 올린다. 자기 캐시 뿐 아니라
+  형제 gen 합계 변화로 **형제 캐시까지** 전파된다(회피는 쌍방향 관계).
+- **z 재정렬과의 관계**: `buildZOrderDocument`는 `children` 배열 순서를 바꾸지
+  않고 `zIndex`만 바꾼다(§ 15.6.5). lockup 유닛은 원자적으로 이동하며 내부
+  `memberIds` 순서는 불변이므로 tie-break 순서 소스는 재정렬에 영향받지 않는다.
+  z 변화는 generation을 올려 오버랩 캐시만 무효화한다 — 상대 z가 뒤집히면
+  strict `>` 경로가 새 위/아래를 그대로 반영한다.
+- **적용 경계**: 규칙은 `filterOverlayCandidates` 단일 소스에만 존재한다.
+  `TransientOverlay`/foreign overlay는 `lockupOrderKey`를 위임하지 않는다 —
+  lockup은 페이지 내부 데이터(I9)이고 lockup 드래그 중 멤버는
+  `draggedFrameIds`로 형제 목록에서 제외되므로 같은 lockup 공유가 구조적으로
+  없다(위임 시 다른 부모의 인덱스를 비교하게 된다).
+- **미변경 소비처**: 페인트 정렬(`PageEngine`: 안정 정렬 + children 순 = 이미
+  올바른 내부 스택킹), 걸침 foreign pair 열거(`crossPage` 프레임은 멤버 불가
+  — R13), `buildZOrderDocument`(유닛 z 슬래브), lockup 데이터 계층(무변경).
+- **검증**: `scripts/verify-lockup-overlap.mjs` (53항목 — F1~F3, I7′ 캐시 회귀,
+  INV-A/B(z=0 동률 disband), 컨테이너·실제 `crossPage` span 내부·회전·z 재정렬).
+
 ### 15.7 엔진 API
 
 - `DocumentEngine.lockups` — `_data.lockups` 단일 소스.
@@ -1743,8 +1810,11 @@ export type FrameData = {
   사용하고, `adoptPageEngines()` 이후 `layout()`이 재검증한다.
 - `DocumentEngine.getLockup(uid)` / `getLockupOfFrame(frameId)` /
   `getLockupMembers(uid)` (멤버 `FrameEngine[]`).
-- `FrameEngine.data` setter는 `lockupId`를 통과시키되 `_generation`/`_dirty`를
-  올리지 않는다 — lockup은 기하를 바꾸지 않는다.
+- `FrameEngine.data` setter는 `lockupId`를 통과시키고, 변화 시 `_generation`을
+  올려 캐시를 무효화한다(I7′). `_dirty`는 올리지 않는다 — lockup은 기하를
+  바꾸지 않으므로 pending 변경이 아니다.
+- `FrameEngine.lockupOrderKey` — lockup 소속이면 `{ lockupId, order }`, 아니면
+  `null`. `overlay-filter`의 2-키 z-게이트만 소비하는 런타임 파생값이다.
 - `extractData`는 `lockupId`가 undefined면 키를 방출하지 않는다.
 - 순수 로직 위치: `src/types/layout/lockup-data.ts`(순회·정규화·재작성),
   `src/engine/lockup-engine.ts`(사용자 명령 빌더 5종),
@@ -1763,17 +1833,29 @@ export type FrameData = {
 | 멤버 프레임이 잠금(`lock`) | 생성 시 선택 불가(기존 `isFrameSelectable`). 이미 멤버인데 잠금 발생 시 해제만 허용 |
 | role을 `ad`/`header`로 변경 | 거부(UI disabled + 데이터 검증) |
 | 멤버 수 < 2로 감소(외부 변경) | 자동 disband + warn |
+| 전 멤버 z=0(기본값)에서 disband | 블록을 0..N-1로 올리고 `z >= shared` 형제는 델타만큼 shift — 음수 z 없음, 스택킹 순서 보존 |
 | 페이지 간 이동 후 z 충돌 | 대상 형제 `max+1`로 전원 재부여 |
 | absolute→static 양자화 | 앵커 스냅 + 동일 델타. union 미적합 시 거부 |
 | 걸침 프레임 내부 lockup | `parentId = 프레임 id`. 프레임 소유 면 변경과 무관하게 메타 유지 |
 | `crossPage` 프레임을 멤버로 선택 | 거부 |
 | 복제/붙여넣기 | 복제는 새 uid, 붙여넣기는 미묶음 |
 | 구버전 문서 | 필드 없음 = 미묶음. 마이그레이션 없음 |
+| lockup 내 위 멤버가 기하 겹침 | 아래 멤버의 텍스트가 위 멤버를 회피(파트 분할). 역방향은 회피 없음 |
+| 비멤버/다른 lockup이 shared z와 동률 | 상호 무회피(F3 스코프). 페인트는 children 순서 그대로 |
+| lockup 유닛 z 재정렬 | 내부 `memberIds` 순서 불변 → 내부 회피 유지. 상대 z가 뒤집힌 비멤버와의 회피만 갱신 |
+| 위 멤버가 `textWrapMode: 'none'` | 회피 목록에서 제외(z-게이트 이후 wrap 게이트) |
+| 위 멤버가 기하 비교차 | 회피 없음(`checkTextWrapMm`) |
+| 회전된 위 멤버 | `rotatedAabbOf` AABB 기준 회피 |
+| 컨테이너/테이블 셀 내부 lockup | 부모 프레임의 자식 배열 기준 — 부모 종류 무관 |
+| lockup 단위 크로스페이지 드래그 중 | 멤버는 `draggedFrameIds`로 형제 목록에서 제외되고 transient 후보는 키가 없다 → 기존 동작 |
+| orphan 엔진(부모 미연결) | `lockupOrderKey` null |
+| `extractData`/직렬화 | `lockupOrderKey`를 방출하지 않는다(I1) |
 
 ### 15.9 DO NOT
 
 1. 레지스트리에 z 저장 — 금지(공유 z가 단일 소스).
-2. `lockupId` 변경으로 `FrameEngine` 레이아웃 무효화 — 금지.
+2. `lockupId` 변경으로 `_dirty`/pending 표시 — 금지. 단 캐시 무효화(`_generation`)는
+   I7′에 따라 **필수**다(누락 시 all-equal-z create에서 회피가 영구 누락된다).
 3. lockup을 `group`으로 명명 — 금지.
 4. lockup 미사용 문서에 `lockups: []`/`lockupId: undefined` 방출 — 금지.
 5. `lock`/`editableText`를 lockup 구현에 사용 — 금지.
@@ -1785,3 +1867,18 @@ export type FrameData = {
 11. `crossPage` 프레임을 lockup 멤버로 허용(v1) — 금지.
 12. `schemaVersion` 도입 — 금지(미릴리즈).
 13. lockup 구조 변경 부분 적용 — 금지(전부 또는 무변경).
+14. 레지스트리(`LockupData`)에 오버랩 순서 저장 — 금지(순서 단일 소스는
+    `memberIds`. 파생 인덱스만 쓴다).
+15. `lockupOrderKey`를 `extractData`/직렬화에 방출 — 금지(I1 byte-identity.
+    런타임 파생값이다).
+16. `renderZIndex` 값에 lockup 인덱스를 인코딩(fractional z 등) — 금지(페인트·인쇄·
+    걸침·z-order가 공유하는 단일 소스. tie-break은 비교 시점에만).
+17. 비lockup 동률 z로 tie-break 확장 — 금지(F3 스코프 크립. 별도 요구로만).
+18. `TransientOverlay`/foreign overlay에 `lockupOrderKey` 위임 — 금지(I9 근거,
+    § 15.6.8).
+19. `filterOverlayCandidates` 밖에서 z-게이트 재구현 — 금지(단일 소스 루틴).
+20. disband z 재배치에서 `ad`/`header`/`lock`/`z >= 90000` 형제의 z 변조 — 금지
+    (`isComparableSibling` 제외 필터 공유).
+21. disband 하위 형제 shift로 음수 z 생성 — 금지(충돌 시 멤버 블록 lift).
+22. DOM(`src/components/`)에서 오버랩 위/아래·lockup 순서를 재계산 — 금지
+    (엔진 판정 단일 소스. DOM은 `overlayElements` 결과를 표시만 한다).

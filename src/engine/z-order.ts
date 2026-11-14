@@ -186,11 +186,14 @@ const hasReservedRole = (frame: FrameData): boolean =>
 /**
  * 형제 비교 대상인지 판정한다 (RULES.md#z-index 제외 필터).
  *
+ * lockup disband의 z 재배치도 이 필터를 공유한다 — `ad`/`header`(예약 밴드),
+ * `lock`, 예약 z(`>= Z_INDEX_MAX_LAYOUT`) 프레임의 z를 변조하지 않는다.
+ *
  * @param frame - 형제 후보
  * @returns role 예약 아님 · lock 아님 · z < Z_INDEX_MAX_LAYOUT이면 true
  * @throws 없음
  */
-const isComparableSibling = (frame: FrameData): boolean =>
+export const isComparableSibling = (frame: FrameData): boolean =>
   !hasReservedRole(frame) && frame.lock !== true && declaredZ(frame) < Z_INDEX_MAX_LAYOUT;
 
 /**

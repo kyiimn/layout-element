@@ -544,7 +544,15 @@ containerLineCount = floor(editableHeight / lineHeight) + 1
 - lockup 미사용 문서는 **byte-identical**해야 한다. `lockups`/`lockupId`는
   omit-when-empty — 빈 배열/`undefined` 키를 방출하지 않는다.
 - lockup 멤버는 **동일 z**를 공유한다. 레지스트리에 z를 저장하지 않는다.
-- `FrameData.lockupId` 변경은 레이아웃 무효화(`_generation`/`_dirty`)를 유발하지 않는다.
+- `FrameData.lockupId` 변경은 `_dirty`를 유발하지 않지만, lockup 내부 오버랩 회피의
+  판정 입력이므로 `_generation`을 올려 캐시(absRect/overlayElements/lockupOrderKey)를
+  무효화한다(I7′).
+- lockup 내부 오버랩 회피의 z tie-break은 `engine/overlay-filter.ts`의
+  `isOverlayAbove` 단일 소스다 — 같은 lockup 멤버 쌍만 내부 순서로 판정하고,
+  비lockup·서로 다른 lockup 간 동률 z는 무회피를 유지한다(F3).
+- disband z 재배치는 음수 z를 방출하지 않는다(바닥 0 보정 — 블록 lift). 루트
+  `RULES.md#z-index` 제외 대상(`ad`/`header`, `lock`, `z >= 90000`)의 z는 변조하지
+  않는다.
 - z 재정렬 시 lockup은 한 유닛이다. 멤버별로 순서를 계산하지 않는다.
   혼합/다중 lockup 선택은 무연산.
 - lockup은 `lock`(편집 잠금)과 무관하다. lockup 구현이 `lock`을 설정/해제하지 않는다.

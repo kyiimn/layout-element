@@ -2938,6 +2938,9 @@ lockup 데이터 계약·검증·연산 명세는 `ENGINE.md` § 15. 본 절은 
   사용자 값을 보존한다. 축소/해제·로드·undo 복원은 z를 유지한다.
 - **1개 멤버 부분 선택 가드**: `frames.length >= 2` 조건으로 우회하지 않는다 —
   선택 집합의 lockup 일치 여부로 판정한다.
+- **내부 오버랩 순서 불변**: z 재정렬은 `children` 배열 순서(= lockup 내부
+  tie-break 순서)를 바꾸지 않고 유닛 z만 이동한다. 따라서 내부 회피 관계는
+  유지되고, 상대 z가 뒤집힌 비멤버와의 회피만 새 z로 갱신된다.
 
 ### 14.7 삭제·복제·붙여넣기
 
@@ -2953,6 +2956,9 @@ lockup 데이터 계약·검증·연산 명세는 `ENGINE.md` § 15. 본 절은 
 - `_selectFrameForTextFrame`은 element 단위 선택 유지.
 - `isTextFrameEditable`/`editableText`/`lock`에 lockup 개입 금지.
 - Ctrl+드래그 Escape 시 전 멤버 원복.
+- **내부 오버랩 회피(사용자 가시 동작)**: lockup 내 위 멤버(공유 z 동률 시
+  `memberIds` 순서상 뒤)는 아래 멤버 텍스트의 회피 대상이 된다. 텍스트 편집
+  경로는 무변경이며 엔진 오버랩 목록만 확장된다(`ENGINE.md § 15.6.8`).
 
 ### 14.9 개별 프레임 속성 편집 금지
 

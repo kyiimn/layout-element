@@ -199,6 +199,8 @@ flowchart TD
 
 `overlayEngines`(부모 프레임의 오버랩 요소 + 더 높은 zIndex를 가진 형제 프레임)를 순회하며 겹침을 계산한다.
 
+**위/아래 목록은 `filterOverlayCandidates` 단일 소스가 결정한다**(`src/engine/overlay-filter.ts`). z-게이트는 2-키 비교다 — `renderZIndex`가 다르면 strict `>`, 동률이면 **같은 lockup 멤버 쌍에 한해** `memberIds`(형제 배열) 순서로 tie-break한다. 비lockup 동률 z와 서로 다른 lockup 간 동률은 기존 무회피를 유지한다(스코프 F3). lockup 내부 순서·캐시 무효화(I7′)의 전체 계약은 `docs/ENGINE.md § 15.6.8` / § 15.3 I7′ 참조. 검증: `scripts/verify-lockup-overlap.mjs`.
+
 ```ts
 private _detectTextWrapWithCache(lineRectMm: MmRect): { cover: boolean; textWrapParts: TextWrapParts[] }
 ```

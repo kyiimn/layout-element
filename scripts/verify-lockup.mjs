@@ -274,6 +274,89 @@ console.log('\n9b. disbandLockup 하위 형제 shift (끼어있는 경우)');
   assert(a.zIndex > b.zIndex && b.zIndex > d.zIndex, '스택킹 순서 보존 (a > b > d)');
 }
 
+console.log('\n9c. disbandLockup 바닥(z=0) — 음수 z 방지·순서 보존');
+{
+  // 전 멤버 z=0 + 동률 비멤버 z=0 → 기본 블록 하단이 -1이 되므로 블록을 들어올린다.
+  const input = documentWith([page([frame('a'), frame('b'), frame('n')])]);
+  const created = buildLockupDocument(input, ['a', 'b'], 'L');
+  const disbanded = buildDisbandLockupDocument(created.document, 'L');
+  const frames = disbanded.document.pages[0].children;
+  const zOf = id => frames.find(f => f.id === id).zIndex;
+  assert(frames.every(f => f.zIndex >= 0), `음수 z 없음 (${frames.map(f => `${f.id}:${f.zIndex}`).join(',')})`);
+  assert(zOf('a') < zOf('b'), '멤버 순서 보존 (a < b)');
+  assert(zOf('b') === zOf('a') + 1, '멤버 연속 z');
+}
+{
+  // 하단 멤버가 0(shared=1, count=2) + 하위 형제 z=0 → 기존 shift는 -1을 만든다.
+  const input = documentWith([page([
+    frame('low', { zIndex: 0 }),
+    frame('a', { zIndex: 1 }),
+    frame('b', { zIndex: 1 }),
+  ])]);
+  const created = buildLockupDocument(input, ['a', 'b'], 'L');
+  const disbanded = buildDisbandLockupDocument(created.document, 'L');
+  const frames = disbanded.document.pages[0].children;
+  const zOf = id => frames.find(f => f.id === id).zIndex;
+  assert(frames.every(f => f.zIndex >= 0), `음수 z 없음 (${frames.map(f => `${f.id}:${f.zIndex}`).join(',')})`);
+  assert(zOf('low') === 0, `하위 형제 z=0 유지 (actual ${zOf('low')})`);
+  assert(zOf('a') > zOf('low') && zOf('b') > zOf('low'), '하위 형제가 멤버 아래 유지');
+}
+{
+  // 전 멤버 z=0 + 상위 형제 z=5 → 들어올린 델타만큼 상위도 올려 순서 보존.
+  const input = documentWith([page([
+    frame('a'),
+    frame('b'),
+    frame('top', { zIndex: 5 }),
+  ])]);
+  const created = buildLockupDocument(input, ['a', 'b'], 'L');
+  const disbanded = buildDisbandLockupDocument(created.document, 'L');
+  const frames = disbanded.document.pages[0].children;
+  const zOf = id => frames.find(f => f.id === id).zIndex;
+  assert(frames.every(f => f.zIndex >= 0), '음수 z 없음');
+  assert(zOf('b') < zOf('top'), `상위 형제가 최상단 멤버 위 유지 (b=${zOf('b')}, top=${zOf('top')})`);
+  assert(zOf('top') === 6, `상위 형제 델타 반영 (actual ${zOf('top')})`);
+}
+
+console.log('\n9d. disband z 제외 규칙·최하단 하위 형제 바닥');
+{
+  // ad(미지정/91000)·lock·예약 z(90000) 프레임은 disband z 재배치에서 변조되지 않는다.
+  const input = documentWith([page([
+    frame('a'),
+    frame('b'),
+    frame('ad-undefined', { role: 'ad' }),
+    frame('ad-z', { role: 'ad', zIndex: 91000 }),
+    frame('locked', { lock: true }),
+    frame('reserved', { zIndex: 90000 }),
+  ])]);
+  const created = buildLockupDocument(input, ['a', 'b'], 'L');
+  const disbanded = buildDisbandLockupDocument(created.document, 'L');
+  const frames = disbanded.document.pages[0].children;
+  const byId = id => frames.find(f => f.id === id);
+  assert(!('zIndex' in byId('ad-undefined')), 'ad(미지정 z)에 zIndex를 주입하지 않는다');
+  assert(byId('ad-z').zIndex === 91000, `ad(91000) z 보존 (actual ${byId('ad-z').zIndex})`);
+  assert(byId('locked').zIndex === undefined, 'lock 프레임 z 미변경');
+  assert(byId('reserved').zIndex === 90000, `예약 z(90000) 보존 (actual ${byId('reserved').zIndex})`);
+  assert(frames.every(f => (f.zIndex ?? 0) >= 0), '음수 z 없음');
+}
+{
+  // 최하단 하위 형제(s0=0)가 shift로 음수가 되는 배치 — 블록을 들어올려 순서 보존.
+  const input = documentWith([page([
+    frame('s1', { zIndex: 1 }),
+    frame('s0', { zIndex: 0 }),
+    frame('a', { zIndex: 2 }),
+    frame('b', { zIndex: 2 }),
+  ])]);
+  const created = buildLockupDocument(input, ['a', 'b'], 'L');
+  const disbanded = buildDisbandLockupDocument(created.document, 'L');
+  const frames = disbanded.document.pages[0].children;
+  const zOf = id => frames.find(f => f.id === id).zIndex;
+  assert(zOf('s0') === 0 && zOf('s1') === 1, `하위 형제 z 보존 (s0=${zOf('s0')}, s1=${zOf('s1')})`);
+  assert(
+    zOf('s0') < zOf('s1') && zOf('s1') < zOf('a') && zOf('a') < zOf('b'),
+    `스택킹 순서 보존 (${frames.map(f => `${f.id}:${f.zIndex}`).join(',')})`,
+  );
+}
+
 console.log('\n10. §6.1 검증 코드');
 {
   const twoPages = () => [page([frame('a')], 'page-1'), page([frame('b')], 'page-2')];

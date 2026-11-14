@@ -189,7 +189,15 @@ export class TransientOverlay {
     return this._source.zIndex;
   }
 
-  /** 유효 렌더 z-순서(소스 위임) — 단일 규칙 `renderZIndex`(선언 z + 1) 소비. */
+  /**
+   * 유효 렌더 z-순서(소스 위임) — 단일 규칙 `renderZIndex`(선언 z + 1) 소비.
+   *
+   * `lockupOrderKey`는 위임하지 않는다(미구현 → undefined → 키 없음). lockup은
+   * 페이지 내부 데이터(I9)이고 lockup 단위 드래그 중 멤버 전원이
+   * `draggedFrameIds`로 형제 목록에서 제외되므로, transient 후보가 consumer와
+   * 같은 lockup을 공유하는 경우가 구조적으로 없다. 위임하면 다른 부모의 형제
+   * 배열 인덱스를 비교하게 되어 잘못된 tie-break가 된다.
+   */
   get renderZIndex(): number {
     return this._source.renderZIndex;
   }

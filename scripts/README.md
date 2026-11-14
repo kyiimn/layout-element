@@ -30,8 +30,9 @@
 | `verify-image-edit-mode.mjs` | 정합성 (브라우저) | 이미지 편집 모드 전 동작 — dblclick 진입(일반/레이아웃 모드), 부모 frame 빨간테두리+라벨 숨김, 드래그/objectFit 자동전환, 휠 비율 유지, ESC 취소/복귀, Tab 순회, selection 이동 시 포커스 상실, 클램핑, **extractData/printPostData 3소스 일치, 오버랩 회피 갱신 A/B** | ALL PASS |
 | `verify-document-edit.mjs` | 정합성 (브라우저) | 문서-호스트 다중 페이지 편집 — 2페이지 문서에서 신뢰 마우스 이벤트로 insert press-페이지 스코핑(absolute mm 좌표/static 그리드 스냅/문서 배경 no-op), 같은 페이지 move 회귀 방어, **크로스페이지 move(단일·다중 선택 — 보조 프레임 상대 오프셋 보존 단언 포함, B-31)·reparent**, `document.data` round-trip 일치, 레거시 정규화 geometry(padding 4면) 보존, 런타임 에러 0 | ALL PASS (55항목, 서버 없으면 자동 스폰) |
 | `verify-alt-drag-clone.mjs` | 정합성 (브라우저+엔진) | Alt+드래그 프레임 복제 정체성 — 데이터 계층 `cloneFrameDataWithNewIds`(중첩 frame/문단/table/tr/td/셀 프레임 전 자손 id 재발급·구조 보존·원본 불변) + 실제 Alt+드래그 `document.data` id 유일 + 복제 서브트리 id 비충돌 + `doc.data` 라운드트립 생존 + 테이블 프레임 + 다중 선택 | ALL PASS (35항목, 서버 없으면 자동 스폰 — 포트 5207) |
-| `verify-lockup.mjs` | 정합성 (엔진) | lockup 데이터·정규화·생명주기 — 미사용 문서 byte-identical, 생성 공유 z/`memberIds` 정규화, 해제 z 무연산, 왕복 보존, 오류 코드 9종 거부·무변경, 로드 치유(중복/부모 불일치/orphan prune), 삭제 cascade | ALL PASS (59항목) |
+| `verify-lockup.mjs` | 정합성 (엔진) | lockup 데이터·정규화·생명주기 — 미사용 문서 byte-identical, 생성 공유 z/`memberIds` 정규화, 해제 연속 z 재할당(하위 형제 shift·**바닥 z=0 보정**·**minBelow lift**·**RULES#z-index 제외 필터**), 왕복 보존, 오류 코드 9종 거부·무변경, 로드 치유(중복/부모 불일치/orphan prune), 삭제 cascade | ALL PASS (80항목) |
 | `verify-lockup-edit.mjs` | 정합성 (브라우저) | lockup 편집 상호작용 — 선택 확장/Ctrl 토글/공유 z/핸들 숨김/nudge/균일 드래그/position 왕복/페이지 간 reparent(단위 이동·상대 간격 보존)/삭제 cascade/Ctrl+드래그·Shift·Alt+드래그 | ALL PASS (66항목, 서버 없으면 자동 스폰) |
+| `verify-lockup-overlap.mjs` | 정합성 (엔진) | lockup 내부 오버랩 회피(R16) — 공유 z 동률 tie-break(F1~F3)/I4 순서 소스/비lockup strict `>` 동치(byte-identity)/`textWrapMode none`·컨테이너·회전·**실제 `crossPage` span 내부**·INV-A/B(z=0 동률 disband)/**I7′ 캐시 스테일(all-equal-z create)**/**z 재정렬 무영향(유닛 bring-to-front·내부 순서 불변)**/컨테이너 부모 캐시 히트. 검출력: tie-break 제거 20 FAIL, I7′ 제거 T-8a FAIL | ALL PASS (53항목) |
 | `verify-cross-page-overlap.mjs` | 정합성 (브라우저) | 크로스페이지 드래그 중 오버랩 회피 — 드래그 중(drag, mouseup 전) 대상 페이지 문단 `overlayEngines`에 `TransientOverlay` 주입, 드롭 후 실제 `FrameEngine`으로 대체 + 임시 오버레이 해제, 런타임 에러 0 | ALL PASS (서버 없으면 자동 스폰) |
 | `verify-cross-page-resize-overlap-preview.mjs` | 정합성 (브라우저) | 리사이즈(비걸침→걸침 전환) 중 foreign overlay 프리뷰 — 제스처 중(마우스업 전) 문단 `overlayEngines`에 타 면 이미지(TransientOverlay)가 주입되는지 + 커밋 대조(B-42 — `FRAME_HISTORY.md`) | ALL PASS (서버 없으면 자동 스폰) |
 | `verify-cross-page-resize-overlap-preview-sources.mjs` | 정합성 (브라우저) | foreign overlay source 타입 일반화(문제 A) — 텍스트 프레임·빈 프레임이 foreign overlay source로 주입되는지(제스처 중 + 커밋 대조, 11항목) | ALL PASS (서버 없으면 자동 스폰) |
@@ -667,6 +668,25 @@ npx tsx scripts/verify-image-edit-mode.mjs   # 46항목 ALL PASS (서버 없으�
 **실행**:
 ```bash
 npx tsx scripts/verify-textWrap-none.mjs   # 7항목 ALL PASS
+```
+
+### `verify-lockup-overlap.mjs` — lockup 내부 오버랩 회피 (엔진)
+
+**목적**: lockup 멤버는 공유 z(R16)로 `renderZIndex`가 동률이므로 z-게이트만으로는 위/아래가 결정되지 않는다. `memberIds`(I4 == 형제 배열 순서) 기반 tie-break(F1~F3), I7′ 캐시 무효화, z-index 재정렬 무영향을 Node 엔진 레벨에서 검증한다. 회피 판정은 ① `FrameEngine.overlayElements` 목록 ② `TextFrameEngine` 라인 파트 분할 2단계로 단언한다.
+
+**시나리오 (T-1~T-16, 53항목)**: 정/역방향 회피(F1/F2), 비멤버·타 lockup 동률 무회피(F3), `textWrapMode none` 게이트, 비lockup 문서의 strict `>` 동치(byte-identity 방어), I4 순서 정합, I7′ 캐시 스테일(all-equal-z create — `PageEngine.layout()` 재호출로 엔진 재사용 재현), create/disband 회피 보존(INV-A/B, z=0), 컨테이너 내부, 실제 `crossPage` span 내부(`DocumentEngine`+`adoptPageEngines`+`crossPageSpan=true`), 회전 위 멤버, z 재정렬(유닛 bring-to-front·내부 순서 불변·children 순서 불변), 컨테이너 부모 캐시 히트.
+
+**작성 주의**:
+- 텍스트 frame은 `children`이 **단일 객체**일 때만 `TextFrameEngine`으로 생성된다(배열이면 FrameEngine).
+- 파트 분할 기대값은 라인 인덱스 산수가 아니라 "위 멤버 rect와 교차하는 라인의 다중 파트"로 쓴다(균일 라인 높이 가정 금지 — `TEXT_ENGINE.md § 5.4.1`).
+- contour 모드는 불투명 픽셀만 회피하므로 엔진 검증은 **frame 모드**(`textWrapMode:'frame'`)로 고정한다.
+- all-equal-z create의 캐시 스테일은 Node에서 `PageEngine.layout()` 재호출(엔진 재사용)로 재현된다 — 브라우저 이행 불필요.
+
+**검출력**: tie-break 제거 시 20항목 FAIL, I7′(`lockupId` generation) 제거 시 T-8a FAIL.
+
+**실행**:
+```bash
+npx tsx scripts/verify-lockup-overlap.mjs   # 53항목 ALL PASS
 ```
 
 ### `verify-threading.mjs` — 텍스트 스레딩 엔진 전 파이프라인 (엔진)

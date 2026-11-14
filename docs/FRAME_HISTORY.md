@@ -318,7 +318,8 @@ reparent/position/z만. 비목표: 리사이즈(스케일), 멤버 추가/제거
 - **검증**: `verify-lockup.mjs` 64/64(연속 z·하위 shift 시나리오 추가),
   `verify-lockup-edit.mjs` 66/66, `verify-document-edit.mjs` 55/55,
   `verify-alt-drag-clone.mjs` 35/35.
-- **잔여**: lockup 내부 오버랩 회피(동일 z 멤버 간 텍스트 회피) — 미착수.
+- **잔여**: ~~lockup 내부 오버랩 회피(동일 z 멤버 간 텍스트 회피) — 미착수.~~
+  → § 5.4.7에서 해소(2026-11-14).
 
 #### 5.4.3 2차 재검증 수정
 
@@ -394,21 +395,104 @@ lockup 선택의 시각 표시를 멤버별 점선 아웃라인에서 **단일 u
   아웃라인 규칙을 제거하고 리사이즈 핸들 숨김만 남긴다(`lockup-selected`
   속성은 그대로 — 핸들 숨김과 `verify-lockup-edit.mjs` 계약 유지).
 
+#### 5.4.7 lockup 내부 오버랩 회피 (2026-11-14)
+
+요구 원문은 § 5.4.5 잔여 항목 — "lockup 내에서도 순서가 있다. 이때 오버랩도
+적용되어야 한다." 생성 시 `memberIds` 순서(§ 5.4.5)는 이미 데이터로 존재했고
+페인트 순서도 올바랐으며, **깨진 것은 회피 판정뿐**이었다.
+
+- **원인**: `filterOverlayCandidates`의 z-게이트가 strict `>`라, 공유 z로
+  `renderZIndex`가 동률인 lockup 멤버 간에는 항상 실패했다. 텍스트가 위 멤버
+  밑에 덮이는데도 회피하지 않았다.
+- **설계 결정 1 — tie-break 위치**: `renderZIndex` 값은 건드리지 않고(페인트·
+  인쇄·걸침·z-order 공유 단일 소스) z-게이트를 2-키 비교로 확장
+  (`overlay-filter.ts` `isOverlayAbove`). 비lockup 동률 z·서로 다른 lockup 간
+  동률은 기존 무회피 유지(F3 스코프).
+- **설계 결정 2 — 순서 소스**: 레지스트리 조회 없이 부모 `childFrameEngines`
+  인덱스 비교(I4: `memberIds` == 부모 children 순서). `FrameEngine.lockupOrderKey`
+  게터 + 마이크로캐시. **계획 대비 편차**: 계획은 형제 배열 참조를 캐시 키로
+  썼으나, 부모 `FrameEngine.childFrameEngines`는 접근마다 새 배열을 반환해
+  참조 키가 항상 미스한다 — (자기 gen, 부모 gen, `siblings[cachedOrder] === this`
+  위치 검증)으로 교체해 children 재배열까지 O(1)로 감지한다.
+- **설계 결정 3 — I7′ 캐시 무효화**: all-equal-z create는 z를 바꾸지 않아
+  종전엔 `overlayElements` 캐시가 stale했다(기본 z=0 두 프레임 묶기 = 주 경로).
+  `FrameEngine.data` setter의 `cacheInvalidating`에 `lockupId`를 포함해
+  `_generation`을 올린다 — 자기 캐시 + 형제 gen 합계 전파로 쌍방향 회피 캐시가
+  무효화된다. `_dirty`는 연결하지 않는다(pending 아님).
+- **기각 대안**: `overlayElements` 캐시 키에 lockup 시그니처(형제 lockupId join)
+  추가 — 캐시 히트마다 O(N) 문자열 빌드 + 형제 전파 효과 없음.
+- **z 재정렬 무영향 확인**: `buildZOrderDocument`는 children 순서를 바꾸지 않고
+  zIndex만 바꾼다. lockup 유닛 원자 이동으로 내부 순서 불변 → tie-break 결과
+  유지, 상대 z가 뒤집힌 비멤버와의 회피만 strict `>` 경로로 갱신된다.
+- **검증**: `verify-lockup-overlap.mjs` **46/46** (당시 — F1~F3, I7′ 캐시
+  스테일, INV-A/B, 컨테이너·회전, z 재정렬 T-15/T-16. 이후 T-10/T-14 z=0과
+  T-13b 실제 crossPage 확장으로 53 — § 5.4.8). 검출력 실증 — tie-break 제거 시
+  20항목 FAIL, I7′ 제거 시 T-8a FAIL.
+  `verify-lockup.mjs` 64/64, `verify-lockup-edit.mjs` 66/66,
+  `verify-document-edit.mjs` 55/55, `verify-cross-page-overlap.mjs` 6/6,
+  `verify-cross-page-overlap-node.mjs` 17/17, `verify-overlap-none.mjs` 7/7,
+  `verify-image-displayrect-cache.mjs` 4/4, `verify-engine-node.mjs` 35/35,
+  패키지 vitest 39/39, `tsc --noEmit` clean.
+- **잔여**: 비lockup 동률 z·lockup 간 동률 z의 tie-break는 F3에 따라 미적용.
+  필요 시 별도 요구로 확장.
+
+#### 5.4.8 disband 바닥(z=0) 음수 z 결함 수정 (2026-11-14)
+
+§ 5.4.7 검증 중 발견된 **선행 결함**. lockup 내부 오버랩 회피와는 별개 수정.
+
+- **증상**: 전 멤버가 기본 z=0인 lockup(가장 일반적인 create 경로)을 disband하면
+  하단 멤버 z가 `shared - count + 1 = -1`이 된다. 실측: `[[a,-1],[b,0]]`.
+  RULES의 "음수 z 금지"와 z 범위 계약(0..90000)을 위반한다.
+- **원인**: `buildDisbandLockupDocument`의 연속 z 재할당이 최상단을 `shared`에
+  고정하고 `shared < N-1`에서도 그대로 내려간다. 하위 형제 shift 경로도
+  하단 멤버 바로 아래(`baseBottom - 1`)로 내리므로 `baseBottom <= 0`이면
+  음수를 만든다.
+- **수정**: 바닥 충돌 시 **멤버 블록을 들어올린다** — `targetBottom =
+  max(0, 하위 형제 최대 z + 1)`, 델타만큼 `z >= shared` 형제(상위·동률)를 함께
+  올려 상대 순서를 보존하고 상한은 `Z_INDEX_MAX_LAYOUT`으로 클램프.
+  기존 하위 shift(현상 유지) 경로는 바닥과 충돌하지 않을 때 그대로 유지한다
+  (9b 계약 불변). 클램프로 인한 동률은 children 순서가 결정한다.
+- **재수정(리뷰 반영)**: (a) 두 shift 루프가 `z-order.ts`의
+  `isComparableSibling`(루트 `RULES.md#z-index` 제외 필터)을 공유 — `ad`/`header`/
+  `lock`/`z >= 90000` 프레임의 z를 변조하지 않는다(ad 미지정 z 주입, ad 91000 →
+  90000 강등, lock z 변경 결함 해소). (b) lift 판정을 `baseBottom <= 0`에서
+  **서로 다른 하위 z 그룹 2개 이상이 shift 후 0으로 뭉개지는지**로 교정 —
+  s0=0·s1=1 아래 lockup z=2 같은 배치에서 두 하위 형제가 0으로 뭉개져 children
+  순서 의존으로 순서가 역전되던 결함을 제거했다. 단일 그룹의 0 클램프는 다음
+  그룹이 1 이상으로 남으므로 lift하지 않는다(verify-lockup-edit 9b/5 계약 유지).
+- **검증**: `verify-lockup.mjs` **80/80** (9c 3시나리오/9단언 + 9d 2시나리오/
+  7단언 — 제외 규칙 4, 반전 children 순서 하위 형제 바닥). 검출력 실증 — 제외 필터 제거 시 3 FAIL, 바닥
+  조건 복원 시 2 FAIL. `verify-lockup-overlap.mjs` **53/53** (T-10/T-14 z=0,
+  T-13b 실제 `crossPage` span 내부). 회귀: `verify-lockup-edit` 66/66,
+  `verify-document-edit` 55/55, `verify-cross-page-overlap` 6/6,
+  `verify-engine-node` 35/35, `verify-engine-dom-free` PASS, vitest 39/39,
+  `tsc --noEmit` clean.
+
 ### 5.5 최종 검증 결과
+
+> 2026-11-14 재실행 기준. 호스트(`apps/layout-ui`) 게이트는 이번 범위 밖이며
+> § 5.4.6 시점 기록(아래 "이전 스냅샷")을 유지한다.
 
 | 게이트 | 결과 |
 |---|---|
 | `packages/layout-element` `tsc --noEmit` | clean |
-| `apps/layout-ui` `tsc --noEmit` | clean |
-| `verify-lockup.mjs` | 59/59 |
-| `verify-lockup-edit.mjs` | 65/65 |
-| `apps/layout-ui` vitest | 16/16 (`lockup-z-order` 5 + `layout-editor-utils` 11) |
+| `verify-lockup.mjs` | 80/80 |
+| `verify-lockup-edit.mjs` | 66/66 |
+| `verify-lockup-overlap.mjs` | 53/53 |
 | `verify-document-edit.mjs` | 55/55 |
-| `verify-alt-drag-clone.mjs` | 35/35 |
-| `verify-text-click-focus.mjs` / `verify-ime.mjs` / `verify-cross-page-overlap.mjs` | ALL PASS |
-| `verify-engine-node.mjs` | 25/25 |
+| `verify-cross-page-overlap.mjs` | 6/6 |
+| `verify-cross-page-overlap-node.mjs` | 17/17 |
+| `verify-overlap-none.mjs` | 7/7 |
+| `verify-image-displayrect-cache.mjs` | 4/4 |
+| `verify-engine-node.mjs` | 35/35 |
 | `verify-engine-dom-free.mjs` | PASS |
-| `snapshot-layout.mjs` | HEAD 대비 byte-identical |
+| 패키지 vitest (engine) | 39/39 |
+
+**이전 스냅샷(§ 5.4.6 시점, 2026-11-14)**: `apps/layout-ui` tsc clean,
+`verify-lockup.mjs` 59/59, `verify-lockup-edit.mjs` 65/65,
+`apps/layout-ui` vitest 16/16, `verify-alt-drag-clone.mjs` 35/35,
+`verify-text-click-focus.mjs`/`verify-ime.mjs` ALL PASS,
+`verify-engine-node.mjs` 25/25, `snapshot-layout.mjs` byte-identical.
 
 ### 5.6 남은 항목
 

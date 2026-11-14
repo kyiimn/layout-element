@@ -21,7 +21,7 @@ import type { RgbaData } from "./image-engine";
 import { TextFrameEngine } from "./text-frame-engine";
 import { TableEngine, TableCellEngine } from "./table-engine";
 import { checkTextWrapMm } from "./overlap-engine";
-import { filterOverlayCandidates } from "./overlay-filter";
+import { filterOverlayCandidates, type LockupOrderKey } from "./overlay-filter";
 import type { FrameEngineParent } from "./types";
 import { PageEngine, generateEngineId } from "./page-engine";
 import { DEFAULT_BORDER_STYLE, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER } from "@/constants";
@@ -162,6 +162,22 @@ export class FrameEngine {
   private _overlayParentOverlayRef: FrameEngine[] | null = null;
 
   /**
+   * 성능 캐시: lockupOrderKey (오버랩 z 동률 tie-break 키).
+   *
+   * `filterOverlayCandidates`가 후보마다 키를 읽으므로, 형제 배열에서 `indexOf`를
+   * 매번 수행하면 소비자 평가당 O(N²)가 된다. 자기 generation + 부모 generation +
+   * **위치 검증**(`siblings[cachedOrder] === this`)으로 캐시한다.
+   *
+   * 부모 `FrameEngine`의 `childFrameEngines`는 접근마다 새 배열을 반환하므로 배열
+   * 참조를 캐시 키로 쓸 수 없다 — 위치 검증이 재배열(children 순서 변경)을 O(1)로
+   * 감지한다. `_lockupKeyCache === undefined`는 미계산, `null`은 계산 결과 없음.
+   */
+  private _lockupKeyCache: LockupOrderKey | null | undefined = undefined;
+  private _lockupKeyOrder: number = -1;
+  private _lockupKeySelfGen: number = -1;
+  private _lockupKeyParentGen: number = -1;
+
+  /**
    * 정적 팩토리 메서드. `new` 직접 사용 금지.
    *
    * @param data - 프레임 데이터
@@ -193,9 +209,14 @@ export class FrameEngine {
   /**
    * 프레임 데이터를 설정한다.
    *
-   * 기하 필드(`left`/`top`/`width`/`height`/`position`) 또는
-   * `zIndex`/`role`이 변경된 경우에만 `_generation`을 증가시켜
-   * `absRect`/`overlayElements` 캐시를 무효화한다.
+   * 기하 필드(`left`/`top`/`width`/`height`/`position`), `zIndex`/`role`, 회전,
+   * `crossPage`, `lockupId`가 변경된 경우에만 `_generation`을 증가시켜
+   * `absRect`/`overlayElements`/`lockupOrderKey` 캐시를 무효화한다.
+   *
+   * `lockupId`는 기하를 바꾸지 않지만 lockup 내부 오버랩 회피의 판정 입력이므로
+   * generation을 올린다(I7′ — `docs/ENGINE.md § 15.3`). create/disband는 모든
+   * lockupId 변이 경로가 이 세터를 통과하므로 형제 캐시 전파까지 전경로 커버된다.
+   * `_dirty`는 lockupId에 연결하지 않는다(개별 setter·pending 계약과 무관).
    *
    * @param d - 새 프레임 데이터
    */
@@ -210,7 +231,8 @@ export class FrameEngine {
       old.zIndex !== d.zIndex ||
       old.role !== d.role ||
       (old.rotation ?? 0) !== (d.rotation ?? 0) ||
-      old.crossPage !== d.crossPage;
+      old.crossPage !== d.crossPage ||
+      old.lockupId !== d.lockupId;
     // omit-when-zero 규약 (docs/ENGINE.md § 13.6): 회전 0은 필드 소거로
     // 정규화한다 — `rotation: 0`이 data round-trip에 영구 고착되는 것을 방지.
     // `undefined` 주입도 소거한다 — `{ rotation: undefined }` 스프레드는
@@ -379,6 +401,62 @@ export class FrameEngine {
     if (role === 'ad') return Z_INDEX_ROLE_AD;
     if (role === 'header') return Z_INDEX_ROLE_HEADER;
     return (this._data.zIndex ?? 0) + 1;
+  }
+
+  /**
+   * lockup 내부 순서 tie-break 키 — 오버랩 z 동률 판정의 2차 키.
+   *
+   * 같은 lockup의 멤버는 공유 z(`docs/ENGINE.md § 15` R5)로 `renderZIndex`가
+   * 동률이므로, z만으로는 위/아래가 결정되지 않는다. `memberIds`(I4)가 내부
+   * 스택킹의 단일 소스이며 엔진 트리는 부모 `children` 데이터 순서로 구축되므로,
+   * 부모 자식 배열 내 프레임 위치의 상대 비교가 곧 `memberIds` 상대 순서다.
+   *
+   * z-index 재정렬(`buildZOrderDocument`)은 children 순서를 바꾸지 않고 zIndex
+   * 값만 바꾸므로 이 키는 불변이며, z 변화는 generation을 올려 오버랩 캐시만
+   * 무효화한다. 캐시는 (자기 generation, 부모 generation, 위치 검증)으로
+   * 무효화되므로 children 재배열도 정확히 반영된다.
+   *
+   * @returns lockup 소속이면 `{ lockupId, order }`, 비소속/orphan/위치 미발견이면 null
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * // children [T, I] 가 같은 lockup L: T.order 0 < I.order 1 → I가 위
+   * textFrame.lockupOrderKey; // { lockupId: 'L', order: 0 }
+   * imageFrame.lockupOrderKey; // { lockupId: 'L', order: 1 }
+   * ```
+   */
+  get lockupOrderKey(): LockupOrderKey | null {
+    const lockupId = this._data.lockupId;
+    if (lockupId === undefined) return null;
+    const parent = this._parent;
+    if (!parent) return null;
+    // 부모 FrameEngine의 `childFrameEngines`는 매 접근 새 배열을 만든다 — 캐시 히트
+    // 경로의 할당을 피하려고 안정 배열(`_childEngines`)을 쓴다. 프레임 상대 순서는
+    // 필터링 후 배열과 동일하다. PageEngine은 자체 배열 필드를 그대로 반환한다.
+    const siblings = parent instanceof FrameEngine
+      ? parent.childEngines
+      : parent.childFrameEngines;
+    const selfGen = this._generation;
+    const parentGen = parent.generation;
+    const cached = this._lockupKeyCache;
+    if (
+      cached !== undefined
+      && this._lockupKeySelfGen === selfGen
+      && this._lockupKeyParentGen === parentGen
+      && cached !== null
+      && cached.lockupId === lockupId
+      && siblings[this._lockupKeyOrder] === this
+    ) {
+      return cached;
+    }
+    const order = siblings.indexOf(this);
+    const key: LockupOrderKey | null = order >= 0 ? { lockupId, order } : null;
+    this._lockupKeyCache = key;
+    this._lockupKeyOrder = order;
+    this._lockupKeySelfGen = selfGen;
+    this._lockupKeyParentGen = parentGen;
+    return key;
   }
 
   /** 프레임 role */

@@ -9,7 +9,9 @@
 
 import type { DocumentData, FrameData, FramePosition, LockupData, LockupValidationResult, PageData } from "@/types";
 import { normalizeDocumentData } from "@/types";
+import { Z_INDEX_MAX_LAYOUT } from "@/constants";
 import { collectFrameLocations, hasLockupDescendant, readFrameId, readParentChildOrder, reorderChildrenByOrder, rewritePages, type FrameLocation } from "@/types/layout/lockup-data";
+import { isComparableSibling } from "./z-order";
 
 /**
  * lockup 생성 명령의 데이터 불변식(§6.1)을 검증한다.
@@ -157,13 +159,28 @@ export const buildLockupDocument = (
  * 형제가 하단 멤버 z 이상을 점유) 그 하위 형제 전부를 아래로 shift해
  * lockup 동안의 스택킹 순서를 disband 후에도 보존한다(현상 유지).
  *
+ * **바닥(z=0) 보정**: 하단 멤버가 0 이하가 되는 배치(`shared < N-1`)나 서로 다른
+ * 하위 z 그룹 2개 이상이 shift 후 0으로 뭉개지는 배치는 z 순서 보존과 0 하한을
+ * 동시에 위반한다. 이 경우 멤버 블록을
+ * `max(0, 하위 형제 최대 z + 1)`로 **들어올리고**, 들어올린 델타만큼
+ * `z >= shared` 형제(상위·동률)를 함께 올려 상대 순서를 보존한다. 상한은
+ * `Z_INDEX_MAX_LAYOUT`으로 클램프한다(포화 문서 한정).
+ *
+ * **제외 규칙**: z 재배치는 `RULES.md#z-index`의 비교 가능 형제 필터
+ * (`isComparableSibling`)를 공유한다 — `ad`/`header`(예약 밴드), `lock`,
+ * 예약 z(`>= Z_INDEX_MAX_LAYOUT`) 프레임의 z는 변조하지 않는다. 제외 프레임은
+ * 기존 z를 유지하며, 발생하는 동률은 children 순서가 결정한다(기존 z-order
+ * 제외 정책과 동일).
+ *
  * @param doc - 현재 문서 데이터
  * @param uid - 해제할 lockup id
  * @returns 해제된 문서와 원본 lockup 엔트리, 미발견 시 null
  * @throws 없음
  * @example
  * ```ts
+ * // 전 멤버 z=0 (기본값) — 하단이 -1이 되므로 블록을 들어올린다.
  * const built = buildDisbandLockupDocument(doc, 'lockup-1');
+ * // memberIds [a, b] → a.zIndex = 0, b.zIndex = 1 (음수 없음)
  * if (built) docEl.data = built.document;
  * ```
  */
@@ -182,37 +199,80 @@ export const buildDisbandLockupDocument = (
   // 현재 공유 z (전 멤버 동일) — 첫 멤버 기준
   const shared = locations.get(memberIds[0]!)?.frame.zIndex ?? 0;
 
+  const parentOrder = readParentChildOrder(pages, locations, source.parentId) ?? [];
+  const belowZSet = new Set<number>();
+  for (const childId of parentOrder) {
+    if (memberSet.has(childId)) continue;
+    const childLoc = locations.get(childId);
+    if (!childLoc || !isComparableSibling(childLoc.frame)) continue;
+    const childZ = childLoc.frame.zIndex ?? 0;
+    if (childZ < shared) belowZSet.add(childZ);
+  }
+  const belowZs = [...belowZSet].sort((a, b) => a - b);
+  const maxBelow = belowZs.length > 0 ? belowZs[belowZs.length - 1]! : -Infinity;
+
+  // 최상단 멤버가 공유 z를 유지하는 기본 블록 [baseBottom .. shared].
+  const baseBottom = shared - count + 1;
+  // 하위 형제를 하단 멤버 바로 아래(baseBottom - 1)로 내리는 기존 경로의 이동량.
+  const belowShift = Number.isFinite(maxBelow)
+    ? Math.max(0, maxBelow - (baseBottom - 1))
+    : 0;
+  // 바닥 충돌: 블록 하단이 0 이하이거나, 서로 다른 하위 z 그룹 2개 이상이 shift 후
+  // 모두 0으로 뭉개지면(순서 붕괴) 블록을 들어올린다. 단일 그룹의 0 클램프는
+  // 다음 그룹이 1 이상으로 남으므로 안전하다.
+  let floorCollision = baseBottom < 0;
+  if (!floorCollision && belowZs.length > 0) {
+    if (baseBottom <= 0) {
+      floorCollision = true;
+    } else if (belowShift > 0) {
+      floorCollision = belowZs.filter(z => z - belowShift <= 0).length >= 2;
+    }
+  }
+  const targetBottom = floorCollision
+    ? Math.max(0, (Number.isFinite(maxBelow) ? maxBelow : -1) + 1)
+    : baseBottom;
+  const delta = targetBottom - baseBottom;
+
   const rewrittenFrames = new Map<string, FrameData>();
   for (let index = 0; index < count; index++) {
     const memberId = memberIds[index]!;
     const frameLoc = locations.get(memberId);
     if (!frameLoc || frameLoc.frame.lockupId === undefined) continue;
-    const rest = { ...frameLoc.frame, zIndex: shared - count + 1 + index };
+    const rest = { ...frameLoc.frame, zIndex: targetBottom + index };
     delete rest.lockupId;
     rewrittenFrames.set(memberId, rest);
   }
 
-  // 하위 형제 충돌 해소 — 비멤버 형제(z < shared) 중 최대값이 하단 멤버
-  // (shared - count + 1) 이상이면, 그 하위 형제 전부를 아래로 shift해 순서를 보존한다.
-  const parentOrder = readParentChildOrder(pages, locations, source.parentId) ?? [];
-  let maxBelow = -Infinity;
-  for (const childId of parentOrder) {
-    if (memberSet.has(childId)) continue;
-    const childZ = locations.get(childId)?.frame.zIndex ?? 0;
-    if (childZ < shared && childZ > maxBelow) maxBelow = childZ;
-  }
-  const shift = Number.isFinite(maxBelow)
-    ? Math.max(0, maxBelow - (shared - count))
-    : 0;
-  if (shift > 0) {
+  if (!floorCollision) {
+    // 기존 경로: 하위 형제 충돌 해소 — 비멤버 형제(z < shared) 중 최대값이 하단 멤버
+    // (targetBottom) 이상이면, 그 하위 형제 전부를 아래로 shift해 순서를 보존한다.
+    if (belowShift > 0) {
+      for (const childId of parentOrder) {
+        if (memberSet.has(childId)) continue;
+        const childLoc = locations.get(childId);
+        if (!childLoc || !isComparableSibling(childLoc.frame)) continue;
+        const childZ = childLoc.frame.zIndex ?? 0;
+        if (childZ < shared) {
+          rewrittenFrames.set(childId, {
+            ...childLoc.frame,
+            zIndex: Math.max(0, childZ - belowShift),
+          });
+        }
+      }
+    }
+  } else if (delta > 0) {
+    // 블록을 들어올린 델타만큼 상위·동률 형제(z >= shared)를 함께 올려 상대 순서를
+    // 보존한다 — 상위는 최상단 멤버 위, 동률은 최상단 멤버와의 동률 유지.
     for (const childId of parentOrder) {
       if (memberSet.has(childId)) continue;
       const childLoc = locations.get(childId);
-      if (!childLoc) continue;
+      if (!childLoc || !isComparableSibling(childLoc.frame)) continue;
       const childZ = childLoc.frame.zIndex ?? 0;
-      if (childZ < shared) {
-        rewrittenFrames.set(childId, { ...childLoc.frame, zIndex: Math.max(0, childZ - shift) });
-      }
+      if (childZ < shared) continue;
+      rewrittenFrames.set(childId, {
+        ...childLoc.frame,
+        zIndex: Math.min(Z_INDEX_MAX_LAYOUT, childZ + delta),
+      });
     }
   }
 
