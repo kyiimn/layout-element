@@ -1735,6 +1735,23 @@ export type FrameData = {
   변경한다. lockup 유닛 원자 이동으로 내부 `memberIds` 순서가 유지되므로 내부
   tie-break(§ 15.6.8) 결과는 불변이고, 상대 z가 뒤집힌 비멤버와의 회피만 strict
   `>` 경로로 갱신된다.
+- **같은 부모 z 재정렬(reposition)**: `buildRepositionDocument`(엔진 순수 함수) +
+  `EditManager.reorderLayoutsToPosition(frameIds, parentId, anchor)` — 트리 DnD의
+  같은 계층 이동(R10). 유닛(lockup 전체 또는 단일 프레임)을 `anchor` 유닛의
+  `before`/`after` 위치로 삽입한다:
+  - **같은 부모 삽입**: `frameIds`는 `parentId` 직계 자식이어야 하며, 비교 가능
+    형제 유닛 목록을 `(declaredZ, domIndex)` 오름차순(뒤→앞)으로 정렬해 앵커
+    위치 기준 삽입 인덱스를 산출한다.
+  - **lockup 원자성**: lockup 멤버가 하나라도 포함되면 `frameIds`가 그 lockup의
+    전체 `memberIds`와 일치해야 한다(부분 → `partial-lockup` 거부). 이동 시 전
+    멤버에 동일 z 부여.
+  - **children 순서 불변**: `children` 배열은 절대 재배열하지 않고 zIndex만
+    변경한다(§ 15.6.8 내부 오버랩 tie-break 불변).
+  - **no-op 규칙**: 현재 위치와 동일한 삽입이면 빌더가 빈 `zBefore`/`zAfter`를
+    반환하고, `reorderLayoutsToPosition`은 커밋·이벤트 없이 `false`를 반환한다.
+  - **buildRepositionDocument 소유**: 정책 계산(제외 필터·걸침 스코프·클램프)은
+    `buildZOrderDocument`의 프리미티브를 재사용하며 전부 이 함수가 단일 소유한다.
+    호스트는 z를 계산하지 않는다.
 
 #### 15.6.6 삭제 cascade
 

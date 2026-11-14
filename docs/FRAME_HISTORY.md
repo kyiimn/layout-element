@@ -627,3 +627,65 @@ setter(숫자 대입 원시)만 제공했다. 이로 인한 결함:
 4. **브라우저 undo 통합 테스트**: `zOrderChange` 1회 + 호스트 단일 스냅샷 경로는
    코드 정합으로 확인했으나, jsdom CSSOM 제약으로 자동화된 undo-stack 통합
    테스트는 미착수(Playwright 하네스 후속).
+
+## 7. 같은 부모 z 재정렬(reposition) 이력 (2026-11-14)
+
+> **현재 계약**: 엔진 `ENGINE.md` § 15.6.5(reposition) · 이벤트
+> `EDITING_EVENTS.md` § 20(`order:'reposition'`) · API `API.md` "Frame Lockup API"·
+> 루트 명세 `docs/frame-tree-panel.md` § 10. 본 절은 근거·구현 결정·검증 기록만
+> 보존한다.
+
+### 7.1 배경·범위
+
+프레임 트리 패널(R10)의 같은 계층 DnD 정렬을 위해, 기존 4방향 명령
+(`reorderSelectedLayouts`)과 별개로 **위치 기반 삽입**(before/after)이 필요했다.
+기존 `buildZOrderDocument`는 방향(맨 앞/앞/뒤/맨 뒤) 기반 스왑·shift라,
+"특정 형제의 바로 앞/뒤로"라는 앵커 삽입 의미론을 표현하지 못한다. 정책 계산을
+호스트에 두면 `RULES.md`#z-index 소유권을 위반하므로, 엔진 순수 함수
+`buildRepositionDocument` + `EditManager.reorderLayoutsToPosition`으로 이전했다.
+
+### 7.2 구현 페이즈
+
+| Phase | 범위 | 결과 |
+|---|---|---|
+| 1 | `ZIndexOrder`에 `'reposition'` 확장, `engine/z-order.ts`에 `buildRepositionDocument`(순수 함수) + `RepositionAnchor`/`RepositionError`/`RepositionSuccess`/`RepositionResult` 타입 | 완료 |
+| 2 | `edit-manager.ts` `reorderLayoutsToPosition` — `reorderSelectedLayouts` 패턴 재사용(빌더 호출 → 커밋 → `zOrderChange` 1회) | 완료 |
+| 3 | vitest `z-order` 스위트 확장(명세 §12.2 케이스 1~10) + 4개 문서 갱신 | 완료 |
+
+### 7.3 설계 대비 편차·구현 결정
+
+1. **no-op 판정 위치**: 빌더의 오류 코드 union은 스펙상 고정이라 no-op을
+   오류 리터럴로 표현할 수 없다. 빌더가 no-op(현재 위치와 동일 삽입)을 내부
+   감지해 **빈 `zBefore`/`zAfter`**로 반환하고, 매니저가
+   `Object.keys(zBefore).length === 0`일 때 커밋·이벤트 없이 `false`를 반환한다.
+   이렇게 하면 동률 z(`[a,b,c]` 모두 `z=0`에서 `b`를 `c` 앞에 놓기)에서도 순서가
+   변하지 않는 삽입을 무연산으로 잡는다.
+2. **유닛 정렬 키**: 비교 가능 형제를 "lockup 유닛 또는 단일 프레임" 단위로
+   묶고 `(declaredZ, domIndex)` 오름차순(뒤→앞)으로 정렬한다. `domIndex`는 첫
+   멤버의 후보 배열 인덱스로, 동률 z tie-break를 결정적으로 만든다.
+3. **걸침 스코프 재사용**: 면 직속 부모면 `collectInvolvedPages`를 그대로
+   재사용해 관여 면 합집합으로 비교 집합을 확장한다(§ 6.3-6 양방향 스코프와 동일).
+4. **shift 프리미티브 재사용**: `shiftUpFrom(threshold)` 의미론을 유닛 단위
+   `shiftRepositionUnitsUp`으로 재현한다(단조 변환이라 형제 상대 순서 보존).
+
+### 7.4 최종 검증 결과
+
+| 게이트 | 결과 |
+|---|---|
+| `packages/layout-element` `tsc --noEmit` | clean |
+| vitest 전체 | 49/49 (`z-order` 39 · `z-order-engine` 4 · `cross-page-transition` 6) |
+| `verify-engine-node.mjs` | 35/35 |
+| `verify-engine-dom-free.mjs` | PASS |
+| `verify-lockup.mjs` | 80/80 |
+
+### 7.5 후속 반영·남은 항목
+
+1. **호스트 연결 — 완료(2026-11-14)**: `FrameTreePane` DnD 드롭 핸들러가
+   `reorderLayoutsToPosition`을 호출하며, 호스트는 pushSnapshot/이벤트를 발행하지
+   않는다(명세 § 10.6). 시각 삽입선(위=z 높음)과 엔진 `before`/`after`(아래=z 낮음)는
+   반대 좌표계이므로 호스트에서 매핑한다.
+2. **패키지 빌드 — 완료(2026-11-14)**: 사용자 승인 후
+   `pnpm --filter layout-element build`로 dist를 재생성했다(명세 § 10.7).
+3. **브라우저 undo 통합 테스트 — 미착수**: `zOrderChange` 1회 + 호스트 단일 스냅샷
+   경로는 코드 정합으로 확인했으나 jsdom CSSOM 제약으로 자동화하지 않았다
+   (§ 6.6-4와 동일).

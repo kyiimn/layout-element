@@ -4088,9 +4088,40 @@ type LockupValidationResult =
 | `validateLockupCreation(memberIds)` | `{ ok }` 또는 `{ ok:false, code }` (문서 무변경) |
 | `convertLockupPosition(uid, target)` | 단위 position 변환(union fit 거부) |
 | `pruneLockups()` | 멤버<2/orphan 엔트리 prune + 1회 커밋 |
+| `reorderLayoutsToPosition(frameIds, parentId, anchor)` | 같은 부모 z 재정렬(트리 DnD). 성공 시 커밋·`zOrderChange` 1회, no-op/검증 실패 `false` |
 
 모든 구조 변경은 **문서 1회 커밋 → `lockupChange` 1회**다. 검증 실패 시 문서를
 변경하지 않고 `null`/`false`를 반환한다.
+
+#### `reorderLayoutsToPosition(frameIds, parentId, anchor)`
+
+```ts
+reorderLayoutsToPosition(
+  frameIds: string[],
+  parentId: string,
+  anchor: { frameId: string; position: 'before' | 'after' },
+): boolean;
+```
+
+유닛(lockup이면 전체 멤버)을 **같은 부모**의 지정 앵커 위치로 이동한다.
+정책 계산(lockup 원자성·제외 필터·걸침 스코프·클램프)은 엔진
+`buildRepositionDocument`가 단일 소유하며, 성공 시 문서를 1회 커밋한 뒤
+`zOrderChange`(`order:'reposition'`, `trigger:'command'`)를 1회 발행한다.
+호스트는 z를 계산하지 않는다.
+
+- `frameIds` — 이동 대상 프레임 id. lockup 멤버는 **전체**를 지정해야 한다
+  (부분 지정은 `partial-lockup`으로 거부).
+- `parentId` — 대상 부모 id(페이지 또는 프레임). 같은 계층 내 이동만 허용.
+- `anchor` — 기준 유닛의 프레임 id와 삽입 위치(`before` = 그 유닛 아래,
+  `after` = 그 유닛 위).
+- 반환 `true` = 커밋·이벤트 발생, `false` = **no-op**(현재 위치와 동일 삽입) 또는
+  검증 실패 — 이때 문서·이벤트 모두 무변경.
+
+```ts
+const manager = documentEl.editManager;
+// frame-b를 frame-c 바로 아래로 이동
+manager.reorderLayoutsToPosition(['frame-b'], 'page-1', { frameId: 'frame-c', position: 'before' });
+```
 
 ### `DocumentEngine` API
 

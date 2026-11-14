@@ -374,6 +374,9 @@ const computeStep = (currentZ: number, siblingZs: readonly number[], order: ZInd
       // (단조 변환이라 형제 간 상대 순서 보존) 대상을 0에 놓는다.
       return { newZ: 0, shiftUpFrom: 0 };
     }
+    default:
+      // 'reposition'은 computeStep이 아닌 buildRepositionDocument가 처리한다 — 도달 불가.
+      return { newZ: currentZ };
   }
 };
 
@@ -581,4 +584,395 @@ export const buildZOrderDocument = (
   if (changes.length === 0) return null;
 
   return { document: { ...doc, pages }, changes };
+};
+
+/* ============================================================================
+ * reposition — 같은 부모 z 재정렬 (트리 DnD)
+ *
+ * `buildRepositionDocument`는 지정한 유닛(lockup 전체 또는 단일 프레임)을
+ * 같은 부모의 지정 앵커 위치(before/after)로 이동한다. 정책 계산·제외 필터·
+ * 걸침 스코프는 전부 이 파일의 기존 프리미티브를 재사용하며, `children` 배열
+ * 순서는 절대 변경하지 않는다. DOM을 참조하지 않는다.
+ *
+ * @file src/engine/z-order.ts
+ * ==========================================================================*/
+
+/**
+ * 같은 부모 내 재정렬의 삽입 앵커.
+ *
+ * `frameId`는 비교 가능한 형제 유닛의 대표 프레임 id이며, `position`은
+ * 그 유닛의 z 앞(before)·뒤(after)를 가리킨다.
+ */
+export type RepositionAnchor = { frameId: string; position: 'before' | 'after' };
+
+/**
+ * 같은 부모 내 재정렬 실패 사유.
+ *
+ * - `'not-found'`: 부모/프레임/앵커 해석 실패.
+ * - `'not-same-parent'`: frameIds가 parentId 직계 자식이 아님.
+ * - `'partial-lockup'`: lockup 멤버 일부만 지정됨(원자성 위반).
+ * - `'excluded-unit'`: 대상 또는 앵커가 lock/ad/header/예약 z 유닛.
+ * - `'anchor-in-dragged'`: 앵커가 이동 대상 유닛 내부.
+ * - `'z-overflow'`: 0..Z_INDEX_MAX_LAYOUT 범위를 벗어나는 z(비현실적 한계).
+ */
+export type RepositionError =
+  | 'not-found'
+  | 'not-same-parent'
+  | 'partial-lockup'
+  | 'excluded-unit'
+  | 'anchor-in-dragged'
+  | 'z-overflow';
+
+/**
+ * 재정렬 성공 결과.
+ *
+ * `next`는 z가 변경된 프레임만 patch한 얕은 사본 문서이고, `zBefore`/`zAfter`는
+ * z가 바뀐 모든 프레임(dragged + shift된 형제)의 전·후 선언 z를 담는다.
+ * no-op(현재 위치와 동일 삽입)이면 두 맵이 빈 객체로 반환된다.
+ */
+export type RepositionSuccess = {
+  next: DocumentData;
+  zBefore: Record<string, number>;
+  zAfter: Record<string, number>;
+  involvedPageNumbers: number[];
+};
+
+/**
+ * `buildRepositionDocument` 반환 — 성공 또는 실패.
+ */
+export type RepositionResult = RepositionSuccess | { error: RepositionError };
+
+/**
+ * 재정렬 유닛 — lockup 전체 또는 단일 프레임을 z 정렬·배치의 한 단위로 묶는다.
+ */
+type RepositionUnit = {
+  members: FrameData[];
+  memberIds: string[];
+  declaredZ: number;
+  domIndex: number;
+};
+
+/**
+ * 부모(페이지 또는 프레임)를 해석해 직계 자식 프레임 배열을 돌려준다.
+ *
+ * 페이지는 `id`(없으면 `page-${pageNumber ?? index + 1}` 폴백, `indexFrames`와
+ * 동일)로, 프레임은 `id` + `children` 배열로 해석한다.
+ *
+ * @param pages - 페이지 배열
+ * @param entries - 프레임 위치 맵
+ * @param parentId - 부모 id
+ * @returns 부모 컨텍스트, 해석 실패 시 null
+ * @throws 없음
+ */
+const resolveRepositionParent = (
+  pages: readonly PageData[],
+  entries: ReadonlyMap<string, FrameEntry>,
+  parentId: string,
+): { children: FrameData[]; isPage: boolean; pageIndex: number } | null => {
+  for (let index = 0; index < pages.length; index += 1) {
+    const page = pages[index];
+    const key = typeof page.id === 'string' && page.id.length > 0
+      ? page.id
+      : `page-${page.pageNumber ?? index + 1}`;
+    if (key === parentId) {
+      return { children: pageFrameChildren(page), isPage: true, pageIndex: index };
+    }
+  }
+  const entry = entries.get(parentId);
+  if (entry && Array.isArray(entry.frame.children)) {
+    return {
+      children: entry.frame.children.filter(isFrameData),
+      isPage: false,
+      pageIndex: -1,
+    };
+  }
+  return null;
+};
+
+/**
+ * 후보 프레임 배열을 lockup 유닛 또는 단일 프레임 유닛으로 묶는다.
+ *
+ * 레지스트리(`lockupMembers`)에 등록된 `lockupId`를 가진 프레임은 같은 유닛으로
+ * 묶고, 나머지는 각각 단일 유닛이 된다. `declaredZ`는 대표(첫 멤버) z,
+ * `domIndex`는 첫 멤버의 후보 배열 인덱스다.
+ *
+ * @param frames - 후보 프레임 배열 (부모 children 순서)
+ * @param lockupMembers - lockup id → 멤버 id 맵
+ * @returns 유닛 배열 (입력 순서 보존)
+ * @throws 없음
+ */
+const buildRepositionUnits = (
+  frames: readonly FrameData[],
+  lockupMembers: ReadonlyMap<string, string[]>,
+): RepositionUnit[] => {
+  const units = new Map<string, RepositionUnit>();
+  const order: string[] = [];
+  frames.forEach((frame, index) => {
+    const id = readFrameId(frame);
+    const uid = frame.lockupId !== undefined && lockupMembers.has(frame.lockupId)
+      ? frame.lockupId
+      : undefined;
+    const key = uid ?? id ?? `__frame_${index}`;
+    let unit = units.get(key);
+    if (!unit) {
+      unit = { members: [], memberIds: [], declaredZ: 0, domIndex: index };
+      units.set(key, unit);
+      order.push(key);
+    }
+    unit.members.push(frame);
+    if (id !== undefined) unit.memberIds.push(id);
+  });
+  const result: RepositionUnit[] = [];
+  for (const key of order) {
+    const unit = units.get(key);
+    if (!unit || unit.members.length === 0) continue;
+    unit.declaredZ = declaredZ(unit.members[0]);
+    result.push(unit);
+  }
+  return result;
+};
+
+/**
+ * 유닛을 (declaredZ, domIndex) 오름차순(뒤→앞)으로 정렬하는 비교자.
+ *
+ * @param a - 왼쪽 유닛
+ * @param b - 오른쪽 유닛
+ * @returns 음수/0/양수
+ * @throws 없음
+ */
+const compareRepositionUnits = (a: RepositionUnit, b: RepositionUnit): number =>
+  (a.declaredZ - b.declaredZ) || (a.domIndex - b.domIndex);
+
+/**
+ * 비교 대상 형제 유닛 중 `declaredZ >= threshold`인 전 멤버의 z를 1씩 올린다.
+ *
+ * 단조 변환이라 형제 간 상대 순서가 보존된다. `applyUnit`의 shift 프리미티브와
+ * 동일한 의미론이다.
+ *
+ * @param threshold - shift 시작 z (이상이면 +1)
+ * @param units - 비교 대상 유닛 배열
+ * @returns void
+ * @throws 없음
+ */
+const shiftRepositionUnitsUp = (threshold: number, units: readonly RepositionUnit[]): void => {
+  for (const unit of units) {
+    if (unit.declaredZ >= threshold) {
+      for (const member of unit.members) member.zIndex = declaredZ(member) + 1;
+    }
+  }
+};
+
+/**
+ * 유닛을 같은 부모의 지정 앵커 위치로 이동한 새 문서를 만든다 (순수 함수).
+ *
+ * `buildZOrderDocument`의 프리미티브(`indexFrames`/`pageFrameChildren`/`clonePages`/
+ * `cloneFrame`/`declaredZ`/`isComparableSibling`/`collectLockupMembers`/
+ * `collectInvolvedPages` 등)를 재사용하며 `children` 배열 순서는 절대 바꾸지
+ * 않고 zIndex만 변경한다. lockup 유닛은 전 멤버에 동일 z를 부여한다(원자성).
+ *
+ * @param data - 커밋된 DocumentData (호출부가 읽은 것)
+ * @param frameIds - 이동 대상 프레임 id (lockup 멤버는 전체)
+ * @param parentId - 대상 부모 id — 같은 계층 내 이동만 허용
+ * @param anchor - 기준 유닛 프레임 id와 삽입 위치
+ * @returns 성공 시 변경 문서 + z 전·후 맵, 실패 시 `{ error }`. 원본 불변.
+ * @throws 없음 — 잘못된 입력은 `{ error }` 반환으로 처리한다
+ * @example
+ * ```ts
+ * const built = buildRepositionDocument(doc, ['frame-b'], 'page-1', {
+ *   frameId: 'frame-c',
+ *   position: 'before',
+ * });
+ * if ('error' in built) return false;
+ * host.data = built.next; // zBefore/zAfter로 zOrderChange payload 조립
+ * ```
+ */
+export const buildRepositionDocument = (
+  data: DocumentData,
+  frameIds: string[],
+  parentId: string,
+  anchor: RepositionAnchor,
+): RepositionResult => {
+  const sourcePages = data.pages ?? [];
+  if (sourcePages.length === 0) return { error: 'not-found' };
+  if (frameIds.length === 0) return { error: 'not-found' };
+
+  const originalEntries = indexFrames(sourcePages);
+  const lockupMembers = collectLockupMembers(data, originalEntries);
+
+  // 1. 부모 해석 (원본 기준 검증용).
+  const sourceParent = resolveRepositionParent(sourcePages, originalEntries, parentId);
+  if (!sourceParent) return { error: 'not-found' };
+  const sourceChildIds = new Set<string>();
+  for (const child of sourceParent.children) {
+    const id = readFrameId(child);
+    if (id !== undefined) sourceChildIds.add(id);
+  }
+
+  // 2. 모든 frameId가 직계 자식인지 검증.
+  const draggedIds = [...new Set(frameIds)];
+  for (const frameId of draggedIds) {
+    if (!sourceChildIds.has(frameId)) {
+      return originalEntries.has(frameId) ? { error: 'not-same-parent' } : { error: 'not-found' };
+    }
+  }
+
+  // 3. lockup 원자성: lockup 멤버가 하나라도 포함되면 전체 memberIds와 일치해야 한다.
+  const draggedLockupIds = new Set<string>();
+  for (const frameId of draggedIds) {
+    const uid = originalEntries.get(frameId)?.frame.lockupId;
+    if (uid !== undefined) draggedLockupIds.add(uid);
+  }
+  if (draggedLockupIds.size > 1) return { error: 'partial-lockup' };
+  let unitIds = draggedIds;
+  if (draggedLockupIds.size === 1) {
+    const uid = [...draggedLockupIds][0];
+    const fullMemberIds = lockupMembers.get(uid);
+    if (!fullMemberIds || fullMemberIds.length < 2) return { error: 'partial-lockup' };
+    const draggedIdSet = new Set(draggedIds);
+    if (fullMemberIds.length !== draggedIdSet.size || fullMemberIds.some(id => !draggedIdSet.has(id))) {
+      return { error: 'partial-lockup' };
+    }
+    unitIds = [...fullMemberIds];
+  }
+  const draggedIdSet = new Set(unitIds);
+
+  // 4. 앵커·대상 유닛 검증.
+  const anchorFrame = sourceParent.children.find(child => readFrameId(child) === anchor.frameId);
+  if (!anchorFrame) return { error: 'not-found' };
+  if (draggedIdSet.has(anchor.frameId)) return { error: 'anchor-in-dragged' };
+  if (!isComparableSibling(anchorFrame)) return { error: 'excluded-unit' };
+
+  const draggedRepresentative = unitIds
+    .map(id => originalEntries.get(id)?.frame)
+    .find((frame): frame is FrameData => frame !== undefined);
+  if (!draggedRepresentative || !isComparableSibling(draggedRepresentative)) {
+    return { error: 'excluded-unit' };
+  }
+
+  // 작업 사본 생성 후 원본 프레임이 아닌 사본 프레임을 조작한다.
+  const pages = clonePages(sourcePages);
+  const entries = indexFrames(pages);
+
+  const parent = resolveRepositionParent(pages, entries, parentId);
+  if (!parent) return { error: 'not-found' };
+
+  // 후보 프레임(걸침이면 관여 면 합집합, 아니면 부모 children)을 모은다.
+  let candidateFrames: FrameData[] = [];
+  let involvedIndices = new Set<number>();
+  if (parent.isPage) {
+    const draggedEntry = entries.get(unitIds[0]);
+    if (!draggedEntry) return { error: 'not-found' };
+    involvedIndices = collectInvolvedPages(draggedEntry, pages, entries);
+    for (const index of involvedIndices) {
+      const page = pages[index];
+      if (page) candidateFrames.push(...pageFrameChildren(page));
+    }
+  } else {
+    candidateFrames = parent.children;
+  }
+
+  const frameDomIndex = new Map<FrameData, number>();
+  candidateFrames.forEach((frame, index) => frameDomIndex.set(frame, index));
+
+  // 5. 이동 대상 유닛과 비교 가능 형제 유닛 목록 구성.
+  const draggedFrames = unitIds
+    .map(id => entries.get(id)?.frame)
+    .filter((frame): frame is FrameData => frame !== undefined);
+  const draggedDomIndices = draggedFrames
+    .map(frame => frameDomIndex.get(frame))
+    .filter((index): index is number => index !== undefined);
+  const draggedUnit: RepositionUnit = {
+    members: draggedFrames,
+    memberIds: [...unitIds],
+    declaredZ: draggedFrames.length > 0 ? declaredZ(draggedFrames[0]) : 0,
+    domIndex: draggedDomIndices.length > 0 ? Math.min(...draggedDomIndices) : 0,
+  };
+
+  const siblingUnits = buildRepositionUnits(
+    candidateFrames.filter(frame => {
+      const id = readFrameId(frame);
+      return id === undefined || !draggedIdSet.has(id);
+    }),
+    lockupMembers,
+  ).filter(unit => unit.members.length > 0 && isComparableSibling(unit.members[0]));
+
+  const anchorUnit = siblingUnits.find(unit => unit.memberIds.includes(anchor.frameId));
+  if (!anchorUnit) return { error: 'not-found' };
+
+  siblingUnits.sort(compareRepositionUnits);
+
+  // 6. 삽입 인덱스 산출 + no-op 판정(현재 위치와 동일 삽입).
+  const anchorIndex = siblingUnits.indexOf(anchorUnit);
+  const insertIndex = anchor.position === 'before' ? anchorIndex : anchorIndex + 1;
+  const newBelow = insertIndex > 0 ? siblingUnits[insertIndex - 1] : undefined;
+  const newAbove = insertIndex < siblingUnits.length ? siblingUnits[insertIndex] : undefined;
+
+  const allComparable = [...siblingUnits, draggedUnit].sort(compareRepositionUnits);
+  const draggedIndex = allComparable.indexOf(draggedUnit);
+  const prevUnit = draggedIndex > 0 ? allComparable[draggedIndex - 1] : undefined;
+  const nextUnit = draggedIndex < allComparable.length - 1 ? allComparable[draggedIndex + 1] : undefined;
+  const isNoOp = newBelow === prevUnit && newAbove === nextUnit;
+
+  if (isNoOp) {
+    // no-op: z가 전혀 변하지 않는다 — 빈 zBefore/zAfter로 알린다. 호출부(manager)가
+    // 이를 감지해 커밋·이벤트 없이 false를 반환한다.
+    return { next: { ...data, pages }, zBefore: {}, zAfter: {}, involvedPageNumbers: [] };
+  }
+
+  // 7. z 배치 (높은 z = 앞). 변경 전 z를 스냅샷한다.
+  const affectedFrames = [...draggedFrames, ...siblingUnits.flatMap(unit => unit.members)];
+  const zBefore: Record<string, number> = {};
+  const beforeMap = new Map<FrameData, number>();
+  for (const frame of affectedFrames) beforeMap.set(frame, declaredZ(frame));
+
+  let newZ: number;
+  if (newBelow !== undefined && newAbove !== undefined) {
+    // 양쪽 이웃 사이 삽입.
+    if (newAbove.declaredZ - newBelow.declaredZ >= 2) {
+      newZ = newBelow.declaredZ + 1;
+    } else {
+      const aboveZ = newAbove.declaredZ;
+      shiftRepositionUnitsUp(aboveZ, siblingUnits);
+      newZ = aboveZ;
+    }
+  } else if (newBelow !== undefined) {
+    // 위(더 높은 z) 이웃이 없음 — 최상단 삽입.
+    const candidate = newBelow.declaredZ + 1;
+    if (candidate > Z_INDEX_MAX_LAYOUT) return { error: 'z-overflow' };
+    newZ = candidate;
+  } else if (newAbove !== undefined) {
+    // 아래(더 낮은 z) 이웃이 없음 — 최하단 삽입.
+    let candidate = newAbove.declaredZ - 1;
+    if (candidate < 0) {
+      shiftRepositionUnitsUp(0, siblingUnits);
+      candidate = 0;
+    }
+    newZ = candidate;
+  } else {
+    newZ = 0;
+  }
+
+  for (const member of draggedFrames) member.zIndex = newZ;
+
+  const zAfter: Record<string, number> = {};
+  for (const frame of affectedFrames) {
+    const id = readFrameId(frame);
+    if (id === undefined) continue;
+    const before = beforeMap.get(frame);
+    if (before === undefined) continue;
+    const after = declaredZ(frame);
+    if (before !== after) {
+      zBefore[id] = before;
+      zAfter[id] = after;
+    }
+  }
+
+  // 8. 걸침 스코프: 관여 면이 2개 이상이면 정렬된 면 번호를 기록한다.
+  const involvedPageNumbers = involvedIndices.size > 1
+    ? [...involvedIndices]
+      .map(index => pages[index]?.pageNumber ?? index + 1)
+      .sort((a, b) => a - b)
+    : [];
+
+  return { next: { ...data, pages }, zBefore, zAfter, involvedPageNumbers };
 };

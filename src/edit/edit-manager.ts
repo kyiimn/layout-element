@@ -22,8 +22,8 @@ import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, Lay
 import type { StoryData } from "@/types";
 import type { DocumentData, LockupData, LockupValidationResult, FramePosition } from "@/types";
 import { normalizeDocumentData } from "@/types";
-import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument } from "@/engine";
-import type { SpanTransitionInput } from "@/engine";
+import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument } from "@/engine";
+import type { RepositionAnchor, SpanTransitionInput } from "@/engine";
 import { collectFrameLocations } from "@/types/layout/lockup-data";
 import { genUUID } from "@/utils/gen-uuid";
 import { clampLockupDelta } from "@/utils/lockup-delta";
@@ -4724,6 +4724,57 @@ export class EditManager {
       order,
       trigger: 'command',
       changes: built.changes,
+      unchanged: false,
+    });
+    return true;
+  }
+
+  /**
+   * 유닛(lockup이면 전체 멤버)을 같은 부모의 지정 위치로 이동한다.
+   *
+   * `buildRepositionDocument`가 정책 계산(lockup 원자성·제외 필터·걸침 스코프·
+   * 클램프)을 수행하고, 성공 시 문서를 1회 커밋한 뒤 `zOrderChange`를 1회
+   * 발행한다. no-op(현재 위치와 동일 삽입)은 빌더가 빈 `zBefore`/`zAfter`를
+   * 반환하며, 이 메서드는 그때 커밋·이벤트 없이 `false`를 반환한다.
+   *
+   * @param frameIds - 이동 대상 프레임 id (lockup 멤버는 전체)
+   * @param parentId - 대상 부모 id — 같은 계층 내 이동만 허용
+   * @param anchor - 기준 유닛 프레임 id와 삽입 위치
+   * @returns true = 커밋·이벤트 발생, false = no-op 또는 검증 실패(무변경)
+   * @throws 없음 — 실패는 false로 처리한다
+   * @example
+   * ```ts
+   * manager.reorderLayoutsToPosition(['frame-b'], 'page-1', {
+   *   frameId: 'frame-c',
+   *   position: 'before',
+   * });
+   * ```
+   */
+  reorderLayoutsToPosition(
+    frameIds: string[],
+    parentId: string,
+    anchor: RepositionAnchor,
+  ): boolean {
+    const host = this._resolveLockupCommitHost();
+    if (!host) return false;
+    const doc = this._readFullDocument(host);
+    if (!doc) return false;
+    const built = buildRepositionDocument(doc, frameIds, parentId, anchor);
+    if ('error' in built) return false;
+    // no-op: 빌더가 z 변경이 없는 결과를 반환하면 커밋·이벤트 없이 중단한다.
+    if (Object.keys(built.zBefore).length === 0) return false;
+    host.data = built.next;
+    this._syncLockupSelectedAttribute();
+    this._dispatchZOrderChange({
+      order: 'reposition',
+      trigger: 'command',
+      changes: [{
+        parentId,
+        memberIds: Object.keys(built.zBefore),
+        involvedPageNumbers: built.involvedPageNumbers,
+        zBefore: built.zBefore,
+        zAfter: built.zAfter,
+      }],
       unchanged: false,
     });
     return true;

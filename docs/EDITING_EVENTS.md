@@ -1594,14 +1594,15 @@ lockup 구조 변경(생성/해제/reparent/position)이 **문서 데이터 1회
 ## 20. zOrderChange
 
 프레임 겹침 순서(z-order) 변경이 **문서 데이터 1회 커밋**을 마친 뒤 1회 발생한다.
-발행 주체는 `EditManager.reorderSelectedLayouts`(사용자 명령),
+발행 주체는 `EditManager.reorderSelectedLayouts`(사용자 방향 명령),
+`EditManager.reorderLayoutsToPosition`(같은 부모 z 재정렬, 트리 DnD),
 `applyCrossPageSpan`(걸침 descriptor 전환 + z 정합) 그리고 저수준
 `normalizeSpanZ`(커밋된 descriptor의 z만 정합)이며, 검증 no-op/대상 없음은
 이벤트를 발생시키지 않는다.
 
 | 필드 | 타입 | 설명 |
 |---|---|---|
-| `order` | `ZIndexOrder` | `'bring-to-front' \| 'bring-forward' \| 'send-backward' \| 'send-to-back'` |
+| `order` | `ZIndexOrder` | `'bring-to-front' \| 'bring-forward' \| 'send-backward' \| 'send-to-back' \| 'reposition'` |
 | `trigger` | `'command' \| 'span-transition'` | 사용자 reorder 명령 / 걸침 생성·확장 정합 |
 | `changes` | `ZOrderChangeGroup[]` | 부모(또는 걸침 스코프)별 변경 그룹 |
 | `unchanged` | `boolean` | 검증 결과 변경 없음 (현재 발행 경로에서는 항상 `false`) |
@@ -1619,6 +1620,11 @@ lockup 구조 변경(생성/해제/reparent/position)이 **문서 데이터 1회
 ### 20.1 발생 규칙
 
 - `reorderSelectedLayouts` → `trigger:'command'`, 커밋 이후 1회.
+- `reorderLayoutsToPosition(frameIds, parentId, anchor)` → `trigger:'command'`,
+  `order:'reposition'` — 같은 부모 z 재정렬(트리 DnD). `changes`는 `parentId` 1개
+  그룹이며, `memberIds`는 z가 변경된 프레임 전체(이동 대상 + shift된 형제)다.
+  **no-op**(현재 위치와 동일 삽입 — 빌더가 빈 `zBefore`/`zAfter` 반환)·검증 실패는
+  문서·이벤트 모두 무변경이며 메서드가 `false`를 반환한다.
 - `applyCrossPageSpan(frameIds, partial, options)` → `trigger:'span-transition'`,
   `order:'bring-to-front'` — descriptor 조립과 z 배치를 1회 커밋·1회 발행으로
   흡수한다(걸침 생성/확장). `placement:'preserve'`면 z 배치 없이 descriptor만

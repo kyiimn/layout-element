@@ -225,7 +225,7 @@ export type LockupChangeEventDetail = {
  * `EditManager.reorderSelectedLayouts`의 입력이며, UI(리본/컨텍스트 메뉴/단축키)는
  * 방향 값만 전달한다. 정책 계산은 엔진(`buildZOrderDocument`)이 소유한다.
  */
-export type ZIndexOrder = 'bring-to-front' | 'bring-forward' | 'send-backward' | 'send-to-back';
+export type ZIndexOrder = 'bring-to-front' | 'bring-forward' | 'send-backward' | 'send-to-back' | 'reposition';
 
 /**
  * z-order 변경 그룹 — 부모(또는 걸침 스코프)별 1개.

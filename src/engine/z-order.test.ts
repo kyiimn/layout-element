@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CrossPageDescriptor, DocumentData, FrameData, FrameRole, LockupData, PageData } from '@/types';
-import { buildZOrderDocument } from './z-order';
+import { buildRepositionDocument, buildZOrderDocument, type RepositionResult } from './z-order';
 
 type FrameSpec = {
   id: string;
@@ -427,5 +427,198 @@ describe('buildZOrderDocument — 동률 경계(tie)에서 forward/backward', ()
     const built = buildZOrderDocument(doc, ['a'], 'send-backward');
 
     expect(zMap(built!.document)).toEqual({ a: 3, c: 4, b: 2 });
+  });
+});
+
+/**
+ * buildRepositionDocument 성공 결과를 검증한다 (실패면 throw).
+ *
+ * @param result - 빌더 반환
+ * @returns 성공 결과
+ * @throws error가 있으면 Error
+ */
+const expectRepositionSuccess = (result: RepositionResult) => {
+  if ('error' in result) throw new Error(`expected success, got error: ${result.error}`);
+  return result;
+};
+
+/**
+ * buildRepositionDocument 실패 사유를 추출한다 (성공이면 null).
+ *
+ * @param result - 빌더 반환
+ * @returns error 또는 null
+ * @throws 없음
+ */
+const repositionError = (result: RepositionResult): string | null =>
+  'error' in result ? result.error : null;
+
+describe('buildRepositionDocument — 트리 DnD 재정렬', () => {
+  it('1. 기본 before/after 삽입(간격 존재)은 중간 z를 1회 부여한다', () => {
+    const doc = docOf([pageOf('p1', [{ id: 'a', z: 0 }, { id: 'b', z: 5 }, { id: 'c', z: 10 }])]);
+
+    // before: a를 c 앞(아래)으로 — b와 c 사이 z=6.
+    const before = expectRepositionSuccess(buildRepositionDocument(doc, ['a'], 'p1', { frameId: 'c', position: 'before' }));
+    expect(zMap(before.next)).toEqual({ a: 6, b: 5, c: 10 });
+    expect(before.zBefore).toEqual({ a: 0 });
+    expect(before.zAfter).toEqual({ a: 6 });
+
+    // after: c를 a 뒤(위)로 — a와 b 사이 z=1.
+    const after = expectRepositionSuccess(buildRepositionDocument(doc, ['c'], 'p1', { frameId: 'a', position: 'after' }));
+    expect(zMap(after.next)).toEqual({ a: 0, b: 5, c: 1 });
+    expect(after.zBefore).toEqual({ c: 10 });
+    expect(after.zAfter).toEqual({ c: 1 });
+
+    // 원본 불변.
+    expect(zMap(doc)).toEqual({ a: 0, b: 5, c: 10 });
+  });
+
+  it('2. 인접 유닛 사이(간격 없음)는 shiftUpFrom 후 삽입하고 상대 순서를 보존한다', () => {
+    const doc = docOf([pageOf('p1', [{ id: 'a', z: 0 }, { id: 'b', z: 1 }, { id: 'c', z: 2 }])]);
+
+    const built = expectRepositionSuccess(buildRepositionDocument(doc, ['a'], 'p1', { frameId: 'c', position: 'before' }));
+
+    expect(zMap(built.next)).toEqual({ a: 2, b: 1, c: 3 });
+    expect(built.zBefore).toEqual({ a: 0, c: 2 });
+    expect(built.zAfter).toEqual({ a: 2, c: 3 });
+  });
+
+  it('3. lockup 유닛 이동은 전 멤버 동일 z, memberIds 순서·children 배열 불변', () => {
+    const doc = docOf(
+      [pageOf('p1', [
+        { id: 'a', z: 1, lockupId: 'L' },
+        { id: 'b', z: 1, lockupId: 'L' },
+        { id: 'x', z: 3 },
+        { id: 'c', z: 5 },
+      ])],
+      [lockupOf('L', 'p1', ['a', 'b'])],
+    );
+
+    const built = expectRepositionSuccess(buildRepositionDocument(doc, ['a', 'b'], 'p1', { frameId: 'c', position: 'before' }));
+
+    expect(zMap(built.next)).toEqual({ a: 4, b: 4, x: 3, c: 5 });
+    expect(built.zBefore).toEqual({ a: 1, b: 1 });
+    expect(built.zAfter).toEqual({ a: 4, b: 4 });
+    // children 배열 순서 불변.
+    expect(built.next.pages?.[0]?.children?.map(child => child.id)).toEqual(['a', 'b', 'x', 'c']);
+  });
+
+  it('4. lockup 멤버 부분 지정은 partial-lockup 거부, 원본 불변', () => {
+    const doc = docOf(
+      [pageOf('p1', [
+        { id: 'a', z: 1, lockupId: 'L' },
+        { id: 'b', z: 1, lockupId: 'L' },
+        { id: 'c', z: 3 },
+      ])],
+      [lockupOf('L', 'p1', ['a', 'b'])],
+    );
+
+    expect(repositionError(buildRepositionDocument(doc, ['a'], 'p1', { frameId: 'c', position: 'before' }))).toBe('partial-lockup');
+    expect(zMap(doc)).toEqual({ a: 1, b: 1, c: 3 });
+  });
+
+  it('5. 다른 부모 frameIds는 not-same-parent 거부', () => {
+    const container: FrameData = {
+      type: 'frame',
+      id: 'container',
+      left: 0,
+      top: 0,
+      width: 1,
+      height: 1,
+      zIndex: 0,
+      children: [
+        { type: 'frame', id: 'b', left: 0, top: 0, width: 1, height: 1, zIndex: 0 },
+      ],
+    };
+    const page: PageData = {
+      id: 'p1',
+      pageNumber: 1,
+      width: 100,
+      height: 200,
+      columns: 4,
+      gap: 2,
+      paragraphStyle: {},
+      textStyle: {},
+      children: [
+        { type: 'frame', id: 'a', left: 0, top: 0, width: 1, height: 1, zIndex: 0 },
+        container,
+      ],
+    };
+    const doc = docOf([page]);
+
+    expect(repositionError(buildRepositionDocument(doc, ['a'], 'container', { frameId: 'b', position: 'before' }))).toBe('not-same-parent');
+  });
+
+  it('6. 앵커/대상이 lock·ad/header·예약 z면 excluded-unit 거부', () => {
+    const doc = docOf([pageOf('p1', [
+      { id: 'a', z: 1 },
+      { id: 'locked', z: 2, lock: true },
+      { id: 'adf', z: 3, role: 'ad' },
+      { id: 'hdr', z: 4, role: 'header' },
+      { id: 'reserved', z: 90000 },
+    ])]);
+
+    expect(repositionError(buildRepositionDocument(doc, ['a'], 'p1', { frameId: 'locked', position: 'before' }))).toBe('excluded-unit');
+    expect(repositionError(buildRepositionDocument(doc, ['a'], 'p1', { frameId: 'adf', position: 'before' }))).toBe('excluded-unit');
+    expect(repositionError(buildRepositionDocument(doc, ['a'], 'p1', { frameId: 'hdr', position: 'before' }))).toBe('excluded-unit');
+    expect(repositionError(buildRepositionDocument(doc, ['a'], 'p1', { frameId: 'reserved', position: 'before' }))).toBe('excluded-unit');
+    expect(repositionError(buildRepositionDocument(doc, ['locked'], 'p1', { frameId: 'a', position: 'before' }))).toBe('excluded-unit');
+  });
+
+  it('7. 현재 위치 그대로 드롭은 no-op — 빈 zBefore/zAfter (manager가 false·무커밋·무이벤트로 처리)', () => {
+    const doc = docOf([pageOf('p1', [{ id: 'a', z: 0 }, { id: 'b', z: 1 }, { id: 'c', z: 2 }])]);
+
+    // b는 이미 c 아래(a 위)다 — c 앞(아래)으로 옮겨도 순서가 그대로다.
+    const before = expectRepositionSuccess(buildRepositionDocument(doc, ['b'], 'p1', { frameId: 'c', position: 'before' }));
+    expect(Object.keys(before.zBefore)).toHaveLength(0);
+    expect(Object.keys(before.zAfter)).toHaveLength(0);
+
+    // b는 이미 a 위다 — a 뒤(위)로 옮겨도 순서가 그대로다.
+    const after = expectRepositionSuccess(buildRepositionDocument(doc, ['b'], 'p1', { frameId: 'a', position: 'after' }));
+    expect(Object.keys(after.zBefore)).toHaveLength(0);
+
+    // 원본 불변.
+    expect(zMap(doc)).toEqual({ a: 0, b: 1, c: 2 });
+  });
+
+  it('8. 걸침 형제 존재 시 관여 면 합집합 스코프, z 소유 FrameData 1회 기록, involvedPageNumbers 채움', () => {
+    const doc = docOf([
+      pageOf('p1', [
+        { id: 'span', z: 3, crossPage: { direction: 'next', destCount: 1, destWidth: 1 } },
+        { id: 'a', z: 1 },
+      ], 1),
+      pageOf('p2', [{ id: 'd', z: 50 }], 2),
+    ]);
+
+    const built = expectRepositionSuccess(buildRepositionDocument(doc, ['a'], 'p1', { frameId: 'span', position: 'after' }));
+
+    expect(zMap(built.next)).toEqual({ span: 3, a: 4, d: 50 });
+    expect(built.involvedPageNumbers).toEqual([1, 2]);
+    expect(built.zBefore).toEqual({ a: 1 });
+    expect(built.zAfter).toEqual({ a: 4 });
+  });
+
+  it('9. 최하단 삽입 클램프는 음수 z를 방출하지 않는다', () => {
+    const doc = docOf([pageOf('p1', [{ id: 'a', z: 0 }, { id: 'b', z: 1 }])]);
+
+    // b를 a 앞(아래)으로 — a(z=0)가 최하단이므로 전체 shift 후 b를 0에 놓는다.
+    const built = expectRepositionSuccess(buildRepositionDocument(doc, ['b'], 'p1', { frameId: 'a', position: 'before' }));
+
+    expect(zMap(built.next)).toEqual({ a: 1, b: 0 });
+    expect(Object.values(zMap(built.next)).every(z => z >= 0)).toBe(true);
+    expect(built.zBefore).toEqual({ a: 0, b: 1 });
+    expect(built.zAfter).toEqual({ a: 1, b: 0 });
+  });
+
+  it('10. zOrderChange payload 재료 — zBefore/zAfter/memberIds/involvedPageNumbers 정확, 1그룹', () => {
+    const doc = docOf([pageOf('p1', [{ id: 'a', z: 0 }, { id: 'b', z: 1 }, { id: 'c', z: 2 }])]);
+
+    const built = expectRepositionSuccess(buildRepositionDocument(doc, ['a'], 'p1', { frameId: 'c', position: 'before' }));
+
+    // manager는 이 결과를 order:'reposition', trigger:'command', 1개의 ZOrderChangeGroup으로
+    // 감싸 1회 발행한다: memberIds = Object.keys(zBefore) = 변경된 프레임 전체.
+    expect(built.zBefore).toEqual({ a: 0, c: 2 });
+    expect(built.zAfter).toEqual({ a: 2, c: 3 });
+    expect(Object.keys(built.zBefore).sort()).toEqual(['a', 'c']);
+    expect(built.involvedPageNumbers).toEqual([]);
   });
 });
