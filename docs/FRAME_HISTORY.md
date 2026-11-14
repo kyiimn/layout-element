@@ -632,8 +632,8 @@ setter(숫자 대입 원시)만 제공했다. 이로 인한 결함:
 
 > **현재 계약**: 엔진 `ENGINE.md` § 15.6.5(reposition) · 이벤트
 > `EDITING_EVENTS.md` § 20(`order:'reposition'`) · API `API.md` "Frame Lockup API"·
-> 루트 명세 `docs/frame-tree-panel.md` § 10. 본 절은 근거·구현 결정·검증 기록만
-> 보존한다.
+> 호스트 명세 `apps/layout-ui/ARCHITECTURE.md` "Frame Tree Panel". 본 절은
+> 근거·구현 결정·검증 기록만 보존한다.
 
 ### 7.1 배경·범위
 
