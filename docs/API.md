@@ -4089,6 +4089,7 @@ type LockupValidationResult =
 | `convertLockupPosition(uid, target)` | 단위 position 변환(union fit 거부) |
 | `pruneLockups()` | 멤버<2/orphan 엔트리 prune + 1회 커밋 |
 | `reorderLayoutsToPosition(frameIds, parentId, anchor)` | 같은 부모 z 재정렬(트리 DnD). 성공 시 커밋·`zOrderChange` 1회, no-op/검증 실패 `false` |
+| `normalizeZOrder(parentId?)` | z 단편화 정리(명시 커맨드). 앵커 고정 구간 압축, 변경 시 커밋·`zOrderChange('normalize')` 1회 |
 
 모든 구조 변경은 **문서 1회 커밋 → `lockupChange` 1회**다. 검증 실패 시 문서를
 변경하지 않고 `null`/`false`를 반환한다.
@@ -4121,6 +4122,32 @@ reorderLayoutsToPosition(
 const manager = documentEl.editManager;
 // frame-b를 frame-c 바로 아래로 이동
 manager.reorderLayoutsToPosition(['frame-b'], 'page-1', { frameId: 'frame-c', position: 'before' });
+```
+
+#### `normalizeZOrder(parentId?)`
+
+```ts
+normalizeZOrder(parentId?: string): boolean;
+```
+
+z 단편화를 정리하는 **명시 유지보수 커맨드**다. 재정렬(reposition) 경로와
+분리되어 있으며, 호출 시에만 수행한다(자동 정리 금지).
+
+- 각 컨테이너(페이지·중첩 프레임)의 직계 유닛을 `(declaredZ, domIndex)` 뒤→앞
+  순서로 **연속 z**로 재번호한다. `children` 배열 순서는 바꾸지 않는다.
+- lock/role 예약(ad·header)/예약 z(≥ 90000) 프레임은 **고정 앵커**다. 앵커의 z는
+  건드리지 않고 앵커 사이 구간에서만 압축하며, 앵커와 동률인 구간·용량이 부족한
+  구간은 건너뛴다(순서 보존 우선).
+- lockup 유닛은 전 멤버 동일 z를 받는다(원자성).
+- 부여 z 상한은 `Z_INDEX_MAX_LAYOUT - 1`(89999) — 90000은 z-order 비교의 예약
+  경계다.
+- 반환 `true` = 커밋·`zOrderChange`(`order:'normalize'`, `trigger:'command'`) 1회,
+  `false` = 변경 없음/부모 미발견(문서·이벤트 무변경).
+
+```ts
+const manager = documentEl.editManager;
+manager.normalizeZOrder();          // 문서 전체 컨테이너
+manager.normalizeZOrder('page-1');  // 특정 페이지만
 ```
 
 ### `DocumentEngine` API

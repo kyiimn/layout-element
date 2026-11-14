@@ -689,3 +689,44 @@ setter(숫자 대입 원시)만 제공했다. 이로 인한 결함:
 3. **브라우저 undo 통합 테스트 — 미착수**: `zOrderChange` 1회 + 호스트 단일 스냅샷
    경로는 코드 정합으로 확인했으나 jsdom CSSOM 제약으로 자동화하지 않았다
    (§ 6.6-4와 동일).
+
+## 8. z 포화 가드·정리 커맨드 이력 (2026-11-14)
+
+> **현재 계약**: `ENGINE.md` § 15.6.5(포화 가드·normalize) · 이벤트
+> `EDITING_EVENTS.md` § 20(`order:'normalize'`) · API `API.md` "Frame Lockup API".
+
+### 8.1 배경
+
+`reposition`의 상향 shift는 비교 가능 형제(`zIndex < 90000`)만 대상으로 하므로
+`90000` 초과는 불가능하지만, **89999 → 90000 도달** 시 해당 유닛이
+`isComparableSibling`에서 제외되어 이후 재정렬에서 영구히 빠지는 포화가
+발생할 수 있었다. zIndex 속성 UI가 `0..90000` 입력을 허용하므로 가져온 문서·
+수동 입력에서도 도달 가능하다. 또한 반복 재정렬로 z가 밀집되면 shift 대상이
+넓어져 diff·undo가 커지는 단편화가 누적된다.
+
+### 8.2 구현
+
+1. **포화 가드**: 재정렬 z 상한을 `Z_INDEX_MAX_LAYOUT - 1`(89999)로 두고,
+   상향 shift가 상한을 넘으면 삽입 지점 아래 구간을 −1 하는 하향 shift로
+   대체한다. 양쪽 모두 불가하면 `'z-overflow'`(무커밋). 일반(비포화) 경로는
+   종전과 동일하다.
+2. **명시 정리 커맨드**: `buildNormalizeZOrderDocument` +
+   `EditManager.normalizeZOrder(parentId?)`. 앵커(lock/role 예약/예약 z) 고정,
+   앵커 구간별 연속 z 압축, lockup 원자성, `children` 순서 불변, 무변경 시
+   `null`/`false`. 성공 시 문서 1회 커밋 + `zOrderChange('normalize')` 1회.
+   자동 정리는 채택하지 않았다 — 다수 프레임 z 재작성은 diff·undo를 키우고
+   사용자가 지정한 z 간격을 조용히 지우며, 고정 앵커와의 순서를 항상 보존하는
+   전역 압축은 불가능하다.
+
+### 8.3 검증
+
+| 게이트 | 결과 |
+|---|---|
+| `pnpm tsc --noEmit` | clean |
+| vitest | 61/61 (`z-order` 51 · `z-order-engine` 4 · `cross-page-transition` 6) |
+| `verify-engine-node.mjs` | 35/35 |
+| `verify-engine-dom-free.mjs` | PASS |
+| `verify-lockup.mjs` | 80/80 |
+
+신규 케이스: 포화 가드 5건(중간·최상단·최하단, 하향 대체/거부), 정리 7건
+(압축·앵커·동률 스킵·lockup 원자·parent 스코프·예약 z·중첩).

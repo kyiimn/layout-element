@@ -22,7 +22,7 @@ import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, Lay
 import type { StoryData } from "@/types";
 import type { DocumentData, LockupData, LockupValidationResult, FramePosition } from "@/types";
 import { normalizeDocumentData } from "@/types";
-import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument } from "@/engine";
+import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument } from "@/engine";
 import type { RepositionAnchor, SpanTransitionInput } from "@/engine";
 import { collectFrameLocations } from "@/types/layout/lockup-data";
 import { genUUID } from "@/utils/gen-uuid";
@@ -4775,6 +4775,44 @@ export class EditManager {
         zBefore: built.zBefore,
         zAfter: built.zAfter,
       }],
+      unchanged: false,
+    });
+    return true;
+  }
+
+  /**
+   * 문서(또는 단일 컨테이너)의 z 단편화를 정리한다 — 명시 유지보수 커맨드.
+   *
+   * `buildNormalizeZOrderDocument`가 각 컨테이너의 직계 유닛을 뒤→앞 순서로
+   * 연속 z로 재번호한다. lock/role 예약/예약 z 프레임은 고정 앵커로 두고 그
+   * 사이 구간에서만 압축하며, lockup 유닛은 전 멤버 동일 z를 받는다.
+   * 성공 시 문서를 1회 커밋하고 `zOrderChange`(`order:'normalize'`)를 1회
+   * 발행한다. 재정렬(reposition)과 달리 최소 diff가 아니라 다수 프레임의 z를
+   * 다시 쓸 수 있으므로, 호출은 사용자 명령(저장 전 정리·가져오기 후 정리)
+   * 에서만 수행한다.
+   *
+   * @param parentId - 정리할 단일 컨테이너 id(페이지 또는 프레임). 생략 시 전체
+   * @returns true = 커밋·이벤트 발생, false = 변경 없음/부모 미발견(무변경)
+   * @throws 없음 — 실패는 false로 처리한다
+   * @example
+   * ```ts
+   * manager.normalizeZOrder();          // 문서 전체 컨테이너 정리
+   * manager.normalizeZOrder('page-1');  // 특정 페이지만 정리
+   * ```
+   */
+  normalizeZOrder(parentId?: string): boolean {
+    const host = this._resolveLockupCommitHost();
+    if (!host) return false;
+    const doc = this._readFullDocument(host);
+    if (!doc) return false;
+    const built = buildNormalizeZOrderDocument(doc, parentId);
+    if (!built) return false;
+    host.data = built.next;
+    this._syncLockupSelectedAttribute();
+    this._dispatchZOrderChange({
+      order: 'normalize',
+      trigger: 'command',
+      changes: built.changes,
       unchanged: false,
     });
     return true;

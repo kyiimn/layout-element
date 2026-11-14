@@ -1752,6 +1752,19 @@ export type FrameData = {
   - **buildRepositionDocument 소유**: 정책 계산(제외 필터·걸침 스코프·클램프)은
     `buildZOrderDocument`의 프리미티브를 재사용하며 전부 이 함수가 단일 소유한다.
     호스트는 z를 계산하지 않는다.
+  - **포화 가드**: 재정렬이 부여하는 z 상한은 `Z_INDEX_MAX_LAYOUT - 1`(89999)이다.
+    `Z_INDEX_MAX_LAYOUT`(90000)은 z-order 비교에서 예약 경계로 제외되므로, 상향
+    shift가 상한을 넘게 되면 **하향 shift**(아래 구간 −1)로 같은 간격을 만들고,
+    아래쪽 공간도 없으면 `'z-overflow'`로 거부한다(무커밋). 이로써 재정렬 가능
+    집합이 포화로 줄어들지 않는다.
+  - **명시 z 정리 커맨드**: `buildNormalizeZOrderDocument` +
+    `EditManager.normalizeZOrder(parentId?)` — 재정렬 경로와 분리된 유지보수
+    진입점. 각 컨테이너의 직계 유닛을 `(declaredZ, domIndex)` 뒤→앞 순서로 연속
+    z로 재번호한다. lock/role 예약(ad·header)/예약 z(≥ 90000) 프레임은 **고정
+    앵커**로 두고 앵커 사이 구간에서만 압축하며, 앵커와 동률인 구간·용량이 부족한
+    구간은 건너뛴다. lockup 유닛은 전 멤버 동일 z(원자성), `children` 배열 순서
+    불변. 변경이 없으면 `null`/`false`로 무커밋·무이벤트. 성공 시 문서 1회 커밋 +
+    `zOrderChange`(`order:'normalize'`) 1회.
 
 #### 15.6.6 삭제 cascade
 

@@ -375,7 +375,7 @@ const computeStep = (currentZ: number, siblingZs: readonly number[], order: ZInd
       return { newZ: 0, shiftUpFrom: 0 };
     }
     default:
-      // 'reposition'은 computeStep이 아닌 buildRepositionDocument가 처리한다 — 도달 불가.
+      // 'reposition'/'normalize'는 computeStep이 아닌 전용 빌더가 처리한다 — 도달 불가.
       return { newZ: currentZ };
   }
 };
@@ -763,6 +763,51 @@ const shiftRepositionUnitsUp = (threshold: number, units: readonly RepositionUni
 };
 
 /**
+ * reposition이 부여하는 z 상한.
+ *
+ * `Z_INDEX_MAX_LAYOUT`(90000)은 z-order 비교(`isComparableSibling`)에서 예약
+ * 경계로 제외되므로, 재정렬이 만드는 z는 한 칸 아래까지만 쓴다 — 재정렬
+ * 가능 집합이 포화로 줄어드는 것을 막는다.
+ */
+const REPOSITION_Z_CEILING = Z_INDEX_MAX_LAYOUT - 1;
+
+/**
+ * 상향 shift가 상한을 넘어서는지 판정한다.
+ *
+ * @param threshold - shift 시작 z (이상이면 +1)
+ * @param units - 비교 대상 유닛
+ * @returns 하나라도 `REPOSITION_Z_CEILING`을 초과하게 되면 true
+ * @throws 없음
+ */
+const shiftWouldExceedCeiling = (threshold: number, units: readonly RepositionUnit[]): boolean =>
+  units.some(unit => unit.declaredZ >= threshold && unit.declaredZ + 1 > REPOSITION_Z_CEILING);
+
+/**
+ * 지정한 유닛(및 전 멤버)의 z를 1씩 내린다 — 상향 shift의 대칭 프리미티브.
+ *
+ * 호출부는 대상 구간의 최소 z가 1 이상임을 보장해야 한다(음수 방지).
+ *
+ * @param units - 하향 shift 대상 유닛 (삽입 지점 아래 구간)
+ * @returns void
+ * @throws 없음
+ */
+const shiftRepositionUnitsDown = (units: readonly RepositionUnit[]): void => {
+  for (const unit of units) {
+    for (const member of unit.members) member.zIndex = declaredZ(member) - 1;
+  }
+};
+
+/**
+ * 유닛 목록의 최소 선언 z를 구한다.
+ *
+ * @param units - 대상 유닛
+ * @returns 최소 z (빈 목록이면 Infinity)
+ * @throws 없음
+ */
+const minRepositionZ = (units: readonly RepositionUnit[]): number =>
+  units.reduce((min, unit) => Math.min(min, unit.declaredZ), Number.POSITIVE_INFINITY);
+
+/**
  * 유닛을 같은 부모의 지정 앵커 위치로 이동한 새 문서를 만든다 (순수 함수).
  *
  * `buildZOrderDocument`의 프리미티브(`indexFrames`/`pageFrameChildren`/`clonePages`/
@@ -932,18 +977,41 @@ export const buildRepositionDocument = (
       newZ = newBelow.declaredZ + 1;
     } else {
       const aboveZ = newAbove.declaredZ;
-      shiftRepositionUnitsUp(aboveZ, siblingUnits);
-      newZ = aboveZ;
+      if (!shiftWouldExceedCeiling(aboveZ, siblingUnits)) {
+        shiftRepositionUnitsUp(aboveZ, siblingUnits);
+        newZ = aboveZ;
+      } else {
+        // 포화 가드: 상향 shift가 상한(90000 예약 경계)을 넘으면 하향 shift로
+        // 같은 간격을 만든다. 인접 z(간격 1)에서만 성립하며, 아래쪽에 공간이
+        // 없으면 순서를 보존하는 정수 배치가 불가능하므로 z-overflow로 거부한다.
+        const lowerUnits = siblingUnits.slice(0, insertIndex);
+        if (newAbove.declaredZ - newBelow.declaredZ === 1
+          && lowerUnits.length > 0
+          && minRepositionZ(lowerUnits) > 0) {
+          shiftRepositionUnitsDown(lowerUnits);
+          newZ = newBelow.declaredZ;
+        } else {
+          return { error: 'z-overflow' };
+        }
+      }
     }
   } else if (newBelow !== undefined) {
     // 위(더 높은 z) 이웃이 없음 — 최상단 삽입.
     const candidate = newBelow.declaredZ + 1;
-    if (candidate > Z_INDEX_MAX_LAYOUT) return { error: 'z-overflow' };
-    newZ = candidate;
+    if (candidate <= REPOSITION_Z_CEILING) {
+      newZ = candidate;
+    } else if (siblingUnits.length > 0 && minRepositionZ(siblingUnits) > 0) {
+      const base = newBelow.declaredZ;
+      shiftRepositionUnitsDown(siblingUnits);
+      newZ = base;
+    } else {
+      return { error: 'z-overflow' };
+    }
   } else if (newAbove !== undefined) {
     // 아래(더 낮은 z) 이웃이 없음 — 최하단 삽입.
     let candidate = newAbove.declaredZ - 1;
     if (candidate < 0) {
+      if (shiftWouldExceedCeiling(0, siblingUnits)) return { error: 'z-overflow' };
       shiftRepositionUnitsUp(0, siblingUnits);
       candidate = 0;
     }
@@ -975,4 +1043,195 @@ export const buildRepositionDocument = (
     : [];
 
   return { next: { ...data, pages }, zBefore, zAfter, involvedPageNumbers };
+};
+
+/* ============================================================================
+ * normalize — 같은 부모 z 압축 정리 (명시 커맨드)
+ *
+ * `buildNormalizeZOrderDocument`는 각 컨테이너(페이지·중첩 프레임)의 직계
+ * 자식 유닛을 뒤→앞 순서로 재번호해 z 단편화를 제거한다. 재정렬(reposition)
+ * 경로와 분리된 유지보수 진입점이며, lock/role 예약/예약 z 프레임은 고정
+ * 앵커로 두고 앵커 사이 구간에서만 압축한다. `children` 순서는 바꾸지 않는다.
+ *
+ * @file src/engine/z-order.ts
+ * ==========================================================================*/
+
+/** 정규화 결과 — z가 바뀐 문서 사본과 부모별 변경 그룹. */
+export type NormalizeZOrderResult = {
+  next: DocumentData;
+  changes: ZOrderChangeGroup[];
+};
+
+/** 정규화에서 z가 바뀐 프레임 1건. */
+type NormalizedFrameChange = { frameId: string; before: number; after: number };
+
+/**
+ * 페이지의 컨테이너 키를 만든다 (`resolveRepositionParent`와 동일 규칙).
+ *
+ * @param page - 페이지 데이터
+ * @param index - 문서 내 인덱스
+ * @returns 명시 id 또는 `page-{number}` 폴백 키
+ * @throws 없음
+ */
+const pageKeyOf = (page: PageData, index: number): string =>
+  typeof page.id === 'string' && page.id.length > 0 ? page.id : `page-${page.pageNumber ?? index + 1}`;
+
+/**
+ * 정규화 대상 컨테이너 id 목록을 수집한다.
+ *
+ * `parentId`가 주어지면 그 컨테이너만, 아니면 모든 페이지와 중첩 프레임
+ * 컨테이너를 수집한다(테이블 셀 프레임은 reposition과 동일하게 범위外).
+ *
+ * @param pages - 페이지 배열
+ * @param entries - 프레임 위치 맵
+ * @param parentId - 단일 대상 부모 id (선택)
+ * @returns 컨테이너 id 배열, 부모 해석 실패 시 null
+ * @throws 없음
+ */
+const collectNormalizeContainerIds = (
+  pages: readonly PageData[],
+  entries: ReadonlyMap<string, FrameEntry>,
+  parentId: string | undefined,
+): string[] | null => {
+  if (parentId !== undefined) {
+    return resolveRepositionParent(pages, entries, parentId) ? [parentId] : null;
+  }
+  const ids: string[] = [];
+  const visit = (frames: readonly FrameData[]): void => {
+    for (const frame of frames) {
+      if (frame.id === undefined || !Array.isArray(frame.children)) continue;
+      ids.push(frame.id);
+      visit(frame.children.filter(isFrameData));
+    }
+  };
+  pages.forEach((page, pageIndex) => {
+    ids.push(pageKeyOf(page, pageIndex));
+    visit(pageFrameChildren(page));
+  });
+  return ids;
+};
+
+/**
+ * 한 컨테이너의 직계 유닛을 앵커 구간별로 연속 z로 압축한다.
+ *
+ * 고정 앵커(lock/role 예약/예약 z)의 z는 건드리지 않고, 인접 앵커 사이
+ * 구간에서만 `lo+1`부터 연속 값을 부여한다. 앵커와 declared z가 같은 유닛은
+ * 압축이 앵커를 넘어설 수 있어 건너뛰며, 구간 용량이 부족하면 그 구간도
+ * 건너뛴다. lockup 유닛은 전 멤버 동일 z를 받는다.
+ *
+ * @param children - 컨테이너의 직계 프레임 배열 (복제본)
+ * @param lockupMembers - lockup id → 멤버 id 맵
+ * @returns z가 바뀐 프레임 목록 (뒤→앞 순서)
+ * @throws 없음
+ */
+const normalizeParentChildren = (
+  children: readonly FrameData[],
+  lockupMembers: ReadonlyMap<string, string[]>,
+): NormalizedFrameChange[] => {
+  const units = buildRepositionUnits(children, lockupMembers);
+  if (units.length === 0) return [];
+  const sorted = [...units].sort(compareRepositionUnits);
+  const changes: NormalizedFrameChange[] = [];
+
+  let index = 0;
+  while (index < sorted.length) {
+    if (!isComparableSibling(sorted[index]!.members[0]!)) {
+      index += 1;
+      continue;
+    }
+    let end = index;
+    while (end < sorted.length && isComparableSibling(sorted[end]!.members[0]!)) end += 1;
+    const run = sorted.slice(index, end);
+    const lowerAnchor = index > 0 ? sorted[index - 1]! : null;
+    const upperAnchor = end < sorted.length ? sorted[end]! : null;
+    const lo = lowerAnchor === null ? null : lowerAnchor.declaredZ;
+    const hi = upperAnchor === null ? null : upperAnchor.declaredZ;
+    const tiedWithAnchor = (lo !== null && run[0]!.declaredZ <= lo)
+      || (hi !== null && run[run.length - 1]!.declaredZ >= hi);
+    if (!tiedWithAnchor) {
+      const start = lo === null ? 0 : lo + 1;
+      const last = start + run.length - 1;
+      const maxAllowed = hi === null ? REPOSITION_Z_CEILING : Math.min(hi - 1, REPOSITION_Z_CEILING);
+      if (last <= maxAllowed) {
+        run.forEach((unit, offset) => {
+          const target = start + offset;
+          for (const member of unit.members) {
+            const frameId = readFrameId(member);
+            const before = declaredZ(member);
+            if (frameId === undefined || before === target) continue;
+            member.zIndex = target;
+            changes.push({ frameId, before, after: target });
+          }
+        });
+      }
+    }
+    index = end;
+  }
+  return changes;
+};
+
+/**
+ * 문서의 z 단편화를 정리한 새 문서를 만든다 (순수 함수, 명시 커맨드 전용).
+ *
+ * 각 컨테이너의 직계 유닛을 `(declaredZ, domIndex)` 뒤→앞 순서로 재번호한다.
+ * - `children` 배열 순서는 바꾸지 않고 zIndex만 변경한다.
+ * - lockup 유닛은 전 멤버 동일 z(원자성)이고 내부 `memberIds` 순서는 불변이다.
+ * - lock/role 예약(ad·header)/예약 z(≥ `Z_INDEX_MAX_LAYOUT`) 프레임은 고정
+ *   앵커이며, 그 사이 구간에서만 압축해 앵커 대비 순서를 보존한다.
+ * - 앵커와 동률인 유닛, 구간 용량이 부족한 구간은 건너뛴다.
+ * - 재정렬(reposition)이 만드는 z와 동일하게 `< Z_INDEX_MAX_LAYOUT` 상한을 쓴다.
+ *
+ * 호출부는 결과를 **문서 1회 커밋 + `zOrderChange` 1회**로 반영한다.
+ *
+ * @param data - 커밋된 DocumentData (호출부가 읽은 것)
+ * @param parentId - 단일 컨테이너 id (선택). 생략 시 전체 페이지·중첩 컨테이너
+ * @returns 변경이 있으면 `{ next, changes }`, 없거나 부모 미발견이면 null
+ * @throws 없음 — 잘못된 입력은 null 반환으로 처리한다
+ * @example
+ * ```ts
+ * const built = buildNormalizeZOrderDocument(doc);
+ * if (!built) return false;              // 이미 조밀하거나 대상 없음
+ * host.data = built.next;                // 문서 1회 커밋
+ * dispatchZOrderChange({ order: 'normalize', changes: built.changes });
+ * ```
+ */
+export const buildNormalizeZOrderDocument = (
+  data: DocumentData,
+  parentId?: string,
+): NormalizeZOrderResult | null => {
+  const sourcePages = data.pages ?? [];
+  if (sourcePages.length === 0) return null;
+  const sourceEntries = indexFrames(sourcePages);
+  const lockupMembers = collectLockupMembers(data, sourceEntries);
+  const containerIds = collectNormalizeContainerIds(sourcePages, sourceEntries, parentId);
+  if (containerIds === null) return null;
+
+  const pages = clonePages(sourcePages);
+  const entries = indexFrames(pages);
+  const changes: ZOrderChangeGroup[] = [];
+
+  for (const containerId of containerIds) {
+    const parent = resolveRepositionParent(pages, entries, containerId);
+    if (!parent) continue;
+    const frameChanges = normalizeParentChildren(parent.children, lockupMembers);
+    if (frameChanges.length === 0) continue;
+    const zBefore: Record<string, number> = {};
+    const zAfter: Record<string, number> = {};
+    const memberIds: string[] = [];
+    for (const change of frameChanges) {
+      memberIds.push(change.frameId);
+      zBefore[change.frameId] = change.before;
+      zAfter[change.frameId] = change.after;
+    }
+    changes.push({
+      parentId: containerId,
+      memberIds,
+      involvedPageNumbers: [],
+      zBefore,
+      zAfter,
+    });
+  }
+
+  if (changes.length === 0) return null;
+  return { next: { ...data, pages }, changes };
 };

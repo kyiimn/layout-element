@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CrossPageDescriptor, DocumentData, FrameData, FrameRole, LockupData, PageData } from '@/types';
-import { buildRepositionDocument, buildZOrderDocument, type RepositionResult } from './z-order';
+import { buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, type RepositionResult } from './z-order';
 
 type FrameSpec = {
   id: string;
@@ -620,5 +620,190 @@ describe('buildRepositionDocument — 트리 DnD 재정렬', () => {
     expect(built.zAfter).toEqual({ a: 2, c: 3 });
     expect(Object.keys(built.zBefore).sort()).toEqual(['a', 'c']);
     expect(built.involvedPageNumbers).toEqual([]);
+  });
+});
+
+describe('buildRepositionDocument — 포화 가드 (재정렬 z 상한 89999)', () => {
+  it('중간 삽입에서 상향 shift가 예약 경계에 닿으면 하향 shift로 대체한다', () => {
+    const doc = docOf([pageOf('p1', [
+      { id: 'x', z: 5 },
+      { id: 'b', z: 89998 },
+      { id: 'c', z: 89999 },
+    ])]);
+
+    const built = expectRepositionSuccess(buildRepositionDocument(doc, ['x'], 'p1', { frameId: 'c', position: 'before' }));
+
+    expect(zMap(built.next)).toEqual({ x: 89998, b: 89997, c: 89999 });
+    expect(Math.max(...Object.values(zMap(built.next)))).toBeLessThan(90000);
+  });
+
+  it('하향 공간이 없으면 z-overflow로 거부하고 원본을 유지한다', () => {
+    const doc = docOf([pageOf('p1', [
+      { id: 'x', z: 5 },
+      { id: 'a', z: 0 },
+      { id: 'b', z: 89998 },
+      { id: 'c', z: 89999 },
+    ])]);
+
+    expect(repositionError(buildRepositionDocument(doc, ['x'], 'p1', { frameId: 'c', position: 'before' }))).toBe('z-overflow');
+    expect(zMap(doc)).toEqual({ x: 5, a: 0, b: 89998, c: 89999 });
+  });
+
+  it('최상단 삽입이 90000에 닿으면 전체 하향 shift 후 89999에 놓는다', () => {
+    const doc = docOf([pageOf('p1', [
+      { id: 'x', z: 0 },
+      { id: 'a', z: 100 },
+      { id: 'b', z: 89999 },
+    ])]);
+
+    const built = expectRepositionSuccess(buildRepositionDocument(doc, ['x'], 'p1', { frameId: 'b', position: 'after' }));
+
+    expect(zMap(built.next)).toEqual({ x: 89999, a: 99, b: 89998 });
+  });
+
+  it('최상단 삽입에서 하향 공간이 없으면 z-overflow', () => {
+    const doc = docOf([pageOf('p1', [
+      { id: 'x', z: 5 },
+      { id: 'a', z: 0 },
+      { id: 'b', z: 89999 },
+    ])]);
+
+    expect(repositionError(buildRepositionDocument(doc, ['x'], 'p1', { frameId: 'b', position: 'after' }))).toBe('z-overflow');
+  });
+
+  it('최하단 삽입의 상향 shift가 상한을 넘으면 z-overflow', () => {
+    const doc = docOf([pageOf('p1', [
+      { id: 'x', z: 5 },
+      { id: 'a', z: 0 },
+      { id: 'b', z: 89999 },
+    ])]);
+
+    expect(repositionError(buildRepositionDocument(doc, ['x'], 'p1', { frameId: 'a', position: 'before' }))).toBe('z-overflow');
+  });
+});
+
+describe('buildNormalizeZOrderDocument — z 단편화 정리', () => {
+  it('간격을 연속 z로 압축하고 뒤→앞 순서를 보존한다', () => {
+    const doc = docOf([pageOf('p1', [
+      { id: 'a', z: 0 },
+      { id: 'b', z: 5 },
+      { id: 'c', z: 10 },
+    ])]);
+
+    const built = buildNormalizeZOrderDocument(doc);
+    expect(built).not.toBeNull();
+    expect(zMap(built!.next)).toEqual({ a: 0, b: 1, c: 2 });
+    expect(built!.changes).toEqual([{
+      parentId: 'p1',
+      memberIds: ['b', 'c'],
+      involvedPageNumbers: [],
+      zBefore: { b: 5, c: 10 },
+      zAfter: { b: 1, c: 2 },
+    }]);
+    // 이미 조밀하면 무변경(null).
+    expect(buildNormalizeZOrderDocument(built!.next)).toBeNull();
+  });
+
+  it('lock 프레임은 고정 앵커로 두고 앵커 위 구간만 압축한다', () => {
+    const doc = docOf([pageOf('p1', [
+      { id: 'a', z: 0 },
+      { id: 'lock', z: 5, lock: true },
+      { id: 'b', z: 10 },
+      { id: 'c', z: 20 },
+    ])]);
+
+    const built = buildNormalizeZOrderDocument(doc);
+    expect(built).not.toBeNull();
+    expect(zMap(built!.next)).toEqual({ a: 0, lock: 5, b: 6, c: 7 });
+    expect(built!.changes[0]?.zBefore).toEqual({ b: 10, c: 20 });
+  });
+
+  it('앵커와 동률인 구간은 순서 보존을 위해 건너뛴다', () => {
+    const doc = docOf([pageOf('p1', [
+      { id: 'lock', z: 5, lock: true },
+      { id: 'd', z: 5 },
+      { id: 'e', z: 10 },
+    ])]);
+
+    expect(buildNormalizeZOrderDocument(doc)).toBeNull();
+  });
+
+  it('lockup 유닛은 전 멤버 동일 z, children 순서 불변', () => {
+    const doc = docOf(
+      [pageOf('p1', [
+        { id: 'a', z: 0, lockupId: 'L' },
+        { id: 'b', z: 0, lockupId: 'L' },
+        { id: 'c', z: 5 },
+        { id: 'd', z: 10 },
+      ])],
+      [lockupOf('L', 'p1', ['a', 'b'])],
+    );
+
+    const built = buildNormalizeZOrderDocument(doc);
+    expect(built).not.toBeNull();
+    expect(zMap(built!.next)).toEqual({ a: 0, b: 0, c: 1, d: 2 });
+    expect(built!.next.pages?.[0]?.children?.map((child) => child.id)).toEqual(['a', 'b', 'c', 'd']);
+    expect(built!.changes[0]?.memberIds).toEqual(['c', 'd']);
+  });
+
+  it('parentId를 주면 해당 컨테이너만 정리한다', () => {
+    const doc = docOf([
+      pageOf('p1', [{ id: 'a', z: 0 }, { id: 'b', z: 10 }], 1),
+      pageOf('p2', [{ id: 'c', z: 0 }, { id: 'd', z: 10 }], 2),
+    ]);
+
+    const built = buildNormalizeZOrderDocument(doc, 'p1');
+    expect(built).not.toBeNull();
+    expect(zMap(built!.next)).toEqual({ a: 0, b: 1, c: 0, d: 10 });
+    expect(built!.changes.map((group) => group.parentId)).toEqual(['p1']);
+
+    expect(buildNormalizeZOrderDocument(doc, 'missing')).toBeNull();
+  });
+
+  it('예약 z 프레임은 앵커로 고정하고 그 아래 구간을 압축한다', () => {
+    const doc = docOf([pageOf('p1', [
+      { id: 'a', z: 0 },
+      { id: 'b', z: 10 },
+      { id: 'reserved', z: 90000 },
+    ])]);
+
+    const built = buildNormalizeZOrderDocument(doc);
+    expect(built).not.toBeNull();
+    expect(zMap(built!.next)).toEqual({ a: 0, b: 1, reserved: 90000 });
+    expect(built!.changes[0]?.memberIds).toEqual(['b']);
+  });
+
+  it('중첩 컨테이너도 각자 압축한다', () => {
+    const container: FrameData = {
+      type: 'frame',
+      id: 'box',
+      left: 0,
+      top: 0,
+      width: 1,
+      height: 1,
+      zIndex: 0,
+      children: [
+        { type: 'frame', id: 'in-a', left: 0, top: 0, width: 1, height: 1, zIndex: 0 },
+        { type: 'frame', id: 'in-b', left: 0, top: 0, width: 1, height: 1, zIndex: 10 },
+      ],
+    };
+    const page: PageData = {
+      id: 'p1',
+      pageNumber: 1,
+      width: 100,
+      height: 200,
+      columns: 4,
+      gap: 2,
+      paragraphStyle: {},
+      textStyle: {},
+      children: [container],
+    };
+
+    const built = buildNormalizeZOrderDocument(docOf([page]));
+    expect(built).not.toBeNull();
+    expect(built!.changes.map((group) => group.parentId)).toEqual(['box']);
+    const nested = built!.next.pages?.[0]?.children?.[0];
+    expect(Array.isArray(nested?.children) ? nested.children.map((child) => child.zIndex) : null)
+      .toEqual([0, 1]);
   });
 });
