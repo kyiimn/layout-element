@@ -918,6 +918,7 @@ export class LayoutEditController {
             const targetState = this._getOrCreateDragState(target);
             this._applyDragMoveForFrame(target, targetState, dx, dy, cross);
           }
+          this._manager.refreshLockupBox();
         } else {
           this._applyLockupMove(frame, dx, dy);
         }
@@ -1182,6 +1183,7 @@ export class LayoutEditController {
       if (member.left !== left) member.left = left;
       if (member.top !== top) member.top = top;
     }
+    this._manager.refreshLockupBox();
   }
 
   /**
@@ -1239,6 +1241,7 @@ export class LayoutEditController {
       if (translateX !== 0 || translateY !== 0) this._suppressFrameHitTesting(member);
       else this._unsuppressFrameHitTesting(member);
     }
+    this._manager.refreshLockupBox();
   }
 
   /**

@@ -4110,7 +4110,7 @@ type LockupValidationResult =
 | 속성 | 영속 | 설명 |
 |---|---|---|
 | `lockupId` | ✓ (`FrameData.lockupId`) | 소속 lockup id(파생 인덱스) |
-| `lockup-selected` | ✗ (휘발성) | lockup 단위 선택 표시 — 점선 아웃라인, 리사이즈 핸들 숨김 |
+| `lockup-selected` | ✗ (휘발성) | lockup 단위 선택 표시 — 리사이즈 핸들 숨김 (묶음 표시는 부모 컨테이너의 union bbox 박스 오버레이가 담당) |
 
 ### 검증 오류 코드
 

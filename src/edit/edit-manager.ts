@@ -267,6 +267,7 @@ export class EditManager {
   private _listeners: Map<EditManagerEventType, Set<EditManagerEventListener>> = new Map();
   private _dispatching = false;
   private _selectedLayouts: LayoutElement[] = [];
+  private _lockupBoxParent: { refreshLockupBox?: (members: LayoutFrameElement[] | null) => void } | null = null;
   private _isLayoutDragging = false;
   private _isLayoutResizing = false;
   private _insertController: InsertController | null = null;
@@ -731,6 +732,7 @@ export class EditManager {
       (el as unknown as { layout: () => void }).layout();
     }
     this._pageEl.visibleGuide = value;
+    this.refreshLockupBox();
   }
 
   /**
@@ -5088,6 +5090,50 @@ export class EditManager {
       if (frame.id && memberIds.has(frame.id)) frame.setAttribute('lockup-selected', '');
       else frame.removeAttribute('lockup-selected');
     }
+    this._syncLockupBox(lockup);
+  }
+
+  /**
+   * lockup 묶음 박스 오버레이를 현재 lockup 선택 상태에 맞게 갱신한다.
+   *
+   * 이전에 박스를 그렸던 부모 컨테이너를 먼저 해제한 뒤, 현재 lockup 멤버의
+   * 공통 부모(페이지 또는 프레임)에 union bbox 박스를 그린다. 멤버가 2개
+   * 미만이거나 부모를 찾지 못하면 박스를 해제한다.
+   *
+   * 박스는 **편집 오버레이**다 — 안내선(`showPlaceholderBorders`)이 켜져 있을
+   * 때만 그린다(선택 모드·레이아웃 편집 모드 모두). 안내선 숨김에서는 해제만
+   * 수행한다.
+   *
+   * @param lockup - 현재 lockup 선택 상태 (null이면 해제)
+   * @returns 없음
+   * @throws 없음
+   */
+  private _syncLockupBox(lockup: LockupData | null): void {
+    this._lockupBoxParent?.refreshLockupBox?.(null);
+    this._lockupBoxParent = null;
+    if (!this._showPlaceholderBorders) return;
+    if (!lockup) return;
+    const members = this.getLockupMembers(lockup.uid);
+    if (members.length < 2) return;
+    const parent = members[0]?.parentElement;
+    if (!parent) return;
+    const host = parent as unknown as { refreshLockupBox?: (members: LayoutFrameElement[] | null) => void };
+    if (typeof host.refreshLockupBox !== 'function') return;
+    host.refreshLockupBox(members);
+    this._lockupBoxParent = host;
+  }
+
+  /**
+   * lockup 묶음 박스 오버레이를 즉시 재계산해 갱신한다.
+   *
+   * lockup 단위 드래그 중 멤버 위치가 변해도 선택은 그대로이므로, 드래그
+   * rAF 경로가 이 메서드를 호출해 박스가 멤버를 따라오게 한다.
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  refreshLockupBox(): void {
+    this._syncLockupBox(this.getLockupState());
   }
 
   private _dispatchLayoutSelection(previousLayouts: LayoutElement[]): void {

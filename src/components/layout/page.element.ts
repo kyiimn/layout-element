@@ -1,4 +1,4 @@
-import { Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_CONNECTOR, PARKED_PAGE_ATTR } from "@/constants";
+import { Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_CONNECTOR, Z_INDEX_LOCKUP_BOX, PARKED_PAGE_ATTR } from "@/constants";
 import { PageData, ParagraphStyle, TextStyle, FrameData, Font, CMYKColorSet, StoryData } from "@/types";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutTextFrameElement } from "./text-frame.element";
@@ -18,6 +18,8 @@ import { flushThreadRelayout, syncThreadtextFramesToDom, hasUnsyncedThreadtextFr
 import { releaseThreadFrames } from "@/utils/release-thread-frames";
 import { arrowPoints } from "@/utils/thread-connector";
 import { measurePpm } from "@/utils/measure-ppm";
+import { computeLockupBoxUnion, createLockupBoxLayer, drawLockupBoxRect, lockupMemberAabbMm, type LockupBoxRect } from "@/utils/lockup-box";
+import { readHostTranslate } from "@/utils/host-transform";
 
 /**
  * `FontLoader` 싱글톤을 `FontLoaderEngine` 인터페이스로 래핑하는 어댑터.
@@ -143,6 +145,9 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
 
   /** 스레드 연결선 오버레이 (페이지 로컬 SVG — 선택 스토리 체인 시각화). */
   private _threadConnectorEl: SVGSVGElement | null = null;
+
+  /** lockup 묶음 박스 오버레이 (페이지 로컬 SVG — 선택 lockup 유닛 시각화). */
+  private _lockupBoxEl: SVGSVGElement | null = null;
 
   /**
    * 페이지 구조 변경 플래그 — 문서 `layout()`의 페이지 루프 게이트가 소비한다.
@@ -923,6 +928,64 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     polygon.setAttribute('fill', '#4a90d9');
     polygon.setAttribute('data-thread-connector', '');
     layer.appendChild(polygon);
+  }
+
+  /**
+   * lockup 묶음 박스 오버레이를 갱신한다 (선택 lockup 유닛의 union bbox).
+   *
+   * `members`가 null 또는 2개 미만이면 오버레이를 제거한다. EditManager가
+   * 선택 변경·lockup 드래그 시 호출한다. 좌표는 멤버 엔진의 부모 로컬 mm
+   * (`relLeft/relTop/absWidth/absHeight`)를 ppm으로 px 환산하고, reparent/
+   * 크로스페이지 드래그 중의 임시 병진(`readHostTranslate`)을 더해 실제 표시
+   * 위치를 따른다 — `getBoundingClientRect`(transform/scale 반영)를 쓰지 않아
+   * 확대/축소 환경에서도 실제 프레임 위치와 일치한다.
+   *
+   * @param members - lockup 멤버 프레임 요소 (null이면 해제)
+   * @returns 없음
+   * @throws 없음
+   */
+  refreshLockupBox(members: LayoutFrameElement[] | null): void {
+    if (!members || members.length < 2) {
+      this._lockupBoxEl?.remove();
+      this._lockupBoxEl = null;
+      return;
+    }
+    const ppm = this.ppm;
+    if (ppm <= 0) {
+      this._lockupBoxEl?.remove();
+      this._lockupBoxEl = null;
+      return;
+    }
+    const rects: LockupBoxRect[] = [];
+    for (const member of members) {
+      const engine = member.engine;
+      if (!engine) continue;
+      const translate = readHostTranslate(member);
+      const aabb = lockupMemberAabbMm({
+        relLeft: engine.relLeft,
+        relTop: engine.relTop,
+        width: engine.absWidth,
+        height: engine.absHeight,
+        rotation: engine.rotation ?? 0,
+      });
+      rects.push({
+        left: aabb.left * ppm + translate.x,
+        top: aabb.top * ppm + translate.y,
+        width: aabb.width * ppm,
+        height: aabb.height * ppm,
+      });
+    }
+    const box = computeLockupBoxUnion(rects);
+    if (box === null) {
+      this._lockupBoxEl?.remove();
+      this._lockupBoxEl = null;
+      return;
+    }
+    if (this._lockupBoxEl === null || !this._lockupBoxEl.isConnected) {
+      this._lockupBoxEl = createLockupBoxLayer(Z_INDEX_LOCKUP_BOX);
+      this._shadowRoot.appendChild(this._lockupBoxEl);
+    }
+    drawLockupBoxRect(this._lockupBoxEl, box);
   }
 
   /**

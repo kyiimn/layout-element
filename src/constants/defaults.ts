@@ -132,6 +132,9 @@ export const Z_INDEX_THREAD_DRAG_PREVIEW = 99994;
 /** 예약: 스레드 연결선 오버레이 (페이지 로컬, 페이지 내 프레임 위) z-index */
 export const Z_INDEX_THREAD_CONNECTOR = 99993;
 
+/** 예약: lockup 묶음 박스 오버레이 (부모 컨테이너 로컬, 콘텐츠 위·핸들 아래) z-index */
+export const Z_INDEX_LOCKUP_BOX = 99988;
+
 /** 예약: 타입 라벨 (type-label) z-index */
 export const Z_INDEX_TYPE_LABEL = 99998;
 

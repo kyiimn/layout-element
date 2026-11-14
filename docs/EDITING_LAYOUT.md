@@ -2866,7 +2866,21 @@ lockup 데이터 계약·검증·연산 명세는 `ENGINE.md` § 15. 본 절은 
 ### 14.2 시각 표시·리사이즈 차단
 
 - 기존 `selected` 속성 유지 + 휘발성 `lockup-selected` 속성을 멤버에 추가.
-- CSS `:host([lockup-selected])` — 리사이즈 핸들 `display: none`, 점선 아웃라인.
+- CSS `:host([lockup-selected])` — 리사이즈 핸들 `display: none`.
+- **묶음 박스(union bbox)**: lockup 선택 시 멤버 공통 부모(페이지 또는 프레임)에
+  union bbox 사각형 오버레이를 그린다. `LayoutPageElement`/`LayoutFrameElement`의
+  `refreshLockupBox(members)`가 `Z_INDEX_LOCKUP_BOX`(99988) SVG `<rect>`를
+  부모 로컬 px로 그린다. 좌표는 멤버 엔진의 부모 로컬 mm(`relLeft/relTop/
+  absWidth/absHeight`)에 회전 AABB(`lockupMemberAabbMm` — 회전 멤버의 영역
+  전체를 커버)를 적용하고 ppm으로 px 환산한 뒤, reparent/크로스페이지 드래그
+  중의 임시 병진(`readHostTranslate`)을 더한다 — `getBoundingClientRect`
+  (transform/scale 반영)를 쓰지 않으므로 확대/축소 환경에서도 실제 프레임
+  위치와 일치한다. 멤버별 점선 아웃라인은 제거하고 단일 박스가 묶음 표시를
+  담당한다. EditManager `_syncLockupBox`(선택 변경)와 `refreshLockupBox`
+  (lockup 드래그 rAF)가 재계산을 트리거해 박스가 드래그를 따라간다.
+- **표시 조건(편집 오버레이)**: 박스는 안내선(`showPlaceholderBorders`)이 켜져
+  있을 때 그린다(선택 모드·레이아웃 편집 모드 모두). 안내선 숨김에서는
+  해제된다. `showPlaceholderBorders` setter가 변경 시 박스를 재평가한다.
 - 방어: `_startResize` 진입 시 lockup 선택이면 return(2차 차단).
 - **`editable-layout`을 끄지 않는다**(드래그 대상이 죽는다).
 

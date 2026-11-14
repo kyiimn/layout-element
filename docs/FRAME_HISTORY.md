@@ -354,6 +354,46 @@ reparent/position/z만. 비목표: 리사이즈(스케일), 멤버 추가/제거
    `location` → `frameLoc`으로 변경해 `window.location` 감시 정규식 오탐을
    제거.
 
+#### 5.4.6 묶음 박스(union bbox) 시각 표시 (2026-11-14)
+
+lockup 선택의 시각 표시를 멤버별 점선 아웃라인에서 **단일 union bbox 박스**로
+전환. 배경: 멤버 각각에 `lockup-selected` 점선을 그리면 묶음이 "여러 개의
+따로 놓인 프레임"으로 읽혀, 사용자 요구("사각형 박스로 묶어서 표시")와
+어긋났다.
+
+- **표시 위치**: 멤버 공통 부모(`LayoutPageElement`/`LayoutFrameElement`)에
+  `refreshLockupBox(members)`가 `Z_INDEX_LOCKUP_BOX`(99988) SVG `<rect>`를
+  부모 로컬 px로 그린다. 부모가 페이지인지 프레임인지에 따라 양쪽 요소에 동일
+  계약 메서드를 둔다.
+- **계산**: 멤버 엔진의 부모 로컬 mm(`relLeft/relTop/absWidth/absHeight`)에 회전
+  AABB(`lockupMemberAabbMm` — 엔진 `absTransform`의 자가 로컬 변환과 동일한
+  `Translate(rel) ∘ Spin(W/2,H/2)` 합성으로 회전 멤버의 영역 전체를 커버)를
+  적용하고 ppm으로 px 환산한 뒤, 임시 병진(`readHostTranslate`)을 더해 union을
+  구한다(`utils/lockup-box.ts` `computeLockupBoxUnion`). 첫 구현은
+  `getBoundingClientRect` 차이였으나, 호스트가 `transform: scale(s)`를 적용하면
+  post-scale px가 반환되어 확대/축소 환경에서 **엉뚱한 위치**에 그려지는 결함이
+  확인돼 엔진 mm×ppm으로 전환했다(스레드 연결선과 동일한 좌표계).
+- **드래그 추종 보강**: (a) reparent/크로스페이지 드래그 중 멤버에 걸리는 임시
+  `transform: translate`를 `readHostTranslate`로 읽어 박스에 반영(엔진
+  `relLeft/relTop`에는 미반영). (b) move 모드 크로스페이지 경로(`_applyDragMoveForFrame`
+  전 멤버 적용)에서 `refreshLockupBox()` 호출이 누락돼 박스가 못 따라오던
+  결함을 보강.
+- **회전 멤버 커버**: 회전 멤버는 스켈레톤 rect가 시각 AABB를 과소 포함하므로,
+  `lockupMemberAabbMm`이 회전 쿼드 AABB를 산출해 박스가 회전 영역 전체를
+  덮도록 한다.
+- **표시 조건(편집 오버레이)**: 박스는 안내선(`showPlaceholderBorders`)이 켜져
+  있을 때 그린다(선택 모드·레이아웃 편집 모드 모두). 안내선 숨김에서는
+  해제된다. `showPlaceholderBorders` setter가 변경 시 `refreshLockupBox()`로
+  재평가한다.
+- **라이프사이클**: `EditManager._syncLockupSelectedAttribute`가
+  `_syncLockupBox`를 호출해 선택 변경·create/disband 등에서 박스를 그리거나
+  해제한다. lockup 드래그 중에는 `LayoutEditController._applyLockupMove`/
+  `_applyLockupReparentMove`가 `EditManager.refreshLockupBox()`를 호출해 박스가
+  멤버를 따라간다.
+- **멤버별 점선 제거**: `frame.element.ts`의 `:host([lockup-selected])`
+  아웃라인 규칙을 제거하고 리사이즈 핸들 숨김만 남긴다(`lockup-selected`
+  속성은 그대로 — 핸들 숨김과 `verify-lockup-edit.mjs` 계약 유지).
+
 ### 5.5 최종 검증 결과
 
 | 게이트 | 결과 |

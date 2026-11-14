@@ -59,6 +59,30 @@ export function applyHostTransform(
 }
 
 /**
+ * host `style.transform`에서 현재 임시 병진(px)을 읽는다.
+ *
+ * `applyHostTransform`의 단일 소유 표현 규약에 따라 `translate(Xpx, Ypx)`를
+ * 파싱한다. 회전만 있거나 병진이 없으면 `{ x: 0, y: 0 }`을 반환한다.
+ * reparent/크로스페이지 드래그 중 엔진 `relLeft/relTop`에 반영되지 않는 임시
+ * translate를 lockup 박스 등 소비처가 보정할 때 사용한다.
+ *
+ * @param el - host 요소 (보통 `x-layout-frame`)
+ * @returns 현재 병진 오프셋 (px)
+ * @throws 없음
+ * @example
+ * ```ts
+ * const { x, y } = readHostTranslate(frame);
+ * ```
+ */
+export function readHostTranslate(el: HTMLElement): { x: number; y: number } {
+  const transform = el.style.transform;
+  if (!transform) return { x: 0, y: 0 };
+  const match = /translate\(\s*(-?\d+(?:\.\d+)?)px\s*,\s*(-?\d+(?:\.\d+)?)px\s*\)/.exec(transform);
+  if (!match) return { x: 0, y: 0 };
+  return { x: parseFloat(match[1]!), y: parseFloat(match[2]!) };
+}
+
+/**
  * 프레임의 S-abs→P 아핀을 CSS `transform-origin: center` 회전 각도(도)로
  * 환산한다 — DOM 표시는 프레임 자기 중심 회전 하나로 표현되며(§5), 유효 각도는
  * 합성 행렬의 atan2로 산출한다 (float 체인 드리프트 흡수).

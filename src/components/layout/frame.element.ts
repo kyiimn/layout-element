@@ -1,7 +1,8 @@
-import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_FRAME_BORDER, Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_PORT, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT, DEFAULT_PPM } from "@/constants";
+import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_FRAME_BORDER, Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_PORT, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT, Z_INDEX_LOCKUP_BOX, DEFAULT_PPM } from "@/constants";
 import { ColorRegistry } from "@/resource";
 import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameRole, CrossPageDescriptor } from "@/types";
-import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns } from "@/utils";
+import { genUUID, applyHostTransform, hostRotationDeg, readHostTranslate, snapMmToGrid, mmToColumns } from "@/utils";
+import { computeLockupBoxUnion, createLockupBoxLayer, drawLockupBoxRect, lockupMemberAabbMm, type LockupBoxRect } from "@/utils/lockup-box";
 import { checkTextWrapMm } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutPageElement } from "./page.element";
@@ -61,6 +62,8 @@ export class LayoutFrameElement extends HTMLElement {
   private _groupMember?: string;
   /** 소속 lockup id (파생 인덱스, omit-when-undefined). */
   private _lockupId?: string;
+  /** lockup 묶음 박스 오버레이 (프레임 로컬 SVG — 중첩 lockup 유닛 시각화). */
+  private _lockupBoxEl: SVGSVGElement | null = null;
   private _priority?: number;
   private _lock: boolean = false;
   private _editableLayout: boolean = false;
@@ -502,7 +505,7 @@ export class LayoutFrameElement extends HTMLElement {
       // "내용이 비어 있음"을 표시한다. pointer-events는 none이라 편집 이벤트를 가로채지 않는다.
       styleEl.sheet.insertRule('@media screen { .empty-guide { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; display: none; } }', 28);
       styleEl.sheet.insertRule('@media screen { :host([show-placeholder-borders][empty]) .empty-guide { display: block; } }', 29);
-      styleEl.sheet.insertRule('@media screen { :host([lockup-selected]) { outline: red dashed 1px !important; outline-offset: -1px !important; box-shadow: none !important; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { :host([lockup-selected]) { box-shadow: none !important; } }', styleEl.sheet.cssRules.length);
       styleEl.sheet.insertRule('@media screen { :host([lockup-selected]) .resize-handle { display: none !important; } }', styleEl.sheet.cssRules.length);
 
       const threadPortRules = [
@@ -1512,6 +1515,63 @@ export class LayoutFrameElement extends HTMLElement {
     if (this._lockupId === value) return;
     this._lockupId = value;
     this._syncEngineFrameData();
+  }
+
+  /**
+   * lockup 묶음 박스 오버레이를 갱신한다 (중첩 lockup 유닛의 union bbox).
+   *
+   * 멤버가 이 프레임의 직계 자식인 경우에만 호출된다. `members`가 null 또는
+   * 2개 미만이면 오버레이를 제거한다. EditManager가 선택 변경·lockup 드래그
+   * 시 호출한다. 좌표는 멤버 엔진의 부모 로컬 mm(`relLeft/relTop/absWidth/
+   * absHeight`)를 ppm으로 px 환산하고 임시 병진(`readHostTranslate`)을 더해
+   * 실제 표시 위치를 따른다.
+   *
+   * @param members - lockup 멤버 프레임 요소 (null이면 해제)
+   * @returns 없음
+   * @throws 없음
+   */
+  refreshLockupBox(members: LayoutFrameElement[] | null): void {
+    if (!members || members.length < 2) {
+      this._lockupBoxEl?.remove();
+      this._lockupBoxEl = null;
+      return;
+    }
+    const ppm = this._getPpm();
+    if (ppm <= 0) {
+      this._lockupBoxEl?.remove();
+      this._lockupBoxEl = null;
+      return;
+    }
+    const rects: LockupBoxRect[] = [];
+    for (const member of members) {
+      const engine = member.engine;
+      if (!engine) continue;
+      const translate = readHostTranslate(member);
+      const aabb = lockupMemberAabbMm({
+        relLeft: engine.relLeft,
+        relTop: engine.relTop,
+        width: engine.absWidth,
+        height: engine.absHeight,
+        rotation: engine.rotation ?? 0,
+      });
+      rects.push({
+        left: aabb.left * ppm + translate.x,
+        top: aabb.top * ppm + translate.y,
+        width: aabb.width * ppm,
+        height: aabb.height * ppm,
+      });
+    }
+    const box = computeLockupBoxUnion(rects);
+    if (box === null) {
+      this._lockupBoxEl?.remove();
+      this._lockupBoxEl = null;
+      return;
+    }
+    if (this._lockupBoxEl === null || !this._lockupBoxEl.isConnected) {
+      this._lockupBoxEl = createLockupBoxLayer(Z_INDEX_LOCKUP_BOX);
+      this._shadowRoot.appendChild(this._lockupBoxEl);
+    }
+    drawLockupBoxRect(this._lockupBoxEl, box);
   }
 
   get crossPage(): CrossPageDescriptor | undefined { return this._crossPage; }
