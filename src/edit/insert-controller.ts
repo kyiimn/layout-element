@@ -378,6 +378,7 @@ export class InsertController {
       const validCandidates: LayoutFrameElement[] = [];
       for (const frame of allFramees) {
         if (frame.lock) continue;
+        if (frame.visible === false) continue;
       if (frame.items.some(item => item.type !== 'frame')) continue;
       if (frame.contentType === 'table') continue;
       if (rootFrame && !rootFrame.contains(frame)) continue;
@@ -405,7 +406,7 @@ export class InsertController {
       }
       if (deepest) return deepest;
 
-      if (rootFrame && !rootFrame.lock) return rootFrame;
+      if (rootFrame && !rootFrame.lock && rootFrame.visible !== false) return rootFrame;
       // 루트 프레임 없음 — 편집 페이지(press 지점)가 삽입 컨테이너다.
       // 독립 페이지 호스트(레거시)는 startDrag에서 _dragPage가 호스트 자신으로
       // 해석되므로 기존 동작과 동일하다. 문서 배경 press는 startDrag에서 차단된다.
@@ -455,13 +456,14 @@ export class InsertController {
     // 가져서 삽입 불가능하다면 폴백을 실행해야 한다. 그렇지 않으면 안쪽 frame가
     // 거절된 후 부모 frame-only 컨테이너를 찾지 못하고 document로 폴백한다.
     const hasValidFrameCandidate = fullyHit.some(
-      el => el instanceof LayoutFrameElement && !el.lock && !el.items.some(i => i.type !== 'frame') && el.contentType !== 'table',
+      el => el instanceof LayoutFrameElement && !el.lock && el.visible !== false && !el.items.some(i => i.type !== 'frame') && el.contentType !== 'table',
     );
     if (!hasValidFrameCandidate) {
       const allFramees = scope.querySelectorAll<LayoutFrameElement>('x-layout-frame');
       for (const frame of allFramees) {
         if (candidates.has(frame)) continue; // 이미 hit test에서 처리됨
         if (frame.lock) continue;
+        if (frame.visible === false) continue;
         // editableRootId가 설정된 경우 root frame 내부의 frame만 후보로 검토
         if (rootFrame && !rootFrame.contains(frame)) continue;
         const items = frame.items;
@@ -506,6 +508,7 @@ export class InsertController {
       }
       if (el instanceof LayoutFrameElement) {
         if (el.lock) continue;
+        if (el.visible === false) continue;
         const items = el.items;
         const hasNonFrameChild = items.some(item => item.type !== 'frame');
         if (hasNonFrameChild) continue;
@@ -529,7 +532,7 @@ export class InsertController {
     ) {
       // editableRootId가 설정된 경우 root frame 내부에 완전히 포함되는지 확인.
       // root 밖으로 나가는 것을 방지한다.
-      if (rootFrame && !rootFrame.lock) {
+      if (rootFrame && !rootFrame.lock && rootFrame.visible !== false) {
         const rootRect = rootFrame.getBoundingClientRect();
         if (
           startX >= rootRect.left && endX <= rootRect.right &&

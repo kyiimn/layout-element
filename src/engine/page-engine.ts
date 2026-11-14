@@ -1123,6 +1123,8 @@ export class PageEngine {
       // 걸침 프레임은 면 경계를 넘어 그려지므로 일반 아이템에서 제외하고
       // 문서 레벨 `crossPagePrintSnippets`로 1회 추출한다(§12).
       if (frameEngine.crossPageSpan) continue;
+      // 방어 — 1차 게이트는 `FrameEngine.printPostData` (빈 배열 전파 차단).
+      if (frameEngine.visible === false) continue;
       data.push(...frameEngine.printPostData);
     }
     return data;
@@ -1305,7 +1307,11 @@ export class PageEngine {
    *   강제 실행한다. 걸침 해석이 끝난 뒤(스팬 프레임의 기하가 커진 뒤) 오버랩 목록은
    *   같지만 형제/foreign 오버레이의 `absRect`가 바뀐 경우 stale 래핑을 갱신한다.
    */
-  public refreshTextFrameOverlay(frameEngine: FrameEngine, force = false): void {
+  public refreshTextFrameOverlay(
+    frameEngine: FrameEngine,
+    force = false,
+    changed?: Set<string>,
+  ): void {
     const newOverlay = this.computeOverlayForTextFrame(frameEngine);
     const inheritStyle = this._buildInheritStyle(frameEngine.data, frameEngine.parent);
     for (const ce of frameEngine.childEngines) {
@@ -1326,10 +1332,55 @@ export class PageEngine {
           frameEngine.absTransformS,
         );
         ce.layoutText();
+        if (ce.id !== undefined) changed?.add(ce.id);
       } else if (!ce.hasLayoutCache) {
         ce.layoutText();
+        if (ce.id !== undefined) changed?.add(ce.id);
       }
     }
+  }
+
+  /**
+   * 페이지 전체 문단의 오버랩 문맥을 갱신한다.
+   *
+   * 표시/숨김 토글처럼 형제 후보 집합이 바뀌는 편집 경로에서 호출한다 —
+   * 오버랩 목록이 실제로 달라진 문단만 재래핑된다(참조 비교 스킵 유지).
+   *
+   * @param force - true면 오버랩 목록이 동일해도 전 문단을 재래핑한다
+   * @returns 재래핑된 textFrame 엔진 id 집합 (DOM 재렌더 범위)
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * frameEngine.visible = false;
+   * const changed = pageEngine.refreshAllTextFrameOverlays();
+   * ```
+   */
+  public refreshAllTextFrameOverlays(force = false): Set<string> {
+    const changed = new Set<string>();
+    this._refreshTextFrameOverlays(this._childFrameEngines, force, changed);
+    return changed;
+  }
+
+  /**
+   * 숨김 프레임(자신 또는 조상) 하위의 문단 엔진 id를 수집한다.
+   *
+   * 스레드 체인 배치(`StoryEngine.layoutThreads`)가 숨김 프레임이 텍스트를
+   * 소비하지 않도록 스킵 집합으로 소비한다 (docs/ENGINE.md §16).
+   *
+   * @returns 숨김 서브트리에 속한 textFrame 엔진 id 집합
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * const hidden = pageEngine.collectHiddenTextFrameIds();
+   * storyEngine.layoutThreads(stories, find, lookup, { skiptextFrameIds: hidden });
+   * ```
+   */
+  public collectHiddenTextFrameIds(): Set<string> {
+    const hidden = new Set<string>();
+    _collectHiddenTextFrameIdsInFramees(this._childFrameEngines, false, hidden);
+    return hidden;
   }
 
   /**
@@ -1344,16 +1395,20 @@ export class PageEngine {
    *
    * @param frameEngines - 갱신할 프레임 엔진 배열 (재귀 순회)
    */
-  private _refreshTextFrameOverlays(frameEngines: FrameEngine[], force = false): void {
+  private _refreshTextFrameOverlays(
+    frameEngines: FrameEngine[],
+    force = false,
+    changed?: Set<string>,
+  ): void {
     for (const be of frameEngines) {
-      this.refreshTextFrameOverlay(be, force);
+      this.refreshTextFrameOverlay(be, force, changed);
       for (const ce of be.childEngines) {
         if (ce instanceof TableEngine) {
           for (const rowEngine of ce.rowEngines) {
             for (const cellEngine of rowEngine.cellEngines) {
               const cellFrame = cellEngine.frameEngine;
               if (cellFrame) {
-                this._refreshTextFrameOverlays([cellFrame], force);
+                this._refreshTextFrameOverlays([cellFrame], force, changed);
               }
             }
           }
@@ -1361,7 +1416,7 @@ export class PageEngine {
       }
       const childFramees = be.childFrameEngines;
       if (childFramees.length > 0) {
-        this._refreshTextFrameOverlays(childFramees, force);
+        this._refreshTextFrameOverlays(childFramees, force, changed);
       }
     }
   }
@@ -1389,6 +1444,44 @@ export class PageEngine {
       paddingBottom: padBottom,
       paddingLeft: padLeft,
     };
+  }
+}
+
+/**
+ * 프레임 엔진 배열을 순회하며 숨김 서브트리에 속한 문단 엔진 id를 수집한다.
+ *
+ * `ancestorHidden`은 조상 프레임 중 하나라도 숨김이면 true — 하위 전부가
+ * 숨김 효과를 가진다 (docs/ENGINE.md §16, R-V2).
+ *
+ * @param frameEngines - 순회 대상 프레임 엔진 배열
+ * @param ancestorHidden - 조상 프레임 숨김 여부
+ * @param out - 수집 결과 집합 (in-place 갱신)
+ * @returns 없음
+ * @throws 없음
+ */
+function _collectHiddenTextFrameIdsInFramees(
+  frameEngines: FrameEngine[],
+  ancestorHidden: boolean,
+  out: Set<string>,
+): void {
+  for (const be of frameEngines) {
+    const hidden = ancestorHidden || be.visible === false;
+    if (hidden) {
+      for (const ce of be.childEngines) {
+        if (ce instanceof TextFrameEngine && ce.id !== undefined) out.add(ce.id);
+      }
+    }
+    for (const ce of be.childEngines) {
+      if (!(ce instanceof TableEngine)) continue;
+      for (const rowEngine of ce.rowEngines) {
+        for (const cellEngine of rowEngine.cellEngines) {
+          const cellFrame = cellEngine.frameEngine;
+          if (cellFrame) _collectHiddenTextFrameIdsInFramees([cellFrame], hidden, out);
+        }
+      }
+    }
+    const childFramees = be.childFrameEngines;
+    if (childFramees.length > 0) _collectHiddenTextFrameIdsInFramees(childFramees, hidden, out);
   }
 }
 

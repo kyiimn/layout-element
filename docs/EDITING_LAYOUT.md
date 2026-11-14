@@ -107,7 +107,7 @@ console.log(manager.layoutEditType); // 'move' | 'reparent'
 
 **필터 좁힘 시 선택 자동 해제**: `layoutEditMode` setter, `setEditableRoles()`, `setEditableFrameIds()`, `addEditableFrame()`, `removeEditableFrame()`, `setEditableRootId()` 호출 시, 필터 변경으로 인해 더 이상 `isFrameSelectable()`을 통과하지 못하게 된 선택된 frame는 자동으로 선택 해제된다. `layoutSelectionChange` 이벤트가 발생한다. 포커스된 textFrame의 부모 frame는 텍스트 편집 포커스 유지를 위해 보존된다.
 
-**기본적으로 모든 frame가 허용된다.** `layoutEditMode`만 켜고 `editableRoles`와 `editableFrameIds`를 모두 `null`로 두면 Root 제한(`setEditableRootId`)과 lock을 제외한 모든 frame가 편집·선택 가능하다. 편집을 막으려면 `layoutEditMode`를 `false`로 설정하거나, `editableRoles`/`editableFrameIds`를 지정해 허용 범위를 좁혀야 한다. frame의 `lock` 속성이 `true`이거나 조상 frame 중 하나라도 lock이면 해당 frame와 하위 요소는 항상 편집·선택 모두 불가이다.
+**기본적으로 모든 frame가 허용된다.** `layoutEditMode`만 켜고 `editableRoles`와 `editableFrameIds`를 모두 `null`로 두면 Root 제한(`setEditableRootId`)과 lock·숨김을 제외한 모든 frame가 편집·선택 가능하다. 편집을 막으려면 `layoutEditMode`를 `false`로 설정하거나, `editableRoles`/`editableFrameIds`를 지정해 허용 범위를 좁혀야 한다. frame의 `lock` 속성이 `true`이거나 조상 frame 중 하나라도 lock이면 해당 frame와 하위 요소는 항상 편집·선택 모두 불가이다. `visible === false`(숨김)도 동일하게 프레임과 하위 전체를 편집·선택·이벤트에서 제외한다.
 
 > **⚠️ 주의: `setEditableRoles`는 선택에도 영향을 준다**
 >
@@ -172,6 +172,7 @@ const editable = manager.isFrameEditable(frame); // boolean
 
 1. `layoutEditMode`가 `true`여야 한다.
 2. frame 자체 또는 조상 frame 중 lock이 설정된 것이 있으면 `false`를 반환한다. lock은 frame와 그 내부의 모든 하위 요소를 편집에서 제외한다.
+2-1. frame 자체 또는 조상 frame 중 숨김(`visible === false`)이 있으면 `false`를 반환한다. 숨김은 선택·드래그·리사이즈·텍스트/이미지 편집 진입 전부에서 제외된다 (`ENGINE.md` §16, R-V5).
 3. `editableRootId`가 지정된 경우, frame가 해당 Root frame 내부의 자손이어야 한다. Root frame 자체는 편집 불가하며 컨테이너 역할만 한다.
 4. `editableRoles`가 설정되어 있으면 frame의 `role`이 그 안에 포함되어야 한다.
 5. `editableFrameIds`가 설정되어 있으면 frame의 `id`가 그 안에 포함되어야 한다.
@@ -269,6 +270,7 @@ const selectable = manager.isFrameSelectable(frame); // boolean
 판별 규칙:
 
 1. frame 자체 또는 조상 frame 중 lock이 설정된 것이 있으면 `false`를 반환한다.
+1-1. frame 자체 또는 조상 frame 중 숨김(`visible === false`)이 있으면 `false`를 반환한다 — 숨김 프레임은 선택할 수 없다.
 2. 선택 전용 루트(`selectableRootId`)가 지정된 경우, frame가 해당 루트 내부의 자손이어야 한다. `null`이면 편집 루트(`editableRootId`)를 따른다.
 3. 선택 전용 role 필터(`selectableRoles`)가 설정되어 있으면 frame의 `role`이 그 안에 포함되어야 한다. **`null`이면 편집 필터(`editableRoles`)를 따른다 — 이때 `editableRoles`도 `null`이어야 모든 역할이 허용된다.** `editableRoles`가 `['none']`이면 `selectableRoles`가 `null`이어도 `role='none'`인 frame만 선택 가능하다.
 4. 선택 전용 ID 필터(`selectableFrameIds`)가 설정되어 있으면 frame의 `id`가 그 안에 포함되어야 한다. **`null`이면 편집 필터(`editableFrameIds`)를 따른다** — `editableFrameIds`도 `null`이어야 모든 ID가 허용된다.
@@ -2991,3 +2993,100 @@ lockup 데이터 계약·검증·연산 명세는 `ENGINE.md` § 15. 본 절은 
 5. `lockupId` 변경으로 `FrameEngine` 레이아웃 무효화 — 금지(`ENGINE.md` § 15.9).
 6. lockup 선택 시 개별 프레임 속성 편집 허용 — 금지.
 7. 혼합/다중 lockup 선택에 z 재정렬 적용 — 금지(무연산).
+
+---
+
+## 15. FRAME VISIBILITY (표시/숨김 — 편집·UI)
+
+엔진 계약(데이터·인쇄·오버랩·스레딩·불변식 V-1~V-6·DO NOT)은 `ENGINE.md` §16이
+단일 소스다. 이 절은 **편집 표면**의 계약만 소유한다.
+
+### 15.1 중앙 predicate (이벤트 차단)
+
+`lock`의 차단 구조를 그대로 계승한다. 신규 헬퍼
+`_isFrameOrAncestorHidden` / `_isAncestorHidden`가 DOM 조상 체인을 따라
+(표 셀 `<td>` 경유 포함) `LayoutFrameElement.visible === false`를 판정한다.
+
+| Predicate/메서드 | 차단 |
+|---|---|
+| `isFrameSelectable()` | 클릭 선택·마키·Tab 순회·컨텍스트 메뉴·`selectLayout` |
+| `isFrameEditable()` | 드래그·리사이즈·reparent |
+| `isTextFrameEditable()` | 텍스트 편집 진입·`editableText` 적용 |
+| `isImageEditable()` | 이미지 편집 진입 |
+| `selectLayout()`/`selectLayoutExclusive()` | id/요소 기반 프로그래매틱 선택(사이드바 포함) |
+| `focusImage()`/`focusTextFrame()` | 포커스 API (`focusTextFrame`은 hidden 검사를 신규 포함) |
+
+파급: `_flattenFramees`/`_flattenTextFrames`/`_flattenImages`/`_flattenTableFramees`,
+마키 교차(`_selectIntersectingFramees` → `isFrameSelectable`), `navigateByTab`,
+lockup 선택(멤버별 `selectLayout` → 숨김 멤버 제외)이 추가 코드 없이 차단된다.
+
+**LayoutEditController 사설 사본**: `_isFrameEditable()`이
+`manager.isFrameEditable(frame) || frame.editableLayout`이므로 stale
+`editableLayout=true`가 predicate를 우회한다 — 같은 자리에
+`_isFrameOrAncestorHidden`을 병합한다(`<td>` 경유 프레임 포함 DOM 체인 전체).
+
+**직접 검사 우회 경로**(lock과 항상 같은 자리):
+
+| 파일 | 지점 |
+|---|---|
+| `place-gun-controller.ts` | `handleFrameMouseDown`·`_findPatternContainer`·`_updatePreview` |
+| `insert-controller.ts` | 삽입 컨테이너 후보 열거 전부 |
+| `layout-edit-controller.ts` | `_isFrameHostCandidate`(reparent 컨테이너) |
+| `thread-link-controller.ts` | `_isLocked`(스레드 연결 대상) |
+| `td.element.ts` | `locked` 게터 — 자신/조상 숨김도 잠금 취급(셀 드래그·선택 경로) |
+| `frame.element.ts` | `_onLayoutMouseEnter`(호버 차단) |
+
+### 15.2 토글 시점 편집 상태 정리 (원자성)
+
+`LayoutFrameElement.set visible` 1회 호출 안에서 순서대로 완결한다.
+
+1. 엔진 데이터 동기화(`_syncEngineFrameData`)
+2. 편집 상태 정리(`EditManager._applyVisibilitySideEffects([frame])`):
+   진행 중 드래그/리사이즈 취소(ESC와 동일 경로) → 대상 하위 텍스트 포커스 blur →
+   대상 하위 이미지 포커스 blur → `_lastFocusedFrame` 폴백 해제 →
+   `_pruneSelectionsInSubtrees`(포커스 예외 없이 숨김 대상 선택 제거) →
+   `_applyEditableLayoutToAllFramees`(숨김 프레임은 `editable-layout` 미부여)
+3. 문서 범위 오버레이 갱신 + **변경된 문단만** 재렌더(`ENGINE.md` §16.5)
+4. `layout()` — `_applyStyle`의 `display: none|inline-block` 토글
+5. 스레드 재배치 예약(`renderSources=true`) + 연결선 즉시 갱신
+6. `framePropertyChange { property:'visible' }` 1회
+
+역방향(`false → true`)은 정리 단계가 no-op이고 오버레이/재렌더·display 복원만
+수행한다. 값이 동일하면 이벤트도 발생하지 않는다.
+
+### 15.3 화면 · 히트테스트
+
+- `display: none`이 프레임 host에 적용되어 하위 전체(중첩·문단·이미지·표·셀·
+  리사이즈 핸들·히트 레이어)가 함께 제거된다. DOM에는 남는다(V-1).
+- 브라우저 히트테스트가 자연 차단되어 숨김 자리 클릭은 하단 프레임으로 투과한다.
+- `render()` 상단 렌더 스킵은 v1 미적용 — display:none만으로 화면 제외가 완결되고,
+  `render()`의 텍스트 커밋·이미지 feed 부수 효과를 건드리지 않는다.
+
+### 15.4 공개 API · 이벤트 · undo · 사이드바
+
+- `EditManager.setFrameVisibility(frameIds, visible): boolean` — 프레임별 `visible`
+  setter 경유(정리·이벤트 포함). 불명 id는 스킵, 하나라도 변경되면 `true`,
+  무변경/전원 미발견이면 `false`(문서·이벤트·선택 무변경).
+- 이벤트: `framePropertyChange` `{ property:'visible', oldValue, newValue }`
+  (`boolean`, 기본 `true`). 값 동일·attribute 경로 미발화
+  (`EDITING_EVENTS.md` §9.1). 호스트 rAF 병합·JSON dedupe가 1 undo 스텝을 만든다.
+- **조회 API 없음** — 사이드바는 `pageData`에서 `frame.visible !== false`를 파생한다.
+- 사이드바(`apps/layout-ui` 프레임 탭): 행 Eye/EyeOff 토글 → `setFrameVisibility`,
+  숨김 행 `opacity-60`, DnD 드래그 원 금지, 행 클릭은 엔진 게이트가 `false`를
+  반환해 선택 no-op. lockup 헤더는 `memberFrameIds` 전체 일괄, 걸침 유입 행은
+  소유면 프레임 id로 적용한다. 숨김 행의 삭제 버튼은 렌더를 유지하지만 삭제는
+  기존 선택 경로에 종속된다(선택 불가 → 확인 요청 미발행).
+- lockup: 가시성은 프레임 단위 속성 — 멤버 일부만 숨길 수 있다. lockup 선택은
+  숨김 멤버를 제외하고, lockup 단위 이동·z는 전 멤버에 계속 적용된다(데이터 무결성).
+- 걸침: `visible`은 소유면 FrameData 1곳에 존재하고 스팬 전체(상대면 연속부 포함)에
+  일괄 적용된다. 상대면 유입 행의 눈 토글도 소유면 프레임 id를 쓴다.
+
+### 15.5 DO NOT
+
+1. 숨김 대상을 선택 집합에 남기기 — 금지(`_pruneUnselectableSelections`의 포커스
+   예외에 기대지 말고 `_pruneSelectionsInSubtrees`로 명시 프룬).
+2. 페이지 전체 문단 `markStructureChangedAndFlushRender` — 금지(엔진이 반환한
+   변경 id만 재렌더).
+3. 토글 정리를 호스트로 이관 — 금지(V-5).
+4. `visible`을 attribute/`hidden`으로 구현 — 금지.
+5. 스레드 재배치를 `renderSources=false`로 예약 — 금지(숨김 해제 프레임이 빈칸).

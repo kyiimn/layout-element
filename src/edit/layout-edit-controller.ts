@@ -382,8 +382,47 @@ export class LayoutEditController {
   private _isFrameEditable(frame: LayoutFrameElement): boolean {
     const manager = this._manager;
     if (this._isFrameOrAncestorLocked(frame)) return false;
+    if (this._isFrameOrAncestorHidden(frame)) return false;
     if (!this._isWithinEditableRoot(frame)) return false;
     return manager.isFrameEditable(frame) || frame.editableLayout;
+  }
+
+  /**
+   * frame 자체 또는 조상 frame 중 숨김(`visible === false`)이 있는지 확인한다.
+   *
+   * stale `editableLayout` 속성이 true로 남아 Manager predicate를 우회하는
+   * 경로를 차단한다 (docs/EDITING_LAYOUT.md §15).
+   *
+   * @param frame - 판정 대상 프레임
+   * @returns 숨김이 있으면 true
+   * @throws 없음
+   */
+  private _isFrameOrAncestorHidden(frame: LayoutFrameElement): boolean {
+    // 표 셀(`<td>`) 경유 프레임을 놓치지 않도록 DOM 조상 체인 전체를 오른다 —
+    // `frame.parentElement`만 따라가면 td에서 끊긴다 (docs/EDITING_LAYOUT.md §15, R-V2).
+    let current: Element | null = frame;
+    while (current) {
+      if (current instanceof LayoutFrameElement && current.visible === false) return true;
+      current = current.parentElement;
+    }
+    return false;
+  }
+
+  /**
+   * 숨김 대상 서브트리에 걸린 진행 중 드래그/리사이즈를 취소한다.
+   *
+   * ESC 취소와 동일한 복구 경로(`_cancelAllDrags`)로 종료한다 — 사이드바
+   * 토글이 이벤트 루프 안에서 발생할 때의 원자적 정리 (docs/EDITING_LAYOUT.md §15).
+   *
+   * @param frames - 표시 상태가 변경된 프레임 목록
+   * @returns 없음
+   * @throws 없음
+   */
+  cancelActiveGesturesInSubtrees(frames: readonly LayoutFrameElement[]): void {
+    const active = this._activeDragFrame ?? this._activeResizeFrame;
+    if (!active) return;
+    const inSubtree = frames.some((frame) => frame === active || frame.contains(active));
+    if (inSubtree) this._cancelAllDrags();
   }
 
   /**
@@ -4110,6 +4149,7 @@ export class LayoutEditController {
    */
   private _isFrameHostCandidate(el: LayoutFrameElement, rootFrame: LayoutFrameElement | null): boolean {
     if (el.lock) return false;
+    if (el.visible === false) return false;
     if (el.items.some(item => item.type !== 'frame')) return false;
     if (el.contentType === 'table') return false;
     if (rootFrame && !rootFrame.contains(el)) return false;

@@ -45,7 +45,7 @@ declare module 'react' {
         LayoutPageElement> & {
           onTextOverflow?: (e: Event) => void;
         };
-      'x-layout-frame': DetailedHTMLProps<HTMLAttributes<LayoutFrameElement> & { data?: FrameData; role?: FrameRole; contentUid?: string; groupMember?: string[]; priority?: number; lock?: boolean; }, LayoutFrameElement>;
+      'x-layout-frame': DetailedHTMLProps<HTMLAttributes<LayoutFrameElement> & { data?: FrameData; role?: FrameRole; contentUid?: string; groupMember?: string[]; priority?: number; lock?: boolean; visible?: boolean; }, LayoutFrameElement>;
       'x-layout-guide-column': DetailedHTMLProps<HTMLAttributes<LayoutGuideColumnElement> & { data?: GuideColumnData; }, LayoutGuideColumnElement>;
       'x-layout-column': DetailedHTMLProps<HTMLAttributes<LayoutColumnElement> & { data?: TextFrameData; }, LayoutColumnElement>;
       'x-layout-image': DetailedHTMLProps<HTMLAttributes<LayoutImageElement> & { data?: ImageData; }, LayoutImageElement>;

@@ -81,7 +81,7 @@ export class LayoutTableCellElement extends HTMLElement {
   get locked(): boolean {
     let el: Element | null = this.parentElement;
     while (el) {
-      if (el instanceof LayoutFrameElement && el.lock) return true;
+      if (el instanceof LayoutFrameElement && (el.lock || el.visible === false)) return true;
       el = el.parentElement;
     }
     return false;

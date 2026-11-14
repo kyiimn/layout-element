@@ -164,6 +164,8 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   private _threadRelayoutFlushing = false;
   /** 예약된 flush 중 force(지오메트리 변경) 요청 여부 — 소스와 함께 이월된다. */
   private _threadRelayoutForce = false;
+  /** 표시/숨김 토글처럼 소스 프레임도 재렌더해야 하는 요청인지. */
+  private _threadRelayoutRenderSources = false;
 
   /**
    * 독립 루트용 암묵 문서 엔진. 문서 요소 아래가 아닌 페이지가 stories를
@@ -799,6 +801,8 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       if (fromFrame === null || toFrame === null) continue;
       const fromPage = this._threadPageOf(fromFrame);
       const toPage = this._threadPageOf(toFrame);
+      // 숨김 프레임(자신 또는 조상) 세그먼트는 생략한다 — parked 생략과 동일한 필터.
+      if (this._isThreadFrameHidden(fromFrame) || this._isThreadFrameHidden(toFrame)) continue;
       const fromPoint = this._threadPortPoint(fromFrame, 'out');
       const toPoint = this._threadPortPoint(toFrame, 'in');
       if (fromPoint === null || toPoint === null) continue;
@@ -809,6 +813,25 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
         this._drawThreadSegment(layer, fromPoint, toPoint);
       }
     }
+  }
+
+  /**
+   * 프레임 자신 또는 조상 프레임이 숨김인지 판정한다 (연결선 세그먼트 유효성).
+   *
+   * `display: none` 하위의 프레임은 엔진 좌표가 남아 있어 세그먼트가 허공에
+   * 그려질 수 있으므로 DOM 조상 체인으로 판정한다 (docs/EDITING_LAYOUT.md §15, R-V2).
+   *
+   * @param frame - 판정 대상 프레임 요소
+   * @returns 숨김이면 true
+   * @throws 없음
+   */
+  private _isThreadFrameHidden(frame: Element): boolean {
+    let current: Element | null = frame;
+    while (current) {
+      if (current.localName === 'x-layout-frame' && (current as LayoutFrameElement).visible === false) return true;
+      current = current.parentElement;
+    }
+    return false;
   }
 
   /**
@@ -1025,11 +1048,16 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    *
    * @param sourcetextFrameId - 편집이 발생한 스레드 프레임 id
    * @param force - 변경 감지 스킵을 우회해 전체 재배치 (프레임 리사이즈 등 지오메트리 변경)
+   * @param renderSources - 소스 프레임도 재렌더 (가시성 토글 — §8.3)
    */
-  requestThreadRelayout(sourcetextFrameId: string, force: boolean = false): void {
+  requestThreadRelayout(
+    sourcetextFrameId: string,
+    force: boolean = false,
+    renderSources: boolean = false,
+  ): void {
     const docEl = this._findDocumentElement();
     if (docEl) {
-      docEl.requestThreadRelayout(sourcetextFrameId, force);
+      docEl.requestThreadRelayout(sourcetextFrameId, force, renderSources);
       return;
     }
     if (!this._threads || this._threads.length === 0) return;
@@ -1037,14 +1065,18 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       const sources = new Set<string>();
       this._threadRelayoutSources = sources;
       this._threadRelayoutForce = force;
+      this._threadRelayoutRenderSources = renderSources;
       queueMicrotask(() => {
         const carryForce = this._threadRelayoutForce;
+        const carryRenderSources = this._threadRelayoutRenderSources;
         this._threadRelayoutSources = null;
         this._threadRelayoutForce = false;
-        this._flushThreadRelayout(sources, carryForce);
+        this._threadRelayoutRenderSources = false;
+        this._flushThreadRelayout(sources, carryForce, carryRenderSources);
       });
-    } else if (force) {
-      this._threadRelayoutForce = true;
+    } else {
+      if (force) this._threadRelayoutForce = true;
+      if (renderSources) this._threadRelayoutRenderSources = true;
     }
     this._threadRelayoutSources.add(sourcetextFrameId);
   }
@@ -1056,12 +1088,17 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    *
    * @param sources - 편집이 발생한 프레임 id 집합
    * @param force - 변경 감지 스킵 우회 여부
+   * @param renderSources - 소스 프레임도 재렌더할지 여부
    */
-  private _flushThreadRelayout(sources: Set<string>, force: boolean = false): void {
+  private _flushThreadRelayout(
+    sources: Set<string>,
+    force: boolean = false,
+    renderSources: boolean = false,
+  ): void {
     if (this._threadRelayoutFlushing) return;
     this._threadRelayoutFlushing = true;
     try {
-      flushThreadRelayout(this._threadRelayoutContext(), sources, force);
+      flushThreadRelayout(this._threadRelayoutContext(), sources, force, renderSources);
     } finally {
       this._threadRelayoutFlushing = false;
     }

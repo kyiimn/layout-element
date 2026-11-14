@@ -427,6 +427,7 @@ class LayoutFrameElement extends HTMLElement
 | `groupMember` | `string[]` | — | 그룹 멤버 ID 배열. |
 | `priority` | `number` | — | 정렬 우선순위. |
 | `lock` | `boolean` | — | 편집 잠금. |
+| `visible` | `boolean` | — | 표시 여부 (기본 `true`). `false`면 화면 렌더링·인쇄 데이터·오버랩 회피·편집 이벤트에서 프레임과 하위 전체가 제외된다. **omit-when-true** — 표시 상태는 데이터에 키를 방출하지 않는다 (`ENGINE.md` §16). |
 | `editableLayout` | `boolean` | — | 레이아웃 편집 가능 여부. |
 | `inheritStyle` (set) | `InheritStyle \| undefined` | — | 부모에서 전파받은 캐스케이드 스타일. |
 
@@ -457,6 +458,7 @@ class LayoutFrameElement extends HTMLElement
 - `_rebuildingChildren` 플래그로 reconcile 중 자식의 중복 layout/render를 억제합니다.
 - `lock: true`면 frame 자신과 모든 자손이 편집에서 제외됩니다 (drag/resize/text edit 모두).
 - `data.lock === true`일 때만 잠금으로 설정됩니다. `data.lock`이 `undefined` 또는 `false`이면 기존 잠금 상태와 무관하게 **잠금이 해제**됩니다. (role 전환 등으로 `setFrameLockDeep(false)`가 `delete next.lock`을 수행해 `data.lock`이 `undefined`가 되는 경우를 안전하게 처리하기 위함입니다.)
+- `data.visible !== false`는 표시(true)로 정규화됩니다. `data.visible === false`만 숨김이며, 키 부재(레거시 문서)는 표시로 해석됩니다.
 
 #### 예제
 
@@ -500,6 +502,9 @@ DOM과 어긋납니다 — 자식 변이 감시는 `_rebuildingChildren` 플래�
 | `hovered` | `boolean` | 호버 상태. |
 | `editable-layout` | `boolean` | 편집 가능 상태. |
 | `border` | `boolean` | `borderColor` 설정 시 자동 부여. |
+
+> `visible`은 **HTML attribute가 아니다** — JS 프로퍼티 + 데이터 필드 전용이다
+> (`observedAttributes` 미등록). 내장 `HTMLElement.hidden`과도 무관하다.
 
 ---
 
@@ -4090,9 +4095,27 @@ type LockupValidationResult =
 | `pruneLockups()` | 멤버<2/orphan 엔트리 prune + 1회 커밋 |
 | `reorderLayoutsToPosition(frameIds, parentId, anchor)` | 같은 부모 z 재정렬(트리 DnD). 성공 시 커밋·`zOrderChange` 1회, no-op/검증 실패 `false` |
 | `normalizeZOrder(parentId?)` | z 단편화 정리(명시 커맨드). 앵커 고정 구간 압축, 변경 시 커밋·`zOrderChange('normalize')` 1회 |
+| `setFrameVisibility(frameIds, visible)` | 프레임 표시/숨김 일괄 변경 (사이드바 눈 토글). 프레임별 `framePropertyChange` 1회. 변경 없으면 `false` |
 
 모든 구조 변경은 **문서 1회 커밋 → `lockupChange` 1회**다. 검증 실패 시 문서를
 변경하지 않고 `null`/`false`를 반환한다.
+
+#### `setFrameVisibility(frameIds, visible)`
+
+```ts
+setFrameVisibility(frameIds: readonly string[], visible: boolean): boolean;
+```
+
+프레임(들)의 표시/숨김을 일괄 변경한다 (`EDITING_LAYOUT.md` §15). 각 프레임의
+`visible` setter를 경유하므로 표시 상태 변경 → 편집 상태 정리(선택 프룬·blur·
+드래그 취소) → `framePropertyChange { property:'visible' }` 발화가 프레임별
+1회씩 일어난다. 불명 id는 스킵하며, 하나라도 실제 변경되면 `true`를 반환한다.
+조회 API(`getFrameVisibility`)는 없다 — 사이드바는 `pageData`에서 파생한다.
+
+데이터·인쇄·오버랩·스레딩 계약과 불변식(V-1~V-6)은 `ENGINE.md` §16, 편집 게이트·
+토글 정리·사이드바 상호작용은 `EDITING_LAYOUT.md` §15, 스레딩 세부는
+`TEXT_ENGINE.md` §28.7이 단일 소스다. 숨김 프레임은 데이터/엔진 트리/DOM에서
+제거되지 않으며, `printPostData`·오버랩·편집 이벤트에서만 게이트로 제외된다.
 
 #### `reorderLayoutsToPosition(frameIds, parentId, anchor)`
 

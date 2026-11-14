@@ -97,6 +97,14 @@ export type LockupOrderKey = {
  */
 export interface OverlayCandidate extends WrapModeCandidate {
   /**
+   * 표시 여부 (`FrameEngine.visible`). `false`(숨김) 후보는 회피 대상에서
+   * 제외된다 — 화면 미표시 = 인쇄 미참여 = 워프 미참여 (docs/ENGINE.md §16, V-4).
+   *
+   * `TransientOverlay`(foreign/스팬 원격 뷰)도 소스 프레임의 `visible`을
+   * 위임하므로 숨김 소스는 동일하게 제외된다.
+   */
+  readonly visible?: boolean;
+  /**
    * 후보의 오버랩 순서용 z — **렌더 z**(`renderZIndex`, 선언 z에 단조 +1).
    *
    * 배경(페이지 `:host`, z=0) 위 배치를 위해 선언 z에 +1을 일괄 적용한 값이다.
@@ -201,7 +209,9 @@ export function filterOverlayCandidates<T extends OverlayCandidate>(
   consumer: OverlayConsumer,
   candidates: readonly T[],
 ): T[] {
-  let overlay = candidates.filter(e => isOverlayAbove(e, consumer));
+  let overlay = candidates.filter(e => e.visible !== false);
+
+  overlay = overlay.filter(e => isOverlayAbove(e, consumer));
 
   overlay = overlay.filter(e => getOverlayWrapMode(e) !== "none");
 

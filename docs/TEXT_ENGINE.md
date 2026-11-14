@@ -2697,3 +2697,24 @@ setter(독립 페이지는 `LayoutPageElement.stories` setter)가 담당한다. 
 히스토리(`pageData`에 stories 포함)와 포트/연결선 UI 갱신의 단일 신호.
 검증: `verify-thread-link.mjs`(52항목 — 연산 의미론/불변성/엔진 재배치/공존) +
 `verify-threading.mjs`/`verify-chain-split.mjs`/threading-browser 계열 전수 PASS.
+
+#### 표시/숨김 프레임 (visibility — 숨김은 텍스트를 소비하지 않는다)
+
+엔진 계약 요약은 `ENGINE.md` §16.6, 편집 표면은 `EDITING_LAYOUT.md` §15가
+소유한다. 스레딩 관점의 핵심만 여기 기록한다.
+
+- **스킵 집합**: `StoryLayoutOptions.skiptextFrameIds` — `DocumentEngine._layoutThreads`가
+  `PageEngine.collectHiddenTextFrameIds()`(자신/조상 숨김 서브트리)를 합산해 전달한다.
+- **0자 배치**: 숨김 프레임은 `contentFrom` 유지 + `tailClampFrom = contentFrom`으로
+  배치를 끊는다(소비 0, tail=시작점). `textContent`를 비우지 않아 head가 story
+  소스인 경로에서도 story가 소실되지 않는다.
+- **시그니처**: 스킵 집합은 `_skipSigByThread`로 배치 입력에 포함한다 — 토글이
+  `_threadInputUnchanged`에 감지되지 않는 것을 막는다.
+- **경계 금칙 교정**: 숨김 프레임을 건너뛰고 직전 **가시** 프레임과 교정하며,
+  이동한 시작점을 사이 숨김 프레임들에 재적용한다(`contentFromChain` 동기).
+- **재렌더**: `requestThreadRelayout(id, force=true, renderSources=true)` —
+  `renderSources`가 "소스는 편집 파이프라인이 렌더했다"는 스킵을 우회해 숨김 해제
+  프레임 자신도 DOM 렌더한다. 컨테이너에 여러 스토리 문단이 있으면 전부 예약한다.
+- **무변경**: `stories[].content`·소속·`memberIds`·lockup 레지스트리. 용량 감소는
+  가시 tail의 overset으로만 나타난다.
+- **연결선**: 페이지/문서 레벨 세그먼트 모두 자신·조상 숨김이면 생략한다.

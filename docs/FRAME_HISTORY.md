@@ -730,3 +730,128 @@ setter(숫자 대입 원시)만 제공했다. 이로 인한 결함:
 
 신규 케이스: 포화 가드 5건(중간·최상단·최하단, 하향 대체/거부), 정리 7건
 (압축·앵커·동률 스킵·lockup 원자·parent 스코프·예약 z·중첩).
+
+---
+
+## 9. Frame visibility (표시/숨김) 이력 (2026-11-14)
+
+### 9.1 배경
+
+설계 문서(현재 `docs/ENGINE.md` §16 · `docs/EDITING_LAYOUT.md` §15 ·
+`docs/TEXT_ENGINE.md` §28.7 · `docs/EDITING_EVENTS.md` §9.1로 흡수)의 P1~P5를
+단일 릴리스로 구현했다. 숨김은 **문서에서 잠시 제외**하는 의미론이며
+`lock`(편집만 차단)과 독립적으로 공존한다. 데이터는 `FrameData.visible`(기본 `true`,
+**omit-when-true**) 하나이고, 제외는 5개 소비 지점의 게이트로만 수행한다 —
+(a) DOM `display` (b) `printPostData` 조립 (c) 오버랩 대상 열거 (d) 스레드 체인 배치
+(e) 편집 predicate. 엔진 트리·`children`·DOM 구조는 불변이다 (V-1).
+
+### 9.2 구현 범위
+
+| 페이즈 | 내용 |
+|---|---|
+| P1 | `FrameData.visible`·`FrameEngine.visible`(+omit-when-true 정규화), `printPostData` 상단 가드, `PageEngine` 방어 continue, `overlayElements` 후보 필터(`overlay-filter.ts`), `crossPagePrintSnippets` 스킵, `_applyStyle` display 토글 |
+| P2 | `_isFrameOrAncestorHidden`/`_isAncestorHidden` predicate 배선(선택·편집·텍스트/이미지 진입), LEC 사설 사본 + reparent 컨테이너 게이트, place-gun/insert/thread-link/td `locked` 우회 게이트, `_applyVisibilitySideEffects`(선택 프룬·blur·드래그 취소·`editable-layout` 재적용), `EditManager.setFrameVisibility`, `framePropertyChange` `'visible'`(boolean 유니온), React `LayoutFrameProps.visible` |
+| P3 | `StoryLayoutOptions.skiptextFrameIds` + `_layoutOneThread` 숨김 스킵(0자 clamp 배치 — 소비 0/tail=시작점), `PageEngine.collectHiddenTextFrameIds`, 토글 시 스레드 재배치, 커넥터 숨김 세그먼트 생략 |
+| P4 | 사이드바 프레임 탭 눈(Eye) 토글 — 모델 `visible` 파생(lockup 전멤버 AND, span-inbound 소유면 상태), 행 버튼·숨김 행 `opacity-60`, lockup 헤더 일괄 토글 |
+| P5 | 검증 스크립트·문서 갱신 |
+
+### 9.3 설계 대비 확정 편차
+
+1. **오버랩 캐시 무효화를 위해 `_generation`을 올린다.** 흡수 전 설계 문서 §3.1은 "기하는
+   불변이라 `_generation`을 올리지 않는다"고 적었으나, 형제 `overlayElements` 캐시가
+   형제 generation 합계를 키로 쓰므로 가시성 변경을 generation에 반영하지 않으면
+   숨김 이미지 주위의 워프 갭이 해제되지 않는다 (V-4 위반). `FrameEngine.visible`
+   setter와 `data` setter의 cacheInvalidating 조건 모두 가시성 변화를 포함한다.
+2. **스레드 숨김은 `textContent` 소거 대신 0자 clamp 배치로 처리한다.** head
+   `textContent`가 story 소스로 쓰이는 경로(`thread.content` 부재)에서 숨김이 story를
+   소실시키지 않도록, `tailClampFrom = contentFrom`으로 배치를 0자에서 끊는다. 결과는
+   "소비 0 + tail=시작점"이며 story 데이터·소속은 무변경이다 — `release-thread-frames`의
+   `keepMembership` 옵션은 불필요해 추가하지 않았다.
+3. **숨김 스킵 집합은 배치 입력 시그니처에 포함한다.** `_threadInputUnchanged`는
+   `textContent`·`contentFrom`만 비교하므로 토글을 감지하지 못한다. `_skipSigByThread`
+   서명 비교가 토글 시 재배치를 강제한다.
+4. **`visible`은 HTML attribute가 아니다.** `observedAttributes` 미변경, `HTMLElement.hidden`
+   미사용 (UA `display:none`이 host 인라인 display에 약함).
+5. **사이드바 숨김 행의 삭제 버튼은 렌더를 유지하지만 삭제는 선택 경로에 종속된다.**
+   숨김 프레임은 선택 불가(R-V5)이므로 `selectLayoutExclusive`가 `false`를 반환하면
+   확인 요청이 발행되지 않는다 — 행 클릭·삭제 모두 무해한 no-op이다.
+
+### 9.4 검증
+
+| 게이트 | 결과 |
+|---|---|
+| `packages/layout-element` `pnpm tsc --noEmit` | clean |
+| `apps/layout-ui` `pnpm tsc --noEmit` | clean (dist d.ts 재생성 후) |
+| `scripts/verify-frame-visibility.mjs` | 34/34 (V-1 바이트 왕복·V-2 이미지/표 셀·V-12 복제·걸침 foreign overlay 포함) |
+| `scripts/verify-frame-visibility-browser.mjs` | 57/57 (V-4~V-9·V-11~V-13 + 면 걸침 상대 면 DOM 재래핑·크로스페이지 연결선·다중 스토리 컨테이너) |
+| vitest (layout-ui frame-tree 3 파일) | 47/47 |
+| `verify-engine-node.mjs` · `verify-engine-dom-free.mjs` | 35/35 · PASS |
+| `verify-threading.mjs` · `verify-thread-link.mjs` · `verify-thread-blank-lines.mjs` | 165 · 60 · 24 |
+| `verify-lockup.mjs` · `verify-lockup-edit.mjs` | 80 · 66 |
+| `verify-document-edit.mjs` · `verify-alt-drag-clone.mjs` | 55 · 35 |
+| `verify-cross-page-overlap.mjs` · `verify-cross-page-threading.mjs` | 6 · 17 |
+| `verify-thread-link-drag.mjs` · `verify-thread-connector.mjs` · `verify-thread-port.mjs` | ALL PASS |
+| `verify-caret-parking.mjs` · `verify-image-edit-mode.mjs` | 50 · 64 |
+
+신규 케이스: omit-when-true·왕복 4건, print 제외 9건(이미지·표 셀 포함), round-trip
+6건, 오버랩 제외 2건, 걸침 스니펫 2건, 스레딩 재분배 4건, 복제 3건 / 브라우저 — 화면
+제외 5건, 클릭 투과 2건, 이벤트 차단 11건(Tab·마키 포함), 토글 정리 8건, 오버랩
+리플로우 3건, 스레드 동적 토글 3건, 면 걸침 상대 면 DOM 재래핑 3건, 크로스페이지
+연결선 4건, 다중 스토리 컨테이너 2건, Alt+드래그 복제 2건, lockup 3건, undo 5건,
+런타임 에러 0.
+
+후속 메모 반영: `overlay-filter.ts`의 `TransientOverlay` 미제공 주석을 위임 구현에
+맞게 정정했고, `_requestThreadRelayoutForVisibility`의 조기 `return`을 제거해 한
+컨테이너에 서로 다른 스토리의 문단이 있어도 전 스토리가 재배치 예약된다(마이크로태스크
+합산). 브라우저 검증이 예약 소스 집합(`tca`,`tcb`)을 직접 확인한다.
+
+후속 검증 중 `verify-cross-page-render-browser.mjs`의 G-5 2건은 **HEAD 워크트리에서도
+동일하게 실패하는 사전 실패**로 확인했다(본 기능 변경과 무관 — 스팬 z=0 픽스처의
+foreign 쌍 조건). 사전 실패는 별도 기록하며 본 이력의 수용 기준에는 포함하지 않는다.
+
+브라우저 검증에서 발견·수정한 결함 1건: 숨김 토글 시 선택 프룬이
+`_pruneUnselectableSelections`의 "포커스된 프레임 보존" 예외(`_lastFocusedFrame`
+폴백)에 걸려 숨김 프레임이 선택에 남았다. `_applyVisibilitySideEffects`가
+`_lastFocusedFrame`을 끊고 `_pruneSelectionsInSubtrees`로 포커스 예외 없이
+프룬하도록 보완했다.
+
+### 9.5 검증 보고서 대응 (2026-11-14 후속)
+
+외부 검증 보고서의 항목을 코드로 재확인해 다음과 같이 처리했다.
+
+| 보고 항목 | 판정 | 조치 |
+|---|---|---|
+| 스레드 숨김 해제 후 화면 빈칸 (V-9) | **확인 — 실제 결함** | `flushThreadRelayout`에 `renderSources` 추가. 가시성 토글은 `requestThreadRelayout(id, true, true)`로 소스도 재렌더한다. 브라우저 V-9(DOM↔엔진 글자 수 일치)가 회귀를 잡는다. |
+| 스레드 중간 숨김 시 경계 금칙 교정 실패 | **확인** | `_boundaryCorrection`의 상대를 직전 **가시** 프레임으로 탐색하고, 교정으로 이동한 시작점을 사이 숨김 프레임들에 재적용한다. |
+| 걸침·foreign overlay가 숨김을 무시 (V-4) | **확인** | `TransientOverlay.visible` 소스 위임 + `overlayElements` 상위 오버레이 경로에도 `visible` 필터. 문서 범위 `refreshAllTextFrameOverlays`로 상대 면 문단 재래핑. Node #9가 검증. |
+| 문서 레벨 스레드 연결선 숨김 미가드 | **확인** | `LayoutDocumentElement.refreshThreadConnectors`에 프레임/조상 숨김 가드, 페이지·문서 연결선 모두 조상 숨김 판정. `visible` 세터가 연결선을 즉시 갱신. 호스트 `threadRevision`도 `visible`에서 갱신. |
+| 페이지 전체 문단 재렌더(`_rerenderPageTextFrames`) | **확인 — 성능 계약 위반** | 제거. `refreshAllTextFrameOverlays`가 반환하는 실제 재래핑 문단 id만 `markStructureChangedAndFlushRender`한다. |
+| 표 셀 관통 조상 숨김 판정 누락 (LEC) | **확인** | `_isFrameOrAncestorHidden`가 `<td>`를 넘어 DOM 조상 체인 전체를 순회. |
+| Lockup 부분 숨김 토글 불능 | **불일치 — 코드에 없음** | 현 구현은 `setFrameVisibility(targetIds, !node.visible)`로 묶음 행 상태를 사용한다(첫 멤버 상태 아님). 보고서가 참조한 `!frame.visible`/`LockupTreeItem`은 현재 코드에 존재하지 않는다. |
+| V-1 `snapshot-layout.mjs` 미수행 | **부분 불일치** | 세션에서 HEAD 워크트리 대비 snapshot diff 0을 확인했고, 스크립트에는 표시 문서 직렬화 **바이트 왕복 동일** 검사를 추가했다. |
+| V-11/V-13 매트릭스 설명 | **불일치** | V-11은 lockup 부분 숨김 선택 제외, V-13은 문서 data 복원(undo 경로)으로 구현·검증되어 있다. |
+
+후속 검증: Node 34/34, 브라우저 48/48, `verify-threading` 165, `verify-thread-link` 60,
+`verify-thread-link-drag`/`connector`/`port` ALL PASS, `verify-lockup-overlap` 53,
+`verify-cross-page-*` 17/14/17, `verify-alt-drag-clone` 35, `verify-image-edit-mode` 64,
+`verify-caret-parking` 50, layout-ui vitest 47/47 (전체 220).
+
+### 9.6 검증 시나리오 ID (흡수 전 설계 문서 §12 승계)
+
+| ID | 계층 | 기대 |
+|---|---|---|
+| V-1 | Node | 표시 문서 직렬화 byte-identity (omit-when-true) |
+| V-2 | Node | `printPostData` 제외 — 중첩·표 셀 내부·이미지·테두리/배경 |
+| V-3 | Node | 숨김 걸침 `crossPagePrintSnippets` 0건 |
+| V-4 | Browser | 화면 제외 — host `display:none`, 하위 미페인트, 상대 면 재래핑 |
+| V-5 | Browser | 클릭 투과 — 숨김 상단 클릭이 하단 프레임 선택 |
+| V-6 | Browser | 이벤트 차단 — 드래그·리사이즈·편집 진입·호버·Tab·마키 제외 |
+| V-7 | Browser | 토글 정리 — 선택 프룬·포커스 blur·`layoutSelectionChange` 1회 |
+| V-8 | Browser | 오버랩 재유동 — 워프 갭 소멸, 재표시 복원 |
+| V-9 | Node+Browser | 스레드 재분배 — 숨김 mid 0자, 재표시 DOM↔엔진 일치 |
+| V-10 | Node | 데이터 round-trip — `visible:false` 보존·구조 불변 |
+| V-11 | Browser | lockup 상호작용 — 부분 숨김 멤버 선택 제외, 데이터 유지 |
+| V-12 | Node+Browser | 복제(Alt+드래그) 숨김 보존 |
+| V-13 | Browser | undo — 문서 `data` 복원으로 표시 상태 복구 |
+
+검증 스크립트·항목 수는 §9.4 및 `scripts/README.md` 참조.

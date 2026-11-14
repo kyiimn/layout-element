@@ -954,6 +954,8 @@ export class DocumentEngine {
         const frame = entry.sourceFrameEngine;
         const span = frame.crossPageSpan;
         if (!span) continue;
+        // V-4: 숨김 걸침 프레임은 스니펫 자체를 생략한다 (빈 draw unit 방지).
+        if (frame.visible === false) continue;
         const ownerEntry = table.get(entry.ownerPageNumber);
         const targetEntry = pageEngine.data.pageNumber !== undefined
           ? table.get(pageEngine.data.pageNumber)
@@ -983,6 +985,31 @@ export class DocumentEngine {
       }
     }
     return [...snippets.values()].sort((a, b) => a.zIndex - b.zIndex);
+  }
+
+  /**
+   * 문서 전체 페이지의 문단 오버랩 문맥을 갱신한다.
+   *
+   * 표시/숨김 토글은 같은 면 형제뿐 아니라 면 걸침(foreign overlay)을 통해
+   * 상대 면 문단의 회피 대상도 바꾼다 — 페이지 단위 갱신으로는 상대 면의
+   * 워프 공백이 남는다 (docs/ENGINE.md §16, V-4).
+   *
+   * @param force - true면 오버랩 목록이 동일해도 전 문단을 재래핑한다
+   * @returns 재래핑된 textFrame 엔진 id 집합 (DOM 재렌더 범위)
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * frame.visible = false;
+   * const changed = docEngine.refreshAllTextFrameOverlays();
+   * ```
+   */
+  public refreshAllTextFrameOverlays(force = false): Set<string> {
+    const changed = new Set<string>();
+    for (const pageEngine of this._pageEngines) {
+      for (const id of pageEngine.refreshAllTextFrameOverlays(force)) changed.add(id);
+    }
+    return changed;
   }
 
   /**
@@ -1021,8 +1048,25 @@ export class DocumentEngine {
       stories,
       id => this.findEngineById(id),
       ids => this.findEnginesByIds(ids),
-      opts,
+      { ...opts, skiptextFrameIds: this._collectHiddenTextFrameIds() },
     );
+  }
+
+  /**
+   * 모든 페이지에서 숨김 서브트리에 속한 문단 엔진 id를 수집한다.
+   *
+   * 스레드 배치가 숨김 프레임의 텍스트 소비를 건너뛰도록
+   * `StoryLayoutOptions.skiptextFrameIds`로 전달된다 (docs/ENGINE.md §16).
+   *
+   * @returns 숨김 문단 id 집합
+   * @throws 없음
+   */
+  private _collectHiddenTextFrameIds(): ReadonlySet<string> {
+    const hidden = new Set<string>();
+    for (const pageEngine of this._pageEngines) {
+      for (const id of pageEngine.collectHiddenTextFrameIds()) hidden.add(id);
+    }
+    return hidden;
   }
 
   /**

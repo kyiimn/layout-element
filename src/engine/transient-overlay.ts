@@ -202,6 +202,27 @@ export class TransientOverlay {
     return this._source.renderZIndex;
   }
 
+  /**
+   * 소스 프레임의 표시 여부 위임.
+   *
+   * 숨김 프레임의 원격 오버레이(foreign/스팬)는 회피 대상에서 제외되어야
+   * 한다 — 미위임 시 `undefined`로 표시 취급되어 숨긴 프레임 자리에 워프
+   * 공백이 남는다 (docs/ENGINE.md §16, V-4).
+   */
+  get visible(): boolean {
+    return this._source.visible;
+  }
+
+  /**
+   * 소스 프레임의 generation 위임.
+   *
+   * 소비자(`FrameEngine.overlayElements`)의 캐시 키가 foreign 래퍼의
+   * generation 합을 포함해야 숨김/이동 등 소스 변화가 즉시 반영된다.
+   */
+  get generation(): number {
+    return this._source.generation;
+  }
+
   /** 자식 엔진 (소스 위임) — `contentType === null` 컨테이너 분기 대응. */
   get childEngines() {
     return this._source.childEngines;

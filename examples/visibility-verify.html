@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Visibility Verify</title>
+  <style>
+    body { margin: 16px; font-family: sans-serif; }
+    x-layout-page { display: block; border: 1px solid #ccc; }
+    #ready-flag { position: fixed; top: 4px; right: 4px; font-size: 11px; color: #888; }
+  </style>
+</head>
+<body>
+  <div id="ready-flag">LOADING</div>
+  <x-layout-document id="doc">
+    <x-layout-page id="page" style="width: 400mm; height: 220mm;"></x-layout-page>
+  </x-layout-document>
+  <x-layout-document id="thread-doc">
+    <x-layout-page id="thread-page" style="width: 200mm; height: 160mm;"></x-layout-page>
+  </x-layout-document>
+  <x-layout-document id="link-doc">
+    <x-layout-page id="link-page" style="width: 200mm; height: 160mm;"></x-layout-page>
+  </x-layout-document>
+  <x-layout-document id="span-doc">
+    <x-layout-page id="span-page" style="width: 190mm; height: 260mm;"></x-layout-page>
+  </x-layout-document>
+
+  <script type="module">
+    import { FontLoader, ColorRegistry } from '/src/index.ts';
+
+    const doc = document.getElementById('doc');
+    const flag = document.getElementById('ready-flag');
+
+    const PAGE_STYLE = {
+      paragraphStyle: { lineGap: 1.25, textAlign: 'left', verticalAlign: 'top' },
+      textStyle: { color: '', fontSize: 4, fontFamily: '중앙신문명조', fontWeight: 400, spaceRatio: 0.25, widthRatio: 0.8 },
+    };
+
+    const BODY = '가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허'.repeat(30);
+
+    const p1 = {
+      id: 'vis-p1',
+      width: 400, height: 220,
+      columns: 4, gap: 5,
+      paragraphStyle: PAGE_STYLE.paragraphStyle,
+      textStyle: PAGE_STYLE.textStyle,
+      children: [
+        {
+          type: 'frame', id: 'under', left: 0, top: 0, width: 4, height: 12, zIndex: 0,
+          children: { type: 'text-frame', id: 'under-text', content: BODY },
+        },
+        {
+          type: 'frame', id: 'overlay', left: 0, top: 0, width: 2, height: 6, zIndex: 10,
+          children: { type: 'text-frame', id: 'overlay-text', content: '상단 오버레이 텍스트' },
+        },
+        {
+          type: 'frame', id: 'nested-container', left: 2, top: 0, width: 2, height: 8, zIndex: 1,
+          children: [
+            {
+              type: 'frame', id: 'nested-inner', left: 0, top: 0, width: 2, height: 3,
+              children: { type: 'text-frame', id: 'nested-text', content: '중첩 프레임 텍스트' },
+            },
+          ],
+        },
+        {
+          type: 'frame', id: 'warp-text', left: 0, top: 8, width: 4, height: 12, zIndex: 0,
+          children: { type: 'text-frame', id: 'warp-body', column: 4, gap: 2, content: BODY },
+        },
+        {
+          type: 'frame', id: 'warp-image-frame', left: 0, top: 8, width: 2, height: 6, zIndex: 5,
+          children: {
+            type: 'image', id: 'warp-image', url: '/examples/test/g10506uf.png',
+            dpi: 72, objectFit: 'cover', textWrapOffset: 5, textWrapMode: 'frame',
+          },
+        },
+        {
+          type: 'frame', id: 'img-focus-frame', left: 2, top: 14, width: 2, height: 5, zIndex: 2,
+          children: {
+            type: 'image', id: 'img-focus', url: '/examples/test/g10506uf.png',
+            dpi: 72, objectFit: 'cover',
+          },
+        },
+        {
+          type: 'frame', id: 'lk-a', left: 0, top: 22, width: 1, height: 4, zIndex: 3,
+          children: { type: 'text-frame', id: 'lk-a-text', content: '묶음 A' },
+        },
+        {
+          type: 'frame', id: 'lk-b', left: 1, top: 22, width: 1, height: 4, zIndex: 3,
+          children: { type: 'text-frame', id: 'lk-b-text', content: '묶음 B' },
+        },
+      ],
+    };
+
+    async function init() {
+      await FontLoader.getInstance().init();
+      await ColorRegistry.getInstance().init();
+
+      doc.data = {
+        width: 400, height: 220,
+        columns: 4, gap: 5,
+        paragraphStyle: PAGE_STYLE.paragraphStyle,
+        textStyle: PAGE_STYLE.textStyle,
+        pages: [p1],
+      };
+      await doc.render();
+
+      const threadDoc = document.getElementById('thread-doc');
+      const threadPage = {
+        id: 'thread-p1',
+        width: 200, height: 160,
+        columns: 2, gap: 5,
+        paragraphStyle: PAGE_STYLE.paragraphStyle,
+        textStyle: PAGE_STYLE.textStyle,
+        children: [
+          {
+            type: 'frame', id: 'tf1', left: 0, top: 0, width: 2, height: 6, position: 'static',
+            children: { type: 'text-frame', id: 'tp1', content: BODY },
+          },
+          {
+            type: 'frame', id: 'tf2', left: 0, top: 6, width: 2, height: 6, position: 'static',
+            children: { type: 'text-frame', id: 'tp2', content: BODY },
+          },
+          {
+            type: 'frame', id: 'tf3', left: 0, top: 12, width: 2, height: 6, position: 'static',
+            children: { type: 'text-frame', id: 'tp3', content: BODY },
+          },
+          {
+            // 다중 스토리 컨테이너 — 서로 다른 두 스토리의 문단을 함께 숨긴다.
+            type: 'frame', id: 'tc', left: 0, top: 18, width: 2, height: 6, position: 'static',
+            children: [
+              {
+                type: 'frame', id: 'tc-a', left: 0, top: 0, width: 1, height: 3, position: 'static',
+                children: { type: 'text-frame', id: 'tca', content: BODY },
+              },
+              {
+                type: 'frame', id: 'tc-b', left: 1, top: 0, width: 1, height: 3, position: 'static',
+                children: { type: 'text-frame', id: 'tcb', content: BODY },
+              },
+            ],
+          },
+        ],
+      };
+      threadDoc.data = {
+        width: 200, height: 160,
+        columns: 2, gap: 5,
+        paragraphStyle: PAGE_STYLE.paragraphStyle,
+        textStyle: PAGE_STYLE.textStyle,
+        pages: [threadPage],
+        stories: [
+          { id: 'story-vis', textFrameIds: ['tp1', 'tp2', 'tp3'], content: BODY },
+          { id: 'story-vis-2', textFrameIds: ['tca'], content: BODY },
+          { id: 'story-vis-3', textFrameIds: ['tcb'], content: BODY },
+        ],
+      };
+      await threadDoc.render();
+
+      const linkDoc = document.getElementById('link-doc');
+      const linkPage = (id, children) => ({
+        id,
+        width: 200, height: 160,
+        columns: 2, gap: 5,
+        paragraphStyle: PAGE_STYLE.paragraphStyle,
+        textStyle: PAGE_STYLE.textStyle,
+        children,
+      });
+      linkDoc.data = {
+        width: 200, height: 160,
+        columns: 2, gap: 5,
+        paragraphStyle: PAGE_STYLE.paragraphStyle,
+        textStyle: PAGE_STYLE.textStyle,
+        pages: [
+          linkPage('link-p1', [{
+            type: 'frame', id: 'lf1', left: 0, top: 0, width: 2, height: 6, position: 'static',
+            children: { type: 'text-frame', id: 'lp1', content: BODY },
+          }]),
+          linkPage('link-p2', [{
+            type: 'frame', id: 'lf2', left: 0, top: 0, width: 2, height: 6, position: 'static',
+            children: { type: 'text-frame', id: 'lp2', content: BODY },
+          }]),
+        ],
+        stories: [{ id: 'story-link', textFrameIds: ['lp1', 'lp2'], content: BODY }],
+      };
+      await linkDoc.render();
+
+      const spanDoc = document.getElementById('span-doc');
+      const spanPage = (id, pageNumber, children) => ({
+        id,
+        pageNumber,
+        width: 190, height: 260,
+        columns: 6, gap: 3,
+        paddingTop: 10, paddingRight: 10, paddingBottom: 10, paddingLeft: 10,
+        paragraphStyle: PAGE_STYLE.paragraphStyle,
+        textStyle: PAGE_STYLE.textStyle,
+        children,
+      });
+      spanDoc.data = {
+        width: 190, height: 260,
+        columns: 6, gap: 3,
+        pageStart: 'left',
+        spreadPages: 2,
+        paragraphStyle: PAGE_STYLE.paragraphStyle,
+        textStyle: PAGE_STYLE.textStyle,
+        pages: [
+          spanPage('span-p1', 1, [{
+            type: 'frame', id: 'sf', position: 'absolute', left: 40, top: 20, width: 300, height: 60, zIndex: 5,
+            crossPage: { direction: 'next', destCount: 1, destWidthMm: 60 },
+            children: { type: 'text-frame', id: 'sp', content: BODY },
+          }]),
+          spanPage('span-p2', 2, [{
+            type: 'frame', id: 'tpf', position: 'absolute', left: 0, top: 20, width: 100, height: 60, zIndex: 0,
+            children: { type: 'text-frame', id: 'tpb', content: BODY },
+          }]),
+        ],
+      };
+      spanDoc.crossPageSpan = true;
+      await spanDoc.render();
+      flag.textContent = 'VIS_VERIFY_READY';
+    }
+
+    init().catch((e) => { flag.textContent = 'INIT_ERROR: ' + e.message; });
+  </script>
+</body>
+</html>

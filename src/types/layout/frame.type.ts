@@ -222,6 +222,32 @@ export type FrameData = {
   lock?: boolean;
 
   /**
+   * 표시 여부. `false`(숨김)이면 프레임 자신과 모든 하위 항목이 화면 렌더링·
+   * 인쇄 데이터(printPostData)·오버랩 회피 대상·편집 이벤트에서 제외된다.
+   *
+   * 계약 (docs/ENGINE.md §16):
+   * - **omit-when-true**: 기본값 `true`는 필드 생략으로 표현한다. 주입 시
+   *   `true`이면 키를 소거하며(`FrameEngine._normalizeOptionalFields`),
+   *   data round-trip에 `visible: true`가 고착되지 않는다 — 기존 문서
+   *   byte-identity 계약의 뼈대다 (V-2).
+   * - 숨김 프레임은 `children`·엔진 트리·DOM에서 제거되지 않는다 (V-1).
+   *   제외는 소비 지점의 게이트로만 수행된다.
+   * - 조상 프레임 하나라도 숨겨지면 하위 전부가 숨겨진 효과를 가진다
+   *   (게이트는 ancestor-walk으로 판정).
+   * - HTML attribute로는 노출하지 않는다 — JS 프로퍼티 + 데이터 필드만.
+   *
+   * @example
+   * ```ts
+   * // 표시 (기본 — 필드를 아예 쓰지 않는다):
+   * { left: 0, top: 0, width: 2, height: 5, type: 'frame' }
+   *
+   * // 숨김:
+   * { left: 0, top: 0, width: 2, height: 5, type: 'frame', visible: false }
+   * ```
+   */
+  visible?: boolean;
+
+  /**
    * 프레임 회전 각도 (도, 반시계 방향 +). 프레임 **중심**(border-box 중심)을
    * 기준으로 회전한다 (docs/ENGINE.md § 13.2).
    *

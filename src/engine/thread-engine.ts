@@ -96,6 +96,15 @@ export interface StoryLayoutResult {
      * 이 두 스킵을 모두 우회한다.
      */
     force?: boolean;
+    /**
+     * 표시/숨김 토글로 체인 배치에서 제외할 문단 id 집합.
+     *
+     * 숨김 프레임은 텍스트를 **소비하지 않는다** (배치 0자, tail = 시작 오프셋).
+     * 소비시키면 그 텍스트가 화면·인쇄 어디에도 나타나지 않는 콘텐츠 소실이
+     * 된다 (docs/TEXT_ENGINE.md §28.7). story 데이터·소속은 무변경이며, 토글
+     * 해제 시 다음 재배치가 체인에 다시 포함한다.
+     */
+    skiptextFrameIds?: ReadonlySet<string>;
   }
 
 /**
@@ -116,6 +125,15 @@ export class StoryEngine {
    * 이것은 편집 범위와 무관하게 유효한 tail 증명용이다.
    */
   private readonly _committedByThread = new Map<string, StoryCommitRecord>();
+
+  /**
+   * 스레드별 마지막 배치의 숨김 스킵 집합 서명 (정렬 결합).
+   *
+   * 숨김 토글은 `textContent`·`contentFrom` 연쇄를 바꾸지 않으므로
+   * `_threadInputUnchanged`가 변경을 감지하지 못한다 — 서명 비교가
+   * 토글 시 재배치를 강제한다 (docs/TEXT_ENGINE.md §28.7).
+   */
+  private readonly _skipSigByThread = new Map<string, string>();
 
   /**
    * 범위-증명으로 스킵된 프레임 id — 스레드 키별. 배치 패스가 직접 기록한다.
@@ -373,6 +391,20 @@ export class StoryEngine {
     const editPs = opts?.editPsByThreadKey?.get(threadKey) ?? 0;
     const pinned = opts?.pinnedtextFrameIds;
 
+    const skiptextFrameIds = opts?.skiptextFrameIds;
+    const isSkippedEngine = (engine: TextFrameEngine): boolean =>
+      engine.id !== undefined && skiptextFrameIds?.has(engine.id) === true;
+    const skipSig = skiptextFrameIds === undefined || skiptextFrameIds.size === 0
+      ? ''
+      : [...skiptextFrameIds].sort().join('\u0000');
+    let lastVisibleIndex = engines.length - 1;
+    for (let i = engines.length - 1; i >= 0; i--) {
+      if (!isSkippedEngine(engines[i])) {
+        lastVisibleIndex = i;
+        break;
+      }
+    }
+
     // 1. 모든 프레임이 story 전체를 textContent로 소유한다.
     //    배치 시작점은 contentFrom(plain 오프셋) 단일 소스로 제어한다 —
     //    tail 슬라이싱 주입과 contentFrom 스킵을 함께 쓰면 이중으로 건너뛴다.
@@ -412,14 +444,16 @@ export class StoryEngine {
     const lastInput = this._lastInputByThread.get(threadKey);
     if (!opts?.force
       && lastInput !== undefined
+      && (this._skipSigByThread.get(threadKey) ?? '') === skipSig
       && this._threadInputUnchanged(engines, lastInput)) {
       // stale 집합의 의미("구 story 참조 보유")는 step-1 재주입이 끝난
       // 이 시점에 성립하지 않는다 — 스킵 판정 통과 = 전 프레임 동일 참조.
       this._staleSkippedByThread.delete(threadKey);
       const placedtextFrames = engines.map(e => e.id ?? '');
-      const oversetAt = engines[engines.length - 1].isThreadTail
-        && engines[engines.length - 1].overflowContentFrom >= 0
-        ? placedtextFrames[placedtextFrames.length - 1]
+      const tailEngine = engines[lastVisibleIndex];
+      const oversetAt = tailEngine.isThreadTail
+        && tailEngine.overflowContentFrom >= 0
+        ? placedtextFrames[lastVisibleIndex]
         : undefined;
       return { threadId: thread.id, textFrames: placedtextFrames, oversetAt, skipped: true };
     }
@@ -442,7 +476,23 @@ export class StoryEngine {
 
     for (let i = 0; i < engines.length; i++) {
       const engine = engines[i];
-      const isLasttextFrame = i === engines.length - 1;
+      const isLasttextFrame = i === lastVisibleIndex;
+      const hidden = isSkippedEngine(engine);
+      if (hidden) {
+        // 숨김 프레임은 텍스트를 소비하지 않는다 — clamp = 시작 오프셋으로
+        // 0자 배치 후 tail이 시작점에 고정되어 다음 프레임이 같은 지점에서
+        // 이어받는다 (docs/TEXT_ENGINE.md §28.7). story 데이터·소속은 무변경.
+        engine.updateThreadContext({
+          contentFrom,
+          isThreadtextFrame: true,
+          threadTail: false,
+          tailClampFrom: contentFrom,
+        });
+        engine.layoutText();
+        if (engine.id) laidOuttextFrameIds.push(engine.id);
+        contentFromChain.push(engine.contentFrom);
+        continue;
+      }
       if (exhausted) {
         // story 소진 — 잔여 프레임은 story 끝부터 시작해 배치 대상이 없다
         // (pull-back: 축소된 story의 이전 배치 결과를 비운다).
@@ -466,6 +516,7 @@ export class StoryEngine {
       // stale 집합의 의미는 "DOM 렌더·textarea/runMap 동기 스킵"이다 —
       // 포커스 진입 시 ensureThreadtextFramesFresh가 동기한다 (잔여 경로 방어).
       if (committedChain !== null
+        && !hidden
         && this._istextFrameClean(committedChain, engines, i, editPs, pinned)) {
         contentFromChain.push(committedChain.contentFrom[i]);
         contentFrom = i + 1 < engines.length
@@ -490,34 +541,53 @@ export class StoryEngine {
       // clamp는 prev가 이번 contentFrom까지 배치한 상태에서 시작하므로
       // clamp만 줄이면 tail이 그만큼 당겨진다 (단방향 수렴, cap 2회).
       if (i > 0 && contentFrom > 0) {
-        const prevEngine = engines[i - 1];
-        let clamp = contentFrom;
-        let corrected = false;
-        for (let attempt = 0; attempt < 2; attempt++) {
-          const pull = this._boundaryCorrection(prevEngine, engine, clamp);
-          if (pull === 0) break;
-          clamp -= pull;
-          if (clamp <= prevEngine.contentFrom) { clamp = prevEngine.contentFrom; break; }
-          prevEngine.updateThreadContext({ tailClampFrom: clamp });
-          prevEngine.layoutText();
-          corrected = true;
-        }
-        if (corrected && prevEngine.id) correctedtextFrames.push(prevEngine.id);
-        // prev 재배치 확정 — clamp가 풀리지 않았다면 이번 프레임 시작은
-        // prev의 새 tail이다. prev가 clamp 해제(소진 등)면 contentFrom 유지.
-        // prev가 범위-증명으로 스킵된 상태였더라도 여기서 실제 배치되므로
-        // laidOut에 포함한다 (DOM 재렌더 대상).
-        if (corrected) {
-          const prevId = prevEngine.id ?? '';
-          if (prevId && !laidOuttextFrameIds.includes(prevId)) laidOuttextFrameIds.push(prevId);
-        }
-        // prev 재배치 확정 — clamp가 풀리지 않았다면 이번 프레임 시작은
-        // prev의 새 tail이다. prev가 clamp 해제(소진 등)면 contentFrom 유지.
-        const newTail = prevEngine.overflowContentFrom;
-        if (clamp !== contentFrom && newTail >= 0) {
-          contentFrom = newTail;
-        } else {
-          contentFrom = clamp;
+        // 숨김 프레임은 0자 배치라 경계 교정의 상대가 될 수 없다 — 직전
+        // **가시** 프레임까지 거슬러 올라가 교정한다 (docs/TEXT_ENGINE.md §28.7).
+        let prevIndex = i - 1;
+        while (prevIndex >= 0 && isSkippedEngine(engines[prevIndex])) prevIndex--;
+        if (prevIndex >= 0) {
+          const prevEngine = engines[prevIndex];
+          let clamp = contentFrom;
+          let corrected = false;
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const pull = this._boundaryCorrection(prevEngine, engine, clamp);
+            if (pull === 0) break;
+            clamp -= pull;
+            if (clamp <= prevEngine.contentFrom) { clamp = prevEngine.contentFrom; break; }
+            prevEngine.updateThreadContext({ tailClampFrom: clamp });
+            prevEngine.layoutText();
+            corrected = true;
+          }
+          if (corrected && prevEngine.id) correctedtextFrames.push(prevEngine.id);
+          // prev 재배치 확정 — clamp가 풀리지 않았다면 이번 프레임 시작은
+          // prev의 새 tail이다. prev가 clamp 해제(소진 등)면 contentFrom 유지.
+          // prev가 범위-증명으로 스킵된 상태였더라도 여기서 실제 배치되므로
+          // laidOut에 포함한다 (DOM 재렌더 대상).
+          if (corrected) {
+            const prevId = prevEngine.id ?? '';
+            if (prevId && !laidOuttextFrameIds.includes(prevId)) laidOuttextFrameIds.push(prevId);
+          }
+          const newTail = prevEngine.overflowContentFrom;
+          if (clamp !== contentFrom && newTail >= 0) {
+            contentFrom = newTail;
+          } else {
+            contentFrom = clamp;
+          }
+          // 교정으로 시작점이 이동했으면 사이의 숨김 프레임들도 새 시작점에서
+          // 0자로 재배치한다 — tail/contentFrom 연쇄가 어긋나면 다음 프레임이
+          // 구간을 중복 소비한다.
+          for (let hiddenIndex = prevIndex + 1; hiddenIndex < i; hiddenIndex++) {
+            const hiddenEngine = engines[hiddenIndex];
+            hiddenEngine.updateThreadContext({
+              contentFrom,
+              isThreadtextFrame: true,
+              threadTail: false,
+              tailClampFrom: contentFrom,
+            });
+            hiddenEngine.layoutText();
+            if (hiddenEngine.id) laidOuttextFrameIds.push(hiddenEngine.id);
+            contentFromChain[hiddenIndex] = hiddenEngine.contentFrom;
+          }
         }
       }
 
@@ -578,6 +648,7 @@ export class StoryEngine {
     // 게터로 읽는다 (배치 직후 캐시 존재, 이후 data setter가 지우면
     // 다음 판정이 실패해 재배치된다).
     this._lastInputByThread.set(threadKey, [storyContent, ...contentFromChain]);
+    this._skipSigByThread.set(threadKey, skipSig);
     // 범위-증명용 커밋 기록은 라이브 값으로 다시 읽는다 — clamp 교정이 prev
     // 프레임의 tail을 바꿨을 수 있어 루프 중 기록과 다를 수 있다.
     // 스킵된 프레임은 손대지 않았으므로 커밋값 그대로 정확하다.

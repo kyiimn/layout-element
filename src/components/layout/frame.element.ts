@@ -66,6 +66,8 @@ export class LayoutFrameElement extends HTMLElement {
   private _lockupBoxEl: SVGSVGElement | null = null;
   private _priority?: number;
   private _lock: boolean = false;
+  /** 표시 여부 (기본 true). `false` = 숨김 — omit-when-true 직렬화 (docs/ENGINE.md §16). */
+  private _visible: boolean = true;
   private _editableLayout: boolean = false;
   /** 프레임 회전 각도 (도, 반시계 +). `undefined` = 회전 없음 (omit-when-zero 규약). */
   private _rotation?: number;
@@ -254,6 +256,7 @@ export class LayoutFrameElement extends HTMLElement {
       priority: this._priority,
       lock: this._lock || undefined,
       rotation: this._rotation,
+      ...(this._visible === false ? { visible: false } : {}),
       ...(this._lockupId ? { lockupId: this._lockupId } : {}),
       ...(this._crossPage ? { crossPage: this._crossPage } : {}),
     };
@@ -614,7 +617,7 @@ export class LayoutFrameElement extends HTMLElement {
     Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(
       hostRule.style,
       {
-        display: 'inline-block',
+        display: this._visible === false ? 'none' : 'inline-block',
         boxSizing: 'border-box',
         height: styleHeight,
         left: styleLeft,
@@ -1071,6 +1074,8 @@ export class LayoutFrameElement extends HTMLElement {
 
   set data(data: FrameData) {
     if (!data.id) data = { ...data, id: genUUID() };
+    const nextVisible = data.visible !== false;
+    const visibilityChanged = this._visible !== nextVisible;
     const wasRebuilding = this._rebuildingChildren;
     this._rebuildingChildren = true;
     this._pendingData = data;
@@ -1100,6 +1105,8 @@ export class LayoutFrameElement extends HTMLElement {
       // `data.lock`을 `undefined`로 만들기 때문에, 조건부 할당을 사용하면 이전 잠금
       // 상태가 남아 선택/편집 이벤트가 비활성화되는 버그가 발생한다.
       this.lock = data.lock === true;
+      // 표시/숨김은 full-replacement 정규화 — 키 부재(레거시 문서)·`true` 모두 표시.
+      this._visible = nextVisible;
       // omit-when-zero 규약 (ENGINE.md § 13.6): 0 주입은 필드 소거.
       // `data.rotation === undefined`도 기존 회전을 해제한다 (data setter는 전체 교체).
       this._rotation = data.rotation === 0 || data.rotation === undefined ? undefined : data.rotation;
@@ -1166,6 +1173,13 @@ export class LayoutFrameElement extends HTMLElement {
 
       if (!wasRebuilding) {
         this.layout();
+        if (visibilityChanged) {
+          const pageElement = this._findPageElement();
+          const changedTextFrames = this._refreshAllTextFrameOverlays(pageElement);
+          this._rerenderTextFrames(changedTextFrames);
+          this._refreshThreadConnectors();
+          this._requestThreadRelayoutForVisibility(pageElement);
+        }
         this.render();
         this.requestRerenderAffectedTextFrames();
       }
@@ -1451,6 +1465,7 @@ export class LayoutFrameElement extends HTMLElement {
       priority: this._priority,
       lock: this._lock || undefined,
       rotation: this._rotation,
+      ...(this._visible === false ? { visible: false } : {}),
       ...(this._lockupId ? { lockupId: this._lockupId } : {}),
       ...(this._crossPage ? { crossPage: this._crossPage } : {}),
     };
@@ -1493,6 +1508,7 @@ export class LayoutFrameElement extends HTMLElement {
       priority: this.priority,
       lock: this._lock || undefined,
       rotation: this._rotation,
+      ...(this._visible === false ? { visible: false } : {}),
       ...(this._lockupId ? { lockupId: this._lockupId } : {}),
       ...(this._crossPage ? { crossPage: this._crossPage } : {}),
     };
@@ -1724,6 +1740,137 @@ export class LayoutFrameElement extends HTMLElement {
   }
 
   /**
+   * 표시 여부. `false`(숨김)면 프레임 자신과 하위 전체가 화면·인쇄·편집
+   * 이벤트에서 제외된다 (docs/ENGINE.md §16).
+   *
+   * @returns 표시 여부 (기본 `true`)
+   * @throws 없음
+   */
+  get visible(): boolean { return this._visible; }
+
+  /**
+   * 표시/숨김을 설정한다.
+   *
+   * 변경 시 (V-5 원자성): 엔진 데이터 동기화 → 편집 상태 정리(선택 프룬·blur·
+   * 드래그 취소) → 오버레이 컨텍스트 갱신 + 영향 단락 재렌더 → display 토글 →
+   * `framePropertyChange { property:'visible' }` 1회 발화. 값이 동일하면 아무
+   * 일도 일어나지 않는다 (이벤트 미발생 — role/priority 규약과 동일).
+   *
+   * @param v 표시 여부 (`false` = 숨김)
+   * @throws 없음 — 숨김은 레이아웃·데이터 파괴가 없는 가역 연산이다
+   *
+   * @example
+   * ```ts
+   * frame.visible = false; // 숨김 — 화면/print/이벤트에서 제외
+   * frame.visible = true;  // 표시 — 원 상태로 복원 (엔진이 유지되어 즉시)
+   * ```
+   */
+  set visible(v: boolean) {
+    const next = v !== false;
+    if (this._visible === next) return;
+    const previous = this._visible;
+    this._visible = next;
+    this._syncEngineFrameData();
+    this.editManager?._applyVisibilitySideEffects([this]);
+    const pageElement = this._findPageElement();
+    const changedTextFrames = this._refreshAllTextFrameOverlays(pageElement);
+    this.layout();
+    this._rerenderTextFrames(changedTextFrames);
+    this._refreshThreadConnectors();
+    this._requestThreadRelayoutForVisibility(pageElement);
+    this.editManager?._dispatchFramePropertyChange({
+      frame: this,
+      property: 'visible',
+      oldValue: previous,
+      newValue: next,
+    });
+  }
+
+  /**
+   * 서브트리에 스레드 프레임이 있으면 문서 스레드 재배치를 요청한다.
+   *
+   * 숨김 프레임은 체인에서 텍스트를 소비하지 않으므로(§8.3) 토글 시 잔여
+   * 가시 프레임으로 텍스트가 재분배되어야 한다. 스레드가 없는 문서는 no-op.
+   * 컨테이너 안에 여러 스토리의 문단이 있으면 **전부** 예약한다 — 요청은 하나의
+   * 마이크로태스크로 합산되고 coordinator가 소스가 속한 모든 스토리를 재배치한다.
+   *
+   * @param pageElement - 소속 페이지 요소 (없으면 no-op)
+   * @returns 없음
+   * @throws 없음
+   */
+  private _requestThreadRelayoutForVisibility(pageElement: LayoutPageElement | null): void {
+    if (!pageElement) return;
+    for (const textFrame of this.querySelectorAll<LayoutTextFrameElement>('x-layout-text-frame')) {
+      if (textFrame.engine?.isThreadtextFrame !== true) continue;
+      if (textFrame.id.length === 0) continue;
+      pageElement.requestThreadRelayout(textFrame.id, true, true);
+    }
+  }
+
+  /**
+   * 문서(또는 독립 페이지) 전체의 문단 오버랩 문맥을 갱신한다.
+   *
+   * 숨김 토글은 같은 면 형제뿐 아니라 면 걸침(foreign overlay)을 통해 상대
+   * 면 문단의 회피 대상도 바꾸므로, 문서 엔진이 있으면 문서 범위로 갱신한다
+   * (docs/ENGINE.md §16, V-4). 반환값은 재래핑된 문단 id 집합 — DOM 재렌더 범위다.
+   *
+   * @param pageElement - 소속 페이지 요소 (문서 엔진 부재 시 폴백)
+   * @returns 재래핑된 textFrame id 집합
+   * @throws 없음
+   */
+  private _refreshAllTextFrameOverlays(pageElement: LayoutPageElement | null): Set<string> {
+    const docEngine = this._findDocumentEngine();
+    if (docEngine) return docEngine.refreshAllTextFrameOverlays();
+    return pageElement?.engine?.refreshAllTextFrameOverlays() ?? new Set<string>();
+  }
+
+  /**
+   * 오버레이 재래핑이 실제로 바뀐 문단만 재렌더링한다.
+   *
+   * 페이지 전체 순회 렌더는 `_perfStructureChanged`를 전 문단에 세워 캐시를
+   * 무효화하므로, 엔진이 알려준 변경 집합으로 범위를 좁힌다.
+   *
+   * @param textFrameIds - 재렌더 대상 textFrame id 집합
+   * @returns 없음
+   * @throws 없음
+   */
+  private _rerenderTextFrames(textFrameIds: ReadonlySet<string>): void {
+    if (textFrameIds.size === 0) return;
+    const root: ParentNode = this.closest('x-layout-document') ?? this._findPageElement() ?? document;
+    for (const el of root.querySelectorAll<LayoutTextFrameElement>('x-layout-text-frame')) {
+      if (!textFrameIds.has(el.id)) continue;
+      el.markStructureChangedAndFlushRender();
+    }
+  }
+
+  /**
+   * 소속 문서 엔진을 반환한다 (문서 루트가 아니면 undefined).
+   *
+   * @returns DocumentEngine 또는 undefined
+   * @throws 없음
+   */
+  private _findDocumentEngine(): DocumentEngine | undefined {
+    const docEl = this.closest('x-layout-document') as (Element & { engine?: DocumentEngine }) | null;
+    return docEl?.engine;
+  }
+
+  /**
+   * 스레드 연결선 오버레이를 즉시 갱신한다.
+   *
+   * 숨김 토글은 연결선 세그먼트의 유효성(프레임/조상 표시 여부)을 바꾸므로,
+   * 선택 변경 이벤트를 기다리지 않고 페이지·문서 오버레이를 다시 그린다.
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  private _refreshThreadConnectors(): void {
+    const pageEl = this._findPageElement();
+    pageEl?.refreshThreadConnectors();
+    const docEl = this.closest('x-layout-document') as (Element & { refreshThreadConnectors?: () => void }) | null;
+    docEl?.refreshThreadConnectors?.();
+  }
+
+  /**
    * 프레임 회전 각도 (도, 반시계 방향 +). `undefined` = 회전 없음 (기본).
    *
    * setter 계약 (docs/ENGINE.md § 13.5):
@@ -1944,6 +2091,7 @@ export class LayoutFrameElement extends HTMLElement {
 
   private _onLayoutMouseEnter = (): void => {
     if (this._lock) return;
+    if (this._visible === false) return;
     const manager = this.editManager;
     if (!manager) return;
     if (manager._isDraggingLayout() || manager._isResizingLayout()) return;

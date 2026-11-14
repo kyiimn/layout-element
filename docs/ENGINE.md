@@ -209,7 +209,7 @@ static createOrphan(data: FrameData): FrameEngine  // 부모 없이 생성. appe
 | 게터 | 타입 | 설명 |
 |------|------|------|
 | `data` | `FrameData` | 프레임 데이터 |
-| `extractData` | `FrameData` | 엔진 현재 상태에서 조립한 프레임 데이터. 모든 필드에 getter 기본값 적용 (`position ?? 'static'`, `zIndex ?? 0`, `borderTopWidth ?? 0`, `borderStyle ?? DEFAULT_BORDER_STYLE`, `priority ?? 0`, `backgroundOpacity ?? 1`, `lock ?? false`). `children`은 자식 엔진의 `extractData`에서 동적 조립 |
+| `extractData` | `FrameData` | 엔진 현재 상태에서 조립한 프레임 데이터. 모든 필드에 getter 기본값 적용 (`position ?? 'static'`, `zIndex ?? 0`, `borderTopWidth ?? 0`, `borderStyle ?? DEFAULT_BORDER_STYLE`, `priority ?? 0`, `backgroundOpacity ?? 1`, `lock ?? false`). `visible`은 **omit-when-true** — `visible: false`만 방출하고 표시 상태는 키를 남기지 않는다 (§16.2, V-2). `children`은 자식 엔진의 `extractData`에서 동적 조립 |
 | `parent` | `FrameEngineParent` | 부모 엔진 참조 |
 | `position` | `FramePosition` | `'static'` 또는 `'absolute'` |
 | `left` | `number` | static=컬럼 인덱스, absolute=mm |
@@ -269,6 +269,7 @@ static createOrphan(data: FrameData): FrameEngine  // 부모 없이 생성. appe
 | `backgroundOpacity` | `number \| undefined` | 배경 투명도. `_dirty = true` |
 | `priority` | `number` | 정렬 우선순위. `_dirty = true` |
 | `lock` | `boolean` | 편집 잠금. `_dirty = true` |
+| `visible` | `boolean` | 표시 여부. `true`는 키 소거(omit-when-true), `false`는 `visible: false` 방출. 오버랩 후보 캐시 무효화를 위해 `_generation++`, `_dirty = true` |
 | `contentUid` | `string \| undefined` | 콘텐츠 UID. `_dirty = true` |
 
 > **`groupMember` setter 없음**: 하위 요소 집계값이므로 직접 설정 불가. getter만 제공.
@@ -292,7 +293,8 @@ static createOrphan(data: FrameData): FrameEngine  // 부모 없이 생성. appe
 - static: `left` = 컬럼 인덱스, `width` = 컬럼 스팬, `height` = 라인 카운트
 - absolute: `left`/`top`/`width`/`height` = mm
 - **`layout(ctx, childrenData, ...)`**: `childrenData` 파라미터에서 자식 엔진을 구축. `_data.children`을 읽지 않음. 자식 프레임는 `childFrameData.children`을 재귀 `layout()`에 전달.
-- `overlayElements`: 부모 오버레이 + 형제 프레임(z-index 더 높고 공간 겹침, `textWrapMode !== 'none'`) 머지
+- `overlayElements`: 부모 오버레이 + 형제 프레임(z-index 더 높고 공간 겹침, `textWrapMode !== 'none'`, `visible !== false`) 머지
+- `visible`: 표시 여부. `false`면 `printPostData`가 빈 배열을 반환하고(자기 테두리·배경·하위 전체 제외) 오버랩 후보에서 빠진다. 엔진 트리·`children`·`extractData`는 불변이며 숨김 상태만 데이터에 보존된다 (§16.7, V-1).
 - `contentType`/`contentElement`: 단일 중첩 프레임를 재귀 통과
 - `absRect`: 프레임 절대 사각형 (mm). padding 포함.
 - `contentAbsRect`: 콘텐츠 영역 절대 사각형 (mm). padding 제외. `LayoutImageElement.absLeft/absTop/absWidth/absHeight`와 동일 공식. ImageEngine `buildPrintPostData`에 전달.
@@ -806,6 +808,7 @@ PageEngine (root, owns ppm + resources)
 - 엔진 트리(`PageEngine.printPostData`)가 단일 소스. 모든 rect/char 좌표는 **mm 단위**.
 - `printPostData`는 엔진 전용 API로, DOM에서 호출하지 않는다.
 - ppm 곱셈은 외부 후처리 시스템이 수행한다. 엔진은 mm만 다룬다.
+- **숨김 프레임 가드**: `FrameEngine.printPostData` 상단에서 `visible === false`면 빈 배열을 반환한다. `PageEngine`은 동일 조건을 방어적으로 한 번 더 확인하고, `DocumentEngine.crossPagePrintSnippets`는 숨김 걸침 프레임의 스니펫 자체를 생략한다. pdf-gen 후처리는 무변경 (엔진이 단일 소스).
 
 ---
 
@@ -1107,7 +1110,7 @@ engine.printPostData;                      // ❌ throw: "PageEngine has pending
 | 엔진 | 개별 setter | 커밋 메서드 |
 |------|------------|-----------|
 | `PageEngine` | `width`, `height`, `paddingTop/Right/Bottom/Left`, `columns`, `gap`, `paragraphStyle`, `textStyle`, `childrenData` | `layout()` |
-| `FrameEngine` | `left`, `top`, `width`, `height`, `position`, `zIndex`, `role`, `paddingTop/Right/Bottom/Left`, `borderTop/Right/Bottom/LeftWidth`, `borderStyle`, `borderColor`, `backgroundColor`, `backgroundOpacity`, `priority`, `lock`, `contentUid`, `childrenData` | `layout()` |
+| `FrameEngine` | `left`, `top`, `width`, `height`, `position`, `zIndex`, `role`, `paddingTop/Right/Bottom/Left`, `borderTop/Right/Bottom/LeftWidth`, `borderStyle`, `borderColor`, `backgroundColor`, `backgroundOpacity`, `priority`, `lock`, `visible`, `contentUid`, `childrenData` | `layout()` |
 | `TextFrameEngine` | `textContent`, `paragraphStyle`, `textStyle`, `column`, `gap` | `layoutText()` |
 | `ImageEngine` | `x`, `y`, `width`, `height` (`'none'` 모드 입력값), `dpi`, `url`, `textWrapMode`, `textWrapOffset`, `objectFit`, `originalWidth`, `originalHeight`, `zIndex`, `rgbaData`, `contentAbsRect` | `layout()` |
 | `TableEngine` | `colWidths`, `borders`, `childrenData` | `layout()` |
@@ -1912,3 +1915,149 @@ z-게이트(`candidate.renderZIndex > consumer.renderZIndex`)는 이 동률에�
 21. disband 하위 형제 shift로 음수 z 생성 — 금지(충돌 시 멤버 블록 lift).
 22. DOM(`src/components/`)에서 오버랩 위/아래·lockup 순서를 재계산 — 금지
     (엔진 판정 단일 소스. DOM은 `overlayElements` 결과를 표시만 한다).
+
+---
+
+## 16. FRAME VISIBILITY (표시/숨김 — 엔진 계약)
+
+프레임을 **문서에서 잠시 제외**하는 1급 데이터 속성. `lock`(편집만 차단)과
+독립적으로 공존하며, 숨김 프레임은 화면·인쇄·오버랩·편집 이벤트에서 빠지지만
+데이터·엔진 트리·DOM 구조에서는 제거되지 않는다.
+
+| | `lock` | `visible: false` |
+|---|---|---|
+| 렌더링 | 그대로 표시 | 미표시 |
+| print | 포함 | 제외 |
+| 오버랩 회피 대상 | 포함 | 제외 |
+| 스레드 체인 | 참여(용량 소비) | 제외(텍스트 재분배) |
+| 선택 | 불가 | 불가(동일 게이트) |
+| z-order 재부기 대상 | 제외(`RULES#z-index`) | 변경 없음(z 부기는 유지, 선택 불가일 뿐) |
+
+숨긴 프레임을 잠글 수 있고 잠긴 프레임을 숨길 수 있다 — 두 속성은 직교한다.
+
+### 16.1 요구사항
+
+| # | 계약 |
+|---|---|
+| R-V1 | `FrameData.visible` 추가 (`true` 기본, `false` = 숨김) |
+| R-V2 | 숨김 프레임은 하위 전체(중첩 프레임·문단·이미지·표·셀 내부)에 귀속 |
+| R-V3 | `printPostData`에서 자기 자신(테두리·배경)과 하위 전체 제외 |
+| R-V4 | 화면 렌더링(`display`)에서 제외 + 오버랩(텍스트 워프) 대상 제외 |
+| R-V5 | 선택·드래그·리사이즈·텍스트/이미지 편집 진입·호버·키보드·insert/placegun/reparent 전부 차단 |
+| R-V6 | `EditManager.setFrameVisibility(frameIds, visible)` 공개 API (사이드바 눈 토글) |
+| R-V7 | 문서 데이터에 영속(저장·로드·undo·redo·복제 보존) |
+| R-V8 | 숨김 프레임은 오버랩 회피 대상에서 제외되어 인쇄물에 빈 공간을 남기지 않음 |
+
+### 16.2 데이터 모델 · 직렬화 (omit-when-true)
+
+- `visible?: boolean`은 `lock` 바로 뒤에 위치한다. **프레임 전용** 속성이다
+  (문단/이미지/표는 프레임 없이 단독 존재하지 않는다).
+- **omit-when-true**: 기본값 `true`/`undefined`는 키를 방출하지 않는다.
+  `FrameEngine._normalizeOptionalFields`가 `visible !== false`면 키를 소거하고,
+  엔진 setter도 `true`를 필드 소거로 정규화한다 — 기능 도입 전 문서의 직렬화가
+  byte 단위로 동일하다.
+- DOM `data` setter는 full-replacement 정규화(`this._visible = data.visible !== false`)
+  — 레거시 문서(키 부재)는 표시로 해석되고, undo가 키를 제거하면 표시로 복원된다.
+- `_layoutStructure()`/`_syncEngineFrameData()`/`_rawData()` 3개 조립점 모두
+  `...(this._visible === false ? { visible: false } : {})` 조건부 스프레드를 쓴다.
+- `cloneFrameDataWithNewIds`는 스프레드이므로 Alt+드래그 복제본이 숨김 상태를
+  자동 보존한다. **DTO/DB/마이그레이션 불필요** (`pageData`는 스키마 없는 JSON blob).
+- `extractData`는 `{ ...this._data }` 스프레드로 조립되므로 `visible: false`만
+  자동 방출된다 — 상시 방출 라인(`lock ?? false` 스타일)을 추가하지 않는다.
+
+### 16.3 엔진 API · 캐시
+
+- `FrameEngine.visible` getter/setter. setter는 `true`를 키 소거로 정규화하고
+  `_dirty = true`를 세운다.
+- 가시성 변경은 **오버랩 후보 집합**을 바꾸므로 `_generation`을 올린다 — 형제
+  `overlayElements` 캐시(형제 generation 합계 키)와 `data` setter의
+  cacheInvalidating 조건 모두 가시성 변화를 포함한다. 기하(좌표·크기·그리드)는
+  불변이다.
+- `extractData`/`printPostData` 조회는 dirty 시 `DirtyPendingError` — 개별 setter
+  공통 계약. DOM 경로는 항상 `layout()`으로 즉시 커밋하고, headless 소비자는
+  `ensureCommitted()`를 호출한다.
+- 숨김 프레임도 `children`·엔진 트리·DOM에 남는다. 하위 엔진(텍스트 배치·이미지
+  rgba)도 그대로 유지되어 토글 해제 즉시 복원된다.
+
+### 16.4 인쇄 게이트
+
+- `FrameEngine.printPostData` 상단에서 `visible === false`면 `[]` 반환 — 자기
+  엔트리(테두리·배경)와 하위 전체가 조립되지 않는다. 이 한 곳이
+  `PageEngine`/`DocumentEngine`/걸침 스니펫/`apps/pdf-gen` 모든 소비자를 커버한다.
+- `PageEngine.printPostData`는 동일 조건을 방어적으로 한 번 더 확인한다(빈 배열
+  전파 아티팩트 차단). `DocumentEngine.crossPagePrintSnippets`는 숨김 걸침
+  프레임의 스니펫 자체를 생략한다(빈 draw unit 방지).
+- 표 셀 내부 프레임이 숨겨져도 `td` 엔트리(배경·대각선)는 유지된다 — 셀 껍데기는
+  표의 일부이고, 셀 **내부 콘텐츠**만 소멸한다.
+- `apps/pdf-gen`은 무변경 — 엔진이 단일 소스이며 후처리에서 필터링하지 않는다.
+- 숨김 프레임의 `render-error`(텍스트 오버플로)는 계속 발화하지만 `display:none`으로
+  보이지 않는다 — 억제 로직을 추가하지 않는다. 스레드 프레임은 0자 배치라 오버플로가
+  발생하지 않는다.
+
+### 16.5 오버랩 게이트 (V-4 패리티)
+
+화면 미표시 = 인쇄 미포함 = 오버랩 미참여가 항상 함께 성립해야 한다.
+
+- `filterOverlayCandidates`의 첫 게이트로 `candidate.visible !== false`를 적용한다.
+  `FrameEngine.overlayElements`의 **상위(페이지) 오버레이 경로**도 같은 필터를 쓴다.
+- **foreign/스팬 원격 뷰**: `TransientOverlay`는 소스의 `visible`과 `generation`을
+  위임한다. 소비자 `overlayElements` 캐시 키에는 자기/부모/형제 generation 외에
+  **foreign 래퍼 generation 합**도 포함된다 — 위임만으로는 캐시된 오버레이 목록이
+  stale해져 상대 면에 워프 공백이 남는다.
+- `DocumentEngine.refreshAllTextFrameOverlays(force?)`가 전 페이지 문단의 컨텍스트를
+  갱신하고 **재래핑된 textFrame id 집합**을 반환한다. `PageEngine`도 동일 시그니처.
+  DOM은 이 집합만 재렌더한다(페이지 전체 렌더 금지 — `_perfStructureChanged` 폭격).
+- 토글 경로: 엔진 데이터 동기화 → 편집 상태 정리 → 문서 범위 오버레이 갱신 +
+  변경 문단 재렌더 → `layout()`(display) → 스레드 재배치 예약 → 이벤트 1회.
+
+### 16.6 스레딩 (숨김 프레임은 텍스트를 소비하지 않는다)
+
+숨긴 스레드 프레임이 텍스트를 소비하면 화면·인쇄 어디에도 나타나지 않는 콘텐츠
+소실이 된다(InDesign "숨긴 프레임 = 텍스트 재흐름" 패리티).
+
+- `StoryEngine.layoutThreads`의 `StoryLayoutOptions.skiptextFrameIds`로 숨김
+  문단 id 집합을 받는다. `DocumentEngine._layoutThreads`가
+  `PageEngine.collectHiddenTextFrameIds()`(자신/조상 숨김 서브트리)를 합산해 전달한다.
+- 숨김 프레임은 `contentFrom`을 유지한 채 `tailClampFrom = contentFrom`으로
+  **0자 배치**한다 — 소비 0, tail = 시작점. `textContent`를 비우지 않으므로
+  head가 story 소스인 경로(`thread.content` 부재)에서도 story가 소실되지 않는다.
+- 스킵 집합은 배치 입력 시그니처(`_skipSigByThread`)에 포함한다 — `textContent`/
+  `contentFrom`만 비교하는 `_threadInputUnchanged`는 토글을 감지하지 못한다.
+- 경계 금칙 교정(`_boundaryCorrection`)은 숨김 프레임을 건너뛰고 **직전 가시
+  프레임**과 수행한다. 교정으로 시작점이 이동하면 사이의 숨김 프레임들도 새
+  시작점에서 0자로 재배치하고 `contentFromChain`을 갱신한다.
+- 토글 시 `requestThreadRelayout(id, force=true, renderSources=true)`로 재배치한다.
+  `renderSources`는 "소스는 편집 파이프라인이 이미 렌더했다"는 기본 스킵을 우회해
+  **숨김 해제된 프레임 자신도 DOM 재렌더**한다(누락 시 엔진에는 텍스트가 있으나
+  화면은 빈칸). 한 컨테이너에 여러 스토리 문단이 있으면 전부 예약한다(마이크로태스크 합산).
+- `story` 데이터(`stories[].content`)·소속·`memberIds`·lockup 레지스트리는 무변경.
+  용량 감소는 체인 끝의 가시 tail에서 overset으로 나타난다(기존 tail 계약).
+- 스레드 연결선(페이지·문서 레벨)은 자신 또는 조상이 숨김인 세그먼트를 생략한다
+  — 숨김 프레임의 `getBoundingClientRect()`가 0이라 원점으로 선이 뻗는 것을 막는다.
+
+### 16.7 불변식 (위반 시 구현 중단)
+
+| # | 불변식 |
+|---|---|
+| V-1 | 숨김은 `children`/엔진 트리/DOM에서 **제거하지 않는다**. 제외는 (a) 페인트 (b) `printPostData` (c) 오버랩 열거 (d) 스레드 배치 (e) 편집 predicate — 5개 소비 지점의 게이트로만. |
+| V-2 | 표시 문서의 직렬화는 기능 도입 전과 byte 동일 — omit-when-true. |
+| V-3 | 가시성 판정의 단일 소스는 엔진 데이터. 새 mm 계산·판정을 DOM에 만들지 않는다. |
+| V-4 | 화면 미표시 = 인쇄 미포함 = 오버랩 미참여가 항상 함께 성립. |
+| V-5 | 토글은 엔진 갱신·오버레이 갱신+재렌더·편집 상태 정리·스레드 재배치를 **1회 setter 안에서** 완결한다. |
+| V-6 | 숨김 프레임은 predicate 4종 + 우회 경로 전부에서 차단된다. `display:none`이 히트테스트를 막지만 id 기반 API·목록 열거·기하 마키는 명시 게이트가 필요하다. |
+
+### 16.8 DO NOT
+
+1. 숨김 프레임을 `children`/엔진 트리/DOM에서 제거 — 금지(V-1. round-trip 소실).
+2. `HTMLElement.hidden` 프로퍼티/속성 사용 — 금지(UA `display:none`이 host 인라인
+   `display`보다 약해 숨김이 뚫린다). `visible` + `_applyStyle` 조건부 display만.
+3. `visible: true` 직렬화 — 금지(omit-when-true).
+4. `observedAttributes`/attribute 경로 추가 — 금지(JS 프로퍼티 + 데이터만).
+5. 호스트(layout-ui/pdf-gen)에서 가시성 필터링 — 금지(단일 소스는 엔진).
+6. predicate에 hidden 검사 없이 LEC 사본만 게이트 — 금지(stale `editableLayout` 우회).
+7. 숨김 프레임 z-order/`buildZOrderDocument` 변경 — 금지(z 부기는 유지, 선택 불가일 뿐).
+8. 숨김 스레드 프레임이 텍스트를 소비하는 상태로 출하 — 금지.
+9. `story`/`memberIds`/lockup 레지스트리를 토글로 변이 — 금지.
+10. `getFrameVisibility` 조회 API 추가 — 금지(사이드바는 `pageData` 파생).
+11. 토글 정리를 setter 밖(호스트)에 두기 — 금지(V-5).
+12. 값 동일 시 이벤트 발화 — 금지(role/priority 규약).

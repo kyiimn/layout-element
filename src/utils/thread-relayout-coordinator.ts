@@ -46,13 +46,22 @@ export const THREAD_RELAYOUT_ASSERT = (() => {
  * 1. story writeback + 체인 재배치 — `engine.relayoutThreads(sources, pinned)`
  * 2. 스레드 프레임 DOM model 동기화 (Map 조회 — O(P) 1회 구축)
  * 3. 실제 배치된 프레임 중 소스를 제외한 DOM 재렌더 (소스는 편집 파이프라인이
- *    렌더). `laidOuttextFrameIds`가 없는 결과(전체 스킵 등)가 하나라도 있으면
- *    기존 동작(영향 프레임 전체)으로 폴백한다.
+ *    이미 렌더). `laidOuttextFrameIds`가 없는 결과(전체 스킵 등)가 하나라도
+ *    있으면 기존 동작(영향 프레임 전체)으로 폴백한다. `renderSources`가 true면
+ *    소스도 재렌더한다 — 표시/숨김 토글처럼 호출자가 아직 새 배치로 렌더하지
+ *    않은 경로 (docs/TEXT_ENGINE.md §28.7).
  *
  * @param ctx - 엔진·포커스 소스
  * @param sources - 편집이 발생한 프레임 id 집합
+ * @param force - 변경 감지 스킵 우회 여부
+ * @param renderSources - 소스 프레임도 DOM 재렌더할지 여부 (기본 false)
  */
-export function flushThreadRelayout(ctx: StoryRelayoutContext, sources: Set<string>, force: boolean = false): void {
+export function flushThreadRelayout(
+  ctx: StoryRelayoutContext,
+  sources: Set<string>,
+  force: boolean = false,
+  renderSources: boolean = false,
+): void {
   const engine = ctx.engine;
   const stories = engine?.data.stories;
   if (!engine || !stories || stories.length === 0) return;
@@ -94,7 +103,7 @@ export function flushThreadRelayout(ctx: StoryRelayoutContext, sources: Set<stri
     : [...affectedtextFrames].filter(id => !preservedtextFrames.has(id));
   const domById = buildDomTextFrameMap(ctx);
   for (const textFrameId of renderSet) {
-    if (sources.has(textFrameId) && !correctedtextFrames.has(textFrameId)) continue;
+    if (!renderSources && sources.has(textFrameId) && !correctedtextFrames.has(textFrameId)) continue;
     const domPe = domById.get(textFrameId);
     if (domPe) {
       domPe.render();

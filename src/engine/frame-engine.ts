@@ -159,6 +159,7 @@ export class FrameEngine {
   private _overlaySelfGen: number = -1;
   private _overlayParentGen: number = -1;
   private _overlaySiblingGenSum: number = -1;
+  private _overlayForeignGenSum: number = -1;
   private _overlayParentOverlayRef: FrameEngine[] | null = null;
 
   /**
@@ -232,7 +233,10 @@ export class FrameEngine {
       old.role !== d.role ||
       (old.rotation ?? 0) !== (d.rotation ?? 0) ||
       old.crossPage !== d.crossPage ||
-      old.lockupId !== d.lockupId;
+      old.lockupId !== d.lockupId ||
+      // 표시/숨김은 오버랩 회피 대상 여부를 바꾼다 — 형제 overlayElements 캐시
+      // (형제 generation 합계 키)를 무효화해야 warp 해제가 즉시 반영된다 (V-4).
+      (old.visible !== false) !== (d.visible !== false);
     // omit-when-zero 규약 (docs/ENGINE.md § 13.6): 회전 0은 필드 소거로
     // 정규화한다 — `rotation: 0`이 data round-trip에 영구 고착되는 것을 방지.
     // `undefined` 주입도 소거한다 — `{ rotation: undefined }` 스프레드는
@@ -250,12 +254,21 @@ export class FrameEngine {
    * 키가 남으면 spread 기반 `extractData`가 `lockupId: undefined`를 방출해
    * lockup 미사용 문서의 byte-identity가 깨진다.
    *
+   * `visible`은 **omit-when-true** 규약을 따른다 (docs/ENGINE.md §16, V-2) —
+   * 기본값 `true`/`undefined`는 키를 방출하지 않아 기능 도입 전 문서의
+   * 직렬화 결과가 byte 단위로 동일하다.
+   *
    * @param d - 주입 프레임 데이터
    * @returns 선택 필드가 정규화된 프레임 데이터
    * @throws 없음
    */
   private _normalizeOptionalFields(d: FrameData): FrameData {
-    const normalized = this._normalizeRotation(d);
+    const rotated = this._normalizeRotation(d);
+    let normalized = rotated;
+    if (rotated.visible !== false && 'visible' in rotated) {
+      const { visible: _omitted, ...rest } = rotated;
+      normalized = rest;
+    }
     if (normalized.lockupId !== undefined) return normalized;
     if (!('lockupId' in normalized)) return normalized;
     const rest = { ...normalized };
@@ -625,6 +638,46 @@ export class FrameEngine {
   set lock(value: boolean) {
     if ((this._data.lock ?? false) === value) return;
     this._data = { ...this._data, lock: value };
+    this._dirty = true;
+  }
+
+  /**
+   * 표시 여부. `false`(숨김) — omit-when-true 직렬화 규약 (docs/ENGINE.md §16).
+   *
+   * @returns 표시 여부 (기본 `true`)
+   * @throws 없음
+   */
+  get visible(): boolean {
+    return this._data.visible !== false;
+  }
+
+  /**
+   * 표시/숨김을 설정한다.
+   *
+   * `true`는 필드 소거(기본값 표현), `false`만 `visible: false`로 방출한다.
+   * 가시성 변경은 형제 `overlayElements` 캐시의 입력이므로 `_generation`을
+   * 올려 캐시를 무효화한다 — warp 대상 목록이 stale하면 화면/인쇄 패리티가
+   * 깨진다 (V-4).
+   *
+   * @param v - 표시 여부 (`false` = 숨김)
+   * @throws 없음 — 기하 불변의 가역 연산이다
+   *
+   * @example
+   * ```ts
+   * frameEngine.visible = false; // 숨김 — printPostData·overlay 대상 제외
+   * frameEngine.visible = true;  // 표시 — visible 키 소거 (byte-identity)
+   * ```
+   */
+  set visible(v: boolean) {
+    const shouldHide = v === false;
+    if (shouldHide === (this._data.visible === false)) return;
+    if (shouldHide) {
+      this._data = { ...this._data, visible: false };
+    } else {
+      const { visible: _omitted, ...rest } = this._data;
+      this._data = rest;
+    }
+    this._generation++;
     this._dirty = true;
   }
 
@@ -1015,6 +1068,12 @@ export class FrameEngine {
       : rawSiblingFramees;
     let siblingGenSum = 0;
     for (const s of siblingFramees) siblingGenSum += s._generation;
+    // foreign/transient 래퍼는 소스의 generation을 위임한다 — 숨김·이동 등
+    // 소스 변화가 소비자 캐시(자기/부모/형제 gen)에 드러나지 않으므로 별도 키.
+    let foreignGenSum = 0;
+    for (const f of foreignFramees) {
+      foreignGenSum += (f as { generation?: number }).generation ?? 0;
+    }
 
     const parentOverlay = this._parent.isDocument ? null : this._parent.overlayElements;
 
@@ -1022,13 +1081,18 @@ export class FrameEngine {
       && this._overlaySelfGen === selfGen
       && this._overlayParentGen === parentGen
       && this._overlaySiblingGenSum === siblingGenSum
+      && this._overlayForeignGenSum === foreignGenSum
       && this._overlayParentOverlayRef === parentOverlay) {
       return this._overlayElementsCache;
     }
 
     const list: FrameEngine[] = [];
     if (parentOverlay) {
-      list.push(...parentOverlay.filter(e => checkTextWrapMm(e.rotatedAabbOf(), this.rotatedAabbOf())));
+      // 상위(페이지) 오버레이 경로도 숨김 후보를 제외한다 — foreign 래퍼는
+      // 소스의 `visible`을 위임하므로 여기서 일관되게 걸러진다 (V-4).
+      list.push(...parentOverlay.filter(
+        e => e.visible !== false && checkTextWrapMm(e.rotatedAabbOf(), this.rotatedAabbOf()),
+      ));
     }
 
     // 자기 자신을 제외한 후보를 단일 오버랩 필터 루틴으로 거른다(커밋/드래그 공유).
@@ -1039,6 +1103,7 @@ export class FrameEngine {
     this._overlaySelfGen = selfGen;
     this._overlayParentGen = parentGen;
     this._overlaySiblingGenSum = siblingGenSum;
+    this._overlayForeignGenSum = foreignGenSum;
     this._overlayParentOverlayRef = parentOverlay;
     return list;
   }
@@ -1238,6 +1303,10 @@ export class FrameEngine {
    */
   get printPostData(): PrintPostData[] {
     if (this._dirty) throw createDirtyError('FrameEngine');
+    // V-4: 숨김 프레임은 자기 엔트리(테두리·배경 포함)와 하위 전체를 조립하지
+    // 않는다. 이 한 곳의 가드가 PageEngine/DocumentEngine/걸침 스니펫 모든 인쇄
+    // 소비자를 커버한다 (docs/ENGINE.md §16).
+    if (this._data.visible === false) return [];
     const data: PrintPostData[] = [];
 
     const doc = this._findPageEngine();

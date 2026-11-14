@@ -140,6 +140,7 @@ export class PlaceGunController {
     if (!nextItem) return false;
 
     if (frame.lock) return false;
+    if (frame.visible === false) return false;
 
     event.preventDefault();
     event.stopPropagation();
@@ -535,6 +536,7 @@ export class PlaceGunController {
       }
       if (el instanceof LayoutFrameElement) {
         if (el.lock) continue;
+        if (el.visible === false) continue;
         const hasNonFrameChild = el.items.some(item => item.type !== 'frame');
         if (hasNonFrameChild) continue;
         if (el.contentType === 'table') continue;
@@ -556,7 +558,7 @@ export class PlaceGunController {
       }
     }
 
-    if (rootFrame && !rootFrame.lock) {
+    if (rootFrame && !rootFrame.lock && rootFrame.visible !== false) {
       return rootFrame;
     }
     if (pageHit) {
@@ -862,7 +864,7 @@ export class PlaceGunController {
     // `_findPatternContainer`가 같은 지점의 페이지를 주입 컨테이너로
     // 반환하므로 미리보기와 실제 배치가 항상 일치한다.
     const pageHost = manager.resolvePageAtPoint(clientX, clientY);
-    const root = (rootEl && !rootEl.lock) ? rootEl : pageHost;
+    const root = (rootEl && !rootEl.lock && rootEl.visible !== false) ? rootEl : pageHost;
     if (!root) {
       // 지점 아래 주입 가능한 루트(페이지/루트 프레임)가 없다.
       this._previewEl.style.display = 'none';

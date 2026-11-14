@@ -322,6 +322,7 @@ import type { LayoutFrameProps } from 'layout-element/react';
 | `role` | `FrameRole` | — | 선택 | 의미적 역할. |
 | `groupMember` | `string[]` | — | 선택 | 그룹 멤버 ID. |
 | `priority` | `number` | — | 선택 | 우선순위. |
+| `visible` | `boolean \| undefined` | — | 선택 | 표시 여부. 미지정 시 미변경 (undefined = 간섭 없음). `false`면 프레임과 하위 전체가 화면·인쇄·편집 이벤트에서 제외된다. |
 | `children` | `ReactNode` | — | 선택 | 자식 요소들. |
 
 > **Note**: `lock` 프로퍼티는 React wrapper의 `LayoutFrameProps`에 **포함되어 있지

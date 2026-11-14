@@ -28,6 +28,8 @@ export interface LayoutFrameProps {
   contentUid?: string;
   groupMember?: string[];
   priority?: number;
+  /** 표시 여부. 미지정 시 미변경 (undefined = 간섭 없음). */
+  visible?: boolean;
   children?: ReactNode;
 }
 
@@ -57,6 +59,7 @@ export const LayoutFrame = forwardRef<LayoutFrameElement, LayoutFrameProps>(
     contentUid,
     groupMember,
     priority,
+    visible,
     children,
   }, ref) {
     const { ref: innerRef, define } = useLayoutElement<LayoutFrameElement>();
@@ -208,6 +211,12 @@ export const LayoutFrame = forwardRef<LayoutFrameElement, LayoutFrameProps>(
       if (!element || priority === undefined) return;
       element.priority = priority;
     }, [innerRef, priority]);
+
+    useEffect(() => {
+      const element = innerRef.current;
+      if (!element || visible === undefined) return;
+      element.visible = visible;
+    }, [innerRef, visible]);
 
     useEffect(() => {
       if (typeof ref === 'function') {

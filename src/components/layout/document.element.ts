@@ -98,6 +98,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   private _threadRelayoutFlushing = false;
   /** 예약된 flush 중 force(지오메트리 변경) 요청 여부 — 소스와 함께 이월된다. */
   private _threadRelayoutForce = false;
+  /** 표시/숨김 토글처럼 소스 프레임도 재렌더해야 하는 요청인지. */
+  private _threadRelayoutRenderSources = false;
 
   /** 자기 layout() 진행 중 페이지의 조기 thread 확정 요청을 흡수한다. */
   private _suppressThreadConfirm = false;
@@ -929,6 +931,9 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       const fromPage = this._threadPageOf(fromFrame);
       const toPage = this._threadPageOf(toFrame);
       if (fromPage === null || toPage === null || fromPage === toPage) continue;
+      // 숨김 프레임(자신 또는 조상)은 rect가 0이 되어 원점으로 선이 뻗는다 —
+      // 세그먼트 자체를 생략한다 (docs/TEXT_ENGINE.md §28.7, R-V2·§8.3).
+      if (this._isThreadFrameHidden(fromFrame) || this._isThreadFrameHidden(toFrame)) continue;
 
       const fromRect = fromFrame.getBoundingClientRect();
       const toRect = toFrame.getBoundingClientRect();
@@ -938,6 +943,25 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       const toPoint = toLocal(toRect.left, toRect.top + toRect.height * 0.2);
       this._drawDocumentThreadSegment(layer, fromPoint, toPoint);
     }
+  }
+
+  /**
+   * 프레임 자신 또는 조상 프레임이 숨김인지 판정한다 (문서 연결선 유효성).
+   *
+   * 숨김 프레임은 `getBoundingClientRect()`가 0이므로 그대로 두면 문서
+   * 좌상단으로 선이 뻗는다 (docs/TEXT_ENGINE.md §28.7, R-V2).
+   *
+   * @param frame - 판정 대상 프레임 요소
+   * @returns 숨김이면 true
+   * @throws 없음
+   */
+  private _isThreadFrameHidden(frame: Element): boolean {
+    let current: Element | null = frame;
+    while (current) {
+      if (current.localName === 'x-layout-frame' && (current as LayoutFrameElement).visible === false) return true;
+      current = current.parentElement;
+    }
+    return false;
   }
 
   /**
@@ -1136,20 +1160,29 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    *
    * @param sourcetextFrameId - 편집이 발생한 스레드 프레임 id
    * @param force - 변경 감지 스킵을 우회해 전체 재배치 (프레임 리사이즈 등 지오메트리 변경)
+   * @param renderSources - 소스 프레임도 재렌더 (가시성 토글 — §8.3)
    */
-  requestThreadRelayout(sourcetextFrameId: string, force: boolean = false): void {
+  requestThreadRelayout(
+    sourcetextFrameId: string,
+    force: boolean = false,
+    renderSources: boolean = false,
+  ): void {
     if (!this._threadRelayoutSources) {
       const sources = new Set<string>();
       this._threadRelayoutSources = sources;
       this._threadRelayoutForce = force;
+      this._threadRelayoutRenderSources = renderSources;
       queueMicrotask(() => {
         const carryForce = this._threadRelayoutForce;
+        const carryRenderSources = this._threadRelayoutRenderSources;
         this._threadRelayoutSources = null;
         this._threadRelayoutForce = false;
-        this._flushThreadRelayout(sources, carryForce);
+        this._threadRelayoutRenderSources = false;
+        this._flushThreadRelayout(sources, carryForce, carryRenderSources);
       });
-    } else if (force) {
-      this._threadRelayoutForce = true;
+    } else {
+      if (force) this._threadRelayoutForce = true;
+      if (renderSources) this._threadRelayoutRenderSources = true;
     }
     this._threadRelayoutSources.add(sourcetextFrameId);
   }
@@ -1163,12 +1196,17 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    *
    * @param sources - 편집이 발생한 프레임 id 집합
    * @param force - 변경 감지 스킵 우회 여부
+   * @param renderSources - 소스 프레임도 재렌더할지 여부
    */
-  private _flushThreadRelayout(sources: Set<string>, force: boolean = false): void {
+  private _flushThreadRelayout(
+    sources: Set<string>,
+    force: boolean = false,
+    renderSources: boolean = false,
+  ): void {
     if (this._threadRelayoutFlushing) return;
     this._threadRelayoutFlushing = true;
     try {
-      flushThreadRelayout(this._threadRelayoutContext(), sources, force);
+      flushThreadRelayout(this._threadRelayoutContext(), sources, force, renderSources);
     } finally {
       this._threadRelayoutFlushing = false;
     }

@@ -434,16 +434,19 @@ export class ThreadLinkController {
   }
 
   /**
-   * 프레임 자신 또는 조상 프레임 중 하나라도 lock이면 true.
+   * 프레임 자신 또는 조상 프레임 중 하나라도 lock 또는 숨김이면 true.
    *
    * @param frame - 검사 시작 프레임
-   * @returns 잠김 여부
+   * @returns 잠김/숨김 여부
    * @throws 없음
    */
   private _isLocked(frame: LayoutFrameElement): boolean {
     let node: Element | null = frame;
     while (node) {
-      if (node.localName === 'x-layout-frame' && (node as LayoutFrameElement).lock === true) return true;
+      if (node.localName === 'x-layout-frame') {
+        const frameNode = node as LayoutFrameElement;
+        if (frameNode.lock === true || frameNode.visible === false) return true;
+      }
       node = node.parentElement;
     }
     return false;

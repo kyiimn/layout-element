@@ -1398,6 +1398,8 @@ export class EditManager {
 
     if (!textFrame) return false;
 
+    if (this._isAncestorHidden(textFrame)) return false;
+
     if (!textFrame.editableText) {
       textFrame.editableText = true;
     }
@@ -2658,6 +2660,7 @@ export class EditManager {
   isTextFrameEditable(textFrame: LayoutTextFrameElement): boolean {
     if (!this._textEditMode) return false;
     if (this._isAncestorFrameLocked(textFrame)) return false;
+    if (this._isAncestorHidden(textFrame)) return false;
     if (!this._isWithinEditableRoot(textFrame)) return false;
 
     const parentFrame = textFrame.parentElement;
@@ -2702,6 +2705,142 @@ export class EditManager {
       current = current.parentElement;
     }
     return false;
+  }
+
+  /**
+   * 자기 또는 조상 프레임이 숨김(`visible === false`)인지 판정한다.
+   *
+   * 숨김 프레임은 아무 이벤트도 받지 않는다 (docs/EDITING_LAYOUT.md §15, R-V5) —
+   * 선택·드래그·리사이즈·텍스트/이미지 편집 진입 predicate가 재사용한다.
+   *
+   * @param frame - 판정 대상 요소 (프레임/문단/이미지/표)
+   * @returns 하나라도 숨겨졌으면 true — 하위 전체가 이벤트에서 차단된다
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * manager._isFrameOrAncestorHidden(hiddenFrame); // true
+   * manager._isFrameOrAncestorHidden(hiddenFrame.querySelector('x-layout-text-frame')!); // true
+   * ```
+   */
+  private _isFrameOrAncestorHidden(frame: LayoutElement): boolean {
+    let current: Element | null = frame;
+    while (current) {
+      if (current instanceof LayoutFrameElement && current.visible === false) return true;
+      current = current.parentElement;
+    }
+    return false;
+  }
+
+  /**
+   * 요소의 조상 프레임 중 숨김이 있는지 판정한다.
+   *
+   * `_isAncestorFrameLocked`와 동일한 경계(parentElement부터) — textFrame/image
+   * 등 프레임가 아닌 요소의 편집 진입 판정에 사용한다.
+   *
+   * @param element - 확인할 요소 (textFrame/image 등)
+   * @returns 조상 frame 중 숨김이 있으면 true
+   * @throws 없음
+   */
+  private _isAncestorHidden(element: Element): boolean {
+    let current: Element | null = element.parentElement;
+    while (current) {
+      if (current instanceof LayoutFrameElement && current.visible === false) return true;
+      current = current.parentElement;
+    }
+    return false;
+  }
+
+  /**
+   * 프레임(들)의 표시/숨김을 일괄 변경한다.
+   *
+   * 사이드바 눈(Eye) 토글의 공식 진입점이다 (docs/EDITING_LAYOUT.md §15, R-V6). 대상
+   * 프레임의 `visible` setter를 경유하므로 표시 상태 변경 → 편집 상태 정리 →
+   * `framePropertyChange` 발화가 프레임별로 정확히 1회씩 일어난다. 불명 id는
+   * 스킵하며, 전원 미발견/무변경이면 `false`(문서·이벤트·선택 무변경)다.
+   *
+   * @param frameIds - 대상 프레임 id 목록 (빈 배열/불명 id는 no-op 스킵)
+   * @param visible - 표시 여부 (`false` = 숨김)
+   * @returns 하나라도 실제 변경되었으면 `true`, 무변경이면 `false`
+   * @throws 없음 — 가시성에는 거절 사유가 없다 (모든 프레임을 숨길 수 있다)
+   *
+   * @example
+   * ```ts
+   * manager.setFrameVisibility(['frame-a'], false); // 단일 숨김
+   * manager.setFrameVisibility(node.memberFrameIds ?? [node.frameId], !node.visible);
+   * ```
+   */
+  setFrameVisibility(frameIds: readonly string[], visible: boolean): boolean {
+    const next = visible !== false;
+    let changed = false;
+    for (const id of frameIds) {
+      const element = this._resolveLayoutElement(id);
+      if (!(element instanceof LayoutFrameElement)) continue;
+      if (element.visible === next) continue;
+      element.visible = next;
+      changed = true;
+    }
+    return changed;
+  }
+
+  /**
+   * 표시/숨김 토글 시점의 편집 상태 정리 (docs/EDITING_LAYOUT.md §15, V-5).
+   *
+   * 숨김 대상 서브트리에 걸린 선택·텍스트 포커스·이미지 포커스·진행 중
+   * 드래그/리사이즈를 정리하고 `editable-layout`을 재적용한다. 역방향
+   * (`false → true`)에서는 정리 대상이 없어 재적용만 수행된다.
+   *
+   * @param frames - 표시 상태가 변경된 프레임 요소 목록
+   * @returns 없음
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * frame.visible = false; // setter가 내부에서 호출한다
+   * ```
+   */
+  _applyVisibilitySideEffects(frames: readonly LayoutFrameElement[]): void {
+    if (frames.length === 0) return;
+    const inSubtree = (element: Element | null): boolean =>
+      element !== null && frames.some((frame) => frame === element || frame.contains(element));
+
+    this._layoutEditController?.cancelActiveGesturesInSubtrees(frames);
+
+    const focusedTextFrame = this._focusedController?.['_textFrame'] as LayoutTextFrameElement | undefined;
+    if (focusedTextFrame && inSubtree(focusedTextFrame)) this.blurTextFrame();
+    if (this._focusedImage && inSubtree(this._focusedImage)) this.blurImage();
+    // `_pruneUnselectableSelections`는 포커스된 프레임을 보존하므로, 숨김 대상은
+    // `_lastFocusedFrame` 폴백까지 끊은 뒤 명시적으로 프룬한다 (§4.4 1/2).
+    if (this._lastFocusedFrame && inSubtree(this._lastFocusedFrame)) this._lastFocusedFrame = null;
+    this._pruneSelectionsInSubtrees(frames);
+
+    this._applyEditableLayoutToAllFramees();
+  }
+
+  /**
+   * 숨김 대상 서브트리에 속한 레이아웃 선택을 포커스 예외 없이 제거한다.
+   *
+   * `_pruneUnselectableSelections`와 달리 `_getFocusedParentFrame()` 예외를
+   * 적용하지 않는다 — 숨김 프레임은 포커스 유지 대상이 될 수 없다.
+   *
+   * @param frames - 표시 상태가 변경된 프레임 목록
+   * @returns 없음
+   * @throws 없음
+   */
+  private _pruneSelectionsInSubtrees(frames: readonly LayoutFrameElement[]): void {
+    if (this._selectedLayouts.length === 0) return;
+    const inSubtree = (element: Element): boolean =>
+      frames.some((frame) => frame === element || frame.contains(element));
+    const removed = this._selectedLayouts.filter((element) => inSubtree(element));
+    if (removed.length === 0) return;
+
+    const previousLayouts = [...this._selectedLayouts];
+    for (const element of removed) {
+      element.removeAttribute('selected');
+      element.removeAttribute('text-focused');
+    }
+    this._selectedLayouts = this._selectedLayouts.filter((element) => !inSubtree(element));
+    this._dispatchLayoutSelection(previousLayouts);
   }
 
   /**
@@ -2955,6 +3094,7 @@ export class EditManager {
     if (!image || !image.isConnected) return false;
     this._flushProgressiveDisplay();
     if (this._isAncestorFrameLocked(image)) return false;
+    if (this._isAncestorHidden(image)) return false;
     if (!this._isWithinEditableRoot(image)) return false;
 
     const wasLayoutEditMode = options?.fromLayoutEditMode ?? this._layoutEditMode;
@@ -3074,6 +3214,7 @@ export class EditManager {
   isImageEditable(image: LayoutImageElement): boolean {
     if (!this._imageEditMode) return false;
     if (this._isAncestorFrameLocked(image)) return false;
+    if (this._isAncestorHidden(image)) return false;
     if (!this._isWithinEditableRoot(image)) return false;
     return true;
   }
@@ -3388,6 +3529,7 @@ export class EditManager {
   isFrameEditable(frame: LayoutElement): boolean {
     if (!this._layoutEditMode) return false;
     if (this._isFrameOrAncestorLocked(frame)) return false;
+    if (this._isFrameOrAncestorHidden(frame)) return false;
     if (!this._isWithinEditableRoot(frame)) return false;
     if (frame instanceof LayoutFrameElement) {
       if (this._editableRoles !== null && !this._editableRoles.has(frame.role)) return false;
@@ -3410,6 +3552,7 @@ export class EditManager {
    */
   isFrameSelectable(frame: LayoutElement): boolean {
     if (this._isFrameOrAncestorLocked(frame)) return false;
+    if (this._isFrameOrAncestorHidden(frame)) return false;
     const rootId = this._selectableRootId ?? this._editableRootId;
     if (rootId !== null) {
       if (frame.id === rootId) return false;
