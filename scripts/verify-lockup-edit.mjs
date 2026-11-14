@@ -935,6 +935,40 @@ await reset();
   const persistedUnlocked = await readPersistedLock();
   check('해제 저장: lock 키 미방출(omit-when-false)', persistedUnlocked.hasKey === false,
     `lock=${persistedUnlocked.lock}, hasKey=${persistedUnlocked.hasKey}`);
+
+  await page.evaluate(() => document.getElementById('doc').editManager.setFrameLock(['frame-a'], true));
+  const pruned = await page.evaluate(() => ({
+    a: document.getElementById('frame-a').hasAttribute('selected'),
+    b: document.getElementById('frame-b').hasAttribute('selected'),
+  }));
+  check('API 단일 멤버 잠금 → 유닛 전체 선택 프룬', pruned.a === false && pruned.b === false,
+    `aSel=${pruned.a}, bSel=${pruned.b}`);
+}
+
+console.log('\n23. 조상 잠금 lockup — 유닛 잠금 판정');
+await reset();
+{
+  const uid = await page.evaluate(() => {
+    const manager = document.getElementById('doc').editManager;
+    const lockupUid = manager.createLockup(['nested-a', 'nested-a2']);
+    manager.setFrameLock(['frame-container'], true);
+    manager.clearLayoutSelection(false);
+    manager.selectLockup(lockupUid, false);
+    return lockupUid;
+  });
+  const state = await page.evaluate((id) => {
+    const manager = document.getElementById('doc').editManager;
+    return {
+      unitLocked: manager.isLockupLocked(id),
+      containerLocked: document.getElementById('frame-container').lock,
+      aSel: document.getElementById('nested-a').hasAttribute('selected'),
+      bSel: document.getElementById('nested-a2').hasAttribute('selected'),
+    };
+  }, uid);
+  check('조상 잠금 → 유닛 잠금 판정', state.containerLocked === true && state.unitLocked === true,
+    `container=${state.containerLocked}, unit=${state.unitLocked}`);
+  check('조상 잠긴 유닛은 선택되지 않는다', state.aSel === false && state.bSel === false,
+    `aSel=${state.aSel}, bSel=${state.bSel}`);
 }
 
 await page.evaluate(() => { document.getElementById('doc').editManager.clearLayoutSelection(false); });

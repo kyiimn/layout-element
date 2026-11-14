@@ -2844,8 +2844,10 @@ export class EditManager {
    *
    * 잠금은 숨김과 동일하게 대상 프레임을 편집·선택 불가로 만든다. 따라서 숨김과
    * 같은 정리(진행 중 제스처 취소·포커스 blur·선택 프룬·`editable-layout` 재적용)를
-   * 거쳐야 잠금 직후 선택 핸들/편집 커서가 남지 않는다. 해제 시에는 정리 대상이
-   * 없어 `editable-layout` 재적용만 실효를 가진다.
+   * 거쳐야 잠금 직후 선택 핸들/편집 커서가 남지 않는다. 잠그는 프레임이 lockup
+   * 소속이면 같은 유닛 멤버도 정리 대상에 포함한다 — API로 단일 멤버만 잠글 때
+   * 다른 멤버가 선택된 채 남는 부분 선택을 원천 차단한다(§14.3). 해제 시에는
+   * 정리 대상이 없어 `editable-layout` 재적용만 실효를 가진다.
    *
    * @param frames - 잠금 상태가 변경된 프레임 요소 목록
    * @returns 없음
@@ -2854,10 +2856,25 @@ export class EditManager {
    * @example
    * ```ts
    * frame.lock = true; // setter가 내부에서 호출한다
+   * manager.setFrameLock(['frame-a'], true); // lockup이면 유닛 전체 프룬
    * ```
    */
   _applyLockSideEffects(frames: readonly LayoutFrameElement[]): void {
-    this._resetEditStateInSubtrees(frames);
+    const expanded: LayoutFrameElement[] = [];
+    const seen = new Set<LayoutFrameElement>();
+    const add = (frame: LayoutFrameElement): void => {
+      if (seen.has(frame)) return;
+      seen.add(frame);
+      expanded.push(frame);
+    };
+    for (const frame of frames) {
+      add(frame);
+      if (frame.lock !== true || !frame.id) continue;
+      const lockup = this.getLockupOfFrame(frame.id);
+      if (!lockup) continue;
+      for (const member of this.getLockupMembers(lockup.uid)) add(member);
+    }
+    this._resetEditStateInSubtrees(expanded);
   }
 
   /**
@@ -4903,9 +4920,11 @@ export class EditManager {
    * lockup 유닛의 잠금 상태를 판정한다.
    *
    * lockup은 선택·이동·reparent의 단위이므로, 멤버 중 하나라도 잠겨 있으면
-   * 유닛 전체가 잠긴 것으로 취급한다 (`EDITING_LAYOUT.md` §14.3). 부분 잠금
-   * 상태에서 잠긴 멤버만 빼고 유닛을 움직이면 상대 배치가 깨지므로, 선택
-   * 확장·드래그·nudge는 이 술어로 유닛 단위 차단한다.
+   * 유닛 전체가 잠긴 것으로 취급한다 (`EDITING_LAYOUT.md` §14.3). 멤버 자신의
+   * `lock`뿐 아니라 조상 프레임 lock도 판정에 포함한다 — 트리 모델의
+   * `ancestorLocked` 상속과 동일한 유효 잠금이다. 부분 잠금 상태에서 잠긴
+   * 멤버만 빼고 유닛을 움직이면 상대 배치가 깨지므로, 선택 확장·드래그·nudge는
+   * 이 술어로 유닛 단위 차단한다.
    *
    * @param uid - lockup id
    * @returns 유닛이 잠겼으면 `true`. 미발견/멤버 2개 미만은 `false`
@@ -4918,7 +4937,7 @@ export class EditManager {
    */
   isLockupLocked(uid: string): boolean {
     const members = this.getLockupMembers(uid);
-    return members.length >= 2 && members.some(member => member.lock);
+    return members.length >= 2 && members.some(member => this._isFrameOrAncestorLocked(member));
   }
 
   /**

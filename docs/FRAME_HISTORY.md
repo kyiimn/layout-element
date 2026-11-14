@@ -632,6 +632,18 @@ InDesign `Object > Lock`과 동일하게 `lock`을 **문서 상태**로 승격�
 - **문서**: `AGENTS.md` extractData `lock ?? false` 잔재, FRAME_HISTORY 5.7 세션
   계약, migration 문서의 "lock 미제거" 서술 정정.
 
+후속 Low 보정(2차 리뷰):
+- `isLockupLocked`가 멤버 자신의 `lock`뿐 아니라 **조상 프레임 lock**까지 판정
+  (`_isFrameOrAncestorLocked`) — 트리 `ancestorLocked` 상속과 일치.
+- `_applyLockSideEffects`가 잠그는 프레임이 lockup 소속이면 **유닛 전체를 선택
+  프룬** — API `setFrameLock(['frame-a'], true)` 직접 호출에서도 부분 선택 차단.
+- 프레임 트리 Shift 범위 선택이 펼친 lockup 멤버 행에 걸쳐도 **유닛 전체 id**로
+  확장하고 잠긴 유닛은 제외 — 범위 선택 부분 선택 차단.
+- (`handleFramePropertyChange`의 lock 분기 위치는 보정하지 않음 — lock setter가
+  `_lock`을 먼저 반영한 뒤 이벤트를 발화하므로, 텍스트 디바운스를 먼저 flush해도
+  스냅샷은 이미 lock을 포함해 히스토리가 분리되지 않는다. 다른 mutation과 동일한
+  coalesce 동작.)
+
 ---
 
 ## 6. z-order 엔진 소유화 이력 (2026-11-13)
