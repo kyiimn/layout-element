@@ -659,6 +659,66 @@ await reset();
     `selected=${backward.selected.join(',')}, expected=${before}`);
 }
 
+console.log('\n20. lockup 선택 중 비멤버 클릭 — 선택 교체·드래그 유지');
+await reset();
+{
+  const uid = await page.evaluate(() => document.getElementById('doc').editManager.createLockup(['frame-a', 'frame-b']));
+  await page.evaluate((lockupUid) => document.getElementById('doc').editManager.selectLockup(lockupUid, false), uid);
+  const seeded = await page.evaluate(() => ({
+    a: document.getElementById('frame-a').hasAttribute('selected'),
+    b: document.getElementById('frame-b').hasAttribute('selected'),
+  }));
+  check('사전 조건: lockup 전체 선택', seeded.a === true && seeded.b === true);
+
+  const rectC = await rectOf('frame-c');
+  await page.mouse.click(rectC.x + rectC.w / 2, rectC.y + rectC.h / 2);
+  await page.waitForTimeout(150);
+  const clickedC = await page.evaluate(() => ({
+    a: document.getElementById('frame-a').hasAttribute('selected'),
+    b: document.getElementById('frame-b').hasAttribute('selected'),
+    c: document.getElementById('frame-c').hasAttribute('selected'),
+    aLockup: document.getElementById('frame-a').hasAttribute('lockup-selected'),
+    bLockup: document.getElementById('frame-b').hasAttribute('lockup-selected'),
+  }));
+  check('비멤버 클릭 → 그 프레임만 선택', clickedC.c === true && clickedC.a === false && clickedC.b === false,
+    `a=${clickedC.a}, b=${clickedC.b}, c=${clickedC.c}`);
+  check('lockup-selected 해제', clickedC.aLockup === false && clickedC.bLockup === false);
+
+  const beforeC = await page.evaluate(() => {
+    const c = document.getElementById('frame-c');
+    const a = document.getElementById('frame-a');
+    return { cLeft: c.left, aTop: a.top, bTop: document.getElementById('frame-b').top };
+  });
+  await drag(rectC, { ...rectC, x: rectC.x + 20 });
+  const afterC = await page.evaluate(() => {
+    const c = document.getElementById('frame-c');
+    return {
+      cLeft: c.left,
+      aTop: document.getElementById('frame-a').top,
+      bTop: document.getElementById('frame-b').top,
+      aSelected: document.getElementById('frame-a').hasAttribute('selected'),
+    };
+  });
+  check('이어진 드래그로 해당 프레임만 이동', afterC.cLeft > beforeC.cLeft
+    && afterC.aTop === beforeC.aTop && afterC.bTop === beforeC.bTop,
+    `c.left ${beforeC.cLeft}→${afterC.cLeft}, aTop=${afterC.aTop}, bTop=${afterC.bTop}`);
+  check('이동 후에도 lockup 멤버 미선택 유지', afterC.aSelected === false);
+
+  await page.evaluate((lockupUid) => document.getElementById('doc').editManager.selectLockup(lockupUid, false), uid);
+  const rectC2 = await rectOf('frame-c');
+  await page.keyboard.down('Control');
+  await page.mouse.click(rectC2.x + rectC2.w / 2, rectC2.y + rectC2.h / 2);
+  await page.keyboard.up('Control');
+  await page.waitForTimeout(150);
+  const mixed = await page.evaluate(() => ({
+    a: document.getElementById('frame-a').hasAttribute('selected'),
+    b: document.getElementById('frame-b').hasAttribute('selected'),
+    c: document.getElementById('frame-c').hasAttribute('selected'),
+  }));
+  check('Ctrl+클릭 → 혼합 선택(lockup + 비멤버)', mixed.a === true && mixed.b === true && mixed.c === true,
+    `a=${mixed.a}, b=${mixed.b}, c=${mixed.c}`);
+}
+
 await page.evaluate(() => { document.getElementById('doc').editManager.clearLayoutSelection(false); });
 check('페이지 런타임 에러 없음', pageErrors.length === 0, pageErrors.join(' | '));
 

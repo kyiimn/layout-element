@@ -468,16 +468,35 @@ lockup 선택의 시각 표시를 멤버별 점선 아웃라인에서 **단일 u
   `verify-engine-node` 35/35, `verify-engine-dom-free` PASS, vitest 39/39,
   `tsc --noEmit` clean.
 
+#### 5.4.9 lockup 선택 중 비멤버 프레임 선택 불가 결함 (2026-11-15)
+
+- **증상**: 레이아웃 편집 모드에서 lockup이 선택된 상태로 다른(비멤버) 프레임을
+  클릭/드래그해도 선택이 바뀌지 않는다.
+- **원인**: `LayoutEditController._startDrag`의
+  `selectionHasLockupMember && !frameLockup` 조기 return이 **선택 갱신과 드래그
+  시작을 함께** 막았다. `layoutEditMode`에서 `LayoutSelectionController._onClick`은
+  `isFrameEditable()` 통과 시 조기 return하므로(선택 소유자는 LEC mousedown)
+  대체 선택 경로가 없어, §5.4.3에서 추가한 "혼합 선택 드래그 차단" 가드가 선택
+  자체를 사망시켰다.
+- **수정**: 가드를 드래그 전용으로 좁힌다 — 비-additive는
+  `selectLayout(frame)`으로 lockup 선택을 해제하고 그 프레임만 선택한 뒤 단일
+  드래그로 진행, additive(Ctrl/Meta)는 혼합 선택 토글만 수행하고 드래그는
+  시작하지 않는다(lockup 멤버 개별 이동 금지 — §14.3 DO NOT #1).
+- **검증**: `verify-lockup-edit.mjs` **72/72** (테스트 20 추가 — 선택 교체·
+  `lockup-selected` 해제·이어진 드래그·Ctrl 혼합 선택). 검출력 실증 — 가드
+  원복 시 5 FAIL.
+
 ### 5.5 최종 검증 결과
 
 > 2026-11-14 재실행 기준. 호스트(`apps/layout-ui`) 게이트는 이번 범위 밖이며
 > § 5.4.6 시점 기록(아래 "이전 스냅샷")을 유지한다.
+> 2026-11-15: `verify-lockup-edit` 72/72 · `tsc --noEmit` clean 재확인(§ 5.4.9).
 
 | 게이트 | 결과 |
 |---|---|
 | `packages/layout-element` `tsc --noEmit` | clean |
 | `verify-lockup.mjs` | 80/80 |
-| `verify-lockup-edit.mjs` | 66/66 |
+| `verify-lockup-edit.mjs` | 72/72 |
 | `verify-lockup-overlap.mjs` | 53/53 |
 | `verify-document-edit.mjs` | 55/55 |
 | `verify-cross-page-overlap.mjs` | 6/6 |

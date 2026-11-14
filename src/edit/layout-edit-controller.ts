@@ -720,6 +720,11 @@ export class LayoutEditController {
    * - **이미 선택된 frame**: selectLayout을 호출하지 않음. 다중 선택 그룹의 일부일 수
    *   있으므로 선택을 유지한다. drag 시 `getTopLevelDragTargets()`로 필터된 최상위
    *   frame만 이동. ("다중 선택 그룹의 자식 frame를 끌어도 조상만 이동")
+   * - **lockup 선택 중 비멤버 frame**: 선택은 일반 규칙대로 갱신한다 —
+   *   비-additive면 그 frame만 단일 선택(lockup 선택 해제) 후 단일 드래그를
+   *   진행하고, additive(Ctrl/Meta)면 혼합 선택 토글만 하고 드래그는 시작하지
+   *   않는다. lockup 멤버와 비멤버를 섞은 채 개별 이동하면 멤버별 스냅/클램프가
+   *   상대 배치를 깨기 때문이다(§14.3 DO NOT #1).
    *
    * mouseup 시점의 동작:
    * - 단순 클릭 (`!state.dragMoved`): `state.wasSelectedOnMouseDown`에 따라 분기.
@@ -729,19 +734,23 @@ export class LayoutEditController {
    *   결정된 선택 상태 유지.
    *
    * 처리 순서:
-   * 1. frame의 `FrameDragState`를 가져오거나 생성
-   * 2. event.preventDefault() / event.stopPropagation() / hover 속성 제거
-   * 3. 미선택 frame이면 `EditManager.selectLayout(frame)` 호출 (Ctrl/Meta이면 multi-select)
-   * 4. `FrameDragState.wasSelectedOnMouseDown` 캡처, isDragging/dragMoved 초기화
-   * 5. 마우스 시작 좌표, frame 시작 위치, 원래 위치 기록
-   * 6. 커서를 `grabbing`으로 변경
-   * 7. `EditManager._startLayoutDrag()` 호출로 다중 선택 드래그 대상 설정
-   * 8. 영향받는 단락 수집 (드래그 종료 시 일괄 재렌더링용)
-   * 9. 다중 선택된 모든 frame의 시작 위치를 각각의 `FrameDragState`에 기록
-   * 10. document 레벨에 `mousemove`, `mouseup`, `keydown` 리스너 등록
+   * 1. lockup 선택 중 비멤버 frame이면 선택을 먼저 갱신한다 (선택 없이는
+   *    LSC click 경로도 layoutEditMode에서 조기 return하므로 선택 자체가 사멸한다)
+   * 2. frame의 `FrameDragState`를 가져오거나 생성
+   * 3. event.preventDefault() / event.stopPropagation() / hover 속성 제거
+   * 4. 미선택 frame이면 `EditManager.selectLayout(frame)` 호출 (Ctrl/Meta이면 multi-select)
+   * 5. `FrameDragState.wasSelectedOnMouseDown` 캡처, isDragging/dragMoved 초기화
+   * 6. 마우스 시작 좌표, frame 시작 위치, 원래 위치 기록
+   * 7. 커서를 `grabbing`으로 변경
+   * 8. `EditManager._startLayoutDrag()` 호출로 다중 선택 드래그 대상 설정
+   * 9. 영향받는 단락 수집 (드래그 종료 시 일괄 재렌더링용)
+   * 10. 다중 선택된 모든 frame의 시작 위치를 각각의 `FrameDragState`에 기록
+   * 11. document 레벨에 `mousemove`, `mouseup`, `keydown` 리스너 등록
    *
    * @param event - mousedown 이벤트
    * @param frame - 드래그를 시작할 frame 요소
+   * @returns 없음
+   * @throws 없음
    */
   private _startDrag(event: MouseEvent, frame: LayoutFrameElement): void {
     const manager = this._manager;
@@ -749,7 +758,21 @@ export class LayoutEditController {
     const selectionHasLockupMember = manager.selectedLayouts.some(
       layout => layout instanceof LayoutFrameElement && layout.lockupId !== undefined,
     );
-    if (selectionHasLockupMember && !frameLockup) return;
+    if (selectionHasLockupMember && !frameLockup) {
+      // 과거에는 여기서 무조건 return했으나, layoutEditMode에서 선택은 LSC click이
+      // 아니라 이 mousedown 경로가 소유하므로 선택 자체가 막혔다(결함). 선택은
+      // 갱신하고, lockup + 비멤버 혼합 선택이 남는 드래그만 차단한다.
+      if (event.ctrlKey || event.metaKey) {
+        // 혼합 선택(additive) — 토글만 하고 드래그는 시작하지 않는다.
+        manager._setMultiSelect(true);
+        manager.selectLayout(frame);
+        manager._setMultiSelect(false);
+        return;
+      }
+      // 비-additive — lockup 선택을 해제하고 이 frame만 선택한 뒤 단일 드래그.
+      manager.selectLayout(frame);
+      if (!frame.hasAttribute('selected')) return;
+    }
     let state = this._dragStates.get(frame);
     if (!state) {
       state = createDragState();

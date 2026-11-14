@@ -2860,6 +2860,12 @@ lockup 데이터 계약·검증·연산 명세는 `ENGINE.md` § 15. 본 절은 
 - 마키 선택은 후보를 lockup 단위로 확장한다(일부만 걸쳐도 불변식 보호).
 - 우클릭은 부분 선택을 전체로 확장한다.
 - `Tab`/`Shift+Tab`은 lockup 유닛 단위로 순회한다(멤버 개별 필터링 금지).
+- **lockup 선택 중 비멤버 프레임**: 선택은 일반 규칙대로 갱신한다 —
+  비-additive는 그 프레임 단일 선택(lockup 선택 해제) 후 단일 드래그로 진행하고,
+  Ctrl/Cmd(additive)는 혼합 선택 토글만 하고 드래그는 시작하지 않는다(혼합
+  개별 드래그 금지 — §14.3 DO NOT #1). `layoutEditMode`에서 선택의 소유자는 LSC
+  `click`이 아니라 LEC `mousedown`(`_startDrag`)이므로, 이 경로에서 선택을
+  갱신하지 않으면 다른 프레임을 고를 수 없다.
 - 공용 `EditManager.selectLayout()`은 element 단위 동작을 유지한다.
 - **lockup 선택 판정(파생)**: 선택이 비어 있지 않고, 모든 선택 요소가 같은
   `lockupId`를 가지며, 선택 id 집합 == `memberIds` 집합. 두 lockup 혼합 선택은
