@@ -172,6 +172,15 @@ try {
       const t2 = tf ? (Array.isArray(tf.children) ? tf.children[0] : tf.children) : null;
       nestedRemoved = !f0dKids.some((c) => c.id === 'p2-nested');
       tableUpdated = !!t2 && JSON.stringify(t2.colWidths) === JSON.stringify([10, 50]);
+
+      // id 없는 최상위 프레임 주입 — 엔진 id와 DOM id 일치(선행 발급)
+      const idless = { type: 'frame', position: 'absolute', left: 5, top: 70, width: 10, height: 10, children: [] };
+      const withIdless = injectP2((p) => ({ ...p, children: [...(p.children ?? []), idless] }));
+      const idlessData = (withIdless?.children ?? []).find((c) => c.type === 'frame' && c.left === 5 && c.top === 70);
+      const idlessId = idlessData?.id;
+      const domMatch = idlessId ? parkedEl.items.find((el) => el.id === idlessId) : undefined;
+      idlessIdMatched = !!idlessId && !!domMatch;
+      idlessCount = (withIdless?.children ?? []).length;
     }
 
     // unpark 후 원복 정합 (park된 페이지 엔진이 여전히 유효)
@@ -206,6 +215,7 @@ try {
       injectedPreserved, injectedCount, sameIdPreserved, sameIdLeft,
       nestedPreserved, textStylePreserved, tablePreserved, tableRowCount,
       nestedRemoved, tableUpdated, textDiag, tableDiag,
+      idlessIdMatched, idlessCount,
       addedPageNumber, pageNumbersUnique, pageNumbers: pageNumbersText,
     };
   });
@@ -222,6 +232,7 @@ try {
   check('분리 중 테이블 추가 — colWidths/행 반영', r.tablePreserved === true, `rows=${r.tableRowCount} ${r.tableDiag}`);
   check('분리 중 중첩 프레임 삭제 — 엔진 반영', r.nestedRemoved === true);
   check('분리 중 테이블 colWidths 변경 — 엔진 반영', r.tableUpdated === true);
+  check('분리 중 id 없는 최상위 프레임 — DOM/엔진 id 일치', r.idlessIdMatched === true, `children=${r.idlessCount}`);
   check('unpark 후 DOM 순서 보존', r.restoredItems === 'p1,p2,p3,p4,p5,p6', r.restoredItems);
   check('unpark 후 data.pages 6면 보존', r.restoredPages === 'p1,p2,p3,p4,p5,p6', r.restoredPages);
   check('unpark 후 위치 보존 (p2 — spread 2: row1 col0)', r.restoredPos.p2 === '0mm,330mm', r.restoredPos.p2);

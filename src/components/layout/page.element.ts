@@ -18,6 +18,7 @@ import { flushThreadRelayout, syncThreadtextFramesToDom, hasUnsyncedThreadtextFr
 import { releaseThreadFrames } from "@/utils/release-thread-frames";
 import { arrowPoints } from "@/utils/thread-connector";
 import { measurePpm } from "@/utils/measure-ppm";
+import { genUUID } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
 
 /**
@@ -1277,7 +1278,36 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     return [...this._parkedPages.keys()];
   }
 
+  /**
+   * 분리(park) 상태에서 주입되는 자식 트리에 선행 id를 발급한다.
+   *
+   * 엔진은 id 없는 프레임에 자체 id(A)를 발급하고, 이어지는 DOM data setter는
+   * 별도 UUID(B)를 발급한다. `_syncEngineIdsToDom`의 위치 폴백은 **id-less DOM**
+   * 전용이라 B가 이미 있는 신규 최상위 프레임에 A를 덮어쓰지 못해 A≠B가 된다.
+   * 엔진 구축 전에 동일 id를 부여해 양쪽을 일치시킨다(원본 데이터 불변).
+   *
+   * @param data - 주입 페이지 데이터
+   * @returns id가 보강된 새 페이지 데이터
+   * @throws 없음
+   */
+  private _assignDetachedChildIds(data: PageData): PageData {
+    const nodeTypes = new Set(['frame', 'text-frame', 'text', 'image', 'table']);
+    const visit = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(visit);
+      if (value === null || typeof value !== 'object') return value;
+      const obj = value as Record<string, unknown>;
+      const next: Record<string, unknown> = { ...obj };
+      if (nodeTypes.has(String(obj['type'])) && (next['id'] === undefined || next['id'] === '')) {
+        next['id'] = genUUID();
+      }
+      if ('children' in obj) next['children'] = visit(obj['children']);
+      return next;
+    };
+    return { ...data, children: visit(data.children) as PageData['children'] };
+  }
+
   set data(data: PageData) {
+    if (!this.isConnected) data = this._assignDetachedChildIds(data);
     this._structureDirty = true;
     // 문서 요소 자신의 id는 자동 생성하지 않는다 — HTML 마크업이 부여한
     // id(`<x-layout-page id="doc">`)를 data 주입이 난수로 덮어쓰면
