@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, type ReactNode } from 'react';
 import { LayoutPageElement } from '@/components';
 import type { PageData, ParagraphStyle, TextStyle } from '@/types';
-import { useLayoutElement } from '@/react/hooks';
+import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
 export interface LayoutPageProps {
   data?: PageData;
@@ -46,22 +46,20 @@ export const LayoutPage = forwardRef<LayoutPageElement, LayoutPageProps>(
       define('x-layout-page', LayoutPageElement);
     }, [define]);
 
-    useEffect(() => {
-      const element = innerRef.current;
-      if (!element) return;
-      if (data !== undefined) element.data = data;
-      if (width !== undefined) element.width = width;
-      if (height !== undefined) element.height = height;
-      if (paddingTop !== undefined) element.paddingTop = paddingTop;
-      if (paddingRight !== undefined) element.paddingRight = paddingRight;
-      if (paddingBottom !== undefined) element.paddingBottom = paddingBottom;
-      if (paddingLeft !== undefined) element.paddingLeft = paddingLeft;
-      if (columns !== undefined) element.columns = columns;
-      if (gap !== undefined) element.gap = gap;
-      if (paragraphStyle !== undefined) element.paragraphStyle = paragraphStyle;
-      if (textStyle !== undefined) element.textStyle = textStyle;
-      if (visibleGuide !== undefined) element.visibleGuide = visibleGuide;
-    }, [innerRef, data, width, height, paddingTop, paddingRight, paddingBottom, paddingLeft, columns, gap, paragraphStyle, textStyle, visibleGuide]);
+    useLayoutElementProps(innerRef, data, {
+      width,
+      height,
+      paddingTop,
+      paddingRight,
+      paddingBottom,
+      paddingLeft,
+      columns,
+      gap,
+      paragraphStyle,
+      textStyle,
+      visibleGuide,
+    });
+
 
     useEffect(() => {
       if (!onInnerSizeChange) return;

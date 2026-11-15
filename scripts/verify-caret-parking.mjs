@@ -208,6 +208,32 @@ const r = await page.evaluate(async () => {
       `h2=${JSON.stringify(h2)}, h3=${JSON.stringify(h3)}`);
   }
 
+  // ── 26. ArrowLeft@offset 0 — bias 'end' 오염 금지 (End no-op·수직 되감기 방어) ──
+  {
+    em.focusTextFrame(p);
+    const c = em.focusedController;
+    c._cursorModel.offset = 0;
+    c._cursorModel.selection = null;
+    c._cursorModel.bias = 'start';
+    c._textarea.setSelectionRange(0, 0);
+    c._updateCursorPosition();
+    const ta = c._textarea;
+    ta.focus();
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+    await raf2();
+    const afterLeft = snap(c);
+    const biasAfterLeft = c._cursorModel.bias;
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+    await raf2();
+    const afterEnd = snap(c);
+    push('26. ArrowLeft@0 — 제자리, bias start 유지 (end 오염 금지)',
+      afterLeft.off === 0 && biasAfterLeft === 'start',
+      `off=${afterLeft.off}, bias=${biasAfterLeft}`);
+    push('26b. ArrowLeft@0 → End — 라인 끝으로 이동 (End no-op 아님)',
+      afterEnd.off > 0 && Math.abs(afterEnd.top - lineInfo[0].top) < 2,
+      `off=${afterEnd.off}, top=${afterEnd.top}, liTop=${lineInfo[0].top}`);
+  }
+
   // ── 5. 라인 맨앞(Home 주차) → ArrowUp — 바로 위 라인 ──
   for (let idx = 1; idx < lineInfo.length; idx++) {
     const li = lineInfo[idx];

@@ -169,7 +169,8 @@ export class TransientOverlay {
   get absTransformS(): AbsTransform {
     const src = this._source.absTransformS;
     const a = src.a, b = src.b, c = src.c, d = src.d;
-    if (Math.abs(b) < 1e-9 && Math.abs(c) < 1e-9) return identityTransform();
+    // 180°(a=-1,d=-1)는 회전이다 — 항등은 선형부가 실제로 항등(a>0)일 때만이다.
+    if (Math.abs(b) < 1e-9 && Math.abs(c) < 1e-9 && a > 0) return identityTransform();
     const cx = this._rect.absLeft + this._rect.absWidth / 2;
     const cy = this._rect.absTop + this._rect.absHeight / 2;
     return {

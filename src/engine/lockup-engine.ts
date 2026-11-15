@@ -238,7 +238,7 @@ export const buildDisbandLockupDocument = (
     const memberId = memberIds[index]!;
     const frameLoc = locations.get(memberId);
     if (!frameLoc || frameLoc.frame.lockupId === undefined) continue;
-    const rest = { ...frameLoc.frame, zIndex: targetBottom + index };
+    const rest = { ...frameLoc.frame, zIndex: Math.min(Z_INDEX_MAX_LAYOUT, targetBottom + index) };
     delete rest.lockupId;
     rewrittenFrames.set(memberId, rest);
   }

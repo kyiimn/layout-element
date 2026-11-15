@@ -14,7 +14,7 @@
   "exports": {
     ".": {
       "import": {
-        "types": "./dist/layout-element.d.ts",
+        "types": "./dist/react/index.d.ts",
         "default": "./dist/layout-element-react.mjs"
       },
       "default": "./dist/layout-element.iife.js"
@@ -31,7 +31,7 @@
         "types": "./dist/react/index.d.ts",
         "default": "./dist/layout-element-react.mjs"
       },
-      "default": "./dist/layout-element.iife.js"
+      "default": "./dist/layout-element-react.mjs"
     }
   },
   "scripts": {

@@ -52,16 +52,20 @@ export class TableStructureEditor {
       }
     }
 
+    const mergePhys = this._getPhysicalCell({ row: minRow, col: minCol }, newRows);
+    if (!mergePhys) return;
+
     const removeSet = new Set<string>();
     for (const coord of coords) {
       if (coord.row === minRow && coord.col === minCol) continue;
       const phys = this._getPhysicalCell(coord, newRows);
       if (!phys) continue;
+      // 앵커가 이미 병합으로 덮은 좌표는 앵커 td로 해석된다 — 제거 대상에 넣으면
+      // mergeTd 자신이 splice되어 병합 결과가 사라진다.
+      if (phys.trIndex === mergePhys.trIndex && phys.tdIndex === mergePhys.tdIndex) continue;
       removeSet.add(`${phys.trIndex}-${phys.tdIndex}`);
     }
 
-    const mergePhys = this._getPhysicalCell({ row: minRow, col: minCol }, newRows);
-    if (!mergePhys) return;
     const mergeTd = newRows[mergePhys.trIndex].children[mergePhys.tdIndex];
     mergeTd.colspan = spanCols;
     mergeTd.rowspan = spanRows;
@@ -524,11 +528,16 @@ export class TableStructureEditor {
       children: tr.children.map(td => ({ ...td, children: [...td.children] })),
     }));
 
+    // 이전 행 rowspan 점유 열 수 — 행마다 logicalCol을 0에서 다시 세면 점유 열을
+    // 건너뛰지 못해 rowspan이 걸친 행에서 엉뚱한 셀을 삭제/축소한다.
+    const rowspanRemaining = new Array<number>(grid.colCount).fill(0);
     for (const tr of newRows) {
       let logicalCol = 0;
       const newChildren: TableCellData[] = [];
       for (const td of tr.children) {
+        while (logicalCol < grid.colCount && rowspanRemaining[logicalCol]! > 0) logicalCol++;
         const cs = td.colspan ?? 1;
+        const rs = td.rowspan ?? 1;
         if (logicalCol <= colIndex && logicalCol + cs > colIndex) {
           if (cs > 1) {
             newChildren.push({ ...td, colspan: cs - 1 });
@@ -536,7 +545,18 @@ export class TableStructureEditor {
         } else {
           newChildren.push(td);
         }
+        if (rs > 1) {
+          for (let dc = 0; dc < cs; dc++) {
+            const col = logicalCol + dc;
+            if (col < rowspanRemaining.length) {
+              rowspanRemaining[col] = Math.max(rowspanRemaining[col]!, rs - 1);
+            }
+          }
+        }
         logicalCol += cs;
+      }
+      for (let c = 0; c < rowspanRemaining.length; c++) {
+        if (rowspanRemaining[c]! > 0) rowspanRemaining[c]!--;
       }
       tr.children = newChildren;
     }

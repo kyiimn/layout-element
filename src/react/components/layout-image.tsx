@@ -1,7 +1,7 @@
 import { forwardRef, useEffect } from 'react';
 import { LayoutImageElement } from '@/components';
 import type { ImageData, TextWrapMode } from '@/types';
-import { useLayoutElement } from '@/react/hooks';
+import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
 export interface LayoutImageProps {
   data: ImageData;
@@ -25,71 +25,18 @@ export const LayoutImage = forwardRef<LayoutImageElement, LayoutImageProps>(
       define('x-layout-image', LayoutImageElement);
     }, [define]);
 
-    useEffect(() => {
-      const element = innerRef.current;
-      if (!element) return;
-      element.data = data;
-    }, [innerRef, data]);
-
-    useEffect(() => {
-      const element = innerRef.current;
-      if (!element || x === undefined) return;
-      element.x = x;
-    }, [innerRef, x]);
-
-    useEffect(() => {
-      const element = innerRef.current;
-      if (!element || y === undefined) return;
-      element.y = y;
-    }, [innerRef, y]);
-
-    useEffect(() => {
-      const element = innerRef.current;
-      if (!element || width === undefined) return;
-      element.width = width;
-    }, [innerRef, width]);
-
-    useEffect(() => {
-      const element = innerRef.current;
-      if (!element || height === undefined) return;
-      element.height = height;
-    }, [innerRef, height]);
-
-    useEffect(() => {
-      const element = innerRef.current;
-      if (!element || dpi === undefined) return;
-      element.dpi = dpi;
-    }, [innerRef, dpi]);
-
-    useEffect(() => {
-      const element = innerRef.current;
-      if (!element || url === undefined) return;
-      element.url = url;
-    }, [innerRef, url]);
-
-    useEffect(() => {
-      const element = innerRef.current;
-      if (!element || zIndex === undefined) return;
-      element.zIndex = zIndex;
-    }, [innerRef, zIndex]);
-
-    useEffect(() => {
-      const element = innerRef.current;
-      if (!element || textWrapOffset === undefined) return;
-      element.textWrapOffset = textWrapOffset;
-    }, [innerRef, textWrapOffset]);
-
-    useEffect(() => {
-      const element = innerRef.current;
-      if (!element || textWrapMode === undefined) return;
-      element.textWrapMode = textWrapMode;
-    }, [innerRef, textWrapMode]);
-
-    useEffect(() => {
-      const element = innerRef.current;
-      if (!element || aiProcessing === undefined) return;
-      element.aiProcessing = aiProcessing;
-    }, [innerRef, aiProcessing]);
+    useLayoutElementProps(innerRef, data, {
+      x,
+      y,
+      width,
+      height,
+      dpi,
+      url,
+      zIndex,
+      textWrapOffset,
+      textWrapMode,
+      aiProcessing,
+    });
 
     useEffect(() => {
       if (typeof ref === 'function') {

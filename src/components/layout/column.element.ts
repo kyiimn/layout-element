@@ -139,10 +139,12 @@ export class LayoutColumnElement extends HTMLElement {
         for (let p = 0; p < line.parts.length; p++) {
           const original = line.parts[p].content;
           let content = original;
-          if (p === 0) {
+          // 렌더 경로(_stripSpaces)와 동일 게이트 — 블록 첫/마지막 줄의 공백은
+          // 렌더에서 제거되지 않으므로 sourceOffset에서도 세지 않는다.
+          if (p === 0 && line.firstOfBlock !== true) {
             while (content.length > 0 && content[0] === ' ') { sourceOffset++; content = content.slice(1); }
           }
-          if (p === line.parts.length - 1) {
+          if (p === line.parts.length - 1 && line.endOfBlock !== true) {
             let trailingSpaces = 0;
             for (let i = content.length - 1; i >= 0 && content[i] === ' '; i--) trailingSpaces++;
             sourceOffset += trailingSpaces;
@@ -154,7 +156,8 @@ export class LayoutColumnElement extends HTMLElement {
         // plainText는 story 전체, walk 오프셋은 프레임 로컬 — \n 판정은
         // 절대 인덱싱(+contentFrom). data-source-offset 키는 로컬 공간 유지.
         const cf = model.isThreadtextFrame ? model.contentFrom : 0;
-        if (line.endOfBlock && sourceOffset < model.plainText.length && model.plainText[cf + sourceOffset] === '\n') sourceOffset++;
+        // 인덱싱은 절대(cf+sourceOffset)이므로 경계도 절대 인덱스로 검사한다.
+        if (line.endOfBlock && cf + sourceOffset < model.plainText.length && model.plainText[cf + sourceOffset] === '\n') sourceOffset++;
       }
     }
     return { renderedOffset, sourceOffset };

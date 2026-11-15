@@ -123,6 +123,11 @@ export interface TextFrameEngineData {
   content: string | (string | TextInlineData)[];
   column: number | number[];
   gap: number | number[];
+  /**
+   * 다른 프레임이 이 문단을 오버랩 회피 대상으로 볼지 여부.
+   * 미지정이면 기존 주입값을 유지한다(초기 기본 `'bounding-box'`).
+   */
+  textWrapMode?: TextFrameWrapMode;
   paragraphStyle: ParagraphStyle;
   textStyle: TextStyle;
   inheritStyle: InheritStyle;
@@ -924,9 +929,21 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       for (; c < content.length; c++) {
         const char = content[c]!;
         // 조인터 판정에는 실제 prev/next 컨텍스트가 필요하다 —
-        // `.`/`,`는 앞뒤가 모두 alnum일 때만 워드 소속이다.
-        const nextInRun = c + 1 < content.length ? content[c + 1] : undefined;
-        if (!isWordChar(c > 0 ? content[c - 1] : undefined, char, nextInRun)) return total;
+        // `.`/`,`는 앞뒤가 모두 alnum일 때만 워드 소속이다. prev/next는
+        // run 경계를 관통한다("3" + ".14"는 한 워드) — run 내부만 보면 run
+        // 시작 조인터에서 `isWordChar(undefined, '.', '1') === false`로 측정이
+        // 조기 종료되어 워드 폭이 과소 산출되고 워드가 쪼개진다.
+        const nextInRun = c + 1 < content.length
+          ? content[c + 1]
+          : r + 1 < runs.length
+            ? runs[r + 1]!.content[0]
+            : undefined;
+        const prevChar = c > 0
+          ? content[c - 1]
+          : r > startRunIdx
+            ? runs[r - 1]!.content[runs[r - 1]!.content.length - 1]
+            : undefined;
+        if (!isWordChar(prevChar, char, nextInRun)) return total;
         total += this._charWidthMm(char, inlineStyle) * inlineWr + inlineLsMm;
       }
       // run 경계 관통: 다음 run의 첫 글자가 워드에 이어지는지 isWordChar가 판정
@@ -1030,6 +1047,14 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
             const curUsedWidth = this._partContentWidthMm(curLastPart);
             const fits = curUsedWidth + nextCharWidth <= curLastPart.width + 1e-6;
 
+            // word-wrap 밀어내기 포기 판정은 변이 **이전**에 수행한다 — 아래에서
+            // `shift()`로 글자/스타일/걸침을 꺼낸 뒤 `continue`하면 shift된
+            // nextFirstChar가 어느 파트에도 남지 않아 글자가 유실된다(레이아웃
+            // 데이터 손상 → offset 매핑·인쇄 좌표 불일치).
+            if (!fits && this.wordWrap && isWordChar(undefined, curLastChar, nextFirstChar)) {
+              continue;
+            }
+
             const movedStyle = nextFirstPart.inlineStyles?.shift();
             const movedHang = nextFirstPart.hangs?.shift();
             nextFirstPart.content.shift();
@@ -1046,12 +1071,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
               // 그 뒤에 붙인다 — next 행두가 일반 글자가 되고 cur은 폭 이내로
               // 줄어든다. cur 파트가 빌 수 있으므로 잔여 1자 미만이면 금칙
               // 글자만 유지하는 기존 동작(넘침)으로 폴백한다.
-              // word-wrap: 내보낼 글자(outChar)가 워드 글자면 교정 포기 —
-              // 후처리에는 폭 재검증이 없어 워드를 안전하게 옮길 수 없다.
-              // 이 가드는 alnum 잔여만 판정한다(행두 걸침 가드와 동일 계약).
-              if (this.wordWrap && isWordChar(undefined, curLastChar, nextFirstChar)) {
-                continue;
-              }
+              // word-wrap 교정 포기 판정은 위(변이 이전)에서 이미 수행했다 —
+              // 여기서 다시 `continue`하면 shift된 글자가 유실된다.
               const outStyle = curLastPart.inlineStyles?.pop();
               const outHang = curLastPart.hangs?.pop();
               const outChar = curLastPart.content.pop();
@@ -1063,8 +1084,10 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
                   nextFirstPart.inlineStyles.unshift(outStyle);
                 } else {
                   nextFirstPart.inlineStyles = new Array(nextFirstPart.content.length - 2).fill(undefined);
-                  nextFirstPart.inlineStyles.unshift(outStyle);
+                  // content는 [outChar, nextFirstChar, ...] 순서다(unshift 2회) —
+                  // 스타일도 마지막 unshift가 선두에 오므로 outStyle을 나중에 넣는다.
                   nextFirstPart.inlineStyles.unshift(movedStyle);
+                  nextFirstPart.inlineStyles.unshift(outStyle);
                 }
                 nextFirstPart.hangs ??= new Array(nextFirstPart.content.length - 2).fill(undefined);
                 nextFirstPart.hangs.unshift(movedHang);
@@ -3216,10 +3239,24 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
                   if (firstPart !== undefined && pushed.length > 0) {
                     for (let pk = pushed.length - 1; pk >= 0; pk--) {
                       firstPart.content.unshift(pushed[pk]!);
-                      (firstPart.inlineStyles ??= []).length = firstPart.content.length;
-                      firstPart.inlineStyles.unshift(pushedStyles[pk]);
+                      // 길이 보정은 content.unshift **이전** 길이로 맞춘다 —
+                      // unshift 후 content.length로 설정하면 이어지는
+                      // styles.unshift가 배열을 한 칸 더 늘려 inlineStyles가
+                      // content보다 길어진다(인덱스 평행 계약 위반).
+                      const styles = (firstPart.inlineStyles ??= []);
+                      styles.length = Math.max(0, firstPart.content.length - 1);
+                      styles.unshift(pushedStyles[pk]);
                     }
-                    cumulativeWidths[0] = pushed.reduce((s, c) => s + this._charWidthMm(c, undefined), 0);
+                    // 누적 폭도 pushed 글자의 인라인 스타일(장평/폰트크기/자간)을
+                    // 반영한다 — undefined로 재계산하면 장평 있는 글자가 파트 잔여
+                    // 폭을 넘어도 배치가 통과한다.
+                    cumulativeWidths[0] = pushed.reduce((s, c, i) => {
+                      const st = pushedStyles[i];
+                      const wr = st?.widthRatio ?? this.widthRatio;
+                      const fs = st?.fontSize ?? this.effectiveTextStyle.fontSize!;
+                      const lsMm = (st?.letterSpacing ?? this.effectiveTextStyle.letterSpacing!) * fs;
+                      return s + this._charWidthMm(c, st) * wr + lsMm;
+                    }, 0);
                   }
                 }
               }
@@ -3713,6 +3750,35 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   }
 
   /**
+   * 글자 스타일 캐시 키를 만든다 (외부 span / flat CSS / flat top 3개 캐시 공용).
+   *
+   * 차원은 char·장평·자간·공백비·크기·라인 최대 크기·폰트·아웃라인 두께·아웃라인
+   * 색상이다. 색상이 빠지면 색만 다른 런이 첫 색의 strokeText를 공유한다.
+   *
+   * @param char - 대상 문자
+   * @param inlineStyle - 인라인 스타일 오버라이드 (선택)
+   * @param lineMaxFontSize - 라인 최대 폰트 크기 (mm, 선택)
+   * @returns 캐시 키
+   * @throws 없음
+   * @example
+   * // 기본 스타일 '가'
+   * engine._charStyleKey('가', undefined, undefined); // "가|1|-0.1|0.5|4|4|...|0|"
+   */
+  private _charStyleKey(char: string, inlineStyle: TextInlineStyle | undefined, lineMaxFontSize: number | undefined): string {
+    const wr = inlineStyle?.widthRatio ?? this.widthRatio;
+    const lsEm = inlineStyle?.letterSpacing ?? this.effectiveTextStyle.letterSpacing!;
+    const sr = inlineStyle?.spaceRatio ?? this.spaceRatio;
+    const fs = inlineStyle?.fontSize ?? this.effectiveTextStyle.fontSize!;
+    const lmfs = lineMaxFontSize ?? fs;
+    const fontName = inlineStyle?.fontFamily ?? "";
+    const ol = inlineStyle?.outline ?? this.effectiveTextStyle.outline!;
+    const outlineColorName = ol > 0
+      ? (inlineStyle?.outlineColor ?? inlineStyle?.color ?? this.effectiveTextStyle.color!)
+      : '';
+    return `${char}|${wr}|${lsEm}|${sr}|${fs}|${lmfs}|${fontName}|${ol}|${outlineColorName}`;
+  }
+
+  /**
    * 글자 외부 span 스타일 생성.
    *
    * `_charWidthMm`으로 원본 폭을 측정한 뒤 `widthRatio`를 곱해 `width`를 고정한다.
@@ -3729,9 +3795,11 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const sr = inlineStyle?.spaceRatio ?? this.spaceRatio;
     const fs = inlineStyle?.fontSize ?? this.effectiveTextStyle.fontSize!;
     const lmfs = lineMaxFontSize ?? fs;
-    const fontName = inlineStyle?.fontFamily ?? "";
     const ol = inlineStyle?.outline ?? this.effectiveTextStyle.outline!;
-    const cacheKey = `${char}|${wr}|${lsEm}|${sr}|${fs}|${lmfs}|${fontName}|${ol}`;
+    const outlineColorName = ol > 0
+      ? (inlineStyle?.outlineColor ?? inlineStyle?.color ?? this.effectiveTextStyle.color!)
+      : '';
+    const cacheKey = this._charStyleKey(char, inlineStyle, lineMaxFontSize);
     const cached = this._charOuterStyleCache.get(cacheKey);
     if (cached) return cached;
 
@@ -3757,7 +3825,6 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
     if (ol > 0) {
       const colorRegistry = this._resources.colorRegistry;
-      const outlineColorName = inlineStyle?.outlineColor ?? inlineStyle?.color ?? this.effectiveTextStyle.color!;
       const outlineCssColor = outlineColorName !== '' ? colorRegistry.getCSSColor(outlineColorName) : '';
       style.webkitTextStroke = `${ol * fs}mm ${outlineCssColor}`;
     }
@@ -3800,14 +3867,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * @throws 없음
    */
   public genCharStyleFlatCss = (char: string, inlineStyle?: TextInlineStyle, lineMaxFontSize?: number): string => {
-    const wr = inlineStyle?.widthRatio ?? this.widthRatio;
-    const lsEm = inlineStyle?.letterSpacing ?? this.effectiveTextStyle.letterSpacing!;
-    const sr = inlineStyle?.spaceRatio ?? this.spaceRatio;
-    const fs = inlineStyle?.fontSize ?? this.effectiveTextStyle.fontSize!;
-    const lmfs = lineMaxFontSize ?? fs;
-    const fontName = inlineStyle?.fontFamily ?? "";
-    const ol = inlineStyle?.outline ?? this.effectiveTextStyle.outline!;
-    const cacheKey = `${char}|${wr}|${lsEm}|${sr}|${fs}|${lmfs}|${fontName}|${ol}`;
+    const cacheKey = this._charStyleKey(char, inlineStyle, lineMaxFontSize);
     const cached = this._charFlatStyleTextCache.get(cacheKey);
     if (cached !== undefined) return cached;
 
@@ -3839,15 +3899,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * @throws 없음
    */
   public getCachedCharFlatStyleTop = (char: string, inlineStyle?: TextInlineStyle, lineMaxFontSize?: number): string => {
-    const wr = inlineStyle?.widthRatio ?? this.widthRatio;
-    const lsEm = inlineStyle?.letterSpacing ?? this.effectiveTextStyle.letterSpacing!;
-    const sr = inlineStyle?.spaceRatio ?? this.spaceRatio;
-    const fs = inlineStyle?.fontSize ?? this.effectiveTextStyle.fontSize!;
-    const lmfs = lineMaxFontSize ?? fs;
-    const fontName = inlineStyle?.fontFamily ?? "";
-    const ol = inlineStyle?.outline ?? this.effectiveTextStyle.outline!;
-    const cacheKey = `${char}|${wr}|${lsEm}|${sr}|${fs}|${lmfs}|${fontName}|${ol}`;
-    return this._charFlatStyleTopCache.get(cacheKey) ?? '0';
+    return this._charFlatStyleTopCache.get(this._charStyleKey(char, inlineStyle, lineMaxFontSize)) ?? '0';
   };
 
   /**
@@ -4497,9 +4549,16 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       for (let li = 0; li < col.length; li++) {
         const ln = col[li];
         const isTargetLine = ci === columnIdx && li === lineIdx;
+        // part.left는 둘째 파트부터 "이전 파트 끝에서의 갭"이므로 라인 내 절대
+        // 오프셋은 left+width 누적이어야 한다 (RULES §1.9 엣지 게이트와 동일 공식).
+        let partStartMm = 0;
         for (let p = 0; p < ln.parts.length; p++) {
           const part = ln.parts[p];
-          if (part.content.length === 0) continue;
+          if (part.content.length === 0) {
+            partStartMm += part.left + part.width;
+            continue;
+          }
+          partStartMm += part.left;
 
           if (isTargetLine) {
             const { stripStart, stripEnd } = this._computeStripRange(part, ln, p);
@@ -4520,13 +4579,13 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
                 firstHangOfRun = false;
               }
             }
-            const partLeft = part.left - hangLeftMm;
-            const partRight = part.left + part.width + hangRightMm;
+            const partLeft = partStartMm - hangLeftMm;
+            const partRight = partStartMm + part.width + hangRightMm;
             if (relLineX >= partLeft && relLineX <= partRight) {
               const charOffsets = part.charOffsets;
               if (!charOffsets || charOffsets.length === 0) return null;
 
-              const partRelX = relLineX - part.left;
+              const partRelX = relLineX - partStartMm;
               let offsetInPart = 0;
               for (let i = 0; i < charOffsets.length; i++) {
                 const rawIdx = stripStart + i;
@@ -4560,6 +4619,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           }
 
           globalOffset += part.content.length;
+          partStartMm += part.width;
         }
       }
     }
@@ -5207,6 +5267,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       this._inheritStyle = options.inheritStyle;
       this._effectivePsDirty = true;
       this._effectiveTsDirty = true;
+      if (options.textWrapMode !== undefined) this._textWrapMode = options.textWrapMode;
       this._applyColumnGapFromData();
       return;
     }
@@ -5229,6 +5290,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     this._textStyle = options.textStyle;
     this._id = options.id;
     this._zIndex = options.zIndex;
+    if (options.textWrapMode !== undefined) this._textWrapMode = options.textWrapMode;
 
     this._effectivePsDirty = true;
     this._effectiveTsDirty = true;

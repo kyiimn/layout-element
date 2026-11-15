@@ -1,7 +1,7 @@
 import { forwardRef, useEffect } from 'react';
 import { LayoutTableElement } from '@/components';
 import type { TableData } from '@/types';
-import { useLayoutElement } from '@/react/hooks';
+import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
 export interface LayoutTableProps {
   data: TableData;
@@ -18,23 +18,11 @@ export const LayoutTable = forwardRef<LayoutTableElement, LayoutTableProps>(
       define('x-layout-table', LayoutTableElement);
     }, [define]);
 
-    useEffect(() => {
-      const element = innerRef.current;
-      if (!element) return;
-      element.data = data;
-    }, [innerRef, data]);
+    useLayoutElementProps(innerRef, data, {
+      colWidths,
+      inheritStyle,
+    });
 
-    useEffect(() => {
-      const element = innerRef.current;
-      if (!element || colWidths === undefined) return;
-      element.colWidths = colWidths;
-    }, [innerRef, colWidths]);
-
-    useEffect(() => {
-      const element = innerRef.current;
-      if (!element || inheritStyle === undefined) return;
-      element.inheritStyle = inheritStyle as never;
-    }, [innerRef, inheritStyle]);
 
     useEffect(() => {
       if (typeof ref === 'function') {

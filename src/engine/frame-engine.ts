@@ -2085,7 +2085,7 @@ export class FrameEngine {
     // 자식 재귀 반전
     const injected = this._data.id ? metricsById.get(this._data.id) : undefined;
     const childContainer = {
-      columns: this._data.position === 'absolute' ? this._data.width : this._data.width,
+      columns: this._data.width,
       heightLines: this._data.height,
       innerWidth: this._data.position === 'absolute'
         ? this._data.width - (this._data.paddingLeft ?? 0) - (this._data.paddingRight ?? 0)
@@ -2106,6 +2106,9 @@ export class FrameEngine {
       }
     }
 
+    // flipLayout은 전체 기하를 동기 완결하는 배치 연산이다(개별 setter pending 아님).
+    // _dirty를 세우면 PageEngine.flipLayout이 반환하는 extractData가 DirtyPendingError로
+    // throw한다 — dirty는 "개별 setter 미커밋" 표식으로만 사용한다.
     this._generation++;
   }
 

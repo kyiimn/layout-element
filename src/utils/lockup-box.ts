@@ -10,6 +10,7 @@
  */
 
 import { rotationAboutCenterTransform, composeTransform, rotatedAabb, translationTransform } from "@/engine/affine-transform";
+import { readHostTranslate } from "./host-transform";
 
 /** 부모 로컬 사각형 (px). */
 export interface LockupBoxRect {
@@ -112,6 +113,77 @@ export function createLockupBoxLayer(zIndex: number): SVGSVGElement {
     'display: block',
   ].join(';');
   return svg;
+}
+
+/** lockup 박스 오버레이 대상 멤버의 최소 표면 (프레임 요소). */
+export interface LockupBoxMember extends HTMLElement {
+  readonly engine: {
+    readonly relLeft: number;
+    readonly relTop: number;
+    readonly absWidth: number;
+    readonly absHeight: number;
+    readonly rotation?: number;
+  } | undefined;
+}
+
+/**
+ * lockup 박스 오버레이를 갱신하고 (필요 시) 생성한 레이어를 반환한다.
+ *
+ * 페이지/프레임 두 호스트가 동일한 기하·레이어 수명 규칙을 쓰도록 단일화한다 —
+ * 멤버 2개 미만·ppm 0·union 없음이면 레이어를 제거하고 null을 반환한다.
+ *
+ * @param root - 레이어를 부착할 shadow root
+ * @param layer - 현재 레이어 (없으면 null)
+ * @param members - lockup 멤버 요소 (null이면 해제)
+ * @param ppm - px/mm 변환 비율
+ * @param zIndex - 생성 시 레이어 z-index
+ * @returns 갱신된 레이어, 제거되었으면 null
+ * @throws 없음
+ * @example
+ * ```ts
+ * el._lockupBoxEl = updateLockupBoxOverlay(el._shadowRoot, el._lockupBoxEl, members, ppm, 99996);
+ * ```
+ */
+export function updateLockupBoxOverlay(
+  root: ShadowRoot,
+  layer: SVGSVGElement | null,
+  members: readonly LockupBoxMember[] | null,
+  ppm: number,
+  zIndex: number,
+): SVGSVGElement | null {
+  const clear = (): null => {
+    layer?.remove();
+    return null;
+  };
+  if (!members || members.length < 2) return clear();
+  if (ppm <= 0) return clear();
+
+  const rects: LockupBoxRect[] = [];
+  for (const member of members) {
+    const engine = member.engine;
+    if (!engine) continue;
+    const translate = readHostTranslate(member);
+    const aabb = lockupMemberAabbMm({
+      relLeft: engine.relLeft,
+      relTop: engine.relTop,
+      width: engine.absWidth,
+      height: engine.absHeight,
+      rotation: engine.rotation ?? 0,
+    });
+    rects.push({
+      left: aabb.left * ppm + translate.x,
+      top: aabb.top * ppm + translate.y,
+      width: aabb.width * ppm,
+      height: aabb.height * ppm,
+    });
+  }
+
+  const box = computeLockupBoxUnion(rects);
+  if (box === null) return clear();
+  const target = layer === null || !layer.isConnected ? createLockupBoxLayer(zIndex) : layer;
+  if (target !== layer) root.appendChild(target);
+  drawLockupBoxRect(target, box);
+  return target;
 }
 
 /**

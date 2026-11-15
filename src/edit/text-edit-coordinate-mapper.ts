@@ -5,7 +5,6 @@ import type { CursorLineRange, CursorPlacement } from "@/engine/types";
 import { EditManager } from "./edit-manager";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 import { applyTransform, inverseTransform } from "@/engine/affine-transform";
-import { DEFAULT_PPM } from "@/constants";
 
 export type { CursorPlacement };
 
@@ -192,8 +191,7 @@ export class TextEditCoordinateMapper {
     const lineH = engine.baseLineHeight;
     const heightMm = isLastLine ? lineMaxFs : lineH;
 
-    const pageEl = (this._textFrame as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
-    const ppm = pageEl?.engine?.ppm ?? DEFAULT_PPM;
+    const ppm = this._getPpm();
 
     let leftMm = 0;
     for (let i = 0; i < columnIndex; i++) {
@@ -313,8 +311,7 @@ export class TextEditCoordinateMapper {
     const localLeftMm = mmRect.left - (parentAbsRect?.absLeft ?? 0);
     const localTopMm = mmRect.top - (parentAbsRect?.absTop ?? 0);
 
-    const pageEl = (this._textFrame as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
-    const ppm = pageEl?.engine?.ppm ?? DEFAULT_PPM;
+    const ppm = this._getPpm();
 
     return new DOMRect(
       localLeftMm * ppm,
@@ -408,8 +405,7 @@ export class TextEditCoordinateMapper {
     if (!engine) return null;
     const paraRect = this._textFrame.getBoundingClientRect();
     const scale = this._manager.scale || 1;
-    const pageEl = (this._textFrame as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
-    const ppm = pageEl?.engine?.ppm ?? DEFAULT_PPM;
+    const ppm = this._getPpm();
     const parentAbsRect = engine.data?.parentAbsRect;
     // 클라이언트 px → (문단 로컬 mm + parentAbsRect 원점) = 지면 절대 mm.
     // 장평 보정 불필요 — paint가 translate(charOffset) 후 scale(wr×0.88)로
@@ -423,13 +419,14 @@ export class TextEditCoordinateMapper {
     // 문단 rect(AABB 부풀림)에서 페이지 rect로 교체해 P mm(지면 절대)를 산출하고,
     // (b) 문단 주입 변환(S-abs 프레임)의 역으로 P mm를 S(스켈레톤) mm로 강등한다.
     // identity 게이트 — 회전 없으면 기존 좌표 그대로 (무영향).
+    const pageEl = this._findPageElement();
     const ownTransform = engine.absTransform;
     const rotated = !!ownTransform
       && (Math.abs(ownTransform.b) > 1e-9 || Math.abs(ownTransform.c) > 1e-9);
     const inverted = ownTransform && rotated ? inverseTransform(ownTransform) : null;
     let sMm: { x: number; y: number };
     if (inverted) {
-      const pageRect = (pageEl as HTMLElement | null)?.getBoundingClientRect();
+      const pageRect = pageEl?.getBoundingClientRect();
       const pMmX = pageRect ? (x - pageRect.left) / (scale * ppm) : xMm;
       const pMmY = pageRect ? (y - pageRect.top) / (scale * ppm) : yMm;
       sMm = applyTransform(inverted, pMmX, pMmY);
@@ -451,8 +448,7 @@ export class TextEditCoordinateMapper {
   private _getTextRangeFromEngine(startOffset: number, endOffset: number): { top: number; left: number; width: number; height: number }[] {
     const engine = this._textFrame.engine;
     if (!engine) return [];
-    const pageEl = (this._textFrame as unknown as { _findPageElement: () => { engine?: { ppm: number } } | null })._findPageElement();
-    const ppm = pageEl?.engine?.ppm ?? DEFAULT_PPM;
+    const ppm = this._getPpm();
     const parentAbsRect = engine.data?.parentAbsRect;
     const mmRects = engine.getSelectionRects(
       startOffset - this._contentFrom,
@@ -542,6 +538,13 @@ export class TextEditCoordinateMapper {
   /** 문단의 ppm을 조회한다 — mm→px 변환 단일 헬퍼 (DEFAULT_PPM 폴백은 공용 유틸 소유). */
   private _getPpm(): number {
     return resolveTextFramePpm(this._textFrame);
+  }
+
+  /** 소유 페이지 요소를 조회한다 — ppm/rect 조회의 단일 표면. */
+  private _findPageElement(): (HTMLElement & { engine?: { ppm: number } }) | null {
+    return (this._textFrame as unknown as {
+      _findPageElement: () => (HTMLElement & { engine?: { ppm: number } }) | null;
+    })._findPageElement();
   }
 
   /**

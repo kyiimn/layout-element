@@ -357,7 +357,9 @@ export function applyHangingPass(ctx: HangPassContext): ReadonlySet<string> {
 
         firstPart.hangs ??= new Array(firstPart.content.length).fill(undefined);
         firstPart.hangs[0] = 'start';
-        corrected.add(`${col}:${i}`);
+        // 마킹을 파괴할 수 있는 유일한 금칙 검사는 (i-1, i) 페어다 — (i, i+1)을
+        // 스킵하면 무관한 경계 교정까지 잃는다.
+        if (i > 0) corrected.add(`${col}:${i - 1}`);
       }
     }
   }

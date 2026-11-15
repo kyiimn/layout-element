@@ -457,6 +457,78 @@ export function stripRunFields(runMap: RunMap, fields: readonly string[]): RunMa
 }
 
 /**
+ * 런 맵의 지정 범위에서만 필드 오버라이드를 제거한다.
+ *
+ * 선택 범위 토글 오프가 문단 전체의 같은 필드를 지우지 않도록, 범위 밖 런은
+ * 원본 스타일을 유지한 채 범위 경계에서 런을 분할한다. 제거 후 빈 스타일이 된
+ * 런은 `style: undefined`로 정리되고 인접 동일 런은 병합된다. 텍스트 길이는
+ * 변하지 않으므로 오프셋도 불변이다.
+ *
+ * @param runMap - 원본 런 맵
+ * @param start - 제거 시작 오프셋 (포함, plain 기준)
+ * @param end - 제거 끝 오프셋 (배타, plain 기준)
+ * @param field - 제거할 인라인 스타일 필드
+ * @returns 정리된 새 런 맵
+ * @throws 없음 — 범위가 비었거나 역전이면 입력을 그대로 반환한다
+ * @example
+ * // "abc" 전체가 bold인 문단에서 [1, 2)만 bold 해제
+ * removeStyleFieldInRange(runMap, 1, 2, 'fontWeight');
+ * // → [{0,1,bold}, {1,2,undefined}, {2,3,bold}]
+ */
+export function removeStyleFieldInRange(
+  runMap: RunMap,
+  start: number,
+  end: number,
+  field: keyof TextInlineStyle,
+): RunMap {
+  if (start >= end) return runMap;
+
+  const result: RunMap = [];
+  for (const entry of runMap) {
+    if (entry.end <= start || entry.start >= end) {
+      result.push(entry);
+      continue;
+    }
+
+    const cutStart = Math.max(entry.start, start);
+    const cutEnd = Math.min(entry.end, end);
+
+    if (entry.start < cutStart) {
+      result.push({ start: entry.start, end: cutStart, style: entry.style });
+    }
+
+    let cleanedStyle: TextInlineStyle | undefined;
+    if (entry.style) {
+      const next: TextInlineStyle = { ...entry.style };
+      delete next[field];
+      cleanedStyle = Object.keys(next).length > 0 ? next : undefined;
+    }
+
+    const prev = result[result.length - 1];
+    if (prev && prev.end === cutStart && inlineStyleEqual(prev.style, cleanedStyle)) {
+      prev.end = cutEnd;
+    } else {
+      result.push({ start: cutStart, end: cutEnd, style: cleanedStyle });
+    }
+
+    if (cutEnd < entry.end) {
+      result.push({ start: cutEnd, end: entry.end, style: entry.style });
+    }
+  }
+
+  const merged: RunMap = [];
+  for (const entry of result) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.end === entry.start && inlineStyleEqual(prev.style, entry.style)) {
+      prev.end = entry.end;
+    } else {
+      merged.push({ ...entry });
+    }
+  }
+  return merged;
+}
+
+/**
  * 인라인 콘텐츠 배열의 지정 위치에 텍스트를 제자리 삽입한다.
  *
  * 편집 델타 경로가 `plainToInline()` 전체 재구축(문단 전체 O(N) 런 배열 신규 생성)

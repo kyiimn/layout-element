@@ -231,28 +231,41 @@ try {
       out.storyGrew = plainOf(docOn.engine.data.stories[0].content).length === story.length + 1;
     }
 
-    // ── (g) flush 관문 — 큐에 남은 상태에서 focus가 즉시 소진 ──
-    docOn.data = {
-      width: 190, height: 220, columns: 1, gap: 0,
-      paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
-      pages: [mkPage('s1', 0, story), mkPage('s2', 115, story), mkPage('s3', 0, story), mkPage('s4', 115, story)],
-    };
-    await sleep(400);
+    // ── (g) flush 관문 — 대기열이 남은 상태에서 focus가 즉시 소진 ──
+    // 청크 예산(8ms)을 넘기도록 페이지를 늘리고, 마지막 페이지를 포커스해
+    // "포커스 시점에 대기열이 남아 있다"를 결정적으로 만든다. 렌더 표면 판정은
+    // 모드 무관(render-complete / dom span / canvas paint)으로 한다 — 기본
+    // renderMode가 canvas라 span 단독 판정은 성립하지 않는다.
+    const gStory = story.repeat(6);
+    const gPages = Array.from({ length: 24 }, (_, i) => mkPage(`g${i + 1}`, 0, gStory));
     globalThis.__LAYOUT_ELEMENT_PROGRESSIVE_IDLE__ = false;
     docOn.data = {
       width: 190, height: 220, columns: 1, gap: 0,
       paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4 },
-      pages: [mkPage('u1', 0, story), mkPage('u2', 115, story), mkPage('u3', 0, story), mkPage('u4', 115, story)],
+      pages: gPages,
     };
-    // 세션 중 포커스 진입 — flush가 즉시 소진해야 한다
+    const latePara = [...docOn.querySelectorAll('x-layout-text-frame')].find(p => p.id === 'g24-para');
+    let lateRendered = 0;
+    latePara?.addEventListener('render-complete', () => { lateRendered++; });
+    out.queueBeforeFocus = docOn['_displayPassQueue'].size;
     const emFlush = docOn.editManager;
     emFlush.textEditMode = true;
-    const freshPara = [...docOn.querySelectorAll('x-layout-text-frame')].find(p => p.id === 'u3-para');
-    const focusOk = emFlush.focusTextFrame(freshPara);
-    await sleep(300);
-    out.flushFocus = focusOk && emFlush.focusedTextFrame?.id === 'u3-para';
-    const u3Spans = freshPara ? Array.from(freshPara.querySelectorAll('x-layout-column')).reduce((a, col) => a + col.shadowRoot.querySelectorAll('span[data-source-offset]').length, 0) : 0;
-    out.flushCursorDom = u3Spans > 0;
+    const focusOk = emFlush.focusTextFrame(latePara);
+    out.queueAfterFocus = docOn['_displayPassQueue'].size;
+    await sleep(600);
+    out.flushFocus = focusOk && emFlush.focusedTextFrame?.id === 'g24-para';
+    const lateSpans = latePara
+      ? Array.from(latePara.querySelectorAll('x-layout-column'))
+        .reduce((a, col) => a + col.shadowRoot.querySelectorAll('span[data-source-offset]').length, 0)
+      : 0;
+    const canvasEl = latePara?.querySelector('x-layout-canvas');
+    out.gRenderMode = latePara?.renderMode;
+    out.gSpans = lateSpans;
+    out.gPaintKey = canvasEl ? canvasEl['_lastPaintKey'] : null;
+    out.gRendered = lateRendered;
+    // flush가 호출한 page.render()가 포커스 문단의 render()까지 도달했는가 —
+    // render-complete는 렌더 모드와 무관하게 항상 발화한다.
+    out.flushCursorDom = lateRendered > 0;
     out.queueEmptyAfterFlush = docOn.parkedPageIds.length === 0;
     globalThis.__LAYOUT_ELEMENT_PROGRESSIVE_IDLE__ = true;
     docOn.remove();
@@ -279,7 +292,9 @@ try {
   check('F. 타이핑 후 seam 정합', r.seamAfterTyping === true);
   check('F. story +1 (writeback)', r.storyGrew === true);
   check('G. flush: 포커스 진입', r.flushFocus === true);
-  check('G. flush: 커서 좌표계 보장', r.flushCursorDom === true);
+  check('G. flush: 포커스 시점 대기열 잔존 (게이트 전제)', r.queueBeforeFocus > 0, `queue=${r.queueBeforeFocus}`);
+  check('G. flush: 커서 좌표계 보장 (렌더 완료 — 모드 무관)', r.flushCursorDom === true, `mode=${r.gRenderMode} rendered=${r.gRendered} spans=${r.gSpans} paint=${r.gPaintKey} queue ${r.queueBeforeFocus}→${r.queueAfterFocus}`);
+  check('G. flush: 포커스가 대기열을 동기 소진', r.queueAfterFocus === 0, `queue=${r.queueAfterFocus}`);
   check('G. flush: 대기열 소진', r.queueEmptyAfterFlush === true);
 
   await browser.close();

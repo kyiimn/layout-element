@@ -7,9 +7,9 @@
  */
 export function genRandom(min: number = 1000, max: number = 9999): number {
     // 1. Web Crypto API environment (Web browsers and Node.js 19+)
-    // Using type assertion 'any' to prevent TypeScript compiler environment dependency errors.
-    const webCrypto = (typeof globalThis !== 'undefined' && (globalThis as any).crypto) ||
-        (typeof window !== 'undefined' && (window as any).crypto);
+    const webCrypto: Crypto | undefined =
+        (typeof globalThis !== 'undefined' ? globalThis.crypto : undefined) ??
+        (typeof window !== 'undefined' ? window.crypto : undefined);
 
     if (webCrypto && typeof webCrypto.getRandomValues === 'function') {
         const range: number = max - min + 1;

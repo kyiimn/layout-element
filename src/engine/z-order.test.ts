@@ -807,3 +807,37 @@ describe('buildNormalizeZOrderDocument — z 단편화 정리', () => {
       .toEqual([0, 1]);
   });
 });
+
+describe('z 상한 경계 — 예약 밴드(90001~) 미진입 불변식', () => {
+  it('send-to-back 동률 shift: 형제 +1이 90000 경계를 넘지 않는다', () => {
+    const doc = docOf([pageOf('p1', [
+      { id: 'a', z: 0 },
+      { id: 'peer', z: 0 },
+      { id: 'top', z: 89999 },
+    ])]);
+
+    const built = buildZOrderDocument(doc, ['a'], 'send-to-back');
+
+    expect(built).not.toBeNull();
+    const z = zMap(built!.document);
+    expect(z.a).toBe(0);
+    expect(z.peer).toBe(1);
+    expect(z.top).toBe(90000);
+    expect(Math.max(...Object.values(z))).toBeLessThanOrEqual(90000);
+  });
+
+  it('포화 문서 bring-forward: 인접 상위와 스왑하고 90000을 넘지 않는다', () => {
+    const doc = docOf([pageOf('p1', [
+      { id: 'a', z: 89998 },
+      { id: 'b', z: 89999 },
+    ])]);
+
+    const built = buildZOrderDocument(doc, ['a'], 'bring-forward');
+
+    expect(built).not.toBeNull();
+    const z = zMap(built!.document);
+    expect(z.a).toBe(89999);
+    expect(z.b).toBe(89998);
+    expect(Math.max(...Object.values(z))).toBeLessThanOrEqual(90000);
+  });
+});

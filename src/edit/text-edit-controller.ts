@@ -10,7 +10,7 @@ import { EditManager } from "./edit-manager";
 import { DEFAULT_TEXT_ALIGN, Z_INDEX_TEXTAREA, SHORTCUT_BOLD_WEIGHT, SHORTCUT_OUTLINE_THICKNESS, SHORTCUT_MIN_FONT_SIZE, SHORTCUT_MIN_SPACE_RATIO, DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM, TEXT_INLINE_STYLE_FIELDS } from "@/constants";
 import { firstNonEmpty } from "@/engine/text-frame-engine";
 import type { CursorPlacement } from "@/engine/types";
-import { RunMap, inlineToPlain, plainToInline, getStyleAtOffset, applyStyleToRange, normalizeRunMap, normalizeInlineContent, resolvePatchAgainstInherit, stripRunFields, insertTextIntoInline, deleteTextFromInline, runMapFromContent, adjustStyleInRange, NumericInlineMetricField } from "./run-map";
+import { RunMap, inlineToPlain, plainToInline, getStyleAtOffset, applyStyleToRange, normalizeRunMap, normalizeInlineContent, resolvePatchAgainstInherit, stripRunFields, removeStyleFieldInRange, insertTextIntoInline, deleteTextFromInline, runMapFromContent, adjustStyleInRange, NumericInlineMetricField } from "./run-map";
 import { navigateArrowLeft, navigateArrowRight, navigateVertical, navigateHome, navigateEnd, type NavContext } from "./text-navigation";
 import { ColorRegistry } from "@/resource/color-registry";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
@@ -203,35 +203,30 @@ export class TextEditController {
     this._textarea.addEventListener("paste", this._handlePaste as EventListener);
 
     this._handleVisibilityChange = () => {
-      if (document.hidden) {
-        const wasComposing = this._isComposing;
-        this._resetCompositionState();
+      if (!document.hidden) return;
+      const wasComposing = this._isComposing;
+      // 조합 길이는 클리어 **이전**에 캡처한다 — _resetCompositionState가 비운다.
+      const compositionLength = this._compositionData.length;
+      this._resetCompositionState();
 
-        if (wasComposing) {
-          const model = this._textFrame.model;
-          if (model) {
-            // 조합 diff를 window 로컬 공간에서 절대로 환산한다 — 조합 중
-            // model.textContent는 이미 _onCompositionUpdate가 반영한 상태이므로
-            // (업데이트 경로와 동일 불변식), 여기서는 커서 offset만 확정한다.
-            const winStart = this._taWindowStart();
-            const after = this._textarea.value;
-            // 조합 길이 이중 소스 병합 — _onCompositionEnd와 동일 계약 (ta가
-            // window 밖 조합 성장을 소유하지 못하면 ta 기반 diff가 0/축소값을
-            // 반환해 커서 역주행 — update 경로의 _compositionData.length가
-            // 진짜 조합 길이).
-            const taComposed = after.length - this._compositionBeforeContent.slice(winStart, this._taWindowEnd()).length;
-            const composedLength = Math.max(this._compositionData.length, taComposed);
-            this._cursorModel.offset = this._compositionStartOffset + composedLength;
-            this._cursorModel.bias = 'start';
-    if (this._debounceTimer !== null) {
-      cancelAnimationFrame(this._debounceTimer);
-      this._debounceTimer = null;
-      // destroy 시점에도 커밋(render) → 알림 순서를 유지해 구독자가 일관된 상태를 읽게 한다.
-      this._commitPendingInput();
-    }
-            this._textFrame.scheduleRender();
-          }
+      if (wasComposing) {
+        const model = this._textFrame.model;
+        if (model) {
+          const winStart = this._taWindowStart();
+          const taComposed = this._textarea.value.length
+            - this._compositionBeforeContent.slice(winStart, this._taWindowEnd()).length;
+          this._cursorModel.offset = this._compositionStartOffset + Math.max(compositionLength, taComposed);
+          this._cursorModel.bias = 'start';
+          this._textFrame.scheduleRender();
         }
+      }
+
+      // 보류 입력 확정은 조합 여부와 무관하다 — composing 게이트 안에 두면 일반
+      // 입력 중 hidden 전환에서 미커밋 dirty가 남아 extractData dirty 가드가 throw한다.
+      if (this._debounceTimer !== null) {
+        cancelAnimationFrame(this._debounceTimer);
+        this._debounceTimer = null;
+        this._commitPendingInput();
       }
     };
     document.addEventListener("visibilitychange", this._handleVisibilityChange);
@@ -955,6 +950,8 @@ export class TextEditController {
 
   private _onBlur(): void {
     const wasComposing = this._isComposing;
+    // 조합 길이는 클리어 **이전**에 캡처한다 — _resetCompositionState가 비운다.
+    const compositionLength = this._compositionData.length;
     this._isFocused = false;
     this._wasFocused = false;
     this._resetCompositionState();
@@ -962,30 +959,23 @@ export class TextEditController {
     if (wasComposing) {
       const model = this._textFrame.model;
       if (model) {
-        // 조합 diff window 로컬 → 절대 커서 반영 (visibilitychange와 동일 불변식:
-        // 조합 중 model.textContent는 이미 업데이트 경로가 반영한 상태다).
         const winStart = this._taWindowStart();
-        const after = this._textarea.value;
-        // 조합 길이 이중 소스 병합 — visibilitychange 경로와 동일 계약.
-        const taComposed = after.length - this._compositionBeforeContent.slice(winStart, this._taWindowEnd()).length;
-        const composedLength = Math.max(this._compositionData.length, taComposed);
-        this._cursorModel.offset = this._compositionStartOffset + composedLength;
-            this._cursorModel.bias = 'start';
+        const taComposed = this._textarea.value.length
+          - this._compositionBeforeContent.slice(winStart, this._taWindowEnd()).length;
+        this._cursorModel.offset = this._compositionStartOffset + Math.max(compositionLength, taComposed);
+        this._cursorModel.bias = 'start';
+      }
+    }
+
+    // 보류 입력 확정은 조합 여부와 무관하다. 커밋/알림은 정확히 한 경로만 수행해
+    // blur → _releaseFocus 경로의 textChange 중복 발행을 막는다.
     if (this._debounceTimer !== null) {
       cancelAnimationFrame(this._debounceTimer);
       this._debounceTimer = null;
-      // 보류 중 입력이 있으면 커밋+알림을 완료한 뒤 정리한다 — 미커밋 dirty 상태로
-      // 엔진이 남아 이후 extractData dirty 가드가 throw되는 것을 방지.
-      const model = this._textFrame.model;
-      if (model?.hasPendingChanges) {
-        model.textContent = model.textContent;
-        this._textFrame.flushRender();
-        this._manager._notifyTextChange(this);
-      }
-    }
-        this._textFrame.scheduleRender();
-        this._pendingTextChangeOnBlur = true;
-      }
+      this._commitPendingInput();
+    } else if (wasComposing) {
+      this._textFrame.scheduleRender();
+      this._manager._notifyTextChange(this);
     }
 
     this.normalizeNow();
@@ -1771,9 +1761,10 @@ export class TextEditController {
     const model = this._textFrame.model;
     if (!model?.isThreadtextFrame) return this._getPlainText().length;
     const tail = model.overflowContentFrom;
-    // window 끝 = 배치 끝(overflow 시작). tail이 없으면(소진) story 끝.
+    // window 끝 = 배치 끝(overflow 시작). tail이 없으면(소진) story 끝이다 —
+    // visibleChars로 자르면 말미 `\n`/스트립 공백이 편집 표면에서 사라진다.
     if (tail !== undefined && tail >= 0) return tail;
-    return this._taWindowStart() + Math.max(1, model.visibleChars ?? 0);
+    return this._getPlainText().length;
   }
 
   /**
@@ -1791,12 +1782,21 @@ export class TextEditController {
     }
   }
 
-  /** textarea value를 story 절대 plain으로 반환한다 (window → 절대 조립). */
+  /**
+   * 이 프레임 textarea가 소유한 window-local plain 값을 반환한다.
+   *
+   * IME diff 복구의 진실은 브라우저가 실제로 value에 반영한 값이다 — model
+   * 슬라이스를 반환하면 `after === modelWin`이 항상 성립해 복구 분기가 죽고,
+   * model 부재 시 `_getPlainText`와 상호 재귀로 stack overflow가 난다.
+   *
+   * @returns textarea.value (window-local plain)
+   * @throws 없음
+   * @example
+   * // window [100, 110)에서 브라우저가 조합 1자를 더 반영한 경우
+   * controller._taGetValue(); // "가나다라마바사아자차" (11자 — model window보다 1자 많음)
+   */
   private _taGetValue(): string {
-    const full = this._getPlainText();
-    const start = this._taWindowStart();
-    const end = this._taWindowEnd();
-    return full.slice(start, end);
+    return this._textarea.value;
   }
 
   /**
@@ -4126,6 +4126,9 @@ export class TextEditController {
     const next = Math.max(min, Math.round((current + delta) * precision) / precision);
     this._setPendingNextStyle({ ...base, [field]: next });
     this._emitStyleChange();
+    // pending은 currentStyle에 반영되지 않는다 — 해제 시점 styleChange가
+    // dedupe로 생략되지 않도록 기준값을 비운다.
+    if (this._pendingNextStyle !== undefined) this._lastStyleJson = null;
   }
 
   /**
@@ -4171,10 +4174,12 @@ export class TextEditController {
         this._setPendingNextStyle(Object.keys(next).length > 0 ? next : undefined);
       }
       this._emitStyleChange();
+      if (this._pendingNextStyle !== undefined) this._lastStyleJson = null;
       return;
     }
     this._setPendingNextStyle({ ...base, [field]: value });
     this._emitStyleChange();
+    if (this._pendingNextStyle !== undefined) this._lastStyleJson = null;
   }
 
   /**
@@ -4217,11 +4222,10 @@ export class TextEditController {
     }
 
     if (allMatch) {
-      // 토글 오프: 필드 제거. applyStyleToRange에 {[field]: undefined}를 넘기면
-      // 병합 결과에 undefined 값 키가 남아 content에
-      // `textInlineStyle: {fontWeight: undefined}` 셸이 저장되므로
-      // stripRunFields로 키 자체를 delete한다 — 다른 필드 오버라이드는 보존.
-      this._runMap = stripRunFields(this._runMap, [field]);
+      // 토글 오프: 선택 범위에서만 필드 키를 delete한다. applyStyleToRange에
+      // {[field]: undefined}를 넘기면 undefined 값 키 셸이 남고, 문단 전체
+      // stripRunFields는 선택 밖 런까지 지운다.
+      this._runMap = removeStyleFieldInRange(this._runMap, start.textOffset, end.textOffset, field);
     } else {
       this._runMap = applyStyleToRange(this._runMap, start.textOffset, end.textOffset, { [field]: value } as Partial<TextInlineStyle>);
     }

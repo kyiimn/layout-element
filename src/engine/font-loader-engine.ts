@@ -130,21 +130,16 @@ export class FontLoaderEngineImpl implements FontLoaderEngine {
    * 파싱된 폰트 객체를 반환한다.
    *
    * @param fontName - 폰트 family 이름. 생략 시 첫 번째 입력 폰트.
-   * @returns ParsedFont 객체.
-   * @throws {Error} 초기화 전이거나 폰트가 없는 경우.
-   * @throws {Error} `fontName`이 지정되었으나 파싱 실패한 경우.
-   * @throws {Error} `fontName` 생략 시 첫 번째 폰트가 파싱 실패한 경우.
+   * @returns ParsedFont 객체, 없으면 null (`FontLoaderEngine` 계약).
+   * @throws 없음 — 누락은 예외가 아니라 null이다(측정 호출부가 minWidth로 폴백).
    */
   getParsedFont(fontName?: string): ParsedFont | null {
     if (!this._ready || this._fonts.length === 0) {
-      throw new Error("font map is not ready");
+      return null;
     }
 
     const targetName = fontName ?? this._fonts[0]!.family;
-    const parsed = this._parsedFonts.get(targetName);
-    if (parsed) return parsed;
-
-    throw new Error(`parsed font not found: "${targetName}"`);
+    return this._parsedFonts.get(targetName) ?? null;
   }
 
   /**

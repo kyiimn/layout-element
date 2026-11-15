@@ -363,19 +363,27 @@ export function buildTextFrameDrawList(
         partStartMm += part.width;
       }
 
+      // deco.x는 파트 로컬 좌표다 — 글자 루프와 동일하게 left+width를 누적해야
+      // 둘째 파트부터 어긋나지 않는다 (part.left는 이전 파트 끝에서의 갭).
+      let decoStartMm = 0;
       for (const part of lineData.parts) {
-        if (!part || part.content.length === 0) continue;
+        if (!part || part.content.length === 0) {
+          if (part) decoStartMm += part.left + part.width;
+          continue;
+        }
+        decoStartMm += part.left;
         for (const deco of part.decorationRects ?? []) {
           decos.push({
             kind: 'deco',
             decoKind: deco.kind,
-            xMm: colLeftMm + part.left + deco.x,
+            xMm: colLeftMm + decoStartMm + deco.x,
             yMm: lineTopMm + deco.y,
             widthMm: deco.width,
             heightMm: deco.height,
             colorName: firstNonEmpty(deco.colorName, ''),
           });
         }
+        decoStartMm += part.width;
       }
 
       lineSpans.push({ colIdx, lineIdx: li, start: spanCharsStart, end: chars.length, decoStart: spanDecosStart, decoEnd: decos.length, lineTopMm, lineData });

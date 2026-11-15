@@ -302,6 +302,9 @@ export class LayoutCanvasElement extends HTMLElement {
   set drawMode(mode: 'fillText' | 'glyph') {
     if (this._drawMode === mode) return;
     this._drawMode = mode;
+    // drawMode는 페인트 시점 분기이므로 drawList 캐시 키에 없다 — 무효화하지
+    // 않으면 paint()가 캐시 히트로 즉시 반환해 모드 전환이 반영되지 않는다.
+    this._lastPaintKey = null;
     if (this._engine) this.paint();
   }
 
@@ -634,23 +637,22 @@ export class LayoutCanvasElement extends HTMLElement {
     ctx.save();
     ctx.font = `${fontStyle} ${fontWeight} ${fontSizePx}px ${family}`;
     ctx.fillStyle = cssColor;
-    // synthetic italic — 정적 단일 FontFace는 브라우저가 synthetic을 적용하지
-    // 않는 케이스가 있어 fillText의 ctx.font 'italic'에 의존하지 않고 임의
-    // shear로 소유한다 (glyph 경로와 동일 변환).
+    // glyph 경로와 동일 변환 순서: translate → italic shear → 장평 scale.
+    // shear를 캔버스 원점(= baseline 이전)에 적용하면 y=baselinePx 만큼
+    // 수평 이탈(-baselinePx·tan14°)하고, 아웃라인을 scale 이전에 그리면
+    // 장평이 적용되지 않는다.
+    ctx.translate(xPx, baselinePx);
     const isItalic = fontStyle === 'italic';
     if (isItalic) {
       ctx.transform(1, 0, -Math.tan(14 * Math.PI / 180), 1, 0, 0);
     }
+    ctx.scale(wr * 0.88, 1);
     if (ol > 0) {
       const outlineColorName = inline?.outlineColor ?? inline?.color ?? ts.color ?? inherit.color ?? colorName;
       ctx.strokeStyle = outlineColorName !== '' ? colorRegistry.getCSSColor(outlineColorName) : cssColor;
       ctx.lineWidth = ol * 2 * ppm;
-      ctx.strokeText(cmd.char, xPx, baselinePx);
+      ctx.strokeText(cmd.char, 0, 0);
     }
-    // 장평: DOM 경로의 scale(wr*0.88)과 동일 계수 — transformOrigin "0 center"를
-    // canvas에서는 baseline 기준 수평 scale로 재현한다.
-    ctx.translate(xPx, baselinePx);
-    ctx.scale(wr * 0.88, 1);
     ctx.fillText(cmd.char, 0, 0);
     // synthetic bold — glyph 경로와 동일 6단계 곡선(syntheticBoldThicknessPx).
     // fillText 좌표계는 이미 px라 역수 환산이 불필요하다.

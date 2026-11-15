@@ -652,6 +652,7 @@ export class LayoutImageElement extends HTMLElement {
   set dpi(value: number) {
     if (this._dpi === value) return;
     this._dpi = value;
+    this._updateEngine();
     this.render();
   }
 
@@ -659,6 +660,7 @@ export class LayoutImageElement extends HTMLElement {
     if (this._url === value) return;
     this._url = value;
     this._clearImageCache();
+    this._updateEngine();
     // URL이 실제로 바뀌었으므로 이전 이미지의 픽셀은 오버랩 판정에서
     // 무효다. 새 rgbaData는 로드 성공 후 _feedRgbaToEngine이 재주입한다.
     if (this._engine) this._engine.rgbaData = null;
@@ -668,6 +670,7 @@ export class LayoutImageElement extends HTMLElement {
   set zIndex(value: number) {
     if (this._zIndex === value) return;
     this._zIndex = value;
+    this._updateEngine();
     this.layout();
     this.render();
     this.parentElement?.requestRerenderAffectedTextFrames();

@@ -378,21 +378,9 @@ export class LayoutSelectionController {
     window.removeEventListener('pointermove', this._onCellDragMove, true);
     window.removeEventListener('pointerup', this._onCellDragUp, true);
     window.removeEventListener('pointercancel', this._onCellDragUp, true);
-    if (this._cellDrag) {
-      if (!this._cellDrag.moved) {
-        const kc = this._cellDrag.tableEl.keyboardController;
-        if (kc && kc.selection) {
-          kc.selection = null;
-          (this._cellDrag.tableEl as unknown as { _renderSelectionOverlay: (sel: TableCellSelection | null) => void })._renderSelectionOverlay(null);
-          this._manager._dispatchCellSelectionChange({
-            selection: null,
-            selectedCells: [],
-            source: 'keyboard',
-          });
-        }
-      }
-      this._cellDrag = null;
-    }
+    // 드래그 없이 끝난 클릭은 mousedown이 설정한 단일 셀 선택을 유지한다 —
+    // 여기서 지우면 빈 셀 단일 클릭 선택이 즉시 소거된다.
+    this._cellDrag = null;
   };
 
   /**

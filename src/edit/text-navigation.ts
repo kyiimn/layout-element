@@ -129,7 +129,10 @@ export function navigateArrowLeft(ctx: NavContext): void {
     // ArrowLeft bias: 라인 시작에서 제자리 이동이면 이전 라인 끝 주차('end'),
     // 실제 이동이면 다음 글자 왼쪽('start').
     ctx.cursor.offset = targetLeft;
-    ctx.cursor.bias = targetLeft === offset ? 'end' : 'start';
+    // ArrowLeft 착지는 항상 'start'다. 제자리 이동(offset 0 또는 bias 'start'의
+    // 라인 시작)까지 'end'로 만들면 End 가드가 제자리 no-op이 되고 수직 이동
+    // bias-carry까지 오염된다 (제자리에서 'end'가 유효한 경우는 없다).
+    ctx.cursor.bias = 'start';
     ctx.cursor.selection = null;
     // 스레드 경계: 커서가 이 프레임 coverage를 벗어났으면 소유 프레임으로 이관.
     if (ctx.transferCursorAcrossThreadBoundary('left')) {

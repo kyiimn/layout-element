@@ -1,8 +1,8 @@
 import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_FRAME_BORDER, Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_PORT, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT, Z_INDEX_LOCKUP_BOX, DEFAULT_PPM } from "@/constants";
 import { ColorRegistry } from "@/resource";
 import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameRole, CrossPageDescriptor } from "@/types";
-import { genUUID, applyHostTransform, hostRotationDeg, readHostTranslate, snapMmToGrid, mmToColumns } from "@/utils";
-import { computeLockupBoxUnion, createLockupBoxLayer, drawLockupBoxRect, lockupMemberAabbMm, type LockupBoxRect } from "@/utils/lockup-box";
+import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns } from "@/utils";
+import { updateLockupBoxOverlay } from "@/utils/lockup-box";
 import { checkTextWrapMm } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutPageElement } from "./page.element";
@@ -1095,11 +1095,31 @@ export class LayoutFrameElement extends HTMLElement {
       if (data.paddingBottom !== undefined) this._paddingBottom = data.paddingBottom;
       if (data.paddingLeft !== undefined) this._paddingLeft = data.paddingLeft;
       if (data.paddingRight !== undefined) this._paddingRight = data.paddingRight;
-      if (data.role !== undefined) this.role = data.role;
-      if (data.contentUid !== undefined) this.contentUid = data.contentUid;
-      if (data.groupMember !== undefined) this.groupMember = data.groupMember.split(',').filter(s => s.length > 0);
+      // public setter는 engine 동기화·layout·framePropertyChange를 발행한다 —
+      // data setter 중간에 호출하면 _left/_top/_width/_height 반영 전에 layout이
+      // 돌아 부분 갱신 상태가 렌더된다. _lock 계약과 동일하게 필드/속성만 직접 쓴다.
+      if (data.role !== undefined) {
+        const nextRole = data.role === 'none' ? undefined : data.role;
+        this._role = nextRole;
+        if (nextRole) this.setAttribute('role', nextRole);
+        else this.removeAttribute('role');
+      }
+      if (data.contentUid !== undefined) {
+        this._contentUid = data.contentUid ?? undefined;
+        if (this._contentUid) this.setAttribute('content-uid', this._contentUid);
+        else this.removeAttribute('content-uid');
+      }
+      if (data.groupMember !== undefined) {
+        const joined = data.groupMember.split(',').filter(s => s.length > 0).join(',');
+        this._groupMember = joined.length > 0 ? joined : undefined;
+        if (this._groupMember) this.setAttribute('group-member', this._groupMember);
+        else this.removeAttribute('group-member');
+      }
       this._lockupId = data.lockupId || undefined;
-      if (data.priority !== undefined) this.priority = data.priority;
+      if (data.priority !== undefined) {
+        this._priority = data.priority;
+        this.setAttribute('priority', String(data.priority));
+      }
       // `lock`은 명시적으로 `true`일 때만 잠금. `undefined`/`false`는 모두 잠금 해제.
       // role 전환(viewer→layout 등) 시 setFrameLockDeep(false)가 `delete next.lock`으로
       // `data.lock`을 `undefined`로 만들기 때문에, 조건부 할당을 사용하면 이전 잠금
@@ -1551,47 +1571,9 @@ export class LayoutFrameElement extends HTMLElement {
    * @throws 없음
    */
   refreshLockupBox(members: LayoutFrameElement[] | null): void {
-    if (!members || members.length < 2) {
-      this._lockupBoxEl?.remove();
-      this._lockupBoxEl = null;
-      return;
-    }
-    const ppm = this._getPpm();
-    if (ppm <= 0) {
-      this._lockupBoxEl?.remove();
-      this._lockupBoxEl = null;
-      return;
-    }
-    const rects: LockupBoxRect[] = [];
-    for (const member of members) {
-      const engine = member.engine;
-      if (!engine) continue;
-      const translate = readHostTranslate(member);
-      const aabb = lockupMemberAabbMm({
-        relLeft: engine.relLeft,
-        relTop: engine.relTop,
-        width: engine.absWidth,
-        height: engine.absHeight,
-        rotation: engine.rotation ?? 0,
-      });
-      rects.push({
-        left: aabb.left * ppm + translate.x,
-        top: aabb.top * ppm + translate.y,
-        width: aabb.width * ppm,
-        height: aabb.height * ppm,
-      });
-    }
-    const box = computeLockupBoxUnion(rects);
-    if (box === null) {
-      this._lockupBoxEl?.remove();
-      this._lockupBoxEl = null;
-      return;
-    }
-    if (this._lockupBoxEl === null || !this._lockupBoxEl.isConnected) {
-      this._lockupBoxEl = createLockupBoxLayer(Z_INDEX_LOCKUP_BOX);
-      this._shadowRoot.appendChild(this._lockupBoxEl);
-    }
-    drawLockupBoxRect(this._lockupBoxEl, box);
+    this._lockupBoxEl = updateLockupBoxOverlay(
+      this._shadowRoot, this._lockupBoxEl, members, this._getPpm(), Z_INDEX_LOCKUP_BOX,
+    );
   }
 
   get crossPage(): CrossPageDescriptor | undefined { return this._crossPage; }
@@ -1996,25 +1978,45 @@ export class LayoutFrameElement extends HTMLElement {
    */
   get contentElement(): LayoutImageElement | LayoutTextFrameElement | LayoutTableElement | null {
     const engine = this._engine?.contentElement;
+    // 중첩 frame(A→B→image)에서는 엔진이 최심 자식이지만 DOM items에는 직계 frame만
+    // 있으므로, 엔진 identity로 하위 트리를 검색한다 (RULES §1.6).
     if (engine instanceof TextFrameEngine) {
-      return this.items.find(
-        (c): c is LayoutTextFrameElement => c instanceof LayoutTextFrameElement,
-      ) ?? null;
+      return this._findDescendantByEngine<LayoutTextFrameElement>('x-layout-text-frame', engine);
     }
     if (engine instanceof ImageEngine) {
-      return this.items.find(
-        (c): c is LayoutImageElement => c instanceof LayoutImageElement,
-      ) ?? null;
+      return this._findDescendantByEngine<LayoutImageElement>('x-layout-image', engine);
     }
     if (engine instanceof TableEngine) {
-      return this.items.find(
-        (c): c is LayoutTableElement => c instanceof LayoutTableElement,
-      ) ?? null;
+      return this._findDescendantByEngine<LayoutTableElement>('x-layout-table', engine);
     }
     const child = this.items[0];
     if (!child) return null;
     if (child.type === 'frame') return (child as LayoutFrameElement).contentElement;
     return child as LayoutImageElement | LayoutTextFrameElement | LayoutTableElement;
+  }
+
+  /**
+   * 하위 트리에서 주어진 엔진을 소유한 요소를 찾는다.
+   *
+   * @param tag - 찾을 요소의 localName (instanceof 회피 — 순환 import 방지)
+   * @param engine - 요소가 소유해야 하는 엔진 인스턴스
+   * @returns 일치 요소, 없으면 null
+   * @throws 없음
+   * @example
+   * // frame(A) → frame(B) → image(C) 에서 A.contentElement가 C를 찾는다
+   * frameA._findDescendantByEngine('x-layout-image', imageEngine); // → image(C)
+   */
+  private _findDescendantByEngine<T extends HTMLElement>(tag: string, engine: unknown): T | null {
+    for (const item of this.items) {
+      if (item.localName === tag && (item as unknown as { engine?: unknown }).engine === engine) {
+        return item as unknown as T;
+      }
+      if (item instanceof LayoutFrameElement) {
+        const found = item._findDescendantByEngine<T>(tag, engine);
+        if (found) return found;
+      }
+    }
+    return null;
   }
 
   /**

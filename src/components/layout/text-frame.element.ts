@@ -250,6 +250,7 @@ export class LayoutTextFrameElement extends HTMLElement {
         content: newContent,
         column: newColumn,
         gap: newGap,
+        textWrapMode: this._textWrapMode,
         paragraphStyle: this._paragraphStyle,
         textStyle: this._textStyle,
         inheritStyle: newInheritStyle,
@@ -275,6 +276,8 @@ export class LayoutTextFrameElement extends HTMLElement {
         oldContentForCompare === newContent &&
         oldData.column === newColumn &&
         oldData.gap === newGap &&
+        // textWrapMode는 updateOverlayContext가 반영하지 않으므로 data 경로를 타야 한다.
+        oldData.textWrapMode === this._textWrapMode &&
         oldData.paragraphStyle === this._paragraphStyle &&
         oldData.textStyle === this._textStyle &&
         oldData.inheritStyle.parentWidth === newInheritStyle.parentWidth &&
@@ -290,6 +293,7 @@ export class LayoutTextFrameElement extends HTMLElement {
           content: newContent,
           column: newColumn,
           gap: newGap,
+          textWrapMode: this._textWrapMode,
           paragraphStyle: this._paragraphStyle,
           textStyle: this._textStyle,
           inheritStyle: newInheritStyle,

@@ -246,16 +246,9 @@ export class InsertController {
       height = clamped.height;
     }
 
-    if (mode.position === 'absolute') {
-      if (width < 1 || height < 1) {
-        this._cleanup();
-        return;
-      }
-    } else {
-      if (width < 1 || height < 1) {
-        this._cleanup();
-        return;
-      }
+    if (width < 1 || height < 1) {
+      this._cleanup();
+      return;
     }
 
     const element = this._createElement(mode, container, left, top, width, height, zIndex);
@@ -974,7 +967,7 @@ export class InsertController {
   private _snapPreviewToGrid(leftPx: number, topPx: number, widthPx: number, heightPx: number, container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement): { left: number; top: number; width: number; height: number } {
     const model = container.model;
     if (!model) {
-      return { left: leftPx, top: topPx, width: widthPx, height: widthPx };
+      return { left: leftPx, top: topPx, width: widthPx, height: heightPx };
     }
 
     const manager = this._manager;
@@ -1008,8 +1001,9 @@ export class InsertController {
     const widthCols = Math.max(1, Math.min(mmToColumns(model, widthMm), columnCount));
     const heightLines = Math.max(1, Math.round(heightMm / lineHeight));
 
+    // RULES §1.8 — 마지막 라인 line gap 제외 공식 (fontSize 누락 금지).
     const containerLineCount = lineHeight > 0
-      ? Math.floor(Math.round((model.editableHeight / lineHeight) * 1e6) / 1e6) + 1
+      ? Math.floor((model.editableTextHeight - model.fontSize) / lineHeight) + 1
       : 0;
 
     const clampedColumn = Math.max(0, Math.min(columnCount - widthCols, nearestColumn));

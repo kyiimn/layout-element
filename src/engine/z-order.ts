@@ -517,7 +517,8 @@ export const buildZOrderDocument = (
     }
     if (step.shiftUpFrom !== undefined) {
       for (const sibling of siblings) {
-        if (declaredZ(sibling) >= step.shiftUpFrom) sibling.zIndex = declaredZ(sibling) + 1;
+        // 예약 밴드(90001~)로 새지 않도록 newZ와 동일한 클램프를 적용한다.
+        if (declaredZ(sibling) >= step.shiftUpFrom) sibling.zIndex = clampZ(declaredZ(sibling) + 1);
       }
     }
     for (const entry of unit) entry.frame.zIndex = newZ;
@@ -664,6 +665,37 @@ type RepositionUnit = {
  * @returns 부모 컨텍스트, 해석 실패 시 null
  * @throws 없음
  */
+/**
+ * 테이블 셀(`TableData → tr → td → FrameData`) 부모의 자식 프레임 배열을 찾는다.
+ *
+ * 셀은 `FrameEntry`가 아니고 부모 프레임의 `children`도 배열이 아니라
+ * `TableData`이므로, 일반 부모 해석 경로로는 찾을 수 없다 — RULES §6.4가
+ * 셀 내부 프레임도 z-order 대상이라고 규정한다.
+ *
+ * @param frames - 탐색을 시작할 프레임 배열
+ * @param parentId - 찾을 셀 id (`indexFrames`의 cellId)
+ * @returns 셀의 자식 프레임 배열, 없으면 null
+ * @throws 없음
+ */
+const findTableCellFrames = (
+  frames: readonly FrameData[],
+  parentId: string,
+): FrameData[] | null => {
+  for (const frame of frames) {
+    if (Array.isArray(frame.children)) {
+      const nested = findTableCellFrames(frame.children.filter(isFrameData), parentId);
+      if (nested) return nested;
+    } else if (isTableData(frame.children)) {
+      for (const cell of tableCellFrames(frame.children)) {
+        if (cell.cellId === parentId) return cell.frames as FrameData[];
+        const nested = findTableCellFrames(cell.frames as readonly FrameData[], parentId);
+        if (nested) return nested;
+      }
+    }
+  }
+  return null;
+};
+
 const resolveRepositionParent = (
   pages: readonly PageData[],
   entries: ReadonlyMap<string, FrameEntry>,
@@ -685,6 +717,11 @@ const resolveRepositionParent = (
       isPage: false,
       pageIndex: -1,
     };
+  }
+  // 테이블 셀 부모 — 셀 id는 프레임 id가 아니므로 트리 전체에서 셀을 찾는다.
+  for (const page of pages) {
+    const cellFrames = findTableCellFrames(pageFrameChildren(page), parentId);
+    if (cellFrames) return { children: cellFrames, isPage: false, pageIndex: -1 };
   }
   return null;
 };

@@ -18,8 +18,7 @@ import { flushThreadRelayout, syncThreadtextFramesToDom, hasUnsyncedThreadtextFr
 import { releaseThreadFrames } from "@/utils/release-thread-frames";
 import { arrowPoints } from "@/utils/thread-connector";
 import { measurePpm } from "@/utils/measure-ppm";
-import { computeLockupBoxUnion, createLockupBoxLayer, drawLockupBoxRect, lockupMemberAabbMm, type LockupBoxRect } from "@/utils/lockup-box";
-import { readHostTranslate } from "@/utils/host-transform";
+import { updateLockupBoxOverlay } from "@/utils/lockup-box";
 
 /**
  * `FontLoader` 싱글톤을 `FontLoaderEngine` 인터페이스로 래핑하는 어댑터.
@@ -230,6 +229,28 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    * @returns PageEngine 인스턴스. 연결 전이면 undefined.
    */
   get engine(): PageEngine | undefined { return this._engine; }
+
+  /**
+   * 분리(park) 중 DOM 자식 구조를 페이지 엔진에 반영한다.
+   *
+   * 분리 상태에서는 `layout()`/`_layoutStructure()`가 `isConnected` 가드로
+   * 조기 반환하므로, data setter가 새 자식을 DOM에 만들어도 엔진 트리는 갱신되지
+   * 않는다. `_collectPagesData()`가 `element.data`(엔진 extractData)를 읽기 전에
+   * 이 메서드로 childrenData를 재구성해야 새/삭제 프레임이 소실되지 않는다.
+   *
+   * @returns 없음
+   * @throws 없음 — 엔진 부재 시 no-op
+   */
+  _syncParkedChildrenToEngine(): void {
+    const engine = this._engine;
+    if (!engine) return;
+    const domIds = this.items.map((e) => e.id);
+    const engineIds = engine.childFrameEngines.map((e) => e.data.id ?? '');
+    const same = domIds.length === engineIds.length && domIds.every((id, i) => id === engineIds[i]);
+    if (same) return;
+    engine.childrenData = this.items.map((e) => e._rawData());
+    engine.layout();
+  }
 
   /**
    * 걸침 프레임 관여 면의 containment 완화 (§8.1, C-4).
@@ -968,47 +989,9 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    * @throws 없음
    */
   refreshLockupBox(members: LayoutFrameElement[] | null): void {
-    if (!members || members.length < 2) {
-      this._lockupBoxEl?.remove();
-      this._lockupBoxEl = null;
-      return;
-    }
-    const ppm = this.ppm;
-    if (ppm <= 0) {
-      this._lockupBoxEl?.remove();
-      this._lockupBoxEl = null;
-      return;
-    }
-    const rects: LockupBoxRect[] = [];
-    for (const member of members) {
-      const engine = member.engine;
-      if (!engine) continue;
-      const translate = readHostTranslate(member);
-      const aabb = lockupMemberAabbMm({
-        relLeft: engine.relLeft,
-        relTop: engine.relTop,
-        width: engine.absWidth,
-        height: engine.absHeight,
-        rotation: engine.rotation ?? 0,
-      });
-      rects.push({
-        left: aabb.left * ppm + translate.x,
-        top: aabb.top * ppm + translate.y,
-        width: aabb.width * ppm,
-        height: aabb.height * ppm,
-      });
-    }
-    const box = computeLockupBoxUnion(rects);
-    if (box === null) {
-      this._lockupBoxEl?.remove();
-      this._lockupBoxEl = null;
-      return;
-    }
-    if (this._lockupBoxEl === null || !this._lockupBoxEl.isConnected) {
-      this._lockupBoxEl = createLockupBoxLayer(Z_INDEX_LOCKUP_BOX);
-      this._shadowRoot.appendChild(this._lockupBoxEl);
-    }
-    drawLockupBoxRect(this._lockupBoxEl, box);
+    this._lockupBoxEl = updateLockupBoxOverlay(
+      this._shadowRoot, this._lockupBoxEl, members, this.ppm, Z_INDEX_LOCKUP_BOX,
+    );
   }
 
   /**
@@ -1642,13 +1625,13 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    * @example
    * ```ts
    * // 문서의 하위 프레임들을 좌우 반전
-   * documentEl.flipLayout({ axis: 'horizontal' });
+   * pageEl.flipLayout({ axis: 'horizontal' });
    *
    * // 특정 프레임의 하위 요소들만 상하 반전
-   * documentEl.flipLayout({ axis: 'vertical', targetId: 'frame-42' });
+   * pageEl.flipLayout({ axis: 'vertical', targetId: 'frame-42' });
    *
    * // 180도 회전
-   * documentEl.flipLayout({ axis: 'both' });
+   * pageEl.flipLayout({ axis: 'both' });
    * ```
    */
   flipLayout(options: FlipLayoutOptions): void {

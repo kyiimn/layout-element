@@ -828,8 +828,12 @@ export class EditManager {
       }
     }
 
-    // _blurInternal이 _releaseFocus를 호출하여 focusChange를 dispatch할 수 있으므로,
-    // 먼저 _focusedController를 null로 설정하여 _releaseFocus가 no-op이 되도록 한다.
+    // _blurInternal이 _releaseFocus를 호출하면 focusChange가 중복 dispatch되므로
+    // 먼저 해제한다. 대신 _releaseFocus가 소비할 pending textChange를 여기서
+    // 회수해 focusChange 이후에 동일 순서로 발행한다(유실 방지).
+    const pendingTextChange = previousController
+      ? (previousController as unknown as { _consumePendingTextChange(): boolean })._consumePendingTextChange()
+      : false;
     this._focusedController = null;
 
     if (previousController) {
@@ -847,6 +851,9 @@ export class EditManager {
       : null;
     this._focusedController = controller;
     this._dispatch('focusChange', controller, previousTextFrame ?? null, previousController);
+    if (pendingTextChange && previousController) {
+      this._dispatch('textChange', previousController);
+    }
   }
 
   /**
@@ -1384,7 +1391,8 @@ export class EditManager {
     target: LayoutTextFrameElement | string,
     options?: { cursorOffset?: number; selection?: SelectionRange },
   ): boolean {
-    if (!this._textEditMode) return false;
+    // EDITING_TEXT.md §3.6.6 계약: 텍스트 편집 모드가 아니면 자동 활성화한다.
+    if (!this._textEditMode) this.textEditMode = true;
     let textFrame: LayoutTextFrameElement | null;
 
     if (typeof target === 'string') {
@@ -2550,13 +2558,15 @@ export class EditManager {
       this._deactivateImageEditMode();
       this.insertMode = null;
       this._modeChangeSuppressed = false;
-      this._reduceSelectionToSingleForTextMode();
     }
     this._textEditMode = value;
     if (!value) {
       this._blurFocusedTextFrame();
       this._applyEditableTextToAllTextFrames();
     } else {
+      // 대입 이후에 축소한다 — 이전 순서는 내부 focusTextFrame()이 모드 false를
+      // 보고 항상 실패해 선택 축소 후 포커스가 잡히지 않았다.
+      this._reduceSelectionToSingleForTextMode();
       this._applyEditableTextToAllTextFrames();
     }
     this._dispatchModeChange(prevMode);
@@ -4218,7 +4228,9 @@ export class EditManager {
       const { columnCount } = parentModel;
       const editableTextHeight = parentModel.editableTextHeight;
       const lineHeight = parentModel.lineHeight;
-      const maxTop = Math.max(0, Math.floor(editableTextHeight / lineHeight) - frame.height);
+      // RULES §1.8 — 마지막 라인 line gap 제외 공식. fontSize를 빼지 않으면
+      // 프레임이 부모 하단까지 내려가지 않는다(금지 공식).
+      const maxTop = Math.max(0, Math.floor((editableTextHeight - parentModel.fontSize) / lineHeight) - frame.height + 1);
       const newLeft = Math.max(0, Math.min(columnCount - frame.width, prevLeft + directionX));
       const newTop = Math.max(0, Math.min(maxTop, prevTop + directionY));
       frame.left = newLeft;
@@ -4785,6 +4797,27 @@ export class EditManager {
    * if (lockup) console.log(lockup.memberIds);
    * ```
    */
+  /**
+   * lockup 멤버 중 실제로 선택 가능한(숨김·잠금·필터 통과) 멤버 id 목록.
+   *
+   * 숨김/잠금 멤버는 `selectLayout`이 선택하지 않으므로, `memberIds` 전체로
+   * "전원 선택"을 판정하면 부분 숨김 lockup의 핸들·누지·Ctrl 해제가 전부 불능이 된다.
+   *
+   * @param lockup - 대상 lockup
+   * @returns 선택 가능 멤버 id (lockup 선언 순서)
+   * @throws 없음
+   */
+  private _selectableLockupMemberIds(lockup: LockupData): string[] {
+    const ids: string[] = [];
+    for (const memberId of lockup.memberIds) {
+      const element = this._resolveLayoutElement(memberId);
+      if (!(element instanceof LayoutFrameElement)) continue;
+      if (!this.isFrameSelectable(element)) continue;
+      ids.push(memberId);
+    }
+    return ids;
+  }
+
   getLockupState(): LockupData | null {
     if (this._selectedLayouts.length === 0) return null;
     const host = this._resolveLockupCommitHost();
@@ -4798,9 +4831,12 @@ export class EditManager {
       frameIds.push(element.id);
     }
     const frameIdSet = new Set(frameIds);
-    return lockups.find(lockup =>
-      lockup.memberIds.length === frameIds.length
-      && lockup.memberIds.every(memberId => frameIdSet.has(memberId))) ?? null;
+    return lockups.find(lockup => {
+      const selectable = this._selectableLockupMemberIds(lockup);
+      return selectable.length >= 2
+        && selectable.length === frameIds.length
+        && selectable.every(memberId => frameIdSet.has(memberId));
+    }) ?? null;
   }
 
   /**
@@ -4830,9 +4866,10 @@ export class EditManager {
     for (const element of this._selectedLayouts) {
       if (element instanceof LayoutFrameElement && element.id) frameIds.add(element.id);
     }
-    return lockups.filter(lockup =>
-      lockup.memberIds.length >= 2
-      && lockup.memberIds.every(memberId => frameIds.has(memberId)));
+    return lockups.filter(lockup => {
+      const selectable = this._selectableLockupMemberIds(lockup);
+      return selectable.length >= 2 && selectable.every(memberId => frameIds.has(memberId));
+    });
   }
 
   /**
@@ -4858,12 +4895,14 @@ export class EditManager {
       this.selectLayout(members);
       return;
     }
-    const allSelected = members.every(member => member.hasAttribute('selected'));
+    const selectableMembers = members.filter(member => this.isFrameSelectable(member));
+    const allSelected = selectableMembers.length > 0
+      && selectableMembers.every(member => member.hasAttribute('selected'));
     this._setMultiSelect(true);
     if (allSelected) {
-      for (const member of members) this.selectLayout(member);
+      for (const member of selectableMembers) this.selectLayout(member);
     } else {
-      for (const member of members) {
+      for (const member of selectableMembers) {
         if (!member.hasAttribute('selected')) this.selectLayout(member);
       }
     }

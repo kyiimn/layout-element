@@ -333,8 +333,13 @@ export class TableKeyboardController {
         : Math.max(primaryHeight - TABLE_KEYBOARD_RESIZE_STEP, MIN_TABLE_ROW_HEIGHT);
       if (newPrimary === primaryHeight) return;
       const newNeighbor = total - newPrimary;
-      this._tableEl.rows[primaryRow].height = newPrimary;
-      this._tableEl.rows[neighborRow].height = newNeighbor;
+      // rows 게터는 매번 새 데이터 사본을 만들므로 요소(height setter)를 직접 갱신한다.
+      const rowEls = this._tableEl.items;
+      const primaryEl = rowEls[primaryRow];
+      const neighborEl = rowEls[neighborRow];
+      if (!primaryEl || !neighborEl) return;
+      primaryEl.height = newPrimary;
+      neighborEl.height = newNeighbor;
       this._tableEl.layout();
       void this._tableEl.render();
       this._tableEl.notifyTablePropertyChange();

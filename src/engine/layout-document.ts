@@ -163,7 +163,8 @@ export const applyTextReplacements = (
   };
 
   const replaceInChildren = (child: unknown): unknown => {
-    if (typeof child === "string") return replaceInString(child);
+    // 문자열은 여기서 치환하지 않는다 — JSDoc 계약(content 필드 한정)대로
+    // `content` 키를 만났을 때만 치환해야 id/색상/폰트명이 오염되지 않는다.
     if (Array.isArray(child)) return child.map(replaceInChildren);
     if (child && typeof child === "object") {
       const obj = child as Record<string, unknown>;

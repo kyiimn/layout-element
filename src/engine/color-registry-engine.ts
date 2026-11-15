@@ -59,10 +59,13 @@ export class ColorRegistryEngineImpl implements ColorRegistryEngine {
    *
    * @param name - CMYKColorSet에 등록된 키
    * @returns #RRGGBB hex. 미등록 이름은 기본 색상 hex.
-   * @throws {Error} 초기화 전 호출 시
+   * @throws {Error} 초기화 전 호출 시, 또는 `name === 'default'`(예약 이름)
    */
   getCSSColor(name: string): string {
     if (!this._ready) throw new Error('color map is not ready');
+    if (name === 'default') {
+      throw new Error("ColorRegistryEngine.getCSSColor: 'default' is a reserved name and cannot be used as a color name");
+    }
     return Object.keys(this._colorSet).includes(name)
       ? rgbToHex(cmykToRgb(this._colorSet[name]))
       : rgbToHex(cmykToRgb(this._defaultColor));
@@ -83,9 +86,13 @@ export class ColorRegistryEngineImpl implements ColorRegistryEngine {
    *
    * @param name - CMYKColorSet에 등록된 키. 미등록 이름은 기본 색상.
    * @returns CMYKColor
+   * @throws {Error} 초기화 전 호출 시, 또는 `name === 'default'`(예약 이름)
    */
   get(name: string): CMYKColor {
     if (!this._ready) throw new Error('color map is not ready');
+    if (name === 'default') {
+      throw new Error("ColorRegistryEngine.get: 'default' is a reserved name and cannot be used as a color name");
+    }
     return this._colorSet[name] ?? this._defaultColor;
   }
 }

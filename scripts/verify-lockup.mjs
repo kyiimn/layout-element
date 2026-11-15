@@ -274,6 +274,46 @@ console.log('\n9b. disbandLockup 하위 형제 shift (끼어있는 경우)');
   assert(a.zIndex > b.zIndex && b.zIndex > d.zIndex, '스택킹 순서 보존 (a > b > d)');
 }
 
+console.log('\n9f. disbandLockup z 상한 경계 (Z_INDEX_MAX_LAYOUT)');
+{
+  // 오염/포화 입력: 공유 z가 상한을 넘는 lockup — 멤버 z는 90000으로 클램프.
+  const over = documentWith(
+    [page([
+      frame('a', { zIndex: 90005, lockupId: 'L' }),
+      frame('b', { zIndex: 90005, lockupId: 'L' }),
+    ])],
+    [{ uid: 'L', parentId: 'page-1', memberIds: ['a', 'b'] }],
+  );
+  const overDisbanded = buildDisbandLockupDocument(over, 'L');
+  assert(overDisbanded !== null, '상한 초과 공유 z 해제 결과 생성');
+  const overFrames = overDisbanded.document.pages[0].children;
+  const overMembers = overFrames.filter((f) => f.id === 'a' || f.id === 'b');
+  assert(
+    overMembers.length === 2 && overMembers.every((f) => f.zIndex <= 90000),
+    `멤버 z 상한 ≤ 90000 (actual ${overMembers.map((f) => f.zIndex).join(',')})`,
+  );
+
+  // 상한 직전 포화: 블록이 90000에 정확히 맞고 하위 형제는 1 shift된다.
+  const near = documentWith(
+    [page([
+      frame('low', { zIndex: 89998 }),
+      frame('a', { zIndex: 89999, lockupId: 'L' }),
+      frame('b', { zIndex: 89999, lockupId: 'L' }),
+    ])],
+    [{ uid: 'L', parentId: 'page-1', memberIds: ['a', 'b'] }],
+  );
+  const nearDisbanded = buildDisbandLockupDocument(near, 'L');
+  assert(nearDisbanded !== null, '상한 직전 해제 결과 생성');
+  const nearFrames = nearDisbanded.document.pages[0].children;
+  const nearA = nearFrames.find((f) => f.id === 'a');
+  const nearB = nearFrames.find((f) => f.id === 'b');
+  const nearLow = nearFrames.find((f) => f.id === 'low');
+  assert(nearA.zIndex === 89998 && nearB.zIndex === 89999,
+    `상한 직전 연속 z (a=89998, b=89999) — a=${nearA.zIndex}, b=${nearB.zIndex}`);
+  assert(nearLow.zIndex === 89997, `하위 형제 1 shift (low=89997) — low=${nearLow.zIndex}`);
+  assert(nearFrames.every((f) => f.zIndex <= 90000), '전 프레임 z 상한 ≤ 90000');
+}
+
 console.log('\n9c. disbandLockup 바닥(z=0) — 음수 z 방지·순서 보존');
 {
   // 전 멤버 z=0 + 동률 비멤버 z=0 → 기본 블록 하단이 -1이 되므로 블록을 들어올린다.

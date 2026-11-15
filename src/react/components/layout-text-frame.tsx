@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, type ReactNode } from 'react';
 import { LayoutTextFrameElement } from '@/components';
 import type { TextFrameData, RenderCompleteEventDetail } from '@/types';
-import { useLayoutElement } from '@/react/hooks';
+import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
 export interface LayoutTextFrameProps {
   data: TextFrameData;
@@ -20,23 +20,10 @@ export const LayoutTextFrame = forwardRef<LayoutTextFrameElement, LayoutTextFram
       define('x-layout-text-frame', LayoutTextFrameElement);
     }, [define]);
 
-    useEffect(() => {
-      const element = innerRef.current;
-      if (!element) return;
-      element.data = data;
-    }, [innerRef, data]);
-
-    useEffect(() => {
-      const element = innerRef.current;
-      if (!element || editableText === undefined) return;
-      element.editableText = editableText;
-    }, [innerRef, editableText]);
-
-    useEffect(() => {
-      const element = innerRef.current;
-      if (!element || aiProcessing === undefined) return;
-      element.aiProcessing = aiProcessing;
-    }, [innerRef, aiProcessing]);
+    useLayoutElementProps(innerRef, data, {
+      editableText,
+      aiProcessing,
+    });
 
     useEffect(() => {
       const element = innerRef.current;

@@ -77,6 +77,30 @@ try {
     doc.engine.ensureCommitted();
     const pagesAfterSpread = doc.data.pages.map((p) => p.id).join(',');
 
+    // (신규) 분리 중 페이지에 자식 데이터 주입 — 새 프레임이 document.data에 보존되는가
+    const parkedEntry = doc['_parkedPages'].get('p2');
+    const parkedEl = parkedEntry ? parkedEntry.element : null;
+    let injectedPreserved = false;
+    let injectedCount = -1;
+    if (parkedEl) {
+      const base = parkedEl._rawData();
+      const children = parkedEl.items.map((e) => e._rawData());
+      parkedEl.data = {
+        ...base,
+        children: [
+          ...children,
+          { id: 'p2-extra', position: 'absolute', left: 5, top: 5, width: 20, height: 10, children: [] },
+        ],
+      };
+      await sleep(50);
+      // 실제 소비 경로: 문서 layout() → _collectPagesData() → parked extractData
+      doc.layout();
+      doc.engine.ensureCommitted();
+      const p2 = doc.data.pages.find((p) => p.id === 'p2');
+      injectedCount = p2 ? (p2.children ?? []).length : -1;
+      injectedPreserved = p2 ? (p2.children ?? []).some((c) => c.id === 'p2-extra') : false;
+    }
+
     // unpark 후 원복 정합 (park된 페이지 엔진이 여전히 유효)
     for (const id of ['p2', 'p4', 'p6']) doc.unparkPage(id);
     await sleep(300);
@@ -95,6 +119,7 @@ try {
     return {
       engBefore, itemsAfterPark, engAfterPark, engAfterSpread,
       pagesAfterSpread, restoredItems, restoredPages, restoredPos,
+      injectedPreserved, injectedCount,
     };
   });
 
@@ -103,6 +128,7 @@ try {
   check('park 직후 pageEngines 6 유지 (layout 미실행)', r.engAfterPark === 6, String(r.engAfterPark));
   check('스프레드 변경(data 재주입) 후 pageEngines = 6', r.engAfterSpread === 6, String(r.engAfterSpread));
   check('스프레드 변경 후 data.pages 6면 보존', r.pagesAfterSpread === 'p1,p2,p3,p4,p5,p6', r.pagesAfterSpread);
+  check('분리 중 자식 주입 — document.data에 새 프레임 보존', r.injectedPreserved === true, `children=${r.injectedCount}`);
   check('unpark 후 DOM 순서 보존', r.restoredItems === 'p1,p2,p3,p4,p5,p6', r.restoredItems);
   check('unpark 후 data.pages 6면 보존', r.restoredPages === 'p1,p2,p3,p4,p5,p6', r.restoredPages);
   check('unpark 후 위치 보존 (p2 — spread 2: row1 col0)', r.restoredPos.p2 === '0mm,330mm', r.restoredPos.p2);

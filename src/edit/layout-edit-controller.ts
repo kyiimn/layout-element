@@ -661,6 +661,9 @@ export class LayoutEditController {
     const wasSelected = frame.hasAttribute('selected');
     const lockup = frame.id ? manager.getLockupOfFrame(frame.id) : undefined;
     if (lockup) {
+      // 잠긴 lockup 유닛은 복제 대상이 아니다 — selectLayout이 잠긴 멤버를
+      // 건너뛰어 부분 복제가 발생한다.
+      if (manager.isLockupLocked(lockup.uid)) return null;
       const members = manager.getLockupMembers(lockup.uid);
       if (members.length >= 2) {
         manager._setMultiSelect(false);
@@ -3566,10 +3569,9 @@ export class LayoutEditController {
    * @param state - 드래그 또는 리사이즈 상태 객체
    */
   private _flushRerenderAffectedTextFrames(_frame: LayoutFrameElement, state: FrameDragState | FrameResizeState): void {
-    const rafId = (state as any).rafId;
-    if (rafId !== null && rafId !== undefined) {
-      cancelAnimationFrame(rafId);
-      (state as any).rafId = null;
+    if (state.rafId !== null) {
+      cancelAnimationFrame(state.rafId);
+      state.rafId = null;
     }
     const affected = state.affectedTextFrames;
     state.affectedTextFrames = null;

@@ -16,7 +16,7 @@
 
 import { DocumentData, LockupData, PageData, FrameData, normalizeDocumentData } from "@/types";
 import { ParagraphStyle, TextStyle } from "@/types";
-import type { AbsRect, FlipLayoutOptions, FontLoaderEngine, ColorRegistryEngine } from "./types";
+import type { AbsRect, FontLoaderEngine, ColorRegistryEngine } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { StoryEngine, StoryLayoutOptions, StoryLayoutResult } from "./thread-engine";
 import { collectAutoThreadChains } from "./auto-thread-splitter";
@@ -28,11 +28,10 @@ import {
   type CrossPageInboundEntry,
   type CrossPageResolution,
 } from "./cross-page-span";
-import { getOverlayWrapMode } from "./overlay-filter";
+import { filterOverlayCandidates, getOverlayWrapMode } from "./overlay-filter";
 import { FrameEngine, type CrossPageSpanOverride } from "./frame-engine";
 import { TransientOverlay } from "./transient-overlay";
 import { TextFrameEngine } from "./text-frame-engine";
-import { checkTextWrapMm } from "./overlap-engine";
 import type { ImageEngine } from "./image-engine";
 import type { TableEngine } from "./table-engine";
 import type { PrintPostData } from "@/types/print";
@@ -488,15 +487,16 @@ export class DocumentEngine {
    * @returns foreign + 교차 sibling 합집합 (중복 없음)
    */
   private _spanOverlaySet(frame: FrameEngine, ownerPage: PageEngine): FrameEngine[] {
-    const overlays = [...ownerPage.foreignOverlays];
+    const dragged = ownerPage.draggedFrameIds;
+    const candidates = [...ownerPage.foreignOverlays];
     for (const s of ownerPage.childFrameEngines) {
       if (s === frame) continue;
-      if (getOverlayWrapMode(s) === 'none') continue;
-      if (!(s.renderZIndex > frame.renderZIndex)) continue;
-      if (!checkTextWrapMm(s.rotatedAabbOf(), frame.rotatedAabbOf())) continue;
-      overlays.push(s);
+      if (s.data.id && dragged.has(s.data.id)) continue;
+      candidates.push(s);
     }
-    return overlays;
+    // 커밋/배치 경로와 동일 규칙(visible·lockup tie-break·textWrapMode·기하)으로
+    // 필터링한다 — 수동 판정은 숨김 프레임을 회피 대상으로 주입했다 (ENGINE.md §16 V-4).
+    return filterOverlayCandidates(frame, candidates);
   }
 
   /**
@@ -560,6 +560,8 @@ export class DocumentEngine {
           ];
           for (const source of sources) {
             if (getOverlayWrapMode(source) === 'none') continue;
+            // 숨김 프레임은 인쇄·회피 미참여 (ENGINE.md §16 V-4) — 타 면 오버레이도 동일.
+            if (source.visible === false) continue;
             const sa = source.rotatedAabbOf();
             const sx1 = sourceEntry.leftMm + sa.absLeft;
             const sx2 = sx1 + sa.absWidth;
@@ -948,8 +950,13 @@ export class DocumentEngine {
       paragraphStyle: this._data.paragraphStyle ?? {},
       textStyle: this._data.textStyle ?? {},
     }, pages);
+    // 면 인덱스 → 엔트리. `pageNumber`는 옵셔널이고 미지정 면은 buildRowTable이
+    // 가상 번호를 부여하므로, 명시 번호 조회로는 그런 면의 placement가 누락된다.
+    const entryByPageIndex = new Map<number, RowPageEntry>();
+    for (const entry of table.values()) entryByPageIndex.set(entry.pageIndex, entry);
     const snippets = new Map<FrameEngine, CrossPagePrintSnippet>();
-    for (const pageEngine of this._pageEngines) {
+    for (let pageIndex = 0; pageIndex < this._pageEngines.length; pageIndex++) {
+      const pageEngine = this._pageEngines[pageIndex]!;
       for (const entry of pageEngine.crossPageInbound) {
         const frame = entry.sourceFrameEngine;
         const span = frame.crossPageSpan;
@@ -957,9 +964,7 @@ export class DocumentEngine {
         // V-4: 숨김 걸침 프레임은 스니펫 자체를 생략한다 (빈 draw unit 방지).
         if (frame.visible === false) continue;
         const ownerEntry = table.get(entry.ownerPageNumber);
-        const targetEntry = pageEngine.data.pageNumber !== undefined
-          ? table.get(pageEngine.data.pageNumber)
-          : undefined;
+        const targetEntry = entryByPageIndex.get(pageIndex);
         if (!ownerEntry || !targetEntry) continue;
         let snippet = snippets.get(frame);
         if (!snippet) {
@@ -1183,17 +1188,6 @@ export class DocumentEngine {
     let i = 0;
     while (i < n && a.charCodeAt(i) === b.charCodeAt(i)) i++;
     return i;
-  }
-
-  /**
-   * flipLayout은 페이지 엔진 소유 — 문서는 페이지에 위임한다.
-   * (FrameEngineParent 스텁이 아니라 실제 위임 메서드로 유지 — DOM page.element가
-   *  문서 스코프 반전을 요청할 수 있다.)
-   */
-  flipLayout(options: FlipLayoutOptions): void {
-    for (const pageEngine of this._pageEngines) {
-      pageEngine.flipLayout(options);
-    }
   }
 
   /** 프레임 레이아웃 결과 스코프다운 스텁 (문서는 페이지 배열만 소유). */

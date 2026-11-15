@@ -971,11 +971,8 @@ export class PageEngine {
    * 건너뛴다.
    *
    * @param frameEngines - 커밋할 프레임 엔진 목록
-   * @param parentFrame - `frameEngines`의 부모 프레임 엔진. 셀 프레임 하강 커밋 시
-   *                    `TableEngine.buildCellFrameEngines()` 호출에 필요하다.
-   *                    생략 시 셀 프레임 재구축을 건너뜁니다.
    */
-  private _ensureSubtreeCommitted(frameEngines: FrameEngine[], parentFrame?: FrameEngine): void {
+  private _ensureSubtreeCommitted(frameEngines: FrameEngine[]): void {
     for (const be of frameEngines) {
       if (be.dirty) {
         be.layout(
@@ -991,7 +988,7 @@ export class PageEngine {
       }
       for (const ce of be.childEngines) {
         if (ce instanceof FrameEngine) {
-          this._ensureSubtreeCommitted([ce], be);
+          this._ensureSubtreeCommitted([ce]);
         } else if (ce instanceof TextFrameEngine) {
           // 편집 세션(rAF 디바운스)이 소유 중인 단락은 커밋하지 않고 건너뛴다 —
           // 조기 커밋은 caretHint 소비와 커밋 → 이벤트 발행 순서 계약을 깬다.
@@ -1002,12 +999,12 @@ export class PageEngine {
             ce.layout();
             // 계약 이유 #3: Table 커밋은 layout()만으로 불완전 — gridResolution에
             // 맞춰 셀 프레임 엔진을 재구축해야 TableCellEngine.frameEngine이 최신 상태.
-            if (parentFrame) {
-              ce.buildCellFrameEngines(
-                be,
-                { prevContentEnginesByFrameId: new Map(), prevCellFrameEnginesById: ce.collectPrevCellFrameEngines(), newEnginesCreated: false },
-              );
-            }
+            // 최상위 프레임(루트 호출)에서도 재구축한다 — 이전 `if (parentFrame)` 가드는
+            // 루트 테이블에서만 조용히 건너뛰어 셀 콘텐츠가 소실됐다.
+            ce.buildCellFrameEngines(
+              be,
+              { prevContentEnginesByFrameId: new Map(), prevCellFrameEnginesById: ce.collectPrevCellFrameEngines(), newEnginesCreated: false },
+            );
           }
           // 셀 내부(프레임 → 단락/이미지)의 pending 변경은 TableEngine.layout()과
           // 무관하므로 셀 프레임로 재귀 하강해 커밋한다.
@@ -1015,7 +1012,7 @@ export class PageEngine {
             for (const cellEngine of rowEngine.cellEngines) {
               const cellFrame = cellEngine.frameEngine;
               if (cellFrame) {
-                this._ensureSubtreeCommitted([cellFrame], be);
+                this._ensureSubtreeCommitted([cellFrame]);
               }
             }
           }

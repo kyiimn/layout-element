@@ -812,7 +812,9 @@ export class TableEngine {
           // 외곽 면은 전체 두께, 내부 면은 절반만큼 당긴다.
           const grid = this._gridResolution;
           const store = this._borderStore;
-          const placement = grid?.placements.find(p => p.x === cellEngine.x && p.y === cellEngine.y);
+          // cellEngine.y는 행-로컬(p.y - trY = 0)이므로 p.y와 비교하면 2행부터
+          // 항상 미발견이다 — 셀 데이터 참조로 placement를 찾는다(스팬 포함).
+          const placement = grid?.placements.find(p => p.cell === cellData);
           const gr = placement?.gridRow ?? 0;
           const gc = placement?.gridCol ?? 0;
           const spanR = placement?.spanRows ?? 1;

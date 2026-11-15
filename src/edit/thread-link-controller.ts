@@ -275,8 +275,12 @@ export class ThreadLinkController {
         return;
       }
       // 그룹 컨테이너(group-article 등)의 빈 공간이면 생성 경로로 폴스루하고,
-      // 이미지/테이블 등 리프 프레임은 드롭 대상이 아니다.
-      if (!this._isGroupContainer(target)) return;
+      // 이미지/테이블 등 리프 프레임은 드롭 대상이 아니다 — 완료 클릭이 레이아웃
+      // 선택을 바꾸지 않도록 억제한다.
+      if (!this._isGroupContainer(target)) {
+        this._manager._suppressLayoutClick();
+        return;
+      }
     }
 
     if (!allowCreate) return;

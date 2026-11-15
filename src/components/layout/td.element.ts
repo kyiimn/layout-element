@@ -200,12 +200,28 @@ export class LayoutTableCellElement extends HTMLElement {
       }
   }
 
+  /**
+   * 셀 구조/패딩 변경 후 테이블 그리드를 재해석한다.
+   *
+   * 셀 자신의 `_layoutStructure()`는 기존 `TableCellEngine`을 찾으면 조기
+   * 반환하므로 colspan/rowspan/padding을 엔진에 반영하지 않는다 — 부모 테이블
+   * layout이 그리드·셀 엔진을 재구축해야 한다.
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  private _relayoutTableForCellChange(): void {
+    if (!this.isConnected) return;
+    this.layout();
+    this._getParentTableElement()?.layout();
+  }
+
   get colspan(): number { return this._colspan; }
   set colspan(value: number) {
     if (this._colspan === value) return;
     this._colspan = value;
     this.setAttribute('colspan', String(value));
-    if (this.isConnected) this.layout();
+    this._relayoutTableForCellChange();
   }
 
   get rowspan(): number { return this._rowspan; }
@@ -213,7 +229,7 @@ export class LayoutTableCellElement extends HTMLElement {
     if (this._rowspan === value) return;
     this._rowspan = value;
     this.setAttribute('rowspan', String(value));
-    if (this.isConnected) this.layout();
+    this._relayoutTableForCellChange();
   }
 
   get backgroundColor(): string | undefined { return this._backgroundColor; }
@@ -252,25 +268,25 @@ export class LayoutTableCellElement extends HTMLElement {
   get paddingTop(): number { return this._paddingTop; }
   set paddingTop(value: number) {
     this._paddingTop = value;
-    if (this.isConnected) this.layout();
+    this._relayoutTableForCellChange();
   }
 
   get paddingRight(): number { return this._paddingRight; }
   set paddingRight(value: number) {
     this._paddingRight = value;
-    if (this.isConnected) this.layout();
+    this._relayoutTableForCellChange();
   }
 
   get paddingBottom(): number { return this._paddingBottom; }
   set paddingBottom(value: number) {
     this._paddingBottom = value;
-    if (this.isConnected) this.layout();
+    this._relayoutTableForCellChange();
   }
 
   get paddingLeft(): number { return this._paddingLeft; }
   set paddingLeft(value: number) {
     this._paddingLeft = value;
-    if (this.isConnected) this.layout();
+    this._relayoutTableForCellChange();
   }
 
   set inheritStyle(style: InheritStyle | undefined) {

@@ -143,14 +143,9 @@ try {
   // init without fonts (empty array — should not throw)
   await fontEngine.init([]);
   assert(fontEngine.ready === true, 'ready after init');
-  // getParsedFont now throws when not ready or no fonts
-  let threw = false;
-  try {
-    fontEngine.getParsedFont();
-  } catch (e) {
-    threw = true;
-  }
-  assert(threw === true, 'getParsedFont throws with no fonts');
+  // FontLoaderEngine 계약(types.ts): 미준비/누락은 예외가 아니라 null이다.
+  assert(fontEngine.getParsedFont() === null, 'getParsedFont returns null with no fonts');
+  assert(fontEngine.getParsedFont('missing') === null, 'getParsedFont returns null for unknown font');
 } catch (e) {
   failCount++;
   console.error(`  ✗ FontLoaderEngineImpl threw: ${e.message}`);

@@ -148,6 +148,14 @@ export class PlaceGunController {
     this._removePreview();
     this._clearHighlight();
 
+    // 타겟 적격성 검사를 소비 **이전**에 수행한다 — 소비 후 실패하면 대기열
+    // 항목이 소실된다(예: style 항목을 textFrame 없는 프레임에 클릭).
+    if (nextItem.contentType === 'style' && this._findTextFrameInFrame(frame) === null) {
+      manager._dispatchPlaceGunAfter(nextItem, frame, false);
+      manager._suppressLayoutClick();
+      return false;
+    }
+
     manager._dispatchPlaceGunBefore(nextItem, frame);
 
     const item = manager._consumePlaceGunItem();
@@ -158,12 +166,6 @@ export class PlaceGunController {
     } else if (item.contentType === 'element') {
       this._injectElementPattern(item, event);
     } else if (item.contentType === 'style') {
-      const textFrame = this._findTextFrameInFrame(frame);
-      if (!textFrame) {
-        manager._dispatchPlaceGunAfter(item, frame, false);
-        manager._suppressLayoutClick();
-        return false;
-      }
       this._injectStylePattern(frame, item);
     } else {
       this._injectImageOrAd(frame, item);

@@ -34,20 +34,18 @@ declare module 'react' {
       'x-layout-document': DetailedHTMLProps<
         HTMLAttributes<LayoutDocumentElement> & {
           data?: DocumentData;
-          guide?: boolean;
+          visibleGuide?: boolean;
         },
         LayoutDocumentElement>;
       'x-layout-page': DetailedHTMLProps<
         HTMLAttributes<LayoutPageElement> & {
           data?: PageData;
-          guide?: boolean;
+          visibleGuide?: boolean;
         },
-        LayoutPageElement> & {
-          onTextOverflow?: (e: Event) => void;
-        };
+        LayoutPageElement>;
       'x-layout-frame': DetailedHTMLProps<HTMLAttributes<LayoutFrameElement> & { data?: FrameData; role?: FrameRole; contentUid?: string; groupMember?: string[]; priority?: number; lock?: boolean; visible?: boolean; }, LayoutFrameElement>;
       'x-layout-guide-column': DetailedHTMLProps<HTMLAttributes<LayoutGuideColumnElement> & { data?: GuideColumnData; }, LayoutGuideColumnElement>;
-      'x-layout-column': DetailedHTMLProps<HTMLAttributes<LayoutColumnElement> & { data?: TextFrameData; }, LayoutColumnElement>;
+      'x-layout-column': DetailedHTMLProps<HTMLAttributes<LayoutColumnElement> & { index?: number; }, LayoutColumnElement>;
       'x-layout-image': DetailedHTMLProps<HTMLAttributes<LayoutImageElement> & { data?: ImageData; }, LayoutImageElement>;
       'x-layout-text-frame': DetailedHTMLProps<HTMLAttributes<LayoutTextFrameElement> & { data?: TextFrameData; }, LayoutTextFrameElement>;
       'x-layout-table': DetailedHTMLProps<HTMLAttributes<LayoutTableElement> & { data?: TableData; }, LayoutTableElement>;

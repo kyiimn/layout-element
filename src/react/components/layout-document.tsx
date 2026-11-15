@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, type ReactNode } from 'react';
 import { LayoutDocumentElement } from '@/components';
 import type { DocumentData, ParagraphStyle, TextStyle } from '@/types';
-import { useLayoutElement } from '@/react/hooks';
+import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
 export interface LayoutDocumentProps {
   data?: DocumentData;
@@ -25,14 +25,12 @@ export const LayoutDocument = forwardRef<LayoutDocumentElement, LayoutDocumentPr
       define('x-layout-document', LayoutDocumentElement);
     }, [define]);
 
-    useEffect(() => {
-      const element = innerRef.current;
-      if (!element) return;
-      if (data !== undefined) element.data = data;
-      if (paragraphStyle !== undefined) element.paragraphStyle = paragraphStyle;
-      if (textStyle !== undefined) element.textStyle = textStyle;
-      if (visibleGuide !== undefined) element.visibleGuide = visibleGuide;
-    }, [innerRef, data, paragraphStyle, textStyle, visibleGuide]);
+    useLayoutElementProps(innerRef, data, {
+      paragraphStyle,
+      textStyle,
+      visibleGuide,
+    });
+
 
     useEffect(() => {
       if (typeof ref === 'function') {

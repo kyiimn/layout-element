@@ -218,8 +218,19 @@ export function buildTextFramePrintPostData(
     for (const lineData of col) {
       if (!lineData) continue;
       const lineH = lineData.lineHeight ?? defaultLineHeightMm;
+      // 글자 루프(:88-92)와 동일한 컬럼 오버플로 게이트 — 넘친 라인의 장식선까지
+      // 인쇄하면 화면에 없는 밑줄/취소선이 출력된다.
+      if (effectiveColumnHeightMm2 > 0 && cumulativeTopMm + lineH > effectiveColumnHeightMm2 + 1e-6) {
+        break;
+      }
+      // deco.x는 파트 로컬 좌표 — part.left(갭) + part.width 누적으로 절대화한다.
+      let decoStartMm = 0;
       for (const part of lineData.parts) {
-        if (!part || part.content.length === 0) continue;
+        if (!part || part.content.length === 0) {
+          if (part) decoStartMm += part.left + part.width;
+          continue;
+        }
+        decoStartMm += part.left;
         for (const deco of part.decorationRects ?? []) {
           const decoCmyk = deco.colorName !== ''
             ? colorRegistry.get(deco.colorName)
@@ -227,7 +238,7 @@ export function buildTextFramePrintPostData(
           decorations.push({
             kind: deco.kind,
             ...printCharRectOf(
-              colLeftMm + part.left + deco.x,
+              colLeftMm + decoStartMm + deco.x,
               absTopMm + alignOffsetMm2 + cumulativeTopMm + deco.y,
               deco.width,
               deco.height,
@@ -236,6 +247,7 @@ export function buildTextFramePrintPostData(
             color: decoCmyk,
           });
         }
+        decoStartMm += part.width;
       }
       cumulativeTopMm += lineH;
     }

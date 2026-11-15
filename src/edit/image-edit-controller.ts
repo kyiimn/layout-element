@@ -87,6 +87,8 @@ export class ImageEditController {
   private _dragSnapshot: {
     x: number;
     y: number;
+    width: number;
+    height: number;
     objectFit: ImageObjectFit;
   } | null = null;
   /** 드래그 임계값(3px)을 넘어 실제 이동이 시작되었는지 여부 */
@@ -190,6 +192,8 @@ export class ImageEditController {
     this._dragSnapshot = {
       x: num(image.x),
       y: num(image.y),
+      width: num(image.width),
+      height: num(image.height),
       objectFit: image.objectFit,
     };
     this._dragState = {
@@ -332,6 +336,8 @@ export class ImageEditController {
 
     if (image.x !== snapshot.x) image.x = snapshot.x;
     if (image.y !== snapshot.y) image.y = snapshot.y;
+    if (num(image.width) !== snapshot.width) image.width = snapshot.width;
+    if (num(image.height) !== snapshot.height) image.height = snapshot.height;
     if (image.objectFit !== snapshot.objectFit) image.objectFit = snapshot.objectFit;
 
     image.style.cursor = '';
@@ -381,7 +387,9 @@ export class ImageEditController {
 
     const image = manager.focusedImage;
     if (!image) return;
-    if (!this._findImageFromEvent(event)) return;
+    // 이벤트 대상이 포커스된 이미지일 때만 리사이즈한다 — 다른 이미지 위 휠이
+    // 포커스 이미지를 확대/축소하던 결함.
+    if (this._findImageFromEvent(event) !== image) return;
 
     event.preventDefault();
     event.stopPropagation();
@@ -408,6 +416,9 @@ export class ImageEditController {
       nextHeight = nextWidth / ratio;
     }
 
+    // 두 축 모두 하한 클램프한다 — 폭만 클램프하면 가로로 긴 이미지가 1mm
+    // 미만 높이로 붕괴한다.
+    nextHeight = this._clampDimension(nextHeight);
     if (currentWidth === nextWidth && currentHeight === nextHeight) return;
 
     this._setProp(image, 'width', nextWidth, 'wheel');
