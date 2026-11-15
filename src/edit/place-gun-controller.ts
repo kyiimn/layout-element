@@ -148,29 +148,29 @@ export class PlaceGunController {
     this._removePreview();
     this._clearHighlight();
 
-    // 타겟 적격성 검사를 소비 **이전**에 수행한다 — 소비 후 실패하면 대기열
-    // 항목이 소실된다(예: style 항목을 textFrame 없는 프레임에 클릭).
-    if (nextItem.contentType === 'style' && this._findTextFrameInFrame(frame) === null) {
-      manager._dispatchPlaceGunAfter(nextItem, frame, false);
+    manager._dispatchPlaceGunBefore(nextItem, frame);
+
+    // 주입 성공을 **소비 이전**에 확정한다 — 실패 경로에서 먼저 소비하면 항목이
+    // 소실되고, 성공 이벤트를 그대로 발행하면 거짓 성공이 된다.
+    const item = nextItem;
+    let injected: boolean;
+    if (item.contentType === 'text') {
+      injected = this._injectArticle(frame, item);
+    } else if (item.contentType === 'element') {
+      injected = this._injectElementPattern(item, event);
+    } else if (item.contentType === 'style') {
+      injected = this._injectStylePattern(frame, item);
+    } else {
+      injected = this._injectImageOrAd(frame, item);
+    }
+
+    if (!injected) {
+      manager._dispatchPlaceGunAfter(item, frame, false);
       manager._suppressLayoutClick();
       return false;
     }
 
-    manager._dispatchPlaceGunBefore(nextItem, frame);
-
-    const item = manager._consumePlaceGunItem();
-    if (!item) return false;
-
-    if (item.contentType === 'text') {
-      this._injectArticle(frame, item);
-    } else if (item.contentType === 'element') {
-      this._injectElementPattern(item, event);
-    } else if (item.contentType === 'style') {
-      this._injectStylePattern(frame, item);
-    } else {
-      this._injectImageOrAd(frame, item);
-    }
-
+    manager._consumePlaceGunItem();
     manager._dispatchPlaceGunAfter(item, frame, true);
 
     manager._suppressLayoutClick();
@@ -188,33 +188,33 @@ export class PlaceGunController {
    * @param frame - 클릭한 frame 요소
    * @param item - 기사 항목
    */
-  private _injectArticle(frame: LayoutFrameElement, item: PlaceGunItem): void {
+  private _injectArticle(frame: LayoutFrameElement, item: PlaceGunItem): boolean {
     const article = item.content as ArticleContent;
     const uid = article.uid;
     const bodyWithByline = appendBylineToBody(article.body, article.byline);
 
     const groupArticle = this._findAncestorByRole(frame, 'group-article');
     if (groupArticle) {
-      this._injectIntoGroupArticle(groupArticle, article, uid, bodyWithByline);
-      return;
+      return this._injectIntoGroupArticle(groupArticle, article, uid, bodyWithByline);
     }
 
     const role = frame.role;
     if (role === 'title' || role === 'body') {
       const textFrame = this._findTextFrameInFrame(frame);
-      if (!textFrame) return;
+      if (!textFrame) return false;
       const text = role === 'title' ? article.title : bodyWithByline;
       this._injectText(textFrame, text);
       frame.contentUid = uid;
       frame.requestRerenderAffectedTextFrames();
-      return;
+      return true;
     }
 
     const textFrame = this._findTextFrameInFrame(frame);
-    if (!textFrame) return;
+    if (!textFrame) return false;
     this._injectText(textFrame, bodyWithByline);
     frame.contentUid = uid;
     frame.requestRerenderAffectedTextFrames();
+    return true;
   }
 
   /**
@@ -235,9 +235,10 @@ export class PlaceGunController {
     article: ArticleContent,
     uid: string,
     bodyWithByline: string,
-  ): void {
+  ): boolean {
     const titleFrame = this._findDescendantFrameByRole(groupArticle, 'title');
     const bodyFrame = this._findDescendantFrameByRole(groupArticle, 'body');
+    let injected = false;
 
     if (titleFrame) {
       const textFrame = this._findTextFrameInFrame(titleFrame);
@@ -245,6 +246,7 @@ export class PlaceGunController {
         this._injectText(textFrame, article.title);
         titleFrame.contentUid = uid;
         titleFrame.requestRerenderAffectedTextFrames();
+        injected = true;
       }
     }
 
@@ -254,13 +256,16 @@ export class PlaceGunController {
         this._injectText(textFrame, bodyWithByline);
         bodyFrame.contentUid = uid;
         bodyFrame.requestRerenderAffectedTextFrames();
+        injected = true;
       }
     }
 
+    if (!injected) return false;
     const members = groupArticle.groupMember;
     if (!members.includes(uid)) {
       groupArticle.groupMember = [...members, uid];
     }
+    return true;
   }
 
   /**
@@ -389,32 +394,31 @@ export class PlaceGunController {
    * @param frame - 클릭한 frame 요소
    * @param item - 이미지/광고 항목
    */
-  private _injectImageOrAd(frame: LayoutFrameElement, item: PlaceGunItem): void {
+  private _injectImageOrAd(frame: LayoutFrameElement, item: PlaceGunItem): boolean {
     const image = item.content as ImageContent;
     const uid = image.uid;
 
     const groupImage = this._findAncestorByRole(frame, 'group-image');
     if (groupImage) {
-      this._injectIntoGroupImage(groupImage, image, uid);
-      return;
+      return this._injectIntoGroupImage(groupImage, image, uid);
     }
 
     const role = frame.role;
     if (role === 'image') {
       const imageEl = this._findImageInFrame(frame);
-      if (!imageEl) return;
+      if (!imageEl) return false;
       this._applyImageToElement(imageEl, image, frame);
       frame.contentUid = uid;
       frame.requestRerenderAffectedTextFrames();
-      return;
+      return true;
     }
     if (role === 'caption') {
       const textFrame = this._findTextFrameInFrame(frame);
-      if (!textFrame) return;
+      if (!textFrame) return false;
       this._injectText(textFrame, image.caption);
       frame.contentUid = uid;
       frame.requestRerenderAffectedTextFrames();
-      return;
+      return true;
     }
 
     const imageEl = this._findImageInFrame(frame);
@@ -422,7 +426,7 @@ export class PlaceGunController {
       this._applyImageToElement(imageEl, image, frame);
       frame.contentUid = uid;
       frame.requestRerenderAffectedTextFrames();
-      return;
+      return true;
     }
 
     const textFrame = this._findTextFrameInFrame(frame);
@@ -430,7 +434,9 @@ export class PlaceGunController {
       this._injectText(textFrame, image.caption);
       frame.contentUid = uid;
       frame.requestRerenderAffectedTextFrames();
+      return true;
     }
+    return false;
   }
 
   /**
@@ -450,9 +456,10 @@ export class PlaceGunController {
     groupImage: LayoutFrameElement,
     image: ImageContent,
     uid: string,
-  ): void {
+  ): boolean {
     const imageFrame = this._findDescendantFrameByRole(groupImage, 'image');
     const captionFrame = this._findDescendantFrameByRole(groupImage, 'caption');
+    let injected = false;
 
     if (imageFrame) {
       const imageEl = this._findImageInFrame(imageFrame);
@@ -460,6 +467,7 @@ export class PlaceGunController {
         this._applyImageToElement(imageEl, image, imageFrame);
         imageFrame.contentUid = uid;
         imageFrame.requestRerenderAffectedTextFrames();
+        injected = true;
       }
     }
 
@@ -469,13 +477,16 @@ export class PlaceGunController {
         this._injectText(textFrame, image.caption);
         captionFrame.contentUid = uid;
         captionFrame.requestRerenderAffectedTextFrames();
+        injected = true;
       }
     }
 
+    if (!injected) return false;
     const members = groupImage.groupMember;
     if (!members.includes(uid)) {
       groupImage.groupMember = [...members, uid];
     }
+    return true;
   }
 
   /**
@@ -635,12 +646,12 @@ export class PlaceGunController {
    * @param item - 요소 패턴 항목
    * @param event - mousedown 이벤트
    */
-  private _injectElementPattern(item: PlaceGunItem, event: MouseEvent): void {
+  private _injectElementPattern(item: PlaceGunItem, event: MouseEvent): boolean {
     const content = item.content as ElementPatternContent;
     const { frameData, position } = content;
 
     const container = this._findPatternContainer(event.clientX, event.clientY, position, frameData.width, frameData.height);
-    if (!container) return;
+    if (!container) return false;
 
     const { left: leftMm, top: topMm } = this._screenToContainerMm(event.clientX, event.clientY, container);
 
@@ -686,6 +697,7 @@ export class PlaceGunController {
       container,
       source: 'insert',
     });
+    return true;
   }
 
   /**
@@ -696,10 +708,10 @@ export class PlaceGunController {
    * @param frame - 클릭한 frame 요소
    * @param item - 스타일 패턴 항목
    */
-  private _injectStylePattern(frame: LayoutFrameElement, item: PlaceGunItem): void {
+  private _injectStylePattern(frame: LayoutFrameElement, item: PlaceGunItem): boolean {
     const content = item.content as StylePatternContent;
     const textFrame = this._findTextFrameInFrame(frame);
-    if (!textFrame) return;
+    if (!textFrame) return false;
 
     const data = textFrame.data;
     textFrame.data = {
@@ -709,6 +721,7 @@ export class PlaceGunController {
     };
     textFrame.markStructureChangedAndRender();
     this._manager.notifyTextChange(textFrame);
+    return true;
   }
 
   /**

@@ -4,6 +4,7 @@ import type { TableData, TableRowData, TableCellData, FrameData } from "@/types"
 import type { EditManager } from "./edit-manager";
 import { MIN_TABLE_COL_WIDTH, MIN_TABLE_ROW_HEIGHT } from "@/constants";
 import { normalizeWidths } from "@/engine";
+import { computeLogicalColumns, findPhysicalCell, insertionIndexForLogicalColumn, planColumnDelete, type LogicalCellPosition } from "./table-structure-plan";
 
 export class TableStructureEditor {
   private _tableEl: LayoutTableElement;
@@ -118,16 +119,18 @@ export class TableStructureEditor {
       newCellsGrid.push(row);
     }
 
+    // 논리 열 매핑은 병합 셀 제거 **이전**에 계산한다 — 제거 후에는 rowspan 점유가
+    // 사라져 하위 행 td의 논리 열이 왼쪽으로 당겨진다.
+    const logicalColumns = computeLogicalColumns(newRows);
     newRows[phys.trIndex].children.splice(phys.tdIndex, 1);
 
     for (let r = 0; r < spanRows; r++) {
       const targetRowIndex = phys.trIndex + r;
       if (targetRowIndex >= newRows.length) continue;
-      if (r === 0) {
-        newRows[targetRowIndex].children.splice(phys.tdIndex, 0, ...newCellsGrid[r]);
-      } else {
-        newRows[targetRowIndex].children.splice(Math.max(0, phys.tdIndex), 0, ...newCellsGrid[r]);
-      }
+      const insertAt = r === 0
+        ? phys.tdIndex
+        : insertionIndexForLogicalColumn(logicalColumns[targetRowIndex] ?? [], phys.logicalCol);
+      newRows[targetRowIndex].children.splice(insertAt, 0, ...newCellsGrid[r]);
     }
 
     this._applyNewData({ ...currentData, children: newRows });
@@ -523,44 +526,7 @@ export class TableStructureEditor {
     if (!grid) return;
     if (grid.colCount <= 1) return;
     const currentData = this._tableEl.data;
-    const newRows = (currentData.children ?? []).map(tr => ({
-      ...tr,
-      children: tr.children.map(td => ({ ...td, children: [...td.children] })),
-    }));
-
-    // 이전 행 rowspan 점유 열 수 — 행마다 logicalCol을 0에서 다시 세면 점유 열을
-    // 건너뛰지 못해 rowspan이 걸친 행에서 엉뚱한 셀을 삭제/축소한다.
-    const rowspanRemaining = new Array<number>(grid.colCount).fill(0);
-    for (const tr of newRows) {
-      let logicalCol = 0;
-      const newChildren: TableCellData[] = [];
-      for (const td of tr.children) {
-        while (logicalCol < grid.colCount && rowspanRemaining[logicalCol]! > 0) logicalCol++;
-        const cs = td.colspan ?? 1;
-        const rs = td.rowspan ?? 1;
-        if (logicalCol <= colIndex && logicalCol + cs > colIndex) {
-          if (cs > 1) {
-            newChildren.push({ ...td, colspan: cs - 1 });
-          }
-        } else {
-          newChildren.push(td);
-        }
-        if (rs > 1) {
-          for (let dc = 0; dc < cs; dc++) {
-            const col = logicalCol + dc;
-            if (col < rowspanRemaining.length) {
-              rowspanRemaining[col] = Math.max(rowspanRemaining[col]!, rs - 1);
-            }
-          }
-        }
-        logicalCol += cs;
-      }
-      for (let c = 0; c < rowspanRemaining.length; c++) {
-        if (rowspanRemaining[c]! > 0) rowspanRemaining[c]!--;
-      }
-      tr.children = newChildren;
-    }
-
+    const newRows = planColumnDelete(currentData.children ?? [], colIndex, grid.colCount);
     const newColWidths = grid.colWidths.filter((_, i) => i !== colIndex);
 
     this._applyNewData({ ...currentData, colWidths: newColWidths, children: newRows });
@@ -592,34 +558,8 @@ export class TableStructureEditor {
     this._tableEl.notifyTablePropertyChange();
   }
 
-  private _getPhysicalCell(coord: CellCoord, rows: TableRowData[]): {
-    trIndex: number;
-    tdIndex: number;
-    logicalCol: number;
-  } | null {
-    const occupied: boolean[][] = [];
-    for (let r = 0; r < rows.length; r++) {
-      occupied.push([]);
-    }
-    for (let r = 0; r < rows.length; r++) {
-      let logicalCol = 0;
-      for (let c = 0; c < rows[r].children.length; c++) {
-        const td = rows[r].children[c];
-        const cs = td.colspan ?? 1;
-        const rs = td.rowspan ?? 1;
-        while (occupied[r][logicalCol]) logicalCol++;
-        if (coord.row >= r && coord.row < r + rs && coord.col >= logicalCol && coord.col < logicalCol + cs) {
-          return { trIndex: r, tdIndex: c, logicalCol };
-        }
-        for (let dr = 0; dr < rs; dr++) {
-          for (let dc = 0; dc < cs; dc++) {
-            if (r + dr < rows.length) occupied[r + dr][logicalCol + dc] = true;
-          }
-        }
-        logicalCol += cs;
-      }
-    }
-    return null;
+  private _getPhysicalCell(coord: CellCoord, rows: TableRowData[]): LogicalCellPosition | null {
+    return findPhysicalCell(rows, coord);
   }
 
   private _getSelectionCoords(selection: TableCellSelection): CellCoord[] {

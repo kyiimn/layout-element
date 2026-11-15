@@ -67,7 +67,7 @@ static create(
 
 | 세터 | 타입 | 설명 |
 |------|------|------|
-| `data` | `PageData` | 데이터 갱신. `_dirty = true` (전체 교체 후에도 `layout()` 호출 필요) |
+| `data` | `PageData` | 데이터 전체 재구성. **`_dirty`를 세우지 않는다** — `_dirty`는 개별 setter pending 표식이며, 호출자가 즉시 `layout()`을 수행한다. layout 전 `extractData`는 파생값 stale을 거부하지 않는다(스냅샷 전 `layout()`/`ensureCommitted()` 필요) |
 | `ppm` | `number` | ppm 업데이트 (줌 레벨 변경) |
 | `childFrameEngines` | `FrameEngine[]` | 자식 프레임 엔진 교체 |
 | `childrenData` | `FrameData[]` | 자식 프레임 데이터 설정. `_dirty = true` |
@@ -249,7 +249,7 @@ static createOrphan(data: FrameData): FrameEngine  // 부모 없이 생성. appe
 
 | 세터 | 타입 | 설명 |
 |------|------|------|
-| `data` | `FrameData` | 데이터 갱신. `_dirty = true` |
+| `data` | `FrameData` | 데이터 전체 재구성. **`_dirty`를 세우지 않는다** — layout 전 `extractData`는 파생 기하(GC/absRect) stale을 거부하지 않는다(호출자가 `layout()` 수행) |
 | `parent` | `FrameEngineParent` | 부모 엔진 교체 (reparent/flip 시) |
 | `childEngines` | `(FrameEngine \| ImageEngine \| TextFrameEngine \| TableEngine)[]` | 자식 엔진 교체 |
 | `gridCalculator` | `GridCalculatorEngine \| null` | 그리드 계산기 교체 |

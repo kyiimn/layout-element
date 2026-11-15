@@ -240,5 +240,76 @@ const makeLine = (parts, extra = {}) => ({
   check('FontLoaderEngineImpl — 폰트 없음/미등록 null', loader.getParsedFont('missing') === null);
 }
 
+// ── 8. drawList 라인 재사용 — fontFamily/outlineColor 변경 감지 ─────
+{
+  const engine = makeEngine({ lineGap: 0 });
+  const baseStyle = { fontSize: 4, outline: 0.1, outlineColor: 'red', color: 'black' };
+  const lineA = makeLine([makePart('A', { inlineStyles: [baseStyle] })], { firstOfBlock: true, endOfBlock: true, endOfText: true });
+  engine._columnContents = [[lineA]];
+  const first = buildTextFrameDrawList(engine);
+  const firstChar = first.chars.find(c => c.char === 'A');
+
+  const lineB = makeLine(
+    [makePart('A', { inlineStyles: [{ ...baseStyle, outlineColor: 'blue' }] })],
+    { firstOfBlock: true, endOfBlock: true, endOfText: true },
+  );
+  engine._columnContents = [[lineB]];
+  const second = buildTextFrameDrawList(engine, first);
+  const secondChar = second.chars.find(c => c.char === 'A');
+  check(
+    'drawList 재사용 — outlineColor 변경 시 이전 명령을 공유하지 않는다',
+    firstChar?.runStyle.inlineStyle?.outlineColor === 'red'
+      && secondChar?.runStyle.inlineStyle?.outlineColor === 'blue',
+    `first=${firstChar?.runStyle.inlineStyle?.outlineColor} second=${secondChar?.runStyle.inlineStyle?.outlineColor}`,
+  );
+
+  const lineC = makeLine(
+    [makePart('A', { inlineStyles: [{ ...baseStyle, fontFamily: 'Other' }] })],
+    { firstOfBlock: true, endOfBlock: true, endOfText: true },
+  );
+  engine._columnContents = [[lineC]];
+  const third = buildTextFrameDrawList(engine, second);
+  const thirdChar = third.chars.find(c => c.char === 'A');
+  check(
+    'drawList 재사용 — fontFamily 변경 시 이전 명령을 공유하지 않는다',
+    thirdChar?.runStyle.inlineStyle?.fontFamily === 'Other',
+    `third=${thirdChar?.runStyle.inlineStyle?.fontFamily}`,
+  );
+}
+
+// ── 9. 문단 기본 fontFamily 폴백 (인라인 오버라이드 없음) ──────────
+{
+  const paraFont = {
+    unitsPerEm: 1000,
+    ascender: 800,
+    charToGlyph: () => ({ advanceWidth: 1000 }),
+  };
+  const defaultFont = {
+    unitsPerEm: 1000,
+    ascender: 700,
+    charToGlyph: () => ({ advanceWidth: 500 }),
+  };
+  const fontLoader = {
+    getParsedFont: (name) => (name === 'Para' ? paraFont : defaultFont),
+    getFontFamily: () => 'Para',
+    fontFaces: [],
+  };
+  const engine = TextFrameEngine.create({
+    content: '',
+    column: 10,
+    gap: 0,
+    paragraphStyle: { textAlign: 'left', lineGap: 0 },
+    textStyle: { fontSize: 4, fontFamily: 'Para', letterSpacing: 0, spaceRatio: 0.5 },
+    inheritStyle: { parentWidth: 10, parentHeight: 10 },
+    overlayEngines: [],
+    parentAbsRect: { absLeft: 0, absTop: 0, absWidth: 10, absHeight: 10 },
+    resources: { fontLoader, colorRegistry },
+  });
+  const width = engine._charWidthMm('A');
+  check('문단 fontFamily 폴백 — 폭 측정', Math.abs(width - 4) < 1e-9, `w=${width} (기대 4, 첫 폰트면 2)`);
+  const ascent = engine.getCharAscentMm(undefined, 4);
+  check('문단 fontFamily 폴백 — ascent', Math.abs(ascent - 3.2) < 1e-9, `a=${ascent} (기대 3.2, 첫 폰트면 2.8)`);
+}
+
 console.log(`\n=== 결과: ${failures === 0 ? 'ALL PASS' : `${failures} FAIL`} ===`);
 process.exit(failures === 0 ? 0 : 1);

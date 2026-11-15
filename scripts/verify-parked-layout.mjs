@@ -82,6 +82,8 @@ try {
     const parkedEl = parkedEntry ? parkedEntry.element : null;
     let injectedPreserved = false;
     let injectedCount = -1;
+    let sameIdPreserved = false;
+    let sameIdLeft = -1;
     if (parkedEl) {
       const base = parkedEl._rawData();
       const children = parkedEl.items.map((e) => e._rawData());
@@ -99,6 +101,21 @@ try {
       const p2 = doc.data.pages.find((p) => p.id === 'p2');
       injectedCount = p2 ? (p2.children ?? []).length : -1;
       injectedPreserved = p2 ? (p2.children ?? []).some((c) => c.id === 'p2-extra') : false;
+
+      // (신규) 같은 ID 자식의 기하 변경 — 프레임 data setter가 엔진에 반영하는가
+      const base2 = parkedEl._rawData();
+      const children2 = parkedEl.items.map((e) => e._rawData());
+      if (children2.length > 0) {
+        children2[0] = { ...children2[0], left: 42 };
+        parkedEl.data = { ...base2, children: children2 };
+        await sleep(50);
+        doc.layout();
+        doc.engine.ensureCommitted();
+        const p2b = doc.data.pages.find((p) => p.id === 'p2');
+        const first = p2b ? (p2b.children ?? [])[0] : null;
+        sameIdLeft = first ? first.left : -1;
+        sameIdPreserved = sameIdLeft === 42;
+      }
     }
 
     // unpark 후 원복 정합 (park된 페이지 엔진이 여전히 유효)
@@ -116,10 +133,22 @@ try {
     };
     const restoredPos = { p2: posOf('p2'), p4: posOf('p4'), p6: posOf('p6') };
 
+    // (신규) 페이지 삭제 후 추가 — pageNumber 충돌(개수+1) 방지
+    doc.removeChildData('p3');
+    const nextPage = mk('p7', 1);
+    delete nextPage.pageNumber;
+    const added = doc.appendChildData(nextPage);
+    await sleep(50);
+    const pageNumbers = doc.items.map((p) => p.pageNumber);
+    const addedPageNumber = added.pageNumber;
+    const pageNumbersUnique = new Set(pageNumbers).size === pageNumbers.length;
+    const pageNumbersText = pageNumbers.join(',');
+
     return {
       engBefore, itemsAfterPark, engAfterPark, engAfterSpread,
       pagesAfterSpread, restoredItems, restoredPages, restoredPos,
-      injectedPreserved, injectedCount,
+      injectedPreserved, injectedCount, sameIdPreserved, sameIdLeft,
+      addedPageNumber, pageNumbersUnique, pageNumbers: pageNumbersText,
     };
   });
 
@@ -129,11 +158,14 @@ try {
   check('스프레드 변경(data 재주입) 후 pageEngines = 6', r.engAfterSpread === 6, String(r.engAfterSpread));
   check('스프레드 변경 후 data.pages 6면 보존', r.pagesAfterSpread === 'p1,p2,p3,p4,p5,p6', r.pagesAfterSpread);
   check('분리 중 자식 주입 — document.data에 새 프레임 보존', r.injectedPreserved === true, `children=${r.injectedCount}`);
+  check('분리 중 같은 ID 자식 기하 변경 — 엔진 동기화 유지', r.sameIdPreserved === true, `left=${r.sameIdLeft}`);
   check('unpark 후 DOM 순서 보존', r.restoredItems === 'p1,p2,p3,p4,p5,p6', r.restoredItems);
   check('unpark 후 data.pages 6면 보존', r.restoredPages === 'p1,p2,p3,p4,p5,p6', r.restoredPages);
   check('unpark 후 위치 보존 (p2 — spread 2: row1 col0)', r.restoredPos.p2 === '0mm,330mm', r.restoredPos.p2);
   check('unpark 후 위치 보존 (p4 — spread 2: row2 col0)', r.restoredPos.p4 === '0mm,660mm', r.restoredPos.p4);
   check('unpark 후 위치 보존 (p6 — spread 2: row3 col0)', r.restoredPos.p6 === '0mm,990mm', r.restoredPos.p6);
+  check('페이지 삭제 후 추가 — pageNumber 최대+1', r.addedPageNumber === 7, `added=${r.addedPageNumber}`);
+  check('페이지 삭제 후 추가 — pageNumber 유일', r.pageNumbersUnique === true, r.pageNumbers);
 
   await browser.close();
 } finally {

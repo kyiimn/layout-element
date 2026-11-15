@@ -1141,6 +1141,11 @@ export class LayoutFrameElement extends HTMLElement {
       this._width = data.width;
       this._height = data.height;
 
+      // 엔진 데이터 반영은 연결 여부와 무관하게 수행한다 — `_layoutStructure()`는
+      // 분리(park) 프레임에서 조기 반환하므로, 여기서 동기화하지 않으면 같은 ID의
+      // 기하/내용 변경이 parked 페이지의 extractData에 반영되지 않는다.
+      this._syncEngineFrameData();
+
       // 자식 reconcile 전에 부모 모델(columnCoords)을 새 데이터로 갱신해야
       // appendChild 중 자식 connectedCallback → layout → relLeft getter가
       // stale columnCoords[this.left]를 읽어 `undefined.x1` 크래시가 발생하지 않는다.

@@ -713,6 +713,38 @@ const r = await page.evaluate(async () => {
   }
 
   if (em.focusedController) em.focusedController.blur();
+  // ── 27. 선택 영역 대체 입력 — 커서 모델 선행 갱신 / textarea selection 동기화 ──
+  {
+    em.focusTextFrame(p);
+    const c = em.focusedController;
+    c._cursorModel.offset = 0;
+    c._cursorModel.selection = null;
+    c._cursorModel.bias = 'start';
+    c._textarea.setSelectionRange(0, 0);
+    c._updateCursorPosition();
+    const ta = c._textarea;
+    const beforePlain = model.plainText;
+    ta.focus();
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true }));
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true }));
+    await raf2();
+    const hadSelection = c._cursorModel.selection !== null;
+    ta.setSelectionRange(0, 2);
+    ta.value = 'X' + ta.value.slice(2);
+    ta.dispatchEvent(new InputEvent('input', { data: 'X', inputType: 'insertText', bubbles: true }));
+    await raf2();
+    await new Promise((r) => setTimeout(r, 50));
+    push('27. 선택 대체 입력 — 커서 offset = 시작+1',
+      hadSelection && c._cursorModel.offset === 1,
+      `hadSel=${hadSelection}, off=${c._cursorModel.offset}`);
+    push('27b. 선택 대체 입력 — textarea selection 접힘(1,1)',
+      ta.selectionStart === 1 && ta.selectionEnd === 1,
+      `ta=${ta.selectionStart}..${ta.selectionEnd}`);
+    push('27c. 선택 대체 입력 — 텍스트 치환',
+      model.plainText.length === beforePlain.length - 1 && model.plainText.startsWith('X'),
+      `plain=${JSON.stringify(model.plainText.slice(0, 6))}, len ${beforePlain.length}→${model.plainText.length}`);
+  }
+
   return out;
 });
 

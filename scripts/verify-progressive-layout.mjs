@@ -267,6 +267,14 @@ try {
     // render-complete는 렌더 모드와 무관하게 항상 발화한다.
     out.flushCursorDom = lateRendered > 0;
     out.queueEmptyAfterFlush = docOn.parkedPageIds.length === 0;
+
+    // (h) 세션 완결 후 render() 재호출 — 빈 큐에서도 전 페이지를 재렌더해야 한다.
+    let rerenderCount = 0;
+    latePara?.addEventListener('render-complete', () => { rerenderCount++; });
+    const queueWasEmpty = docOn['_displayPassQueue'].size === 0;
+    await docOn.render();
+    await sleep(200);
+    out.rerenderAfterIdle = queueWasEmpty && rerenderCount > 0;
     globalThis.__LAYOUT_ELEMENT_PROGRESSIVE_IDLE__ = true;
     docOn.remove();
     globalThis.__LAYOUT_ELEMENT_PROGRESSIVE_IDLE__ = false;
@@ -296,6 +304,7 @@ try {
   check('G. flush: 커서 좌표계 보장 (렌더 완료 — 모드 무관)', r.flushCursorDom === true, `mode=${r.gRenderMode} rendered=${r.gRendered} spans=${r.gSpans} paint=${r.gPaintKey} queue ${r.queueBeforeFocus}→${r.queueAfterFocus}`);
   check('G. flush: 포커스가 대기열을 동기 소진', r.queueAfterFocus === 0, `queue=${r.queueAfterFocus}`);
   check('G. flush: 대기열 소진', r.queueEmptyAfterFlush === true);
+  check('H. 세션 완결 후 render() 재호출 — 빈 큐 재렌더', r.rerenderAfterIdle === true, `rendered=${r.rerenderAfterIdle}`);
 
   await browser.close();
 } finally {

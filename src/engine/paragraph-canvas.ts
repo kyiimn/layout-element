@@ -185,6 +185,10 @@ function lineEquals(
           if (sa.underline !== sb.underline) return false;
           if (sa.breakline !== sb.breakline) return false;
           if (sa.outline !== sb.outline) return false;
+          // fontFamily/outlineColor도 명령(runStyle)에 반영되는 시각 필드다 —
+          // 누락 시 캔버스가 이전 라인 명령을 재사용해 폰트/아웃라인 색이 stale해진다.
+          if (sa.fontFamily !== sb.fontFamily) return false;
+          if (sa.outlineColor !== sb.outlineColor) return false;
         }
       }
     }

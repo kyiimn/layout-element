@@ -388,7 +388,7 @@ export class DocumentEngine {
     // 드래그 경로(refreshForeignOverlayPreview)와 동일 규칙으로, 소유 면 전환/
     // reverse→forward 전환 후 stale reverse 좌표가 형제 오버랩에 누수되어
     // 텍스트가 한 면 폭만큼 밀리는(오버랩 위치 어긋남) 것을 방지한다.
-    this._syncSpanForeignOverlays(overlayChanged);
+    this._syncSpanForeignOverlays();
 
     this._hadCrossPageSpans = hadSpans;
 
@@ -433,7 +433,7 @@ export class DocumentEngine {
     const overlayChanged = this._buildForeignOverlays(table);
     this._hadForeignOverlays = this._foreignPageCache.size > 0;
     for (const pageEngine of overlayChanged) pageEngine.refreshOverlaysAfterCrossPage();
-    this._syncSpanForeignOverlays(overlayChanged);
+    this._syncSpanForeignOverlays();
     return overlayChanged;
   }
 
@@ -451,9 +451,8 @@ export class DocumentEngine {
    * 재주입한다. 정방향(소유 면 == 물리 부모)은 DOM 파생이 이미 정합하므로 제외해
    * sibling 오버랩이 foreign로 대체되는 회귀를 막는다.
    *
-   * @param _changedPages - (미사용) foreign overlay가 실제로 바뀐 면 엔진 집합
    */
-  private _syncSpanForeignOverlays(_changedPages: Set<PageEngine>): void {
+  private _syncSpanForeignOverlays(): void {
     for (let peIndex = 0; peIndex < this._pageEngines.length; peIndex++) {
       const pe = this._pageEngines[peIndex];
       for (const frame of pe.childFrameEngines) {

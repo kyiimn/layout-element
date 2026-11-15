@@ -142,6 +142,32 @@ check('1-6c. resume — active 복원 (항목 유지)', r1.afterResume.paused ==
 check('1-7. unload — 비어 있음 + 비활성', r1.afterUnload.count === 0 && r1.afterUnload.active === false);
 check('1-7b. unload 이벤트 페이로드 빈 items', !!r1.unloadEvent && r1.unloadEvent.items.length === 0 && r1.unloadEvent.paused === false, JSON.stringify(r1.unloadEvent));
 
+// ═══ 1b. 비매칭 주입 — 소비/거짓 성공 방지 ═══
+console.log('\n[1b] 비매칭 주입 (text → textFrame 없는 frame)');
+const r1b = await page.evaluate(`
+  (() => {
+    const page = document.querySelector('x-layout-page');
+    const em = page.editManager;
+    const out = {};
+    let failedEvents = 0;
+    em.addEventListener('placeGunAfter', (e) => {
+      if (e.placeGunAfterDetail?.success === false) failedEvents++;
+    });
+    em.loadPlaceGun([{ contentType: 'text', title: 'T', sourceId: 't', content: { uid: 'u1', title: 'T', body: 'B' } }]);
+    const frame = document.createElement('x-layout-frame');
+    frame.data = { id: 'pg-empty', position: 'absolute', left: 0, top: 0, width: 10, height: 10, children: [] };
+    const ev = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 });
+    out.handled = em._placeGunController.handleFrameMouseDown(frame, ev);
+    out.remaining = em.placeGunItems.length;
+    out.failedEvents = failedEvents;
+    em.unloadPlaceGun();
+    return out;
+  })()
+`);
+check('1b-1. 비매칭 text 주입 — handled=false', r1b.handled === false, JSON.stringify(r1b));
+check('1b-2. 비매칭 text 주입 — 대기열 보존', r1b.remaining === 1, `remaining=${r1b.remaining}`);
+check('1b-3. 비매칭 text 주입 — 실패 이벤트 1회', r1b.failedEvents === 1, `events=${r1b.failedEvents}`);
+
 // ═══ 2. unload 거듭 호출 — 이벤트 횟수 고정 ═══
 console.log('\n[2] unload 거듭 호출');
 const r2 = await page.evaluate(`

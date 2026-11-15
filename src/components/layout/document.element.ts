@@ -457,6 +457,9 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     this._suppressThreadConfirm = true;
     try {
       if (opts.enabled) {
+        // 외부 render() 호출은 대기열이 비어 있어도 전 페이지를 표시해야 한다 —
+        // pump는 빈 큐에서 즉시 반환해 동기 경로와 동작이 달라진다.
+        if (this._displayPassQueue.size === 0) this._enqueueDisplayPass();
         await this._pumpDisplayPass(opts);
       } else {
         for (const page of this.items) {
@@ -1248,7 +1251,14 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    */
   appendChildData(child: PageData): LayoutPageElement {
     if (child.pageNumber === undefined) {
-      child = { ...child, pageNumber: this.items.length + 1 };
+      // 삭제 후 추가 시 items.length+1은 기존 번호와 충돌한다 — 최대 번호 + 1.
+      // parked 페이지도 번호 공간을 공유하므로 함께 고려한다.
+      let maxPageNumber = 0;
+      for (const page of this.items) maxPageNumber = Math.max(maxPageNumber, page.pageNumber ?? 0);
+      for (const parked of this._parkedPages.values()) {
+        maxPageNumber = Math.max(maxPageNumber, parked.element.pageNumber ?? 0);
+      }
+      child = { ...child, pageNumber: maxPageNumber + 1 };
     }
     const pageEl = document.createElement('x-layout-page') as LayoutPageElement;
     const { width, height, columns, gap, paddingTop, paddingRight, paddingBottom, paddingLeft, paragraphStyle, textStyle, ...rest } = child;

@@ -1961,12 +1961,14 @@ export class TextEditController {
         this._pendingNextStyle,
       );
       this._runMap = runMapFromContent(model.textContent);
-      this._taSetValue();
-      this._taSetSelection();
+      // 커서 모델을 먼저 갱신한 뒤 textarea selection을 동기화한다 — _taSetSelection()은
+      // _cursorModel을 읽으므로, 순서가 뒤집히면 대체된 선택 범위가 textarea에 남는다.
       this._cursorModel.offset = newOffset;
       this._pendingTypingBoundary = true;
       this._cursorModel.bias = this._typingBoundaryBias(newOffset);
       this._cursorModel.selection = null;
+      this._taSetValue();
+      this._taSetSelection();
 
       if (insertedCount === 1) {
         this._optimisticSpanUpdate(newOffset - 1, inserted);

@@ -610,6 +610,27 @@ export class TextFrameEngine {
   }
 
   /**
+   * 글자 측정/렌더에 사용할 폰트 family를 해석한다 (인라인 → 문단 effective).
+   *
+   * 인라인 오버라이드가 없으면 문단 `effectiveTextStyle.fontFamily`를 쓴다 —
+   * 문단/페이지 기본 폰트만 지정된 문서에서 측정·캐시·ascent가 첫 폰트로
+   * 고정되던 결함을 막는다.
+   *
+   * @param inlineStyle - 인라인 스타일 오버라이드 (선택)
+   * @returns 폰트 family, 지정이 없으면 undefined (FontLoader 첫 폰트 폴백)
+   * @throws 없음
+   * @example
+   * // 문단 textStyle.fontFamily = 'Myoungjo' (인라인 오버라이드 없음)
+   * engine._charFontName(undefined); // 'Myoungjo'
+   */
+  private _charFontName(inlineStyle?: TextInlineStyle): string | undefined {
+    const inline = inlineStyle?.fontFamily;
+    if (inline !== undefined && inline !== "") return inline;
+    const effective = this.effectiveTextStyle.fontFamily;
+    return effective !== undefined && effective !== "" ? effective : undefined;
+  }
+
+  /**
    * 문자의 레이아웃 폭을 mm 단위로 측정한다.
    *
    * 폰트 메트릭 테이블에서 직접 `glyph.advanceWidth / unitsPerEm * fontSize`로
@@ -638,7 +659,7 @@ export class TextFrameEngine {
       return minWidthMm;
     }
 
-    const fontName = inlineStyle?.fontFamily ?? "";
+    const fontName = this._charFontName(inlineStyle) ?? "";
     const cacheKey = `${char}|${fontName}|${fontSize}`;
     const cached = this._charWidthCache.get(cacheKey);
     if (cached !== undefined) {
@@ -686,7 +707,7 @@ export class TextFrameEngine {
  */
 private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefined, fontSize: number): number | null {
   const fontLoader = this._resources.fontLoader;
-  const fontName = inlineStyle?.fontFamily;
+  const fontName = this._charFontName(inlineStyle);
   const parsedFont = fontLoader.getParsedFont(fontName);
   if (!parsedFont) return null;
 
@@ -1196,7 +1217,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
             } else if (ch === " ") {
               rawWidth = minWidthMm;
             } else {
-              const fontKey = (inlineStyle?.fontFamily ?? "") + "|" + fontSize;
+              const fontKey = (this._charFontName(inlineStyle) ?? "") + "|" + fontSize;
               if (fontKey !== prevFontKey || prevFontMap === null) {
                 prevFontMap = charWidthByFont.get(fontKey) ?? null;
                 if (prevFontMap === null) {
@@ -2537,7 +2558,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       const runWr = inlineStyle?.widthRatio ?? baseWr;
       const letterSpacingMm = (inlineStyle?.letterSpacing ?? baseLetterSpacingEm) * runFontSize;
       const minWidthMm = (inlineStyle?.spaceRatio ?? baseSpaceRatio) * runFontSize;
-      const fontKey = (inlineStyle?.fontFamily ?? '') + '|' + runFontSize;
+      const fontKey = (this._charFontName(inlineStyle) ?? '') + '|' + runFontSize;
       let fontWidthMap = charWidthByFont.get(fontKey);
       if (fontWidthMap === undefined) {
         fontWidthMap = new Map();
@@ -2634,12 +2655,12 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * @returns 라인 top 기준 baseline 오프셋 (mm, > 0)
    */
   public getCharAscentMm(inlineStyle: TextInlineStyle | undefined, charFontSize: number): number {
-    const fontName = inlineStyle?.fontFamily ?? "";
-    const cacheKey = `ascent|${fontName}`;
+    const fontName = this._charFontName(inlineStyle);
+    const cacheKey = `ascent|${fontName ?? ""}`;
     if (this._ascentRatioCacheKey !== cacheKey) {
       let ratio = 0.8;
       try {
-        const parsed = this._resources.fontLoader.getParsedFont(fontName || undefined);
+        const parsed = this._resources.fontLoader.getParsedFont(fontName);
         if (parsed && parsed.unitsPerEm > 0 && parsed.ascender !== undefined) {
           ratio = parsed.ascender / parsed.unitsPerEm;
         }
@@ -2904,7 +2925,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           const inlineStyle = run.textInlineStyle;
           const content = run.content;
           const inlineFontSize = inlineStyle?.fontSize ?? baseFontSizeMm;
-          const inlineFontName = inlineStyle?.fontFamily ?? "";
+          const inlineFontName = this._charFontName(inlineStyle) ?? "";
           const inlineWr = inlineStyle?.widthRatio ?? baseWr;
           const inlineLsMm = (inlineStyle?.letterSpacing ?? letterSpacingEm) * inlineFontSize;
           const inlineSpaceRatio = inlineStyle?.spaceRatio ?? baseSpaceRatio;
@@ -3770,7 +3791,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const sr = inlineStyle?.spaceRatio ?? this.spaceRatio;
     const fs = inlineStyle?.fontSize ?? this.effectiveTextStyle.fontSize!;
     const lmfs = lineMaxFontSize ?? fs;
-    const fontName = inlineStyle?.fontFamily ?? "";
+    const fontName = this._charFontName(inlineStyle) ?? "";
     const ol = inlineStyle?.outline ?? this.effectiveTextStyle.outline!;
     const outlineColorName = ol > 0
       ? (inlineStyle?.outlineColor ?? inlineStyle?.color ?? this.effectiveTextStyle.color!)
