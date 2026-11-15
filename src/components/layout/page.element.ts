@@ -231,12 +231,11 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   get engine(): PageEngine | undefined { return this._engine; }
 
   /**
-   * 분리(park) 중 DOM 자식 구조를 페이지 엔진에 반영한다.
+   * 분리(park) 중 DOM 자식 구조를 페이지 엔진에 반영하는 **폴백** 경로.
    *
-   * 분리 상태에서는 `layout()`/`_layoutStructure()`가 `isConnected` 가드로
-   * 조기 반환하므로, data setter가 새 자식을 DOM에 만들어도 엔진 트리는 갱신되지
-   * 않는다. `_collectPagesData()`가 `element.data`(엔진 extractData)를 읽기 전에
-   * 이 메서드로 childrenData를 재구성해야 새/삭제 프레임이 소실되지 않는다.
+   * 정상 경로는 `data` setter가 분리 상태에서 `childrenData`를 직접 재구축한다
+   * (중첩·테이블·텍스트 포함). 이 메서드는 data setter를 거치지 않은 직접 DOM
+   * 변이를 위해 최상위 프레임 ID 집합이 다를 때만 재구축한다.
    *
    * @returns 없음
    * @throws 없음 — 엔진 부재 시 no-op
@@ -1330,6 +1329,12 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
         this._engine.data = docData;
         this._engine.ppm = this._ppm;
       }
+      if (!this.isConnected) {
+        // 분리(park) 중에는 layout()/_layoutStructure()가 isConnected 가드로 조기
+        // 반환한다 — 주입 데이터의 전체 트리(중첩 프레임·테이블·텍스트 스타일)로
+        // 엔진을 직접 재구축해야 extractData가 stale해지지 않는다.
+        this._engine.childrenData = data.children ?? [];
+      }
       this._engine.layout();
 
       const existingFramees = this.items;
@@ -1393,6 +1398,12 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
             this.querySelector(`div[${PARKED_PAGE_ATTR}="${CSS.escape(parkedId)}"]`)?.remove();
           }
         }
+      }
+
+      if (!this.isConnected && this._engine.newEnginesCreated) {
+        // 분리 상태에서 새로 발급된 엔진 id를 DOM에 write-back한다 (연결 경로의
+        // _layoutStructure 후 동기화와 동일 계약).
+        this._syncEngineIdsToDom();
       }
 
       // reconcile 후 layout()이 _layoutStructure()를 통해 childrenData를

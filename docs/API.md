@@ -450,7 +450,7 @@ class LayoutFrameElement extends HTMLElement
 #### `data` setter 동작
 
 - 모든 필드를 갱신하고 자식을 ID 기반 diff로 재구성합니다.
-- **부분 병합**: `FrameData`에서 `undefined`인 필드는 현재 값을 유지합니다(예: `borderColor` 생략 시 기존 색 유지). `visible`/`rotation`/`lock`만 "키 부재 = 기본값"으로 전체 교체 정규화됩니다. 전체 교체가 필요하면 `frame.data`(엔진 `extractData` 스냅샷)를 왕복해 완전한 `FrameData`를 주입하세요.
+- **부분 병합**: `undefined`인 필드는 현재 값을 유지합니다(예: `borderColor` 생략 시 기존 색 유지). `visible`/`rotation`/`lock`/`lockupId`/`crossPage`는 "키 부재 = 기본값"으로 전체 교체 정규화됩니다. **`children`은 예외** — 생략하면 빈 배열로 reconcile되어 기존 자식이 제거됩니다. 전체 교체가 필요하면 `frame.data`(엔진 `extractData` 스냅샷)를 왕복해 완전한 `FrameData`를 주입하세요.
 - 같은 `id`를 가진 기존 자식 요소는 `element.data = child`로 in-place 업데이트 (재생성 없음, 이미지 캐시 유지).
 - 새 `id`를 가진 자식은 새로 생성하여 `appendChild`합니다.
 - 새 `children`에 없는 `id`를 가진 기존 자식은 제거합니다.

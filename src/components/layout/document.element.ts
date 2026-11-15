@@ -846,8 +846,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
           // (컨트롤러 destroy된 detached 상태) — PE pending을 직접 커밋.
           const parked = this._parkedPages.get(parkedId);
           if (parked) {
-            // 분리 중 data setter가 만든 새 자식을 엔진에 반영한다 (layout()이
-            // isConnected 가드로 조기 반환하므로 여기서 명시적으로 동기화).
+            // data setter가 분리 상태에서 엔진 트리를 직접 재구축하므로 이 호출은
+            // 직접 DOM 변이 폴백이다 (ID 집합이 다를 때만 재구축).
             parked.element._syncParkedChildrenToEngine();
             parked.element.engine?.ensureCommitted();
             for (const p of parked.element.querySelectorAll('x-layout-text-frame')) {

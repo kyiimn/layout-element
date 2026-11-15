@@ -77,45 +77,101 @@ try {
     doc.engine.ensureCommitted();
     const pagesAfterSpread = doc.data.pages.map((p) => p.id).join(',');
 
-    // (신규) 분리 중 페이지에 자식 데이터 주입 — 새 프레임이 document.data에 보존되는가
-    const parkedEntry = doc['_parkedPages'].get('p2');
-    const parkedEl = parkedEntry ? parkedEntry.element : null;
-    let injectedPreserved = false;
-    let injectedCount = -1;
-    let sameIdPreserved = false;
-    let sameIdLeft = -1;
-    if (parkedEl) {
-      const base = parkedEl._rawData();
-      const children = parkedEl.items.map((e) => e._rawData());
-      parkedEl.data = {
-        ...base,
-        children: [
-          ...children,
-          { id: 'p2-extra', position: 'absolute', left: 5, top: 5, width: 20, height: 10, children: [] },
-        ],
-      };
-      await sleep(50);
-      // 실제 소비 경로: 문서 layout() → _collectPagesData() → parked extractData
+    // (신규) 분리 중 페이지 데이터 주입 — 전체 스냅샷(doc.data) 경로로 검증한다.
+    // _rawData()는 children을 제외하므로 프레임 내부 자식이 소실된다 — 실제 계약인
+    // document.data 재주입을 사용해야 중첩/테이블/텍스트 변경을 온전히 다룬다.
+    const injectP2 = (mutate) => {
+      doc.engine.ensureCommitted();
+      const snap = doc.data;
+      const pages = snap.pages.map((p) => (p.id === 'p2' ? mutate(p) : p));
+      doc.data = { ...snap, pages };
       doc.layout();
       doc.engine.ensureCommitted();
-      const p2 = doc.data.pages.find((p) => p.id === 'p2');
-      injectedCount = p2 ? (p2.children ?? []).length : -1;
-      injectedPreserved = p2 ? (p2.children ?? []).some((c) => c.id === 'p2-extra') : false;
+      return doc.data.pages.find((p) => p.id === 'p2');
+    };
+    const parkedEl = doc['_parkedPages'].get('p2')?.element ?? null;
+    if (parkedEl) {
+      const extra = { id: 'p2-extra', position: 'absolute', left: 5, top: 5, width: 20, height: 10, children: [] };
+      const withExtra = injectP2((p) => ({ ...p, children: [...(p.children ?? []), extra] }));
+      injectedCount = withExtra ? (withExtra.children ?? []).length : -1;
+      injectedPreserved = withExtra ? (withExtra.children ?? []).some((c) => c.id === 'p2-extra') : false;
 
-      // (신규) 같은 ID 자식의 기하 변경 — 프레임 data setter가 엔진에 반영하는가
-      const base2 = parkedEl._rawData();
-      const children2 = parkedEl.items.map((e) => e._rawData());
-      if (children2.length > 0) {
-        children2[0] = { ...children2[0], left: 42 };
-        parkedEl.data = { ...base2, children: children2 };
-        await sleep(50);
-        doc.layout();
-        doc.engine.ensureCommitted();
-        const p2b = doc.data.pages.find((p) => p.id === 'p2');
-        const first = p2b ? (p2b.children ?? [])[0] : null;
-        sameIdLeft = first ? first.left : -1;
-        sameIdPreserved = sameIdLeft === 42;
-      }
+      const withLeft = injectP2((p) => ({
+        ...p,
+        children: (p.children ?? []).map((c, i) => (i === 0 ? { ...c, left: 42 } : c)),
+      }));
+      const first = withLeft ? (withLeft.children ?? [])[0] : null;
+      sameIdLeft = first ? first.left : -1;
+      sameIdPreserved = sameIdLeft === 42;
+
+      const nested = { type: 'frame', id: 'p2-nested', position: 'absolute', left: 3, top: 3, width: 5, height: 5, children: [] };
+      const table = {
+        type: 'table', id: 'p2-table', colWidths: [20, 40],
+        children: [{ type: 'tr', height: 10, children: [{ type: 'td', colspan: 1, rowspan: 1, children: [] }] }],
+      };
+      const tableFrame = {
+        type: 'frame', id: 'p2-table-frame', position: 'absolute',
+        left: 50, top: 5, width: 60, height: 40, children: table,
+      };
+      const withNested = injectP2((p) => {
+        const kids = p.children ?? [];
+        const f0 = kids[0];
+        const f0Kids = f0?.children
+          ? (Array.isArray(f0.children) ? f0.children : [f0.children])
+          : [];
+        const textIdx = f0Kids.findIndex((k) => k.type === 'text-frame' || k.type === 'text');
+        const nextKids = f0Kids.map((k, i) => (i === textIdx
+          ? { ...k, type: 'text-frame', textStyle: { ...(k.textStyle ?? {}), color: 'red' } }
+          : k));
+        nextKids.push(nested);
+        return {
+          ...p,
+          children: [{ ...f0, children: nextKids }, ...kids.slice(1), tableFrame],
+        };
+      });
+      const f0 = withNested?.children?.[0];
+      const f0Kids = f0?.children
+        ? (Array.isArray(f0.children) ? f0.children : [f0.children])
+        : [];
+      const nestedAfter = f0Kids.find((c) => c.id === 'p2-nested');
+      const textAfter = f0Kids.find((c) => c.type === 'text-frame' || c.type === 'text');
+      const tableFrameAfter = (withNested?.children ?? []).find((c) => c.id === 'p2-table-frame');
+      const tableAfter = tableFrameAfter
+        ? (Array.isArray(tableFrameAfter.children) ? tableFrameAfter.children[0] : tableFrameAfter.children)
+        : null;
+      nestedPreserved = !!nestedAfter;
+      textStylePreserved = textAfter?.textStyle?.color === 'red';
+      tablePreserved = !!tableAfter && JSON.stringify(tableAfter.colWidths) === JSON.stringify([20, 40]);
+      tableRowCount = Array.isArray(tableAfter?.children) ? tableAfter.children.length : -1;
+      textDiag = `kids=${f0Kids.map((k) => `${k.type}:${k.id}:${JSON.stringify(k.textStyle ?? null)}`).join('|')}`;
+      tableDiag = `type=${tableAfter?.type}`;
+
+      const withUpdated = injectP2((p) => {
+        const kids = p.children ?? [];
+        const f0b = kids[0];
+        const f0bKids = f0b?.children
+          ? (Array.isArray(f0b.children) ? f0b.children : [f0b.children])
+          : [];
+        return {
+          ...p,
+          children: [
+            { ...f0b, children: f0bKids.filter((c) => c.id !== 'p2-nested') },
+            ...kids.slice(1).map((c) => {
+              if (c.id !== 'p2-table-frame') return c;
+              const tableKid = Array.isArray(c.children) ? c.children[0] : c.children;
+              return { ...c, children: { ...tableKid, colWidths: [10, 50] } };
+            }),
+          ],
+        };
+      });
+      const f0d = withUpdated?.children?.[0];
+      const f0dKids = f0d?.children
+        ? (Array.isArray(f0d.children) ? f0d.children : [f0d.children])
+        : [];
+      const tf = (withUpdated?.children ?? []).find((c) => c.id === 'p2-table-frame');
+      const t2 = tf ? (Array.isArray(tf.children) ? tf.children[0] : tf.children) : null;
+      nestedRemoved = !f0dKids.some((c) => c.id === 'p2-nested');
+      tableUpdated = !!t2 && JSON.stringify(t2.colWidths) === JSON.stringify([10, 50]);
     }
 
     // unpark 후 원복 정합 (park된 페이지 엔진이 여전히 유효)
@@ -148,6 +204,8 @@ try {
       engBefore, itemsAfterPark, engAfterPark, engAfterSpread,
       pagesAfterSpread, restoredItems, restoredPages, restoredPos,
       injectedPreserved, injectedCount, sameIdPreserved, sameIdLeft,
+      nestedPreserved, textStylePreserved, tablePreserved, tableRowCount,
+      nestedRemoved, tableUpdated, textDiag, tableDiag,
       addedPageNumber, pageNumbersUnique, pageNumbers: pageNumbersText,
     };
   });
@@ -159,6 +217,11 @@ try {
   check('스프레드 변경 후 data.pages 6면 보존', r.pagesAfterSpread === 'p1,p2,p3,p4,p5,p6', r.pagesAfterSpread);
   check('분리 중 자식 주입 — document.data에 새 프레임 보존', r.injectedPreserved === true, `children=${r.injectedCount}`);
   check('분리 중 같은 ID 자식 기하 변경 — 엔진 동기화 유지', r.sameIdPreserved === true, `left=${r.sameIdLeft}`);
+  check('분리 중 중첩 프레임 추가 — 엔진 반영', r.nestedPreserved === true);
+  check('분리 중 텍스트 스타일 변경 — 엔진 반영', r.textStylePreserved === true, r.textDiag);
+  check('분리 중 테이블 추가 — colWidths/행 반영', r.tablePreserved === true, `rows=${r.tableRowCount} ${r.tableDiag}`);
+  check('분리 중 중첩 프레임 삭제 — 엔진 반영', r.nestedRemoved === true);
+  check('분리 중 테이블 colWidths 변경 — 엔진 반영', r.tableUpdated === true);
   check('unpark 후 DOM 순서 보존', r.restoredItems === 'p1,p2,p3,p4,p5,p6', r.restoredItems);
   check('unpark 후 data.pages 6면 보존', r.restoredPages === 'p1,p2,p3,p4,p5,p6', r.restoredPages);
   check('unpark 후 위치 보존 (p2 — spread 2: row1 col0)', r.restoredPos.p2 === '0mm,330mm', r.restoredPos.p2);
