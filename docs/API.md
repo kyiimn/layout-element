@@ -156,6 +156,13 @@ class LayoutDocumentElement extends HTMLElement
 | `parkedPageIds` (get) | `string[]` | — | 분리 보관 중인 페이지 id 목록. |
 | `items` (get) | `LayoutPageElement[]` | — | 마운트된 페이지 요소 배열 (parked 제외). |
 
+**페이지 배치와 `pageNumber`**: `pages[i].pageNumber`(1-based)는 스프레드 슬롯 번호로
+해석된다 — `pageStart`/`spreadPages` 기준으로 `slot = (pageNumber − 1) + lead`,
+`row = floor(slot / spread)`, `pos = slot % spread`. **첫 행은 선행 빈 슬롯을 소비하지
+않으므로** 3면처럼 1보다 큰 `pageNumber`를 가진 단일 면도 문서 상단(top 0)에 놓인다.
+`pageNumber`가 없는 문서는 순서대로 가상 번호가 부여되어 기존 배치가 변하지 않는다
+(엔진 계약: `ENGINE.md` § 14.1).
+
 #### 예제
 
 ```ts
@@ -3249,6 +3256,46 @@ type DocumentData = {
 };
 ```
 
+**레거시 정규화 계약 — `normalizeDocumentData(raw)`**
+
+`DocumentData.pages`가 단일 소스지만, 저장 파일·외부 입력에는 페이지 개념이 없는
+레거시 단일 캔버스(`children` 루트)가 남아 있을 수 있다. `normalizeDocumentData`는 이 둘을
+하나의 신형 문서로 정규화하는 **순수 함수**이며, DOM `data` setter와 `DocumentEngine`이
+공유한다.
+
+- `pages`가 있으면 그대로 반환한다(신형). `pageStart`/`spreadPages` 기본값만 보충한다.
+- `pages`가 없고 루트 `children`이 있으면 **1원소 `pages`로 래핑**한다. 이때 문서 레벨
+  `width`/`height`/`columns`/`gap`/`paddingTop|Right|Bottom|Left`를 `pages[0]`에 복사한다.
+  특히 **padding 4면을 누락하면 페이지 그리드가 좌측 0에서 시작해 컬럼 폭 합계보다 남는
+  폭이 전부 우측 여백으로 보이는 좌표 붕괴**가 발생하고, 같은 정규화를 쓰는 인쇄(pdf-gen)도
+  함께 어긋난다.
+- `pageStart` 기본값은 `'right'`(recto 시작), `spreadPages` 기본값은 **1**(단면, 한 번에
+  한 면)이다.
+- `DocumentData.children`은 **deprecated**(레거시 단일 캔버스)이며, `PageData.stories`도
+  deprecated(문서 레벨 `DocumentData.stories`가 단일 소스)다. 소비자는 `pages[0].children`
+  또는 `normalizeDocumentData(...).pages`를 읽어야 한다 — 루트 `children`을 직접 읽으면
+  신형 문서에서 항상 빈 배열이 된다.
+- lockup 메타데이터가 있으면 이 함수가 레지스트리를 검증·치유한다(무효 엔트리 drop,
+  `memberIds`를 부모 `children` 순서로 정렬, orphan prune). lockup이 없으면 `lockups`
+  필드를 방출하지 않는다(byte-identity).
+
+```ts
+import { normalizeDocumentData } from 'layout-element';
+
+normalizeDocumentData({
+  width: 350, height: 540, columns: 5, gap: 3,
+  paddingLeft: 10, paddingRight: 10, paragraphStyle: {}, textStyle: {},
+  children: [frame],
+});
+// → {
+//   pages: [{
+//     width: 350, height: 540, columns: 5, gap: 3,
+//     paddingLeft: 10, paddingRight: 10, children: [frame],
+//   }],
+//   pageStart: 'right', spreadPages: 1,
+// }
+```
+
 #### `FrameData`
 
 ```ts
@@ -3883,6 +3930,45 @@ const genUUID: () => string;
 /** `Math.random()` 기반 헬퍼. 패키지 진입점에서 export되지 않음. */
 const genRandom: (min?: number, max?: number) => number;
 ```
+
+### `normalizeDocumentData(raw)` / `isLegacyDocumentData(raw)`
+
+> 이 함수들은 `@/types` 계층 export다(`layout-element` 루트·`layout-element/engine`).
+> `@/utils`가 아니므로 위 Utilities 인트로의 "`@/utils` export" 설명과 구분한다.
+
+```ts
+/**
+ * 레거시 단일 캔버스(children 루트)를 신형 다중 페이지 문서로 정규화한다.
+ *
+ * - `pages`가 있으면 그대로 반환하고 `pageStart`/`spreadPages` 기본값만 보충한다.
+ * - `pages`가 없으면 루트 `children`을 1원소 `pages`로 래핑하고, 문서 레벨
+ *   `width`/`height`/`columns`/`gap`/`padding` 4면을 `pages[0]`에 복사한다.
+ * - lockup 메타데이터는 검증·치유한다(무효 drop, `memberIds` 재정렬, orphan prune).
+ * - 원본을 변경하지 않는 순수 함수 — DOM `data` setter·`DocumentEngine`·앱 로더가 공유한다.
+ *
+ * @param raw - 정규화 전 문서 데이터 (레거시 또는 신형)
+ * @returns `pages`가 보장된 신형 문서 데이터
+ * @throws 없음 — 잘못된 lockup은 폐기로 치유한다
+ *
+ * @example
+ * const doc = normalizeDocumentData(legacyChildrenRoot);
+ * const frames = doc.pages[0]?.children ?? [];
+ */
+export function normalizeDocumentData(
+  raw: DocumentData,
+): Required<Pick<DocumentData, "pages">> & DocumentData;
+
+/**
+ * 레거시 판정 — `pages`가 없고 루트 `children`이 있으면 true.
+ *
+ * @param raw - 판정 대상 문서 데이터
+ * @returns 레거시 단일 캔버스 형태이면 true
+ */
+export function isLegacyDocumentData(raw: DocumentData): boolean;
+```
+
+레거시 정규화 규칙의 상세 계약은 [Types → `DocumentData`](#documentdata)의
+"레거시 정규화 계약"을 참고한다.
 
 ### AI Processing Overlay 헬퍼
 

@@ -1329,6 +1329,7 @@ overlay_shape_in_para_frame = rel · overlay_absRect → 볼록 사각형
 - 가상 `pageNumber`에 대해 `slot = (pageNumber − 1) + lead`, `row = floor(slot / spread)`, `pos = slot % spread`.
 - 슬롯 컬럼 폭(pitch) = 해당 슬롯 면 폭 `Math.max(docWidth, page.width || docWidth)`(빈 슬롯이면 `docWidth`).
 - `leftMm(page) = colStarts[pos] = Σ pitch(c < pos)`. 같은 행 면 i, j (j ≥ i) 사이 오프셋 `offset(i→j) = leftMm(j) − leftMm(i)` — `pageStart: 'right'` 0행 빈 슬롯에서도 DOM `page.style.left` 차이와 오차 0.
+- **선행 빈 행 비소비**: 첫 행(`lastRow === -1`)은 `skipped = 0`으로 계산한다 — `skipped = lastRow === -1 ? 0 : row - (lastRow + 1)`. 따라서 `pageNumber`가 1보다 큰 단일 면(예: 3면 → `pageNumber: 3`)도 선행 갭만큼 아래로 밀리지 않고 문서 상단(top 0)에 놓인다. `pageNumber`가 없는 문서는 `rowOfSlot(1) = 0`이라 기존 배치가 변하지 않는다. (구현: `LayoutDocumentElement._layoutPageOrder` — JSDoc과 코드의 단일 계약.)
 
 ### 14.2 데이터 모델 — descriptor(선언형) + 레지스트리(파생)
 

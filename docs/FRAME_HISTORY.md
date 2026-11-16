@@ -1030,3 +1030,118 @@ foreign 쌍 조건). 사전 실패는 별도 기록하며 본 이력의 수용 �
 비활성화하고, 강제가 아닌 프레임만 `setFrameLock`을 호출한다. lockup 헤더 행은
 전 멤버 일괄이며 멤버 중 하나라도 강제면 비활성화한다. 걸침 유입 행은 소유면
 프레임 id로 적용한다(가시성 토글과 동일 규칙).
+
+## 11. 지면 DocumentData 전환 이력 (2026-11-02 ~ )
+
+> **문서 성격**: 지면(면) 플로우를 단일 `PageData`에서 다중 페이지 `DocumentData`로
+> 전환한 작업의 **이력·함정·재발 방지 기록**이다. **현재 계약의 권위는 정본 문서**가
+> 갖는다 — 데이터/정규화는 `API.md` "DocumentData"·"normalizeDocumentData", 페이지
+> 배치·인쇄는 `ENGINE.md` § 14, 편집은 `EDITING_LAYOUT.md`·`EDITING_INSERT.md`,
+> 앱 파이프라인은 `apps/api/ARCHITECTURE.md`·`apps/layout-ui/ARCHITECTURE.md`·
+> `apps/pdf-gen/docs/press-pdf-generation.md`를 참고한다.
+
+### 11.1 배경·범위
+
+- 변경 전: 지면 1개 = `PageData` 1개(파일 1개). API `PageLayout`/`PageLayoutAd`,
+  layout-ui `<LayoutPage>`, pdf-gen `PageEngine.create(pageData)`가 단일 페이지를 전제했다.
+- 변경 후: `DocumentData.pages[]`가 실제 면의 단일 소스. 전환 당시에는 단일 페이지
+  (`pages` 원소 1개)로 시작했고, 다중 페이지는 `pages`에 원소를 추가하는 것만으로
+  활성화된다. `columns`/`gap`/`width`/`height`/`flipLayout`은 **페이지(면) 단위** 속성이고,
+  문서 레벨 동명 필드는 "새 페이지 추가 시 기본값"일 뿐 실제 면 값이 아니다.
+- 범위: `packages/layout-element`(서브모듈) + `apps/api` + `apps/layout-ui` + `apps/pdf-gen`.
+
+### 11.2 아키텍처 요약
+
+- **정규화 단일 경로**: `normalizeDocumentData`가 DOM `data` setter·`DocumentEngine`·
+  앱 로더/미리보기에서 공유된다. 레거시 `children` 루트는 1원소 `pages`로 래핑되고,
+  문서 레벨 geometry(padding 4면 포함)가 `pages[0]`에 복사된다.
+- **엔진 편입**: `LayoutDocumentElement.layout()`이 자식 `<x-layout-page>`의
+  `PageEngine`을 `DocumentEngine.adoptPageEngines()`로 편입한다 — `items[i]`를 직접
+  편집해도 `element.data`(`extractData`)에 반영된다.
+- **인쇄 페이지 경계**: `DocumentEngine.printPostData`는 페이지 경계가 없는 평탄 배열이므로,
+  pdf-gen은 페이지별 `PageEngine`의 `printPostData`와 치수를 대응시킨 뒤 `DocumentEngine`에
+  편입해 스레딩을 분배한다(`apps/pdf-gen/docs/press-pdf-generation.md` § 3.2).
+- **앱 생성 경로**: 일일지면계획·지면계획 지면추가·지면열기 지면추가가 모두
+  `InitialLayoutBuilder.build()`를 경유하며, `pages[0].pageNumber`에 면 번호(`plan.page`)를
+  주입한다(`apps/api/ARCHITECTURE.md` "지면 문서(DocumentData) 파이프라인").
+
+### 11.3 발견·수정 결함
+
+타입 치환만으로는 잡히지 않는 **구조 의미(semantic) 결함**이 반복됐다. 공통 원인은
+`DocumentData.children`(deprecated 루트) 직접 읽기, 또는 정규화 이전 `pages` 순회다.
+
+| # | 위치 | 결함 | 수정 |
+|---|---|---|---|
+| 1 | `apps/layout-ui/src/hooks/editor/use-editor-history.ts` `pageDataEqual` | deprecated `DocumentData.children` 접근 → 항상 `[]` | `pages?.[0]?.children` 비교 |
+| 2 | `apps/layout-ui/src/components/editor/layout-editor.tsx` `getPageData` | 루트 `currentData.children` 접근 | `pages[0].children` |
+| 3 | `apps/layout-ui/src/routes/planner/header/$uid.tsx` | `merged`/`data`를 루트 `children`으로 구성 → `pages`와 충돌 | `pages: [{ ...geometry, children }]` |
+| 4 | `apps/pdf-gen/src/document-pdf/inline-images.ts` | `pageData.pages ?? []`만 순회 → 레거시 문서 이미지 미인라인 | `normalizeDocumentData(...).pages` 순회 |
+| 5 | `apps/layout-ui/src/components/editor/layout-editor-utils.ts` `ensureIdsDeep` | 정규화 없이 `pages` 순회 → 레거시 지면이 **빈 지면**으로 열림 | 첫 줄에서 `normalizeDocumentData(data)` |
+| 6 | `apps/api/src/modules/editor/page-layout/layout-doc-loader.ts` | `stored.children` 직접 접근 → 헤더/템플릿 레거시 로드 실패 | `normalizeDocumentData(stored).pages?.[0]?.children` |
+| 7 | `packages/layout-element/src/types/layout/document.type.ts` `normalizeDocumentData` | 레거시 래핑이 padding 4면을 복사하지 않음 → 여백이 우측에만 보이는 좌표 붕괴(인쇄도 동일) | `paddingTop/Right/Bottom/Left` 복사 |
+| 8 | `packages/layout-element/src/components/layout/document.element.ts` `_layoutPageOrder` | 첫 행에서 선행 빈 행을 소비 → `pageNumber: 3` 단일 면이 2페이지 아래로 밀림 | `skipped = lastRow === -1 ? 0 : row - (lastRow + 1)` |
+| 9 | `packages/layout-element/src/edit/{insert-controller,place-gun-controller,layout-edit-controller}.ts` | 문서-호스트에서 insert/place-gun 불능, 페이지 간 move 불가 | press 지점 편집 페이지 해석(`resolvePageAtPoint`)·후보 스코핑·cross-page reparent |
+| 10 | 편집 컨트롤러 후속 3건 | 다중 선택 reparent 무효(`dragMoved` 미전파), 드래그 frame이 드롭 지점 가림(`elementsFromPoint` 실패), 처음부터 `pointer-events:none` 억제로 더블클릭 편집 사망 | 모든 대상에 `dragMoved` 전파 · 부모 밖 진입 시점에만 `pointer-events:none` 지연 억제 + rect 폴백 (드래그 시작 시점 억제 금지) |
+
+**공통 규칙**: `DocumentData.children`(deprecated)을 직접 읽지 말고 **항상
+`pages[0].children` 또는 `normalizeDocumentData(...).pages`를 읽는다.** 편집기 진입점은
+`ensureIdsDeep`처럼 **가장 먼저** 정규화해야 하며, `LayoutDocumentElement.data` setter의
+내부 정규화에 의존하면 이미 늦다(레거시 `children`이 그 전에 버려질 수 있다).
+
+### 11.4 편집 계층 — 다중 페이지 의미론 (확정 계약)
+
+| 동작 | 계약 |
+|---|---|
+| **삽입(insert)** | 마우스가 **처음 눌린(press) 페이지**가 편집 페이지다. 그 드래그의 삽입 컨테이너·후보 탐색 스코프가 된다. |
+| **place-gun** | 클릭 지점의 페이지가 주입 컨테이너다(미리보기도 동일). |
+| **move/reparent** | **페이지 간 이동 가능** — 일반 move 드래그 중 커서가 타 페이지로 넘어가면 reparent 시각화(자유 이동+하이라이트)로 전환하고, 드롭 시 그 페이지로 reparent된다. reparent 모드는 처음부터 페이지 무관. |
+| **편집기 면 명령** | `LayoutDocumentElement`의 geometry setter는 읽기 전용이므로 `items[i]`(자식 `LayoutPageElement`)로 편집한다. 면 설정은 선택/포커스 면에 일괄 적용된다. |
+
+문서-호스트에서 이미 정상이던 지점(선택·마키·우클릭, move/resize 클램핑, alt-드래그 복제,
+텍스트/이미지 편집, `editableRootId`, 가이드/ppm/storyEngine, EditManager 해석 체인)은
+전수조사에서 검증됐다. 상세 계약은 `EDITING_INSERT.md` § 5.4·`EDITING_LAYOUT.md` § 4.5.1.
+
+### 11.5 구현 함정 (Gotchas)
+
+1. **서브모듈 빌드 필수**: `layout-element`는 `dist/` 산출물로 소비된다. 소스 변경 후
+   `pnpm build`를 하지 않으면 api/pdf-gen이 새 export(`DocumentData`/`normalizeDocumentData`)를
+   해석하지 못한다. `src/engine/types.ts`의 명시적 재수출도 필요했다.
+2. **`replaceAll` 미지원**: `layout-element` tsconfig lib이 ES2020 이하라
+   `String.prototype.replaceAll`이 없다 — `split(key).join(value)`로 대체.
+3. **`noUncheckedIndexedAccess`**: 배열 인덱스 접근이 `T | undefined`가 되어 `.role` 접근/할당
+   오류가 난다. 루프 불변식이 보장되는 곳만 non-null assertion(`!`)으로 처리.
+4. **DOM 편집 표면 차이**: `LayoutDocumentElement`에는 `columns`/`gap`/`width`/`height`
+   setter(쓰기)와 `flipLayout`이 없다 — 페이지 단위 편집은 `items[0]`로 우회하고,
+   `adoptPageEngines`가 엔진 동기화를 보장한다.
+5. **식별자 이름 보존**: `initialPageData`/`getPageData`/`syncPageDataFromElement`/
+   `readPageDataFlushed` 같은 이름은 유지하고 타입 토큰만 바꾼다. 전역 치환 시
+   `\bPageData\b` 단어 경계를 사용해 식별자 내부 문자열을 오치환하지 않는다.
+6. **정규화 시점**: 저장 파일·헤더/템플릿·미리보기 샘플·dev-playground처럼 레거시
+   `children` 루트로 조립하는 모든 경로는 **조립 직후** `normalizeDocumentData`로 감싼다.
+
+### 11.6 검증
+
+- 정적: `apps/api` typecheck · `apps/layout-ui` `tsc --noEmit` · `apps/pdf-gen`
+  `tsc --noEmit` + `vitest run` · `packages/layout-element` `pnpm build`.
+- 브라우저/엔진: `verify-document-edit.mjs`(문서-호스트 insert/move/reparent/round-trip +
+  레거시 padding 정규화), `verify-image-edit-mode.mjs`, `verify-engine-node.mjs`,
+  `verify-text-click-focus`, `verify-dom-diff`. 항목 수는 변경되므로 현재 기준은
+  `packages/layout-element/scripts/README.md`를 따른다.
+- 전환 시점 항목 수(역사값): `verify-document-edit` 31→35→55, `verify-image-edit-mode` 64,
+  `verify-engine-node` 25.
+
+### 11.7 후속 상태 (전환 기록 대비 현재)
+
+- **스레딩(stories) 인쇄**: 전환 당시 pdf-gen은 페이지별 `PageEngine`만 순회해
+  크로스 페이지 스레딩을 반영하지 못했다. 현재는 페이지 엔진을 `DocumentEngine`에
+  편입해 문서 레벨 스레딩을 분배한 뒤 추출한다 — `apps/pdf-gen/docs/press-pdf-generation.md`
+  § 3.2가 정본.
+- **다중 페이지 편집 UI**: 전환 당시 범위 밖이었으나, 현재 페이지 포커스·페이지 패널·
+  스프레드 단위 가상화(`use-page-mount-manager`)가 layout-ui에 존재한다 —
+  `apps/layout-ui/ARCHITECTURE.md` "지면 문서(DocumentData) 편집 계약"이 정본.
+- **헤더/템플릿 파일**: `layout-doc-loader`가 `normalizeDocumentData`로 읽도록 수정되어
+  레거시(children 루트)와 신형(pages) 파일을 모두 로드한다. 저장 파일 자체의 형식 전환은
+  하지 않는다(레거시는 읽기 시 자동 래핑).
+- **면 설정 명칭**: `DocumentSettingDialog` → `PageSettingDialog`, 라벨 `문서 설정` →
+  `면 설정`으로 변경됐다. 데이터/렌더링 계약은 `API.md`, 호스트 배선은
+  `apps/layout-ui/ARCHITECTURE.md`를 참고한다.
