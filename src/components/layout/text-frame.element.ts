@@ -307,6 +307,10 @@ export class LayoutTextFrameElement extends HTMLElement {
       }
     }
 
+    if (parentFrameEngine) {
+      parentFrameEngine.syncDeclaredTextGeometry(this._column, this._gap);
+    }
+
     this._engine = this._model;
 
     this._perfStructureChanged = true;

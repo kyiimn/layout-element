@@ -820,6 +820,20 @@ const shiftWouldExceedCeiling = (threshold: number, units: readonly RepositionUn
   units.some(unit => unit.declaredZ >= threshold && unit.declaredZ + 1 > REPOSITION_Z_CEILING);
 
 /**
+ * 지정한 유닛(및 전 멤버)의 z를 delta만큼 평행 이동한다.
+ *
+ * @param units - 이동 대상 유닛
+ * @param delta - z 변화량 (양수=상향, 음수=하향)
+ * @returns void
+ * @throws 없음
+ */
+const shiftRepositionUnitsBy = (units: readonly RepositionUnit[], delta: number): void => {
+  for (const unit of units) {
+    for (const member of unit.members) member.zIndex = declaredZ(member) + delta;
+  }
+};
+
+/**
  * 지정한 유닛(및 전 멤버)의 z를 1씩 내린다 — 상향 shift의 대칭 프리미티브.
  *
  * 호출부는 대상 구간의 최소 z가 1 이상임을 보장해야 한다(음수 방지).
@@ -829,9 +843,7 @@ const shiftWouldExceedCeiling = (threshold: number, units: readonly RepositionUn
  * @throws 없음
  */
 const shiftRepositionUnitsDown = (units: readonly RepositionUnit[]): void => {
-  for (const unit of units) {
-    for (const member of unit.members) member.zIndex = declaredZ(member) - 1;
-  }
+  shiftRepositionUnitsBy(units, -1);
 };
 
 /**
@@ -843,6 +855,16 @@ const shiftRepositionUnitsDown = (units: readonly RepositionUnit[]): void => {
  */
 const minRepositionZ = (units: readonly RepositionUnit[]): number =>
   units.reduce((min, unit) => Math.min(min, unit.declaredZ), Number.POSITIVE_INFINITY);
+
+/**
+ * 유닛 목록의 최대 선언 z를 구한다.
+ *
+ * @param units - 대상 유닛
+ * @returns 최대 z (빈 목록이면 -Infinity)
+ * @throws 없음
+ */
+const maxRepositionZ = (units: readonly RepositionUnit[]): number =>
+  units.reduce((max, unit) => Math.max(max, unit.declaredZ), Number.NEGATIVE_INFINITY);
 
 /**
  * 유닛을 같은 부모의 지정 앵커 위치로 이동한 새 문서를 만든다 (순수 함수).
@@ -1010,26 +1032,30 @@ export const buildRepositionDocument = (
   let newZ: number;
   if (newBelow !== undefined && newAbove !== undefined) {
     // 양쪽 이웃 사이 삽입.
-    if (newAbove.declaredZ - newBelow.declaredZ >= 2) {
+    const gap = newAbove.declaredZ - newBelow.declaredZ;
+    if (gap >= 2) {
       newZ = newBelow.declaredZ + 1;
     } else {
-      const aboveZ = newAbove.declaredZ;
-      if (!shiftWouldExceedCeiling(aboveZ, siblingUnits)) {
-        shiftRepositionUnitsUp(aboveZ, siblingUnits);
-        newZ = aboveZ;
-      } else {
+      const lowerUnits = siblingUnits.slice(0, insertIndex);
+      const upperUnits = siblingUnits.slice(insertIndex);
+      const needUpperShift = gap === 0 ? 2 : 1;
+      const maxUpper = maxRepositionZ(upperUnits);
+      const minLower = minRepositionZ(lowerUnits);
+
+      if (maxUpper + needUpperShift <= REPOSITION_Z_CEILING) {
+        shiftRepositionUnitsBy(upperUnits, needUpperShift);
+        newZ = newBelow.declaredZ + 1;
+      } else if (gap === 0 && maxUpper + 1 <= REPOSITION_Z_CEILING && minLower >= 1) {
+        shiftRepositionUnitsBy(upperUnits, 1);
+        shiftRepositionUnitsBy(lowerUnits, -1);
+        newZ = newBelow.declaredZ;
+      } else if (minLower >= needUpperShift) {
         // 포화 가드: 상향 shift가 상한(90000 예약 경계)을 넘으면 하향 shift로
-        // 같은 간격을 만든다. 인접 z(간격 1)에서만 성립하며, 아래쪽에 공간이
-        // 없으면 순서를 보존하는 정수 배치가 불가능하므로 z-overflow로 거부한다.
-        const lowerUnits = siblingUnits.slice(0, insertIndex);
-        if (newAbove.declaredZ - newBelow.declaredZ === 1
-          && lowerUnits.length > 0
-          && minRepositionZ(lowerUnits) > 0) {
-          shiftRepositionUnitsDown(lowerUnits);
-          newZ = newBelow.declaredZ;
-        } else {
-          return { error: 'z-overflow' };
-        }
+        // 같은 간격을 만든다. 아래쪽에 공간이 없으면 z-overflow로 거부한다.
+        shiftRepositionUnitsBy(lowerUnits, -needUpperShift);
+        newZ = newAbove.declaredZ - 1;
+      } else {
+        return { error: 'z-overflow' };
       }
     }
   } else if (newBelow !== undefined) {

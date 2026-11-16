@@ -1828,6 +1828,20 @@ export class FrameEngine {
     return { column: [...gc.columnWidth], gap: [...gc.gaps] };
   }
 
+  /**
+   * 자식 `TextFrameElement`가 부모 재빌드 없이 직접 `column`/`gap`/`data`를
+   * 변경했을 때 선언 단 의도를 동기화한다(`extractData` 누락 방지).
+   *
+   * @param column - 선언 단 정의(`undefined`면 그리드 상속)
+   * @param gap - 선언 단 간격(`undefined`면 그리드 상속)
+   */
+  public syncDeclaredTextGeometry(
+    column: number | number[] | undefined,
+    gap: number | number[] | undefined,
+  ): void {
+    this._captureDeclaredTextGeometry({ type: 'text-frame', content: '', column, gap });
+  }
+
   /** 선언 단 의도를 메모한다(§9.5). 그리드 정렬이면 `undefined`로 정규화한다. */
   private _captureDeclaredTextGeometry(paraData: TextFrameData): void {
     const gc = this._gridCalculator;

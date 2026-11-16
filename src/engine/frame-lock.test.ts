@@ -89,4 +89,32 @@ describe('FrameEngine.extractData — lock omit-when-false', () => {
     const unlocked = makePageEngine([{ ...lockedChild, lock: false }]);
     expect(unlocked.extractData.children?.[0]).not.toHaveProperty('lock');
   });
+
+  it('syncDeclaredTextGeometry는 FrameEngine 재빌드 없이 extractData column/gap을 갱신한다', async () => {
+    const fontLoader = FontLoaderEngineImpl.create();
+    await fontLoader.init([]);
+    const frame: FrameData = {
+      type: 'frame',
+      id: 'f-col',
+      position: 'absolute',
+      left: 10,
+      top: 10,
+      width: 40,
+      height: 20,
+      children: { type: 'text-frame', id: 'tf-col', content: '본문' },
+    };
+    const page = PageEngine.create(pageOf([frame]), fontLoader, ColorRegistryEngineImpl.create());
+    page.layout([frame]);
+
+    const fe = page.findEngineById('f-col') as import('./frame-engine').FrameEngine;
+    expect(fe).toBeTruthy();
+    fe.syncDeclaredTextGeometry(2, 4);
+
+    const extracted = page.extractData.children?.[0]?.children;
+    expect(Array.isArray(extracted)).toBe(false);
+    if (extracted && !Array.isArray(extracted) && extracted.type === 'text-frame') {
+      expect(extracted.column).toBe(2);
+      expect(extracted.gap).toBe(4);
+    }
+  });
 });

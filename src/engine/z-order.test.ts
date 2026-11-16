@@ -680,6 +680,35 @@ describe('buildRepositionDocument — 포화 가드 (재정렬 z 상한 89999)',
 
     expect(repositionError(buildRepositionDocument(doc, ['x'], 'p1', { frameId: 'a', position: 'before' }))).toBe('z-overflow');
   });
+
+  it('동일 zIndex(0) 형제들 사이로 이동해도 앵커 뒤(위)·다음 형제 앞(아래) 순서를 보장한다', () => {
+    const doc = docOf([pageOf('p1', [
+      { id: 'a', z: 0 },
+      { id: 'b', z: 0 },
+      { id: 'c', z: 0 },
+      { id: 'd', z: 0 },
+    ])]);
+
+    const built = expectRepositionSuccess(buildRepositionDocument(doc, ['a'], 'p1', { frameId: 'c', position: 'after' }));
+    const zm = zMap(built.next);
+    expect(zm.c).toBeLessThan(zm.a!);
+    expect(zm.a).toBeLessThan(zm.d!);
+    expect(zm).toEqual({ a: 1, b: 0, c: 0, d: 2 });
+  });
+
+  it('동률 z가 상한(89999)에 닿으면 상향+하향 분리로 순서를 보장한다', () => {
+    const doc = docOf([pageOf('p1', [
+      { id: 'x', z: 10 },
+      { id: 'a', z: 89999 },
+      { id: 'b', z: 89999 },
+    ])]);
+
+    const built = expectRepositionSuccess(buildRepositionDocument(doc, ['x'], 'p1', { frameId: 'a', position: 'after' }));
+    const zm = zMap(built.next);
+    expect(zm.a).toBeLessThan(zm.x!);
+    expect(zm.x).toBeLessThan(zm.b!);
+    expect(Math.max(...Object.values(zm))).toBeLessThan(90000);
+  });
 });
 
 describe('buildNormalizeZOrderDocument — z 단편화 정리', () => {
