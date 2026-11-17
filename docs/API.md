@@ -2097,6 +2097,8 @@ class EditManager {
   removePlaceGunItem(index: number): void;
   reorderPlaceGunItems(from: number, to: number): void;
   setPlaceGunPaused(paused: boolean): void;
+  planPlaceGunItem(targetId: string, item: PlaceGunItem): PlaceGunContentPlan;
+  placeGunItem(targetId: string, item: PlaceGunItem): PlaceGunPlaceResult;
 
   // 상태 조회
   get focusedTextFrame: LayoutTextFrameElement | null;
@@ -2144,6 +2146,46 @@ class EditManager {
   reset(): void;
 }
 ```
+
+#### Place Gun Headless 배치 API
+
+```ts
+planPlaceGunItem(targetId: string, item: PlaceGunItem): PlaceGunContentPlan;
+placeGunItem(targetId: string, item: PlaceGunItem): PlaceGunPlaceResult;
+```
+
+마우스 이벤트 없이 프레임/페이지 id와 `PlaceGunItem`만으로 배치 계획을 계산(`planPlaceGunItem`)하거나 실제 주입/생성(`placeGunItem`)한다. 클릭 배치와 동일한 role 판정·clamp·주입 경로를 사용한다.
+
+- `PlaceGunContentPlan`: `{ ok: true, kind: 'text' | 'image' | 'style' | 'element', ... }` 또는 `{ ok: false, reason: PlaceGunPlanFailureReason, message: string }`.
+- `PlaceGunPlaceResult`: `{ placed, kind, subType, mode, sourceId, affectedFrameIds, createdFrameIds, missingRoles }`.
+
+- **`planPlaceGunItem`**: 문서를 변경하지 않는다. `targetId`를 `x-layout-frame`/`x-layout-page` id로 resolve한 뒤 `PlaceGunContentPlan`을 반환한다. resolve 실패는 `{ ok: false, reason: 'unknown-target', message }`이다.
+- **`placeGunItem`**: `PlaceGunPlaceResult`를 반환한다. target resolve 실패 또는 계획/주입 실패 시 `{ placed: false, mode: 'unsupported' }`이며 문서는 변경되지 않는다.
+- **UI 상태 비침범**: 두 메서드 모두 큐를 소비하지 않고, 커서를 바꾸지 않으며, `placeGunBefore`/`placeGunAfter`/`layoutAdd`를 발행하지 않고, 클릭을 억제하지 않는다. 내부 컨트롤러는 필요 시 지연 생성되지만 `attach()`는 호출하지 않는다. 실제 주입으로 발생하는 `textChange`/`framePropertyChange`는 그대로 발생한다.
+- **대상 제한**: `targetId`는 frame/page id만 받는다. 독립 페이지 호스트에서는 호스트 페이지의 자기 id도 resolve된다. 테이블 셀은 id가 없어 `PlaceGunController.planItem`/`placeItem`에 요소를 직접 넘겨야 한다. `text`/`image`/`style`은 frame 대상만 유효하고(페이지/셀은 `unsupported-target`), `element`는 frame/page/cell 모두 가능하다. `element`의 frame 컨테이너는 비어 있거나 frame 자식만 가져야 하며, `text-frame`/`image`/`table` 자식 프레임과 내용 있는 static 셀은 `unsupported-target`이다. **잠김/숨김은 대상과 조상 frame 체인 전체에 전파**되므로 잠긴 컨테이너의 자식을 직접 타깃팅해도 `locked`/`hidden`이다.
+- **content 검증**: content 형태가 계약과 다르면(예: `frameData` 없는 element, `body` 없는 article) 주입 전에 `{ ok: false, reason: 'unsupported-content' }`로 거부한다. JS/MCP 입력에서도 throw하지 않는다.
+- **`affectedFrameIds`**: 계획의 주입 대상(`plan.targets`)에서 직접 산출한다. `sourceId`와 `content.uid`가 달라도 실제 주입된 프레임 id가 반환되고, id가 없는(raw DOM) 프레임은 제외된다.
+- **부분 주입**: `article-group`/`image-group`에서 일부 role만 가능하면 가능한 role만 주입하고 `missingRoles`에 누락 role을 담아 `placed: true`를 반환한다.
+
+```js
+const manager = doc.editManager;
+
+const articleItem = {
+  contentType: 'text',
+  subType: 'article',
+  title: '기사 제목',
+  sourceId: 'article-123',
+  content: { uid: 'article-123', title: '기사 제목', body: '본문...', byline: '홍길동 기자' },
+};
+
+const plan = manager.planPlaceGunItem('frame-body', articleItem);
+if (plan.ok && plan.kind === 'text' && plan.missingRoles.length === 0) {
+  const result = manager.placeGunItem('frame-body', articleItem);
+  console.log(result.placed, result.mode, result.affectedFrameIds);
+}
+```
+
+자세한 target×contentType 매트릭스, 위치 출처, 책임 분리는 [`EDITING_PLACE_GUN.md`](./EDITING_PLACE_GUN.md) § 9 참조.
 
 #### `showPlaceholderBorders`
 

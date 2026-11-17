@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Place Gun Headless Verify</title>
+  <style>
+    body { margin: 0; padding: 20px; background: #fff; }
+    #stage { position: relative; width: 900px; }
+  </style>
+</head>
+<body>
+  <div id="stage"></div>
+  <script type="module">
+    import "/src/index.ts";
+    import { ColorRegistry } from "/src/resource/color-registry";
+    import { FontLoader } from "/src/resource/font-loader";
+    import { PlaceGunController } from "/src/edit/place-gun-controller";
+
+    (async () => {
+      await ColorRegistry.getInstance().init();
+      await FontLoader.getInstance().init();
+
+      const stage = document.getElementById('stage');
+
+      // 문서 호스트 픽스처 — id 기반 타깃 해석과 다중 요소 구조를 함께 검증한다.
+      // 독립 페이지 호스트(자기 자신이 조회 루트)는 아래 #solo 페이지에서
+      // 별도로 검증한다.
+      // 문서를 먼저 연결한다 — 데이터 주입 없는 문서 layout()은 자식 페이지를
+      // 제거하지 않지만, data setter reconcile은 데이터에 없는 페이지를 지운다.
+      const doc = document.createElement('x-layout-document');
+      stage.appendChild(doc);
+
+      const page = document.createElement('x-layout-page');
+      page.id = 'page';
+      doc.appendChild(page);
+
+      // 독립 페이지 호스트(문서 비소속) — EditManager가 자기 자신을 pageEl로 갖는
+      // 공식 호스트 모드. `_resolvePlaceGunTarget`의 자기 id 해석을 검증한다.
+      const solo = document.createElement('x-layout-page');
+      solo.id = 'solo';
+      stage.appendChild(solo);
+
+      window.__pgHeadless = {
+        PlaceGunController,
+        getPage: () => document.getElementById('page'),
+        getManager: () => document.getElementById('page').editManager,
+        getSolo: () => solo,
+      };
+      window.pgHeadlessReady = true;
+    })();
+  </script>
+</body>
+</html>

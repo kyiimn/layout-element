@@ -2290,7 +2290,7 @@ A(q, C) = (left, top) + C + R(θ)·(q − C),   C = (W/2, H/2)
 | ne | sw 코너 | (0, H) | (0, H′) |
 | sw | ne 코너 | (W, 0) | (W′, 0) |
 
-**적용 방식 — 원점 재산출**(`anchorDelta`, `src/utils/host-transform.ts`): 보정량을 `left += dl`로 가산하면 원점 이동 핸들(left/top/nw/ne/sw)에서 `(L0−L1)` 항이 누락되고, 클램프가 걸리면 크기 차로 역산할 수도 없다. 크기 클램프·스냅이 끝난 뒤 **옛 원점(sLeft/sTop)과 옛/새 크기로 원점을 직접 재산출**한다:
+**적용 방식 — 원점 재산출**(`anchorDelta`, `src/engine/affine-transform.ts`): 보정량을 `left += dl`로 가산하면 원점 이동 핸들(left/top/nw/ne/sw)에서 `(L0−L1)` 항이 누락되고, 클램프가 걸리면 크기 차로 역산할 수도 없다. 크기 클램프·스냅이 끝난 뒤 **옛 원점(sLeft/sTop)과 옛/새 크기로 원점을 직접 재산출**한다:
 
 ```ts
 // B(q, W, H) = (W/2, H/2) + R(θ)·(q − (W/2, H/2))   (부모-로컬, 원점 제외)

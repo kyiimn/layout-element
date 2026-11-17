@@ -398,8 +398,8 @@ Place Gun이 활성 상태면 이 컨트롤러가 속한 `EditManager`가 관리
 
 | 파일 | 역할 |
 |------|------|
-| `src/edit/edit-manager.ts` | `EditManager`: Place Gun 상태(`_placeGunItems`, `_placeGunPaused`), 공개 API(`loadPlaceGun`, `unloadPlaceGun`, `removePlaceGunItem`, `reorderPlaceGunItems`, `setPlaceGunPaused`), `_consumePlaceGunItem`, `_syncPlaceGunController`, `_dispatchPlaceGunChange` |
-| `src/edit/place-gun-controller.ts` | `PlaceGunController`: `handleFrameMouseDown` (frame에서 호출), 기사 3케이스 분기 주입(`_injectArticle`), 이미지 주입(`_injectImageOrAd` → `_applyImageToElement`), 요소 패턴 주입(`_injectElementPattern`), 스타일 패턴 주입(`_injectStylePattern`), 커서 변경, element 패턴 미리보기(`_onMouseMove`/`_createPreview`/`_updatePreview`/`_removePreview`) |
+| `src/edit/edit-manager.ts` | `EditManager`: Place Gun 상태(`_placeGunItems`, `_placeGunPaused`), 공개 API(`loadPlaceGun`, `unloadPlaceGun`, `removePlaceGunItem`, `reorderPlaceGunItems`, `setPlaceGunPaused`), headless API(`planPlaceGunItem`, `placeGunItem`, `_resolvePlaceGunTarget`), `_consumePlaceGunItem`, `_syncPlaceGunController`, `_dispatchPlaceGunChange` |
+| `src/edit/place-gun-controller.ts` | `PlaceGunController`: headless API(`planItem`/`placeItem`), 계획 헬퍼(`_planArticle`/`_planImageOrAd`/`_planStyle`/`_planElement`, `_validateContent`, `_frameAvailabilityError`), 계획 기반 주입(`_applyTextPlan`/`_applyImagePlan`/`_applyStyleToTextFrame`, `_addGroupMember`, `_applyImageToElement`), `handleFrameMouseDown`/`handleDocumentMouseDown` (클릭 경로, `_placeElementFromEvent` 공유), 위치 패치(`_patchElementItemPosition`), `layoutAdd` 발행(`_dispatchLayoutAddForCreated`), 커서 변경, element 패턴 미리보기(`_onMouseMove`/`_createPreview`/`_updatePreview`/`_removePreview`) |
 | `src/components/layout/frame.element.ts` | `LayoutFrameElement`: `_onPlaceGunMouseDown` mousedown 리스너, `placeGunActive` 시 `EditManager.handlePlaceGunMouseDown` 위임 |
 | `src/types/edit/place-gun.type.ts` | `PlaceGunContentType`, `PlaceGunItem`, `PlaceGunChangeEventDetail` 타입 정의 |
 
@@ -414,3 +414,248 @@ Place Gun이 활성 상태면 이 컨트롤러가 속한 `EditManager`가 관리
 - **컨트롤러 자동 관리**: `loadPlaceGun`/`unloadPlaceGun`/`setPlaceGunPaused`가 자동으로 `PlaceGunController`를 attach/detach한다. 직접 `attach()`/`detach()`를 호출할 필요가 없다.
 - **클릭 억제**: 배치 후 `manager._suppressLayoutClick()`을 호출하여 후속 클릭이 빈 공간 클릭으로 처리되어 선택이 해제되는 것을 방지한다.
 - **element 패턴 미리보기**: Place Gun 활성 상태에서 다음 항목이 `contentType === 'element'`일 때만 마우스 커서를 따라 점선 프레임가 표시된다. text/image/style 항목일 때는 preview가 표시되지 않는다. 일시정지(`placeGunPaused === true`) 시에는 `placeGunActive === false`가 되어 preview도 제거된다.
+
+---
+
+## 9. Headless 배치 API
+
+마우스 이벤트 없이 **프레임/페이지 id + `PlaceGunItem`** 만으로 배치 계획을 계산하고 실행한다. 공개 진입점은 `EditManager`의 `planPlaceGunItem`/`placeGunItem`이고, resolve된 대상 요소를 직접 다루는 하위 API는 `PlaceGunController`의 `planItem`/`placeItem`이다. 클릭 경로(`handleFrameMouseDown`/`handleDocumentMouseDown`)도 내부적으로 같은 API를 경유하므로 role 판정·clamp·주입 동작은 클릭 배치와 동일하다.
+
+기존 클릭 배치는 마우스 이벤트에 결합되어 있어 외부 에이전트가 role 규칙을 복제해야 했고 사전 검증이 불가능했다. 이 API는 배치를 **계획(plan, 문서 무변경)** 과 **실행(place)** 으로 분리하고, 컨텐츠 5타입(article/image/ad/element/style)을 모두 지원한다. 클릭 경로는 대상 탐색·좌표 계산만 소유하고, role/컨테이너 판정·clamp·주입은 엔진 API가 단일 소스로 수행한다.
+
+**범위 밖**: MCP 도구(Phase B, `docs/design/mcp-content-query-place.md`), Place Gun 큐 관리 API 변경, 광고 Pane·패턴 UI.
+
+### 9.1 시그니처
+
+| 메서드 | 시그니처 | 목적 |
+|--------|----------|------|
+| `EditManager.planPlaceGunItem` | `planPlaceGunItem(targetId: string, item: PlaceGunItem): PlaceGunContentPlan` | `targetId`를 문서에서 resolve한 뒤 배치 계획을 계산한다. 문서를 변경하지 않는다. |
+| `EditManager.placeGunItem` | `placeGunItem(targetId: string, item: PlaceGunItem): PlaceGunPlaceResult` | `targetId`에 계획대로 즉시 주입/생성하고 결과를 반환한다. 큐·커서·Place Gun 이벤트는 건드리지 않는다. |
+| `PlaceGunController.planItem` | `planItem(target: PlaceGunTargetElement, item: PlaceGunItem): PlaceGunContentPlan` | 이미 resolve된 대상 요소로 계획을 계산한다. 테이블 셀이나 클릭 경로가 사용한다. |
+| `PlaceGunController.placeItem` | `placeItem(target: PlaceGunTargetElement, item: PlaceGunItem): PlaceGunPlaceResult` | 이미 resolve된 대상 요소에 실제 주입/생성을 수행한다. |
+
+```ts
+type PlaceGunTargetElement =
+  | LayoutFrameElement
+  | LayoutPageElement
+  | LayoutTableCellElement;
+```
+
+- 공개 API(`planPlaceGunItem`/`placeGunItem`)의 `targetId`는 문서 내 `x-layout-frame` 또는 `x-layout-page`의 `id`다. **테이블 셀은 id가 없어 공개 API 대상이 아니다**. 클릭 경로가 `PlaceGunController`에 요소를 직접 전달할 때만 대상이 된다.
+- `planPlaceGunItem`/`placeGunItem`은 내부 `_placeGunController`가 없으면 `PlaceGunController`를 지연 생성하지만 **`attach()`는 호출하지 않는다**. 커서 변경도, mousemove 리스너 설치도 일어나지 않는다.
+
+### 9.2 target × contentType 유효 조합
+
+| item contentType | `LayoutFrameElement` | `LayoutPageElement` | `LayoutTableCellElement` |
+|------------------|----------------------|---------------------|---------------------------|
+| `text` (article) | O, role 3-case 주입 | X, `unsupported-target` | X, `unsupported-target` |
+| `image` (image/ad) | O, role 3-case 주입 | X, `unsupported-target` | X, `unsupported-target` |
+| `element` (패턴) | O, frame을 컨테이너로 사용 | O, 컨테이너로 프레임 생성 | O, 컨테이너로 프레임 생성 |
+| `style` | O, textFrame 스타일 주입 | X, `unsupported-target` | X, `unsupported-target` |
+
+- `text`/`image`/`style`은 대상이 `LayoutFrameElement`여야 한다. 페이지나 셀에 호출하면 `ok: false, reason: 'unsupported-target'`이 된다.
+- `element`는 frame/page/table cell 모두 컨테이너가 될 수 있다. frame 대상일 때만 `lock`/`visible` 검사가 적용된다.
+- `element`의 frame 컨테이너는 **비어 있거나 frame 자식만 가진 프레임**이어야 한다. `text-frame`/`image`/`table` 자식을 가진 프레임은 `unsupported-target`이다 (클릭 경로 `_findPatternContainer`와 동일 가드). `static` 패턴은 내용이 있는 테이블 셀에도 주입할 수 없다.
+- 테이블 셀 대상은 `PlaceGunController.planItem`/`placeItem`에 요소를 직접 넘겨야 한다.
+
+### 9.3 위치 결정 출처 (`element` 패턴)
+
+`element` 패턴의 위치는 **item content에서 온다**. 엔진은 위치를 새로 계산하지 않고 컨테이너에 맞게 clamp만 한다.
+
+| 경로 | 위치 원천 | `position: 'static'` | `position: 'absolute'` |
+|------|-----------|----------------------|------------------------|
+| 클릭 경로 | `_patchElementItemPosition`가 item **복제본**을 패치 (큐 원본 불변) | `_screenToContainerMm` → `_mmToStatic`로 컬럼 인덱스/줄 수에 스냅 | `_screenToContainerMm`가 계산한 mm 값 그대로 |
+| Headless | item content의 `ElementPatternContent.frameData.left`/`top` | 저장된 그리드 값 그대로 | 저장된 mm 값 그대로 |
+| 엔진 (`_planElement`) | 위 값을 컨테이너에 맞춰 clamp만 | `clampStaticToContainer` | `clampAbsoluteToContainer` |
+
+- 테이블 셀 컨테이너: `static`은 기존 동작대로 `{ left: 0, top: 0, width: 1, height: 1 }`로 셀을 채운다. `absolute`는 **저장된 mm 좌표/크기를 유지한 채 셀 모델로 clamp**된다 (1×1로 축소되지 않는다).
+- 안전 가드: `element`의 frame 컨테이너가 비-frame 자식(`text-frame`/`image`/`table`)을 가지면 `unsupported-target`, `static` 패턴의 셀에 내용이 있으면 `unsupported-target`이다. 좌표 clamp보다 가드가 먼저 적용된다.
+- 클릭 경로는 원본 큐 항목을 수정하지 않는다. 따라서 headless 호출자는 패턴 저장 위치를 그대로 재사용할 수 있고, 같은 항목을 여러 번 배치해도 첫 배치 위치가 오염되지 않는다.
+
+### 9.4 책임 분리
+
+| 주체 | 책임 |
+|------|------|
+| **UI (클릭 경로)** | 컨테이너 탐색(`_findPatternContainer`), 클릭 → 컨테이너 로컬 좌표 변환(`_screenToContainerMm`/`_mmToStatic`), item 위치 패치(`_patchElementItemPosition`), 큐 소비(`_consumePlaceGunItem`), 커서 변경, `placeGunBefore`/`placeGunAfter` 발행, `layoutAdd` 발행(`_dispatchLayoutAddForCreated`), 클릭 억제(`_suppressLayoutClick`) |
+| **Engine API** | id → 요소 resolve(`_resolvePlaceGunTarget`, 독립 페이지 호스트는 자기 id 포함), content 형태 검증(`_validateContent`), role/컨테이너 판정·잠금/숨김 필터(`planItem` 3-case), clamp(`_planElement`), 계획 소비 주입/생성(`placeItem` → `_applyTextPlan`/`_applyImagePlan`/`_applyStyleToTextFrame`) |
+
+### 9.5 실패 사유 (`PlaceGunPlanFailureReason`)
+
+`planItem`/`planPlaceGunItem`은 실패를 throw하지 않고 `{ ok: false, reason, message }`로 반환한다.
+
+| reason | 의미 |
+|--------|------|
+| `'unsupported-content'` | `contentType`이 `text`/`image`/`element`/`style`이 아니거나, content 형태가 계약과 다르다 (예: `frameData` 없는 element, `body` 없는 article). JS/MCP 입력 방어. |
+| `'unsupported-target'` | resolve된 요소가 contentType 요구와 맞지 않는다 (예: 페이지에 `text` 주입, 비-frame 자식 프레임에 `element` 생성, 내용 있는 static 셀). |
+| `'unknown-target'` | `targetId` resolve에 실패했다. **`EditManager.planPlaceGunItem` 경로에서만 발생**한다 (컨트롤러는 요소를 직접 받는다). |
+| `'no-content-element'` | 대상 안에 주입 가능한 textFrame/image 요소가 없다. group 모드에서 주입 가능한 role이 하나도 없을 때도 이 사유다. |
+| `'locked'` | 대상 frame, group 프레임, 또는 **조상 frame 체인** 중 하나의 `lock === true`다. group 자손이 잠겨 있으면 그 role은 대상에서 제외되고 `missingRoles`에 남는다. |
+| `'hidden'` | 대상 frame, group 프레임, 또는 **조상 frame 체인** 중 하나의 `visible === false`다. group 자손이 숨겨져 있으면 `locked`와 동일하게 제외된다. |
+
+`EditManager.placeGunItem`은 resolve 실패 시 사유 대신 `{ placed: false, mode: 'unsupported', ... }`를 반환한다. `placeItem`도 계획 실패 또는 주입 실패 시 `placed: false, mode: 'unsupported'`를 반환하며, 이때 문서는 변경되지 않는다.
+
+### 9.6 예제
+
+#### plan → role 엄격성 검사 → place
+
+```ts
+const manager = layoutDocEl.editManager;
+
+const articleItem: PlaceGunItem = {
+  contentType: 'text',
+  subType: 'article',
+  title: '기사 제목',
+  sourceId: 'article-123',
+  content: {
+    uid: 'article-123',
+    title: '기사 제목',
+    body: '오늘의 뉴스 본문...',
+    byline: '홍길동 기자',
+  },
+};
+
+const plan = manager.planPlaceGunItem('frame-body', articleItem);
+
+if (!plan.ok) {
+  console.warn(plan.reason, plan.message); // 예: 'no-content-element'
+} else if (plan.kind === 'text') {
+  // group 모드에서 title/body 중 누락된 role이 있으면 호출자 정책으로 거부
+  if (plan.missingRoles.length > 0) {
+    console.warn('필수 role 누락:', plan.missingRoles); // 예: ['title']
+  } else {
+    const result = manager.placeGunItem('frame-body', articleItem);
+    if (result.placed) {
+      console.log(result.mode);              // 'article-group' | 'article-role' | 'article-fallback'
+      console.log(result.affectedFrameIds);  // contentUid가 기록된 frame id 배열
+    }
+  }
+}
+```
+
+#### place 단독 호출 (element 패턴)
+
+```ts
+const patternItem: PlaceGunItem = {
+  contentType: 'element',
+  subType: 'element',
+  title: '2단 박스',
+  sourceId: 'pattern-42',
+  content: {
+    uid: 'pattern-42',
+    frameData: {
+      type: 'frame',
+      left: 0,
+      top: 0,
+      width: 2,
+      height: 6,
+      position: 'static',
+    },
+    position: 'static',
+  },
+};
+
+// 페이지 id를 컨테이너로 사용. 저장된 위치를 그대로 쓰고 엔진이 clamp만 한다.
+const result = manager.placeGunItem('page-1', patternItem);
+
+if (result.placed) {
+  console.log(result.mode);             // 'element'
+  console.log(result.createdFrameIds);  // 새로 생성된 frame id 배열
+} else {
+  console.warn('배치 실패', result.mode); // 'unsupported'
+}
+```
+
+### 9.7 Headless가 하지 않는 것
+
+`placeItem`/`placeGunItem`은 주입/생성만 수행한다. 아래 UI 상태는 **클릭 경로 소유**이며 headless 호출에서는 일어나지 않는다.
+
+- 큐 소비 없음: `placeGunItems`가 줄지 않고 `placeGunChange`도 발생하지 않는다.
+- 커서 변경 없음: `attach()`를 호출하지 않으므로 문서 커서가 `copy`로 바뀌지 않는다.
+- `placeGunBefore`/`placeGunAfter` 발행 없음.
+- `layoutAdd` 발행 없음: element 패턴으로 프레임을 만들어도 `createdFrameIds`만 반환한다.
+- 클릭 억제 없음: `_suppressLayoutClick()`을 호출하지 않는다.
+
+단, 실제 주입 자체는 문서를 변경하므로 주입 경로가 발생시키는 `textChange`, `framePropertyChange` 같은 기존 이벤트는 그대로 발생한다.
+
+**부분 주입**: group 모드(`article-group`, `image-group`)에서 일부 role만 주입 가능하면 가능한 role만 주입하고 `placed: true`와 함께 `missingRoles`에 누락 role을 담아 반환한다 (클릭 동작과 동일). 주입 가능한 role이 하나도 없으면 계획 단계에서 `no-content-element`로 실패한다.
+
+**안전 계약 (headless 전용 보강)**:
+- `group-article`/`group-image` 프레임 id를 직접 넘겨도 그룹 모드로 동작한다 (자기 자신을 그룹으로 취급).
+- group 자체가 잠김/숨김이면 `locked`/`hidden`, 자손 프레임이 잠김/숨김이면 주입 대상에서 제외된다.
+- 잠김/숨김은 **대상과 조상 frame 체인 전체**에 전파된다. 잠긴 컨테이너의 자식을 직접 타깃팅해도 `locked`/`hidden`이다.
+- `element`는 빈 프레임 또는 frame-only 프레임에만 생성된다. 텍스트/이미지/표 콘텐츠 프레임은 `unsupported-target`.
+- 중첩 프레임(`A→B→text-frame`)은 자손 검색 폴백으로 주입 대상 textFrame/image를 찾는다.
+- content 형태가 계약과 다르면 주입 전에 `unsupported-content`로 거부한다 (TypeError 없음).
+
+### 9.8 검증
+
+```bash
+npx tsx scripts/verify-place-gun-headless.mjs   # 105항목, dev 서버 없으면 자동 기동 (포트 5231)
+```
+
+- 신규 하니스(`examples/place-gun-headless.html`)가 다음을 검증한다:
+  - article/image/ad/element/style의 plan·place, group role 부분 주입, `ad-group`/`ad-role` mode 치환
+  - element clamp (frame/page/셀 `static` 1×1 vs `absolute` mm 보존), 컨테이너 안전 가드
+  - 실패 사유 6종 전부 (`unsupported-content` malformed content 포함)
+  - group 자기 타깃, 잠긴 그룹/자손 필터, 조상 frame 체인 lock/visible 전파, 중첩 프레임 탐색, 독립 페이지 호스트 자기 id resolve, id 없는 프레임 `affectedFrameIds` 제외
+  - 큐 미소비, 커서 미변경(`reattachControllers` 무영향 포함), `placeGunBefore`/`placeGunAfter`/`layoutAdd` 미발행
+  - 클릭 경로 회귀: article(group/role/fallback), image(group/role/fallback), ad group, style(textStyle+paragraphStyle), 좌표 정확성, document 클릭 실패 시 큐 보존
+- 클릭 경로 회귀는 `scripts/verify-edit-manager-introspect.mjs`(25항목)와 `scripts/verify-rotation-edit-v2.mjs`(45항목, V2-10 placegun 실배치 좌표 정합)가 함께 담당한다.
+- 2026-11-17 검증 리뷰 반영: 셀 `absolute` 복원, document 클릭 선소비 제거, 독립 페이지 자기 id, 조상 lock/visible 전파, content 형태 검증, plan 소비 주입(단일 소스), `reattachControllers` 가드.
+- 선행 하니스 결함 수정: `examples/rotation-edit-v2.html`의 `anchorDelta` import를 이동된 모듈(`src/engine/affine-transform`)로 정정 (45/45).
+
+### 9.9 하위호환성
+
+| 기존 공개 API | 변경 |
+|---------------|------|
+| `loadPlaceGun`/`unloadPlaceGun`/`placeGunItems`/`placeGunPaused`/`placeGunActive`/`removePlaceGunItem`/`reorderPlaceGunItems`/`setPlaceGunPaused` | 변경 없음 |
+| `handlePlaceGunMouseDown`/`handlePlaceGunDocumentMouseDown` | 시그니처 변경 없음. 내부만 `placeItem` 경유 |
+| `placeGunChange`/`placeGunBefore`/`placeGunAfter` | 클릭 경로에서 발행 유지. headless `placeItem`은 미발행 |
+| `_injectElementPattern` | 삭제. 호출자는 클릭 경로뿐이었고 신규 API로 대체 |
+| `_injectArticle`/`_injectIntoGroupArticle`/`_injectImageOrAd`/`_injectIntoGroupImage`/`_injectStylePattern` | 삭제. `placeItem`이 `plan.targets`를 소비하는 단일 경로로 통합 |
+| 호스트(layout-ui)의 `addArticleToPlaceGun`/`addImageToPlaceGun` | 변경 없음 |
+
+**의도된 동작 변화**:
+- 잠김/숨김은 대상과 **조상 frame 체인 전체**에 전파된다. 잠긴 컨테이너의 자식을 직접 타깃팅해도 `locked`/`hidden`이다 (클릭·headless 공통).
+- headless에서 내용 있는 테이블 셀에 `static` element 패턴을 넣으면 `unsupported-target`이다. 클릭 경로는 원래부터 그 셀을 컨테이너로 선택하지 않았고, `absolute`는 종전대로 저장 mm를 유지한다.
+
+### 9.10 설계 결정
+
+| # | 결정 | 근거 |
+|---|------|------|
+| PG-A1 | headless API를 layout-element에 추가(엔진 무수정 원칙 예외 승인) | role 규칙 이중화 방지, 클릭/headless가 동일 구현 공유 |
+| PG-A2 | plan/place 2단계 | 사전 검증으로 부분 주입 방지, 호출자가 role 엄격성/충돌 정책 결정 |
+| PG-A3 | 5타입 전부 지원 | 클릭 경로 전체가 이 API를 쓰려면 전 타입 커버 필요 |
+| PG-A4 | 공개 API는 프레임 ID 문자열만, 위치값 파라미터 없음 | 클릭 → 타겟 탐색·위치 계산은 UI의 몫. API 표면 최소화 |
+| PG-A5 | `placeItem`은 큐 미소비·UI 이벤트 미발행 | headless 호출자는 사람의 큐를 침범하지 않는다. 큐/이벤트는 클릭 경로 책임 |
+| PG-A6 | 컨테이너 탐색·좌표 변환은 클릭 경로에 잔류 (`_findPatternContainer`/`_screenToContainerMm`/`_mmToStatic`) | API가 위치 파라미터를 받지 않으므로 UI가 계산해 item content에 패치. 엔진은 clamp만 소유 |
+| PG-A7 | `placeItem` 부분 주입 허용은 기존 동작 유지 | 클릭 UX 회귀 방지. 엄격성은 MCP가 `planItem`+requireRole로 부과 |
+| PG-A8 | plan targets는 frame 참조를 전달 (contentUid 노출 안 함) | `contentUid`/`groupMember` 판독은 호출자 몫(Phase B 충돌 판정). 엔진은 상태 변경만 소유. group 모드에 `groupFrame` 노출로 groupMember 중복 검사 지원 |
+| PG-A9 | 검증은 스크립트 | layout-element에 테스트 러너 없음, `scripts/` 하니스 관례 |
+| PG-A10 | element 위치 근원은 item content: 클릭 경로는 복제본 패치, headless는 패턴 저장 위치, 엔진은 clamp만 | 위치 파라미터 제거하면서 클릭 배치 정확성 유지. 큐 원본 불변으로 재배치 보존 |
+| PG-A11 | `layoutAdd` 발행은 클릭 경로로 이동 | headless가 UI 이벤트를 발행하지 않도록 책임 분리 유지 |
+
+### 9.11 구현 노트 (설계 대비)
+
+| # | 설계 지침 | 실제 구현 | 영향 |
+|---|-----------|-----------|------|
+| D-1 | Step 7 스니펫은 `_placeGunController`를 직접 호출 | 컨트롤러가 `null`이면 지연 생성하고 `attach()`는 호출하지 않음 | 큐를 장전하지 않은 상태에서도 headless 호출 가능. 큐·커서·리스너 무영향 |
+| D-2 | unknown target `kind`를 `'text'`로 예시 | `item.contentType`으로 `kind` 매핑 | 실패 결과의 `kind`가 실제 항목과 일치 |
+| D-3 | `PlaceGunContentPlan`은 `kind: "text" \| "image"` 단일 멤버 | `kind`가 리터럴인 `text`/`image` 별도 멤버 + 공유 `PlaceGunInjectPlanBase` | `plan.kind` 판별(discriminated union)이 정확히 동작. 소비자 필드 구성은 동일 |
+| D-4 | `placeItem`이 기존 `_inject*`를 재사용 | `plan.targets`/`plan.target`을 직접 소비하고 `_inject*` 5종 삭제 | 3-case 탐색이 계획 단일 소스로 통합. `affectedFrameIds`도 `plan.targets`에서 산출 |
+| D-5 | `_planElement`가 셀 검사를 `absolute`보다 먼저 수행 | `absolute` 우선, 셀 1×1은 `static` 전용 (리팩터링 전 동작 복원) | 셀 `absolute` 패턴 1×1 축소 회귀 제거 |
+
+추가 보강: `_validateContent`(malformed content → `unsupported-content`), 조상 frame 체인 lock/visible 전파, 독립 페이지 호스트 자기 id resolve, `placeGunActive` 가드(`reattachControllers`).
+
+### 9.12 호스트 통합 인계 (Phase B/MCP)
+
+- 공개 표면은 `EditManager.planPlaceGunItem(targetId, item)` / `placeGunItem(targetId, item)`이다. `targetId`는 frame/page id만 해석하고 테이블 셀은 컨트롤러 직접 호출로만 도달한다.
+- 사전 검증: `plan.ok === false`의 `reason` 6종과 `missingRoles`로 role 엄격성·충돌 정책을 호출자가 부과한다 (PG-A2/PG-A8). 엄격성이 필요하면 `missingRoles.length === 0`을 요구한다.
+- headless 배치는 `textChange`/`framePropertyChange`를 발생시킨다. 호스트 동기화·undo는 이 이벤트를 기준으로 처리한다.
+- element 계획의 `rect`는 clamp 완료 값이므로 Phase B는 재계산 없이 충돌 판정에 사용할 수 있다.
+- MCP JSON 입력은 TypeScript 타입을 우회하므로 `_validateContent`가 malformed content를 `unsupported-content`로 거부한다. `element`는 빈 프레임/frame-only 프레임에만 생성된다.
+- 호스트(예: `LayoutEditor`)를 headless로 대체할 때의 인계 사항:
+  - element는 `layoutAdd`를 발행하지 않으므로 호스트가 데이터 동기화·undo 스냅샷을 직접 수행해야 한다.
+  - `placeGunBefore`를 구독하는 자동 맞춤(예: `useAiFitLoop`)은 headless에서 트리거되지 않는다.
+  - 동일 UID 이미지/광고를 같은 프레임에 재주입하면 `contentUid` setter의 동일값 early-return으로 `framePropertyChange`가 발생하지 않는다 (클릭 경로와 동일).
+  - 페이지 가상화(park) 환경에서는 대상 페이지를 먼저 마운트해야 `unknown-target`을 피할 수 있다.

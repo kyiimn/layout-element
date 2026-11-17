@@ -1,5 +1,9 @@
 import type { TextStyle, ParagraphStyle } from "../style";
-import type { FrameData } from "../layout/frame.type";
+import type { FrameData, FrameRole } from "../layout/frame.type";
+import type { LayoutFrameElement } from "@/components/layout/frame.element";
+import type { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
+import type { LayoutPageElement } from "@/components/layout/page.element";
+import type { LayoutTableCellElement } from "@/components/layout/td.element";
 
 /**
  * Place Gun으로 장전할 컨텐츠의 종류.
@@ -188,4 +192,144 @@ export type PlaceGunAfterEventDetail = {
   frame: HTMLElement;
   /** 주입 성공 여부. 매칭 실패 시 `false`. */
   success: boolean;
+};
+/**
+ * Headless 배치가 받는 대상 요소.
+ *
+ * 문서 내 `x-layout-frame` / `x-layout-page` / `x-layout-td` 중 하나다.
+ * 공개 API(`EditManager.planPlaceGunItem`/`placeGunItem`)는 id 문자열만 받으므로
+ * 테이블 셀(id 없음)은 클릭 경로가 요소를 직접 전달할 때만 대상이 된다.
+ */
+export type PlaceGunTargetElement =
+  | LayoutFrameElement
+  | LayoutPageElement
+  | LayoutTableCellElement;
+
+/**
+ * 배치 모드 — 주입 분기의 기계 판독형 이름.
+ *
+ * `planItem`이 계산한 3-case 분기 결과를 호출자가 문자열로 판정할 수 있게 한다.
+ */
+export type PlaceGunPlaceMode =
+  | "article-group"    // 조상 group-article → 자손 title/body
+  | "article-role"     // 대상 role === title | body
+  | "article-fallback" // 그 외 → 첫 textFrame 본문
+  | "image-group"      // 조상 group-image → 자손 image/caption
+  | "image-role"       // 대상 role === image | caption
+  | "image-fallback"   // 그 외 → image 요소 + 캡션
+  | "ad-group"         // image와 동일 경로, subType 'ad'
+  | "ad-role"
+  | "ad-fallback"
+  | "style"
+  | "element"
+  | "unsupported";
+
+/**
+ * 계획 실패 사유.
+ *
+ * - `'unsupported-content'`: text/image/element/style 외 contentType
+ * - `'unsupported-target'`: resolve된 요소가 contentType 요구와 불일치
+ * - `'unknown-target'`: targetId resolve 실패
+ * - `'no-content-element'`: 대상에 주입 가능한 textFrame/image 요소가 없음
+ * - `'locked'`: 대상 frame `lock === true`
+ * - `'hidden'`: 대상 frame `visible === false`
+ */
+export type PlaceGunPlanFailureReason =
+  | "unsupported-content"
+  | "unsupported-target"
+  | "unknown-target"
+  | "no-content-element"
+  | "locked"
+  | "hidden";
+
+/**
+ * text/image plan의 주입 대상 한 건.
+ *
+ * `frame`은 주입으로 내용/`contentUid`가 갱신될 frame이고, `role`은 group/role
+ * 분기에서 판정된 역할이다. `contentKind`는 주입될 내용 종류를 나타낸다.
+ */
+export type PlaceGunPlanTarget = {
+  /** 주입 대상 frame. */
+  frame: LayoutFrameElement;
+  /** group/role 분기에서 판정된 역할. fallback 대상은 생략된다. */
+  role?: FrameRole;
+  /** 주입될 내용 종류. */
+  contentKind: "title" | "body" | "image" | "caption" | "fallback";
+};
+
+/**
+ * text/image plan이 공유하는 필드.
+ *
+ * `kind`만 다르고 나머지 계획 정보는 동일하다. 두 멤버를 분리해 `kind` 판별
+ * (discriminated union)이 정확히 동작하도록 한다.
+ */
+type PlaceGunInjectPlanBase = {
+  mode: PlaceGunPlaceMode;
+  /** group 모드일 때 조상 group frame. 호출자의 groupMember 중복 검사용. */
+  groupFrame?: LayoutFrameElement;
+  /** 주입될 (frame, role) 목록. 호출자는 frame.contentUid/groupMember를 읽어 충돌 판정. */
+  targets: PlaceGunPlanTarget[];
+  /** group 모드에서 주입 가능한 요소가 없는 role. 호출자의 requireRole 정책에 사용. */
+  missingRoles: FrameRole[];
+};
+
+/**
+ * `planItem` 결과 — 문서를 변경하지 않는다.
+ *
+ * `ok: true`인 경우 kind별로 계획 정보가 다르다.
+ *
+ * @example
+ * ```ts
+ * const plan = manager.planPlaceGunItem('frame-body', articleItem);
+ * if (plan.ok && plan.kind === 'text') {
+ *   // plan.targets: 주입될 frame 목록, plan.missingRoles: 누락 role
+ * }
+ * ```
+ */
+export type PlaceGunContentPlan =
+  | ({ ok: true; kind: "text" } & PlaceGunInjectPlanBase)
+  | ({ ok: true; kind: "image" } & PlaceGunInjectPlanBase)
+  | {
+      ok: true;
+      kind: "style";
+      mode: "style";
+      target: { frame: LayoutFrameElement; textFrame: LayoutTextFrameElement };
+    }
+  | {
+      ok: true;
+      kind: "element";
+      mode: "element";
+      container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement;
+      /** item.content.frameData를 컨테이너에 clamp한 생성 rect. */
+      rect: { left: number; top: number; width: number; height: number };
+      position: "static" | "absolute";
+    }
+  | {
+      ok: false;
+      reason: PlaceGunPlanFailureReason;
+      message: string;
+    };
+
+/**
+ * `placeItem` 결과 — 실제 주입/생성 후 반환한다.
+ *
+ * `placed === false`이면 문서는 변경되지 않았다.
+ */
+export type PlaceGunPlaceResult = {
+  /** 주입/생성 성공 여부. */
+  placed: boolean;
+  /** 배치한 컨텐츠 kind. */
+  kind: "text" | "image" | "element" | "style";
+  /** 원본 항목의 subType. */
+  subType: PlaceGunSubType;
+  /** 판정된 배치 모드. 실패 시 `'unsupported'`. */
+  mode: PlaceGunPlaceMode;
+  /** 원본 항목의 sourceId. */
+  sourceId: string;
+  /** 주입으로 갱신된 기존 프레임 id (contentUid가 기록된 프레임). */
+  affectedFrameIds: string[];
+  /** element 패턴으로 새로 생성된 프레임 id. */
+  createdFrameIds: string[];
+  /** plan에서 계산된 missingRoles 사본. */
+  missingRoles: FrameRole[];
 };

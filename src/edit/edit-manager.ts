@@ -18,7 +18,7 @@ import { clipRangeTotextFrame, computeThreadSelectionMaskRects, clampOffsetToThr
 import type { LayoutSelectionElement } from "@/components/edit/selection.element";
 import { SelectionRange } from "@/types/edit";
 import type { StorySelectionState } from "@/types/edit";
-import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail, ZIndexOrder, ZOrderChangeEventDetail, ZOrderChangeGroup } from "@/types/edit";
+import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, PlaceGunTargetElement, PlaceGunContentPlan, PlaceGunPlaceResult, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail, ZIndexOrder, ZOrderChangeEventDetail, ZOrderChangeGroup } from "@/types/edit";
 import type { StoryData } from "@/types";
 import type { DocumentData, LockupData, LockupValidationResult, FramePosition } from "@/types";
 import { normalizeDocumentData } from "@/types";
@@ -518,7 +518,10 @@ export class EditManager {
     if (this._layoutEditController) {
       this._layoutEditController.attach();
     }
-    if (this._placeGunController) {
+    // 장전/활성 상태에서만 재부착한다 — headless(plan/place)가 지연 생성한
+    // 컨트롤러를 큐가 비어 있는데도 attach하면 커서가 copy로 바뀌고
+    // mousemove 리스너가 남는다.
+    if (this._placeGunController && this.placeGunActive) {
       this._placeGunController.attach();
     }
   }
@@ -5883,6 +5886,91 @@ export class EditManager {
     this._syncPlaceGunController();
     this._dispatchPlaceGunChange();
     return item ?? null;
+  }
+
+  /**
+   * Place Gun 배치 계획을 계산한다. 문서를 변경하지 않는다.
+   *
+   * `targetId`를 이 문서에서 resolve한 뒤 컨트롤러에 위임한다. 프레임/페이지 id만
+   * 해석하며(테이블 셀은 id가 없다), contentType과 대상 종류가 맞지 않으면
+   * `ok: false` + `unsupported-target`을 반환한다.
+   *
+   * @param targetId - 대상 프레임(또는 element 패턴의 컨테이너) id
+   * @param item - 배치할 PlaceGun 항목
+   * @returns 계획. resolve 실패·role/요소 상태에 따라 ok=false 사유를 반환
+   * @throws 없음 — 실패는 `ok: false` 사유로 반환한다
+   * @example
+   * ```ts
+   * const plan = manager.planPlaceGunItem('frame-body', articleItem);
+   * if (plan.ok && plan.kind === 'text' && plan.missingRoles.length > 0) {
+   *   // role 누락 — 호출자 정책에 따라 거부
+   * }
+   * ```
+   */
+  planPlaceGunItem(targetId: string, item: PlaceGunItem): PlaceGunContentPlan {
+    const target = this._resolvePlaceGunTarget(targetId);
+    if (target === null) {
+      return { ok: false, reason: 'unknown-target', message: `Unknown target: ${targetId}` };
+    }
+    if (!this._placeGunController) {
+      this._placeGunController = new PlaceGunController(this);
+    }
+    return this._placeGunController.planItem(target, item);
+  }
+
+  /**
+   * Place Gun 배치를 수행한다. 큐 소비·커서 변경·이벤트 발행을 하지 않는다.
+   *
+   * headless 호출자는 사람의 Place Gun 큐를 침범하지 않는다 — `placeGunItems`,
+   * `placeGunBefore`/`placeGunAfter`, `layoutAdd`, 커서는 모두 클릭 경로 소유다.
+   *
+   * @param targetId - 대상 프레임(또는 element 패턴의 컨테이너) id
+   * @param item - 배치할 PlaceGun 항목
+   * @returns 주입 결과. `placed === false`면 문서는 변경되지 않았다
+   * @throws 없음 — 실패는 `placed: false`로 반환한다
+   * @example
+   * ```ts
+   * const result = manager.placeGunItem('frame-body', articleItem);
+   * if (result.placed) {
+   *   // result.affectedFrameIds: contentUid가 기록된 frame id
+   * }
+   * ```
+   */
+  placeGunItem(targetId: string, item: PlaceGunItem): PlaceGunPlaceResult {
+    const kind: PlaceGunPlaceResult['kind'] =
+      item.contentType === 'text' ? 'text'
+      : item.contentType === 'image' ? 'image'
+      : item.contentType === 'element' ? 'element'
+      : 'style';
+
+    const target = this._resolvePlaceGunTarget(targetId);
+    if (target === null) {
+      return {
+        placed: false, kind, subType: item.subType, mode: 'unsupported',
+        sourceId: item.sourceId, affectedFrameIds: [], createdFrameIds: [], missingRoles: [],
+      };
+    }
+    if (!this._placeGunController) {
+      this._placeGunController = new PlaceGunController(this);
+    }
+    return this._placeGunController.placeItem(target, item);
+  }
+
+  /**
+   * `targetId`를 문서에서 프레임 또는 페이지 요소로 resolve한다.
+   *
+   * @param targetId - 대상 id
+   * @returns resolve된 요소. 실패 시 `null`
+   * @throws 없음 — 미존재 id는 `null`로 반환한다
+   */
+  private _resolvePlaceGunTarget(targetId: string): PlaceGunTargetElement | null {
+    // 독립 페이지 호스트는 자기 자신이 조회 루트라 querySelector로 잡히지 않는다.
+    if (this.pageEl instanceof LayoutPageElement && this.pageEl.id === targetId) {
+      return this.pageEl;
+    }
+    const el = this.pageEl.querySelector(`#${CSS.escape(targetId)}`);
+    if (el instanceof LayoutFrameElement || el instanceof LayoutPageElement) return el;
+    return null;
   }
 
   /**

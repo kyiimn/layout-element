@@ -15,8 +15,7 @@
     import "/src/index.ts";
     import { ColorRegistry } from "/src/resource/color-registry";
     import { FontLoader } from "/src/resource/font-loader";
-    import { anchorDelta } from "/src/utils/host-transform";
-    import { inverseRotateDelta, isTranslationOnly, effectiveRotationDeg, rotationAboutCenterTransform } from "/src/engine/affine-transform";
+    import { anchorDelta, inverseRotateDelta, isTranslationOnly, effectiveRotationDeg, rotationAboutCenterTransform } from "/src/engine/affine-transform";
 
     // v2 검증용 순수 함수 노출 (page.evaluate 접근)
     window.__rotV2 = { anchorDelta, inverseRotateDelta, isTranslationOnly, effectiveRotationDeg, rotationAboutCenterTransform };

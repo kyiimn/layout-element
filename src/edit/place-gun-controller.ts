@@ -6,8 +6,26 @@ import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer, appendBylineToBody, snapMmToGrid, screenPointToContainerMm } from "@/utils";
 import { DEFAULT_IMAGE_DPI, Z_INDEX_INSERT_PREVIEW, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT } from "@/constants";
-import type { PlaceGunItem, ArticleContent, ImageContent, ElementPatternContent, StylePatternContent } from "@/types/edit";
-import type { FrameData } from "@/types/layout/frame.type";
+import type {
+  PlaceGunItem,
+  ArticleContent,
+  ImageContent,
+  ElementPatternContent,
+  StylePatternContent,
+  PlaceGunTargetElement,
+  PlaceGunContentPlan,
+  PlaceGunPlaceMode,
+  PlaceGunPlaceResult,
+  PlaceGunPlanTarget,
+} from "@/types/edit";
+import type { FrameData, FrameRole } from "@/types/layout/frame.type";
+
+/** 잠김/숨김으로 인한 배치 거부 사유. */
+type PlaceGunAvailabilityError = {
+  ok: false;
+  reason: 'locked' | 'hidden';
+  message: string;
+};
 
 /**
  * Place Gun 클릭 배치를 관리하는 컨트롤러.
@@ -84,10 +102,726 @@ export class PlaceGunController {
   }
 
   /**
+   * 배치 계획을 계산한다. 문서를 변경하지 않는다.
+   *
+   * 컨텐츠 타입별 plan 헬퍼로 위임하며, `subType === 'ad'`인 image 항목은
+   * mode를 `ad-*`로 치환한다 (주입 경로는 image와 동일). content 형태가
+   * 계약과 다르면 `unsupported-content`로 반환한다 (JS/MCP 입력 방어).
+   *
+   * @param target - resolve된 대상 요소 (클릭 경로가 전달)
+   * @param item - 배치할 PlaceGun 항목
+   * @returns 계획. 대상/role/요소 상태에 따라 ok=false 사유를 반환
+   * @throws 없음 — 실패는 `ok: false` 사유로 반환한다
+   * @example
+   * ```ts
+   * const plan = controller.planItem(frame, articleItem);
+   * if (plan.ok && plan.kind === 'text' && plan.missingRoles.length > 0) {
+   *   // role 누락 — 호출자 정책에 따라 거부
+   * }
+   * ```
+   */
+  planItem(target: PlaceGunTargetElement, item: PlaceGunItem): PlaceGunContentPlan {
+    const invalid = this._validateContent(item);
+    if (invalid !== null) {
+      return { ok: false, reason: 'unsupported-content', message: invalid };
+    }
+    switch (item.contentType) {
+      case 'element':
+        return this._planElement(target, item);
+      case 'style':
+        return this._planStyle(target);
+      case 'text':
+        return this._planArticle(target);
+      case 'image': {
+        const plan = this._planImageOrAd(target);
+        // subType 'ad'면 mode를 ad-*로 치환한다 (주입 경로는 image와 동일)
+        if (plan.ok && plan.kind === 'image' && item.subType === 'ad') {
+          return { ...plan, mode: plan.mode.replace('image', 'ad') as PlaceGunPlaceMode };
+        }
+        return plan;
+      }
+      default:
+        return {
+          ok: false,
+          reason: 'unsupported-content',
+          message: `Unsupported contentType: ${item.contentType}`,
+        };
+    }
+  }
+
+  /**
+   * PlaceGun item의 content 형태를 런타임 검증한다.
+   *
+   * TypeScript 타입은 컴파일 타임만 보장하므로, JS 호스트나 MCP(Phase B)의
+   * JSON 입력이 `frameData` 없는 element 항목 등을 보내면 주입 단계에서
+   * TypeError가 난다. 여기서 먼저 걸러 `unsupported-content`로 반환한다.
+   *
+   * @param item - 배치할 PlaceGun 항목
+   * @returns 오류 메시지. 정상이면 `null`
+   * @throws 없음
+   */
+  private _validateContent(item: PlaceGunItem): string | null {
+    const isRecord = (value: unknown): value is Record<string, unknown> =>
+      typeof value === 'object' && value !== null;
+    const isString = (value: unknown): value is string => typeof value === 'string';
+    const isFiniteNumber = (value: unknown): value is number =>
+      typeof value === 'number' && Number.isFinite(value);
+
+    const content: unknown = item.content;
+    if (!isRecord(content)) return `content must be an object: ${item.contentType}`;
+
+    switch (item.contentType) {
+      case 'text':
+        if (!isString(content.uid) || !isString(content.title) || !isString(content.body)) {
+          return 'article content requires uid/title/body strings';
+        }
+        if (content.byline !== undefined && !isString(content.byline)) {
+          return 'article byline must be a string';
+        }
+        return null;
+      case 'image':
+        if (!isString(content.uid) || !isString(content.url) || !isString(content.caption)) {
+          return 'image content requires uid/url/caption strings';
+        }
+        if (!isFiniteNumber(content.width) || !isFiniteNumber(content.height)) {
+          return 'image content requires finite width/height';
+        }
+        return null;
+      case 'element': {
+        const frameData = content.frameData;
+        if (
+          !isRecord(frameData)
+          || !isFiniteNumber(frameData.left)
+          || !isFiniteNumber(frameData.top)
+          || !isFiniteNumber(frameData.width)
+          || !isFiniteNumber(frameData.height)
+        ) {
+          return 'element content requires frameData with finite left/top/width/height';
+        }
+        if (content.position !== 'static' && content.position !== 'absolute') {
+          return 'element content requires position "static" or "absolute"';
+        }
+        return null;
+      }
+      case 'style':
+        if (!isRecord(content.textStyle) || !isRecord(content.paragraphStyle)) {
+          return 'style content requires textStyle/paragraphStyle objects';
+        }
+        return null;
+      default:
+        return null;
+    }
+  }
+
+  /**
+   * frame이 배치 대상으로 사용 가능한지 검사한다.
+   *
+   * 대상 자신뿐 아니라 조상 frame 체인까지 검사한다. 잠기거나 숨겨진
+   * 컨테이너의 자식을 직접 타깃팅해도 그 서브트리는 변경할 수 없다.
+   *
+   * @param frame - 검사할 frame
+   * @returns 잠김/숨김 실패 계획. 사용 가능하면 `null`
+   * @throws 없음
+   */
+  private _frameAvailabilityError(frame: LayoutFrameElement): PlaceGunAvailabilityError | null {
+    const local = this._localFrameAvailabilityError(frame);
+    if (local !== null) return local;
+    return this._ancestorAvailabilityError(frame);
+  }
+
+  /**
+   * frame 자신의 잠김/숨김만 검사한다.
+   *
+   * @param frame - 검사할 frame
+   * @returns 잠김/숨김 실패 계획. 사용 가능하면 `null`
+   * @throws 없음
+   */
+  private _localFrameAvailabilityError(frame: LayoutFrameElement): PlaceGunAvailabilityError | null {
+    if (frame.lock) {
+      return { ok: false, reason: 'locked', message: `Target frame is locked: ${frame.id}` };
+    }
+    if (frame.visible === false) {
+      return { ok: false, reason: 'hidden', message: `Target frame is hidden: ${frame.id}` };
+    }
+    return null;
+  }
+
+  /**
+   * 대상의 조상 frame 체인에서 잠김/숨김을 검사한다.
+   *
+   * @param target - 검사할 대상 요소 (frame/page/table cell)
+   * @returns 조상 잠김/숨김 실패 계획. 없으면 `null`
+   * @throws 없음
+   */
+  private _ancestorAvailabilityError(target: PlaceGunTargetElement): PlaceGunAvailabilityError | null {
+    let current: Element | null = target.parentElement;
+    while (current) {
+      if (current instanceof LayoutFrameElement) {
+        const local = this._localFrameAvailabilityError(current);
+        if (local !== null) return local;
+      }
+      current = current.parentElement;
+    }
+    return null;
+  }
+
+  /**
+   * group 자손 frame이 text 주입 대상으로 유효한지 검사한다.
+   *
+   * 잠김/숨김 frame은 주입 대상에서 제외한다 (잠금 트리 무변경 계약).
+   *
+   * @param frame - 검사할 후보 frame. 없으면 `null`
+   * @returns 주입 가능 여부
+   * @throws 없음
+   */
+  private _isInjectableTextFrame(frame: LayoutFrameElement | null): frame is LayoutFrameElement {
+    return frame !== null
+      && !frame.lock
+      && frame.visible !== false
+      && this._findTextFrameInFrame(frame) !== null;
+  }
+
+  /**
+   * group 자손 frame이 image 주입 대상으로 유효한지 검사한다.
+   *
+   * @param frame - 검사할 후보 frame. 없으면 `null`
+   * @returns 주입 가능 여부
+   * @throws 없음
+   */
+  private _isInjectableImageFrame(frame: LayoutFrameElement | null): frame is LayoutFrameElement {
+    return frame !== null
+      && !frame.lock
+      && frame.visible !== false
+      && this._findImageInFrame(frame) !== null;
+  }
+
+  /**
+   * 기사(text) 배치 계획 — role 3-case.
+   *
+   * 대상 자신이 `group-article`이면 그 그룹으로 취급하고, 아니면 조상 그룹을 찾는다.
+   * 그룹/자손 중 잠기거나 숨겨진 frame은 주입 대상에서 제외한다.
+   *
+   * @param target - 대상 요소 (frame이어야 함)
+   * @returns 계획. article-group / article-role / article-fallback
+   * @throws 없음 — 실패는 `ok: false` 사유로 반환한다
+   */
+  private _planArticle(target: PlaceGunTargetElement): PlaceGunContentPlan {
+    if (!(target instanceof LayoutFrameElement)) {
+      return { ok: false, reason: 'unsupported-target', message: 'Article placement requires a frame target' };
+    }
+    const targetError = this._frameAvailabilityError(target);
+    if (targetError !== null) return targetError;
+
+    const groupArticle = target.role === 'group-article'
+      ? target
+      : this._findAncestorByRole(target, 'group-article');
+    if (groupArticle) {
+      const groupError = this._frameAvailabilityError(groupArticle);
+      if (groupError !== null) return groupError;
+
+      const targets: PlaceGunPlanTarget[] = [];
+      const missingRoles: FrameRole[] = [];
+
+      const titleFrame = this._findDescendantFrameByRole(groupArticle, 'title');
+      if (this._isInjectableTextFrame(titleFrame)) {
+        targets.push({ frame: titleFrame, role: 'title', contentKind: 'title' });
+      } else {
+        missingRoles.push('title');
+      }
+
+      const bodyFrame = this._findDescendantFrameByRole(groupArticle, 'body');
+      if (this._isInjectableTextFrame(bodyFrame)) {
+        targets.push({ frame: bodyFrame, role: 'body', contentKind: 'body' });
+      } else {
+        missingRoles.push('body');
+      }
+
+      if (targets.length === 0) {
+        return {
+          ok: false,
+          reason: 'no-content-element',
+          message: `group-article has no injectable title/body frames: ${groupArticle.id}`,
+        };
+      }
+      return { ok: true, kind: 'text', mode: 'article-group', groupFrame: groupArticle, targets, missingRoles };
+    }
+
+    const role = target.role;
+    if (role === 'title' || role === 'body') {
+      if (this._findTextFrameInFrame(target) === null) {
+        return { ok: false, reason: 'no-content-element', message: `Role ${role} frame has no text frame: ${target.id}` };
+      }
+      return {
+        ok: true, kind: 'text', mode: 'article-role',
+        targets: [{ frame: target, role, contentKind: role }], missingRoles: [],
+      };
+    }
+
+    if (this._findTextFrameInFrame(target) === null) {
+      return { ok: false, reason: 'no-content-element', message: `Frame has no text frame: ${target.id}` };
+    }
+    return {
+      ok: true, kind: 'text', mode: 'article-fallback',
+      targets: [{ frame: target, contentKind: 'fallback' }], missingRoles: [],
+    };
+  }
+
+  /**
+   * 이미지/광고(image) 배치 계획 — role 3-case.
+   *
+   * mode는 항상 `image-*`를 반환한다. `subType === 'ad'`의 mode 치환은 `planItem`이 수행한다.
+   * 대상 자신이 `group-image`이면 그 그룹으로 취급한다.
+   *
+   * @param target - 대상 요소 (frame이어야 함)
+   * @returns 계획. image-group / image-role / image-fallback
+   * @throws 없음 — 실패는 `ok: false` 사유로 반환한다
+   */
+  private _planImageOrAd(target: PlaceGunTargetElement): PlaceGunContentPlan {
+    if (!(target instanceof LayoutFrameElement)) {
+      return { ok: false, reason: 'unsupported-target', message: 'Image placement requires a frame target' };
+    }
+    const targetError = this._frameAvailabilityError(target);
+    if (targetError !== null) return targetError;
+
+    const groupImage = target.role === 'group-image'
+      ? target
+      : this._findAncestorByRole(target, 'group-image');
+    if (groupImage) {
+      const groupError = this._frameAvailabilityError(groupImage);
+      if (groupError !== null) return groupError;
+
+      const targets: PlaceGunPlanTarget[] = [];
+      const missingRoles: FrameRole[] = [];
+
+      const imageFrame = this._findDescendantFrameByRole(groupImage, 'image');
+      if (this._isInjectableImageFrame(imageFrame)) {
+        targets.push({ frame: imageFrame, role: 'image', contentKind: 'image' });
+      } else {
+        missingRoles.push('image');
+      }
+
+      const captionFrame = this._findDescendantFrameByRole(groupImage, 'caption');
+      if (this._isInjectableTextFrame(captionFrame)) {
+        targets.push({ frame: captionFrame, role: 'caption', contentKind: 'caption' });
+      } else {
+        missingRoles.push('caption');
+      }
+
+      if (targets.length === 0) {
+        return {
+          ok: false,
+          reason: 'no-content-element',
+          message: `group-image has no injectable image/caption frames: ${groupImage.id}`,
+        };
+      }
+      return { ok: true, kind: 'image', mode: 'image-group', groupFrame: groupImage, targets, missingRoles };
+    }
+
+    const role = target.role;
+    if (role === 'image') {
+      if (this._findImageInFrame(target) === null) {
+        return { ok: false, reason: 'no-content-element', message: `Role image frame has no image element: ${target.id}` };
+      }
+      return {
+        ok: true, kind: 'image', mode: 'image-role',
+        targets: [{ frame: target, role: 'image', contentKind: 'image' }], missingRoles: [],
+      };
+    }
+    if (role === 'caption') {
+      if (this._findTextFrameInFrame(target) === null) {
+        return { ok: false, reason: 'no-content-element', message: `Role caption frame has no text frame: ${target.id}` };
+      }
+      return {
+        ok: true, kind: 'image', mode: 'image-role',
+        targets: [{ frame: target, role: 'caption', contentKind: 'caption' }], missingRoles: [],
+      };
+    }
+
+    // fallback: image 요소 우선, 없으면 textFrame 캡션
+    if (this._findImageInFrame(target) !== null) {
+      return {
+        ok: true, kind: 'image', mode: 'image-fallback',
+        targets: [{ frame: target, contentKind: 'image' }], missingRoles: [],
+      };
+    }
+    if (this._findTextFrameInFrame(target) !== null) {
+      return {
+        ok: true, kind: 'image', mode: 'image-fallback',
+        targets: [{ frame: target, contentKind: 'fallback' }], missingRoles: [],
+      };
+    }
+    return { ok: false, reason: 'no-content-element', message: `Frame has no image or text element: ${target.id}` };
+  }
+
+  /**
+   * 스타일 패턴 배치 계획.
+   *
+   * @param target - 대상 요소 (frame이어야 함)
+   * @returns 계획. 대상 frame 내 첫 textFrame
+   * @throws 없음 — 실패는 `ok: false` 사유로 반환한다
+   */
+  private _planStyle(target: PlaceGunTargetElement): PlaceGunContentPlan {
+    if (!(target instanceof LayoutFrameElement)) {
+      return { ok: false, reason: 'unsupported-target', message: 'Style placement requires a frame target' };
+    }
+    const targetError = this._frameAvailabilityError(target);
+    if (targetError !== null) return targetError;
+    const textFrame = this._findTextFrameInFrame(target);
+    if (textFrame === null) {
+      return { ok: false, reason: 'no-content-element', message: `Frame has no text frame: ${target.id}` };
+    }
+    return { ok: true, kind: 'style', mode: 'style', target: { frame: target, textFrame } };
+  }
+
+  /**
+   * element 패턴 배치 계획 — item content의 frameData를 컨테이너에 clamp.
+   *
+   * 위치는 item content에서 온다 (클릭 경로가 패치 / headless는 패턴 저장 위치).
+   * 분기 순서는 기존 동작을 유지한다: `absolute`가 항상 우선이고, 테이블 셀의
+   * `static`만 1×1 셀 채움으로 고정된다.
+   *
+   * 컨테이너 안전 가드는 클릭 경로(`_findPatternContainer`)와 동일하다:
+   * 테이블 콘텐츠 프레임과 비-frame 자식을 가진 프레임, 내용이 있는 static 셀은 거부한다.
+   *
+   * @param target - 컨테이너 (frame / page / table cell)
+   * @param item - 배치할 PlaceGun 항목
+   * @returns 계획. clamp 완료된 생성 rect
+   * @throws 없음 — 실패는 `ok: false` 사유로 반환한다
+   */
+  private _planElement(target: PlaceGunTargetElement, item: PlaceGunItem): PlaceGunContentPlan {
+    const content = item.content as ElementPatternContent;
+    const { frameData, position } = content;
+
+    if (target instanceof LayoutFrameElement) {
+      const targetError = this._frameAvailabilityError(target);
+      if (targetError !== null) return targetError;
+      if (target.contentType === 'table' || target.items.some((child) => child.type !== 'frame')) {
+        return {
+          ok: false,
+          reason: 'unsupported-target',
+          message: `Element pattern requires an empty frame or frame-only container: ${target.id}`,
+        };
+      }
+    } else {
+      const ancestorError = this._ancestorAvailabilityError(target);
+      if (ancestorError !== null) return ancestorError;
+      if (target instanceof LayoutTableCellElement && position === 'static' && target.items.length > 0) {
+        return {
+          ok: false,
+          reason: 'unsupported-target',
+          message: `Static element pattern requires an empty table cell: ${target.id}`,
+        };
+      }
+    }
+
+    let rect: { left: number; top: number; width: number; height: number };
+    if (position === 'absolute') {
+      const clamped = clampAbsoluteToContainer(target, frameData.left, frameData.top, frameData.width, frameData.height);
+      rect = { left: clamped.left, top: clamped.top, width: clamped.width, height: clamped.height };
+    } else if (target instanceof LayoutTableCellElement) {
+      // 기존 동작 유지: static 셀 컨테이너는 항상 1x1
+      rect = { left: 0, top: 0, width: 1, height: 1 };
+    } else {
+      const clamped = clampStaticToContainer(target, frameData.left, frameData.top, frameData.width, frameData.height);
+      rect = { left: clamped.left, top: clamped.top, width: clamped.width, height: clamped.height };
+    }
+
+    return { ok: true, kind: 'element', mode: 'element', container: target, rect, position };
+  }
+
+  /**
+   * 계획에 따라 실제 주입/생성을 수행한다.
+   *
+   * 큐 소비, 커서 변경, `placeGunBefore`/`placeGunAfter` 발행, `layoutAdd` 발행,
+   * 클릭 억제를 하지 않는다. 주입은 `planItem`이 계산한 targets를 그대로 소비하므로
+   * 판정(3-case 탐색)은 계획 단일 소스에서만 수행된다.
+   *
+   * @param target - resolve된 대상 요소 (클릭 경로가 전달)
+   * @param item - 배치할 PlaceGun 항목
+   * @returns 주입 결과. `placed === false`면 문서는 변경되지 않았다
+   * @throws 없음 — 실패는 `placed: false`로 반환한다
+   * @example
+   * ```ts
+   * const result = controller.placeItem(frame, articleItem);
+   * if (result.placed) {
+   *   // result.affectedFrameIds: contentUid가 기록된 frame id
+   * }
+   * ```
+   */
+  placeItem(target: PlaceGunTargetElement, item: PlaceGunItem): PlaceGunPlaceResult {
+    const kind: PlaceGunPlaceResult['kind'] =
+      item.contentType === 'text' ? 'text'
+      : item.contentType === 'image' ? 'image'
+      : item.contentType === 'element' ? 'element'
+      : 'style';
+
+    const plan = this.planItem(target, item);
+    if (!plan.ok) return this._unsupportedResult(kind, item);
+
+    if (plan.kind === 'element') {
+      const zIndex = this._getNextZIndex(plan.container);
+      const content = item.content as ElementPatternContent;
+      const newFrameData: FrameData = {
+        ...content.frameData,
+        left: plan.rect.left,
+        top: plan.rect.top,
+        width: plan.rect.width,
+        height: plan.rect.height,
+        zIndex,
+      };
+      const newFrameEl = plan.container.appendChildData(newFrameData) as LayoutFrameElement;
+      const createdFrameIds = newFrameEl instanceof LayoutFrameElement && newFrameEl.id !== '' ? [newFrameEl.id] : [];
+      return {
+        placed: true, kind, subType: item.subType, mode: 'element',
+        sourceId: item.sourceId, affectedFrameIds: [], createdFrameIds,
+        missingRoles: [],
+      };
+    }
+
+    if (plan.kind === 'text') {
+      this._applyTextPlan(plan, item.content as ArticleContent);
+      return {
+        placed: true, kind, subType: item.subType, mode: plan.mode,
+        sourceId: item.sourceId,
+        affectedFrameIds: plan.targets
+          .map((planTarget) => planTarget.frame.id)
+          .filter((id) => id !== ''),
+        createdFrameIds: [],
+        missingRoles: plan.missingRoles,
+      };
+    }
+
+    if (plan.kind === 'image') {
+      this._applyImagePlan(plan, item.content as ImageContent);
+      return {
+        placed: true, kind, subType: item.subType, mode: plan.mode,
+        sourceId: item.sourceId,
+        affectedFrameIds: plan.targets
+          .map((planTarget) => planTarget.frame.id)
+          .filter((id) => id !== ''),
+        createdFrameIds: [],
+        missingRoles: plan.missingRoles,
+      };
+    }
+
+    const { frame, textFrame } = plan.target;
+    this._applyStyleToTextFrame(textFrame, item);
+    return {
+      placed: true, kind, subType: item.subType, mode: 'style',
+      sourceId: item.sourceId, affectedFrameIds: [frame.id], createdFrameIds: [],
+      missingRoles: [],
+    };
+  }
+
+  /**
+   * text 계획을 문서에 적용한다.
+   *
+   * @param plan - `kind: 'text'` 계획
+   * @param article - 기사 content
+   * @throws 없음
+   */
+  private _applyTextPlan(
+    plan: Extract<PlaceGunContentPlan, { ok: true; kind: 'text' }>,
+    article: ArticleContent,
+  ): void {
+    const bodyWithByline = appendBylineToBody(article.body, article.byline);
+    for (const planTarget of plan.targets) {
+      const textFrame = this._findTextFrameInFrame(planTarget.frame);
+      if (textFrame === null) continue;
+      const text = planTarget.contentKind === 'title' ? article.title : bodyWithByline;
+      this._injectText(textFrame, text);
+      planTarget.frame.contentUid = article.uid;
+      planTarget.frame.requestRerenderAffectedTextFrames();
+    }
+    if (plan.groupFrame) this._addGroupMember(plan.groupFrame, article.uid);
+  }
+
+  /**
+   * image 계획을 문서에 적용한다.
+   *
+   * @param plan - `kind: 'image'` 계획
+   * @param image - 이미지/광고 content
+   * @throws 없음
+   */
+  private _applyImagePlan(
+    plan: Extract<PlaceGunContentPlan, { ok: true; kind: 'image' }>,
+    image: ImageContent,
+  ): void {
+    for (const planTarget of plan.targets) {
+      if (planTarget.contentKind === 'image') {
+        const imageEl = this._findImageInFrame(planTarget.frame);
+        if (imageEl === null) continue;
+        this._applyImageToElement(imageEl, image, planTarget.frame);
+      } else {
+        const textFrame = this._findTextFrameInFrame(planTarget.frame);
+        if (textFrame === null) continue;
+        this._injectText(textFrame, image.caption);
+      }
+      planTarget.frame.contentUid = image.uid;
+      planTarget.frame.requestRerenderAffectedTextFrames();
+    }
+    if (plan.groupFrame) this._addGroupMember(plan.groupFrame, image.uid);
+  }
+
+  /**
+   * group frame의 `groupMember`에 UID를 중복 없이 추가한다.
+   *
+   * @param groupFrame - group-article / group-image frame
+   * @param uid - 추가할 컨텐츠 UID
+   * @throws 없음
+   */
+  private _addGroupMember(groupFrame: LayoutFrameElement, uid: string): void {
+    const members = groupFrame.groupMember;
+    if (!members.includes(uid)) {
+      groupFrame.groupMember = [...members, uid];
+    }
+  }
+
+  /**
+   * textFrame에 스타일 패턴을 적용한다.
+   *
+   * @param textFrame - 대상 textFrame (계획이 이미 resolve함)
+   * @param item - 스타일 패턴 항목
+   * @throws 없음
+   */
+  private _applyStyleToTextFrame(textFrame: LayoutTextFrameElement, item: PlaceGunItem): void {
+    const content = item.content as StylePatternContent;
+    const data = textFrame.data;
+    textFrame.data = {
+      ...data,
+      textStyle: { ...data.textStyle, ...content.textStyle },
+      paragraphStyle: { ...data.paragraphStyle, ...content.paragraphStyle },
+    };
+    textFrame.markStructureChangedAndRender();
+    this._manager.notifyTextChange(textFrame);
+  }
+
+  /**
+   * 실패 결과를 생성한다.
+   *
+   * @param kind - 컨텐츠 kind
+   * @param item - 원본 항목
+   * @param missingRoles - 계획에서 계산된 누락 role (있으면)
+   * @returns `placed: false` 결과
+   * @throws 없음
+   */
+  private _unsupportedResult(
+    kind: PlaceGunPlaceResult['kind'],
+    item: PlaceGunItem,
+    missingRoles: FrameRole[] = [],
+  ): PlaceGunPlaceResult {
+    return {
+      placed: false, kind, subType: item.subType, mode: 'unsupported',
+      sourceId: item.sourceId, affectedFrameIds: [], createdFrameIds: [], missingRoles,
+    };
+  }
+
+  /**
+   * element 패턴 item의 복제본에 클릭 위치를 패치한다.
+   *
+   * 큐의 원본 item은 불변으로 남는다(재배치 가능성). position 모드에 따라
+   * static이면 `_mmToStatic`으로 스냅, absolute이면 mm 그대로다.
+   *
+   * @param item - 원본 PlaceGun 항목
+   * @param container - 클릭 위치의 주입 컨테이너
+   * @param event - mousedown 이벤트
+   * @returns 위치가 패치된 item 복제본
+   * @throws 없음
+   * @example
+   * ```ts
+   * const patched = this._patchElementItemPosition(item, container, event);
+   * this.placeItem(container, patched); // 큐 원본의 frameData.left는 불변
+   * ```
+   */
+  private _patchElementItemPosition(
+    item: PlaceGunItem,
+    container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement,
+    event: MouseEvent,
+  ): PlaceGunItem {
+    const content = item.content as ElementPatternContent;
+    const { left: leftMm, top: topMm } = this._screenToContainerMm(
+      event.clientX, event.clientY, container,
+    );
+    let left: number;
+    let top: number;
+    if (content.position === 'absolute') {
+      left = leftMm;
+      top = topMm;
+    } else if (container instanceof LayoutTableCellElement) {
+      left = 0;
+      top = 0;
+    } else {
+      const snapped = this._mmToStatic(leftMm, topMm, container);
+      left = snapped.left;
+      top = snapped.top;
+    }
+    return {
+      ...item,
+      content: {
+        ...content,
+        frameData: { ...content.frameData, left, top },
+      },
+    };
+  }
+
+  /**
+   * 클릭 이벤트로 element 패턴을 배치한다.
+   *
+   * 컨테이너 탐색 → 위치 패치 → `placeItem` 순서로 수행하며, 두 클릭 핸들러가
+   * 공유한다. 컨테이너를 찾지 못하면 `placed: false` 결과를 반환한다.
+   *
+   * @param item - element 항목
+   * @param event - mousedown 이벤트
+   * @returns 배치 결과와 사용된 컨테이너
+   * @throws 없음
+   */
+  private _placeElementFromEvent(
+    item: PlaceGunItem,
+    event: MouseEvent,
+  ): {
+    result: PlaceGunPlaceResult;
+    container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement | null;
+  } {
+    const content = item.content as ElementPatternContent;
+    const container = this._findPatternContainer(
+      event.clientX, event.clientY,
+      content.position, content.frameData.width, content.frameData.height,
+    );
+    if (container === null) {
+      return { result: this._unsupportedResult('element', item), container: null };
+    }
+    return {
+      result: this.placeItem(container, this._patchElementItemPosition(item, container, event)),
+      container,
+    };
+  }
+
+  /**
+   * `placeItem`이 생성한 프레임에 `layoutAdd` 이벤트를 발행한다.
+   *
+   * `layoutAdd` 발행은 클릭 경로의 책임이다 — headless `placeItem`은 발행하지 않는다.
+   *
+   * @param result - placeItem 결과 (`createdFrameIds` 포함)
+   * @param container - 주입 컨테이너
+   * @throws 없음
+   */
+  private _dispatchLayoutAddForCreated(
+    result: PlaceGunPlaceResult,
+    container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement,
+  ): void {
+    for (const frameId of result.createdFrameIds) {
+      const created = this._manager.pageEl.querySelector(`#${CSS.escape(frameId)}`);
+      if (created instanceof LayoutFrameElement) {
+        this._manager._dispatchLayoutAdd({ element: created, container, source: 'insert' });
+      }
+    }
+  }
+
+  /**
    * document 빈 공간의 mousedown 이벤트를 처리하여 element 패턴 항목을 주입한다.
    *
    * element 항목만 처리하며, 다른 contentType은 무시한다.
-   * 클릭 위치를 document 내부 mm 좌표로 변환하여 새 frame를 생성한다.
+   * 배치 성공 후에만 큐 항목을 소비한다 — 실패 시 항목은 큐에 남는다.
    *
    * @param doc - mousedown이 발생한 document 요소
    * @param event - mousedown 이벤트
@@ -112,10 +846,19 @@ export class PlaceGunController {
 
     manager._dispatchPlaceGunBefore(nextItem, doc);
 
-    const item = manager._consumePlaceGunItem();
-    if (!item) return false;
+    const item = nextItem;
+    const { result, container } = this._placeElementFromEvent(item, event);
 
-    this._injectElementPattern(item, event);
+    if (!result.placed || container === null) {
+      manager._dispatchPlaceGunAfter(item, doc, false);
+      manager._suppressLayoutClick();
+      return false;
+    }
+
+    manager._consumePlaceGunItem();
+
+    // layoutAdd 발행은 클릭 경로의 책임 (기존 동작 보존)
+    this._dispatchLayoutAddForCreated(result, container);
 
     manager._dispatchPlaceGunAfter(item, doc, true);
 
@@ -153,118 +896,34 @@ export class PlaceGunController {
     // 주입 성공을 **소비 이전**에 확정한다 — 실패 경로에서 먼저 소비하면 항목이
     // 소실되고, 성공 이벤트를 그대로 발행하면 거짓 성공이 된다.
     const item = nextItem;
-    let injected: boolean;
-    if (item.contentType === 'text') {
-      injected = this._injectArticle(frame, item);
-    } else if (item.contentType === 'element') {
-      injected = this._injectElementPattern(item, event);
-    } else if (item.contentType === 'style') {
-      injected = this._injectStylePattern(frame, item);
+
+    let result: PlaceGunPlaceResult;
+    let elementContainer: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement | null = null;
+
+    if (item.contentType === 'element') {
+      const placed = this._placeElementFromEvent(item, event);
+      result = placed.result;
+      elementContainer = placed.container;
     } else {
-      injected = this._injectImageOrAd(frame, item);
+      result = this.placeItem(frame, item);
     }
 
-    if (!injected) {
+    if (!result.placed) {
       manager._dispatchPlaceGunAfter(item, frame, false);
       manager._suppressLayoutClick();
       return false;
     }
 
     manager._consumePlaceGunItem();
+
+    // layoutAdd 발행은 클릭 경로의 책임 (element 생성 시)
+    if (item.contentType === 'element' && elementContainer !== null) {
+      this._dispatchLayoutAddForCreated(result, elementContainer);
+    }
+
     manager._dispatchPlaceGunAfter(item, frame, true);
 
     manager._suppressLayoutClick();
-    return true;
-  }
-
-  /**
-   * 기사 항목을 frame에 주입한다.
-   *
-   * 3가지 케이스로 분기:
-   * 1. 조상에 `group-article` frame가 있으면 그 그룹 내의 title/body에 주입
-   * 2. frame의 role이 title/body이면 그에 맞는 내용 주입
-   * 3. 그 외는 본문을 textFrame에 주입 (byline이 존재하면 `\t{byline}` 결합)
-   *
-   * @param frame - 클릭한 frame 요소
-   * @param item - 기사 항목
-   */
-  private _injectArticle(frame: LayoutFrameElement, item: PlaceGunItem): boolean {
-    const article = item.content as ArticleContent;
-    const uid = article.uid;
-    const bodyWithByline = appendBylineToBody(article.body, article.byline);
-
-    const groupArticle = this._findAncestorByRole(frame, 'group-article');
-    if (groupArticle) {
-      return this._injectIntoGroupArticle(groupArticle, article, uid, bodyWithByline);
-    }
-
-    const role = frame.role;
-    if (role === 'title' || role === 'body') {
-      const textFrame = this._findTextFrameInFrame(frame);
-      if (!textFrame) return false;
-      const text = role === 'title' ? article.title : bodyWithByline;
-      this._injectText(textFrame, text);
-      frame.contentUid = uid;
-      frame.requestRerenderAffectedTextFrames();
-      return true;
-    }
-
-    const textFrame = this._findTextFrameInFrame(frame);
-    if (!textFrame) return false;
-    this._injectText(textFrame, bodyWithByline);
-    frame.contentUid = uid;
-    frame.requestRerenderAffectedTextFrames();
-    return true;
-  }
-
-  /**
-   * group-article frame 내의 title/body 하위 frame에 데이터를 주입한다.
-   *
-   * group-article 내에서 `role === 'title'`인 frame의 textFrame에 제목을,
-   * `role === 'body'`인 frame의 textFrame에 본문(byline 결합 포함)을 주입한다.
-   * 각 frame의 contentUid에 기사 UID를 저장하고, group-article의
-   * groupMember에 기사 UID를 추가한다.
-   *
-   * @param groupArticle - group-article role의 frame
-   * @param article - 기사 content 객체
-   * @param uid - 기사 UID
-   * @param bodyWithByline - `\t{byline}`이 결합된 본문 텍스트
-   */
-  private _injectIntoGroupArticle(
-    groupArticle: LayoutFrameElement,
-    article: ArticleContent,
-    uid: string,
-    bodyWithByline: string,
-  ): boolean {
-    const titleFrame = this._findDescendantFrameByRole(groupArticle, 'title');
-    const bodyFrame = this._findDescendantFrameByRole(groupArticle, 'body');
-    let injected = false;
-
-    if (titleFrame) {
-      const textFrame = this._findTextFrameInFrame(titleFrame);
-      if (textFrame) {
-        this._injectText(textFrame, article.title);
-        titleFrame.contentUid = uid;
-        titleFrame.requestRerenderAffectedTextFrames();
-        injected = true;
-      }
-    }
-
-    if (bodyFrame) {
-      const textFrame = this._findTextFrameInFrame(bodyFrame);
-      if (textFrame) {
-        this._injectText(textFrame, bodyWithByline);
-        bodyFrame.contentUid = uid;
-        bodyFrame.requestRerenderAffectedTextFrames();
-        injected = true;
-      }
-    }
-
-    if (!injected) return false;
-    const members = groupArticle.groupMember;
-    if (!members.includes(uid)) {
-      groupArticle.groupMember = [...members, uid];
-    }
     return true;
   }
 
@@ -299,34 +958,41 @@ export class PlaceGunController {
   }
 
   /**
-   * frame 내의 첫 번째 textFrame 자식 요소를 찾는다.
+   * frame 내의 첫 번째 textFrame 요소를 찾는다.
    *
-   * 중첩 frame인 경우 `contentType`이 'text-frame'이면 그 내부 textFrame를 반환하고,
-   * 직접 textFrame 자식이 있으면 그것을 반환한다.
+   * `contentType === 'text-frame'`이면 직계 자식을 우선 사용하고, 직계 자식이
+   * 없으면(중첩 frame 경유) 자손 검색으로 폴백한다. 엔진 `contentType`은
+   * 최심 자식 기준으로 재귀 판정되므로 직계 `items` 탐색만으로는 중첩 구조를
+   * 놓친다.
    *
    * @param frame - 검색할 frame
    * @returns textFrame 요소. 없으면 `null`.
    */
   private _findTextFrameInFrame(frame: LayoutFrameElement): LayoutTextFrameElement | null {
     if (frame.contentType === 'text-frame') {
-      return frame.items.find(
+      const direct = frame.items.find(
         (child): child is LayoutTextFrameElement => child instanceof LayoutTextFrameElement,
-      ) ?? null;
+      );
+      if (direct) return direct;
     }
     return frame.querySelector<LayoutTextFrameElement>('x-layout-text-frame');
   }
 
   /**
-   * frame 내의 첫 번째 image 자식 요소를 찾는다.
+   * frame 내의 첫 번째 image 요소를 찾는다.
+   *
+   * `contentType === 'image'`이면 직계 자식을 우선 사용하고, 없으면 자손 검색으로
+   * 폴백한다 (중첩 frame 경유).
    *
    * @param frame - 검색할 frame
    * @returns image 요소. 없으면 `null`.
    */
   private _findImageInFrame(frame: LayoutFrameElement): LayoutImageElement | null {
     if (frame.contentType === 'image') {
-      return frame.items.find(
+      const direct = frame.items.find(
         (child): child is LayoutImageElement => child instanceof LayoutImageElement,
-      ) ?? null;
+      );
+      if (direct) return direct;
     }
     return frame.querySelector<LayoutImageElement>('x-layout-image');
   }
@@ -381,112 +1047,6 @@ export class PlaceGunController {
       objectFit: 'cover',
     };
     void imageEl.render();
-  }
-
-  /**
-   * 이미지/광고 항목을 frame에 주입한다.
-   *
-   * 3가지 케이스로 분기:
-   * 1. 조상에 `group-image` frame가 있으면 그 그룹 내의 image/caption에 주입
-   * 2. frame의 role이 image/caption이면 그에 맞는 내용 주입
-   * 3. 그 외는 image 요소에 URL, textFrame 요소에 캡션을 주입
-   *
-   * @param frame - 클릭한 frame 요소
-   * @param item - 이미지/광고 항목
-   */
-  private _injectImageOrAd(frame: LayoutFrameElement, item: PlaceGunItem): boolean {
-    const image = item.content as ImageContent;
-    const uid = image.uid;
-
-    const groupImage = this._findAncestorByRole(frame, 'group-image');
-    if (groupImage) {
-      return this._injectIntoGroupImage(groupImage, image, uid);
-    }
-
-    const role = frame.role;
-    if (role === 'image') {
-      const imageEl = this._findImageInFrame(frame);
-      if (!imageEl) return false;
-      this._applyImageToElement(imageEl, image, frame);
-      frame.contentUid = uid;
-      frame.requestRerenderAffectedTextFrames();
-      return true;
-    }
-    if (role === 'caption') {
-      const textFrame = this._findTextFrameInFrame(frame);
-      if (!textFrame) return false;
-      this._injectText(textFrame, image.caption);
-      frame.contentUid = uid;
-      frame.requestRerenderAffectedTextFrames();
-      return true;
-    }
-
-    const imageEl = this._findImageInFrame(frame);
-    if (imageEl) {
-      this._applyImageToElement(imageEl, image, frame);
-      frame.contentUid = uid;
-      frame.requestRerenderAffectedTextFrames();
-      return true;
-    }
-
-    const textFrame = this._findTextFrameInFrame(frame);
-    if (textFrame) {
-      this._injectText(textFrame, image.caption);
-      frame.contentUid = uid;
-      frame.requestRerenderAffectedTextFrames();
-      return true;
-    }
-    return false;
-  }
-
-  /**
-   * group-image frame 내의 image/caption 하위 frame에 데이터를 주입한다.
-   *
-   * group-image 내에서 `role === 'image'`인 frame의 image 요소에 URL을,
-   * `role === 'caption'`인 frame의 textFrame에 캡션을 주입한다.
-   * 각 frame의 contentUid에 UID를 저장하고, group-image의
-   * groupMember에 UID를 추가한다.
-   *
-   * @param groupImage - group-image role의 frame
-   * @param image - 이미지 content 객체
-   * @param uid - 이미지/광고 UID
-   * @param url - 이미지/광고 URL
-   */
-  private _injectIntoGroupImage(
-    groupImage: LayoutFrameElement,
-    image: ImageContent,
-    uid: string,
-  ): boolean {
-    const imageFrame = this._findDescendantFrameByRole(groupImage, 'image');
-    const captionFrame = this._findDescendantFrameByRole(groupImage, 'caption');
-    let injected = false;
-
-    if (imageFrame) {
-      const imageEl = this._findImageInFrame(imageFrame);
-      if (imageEl) {
-        this._applyImageToElement(imageEl, image, imageFrame);
-        imageFrame.contentUid = uid;
-        imageFrame.requestRerenderAffectedTextFrames();
-        injected = true;
-      }
-    }
-
-    if (captionFrame) {
-      const textFrame = this._findTextFrameInFrame(captionFrame);
-      if (textFrame) {
-        this._injectText(textFrame, image.caption);
-        captionFrame.contentUid = uid;
-        captionFrame.requestRerenderAffectedTextFrames();
-        injected = true;
-      }
-    }
-
-    if (!injected) return false;
-    const members = groupImage.groupMember;
-    if (!members.includes(uid)) {
-      groupImage.groupMember = [...members, uid];
-    }
-    return true;
   }
 
   /**
@@ -634,94 +1194,6 @@ export class PlaceGunController {
 
     const { column, line } = snapMmToGrid(model, leftMm, topMm);
     return { left: column, top: line };
-  }
-
-  /**
-   * 요소 패턴을 클릭 위치에 주입한다.
-   *
-   * `_findPatternContainer`로 컨테이너를 찾고, position에 따라 좌표를 계산한다:
-   * - absolute: 클릭 위치를 컨테이너 내부 mm 좌표로 변환
-   * - static: `_mmToStatic`으로 컬럼 인덱스와 줄 수 계산
-   *
-   * @param item - 요소 패턴 항목
-   * @param event - mousedown 이벤트
-   */
-  private _injectElementPattern(item: PlaceGunItem, event: MouseEvent): boolean {
-    const content = item.content as ElementPatternContent;
-    const { frameData, position } = content;
-
-    const container = this._findPatternContainer(event.clientX, event.clientY, position, frameData.width, frameData.height);
-    if (!container) return false;
-
-    const { left: leftMm, top: topMm } = this._screenToContainerMm(event.clientX, event.clientY, container);
-
-    let left: number;
-    let top: number;
-    let width = frameData.width;
-    let height = frameData.height;
-    if (position === 'absolute') {
-      const clamped = clampAbsoluteToContainer(container, leftMm, topMm, width, height);
-      left = clamped.left;
-      top = clamped.top;
-      width = clamped.width;
-      height = clamped.height;
-    } else if (container instanceof LayoutTableCellElement) {
-      left = 0;
-      top = 0;
-      width = 1;
-      height = 1;
-    } else {
-      const result = this._mmToStatic(leftMm, topMm, container);
-      const clamped = clampStaticToContainer(container, result.left, result.top, width, height);
-      left = clamped.left;
-      top = clamped.top;
-      width = clamped.width;
-      height = clamped.height;
-    }
-
-    const zIndex = this._getNextZIndex(container);
-
-    const newFrameData: FrameData = {
-      ...frameData,
-      left,
-      top,
-      width,
-      height,
-      zIndex,
-    };
-
-    const newFrameEl = container.appendChildData(newFrameData) as LayoutFrameElement;
-
-    this._manager._dispatchLayoutAdd({
-      element: newFrameEl,
-      container,
-      source: 'insert',
-    });
-    return true;
-  }
-
-  /**
-   * 스타일 패턴을 클릭한 textFrame에 주입한다.
-   *
-   * 클릭한 frame 내의 textFrame를 찾아 textStyle/paragraphStyle을 덮어쓴다.
-   *
-   * @param frame - 클릭한 frame 요소
-   * @param item - 스타일 패턴 항목
-   */
-  private _injectStylePattern(frame: LayoutFrameElement, item: PlaceGunItem): boolean {
-    const content = item.content as StylePatternContent;
-    const textFrame = this._findTextFrameInFrame(frame);
-    if (!textFrame) return false;
-
-    const data = textFrame.data;
-    textFrame.data = {
-      ...data,
-      textStyle: { ...data.textStyle, ...content.textStyle },
-      paragraphStyle: { ...data.paragraphStyle, ...content.paragraphStyle },
-    };
-    textFrame.markStructureChangedAndRender();
-    this._manager.notifyTextChange(textFrame);
-    return true;
   }
 
   /**
