@@ -423,7 +423,7 @@ Place Gun이 활성 상태면 이 컨트롤러가 속한 `EditManager`가 관리
 
 기존 클릭 배치는 마우스 이벤트에 결합되어 있어 외부 에이전트가 role 규칙을 복제해야 했고 사전 검증이 불가능했다. 이 API는 배치를 **계획(plan, 문서 무변경)** 과 **실행(place)** 으로 분리하고, 컨텐츠 5타입(article/image/ad/element/style)을 모두 지원한다. 클릭 경로는 대상 탐색·좌표 계산만 소유하고, role/컨테이너 판정·clamp·주입은 엔진 API가 단일 소스로 수행한다.
 
-**범위 밖**: MCP 도구(Phase B, `docs/design/mcp-content-query-place.md`), Place Gun 큐 관리 API 변경, 광고 Pane·패턴 UI.
+**범위 밖**: MCP 도구(Phase B, `docs/layout-agent-mcp.md` §4.2), Place Gun 큐 관리 API 변경, 광고 Pane·패턴 UI.
 
 ### 9.1 시그니처
 
