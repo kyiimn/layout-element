@@ -590,14 +590,14 @@ if (result.placed) {
 ### 9.8 검증
 
 ```bash
-npx tsx scripts/verify-place-gun-headless.mjs   # 105항목, dev 서버 없으면 자동 기동 (포트 5231)
+npx tsx scripts/verify-place-gun-headless.mjs   # 106항목, dev 서버 없으면 자동 기동 (포트 5231)
 ```
 
 - 신규 하니스(`examples/place-gun-headless.html`)가 다음을 검증한다:
   - article/image/ad/element/style의 plan·place, group role 부분 주입, `ad-group`/`ad-role` mode 치환
   - element clamp (frame/page/셀 `static` 1×1 vs `absolute` mm 보존), 컨테이너 안전 가드
   - 실패 사유 6종 전부 (`unsupported-content` malformed content 포함)
-  - group 자기 타깃, 잠긴 그룹/자손 필터, 조상 frame 체인 lock/visible 전파, 중첩 프레임 탐색, 독립 페이지 호스트 자기 id resolve, id 없는 프레임 `affectedFrameIds` 제외
+  - group 자기 타깃, 잠긴 그룹/자손 필터, 조상 frame 체인 lock/visible 전파, 중첩 프레임 탐색, 독립 페이지 호스트 자기 id resolve, id 없는 프레임 `affectedFrameIds` 제외(text/image/style 공통)
   - 큐 미소비, 커서 미변경(`reattachControllers` 무영향 포함), `placeGunBefore`/`placeGunAfter`/`layoutAdd` 미발행
   - 클릭 경로 회귀: article(group/role/fallback), image(group/role/fallback), ad group, style(textStyle+paragraphStyle), 좌표 정확성, document 클릭 실패 시 큐 보존
 - 클릭 경로 회귀는 `scripts/verify-edit-manager-introspect.mjs`(25항목)와 `scripts/verify-rotation-edit-v2.mjs`(45항목, V2-10 placegun 실배치 좌표 정합)가 함께 담당한다.

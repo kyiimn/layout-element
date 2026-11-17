@@ -608,7 +608,9 @@ export class PlaceGunController {
     this._applyStyleToTextFrame(textFrame, item);
     return {
       placed: true, kind, subType: item.subType, mode: 'style',
-      sourceId: item.sourceId, affectedFrameIds: [frame.id], createdFrameIds: [],
+      sourceId: item.sourceId,
+      affectedFrameIds: frame.id !== '' ? [frame.id] : [],
+      createdFrameIds: [],
       missingRoles: [],
     };
   }

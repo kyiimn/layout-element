@@ -1068,6 +1068,27 @@ console.log('\n[33b] id 없는 프레임 대상 affectedFrameIds');
     `placed=${r.placed} affected=${JSON.stringify(r.affected)} restored=${r.restored}`);
 }
 
+// ═══ 33c. style 분기도 id 없는 프레임 affectedFrameIds 제외 ═══
+console.log('\n[33c] style id 없는 프레임 affectedFrameIds');
+{
+  const r = await page.evaluate((item) => {
+    const { controller } = window.__pg;
+    const frame = document.getElementById('pg-f1');
+    frame.removeAttribute('id');
+    const place = controller.placeItem(frame, item);
+    const affected = place.affectedFrameIds;
+    frame.id = 'pg-f1';
+    return {
+      placed: place.placed,
+      affected,
+      restored: document.getElementById('pg-f1') === frame,
+    };
+  }, { contentType: 'style', subType: 'style', title: 's33c', sourceId: 's33c', content: { uid: 's33c', textStyle: { fontSize: 7 }, paragraphStyle: { lineGap: 1.1 } } });
+  check('33c. style affectedFrameIds에 빈 문자열 미포함',
+    r.placed === true && r.affected.length === 0 && r.restored === true,
+    `placed=${r.placed} affected=${JSON.stringify(r.affected)} restored=${r.restored}`);
+}
+
 console.log('\n[34] document 클릭 실패 시 큐 보존');
 {
   const r = await page.evaluate((item) => {
