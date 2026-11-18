@@ -1447,12 +1447,16 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       const pages = normalized.pages ?? [];
       const usedIds = new Set<string>();
 
-      for (let i = 0; i < pages.length; i++) {
+      // ── (1) 재질화 + 데이터 갱신 (순서 무관) ──────────────────────────
+      // id 기준으로 요소를 재사용한다(엔진 상태·커서·이미지 캐시 보존). park된
+      // 페이지는 DOM을 재생성하지 않고 요소 props만 갱신한다(A-3). 새 페이지는
+      // 생성해 append한다. 각 페이지의 DOM 노드(마운트 요소 또는 parked
+      // placeholder)를 nodeById에 기록해 아래 (2) 재배치에서 사용한다.
+      const nodeById = new Map<string, HTMLElement>();
+      for (const child of pages) {
         // 페이지 번호: auto(미지정) 페이지에는 번호를 주입하지 않는다.
         // 유효 번호는 `resolvePageEffectiveNumbers`가 단일 소스로 해석한다.
-        const child = pages[i]!;
         const childId = child.id;
-
         if (childId && existingById.has(childId)) {
           const existingPage = existingById.get(childId)!;
           usedIds.add(childId);
@@ -1462,33 +1466,47 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
           } finally {
             (existingPage as unknown as { _rebuildingChildren?: boolean })._rebuildingChildren = false;
           }
-          if (existingPage.parentElement === this && existingPages[i] === existingPage) {
-            continue;
-          }
-          this.appendChild(existingPage);
+          nodeById.set(childId, existingPage);
+        } else if (childId && this._parkedPages.has(childId)) {
+          // G1(가상화): 분리 보관 중인 페이지는 DOM을 재생성하지 않는다.
+          // 요소 props만 갱신한다 — 스냅숏은 없고 엔진이 진실 소스다 (A-3).
+          const parked = this._parkedPages.get(childId)!;
+          usedIds.add(childId);
+          parked.element.data = child;
+          // A-4: placeholder도 순서에 맞춰 이동한다 — 아래 (2) 앵커 재배치가
+          // placeholder를 mounted 페이지와 동일한 노드로 다룬다.
+          const placeholder = this.querySelector<HTMLDivElement>(
+            `div[${PARKED_PAGE_ATTR}="${CSS.escape(childId)}"]`,
+          );
+          if (placeholder) nodeById.set(childId, placeholder);
         } else {
-          if (childId && this._parkedPages.has(childId)) {
-            // G1(가상화): 분리 보관 중인 페이지는 DOM을 재생성하지 않는다.
-            // 요소 props만 갱신한다 — 스냅숏은 없고 엔진이 진실 소스다 (A-3).
-            const parked = this._parkedPages.get(childId)!;
-            usedIds.add(childId);
-            parked.element.data = child;
-            // A-4: placeholder도 reconcile 순서에 맞춰 이동한다 — mounted
-            // 페이지의 appendChild 재정렬이 placeholder를 건드리지 않으면
-            // DOM 순서(_collectPagesData의 수집 순서)가 데이터 순서와 어긋나
-            // 엔진에 잘못된 페이지 순서가 주입된다. appendChild는 이미 올바른
-            // 순서(마지막 자식)일 때도 안전(no-op 위치)이다.
-            const placeholder = this.querySelector<HTMLDivElement>(
-              `div[${PARKED_PAGE_ATTR}="${CSS.escape(childId)}"]`,
-            );
-            if (placeholder) this.appendChild(placeholder);
-            continue;
-          }
           const pageEl = document.createElement('x-layout-page') as LayoutPageElement;
           pageEl.data = child;
           this.appendChild(pageEl);
-          if (childId) usedIds.add(childId);
+          if (childId) {
+            usedIds.add(childId);
+            nodeById.set(childId, pageEl);
+          }
         }
+      }
+
+      // ── (2) 순서 재배치 — 앵커 기반 insertBefore ──────────────────────
+      // appendChild(끝 이동) + 고정 스냅숏 skip은 루프가 진행되며 DOM 순서가
+      // 바뀐 뒤에도 옛 스냅숏(`existingPages[i]`)과 비교해 skip을 오탐해 순서를
+      // 깨뜨렸다(예: [A,B,C]→[B,A,C]가 [C,B,A]로 수집됨). 대신 "직전에 배치한
+      // 노드 바로 뒤"에 insertBefore하는 앵커 방식은 임의 순열에서 구조적으로
+      // 올바른 순서를 만들고, 이미 순서대로면 이동 0회로 undo/redo 패스트패스를
+      // 보존한다.
+      let anchor: HTMLElement | null = null;
+      for (const child of pages) {
+        const node = child.id !== undefined ? nodeById.get(child.id) : undefined;
+        if (node === undefined) continue;
+        if (anchor === null) {
+          if (this.firstElementChild !== node) this.insertBefore(node, this.firstElementChild);
+        } else if (anchor.nextElementSibling !== node) {
+          this.insertBefore(node, anchor.nextElementSibling);
+        }
+        anchor = node;
       }
 
       for (const page of existingPages) {

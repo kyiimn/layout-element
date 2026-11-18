@@ -1163,9 +1163,14 @@ export class LayoutFrameElement extends HTMLElement {
         : [];
       const usedIds = new Set<string>();
 
-      for (let i = 0; i < childArray.length; i++) {
-        const child = childArray[i];
+      // ── (1) 재질화 + 데이터 갱신 ──────────────────────────────────────
+      // id+타입이 일치하면 요소를 재사용해 데이터만 갱신하고, 그 외(신규·타입
+      // 변경)는 _appendChildData로 재생성한다. 각 자식의 DOM 노드를 nodeById에
+      // 기록해 아래 (2) 재배치에서 사용한다.
+      const nodeById = new Map<string, HTMLElement>();
+      for (const child of childArray) {
         const childId = child.id;
+        let node: HTMLElement | null = null;
 
         if (childId && existingById.has(childId)) {
           const existingEl = existingById.get(childId)!;
@@ -1182,16 +1187,32 @@ export class LayoutFrameElement extends HTMLElement {
             } finally {
               (existingEl as unknown as { _rebuildingChildren?: boolean })._rebuildingChildren = false;
             }
-            if (existingEl.parentElement === this && existingChildren[i] === existingEl) {
-              continue;
-            }
-            this.appendChild(existingEl);
-            continue;
+            node = existingEl;
           }
         }
+        if (node === null) {
+          this._appendChildData(child);
+          node = this.lastElementChild as HTMLElement;
+          if (childId) usedIds.add(childId);
+        }
+        if (childId) nodeById.set(childId, node);
+      }
 
-        this._appendChildData(child);
-        if (childId) usedIds.add(childId);
+      // ── (2) 순서 재배치 — 앵커 기반 insertBefore ──────────────────────
+      // appendChild(끝 이동) + 고정 스냅숏(`existingChildren[i]`) skip은 순서를
+      // 오탐해 깨뜨렸다. "직전 배치 노드 바로 뒤" insertBefore는 임의 순열에서
+      // 올바른 순서를 만들고, 순서대로면 이동 0회를 보존한다 (문서 reconcile과
+      // 동일 계약).
+      let anchor: HTMLElement | null = null;
+      for (const child of childArray) {
+        const node = child.id !== undefined ? nodeById.get(child.id) : undefined;
+        if (node === undefined) continue;
+        if (anchor === null) {
+          if (this.firstElementChild !== node) this.insertBefore(node, this.firstElementChild);
+        } else if (anchor.nextElementSibling !== node) {
+          this.insertBefore(node, anchor.nextElementSibling);
+        }
+        anchor = node;
       }
 
       for (const child of existingChildren) {
