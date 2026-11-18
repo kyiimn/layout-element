@@ -163,8 +163,18 @@ class LayoutDocumentElement extends HTMLElement
 `pageNumber`가 없는 페이지(auto)는 저장 데이터에 번호를 쓰지 않는다. 유효 번호는 문서
 배열 순서에서 `resolvePageEffectiveNumbers`(`layout-element` export)가 해석한다 — auto는
 커서 값을 받고 커서가 1 증가하며, explicit은 그 값을 쓰고 커서를 `값 + 1` 이상으로 이동한다.
-explicit 번호는 공백을 만들 수 있고, 모든 페이지 연산은 유효 번호 오름차순(I-1)을 유지한다
-(엔진 계약: `ENGINE.md` § 14.1).
+explicit 번호는 공백을 만들 수 있다. 면 번호 불변식(코드·문서 전반에서 ID로 참조):
+
+- **I-1** — `pages` 배열은 항상 유효 번호 오름차순으로 정렬된다(엔진 계약:
+  `ENGINE.md` § 14.1). 엔진 `_layoutPageOrder`의 stable 정렬은 I-1 위반 입력에 대한
+  방어적 정규화일 뿐이다.
+- **I-2** — auto 페이지는 `pageNumber` 필드를 갖지 않는다. 어떤 연산도 auto에 저장
+  번호를 쓰지 않는다(호스트가 밀기로 페이지를 explicit 고정하는 경우만 명시적 예외).
+- **I-3** — 유효 번호 해석의 단일 소스는 `resolvePageEffectiveNumbers`다 — 다른
+  소비처에서 `pageNumber ?? index + 1`류 임시 폴백을 만드는 것은 금지된다.
+
+유효 번호의 **유일성**은 호스트 페이지 연산이 유지한다(충돌 시 밀기로 해소 —
+`apps/layout-ui/ARCHITECTURE.md` "Page Management").
 
 #### 예제
 
@@ -4014,6 +4024,39 @@ export function isLegacyDocumentData(raw: DocumentData): boolean;
 
 레거시 정규화 규칙의 상세 계약은 [Types → `DocumentData`](#documentdata)의
 "레거시 정규화 계약"을 참고한다.
+
+### `resolvePageEffectiveNumbers(pages)`
+
+면 번호 해석의 **단일 소스** — 페이지 배열에서 각 페이지의 유효 면 번호(1-based)를
+해석한다. `engine/index.ts`에서 re-export되며 루트 엔트리에서 import한다.
+
+```ts
+/**
+ * 배열 순서를 따라 순회하며 auto(pageNumber 미지정)는 커서 값을 받고 커서를
+ * 1 증가, explicit은 Math.max(1, Math.floor(pageNumber))을 유효 번호로 삼고
+ * 커서를 값 + 1 이상으로 이동한다(explicit은 공백/gap을 만든다).
+ * 해석은 판정하지 않는다 — 유효 번호 충돌(예: [auto, exp=1] → [1, 1])은
+ * 그대로 반환하며, 유일성은 호스트 페이지 연산이 밀기로 유지한다.
+ */
+const resolvePageEffectiveNumbers: (
+  pages: ReadonlyArray<{ id: string; pageNumber?: number }>,
+) => number[];
+```
+
+엔진 내부(`buildRowTable`·`_layoutPageOrder`·z-order·foreign overlay 정리)와
+호스트·pdf-gen이 모두 이 함수를 import한다 — 다른 파일에 복제·재구현하거나
+`pageNumber ?? index + 1`류 임시 폴백을 만드는 것은 금지된다(정합성 회귀의 원인).
+호스트 연산 계약: `apps/layout-ui/ARCHITECTURE.md` "Page Management".
+
+```ts
+import { resolvePageEffectiveNumbers } from 'layout-element';
+
+resolvePageEffectiveNumbers([
+  { id: 'a' },                   // auto → 1
+  { id: 'b', pageNumber: 5 },   // explicit → 5 (커서 6)
+  { id: 'c' },                   // auto → 6
+]); // → [1, 5, 6]
+```
 
 ### AI Processing Overlay 헬퍼
 

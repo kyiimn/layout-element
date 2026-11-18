@@ -318,7 +318,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       // 편입하면 `_pageEngines`(= extractData.pages)가 마운트 페이지로 축소되어,
       // 이후 `data` 재주입(스프레드 변경·undo·저장) 시 park된 페이지가 데이터에서
       // 소실된다. "Never revert to items-only assembly" 계약(AGENTS.md DOM
-      // Virtualization) — 문서 순서(§2.3 수집기)에 `resolvePageEffectiveNumbers`를
+      // Virtualization) — 문서 순서(`_collectPageEntries()` 수집기)에 `resolvePageEffectiveNumbers`를
       // 적용한 유효 번호 오름차순(수집 인덱스 tie-break)으로 합류시킨다.
       const entries = this._collectPageEntries();
       const effective = resolvePageEffectiveNumbers(
@@ -1449,7 +1449,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
 
       for (let i = 0; i < pages.length; i++) {
         // 페이지 번호: auto(미지정) 페이지에는 번호를 주입하지 않는다.
-        // 유효 번호는 §2.1의 resolvePageEffectiveNumbers가 단일 소스로 해석한다.
+        // 유효 번호는 `resolvePageEffectiveNumbers`가 단일 소스로 해석한다.
         const child = pages[i]!;
         const childId = child.id;
 

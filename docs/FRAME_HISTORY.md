@@ -1138,10 +1138,75 @@ foreign 쌍 조건). 사전 실패는 별도 기록하며 본 이력의 수용 �
   § 3.2가 정본.
 - **다중 페이지 편집 UI**: 전환 당시 범위 밖이었으나, 현재 페이지 포커스·페이지 패널·
   스프레드 단위 가상화(`use-page-mount-manager`)가 layout-ui에 존재한다 —
-  `apps/layout-ui/ARCHITECTURE.md` "지면 문서(DocumentData) 편집 계약"이 정본.
+  `apps/layout-ui/ARCHITECTURE.md` "Page Management"가 정본.
 - **헤더/템플릿 파일**: `layout-doc-loader`가 `normalizeDocumentData`로 읽도록 수정되어
   레거시(children 루트)와 신형(pages) 파일을 모두 로드한다. 저장 파일 자체의 형식 전환은
   하지 않는다(레거시는 읽기 시 자동 래핑).
 - **면 설정 명칭**: `DocumentSettingDialog` → `PageSettingDialog`, 라벨 `문서 설정` →
   `면 설정`으로 변경됐다. 데이터/렌더링 계약은 `API.md`, 호스트 배선은
   `apps/layout-ui/ARCHITECTURE.md`를 참고한다.
+
+## 12. 면 번호 auto 미저장 · 유효 번호 단일 소스 이력 (2026-11-18)
+
+> **현재 계약**: 데이터 모델 `docs/API.md` "페이지 배치와 `pageNumber`" +
+> `resolvePageEffectiveNumbers` 유틸리티 · `docs/ENGINE.md` § 14.1(용어·행·슬롯 공식) ·
+> 호스트 연산 `apps/layout-ui/ARCHITECTURE.md` "Page Management".
+> 본 절은 근거(why)·구현 범위·편차·결함 보완·검증 기록만 보존한다.
+
+### 12.1 배경·범위
+
+기존 엔진은 미지정 `pageNumber`에 `i + 1`을 주입해 왕복 보존했다 — auto 페이지에 저장
+번호가 남는 I-2 위반. 호스트의 페이지 추가·제거·순서변경·면 번호 수정 기능을 위해
+**auto 미저장 모델**(`pageNumber` 미지정 = 저장 안 함, 유효 번호는 배열 순서에서 유도)로
+전환했다. 기존 저장 문서는 전 페이지에 explicit 번호가 저장된 상태이므로 마이그레이션
+불필요(byte-identical 로드).
+
+### 12.2 구현 범위 (엔진)
+
+- **`src/engine/page-order.ts` 신설** — `resolvePageEffectiveNumbers`(DOM-free 단일 소스):
+  auto는 커서 값·+1, explicit은 그 값(공백 허용)·커서 `값+1` 이상. 충돌 `[1,1]`은
+  판정하지 않고 그대로 반환(유일성은 호스트 밀기 소관). `engine/index.ts` re-export.
+- **`document.element.ts`**: data setter auto-fill 제거, `_collectPageEntries()` 신설
+  (문서 순서 수집 — childNodes + parked placeholder, `_parkedPages` Map 순서 미사용),
+  `layout()`·`_layoutPageOrder()` 유효 번호 stable 정렬(I-1 위반 입력에 대한 방어적
+  정규화), `_resolveCrossPageOwners()` 유효 번호화, `appendChildData` auto-fill 제거.
+- **`page.element.ts`**: `_pageNumber` 전체 교체 의미론(§2.6 잔류 함정 제거) + auto 직렬화
+  `pageNumber` 키 미방출(omit-when-auto conditional spread).
+- **`cross-page-geometry.ts`** `buildRowTable`: 자체 정렬(`numberedMax`/`nextVirtual`) 삭제 →
+  resolver로 해석 일원화(DOM 배치와 걸침 기하/인쇄 스니펫의 순서 일치).
+- **`z-order.ts`** 5개 `?? index+1` 폴백 제거, **`document-engine.ts`** 행 테이블 단일 소스화 +
+  foreign overlay 정리 유효 번호 조회.
+- **`span-edit-context`·`insert-controller`·`layout-edit-controller`·`frame.element`**:
+  스팬 owner/rowEls를 pageNumber가 아닌 **page id**로 조회 — `buildSpanRowContext`가
+  마운트 DOM 부분집합이 아닌 `engine.pageEngines` 전체로 `pagesData`를 조립(parked
+  부분집합에서 유효 번호가 어긋나는 결함 보완).
+- **`pageNumber` 사용처 전수 감사**: layout-ui(`toPageListItems`·요약·프레임 트리·세션
+  클라이언트)와 pdf-gen(`extract-post-data`)의 임시 폴백을 resolver로 교체.
+
+### 12.3 편차·구현 결정
+
+1. **arrow-first**: resolver는 설계 스니펫(function 선언)이 아닌 `export const`로 구현
+   (레포 규칙). 알고리즘은 동일.
+2. **placeholder 위치**: `_layoutPageOrder`의 실제 배치는 placeholder DOM 노드 기준
+   (`nodeOf` 재조회) — `verify-page-reorder-parked.mjs` 계약 유지.
+3. **`verify-parked-layout.mjs`**: auto-fill 제거로 명시 `pageNumber`를 전달하도록 수정.
+
+### 12.4 결함 보완 (2차 검증, 2026-11-18)
+
+- **foreign overlay 정리 잔류**(`document-engine.ts`): `_foreignPageCache` 키(유효 번호)로
+  `p.data.pageNumber`(raw)를 비교해 auto 페이지의 잔류 오버레이 정리가 동작하지 않았다 →
+  `resolvePageEffectiveNumbers` 기반 유효 번호 조회로 수정.
+- **`pageNumber: undefined` 키 잔류**(`page.element.ts` 3곳): auto 직렬화에 키가 남아
+  I-2를 위반했다 → conditional spread(omit-when-auto).
+
+### 12.5 검증
+
+- 단위: `page-order.test.ts` 7항목(해석 커서·방어 클램프·충돌 `[1,1]` 반환 명세 포함),
+  엔진 6파일 84 테스트 통과.
+- 정합성 스크립트: `verify-page-reorder-parked`(parked 중 재배치)·`verify-parked-layout`·
+  `verify-document-edit`(55)·`verify-progressive-layout`·`verify-cross-page-overlap`(6)·
+  `verify-cross-page-threading`(17)·`verify-threading-virtualization`·`verify-thread-link`(60)·
+  `verify-cross-page-geometry`(116)·`verify-engine-node`(36) 통과. 항목 수는 현재 기준을
+  `scripts/README.md`가 소유한다.
+- **워크플로 주의**: 엔진 소스 변경 후 `pnpm build`(dist)가 선행되어야 layout-ui/pdf-gen이
+  resolver export를 본다(dist는 gitignore — `export not found` 시 복제가 아니라 빌드 재수행).
