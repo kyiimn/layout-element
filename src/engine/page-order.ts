@@ -1,12 +1,18 @@
 /**
  * 페이지 배열에서 각 페이지의 유효 면 번호(1-based)를 해석한다.
  *
- * 배열 순서를 따라 순회하며:
- * - explicit(`pageNumber` 지정): 그 값을 유효 번호로 삼고, 커서를 `값 + 1` 이상으로 이동.
- * - auto(`pageNumber` 미지정): 커서 값을 유효 번호로 삼고 커서를 1 증가.
+ * 문서 배열 순서를 따라 순회하며 유효 번호를 배정한다:
+ * 1. 첫 페이지가 auto면 1부터, explicit이면 그 번호부터 시작한다.
+ * 2. 배치 순서는 문서 배열 순서다(정렬하지 않는다).
+ * 3. auto(`pageNumber` 미지정): 앞 페이지 바로 뒷 순번(커서)을 쓴다.
+ * 4. explicit(`pageNumber` 지정): 그 번호를 쓴다 — 중간이 비어도(gap) 그대로
+ *    배치한다. 단, 그 번호를 앞 페이지가 이미 점유했으면(중복) null 처리로
+ *    앞 페이지 뒷 순번을 쓴다(앞 페이지 우선권).
+ * 5. 문서 순서상 뒤 페이지가 번호를 지정했다는 이유로 앞으로 갈 수 없다 —
+ *    지정 번호가 현재 커서보다 작으면(역행) null 처리한다.
  *
- * 배열 순서가 항상 유지되며, explicit 번호는 공백(gap)을 만들 수 있다.
- * auto 페이지에는 번호를 쓰지 않으므로 저장 데이터에 영향을 주지 않는 순수 해석 함수다.
+ * 결과 유효 번호는 항상 비감소(non-decreasing)하고 중복이 없다. auto 페이지에는
+ * 번호를 쓰지 않으므로 저장 데이터를 바꾸지 않는 순수 해석 함수다.
  *
  * @param pages - `{ id, pageNumber }` 배열 (문서 배열 순서)
  * @returns 입력과 같은 순서·길이의 유효 번호 배열
@@ -15,9 +21,19 @@
  * @example
  * resolvePageEffectiveNumbers([
  *   { id: 'a', pageNumber: undefined },  // auto → 1
- *   { id: 'b', pageNumber: 5 },          // explicit → 5 (next=6)
+ *   { id: 'b', pageNumber: 5 },          // explicit → 5 (gap 허용)
  *   { id: 'c', pageNumber: undefined },  // auto → 6
  * ]); // → [1, 5, 6]
+ *
+ * resolvePageEffectiveNumbers([
+ *   { id: 'a', pageNumber: 5 },
+ *   { id: 'b', pageNumber: 5 },          // 중복 → null 처리 → 6
+ * ]); // → [5, 6]
+ *
+ * resolvePageEffectiveNumbers([
+ *   { id: 'a', pageNumber: 10 },
+ *   { id: 'b', pageNumber: 5 },          // 역행 → null 처리 → 11
+ * ]); // → [10, 11]
  */
 export const resolvePageEffectiveNumbers = (
   pages: ReadonlyArray<{ id: string; pageNumber?: number }>,
@@ -25,8 +41,11 @@ export const resolvePageEffectiveNumbers = (
   let next = 1;
   return pages.map((page) => {
     if (page.pageNumber === undefined) return next++;
-    const eff = Math.max(1, Math.floor(page.pageNumber));
-    next = Math.max(next, eff + 1);
-    return eff;
+    const requested = Math.max(1, Math.floor(page.pageNumber));
+    // 규칙 4b·5: 지정 번호가 앞 페이지가 점유했거나(중복) 역행이면 null 처리 —
+    // 앞 페이지 바로 뒷 순번을 쓴다(앞 페이지 우선권).
+    if (requested < next) return next++;
+    next = requested + 1;
+    return requested;
   });
 };

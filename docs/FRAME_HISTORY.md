@@ -1165,7 +1165,7 @@ foreign 쌍 조건). 사전 실패는 별도 기록하며 본 이력의 수용 �
 
 - **`src/engine/page-order.ts` 신설** — `resolvePageEffectiveNumbers`(DOM-free 단일 소스):
   auto는 커서 값·+1, explicit은 그 값(공백 허용)·커서 `값+1` 이상. 충돌 `[1,1]`은
-  판정하지 않고 그대로 반환(유일성은 호스트 밀기 소관). `engine/index.ts` re-export.
+  판정하지 않고 그대로 반환(초기 구현 — §12.6에서 null 처리로 강화). `engine/index.ts` re-export.
 - **`document.element.ts`**: data setter auto-fill 제거, `_collectPageEntries()` 신설
   (문서 순서 수집 — childNodes + parked placeholder, `_parkedPages` Map 순서 미사용),
   `layout()`·`_layoutPageOrder()` 유효 번호 stable 정렬(I-1 위반 입력에 대한 방어적
@@ -1210,3 +1210,22 @@ foreign 쌍 조건). 사전 실패는 별도 기록하며 본 이력의 수용 �
   `scripts/README.md`가 소유한다.
 - **워크플로 주의**: 엔진 소스 변경 후 `pnpm build`(dist)가 선행되어야 layout-ui/pdf-gen이
   resolver export를 본다(dist는 gitignore — `export not found` 시 복제가 아니라 빌드 재수행).
+
+### 12.6 유효 번호 null 처리 (역행·중복 → auto) (2026-11-18)
+
+면 번호 해석 규칙을 명확히 정의하고, `resolvePageEffectiveNumbers`가 역행·중복 번호를
+**null 처리**하도록 강화했다(§12.2 초기 구현은 raw 반환 후 호스트가 "밀기(push)"로 유일화).
+
+- **규칙 5조** — (1) 첫 auto=1/explicit=그 값, (2) 문서 배열 순서(정렬 없음),
+  (3) auto=앞 페이지 뒷 순번, (4) explicit=그 값(공백 허용, 중복이면 null 처리),
+  (5) 뒤 페이지는 번호로 앞으로 못 감(역행이면 null 처리).
+- **null 처리 = 밀기와 동일 효과** — 잘못된 번호의 페이지를 auto로 되돌리고
+  `resolvePageEffectiveNumbers`가 임시(저장 안 됨) 순번을 부여한다. 결과는 항상
+  비감소·중복 없음.
+- **엔진**: `resolvePageEffectiveNumbers`가 `requested < next`면 `next++`(auto 취급).
+  `page-order.test.ts` 10항목으로 규칙 1~5·비감소·방어 클램프 고정.
+- **호스트**: `pushDuplicateNumbers`·`applyPushedNumbers`·`resolvePageNumberCollisions`·
+  면 번호 다이얼로그 "밀기 확인" 제거 → `nullInvalidPageNumbers`(저장 번호 정리)로 대체.
+  `insertPage`는 explicit을 번호 비감소 위치에 직접 삽입(정렬 의존 제거).
+- **검증**: `pnpm vitest run` layout-ui 413 · 엔진 87 통과, `verify-page-reorder-permutation`
+  (3·4페이지 전 순열 + parked + 프레임 자식) ALL PASS.

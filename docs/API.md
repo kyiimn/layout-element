@@ -160,21 +160,33 @@ class LayoutDocumentElement extends HTMLElement
 해석된다 — `pageStart`/`spreadPages` 기준으로 `slot = (pageNumber − 1) + lead`,
 `row = floor(slot / spread)`, `pos = slot % spread`. **첫 행은 선행 빈 슬롯을 소비하지
 않으므로** 3면처럼 1보다 큰 `pageNumber`를 가진 단일 면도 문서 상단(top 0)에 놓인다.
-`pageNumber`가 없는 페이지(auto)는 저장 데이터에 번호를 쓰지 않는다. 유효 번호는 문서
-배열 순서에서 `resolvePageEffectiveNumbers`(`layout-element` export)가 해석한다 — auto는
-커서 값을 받고 커서가 1 증가하며, explicit은 그 값을 쓰고 커서를 `값 + 1` 이상으로 이동한다.
-explicit 번호는 공백을 만들 수 있다. 면 번호 불변식(코드·문서 전반에서 ID로 참조):
 
-- **I-1** — `pages` 배열은 항상 유효 번호 오름차순으로 정렬된다(엔진 계약:
-  `ENGINE.md` § 14.1). 엔진 `_layoutPageOrder`의 stable 정렬은 I-1 위반 입력에 대한
-  방어적 정규화일 뿐이다.
+`pageNumber`가 없는 페이지(auto)는 저장 데이터에 번호를 쓰지 않는다. 유효(임시) 번호는
+문서 배열 순서에서 `resolvePageEffectiveNumbers`(`layout-element` export)가 해석한다.
+**유효 번호 해석 규칙**(단일 소스 — 이 함수가 전부 소유한다):
+
+1. 첫 페이지가 auto면 1부터 시작하고, explicit이면 그 번호부터 시작한다.
+2. 배치 순서는 문서 배열 순서다(정렬하지 않는다).
+3. auto(`pageNumber` 미지정)는 앞 페이지 바로 뒷 순번(커서)을 받는다.
+4. explicit(`pageNumber` 지정)은 그 번호를 쓴다 — 중간이 비어도(gap) 그대로 배치한다.
+   단, 그 번호를 앞 페이지가 이미 점유했으면(중복) null 처리로 앞 페이지 뒷 순번을 쓴다
+   (앞 페이지 우선권).
+5. 문서 순서상 뒤 페이지는 번호를 지정했다는 이유로 앞으로 갈 수 없다 — 지정 번호가
+   현재 커서보다 작으면(역행) null 처리한다.
+
+결과 유효 번호는 항상 비감소(non-decreasing)하고 중복이 없다. **null 처리**는 잘못된
+번호(역행·중복)의 페이지를 auto로 되돌리고 임시(저장 안 됨) 순번을 부여하는 것으로,
+결과는 "뒤로 밀기"와 동일한 효과다. 면 번호 불변식(코드·문서 전반에서 ID로 참조):
+
+- **I-1** — `pages` 배열은 항상 유효 번호 오름차순(비감소)이다 — 문서 배열 순서 = 유효
+  번호 순서(엔진 계약: `ENGINE.md` § 14.1).
 - **I-2** — auto 페이지는 `pageNumber` 필드를 갖지 않는다. 어떤 연산도 auto에 저장
-  번호를 쓰지 않는다(호스트가 밀기로 페이지를 explicit 고정하는 경우만 명시적 예외).
+  번호를 쓰지 않는다(역행·중복 번호는 null 처리로 auto가 된다).
 - **I-3** — 유효 번호 해석의 단일 소스는 `resolvePageEffectiveNumbers`다 — 다른
   소비처에서 `pageNumber ?? index + 1`류 임시 폴백을 만드는 것은 금지된다.
 
-유효 번호의 **유일성**은 호스트 페이지 연산이 유지한다(충돌 시 밀기로 해소 —
-`apps/layout-ui/ARCHITECTURE.md` "Page Management").
+저장 데이터의 무효 번호 정리(null 처리)는 호스트 페이지 연산이 수행한다
+(`apps/layout-ui/ARCHITECTURE.md` "Page Management").
 
 #### 예제
 
@@ -4032,11 +4044,10 @@ export function isLegacyDocumentData(raw: DocumentData): boolean;
 
 ```ts
 /**
- * 배열 순서를 따라 순회하며 auto(pageNumber 미지정)는 커서 값을 받고 커서를
- * 1 증가, explicit은 Math.max(1, Math.floor(pageNumber))을 유효 번호로 삼고
- * 커서를 값 + 1 이상으로 이동한다(explicit은 공백/gap을 만든다).
- * 해석은 판정하지 않는다 — 유효 번호 충돌(예: [auto, exp=1] → [1, 1])은
- * 그대로 반환하며, 유일성은 호스트 페이지 연산이 밀기로 유지한다.
+ * 문서 배열 순서를 따라 순회하며 유효 번호를 배정한다.
+ * auto는 커서 값을 받고 커서를 1 증가, explicit은 max(1, floor(v))을 유효 번호로
+ * 삼고 커서를 값 + 1로 이동한다(공백/gap 허용). 지정 번호가 현재 커서보다 작으면
+ * (역행·중복) null 처리로 커서 값을 쓴다 — 결과는 항상 비감소·중복 없음.
  */
 const resolvePageEffectiveNumbers: (
   pages: ReadonlyArray<{ id: string; pageNumber?: number }>,
@@ -4056,6 +4067,16 @@ resolvePageEffectiveNumbers([
   { id: 'b', pageNumber: 5 },   // explicit → 5 (커서 6)
   { id: 'c' },                   // auto → 6
 ]); // → [1, 5, 6]
+
+resolvePageEffectiveNumbers([
+  { id: 'a', pageNumber: 5 },
+  { id: 'b', pageNumber: 5 },   // 중복 → null 처리 → 6
+]); // → [5, 6]
+
+resolvePageEffectiveNumbers([
+  { id: 'a', pageNumber: 10 },
+  { id: 'b', pageNumber: 5 },   // 역행 → null 처리 → 11
+]); // → [10, 11]
 ```
 
 ### AI Processing Overlay 헬퍼
