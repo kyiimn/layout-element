@@ -248,6 +248,11 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   /**
    * 구조 계산: DocumentEngine 데이터 할당 및 엔진 생성/갱신.
    * 내부 전용. `layout()`에서만 호출된다.
+   *
+   * 문서 레벨 geometry는 "새 페이지 추가 시 기본값" 계약을 가진다. 특히
+   * padding 4면은 이 화이트리스트에서 빠지면 `engine.extractData`(= `data`
+   * getter)에서 사라져 저장 시 유실되고, 이후 페이지 추가 기본값이 0이 된다.
+   * `_rawData()`와 동일하게 반드시 포함한다.
    */
   private _layoutStructure() {
     if (!this.isConnected) return null;
@@ -264,6 +269,10 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       height: this._height,
       columns: this._columns,
       gap: this._gap,
+      paddingTop: this._paddingTop,
+      paddingRight: this._paddingRight,
+      paddingBottom: this._paddingBottom,
+      paddingLeft: this._paddingLeft,
       pageStart: this._pageStart,
       spreadPages: this._spreadPages,
     });
