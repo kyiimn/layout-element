@@ -374,7 +374,7 @@ export class DocumentEngine {
     let hadSpans = false;
     for (let pageIndex = 0; pageIndex < this._pageEngines.length; pageIndex++) {
       const pageEngine = this._pageEngines[pageIndex];
-      const number = entryByPageIndex.get(pageIndex)?.pageNumber ?? pageEngine.data.pageNumber;
+      const number = entryByPageIndex.get(pageIndex)?.pageNumber;
       if (number === undefined) continue;
       const list = inbound.get(number) ?? [];
       if (list.length > 0) hadSpans = true;
@@ -949,8 +949,8 @@ export class DocumentEngine {
       paragraphStyle: this._data.paragraphStyle ?? {},
       textStyle: this._data.textStyle ?? {},
     }, pages);
-    // 면 인덱스 → 엔트리. `pageNumber`는 옵셔널이고 미지정 면은 buildRowTable이
-    // 가상 번호를 부여하므로, 명시 번호 조회로는 그런 면의 placement가 누락된다.
+    // 면 인덱스 → 엔트리. `pageNumber`는 `resolvePageEffectiveNumbers`가 문서
+    // 배열 순서로 해석한 유효 번호이며, 행 테이블 엔트리는 항상 번호를 갖는다.
     const entryByPageIndex = new Map<number, RowPageEntry>();
     for (const entry of table.values()) entryByPageIndex.set(entry.pageIndex, entry);
     const snippets = new Map<FrameEngine, CrossPagePrintSnippet>();

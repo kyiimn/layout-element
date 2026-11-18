@@ -160,7 +160,10 @@ class LayoutDocumentElement extends HTMLElement
 해석된다 — `pageStart`/`spreadPages` 기준으로 `slot = (pageNumber − 1) + lead`,
 `row = floor(slot / spread)`, `pos = slot % spread`. **첫 행은 선행 빈 슬롯을 소비하지
 않으므로** 3면처럼 1보다 큰 `pageNumber`를 가진 단일 면도 문서 상단(top 0)에 놓인다.
-`pageNumber`가 없는 문서는 순서대로 가상 번호가 부여되어 기존 배치가 변하지 않는다
+`pageNumber`가 없는 페이지(auto)는 저장 데이터에 번호를 쓰지 않는다. 유효 번호는 문서
+배열 순서에서 `resolvePageEffectiveNumbers`(`layout-element` export)가 해석한다 — auto는
+커서 값을 받고 커서가 1 증가하며, explicit은 그 값을 쓰고 커서를 `값 + 1` 이상으로 이동한다.
+explicit 번호는 공백을 만들 수 있고, 모든 페이지 연산은 유효 번호 오름차순(I-1)을 유지한다
 (엔진 계약: `ENGINE.md` § 14.1).
 
 #### 예제
@@ -3257,7 +3260,7 @@ class TableStructureEditor {
 ```ts
 type PageData = {
   id?: string;                         // 고유 식별자 (선택). 미지정 시 data setter에서 genUUID()로 자동 생성.
-  pageNumber?: number;                 // 페이지 번호 (1-based). 문서가 reconcile 시 미지정 페이지에 순서대로 부여.
+  pageNumber?: number;                 // explicit 면 번호 (1-based). 미지정(auto)은 저장하지 않고 배열 순서로 유효 번호를 해석.
   width: number;                       // mm (필수)
   height: number;                      // mm (필수)
   paddingTop?: number;                 // 기본 0

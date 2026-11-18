@@ -12,6 +12,7 @@ import { Z_INDEX_MAX_LAYOUT } from "@/constants";
 import type { DocumentData, FrameData, PageData } from "@/types";
 import type { ZIndexOrder, ZOrderChangeGroup } from "@/types/edit";
 import { isFrameData, readFrameId } from "@/types/layout/lockup-data";
+import { resolvePageEffectiveNumbers } from "./page-order";
 
 /** 테이블 데이터 최소 구조 (셀 내부 프레임 순회용). */
 type TableRowLike = { children?: TableCellLike[] };
@@ -111,10 +112,13 @@ const indexFrames = (pages: readonly PageData[]): Map<string, FrameEntry> => {
       }
     }
   };
+  const effectiveNumbers = resolvePageEffectiveNumbers(
+    pages.map(p => ({ id: p.id ?? '', ...(p.pageNumber !== undefined && { pageNumber: p.pageNumber }) })),
+  );
   pages.forEach((page, pageIndex) => {
     const parentId = typeof page.id === 'string' && page.id.length > 0
       ? page.id
-      : `page-${page.pageNumber ?? pageIndex + 1}`;
+      : `page-${effectiveNumbers[pageIndex]!}`;
     visit(pageFrameChildren(page), parentId, true, pageIndex);
   });
   return entries;
@@ -475,6 +479,9 @@ export const buildZOrderDocument = (
 
   const pages = clonePages(sourcePages);
   const entries = indexFrames(pages);
+  const effectiveNumbers = resolvePageEffectiveNumbers(
+    pages.map(p => ({ id: p.id ?? '', ...(p.pageNumber !== undefined && { pageNumber: p.pageNumber }) })),
+  );
   const groups: GroupAccumulator[] = [];
   const groupsByParent = new Map<string, GroupAccumulator>();
 
@@ -546,7 +553,7 @@ export const buildZOrderDocument = (
       : new Set<number>();
     const involvedPageNumbers = involvedIndices.size > 1
       ? [...involvedIndices]
-        .map(index => pages[index]?.pageNumber ?? index + 1)
+        .map(index => effectiveNumbers[index]!)
         .sort((a, b) => a - b)
       : [];
     recordChanges(anchor.parentId, changedInStep, involvedPageNumbers);
@@ -656,8 +663,8 @@ type RepositionUnit = {
 /**
  * 부모(페이지 또는 프레임)를 해석해 직계 자식 프레임 배열을 돌려준다.
  *
- * 페이지는 `id`(없으면 `page-${pageNumber ?? index + 1}` 폴백, `indexFrames`와
- * 동일)로, 프레임은 `id` + `children` 배열로 해석한다.
+ * 페이지는 `id`(없으면 `resolvePageEffectiveNumbers` 유효 번호 기반 `page-{n}`
+ * 폴백, `indexFrames`와 동일)로, 프레임은 `id` + `children` 배열로 해석한다.
  *
  * @param pages - 페이지 배열
  * @param entries - 프레임 위치 맵
@@ -701,11 +708,14 @@ const resolveRepositionParent = (
   entries: ReadonlyMap<string, FrameEntry>,
   parentId: string,
 ): { children: FrameData[]; isPage: boolean; pageIndex: number } | null => {
+  const effectiveNumbers = resolvePageEffectiveNumbers(
+    pages.map(p => ({ id: p.id ?? '', ...(p.pageNumber !== undefined && { pageNumber: p.pageNumber }) })),
+  );
   for (let index = 0; index < pages.length; index += 1) {
     const page = pages[index];
     const key = typeof page.id === 'string' && page.id.length > 0
       ? page.id
-      : `page-${page.pageNumber ?? index + 1}`;
+      : `page-${effectiveNumbers[index]!}`;
     if (key === parentId) {
       return { children: pageFrameChildren(page), isPage: true, pageIndex: index };
     }
@@ -956,6 +966,9 @@ export const buildRepositionDocument = (
   // 작업 사본 생성 후 원본 프레임이 아닌 사본 프레임을 조작한다.
   const pages = clonePages(sourcePages);
   const entries = indexFrames(pages);
+  const effectiveNumbers = resolvePageEffectiveNumbers(
+    pages.map(p => ({ id: p.id ?? '', ...(p.pageNumber !== undefined && { pageNumber: p.pageNumber }) })),
+  );
 
   const parent = resolveRepositionParent(pages, entries, parentId);
   if (!parent) return { error: 'not-found' };
@@ -1101,7 +1114,7 @@ export const buildRepositionDocument = (
   // 8. 걸침 스코프: 관여 면이 2개 이상이면 정렬된 면 번호를 기록한다.
   const involvedPageNumbers = involvedIndices.size > 1
     ? [...involvedIndices]
-      .map(index => pages[index]?.pageNumber ?? index + 1)
+      .map(index => effectiveNumbers[index]!)
       .sort((a, b) => a - b)
     : [];
 
@@ -1132,12 +1145,12 @@ type NormalizedFrameChange = { frameId: string; before: number; after: number };
  * 페이지의 컨테이너 키를 만든다 (`resolveRepositionParent`와 동일 규칙).
  *
  * @param page - 페이지 데이터
- * @param index - 문서 내 인덱스
- * @returns 명시 id 또는 `page-{number}` 폴백 키
+ * @param effectiveNumber - `resolvePageEffectiveNumbers`가 부여한 유효 면 번호
+ * @returns 명시 id 또는 `page-{유효 번호}` 폴백 키
  * @throws 없음
  */
-const pageKeyOf = (page: PageData, index: number): string =>
-  typeof page.id === 'string' && page.id.length > 0 ? page.id : `page-${page.pageNumber ?? index + 1}`;
+const pageKeyOf = (page: PageData, effectiveNumber: number): string =>
+  typeof page.id === 'string' && page.id.length > 0 ? page.id : `page-${effectiveNumber}`;
 
 /**
  * 정규화 대상 컨테이너 id 목록을 수집한다.
@@ -1167,8 +1180,11 @@ const collectNormalizeContainerIds = (
       visit(frame.children.filter(isFrameData));
     }
   };
+  const effectiveNumbers = resolvePageEffectiveNumbers(
+    pages.map(p => ({ id: p.id ?? '', ...(p.pageNumber !== undefined && { pageNumber: p.pageNumber }) })),
+  );
   pages.forEach((page, pageIndex) => {
-    ids.push(pageKeyOf(page, pageIndex));
+    ids.push(pageKeyOf(page, effectiveNumbers[pageIndex]!));
     visit(pageFrameChildren(page));
   });
   return ids;

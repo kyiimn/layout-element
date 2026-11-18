@@ -20,6 +20,7 @@
 
 import type { CrossPageDescriptor, FrameData, PageData, ParagraphStyle, TextStyle } from "@/types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
+import { resolvePageEffectiveNumbers } from "./page-order";
 
 /** 면-로컬 또는 행-로컬 mm 사각형. */
 export type CrossPageRect = { left: number; top: number; width: number; height: number };
@@ -51,7 +52,7 @@ export interface RowTableDocMeta {
 export interface RowPageEntry {
   /** `pages` 배열 내 0-based 인덱스 */
   pageIndex: number;
-  /** 명시 또는 가상 부여된 페이지 번호(1-based) */
+  /** 유효 면 번호(1-based) — `resolvePageEffectiveNumbers`가 문서 배열 순서로 해석 */
   pageNumber: number;
   /** 스프레드 행 인덱스(0-based) */
   row: number;
@@ -106,8 +107,9 @@ function createGridCalculator(
 /**
  * 행 테이블을 구성한다 (`_layoutPageOrder`의 슬롯 부여·피치 공식과 동일).
  *
- * 페이지 번호가 없는 면은 `_layoutPageOrder`와 동일하게 미사용 양의 정수를
- * 문서 순서대로 가상 부여한다. 반환 Map의 key는 pageNumber다.
+ * 각 면의 유효 번호는 `resolvePageEffectiveNumbers`가 문서 배열 순서로 해석한다
+ * (auto 면은 순서 기반 순차, explicit 면은 그 값 — 공백 허용). 반환 Map의 key는
+ * pageNumber이며, 항상 number다.
  */
 export function buildRowTable(
   docMeta: RowTableDocMeta,
@@ -120,33 +122,16 @@ export function buildRowTable(
   const docWidth = docMeta.width;
   const docHeight = docMeta.height;
 
-  const ordered = pages
-    .map((pageData, pageIndex) => ({ pageData, pageIndex }))
-    .sort((a, b) => {
-      const na = a.pageData.pageNumber;
-      const nb = b.pageData.pageNumber;
-      if (na === undefined && nb === undefined) return a.pageIndex - b.pageIndex;
-      if (na === undefined) return 1;
-      if (nb === undefined) return -1;
-      return na - nb || a.pageIndex - b.pageIndex;
-    });
-
-  let numberedMax = 0;
-  for (const { pageData } of ordered) {
-    if (pageData.pageNumber !== undefined && pageData.pageNumber > numberedMax) {
-      numberedMax = pageData.pageNumber;
-    }
-  }
-  let nextVirtual = Math.max(1, Math.floor(numberedMax) + 1);
+  const effectiveNumbers = resolvePageEffectiveNumbers(
+    pages.map(p => ({ id: p.id ?? '', ...(p.pageNumber !== undefined && { pageNumber: p.pageNumber }) })),
+  );
 
   const lead = (docMeta.pageStart ?? 'right') === 'left' ? 0 : spread - 1;
   const rowOf = (num: number) => Math.floor((lead + num - 1) / spread);
   const posOf = (num: number) => (lead + num - 1) % spread;
 
-  const slots = ordered.map(({ pageData, pageIndex }) => {
-    const num = pageData.pageNumber !== undefined
-      ? Math.max(1, Math.floor(pageData.pageNumber))
-      : nextVirtual++;
+  const slots = pages.map((pageData, pageIndex) => {
+    const num = effectiveNumbers[pageIndex]!;
     return {
       pageData,
       pageIndex,

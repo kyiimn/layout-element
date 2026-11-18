@@ -1318,7 +1318,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     this._pendingData = data;
     try {
       if (data.id !== undefined) this.id = data.id;
-      if (data.pageNumber !== undefined) this._pageNumber = data.pageNumber;
+      this._pageNumber = data.pageNumber;
       if (data.paddingTop !== undefined) this._paddingTop = data.paddingTop;
       if (data.paddingBottom !== undefined) this._paddingBottom = data.paddingBottom;
       if (data.paddingLeft !== undefined) this._paddingLeft = data.paddingLeft;

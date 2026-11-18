@@ -1315,7 +1315,7 @@ overlay_shape_in_para_frame = rel · overlay_absRect → 볼록 사각형
 
 | 용어 | 정의 |
 |---|---|
-| **면(page)** | 스프레드 슬롯의 한 페이지. 명시 `pageNumber`가 없으면 `_layoutPageOrder`와 동일하게 미사용 양의 정수를 순서대로 가상 부여 |
+| **면(page)** | 스프레드 슬롯의 한 페이지. `pageNumber` 미지정(auto)이면 저장 번호 없이 문서 배열 순서에서 `resolvePageEffectiveNumbers`가 유효 번호를 해석한다. explicit 번호는 공백을 허용한다 |
 | **소유 면 A** | 걸침 프레임 데이터가 사는 면. 축정렬 스팬에서 항상 최좌측(정규화 보장) |
 | **걸친 면 D₁..Dₙ** | 소유 면 우측으로 프레임이 걸치는 면들. `destCount = n` |
 | **거터 Fᵢ** | 인접 슬롯 폴드 i의 접합부. rev 7 연속 공간에서는 콘텐츠 기하에 **주입되지 않는다**(인쇄 물리 경계 클립이 유일한 면 분리 지점 — § 14.9) |
@@ -1326,7 +1326,7 @@ overlay_shape_in_para_frame = rel · overlay_absRect → 볼록 사각형
 **행·슬롯 배치 공식** (`LayoutDocumentElement._layoutPageOrder`와 100% 일치 — `verify-row-table.mjs`가 드리프트를 단언):
 
 - `spread = Math.max(1, docMeta.spread || 1)`, `docWidth = docMeta.width`, `lead = (docMeta.pageStart ?? 'right') === 'left' ? 0 : spread − 1`.
-- 가상 `pageNumber`에 대해 `slot = (pageNumber − 1) + lead`, `row = floor(slot / spread)`, `pos = slot % spread`.
+- 유효 `pageNumber`(`resolvePageEffectiveNumbers` — auto는 배열 순서 커서, explicit은 그 값)에 대해 `slot = (pageNumber − 1) + lead`, `row = floor(slot / spread)`, `pos = slot % spread`.
 - 슬롯 컬럼 폭(pitch) = 해당 슬롯 면 폭 `Math.max(docWidth, page.width || docWidth)`(빈 슬롯이면 `docWidth`).
 - `leftMm(page) = colStarts[pos] = Σ pitch(c < pos)`. 같은 행 면 i, j (j ≥ i) 사이 오프셋 `offset(i→j) = leftMm(j) − leftMm(i)` — `pageStart: 'right'` 0행 빈 슬롯에서도 DOM `page.style.left` 차이와 오차 0.
 - **선행 빈 행 비소비**: 첫 행(`lastRow === -1`)은 `skipped = 0`으로 계산한다 — `skipped = lastRow === -1 ? 0 : row - (lastRow + 1)`. 따라서 `pageNumber`가 1보다 큰 단일 면(예: 3면 → `pageNumber: 3`)도 선행 갭만큼 아래로 밀리지 않고 문서 상단(top 0)에 놓인다. `pageNumber`가 없는 문서는 `rowOfSlot(1) = 0`이라 기존 배치가 변하지 않는다. (구현: `LayoutDocumentElement._layoutPageOrder` — JSDoc과 코드의 단일 계약.)

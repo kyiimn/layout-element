@@ -44,3 +44,4 @@ export * from "./cross-page-span";
 export * from "./lockup-engine";
 export * from "./z-order";
 export * from "./cross-page-transition";
+export * from "./page-order";

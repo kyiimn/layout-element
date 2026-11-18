@@ -3602,9 +3602,10 @@ export class LayoutEditController {
 
   /** 인코더 결과를 DOM에 적용한다. 소유 면이 바뀌면 재부모화한다(D-9). */
   private _applySpanPlacement(frame: LayoutFrameElement, placement: { ownerPageNumber: number; frameData: FrameData }, ctx: SpanRowCtx): LayoutFrameElement {
-    const targetOwner = ctx.pageEls.find(
-      el => (el.engine?.data.pageNumber ?? el.pageNumber) === placement.ownerPageNumber,
-    ) ?? ctx.ownerPageEl;
+    const ownerId = ctx.rowPages.find(e => e.pageNumber === placement.ownerPageNumber)?.pageData.id;
+    const targetOwner = (ownerId !== undefined
+      ? ctx.pageEls.find(el => el.id === ownerId)
+      : undefined) ?? ctx.ownerPageEl;
     const currentParent = frame.parentElement;
     if (targetOwner !== currentParent) {
       (currentParent as unknown as { removeChildData?: (id: string) => void } | null)?.removeChildData?.(frame.id);

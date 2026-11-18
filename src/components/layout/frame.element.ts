@@ -2392,11 +2392,10 @@ export class LayoutFrameElement extends HTMLElement {
     };
     const pagesData = engine.pageEngines.map(pe => pe.data);
     const table = buildRowTable(docMeta, pagesData);
-    // 소유 면 엔트리는 id 우선, pageNumber 폴백으로 찾는다(행 테이블은 명시 pageNumber가
-    // 없어도 가상 번호를 부여하므로, DOM getter의 undefined에 의존하지 않는다).
+    // 소유 면 엔트리는 id 단일 소스로 찾는다 — 요소 id는 ensureIdsDeep 이후 안정적이며,
+    // raw pageNumber는 auto 페이지에서 undefined여서 숫자 폴백이 소유 면을 놓친다.
     const entries = [...table.values()];
-    const ownerEntry = entries.find(e => e.pageData.id !== undefined && e.pageData.id === ownerPageEl.id)
-      ?? entries.find(e => e.pageNumber === ownerPageEl.pageNumber);
+    const ownerEntry = entries.find(e => e.pageData.id !== undefined && e.pageData.id === ownerPageEl.id);
     if (!ownerEntry) return null;
     const rowPages = rowPagesOf(table, ownerEntry.pageNumber);
     const crossPage = convertSpanDescriptor(rowPages, ownerEntry.pageNumber, this._crossPage, targetPosition === 'absolute' ? 'absolute' : 'static');

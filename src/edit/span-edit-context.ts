@@ -114,18 +114,17 @@ export function buildSpanRowContext(doc: SpanDocHost, ownerPageEl: LayoutPageEle
   if (!doc.engine) return null;
   const engine = doc.engine;
   const pageEls = [...doc.querySelectorAll<LayoutPageElement>('x-layout-page')];
-  const pagesData = pageEls
-    .map(el => el.engine?.data)
-    .filter((p): p is PageData => p !== undefined);
+  // 유효 번호는 문서 엔진 전체 페이지 집합(mounted + parked) 기준으로 계산해야
+  // 한다 — DOM x-layout-page만 쓰면 parked(auto) 페이지가 행 해석에서 빠진다.
+  const pagesData = engine.pageEngines.map(pe => pe.data);
   if (pagesData.length === 0) return null;
   const table = buildRowTable(spanRowDocMeta(engine), pagesData);
   const entries = [...table.values()];
-  const ownerEntry = entries.find(e => e.pageData.id !== undefined && e.pageData.id === ownerPageEl.id)
-    ?? entries.find(e => e.pageNumber === ownerPageEl.pageNumber);
+  const ownerEntry = entries.find(e => e.pageData.id !== undefined && e.pageData.id === ownerPageEl.id);
   if (!ownerEntry) return null;
   const rowPages = rowPagesOf(table, ownerEntry.pageNumber);
   const rowEls = rowPages
-    .map(e => pageEls.find(el => (el.engine?.data.pageNumber ?? el.pageNumber) === e.pageNumber))
+    .map(e => pageEls.find(el => el.id === e.pageData.id))
     .filter((el): el is LayoutPageElement => el !== undefined);
   if (rowEls.length === 0) return null;
   return {

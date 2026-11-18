@@ -563,7 +563,7 @@ export class InsertController {
     const ctx = this._spanRowContext();
     if (!ctx) return null;
     const rowEls = ctx.rowPages
-      .map(e => ctx.pageEls.find(el => (el.engine?.data.pageNumber ?? el.pageNumber) === e.pageNumber))
+      .map(e => ctx.pageEls.find(el => el.id === e.pageData.id))
       .filter((el): el is LayoutPageElement => el !== undefined);
     if (rowEls.length === 0) return null;
     const rects = rowEls.map(el => el.getBoundingClientRect());
@@ -636,9 +636,8 @@ export class InsertController {
     const template = this._buildFrameTemplate(mode, 0, 0, 1, 1, zIndex);
     const placement = encodeSpanInsert(ctx.rowPages, rowRect, mode.position, template);
     if (!placement) return false;
-    const ownerEl = ctx.pageEls.find(
-      el => (el.engine?.data.pageNumber ?? el.pageNumber) === placement.ownerPageNumber,
-    );
+    const ownerId = ctx.rowPages.find(e => e.pageNumber === placement.ownerPageNumber)?.pageData.id;
+    const ownerEl = ownerId !== undefined ? ctx.pageEls.find(el => el.id === ownerId) : undefined;
     if (!ownerEl) return false;
 
     const frameEl = ownerEl.appendChildData(placement.frameData);

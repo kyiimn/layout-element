@@ -198,11 +198,9 @@ try {
     };
     const restoredPos = { p2: posOf('p2'), p4: posOf('p4'), p6: posOf('p6') };
 
-    // (신규) 페이지 삭제 후 추가 — pageNumber 충돌(개수+1) 방지
+    // 페이지 삭제 후 추가 — 호스트가 명시 pageNumber를 부여 (auto-fill 제거).
     doc.removeChildData('p3');
-    const nextPage = mk('p7', 1);
-    delete nextPage.pageNumber;
-    const added = doc.appendChildData(nextPage);
+    const added = doc.appendChildData(mk('p7', 7));
     await sleep(50);
     const pageNumbers = doc.items.map((p) => p.pageNumber);
     const addedPageNumber = added.pageNumber;
@@ -238,7 +236,7 @@ try {
   check('unpark 후 위치 보존 (p2 — spread 2: row1 col0)', r.restoredPos.p2 === '0mm,330mm', r.restoredPos.p2);
   check('unpark 후 위치 보존 (p4 — spread 2: row2 col0)', r.restoredPos.p4 === '0mm,660mm', r.restoredPos.p4);
   check('unpark 후 위치 보존 (p6 — spread 2: row3 col0)', r.restoredPos.p6 === '0mm,990mm', r.restoredPos.p6);
-  check('페이지 삭제 후 추가 — pageNumber 최대+1', r.addedPageNumber === 7, `added=${r.addedPageNumber}`);
+  check('페이지 삭제 후 추가 — pageNumber 명시값 유지', r.addedPageNumber === 7, `added=${r.addedPageNumber}`);
   check('페이지 삭제 후 추가 — pageNumber 유일', r.pageNumbersUnique === true, r.pageNumbers);
 
   await browser.close();

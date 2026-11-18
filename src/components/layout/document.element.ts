@@ -7,7 +7,7 @@ import { LayoutTextFrameElement } from "./text-frame.element";
 import type { LayoutFrameElement } from "./frame.element";
 import { EditManager } from "@/edit/edit-manager";
 import type { EditManagerHost } from "@/edit/edit-manager-host";
-import { DocumentEngine, PageEngine } from "@/engine";
+import { DocumentEngine, PageEngine, resolvePageEffectiveNumbers } from "@/engine";
 import type { FontLoaderEngine, ColorRegistryEngine } from "@/engine";
 import { collectStoryFrameIds } from "@/engine";
 import { FontLoader } from "@/resource/font-loader";
@@ -19,6 +19,14 @@ import type { PageMountManager } from "@/utils/page-mount-manager";
 import { measurePpm } from "@/utils/measure-ppm";
 
 const HOST_STYLE_ID = '__layout_host_style__';
+
+/** 문서 배열 순서 페이지 엔트리 — `_collectPageEntries` 반환형 (마운트 + parked). */
+type CollectedPageEntry = {
+  id: string;
+  pageNumber: number | undefined;
+  element: LayoutPageElement;
+  parked: boolean;
+};
 
 /**
  * 문서 루트 요소. `<x-layout-document>` 커스텀 엘리먼트.
@@ -310,16 +318,18 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       // 편입하면 `_pageEngines`(= extractData.pages)가 마운트 페이지로 축소되어,
       // 이후 `data` 재주입(스프레드 변경·undo·저장) 시 park된 페이지가 데이터에서
       // 소실된다. "Never revert to items-only assembly" 계약(AGENTS.md DOM
-      // Virtualization) — park 페이지 엔진도 pageNumber 순서로 합류시킨다.
-      const allPageElements: LayoutPageElement[] = [
-        ...this.items,
-        ...[...this._parkedPages.values()].map(({ element }) => element),
-      ];
-      allPageElements.sort(
-        (a, b) => (a.pageNumber ?? Number.MAX_SAFE_INTEGER) - (b.pageNumber ?? Number.MAX_SAFE_INTEGER),
+      // Virtualization) — 문서 순서(§2.3 수집기)에 `resolvePageEffectiveNumbers`를
+      // 적용한 유효 번호 오름차순(수집 인덱스 tie-break)으로 합류시킨다.
+      const entries = this._collectPageEntries();
+      const effective = resolvePageEffectiveNumbers(
+        entries.map(e => ({ id: e.id, ...(e.pageNumber !== undefined && { pageNumber: e.pageNumber }) })),
       );
+      const sortedEntries = entries
+        .map((e, i) => ({ e, i }))
+        .sort((a, b) => (effective[a.i]! - effective[b.i]!) || (a.i - b.i))
+        .map(x => x.e);
       this._engine?.adoptPageEngines(
-        allPageElements.map(e => e.engine).filter((e): e is PageEngine => e !== undefined),
+        sortedEntries.map(e => e.element.engine).filter((e): e is PageEngine => e !== undefined),
       );
       // 편입된 페이지 엔진 트리 기준으로 lockup 레지스트리를 재검증한다 —
       // 새 페이지 lockup 유지 + 삭제 페이지 고아 lockup prune.
@@ -362,19 +372,24 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     const engine = this._engine;
     if (!engine) return [];
     const mounted = new Set(mountedIds);
+    const pageEngines = engine.pageEngines;
+    const effective = resolvePageEffectiveNumbers(
+      pageEngines.map(pe => ({ id: pe.data.id ?? '', ...(pe.data.pageNumber !== undefined && { pageNumber: pe.data.pageNumber }) })),
+    );
     const numberById = new Map<string, number>();
     const idByNumber = new Map<number, string>();
-    for (const pe of engine.pageEngines) {
-      if (pe.data.id && pe.data.pageNumber !== undefined) {
-        numberById.set(pe.data.id, pe.data.pageNumber);
-        idByNumber.set(pe.data.pageNumber, pe.data.id);
-      }
+    for (let i = 0; i < pageEngines.length; i++) {
+      const id = pageEngines[i]!.data.id;
+      if (!id) continue;
+      const n = effective[i]!;
+      numberById.set(id, n);
+      idByNumber.set(n, id);
     }
     // ownerPageNumber -> 이 스팬이 걸친 면 번호 집합
     const involvedByOwner = new Map<number, Set<number>>();
-    for (const pe of engine.pageEngines) {
-      const n = pe.data.pageNumber;
-      if (n === undefined) continue;
+    for (let i = 0; i < pageEngines.length; i++) {
+      const pe = pageEngines[i]!;
+      const n = effective[i]!;
       for (const entry of pe.crossPageInbound) {
         const set = involvedByOwner.get(entry.ownerPageNumber) ?? new Set<number>();
         set.add(n);
@@ -624,6 +639,36 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   }
 
   /**
+   * 문서 배열 순서로 (마운트 + parked) 페이지 엔트리를 수집한다.
+   *
+   * 문서 순서의 단일 소스는 `childNodes`다 — 데이터 setter reconcile이
+   * `pages` 배열 순서로 `appendChild`했고, parked placeholder가 그 인덱스를
+   * 보존한다. `this.items`와 `_parkedPages.values()`의 결합은 쓰지 않는다
+   * (`_parkedPages` Map 순서는 삽입 순서일 뿐 문서 순서가 아니다).
+   *
+   * @returns 문서 배열 순서의 페이지 엔트리 (마운트 + parked)
+   * @throws 없음
+   */
+  private _collectPageEntries(): CollectedPageEntry[] {
+    const entries: CollectedPageEntry[] = [];
+    for (const node of Array.from(this.childNodes)) {
+      if (!(node instanceof Element)) continue;
+      if (node.nodeName === 'X-LAYOUT-PAGE') {
+        const el = node as unknown as LayoutPageElement;
+        entries.push({ id: el.id, pageNumber: el.pageNumber, element: el, parked: false });
+      } else if (node instanceof HTMLDivElement) {
+        const parkedId = node.getAttribute(PARKED_PAGE_ATTR);
+        if (parkedId) {
+          const element = this._parkedPages.get(parkedId)?.element;
+          if (element === undefined) continue;
+          entries.push({ id: parkedId, pageNumber: element.pageNumber, element, parked: true });
+        }
+      }
+    }
+    return entries;
+  }
+
+  /**
    * 페이지를 pageNumber 슬롯 순서로 펼침면(spread) 그리드에 절대 배치한다.
    *
    * 배치 순서는 문서 순서가 아니라 pageNumber가 소유한다. `pageStart`는
@@ -654,57 +699,39 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     const spread = Math.max(1, this._spreadPages);
     if (docWidth <= 0) return;
 
-    type Entry = { id: string; num: number | undefined; node: Element; parked: boolean };
-    const entries: Entry[] = [];
-    for (const node of Array.from(this.childNodes)) {
-      if (!(node instanceof Element)) continue;
-      if (node.nodeName === 'X-LAYOUT-PAGE') {
-        const el = node as unknown as LayoutPageElement;
-        entries.push({ id: el.id, num: el.pageNumber, node, parked: false });
-      } else if (node instanceof HTMLDivElement) {
-        const parkedId = node.getAttribute(PARKED_PAGE_ATTR);
-        if (parkedId) {
-          const num = this._parkedPages.get(parkedId)?.element.pageNumber;
-          entries.push({ id: parkedId, num, node, parked: true });
-        }
-      }
-    }
-    const indexed = entries.map((e, i) => ({ e, i }));
-    indexed.sort((a, b) => {
-      const na = a.e.num, nb = b.e.num;
-      if (na === undefined && nb === undefined) return a.i - b.i;
-      if (na === undefined) return 1;
-      if (nb === undefined) return -1;
-      return na - nb || a.i - b.i;
-    });
-    const sorted = indexed.map(x => x.e);
+    const entries = this._collectPageEntries();
+    const effective = resolvePageEffectiveNumbers(
+      entries.map(e => ({ id: e.id, ...(e.pageNumber !== undefined && { pageNumber: e.pageNumber }) })),
+    );
+    const indexed = entries.map((e, originalIndex) => ({ e, originalIndex }));
+    indexed.sort((a, b) => (effective[a.originalIndex]! - effective[b.originalIndex]!) || (a.originalIndex - b.originalIndex));
 
-    const pageWidthOf = (en: Entry): number => {
+    const pageWidthOf = (en: CollectedPageEntry): number => {
       if (en.parked) {
-        const w = this._parkedPages.get(en.id)?.element.width ?? 0;
+        const w = en.element.width;
         return w > 0 ? w : docWidth;
       }
-      return Math.max(docWidth, (en.node as unknown as LayoutPageElement).width || docWidth);
+      return Math.max(docWidth, en.element.width || docWidth);
     };
-    const pageHeightOf = (en: Entry): number => {
+    const pageHeightOf = (en: CollectedPageEntry): number => {
       if (en.parked) {
-        const h = this._parkedPages.get(en.id)?.element.height ?? 0;
+        const h = en.element.height;
         return h > 0 ? h : docHeight;
       }
-      return (en.node as unknown as LayoutPageElement).height || docHeight;
+      return en.element.height || docHeight;
+    };
+    const nodeOf = (en: CollectedPageEntry): HTMLElement => {
+      if (!en.parked) return en.element;
+      return this.querySelector<HTMLElement>(`div[${PARKED_PAGE_ATTR}="${CSS.escape(en.id)}"]`) ?? en.element;
     };
 
-    interface Slot { en: Entry; slot: number; pitch: number; height: number; }
-    const slots: Slot[] = [];
-    let numberedMax = 0;
-    for (const en of sorted) {
-      if (en.num !== undefined && en.num > numberedMax) numberedMax = en.num;
-    }
-    let nextVirtual = Math.max(1, numberedMax + 1);
-    for (const en of sorted) {
-      const sn = en.num !== undefined ? Math.max(1, Math.floor(en.num)) : nextVirtual++;
-      slots.push({ en, slot: sn, pitch: Math.max(docWidth, pageWidthOf(en)), height: pageHeightOf(en) });
-    }
+    interface Slot { en: CollectedPageEntry; slot: number; pitch: number; height: number; }
+    const slots: Slot[] = indexed.map(({ e, originalIndex }) => ({
+      en: e,
+      slot: effective[originalIndex]!,
+      pitch: Math.max(docWidth, pageWidthOf(e)),
+      height: pageHeightOf(e),
+    }));
 
     // 펼침면 오프셋 컨벤션 (recto/verso): pageStart는 페이지 흐름의 시작
     // 쪽을 결정한다. left → lead 0 (1페이지가 첫 슬롯, 행이 가득 차게
@@ -736,7 +763,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       lastRow = row;
     }
 
-    interface Placed extends Entry { left: number; top: number; }
+    interface Placed extends CollectedPageEntry { left: number; top: number; }
     const placed: Placed[] = [];
     const rowBackdrops = new Map<number, { top: number; height: number; width: number }>();
     let totalW = 0;
@@ -761,7 +788,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
 
     let dirty = false;
     for (const p of placed) {
-      const style = (p.node as HTMLElement).style;
+      const style = nodeOf(p).style;
       if (style.position !== 'absolute') { style.position = 'absolute'; dirty = true; }
       if (style.left !== `${p.left}mm`) { style.left = `${p.left}mm`; dirty = true; }
       if (style.top !== `${p.top}mm`) { style.top = `${p.top}mm`; dirty = true; }
@@ -1250,16 +1277,6 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    * @returns 생성된 LayoutPageElement
    */
   appendChildData(child: PageData): LayoutPageElement {
-    if (child.pageNumber === undefined) {
-      // 삭제 후 추가 시 items.length+1은 기존 번호와 충돌한다 — 최대 번호 + 1.
-      // parked 페이지도 번호 공간을 공유하므로 함께 고려한다.
-      let maxPageNumber = 0;
-      for (const page of this.items) maxPageNumber = Math.max(maxPageNumber, page.pageNumber ?? 0);
-      for (const parked of this._parkedPages.values()) {
-        maxPageNumber = Math.max(maxPageNumber, parked.element.pageNumber ?? 0);
-      }
-      child = { ...child, pageNumber: maxPageNumber + 1 };
-    }
     const pageEl = document.createElement('x-layout-page') as LayoutPageElement;
     const { width, height, columns, gap, paddingTop, paddingRight, paddingBottom, paddingLeft, paragraphStyle, textStyle, ...rest } = child;
     pageEl.data = {
@@ -1431,12 +1448,9 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       const usedIds = new Set<string>();
 
       for (let i = 0; i < pages.length; i++) {
-        // 페이지 번호: 호스트 지정값 우선, 미지정 시 문서 순서(1-based) 부여.
-        // 번호는 저장 가능한 데이터이므로 자식 데이터에 주입해 왕복 보존한다.
-        const rawChild = pages[i]!;
-        const child = rawChild.pageNumber === undefined
-          ? { ...rawChild, pageNumber: i + 1 }
-          : rawChild;
+        // 페이지 번호: auto(미지정) 페이지에는 번호를 주입하지 않는다.
+        // 유효 번호는 §2.1의 resolvePageEffectiveNumbers가 단일 소스로 해석한다.
+        const child = pages[i]!;
         const childId = child.id;
 
         if (childId && existingById.has(childId)) {

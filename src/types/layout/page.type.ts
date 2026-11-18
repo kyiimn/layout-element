@@ -26,9 +26,11 @@ export type PageData = {
   id?: string;
 
   /**
-   * 페이지 번호 (1-based, 문서 순서). 문서가 reconcile 시 미지정된
-   * 페이지에 문서 순서대로 부여한다 (호스트 지정값 우선). undo/redo·
-   * 썸네일·인쇄 등에서 페이지 식별자로 사용한다.
+   * 페이지 면 번호 (1-based, 선택 필드).
+   *
+   * - **auto**: 미지정(`undefined`) — 저장하지 않는다. 유효 번호는 문서 배열
+   *   순서로 `resolvePageEffectiveNumbers`가 유도한다.
+   * - **explicit**: 지정(양의 정수) — 저장되며 공백(gap)을 만들 수 있다.
    */
   pageNumber?: number;
 
