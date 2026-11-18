@@ -22,6 +22,7 @@ import { StoryEngine, StoryLayoutOptions, StoryLayoutResult } from "./thread-eng
 import { collectAutoThreadChains } from "./auto-thread-splitter";
 import { PageEngine } from "./page-engine";
 import { buildRowTable, type RowPageEntry, type RowTableDocMeta } from "./cross-page-geometry";
+import { resolvePageEffectiveNumbers } from "./page-order";
 import {
   localRectOf,
   resolveCrossPage,
@@ -701,9 +702,13 @@ export class DocumentEngine {
         changed.add(pe);
       }
     }
+    const effectiveByPageIndex = resolvePageEffectiveNumbers(
+      pageEngines.map(pe => ({ id: pe.data.id ?? '', pageNumber: pe.data.pageNumber })),
+    );
     for (const [pageNumber, prev] of this._foreignPageCache) {
       if (nextCache.has(pageNumber)) continue;
-      const pe = pageEngines.find(p => p.data.pageNumber === pageNumber);
+      const peIndex = effectiveByPageIndex.findIndex(n => n === pageNumber);
+      const pe = peIndex >= 0 ? pageEngines[peIndex] : undefined;
       if (pe) {
         pe.setForeignOverlays([]);
         if (prev.list.length > 0) changed.add(pe);
