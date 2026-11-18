@@ -46,6 +46,7 @@ function buildOpaqueRowBitmap(rgba: RgbaData): Uint8Array[] {
 export class ImageEngine {
   private _data: ImageEngineData;
   private _rgbaData: RgbaData | null = null;
+  private _rgbaDataVersion = 0;
   private _contentAbsRect: AbsRect | null = null;
   /**
    * 소유 프레임의 S(지면 절대)→P 아핀 변환 — 승격된 absTransformS 주입 (§2.2).
@@ -126,10 +127,16 @@ export class ImageEngine {
   set rgbaData(input: RgbaData | null) {
     this._rgbaData = input;
     this._opaqueRowBitmap = input ? buildOpaqueRowBitmap(input) : null;
+    this._rgbaDataVersion += 1;
   }
 
   get rgbaData(): RgbaData | null {
     return this._rgbaData;
+  }
+
+  /** rgbaData 설정 횟수 — 픽셀 내용 변경을 오버랩 캐시 해시에 반영하기 위한 모노토닉 버전. */
+  get rgbaDataVersion(): number {
+    return this._rgbaDataVersion;
   }
 
   /**

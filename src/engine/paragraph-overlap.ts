@@ -584,6 +584,7 @@ function rotatedPixelTextWrap(
 export function overlayHashKey(el: FrameEngine, pAbsLeft: number, pAbsTop: number): string {
   let mode: TextWrapMode | TextFrameWrapMode = "contour";
   let hasRgba = false;
+  let rgbaVersion = 0;
   let paddingKey = "";
   let displayRectKey = "";
   if (el.contentType === "image") {
@@ -591,6 +592,7 @@ export function overlayHashKey(el: FrameEngine, pAbsLeft: number, pAbsTop: numbe
     if (img) {
       mode = img.textWrapMode;
       hasRgba = img.rgbaData !== null;
+      rgbaVersion = img.rgbaDataVersion ?? 0;
       const pad = img.textWrapOffset;
       if (pad === undefined) {
         paddingKey = "0";
@@ -626,6 +628,6 @@ export function overlayHashKey(el: FrameEngine, pAbsLeft: number, pAbsTop: numbe
     + "," + el.rotatedAabbOf().absHeight.toFixed(6)
     : "";
   return "o:" + relLeft + "," + relTop + "," + rect.absWidth + "," + rect.absHeight
-    + "," + mode + "," + (hasRgba ? 1 : 0) + "," + paddingKey + "," + displayRectKey
+    + "," + mode + "," + (hasRgba ? "1:" + rgbaVersion : 0) + "," + paddingKey + "," + displayRectKey
     + relAngleKey;
 }

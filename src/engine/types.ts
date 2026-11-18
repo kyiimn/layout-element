@@ -187,6 +187,8 @@ export interface TextWrapInput {
 export interface ImageEngineRef {
   /** 디코딩된 RGBA 데이터 (없으면 null — 아직 로드 안 됨) */
   rgbaData: { data: Uint8Array; width: number; height: number } | null;
+  /** rgbaData 설정 시 증가하는 모노토닉 버전 — 픽셀 내용 변경을 캐시 해시에 반영한다. */
+  rgbaDataVersion?: number;
   /** 오버랩 모드 */
   textWrapMode: TextWrapMode;
   /** 오버랩 패딩 */

@@ -667,6 +667,22 @@ export class LayoutImageElement extends HTMLElement {
     this.render();
   }
 
+  /**
+   * 서버에서 이미지 콘텐츠가 갱신된 경우(예: skipPathExtraction 변경으로
+   * work PNG가 재생성됨) 캐시를 무효화하고 재로드한다.
+   *
+   * URL(`IMAGE/{uid}`)은 동일하므로 `url` setter는 no-op이 된다. 호스트가
+   * 이 메서드를 호출해 요소 내부 캐시(해석 URL·HTMLImageElement)와 엔진
+   * rgbaData를 무효화하고, `urlLoader`를 다시 거쳐 새 콘텐츠를 로드·렌더한다.
+   *
+   * @returns void — 실제 렌더링은 비동기(`render()`)로 진행된다.
+   */
+  reloadImage = (): void => {
+    this._clearImageCache();
+    if (this._engine) this._engine.rgbaData = null;
+    this.render();
+  };
+
   set zIndex(value: number) {
     if (this._zIndex === value) return;
     this._zIndex = value;
