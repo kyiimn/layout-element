@@ -783,7 +783,7 @@ export class LayoutEditController {
     // 잠긴 멤버가 끌려가지 않도록 드래그 세션 자체를 열지 않는다(§14.3).
     if (lockup && manager.isLockupLocked(lockup.uid)) return;
     // reparent 모드에서 Ctrl/Cmd는 "추가 선택(additive)"이 아니라 모드 전환
-    // 키다(apps/layout-ui는 Ctrl hold → layoutEditMode reparent). additive로
+    // 키다(apps/cts/layout는 Ctrl hold → layoutEditMode reparent). additive로
     // 소비하면 lockup이 섞인 선택에서 비멤버 Ctrl+드래그 reparent가 선택
     // 토글로 끝난다 — reparent 모드에서는 additive를 끈다.
     const additive = (event.ctrlKey || event.metaKey) && manager.layoutEditType !== 'reparent';

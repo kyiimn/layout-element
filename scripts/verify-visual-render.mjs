@@ -40,7 +40,7 @@ const pkgRoot = resolve(__dirname, '..');
 const BASE_PORT = 5197;
 
 // 라이브 서버 후보 (layout-element dev server 우선).
-// 주의 — 포트만으로는 다른 앱의 Vite 서버(apps/layout-ui, SPA fallback으로
+// 주의 — 포트만으로는 다른 앱의 Vite 서버(apps/cts/layout, SPA fallback으로
 // 존재하지 않는 경로에도 200을 반환)와 구별되지 않으므로, probe는 반드시
 // 콘텐츠(title)까지 검증해야 한다.
 const BASE_URL_CANDIDATES = [

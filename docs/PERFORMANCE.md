@@ -909,7 +909,7 @@ marquee 선택 시 3px 이동 임계값 통과 후에만 `requestAnimationFrame`
 | resolved URL     | `_cachedResolvedUrl`                                                      | `image.element.ts:105`                                                                               |
 | HTMLImageElement | `_cachedImage` + `_cachedImageSrc`                                        | `image.element.ts:87-93`                                                                             |
 | 로딩 Promise     | `_imageLoadingPromise` (동일 URL 동시 로드 통합)                          | `image.element.ts:99, 383-384`                                                                       |
-| blob URL 캐시    | `imageUrlCache` (호스트 앱 `apps/layout-ui/src/lib/layout-loader.ts:150`) | URL → blob URL Map. `releaseLayoutImageCache()`(동일 파일 :191-195)로 앱 수명 주기 종료 시 전체 해제 |
+| blob URL 캐시    | `imageUrlCache` (호스트 앱 `apps/cts/layout/src/lib/layout-loader.ts:150`) | URL → blob URL Map. `releaseLayoutImageCache()`(동일 파일 :191-195)로 앱 수명 주기 종료 시 전체 해제 |
 
 캐시 히트 시 동기 `drawImage` 경로로 진행하여 `await` 없이 빈 프레임 없이 즉시 렌더링 (`image.element.ts:293-295`).
 

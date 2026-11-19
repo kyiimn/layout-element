@@ -966,7 +966,7 @@ const frameData: FrameData = {
   경유. 불명 id는 스킵, 하나라도 변경되면 `true`, 무변경/전원 미발견이면 `false`.
 - **해제 가능 여부는 호출자(편집 모드 정책)의 몫**이다. 엔진은 요청 상태를 그대로
   적용하며, 역할 기반 강제 잠금(`ad`/`header` 서브트리·`viewer`)은
-  `apps/layout-ui`의 `applyRoleToDocumentData`가 부여하고 사이드바가 해제를 막는다.
+  `apps/cts/layout`의 `applyRoleToDocumentData`가 부여하고 사이드바가 해제를 막는다.
 
 #### 영속성 계약 (`lock`은 문서 상태)
 
@@ -976,7 +976,7 @@ const frameData: FrameData = {
 (omit-when-false, `FrameEngine.extractData`) — 잠금을 쓰지 않은 문서의
 byte-identity를 보존한다.
 
-**역할 우선순위** (`applyRoleToDocumentData`, apps/layout-ui):
+**역할 우선순위** (`applyRoleToDocumentData`, apps/cts/layout):
 
 | 역할 | 잠금 |
 |---|---|
@@ -991,7 +991,7 @@ byte-identity를 보존한다.
 역할 강제가 아니라 사용자 잠금으로 취급한다.
 
 **저장 경계**: 역할 강제 잠금은 로드 시 재계산되는 파생 상태이므로 저장 데이터에서
-제거한다 (`apps/layout-ui` `stripRoleForcedLocks` — `viewer` 전체, `layout`/`template`
+제거한다 (`apps/cts/layout` `stripRoleForcedLocks` — `viewer` 전체, `layout`/`template`
 의 페이지 직속 `ad`·`header` 서브트리). 남겨 두면 layout 편집자가 저장한 강제 잠금을
 header 편집자가 사용자 잠금으로 물려받아 분업이 막힌다. **역할 적용 전 원본에서
 사용자 잠금이던 프레임은 id로 복원**(`preserveLockIds`)하므로 ad/header 편집자의
@@ -3060,7 +3060,7 @@ lockup 데이터 계약·검증·연산 명세는 `ENGINE.md` § 15. 본 절은 
 
 ### 14.10 호스트 명령·활성 조건
 
-- 선택/검증 파생은 `apps/layout-ui/src/lib/lockup-actions.ts`
+- 선택/검증 파생은 `apps/cts/layout/src/lib/lockup-actions.ts`
   `deriveLockupActionState` 단일 함수 — context menu/keyboard/ribbon이 공유한다.
 - 명령: `createLockup`/`disbandLockup`/`convertLockupPosition`/`selectLockup`/
   `pruneLockups`(모두 `EditManager`).
@@ -3157,7 +3157,7 @@ lockup 선택(멤버별 `selectLayout` → 숨김 멤버 제외)이 추가 코�
   (`boolean`, 기본 `true`). 값 동일·attribute 경로 미발화
   (`EDITING_EVENTS.md` §9.1). 호스트 rAF 병합·JSON dedupe가 1 undo 스텝을 만든다.
 - **조회 API 없음** — 사이드바는 `pageData`에서 `frame.visible !== false`를 파생한다.
-- 사이드바(`apps/layout-ui` 프레임 탭): 행 Eye/EyeOff 토글 → `setFrameVisibility`,
+- 사이드바(`apps/cts/layout` 프레임 탭): 행 Eye/EyeOff 토글 → `setFrameVisibility`,
   숨김 행 `opacity-60`, DnD 드래그 원 금지, 행 클릭은 엔진 게이트가 `false`를
   반환해 선택 no-op. lockup 헤더는 `memberFrameIds` 전체 일괄, 걸침 유입 행은
   소유면 프레임 id로 적용한다. 숨김 행의 삭제 버튼은 렌더를 유지하지만 삭제는

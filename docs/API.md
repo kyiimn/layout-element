@@ -186,7 +186,7 @@ class LayoutDocumentElement extends HTMLElement
   소비처에서 `pageNumber ?? index + 1`류 임시 폴백을 만드는 것은 금지된다.
 
 저장 데이터의 무효 번호 정리(null 처리)는 호스트 페이지 연산이 수행한다
-(`apps/layout-ui/ARCHITECTURE.md` "Page Management").
+(`apps/cts/layout/ARCHITECTURE.md` "Page Management").
 
 #### 예제
 
@@ -4057,7 +4057,7 @@ const resolvePageEffectiveNumbers: (
 엔진 내부(`buildRowTable`·`_layoutPageOrder`·z-order·foreign overlay 정리)와
 호스트·pdf-gen이 모두 이 함수를 import한다 — 다른 파일에 복제·재구현하거나
 `pageNumber ?? index + 1`류 임시 폴백을 만드는 것은 금지된다(정합성 회귀의 원인).
-호스트 연산 계약: `apps/layout-ui/ARCHITECTURE.md` "Page Management".
+호스트 연산 계약: `apps/cts/layout/ARCHITECTURE.md` "Page Management".
 
 ```ts
 import { resolvePageEffectiveNumbers } from 'layout-element';

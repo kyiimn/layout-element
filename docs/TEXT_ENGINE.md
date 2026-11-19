@@ -2689,7 +2689,7 @@ setter(독립 페이지는 `LayoutPageElement.stories` setter)가 담당한다. 
 | P5.1 (`0efde65`) | 스레딩 × 가상화 상태 보존/오버셋 재계산 | `verify-threading-virtualization` **16** |
 | 인접 (`f881daf`) | Alt+드래그 복제 전 자손 id 재발급(`cloneFrameDataWithNewIds`) | `verify-alt-drag-clone` **35** |
 
-**구현 위치**: `src/engine/thread-edit.ts`(순수 변환) · `src/engine/{document,thread,text-frame,paragraph-hanging,paragraph-canvas}-engine.ts`(증분 게이트·force·경계 교정/clamp) · `src/components/layout/{document,page,frame}.element.ts`(setter·포트·force 예약) · `src/edit/{edit-manager,thread-link-controller,layout-selection-controller,layout-edit-controller}.ts` · `src/utils/{release-thread-frames,thread-connector,thread-relayout-coordinator,clone-layout-data}.ts` · `src/types/edit/thread-change.type.ts`. 호스트 UI 배선은 `apps/layout-ui/ARCHITECTURE.md` "Thread Editing UI".
+**구현 위치**: `src/engine/thread-edit.ts`(순수 변환) · `src/engine/{document,thread,text-frame,paragraph-hanging,paragraph-canvas}-engine.ts`(증분 게이트·force·경계 교정/clamp) · `src/components/layout/{document,page,frame}.element.ts`(setter·포트·force 예약) · `src/edit/{edit-manager,thread-link-controller,layout-selection-controller,layout-edit-controller}.ts` · `src/utils/{release-thread-frames,thread-connector,thread-relayout-coordinator,clone-layout-data}.ts` · `src/types/edit/thread-change.type.ts`. 호스트 UI 배선은 `apps/cts/layout/ARCHITECTURE.md` "Thread Editing UI".
 
 **알려진 제한**: 포트가 코너 리사이즈 핸들을 덮는다(엣지 핸들 6개로 리사이즈 — InDesign 동일). STICKY(클릭) 빈 캔버스는 프레임을 생성하지 않는다(v1, 드래그만 생성). STICKY 커서 썸네일은 생략(라인+하이라이트만). v1 링크 대상 = 무소속/1프레임 스토리만(병합·동일 스토리 재정렬 미지원). 크로스페이지 연결선은 엣지 스텁(면 번호 뱃지 없음). 사전 수동 스레딩된 프레임은 place-gun 주입이 기존 content setter 가드로 무시된다. 시각 토큰(`#4a90d9`/10px)은 디자인 시스템 확정 시 교체 가능.
 

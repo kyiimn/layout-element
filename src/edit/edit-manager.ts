@@ -2806,7 +2806,7 @@ export class EditManager {
    *
    * 잠금 **해제 가능 여부**는 호출자(편집 모드 정책)의 몫이다 — 엔진은 요청된
    * 상태를 그대로 적용한다. 문서 로드 시 역할 기반 강제 잠금은
-   * `applyRoleToDocumentData`(apps/layout-ui)가 부여한다.
+   * `applyRoleToDocumentData`(apps/cts/layout)가 부여한다.
    *
    * @param frameIds - 대상 프레임 id 목록 (빈 배열/불명 id는 no-op 스킵)
    * @param locked - 잠금 여부 (`true` = 잠금)

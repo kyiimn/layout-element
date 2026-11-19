@@ -193,7 +193,7 @@ v1은 회전≠0에서 리사이즈 핸들 숨김·reparent 지원만 허용·in
 
 > **현재 계약**: 엔진 `ENGINE.md` § 15 · 편집 `EDITING_LAYOUT.md` § 14 ·
 > 이벤트 `EDITING_EVENTS.md` § 19 · API `API.md` "Frame Lockup API" ·
-> 호스트 `apps/layout-ui/ARCHITECTURE.md` "Frame Lockup UI" · 규칙 `RULES.md` § 9.
+> 호스트 `apps/cts/layout/ARCHITECTURE.md` "Frame Lockup UI" · 규칙 `RULES.md` § 9.
 > 본 절은 근거(why)·설계 편차·재작업 기록만 보존한다.
 
 ### 5.1 배경·범위
@@ -236,7 +236,7 @@ reparent/position/z만. 비목표: 리사이즈(스케일), 멤버 추가/제거
    `'moved' | 'no-target' | 'rejected'`를 반환한다. `no-target`은 동일/부적합
    컨테이너로 일반 이동 폴백, `rejected`는 union fit 실패/롤백이다. 실패 시 원
    컨테이너로 복원하고 아무것도 커밋하지 않는다.
-5. **호스트 타입**: `apps/layout-ui`는 패키지의 빌드된 `.d.ts`를 소비하므로,
+5. **호스트 타입**: `apps/cts/layout`는 패키지의 빌드된 `.d.ts`를 소비하므로,
    재빌드 전까지 신규 API를 구조적 타입 캐스트
    (`LockupCapableManager`)로 사용한다. **패키지 재빌드 후 정식 타입으로
    교체해야 한다.**
@@ -277,7 +277,7 @@ reparent/position/z만. 비목표: 리사이즈(스케일), 멤버 추가/제거
 
 #### 5.4.2 호스트 z-order 자동화
 
-- `apps/layout-ui/src/components/editor/lockup-z-order.test.ts`(jsdom/vitest)
+- `apps/cts/layout/src/components/editor/lockup-z-order.test.ts`(jsdom/vitest)
   추가 — lockup 유닛 bring-to-front, 인접 z 스왑(bring-forward/send-backward),
   부분 선택 무시를 실제 `applyZIndexOrderChange`로 검증.
 - 테스트가 **1개 멤버 부분 선택 시 z 가드가 우회되는 실제 버그**를 발견해
@@ -515,7 +515,7 @@ lockup 선택의 시각 표시를 멤버별 점선 아웃라인에서 **단일 u
 
 ### 5.5 최종 검증 결과
 
-> 2026-11-14 재실행 기준. 호스트(`apps/layout-ui`) 게이트는 이번 범위 밖이며
+> 2026-11-14 재실행 기준. 호스트(`apps/cts/layout`) 게이트는 이번 범위 밖이며
 > § 5.4.6 시점 기록(아래 "이전 스냅샷")을 유지한다.
 > 2026-11-15: `verify-lockup-edit` 94/94 · `tsc --noEmit` clean · vitest 61/61 재확인
 > (§ 5.7 혼합 선택 확정·유닛 잠금 수정 포함).
@@ -535,9 +535,9 @@ lockup 선택의 시각 표시를 멤버별 점선 아웃라인에서 **단일 u
 | `verify-engine-dom-free.mjs` | PASS |
 | 패키지 vitest (engine) | 61/61 |
 
-**이전 스냅샷(§ 5.4.6 시점, 2026-11-14)**: `apps/layout-ui` tsc clean,
+**이전 스냅샷(§ 5.4.6 시점, 2026-11-14)**: `apps/cts/layout` tsc clean,
 `verify-lockup.mjs` 59/59, `verify-lockup-edit.mjs` 65/65,
-`apps/layout-ui` vitest 16/16, `verify-alt-drag-clone.mjs` 35/35,
+`apps/cts/layout` vitest 16/16, `verify-alt-drag-clone.mjs` 35/35,
 `verify-text-click-focus.mjs`/`verify-ime.mjs` ALL PASS,
 `verify-engine-node.mjs` 25/25, `snapshot-layout.mjs` byte-identical.
 
@@ -576,7 +576,7 @@ lockup 선택의 시각 표시를 멤버별 점선 아웃라인에서 **단일 u
      AI 피팅은 `lock` 어트리뷰트 일시 잠금으로 전환.
 
 검증: `verify-lockup-edit` 94/94(신규 10항목 — 혼합 ESC 3·크로스페이지 3·유닛 잠금 4),
-`packages/layout-element` vitest 61/61, `apps/layout-ui` vitest 232/232, 양쪽
+`packages/layout-element` vitest 61/61, `apps/cts/layout` vitest 232/232, 양쪽
 `tsc --noEmit` clean.
 
 > **5.8에서 전환됨**: 5.7의 "세션 상태 계약"(lock 이벤트를 dirty/undo로 승격하지
@@ -611,7 +611,7 @@ InDesign `Object > Lock`과 동일하게 `lock`을 **문서 상태**로 승격�
 검증: `verify-lockup-edit` 96/96(잠금 저장 방출/omit 2항 추가) ·
 `verify-document-edit` 55/55 · `verify-lockup` 80/80 · `verify-engine-node` 35/35 ·
 `verify-frame-visibility-browser` 57/57 · 엔진 vitest 65/65(`frame-lock.test.ts` 4항
-신규) · `apps/layout-ui` vitest 246/246 · 양쪽 `tsc --noEmit` clean.
+신규) · `apps/cts/layout` vitest 246/246 · 양쪽 `tsc --noEmit` clean.
 
 #### 5.8.1 전문 리뷰(Oracle/Explore) 보정
 
@@ -650,13 +650,13 @@ InDesign `Object > Lock`과 동일하게 `lock`을 **문서 상태**로 승격�
 
 > **현재 계약**: 엔진 `ENGINE.md` § 14.5(걸침 z 정합)·§ 15.6.5(z 재정렬) ·
 > 이벤트 `EDITING_EVENTS.md` § 20(`zOrderChange`) · 규칙 `RULES.md` § 6.4(패키지)·
-> 루트 `RULES.md`#z-index · 호스트 `apps/layout-ui/ARCHITECTURE.md`.
+> 루트 `RULES.md`#z-index · 호스트 `apps/cts/layout/ARCHITECTURE.md`.
 > 본 절은 근거(why)·설계 편차·재작업 기록만 보존한다.
 
 ### 6.1 배경·범위
 
 프레임 겹침 순서(z-order) 4명령(맨 앞/앞/뒤/맨 뒤)의 **정책 계산이 전부 UI**
-(`apps/layout-ui/.../layout-editor-utils.ts`의 `applyZIndexOrderChange`/
+(`apps/cts/layout/.../layout-editor-utils.ts`의 `applyZIndexOrderChange`/
 `applyLockupZIndexOrderChange`)에 존재했다. 엔진은 `LayoutFrameElement.zIndex`
 setter(숫자 대입 원시)만 제공했다. 이로 인한 결함:
 
@@ -750,9 +750,9 @@ setter(숫자 대입 원시)만 제공했다. 이로 인한 결함:
 | 게이트 | 결과 |
 |---|---|
 | `packages/layout-element` `tsc --noEmit` | clean |
-| `apps/layout-ui` `tsc --noEmit` | clean |
+| `apps/cts/layout` `tsc --noEmit` | clean |
 | `packages/layout-element` vitest | 39/39 (`z-order` 29 · `z-order-engine` 4 · `cross-page-transition` 6) |
-| `apps/layout-ui` vitest | 173/173 |
+| `apps/cts/layout` vitest | 173/173 |
 | `verify-engine-node.mjs` | 35/35 (Test 7 z-order · Test 8 cross-page-transition) |
 | `verify-engine-dom-free.mjs` | PASS (정적 감사) |
 | `pnpm --filter layout-element build` | 성공 (dist 재생성) |
@@ -773,7 +773,7 @@ setter(숫자 대입 원시)만 제공했다. 이로 인한 결함:
 
 > **현재 계약**: 엔진 `ENGINE.md` § 15.6.5(reposition) · 이벤트
 > `EDITING_EVENTS.md` § 20(`order:'reposition'`) · API `API.md` "Frame Lockup API"·
-> 호스트 명세 `apps/layout-ui/ARCHITECTURE.md` "Frame Tree Panel". 본 절은
+> 호스트 명세 `apps/cts/layout/ARCHITECTURE.md` "Frame Tree Panel". 본 절은
 > 근거·구현 결정·검증 기록만 보존한다.
 
 ### 7.1 배경·범위
@@ -922,7 +922,7 @@ setter(숫자 대입 원시)만 제공했다. 이로 인한 결함:
 | 게이트 | 결과 |
 |---|---|
 | `packages/layout-element` `pnpm tsc --noEmit` | clean |
-| `apps/layout-ui` `pnpm tsc --noEmit` | clean (dist d.ts 재생성 후) |
+| `apps/cts/layout` `pnpm tsc --noEmit` | clean (dist d.ts 재생성 후) |
 | `scripts/verify-frame-visibility.mjs` | 34/34 (V-1 바이트 왕복·V-2 이미지/표 셀·V-12 복제·걸침 foreign overlay 포함) |
 | `scripts/verify-frame-visibility-browser.mjs` | 57/57 (V-4~V-9·V-11~V-13 + 면 걸침 상대 면 DOM 재래핑·크로스페이지 연결선·다중 스토리 컨테이너) |
 | vitest (layout-ui frame-tree 3 파일) | 47/47 |
@@ -1018,7 +1018,7 @@ foreign 쌍 조건). 사전 실패는 별도 기록하며 본 이력의 수용 �
 
 ### 10.3 앱 정책 (강제 잠금)
 
-강제 잠금은 엔진이 아니라 `apps/layout-ui`의 `applyRoleToDocumentData`가 부여한다.
+강제 잠금은 엔진이 아니라 `apps/cts/layout`의 `applyRoleToDocumentData`가 부여한다.
 
 | 편집 모드 | 잠금 해제 금지 대상 |
 |---|---|
@@ -1037,7 +1037,7 @@ foreign 쌍 조건). 사전 실패는 별도 기록하며 본 이력의 수용 �
 > 전환한 작업의 **이력·함정·재발 방지 기록**이다. **현재 계약의 권위는 정본 문서**가
 > 갖는다 — 데이터/정규화는 `API.md` "DocumentData"·"normalizeDocumentData", 페이지
 > 배치·인쇄는 `ENGINE.md` § 14, 편집은 `EDITING_LAYOUT.md`·`EDITING_INSERT.md`,
-> 앱 파이프라인은 `apps/api/ARCHITECTURE.md`·`apps/layout-ui/ARCHITECTURE.md`·
+> 앱 파이프라인은 `apps/cts/api/ARCHITECTURE.md`·`apps/cts/layout/ARCHITECTURE.md`·
 > `apps/pdf-gen/docs/press-pdf-generation.md`를 참고한다.
 
 ### 11.1 배경·범위
@@ -1048,7 +1048,7 @@ foreign 쌍 조건). 사전 실패는 별도 기록하며 본 이력의 수용 �
   (`pages` 원소 1개)로 시작했고, 다중 페이지는 `pages`에 원소를 추가하는 것만으로
   활성화된다. `columns`/`gap`/`width`/`height`/`flipLayout`은 **페이지(면) 단위** 속성이고,
   문서 레벨 동명 필드는 "새 페이지 추가 시 기본값"일 뿐 실제 면 값이 아니다.
-- 범위: `packages/layout-element`(서브모듈) + `apps/api` + `apps/layout-ui` + `apps/pdf-gen`.
+- 범위: `packages/layout-element`(서브모듈) + `apps/cts/api` + `apps/cts/layout` + `apps/pdf-gen`.
 
 ### 11.2 아키텍처 요약
 
@@ -1063,7 +1063,7 @@ foreign 쌍 조건). 사전 실패는 별도 기록하며 본 이력의 수용 �
   편입해 스레딩을 분배한다(`apps/pdf-gen/docs/press-pdf-generation.md` § 3.2).
 - **앱 생성 경로**: 일일지면계획·지면계획 지면추가·지면열기 지면추가가 모두
   `InitialLayoutBuilder.build()`를 경유하며, `pages[0].pageNumber`에 면 번호(`plan.page`)를
-  주입한다(`apps/api/ARCHITECTURE.md` "지면 문서(DocumentData) 파이프라인").
+  주입한다(`apps/cts/api/ARCHITECTURE.md` "지면 문서(DocumentData) 파이프라인").
 
 ### 11.3 발견·수정 결함
 
@@ -1072,12 +1072,12 @@ foreign 쌍 조건). 사전 실패는 별도 기록하며 본 이력의 수용 �
 
 | # | 위치 | 결함 | 수정 |
 |---|---|---|---|
-| 1 | `apps/layout-ui/src/hooks/editor/use-editor-history.ts` `pageDataEqual` | deprecated `DocumentData.children` 접근 → 항상 `[]` | `pages?.[0]?.children` 비교 |
-| 2 | `apps/layout-ui/src/components/editor/layout-editor.tsx` `getPageData` | 루트 `currentData.children` 접근 | `pages[0].children` |
-| 3 | `apps/layout-ui/src/routes/planner/header/$uid.tsx` | `merged`/`data`를 루트 `children`으로 구성 → `pages`와 충돌 | `pages: [{ ...geometry, children }]` |
+| 1 | `apps/cts/layout/src/hooks/editor/use-editor-history.ts` `pageDataEqual` | deprecated `DocumentData.children` 접근 → 항상 `[]` | `pages?.[0]?.children` 비교 |
+| 2 | `apps/cts/layout/src/components/editor/layout-editor.tsx` `getPageData` | 루트 `currentData.children` 접근 | `pages[0].children` |
+| 3 | `apps/cts/layout/src/routes/planner/header/$uid.tsx` | `merged`/`data`를 루트 `children`으로 구성 → `pages`와 충돌 | `pages: [{ ...geometry, children }]` |
 | 4 | `apps/pdf-gen/src/document-pdf/inline-images.ts` | `pageData.pages ?? []`만 순회 → 레거시 문서 이미지 미인라인 | `normalizeDocumentData(...).pages` 순회 |
-| 5 | `apps/layout-ui/src/components/editor/layout-editor-utils.ts` `ensureIdsDeep` | 정규화 없이 `pages` 순회 → 레거시 지면이 **빈 지면**으로 열림 | 첫 줄에서 `normalizeDocumentData(data)` |
-| 6 | `apps/api/src/modules/editor/page-layout/layout-doc-loader.ts` | `stored.children` 직접 접근 → 헤더/템플릿 레거시 로드 실패 | `normalizeDocumentData(stored).pages?.[0]?.children` |
+| 5 | `apps/cts/layout/src/components/editor/layout-editor-utils.ts` `ensureIdsDeep` | 정규화 없이 `pages` 순회 → 레거시 지면이 **빈 지면**으로 열림 | 첫 줄에서 `normalizeDocumentData(data)` |
+| 6 | `apps/cts/api/src/modules/editor/page-layout/layout-doc-loader.ts` | `stored.children` 직접 접근 → 헤더/템플릿 레거시 로드 실패 | `normalizeDocumentData(stored).pages?.[0]?.children` |
 | 7 | `packages/layout-element/src/types/layout/document.type.ts` `normalizeDocumentData` | 레거시 래핑이 padding 4면을 복사하지 않음 → 여백이 우측에만 보이는 좌표 붕괴(인쇄도 동일) | `paddingTop/Right/Bottom/Left` 복사 |
 | 8 | `packages/layout-element/src/components/layout/document.element.ts` `_layoutPageOrder` | 첫 행에서 선행 빈 행을 소비 → `pageNumber: 3` 단일 면이 2페이지 아래로 밀림 | `skipped = lastRow === -1 ? 0 : row - (lastRow + 1)` |
 | 9 | `packages/layout-element/src/edit/{insert-controller,place-gun-controller,layout-edit-controller}.ts` | 문서-호스트에서 insert/place-gun 불능, 페이지 간 move 불가 | press 지점 편집 페이지 해석(`resolvePageAtPoint`)·후보 스코핑·cross-page reparent |
@@ -1121,7 +1121,7 @@ foreign 쌍 조건). 사전 실패는 별도 기록하며 본 이력의 수용 �
 
 ### 11.6 검증
 
-- 정적: `apps/api` typecheck · `apps/layout-ui` `tsc --noEmit` · `apps/pdf-gen`
+- 정적: `apps/cts/api` typecheck · `apps/cts/layout` `tsc --noEmit` · `apps/pdf-gen`
   `tsc --noEmit` + `vitest run` · `packages/layout-element` `pnpm build`.
 - 브라우저/엔진: `verify-document-edit.mjs`(문서-호스트 insert/move/reparent/round-trip +
   레거시 padding 정규화), `verify-image-edit-mode.mjs`, `verify-engine-node.mjs`,
@@ -1138,19 +1138,19 @@ foreign 쌍 조건). 사전 실패는 별도 기록하며 본 이력의 수용 �
   § 3.2가 정본.
 - **다중 페이지 편집 UI**: 전환 당시 범위 밖이었으나, 현재 페이지 포커스·페이지 패널·
   스프레드 단위 가상화(`use-page-mount-manager`)가 layout-ui에 존재한다 —
-  `apps/layout-ui/ARCHITECTURE.md` "Page Management"가 정본.
+  `apps/cts/layout/ARCHITECTURE.md` "Page Management"가 정본.
 - **헤더/템플릿 파일**: `layout-doc-loader`가 `normalizeDocumentData`로 읽도록 수정되어
   레거시(children 루트)와 신형(pages) 파일을 모두 로드한다. 저장 파일 자체의 형식 전환은
   하지 않는다(레거시는 읽기 시 자동 래핑).
 - **면 설정 명칭**: `DocumentSettingDialog` → `PageSettingDialog`, 라벨 `문서 설정` →
   `면 설정`으로 변경됐다. 데이터/렌더링 계약은 `API.md`, 호스트 배선은
-  `apps/layout-ui/ARCHITECTURE.md`를 참고한다.
+  `apps/cts/layout/ARCHITECTURE.md`를 참고한다.
 
 ## 12. 면 번호 auto 미저장 · 유효 번호 단일 소스 이력 (2026-11-18)
 
 > **현재 계약**: 데이터 모델 `docs/API.md` "페이지 배치와 `pageNumber`" +
 > `resolvePageEffectiveNumbers` 유틸리티 · `docs/ENGINE.md` § 14.1(용어·행·슬롯 공식) ·
-> 호스트 연산 `apps/layout-ui/ARCHITECTURE.md` "Page Management".
+> 호스트 연산 `apps/cts/layout/ARCHITECTURE.md` "Page Management".
 > 본 절은 근거(why)·구현 범위·편차·결함 보완·검증 기록만 보존한다.
 
 ### 12.1 배경·범위

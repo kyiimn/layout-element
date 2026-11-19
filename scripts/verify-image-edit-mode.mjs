@@ -45,7 +45,7 @@ const pkgRoot = resolve(__dirname, '..');
 const BASE_PORT = 5196;
 
 // 라이브 서버 후보. probe는 HTML title까지 검증해야 SPA fallback을 쓰는
-// 타 앱 Vite 서버(apps/layout-ui)를 걸러낼 수 있다 (포트 오인 사고 교훈).
+// 타 앱 Vite 서버(apps/cts/layout)를 걸러낼 수 있다 (포트 오인 사고 교훈).
 const BASE_URL_CANDIDATES = [
   'http://localhost:5174',
   'http://localhost:5175',
