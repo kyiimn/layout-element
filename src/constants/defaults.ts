@@ -274,15 +274,13 @@ export const SPREAD_BACKDROP_BOX_SHADOW = '0 0 1px #000000, 4px 4px 24px #000000
 export const Z_INDEX_BLEED_GUIDE = 0;
 
 /**
- * bleed 가이드 경계선 스타일 (docs/bleed-and-spread-output.md §4.3).
+ * bleed 가이드 경계선 스타일 (docs/bleed-and-spread-output.md §4.3 — InDesign식).
  *
- * - 재단(cut) 변: 단일 점선 — 잘려나가는 잉크 영역의 바깥 경계.
- * - 제본(무선·양장) 인접 변: 이중선 — 밀링·접착으로 덮이는 거터 영역.
- *   절단선으로 오해되지 않도록 재단 점선과 다른 스타일을 쓴다.
- * - trim 경계: 얇은 실선 — bleed가 있는 변의 최종 재단선.
+ * InDesign 스프레드 뷰와 동일하게 **바깥 변에만** bleed 경계선(점선)과 trim 경계선
+ * (실선)을 그린다. 내부(거터) 변은 표시용 유효 bleed가 0이므로 선을 그리지 않는다
+ * (내부 bleed는 편집 중 보이지 않고, 단일 페이지 PDF 내보내기에서만 채워진다).
  */
 export const BLEED_GUIDE_CUT_BORDER = '1px dashed #999999';
-export const BLEED_GUIDE_BINDING_BORDER = '3px double #666666';
 export const BLEED_GUIDE_TRIM_BORDER = '1px solid #333333';
 
 /** 스프레드 backdrop 컨테이너 식별 속성 (문서 요소 shadow root 전용). */

@@ -842,9 +842,16 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     const placed: Placed[] = [];
     const rowBackdrops = new Map<number, { top: number; height: number; width: number }>();
     let totalW = 0;
+    // pages(면 단위) 모드: 각 면이 trim+bleed 별도 PDF 페이지가 되므로, 편집 화면에서
+    // 인접 두 면 사이에 bleed 영역(간격)을 띄운다 — 걸침 프레임이 실제 PDF에서 각 면의
+    // bleed 경계에서 잘려나가는 것을 화면에서도 보이게 하기 위함이다. 간격 = 좌면의
+    // inner 우측 bleed + 우면의 inner 좌측 bleed(2×bleed). spreads(통짜) 모드는 접힘이라
+    // 간격이 없다. 걸침 프레임의 기하·클립은 건드리지 않는다(레이아웃 간격만).
+    const isPagesMode = (this._outputMode ?? 'pages') === 'pages';
     for (const row of rows.keys()) {
       const rowSlots = slots.filter(s => rowOfSlot(s.slot) === row);
       const gridColOf = (s: (typeof slots)[number]): number => posOfSlot(s.slot);
+      const pageInCol = (c: number) => rowSlots.find(s => posOfSlot(s.slot) === c);
       const colStarts: number[] = [];
       let acc = 0;
       for (let c = 0; c < spread; c++) {
@@ -853,6 +860,14 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
           .filter(s => posOfSlot(s.slot) === c)
           .reduce((mx, s) => Math.max(mx, s.pitch), docWidth);
         acc += over;
+        if (isPagesMode && c < spread - 1) {
+          const leftEl = pageInCol(c)?.en.element;
+          const rightEl = pageInCol(c + 1)?.en.element;
+          if (leftEl && rightEl) {
+            const gap = (leftEl.bleedRight ?? 0) + (rightEl.bleedLeft ?? 0);
+            if (gap > 0) acc += gap;
+          }
+        }
       }
       totalW = Math.max(totalW, acc);
       rowBackdrops.set(row, { top: rows.get(row)!.top, height: rows.get(row)!.height, width: acc });

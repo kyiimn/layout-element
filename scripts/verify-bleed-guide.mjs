@@ -203,10 +203,62 @@ try {
     return { p1: read(pages[0]), p2: read(pages[1]) };
   });
   const bind = await bindState();
-  check('제본 인접(우) 변 이중선 — p1 우측 double', bind.p1.right === 'double');
   check('재단 바깥(좌) 변 점선 — p1 좌측 dashed', bind.p1.left === 'dashed');
-  check('제본 인접(좌) 변 이중선 — p2 좌측 double', bind.p2.left === 'double');
+  check('내부(우) 변 가이드 없음 — p1 우측 none', bind.p1.right === 'none');
+  check('내부(좌) 변 가이드 없음 — p2 좌측 none', bind.p2.left === 'none');
   check('재단 바깥(우) 변 점선 — p2 우측 dashed', bind.p2.right === 'dashed');
+
+  // pages(면 단위) 모드: 면 사이에 bleed 영역 간격(2×bleed)을 띄운다.
+  const gapState = () => page.evaluate(() => {
+    const pages = [...document.getElementById('bind-doc').querySelectorAll('x-layout-page')];
+    const p1r = pages[0].getBoundingClientRect();
+    const p2r = pages[1].getBoundingClientRect();
+    const ppm = pages[0].ppm;
+    return { gapMm: (p2r.left - p1r.right) / ppm, mode: document.getElementById('bind-doc').data.outputMode ?? 'pages' };
+  });
+  const gapPages = await gapState();
+  check('pages 모드 간격 = 2×bleed (6mm)', Math.abs(gapPages.gapMm - 6) < 0.3);
+
+  // spreads(통짜) 모드로 전환 → 간격 0 (접힘 인접).
+  await page.evaluate(() => {
+    const docEl = document.getElementById('bind-doc');
+    docEl.data = { ...docEl.data, outputMode: 'spreads' };
+  });
+  await page.waitForTimeout(80);
+  const gapSpreads = await gapState();
+  check('spreads 모드 간격 = 0 (인접)', Math.abs(gapSpreads.gapMm) < 0.3);
+  // pages로 원복 — 이후 체크 영향 방지.
+  await page.evaluate(() => {
+    const docEl = document.getElementById('bind-doc');
+    docEl.data = { ...docEl.data, outputMode: 'pages' };
+  });
+  await page.waitForTimeout(80);
+
+  // InDesign식 — :host 흰 배경 복원 + 종이 레이어 없음 + 내부 bleed 콘텐츠 은폐.
+  await page.evaluate(() => document.getElementById('gutter-frame').scrollIntoView({ block: 'center' }));
+  await page.waitForTimeout(50);
+  const innerState = () => page.evaluate(() => {
+    const pages = [...document.getElementById('bind-doc').querySelectorAll('x-layout-page')];
+    const p1 = pages[0];
+    const paper = p1.shadowRoot.querySelector('[data-page-paper]');
+    const p1Rect = p1.getBoundingClientRect();
+    const ppm = p1.ppm;
+    // 거터 지점: p1 로컬 201mm(내부 bleed 영역, p2 trim과 겹침), y 10mm.
+    const gx = p1Rect.left + 201 * ppm;
+    const gy = p1Rect.top + 10 * ppm;
+    const hit = document.elementFromPoint(gx, gy);
+    return {
+      hostBg: getComputedStyle(p1).backgroundColor,
+      paperPresent: paper !== null,
+      gutterHitId: hit ? (hit.closest?.('x-layout-frame')?.id ?? null) : null,
+    };
+  });
+  const inner = await innerState();
+  check(':host 흰 배경 복원', inner.hostBg === 'rgb(255, 255, 255)');
+  check('종이 레이어 없음', inner.paperPresent === false);
+  // 내부 bleed 가이드는 그리지 않지만, 프레임 콘텐츠가 거터에 걸치면 인접 면 흰
+  // 배경 위에 그대로 보인다(InDesign 동작 — "bleed between" 미표시는 가이드 기준).
+  check('내부 bleed 콘텐츠는 인접 면 흰 배경 위에 보임 (InDesign)', inner.gutterHitId === 'gutter-frame');
 } finally {
   await browser.close();
   if (server) server.kill();

@@ -73,7 +73,13 @@
             id: 'bind-p1', width: 200, height: 160, columns: 2, gap: 5,
             ...bindStyle,
             bleedTop: 3, bleedBottom: 3, bleedLeft: 3, bleedRight: 3,
-            children: [],
+            children: [
+              {
+                type: 'frame', id: 'gutter-frame', position: 'absolute',
+                left: 195, top: 0, width: 10, height: 20, zIndex: 0,
+                backgroundColor: 'black',
+              },
+            ],
           },
           {
             id: 'bind-p2', width: 200, height: 160, columns: 2, gap: 5,

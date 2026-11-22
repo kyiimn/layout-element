@@ -1,4 +1,4 @@
-import { Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_CONNECTOR, Z_INDEX_LOCKUP_BOX, Z_INDEX_BLEED_GUIDE, BLEED_GUIDE_CUT_BORDER, BLEED_GUIDE_BINDING_BORDER, BLEED_GUIDE_TRIM_BORDER, PARKED_PAGE_ATTR } from "@/constants";
+import { Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_CONNECTOR, Z_INDEX_LOCKUP_BOX, Z_INDEX_BLEED_GUIDE, BLEED_GUIDE_CUT_BORDER, BLEED_GUIDE_TRIM_BORDER, PARKED_PAGE_ATTR } from "@/constants";
 import { PageData, ParagraphStyle, TextStyle, FrameData, Font, CMYKColorSet, StoryData } from "@/types";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutTextFrameElement } from "./text-frame.element";
@@ -9,7 +9,7 @@ import type { LayoutDocumentElement } from "./document.element";
 import type { FlipLayoutOptions } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
 import type { EditManagerHost } from "@/edit/edit-manager-host";
-import { PageEngine, FrameEngine, DocumentEngine, applyTransform, resolveEffectiveBleed } from "@/engine";
+import { PageEngine, FrameEngine, DocumentEngine, applyTransform } from "@/engine";
 import { collectStoryFrameIds } from "@/engine";
 import type { FontLoaderEngine, ColorRegistryEngine, ParsedFont, GridCalculatorEngine } from "@/engine";
 import { FontLoader } from "@/resource/font-loader";
@@ -111,7 +111,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   /** bleed > 0 면 여부 — containment 완화 상태 (가이드 토글과 무관, T3). */
   private _bleedActive = false;
 
-  /** bleed 4면 (mm). `data` 세터에서 설정, `resolveEffectiveBleed` 단일 소스 소비. */
+  /** bleed 4면 (mm). `data` 세터에서 설정, 표시는 `_displayBleed()`가 내부 변을 0으로 클램프. */
   private _bleedTop = 0;
   private _bleedRight = 0;
   private _bleedBottom = 0;
@@ -301,6 +301,29 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   }
 
   /**
+   * 편집 화면 표시용 유효 bleed (mm).
+   *
+   * InDesign 스프레드 뷰와 동일하게 **내부(거터) 변 bleed는 표시에서 제외**한다 —
+   * 편집 중에는 내부 bleed가 보이지 않고, 단일 페이지 PDF 내보내기(pages)에서만
+   * 반대쪽 면 콘텐츠로 채워진다. `_innerBleedEdges`(문서 요소가 행·슬롯으로 판정해
+   * 주입)에 속한 변은 0으로 클램프한다. **PDF 출력 경로는 이 헬퍼를 쓰지 않는다**
+   * (pdf-gen은 내부 bleed를 보존한다 — §5.3·T7).
+   *
+   * @returns 표시용 유효 bleed 4면 (내부 변은 0)
+   * @throws 없음
+   */
+  private _displayBleed(): { top: number; right: number; bottom: number; left: number } {
+    const isLeftInner = this._innerBleedEdges.includes('left');
+    const isRightInner = this._innerBleedEdges.includes('right');
+    return {
+      top: this._bleedTop,
+      right: isRightInner ? 0 : this._bleedRight,
+      bottom: this._bleedBottom,
+      left: isLeftInner ? 0 : this._bleedLeft,
+    };
+  }
+
+  /**
    * bleed 가이드 레이어(trim·bleed 경계 라인)를 렌더링한다 (§4.3).
    *
    * bleed가 전부 0이거나 `bleedGuideVisible`이 false면 요소를 제거한다.
@@ -308,8 +331,8 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    * guide-column 선례대로 `pointer-events: none` + 배경 레벨 z-index다.
    */
   private _renderBleedGuide(): void {
-    const active = this._bleedTop > 0 || this._bleedRight > 0
-      || this._bleedBottom > 0 || this._bleedLeft > 0;
+    const b = this._displayBleed();
+    const active = b.top > 0 || b.right > 0 || b.bottom > 0 || b.left > 0;
     if (!active || !this._bleedGuideVisible || !this._root) {
       if (this._bleedGuideEl) {
         this._bleedGuideEl.remove();
@@ -342,31 +365,25 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
 
     const el = this._bleedGuideEl;
     const trimEl = el.firstElementChild as HTMLDivElement;
-    const isLeftInner = this._innerBleedEdges.includes('left');
-    const isRightInner = this._innerBleedEdges.includes('right');
-    el.style.left = `${-this._bleedLeft}mm`;
-    el.style.top = `${-this._bleedTop}mm`;
-    el.style.width = `${this._width + this._bleedLeft + this._bleedRight}mm`;
-    el.style.height = `${this._height + this._bleedTop + this._bleedBottom}mm`;
-    // bleed 바깥 경계: 재단(cut) 변은 점선, 제본(무선·양장) 인접 변은 이중선으로
-    // 구분한다 — 제본 밴드는 잘려나가지 않고 밀링·접착으로 덮인다 (§4.3).
-    el.style.borderTop = this._bleedTop > 0 ? BLEED_GUIDE_CUT_BORDER : '0 none';
-    el.style.borderRight = this._bleedRight > 0
-      ? (isRightInner ? BLEED_GUIDE_BINDING_BORDER : BLEED_GUIDE_CUT_BORDER)
-      : '0 none';
-    el.style.borderBottom = this._bleedBottom > 0 ? BLEED_GUIDE_CUT_BORDER : '0 none';
-    el.style.borderLeft = this._bleedLeft > 0
-      ? (isLeftInner ? BLEED_GUIDE_BINDING_BORDER : BLEED_GUIDE_CUT_BORDER)
-      : '0 none';
+    // InDesign식 — 바깥 변에만 bleed 경계선/재단선을 그린다. 내부(거터) 변은
+    // 표시용 유효 bleed가 0이므로 선이 그려지지 않는다(편집 중 내부 bleed 미표시).
+    el.style.left = `${-b.left}mm`;
+    el.style.top = `${-b.top}mm`;
+    el.style.width = `${this._width + b.left + b.right}mm`;
+    el.style.height = `${this._height + b.top + b.bottom}mm`;
+    el.style.borderTop = b.top > 0 ? BLEED_GUIDE_CUT_BORDER : '0 none';
+    el.style.borderRight = b.right > 0 ? BLEED_GUIDE_CUT_BORDER : '0 none';
+    el.style.borderBottom = b.bottom > 0 ? BLEED_GUIDE_CUT_BORDER : '0 none';
+    el.style.borderLeft = b.left > 0 ? BLEED_GUIDE_CUT_BORDER : '0 none';
 
-    trimEl.style.left = `${this._bleedLeft}mm`;
-    trimEl.style.top = `${this._bleedTop}mm`;
+    trimEl.style.left = `${b.left}mm`;
+    trimEl.style.top = `${b.top}mm`;
     trimEl.style.width = `${this._width}mm`;
     trimEl.style.height = `${this._height}mm`;
-    trimEl.style.borderTop = this._bleedTop > 0 ? BLEED_GUIDE_TRIM_BORDER : '0 none';
-    trimEl.style.borderRight = this._bleedRight > 0 ? BLEED_GUIDE_TRIM_BORDER : '0 none';
-    trimEl.style.borderBottom = this._bleedBottom > 0 ? BLEED_GUIDE_TRIM_BORDER : '0 none';
-    trimEl.style.borderLeft = this._bleedLeft > 0 ? BLEED_GUIDE_TRIM_BORDER : '0 none';
+    trimEl.style.borderTop = b.top > 0 ? BLEED_GUIDE_TRIM_BORDER : '0 none';
+    trimEl.style.borderRight = b.right > 0 ? BLEED_GUIDE_TRIM_BORDER : '0 none';
+    trimEl.style.borderBottom = b.bottom > 0 ? BLEED_GUIDE_TRIM_BORDER : '0 none';
+    trimEl.style.borderLeft = b.left > 0 ? BLEED_GUIDE_TRIM_BORDER : '0 none';
   }
 
   /**
@@ -667,7 +684,6 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       styleEl.sheet.insertRule('@media screen { .type-label { position: absolute; top: 0; left: 0; padding: 2px 6px; color: #fff; font-family: "Wanted Sans Variable"; font-size: 12px; line-height: 1.3; pointer-events: none; user-select: none; cursor: default; z-index: ' + Z_INDEX_TYPE_LABEL + '; display: none; white-space: nowrap; } }', 2);
       styleEl.sheet.insertRule('@media screen { :host([reparent-target]) .type-label { display: block; background: rgba(255, 152, 0, 0.85); } }', 3);
       const rule = styleEl.sheet.cssRules[0] as CSSStyleRule;
-      rule.style.setProperty('background-color', '#ffffff', 'important');
       Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(
         rule.style,
         {
@@ -678,6 +694,10 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       );
       rule.style.setProperty('height', 'fit-content', 'important');
       rule.style.setProperty('width', 'fit-content', 'important');
+      // InDesign 스프레드 뷰와 동일하게, trim 흰 배경은 `:host`가 소유한다.
+      // 인접 면의 이 불투명 배경이 내부(거터) bleed 콘텐츠를 덮어 편집 중에는
+      // 내부 bleed가 보이지 않게 한다(내부 bleed는 단일 페이지 PDF 내보내기에서만 채워짐).
+      rule.style.setProperty('background-color', '#ffffff', 'important');
     }
 
     if (!this._root) {
@@ -1437,8 +1457,11 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       this._bleedRight = data.bleedRight !== undefined && data.bleedRight > 0 ? data.bleedRight : 0;
       this._bleedBottom = data.bleedBottom !== undefined && data.bleedBottom > 0 ? data.bleedBottom : 0;
       this._bleedLeft = data.bleedLeft !== undefined && data.bleedLeft > 0 ? data.bleedLeft : 0;
-      const effBleed = resolveEffectiveBleed(data);
-      const bleedActive = effBleed.top > 0 || effBleed.right > 0 || effBleed.bottom > 0 || effBleed.left > 0;
+      // InDesign식 — 내부(거터) 변 bleed는 편집 표시에서 제외한다(§4.3/§4.5).
+      // PDF 출력(pdf-gen)은 내부 bleed를 보존하므로 이 클램프를 쓰지 않는다.
+      const displayBleed = this._displayBleed();
+      const bleedActive = displayBleed.top > 0 || displayBleed.right > 0
+        || displayBleed.bottom > 0 || displayBleed.left > 0;
       if (this._bleedActive !== bleedActive) {
         this._bleedActive = bleedActive;
         this._refreshContainment();
@@ -1628,12 +1651,11 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
 
   /**
    * bleed 값 변경 후 `_bleedActive`·containment·가이드를 일괄 갱신한다.
-   * 4면 세터가 공유하는 단일 경로다 (데이터 세터의 `resolveEffectiveBleed`
-   * 경로와 동일한 결과를 낸다).
+   * 4면 세터가 공유하는 단일 경로다 (표시용 유효 bleed 기준 — 내부 변 제외).
    */
   private _refreshBleedState(): void {
-    const active = this._bleedTop > 0 || this._bleedRight > 0
-      || this._bleedBottom > 0 || this._bleedLeft > 0;
+    const b = this._displayBleed();
+    const active = b.top > 0 || b.right > 0 || b.bottom > 0 || b.left > 0;
     if (this._bleedActive !== active) {
       this._bleedActive = active;
       this._refreshContainment();
@@ -1825,14 +1847,15 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   }
 
   /**
-   * 제본(무선·양장) 인접 경계 방향을 설정한다 (§4.3).
+   * 인접(거터) 경계 방향을 설정한다 (§4.3, InDesign식).
    *
    * 스프레드 행 내 인접 면 쪽 변(`'left'`/`'right'`)을 문서 요소가 주입한다.
    * 이 면은 행 배치(슬롯 위치)를 알 수 없으므로 판정은 호출부가 소유한다
-   * (§3.3 `resolveEffectiveBleed`의 `innerEdges`와 동일 계약). bleed > 0인
-   * 제본 변의 바깥 경계를 절단선과 구분되는 이중선으로 다시 그린다.
+   * (§3.3 `resolveEffectiveBleed`의 `innerEdges`와 동일 계약). InDesign 스프레드
+   * 뷰와 동일하게 **인접 변 bleed는 편집 표시에서 0으로 제외**한다(내부 bleed는
+   * 단일 페이지 PDF 내보내기에서만 채워진다).
    *
-   * @param edges - 제본 인접 경계 방향 배열 (빈 배열이면 재단 전용)
+   * @param edges - 인접(거터) 경계 방향 배열 (빈 배열이면 표시 클램프 없음)
    * @returns 없음
    */
   setInnerBleedEdges(edges: ReadonlyArray<'left' | 'right'>): void {
@@ -1840,7 +1863,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       && this._innerBleedEdges.every((edge, i) => edges[i] === edge);
     if (same) return;
     this._innerBleedEdges = [...edges];
-    this._renderBleedGuide();
+    this._refreshBleedState();
   }
 
   /**
