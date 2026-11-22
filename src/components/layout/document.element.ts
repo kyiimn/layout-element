@@ -414,6 +414,10 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     for (const el of this.querySelectorAll('x-layout-text-frame')) {
       (el as LayoutTextFrameElement).refreshStyleResources();
     }
+    if (this._engine?.data.stories?.length) {
+      this._engine.relayoutThreads(undefined, undefined, true);
+      this._syncThreadtextFramesToDom();
+    }
   }
 
   /** 연결된 가상화 마운트 매니저 (없으면 null). */

@@ -1,12 +1,12 @@
 /**
- * 명명 스타일 시스템(docs/NAMED_STYLE.md) 엔진 계층 검증.
+ * 명명 스타일 시스템(docs/named-style-system.md) 엔진 계층 검증.
  *
  * DOM 없이 Node에서 실행되는 계층만 검증한다 — 해석(resolveNamedStyle),
  * 엔진 fold(문서 상속 → named → 오버라이드), 정의 전파, dangling 폴백,
  * basedOn 체인, byte-identity(omit-when-empty), round-trip.
  *
- * 콤보 4상태·"+" 표시·undo 왕복은 편집 API/브라우저 수동 QA 항목이다
- * (Phase 2/3, §13 S7·S10).
+ * 콤보 4상태·"+" 표시·undo 왕복·편집 중 실시간 반영은 브라우저 검증
+ * (`scripts/verify-named-style-browser.mjs`)과 에디터 단위 테스트가 담당한다.
  *
  * 실행: npx tsx scripts/verify-named-style.mjs
  *

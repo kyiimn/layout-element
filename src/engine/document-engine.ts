@@ -277,6 +277,7 @@ export class DocumentEngine {
       textStyle: this._data.textStyle,
       ...(this._data.styles !== undefined && { styles: this._data.styles }),
     };
+    let anyStylesChanged = false;
     for (const pe of this._pageEngines) {
       const stylesChanged = pe.docDefaults.styles !== docDefaults.styles;
       pe.docDefaults = docDefaults;
@@ -284,8 +285,12 @@ export class DocumentEngine {
       // 재레이아웃한다 — frameEngine이 이미 구축된 뒤 docDefaults가 주입되는
       // 순서(페이지 layout → adoptPageEngines)를 보정해 named fold가 반영되게 한다.
       if (stylesChanged) {
+        anyStylesChanged = true;
         pe.layout();
       }
+    }
+    if (anyStylesChanged && this._data.stories?.length) {
+      this.relayoutThreads(undefined, undefined, true);
     }
   }
 
