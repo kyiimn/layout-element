@@ -4240,6 +4240,53 @@ const postData = engine.printPostData;
 
 ---
 
+## Named Style (명명 스타일)
+
+InDesign의 "스타일 + 오버라이드" 의미론을 구현한다. 스타일 정의는 문서에 임베드되고,
+프레임은 **이름으로 참조**한다 (`TextFrameData.styleName`) — 값 복사가 아니다. 설계 전체는
+[`./NAMED_STYLE.md`](./NAMED_STYLE.md) 참조.
+
+### 데이터 모델
+
+- **`DocumentData.styles`** — 명명 스타일 레지스트리 (`NamedStyleDefinition[]`, omit-when-empty).
+  각 정의는 `{ name, sort?, basedOn?, textStyle?, paragraphStyle? }`. `name`이 참조 토큰이다 (uid 아님).
+- **`DocumentData.colors`** — CMYK 색상 스냅샷 (`CMYKColorSet`, omit-when-empty). PDF 생성이 이 스냅샷만 소비한다.
+- **`TextFrameData.styleName`** — 적용된 스타일 이름 (참조). omit-when-undefined.
+
+### 해석 (resolveNamedStyle)
+
+`src/engine/style-resolver.ts` — DOM-free 순수 함수. `basedOn` 체인을 부모→자식 순서로 펼쳐
+필드 단위 병합한다. 순환·자기참조·dangling basedOn은 경고 후 체인 종료(크래치 금지), 깊이 상한 32.
+
+```
+import { resolveNamedStyle } from 'layout-element/engine';
+const merged = resolveNamedStyle('본문', documentData.styles);
+// → { textStyle: {...}, paragraphStyle: {...} } | null (dangling 참조면 null)
+```
+
+해석 우선순위: 문서/페이지 상속 → 명명 스타일(basedOn 체인) → 프레임 로컬 오버라이드
+(`textStyle`/`paragraphStyle`) → 런 인라인. fold는 `FrameEngine._buildTextFrameEngine` /
+`_syncTextFrameForSpan`에서 일어나며, DOM 렌더 경로도 동일 `resolveNamedStyle`을 공유한다.
+
+### 편집 API
+
+```ts
+// 참조 기록 (값 복사 아님)
+manager.applyStyleName('본문');
+// 참조 소거 — [스타일없음], styleName 키 소거
+manager.applyStyleName(null);
+```
+
+`applyStyleName`은 포커스 프레임 또는 선택된 textFrame 전체에 적용하며,
+`framePropertyChange { property: 'styleName' }` 이벤트를 발화한다 (호스트 undo 스냅샷 계약).
+
+### 요소 프로퍼티
+
+`LayoutTextFrameElement.styleName` getter/setter — `textStyle` setter와 동일한 규율
+(dirty flag + 지연 렌더링). 값은 `_rawData()`/`extractData`로 round-trip 한다.
+
+---
+
 ## 추가 참고
 
 - **렌더링 파이프라인**: `layout()` (동기, 모델/스타일/DOM 구축) → `render()` (비동기, 이미지/텍스트).

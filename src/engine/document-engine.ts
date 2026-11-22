@@ -275,9 +275,17 @@ export class DocumentEngine {
     const docDefaults = {
       paragraphStyle: this._data.paragraphStyle,
       textStyle: this._data.textStyle,
+      ...(this._data.styles !== undefined && { styles: this._data.styles }),
     };
     for (const pe of this._pageEngines) {
+      const stylesChanged = pe.docDefaults.styles !== docDefaults.styles;
       pe.docDefaults = docDefaults;
+      // styles는 편집 세션 중 불변(T8)이므로 참조가 바뀐 최초 주입·재주입 시에만
+      // 재레이아웃한다 — frameEngine이 이미 구축된 뒤 docDefaults가 주입되는
+      // 순서(페이지 layout → adoptPageEngines)를 보정해 named fold가 반영되게 한다.
+      if (stylesChanged) {
+        pe.layout();
+      }
     }
   }
 

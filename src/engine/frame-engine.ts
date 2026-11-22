@@ -11,7 +11,7 @@
  * @file src/engine/frame-engine.ts
  */
 
-import type { FrameData, FramePosition, FrameRole, FrameBorderStyle, TextFrameData, ImageData, TableData, InheritStyle, ParagraphStyle, TextStyle, TextData } from "@/types";
+import type { FrameData, FramePosition, FrameRole, FrameBorderStyle, TextFrameData, ImageData, TableData, InheritStyle, NamedStyles, ParagraphStyle, TextStyle, TextData } from "@/types";
 import type { AbsRect, FrameContentType, EngineResources, GridCalculatorEngineOptions } from "./types";
 import type { PrintPostData } from "@/types";
 import { createDirtyError, createNoParentError, removeFrameDataFromChildren } from "./types";
@@ -27,6 +27,7 @@ import { PageEngine, generateEngineId } from "./page-engine";
 import { DEFAULT_BORDER_STYLE, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER } from "@/constants";
 import { valueEqual } from "@/utils/value-equal";
 import { isNodeJs, decodeBase64ImageToRgbaSync } from "./image-decoder";
+import { foldNamedStyle, inheritStyleFieldsEqual } from "./style-resolver";
 import {
   composeTransform,
   rotationAboutCenterTransform,
@@ -107,7 +108,12 @@ export class FrameEngine {
   private _resources: EngineResources | null = null;
 
   /** 문서 기본 스타일 (GC 옵션 및 inheritStyle 계산용). layout() 호출 시 주입된다. */
-  private _docStyle: { paragraphStyle: ParagraphStyle; textStyle: TextStyle } | null = null;
+  private _docStyle: { paragraphStyle: ParagraphStyle; textStyle: TextStyle; styles?: NamedStyles } | null = null;
+
+  /** 명명 스타일 레지스트리 (`DocumentData.styles`) — docStyle 주입 경로로 전파된 값. */
+  private get _namedStyles(): readonly NamedStyles[number][] | undefined {
+    return this._docStyle?.styles;
+  }
 
   private _childrenData: FrameData[] | TextFrameData | TextData | ImageData | TableData | undefined;
 
@@ -1405,7 +1411,7 @@ export class FrameEngine {
     ctx: FrameBuildContext,
     childrenData?: FrameData[] | TextFrameData | TextData | ImageData | TableData | undefined,
     resources?: EngineResources,
-    docStyle?: { paragraphStyle: ParagraphStyle; textStyle: TextStyle },
+    docStyle?: { paragraphStyle: ParagraphStyle; textStyle: TextStyle; styles?: NamedStyles },
   ): void {
     if (this._parent === null || this._parent === undefined) {
       throw createNoParentError('FrameEngine', 'appendChildFrameEngine');
@@ -1585,11 +1591,12 @@ export class FrameEngine {
     for (const child of this._childEngines) {
       if (child instanceof TextFrameEngine) {
         const inheritStyle = this._buildInheritStyle(this._parent);
+        const inheritWithStyle = foldNamedStyle(inheritStyle, child.data.styleName, this._namedStyles);
         child.updateOverlayContext(
           next,
           this.absRect,
           {
-            ...inheritStyle,
+            ...inheritWithStyle,
             parentHeight: this.absHeight,
             parentWidth: this.absWidth,
           },
@@ -1623,11 +1630,12 @@ export class FrameEngine {
     for (const child of this._childEngines) {
       if (child instanceof TextFrameEngine) {
         const inheritStyle = this._buildInheritStyle(this._parent);
+        const inheritWithStyle = foldNamedStyle(inheritStyle, child.data.styleName, this._namedStyles);
         child.updateOverlayContext(
           this.overlayElements,
           this.absRect,
           {
-            ...inheritStyle,
+            ...inheritWithStyle,
             parentHeight: this.absHeight,
             parentWidth: this.absWidth,
           },
@@ -1779,12 +1787,13 @@ export class FrameEngine {
     if (!gc) return;
     const { column, gap } = this._spanTextGeometry(gc);
     const inheritStyle = this._buildInheritStyle(this._parent);
+    const inheritWithStyle = foldNamedStyle(inheritStyle, pe.data.styleName, this._namedStyles);
     pe.data = {
       ...pe.data,
       column,
       gap,
       inheritStyle: {
-        ...inheritStyle,
+        ...inheritWithStyle,
         parentHeight: this.absHeight,
         parentWidth: this.absWidth,
       },
@@ -2153,8 +2162,9 @@ export class FrameEngine {
     // T_para = T_frame ∘ Translate(−parentAbsRect.origin)).
     const parentAbsTransform = this.absTransformS;
 
+    const inheritWithStyle = foldNamedStyle(inheritStyle, paraData.styleName, this._namedStyles);
     const newInheritStyle = {
-      ...inheritStyle,
+      ...inheritWithStyle,
       parentHeight: this.absHeight,
       parentWidth: this.absWidth,
     };
@@ -2172,8 +2182,8 @@ export class FrameEngine {
         oldData.gap === gap &&
         oldData.paragraphStyle === paraData.paragraphStyle &&
         oldData.textStyle === paraData.textStyle &&
-        oldData.inheritStyle.parentWidth === newInheritStyle.parentWidth &&
-        oldData.inheritStyle.parentHeight === newInheritStyle.parentHeight;
+        oldData.styleName === paraData.styleName &&
+        inheritStyleFieldsEqual(oldData.inheritStyle, newInheritStyle);
 
       if (structureUnchanged) {
         pe.updateOverlayContext(overlayEngines, parentAbsRect, newInheritStyle, parentAbsTransform);
@@ -2181,6 +2191,7 @@ export class FrameEngine {
         pe.data = {
           id: paraData.id,
           zIndex: paraData.zIndex,
+          ...(paraData.styleName !== undefined && { styleName: paraData.styleName }),
           // content 미지정(undefined) 주입은 기존 textContent를 보존한다 —
           // DOM `_rawData()`는 편집 중 문단의 content를 제외할 수 있고,
           // `?? ''`로 강제하면 편집 중 재주입이 내용을 소거한다 (IME 회귀:
@@ -2206,6 +2217,7 @@ export class FrameEngine {
     const engineData = {
       id: paraData.id,
       zIndex: paraData.zIndex,
+      ...(paraData.styleName !== undefined && { styleName: paraData.styleName }),
       content: paraData.content ?? '',
       column,
       gap,

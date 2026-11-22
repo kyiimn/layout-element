@@ -768,7 +768,7 @@ manager.addEventListener('framePropertyChange', (event) => {
 **`FramePropertyChangeEventDetail` 타입:**
 
 ```typescript
-type FramePropertyName = 'role' | 'contentUid' | 'groupMember' | 'priority' | 'zIndex' | 'visible' | 'lock';
+type FramePropertyName = 'role' | 'contentUid' | 'groupMember' | 'priority' | 'zIndex' | 'visible' | 'lock' | 'styleName';
 
 interface FramePropertyChangeEventDetail {
   frame: HTMLElement;                                       // 속성이 변경된 LayoutFrameElement
@@ -789,6 +789,7 @@ interface FramePropertyChangeEventDetail {
 | `zIndex` | `frame.zIndex = 5` | `number` (기본값 `0`). `role`이 `'ad'`/`'header'`이면 setter가 무시되어 이벤트도 발생하지 않는다. |
 | `visible` | `frame.visible = false` / `EditManager.setFrameVisibility(ids, visible)` | `boolean` (기본값 `true`). 값이 동일하면 미발생. attribute 경로 미발생 (`EDITING_LAYOUT.md` §15). |
 | `lock` | `frame.lock = true` / `EditManager.setFrameLock(ids, locked)` | `boolean` (기본값 `false`). 값이 동일하면 미발생. `data` setter 주입 경로 미발생 (`EDITING_LAYOUT.md` §2.4.2). |
+| `styleName` | `EditManager.applyStyleName(name)` | `string \| undefined` (기본값 `undefined`). 명명 스타일 참조 기록/소거(`[스타일없음]`) 시 발화. `frame`은 `LayoutTextFrameElement`다. 호스트 undo 스냅샷이 이 이벤트를 구독해 참조 변경 전 상태로 복원한다 (NAMED_STYLE.md §5.2·S7). |
 
 **값이 동일한 경우 이벤트 미발생**: `role`과 `priority` setter는 값이 변경되지 않으면 이벤트를 발생시키지 않는다. `contentUid` setter는 값이 동일하면 이벤트를 발생시키지 않는다. `groupMember` setter는 배열 요소가 동일하면 이벤트를 발생시키지 않는다. `attributeChangedCallback`을 통한 DOM 속성 변경에서는 이벤트가 발생하지 않는다 (setter를 통해서만 발생).
 

@@ -1125,6 +1125,61 @@ export class EditManager {
   }
 
   /**
+   * 선택(또는 포커스)된 textFrame의 명명 스타일 참조를 기록/소거한다.
+   * 값 복사를 하지 않는다 — `TextFrameData.styleName`만 변경한다 (T2).
+   *
+   * 표적 규칙은 `applyTextStyle`과 동일하다:
+   * 1. 텍스트 편집 포커스가 있으면 포커스 프레임에만 적용.
+   * 2. 레이아웃 다중 선택이면 선택된 textFrame 전부에 적용.
+   * 3. 대상 textFrame이 없으면 `false` (무동작).
+   *
+   * 각 적용마다 `framePropertyChange { property: 'styleName' }`을 발화해
+   * 호스트 undo 스냅샷이 참조 변경 전 상태로 되돌릴 수 있게 한다.
+   *
+   * @param name - 스타일 이름. `null`이면 참조 소거(`[스타일없음]`).
+   * @returns 적용된 프레임이 하나라도 있으면 true
+   * @throws 없음 — 대상 없음은 false 반환
+   *
+   * @example
+   * ```ts
+   * manager.applyStyleName('본문');   // 참조 기록
+   * manager.applyStyleName(null);     // [스타일없음] — styleName 키 소거
+   * ```
+   */
+  applyStyleName(name: string | null): boolean {
+    const next = name ?? undefined;
+
+    if (this._focusedController) {
+      const frame = this.focusedTextFrame;
+      if (!frame) return false;
+      const oldValue = frame.styleName;
+      frame.styleName = next;
+      this._dispatchFramePropertyChange({
+        frame,
+        property: 'styleName',
+        oldValue,
+        newValue: next,
+      });
+      return true;
+    }
+
+    const targets = this._resolveSelectedTextFrameTargets();
+    let succeeded = false;
+    for (const target of targets) {
+      const oldValue = target.styleName;
+      target.styleName = next;
+      this._dispatchFramePropertyChange({
+        frame: target,
+        property: 'styleName',
+        oldValue,
+        newValue: next,
+      });
+      succeeded = true;
+    }
+    return succeeded;
+  }
+
+  /**
    * 스레드 교차 selection에 paragraphPatch(문단 전용 필드)를 타 프레임에
    * 전파한다.
    *

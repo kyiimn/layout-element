@@ -124,6 +124,12 @@ export interface TextFrameEngineData {
   column: number | number[];
   gap: number | number[];
   /**
+   * 적용된 명명 스타일 이름 (참조). `DocumentData.styles` 레지스트리에서
+   * 해석된다. omit-when-undefined — `[스타일없음]`이면 키가 없다.
+   * 엔진은 값 해석을 하지 않고 참조만 보존한다 (해석은 FrameEngine의 fold).
+   */
+  styleName?: string;
+  /**
    * 다른 프레임이 이 문단을 오버랩 회피 대상으로 볼지 여부.
    * 미지정이면 기존 주입값을 유지한다(초기 기본 `'bounding-box'`).
    */
@@ -3569,6 +3575,11 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     absTransform?: AbsTransform,
   ): void {
     const oldParentWidth = this._data.inheritStyle?.parentWidth;
+    const oldInherit = this._inheritStyle;
+    const metricsChanged =
+      oldInherit?.fontSize !== inheritStyle.fontSize ||
+      oldInherit?.lineGap !== inheritStyle.lineGap ||
+      oldInherit?.lineGapMode !== inheritStyle.lineGapMode;
     this._data = {
       ...this._data,
       overlayEngines,
@@ -3588,6 +3599,19 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     // -3.33을 유지해 315개 빈 라인으로 렌더됨 (IME/일반 문단 공통).
     if (oldParentWidth !== inheritStyle.parentWidth) {
       this._applyColumnGapFromData();
+    }
+    // 폰트 메트릭(fontSize/lineGap/lineGapMode)이 바뀌면 `_lineHeight`와 배치를
+    // 재계산한다 — 명명 스타일 fold가 fontSize/lineGap을 바꿔도
+    // structureUnchanged가 이를 감지하지 못하는 경우(같은 styleName·같은
+    // parentWidth/Height)에 updateOverlayContext로 우회되어 `_lineHeight`가
+    // 초기 기본값으로 고착되는 회귀를 막는다 (verify-named-style S3·S5).
+    if (metricsChanged) {
+      this._initLayoutMetrics();
+      // `_initLayoutMetrics()`가 `_columnContents = []`로 비우므로 레이아웃
+      // 캐시까지 무효화해야 한다 — 캐시가 남아 `hasLayoutCache === true`면
+      // `_refreshTextFrameOverlays`가 `layoutText()`를 건너뛰어 텍스트가 통째로
+      // 증발한다 (결함 3 잔여 엣지케이스).
+      this.resetIncrementalState();
     }
   }
 
@@ -6338,6 +6362,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     return {
       type: 'text-frame',
       id: this._id,
+      ...(this._data.styleName !== undefined && { styleName: this._data.styleName }),
       content: isThreadtextFrame ? undefined : content,
       column: this._columnWidths,
       gap: this._gaps,

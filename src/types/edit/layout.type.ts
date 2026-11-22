@@ -93,7 +93,7 @@ export interface LayoutRemoveEventDetail {
  * `framePropertyChange` 이벤트의 `property` 필드로 사용되며,
  * 어떤 속성이 변경되었는지 리스너에 알려준다.
  */
-export type FramePropertyName = 'role' | 'contentUid' | 'groupMember' | 'priority' | 'zIndex' | 'visible' | 'lock';
+export type FramePropertyName = 'role' | 'contentUid' | 'groupMember' | 'priority' | 'zIndex' | 'visible' | 'lock' | 'styleName';
 
 /**
  * 컨텍스트 메뉴 이벤트 상세 정보.

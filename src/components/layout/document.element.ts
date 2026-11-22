@@ -1,6 +1,6 @@
 import { PARKED_PAGE_ATTR, SPREAD_BACKDROP_ATTR, SPREAD_BACKDROP_BOX_SHADOW, SPREAD_ROW_GAP_MM, Z_INDEX_THREAD_CONNECTOR } from "@/constants";
 import { arrowPoints } from "@/utils/thread-connector";
-import { DocumentData, PageData, ParagraphStyle, TextStyle, StoryData } from "@/types";
+import { DocumentData, PageData, ParagraphStyle, TextStyle, StoryData, NamedStyles, CMYKColorSet } from "@/types";
 import { normalizeDocumentData } from "@/types";
 import { LayoutPageElement, FontLoaderSingletonAdapter, ColorRegistrySingletonAdapter } from "./page.element";
 import { LayoutTextFrameElement } from "./text-frame.element";
@@ -97,6 +97,12 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
 
   private _paragraphStyle: ParagraphStyle = {};
   private _textStyle: TextStyle = {};
+
+  /** 명명 스타일 레지스트리 (문서 임베드). `data` 세터에서 설정되어 엔진에 전달된다. */
+  private _styles?: NamedStyles;
+
+  /** CMYK 색상 스냅샷 (문서 임베드). `data` 세터에서 설정되어 엔진에 전달된다. */
+  private _colors?: CMYKColorSet;
 
   /** 스레딩 정의 (옵셔널). `data` 세터에서 설정되어 엔진에 전달된다. */
   private _threads?: StoryData[];
@@ -265,6 +271,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       stories: this._threads,
       paragraphStyle: this._paragraphStyle,
       textStyle: this._textStyle,
+      ...(this._styles !== undefined && { styles: this._styles }),
+      ...(this._colors !== undefined && { colors: this._colors }),
       width: this._width,
       height: this._height,
       columns: this._columns,
@@ -352,6 +360,46 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       this._suppressThreadConfirm = false;
     }
     return this;
+  }
+
+  /**
+   * 편집 중 스타일셋(명명 스타일·색) 변경을 비파괴로 즉시 반영한다.
+   *
+   * `data` 전체 재주입과 달리 페이지/프레임/텍스트 요소 구조·포커스·커서·undo
+   * 히스토리를 보존한 채 `styles`/`colors`만 교체한다. 절차:
+   * 1. 문서 요소 필드와 `DocumentEngine.data` 갱신.
+   * 2. `layout()` — `adoptPageEngines`의 stylesChanged 게이트가 새 `docDefaults.styles`를
+   *    모든 페이지 엔진에 주입하고 엔진 트리를 재레이아웃.
+   * 3. 마운트된 모든 `<x-layout-text-frame>`의 `refreshStyleResources()`로
+   *    re-fold + `:host` 재적용 + 재렌더(포커스 편집 프레임 포함).
+   *
+   * @param styles - 새 명명 스타일 정의 목록 (`undefined`면 기존 유지)
+   * @param colors - 새 CMYK 색상셋 (`undefined`면 기존 유지)
+   * @returns 없음
+   * @throws 없음 — 문서가 연결되지 않았으면 무동작
+   */
+  updateStyleResources(styles: NamedStyles | undefined, colors: CMYKColorSet | undefined): void {
+    if (!this.isConnected) return;
+    if (styles !== undefined) this._styles = styles;
+    if (colors !== undefined) this._colors = colors;
+
+    if (this._engine) {
+      this._engine.data = {
+        ...this._engine.data,
+        ...(styles !== undefined && { styles }),
+        ...(colors !== undefined && { colors }),
+      };
+    }
+
+    // 전 페이지 구조 재구축을 강제한다 — 스타일 정의(fontSize 등)가 바뀌면
+    // 마운트된 페이지뿐 아니라 parked 페이지·스레드(Story) 체인까지 한 번에
+    // 재배치되도록 page.layout() 스킵을 막는다 (편집 중 실시간 반영·가상화 교차).
+    this._markAllPagesStructureDirty();
+    this.layout();
+
+    for (const el of this.querySelectorAll('x-layout-text-frame')) {
+      (el as LayoutTextFrameElement).refreshStyleResources();
+    }
   }
 
   /** 연결된 가상화 마운트 매니저 (없으면 null). */
@@ -1415,6 +1463,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       if (data.spreadPages !== undefined) this._spreadPages = data.spreadPages;
       if (data.paragraphStyle !== undefined) this._paragraphStyle = data.paragraphStyle;
       if (data.textStyle !== undefined) this._textStyle = data.textStyle;
+      this._styles = data.styles;
+      this._colors = data.colors;
       this._threads = data.stories;
 
       const normalized = normalizeDocumentData(data);
@@ -1579,6 +1629,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       spreadPages: this._spreadPages,
       paragraphStyle: this.paragraphStyle,
       textStyle: this.textStyle,
+      ...(this._styles !== undefined && { styles: this._styles }),
+      ...(this._colors !== undefined && { colors: this._colors }),
       stories: this._threads,
       pages: this._collectPagesData(),
     }

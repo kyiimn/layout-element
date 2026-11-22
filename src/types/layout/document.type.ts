@@ -1,4 +1,4 @@
-import { ParagraphStyle, TextStyle } from "../style";
+import { CMYKColorSet, NamedStyles, ParagraphStyle, TextStyle } from "../style";
 import { FrameData } from "./frame.type";
 import { PageData } from "./page.type";
 import { StoryData } from "./thread.type";
@@ -171,10 +171,76 @@ export type DocumentData = {
    */
   lockups?: LockupData[];
 
+  /**
+   * 명명 스타일 레지스트리 (문서 임베드). omit-when-empty —
+   * 정의가 하나도 없으면 직렬화에서 키를 방출하지 않는다.
+   * 해석 소스이자 편집기 스타일 콤보의 옵션 소스(단일 소스)다.
+   *
+   * 문서 내 `name`은 유일하다 — 중복 입력은 `normalizeDocumentData()`가
+   * 첫 등장 항목만 유지한다 (결정론적 치유).
+   */
+  styles?: NamedStyles;
+
+  /**
+   * CMYK 색상 스냅샷 (문서 임베드). omit-when-empty.
+   * 형식은 기존 `CMYKColorSet`(0-255) 그대로 재사용한다.
+   * 화면 해석은 기존 `ColorRegistry` 경로를 그대로 쓴다 — 이 필드는
+   * "해석 엔진"이 아니라 "스냅샷 데이터"다.
+   */
+  colors?: CMYKColorSet;
+
 };
 
 /** lockup 검증 중 수집한 프레임 위치 정보 (부모·조상 체인). */
 import { collectFrameLocations, normalizeLockupRegistry, rewritePages } from "./lockup-data";
+
+/**
+ * 명명 스타일 레지스트리 입력을 정규화한다 (omit-when-empty + name 중복 치유).
+ *
+ * `name`은 문서 내 유일해야 한다. 중복 입력은 첫 등장 항목만 유지하고
+ * 나머지는 폐기한다 (결정론적 — 배열 순서 기준). `undefined`/빈 배열은
+ * `undefined`를 반환해 직렬화 시 키를 방출하지 않게 한다.
+ *
+ * @param raw - 정규화 전 스타일 레지스트리 입력
+ * @returns name이 유일하게 정규화된 스타일 배열, 입력이 비어 있으면 undefined
+ * @throws 없음 — 잘못된 엔트리는 폐기로 치유한다
+ */
+function normalizeNamedStyles(raw: unknown): NamedStyles | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+
+  const seen = new Set<string>();
+  const result: NamedStyles = [];
+
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const name = (entry as { name?: unknown }).name;
+    if (typeof name !== "string" || name.length === 0) continue;
+    if (seen.has(name)) {
+      console.warn(`[named-style] duplicate style name "${name}" — keeping first occurrence`);
+      continue;
+    }
+    seen.add(name);
+    result.push(entry as NamedStyles[number]);
+  }
+
+  return result.length > 0 ? result : undefined;
+}
+
+/**
+ * CMYK 색상 스냅샷 입력을 정규화한다 (omit-when-empty).
+ *
+ * `undefined`/빈 객체는 `undefined`를 반환해 직렬화 시 키를 방출하지 않게
+ * 한다. 비어 있지 않은 객체는 그대로 통과한다 (형식 변환 없음).
+ *
+ * @param raw - 정규화 전 색상셋 입력
+ * @returns 비어 있지 않은 색상셋, 입력이 비어 있으면 undefined
+ * @throws 없음 — 순수 패스스루/소거
+ */
+function normalizeColorSet(raw: unknown): CMYKColorSet | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  if (Object.keys(raw).length === 0) return undefined;
+  return raw as CMYKColorSet;
+}
 
 /**
  * 문서 데이터를 신형(페이지 모델)으로 정규화한다.
@@ -242,6 +308,13 @@ export function normalizeDocumentData(raw: DocumentData): Required<Pick<Document
           }],
         };
       })();
+
+  const normalizedStyles = normalizeNamedStyles(raw.styles);
+  const normalizedColors = normalizeColorSet(raw.colors);
+  if (normalizedStyles !== undefined) base.styles = normalizedStyles;
+  else delete base.styles;
+  if (normalizedColors !== undefined) base.colors = normalizedColors;
+  else delete base.colors;
 
   const pages = base.pages;
   const locations = collectFrameLocations(pages);

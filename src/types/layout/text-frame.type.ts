@@ -75,6 +75,18 @@ export type TextFrameData = {
   /** 텍스트 스타일. 상위 `InheritStyle`의 값을 오버라이드 */
   textStyle?: TextStyle;
 
+  /**
+   * 적용된 명명 스타일 이름 (참조). omit-when-undefined —
+   * `[스타일없음]` 선택 시 이 키를 소거한다. 값 복사가 아니라 참조만 저장한다.
+   *
+   * 해석 순서: 문서/페이지 상속 → 이 스타일 정의(`DocumentData.styles`) →
+   * 이 프레임의 `textStyle`/`paragraphStyle`(로컬 오버라이드) → 런 인라인.
+   *
+   * 레지스트리에 없는 이름(dangling)이면 정의 레이어를 건너뛰고
+   * 상속값으로 폴백한다.
+   */
+  styleName?: string;
+
   /** 렌더링 순서 (z-index) */
   zIndex?: number;
 

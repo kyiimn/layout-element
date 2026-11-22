@@ -20,6 +20,7 @@ export * from "./image-decoder";
 export * from "./object-fit-engine";
 export * from "./overlap-engine";
 export * from "./overlay-filter";
+export * from "./style-resolver";
 export * from "./frame-engine";
 export * from "./table-engine";
 export * from "./text-frame-engine";

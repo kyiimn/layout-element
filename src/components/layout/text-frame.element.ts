@@ -10,7 +10,7 @@ import { LayoutCanvasElement } from "./canvas.element";
 
 const HOST_STYLE_ID = '__layout_host_style__';
 import { LayoutPageElement } from "./page.element";
-import { TextFrameEngine, transformShallowEqual } from "@/engine";
+import { TextFrameEngine, transformShallowEqual, foldNamedStyle, inheritStyleFieldsEqual } from "@/engine";
 import type { TextFrameEngineData } from "@/engine";
 
 /**
@@ -42,6 +42,9 @@ export class LayoutTextFrameElement extends HTMLElement {
   private _zIndex: number;
 
   private _textWrapMode: TextFrameWrapMode = 'bounding-box';
+
+  /** 적용된 명명 스타일 이름 (참조). omit-when-undefined — `[스타일없음]`이면 undefined. */
+  private _styleName: string | undefined;
 
   /**
    * 렌더 모드 — 기본값 `DEFAULT_PARAGRAPH_RENDER_MODE`(§28.1 canvas 기본).
@@ -198,8 +201,9 @@ export class LayoutTextFrameElement extends HTMLElement {
     // 주입한다. `undefined` = 회전 없음 (기존 문서 무영향 — 생략 계약).
     const parentAbsTransform = parentFrameEngine.absTransformS;
 
+    const inheritWithStyle = foldNamedStyle(this._inheritStyle, this._styleName, pageEl?.engine?.docDefaults?.styles);
     const newInheritStyle = {
-      ...this._inheritStyle,
+      ...inheritWithStyle,
       parentHeight: this.absHeight,
       parentWidth: this.absWidth,
     };
@@ -247,6 +251,7 @@ export class LayoutTextFrameElement extends HTMLElement {
       const engineData: TextFrameEngineData = {
         id: this.id,
         zIndex: this._zIndex,
+        ...(this._styleName !== undefined && { styleName: this._styleName }),
         content: newContent,
         column: newColumn,
         gap: newGap,
@@ -280,8 +285,8 @@ export class LayoutTextFrameElement extends HTMLElement {
         oldData.textWrapMode === this._textWrapMode &&
         oldData.paragraphStyle === this._paragraphStyle &&
         oldData.textStyle === this._textStyle &&
-        oldData.inheritStyle.parentWidth === newInheritStyle.parentWidth &&
-        oldData.inheritStyle.parentHeight === newInheritStyle.parentHeight;
+        oldData.styleName === this._styleName &&
+        inheritStyleFieldsEqual(oldData.inheritStyle, newInheritStyle);
 
       if (structureUnchanged) {
         this._model.updateOverlayContext(overlayFrameEngines, newParentAbsRect, newInheritStyle,
@@ -290,6 +295,7 @@ export class LayoutTextFrameElement extends HTMLElement {
         const engineData: TextFrameEngineData = {
           id: this.id,
           zIndex: this._zIndex,
+          ...(this._styleName !== undefined && { styleName: this._styleName }),
           content: newContent,
           column: newColumn,
           gap: newGap,
@@ -332,17 +338,23 @@ export class LayoutTextFrameElement extends HTMLElement {
   private _applyStyle() {
     if (!this.isConnected || !this.parentModel || !this._inheritStyle) return;
 
-    const color = this.textStyle.color || this._inheritStyle.color;
-    const fontFamily = this.textStyle.fontFamily || this._inheritStyle.fontFamily;
-    const fontWeight = this.textStyle.fontWeight || this._inheritStyle.fontWeight;
-    const fontStyle = this.textStyle.fontStyle || this._inheritStyle.fontStyle;
-    const fontSize = this.textStyle.fontSize ?? this._inheritStyle.fontSize;
-    const paddingTop = this._inheritStyle.paddingTop || 0;
+    // 엔진 우선 원칙: `:host` 표시 스타일은 DOM의 미접합 `_inheritStyle`이 아니라
+    // 엔진이 fold까지 완료한 inheritStyle을 소비한다 (§4.5 — 명명 스타일의 color/
+    // fontFamily/fontSize/hangingPunctuation이 화면에 반영되어야 한다).
+    // `effectiveTextStyle`(DEFAULT 채움)이 아니라 `model.inheritStyle`(fold, 미채움)을
+    // 써서 미지정 필드의 기존 상속 의미를 보존한다.
+    const foldedInherit = this._model?.inheritStyle ?? this._inheritStyle;
+    const color = this.textStyle.color || foldedInherit.color;
+    const fontFamily = this.textStyle.fontFamily || foldedInherit.fontFamily;
+    const fontWeight = this.textStyle.fontWeight || foldedInherit.fontWeight;
+    const fontStyle = this.textStyle.fontStyle || foldedInherit.fontStyle;
+    const fontSize = this.textStyle.fontSize ?? foldedInherit.fontSize;
+    const paddingTop = foldedInherit.paddingTop || 0;
 
     const colorRegistry = ColorRegistry.getInstance();
     const fontLoader = FontLoader.getInstance();
 
-    const hp = this._paragraphStyle?.hangingPunctuation ?? this._inheritStyle.hangingPunctuation;
+    const hp = this._paragraphStyle?.hangingPunctuation ?? foldedInherit.hangingPunctuation;
     const hangOn = hp === true
       || (typeof hp === 'object' && hp !== null && (
         hp.lineEnd === true || hp.lineEnd === 'always' || hp.lineStart === true
@@ -415,6 +427,26 @@ export class LayoutTextFrameElement extends HTMLElement {
 
     this._layoutStructure();
     this._applyStyle();
+  }
+
+  /**
+   * 스타일 리소스(명명 스타일 정의·색) 변경을 즉시 재동기화한다.
+   *
+   * 문서 레벨 `updateStyleResources`(호스트 재주입)가 `docDefaults.styles`를
+   * 갱신한 뒤 호출된다. 포커스 편집 중이어도 `_layoutStructure`(re-fold + 모델
+   * 전체 재주입)와 `_applyStyle`(`:host` color/fontFamily/fontSize/hangingPunctuation
+   * 재적용)을 수행해 캔버스·DOM에 즉시 반영한다 — `data` setter의 `editingPath`
+   * 분기(포커스 중 `layout()` 생략)를 우회하는 전용 경로다.
+   *
+   * @returns 없음
+   * @throws 없음 — 모델·부모 문맥이 없으면 무동작
+   */
+  refreshStyleResources(): void {
+    if (!this.isConnected || !this.parentModel || !this._inheritStyle) return;
+    this._layoutStructure();
+    this._applyStyle();
+    this._perfStructureChanged = true;
+    this.scheduleRender();
   }
 
   /**
@@ -777,6 +809,7 @@ export class LayoutTextFrameElement extends HTMLElement {
     if (data.gap !== undefined) this._gap = data.gap;
     if (data.textStyle !== undefined) this._textStyle = data.textStyle;
     if (data.paragraphStyle !== undefined) this._paragraphStyle = data.paragraphStyle;
+    this._styleName = data.styleName;
     if (data.zIndex !== undefined) this._zIndex = data.zIndex;
     if (data.textWrapMode !== undefined) this._textWrapMode = data.textWrapMode;
 
@@ -836,6 +869,7 @@ export class LayoutTextFrameElement extends HTMLElement {
       column: this._column,
       content: this.content,
       gap: this._gap,
+      ...(this._styleName !== undefined && { styleName: this._styleName }),
       paragraphStyle: this._paragraphStyle,
       textStyle: this._textStyle,
       zIndex: this._zIndex,
@@ -1082,6 +1116,27 @@ export class LayoutTextFrameElement extends HTMLElement {
 
   get paragraphStyle(): ParagraphStyle {
     return this._paragraphStyle;
+  }
+
+  /**
+   * 적용된 명명 스타일 참조를 기록/소거한다 (T2 — 값 복사 금지).
+   *
+   * `undefined`(또는 `null`)로 설정하면 참조를 소거한다(`[스타일없음]`).
+   * 변경 시 구조 재계산과 재렌더링을 수행한다 — 해석은 엔진 fold(단일 소스)에서
+   * 이루어지므로 여기서는 참조 값만 보존한다.
+   *
+   * @param value - 스타일 이름 또는 `undefined`(소거)
+   */
+  set styleName(value: string | undefined) {
+    if (this._styleName === value) return;
+    this._styleName = value;
+    this.layout();
+    this._perfStructureChanged = true;
+    this.scheduleRender();
+  }
+
+  get styleName(): string | undefined {
+    return this._styleName;
   }
 
   /**

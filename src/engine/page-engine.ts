@@ -10,7 +10,7 @@
  * @file src/engine/page-engine.ts
  */
 
-import type { PageData, FrameData, FrameRole, InheritStyle, ParagraphStyle, TextStyle } from "@/types";
+import type { PageData, FrameData, FrameRole, InheritStyle, NamedStyles, ParagraphStyle, TextStyle } from "@/types";
 import type { AbsRect, FontLoaderEngine, ColorRegistryEngine, FrameEngineParent } from "./types";
 import type { AbsTransform } from "./affine-transform";
 import type { PrintPostData } from "@/types";
@@ -28,6 +28,7 @@ import { TableEngine, TableCellEngine } from "./table-engine";
 import { prepareImageDecoder } from "./image-decoder";
 import { computeLineHeightMm, resolveLineGap } from "./line-height";
 import { filterOverlayCandidates } from "./overlay-filter";
+import { foldNamedStyle } from "./style-resolver";
 import { DEFAULT_LINE_GAP_MODE, DEFAULT_FONT_SIZE } from "@/constants";
 
 let _engineIdCounter = 0;
@@ -121,7 +122,7 @@ export class PageEngine {
    * 문서 기본값을 오버라이드한다. `extractData`는 주입값만 반환하므로
    * 왕복 보존이 유지된다.
    */
-  docDefaults: { paragraphStyle?: ParagraphStyle; textStyle?: TextStyle } = {};
+  docDefaults: { paragraphStyle?: ParagraphStyle; textStyle?: TextStyle; styles?: NamedStyles } = {};
 
   /** Generation counter — incremented on data/ppm change. Used by child FrameEngine for cache invalidation. */
   private _generation: number = 0;
@@ -1171,6 +1172,7 @@ export class PageEngine {
     const docStyle = {
       paragraphStyle: this.effectiveParagraphStyle,
       textStyle: this.effectiveTextStyle,
+      ...(this.docDefaults.styles !== undefined && { styles: this.docDefaults.styles }),
     };
     const resources = this.resources;
 
@@ -1318,11 +1320,12 @@ export class PageEngine {
         newOverlay.length !== oldOverlay.length ||
         newOverlay.some((e, i) => e !== oldOverlay[i]);
       if (overlayChanged || force) {
+        const inheritWithStyle = foldNamedStyle(inheritStyle, ce.data.styleName, this.docDefaults.styles);
         ce.updateOverlayContext(
           newOverlay,
           frameEngine.absRect,
           {
-            ...inheritStyle,
+            ...inheritWithStyle,
             parentHeight: frameEngine.absHeight,
             parentWidth: frameEngine.absWidth,
           },

@@ -102,6 +102,7 @@ Before working on any feature, you **must** read the corresponding documentation
 | Vanilla JS API reference | `docs/API.md` | Custom Element public API (properties, methods, events), utility functions, constants |
 | React component layer | `docs/REACT_COMPONENT.md` | React wrapper components, props, hooks (`useEditManager`, `useLayoutElement`, `useEditableText`) |
 | Engine layer (Node.js) | `docs/ENGINE.md` | `src/engine/` classes, ppm injection, RGBA data, overlap detection, Node.js compatibility |
+| Named style (명명 스타일 — 참조·오버라이드) | `docs/NAMED_STYLE.md` + `docs/API.md` "Named Style" | MUST LOAD before touching `TextFrameData.styleName`·`DocumentData.styles/colors`·`resolveNamedStyle`/`foldNamedStyle`·`FrameEngine` fold·`EditManager.applyStyleName`·`text-frame.element.ts` styleName setter/`refreshStyleResources`·`document.element.ts` styles/colors 보존/`updateStyleResources`: 이름 참조(값 복사 금지)·basedOn 체인 해석·DOM-free 단일 해석·omit-when-empty byte-identity·`adoptPageEngines` 재레이아웃 게이트·`structureUnchanged` = `inheritStyleFieldsEqual`(전체 필드 비교 — 비메트릭 감지)·`framePropertyChange {property:'styleName'}`. 검증: `scripts/verify-named-style.mjs`(33)·`verify-named-style-browser.mjs`(14) |
 
 ## Build Output
 

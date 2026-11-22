@@ -2062,3 +2062,47 @@ z-게이트(`candidate.renderZIndex > consumer.renderZIndex`)는 이 동률에�
 10. `getFrameVisibility` 조회 API 추가 — 금지(사이드바는 `pageData` 파생).
 11. 토글 정리를 setter 밖(호스트)에 두기 — 금지(V-5).
 12. 값 동일 시 이벤트 발화 — 금지(role/priority 규약).
+
+---
+
+## 17. 명명 스타일 해석 (Named Style Resolution — 엔진 계약)
+
+InDesign의 "스타일 + 오버라이드" 의미론. 스타일 정의는 문서(`DocumentData.styles`)에
+임베드되고 프레임은 **이름으로 참조**(`TextFrameData.styleName`)한다 — 값 복사가 아니다.
+설계 전체: `./NAMED_STYLE.md`.
+
+### 17.1 해석 단일 소스 (`foldNamedStyle`)
+
+`src/engine/style-resolver.ts`의 `foldNamedStyle(inheritStyle, styleName, styles)`가
+유일한 fold 지점이다. `resolveNamedStyle`(basedOn 체인 → 필드 병합)을 호출해
+기저 inheritStyle에 명명 스타일을 덮어쓴다. 순수 함수(DOM-free)이며, 화면·PDF가
+같은 해석을 공유한다(DO NOT #6).
+
+fold는 다음 **모든** inheritStyle 생성/갱신 경로에서 적용된다 — 하나라도 빠지면
+오버레이 갱신·걸침 해석·DOM 재렌더 시 명명 스타일이 증발한다:
+
+| 경로 | 위치 |
+|---|---|
+| 일반 프레임 빌드 | `FrameEngine._buildTextFrameEngine` |
+| 걸침 텍스트 동기화 | `FrameEngine._syncTextFrameForSpan` |
+| 걸침 foreign 오버레이 적용 | `FrameEngine.applySpanForeignOverlays` |
+| 걸침 foreign 오버레이 소거 | `FrameEngine.clearSpanForeignOverlays` |
+| 오버레이 문맥 갱신 | `PageEngine.refreshTextFrameOverlay` |
+| DOM 표시 재동기화 | `LayoutTextFrameElement._layoutStructure` |
+
+### 17.2 캐시·메트릭 계약
+
+- `structureUnchanged`(FrameEngine/DOM 양쪽)에 `styleName` 비교 포함 — 참조 변경 시 재주입 누락 방지.
+- `TextFrameEngine.updateOverlayContext`는 inheritStyle의 `fontSize`/`lineGap`/`lineGapMode`가
+  바뀌면 `_initLayoutMetrics()`를 호출해 `_lineHeight`·배치를 재계산한다 — 같은 styleName에서
+  정의만 바뀐 경우(문서 재주입)에도 고착되지 않는다.
+- `_computeLayoutInputHash`/`_computePrefixHash`는 effective 스타일을 소비하므로 fold된
+  inheritStyle이 해시에 자동 반영된다.
+
+### 17.3 dangling·우선순위
+
+- 해석 우선순위: 문서/페이지 상속 → 명명 스타일(basedOn) → 프레임 로컬 오버라이드 → 런 인라인.
+- dangling(레지스트리 미등록 `styleName`)은 정의 레이어를 건너뛰고 상속값 폴백(크래치 금지).
+- `DocumentData.styles`/`colors`는 omit-when-empty — 미사용 문서 byte-identity 보존.
+
+검증: `scripts/verify-named-style.mjs`(30)·`verify-named-style-browser.mjs`(12).

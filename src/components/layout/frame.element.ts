@@ -315,6 +315,7 @@ export class LayoutFrameElement extends HTMLElement {
     const docStyle = {
       paragraphStyle: docEngine.data.paragraphStyle,
       textStyle: docEngine.data.textStyle,
+      ...(docEngine.docDefaults.styles !== undefined && { styles: docEngine.docDefaults.styles }),
     };
     this._engine.childrenData = this._readChildren();
     this._engine.layout(ctx, undefined, resources, docStyle);
