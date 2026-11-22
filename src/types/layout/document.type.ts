@@ -128,6 +128,32 @@ export type DocumentData = {
   paddingLeft?: number;
 
   /**
+   * 문서 기준 재단 여백 4면 (mm) — **새 페이지 추가 시 기본값.**
+   * 기존 `paddingTop/…`와 완전히 동일한 패턴(문서 기본값은 상속 폴백이
+   * 아니라 생성 시 복사 원본). 엔진·pdf-gen은 **페이지 필드만** 읽는다.
+   */
+  bleedTop?: number;
+
+  /** 문서 기준 재단 여백 — 우측 (mm). @see bleedTop */
+  bleedRight?: number;
+
+  /** 문서 기준 재단 여백 — 하단 (mm). @see bleedTop */
+  bleedBottom?: number;
+
+  /** 문서 기준 재단 여백 — 좌측 (mm). @see bleedTop */
+  bleedLeft?: number;
+
+  /**
+   * 출력 모드 — 'pages'(기본) | 'spreads'. **단일 소스는 이 필드다** (T10).
+   *
+   * omit-when-undefined. pdf-gen은 이 값을 그대로 읽어 PDF 페이지 조성을
+   * 결정한다 — 호출부 인자·운영 정책은 없다. 편집 UI는 LayoutEditor 페이지
+   * 패널이 소유하고, 호스트는 문서 생성 시점에 기본값을 기록한다
+   * (CTS 'pages' / DTP 'spreads').
+   */
+  outputMode?: 'pages' | 'spreads';
+
+  /**
    * 페이지 시작 방향 — 페이지 흐름이 펼침면 그리드의 어느 쪽에서 시작하는지.
    * - `'right'`: recto 시작 (기본값) — 1페이지 앞에 `spreadPages - 1`개의
    *   빈 슬롯을 두고 첫 행 우측 끝에서 시작한다.
@@ -243,6 +269,49 @@ function normalizeColorSet(raw: unknown): CMYKColorSet | undefined {
 }
 
 /**
+ * bleed 4면 입력을 정규화한다 (omit-when-zero + 음수/비숫자 → 소거).
+ *
+ * 0·음수·비숫자는 모두 "bleed 없음"으로 취급해 키를 방출하지 않는다.
+ * `width/height`(trim)·`padding`(안전 여백)과 독립이며 레이아웃 좌표에
+ * 영향을 주지 않는다 — 순수 소거·클램프다.
+ *
+ * @param raw - 정규화 전 bleed 필드를 담은 객체 (문서 또는 페이지)
+ * @returns bleed > 0인 필드만 남긴 부분 객체, 전부 무효면 빈 객체
+ * @throws 없음 — 순수 소거/클램프
+ */
+function normalizeBleedQuad(
+  raw: { bleedTop?: number; bleedRight?: number; bleedBottom?: number; bleedLeft?: number },
+): Pick<PageData, 'bleedTop' | 'bleedRight' | 'bleedBottom' | 'bleedLeft'> {
+  const positive = (v: number | undefined): number | undefined =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined;
+  const bleedTop = positive(raw.bleedTop);
+  const bleedRight = positive(raw.bleedRight);
+  const bleedBottom = positive(raw.bleedBottom);
+  const bleedLeft = positive(raw.bleedLeft);
+  return {
+    ...(bleedTop !== undefined && { bleedTop }),
+    ...(bleedRight !== undefined && { bleedRight }),
+    ...(bleedBottom !== undefined && { bleedBottom }),
+    ...(bleedLeft !== undefined && { bleedLeft }),
+  };
+}
+
+/**
+ * outputMode 입력을 정규화한다. `'pages'`·`'spreads'` 외 값은 소거하고 경고한다.
+ *
+ * @param raw - 정규화 전 outputMode 값
+ * @returns 유효한 모드, 무효/미지정이면 undefined (기본 `'pages'` 폴백)
+ * @throws 없음 — 무효값은 소거로 치유
+ */
+function normalizeOutputMode(raw: unknown): 'pages' | 'spreads' | undefined {
+  if (raw === 'pages' || raw === 'spreads') return raw;
+  if (raw !== undefined) {
+    console.warn(`[output-mode] invalid outputMode ${JSON.stringify(raw)} — discarded (default 'pages')`);
+  }
+  return undefined;
+}
+
+/**
  * 문서 데이터를 신형(페이지 모델)으로 정규화한다.
  *
  * 단일 소스 규칙: DOM `data` setter와 `DocumentEngine` 양쪽이 이 함수를 공유한다.
@@ -315,6 +384,31 @@ export function normalizeDocumentData(raw: DocumentData): Required<Pick<Document
   else delete base.styles;
   if (normalizedColors !== undefined) base.colors = normalizedColors;
   else delete base.colors;
+
+  const normalizedBleed = normalizeBleedQuad(base);
+  if (normalizedBleed.bleedTop !== undefined) base.bleedTop = normalizedBleed.bleedTop;
+  else delete base.bleedTop;
+  if (normalizedBleed.bleedRight !== undefined) base.bleedRight = normalizedBleed.bleedRight;
+  else delete base.bleedRight;
+  if (normalizedBleed.bleedBottom !== undefined) base.bleedBottom = normalizedBleed.bleedBottom;
+  else delete base.bleedBottom;
+  if (normalizedBleed.bleedLeft !== undefined) base.bleedLeft = normalizedBleed.bleedLeft;
+  else delete base.bleedLeft;
+
+  const normalizedMode = normalizeOutputMode(base.outputMode);
+  if (normalizedMode !== undefined) base.outputMode = normalizedMode;
+  else delete base.outputMode;
+
+  // 페이지 단위 bleed 정규화 (§3.1·§3.2) — 문서 최상위 bleed와 동일한
+  // omit-when-zero·음수/비숫자 소거를 각 면에 적용한다. bleed 없는 페이지는
+  // 키를 추가하지 않아 byte-identity를 유지한다.
+  base.pages = base.pages.map((page) => {
+    // bleed 키를 먼저 구조분해로 제거한 뒤 정규화 결과만 재조립한다.
+    // `{...page, ...bleed}`는 normalizeBleedQuad가 생략한 0/음수 키를 page에
+    // 잔존시키므로(M-3-1), omit-when-zero 계약을 보장할 수 없다.
+    const { bleedTop: _bt, bleedRight: _br, bleedBottom: _bb, bleedLeft: _bl, ...restPage } = page;
+    return { ...restPage, ...normalizeBleedQuad(page) };
+  });
 
   const pages = base.pages;
   const locations = collectFrameLocations(pages);

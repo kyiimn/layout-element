@@ -8,6 +8,7 @@ export interface LayoutDocumentProps {
   paragraphStyle?: ParagraphStyle;
   textStyle?: TextStyle;
   visibleGuide?: boolean;
+  bleedGuideVisible?: boolean;
   children?: ReactNode;
 }
 
@@ -17,6 +18,7 @@ export const LayoutDocument = forwardRef<LayoutDocumentElement, LayoutDocumentPr
     paragraphStyle,
     textStyle,
     visibleGuide,
+    bleedGuideVisible,
     children,
   }, ref) {
     const { ref: innerRef, define } = useLayoutElement<LayoutDocumentElement>();
@@ -29,6 +31,7 @@ export const LayoutDocument = forwardRef<LayoutDocumentElement, LayoutDocumentPr
       paragraphStyle,
       textStyle,
       visibleGuide,
+      bleedGuideVisible,
     });
 
 

@@ -2106,3 +2106,55 @@ fold는 다음 **모든** inheritStyle 생성/갱신 경로에서 적용된다 �
 - `DocumentData.styles`/`colors`는 omit-when-empty — 미사용 문서 byte-identity 보존.
 
 검증: `scripts/verify-named-style.mjs`(30)·`verify-named-style-browser.mjs`(12).
+
+---
+
+## 18. 재단 여백(bleed) · 출력 모드 (엔진 계약)
+
+> 설계 원본: `docs/bleed-and-spread-output.md`(개념 T1~T10 · §3 데이터 모델 · §11 DO NOT). 본 절은 엔진·DOM 계약만 요약한다.
+
+### 18.1 데이터 모델 (단일 소스)
+
+- `PageData.bleedTop/Right/Bottom/Left` — 면 4면 재단 여백(mm). **omit-when-zero** — 0·음수·비숫자는 직렬화에서 키를 방출하지 않는다 (T1·T8).
+- `DocumentData.bleedTop/Right/Bottom/Left` — **새 페이지 추가 시 기본값** (`padding*`와 동일한 생성-시 복사 원본). 엔진·pdf-gen은 **페이지 필드만** 읽는다.
+- `DocumentData.outputMode?: 'pages' | 'spreads'` — 출력 모드 단일 소스 (T10). `undefined`면 기본 `'pages'`, 키 미방출. 명시 `'pages'`는 사용자 설정값으로 보존.
+- `normalizeDocumentData`가 문서·**각 페이지**의 bleed를 `normalizeBleedQuad`로 정규화하고(음수·비숫자 소거), `outputMode`는 `'pages'|'spreads'` 외 값을 소거+warn한다.
+
+### 18.2 유효 bleed 해석 (단일 함수)
+
+`resolveEffectiveBleed(page, { spreadsMode?, innerEdges? })` (`src/engine/bleed.ts`, DOM-free):
+
+- 기본: `{ top: page.bleedTop ?? 0, … }` — 음수·NaN은 0 클램프.
+- `spreadsMode` + `innerEdges`(`'left'|'right'`)의 변은 **접힘**이므로 0으로 강제 클램프 + 원값 > 0이면 warn 1회 (§1.2 모순 설정).
+- 편집 표시(containment·가이드)와 PDF 박스·오프셋이 **같은 함수를 소비**한다 — 화면/출력 단일 소스.
+
+### 18.3 좌표 불변 (T2)
+
+bleed는 **레이아웃 좌표를 바꾸지 않는다.** 페이지 루트는 trim(`width/height`) 크기 그대로, 프레임·스팬·printPostData 좌표는 trim 로컬. bleed는 오직 (1) 편집 표시(containment 완화 + 가이드), (2) pdf-gen 박스·오프셋 계산만 소비한다. **페이지 리사이즈·재배치 금지, 엔진 좌표에 bleed 오프셋 주입 금지** (§11 DO NOT 1·2).
+
+### 18.4 편집 표시 (DOM)
+
+- **containment 완화 단일 소스** (`page.element.ts` `_refreshContainment`): `spanActive || bleedActive`면 `contain: 'style'`(스팬 경로가 검증한 값), 아니면 `'layout paint style'`. `_bleedActive`는 `resolveEffectiveBleed(page)` 4면 중 하나 > 0이면 true — 가이드 토글과 무관 (T3 콘텐츠는 항상 밴드까지 표시).
+- **가이드 요소** (`page.element.ts` `_renderBleedGuide`): `bleedGuideVisible === true` + bleed > 0일 때만 렌더. 라인만(채움 금지): bleed 바깥 경계(재단 점선 / 제본 인접 변 이중선), trim 경계(실선). z는 `Z_INDEX_BLEED_GUIDE = 0`(배경 레벨), `pointer-events: none`. 제본 인접 판정은 문서 요소가 행·슬롯으로 `setInnerBleedEdges` 주입.
+- **전파** (`document.element.ts`): 새 페이지 생성·`appendChildData`·`unparkPage`에서 `bleedGuideVisible`/`visibleGuide`를 페이지로 동기화 (C-2 — 생성 후 토글 재적용 누락 방지).
+
+### 18.5 문서 요소 화이트리스트 (유실 경고)
+
+`LayoutDocumentElement`는 `_layoutStructure()`가 `normalizeDocumentData({...})` 화이트리스트로 엔진 데이터를 재조립하므로, `outputMode`·문서 bleed 4면이 화이트리스트·`set data` 필드 할당·`_rawData()`에 빠지면 **`this.layout()`이 `_engine.data`를 덮어쓸 때 증발**한다 (C-1). 세 지점 모두 omit-when-zero/undefined 계약을 지켜야 한다.
+
+### 18.6 pdf-gen
+
+- `pages` 모드: 면 = PDF 페이지 1개. 박스 `MediaBox=BleedBox=trim+bleed`, `TrimBox=trim`, 콘텐츠 `(bL, bT)` 1회 이동. 스팬 스니펫 클립은 페이지 박스(= bleed 박스)를 그대로 따르므로 자동 확장 (T4·T5).
+- `spreads` 모드: 행 = PDF 페이지 1개. 내부 경계 무클립(연속), 바깥에만 bleed. 스니펫은 **소유 면 복사본 1개만** 배치(중복 금지), z는 `renderZIndex` 규칙 재사용 (T6).
+- 모드 판정은 `DocumentData.outputMode ?? 'pages'` — pdf-gen 호출부 인자·운영 정책 없음 (T10).
+
+### 18.7 DO NOT
+
+- 페이지 요소 리사이즈·재배치 금지 (trim 불변).
+- 엔진 좌표계에 bleed 오프셋 주입 금지 (pdf-gen 변환 계층에서만).
+- `outputMode`/bleed 키 무조건 방출 금지 (omit-when-zero/undefined).
+- spreads 모드 스니펫 N회 배치 금지 (소유 면 복사본 1개).
+- 원본 postData 행 concat 금지 (`lastType` 캐리 오염 — `buildDrawUnits` 단위 병합).
+- 새 z 규칙 금지 (`renderZIndex` + 안정 정렬 재사용).
+
+검증: `scripts/verify-bleed-guide.mjs`(표시·containment·위치 불변·S11 round-trip) · pdf-gen `bleed-and-spread.test.ts`(S3~S7 — 박스·오프셋·스니펫).

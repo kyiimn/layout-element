@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Bleed Guide Verify</title>
+  <style>
+    body { margin: 16px; font-family: sans-serif; }
+    x-layout-page { display: block; }
+    #ready-flag { position: fixed; top: 4px; right: 4px; font-size: 11px; color: #888; }
+  </style>
+</head>
+<body>
+  <div id="ready-flag">LOADING</div>
+  <x-layout-document id="doc">
+    <x-layout-page id="page" style="width: 400mm; height: 220mm;"></x-layout-page>
+  </x-layout-document>
+  <x-layout-document id="bind-doc" style="margin-top: 40mm;">
+    <x-layout-page id="bind-page" style="width: 200mm; height: 160mm;"></x-layout-page>
+  </x-layout-document>
+
+  <script type="module">
+    import { FontLoader, ColorRegistry } from '/src/index.ts';
+
+    const doc = document.getElementById('doc');
+    const page = document.getElementById('page');
+    const flag = document.getElementById('ready-flag');
+
+    const PAGE_STYLE = {
+      paragraphStyle: { lineGap: 1.25, textAlign: 'left', verticalAlign: 'top' },
+      textStyle: { color: '', fontSize: 4, fontFamily: '중앙신문명조', fontWeight: 400, spaceRatio: 0.25, widthRatio: 0.8 },
+    };
+
+    async function init() {
+      await FontLoader.getInstance().init();
+      await ColorRegistry.getInstance().init();
+
+      doc.data = {
+        width: 400, height: 220,
+        columns: 4, gap: 5,
+        paragraphStyle: PAGE_STYLE.paragraphStyle,
+        textStyle: PAGE_STYLE.textStyle,
+        pages: [{
+          id: 'bleed-p1',
+          width: 400, height: 220,
+          columns: 4, gap: 5,
+          paragraphStyle: PAGE_STYLE.paragraphStyle,
+          textStyle: PAGE_STYLE.textStyle,
+          bleedTop: 3, bleedRight: 3, bleedBottom: 3, bleedLeft: 3,
+          children: [
+            {
+              type: 'frame', id: 'body-frame', position: 'absolute', left: 0, top: 0, width: 100, height: 60, zIndex: 0,
+              children: { type: 'text-frame', id: 'body-text', content: '본문 텍스트' },
+            },
+          ],
+        }],
+      };
+      await doc.render();
+
+      // 제본(무선) 2면 스프레드 — 인접 변에만 bleed(제본 밴드)를 둔다.
+      const bindDoc = document.getElementById('bind-doc');
+      const bindStyle = {
+        paragraphStyle: PAGE_STYLE.paragraphStyle,
+        textStyle: PAGE_STYLE.textStyle,
+      };
+      bindDoc.data = {
+        width: 200, height: 160,
+        columns: 2, gap: 5,
+        pageStart: 'left', spreadPages: 2,
+        paragraphStyle: PAGE_STYLE.paragraphStyle,
+        textStyle: PAGE_STYLE.textStyle,
+        pages: [
+          {
+            id: 'bind-p1', width: 200, height: 160, columns: 2, gap: 5,
+            ...bindStyle,
+            bleedTop: 3, bleedBottom: 3, bleedLeft: 3, bleedRight: 3,
+            children: [],
+          },
+          {
+            id: 'bind-p2', width: 200, height: 160, columns: 2, gap: 5,
+            ...bindStyle,
+            bleedTop: 3, bleedBottom: 3, bleedLeft: 3, bleedRight: 3,
+            children: [],
+          },
+        ],
+      };
+      bindDoc.bleedGuideVisible = true;
+      await bindDoc.render();
+      flag.textContent = 'BLEED_VERIFY_READY';
+    }
+
+    init().catch((e) => { flag.textContent = 'INIT_ERROR: ' + e.message; });
+  </script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-import { Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_CONNECTOR, Z_INDEX_LOCKUP_BOX, PARKED_PAGE_ATTR } from "@/constants";
+import { Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_CONNECTOR, Z_INDEX_LOCKUP_BOX, Z_INDEX_BLEED_GUIDE, BLEED_GUIDE_CUT_BORDER, BLEED_GUIDE_BINDING_BORDER, BLEED_GUIDE_TRIM_BORDER, PARKED_PAGE_ATTR } from "@/constants";
 import { PageData, ParagraphStyle, TextStyle, FrameData, Font, CMYKColorSet, StoryData } from "@/types";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutTextFrameElement } from "./text-frame.element";
@@ -9,7 +9,7 @@ import type { LayoutDocumentElement } from "./document.element";
 import type { FlipLayoutOptions } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
 import type { EditManagerHost } from "@/edit/edit-manager-host";
-import { PageEngine, FrameEngine, DocumentEngine, applyTransform } from "@/engine";
+import { PageEngine, FrameEngine, DocumentEngine, applyTransform, resolveEffectiveBleed } from "@/engine";
 import { collectStoryFrameIds } from "@/engine";
 import type { FontLoaderEngine, ColorRegistryEngine, ParsedFont, GridCalculatorEngine } from "@/engine";
 import { FontLoader } from "@/resource/font-loader";
@@ -107,6 +107,29 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   /** 걸침 관여 면 여부 (§8.1) — containment 완화 상태. */
   private _spanActive = false;
   private _labelEl: HTMLDivElement | null = null;
+
+  /** bleed > 0 면 여부 — containment 완화 상태 (가이드 토글과 무관, T3). */
+  private _bleedActive = false;
+
+  /** bleed 4면 (mm). `data` 세터에서 설정, `resolveEffectiveBleed` 단일 소스 소비. */
+  private _bleedTop = 0;
+  private _bleedRight = 0;
+  private _bleedBottom = 0;
+  private _bleedLeft = 0;
+
+  /**
+   * 제본(무선·양장) 인접 경계 방향. 스프레드 행 내 인접 면 쪽 변을 가리킨다.
+   * 문서 요소(`_layoutPageOrder`)가 행·슬롯으로 판정해 주입한다 — 이 면만으로는
+   * 알 수 없는 행 배치 컨텍스트다 (§4.3 제본 영역 표시). bleed > 0인 제본 변은
+   * 절단선과 구분되는 이중선으로 그린다.
+   */
+  private _innerBleedEdges: ReadonlyArray<'left' | 'right'> = [];
+
+  /** bleed 가이드 라인 표시 토글 (기본 false — 콘텐츠 표시는 별개). */
+  private _bleedGuideVisible = false;
+
+  /** bleed 가이드 레이어 요소 (trim+bleed 경계 라인, pointer-events none). */
+  private _bleedGuideEl: HTMLDivElement | null = null;
 
   /** `data` 세터에서 자식을 재구축할 때 observer 중복 트리거를 방지하는 플래그. */
   private _rebuildingChildren = false;
@@ -262,7 +285,88 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   setSpanActive(active: boolean): void {
     if (this._spanActive === active) return;
     this._spanActive = active;
-    if (this._root) this._root.style.contain = active ? 'style' : 'layout paint style';
+    this._refreshContainment();
+  }
+
+  /**
+   * 페인트 containment 단일 소스 — 스팬 관여 면 또는 유효 bleed > 0 면은
+   * 페인트 클립을 해제한다 (§4.2).
+   *
+   * 값은 기존 스팬 경로가 검증한 `'style'`을 그대로 따른다. 이 줄이 유일한
+   * containment 결정 지점이다 — `setSpanActive`와 bleed 갱신 모두 여기를 거친다.
+   */
+  private _refreshContainment(): void {
+    const relaxed = this._spanActive || this._bleedActive;
+    if (this._root) this._root.style.contain = relaxed ? 'style' : 'layout paint style';
+  }
+
+  /**
+   * bleed 가이드 레이어(trim·bleed 경계 라인)를 렌더링한다 (§4.3).
+   *
+   * bleed가 전부 0이거나 `bleedGuideVisible`이 false면 요소를 제거한다.
+   * 라인만 그린다(채움 금지): bleed 바깥 경계는 점선, trim 경계는 실선.
+   * guide-column 선례대로 `pointer-events: none` + 배경 레벨 z-index다.
+   */
+  private _renderBleedGuide(): void {
+    const active = this._bleedTop > 0 || this._bleedRight > 0
+      || this._bleedBottom > 0 || this._bleedLeft > 0;
+    if (!active || !this._bleedGuideVisible || !this._root) {
+      if (this._bleedGuideEl) {
+        this._bleedGuideEl.remove();
+        this._bleedGuideEl = null;
+      }
+      return;
+    }
+
+    if (!this._bleedGuideEl) {
+      this._bleedGuideEl = document.createElement('div');
+      this._bleedGuideEl.setAttribute('data-bleed-guide', '');
+      this._bleedGuideEl.style.cssText = [
+        'position: absolute',
+        'box-sizing: border-box',
+        'background: transparent',
+        'pointer-events: none',
+        `z-index: ${Z_INDEX_BLEED_GUIDE}`,
+      ].join(';');
+      const trimEl = document.createElement('div');
+      trimEl.style.cssText = [
+        'position: absolute',
+        'box-sizing: border-box',
+        'background: transparent',
+        'pointer-events: none',
+      ].join(';');
+      this._bleedGuideEl.appendChild(trimEl);
+      const slot = this._root.querySelector('slot');
+      this._root.insertBefore(this._bleedGuideEl, slot);
+    }
+
+    const el = this._bleedGuideEl;
+    const trimEl = el.firstElementChild as HTMLDivElement;
+    const isLeftInner = this._innerBleedEdges.includes('left');
+    const isRightInner = this._innerBleedEdges.includes('right');
+    el.style.left = `${-this._bleedLeft}mm`;
+    el.style.top = `${-this._bleedTop}mm`;
+    el.style.width = `${this._width + this._bleedLeft + this._bleedRight}mm`;
+    el.style.height = `${this._height + this._bleedTop + this._bleedBottom}mm`;
+    // bleed 바깥 경계: 재단(cut) 변은 점선, 제본(무선·양장) 인접 변은 이중선으로
+    // 구분한다 — 제본 밴드는 잘려나가지 않고 밀링·접착으로 덮인다 (§4.3).
+    el.style.borderTop = this._bleedTop > 0 ? BLEED_GUIDE_CUT_BORDER : '0 none';
+    el.style.borderRight = this._bleedRight > 0
+      ? (isRightInner ? BLEED_GUIDE_BINDING_BORDER : BLEED_GUIDE_CUT_BORDER)
+      : '0 none';
+    el.style.borderBottom = this._bleedBottom > 0 ? BLEED_GUIDE_CUT_BORDER : '0 none';
+    el.style.borderLeft = this._bleedLeft > 0
+      ? (isLeftInner ? BLEED_GUIDE_BINDING_BORDER : BLEED_GUIDE_CUT_BORDER)
+      : '0 none';
+
+    trimEl.style.left = `${this._bleedLeft}mm`;
+    trimEl.style.top = `${this._bleedTop}mm`;
+    trimEl.style.width = `${this._width}mm`;
+    trimEl.style.height = `${this._height}mm`;
+    trimEl.style.borderTop = this._bleedTop > 0 ? BLEED_GUIDE_TRIM_BORDER : '0 none';
+    trimEl.style.borderRight = this._bleedRight > 0 ? BLEED_GUIDE_TRIM_BORDER : '0 none';
+    trimEl.style.borderBottom = this._bleedBottom > 0 ? BLEED_GUIDE_TRIM_BORDER : '0 none';
+    trimEl.style.borderLeft = this._bleedLeft > 0 ? BLEED_GUIDE_TRIM_BORDER : '0 none';
   }
 
   /**
@@ -411,6 +515,10 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       paddingBottom: this._paddingBottom,
       paddingLeft: this._paddingLeft,
       paddingRight: this._paddingRight,
+      ...(this._bleedTop > 0 && { bleedTop: this._bleedTop }),
+      ...(this._bleedRight > 0 && { bleedRight: this._bleedRight }),
+      ...(this._bleedBottom > 0 && { bleedBottom: this._bleedBottom }),
+      ...(this._bleedLeft > 0 && { bleedLeft: this._bleedLeft }),
       columns: this._columns,
       gap: this._gap,
       ...(this._pageNumber !== undefined && { pageNumber: this._pageNumber }),
@@ -602,7 +710,8 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     // 시각 계약과 충돌하지 않음은 verify-hanging-punctuation-browser 11P로 확인.
     // 걸침 관여 면은 페인트 클립을 해제한 상태를 레이아웃마다 유지한다 —
     // `setSpanActive`의 early-return이 재적용을 막으므로 여기서 단일 소스로 반영한다.
-    this._root.style.contain = this._spanActive ? 'style' : 'layout paint style';
+    this._refreshContainment();
+    this._renderBleedGuide();
   }
 
   /**
@@ -1324,6 +1433,17 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       if (data.paddingLeft !== undefined) this._paddingLeft = data.paddingLeft;
       if (data.paddingRight !== undefined) this._paddingRight = data.paddingRight;
 
+      this._bleedTop = data.bleedTop !== undefined && data.bleedTop > 0 ? data.bleedTop : 0;
+      this._bleedRight = data.bleedRight !== undefined && data.bleedRight > 0 ? data.bleedRight : 0;
+      this._bleedBottom = data.bleedBottom !== undefined && data.bleedBottom > 0 ? data.bleedBottom : 0;
+      this._bleedLeft = data.bleedLeft !== undefined && data.bleedLeft > 0 ? data.bleedLeft : 0;
+      const effBleed = resolveEffectiveBleed(data);
+      const bleedActive = effBleed.top > 0 || effBleed.right > 0 || effBleed.bottom > 0 || effBleed.left > 0;
+      if (this._bleedActive !== bleedActive) {
+        this._bleedActive = bleedActive;
+        this._refreshContainment();
+      }
+
       this._width = data.width;
       this._height = data.height;
       this._columns = data.columns;
@@ -1346,6 +1466,10 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
         paddingBottom: this._paddingBottom,
         paddingLeft: this._paddingLeft,
         paddingRight: this._paddingRight,
+        ...(this._bleedTop > 0 && { bleedTop: this._bleedTop }),
+        ...(this._bleedRight > 0 && { bleedRight: this._bleedRight }),
+        ...(this._bleedBottom > 0 && { bleedBottom: this._bleedBottom }),
+        ...(this._bleedLeft > 0 && { bleedLeft: this._bleedLeft }),
         columns: this._columns,
         gap: this._gap,
         ...(this._pageNumber !== undefined && { pageNumber: this._pageNumber }),
@@ -1502,6 +1626,61 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     this.render();
   }
 
+  /**
+   * bleed 값 변경 후 `_bleedActive`·containment·가이드를 일괄 갱신한다.
+   * 4면 세터가 공유하는 단일 경로다 (데이터 세터의 `resolveEffectiveBleed`
+   * 경로와 동일한 결과를 낸다).
+   */
+  private _refreshBleedState(): void {
+    const active = this._bleedTop > 0 || this._bleedRight > 0
+      || this._bleedBottom > 0 || this._bleedLeft > 0;
+    if (this._bleedActive !== active) {
+      this._bleedActive = active;
+      this._refreshContainment();
+    }
+    this._renderBleedGuide();
+  }
+
+  set bleedTop(value: number) {
+    const clamped = value > 0 ? value : 0;
+    if (this._bleedTop === clamped) return;
+    this._bleedTop = clamped;
+    this._structureDirty = true;
+    this._refreshBleedState();
+    this.layout();
+    this.render();
+  }
+
+  set bleedRight(value: number) {
+    const clamped = value > 0 ? value : 0;
+    if (this._bleedRight === clamped) return;
+    this._bleedRight = clamped;
+    this._structureDirty = true;
+    this._refreshBleedState();
+    this.layout();
+    this.render();
+  }
+
+  set bleedBottom(value: number) {
+    const clamped = value > 0 ? value : 0;
+    if (this._bleedBottom === clamped) return;
+    this._bleedBottom = clamped;
+    this._structureDirty = true;
+    this._refreshBleedState();
+    this.layout();
+    this.render();
+  }
+
+  set bleedLeft(value: number) {
+    const clamped = value > 0 ? value : 0;
+    if (this._bleedLeft === clamped) return;
+    this._bleedLeft = clamped;
+    this._structureDirty = true;
+    this._refreshBleedState();
+    this.layout();
+    this.render();
+  }
+
   set columns(value: number | number[]) {
     if (this._columns === value) return;
     this._columns = value;
@@ -1551,6 +1730,10 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       paddingBottom: this.paddingBottom,
       paddingLeft: this.paddingLeft,
       paddingRight: this.paddingRight,
+      ...(this.bleedTop > 0 && { bleedTop: this.bleedTop }),
+      ...(this.bleedRight > 0 && { bleedRight: this.bleedRight }),
+      ...(this.bleedBottom > 0 && { bleedBottom: this.bleedBottom }),
+      ...(this.bleedLeft > 0 && { bleedLeft: this.bleedLeft }),
       columns: this.columns,
       gap: this.gap,
       ...(this._pageNumber !== undefined && { pageNumber: this._pageNumber }),
@@ -1566,6 +1749,10 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   get paddingBottom() { return this._paddingBottom; }
   get paddingLeft() { return this._paddingLeft; }
   get paddingRight() { return this._paddingRight; }
+  get bleedTop() { return this._bleedTop; }
+  get bleedRight() { return this._bleedRight; }
+  get bleedBottom() { return this._bleedBottom; }
+  get bleedLeft() { return this._bleedLeft; }
   get innerWidth() { return this._width - this.paddingLeft - this.paddingRight; }
   get innerHeight() { return this._height - this.paddingTop - this.paddingBottom; }
   get columns() { return this._columns; }
@@ -1623,6 +1810,38 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   get visibleGuide() { return this._visibleGuide; }
   get type() { return 'page' as const; }
   get zIndex() { return 0; }
+
+  /**
+   * bleed 가이드 라인 표시 여부 (기본 false).
+   *
+   * 표시 토글만 담당한다 — bleed 콘텐츠 표시(containment 완화)와 무관하다 (T3).
+   */
+  get bleedGuideVisible() { return this._bleedGuideVisible; }
+
+  set bleedGuideVisible(value: boolean) {
+    if (this._bleedGuideVisible === value) return;
+    this._bleedGuideVisible = value;
+    this._renderBleedGuide();
+  }
+
+  /**
+   * 제본(무선·양장) 인접 경계 방향을 설정한다 (§4.3).
+   *
+   * 스프레드 행 내 인접 면 쪽 변(`'left'`/`'right'`)을 문서 요소가 주입한다.
+   * 이 면은 행 배치(슬롯 위치)를 알 수 없으므로 판정은 호출부가 소유한다
+   * (§3.3 `resolveEffectiveBleed`의 `innerEdges`와 동일 계약). bleed > 0인
+   * 제본 변의 바깥 경계를 절단선과 구분되는 이중선으로 다시 그린다.
+   *
+   * @param edges - 제본 인접 경계 방향 배열 (빈 배열이면 재단 전용)
+   * @returns 없음
+   */
+  setInnerBleedEdges(edges: ReadonlyArray<'left' | 'right'>): void {
+    const same = this._innerBleedEdges.length === edges.length
+      && this._innerBleedEdges.every((edge, i) => edges[i] === edge);
+    if (same) return;
+    this._innerBleedEdges = [...edges];
+    this._renderBleedGuide();
+  }
 
   /**
    * EditManagerHost 문서 식별 계약 (E-1).

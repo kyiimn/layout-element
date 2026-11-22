@@ -3289,6 +3289,10 @@ type PageData = {
   paddingRight?: number;               // 기본 0
   paddingBottom?: number;              // 기본 0
   paddingLeft?: number;                // 기본 0
+  bleedTop?: number;                   // 재단 여백(도련) 상단 — 기본 0 (omit-when-zero)
+  bleedRight?: number;                 // 재단 여백 우측 (omit-when-zero)
+  bleedBottom?: number;                // 재단 여백 하단 (omit-when-zero)
+  bleedLeft?: number;                  // 재단 여백 좌측 (omit-when-zero)
   columns: number | number[];          // 균등 분할 또는 명시적 폭
   gap: number | number[];              // 균등 간격 또는 명시적 간격
   paragraphStyle: ParagraphStyle;      // 필수
@@ -3318,10 +3322,29 @@ type DocumentData = {
   paddingRight?: number;
   paddingBottom?: number;
   paddingLeft?: number;
+  bleedTop?: number;                   // 문서 기준 재단 여백 — 새 페이지 기본값 (omit-when-zero).
+  bleedRight?: number;
+  bleedBottom?: number;
+  bleedLeft?: number;
+  outputMode?: 'pages' | 'spreads';    // 출력 모드 단일 소스 (기본 'pages'). pdf-gen이 이 필드만 읽는다.
   pageStart?: 'left' | 'right';         // 페이지 흐름 시작 방향 (기본 'right' — recto 시작).
   spreadPages?: number;                 // 펼침면 구성 페이지 수 (기본 1 — 단면).
 };
 ```
+
+**재단 여백(bleed)·출력 모드(outputMode)**
+
+- `PageData.bleed*`는 trim(`width`/`height`) 밖으로 인쇄하는 잉크 영역(mm)이며, `padding`
+  (안전 여백)과 **독립**이다. 레이아웃 좌표를 바꾸지 않는다 — 편집 표시와 PDF 박스·오프셋
+  계산만 소비한다. 0/미설정은 직렬화에서 키를 방출하지 않는다(omit-when-zero).
+- 유효 bleed 해석은 `resolveEffectiveBleed(page, options)`가 단일 소스다. `options.spreadsMode`
+  + `innerEdges`를 주면 스프레드 인접 경계(접힘) bleed를 0으로 클램프한다. 편집 표시와
+  pdf-gen이 같은 함수를 소비해 화면·출력이 어긋나지 않게 한다.
+- `DocumentData.outputMode`는 출력 모드의 **단일 소스**다 (`'pages'` 기본 | `'spreads'`).
+  pdf-gen은 문서 파일의 이 필드만 읽어 PDF 페이지 조성을 결정한다 — 호출부 인자·운영 정책은
+  없다. 스프레드별·매체별·출력 작업별 설정은 존재하지 않으며, 편집은 페이지 패널이 소유한다.
+- `DocumentData.bleed*`는 **새 페이지 추가 시 기본값**이다(padding 패턴과 동일). 레거시
+  children 루트 래핑에서는 페이지 필드로 복사되지 않는다(문서 기본값은 생성 시점 개념).
 
 **레거시 정규화 계약 — `normalizeDocumentData(raw)`**
 

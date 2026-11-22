@@ -76,6 +76,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   private _parkedPages = new Map<string, { element: LayoutPageElement }>();
 
   private _visibleGuide: boolean;
+  private _bleedGuideVisible: boolean;
 
   /**
    * 문서 기준 기하 (용지 너비·높이·컬럼·간격, mm).
@@ -92,6 +93,13 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   private _paddingRight: number = 0;
   private _paddingBottom: number = 0;
   private _paddingLeft: number = 0;
+  /** 문서 기준 재단 여백 4면 (mm) — 새 페이지 추가 시 기본값. */
+  private _bleedTop: number = 0;
+  private _bleedRight: number = 0;
+  private _bleedBottom: number = 0;
+  private _bleedLeft: number = 0;
+  /** 출력 모드 단일 소스 (`'pages'` 기본). `undefined`면 키를 방출하지 않는다 (T10). */
+  private _outputMode: 'pages' | 'spreads' | undefined = undefined;
   private _pageStart: 'left' | 'right' = 'right';
   private _spreadPages: number = 1;
 
@@ -188,6 +196,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     super();
     this._shadowRoot = this.attachShadow({ mode: "open" });
     this._visibleGuide = true;
+    this._bleedGuideVisible = false;
     // EditManagerHost 계약 구현 선언 — 페이지 위장 캐스팅 제거 (E-1).
     this._editManager = new EditManager(this);
   }
@@ -283,6 +292,11 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       paddingLeft: this._paddingLeft,
       pageStart: this._pageStart,
       spreadPages: this._spreadPages,
+      ...(this._outputMode !== undefined && { outputMode: this._outputMode }),
+      ...(this._bleedTop > 0 && { bleedTop: this._bleedTop }),
+      ...(this._bleedRight > 0 && { bleedRight: this._bleedRight }),
+      ...(this._bleedBottom > 0 && { bleedBottom: this._bleedBottom }),
+      ...(this._bleedLeft > 0 && { bleedLeft: this._bleedLeft }),
     });
 
     if (!this._engine) {
@@ -843,6 +857,21 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       }
     }
 
+    // 제본(무선·양장) 인접 경계 판정 — 행 내 pos 정렬 기준으로 인접 면 쪽 변을
+    // 페이지에 주입한다. 각 면은 행 배치(슬롯 위치)를 알 수 없으므로 문서 요소가
+    // 판정한다 (§4.3, §3.3 `resolveEffectiveBleed`의 `innerEdges`와 동일 계약).
+    for (const row of rows.keys()) {
+      const rowSlots = slots
+        .filter(s => rowOfSlot(s.slot) === row)
+        .sort((a, b) => posOfSlot(a.slot) - posOfSlot(b.slot));
+      rowSlots.forEach((s, i) => {
+        const innerEdges: ('left' | 'right')[] = [];
+        if (i > 0) innerEdges.push('left');
+        if (i < rowSlots.length - 1) innerEdges.push('right');
+        s.en.element.setInnerBleedEdges(innerEdges);
+      });
+    }
+
     let dirty = false;
     for (const p of placed) {
       const style = nodeOf(p).style;
@@ -1335,7 +1364,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    */
   appendChildData(child: PageData): LayoutPageElement {
     const pageEl = document.createElement('x-layout-page') as LayoutPageElement;
-    const { width, height, columns, gap, paddingTop, paddingRight, paddingBottom, paddingLeft, paragraphStyle, textStyle, ...rest } = child;
+    const { width, height, columns, gap, paddingTop, paddingRight, paddingBottom, paddingLeft, bleedTop, bleedRight, bleedBottom, bleedLeft, paragraphStyle, textStyle, ...rest } = child;
     pageEl.data = {
       ...rest,
       width: width ?? this._width,
@@ -1346,9 +1375,15 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       paddingRight: paddingRight ?? this._paddingRight,
       paddingBottom: paddingBottom ?? this._paddingBottom,
       paddingLeft: paddingLeft ?? this._paddingLeft,
+      ...((bleedTop ?? this._bleedTop) > 0 && { bleedTop: bleedTop ?? this._bleedTop }),
+      ...((bleedRight ?? this._bleedRight) > 0 && { bleedRight: bleedRight ?? this._bleedRight }),
+      ...((bleedBottom ?? this._bleedBottom) > 0 && { bleedBottom: bleedBottom ?? this._bleedBottom }),
+      ...((bleedLeft ?? this._bleedLeft) > 0 && { bleedLeft: bleedLeft ?? this._bleedLeft }),
       paragraphStyle: paragraphStyle ?? this._paragraphStyle,
       textStyle: textStyle ?? this._textStyle,
     };
+    pageEl.bleedGuideVisible = this._bleedGuideVisible;
+    pageEl.visibleGuide = this._visibleGuide;
     this.appendChild(pageEl);
     this.layout();
     return pageEl;
@@ -1433,6 +1468,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     }
     this._parkedPages.delete(id);
     parked.element._structureDirty = true;
+    parked.element.bleedGuideVisible = this._bleedGuideVisible;
+    parked.element.visibleGuide = this._visibleGuide;
     return parked.element;
   }
 
@@ -1466,6 +1503,11 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       this._styles = data.styles;
       this._colors = data.colors;
       this._threads = data.stories;
+      this._outputMode = data.outputMode;
+      this._bleedTop = data.bleedTop !== undefined && data.bleedTop > 0 ? data.bleedTop : 0;
+      this._bleedRight = data.bleedRight !== undefined && data.bleedRight > 0 ? data.bleedRight : 0;
+      this._bleedBottom = data.bleedBottom !== undefined && data.bleedBottom > 0 ? data.bleedBottom : 0;
+      this._bleedLeft = data.bleedLeft !== undefined && data.bleedLeft > 0 ? data.bleedLeft : 0;
 
       const normalized = normalizeDocumentData(data);
       const docData: DocumentData = {
@@ -1525,6 +1567,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
           } finally {
             (existingPage as unknown as { _rebuildingChildren?: boolean })._rebuildingChildren = false;
           }
+          existingPage.bleedGuideVisible = this._bleedGuideVisible;
+          existingPage.visibleGuide = this._visibleGuide;
           nodeById.set(childId, existingPage);
         } else if (childId && this._parkedPages.has(childId)) {
           // G1(가상화): 분리 보관 중인 페이지는 DOM을 재생성하지 않는다.
@@ -1532,6 +1576,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
           const parked = this._parkedPages.get(childId)!;
           usedIds.add(childId);
           parked.element.data = child;
+          parked.element.bleedGuideVisible = this._bleedGuideVisible;
+          parked.element.visibleGuide = this._visibleGuide;
           // A-4: placeholder도 순서에 맞춰 이동한다 — 아래 (2) 앵커 재배치가
           // placeholder를 mounted 페이지와 동일한 노드로 다룬다.
           const placeholder = this.querySelector<HTMLDivElement>(
@@ -1541,6 +1587,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         } else {
           const pageEl = document.createElement('x-layout-page') as LayoutPageElement;
           pageEl.data = child;
+          pageEl.bleedGuideVisible = this._bleedGuideVisible;
+          pageEl.visibleGuide = this._visibleGuide;
           this.appendChild(pageEl);
           if (childId) {
             usedIds.add(childId);
@@ -1627,6 +1675,11 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       paddingLeft: this._paddingLeft,
       pageStart: this._pageStart,
       spreadPages: this._spreadPages,
+      ...(this._outputMode !== undefined && { outputMode: this._outputMode }),
+      ...(this._bleedTop > 0 && { bleedTop: this._bleedTop }),
+      ...(this._bleedRight > 0 && { bleedRight: this._bleedRight }),
+      ...(this._bleedBottom > 0 && { bleedBottom: this._bleedBottom }),
+      ...(this._bleedLeft > 0 && { bleedLeft: this._bleedLeft }),
       paragraphStyle: this.paragraphStyle,
       textStyle: this.textStyle,
       ...(this._styles !== undefined && { styles: this._styles }),
@@ -1730,6 +1783,17 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     this._visibleGuide = value;
     for (const page of this.items) {
       page.visibleGuide = value;
+    }
+  }
+
+  /** bleed 가이드 라인 표시 여부 (기본 false — 페이지 요소로 전파 전용). */
+  get bleedGuideVisible() { return this._bleedGuideVisible; }
+
+  set bleedGuideVisible(value: boolean) {
+    if (this._bleedGuideVisible === value) return;
+    this._bleedGuideVisible = value;
+    for (const page of this.items) {
+      page.bleedGuideVisible = value;
     }
   }
 

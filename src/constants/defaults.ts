@@ -264,6 +264,27 @@ export const SPREAD_ROW_GAP_MM = 30;
  */
 export const SPREAD_BACKDROP_BOX_SHADOW = '0 0 1px #000000, 4px 4px 24px #00000040';
 
+/**
+ * 재단 여백(bleed) 가이드 레이어 z-index — 페이지 배경 레벨(콘텐츠 아래).
+ *
+ * 콘텐츠 프레임의 renderZIndex는 1부터 시작하므로(zIndex 0 → +1), 가이드
+ * 라인이 페이지 배경 위·콘텐츠 아래에 페인트된다. `guide-column`의 선례와
+ * 동일한 배경 레벨 값이다.
+ */
+export const Z_INDEX_BLEED_GUIDE = 0;
+
+/**
+ * bleed 가이드 경계선 스타일 (docs/bleed-and-spread-output.md §4.3).
+ *
+ * - 재단(cut) 변: 단일 점선 — 잘려나가는 잉크 영역의 바깥 경계.
+ * - 제본(무선·양장) 인접 변: 이중선 — 밀링·접착으로 덮이는 거터 영역.
+ *   절단선으로 오해되지 않도록 재단 점선과 다른 스타일을 쓴다.
+ * - trim 경계: 얇은 실선 — bleed가 있는 변의 최종 재단선.
+ */
+export const BLEED_GUIDE_CUT_BORDER = '1px dashed #999999';
+export const BLEED_GUIDE_BINDING_BORDER = '3px double #666666';
+export const BLEED_GUIDE_TRIM_BORDER = '1px solid #333333';
+
 /** 스프레드 backdrop 컨테이너 식별 속성 (문서 요소 shadow root 전용). */
 export const SPREAD_BACKDROP_ATTR = 'data-spread-backdrops';
 

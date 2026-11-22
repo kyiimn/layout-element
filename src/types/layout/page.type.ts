@@ -53,6 +53,28 @@ export type PageData = {
   paddingLeft?: number;
 
   /**
+   * 재단 여백(bleed) — 상단. trim 밖으로 뻗쳐 인쇄하는 잉크 영역 (mm).
+   *
+   * - 0/생략 = bleed 없음. 직렬화에서 **omit-when-zero**.
+   * - `width`/`height`(trim)·`padding`(안전 여백)과 **독립**이다.
+   * - 레이아웃 좌표에 영향을 주지 않는다 — 오직 편집 표시와
+   *   PDF 박스·오프셋 계산만 소비한다.
+   * - 레지스트리 단위가 아니라 **면 단위** 값이다. 스프레드 내부(접힘)
+   *   경계에는 0을 두는 것이 기본이고, 무선 제본(밀링+접착)용으로만
+   *   내부 bleed > 0을 사용한다.
+   */
+  bleedTop?: number;
+
+  /** 재단 여백 — 우측 (mm). @see bleedTop */
+  bleedRight?: number;
+
+  /** 재단 여백 — 하단 (mm). @see bleedTop */
+  bleedBottom?: number;
+
+  /** 재단 여백 — 좌측 (mm). @see bleedTop */
+  bleedLeft?: number;
+
+  /**
    * 컬럼 그리드 정의.
    * - `number`: 균등 분할 컬럼 개수 (예: 6 → 용지를 6등분)
    * - `number[]`: 각 컬럼의 명시적 너비 (예: [30, 50, 30] → 3개 컬럼, 각각 30mm·50mm·30mm)
