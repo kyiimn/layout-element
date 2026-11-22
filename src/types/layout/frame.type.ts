@@ -34,7 +34,8 @@ export type FrameRole = 'group-article' | 'body' | 'image' | 'title' | 'caption'
  *
  * 선언만 저장한다 (파생 렌더 기하는 저장 금지 — `docs/ENGINE.md § 14` §4).
  * 소유 면은 항상 스팬의 최좌측 면으로 정규화되므로 `direction`은 `'next'` 고정이다.
- * 적용 대상은 면 직속(페이지 자식)이며 회전 없는 프레임뿐이다 — 중첩 프레임
+ * 적용 대상은 면 직속(페이지 자식) 프레임이다 — **회전 프레임도 포함**된다
+ * (b안 단일화: 회전 스팬도 descriptor 기반, `rotation`/`rotationDeg` 보존). 중첩 프레임
  * descriptor는 소거된다(§6.4 D5).
  *
  * @example
