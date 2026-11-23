@@ -127,6 +127,26 @@ export interface LockupBoxMember extends HTMLElement {
 }
 
 /**
+ * 호스트 인라인 스타일의 `mm` 수치 문자열을 파싱한다.
+ *
+ * 크로스페이지 스냅 프리뷰(`_applySpanInline`)는 `style.left/top/width/height`에
+ * `${mm}mm`를 기록해 엔진 기하를 일시 덮어쓴다. lockup 박스가 인라인 프리뷰
+ * 위치를 놓쳐 이전 페이지에 남지 않도록 해당 값을 우선 읽는다.
+ *
+ * @param value - 인라인 스타일 문자열 (예: `"12.5mm"`)
+ * @returns 파싱된 mm 수치. 비어 있거나 mm 단위가 아니면 null
+ * @throws 없음
+ */
+const readInlineMm = (value: string): number | null => {
+  const trimmed = value.trim();
+  if (!trimmed.endsWith('mm')) return null;
+  const numPart = trimmed.slice(0, -2).trim();
+  if (numPart.length === 0) return null;
+  const parsed = Number(numPart);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+/**
  * lockup 박스 오버레이를 갱신하고 (필요 시) 생성한 레이어를 반환한다.
  *
  * 페이지/프레임 두 호스트가 동일한 기하·레이어 수명 규칙을 쓰도록 단일화한다 —
@@ -164,10 +184,10 @@ export function updateLockupBoxOverlay(
     if (!engine) continue;
     const translate = readHostTranslate(member);
     const aabb = lockupMemberAabbMm({
-      relLeft: engine.relLeft,
-      relTop: engine.relTop,
-      width: engine.absWidth,
-      height: engine.absHeight,
+      relLeft: readInlineMm(member.style.left) ?? engine.relLeft,
+      relTop: readInlineMm(member.style.top) ?? engine.relTop,
+      width: readInlineMm(member.style.width) ?? engine.absWidth,
+      height: readInlineMm(member.style.height) ?? engine.absHeight,
       rotation: engine.rotation ?? 0,
     });
     rects.push({

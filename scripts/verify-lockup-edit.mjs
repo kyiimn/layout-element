@@ -971,6 +971,162 @@ await reset();
     `aSel=${state.aSel}, bSel=${state.bSel}`);
 }
 
+console.log('\n24. 스프레드 lockup 페이지 왕복 드래그 — 멤버·박스 동기 추종 (드랍 전)');
+await reset();
+{
+  // 가로 스프레드(좌/우 페이지 나란히 배치)로 재구성해 비앵커 멤버가 먼저 면 경계를 넘는 상황 재현
+  const uid = await page.evaluate(() => {
+    const doc = document.getElementById('doc');
+    const prev = doc.data;
+    doc.data = {
+      ...prev,
+      pageStart: 'left',
+      spreadPages: 2,
+      pages: prev.pages.map((p, idx) => idx === 0
+        ? {
+            ...p,
+            children: [
+              { type: 'frame', id: 'frame-a', left: 0, top: 2, width: 1, height: 6, position: 'static', zIndex: 1 },
+              { type: 'frame', id: 'frame-b', left: 2, top: 2, width: 1, height: 6, position: 'static', zIndex: 2 },
+              { type: 'frame', id: 'frame-c', left: 15, top: 80, width: 30, height: 20, position: 'absolute', zIndex: 3 },
+              { type: 'frame', id: 'frame-d', left: 60, top: 80, width: 30, height: 20, position: 'absolute', zIndex: 4 },
+            ],
+          }
+        : { ...p, children: [] }),
+    };
+    doc.layout();
+    const manager = doc.editManager;
+    manager.layoutEditMode = { type: 'move' };
+    const lockupUid = manager.createLockup(['frame-a', 'frame-b']);
+    manager.selectLockup(lockupUid, false);
+    return lockupUid;
+  });
+
+  const inspectVisual = (ids) => page.evaluate((memberIds) => {
+    const p1 = document.getElementById('doc-p1').getBoundingClientRect();
+    const p2 = document.getElementById('doc-p2').getBoundingClientRect();
+    const rects = memberIds.map((id) => {
+      const el = document.getElementById(id);
+      const r = el.getBoundingClientRect();
+      return { id, left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+    });
+    const union = {
+      left: Math.min(...rects.map(r => r.left)),
+      top: Math.min(...rects.map(r => r.top)),
+      right: Math.max(...rects.map(r => r.right)),
+      bottom: Math.max(...rects.map(r => r.bottom)),
+    };
+    let box = null;
+    for (const pageEl of [document.getElementById('doc-p1'), document.getElementById('doc-p2')]) {
+      const boxEl = pageEl.shadowRoot?.querySelector('[data-lockup-box]');
+      if (boxEl) {
+        const br = boxEl.getBoundingClientRect();
+        box = { pageId: pageEl.id, left: br.left, top: br.top, right: br.right, bottom: br.bottom };
+        break;
+      }
+    }
+    return { p1, p2, rects, union, box };
+  }, ids);
+
+  const boxMatchesUnion = (v, tol = 6) => {
+    if (!v.box) return false;
+    return Math.abs(v.box.left - v.union.left) <= tol
+      && Math.abs(v.box.right - v.union.right) <= tol
+      && Math.abs(v.box.top - v.union.top) <= tol
+      && Math.abs(v.box.bottom - v.union.bottom) <= tol;
+  };
+
+  const p1Rect = await rectOf('doc-p1');
+  const p2Rect = await rectOf('doc-p2');
+  const fromA = await rectOf('frame-a');
+  const startVisual = await inspectVisual(['frame-a', 'frame-b']);
+  const initialGapPx = startVisual.rects[1].left - startVisual.rects[0].left;
+
+  const startX = fromA.x + fromA.w / 2;
+  const startY = fromA.y + fromA.h / 2;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+
+  // 1) 경계 걸침 구간(거터/접힘 부근): 비앵커 frame-b가 먼저 p2에 닿아도 두 멤버와 박스가 함께 이동
+  await page.mouse.move(p2Rect.x - 10, startY, { steps: 8 });
+  await page.waitForTimeout(80);
+  const midFold = await inspectVisual(['frame-a', 'frame-b']);
+  const foldGapPx = midFold.rects[1].left - midFold.rects[0].left;
+  check('경계 구간: 두 멤버 간격 유지(분리 없음)', Math.abs(foldGapPx - initialGapPx) <= 4,
+    `gap ${initialGapPx.toFixed(1)}→${foldGapPx.toFixed(1)}`);
+  check('경계 구간: lockup 박스가 멤버 union을 추종', boxMatchesUnion(midFold),
+    `box=${JSON.stringify(midFold.box)} union=${JSON.stringify(midFold.union)}`);
+
+  // 2) p2 내부로 이동 (static 스냅 프리뷰 상태): 두 멤버와 lockup 박스가 모두 p2로 이동
+  await page.mouse.move(p2Rect.x + p2Rect.w * 0.3, startY, { steps: 8 });
+  await page.waitForTimeout(80);
+  const onP2 = await inspectVisual(['frame-a', 'frame-b']);
+  check('p2 이동 중: 두 멤버 모두 p2 영역 안',
+    onP2.rects[0].left >= p2Rect.x - 2 && onP2.rects[1].right <= p2Rect.x + p2Rect.w + 2,
+    `a.left=${onP2.rects[0].left.toFixed(1)}, b.right=${onP2.rects[1].right.toFixed(1)}, p2=[${p2Rect.x.toFixed(1)},${(p2Rect.x + p2Rect.w).toFixed(1)}]`);
+  check('p2 이동 중: lockup 박스가 p1에 남지 않고 union 추종', boxMatchesUnion(onP2),
+    `box=${JSON.stringify(onP2.box)} union=${JSON.stringify(onP2.union)}`);
+
+  // 3) 다시 p1로 복귀 (드랍 없이 왕복): 두 멤버와 lockup 박스가 모두 p1로 복귀
+  await page.mouse.move(startX + 10, startY, { steps: 10 });
+  await page.waitForTimeout(80);
+  const backOnP1 = await inspectVisual(['frame-a', 'frame-b']);
+  check('p1 복귀 중: 두 멤버 모두 p1 영역 안(잔류 없음)',
+    backOnP1.rects[0].left >= p1Rect.x - 2 && backOnP1.rects[1].right <= p1Rect.x + p1Rect.w + 2,
+    `a.left=${backOnP1.rects[0].left.toFixed(1)}, b.right=${backOnP1.rects[1].right.toFixed(1)}, p1=[${p1Rect.x.toFixed(1)},${(p1Rect.x + p1Rect.w).toFixed(1)}]`);
+  check('p1 복귀 중: lockup 박스가 union 추종', boxMatchesUnion(backOnP1),
+    `box=${JSON.stringify(backOnP1.box)} union=${JSON.stringify(backOnP1.union)}`);
+
+  // 4) 다시 p2로 넘겨서 드랍
+  await page.mouse.move(p2Rect.x + p2Rect.w * 0.3, startY, { steps: 10 });
+  await page.waitForTimeout(80);
+  await page.mouse.up();
+  await page.waitForTimeout(250);
+  const dropped = await readLockup(uid);
+  check('static 왕복 후 p2 드랍: 두 멤버 모두 p2 소속',
+    dropped.a?.pageId === 'doc-p2' && dropped.b?.pageId === 'doc-p2',
+    `a=${dropped.a?.pageId}, b=${dropped.b?.pageId}`);
+  check('static 왕복 후 p2 드랍: 상대 열 간격 보존',
+    (dropped.b?.left ?? 0) - (dropped.a?.left ?? 0) === 2,
+    `a=${dropped.a?.left}, b=${dropped.b?.left}`);
+
+  // 5) absolute lockup도 동일 스프레드에서 p1→p2→p1 왕복 검증
+  const absUid = await page.evaluate(() => {
+    const manager = document.getElementById('doc').editManager;
+    const id = manager.createLockup(['frame-c', 'frame-d']);
+    manager.selectLockup(id, false);
+    return id;
+  });
+  const fromC = await rectOf('frame-c');
+  const absStartX = fromC.x + fromC.w / 2;
+  const absStartY = fromC.y + fromC.h / 2;
+  await page.mouse.move(absStartX, absStartY);
+  await page.mouse.down();
+  await page.mouse.move(p2Rect.x + p2Rect.w * 0.25, absStartY, { steps: 10 });
+  await page.waitForTimeout(80);
+  const absOnP2 = await inspectVisual(['frame-c', 'frame-d']);
+  check('absolute p2 이동 중: 두 멤버 모두 p2 영역 안',
+    absOnP2.rects[0].left >= p2Rect.x - 2 && absOnP2.rects[1].left >= p2Rect.x - 2,
+    `c.left=${absOnP2.rects[0].left.toFixed(1)}, d.left=${absOnP2.rects[1].left.toFixed(1)}, p2.x=${p2Rect.x.toFixed(1)}`);
+  check('absolute p2 이동 중: lockup 박스가 union 추종', boxMatchesUnion(absOnP2),
+    `box=${JSON.stringify(absOnP2.box)} union=${JSON.stringify(absOnP2.union)}`);
+
+  await page.mouse.move(absStartX + 10, absStartY, { steps: 10 });
+  await page.waitForTimeout(80);
+  const absBackP1 = await inspectVisual(['frame-c', 'frame-d']);
+  check('absolute p1 복귀 중: 두 멤버 모두 p1 영역 안',
+    absBackP1.rects[0].left >= p1Rect.x - 2 && absBackP1.rects[1].right <= p1Rect.x + p1Rect.w + 2,
+    `c.left=${absBackP1.rects[0].left.toFixed(1)}, d.right=${absBackP1.rects[1].right.toFixed(1)}, p1=[${p1Rect.x.toFixed(1)},${(p1Rect.x + p1Rect.w).toFixed(1)}]`);
+  check('absolute p1 복귀 중: lockup 박스가 union 추종', boxMatchesUnion(absBackP1),
+    `box=${JSON.stringify(absBackP1.box)} union=${JSON.stringify(absBackP1.union)}`);
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  const absDropped = await readLockup(absUid);
+  check('absolute p1 복귀 드랍: 두 멤버 p1 유지',
+    absDropped.c?.pageId === 'doc-p1' && absDropped.d?.pageId === 'doc-p1',
+    `c=${absDropped.c?.pageId}, d=${absDropped.d?.pageId}`);
+}
+
 await page.evaluate(() => { document.getElementById('doc').editManager.clearLayoutSelection(false); });
 check('페이지 런타임 에러 없음', pageErrors.length === 0, pageErrors.join(' | '));
 

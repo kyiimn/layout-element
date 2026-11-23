@@ -260,6 +260,8 @@ interface LockupDragContext {
   members: LayoutFrameElement[];
   /** 멤버별 드래그 시작 위치 */
   startPositions: Map<LayoutFrameElement, { left: number; top: number }>;
+  /** 드래그 시작 시점의 lockup 유니온 화면 상자 (viewport px) */
+  unionStartRect: { left: number; top: number; width: number; height: number } | null;
 }
 
 /**
@@ -982,44 +984,38 @@ export class LayoutEditController {
       const dragTargets = manager._getDragTargets();
       const isTopLevel = dragTargets.includes(frame);
 
+      // 활성 frame(최상위 선택) 및 lockup 앵커 판별
+      const lockupDrag = this._activeLockupDrag;
+      const lockupUnitDrag = lockupDrag !== null && lockupDrag.anchor === frame;
+
       // reparent 모드: 커서 위치의 컨테이너 하이라이트.
-      // 일반 move 모드에서는 드래그 상자가 소유 면 경계를 넘는 순간
-      // reparent 시각화(자유 이동 + 하이라이트 + 스냅 프리뷰)로 전환한다(B-28)
+      // 일반 move 모드에서는 드래그 상자(lockup이면 유니온 상자)가 소유 면 경계를
+      // 넘는 순간 reparent 시각화(자유 이동 + 하이라이트 + 스냅 프리뷰)로 전환한다(B-28)
       // — 하이라이트·착지 판정은 상자가 뻗은 면 기준이다.
       const cursorPage = manager.resolvePageAtPoint(state.lastClientX, state.lastClientY);
       const cross = manager.layoutEditType !== 'reparent'
-        ? this._resolveCrossPageDrag(frame, cursorPage, state, dx, dy)
+        ? (lockupUnitDrag
+            ? this._resolveLockupCrossPageDrag(lockupDrag, cursorPage, state, dx, dy)
+            : this._resolveCrossPageDrag(frame, cursorPage, state, dx, dy))
         : { active: false, target: null as LayoutPageElement | null, anchorX: state.lastClientX, anchorY: state.lastClientY };
       const crossPageDrag = cross.active;
       if (manager.layoutEditType === 'reparent') {
         this._updateReparentHighlight(frame, state.lastClientX, state.lastClientY);
       } else if (crossPageDrag) {
         this._updateReparentHighlight(frame, cross.anchorX, cross.anchorY);
+      } else {
+        this._clearReparentHighlight();
       }
 
-      // 활성 frame(최상위 선택) 위치 갱신
-      const lockupDrag = this._activeLockupDrag;
-      const lockupUnitDrag = lockupDrag !== null && lockupDrag.anchor === frame;
       // 혼합 선택의 동반 유닛은 정규 move에서만 함께 이동한다 — reparent/
       // 크로스페이지는 앵커 유닛만 시각 추종한다(착지 대상이 유닛별로 갈린다).
       const moveCompanionUnits = manager.layoutEditType !== 'reparent' && !crossPageDrag;
       if (lockupUnitDrag) {
-        // lockup은 언제나 단위 이동 — 멤버별 독립 경로(else)로 빠지면 상대 배치가
+        // lockup은 언제나 단위 이동 — 멤버별 독립 경로로 빠지면 상대 배치가
         // 깨지고, 개별 멤버가 걸침(span) 프리뷰를 타거나 A/B 면으로 분리된다
         // (ENGINE.md §15 R2/R13, EDITING_LAYOUT.md §14.3 DO NOT #1).
-        if (manager.layoutEditType === 'reparent') {
+        if (manager.layoutEditType === 'reparent' || crossPageDrag) {
           this._applyLockupReparentMove(frame, state, dx, dy, cross.target);
-        } else if (crossPageDrag) {
-          // move 모드 크로스페이지: 앵커 유닛만 시각 추종한다 — 비멤버·동반
-          // 유닛은 착지 대상이 다르므로 따라오지 않는다(§14.3). 따라오게 두면
-          // 확정 경로가 없는 대상에 inline/transform 프리뷰가 잔류한다.
-          this._applyDragMoveForFrame(frame, state, dx, dy, cross);
-          for (const member of lockupDrag.members) {
-            if (member === frame) continue;
-            const memberState = this._getOrCreateDragState(member);
-            this._applyDragMoveForFrame(member, memberState, dx, dy, cross);
-          }
-          this._manager.refreshLockupBox();
         } else {
           this._applyLockupMove(frame, dx, dy);
           for (const unit of this._lockupDragUnits) {
@@ -1057,7 +1053,7 @@ export class LayoutEditController {
 
       // 드래그 중인 모든 frame(단일·다중 선택)의 크로스페이지 임시 오버레이를 갱신/해제한다.
       if (crossPageDrag) {
-        this._applyCrossPageOverlays(dragTargets, cross.target);
+        this._applyCrossPageOverlays(lockupUnitDrag ? lockupDrag.members : dragTargets, cross.target);
       } else {
         this._clearTransientOverlay();
       }
@@ -1113,7 +1109,37 @@ export class LayoutEditController {
   }
 
   /**
-   * lockup 드래그 컨텍스트를 캡처한다 (앵커 + 멤버 시작 위치).
+   * lockup 멤버 전체의 드래그 시작 화면 union bbox를 계산한다 (viewport px).
+   *
+   * @param members - lockup 멤버 프레임 목록
+   * @returns 화면 union 사각형. 유효 멤버가 없으면 null
+   * @throws 없음
+   */
+  private _captureLockupUnionRect(
+    members: readonly LayoutFrameElement[],
+  ): { left: number; top: number; width: number; height: number } | null {
+    let minLeft = Infinity;
+    let minTop = Infinity;
+    let maxRight = -Infinity;
+    let maxBottom = -Infinity;
+    for (const member of members) {
+      const rect = member.getBoundingClientRect();
+      minLeft = Math.min(minLeft, rect.left);
+      minTop = Math.min(minTop, rect.top);
+      maxRight = Math.max(maxRight, rect.right);
+      maxBottom = Math.max(maxBottom, rect.bottom);
+    }
+    if (!Number.isFinite(minLeft) || !Number.isFinite(minTop)) return null;
+    return {
+      left: minLeft,
+      top: minTop,
+      width: Math.max(0, maxRight - minLeft),
+      height: Math.max(0, maxBottom - minTop),
+    };
+  }
+
+  /**
+   * lockup 드래그 컨텍스트를 캡처한다 (앵커 + 멤버 시작 위치 + 유니온 화면 상자).
    *
    * @param anchor - mousedown 된 멤버 프레임
    * @param uid - lockup id
@@ -1123,12 +1149,7 @@ export class LayoutEditController {
   private _captureLockupDrag(
     anchor: LayoutFrameElement,
     uid: string,
-  ): {
-    uid: string;
-    anchor: LayoutFrameElement;
-    members: LayoutFrameElement[];
-    startPositions: Map<LayoutFrameElement, { left: number; top: number }>;
-  } | null {
+  ): LockupDragContext | null {
     const members = this._manager.getLockupMembers(uid);
     if (members.length < 2 || !members.includes(anchor)) return null;
     if (this._manager.isLockupLocked(uid)) return null;
@@ -1137,6 +1158,7 @@ export class LayoutEditController {
       anchor,
       members,
       startPositions: new Map(members.map(member => [member, { left: member.left, top: member.top }])),
+      unionStartRect: this._captureLockupUnionRect(members),
     };
   }
 
@@ -1165,6 +1187,7 @@ export class LayoutEditController {
         anchor: members.includes(anchorFrame) ? anchorFrame : members[0]!,
         members,
         startPositions: new Map(members.map(member => [member, { left: member.left, top: member.top }])),
+        unionStartRect: this._captureLockupUnionRect(members),
       });
     }
     return units;
@@ -1320,10 +1343,35 @@ export class LayoutEditController {
   }
 
   /**
+   * lockup 멤버의 크로스페이지/reparent 임시 프리뷰 상태를 정리한다.
+   *
+   * 인라인 스팬 박스(`style.left/top/width/height`)·임시 크기 프리뷰·임시
+   * 병진(`transform`)·`reparentOutside` 예약·히트테스트 억제를 한 번에 해제해
+   * 원 페이지 복귀·드롭·취소 시 잔류가 남지 않게 한다.
+   *
+   * @param member - 정리할 lockup 멤버 프레임
+   * @param memberState - 멤버의 드래그 상태
+   * @returns 없음
+   * @throws 없음
+   */
+  private _clearLockupMemberPreview(member: LayoutFrameElement, memberState: FrameDragState): void {
+    const hadInline = member.style.left !== '' || member.style.top !== ''
+      || member.style.width !== '' || member.style.height !== '';
+    if (hadInline) this._clearSpanInline(member);
+    this._applyTransientSizePreview(member, null);
+    if (memberState.reparentOutside !== null || hadInline) {
+      applyHostTransform(member, {});
+      memberState.reparentOutside = null;
+    }
+    this._unsuppressFrameHitTesting(member);
+  }
+
+  /**
    * lockup 유닛 하나를 유니온 앵커 1회 스냅 + 전 멤버 동일 델타로 이동한다.
    *
    * 앵커 lockup과 혼합 선택의 동반 유닛이 같은 구현을 공유한다 — 유닛별
-   * 유니온·스냅 상태만 다르다.
+   * 유니온·스냅 상태만 다르다. 크로스페이지에서 원 페이지로 복귀한 경우를
+   * 포함해 이동 전 모든 멤버의 임시 크로스페이지 프리뷰를 정리한다.
    *
    * @param context - 이동할 lockup 드래그 컨텍스트
    * @param dx - 드래그 X 델타 (px)
@@ -1354,6 +1402,7 @@ export class LayoutEditController {
       result.top - union.top,
     );
     for (const member of context.members) {
+      this._clearLockupMemberPreview(member, this._getOrCreateDragState(member));
       const start = context.startPositions.get(member);
       if (!start) continue;
       const left = start.left + clamped.deltaLeft;
@@ -1365,11 +1414,201 @@ export class LayoutEditController {
   }
 
   /**
-   * reparent 모드에서 lockup 전체를 하나의 유닛으로 시각 추종시킨다.
+   * lockup 유니온 전체가 비클램프 자유 이동 기준으로 부모 경계 안에 있는지 판정한다.
    *
-   * 앵커만 `_applyReparentDragMove`로 자유 이동/클램핑/transform을 계산하고,
-   * 나머지 멤버는 앵커의 left/top 델타와 동일한 transform을 복제한다. 멤버별
-   * 독립 reparent 계산은 서로 다른 클램프/예약 시점으로 상대 간격을 깨뜨린다.
+   * @param context - lockup 드래그 컨텍스트
+   * @param snapMember - 부모 모델·스타일 해석 기준 멤버
+   * @param union - lockup 시작 유니온 (부모 좌표계)
+   * @param state - 앵커 드래그 상태 (Shift 축 고정 포함)
+   * @param dx - 드래그 X 델타 (px)
+   * @param dy - 드래그 Y 델타 (px)
+   * @returns 모든 멤버가 부모 경계 안에 있으면 true
+   * @throws 없음
+   */
+  private _isLockupUnionInsideParent(
+    context: LockupDragContext,
+    snapMember: LayoutFrameElement,
+    union: { left: number; top: number; width: number; height: number },
+    state: FrameDragState,
+    dx: number,
+    dy: number,
+  ): boolean {
+    const manager = this._manager;
+    let deltaMmX = manager.screenDeltaToMm(dx);
+    let deltaMmY = manager.screenDeltaToMm(dy);
+    const rotated = inverseRotateDelta(snapMember.engine?.parent.absTransform, deltaMmX, deltaMmY);
+    deltaMmX = rotated.dx;
+    deltaMmY = rotated.dy;
+
+    let dxMm = deltaMmX;
+    let dyMm = deltaMmY;
+    if (state.shiftKey) {
+      if (state.lockAxis === null && (Math.abs(deltaMmX) >= 1 || Math.abs(deltaMmY) >= 1)) {
+        state.lockAxis = Math.abs(deltaMmX) >= Math.abs(deltaMmY) ? 'x' : 'y';
+      }
+      if (state.lockAxis === 'x') dyMm = 0;
+      else if (state.lockAxis === 'y') dxMm = 0;
+    }
+
+    if (snapMember.position === 'static') {
+      const parentModel = snapMember.parentModel;
+      if (!parentModel) return true;
+      const { columnCoords, lineHeight } = parentModel;
+      const editAreaTop = columnCoords[0]?.y1 ?? 0;
+      const startAbsLeft = columnCoords[union.left]?.x1 ?? 0;
+      const startAbsTop = editAreaTop + lineHeight * union.top;
+      const { column, line } = manager.snapEnabled
+        ? snapMmToGrid(parentModel, startAbsLeft + dxMm, startAbsTop + dyMm)
+        : {
+            column: Math.round((startAbsLeft + dxMm - (columnCoords[0]?.x1 ?? 0)) / (parentModel.editableWidth / parentModel.columnCount)),
+            line: Math.round((startAbsTop + dyMm - editAreaTop) / lineHeight),
+          };
+      const freeDeltaLeft = column - union.left;
+      const freeDeltaTop = line - union.top;
+      const maxLineBottom = Math.floor(
+        (parentModel.editableTextHeight - parentModel.fontSize) / parentModel.lineHeight,
+      ) + 1;
+      for (const member of context.members) {
+        const start = context.startPositions.get(member);
+        if (!start) continue;
+        const left = start.left + freeDeltaLeft;
+        const top = start.top + freeDeltaTop;
+        if (left < 0 || left + member.width > parentModel.columnCount) return false;
+        if (top < 0 || top + member.height > maxLineBottom) return false;
+      }
+      return true;
+    }
+
+    const parentWidth = snapMember.inheritStyle?.parentWidth ?? 0;
+    const parentHeight = snapMember.parentModel
+      ? snapMember.parentModel.contentHeight
+      : (snapMember.inheritStyle?.parentHeight ?? 0);
+    for (const member of context.members) {
+      const start = context.startPositions.get(member);
+      if (!start) continue;
+      const left = start.left + dxMm;
+      const top = start.top + dyMm;
+      if (parentWidth > 0 && (left < 0 || left + member.width > parentWidth)) return false;
+      if (parentHeight > 0 && (top < 0 || top + member.height > parentHeight)) return false;
+    }
+    return true;
+  }
+
+  /**
+   * static lockup의 크로스페이지 드래그 시 타깃 페이지 그리드 셀로 유니온 전체를 스냅 프리뷰한다.
+   *
+   * `_tryReparentLockup`과 동일한 유니온 중심 스냅 및 수용 판정(모든 멤버가
+   * 타깃 페이지 열/라인 범위 안에 들어와야 함)을 사용해 프리뷰와 커밋이 일치하도록
+   * 한다. 게이트 또는 수용 판정을 통과하지 못하면 false를 반환해 호출자가
+   * 전 멤버 동일 `translate` 자유 이동으로 폴백한다.
+   *
+   * @param context - lockup 드래그 컨텍스트
+   * @param state - 앵커 드래그 상태
+   * @param targetPage - 타깃 페이지 요소
+   * @returns 유니온 전체 스냅 프리뷰 적용 여부
+   * @throws 없음
+   */
+  private _snapCrossPageStaticLockupPreview(
+    context: LockupDragContext,
+    state: FrameDragState,
+    targetPage: LayoutPageElement,
+  ): boolean {
+    const manager = this._manager;
+    const targetModel = targetPage.model;
+    const startRect = context.unionStartRect;
+    if (!startRect || !targetModel) return false;
+
+    const dx = state.lastClientX - state.startMouseX;
+    const dy = state.lastClientY - state.startMouseY;
+    const freeLeftPx = startRect.left + dx;
+    const freeYPx = startRect.top + dy + startRect.height / 2;
+    const ownerPage = context.anchor.closest('x-layout-page');
+    const boxLeftPage = manager.resolvePageAtPoint(freeLeftPx, freeYPx);
+    const cursorOnTarget = manager.resolvePageAtPoint(state.lastClientX, state.lastClientY) === targetPage;
+    if (boxLeftPage !== targetPage && !cursorOnTarget) {
+      return false;
+    }
+
+    const unionStart = this._lockupUnionStart(context);
+    if (unionStart.width <= 0 || unionStart.height <= 0) return false;
+    const landing = staticLandingSizeMm(
+      targetModel,
+      Math.max(1, Math.ceil(unionStart.width)),
+      Math.max(1, Math.ceil(unionStart.height)),
+    );
+    const targetRect = targetPage.getBoundingClientRect();
+    const freeCenterPxX = startRect.left + startRect.width / 2 + dx;
+    const freeCenterPxY = startRect.top + startRect.height / 2 + dy;
+    const { leftMm, topMm } = this._aabbCenterToOriginMm(
+      freeCenterPxX,
+      freeCenterPxY,
+      targetRect,
+      landing.width,
+      landing.height,
+    );
+    const { column, line } = snapMmToGrid(targetModel, leftMm, topMm);
+    const deltaColumn = column - unionStart.left;
+    const deltaLine = line - unionStart.top;
+
+    const maxLineBottom = Math.floor(
+      (targetModel.editableTextHeight - targetModel.fontSize) / targetModel.lineHeight,
+    ) + 1;
+    const planned = new Map<LayoutFrameElement, { left: number; top: number }>();
+    for (const member of context.members) {
+      const start = context.startPositions.get(member);
+      if (!start) return false;
+      const mLeft = start.left + deltaColumn;
+      const mTop = start.top + deltaLine;
+      if (
+        mLeft < 0
+        || mLeft + member.width > targetModel.columnCount
+        || mTop < 0
+        || mTop + member.height > maxLineBottom
+      ) {
+        return false;
+      }
+      planned.set(member, { left: mLeft, top: mTop });
+    }
+
+    const { columnCoords, lineHeight } = targetModel;
+    const editAreaTop = columnCoords[0]?.y1 ?? 0;
+    const parentEl = (context.anchor.parentElement as HTMLElement | null) ?? ownerPage;
+    const parentRect = parentEl?.getBoundingClientRect() ?? null;
+    const pageOffLeftMm = parentRect ? manager.screenPxToMm(targetRect.left - parentRect.left) : 0;
+    const pageOffTopMm = parentRect ? manager.screenPxToMm(targetRect.top - parentRect.top) : 0;
+
+    for (const member of context.members) {
+      const placement = planned.get(member);
+      if (!placement) continue;
+      applyHostTransform(member, {});
+      const memberLanding = staticLandingSizeMm(targetModel, member.width, member.height);
+      const cellX1 = columnCoords[placement.left]?.x1 ?? 0;
+      const cellX2 = columnCoords[Math.min(columnCoords.length - 1, placement.left + member.width - 1)]?.x2 ?? cellX1;
+      const cellTop = editAreaTop + lineHeight * placement.top;
+      const widthMm = cellX2 - cellX1;
+      const heightMm = memberLanding.height;
+      this._applySpanInline(member, {
+        left: cellX1 + pageOffLeftMm,
+        top: cellTop + pageOffTopMm,
+        width: widthMm,
+        height: heightMm,
+      });
+      this._applyTransientSizePreview(member, {
+        renderRect: { left: 0, top: 0, width: widthMm, height: heightMm },
+        spanWidthMm: widthMm,
+        spanHeightMm: heightMm,
+        totalColumns: Math.max(1, Math.floor(member.width ?? 1)),
+      });
+    }
+    return true;
+  }
+
+  /**
+   * reparent/크로스페이지 이동 중 lockup 전체를 하나의 비걸침 유닛으로 시각 추종시킨다.
+   *
+   * 경계 판정(`isInside`)·클램프·`reparentOutside` 예약·크로스페이지 그리드
+   * 스냅·`transform` 병진을 모두 lockup 유니온 단위로 수행한다 — 멤버별 독립
+   * 계산으로 일부 멤버만 원 페이지에 남거나 상대 간격이 깨지는 것을 막는다.
    *
    * @param anchor - 활성 드래그 멤버
    * @param state - 앵커의 드래그 상태
@@ -1388,36 +1627,75 @@ export class LayoutEditController {
   ): void {
     const context = this._activeLockupDrag;
     if (!context || context.anchor !== anchor) return;
-    const anchorStart = context.startPositions.get(anchor);
-    if (!anchorStart) return;
+    const snapMember = this._lockupSnapMember(context);
+    if (!snapMember) return;
+    const union = this._lockupUnionStart(context);
+    if (union.width <= 0 || union.height <= 0) return;
 
-    this._applyReparentDragMove(anchor, dx, dy, state, crossTarget);
+    const result = this._computeNewPosition(
+      snapMember,
+      dx,
+      dy,
+      union.left,
+      union.top,
+      { width: union.width, height: union.height },
+      state,
+    );
+    const clamped = this._clampLockupDelta(
+      context,
+      result.left - union.left,
+      result.top - union.top,
+    );
 
-    const deltaLeft = anchor.left - anchorStart.left;
-    const deltaTop = anchor.top - anchorStart.top;
-    const reservation = state.reparentOutside;
-    const scale = this._manager.scale;
-    const translateX = reservation
-      ? (state.lastClientX - reservation.mouseStartX) / scale
-      : 0;
-    const translateY = reservation
-      ? (state.lastClientY - reservation.mouseStartY) / scale
-      : 0;
+    if (this._isLockupUnionInsideParent(context, snapMember, union, state, dx, dy)) {
+      for (const member of context.members) {
+        this._clearLockupMemberPreview(member, this._getOrCreateDragState(member));
+        const start = context.startPositions.get(member);
+        if (!start) continue;
+        const left = start.left + clamped.deltaLeft;
+        const top = start.top + clamped.deltaTop;
+        if (member.left !== left) member.left = left;
+        if (member.top !== top) member.top = top;
+      }
+      this._manager.refreshLockupBox();
+      return;
+    }
 
+    const hadReservation = state.reparentOutside !== null;
+    const reservation = state.reparentOutside
+      ?? this._reserveReparentOutside(anchor, state, clamped.deltaLeft, clamped.deltaTop);
     for (const member of context.members) {
-      if (member === anchor) continue;
-      const start = context.startPositions.get(member);
-      if (!start) continue;
-      const left = start.left + deltaLeft;
-      const top = start.top + deltaTop;
-      if (member.left !== left) member.left = left;
-      if (member.top !== top) member.top = top;
+      const memberState = this._getOrCreateDragState(member);
+      if (member !== anchor) {
+        memberState.reparentOutside = reservation;
+        this._suppressFrameHitTesting(member);
+      }
+      if (!hadReservation) {
+        const start = context.startPositions.get(member);
+        if (!start) continue;
+        const left = start.left + clamped.deltaLeft;
+        const top = start.top + clamped.deltaTop;
+        if (member.left !== left) member.left = left;
+        if (member.top !== top) member.top = top;
+      }
+    }
+
+    if (
+      anchor.position === 'static'
+      && crossTarget !== null
+      && this._snapCrossPageStaticLockupPreview(context, state, crossTarget)
+    ) {
+      this._manager.refreshLockupBox();
+      return;
+    }
+
+    const scale = this._manager.scale;
+    const translateX = (state.lastClientX - reservation.mouseStartX) / scale;
+    const translateY = (state.lastClientY - reservation.mouseStartY) / scale;
+    for (const member of context.members) {
+      this._clearSpanInline(member);
+      this._applyTransientSizePreview(member, null);
       applyHostTransform(member, { translateX, translateY });
-      // 부모 밖으로 나간 lockup 멤버도 히트 테스트에서 제외해야
-      // `elementsFromPoint`가 드롭 지점 아래 페이지를 볼 수 있다. 하나라도
-      // 남으면 드롭 컨테이너가 lockup 멤버 자신으로 오탐되어 reparent가 거부된다.
-      if (translateX !== 0 || translateY !== 0) this._suppressFrameHitTesting(member);
-      else this._unsuppressFrameHitTesting(member);
     }
     this._manager.refreshLockupBox();
   }
@@ -1466,12 +1744,11 @@ export class LayoutEditController {
       if (!start) continue;
       const previousLeft = member.left;
       const previousTop = member.top;
+      this._clearLockupMemberPreview(member, this._getOrCreateDragState(member));
       const left = start.left + clamped.deltaLeft;
       const top = start.top + clamped.deltaTop;
       if (member.left !== left) member.left = left;
       if (member.top !== top) member.top = top;
-      this._clearSpanInline(member);
-      applyHostTransform(member, {});
       if (member.left !== previousLeft || member.top !== previousTop) {
         this._manager._dispatchLayoutMove(member, previousLeft, previousTop, member.left, member.top, false);
       }
@@ -1496,10 +1773,9 @@ export class LayoutEditController {
     for (const member of context.members) {
       const start = context.startPositions.get(member);
       if (!start) continue;
+      this._clearLockupMemberPreview(member, this._getOrCreateDragState(member));
       member.left = start.left;
       member.top = start.top;
-      this._clearSpanInline(member);
-      applyHostTransform(member, {});
       this._manager._dispatchLayoutMove(member, start.left, start.top, start.left, start.top, true);
     }
   }
@@ -1933,17 +2209,25 @@ export class LayoutEditController {
     if (this._activeLockupDrag) {
       const context = this._activeLockupDrag;
       this._draggedDocEngine?.setControllerDraggedIds(new Set());
-      const boxHit = this._boxLeftPageOf(frame, state, event.clientX, event.clientY);
-      const framePage = frame.closest('x-layout-page');
+      const framePage = frame.closest('x-layout-page') as LayoutPageElement | null;
+      const boxHit = context.unionStartRect
+        ? this._boxLeftPageFromRect(context.unionStartRect, deltaX, deltaY)
+        : this._boxLeftPageOf(frame, state, event.clientX, event.clientY);
+      const cursorOverOther = this._isCursorOverOtherPage(frame, event.clientX, event.clientY);
+      const boxDrop = boxHit !== null && boxHit.page !== null && boxHit.page !== framePage
+        ? { x: boxHit.x, y: boxHit.y }
+        : null;
       const wantsReparent = this._manager.layoutEditType === 'reparent'
-        || this._isCursorOverOtherPage(frame, event.clientX, event.clientY)
-        || (boxHit !== null && boxHit.page !== null && boxHit.page !== framePage);
+        || cursorOverOther
+        || boxDrop !== null;
       if (!wantsReparent) {
         this._finalizeLockupDrop(context, deltaX, deltaY);
         this._finalizeMixedSelectionTargets(context.uid, frame, dragTargets, event, deltaX, deltaY, !state.crossPageActive);
         return;
       }
-      const outcome = this._tryReparentLockup(context, frame, event.clientX, event.clientY);
+      const dropClientX = cursorOverOther ? event.clientX : (boxDrop ? boxDrop.x : event.clientX);
+      const dropClientY = cursorOverOther ? event.clientY : (boxDrop ? boxDrop.y : event.clientY);
+      const outcome = this._tryReparentLockup(context, frame, dropClientX, dropClientY);
       if (outcome === 'no-target') {
         this._finalizeLockupDrop(context, deltaX, deltaY);
         this._finalizeMixedSelectionTargets(context.uid, frame, dragTargets, event, deltaX, deltaY, !state.crossPageActive);
@@ -2240,10 +2524,9 @@ export class LayoutEditController {
       for (const member of lockupDrag.members) {
         const start = lockupDrag.startPositions.get(member);
         if (!start) continue;
+        this._clearLockupMemberPreview(member, this._getOrCreateDragState(member));
         member.left = start.left;
         member.top = start.top;
-        this._clearSpanInline(member);
-        applyHostTransform(member, {});
         manager._dispatchLayoutMove(member, start.left, start.top, start.left, start.top, true);
       }
       // 혼합 선택: 앵커 lockup만 복원하면 동반 유닛·비멤버가 드래그 중 좌표에
@@ -4288,6 +4571,24 @@ export class LayoutEditController {
    * @param clientY - 마우스 업 시점의 화면 y 좌표
    * @returns `{ page, x, y }`. 시작 상자/소속 면이 없으면 `null`
    */
+  /**
+   * 시작 상자 좌단(자유 위치)이 놓인 면과 좌표를 반환한다.
+   *
+   * @param startRect - 드래그 시작 상자 (viewport px)
+   * @param dxPx - 드래그 x 델타 (px)
+   * @param dyPx - 드래그 y 델타 (px)
+   * @returns `{ page, x, y }`
+   */
+  private _boxLeftPageFromRect(
+    startRect: { left: number; top: number; width: number; height: number },
+    dxPx: number,
+    dyPx: number,
+  ): { page: LayoutPageElement | null; x: number; y: number } {
+    const freeLeft = startRect.left + dxPx;
+    const freeY = startRect.top + dyPx + startRect.height / 2;
+    return { page: this._manager.resolvePageAtPoint(freeLeft, freeY), x: freeLeft, y: freeY };
+  }
+
   private _boxLeftPageOf(
     frame: LayoutFrameElement,
     state: FrameDragState,
@@ -4297,37 +4598,87 @@ export class LayoutEditController {
     const framePage = frame.closest('x-layout-page');
     const start = state.spanStartRect;
     if (!framePage || !start) return null;
-    const freeLeft = start.left + (clientX - state.startMouseX);
-    const freeY = start.top + (clientY - state.startMouseY) + start.height / 2;
-    return { page: this._manager.resolvePageAtPoint(freeLeft, freeY), x: freeLeft, y: freeY };
+    return this._boxLeftPageFromRect(start, clientX - state.startMouseX, clientY - state.startMouseY);
   }
 
   /**
    * 드래그 상자의 자유 위치(시작 상자 + 델타)가 소유 면 밖의 면에 닿았는지 —
    * 닿았으면 그 면과 상자 중심(px)을 반환한다(B-28). 프리뷰 게이트가 쓴다.
    */
-  private _boxCrossState(
-    frame: LayoutFrameElement,
-    state: FrameDragState,
+  private _boxCrossStateFromRect(
+    ownerPage: LayoutPageElement,
+    startRect: { left: number; top: number; width: number; height: number },
     dxPx: number,
     dyPx: number,
   ): { target: LayoutPageElement; anchorX: number; anchorY: number } | null {
     const manager = this._manager;
-    const framePage = frame.closest('x-layout-page');
-    const start = state.spanStartRect;
-    if (!framePage || !start) return null;
-    const freeLeft = start.left + dxPx;
-    const freeRight = start.left + start.width + dxPx;
-    const anchorY = start.top + dyPx + start.height / 2;
+    const freeLeft = startRect.left + dxPx;
+    const freeRight = startRect.left + startRect.width + dxPx;
+    const anchorY = startRect.top + dyPx + startRect.height / 2;
     const leftPage = manager.resolvePageAtPoint(freeLeft, anchorY);
     const rightPage = manager.resolvePageAtPoint(freeRight, anchorY);
-    const target = leftPage && leftPage !== framePage
+    const target = leftPage && leftPage !== ownerPage
       ? leftPage
-      : rightPage && rightPage !== framePage
+      : rightPage && rightPage !== ownerPage
         ? rightPage
         : null;
     if (!target) return null;
     return { target, anchorX: (freeLeft + freeRight) / 2, anchorY };
+  }
+
+  /**
+   * 시작 상자 + 델타를 기준으로 크로스페이지 드래그 여부를 "sticky"하게 판정한다.
+   */
+  private _resolveCrossPageDragFromRect(
+    ownerPage: LayoutPageElement | null,
+    startRect: { left: number; top: number; width: number; height: number } | null,
+    cursorPage: LayoutPageElement | null,
+    state: FrameDragState,
+    dxPx: number,
+    dyPx: number,
+  ): { active: boolean; target: LayoutPageElement | null; anchorX: number; anchorY: number } {
+    if (!ownerPage) return { active: false, target: null, anchorX: state.lastClientX, anchorY: state.lastClientY };
+    const boxCross = startRect ? this._boxCrossStateFromRect(ownerPage, startRect, dxPx, dyPx) : null;
+    if (boxCross) {
+      state.crossPageActive = true;
+      return { active: true, target: boxCross.target, anchorX: boxCross.anchorX, anchorY: boxCross.anchorY };
+    }
+    if (cursorPage === ownerPage) {
+      // 상자도 커서도 소유 면 → 정상 move 복귀
+      state.crossPageActive = false;
+      return { active: false, target: null, anchorX: state.lastClientX, anchorY: state.lastClientY };
+    }
+    if (cursorPage !== null) {
+      state.crossPageActive = true;
+      return { active: true, target: cursorPage, anchorX: state.lastClientX, anchorY: state.lastClientY };
+    }
+    // cursorPage === null (거터/문서 배경): 직전 상태 유지 (sticky)
+    return { active: state.crossPageActive, target: null, anchorX: state.lastClientX, anchorY: state.lastClientY };
+  }
+
+  /**
+   * lockup 드래그의 크로스페이지 여부를 유니온 시작 상자 기준으로 판정한다.
+   *
+   * 앵커 단일 멤버만 검사하면 비앵커 멤버가 타깃 면에 먼저 닿거나 아직
+   * 걸쳐 있는 동안 모드가 조기 전환돼 멤버 분리와 잔류 프리뷰가 발생한다.
+   *
+   * @param context - 활성 lockup 드래그 컨텍스트
+   * @param cursorPage - 커서가 위치한 페이지 (거터면 null)
+   * @param state - 앵커 드래그 상태
+   * @param dxPx - 드래그 x 델타 (px)
+   * @param dyPx - 드래그 y 델타 (px)
+   * @returns 활성 여부·타깃 면·하이라이트/앵커 좌표
+   * @throws 없음
+   */
+  private _resolveLockupCrossPageDrag(
+    context: LockupDragContext,
+    cursorPage: LayoutPageElement | null,
+    state: FrameDragState,
+    dxPx: number,
+    dyPx: number,
+  ): { active: boolean; target: LayoutPageElement | null; anchorX: number; anchorY: number } {
+    const ownerPage = context.anchor.closest('x-layout-page') as LayoutPageElement | null;
+    return this._resolveCrossPageDragFromRect(ownerPage, context.unionStartRect, cursorPage, state, dxPx, dyPx);
   }
 
   /**
@@ -4356,24 +4707,8 @@ export class LayoutEditController {
     dxPx: number,
     dyPx: number,
   ): { active: boolean; target: LayoutPageElement | null; anchorX: number; anchorY: number } {
-    const framePage = frame.closest('x-layout-page');
-    if (!framePage) return { active: false, target: null, anchorX: state.lastClientX, anchorY: state.lastClientY };
-    const boxCross = this._boxCrossState(frame, state, dxPx, dyPx);
-    if (boxCross) {
-      state.crossPageActive = true;
-      return { active: true, target: boxCross.target, anchorX: boxCross.anchorX, anchorY: boxCross.anchorY };
-    }
-    if (cursorPage === framePage) {
-      // 상자도 커서도 소유 면 → 정상 move 복귀
-      state.crossPageActive = false;
-      return { active: false, target: null, anchorX: state.lastClientX, anchorY: state.lastClientY };
-    }
-    if (cursorPage !== null) {
-      state.crossPageActive = true;
-      return { active: true, target: cursorPage, anchorX: state.lastClientX, anchorY: state.lastClientY };
-    }
-    // cursorPage === null (거터/문서 배경): 직전 상태 유지 (sticky)
-    return { active: state.crossPageActive, target: null, anchorX: state.lastClientX, anchorY: state.lastClientY };
+    const framePage = frame.closest('x-layout-page') as LayoutPageElement | null;
+    return this._resolveCrossPageDragFromRect(framePage, state.spanStartRect, cursorPage, state, dxPx, dyPx);
   }
 
   /**
