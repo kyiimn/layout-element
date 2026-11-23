@@ -1079,10 +1079,13 @@ export class FrameEngine {
     // 보유한 경우에만(역방향 제스처) 그걸 소비한다. 커밋 후 reparent로 소유 면 ==
     // 물리 부모가 되면 _spanForeignOverlays가 비어, 물리 부모 기반(정방향)으로 폴백.
     const isSpanReverse = this._crossPageSpan !== null && this._spanForeignOverlays.length > 0;
-    // 소비자 채널은 비걸침 크로스페이지 드래그 전용 — 커밋된 걸침 프레임(선언
-    // `_data.crossPage`)은 span 경로가 오버랩을 담당하므로 배제한다. 전환 중 프레임은
-    // `_data.crossPage`가 미기입이라 소비자 채널이 그대로 적용된다(phantom 제거).
-    const isTransientConsumer = this._transientConsumerOverlays !== null && this._data.crossPage == null;
+    // 소비자 채널은 "바깥 분기"(비걸침 프레임이 실제로 소유 면을 벗어난 경우) 전용 —
+    // 커밋된 걸침(선언 `_data.crossPage`)·전환 중(스팬 프리뷰 `_crossPageSpan`) 프레임은
+    // span 경로가 오버랩을 담당하므로 배제한다. 커서만 타 면에 올라간 프레임은 컨트롤러가
+    // `reparentOutside`로 배제하므로 여기까지 오면 엔진 위치가 실제로 클램프된 상태다.
+    const isTransientConsumer = this._transientConsumerOverlays !== null
+      && this._data.crossPage == null
+      && this._crossPageSpan === null;
     const rawSiblingFramees = (isSpanReverse || isTransientConsumer) ? [] : this._parent.childFrameEngines;
     const foreignFramees = isSpanReverse
       ? this._spanForeignOverlays

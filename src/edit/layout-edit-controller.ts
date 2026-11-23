@@ -5112,12 +5112,25 @@ export class LayoutEditController {
     for (const frame of frames) {
       const engine = frame.engine;
       const sourcePage = frame.closest('x-layout-page') as LayoutPageElement | null;
-      if (!engine || !sourcePage || !targetEngine) continue;
-      // 커밋된 걸침 프레임(선언 `data.crossPage`)은 span 경로(`_syncSpanForeignOverlays`)가
-      // 오버랩을 담당하므로 소비자 채널을 설정하지 않는다. 반면 전환 중 프레임은
-      // `data.crossPage`가 아직 미기입(커밋 전)이므로 소비자 채널(B-46 phantom 제거)이
-      // 그대로 적용되어야 한다.
-      if (engine.data.crossPage) continue;
+      if (!engine || !sourcePage || !targetEngine) {
+        this._clearConsumerForFrame(frame);
+        continue;
+      }
+      // 커밋된 걸침(선언 `data.crossPage`)·전환 중(스팬 프리뷰 `crossPageSpan`) 프레임은
+      // span 경로가 오버랩을 담당하므로 소비자 채널을 설정하지 않는다.
+      if (engine.data.crossPage || engine.crossPageSpan) {
+        this._clearConsumerForFrame(frame);
+        continue;
+      }
+      // 커서만 타 면에 올라가고 프레임 자체는 이동하지 않은 경우(정적 프레임·미세 델타)는
+      // 엔진 위치가 stale하지 않다. 이때 소비자 채널을 걸면 오버랩이 커서 위치에 따라
+      // 뒤집히므로(flaky), 프레임이 실제로 소유 면을 벗어난(`reparentOutside` 예약) 경우만
+      // 소비자 채널을 설정한다.
+      const dragState = this._dragStates.get(frame);
+      if (!dragState || dragState.reparentOutside === null) {
+        this._clearConsumerForFrame(frame);
+        continue;
+      }
       const ownerRect = sourcePage.getBoundingClientRect();
       const dxMm = this._manager.screenPxToMm(targetRect.left - ownerRect.left);
       const dyMm = this._manager.screenPxToMm(targetRect.top - ownerRect.top);
@@ -5139,6 +5152,25 @@ export class LayoutEditController {
 
     // 드래그 프레임 자신의 문단을 재렌더해 교체된 오버랩 문맥을 반영한다.
     for (const frame of consumerFrames) {
+      for (const tf of frame.querySelectorAll<LayoutTextFrameElement>('x-layout-text-frame')) {
+        tf.renderForDrag();
+      }
+    }
+  }
+
+  /**
+   * 단일 프레임의 소비자 오버랩 문맥을 해제한다(설정된 경우에만).
+   *
+   * 소비자 채널 설정 루프에서 프레임이 가드에 걸려 스킵될 때 호출한다 — 이전 rAF에서
+   * 설정된 소비자 채널이 남으면 `_transientConsumerFrames`에서 빠져 드랍 시에도 해제되지
+   * 않아 오버랩이 소실된다(stale 소비자 채널 방지).
+   *
+   * @param frame - 소비자 채널을 해제할 프레임
+   * @returns 없음
+   */
+  private _clearConsumerForFrame(frame: LayoutFrameElement): void {
+    const engine = frame.engine;
+    if (engine && engine.clearTransientConsumerOverlays()) {
       for (const tf of frame.querySelectorAll<LayoutTextFrameElement>('x-layout-text-frame')) {
         tf.renderForDrag();
       }

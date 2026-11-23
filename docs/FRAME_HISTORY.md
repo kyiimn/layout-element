@@ -123,7 +123,9 @@
   `data.crossPage`)만 컨트롤러(`engine.data.crossPage` 게이트)·엔진(`isTransientConsumer`에 `_data.crossPage == null`)
   이중 배제로 span 경로(`_syncSpanForeignOverlays`)가 오버랩을 담당한다. 전환 중 프레임은 `data.crossPage` 미기입이라
   소비자 채널(phantom 제거)이 유지된다(구분자로 `crossPageSpan` 오버라이드를 쓰면 전환 중까지 배제되어 B-46이 재발 —
-  회귀 수정). 검증: `scripts/verify-cross-page-drag-consumer.mjs`(9항목).
+  회귀 수정). 또한 소비자 채널은 **프레임이 실제로 소유 면을 벗어난 경우(`state.reparentOutside` 예약)**에만 설정한다 —
+  커서만 타 면에 올라간 정적 프레임(이동 없음)에 걸면 오버랩이 커서 위치에 따라 뒤집히는 flaky가 발생한다.
+  검증: `scripts/verify-cross-page-drag-consumer.mjs`(9항목).
   설계: `docs/CROSS_PAGE_DRAG_OVERLAY.md`.
 - **§22.24~22.28/22.32/22.35 (B-id 없음)** — 오버랩 필터 단일 루틴(`overlay-filter.ts`)·렌더 z `renderZIndex`
   단조 +1 통일·인코더 z 강제 제거(z 오염)·DOM `overlayElements` 게터 6종 dead 제거·DOM 렌더 경로 z-게이트 누락 →
