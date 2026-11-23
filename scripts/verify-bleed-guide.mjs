@@ -191,7 +191,8 @@ try {
   check('S11 — 페이지 bleed round-trip 보존', roundtrip.pageBleedAfter === 3);
   check('S11 — 명시 pages 보존', roundtrip.modeAfterPages === 'pages');
 
-  // 제본(무선) 2면 스프레드 — 인접 변은 이중선(제본), 바깥 변은 점선(재단).
+  // pages(면 단위) 2면 스프레드 — 각 면이 별도 PDF 페이지이므로 4면 전부 bleed
+  // 점선을 그린다(인접 변도 bleed 경계 — §18.4).
   const bindState = () => page.evaluate(() => {
     const docEl = document.getElementById('bind-doc');
     const pages = [...docEl.querySelectorAll('x-layout-page')];
@@ -204,8 +205,8 @@ try {
   });
   const bind = await bindState();
   check('재단 바깥(좌) 변 점선 — p1 좌측 dashed', bind.p1.left === 'dashed');
-  check('내부(우) 변 가이드 없음 — p1 우측 none', bind.p1.right === 'none');
-  check('내부(좌) 변 가이드 없음 — p2 좌측 none', bind.p2.left === 'none');
+  check('인접(우) 변 점선 — p1 우측 dashed', bind.p1.right === 'dashed');
+  check('인접(좌) 변 점선 — p2 좌측 dashed', bind.p2.left === 'dashed');
   check('재단 바깥(우) 변 점선 — p2 우측 dashed', bind.p2.right === 'dashed');
 
   // pages(면 단위) 모드: 면 사이에 bleed 영역 간격(2×bleed)을 띄운다.
@@ -227,6 +228,14 @@ try {
   await page.waitForTimeout(80);
   const gapSpreads = await gapState();
   check('spreads 모드 간격 = 0 (인접)', Math.abs(gapSpreads.gapMm) < 0.3);
+
+  // spreads 모드는 접힘이므로 인접(내부) 변 bleed를 표시에서 제외한다(§18.2).
+  const bindSpreads = await bindState();
+  check('spreads 모드 접힘(우) 변 가이드 없음 — p1 우측 none', bindSpreads.p1.right === 'none');
+  check('spreads 모드 접힘(좌) 변 가이드 없음 — p2 좌측 none', bindSpreads.p2.left === 'none');
+  check('spreads 모드 바깥(좌) 변 점선 — p1 좌측 dashed', bindSpreads.p1.left === 'dashed');
+  check('spreads 모드 바깥(우) 변 점선 — p2 우측 dashed', bindSpreads.p2.right === 'dashed');
+
   // pages로 원복 — 이후 체크 영향 방지.
   await page.evaluate(() => {
     const docEl = document.getElementById('bind-doc');

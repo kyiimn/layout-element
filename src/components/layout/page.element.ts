@@ -125,6 +125,9 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    */
   private _innerBleedEdges: ReadonlyArray<'left' | 'right'> = [];
 
+  /** spreads 출력 모드 여부 (§18.6). true일 때만 인접(접힘) 변 bleed를 표시에서 클램프한다. */
+  private _spreadsMode = false;
+
   /** bleed 가이드 라인 표시 토글 (기본 false — 콘텐츠 표시는 별개). */
   private _bleedGuideVisible = false;
 
@@ -303,18 +306,19 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   /**
    * 편집 화면 표시용 유효 bleed (mm).
    *
-   * InDesign 스프레드 뷰와 동일하게 **내부(거터) 변 bleed는 표시에서 제외**한다 —
-   * 편집 중에는 내부 bleed가 보이지 않고, 단일 페이지 PDF 내보내기(pages)에서만
-   * 반대쪽 면 콘텐츠로 채워진다. `_innerBleedEdges`(문서 요소가 행·슬롯으로 판정해
-   * 주입)에 속한 변은 0으로 클램프한다. **PDF 출력 경로는 이 헬퍼를 쓰지 않는다**
-   * (pdf-gen은 내부 bleed를 보존한다 — §5.3·T7).
+   * spreads 모드에서는 InDesign 스프레드 뷰와 동일하게 **접힘(인접) 변 bleed를
+   * 표시에서 제외**한다 — 접힘은 자르지 않으므로 bleed가 없다(§18.2). pages(면
+   * 단위) 모드에서는 각 면이 별도 PDF 페이지이므로 인접 변도 bleed 경계가 존재해
+   * 4면 전부 표시한다. `_innerBleedEdges`(문서 요소가 행·슬롯으로 판정해 주입)에
+   * 속한 변은 spreads 모드에서만 0으로 클램프한다. **PDF 출력 경로는 이 헬퍼를
+   * 쓰지 않는다** (pdf-gen은 내부 bleed를 보존한다 — §5.3·T7).
    *
-   * @returns 표시용 유효 bleed 4면 (내부 변은 0)
+   * @returns 표시용 유효 bleed 4면 (spreads 모드의 접힘 변만 0)
    * @throws 없음
    */
   private _displayBleed(): { top: number; right: number; bottom: number; left: number } {
-    const isLeftInner = this._innerBleedEdges.includes('left');
-    const isRightInner = this._innerBleedEdges.includes('right');
+    const isLeftInner = this._spreadsMode && this._innerBleedEdges.includes('left');
+    const isRightInner = this._spreadsMode && this._innerBleedEdges.includes('right');
     return {
       top: this._bleedTop,
       right: isRightInner ? 0 : this._bleedRight,
@@ -1851,9 +1855,9 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    *
    * 스프레드 행 내 인접 면 쪽 변(`'left'`/`'right'`)을 문서 요소가 주입한다.
    * 이 면은 행 배치(슬롯 위치)를 알 수 없으므로 판정은 호출부가 소유한다
-   * (§3.3 `resolveEffectiveBleed`의 `innerEdges`와 동일 계약). InDesign 스프레드
-   * 뷰와 동일하게 **인접 변 bleed는 편집 표시에서 0으로 제외**한다(내부 bleed는
-   * 단일 페이지 PDF 내보내기에서만 채워진다).
+   * (§3.3 `resolveEffectiveBleed`의 `innerEdges`와 동일 계약). spreads 모드에서만
+   * 인접(접힘) 변 bleed를 표시에서 0으로 클램프한다(§18.2) — pages 모드는 각 면이
+   * 별도 PDF 페이지이므로 인접 변도 bleed 경계를 표시한다.
    *
    * @param edges - 인접(거터) 경계 방향 배열 (빈 배열이면 표시 클램프 없음)
    * @returns 없음
@@ -1863,6 +1867,21 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       && this._innerBleedEdges.every((edge, i) => edges[i] === edge);
     if (same) return;
     this._innerBleedEdges = [...edges];
+    this._refreshBleedState();
+  }
+
+  /**
+   * spreads 출력 모드 여부를 설정한다 (§18.6).
+   *
+   * spreads 모드에서만 접힘(인접) 변 bleed를 표시에서 클램프한다 — pages 모드는
+   * 각 면이 별도 PDF 페이지이므로 인접 변도 bleed 경계를 4면 전부 표시한다.
+   *
+   * @param spreads - spreads 출력 모드면 true
+   * @returns 없음
+   */
+  setSpreadsBleedMode(spreads: boolean): void {
+    if (this._spreadsMode === spreads) return;
+    this._spreadsMode = spreads;
     this._refreshBleedState();
   }
 

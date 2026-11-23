@@ -849,6 +849,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     // inner 우측 bleed + 우면의 inner 좌측 bleed(2×bleed). spreads(통짜) 모드는 접힘이라
     // 간격이 없다. 걸침 프레임의 기하·클립은 건드리지 않는다(레이아웃 간격만).
     const isPagesMode = (this._outputMode ?? 'pages') === 'pages';
+    const isSpreadsMode = this._outputMode === 'spreads';
     for (const row of rows.keys()) {
       const rowSlots = slots.filter(s => rowOfSlot(s.slot) === row);
       const gridColOf = (s: (typeof slots)[number]): number => posOfSlot(s.slot);
@@ -893,6 +894,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         if (i > 0) innerEdges.push('left');
         if (i < rowSlots.length - 1) innerEdges.push('right');
         s.en.element.setInnerBleedEdges(innerEdges);
+        s.en.element.setSpreadsBleedMode(isSpreadsMode);
       });
     }
 
