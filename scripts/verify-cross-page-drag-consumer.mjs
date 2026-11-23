@@ -11,6 +11,8 @@
  * 3. clear: 원래 A 이미지 회피로 복원.
  * 4. 소비자 대체(union 아님): 주입한 후보만 회피, 나머지 A 형제는 제외.
  * 5. clear idempotent: 미설정/재호출 시 false.
+ * 6. 전환 중(crossPageSpan) → 소비자 채널 무시 (flaky 방지).
+ * 7. 커밋된 걸침(data.crossPage) → 소비자 채널 무시 (span 오버랩 소실 방지).
  *
  * 실행: npx tsx scripts/verify-cross-page-drag-consumer.mjs
  */
@@ -129,6 +131,65 @@ console.log('3. clear idempotent');
   container.setTransientConsumerOverlays([]);
   check('clear(설정 후) → true', container.clearTransientConsumerOverlays() === true);
   check('clear(재호출) → false', container.clearTransientConsumerOverlays() === false);
+}
+
+console.log('4. 전환 중(crossPageSpan) → 소비자 채널 무시');
+{
+  const { docEngine, pageEngines } = build([
+    page(1, [textFrameData('drag-text', TEXT), imageFrameData('a-img', 30, 5)]),
+    page(2, []),
+  ]);
+  const container = docEngine.findEngineById('drag-text');
+  const text = docEngine.findEngineById('drag-text-text');
+  // 스팬 프리뷰(전환 중) 상태 재현: applyCrossPageSpan으로 _crossPageSpan 설정.
+  const override = {
+    renderRect: { left: 0, top: 0, width: 190, height: 40 },
+    spanWidthMm: 190,
+    spanHeightMm: 40,
+    totalColumns: 6,
+    ownerPageIndex: 0,
+  };
+  container.applyCrossPageSpan(override);
+  // 소비자 채널(빈 목록)을 주입해도 전환 중 프레임은 배제되어 A 이미지 회피가 유지되어야 한다.
+  container.setTransientConsumerOverlays([]);
+  pageEngines[0].refreshTextFrameOverlay(container);
+  check('전환 중: 소비자 채널 무시 → A 이미지 회피 유지', overlaySourceIds(text).includes('a-img'), overlaySourceIds(text).join(','));
+  container.applyCrossPageSpan(null);
+  container.clearTransientConsumerOverlays();
+}
+
+console.log('5. 커밋된 걸침(data.crossPage) → 소비자 채널 무시');
+{
+  const pages = [
+    page(1, [
+      { type: 'frame', id: 'span-text', left: 0, top: 0, width: 6, height: 20, zIndex: 1, crossPage: { direction: 'next', destCount: 1, destWidth: 2 }, children: { type: 'text-frame', id: 'span-text-inner', content: TEXT } },
+    ]),
+    page(2, [
+      { type: 'frame', id: 'p2-img', position: 'absolute', left: -60, top: 0, width: 120, height: 40, zIndex: 5, children: { type: 'image', id: 'p2-img-inner', url: IMG, objectFit: 'none', x: 0, y: 0, width: 120, height: 40, textWrapMode: 'frame' } },
+    ]),
+  ];
+  const docData = {
+    id: 'span-doc', pages, width: 190, height: 260, columns: 6, gap: 3,
+    pageStart: 'left', spreadPages: 2,
+    paragraphStyle: { lineGap: 1.2 }, textStyle: { fontSize: 4, fontFamily: 'Myoungjo' },
+  };
+  const pageEngines = pages.map(p => {
+    const pe = PageEngine.create(p, fontLoader, colorRegistry, 3.78);
+    pe.layout(p.children ?? []);
+    return pe;
+  });
+  const docEngine = DocumentEngine.create(docData, fontLoader, colorRegistry, 3.78);
+  docEngine.adoptPageEngines(pageEngines);
+  docEngine.crossPageSpan = true;
+  docEngine.layout();
+  const spanContainer = docEngine.findEngineById('span-text');
+  const spanText = docEngine.findEngineById('span-text-inner');
+  check('걸침 텍스트가 타 면 이미지 회피(foreign)', overlaySourceIds(spanText).includes('p2-img'), overlaySourceIds(spanText).join(','));
+  // 커밋된 걸침 프레임은 data.crossPage가 설정되어 있어 소비자 채널이 무시되어야 한다.
+  spanContainer.setTransientConsumerOverlays([]);
+  docEngine.refreshForeignOverlayPreview();
+  pageEngines[0].refreshTextFrameOverlay(spanContainer);
+  check('소비자 채널 주입 후에도 걸침 회피 유지(data.crossPage 게이트)', overlaySourceIds(spanText).includes('p2-img'), overlaySourceIds(spanText).join(','));
 }
 
 console.log('');

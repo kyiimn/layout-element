@@ -113,20 +113,26 @@
   / 안2(면 간격 0 복원 — 시각 분리 포기) / **채택안(물리 테이블 유지 + 뷰 거터만 브리지·뷰 렌더에 주입)**.
   **무변경 경로**: `buildRowTable`·인코더(`encodeSpan*`, `lineIndexAt` 제외)·`clampSpanMoveToRow`·`pageAtRowX`·
   `crossPagePrintSnippets`·pdf-gen 전체 — `viewGutterEnabled` 기본 `false`(DOM 호스트만 `true`)로 무갭 물리 유지.
-- **B-46** — 크로스페이지 드래그 중 드래그 텍스트 프레임이 소스 면(A) 이미지를 phantom 회피(빈 타깃 면에서만 발현) →
-  소비자 오버랩 문맥이 **물리 부모(A) 형제** 기준으로 남아 페이지 소속을 구분하지 않음(`overlayElements`가
-  `_parent.childFrameEngines` 소비, `checkTextWrapMm`은 순수 기하·페이지 무관) → **소비자 문맥 재스코프**:
-  `FrameEngine.setTransientConsumerOverlays`/`clearTransientConsumerOverlays` + `overlayElements`의
-  `isTransientConsumer` 분기(물리 형제/foreign 대신 주입 뷰 소비), `_applyCrossPageOverlays`가 타깃(B) 형제를
-  소스(A) 로컬로 병진(`TransientOverlay` 재사용, `dx=screenPxToMm(B.left−A.left)`) 주입 + 드래그 문단
-  `renderForDrag()`, `_clearTransientOverlay`에서 해제. **소비자 채널은 비걸침 전용** — 커밋된 걸침 프레임(선언
-  `data.crossPage`)만 컨트롤러(`engine.data.crossPage` 게이트)·엔진(`isTransientConsumer`에 `_data.crossPage == null`)
-  이중 배제로 span 경로(`_syncSpanForeignOverlays`)가 오버랩을 담당한다. 전환 중 프레임은 `data.crossPage` 미기입이라
-  소비자 채널(phantom 제거)이 유지된다(구분자로 `crossPageSpan` 오버라이드를 쓰면 전환 중까지 배제되어 B-46이 재발 —
-  회귀 수정). 또한 소비자 채널은 **프레임이 실제로 소유 면을 벗어난 경우(`state.reparentOutside` 예약)**에만 설정한다 —
-  커서만 타 면에 올라간 정적 프레임(이동 없음)에 걸면 오버랩이 커서 위치에 따라 뒤집히는 flaky가 발생한다.
-  검증: `scripts/verify-cross-page-drag-consumer.mjs`(9항목).
-  설계: `docs/CROSS_PAGE_DRAG_OVERLAY.md`.
+- **B-46** — 크로스페이지 드래그 중 드래그 텍스트 프레임이 소스 면(A) 이미지를 phantom 회피(빈 타깃 면에서만 발현).
+  **근본 원인**: 소비자 오버랩 문맥이 **물리 부모(A) 형제** 기준으로 남아 페이지 소속을 구분하지 않음(`overlayElements`가
+  `_parent.childFrameEngines` 소비, `checkTextWrapMm`은 순수 기하·페이지 무관).
+  **핵심 수정 — 소비자 문맥 재스코프**: `FrameEngine.setTransientConsumerOverlays`/`clearTransientConsumerOverlays` +
+  `overlayElements`의 `isTransientConsumer` 분기(물리 형제/foreign 대신 주입 뷰 소비), `_applyCrossPageOverlays`가
+  타깃(B) 형제를 소스(A) 로컬로 병진(`TransientOverlay` 재사용, `dx=screenPxToMm(B.left−A.left)`) 주입 + 드래그 문단
+  `renderForDrag()`, `_clearTransientOverlay`에서 해제. **소비자 채널 = "바깥 분기"(비걸침 프레임이 실제로 소유 면을
+  벗어난 경우) 전용**이며, 다음 3중 게이트로 배제한다(각각 회귀 수정 이력):
+  1. **걸침 배제**: 커밋된 걸침(선언 `data.crossPage`)·전환 중(스팬 프리뷰 `crossPageSpan`) 프레임은 span 경로
+     (`_syncSpanForeignOverlays`)가 오버랩을 담당 → 컨트롤러 `data.crossPage || crossPageSpan` 게이트 + 엔진
+     `isTransientConsumer`에 `_data.crossPage == null && _crossPageSpan === null`. 소비자 채널이 span 오버랩을
+     덮어쓰는 회귀 방지(구분자로 `data.crossPage`만 쓰면 전환 중 프레임이 소비자 채널에 걸려 span 오버랩 소실).
+  2. **flaky 배제**: 커서만 타 면에 올라간 정적 프레임(이동 없음)은 엔진 위치가 stale하지 않으므로
+     `state.reparentOutside` 예약이 없음 → 배제. 커서 위치(`cross.active`)로 소비자 채널을 걸면 오버랩이 커서 위치에
+     따라 뒤집히는 flaky 발생(진단 로그로 확정: `_applyCrossPageOverlays`/`_clearTransientConsumerOverlays`가
+     커서 플립마다 소비자 채널 설정/해제 반복).
+  3. **복귀 소실 방지**: 가드로 스킵된 프레임의 stale 소비자 채널을 `_clearConsumerForFrame`으로 즉시 해제 — 바깥
+     분기→스팬 프리뷰 전환 시 소비자 채널이 `_transientConsumerFrames`에서 빠져 드랍 시에도 해제되지 않아 오버랩이
+     소실되는 회귀 방지.
+  검증: `scripts/verify-cross-page-drag-consumer.mjs`. 설계: `docs/CROSS_PAGE_DRAG_OVERLAY.md`.
 - **§22.24~22.28/22.32/22.35 (B-id 없음)** — 오버랩 필터 단일 루틴(`overlay-filter.ts`)·렌더 z `renderZIndex`
   단조 +1 통일·인코더 z 강제 제거(z 오염)·DOM `overlayElements` 게터 6종 dead 제거·DOM 렌더 경로 z-게이트 누락 →
   `PageEngine.refreshTextFrameOverlay` 단일 소스.
