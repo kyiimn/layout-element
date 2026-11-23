@@ -1321,6 +1321,7 @@ overlay_shape_in_para_frame = rel · overlay_absRect → 볼록 사각형
 | **거터 Fᵢ** | 인접 슬롯 폴드 i의 접합부. rev 7 연속 공간에서는 콘텐츠 기하에 **주입되지 않는다**(인쇄 물리 경계 클립이 유일한 면 분리 지점 — § 14.9) |
 | **소유-로컬 mm** | 소유 면 좌상단 원점. 기존 페이지 절대 좌표와 동일 |
 | **행-로컬 mm** | 행의 슬롯 0 좌상단 원점(`colStarts[pos]`). 면 j 로컬 `x′ = x − leftMm(j)`. **편집 서비스의 기본 좌표계** |
+| **뷰 거터(view gutter)** | pages 출력 모드에서 편집 화면의 인접 면 사이 시각 간격(`pairGutterMm` = 좌 bleedRight + 우 bleedLeft). **뷰 좌표계에만 존재** — 물리(데이터·인코더·인쇄)는 무갭 유지 |
 | **렌더 사각형** | 소유-로컬에서 프레임이 실제 페인트되는 사각형(회전 프레임은 선언 사각형 + 회전) |
 
 **행·슬롯 배치 공식** (`LayoutDocumentElement._layoutPageOrder`와 100% 일치 — `verify-row-table.mjs`가 드리프트를 단언):
@@ -1328,7 +1329,8 @@ overlay_shape_in_para_frame = rel · overlay_absRect → 볼록 사각형
 - `spread = Math.max(1, docMeta.spread || 1)`, `docWidth = docMeta.width`, `lead = (docMeta.pageStart ?? 'right') === 'left' ? 0 : spread − 1`.
 - 유효 `pageNumber`(`resolvePageEffectiveNumbers` — auto는 배열 순서 커서, explicit은 그 값)에 대해 `slot = (pageNumber − 1) + lead`, `row = floor(slot / spread)`, `pos = slot % spread`.
 - 슬롯 컬럼 폭(pitch) = 해당 슬롯 면 폭 `Math.max(docWidth, page.width || docWidth)`(빈 슬롯이면 `docWidth`).
-- `leftMm(page) = colStarts[pos] = Σ pitch(c < pos)`. 같은 행 면 i, j (j ≥ i) 사이 오프셋 `offset(i→j) = leftMm(j) − leftMm(i)` — `pageStart: 'right'` 0행 빈 슬롯에서도 DOM `page.style.left` 차이와 오차 0.
+- `leftMm(page) = colStarts[pos] = Σ pitch(c < pos)` — **물리 행-로컬 좌측(무갭)**. 같은 행 면 i, j (j ≥ i) 사이 오프셋 `offset(i→j) = leftMm(j) − leftMm(i)` — `pageStart: 'right'` 0행 빈 슬롯에서도 DOM `page.style.left` 차이와 오차 0.
+- **뷰/물리 분리(span-view-geometry.md)**: `_layoutPageOrder`의 DOM `colStarts`는 pages 모드에서 인접 면 사이에 bleed 거터를 더해 **뷰** 좌표가 되고, `buildRowTable`의 `leftMm`은 무갭 **물리**다. 변환은 `buildRowGutters`(행별 `RowGutters`)·`viewXToPhysicalX`·`physicalXToViewX`·`pageViewLeftMm`이 담당하며, 편집 브리지(px↔mm)와 편집기 스팬 렌더(`resolveCrossPage(gutters?)`, `DocumentEngine.viewGutterEnabled` — DOM 호스트만 `true`)만 뷰를 소비한다. 저장 데이터·인코더·`crossPagePrintSnippets`·`pdf-gen`은 무갭 물리 유지.
 - **선행 빈 행 비소비**: 첫 행(`lastRow === -1`)은 `skipped = 0`으로 계산한다 — `skipped = lastRow === -1 ? 0 : row - (lastRow + 1)`. 따라서 `pageNumber`가 1보다 큰 단일 면(예: 3면 → `pageNumber: 3`)도 선행 갭만큼 아래로 밀리지 않고 문서 상단(top 0)에 놓인다. `pageNumber`가 없는 문서는 `rowOfSlot(1) = 0`이라 기존 배치가 변하지 않는다. (구현: `LayoutDocumentElement._layoutPageOrder` — JSDoc과 코드의 단일 계약.)
 
 ### 14.2 데이터 모델 — descriptor(선언형) + 레지스트리(파생)
@@ -1384,10 +1386,12 @@ type CrossPageInboundEntry = {
 ### 14.4 해석기 (`resolveCrossPage` — `src/engine/cross-page-span.ts`)
 
 ```ts
-resolveCrossPage(docMeta, pages, ownerPageIndex, frameData, isTopLevelOnPage = true): CrossPageResolution | null
+resolveCrossPage(docMeta, pages, ownerPageIndex, frameData, isTopLevelOnPage = true, gutters?: RowGutters): CrossPageResolution | null
 // CrossPageResolution = { pageNumbers, pageIndices, offsets, renderRect, spanWidthMm,
 //                          totalColumns?, ownerPageNumber, ownerPageIndex }
 ```
+
+- **`gutters?` (선택)**: `buildRowGutters` 산출물. 전달하면 `spanWidthMm`·`offsets`가 소유 면 ↔ 종착 면 누적 거터 차이를 더해 **뷰** 기준이 된다(걸침면 단 경계 정렬·foreign overlay 정합). 생략(기본 `undefined`)이면 무갭 물리 — `pdf-gen`·Node 인쇄 경로는 항상 생략한다.
 
 - **축정렬 기하**(descriptor 경로): static `startLocalMm = G₀.columnCoords[left].x1`(coords는 패딩 포함 좌표 — 이중 가산 금지), `endLocalMm = Gₙ.columnCoords[destWidth − 1].x2`, `spanWidthMm = (Eₙ.leftMm − E₀.leftMm) + endLocalMm − startLocalMm`. 수직 `topMm = coords[left].y1 + top·lineHeight`, `heightMm = height·lineHeight − (lineHeight − baselineHeight)`(RULES.md § 1.8 — 마지막 라인 lineGap 제외). absolute `startLocalMm = relLeft 규약`(프레임 자체 `paddingLeft + left` — 페이지 그리드 패딩과 이중 가산 금지), 끝 면 폭 `destWidthMm` 클램프 `[1, editableWidth]`.
 - **연속 균등 단 (rev 7)**: 스팬 프레임의 내부 그리드는 렌더 사각형을 **하나의 연속 사각형**로 취급한다 — 면 경계 거터·면별 단폭은 콘텐츠 기하에서 완전히 제거된다(C-2 기하 레벨). `FrameEngine._spanGridOptions(span)`이 그리드 구성의 단일 소스다:
@@ -1466,8 +1470,9 @@ thread 엔진/자동 체인 스플리터는 **변경 금지** — 걸침 텍스�
 
 | 파일 | 역할 |
 |---|---|
-| `src/engine/cross-page-geometry.ts` | `SpanGeometryService` — 행 테이블·4경로 인코더·스냅 (§ 14.3) |
-| `src/engine/cross-page-span.ts` | `resolveCrossPage`·소거 규칙·`CrossPageInboundEntry` (§ 14.4) |
+| `src/engine/cross-page-geometry.ts` | `SpanGeometryService` — 행 테이블·4경로 인코더·스냅·`RowGutters`(`buildRowGutters`·`viewXToPhysicalX`·`physicalXToViewX`·`pageViewLeftMm`) (§ 14.3) |
+| `src/engine/cross-page-span.ts` | `resolveCrossPage(gutters?)`·소거 규칙·`CrossPageInboundEntry` (§ 14.4) |
+| `src/engine/bleed.ts` | `resolveEffectiveBleed`·`pairGutterMm`(뷰 거터 단일 소스 — § 14.1) |
 | `src/engine/document-engine.ts` | `_resolveCrossPage` 파이프라인·`_buildForeignOverlays`·`_syncSpanForeignOverlays`·`refreshForeignOverlayPreview`·`crossPagePrintSnippets` (§ 14.5·14.8·14.9) |
 | `src/engine/page-engine.ts` | `crossPageInbound` 레지스트리·`setForeignOverlays`·`refreshTextFrameOverlay`·printPostData 스팬 분리 (§ 14.8·14.9) |
 | `src/engine/frame-engine.ts` | `applyCrossPageSpan`·`_spanGridOptions`/`activeSpanGridOptions`·`renderZIndex`·`overlayElements` 게이트웨이·`_declaredTextGeometry` 가드·`_transientSizeOverride`·`_spanForeignOverlays`/`clearSpanForeignOverlays` (§ 14.7·14.8) |

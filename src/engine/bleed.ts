@@ -14,6 +14,9 @@
 
 import type { PageData } from "@/types";
 
+/** bleed 필드만 읽는 소스 — `PageData` 전체 없이 유효 bleed를 해석할 수 있는 최소 형. */
+export type BleedSource = Pick<PageData, 'bleedTop' | 'bleedRight' | 'bleedBottom' | 'bleedLeft'>;
+
 /**
  * 한 면의 유효 bleed 4면을 반환한다 (mm).
  *
@@ -39,7 +42,7 @@ import type { PageData } from "@/types";
  * // → { top: 0, right: 3, bottom: 0, left: 0 }
  */
 export const resolveEffectiveBleed = (
-  page: PageData,
+  page: BleedSource,
   options?: { spreadsMode?: boolean; innerEdges?: ('left' | 'right')[] },
 ): { top: number; right: number; bottom: number; left: number } => {
   const clamp = (value: number | undefined): number =>
@@ -68,4 +71,39 @@ export const resolveEffectiveBleed = (
   }
 
   return { top, right, bottom, left };
+};
+
+/**
+ * pages 출력 모드에서 인접 두 면 사이의 뷰 거터(mm)를 산출한다.
+ *
+ * 각 면이 trim+bleed 박스를 가진 별도 PDF 페이지가 되는 pages 모드에서는 편집 화면의
+ * 면 간 간격이 좌면의 우측 bleed + 우면의 좌측 bleed(비대칭 허용)다. spreads 모드는
+ * 접힘이므로 간격이 없다(0). 바깥 좌우 변·상하 bleed는 이 계산에 등장하지 않는다 —
+ * 면 원점을 밀지 않고 바깥으로 넘치므로 뷰 거터에 관여하지 않는다.
+ *
+ * 이 함수가 `_layoutPageOrder`(DOM 배치)와 `buildRowGutters`(§4.2) 양쪽의 유일한
+ * 거터 산출 경로다 — 두 경로의 값 발산을 구조적으로 봉쇄한다.
+ *
+ * @param left - 좌측 면의 bleed 데이터 (유효 bleed는 `resolveEffectiveBleed`가 해석)
+ * @param right - 우측 면의 bleed 데이터
+ * @param outputMode - 문서 출력 모드. undefined면 'pages' (DocumentData.outputMode 계약)
+ * @returns 뷰 거터(mm). spreads 모드 또는 bleed 0이면 0. 항상 0 이상
+ * @throws 없음 — 음수·비숫자는 `resolveEffectiveBleed`가 0으로 클램프한다
+ *
+ * @example
+ * ```ts
+ * // pages 모드 — 좌면 bleedRight 3mm + 우면 bleedLeft 2mm (비대칭)
+ * pairGutterMm({ bleedRight: 3 }, { bleedLeft: 2 }, 'pages');  // → 5
+ * // spreads 모드 — 접힘: 간격 없음
+ * pairGutterMm({ bleedRight: 3 }, { bleedLeft: 2 }, 'spreads'); // → 0
+ * ```
+ */
+export const pairGutterMm = (
+  left: BleedSource,
+  right: BleedSource,
+  outputMode: 'pages' | 'spreads' | undefined,
+): number => {
+  if ((outputMode ?? 'pages') !== 'pages') return 0;
+  const gap = resolveEffectiveBleed(left).right + resolveEffectiveBleed(right).left;
+  return gap > 0 ? gap : 0;
 };

@@ -7,7 +7,7 @@ import { LayoutTextFrameElement } from "./text-frame.element";
 import type { LayoutFrameElement } from "./frame.element";
 import { EditManager } from "@/edit/edit-manager";
 import type { EditManagerHost } from "@/edit/edit-manager-host";
-import { DocumentEngine, PageEngine, resolvePageEffectiveNumbers } from "@/engine";
+import { DocumentEngine, PageEngine, pairGutterMm, resolvePageEffectiveNumbers } from "@/engine";
 import type { FontLoaderEngine, ColorRegistryEngine } from "@/engine";
 import { collectStoryFrameIds } from "@/engine";
 import { FontLoader } from "@/resource/font-loader";
@@ -308,6 +308,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         this._ppm,
       );
       this._engine.crossPageSpan = this._crossPageSpan;
+      this._engine.viewGutterEnabled = true;
     } else {
       const existingLockups = this._engine.lockups;
       this._engine.data = docData;
@@ -863,8 +864,12 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         if (isPagesMode && c < spread - 1) {
           const leftEl = pageInCol(c)?.en.element;
           const rightEl = pageInCol(c + 1)?.en.element;
-          if (leftEl && rightEl) {
-            const gap = (leftEl.bleedRight ?? 0) + (rightEl.bleedLeft ?? 0);
+          // 거터 단일 소스 — `pairGutterMm`(engine/bleed.ts). 엔진 데이터(PageData)를
+          // 경유해 기하(buildRowGutters)와 동일한 값을 보장한다. 엔진 미준비면 간격 없음.
+          const leftData = leftEl?.engine?.data;
+          const rightData = rightEl?.engine?.data;
+          if (leftData && rightData) {
+            const gap = pairGutterMm(leftData, rightData, this._outputMode);
             if (gap > 0) acc += gap;
           }
         }
@@ -1551,6 +1556,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
           this._ppm,
         );
         this._engine.crossPageSpan = this._crossPageSpan;
+        this._engine.viewGutterEnabled = true;
       } else {
         this._engine.data = docData;
         this._engine.ppm = this._ppm;

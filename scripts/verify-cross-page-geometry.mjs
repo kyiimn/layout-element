@@ -12,9 +12,13 @@
  */
 import {
   buildRowTable,
+  buildRowGutters,
   rowPagesOf,
   pageAtRowX,
   normalizeRect,
+  viewXToPhysicalX,
+  physicalXToViewX,
+  pageViewLeftMm,
   encodeSpanInsert,
   encodeSpanResizeRight,
   encodeSpanResizeLeft,
@@ -24,6 +28,7 @@ import {
   clampRectToRow,
   clampSpanMoveToRow,
 } from '../src/engine/cross-page-geometry.ts';
+import { pairGutterMm } from '../src/engine/bleed.ts';
 import { resolveCrossPage } from '../src/engine/cross-page-span.ts';
 import { GridCalculatorEngine } from '../src/engine/grid-calculator-engine.ts';
 
@@ -782,6 +787,60 @@ console.log('18. docMeta 스타일 정규화 패리티 — undefined ≡ {} (B-3
     spanWidthMm: r.spanWidthMm, totalColumns: r.totalColumns, pageIndices: r.pageIndices,
   });
   check('resolveCrossPage undefined 스타일 ≡ {} 스타일 (해석 기하 동일)', resStrip(resUndef) === resStrip(resEmpty), `undef=${resStrip(resUndef)?.length ?? 0}B empty=${resStrip(resEmpty)?.length ?? 0}B`);
+}
+
+// 19. 뷰/물리 거터 정합 (span-view-geometry.md §6.2)
+{
+  console.log('19. 뷰 거터 좌표 변환·왕복 불변');
+  const p1 = { ...page(1, 6, 3, 10), bleedRight: 3 };
+  const p2 = { ...page(2, 6, 3, 10), bleedLeft: 2 };
+  const table = buildRowTable(docMeta, [p1, p2]);
+  const row = rowPagesOf(table, 1);
+  const gutters = buildRowGutters(row, 'pages');
+
+  check('pairGutterMm(비대칭 3+2) = 5', near(pairGutterMm(p1, p2, 'pages'), 5));
+  check('buildRowGutters cum = [0,5]', JSON.stringify([...gutters.cum]) === '[0,5]');
+
+  // 뷰 좌표: 면0=[0,190], 거터=(190,195), 면1=[195,385]
+  const fold = row[1].leftMm + 0.02 + 1e-3; // 190.021
+  check('viewXToPhysicalX 면0 내부(50) = 50', near(viewXToPhysicalX(row, gutters, 50), 50));
+  check('viewXToPhysicalX 거터 내부(192) → 단조 폴딩', near(viewXToPhysicalX(row, gutters, 192), fold));
+  check('viewXToPhysicalX 면1 좌단(195) → 폴딩 + pageAtRowX 면2', pageAtRowX(row, viewXToPhysicalX(row, gutters, 195))?.pageNumber === 2);
+  check('viewXToPhysicalX 면1 내부(196) = 191', near(viewXToPhysicalX(row, gutters, 196), 191));
+
+  // 단조성 스위프
+  let prev = -Infinity;
+  let monotone = true;
+  for (let x = 0; x <= 390; x += 0.5) {
+    const v = viewXToPhysicalX(row, gutters, x);
+    if (v < prev) { monotone = false; break; }
+    prev = v;
+  }
+  check('viewXToPhysicalX 단조성 스위프', monotone);
+
+  // 왕복 항등(면 내부)
+  let roundtrip = true;
+  for (const x of [50, 150, 250, 350]) {
+    if (!near(physicalXToViewX(row, gutters, viewXToPhysicalX(row, gutters, x)), x)) { roundtrip = false; break; }
+  }
+  check('왕복 항등(면 내부)', roundtrip);
+
+  // pageViewLeftMm = leftMm + cum
+  check('pageViewLeftMm(면1) = 195', near(pageViewLeftMm(row, gutters, 1), 195));
+
+  // resolveCrossPage(gutters) — 스팬 폭에 거터 반영
+  const spanData = {
+    type: 'frame', left: 0, top: 0, width: 100, height: 20, zIndex: 1,
+    position: 'absolute', paddingLeft: 0, paddingTop: 0,
+    crossPage: { direction: 'next', destCount: 1, destWidthMm: 60 },
+  };
+  const resPhys = resolveCrossPage(docMeta, [p1, p2], 0, spanData, true);
+  const resView = resolveCrossPage(docMeta, [p1, p2], 0, spanData, true, gutters);
+  // spanWidthMm = (E1.leftMm − E0.leftMm) + endLocalMm − startLocalMm
+  // = (190 − 0) + (contentLeft 10 + destWidthMm 60) − 0 = 260 (물리) / +5 = 265 (뷰)
+  check('resolveCrossPage 무갭 spanWidthMm = 260', resPhys && near(resPhys.spanWidthMm, 260));
+  check('resolveCrossPage(gutters) spanWidthMm = 265 (+거터)', resView && near(resView.spanWidthMm, 265));
+  check('offsets[1] 뷰 = 195 (무갭 190)', resPhys && near(resPhys.offsets[1], 190) && resView && near(resView.offsets[1], 195));
 }
 
 console.log('');

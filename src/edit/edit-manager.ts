@@ -1,5 +1,5 @@
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
-import { DocumentEngine, TextFrameEngine, findStoryFrameSlot, linkStoryFrames, splitStory, unlinkStoryFrame } from "@/engine";
+import { DocumentEngine, TextFrameEngine, pairGutterMm, findStoryFrameSlot, linkStoryFrames, splitStory, unlinkStoryFrame } from "@/engine";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutFrameElement } from "@/components/layout/frame.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
@@ -428,11 +428,33 @@ export class EditManager {
     // 기하학적 폴백 — 드래그 중인 프레임(transform으로 커서를 따라감)이 지점을
     // 가리면 히트 스택에 타 페이지가 나타나지 않고 소속 페이지 조상만 남는다.
     // rect containment로 지점을 포함하는 페이지를 찾아 가림을 무력화한다.
-    const pages = this._pageEl.querySelectorAll<LayoutPageElement>('x-layout-page');
-    for (const page of pages) {
-      const rect = page.getBoundingClientRect();
+    // 전 페이지 rect를 1회만 측정해 포함 검사·거터 폴백이 강제 리플로우를 공유한다.
+    const pageRects = [...this._pageEl.querySelectorAll<LayoutPageElement>('x-layout-page')]
+      .map((page) => ({ page, rect: page.getBoundingClientRect() }));
+    for (const { page, rect } of pageRects) {
       if (clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom) {
         return page;
+      }
+    }
+    // pages 모드 bleed 거터 폴백(§4.5b, I-3) — 인접 두 면 사이 bleed 간격에 커서가
+    // 위치하면 rect 포함 검사는 어느 면에도 속하지 않아 null을 반환한다. 기하 변환
+    // 불변식(I-3: 거터는 우측 면 소속)과 일치하도록 우측 면으로 해석한다.
+    const outputMode = this._storyEngine?.data.outputMode ?? 'pages';
+    if (outputMode === 'pages') {
+      const gutterPages = pageRects
+        .filter(({ rect: r }) => clientY >= r.top && clientY <= r.bottom)
+        .sort((a, b) => a.rect.left - b.rect.left);
+      const tolMm = this.screenDeltaToMm(2);
+      for (let i = 0; i + 1 < gutterPages.length; i++) {
+        const { page: leftPage, rect: leftRect } = gutterPages[i];
+        const { page: rightPage, rect: rightRect } = gutterPages[i + 1];
+        if (!(leftRect.right < clientX && clientX < rightRect.left)) continue;
+        const leftData = leftPage.engine?.data;
+        const rightData = rightPage.engine?.data;
+        if (!leftData || !rightData) continue;
+        const expectedGapMm = pairGutterMm(leftData, rightData, outputMode);
+        const gapMm = this.screenDeltaToMm(rightRect.left - leftRect.right);
+        if (Math.abs(gapMm - expectedGapMm) <= tolMm) return rightPage;
       }
     }
     return null;
@@ -451,13 +473,13 @@ export class EditManager {
    */
   private get _storyEngine(): DocumentEngine | undefined {
     // 루트 자체가 문서 요소일 수 있다 (문서가 EditManager를 소유하는 경우).
-    // 문서 식별은 duck-typing `type === 'document'`가 아닌 isDocumentHost 계약으로
-    // 정식화한다 (E-1) — host 인터페이스에 문서 식별 메서드가 없으면 이 우회
-    // 판정이 계약 밖 구조 지식으로 남는다.
+    // 문서 식별은 duck-typing `type === 'document'`가 아닌 EditManagerHost의
+    // isDocumentHost/engine 계약으로 정식화한다 (E-1).
     let el: Element | null = this._pageEl;
     while (el) {
-      if ((el as unknown as { isDocumentHost?: () => boolean }).isDocumentHost?.() === true) {
-        return (el as unknown as { engine?: DocumentEngine }).engine;
+      const host = el as Partial<EditManagerHost>;
+      if (host.isDocumentHost?.() === true) {
+        return host.engine as DocumentEngine | undefined;
       }
       el = el.parentElement;
     }

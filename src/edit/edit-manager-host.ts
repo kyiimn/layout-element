@@ -21,6 +21,8 @@
  * @file src/edit/edit-manager-host.ts
  */
 
+import type { DocumentEngine, PageEngine } from "@/engine";
+
 /**
  * EditManager가 호스트 요소에 요구하는 표면 (page/document 공통).
  *
@@ -38,4 +40,8 @@ export interface EditManagerHost {
   readonly ppm: number;
   /** 전역 기본 가이드 표시 토글 (문서/페이지 요소가 소유) */
   visibleGuide: boolean;
+  /** 문서 루트 호스트 식별 계약 (E-1: document=true, page=false) */
+  isDocumentHost?(): boolean;
+  /** 호스트가 소유한 레이아웃 엔진 (`DocumentEngine` 또는 `PageEngine`) */
+  readonly engine?: DocumentEngine | PageEngine;
 }

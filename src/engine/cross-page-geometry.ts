@@ -21,6 +21,7 @@
 import type { CrossPageDescriptor, FrameData, PageData, ParagraphStyle, TextStyle } from "@/types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { resolvePageEffectiveNumbers } from "./page-order";
+import { pairGutterMm } from "./bleed";
 
 /** 면-로컬 또는 행-로컬 mm 사각형. */
 export type CrossPageRect = { left: number; top: number; width: number; height: number };
@@ -58,7 +59,7 @@ export interface RowPageEntry {
   row: number;
   /** 행 내 슬롯 위치(0 .. spread-1) */
   pos: number;
-  /** 행-로컬 좌측(= `_layoutPageOrder`의 colStarts[pos]) */
+  /** 물리 행-로컬 좌측. `_layoutPageOrder`의 뷰 colStarts에서 누적 거터(`buildRowGutters`)를 뺀 값 — span-view-geometry.md §2.2 */
   leftMm: number;
   /** 행 내 상단 오프셋 — 행 내 상단 정렬이므로 항상 0 */
   topMm: number;
@@ -202,6 +203,145 @@ export function pageAtRowX(rowPages: RowPageEntry[], xMm: number): RowPageEntry 
   return null;
 }
 
+/**
+ * 스프레드 행의 뷰 거터 테이블 — 뷰↔물리 x 변환의 단일 소스 (§2.2 뷰 모델).
+ *
+ * `rowPages`는 pos 오름차순(`rowPagesOf` 산출물)을 전제한다.
+ */
+export interface RowGutters {
+  /** pair[i] = rowPages[i]와 rowPages[i+1] 사이 뷰 거터(mm). 슬롯이 비인접(pos 차이 > 1)이면 0 */
+  readonly pair: readonly number[];
+  /** cum[i] = rowPages[i] 왼쪽 누적 거터(mm). cum[0] = 0, cum[i+1] = cum[i] + pair[i] */
+  readonly cum: readonly number[];
+}
+
+/**
+ * 행의 면 엔트리에서 뷰 거터 테이블을 구축한다.
+ *
+ * 거터는 점유 칼럼이 **인접**(pos 차이 1)한 쌍에만 존재한다 — `_layoutPageOrder`의
+ * 간격 반영 조건과 동일하다(빈 슬롯에는 거터가 없다). 값 산출은 `pairGutterMm`
+ * 단일 소스(§4.1)를 소비한다.
+ *
+ * @param rowPages - pos 오름차순 행 면 엔트리
+ * @param outputMode - 문서 출력 모드 (undefined → 'pages')
+ * @returns 거터 테이블. rowPages 길이 1이면 pair 빈 배열·cum [0]
+ * @throws 없음
+ */
+export const buildRowGutters = (
+  rowPages: ReadonlyArray<RowPageEntry>,
+  outputMode: 'pages' | 'spreads' | undefined,
+): RowGutters => {
+  const pair: number[] = [];
+  const cum: number[] = [0];
+  for (let i = 0; i + 1 < rowPages.length; i++) {
+    const adjacent = rowPages[i + 1].pos === rowPages[i].pos + 1;
+    const g = adjacent
+      ? pairGutterMm(rowPages[i].pageData, rowPages[i + 1].pageData, outputMode)
+      : 0;
+    pair.push(g);
+    cum.push(cum[i] + g);
+  }
+  return { pair, cum };
+};
+
+/**
+ * 뷰 행-로컬 x(mm)를 물리 행-로컬 x(mm)로 단조 변환한다 (뷰 → 물리).
+ *
+ * 각 인접 면 쌍 `(i, i+1)`에 `gap > 0`인 거터가 있을 때:
+ * - 면 `i` 우단 허용오차 이하(`viewXMm <= viewRight_i + EPS`): `cum[i]`만 차감해 면 `i`에 남긴다.
+ * - 거터 내부 `(viewRight_i + EPS, nextViewLeft + EPS]` 구간(면 `i+1` 뷰 좌단 경계밴드 포함):
+ *   단순 `viewXMm - cum[i+1]`은 `[leftMm[i+1] - EPS, leftMm[i+1]]`을 만들어 `pageAtRowX`가
+ *   좌측 면 `i`로 역전 판정하고 값도 뒤로 뛴다. 이를 막기 위해 물리 `rowPages[i+1].leftMm + EPS + 1e-3`
+ *   으로 단조 폴딩(I-3)한다 — 항상 `pageAtRowX`가 면 `i+1`을 반환하고 비감소 단조성이 보장된다.
+ * - `gap <= 0`인 쌍은 거터가 없으므로 건너뛴다(`bleed = 0` / `'spreads'`에서 입력 그대로 반환).
+ *
+ * @param rowPages - pos 오름차순 행 면 엔트리
+ * @param gutters - `buildRowGutters` 산출물
+ * @param viewXMm - 뷰 행-로컬 x (mm)
+ * @returns 물리 행-로컬 x (mm). rowPages가 비면 입력을 그대로 반환
+ * @throws 없음
+ *
+ * @example
+ * ```ts
+ * // 2면(각 190mm, 물리 인접), pages 모드, 거터 5mm: 뷰 면0=[0,190], 거터=(190,195), 뷰 면1=[195,385]
+ * // 뷰 100(면0 내부) → 물리 100
+ * // 뷰 190(면0 우단) → 물리 190 (`pageAtRowX` → 면0)
+ * // 뷰 192(거터 내부) → 물리 190.021 (`rowPages[1].leftMm + EPS + 1e-3`, `pageAtRowX` → 면1, 단조 폴딩)
+ * // 뷰 195(면1 좌단) → 물리 190.021 (`pageAtRowX` → 면1, 경계 역전 없음)
+ * // 뷰 196(면1 내부) → 물리 191
+ * ```
+ */
+export const viewXToPhysicalX = (
+  rowPages: ReadonlyArray<RowPageEntry>,
+  gutters: RowGutters,
+  viewXMm: number,
+): number => {
+  if (rowPages.length === 0) return viewXMm;
+  for (let i = 0; i + 1 < rowPages.length; i++) {
+    const gap = gutters.pair[i] ?? 0;
+    if (gap <= 0) continue;
+    const viewRight_i = rowPages[i].leftMm + gutters.cum[i] + rowPages[i].widthMm;
+    if (viewXMm <= viewRight_i + EPS) {
+      return viewXMm - gutters.cum[i];
+    }
+    const nextPhysFold = rowPages[i + 1].leftMm + EPS + 1e-3;
+    const shiftedNext = viewXMm - gutters.cum[i + 1];
+    if (shiftedNext <= nextPhysFold) {
+      return nextPhysFold;
+    }
+  }
+  return viewXMm - (gutters.cum[rowPages.length - 1] ?? 0);
+};
+
+/**
+ * 물리 행-로컬 x(mm)를 뷰 행-로컬 x(mm)로 변환한다 (물리 → 뷰).
+ *
+ * 물리 지점이 속한(또는 좌측 최근) 면의 누적 거터를 더한다. 물리 공간에 거터 구멍이
+ * 없으므로 이 변환은 단사(monotone step)다. 특정 `pageIndex`의 정확한 뷰 좌단은
+ * `EPS` 모호성이 없는 `pageViewLeftMm`을 우선 사용한다.
+ *
+ * @param rowPages - pos 오름차순 행 면 엔트리
+ * @param gutters - `buildRowGutters` 산출물
+ * @param physicalXMm - 물리 행-로컬 x (mm)
+ * @returns 뷰 행-로컬 x (mm). rowPages가 비면 입력을 그대로 반환
+ * @throws 없음
+ */
+export const physicalXToViewX = (
+  rowPages: ReadonlyArray<RowPageEntry>,
+  gutters: RowGutters,
+  physicalXMm: number,
+): number => {
+  if (rowPages.length === 0) return physicalXMm;
+  let k = 0;
+  for (let i = 0; i < rowPages.length; i++) {
+    if (physicalXMm >= rowPages[i].leftMm - EPS) k = i;
+    else break;
+  }
+  return physicalXMm + gutters.cum[k];
+};
+
+/**
+ * 특정 `pageIndex` 면의 뷰 행-로컬 좌단 x(mm)를 반환한다 (`leftMm + cum[k]`).
+ *
+ * `physicalXToViewX`와 달리 경계 허용오차(`EPS`) 없이 면 인덱스로 직접 조회하므로,
+ * 프리뷰 `offsetMm` 및 삽입 원점 계산에서 오인식이 없다.
+ *
+ * @param rowPages - pos 오름차순 행 면 엔트리
+ * @param gutters - `buildRowGutters` 산출물
+ * @param pageIndex - 조회할 0-based 페이지 인덱스
+ * @returns 뷰 행-로컬 좌단 x(mm). 행에 없으면 0
+ * @throws 없음
+ */
+export const pageViewLeftMm = (
+  rowPages: ReadonlyArray<RowPageEntry>,
+  gutters: RowGutters,
+  pageIndex: number,
+): number => {
+  const k = rowPages.findIndex(e => e.pageIndex === pageIndex);
+  if (k < 0) return 0;
+  return rowPages[k].leftMm + (gutters.cum[k] ?? 0);
+};
+
 /** 사각형을 좌상단 기준으로 정규화한다(상방향/좌방향 드래그 부정합 봉쇄). */
 export function normalizeRect(rect: CrossPageRect): CrossPageRect {
   const left = Math.min(rect.left, rect.left + rect.width);
@@ -231,7 +371,7 @@ function columnCountUntil(gc: GridCalculatorEngine, localRight: number): number 
 
 function lineIndexAt(gc: GridCalculatorEngine, localY: number): number {
   if (gc.lineHeight <= 0) return 0;
-  return Math.max(0, Math.floor((localY - (gc.columnCoords[0]?.y1 ?? 0)) / gc.lineHeight + EPS));
+  return Math.max(0, Math.round((localY - (gc.columnCoords[0]?.y1 ?? 0)) / gc.lineHeight));
 }
 
 function lineCountFor(gc: GridCalculatorEngine, rectHeightMm: number): number {

@@ -9,7 +9,7 @@ import { LayoutTableElement } from "@/components/layout/table.element";
 import { cloneFrameDataWithNewIds, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid, mmToColumns, mmToColumnsCeil, clampLockupDelta } from "@/utils";
 import { EditManager } from "./edit-manager";
 import { TransientOverlay, inverseRotateDelta, rotateDelta, anchorDelta, staticLandingSizeMm, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage, declaredRenderRectOf, clampSpanMoveToRow, buildReparentedLockupDocument } from "@/engine";
-import { resolveSpanDocHost, buildSpanRowContext, spanRowDocMeta, spanRowPagesData, ownerLeftMm } from "./span-edit-context";
+import { resolveSpanDocHost, buildSpanRowContext, spanRowDocMeta, spanRowPagesData } from "./span-edit-context";
 import type { SpanRowCtx } from "./span-edit-context";
 import type { GridCalculatorEngine, FrameEngine, AbsRect, ImageEngine, CrossPageSpanOverride, DocumentEngine } from "@/engine";
 import type { FrameData } from "@/types/layout/frame.type";
@@ -3673,6 +3673,8 @@ export class LayoutEditController {
         spanRowPagesData(ctx.engine),
         ctx.ownerEntry.pageIndex,
         { ...data, top: computed.top, height: computed.height },
+        true,
+        ctx.gutters,
       );
       if (!vertical) return null;
       return {
@@ -3682,7 +3684,8 @@ export class LayoutEditController {
     }
 
     const manager = this._manager;
-    const edgeRowMm = ctx.originLeftMm + manager.screenPxToMm(state.lastClientX - ctx.originLeft);
+    const edgeViewMm = ctx.originLeftMm + manager.screenPxToMm(state.lastClientX - ctx.originLeft);
+    const edgeRowMm = ctx.viewToPhysicalX(edgeViewMm);
     if (!isSpan) {
       const terminal = pageAtRowX(ctx.rowPages, edgeRowMm);
       if (!terminal || terminal.pageNumber === ctx.ownerEntry.pageNumber) return null; // 아직 단일 면
@@ -3700,12 +3703,14 @@ export class LayoutEditController {
     // 폴백(단일 면 결과)이 gridCalculator를 소유한 엔트리 객체 자체를 필요로 하므로
     // find를 유지한다 — leftMm만 소비하는 사이트들은 공유 ownerLeftMm을 쓴다.
     const newOwnerEntry = ctx.rowPages.find(e => e.pageIndex === placement.ownerPageIndex);
-    const offsetMm = (newOwnerEntry?.leftMm ?? 0) - ctx.ownerEntry.leftMm;
+    const offsetMm = ctx.pageViewLeftMm(placement.ownerPageIndex) - ctx.pageViewLeftMm(ctx.ownerEntry.pageIndex);
     const resolution = resolveCrossPage(
       spanRowDocMeta(ctx.engine),
       spanRowPagesData(ctx.engine),
       placement.ownerPageIndex,
       previewFd,
+      true,
+      ctx.gutters,
     );
     if (resolution) {
       return {
@@ -3923,7 +3928,8 @@ export class LayoutEditController {
     }
 
     const manager = this._manager;
-    const edgeRowMm = ctx.originLeftMm + manager.screenPxToMm(event.clientX - ctx.originLeft);
+    const edgeViewMm = ctx.originLeftMm + manager.screenPxToMm(event.clientX - ctx.originLeft);
+    const edgeRowMm = ctx.viewToPhysicalX(edgeViewMm);
     if (isRight && !isSpan) {
       const terminal = pageAtRowX(ctx.rowPages, edgeRowMm);
       if (!terminal || terminal.pageNumber === ctx.ownerEntry.pageNumber) return null; // 단일 면 → 기존 경로
@@ -4817,9 +4823,12 @@ export class LayoutEditController {
     const start = state.spanStartRect;
     if (!start) return null;
     const engine = frame.engine;
-    const width = engine && engine.absWidth > 0 ? engine.absWidth : Math.max(1, manager.screenPxToMm(start.width));
+    const viewWidth = engine && engine.absWidth > 0 ? engine.absWidth : Math.max(1, manager.screenPxToMm(start.width));
     const height = engine ? engine.absHeight : manager.screenPxToMm(start.height);
-    let left = ctx.originLeftMm + manager.screenPxToMm(start.left - ctx.originLeft) + manager.screenPxToMm(dxPx);
+    const leftViewMm = ctx.originLeftMm + manager.screenPxToMm(start.left - ctx.originLeft) + manager.screenPxToMm(dxPx);
+    let left = ctx.viewToPhysicalX(leftViewMm);
+    const right = ctx.viewToPhysicalX(leftViewMm + viewWidth);
+    const width = Math.max(1, right - left);
     let top = ctx.originTopMm + manager.screenPxToMm(start.top - ctx.originTop) + manager.screenPxToMm(dyPx);
     // 전환(비걸침→걸침)도 클램프: 상자 좌단·우단이 다른 면을 가리키면 스팬 후보다.
     const alreadySpanning = engine?.data?.crossPage !== undefined;
@@ -4872,9 +4881,11 @@ export class LayoutEditController {
         spanRowPagesData(ctx.engine),
         placement.ownerPageIndex,
         placement.frameData,
+        true,
+        ctx.gutters,
       );
       if (!resolution) return null;
-      const offsetMm = ownerLeftMm(ctx.rowPages, placement.ownerPageIndex) - ctx.ownerEntry.leftMm;
+      const offsetMm = ctx.pageViewLeftMm(placement.ownerPageIndex) - ctx.pageViewLeftMm(ctx.ownerEntry.pageIndex);
       return {
         left: resolution.renderRect.left + offsetMm,
         top: resolution.renderRect.top,
@@ -4900,7 +4911,8 @@ export class LayoutEditController {
     if (!collapse) return null;
     const newOwnerEntry = ctx.rowPages.find(e => e.pageNumber === collapse.ownerPageNumber);
     if (!newOwnerEntry) return null;
-    const collapseRect = declaredRenderRectOf(collapse.frameData, newOwnerEntry, newOwnerEntry.leftMm - ctx.ownerEntry.leftMm);
+    const collapseOffsetMm = ctx.pageViewLeftMm(newOwnerEntry.pageIndex) - ctx.pageViewLeftMm(ctx.ownerEntry.pageIndex);
+    const collapseRect = declaredRenderRectOf(collapse.frameData, newOwnerEntry, collapseOffsetMm);
     const ownerLocalRect = declaredRenderRectOf(collapse.frameData, newOwnerEntry, 0);
     // 단일 면 오버라이드로 수렴 폭을 추적한다(B-36 동일) — de-span(null)은 _data.width 원본으로
     // 한 번만 재래핑해 수렴 폭을 추적하지 못한다.

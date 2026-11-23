@@ -1,4 +1,4 @@
-import { buildRowTable, rowPagesOf, type RowPageEntry, type RowTableDocMeta } from "@/engine";
+import { buildRowTable, buildRowGutters, rowPagesOf, viewXToPhysicalX, physicalXToViewX, pageViewLeftMm, type RowGutters, type RowPageEntry, type RowTableDocMeta } from "@/engine";
 import type { LayoutPageElement } from "@/components/layout/page.element";
 import type { PageData, ParagraphStyle, TextStyle } from "@/types";
 
@@ -20,6 +20,8 @@ export type SpanDocEngine = {
     pageStart?: 'left' | 'right';
     paragraphStyle?: ParagraphStyle;
     textStyle?: TextStyle;
+    /** 출력 모드 — 뷰 거터 산출에만 소비 (undefined → 'pages') */
+    outputMode?: 'pages' | 'spreads';
   };
   pageEngines: Array<{ data: PageData }>;
 };
@@ -43,6 +45,16 @@ export type SpanRowCtx = {
   originTop: number;
   originLeftMm: number;
   originTopMm: number;
+  /** 문서 출력 모드 (undefined → 'pages' 정규화) */
+  outputMode: 'pages' | 'spreads';
+  /** 행 뷰 거터 테이블 — resolveCrossPage 호출 시 전달 */
+  gutters: RowGutters;
+  /** 뷰 행-로컬 x → 물리 행-로컬 x (드래그 입력 브리지가 소비) */
+  viewToPhysicalX: (viewXMm: number) => number;
+  /** 물리 행-로컬 x → 뷰 행-로컬 x */
+  physicalToViewX: (physicalXMm: number) => number;
+  /** pageIndex 기준 뷰 행-로컬 좌단 x(mm) — 프리뷰 offsetMm·삽입 원점이 소비 */
+  pageViewLeftMm: (pageIndex: number) => number;
 };
 
 /**
@@ -127,6 +139,8 @@ export function buildSpanRowContext(doc: SpanDocHost, ownerPageEl: LayoutPageEle
     .map(e => pageEls.find(el => el.id === e.pageData.id))
     .filter((el): el is LayoutPageElement => el !== undefined);
   if (rowEls.length === 0) return null;
+  const outputMode = engine.data.outputMode ?? 'pages';
+  const gutters = buildRowGutters(rowPages, outputMode);
   return {
     doc,
     engine,
@@ -139,21 +153,10 @@ export function buildSpanRowContext(doc: SpanDocHost, ownerPageEl: LayoutPageEle
     // 행-로컬 mm 원점 — 좌측 빈 슬롯(pageStart:'right')이 있으면 leftMm은 0이 아니다.
     originLeftMm: Math.min(...rowPages.map(e => e.leftMm)),
     originTopMm: 0,
+    outputMode,
+    gutters,
+    viewToPhysicalX: (viewXMm) => viewXToPhysicalX(rowPages, gutters, viewXMm),
+    physicalToViewX: (physicalXMm) => physicalXToViewX(rowPages, gutters, physicalXMm),
+    pageViewLeftMm: (pageIndex) => pageViewLeftMm(rowPages, gutters, pageIndex),
   };
-}
-
-/**
- * 소유 면의 행-로컬 leftMm을 조회한다 (미발견 시 0).
- *
- * 스팬 커밋/프리뷰에서 새 소유 면 엔트리의 leftMm을 조립하는 3중 관용구의
- * 단일 소스 — 커밋은 현재 소유 면과의 차분(delta), 렌더 프리뷰는 절대 기준으로
- * 소비한다.
- *
- * @param rowPages - 행의 페이지 엔트리 목록 (`SpanRowCtx.rowPages`)
- * @param ownerPageIndex - 소유 면 pageIndex (인코더 placement 결과)
- * @returns 소유 면 leftMm. 엔트리 미발견 시 0.
- * @throws 없음
- */
-export function ownerLeftMm(rowPages: RowPageEntry[], ownerPageIndex: number): number {
-  return rowPages.find(e => e.pageIndex === ownerPageIndex)?.leftMm ?? 0;
 }

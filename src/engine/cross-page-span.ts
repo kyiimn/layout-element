@@ -22,6 +22,7 @@ import {
   buildRowTable,
   rowPagesOf,
   type CrossPageRect,
+  type RowGutters,
   type RowPageEntry,
   type RowTableDocMeta,
 } from "./cross-page-geometry";
@@ -138,6 +139,7 @@ export function resolveCrossPage(
   ownerPageIndex: number,
   frameData: FrameData,
   isTopLevelOnPage: boolean = true,
+  gutters?: RowGutters,
 ): CrossPageResolution | null {
   const cp = frameData.crossPage;
   if (!cp || cp.direction !== 'next') return null;
@@ -182,7 +184,11 @@ export function resolveCrossPage(
     heightMm = frameData.height;
   }
 
-  const spanWidthMm = (terminal.leftMm - owner.leftMm) + endLocalMm - startLocalMm;
+  const ownerGutter = gutters?.cum[ownerIndexInRow] ?? 0;
+  const terminalGutter = gutters?.cum[ownerIndexInRow + destCount] ?? 0;
+  const spanWidthMm =
+    (terminal.leftMm + terminalGutter - (owner.leftMm + ownerGutter))
+    + endLocalMm - startLocalMm;
   if (!(spanWidthMm > 0)) return null;
 
   let totalColumns: number | undefined;
@@ -203,7 +209,7 @@ export function resolveCrossPage(
     const entry = row[k];
     pageNumbers.push(entry.pageNumber);
     pageIndices.push(entry.pageIndex);
-    offsets.push(entry.leftMm - owner.leftMm);
+    offsets.push((entry.leftMm + (gutters?.cum[k] ?? 0)) - (owner.leftMm + ownerGutter));
   }
 
   return {

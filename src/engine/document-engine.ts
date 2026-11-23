@@ -21,7 +21,7 @@ import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { StoryEngine, StoryLayoutOptions, StoryLayoutResult } from "./thread-engine";
 import { collectAutoThreadChains } from "./auto-thread-splitter";
 import { PageEngine } from "./page-engine";
-import { buildRowTable, type RowPageEntry, type RowTableDocMeta } from "./cross-page-geometry";
+import { buildRowTable, buildRowGutters, type RowGutters, type RowPageEntry, type RowTableDocMeta } from "./cross-page-geometry";
 import { resolvePageEffectiveNumbers } from "./page-order";
 import {
   localRectOf,
@@ -81,6 +81,16 @@ export class DocumentEngine {
    * 데이터에는 선언 descriptor만 존재해야 한다.
    */
   private _crossPageSpan = false;
+
+  /**
+   * 뷰 거터 활성 플래그 (span-view-geometry.md §2.2·§4.2c).
+   *
+   * DOM 편집 호스트(`LayoutDocumentElement`)만 `true`로 켜며, Node/pdf-gen 인쇄
+   * 경로는 기본 `false`(무갭 물리)를 유지한다. `true`일 때 스팬 렌더
+   * (`resolveCrossPage`)와 foreign overlay가 pages 모드 bleed 거터(뷰 좌표)를
+   * 반영한다 — `crossPagePrintSnippets`는 이 플래그와 무관하게 무갭이다.
+   */
+  private _viewGutterEnabled = false;
 
   /** 이전 레이아웃에서 스팬을 적용했는지 — 플래그 OFF 시 명시적 클린업 트리거(D-20). */
   private _hadCrossPageSpans = false;
@@ -234,6 +244,14 @@ export class DocumentEngine {
   get crossPageSpan(): boolean { return this._crossPageSpan; }
   set crossPageSpan(v: boolean) { this._crossPageSpan = v === true; }
 
+  /** 뷰 거터 활성 여부 (기본 false — 무갭 물리). */
+  get viewGutterEnabled(): boolean { return this._viewGutterEnabled; }
+  set viewGutterEnabled(v: boolean) {
+    if (this._viewGutterEnabled === v) return;
+    this._viewGutterEnabled = v === true;
+    this._foreignTopologyKey = '';
+  }
+
   get paragraphStyle(): ParagraphStyle | undefined { return this._data.paragraphStyle; }
   get textStyle(): TextStyle | undefined { return this._data.textStyle; }
 
@@ -317,6 +335,41 @@ export class DocumentEngine {
    * `_layoutThreads()`는 stories만 처리하므로, 스팬 자식 엔진 동기화와
    * 비-스레드 텍스트 재레이아웃도 이 지점의 책임이다(§7.1-②-e).
    */
+  /**
+   * 행 테이블을 행 index별 `pos` 오름차순 배열로 그룹핑한다 (`_buildViewGutterMaps`·`_buildForeignOverlays` 공용).
+   */
+  private _groupRowsByPos(table: Map<number, RowPageEntry>): Map<number, RowPageEntry[]> {
+    const rows = new Map<number, RowPageEntry[]>();
+    for (const entry of table.values()) {
+      const list = rows.get(entry.row) ?? [];
+      list.push(entry);
+      rows.set(entry.row, list);
+    }
+    for (const list of rows.values()) list.sort((a, b) => a.pos - b.pos);
+    return rows;
+  }
+
+  /**
+   * 뷰 거터 맵을 구축한다 (`viewGutterEnabled`가 false면 null).
+   *
+   * - `guttersByRow` — 행 index → `RowGutters` (`_resolveOneFrame`이 `resolveCrossPage`에 전달).
+   * - `cumByPageNumber` — 페이지 번호 → 누적 거터 (`_enumerateForeignPairs`·`_buildForeignOverlays`가 소비).
+   */
+  private _buildViewGutterMaps(table: Map<number, RowPageEntry>): { guttersByRow: Map<number, RowGutters>; cumByPageNumber: Map<number, number> } | null {
+    if (!this._viewGutterEnabled) return null;
+    const rows = this._groupRowsByPos(table);
+    const guttersByRow = new Map<number, RowGutters>();
+    const cumByPageNumber = new Map<number, number>();
+    for (const [row, list] of rows) {
+      const gutters = buildRowGutters(list, this._data.outputMode);
+      guttersByRow.set(row, gutters);
+      for (let i = 0; i < list.length; i++) {
+        cumByPageNumber.set(list[i].pageNumber, gutters.cum[i] ?? 0);
+      }
+    }
+    return { guttersByRow, cumByPageNumber };
+  }
+
   private _resolveCrossPage(): void {
     if (!this._crossPageSpan) {
       if (this._hadCrossPageSpans || this._hadForeignOverlays) this._clearCrossPageState();
@@ -334,6 +387,7 @@ export class DocumentEngine {
       textStyle: this._data.textStyle ?? {},
     };
     const table = buildRowTable(docMeta, pages);
+    const viewMaps = this._buildViewGutterMaps(table);
     const entryByPageIndex = new Map<number, RowPageEntry>();
     for (const entry of table.values()) entryByPageIndex.set(entry.pageIndex, entry);
 
@@ -365,7 +419,9 @@ export class DocumentEngine {
           }
         }
         if (data.crossPage) {
-          const resolution = this._resolveOneFrame(docMeta, pages, pageIndex, frame);
+          const rowEntry = entryByPageIndex.get(pageIndex);
+          const gutters = rowEntry && viewMaps ? viewMaps.guttersByRow.get(rowEntry.row) : undefined;
+          const resolution = this._resolveOneFrame(docMeta, pages, pageIndex, frame, gutters);
           if (resolution) {
             override = {
               renderRect: resolution.renderRect,
@@ -395,7 +451,7 @@ export class DocumentEngine {
       pageEngine.setCrossPageInbound(list);
       if (touchedPages.has(pageEngine)) pageEngine.refreshOverlaysAfterCrossPage();
     }
-    const overlayChanged = this._buildForeignOverlays(table);
+    const overlayChanged = this._buildForeignOverlays(table, viewMaps?.cumByPageNumber);
     this._hadForeignOverlays = this._foreignPageCache.size > 0;
     for (const pageEngine of overlayChanged) pageEngine.refreshOverlaysAfterCrossPage();
     // 커밋 레이아웃에서도 걸침 프레임의 `_spanForeignOverlays`를 재동기화한다 —
@@ -444,7 +500,8 @@ export class DocumentEngine {
       textStyle: this._data.textStyle ?? {},
     };
     const table = buildRowTable(docMeta, pages);
-    const overlayChanged = this._buildForeignOverlays(table);
+    const viewMaps = this._buildViewGutterMaps(table);
+    const overlayChanged = this._buildForeignOverlays(table, viewMaps?.cumByPageNumber);
     this._hadForeignOverlays = this._foreignPageCache.size > 0;
     for (const pageEngine of overlayChanged) pageEngine.refreshOverlaysAfterCrossPage();
     this._syncSpanForeignOverlays();
@@ -529,6 +586,7 @@ export class DocumentEngine {
     rows: Map<number, RowPageEntry[]>,
     pageEngines: PageEngine[],
     draggedIds: ReadonlySet<string>,
+    cumByPage?: Map<number, number>,
   ): Array<{ source: FrameEngine; sourcePageNumber: number; targetPageNumber: number; targetPageIndex: number }> {
     const EPS = 1e-6;
     const pairs: Array<{ source: FrameEngine; sourcePageNumber: number; targetPageNumber: number; targetPageIndex: number }> = [];
@@ -576,13 +634,15 @@ export class DocumentEngine {
             // 숨김 프레임은 인쇄·회피 미참여 (ENGINE.md §16 V-4) — 타 면 오버레이도 동일.
             if (source.visible === false) continue;
             const sa = source.rotatedAabbOf();
-            const sx1 = sourceEntry.leftMm + sa.absLeft;
+            const sourceCum = cumByPage?.get(sourceEntry.pageNumber) ?? 0;
+            const sx1 = sourceEntry.leftMm + sourceCum + sa.absLeft;
             const sx2 = sx1 + sa.absWidth;
             let inject = false;
             for (const target of ownedByIndex.get(targetEntry.pageIndex) ?? []) {
               if (target === source) continue;
               const ta = target.rotatedAabbOf();
-              const tx1 = targetEntry.leftMm + ta.absLeft;
+              const targetCum = cumByPage?.get(targetEntry.pageNumber) ?? 0;
+              const tx1 = targetEntry.leftMm + targetCum + ta.absLeft;
               const tx2 = tx1 + ta.absWidth;
               if (!(sx1 < tx2 - EPS && tx1 < sx2 - EPS)) continue;
               if (!(sa.absTop < ta.absTop + ta.absHeight - EPS && ta.absTop < sa.absTop + sa.absHeight - EPS)) continue;
@@ -616,15 +676,9 @@ export class DocumentEngine {
    *
    * @returns foreign overlay가 실제로 바뀐 면 엔진 집합
    */
-  private _buildForeignOverlays(table: Map<number, RowPageEntry>): Set<PageEngine> {
+  private _buildForeignOverlays(table: Map<number, RowPageEntry>, cumByPage?: Map<number, number>): Set<PageEngine> {
     const pageEngines = this._pageEngines;
-    const rows = new Map<number, RowPageEntry[]>();
-    for (const entry of table.values()) {
-      const list = rows.get(entry.row) ?? [];
-      list.push(entry);
-      rows.set(entry.row, list);
-    }
-    for (const list of rows.values()) list.sort((a, b) => a.pos - b.pos);
+    const rows = this._groupRowsByPos(table);
 
     // 전역 드래그 프레임 id 집합 산출 후 각 면에 전파한다 — `overlayElements`가
     // 소스 면의 stale 커밋 형제를 제외하도록(드래그 중 잔상 방지). 집합이 바뀐 면은
@@ -671,11 +725,18 @@ export class DocumentEngine {
         );
       }
     }
+    // 뷰 거터 시그니처를 토폴로지 키에 포함해 outputMode/bleed/viewGutterEnabled 동적
+    // 전환 시 `_foreignPairs`가 stale하지 않게 재열거한다(§4.2c). 맵 순회 순서에
+    // 의존하지 않도록 페이지 번호 기준으로 정렬해 직렬화한다.
+    const gutterEntries = [...(cumByPage ?? new Map<number, number>()).entries()].sort((a, b) => a[0] - b[0]);
+    const gutterSig = this._viewGutterEnabled
+      ? `${this._data.outputMode ?? 'pages'}:${gutterEntries.map(([k, v]) => `${k}:${v.toFixed(3)}`).join(',')}`
+      : 'g0';
     sigParts.sort();
-    const topologyKey = sigParts.join('|');
+    const topologyKey = gutterSig + '|' + sigParts.join('|');
     if (topologyKey !== this._foreignTopologyKey) {
       this._foreignTopologyKey = topologyKey;
-      this._foreignPairs = this._enumerateForeignPairs(rows, pageEngines, globalDraggedIds);
+      this._foreignPairs = this._enumerateForeignPairs(rows, pageEngines, globalDraggedIds, cumByPage);
     }
 
     const nextCache = new Map<number, { sig: string; list: FrameEngine[] }>();
@@ -690,7 +751,9 @@ export class DocumentEngine {
         const sourceGeometry = table.get(pair.sourcePageNumber);
         const targetGeometry = sourceEntry;
         if (!sourceGeometry || !targetGeometry) continue;
-        const dx = sourceGeometry.leftMm - targetGeometry.leftMm;
+        const sourceCum = cumByPage?.get(sourceGeometry.pageNumber) ?? 0;
+        const targetCum = cumByPage?.get(targetGeometry.pageNumber) ?? 0;
+        const dx = (sourceGeometry.leftMm + sourceCum) - (targetGeometry.leftMm + targetCum);
         const abs = pair.source.absRect;
         entries.push({
           source: pair.source,
@@ -760,10 +823,11 @@ export class DocumentEngine {
     pages: PageData[],
     pageIndex: number,
     frame: FrameEngine,
+    gutters?: RowGutters,
   ): CrossPageResolution | null {
     const data = frame.data;
     if (!data.crossPage) return null;
-    const resolution = resolveCrossPage(docMeta, pages, pageIndex, data, true);
+    const resolution = resolveCrossPage(docMeta, pages, pageIndex, data, true, gutters);
     if (!resolution) {
       this._eraseCrossPageDescriptor(frame, 'D1/D2/D4/D5');
       return null;

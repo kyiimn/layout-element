@@ -97,6 +97,11 @@
 - **B-43** — 소유 면 전환 중 same-면 skip·좌표 이중 소스·DOM 덮어쓰기 → 논리 소유 면(`ownerPageIndex`)+
   `absTransform` 스팬 인식 + `applySpanForeignOverlays`.
 - **B-44** — 재걸침(forward 복귀) 시 `_spanForeignOverlays` stale → `clearSpanForeignOverlays()`.
+- **B-45** — pages 모드 bleed 뷰 간격이 무갭 기하와 갈라져 걸침 편집(드래그·리사이즈·전환) 전체 오동작 →
+  **뷰/물리 좌표 분리** — `pairGutterMm`·`RowGutters`(`buildRowGutters`·`viewXToPhysicalX`·`physicalXToViewX`·
+  `pageViewLeftMm`) 신규, `resolveCrossPage(gutters?)`, `DocumentEngine.viewGutterEnabled`(DOM 호스트만 `true`),
+  편집 브리지(px↔mm) 뷰 인식화, `resolvePageAtPoint` 거터 폴백, `lineIndexAt` `Math.round` 통일.
+  상세: `docs/span-view-geometry.md`(메인 리포지토리) — 저장/인코더/인쇄는 무갭 물리 유지.
 - **§22.24~22.28/22.32/22.35 (B-id 없음)** — 오버랩 필터 단일 루틴(`overlay-filter.ts`)·렌더 z `renderZIndex`
   단조 +1 통일·인코더 z 강제 제거(z 오염)·DOM `overlayElements` 게터 6종 dead 제거·DOM 렌더 경로 z-게이트 누락 →
   `PageEngine.refreshTextFrameOverlay` 단일 소스.
@@ -160,7 +165,7 @@ v1은 회전≠0에서 리사이즈 핸들 숨김·reparent 지원만 허용·in
 |---|---|---|
 | `C-n` | 걸침 6대 계약 (C-1~C-6) | `ENGINE.md` § 14.0 |
 | `D-n` | 걸침 결정 사항 (D-1~D-22) | `ENGINE.md` § 14 (b안/rev 7 교정 반영) |
-| `B-nn` | 걸침 결함·개선 (B-1~B-44) | 본 파일 § 1.3 |
+| `B-nn` | 걸침 결함·개선 (B-1~B-45) | 본 파일 § 1.3 |
 | `F-n` | rev 4~6 소스 정합 감사 결함 (F-1~F-14) | 본 파일 § 1.1 |
 | `R-n` | 걸침 리팩터링/구현 페이즈 (R0~R4·R1~R5) | 본 파일 § 1.2·1.4 |
 | `T-n` | 문서 레이아웃 트리거 (T1~T7) | `ENGINE.md` § 14.5 |
