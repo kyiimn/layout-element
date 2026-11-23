@@ -1855,6 +1855,7 @@ export class FrameEngine {
       overlayEngines: this.overlayElements,
       parentAbsRect: this.absRect,
       absTransform: this.absTransformS,
+      ...(this._namedStyles !== undefined && { styles: this._namedStyles }),
       resources: this._resources ?? pe.data.resources,
       parentFrame: this,
     };
@@ -2233,6 +2234,8 @@ export class FrameEngine {
 
       const structureUnchanged =
         oldData.content === paraData.content &&
+        oldData.paragraphs === paraData.paragraphs &&
+        oldData.styles === this._namedStyles &&
         oldData.column === column &&
         oldData.gap === gap &&
         oldData.paragraphStyle === paraData.paragraphStyle &&
@@ -2247,10 +2250,10 @@ export class FrameEngine {
           id: paraData.id,
           zIndex: paraData.zIndex,
           ...(paraData.styleName !== undefined && { styleName: paraData.styleName }),
-          // content 미지정(undefined) 주입은 기존 textContent를 보존한다 —
-          // DOM `_rawData()`는 편집 중 문단의 content를 제외할 수 있고,
-          // `?? ''`로 강제하면 편집 중 재주입이 내용을 소거한다 (IME 회귀:
-          // 조합 중 frame layout() 재호출이 content를 지웠다).
+          ...(paraData.paragraphs !== undefined
+            ? { paragraphs: paraData.paragraphs }
+            : (pe?.paragraphs !== undefined ? { paragraphs: pe.paragraphs } : {})),
+          ...(this._namedStyles !== undefined && { styles: this._namedStyles }),
           content: paraData.content ?? pe.textContent,
           column,
           gap,
@@ -2273,6 +2276,8 @@ export class FrameEngine {
       id: paraData.id,
       zIndex: paraData.zIndex,
       ...(paraData.styleName !== undefined && { styleName: paraData.styleName }),
+      ...(paraData.paragraphs !== undefined && { paragraphs: paraData.paragraphs }),
+      ...(this._namedStyles !== undefined && { styles: this._namedStyles }),
       content: paraData.content ?? '',
       column,
       gap,

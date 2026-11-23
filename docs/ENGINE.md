@@ -2105,13 +2105,14 @@ fold는 다음 **모든** inheritStyle 생성/갱신 경로에서 적용된다 �
 - `_computeLayoutInputHash`/`_computePrefixHash`는 effective 스타일을 소비하므로 fold된
   inheritStyle이 해시에 자동 반영된다.
 
-### 17.3 dangling·우선순위
+### 17.3 dangling·우선순위 (7층)
 
-- 해석 우선순위: 문서/페이지 상속 → 명명 스타일(basedOn) → 프레임 로컬 오버라이드 → 런 인라인.
-- dangling(레지스트리 미등록 `styleName`)은 정의 레이어를 건너뛰고 상속값 폴백(크래치 금지).
+- 해석 우선순위: 문서/페이지 상속 → 프레임 `styleName` → 프레임 로컬 오버라이드 → 블록 `paragraphs[b].styleName` → 블록 `paragraphs[b].paragraphStyle` → 런 `characterStyleName` → 런 인라인 `style`.
+- 문단 블록별 `spaceBefore` / `spaceAfter` / `leftIndent` / `rightIndent` / `firstLineIndent` 및 `wordWrap` / `hangingPunctuation`은 `TextFrameEngine`과 `StoryEngine`이 블록 단위로 해석하며, `_computePrefixHash`와 `set paragraphs`가 캐시를 무효화한다.
+- dangling(레지스트리 미등록 `styleName` / `characterStyleName`)은 정의 레이어를 건너뛰고 상위 레이어로 폴백(크래치 금지).
 - `DocumentData.styles`/`colors`는 omit-when-empty — 미사용 문서 byte-identity 보존.
 
-검증: `scripts/verify-named-style.mjs`(30)·`verify-named-style-browser.mjs`(12).
+검증: `scripts/verify-named-style.mjs`(63)·`verify-named-style-browser.mjs`(21).
 
 ---
 

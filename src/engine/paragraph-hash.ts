@@ -12,60 +12,75 @@
  * @file src/engine/paragraph-hash.ts
  */
 
-import type { TextInlineData } from "@/types";
+import type { NamedStyleDefinition, ParagraphBlockStyle, TextInlineData } from "@/types";
+import { resolveBlockTextStylePatch, resolveRunCharacterStyle } from "./style-resolver";
 
-/**
- * `textContent` 직렬화 다이제스트 캐시 (참조 단위, R-T1 해시 비용 제거).
- * 스레드 체인의 모든 프레임이 동일 스토리 참조를 소유하므로 head가 직렬화하면
- * 나머지 프레임은 O(1) 조회다. 수명은 참조에 귀속되어 GC 안전.
- */
-export const _TEXT_DIGEST_BY_REF = new WeakMap<object, string>();
+export const _TEXT_DIGEST_BY_REF = new WeakMap<
+  object,
+  { styles: readonly NamedStyleDefinition[] | undefined; paragraphs: readonly ParagraphBlockStyle[] | undefined; digest: string }
+>();
 
-/**
- * plainText 플래트닝 결과 공유 캐시 (참조 단위). 스레드 체인의 전 프레임이
- * 동일 스토리 참조를 소유하므로 체인당 1회만 O(N) 플래트닝한다.
- * 문자열 textContent는 내용 자체가 plainText이므로 캐시 불필요.
- */
 export const _PLAIN_TEXT_BY_REF = new WeakMap<object, string>();
 
-/**
- * `_parseContents` 결과(라인 × 런 블록) 공유 캐시 (참조 단위). 파싱 결과는
- * 소스 참조만으로 결정되고, 파서가 런을 **새 객체로 생성**하므로(소스 불변)
- * 체인 엔진 간 배열 공유가 안전하다.
- */
-export const _PARSED_CONTENTS_BY_REF = new WeakMap<object, TextInlineData[][]>();
+export const _PARSED_CONTENTS_BY_REF = new WeakMap<
+  object,
+  { styles: readonly NamedStyleDefinition[] | undefined; paragraphs: readonly ParagraphBlockStyle[] | undefined; contents: TextInlineData[][] }
+>();
+
+const pushInlineStyleSeg = (segs: string[], s: TextInlineData["textInlineStyle"]): void => {
+  if (!s) return;
+  segs.push(
+    "s:" +
+      (s.fontFamily ?? "") + "," +
+      (s.fontSize ?? "") + "," +
+      (s.fontStyle ?? "") + "," +
+      (s.letterSpacing ?? "") + "," +
+      (s.widthRatio ?? "") + "," +
+      (s.spaceRatio ?? ""),
+  );
+};
 
 /**
  * 인라인 콘텐츠 배열을 해시용 텍스트 직렬화 segs로 구성한다.
- *
- * 직렬화 규칙은 기존 `_computeLayoutInputHash` 인라인 코드와 byte 동일:
- * 블록 content를 순서대로 push하고, 인라인 스타일 블록은 폭 영향 필드
- * (fontFamily/fontSize/fontStyle/letterSpacing/widthRatio/spaceRatio)만
- * `s:` 키로 이어붙인다. fontWeight/color는 무영향이므로 제외 — 스타일만
- * 변경된 주입(굵게/색상)에서 캐시 히트 → 재래핑 생략 계약을 유지한다.
- *
- * @param tc - 인라인 런 배열 (문자열 블록 + 인라인 런 혼합)
- * @returns join 전 segs 문자열 배열
- * @throws 없음
  */
-export function textContentSegs(tc: readonly (string | TextInlineData)[]): string[] {
+export function textContentSegs(
+  tc: readonly (string | TextInlineData)[],
+  styles?: readonly NamedStyleDefinition[],
+  paragraphs?: readonly ParagraphBlockStyle[],
+): string[] {
   const segs: string[] = [];
+  if (!styles && !paragraphs) {
+    // 레거시 fast-path (CS-4 / PB-4: byte-identical)
+    for (const block of tc) {
+      if (typeof block === "string") {
+        segs.push(block);
+      } else {
+        segs.push(block.content);
+        pushInlineStyleSeg(segs, block.textInlineStyle);
+      }
+    }
+    return segs;
+  }
+
+  let blockIdx = 0;
+  let blockTextPatch = resolveBlockTextStylePatch(paragraphs?.[0], styles);
   for (const block of tc) {
-    if (typeof block === "string") {
-      segs.push(block);
+    const charStyleName = typeof block === "string" ? undefined : block.characterStyleName;
+    const rawStyle = typeof block === "string" ? undefined : block.textInlineStyle;
+    const content = typeof block === "string" ? block : block.content;
+    segs.push(content);
+    if (!content.includes("\n")) {
+      const resolved = resolveRunCharacterStyle(charStyleName, rawStyle, styles, blockTextPatch);
+      pushInlineStyleSeg(segs, resolved);
     } else {
-      segs.push(block.content);
-      const s = block.textInlineStyle;
-      if (s) {
-        segs.push(
-          "s:" +
-            (s.fontFamily ?? "") + "," +
-            (s.fontSize ?? "") + "," +
-            (s.fontStyle ?? "") + "," +
-            (s.letterSpacing ?? "") + "," +
-            (s.widthRatio ?? "") + "," +
-            (s.spaceRatio ?? ""),
-        );
+      const parts = content.split("\n");
+      for (let i = 0; i < parts.length; i += 1) {
+        if (i > 0) {
+          blockIdx += 1;
+          blockTextPatch = resolveBlockTextStylePatch(paragraphs?.[blockIdx], styles);
+        }
+        const resolved = resolveRunCharacterStyle(charStyleName, rawStyle, styles, blockTextPatch);
+        pushInlineStyleSeg(segs, resolved);
       }
     }
   }
@@ -106,6 +121,14 @@ export function computePrefixHashKey(m: {
   tailClampFrom: number;
   overlayKeys: string[];
   ownRotationKey: string;
+  spaceBefore?: number;
+  spaceAfter?: number;
+  leftIndent?: number;
+  rightIndent?: number;
+  firstLineIndent?: number;
+  styles?: readonly NamedStyleDefinition[];
+  paragraphs?: readonly ParagraphBlockStyle[];
+  paragraphBlockHashSegs?: string[];
 }): string {
   const parts: string[] = [];
   const prefixText = m.plainText.slice(0, m.caretOffset);
@@ -114,6 +137,8 @@ export function computePrefixHashKey(m: {
   const tc = m.textContent;
   if (typeof tc !== "string") {
     let consumed = 0;
+    let blockIdx = 0;
+    let blockTextPatch = resolveBlockTextStylePatch(m.paragraphs?.[0], m.styles);
     for (const block of tc) {
       const content = typeof block === "string" ? block : block.content;
       const blockLen = content.length;
@@ -121,17 +146,22 @@ export function computePrefixHashKey(m: {
       const end = Math.min(consumed + blockLen, m.caretOffset);
       const slice = content.slice(0, end - consumed);
       parts.push(slice);
-      if (typeof block !== "string") {
-        const s = block.textInlineStyle;
-        if (s) {
-          parts.push(
-            "s:" + (s.fontFamily ?? "") + "," +
-                  (s.fontSize ?? "") + "," +
-                  (s.fontStyle ?? "") + "," +
-                  (s.letterSpacing ?? "") + "," +
-                  (s.widthRatio ?? "") + "," +
-                  (s.spaceRatio ?? ""),
-          );
+      if (typeof block !== "string" || m.styles || m.paragraphs) {
+        const charName = typeof block === "string" ? undefined : block.characterStyleName;
+        const rawStyle = typeof block === "string" ? undefined : block.textInlineStyle;
+        if (!slice.includes("\n")) {
+          const s = resolveRunCharacterStyle(charName, rawStyle, m.styles, blockTextPatch);
+          pushInlineStyleSeg(parts, s);
+        } else {
+          const segParts = slice.split("\n");
+          for (let si = 0; si < segParts.length; si += 1) {
+            if (si > 0) {
+              blockIdx += 1;
+              blockTextPatch = resolveBlockTextStylePatch(m.paragraphs?.[blockIdx], m.styles);
+            }
+            const s = resolveRunCharacterStyle(charName, rawStyle, m.styles, blockTextPatch);
+            pushInlineStyleSeg(parts, s);
+          }
         }
       }
       consumed += blockLen;
@@ -160,6 +190,12 @@ export function computePrefixHashKey(m: {
     "in:" + m.indent,
     "hp:" + JSON.stringify(m.hangingPunctuation ?? false),
     "ww:" + (m.wordWrap ?? false),
+    ...((m.spaceBefore ?? 0) !== 0 ? ["sb:" + m.spaceBefore] : [] as string[]),
+    ...((m.spaceAfter ?? 0) !== 0 ? ["sa:" + m.spaceAfter] : [] as string[]),
+    ...((m.leftIndent ?? 0) !== 0 ? ["li:" + m.leftIndent] : [] as string[]),
+    ...((m.rightIndent ?? 0) !== 0 ? ["ri:" + m.rightIndent] : [] as string[]),
+    ...(m.firstLineIndent !== undefined ? ["fli:" + m.firstLineIndent] : [] as string[]),
+    ...(m.paragraphBlockHashSegs ?? []),
     ...(m.contentFrom > 0 ? ["tf:" + m.contentFrom] : [] as string[]),
     ...(m.tailClampFrom >= 0 ? ["tc:" + m.tailClampFrom] : [] as string[]),
   );

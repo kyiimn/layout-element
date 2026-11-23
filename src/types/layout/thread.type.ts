@@ -1,3 +1,4 @@
+import { ParagraphBlockStyle } from "./text-frame.type";
 import { TextInlineData } from "./text/text-inline.type";
 
 /**
@@ -37,6 +38,9 @@ export type StoryData = {
    * - `(string | TextInlineData)[]`: 구간별 개별 인라인 스타일
    */
   content?: string | (string | TextInlineData)[];
+
+  /** `\n` 문단 블록별 스타일·오버라이드 배열 (스레드 전체 단일 소스). omit-when-empty */
+  paragraphs?: ParagraphBlockStyle[];
 
   /** 흐름 순서대의 프레임 문단 id 배열 (head가 content를 소유) */
   textFrameIds?: string[];

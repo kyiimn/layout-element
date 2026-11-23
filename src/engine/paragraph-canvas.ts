@@ -15,6 +15,7 @@
 
 import { RIGHT_INDENT_TAB_CHAR } from "@/constants";
 import { computeStripRange, firstNonEmpty } from "./paragraph-text-utils";
+import { lineSpaceAfterMm } from "./style-resolver";
 import type { TextLineData } from "@/types";
 import type { TextFrameEngine } from "./text-frame-engine";
 
@@ -144,6 +145,8 @@ function lineEquals(
   if (prev.parts.length !== next.parts.length) return false;
   if ((prev.lineHeight ?? -1) !== (next.lineHeight ?? -1)) return false;
   if ((prev.maxFontSize ?? -1) !== (next.maxFontSize ?? -1)) return false;
+  if ((prev.spaceBefore ?? 0) !== (next.spaceBefore ?? 0)) return false;
+  if ((prev.spaceAfter ?? 0) !== (next.spaceAfter ?? 0)) return false;
   if ((prev.endOfBlock ?? undefined) !== (next.endOfBlock ?? undefined)) return false;
   if ((prev.endOfText ?? undefined) !== (next.endOfText ?? undefined)) return false;
   if ((prev.clampTruncated ?? undefined) !== (next.clampTruncated ?? undefined)) return false;
@@ -284,14 +287,16 @@ export function buildTextFrameDrawList(
 
       const lineH = lineData.lineHeight ?? defaultLineHeightMm;
       const lineMaxFs = lineData.maxFontSize ?? baseFontSizeMm;
+      const sb = lineData.spaceBefore ?? 0;
+      const sa = lineSpaceAfterMm(lineData);
 
       if (hasOverflowed) break;
-      if (effectiveColumnHeightMm > 0 && cumulativeTopMm + lineH > effectiveColumnHeightMm + 1e-6) {
+      if (effectiveColumnHeightMm > 0 && cumulativeTopMm + sb + lineH > effectiveColumnHeightMm + 1e-6) {
         hasOverflowed = true;
         break;
       }
 
-      const lineTopMm = alignOffsetMm + cumulativeTopMm;
+      const lineTopMm = alignOffsetMm + cumulativeTopMm + sb;
 
       // ⑧ 레버 2 — 라인 재사용 판정: 이전 drawList의 동일 (컬럼, 라인 인덱스) 스팬에서
       // 라인 데이터가 내용 동등(lineEquals)이면 이 구간의 명령 객체를 그대로 공유한다 —
@@ -315,7 +320,7 @@ export function buildTextFrameDrawList(
         // 그리는 **라인 겹침**이 발생한다 (실측: Shift+Tab 후 6컬럼 문단의
         // 라인 438 중 193 명령↔라인 데이터 어긋남).
         lineSpans.push({ colIdx, lineIdx: li, start: reuseStart, end: chars.length, decoStart: reuseDecoStart, decoEnd: decos.length, lineTopMm, lineData });
-        cumulativeTopMm += lineH;
+        cumulativeTopMm += sb + lineH + sa;
         continue;
       }
       const spanCharsStart = chars.length;
@@ -391,7 +396,7 @@ export function buildTextFrameDrawList(
       }
 
       lineSpans.push({ colIdx, lineIdx: li, start: spanCharsStart, end: chars.length, decoStart: spanDecosStart, decoEnd: decos.length, lineTopMm, lineData });
-      cumulativeTopMm += lineH;
+      cumulativeTopMm += sb + lineH + sa;
     }
   }
 

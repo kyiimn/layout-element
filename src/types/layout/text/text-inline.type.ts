@@ -21,6 +21,9 @@ export type TextInlineData = {
   /** 텍스트 내용 */
   content: string;
 
+  /** 문자 스타일 이름 참조 (`DocumentData.styles` 내 `type === 'character'`). omit-when-undefined */
+  characterStyleName?: string;
+
   /** 이 런에만 적용되는 스타일 */
   textInlineStyle?: TextInlineStyle;
 }

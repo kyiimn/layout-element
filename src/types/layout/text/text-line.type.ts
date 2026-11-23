@@ -190,16 +190,17 @@ export type TextLineData = {
   maxFontSize?: number;
 
   /**
-   * 이 줄의 높이 (mm). `computeLineHeightMm(lineGap, lineGapMode, maxFontSize)`로
-   * 계산된다 — `ParagraphStyle.lineGapMode`에 따라 `maxFontSize × lineGap`
-   * ('ratio'), `lineGap` ('fixed'), `max(lineGap, maxFontSize)` ('fixed-min').
-   *
-   * 레이아웃 후(post-layout) `_computePerLineHeights()`가 산출한다.
-   * 라인 배치/오버플로우 판정 중(레이아웃 과정)에는 아직 채워지지 않는다.
-   *
-   * 마지막 라인의 line gap 제외 규칙은 소비자가 `maxFontSize`로 처리한다:
-   * - `top = cumulativeHeightBefore + alignOffset`
-   * - 마지막 라인 높이 = `maxFontSize` (lineGap 미포함)
+   * 이 줄의 높이 (mm).
+   * ...
    */
   lineHeight?: number;
+
+  /** 이 줄이 속한 `\n` 문단 블록 인덱스 (0 기반, 엔진 내부 파생값) */
+  blockIndex?: number;
+
+  /** 이 줄 위에 적용된 문단 앞 여백 (mm, > 0일 때만 설정 — omit-when-zero) */
+  spaceBefore?: number;
+
+  /** 이 줄 아래에 적용된 문단 뒤 여백 (mm, > 0일 때만 설정 — omit-when-zero) */
+  spaceAfter?: number;
 };

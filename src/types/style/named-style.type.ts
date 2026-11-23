@@ -20,9 +20,18 @@ import type { TextStyle } from "./text-style.type";
  * };
  * ```
  */
+/** 명명 스타일 종류. 생략 시 `'paragraph'`와 동일하게 취급한다. */
+export type NamedStyleType = 'paragraph' | 'character';
+
 export type NamedStyleDefinition = {
-  /** 스타일 이름 — 문서 내 유일. 참조·매칭의 식별자 */
+  /** 스타일 이름 — 동일 타입(paragraph / character) 내 유일 참조 토큰 */
   name: string;
+
+  /**
+   * 스타일 종류. omit-when-undefined === `'paragraph'` (기존 문서 byte-identity).
+   * `'character'`일 때 `paragraphStyle`은 무시된다.
+   */
+  type?: NamedStyleType;
 
   /**
    * 표시 순서. 주입 시 DB(`TextStylePresetInfo.sort`) 값을 복사한다.

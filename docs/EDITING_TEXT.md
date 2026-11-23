@@ -3028,6 +3028,11 @@ unpark 후에는 v1 API로 재설정이 가능하다 — mask는 포커스가 �
 - **`verify-progressive-layout.mjs`의 "G. flush: 커서 좌표계 보장" FAIL은 선존재다** —
   baseline(d675f61)에서도 실패(stash 재현 ×3)하는 기존 실패이며, 편집 레이어 수정의
   회귀 판정 근거로 쓰지 않는다.
+- **문단 블록(`\n`) · 문자 스타일 편집 계약 (`applyStyleName` · `applyCharacterStyleName` · `spliceParagraphBlocks`)**:
+  - 포커스 편집 중 `applyStyleName(name)`은 커서 또는 선택 범위가 걸친 문단 블록(`paragraphs[b].styleName`)에만 기록한다(단일 블록 프레임은 기존 프레임 `styleName` 유지).
+  - `applyCharacterStyleName(name)`은 선택 범위의 인라인 런(`RunEntry.characterStyleName`)에 문자 스타일(`type === 'character'`) 참조를 기록/해제하며, `characterStyleName`이 있는 런은 `style`이 비어도 `normalizeRunMap`에서 언랩되지 않는다.
+  - Enter/Backspace/IME 등 `\n` 증감 편집 시 `_syncParagraphsOnSplice`가 `spliceParagraphBlocks`로 `paragraphs[]`를 분할(앞 블록 스타일 복제) 또는 병합(앞 블록 스타일 유지)한다.
+  - 런 인라인 기저 계산(`resolveRunBaseStyleForOffset`)은 블록 스타일(4·5층)과 `characterStyleName`(6층)을 모두 반영해 `normalizeNow()`, `_adjustSelectionMetric()`, `_toggleInlineStyle()`, `_applyTextFrameLevelStyle()`에서 일관되게 동작한다.
 
 ---
 

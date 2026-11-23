@@ -25,6 +25,7 @@ import { computeStripRange, firstNonEmpty } from "./paragraph-text-utils";
 import type { TextFrameEngine } from "./text-frame-engine";
 import type { AbsTransform } from "./affine-transform";
 import { applyTransform, effectiveRotationDeg } from "./affine-transform";
+import { lineSpaceAfterMm } from "./style-resolver";
 
 /**
  * TextFrameEngine의 printPostData를 생성한다.
@@ -84,14 +85,16 @@ export function buildTextFramePrintPostData(
 
       const lineH = lineData.lineHeight ?? defaultLineHeightMm;
       const lineMaxFs = lineData.maxFontSize ?? baseFontSizeMm;
+      const sb = lineData.spaceBefore ?? 0;
+      const sa = lineSpaceAfterMm(lineData);
 
       if (hasOverflowed) break;
-      if (effectiveColumnHeightMm > 0 && cumulativeTopMm + lineH > effectiveColumnHeightMm + 1e-6) {
+      if (effectiveColumnHeightMm > 0 && cumulativeTopMm + sb + lineH > effectiveColumnHeightMm + 1e-6) {
         hasOverflowed = true;
         break;
       }
 
-      const lineTopMm = absTopMm + alignOffsetMm + cumulativeTopMm;
+      const lineTopMm = absTopMm + alignOffsetMm + cumulativeTopMm + sb;
 
       let partStartMm = 0;
       for (let pi = 0; pi < lineData.parts.length; pi++) {
@@ -194,7 +197,7 @@ export function buildTextFramePrintPostData(
         partStartMm += part.width;
       }
 
-      cumulativeTopMm += lineH;
+      cumulativeTopMm += sb + lineH + sa;
     }
   }
 
@@ -218,9 +221,11 @@ export function buildTextFramePrintPostData(
     for (const lineData of col) {
       if (!lineData) continue;
       const lineH = lineData.lineHeight ?? defaultLineHeightMm;
+      const sb = lineData.spaceBefore ?? 0;
+      const sa = lineSpaceAfterMm(lineData);
       // 글자 루프(:88-92)와 동일한 컬럼 오버플로 게이트 — 넘친 라인의 장식선까지
       // 인쇄하면 화면에 없는 밑줄/취소선이 출력된다.
-      if (effectiveColumnHeightMm2 > 0 && cumulativeTopMm + lineH > effectiveColumnHeightMm2 + 1e-6) {
+      if (effectiveColumnHeightMm2 > 0 && cumulativeTopMm + sb + lineH > effectiveColumnHeightMm2 + 1e-6) {
         break;
       }
       // deco.x는 파트 로컬 좌표 — part.left(갭) + part.width 누적으로 절대화한다.
@@ -239,7 +244,7 @@ export function buildTextFramePrintPostData(
             kind: deco.kind,
             ...printCharRectOf(
               colLeftMm + decoStartMm + deco.x,
-              absTopMm + alignOffsetMm2 + cumulativeTopMm + deco.y,
+              absTopMm + alignOffsetMm2 + cumulativeTopMm + sb + deco.y,
               deco.width,
               deco.height,
               engine.absTransform,
@@ -249,7 +254,7 @@ export function buildTextFramePrintPostData(
         }
         decoStartMm += part.width;
       }
-      cumulativeTopMm += lineH;
+      cumulativeTopMm += sb + lineH + sa;
     }
   }
 
@@ -404,10 +409,14 @@ export function sliceInlineContent(
     const sliceEnd = Math.min(text.length, end - offset);
     const slice = text.slice(sliceStart, sliceEnd);
     if (slice.length > 0) {
-      if (typeof item === 'string' || item.textInlineStyle === undefined) {
+      if (typeof item === 'string' || (item.textInlineStyle === undefined && item.characterStyleName === undefined)) {
         result.push(slice);
       } else {
-        result.push({ content: slice, textInlineStyle: item.textInlineStyle });
+        result.push({
+          content: slice,
+          ...(item.characterStyleName !== undefined && { characterStyleName: item.characterStyleName }),
+          ...(item.textInlineStyle !== undefined && { textInlineStyle: item.textInlineStyle }),
+        });
       }
     }
     offset += text.length;

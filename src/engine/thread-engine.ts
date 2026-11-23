@@ -416,6 +416,7 @@ export class StoryEngine {
     //    f2bbe8b)가 구조적으로 소멸한다. slice 불변은 _istextFrameClean이 보증한다.
     const head = engines[0];
     const storyContent = thread.content ?? head.textContent;
+    const storyParagraphs = thread.paragraphs ?? head.paragraphs;
     const committedForAssign = this._committedByThread.get(threadKey);
     const committedChain = !opts?.force
       && committedForAssign !== undefined
@@ -424,11 +425,14 @@ export class StoryEngine {
       : null;
     for (let ei = 0; ei < engines.length; ei++) {
       const engine = engines[ei];
-      if (engine.textContent === storyContent) continue;
+      const contentSame = engine.textContent === storyContent;
+      const paragraphsSame = engine.paragraphs === storyParagraphs;
+      if (contentSame && paragraphsSame) continue;
       if (committedChain !== null && this._istextFrameClean(committedChain, engines, ei, editPs, pinned)) {
-        engine.refreshStoryReference(storyContent);
+        engine.refreshStoryReference(storyContent, storyParagraphs);
       } else {
-        engine.textContent = storyContent;
+        if (!contentSame) engine.textContent = storyContent;
+        if (!paragraphsSame) engine.paragraphs = storyParagraphs;
       }
     }
 
@@ -647,7 +651,7 @@ export class StoryEngine {
     // 이번에 확정된 contentFrom 연쇄. 프레임별 hasLayoutCache는 판정 시점에
     // 게터로 읽는다 (배치 직후 캐시 존재, 이후 data setter가 지우면
     // 다음 판정이 실패해 재배치된다).
-    this._lastInputByThread.set(threadKey, [storyContent, ...contentFromChain]);
+    this._lastInputByThread.set(threadKey, [storyContent, storyParagraphs, ...contentFromChain]);
     this._skipSigByThread.set(threadKey, skipSig);
     // 범위-증명용 커밋 기록은 라이브 값으로 다시 읽는다 — clamp 교정이 prev
     // 프레임의 tail을 바꿨을 수 있어 루프 중 기록과 다를 수 있다.
@@ -680,12 +684,14 @@ export class StoryEngine {
    * @returns 입력이 불변이면 true
    */
   private _threadInputUnchanged(engines: TextFrameEngine[], lastInput: unknown[]): boolean {
-    if (engines.length !== lastInput.length - 1) return false;
+    if (engines.length !== lastInput.length - 2) return false;
     const storyRef = lastInput[0];
+    const paragraphsRef = lastInput[1];
     for (let i = 0; i < engines.length; i++) {
       const engine = engines[i];
       if (engine.textContent !== storyRef) return false;
-      if (engine.contentFrom !== lastInput[i + 1]) return false;
+      if (engine.paragraphs !== paragraphsRef) return false;
+      if (engine.contentFrom !== lastInput[i + 2]) return false;
       if (!engine.hasLayoutCache) return false;
       if (!engine.isThreadtextFrame) return false;
     }

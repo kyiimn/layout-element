@@ -46,6 +46,8 @@ export interface HangPassContext {
   columnWidths: number[];
   /** 워드 래핑 ON 여부 (엔진 `wordWrap`). */
   wordWrap: boolean;
+  /** 라인별 문단 스타일 조회기 (블록별 hangingPunctuation/wordWrap 지원). */
+  getLineParagraphStyle?: (line: TextLineData) => ParagraphStyle;
   /**
    * 글자 배치 폭 측정기 — 엔진 `getCharWidths(char, inlineStyle).swidth`.
    * `computeHangExtents`가 돌출 폭을 측정할 때 소비한다.
@@ -180,10 +182,11 @@ export function isFirstPartAtColumnLeftEdge(line: TextLineData): boolean {
  * ```
  */
 export function applyHangingPass(ctx: HangPassContext): ReadonlySet<string> {
-  const { hangingPunctuation, columns, columnWidths, wordWrap } = ctx;
-  const cfg = hangingConfig(hangingPunctuation);
+  const { hangingPunctuation, columns, columnWidths, wordWrap, getLineParagraphStyle } = ctx;
+  const defaultCfg = hangingConfig(hangingPunctuation);
   const corrected = new Set<string>();
-  if (!cfg.lineEnd && !cfg.lineStart) return corrected;
+  const hasBlockOverrides = getLineParagraphStyle !== undefined;
+  if (!hasBlockOverrides && !defaultCfg.lineEnd && !defaultCfg.lineStart) return corrected;
 
   for (let col = 0; col < columns.length; col++) {
     const columnContent = columns[col];
@@ -200,6 +203,11 @@ export function applyHangingPass(ctx: HangPassContext): ReadonlySet<string> {
       if (curLastPart.content.length === 0 || nextFirstPart.content.length === 0) continue;
 
       if (curLine.endOfBlock === true || nextLine.firstOfBlock === true) continue;
+
+      const linePs = getLineParagraphStyle ? getLineParagraphStyle(curLine) : undefined;
+      const cfg = linePs ? hangingConfig(linePs.hangingPunctuation) : defaultCfg;
+      const lineWordWrap = linePs ? (linePs.wordWrap ?? false) : wordWrap;
+      if (!cfg.lineEnd && !cfg.lineStart) continue;
 
       const key = `${col}:${i}`;
       const curLastChar = curLastPart.content[curLastPart.content.length - 1]!;
@@ -240,12 +248,7 @@ export function applyHangingPass(ctx: HangPassContext): ReadonlySet<string> {
       if (
         cfg.lineEnd &&
         isHangableLineEnd(nextFirstPart.content[0]!) &&
-        // word-wrap: 당겨올 글자가 워드 글자(alnum·조인터)면 걸침 교정을
-        // 하지 않는다 — 워드 무결성 > 걸침. `undefined` prev의 `.`/`,`
-        // 시작 잔여는 isWordChar 계약상 항상 false이므로 이 가드는
-        // alnum 시작 잔여만 걸러낸다(조인터 시작 잔여는 eager lookahead상
-        // 발생하지 않음).
-        !(wordWrap &&
+        !(lineWordWrap &&
           isWordChar(undefined, nextFirstPart.content[0]!, nextFirstPart.content[1])) &&
         !curHasTab &&
         !nextHasTab &&
@@ -286,15 +289,16 @@ export function applyHangingPass(ctx: HangPassContext): ReadonlySet<string> {
   //    글자 이동 없이 hangs 마킹만 추가한다. 페어 패스(케이스 2)가 당겨온
   //    run과 자연 병합된다 — 뒤에서 앞으로 스캔하며 연속 닫기 부호를
   //    한 번에 마킹한다.
-  if (cfg.lineEndAlways) {
+  if (hasBlockOverrides || defaultCfg.lineEndAlways) {
     for (let col = 0; col < columns.length; col++) {
       const columnContent = columns[col];
       const columnWidth = columnWidths[col] ?? 0;
       for (let i = 0; i < columnContent.length; i++) {
         const line = columnContent[i];
-        // 블록의 마지막 줄(endOfBlock/endOfText)은 좌측 정렬로 렌더링되어
-        // 우측 끝을 채우지 않는다 — 강제 걸침하면 텍스트 가장자리가
-        // 어긋나므로 제외한다.
+        const linePs = getLineParagraphStyle ? getLineParagraphStyle(line) : undefined;
+        const lineCfg = linePs ? hangingConfig(linePs.hangingPunctuation) : defaultCfg;
+        if (!lineCfg.lineEndAlways) continue;
+        const lineWordWrap = linePs ? (linePs.wordWrap ?? false) : wordWrap;
         if (line.endOfBlock === true || line.endOfText === true
           || line.clampTruncated === true) continue;
         if (!isLastPartAtColumnRightEdge(line, columnWidth)) continue;
@@ -302,10 +306,6 @@ export function applyHangingPass(ctx: HangPassContext): ReadonlySet<string> {
         const lastPart = line.parts[line.parts.length - 1];
         if (lastPart.content.includes(RIGHT_INDENT_TAB_CHAR)) continue;
 
-        // 뒤에서 앞으로 연속 닫기 부호 run을 찾아 마킹한다.
-        // 기존 hangs='end' 슬롯(케이스 2가 채운 것) 위에서 자연히
-        // 멈춘다 — 마킹된 run은 이미 걸침 상태이므로 중복 마킹하지
-        // 않고, 그 앞의 미마킹 부호만 추가로 걸친다.
         let k = lastPart.content.length - 1;
         while (k >= 0 && isHangableLineEnd(lastPart.content[k]!)) {
           if (lastPart.hangs?.[k] !== undefined) break;
@@ -313,12 +313,8 @@ export function applyHangingPass(ctx: HangPassContext): ReadonlySet<string> {
         }
         const runStart = k + 1;
         if (runStart === lastPart.content.length) continue;
-        // 최소 1자의 visible 글자가 남아야 한다.
         if (runStart === 0) continue;
-        // word-wrap: 마킹 대상 마지막 글자가 워드 글자면 skip — 강제
-        // 분할로 인해 라인이 워드 글자로 끝나는 경우, 그 글자를 컬럼
-        // 밖으로 내보내면 워드가 시각적으로 쪼개진다.
-        if (wordWrap &&
+        if (lineWordWrap &&
           isWordChar(
             lastPart.content[runStart - 1],
             lastPart.content[lastPart.content.length - 1]!,
@@ -336,17 +332,14 @@ export function applyHangingPass(ctx: HangPassContext): ReadonlySet<string> {
     }
   }
 
-  // 5) 행두 걸침 (라인 첫 글자 열기 부호): 라인 시작 파트의 첫 글자가
-  //    열기 부호면 좌측 밖으로 내보내 마킹한다 (CSS hanging-punctuation:
-  //    first의 전 라인 확장 — 신문 조판 관례). 글자 이동은 없다.
-  //    케이스 1이 이미 마킹한 슬롯은 건드리지 않는다. 가드: 첫 파트가
-  //    컬럼 좌측 끝(left === 0)에서 시작, 탭 파트 제외, 잔여 1자 파트는
-  //    마킹하면 visible 글자가 없어지므로 제외.
-  if (cfg.lineStart) {
+  if (hasBlockOverrides || defaultCfg.lineStart) {
     for (let col = 0; col < columns.length; col++) {
       const columnContent = columns[col];
       for (let i = 0; i < columnContent.length; i++) {
         const line = columnContent[i];
+        const linePs = getLineParagraphStyle ? getLineParagraphStyle(line) : undefined;
+        const lineCfg = linePs ? hangingConfig(linePs.hangingPunctuation) : defaultCfg;
+        if (!lineCfg.lineStart) continue;
         const firstPart = line.parts[0];
         if (firstPart === undefined || firstPart.content.length < 2) continue;
         if (firstPart.content[0] === RIGHT_INDENT_TAB_CHAR) continue;
@@ -357,8 +350,6 @@ export function applyHangingPass(ctx: HangPassContext): ReadonlySet<string> {
 
         firstPart.hangs ??= new Array(firstPart.content.length).fill(undefined);
         firstPart.hangs[0] = 'start';
-        // 마킹을 파괴할 수 있는 유일한 금칙 검사는 (i-1, i) 페어다 — (i, i+1)을
-        // 스킵하면 무관한 경계 교정까지 잃는다.
         if (i > 0) corrected.add(`${col}:${i - 1}`);
       }
     }

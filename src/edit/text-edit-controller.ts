@@ -5,12 +5,41 @@ import { CursorPosition } from "@/types/edit/cursor.type";
 import { SelectionRange } from "@/types/edit/selection.type";
 import type { TextLineData } from "@/types/layout/text/text-line.type";
 import type { TextInlineData } from "@/types/layout/text/text-inline.type";
+import type { ParagraphBlockStyle } from "@/types/layout/text-frame.type";
 import { TextEditCoordinateMapper } from "./text-edit-coordinate-mapper";
 import { EditManager } from "./edit-manager";
-import { DEFAULT_TEXT_ALIGN, Z_INDEX_TEXTAREA, SHORTCUT_BOLD_WEIGHT, SHORTCUT_OUTLINE_THICKNESS, SHORTCUT_MIN_FONT_SIZE, SHORTCUT_MIN_SPACE_RATIO, DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM, TEXT_INLINE_STYLE_FIELDS } from "@/constants";
-import { firstNonEmpty } from "@/engine/text-frame-engine";
+import { DEFAULT_TEXT_ALIGN, Z_INDEX_TEXTAREA, SHORTCUT_BOLD_WEIGHT, SHORTCUT_OUTLINE_THICKNESS, SHORTCUT_MIN_FONT_SIZE, SHORTCUT_MIN_SPACE_RATIO, DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM, TEXT_INLINE_STYLE_FIELDS, BLOCK_PARAGRAPH_STYLE_FIELDS, PARAGRAPH_STYLE_FIELDS } from "@/constants";
+import { firstNonEmpty, TextFrameEngine } from "@/engine/text-frame-engine";
+import {
+  normalizeParagraphBlocks,
+  resolveBlockBaseParagraphStyle,
+  resolveBlockBaseTextStyle,
+  resolveRunBaseTextStyle,
+} from "@/engine/style-resolver";
 import type { CursorPlacement } from "@/engine/types";
-import { RunMap, inlineToPlain, plainToInline, getStyleAtOffset, applyStyleToRange, normalizeRunMap, normalizeInlineContent, resolvePatchAgainstInherit, stripRunFields, removeStyleFieldInRange, insertTextIntoInline, deleteTextFromInline, runMapFromContent, adjustStyleInRange, NumericInlineMetricField } from "./run-map";
+import {
+  RunMap,
+  inlineToPlain,
+  plainToInline,
+  getStyleAtOffset,
+  applyStyleToRange,
+  applyCharacterStyleNameToRange,
+  getBlockRangesFromPlain,
+  getBlockIndexAtPlainOffset,
+  getBlockRangeForOffsets,
+  spliceParagraphBlocks,
+  normalizeRunMap,
+  normalizeInlineContent,
+  resolvePatchAgainstInherit,
+  stripRunFields,
+  removeStyleFieldInRange,
+  insertTextIntoInline,
+  deleteTextFromInline,
+  runMapFromContent,
+  adjustStyleInRange,
+  resolveRunBaseStyleForOffset,
+  NumericInlineMetricField,
+} from "./run-map";
 import { navigateArrowLeft, navigateArrowRight, navigateVertical, navigateHome, navigateEnd, type NavContext } from "./text-navigation";
 import { ColorRegistry } from "@/resource/color-registry";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
@@ -41,10 +70,18 @@ const HALF_PX_CLICK_TOLERANCE = 1;
  * 커서가 위치한 인라인 런의 TextInlineStyle로 오버라이드한 결과.
  */
 export type CurrentStyle = {
-  /** 커서 위치에서 유효한 글자 스타일 */
+  /** 커서 또는 선택 영역의 유효 글자 스타일 (공통 필드만) */
   textStyle: TextStyle;
-  /** 커서 위치에서 유효한 문단 스타일 */
-  paragraphStyle: ParagraphStyle;
+  /** 커서 또는 선택 영역이 걸친 문단 블록들의 유효 문단 스타일 (공통 필드만) */
+  paragraphStyle: Partial<ParagraphStyle>;
+  /** 커서/선택 문단 블록들의 명명 문단 스타일 이름 */
+  paragraphStyleName?: string | null;
+  paragraphStyleNameMixed?: boolean;
+  paragraphStyleNameOverride?: boolean;
+  /** 커서/선택 런들의 명명 문자 스타일 이름 */
+  characterStyleName?: string | null;
+  characterStyleNameMixed?: boolean;
+  characterStyleNameOverride?: boolean;
 };
 
 /**
@@ -98,6 +135,7 @@ export class TextEditController {
 
   private _compositionSession: number = 0;
   private _compositionBeforeContent: string = "";
+  private _compositionBeforeParagraphs: ParagraphBlockStyle[] | undefined = undefined;
   /** 조합 중인 텍스트 (마지막 compositionupdate의 event.data) */
   private _compositionData: string = "";
   /** postRender에서 조합 범위 span에 밑줄을 적용했는지 추적 */
@@ -335,38 +373,55 @@ export class TextEditController {
     if (sel) {
       const { start, end } = sel.normalized();
       if (start.textOffset < end.textOffset) {
+        const pInfo = engine.getCommonBlockStyleNameInRange(start.textOffset, end.textOffset);
+        const cInfo = engine.getCommonCharacterStyleNameInRange(start.textOffset, end.textOffset);
         return {
           textStyle: engine.getCommonStyleInRange(start.textOffset, end.textOffset),
-          paragraphStyle: engine.effectiveParagraphStyle,
+          paragraphStyle: engine.getCommonParagraphStyleInRange(start.textOffset, end.textOffset),
+          paragraphStyleName: pInfo.name,
+          paragraphStyleNameMixed: pInfo.mixed,
+          paragraphStyleNameOverride: pInfo.hasOverride,
+          characterStyleName: cInfo.name,
+          characterStyleNameMixed: cInfo.mixed,
+          characterStyleNameOverride: cInfo.hasOverride,
         };
       }
     }
 
     const offset = this._cursorModel.offset;
+    const prevIsChar = offset > 0 && engine.plainText[offset - 1] !== "\n";
+    const pInfo = engine.getCommonBlockStyleNameInRange(offset, offset);
+    const cInfo = prevIsChar
+      ? engine.getCommonCharacterStyleNameInRange(offset - 1, offset)
+      : { name: null, mixed: false, hasOverride: false };
     return {
-      textStyle: offset > 0
+      textStyle: prevIsChar
         ? engine.getEffectiveStyleAt(offset - 1)
-        : { ...engine.effectiveTextStyle },
-      paragraphStyle: engine.effectiveParagraphStyle,
+        : engine.getEffectiveStyleAt(offset),
+      paragraphStyle: engine.getEffectiveParagraphStyleAt(offset),
+      paragraphStyleName: pInfo.name,
+      paragraphStyleNameMixed: pInfo.mixed,
+      paragraphStyleNameOverride: pInfo.hasOverride,
+      characterStyleName: cInfo.name,
+      characterStyleNameMixed: cInfo.mixed,
+      characterStyleNameOverride: cInfo.hasOverride,
     };
   }
 
-  /**
-   * selection 영역 내 모든 오프셋의 유효 스타일을 비교하여 공통값만 남긴다.
-   *
-   * 엔진의 `getCommonStyleInRange`에 위임한다. 문단 스타일은
-   * `engine.effectiveParagraphStyle`에서 가져온다.
-   *
-   * @param startOffset - selection 시작 오프셋 (포함)
-   * @param endOffset - selection 끝 오프셋 (미포함)
-   * @returns 공통 스타일. 상이한 필드는 해당 객체에서 생략됨
-   */
   computeSelectionCommonStyle(startOffset: number, endOffset: number): CurrentStyle {
     const engine = this._textFrame.engine;
     if (!engine) return { textStyle: {}, paragraphStyle: {} };
+    const pInfo = engine.getCommonBlockStyleNameInRange(startOffset, endOffset);
+    const cInfo = engine.getCommonCharacterStyleNameInRange(startOffset, endOffset);
     return {
       textStyle: engine.getCommonStyleInRange(startOffset, endOffset),
-      paragraphStyle: engine.effectiveParagraphStyle,
+      paragraphStyle: engine.getCommonParagraphStyleInRange(startOffset, endOffset),
+      paragraphStyleName: pInfo.name,
+      paragraphStyleNameMixed: pInfo.mixed,
+      paragraphStyleNameOverride: pInfo.hasOverride,
+      characterStyleName: cInfo.name,
+      characterStyleNameMixed: cInfo.mixed,
+      characterStyleNameOverride: cInfo.hasOverride,
     };
   }
 
@@ -1151,7 +1206,9 @@ export class TextEditController {
       if (activeSelection) {
         this._replaceSelection("");
       } else if (offset > 0) {
+        const plainBefore = model.plainText;
         model.textContent = deleteTextFromInline(model.textContent, offset - 1, 1);
+        this._syncParagraphsOnSplice(model, plainBefore, offset - 1, 1);
         this._runMap = runMapFromContent(model.textContent);
         this._taResyncAfterWindowChange();
         this._cursorModel.offset = offset - 1;
@@ -1166,7 +1223,9 @@ export class TextEditController {
       if (activeSelection) {
         this._replaceSelection("");
       } else if (offset < content.length) {
+        const plainBefore = model.plainText;
         model.textContent = deleteTextFromInline(model.textContent, offset, 1);
+        this._syncParagraphsOnSplice(model, plainBefore, offset, 1);
         this._runMap = runMapFromContent(model.textContent);
         this._taResyncAfterWindowChange();
         this._cursorModel.offset = offset;
@@ -1183,11 +1242,13 @@ export class TextEditController {
         const replaceEnd = end?.textOffset ?? offset;
 
     const deleteLen = replaceEnd - replaceStart;
+    const plainBefore = model.plainText;
     model.textContent = insertTextIntoInline(
       deleteTextFromInline(model.textContent, replaceStart, deleteLen),
       replaceStart,
       "\n",
     );
+    this._syncParagraphsOnSplice(model, plainBefore, replaceStart, deleteLen, "\n");
     this._runMap = runMapFromContent(model.textContent);
     this._cursorModel.offset = replaceStart + 1;
     this._taResyncAfterWindowChange();
@@ -1209,12 +1270,14 @@ export class TextEditController {
         const { start: tStart, end: tEnd } = tabSelection?.normalized() ?? { start: null, end: null };
         const tabInsertAt = tStart?.textOffset ?? offset;
         const tabDeleteLen = (tEnd?.textOffset ?? offset) - tabInsertAt;
+        const plainBefore = model.plainText;
 
         model.textContent = insertTextIntoInline(
           deleteTextFromInline(model.textContent, tabInsertAt, tabDeleteLen),
           tabInsertAt,
           "\t",
         );
+        this._syncParagraphsOnSplice(model, plainBefore, tabInsertAt, tabDeleteLen, "\t");
         this._runMap = runMapFromContent(model.textContent);
         this._cursorModel.offset = tabInsertAt + 1;
         this._taResyncAfterWindowChange();
@@ -1301,8 +1364,10 @@ export class TextEditController {
     if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
 
     const { start, end } = selection.normalized();
+    const plainBefore = model.plainText;
 
     model.textContent = deleteTextFromInline(model.textContent, start.textOffset, end.textOffset - start.textOffset);
+    this._syncParagraphsOnSplice(model, plainBefore, start.textOffset, end.textOffset - start.textOffset);
     this._runMap = runMapFromContent(model.textContent);
     this._cursorModel.offset = start.textOffset;
     this._cursorModel.bias = 'start';
@@ -1337,12 +1402,14 @@ export class TextEditController {
       endOffset = end.textOffset;
     }
 
+    const plainBefore = model.plainText;
     model.textContent = insertTextIntoInline(
       deleteTextFromInline(model.textContent, startOffset, endOffset - startOffset),
       startOffset,
       pastedText,
       this._pendingNextStyle,
     );
+    this._syncParagraphsOnSplice(model, plainBefore, startOffset, endOffset - startOffset, pastedText);
     this._runMap = runMapFromContent(model.textContent);
     this._cursorModel.offset = startOffset + pastedText.length;
     this._cursorModel.bias = 'start';
@@ -1953,6 +2020,7 @@ export class TextEditController {
 
       const insertedCount = inserted.length;
       const newOffset = startOffset + insertedCount;
+      const plainBefore = model.plainText;
 
       model.textContent = insertTextIntoInline(
         deleteTextFromInline(model.textContent, startOffset, deletedLen),
@@ -1960,6 +2028,7 @@ export class TextEditController {
         inserted,
         this._pendingNextStyle,
       );
+      this._syncParagraphsOnSplice(model, plainBefore, startOffset, deletedLen, inserted);
       this._runMap = runMapFromContent(model.textContent);
       // 커서 모델을 먼저 갱신한 뒤 textarea selection을 동기화한다 — _taSetSelection()은
       // _cursorModel을 읽으므로, 순서가 뒤집히면 대체된 선택 범위가 textarea에 남는다.
@@ -2001,9 +2070,11 @@ export class TextEditController {
         // (ta.selection 기반 관행의 -1 보정 불요 — 실측: 커밋 후 커서 1119=
         // 조합 끝 경계, 삽입점도 1119여야 "...곡-" — -1이면 "고-곡").
         const spliceAtAbs = this._cursorModel.offset;
+        const plainBefore = model.plainText;
         this._cursorModel.offset = spliceAtAbs + insertedRaw.length;
         this._cursorModel.bias = this._typingBoundaryBias(this._cursorModel.offset);
         model.textContent = insertTextIntoInline(model.textContent, spliceAtAbs, insertedRaw, this._pendingNextStyle);
+        this._syncParagraphsOnSplice(model, plainBefore, spliceAtAbs, 0, insertedRaw);
         this._runMap = runMapFromContent(model.textContent);
         this._debouncedRender();
         this._emitStyleChange();
@@ -2022,12 +2093,14 @@ export class TextEditController {
     const { text: insertedText, newOffset: newOffsetWin } = change;
     const newOffset = newOffsetWin + winStart;
     const spliceAt = newOffsetWin - insertedText.length + winStart;
+    const plainBefore = model.plainText;
     model.textContent = insertTextIntoInline(
       deleteTextFromInline(model.textContent, spliceAt, deletedLen),
       spliceAt,
       insertedText,
       this._pendingNextStyle,
     );
+    this._syncParagraphsOnSplice(model, plainBefore, spliceAt, deletedLen, insertedText);
     this._runMap = runMapFromContent(model.textContent);
     this._cursorModel.offset = newOffset;
     this._pendingTypingBoundary = true;
@@ -2059,12 +2132,14 @@ export class TextEditController {
 
     const { start, end } = activeSelection.normalized();
     const deletedLen = end.textOffset - start.textOffset;
+    const plainBefore = model.plainText;
 
     model.textContent = insertTextIntoInline(
       deleteTextFromInline(model.textContent, start.textOffset, deletedLen),
       start.textOffset,
       replacement,
     );
+    this._syncParagraphsOnSplice(model, plainBefore, start.textOffset, deletedLen, replacement);
     this._runMap = runMapFromContent(model.textContent);
     this._cursorModel.offset = start.textOffset + replacement.length;
     this._cursorModel.bias = 'start';
@@ -2096,7 +2171,9 @@ export class TextEditController {
 
       if (model) {
         const deletedLen = normalized.end.textOffset - normalized.start.textOffset;
+        const plainBefore = model.plainText;
         model.textContent = deleteTextFromInline(model.textContent, normalized.start.textOffset, deletedLen);
+        this._syncParagraphsOnSplice(model, plainBefore, normalized.start.textOffset, deletedLen);
         this._runMap = runMapFromContent(model.textContent);
         this._taResyncAfterWindowChange();
       }
@@ -2106,8 +2183,10 @@ export class TextEditController {
 
     if (model) {
       this._compositionBeforeContent = this._getPlainText();
+      this._compositionBeforeParagraphs = model.paragraphs;
     } else {
       this._compositionBeforeContent = "";
+      this._compositionBeforeParagraphs = undefined;
     }
     this._cursorModel.selection = null;
     this._updateSelection();
@@ -2145,12 +2224,14 @@ export class TextEditController {
       // 동일 수준이다 (과거 지연 최적화의 "음절당 2회 렌더"는 scheduleRender
       // microtask + rAF 커밋의 이중 예약 때문이었고, 현재 _debouncedRender는
       // 프레당 1회로 병합되므로 재발하지 않는다).
+      const plainBefore = model.plainText;
       model.textContent = insertTextIntoInline(
         deleteTextFromInline(model.textContent, start, prevCompositionLen),
         start,
         data,
         this._pendingNextStyle,
       );
+      this._syncParagraphsOnSplice(model, plainBefore, start, prevCompositionLen, data);
       this._runMap = runMapFromContent(model.textContent);
       this._compositionData = data;
       this._cursorModel.offset = start + data.length;
@@ -2172,6 +2253,10 @@ export class TextEditController {
     const model = this._textFrame.model;
     if (model) {
       model.textContent = plainToInline(this._compositionBeforeContent, this._runMap);
+      if (model.paragraphs !== this._compositionBeforeParagraphs) {
+        model.paragraphs = this._compositionBeforeParagraphs;
+        this._textFrame.paragraphs = this._compositionBeforeParagraphs;
+      }
       this._cursorModel.offset = this._compositionStartOffset;
       this._cursorModel.bias = 'start';
       this._taResyncAfterWindowChange();
@@ -2255,12 +2340,14 @@ export class TextEditController {
       const absDiff = this._computeTextChange(beforeWin, after, Math.max(0, this._cursorModel.offset - winStart));
       const absSpliceAt = absDiff.newOffset - absDiff.text.length + winStart;
       const absDeleteLen = absDiff.deletedText?.length ?? 0;
+      const plainBefore = model.plainText;
       model.textContent = insertTextIntoInline(
         deleteTextFromInline(model.textContent, absSpliceAt, absDeleteLen),
         absSpliceAt,
         absDiff.text,
         this._pendingNextStyle,
       );
+      this._syncParagraphsOnSplice(model, plainBefore, absSpliceAt, absDeleteLen, absDiff.text);
       this._runMap = runMapFromContent(model.textContent);
     }
 
@@ -3623,17 +3710,119 @@ export class TextEditController {
    * @param textPatch - 적용할 TextStyle 부분 객체
    * @param paragraphPatch - 적용할 ParagraphStyle 부분 객체
    */
+  private _syncParagraphsOnSplice(
+    model: TextFrameEngine,
+    plainBefore: string,
+    at: number,
+    deleteCount: number,
+    insertText?: string,
+  ): void {
+    if (!model.paragraphs || model.paragraphs.length === 0) return;
+    const next = spliceParagraphBlocks(model.paragraphs, plainBefore, at, deleteCount, insertText);
+    if (next !== model.paragraphs) {
+      model.paragraphs = next;
+      this._textFrame.syncParagraphsFromModel(next);
+    }
+  }
+
+  private _resolveRunBaseStyle(
+    model: TextFrameEngine,
+    plain: string,
+    entry: { start: number; characterStyleName?: string },
+  ): TextStyle {
+    return resolveRunBaseStyleForOffset(
+      model.effectiveTextStyle,
+      model.paragraphs,
+      model.data.styles,
+      plain,
+      entry,
+    );
+  }
+
+  _applyParagraphStyleName(name: string | null): boolean {
+    const model = this._textFrame.model;
+    if (!model) return false;
+    const nextName = name ?? undefined;
+    const plain = model.plainText;
+    const totalBlocks = plain.split("\n").length;
+
+    // 단일 블록 프레임 fast-path (PB-9)
+    if (totalBlocks === 1 && (!model.paragraphs || model.paragraphs.length === 0)) {
+      const oldValue = this._textFrame.styleName;
+      this._textFrame.styleName = nextName;
+      this._manager._dispatchFramePropertyChange({
+        frame: this._textFrame,
+        property: "styleName",
+        oldValue,
+        newValue: nextName,
+      });
+      this._emitStyleChange();
+      return true;
+    }
+
+    const sel = this._cursorModel.selection;
+    const { startBlock, endBlock } = sel && sel.normalized().start.textOffset < sel.normalized().end.textOffset
+      ? getBlockRangeForOffsets(plain, sel.normalized().start.textOffset, sel.normalized().end.textOffset)
+      : (() => {
+          const b = getBlockIndexAtPlainOffset(plain, this._cursorModel.offset);
+          return { startBlock: b, endBlock: b };
+        })();
+
+    const arr: ParagraphBlockStyle[] = [];
+    const existing = model.paragraphs ?? [];
+    const frameStyleName = this._textFrame.styleName;
+    for (let i = 0; i < totalBlocks; i++) {
+      const cur = existing[i] ? { ...existing[i] } : {};
+      if (frameStyleName !== undefined && cur.styleName === undefined) {
+        cur.styleName = frameStyleName;
+      }
+      arr.push(cur);
+    }
+    if (frameStyleName !== undefined) {
+      this._textFrame.styleName = undefined;
+    }
+
+    for (let b = startBlock; b <= endBlock; b++) {
+      arr[b] = { ...arr[b], styleName: nextName };
+    }
+    const normalized = normalizeParagraphBlocks(arr);
+    model.paragraphs = normalized;
+    this._textFrame.paragraphs = normalized;
+    this._textFrame.flushRender();
+    this._emitStyleChange();
+    this._manager._notifyTextChange(this);
+    return true;
+  }
+
+  _applyCharacterStyleName(name: string | null): boolean {
+    const model = this._textFrame.model;
+    if (!model) return false;
+    const sel = this._cursorModel.selection;
+    if (!sel) return false;
+    const { start, end } = sel.normalized();
+    if (start.textOffset >= end.textOffset) return false;
+
+    const offset = this._cursorModel.offset;
+    this._runMap = applyCharacterStyleNameToRange(this._runMap, start.textOffset, end.textOffset, name);
+    model.textContent = plainToInline(this._getPlainText(), this._runMap);
+    this._textFrame.flushRender();
+
+    this._cursorModel.offset = offset;
+    this._cursorModel.selection = sel;
+    this._syncTextareaSelection();
+    this._updateCursorPosition();
+    this._updateSelection();
+
+    this._emitStyleChange();
+    this._manager._notifyTextChange(this);
+    return true;
+  }
+
   _applyTextStyle(textPatch: Partial<TextStyle>, paragraphPatch: Partial<ParagraphStyle>): void {
     const model = this._textFrame.model;
     if (!model) return;
 
     const INLINE_FIELDS = TEXT_INLINE_STYLE_FIELDS;
-
-    // 상속 회귀(inherit revert) 규칙:
-    // - patch 필드 값 === inheritStyle 같은 필드 → 오버라이드를 만들지 않고 기존 오버라이드 제거
-    // - patch 필드 값 === undefined → 해당 필드 오버라이드 제거 의미
-    // 두 경우 모두 런 맵에서 필드를 delete하고, textFrame 자체 스타일에서는
-    // 명시 필드가 inheritStyle과 같으면 새로 저장하지 않는다.
     const inheritStyle = model.inheritStyle as Record<string, unknown> | undefined;
     const resolvedTextPatch = resolvePatchAgainstInherit(
       textPatch as Record<string, unknown>,
@@ -3646,24 +3835,16 @@ export class TextEditController {
 
     const revertTextFields: string[] = [];
     for (const field of INLINE_FIELDS) {
-      // '명시적으로 undefined를 전달한' 필드만 오버라이드 제거 대상이다.
-      // Partial 객체의 미정의 필드도 undefined이므로 hasOwnProperty로 구분하지 않으면
-      // patch에 없는 모든 인라인 필드가 전체 런에서 삭제되는 재앙이 발생한다.
-      const isExplicitlyPassed = Object.prototype.hasOwnProperty.call(textPatch, field);
-      if (!isExplicitlyPassed) continue;
+      if (!Object.prototype.hasOwnProperty.call(textPatch, field)) continue;
       if (textPatch[field] === undefined || textPatch[field] === inheritStyle?.[field]) {
         revertTextFields.push(field);
       }
     }
 
-    // letterSpacing/widthRatio/spaceRatio는 인라인 런 오버라이드 가능 필드이므로
-    // INLINE_FIELDS로 주입된다. 문단 전용 필드(indent 포함)는 ParagraphStyle
-    // 소속 — paragraphPatch 경로로 전달되며 textPatch 라우팅이 없다.
-    const PARAGRAPH_FIELDS = ["lineGap", "lineGapMode", "indent", "textAlign", "verticalAlign", "hangingPunctuation", "wordWrap"] as const;
+    const PARAGRAPH_FIELDS = PARAGRAPH_STYLE_FIELDS;
     const revertTextFrameFields: string[] = [];
     for (const field of PARAGRAPH_FIELDS) {
-      const isExplicitlyPassed = Object.prototype.hasOwnProperty.call(paragraphPatch, field);
-      if (!isExplicitlyPassed) continue;
+      if (!Object.prototype.hasOwnProperty.call(paragraphPatch, field)) continue;
       if (paragraphPatch[field as keyof ParagraphStyle] === undefined || paragraphPatch[field as keyof ParagraphStyle] === inheritStyle?.[field]) {
         revertTextFrameFields.push(field);
       }
@@ -3677,99 +3858,183 @@ export class TextEditController {
     }
 
     const hasTextFramePatch = Object.keys(resolvedTextFramePatch).length > 0;
-
     const offset = this._cursorModel.offset;
     const savedSelection = this._cursorModel.selection;
-
     const hasSelection = savedSelection !== null &&
       savedSelection.normalized().start.textOffset < savedSelection.normalized().end.textOffset;
 
-    // selection이 없으면 focus 유무와 무관하게 textFrame 전역 적용(캐스케이드)한다 —
-    // 커서 위치 기반 런 적용(구 분기 2)은 제거되었다.
-    const isCascadePath = !hasSelection;
+    const plain = model.plainText;
+    const totalBlocks = plain.split("\n").length;
+    const isSingleBlockFrame = totalBlocks === 1 && (!model.paragraphs || model.paragraphs.length === 0);
 
-    // 중요: 인라인 가능 필드(fontFamily 등)의 textFrame 반영은 캐스케이드(selection 없음) 경로에서만
-    // 수행한다. selection 경로의 의미는 "그 영역에만 적용"이므로 textFrame 기본을
-    // 바꾸면 effectiveTextStyle이 런 값과 동일해져 normalizeRunMap이 런을 해제해버린다.
-    //
-    // revertTextFields(인라인 가능 필드)는 캐스케이드(selection 없음) 경로에서만 textFrame에서 제거한다.
-    // indent는 ParagraphStyle 소속이므로 resolvedTextFramePatch/revertTextFrameFields가 소유한다.
-    const paragraphOnlyTextPatch: Partial<TextStyle> = {};
-    for (const key of Object.keys(resolvedTextPatch)) {
-      const isInlineField = (INLINE_FIELDS as readonly string[]).includes(key);
-      if (!isInlineField || isCascadePath) {
-        (paragraphOnlyTextPatch as Record<string, unknown>)[key] = resolvedTextPatch[key as keyof TextStyle];
+    // 1. 선택 영역 있음: textPatch → 선택 런, paragraphPatch → verticalAlign은 프레임 / 나머지는 블록(다중) 또는 프레임(단일)
+    if (hasSelection) {
+      if (Object.prototype.hasOwnProperty.call(paragraphPatch, "verticalAlign")) {
+        const nextPs: Partial<ParagraphStyle> = { ...model.paragraphStyle };
+        if (resolvedTextFramePatch.verticalAlign !== undefined) {
+          nextPs.verticalAlign = resolvedTextFramePatch.verticalAlign;
+        } else if (revertTextFrameFields.includes("verticalAlign")) {
+          delete nextPs.verticalAlign;
+        }
+        this._textFrame.paragraphStyle = nextPs as ParagraphStyle;
       }
-    }
-    if (isCascadePath) {
-      for (const field of revertTextFields) {
-        (paragraphOnlyTextPatch as Record<string, unknown>)[field] = undefined;
-      }
-    }
-    const nextTextStyle: Partial<TextStyle> = { ...model.textStyle };
-    for (const [key, value] of Object.entries(paragraphOnlyTextPatch)) {
-      if (value === undefined) {
-        delete (nextTextStyle as Record<string, unknown>)[key];
-      } else {
-        (nextTextStyle as Record<string, unknown>)[key] = value;
-      }
-    }
-    const needsTextStyleUpdate = Object.keys(paragraphOnlyTextPatch).length > 0;
-    if (needsTextStyleUpdate) {
-      this._textFrame.textStyle = nextTextStyle as TextStyle;
-    }
-    const needsParagraphStyleUpdate = hasTextFramePatch || revertTextFrameFields.length > 0;
-    if (needsParagraphStyleUpdate) {
-      const nextParagraphStyle: Partial<ParagraphStyle> = { ...model.paragraphStyle, ...resolvedTextFramePatch };
-      for (const field of revertTextFrameFields) {
-        delete (nextParagraphStyle as Record<string, unknown>)[field];
-      }
-      this._textFrame.paragraphStyle = nextParagraphStyle as ParagraphStyle;
-    }
 
-    // 상속 회귀 필드의 적용 범위는 편집 상태(분기)에 따라 다르다:
-    // - 캐스케이드(selection 없음): 문단 기본을 상속으로 되돌리는 것이므로
-    //   전체 런 맵에서 필드 제거가 의도적 (완전한 기본 복원).
-    // - selection: "이 영역만 기본으로"의 의미이므로
-    //   전체 런에서 제거하면 선택 밖 오버라이드까지 사라진다
-    //   (실측 재현: 문단 fontSize 4, 런 A fontSize 6, 런 A 일부에 4 주입 시
-    //   런 A 전체의 fontSize 6이 제거됨). 이 경로에서는 inlinePatch에
-    //   회귀 값을 포함해 applyStyleToRange/런 병합으로 범위를 제한한다.
-    if (revertTextFields.length > 0 && isCascadePath) {
-      this._runMap = stripRunFields(this._runMap, revertTextFields);
-    } else if (revertTextFields.length > 0) {
-      // selection 경로의 회귀 주입: 값 자체가 문단 상속값이므로
-      // inlinePatch에 넣으면 주입 후 "문단 기본과 동일해진 필드 제거"가 정리한다.
-      for (const field of revertTextFields) {
-        (inlinePatch as Record<string, unknown>)[field] = textPatch[field as keyof TextStyle];
+      if (isSingleBlockFrame) {
+        const needsPs = hasTextFramePatch || revertTextFrameFields.length > 0;
+        if (needsPs) {
+          const nextParagraphStyle: Partial<ParagraphStyle> = { ...model.paragraphStyle, ...resolvedTextFramePatch };
+          for (const field of revertTextFrameFields) {
+            delete (nextParagraphStyle as Record<string, unknown>)[field];
+          }
+          this._textFrame.paragraphStyle = nextParagraphStyle as ParagraphStyle;
+        }
+      } else if (hasTextFramePatch || revertTextFrameFields.length > 0) {
+        const { start, end } = savedSelection!.normalized();
+        const { startBlock, endBlock } = getBlockRangeForOffsets(plain, start.textOffset, end.textOffset);
+        const arr: ParagraphBlockStyle[] = [];
+        const existing = model.paragraphs ?? [];
+        for (let i = 0; i < totalBlocks; i++) {
+          arr.push(existing[i] ? { ...existing[i] } : {});
+        }
+        for (let b = startBlock; b <= endBlock; b++) {
+          const basePs = resolveBlockBaseParagraphStyle(model.effectiveParagraphStyle, arr[b].styleName, model.data.styles);
+          const nextBlockPs: Partial<ParagraphStyle> = { ...arr[b].paragraphStyle };
+          for (const field of BLOCK_PARAGRAPH_STYLE_FIELDS) {
+            if (!Object.prototype.hasOwnProperty.call(paragraphPatch, field)) continue;
+            const v = paragraphPatch[field];
+            if (v === undefined || v === basePs[field]) {
+              delete (nextBlockPs as Record<string, unknown>)[field];
+            } else {
+              (nextBlockPs as Record<string, unknown>)[field] = v;
+            }
+          }
+          arr[b] = { ...arr[b], paragraphStyle: nextBlockPs };
+        }
+        const norm = normalizeParagraphBlocks(arr);
+        model.paragraphs = norm;
+        this._textFrame.paragraphs = norm;
       }
-    }
-    const hasInlinePatch = Object.keys(inlinePatch).length > 0;
 
-    if (hasSelection && hasInlinePatch) {
-      // 1. selection 있음 → 선택 범위 인라인 주입 (기존 런은 필드 오버라이드)
-      const { start, end } = savedSelection!.normalized();
-      this._runMap = applyStyleToRange(this._runMap, start.textOffset, end.textOffset, inlinePatch);
-      // 주입으로 문단 기본과 동일해진 필드를 제거한다 — 예: 런 fontWeight가 700,
-      // 문단 기본이 500일 때 선택 영역에 500을 주입하면 fontWeight 필드는
-      // 기본을 따르는 중복이므로 제거되어 인접 런과 병합될 수 있다.
-      const paragraphTextStyle = model.effectiveTextStyle;
-      for (const entry of this._runMap) {
-        if (!entry.style) continue;
-        for (const field of INLINE_FIELDS) {
-          if (entry.style[field] === paragraphTextStyle[field]) {
-            delete entry.style[field];
+      if (revertTextFields.length > 0) {
+        for (const field of revertTextFields) {
+          (inlinePatch as Record<string, unknown>)[field] = textPatch[field as keyof TextStyle];
+        }
+      }
+      if (Object.keys(inlinePatch).length > 0) {
+        const { start, end } = savedSelection!.normalized();
+        this._runMap = applyStyleToRange(this._runMap, start.textOffset, end.textOffset, inlinePatch);
+        for (const entry of this._runMap) {
+          if (!entry.style) continue;
+          const runBase = this._resolveRunBaseStyle(model, plain, entry);
+          for (const field of INLINE_FIELDS) {
+            if (entry.style[field] === undefined || entry.style[field] === runBase[field]) {
+              delete entry.style[field];
+            }
           }
         }
       }
-    } else if (hasInlinePatch) {
-      // 2. selection 없음(캐스케이드) → 명시 주입 필드를 모든 인라인 런에 캐스케이드
-      const paragraphTextStyle = model.effectiveTextStyle;
-      for (const entry of this._runMap) {
-        if (entry.style) {
-          entry.style = { ...entry.style, ...inlinePatch };
+    } else if (isSingleBlockFrame) {
+      // 2a. 커서만 + 단일 블록 프레임: 기존 프레임 전역 캐스케이드 경로 (PB-9)
+      const paragraphOnlyTextPatch: Partial<TextStyle> = { ...resolvedTextPatch };
+      for (const field of revertTextFields) {
+        (paragraphOnlyTextPatch as Record<string, unknown>)[field] = undefined;
+      }
+      const nextTextStyle: Partial<TextStyle> = { ...model.textStyle };
+      for (const [key, value] of Object.entries(paragraphOnlyTextPatch)) {
+        if (value === undefined) delete (nextTextStyle as Record<string, unknown>)[key];
+        else (nextTextStyle as Record<string, unknown>)[key] = value;
+      }
+      if (Object.keys(paragraphOnlyTextPatch).length > 0) {
+        this._textFrame.textStyle = nextTextStyle as TextStyle;
+      }
+      if (hasTextFramePatch || revertTextFrameFields.length > 0) {
+        const nextParagraphStyle: Partial<ParagraphStyle> = { ...model.paragraphStyle, ...resolvedTextFramePatch };
+        for (const field of revertTextFrameFields) {
+          delete (nextParagraphStyle as Record<string, unknown>)[field];
+        }
+        this._textFrame.paragraphStyle = nextParagraphStyle as ParagraphStyle;
+      }
+      if (revertTextFields.length > 0) {
+        this._runMap = stripRunFields(this._runMap, revertTextFields);
+      }
+      if (Object.keys(inlinePatch).length > 0) {
+        for (const entry of this._runMap) {
+          if (entry.style) {
+            entry.style = { ...entry.style, ...inlinePatch };
+            for (const field of INLINE_FIELDS) {
+              const runBase = this._resolveRunBaseStyle(model, plain, entry);
+              if (entry.style[field] === runBase[field]) {
+                delete entry.style[field];
+              }
+            }
+          }
+        }
+      }
+    } else {
+      // 2b. 커서만 + 다중 블록 프레임: 커서가 위치한 단일 블록(blockIdx)에만 적용
+      if (Object.prototype.hasOwnProperty.call(paragraphPatch, "verticalAlign")) {
+        const nextPs: Partial<ParagraphStyle> = { ...model.paragraphStyle };
+        if (resolvedTextFramePatch.verticalAlign !== undefined) {
+          nextPs.verticalAlign = resolvedTextFramePatch.verticalAlign;
+        } else if (revertTextFrameFields.includes("verticalAlign")) {
+          delete nextPs.verticalAlign;
+        }
+        this._textFrame.paragraphStyle = nextPs as ParagraphStyle;
+      }
+
+      const blockIdx = getBlockIndexAtPlainOffset(plain, offset);
+      const blockRanges = getBlockRangesFromPlain(plain);
+      const blockRange = blockRanges[blockIdx] ?? { blockIndex: blockIdx, start: 0, end: plain.length };
+      const arr: ParagraphBlockStyle[] = [];
+      const existing = model.paragraphs ?? [];
+      for (let i = 0; i < totalBlocks; i++) {
+        arr.push(existing[i] ? { ...existing[i] } : {});
+      }
+
+      const curBlk = arr[blockIdx];
+      const basePs = resolveBlockBaseParagraphStyle(model.effectiveParagraphStyle, curBlk.styleName, model.data.styles);
+      const nextBlockPs: Partial<ParagraphStyle> = { ...curBlk.paragraphStyle };
+      for (const field of BLOCK_PARAGRAPH_STYLE_FIELDS) {
+        if (!Object.prototype.hasOwnProperty.call(paragraphPatch, field)) continue;
+        const v = paragraphPatch[field];
+        if (v === undefined || v === basePs[field]) {
+          delete (nextBlockPs as Record<string, unknown>)[field];
+        } else {
+          (nextBlockPs as Record<string, unknown>)[field] = v;
+        }
+      }
+
+      const baseTs = resolveBlockBaseTextStyle(model.effectiveTextStyle, curBlk.styleName, model.data.styles);
+      const nextBlockTs: Partial<TextStyle> = { ...curBlk.textStyle };
+      for (const field of Object.keys(textPatch) as (keyof TextStyle)[]) {
+        if (!Object.prototype.hasOwnProperty.call(textPatch, field)) continue;
+        const v = textPatch[field];
+        if (v === undefined || v === baseTs[field]) {
+          delete (nextBlockTs as Record<string, unknown>)[field];
+        } else {
+          (nextBlockTs as Record<string, unknown>)[field] = v;
+        }
+      }
+      arr[blockIdx] = { ...curBlk, paragraphStyle: nextBlockPs, textStyle: nextBlockTs };
+      const norm = normalizeParagraphBlocks(arr);
+      model.paragraphs = norm;
+      this._textFrame.paragraphs = norm;
+
+      // 해당 블록 범위와 교차하는 런들에만 명시 필드를 캐스케이드/정리
+      const explicitInlinePatch: Partial<TextInlineStyle> = {};
+      for (const field of INLINE_FIELDS) {
+        if (!Object.prototype.hasOwnProperty.call(textPatch, field)) continue;
+        (explicitInlinePatch as Record<string, unknown>)[field] = textPatch[field];
+      }
+      if (Object.keys(explicitInlinePatch).length > 0) {
+        const blockEffTs = { ...baseTs, ...nextBlockTs };
+        for (const entry of this._runMap) {
+          if (entry.end <= blockRange.start || entry.start > blockRange.end) continue;
+          if (!entry.style) continue;
+          const runBase = resolveRunBaseTextStyle(blockEffTs, entry.characterStyleName, model.data.styles);
+          entry.style = { ...entry.style, ...explicitInlinePatch };
           for (const field of INLINE_FIELDS) {
-            if (entry.style[field] === paragraphTextStyle[field]) {
+            if (entry.style[field] === undefined || entry.style[field] === runBase[field]) {
               delete entry.style[field];
             }
           }
@@ -3777,15 +4042,13 @@ export class TextEditController {
       }
     }
 
-    // 정규화: 문단 기본과 동일한 런 해제 + 인접 병합
-    this._runMap = normalizeRunMap(this._runMap, model.effectiveTextStyle);
+    this._runMap = normalizeRunMap(this._runMap, model.effectiveTextStyle, (entry) =>
+      this._resolveRunBaseStyle(model, plain, entry),
+    );
 
     model.textContent = plainToInline(this._getPlainText(), this._runMap);
-    // textContent setter가 _dirty만 설정하므로 styleChange/textChange 리스너가
-    // extractData를 읽기 전에 커밋(layoutText)이 선행해야 한다 (dirty 가드 throw 방지).
     this._textFrame.flushRender();
 
-    // 커서/selection 복원 (길이 불변이므로 오프셋 유효)
     this._cursorModel.offset = offset;
     this._cursorModel.selection = savedSelection;
     this._syncTextareaSelection();
@@ -3812,8 +4075,11 @@ export class TextEditController {
     const offset = this._cursorModel.offset;
     const savedSelection = this._cursorModel.selection;
 
+    const plain = model.plainText;
     const beforeMap = JSON.stringify(this._runMap);
-    this._runMap = normalizeRunMap(this._runMap, model.effectiveTextStyle);
+    this._runMap = normalizeRunMap(this._runMap, model.effectiveTextStyle, (entry) =>
+      this._resolveRunBaseStyle(model, plain, entry),
+    );
     const mapChanged = JSON.stringify(this._runMap) !== beforeMap;
 
     const beforeContent = JSON.stringify(model.textContent);
@@ -4052,6 +4318,7 @@ export class TextEditController {
       : field === "spaceRatio" ? SHORTCUT_MIN_SPACE_RATIO
       : Number.NEGATIVE_INFINITY;
 
+    const plain = model.plainText;
     this._runMap = adjustStyleInRange(
       this._runMap,
       start.textOffset,
@@ -4062,8 +4329,11 @@ export class TextEditController {
         const base = current ?? 0;
         return Math.max(min, Math.round((base + delta) * precision) / precision);
       },
+      (entry) => this._resolveRunBaseStyle(model, plain, entry),
     );
-    this._runMap = normalizeRunMap(this._runMap, model.effectiveTextStyle);
+    this._runMap = normalizeRunMap(this._runMap, model.effectiveTextStyle, (entry) =>
+      this._resolveRunBaseStyle(model, plain, entry),
+    );
 
     const plainText = this._getPlainText();
     model.textContent = plainToInline(plainText, this._runMap);
@@ -4213,27 +4483,39 @@ export class TextEditController {
   _toggleInlineStyle<K extends keyof TextInlineStyle>(field: K, value: NonNullable<TextInlineStyle[K]>): void {
     const sel = this._cursorModel.selection;
     if (!sel) return;
+    const model = this._textFrame.model;
+    if (!model) return;
 
     const { start, end } = sel.normalized();
     if (start.textOffset >= end.textOffset) return;
 
     let allMatch = true;
     for (let i = start.textOffset; i < end.textOffset; i++) {
-      const s = getStyleAtOffset(this._runMap, i);
-      if (!s || s[field] !== value) { allMatch = false; break; }
+      if (model.getEffectiveStyleAt(i)[field] !== value) { allMatch = false; break; }
     }
 
     if (allMatch) {
-      // 토글 오프: 선택 범위에서만 필드 키를 delete한다. applyStyleToRange에
-      // {[field]: undefined}를 넘기면 undefined 값 키 셸이 남고, 문단 전체
-      // stripRunFields는 선택 밖 런까지 지운다.
-      this._runMap = removeStyleFieldInRange(this._runMap, start.textOffset, end.textOffset, field);
+      const plain = model.plainText;
+      const offValue = (field === "fontWeight" ? 400
+        : field === "fontStyle" ? "normal"
+        : field === "outline" ? 0
+        : false) as NonNullable<TextInlineStyle[K]>;
+      const hasBaseMatch = this._runMap.some(
+        (e) => e.end > start.textOffset && e.start < end.textOffset && this._resolveRunBaseStyle(model, plain, e)[field] === value,
+      );
+      if (hasBaseMatch) {
+        this._runMap = applyStyleToRange(this._runMap, start.textOffset, end.textOffset, { [field]: offValue } as Partial<TextInlineStyle>);
+      } else {
+        this._runMap = removeStyleFieldInRange(this._runMap, start.textOffset, end.textOffset, field);
+      }
     } else {
       this._runMap = applyStyleToRange(this._runMap, start.textOffset, end.textOffset, { [field]: value } as Partial<TextInlineStyle>);
     }
 
-    const model = this._textFrame.model;
-    if (!model) return;
+    const plain = model.plainText;
+    this._runMap = normalizeRunMap(this._runMap, model.effectiveTextStyle, (entry) =>
+      this._resolveRunBaseStyle(model, plain, entry),
+    );
 
     const plainText = this._getPlainText();
     model.textContent = plainToInline(plainText, this._runMap);

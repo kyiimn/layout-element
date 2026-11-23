@@ -1,7 +1,10 @@
 import type { NamedStyleDefinition } from "../types/style/named-style.type";
 import type { ParagraphStyle } from "../types/style/paragraph-style.type";
 import type { TextStyle } from "../types/style/text-style.type";
+import type { TextInlineStyle } from "../types";
 import type { InheritStyle } from "../types/style/inherit-style.type";
+import type { ParagraphBlockStyle } from "../types/layout/text-frame.type";
+import { resolveLineGap } from "./line-height";
 
 /**
  * 명명 스타일 해석 결과 — basedOn 체인까지 펴서 병합한 부분 스타일.
@@ -61,11 +64,14 @@ const definedFields = <T extends object>(source: T | undefined): Partial<T> => {
 export const resolveNamedStyle = (
   styleName: string,
   styles: readonly NamedStyleDefinition[] | undefined,
+  targetType: "paragraph" | "character" = "paragraph",
 ): ResolvedNamedStyle | null => {
   if (!styles || styles.length === 0) return null;
 
   const index = new Map<string, NamedStyleDefinition>();
   for (const def of styles) {
+    const defType = def.type === "character" ? "character" : "paragraph";
+    if (defType !== targetType) continue;
     if (!index.has(def.name)) index.set(def.name, def);
   }
 
@@ -157,3 +163,164 @@ export const inheritStyleFieldsEqual = (a: InheritStyle, b: InheritStyle): boole
   if (aKeys.length !== bKeys.length) return false;
   return aKeys.every((key) => a[key as keyof InheritStyle] === b[key as keyof InheritStyle]);
 };
+
+/**
+ * 블록 b의 유효 ParagraphStyle을 산출한다 (1~5층 병합 + lineGap 모드별 기본값 확정).
+ */
+export const resolveBlockParagraphStyle = (
+  frameEffectivePs: ParagraphStyle,
+  block: ParagraphBlockStyle | undefined,
+  styles: readonly NamedStyleDefinition[] | undefined,
+): ParagraphStyle => {
+  if (!block) return frameEffectivePs;
+  const named = block.styleName
+    ? resolveNamedStyle(block.styleName, styles, "paragraph")?.paragraphStyle
+    : undefined;
+  const local = definedFields(block.paragraphStyle);
+  if (!named && Object.keys(local).length === 0) return frameEffectivePs;
+
+  const rawMerged: ParagraphStyle = {
+    ...frameEffectivePs,
+    ...definedFields(named),
+    ...local,
+    verticalAlign: frameEffectivePs.verticalAlign,
+  };
+  const modeChanged =
+    (local.lineGapMode !== undefined || named?.lineGapMode !== undefined) &&
+    local.lineGap === undefined &&
+    named?.lineGap === undefined;
+  if (modeChanged) {
+    delete (rawMerged as Record<string, unknown>).lineGap;
+  }
+  return { ...rawMerged, lineGap: resolveLineGap(rawMerged) };
+};
+
+/**
+ * 블록 b가 런들에 부여하는 글자 스타일 오버라이드 패치(4층 + 5층)를 산출한다.
+ * 블록에 styleName도 textStyle도 없으면 undefined를 반환한다 (O(1) fast-path).
+ */
+export const resolveBlockTextStylePatch = (
+  block: ParagraphBlockStyle | undefined,
+  styles: readonly NamedStyleDefinition[] | undefined,
+): Partial<TextStyle> | undefined => {
+  if (!block) return undefined;
+  const namedTs = block.styleName
+    ? resolveNamedStyle(block.styleName, styles, "paragraph")?.textStyle
+    : undefined;
+  const localTs = definedFields(block.textStyle);
+  const merged = { ...definedFields(namedTs), ...localTs };
+  return Object.keys(merged).length > 0 ? merged : undefined;
+};
+
+/**
+ * 편집 계층용: 블록 b의 기저(base) ParagraphStyle (1~4층: 프레임 effective + 블록 styleName).
+ */
+export const resolveBlockBaseParagraphStyle = (
+  frameEffectivePs: ParagraphStyle,
+  blockStyleName: string | undefined,
+  styles: readonly NamedStyleDefinition[] | undefined,
+): ParagraphStyle =>
+  resolveBlockParagraphStyle(
+    frameEffectivePs,
+    blockStyleName ? { styleName: blockStyleName } : undefined,
+    styles,
+  );
+
+/**
+ * 편집 계층용: 블록 b의 기저(base) TextStyle (1~4층: 프레임 effective + 블록 styleName.textStyle).
+ */
+export const resolveBlockBaseTextStyle = (
+  frameEffectiveTs: TextStyle,
+  blockStyleName: string | undefined,
+  styles: readonly NamedStyleDefinition[] | undefined,
+): TextStyle => {
+  if (!blockStyleName) return frameEffectiveTs;
+  const namedTs = resolveNamedStyle(blockStyleName, styles, "paragraph")?.textStyle;
+  return namedTs ? { ...frameEffectiveTs, ...definedFields(namedTs) } : frameEffectiveTs;
+};
+
+/**
+ * 블록(4~5층) + 런 문자 스타일(6층) + 런 직접 오버라이드(7층)를 병합해
+ * 엔진 파싱 런(`_contents`)에 저장할 유효 인라인 스타일을 산출한다.
+ */
+export const resolveRunCharacterStyle = (
+  characterStyleName: string | undefined,
+  textInlineStyle: TextInlineStyle | undefined,
+  styles: readonly NamedStyleDefinition[] | undefined,
+  blockTextPatch?: Partial<TextStyle> | undefined,
+): TextInlineStyle | undefined => {
+  const charTextStyle = characterStyleName
+    ? resolveNamedStyle(characterStyleName, styles, "character")?.textStyle
+    : undefined;
+  if (!blockTextPatch && !charTextStyle) return textInlineStyle;
+  const merged: TextInlineStyle = {
+    ...(blockTextPatch && definedFields(blockTextPatch)),
+    ...(charTextStyle && definedFields(charTextStyle)),
+    ...(textInlineStyle && definedFields(textInlineStyle)),
+  };
+  return Object.keys(merged).length > 0 ? merged : undefined;
+};
+
+/**
+ * 편집 계층용: 런의 기저(base) TextStyle (1~6층: 블록 유효 TextStyle + 런 characterStyleName.textStyle).
+ */
+export const resolveRunBaseTextStyle = (
+  blockEffectiveTs: TextStyle,
+  characterStyleName: string | undefined,
+  styles: readonly NamedStyleDefinition[] | undefined,
+): TextStyle => {
+  if (!characterStyleName) return blockEffectiveTs;
+  const charTs = resolveNamedStyle(characterStyleName, styles, "character")?.textStyle;
+  return charTs ? { ...blockEffectiveTs, ...definedFields(charTs) } : blockEffectiveTs;
+};
+
+/**
+ * 단일 블록 엔트리에서 빈 paragraphStyle/textStyle 객체를 제거한다.
+ */
+export const cleanParagraphBlockStyle = (
+  block: ParagraphBlockStyle | undefined,
+): ParagraphBlockStyle => {
+  if (!block) return {};
+  const styleName = block.styleName && block.styleName.length > 0 ? block.styleName : undefined;
+  const ps = definedFields(block.paragraphStyle);
+  const ts = definedFields(block.textStyle);
+  return {
+    ...(styleName !== undefined && { styleName }),
+    ...(Object.keys(ps).length > 0 && { paragraphStyle: ps }),
+    ...(Object.keys(ts).length > 0 && { textStyle: ts }),
+  };
+};
+
+export const isParagraphBlockStyleEmpty = (block: ParagraphBlockStyle | undefined): boolean => {
+  if (!block) return true;
+  return (
+    block.styleName === undefined &&
+    (!block.paragraphStyle || Object.keys(definedFields(block.paragraphStyle)).length === 0) &&
+    (!block.textStyle || Object.keys(definedFields(block.textStyle)).length === 0)
+  );
+};
+
+/**
+ * 문단 블록 스타일 배열을 정규화한다:
+ * 1. 각 엔트리를 cleanParagraphBlockStyle로 정리.
+ * 2. 후행 빈 엔트리(`{}`)를 모두 pop.
+ * 3. 남은 배열이 비어 있으면 `undefined`를 반환 (omit-when-empty).
+ */
+export const normalizeParagraphBlocks = (
+  paragraphs: readonly ParagraphBlockStyle[] | undefined,
+): ParagraphBlockStyle[] | undefined => {
+  if (!paragraphs || paragraphs.length === 0) return undefined;
+  const cleaned = paragraphs.map((b) => cleanParagraphBlockStyle(b));
+  while (cleaned.length > 0 && isParagraphBlockStyleEmpty(cleaned[cleaned.length - 1])) {
+    cleaned.pop();
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+};
+
+/**
+ * 줄의 유효 문단 뒤 여백(mm)을 반환한다.
+ * `endOfBlock && !clampTruncated`인 줄만 `spaceAfter`를 소비한다.
+ */
+export const lineSpaceAfterMm = (
+  line: { endOfBlock?: boolean; clampTruncated?: boolean; spaceAfter?: number } | undefined,
+): number => (line?.endOfBlock && !line?.clampTruncated ? (line.spaceAfter ?? 0) : 0);

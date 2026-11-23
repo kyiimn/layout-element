@@ -31,7 +31,9 @@ import { mmToColumns, mmToColumnsCeil, snapMmToGrid } from "@/utils/static-grid-
 import type { FrameRole } from "@/types/layout";
 import { LayoutImageElement } from "@/components/layout/image.element";
 import { ImageEditController } from "./image-edit-controller";
-import { DEFAULT_SHORTCUT_METRIC_STEPS, TEXT_INLINE_STYLE_FIELDS, type ShortcutMetricSteps } from "@/constants";
+import { DEFAULT_SHORTCUT_METRIC_STEPS, PARAGRAPH_STYLE_FIELDS, TEXT_INLINE_STYLE_FIELDS, type ShortcutMetricSteps } from "@/constants";
+import { normalizeParagraphBlocks } from "@/engine/style-resolver";
+import { resolveRunBaseStyleForOffset } from "./run-map";
 
 /** 레이아웃 편집 대상 요소 (frame 및 TD) */
 export type LayoutElement = LayoutFrameElement | LayoutTableCellElement;
@@ -1169,27 +1171,23 @@ export class EditManager {
    * ```
    */
   applyStyleName(name: string | null): boolean {
-    const next = name ?? undefined;
-
     if (this._focusedController) {
-      const frame = this.focusedTextFrame;
-      if (!frame) return false;
-      const oldValue = frame.styleName;
-      frame.styleName = next;
-      this._dispatchFramePropertyChange({
-        frame,
-        property: 'styleName',
-        oldValue,
-        newValue: next,
-      });
-      return true;
+      return this._focusedController._applyParagraphStyleName(name);
     }
 
+    const next = name ?? undefined;
     const targets = this._resolveSelectedTextFrameTargets();
     let succeeded = false;
     for (const target of targets) {
       const oldValue = target.styleName;
       target.styleName = next;
+      if (target.paragraphs && target.paragraphs.length > 0) {
+        const cleared = target.paragraphs.map((blk) => {
+          const { styleName: _s, ...rest } = blk;
+          return rest;
+        });
+        target.paragraphs = normalizeParagraphBlocks(cleared);
+      }
       this._dispatchFramePropertyChange({
         frame: target,
         property: 'styleName',
@@ -1199,6 +1197,15 @@ export class EditManager {
       succeeded = true;
     }
     return succeeded;
+  }
+
+  /**
+   * 포커스된 편집기의 선택 영역 런들에 문자 스타일 이름(`characterStyleName`)을 적용한다.
+   * 선택 영역이 없거나 레이아웃 선택 모드이면 `false`를 반환한다 (no-op).
+   */
+  applyCharacterStyleName(name: string | null): boolean {
+    if (!this._focusedController) return false;
+    return this._focusedController._applyCharacterStyleName(name);
   }
 
   /**
@@ -1235,6 +1242,15 @@ export class EditManager {
     const thread = (engine?.data.stories ?? []).find(t => t.id === threadId);
     const textFrameIds = thread?.textFrameIds ?? [];
 
+    const model = (controller as unknown as { _textFrame: LayoutTextFrameElement })._textFrame.model;
+    const isMultiBlock = model != null && (model.plainText.includes('\n') || (model.paragraphs?.length ?? 0) > 0);
+    // 다중 블록 스레드에서는 블록별 문단 속성이 StoryData.paragraphs 단일 소스에 저장되므로
+    // verticalAlign(프레임 박스 전용)만 타 프레임에 전파한다.
+    const siblingPatch: Partial<ParagraphStyle> = isMultiBlock
+      ? (paragraphPatch.verticalAlign !== undefined ? { verticalAlign: paragraphPatch.verticalAlign } : {})
+      : paragraphPatch;
+    if (Object.keys(siblingPatch).length === 0) return;
+
     for (const textFrameId of textFrameIds) {
       if (textFrameId === textFrame.id) continue;
       const coverage = this._threadtextFrameCoverage(textFrameId);
@@ -1242,12 +1258,7 @@ export class EditManager {
       if (!clipped) continue;
       const el = this._pageEl.querySelector('#' + CSS.escape(textFrameId));
       if (!(el instanceof LayoutTextFrameElement)) continue;
-      // 문단 전용 필드(textPatch의 비인라인 필드)는 없다 — indent를 포함한 문단
-      // 전용 필드는 ParagraphStyle 소속으로 paragraphPatch에 직접 전달되므로
-      // 타입 캐스팅 합병 없이 paragraphPatch만 전파한다 (구 indent
-      // paragraphStyle 오주입 결함의 근원인 textPatch→ParagraphStyle 캐스팅 제거).
-      if (Object.keys(paragraphPatch).length === 0) continue;
-      this._applyTextFrameLevelStyle(el, {}, paragraphPatch);
+      this._applyTextFrameLevelStyle(el, {}, siblingPatch);
       el.markStructureChangedAndRender();
     }
     this._scheduleThreadMaskSync();
@@ -1357,7 +1368,7 @@ export class EditManager {
     ) as Partial<ParagraphStyle>;
 
     const INLINE_FIELDS = TEXT_INLINE_STYLE_FIELDS;
-    const PARAGRAPH_FIELDS = ["lineGap", "lineGapMode", "indent", "textAlign", "verticalAlign", "hangingPunctuation", "wordWrap"] as const;
+    const PARAGRAPH_FIELDS = PARAGRAPH_STYLE_FIELDS;
     const revertTextFields: string[] = [];
     const revertTextFrameFields: string[] = [];
     for (const field of INLINE_FIELDS) {
@@ -1407,6 +1418,29 @@ export class EditManager {
       textFrame.paragraphStyle = nextParagraphStyle as ParagraphStyle;
     }
 
+    // 다중 블록 오버라이드가 존재하는 경우, 프레임 일괄 변경으로 덮어쓴 필드를 블록 오버라이드에서 제거
+    if (textFrame.paragraphs && textFrame.paragraphs.length > 0) {
+      const explicitTextKeys = Object.keys(textPatch);
+      const explicitParaKeys = Object.keys(paragraphPatch);
+      if (explicitTextKeys.length > 0 || explicitParaKeys.length > 0) {
+        const cleanedBlocks = textFrame.paragraphs.map((blk) => {
+          const nextBlk = { ...blk };
+          if (nextBlk.paragraphStyle && explicitParaKeys.length > 0) {
+            const ps = { ...nextBlk.paragraphStyle };
+            for (const k of explicitParaKeys) delete (ps as Record<string, unknown>)[k];
+            nextBlk.paragraphStyle = Object.keys(ps).length > 0 ? ps : undefined;
+          }
+          if (nextBlk.textStyle && explicitTextKeys.length > 0) {
+            const ts = { ...nextBlk.textStyle };
+            for (const k of explicitTextKeys) delete (ts as Record<string, unknown>)[k];
+            nextBlk.textStyle = Object.keys(ts).length > 0 ? ts : undefined;
+          }
+          return nextBlk;
+        });
+        textFrame.paragraphs = normalizeParagraphBlocks(cleanedBlocks);
+      }
+    }
+
     // 상속 회귀로 제거할 인라인 필드가 있으면 전체 런 맵에서 제거한다
     let runMap: RunMap;
     if (revertTextFields.length > 0) {
@@ -1423,20 +1457,24 @@ export class EditManager {
     // 데코 필드(underline/breakline/outline/색상)도 동일 — 런에 박힌 stale
     // underline:false 등이 문단 폴백을 가리면 "문단 전체 적용"이 부분 적용으로 깨진다.
     const STAMP_FIELDS = [...INLINE_FIELDS] as (keyof TextInlineStyle)[];
+    const getRunBase = (entry: { start: number; characterStyleName?: string }): TextStyle =>
+      resolveRunBaseStyleForOffset(paragraphTextStyle, model.paragraphs, model.data.styles, model.plainText, entry);
+
     const hasResolvedTextPatch = (resolvedTextPatch as Record<string, unknown>);
     if (STAMP_FIELDS.some((field) => hasResolvedTextPatch[field] !== undefined)) {
       for (const entry of runMap) {
         if (!entry.style) continue;
+        const baseStyle = getRunBase(entry);
         entry.style = { ...entry.style, ...resolvedTextPatch };
         for (const field of INLINE_FIELDS) {
-          if (entry.style[field] === paragraphTextStyle[field]) {
+          if (entry.style[field] === baseStyle[field]) {
             delete entry.style[field];
           }
         }
       }
     }
 
-    const normalized = normalizeRunMap(runMap, model.effectiveTextStyle);
+    const normalized = normalizeRunMap(runMap, model.effectiveTextStyle, getRunBase);
     model.textContent = plainToInline(inlineToPlain(model.textContent).text, normalized);
     // textContent setter가 _dirty만 설정하므로, 이벤트를 받는 쪽이
     // extractData/printPostData를 읽기 전에 커밋(layoutText)이 반드시 선행해야 한다.

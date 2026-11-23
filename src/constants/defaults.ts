@@ -20,6 +20,45 @@ export const DEFAULT_SPACE_RATIO = 0.5;
 export const DEFAULT_LETTER_SPACING = -0.1;
 export const DEFAULT_WIDTH_RATIO = 1;
 export const DEFAULT_INDENT = 0;
+export const DEFAULT_SPACE_BEFORE = 0;
+export const DEFAULT_SPACE_AFTER = 0;
+export const DEFAULT_LEFT_INDENT = 0;
+export const DEFAULT_RIGHT_INDENT = 0;
+
+/**
+ * 문단 스타일 필드 단일 소스 — 편집 레이어(회귀/주입/캐스케이드)와 엔진이 공유한다.
+ * (`TEXT_INLINE_STYLE_FIELDS`의 문단 대응 상수.)
+ */
+export const PARAGRAPH_STYLE_FIELDS = [
+  "lineGap",
+  "lineGapMode",
+  "indent",
+  "firstLineIndent",
+  "leftIndent",
+  "rightIndent",
+  "spaceBefore",
+  "spaceAfter",
+  "textAlign",
+  "verticalAlign",
+  "hangingPunctuation",
+  "wordWrap",
+] as const;
+
+/** 블록 단위로 적용 가능한 문단 필드 (`verticalAlign`은 프레임 전용이므로 제외). */
+export const BLOCK_PARAGRAPH_STYLE_FIELDS = [
+  "lineGap",
+  "lineGapMode",
+  "indent",
+  "firstLineIndent",
+  "leftIndent",
+  "rightIndent",
+  "spaceBefore",
+  "spaceAfter",
+  "textAlign",
+  "hangingPunctuation",
+  "wordWrap",
+] as const;
+
 export const DEFAULT_TEXT_ALIGN = 'justify';
 export const DEFAULT_VERTICAL_ALIGN = 'top';
 

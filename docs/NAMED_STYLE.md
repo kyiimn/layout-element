@@ -1,7 +1,7 @@
 # 명명 스타일 시스템 (Named Style System) — 엔진·편집기 계약
 
-> **상태**: 구현 완료 — layout-element(타입·해석·편집 API·DOM 전파·`updateStyleResources`·`inheritStyleFieldsEqual`)·layout-editor(콤보 4상태·D′·단일 소스·`updateStyleResources` 핸들). 호스트 재주입·어드민 경고는 `apps/cts/layout/ARCHITECTURE.md` "명명 스타일" 참조.
-> **검증**: `scripts/verify-named-style.mjs`(33)·`scripts/verify-named-style-browser.mjs`(14)·layout-editor vitest(342)·기존 verify 전량·snapshot byte-identical.
+> **상태**: 구현 완료 — layout-element(7층 해석·문자 스타일 `characterStyleName`·문단 블록 `paragraphs[]`·문단 5필드·편집 API·DOM 전파·`updateStyleResources`·`inheritStyleFieldsEqual`)·layout-editor(문단/문자 스타일 콤보 4상태·D′·문단 5필드 리본/패널/다이얼로그·`updateStyleResources` 핸들). 호스트 재주입·어드민 경고는 `apps/cts/layout/ARCHITECTURE.md` "명명 스타일" 참조.
+> **검증**: `scripts/verify-named-style.mjs`(63)·`scripts/verify-named-style-browser.mjs`(21)·layout-editor vitest(353)·기존 verify 전량·snapshot byte-identical.
 
 명명 스타일은 InDesign의 "스타일 + 오버라이드" 의미론을 구현한다. 스타일 정의는 문서에 임베드되고, 프레임은 **이름으로 참조**한다(`TextFrameData.styleName`) — 값 복사가 아니다.
 
@@ -45,7 +45,6 @@
 | 문서 안에서 스타일 정의 편집 | 정의는 어드민(DB) 소유 (T8) |
 | uid 기반 참조 | 이름 매칭이 import 요구사항 (T2) |
 | 폰트 임베드 / 이미지 시점 고정 | 폰트는 실제 파일 필요, 이미지는 기존 인라인 유지 |
-| 런(글자) 단위 `characterStyleName` | 프레임 단위. 런은 기존 인라인 오버라이드 유지 |
 | `basedOn` 호스트 편성 UI | 엔진 타입·해석만 지원 |
 | Clear Overrides / Redefine Style UI | Phase 2+ |
 | 이름 변경(별칭) 추적 | 이름 불변 (§10.1) |
@@ -92,18 +91,23 @@
 ### 3.1 신규 타입 — `src/types/style/named-style.type.ts`
 
 ```ts
+export type NamedStyleType = 'paragraph' | 'character';
+
 export type NamedStyleDefinition = {
   name: string;
+  /** 스타일 구분 (`undefined`는 `'paragraph'`로 간주, 하위 호환) */
+  type?: NamedStyleType;
   sort?: number;
   basedOn?: string;
   textStyle?: Partial<TextStyle>;
+  /** `'character'` 스타일에서는 해석 시 무시된다 */
   paragraphStyle?: Partial<ParagraphStyle>;
 };
 
 export type NamedStyles = NamedStyleDefinition[];
 ```
 
-`textStyle`/`paragraphStyle`는 부분 정의 — 정의된 필드만 상속 체인 위에 덮어쓴다.
+`textStyle`/`paragraphStyle`는 부분 정의 — 정의된 필드만 상속 체인 위에 덮어쓴다. `(type ?? 'paragraph', name)` 복합 키로 격리되므로 동명의 문단 스타일과 문자 스타일이 문서에 공존할 수 있다.
 
 ### 3.2 `DocumentData` 확장 — `src/types/layout/document.type.ts`
 
@@ -149,19 +153,23 @@ export type NamedStyles = NamedStyleDefinition[];
 export const resolveNamedStyle = (
   styleName: string,
   styles: readonly NamedStyleDefinition[] | undefined,
+  targetType: NamedStyleType = 'paragraph',
 ): { textStyle: Partial<TextStyle>; paragraphStyle: Partial<ParagraphStyle> } | null;
 ```
 
-- `basedOn` 체인을 부모 → 자식 순서로 펼쳐 필드 단위 병합(정의된 필드만).
+- `(targetType, name)` 기준으로 `basedOn` 체인을 부모 → 자식 순서로 펼쳐 필드 단위 병합(정의된 필드만). `'character'` 스타일에서는 `paragraphStyle`을 무시한다.
 - 순환·자기참조·dangling basedOn은 체인 종료 + `console.warn`, 크래치 금지. 깊이 상한 32.
 
-### 4.2 유효 스타일 해석 순서
+### 4.2 유효 스타일 해석 순서 (7층 우선순위)
 
 ```
-1. inheritStyle            — 문서/페이지 상속
-2. named style (styleName) — resolveNamedStyle 결과 (부분) ← 신규 레이어
-3. frame 직접 지정         — TextFrameData.textStyle/paragraphStyle (로컬 오버라이드)
-4. 런 인라인               — TextInlineData.runStyle (기존, 무변경)
+1. inheritStyle              — 문서/페이지 상속
+2. frame styleName           — TextFrameData.styleName ('paragraph')
+3. frame 직접 지정           — TextFrameData.textStyle / paragraphStyle
+4. block styleName           — TextFrameData.paragraphs[b].styleName ('paragraph')
+5. block 직접 지정           — TextFrameData.paragraphs[b].paragraphStyle
+6. run characterStyleName    — TextInlineData.characterStyleName ('character', textStyle만)
+7. run 직접 지정             — TextInlineData.style (인라인 TextStyle 오버라이드)
 ```
 
 ### 4.3 `basedOn` 계약

@@ -2718,3 +2718,16 @@ setter(독립 페이지는 `LayoutPageElement.stories` setter)가 담당한다. 
 - **무변경**: `stories[].content`·소속·`memberIds`·lockup 레지스트리. 용량 감소는
   가시 tail의 overset으로만 나타난다.
 - **연결선**: 페이지/문서 레벨 세그먼트 모두 자신·조상 숨김이면 생략한다.
+
+---
+
+#### 문단 블록(`\n`) 스타일 · 문단 5필드 · 문자 스타일 (`characterStyleName`)
+
+- **7층 유효 스타일 해석** (`src/engine/style-resolver.ts`):
+  1. `inheritStyle` (문서/페이지 상속) → 2. 프레임 `styleName` (`'paragraph'`) → 3. 프레임 로컬 `textStyle`/`paragraphStyle` → 4. 블록 `paragraphs[b].styleName` (`'paragraph'`) → 5. 블록 `paragraphs[b].paragraphStyle`/`textStyle` → 6. 런 `characterStyleName` (`'character'`, `textStyle`만 병합) → 7. 런 인라인 `textInlineStyle`.
+- **블록별 기하 & 후처리**:
+  - `ParagraphStyle`의 `spaceBefore`, `spaceAfter`, `leftIndent`, `rightIndent`, `firstLineIndent`(음수=내어쓰기)는 블록 단위로 해석되며, `lineSpaceAfterMm`으로 DOM/Canvas/Print Y 좌표를 일관 누적한다(컬럼 첫 줄 `spaceBefore` 생략).
+  - `wordWrap`, `hangingPunctuation`, 블록 기저 `fontSize` 역시 `line.blockIndex` 기준으로 `_applyLineBreakRules`, `paragraph-hanging.ts`, `_computeLineMaxFontSize`에 반영된다.
+- **캐시·스레딩**:
+  - `computePrefixHashKey`, `_paragraphBlockHashSegs`, `set paragraphs`가 `styles`, `paragraphs`, 5개 기하 필드를 포함하고 `_prefixCache`를 무효화한다.
+  - `StoryData.paragraphs`는 스레드 체인 내 프레임 간 블록 스타일을 손실 없이 feed-forward 한다.

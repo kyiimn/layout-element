@@ -1,43 +1,27 @@
-import type { TextInlineStyle, TextInlineData, TextStyle } from "@/types";
+import type { NamedStyleDefinition, ParagraphBlockStyle, TextInlineStyle, TextInlineData, TextStyle } from "@/types";
+import {
+  cleanParagraphBlockStyle,
+  normalizeParagraphBlocks,
+  resolveBlockBaseTextStyle,
+  resolveRunBaseTextStyle,
+} from "@/engine/style-resolver";
 
 /**
  * 평문 텍스트와 인라인 스타일 런(run)의 매핑.
- *
- * textarea는 평문만 다룰 수 있으므로, 인라인 스타일은 별도의 런 맵으로 관리한다.
- * 런 맵은 평문의 문자 오프셋 범위(`[start, end)`)와 해당 범위의 스타일을 쌍으로 가진다.
- * `style`이 `undefined`이면 문단 기본 스타일을 사용한다.
  */
 export type RunEntry = {
   /** 런 시작 오프셋 (평문 기준, 포함) */
   start: number;
   /** 런 종료 오프셋 (평문 기준, 미포함) */
   end: number;
-  /** 이 런에 적용되는 인라인 스타일. undefined면 문단 기본 스타일 */
+  /** 이 런에 적용되는 인라인 스타일. undefined면 문단/문자 기본 스타일 */
   style: TextInlineStyle | undefined;
+  /** 이 런이 참조하는 문자 스타일 이름 (`type === 'character'`). omit-when-undefined */
+  characterStyleName?: string;
 };
 
 export type RunMap = RunEntry[];
 
-/**
- * 평문과 런 맵을 엔진 `content` 타입(`(string | TextInlineData)[]`)으로 변환한다.
- *
- * 인접한 같은 스타일 런은 자동으로 병합되어 하나의 `TextInlineData`가 된다.
- * `style`이 `undefined`인 런은 일반 문자열로, 정의된 `style`이 있는 런은
- * `TextInlineData` 객체로 변환된다.
- *
- * @param text - 평문 전체
- * @param runMap - 런 맵
- * @returns 엔진 `content` 배열
- * @example
- * ```ts
- * plainToInline("ab굵게cd", [
- *   { start: 0, end: 2, style: undefined },
- *   { start: 2, end: 4, style: { fontWeight: 700 } },
- *   { start: 4, end: 6, style: undefined },
- * ])
- * // → ["ab", { content: "굵게", textInlineStyle: { fontWeight: 700 } }, "cd"]
- * ```
- */
 export function plainToInline(text: string, runMap: RunMap): (string | TextInlineData)[] {
   if (runMap.length === 0) {
     return [text];
@@ -54,10 +38,14 @@ export function plainToInline(text: string, runMap: RunMap): (string | TextInlin
     if (entry.end > cursor) {
       const content = text.slice(cursor, entry.end);
       if (content.length > 0) {
-        if (entry.style === undefined) {
+        if (entry.style === undefined && entry.characterStyleName === undefined) {
           result.push(content);
         } else {
-          result.push({ content, textInlineStyle: entry.style });
+          result.push({
+            content,
+            ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+            ...(entry.style !== undefined && { textInlineStyle: entry.style }),
+          });
         }
       }
       cursor = entry.end;
@@ -71,21 +59,6 @@ export function plainToInline(text: string, runMap: RunMap): (string | TextInlin
   return result;
 }
 
-/**
- * 엔진 `content`(`string | (string | TextInlineData)[]`)를 평문과 런 맵으로 분해한다.
- *
- * @param content - 엔진 content
- * @returns 평문과 런 맵
- * @example
- * ```ts
- * inlineToPlain(["ab", { content: "굵게", textInlineStyle: { fontWeight: 700 } }, "cd"])
- * // → { text: "ab굵게cd", runMap: [
- * //   { start: 0, end: 2, style: undefined },
- * //   { start: 2, end: 4, style: { fontWeight: 700 } },
- * //   { start: 4, end: 6, style: undefined },
- * // ] }
- * ```
- */
 export function inlineToPlain(content: string | (string | TextInlineData)[]): { text: string; runMap: RunMap } {
   if (typeof content === "string") {
     return { text: content, runMap: [{ start: 0, end: content.length, style: undefined }] };
@@ -95,35 +68,18 @@ export function inlineToPlain(content: string | (string | TextInlineData)[]): { 
   const runMap: RunMap = [];
   for (const item of content) {
     const len = itemLength(item);
-    runMap.push({ start: text.length, end: text.length + len, style: itemStyle(item) });
+    const charName = itemCharacterStyleName(item);
+    runMap.push({
+      start: text.length,
+      end: text.length + len,
+      style: itemStyle(item),
+      ...(charName !== undefined && { characterStyleName: charName }),
+    });
     text += typeof item === "string" ? item : item.content;
   }
   return { text, runMap: mergeAdjacentSameStyle(runMap) };
 }
 
-/**
- * 엔진 `content`에서 런 맵만 추출한다.
- *
- * `inlineToPlain`의 평문 문자열 생성을 제외한 런 맵 동기화 전용 헬퍼.
- * `TextEditController`는 텍스트 입력/삭제/IME 확정 후 `model.textContent`를
- * `insertTextIntoInline`/`deleteTextFromInline`으로 갱신하므로, 런 맵은 이
- * 결과에서 재추출하면 항상 `model.textContent`와 일관된다 — delta-sync
- * (`shiftRunMap` + `applyStyleToRange`)가 런 경계에서 발생시키던 불일치를
- * 회피한다.
- *
- * @param content - 엔진 content
- * @returns `content`에 정확히 대응하는 런 맵 (인접 동일 스타일 병합됨)
- *
- * @example
- * ```ts
- * runMapFromContent(["ab", { content: "굵게", textInlineStyle: { fontWeight: 700 } }, "cd"])
- * // → [
- * //   { start: 0, end: 2, style: undefined },
- * //   { start: 2, end: 4, style: { fontWeight: 700 } },
- * //   { start: 4, end: 6, style: undefined },
- * // ]
- * ```
- */
 export function runMapFromContent(content: string | (string | TextInlineData)[]): RunMap {
   if (typeof content === "string") {
     return content.length === 0 ? [] : [{ start: 0, end: content.length, style: undefined }];
@@ -133,7 +89,13 @@ export function runMapFromContent(content: string | (string | TextInlineData)[])
   const runMap: RunMap = [];
   for (const item of content) {
     const len = itemLength(item);
-    runMap.push({ start: offset, end: offset + len, style: itemStyle(item) });
+    const charName = itemCharacterStyleName(item);
+    runMap.push({
+      start: offset,
+      end: offset + len,
+      style: itemStyle(item),
+      ...(charName !== undefined && { characterStyleName: charName }),
+    });
     offset += len;
   }
   return mergeAdjacentSameStyle(runMap);
@@ -194,7 +156,12 @@ export function applyStyleToRange(
     }
 
     if (entry.start < start) {
-      result.push({ start: entry.start, end: start, style: entry.style });
+      result.push({
+        start: entry.start,
+        end: start,
+        style: entry.style,
+        ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+      });
     }
 
     const segStart = Math.max(entry.start, start);
@@ -206,10 +173,16 @@ export function applyStyleToRange(
       start: segStart,
       end: segEnd,
       style: mergedStyle && Object.keys(mergedStyle).length > 0 ? mergedStyle : undefined,
+      ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
     });
 
     if (entry.end > end) {
-      result.push({ start: end, end: entry.end, style: entry.style });
+      result.push({
+        start: end,
+        end: entry.end,
+        style: entry.style,
+        ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+      });
     }
   }
 
@@ -222,33 +195,6 @@ export function applyStyleToRange(
  */
 export type NumericInlineMetricField = "fontSize" | "letterSpacing" | "widthRatio" | "spaceRatio";
 
-/**
- * 런 맵의 특정 범위에 수치형 인라인 스타일 필드를 **per-run 상대 증감**한다.
- *
- * `applyStyleToRange`가 균일 절대값을 주입해 선택 영역의 런 간 상대 차이를
- * 소실하는 것과 달리, 범위 안의 각 런의 현재값(런 오버라이드가 없으면 문단
- * effective 값)을 `adjust`에 전달하고 run별 결과값을 주입한다. 범위가 기존
- * 런 경계를 가로지르면 분할하고, 적용 후 인접한 같은 스타일 런은 병합한다.
- *
- * 주입 결과에서 문단 effective와 동일해진 필드의 제거(런 언랩 정리)는
- * 호출부(edit 레이어)의 책임이다 — `TextEditController._adjustSelectionMetric` 참조.
- *
- * @param runMap - 원본 런 맵 (변경하지 않음)
- * @param start - 적용 시작 오프셋 (포함)
- * @param end - 적용 종료 오프셋 (미포함)
- * @param paragraphTextStyle - 문단 유효 텍스트 스타일 (런 오버라이드 없는 구간의 기준값)
- * @param field - 증감할 수치형 필드
- * @param adjust - 런의 현재값을 받아 새 값을 반환하는 함수. `undefined`는
- *   문단 effective에도 값이 없는 비정상 데이터를 의미하며 호출부가 기본값으로 대체한다
- * @returns 증감 반영된 새 런 맵
- * @example
- * ```ts
- * // 문단 fontSize 4, 런 [2,4)에 fontSize 5 오버라이드가 있는 상태에서
- * adjustStyleInRange(runMap, 0, 6, effectiveTs, "fontSize", (cur) => cur + 0.1);
- * // → 런 [0,2): fontSize 4.1, 런 [2,4): fontSize 5.1, 런 [4,6): fontSize 4.1
- * //   (각 런의 상대 차이가 보존된다)
- * ```
- */
 export function adjustStyleInRange(
   runMap: RunMap,
   start: number,
@@ -256,6 +202,7 @@ export function adjustStyleInRange(
   paragraphTextStyle: TextStyle,
   field: NumericInlineMetricField,
   adjust: (current: number | undefined) => number,
+  getBaseStyleForEntry?: (entry: RunEntry) => TextStyle,
 ): RunMap {
   if (start >= end) return runMap;
 
@@ -268,12 +215,18 @@ export function adjustStyleInRange(
     }
 
     if (entry.start < start) {
-      result.push({ start: entry.start, end: start, style: entry.style });
+      result.push({
+        start: entry.start,
+        end: start,
+        style: entry.style,
+        ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+      });
     }
 
     const segStart = Math.max(entry.start, start);
     const segEnd = Math.min(entry.end, end);
-    const current = entry.style?.[field] ?? paragraphTextStyle[field];
+    const baseStyle = getBaseStyleForEntry ? getBaseStyleForEntry(entry) : paragraphTextStyle;
+    const current = entry.style?.[field] ?? baseStyle[field];
     const patch: Partial<TextInlineStyle> = { [field]: adjust(current) };
     const mergedStyle = entry.style
       ? { ...entry.style, ...patch }
@@ -282,22 +235,22 @@ export function adjustStyleInRange(
       start: segStart,
       end: segEnd,
       style: mergedStyle && Object.keys(mergedStyle).length > 0 ? mergedStyle : undefined,
+      ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
     });
 
     if (entry.end > end) {
-      result.push({ start: end, end: entry.end, style: entry.style });
+      result.push({
+        start: end,
+        end: entry.end,
+        style: entry.style,
+        ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+      });
     }
   }
 
   return mergeAdjacentSameStyle(result);
 }
 
-/**
- * 인접한 같은 스타일 런을 병합하여 런 맵을 정규화한다.
- *
- * @param runMap - 원본 런 맵
- * @returns 정규화된 런 맵 (빈 런 제거 + 인접 동일 스타일 병합)
- */
 export function mergeAdjacentSameStyle(runMap: RunMap): RunMap {
   if (runMap.length === 0) return [];
 
@@ -305,7 +258,12 @@ export function mergeAdjacentSameStyle(runMap: RunMap): RunMap {
   for (const entry of runMap) {
     if (entry.start >= entry.end) continue;
     const prev = result[result.length - 1];
-    if (prev && prev.end === entry.start && inlineStyleEqual(prev.style, entry.style)) {
+    if (
+      prev &&
+      prev.end === entry.start &&
+      inlineStyleEqual(prev.style, entry.style) &&
+      prev.characterStyleName === entry.characterStyleName
+    ) {
       prev.end = entry.end;
     } else {
       result.push({ ...entry });
@@ -349,21 +307,36 @@ function inlineStyleEqual(a: TextInlineStyle | undefined, b: TextInlineStyle | u
  * @param paragraphTextStyle - 문단의 유효 텍스트 스타일 (`TextFrameEngine.effectiveTextStyle`)
  * @returns 정규화된 새 런 맵
  */
-export function normalizeRunMap(runMap: RunMap, paragraphTextStyle: TextStyle): RunMap {
+export function normalizeRunMap(
+  runMap: RunMap,
+  paragraphTextStyle: TextStyle,
+  getRunBaseStyle?: (entry: RunEntry) => TextStyle,
+): RunMap {
   const result: RunMap = [];
   for (const entry of runMap) {
     if (entry.start >= entry.end) continue;
 
     let style: TextInlineStyle | undefined = entry.style;
-    if (style && inlineStyleMatchesTextFrame(style, paragraphTextStyle)) {
+    const baseStyle = getRunBaseStyle ? getRunBaseStyle(entry) : paragraphTextStyle;
+    if (entry.characterStyleName === undefined && style && inlineStyleMatchesTextFrame(style, baseStyle)) {
       style = undefined;
     }
 
     const prev = result[result.length - 1];
-    if (prev && prev.end === entry.start && inlineStyleEqual(prev.style, style)) {
+    if (
+      prev &&
+      prev.end === entry.start &&
+      inlineStyleEqual(prev.style, style) &&
+      prev.characterStyleName === entry.characterStyleName
+    ) {
       prev.end = entry.end;
     } else {
-      result.push({ start: entry.start, end: entry.end, style });
+      result.push({
+        start: entry.start,
+        end: entry.end,
+        style,
+        ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+      });
     }
   }
   return result;
@@ -447,10 +420,20 @@ export function stripRunFields(runMap: RunMap, fields: readonly string[]): RunMa
     }
     const cleanedStyle = Object.keys(style).length > 0 ? style : undefined;
     const prev = result[result.length - 1];
-    if (prev && prev.end === entry.start && inlineStyleEqual(prev.style, cleanedStyle)) {
+    if (
+      prev &&
+      prev.end === entry.start &&
+      inlineStyleEqual(prev.style, cleanedStyle) &&
+      prev.characterStyleName === entry.characterStyleName
+    ) {
       prev.end = entry.end;
     } else {
-      result.push({ start: entry.start, end: entry.end, style: cleanedStyle });
+      result.push({
+        start: entry.start,
+        end: entry.end,
+        style: cleanedStyle,
+        ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+      });
     }
   }
   return result;
@@ -494,7 +477,12 @@ export function removeStyleFieldInRange(
     const cutEnd = Math.min(entry.end, end);
 
     if (entry.start < cutStart) {
-      result.push({ start: entry.start, end: cutStart, style: entry.style });
+      result.push({
+        start: entry.start,
+        end: cutStart,
+        style: entry.style,
+        ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+      });
     }
 
     let cleanedStyle: TextInlineStyle | undefined;
@@ -505,21 +493,41 @@ export function removeStyleFieldInRange(
     }
 
     const prev = result[result.length - 1];
-    if (prev && prev.end === cutStart && inlineStyleEqual(prev.style, cleanedStyle)) {
+    if (
+      prev &&
+      prev.end === cutStart &&
+      inlineStyleEqual(prev.style, cleanedStyle) &&
+      prev.characterStyleName === entry.characterStyleName
+    ) {
       prev.end = cutEnd;
     } else {
-      result.push({ start: cutStart, end: cutEnd, style: cleanedStyle });
+      result.push({
+        start: cutStart,
+        end: cutEnd,
+        style: cleanedStyle,
+        ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+      });
     }
 
     if (cutEnd < entry.end) {
-      result.push({ start: cutEnd, end: entry.end, style: entry.style });
+      result.push({
+        start: cutEnd,
+        end: entry.end,
+        style: entry.style,
+        ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+      });
     }
   }
 
   const merged: RunMap = [];
   for (const entry of result) {
     const prev = merged[merged.length - 1];
-    if (prev && prev.end === entry.start && inlineStyleEqual(prev.style, entry.style)) {
+    if (
+      prev &&
+      prev.end === entry.start &&
+      inlineStyleEqual(prev.style, entry.style) &&
+      prev.characterStyleName === entry.characterStyleName
+    ) {
       prev.end = entry.end;
     } else {
       merged.push({ ...entry });
@@ -645,7 +653,12 @@ function spliceTextIntoRuns(
       }
       if (!inserted && insertText !== undefined && insertText.length > 0) {
         const style = insertStyle !== undefined ? insertStyle : itemStyleAtStart(item, remaining);
-        result.push({ content: insertText, textInlineStyle: style });
+        const charName = itemCharacterStyleName(item);
+        result.push({
+          content: insertText,
+          ...(charName !== undefined && { characterStyleName: charName }),
+          ...(style !== undefined && { textInlineStyle: style }),
+        });
         inserted = true;
       }
       const take = Math.min(toDelete, len - offset);
@@ -661,14 +674,19 @@ function spliceTextIntoRuns(
       throw new Error(`spliceTextIntoRuns: delete range [${at}, ${at + deleteCount}) exceeds plain length`);
     }
     if (insertText !== undefined && !inserted) {
-      // 삽입점이 아이템 경계에 정확히 걸친 경우 (삭제 범위 소진 후)
       const style = insertStyle !== undefined
         ? insertStyle
         : boundaryRunStyle(items, index - 1);
-      if (insertText.length > 0) result.push({ content: insertText, textInlineStyle: style });
+      const charName = boundaryRunCharacterStyle(items, index - 1);
+      if (insertText.length > 0) {
+        result.push({
+          content: insertText,
+          ...(charName !== undefined && { characterStyleName: charName }),
+          ...(style !== undefined && { textInlineStyle: style }),
+        });
+      }
     }
   } else if (insertText !== undefined && insertText.length > 0) {
-    // 삭제 없음: 삽입점이 걸친 단일 아이템을 좌/우로 분할하고 사이에 삽입
     if (index < items.length) {
       const item = items[index];
       const len = itemLength(item);
@@ -676,12 +694,24 @@ function spliceTextIntoRuns(
       const style = insertStyle !== undefined
         ? insertStyle
         : remaining > 0 ? itemStyleAtStart(item, remaining) : itemStyleAtBoundary(items, index);
-      result.push({ content: insertText, textInlineStyle: style });
+      const charName = remaining > 0
+        ? itemCharacterStyleName(item)
+        : itemCharacterStyleAtBoundary(items, index);
+      result.push({
+        content: insertText,
+        ...(charName !== undefined && { characterStyleName: charName }),
+        ...(style !== undefined && { textInlineStyle: style }),
+      });
       if (remaining < len) result.push(sliceItem(item, remaining, len));
       index++;
     } else {
       const style = insertStyle !== undefined ? insertStyle : boundaryRunStyle(items, index - 1);
-      result.push({ content: insertText, textInlineStyle: style });
+      const charName = boundaryRunCharacterStyle(items, index - 1);
+      result.push({
+        content: insertText,
+        ...(charName !== undefined && { characterStyleName: charName }),
+        ...(style !== undefined && { textInlineStyle: style }),
+      });
     }
   }
 
@@ -701,12 +731,21 @@ function itemLength(item: string | TextInlineData): number {
 /** 아이템의 [from, to) 부분 문자열을 같은 타입으로 잘라낸다. */
 function sliceItem(item: string | TextInlineData, from: number, to: number): string | TextInlineData {
   if (typeof item === "string") return item.slice(from, to);
-  return { content: item.content.slice(from, to), textInlineStyle: item.textInlineStyle };
+  return {
+    content: item.content.slice(from, to),
+    ...(item.characterStyleName !== undefined && { characterStyleName: item.characterStyleName }),
+    ...(item.textInlineStyle !== undefined && { textInlineStyle: item.textInlineStyle }),
+  };
 }
 
 /** 인라인 아이템의 스타일을 반환한다 (문자열이면 undefined). */
 function itemStyle(item: string | TextInlineData | undefined): TextInlineStyle | undefined {
   return typeof item === "string" || item === undefined ? undefined : item.textInlineStyle;
+}
+
+/** 인라인 아이템의 문자 스타일 이름을 반환한다 (문자열이면 undefined). */
+function itemCharacterStyleName(item: string | TextInlineData | undefined): string | undefined {
+  return typeof item === "string" || item === undefined ? undefined : item.characterStyleName;
 }
 
 /**
@@ -734,18 +773,27 @@ function itemStyleAtBoundary(
   return itemStyle(boundaryIndex > 0 ? items[boundaryIndex - 1] : undefined);
 }
 
-/**
- * 지정 인덱스의 이전 아이템 기준으로 삽입 텍스트의 스타일을 결정한다.
- *
- * 직전 아이템 스타일을 이어받는다. 삽입점이 문단 시작이면 `undefined`
- * (문단 기본)이다.
- */
+function itemCharacterStyleAtBoundary(
+  items: readonly (string | TextInlineData)[],
+  boundaryIndex: number,
+): string | undefined {
+  return itemCharacterStyleName(boundaryIndex > 0 ? items[boundaryIndex - 1] : undefined);
+}
+
 function boundaryRunStyle(
   items: readonly (string | TextInlineData)[],
   prevIndex: number,
 ): TextInlineStyle | undefined {
   if (prevIndex < 0) return undefined;
   return itemStyle(items[prevIndex]);
+}
+
+function boundaryRunCharacterStyle(
+  items: readonly (string | TextInlineData)[],
+  prevIndex: number,
+): string | undefined {
+  if (prevIndex < 0) return undefined;
+  return itemCharacterStyleName(items[prevIndex]);
 }
 
 /**
@@ -767,7 +815,9 @@ function mergeInlineItems(items: (string | TextInlineData)[]): (string | TextInl
     // 셸 객체는 일반 문자열로 환원한다 — 저장 데이터에 스타일 없는 객체가
     // 문자 단위로 누적되는 것을 근원에서 차단한다.
     const item: string | TextInlineData =
-      typeof raw !== "string" && raw.textInlineStyle === undefined ? raw.content : raw;
+      typeof raw !== "string" && raw.textInlineStyle === undefined && raw.characterStyleName === undefined
+        ? raw.content
+        : raw;
     const prev = result[result.length - 1];
     if (prev !== undefined && typeof prev === "string" && typeof item === "string") {
       result[result.length - 1] = prev + item;
@@ -775,13 +825,24 @@ function mergeInlineItems(items: (string | TextInlineData)[]): (string | TextInl
     }
     const prevStyle = itemStyle(prev);
     const curStyle = itemStyle(item);
-    if (prev !== undefined && prevStyle !== undefined && curStyle !== undefined &&
+    const prevChar = itemCharacterStyleName(prev);
+    const curChar = itemCharacterStyleName(item);
+    if (prev !== undefined &&
+        prevChar === curChar &&
         inlineStyleEqual(prevStyle, curStyle) &&
         typeof prev !== "string" && typeof item !== "string") {
       prev.content += item.content;
       continue;
     }
-    result.push(typeof item === "string" ? item : { content: item.content, textInlineStyle: item.textInlineStyle });
+    result.push(
+      typeof item === "string"
+        ? item
+        : {
+            content: item.content,
+            ...(item.characterStyleName !== undefined && { characterStyleName: item.characterStyleName }),
+            ...(item.textInlineStyle !== undefined && { textInlineStyle: item.textInlineStyle }),
+          },
+    );
   }
   return result;
 }
@@ -825,4 +886,159 @@ function cloneInlineContent(content: string | (string | TextInlineData)[]): (str
     result.push(typeof item === "string" ? item : { ...item });
   }
   return result;
+}
+
+/**
+ * 런 맵의 `[start, end)` 구간에 문자 스타일 이름(`characterStyleName`)을 설정/해제한다.
+ * 기존 `entry.style`(직접 오버라이드)은 유지한다.
+ */
+export function applyCharacterStyleNameToRange(
+  runMap: RunMap,
+  start: number,
+  end: number,
+  name: string | null,
+): RunMap {
+  if (start >= end) return runMap;
+  const charName = name !== null && name.length > 0 ? name : undefined;
+  const result: RunMap = [];
+
+  for (const entry of runMap) {
+    if (entry.end <= start || entry.start >= end) {
+      result.push(entry);
+      continue;
+    }
+    if (entry.start < start) {
+      result.push({
+        start: entry.start,
+        end: start,
+        style: entry.style,
+        ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+      });
+    }
+    const segStart = Math.max(entry.start, start);
+    const segEnd = Math.min(entry.end, end);
+    result.push({
+      start: segStart,
+      end: segEnd,
+      style: entry.style,
+      ...(charName !== undefined && { characterStyleName: charName }),
+    });
+    if (entry.end > end) {
+      result.push({
+        start: end,
+        end: entry.end,
+        style: entry.style,
+        ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+      });
+    }
+  }
+  return mergeAdjacentSameStyle(result);
+}
+
+/** `\n`으로 구분된 각 블록의 평문 오프셋 구간 `[start, end]`를 반환한다. */
+export function getBlockRangesFromPlain(
+  plainText: string,
+): { blockIndex: number; start: number; end: number }[] {
+  const ranges: { blockIndex: number; start: number; end: number }[] = [];
+  let start = 0;
+  let blockIndex = 0;
+  for (let i = 0; i < plainText.length; i++) {
+    if (plainText[i] === "\n") {
+      ranges.push({ blockIndex, start, end: i });
+      blockIndex++;
+      start = i + 1;
+    }
+  }
+  ranges.push({ blockIndex, start, end: plainText.length });
+  return ranges;
+}
+
+/** 평문 오프셋이 속한 `\n` 블록 인덱스를 반환한다. */
+export function getBlockIndexAtPlainOffset(plainText: string, offset: number): number {
+  const clamped = Math.max(0, Math.min(offset, plainText.length));
+  let blockIndex = 0;
+  for (let i = 0; i < clamped; i++) {
+    if (plainText[i] === "\n") blockIndex++;
+  }
+  return blockIndex;
+}
+
+/** 평문 범위 `[startOffset, endOffset)`가 걸친 블록 인덱스 범위를 반환한다. */
+export function getBlockRangeForOffsets(
+  plainText: string,
+  startOffset: number,
+  endOffset: number,
+): { startBlock: number; endBlock: number } {
+  if (startOffset >= endOffset) {
+    const b = getBlockIndexAtPlainOffset(plainText, startOffset);
+    return { startBlock: b, endBlock: b };
+  }
+  return {
+    startBlock: getBlockIndexAtPlainOffset(plainText, startOffset),
+    endBlock: getBlockIndexAtPlainOffset(plainText, endOffset - 1),
+  };
+}
+
+/**
+ * 텍스트 스플라이스(삭제·삽입)에 맞춰 `ParagraphBlockStyle[]`을 동기화한다.
+ * - `Enter`(\n 삽입): 분할 전 블록의 스타일을 새 블록에 복제 계승한다.
+ * - `\n` 삭제 병합: 합쳐진 블록은 앞 블록(`startBlock`)의 스타일을 유지한다.
+ */
+export function spliceParagraphBlocks(
+  paragraphs: readonly ParagraphBlockStyle[] | undefined,
+  plainBefore: string,
+  at: number,
+  deleteCount: number,
+  insertText?: string,
+): ParagraphBlockStyle[] | undefined {
+  if (!paragraphs || paragraphs.length === 0) return undefined;
+  const startBlock = getBlockIndexAtPlainOffset(plainBefore, at);
+  const endBlock = getBlockIndexAtPlainOffset(plainBefore, at + deleteCount);
+  const deletedBlocks = endBlock - startBlock;
+  const insertedNewlines = insertText ? insertText.split("\n").length - 1 : 0;
+  if (deletedBlocks === 0 && insertedNewlines === 0) {
+    return paragraphs as ParagraphBlockStyle[];
+  }
+
+  const totalBefore = plainBefore.split("\n").length;
+  const arr: ParagraphBlockStyle[] = [];
+  const len = Math.max(totalBefore, paragraphs.length);
+  for (let i = 0; i < len; i++) {
+    arr.push(paragraphs[i] ? { ...paragraphs[i] } : {});
+  }
+
+  if (deletedBlocks > 0) {
+    arr.splice(startBlock + 1, deletedBlocks);
+  }
+  if (insertedNewlines > 0) {
+    const template = cleanParagraphBlockStyle(arr[startBlock]);
+    const clones: ParagraphBlockStyle[] = [];
+    for (let k = 0; k < insertedNewlines; k++) {
+      clones.push({
+        ...(template.styleName !== undefined && { styleName: template.styleName }),
+        ...(template.paragraphStyle !== undefined && { paragraphStyle: { ...template.paragraphStyle } }),
+        ...(template.textStyle !== undefined && { textStyle: { ...template.textStyle } }),
+      });
+    }
+    arr.splice(startBlock + 1, 0, ...clones);
+  }
+  return normalizeParagraphBlocks(arr);
+}
+
+/**
+ * 런의 시작 오프셋이 속한 블록(4·5층)과 런의 문자 스타일(6층)을 반영한
+ * 인라인 런 기저 TextStyle(1~6층 병합)을 계산한다.
+ */
+export function resolveRunBaseStyleForOffset(
+  frameTextStyle: TextStyle,
+  paragraphs: readonly ParagraphBlockStyle[] | undefined,
+  styles: readonly NamedStyleDefinition[] | undefined,
+  plain: string,
+  entry: { start: number; characterStyleName?: string },
+): TextStyle {
+  const bIdx = getBlockIndexAtPlainOffset(plain, entry.start);
+  const blk = paragraphs?.[bIdx];
+  const blockBaseTs = resolveBlockBaseTextStyle(frameTextStyle, blk?.styleName, styles);
+  const blockEffTs = blk?.textStyle ? { ...blockBaseTs, ...blk.textStyle } : blockBaseTs;
+  return resolveRunBaseTextStyle(blockEffTs, entry.characterStyleName, styles);
 }

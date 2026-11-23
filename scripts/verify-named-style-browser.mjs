@@ -250,6 +250,129 @@ check('updateStyleResources — 텍스트 편집 포커스(focusedTextFrame) 보
 check('updateStyleResources — 스레드(Story) 체인 줄바꿈 즉시 재분배', result.threadReflowedOnLiveUpdate === true, `visibleChars ${result.tp1VisibleBefore}->${result.tp1VisibleAfter}`);
 check('런타임 페이지 에러 0', pageErrors.length === 0, pageErrors.join('\n'));
 
+// ── §8.2 다중 블록·문자 스타일 E2E 시나리오 ────────────────────────
+const e2eResult = await page.evaluate(async () => {
+  const doc = document.querySelector('x-layout-document');
+  if (!doc) return { err: 'no x-layout-document' };
+
+  doc.data = {
+    id: 'ns-e2e-doc',
+    width: 391, height: 545, columns: 6, gap: 5,
+    pageStart: 'left', spreadPages: 1,
+    paragraphStyle: { lineGap: 1.25, textAlign: 'justify' },
+    textStyle: { fontSize: 4, fontFamily: '중앙신문명조', spaceRatio: 0.25, widthRatio: 0.8 },
+    colors: { red: { c: 0, m: 255, y: 255, k: 0 } },
+    styles: [
+      { name: '본문', textStyle: { fontFamily: '중앙신문명조', fontSize: 4 }, paragraphStyle: { lineGap: 1.25 } },
+      { name: '소제목', textStyle: { fontFamily: '중앙신문명조', fontSize: 6 }, paragraphStyle: { textAlign: 'center', spaceBefore: 3, spaceAfter: 2 } },
+      { name: '강조', type: 'character', textStyle: { fontWeight: 700, color: 'red' } },
+    ],
+    pages: [{
+      id: 'ns-e2e-page', pageNumber: 1, width: 391, height: 545, columns: 6, gap: 5,
+      paddingTop: 10, paddingRight: 10, paddingBottom: 10, paddingLeft: 10,
+      paragraphStyle: { lineGap: 1.25, textAlign: 'justify' },
+      textStyle: { fontSize: 4, fontFamily: '중앙신문명조', spaceRatio: 0.25, widthRatio: 0.8 },
+      children: [{
+        type: 'frame', id: 'f-e2e', left: 0, top: 0, width: 6, height: 8,
+        children: { type: 'text-frame', id: 'p1', content: '첫문단\n둘째문단\n셋째문단' },
+      }],
+    }],
+  };
+  await new Promise((r) => setTimeout(r, 500));
+  await doc.updateComplete;
+
+  const em = doc.editManager;
+  const pEl = doc.querySelector('#p1');
+  if (!pEl || !pEl.model) return { err: `no pEl or model (pEl=${!!pEl}, model=${!!pEl?.model})` };
+
+  // 2. 2번째 블록(offset 5)에 커서를 두고 applyStyleName('소제목') + applyTextStyle(...)
+  em.focusTextFrame('p1', { cursorOffset: 5 });
+  em.applyStyleName('소제목');
+  em.applyTextStyle({}, { textAlign: 'right' });
+  const blk0Style = pEl.model.getEffectiveParagraphStyleAt(0).textAlign;
+  const blk1Style = pEl.model.getEffectiveParagraphStyleAt(5).textAlign;
+  const blk1Name = pEl.model.paragraphs?.[1]?.styleName;
+  const blk2Name = pEl.model.paragraphs?.[2]?.styleName;
+
+  // 3. 일부 선택 후 applyCharacterStyleName('강조') → 해제([스타일없음]) + undo byte-identity
+  const { SelectionRange } = await import('/src/types/edit/selection.type.ts');
+  doc.engine?.ensureCommitted();
+  const beforeCharJson = JSON.stringify(doc.data);
+  em.focusTextFrame('p1', { selection: SelectionRange.fromOffsets(5, 7) });
+  const charApplied = em.applyCharacterStyleName('강조');
+  const charNameAfter = em.currentStyle?.characterStyleName;
+  const charCleared = em.applyCharacterStyleName(null);
+  const charNameCleared = em.currentStyle?.characterStyleName;
+  doc.engine?.ensureCommitted();
+  const clearByteIdentical = JSON.stringify(doc.data) === beforeCharJson;
+
+  // undo(스냅샷 복원) 시 applyCharacterStyleName 이전과 byte-identical 확인
+  em.focusTextFrame('p1', { selection: SelectionRange.fromOffsets(5, 7) });
+  em.applyCharacterStyleName('강조');
+  doc.data = JSON.parse(beforeCharJson);
+  await new Promise((r) => setTimeout(r, 300));
+  await doc.updateComplete;
+  doc.engine?.ensureCommitted();
+  const charUndoByteIdentical = JSON.stringify(doc.data) === beforeCharJson;
+
+  // 4. updateStyleResources 호출 시 포커스 보존 + 문자 스타일 즉시 반영
+  const pEl2 = doc.querySelector('#p1');
+  em.focusTextFrame('p1', { selection: SelectionRange.fromOffsets(5, 7) });
+  em.applyCharacterStyleName('강조');
+  doc.updateStyleResources([
+    { name: '본문', textStyle: { fontFamily: '중앙신문명조', fontSize: 4 }, paragraphStyle: { lineGap: 1.25 } },
+    { name: '소제목', textStyle: { fontFamily: '중앙신문명조', fontSize: 6 }, paragraphStyle: { textAlign: 'center', spaceBefore: 3, spaceAfter: 2 } },
+    { name: '강조', type: 'character', textStyle: { fontWeight: 700, fontSize: 7, color: 'red' } },
+  ], { red: { c: 0, m: 255, y: 255, k: 0 } });
+  await new Promise((r) => setTimeout(r, 150));
+  const focusPreserved = em.focusedTextFrame?.id === 'p1';
+  const charFontAfterUpdate = pEl2.model.getEffectiveStyleAt(5).fontSize;
+
+  // 5. 커서/선택 확장 시 cursorMove 발화 및 characterStyleName 상태 전이 준비 (offset 5로 커서 이동)
+  const cursorMoveCharNames = [];
+  const onCursorMove = (e) => {
+    cursorMoveCharNames.push(e?.currentStyle?.characterStyleName ?? null);
+  };
+  em.addEventListener('cursorMove', onCursorMove);
+  em.focusTextFrame('p1', { cursorOffset: 5 });
+
+  return {
+    blk0Style,
+    blk1Style,
+    blk1Name,
+    blk2Name,
+    charApplied,
+    charNameAfter,
+    charCleared,
+    charNameCleared,
+    clearByteIdentical,
+    charUndoByteIdentical,
+    focusPreserved,
+    charFontAfterUpdate,
+    cursorMoveCharNamesCount: cursorMoveCharNames.length,
+  };
+});
+
+// 5b. 실제 키보드 Shift+ArrowRight로 [5,7] 내 선택 확장(강조) → [5,8] 경계 밖 확장(혼합 undefined)
+await page.keyboard.down('Shift');
+await page.keyboard.press('ArrowRight');
+await new Promise((r) => setTimeout(r, 80));
+const shift1CharName = await page.evaluate(() => document.querySelector('x-layout-document')?.editManager?.currentStyle?.characterStyleName ?? null);
+await page.keyboard.press('ArrowRight');
+await page.keyboard.press('ArrowRight');
+await page.keyboard.up('Shift');
+await new Promise((r) => setTimeout(r, 80));
+const shift3CharName = await page.evaluate(() => {
+  const cs = document.querySelector('x-layout-document')?.editManager?.currentStyle;
+  return cs ? { hasKey: 'characterStyleName' in cs, val: cs.characterStyleName } : null;
+});
+
+check('다중 블록 커서: 2번째 블록만 textAlign=right 적용 (1번째 블록 불변)', e2eResult.blk0Style === 'justify' && e2eResult.blk1Style === 'right', JSON.stringify(e2eResult));
+check('다중 블록 커서: 2번째 블록만 styleName="소제목" (3번째 블록 미지정)', e2eResult.blk1Name === '소제목' && e2eResult.blk2Name === undefined);
+check('선택 영역 applyCharacterStyleName("강조") 및 해제([스타일없음]) + undo byte-identity', e2eResult.charApplied === true && e2eResult.charNameAfter === '강조' && e2eResult.charCleared === true && e2eResult.charNameCleared === null && e2eResult.clearByteIdentical === true && e2eResult.charUndoByteIdentical === true);
+check('updateStyleResources 후 포커스 유지 및 문자 스타일 fontSize 7 즉시 반영', e2eResult.focusPreserved === true && e2eResult.charFontAfterUpdate === 7);
+check('Shift+ArrowRight 선택 확장 → cursorMove 및 characterStyleName 상태 전이(강조 → 혼합 null)', shift1CharName === '강조' && shift3CharName?.val === null, `shift1=${shift1CharName}, shift3=${JSON.stringify(shift3CharName)}`);
+
 console.log(`\n=== Results: ${passed} passed, ${failures.length} failed ===\n`);
 await browser.close();
 if (server) server.kill();

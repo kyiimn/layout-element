@@ -23,6 +23,13 @@ const ttfBase64 = readFileSync(resolve(pkgRoot, 'examples/fonts/KMIBMyoungjo.ttf
 
 const { FontLoaderEngineImpl } = await import('../src/engine/font-loader-engine.ts');
 const { ColorRegistryEngineImpl } = await import('../src/engine/color-registry-engine.ts');
+const {
+  applyCharacterStyleNameToRange,
+  plainToInline,
+  inlineToPlain,
+  normalizeRunMap,
+  spliceParagraphBlocks,
+} = await import('../src/edit/run-map.ts');
 const { PageEngine } = await import('../src/engine/page-engine.ts');
 const { DocumentEngine } = await import('../src/engine/document-engine.ts');
 const { resolveNamedStyle } = await import('../src/engine/style-resolver.ts');
@@ -302,6 +309,212 @@ console.log('\n7. 정의 재주입 시 텍스트 증발 없음 (결함 3 잔여 
   const peAfter = doc.findEngineById('p1');
   check('재주입 후 fontSize 8', peAfter.effectiveTextStyle.fontSize === 8, `fontSize=${peAfter.effectiveTextStyle.fontSize}`);
   check('재주입 후 텍스트 배치 유지 (증발 없음)', peAfter.columnContents.length > 0, `columns=${peAfter.columnContents.length}`);
+}
+
+console.log('\n8. 레지스트리 타입 격리 (paragraph vs character 동명 공존)');
+{
+  const styles = [
+    { name: '강조', textStyle: { fontSize: 6 }, paragraphStyle: { textAlign: 'center' } },
+    { name: '강조', type: 'character', textStyle: { fontWeight: 700, color: 'red' }, paragraphStyle: { textAlign: 'right' } },
+  ];
+  const doc = buildDocument([
+    page(1, [{
+      type: 'frame', id: 'f1', left: 0, top: 0, width: 6, height: 8,
+      children: {
+        type: 'text-frame', id: 'p1', styleName: '강조',
+        content: ['일반 ', { content: '강조런', characterStyleName: '강조' }],
+      },
+    }]),
+  ], styles);
+  const extracted = doc.extractData;
+  check('동명 문단/문자 스타일 모두 보존', extracted.styles?.length === 2, `len=${extracted.styles?.length}`);
+  const pe = doc.findEngineById('p1');
+  check('프레임은 문단 스타일 "강조"만 해석 (fontSize 6)', pe.effectiveTextStyle.fontSize === 6);
+  check('런은 문자 스타일 "강조"만 해석 (fontWeight 700)', pe.getEffectiveStyleAt(3).fontWeight === 700);
+  check('문자 스타일 paragraphStyle 무시 (textAlign === center)', pe.effectiveParagraphStyle.textAlign === 'center');
+}
+
+console.log('\n9. 런 문자 스타일 7층 우선순위 & RunMap 보존');
+{
+  const doc = buildDocument([
+    page(1, [{
+      type: 'frame', id: 'f1', left: 0, top: 0, width: 6, height: 8,
+      children: {
+        type: 'text-frame', id: 'p1',
+        content: [
+          '앞',
+          { content: '중간', characterStyleName: '강조' },
+          { content: '직접', characterStyleName: '강조', textInlineStyle: { fontWeight: 400 } },
+        ],
+      },
+    }]),
+  ], [{ name: '강조', type: 'character', textStyle: { fontWeight: 700, fontSize: 6 } }]);
+  const pe = doc.findEngineById('p1');
+  check('문자 스타일 fontWeight 700 적용', pe.getEffectiveStyleAt(1).fontWeight === 700);
+  check('직접 오버라이드 400이 문자 스타일 700을 이김', pe.getEffectiveStyleAt(3).fontWeight === 400);
+  check('직접 오버라이드 런도 문자 스타일 fontSize 6 상속', pe.getEffectiveStyleAt(3).fontSize === 6);
+  const cInfo = pe.getCommonCharacterStyleNameInRange(1, 5);
+  check('선택 범위 공통 characterStyleName === "강조"', cInfo.name === '강조' && !cInfo.mixed && cInfo.hasOverride);
+  const postChars = pe.printPostData[0]?.chars ?? [];
+  check('printPostData에 문자 스타일 fontSize 6 반영', postChars[1]?.fontSize === 6 && postChars[1]?.fontWeight === 700);
+}
+
+console.log('\n10. 문단 블록(\\n) 단위 스타일 & 스레딩');
+{
+  const doc = buildDocument([
+    page(1, [
+      {
+        type: 'frame', id: 'f1', left: 0, top: 0, width: 6, height: 8,
+        children: {
+          type: 'text-frame', id: 'p1',
+          content: '제목줄\n본문첫줄입니다본문첫줄입니다\n인용구',
+          paragraphs: [
+            { styleName: '제목' },
+            { paragraphStyle: { textAlign: 'left', spaceBefore: 2 } },
+            { paragraphStyle: { textAlign: 'right', spaceBefore: 3 } },
+          ],
+        },
+      },
+      {
+        type: 'frame', id: 'f2', left: 0, top: 4, width: 6, height: 4,
+        children: { type: 'text-frame', id: 'p2', content: '' },
+      },
+    ]),
+  ], [{ name: '제목', textStyle: { fontSize: 6 }, paragraphStyle: { textAlign: 'center', spaceAfter: 1.5 } }]);
+  // 비-스레드 먼저 확인
+  const pe = doc.findEngineById('p1');
+  check('블록 0 유효 fontSize 6', pe.getEffectiveStyleAt(0).fontSize === 6);
+  check('블록 1 유효 fontSize 기본(4)', pe.getEffectiveStyleAt(4).fontSize === 4);
+  check('블록 2 유효 textAlign right', pe.getEffectiveParagraphStyleAt(20).textAlign === 'right');
+  const col0 = pe.columnContents[0] ?? [];
+  check('블록 0 spaceAfter 1.5 기록', col0[0]?.spaceAfter === 1.5);
+  const rect0 = pe.getCharRect(0);
+  const rect1 = pe.getCharRect(4);
+  check('블록 1 Y가 spaceAfter(1.5) + spaceBefore(2) 만큼 아래로 이동', rect0 !== null && rect1 !== null && rect1.top > rect0.top + 6);
+
+  // 스레딩: StoryData.paragraphs가 2번째 프레임으로 feed-forward되는지 검증
+  const threadedDoc = buildDocument([
+    page(1, [
+      {
+        type: 'frame', id: 'tf1', left: 0, top: 0, width: 4, height: 1,
+        children: { type: 'text-frame', id: 'tp1', content: '' },
+      },
+      {
+        type: 'frame', id: 'tf2', left: 0, top: 2, width: 4, height: 5,
+        children: { type: 'text-frame', id: 'tp2', content: '' },
+      },
+    ]),
+  ], [{ name: '제목', textStyle: { fontSize: 6 } }]);
+  threadedDoc.data = {
+    ...threadedDoc.data,
+    stories: [{
+      id: 's1',
+      textFrameIds: ['tp1', 'tp2'],
+      content: '첫블록첫블록첫블록\n둘째블록제목스타일',
+      paragraphs: [{}, { styleName: '제목' }],
+    }],
+  };
+  threadedDoc.adoptPageEngines(threadedDoc.pageEngines);
+  threadedDoc.layout();
+  threadedDoc.ensureCommitted();
+  const tp2 = threadedDoc.findEngineById('tp2');
+  check('스레드 2번째 프레임이 StoryData.paragraphs[1]을 그대로 해석 (fontSize 6)', tp2.getEffectiveStyleAt(tp2.plainText.indexOf('둘')).fontSize === 6);
+}
+
+console.log('\n11. ParagraphStyle 여백·들여쓰기/내어쓰기 (leftIndent + negative firstLineIndent)');
+{
+  const doc = buildDocument([
+    page(1, [{
+      type: 'frame', id: 'f1', left: 0, top: 0, width: 2, height: 8,
+      children: {
+        type: 'text-frame', id: 'p1',
+        content: '가나다라마바사아자차카타파하가나다라마바사아자차카타파하가나다라마바사아자차카타파하',
+        paragraphStyle: { leftIndent: 8, rightIndent: 4, firstLineIndent: -4 },
+      },
+    }]),
+  ]);
+  const pe = doc.findEngineById('p1');
+  const col0 = pe.columnContents[0] ?? [];
+  check('2줄 이상 래핑됨', col0.length >= 2, `lines=${col0.length}`);
+  check('첫 줄 left === 4mm (8 + (-4))', col0[0]?.parts[0]?.left === 4, `left=${col0[0]?.parts[0]?.left}`);
+  check('둘째 줄 left === 8mm (leftIndent)', col0[1]?.parts[0]?.left === 8, `left=${col0[1]?.parts[0]?.left}`);
+  const colW = pe.columnWidths[0];
+  check('둘째 줄 width === colW - 8 - 4', Math.abs((col0[1]?.parts[0]?.width ?? 0) - (colW - 12)) < 1e-6);
+}
+
+console.log('\n12. basedOn 타입 격리 · updateStyleResources 재래핑 · 작은 블록 fontSize');
+{
+  const styles = [
+    { name: '기반', type: 'character', textStyle: { fontSize: 7 } },
+    { name: '파생문단', basedOn: '기반', textStyle: { fontWeight: 700 } },
+    { name: '강조', type: 'character', textStyle: { fontSize: 6 } },
+  ];
+  const doc = buildDocument([
+    page(1, [{
+      type: 'frame', id: 'f1', left: 0, top: 0, width: 6, height: 8,
+      children: {
+        type: 'text-frame', id: 'p1', styleName: '파생문단',
+        textStyle: { fontSize: 8 },
+        content: ['큰블록\n', '작은블록\n', { content: '문자강조', characterStyleName: '강조' }],
+        paragraphs: [{}, { textStyle: { fontSize: 4 } }, { textStyle: { fontSize: 4 } }],
+      },
+    }]),
+  ], styles);
+  const pe = doc.findEngineById('p1');
+  check('basedOn 타입 격리: 문단 스타일은 동명 문자 스타일 "기반"을 참조하지 않음', pe.effectiveTextStyle.fontSize === 8);
+  const col0 = pe.columnContents[0] ?? [];
+  check('작은 블록(fontSize 4)의 lineHeight가 프레임 8mm가 아닌 4mm×1.2=4.8mm로 계산', Math.abs((col0[1]?.lineHeight ?? 0) - 4.8) < 1e-6, `lineHeight=${col0[1]?.lineHeight}`);
+  check('문자 스타일 6층(fontSize 6)이 블록 5층(fontSize 4)을 이겨 lineHeight 7.2mm로 계산', Math.abs((col0[2]?.lineHeight ?? 0) - 7.2) < 1e-6, `lineHeight=${col0[2]?.lineHeight}`);
+
+  // 정의 변경 시 문자 스타일 재래핑
+  doc.data = {
+    ...doc.data,
+    styles: [
+      ...styles.slice(0, 2),
+      { name: '강조', type: 'character', textStyle: { fontSize: 8 } },
+    ],
+  };
+  doc.adoptPageEngines(doc.pageEngines);
+  doc.layout();
+  doc.ensureCommitted();
+  const peAfter = doc.findEngineById('p1');
+  check('styles 변경 후 문자 스타일 fontSize 8 즉시 반영', peAfter.getEffectiveStyleAt(9).fontSize === 8);
+}
+
+console.log('\n13. RunMap characterStyleName & spliceParagraphBlocks');
+{
+  let rm = inlineToPlain(['ab', { content: 'cd', characterStyleName: '강조', textInlineStyle: { fontWeight: 400 } }, 'ef']).runMap;
+  rm = applyCharacterStyleNameToRange(rm, 4, 6, '강조');
+  check('characterStyleName 동일하고 style 상이한 인접 런 미병합', rm.length === 3);
+  const norm = normalizeRunMap(rm, { fontWeight: 400 });
+  check('characterStyleName이 있는 런은 언랩되지 않음 (CS-7)', norm[1]?.characterStyleName === '강조');
+  const inlined = plainToInline('abcdef', norm);
+  check('plainToInline이 characterStyleName 보존', typeof inlined[1] !== 'string' && inlined[1].characterStyleName === '강조');
+
+  const pAfterEnter = spliceParagraphBlocks([{ styleName: '제목' }, { styleName: '본문' }], '첫줄\n둘째', 1, 0, '\n');
+  check('Enter 분할 시 앞 블록 스타일 복제 계승', pAfterEnter?.length === 3 && pAfterEnter[0]?.styleName === '제목' && pAfterEnter[1]?.styleName === '제목');
+  const pAfterDel = spliceParagraphBlocks(pAfterEnter, '첫\n줄\n둘째', 1, 1, '');
+  check('Backspace \\n 병합 시 앞 블록 스타일 유지', pAfterDel?.length === 2 && pAfterDel[0]?.styleName === '제목' && pAfterDel[1]?.styleName === '본문');
+}
+
+console.log('\n14. spaceBefore 컬럼 첫 줄 생략 & spaceAfter 내부 줄 미적용');
+{
+  const doc = buildDocument([
+    page(1, [{
+      type: 'frame', id: 'f1', left: 0, top: 0, width: 3, height: 8,
+      children: {
+        type: 'text-frame', id: 'p1',
+        content: '첫블록첫줄첫블록첫줄첫블록첫줄첫블록첫줄\n둘째블록',
+        paragraphStyle: { spaceBefore: 3, spaceAfter: 2 },
+      },
+    }]),
+  ]);
+  const pe = doc.findEngineById('p1');
+  const col0 = pe.columnContents[0] ?? [];
+  check('컬럼 첫 줄 spaceBefore 생략 (undefined)', col0[0]?.spaceBefore === undefined);
+  check('블록 내부 줄바꿈 첫 줄 뒤에는 spaceAfter 미적용', col0[0]?.endOfBlock !== true && col0[0]?.spaceAfter === undefined);
+  const secondBlockLine = col0.find((l) => l.firstOfBlock && l !== col0[0]);
+  check('2번째 블록 첫 줄에는 spaceBefore === 3 적용', secondBlockLine?.spaceBefore === 3);
 }
 
 console.log(`\n=== Results: ${passed} passed, ${failures.length} failed ===\n`);

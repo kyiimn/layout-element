@@ -4272,32 +4272,38 @@ InDesign의 "스타일 + 오버라이드" 의미론을 구현한다. 스타일 �
 ### 데이터 모델
 
 - **`DocumentData.styles`** — 명명 스타일 레지스트리 (`NamedStyleDefinition[]`, omit-when-empty).
-  각 정의는 `{ name, sort?, basedOn?, textStyle?, paragraphStyle? }`. `name`이 참조 토큰이다 (uid 아님).
+  각 정의는 `{ name, type?: 'paragraph' | 'character', sort?, basedOn?, textStyle?, paragraphStyle? }`. `(type ?? 'paragraph', name)` 복합 키로 격리된다.
 - **`DocumentData.colors`** — CMYK 색상 스냅샷 (`CMYKColorSet`, omit-when-empty). PDF 생성이 이 스냅샷만 소비한다.
-- **`TextFrameData.styleName`** — 적용된 스타일 이름 (참조). omit-when-undefined.
+- **`TextFrameData.styleName`** — 프레임 기저 문단 스타일 이름 (참조). omit-when-undefined.
+- **`TextFrameData.paragraphs`** — `\n`으로 구분된 문단 블록별 `{ styleName?, paragraphStyle? }` 배열 (`ParagraphBlockStyle[]`, trailing empty는 omit-when-empty).
+- **`TextInlineData.characterStyleName`** — 인라인 런에 적용된 문자 스타일 이름 (`type: 'character'`). omit-when-undefined.
 
 ### 해석 (resolveNamedStyle)
 
 `src/engine/style-resolver.ts` — DOM-free 순수 함수. `basedOn` 체인을 부모→자식 순서로 펼쳐
 필드 단위 병합한다. 순환·자기참조·dangling basedOn은 경고 후 체인 종료(크래치 금지), 깊이 상한 32.
 
-```
+```ts
 import { resolveNamedStyle } from 'layout-element/engine';
-const merged = resolveNamedStyle('본문', documentData.styles);
+const merged = resolveNamedStyle('본문', documentData.styles, 'paragraph');
 // → { textStyle: {...}, paragraphStyle: {...} } | null (dangling 참조면 null)
 ```
 
-해석 우선순위: 문서/페이지 상속 → 명명 스타일(basedOn 체인) → 프레임 로컬 오버라이드
-(`textStyle`/`paragraphStyle`) → 런 인라인. fold는 `FrameEngine._buildTextFrameEngine` /
-`_syncTextFrameForSpan`에서 일어나며, DOM 렌더 경로도 동일 `resolveNamedStyle`을 공유한다.
+해석 우선순위 (7층): 문서/페이지 상속 → 프레임 `styleName` → 프레임 로컬 오버라이드 →
+블록 `paragraphs[b].styleName` → 블록 `paragraphs[b].paragraphStyle` →
+런 `characterStyleName` → 런 인라인 `style`.
 
 ### 편집 API
 
 ```ts
-// 참조 기록 (값 복사 아님)
+// 문단 스타일 참조 기록 (커서/선택 블록 또는 프레임 전체)
 manager.applyStyleName('본문');
-// 참조 소거 — [스타일없음], styleName 키 소거
+// 문단 스타일 참조 소거 — [스타일없음]
 manager.applyStyleName(null);
+// 문자 스타일 참조 기록 (선택 영역 인라인 런)
+manager.applyCharacterStyleName('강조');
+// 문자 스타일 참조 소거
+manager.applyCharacterStyleName(null);
 ```
 
 `applyStyleName`은 포커스 프레임 또는 선택된 textFrame 전체에 적용하며,

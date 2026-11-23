@@ -23,6 +23,7 @@ import { collectAutoThreadChains } from "./auto-thread-splitter";
 import { PageEngine } from "./page-engine";
 import { buildRowTable, buildRowGutters, type RowGutters, type RowPageEntry, type RowTableDocMeta } from "./cross-page-geometry";
 import { resolvePageEffectiveNumbers } from "./page-order";
+import { normalizeParagraphBlocks } from "./style-resolver";
 import {
   localRectOf,
   resolveCrossPage,
@@ -1240,6 +1241,12 @@ export class DocumentEngine {
       const oldStory = thread.content;
       const newStory = sourcePe.textContent;
       thread.content = newStory;
+      const normParagraphs = normalizeParagraphBlocks(sourcePe.paragraphs);
+      if (normParagraphs !== undefined) {
+        thread.paragraphs = normParagraphs;
+      } else {
+        delete thread.paragraphs;
+      }
       const key = StoryEngine.threadKeyOf(thread);
       if (oldStory === undefined) {
         editPsByThread.set(key, 0);

@@ -239,14 +239,28 @@ function normalizeNamedStyles(raw: unknown): NamedStyles | undefined {
 
   for (const entry of raw) {
     if (typeof entry !== "object" || entry === null) continue;
-    const name = (entry as { name?: unknown }).name;
+    const rawEntry = entry as { name?: unknown; type?: unknown };
+    const name = rawEntry.name;
     if (typeof name !== "string" || name.length === 0) continue;
-    if (seen.has(name)) {
-      console.warn(`[named-style] duplicate style name "${name}" — keeping first occurrence`);
+
+    let normalizedEntry = entry as NamedStyles[number];
+    let effectiveType: "paragraph" | "character" = "paragraph";
+    if (rawEntry.type === "character") {
+      effectiveType = "character";
+    } else if (rawEntry.type !== undefined && rawEntry.type !== "paragraph") {
+      console.warn(`[named-style] invalid style type "${String(rawEntry.type)}" for "${name}" — treating as "paragraph"`);
+      const copy = { ...normalizedEntry };
+      delete copy.type;
+      normalizedEntry = copy;
+    }
+
+    const key = `${effectiveType}\0${name}`;
+    if (seen.has(key)) {
+      console.warn(`[named-style] duplicate ${effectiveType} style name "${name}" — keeping first occurrence`);
       continue;
     }
-    seen.add(name);
-    result.push(entry as NamedStyles[number]);
+    seen.add(key);
+    result.push(normalizedEntry);
   }
 
   return result.length > 0 ? result : undefined;

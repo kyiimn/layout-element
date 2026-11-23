@@ -36,12 +36,15 @@ import {
   isWordChar,
   isAlnumCode,
   TEXT_INLINE_STYLE_FIELDS,
+  BLOCK_PARAGRAPH_STYLE_FIELDS,
   RIGHT_INDENT_TAB_CHAR,
 } from "@/constants";
 import { computeLineHeightMm, resolveLineGap } from "./line-height";
 import { valueEqual } from "@/utils/value-equal";
 import {
   InheritStyle,
+  NamedStyleDefinition,
+  ParagraphBlockStyle,
   TextInlineData,
   TextInlineStyle,
   ParagraphStyle,
@@ -53,6 +56,14 @@ import {
   TextFrameData,
   PrintPostData,
 } from "@/types";
+import {
+  resolveBlockParagraphStyle,
+  resolveBlockTextStylePatch,
+  resolveRunCharacterStyle,
+  normalizeParagraphBlocks,
+  isParagraphBlockStyleEmpty,
+  lineSpaceAfterMm,
+} from "./style-resolver";
 import type { FrameEngine } from "./frame-engine";
 import type { AbsTransform } from "./affine-transform";
 import { transformShallowEqual } from "./affine-transform";
@@ -89,7 +100,7 @@ export { buildTextFramePrintPostData, sliceInlineContent };
  * 병합 후 모드별 기본값을 단일 소스(resolveLineGap)로 보정한다.
  * @throws 없음
  */
-const DEFAULT_PARAGRAPH_STYLE_NO_LINE_GAP: Required<ParagraphStyle> = {
+const DEFAULT_PARAGRAPH_STYLE_NO_LINE_GAP: ParagraphStyle = {
   lineGap: undefined as unknown as number,
   indent: DEFAULT_INDENT,
   lineGapMode: DEFAULT_LINE_GAP_MODE,
@@ -129,6 +140,10 @@ export interface TextFrameEngineData {
    * 엔진은 값 해석을 하지 않고 참조만 보존한다 (해석은 FrameEngine의 fold).
    */
   styleName?: string;
+  /** `\n` 문단 블록별 스타일·오버라이드 배열. omit-when-empty */
+  paragraphs?: ParagraphBlockStyle[];
+  /** 문서 명명 스타일 레지스트리 (`DocumentData.styles`). 블록·런 스타일 해석용 */
+  styles?: readonly NamedStyleDefinition[];
   /**
    * 다른 프레임이 이 문단을 오버랩 회피 대상으로 볼지 여부.
    * 미지정이면 기존 주입값을 유지한다(초기 기본 `'bounding-box'`).
@@ -326,7 +341,13 @@ export class TextFrameEngine {
   private static get _PARSED_CONTENTS_BY_REF() { return _PARSED_CONTENTS_BY_REF; }
 
   private _lastDigestKey: unknown = undefined;
+  private _lastDigestStyles: readonly NamedStyleDefinition[] | undefined = undefined;
+  private _lastDigestParagraphs: readonly ParagraphBlockStyle[] | undefined = undefined;
   private _lastDigest: string | undefined = undefined;
+  private _paragraphs: ParagraphBlockStyle[] | undefined = undefined;
+  private _namedStyles: readonly NamedStyleDefinition[] | undefined = undefined;
+  private _blockEffectivePsCache: (ParagraphStyle | undefined)[] = [];
+  private _blockRanges: readonly { blockIndex: number; start: number; end: number }[] | null = null;
 
   /** 성능 캐시: 문자별 외부 span 스타일. 키 `${char}|${widthRatio}|${letterSpacing}|${spaceRatio}|${fontSize}`. LRU (5000). */
   private _charOuterStyleCache: _LRU<string, Partial<CSSStyleDeclaration>> = new _LRU(5000);
@@ -393,13 +414,20 @@ export class TextFrameEngine {
      */
     effTextStyleRef?: TextStyle;
     effParagraphStyleRef?: ParagraphStyle;
+    stylesRef?: readonly NamedStyleDefinition[];
+    paragraphsRef?: ParagraphBlockStyle[];
   } | null = null;
 
   /**
-   * `_parseContents()` 결과 캐시. `textContent` 참조가 동일하면 편집(블록/런 분해)을 생략.
+   * `_parseContents()` 결과 캐시. `textContent`/`styles`/`paragraphs` 참조가 동일하면 편집(블록/런 분해)을 생략.
    * `data` setter / `textContent` setter에서 무효화.
    */
-  private _parsedContentsCache: { textContent: string | (string | TextInlineData)[]; contents: TextInlineData[][] } | null = null;
+  private _parsedContentsCache: {
+    textContent: string | (string | TextInlineData)[];
+    styles?: readonly NamedStyleDefinition[];
+    paragraphs?: readonly ParagraphBlockStyle[];
+    contents: TextInlineData[][];
+  } | null = null;
 
   /**
    * Prefix 캐시: 캐럿 이전 컬럼들의 배치 결과를 재사용. 연속 타이핑 시 재배치 비용을
@@ -491,7 +519,14 @@ export class TextFrameEngine {
    * textarea/RunMap과 동일)의 연속된 런으로 펼친 배열. 지연 구축, `textContent`/`data`
    * setter에서 무효화. `layoutText()`와 무관 (레이아웃 전에도 조회 가능).
    */
-  private _styleRuns: readonly { start: number; end: number; style: TextInlineStyle | undefined }[] | null = null;
+  private _styleRuns: readonly {
+    start: number;
+    end: number;
+    blockIndex: number;
+    style: TextInlineStyle | undefined;
+    rawStyle: TextInlineStyle | undefined;
+    characterStyleName: string | undefined;
+  }[] | null = null;
 
   /**
    * 캐시된 평문 텍스트. `textContent`가 배열(인라인 런)이면 런 content를 이어붙인
@@ -862,6 +897,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       columns: this._columnContents,
       columnWidths: this._columnWidths,
       wordWrap: this.wordWrap,
+      getLineParagraphStyle: this._paragraphs ? (line) => this._getBlockParagraphStyle(line.blockIndex) : undefined,
       measureChar: (char, inlineStyle) => this.getCharWidths(char, inlineStyle).swidth,
     });
   }
@@ -1057,28 +1093,17 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
         const curLastChar = curLastPart.content[curLastPart.content.length - 1];
         const nextFirstChar = nextFirstPart.content[0];
 
+        const curLineWordWrap = this._getBlockParagraphStyle(curLine.blockIndex).wordWrap ?? false;
         if (isLineStartForbidden(nextFirstChar)) {
-          // word-wrap: pull-up 대상이 워드 글자(alnum·조인터)면 건드리지
-          // 않는다 — 워드 무결성 > 금칙 교정. `undefined` prev의 `.`/`,`
-          // 시작 잔여는 isWordChar 계약상 항상 false이므로 이 가드는
-          // alnum 시작 잔여만 걸러낸다.
-          if (this.wordWrap && isWordChar(undefined, nextFirstChar, nextFirstPart.content[1])) {
+          if (curLineWordWrap && isWordChar(undefined, nextFirstChar, nextFirstPart.content[1])) {
             continue;
           }
           if (!isLineEndForbidden(curLastChar)) {
-            // 폭 게이트: 금칙 글자를 cur 끝에 올렸을 때 파트 폭을 초과하는지
-            // 미리 계산한다. 초과하면 넘겨받지 않고 밀어내기로
-            // 전환한다 — cur의 마지막 글자를 next 앞으로 내려 금칙 글자와
-            // 함께 배치함으로써 cur의 폭 위반을 만들지 않는다.
             const nextCharWidth = this._charConsumedWidthMm(nextFirstChar, nextFirstPart.inlineStyles?.[0]);
             const curUsedWidth = this._partContentWidthMm(curLastPart);
             const fits = curUsedWidth + nextCharWidth <= curLastPart.width + 1e-6;
 
-            // word-wrap 밀어내기 포기 판정은 변이 **이전**에 수행한다 — 아래에서
-            // `shift()`로 글자/스타일/걸침을 꺼낸 뒤 `continue`하면 shift된
-            // nextFirstChar가 어느 파트에도 남지 않아 글자가 유실된다(레이아웃
-            // 데이터 손상 → offset 매핑·인쇄 좌표 불일치).
-            if (!fits && this.wordWrap && isWordChar(undefined, curLastChar, nextFirstChar)) {
+            if (!fits && curLineWordWrap && isWordChar(undefined, curLastChar, nextFirstChar)) {
               continue;
             }
 
@@ -1163,7 +1188,6 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * @throws 없음
    */
   private _computeCharOffsets(): void {
-    const defaultTextAlign = this.effectiveParagraphStyle.textAlign!;
     const effTextStyle = this.effectiveTextStyle;
     const baseFontSizeMm = effTextStyle.fontSize!;
     const baseWr = this.widthRatio;
@@ -1180,7 +1204,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
         const line = columnContent[li];
         if (!line || line.parts.length === 0) continue;
 
-        const textAlign = defaultTextAlign;
+        const textAlign = this._getBlockParagraphStyle(line.blockIndex).textAlign!;
         const isLastLineOfBlock = line.endOfBlock === true;
         const partCount = line.parts.length;
 
@@ -1445,6 +1469,33 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * @param startRunInlineStyle - 이번 라인에 먼저 배치될 런의 인라인 스타일 (자유 영역 필터 기준치 산출용)
    * @returns cover=true면 라인 전체가 덮임, overflow=true면 컬럼 높이 초과
    */
+  private _getBlockParagraphStyle(blockIdx?: number): ParagraphStyle {
+    const base = this.effectiveParagraphStyle;
+    if (!this._paragraphs || blockIdx === undefined) return base;
+    const cached = this._blockEffectivePsCache[blockIdx];
+    if (cached !== undefined) return cached;
+    const resolved = resolveBlockParagraphStyle(base, this._paragraphs[blockIdx], this._namedStyles);
+    this._blockEffectivePsCache[blockIdx] = resolved;
+    return resolved;
+  }
+
+  private _getBlockBaseFontSize(blockIdx?: number): number {
+    if (!this._paragraphs || blockIdx === undefined) return this.effectiveTextStyle.fontSize!;
+    return resolveBlockTextStylePatch(this._paragraphs[blockIdx], this._namedStyles)?.fontSize
+      ?? this.effectiveTextStyle.fontSize!;
+  }
+
+  private _hasVariableLineMetrics(): boolean {
+    const baseFontSizeMmForPending = this.fontSize;
+    const effPs = this.effectiveParagraphStyle;
+    const effLineGapMode = effPs.lineGapMode ?? DEFAULT_LINE_GAP_MODE;
+    if ((effPs.spaceBefore ?? 0) > 0 || (effPs.spaceAfter ?? 0) > 0) return true;
+    if (this._paragraphs && this._paragraphs.length > 0) return true;
+    return effLineGapMode !== "fixed" && this._contents.some(
+      (line) => line.some((run) => (run.textInlineStyle?.fontSize ?? baseFontSizeMmForPending) > baseFontSizeMmForPending),
+    );
+  }
+
   private _createLineWithParts(
     columnIndex: number,
     isFirstInColumn: boolean,
@@ -1453,6 +1504,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     cumulativeTopMm: number,
     pendingMaxFontSizeMm: number,
     startRunInlineStyle?: TextInlineStyle,
+    blockIndex: number = 0,
+    isFirstLineInColumn: boolean = false,
   ): {
     cover: boolean;
     overflow: boolean;
@@ -1461,10 +1514,12 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   } {
     const columnLeftMm = this.columnLeftOffset(columnIndex);
     const lineLeftMm = this._data.parentAbsRect.absLeft + columnLeftMm;
-    const lineTopMm = this._data.parentAbsRect.absTop + alignOffsetMm + cumulativeTopMm;
+    const effPs = this._getBlockParagraphStyle(blockIndex);
+    const spaceBeforeMm = isFirstOfBlock && !isFirstLineInColumn ? Math.max(0, effPs.spaceBefore ?? 0) : 0;
+    const lineTopMm = this._data.parentAbsRect.absTop + alignOffsetMm + cumulativeTopMm + spaceBeforeMm;
     const lineWidthMm = this._columnWidths[columnIndex];
-    const lineGap = this.effectiveParagraphStyle.lineGap!;
-    const lineGapMode = this.effectiveParagraphStyle.lineGapMode ?? DEFAULT_LINE_GAP_MODE;
+    const lineGap = effPs.lineGap!;
+    const lineGapMode = effPs.lineGapMode ?? DEFAULT_LINE_GAP_MODE;
     const lineHeightMm = computeLineHeightMm(lineGap, lineGapMode, pendingMaxFontSizeMm);
 
     const lineRectMm: MmRect = mmRectFromOriginSize(lineLeftMm, lineTopMm, lineWidthMm, lineHeightMm);
@@ -1472,34 +1527,48 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const { cover, textWrapParts } = this._detectTextWrapWithCache(lineRectMm);
 
     const parentHeight = this._inheritStyle?.parentHeight ?? 0;
-    // 마지막 라인은 lineHeight가 아닌 fontSize만큼만 높이를 차지하므로,
-    // 컬럼 수용력은 parentHeight + (lineHeight - fontSize)와 같다.
-    // (FrameEngine.absHeight = lineHeight * height - (lineHeight - fontSize))
     const effectiveColumnHeight = parentHeight + (this._lineHeight - this.fontSize);
-    const isOverflow = cumulativeTopMm + lineHeightMm > effectiveColumnHeight + 1e-6;
+    const isOverflow = cumulativeTopMm + spaceBeforeMm + lineHeightMm > effectiveColumnHeight + 1e-6;
 
     if (cover) {
       const lineData: TextLineData = {
         firstOfText: isFirstInColumn,
         firstOfBlock: isFirstOfBlock,
         parts: [],
+        ...(this._paragraphs !== undefined && { blockIndex }),
+        ...(spaceBeforeMm > 0 && { spaceBefore: spaceBeforeMm }),
       };
       return { cover: true, overflow: isOverflow, partWidths: [], lineData };
     }
 
     const freeRegions = this._computeFreeRegions(lineWidthMm, textWrapParts);
 
-    const fontSize = this.effectiveTextStyle.fontSize!;
-    const indentMm = isFirstOfBlock ? fontSize * this.indent : 0;
-    const adjustedFreeRegions =
-      indentMm > 0 ? freeRegions.map((r, i) => (i === 0 ? { start: r.start + indentMm, end: r.end } : r)) : freeRegions;
+    const fontSize = this._getBlockBaseFontSize(blockIndex);
+    const leftIndentMm = Math.max(0, effPs.leftIndent ?? 0);
+    const rightIndentMm = Math.max(0, effPs.rightIndent ?? 0);
+    const firstLineDeltaMm = isFirstOfBlock
+      ? (effPs.firstLineIndent !== undefined
+          ? effPs.firstLineIndent
+          : fontSize * (effPs.indent ?? 0))
+      : 0;
+    const totalLeftInsetMm = Math.max(0, leftIndentMm + firstLineDeltaMm);
 
-    // 자유 영역 최소 폭 기준치: 라인 시작 런의 스타일(per-run fontSize/
-    // widthRatio/letterSpacing)을 반영한다. 배치 패스가 런 단위 per-run 폭을
-    // 사용하므로 문단 기본 폰트 크기로 임계치를 계산하면 큰 글자/넓은 장평 런이
-    // 좁은 자유 영역에 남아 무한 루프 가드가 글자를 강제 배치 → 오버랩 요소
-    // 위로 글자가 넘치는 현상이 발생한다. 런 글자 폭보다 좁은 영역은 제외되어
-    // 라인이 COVER 처리되고 글자는 다음 라인으로 흐른다.
+    let adjustedFreeRegions = freeRegions;
+    if (leftIndentMm === 0 && rightIndentMm === 0 && (effPs.firstLineIndent === undefined || effPs.firstLineIndent >= 0)) {
+      if (totalLeftInsetMm > 0) {
+        adjustedFreeRegions = freeRegions.map((r, i) =>
+          i === 0 ? { start: r.start + totalLeftInsetMm, end: r.end } : r,
+        );
+      }
+    } else {
+      const minX = totalLeftInsetMm;
+      const maxX = Math.max(minX, lineWidthMm - rightIndentMm);
+      adjustedFreeRegions = freeRegions.map((r, i) => ({
+        start: i === 0 ? Math.max(r.start, minX) : Math.max(r.start, leftIndentMm),
+        end: Math.min(r.end, maxX),
+      }));
+    }
+
     const regionFilterFs = startRunInlineStyle?.fontSize ?? fontSize;
     const regionFilterWr = startRunInlineStyle?.widthRatio ?? this.widthRatio;
     const regionFilterLs = startRunInlineStyle?.letterSpacing ?? this.effectiveTextStyle.letterSpacing!;
@@ -1511,6 +1580,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
         firstOfText: isFirstInColumn,
         firstOfBlock: isFirstOfBlock,
         parts: [],
+        ...(this._paragraphs !== undefined && { blockIndex }),
+        ...(spaceBeforeMm > 0 && { spaceBefore: spaceBeforeMm }),
       };
       return { cover: true, overflow: isOverflow, partWidths: [], lineData };
     }
@@ -1527,6 +1598,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       firstOfText: isFirstInColumn,
       firstOfBlock: isFirstOfBlock,
       parts,
+      ...(this._paragraphs !== undefined && { blockIndex }),
+      ...(spaceBeforeMm > 0 && { spaceBefore: spaceBeforeMm }),
     };
 
     return { cover: false, overflow: isOverflow, partWidths, lineData };
@@ -1552,22 +1625,26 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * 양쪽 라인으로 분할된다.
    */
   private _parseContents(): void {
-    if (this._parsedContentsCache !== null && this._parsedContentsCache.textContent === this._textContent) {
+    const styles = this._namedStyles;
+    const paragraphs = this._paragraphs;
+    if (
+      this._parsedContentsCache !== null &&
+      this._parsedContentsCache.textContent === this._textContent &&
+      this._parsedContentsCache.styles === styles &&
+      this._parsedContentsCache.paragraphs === paragraphs
+    ) {
       this._contents = this._parsedContentsCache.contents;
       return;
     }
 
     const rawContents = !Array.isArray(this._textContent) ? [{ content: this._textContent }] : this._textContent;
 
-    // R-T3 파싱 공유: 배열 소스 참조가 이미 다른 엔진(체인 이전 프레임)에서
-    // 파싱됐으면 그 결과(불변, 파서가 런을 새 객체로 생성)를 재사용한다 —
-    // 체인 F×O(N) 파싱을 O(N)으로. 문자열 소스는 참조가 내용이라 공유 무의미.
-    const sharedParsed = Array.isArray(this._textContent)
+    const sharedEntry = Array.isArray(this._textContent)
       ? TextFrameEngine._PARSED_CONTENTS_BY_REF.get(this._textContent)
       : undefined;
-    if (sharedParsed !== undefined) {
-      this._contents = sharedParsed;
-      this._parsedContentsCache = { textContent: this._textContent, contents: sharedParsed };
+    if (sharedEntry !== undefined && sharedEntry.styles === styles && sharedEntry.paragraphs === paragraphs) {
+      this._contents = sharedEntry.contents;
+      this._parsedContentsCache = { textContent: this._textContent, styles, paragraphs, contents: sharedEntry.contents };
       return;
     }
 
@@ -1575,16 +1652,23 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     let curLine: TextInlineData[] = [];
     let curRun: TextInlineData | null = null;
     let lastCh = "";
+    let blockIdx = 0;
+    let blockTextPatch = resolveBlockTextStylePatch(paragraphs?.[0], styles);
 
     for (const c of rawContents) {
-      const style = typeof c === "string" ? undefined : c.textInlineStyle;
+      const characterStyleName = typeof c === "string" ? undefined : c.characterStyleName;
+      const rawStyle = typeof c === "string" ? undefined : c.textInlineStyle;
       const content = typeof c === "string" ? c : c.content;
+      let style = resolveRunCharacterStyle(characterStyleName, rawStyle, styles, blockTextPatch);
       for (const ch of content) {
         lastCh = ch;
         if (ch === "\n") {
           this._contents.push(curLine);
           curLine = [];
           curRun = null;
+          blockIdx = this._contents.length;
+          blockTextPatch = resolveBlockTextStylePatch(paragraphs?.[blockIdx], styles);
+          style = resolveRunCharacterStyle(characterStyleName, rawStyle, styles, blockTextPatch);
           continue;
         }
         const prev = curLine[curLine.length - 1];
@@ -1596,17 +1680,12 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
         }
       }
     }
-    // 텍스트가 \n으로 끝나면 마지막 빈 블록도 push한다 — 문단 끝에서 엔터를
-    // 입력하면 커서가 배치될 빈 라인이 엔진에 존재해야 한다. length 체크만
-    // 하면 trailing \n의 빈 블록이 사라져 매핑이 없고, 커서가 이전 라인의
-    // 맨 앞으로 폴백한다. (\n 직전 push에는 length 체크가 없으므로 중간
-    // 연속 개행은 이미 빈 블록을 유지한다 — 여기만 맞추면 일관된다.)
     if (curLine.length > 0 || lastCh === "\n") this._contents.push(curLine);
 
     if (Array.isArray(this._textContent)) {
-      TextFrameEngine._PARSED_CONTENTS_BY_REF.set(this._textContent, this._contents);
+      TextFrameEngine._PARSED_CONTENTS_BY_REF.set(this._textContent, { styles, paragraphs, contents: this._contents });
     }
-    this._parsedContentsCache = { textContent: this._textContent, contents: this._contents };
+    this._parsedContentsCache = { textContent: this._textContent, styles, paragraphs, contents: this._contents };
   }
 
   /**
@@ -1648,7 +1727,9 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       // 재매핑하고, 참조 미저장 캐시도 안전 폴백으로 재매핑한다.
       if (this._layoutCache.textContentRef !== this._textContent
         || this._layoutCache.effTextStyleRef !== this.effectiveTextStyle
-        || this._layoutCache.effParagraphStyleRef !== this.effectiveParagraphStyle) {
+        || this._layoutCache.effParagraphStyleRef !== this.effectiveParagraphStyle
+        || this._layoutCache.stylesRef !== this._namedStyles
+        || this._layoutCache.paragraphsRef !== this._paragraphs) {
         this._refreshInlineStylesOnly();
       }
       this._caretHint = undefined;
@@ -1731,6 +1812,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       textContentRef: this._textContent,
       effTextStyleRef: this.effectiveTextStyle,
       effParagraphStyleRef: this.effectiveParagraphStyle,
+      stylesRef: this._namedStyles,
+      paragraphsRef: this._paragraphs,
     };
     // 배치가 columnContents를 재작성했다 — walk 캐시를 무효화한다 (A-9).
     this._cursorLineWalkCache = null;
@@ -1810,9 +1893,19 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * `_prefixCache`에 저장된 `caretOffset`으로 계산하여, 연속 타이핑 시
    * 이전 키스트로크의 prefix와 현재 텍스트의 동일 구간을 비교한다.
    */
+  private _paragraphBlockHashSegs(): string[] | undefined {
+    if (!this._paragraphs || this._paragraphs.length === 0) return undefined;
+    return this._paragraphs.map((blk, bi) => {
+      if (isParagraphBlockStyleEmpty(blk)) return `pb:${bi}:`;
+      const eps = this._getBlockParagraphStyle(bi);
+      return `pb:${bi}:${eps.lineGap},${eps.lineGapMode ?? ""},${eps.textAlign},${eps.indent ?? 0},${eps.firstLineIndent ?? ""},${eps.leftIndent ?? 0},${eps.rightIndent ?? 0},${eps.spaceBefore ?? 0},${eps.spaceAfter ?? 0},${JSON.stringify(eps.hangingPunctuation ?? false)},${eps.wordWrap ?? false}`;
+    });
+  }
+
   private _computePrefixHash(caretOffset: number): string {
     const pAbsLeft = this._data.parentAbsRect.absLeft;
     const pAbsTop = this._data.parentAbsRect.absTop;
+    const effPs = this.effectiveParagraphStyle;
     return computePrefixHashKey({
       caretOffset,
       plainText: this.plainText,
@@ -1820,19 +1913,27 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       columnWidths: this._columnWidths,
       gaps: this._gaps,
       lineHeight: this._lineHeight,
-      lineGap: this.effectiveParagraphStyle.lineGap!,
-      lineGapMode: this.effectiveParagraphStyle.lineGapMode ?? DEFAULT_LINE_GAP_MODE,
+      lineGap: effPs.lineGap!,
+      lineGapMode: effPs.lineGapMode ?? DEFAULT_LINE_GAP_MODE,
       widthRatio: this.widthRatio,
       letterSpacing: this.effectiveTextStyle.letterSpacing!,
       spaceRatio: this.spaceRatio,
       fontSize: this.effectiveTextStyle.fontSize!,
       fontFamily: this.effectiveTextStyle.fontFamily ?? '',
       parentHeight: this._inheritStyle?.parentHeight ?? 0,
-      textAlign: this.effectiveParagraphStyle.textAlign!,
-      verticalAlign: this.effectiveParagraphStyle.verticalAlign!,
+      textAlign: effPs.textAlign!,
+      verticalAlign: effPs.verticalAlign!,
       indent: this.indent,
-      hangingPunctuation: this.effectiveParagraphStyle.hangingPunctuation,
-      wordWrap: this.effectiveParagraphStyle.wordWrap ?? false,
+      hangingPunctuation: effPs.hangingPunctuation,
+      wordWrap: effPs.wordWrap ?? false,
+      spaceBefore: effPs.spaceBefore,
+      spaceAfter: effPs.spaceAfter,
+      leftIndent: effPs.leftIndent,
+      rightIndent: effPs.rightIndent,
+      firstLineIndent: effPs.firstLineIndent,
+      styles: this._namedStyles,
+      paragraphs: this._paragraphs,
+      paragraphBlockHashSegs: this._paragraphBlockHashSegs(),
       contentFrom: this._contentFrom,
       tailClampFrom: this._tailClampFrom,
       overlayKeys: this._data.overlayEngines.map((el) => this._overlayHashKey(el, pAbsLeft, pAbsTop)),
@@ -2174,6 +2275,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       textContentRef: this._textContent,
       effTextStyleRef: this.effectiveTextStyle,
       effParagraphStyleRef: this.effectiveParagraphStyle,
+      stylesRef: this._namedStyles,
+      paragraphsRef: this._paragraphs,
     };
     // 배치가 columnContents를 재작성했다 — walk 캐시를 무효화한다 (A-9).
     this._cursorLineWalkCache = null;
@@ -2196,14 +2299,21 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * // line.maxFontSize = 6, line.lineHeight = 6 × 1.25 = 7.5
    */
   private _computePerLineHeights(): void {
-    const lineGap = this.effectiveParagraphStyle.lineGap!;
-    const lineGapMode = this.effectiveParagraphStyle.lineGapMode ?? DEFAULT_LINE_GAP_MODE;
-
     for (const column of this._columnContents) {
       for (const line of column) {
+        const effPs = this._getBlockParagraphStyle(line.blockIndex);
+        const lineGap = effPs.lineGap!;
+        const lineGapMode = effPs.lineGapMode ?? DEFAULT_LINE_GAP_MODE;
         const maxFs = this._computeLineMaxFontSize(line);
         line.maxFontSize = maxFs;
         line.lineHeight = computeLineHeightMm(lineGap, lineGapMode, maxFs);
+        if (line.endOfBlock && !line.clampTruncated) {
+          const sa = Math.max(0, effPs.spaceAfter ?? 0);
+          if (sa > 0) line.spaceAfter = sa;
+          else delete line.spaceAfter;
+        } else {
+          delete line.spaceAfter;
+        }
       }
     }
   }
@@ -2456,7 +2566,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * @returns 라인의 최대 폰트 크기 (mm). 인라인 오버라이드가 없으면 문단 기본값
    */
   private _computeLineMaxFontSize(line: TextLineData): number {
-    const baseFontSize = this.fontSize;
+    const baseFontSize = this._getBlockBaseFontSize(line.blockIndex);
     let maxFs = baseFontSize;
     for (const part of line.parts) {
       if (!part.inlineStyles) continue;
@@ -2499,12 +2609,16 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   ): number {
     const line = columnContent[columnContent.length - 1];
     if (line && line.lineHeight === undefined) {
+      const effPs = this._getBlockParagraphStyle(line.blockIndex);
       const maxFs = this._computeLineMaxFontSize(line);
-      const lineGap = this.effectiveParagraphStyle.lineGap!;
-      const lineGapMode = this.effectiveParagraphStyle.lineGapMode ?? DEFAULT_LINE_GAP_MODE;
+      const lineGap = effPs.lineGap!;
+      const lineGapMode = effPs.lineGapMode ?? DEFAULT_LINE_GAP_MODE;
       line.maxFontSize = maxFs;
       line.lineHeight = computeLineHeightMm(lineGap, lineGapMode, maxFs);
-      return cumulativeTopMm + line.lineHeight;
+      const sb = line.spaceBefore ?? 0;
+      const sa = (line.endOfBlock && !line.clampTruncated) ? Math.max(0, effPs.spaceAfter ?? 0) : 0;
+      if (sa > 0) line.spaceAfter = sa;
+      return cumulativeTopMm + sb + line.lineHeight + sa;
     }
     return cumulativeTopMm;
   }
@@ -2541,7 +2655,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     startChar: number,
     widthBudgetMm: number,
   ): number {
-    const baseFontSizeMm = this.fontSize;
+    const baseFontSizeMm = this._getBlockBaseFontSize(startBlock);
     const effTextStyle = this.effectiveTextStyle;
     const baseWr = this.widthRatio;
     const baseSpaceRatio = this.spaceRatio;
@@ -2623,9 +2737,13 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     if (!column) return 0;
     let cum = 0;
     for (let i = 0; i < lineIndex && i < column.length; i++) {
-      cum += column[i]?.lineHeight ?? this.baseLineHeight;
+      const line = column[i];
+      const sb = line?.spaceBefore ?? 0;
+      const lineH = line?.lineHeight ?? this.baseLineHeight;
+      const sa = lineSpaceAfterMm(line);
+      cum += sb + lineH + sa;
     }
-    return cum;
+    return cum + (column[lineIndex]?.spaceBefore ?? 0);
   }
 
   /**
@@ -2749,10 +2867,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     // 결과를 그대로 보존한다. 'fixed' 모드는 인라인 fontSize 오버라이드가 있어도
     // 모든 라인 높이가 lineGap으로 균일하므로 항상 균일 경로를 쓴다.
     const baseFontSizeMmForPending = this.fontSize;
-    const effLineGapMode = this.effectiveParagraphStyle.lineGapMode ?? DEFAULT_LINE_GAP_MODE;
-    const hasInlineFontSizeOverride = effLineGapMode !== 'fixed' && this._contents.some(
-      (line) => line.some((run) => (run.textInlineStyle?.fontSize ?? baseFontSizeMmForPending) > baseFontSizeMmForPending),
-    );
+    const hasVariableLineMetrics = this._hasVariableLineMetrics();
 
     let beforeIdxBlock = skipBlockIdx;
     let beforeRunIdx = skipRunIdx;
@@ -2825,9 +2940,10 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           let isFirstLineInLoop = true;
           while (true) {
             const isFirstInColumn = curColumn === 0 && columnContent.length < 1 && isFirstLineInLoop;
+            const isFirstLineInColumn = columnContent.length === 0 || columnContent.every((l) => l.parts.length === 0);
             let cumulativeTopForRect: number;
             let pendingMaxFontSizeMm: number;
-            if (hasInlineFontSizeOverride) {
+            if (hasVariableLineMetrics) {
               cumulativeTopMm = this._confirmLineHeight(columnContent, cumulativeTopMm);
               cumulativeTopForRect = cumulativeTopMm;
               pendingMaxFontSizeMm = this._computePendingMaxFontSize(idxBlock, runIdx, charIdx, columnWidthMm);
@@ -2843,16 +2959,16 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
               cumulativeTopForRect,
               pendingMaxFontSizeMm,
               runs[runIdx]?.textInlineStyle,
+              idxBlock,
+              isFirstLineInColumn,
             );
             isColumnOverflow = result.overflow;
 
             if (columnContent.length > 0 && !result.cover && !clampHit) {
-              // clamp로 끊긴 라인은 블록의 마지막 라인이 아니다 — 이 라인을
-              // endOfBlock으로 마킹하면 `_computeCharOffsets`의 justify가
-              // "블록 마지막 라인 = 좌측 정렬"로 빠져, 밀어낸 글자가 남긴
-              // 뒷 공백이 정렬로 처리되지 않는다 (사용자 보고: 경계 `(` 이동
-              // 후 앞 프레임 마지막 라인의 빈 공간 미처리).
-              columnContent[columnContent.length - 1].endOfBlock = true;
+              const prevEndLine = columnContent[columnContent.length - 1];
+              prevEndLine.endOfBlock = true;
+              const prevSa = Math.max(0, this._getBlockParagraphStyle(prevEndLine.blockIndex).spaceAfter ?? 0);
+              if (prevSa > 0) prevEndLine.spaceAfter = prevSa;
             }
 
             if (result.cover) {
@@ -3125,7 +3241,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
             while (true) {
               let cumulativeTopForRect: number;
               let pendingMaxFontSizeMm: number;
-              if (hasInlineFontSizeOverride) {
+              if (hasVariableLineMetrics) {
                 cumulativeTopMm = this._confirmLineHeight(columnContent, cumulativeTopMm);
                 cumulativeTopForRect = cumulativeTopMm;
                 pendingMaxFontSizeMm = this._computePendingMaxFontSize(idxBlock, runIdx, charIdx, columnWidthMm);
@@ -3141,6 +3257,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
                 cumulativeTopForRect,
                 pendingMaxFontSizeMm,
                 runs[runIdx]?.textInlineStyle,
+                idxBlock,
+                columnContent.length === 0 || columnContent.every((l) => l.parts.length === 0),
               );
               isColumnOverflow = result.overflow;
 
@@ -3222,8 +3340,11 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
                 // 대상 줄의 잔여 폭을 검사하지 않아 가득 찬 다음 줄의 마지막
                 // 글자를 라인 밖으로 밀어낸다. 그 경우 배치 단계에서 밀어내기 처리해
                 // 후속 글자를 자연 재배치한다.
+                const prevBlockPs = this._getBlockParagraphStyle(prevLine?.blockIndex ?? idxBlock);
+                const curBlockPs = this._getBlockParagraphStyle(idxBlock);
+                const curBlockWordWrap = curBlockPs.wordWrap ?? false;
                 const hangingHandlesLineEnd =
-                  this._hangingConfig().lineEnd &&
+                  hangingConfig(prevBlockPs.hangingPunctuation).lineEnd &&
                   prevLine !== undefined &&
                   prevLine.endOfBlock !== true &&
                   isLastPartAtColumnRightEdge(prevLine, columnWidthMm);
@@ -3233,11 +3354,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
                   prevLastChar !== undefined &&
                   !isLineEndForbidden(prevLastChar) &&
                   (!prevIsBlockStart || !hangingHandlesLineEnd) &&
-                  // word-wrap: pop 후보가 워드 글자면 교정 포기 — 워드를
-                  // 쪼개는 것보다 행두 위반을 남기는 것이 우선이다.
-                  // pop 1 후보(prevLastChar)와 pop 2 후보 모두 매 이터레이션
-                  // from으로 재검사한다.
-                  !(this.wordWrap && isWordChar(undefined, prevLastChar, char))
+                  !(curBlockWordWrap && isWordChar(undefined, prevLastChar, char))
                 ) {
                   const pushed: string[] = [];
                   const pushedStyles: (TextInlineStyle | undefined)[] = [];
@@ -3247,10 +3364,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
                     popped < 2 &&
                     prevLastPart.content.length - pushed.length >= 2 &&
                     (popped === 0 || isLineStartForbidden(from)) &&
-                    // word-wrap: pop 2 후보(from — pop 후 남은 마지막 글자)가
-                    // 워드 글자면 그 글자는 직전 글자와 같은 워드 소속이다.
-                    // pop하면 워드가 쪼개지므로 중단한다.
-                    !(this.wordWrap && popped > 0 &&
+                    !(curBlockWordWrap && popped > 0 &&
                       isWordChar(prevLastPart.content[prevLastPart.content.length - 2], from, undefined))
                   ) {
                     pushed.unshift(from);
@@ -3335,7 +3449,10 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
             }
 
             if (isLastCharInBlock) {
-              columnContent[columnContent.length - 1].endOfBlock = true;
+              const lastBlkLine = columnContent[columnContent.length - 1];
+              lastBlkLine.endOfBlock = true;
+              const blkSa = Math.max(0, this._getBlockParagraphStyle(lastBlkLine.blockIndex).spaceAfter ?? 0);
+              if (blkSa > 0) lastBlkLine.spaceAfter = blkSa;
             }
 
             if (isColumnOverflow) {
@@ -3444,16 +3561,29 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     if (typeof tc === "string") {
       return tc;
     }
-    if (this._lastDigestKey === tc && this._lastDigest !== undefined) return this._lastDigest;
-    const cached = TextFrameEngine._TEXT_DIGEST_BY_REF.get(tc);
-    if (cached !== undefined) {
-      this._lastDigestKey = tc;
-      this._lastDigest = cached;
-      return cached;
+    const styles = this._namedStyles;
+    const paragraphs = this._paragraphs;
+    if (
+      this._lastDigestKey === tc &&
+      this._lastDigestStyles === styles &&
+      this._lastDigestParagraphs === paragraphs &&
+      this._lastDigest !== undefined
+    ) {
+      return this._lastDigest;
     }
-    const digest = textContentSegs(tc).join("|");
-    TextFrameEngine._TEXT_DIGEST_BY_REF.set(tc, digest);
+    const cached = TextFrameEngine._TEXT_DIGEST_BY_REF.get(tc);
+    if (cached !== undefined && cached.styles === styles && cached.paragraphs === paragraphs) {
+      this._lastDigestKey = tc;
+      this._lastDigestStyles = styles;
+      this._lastDigestParagraphs = paragraphs;
+      this._lastDigest = cached.digest;
+      return cached.digest;
+    }
+    const digest = textContentSegs(tc, styles, paragraphs).join("|");
+    TextFrameEngine._TEXT_DIGEST_BY_REF.set(tc, { styles, paragraphs, digest });
     this._lastDigestKey = tc;
+    this._lastDigestStyles = styles;
+    this._lastDigestParagraphs = paragraphs;
     this._lastDigest = digest;
     return digest;
   }
@@ -3519,8 +3649,12 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       // 워드 래핑 여부는 배치(워드 단위 라인 브레이크)에 직접 개입하므로
       // 해시에 포함해야 한다. _computePrefixHash와 동일 키.
       "ww:" + (this.effectiveParagraphStyle.wordWrap ?? false),
-      // 스레딩: 배치 시작점(contentFrom)이 0이 아닐 때만 키에 반영 —
-      // 비-스레딩 문단은 해시가 기존과 byte 동일하게 유지된다.
+      ...((this.effectiveParagraphStyle.spaceBefore ?? 0) !== 0 ? ["sb:" + this.effectiveParagraphStyle.spaceBefore] : [] as string[]),
+      ...((this.effectiveParagraphStyle.spaceAfter ?? 0) !== 0 ? ["sa:" + this.effectiveParagraphStyle.spaceAfter] : [] as string[]),
+      ...((this.effectiveParagraphStyle.leftIndent ?? 0) !== 0 ? ["li:" + this.effectiveParagraphStyle.leftIndent] : [] as string[]),
+      ...((this.effectiveParagraphStyle.rightIndent ?? 0) !== 0 ? ["ri:" + this.effectiveParagraphStyle.rightIndent] : [] as string[]),
+      ...(this.effectiveParagraphStyle.firstLineIndent !== undefined ? ["fli:" + this.effectiveParagraphStyle.firstLineIndent] : [] as string[]),
+      ...(this._paragraphBlockHashSegs() ?? [] as string[]),
       ...(this._contentFrom > 0 ? ["tf:" + this._contentFrom] : [] as string[]),
       // 경계 교정 clamp는 키에 넣지 않는다 — clamp는 소모되는 일회성 입력이고,
       // 그 결과는 committed 상태다. pending clamp는 캐시 조회를 우회해
@@ -3684,6 +3818,11 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const height = this._inheritStyle.parentHeight;
     const width = this._columnWidths[idx];
     const hang = this._hangingConfig();
+    const anyBlockHang = this._paragraphs?.some((_, bi) => {
+      const cfg = hangingConfig(this._getBlockParagraphStyle(bi).hangingPunctuation);
+      return cfg.lineEnd || cfg.lineStart;
+    }) ?? false;
+    const hasHang = hang.lineEnd || hang.lineStart || anyBlockHang;
 
     return {
       boxSizing: "border-box",
@@ -3697,7 +3836,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       minWidth: `${width}mm`,
       // 걸침 ON: 걸침 글자가 컬럼 밖으로 렌더링되므로 클리핑을 해제한다.
       // OFF: 기존 방어 동작(hidden) 유지 — byte-identical.
-      overflow: hang.lineEnd || hang.lineStart ? "visible" : "hidden",
+      overflow: hasHang ? "visible" : "hidden",
       position: "absolute",
       top: "0",
       width: `${width}mm`,
@@ -4084,10 +4223,13 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     let visibleLineCount = 0;
     let cumulativeHeightMm = 0;
     for (let li = 0; li < column.length; li++) {
-      if (!column[li]) continue;
-      const lineH = column[li]?.lineHeight ?? this._lineHeight;
-      if (effectiveColumnHeightMm > 0 && cumulativeHeightMm + lineH > effectiveColumnHeightMm + 1e-6) break;
-      cumulativeHeightMm += lineH;
+      const line = column[li];
+      if (!line) continue;
+      const sb = line.spaceBefore ?? 0;
+      const lineH = line.lineHeight ?? this._lineHeight;
+      const sa = (line.endOfBlock && !line.clampTruncated) ? (line.spaceAfter ?? 0) : 0;
+      if (effectiveColumnHeightMm > 0 && cumulativeHeightMm + sb + lineH > effectiveColumnHeightMm + 1e-6) break;
+      cumulativeHeightMm += sb + lineH + sa;
       visibleLineCount++;
     }
 
@@ -4097,10 +4239,16 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     } else {
       let cum = 0;
       for (let i = 0; i < visibleLineCount - 1; i++) {
-        cum += column[i]?.lineHeight ?? this._lineHeight;
+        const line = column[i];
+        const sb = line?.spaceBefore ?? 0;
+        const lineH = line?.lineHeight ?? this._lineHeight;
+        const sa = lineSpaceAfterMm(line);
+        cum += sb + lineH + sa;
       }
-      const lastLineMaxFs = column[visibleLineCount - 1]?.maxFontSize ?? baseFontSizeMm;
-      contentHeightMm = cum + lastLineMaxFs;
+      const lastLine = column[visibleLineCount - 1];
+      const lastSb = lastLine?.spaceBefore ?? 0;
+      const lastLineMaxFs = lastLine?.maxFontSize ?? baseFontSizeMm;
+      contentHeightMm = cum + lastSb + lastLineMaxFs;
     }
 
     const verticalAlign = this.effectiveParagraphStyle.verticalAlign!;
@@ -4153,7 +4301,9 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       let cumulativeTopMm = 0;
       for (let li = 0; li < column.length; li++) {
         const line = column[li];
-        const lineTopMm = this._data.parentAbsRect.absTop + alignOffsetMm + cumulativeTopMm;
+        const sb = line?.spaceBefore ?? 0;
+        const sa = lineSpaceAfterMm(line);
+        const lineTopMm = this._data.parentAbsRect.absTop + alignOffsetMm + cumulativeTopMm + sb;
         const lineH = line?.lineHeight ?? this._lineHeight;
 
         let partStartMm = 0;
@@ -4254,7 +4404,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           offset += part.content.length;
           partStartMm += part.width;
         }
-        cumulativeTopMm += lineH;
+        cumulativeTopMm += sb + lineH + sa;
       }
     }
 
@@ -4313,7 +4463,9 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       let cumulativeTopMm = 0;
       for (let li = 0; li < column.length; li++) {
         const line = column[li];
-        const lineTopMm = this._data.parentAbsRect.absTop + alignOffsetMm + cumulativeTopMm;
+        const sb = line?.spaceBefore ?? 0;
+        const sa = lineSpaceAfterMm(line);
+        const lineTopMm = this._data.parentAbsRect.absTop + alignOffsetMm + cumulativeTopMm + sb;
         const lineH = line?.lineHeight ?? this._lineHeight;
 
         let partStartMm = 0;
@@ -4405,7 +4557,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
           partStartMm += part.width;
         }
-        cumulativeTopMm += lineH;
+        cumulativeTopMm += sb + lineH + sa;
       }
     }
     return rects;
@@ -4561,28 +4713,23 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     // 라인 개행 위치)이 되지 않는다.
     let relaxedStart = false;
     for (let li = 0; li < column.length; li++) {
-      const lineH = column[li]?.lineHeight ?? this._lineHeight;
-      const yStart = alignOffsetMm + cumulativeTopMm;
+      const line = column[li];
+      const sb = line?.spaceBefore ?? 0;
+      const sa = lineSpaceAfterMm(line);
+      const lineH = line?.lineHeight ?? this._lineHeight;
+      const yStart = alignOffsetMm + cumulativeTopMm + sb;
       const yEnd = yStart + lineH;
       const effectiveStart = relaxedStart ? yStart - 0.15 : yStart;
       if (relY >= effectiveStart && relY < yEnd) {
-        // 라인 경계(±0.15mm ≈ 0.5px 변환 오차)에 걸린 클릭은 다음 라인으로
-        // 편입한다 — 개행으로 쪼개진 다음 블록의 leading space span은 0높이라
-        // rect 중심이 라인 경계와 동일해야 하지만 px→mm 변환 부동소수로 미세
-        // 아래(실측: 4.8mm 경계에 4.799901)로 계산되고, 이전 라인 귀속되면
-        // 커서가 개행 위치로 -N 어긋난다 (실측: thread2-frame2 엔터 후 라인1
-        // 첫 span 클릭 → strict 0 반환, 정답 3). DOM 경로의 라인 div 포함
-        // 판정([top, bottom))과 동일 소유 방향이다 — 경계 위쪽(경계 - 0.15mm
-        // 초과)은 이전 라인 소유를 유지해 라인 내부 하단 클릭 정합을 보존한다.
         if (relY >= yEnd - 0.15 && relY < yEnd && li < column.length - 1) {
-          cumulativeTopMm += lineH;
+          cumulativeTopMm += sb + lineH + sa;
           relaxedStart = true;
           continue;
         }
         lineIdx = li;
         break;
       }
-      cumulativeTopMm += lineH;
+      cumulativeTopMm += sb + lineH + sa;
     }
     if (lineIdx < 0) return null;
 
@@ -4749,11 +4896,14 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     let bestLineDist = Infinity;
     let cumulativeTopMm = 0;
     for (let li = 0; li < column.length; li++) {
-      const lineH = column[li]?.lineHeight ?? this._lineHeight;
-      const yStart = alignOffsetMm + cumulativeTopMm;
+      const line = column[li];
+      const sb = line?.spaceBefore ?? 0;
+      const sa = lineSpaceAfterMm(line);
+      const lineH = line?.lineHeight ?? this._lineHeight;
+      const yStart = alignOffsetMm + cumulativeTopMm + sb;
       const yEnd = yStart + lineH;
-      const isOverflow = effectiveColumnHeightMm > 0 && cumulativeTopMm + lineH > effectiveColumnHeightMm + 1e-6;
-      cumulativeTopMm += lineH;
+      const isOverflow = effectiveColumnHeightMm > 0 && cumulativeTopMm + sb + lineH > effectiveColumnHeightMm + 1e-6;
+      cumulativeTopMm += sb + lineH + sa;
       if (isOverflow) continue; // 오버플로 라인은 매핑 대상 아님 (DOM도 span 부재)
       const center = (yStart + yEnd) / 2;
       const dist = Math.abs(relY - center);
@@ -5211,7 +5361,9 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
       let cumulativeTopMm = 0;
       for (const line of column) {
-        const lineTopMm = this._data.parentAbsRect.absTop + alignOffsetMm + cumulativeTopMm;
+        const sb = line?.spaceBefore ?? 0;
+        const sa = lineSpaceAfterMm(line);
+        const lineTopMm = this._data.parentAbsRect.absTop + alignOffsetMm + cumulativeTopMm + sb;
         const lineH = line?.lineHeight ?? this._lineHeight;
         const lineMaxFs = line?.maxFontSize ?? baseFontSizeMm;
 
@@ -5270,7 +5422,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           offset += partLen;
           partStartMm += part.width;
         }
-        cumulativeTopMm += lineH;
+        cumulativeTopMm += sb + lineH + sa;
       }
     }
     return rects;
@@ -5310,6 +5462,9 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       this._data = options;
       this._resources = options.resources;
       this._inheritStyle = options.inheritStyle;
+      this._namedStyles = options.styles;
+      this._paragraphs = options.paragraphs;
+      this._blockEffectivePsCache = [];
       this._effectivePsDirty = true;
       this._effectiveTsDirty = true;
       if (options.textWrapMode !== undefined) this._textWrapMode = options.textWrapMode;
@@ -5322,13 +5477,15 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     this._data = options;
     this._resources = options.resources;
     this._inheritStyle = options.inheritStyle;
-    // 스레드 프레임의 story는 문서 스레드 feed-forward가 소유한다 —
-    // data 재주입이 빈 content로 story를 소거하지 않도록 보존한다.
+    this._namedStyles = options.styles;
+    this._paragraphs = options.paragraphs;
+    this._blockEffectivePsCache = [];
     this._textContent = this._isThreadtextFrame && options.content === ''
       ? this._textContent
       : options.content;
     this._plainTextCache = null;
     this._styleRuns = null;
+    this._blockRanges = null;
     this._parsedContentsCache = null;
     this._prefixCache = null;
     this._paragraphStyle = options.paragraphStyle;
@@ -5360,6 +5517,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   private _dataInputEquivalent(next: TextFrameEngineData, prev: TextFrameEngineData): boolean {
     return (
       next.content === prev.content
+      && next.styles === prev.styles
+      && next.paragraphs === prev.paragraphs
       && next.overlayEngines === prev.overlayEngines
       && next.parentAbsRect === prev.parentAbsRect
       && next.resources === prev.resources
@@ -5457,14 +5616,22 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * }
    * ```
    */
-  public refreshStoryReference(value: string | (string | TextInlineData)[]): void {
+  public refreshStoryReference(
+    value: string | (string | TextInlineData)[],
+    paragraphs?: ParagraphBlockStyle[],
+  ): void {
     if (typeof value !== "string" && !Array.isArray(value)) {
       throw new TypeError("refreshStoryReference: value must be a string or inline run array");
     }
     this._textContent = value;
+    if (paragraphs !== undefined) {
+      this._paragraphs = paragraphs;
+      this._blockEffectivePsCache = [];
+    }
     // 참조 키 없는 직접 유도 메모만 무효화 — 재산출은 정적 참조 캐시로 수렴.
     this._plainTextCache = null;
     this._styleRuns = null;
+    this._blockRanges = null;
   }
 
   /**
@@ -5625,8 +5792,33 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   public set paragraphStyle(value: ParagraphStyle) {
     if (this._paragraphStyle === value) return;
     this._paragraphStyle = value;
+    this._blockEffectivePsCache = [];
     this._effectivePsDirty = true;
     this._initLayoutMetrics();
+    this._dirty = true;
+  }
+
+  public get paragraphs(): ParagraphBlockStyle[] | undefined {
+    return this._paragraphs;
+  }
+
+  public set paragraphs(value: ParagraphBlockStyle[] | undefined) {
+    const normalized = normalizeParagraphBlocks(value);
+    if (this._paragraphs === normalized) return;
+    if (this._paragraphs === undefined && normalized === undefined) return;
+    if (
+      this._paragraphs !== undefined &&
+      normalized !== undefined &&
+      this._paragraphs.length === normalized.length &&
+      JSON.stringify(this._paragraphs) === JSON.stringify(normalized)
+    ) {
+      return;
+    }
+    this._paragraphs = normalized;
+    this._blockEffectivePsCache = [];
+    this._styleRuns = null;
+    this._parsedContentsCache = null;
+    this._prefixCache = null;
     this._dirty = true;
   }
 
@@ -5907,10 +6099,12 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         const lineStartOffset = offset;
+        const sb = line?.spaceBefore ?? 0;
+        const sa = lineSpaceAfterMm(line);
         const lineHeightMm = line?.lineHeight ?? this._lineHeight;
         const isOverflow: boolean = hasOverflowed
           || (effectiveColumnHeight !== Infinity
-            && accumulatedHeightMm + lineHeightMm > effectiveColumnHeight + 1e-6);
+            && accumulatedHeightMm + sb + lineHeightMm > effectiveColumnHeight + 1e-6);
         hasOverflowed = hasOverflowed || isOverflow;
         if (isOverflow && overflowBoundary === null && c === lastWalkColumnIndex) {
           // 경계는 오버플로 라인의 시작 offset 기준 — 마지막 컬럼의 첫 overflow
@@ -5978,7 +6172,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
         if (line.endOfBlock && offset < plain.length && plain[this._contentFrom + offset] === '\n') {
           offset++;
         }
-        accumulatedHeightMm += lineHeightMm;
+        accumulatedHeightMm += sb + lineHeightMm + sa;
         columnRanges.push({
           startOffset: lineStartOffset,
           // endOfBlock + 실제 \n 소비 시: offset이 \n 다음 위치이므로 -1로 \n
@@ -6194,46 +6388,83 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    *
    * @returns 런 인덱스 (정렬됨, 비중첩, 연속)
    */
-  private _buildStyleRuns(): { start: number; end: number; style: TextInlineStyle | undefined }[] {
+  private _buildStyleRuns(): {
+    start: number;
+    end: number;
+    blockIndex: number;
+    style: TextInlineStyle | undefined;
+    rawStyle: TextInlineStyle | undefined;
+    characterStyleName: string | undefined;
+  }[] {
     const content = this._textContent;
-    if (typeof content === "string") {
-      return content.length === 0 ? [] : [{ start: 0, end: content.length, style: undefined }];
-    }
-    const runs: { start: number; end: number; style: TextInlineStyle | undefined }[] = [];
+    const styles = this._namedStyles;
+    const paragraphs = this._paragraphs;
+    const ranges: { blockIndex: number; start: number; end: number }[] = [];
+    const runs: {
+      start: number;
+      end: number;
+      blockIndex: number;
+      style: TextInlineStyle | undefined;
+      rawStyle: TextInlineStyle | undefined;
+      characterStyleName: string | undefined;
+    }[] = [];
+
+    const items = typeof content === "string" ? (content.length === 0 ? [] : [content]) : content;
     let offset = 0;
-    for (const item of content) {
-      const len = typeof item === "string" ? item.length : item.content.length;
-      const style = typeof item === "string" ? undefined : item.textInlineStyle;
-      runs.push({ start: offset, end: offset + len, style });
-      offset += len;
+    let blockIdx = 0;
+    let blockStart = 0;
+    let blockTextPatch = resolveBlockTextStylePatch(paragraphs?.[0], styles);
+
+    for (const item of items) {
+      const str = typeof item === "string" ? item : item.content;
+      const charStyleName = typeof item === "string" ? undefined : item.characterStyleName;
+      const rawStyle = typeof item === "string" ? undefined : item.textInlineStyle;
+      if (!str.includes("\n")) {
+        const effStyle = resolveRunCharacterStyle(charStyleName, rawStyle, styles, blockTextPatch);
+        runs.push({
+          start: offset,
+          end: offset + str.length,
+          blockIndex: blockIdx,
+          style: effStyle,
+          rawStyle,
+          characterStyleName: charStyleName,
+        });
+        offset += str.length;
+      } else {
+        let segStart = 0;
+        for (let i = 0; i <= str.length; i++) {
+          if (i === str.length || str[i] === "\n") {
+            const segEnd = i < str.length ? i + 1 : i;
+            if (segEnd > segStart) {
+              const len = segEnd - segStart;
+              const effStyle = resolveRunCharacterStyle(charStyleName, rawStyle, styles, blockTextPatch);
+              runs.push({
+                start: offset,
+                end: offset + len,
+                blockIndex: blockIdx,
+                style: effStyle,
+                rawStyle,
+                characterStyleName: charStyleName,
+              });
+              offset += len;
+            }
+            if (i < str.length && str[i] === "\n") {
+              ranges.push({ blockIndex: blockIdx, start: blockStart, end: offset - 1 });
+              blockIdx += 1;
+              blockStart = offset;
+              blockTextPatch = resolveBlockTextStylePatch(paragraphs?.[blockIdx], styles);
+            }
+            segStart = i + 1;
+          }
+        }
+      }
     }
+    ranges.push({ blockIndex: blockIdx, start: blockStart, end: offset });
+    this._blockRanges = ranges;
     return runs;
   }
 
-  /**
-   * 소스 오프셋이 속한 런의 주입된 인라인 스타일(raw)을 반환한다.
-   *
-   * 오프셋 공간은 `\n`을 포함한 평문 기준이며 textarea/`RunMap`과 동일하다.
-   * 경계 의미: 반개구간 `[start, end)` — 런 경계 오프셋은 다음 런의 스타일을
-   * 반환한다. 텍스트 끝(`offset === 전체 길이`)이면 마지막 런의 스타일을
-   * 반환한다(타이핑 연속성). 빈 단락이거나 범위 밖이면 `undefined`.
-   *
-   * `layoutText()` 의존 없음 — 엔진이 Node.js 단독 모드이거나 편집 중
-   * pre-layout 상태에서도 동작한다.
-   *
-   * @param sourceOffset - 평문 오프셋 (`\n` 포함)
-   * @returns 해당 위치의 인라인 스타일. `undefined`면 문단 기본 스타일
-   *
-   * @example
-   * ```ts
-   * // content: ["ab", { content: "굵게", textInlineStyle: { fontWeight: 700 } }, "cd"]
-   * engine.getInlineStyleAt(0);  // → undefined (plain "ab")
-   * engine.getInlineStyleAt(2);  // → { fontWeight: 700 } (bold run 시작)
-   * engine.getInlineStyleAt(4);  // → undefined (plain "cd" 시작)
-   * engine.getInlineStyleAt(6);  // → undefined (텍스트 끝, 마지막 런이 plain)
-   * ```
-   */
-  public getInlineStyleAt(sourceOffset: number): TextInlineStyle | undefined {
+  private _getStyleRunEntryAt(sourceOffset: number) {
     const runs = this._styleRuns ?? (this._styleRuns = this._buildStyleRuns());
     if (runs.length === 0) return undefined;
     let lo = 0, hi = runs.length - 1, found = -1;
@@ -6242,10 +6473,125 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       if (runs[mid].start <= sourceOffset) { found = mid; lo = mid + 1; }
       else hi = mid - 1;
     }
-    if (found >= 0 && sourceOffset < runs[found].end) return runs[found].style;
+    if (found >= 0 && sourceOffset < runs[found].end) return runs[found];
     const last = runs[runs.length - 1];
-    if (found === runs.length - 1 && sourceOffset === last.end) return last.style;
+    if (found === runs.length - 1 && sourceOffset === last.end) return last;
     return undefined;
+  }
+
+  public getInlineStyleAt(sourceOffset: number): TextInlineStyle | undefined {
+    return this._getStyleRunEntryAt(sourceOffset)?.rawStyle;
+  }
+
+  public getBlockIndexAt(sourceOffset: number): number {
+    if (!this._styleRuns || !this._blockRanges) {
+      this._styleRuns = this._buildStyleRuns();
+    }
+    const ranges = this._blockRanges!;
+    if (ranges.length === 0) return 0;
+    let lo = 0, hi = ranges.length - 1, found = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (ranges[mid].start <= sourceOffset) { found = mid; lo = mid + 1; }
+      else hi = mid - 1;
+    }
+    return ranges[found].blockIndex;
+  }
+
+  public getBlockIndicesInRange(startOffset: number, endOffset: number): { startBlock: number; endBlock: number } {
+    if (startOffset >= endOffset) {
+      const b = this.getBlockIndexAt(startOffset);
+      return { startBlock: b, endBlock: b };
+    }
+    return {
+      startBlock: this.getBlockIndexAt(startOffset),
+      endBlock: this.getBlockIndexAt(endOffset - 1),
+    };
+  }
+
+  public getEffectiveParagraphStyleAt(sourceOffset: number): ParagraphStyle {
+    return this._getBlockParagraphStyle(this.getBlockIndexAt(sourceOffset));
+  }
+
+  public getCommonParagraphStyleInRange(startOffset: number, endOffset: number): Partial<ParagraphStyle> {
+    const { startBlock, endBlock } = this.getBlockIndicesInRange(startOffset, endOffset);
+    const first = this._getBlockParagraphStyle(startBlock);
+    if (startBlock === endBlock) return { ...first };
+    const common: Record<string, unknown> = {};
+    for (const field of BLOCK_PARAGRAPH_STYLE_FIELDS) {
+      common[field] = first[field];
+    }
+    common.verticalAlign = first.verticalAlign;
+    for (let b = startBlock + 1; b <= endBlock; b++) {
+      const ps = this._getBlockParagraphStyle(b);
+      for (const key of Object.keys(common)) {
+        const a = common[key];
+        const bv = ps[key as keyof ParagraphStyle];
+        if (key === "hangingPunctuation" ? JSON.stringify(a) !== JSON.stringify(bv) : a !== bv) {
+          delete common[key];
+        }
+      }
+    }
+    return common as Partial<ParagraphStyle>;
+  }
+
+  public getCommonBlockStyleNameInRange(
+    startOffset: number,
+    endOffset: number,
+  ): { name: string | null; mixed: boolean; hasOverride: boolean } {
+    const { startBlock, endBlock } = this.getBlockIndicesInRange(startOffset, endOffset);
+    const getInfo = (b: number): { name: string | null; hasOverride: boolean } => {
+      if (!this._paragraphs) {
+        return {
+          name: this._data.styleName ?? null,
+          hasOverride: Object.keys(this._paragraphStyle).length > 0 || Object.keys(this._textStyle).length > 0,
+        };
+      }
+      const blk = this._paragraphs[b];
+      return {
+        name: blk?.styleName ?? this._data.styleName ?? null,
+        hasOverride: !isParagraphBlockStyleEmpty({
+          paragraphStyle: blk?.paragraphStyle,
+          textStyle: blk?.textStyle,
+        }),
+      };
+    };
+    const first = getInfo(startBlock);
+    let hasOverride = first.hasOverride;
+    for (let b = startBlock + 1; b <= endBlock; b++) {
+      const cur = getInfo(b);
+      if (cur.name !== first.name) {
+        return { name: null, mixed: true, hasOverride: false };
+      }
+      if (cur.hasOverride) hasOverride = true;
+    }
+    return { name: first.name, mixed: false, hasOverride };
+  }
+
+  public getCommonCharacterStyleNameInRange(
+    startOffset: number,
+    endOffset: number,
+  ): { name: string | null; mixed: boolean; hasOverride: boolean } {
+    if (endOffset <= startOffset) return { name: null, mixed: false, hasOverride: false };
+    const runs = this._styleRuns ?? (this._styleRuns = this._buildStyleRuns());
+    let firstSeen = false;
+    let firstName: string | null = null;
+    let hasOverride = false;
+    for (const run of runs) {
+      if (run.end <= startOffset) continue;
+      if (run.start >= endOffset) break;
+      const name = run.characterStyleName ?? null;
+      if (!firstSeen) {
+        firstSeen = true;
+        firstName = name;
+      } else if (name !== firstName) {
+        return { name: null, mixed: true, hasOverride: false };
+      }
+      if (run.rawStyle && Object.keys(run.rawStyle).length > 0) {
+        hasOverride = true;
+      }
+    }
+    return { name: firstName, mixed: false, hasOverride };
   }
 
   /**
@@ -6268,7 +6614,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * ```
    */
   public getEffectiveStyleAt(sourceOffset: number): TextStyle {
-    const inline = this.getInlineStyleAt(sourceOffset);
+    const inline = this._getStyleRunEntryAt(sourceOffset)?.style;
     const base = this.effectiveTextStyle;
     if (!inline) return base;
     return {
@@ -6359,11 +6705,13 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     }
     const content = this._textContent;
     const isThreadtextFrame = this._isThreadtextFrame && this._contentFrom > 0;
+    const normalizedParagraphs = normalizeParagraphBlocks(this._paragraphs);
     return {
       type: 'text-frame',
       id: this._id,
       ...(this._data.styleName !== undefined && { styleName: this._data.styleName }),
       content: isThreadtextFrame ? undefined : content,
+      ...(normalizedParagraphs !== undefined && !isThreadtextFrame && { paragraphs: normalizedParagraphs }),
       column: this._columnWidths,
       gap: this._gaps,
       paragraphStyle: Object.keys(paragraphStyle).length > 0 ? paragraphStyle as ParagraphStyle : undefined,

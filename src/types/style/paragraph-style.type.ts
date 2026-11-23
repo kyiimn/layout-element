@@ -142,32 +142,41 @@ export type ParagraphStyle = {
 
   /**
    * 워드 래핑 (영문·숫자 단위 줄바꿈). 기본값: false (OFF).
-   *
-   * `true`일 때 영문 대소문자·숫자로 이루어진 토큰은 줄 끝에서
-   * 분리되지 않고 통째로 다음 줄(또는 다음 파트/컬럼)로 이동한다.
-   * 숫자 내부 조인터 `.`/`,`(앞뒤가 모두 alnum)도 워드에 포함되어
-   * "3.14", "1,000"이 분리되지 않는다.
-   *
-   * 단어 자체가 파트 폭보다 길면 `overflow-wrap: break-word` 방식으로
-   * 파트 폭에 맞춰 강제 분할한다 (최소 1자 보장).
-   *
-   * OFF(`false`/`undefined`)일 때는 기존 글자 단위 줄바꿈과 byte 단위로
-   * 동일하다. 한글은 워드 글자가 아니므로 ON 상태에서도 기존 글자 단위
-   * 줄바꿈이 유지된다.
-   *
-   * 워드 무결성은 금칙·걸침 교정보다 우선한다 — 워드 글자를 이동시켜야
-   * 하는 교정은 건너뛴다 (행두 금칙 위반이 남을 수 있다).
-   *
-   * 비인라인(non-inlinable) 문단 필드 — 런에 적용되지 않고 항상 문단
-   * 소속이다.
-   *
-   * @example
-   * ```ts
-   * // 문단에 워드 래핑 ON
-   * textFrame.paragraphStyle = { ...textFrame.paragraphStyle, wordWrap: true };
-   * // 문서 레벨 상속 — document.paragraphStyle을 통해 전 문단에 적용
-   * document.paragraphStyle = { wordWrap: true };
-   * ```
+   * ...
    */
   wordWrap?: boolean;
+
+  /**
+   * 문단 앞 간격 (mm, ≥ 0). 블록 첫 줄(`firstOfBlock === true`) 위에 추가된다.
+   * 단, 컬럼 최상단 첫 줄(`columnLineIndex === 0`)에서는 InDesign 표준에 따라 0으로 생략된다.
+   * 기본값: 0 (omit-when-undefined/zero).
+   */
+  spaceBefore?: number;
+
+  /**
+   * 문단 뒤 간격 (mm, ≥ 0). 블록 마지막 줄(`endOfBlock === true && !clampTruncated`) 아래에 추가된다.
+   * 기본값: 0 (omit-when-undefined/zero).
+   */
+  spaceAfter?: number;
+
+  /**
+   * 문단 전체 좌측 들여쓰기 (mm, ≥ 0). 블록의 모든 줄 좌측 시작점을 오른쪽으로 이동한다.
+   * 기본값: 0 (omit-when-undefined/zero).
+   */
+  leftIndent?: number;
+
+  /**
+   * 문단 전체 우측 들여쓰기 (mm, ≥ 0). 블록의 모든 줄 우측 가용 끝점을 왼쪽으로 이동한다.
+   * 기본값: 0 (omit-when-undefined/zero).
+   */
+  rightIndent?: number;
+
+  /**
+   * 문단 첫 줄 들여쓰기/내어쓰기 (mm, 실수 — 양수: 첫 줄 들여쓰기, 음수: 내어쓰기/hanging indent).
+   * - 정의되면(`firstLineIndent !== undefined`) 기존 비율 `indent`보다 우선하여
+   *   블록 첫 줄의 좌측 인셋을 `Math.max(0, (leftIndent ?? 0) + firstLineIndent)`로 계산한다.
+   * - 미정의(`undefined`)이면 기존 비율 공식을 유지해
+   *   `Math.max(0, (leftIndent ?? 0) + blockBaseFontSize * (indent ?? 0))`로 계산한다.
+   */
+  firstLineIndent?: number;
 }

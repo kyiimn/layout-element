@@ -201,7 +201,8 @@ export class LayoutTextFrameElement extends HTMLElement {
     // 주입한다. `undefined` = 회전 없음 (기존 문서 무영향 — 생략 계약).
     const parentAbsTransform = parentFrameEngine.absTransformS;
 
-    const inheritWithStyle = foldNamedStyle(this._inheritStyle, this._styleName, pageEl?.engine?.docDefaults?.styles);
+    const pageStyles = pageEl?.engine?.docDefaults?.styles;
+    const inheritWithStyle = foldNamedStyle(this._inheritStyle, this._styleName, pageStyles);
     const newInheritStyle = {
       ...inheritWithStyle,
       parentHeight: this.absHeight,
@@ -214,6 +215,7 @@ export class LayoutTextFrameElement extends HTMLElement {
       absHeight: parentFrame.absHeight,
     };
     const newContent = this._model?.textContent ?? this._sourceContent;
+    const newParagraphs = this._model?.paragraphs ?? this._paragraphs;
     const parentColumnWidths = this.parentModel.columnWidth;
     const parentGaps = this.parentModel.gaps;
 
@@ -252,6 +254,8 @@ export class LayoutTextFrameElement extends HTMLElement {
         id: this.id,
         zIndex: this._zIndex,
         ...(this._styleName !== undefined && { styleName: this._styleName }),
+        ...(newParagraphs !== undefined && { paragraphs: newParagraphs }),
+        ...(pageStyles !== undefined && { styles: pageStyles }),
         content: newContent,
         column: newColumn,
         gap: newGap,
@@ -271,14 +275,16 @@ export class LayoutTextFrameElement extends HTMLElement {
       }
     } else {
       const oldData = this._model.data;
-      // 스레드 프레임의 engine data content는 직렬화 시 생략된다(undefined) —
-      // model이 소유한 실제 textContent가 스레드 feed-forward의 소스이므로
-      // content 비교 기준도 model textContent여야 재주입이 무한 반복되지 않는다.
       const oldContentForCompare = this._model.isThreadtextFrame
         ? this._model.textContent
         : oldData.content;
+      const oldParagraphsForCompare = this._model.isThreadtextFrame
+        ? this._model.paragraphs
+        : oldData.paragraphs;
       const structureUnchanged =
         oldContentForCompare === newContent &&
+        oldParagraphsForCompare === newParagraphs &&
+        oldData.styles === pageStyles &&
         oldData.column === newColumn &&
         oldData.gap === newGap &&
         // textWrapMode는 updateOverlayContext가 반영하지 않으므로 data 경로를 타야 한다.
@@ -296,6 +302,8 @@ export class LayoutTextFrameElement extends HTMLElement {
           id: this.id,
           zIndex: this._zIndex,
           ...(this._styleName !== undefined && { styleName: this._styleName }),
+          ...(newParagraphs !== undefined && { paragraphs: newParagraphs }),
+          ...(pageStyles !== undefined && { styles: pageStyles }),
           content: newContent,
           column: newColumn,
           gap: newGap,
@@ -810,6 +818,7 @@ export class LayoutTextFrameElement extends HTMLElement {
     if (data.textStyle !== undefined) this._textStyle = data.textStyle;
     if (data.paragraphStyle !== undefined) this._paragraphStyle = data.paragraphStyle;
     this._styleName = data.styleName;
+    this._paragraphs = data.paragraphs;
     if (data.zIndex !== undefined) this._zIndex = data.zIndex;
     if (data.textWrapMode !== undefined) this._textWrapMode = data.textWrapMode;
 
@@ -864,10 +873,12 @@ export class LayoutTextFrameElement extends HTMLElement {
    * 엔진에 의존하지 않는다. _layoutStructure()에서 자식 데이터를 수집할 때 사용한다.
    */
   _rawData(): TextFrameData {
+    const paragraphs = this._model?.paragraphs ?? this._paragraphs;
     return {
       id: this.id,
       column: this._column,
       content: this.content,
+      ...(paragraphs !== undefined && { paragraphs }),
       gap: this._gap,
       ...(this._styleName !== undefined && { styleName: this._styleName }),
       paragraphStyle: this._paragraphStyle,
@@ -1082,6 +1093,26 @@ export class LayoutTextFrameElement extends HTMLElement {
     this.layout();
     this._perfStructureChanged = true;
     this.scheduleRender();
+  }
+
+  private _paragraphs: import("@/types").ParagraphBlockStyle[] | undefined = undefined;
+
+  get paragraphs(): import("@/types").ParagraphBlockStyle[] | undefined {
+    return this._model?.paragraphs ?? this._paragraphs;
+  }
+
+  set paragraphs(value: import("@/types").ParagraphBlockStyle[] | undefined) {
+    if (this._paragraphs === value) return;
+    this._paragraphs = value;
+    if (this._model) this._model.paragraphs = value;
+    this.layout();
+    this._perfStructureChanged = true;
+    this.scheduleRender();
+  }
+
+  /** 편집 컨트롤러가 model.paragraphs를 직접 동기화한 뒤 DOM 미러만 갱신할 때 사용 (즉시 layout 생략). */
+  syncParagraphsFromModel(value: import("@/types").ParagraphBlockStyle[] | undefined): void {
+    this._paragraphs = value;
   }
 
   get textStyle(): TextStyle {
