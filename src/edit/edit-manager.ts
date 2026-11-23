@@ -1215,11 +1215,11 @@ export class EditManager {
    * anchor 프레임(포커스 컨트롤러)은 `_applyTextStyle`이 이미 paragraphPatch를
    * 적용했으므로 이중 적용 금지다 — 이 메서드는 selection이 교차할 때
    * **anchor 프레임을 제외한 나머지 프레임**에만 `_applyTextFrameLevelStyle`을
-   * 수행한다. 문단 전용 필드(indent 포함)는 모두 ParagraphStyle 소속으로
+   * 수행한다. 문단 전용 필드는 모두 ParagraphStyle 소속으로
    * paragraphPatch에 담겨 오므로 patch 합병이 없다. 인라인 가능 필드는
    * selection 경로의 의미("그 영역에만 적용")를 유지하기 위해 전파하지 않는다.
    *
-   * @param _textPatch - 미사용 (indent가 ParagraphStyle 이동 후 시그니처 호환 유지)
+   * @param _textPatch - 미사용 (문단 필드의 ParagraphStyle 분리 후 시그니처 호환 유지)
    * @param paragraphPatch - 전파할 ParagraphStyle 부분 객체. 비어 있으면 no-op.
    * @returns 없음
    * @throws 없음

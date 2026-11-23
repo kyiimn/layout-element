@@ -559,7 +559,7 @@ InheritStyle (부모에서 상속)
 | `currentStyle` | `CurrentStyle \| null` get | 현재 커서 위치의 유효 스타일. 포커스된 단락이 없으면 `null`. |
 | `applyInlineStyle(style)` | `void` | 포커스된 단락의 현재 선택 영역에 인라인 스타일(`Partial<TextInlineStyle>`)을 적용한다. 선택 영역이 없거나 포커스된 단락이 없으면 무시. |
 | `toggleInlineStyle(field, value)` | `void` | 포커스된 단락의 현재 선택 영역에서 인라인 스타일 필드를 토글한다. 선택 영역 전체가 이미 해당 값이면 제거, 아니면 적용. |
-| `applyTextStyle(textPatch?, paragraphPatch?)` | `boolean` | 텍스트/문단 스타일 주입의 단일 진입점. 편집 상태에 따라 주입 대상을 판별한다: (1) 포커스 + selection → 선택 범위 인라인 주입, (2) 포커스 + 커서가 런 안 → 해당 런만 업데이트, (3) 포커스 + 커서가 런 밖 → textFrame 스타일 수정 + 명시 필드 전체 캐스케이드, (4) 포커스 없이 textFrame/textFrame-frame(selected) → 대상 textFrame 스타일 + 전체 캐스케이드. 문단 전용 필드(textAlign, lineGap, lineGapMode, verticalAlign, hangingPunctuation, wordWrap, indent)는 항상 textFrame로 라우팅. 처리 후 런 맵 정규화 + 커서/selection 보존. |
+| `applyTextStyle(textPatch?, paragraphPatch?)` | `boolean` | 텍스트/문단 스타일 주입의 단일 진입점. 편집 상태에 따라 주입 대상을 판별한다: (1) 포커스 + selection → 선택 범위 인라인 주입, (2) 포커스 + 커서가 런 안 → 해당 런만 업데이트, (3) 포커스 + 커서가 런 밖 → textFrame 스타일 수정 + 명시 필드 전체 캐스케이드, (4) 포커스 없이 textFrame/textFrame-frame(selected) → 대상 textFrame 스타일 + 전체 캐스케이드. 문단 전용 필드(textAlign, lineGap, lineGapMode, verticalAlign, spaceBefore, spaceAfter, leftIndent, rightIndent, firstLineIndent, hangingPunctuation, wordWrap)는 항상 textFrame(또는 커서 블록)로 라우팅. 처리 후 런 맵 정규화 + 커서/selection 보존. |
 | `controllers` | `Set<TextEditController>` get | 등록된 모든 편집 컨트롤러. |
 | `focusTextFrame(target, options?)` | `boolean` | 단락 요소 또는 ID로 포커스를 설정한다. 텍스트 편집 모드가 아니면 자동 활성화. `options.cursorOffset`으로 커서 위치, `options.selection`으로 선택 영역을 지정할 수 있다. 성공 시 `true`, 실패 시 `false`. |
 | `blurTextFrame(target?)` | `boolean` | 단락 요소, ID, 또는 생략으로 포커스를 해제한다. 생략하면 현재 포커스된 단락을 blur. 성공 시 `true`, 실패 시 `false`. |
@@ -1237,7 +1237,7 @@ pending 설정 시 `styleChange` 이벤트는 발화하지 않는다 — pending
 
 #### 인라인 가능 필드
 
-pending 스타일은 인라인 런으로 삽입되므로 `TextInlineStyle`의 14개 필드만 유효하다. `indent`를 포함한 문단 필드(textAlign, lineGap, verticalAlign, hangingPunctuation, wordWrap)는 pending 개념이 성립하지 않아 즉시 적용 경로를 유지한다 — 호스트(`handleToolbarTextStyleChange`)가 이 필드들은 기존 핸들러로 위임한다.
+pending 스타일은 인라인 런으로 삽입되므로 `TextInlineStyle`의 14개 필드만 유효하다. 문단 필드(textAlign, lineGap, verticalAlign, spaceBefore, spaceAfter, leftIndent, rightIndent, firstLineIndent, hangingPunctuation, wordWrap)는 pending 개념이 성립하지 않아 즉시 적용 경로를 유지한다 — 호스트(`handleToolbarTextStyleChange`)가 이 필드들은 기존 핸들러로 위임한다.
 
 #### 구현 참고
 
@@ -1729,7 +1729,7 @@ sequenceDiagram
 편집 표면은 **renderMode를 따른다** — `renderMode='canvas'`(기본, `src/constants/defaults.ts` — `DEFAULT_PARAGRAPH_RENDER_MODE`)이면 포커스 문단도 canvas 렌더로 편집한다. 구 이원 상수(`DEFAULT_CANVAS_EDITING`)와 유효 편집 모드 관문(`effectiveEditMode`)은 2026-09-17 소거되었다. 조합은 다음 차이점을 제외하고 §6과 동일하다:
 
 - **조합 본문**: 기존과 동일 — `model.textContent` 즉시 커밋 설계 덕분에 엔진 `drawList`에 조합 텍스트가 포함되어 canvas 페인트에 반영된다 (추가 작업 없음).
-- **조합 밑줄**: DOM span 밑줄(`_applyCompositionUnderline` — span 쿼리·장식 div 삽입) 대신 **엔진 게터 기반 overlay**가 그린다. 엔진 `TextFrameEngine.getCompositionMarkerRects(sourceOffset, length)`가 조합 범위의 마커 rect(지면 절대 mm, `_computeDecorations`와 동일 기하·트랙 병합 규칙, underline 강제 활성)를 단일 소스로 산출하고, 컨트롤러 `_renderCompositionOverlay`는 **mm→px 변환과 shadow overlay 배치만** 수행한다(RULES §3 엔진 단일 소스 — 구 구현의 컨트롤러 조립 경로는 px top에 lineMaxFs(mm)를 단위 혼용으로 더해 글자 상단 ~30%에 선이 그려지는 결함을 만들었다(실측: decoTop 3.76px vs 하단 기대 14.88px) — 조립 경로 소거로 재발 구조적으로 방어). shadow root 소유 절대 배치 div(`<x-layout-selection>`과 동일 패턴). **underline은 IME 피드백 마커로 런 장식 미설정 조합에서도 항상 그려진다**(§6 마커 계약 — DOM 경로와 동일 게이트), breakline은 런 설정 ON일 때만 그려진다. 해제는 `_clearCompositionUnderline`의 표면 무관 단일 관문(`_removeCompositionOverlay`)이 소유한다 — compositionend/cancel/blur/destroy가 모두 이 관문으로 수렴한다. **오프셋 공간 계약**: `getCompositionMarkerRects` 입력은 **프레임-로컬 plain 오프셋**(`getCharRect`와 동일 — contentFrom 미포함)이다. 컨트롤러는 story 절대 커서 공간 오프셋(`_compositionStartOffset`)을 `start - model.contentFrom`으로 로컬 환산 후 전달한다 (`_applyCompositionUnderline`의 DOM 경로와 동일 변환). story 절대를 원 전달하면 스레드 2번째 프레임(contentFrom > 0)부터 조합 밑줄이 overset(숨김) 라인의 잘못된 위치에 그려진다 (실측: frame2 contentFrom=1112, story 오프셋 원 전달 시 deco가 빈 rect 산출 — `verify-canvas-thread-editing.mjs` CT-1b가 잠근다). **문단 스타일 교차 전파**: 교차 선택에서 `applyTextStyle({}, paragraphPatch)`의 문단 전용 필드(indent 포함 — ParagraphStyle 소속)는 anchor와 선택이 닿는 타 프레임 모두에 반영되며 textStyle에 오주입되지 않는다 (구 textPatch→ParagraphStyle 캐스팅 합병 소거 — CT-4/CT-4b가 잠근다).
+- **조합 밑줄**: DOM span 밑줄(`_applyCompositionUnderline` — span 쿼리·장식 div 삽입) 대신 **엔진 게터 기반 overlay**가 그린다. 엔진 `TextFrameEngine.getCompositionMarkerRects(sourceOffset, length)`가 조합 범위의 마커 rect(지면 절대 mm, `_computeDecorations`와 동일 기하·트랙 병합 규칙, underline 강제 활성)를 단일 소스로 산출하고, 컨트롤러 `_renderCompositionOverlay`는 **mm→px 변환과 shadow overlay 배치만** 수행한다(RULES §3 엔진 단일 소스 — 구 구현의 컨트롤러 조립 경로는 px top에 lineMaxFs(mm)를 단위 혼용으로 더해 글자 상단 ~30%에 선이 그려지는 결함을 만들었다(실측: decoTop 3.76px vs 하단 기대 14.88px) — 조립 경로 소거로 재발 구조적으로 방어). shadow root 소유 절대 배치 div(`<x-layout-selection>`과 동일 패턴). **underline은 IME 피드백 마커로 런 장식 미설정 조합에서도 항상 그려진다**(§6 마커 계약 — DOM 경로와 동일 게이트), breakline은 런 설정 ON일 때만 그려진다. 해제는 `_clearCompositionUnderline`의 표면 무관 단일 관문(`_removeCompositionOverlay`)이 소유한다 — compositionend/cancel/blur/destroy가 모두 이 관문으로 수렴한다. **오프셋 공간 계약**: `getCompositionMarkerRects` 입력은 **프레임-로컬 plain 오프셋**(`getCharRect`와 동일 — contentFrom 미포함)이다. 컨트롤러는 story 절대 커서 공간 오프셋(`_compositionStartOffset`)을 `start - model.contentFrom`으로 로컬 환산 후 전달한다 (`_applyCompositionUnderline`의 DOM 경로와 동일 변환). story 절대를 원 전달하면 스레드 2번째 프레임(contentFrom > 0)부터 조합 밑줄이 overset(숨김) 라인의 잘못된 위치에 그려진다 (실측: frame2 contentFrom=1112, story 오프셋 원 전달 시 deco가 빈 rect 산출 — `verify-canvas-thread-editing.mjs` CT-1b가 잠근다). **문단 스타일 교차 전파**: 교차 선택에서 `applyTextStyle({}, paragraphPatch)`의 문단 전용 필드(ParagraphStyle 소속)는 anchor와 선택이 닿는 타 프레임 모두에 반영되며 textStyle에 오주입되지 않는다 (구 textPatch→ParagraphStyle 캐스팅 합병 소거 — CT-4/CT-4b가 잠근다).
 - **optimistic span**: canvas 편집 모드에서는 생성 자체를 스킵한다 — 커밋 전 시각 피드백은 `_debouncedRender`의 엔진 drawList 재생성·페인트가 담당하며(rAF 1프레임 지연 수용), 조합은 엔진 커밋 설계라 본문 갭이 없다.
 - **커서/선택**: mapper가 엔진 게터(`getCharRect`/`getOffsetFromPoint`/`cursorLineRanges`) 단일 경로이므로 DOM 모드와 동일 px 좌표로 배치된다. 컬럼 부재 폴백(`getLineRect`/`getFirstColumnRect`)도 엔진 게터(`genLineStyle`/`columnContents`) 기반으로 동작한다. **좌표 공간 계약**: `genLineStyle().top`은 **문단 로컬 mm**(`alignOffsetMm + 누적 lineHeight` — `parentAbsRect.absTop` 미포함)이므로 폴백은 이 값을 그대로 `× ppm` 변환한다 (absTop 감산 금지 — 감산하면 absTop>0 문단에서 커서가 문단 rect 위 음수 top에 배치된다. `getCharRect().top`은 지면 절대 mm라 감산이 정당하다 — 두 게터의 공간이 다르다. `verify-canvas-thread-editing.mjs` CT-2/CT-3가 잠근다).
 - **DOM 전환**: `renderMode='dom'`을 설정하면 DOM span 트리가 편집 표면이 된다 — optimistic span·조합 span 밑줄 등 DOM 전용 메커니즘이 활성된다. 표면은 문단 단위로 renderMode를 따른다.
@@ -1842,7 +1842,7 @@ type RunMap = RunEntry[];
 | 포커스 없음 + **textFrame / textFrame-frame selected (단일·복수 모두)** | **선택된 모든 대상**의 textFrame 자체 스타일 수정 + 명시 주입 필드 전체 캐스케이드. lock된 대상은 스킵. 하나라도 성공하면 `true` | textFrame |
 
 > ※1 인라인 가능 필드: `fontFamily`, `fontSize`, `fontWeight`, `fontStyle`, `color`, `letterSpacing`, `widthRatio`, `spaceRatio` (TextInlineStyle에 존재)
-> ※2 문단 전용 필드: `textAlign`, `lineGap`, `lineGapMode`, `indent`, `verticalAlign`, `hangingPunctuation`, `wordWrap` (ParagraphStyle — indent는 구 TextStyle 소속에서 이동) — **항상 textFrame에 적용** (`applyTextStyle({}, { indent: 0.1 })`)
+> ※2 문단 전용 필드: `textAlign`, `lineGap`, `lineGapMode`, `verticalAlign`, `spaceBefore`, `spaceAfter`, `leftIndent`, `rightIndent`, `firstLineIndent`, `hangingPunctuation`, `wordWrap` (ParagraphStyle 소속) — **항상 textFrame(또는 커서 블록)에 적용** (`applyTextStyle({}, { firstLineIndent: 4 })`)
 
 #### textFrame-frame 선택 시 대상 결정 (단일·복수)
 
@@ -2972,7 +2972,7 @@ selection을 유지·확장한다. 목표가 현재 프레임 coverage 내부면
 selection이 스레드 체인을 가로지르면 paragraphPatch(문단 전용 필드)가
 **선택이 닿는 타 프레임**에도 전파된다 (`_applyThreadParagraphStyleToSiblings`).
 anchor 프레임(포커스)은 `_applyTextStyle`이 이미 처리하므로 이중 적용
-금지다. 문단 전용 필드(indent 포함)는 모두 ParagraphStyle 소속으로
+금지다. 문단 전용 필드는 모두 ParagraphStyle 소속으로
 paragraphPatch에 직접 전달되며 (구 textPatch→ParagraphStyle 캐스팅 합병은
 type 이동으로 소거 — DEF-3 오주입 재발 방지), 인라인 가능
 필드는 selection 경로의 의미("그 영역에만 적용")를 유지하기 위해 전파하지
@@ -3018,13 +3018,11 @@ unpark 후에는 v1 API로 재설정이 가능하다 — mask는 포커스가 �
   계약)를 `_applyOptimisticDecorations`의 breakline 트랙에 확장하지 않는다. breakline은
   조합 마커 대상이 아니며 런 설정 폴백이 정확한 의미론이다.
 - **`_applyThreadParagraphStyleToSiblings`의 `_textPatch` 미사용 파라미터는 의도다** —
-  indent가 ParagraphStyle 소속이 된 후 sibling 전파는 paragraphPatch만 전달한다.
+  문단 필드가 ParagraphStyle 소속이 된 후 sibling 전파는 paragraphPatch만 전달한다.
   "textPatch 라우팅 누락"이 아니며, textPatch→ParagraphStyle 캐스팅 합병을 재도입하면
   sibling `paragraphStyle`에 쓰레기 키 오주입이 재발한다 (§14.1 참조).
-- **`engine.indent`는 `effectiveParagraphStyle.indent ?? DEFAULT_INDENT` 단일 소스다** —
-  indent는 ParagraphStyle 소속(문단 필드). `effectiveTextStyle.indent`를 읽으면
-  undefined다. `getCommonStyleInRange`의 TextStyle 반환에 indent가 없는 것은 정상 —
-  문단 필드는 이 게터의 범위 밖이다.
+- **`getCommonStyleInRange`의 TextStyle 반환에 문단 필드가 없는 것은 정상이다** —
+  문단 전용 필드(`ParagraphStyle` 소속)는 이 게터의 범위 밖이며 `effectiveParagraphStyle`에서 조회한다.
 - **`verify-progressive-layout.mjs`의 "G. flush: 커서 좌표계 보장" FAIL은 선존재다** —
   baseline(d675f61)에서도 실패(stash 재현 ×3)하는 기존 실패이며, 편집 레이어 수정의
   회귀 판정 근거로 쓰지 않는다.

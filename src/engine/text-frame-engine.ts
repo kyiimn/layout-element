@@ -14,10 +14,14 @@ import {
   DEFAULT_FONT_SIZE,
   DEFAULT_FONT_STYLE,
   DEFAULT_FONT_WEIGHT,
+  DEFAULT_FIRST_LINE_INDENT,
   DEFAULT_HANGING_PUNCTUATION,
-  DEFAULT_INDENT,
+  DEFAULT_LEFT_INDENT,
   DEFAULT_LETTER_SPACING,
   DEFAULT_LINE_GAP_MODE,
+  DEFAULT_RIGHT_INDENT,
+  DEFAULT_SPACE_AFTER,
+  DEFAULT_SPACE_BEFORE,
   DEFAULT_SPACE_RATIO,
   DEFAULT_TEXT_ALIGN,
   DEFAULT_VERTICAL_ALIGN,
@@ -102,12 +106,16 @@ export { buildTextFramePrintPostData, sliceInlineContent };
  */
 const DEFAULT_PARAGRAPH_STYLE_NO_LINE_GAP: ParagraphStyle = {
   lineGap: undefined as unknown as number,
-  indent: DEFAULT_INDENT,
   lineGapMode: DEFAULT_LINE_GAP_MODE,
   verticalAlign: DEFAULT_VERTICAL_ALIGN,
   textAlign: DEFAULT_TEXT_ALIGN,
   hangingPunctuation: DEFAULT_HANGING_PUNCTUATION,
   wordWrap: DEFAULT_WORD_WRAP,
+  spaceBefore: DEFAULT_SPACE_BEFORE,
+  spaceAfter: DEFAULT_SPACE_AFTER,
+  leftIndent: DEFAULT_LEFT_INDENT,
+  rightIndent: DEFAULT_RIGHT_INDENT,
+  firstLineIndent: DEFAULT_FIRST_LINE_INDENT,
 };
 
 const DEFAULT_TEXT_STYLE: Required<TextStyle> = {
@@ -1546,11 +1554,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const fontSize = this._getBlockBaseFontSize(blockIndex);
     const leftIndentMm = Math.max(0, effPs.leftIndent ?? 0);
     const rightIndentMm = Math.max(0, effPs.rightIndent ?? 0);
-    const firstLineDeltaMm = isFirstOfBlock
-      ? (effPs.firstLineIndent !== undefined
-          ? effPs.firstLineIndent
-          : fontSize * (effPs.indent ?? 0))
-      : 0;
+    const firstLineDeltaMm = isFirstOfBlock ? (effPs.firstLineIndent ?? 0) : 0;
     const totalLeftInsetMm = Math.max(0, leftIndentMm + firstLineDeltaMm);
 
     let adjustedFreeRegions = freeRegions;
@@ -1898,7 +1902,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     return this._paragraphs.map((blk, bi) => {
       if (isParagraphBlockStyleEmpty(blk)) return `pb:${bi}:`;
       const eps = this._getBlockParagraphStyle(bi);
-      return `pb:${bi}:${eps.lineGap},${eps.lineGapMode ?? ""},${eps.textAlign},${eps.indent ?? 0},${eps.firstLineIndent ?? ""},${eps.leftIndent ?? 0},${eps.rightIndent ?? 0},${eps.spaceBefore ?? 0},${eps.spaceAfter ?? 0},${JSON.stringify(eps.hangingPunctuation ?? false)},${eps.wordWrap ?? false}`;
+      return `pb:${bi}:${eps.lineGap},${eps.lineGapMode ?? ""},${eps.textAlign},${eps.firstLineIndent ?? ""},${eps.leftIndent ?? 0},${eps.rightIndent ?? 0},${eps.spaceBefore ?? 0},${eps.spaceAfter ?? 0},${JSON.stringify(eps.hangingPunctuation ?? false)},${eps.wordWrap ?? false}`;
     });
   }
 
@@ -1923,7 +1927,6 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       parentHeight: this._inheritStyle?.parentHeight ?? 0,
       textAlign: effPs.textAlign!,
       verticalAlign: effPs.verticalAlign!,
-      indent: this.indent,
       hangingPunctuation: effPs.hangingPunctuation,
       wordWrap: effPs.wordWrap ?? false,
       spaceBefore: effPs.spaceBefore,
@@ -3642,7 +3645,6 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       // 해시에 포함해 stale 히트를 방지한다.
       "ta:" + this.effectiveParagraphStyle.textAlign!,
       "va:" + this.effectiveParagraphStyle.verticalAlign!,
-      "in:" + this.indent,
       // 걸침 여부는 라인 경계 교정(걸침/금칙)과 charOffsets에 직접 개입하므로
       // 해시에 포함해야 한다.
       "hp:" + JSON.stringify(this.effectiveParagraphStyle.hangingPunctuation ?? false),
@@ -3653,7 +3655,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       ...((this.effectiveParagraphStyle.spaceAfter ?? 0) !== 0 ? ["sa:" + this.effectiveParagraphStyle.spaceAfter] : [] as string[]),
       ...((this.effectiveParagraphStyle.leftIndent ?? 0) !== 0 ? ["li:" + this.effectiveParagraphStyle.leftIndent] : [] as string[]),
       ...((this.effectiveParagraphStyle.rightIndent ?? 0) !== 0 ? ["ri:" + this.effectiveParagraphStyle.rightIndent] : [] as string[]),
-      ...(this.effectiveParagraphStyle.firstLineIndent !== undefined ? ["fli:" + this.effectiveParagraphStyle.firstLineIndent] : [] as string[]),
+      ...((this.effectiveParagraphStyle.firstLineIndent ?? 0) !== 0 ? ["fli:" + this.effectiveParagraphStyle.firstLineIndent] : [] as string[]),
       ...(this._paragraphBlockHashSegs() ?? [] as string[]),
       ...(this._contentFrom > 0 ? ["tf:" + this._contentFrom] : [] as string[]),
       // 경계 교정 clamp는 키에 넣지 않는다 — clamp는 소모되는 일회성 입력이고,
@@ -6215,10 +6217,6 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     return this.effectiveTextStyle.spaceRatio!;
   }
 
-  public get indent(): number {
-    return this.effectiveParagraphStyle.indent ?? DEFAULT_INDENT;
-  }
-
   /** 워드 래핑 여부 (ParagraphStyle.wordWrap — 기본 false) */
   public get wordWrap(): boolean {
     return this.effectiveParagraphStyle.wordWrap ?? DEFAULT_WORD_WRAP;
@@ -6641,9 +6639,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    *
    * 인라인 오버라이드 가능 필드(`color`, `fontFamily`, `fontWeight`,
    * `fontStyle`, `fontSize`, `letterSpacing`, `widthRatio`, `spaceRatio`)는
-   * 범위 내 런들을 순회하며 공통값만 유지한다. 문단 전용 필드(`indent`)는
-   * `ParagraphStyle` 소속이므로 이 TextStyle 반환에 포함하지 않는다 —
-   * `effectiveParagraphStyle.indent`를 직접 조회한다.
+   * 범위 내 런들을 순회하며 공통값만 유지한다. 문단 전용 필드(`ParagraphStyle` 소속)는
+   * 이 TextStyle 반환에 포함하지 않는다 — `effectiveParagraphStyle`을 직접 조회한다.
    *
    * 런 단위로 비교하므로 O(범위 내 런 수)이다 — 문자 수에 비례하지 않는다.
    *

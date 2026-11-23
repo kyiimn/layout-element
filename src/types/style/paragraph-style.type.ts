@@ -70,27 +70,6 @@ export type ParagraphStyle = {
   lineGap?: number;
 
   /**
-   * 문단 첫 줄 들여쓰기 비율 (0.0 ~ 1.0).
-   *
-   * `fontSize`에 대한 비율로, 각 문단(block)의 첫 줄에만 적용된다.
-   * 예: `indent=0.1`, `fontSize=4mm`이면 `4 × 0.1 = 0.4mm`만큼 문단 첫 줄을 오른쪽으로 밀어준다.
-   * `0.0`이면 들여쓰기 없음. 기본값: 0.
-   *
-   * 비인라인(non-inlinable) 문단 필드 — 런에 적용되지 않고 항상 문단 소속이다.
-   * 스타일 주입 시 항상 문단 스타일(`paragraphPatch`)로 전달해야 한다
-   * (예: `manager.applyTextStyle({}, { indent: 0.1 })`).
-   *
-   * @example
-   * ```ts
-   * // 문단에 첫 줄 들여쓰기 10%
-   * textFrame.paragraphStyle = { ...textFrame.paragraphStyle, indent: 0.1 };
-   * // 문서 레벨 상속 — document.paragraphStyle을 통해 전 문단에 적용
-   * document.paragraphStyle = { indent: 0.1 };
-   * ```
-   */
-  indent?: number;
-
-  /**
    * 행간 계산 모드. 기본값: `'ratio'` (생략 시 기존 동작과 byte-identical).
    *
    * 비인라인(non-inlinable) 문단 필드 — 런에 적용되지 않고 항상 문단 소속이다.
@@ -173,10 +152,8 @@ export type ParagraphStyle = {
 
   /**
    * 문단 첫 줄 들여쓰기/내어쓰기 (mm, 실수 — 양수: 첫 줄 들여쓰기, 음수: 내어쓰기/hanging indent).
-   * - 정의되면(`firstLineIndent !== undefined`) 기존 비율 `indent`보다 우선하여
-   *   블록 첫 줄의 좌측 인셋을 `Math.max(0, (leftIndent ?? 0) + firstLineIndent)`로 계산한다.
-   * - 미정의(`undefined`)이면 기존 비율 공식을 유지해
-   *   `Math.max(0, (leftIndent ?? 0) + blockBaseFontSize * (indent ?? 0))`로 계산한다.
+   * 블록 첫 줄의 좌측 인셋을 `Math.max(0, (leftIndent ?? 0) + (firstLineIndent ?? 0))`로 계산한다.
+   * 기본값: 0 (omit-when-undefined/zero).
    */
   firstLineIndent?: number;
 }

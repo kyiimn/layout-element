@@ -3700,7 +3700,7 @@ export class TextEditController {
    *
    * 커서/선택 상태에 따라 주입 대상을 라우팅한다:
    * 1. selection 있음 → 선택 범위에 인라인 가능 필드를 주입 (`applyStyleToRange`,
-   *    기존 런은 필드 오버라이드). 문단 전용 필드(ParagraphStyle — indent 포함)는 textFrame에 적용.
+   *    기존 런은 필드 오버라이드). 문단 전용 필드(ParagraphStyle — 들여쓰기·여백 포함)는 textFrame에 적용.
    * 2. selection 없음 → focus 유무와 무관하게 textFrame 전역 적용:
    *    textFrame 자체 스타일 수정 + 명시 주입 필드를 모든 인라인 런에 캐스케이드.
    *

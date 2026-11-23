@@ -114,7 +114,6 @@ export function computePrefixHashKey(m: {
   parentHeight: number;
   textAlign: string;
   verticalAlign: string;
-  indent: number;
   hangingPunctuation: unknown;
   wordWrap: boolean;
   contentFrom: number;
@@ -187,14 +186,13 @@ export function computePrefixHashKey(m: {
     "ph:" + m.parentHeight,
     "ta:" + m.textAlign,
     "va:" + m.verticalAlign,
-    "in:" + m.indent,
     "hp:" + JSON.stringify(m.hangingPunctuation ?? false),
     "ww:" + (m.wordWrap ?? false),
     ...((m.spaceBefore ?? 0) !== 0 ? ["sb:" + m.spaceBefore] : [] as string[]),
     ...((m.spaceAfter ?? 0) !== 0 ? ["sa:" + m.spaceAfter] : [] as string[]),
     ...((m.leftIndent ?? 0) !== 0 ? ["li:" + m.leftIndent] : [] as string[]),
     ...((m.rightIndent ?? 0) !== 0 ? ["ri:" + m.rightIndent] : [] as string[]),
-    ...(m.firstLineIndent !== undefined ? ["fli:" + m.firstLineIndent] : [] as string[]),
+    ...((m.firstLineIndent ?? 0) !== 0 ? ["fli:" + m.firstLineIndent] : [] as string[]),
     ...(m.paragraphBlockHashSegs ?? []),
     ...(m.contentFrom > 0 ? ["tf:" + m.contentFrom] : [] as string[]),
     ...(m.tailClampFrom >= 0 ? ["tc:" + m.tailClampFrom] : [] as string[]),

@@ -112,7 +112,7 @@ export function isLastPartAtColumnRightEdge(line: TextLineData, columnWidth: num
 /**
  * 라인의 첫 파트가 컬럼 좌측 끝에서 시작하는지 확인한다 (걸침 엣지 게이트).
  *
- * 문단 indent가 적용된 첫 줄은 `parts[0].left`가 indentMm(> 0)이므로
+ * 문단 들여쓰기(`leftIndent` / `firstLineIndent`)가 적용된 첫 줄은 `parts[0].left`가 > 0이므로
  * 게이트가 실패한다 — 들여쓴 줄의 왼쪽은 컬럼 밖이 아니기 때문이다.
  *
  * @param line - 검사할 라인

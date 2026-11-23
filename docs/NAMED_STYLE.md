@@ -1,7 +1,7 @@
 # 명명 스타일 시스템 (Named Style System) — 엔진·편집기 계약
 
 > **상태**: 구현 완료 — layout-element(7층 해석·문자 스타일 `characterStyleName`·문단 블록 `paragraphs[]`·문단 5필드·편집 API·DOM 전파·`updateStyleResources`·`inheritStyleFieldsEqual`)·layout-editor(문단/문자 스타일 콤보 4상태·D′·문단 5필드 리본/패널/다이얼로그·`updateStyleResources` 핸들). 호스트 재주입·어드민 경고는 `apps/cts/layout/ARCHITECTURE.md` "명명 스타일" 참조.
-> **검증**: `scripts/verify-named-style.mjs`(63)·`scripts/verify-named-style-browser.mjs`(21)·layout-editor vitest(353)·기존 verify 전량·snapshot byte-identical.
+> **검증**: `scripts/verify-named-style.mjs`(64)·`scripts/verify-named-style-browser.mjs`(21)·layout-editor vitest(353)·기존 verify 전량·snapshot byte-identical.
 
 명명 스타일은 InDesign의 "스타일 + 오버라이드" 의미론을 구현한다. 스타일 정의는 문서에 임베드되고, 프레임은 **이름으로 참조**한다(`TextFrameData.styleName`) — 값 복사가 아니다.
 
@@ -311,7 +311,44 @@ import 어댑터(호스트 소유)는 §6.6 정규화로 매칭. 실패 시 문�
 
 ### 9.4 향후 (Phase 2+)
 
-Clear Overrides / Redefine Style, 런 단위 `characterStyleName`, TOC·Preflight·Data Merge.
+Clear Overrides / Redefine Style, TOC·Preflight·Data Merge.
+
+---
+
+## 9A. 문자 스타일(`characterStyleName`) · 문단 블록(`paragraphs[]`) · 문단 기하 5필드
+
+### 9A.1 레지스트리 타입 격리 및 7층 해석 우선순위
+
+- **복합 키 격리**: `NamedStyleDefinition.type?: 'paragraph' | 'character'` (`undefined === 'paragraph'`). `normalizeNamedStyles`와 `resolveNamedStyle(name, styles, targetType)`은 `(type ?? 'paragraph', name)` 복합 키로 격리해 동명 문단 스타일과 문자 스타일이 공존하며, `basedOn`도 동일 타입 내에서만 해석한다.
+- **문자 스타일 제약**: `type === 'character'` 정의의 `paragraphStyle`은 런에 적용 불가(엔진은 무시, DTO/API는 거부).
+- **7층 해석 계층**:
+  - **문단 속성 (`ParagraphStyle`, 블록 `b`)**: `① inheritStyle` → `② 프레임 styleName` → `③ 프레임 paragraphStyle` → `④ 블록 paragraphs[b].styleName` → `⑤ 블록 paragraphs[b].paragraphStyle` (`verticalAlign`은 프레임 전용이므로 3층까지만 소비).
+  - **글자 속성 (`TextStyle`, 블록 `b` 내 런 `r`)**: `① inheritStyle` → `② 프레임 styleName.textStyle` → `③ 프레임 textStyle` → `④ 블록 paragraphs[b].styleName.textStyle` → `⑤ 블록 paragraphs[b].textStyle` → `⑥ 런 r.characterStyleName.textStyle` → `⑦ 런 r.textInlineStyle`.
+
+### 9A.2 문단 블록(`ParagraphBlockStyle[]`) 및 스레딩 계약
+
+- `TextFrameData.paragraphs?: ParagraphBlockStyle[]` / `StoryData.paragraphs?: ParagraphBlockStyle[]` (`{ styleName?, paragraphStyle?, textStyle? }`). `normalizeParagraphBlocks`가 빈 필드를 제거하고 후행 `{}`를 정리하며, 비어 있으면 키 자체를 생략한다(`omit-when-empty`).
+- **단일 블록 프레임 정규화**: `\n`이 없는 단일 블록 프레임(`totalBlocks === 1`)에서 `paragraphs` 미사용 시에는 `TextFrameData` 루트에 기록한다.
+- **블록 편집 연속성**: `spliceParagraphBlocks`가 `Enter` 분할 시 앞 블록 스타일을 복제 계승하고, `\n` 삭제 병합 시 앞 블록(`startBlock`) 스타일을 유지한다.
+- **런 병합·언랩 금지**: `characterStyleName`이 다른 인접 런은 병합하지 않으며, `characterStyleName`이 있는 런은 해석 결과가 블록 기본과 같아도 `normalizeRunMap`이 언랩하지 않는다.
+- **스레딩 보존**: `StoryData.paragraphs`가 체인 전 프레임에 feed-forward되며, `_writebackThreadStory`가 정규화해 역기록한다.
+
+### 9A.3 `ParagraphStyle` 여백·들여쓰기 5필드 (기본값 `0`, 레거시 `indent` 제거)
+
+- `spaceBefore`(문단 앞 간격), `spaceAfter`(문단 뒤 간격), `leftIndent`(좌측 들여쓰기), `rightIndent`(우측 들여쓰기), `firstLineIndent`(첫 줄 들여쓰기/내어쓰기, 음수 허용) — 모두 **mm 단위, 기본값 `0`** (`DEFAULT_SPACE_BEFORE`, `DEFAULT_SPACE_AFTER`, `DEFAULT_LEFT_INDENT`, `DEFAULT_RIGHT_INDENT`, `DEFAULT_FIRST_LINE_INDENT`, 직렬화 `omit-when-undefined`).
+- 기존 비율 기반 레거시 `ParagraphStyle.indent` 및 `DEFAULT_INDENT`는 영구 제거되었다.
+- **기하 산식**:
+  - 첫 줄 좌측 인셋: `Math.max(0, leftIndent + firstLineIndent)`, 후속 줄 좌측 인셋: `leftIndent`, 우측 가용 끝: `lineWidthMm - rightIndent`.
+  - `spaceBefore`: 블록 첫 줄(`firstOfBlock`) 위에 추가하되, 컬럼 최상단 첫 줄(`columnContent.length === 0`)에서는 생략한다.
+  - `spaceAfter`: 블록 마지막 줄(`endOfBlock && !clampTruncated`) 아래에 추가한다.
+  - 줄 Y 좌표 9개 소비처(`_getCumulativeLineTop`, `_computeAlignOffsetMm`, `getCharRect`, `getCompositionMarkerRects`, `_getOffsetFromPointStrict`/`Nearest`, `getSelectionRects`, `_cursorLineWalk`, `buildTextFramePrintPostData`, `buildTextFrameDrawList`)가 `sb + lineH + sa` 규약을 공유한다.
+
+### 9A.4 편집 상태별 라우팅
+
+- **포커스 + 커서만 있음**: 문단 스타일(`applyStyleName`) · 문단 속성(`paragraphPatch`) · 리본/팝오버 글자 속성(`textPatch`)은 커서 소속 `\n` 블록 1개에만 적용. 단축키는 `pendingNextStyle`에 적용. `applyCharacterStyleName`은 no-op(`false`).
+- **포커스 + 선택 영역 있음**: 문단 스타일·문단 속성은 선택이 걸친 `startBlock..endBlock`에 적용. 글자 속성·`applyCharacterStyleName`은 선택 범위 `[start, end)` 인라인 런에만 적용.
+- **레이아웃 선택 모드(포커스 없음)**: 선택된 텍스트 프레임 전체에 일괄 적용하고 블록 오버라이드를 정리한다.
+- **편집기 UI (`layout-editor`)**: 리본 `문단` 그룹은 좌측 스택에 `firstLineIndent`(위) · `spaceRatio`(아래), 우측 스택에 `spaceBefore`/`leftIndent` · `spaceAfter`/`rightIndent` 2×2로 배치하며, 5개 항목 모두 기본값 `0` 및 전용 SVG 아이콘(`FirstLineIndentIcon`, `SpaceBeforeIcon`, `SpaceAfterIcon`, `LeftIndentIcon`, `RightIndentIcon`)을 사용한다.
 
 ---
 

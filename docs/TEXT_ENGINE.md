@@ -285,7 +285,7 @@ private _createLineWithParts(
 3. COVER면 빈 `TextLineData` 반환
 4. overflow 판정: `cumulativeTopMm + pendingHeight > effectiveColumnHeight` (per-line 누적 — DOM `renderText`의 visible 판정과 동일 공식)
 5. `_computeFreeRegions()`로 자유 영역 계산 (mm 단위)
-6. **문단 첫 줄 들여쓰기**: `isFirstOfBlock`이 `true`이면(`\n`으로 시작하는 라인의 첫 줄) 첫 자유 영역의 `start`를 `fontSize × indent`만큼 오른쪽으로 밀어준다. `indent`는 `ParagraphStyle.indent`(0.0~1.0 — 문단 소속 필드, 구 TextStyle 소속에서 이동)이며 `fontSize`에 대한 비율이다.
+6. **문단 들여쓰기**: `leftIndent`/`rightIndent`/`firstLineIndent`(mm, `ParagraphStyle` 소속)에 따라 가용 수평 영역을 조정한다. `isFirstOfBlock`이 `true`이면 첫 줄 좌측 인셋은 `Math.max(0, leftIndent + firstLineIndent)`이고, 후속 줄은 `leftIndent`가 적용된다.
 7. **좁은 자유 영역 필터링**: 글자 하나가 들어갈 수 없는 좁은 자유 영역은 제외한다. 기준은 전각 문자 폭 상한(`widthRatio × fontSize + letterSpacing × fontSize`)이며, 세 값 모두 **라인 시작 런의 인라인 오버라이드 값**(미정의 시 문단 effective)을 사용한다 — 배치 패스가 런 단위 폭을 사용하므로 필터 기준치도 같은 폴백 체인을 따라야 한다. 런 글자 폭보다 좁은 영역은 제외되어 라인이 COVER 처리되고 글자는 다음 라인으로 흐른다(문단 기본 폰트 크기 기준이면 큰 글자 런이 좁은 영역에 강제 배치되어 오버랩 요소 위로 넘친다). 이 필터링이 없으면 무한 루프 가드가 좁은 틈에 글자를 강제 배치하여 파트 폭을 넘어 렌더링되는 현상이 발생한다. 필터링 후 남은 자유 영역이 없으면 COVER로 처리된다.
 8. 자유 영역별 `TextPartData`, `partWidths` 생성 (모두 mm 단위)
 
@@ -478,13 +478,13 @@ KS X 1001 완성형 위주로 제작된 한글 폰트는 현대 한글 11,172자
 
 - 한 라인 안에 여러 런이 포함될 수 있다 (스타일이 다른 구간이 한 줄에 섞임).
 - 한 런이 여러 라인에 걸쳐 흐를 수 있다 (런 중간에서 줄바꿈 발생).
-- `\n`은 라인 경계를 만든다. `\n`을 만나면 새 라인을 생성하고, 그 라인의 시작에 문단 indent가 적용된다.
+- `\n`은 라인 경계를 만든다. `\n`을 만나면 새 라인을 생성하고, 그 라인의 시작에 문단 첫 줄 들여쓰기(`firstLineIndent`)와 문단 앞 간격(`spaceBefore`)이 적용된다.
 
 ```ts
 if (idxLine !== beforeIdxLine) idxContentOfLine = 0;
 ```
 
-라인이 바뀌면 `idxContentOfLine`를 0으로 재설정한다. 라인의 마지막 문자가 배치되면 `endOfBlock = true`를 설정한다. `firstOfBlock`/`endOfBlock` 플래그는 독립 블록이 아니라 `\n`으로 구분되는 라인의 시작/끝을 표시하며, 문단 indent 트리거로 사용된다.
+라인이 바뀌면 `idxContentOfLine`를 0으로 재설정한다. 라인의 마지막 문자가 배치되면 `endOfBlock = true`를 설정한다. `firstOfBlock`/`endOfBlock` 플래그는 `\n`으로 구분되는 문단 블록의 첫 줄/끝 줄을 표시하며, 문단 들여쓰기·여백 트리거로 사용된다.
 
 ### 7.3 letterSpacing / widthRatio / spaceRatio 처리 (인라인 오버라이드)
 
@@ -679,7 +679,7 @@ export type TextLineData = {
 | ✓ | ✓ | ✓ | ✓ | 전체 텍스트가 한 줄 |
 | ✓ | | ✓ | | 첫 라인 (`\n` 이전 구간의 시작) |
 | | ✓ | | | `\n` 앞 라인의 끝 |
-| ✓ | | | | `\n` 다음 라인의 시작 (문단 indent 적용) |
+| ✓ | | | | `\n` 다음 라인의 시작 (문단 첫 줄 들여쓰기·앞 여백 적용) |
 | | | | ✓ | 전체 텍스트의 마지막 줄 |
 
 ### 9.3 `TextPartData`
@@ -1131,7 +1131,6 @@ CSS `transform: scale(s)`가 적용된 환경에서 `getBoundingClientRect()`는
 | `cursorLineCount` | `number` | 전체 라인 수 — `cursorLineRanges` walk에서 산출 |
 | `widthRatio` | `number` | 장평 비율 |
 | `spaceRatio` | `number` | 공백 너비 비율 (em 단위). 기본값: 0.5 |
-| `indent` | `number` | 첫 줄 들여쓰기 비율 (fontSize 대비, 0.0~1.0). 기본값: 0. **ParagraphStyle 소속** — `effectiveParagraphStyle.indent`에서 읽는다 (구 TextStyle 소속에서 이동, 문단 소속 필드) |
 | `columnWidths` | `number[]` | 컬럼별 너비(mm) 배열 |
 | `textContent` | `string \| (string \| TextInlineData)[]` | 현재 입력 콘텐츠 |
 | `previousLineCount` | `number` | 이전 렌더링 사이클의 총 줄 수 |
@@ -2726,7 +2725,7 @@ setter(독립 페이지는 `LayoutPageElement.stories` setter)가 담당한다. 
 - **7층 유효 스타일 해석** (`src/engine/style-resolver.ts`):
   1. `inheritStyle` (문서/페이지 상속) → 2. 프레임 `styleName` (`'paragraph'`) → 3. 프레임 로컬 `textStyle`/`paragraphStyle` → 4. 블록 `paragraphs[b].styleName` (`'paragraph'`) → 5. 블록 `paragraphs[b].paragraphStyle`/`textStyle` → 6. 런 `characterStyleName` (`'character'`, `textStyle`만 병합) → 7. 런 인라인 `textInlineStyle`.
 - **블록별 기하 & 후처리**:
-  - `ParagraphStyle`의 `spaceBefore`, `spaceAfter`, `leftIndent`, `rightIndent`, `firstLineIndent`(음수=내어쓰기)는 블록 단위로 해석되며, `lineSpaceAfterMm`으로 DOM/Canvas/Print Y 좌표를 일관 누적한다(컬럼 첫 줄 `spaceBefore` 생략).
+  - `ParagraphStyle`의 `spaceBefore`, `spaceAfter`, `leftIndent`, `rightIndent`, `firstLineIndent`(음수=내어쓰기)는 모두 mm 단위(기본값 `0`, 직렬화 `omit-when-undefined`)로 블록 단위 해석되며, `lineSpaceAfterMm`으로 DOM/Canvas/Print Y 좌표를 일관 누적한다(컬럼 첫 줄 `spaceBefore` 생략). 레거시 비율 `indent` 및 `DEFAULT_INDENT`는 영구 제거되었다.
   - `wordWrap`, `hangingPunctuation`, 블록 기저 `fontSize` 역시 `line.blockIndex` 기준으로 `_applyLineBreakRules`, `paragraph-hanging.ts`, `_computeLineMaxFontSize`에 반영된다.
 - **캐시·스레딩**:
   - `computePrefixHashKey`, `_paragraphBlockHashSegs`, `set paragraphs`가 `styles`, `paragraphs`, 5개 기하 필드를 포함하고 `_prefixCache`를 무효화한다.

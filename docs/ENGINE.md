@@ -480,7 +480,7 @@ static createOrphan(content: string | (string | TextInlineData)[], resources: En
 | `getCursorPlacement` | `(sourceOffset, preferLineEnd?): CursorPlacement \| null` | 커서 배치 정보 |
 | `getInlineStyleAt` | `(sourceOffset: number): TextInlineStyle \| undefined` | 소스 오프셋의 raw 인라인 스타일 (주입값만). `undefined`면 문단 기본. `\n` 포함 평문 오프셋 공간, `layoutText()` 무관 |
 | `getEffectiveStyleAt` | `(sourceOffset: number): TextStyle` | 소스 오프셋의 effective 스타일 (`effectiveTextStyle` + 런 인라인 8필드 오버라이드: fontFamily/fontSize/fontWeight/fontStyle/color/letterSpacing/widthRatio/spaceRatio). 모든 필드 materialized |
-| `getCommonStyleInRange` | `(startOffset, endOffset): TextStyle` | `[start, end)` 범위에서 공통 필드만. 런 단위 비교(O(런 수)). 8개 인라인 필드 공통값 판정. 문단 전용 필드(`indent`)는 ParagraphStyle 소속으로 포함하지 않는다 — `effectiveParagraphStyle.indent` 조회 |
+| `getCommonStyleInRange` | `(startOffset, endOffset): TextStyle` | `[start, end)` 범위에서 공통 필드만. 런 단위 비교(O(런 수)). 8개 인라인 필드 공통값 판정. 문단 전용 필드는 ParagraphStyle 소속으로 포함하지 않는다 — `effectiveParagraphStyle` 조회 |
 
 #### 퍼블릭 게터
 
@@ -508,7 +508,6 @@ static createOrphan(content: string | (string | TextInlineData)[], resources: En
 | `maxVisibleCursorOffset` | `number` | 커서가 위치할 수 있는 마지막 source 오프셋 — 첫 오버플로 라인 직전 경계. `_cursorLineWalk()`가 산출 (경계 배치 보장: 직전 문자가 `\n`이면 그 `\n` 위치, 아니면 후행 공백을 건너뛴 첫 offset — `getCursorPlacement(offset, preferLineEnd=true)`가 유효 배치를 반환해 커서가 마지막 visible 라인에 그려진다). 오버플로 없음/배치 전/부모 높이 미설정이면 `-1` (클램프 비활성 신호 — 소비자 `_cursorMaxOffset`의 `max >= 0` 게이트). 편집 커서 화살표·End 이동의 클램프 경계로 소비 (`docs/EDITING_TEXT.md` §오버플로 라인 커서 클램프). 스레드 프레임은 프레임 경계 이관이 커서 이동을 소유하므로 소비하지 않는다 |
 | `widthRatio` | `number` | 장평 비율 (effective getter) |
 | `spaceRatio` | `number` | 스페이스 비율 (effective getter) |
-| `indent` | `number` | 들여쓰기 (effective getter — **ParagraphStyle.indent** 소속) |
 | `fontSize` | `number` | 폰트 크기 (effective getter) |
 | `columnWidths` | `number[]` | 컬럼 너비 배열 |
 | `previousLineCount` | `number` | 이전 렌더 라인 수 |
@@ -1043,7 +1042,6 @@ src/engine/
 | `DEFAULT_SPACE_RATIO` | `0.5` | 기본 스페이스 비율 |
 | `DEFAULT_LETTER_SPACING` | `-0.1` | 기본 자간 |
 | `DEFAULT_WIDTH_RATIO` | `1` | 기본 장평 |
-| `DEFAULT_INDENT` | `0` | 기본 들여쓰기 |
 | `DEFAULT_TEXT_ALIGN` | `'justify'` | 기본 정렬 |
 | `DEFAULT_VERTICAL_ALIGN` | `'top'` | 기본 수직 정렬 |
 | `Z_INDEX_ROLE_AD` | `91000` | 광고 역할 z-index |

@@ -18,7 +18,6 @@
             "gap": 5,
             "pageNumber": 1,
             "paragraphStyle": {
-                "indent": 0,
                 "lineGap": 1.25,
                 "wordWrap": false,
                 "textAlign": "justify",
@@ -140,7 +139,6 @@
             "gap": 5,
             "pageNumber": 2,
             "paragraphStyle": {
-                "indent": 0,
                 "lineGap": 1.25,
                 "wordWrap": false,
                 "textAlign": "justify",
@@ -262,7 +260,6 @@
             "gap": 5,
             "pageNumber": 3,
             "paragraphStyle": {
-                "indent": 0,
                 "lineGap": 1.25,
                 "wordWrap": false,
                 "textAlign": "justify",
@@ -384,7 +381,6 @@
             "gap": 5,
             "pageNumber": 4,
             "paragraphStyle": {
-                "indent": 0,
                 "lineGap": 1.25,
                 "wordWrap": false,
                 "textAlign": "justify",
@@ -490,7 +486,6 @@
         }
     ],
     "paragraphStyle": {
-        "indent": 0,
         "lineGap": 1.25,
         "wordWrap": false,
         "textAlign": "justify",
