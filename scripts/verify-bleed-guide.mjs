@@ -143,7 +143,7 @@ try {
   check('안내선 off → 가이드 숨김', s2.guidePresent === false);
   check('안내선 off → containment 유지 "style" (콘텐츠 표시)', s2.contain === 'style');
 
-  // bleed 0 재주입 → containment "layout paint style", 가이드 없음, 위치 불변
+  // bleed 0 재주입 → containment "layout paint style", 가이드 없음, 크기 불변
   await page.evaluate(() => {
     const docEl = document.getElementById('doc');
     const d = docEl.data;
@@ -155,7 +155,8 @@ try {
   // 브라우저는 `contain: 'layout paint style'`을 계산값 'content'로 정규화한다.
   check('bleed 0 → paint containment 복원', s3.contain !== 'style');
   check('bleed 0 → 가이드 없음', s3.guidePresent === false);
-  check('bleed 0 → 페이지 위치 불변', s3.x === baselineRect.x && s3.y === baselineRect.y && s3.w === baselineRect.w && s3.h === baselineRect.h);
+  // bleed는 페이지 위치를 밀지만(문서 안쪽 padding 효과) trim 크기는 불변이다(T2).
+  check('bleed 0 → 페이지 크기 불변', s3.w === baselineRect.w && s3.h === baselineRect.h);
 
   // S11 — 문서 round-trip: outputMode·문서 bleed 보존 (C-1 회귀 방지).
   const roundtrip = await page.evaluate(() => {

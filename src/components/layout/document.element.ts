@@ -824,6 +824,13 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       height: pageHeightOf(e),
     }));
 
+    // 문서 bleed 오프셋 — bleed를 편집 영역(문서 경계) 안에 담기 위한 전역 이동량(§18.4).
+    // 각 변은 전 면의 최대 bleed를 취해 비대칭 bleed도 한 장으로 수용한다.
+    const docBleedLeft = slots.reduce((mx, s) => Math.max(mx, s.en.element.bleedLeft || 0), 0);
+    const docBleedRight = slots.reduce((mx, s) => Math.max(mx, s.en.element.bleedRight || 0), 0);
+    const docBleedTop = slots.reduce((mx, s) => Math.max(mx, s.en.element.bleedTop || 0), 0);
+    const docBleedBottom = slots.reduce((mx, s) => Math.max(mx, s.en.element.bleedBottom || 0), 0);
+
     // 펼침면 오프셋 컨벤션 (recto/verso): pageStart는 페이지 흐름의 시작
     // 쪽을 결정한다. left → lead 0 (1페이지가 첫 슬롯, 행이 가득 차게
     // 이어진다 — verso 시작), right → lead spread-1 (1페이지 앞 빈 슬롯,
@@ -891,8 +898,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         }
       }
       totalW = Math.max(totalW, acc);
-      // bleed padding — 스프레드(종이) 블럭에 bleed를 안쪽으로 담는다(§18.4).
-      // 각 변은 행 내 면의 최대 bleed를 취해 비대칭 bleed도 한 장으로 수용한다.
+      // 스프레드(종이) 블럭 경계 = trim + 행 내 최대 bleed(§18.4). 전역 bleed 오프셋
+      // (docBleed*)만큼 이동해 bleed가 문서(편집 영역) 안쪽에 오게 한다.
       const byPos = [...rowSlots].sort((a, b) => posOfSlot(a.slot) - posOfSlot(b.slot));
       const bleedLeft = byPos[0]?.en.element.bleedLeft || 0;
       const bleedRight = byPos[byPos.length - 1]?.en.element.bleedRight || 0;
@@ -900,8 +907,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       const bleedBottom = byPos.reduce((mx, s) => Math.max(mx, s.en.element.bleedBottom || 0), 0);
       const leftMm = byPos[0] ? colStarts[gridColOf(byPos[0])] : 0;
       rowBackdrops.set(row, {
-        left: leftMm - bleedLeft,
-        top: rows.get(row)!.top - bleedTop,
+        left: leftMm - bleedLeft + docBleedLeft,
+        top: rows.get(row)!.top - bleedTop + docBleedTop,
         width: acc - leftMm + bleedLeft + bleedRight,
         height: rows.get(row)!.height + bleedTop + bleedBottom,
         bleedTop,
@@ -910,7 +917,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         bleedLeft,
       });
       for (const s of rowSlots) {
-        placed.push({ ...s.en, left: colStarts[gridColOf(s)]!, top: rows.get(row)!.top });
+        placed.push({ ...s.en, left: colStarts[gridColOf(s)]! + docBleedLeft, top: rows.get(row)!.top + docBleedTop });
       }
     }
 
@@ -941,12 +948,13 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       ? Math.max(...[...rows.values()].map(r => r.top + r.height))
       : 0;
     const hostStyle = this.style;
-    if (totalW > 0 && hostStyle.width !== `${totalW}mm`) {
-      hostStyle.width = `${totalW}mm`;
+    // bleed만큼 확장한 문서 크기 — bleed가 편집 영역(문서 경계) 안에 오게 한다(§18.4).
+    if (totalW > 0 && hostStyle.width !== `${totalW + docBleedLeft + docBleedRight}mm`) {
+      hostStyle.width = `${totalW + docBleedLeft + docBleedRight}mm`;
       dirty = true;
     }
-    if (totalH > 0 && hostStyle.height !== `${totalH}mm`) {
-      hostStyle.height = `${totalH}mm`;
+    if (totalH > 0 && hostStyle.height !== `${totalH + docBleedTop + docBleedBottom}mm`) {
+      hostStyle.height = `${totalH + docBleedTop + docBleedBottom}mm`;
       dirty = true;
     }
     this._spreadBackdrops = rowBackdrops;

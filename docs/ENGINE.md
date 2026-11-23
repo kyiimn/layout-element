@@ -2142,7 +2142,7 @@ bleed는 **레이아웃 좌표를 바꾸지 않는다.** 페이지 루트는 tri
 
 - **containment 완화 단일 소스** (`page.element.ts` `_refreshContainment`): `spanActive || bleedActive`면 `contain: 'style'`(스팬 경로가 검증한 값), 아니면 `'layout paint style'`. `_bleedActive`는 `resolveEffectiveBleed(page)` 4면 중 하나 > 0이면 true — 가이드 토글과 무관 (T3 콘텐츠는 항상 밴드까지 표시).
 - **가이드 요소 — trim 실선** (`page.element.ts` `_renderBleedGuide`): `bleedGuideVisible === true` + bleed > 0일 때만 렌더. 면(페이지) 단위 trim(재단) 실선만 그린다. z는 `Z_INDEX_BLEED_GUIDE = 0`(배경 레벨), `pointer-events: none`. 출력 모드를 `setSpreadsBleedMode`로 전달받아 spreads 모드의 접힘 변은 trim 실선을 생략한다(접힘은 재단하지 않음).
-- **가이드 요소 — bleed 점선** (`document.element.ts` `_syncSpreadBackdrops`): 스프레드(행) 단위 종이 블럭에 **bleed padding**을 더해(각 변 = 행 내 면의 최대 bleed) 점선을 바깥 경계에 그린다. bleed는 종이(스프레드) 안쪽에 담기므로 바깥으로 삐져나가지 않는다(§18.3 좌표 불변 — 페이지 루트는 trim 위치 그대로, bleed는 backdrop 확장·점선 표시만). backdrop 컨테이너는 `<slot>` 앞(배경 레벨)에 두어 페이지 아래에 페인트된다. `bleedGuideVisible` 토글 시 `_syncSpreadBackdrops`가 점선을 켜고 끈다.
+- **가이드 요소 — bleed 점선** (`document.element.ts` `_syncSpreadBackdrops`): 스프레드(행) 단위 종이 블럭 경계 = trim + 행 내 최대 bleed, 점선을 바깥 경계에 그린다. bleed를 편집 영역(문서 경계) 안에 담기 위해 `_layoutPageOrder`가 **전역 bleed 오프셋**(전 면 최대 bleed)만큼 페이지·backdrop을 이동하고 문서 `:host` 크기를 확장한다 — bleed가 바깥으로 삐져나가지 않는다(§18.3 좌표 불변 — 페이지 **trim 크기**는 그대로, bleed는 표시 전용 이동·확장). backdrop 컨테이너는 `<slot>` 앞(배경 레벨)에 두어 페이지 아래에 페인트된다. `bleedGuideVisible` 토글 시 `_syncSpreadBackdrops`가 점선을 켜고 끈다.
 - **전파** (`document.element.ts`): 새 페이지 생성·`appendChildData`·`unparkPage`에서 `bleedGuideVisible`/`visibleGuide`를 페이지로 동기화 (C-2 — 생성 후 토글 재적용 누락 방지).
 
 ### 18.5 문서 요소 화이트리스트 (유실 경고)
