@@ -2877,6 +2877,7 @@ top handle:
 - **수렴 소속 판정**: 걸침 해소(수렴) 프리뷰의 소속 판정은 **선언 descriptor(`data.crossPage`)와 드래그 중 라이브 오버라이드(`engine.crossPageSpan`)의 합집합** — 커밋 전 스트래들 프레임은 후자만으로 걸침 상태를 인식한다. 수렴 폭은 항상 **목표 면 그리드**로 재양자화한다(소스 면 단 피치 잔류 금지).
 - **오버라이드 복원 (B-41)**: `FrameDragState`/`FrameResizeState`가 시작 시점의 커밋 스팬 오버라이드를 `spanStartOverride`로 캡처한다 — 스팬 커밋 미수렴 드롭(일반 move/reparent)·ESC·중도 실패·리사이즈 단일 면 수렴에서 시작 오버라이드로 복원해, 잔여 프리뷰 오버라이드가 프레임을 스팬으로 계속 렌더하는 것을 막는다(move·resize 양 경로 동일).
 - **비스팬 착지 폭 전파**: 비스팬 프레임의 타 면 착지 드래그 중에는 `_transientSizeOverride`(`applyTransientSize`)가 목표 면 단 피치의 착지 폭을 엔진에 일시 전파해 콘텐츠·transient 오버랩이 실시간 갱신된다(위치·라우팅은 선언값 유지, 커밋/ESC 전 해제 — `ENGINE.md` § 14.7).
+- **드래그 소비자 오버랩 재스코프 (B-46)**: 크로스페이지 드래그 중 드래그 프레임 **자신**의 텍스트가 소스 면(A) 이미지를 phantom 회피하지 않도록, `_applyCrossPageOverlays`가 타깃(B) 형제를 소스(A) 로컬로 병진(`TransientOverlay` 재사용, `dx=screenPxToMm(B.left−A.left)`)해 `FrameEngine.setTransientConsumerOverlays`로 주입하고 드래그 문단을 `renderForDrag()`로 재렌더한다. `_clearTransientOverlay`(드롭/ESC/면 이탈)에서 `clearTransientConsumerOverlays`로 해제·복원. 설계: `docs/CROSS_PAGE_DRAG_OVERLAY.md`.
 
 ### 13.5 리사이즈
 

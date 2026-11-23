@@ -336,6 +336,9 @@ export class LayoutEditController {
   /** 크로스페이지 드래그 중 임시 오버레이를 보여주는 대상 페이지 (해제 상태면 null). */
   private _transientOverlayPage: LayoutPageElement | null = null;
 
+  /** 크로스페이지 드래그 중 소비자 오버랩 문맥이 설정된 드래그 프레임들 (해제용). */
+  private _transientConsumerFrames: LayoutFrameElement[] = [];
+
   /** transform 드래그 stale 제외 등록 대상 문서 엔진 (드래그 종료 시 해제용). */
   private _draggedDocEngine: DocumentEngine | null = null;
 
@@ -5062,8 +5065,12 @@ export class LayoutEditController {
     if (this._transientOverlayPage && this._transientOverlayPage !== crossTargetPage) {
       this._transientOverlayPage.setTransientDragOverlays([]);
       this._transientOverlayPage = null;
+      this._clearTransientConsumerOverlays();
     }
-    if (!crossTargetPage) return;
+    if (!crossTargetPage) {
+      this._clearTransientConsumerOverlays();
+      return;
+    }
 
     const targetRect = crossTargetPage.getBoundingClientRect();
     // 매 이동마다 새 인스턴스 — 참조 변화가 overlayEngines 캐시를 무효화한다.
@@ -5091,6 +5098,64 @@ export class LayoutEditController {
     }
     this._transientOverlayPage = crossTargetPage;
     crossTargetPage.setTransientDragOverlays(overlays);
+
+    // 드래그 프레임 자신의 소비자 문맥 재스코프: 물리 부모(A) 형제 대신 타깃(B) 형제를
+    // A 로컬로 병진한 뷰로 교체한다. A면 이미지(phantom)가 후보에서 빠지고, B면 실제
+    // 콘텐츠가 후보로 들어온다.
+    const targetEngine = crossTargetPage.engine;
+    const draggedIds = new Set<string>();
+    for (const frame of frames) {
+      const id = frame.engine?.data?.id;
+      if (id) draggedIds.add(id);
+    }
+    const consumerFrames: LayoutFrameElement[] = [];
+    for (const frame of frames) {
+      const engine = frame.engine;
+      const sourcePage = frame.closest('x-layout-page') as LayoutPageElement | null;
+      if (!engine || !sourcePage || !targetEngine) continue;
+      // 커밋된 걸침 프레임(선언 `data.crossPage`)은 span 경로(`_syncSpanForeignOverlays`)가
+      // 오버랩을 담당하므로 소비자 채널을 설정하지 않는다. 반면 전환 중 프레임은
+      // `data.crossPage`가 아직 미기입(커밋 전)이므로 소비자 채널(B-46 phantom 제거)이
+      // 그대로 적용되어야 한다.
+      if (engine.data.crossPage) continue;
+      const ownerRect = sourcePage.getBoundingClientRect();
+      const dxMm = this._manager.screenPxToMm(targetRect.left - ownerRect.left);
+      const dyMm = this._manager.screenPxToMm(targetRect.top - ownerRect.top);
+      const consumer: FrameEngine[] = [];
+      for (const s of targetEngine.childFrameEngines) {
+        if (s.data?.id && draggedIds.has(s.data.id)) continue;
+        const a = s.absRect;
+        consumer.push(new TransientOverlay(s, {
+          absLeft: a.absLeft + dxMm,
+          absTop: a.absTop + dyMm,
+          absWidth: a.absWidth,
+          absHeight: a.absHeight,
+        }) as unknown as FrameEngine);
+      }
+      engine.setTransientConsumerOverlays(consumer);
+      consumerFrames.push(frame);
+    }
+    this._transientConsumerFrames = consumerFrames;
+
+    // 드래그 프레임 자신의 문단을 재렌더해 교체된 오버랩 문맥을 반영한다.
+    for (const frame of consumerFrames) {
+      for (const tf of frame.querySelectorAll<LayoutTextFrameElement>('x-layout-text-frame')) {
+        tf.renderForDrag();
+      }
+    }
+  }
+
+  /** 크로스페이지 드래그 중 소비자 오버랩 문맥을 해제하고 문단을 원상 복귀한다. */
+  private _clearTransientConsumerOverlays(): void {
+    for (const frame of this._transientConsumerFrames) {
+      const engine = frame.engine;
+      if (engine && engine.clearTransientConsumerOverlays()) {
+        for (const tf of frame.querySelectorAll<LayoutTextFrameElement>('x-layout-text-frame')) {
+          tf.renderForDrag();
+        }
+      }
+    }
+    this._transientConsumerFrames = [];
   }
 
   /** 크로스페이지 드래그 중 임시 오버레이를 전부 해제한다. */
@@ -5099,6 +5164,7 @@ export class LayoutEditController {
       this._transientOverlayPage.setTransientDragOverlays([]);
     }
     this._transientOverlayPage = null;
+    this._clearTransientConsumerOverlays();
     this._draggedDocEngine?.setControllerDraggedIds(new Set());
     this._draggedDocEngine = null;
   }

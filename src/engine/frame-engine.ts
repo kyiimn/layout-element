@@ -101,6 +101,20 @@ export class FrameEngine {
   /** 소유 면 전환 스팬의 논리 소유 면 foreign overlay (B-43 — overlayElements 소비용). */
   private _spanForeignOverlays: FrameEngine[] = [];
 
+  /**
+   * 크로스페이지 드래그 중 이 프레임이 소비자(consumer)일 때 사용할 오버랩 후보 뷰.
+   *
+   * 드래그 프레임 자신의 오버랩 판정은 물리 부모(A면)의 형제/foreign을 소비하면
+   * 안 되고, 타깃 페이지(B면)의 형제/foreign을 소스 페이지(A) 로컬로 병진한 뷰를
+   * 소비해야 한다. `null`이면 정상 소비(물리 부모 형제/foreign), non-null이면 이
+   * 목록만 소비한다. (`TransientOverlay`를 `FrameEngine`으로 캐스팅해 보관한다.)
+   *
+   * `_spanForeignOverlays`(B-43)와 달리 **소스 면의 형제/foreign 전체를 대체**하는
+   * 소비자 채널이며, 드래그 종료/취소/드롭 시 `clearTransientConsumerOverlays()`로
+   * 반드시 해제된다. 저장 데이터(`extractData`)에 유출되지 않는 파생 상태다.
+   */
+  private _transientConsumerOverlays: FrameEngine[] | null = null;
+
   /** 선언 단 의도 메모(§9.5) — 스팬 중 추출 시 복원해 composite 유입을 막는다. */
   private _declaredTextGeometry: { column?: number | number[]; gap?: number | number[] } | null = null;
 
@@ -1065,8 +1079,16 @@ export class FrameEngine {
     // 보유한 경우에만(역방향 제스처) 그걸 소비한다. 커밋 후 reparent로 소유 면 ==
     // 물리 부모가 되면 _spanForeignOverlays가 비어, 물리 부모 기반(정방향)으로 폴백.
     const isSpanReverse = this._crossPageSpan !== null && this._spanForeignOverlays.length > 0;
-    const rawSiblingFramees = isSpanReverse ? [] : this._parent.childFrameEngines;
-    const foreignFramees = isSpanReverse ? this._spanForeignOverlays : (this._parent.foreignOverlays ?? []);
+    // 소비자 채널은 비걸침 크로스페이지 드래그 전용 — 커밋된 걸침 프레임(선언
+    // `_data.crossPage`)은 span 경로가 오버랩을 담당하므로 배제한다. 전환 중 프레임은
+    // `_data.crossPage`가 미기입이라 소비자 채널이 그대로 적용된다(phantom 제거).
+    const isTransientConsumer = this._transientConsumerOverlays !== null && this._data.crossPage == null;
+    const rawSiblingFramees = (isSpanReverse || isTransientConsumer) ? [] : this._parent.childFrameEngines;
+    const foreignFramees = isSpanReverse
+      ? this._spanForeignOverlays
+      : isTransientConsumer
+        ? this._transientConsumerOverlays!
+        : (this._parent.foreignOverlays ?? []);
     // 크로스페이지 드래그 중인 형제는 커밋 위치가 stale하므로 제외한다 — 그 프레임은
     // transient overlay(대상 면)로만 오버랩에 참여한다(소스 면 잔상 방지).
     const draggedIds = this._parent.draggedFrameIds;
@@ -1646,6 +1668,36 @@ export class FrameEngine {
       }
     }
     return changed;
+  }
+
+  /**
+   * 크로스페이지 드래그 중 이 프레임(소비자)의 오버랩 후보 뷰를 설정한다.
+   *
+   * `overlayElements` getter가 물리 부모의 형제/foreign 대신 이 목록을 소비하도록
+   * 한다. `_generation++`로 `overlayElements` 메모이제이션 캐시(자기 generation 키)를
+   * 무효화한다. 드래그 종료/취소/드롭 시 `clearTransientConsumerOverlays()`로 해제.
+   *
+   * @param overlays - 타깃 페이지 후보의 `TransientOverlay`(소스 페이지 로컬 rect)
+   * @returns 없음
+   */
+  setTransientConsumerOverlays(overlays: FrameEngine[]): void {
+    this._transientConsumerOverlays = overlays;
+    this._generation++;
+  }
+
+  /**
+   * 크로스페이지 드래그 소비자 오버랩 후보 뷰를 해제한다.
+   *
+   * `overlayElements` getter가 다시 물리 부모(형제/foreign) 기반으로 폴백하도록
+   * 한다. 이미 해제된 상태(null)면 no-op이다.
+   *
+   * @returns 실제로 해제되었는지 여부
+   */
+  clearTransientConsumerOverlays(): boolean {
+    if (this._transientConsumerOverlays === null) return false;
+    this._transientConsumerOverlays = null;
+    this._generation++;
+    return true;
   }
 
   /**

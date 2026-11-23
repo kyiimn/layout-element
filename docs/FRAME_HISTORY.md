@@ -51,7 +51,7 @@
 `be6c54d`(해석기) · `5ea81a7`(DOM) · `306339e`(편집) · `a3a78bc`(오버랩) · `892d141`/`92a17b7`(인쇄) ·
 `721e231`(스레딩 verify) — `git -C packages/layout-element show <sha>:<path>`로 열람(메인 루트에서는 bad object).
 
-### 1.3 결함·개선 이력 (B-1 ~ B-45)
+### 1.3 결함·개선 이력 (B-1 ~ B-46)
 
 > 형식: **ID — 증상/발견 → 원인 → 수정**. 검증 표본 상세는 각 verify 스크립트(`scripts/README.md` 참조).
 
@@ -113,6 +113,18 @@
   / 안2(면 간격 0 복원 — 시각 분리 포기) / **채택안(물리 테이블 유지 + 뷰 거터만 브리지·뷰 렌더에 주입)**.
   **무변경 경로**: `buildRowTable`·인코더(`encodeSpan*`, `lineIndexAt` 제외)·`clampSpanMoveToRow`·`pageAtRowX`·
   `crossPagePrintSnippets`·pdf-gen 전체 — `viewGutterEnabled` 기본 `false`(DOM 호스트만 `true`)로 무갭 물리 유지.
+- **B-46** — 크로스페이지 드래그 중 드래그 텍스트 프레임이 소스 면(A) 이미지를 phantom 회피(빈 타깃 면에서만 발현) →
+  소비자 오버랩 문맥이 **물리 부모(A) 형제** 기준으로 남아 페이지 소속을 구분하지 않음(`overlayElements`가
+  `_parent.childFrameEngines` 소비, `checkTextWrapMm`은 순수 기하·페이지 무관) → **소비자 문맥 재스코프**:
+  `FrameEngine.setTransientConsumerOverlays`/`clearTransientConsumerOverlays` + `overlayElements`의
+  `isTransientConsumer` 분기(물리 형제/foreign 대신 주입 뷰 소비), `_applyCrossPageOverlays`가 타깃(B) 형제를
+  소스(A) 로컬로 병진(`TransientOverlay` 재사용, `dx=screenPxToMm(B.left−A.left)`) 주입 + 드래그 문단
+  `renderForDrag()`, `_clearTransientOverlay`에서 해제. **소비자 채널은 비걸침 전용** — 커밋된 걸침 프레임(선언
+  `data.crossPage`)만 컨트롤러(`engine.data.crossPage` 게이트)·엔진(`isTransientConsumer`에 `_data.crossPage == null`)
+  이중 배제로 span 경로(`_syncSpanForeignOverlays`)가 오버랩을 담당한다. 전환 중 프레임은 `data.crossPage` 미기입이라
+  소비자 채널(phantom 제거)이 유지된다(구분자로 `crossPageSpan` 오버라이드를 쓰면 전환 중까지 배제되어 B-46이 재발 —
+  회귀 수정). 검증: `scripts/verify-cross-page-drag-consumer.mjs`(9항목).
+  설계: `docs/CROSS_PAGE_DRAG_OVERLAY.md`.
 - **§22.24~22.28/22.32/22.35 (B-id 없음)** — 오버랩 필터 단일 루틴(`overlay-filter.ts`)·렌더 z `renderZIndex`
   단조 +1 통일·인코더 z 강제 제거(z 오염)·DOM `overlayElements` 게터 6종 dead 제거·DOM 렌더 경로 z-게이트 누락 →
   `PageEngine.refreshTextFrameOverlay` 단일 소스.
@@ -176,7 +188,7 @@ v1은 회전≠0에서 리사이즈 핸들 숨김·reparent 지원만 허용·in
 |---|---|---|
 | `C-n` | 걸침 6대 계약 (C-1~C-6) | `ENGINE.md` § 14.0 |
 | `D-n` | 걸침 결정 사항 (D-1~D-22) | `ENGINE.md` § 14 (b안/rev 7 교정 반영) |
-| `B-nn` | 걸침 결함·개선 (B-1~B-45) | 본 파일 § 1.3 |
+| `B-nn` | 걸침 결함·개선 (B-1~B-46) | 본 파일 § 1.3 |
 | `F-n` | rev 4~6 소스 정합 감사 결함 (F-1~F-14) | 본 파일 § 1.1 |
 | `R-n` | 걸침 리팩터링/구현 페이즈 (R0~R4·R1~R5) | 본 파일 § 1.2·1.4 |
 | `T-n` | 문서 레이아웃 트리거 (T1~T7) | `ENGINE.md` § 14.5 |

@@ -1453,6 +1453,7 @@ DocumentElement.layout() ④ _syncCrossPageDomState:
 - **논리 소유 면(역방향)**: 소유 면 ≠ 물리 부모인 스팬(좌향 드래그로 소유 면이 전환된 제스처 중 상태)은 `CrossPageSpanOverride.ownerPageIndex` 기준으로 쌍을 재배정하고, `FrameEngine`에 `_spanForeignOverlays`(논리 소유 면 오버레이 목록)를 주입한다. **`CrossPageSpanOverride.renderRect`는 항상 소유 면 로컬** — 걸침 유지·단일 면 수렴 양 분기 공통(오버랩 판정 좌표계가 소유 면 전환과 무관하게 정합). `_spanForeignOverlays`는 드래그 경로(`refreshForeignOverlayPreview`)와 커밋 경로(`_resolveCrossPage`) 양쪽에서 `_syncSpanForeignOverlays`로 재동기화되며, forward(소유 면 == 물리 부모) 복귀 시 `clearSpanForeignOverlays()`로 즉시 소거한다(stale 역방향 좌표 누수 방지).
 - **드래그 중 stale 위치 제외**: `draggedFrameIds` = transient 파생 + 커트롤러 등록(reparent transform 드래그 — 엔진 `_data` 좌표가 구 컨테이너 기준으로 stale)의 **합집합**. 형제/foreign 쌍 열거에서 제외하고, 커밋 레이아웃 전에 반드시 해제한다(커밋 프레임 오판정 방지). 스팬 프레임은 기하가 override로 라이브라 제외 대상이 아니다.
 - **제스처 중 foreign 프리뷰**: `_applySpanContentPreview`(move/resize 공용)가 `applyCrossPageSpan` 직후 `DocumentEngine.refreshForeignOverlayPreview()`를 호출한다 — 전체 `layout()` 없이 행 테이블 + 쌍 재열거 + 관여 면 갱신만 수행해 타 면 이미지 회피가 드래그 중에도 실시간 적용된다(G-6: 제스처 중 `DocumentEngine.layout()` 0회 유지).
+- **드래그 소비자 문맥 재스코프 (B-46)**: 크로스페이지 드래그 중 드래그 프레임 **자신**의 오버랩 판정은 물리 부모(A) 형제를 소비하면 안 되므로(소스 면 이미지가 phantom으로 잔류), `FrameEngine.setTransientConsumerOverlays`/`clearTransientConsumerOverlays`로 타깃(B) 형제를 소스(A) 로컬로 병진한 뷰(`TransientOverlay` 재사용)를 주입한다. `overlayElements`는 `isTransientConsumer` 분기로 물리 형제/foreign 대신 이 목록을 소비한다(스팬 reverse `_spanForeignOverlays`와 동일 미러링 — `_generation++`로 캐시 무효화). 드래그 종료/취소/드롭 시 반드시 해제(파생 상태 — 저장 비유출). 설계: `docs/CROSS_PAGE_DRAG_OVERLAY.md`.
 
 ### 14.9 인쇄 (WYSIWYP)
 
@@ -1475,7 +1476,7 @@ thread 엔진/자동 체인 스플리터는 **변경 금지** — 걸침 텍스�
 | `src/engine/bleed.ts` | `resolveEffectiveBleed`·`pairGutterMm`(뷰 거터 단일 소스 — § 14.1) |
 | `src/engine/document-engine.ts` | `_resolveCrossPage` 파이프라인·`_buildForeignOverlays`·`_syncSpanForeignOverlays`·`refreshForeignOverlayPreview`·`crossPagePrintSnippets` (§ 14.5·14.8·14.9) |
 | `src/engine/page-engine.ts` | `crossPageInbound` 레지스트리·`setForeignOverlays`·`refreshTextFrameOverlay`·printPostData 스팬 분리 (§ 14.8·14.9) |
-| `src/engine/frame-engine.ts` | `applyCrossPageSpan`·`_spanGridOptions`/`activeSpanGridOptions`·`renderZIndex`·`overlayElements` 게이트웨이·`_declaredTextGeometry` 가드·`_transientSizeOverride`·`_spanForeignOverlays`/`clearSpanForeignOverlays` (§ 14.7·14.8) |
+| `src/engine/frame-engine.ts` | `applyCrossPageSpan`·`_spanGridOptions`/`activeSpanGridOptions`·`renderZIndex`·`overlayElements` 게이트웨이·`_declaredTextGeometry` 가드·`_transientSizeOverride`·`_spanForeignOverlays`/`clearSpanForeignOverlays`·`_transientConsumerOverlays`/`setTransientConsumerOverlays`/`clearTransientConsumerOverlays` (§ 14.7·14.8) |
 | `src/engine/overlay-filter.ts` | `filterOverlayCandidates`·`getOverlayWrapMode` (§ 14.8) |
 | `src/engine/transient-overlay.ts` | foreign 합성 소스(캐스팅 선례 + `renderZIndex`/`childEngines` 위임) |
 | `src/edit/span-edit-context.ts` | 걸침 편집 공유 기하 문맥(컨트롤러측 — `EDITING_LAYOUT.md` § 13) |
