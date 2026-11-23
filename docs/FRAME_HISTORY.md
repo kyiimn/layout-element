@@ -101,7 +101,18 @@
   **뷰/물리 좌표 분리** — `pairGutterMm`·`RowGutters`(`buildRowGutters`·`viewXToPhysicalX`·`physicalXToViewX`·
   `pageViewLeftMm`) 신규, `resolveCrossPage(gutters?)`, `DocumentEngine.viewGutterEnabled`(DOM 호스트만 `true`),
   편집 브리지(px↔mm) 뷰 인식화, `resolvePageAtPoint` 거터 폴백, `lineIndexAt` `Math.round` 통일.
-  상세: `docs/span-view-geometry.md`(메인 리포지토리) — 저장/인코더/인쇄는 무갭 물리 유지.
+
+  **설계 이력** — 증상 ①~⑤: 일반→걸침 드래그 전환 시 크기 변형 · 걸침→소유 면 수렴(축소) 전환 불가 · 이동/리사이즈
+  드랍 원복 · 전환 Y 오착지 · 걸침 면 단(단란 경계) 미정렬. 재현 조건 `outputMode === 'pages'` && bleed > 0.
+  **근본 원인**: bleed 간격 커밋이 DOM 배치(`_layoutPageOrder`)에만 인접 면 거터를 추가하고 기하(`buildRowTable`)는
+  무갭을 유지 → 편집 px↔mm 브리지가 "DOM 실측 == 기하"를 단정해 거터가 모든 걸침 판정에 유입(오염 Δ = Σ 포인터
+  왼쪽 거터, 거터당 `bleedRight(좌) + bleedLeft(우)` 누적). **좌표 모델**: 물리 P(무갭 — 데이터·인코더·인쇄) / 뷰 V
+  (pages 간격 포함 — DOM 배치·편집 브리지·스팬 렌더·foreign overlay). 불변식 I-1(면-로컬 V ≡ P, 뷰는 면 사이만 밀어냄)
+  · I-2(`viewX = physX + cum[i]`) · I-3(거터 단조 폴딩 → 우측 면 i+1 귀속, 역전 없음) · I-4(Y축 무간격 + `lineIndexAt`
+  `Math.round` 통일) · I-5(프리뷰 ≡ 커밋). **설계 선택지**: 안1(테이블에 간격 포함 — `pageAtRowX` 구멍·인코더/인쇄 오염)
+  / 안2(면 간격 0 복원 — 시각 분리 포기) / **채택안(물리 테이블 유지 + 뷰 거터만 브리지·뷰 렌더에 주입)**.
+  **무변경 경로**: `buildRowTable`·인코더(`encodeSpan*`, `lineIndexAt` 제외)·`clampSpanMoveToRow`·`pageAtRowX`·
+  `crossPagePrintSnippets`·pdf-gen 전체 — `viewGutterEnabled` 기본 `false`(DOM 호스트만 `true`)로 무갭 물리 유지.
 - **§22.24~22.28/22.32/22.35 (B-id 없음)** — 오버랩 필터 단일 루틴(`overlay-filter.ts`)·렌더 z `renderZIndex`
   단조 +1 통일·인코더 z 강제 제거(z 오염)·DOM `overlayElements` 게터 6종 dead 제거·DOM 렌더 경로 z-게이트 누락 →
   `PageEngine.refreshTextFrameOverlay` 단일 소스.

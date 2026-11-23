@@ -83,7 +83,7 @@ export class DocumentEngine {
   private _crossPageSpan = false;
 
   /**
-   * 뷰 거터 활성 플래그 (span-view-geometry.md §2.2·§4.2c).
+   * 뷰 거터 활성 플래그 (ENGINE.md §14).
    *
    * DOM 편집 호스트(`LayoutDocumentElement`)만 `true`로 켜며, Node/pdf-gen 인쇄
    * 경로는 기본 `false`(무갭 물리)를 유지한다. `true`일 때 스팬 렌더

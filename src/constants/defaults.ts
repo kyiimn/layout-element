@@ -274,7 +274,7 @@ export const SPREAD_BACKDROP_BOX_SHADOW = '0 0 1px #000000, 4px 4px 24px #000000
 export const Z_INDEX_BLEED_GUIDE = 0;
 
 /**
- * bleed 가이드 경계선 스타일 (docs/bleed-and-spread-output.md §4.3 — InDesign식).
+ * bleed 가이드 경계선 스타일 (docs/ENGINE.md §18.4 — InDesign식).
  *
  * InDesign 스프레드 뷰와 동일하게 **바깥 변에만** bleed 경계선(점선)과 trim 경계선
  * (실선)을 그린다. 내부(거터) 변은 표시용 유효 bleed가 0이므로 선을 그리지 않는다

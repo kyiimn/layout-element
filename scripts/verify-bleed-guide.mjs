@@ -1,5 +1,5 @@
 /**
- * bleed 가이드·containment·페이지 위치 불변 브라우저 검증 (docs/bleed-and-spread-output.md §8).
+ * bleed 가이드·containment·페이지 위치 불변 브라우저 검증 (docs/ENGINE.md §18).
  *
  * `examples/bleed-verify.html`을 띄워 다음을 검증한다:
  *  - T2 위치 불변 — bleed 도입 전후 페이지 루트 rect 동일

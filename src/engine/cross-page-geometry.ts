@@ -59,7 +59,7 @@ export interface RowPageEntry {
   row: number;
   /** 행 내 슬롯 위치(0 .. spread-1) */
   pos: number;
-  /** 물리 행-로컬 좌측. `_layoutPageOrder`의 뷰 colStarts에서 누적 거터(`buildRowGutters`)를 뺀 값 — span-view-geometry.md §2.2 */
+  /** 물리 행-로컬 좌측. `_layoutPageOrder`의 뷰 colStarts에서 누적 거터(`buildRowGutters`)를 뺀 값 — ENGINE.md §14 */
   leftMm: number;
   /** 행 내 상단 오프셋 — 행 내 상단 정렬이므로 항상 0 */
   topMm: number;

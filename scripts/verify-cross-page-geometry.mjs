@@ -789,7 +789,7 @@ console.log('18. docMeta 스타일 정규화 패리티 — undefined ≡ {} (B-3
   check('resolveCrossPage undefined 스타일 ≡ {} 스타일 (해석 기하 동일)', resStrip(resUndef) === resStrip(resEmpty), `undef=${resStrip(resUndef)?.length ?? 0}B empty=${resStrip(resEmpty)?.length ?? 0}B`);
 }
 
-// 19. 뷰/물리 거터 정합 (span-view-geometry.md §6.2)
+// 19. 뷰/물리 거터 정합 (ENGINE.md §14)
 {
   console.log('19. 뷰 거터 좌표 변환·왕복 불변');
   const p1 = { ...page(1, 6, 3, 10), bleedRight: 3 };

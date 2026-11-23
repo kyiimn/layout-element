@@ -1,5 +1,5 @@
 /**
- * pages 모드 bleed 뷰 거터 하의 걸침 편집 정합 브라우저 검증 (span-view-geometry.md §6.3).
+ * pages 모드 bleed 뷰 거터 하의 걸침 편집 정합 브라우저 검증 (docs/ENGINE.md §14).
  *
  * `pages` 출력 모드 + bleed > 0 문서에서 실제 마우스 이벤트로 다음을 단언한다:
  *  ① 일반(static) 프레임 드래그 → 걸침 전환(크기·총단수 불변) / absolute 삽입 걸침
