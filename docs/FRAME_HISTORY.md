@@ -132,7 +132,7 @@
   3. **복귀 소실 방지**: 가드로 스킵된 프레임의 stale 소비자 채널을 `_clearConsumerForFrame`으로 즉시 해제 — 바깥
      분기→스팬 프리뷰 전환 시 소비자 채널이 `_transientConsumerFrames`에서 빠져 드랍 시에도 해제되지 않아 오버랩이
      소실되는 회귀 방지.
-  검증: `scripts/verify-cross-page-drag-consumer.mjs`. 설계: `docs/CROSS_PAGE_DRAG_OVERLAY.md`.
+  검증: `scripts/verify-cross-page-drag-consumer.mjs`.
 - **§22.24~22.28/22.32/22.35 (B-id 없음)** — 오버랩 필터 단일 루틴(`overlay-filter.ts`)·렌더 z `renderZIndex`
   단조 +1 통일·인코더 z 강제 제거(z 오염)·DOM `overlayElements` 게터 6종 dead 제거·DOM 렌더 경로 z-게이트 누락 →
   `PageEngine.refreshTextFrameOverlay` 단일 소스.
