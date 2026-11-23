@@ -1,4 +1,4 @@
-import { PARKED_PAGE_ATTR, SPREAD_BACKDROP_ATTR, SPREAD_BACKDROP_BOX_SHADOW, SPREAD_ROW_GAP_MM, Z_INDEX_THREAD_CONNECTOR } from "@/constants";
+import { PARKED_PAGE_ATTR, SPREAD_BACKDROP_ATTR, SPREAD_BACKDROP_BOX_SHADOW, SPREAD_ROW_GAP_MM, BLEED_GUIDE_CUT_BORDER, Z_INDEX_THREAD_CONNECTOR } from "@/constants";
 import { arrowPoints } from "@/utils/thread-connector";
 import { DocumentData, PageData, ParagraphStyle, TextStyle, StoryData, NamedStyles, CMYKColorSet } from "@/types";
 import { normalizeDocumentData } from "@/types";
@@ -26,6 +26,18 @@ type CollectedPageEntry = {
   pageNumber: number | undefined;
   element: LayoutPageElement;
   parked: boolean;
+};
+
+/** 스프레드(행) 종이 블럭 경계 — trim에 bleed padding을 더한 값 (문서 좌표 mm). */
+type SpreadBackdropBounds = {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  bleedTop: number;
+  bleedRight: number;
+  bleedBottom: number;
+  bleedLeft: number;
 };
 
 /**
@@ -102,6 +114,9 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   private _outputMode: 'pages' | 'spreads' | undefined = undefined;
   private _pageStart: 'left' | 'right' = 'right';
   private _spreadPages: number = 1;
+
+  /** 스프레드(행) 종이 블럭 경계 스냅샷 — `bleedGuideVisible` 토글 시 재동기화용. */
+  private _spreadBackdrops: ReadonlyMap<number, SpreadBackdropBounds> = new Map();
 
   private _paragraphStyle: ParagraphStyle = {};
   private _textStyle: TextStyle = {};
@@ -841,7 +856,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
 
     interface Placed extends CollectedPageEntry { left: number; top: number; }
     const placed: Placed[] = [];
-    const rowBackdrops = new Map<number, { top: number; height: number; width: number }>();
+    const rowBackdrops = new Map<number, SpreadBackdropBounds>();
     let totalW = 0;
     // pages(면 단위) 모드: 각 면이 trim+bleed 별도 PDF 페이지가 되므로, 편집 화면에서
     // 인접 두 면 사이에 bleed 영역(간격)을 띄운다 — 걸침 프레임이 실제 PDF에서 각 면의
@@ -876,7 +891,24 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         }
       }
       totalW = Math.max(totalW, acc);
-      rowBackdrops.set(row, { top: rows.get(row)!.top, height: rows.get(row)!.height, width: acc });
+      // bleed padding — 스프레드(종이) 블럭에 bleed를 안쪽으로 담는다(§18.4).
+      // 각 변은 행 내 면의 최대 bleed를 취해 비대칭 bleed도 한 장으로 수용한다.
+      const byPos = [...rowSlots].sort((a, b) => posOfSlot(a.slot) - posOfSlot(b.slot));
+      const bleedLeft = byPos[0]?.en.element.bleedLeft || 0;
+      const bleedRight = byPos[byPos.length - 1]?.en.element.bleedRight || 0;
+      const bleedTop = byPos.reduce((mx, s) => Math.max(mx, s.en.element.bleedTop || 0), 0);
+      const bleedBottom = byPos.reduce((mx, s) => Math.max(mx, s.en.element.bleedBottom || 0), 0);
+      const leftMm = byPos[0] ? colStarts[gridColOf(byPos[0])] : 0;
+      rowBackdrops.set(row, {
+        left: leftMm - bleedLeft,
+        top: rows.get(row)!.top - bleedTop,
+        width: acc - leftMm + bleedLeft + bleedRight,
+        height: rows.get(row)!.height + bleedTop + bleedBottom,
+        bleedTop,
+        bleedRight,
+        bleedBottom,
+        bleedLeft,
+      });
       for (const s of rowSlots) {
         placed.push({ ...s.en, left: colStarts[gridColOf(s)]!, top: rows.get(row)!.top });
       }
@@ -917,23 +949,23 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       hostStyle.height = `${totalH}mm`;
       dirty = true;
     }
-    this._syncSpreadBackdrops(rowBackdrops);
+    this._spreadBackdrops = rowBackdrops;
+    this._syncSpreadBackdrops();
     if (dirty) this._applyStyle();
   }
 
   /**
    * 스프레드(행)별 backdrop div를 shadow root에 맞춘다 — 행 전체를 덮는
-   * 투명 사각형에 box-shadow를 주어 스프레드 단위 종이 그림자를 만든다.
+   * 투명 사각형에 box-shadow를 주어 스프레드 단위 종이 그림자를 만들고, bleed가
+   * 있으면 trim에 bleed padding을 더한 바깥 경계에 재단 점선을 그린다(§18.4).
    *
    * backdrop 컨테이너는 `<slot>` 앞(트리 순서)에 두어 슬롯에 투영된 불투명
    * 페이지들보다 아래에 페인트된다 — 그림자는 행 내부 페이지 경계에 번지지
    * 않고 스프레드 외곽에만 나타난다. `pointer-events: none`이므로 히트테스트
    * 경로에도 관여하지 않는다. shadow root 소속이라 light DOM childNodes
    * 수집(`items`·`_collectPagesData`)·엔진·printPostData 모두 영향 없다.
-   *
-   * @param bounds - 행 인덱스별 backdrop 경계 (문서 좌표 mm)
    */
-  private _syncSpreadBackdrops(bounds: ReadonlyMap<number, { top: number; height: number; width: number }>): void {
+  private _syncSpreadBackdrops(): void {
     if (!this.isConnected) return;
     const root = this._shadowRoot;
     let container = root.querySelector<HTMLDivElement>(`div[${SPREAD_BACKDROP_ATTR}]`);
@@ -942,6 +974,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       container.setAttribute(SPREAD_BACKDROP_ATTR, '');
       root.insertBefore(container, root.querySelector('slot'));
     }
+    const bounds = this._spreadBackdrops;
     const keys = [...bounds.keys()].sort((a, b) => a - b);
     while (container.children.length > keys.length) container.lastChild?.remove();
     keys.forEach((key, i) => {
@@ -949,15 +982,22 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       if (!el) {
         el = document.createElement('div');
         el.style.position = 'absolute';
+        el.style.boxSizing = 'border-box';
         el.style.pointerEvents = 'none';
         el.style.boxShadow = SPREAD_BACKDROP_BOX_SHADOW;
         container.appendChild(el);
       }
       const b = bounds.get(key)!;
-      el.style.left = '0mm';
+      el.style.left = `${b.left}mm`;
       el.style.top = `${b.top}mm`;
       el.style.width = `${b.width}mm`;
       el.style.height = `${b.height}mm`;
+      // bleed(재단 점선) 경계 — bleedGuideVisible일 때만 스프레드 바깥 경계에 그린다.
+      const show = this._bleedGuideVisible;
+      el.style.borderTop = show && b.bleedTop > 0 ? BLEED_GUIDE_CUT_BORDER : '0 none';
+      el.style.borderRight = show && b.bleedRight > 0 ? BLEED_GUIDE_CUT_BORDER : '0 none';
+      el.style.borderBottom = show && b.bleedBottom > 0 ? BLEED_GUIDE_CUT_BORDER : '0 none';
+      el.style.borderLeft = show && b.bleedLeft > 0 ? BLEED_GUIDE_CUT_BORDER : '0 none';
     });
   }
 
@@ -1822,6 +1862,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     for (const page of this.items) {
       page.bleedGuideVisible = value;
     }
+    this._syncSpreadBackdrops();
   }
 
   /**

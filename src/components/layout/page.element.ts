@@ -1,4 +1,4 @@
-import { Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_CONNECTOR, Z_INDEX_LOCKUP_BOX, Z_INDEX_BLEED_GUIDE, BLEED_GUIDE_CUT_BORDER, BLEED_GUIDE_TRIM_BORDER, PARKED_PAGE_ATTR } from "@/constants";
+import { Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_CONNECTOR, Z_INDEX_LOCKUP_BOX, Z_INDEX_BLEED_GUIDE, BLEED_GUIDE_TRIM_BORDER, PARKED_PAGE_ATTR } from "@/constants";
 import { PageData, ParagraphStyle, TextStyle, FrameData, Font, CMYKColorSet, StoryData } from "@/types";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutTextFrameElement } from "./text-frame.element";
@@ -131,8 +131,8 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   /** bleed 가이드 라인 표시 토글 (기본 false — 콘텐츠 표시는 별개). */
   private _bleedGuideVisible = false;
 
-  /** bleed 가이드 레이어 요소 (trim+bleed 경계 라인, pointer-events none). */
-  private _bleedGuideEl: HTMLDivElement | null = null;
+  /** bleed trim(재단 실선) 경계 레이어 요소 (pointer-events none). */
+  private _bleedTrimEl: HTMLDivElement | null = null;
 
   /** `data` 세터에서 자식을 재구축할 때 observer 중복 트리거를 방지하는 플래그. */
   private _rebuildingChildren = false;
@@ -328,60 +328,43 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   }
 
   /**
-   * bleed 가이드 레이어(trim·bleed 경계 라인)를 렌더링한다 (§4.3).
+   * bleed trim(재단 실선) 경계 라인을 렌더링한다 (§4.3).
    *
    * bleed가 전부 0이거나 `bleedGuideVisible`이 false면 요소를 제거한다.
-   * 라인만 그린다(채움 금지): bleed 바깥 경계는 점선, trim 경계는 실선.
-   * guide-column 선례대로 `pointer-events: none` + 배경 레벨 z-index다.
+   * bleed 바깥(재단 점선) 경계는 스프레드 단위로 문서 요소가 그리므로, 페이지는
+   * **trim 실선만** 면 단위로 그린다. guide-column 선례대로 `pointer-events: none`
+   * + 배경 레벨 z-index다.
    */
   private _renderBleedGuide(): void {
     const b = this._displayBleed();
     const active = b.top > 0 || b.right > 0 || b.bottom > 0 || b.left > 0;
     if (!active || !this._bleedGuideVisible || !this._root) {
-      if (this._bleedGuideEl) {
-        this._bleedGuideEl.remove();
-        this._bleedGuideEl = null;
+      if (this._bleedTrimEl) {
+        this._bleedTrimEl.remove();
+        this._bleedTrimEl = null;
       }
       return;
     }
 
-    if (!this._bleedGuideEl) {
-      this._bleedGuideEl = document.createElement('div');
-      this._bleedGuideEl.setAttribute('data-bleed-guide', '');
-      this._bleedGuideEl.style.cssText = [
+    if (!this._bleedTrimEl) {
+      this._bleedTrimEl = document.createElement('div');
+      this._bleedTrimEl.setAttribute('data-bleed-trim', '');
+      this._bleedTrimEl.style.cssText = [
         'position: absolute',
         'box-sizing: border-box',
         'background: transparent',
         'pointer-events: none',
         `z-index: ${Z_INDEX_BLEED_GUIDE}`,
       ].join(';');
-      const trimEl = document.createElement('div');
-      trimEl.style.cssText = [
-        'position: absolute',
-        'box-sizing: border-box',
-        'background: transparent',
-        'pointer-events: none',
-      ].join(';');
-      this._bleedGuideEl.appendChild(trimEl);
       const slot = this._root.querySelector('slot');
-      this._root.insertBefore(this._bleedGuideEl, slot);
+      this._root.insertBefore(this._bleedTrimEl, slot);
     }
 
-    const el = this._bleedGuideEl;
-    const trimEl = el.firstElementChild as HTMLDivElement;
-    // InDesign식 — 바깥 변에만 bleed 경계선/재단선을 그린다. 내부(거터) 변은
-    // 표시용 유효 bleed가 0이므로 선이 그려지지 않는다(편집 중 내부 bleed 미표시).
-    el.style.left = `${-b.left}mm`;
-    el.style.top = `${-b.top}mm`;
-    el.style.width = `${this._width + b.left + b.right}mm`;
-    el.style.height = `${this._height + b.top + b.bottom}mm`;
-    el.style.borderTop = b.top > 0 ? BLEED_GUIDE_CUT_BORDER : '0 none';
-    el.style.borderRight = b.right > 0 ? BLEED_GUIDE_CUT_BORDER : '0 none';
-    el.style.borderBottom = b.bottom > 0 ? BLEED_GUIDE_CUT_BORDER : '0 none';
-    el.style.borderLeft = b.left > 0 ? BLEED_GUIDE_CUT_BORDER : '0 none';
-
-    trimEl.style.left = `${b.left}mm`;
-    trimEl.style.top = `${b.top}mm`;
+    const trimEl = this._bleedTrimEl;
+    // InDesign식 — 바깥 변에만 trim 경계선을 그린다. spreads 모드의 접힘(내부) 변은
+    // 표시용 유효 bleed가 0이므로 선이 그려지지 않는다(접힘은 재단하지 않음).
+    trimEl.style.left = '0mm';
+    trimEl.style.top = '0mm';
     trimEl.style.width = `${this._width}mm`;
     trimEl.style.height = `${this._height}mm`;
     trimEl.style.borderTop = b.top > 0 ? BLEED_GUIDE_TRIM_BORDER : '0 none';

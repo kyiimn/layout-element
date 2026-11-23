@@ -4,7 +4,7 @@
  * `examples/bleed-verify.html`을 띄워 다음을 검증한다:
  *  - T2 위치 불변 — bleed 도입 전후 페이지 루트 rect 동일
  *  - §4.2 containment 완화 — bleed 0이면 `layout paint style`, bleed > 0이면 `style`
- *  - §4.3 가이드 — bleed > 0 + 안내선 on일 때만 `[data-bleed-guide]` 존재
+ *  - §4.3 가이드 — bleed > 0 + 안내선 on일 때만 `[data-bleed-trim]` 존재
  *  - §4.3/§4.4 토글 — off면 가이드만 숨고 containment(`style`)는 유지 (T3)
  *
  * 실행: npx tsx scripts/verify-bleed-guide.mjs
@@ -106,7 +106,7 @@ try {
   const state = () => page.evaluate(() => {
     const pageEl = document.getElementById('doc').querySelector('x-layout-page');
     const root = pageEl.shadowRoot.querySelector('div');
-    const guide = pageEl.shadowRoot.querySelector('[data-bleed-guide]');
+    const guide = pageEl.shadowRoot.querySelector('[data-bleed-trim]');
     const rect = pageEl.getBoundingClientRect();
     return {
       contain: getComputedStyle(root).contain,
@@ -191,23 +191,31 @@ try {
   check('S11 — 페이지 bleed round-trip 보존', roundtrip.pageBleedAfter === 3);
   check('S11 — 명시 pages 보존', roundtrip.modeAfterPages === 'pages');
 
-  // pages(면 단위) 2면 스프레드 — 각 면이 별도 PDF 페이지이므로 4면 전부 bleed
-  // 점선을 그린다(인접 변도 bleed 경계 — §18.4).
+  // bleed 점선(재단)은 스프레드(종이) 단위, trim 실선(재단 경계)은 면 단위(§18.4).
   const bindState = () => page.evaluate(() => {
     const docEl = document.getElementById('bind-doc');
     const pages = [...docEl.querySelectorAll('x-layout-page')];
-    const read = (el) => {
-      const guide = el.shadowRoot.querySelector('[data-bleed-guide]');
-      const cs = getComputedStyle(guide);
-      return { left: cs.borderLeftStyle, right: cs.borderRightStyle };
+    const readTrim = (el) => {
+      const trim = el.shadowRoot.querySelector('[data-bleed-trim]');
+      const cs = getComputedStyle(trim);
+      return { top: cs.borderTopStyle, right: cs.borderRightStyle, bottom: cs.borderBottomStyle, left: cs.borderLeftStyle };
     };
-    return { p1: read(pages[0]), p2: read(pages[1]) };
+    const container = docEl.shadowRoot.querySelector('[data-spread-backdrops]');
+    const backdrop = container?.firstElementChild;
+    const bcs = backdrop ? getComputedStyle(backdrop) : null;
+    return {
+      p1: readTrim(pages[0]),
+      p2: readTrim(pages[1]),
+      backdrop: { top: bcs?.borderTopStyle, right: bcs?.borderRightStyle, bottom: bcs?.borderBottomStyle, left: bcs?.borderLeftStyle },
+    };
   });
   const bind = await bindState();
-  check('재단 바깥(좌) 변 점선 — p1 좌측 dashed', bind.p1.left === 'dashed');
-  check('인접(우) 변 점선 — p1 우측 dashed', bind.p1.right === 'dashed');
-  check('인접(좌) 변 점선 — p2 좌측 dashed', bind.p2.left === 'dashed');
-  check('재단 바깥(우) 변 점선 — p2 우측 dashed', bind.p2.right === 'dashed');
+  check('pages 모드 스프레드 bleed 점선 4면 — top', bind.backdrop.top === 'dashed');
+  check('pages 모드 스프레드 bleed 점선 4면 — right', bind.backdrop.right === 'dashed');
+  check('pages 모드 스프레드 bleed 점선 4면 — bottom', bind.backdrop.bottom === 'dashed');
+  check('pages 모드 스프레드 bleed 점선 4면 — left', bind.backdrop.left === 'dashed');
+  check('pages 모드 면 trim 실선 4면 — p1', bind.p1.top === 'solid' && bind.p1.right === 'solid' && bind.p1.bottom === 'solid' && bind.p1.left === 'solid');
+  check('pages 모드 면 trim 실선 4면 — p2', bind.p2.top === 'solid' && bind.p2.right === 'solid' && bind.p2.bottom === 'solid' && bind.p2.left === 'solid');
 
   // pages(면 단위) 모드: 면 사이에 bleed 영역 간격(2×bleed)을 띄운다.
   const gapState = () => page.evaluate(() => {
@@ -229,12 +237,13 @@ try {
   const gapSpreads = await gapState();
   check('spreads 모드 간격 = 0 (인접)', Math.abs(gapSpreads.gapMm) < 0.3);
 
-  // spreads 모드는 접힘이므로 인접(내부) 변 bleed를 표시에서 제외한다(§18.2).
+  // spreads 모드는 접힘이므로 면 trim 실선을 접힘 변에서 제외한다(§18.2).
+  // 스프레드 bleed 점선(바깥 4면)은 그대로 유지된다.
   const bindSpreads = await bindState();
-  check('spreads 모드 접힘(우) 변 가이드 없음 — p1 우측 none', bindSpreads.p1.right === 'none');
-  check('spreads 모드 접힘(좌) 변 가이드 없음 — p2 좌측 none', bindSpreads.p2.left === 'none');
-  check('spreads 모드 바깥(좌) 변 점선 — p1 좌측 dashed', bindSpreads.p1.left === 'dashed');
-  check('spreads 모드 바깥(우) 변 점선 — p2 우측 dashed', bindSpreads.p2.right === 'dashed');
+  check('spreads 모드 면 trim — 접힘(우) 변 없음', bindSpreads.p1.right === 'none');
+  check('spreads 모드 면 trim — 접힘(좌) 변 없음', bindSpreads.p2.left === 'none');
+  check('spreads 모드 면 trim — 바깥 변 실선', bindSpreads.p1.left === 'solid' && bindSpreads.p2.right === 'solid');
+  check('spreads 모드 스프레드 bleed 점선 4면', bindSpreads.backdrop.top === 'dashed' && bindSpreads.backdrop.right === 'dashed' && bindSpreads.backdrop.bottom === 'dashed' && bindSpreads.backdrop.left === 'dashed');
 
   // pages로 원복 — 이후 체크 영향 방지.
   await page.evaluate(() => {
