@@ -1,5 +1,6 @@
 import { CMYKColorSet, NamedStyles, ParagraphStyle, TextStyle } from "../style";
 import { FrameData } from "./frame.type";
+import type { MasterPageData, PageVariableContext } from "./master-page.type";
 import { PageData } from "./page.type";
 import { StoryData } from "./thread.type";
 
@@ -215,6 +216,17 @@ export type DocumentData = {
    */
   colors?: CMYKColorSet;
 
+  /** 마스터 페이지 레지스트리. omit-when-empty */
+  masters?: MasterPageData[];
+
+  /** 새 페이지 추가 시 기본 적용할 마스터 ID (`masters[].id`). omit-when-undefined */
+  defaultMasterId?: string;
+
+  /**
+   * @internal 런타임 전용 — 마스터 편집 뷰에서 변수 토큰(`pageNumber`, `pageCount`, `sectionName`)을
+   * 마스터 접두사(`'A'`) 및 `'<섹션 이름>'`으로 표시하기 위한 문맥 오버라이드. 직렬화 금지.
+   */
+  _masterVariableContext?: PageVariableContext;
 };
 
 /** lockup 검증 중 수집한 프레임 위치 정보 (부모·조상 체인). */
@@ -325,6 +337,148 @@ function normalizeOutputMode(raw: unknown): 'pages' | 'spreads' | undefined {
   return undefined;
 }
 
+function stripProjectedFrames(children: FrameData[] | undefined): FrameData[] | undefined {
+  if (!Array.isArray(children) || children.length === 0) return children;
+  let changed = false;
+  const result: FrameData[] = [];
+  for (const frame of children) {
+    if (frame._masterProjected === true) {
+      changed = true;
+      continue;
+    }
+    if (Array.isArray(frame.children)) {
+      const nextNested = stripProjectedFrames(frame.children);
+      if (nextNested !== frame.children) {
+        changed = true;
+        result.push({ ...frame, children: nextNested });
+        continue;
+      }
+    }
+    result.push(frame);
+  }
+  return changed ? result : children;
+}
+
+function normalizePageMasterFields(
+  page: PageData,
+  validMasterIds: ReadonlySet<string>,
+): PageData {
+  const hasMasterKey =
+    'masterId' in page ||
+    'overriddenMasterFrameIds' in page ||
+    'sectionName' in page;
+  const strippedChildren = stripProjectedFrames(page.children);
+  const childrenChanged = strippedChildren !== page.children;
+
+  if (!hasMasterKey && !childrenChanged) {
+    return page;
+  }
+
+  const next: PageData = { ...page };
+  if (childrenChanged) {
+    next.children = strippedChildren;
+  }
+
+  if (typeof next.masterId !== 'string' || next.masterId.length === 0 || !validMasterIds.has(next.masterId)) {
+    delete next.masterId;
+  }
+
+  if (Array.isArray(next.overriddenMasterFrameIds)) {
+    const deduped = Array.from(
+      new Set(next.overriddenMasterFrameIds.filter((id): id is string => typeof id === 'string' && id.length > 0)),
+    );
+    if (deduped.length > 0) {
+      next.overriddenMasterFrameIds = deduped;
+    } else {
+      delete next.overriddenMasterFrameIds;
+    }
+  } else {
+    delete next.overriddenMasterFrameIds;
+  }
+
+  if (typeof next.sectionName === 'string' && next.sectionName.trim().length > 0) {
+    next.sectionName = next.sectionName.trim();
+  } else {
+    delete next.sectionName;
+  }
+
+  return next;
+}
+
+function normalizeMasters(raw: unknown): MasterPageData[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+
+  const seenIds = new Set<string>();
+  const validMasters: MasterPageData[] = [];
+
+  for (const entry of raw) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const candidate = entry as Partial<MasterPageData>;
+    if (
+      typeof candidate.id !== 'string' || candidate.id.length === 0 ||
+      typeof candidate.prefix !== 'string' || candidate.prefix.length === 0 ||
+      typeof candidate.name !== 'string' || candidate.name.length === 0 ||
+      !Array.isArray(candidate.pages) || candidate.pages.length === 0
+    ) {
+      continue;
+    }
+    if (seenIds.has(candidate.id)) continue;
+    seenIds.add(candidate.id);
+
+    const normalizedPages = candidate.pages.map((slot) => {
+      const { bleedTop: _bt, bleedRight: _br, bleedBottom: _bb, bleedLeft: _bl, ...restSlot } = slot;
+      const withBleed: PageData = { ...restSlot, ...normalizeBleedQuad(slot) };
+      return normalizePageMasterFields(withBleed, new Set());
+    });
+
+    const masterCopy: MasterPageData = {
+      id: candidate.id,
+      prefix: candidate.prefix,
+      name: candidate.name,
+      ...(typeof candidate.basedOnMasterId === 'string' && candidate.basedOnMasterId.length > 0 && {
+        basedOnMasterId: candidate.basedOnMasterId,
+      }),
+      pages: normalizedPages,
+    };
+
+    if (candidate.lockups !== undefined) {
+      const { lockups, rewrittenFrames } = normalizeLockupRegistry(candidate.lockups, masterCopy.pages);
+      if (lockups.length > 0) {
+        masterCopy.lockups = lockups;
+        masterCopy.pages = rewritePages(masterCopy.pages, rewrittenFrames);
+      }
+    }
+
+    validMasters.push(masterCopy);
+  }
+
+  if (validMasters.length === 0) return undefined;
+
+  const byId = new Map(validMasters.map((m) => [m.id, m]));
+  for (const master of validMasters) {
+    if (master.basedOnMasterId === undefined) continue;
+    if (master.basedOnMasterId === master.id || !byId.has(master.basedOnMasterId)) {
+      console.warn(`[master-page] circular or invalid basedOnMasterId "${master.basedOnMasterId}" on master "${master.id}" — cleared`);
+      delete master.basedOnMasterId;
+      continue;
+    }
+    // 사이클 검사: master → parent → ...
+    const visited = new Set<string>([master.id]);
+    let currId: string | undefined = master.basedOnMasterId;
+    while (currId !== undefined) {
+      if (visited.has(currId)) {
+        console.warn(`[master-page] circular or invalid basedOnMasterId "${master.basedOnMasterId}" on master "${master.id}" — cleared`);
+        delete master.basedOnMasterId;
+        break;
+      }
+      visited.add(currId);
+      currId = byId.get(currId)?.basedOnMasterId;
+    }
+  }
+
+  return validMasters;
+}
+
 /**
  * 문서 데이터를 신형(페이지 모델)으로 정규화한다.
  *
@@ -413,15 +567,28 @@ export function normalizeDocumentData(raw: DocumentData): Required<Pick<Document
   if (normalizedMode !== undefined) base.outputMode = normalizedMode;
   else delete base.outputMode;
 
-  // 페이지 단위 bleed 정규화 (§3.1·§3.2) — 문서 최상위 bleed와 동일한
-  // omit-when-zero·음수/비숫자 소거를 각 면에 적용한다. bleed 없는 페이지는
+  const normalizedMasters = normalizeMasters(raw.masters);
+  if (normalizedMasters !== undefined) base.masters = normalizedMasters;
+  else delete base.masters;
+
+  const validMasterIds = new Set((normalizedMasters ?? []).map((m) => m.id));
+  if (typeof base.defaultMasterId !== 'string' || !validMasterIds.has(base.defaultMasterId)) {
+    delete base.defaultMasterId;
+  }
+  if ('_masterVariableContext' in base) {
+    delete base._masterVariableContext;
+  }
+
+  // 페이지 단위 bleed 및 마스터 필드 정규화 (§3.1·§3.2) — 문서 최상위 bleed와 동일한
+  // omit-when-zero·음수/비숫자 소거를 각 면에 적용한다. bleed/마스터 없는 페이지는
   // 키를 추가하지 않아 byte-identity를 유지한다.
   base.pages = base.pages.map((page) => {
     // bleed 키를 먼저 구조분해로 제거한 뒤 정규화 결과만 재조립한다.
     // `{...page, ...bleed}`는 normalizeBleedQuad가 생략한 0/음수 키를 page에
     // 잔존시키므로(M-3-1), omit-when-zero 계약을 보장할 수 없다.
     const { bleedTop: _bt, bleedRight: _br, bleedBottom: _bb, bleedLeft: _bl, ...restPage } = page;
-    return { ...restPage, ...normalizeBleedQuad(page) };
+    const withBleed: PageData = { ...restPage, ...normalizeBleedQuad(page) };
+    return normalizePageMasterFields(withBleed, validMasterIds);
   });
 
   const pages = base.pages;

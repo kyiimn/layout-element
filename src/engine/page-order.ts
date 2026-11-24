@@ -49,3 +49,26 @@ export const resolvePageEffectiveNumbers = (
     return requested;
   });
 };
+
+/**
+ * 페이지 배열에서 각 페이지의 유효 섹션 이름(전방 상속)을 해석한다.
+ *
+ * 규칙:
+ * 1. 문서 배열 순서대로 순회하며 `currentSection = ''`에서 시작한다.
+ * 2. 페이지에 비어 있지 않은 `sectionName`이 지정되어 있으면 `currentSection = page.sectionName.trim()`으로 갱신한다.
+ * 3. 이후 `sectionName`이 미지정(`undefined`)인 페이지들은 직전 `currentSection`을 그대로 상속한다.
+ *
+ * @param pages - `{ id, sectionName? }` 배열 (문서 배열 순서)
+ * @returns 입력과 같은 순서·길이의 유효 섹션 이름 배열 (미지정 구간은 `''`)
+ */
+export const resolvePageEffectiveSections = (
+  pages: ReadonlyArray<{ id: string; sectionName?: string }>,
+): string[] => {
+  let current = '';
+  return pages.map((page) => {
+    if (typeof page.sectionName === 'string' && page.sectionName.trim().length > 0) {
+      current = page.sectionName.trim();
+    }
+    return current;
+  });
+};

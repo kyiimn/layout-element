@@ -278,6 +278,28 @@ export type FrameData = {
    */
   crossPage?: CrossPageDescriptor;
 
+  /**
+   * 마스터 프레임 스태킹 레이어.
+   * - `'underlay'`(기본값, 생략): 일반 페이지 프레임 아래(바탕)에 배치
+   * - `'overlay'`: 일반 페이지 프레임 위(전면)에 배치 (배경 이미지 위에 찍히는 쪽번호·머리글용)
+   * omit-when-underlay (`'overlay'`일 때만 직렬화).
+   */
+  masterLayer?: 'underlay' | 'overlay';
+
+  /**
+   * 마스터에서 일반 페이지로 Override(잠금 해제)되어 실체화된 프레임이거나
+   * 런타임 투영된 프레임일 때, 원본 마스터 프레임의 `id`를 가리킨다.
+   * omit-when-undefined.
+   */
+  masterOriginId?: string;
+
+  /**
+   * @internal 런타임 전용 플래그 — `MasterResolver`가 일반 페이지에 마스터 프레임을
+   * 투영할 때만 `true`로 설정한다. `PageEngine.extractData` 및 DOM `_rawData()`에서
+   * 이 플래그가 `true`인 프레임은 저장 데이터에서 제외된다. 직렬화 금지.
+   */
+  _masterProjected?: boolean;
+
   /** 자식 요소들. 복수의 중첩 프레임이거나 단일 컨텐츠(문단, 텍스트, 이미지, 테이블)이다. */
   children?: FrameData[] | TextFrameData | TextData | ImageData | TableData;
 };

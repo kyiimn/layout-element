@@ -1,4 +1,4 @@
-import type { NamedStyleDefinition, ParagraphBlockStyle, TextInlineStyle, TextInlineData, TextStyle } from "@/types";
+import type { NamedStyleDefinition, ParagraphBlockStyle, TextInlineStyle, TextInlineData, TextStyle, TextVariableKind } from "@/types";
 import {
   cleanParagraphBlockStyle,
   normalizeParagraphBlocks,
@@ -18,6 +18,8 @@ export type RunEntry = {
   style: TextInlineStyle | undefined;
   /** 이 런이 참조하는 문자 스타일 이름 (`type === 'character'`). omit-when-undefined */
   characterStyleName?: string;
+  /** 동적 변수 토큰 종류. 지정된 런은 인접 런과 절대 병합하지 않으며 원자 토큰으로 동작한다. */
+  variable?: TextVariableKind;
 };
 
 export type RunMap = RunEntry[];
@@ -38,13 +40,14 @@ export function plainToInline(text: string, runMap: RunMap): (string | TextInlin
     if (entry.end > cursor) {
       const content = text.slice(cursor, entry.end);
       if (content.length > 0) {
-        if (entry.style === undefined && entry.characterStyleName === undefined) {
+        if (entry.style === undefined && entry.characterStyleName === undefined && entry.variable === undefined) {
           result.push(content);
         } else {
           result.push({
             content,
             ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
             ...(entry.style !== undefined && { textInlineStyle: entry.style }),
+            ...(entry.variable !== undefined && { variable: entry.variable }),
           });
         }
       }
@@ -69,11 +72,13 @@ export function inlineToPlain(content: string | (string | TextInlineData)[]): { 
   for (const item of content) {
     const len = itemLength(item);
     const charName = itemCharacterStyleName(item);
+    const variable = itemVariable(item);
     runMap.push({
       start: text.length,
       end: text.length + len,
       style: itemStyle(item),
       ...(charName !== undefined && { characterStyleName: charName }),
+      ...(variable !== undefined && { variable }),
     });
     text += typeof item === "string" ? item : item.content;
   }
@@ -90,11 +95,13 @@ export function runMapFromContent(content: string | (string | TextInlineData)[])
   for (const item of content) {
     const len = itemLength(item);
     const charName = itemCharacterStyleName(item);
+    const variable = itemVariable(item);
     runMap.push({
       start: offset,
       end: offset + len,
       style: itemStyle(item),
       ...(charName !== undefined && { characterStyleName: charName }),
+      ...(variable !== undefined && { variable }),
     });
     offset += len;
   }
@@ -161,6 +168,7 @@ export function applyStyleToRange(
         end: start,
         style: entry.style,
         ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+        ...(entry.variable !== undefined && { variable: entry.variable }),
       });
     }
 
@@ -174,6 +182,7 @@ export function applyStyleToRange(
       end: segEnd,
       style: mergedStyle && Object.keys(mergedStyle).length > 0 ? mergedStyle : undefined,
       ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+      ...(entry.variable !== undefined && { variable: entry.variable }),
     });
 
     if (entry.end > end) {
@@ -182,6 +191,7 @@ export function applyStyleToRange(
         end: entry.end,
         style: entry.style,
         ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+        ...(entry.variable !== undefined && { variable: entry.variable }),
       });
     }
   }
@@ -220,6 +230,7 @@ export function adjustStyleInRange(
         end: start,
         style: entry.style,
         ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+        ...(entry.variable !== undefined && { variable: entry.variable }),
       });
     }
 
@@ -236,6 +247,7 @@ export function adjustStyleInRange(
       end: segEnd,
       style: mergedStyle && Object.keys(mergedStyle).length > 0 ? mergedStyle : undefined,
       ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+      ...(entry.variable !== undefined && { variable: entry.variable }),
     });
 
     if (entry.end > end) {
@@ -244,6 +256,7 @@ export function adjustStyleInRange(
         end: entry.end,
         style: entry.style,
         ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+        ...(entry.variable !== undefined && { variable: entry.variable }),
       });
     }
   }
@@ -261,6 +274,8 @@ export function mergeAdjacentSameStyle(runMap: RunMap): RunMap {
     if (
       prev &&
       prev.end === entry.start &&
+      prev.variable === undefined &&
+      entry.variable === undefined &&
       inlineStyleEqual(prev.style, entry.style) &&
       prev.characterStyleName === entry.characterStyleName
     ) {
@@ -326,6 +341,8 @@ export function normalizeRunMap(
     if (
       prev &&
       prev.end === entry.start &&
+      prev.variable === undefined &&
+      entry.variable === undefined &&
       inlineStyleEqual(prev.style, style) &&
       prev.characterStyleName === entry.characterStyleName
     ) {
@@ -336,6 +353,7 @@ export function normalizeRunMap(
         end: entry.end,
         style,
         ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+        ...(entry.variable !== undefined && { variable: entry.variable }),
       });
     }
   }
@@ -525,6 +543,8 @@ export function removeStyleFieldInRange(
     if (
       prev &&
       prev.end === entry.start &&
+      prev.variable === undefined &&
+      entry.variable === undefined &&
       inlineStyleEqual(prev.style, entry.style) &&
       prev.characterStyleName === entry.characterStyleName
     ) {
@@ -735,6 +755,7 @@ function sliceItem(item: string | TextInlineData, from: number, to: number): str
     content: item.content.slice(from, to),
     ...(item.characterStyleName !== undefined && { characterStyleName: item.characterStyleName }),
     ...(item.textInlineStyle !== undefined && { textInlineStyle: item.textInlineStyle }),
+    ...(item.variable !== undefined && { variable: item.variable }),
   };
 }
 
@@ -746,6 +767,11 @@ function itemStyle(item: string | TextInlineData | undefined): TextInlineStyle |
 /** 인라인 아이템의 문자 스타일 이름을 반환한다 (문자열이면 undefined). */
 function itemCharacterStyleName(item: string | TextInlineData | undefined): string | undefined {
   return typeof item === "string" || item === undefined ? undefined : item.characterStyleName;
+}
+
+/** 인라인 아이템의 변수 토큰 종류를 반환한다 (문자열이면 undefined). */
+function itemVariable(item: string | TextInlineData | undefined): TextVariableKind | undefined {
+  return typeof item === "string" || item === undefined ? undefined : item.variable;
 }
 
 /**
@@ -815,7 +841,7 @@ function mergeInlineItems(items: (string | TextInlineData)[]): (string | TextInl
     // 셸 객체는 일반 문자열로 환원한다 — 저장 데이터에 스타일 없는 객체가
     // 문자 단위로 누적되는 것을 근원에서 차단한다.
     const item: string | TextInlineData =
-      typeof raw !== "string" && raw.textInlineStyle === undefined && raw.characterStyleName === undefined
+      typeof raw !== "string" && raw.textInlineStyle === undefined && raw.characterStyleName === undefined && raw.variable === undefined
         ? raw.content
         : raw;
     const prev = result[result.length - 1];
@@ -827,7 +853,11 @@ function mergeInlineItems(items: (string | TextInlineData)[]): (string | TextInl
     const curStyle = itemStyle(item);
     const prevChar = itemCharacterStyleName(prev);
     const curChar = itemCharacterStyleName(item);
+    const prevVar = itemVariable(prev);
+    const curVar = itemVariable(item);
     if (prev !== undefined &&
+        prevVar === undefined &&
+        curVar === undefined &&
         prevChar === curChar &&
         inlineStyleEqual(prevStyle, curStyle) &&
         typeof prev !== "string" && typeof item !== "string") {
@@ -841,6 +871,7 @@ function mergeInlineItems(items: (string | TextInlineData)[]): (string | TextInl
             content: item.content,
             ...(item.characterStyleName !== undefined && { characterStyleName: item.characterStyleName }),
             ...(item.textInlineStyle !== undefined && { textInlineStyle: item.textInlineStyle }),
+            ...(item.variable !== undefined && { variable: item.variable }),
           },
     );
   }
@@ -913,6 +944,7 @@ export function applyCharacterStyleNameToRange(
         end: start,
         style: entry.style,
         ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+        ...(entry.variable !== undefined && { variable: entry.variable }),
       });
     }
     const segStart = Math.max(entry.start, start);
@@ -922,6 +954,7 @@ export function applyCharacterStyleNameToRange(
       end: segEnd,
       style: entry.style,
       ...(charName !== undefined && { characterStyleName: charName }),
+      ...(entry.variable !== undefined && { variable: entry.variable }),
     });
     if (entry.end > end) {
       result.push({
@@ -929,6 +962,7 @@ export function applyCharacterStyleNameToRange(
         end: entry.end,
         style: entry.style,
         ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+        ...(entry.variable !== undefined && { variable: entry.variable }),
       });
     }
   }

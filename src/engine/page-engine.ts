@@ -10,7 +10,7 @@
  * @file src/engine/page-engine.ts
  */
 
-import type { PageData, FrameData, FrameRole, InheritStyle, NamedStyles, ParagraphStyle, TextStyle } from "@/types";
+import type { PageData, FrameData, FrameRole, InheritStyle, NamedStyles, ParagraphStyle, TextStyle, PageVariableContext } from "@/types";
 import type { AbsRect, FontLoaderEngine, ColorRegistryEngine, FrameEngineParent } from "./types";
 import type { AbsTransform } from "./affine-transform";
 import type { PrintPostData } from "@/types";
@@ -132,6 +132,13 @@ export class PageEngine {
 
   private _dirty: boolean = false;
 
+  /** 런타임 투영된 마스터 프레임 데이터 목록 (extractData에서는 제외됨) */
+  private _masterProjectedData: FrameData[] = [];
+  private _masterProjectedSig: string = '';
+
+  /** 페이지별 동적 텍스트 변수 문맥 */
+  private _variableContext: PageVariableContext | undefined = undefined;
+
   /**
    * 정적 팩토리 메서드.
    *
@@ -218,8 +225,67 @@ export class PageEngine {
       paddingRight: this.paddingRight,
       paddingBottom: this.paddingBottom,
       paddingLeft: this.paddingLeft,
-      children: this._childFrameEngines.map(e => e.extractData),
+      children: this._childFrameEngines.filter((e) => !e.isMasterProjected).map(e => e.extractData),
     };
+  }
+
+  /** 현재 페이지의 동적 텍스트 변수 문맥 */
+  get variableContext(): PageVariableContext | undefined {
+    return this._variableContext;
+  }
+
+  /** 런타임 투영된 마스터 프레임 엔진 목록 */
+  get masterProjectedEngines(): FrameEngine[] {
+    return this._childFrameEngines.filter((e) => e.isMasterProjected);
+  }
+
+  /**
+   * 마스터 투영 프레임 및 동적 텍스트 변수 문맥을 설정한다.
+   * 변경이 있을 때만 `_dirty` 및 하위 `TextFrameEngine` 캐시를 무효화한다.
+   */
+  setMasterContext(
+    projectedFrames: FrameData[],
+    variableContext: PageVariableContext,
+  ): boolean {
+    const nextSig = projectedFrames.length === 0 ? '' : JSON.stringify(projectedFrames);
+    const projChanged = nextSig !== this._masterProjectedSig;
+    const prevCtx = this._variableContext;
+    const ctxChanged =
+      prevCtx?.pageNumber !== variableContext.pageNumber ||
+      prevCtx?.pageCount !== variableContext.pageCount ||
+      prevCtx?.sectionName !== variableContext.sectionName;
+
+    if (!projChanged && !ctxChanged) return false;
+
+    if (projChanged) {
+      this._masterProjectedData = projectedFrames;
+      this._masterProjectedSig = nextSig;
+      this._dirty = true;
+    }
+
+    let varAffected = false;
+    if (ctxChanged) {
+      this._variableContext = variableContext;
+      const updateSubtreeVarCtx = (frames: FrameEngine[]): void => {
+        for (const fe of frames) {
+          for (const ce of fe.childEngines) {
+            if (ce instanceof TextFrameEngine) {
+              if (ce.updateVariableContext(variableContext)) {
+                varAffected = true;
+              }
+            } else if (ce instanceof FrameEngine) {
+              updateSubtreeVarCtx([ce]);
+            }
+          }
+        }
+      };
+      updateSubtreeVarCtx(this._childFrameEngines);
+      if (varAffected) {
+        this._dirty = true;
+      }
+    }
+
+    return projChanged || varAffected;
   }
 
   /** 주입된 pixels-per-mm */
@@ -1096,7 +1162,7 @@ export class PageEngine {
    * engine.data에서 id가 포함된 PageData를 얻을 수 있다.
    */
   private _syncIdsToData(): void {
-    const engineFramees = this._childFrameEngines;
+    const engineFramees = this._childFrameEngines.filter((e) => !e.isMasterProjected);
     const dataChildren = this._data.children;
     if (!dataChildren || !Array.isArray(dataChildren)) return;
     let changed = false;
@@ -1122,8 +1188,22 @@ export class PageEngine {
   get printPostData(): PrintPostData[] {
     if (this._dirty) throw createDirtyError('PageEngine');
     const data: PrintPostData[] = [];
-    const sorted = [...this._childFrameEngines].sort((a, b) => a.renderZIndex - b.renderZIndex);
-    for (const frameEngine of sorted) {
+    const underlayMasters: FrameEngine[] = [];
+    const normalFrames: FrameEngine[] = [];
+    const overlayMasters: FrameEngine[] = [];
+    for (const fe of this._childFrameEngines) {
+      if (fe.isMasterProjected) {
+        if (fe.masterLayer === 'overlay') overlayMasters.push(fe);
+        else underlayMasters.push(fe);
+      } else {
+        normalFrames.push(fe);
+      }
+    }
+    underlayMasters.sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
+    normalFrames.sort((a, b) => a.renderZIndex - b.renderZIndex);
+    overlayMasters.sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
+
+    for (const frameEngine of [...underlayMasters, ...normalFrames, ...overlayMasters]) {
       // 걸침 프레임은 면 경계를 넘어 그려지므로 일반 아이템에서 제외하고
       // 문서 레벨 `crossPagePrintSnippets`로 1회 추출한다(§12).
       if (frameEngine.crossPageSpan) continue;
@@ -1182,8 +1262,12 @@ export class PageEngine {
     };
     const resources = this.resources;
 
+    const allChildrenData = this._masterProjectedData.length > 0
+      ? [...this._masterProjectedData, ...childrenData]
+      : childrenData;
+
     const frameEngines: FrameEngine[] = [];
-    for (let childData of childrenData) {
+    for (let childData of allChildrenData) {
       if (!childData.id) {
         childData = { ...childData, id: generateEngineId() };
       }

@@ -131,6 +131,26 @@ export class LayoutSelectionController {
     if (manager.textEditMode && manager.focusedTextFrame) return;
     if (event.button !== 0) return;
 
+    // Ctrl+Shift+Click (또는 Cmd+Shift+Click): 마스터 투영 프레임 잠금 해제(Override) 요청
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey) {
+      const path = event.composedPath();
+      const projectedFrame = path.find(
+        (el): el is LayoutFrameElement =>
+          el instanceof LayoutFrameElement && el.hasAttribute('data-master-projected'),
+      );
+      if (projectedFrame) {
+        const masterOriginId = projectedFrame.getAttribute('data-master-origin-id');
+        const pageEl = path.find((el): el is LayoutPageElement => el instanceof LayoutPageElement);
+        const pageId = pageEl?.id;
+        if (masterOriginId && pageId) {
+          event.preventDefault();
+          event.stopPropagation();
+          manager._dispatchMasterOverrideRequest({ pageId, masterOriginId });
+          return;
+        }
+      }
+    }
+
     // 텍스트 편집 모드 진입은 mousedown에서 수행한다 — 인터랙션 레이어 계약
     // 하의 mousedown preventDefault(레이어·컨트롤러)가 Chromium에서 click
     // 이벤트 생성 자체를 억제하므로(실측: md+mu만 관찰, click 미생성),
@@ -984,6 +1004,14 @@ export class LayoutSelectionController {
       (el) => el instanceof LayoutPageElement
     ) as LayoutPageElement | undefined;
 
+    const projectedFrame = !frame
+      ? (event.composedPath().find(
+          (el): el is LayoutFrameElement =>
+            el instanceof LayoutFrameElement && el.hasAttribute('data-master-projected'),
+        ))
+      : undefined;
+    const masterOriginId = projectedFrame?.getAttribute('data-master-origin-id') ?? undefined;
+
     const element = frame ?? docElement ?? null;
 
     manager._dispatchContextMenu({
@@ -991,6 +1019,8 @@ export class LayoutSelectionController {
       mouseX: event.clientX,
       mouseY: event.clientY,
       selectedLayouts: [...manager.selectedLayouts],
+      ...(masterOriginId !== undefined && { masterOriginId }),
+      ...(masterOriginId !== undefined && docElement?.id ? { pageId: docElement.id } : {}),
     });
   }
 }

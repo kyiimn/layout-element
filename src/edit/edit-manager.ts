@@ -19,6 +19,7 @@ import type { LayoutSelectionElement } from "@/components/edit/selection.element
 import { SelectionRange } from "@/types/edit";
 import type { StorySelectionState } from "@/types/edit";
 import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, PlaceGunTargetElement, PlaceGunContentPlan, PlaceGunPlaceResult, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail, ZIndexOrder, ZOrderChangeEventDetail, ZOrderChangeGroup } from "@/types/edit";
+import type { TextVariableKind } from "@/types/layout/master-page.type";
 import type { StoryData } from "@/types";
 import type { DocumentData, LockupData, LockupValidationResult, FramePosition } from "@/types";
 import { normalizeDocumentData } from "@/types";
@@ -89,7 +90,8 @@ export type EditManagerEventType =
   | 'imagePropertyChange'
   | 'threadChange'
   | 'lockupChange'
-  | 'zOrderChange';
+  | 'zOrderChange'
+  | 'masterOverrideRequest';
 
 /**
  * 글로벌 편집 관리 이벤트.
@@ -189,6 +191,8 @@ export interface EditManagerEvent {
   lockupDetail?: LockupChangeEventDetail;
   /** z-order 변경 상세 정보 (zOrderChange 이벤트에서만) */
   zOrderDetail?: ZOrderChangeEventDetail;
+  /** 마스터 항목 잠금 해제(Override) 요청 상세 정보 */
+  masterOverrideDetail?: { pageId: string; masterOriginId: string };
 }
 
 /**
@@ -1064,6 +1068,14 @@ export class EditManager {
    */
   applyInlineStyle(style: Partial<TextInlineStyle>): void {
     this._focusedController?._applyInlineStyle(style);
+  }
+
+  /**
+   * 현재 포커스된 텍스트 프레임의 커서 위치에 동적 텍스트 변수 토큰을 삽입한다.
+   */
+  insertTextVariable(kind: TextVariableKind): boolean {
+    if (!this._focusedController) return false;
+    return this._focusedController._insertTextVariable(kind);
   }
 
   /**
@@ -5735,6 +5747,23 @@ export class EditManager {
       }
     } finally {
       this._dispatching = false;
+    }
+  }
+
+  _dispatchMasterOverrideRequest(detail: { pageId: string; masterOriginId: string }): void {
+    const listeners = this._listeners.get('masterOverrideRequest');
+    if (!listeners || listeners.size === 0) return;
+    for (const listener of listeners) {
+      try {
+        listener({
+          type: 'masterOverrideRequest',
+          textFrame: null as unknown as LayoutTextFrameElement,
+          controller: null,
+          masterOverrideDetail: detail,
+        });
+      } catch (e) {
+        console.error(e);
+      }
     }
   }
 

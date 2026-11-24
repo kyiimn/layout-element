@@ -1,6 +1,7 @@
 export * from "./frame.type";
 export * from "./document.type";
 export * from "./page.type";
+export * from "./master-page.type";
 export * from "./guide-column.type";
 export * from "./image.type";
 export * from "./text-frame.type";

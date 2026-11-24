@@ -2,6 +2,7 @@ import { PARKED_PAGE_ATTR, SPREAD_BACKDROP_ATTR, SPREAD_BACKDROP_BOX_SHADOW, SPR
 import { arrowPoints } from "@/utils/thread-connector";
 import { DocumentData, PageData, ParagraphStyle, TextStyle, StoryData, NamedStyles, CMYKColorSet } from "@/types";
 import { normalizeDocumentData } from "@/types";
+import type { MasterPageData, PageVariableContext } from "@/types";
 import { LayoutPageElement, FontLoaderSingletonAdapter, ColorRegistrySingletonAdapter } from "./page.element";
 import { LayoutTextFrameElement } from "./text-frame.element";
 import type { LayoutFrameElement } from "./frame.element";
@@ -129,6 +130,12 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
 
   /** 스레딩 정의 (옵셔널). `data` 세터에서 설정되어 엔진에 전달된다. */
   private _threads?: StoryData[];
+
+  /** 마스터 페이지 레지스트리 및 기본 마스터 ID (omit-when-*) */
+  private _masters?: MasterPageData[];
+  private _defaultMasterId?: string;
+  /** 마스터 편집 뷰 전용 동적 변수 문맥 오버라이드 (직렬화 제외) */
+  private _masterVariableContext?: PageVariableContext;
 
   /** 스레드 체인 재배치 예약 소스(편집 프레임 id) 집합. 마이크로태스크에서 소비. */
   private _threadRelayoutSources: Set<string> | null = null;
@@ -312,6 +319,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       ...(this._bleedRight > 0 && { bleedRight: this._bleedRight }),
       ...(this._bleedBottom > 0 && { bleedBottom: this._bleedBottom }),
       ...(this._bleedLeft > 0 && { bleedLeft: this._bleedLeft }),
+      ...(this._masters && this._masters.length > 0 && { masters: this._masters }),
+      ...(this._defaultMasterId !== undefined && { defaultMasterId: this._defaultMasterId }),
     });
 
     if (!this._engine) {
@@ -322,11 +331,13 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         res.colorRegistry,
         this._ppm,
       );
+      this._engine.masterVariableContext = this._masterVariableContext;
       this._engine.crossPageSpan = this._crossPageSpan;
       this._engine.viewGutterEnabled = true;
     } else {
       const existingLockups = this._engine.lockups;
       this._engine.data = docData;
+      this._engine.masterVariableContext = this._masterVariableContext;
       this._engine.ppm = this._ppm;
       // 페이지 엔진은 아직 이번 사이클에 편입되기 전이므로 검증하지 않고 보존만 한다.
       // 검증은 `layout()`에서 `adoptPageEngines` 이후에 수행한다 — stale
@@ -384,6 +395,9 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         this._engine.setLockups(this._engine.lockups);
       }
       this._engine?.layout();
+      for (const entry of sortedEntries) {
+        entry.element.syncMasterProjectedDom();
+      }
       this._syncThreadtextFramesToDom();
       this._syncCrossPageDomState();
     } finally {
@@ -1577,6 +1591,9 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       this._styles = data.styles;
       this._colors = data.colors;
       this._threads = data.stories;
+      this._masters = data.masters;
+      this._defaultMasterId = data.defaultMasterId;
+      this._masterVariableContext = data._masterVariableContext;
       this._outputMode = data.outputMode;
       this._bleedTop = data.bleedTop !== undefined && data.bleedTop > 0 ? data.bleedTop : 0;
       this._bleedRight = data.bleedRight !== undefined && data.bleedRight > 0 ? data.bleedRight : 0;
@@ -1759,6 +1776,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       textStyle: this.textStyle,
       ...(this._styles !== undefined && { styles: this._styles }),
       ...(this._colors !== undefined && { colors: this._colors }),
+      ...(this._masters && this._masters.length > 0 && { masters: this._masters }),
+      ...(this._defaultMasterId !== undefined && { defaultMasterId: this._defaultMasterId }),
       stories: this._threads,
       pages: this._collectPagesData(),
     }

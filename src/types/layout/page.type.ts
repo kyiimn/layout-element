@@ -98,6 +98,25 @@ export type PageData = {
   children?: FrameData[];
 
   /**
+   * 이 페이지에 적용된 마스터 페이지 ID (`DocumentData.masters[].id`).
+   * 미지정(`undefined`)이면 마스터 없음(`[없음]`). omit-when-undefined.
+   */
+  masterId?: string;
+
+  /**
+   * 이 페이지에서 로컬 Override(잠금 해제 후 편집 또는 로컬 삭제)되어
+   * 마스터 자동 투영에서 제외할 원본 마스터 프레임 ID 목록. omit-when-empty.
+   */
+  overriddenMasterFrameIds?: string[];
+
+  /**
+   * 이 페이지에서 시작하는 챕터/섹션 이름.
+   * 다음 `sectionName` 지정 페이지가 나오기 전까지 후속 페이지들에 전방 상속된다.
+   * 빈 문자열/미지정은 생략 (omit-when-empty).
+   */
+  sectionName?: string;
+
+  /**
    * 텍스트 스레딩 정의 (옵셔널 — 생략 시 스레딩 미사용, 기존 동작 byte-identical).
    * thread가 story 콘텐츠의 단일 소스이며, 프레임 문단은 표시 범위만 소유한다.
    *

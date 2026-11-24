@@ -1,0 +1,125 @@
+import { describe, expect, it } from 'vitest';
+import {
+  normalizeDocumentData,
+  type DocumentData,
+  type MasterPageData,
+  type PageData,
+} from '@/types';
+import { DocumentEngine } from '@/engine/document-engine';
+import { PageEngine } from '@/engine/page-engine';
+import { FontLoaderEngineImpl } from '@/engine/font-loader-engine';
+import { ColorRegistryEngineImpl } from '@/engine/color-registry-engine';
+import {
+  deleteTextFromInline,
+  inlineToPlain,
+  insertTextIntoInline,
+  normalizeRunMap,
+  plainToInline,
+  runMapFromContent,
+} from './run-map';
+
+const makePage = (id: string, extra: Partial<PageData> = {}): PageData => ({
+  id,
+  width: 210,
+  height: 297,
+  columns: 2,
+  gap: 5,
+  paragraphStyle: { lineGap: 1.2 },
+  textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+  children: [],
+  ...extra,
+});
+
+describe('Phase 3: Master Edit Interactions & Variable Context', () => {
+  it('DocumentEngine._masterVariableContext가 설정되면 변수 토큰이 마스터 접두사 및 <섹션 이름>으로 치환되고 직렬화에서 제외된다', async () => {
+    const font = FontLoaderEngineImpl.create();
+    await font.init([{ family: 'sans-serif', ttfFilename: '', base64Data: '' }]);
+    const color = ColorRegistryEngineImpl.create();
+    color.init({});
+
+    const master: MasterPageData = {
+      id: 'm1',
+      prefix: 'A',
+      name: '마스터',
+      pages: [
+        makePage('ms1', {
+          children: [
+            {
+              id: 'mf1',
+              type: 'frame',
+              position: 'absolute',
+              left: 10,
+              top: 10,
+              width: 150,
+              height: 20,
+              children: {
+                type: 'text-frame',
+                id: 'mtf1',
+                content: [
+                  { content: '§', variable: 'sectionName' },
+                  ' ',
+                  { content: '#', variable: 'pageNumber' },
+                  '/',
+                  { content: '##', variable: 'pageCount' },
+                ],
+                column: [150],
+                gap: [],
+                paragraphStyle: {},
+                textStyle: {},
+              },
+            },
+          ],
+        }),
+      ],
+    };
+
+    const viewDoc: DocumentData = {
+      width: 210,
+      height: 297,
+      columns: 2,
+      gap: 5,
+      paragraphStyle: { lineGap: 1.2 },
+      textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+      pages: master.pages,
+      _masterVariableContext: {
+        pageNumber: master.prefix,
+        pageCount: master.prefix,
+        sectionName: '<섹션 이름>',
+      },
+    };
+
+    const normalized = normalizeDocumentData(viewDoc);
+    expect('_masterVariableContext' in normalized).toBe(false);
+
+    const engine = DocumentEngine.create(viewDoc, font, color, 96 / 25.4);
+    const pe = PageEngine.create(viewDoc.pages![0]!, font, color, 96 / 25.4);
+    pe.layout(viewDoc.pages![0]!.children ?? []);
+    engine.adoptPageEngines([pe]);
+    engine.layout();
+
+    const text = pe.printPostData
+      .filter((d) => d.data.type === 'text-frame' && Array.isArray(d.chars))
+      .flatMap((d) => d.chars!.map((c) => c.char))
+      .join('');
+    expect(text).toContain('<섹션 이름> A/A');
+  });
+
+  it('RunMap: 변수 토큰은 normalizeRunMap에서도 병합되지 않으며 원자 삭제 후 인접 텍스트가 유지된다', () => {
+    const content = ['앞 ', { content: '12', variable: 'pageNumber' as const }, ' 뒤'];
+    const { runMap } = inlineToPlain(content);
+    const normalizedRuns = normalizeRunMap(runMap, {});
+    expect(normalizedRuns).toHaveLength(3);
+    expect(normalizedRuns[1]).toMatchObject({ start: 2, end: 4, variable: 'pageNumber' });
+
+    // 변수 토큰 구간 [2, 4) 원자 삭제
+    const afterDelete = deleteTextFromInline(content, 2, 2);
+    expect(afterDelete).toEqual(['앞  뒤']);
+
+    // 경계에 일반 텍스트 삽입 시 변수 런과 분리 유지
+    const afterInsert = insertTextIntoInline(content, 2, 'X');
+    expect(afterInsert).toEqual(['앞 X', { content: '12', variable: 'pageNumber' }, ' 뒤']);
+    const runsAfterInsert = runMapFromContent(afterInsert);
+    expect(runsAfterInsert.some((r) => r.variable === 'pageNumber')).toBe(true);
+    expect(plainToInline(inlineToPlain(afterInsert).text, runsAfterInsert).length).toBeGreaterThanOrEqual(2);
+  });
+});

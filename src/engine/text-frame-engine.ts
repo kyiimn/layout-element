@@ -44,10 +44,12 @@ import {
   RIGHT_INDENT_TAB_CHAR,
 } from "@/constants";
 import { computeLineHeightMm, resolveLineGap } from "./line-height";
+import { resolveContentVariables, canonicalizeVariablePlaceholder } from "./master-resolver";
 import { valueEqual } from "@/utils/value-equal";
 import {
   InheritStyle,
   NamedStyleDefinition,
+  PageVariableContext,
   ParagraphBlockStyle,
   TextInlineData,
   TextInlineStyle,
@@ -211,6 +213,8 @@ export class TextFrameEngine {
   private _inheritStyle: InheritStyle = undefined!;
 
   private _textContent: string | (string | TextInlineData)[] = "";
+  private _rawTextContent: string | (string | TextInlineData)[] = "";
+  private _variableContext: PageVariableContext | undefined = undefined;
 
   private _textStyle: TextStyle = {};
   private _paragraphStyle: ParagraphStyle = {};
@@ -1662,7 +1666,9 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     for (const c of rawContents) {
       const characterStyleName = typeof c === "string" ? undefined : c.characterStyleName;
       const rawStyle = typeof c === "string" ? undefined : c.textInlineStyle;
+      const variable = typeof c === "string" ? undefined : c.variable;
       const content = typeof c === "string" ? c : c.content;
+      if (variable !== undefined) curRun = null;
       let style = resolveRunCharacterStyle(characterStyleName, rawStyle, styles, blockTextPatch);
       for (const ch of content) {
         lastCh = ch;
@@ -1676,13 +1682,23 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           continue;
         }
         const prev = curLine[curLine.length - 1];
-        if (curRun !== null && prev === curRun && inlineStyleEqual(prev.textInlineStyle, style)) {
+        const canMerge =
+          curRun !== null &&
+          prev === curRun &&
+          inlineStyleEqual(prev.textInlineStyle, style) &&
+          ((prev.variable === undefined && variable === undefined) || prev.variable === variable);
+        if (canMerge) {
           prev.content += ch;
         } else {
-          curRun = { content: ch, textInlineStyle: style };
+          curRun = {
+            content: ch,
+            textInlineStyle: style,
+            ...(variable !== undefined && { variable }),
+          };
           curLine.push(curRun);
         }
       }
+      if (variable !== undefined) curRun = null;
     }
     if (curLine.length > 0 || lastCh === "\n") this._contents.push(curLine);
 
@@ -5482,9 +5498,10 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     this._namedStyles = options.styles;
     this._paragraphs = options.paragraphs;
     this._blockEffectivePsCache = [];
-    this._textContent = this._isThreadtextFrame && options.content === ''
-      ? this._textContent
+    this._rawTextContent = this._isThreadtextFrame && options.content === ''
+      ? this._rawTextContent
       : options.content;
+    this._textContent = resolveContentVariables(this._rawTextContent, this._variableContext) ?? this._rawTextContent;
     this._plainTextCache = null;
     this._styleRuns = null;
     this._blockRanges = null;
@@ -5569,7 +5586,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * @param value - 새 텍스트 콘텐츠.
    */
   public set textContent(value: string | (string | TextInlineData)[]) {
-    this._textContent = value;
+    this._rawTextContent = value;
+    this._textContent = resolveContentVariables(value, this._variableContext) ?? value;
     this._plainTextCache = null;
     this._styleRuns = null;
     this._parsedContentsCache = null;
@@ -5579,6 +5597,35 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   /** 현재 텍스트 콘텐츠 */
   public get textContent(): string | (string | TextInlineData)[] {
     return this._textContent;
+  }
+
+  /**
+   * 페이지별 동적 변수 문맥을 갱신한다.
+   * 문맥이 변경되었고 원본 콘텐츠에 `variable` 런이 실제로 존재할 때만 캐시를 무효화한다.
+   */
+  public updateVariableContext(ctx: PageVariableContext | undefined): boolean {
+    const prev = this._variableContext;
+    if (
+      prev?.pageNumber === ctx?.pageNumber &&
+      prev?.pageCount === ctx?.pageCount &&
+      prev?.sectionName === ctx?.sectionName
+    ) {
+      return false;
+    }
+    this._variableContext = ctx;
+    const resolved = resolveContentVariables(this._rawTextContent, ctx) ?? this._rawTextContent;
+    if (resolved === this._textContent) {
+      return false;
+    }
+    this._textContent = resolved;
+    this._plainTextCache = null;
+    this._styleRuns = null;
+    this._blockRanges = null;
+    this._parsedContentsCache = null;
+    this._prefixCache = null;
+    this._layoutCache = null;
+    this._dirty = true;
+    return true;
   }
 
   /**
@@ -6700,7 +6747,24 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
         textStyle[key] = this._textStyle[key as keyof TextStyle];
       }
     }
-    const content = this._textContent;
+    const rawContent = this._rawTextContent;
+    const content = (() => {
+      if (!Array.isArray(rawContent)) return rawContent;
+      let hasVar = false;
+      for (const item of rawContent) {
+        if (typeof item === 'object' && item !== null && item.variable !== undefined) {
+          hasVar = true;
+          break;
+        }
+      }
+      if (!hasVar) return rawContent;
+      return rawContent.map((item) => {
+        if (typeof item === 'object' && item !== null && item.variable !== undefined) {
+          return { ...item, content: canonicalizeVariablePlaceholder(item.variable) };
+        }
+        return item;
+      });
+    })();
     const isThreadtextFrame = this._isThreadtextFrame && this._contentFrom > 0;
     const normalizedParagraphs = normalizeParagraphBlocks(this._paragraphs);
     return {

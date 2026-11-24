@@ -11,7 +11,7 @@
  * @file src/engine/frame-engine.ts
  */
 
-import type { FrameData, FramePosition, FrameRole, FrameBorderStyle, TextFrameData, ImageData, TableData, InheritStyle, NamedStyles, ParagraphStyle, TextStyle, TextData } from "@/types";
+import type { FrameData, FramePosition, FrameRole, FrameBorderStyle, TextFrameData, ImageData, TableData, InheritStyle, NamedStyles, ParagraphStyle, TextStyle, TextData, PageVariableContext } from "@/types";
 import type { AbsRect, FrameContentType, EngineResources, GridCalculatorEngineOptions } from "./types";
 import type { PrintPostData } from "@/types";
 import { createDirtyError, createNoParentError, removeFrameDataFromChildren } from "./types";
@@ -24,7 +24,7 @@ import { checkTextWrapMm } from "./overlap-engine";
 import { filterOverlayCandidates, type LockupOrderKey } from "./overlay-filter";
 import type { FrameEngineParent } from "./types";
 import { PageEngine, generateEngineId } from "./page-engine";
-import { DEFAULT_BORDER_STYLE, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER } from "@/constants";
+import { DEFAULT_BORDER_STYLE, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MASTER_OVERLAY_BASE, Z_INDEX_MASTER_OVERLAY_MAX } from "@/constants";
 import { valueEqual } from "@/utils/value-equal";
 import { isNodeJs, decodeBase64ImageToRgbaSync } from "./image-decoder";
 import { foldNamedStyle, inheritStyleFieldsEqual } from "./style-resolver";
@@ -331,6 +331,24 @@ export class FrameEngine {
     this._generation++;
   }
 
+  /** 런타임 투영된 마스터 프레임 여부 */
+  get isMasterProjected(): boolean {
+    return this._data._masterProjected === true;
+  }
+
+  /** 마스터 레이어 ('underlay' | 'overlay') */
+  get masterLayer(): 'underlay' | 'overlay' {
+    return this._data.masterLayer === 'overlay' ? 'overlay' : 'underlay';
+  }
+
+  private _getPageVariableContext(): PageVariableContext | undefined {
+    let p: FrameEngineParent | null = this._parent;
+    while (p instanceof FrameEngine) {
+      p = p.parent;
+    }
+    return p instanceof PageEngine ? p.variableContext : undefined;
+  }
+
   /**
    * 엔진이 현재 관리 중인 상태에서 FrameData를 추출한다.
    *
@@ -341,7 +359,7 @@ export class FrameEngine {
    */
   get extractData(): FrameData {
     if (this._dirty) throw createDirtyError('FrameEngine');
-    const { lock: declaredLock, ...baseData } = this._data;
+    const { lock: declaredLock, _masterProjected: _mp, masterLayer, masterOriginId, ...baseData } = this._data;
     const children: FrameData[] | TextFrameData | ImageData | TableData | undefined = (() => {
       if (this._childEngines.length === 0) return undefined;
       const childData = this._childEngines.map(e => e.extractData);
@@ -372,6 +390,8 @@ export class FrameEngine {
       backgroundOpacity: this._data.backgroundOpacity ?? 1,
       priority: this._data.priority ?? 0,
       ...(declaredLock === true ? { lock: true } : {}),
+      ...(masterLayer === 'overlay' ? { masterLayer: 'overlay' as const } : {}),
+      ...(masterOriginId !== undefined && !this.isMasterProjected ? { masterOriginId } : {}),
       ...(groupMember.length > 0 ? { groupMember: groupMember.join(',') } : {}),
       children: guardedChildren,
     };
@@ -431,6 +451,12 @@ export class FrameEngine {
    * +1 대상에서 제외한다(role은 선언 `zIndex`와 동일 값).
    */
   get renderZIndex(): number {
+    if (this.isMasterProjected) {
+      if (this.masterLayer === 'overlay') {
+        return Math.min(Z_INDEX_MASTER_OVERLAY_MAX, Z_INDEX_MASTER_OVERLAY_BASE + Math.max(0, this._data.zIndex ?? 0));
+      }
+      return 0;
+    }
     const role = this._data.role;
     if (role === 'ad') return Z_INDEX_ROLE_AD;
     if (role === 'header') return Z_INDEX_ROLE_HEADER;
@@ -2245,6 +2271,7 @@ export class FrameEngine {
 
       if (structureUnchanged) {
         pe.updateOverlayContext(overlayEngines, parentAbsRect, newInheritStyle, parentAbsTransform);
+        pe.updateVariableContext(this._getPageVariableContext());
       } else {
         pe.data = {
           id: paraData.id,
@@ -2266,6 +2293,7 @@ export class FrameEngine {
           resources,
           parentFrame: this,
         };
+        pe.updateVariableContext(this._getPageVariableContext());
         pe.layoutStructure();
       }
       return pe;
@@ -2291,6 +2319,7 @@ export class FrameEngine {
       parentFrame: this,
     };
     const pe = TextFrameEngine.create(engineData);
+    pe.updateVariableContext(this._getPageVariableContext());
     pe.layoutStructure();
     return pe;
   }

@@ -140,6 +140,11 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   /** `_rebuildingChildren`이 true인 동안 getter가 반환할 캐시된 데이터. */
   private _pendingData: PageData | null = null;
 
+  /** 마스터 페이지 메타데이터 (omit-when-*) */
+  private _masterId: string | undefined = undefined;
+  private _overriddenMasterFrameIds: string[] | undefined = undefined;
+  private _sectionName: string | undefined = undefined;
+
   /**
    * 가상화로 DOM에서 분리된 페이지 프레임 보관소 (G1 방어).
    *
@@ -529,6 +534,9 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       paragraphStyle: this._paragraphStyle,
       textStyle: this._textStyle,
       stories: this._threads,
+      ...(this._masterId !== undefined && { masterId: this._masterId }),
+      ...(this._overriddenMasterFrameIds && this._overriddenMasterFrameIds.length > 0 && { overriddenMasterFrameIds: this._overriddenMasterFrameIds }),
+      ...(this._sectionName ? { sectionName: this._sectionName } : {}),
     };
     if (!this._engine) {
       this._engine = PageEngine.create(docData, fontLoader, colorRegistry, this._ppm);
@@ -563,12 +571,16 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    */
   private _collectChildrenData(): FrameData[] {
     if (this._parkedPages.size === 0) {
-      return this.items.map(e => e._rawData());
+      return this.items
+        .filter(e => !e.hasAttribute('data-master-projected'))
+        .map(e => e._rawData());
     }
     const out: FrameData[] = [];
     for (const node of Array.from(this.childNodes)) {
       if (node.nodeName === 'X-LAYOUT-FRAME') {
-        out.push((node as unknown as LayoutFrameElement)._rawData());
+        if (!(node as Element).hasAttribute('data-master-projected')) {
+          out.push((node as unknown as LayoutFrameElement)._rawData());
+        }
         } else if (node instanceof HTMLDivElement) {
           const parkedId = node.getAttribute(PARKED_PAGE_ATTR);
           if (parkedId) {
@@ -1461,6 +1473,9 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       this._paragraphStyle = data.paragraphStyle;
       this._textStyle = data.textStyle;
       this._threads = data.stories;
+      this._masterId = data.masterId;
+      this._overriddenMasterFrameIds = data.overriddenMasterFrameIds;
+      this._sectionName = data.sectionName;
 
       // reconcile 전에 엔진의 문서 속성(width/height/columns/gap/styles)만 갱신한다.
       // childrenData + layout()은 reconcile 후에 호출해야 구 content가 엔진에
@@ -1486,6 +1501,9 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
         paragraphStyle: this._paragraphStyle,
         textStyle: this._textStyle,
         stories: this._threads,
+        ...(this._masterId !== undefined && { masterId: this._masterId }),
+        ...(this._overriddenMasterFrameIds && this._overriddenMasterFrameIds.length > 0 && { overriddenMasterFrameIds: this._overriddenMasterFrameIds }),
+        ...(this._sectionName ? { sectionName: this._sectionName } : {}),
       };
       if (!this._engine) {
         this._engine = PageEngine.create(docData, fontLoader, colorRegistry, this._ppm);
@@ -1501,7 +1519,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       }
       this._engine.layout();
 
-      const existingFramees = this.items;
+      const existingFramees = this.items.filter(f => !f.hasAttribute('data-master-projected'));
       const existingById = new Map<string, LayoutFrameElement>();
       for (const frame of existingFramees) {
         if (frame.id) existingById.set(frame.id, frame);
@@ -1748,7 +1766,53 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       ...(this._pageNumber !== undefined && { pageNumber: this._pageNumber }),
       paragraphStyle: this.paragraphStyle,
       textStyle: this.textStyle,
+      ...(this._masterId !== undefined && { masterId: this._masterId }),
+      ...(this._overriddenMasterFrameIds && this._overriddenMasterFrameIds.length > 0 && { overriddenMasterFrameIds: this._overriddenMasterFrameIds }),
+      ...(this._sectionName ? { sectionName: this._sectionName } : {}),
       children: this._collectChildrenData(),
+    }
+  }
+
+  /**
+   * `DocumentEngine._resolveMasterPages()`가 생성/갱신한 마스터 투영 프레임 엔진들을
+   * DOM `<x-layout-frame data-master-projected="true">` 요소와 동기화한다.
+   */
+  syncMasterProjectedDom(): void {
+    if (!this.isConnected || !this._engine) return;
+    const projectedEngines = this._engine.masterProjectedEngines;
+    const existingProjected = Array.from(
+      this.querySelectorAll<LayoutFrameElement>(':scope > x-layout-frame[data-master-projected="true"]'),
+    );
+    const existingById = new Map<string, LayoutFrameElement>();
+    for (const el of existingProjected) {
+      if (el.id) existingById.set(el.id, el);
+    }
+
+    const activeIds = new Set<string>();
+    for (const pe of projectedEngines) {
+      const id = pe.data.id;
+      if (!id) continue;
+      activeIds.add(id);
+      const frameData: FrameData = {
+        ...pe.extractData,
+        _masterProjected: true,
+        ...(pe.data.masterOriginId !== undefined && { masterOriginId: pe.data.masterOriginId }),
+        ...(pe.masterLayer === 'overlay' && { masterLayer: 'overlay' as const }),
+      };
+      let el = existingById.get(id);
+      if (!el) {
+        el = document.createElement('x-layout-frame') as LayoutFrameElement;
+        el.id = id;
+        this.appendChild(el);
+      }
+      el.data = frameData;
+      void el.render();
+    }
+
+    for (const el of existingProjected) {
+      if (!el.id || !activeIds.has(el.id)) {
+        el.remove();
+      }
     }
   }
 

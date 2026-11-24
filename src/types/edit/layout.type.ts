@@ -120,6 +120,10 @@ export interface ContextMenuEventDetail {
   mouseY: number;
   /** 이벤트 발생 시 선택된 레이아웃 요소들 (선택 갱신 후) */
   selectedLayouts: (LayoutFrameElement | LayoutTableCellElement)[];
+  /** 마스터 투영 프레임 우클릭 시 원본 마스터 프레임 ID */
+  masterOriginId?: string;
+  /** 마스터 투영 프레임 우클릭 시 대상 페이지 ID */
+  pageId?: string;
 }
 
 /**

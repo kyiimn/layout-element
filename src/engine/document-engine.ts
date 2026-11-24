@@ -14,7 +14,7 @@
  * @file src/engine/document-engine.ts
  */
 
-import { DocumentData, LockupData, PageData, FrameData, normalizeDocumentData } from "@/types";
+import { DocumentData, LockupData, PageData, FrameData, PageVariableContext, normalizeDocumentData } from "@/types";
 import { ParagraphStyle, TextStyle } from "@/types";
 import type { AbsRect, FontLoaderEngine, ColorRegistryEngine } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
@@ -22,7 +22,8 @@ import { StoryEngine, StoryLayoutOptions, StoryLayoutResult } from "./thread-eng
 import { collectAutoThreadChains } from "./auto-thread-splitter";
 import { PageEngine } from "./page-engine";
 import { buildRowTable, buildRowGutters, type RowGutters, type RowPageEntry, type RowTableDocMeta } from "./cross-page-geometry";
-import { resolvePageEffectiveNumbers } from "./page-order";
+import { resolvePageEffectiveNumbers, resolvePageEffectiveSections } from "./page-order";
+import { projectMasterFramesForPage } from "./master-resolver";
 import { normalizeParagraphBlocks } from "./style-resolver";
 import {
   localRectOf,
@@ -72,6 +73,7 @@ export class DocumentEngine {
   private _fontLoader: FontLoaderEngine;
   private _colorRegistry: ColorRegistryEngine;
   private _pageEngines: PageEngine[] = [];
+  private _masterVariableContext: PageVariableContext | undefined = undefined;
   private _storyEngine: StoryEngine | null = null;
 
   /**
@@ -148,6 +150,7 @@ export class DocumentEngine {
     ppm?: number,
   ) {
     this._data = normalizeDocumentData(data);
+    this._masterVariableContext = data._masterVariableContext;
     this._ppm = ppm ?? 0;
     this._fontLoader = fontLoader;
     this._colorRegistry = colorRegistry;
@@ -173,6 +176,12 @@ export class DocumentEngine {
 
   set data(d: DocumentData) {
     this._data = normalizeDocumentData(d);
+    this._masterVariableContext = d._masterVariableContext;
+  }
+
+  /** 마스터 편집 뷰 전용 동적 변수 문맥 오버라이드 설정 */
+  set masterVariableContext(ctx: PageVariableContext | undefined) {
+    this._masterVariableContext = ctx;
   }
 
   get data(): DocumentData {
@@ -322,9 +331,57 @@ export class DocumentEngine {
    * 구축되어 있다(자체 layout 또는 `adoptPageEngines`). stories가 없으면 no-op.
    */
   layout(): void {
+    this._resolveMasterPages();
     this._ensureAutoThreads();
     this._resolveCrossPage();
     this._layoutThreads();
+  }
+
+  /**
+   * 각 일반 페이지에 적용된 마스터 프레임들을 투영하고, 동적 텍스트 변수 문맥
+   * (`pageNumber`, `pageCount`, `sectionName`)을 갱신한다.
+   */
+  private _resolveMasterPages(): void {
+    const pages = this._pageEngines.map((pe) => pe.data);
+    if (pages.length === 0) return;
+
+    const effectiveNumbers = resolvePageEffectiveNumbers(
+      pages.map((p, i) => ({ id: p.id ?? String(i), pageNumber: p.pageNumber })),
+    );
+    const effectiveSections = resolvePageEffectiveSections(
+      pages.map((p, i) => ({ id: p.id ?? String(i), sectionName: p.sectionName })),
+    );
+    const docMeta: RowTableDocMeta = {
+      width: this._data.width,
+      height: this._data.height,
+      pageStart: this._data.pageStart ?? 'right',
+      spread: this._data.spreadPages ?? 1,
+    };
+    const table = buildRowTable(docMeta, pages);
+    const masters = this._data.masters ?? [];
+    const overrideCtx = this._masterVariableContext;
+
+    for (let i = 0; i < this._pageEngines.length; i++) {
+      const pe = this._pageEngines[i];
+      const page = pages[i];
+      const effNum = effectiveNumbers[i] ?? i + 1;
+      const pos = table.get(effNum)?.pos ?? 0;
+      const projected = projectMasterFramesForPage({
+        pageId: page.id ?? String(i),
+        masterId: page.masterId,
+        overriddenMasterFrameIds: page.overriddenMasterFrameIds,
+        slotPos: pos,
+        masters,
+      });
+      const varCtx: PageVariableContext = overrideCtx ?? {
+        pageNumber: String(effNum),
+        pageCount: String(this._pageEngines.length),
+        sectionName: effectiveSections[i] ?? '',
+      };
+      if (pe.setMasterContext(projected, varCtx)) {
+        pe.layout();
+      }
+    }
   }
 
   /**

@@ -96,6 +96,8 @@ export type LockupOrderKey = {
  * 프레임(`contentType === null`)의 자식 엔진을 노출한다.
  */
 export interface OverlayCandidate extends WrapModeCandidate {
+  /** 런타임 투영된 마스터 프레임 여부 */
+  readonly isMasterProjected?: boolean;
   /**
    * 표시 여부 (`FrameEngine.visible`). `false`(숨김) 후보는 회피 대상에서
    * 제외된다 — 화면 미표시 = 인쇄 미참여 = 워프 미참여 (docs/ENGINE.md §16, V-4).
@@ -126,6 +128,8 @@ export interface OverlayCandidate extends WrapModeCandidate {
  * 오버랩 소비자(문단을 감싸는 프레임)가 필터에 필요한 최소 멤버.
  */
 export interface OverlayConsumer {
+  /** 런타임 투영된 마스터 프레임 여부 */
+  readonly isMasterProjected?: boolean;
   readonly renderZIndex: number;
   /**
    * lockup 내부 순서 tie-break 키 — 후보와 동일 계약(동률 z에서만 소비).
@@ -171,6 +175,14 @@ const isOverlayAbove = (
   candidate: OverlayCandidate,
   consumer: OverlayConsumer,
 ): boolean => {
+  // 마스터 프레임은 일반 페이지 프레임을 회피하지 않는다 (마스터 레이아웃 고정).
+  if (consumer.isMasterProjected === true && candidate.isMasterProjected !== true) {
+    return false;
+  }
+  // 일반 페이지 프레임은 마스터 프레임(underlay/overlay 무관, textWrapMode !== 'none')을 항상 회피한다.
+  if (candidate.isMasterProjected === true && consumer.isMasterProjected !== true) {
+    return true;
+  }
   if (candidate.renderZIndex !== consumer.renderZIndex) {
     return candidate.renderZIndex > consumer.renderZIndex;
   }

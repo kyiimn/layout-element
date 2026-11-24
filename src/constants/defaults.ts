@@ -323,4 +323,8 @@ export const BLEED_GUIDE_TRIM_BORDER = '1px solid #333333';
 /** 스프레드 backdrop 컨테이너 식별 속성 (문서 요소 shadow root 전용). */
 export const SPREAD_BACKDROP_ATTR = 'data-spread-backdrops';
 
+/** 예약: 마스터 페이지 overlay 레이어(`masterLayer: 'overlay'`) 렌더 z 기준값 (90500 ~ 90999) */
+export const Z_INDEX_MASTER_OVERLAY_BASE = 90500;
+export const Z_INDEX_MASTER_OVERLAY_MAX = 90999;
+
 

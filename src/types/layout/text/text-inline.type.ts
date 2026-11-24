@@ -1,4 +1,5 @@
 import { TextInlineStyle } from "../../style";
+import type { TextVariableKind } from "../master-page.type";
 
 /**
  * `TextFrameData.content` 배열 내 스타일 런(run) 데이터.
@@ -26,4 +27,10 @@ export type TextInlineData = {
 
   /** 이 런에만 적용되는 스타일 */
   textInlineStyle?: TextInlineStyle;
+
+  /**
+   * 동적 텍스트 변수 토큰 종류. omit-when-undefined.
+   * 지정 시 엔진이 페이지 문맥(`PageVariableContext`) 값으로 치환하여 조판한다.
+   */
+  variable?: TextVariableKind;
 }

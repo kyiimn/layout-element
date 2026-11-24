@@ -5,7 +5,9 @@ import { CursorPosition } from "@/types/edit/cursor.type";
 import { SelectionRange } from "@/types/edit/selection.type";
 import type { TextLineData } from "@/types/layout/text/text-line.type";
 import type { TextInlineData } from "@/types/layout/text/text-inline.type";
+import type { TextVariableKind } from "@/types/layout/master-page.type";
 import type { ParagraphBlockStyle } from "@/types/layout/text-frame.type";
+import { canonicalizeVariablePlaceholder } from "@/engine/master-resolver";
 import { TextEditCoordinateMapper } from "./text-edit-coordinate-mapper";
 import { EditManager } from "./edit-manager";
 import { DEFAULT_TEXT_ALIGN, Z_INDEX_TEXTAREA, SHORTCUT_BOLD_WEIGHT, SHORTCUT_OUTLINE_THICKNESS, SHORTCUT_MIN_FONT_SIZE, SHORTCUT_MIN_SPACE_RATIO, DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM, TEXT_INLINE_STYLE_FIELDS, BLOCK_PARAGRAPH_STYLE_FIELDS, PARAGRAPH_STYLE_FIELDS } from "@/constants";
@@ -18,6 +20,7 @@ import {
 } from "@/engine/style-resolver";
 import type { CursorPlacement } from "@/engine/types";
 import {
+  RunEntry,
   RunMap,
   inlineToPlain,
   plainToInline,
@@ -1206,12 +1209,15 @@ export class TextEditController {
       if (activeSelection) {
         this._replaceSelection("");
       } else if (offset > 0) {
+        const varRun = this._runMap.find((e) => e.variable !== undefined && offset === e.end);
+        const delStart = varRun ? varRun.start : offset - 1;
+        const delLen = varRun ? varRun.end - varRun.start : 1;
         const plainBefore = model.plainText;
-        model.textContent = deleteTextFromInline(model.textContent, offset - 1, 1);
-        this._syncParagraphsOnSplice(model, plainBefore, offset - 1, 1);
+        model.textContent = deleteTextFromInline(model.textContent, delStart, delLen);
+        this._syncParagraphsOnSplice(model, plainBefore, delStart, delLen);
         this._runMap = runMapFromContent(model.textContent);
         this._taResyncAfterWindowChange();
-        this._cursorModel.offset = offset - 1;
+        this._cursorModel.offset = delStart;
         this._debouncedRender();
       }
       break;
@@ -1223,12 +1229,15 @@ export class TextEditController {
       if (activeSelection) {
         this._replaceSelection("");
       } else if (offset < content.length) {
+        const varRun = this._runMap.find((e) => e.variable !== undefined && offset === e.start);
+        const delStart = offset;
+        const delLen = varRun ? varRun.end - varRun.start : 1;
         const plainBefore = model.plainText;
-        model.textContent = deleteTextFromInline(model.textContent, offset, 1);
-        this._syncParagraphsOnSplice(model, plainBefore, offset, 1);
+        model.textContent = deleteTextFromInline(model.textContent, delStart, delLen);
+        this._syncParagraphsOnSplice(model, plainBefore, delStart, delLen);
         this._runMap = runMapFromContent(model.textContent);
         this._taResyncAfterWindowChange();
-        this._cursorModel.offset = offset;
+        this._cursorModel.offset = delStart;
         this._debouncedRender();
       }
       break;
@@ -3555,6 +3564,74 @@ export class TextEditController {
    * controller.setCursor({ textOffset: 5 });
    * controller.focus();
    */
+  private _findVariableRunAt(offset: number): RunEntry | undefined {
+    return this._runMap.find((e) => e.variable !== undefined && offset > e.start && offset < e.end);
+  }
+
+  private _snapOffsetOutsideVariable(offset: number): number {
+    const varRun = this._findVariableRunAt(offset);
+    if (!varRun) return offset;
+    return offset - varRun.start <= varRun.end - offset ? varRun.start : varRun.end;
+  }
+
+  /** @internal `EditManager.insertTextVariable` 위임 진입점 */
+  _insertTextVariable(kind: TextVariableKind): boolean {
+    const model = this._textFrame.model;
+    if (!model) return false;
+
+    const pageEl = this._textFrame.closest('x-layout-page') as { engine?: { variableContext?: Record<TextVariableKind, string> } } | null;
+    const ctxVal = pageEl?.engine?.variableContext?.[kind];
+    const displayStr = ctxVal && ctxVal.length > 0 ? ctxVal : canonicalizeVariablePlaceholder(kind);
+
+    const activeSelection = this._cursorModel.selection;
+    const { start, end } = activeSelection?.normalized() ?? { start: null, end: null };
+    const insertAt = start?.textOffset ?? this._snapOffsetOutsideVariable(this._cursorModel.offset);
+    const deleteLen = end && start ? end.textOffset - start.textOffset : 0;
+    const plainBefore = model.plainText;
+
+    const baseContent = deleteLen > 0
+      ? deleteTextFromInline(model.textContent, insertAt, deleteLen)
+      : model.textContent;
+    const insertedContent = insertTextIntoInline(baseContent, insertAt, displayStr);
+    const { text: nextPlain, runMap: nextRuns } = inlineToPlain(insertedContent);
+
+    // 삽입된 [insertAt, insertAt + displayStr.length) 구간의 런을 variable 토큰으로 분리·마킹
+    const tokenEnd = insertAt + displayStr.length;
+    const markedRuns: RunMap = [];
+    for (const entry of nextRuns) {
+      if (entry.end <= insertAt || entry.start >= tokenEnd) {
+        markedRuns.push(entry);
+        continue;
+      }
+      if (entry.start < insertAt) {
+        markedRuns.push({ ...entry, end: insertAt });
+      }
+      markedRuns.push({
+        start: Math.max(entry.start, insertAt),
+        end: Math.min(entry.end, tokenEnd),
+        style: entry.style,
+        ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+        variable: kind,
+      });
+      if (entry.end > tokenEnd) {
+        markedRuns.push({ ...entry, start: tokenEnd });
+      }
+    }
+
+    model.textContent = plainToInline(nextPlain, markedRuns);
+    this._syncParagraphsOnSplice(model, plainBefore, insertAt, deleteLen, displayStr);
+    this._runMap = runMapFromContent(model.textContent);
+    this._cursorModel.selection = null;
+    this._cursorModel.offset = tokenEnd;
+    this._cursorModel.bias = 'start';
+    this._taResyncAfterWindowChange();
+    this._textFrame.flushRender();
+    this._updateCursorPosition();
+    this._updateSelection();
+    this._manager._notifyTextChange(this);
+    return true;
+  }
+
   setCursor(position: CursorPosition): void {
     const textContent = this._textFrame.model?.textContent;
     let maxOffset = 0;
@@ -3564,7 +3641,8 @@ export class TextEditController {
       maxOffset = textContent.reduce((sum, item) => sum + (typeof item === 'string' ? item.length : item.content.length), 0);
     }
     const previousOffset = this._cursorModel.offset;
-    this._cursorModel.offset = Math.max(0, Math.min(position.textOffset, maxOffset));
+    const clamped = Math.max(0, Math.min(position.textOffset, maxOffset));
+    this._cursorModel.offset = this._snapOffsetOutsideVariable(clamped);
     this._cursorModel.bias = 'start';
     this._releasePendingIfCursorMoved(previousOffset);
     this._syncTextareaSelection();

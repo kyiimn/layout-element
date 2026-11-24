@@ -119,6 +119,11 @@ export class LayoutFrameElement extends HTMLElement {
   /** `connectedCallback`에서 캐싱한 EditManager. `disconnectedCallback`에서 사용. */
   private _editManagerRef: EditManager | null = null;
 
+  /** 런타임 마스터 투영 메타데이터 */
+  private _masterProjected = false;
+  private _masterOriginId: string | undefined = undefined;
+  private _masterLayer: 'underlay' | 'overlay' | undefined = undefined;
+
   constructor() {
     super();
     this._shadowRoot = this.attachShadow({ mode: "open" });
@@ -259,6 +264,8 @@ export class LayoutFrameElement extends HTMLElement {
       ...(this._visible === false ? { visible: false } : {}),
       ...(this._lockupId ? { lockupId: this._lockupId } : {}),
       ...(this._crossPage ? { crossPage: this._crossPage } : {}),
+      ...(this._masterLayer === 'overlay' ? { masterLayer: 'overlay' as const } : {}),
+      ...(this._masterOriginId !== undefined && !this._masterProjected ? { masterOriginId: this._masterOriginId } : {}),
     };
 
     const found = this.id ? parentEngine.findFrameEngineById(this.id) : undefined;
@@ -511,6 +518,8 @@ export class LayoutFrameElement extends HTMLElement {
       styleEl.sheet.insertRule('@media screen { :host([show-placeholder-borders][empty]) .empty-guide { display: block; } }', 29);
       styleEl.sheet.insertRule('@media screen { :host([lockup-selected]) { box-shadow: none !important; } }', styleEl.sheet.cssRules.length);
       styleEl.sheet.insertRule('@media screen { :host([lockup-selected]) .resize-handle { display: none !important; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { :host([data-master-projected="true"][show-placeholder-borders]:not([hovered]):not([selected])) { outline: #6366f1 dashed 1px !important; outline-offset: -1px !important; box-shadow: none !important; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { :host([data-master-projected="true"]:not([show-placeholder-borders])) { outline: none !important; } }', styleEl.sheet.cssRules.length);
 
       const threadPortRules = [
         `@media screen { .thread-port { position: absolute; width: 10px; height: 10px; box-sizing: border-box; border: 1px solid #4a90d9; background: #ffffff; border-radius: 2px; z-index: ${Z_INDEX_THREAD_PORT}; pointer-events: auto; display: none; cursor: crosshair; } }`,
@@ -1137,6 +1146,18 @@ export class LayoutFrameElement extends HTMLElement {
       this._rotation = data.rotation === 0 || data.rotation === undefined ? undefined : data.rotation;
       this._crossPage = data.crossPage;
 
+      this._masterProjected = data._masterProjected === true;
+      this._masterOriginId = data.masterOriginId;
+      this._masterLayer = data.masterLayer;
+      if (this._masterProjected) {
+        this.setAttribute('data-master-projected', 'true');
+        if (this._masterOriginId) this.setAttribute('data-master-origin-id', this._masterOriginId);
+        else this.removeAttribute('data-master-origin-id');
+      } else {
+        this.removeAttribute('data-master-projected');
+        this.removeAttribute('data-master-origin-id');
+      }
+
       this._left = data.left;
       this._top = data.top;
       this._width = data.width;
@@ -1519,6 +1540,8 @@ export class LayoutFrameElement extends HTMLElement {
       ...(this._visible === false ? { visible: false } : {}),
       ...(this._lockupId ? { lockupId: this._lockupId } : {}),
       ...(this._crossPage ? { crossPage: this._crossPage } : {}),
+      ...(this._masterLayer === 'overlay' ? { masterLayer: 'overlay' as const } : {}),
+      ...(this._masterOriginId !== undefined && !this._masterProjected ? { masterOriginId: this._masterOriginId } : {}),
     };
     this._engine.data = frameData;
   }
@@ -1562,6 +1585,8 @@ export class LayoutFrameElement extends HTMLElement {
       ...(this._visible === false ? { visible: false } : {}),
       ...(this._lockupId ? { lockupId: this._lockupId } : {}),
       ...(this._crossPage ? { crossPage: this._crossPage } : {}),
+      ...(this._masterLayer === 'overlay' ? { masterLayer: 'overlay' as const } : {}),
+      ...(this._masterOriginId !== undefined && !this._masterProjected ? { masterOriginId: this._masterOriginId } : {}),
     };
   }
 
