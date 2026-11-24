@@ -337,7 +337,10 @@ function normalizeOutputMode(raw: unknown): 'pages' | 'spreads' | undefined {
   return undefined;
 }
 
-function stripProjectedFrames(children: FrameData[] | undefined): FrameData[] | undefined {
+function normalizeMasterFrameTree(
+  children: FrameData[] | undefined,
+  seenPrimary?: Set<'text' | 'image'>,
+): FrameData[] | undefined {
   if (!Array.isArray(children) || children.length === 0) return children;
   let changed = false;
   const result: FrameData[] = [];
@@ -346,15 +349,44 @@ function stripProjectedFrames(children: FrameData[] | undefined): FrameData[] | 
       changed = true;
       continue;
     }
-    if (Array.isArray(frame.children)) {
-      const nextNested = stripProjectedFrames(frame.children);
-      if (nextNested !== frame.children) {
+    let nextFrame = frame;
+    let frameCloned = false;
+    const ensureCloned = (): FrameData => {
+      if (!frameCloned) {
+        nextFrame = { ...frame };
+        frameCloned = true;
         changed = true;
-        result.push({ ...frame, children: nextNested });
-        continue;
+      }
+      return nextFrame;
+    };
+
+    if ('primaryFlow' in frame) {
+      const pf = frame.primaryFlow;
+      if (pf !== 'text' && pf !== 'image') {
+        delete ensureCloned().primaryFlow;
+      } else if (seenPrimary) {
+        if (seenPrimary.has(pf)) {
+          console.warn(`[master-page] duplicate primaryFlow "${pf}" on frame "${frame.id ?? ''}" — cleared`);
+          delete ensureCloned().primaryFlow;
+        } else {
+          seenPrimary.add(pf);
+        }
       }
     }
-    result.push(frame);
+
+    if ('allowMasterOverride' in nextFrame) {
+      if (nextFrame.primaryFlow !== undefined || nextFrame.allowMasterOverride !== false) {
+        delete ensureCloned().allowMasterOverride;
+      }
+    }
+
+    if (Array.isArray(frame.children)) {
+      const nextNested = normalizeMasterFrameTree(frame.children, seenPrimary);
+      if (nextNested !== frame.children) {
+        ensureCloned().children = nextNested;
+      }
+    }
+    result.push(nextFrame);
   }
   return changed ? result : children;
 }
@@ -362,12 +394,15 @@ function stripProjectedFrames(children: FrameData[] | undefined): FrameData[] | 
 function normalizePageMasterFields(
   page: PageData,
   validMasterIds: ReadonlySet<string>,
+  dedupePrimaryFlow = false,
 ): PageData {
   const hasMasterKey =
     'masterId' in page ||
     'overriddenMasterFrameIds' in page ||
+    'detachedMasterFrameIds' in page ||
     'sectionName' in page;
-  const strippedChildren = stripProjectedFrames(page.children);
+  const seenPrimary = dedupePrimaryFlow ? new Set<'text' | 'image'>() : undefined;
+  const strippedChildren = normalizeMasterFrameTree(page.children, seenPrimary);
   const childrenChanged = strippedChildren !== page.children;
 
   if (!hasMasterKey && !childrenChanged) {
@@ -379,11 +414,13 @@ function normalizePageMasterFields(
     next.children = strippedChildren;
   }
 
-  if (typeof next.masterId !== 'string' || next.masterId.length === 0 || !validMasterIds.has(next.masterId)) {
+  const hasValidMaster =
+    typeof next.masterId === 'string' && next.masterId.length > 0 && validMasterIds.has(next.masterId);
+  if (!hasValidMaster) {
     delete next.masterId;
   }
 
-  if (Array.isArray(next.overriddenMasterFrameIds)) {
+  if ((hasValidMaster || dedupePrimaryFlow) && Array.isArray(next.overriddenMasterFrameIds)) {
     const deduped = Array.from(
       new Set(next.overriddenMasterFrameIds.filter((id): id is string => typeof id === 'string' && id.length > 0)),
     );
@@ -394,6 +431,19 @@ function normalizePageMasterFields(
     }
   } else {
     delete next.overriddenMasterFrameIds;
+  }
+
+  if (hasValidMaster && Array.isArray(next.detachedMasterFrameIds)) {
+    const deduped = Array.from(
+      new Set(next.detachedMasterFrameIds.filter((id): id is string => typeof id === 'string' && id.length > 0)),
+    );
+    if (deduped.length > 0) {
+      next.detachedMasterFrameIds = deduped;
+    } else {
+      delete next.detachedMasterFrameIds;
+    }
+  } else {
+    delete next.detachedMasterFrameIds;
   }
 
   if (typeof next.sectionName === 'string' && next.sectionName.trim().length > 0) {
@@ -428,7 +478,7 @@ function normalizeMasters(raw: unknown): MasterPageData[] | undefined {
     const normalizedPages = candidate.pages.map((slot) => {
       const { bleedTop: _bt, bleedRight: _br, bleedBottom: _bb, bleedLeft: _bl, ...restSlot } = slot;
       const withBleed: PageData = { ...restSlot, ...normalizeBleedQuad(slot) };
-      return normalizePageMasterFields(withBleed, new Set());
+      return normalizePageMasterFields(withBleed, new Set(), true);
     });
 
     const masterCopy: MasterPageData = {

@@ -48,3 +48,4 @@ export * from "./z-order";
 export * from "./cross-page-transition";
 export * from "./page-order";
 export * from "./master-resolver";
+export * from "./master-ops";

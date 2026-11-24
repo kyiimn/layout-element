@@ -273,8 +273,24 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     const manager = this._editManager;
     if (!manager.placeGunActive) return;
     const nextItem = manager.placeGunItems[0];
-    if (!nextItem || nextItem.contentType !== 'element') return;
-    manager.handlePlaceGunDocumentMouseDown(this as unknown as LayoutPageElement, event);
+    if (!nextItem) return;
+
+    const pathPage = event.composedPath().find(
+      (el): el is LayoutPageElement => el instanceof HTMLElement && el.localName === 'x-layout-page',
+    );
+    const targetPage = pathPage ?? manager.resolvePageAtPoint(event.clientX, event.clientY);
+
+    if (nextItem.contentType === 'element') {
+      manager.handlePlaceGunDocumentMouseDown(
+        targetPage ?? (this as unknown as LayoutPageElement),
+        event,
+      );
+      return;
+    }
+
+    if ((nextItem.contentType === 'text' || nextItem.contentType === 'image') && targetPage) {
+      manager.handlePlaceGunDocumentMouseDown(targetPage, event);
+    }
   };
 
   private _measurePpm(): void {

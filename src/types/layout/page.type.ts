@@ -110,6 +110,17 @@ export type PageData = {
   overriddenMasterFrameIds?: string[];
 
   /**
+   * 이 페이지에서 `Detach from Parent(마스터에서 분리)`를 통해 마스터와의 연결이 완전히 끊어진
+   * 원본 마스터 프레임 ID 목록.
+   *
+   * - `projectMasterFramesForPage`에서 `overriddenMasterFrameIds`와 동일하게 자동 투영을 억제한다.
+   * - `removeMasterLocalOverrides`(마스터 로컬 수정 초기화) 실행 시에도 지워지지 않아 분리된 프레임과 마스터 원본의 중복 출현을 막는다.
+   * - `applyMasterToPages`(마스터 새로 적용/해제, `clearOverrides !== false`) 시에만 초기화된다.
+   * omit-when-empty.
+   */
+  detachedMasterFrameIds?: string[];
+
+  /**
    * 이 페이지에서 시작하는 챕터/섹션 이름.
    * 다음 `sectionName` 지정 페이지가 나오기 전까지 후속 페이지들에 전방 상속된다.
    * 빈 문자열/미지정은 생략 (omit-when-empty).

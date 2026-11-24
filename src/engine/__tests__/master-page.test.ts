@@ -10,7 +10,7 @@ import { DocumentEngine } from '../document-engine';
 import { PageEngine } from '../page-engine';
 import { FontLoaderEngineImpl } from '../font-loader-engine';
 import { ColorRegistryEngineImpl } from '../color-registry-engine';
-import { projectMasterFramesForPage } from '../master-resolver';
+import { collectEffectiveMasterFramesForSlot, projectMasterFramesForPage } from '../master-resolver';
 import { resolvePageEffectiveSections } from '../page-order';
 import { inlineToPlain, mergeAdjacentSameStyle, plainToInline, runMapFromContent } from '@/edit/run-map';
 
@@ -439,5 +439,113 @@ describe('Master Page & Dynamic Text Variables (Engine)', () => {
     expect(mergeAdjacentSameStyle(runMap).length).toBe(3);
     const reserialized = plainToInline(text, runMapFromContent(sample));
     expect(reserialized).toEqual(sample);
+  });
+
+  it('6. Wave 2: allowMasterOverride, primaryFlow 슬롯 유일성, detachedMasterFrameIds 투영 억제 및 omit-when-* 정규화', async () => {
+    const master: MasterPageData = {
+      id: 'master-w2',
+      prefix: 'W',
+      name: 'Wave2 Master',
+      pages: [
+        {
+          id: 'mw2-slot-0',
+          width: 210,
+          height: 297,
+          columns: 2,
+          gap: 5,
+          paddingTop: 10,
+          paddingRight: 10,
+          paddingBottom: 10,
+          paddingLeft: 10,
+          paragraphStyle: { lineGap: 1.2 },
+          textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+          children: [
+            {
+              id: 'm-locked-folio',
+              type: 'frame',
+              left: 0,
+              top: 0,
+              width: 1,
+              height: 2,
+              allowMasterOverride: false, // primaryFlow: 'text'와 상충 → allowMasterOverride 소거됨
+              primaryFlow: 'text',
+            },
+            {
+              id: 'm-dup-primary',
+              type: 'frame',
+              left: 1,
+              top: 0,
+              width: 1,
+              height: 2,
+              allowMasterOverride: false,
+              primaryFlow: 'text', // 같은 슬롯 내 중복 primaryFlow → 제거됨
+            },
+            {
+              id: 'm-detached-target',
+              type: 'frame',
+              left: 0,
+              top: 3,
+              width: 2,
+              height: 3,
+            },
+          ],
+        },
+      ],
+    };
+
+    const doc: DocumentData = {
+      width: 210,
+      height: 297,
+      columns: 2,
+      gap: 5,
+      paragraphStyle: { lineGap: 1.2 },
+      textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+      masters: [master],
+      pages: [
+        {
+          id: 'p1',
+          width: 210,
+          height: 297,
+          columns: 2,
+          gap: 5,
+          paddingTop: 10,
+          paddingRight: 10,
+          paddingBottom: 10,
+          paddingLeft: 10,
+          paragraphStyle: { lineGap: 1.2 },
+          textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+          masterId: 'master-w2',
+          detachedMasterFrameIds: ['m-detached-target', 'm-detached-target'],
+          children: [],
+        },
+      ],
+    };
+
+    const normalized = normalizeDocumentData(doc);
+    const normChildren = normalized.masters![0]!.pages[0]!.children!;
+    expect('allowMasterOverride' in normChildren[0]!).toBe(false);
+    expect(normChildren[0]!.primaryFlow).toBe('text');
+    expect(normChildren[1]!.allowMasterOverride).toBe(false);
+    expect('primaryFlow' in normChildren[1]!).toBe(false);
+    expect(normalized.pages![0]!.detachedMasterFrameIds).toEqual(['m-detached-target']);
+
+    const engine = await buildDocEngine(normalized);
+    const projectedOrigins = engine.pageEngines[0]!.masterProjectedEngines.map((pe) => ({
+      originId: pe.data.masterOriginId,
+      allowMasterOverride: pe.allowMasterOverride,
+      primaryFlow: pe.primaryFlow,
+    }));
+    expect(projectedOrigins).toEqual([
+      { originId: 'm-locked-folio', allowMasterOverride: true, primaryFlow: 'text' },
+      { originId: 'm-dup-primary', allowMasterOverride: false, primaryFlow: undefined },
+    ]);
+
+    // collectEffectiveMasterFramesForSlot은 detached/overridden 억제 이전의 유효 슬롯 원본 목록을 반환한다 (SSOT)
+    const effectiveSlotFrames = collectEffectiveMasterFramesForSlot(normalized.masters!, 'master-w2', 0);
+    expect(effectiveSlotFrames.map((f) => f.id)).toEqual([
+      'm-locked-folio',
+      'm-dup-primary',
+      'm-detached-target',
+    ]);
   });
 });

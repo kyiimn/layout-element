@@ -143,6 +143,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   /** 마스터 페이지 메타데이터 (omit-when-*) */
   private _masterId: string | undefined = undefined;
   private _overriddenMasterFrameIds: string[] | undefined = undefined;
+  private _detachedMasterFrameIds: string[] | undefined = undefined;
   private _sectionName: string | undefined = undefined;
 
   /**
@@ -487,14 +488,21 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    *
    * frame 자식에서 발생한 mousedown은 frame의 `_onPlaceGunMouseDown`이 먼저 처리하고
    * `stopPropagation`을 호출하므로 여기에 도달하지 않는다.
-   * document 빈 공간 클릭 시 element 항목만 주입을 시도한다.
+   * element 항목은 빈 공간에 새 프레임을 배치하고, text/image 항목은 페이지 내 Primary 프레임을 탐색한다.
    */
-   private _onPlaceGunMouseDown = (event: MouseEvent): void => {
+  private _onPlaceGunMouseDown = (event: MouseEvent): void => {
     if (this._findDocumentElement()) return;
     const manager = this.editManager;
     if (!manager.placeGunActive) return;
     const nextItem = manager.placeGunItems[0];
-    if (!nextItem || nextItem.contentType !== 'element') return;
+    if (!nextItem) return;
+    if (
+      nextItem.contentType !== 'element'
+      && nextItem.contentType !== 'text'
+      && nextItem.contentType !== 'image'
+    ) {
+      return;
+    }
     manager.handlePlaceGunDocumentMouseDown(this, event);
   };
 
@@ -536,6 +544,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       stories: this._threads,
       ...(this._masterId !== undefined && { masterId: this._masterId }),
       ...(this._overriddenMasterFrameIds && this._overriddenMasterFrameIds.length > 0 && { overriddenMasterFrameIds: this._overriddenMasterFrameIds }),
+      ...(this._detachedMasterFrameIds && this._detachedMasterFrameIds.length > 0 && { detachedMasterFrameIds: this._detachedMasterFrameIds }),
       ...(this._sectionName ? { sectionName: this._sectionName } : {}),
     };
     if (!this._engine) {
@@ -1475,6 +1484,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       this._threads = data.stories;
       this._masterId = data.masterId;
       this._overriddenMasterFrameIds = data.overriddenMasterFrameIds;
+      this._detachedMasterFrameIds = data.detachedMasterFrameIds;
       this._sectionName = data.sectionName;
 
       // reconcile 전에 엔진의 문서 속성(width/height/columns/gap/styles)만 갱신한다.
@@ -1503,6 +1513,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
         stories: this._threads,
         ...(this._masterId !== undefined && { masterId: this._masterId }),
         ...(this._overriddenMasterFrameIds && this._overriddenMasterFrameIds.length > 0 && { overriddenMasterFrameIds: this._overriddenMasterFrameIds }),
+        ...(this._detachedMasterFrameIds && this._detachedMasterFrameIds.length > 0 && { detachedMasterFrameIds: this._detachedMasterFrameIds }),
         ...(this._sectionName ? { sectionName: this._sectionName } : {}),
       };
       if (!this._engine) {
@@ -1768,6 +1779,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       textStyle: this.textStyle,
       ...(this._masterId !== undefined && { masterId: this._masterId }),
       ...(this._overriddenMasterFrameIds && this._overriddenMasterFrameIds.length > 0 && { overriddenMasterFrameIds: this._overriddenMasterFrameIds }),
+      ...(this._detachedMasterFrameIds && this._detachedMasterFrameIds.length > 0 && { detachedMasterFrameIds: this._detachedMasterFrameIds }),
       ...(this._sectionName ? { sectionName: this._sectionName } : {}),
       children: this._collectChildrenData(),
     }
@@ -1788,17 +1800,35 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       if (el.id) existingById.set(el.id, el);
     }
 
+    const mergeProjectedMeta = (extracted: FrameData, src: FrameData): FrameData => ({
+      ...extracted,
+      _masterProjected: true,
+      ...(src.masterOriginId !== undefined && { masterOriginId: src.masterOriginId }),
+      ...(src.masterLayer === 'overlay' && { masterLayer: 'overlay' as const }),
+      ...(src.allowMasterOverride === false && { allowMasterOverride: false }),
+      ...(src.primaryFlow !== undefined && { primaryFlow: src.primaryFlow }),
+      ...(Array.isArray(extracted.children) && Array.isArray(src.children)
+        ? {
+            children: extracted.children.map((ec, i) =>
+              src.children && Array.isArray(src.children) && src.children[i]
+                ? mergeProjectedMeta(ec, src.children[i]!)
+                : ec,
+            ),
+          }
+        : {}),
+    });
+
     const activeIds = new Set<string>();
     for (const pe of projectedEngines) {
       const id = pe.data.id;
       if (!id) continue;
       activeIds.add(id);
-      const frameData: FrameData = {
-        ...pe.extractData,
-        _masterProjected: true,
-        ...(pe.data.masterOriginId !== undefined && { masterOriginId: pe.data.masterOriginId }),
+      const frameData = mergeProjectedMeta(pe.extractData, {
+        ...pe.data,
         ...(pe.masterLayer === 'overlay' && { masterLayer: 'overlay' as const }),
-      };
+        ...(pe.allowMasterOverride === false && { allowMasterOverride: false }),
+        ...(pe.primaryFlow !== undefined && { primaryFlow: pe.primaryFlow }),
+      });
       let el = existingById.get(id);
       if (!el) {
         el = document.createElement('x-layout-frame') as LayoutFrameElement;

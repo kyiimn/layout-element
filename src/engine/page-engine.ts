@@ -214,13 +214,14 @@ export class PageEngine {
   get extractData(): PageData {
     if (this._dirty) throw createDirtyError('PageEngine');
     // bleed는 omit-when-zero — 0/음수/비숫자는 키를 방출하지 않는다 (T1·T8).
-    const { bleedTop, bleedRight, bleedBottom, bleedLeft, ...rest } = this._data;
+    const { bleedTop, bleedRight, bleedBottom, bleedLeft, detachedMasterFrameIds, ...rest } = this._data;
     return {
       ...rest,
       ...(bleedTop !== undefined && bleedTop > 0 && { bleedTop }),
       ...(bleedRight !== undefined && bleedRight > 0 && { bleedRight }),
       ...(bleedBottom !== undefined && bleedBottom > 0 && { bleedBottom }),
       ...(bleedLeft !== undefined && bleedLeft > 0 && { bleedLeft }),
+      ...(detachedMasterFrameIds && detachedMasterFrameIds.length > 0 && { detachedMasterFrameIds }),
       paddingTop: this.paddingTop,
       paddingRight: this.paddingRight,
       paddingBottom: this.paddingBottom,

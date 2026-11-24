@@ -2,6 +2,7 @@ import { ImageData } from "./image.type";
 import { TextFrameData } from "./text-frame.type";
 import { TableData } from "./table.type";
 import { TextData } from "./text.type";
+import type { PrimaryFlowKind } from "./master-page.type";
 
 /**
  * 프레임 배치 모드.
@@ -299,6 +300,21 @@ export type FrameData = {
    * 이 플래그가 `true`인 프레임은 저장 데이터에서 제외된다. 직렬화 금지.
    */
   _masterProjected?: boolean;
+
+  /**
+   * 일반 페이지에서 이 마스터 프레임의 잠금 해제(Override / Detach / Place Gun 자동 해제) 허용 여부.
+   * - `undefined` / `true`(기본값, 생략): 잠금 해제 허용 (`omit-when-true`)
+   * - `false`: 고정 마스터 요소(쪽번호·머리글·로고 등) — 모든 경로에서 Override 차단
+   */
+  allowMasterOverride?: boolean;
+
+  /**
+   * 마스터 슬롯의 기본 콘텐츠 흐름 프레임 지정 (`'text'` | `'image'`).
+   * 슬롯당 종류별로 최대 1개만 지정할 수 있으며, 지정된 프레임은 `allowMasterOverride`가 항상 `true`(생략)로 강제된다.
+   * 일반 페이지로 Override 실체화된 후에도 빈 Primary 프레임 탐색을 위해 보존되며, Detach 시 소거된다.
+   * omit-when-undefined.
+   */
+  primaryFlow?: PrimaryFlowKind;
 
   /** 자식 요소들. 복수의 중첩 프레임이거나 단일 컨텐츠(문단, 텍스트, 이미지, 테이블)이다. */
   children?: FrameData[] | TextFrameData | TextData | ImageData | TableData;

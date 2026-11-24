@@ -11,7 +11,7 @@
  * @file src/engine/frame-engine.ts
  */
 
-import type { FrameData, FramePosition, FrameRole, FrameBorderStyle, TextFrameData, ImageData, TableData, InheritStyle, NamedStyles, ParagraphStyle, TextStyle, TextData, PageVariableContext } from "@/types";
+import type { FrameData, FramePosition, FrameRole, FrameBorderStyle, TextFrameData, ImageData, TableData, InheritStyle, NamedStyles, ParagraphStyle, TextStyle, TextData, PageVariableContext, PrimaryFlowKind } from "@/types";
 import type { AbsRect, FrameContentType, EngineResources, GridCalculatorEngineOptions } from "./types";
 import type { PrintPostData } from "@/types";
 import { createDirtyError, createNoParentError, removeFrameDataFromChildren } from "./types";
@@ -341,6 +341,16 @@ export class FrameEngine {
     return this._data.masterLayer === 'overlay' ? 'overlay' : 'underlay';
   }
 
+  /** 마스터 잠금 해제 허용 여부 (기본값 true) */
+  get allowMasterOverride(): boolean {
+    return this._data.allowMasterOverride !== false;
+  }
+
+  /** 기본 콘텐츠 흐름 지정 ('text' | 'image' | undefined) */
+  get primaryFlow(): PrimaryFlowKind | undefined {
+    return this._data.primaryFlow;
+  }
+
   private _getPageVariableContext(): PageVariableContext | undefined {
     let p: FrameEngineParent | null = this._parent;
     while (p instanceof FrameEngine) {
@@ -359,7 +369,15 @@ export class FrameEngine {
    */
   get extractData(): FrameData {
     if (this._dirty) throw createDirtyError('FrameEngine');
-    const { lock: declaredLock, _masterProjected: _mp, masterLayer, masterOriginId, ...baseData } = this._data;
+    const {
+      lock: declaredLock,
+      _masterProjected: _mp,
+      masterLayer,
+      masterOriginId,
+      allowMasterOverride,
+      primaryFlow,
+      ...baseData
+    } = this._data;
     const children: FrameData[] | TextFrameData | ImageData | TableData | undefined = (() => {
       if (this._childEngines.length === 0) return undefined;
       const childData = this._childEngines.map(e => e.extractData);
@@ -392,6 +410,8 @@ export class FrameEngine {
       ...(declaredLock === true ? { lock: true } : {}),
       ...(masterLayer === 'overlay' ? { masterLayer: 'overlay' as const } : {}),
       ...(masterOriginId !== undefined && !this.isMasterProjected ? { masterOriginId } : {}),
+      ...(allowMasterOverride === false && !this.isMasterProjected ? { allowMasterOverride: false } : {}),
+      ...(primaryFlow !== undefined && !this.isMasterProjected ? { primaryFlow } : {}),
       ...(groupMember.length > 0 ? { groupMember: groupMember.join(',') } : {}),
       children: guardedChildren,
     };

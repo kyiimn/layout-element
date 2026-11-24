@@ -1,4 +1,5 @@
 import { EditManager } from "./edit-manager";
+import { isProjectedOverrideAllowed, resolveProjectedHierarchyFromElement } from "./master-projected-hierarchy";
 import { LayoutFrameElement } from "@/components/layout/frame.element";
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { LayoutImageElement } from "@/components/layout/image.element";
@@ -120,20 +121,25 @@ export class PlaceGunController {
    * }
    * ```
    */
-  planItem(target: PlaceGunTargetElement, item: PlaceGunItem): PlaceGunContentPlan {
+  planItem(
+    target: PlaceGunTargetElement,
+    item: PlaceGunItem,
+    options?: { ignoreProjectedLock?: boolean },
+  ): PlaceGunContentPlan {
     const invalid = this._validateContent(item);
     if (invalid !== null) {
       return { ok: false, reason: 'unsupported-content', message: invalid };
     }
+    const ignoreProjectedLock = options?.ignoreProjectedLock ?? false;
     switch (item.contentType) {
       case 'element':
-        return this._planElement(target, item);
+        return this._planElement(target, item, ignoreProjectedLock);
       case 'style':
-        return this._planStyle(target);
+        return this._planStyle(target, ignoreProjectedLock);
       case 'text':
-        return this._planArticle(target);
+        return this._planArticle(target, ignoreProjectedLock);
       case 'image': {
-        const plan = this._planImageOrAd(target);
+        const plan = this._planImageOrAd(target, ignoreProjectedLock);
         // subType 'ad'면 mode를 ad-*로 치환한다 (주입 경로는 image와 동일)
         if (plan.ok && plan.kind === 'image' && item.subType === 'ad') {
           return { ...plan, mode: plan.mode.replace('image', 'ad') as PlaceGunPlaceMode };
@@ -223,10 +229,13 @@ export class PlaceGunController {
    * @returns 잠김/숨김 실패 계획. 사용 가능하면 `null`
    * @throws 없음
    */
-  private _frameAvailabilityError(frame: LayoutFrameElement): PlaceGunAvailabilityError | null {
-    const local = this._localFrameAvailabilityError(frame);
+  private _frameAvailabilityError(
+    frame: LayoutFrameElement,
+    ignoreProjectedLock = false,
+  ): PlaceGunAvailabilityError | null {
+    const local = this._localFrameAvailabilityError(frame, ignoreProjectedLock);
     if (local !== null) return local;
-    return this._ancestorAvailabilityError(frame);
+    return this._ancestorAvailabilityError(frame, ignoreProjectedLock);
   }
 
   /**
@@ -236,12 +245,22 @@ export class PlaceGunController {
    * @returns 잠김/숨김 실패 계획. 사용 가능하면 `null`
    * @throws 없음
    */
-  private _localFrameAvailabilityError(frame: LayoutFrameElement): PlaceGunAvailabilityError | null {
-    if (frame.lock) {
-      return { ok: false, reason: 'locked', message: `Target frame is locked: ${frame.id}` };
-    }
+  private _localFrameAvailabilityError(
+    frame: LayoutFrameElement,
+    ignoreProjectedLock = false,
+  ): PlaceGunAvailabilityError | null {
     if (frame.visible === false) {
       return { ok: false, reason: 'hidden', message: `Target frame is hidden: ${frame.id}` };
+    }
+    const isProjected = frame.hasAttribute('data-master-projected');
+    if (isProjected && ignoreProjectedLock) {
+      if (!isProjectedOverrideAllowed(frame)) {
+        return { ok: false, reason: 'locked', message: `Master frame disallows override: ${frame.id}` };
+      }
+      return null;
+    }
+    if (frame.lock) {
+      return { ok: false, reason: 'locked', message: `Target frame is locked: ${frame.id}` };
     }
     return null;
   }
@@ -253,11 +272,14 @@ export class PlaceGunController {
    * @returns 조상 잠김/숨김 실패 계획. 없으면 `null`
    * @throws 없음
    */
-  private _ancestorAvailabilityError(target: PlaceGunTargetElement): PlaceGunAvailabilityError | null {
+  private _ancestorAvailabilityError(
+    target: PlaceGunTargetElement,
+    ignoreProjectedLock = false,
+  ): PlaceGunAvailabilityError | null {
     let current: Element | null = target.parentElement;
     while (current) {
       if (current instanceof LayoutFrameElement) {
-        const local = this._localFrameAvailabilityError(current);
+        const local = this._localFrameAvailabilityError(current, ignoreProjectedLock);
         if (local !== null) return local;
       }
       current = current.parentElement;
@@ -274,11 +296,13 @@ export class PlaceGunController {
    * @returns 주입 가능 여부
    * @throws 없음
    */
-  private _isInjectableTextFrame(frame: LayoutFrameElement | null): frame is LayoutFrameElement {
-    return frame !== null
-      && !frame.lock
-      && frame.visible !== false
-      && this._findTextFrameInFrame(frame) !== null;
+  private _isInjectableTextFrame(
+    frame: LayoutFrameElement | null,
+    ignoreProjectedLock = false,
+  ): frame is LayoutFrameElement {
+    if (frame === null || frame.visible === false) return false;
+    if (this._localFrameAvailabilityError(frame, ignoreProjectedLock) !== null) return false;
+    return this._findTextFrameInFrame(frame) !== null;
   }
 
   /**
@@ -288,11 +312,13 @@ export class PlaceGunController {
    * @returns 주입 가능 여부
    * @throws 없음
    */
-  private _isInjectableImageFrame(frame: LayoutFrameElement | null): frame is LayoutFrameElement {
-    return frame !== null
-      && !frame.lock
-      && frame.visible !== false
-      && this._findImageInFrame(frame) !== null;
+  private _isInjectableImageFrame(
+    frame: LayoutFrameElement | null,
+    ignoreProjectedLock = false,
+  ): frame is LayoutFrameElement {
+    if (frame === null || frame.visible === false) return false;
+    if (this._localFrameAvailabilityError(frame, ignoreProjectedLock) !== null) return false;
+    return this._findImageInFrame(frame) !== null;
   }
 
   /**
@@ -305,32 +331,35 @@ export class PlaceGunController {
    * @returns 계획. article-group / article-role / article-fallback
    * @throws 없음 — 실패는 `ok: false` 사유로 반환한다
    */
-  private _planArticle(target: PlaceGunTargetElement): PlaceGunContentPlan {
+  private _planArticle(
+    target: PlaceGunTargetElement,
+    ignoreProjectedLock = false,
+  ): PlaceGunContentPlan {
     if (!(target instanceof LayoutFrameElement)) {
       return { ok: false, reason: 'unsupported-target', message: 'Article placement requires a frame target' };
     }
-    const targetError = this._frameAvailabilityError(target);
+    const targetError = this._frameAvailabilityError(target, ignoreProjectedLock);
     if (targetError !== null) return targetError;
 
     const groupArticle = target.role === 'group-article'
       ? target
       : this._findAncestorByRole(target, 'group-article');
     if (groupArticle) {
-      const groupError = this._frameAvailabilityError(groupArticle);
+      const groupError = this._frameAvailabilityError(groupArticle, ignoreProjectedLock);
       if (groupError !== null) return groupError;
 
       const targets: PlaceGunPlanTarget[] = [];
       const missingRoles: FrameRole[] = [];
 
       const titleFrame = this._findDescendantFrameByRole(groupArticle, 'title');
-      if (this._isInjectableTextFrame(titleFrame)) {
+      if (this._isInjectableTextFrame(titleFrame, ignoreProjectedLock)) {
         targets.push({ frame: titleFrame, role: 'title', contentKind: 'title' });
       } else {
         missingRoles.push('title');
       }
 
       const bodyFrame = this._findDescendantFrameByRole(groupArticle, 'body');
-      if (this._isInjectableTextFrame(bodyFrame)) {
+      if (this._isInjectableTextFrame(bodyFrame, ignoreProjectedLock)) {
         targets.push({ frame: bodyFrame, role: 'body', contentKind: 'body' });
       } else {
         missingRoles.push('body');
@@ -376,32 +405,35 @@ export class PlaceGunController {
    * @returns 계획. image-group / image-role / image-fallback
    * @throws 없음 — 실패는 `ok: false` 사유로 반환한다
    */
-  private _planImageOrAd(target: PlaceGunTargetElement): PlaceGunContentPlan {
+  private _planImageOrAd(
+    target: PlaceGunTargetElement,
+    ignoreProjectedLock = false,
+  ): PlaceGunContentPlan {
     if (!(target instanceof LayoutFrameElement)) {
       return { ok: false, reason: 'unsupported-target', message: 'Image placement requires a frame target' };
     }
-    const targetError = this._frameAvailabilityError(target);
+    const targetError = this._frameAvailabilityError(target, ignoreProjectedLock);
     if (targetError !== null) return targetError;
 
     const groupImage = target.role === 'group-image'
       ? target
       : this._findAncestorByRole(target, 'group-image');
     if (groupImage) {
-      const groupError = this._frameAvailabilityError(groupImage);
+      const groupError = this._frameAvailabilityError(groupImage, ignoreProjectedLock);
       if (groupError !== null) return groupError;
 
       const targets: PlaceGunPlanTarget[] = [];
       const missingRoles: FrameRole[] = [];
 
       const imageFrame = this._findDescendantFrameByRole(groupImage, 'image');
-      if (this._isInjectableImageFrame(imageFrame)) {
+      if (this._isInjectableImageFrame(imageFrame, ignoreProjectedLock)) {
         targets.push({ frame: imageFrame, role: 'image', contentKind: 'image' });
       } else {
         missingRoles.push('image');
       }
 
       const captionFrame = this._findDescendantFrameByRole(groupImage, 'caption');
-      if (this._isInjectableTextFrame(captionFrame)) {
+      if (this._isInjectableTextFrame(captionFrame, ignoreProjectedLock)) {
         targets.push({ frame: captionFrame, role: 'caption', contentKind: 'caption' });
       } else {
         missingRoles.push('caption');
@@ -460,11 +492,14 @@ export class PlaceGunController {
    * @returns 계획. 대상 frame 내 첫 textFrame
    * @throws 없음 — 실패는 `ok: false` 사유로 반환한다
    */
-  private _planStyle(target: PlaceGunTargetElement): PlaceGunContentPlan {
+  private _planStyle(
+    target: PlaceGunTargetElement,
+    ignoreProjectedLock = false,
+  ): PlaceGunContentPlan {
     if (!(target instanceof LayoutFrameElement)) {
       return { ok: false, reason: 'unsupported-target', message: 'Style placement requires a frame target' };
     }
-    const targetError = this._frameAvailabilityError(target);
+    const targetError = this._frameAvailabilityError(target, ignoreProjectedLock);
     if (targetError !== null) return targetError;
     const textFrame = this._findTextFrameInFrame(target);
     if (textFrame === null) {
@@ -488,12 +523,16 @@ export class PlaceGunController {
    * @returns 계획. clamp 완료된 생성 rect
    * @throws 없음 — 실패는 `ok: false` 사유로 반환한다
    */
-  private _planElement(target: PlaceGunTargetElement, item: PlaceGunItem): PlaceGunContentPlan {
+  private _planElement(
+    target: PlaceGunTargetElement,
+    item: PlaceGunItem,
+    ignoreProjectedLock = false,
+  ): PlaceGunContentPlan {
     const content = item.content as ElementPatternContent;
     const { frameData, position } = content;
 
     if (target instanceof LayoutFrameElement) {
-      const targetError = this._frameAvailabilityError(target);
+      const targetError = this._frameAvailabilityError(target, ignoreProjectedLock);
       if (targetError !== null) return targetError;
       if (target.contentType === 'table' || target.items.some((child) => child.type !== 'frame')) {
         return {
@@ -503,7 +542,7 @@ export class PlaceGunController {
         };
       }
     } else {
-      const ancestorError = this._ancestorAvailabilityError(target);
+      const ancestorError = this._ancestorAvailabilityError(target, ignoreProjectedLock);
       if (ancestorError !== null) return ancestorError;
       if (target instanceof LayoutTableCellElement && position === 'static' && target.items.length > 0) {
         return {
@@ -838,7 +877,15 @@ export class PlaceGunController {
     const nextItem = manager.placeGunItems[0];
     if (!nextItem) return false;
 
-    if (nextItem.contentType !== 'element') return false;
+    if (nextItem.contentType !== 'element') {
+      if (nextItem.contentType === 'text' || nextItem.contentType === 'image') {
+        const primaryCandidate = this._findEmptyPrimaryFrameOnPage(doc, nextItem.contentType);
+        if (primaryCandidate) {
+          return this.handleFrameMouseDown(primaryCandidate, event);
+        }
+      }
+      return false;
+    }
 
     event.preventDefault();
     event.stopPropagation();
@@ -849,23 +896,26 @@ export class PlaceGunController {
     manager._dispatchPlaceGunBefore(nextItem, doc);
 
     const item = nextItem;
-    const { result, container } = this._placeElementFromEvent(item, event);
+    let placedSuccess = false;
+    try {
+      const { result, container } = this._placeElementFromEvent(item, event);
 
-    if (!result.placed || container === null) {
-      manager._dispatchPlaceGunAfter(item, doc, false);
+      if (!result.placed || container === null) {
+        manager._suppressLayoutClick();
+        return false;
+      }
+
+      manager._consumePlaceGunItem();
+
+      // layoutAdd 발행은 클릭 경로의 책임 (기존 동작 보존)
+      this._dispatchLayoutAddForCreated(result, container);
+      placedSuccess = true;
+
       manager._suppressLayoutClick();
-      return false;
+      return true;
+    } finally {
+      manager._dispatchPlaceGunAfter(item, doc, placedSuccess);
     }
-
-    manager._consumePlaceGunItem();
-
-    // layoutAdd 발행은 클릭 경로의 책임 (기존 동작 보존)
-    this._dispatchLayoutAddForCreated(result, container);
-
-    manager._dispatchPlaceGunAfter(item, doc, true);
-
-    manager._suppressLayoutClick();
-    return true;
   }
 
   /**
@@ -884,49 +934,82 @@ export class PlaceGunController {
     const nextItem = manager.placeGunItems[0];
     if (!nextItem) return false;
 
-    if (frame.lock) return false;
     if (frame.visible === false) return false;
 
-    event.preventDefault();
-    event.stopPropagation();
+    let targetFrame = frame;
+    if (targetFrame.lock) {
+      const hierarchy = resolveProjectedHierarchyFromElement(targetFrame);
+      if (
+        nextItem.contentType === 'element'
+        || !hierarchy
+        || !hierarchy.allowOverride
+      ) {
+        return false;
+      }
+      const dryPlan = this.planItem(targetFrame, nextItem, { ignoreProjectedLock: true });
+      if (!dryPlan.ok) return false;
 
-    this._removePreview();
-    this._clearHighlight();
+      event.preventDefault();
+      event.stopPropagation();
 
-    manager._dispatchPlaceGunBefore(nextItem, frame);
+      this._removePreview();
+      this._clearHighlight();
+
+      const materialized = manager._requestMasterAutoOverride({
+        pageId: hierarchy.pageId,
+        rootMasterOriginId: hierarchy.rootMasterOriginId,
+        targetMasterOriginId: hierarchy.targetMasterOriginId,
+      });
+      if (!materialized) {
+        manager._suppressLayoutClick();
+        return false;
+      }
+      targetFrame = materialized;
+    } else {
+      event.preventDefault();
+      event.stopPropagation();
+
+      this._removePreview();
+      this._clearHighlight();
+    }
+
+    manager._dispatchPlaceGunBefore(nextItem, targetFrame);
 
     // 주입 성공을 **소비 이전**에 확정한다 — 실패 경로에서 먼저 소비하면 항목이
     // 소실되고, 성공 이벤트를 그대로 발행하면 거짓 성공이 된다.
     const item = nextItem;
+    let placedSuccess = false;
 
-    let result: PlaceGunPlaceResult;
-    let elementContainer: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement | null = null;
+    try {
+      let result: PlaceGunPlaceResult;
+      let elementContainer: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement | null = null;
 
-    if (item.contentType === 'element') {
-      const placed = this._placeElementFromEvent(item, event);
-      result = placed.result;
-      elementContainer = placed.container;
-    } else {
-      result = this.placeItem(frame, item);
-    }
+      if (item.contentType === 'element') {
+        const placed = this._placeElementFromEvent(item, event);
+        result = placed.result;
+        elementContainer = placed.container;
+      } else {
+        result = this.placeItem(targetFrame, item);
+      }
 
-    if (!result.placed) {
-      manager._dispatchPlaceGunAfter(item, frame, false);
+      if (!result.placed) {
+        manager._suppressLayoutClick();
+        return false;
+      }
+
+      manager._consumePlaceGunItem();
+
+      // layoutAdd 발행은 클릭 경로의 책임 (element 생성 시)
+      if (item.contentType === 'element' && elementContainer !== null) {
+        this._dispatchLayoutAddForCreated(result, elementContainer);
+      }
+      placedSuccess = true;
+
       manager._suppressLayoutClick();
-      return false;
+      return true;
+    } finally {
+      manager._dispatchPlaceGunAfter(item, targetFrame, placedSuccess);
     }
-
-    manager._consumePlaceGunItem();
-
-    // layoutAdd 발행은 클릭 경로의 책임 (element 생성 시)
-    if (item.contentType === 'element' && elementContainer !== null) {
-      this._dispatchLayoutAddForCreated(result, elementContainer);
-    }
-
-    manager._dispatchPlaceGunAfter(item, frame, true);
-
-    manager._suppressLayoutClick();
-    return true;
   }
 
   /**
@@ -1436,5 +1519,50 @@ export class PlaceGunController {
     // EditManager는 per-document 인스턴스이므로 자신이 관리하는 문서 요소만 변경한다.
     this._manager.pageEl.style.cursor = active ? 'copy' : '';
     this._cursorApplied = active;
+  }
+
+  /**
+   * 빈 페이지 영역 Place Gun 클릭 시 1순위(이미 Override된 빈 Primary 프레임) →
+   * 2순위(투영 상태의 Primary 프레임) 순서로 수용 가능한 프레임을 탐색한다.
+   */
+  private _findEmptyPrimaryFrameOnPage(
+    doc: LayoutPageElement,
+    kind: 'text' | 'image',
+  ): LayoutFrameElement | null {
+    const isFrameEmptyForKind = (frame: LayoutFrameElement): boolean => {
+      if (frame.contentUid) return false;
+      if (kind === 'text') {
+        const tf = this._findTextFrameInFrame(frame);
+        if (!tf) return false;
+        const c = tf.content;
+        if (typeof c === 'string') return c.trim().length === 0;
+        return c.every((seg) =>
+          typeof seg === 'string' ? seg.trim().length === 0 : seg.content.trim().length === 0,
+        );
+      }
+      const img = this._findImageInFrame(frame);
+      if (!img) return false;
+      return !img.url || img.url.length === 0;
+    };
+
+    const selector = `x-layout-frame[data-master-primary="${kind}"]`;
+    const candidates = Array.from(doc.querySelectorAll<LayoutFrameElement>(selector));
+
+    // 1순위: 이미 실체화된 로컬 빈 Primary 프레임
+    for (const el of candidates) {
+      if (el.hasAttribute('data-master-projected')) continue;
+      if (el.lock || el.visible === false) continue;
+      if (isFrameEmptyForKind(el)) return el;
+    }
+
+    // 2순위: 아직 투영 상태이고 Override가 허용된 Primary 프레임
+    for (const el of candidates) {
+      if (!el.hasAttribute('data-master-projected')) continue;
+      if (el.visible === false) continue;
+      if (!isProjectedOverrideAllowed(el)) continue;
+      return el;
+    }
+
+    return null;
   }
 }

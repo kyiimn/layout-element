@@ -11,6 +11,14 @@ import type { PageData } from "./page.type";
 export type TextVariableKind = 'pageNumber' | 'pageCount' | 'sectionName';
 
 /**
+ * 마스터 슬롯 내 주 콘텐츠 흐름 프레임 종류.
+ *
+ * - `'text'`: 기본 텍스트 프레임 (Primary Text Frame — 슬롯당 최대 1개)
+ * - `'image'`: 기본 이미지 프레임 (Primary Image Frame — 슬롯당 최대 1개)
+ */
+export type PrimaryFlowKind = 'text' | 'image';
+
+/**
  * 페이지별 동적 변수 치환 문맥.
  * `DocumentEngine`이 산출하여 각 `PageEngine` → `FrameEngine` → `TextFrameEngine`으로 전파한다.
  */

@@ -1,5 +1,5 @@
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
-import { DocumentEngine, TextFrameEngine, pairGutterMm, findStoryFrameSlot, linkStoryFrames, splitStory, unlinkStoryFrame } from "@/engine";
+import { DocumentEngine, TextFrameEngine, pairGutterMm, findStoryFrameSlot, linkStoryFrames, splitStory, unlinkStoryFrame, overrideMasterFrameOnPage, resolvePageSlotPos } from "@/engine";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutFrameElement } from "@/components/layout/frame.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
@@ -18,7 +18,7 @@ import { clipRangeTotextFrame, computeThreadSelectionMaskRects, clampOffsetToThr
 import type { LayoutSelectionElement } from "@/components/edit/selection.element";
 import { SelectionRange } from "@/types/edit";
 import type { StorySelectionState } from "@/types/edit";
-import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, PlaceGunTargetElement, PlaceGunContentPlan, PlaceGunPlaceResult, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail, ZIndexOrder, ZOrderChangeEventDetail, ZOrderChangeGroup } from "@/types/edit";
+import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, MasterAutoOverrideRequest, MasterPrimaryActivateDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, PlaceGunTargetElement, PlaceGunContentPlan, PlaceGunPlaceResult, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail, ZIndexOrder, ZOrderChangeEventDetail, ZOrderChangeGroup } from "@/types/edit";
 import type { TextVariableKind } from "@/types/layout/master-page.type";
 import type { StoryData } from "@/types";
 import type { DocumentData, LockupData, LockupValidationResult, FramePosition } from "@/types";
@@ -91,7 +91,8 @@ export type EditManagerEventType =
   | 'threadChange'
   | 'lockupChange'
   | 'zOrderChange'
-  | 'masterOverrideRequest';
+  | 'masterOverrideRequest'
+  | 'masterPrimaryActivateRequest';
 
 /**
  * 글로벌 편집 관리 이벤트.
@@ -193,6 +194,8 @@ export interface EditManagerEvent {
   zOrderDetail?: ZOrderChangeEventDetail;
   /** 마스터 항목 잠금 해제(Override) 요청 상세 정보 */
   masterOverrideDetail?: { pageId: string; masterOriginId: string };
+  /** Primary Text/Image Frame 클릭·더블클릭 활성화 요청 상세 정보 */
+  masterPrimaryActivateDetail?: MasterPrimaryActivateDetail;
 }
 
 /**
@@ -303,6 +306,7 @@ export class EditManager {
   private _placeGunItems: PlaceGunItem[] = [];
   private _placeGunPaused: boolean = false;
   private _placeGunController: PlaceGunController | null = null;
+  private _masterAutoOverrideHandler: ((req: MasterAutoOverrideRequest) => LayoutFrameElement | null) | null = null;
 
   /** 스레드 교차 선택 파생 상태 (단일 소스는 포커스 컨트롤러 SelectionRange — RULES §1.10) */
   private _threadSelection: StorySelectionState | null = null;
@@ -5750,6 +5754,30 @@ export class EditManager {
     }
   }
 
+  setMasterAutoOverrideHandler(
+    handler: ((req: MasterAutoOverrideRequest) => LayoutFrameElement | null) | null,
+  ): void {
+    this._masterAutoOverrideHandler = handler;
+  }
+
+  _requestMasterAutoOverride(req: MasterAutoOverrideRequest): LayoutFrameElement | null {
+    if (this._masterAutoOverrideHandler) {
+      return this._masterAutoOverrideHandler(req);
+    }
+    const host = this._pageEl as unknown as {
+      isDocumentHost?: () => boolean;
+      data?: import("../types").DocumentData;
+      querySelector: <T extends Element = Element>(selector: string) => T | null;
+    };
+    if (host.isDocumentHost?.() !== true || !host.data) return null;
+    const slotPos = resolvePageSlotPos(host.data, req.pageId);
+    const res = overrideMasterFrameOnPage(host.data, req.pageId, req.rootMasterOriginId, slotPos);
+    if (!res) return null;
+    host.data = res.doc;
+    const targetCreatedId = res.originToCreatedIdMap.get(req.targetMasterOriginId) ?? res.createdFrameId;
+    return host.querySelector<LayoutFrameElement>(`x-layout-frame[id="${targetCreatedId}"]`);
+  }
+
   _dispatchMasterOverrideRequest(detail: { pageId: string; masterOriginId: string }): void {
     const listeners = this._listeners.get('masterOverrideRequest');
     if (!listeners || listeners.size === 0) return;
@@ -5760,6 +5788,23 @@ export class EditManager {
           textFrame: null as unknown as LayoutTextFrameElement,
           controller: null,
           masterOverrideDetail: detail,
+        });
+      } catch (e) {
+        console.error(e);
+      }
+    }
+  }
+
+  _dispatchMasterPrimaryActivateRequest(detail: MasterPrimaryActivateDetail): void {
+    const listeners = this._listeners.get('masterPrimaryActivateRequest');
+    if (!listeners || listeners.size === 0) return;
+    for (const listener of listeners) {
+      try {
+        listener({
+          type: 'masterPrimaryActivateRequest',
+          textFrame: null as unknown as LayoutTextFrameElement,
+          controller: null,
+          masterPrimaryActivateDetail: detail,
         });
       } catch (e) {
         console.error(e);
@@ -6051,7 +6096,11 @@ export class EditManager {
    * }
    * ```
    */
-  planPlaceGunItem(targetId: string, item: PlaceGunItem): PlaceGunContentPlan {
+  planPlaceGunItem(
+    targetId: string,
+    item: PlaceGunItem,
+    options?: { ignoreProjectedLock?: boolean },
+  ): PlaceGunContentPlan {
     const target = this._resolvePlaceGunTarget(targetId);
     if (target === null) {
       return { ok: false, reason: 'unknown-target', message: `Unknown target: ${targetId}` };
@@ -6059,7 +6108,7 @@ export class EditManager {
     if (!this._placeGunController) {
       this._placeGunController = new PlaceGunController(this);
     }
-    return this._placeGunController.planItem(target, item);
+    return this._placeGunController.planItem(target, item, options);
   }
 
   /**

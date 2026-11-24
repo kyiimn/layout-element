@@ -6,6 +6,7 @@ import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
 import { Z_INDEX_MARQUEE_RECT } from "@/constants";
 import { EditManager } from "./edit-manager";
+import { resolveProjectedHierarchyFromPath } from "./master-projected-hierarchy";
 import type { TableCellSelection, CellCoord } from "@/types";
 
 /**
@@ -133,21 +134,58 @@ export class LayoutSelectionController {
 
     // Ctrl+Shift+Click (또는 Cmd+Shift+Click): 마스터 투영 프레임 잠금 해제(Override) 요청
     if ((event.ctrlKey || event.metaKey) && event.shiftKey) {
-      const path = event.composedPath();
-      const projectedFrame = path.find(
-        (el): el is LayoutFrameElement =>
-          el instanceof LayoutFrameElement && el.hasAttribute('data-master-projected'),
-      );
-      if (projectedFrame) {
-        const masterOriginId = projectedFrame.getAttribute('data-master-origin-id');
-        const pageEl = path.find((el): el is LayoutPageElement => el instanceof LayoutPageElement);
-        const pageId = pageEl?.id;
-        if (masterOriginId && pageId) {
-          event.preventDefault();
-          event.stopPropagation();
-          manager._dispatchMasterOverrideRequest({ pageId, masterOriginId });
-          return;
-        }
+      const hierarchy = resolveProjectedHierarchyFromPath(event.composedPath());
+      if (hierarchy) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!hierarchy.allowOverride) return;
+        manager._dispatchMasterOverrideRequest({
+          pageId: hierarchy.pageId,
+          masterOriginId: hierarchy.rootMasterOriginId,
+        });
+        return;
+      }
+    }
+
+    if (manager.textEditMode && !manager.focusedTextFrame) {
+      const hierarchy = resolveProjectedHierarchyFromPath(event.composedPath());
+      if (
+        hierarchy
+        && hierarchy.allowOverride
+        && hierarchy.targetProjected.getAttribute('data-master-primary') === 'text'
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        manager._dispatchMasterPrimaryActivateRequest({
+          pageId: hierarchy.pageId,
+          rootMasterOriginId: hierarchy.rootMasterOriginId,
+          targetMasterOriginId: hierarchy.targetMasterOriginId,
+          kind: 'text',
+          clientX: event.clientX,
+          clientY: event.clientY,
+        });
+        return;
+      }
+    }
+
+    if (manager.imageEditMode) {
+      const hierarchy = resolveProjectedHierarchyFromPath(event.composedPath());
+      if (
+        hierarchy
+        && hierarchy.allowOverride
+        && hierarchy.targetProjected.getAttribute('data-master-primary') === 'image'
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        manager._dispatchMasterPrimaryActivateRequest({
+          pageId: hierarchy.pageId,
+          rootMasterOriginId: hierarchy.rootMasterOriginId,
+          targetMasterOriginId: hierarchy.targetMasterOriginId,
+          kind: 'image',
+          clientX: event.clientX,
+          clientY: event.clientY,
+        });
+        return;
       }
     }
 
@@ -818,6 +856,26 @@ export class LayoutSelectionController {
     const frame = this._findSelectableFrameFromEvent(event);
 
     if (!frame) {
+      const hierarchy = resolveProjectedHierarchyFromPath(event.composedPath());
+      if (hierarchy && hierarchy.allowOverride) {
+        const primaryKind = hierarchy.targetProjected.getAttribute('data-master-primary');
+        const wantsText = manager.textEditMode && primaryKind === 'text';
+        const wantsImage = manager.imageEditMode && primaryKind === 'image';
+        if (wantsText || wantsImage) {
+          event.preventDefault();
+          event.stopPropagation();
+          manager._dispatchMasterPrimaryActivateRequest({
+            pageId: hierarchy.pageId,
+            rootMasterOriginId: hierarchy.rootMasterOriginId,
+            targetMasterOriginId: hierarchy.targetMasterOriginId,
+            kind: primaryKind as 'text' | 'image',
+            clientX: event.clientX,
+            clientY: event.clientY,
+          });
+          return;
+        }
+      }
+
       const isInsideDocument = event.composedPath().some(
         (el) => el instanceof LayoutPageElement
       );
@@ -924,6 +982,24 @@ export class LayoutSelectionController {
     }
     if (manager.insertMode) return;
 
+    const hierarchy = resolveProjectedHierarchyFromPath(event.composedPath());
+    if (hierarchy && hierarchy.allowOverride) {
+      const primaryKind = hierarchy.targetProjected.getAttribute('data-master-primary');
+      if (primaryKind === 'text' || primaryKind === 'image') {
+        event.stopPropagation();
+        event.preventDefault();
+        manager._dispatchMasterPrimaryActivateRequest({
+          pageId: hierarchy.pageId,
+          rootMasterOriginId: hierarchy.rootMasterOriginId,
+          targetMasterOriginId: hierarchy.targetMasterOriginId,
+          kind: primaryKind,
+          clientX: event.clientX,
+          clientY: event.clientY,
+        });
+        return;
+      }
+    }
+
     const image = this._findImageFromEvent(event);
     if (image) {
       event.stopPropagation();
@@ -1004,13 +1080,7 @@ export class LayoutSelectionController {
       (el) => el instanceof LayoutPageElement
     ) as LayoutPageElement | undefined;
 
-    const projectedFrame = !frame
-      ? (event.composedPath().find(
-          (el): el is LayoutFrameElement =>
-            el instanceof LayoutFrameElement && el.hasAttribute('data-master-projected'),
-        ))
-      : undefined;
-    const masterOriginId = projectedFrame?.getAttribute('data-master-origin-id') ?? undefined;
+    const hierarchy = !frame ? resolveProjectedHierarchyFromPath(event.composedPath()) : null;
 
     const element = frame ?? docElement ?? null;
 
@@ -1019,8 +1089,12 @@ export class LayoutSelectionController {
       mouseX: event.clientX,
       mouseY: event.clientY,
       selectedLayouts: [...manager.selectedLayouts],
-      ...(masterOriginId !== undefined && { masterOriginId }),
-      ...(masterOriginId !== undefined && docElement?.id ? { pageId: docElement.id } : {}),
+      ...(hierarchy && {
+        masterOriginId: hierarchy.targetMasterOriginId,
+        rootMasterOriginId: hierarchy.rootMasterOriginId,
+        allowMasterOverride: hierarchy.allowOverride,
+        pageId: hierarchy.pageId,
+      }),
     });
   }
 }

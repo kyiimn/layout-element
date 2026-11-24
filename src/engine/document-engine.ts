@@ -370,6 +370,7 @@ export class DocumentEngine {
         pageId: page.id ?? String(i),
         masterId: page.masterId,
         overriddenMasterFrameIds: page.overriddenMasterFrameIds,
+        detachedMasterFrameIds: page.detachedMasterFrameIds,
         slotPos: pos,
         masters,
       });

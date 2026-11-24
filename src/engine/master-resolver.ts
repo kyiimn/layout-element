@@ -49,10 +49,13 @@ const cloneProjectedContent = (
   children: FrameData["children"],
   pageId: string,
   inheritedLayer: 'underlay' | 'overlay',
+  inheritedAllowOverride: boolean,
 ): FrameData["children"] => {
   if (children === undefined) return undefined;
   if (Array.isArray(children)) {
-    return children.map((child, idx) => cloneAsProjectedMasterFrame(child, pageId, inheritedLayer, idx));
+    return children.map((child, idx) =>
+      cloneAsProjectedMasterFrame(child, pageId, inheritedLayer, idx, inheritedAllowOverride),
+    );
   }
   const cloned = { ...children };
   if ('id' in cloned && typeof cloned.id === 'string' && cloned.id.length > 0) {
@@ -64,7 +67,9 @@ const cloneProjectedContent = (
       children: row.children.map((cell) => ({
         ...cell,
         ...(cell.children && {
-          children: cell.children.map((cf, idx) => cloneAsProjectedMasterFrame(cf, pageId, inheritedLayer, idx)),
+          children: cell.children.map((cf, idx) =>
+            cloneAsProjectedMasterFrame(cf, pageId, inheritedLayer, idx, inheritedAllowOverride),
+          ),
         }),
       })),
     }));
@@ -77,10 +82,15 @@ const cloneAsProjectedMasterFrame = (
   pageId: string,
   inheritedLayer: 'underlay' | 'overlay',
   anonIdx = 0,
+  inheritedAllowOverride = true,
 ): FrameData => {
   const originId = frame.id ?? `anon-${anonIdx}`;
   const layer: 'underlay' | 'overlay' = frame.masterLayer === 'overlay' ? 'overlay' : inheritedLayer;
-  const projectedChildren = cloneProjectedContent(frame.children, pageId, layer);
+  const effectiveAllowOverride =
+    frame.primaryFlow !== undefined
+      ? inheritedAllowOverride
+      : inheritedAllowOverride && frame.allowMasterOverride !== false;
+  const projectedChildren = cloneProjectedContent(frame.children, pageId, layer, effectiveAllowOverride);
   return {
     ...frame,
     id: `masterproj:${pageId}:${originId}`,
@@ -88,25 +98,23 @@ const cloneAsProjectedMasterFrame = (
     masterOriginId: originId,
     _masterProjected: true,
     masterLayer: layer,
+    ...(!effectiveAllowOverride && { allowMasterOverride: false }),
+    ...(frame.primaryFlow !== undefined && { primaryFlow: frame.primaryFlow }),
     ...(projectedChildren !== undefined && { children: projectedChildren }),
   };
 };
 
 /**
- * 특정 일반 페이지에 투영될 마스터 프레임 목록을 산출한다.
+ * 마스터 상속 체인(`basedOnMasterId`)을 루트부터 순회하며 지정된 슬롯 위치(`slotPos`)의
+ * 유효 마스터 원본 프레임 목록(자식 마스터의 `overriddenMasterFrameIds` 제외 포함)을 수집한다.
  *
- * 다단계 상속(`basedOnMasterId`)을 루트부터 순회하며 프레임을 누적하고,
- * 각 마스터 슬롯 및 대상 페이지의 `overriddenMasterFrameIds`에 포함된 프레임을 제외한 뒤
- * 결정론적 ID(`masterproj:{pageId}:{originId}`)와 `_masterProjected: true`, `lock: true`를 부여해 반환한다.
+ * `projectMasterFramesForPage`와 호스트 Override/Reapply 연산의 단일 진실 공급원(SSOT)이다.
  */
-export const projectMasterFramesForPage = (params: {
-  pageId: string;
-  masterId: string | undefined;
-  overriddenMasterFrameIds: ReadonlyArray<string> | undefined;
-  slotPos: number;
-  masters: ReadonlyArray<MasterPageData>;
-}): FrameData[] => {
-  const { pageId, masterId, overriddenMasterFrameIds, slotPos, masters } = params;
+export const collectEffectiveMasterFramesForSlot = (
+  masters: ReadonlyArray<MasterPageData>,
+  masterId: string | undefined,
+  slotPos: number,
+): FrameData[] => {
   const chain = resolveMasterChain(masters, masterId);
   if (chain.length === 0) return [];
 
@@ -123,14 +131,37 @@ export const projectMasterFramesForPage = (params: {
     }
   }
 
+  return accumulated;
+};
+
+/**
+ * 특정 일반 페이지에 투영될 마스터 프레임 목록을 산출한다.
+ *
+ * 다단계 상속(`basedOnMasterId`)을 루트부터 순회하며 프레임을 누적하고,
+ * 각 마스터 슬롯 및 대상 페이지의 `overriddenMasterFrameIds`/`detachedMasterFrameIds`에 포함된 프레임을 제외한 뒤
+ * 결정론적 ID(`masterproj:{pageId}:{originId}`)와 `_masterProjected: true`, `lock: true`를 부여해 반환한다.
+ */
+export const projectMasterFramesForPage = (params: {
+  pageId: string;
+  masterId: string | undefined;
+  overriddenMasterFrameIds: ReadonlyArray<string> | undefined;
+  detachedMasterFrameIds?: ReadonlyArray<string> | undefined;
+  slotPos: number;
+  masters: ReadonlyArray<MasterPageData>;
+}): FrameData[] => {
+  const { pageId, masterId, overriddenMasterFrameIds, detachedMasterFrameIds, slotPos, masters } = params;
+  const accumulated = collectEffectiveMasterFramesForSlot(masters, masterId, slotPos);
   if (accumulated.length === 0) return [];
 
-  const pageOverridden = new Set(overriddenMasterFrameIds ?? []);
-  const surviving = pageOverridden.size > 0
-    ? accumulated.filter((f) => !f.id || !pageOverridden.has(f.id))
+  const pageSuppressed = new Set<string>([
+    ...(overriddenMasterFrameIds ?? []),
+    ...(detachedMasterFrameIds ?? []),
+  ]);
+  const surviving = pageSuppressed.size > 0
+    ? accumulated.filter((f) => !f.id || !pageSuppressed.has(f.id))
     : accumulated;
 
-  return surviving.map((frame, idx) => cloneAsProjectedMasterFrame(frame, pageId, 'underlay', idx));
+  return surviving.map((frame, idx) => cloneAsProjectedMasterFrame(frame, pageId, 'underlay', idx, true));
 };
 
 /**

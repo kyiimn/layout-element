@@ -93,7 +93,7 @@ export interface LayoutRemoveEventDetail {
  * `framePropertyChange` 이벤트의 `property` 필드로 사용되며,
  * 어떤 속성이 변경되었는지 리스너에 알려준다.
  */
-export type FramePropertyName = 'role' | 'contentUid' | 'groupMember' | 'priority' | 'zIndex' | 'visible' | 'lock' | 'styleName' | 'masterLayer';
+export type FramePropertyName = 'role' | 'contentUid' | 'groupMember' | 'priority' | 'zIndex' | 'visible' | 'lock' | 'styleName' | 'masterLayer' | 'allowMasterOverride' | 'primaryFlow';
 
 /**
  * 컨텍스트 메뉴 이벤트 상세 정보.
@@ -122,8 +122,33 @@ export interface ContextMenuEventDetail {
   selectedLayouts: (LayoutFrameElement | LayoutTableCellElement)[];
   /** 마스터 투영 프레임 우클릭 시 원본 마스터 프레임 ID */
   masterOriginId?: string;
+  /** 마스터 투영 프레임 우클릭 시 최상위(root) 원본 마스터 프레임 ID */
+  rootMasterOriginId?: string;
+  /** 마스터 투영 프레임의 잠금 해제(Override) 허용 여부 */
+  allowMasterOverride?: boolean;
   /** 마스터 투영 프레임 우클릭 시 대상 페이지 ID */
   pageId?: string;
+}
+
+/**
+ * Place Gun / 호스트 자동 Override 요청 상세 정보.
+ */
+export interface MasterAutoOverrideRequest {
+  pageId: string;
+  rootMasterOriginId: string;
+  targetMasterOriginId: string;
+}
+
+/**
+ * Primary Text/Image Frame 클릭·더블클릭 활성화 요청 상세 정보.
+ */
+export interface MasterPrimaryActivateDetail {
+  pageId: string;
+  rootMasterOriginId: string;
+  targetMasterOriginId: string;
+  kind: 'text' | 'image';
+  clientX: number;
+  clientY: number;
 }
 
 /**

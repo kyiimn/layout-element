@@ -1,6 +1,7 @@
 import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_FRAME_BORDER, Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_PORT, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT, Z_INDEX_LOCKUP_BOX, DEFAULT_PPM } from "@/constants";
 import { ColorRegistry } from "@/resource";
 import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameRole, CrossPageDescriptor } from "@/types";
+import type { PrimaryFlowKind } from "@/types/layout/master-page.type";
 import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
 import { checkTextWrapMm } from "@/engine";
@@ -123,6 +124,8 @@ export class LayoutFrameElement extends HTMLElement {
   private _masterProjected = false;
   private _masterOriginId: string | undefined = undefined;
   private _masterLayer: 'underlay' | 'overlay' | undefined = undefined;
+  private _allowMasterOverride: boolean | undefined = undefined;
+  private _primaryFlow: PrimaryFlowKind | undefined = undefined;
 
   constructor() {
     super();
@@ -265,7 +268,10 @@ export class LayoutFrameElement extends HTMLElement {
       ...(this._lockupId ? { lockupId: this._lockupId } : {}),
       ...(this._crossPage ? { crossPage: this._crossPage } : {}),
       ...(this._masterLayer === 'overlay' ? { masterLayer: 'overlay' as const } : {}),
-      ...(this._masterOriginId !== undefined && !this._masterProjected ? { masterOriginId: this._masterOriginId } : {}),
+      ...(this._masterProjected ? { _masterProjected: true } : {}),
+      ...(this._masterOriginId !== undefined ? { masterOriginId: this._masterOriginId } : {}),
+      ...(this._allowMasterOverride === false ? { allowMasterOverride: false } : {}),
+      ...(this._primaryFlow !== undefined ? { primaryFlow: this._primaryFlow } : {}),
     };
 
     const found = this.id ? parentEngine.findFrameEngineById(this.id) : undefined;
@@ -520,6 +526,8 @@ export class LayoutFrameElement extends HTMLElement {
       styleEl.sheet.insertRule('@media screen { :host([lockup-selected]) .resize-handle { display: none !important; } }', styleEl.sheet.cssRules.length);
       styleEl.sheet.insertRule('@media screen { :host([data-master-projected="true"][show-placeholder-borders]:not([hovered]):not([selected])) { outline: #6366f1 dashed 1px !important; outline-offset: -1px !important; box-shadow: none !important; } }', styleEl.sheet.cssRules.length);
       styleEl.sheet.insertRule('@media screen { :host([data-master-projected="true"]:not([show-placeholder-borders])) { outline: none !important; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule(`@media screen { :host([data-master-primary="text"][show-placeholder-borders])::before { content: "P·T"; position: absolute; top: 0; left: 0; z-index: ${Z_INDEX_TYPE_LABEL}; padding: 1px 3px; font-size: 8px; line-height: 1; font-family: sans-serif; font-weight: 700; color: #ffffff; background: #4f46e5; pointer-events: none; } }`, styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule(`@media screen { :host([data-master-primary="image"][show-placeholder-borders])::before { content: "P·I"; position: absolute; top: 0; left: 0; z-index: ${Z_INDEX_TYPE_LABEL}; padding: 1px 3px; font-size: 8px; line-height: 1; font-family: sans-serif; font-weight: 700; color: #ffffff; background: #0891b2; pointer-events: none; } }`, styleEl.sheet.cssRules.length);
 
       const threadPortRules = [
         `@media screen { .thread-port { position: absolute; width: 10px; height: 10px; box-sizing: border-box; border: 1px solid #4a90d9; background: #ffffff; border-radius: 2px; z-index: ${Z_INDEX_THREAD_PORT}; pointer-events: auto; display: none; cursor: crosshair; } }`,
@@ -1149,14 +1157,9 @@ export class LayoutFrameElement extends HTMLElement {
       this._masterProjected = data._masterProjected === true;
       this._masterOriginId = data.masterOriginId;
       this._masterLayer = data.masterLayer;
-      if (this._masterProjected) {
-        this.setAttribute('data-master-projected', 'true');
-        if (this._masterOriginId) this.setAttribute('data-master-origin-id', this._masterOriginId);
-        else this.removeAttribute('data-master-origin-id');
-      } else {
-        this.removeAttribute('data-master-projected');
-        this.removeAttribute('data-master-origin-id');
-      }
+      this._allowMasterOverride = data.allowMasterOverride === false ? false : undefined;
+      this._primaryFlow = data.primaryFlow === 'text' || data.primaryFlow === 'image' ? data.primaryFlow : undefined;
+      this._syncMasterDomAttributes();
 
       this._left = data.left;
       this._top = data.top;
@@ -1541,7 +1544,10 @@ export class LayoutFrameElement extends HTMLElement {
       ...(this._lockupId ? { lockupId: this._lockupId } : {}),
       ...(this._crossPage ? { crossPage: this._crossPage } : {}),
       ...(this._masterLayer === 'overlay' ? { masterLayer: 'overlay' as const } : {}),
-      ...(this._masterOriginId !== undefined && !this._masterProjected ? { masterOriginId: this._masterOriginId } : {}),
+      ...(this._masterProjected ? { _masterProjected: true } : {}),
+      ...(this._masterOriginId !== undefined ? { masterOriginId: this._masterOriginId } : {}),
+      ...(this._allowMasterOverride === false ? { allowMasterOverride: false } : {}),
+      ...(this._primaryFlow !== undefined ? { primaryFlow: this._primaryFlow } : {}),
     };
     this._engine.data = frameData;
   }
@@ -1586,7 +1592,10 @@ export class LayoutFrameElement extends HTMLElement {
       ...(this._lockupId ? { lockupId: this._lockupId } : {}),
       ...(this._crossPage ? { crossPage: this._crossPage } : {}),
       ...(this._masterLayer === 'overlay' ? { masterLayer: 'overlay' as const } : {}),
+      ...(this._masterProjected ? { _masterProjected: true } : {}),
       ...(this._masterOriginId !== undefined && !this._masterProjected ? { masterOriginId: this._masterOriginId } : {}),
+      ...(this._allowMasterOverride === false && !this._masterProjected ? { allowMasterOverride: false } : {}),
+      ...(this._primaryFlow !== undefined && !this._masterProjected ? { primaryFlow: this._primaryFlow } : {}),
     };
   }
 
@@ -1650,6 +1659,88 @@ export class LayoutFrameElement extends HTMLElement {
       oldValue,
       newValue: this.masterLayer,
     });
+  }
+
+  /** 마스터 항목 잠금 해제(Override) 허용 여부 (기본 `true`). */
+  get allowMasterOverride(): boolean {
+    return this._allowMasterOverride !== false;
+  }
+  set allowMasterOverride(value: boolean) {
+    const normalized = this._primaryFlow !== undefined ? undefined : (value === false ? false : undefined);
+    if (this._allowMasterOverride === normalized) return;
+    const oldValue = this.allowMasterOverride;
+    this._allowMasterOverride = normalized;
+    this._syncMasterDomAttributes();
+    this._syncEngineFrameData();
+    this.editManager?._dispatchFramePropertyChange({
+      frame: this,
+      property: 'allowMasterOverride',
+      oldValue,
+      newValue: this.allowMasterOverride,
+    });
+  }
+
+  /** 기본 텍스트/이미지 프레임 지정 (`'text' | 'image' | undefined`). */
+  get primaryFlow(): PrimaryFlowKind | undefined {
+    return this._primaryFlow;
+  }
+  set primaryFlow(value: PrimaryFlowKind | undefined) {
+    const normalized = value === 'text' || value === 'image' ? value : undefined;
+    if (this._primaryFlow === normalized) return;
+    const oldValue = this._primaryFlow;
+    if (normalized !== undefined) {
+      // 슬롯 내 동일 종류 Primary 프레임 유일성 보장 (형제 프레임은 이벤트 연쇄 없이 정리)
+      const pageEl = this.closest('x-layout-page');
+      if (pageEl) {
+        const siblings = pageEl.querySelectorAll<LayoutFrameElement>('x-layout-frame');
+        for (const other of siblings) {
+          if (other !== this && other.primaryFlow === normalized) {
+            other._clearPrimaryFlowQuietly();
+          }
+        }
+      }
+      // Primary 지정 프레임은 항상 Override 허용(omit-when-true) 강제
+      if (this._allowMasterOverride === false) {
+        this._allowMasterOverride = undefined;
+      }
+    }
+    this._primaryFlow = normalized;
+    this._syncMasterDomAttributes();
+    this._syncEngineFrameData();
+    this.editManager?._dispatchFramePropertyChange({
+      frame: this,
+      property: 'primaryFlow',
+      oldValue,
+      newValue: this._primaryFlow,
+    });
+  }
+
+  private _clearPrimaryFlowQuietly(): void {
+    if (this._primaryFlow === undefined) return;
+    this._primaryFlow = undefined;
+    this._syncMasterDomAttributes();
+    this._syncEngineFrameData();
+  }
+
+  private _syncMasterDomAttributes(): void {
+    if (this._masterProjected) {
+      this.setAttribute('data-master-projected', 'true');
+      if (this._masterOriginId) this.setAttribute('data-master-origin-id', this._masterOriginId);
+      else this.removeAttribute('data-master-origin-id');
+    } else {
+      this.removeAttribute('data-master-projected');
+      this.removeAttribute('data-master-origin-id');
+    }
+    if (this._allowMasterOverride === false) {
+      this.setAttribute('data-master-allow-override', 'false');
+    } else {
+      this.removeAttribute('data-master-allow-override');
+    }
+    if (this._primaryFlow === 'text' || this._primaryFlow === 'image') {
+      this.setAttribute('data-master-primary', this._primaryFlow);
+    } else {
+      this.removeAttribute('data-master-primary');
+    }
   }
 
   get left() { return this._left; }
