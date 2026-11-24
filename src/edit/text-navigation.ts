@@ -78,6 +78,8 @@ export interface NavContext {
   emitStyleChange(): void;
   /** cursorMove 이벤트 발화 (커서 키 경로). */
   notifyCursorMove(): void;
+  /** 동적 변수 토큰 내부로 진입하는 목표 offset을 토큰 바깥 경계로 스냅한다. */
+  snapVariableOffset?(offset: number, direction: 'left' | 'right'): number;
 }
 
 /**
@@ -114,6 +116,9 @@ export function navigateArrowLeft(ctx: NavContext): void {
     } else {
       targetLeft = offset > 0 ? offset - 1 : offset;
     }
+  }
+  if (ctx.snapVariableOffset) {
+    targetLeft = ctx.snapVariableOffset(targetLeft, 'left');
   }
   if (isShift) {
     // 프레임 경계 선택 확장: 목표가 현재 프레임 coverage 밖이면 소유 프레임으로
@@ -188,6 +193,9 @@ export function navigateArrowRight(ctx: NavContext): void {
     } else {
       targetRight = offset < content.length ? offset + 1 : offset;
     }
+  }
+  if (ctx.snapVariableOffset) {
+    targetRight = ctx.snapVariableOffset(targetRight, 'right');
   }
   // 오버플로(숨김) 라인 진입 금지: 착지가 maxVisibleCursorOffset 경계에
   // 도달/초과하면 경계로 되돌린다 — 경계 밖 배치는 숨김 라인의 span

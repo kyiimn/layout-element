@@ -1634,6 +1634,24 @@ export class LayoutFrameElement extends HTMLElement {
     this._syncEngineFrameData();
   }
 
+  /** 마스터 프레임 스태킹 레이어 (`'underlay'` 기본값 / `'overlay'` 전면). */
+  get masterLayer(): 'underlay' | 'overlay' {
+    return this._masterLayer === 'overlay' ? 'overlay' : 'underlay';
+  }
+  set masterLayer(value: 'underlay' | 'overlay') {
+    const normalized = value === 'overlay' ? 'overlay' : undefined;
+    if (this._masterLayer === normalized) return;
+    const oldValue = this.masterLayer;
+    this._masterLayer = normalized;
+    this._syncEngineFrameData();
+    this.editManager?._dispatchFramePropertyChange({
+      frame: this,
+      property: 'masterLayer',
+      oldValue,
+      newValue: this.masterLayer,
+    });
+  }
+
   get left() { return this._left; }
   get top() { return this._top; }
   get width() { return this._width; }

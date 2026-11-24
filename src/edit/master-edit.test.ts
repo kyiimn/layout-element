@@ -17,6 +17,8 @@ import {
   plainToInline,
   runMapFromContent,
 } from './run-map';
+import { navigateArrowLeft, navigateArrowRight, type NavContext } from './text-navigation';
+import type { TextEditCoordinateMapper } from './text-edit-coordinate-mapper';
 
 const makePage = (id: string, extra: Partial<PageData> = {}): PageData => ({
   id,
@@ -121,5 +123,56 @@ describe('Phase 3: Master Edit Interactions & Variable Context', () => {
     const runsAfterInsert = runMapFromContent(afterInsert);
     expect(runsAfterInsert.some((r) => r.variable === 'pageNumber')).toBe(true);
     expect(plainToInline(inlineToPlain(afterInsert).text, runsAfterInsert).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('navigateArrowLeft / navigateArrowRight가 다중 글자 변수 토큰을 건너뛰어 원자 이동한다', () => {
+    const content = ['앞 ', { content: '123', variable: 'pageNumber' as const }, ' 뒤'];
+    const { text, runMap } = inlineToPlain(content);
+    // "앞 123 뒤": '123'은 [2, 5)
+    const cursor: { offset: number; bias: 'start' | 'end'; selection: unknown } = {
+      offset: 2,
+      bias: 'start',
+      selection: null,
+    };
+    const fakeMapper = {
+      findVisualLineBounds: () => ({ start: 0, end: text.length }),
+    } as unknown as TextEditCoordinateMapper;
+    const makeCtx = (): NavContext => ({
+      content: text,
+      offset: cursor.offset,
+      hasShortcut: false,
+      isShift: false,
+      cursor,
+      mapper: fakeMapper,
+      isThreadtextFrame: false,
+      cursorMaxOffset: () => null,
+      extendSelection: () => {},
+      releasePendingOnCursorMove: () => false,
+      transferCursorAcrossThreadBoundary: () => false,
+      extendSelectionAcrossThreadBoundary: () => false,
+      computeVerticalOffset: () => null,
+      threadBoundaryDown: () => null,
+      threadBoundaryUp: () => null,
+      findLineStart: () => 0,
+      findLineEnd: () => text.length,
+      getLogicalLineStart: () => 0,
+      getEndKeyOffset: () => text.length,
+      syncTextareaSelection: () => {},
+      updateCursorPosition: () => {},
+      updateSelection: () => {},
+      emitStyleChange: () => {},
+      notifyCursorMove: () => {},
+      snapVariableOffset: (targetOffset, dir) => {
+        const hit = runMap.find((e) => e.variable !== undefined && targetOffset > e.start && targetOffset < e.end);
+        if (!hit) return targetOffset;
+        return dir === 'left' ? hit.start : hit.end;
+      },
+    });
+
+    navigateArrowRight(makeCtx());
+    expect(cursor.offset).toBe(5);
+
+    navigateArrowLeft(makeCtx());
+    expect(cursor.offset).toBe(2);
   });
 });

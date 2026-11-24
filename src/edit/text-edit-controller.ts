@@ -1086,6 +1086,11 @@ export class TextEditController {
       notifyCursorMove: () => {
         if (isCursorKey) this._manager._notifyCursorMove(this);
       },
+      snapVariableOffset: (targetOffset, direction) => {
+        const varRun = this._findVariableRunAt(targetOffset);
+        if (!varRun) return targetOffset;
+        return direction === 'left' ? varRun.start : varRun.end;
+      },
     };
   }
 
