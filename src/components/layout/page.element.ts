@@ -1,4 +1,4 @@
-import { Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_CONNECTOR, Z_INDEX_LOCKUP_BOX, Z_INDEX_BLEED_GUIDE, BLEED_GUIDE_TRIM_BORDER, BLEED_GUIDE_BOX_BORDER, PARKED_PAGE_ATTR } from "@/constants";
+import { Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_CONNECTOR, Z_INDEX_LOCKUP_BOX, Z_INDEX_BLEED_GUIDE, BLEED_GUIDE_TRIM_BORDER, BLEED_GUIDE_BOX_BORDER, MARGIN_GUIDE_BORDER, PARKED_PAGE_ATTR } from "@/constants";
 import { PageData, ParagraphStyle, TextStyle, FrameData, Font, CMYKColorSet, StoryData } from "@/types";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutTextFrameElement } from "./text-frame.element";
@@ -135,6 +135,8 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   private _bleedTrimEl: HTMLDivElement | null = null;
   /** 개별 면 실제 bleed 박스 경계 레이어 요소 (pointer-events none). */
   private _bleedBoxEl: HTMLDivElement | null = null;
+  /** 페이지 여백(편집 가능 영역) 점선 가이드 요소 (pointer-events none). */
+  private _marginGuideEl: HTMLDivElement | null = null;
 
   /** `data` 세터에서 자식을 재구축할 때 observer 중복 트리거를 방지하는 플래그. */
   private _rebuildingChildren = false;
@@ -408,6 +410,44 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     boxEl.style.borderRight = b.right > 0 ? BLEED_GUIDE_BOX_BORDER : '0 none';
     boxEl.style.borderBottom = b.bottom > 0 ? BLEED_GUIDE_BOX_BORDER : '0 none';
     boxEl.style.borderLeft = b.left > 0 ? BLEED_GUIDE_BOX_BORDER : '0 none';
+  }
+
+  /**
+   * 페이지 여백(편집 가능 영역) 경계 점선 가이드를 렌더링한다.
+   *
+   * `visibleGuide`가 false이거나 4면 여백이 모두 0이면 요소를 제거한다.
+   */
+  private _renderMarginGuide(): void {
+    const hasMargin = this._paddingTop > 0 || this._paddingRight > 0 || this._paddingBottom > 0 || this._paddingLeft > 0;
+    const editableW = this._width - this._paddingLeft - this._paddingRight;
+    const editableH = this._height - this._paddingTop - this._paddingBottom;
+    if (!this._visibleGuide || !hasMargin || editableW <= 0 || editableH <= 0 || !this._root) {
+      if (this._marginGuideEl) {
+        this._marginGuideEl.remove();
+        this._marginGuideEl = null;
+      }
+      return;
+    }
+
+    const slot = this._root.querySelector('slot');
+    if (!this._marginGuideEl) {
+      this._marginGuideEl = document.createElement('div');
+      this._marginGuideEl.setAttribute('data-margin-guide', '');
+      this._marginGuideEl.style.cssText = [
+        'position: absolute',
+        'box-sizing: border-box',
+        'background: transparent',
+        'pointer-events: none',
+        `border: ${MARGIN_GUIDE_BORDER}`,
+        `z-index: ${Z_INDEX_BLEED_GUIDE}`,
+      ].join(';');
+      this._root.insertBefore(this._marginGuideEl, slot);
+    }
+
+    this._marginGuideEl.style.left = `${this._paddingLeft}mm`;
+    this._marginGuideEl.style.top = `${this._paddingTop}mm`;
+    this._marginGuideEl.style.width = `${editableW}mm`;
+    this._marginGuideEl.style.height = `${editableH}mm`;
   }
 
   /**
@@ -720,6 +760,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
 
       styleEl.sheet.insertRule(":host {}", 0);
       styleEl.sheet.insertRule("@media screen { :host([reparent-target]) { box-shadow: #ff9800 0px 0px 0px 2px inset; } }", 1);
+      styleEl.sheet.insertRule("@media print { [data-margin-guide], [data-bleed-trim], [data-bleed-box] { display: none !important; } }", 2);
       styleEl.sheet.insertRule('@media screen { .type-label { position: absolute; top: 0; left: 0; padding: 2px 6px; color: #fff; font-family: "Wanted Sans Variable"; font-size: 12px; line-height: 1.3; pointer-events: none; user-select: none; cursor: default; z-index: ' + Z_INDEX_TYPE_LABEL + '; display: none; white-space: nowrap; } }', 2);
       styleEl.sheet.insertRule('@media screen { :host([reparent-target]) .type-label { display: block; background: rgba(255, 152, 0, 0.85); } }', 3);
       const rule = styleEl.sheet.cssRules[0] as CSSStyleRule;
@@ -771,6 +812,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     // `setSpanActive`의 early-return이 재적용을 막으므로 여기서 단일 소스로 반영한다.
     this._refreshContainment();
     this._renderBleedGuide();
+    this._renderMarginGuide();
   }
 
   /**
@@ -1708,6 +1750,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       this._refreshContainment();
     }
     this._renderBleedGuide();
+    this._renderMarginGuide();
   }
 
   set bleedTop(value: number) {
@@ -1956,6 +1999,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     if (this._bleedGuideVisible === value) return;
     this._bleedGuideVisible = value;
     this._renderBleedGuide();
+    this._renderMarginGuide();
   }
 
   /**
@@ -2011,6 +2055,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     Array.from(guideEl).forEach(e => {
       (e as LayoutGuideColumnElement).visible = this._visibleGuide;
     });
+    this._renderMarginGuide();
   }
 
   get items() {

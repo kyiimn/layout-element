@@ -548,4 +548,96 @@ describe('Master Page & Dynamic Text Variables (Engine)', () => {
       'm-detached-target',
     ]);
   });
+
+  it('buildMasterEditViewData는 문서 pageStart·spreadPages와 무관하게 왼쪽부터(pageStart: left) 마스터 슬롯을 배치하고 mergeMasterCanvasData는 원본을 보존한다', async () => {
+    const { buildMasterEditViewData, mergeMasterCanvasData } = await import('../master-ops');
+    const doc: DocumentData = {
+      width: 210,
+      height: 297,
+      paddingTop: 10,
+      paddingRight: 10,
+      paddingBottom: 10,
+      paddingLeft: 10,
+      columns: 1,
+      gap: 0,
+      spreadPages: 2,
+      pageStart: 'right',
+      paragraphStyle: { lineGap: 1.2 },
+      textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+      masters: [
+        {
+          id: 'master-2p',
+          prefix: 'A',
+          name: '양면',
+          pages: [
+            { id: 'slot-l', width: 210, height: 297, paddingTop: 10, paddingRight: 10, paddingBottom: 10, paddingLeft: 10, columns: 1, gap: 0, paragraphStyle: {}, textStyle: {}, children: [] },
+            { id: 'slot-r', width: 210, height: 297, paddingTop: 10, paddingRight: 10, paddingBottom: 10, paddingLeft: 10, columns: 1, gap: 0, paragraphStyle: {}, textStyle: {}, children: [] },
+          ],
+        },
+      ],
+      pages: [
+        { id: 'p1', width: 210, height: 297, paddingTop: 10, paddingRight: 10, paddingBottom: 10, paddingLeft: 10, columns: 1, gap: 0, paragraphStyle: {}, textStyle: {}, children: [] },
+      ],
+    };
+
+    const view = buildMasterEditViewData(doc, 'master-2p');
+    expect(view).not.toBeNull();
+    expect(view!.pageStart).toBe('left');
+    expect(view!.spreadPages).toBe(2);
+    expect(view!.pages?.map((p) => p.id)).toEqual(['slot-l', 'slot-r']);
+
+    const pagesView = buildMasterEditViewData({ ...doc, outputMode: 'pages' }, 'master-2p');
+    expect(pagesView!.outputMode).toBe('pages');
+    const spreadsView = buildMasterEditViewData({ ...doc, outputMode: 'spreads' }, 'master-2p');
+    expect(spreadsView!.outputMode).toBe('spreads');
+
+    const merged = mergeMasterCanvasData(doc, 'master-2p', view!);
+    expect(merged.pageStart).toBe('right');
+    expect(merged.spreadPages).toBe(2);
+    expect(merged.pages?.map((p) => p.id)).toEqual(['p1']);
+  });
+
+  it('3면·4면 다면 마스터 생성·확장·축소 및 슬롯 매칭을 지원한다', async () => {
+    const { createMasterPage, updateMasterPage, buildMasterEditViewData } = await import('../master-ops');
+    const { pickMasterSlotPage } = await import('../master-resolver');
+    const baseDoc: DocumentData = {
+      width: 210,
+      height: 297,
+      paddingTop: 10,
+      paddingRight: 10,
+      paddingBottom: 10,
+      paddingLeft: 10,
+      columns: 1,
+      gap: 0,
+      spreadPages: 3,
+      pageStart: 'left',
+      paragraphStyle: { lineGap: 1.2 },
+      textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+      pages: [],
+    };
+
+    const created = createMasterPage(baseDoc, {
+      prefix: 'T',
+      name: '3단 접지',
+      pageCount: 3,
+      width: 210,
+      height: 297,
+      columns: 1,
+      gap: 0,
+    });
+    const m3 = created.doc.masters![0]!;
+    expect(m3.pages).toHaveLength(3);
+    expect(pickMasterSlotPage(m3, 0)).toBe(m3.pages[0]);
+    expect(pickMasterSlotPage(m3, 1)).toBe(m3.pages[1]);
+    expect(pickMasterSlotPage(m3, 2)).toBe(m3.pages[2]);
+
+    const view3 = buildMasterEditViewData(created.doc, m3.id);
+    expect(view3!.spreadPages).toBe(3);
+
+    const expanded = updateMasterPage(created.doc, m3.id, { pageCount: 4 });
+    expect(expanded.masters![0]!.pages).toHaveLength(4);
+
+    const shrunk = updateMasterPage(expanded, m3.id, { pageCount: 2 });
+    expect(shrunk.masters![0]!.pages).toHaveLength(2);
+  });
 });

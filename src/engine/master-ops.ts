@@ -37,7 +37,7 @@ export type CreateMasterPageSpec = {
   prefix: string;
   name: string;
   basedOnMasterId?: string;
-  pageCount: 1 | 2;
+  pageCount: number;
   textStyle?: TextStyle;
   paragraphStyle?: ParagraphStyle;
 } & MasterGeometrySpec;
@@ -46,7 +46,7 @@ export type UpdateMasterPagePatch = {
   prefix?: string;
   name?: string;
   basedOnMasterId?: string | null;
-  pageCount?: 1 | 2;
+  pageCount?: number;
   geometry?: Partial<MasterGeometrySpec>;
   textStyle?: TextStyle;
   paragraphStyle?: ParagraphStyle;
@@ -298,7 +298,8 @@ export const createMasterPage = (
       ? spec.basedOnMasterId
       : undefined;
 
-  const pages: PageData[] = Array.from({ length: spec.pageCount }, () =>
+  const count = Math.max(1, Math.floor(spec.pageCount));
+  const pages: PageData[] = Array.from({ length: count }, () =>
     createEmptySlotPage(doc, spec),
   );
 
@@ -353,29 +354,33 @@ export const updateMasterPage = (
       ...(patch.paragraphStyle !== undefined && { paragraphStyle: patch.paragraphStyle }),
     };
   });
-  if (patch.pageCount === 1 && nextPages.length > 1) {
-    nextPages = [nextPages[0]!];
-  } else if (patch.pageCount === 2 && nextPages.length === 1) {
-    const baseSlot = nextPages[0]!;
-    nextPages = [
-      baseSlot,
-      createEmptySlotPage(doc, {
-        width: baseSlot.width,
-        height: baseSlot.height,
-        columns: baseSlot.columns,
-        gap: baseSlot.gap,
-        ...(baseSlot.paddingTop !== undefined && { paddingTop: baseSlot.paddingTop }),
-        ...(baseSlot.paddingRight !== undefined && { paddingRight: baseSlot.paddingRight }),
-        ...(baseSlot.paddingBottom !== undefined && { paddingBottom: baseSlot.paddingBottom }),
-        ...(baseSlot.paddingLeft !== undefined && { paddingLeft: baseSlot.paddingLeft }),
-        ...(baseSlot.bleedTop !== undefined && { bleedTop: baseSlot.bleedTop }),
-        ...(baseSlot.bleedRight !== undefined && { bleedRight: baseSlot.bleedRight }),
-        ...(baseSlot.bleedBottom !== undefined && { bleedBottom: baseSlot.bleedBottom }),
-        ...(baseSlot.bleedLeft !== undefined && { bleedLeft: baseSlot.bleedLeft }),
-        ...(baseSlot.textStyle !== undefined && { textStyle: baseSlot.textStyle }),
-        ...(baseSlot.paragraphStyle !== undefined && { paragraphStyle: baseSlot.paragraphStyle }),
-      }),
-    ];
+  if (patch.pageCount !== undefined) {
+    const targetCount = Math.max(1, Math.floor(patch.pageCount));
+    if (nextPages.length > targetCount) {
+      nextPages = nextPages.slice(0, targetCount);
+    } else if (nextPages.length < targetCount) {
+      const baseSlot = nextPages[nextPages.length - 1] ?? nextPages[0];
+      while (nextPages.length < targetCount && baseSlot) {
+        nextPages.push(
+          createEmptySlotPage(doc, {
+            width: baseSlot.width,
+            height: baseSlot.height,
+            columns: baseSlot.columns,
+            gap: baseSlot.gap,
+            ...(baseSlot.paddingTop !== undefined && { paddingTop: baseSlot.paddingTop }),
+            ...(baseSlot.paddingRight !== undefined && { paddingRight: baseSlot.paddingRight }),
+            ...(baseSlot.paddingBottom !== undefined && { paddingBottom: baseSlot.paddingBottom }),
+            ...(baseSlot.paddingLeft !== undefined && { paddingLeft: baseSlot.paddingLeft }),
+            ...(baseSlot.bleedTop !== undefined && { bleedTop: baseSlot.bleedTop }),
+            ...(baseSlot.bleedRight !== undefined && { bleedRight: baseSlot.bleedRight }),
+            ...(baseSlot.bleedBottom !== undefined && { bleedBottom: baseSlot.bleedBottom }),
+            ...(baseSlot.bleedLeft !== undefined && { bleedLeft: baseSlot.bleedLeft }),
+            ...(baseSlot.textStyle !== undefined && { textStyle: baseSlot.textStyle }),
+            ...(baseSlot.paragraphStyle !== undefined && { paragraphStyle: baseSlot.paragraphStyle }),
+          }),
+        );
+      }
+    }
   }
 
   const updatedMaster: MasterPageData = {
@@ -1454,6 +1459,8 @@ export const buildMasterEditViewData = (
   const { lockups: _docLockups, _masterVariableContext: _mvc, ...docRest } = doc;
   return {
     ...docRest,
+    pageStart: 'left',
+    spreadPages: Math.max(1, master.pages.length),
     pages: master.pages.map((slot) => ({
       ...slot,
       ...(master.basedOnMasterId !== undefined && { masterId: master.basedOnMasterId }),
@@ -1496,9 +1503,7 @@ export const mergeMasterCanvasData = (
     ...fullDoc,
     ...(canvasData.styles !== undefined && { styles: canvasData.styles }),
     ...(canvasData.colors !== undefined && { colors: canvasData.colors }),
-    ...(canvasData.spreadPages !== undefined && { spreadPages: canvasData.spreadPages }),
     ...(canvasData.outputMode !== undefined && { outputMode: canvasData.outputMode }),
-    ...(canvasData.pageStart !== undefined && { pageStart: canvasData.pageStart }),
     masters: nextMasters,
   };
 };

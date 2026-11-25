@@ -321,6 +321,8 @@ export const BLEED_GUIDE_CUT_BORDER = '1px dashed #999999';
 export const BLEED_GUIDE_TRIM_BORDER = '1px solid #333333';
 /** 개별 면(페이지) 실제 bleed 박스 경계선 스타일 (InDesign식 — 붉은 실선). */
 export const BLEED_GUIDE_BOX_BORDER = '1px solid #e11d48';
+/** 페이지 여백(편집 가능 영역) 가이드 점선 스타일 (InDesign식 마젠타 — 도련 #e11d48·마스터 #6366f1과 구분). */
+export const MARGIN_GUIDE_BORDER = '1px dashed #d946ef';
 
 /** 스프레드 backdrop 컨테이너 식별 속성 (문서 요소 shadow root 전용). */
 export const SPREAD_BACKDROP_ATTR = 'data-spread-backdrops';
