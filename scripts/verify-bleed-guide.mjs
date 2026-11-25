@@ -192,21 +192,24 @@ try {
   check('S11 — 페이지 bleed round-trip 보존', roundtrip.pageBleedAfter === 3);
   check('S11 — 명시 pages 보존', roundtrip.modeAfterPages === 'pages');
 
-  // bleed 점선(재단)은 스프레드(종이) 단위, trim 실선(재단 경계)은 면 단위(§18.4).
+  // bleed 점선(재단)은 스프레드(종이) 단위, trim 실선·면별 bleed 박스는 면 단위(§18.4).
   const bindState = () => page.evaluate(() => {
     const docEl = document.getElementById('bind-doc');
     const pages = [...docEl.querySelectorAll('x-layout-page')];
-    const readTrim = (el) => {
-      const trim = el.shadowRoot.querySelector('[data-bleed-trim]');
-      const cs = getComputedStyle(trim);
+    const readBorders = (el, selector) => {
+      const target = el.shadowRoot.querySelector(selector);
+      if (!target) return null;
+      const cs = getComputedStyle(target);
       return { top: cs.borderTopStyle, right: cs.borderRightStyle, bottom: cs.borderBottomStyle, left: cs.borderLeftStyle };
     };
     const container = docEl.shadowRoot.querySelector('[data-spread-backdrops]');
     const backdrop = container?.firstElementChild;
     const bcs = backdrop ? getComputedStyle(backdrop) : null;
     return {
-      p1: readTrim(pages[0]),
-      p2: readTrim(pages[1]),
+      p1: readBorders(pages[0], '[data-bleed-trim]'),
+      p2: readBorders(pages[1], '[data-bleed-trim]'),
+      p1Box: readBorders(pages[0], '[data-bleed-box]'),
+      p2Box: readBorders(pages[1], '[data-bleed-box]'),
       backdrop: { top: bcs?.borderTopStyle, right: bcs?.borderRightStyle, bottom: bcs?.borderBottomStyle, left: bcs?.borderLeftStyle },
     };
   });
@@ -217,6 +220,8 @@ try {
   check('pages 모드 스프레드 bleed 점선 4면 — left', bind.backdrop.left === 'dashed');
   check('pages 모드 면 trim 실선 4면 — p1', bind.p1.top === 'solid' && bind.p1.right === 'solid' && bind.p1.bottom === 'solid' && bind.p1.left === 'solid');
   check('pages 모드 면 trim 실선 4면 — p2', bind.p2.top === 'solid' && bind.p2.right === 'solid' && bind.p2.bottom === 'solid' && bind.p2.left === 'solid');
+  check('pages 모드 면 bleed 박스 실선 4면 — p1', bind.p1Box?.top === 'solid' && bind.p1Box?.right === 'solid' && bind.p1Box?.bottom === 'solid' && bind.p1Box?.left === 'solid');
+  check('pages 모드 면 bleed 박스 실선 4면 — p2', bind.p2Box?.top === 'solid' && bind.p2Box?.right === 'solid' && bind.p2Box?.bottom === 'solid' && bind.p2Box?.left === 'solid');
 
   // pages(면 단위) 모드: 면 사이에 bleed 영역 간격(2×bleed)을 띄운다.
   const gapState = () => page.evaluate(() => {
@@ -244,6 +249,9 @@ try {
   check('spreads 모드 면 trim — 접힘(우) 변 없음', bindSpreads.p1.right === 'none');
   check('spreads 모드 면 trim — 접힘(좌) 변 없음', bindSpreads.p2.left === 'none');
   check('spreads 모드 면 trim — 바깥 변 실선', bindSpreads.p1.left === 'solid' && bindSpreads.p2.right === 'solid');
+  check('spreads 모드 면 bleed 박스 — 접힘(우) 변 없음', bindSpreads.p1Box?.right === 'none');
+  check('spreads 모드 면 bleed 박스 — 접힘(좌) 변 없음', bindSpreads.p2Box?.left === 'none');
+  check('spreads 모드 면 bleed 박스 — 바깥 변 실선', bindSpreads.p1Box?.left === 'solid' && bindSpreads.p2Box?.right === 'solid');
   check('spreads 모드 스프레드 bleed 점선 4면', bindSpreads.backdrop.top === 'dashed' && bindSpreads.backdrop.right === 'dashed' && bindSpreads.backdrop.bottom === 'dashed' && bindSpreads.backdrop.left === 'dashed');
 
   // pages로 원복 — 이후 체크 영향 방지.

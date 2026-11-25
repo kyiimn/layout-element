@@ -1,4 +1,4 @@
-import { Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_CONNECTOR, Z_INDEX_LOCKUP_BOX, Z_INDEX_BLEED_GUIDE, BLEED_GUIDE_TRIM_BORDER, PARKED_PAGE_ATTR } from "@/constants";
+import { Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_CONNECTOR, Z_INDEX_LOCKUP_BOX, Z_INDEX_BLEED_GUIDE, BLEED_GUIDE_TRIM_BORDER, BLEED_GUIDE_BOX_BORDER, PARKED_PAGE_ATTR } from "@/constants";
 import { PageData, ParagraphStyle, TextStyle, FrameData, Font, CMYKColorSet, StoryData } from "@/types";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutTextFrameElement } from "./text-frame.element";
@@ -133,6 +133,8 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
 
   /** bleed trim(재단 실선) 경계 레이어 요소 (pointer-events none). */
   private _bleedTrimEl: HTMLDivElement | null = null;
+  /** 개별 면 실제 bleed 박스 경계 레이어 요소 (pointer-events none). */
+  private _bleedBoxEl: HTMLDivElement | null = null;
 
   /** `data` 세터에서 자식을 재구축할 때 observer 중복 트리거를 방지하는 플래그. */
   private _rebuildingChildren = false;
@@ -334,12 +336,14 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   }
 
   /**
-   * bleed trim(재단 실선) 경계 라인을 렌더링한다 (§4.3).
+   * bleed trim(재단 실선) 및 개별 면 실제 bleed 박스 경계 라인을 렌더링한다 (§4.3).
    *
    * bleed가 전부 0이거나 `bleedGuideVisible`이 false면 요소를 제거한다.
-   * bleed 바깥(재단 점선) 경계는 스프레드 단위로 문서 요소가 그리므로, 페이지는
-   * **trim 실선만** 면 단위로 그린다. guide-column 선례대로 `pointer-events: none`
-   * + 배경 레벨 z-index다.
+   * 스프레드 외곽 점선 경계는 문서 요소(`_syncSpreadBackdrops`)가 그리고,
+   * 페이지는 면 단위 trim 실선(`[data-bleed-trim]`)과 각 면의 실제 유효 bleed
+   * 박스(`[data-bleed-box]`, InDesign식 붉은 실선)를 그린다. spreads 모드에서는
+   * `_displayBleed()`가 접힘(인접) 변을 0으로 클램프하므로 면 사이에는 그리지 않는다.
+   * guide-column 선례대로 `pointer-events: none` + 배경 레벨 z-index다.
    */
   private _renderBleedGuide(): void {
     const b = this._displayBleed();
@@ -349,9 +353,14 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
         this._bleedTrimEl.remove();
         this._bleedTrimEl = null;
       }
+      if (this._bleedBoxEl) {
+        this._bleedBoxEl.remove();
+        this._bleedBoxEl = null;
+      }
       return;
     }
 
+    const slot = this._root.querySelector('slot');
     if (!this._bleedTrimEl) {
       this._bleedTrimEl = document.createElement('div');
       this._bleedTrimEl.setAttribute('data-bleed-trim', '');
@@ -362,8 +371,20 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
         'pointer-events: none',
         `z-index: ${Z_INDEX_BLEED_GUIDE}`,
       ].join(';');
-      const slot = this._root.querySelector('slot');
       this._root.insertBefore(this._bleedTrimEl, slot);
+    }
+
+    if (!this._bleedBoxEl) {
+      this._bleedBoxEl = document.createElement('div');
+      this._bleedBoxEl.setAttribute('data-bleed-box', '');
+      this._bleedBoxEl.style.cssText = [
+        'position: absolute',
+        'box-sizing: border-box',
+        'background: transparent',
+        'pointer-events: none',
+        `z-index: ${Z_INDEX_BLEED_GUIDE}`,
+      ].join(';');
+      this._root.insertBefore(this._bleedBoxEl, slot);
     }
 
     const trimEl = this._bleedTrimEl;
@@ -377,6 +398,16 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     trimEl.style.borderRight = b.right > 0 ? BLEED_GUIDE_TRIM_BORDER : '0 none';
     trimEl.style.borderBottom = b.bottom > 0 ? BLEED_GUIDE_TRIM_BORDER : '0 none';
     trimEl.style.borderLeft = b.left > 0 ? BLEED_GUIDE_TRIM_BORDER : '0 none';
+
+    const boxEl = this._bleedBoxEl;
+    boxEl.style.left = `${-b.left}mm`;
+    boxEl.style.top = `${-b.top}mm`;
+    boxEl.style.width = `${this._width + b.left + b.right}mm`;
+    boxEl.style.height = `${this._height + b.top + b.bottom}mm`;
+    boxEl.style.borderTop = b.top > 0 ? BLEED_GUIDE_BOX_BORDER : '0 none';
+    boxEl.style.borderRight = b.right > 0 ? BLEED_GUIDE_BOX_BORDER : '0 none';
+    boxEl.style.borderBottom = b.bottom > 0 ? BLEED_GUIDE_BOX_BORDER : '0 none';
+    boxEl.style.borderLeft = b.left > 0 ? BLEED_GUIDE_BOX_BORDER : '0 none';
   }
 
   /**
