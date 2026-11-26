@@ -504,7 +504,13 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     this._measurePpm();
     // 문서 아래 페이지는 문서 요소가 전역 리스너를 소유한다 (중복 Tab 이동 방지).
     // 독립 루트일 때만 자체 등록한다.
-    if (!this._findDocumentElement()) {
+    if (this._findDocumentElement()) {
+      // 문서 편입 전(미연결 상태)에 실수로 생성된 단독 EditManager가 있으면 즉시 해제한다.
+      if (this._editManager) {
+        this._editManager.reset();
+        this._editManager = null;
+      }
+    } else {
       this.addEventListener('mousedown', this._onPlaceGunMouseDown);
       window.addEventListener('keydown', this._onWindowKeyDown, true);
     }
@@ -2075,7 +2081,6 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     this._visibleGuide = value;
 
     if (!this._root) {
-      this._renderUserGuides();
       return;
     }
 
@@ -2214,6 +2219,12 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   }
 
   private _renderUserGuides(): void {
+    if (!this.isConnected) {
+      if (this._userGuideLayerEl) {
+        this._userGuideLayerEl.replaceChildren();
+      }
+      return;
+    }
     const guides = this._guides;
     const suppressed = this._userGuidesSuppressed || this.editManager?.smartGuidesEnabled === false;
     if (!this._visibleGuide || suppressed || !guides || guides.length === 0 || this._width <= 0 || this._height <= 0) {

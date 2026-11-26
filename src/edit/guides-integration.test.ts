@@ -472,4 +472,48 @@ describe('Guides & Smart Snap DOM/Controller Integration', () => {
 
     docEl.remove();
   });
+
+  it('does not create an orphaned page EditManager or marquee rect during insert-mode drag', () => {
+    stubFontLoaderReady();
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = {
+      width: 200,
+      height: 300,
+      columns: 2,
+      gap: 10,
+      paragraphStyle: { lineGap: 1.25 },
+      textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+      pages: [
+        makePageData('p-ins-no-marquee', {
+          guides: [{ id: 'gx1', axis: 'x', offsetMm: 50 }],
+        }),
+      ],
+    };
+
+    const pageEl = docEl.items[0]!;
+    const appended = docEl.appendChildData(makePageData('p-ins-appended'));
+    expect((pageEl as unknown as { _editManager: unknown })._editManager).toBeNull();
+    expect((appended as unknown as { _editManager: unknown })._editManager).toBeNull();
+    expect(pageEl.editManager).toBe(docEl.editManager);
+
+    const ppm = 2;
+    vi.spyOn(pageEl, 'ppm', 'get').mockReturnValue(ppm);
+    vi.spyOn(pageEl, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200 * ppm, 300 * ppm));
+
+    const manager = docEl.editManager;
+    manager.insertMode = { type: 'frame', position: 'absolute' };
+
+    pageEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 20 * ppm, clientY: 20 * ppm }));
+    window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 60 * ppm, clientY: 60 * ppm }));
+    document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 60 * ppm, clientY: 60 * ppm }));
+
+    expect(document.querySelector('.layout-marquee-rect')).toBeNull();
+
+    window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 60 * ppm, clientY: 60 * ppm }));
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 60 * ppm, clientY: 60 * ppm }));
+    expect(document.querySelector('.layout-marquee-rect')).toBeNull();
+
+    docEl.remove();
+  });
 });

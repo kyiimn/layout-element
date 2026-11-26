@@ -1486,9 +1486,9 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       paragraphStyle: paragraphStyle ?? this._paragraphStyle,
       textStyle: textStyle ?? this._textStyle,
     };
+    this.appendChild(pageEl);
     pageEl.bleedGuideVisible = this._bleedGuideVisible;
     pageEl.visibleGuide = this._visibleGuide;
-    this.appendChild(pageEl);
     this.layout();
     return pageEl;
   }
@@ -1695,9 +1695,9 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         } else {
           const pageEl = document.createElement('x-layout-page') as LayoutPageElement;
           pageEl.data = child;
+          this.appendChild(pageEl);
           pageEl.bleedGuideVisible = this._bleedGuideVisible;
           pageEl.visibleGuide = this._visibleGuide;
-          this.appendChild(pageEl);
           if (childId) {
             usedIds.add(childId);
             nodeById.set(childId, pageEl);
