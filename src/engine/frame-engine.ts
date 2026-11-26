@@ -2547,14 +2547,26 @@ export class FrameEngine {
   }
 
   /**
-   * 부모로부터 상속 스타일을 구성한다.
+   * 자식(문단/이미지)에 상속할 스타일을 구성한다.
+   *
+   * padding은 **이 프레임 자기 padding**에서 읽어야 한다. 문단 `:host`의
+   * `top`은 이 padding을 기준으로 부모 프레임 내부에 배치되므로, 부모의 부모
+   * (페이지) padding을 읽으면 페이지 padding이 문단 `top`에 이중 반영되어
+   * 리레이아웃(드래그) 시 문단이 페이지 padding만큼 아래로 밀린다.
+   *
+   * `parentWidth`/`parentHeight`는 호출부에서 `this.absWidth`/`this.absHeight`로
+   * 재정의되므로 여기서는 참조용 값이다.
+   *
+   * @param parent - 이 프레임의 부모(gridCalculator 참조용)
+   * @returns 자식 상속 스타일 (padding은 이 프레임 기준)
+   * @throws 없음
    */
   private _buildInheritStyle(parent: FrameEngineParent): InheritStyle {
     const gc = parent.gridCalculator;
-    const padTop = (parent as { paddingTop?: number }).paddingTop ?? 0;
-    const padRight = (parent as { paddingRight?: number }).paddingRight ?? 0;
-    const padBottom = (parent as { paddingBottom?: number }).paddingBottom ?? 0;
-    const padLeft = (parent as { paddingLeft?: number }).paddingLeft ?? 0;
+    const padTop = this.paddingTop;
+    const padRight = this.paddingRight;
+    const padBottom = this.paddingBottom;
+    const padLeft = this.paddingLeft;
     const docStyle = this._docStyle;
     return {
       ...(docStyle?.textStyle ?? {}),
