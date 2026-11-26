@@ -1,7 +1,9 @@
+import type { DocumentData } from "../types/layout/document.type";
 import type { FrameData } from "../types/layout/frame.type";
 import type { MasterPageData, PageVariableContext, TextVariableKind } from "../types/layout/master-page.type";
 import type { PageData } from "../types/layout/page.type";
 import type { TextInlineData } from "../types/layout/text/text-inline.type";
+import { buildRowTable } from "./cross-page-geometry";
 
 /**
  * `masterId`부터 `basedOnMasterId` 체인을 거슬러 올라가
@@ -216,4 +218,55 @@ export const canonicalizeVariablePlaceholder = (kind: TextVariableKind): string 
       return '§';
   }
 };
+
+/**
+ * `rootMasterId` 자신과 `basedOnMasterId`로 상속된 모든 하위 마스터 ID 집합을 반환한다.
+ */
+export const collectDescendantMasterIds = (
+  masters: ReadonlyArray<MasterPageData>,
+  rootMasterId: string,
+): Set<string> => {
+  const result = new Set<string>([rootMasterId]);
+  let added = true;
+  while (added) {
+    added = false;
+    for (const m of masters) {
+      if (m.basedOnMasterId && result.has(m.basedOnMasterId) && !result.has(m.id)) {
+        result.add(m.id);
+        added = true;
+      }
+    }
+  }
+  return result;
+};
+
+/**
+ * 문서 내 각 일반 페이지의 스프레드 슬롯 위치(`pageId → slotPos`) 맵을 계산한다.
+ */
+export const resolvePageSlotPosMap = (doc: DocumentData): Map<string, number> => {
+  const pages = doc.pages ?? [];
+  const table = buildRowTable(
+    {
+      width: doc.width,
+      height: doc.height,
+      spread: doc.spreadPages ?? 1,
+      pageStart: doc.pageStart ?? "right",
+    },
+    pages,
+  );
+  const slotPosByPageId = new Map<string, number>();
+  for (const entry of table.values()) {
+    const page = pages[entry.pageIndex];
+    if (page?.id) {
+      slotPosByPageId.set(page.id, entry.pos);
+    }
+  }
+  return slotPosByPageId;
+};
+
+/**
+ * 특정 일반 페이지의 스프레드 슬롯 위치(`slotPos`)를 반환한다. 찾지 못하면 `0`.
+ */
+export const resolvePageSlotPos = (doc: DocumentData, pageId: string): number =>
+  resolvePageSlotPosMap(doc).get(pageId) ?? 0;
 

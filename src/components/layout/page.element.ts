@@ -146,6 +146,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
 
   /** 마스터 페이지 메타데이터 (omit-when-*) */
   private _masterId: string | undefined = undefined;
+  private _marginOverridden: boolean | undefined = undefined;
   private _overriddenMasterFrameIds: string[] | undefined = undefined;
   private _detachedMasterFrameIds: string[] | undefined = undefined;
   private _sectionName: string | undefined = undefined;
@@ -614,6 +615,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       textStyle: this._textStyle,
       stories: this._threads,
       ...(this._masterId !== undefined && { masterId: this._masterId }),
+      ...(this._marginOverridden === true && { marginOverridden: true }),
       ...(this._overriddenMasterFrameIds && this._overriddenMasterFrameIds.length > 0 && { overriddenMasterFrameIds: this._overriddenMasterFrameIds }),
       ...(this._detachedMasterFrameIds && this._detachedMasterFrameIds.length > 0 && { detachedMasterFrameIds: this._detachedMasterFrameIds }),
       ...(this._sectionName ? { sectionName: this._sectionName } : {}),
@@ -1556,6 +1558,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       this._textStyle = data.textStyle;
       this._threads = data.stories;
       this._masterId = data.masterId;
+      this._marginOverridden = data.marginOverridden === true ? true : undefined;
       this._overriddenMasterFrameIds = data.overriddenMasterFrameIds;
       this._detachedMasterFrameIds = data.detachedMasterFrameIds;
       this._sectionName = data.sectionName;
@@ -1585,6 +1588,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
         textStyle: this._textStyle,
         stories: this._threads,
         ...(this._masterId !== undefined && { masterId: this._masterId }),
+        ...(this._marginOverridden === true && { marginOverridden: true }),
         ...(this._overriddenMasterFrameIds && this._overriddenMasterFrameIds.length > 0 && { overriddenMasterFrameIds: this._overriddenMasterFrameIds }),
         ...(this._detachedMasterFrameIds && this._detachedMasterFrameIds.length > 0 && { detachedMasterFrameIds: this._detachedMasterFrameIds }),
         ...(this._sectionName ? { sectionName: this._sectionName } : {}),
@@ -1852,6 +1856,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       paragraphStyle: this.paragraphStyle,
       textStyle: this.textStyle,
       ...(this._masterId !== undefined && { masterId: this._masterId }),
+      ...(this._marginOverridden === true && { marginOverridden: true }),
       ...(this._overriddenMasterFrameIds && this._overriddenMasterFrameIds.length > 0 && { overriddenMasterFrameIds: this._overriddenMasterFrameIds }),
       ...(this._detachedMasterFrameIds && this._detachedMasterFrameIds.length > 0 && { detachedMasterFrameIds: this._detachedMasterFrameIds }),
       ...(this._sectionName ? { sectionName: this._sectionName } : {}),

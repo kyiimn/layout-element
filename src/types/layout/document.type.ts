@@ -398,6 +398,7 @@ function normalizePageMasterFields(
 ): PageData {
   const hasMasterKey =
     'masterId' in page ||
+    'marginOverridden' in page ||
     'overriddenMasterFrameIds' in page ||
     'detachedMasterFrameIds' in page ||
     'sectionName' in page;
@@ -418,6 +419,9 @@ function normalizePageMasterFields(
     typeof next.masterId === 'string' && next.masterId.length > 0 && validMasterIds.has(next.masterId);
   if (!hasValidMaster) {
     delete next.masterId;
+  }
+  if (!hasValidMaster || next.marginOverridden !== true) {
+    delete next.marginOverridden;
   }
 
   if ((hasValidMaster || dedupePrimaryFlow) && Array.isArray(next.overriddenMasterFrameIds)) {

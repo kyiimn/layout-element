@@ -104,6 +104,17 @@ export type PageData = {
   masterId?: string;
 
   /**
+   * 마스터(`masterId`)에 연결된 페이지에서 사용자가 `PageSpecDialog` 등으로
+   * 여백·도련·용지 기하를 개별 수정(로컬 오버라이드)했음을 표시한다.
+   *
+   * - `true`인 경우 페이지 이동·삽입·삭제 시 마스터 슬롯 기하로 덮어쓰지 않고,
+   *   `spreadPages >= 2`에서 좌/우 면 방향 전환 시 자신의 `(안쪽, 바깥쪽)`만 대칭 반전한다.
+   * - 마스터 미연결 페이지(`masterId === undefined`)이거나 미오버라이드 상태에서는
+   *   생략한다 (`omit-when-falsy`).
+   */
+  marginOverridden?: boolean;
+
+  /**
    * 이 페이지에서 로컬 Override(잠금 해제 후 편집 또는 로컬 삭제)되어
    * 마스터 자동 투영에서 제외할 원본 마스터 프레임 ID 목록. omit-when-empty.
    */

@@ -11,11 +11,21 @@ import type {
   TextFrameData,
   TextStyle,
 } from "../types";
-import { buildRowTable } from "./cross-page-geometry";
 import {
+  collectDescendantMasterIds,
   collectEffectiveMasterFramesForSlot,
   pickMasterSlotPage,
+  resolvePageSlotPos,
+  resolvePageSlotPosMap,
 } from "./master-resolver";
+import {
+  applyFacingSideConversion,
+  applyMarginsAndBleedFromSlot,
+  mirrorGeometryForFacingSide,
+  resolveFacingSide,
+  resolveMasterSlotMarginsForTarget,
+  syncDocumentSpreadMargins,
+} from "./spread-facing";
 
 export type MasterGeometrySpec = Pick<
   PageData,
@@ -158,24 +168,6 @@ const wouldCreateMasterCycle = (
   return false;
 };
 
-export const collectDescendantMasterIds = (
-  masters: ReadonlyArray<MasterPageData>,
-  rootMasterId: string,
-): Set<string> => {
-  const result = new Set<string>([rootMasterId]);
-  let added = true;
-  while (added) {
-    added = false;
-    for (const m of masters) {
-      if (m.basedOnMasterId && result.has(m.basedOnMasterId) && !result.has(m.id)) {
-        result.add(m.id);
-        added = true;
-      }
-    }
-  }
-  return result;
-};
-
 const applyGeometryToPage = (
   page: PageData,
   geom: Partial<MasterGeometrySpec>,
@@ -223,50 +215,28 @@ const applyGeometryToPage = (
   return { page: changed ? next : page, changed };
 };
 
-const buildSlotGeometryFromPage = (slotPage: PageData): MasterGeometrySpec => ({
-  width: slotPage.width,
-  height: slotPage.height,
-  columns: slotPage.columns,
-  gap: slotPage.gap,
-  ...(slotPage.paddingTop !== undefined && { paddingTop: slotPage.paddingTop }),
-  ...(slotPage.paddingRight !== undefined && { paddingRight: slotPage.paddingRight }),
-  ...(slotPage.paddingBottom !== undefined && { paddingBottom: slotPage.paddingBottom }),
-  ...(slotPage.paddingLeft !== undefined && { paddingLeft: slotPage.paddingLeft }),
-  bleedTop: slotPage.bleedTop ?? 0,
-  bleedRight: slotPage.bleedRight ?? 0,
-  bleedBottom: slotPage.bleedBottom ?? 0,
-  bleedLeft: slotPage.bleedLeft ?? 0,
-});
-
-/**
- * 문서 내 각 일반 페이지의 스프레드 슬롯 위치(`pageId → slotPos`) 맵을 계산한다.
- */
-export const resolvePageSlotPosMap = (doc: DocumentData): Map<string, number> => {
-  const pages = doc.pages ?? [];
-  const table = buildRowTable(
-    {
-      width: doc.width,
-      height: doc.height,
-      spread: doc.spreadPages ?? 1,
-      pageStart: doc.pageStart ?? "right",
-    },
-    pages,
-  );
-  const slotPosByPageId = new Map<string, number>();
-  for (const entry of table.values()) {
-    const page = pages[entry.pageIndex];
-    if (page?.id) {
-      slotPosByPageId.set(page.id, entry.pos);
-    }
-  }
-  return slotPosByPageId;
-};
-
-/**
- * 특정 일반 페이지의 스프레드 슬롯 위치(`slotPos`)를 반환한다. 찾지 못하면 `0`.
- */
-export const resolvePageSlotPos = (doc: DocumentData, pageId: string): number =>
-  resolvePageSlotPosMap(doc).get(pageId) ?? 0;
+const applyMasterSlotGeometryToPage = (
+  page: PageData,
+  slotPage: PageData,
+  marginSlot: PageData,
+  syncMargins = true,
+): { page: PageData; changed: boolean } =>
+  applyGeometryToPage(page, {
+    width: slotPage.width,
+    height: slotPage.height,
+    columns: slotPage.columns,
+    gap: slotPage.gap,
+    ...(syncMargins && {
+      ...(marginSlot.paddingTop !== undefined && { paddingTop: marginSlot.paddingTop }),
+      ...(marginSlot.paddingRight !== undefined && { paddingRight: marginSlot.paddingRight }),
+      ...(marginSlot.paddingBottom !== undefined && { paddingBottom: marginSlot.paddingBottom }),
+      ...(marginSlot.paddingLeft !== undefined && { paddingLeft: marginSlot.paddingLeft }),
+      bleedTop: marginSlot.bleedTop ?? 0,
+      bleedRight: marginSlot.bleedRight ?? 0,
+      bleedBottom: marginSlot.bleedBottom ?? 0,
+      bleedLeft: marginSlot.bleedLeft ?? 0,
+    }),
+  });
 
 /**
  * 사용 중인 `prefix` 집합을 확인해 다음 기본 접두사(`'A'`~`'Z'`, 이후 `'A1'`, `'A2'`...)를 제안한다.
@@ -299,9 +269,10 @@ export const createMasterPage = (
       : undefined;
 
   const count = Math.max(1, Math.floor(spec.pageCount));
-  const pages: PageData[] = Array.from({ length: count }, () =>
-    createEmptySlotPage(doc, spec),
-  );
+  const pages: PageData[] = Array.from({ length: count }, (_, idx) => {
+    const slotSide = count >= 2 ? resolveFacingSide(count, idx) : "single";
+    return createEmptySlotPage(doc, mirrorGeometryForFacingSide(spec, slotSide));
+  });
 
   const newMaster: MasterPageData = {
     id: createdMasterId,
@@ -345,8 +316,12 @@ export const updateMasterPage = (
     nextBasedOn = patch.basedOnMasterId;
   }
 
-  let nextPages = target.pages.map((slot) => {
-    const withGeom = patch.geometry ? applyGeometryToPage(slot, patch.geometry).page : slot;
+  const effectiveCount =
+    patch.pageCount !== undefined ? Math.max(1, Math.floor(patch.pageCount)) : target.pages.length;
+  let nextPages = target.pages.map((slot, idx) => {
+    const slotSide = effectiveCount >= 2 ? resolveFacingSide(effectiveCount, idx) : "single";
+    const slotGeom = patch.geometry ? mirrorGeometryForFacingSide(patch.geometry, slotSide) : undefined;
+    const withGeom = slotGeom ? applyGeometryToPage(slot, slotGeom).page : slot;
     if (patch.textStyle === undefined && patch.paragraphStyle === undefined) return withGeom;
     return {
       ...withGeom,
@@ -355,28 +330,63 @@ export const updateMasterPage = (
     };
   });
   if (patch.pageCount !== undefined) {
-    const targetCount = Math.max(1, Math.floor(patch.pageCount));
+    const targetCount = effectiveCount;
+    const origCount = target.pages.length;
     if (nextPages.length > targetCount) {
-      nextPages = nextPages.slice(0, targetCount);
+      if (targetCount === 1 && origCount >= 2 && nextPages[0]) {
+        const prevSlotSide = resolveFacingSide(origCount, 0);
+        nextPages = [applyFacingSideConversion(nextPages[0], prevSlotSide, "single")];
+      } else {
+        nextPages = nextPages.slice(0, targetCount);
+      }
     } else if (nextPages.length < targetCount) {
-      const baseSlot = nextPages[nextPages.length - 1] ?? nextPages[0];
+      const baseIdx = nextPages.length - 1;
+      const baseSlot = nextPages[baseIdx] ?? nextPages[0];
+      const baseHasMirroredGeom =
+        patch.geometry !== undefined &&
+        (patch.geometry.paddingLeft !== undefined ||
+          patch.geometry.paddingRight !== undefined ||
+          patch.geometry.bleedLeft !== undefined ||
+          patch.geometry.bleedRight !== undefined);
+      if (
+        origCount === 1 &&
+        targetCount >= 2 &&
+        !baseHasMirroredGeom &&
+        nextPages[0] &&
+        (nextPages[0].children ?? []).length === 0
+      ) {
+        nextPages[0] = applyFacingSideConversion(
+          nextPages[0],
+          "single",
+          resolveFacingSide(targetCount, 0),
+        );
+      }
+      const baseSide =
+        origCount >= 2
+          ? resolveFacingSide(origCount, baseIdx)
+          : baseHasMirroredGeom && targetCount >= 2
+            ? resolveFacingSide(targetCount, baseIdx)
+            : "single";
       while (nextPages.length < targetCount && baseSlot) {
+        const newIdx = nextPages.length;
+        const newSide = targetCount >= 2 ? resolveFacingSide(targetCount, newIdx) : "single";
+        const convertedBase = applyFacingSideConversion(baseSlot, baseSide, newSide);
         nextPages.push(
           createEmptySlotPage(doc, {
-            width: baseSlot.width,
-            height: baseSlot.height,
-            columns: baseSlot.columns,
-            gap: baseSlot.gap,
-            ...(baseSlot.paddingTop !== undefined && { paddingTop: baseSlot.paddingTop }),
-            ...(baseSlot.paddingRight !== undefined && { paddingRight: baseSlot.paddingRight }),
-            ...(baseSlot.paddingBottom !== undefined && { paddingBottom: baseSlot.paddingBottom }),
-            ...(baseSlot.paddingLeft !== undefined && { paddingLeft: baseSlot.paddingLeft }),
-            ...(baseSlot.bleedTop !== undefined && { bleedTop: baseSlot.bleedTop }),
-            ...(baseSlot.bleedRight !== undefined && { bleedRight: baseSlot.bleedRight }),
-            ...(baseSlot.bleedBottom !== undefined && { bleedBottom: baseSlot.bleedBottom }),
-            ...(baseSlot.bleedLeft !== undefined && { bleedLeft: baseSlot.bleedLeft }),
-            ...(baseSlot.textStyle !== undefined && { textStyle: baseSlot.textStyle }),
-            ...(baseSlot.paragraphStyle !== undefined && { paragraphStyle: baseSlot.paragraphStyle }),
+            width: convertedBase.width,
+            height: convertedBase.height,
+            columns: convertedBase.columns,
+            gap: convertedBase.gap,
+            ...(convertedBase.paddingTop !== undefined && { paddingTop: convertedBase.paddingTop }),
+            ...(convertedBase.paddingRight !== undefined && { paddingRight: convertedBase.paddingRight }),
+            ...(convertedBase.paddingBottom !== undefined && { paddingBottom: convertedBase.paddingBottom }),
+            ...(convertedBase.paddingLeft !== undefined && { paddingLeft: convertedBase.paddingLeft }),
+            ...(convertedBase.bleedTop !== undefined && { bleedTop: convertedBase.bleedTop }),
+            ...(convertedBase.bleedRight !== undefined && { bleedRight: convertedBase.bleedRight }),
+            ...(convertedBase.bleedBottom !== undefined && { bleedBottom: convertedBase.bleedBottom }),
+            ...(convertedBase.bleedLeft !== undefined && { bleedLeft: convertedBase.bleedLeft }),
+            ...(convertedBase.textStyle !== undefined && { textStyle: convertedBase.textStyle }),
+            ...(convertedBase.paragraphStyle !== undefined && { paragraphStyle: convertedBase.paragraphStyle }),
           }),
         );
       }
@@ -395,11 +405,56 @@ export const updateMasterPage = (
   const nextMasters = masters.map((m, idx) => (idx === targetIdx ? updatedMaster : m));
 
   let nextDocPages = doc.pages;
-  if (patch.geometry !== undefined && patch.syncConnectedPages !== false && doc.pages) {
+  if (
+    (patch.geometry !== undefined || patch.pageCount !== undefined) &&
+    patch.syncConnectedPages !== false &&
+    doc.pages
+  ) {
     const affectedMasterIds = collectDescendantMasterIds(nextMasters, masterId);
+    const slotMap = resolvePageSlotPosMap(doc);
+    const spreadPages = doc.spreadPages ?? 1;
     nextDocPages = doc.pages.map((page) => {
       if (!page.masterId || !affectedMasterIds.has(page.masterId)) return page;
-      return applyGeometryToPage(page, patch.geometry!).page;
+      const slotPos = page.id ? (slotMap.get(page.id) ?? 0) : 0;
+      const pageSide = resolveFacingSide(spreadPages, slotPos);
+      let nextPage = page;
+
+      if (patch.pageCount !== undefined) {
+        const pageMaster = nextMasters.find((m) => m.id === page.masterId) ?? updatedMaster;
+        const slotPage = pickMasterSlotPage(pageMaster, slotPos);
+        if (slotPage) {
+          const marginSlot =
+            resolveMasterSlotMarginsForTarget(pageMaster, slotPos, spreadPages) ?? slotPage;
+          nextPage = applyMasterSlotGeometryToPage(
+            nextPage,
+            slotPage,
+            marginSlot,
+            nextPage.marginOverridden !== true,
+          ).page;
+        }
+      }
+
+      if (patch.geometry !== undefined) {
+        const mirrored = mirrorGeometryForFacingSide(patch.geometry, pageSide);
+        if (nextPage.marginOverridden === true) {
+          const {
+            paddingTop: _pt,
+            paddingRight: _pr,
+            paddingBottom: _pb,
+            paddingLeft: _pl,
+            bleedTop: _bt,
+            bleedRight: _br,
+            bleedBottom: _bb,
+            bleedLeft: _bl,
+            ...nonMarginGeom
+          } = mirrored;
+          nextPage = applyGeometryToPage(nextPage, nonMarginGeom).page;
+        } else {
+          nextPage = applyGeometryToPage(nextPage, mirrored).page;
+        }
+      }
+
+      return nextPage;
     });
   }
 
@@ -504,6 +559,7 @@ export const deleteMasterPage = (
       next.masterId = validFallback;
     } else {
       delete next.masterId;
+      delete next.marginOverridden;
       delete next.overriddenMasterFrameIds;
       delete next.detachedMasterFrameIds;
     }
@@ -555,6 +611,7 @@ export const applyMasterToPages = (
 
     if (masterId === null) {
       delete next.masterId;
+      delete next.marginOverridden;
     } else {
       next.masterId = masterId;
     }
@@ -562,6 +619,7 @@ export const applyMasterToPages = (
     if (clearOverrides) {
       delete next.overriddenMasterFrameIds;
       delete next.detachedMasterFrameIds;
+      delete next.marginOverridden;
       if (next.children) {
         next.children = next.children.filter((f) => f.masterOriginId === undefined);
       }
@@ -571,7 +629,9 @@ export const applyMasterToPages = (
       const slotPos = slotPosByPageId.get(page.id) ?? 0;
       const slotPage = pickMasterSlotPage(targetMaster, slotPos);
       if (slotPage) {
-        next = applyGeometryToPage(next, buildSlotGeometryFromPage(slotPage)).page;
+        const marginSlot =
+          resolveMasterSlotMarginsForTarget(targetMaster, slotPos, doc.spreadPages ?? 1) ?? slotPage;
+        next = applyMasterSlotGeometryToPage(next, slotPage, marginSlot).page;
       }
     }
 
@@ -1087,10 +1147,17 @@ export const reapplyMasterPreservingContent = (
     }
 
     if (syncPageGeometry) {
+      if (updatedPage.marginOverridden !== undefined) {
+        updatedPage = { ...updatedPage };
+        delete updatedPage.marginOverridden;
+        pageChanged = true;
+      }
       const targetMaster = masters.find((m) => m.id === page.masterId);
       const slotPage = targetMaster ? pickMasterSlotPage(targetMaster, slotPos) : undefined;
-      if (slotPage) {
-        const geomRes = applyGeometryToPage(updatedPage, buildSlotGeometryFromPage(slotPage));
+      if (targetMaster && slotPage) {
+        const marginSlot =
+          resolveMasterSlotMarginsForTarget(targetMaster, slotPos, doc.spreadPages ?? 1) ?? slotPage;
+        const geomRes = applyMasterSlotGeometryToPage(updatedPage, slotPage, marginSlot);
         if (geomRes.changed) {
           updatedPage = geomRes.page;
           pageChanged = true;
@@ -1263,6 +1330,7 @@ export const connectPrimaryTextFlow = (
       const {
         pageNumber: _pn,
         sectionName: _sn,
+        marginOverridden: _mo,
         overriddenMasterFrameIds: _ov,
         detachedMasterFrameIds: _dt,
         ...cleanTemplate
@@ -1278,10 +1346,11 @@ export const connectPrimaryTextFlow = (
           children: [],
         });
       }
-      workingDoc = {
-        ...workingDoc,
-        pages: [...(workingDoc.pages ?? []), ...extraPages],
-      };
+      const prevWorking = workingDoc;
+      workingDoc = syncDocumentSpreadMargins(prevWorking, {
+        ...prevWorking,
+        pages: [...(prevWorking.pages ?? []), ...extraPages],
+      });
     }
   }
 
@@ -1410,13 +1479,27 @@ export const removeMasterLocalOverrides = (
   const pages = doc.pages;
   if (!pages || pageIds.length === 0) return doc;
   const targetIdSet = new Set(pageIds);
+  const masters = doc.masters ?? [];
+  const slotMap = resolvePageSlotPosMap(doc);
+  const spreadPages = doc.spreadPages ?? 1;
 
   const nextPages = pages.map((page) => {
     if (!page.id || !targetIdSet.has(page.id)) return page;
-    const next: PageData = { ...page };
+    let next: PageData = { ...page };
     delete next.overriddenMasterFrameIds;
+    delete next.marginOverridden;
     if (next.children) {
       next.children = next.children.filter((f) => f.masterOriginId === undefined);
+    }
+    if (next.masterId) {
+      const master = masters.find((m) => m.id === next.masterId);
+      if (master) {
+        const slotPos = slotMap.get(page.id) ?? 0;
+        const marginSlot = resolveMasterSlotMarginsForTarget(master, slotPos, spreadPages);
+        if (marginSlot) {
+          next = applyMarginsAndBleedFromSlot(next, marginSlot);
+        }
+      }
     }
     return next;
   });
