@@ -5,6 +5,7 @@ import { LayoutDocumentElement } from '@/components/layout/document.element';
 import { LayoutFrameElement } from '@/components/layout/frame.element';
 import { InsertController } from './insert-controller';
 import { FontLoader } from '@/resource/font-loader';
+import { applyTransform, composeTransform, rotatedAabb, rotationAboutCenterTransform, translationTransform } from '@/engine';
 import type { DocumentData, PageData } from '@/types';
 
 const makePageData = (id: string, extra: Partial<PageData> = {}): PageData => ({
@@ -311,6 +312,7 @@ describe('Guides & Smart Snap DOM/Controller Integration', () => {
           guides: [
             { id: 'gx1', axis: 'x', offsetMm: 50 },
             { id: 'gy1', axis: 'y', offsetMm: 60 },
+            { id: 'gx-rot', axis: 'x', offsetMm: 144 },
           ],
           children: [
             { id: 'f1', type: 'frame', position: 'absolute', left: 20, top: 20, width: 20, height: 20, zIndex: 1 },
@@ -379,7 +381,14 @@ describe('Guides & Smart Snap DOM/Controller Integration', () => {
     expect(unionDelta!.deltaTop).toBeCloseTo(0, 3);
 
     // 2. 회전 프레임 리사이즈 스냅 (_computeNewSize):
-    //    fRot (rotation=45) se 핸들 + Shift 비례 유지 시 크기가 정상 산출되고 NaN/오류 없이 스냅된다
+    //    fRot (rotation=45) se 핸들 + Shift 비례 유지 시 가이드 x=144에 AABB maxX가 정확히 정렬되고,
+    //    비율(1.5)과 고정 대각 코너(nw) 및 [data-smart-guides]가 정합해야 한다
+    const startSpin = rotationAboutCenterTransform(45, 30 / 2, 20 / 2);
+    const startFixedCorner = applyTransform(
+      composeTransform(translationTransform(100, 100), startSpin),
+      0,
+      0,
+    );
     const resizedRot = ctrl._computeNewSize(
       fRot,
       {
@@ -394,9 +403,23 @@ describe('Guides & Smart Snap DOM/Controller Integration', () => {
       15 * ppm,
       10 * ppm,
     );
-    expect(resizedRot.width).toBeGreaterThan(30);
-    expect(resizedRot.height).toBeGreaterThan(20);
-    expect(resizedRot.width / resizedRot.height).toBeCloseTo(30 / 20, 2);
+    const snappedLocal = composeTransform(
+      translationTransform(resizedRot.left, resizedRot.top),
+      rotationAboutCenterTransform(45, resizedRot.width / 2, resizedRot.height / 2),
+    );
+    const snappedAabb = rotatedAabb(snappedLocal, {
+      absLeft: 0,
+      absTop: 0,
+      absWidth: resizedRot.width,
+      absHeight: resizedRot.height,
+    });
+    const fixedAfter = applyTransform(snappedLocal, 0, 0);
+    expect(resizedRot.width / resizedRot.height).toBeCloseTo(30 / 20, 4);
+    expect(snappedAabb.absLeft + snappedAabb.absWidth).toBeCloseTo(144, 4);
+    expect(fixedAfter.x).toBeCloseTo(startFixedCorner.x, 4);
+    expect(fixedAfter.y).toBeCloseTo(startFixedCorner.y, 4);
+    const smartGuideSvg = pageEl.shadowRoot!.querySelector('svg[data-smart-guides]');
+    expect(smartGuideSvg?.querySelectorAll('line').length).toBeGreaterThanOrEqual(1);
 
     docEl.remove();
   });

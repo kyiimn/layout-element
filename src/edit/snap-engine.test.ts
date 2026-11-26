@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { GridCalculatorEngine } from '@/engine/grid-calculator-engine';
-import { PageEngine, FontLoaderEngine, ColorRegistryEngine, rotatedAabb, rotationAboutCenterTransform, composeTransform, translationTransform } from '@/engine';
+import { PageEngine, FontLoaderEngine, ColorRegistryEngine, applyTransform, rotatedAabb, rotationAboutCenterTransform, composeTransform, translationTransform } from '@/engine';
 import { normalizeDocumentData, normalizePageGuides, type DocumentData } from '@/types';
 import { snapMmToGrid } from '@/utils';
 import {
@@ -12,6 +12,7 @@ import {
   snapAbsoluteInsertStart,
   snapAbsoluteMove,
   snapAbsoluteResize,
+  snapRotatedAbsoluteResize,
 } from './snap-engine';
 
 const createGridModel = (overrides?: Partial<{
@@ -310,5 +311,105 @@ describe('snap-engine', () => {
     const snapped = snapMmToGrid(model, 112, 10);
     expect(snapped.column).toBe(1);
     expect(snapped.line).toBe(0);
+  });
+
+  it('snaps rotated frame resize (edge, free corner, Shift ratio, and near-orthogonal guard) with exact AABB and anchor invariance', () => {
+    const startRect = { left: 100, top: 100, width: 30, height: 20 };
+    const deg = 45;
+    const startSpin = rotationAboutCenterTransform(deg, startRect.width / 2, startRect.height / 2);
+    const startLocal = composeTransform(translationTransform(startRect.left, startRect.top), startSpin);
+
+    // 1. 1축 right 핸들: 고정점 q0=(0,0) P좌표가 불변이고, AABB maxX가 정확히 144에 맞물려야 한다
+    const fixedSeCorner = applyTransform(startLocal, 0, 0);
+    const rightRes = snapRotatedAbsoluteResize(
+      'right',
+      deg,
+      startRect,
+      { left: 100, top: 100, width: 45, height: 20 },
+      { x: [{ valueMm: 144, source: 'guide', priority: SNAP_PRIORITY_GUIDE }], y: [] },
+      5,
+    );
+    const rightLocal = composeTransform(
+      translationTransform(rightRes.left, rightRes.top),
+      rotationAboutCenterTransform(deg, rightRes.width / 2, rightRes.height / 2),
+    );
+    const rightAabb = rotatedAabb(rightLocal, { absLeft: 0, absTop: 0, absWidth: rightRes.width, absHeight: rightRes.height });
+    const rightAnchorAfter = applyTransform(rightLocal, 0, 0);
+    expect(rightAabb.absLeft + rightAabb.absWidth).toBeCloseTo(144, 4);
+    expect(rightAnchorAfter.x).toBeCloseTo(fixedSeCorner.x, 4);
+    expect(rightAnchorAfter.y).toBeCloseTo(fixedSeCorner.y, 4);
+    expect(rightRes.activeGuides.some((g) => g.axis === 'x' && Math.abs(g.posMm - 144) < 1e-4)).toBe(true);
+
+    // 2. 코너 nw 핸들 자유 비율(-30°): 고정점 q0=(30,20) 보존 + AABB minX/minY 동시 정합
+    const degNeg = -30;
+    const nwStartLocal = composeTransform(
+      translationTransform(startRect.left, startRect.top),
+      rotationAboutCenterTransform(degNeg, startRect.width / 2, startRect.height / 2),
+    );
+    const fixedNwCorner = applyTransform(nwStartLocal, startRect.width, startRect.height);
+    const nwCur = { left: 90, top: 90, width: 40, height: 30 };
+    const nwPre = snapRotatedAbsoluteResize('nw', degNeg, startRect, nwCur, { x: [], y: [] }, 0);
+    const nwPreAabb = rotatedAabb(
+      composeTransform(
+        translationTransform(nwPre.left, nwPre.top),
+        rotationAboutCenterTransform(degNeg, nwPre.width / 2, nwPre.height / 2),
+      ),
+      { absLeft: 0, absTop: 0, absWidth: nwPre.width, absHeight: nwPre.height },
+    );
+    const targetMinX = Math.round(nwPreAabb.absLeft) + 0.5;
+    const targetMinY = Math.round(nwPreAabb.absTop) - 0.5;
+    const nwRes = snapRotatedAbsoluteResize(
+      'nw',
+      degNeg,
+      startRect,
+      nwCur,
+      {
+        x: [{ valueMm: targetMinX, source: 'guide', priority: SNAP_PRIORITY_GUIDE }],
+        y: [{ valueMm: targetMinY, source: 'guide', priority: SNAP_PRIORITY_GUIDE }],
+      },
+      3,
+    );
+    const nwLocal = composeTransform(
+      translationTransform(nwRes.left, nwRes.top),
+      rotationAboutCenterTransform(degNeg, nwRes.width / 2, nwRes.height / 2),
+    );
+    const nwAabb = rotatedAabb(nwLocal, { absLeft: 0, absTop: 0, absWidth: nwRes.width, absHeight: nwRes.height });
+    const nwAnchorAfter = applyTransform(nwLocal, nwRes.width, nwRes.height);
+    expect(nwAabb.absLeft).toBeCloseTo(targetMinX, 4);
+    expect(nwAabb.absTop).toBeCloseTo(targetMinY, 4);
+    expect(nwAnchorAfter.x).toBeCloseTo(fixedNwCorner.x, 4);
+    expect(nwAnchorAfter.y).toBeCloseTo(fixedNwCorner.y, 4);
+
+    // 3. 코너 nw 핸들 + Shift 비례 유지(ratio = 1.5, 45°): 비율 보존 + 고정점 보존 + AABB 정합
+    const ratioRes = snapRotatedAbsoluteResize(
+      'nw',
+      deg,
+      startRect,
+      { left: 100, top: 100, width: 45, height: 30 },
+      { x: [{ valueMm: 85, source: 'guide', priority: SNAP_PRIORITY_GUIDE }], y: [] },
+      5,
+      { aspectRatio: 1.5 },
+    );
+    const ratioLocal = composeTransform(
+      translationTransform(ratioRes.left, ratioRes.top),
+      rotationAboutCenterTransform(deg, ratioRes.width / 2, ratioRes.height / 2),
+    );
+    const ratioAabb = rotatedAabb(ratioLocal, { absLeft: 0, absTop: 0, absWidth: ratioRes.width, absHeight: ratioRes.height });
+    const ratioAnchorAfter = applyTransform(ratioLocal, ratioRes.width, ratioRes.height);
+    expect(ratioRes.width / ratioRes.height).toBeCloseTo(1.5, 4);
+    expect(ratioAabb.absLeft).toBeCloseTo(85, 4);
+    expect(ratioAnchorAfter.x).toBeCloseTo(applyTransform(startLocal, startRect.width, startRect.height).x, 4);
+    expect(ratioAnchorAfter.y).toBeCloseTo(applyTransform(startLocal, startRect.width, startRect.height).y, 4);
+
+    // 4. 미소 회전각(1°) right 핸들: 감도 낮은 Y AABB 엣지 후보 때문에 폭이 비정상 폭증하지 않는다
+    const nearOrtho = snapRotatedAbsoluteResize(
+      'right',
+      1,
+      { left: 50, top: 50, width: 40, height: 20 },
+      { left: 50, top: 50, width: 60, height: 20 },
+      { x: [], y: [{ valueMm: 71.5, source: 'guide', priority: SNAP_PRIORITY_GUIDE }] },
+      5,
+    );
+    expect(nearOrtho.width).toBe(60);
   });
 });

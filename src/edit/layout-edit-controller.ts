@@ -8,7 +8,7 @@ import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
 import { cloneFrameDataWithNewIds, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid, mmToColumns, mmToColumnsCeil, clampLockupDelta } from "@/utils";
 import { EditManager } from "./edit-manager";
-import { TransientOverlay, inverseRotateDelta, rotateDelta, anchorDelta, staticLandingSizeMm, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage, declaredRenderRectOf, clampSpanMoveToRow, buildReparentedLockupDocument, effectiveRotationDeg, rotatedAabb, rotationAboutCenterTransform } from "@/engine";
+import { TransientOverlay, inverseRotateDelta, rotateDelta, anchorDelta, staticLandingSizeMm, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage, declaredRenderRectOf, clampSpanMoveToRow, buildReparentedLockupDocument } from "@/engine";
 import { resolveSpanDocHost, buildSpanRowContext, spanRowDocMeta, spanRowPagesData } from "./span-edit-context";
 import type { SpanRowCtx } from "./span-edit-context";
 import type { FrameEngine, AbsRect, ImageEngine, CrossPageSpanOverride, DocumentEngine } from "@/engine";
@@ -19,6 +19,7 @@ import {
   SNAP_THRESHOLD_PX,
   snapAbsoluteMove,
   snapAbsoluteResize,
+  snapRotatedAbsoluteResize,
 } from "./snap-engine";
 import { collectContainerSnapCandidates, getMountedPages, type ContainerSnapContext } from "./snap-context";
 
@@ -3310,64 +3311,26 @@ export class LayoutEditController {
     const ctx = this._getSnapContext(frame);
     if (!ctx) return currentRect;
 
-    if ((frame.rotation ?? 0) !== 0 && frame.engine) {
-      const deg = effectiveRotationDeg(frame.engine.absTransform);
-      const curAabb = rotatedAabb(
-        rotationAboutCenterTransform(deg, currentRect.width / 2, currentRect.height / 2),
-        { absLeft: 0, absTop: 0, absWidth: currentRect.width, absHeight: currentRect.height },
-      );
-      const startAabb = rotatedAabb(
-        rotationAboutCenterTransform(deg, startRect.width / 2, startRect.height / 2),
-        { absLeft: 0, absTop: 0, absWidth: startRect.width, absHeight: startRect.height },
-      );
-      const overhangW = Math.max(0, curAabb.absWidth - currentRect.width);
-      const overhangH = Math.max(0, curAabb.absHeight - currentRect.height);
-      const startOverhangW = Math.max(0, startAabb.absWidth - startRect.width);
-      const startOverhangH = Math.max(0, startAabb.absHeight - startRect.height);
-      const aabbStart = {
-        left: startRect.left - startOverhangW / 2,
-        top: startRect.top - startOverhangH / 2,
-        width: startRect.width + startOverhangW,
-        height: startRect.height + startOverhangH,
-      };
-      const aabbCurrent = {
-        left: currentRect.left - overhangW / 2,
-        top: currentRect.top - overhangH / 2,
-        width: currentRect.width + overhangW,
-        height: currentRect.height + overhangH,
-      };
-      const snappedAabb = snapAbsoluteResize(
+    const rotation = frame.rotation ?? 0;
+    if (rotation !== 0 && frame.engine) {
+      const snappedRotated = snapRotatedAbsoluteResize(
         handle,
-        aabbStart,
-        aabbCurrent,
+        rotation,
+        startRect,
+        currentRect,
         ctx.candidates,
         thresholdMm,
         {
           ...options,
-          minWidth: options.minWidth + overhangW,
-          minHeight: options.minHeight + overhangH,
           parentOffsetInPage: ctx.parentOffsetInPage,
         },
       );
-      ctx.pageEl?.setSmartGuides(snappedAabb.activeGuides);
-      const dLeft = snappedAabb.left - aabbCurrent.left;
-      const dTop = snappedAabb.top - aabbCurrent.top;
-      const dWidth = snappedAabb.width - aabbCurrent.width;
-      const dHeight = snappedAabb.height - aabbCurrent.height;
-      let nextWidth = Math.max(options.minWidth, currentRect.width + dWidth);
-      let nextHeight = Math.max(options.minHeight, currentRect.height + dHeight);
-      if (options.aspectRatio && options.aspectRatio > 0) {
-        if (Math.abs(dWidth) >= Math.abs(dHeight)) {
-          nextHeight = Math.max(options.minHeight, nextWidth / options.aspectRatio);
-        } else {
-          nextWidth = Math.max(options.minWidth, nextHeight * options.aspectRatio);
-        }
-      }
+      ctx.pageEl?.setSmartGuides(snappedRotated.activeGuides);
       return {
-        left: currentRect.left + dLeft,
-        top: currentRect.top + dTop,
-        width: nextWidth,
-        height: nextHeight,
+        left: snappedRotated.left,
+        top: snappedRotated.top,
+        width: snappedRotated.width,
+        height: snappedRotated.height,
       };
     }
 

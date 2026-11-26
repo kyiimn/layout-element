@@ -1,4 +1,11 @@
 import type { GridCalculatorEngine } from "@/engine/grid-calculator-engine";
+import {
+  anchorDelta,
+  composeTransform,
+  rotatedAabb,
+  rotationAboutCenterTransform,
+  translationTransform,
+} from "@/engine/affine-transform";
 import type { PageGuide } from "@/types";
 
 /** 절대 좌표 스냅 기본 화면 임계값 (px). `screenPxToMm()`로 mm 변환해 사용한다. */
@@ -584,6 +591,293 @@ export const snapAbsoluteResize = (
   return { left, top, width, height, activeGuides };
 };
 
+/** 회전 리사이즈 AABB 엣지 스냅에 참여하기 위한 최소 감도(|dEdge/dSize|). */
+const MIN_ROTATED_SNAP_SENSITIVITY = 0.25;
+
+/** 동시 2축 회전 리사이즈 해의 최소 행렬식 크기. */
+const MIN_ROTATED_SOLVE_DET = 0.05;
+
+/**
+ * 회전(`rotationDeg !== 0`) 프레임의 절대 모드 8방향 리사이즈 스냅.
+ *
+ * `anchorDelta` 기반 고정점 불변식 `P(p) = Q_fix + R(θ)·(p − q1)`을 이용해
+ * 회전 AABB 4변(`minX, maxX, minY, maxY`)의 정확한 선형 감도 `(∂edge/∂W, ∂edge/∂H)`를 계산하고,
+ * 스냅 대상 AABB 엣지가 후보 좌표에 정확히 일치하도록 스켈레톤 `(width, height)` 및
+ * 앵커링된 `(left, top)`을 역산한다.
+ */
+export const snapRotatedAbsoluteResize = (
+  handle: SnapResizeHandle,
+  rotationDeg: number,
+  startRectMm: SnapRectMm,
+  currentRectMm: SnapRectMm,
+  candidates: SnapCandidateSet,
+  thresholdMm: number,
+  options: SnapResizeOptions = {},
+): SnapResizeResult => {
+  if (rotationDeg === 0) {
+    return snapAbsoluteResize(handle, startRectMm, currentRectMm, candidates, thresholdMm, options);
+  }
+
+  const {
+    aspectRatio,
+    minWidth = 1,
+    minHeight = 1,
+    maxLeft = -Infinity,
+    maxTop = -Infinity,
+    maxRight = Infinity,
+    maxBottom = Infinity,
+    parentOffsetInPage = { left: 0, top: 0 },
+  } = options;
+
+  const hasX = handle === 'left' || handle === 'right' || handle === 'nw' || handle === 'ne' || handle === 'sw' || handle === 'se';
+  const hasY = handle === 'top' || handle === 'bottom' || handle === 'nw' || handle === 'ne' || handle === 'sw' || handle === 'se';
+  const isLeftHandle = handle === 'left' || handle === 'nw' || handle === 'sw';
+  const isTopHandle = handle === 'top' || handle === 'nw' || handle === 'ne';
+
+  const W0 = hasX ? currentRectMm.width : startRectMm.width;
+  const H0 = hasY ? currentRectMm.height : startRectMm.height;
+
+  const rad = (rotationDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const sx = isLeftHandle ? -1 : 1;
+  const sy = isTopHandle ? -1 : 1;
+  const vx = { x: sx * cos, y: sx * sin };
+  const vy = { x: -sy * sin, y: sy * cos };
+
+  const anchored0 = anchorDelta(
+    handle,
+    rotationDeg,
+    startRectMm.width,
+    startRectMm.height,
+    startRectMm.left,
+    startRectMm.top,
+    W0,
+    H0,
+  );
+  const curAabb = rotatedAabb(
+    composeTransform(
+      translationTransform(anchored0.left, anchored0.top),
+      rotationAboutCenterTransform(rotationDeg, W0 / 2, H0 / 2),
+    ),
+    { absLeft: 0, absTop: 0, absWidth: W0, absHeight: H0 },
+  );
+
+  type AabbEdgeSpec = {
+    axis: 'x' | 'y';
+    pos: number;
+    kW: number;
+    kH: number;
+  };
+
+  const allEdges: AabbEdgeSpec[] = [
+    {
+      axis: 'x',
+      pos: curAabb.absLeft,
+      kW: hasX && vx.x < 0 ? vx.x : 0,
+      kH: hasY && vy.x < 0 ? vy.x : 0,
+    },
+    {
+      axis: 'x',
+      pos: curAabb.absLeft + curAabb.absWidth,
+      kW: hasX && vx.x > 0 ? vx.x : 0,
+      kH: hasY && vy.x > 0 ? vy.x : 0,
+    },
+    {
+      axis: 'y',
+      pos: curAabb.absTop,
+      kW: hasX && vx.y < 0 ? vx.y : 0,
+      kH: hasY && vy.y < 0 ? vy.y : 0,
+    },
+    {
+      axis: 'y',
+      pos: curAabb.absTop + curAabb.absHeight,
+      kW: hasX && vx.y > 0 ? vx.y : 0,
+      kH: hasY && vy.y > 0 ? vy.y : 0,
+    },
+  ];
+
+  const maxW = Number.isFinite(maxRight - maxLeft) ? Math.max(minWidth, maxRight - maxLeft) : Infinity;
+  const maxH = Number.isFinite(maxBottom - maxTop) ? Math.max(minHeight, maxBottom - maxTop) : Infinity;
+  const clampW = (w: number): number => Math.max(minWidth, Math.min(maxW, w));
+  const clampH = (h: number): number => Math.max(minHeight, Math.min(maxH, h));
+
+  const isBetterMatch = (
+    next: BestMatch,
+    prev: BestMatch | null,
+  ): boolean => (
+    prev === null
+    || next.dist < prev.dist - SNAP_MATCH_EPSILON_MM
+    || (Math.abs(next.dist - prev.dist) <= SNAP_MATCH_EPSILON_MM && next.priority > prev.priority)
+  );
+
+  let width = W0;
+  let height = H0;
+
+  if (!hasX || !hasY) {
+    // 1축 핸들 (left/right 또는 top/bottom)
+    let bestEdge: AabbEdgeSpec | null = null;
+    let bestMatch: BestMatch | null = null;
+    for (const edge of allEdges) {
+      const k = hasX ? edge.kW : edge.kH;
+      if (Math.abs(k) < MIN_ROTATED_SNAP_SENSITIVITY) continue;
+      const candList = edge.axis === 'x' ? candidates.x : candidates.y;
+      const match = pickBestCandidate([edge.pos], candList, thresholdMm);
+      if (match && isBetterMatch(match, bestMatch)) {
+        bestMatch = match;
+        bestEdge = edge;
+      }
+    }
+    if (bestEdge && bestMatch) {
+      const k = hasX ? bestEdge.kW : bestEdge.kH;
+      const delta = bestMatch.targetDelta / k;
+      if (hasX) {
+        width = clampW(W0 + delta);
+      } else {
+        height = clampH(H0 + delta);
+      }
+    }
+  } else if (aspectRatio && aspectRatio > 0) {
+    // 코너 핸들 + Shift 비례 유지 (W = aspectRatio * H)
+    const ratio = aspectRatio;
+    const ratioNorm = Math.hypot(ratio, 1);
+    let bestEdge: AabbEdgeSpec | null = null;
+    let bestMatch: BestMatch | null = null;
+    let bestKR = 0;
+
+    for (const edge of allEdges) {
+      const kR = ratio * edge.kW + edge.kH;
+      if (Math.abs(kR) / ratioNorm < MIN_ROTATED_SNAP_SENSITIVITY) continue;
+      const candList = edge.axis === 'x' ? candidates.x : candidates.y;
+      const match = pickBestCandidate([edge.pos], candList, thresholdMm);
+      if (match && isBetterMatch(match, bestMatch)) {
+        bestMatch = match;
+        bestEdge = edge;
+        bestKR = kR;
+      }
+    }
+
+    if (bestEdge && bestMatch) {
+      let nextH = (bestMatch.targetDelta + bestEdge.kW * W0 + bestEdge.kH * H0) / bestKR;
+      let nextW = ratio * nextH;
+      if (nextH < minHeight) {
+        nextH = minHeight;
+        nextW = ratio * nextH;
+      }
+      if (nextW < minWidth) {
+        nextW = minWidth;
+        nextH = nextW / ratio;
+      }
+      if (nextH > maxH) {
+        nextH = maxH;
+        nextW = ratio * nextH;
+      }
+      if (nextW > maxW) {
+        nextW = maxW;
+        nextH = nextW / ratio;
+      }
+      width = clampW(nextW);
+      height = clampH(nextH);
+    }
+  } else {
+    // 코너 핸들 자유 비율: X/Y 각각 최적 AABB 엣지 후보 선택 후 2×2 선형 연립 또는 1축 최소 노름 투영
+    type EdgeMatch = { edge: AabbEdgeSpec; match: BestMatch };
+    let bestX: EdgeMatch | null = null;
+    let bestY: EdgeMatch | null = null;
+
+    for (const edge of allEdges) {
+      if (Math.hypot(edge.kW, edge.kH) < MIN_ROTATED_SNAP_SENSITIVITY) continue;
+      const candList = edge.axis === 'x' ? candidates.x : candidates.y;
+      const match = pickBestCandidate([edge.pos], candList, thresholdMm);
+      if (!match) continue;
+      if (edge.axis === 'x') {
+        if (isBetterMatch(match, bestX?.match ?? null)) {
+          bestX = { edge, match };
+        }
+      } else if (isBetterMatch(match, bestY?.match ?? null)) {
+        bestY = { edge, match };
+      }
+    }
+
+    let solved = false;
+    if (bestX && bestY) {
+      const det = bestX.edge.kW * bestY.edge.kH - bestY.edge.kW * bestX.edge.kH;
+      if (Math.abs(det) >= MIN_ROTATED_SOLVE_DET) {
+        const dW = (bestX.match.targetDelta * bestY.edge.kH - bestY.match.targetDelta * bestX.edge.kH) / det;
+        const dH = (bestX.edge.kW * bestY.match.targetDelta - bestY.edge.kW * bestX.match.targetDelta) / det;
+        const maxDelta = thresholdMm * 4;
+        if (Math.abs(dW) <= maxDelta && Math.abs(dH) <= maxDelta) {
+          width = clampW(W0 + dW);
+          height = clampH(H0 + dH);
+          solved = true;
+        }
+      }
+    }
+
+    if (!solved && (bestX || bestY)) {
+      const chosen = bestX && bestY
+        ? (isBetterMatch(bestX.match, bestY.match) ? bestX : bestY)
+        : (bestX ?? bestY)!;
+      const normSq = chosen.edge.kW * chosen.edge.kW + chosen.edge.kH * chosen.edge.kH;
+      const dW = (chosen.match.targetDelta * chosen.edge.kW) / normSq;
+      const dH = (chosen.match.targetDelta * chosen.edge.kH) / normSq;
+      width = clampW(W0 + dW);
+      height = clampH(H0 + dH);
+    }
+  }
+
+  const finalAnchored = anchorDelta(
+    handle,
+    rotationDeg,
+    startRectMm.width,
+    startRectMm.height,
+    startRectMm.left,
+    startRectMm.top,
+    width,
+    height,
+  );
+  const finalAabb = rotatedAabb(
+    composeTransform(
+      translationTransform(finalAnchored.left, finalAnchored.top),
+      rotationAboutCenterTransform(rotationDeg, width / 2, height / 2),
+    ),
+    { absLeft: 0, absTop: 0, absWidth: width, absHeight: height },
+  );
+
+  const snappedPageAabb: SnapRectMm = {
+    left: finalAabb.absLeft + parentOffsetInPage.left,
+    top: finalAabb.absTop + parentOffsetInPage.top,
+    width: finalAabb.absWidth,
+    height: finalAabb.absHeight,
+  };
+
+  const movingXEdgesPage: number[] = [];
+  if ((hasX && vx.x < 0) || (hasY && vy.x < 0)) movingXEdgesPage.push(snappedPageAabb.left);
+  if ((hasX && vx.x > 0) || (hasY && vy.x > 0)) movingXEdgesPage.push(snappedPageAabb.left + snappedPageAabb.width);
+
+  const movingYEdgesPage: number[] = [];
+  if ((hasX && vx.y < 0) || (hasY && vy.y < 0)) movingYEdgesPage.push(snappedPageAabb.top);
+  if ((hasX && vx.y > 0) || (hasY && vy.y > 0)) movingYEdgesPage.push(snappedPageAabb.top + snappedPageAabb.height);
+
+  const activeGuides = collectActiveGuidesForRect(
+    snappedPageAabb,
+    candidates,
+    parentOffsetInPage.left,
+    parentOffsetInPage.top,
+  ).filter((g) => {
+    const edges = g.axis === 'x' ? movingXEdgesPage : movingYEdgesPage;
+    return edges.some((edgePos) => Math.abs(g.posMm - edgePos) < SNAP_MATCH_EPSILON_MM);
+  });
+
+  return {
+    left: finalAnchored.left,
+    top: finalAnchored.top,
+    width,
+    height,
+    activeGuides,
+  };
+};
+
 /**
  * 절대 모드 그리기 시작점 스냅 (`mousedown`).
  */
@@ -651,3 +945,4 @@ export const snapAbsoluteInsertDrag = (
 
   return { left, top, width, height, activeGuides };
 };
+
