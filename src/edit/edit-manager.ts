@@ -21,8 +21,8 @@ import type { StorySelectionState } from "@/types/edit";
 import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, MasterAutoOverrideRequest, MasterPrimaryActivateDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, PlaceGunTargetElement, PlaceGunContentPlan, PlaceGunPlaceResult, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail, ZIndexOrder, ZOrderChangeEventDetail, ZOrderChangeGroup } from "@/types/edit";
 import type { TextVariableKind } from "@/types/layout/master-page.type";
 import type { StoryData } from "@/types";
-import type { DocumentData, LockupData, LockupValidationResult, FramePosition } from "@/types";
-import { normalizeDocumentData } from "@/types";
+import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide } from "@/types";
+import { normalizeDocumentData, normalizePageGuides } from "@/types";
 import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument } from "@/engine";
 import type { RepositionAnchor, SpanTransitionInput } from "@/engine";
 import { collectFrameLocations } from "@/types/layout/lockup-data";
@@ -35,6 +35,7 @@ import { ImageEditController } from "./image-edit-controller";
 import { DEFAULT_SHORTCUT_METRIC_STEPS, PARAGRAPH_STYLE_FIELDS, TEXT_INLINE_STYLE_FIELDS, type ShortcutMetricSteps } from "@/constants";
 import { normalizeParagraphBlocks } from "@/engine/style-resolver";
 import { resolveRunBaseStyleForOffset } from "./run-map";
+import { getMountedPages } from "./snap-context";
 
 /** 레이아웃 편집 대상 요소 (frame 및 TD) */
 export type LayoutElement = LayoutFrameElement | LayoutTableCellElement;
@@ -92,7 +93,9 @@ export type EditManagerEventType =
   | 'lockupChange'
   | 'zOrderChange'
   | 'masterOverrideRequest'
-  | 'masterPrimaryActivateRequest';
+  | 'masterPrimaryActivateRequest'
+  | 'dragPageSpanChange'
+  | 'pageGuidesChange';
 
 /**
  * 글로벌 편집 관리 이벤트.
@@ -196,6 +199,12 @@ export interface EditManagerEvent {
   masterOverrideDetail?: { pageId: string; masterOriginId: string };
   /** Primary Text/Image Frame 클릭·더블클릭 활성화 요청 상세 정보 */
   masterPrimaryActivateDetail?: MasterPrimaryActivateDetail;
+  /** 걸침 드래그 관여 페이지 ID 목록 (`dragPageSpanChange` 이벤트에서만) */
+  pageIds?: string[];
+  /** 사용자 가이드선이 변경된 페이지 ID (`pageGuidesChange` 이벤트에서만) */
+  pageId?: string;
+  /** 변경 후 사용자 가이드선 목록 (`pageGuidesChange` 이벤트에서만) */
+  guides?: PageGuide[];
 }
 
 /**
@@ -385,6 +394,7 @@ export class EditManager {
 
   /** 드래그/리사이즈 시 그리드 스냅 활성 여부. true면 스냅, false면 자유 이동/크기. */
   private _snapEnabled = true;
+  private _smartGuidesEnabled = true;
 
   /** 스페이스 키 누름 여부. 팬 모드에서 마키/드래그를 억제한다. 외부에서 설정. */
   private _spacePressed = false;
@@ -585,6 +595,7 @@ export class EditManager {
    * @internal
    */
   _dispatchModeChange(previousMode: EditModeState): void {
+    this.clearSmartGuides();
     if (this._dispatching) return;
     if (this._modeChangeSuppressed) return;
     const listeners = this._listeners.get('modeChange');
@@ -608,6 +619,43 @@ export class EditManager {
       }
     } finally {
       this._dispatching = false;
+    }
+  }
+
+  /** @internal 걸침 드래그 관여 페이지 ID 목록 변경 이벤트를 발행한다. */
+  _dispatchDragPageSpanChange(pageIds: string[]): void {
+    const listeners = this._listeners.get('dragPageSpanChange');
+    if (!listeners || listeners.size === 0) return;
+    for (const listener of listeners) {
+      try {
+        listener({
+          type: 'dragPageSpanChange',
+          textFrame: null as unknown as LayoutTextFrameElement,
+          controller: null,
+          pageIds,
+        });
+      } catch (e) {
+        console.error(e);
+      }
+    }
+  }
+
+  /** @internal 페이지 사용자 가이드선 변경 이벤트를 발행한다. */
+  _dispatchPageGuidesChange(pageId: string, guides: PageGuide[]): void {
+    const listeners = this._listeners.get('pageGuidesChange');
+    if (!listeners || listeners.size === 0) return;
+    for (const listener of listeners) {
+      try {
+        listener({
+          type: 'pageGuidesChange',
+          textFrame: null as unknown as LayoutTextFrameElement,
+          controller: null,
+          pageId,
+          guides,
+        });
+      } catch (e) {
+        console.error(e);
+      }
     }
   }
 
@@ -705,6 +753,8 @@ export class EditManager {
     this._selectableRootId = null;
     this._editableRootId = null;
     this._snapEnabled = true;
+    this._smartGuidesEnabled = true;
+    this.clearSmartGuides();
     this._spacePressed = false;
 
     if (this._layoutEditController) {
@@ -782,6 +832,11 @@ export class EditManager {
    */
   screenPxToMm(px: number): number {
     return px / (this._pageEl.ppm * this._scale);
+  }
+
+  /** mm 값을 현재 배율의 화면 픽셀로 환산한다. */
+  mmToScreenPx(mm: number): number {
+    return mm * (this._pageEl.ppm * this._scale);
   }
 
   /**
@@ -3693,6 +3748,39 @@ export class EditManager {
 
   set snapEnabled(value: boolean) {
     this._snapEnabled = value;
+  }
+
+  /** 스마트 가이드 및 사용자 가이드선 스냅 활성 여부 (기본값: true). */
+  get smartGuidesEnabled(): boolean {
+    return this._smartGuidesEnabled;
+  }
+
+  set smartGuidesEnabled(value: boolean) {
+    this._smartGuidesEnabled = value;
+    for (const page of getMountedPages(this._pageEl)) {
+      page.userGuidesSuppressed = !value;
+    }
+    if (!value) {
+      this.clearSmartGuides();
+    }
+  }
+
+  /** 마운트된 모든 페이지 요소의 스마트 가이드 오버레이를 일괄 해제한다. */
+  clearSmartGuides(): void {
+    for (const page of getMountedPages(this._pageEl)) {
+      page.setSmartGuides([]);
+    }
+  }
+
+  /**
+   * 지정된 페이지의 사용자 가이드선 목록을 정규화해 반영하고 `pageGuidesChange`를 발행한다.
+   */
+  updatePageGuides(pageId: string, guides: PageGuide[]): void {
+    const normalized = normalizePageGuides(guides) ?? [];
+    const targetPage = getMountedPages(this._pageEl).find((p) => p.id === pageId) ?? null;
+    if (!targetPage) return;
+    targetPage.guides = normalized;
+    this._dispatchPageGuidesChange(pageId, normalized);
   }
 
   /** 스페이스 키 누름 여부. 팬 모드에서 마키/드래그 억제용. */

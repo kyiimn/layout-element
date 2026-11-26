@@ -1,0 +1,452 @@
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from 'vitest';
+import { LayoutPageElement } from '@/components/layout/page.element';
+import { LayoutDocumentElement } from '@/components/layout/document.element';
+import { LayoutFrameElement } from '@/components/layout/frame.element';
+import { InsertController } from './insert-controller';
+import { FontLoader } from '@/resource/font-loader';
+import type { DocumentData, PageData } from '@/types';
+
+const makePageData = (id: string, extra: Partial<PageData> = {}): PageData => ({
+  id,
+  width: 200,
+  height: 300,
+  paddingLeft: 10,
+  paddingRight: 10,
+  paddingTop: 10,
+  paddingBottom: 10,
+  columns: 2,
+  gap: 10,
+  paragraphStyle: { lineGap: 1.25 },
+  textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+  children: [],
+  ...extra,
+});
+
+const stubFontLoaderReady = (): void => {
+  const fl = FontLoader.getInstance();
+  vi.spyOn(fl, 'ready', 'get').mockReturnValue(true);
+  vi.spyOn(fl, 'getParsedFont').mockReturnValue(null);
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.style?.width === '100mm') {
+      return new DOMRect(0, 0, 200, 10);
+    }
+    return new DOMRect(0, 0, 400, 600);
+  });
+
+  // jsdom은 Shadow DOM 내 <style>.sheet를 초기화하지 않으므로 최소 CSSStyleSheet 심을 제공한다
+  const sheetStore = new WeakMap<HTMLStyleElement, CSSStyleSheet>();
+  Object.defineProperty(HTMLStyleElement.prototype, 'sheet', {
+    configurable: true,
+    get(this: HTMLStyleElement) {
+      let s = sheetStore.get(this);
+      if (!s) {
+        const rules: { cssText: string; style: Record<string, string> & { setProperty: (k: string, v: string) => void } }[] = [];
+        s = {
+          cssRules: rules as unknown as CSSRuleList,
+          insertRule: (rule: string, index = rules.length) => {
+            const styleObj = new Proxy(
+              {
+                setProperty(k: string, v: string) {
+                  (this as Record<string, unknown>)[k] = v;
+                },
+              } as Record<string, unknown> & { setProperty: (k: string, v: string) => void },
+              {
+                set(target, prop, value) {
+                  target[String(prop)] = value;
+                  return true;
+                },
+              },
+            );
+            rules.splice(index, 0, { cssText: rule, style: styleObj as unknown as Record<string, string> & { setProperty: (k: string, v: string) => void } });
+            return index;
+          },
+        } as unknown as CSSStyleSheet;
+        sheetStore.set(this, s);
+      }
+      return s;
+    },
+  });
+};
+
+describe('Guides & Smart Snap DOM/Controller Integration', () => {
+  it('renders [data-user-guides], hides immediately when visibleGuide=false, and includes @media print rule', () => {
+    stubFontLoaderReady();
+    const pageEl = new LayoutPageElement();
+    document.body.appendChild(pageEl);
+    pageEl.data = makePageData('p-dom-1', {
+      guides: [{ id: 'g1', axis: 'x', offsetMm: 50 }],
+    });
+    pageEl.layout();
+
+    const shadow = pageEl.shadowRoot!;
+    const userGuidesSvg = shadow.querySelector('svg[data-user-guides]');
+    expect(userGuidesSvg).not.toBeNull();
+    expect(userGuidesSvg!.querySelectorAll('line')).toHaveLength(1);
+
+    // @media print 규칙 검증
+    const styleEl = shadow.querySelector('style') as HTMLStyleElement | null;
+    expect(styleEl).not.toBeNull();
+    const cssTexts = Array.from(styleEl!.sheet!.cssRules).map((r) => r.cssText);
+    const printRule = cssTexts.find((t) => t.includes('@media print'));
+    expect(printRule).toBeDefined();
+    expect(printRule).toContain('[data-user-guides]');
+    expect(printRule).toContain('[data-smart-guides]');
+
+    // visibleGuide = false 시 즉시 비워짐
+    pageEl.visibleGuide = false;
+    expect(userGuidesSvg!.querySelectorAll('line')).toHaveLength(0);
+
+    // visibleGuide = true 시 복원
+    pageEl.visibleGuide = true;
+    expect(userGuidesSvg!.querySelectorAll('line')).toHaveLength(1);
+
+    pageEl.remove();
+  });
+
+  it('suppresses [data-user-guides] rendering when smartGuidesEnabled is false (NEWSPAPER_PROFILE)', () => {
+    stubFontLoaderReady();
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = {
+      width: 200,
+      height: 300,
+      columns: 2,
+      gap: 10,
+      paragraphStyle: { lineGap: 1.25 },
+      textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+      pages: [makePageData('p-supp-1', { guides: [{ id: 'g1', axis: 'x', offsetMm: 40 }] })],
+    };
+    const pageEl = docEl.items[0]!;
+    pageEl.visibleGuide = true;
+    const svg = pageEl.shadowRoot!.querySelector('svg[data-user-guides]')!;
+    expect(svg.querySelectorAll('line')).toHaveLength(1);
+
+    docEl.editManager.smartGuidesEnabled = false;
+    expect(svg.querySelectorAll('line')).toHaveLength(0);
+
+    docEl.editManager.smartGuidesEnabled = true;
+    expect(svg.querySelectorAll('line')).toHaveLength(1);
+
+    docEl.remove();
+  });
+
+  it('EditManager.updatePageGuides syncs DOM, PageEngine.extractData, and emits pageGuidesChange', () => {
+    stubFontLoaderReady();
+    const docEl = new LayoutDocumentElement();
+    docEl.crossPageSpan = true;
+    document.body.appendChild(docEl);
+    const docData: DocumentData = {
+      width: 200,
+      height: 300,
+      columns: 2,
+      gap: 10,
+      paragraphStyle: { lineGap: 1.25 },
+      textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+      pages: [makePageData('p-mgr-1')],
+    };
+    docEl.data = docData;
+
+    const manager = docEl.editManager;
+    const events: Array<{ pageId?: string; count: number }> = [];
+    manager.addEventListener('pageGuidesChange', (ev) => {
+      events.push({ pageId: ev.pageId, count: ev.guides?.length ?? 0 });
+    });
+
+    manager.updatePageGuides('p-mgr-1', [
+      { id: 'g1', axis: 'x', offsetMm: 42.123 },
+      { id: 'g2', axis: 'y', offsetMm: 80, locked: true },
+    ]);
+
+    expect(events).toEqual([{ pageId: 'p-mgr-1', count: 2 }]);
+    const pageEl = docEl.items[0]!;
+    expect(pageEl.guides).toEqual([
+      { id: 'g1', axis: 'x', offsetMm: 42.12 },
+      { id: 'g2', axis: 'y', offsetMm: 80, locked: true },
+    ]);
+    expect(pageEl.data.guides).toEqual(pageEl.guides);
+
+    docEl.remove();
+  });
+
+  it('InsertController absolute drag preview matches committed FrameData coordinates after snapping', () => {
+    stubFontLoaderReady();
+    const docEl = new LayoutDocumentElement();
+    docEl.crossPageSpan = true;
+    document.body.appendChild(docEl);
+    docEl.data = {
+      width: 200,
+      height: 300,
+      columns: 2,
+      gap: 10,
+      paragraphStyle: { lineGap: 1.25 },
+      textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+      pages: [
+        makePageData('p-ins-1', {
+          guides: [
+            { id: 'gx1', axis: 'x', offsetMm: 20 },
+            { id: 'gy1', axis: 'y', offsetMm: 30 },
+            { id: 'gx2', axis: 'x', offsetMm: 80 },
+            { id: 'gy2', axis: 'y', offsetMm: 90 },
+          ],
+        }),
+      ],
+    };
+
+    const pageEl = docEl.items[0]!;
+    const ppm = 2;
+    vi.spyOn(pageEl, 'ppm', 'get').mockReturnValue(ppm);
+    vi.spyOn(pageEl, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(100, 100, 200 * ppm, 300 * ppm),
+    );
+    vi.spyOn(docEl, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(100, 100, 200 * ppm, 300 * ppm),
+    );
+
+    const manager = docEl.editManager;
+    vi.spyOn(manager, 'resolvePageAtPoint').mockReturnValue(pageEl);
+    (document as unknown as { elementsFromPoint: () => Element[] }).elementsFromPoint = () => [pageEl];
+    const controller = new InsertController(docEl, manager);
+    controller.setMode({ type: 'frame', position: 'absolute' });
+
+    const inserted: Array<{ left: number; top: number; width: number; height: number }> = [];
+    manager.addEventListener('insert', (ev) => {
+      if (!ev.canceled) {
+        inserted.push({
+          left: ev.left ?? -1,
+          top: ev.top ?? -1,
+          width: ev.width ?? -1,
+          height: ev.height ?? -1,
+        });
+      }
+    });
+
+    // 시작점 (19.5mm, 29.5mm) -> (20mm, 30mm) 스냅
+    const startX = 100 + 19.5 * ppm;
+    const startY = 100 + 29.5 * ppm;
+    controller.startDrag(new MouseEvent('mousedown', { button: 0, clientX: startX, clientY: startY }));
+
+    // 끝점 (79.5mm, 89.5mm) -> (80mm, 90mm) 스냅
+    const endX = 100 + 79.5 * ppm;
+    const endY = 100 + 89.5 * ppm;
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: endX, clientY: endY }));
+
+    // 프리뷰 px 확인: (100 + 20*2 = 140, 100 + 30*2 = 160, w = 60*2 = 120, h = 60*2 = 120)
+    const previewEl = (controller as unknown as { _previewEl: HTMLDivElement | null })._previewEl;
+    expect(previewEl).not.toBeNull();
+    expect(previewEl!.style.left).toBe('140px');
+    expect(previewEl!.style.top).toBe('160px');
+    expect(previewEl!.style.width).toBe('120px');
+    expect(previewEl!.style.height).toBe('120px');
+
+    document.dispatchEvent(new MouseEvent('mouseup', { clientX: endX, clientY: endY }));
+
+    // 커밋 좌표 === 프리뷰 좌표 (20, 30, 60, 60)
+    expect(inserted).toEqual([{ left: 20, top: 30, width: 60, height: 60 }]);
+
+    controller.destroy();
+    docEl.remove();
+  });
+
+  it('emits dragPageSpanChange on cross-page insert preview and resets to [] on cleanup', () => {
+    stubFontLoaderReady();
+    const docEl = new LayoutDocumentElement();
+    docEl.crossPageSpan = true;
+    document.body.appendChild(docEl);
+    docEl.data = {
+      width: 200,
+      height: 300,
+      spreadPages: 2,
+      pageStart: 'left',
+      columns: 2,
+      gap: 10,
+      paragraphStyle: { lineGap: 1.25 },
+      textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+      pages: [makePageData('p-span-1'), makePageData('p-span-2')],
+    };
+
+    const pages = docEl.items;
+    expect(pages).toHaveLength(2);
+    const [p1, p2] = pages as [LayoutPageElement, LayoutPageElement];
+    vi.spyOn(p1, 'ppm', 'get').mockReturnValue(2);
+    vi.spyOn(p2, 'ppm', 'get').mockReturnValue(2);
+    vi.spyOn(p1, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 100, 400, 600));
+    vi.spyOn(p2, 'getBoundingClientRect').mockReturnValue(new DOMRect(500, 100, 400, 600));
+    vi.spyOn(docEl, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 100, 800, 600));
+
+    const manager = docEl.editManager;
+    vi.spyOn(manager, 'resolvePageAtPoint').mockReturnValue(p1);
+    (document as unknown as { elementsFromPoint: () => Element[] }).elementsFromPoint = () => [p1];
+    const spanEvents: string[][] = [];
+    manager.addEventListener('dragPageSpanChange', (ev) => {
+      spanEvents.push(ev.pageIds ?? []);
+    });
+
+    const controller = new InsertController(docEl, manager);
+    controller.setMode({ type: 'frame', position: 'absolute' });
+    controller.startDrag(new MouseEvent('mousedown', { button: 0, clientX: 450, clientY: 200 }));
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 550, clientY: 300 }));
+    expect(spanEvents).toContainEqual(['p-span-1', 'p-span-2']);
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(spanEvents[spanEvents.length - 1]).toEqual([]);
+
+    controller.destroy();
+    docEl.remove();
+  });
+
+  it('LayoutEditController snaps absolute move, rotated resize, and multi-select union while preserving relative offsets', () => {
+    stubFontLoaderReady();
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = {
+      width: 200,
+      height: 300,
+      columns: 2,
+      gap: 10,
+      paragraphStyle: { lineGap: 1.25 },
+      textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+      pages: [
+        makePageData('p-edit-1', {
+          guides: [
+            { id: 'gx1', axis: 'x', offsetMm: 50 },
+            { id: 'gy1', axis: 'y', offsetMm: 60 },
+          ],
+          children: [
+            { id: 'f1', type: 'frame', position: 'absolute', left: 20, top: 20, width: 20, height: 20, zIndex: 1 },
+            { id: 'f2', type: 'frame', position: 'absolute', left: 60, top: 20, width: 20, height: 20, zIndex: 2 },
+            { id: 'f-rot', type: 'frame', position: 'absolute', left: 100, top: 100, width: 30, height: 20, rotation: 45, zIndex: 3 },
+          ],
+        }),
+      ],
+    };
+
+    const pageEl = docEl.items[0]!;
+    const ppm = 2;
+    vi.spyOn(pageEl, 'ppm', 'get').mockReturnValue(ppm);
+    vi.spyOn(pageEl, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200 * ppm, 300 * ppm));
+
+    const manager = docEl.editManager;
+    manager.layoutEditMode = true;
+
+    const f1 = pageEl.querySelector('#f1') as LayoutFrameElement;
+    const f2 = pageEl.querySelector('#f2') as LayoutFrameElement;
+    const fRot = pageEl.querySelector('#f-rot') as LayoutFrameElement;
+
+    // 1. 다중 선택(f1 + f2) 드래그 이동: union = [20..80] (width=60, center=50)
+    //    dx = +29.5mm -> f1=49.5 (left=49.5가 가이드 50에 스냅!)
+    //    union delta (+30mm)가 f1·f2 모두에 동일 적용되어 상대 간격(40mm)이 보존되어야 한다
+    manager.selectLayout(f1);
+    manager._setMultiSelect(true);
+    manager.selectLayout(f2);
+    manager._setMultiSelect(false);
+
+    const ctrl = (manager as unknown as {
+      _layoutEditController: {
+        _computeMultiSelectUnionSnapDelta: (
+          anchor: LayoutFrameElement,
+          targets: LayoutFrameElement[],
+          dxPx: number,
+          dyPx: number,
+          state: { shiftKey: boolean; lockAxis: null },
+        ) => { deltaLeft: number; deltaTop: number } | null;
+        _computeNewSize: (
+          frame: LayoutFrameElement,
+          state: {
+            handle: 'se';
+            startLeft: number;
+            startTop: number;
+            startWidth: number;
+            startHeight: number;
+            shiftKey: boolean;
+            isResizing: boolean;
+          },
+          dxPx: number,
+          dyPx: number,
+        ) => { left: number; top: number; width: number; height: number };
+      };
+    })._layoutEditController;
+
+    const unionDelta = ctrl._computeMultiSelectUnionSnapDelta(
+      f1,
+      [f1, f2],
+      29.5 * ppm,
+      0,
+      { shiftKey: false, lockAxis: null },
+    );
+    expect(unionDelta).not.toBeNull();
+    expect(unionDelta!.deltaLeft).toBeCloseTo(30, 3);
+    expect(unionDelta!.deltaTop).toBeCloseTo(0, 3);
+
+    // 2. 회전 프레임 리사이즈 스냅 (_computeNewSize):
+    //    fRot (rotation=45) se 핸들 + Shift 비례 유지 시 크기가 정상 산출되고 NaN/오류 없이 스냅된다
+    const resizedRot = ctrl._computeNewSize(
+      fRot,
+      {
+        handle: 'se',
+        startLeft: 100,
+        startTop: 100,
+        startWidth: 30,
+        startHeight: 20,
+        shiftKey: true,
+        isResizing: true,
+      },
+      15 * ppm,
+      10 * ppm,
+    );
+    expect(resizedRot.width).toBeGreaterThan(30);
+    expect(resizedRot.height).toBeGreaterThan(20);
+    expect(resizedRot.width / resizedRot.height).toBeCloseTo(30 / 20, 2);
+
+    docEl.remove();
+  });
+
+  it('LayoutEditController drives real mousedown -> mousemove -> mouseup to snap and emit layoutMove', () => {
+    stubFontLoaderReady();
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = {
+      width: 200,
+      height: 300,
+      columns: 2,
+      gap: 10,
+      paragraphStyle: { lineGap: 1.25 },
+      textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+      pages: [
+        makePageData('p-mouse-1', {
+          guides: [{ id: 'gx1', axis: 'x', offsetMm: 60 }],
+          children: [
+            { id: 'fm1', type: 'frame', position: 'absolute', left: 20, top: 20, width: 20, height: 20, zIndex: 1 },
+          ],
+        }),
+      ],
+    };
+
+    const pageEl = docEl.items[0]!;
+    const ppm = 2;
+    vi.spyOn(pageEl, 'ppm', 'get').mockReturnValue(ppm);
+    vi.spyOn(pageEl, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200 * ppm, 300 * ppm));
+
+    const manager = docEl.editManager;
+    manager.layoutEditMode = true;
+    const fm1 = pageEl.querySelector('#fm1') as LayoutFrameElement;
+    vi.spyOn(fm1, 'getBoundingClientRect').mockReturnValue(new DOMRect(20 * ppm, 20 * ppm, 20 * ppm, 20 * ppm));
+
+    const moves: Array<{ left: number; top: number; canceled: boolean }> = [];
+    manager.addEventListener('layoutMove', (ev) => {
+      moves.push({ left: ev.left ?? -1, top: ev.top ?? -1, canceled: !!ev.canceled });
+    });
+
+    // mousedown (start at 25mm, 25mm) -> mousemove (+39.5mm -> left=59.5mm -> 가이드 60mm에 스냅) -> mouseup
+    fm1.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 25 * ppm, clientY: 25 * ppm }));
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: (25 + 39.5) * ppm, clientY: 25 * ppm }));
+    document.dispatchEvent(new MouseEvent('mouseup', { clientX: (25 + 39.5) * ppm, clientY: 25 * ppm }));
+
+    expect(moves).toHaveLength(1);
+    expect(moves[0]!.canceled).toBe(false);
+    expect(moves[0]!.left).toBeCloseTo(60, 3);
+    expect(fm1.left).toBeCloseTo(60, 3);
+
+    docEl.remove();
+  });
+});

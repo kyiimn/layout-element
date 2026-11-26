@@ -12,3 +12,5 @@ export * from "./master-projected-hierarchy";
 export * from "./thread-link-controller";
 export * from "./table-keyboard-controller";
 export * from "./table-structure-editor";
+export * from "./snap-engine";
+export * from "./snap-context";

@@ -221,6 +221,7 @@ export class PageEngine {
       bleedLeft,
       detachedMasterFrameIds,
       marginOverridden,
+      guides,
       ...rest
     } = this._data;
     return {
@@ -231,6 +232,7 @@ export class PageEngine {
       ...(bleedLeft !== undefined && bleedLeft > 0 && { bleedLeft }),
       ...(detachedMasterFrameIds && detachedMasterFrameIds.length > 0 && { detachedMasterFrameIds }),
       ...(marginOverridden === true && rest.masterId !== undefined && { marginOverridden: true }),
+      ...(guides && guides.length > 0 && { guides }),
       paddingTop: this.paddingTop,
       paddingRight: this.paddingRight,
       paddingBottom: this.paddingBottom,

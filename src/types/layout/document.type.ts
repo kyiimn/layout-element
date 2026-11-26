@@ -1,7 +1,7 @@
 import { CMYKColorSet, NamedStyles, ParagraphStyle, TextStyle } from "../style";
 import { FrameData } from "./frame.type";
 import type { MasterPageData, PageVariableContext } from "./master-page.type";
-import { PageData } from "./page.type";
+import { PageData, PageGuide } from "./page.type";
 import { StoryData } from "./thread.type";
 
 /**
@@ -459,6 +459,47 @@ function normalizePageMasterFields(
   return next;
 }
 
+/**
+ * 페이지 사용자 가이드선 배열을 정규화한다.
+ * 유효 엔트리가 없거나 배열이 아니면 `undefined`를 반환해 `omit-when-empty`를 보장한다.
+ */
+export const normalizePageGuides = (raw: unknown): PageGuide[] | undefined => {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+
+  const result: PageGuide[] = [];
+  const seenIds = new Set<string>();
+
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i];
+    if (!entry || typeof entry !== 'object') continue;
+    const candidate = entry as Partial<PageGuide>;
+    if (candidate.axis !== 'x' && candidate.axis !== 'y') continue;
+    if (typeof candidate.offsetMm !== 'number' || !Number.isFinite(candidate.offsetMm)) continue;
+
+    let id = typeof candidate.id === 'string' && candidate.id.length > 0 ? candidate.id : '';
+    if (!id || seenIds.has(id)) {
+      let suffix = 0;
+      let fallback = `guide-${i}-${candidate.axis}`;
+      while (seenIds.has(fallback)) {
+        suffix += 1;
+        fallback = `guide-${i}-${candidate.axis}-${suffix}`;
+      }
+      id = fallback;
+    }
+    seenIds.add(id);
+
+    const offsetMm = Math.round(candidate.offsetMm * 100) / 100;
+    result.push({
+      id,
+      axis: candidate.axis,
+      offsetMm,
+      ...(candidate.locked === true && { locked: true }),
+    });
+  }
+
+  return result.length > 0 ? result : undefined;
+};
+
 function normalizeMasters(raw: unknown): MasterPageData[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
 
@@ -480,8 +521,13 @@ function normalizeMasters(raw: unknown): MasterPageData[] | undefined {
     seenIds.add(candidate.id);
 
     const normalizedPages = candidate.pages.map((slot) => {
-      const { bleedTop: _bt, bleedRight: _br, bleedBottom: _bb, bleedLeft: _bl, ...restSlot } = slot;
-      const withBleed: PageData = { ...restSlot, ...normalizeBleedQuad(slot) };
+      const { bleedTop: _bt, bleedRight: _br, bleedBottom: _bb, bleedLeft: _bl, guides: rawGuides, ...restSlot } = slot;
+      const normalizedGuides = normalizePageGuides(rawGuides);
+      const withBleed: PageData = {
+        ...restSlot,
+        ...normalizeBleedQuad(slot),
+        ...(normalizedGuides !== undefined && { guides: normalizedGuides }),
+      };
       return normalizePageMasterFields(withBleed, new Set(), true);
     });
 
@@ -640,8 +686,13 @@ export function normalizeDocumentData(raw: DocumentData): Required<Pick<Document
     // bleed 키를 먼저 구조분해로 제거한 뒤 정규화 결과만 재조립한다.
     // `{...page, ...bleed}`는 normalizeBleedQuad가 생략한 0/음수 키를 page에
     // 잔존시키므로(M-3-1), omit-when-zero 계약을 보장할 수 없다.
-    const { bleedTop: _bt, bleedRight: _br, bleedBottom: _bb, bleedLeft: _bl, ...restPage } = page;
-    const withBleed: PageData = { ...restPage, ...normalizeBleedQuad(page) };
+    const { bleedTop: _bt, bleedRight: _br, bleedBottom: _bb, bleedLeft: _bl, guides: rawGuides, ...restPage } = page;
+    const normalizedGuides = normalizePageGuides(rawGuides);
+    const withBleed: PageData = {
+      ...restPage,
+      ...normalizeBleedQuad(page),
+      ...(normalizedGuides !== undefined && { guides: normalizedGuides }),
+    };
     return normalizePageMasterFields(withBleed, validMasterIds);
   });
 

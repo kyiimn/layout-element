@@ -172,6 +172,12 @@ export const Z_INDEX_THREAD_CONNECTOR = 99993;
 /** 예약: lockup 묶음 박스 오버레이 (부모 컨테이너 로컬, 콘텐츠 위·핸들 아래) z-index */
 export const Z_INDEX_LOCKUP_BOX = 99988;
 
+/** 예약: 사용자 가이드선 오버레이 (페이지 로컬, 콘텐츠 위·lockup/핸들 아래) z-index */
+export const Z_INDEX_USER_GUIDE = 99986;
+
+/** 예약: 스마트 가이드 스냅 선 오버레이 (페이지 로컬, 드래그 중 가시성 확보) z-index */
+export const Z_INDEX_SMART_GUIDE = 99987;
+
 /** 예약: 타입 라벨 (type-label) z-index */
 export const Z_INDEX_TYPE_LABEL = 99998;
 

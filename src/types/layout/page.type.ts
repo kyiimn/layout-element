@@ -3,6 +3,20 @@ import { FrameData } from "./frame.type";
 import { StoryData } from "./thread.type";
 
 /**
+ * 페이지 로컬 사용자 가이드선 정의 (비인쇄 편집 보조 데이터).
+ */
+export type PageGuide = {
+  /** 가이드선 고유 식별자 (편집·삭제·Undo 추적용) */
+  id: string;
+  /** 'x' = 세로 가이드선 (X 좌표 고정), 'y' = 가로 가이드선 (Y 좌표 고정) */
+  axis: 'x' | 'y';
+  /** 페이지 trim 좌상단 (0, 0) 기준 위치 (mm). 음수/초과값(도련·여백 영역) 허용 */
+  offsetMm: number;
+  /** 잠금 여부. true일 때만 방출 (omit-when-falsy) */
+  locked?: boolean;
+};
+
+/**
  * 문서 전체의 루트 데이터. 용지 크기, 컬럼 그리드, 기본 스타일을 정의한다.
  *
  * 렌더링 파이프라인:
@@ -137,6 +151,9 @@ export type PageData = {
    * 빈 문자열/미지정은 생략 (omit-when-empty).
    */
   sectionName?: string;
+
+  /** 사용자 가이드선 목록. 비어 있거나 미사용 시 생략 (omit-when-empty). */
+  guides?: PageGuide[];
 
   /**
    * 텍스트 스레딩 정의 (옵셔널 — 생략 시 스레딩 미사용, 기존 동작 byte-identical).

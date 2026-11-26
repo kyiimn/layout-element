@@ -1,5 +1,6 @@
-import { Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_CONNECTOR, Z_INDEX_LOCKUP_BOX, Z_INDEX_BLEED_GUIDE, BLEED_GUIDE_TRIM_BORDER, BLEED_GUIDE_BOX_BORDER, MARGIN_GUIDE_BORDER, PARKED_PAGE_ATTR } from "@/constants";
-import { PageData, ParagraphStyle, TextStyle, FrameData, Font, CMYKColorSet, StoryData } from "@/types";
+import { Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_CONNECTOR, Z_INDEX_LOCKUP_BOX, Z_INDEX_BLEED_GUIDE, Z_INDEX_USER_GUIDE, Z_INDEX_SMART_GUIDE, BLEED_GUIDE_TRIM_BORDER, BLEED_GUIDE_BOX_BORDER, MARGIN_GUIDE_BORDER, PARKED_PAGE_ATTR } from "@/constants";
+import { PageData, PageGuide, normalizePageGuides, ParagraphStyle, TextStyle, FrameData, Font, CMYKColorSet, StoryData } from "@/types";
+import type { ActiveSmartGuide } from "@/edit/snap-engine";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutTextFrameElement } from "./text-frame.element";
 import { LayoutImageElement } from "./image.element";
@@ -185,6 +186,21 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
 
   /** lockup 묶음 박스 오버레이 (페이지 로컬 SVG — 선택 lockup 유닛 시각화). */
   private _lockupBoxEl: SVGSVGElement | null = null;
+
+  /** 사용자 가이드선 목록 (페이지 trim (0,0) 기준 mm, omit-when-empty). */
+  private _guides: PageGuide[] | undefined = undefined;
+
+  /** 강조 표시 중인 가이드선 ID (드래그/호버 시). */
+  private _highlightedGuideId: string | null = null;
+
+  /** 피처 플래그(`rulersAndGuides: false`)에 의한 사용자 가이드선 렌더 억제 여부. */
+  private _userGuidesSuppressed = false;
+
+  /** 사용자 가이드선 오버레이 (페이지 로컬 SVG, pointer-events: none). */
+  private _userGuideLayerEl: SVGSVGElement | null = null;
+
+  /** 스마트 가이드 스냅 선 오버레이 (페이지 로컬 SVG, pointer-events: none). */
+  private _smartGuideLayerEl: SVGSVGElement | null = null;
 
   /**
    * 페이지 구조 변경 플래그 — 문서 `layout()`의 페이지 루프 게이트가 소비한다.
@@ -762,7 +778,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
 
       styleEl.sheet.insertRule(":host {}", 0);
       styleEl.sheet.insertRule("@media screen { :host([reparent-target]) { box-shadow: #ff9800 0px 0px 0px 2px inset; } }", 1);
-      styleEl.sheet.insertRule("@media print { [data-margin-guide], [data-bleed-trim], [data-bleed-box] { display: none !important; } }", 2);
+      styleEl.sheet.insertRule("@media print { [data-margin-guide], [data-bleed-trim], [data-bleed-box], [data-user-guides], [data-smart-guides] { display: none !important; } }", 2);
       styleEl.sheet.insertRule('@media screen { .type-label { position: absolute; top: 0; left: 0; padding: 2px 6px; color: #fff; font-family: "Wanted Sans Variable"; font-size: 12px; line-height: 1.3; pointer-events: none; user-select: none; cursor: default; z-index: ' + Z_INDEX_TYPE_LABEL + '; display: none; white-space: nowrap; } }', 2);
       styleEl.sheet.insertRule('@media screen { :host([reparent-target]) .type-label { display: block; background: rgba(255, 152, 0, 0.85); } }', 3);
       const rule = styleEl.sheet.cssRules[0] as CSSStyleRule;
@@ -815,6 +831,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     this._refreshContainment();
     this._renderBleedGuide();
     this._renderMarginGuide();
+    this._renderUserGuides();
   }
 
   /**
@@ -1562,6 +1579,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       this._overriddenMasterFrameIds = data.overriddenMasterFrameIds;
       this._detachedMasterFrameIds = data.detachedMasterFrameIds;
       this._sectionName = data.sectionName;
+      this._guides = normalizePageGuides(data.guides);
 
       // reconcile 전에 엔진의 문서 속성(width/height/columns/gap/styles)만 갱신한다.
       // childrenData + layout()은 reconcile 후에 호출해야 구 content가 엔진에
@@ -1592,6 +1610,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
         ...(this._overriddenMasterFrameIds && this._overriddenMasterFrameIds.length > 0 && { overriddenMasterFrameIds: this._overriddenMasterFrameIds }),
         ...(this._detachedMasterFrameIds && this._detachedMasterFrameIds.length > 0 && { detachedMasterFrameIds: this._detachedMasterFrameIds }),
         ...(this._sectionName ? { sectionName: this._sectionName } : {}),
+        ...(this._guides && this._guides.length > 0 && { guides: this._guides }),
       };
       if (!this._engine) {
         this._engine = PageEngine.create(docData, fontLoader, colorRegistry, this._ppm);
@@ -1860,6 +1879,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       ...(this._overriddenMasterFrameIds && this._overriddenMasterFrameIds.length > 0 && { overriddenMasterFrameIds: this._overriddenMasterFrameIds }),
       ...(this._detachedMasterFrameIds && this._detachedMasterFrameIds.length > 0 && { detachedMasterFrameIds: this._detachedMasterFrameIds }),
       ...(this._sectionName ? { sectionName: this._sectionName } : {}),
+      ...(this._guides && this._guides.length > 0 && { guides: this._guides }),
       children: this._collectChildrenData(),
     }
   }
@@ -2054,13 +2074,198 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   set visibleGuide(value: boolean) {
     this._visibleGuide = value;
 
-    if (!this._root) return;
+    if (!this._root) {
+      this._renderUserGuides();
+      return;
+    }
 
     const guideEl = this._root.getElementsByTagName('x-layout-guide-column');
     Array.from(guideEl).forEach(e => {
       (e as LayoutGuideColumnElement).visible = this._visibleGuide;
     });
     this._renderMarginGuide();
+    this._renderUserGuides();
+  }
+
+  /** 사용자 가이드선 목록 (페이지 trim (0, 0) 기준 mm). */
+  get guides(): PageGuide[] {
+    return this._guides ? [...this._guides] : [];
+  }
+
+  set guides(value: PageGuide[]) {
+    const normalized = normalizePageGuides(value);
+    this._guides = normalized;
+    if (this._engine) {
+      const current = this._engine.data;
+      const { guides: _old, ...rest } = current;
+      this._engine.data = normalized && normalized.length > 0
+        ? { ...rest, guides: normalized }
+        : rest;
+    }
+    this._renderUserGuides();
+  }
+
+  /** 특정 사용자 가이드선 ID를 강조 표시한다 (호버/드래그 중). */
+  setHighlightedGuideId(id: string | null): void {
+    if (this._highlightedGuideId === id) return;
+    this._highlightedGuideId = id;
+    this._renderUserGuides();
+  }
+
+  /** 피처 플래그에 의해 사용자 가이드선 표시를 억제할지 여부. */
+  get userGuidesSuppressed(): boolean {
+    return this._userGuidesSuppressed;
+  }
+
+  set userGuidesSuppressed(value: boolean) {
+    if (this._userGuidesSuppressed === value) return;
+    this._userGuidesSuppressed = value;
+    this._renderUserGuides();
+  }
+
+  /** 스마트 가이드 스냅 선분 오버레이를 갱신한다. 빈 배열이면 레이어를 비운다. */
+  setSmartGuides(guides: ReadonlyArray<ActiveSmartGuide>): void {
+    if (guides.length === 0 || this._width <= 0 || this._height <= 0) {
+      if (this._smartGuideLayerEl) {
+        this._smartGuideLayerEl.replaceChildren();
+      }
+      return;
+    }
+
+    const svg = this._ensureOverlaySvgLayer('smart');
+    svg.setAttribute('viewBox', `0 0 ${this._width} ${this._height}`);
+    svg.setAttribute('preserveAspectRatio', 'none');
+
+    const ns = 'http://www.w3.org/2000/svg';
+    const frag = document.createDocumentFragment();
+    const tickHalfMm = 1.2;
+
+    for (const g of guides) {
+      const line = document.createElementNS(ns, 'line');
+      if (g.axis === 'x') {
+        line.setAttribute('x1', String(g.posMm));
+        line.setAttribute('y1', String(g.startMm));
+        line.setAttribute('x2', String(g.posMm));
+        line.setAttribute('y2', String(g.endMm));
+      } else {
+        line.setAttribute('x1', String(g.startMm));
+        line.setAttribute('y1', String(g.posMm));
+        line.setAttribute('x2', String(g.endMm));
+        line.setAttribute('y2', String(g.posMm));
+      }
+      line.setAttribute('stroke', g.source === 'guide' ? '#0284c7' : '#ec4899');
+      line.setAttribute('stroke-width', '1');
+      line.setAttribute('vector-effect', 'non-scaling-stroke');
+      if (g.source === 'page-center' || g.source === 'margin-center') {
+        line.setAttribute('stroke-dasharray', '4 3');
+      }
+      frag.appendChild(line);
+
+      if (g.source === 'sibling') {
+        for (const endCoord of [g.startMm, g.endMm]) {
+          const tick = document.createElementNS(ns, 'line');
+          if (g.axis === 'x') {
+            tick.setAttribute('x1', String(g.posMm - tickHalfMm));
+            tick.setAttribute('y1', String(endCoord));
+            tick.setAttribute('x2', String(g.posMm + tickHalfMm));
+            tick.setAttribute('y2', String(endCoord));
+          } else {
+            tick.setAttribute('x1', String(endCoord));
+            tick.setAttribute('y1', String(g.posMm - tickHalfMm));
+            tick.setAttribute('x2', String(endCoord));
+            tick.setAttribute('y2', String(g.posMm + tickHalfMm));
+          }
+          tick.setAttribute('stroke', '#ec4899');
+          tick.setAttribute('stroke-width', '1');
+          tick.setAttribute('vector-effect', 'non-scaling-stroke');
+          frag.appendChild(tick);
+        }
+      }
+    }
+
+    svg.replaceChildren(frag);
+  }
+
+  private _ensureOverlaySvgLayer(kind: 'user' | 'smart'): SVGSVGElement {
+    const existing = kind === 'user' ? this._userGuideLayerEl : this._smartGuideLayerEl;
+    if (existing !== null && existing.isConnected) {
+      return existing;
+    }
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute(kind === 'user' ? 'data-user-guides' : 'data-smart-guides', 'true');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('width', '100%');
+    svg.setAttribute('height', '100%');
+    svg.style.cssText = [
+      'position: absolute',
+      'left: 0',
+      'top: 0',
+      'width: 100%',
+      'height: 100%',
+      'overflow: visible',
+      'pointer-events: none',
+      `z-index: ${kind === 'user' ? Z_INDEX_USER_GUIDE : Z_INDEX_SMART_GUIDE}`,
+      'display: block',
+    ].join(';');
+    this._shadowRoot.appendChild(svg);
+    if (kind === 'user') this._userGuideLayerEl = svg;
+    else this._smartGuideLayerEl = svg;
+    return svg;
+  }
+
+  private _renderUserGuides(): void {
+    const guides = this._guides;
+    const suppressed = this._userGuidesSuppressed || this.editManager?.smartGuidesEnabled === false;
+    if (!this._visibleGuide || suppressed || !guides || guides.length === 0 || this._width <= 0 || this._height <= 0) {
+      if (this._userGuideLayerEl) {
+        this._userGuideLayerEl.replaceChildren();
+      }
+      return;
+    }
+
+    const svg = this._ensureOverlaySvgLayer('user');
+    svg.setAttribute('viewBox', `0 0 ${this._width} ${this._height}`);
+    svg.setAttribute('preserveAspectRatio', 'none');
+
+    const bleed = this._displayBleed();
+    const minX = -bleed.left;
+    const maxX = this._width + bleed.right;
+    const minY = -bleed.top;
+    const maxY = this._height + bleed.bottom;
+
+    const ns = 'http://www.w3.org/2000/svg';
+    const frag = document.createDocumentFragment();
+
+    for (const guide of guides) {
+      const line = document.createElementNS(ns, 'line');
+      line.setAttribute('data-guide-id', guide.id);
+      if (guide.axis === 'x') {
+        line.setAttribute('x1', String(guide.offsetMm));
+        line.setAttribute('y1', String(minY));
+        line.setAttribute('x2', String(guide.offsetMm));
+        line.setAttribute('y2', String(maxY));
+      } else {
+        line.setAttribute('x1', String(minX));
+        line.setAttribute('y1', String(guide.offsetMm));
+        line.setAttribute('x2', String(maxX));
+        line.setAttribute('y2', String(guide.offsetMm));
+      }
+      const isHighlighted = this._highlightedGuideId === guide.id;
+      const strokeColor = isHighlighted
+        ? '#0284c7'
+        : guide.locked
+          ? '#0891b2'
+          : '#06b6d4';
+      line.setAttribute('stroke', strokeColor);
+      line.setAttribute('stroke-width', isHighlighted ? '1.5' : '1');
+      line.setAttribute('vector-effect', 'non-scaling-stroke');
+      if (guide.locked) {
+        line.setAttribute('stroke-dasharray', '5 3');
+      }
+      frag.appendChild(line);
+    }
+
+    svg.replaceChildren(frag);
   }
 
   get items() {

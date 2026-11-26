@@ -6,11 +6,18 @@ import { LayoutFrameElement } from "@/components/layout/frame.element";
 import type { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { FrameData, TableData, TableRowData, TableCellData } from "@/types";
-import { encodeSpanInsert, resolveCrossPage } from "@/engine";
+import { encodeSpanInsert, resolveCrossPage, applyTransform, isTranslationOnly } from "@/engine";
 import { resolveSpanDocHost, buildSpanRowContext, spanRowDocMeta, spanRowPagesData } from "./span-edit-context";
 import type { SpanRowCtx } from "./span-edit-context";
 import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer, snapMmToGrid, mmToColumns, screenPointToContainerMm } from "@/utils";
 import type { InsertMode, InsertEventDetail } from "@/types/edit";
+import {
+  SNAP_THRESHOLD_PX,
+  snapAbsoluteInsertStart,
+  snapAbsoluteInsertDrag,
+  type SnapRectMm,
+} from "./snap-engine";
+import { collectContainerSnapCandidates, getMountedPages, type ContainerSnapContext } from "./snap-context";
 
 /** 드래그-삽입을 통한 새 요소 생성을 관리하는 컨트롤러. */
 export class InsertController {
@@ -39,6 +46,9 @@ export class InsertController {
    * 독립 페이지 호스트(레거시)에서는 호스트 자신과 동일하다.
    */
   private _dragPage: LayoutPageElement | null = null;
+  private _insertSnapCache = new Map<HTMLElement, ContainerSnapContext>();
+  private _lastSnappedAbsoluteRect: { container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement; rect: SnapRectMm } | null = null;
+  private _lastInsertSpanPageIds: string[] = [];
   private _boundStartDrag: (event: MouseEvent) => void;
   private _boundOnMouseMove: (event: MouseEvent) => void;
   private _boundOnMouseUp: (event: MouseEvent) => void;
@@ -108,11 +118,34 @@ export class InsertController {
     event.stopPropagation();
 
     this._dragPage = dragPage;
+    this._insertSnapCache.clear();
+    this._lastSnappedAbsoluteRect = null;
+    this._lastInsertSpanPageIds = [];
 
-    this._startClientX = event.clientX;
-    this._startClientY = event.clientY;
-    this._currentClientX = event.clientX;
-    this._currentClientY = event.clientY;
+    let startClientX = event.clientX;
+    let startClientY = event.clientY;
+    if (this._mode.position === 'absolute' && this._manager.snapEnabled) {
+      const startContainer = this._resolveInsertContainer(
+        event.clientX, event.clientY, event.clientX, event.clientY,
+      ) ?? dragPage;
+      const ctx = this._getInsertSnapContext(startContainer);
+      const startMm = this._screenToContainerMm(event.clientX, event.clientY, startContainer);
+      const snappedStart = snapAbsoluteInsertStart(
+        { x: startMm.left, y: startMm.top },
+        ctx.candidates,
+        this._manager.screenPxToMm(SNAP_THRESHOLD_PX),
+        ctx.parentOffsetInPage,
+      );
+      const startPt = this._containerMmToScreenPoint(startContainer, snappedStart.x, snappedStart.y);
+      startClientX = startPt.x;
+      startClientY = startPt.y;
+      ctx.pageEl?.setSmartGuides(snappedStart.activeGuides);
+    }
+
+    this._startClientX = startClientX;
+    this._startClientY = startClientY;
+    this._currentClientX = startClientX;
+    this._currentClientY = startClientY;
 
     this._previewEl = this._createPreview();
     this._lastPreviewRect = this._updatePreview(this._startClientX, this._startClientY, this._startClientX, this._startClientY);
@@ -233,12 +266,15 @@ export class InsertController {
         height = clamped.height;
       }
     } else {
+      const snappedEntry = this._lastSnappedAbsoluteRect;
+      const useExactSnappedMm = snappedEntry !== null && snappedEntry.container === container;
+      const snappedMm = snappedEntry?.rect;
       const clamped = clampAbsoluteToContainer(
         container,
-        Math.round(leftMm * 100) / 100,
-        Math.round(topMm * 100) / 100,
-        Math.round(widthMm * 100) / 100,
-        Math.round(heightMm * 100) / 100,
+        useExactSnappedMm && snappedMm ? Math.round(snappedMm.left * 100) / 100 : Math.round(leftMm * 100) / 100,
+        useExactSnappedMm && snappedMm ? Math.round(snappedMm.top * 100) / 100 : Math.round(topMm * 100) / 100,
+        useExactSnappedMm && snappedMm ? Math.round(snappedMm.width * 100) / 100 : Math.round(widthMm * 100) / 100,
+        useExactSnappedMm && snappedMm ? Math.round(snappedMm.height * 100) / 100 : Math.round(heightMm * 100) / 100,
       );
       left = clamped.left;
       top = clamped.top;
@@ -952,9 +988,41 @@ export class InsertController {
       } else {
         rect = this._snapPreviewToGrid(left, top, width, height, this._getRootContainer());
       }
+    } else if (this._mode?.position === 'absolute' && this._manager.snapEnabled && this._dragPage) {
+      const targetContainer = this._resolveInsertContainer(left, top, left + width, top + height) ?? this._dragPage;
+      const ctx = this._getInsertSnapContext(targetContainer);
+      const anchorLocal = this._screenToContainerMm(sx, sy, targetContainer);
+      const endLocal = this._screenToContainerMm(cx, cy, targetContainer);
+      const snapped = snapAbsoluteInsertDrag(
+        { x: anchorLocal.left, y: anchorLocal.top },
+        { x: endLocal.left, y: endLocal.top },
+        ctx.candidates,
+        this._manager.screenPxToMm(SNAP_THRESHOLD_PX),
+        ctx.parentOffsetInPage,
+      );
+      this._lastSnappedAbsoluteRect = {
+        container: targetContainer,
+        rect: {
+          left: snapped.left,
+          top: snapped.top,
+          width: snapped.width,
+          height: snapped.height,
+        },
+      };
+      ctx.pageEl?.setSmartGuides(snapped.activeGuides);
+      const topLeftPt = this._containerMmToScreenPoint(targetContainer, snapped.left, snapped.top);
+      rect = {
+        left: topLeftPt.x,
+        top: topLeftPt.y,
+        width: this._manager.mmToScreenPx(snapped.width),
+        height: this._manager.mmToScreenPx(snapped.height),
+      };
     } else {
+      this._lastSnappedAbsoluteRect = null;
       rect = { left, top, width, height };
     }
+
+    this._emitInsertDragPageSpan(rect);
 
     this._previewEl.style.left = `${rect.left}px`;
     this._previewEl.style.top = `${rect.top}px`;
@@ -1085,12 +1153,80 @@ export class InsertController {
     }
   }
 
+  private _containerMmToScreenPoint(
+    container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement,
+    xMm: number,
+    yMm: number,
+  ): { x: number; y: number } {
+    const padL = container instanceof LayoutFrameElement ? (container.paddingLeft ?? 0) : 0;
+    const padT = container instanceof LayoutFrameElement ? (container.paddingTop ?? 0) : 0;
+    if (container instanceof LayoutFrameElement && container.engine && !isTranslationOnly(container.engine.absTransform)) {
+      const pageEl = container.closest('x-layout-page') as LayoutPageElement | null;
+      if (pageEl) {
+        const pageRect = pageEl.getBoundingClientRect();
+        const ptPage = applyTransform(container.engine.absTransform, padL + xMm, padT + yMm);
+        return {
+          x: pageRect.left + this._manager.mmToScreenPx(ptPage.x),
+          y: pageRect.top + this._manager.mmToScreenPx(ptPage.y),
+        };
+      }
+    }
+    const containerRect = container.getBoundingClientRect();
+    return {
+      x: containerRect.left + this._manager.mmToScreenPx(padL + xMm),
+      y: containerRect.top + this._manager.mmToScreenPx(padT + yMm),
+    };
+  }
+
+  private _getInsertSnapContext(
+    container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement,
+  ): ContainerSnapContext {
+    const cached = this._insertSnapCache.get(container);
+    if (cached) return cached;
+    const ctx = collectContainerSnapCandidates(container, this._manager);
+    this._insertSnapCache.set(container, ctx);
+    return ctx;
+  }
+
+  private _emitInsertDragPageSpan(rect: { left: number; top: number; width: number; height: number }): void {
+    const doc = this._document;
+    if (doc instanceof LayoutPageElement) return;
+    const pages = getMountedPages(doc);
+    const hitIds: string[] = [];
+    const right = rect.left + rect.width;
+    const bottom = rect.top + rect.height;
+    for (const page of pages) {
+      if (!page.id) continue;
+      const pRect = page.getBoundingClientRect();
+      const overlapX = Math.min(right, pRect.right) - Math.max(rect.left, pRect.left);
+      const overlapY = Math.min(bottom, pRect.bottom) - Math.max(rect.top, pRect.top);
+      if (overlapX > 0.5 && overlapY > 0.5) {
+        hitIds.push(page.id);
+      }
+    }
+    const next = hitIds.length > 1 ? hitIds : [];
+    if (
+      next.length !== this._lastInsertSpanPageIds.length
+      || next.some((id, i) => id !== this._lastInsertSpanPageIds[i])
+    ) {
+      this._lastInsertSpanPageIds = next;
+      this._manager._dispatchDragPageSpanChange(next);
+    }
+  }
+
   /** 이벤트 리스너와 미리보기를 정리한다. */
   private _cleanup(): void {
     this._isDragging = false;
     this._dragPage = null;
+    this._insertSnapCache.clear();
+    this._lastSnappedAbsoluteRect = null;
+    if (this._lastInsertSpanPageIds.length > 0) {
+      this._lastInsertSpanPageIds = [];
+      this._manager._dispatchDragPageSpanChange([]);
+    }
     this._lastPreviewRect = null;
     this._lastSpanRowRect = null;
+    this._manager.clearSmartGuides();
     this._clearInsertHighlight();
     this._removePreview();
     document.removeEventListener('mousemove', this._boundOnMouseMove);

@@ -8,25 +8,19 @@ import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
 import { cloneFrameDataWithNewIds, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid, mmToColumns, mmToColumnsCeil, clampLockupDelta } from "@/utils";
 import { EditManager } from "./edit-manager";
-import { TransientOverlay, inverseRotateDelta, rotateDelta, anchorDelta, staticLandingSizeMm, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage, declaredRenderRectOf, clampSpanMoveToRow, buildReparentedLockupDocument } from "@/engine";
+import { TransientOverlay, inverseRotateDelta, rotateDelta, anchorDelta, staticLandingSizeMm, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage, declaredRenderRectOf, clampSpanMoveToRow, buildReparentedLockupDocument, effectiveRotationDeg, rotatedAabb, rotationAboutCenterTransform } from "@/engine";
 import { resolveSpanDocHost, buildSpanRowContext, spanRowDocMeta, spanRowPagesData } from "./span-edit-context";
 import type { SpanRowCtx } from "./span-edit-context";
-import type { GridCalculatorEngine, FrameEngine, AbsRect, ImageEngine, CrossPageSpanOverride, DocumentEngine } from "@/engine";
+import type { FrameEngine, AbsRect, ImageEngine, CrossPageSpanOverride, DocumentEngine } from "@/engine";
 import type { FrameData } from "@/types/layout/frame.type";
 import type { DocumentData } from "@/types";
 import type { TableCellSelection, CellCoord } from "@/types";
-
-/**
- * 자석(Snap) 기능의 임계값 (단위: 화면 픽셀).
- *
- * absolute frame를 드래그/리사이즈 중 부모 그리드의 컬럼/라인 경계에 이 값보다 가까이
- * 접근하면 해당 경계로 흡착한다. `EditManager.screenPxToMm()`을 통해 mm로 환산하여
- * 비교한다. 스냅은 `EditManager.snapEnabled`로 토글한다 (기본값: 활성).
- * Shift 키는 스냅 토글이 아니라 비례 제한(리사이즈)/수평수직 제한(이동)으로 동작한다.
- *
- * 값 조정 시 이 상수만 변경하면 된다.
- */
-const SNAP_THRESHOLD_PX = 10;
+import {
+  SNAP_THRESHOLD_PX,
+  snapAbsoluteMove,
+  snapAbsoluteResize,
+} from "./snap-engine";
+import { collectContainerSnapCandidates, getMountedPages, type ContainerSnapContext } from "./snap-context";
 
 /**
  * Alt+드래그 복제 데이터에서 lockup 소속 정보를 재귀적으로 제거한다.
@@ -306,6 +300,12 @@ export class LayoutEditController {
 
   /** 현재 드래그가 진행 중인 frame. `null`이면 드래그 중이 아니다 */
   private _activeDragFrame: LayoutFrameElement | null = null;
+
+  /** 드래그/리사이즈 중 컨테이너별 스냅 후보 캐시 */
+  private _snapContextCache = new Map<HTMLElement, ContainerSnapContext>();
+
+  /** 직전에 발행한 걸침 드래그 관여 페이지 ID 목록 */
+  private _lastDragSpanPageIds: string[] = [];
 
   /** lockup 단위 드래그 컨텍스트 (멤버 전원 동일 델타 — 앵커 1회 스냅). */
   private _activeLockupDrag: LockupDragContext | null = null;
@@ -1030,19 +1030,52 @@ export class LayoutEditController {
           }
         }
       } else {
-        if (isTopLevel) {
-          this._applyDragMoveForFrame(frame, state, dx, dy, cross);
-        }
+        const unionDelta = !crossPageDrag && manager.layoutEditType !== 'reparent'
+          ? this._computeMultiSelectUnionSnapDelta(frame, dragTargets, dx, dy, state)
+          : null;
+        if (unionDelta) {
+          const handled = new Set<LayoutFrameElement>();
+          for (const target of dragTargets) {
+            if (this._isLockupUnitMember(target)) continue;
+            if (target.position !== 'absolute' || target.parentElement !== frame.parentElement) continue;
+            const targetState = this._getOrCreateDragState(target);
+            this._clearSpanInline(target);
+            if (targetState.reparentOutside !== null) {
+              applyHostTransform(target, {});
+              targetState.reparentOutside = null;
+              this._unsuppressFrameHitTesting(target);
+            }
+            const nextLeft = targetState.startLeft + unionDelta.deltaLeft;
+            const nextTop = targetState.startTop + unionDelta.deltaTop;
+            if (target.left !== nextLeft) target.left = nextLeft;
+            if (target.top !== nextTop) target.top = nextTop;
+            handled.add(target);
+          }
+          // 혼합 선택 내 static 또는 타 부모 프레임도 누락 없이 이동한다
+          for (const target of dragTargets) {
+            if (handled.has(target) || this._isLockupUnitMember(target)) continue;
+            if (target === frame && !isTopLevel) continue;
+            const targetState = this._getOrCreateDragState(target);
+            const targetCross = manager.layoutEditType !== 'reparent'
+              ? this._resolveCrossPageDrag(target, cursorPage, targetState, dx, dy)
+              : { active: false, target: null as LayoutPageElement | null, anchorX: state.lastClientX, anchorY: state.lastClientY };
+            this._applyDragMoveForFrame(target, targetState, dx, dy, targetCross);
+          }
+        } else {
+          if (isTopLevel) {
+            this._applyDragMoveForFrame(frame, state, dx, dy, cross);
+          }
 
-        // 다중 선택된 다른 frame들도 동일한 delta만큼 이동
-        for (const target of dragTargets) {
-          if (target === frame) continue;
-          if (this._isLockupUnitMember(target)) continue;
-          const targetState = this._getOrCreateDragState(target);
-          const targetCross = manager.layoutEditType !== 'reparent'
-            ? this._resolveCrossPageDrag(target, cursorPage, targetState, dx, dy)
-            : { active: false, target: null as LayoutPageElement | null, anchorX: state.lastClientX, anchorY: state.lastClientY };
-          this._applyDragMoveForFrame(target, targetState, dx, dy, targetCross);
+          // 다중 선택된 다른 frame들도 동일한 delta만큼 이동
+          for (const target of dragTargets) {
+            if (target === frame) continue;
+            if (this._isLockupUnitMember(target)) continue;
+            const targetState = this._getOrCreateDragState(target);
+            const targetCross = manager.layoutEditType !== 'reparent'
+              ? this._resolveCrossPageDrag(target, cursorPage, targetState, dx, dy)
+              : { active: false, target: null as LayoutPageElement | null, anchorX: state.lastClientX, anchorY: state.lastClientY };
+            this._applyDragMoveForFrame(target, targetState, dx, dy, targetCross);
+          }
         }
 
         // 앵커가 비멤버인 혼합 선택: lockup 유닛도 함께 이동한다.
@@ -1067,6 +1100,9 @@ export class LayoutEditController {
 
       // 드래그로 프레임 위치가 바뀌면 스레드 연결선이 실시간 추종하도록 갱신한다.
       this._manager.refreshThreadConnectors();
+
+      // 걸침 드래그 중 관여 면 상태 추적 (눈금자 다중 면 표시 연동)
+      this._updateDragPageSpanFromFrame(frame);
     });
   }
 
@@ -2064,6 +2100,7 @@ export class LayoutEditController {
     document.removeEventListener('mouseup', this._onMouseUp);
     document.removeEventListener('keydown', this._onKeyDown);
     this._clearReparentHighlight();
+    this._clearSnapCacheAndGuides();
     if (state.rafId !== null) {
       cancelAnimationFrame(state.rafId);
       state.rafId = null;
@@ -2249,6 +2286,30 @@ export class LayoutEditController {
     // 드롭 커밋 레이아웃 전에 transform 드래그 stale 제외를 해제한다 — 커밋된
     // 프레임이 stale 제외로 인해 형제 오버랩에서 오판정되지 않도록.
     this._draggedDocEngine?.setControllerDraggedIds(new Set());
+
+    const unionDelta = isTopLevel && this._manager.layoutEditType !== 'reparent' && !state.crossPageActive
+      ? this._computeMultiSelectUnionSnapDelta(frame, dragTargets, deltaX, deltaY, state)
+      : null;
+
+    if (unionDelta) {
+      const handled = new Set<LayoutFrameElement>();
+      for (const target of dragTargets) {
+        if (this._isLockupUnitMember(target)) continue;
+        if (target.position !== 'absolute' || target.parentElement !== frame.parentElement) continue;
+        const targetState = this._getOrCreateDragState(target);
+        this._clearSpanInline(target);
+        applyHostTransform(target, {});
+        const nextLeft = targetState.startLeft + unionDelta.deltaLeft;
+        const nextTop = targetState.startTop + unionDelta.deltaTop;
+        if (target.left !== nextLeft) target.left = nextLeft;
+        if (target.top !== nextTop) target.top = nextTop;
+        this._manager._dispatchLayoutMove(target, targetState.startLeft, targetState.startTop, target.left, target.top, false);
+        handled.add(target);
+      }
+      const remaining = dragTargets.filter((t) => !handled.has(t));
+      this._finalizeMixedSelectionTargets(null, frame, remaining, event, deltaX, deltaY, true);
+      return;
+    }
 
     const anchorReparented = isTopLevel
       ? this._finalizeFrameDrop(frame, event, state, deltaX, deltaY)
@@ -2508,6 +2569,7 @@ export class LayoutEditController {
     document.removeEventListener('mouseup', this._onMouseUp);
     document.removeEventListener('keydown', this._onKeyDown);
     this._clearReparentHighlight();
+    this._clearSnapCacheAndGuides();
     state.isDragging = false;
     state.dragMoved = false;
     this._flushRerenderAffectedTextFrames(frame, state);
@@ -2517,6 +2579,7 @@ export class LayoutEditController {
     this._applyTransientSizePreview(frame, null);
     applyHostTransform(frame, {});
     this._clearTransientOverlay();
+    this._clearSnapCacheAndGuides();
 
     const manager = this._manager;
     const lockupDrag = this._activeLockupDrag;
@@ -2711,6 +2774,7 @@ export class LayoutEditController {
 
       // 리사이즈로 프레임 위치/크기가 바뀌면 스레드 연결선이 실시간 추종하도록 갱신한다.
       this._manager.refreshThreadConnectors();
+      this._updateDragPageSpanFromFrame(frame);
     });
   }
 
@@ -2747,6 +2811,7 @@ export class LayoutEditController {
     }
     state.isResizing = false;
     this._clearSpanInline(frame);
+    this._clearSnapCacheAndGuides();
 
     // 리사이즈 중 보류된 단락 재렌더링을 즉시 실행
     this._flushRerenderAffectedTextFrames(frame, state);
@@ -2836,6 +2901,7 @@ export class LayoutEditController {
     this._applySpanContentPreview(frame, state.spanStartOverride);
     this._flushRerenderAffectedTextFrames(frame, state);
     this._manager._endLayoutResize();
+    this._clearSnapCacheAndGuides();
 
     // 원래 크기로 복원
     if (frame.left !== state.startLeft) frame.left = state.startLeft;
@@ -2919,12 +2985,19 @@ export class LayoutEditController {
       // 문서 직계 자식 absolute 요소는 편집 영역 밖으로 자유롭게 이동 가능
       if (isPageChild) {
         const raw = { left: sLeft + dxMm, top: sTop + dyMm };
-        if (!manager.snapEnabled) return raw;
-        const snapped = this._snapAbsolutePosition(
-          raw.left, raw.top, width, height, frame.parentModel ?? null,
+        if (!manager.snapEnabled) {
+          this._manager.clearSmartGuides();
+          return raw;
+        }
+        return this._snapAbsoluteMoveForFrame(
+          frame,
+          raw.left,
+          raw.top,
+          width,
+          height,
           manager.screenPxToMm(SNAP_THRESHOLD_PX),
+          !!sizeOverride,
         );
-        return snapped;
       }
 
       // parentWidth/parentHeight는 editableWidth/editableHeight로부터 온 값으로
@@ -2955,10 +3028,18 @@ export class LayoutEditController {
         left: Math.max(0, Math.min(maxLeft, sLeft + dxMm)),
         top: Math.max(0, Math.min(maxTop, sTop + dyMm)),
       };
-      if (!manager.snapEnabled) return clamped;
-      const snapped = this._snapAbsolutePosition(
-        clamped.left, clamped.top, width, height, parentModel,
+      if (!manager.snapEnabled) {
+        this._manager.clearSmartGuides();
+        return clamped;
+      }
+      const snapped = this._snapAbsoluteMoveForFrame(
+        frame,
+        clamped.left,
+        clamped.top,
+        width,
+        height,
         manager.screenPxToMm(SNAP_THRESHOLD_PX),
+        !!sizeOverride,
       );
       // 스냅 후에도 부모 경계를 벗어나지 않도록 재클램핑
       return {
@@ -3027,222 +3108,287 @@ export class LayoutEditController {
     return { left: newLeft, top: newTop };
   }
 
-  /**
-   * absolute frame 이동 시 부모 그리드의 컬럼/라인 경계로 4엣지 자석(Snap) 보정을 적용한다.
-   *
-   * 프레임의 좌·우·상·하 네 엣지 각각이 임계값 이내로 가까운 컬럼/라인 경계를 찾아,
-   * 가장 가까운 한 엣지를 기준으로 `left`/`top`을 조정한다. 프레임 크기(width/height)는
-   * 유지된다 — 좌·우 엣지가 동시에 임계값 이내여도 한쪽만 흡착하여 width가 변하지 않는다.
-   *
-   * Y축 스냅 후보는 라인 경계(`baseY + lineHeight * i`) 외에 부모 콘텐츠 영역 하단
-   * (`contentHeight` = `height - paddingTop - paddingBottom`)도 포함한다. 부모 하단이
-   * 라인 중간에 걸쳐있는 경우 absolute frame가 실제 하단까지 자유롭게 내려갈 수 있도록 한다.
-   *
-   * @param left - 보정 전 left (mm)
-   * @param top - 보정 전 top (mm)
-   * @param width - 프레임 width (mm, 변경 없음)
-   * @param height - 프레임 height (mm, 변경 없음)
-   * @param parentModel - 부모 `GridCalculator`. null이면 보정 없이 원값 반환
-   * @param thresholdMm - 스냅 임계값 (mm). 이 거리 이내일 때만 흡착
-   * @returns 보정된 `{ left, top }`
-   *
-   * @example
-   * // 임계값 1mm, 프레임 left=24.5, width=10, 가장 가까운 컬럼 x1=25.0 (거리 0.5mm)
-   * // → 좌측 엣지 흡착: left = 25.0, top은 그대로
-   * _snapAbsolutePosition(24.5, 30, 10, 20, parentModel, 1);
-   * // → { left: 25.0, top: 30 }
-   */
-  private _snapAbsolutePosition(
-    left: number,
-    top: number,
-    width: number,
-    height: number,
-    parentModel: GridCalculatorEngine | null,
-    thresholdMm: number,
-  ): { left: number; top: number } {
-    if (!parentModel) return { left, top };
-
-    const { columnCoords, lineHeight } = parentModel;
-    const baseY = columnCoords.length > 0 ? columnCoords[0].y1 : 0;
-
-    // X축: 좌측(left)과 우측(left+width) 엣지 후보 수집
-    const xCandidates: Array<{ edge: 'left' | 'right'; dist: number; newLeft: number }> = [];
-    for (const col of columnCoords) {
-      // 좌측 엣지 → 컬럼 시작선 (x1)
-      const distLeft = Math.abs(left - col.x1);
-      if (distLeft <= thresholdMm) {
-        xCandidates.push({ edge: 'left', dist: distLeft, newLeft: col.x1 });
-      }
-      // 우측 엣지 → 컬럼 끝선 (x2)
-      const distRight = Math.abs((left + width) - col.x2);
-      if (distRight <= thresholdMm) {
-        xCandidates.push({ edge: 'right', dist: distRight, newLeft: col.x2 - width });
-      }
-    }
-
-    // Y축: 상단(top)과 하단(top+height) 엣지 후보 수집
-    // 라인 경계(baseY + lineHeight * i)와 부모 콘텐츠 영역 하단(contentHeight)을 모두 후보로 사용한다.
-    // 부모 하단이 라인 중간에 걸쳐있는 경우 absolute frame가 실제 하단까지 내려갈 수 있도록 한다.
-    const yCandidates: Array<{ edge: 'top' | 'bottom'; dist: number; newTop: number }> = [];
-    const maxLineY = parentModel.contentHeight;
-
-    // 라인 경계 후보 수집
-    for (let i = 0; ; i++) {
-      const lineY = baseY + lineHeight * i;
-      if (lineY > maxLineY + thresholdMm + height) break;
-      const distTop = Math.abs(top - lineY);
-      if (distTop <= thresholdMm) {
-        yCandidates.push({ edge: 'top', dist: distTop, newTop: lineY });
-      }
-      const distBottom = Math.abs((top + height) - lineY);
-      if (distBottom <= thresholdMm) {
-        yCandidates.push({ edge: 'bottom', dist: distBottom, newTop: lineY - height });
-      }
-    }
-
-    // 부모 콘텐츠 영역 하단(contentHeight)을 추가 후보로 수집.
-    // contentHeight가 마지막 라인 경계와 정확히 일치하지 않는 경우(라인 중간에 걸친 경우)
-    // absolute frame가 부모 실제 하단까지 자유롭게 내려갈 수 있도록 한다.
-    const lastLineY = baseY + lineHeight * Math.floor((maxLineY - baseY) / lineHeight);
-    if (Math.abs(maxLineY - lastLineY) > 0.001) {
-      const distTop = Math.abs(top - maxLineY);
-      if (distTop <= thresholdMm) {
-        yCandidates.push({ edge: 'top', dist: distTop, newTop: maxLineY });
-      }
-      const distBottom = Math.abs((top + height) - maxLineY);
-      if (distBottom <= thresholdMm) {
-        yCandidates.push({ edge: 'bottom', dist: distBottom, newTop: maxLineY - height });
-      }
-    }
-
-    let snappedLeft = left;
-    let snappedTop = top;
-    if (xCandidates.length > 0) {
-      const best = xCandidates.reduce((a, b) => a.dist <= b.dist ? a : b);
-      snappedLeft = best.newLeft;
-    }
-    if (yCandidates.length > 0) {
-      const best = yCandidates.reduce((a, b) => a.dist <= b.dist ? a : b);
-      snappedTop = best.newTop;
-    }
-
-    return { left: snappedLeft, top: snappedTop };
+  private _clearSnapCacheAndGuides(): void {
+    this._snapContextCache.clear();
+    this._manager.clearSmartGuides();
+    this._emitDragPageSpan([]);
   }
 
-  /**
-   * absolute frame 리사이즈 시 핸들이 담당하는 한 엣지를 부모 그리드의 컬럼/라인 경계로 자석(Snap) 보정한다.
-   *
-   * 핸들별 담당 엣지:
-   * - `right` → 우측 엣지 (left+width) 흡착 → width 조정, left/top 고정
-   * - `left` → 좌측 엣지 (left) 흡착 → left·width 조정, 우측 끝(sLeft+sWidth) 고정
-   * - `bottom` → 하단 엣지 (top+height) 흡착 → height 조정, left/top 고정. 부모 콘텐츠 영역 하단(contentHeight)도 스냅 후보에 포함
-   * - `top` → 상단 엣지 (top) 흡착 → top·height 조정, 하단 끝(sTop+sHeight) 고정
-   *
-   * @param handle - 리사이즈 핸들 방향
-   * @param left - 보정 전 left (mm)
-   * @param top - 보정 전 top (mm)
-   * @param width - 보정 전 width (mm)
-   * @param height - 보정 전 height (mm)
-   * @param parentModel - 부모 `GridCalculator`. null이면 보정 없이 원값 반환
-   * @param thresholdMm - 스냅 임계값 (mm). 이 거리 이내일 때만 흡착
-   * @returns 보정된 `{ left, top, width, height }`
-   *
-   * @example
-   * // right 핸들, 임계값 1mm, left=10, width=14.5, 가장 가까운 컬럼 x2=25.0 (거리 0.5mm)
-   * // → 우측 엣지 흡착: width = 15.0, left/top 유지
-   * _snapAbsoluteResize('right', 10, 20, 14.5, 30, parentModel, 1);
-   * // → { left: 10, top: 20, width: 15.0, height: 30 }
-   */
-  private _snapAbsoluteResize(
-    handle: 'top' | 'bottom' | 'left' | 'right',
+  private _emitDragPageSpan(pageIds: string[]): void {
+    if (
+      pageIds.length === this._lastDragSpanPageIds.length
+      && pageIds.every((id, i) => id === this._lastDragSpanPageIds[i])
+    ) {
+      return;
+    }
+    this._lastDragSpanPageIds = pageIds;
+    this._manager._dispatchDragPageSpanChange(pageIds);
+  }
+
+  private _updateDragPageSpanFromFrame(frame: LayoutFrameElement): void {
+    const docEl = frame.closest('x-layout-document');
+    if (!docEl) return;
+    const ownerPage = frame.closest('x-layout-page') as LayoutPageElement | null;
+    const frameRect = frame.getBoundingClientRect();
+    if (frameRect.width <= 0 || frameRect.height <= 0) return;
+
+    const pageIds: string[] = [];
+    const seen = new Set<string>();
+    const pages = getMountedPages(docEl);
+    for (const page of pages) {
+      if (!page.id) continue;
+      if (page === ownerPage) {
+        seen.add(page.id);
+        pageIds.push(page.id);
+        continue;
+      }
+      const pRect = page.getBoundingClientRect();
+      const overlapX = Math.min(frameRect.right, pRect.right) - Math.max(frameRect.left, pRect.left);
+      const overlapY = Math.min(frameRect.bottom, pRect.bottom) - Math.max(frameRect.top, pRect.top);
+      if (overlapX > 0.5 && overlapY > 0.5 && !seen.has(page.id)) {
+        seen.add(page.id);
+        pageIds.push(page.id);
+      }
+    }
+    if (pageIds.length > 1) {
+      this._emitDragPageSpan(pageIds);
+    } else {
+      this._emitDragPageSpan([]);
+    }
+  }
+
+  private _collectExcludeIds(frame: LayoutFrameElement): Set<string> {
+    const excludeIds = new Set<string>();
+    if (frame.id) excludeIds.add(frame.id);
+    if (this._activeLockupDrag) {
+      for (const m of this._activeLockupDrag.members) {
+        if (m.id) excludeIds.add(m.id);
+      }
+    }
+    for (const unit of this._lockupDragUnits) {
+      for (const m of unit.members) {
+        if (m.id) excludeIds.add(m.id);
+      }
+    }
+    if (this._manager.selectedLayouts.length > 1) {
+      for (const sel of this._manager.selectedLayouts) {
+        if (sel.id) excludeIds.add(sel.id);
+      }
+    }
+    return excludeIds;
+  }
+
+  private _getSnapContext(frame: LayoutFrameElement): ContainerSnapContext | null {
+    const parent: Element | null = frame.parentElement;
+    if (
+      !(parent instanceof LayoutPageElement)
+      && !(parent instanceof LayoutFrameElement)
+      && !(parent instanceof LayoutTableCellElement)
+    ) {
+      return null;
+    }
+    return this._getSnapContextForContainer(parent, frame);
+  }
+
+  private _getSnapContextForContainer(
+    container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement,
+    frame: LayoutFrameElement,
+  ): ContainerSnapContext {
+    const cached = this._snapContextCache.get(container);
+    if (cached) return cached;
+    const ctx = collectContainerSnapCandidates(container, this._manager, this._collectExcludeIds(frame));
+    this._snapContextCache.set(container, ctx);
+    return ctx;
+  }
+
+  private _snapAbsoluteMoveForFrame(
+    frame: LayoutFrameElement,
     left: number,
     top: number,
     width: number,
     height: number,
-    parentModel: GridCalculatorEngine | null,
     thresholdMm: number,
-  ): { left: number; top: number; width: number; height: number } {
-    if (!parentModel) return { left, top, width, height };
+    isUnionOverride: boolean,
+  ): { left: number; top: number } {
+    const ctx = this._getSnapContext(frame);
+    if (!ctx) return { left, top };
 
-    const { columnCoords, lineHeight } = parentModel;
-    const baseY = columnCoords.length > 0 ? columnCoords[0].y1 : 0;
-    const maxLineY = parentModel.contentHeight;
-
-    switch (handle) {
-      case 'right': {
-        // 우측 엣지 (left+width) → 컬럼 x2
-        let best: { dist: number; value: number } | null = null;
-        for (const col of columnCoords) {
-          const dist = Math.abs((left + width) - col.x2);
-          if (dist <= thresholdMm && (!best || dist < best.dist)) {
-            best = { dist, value: col.x2 };
-          }
-        }
-        if (best) {
-          return { left, top, width: Math.max(1, best.value - left), height };
-        }
-        return { left, top, width, height };
-      }
-      case 'left': {
-        // 좌측 엣지 (left) → 컬럼 x1. 우측 끝(left+width) 고정
-        const rightEdge = left + width;
-        let best: { dist: number; value: number } | null = null;
-        for (const col of columnCoords) {
-          const dist = Math.abs(left - col.x1);
-          if (dist <= thresholdMm && (!best || dist < best.dist)) {
-            best = { dist, value: col.x1 };
-          }
-        }
-        if (best) {
-          const newLeft = Math.max(0, Math.min(rightEdge - 1, best.value));
-          return { left: newLeft, top, width: Math.max(1, rightEdge - newLeft), height };
-        }
-        return { left, top, width, height };
-      }
-      case 'bottom': {
-        // 하단 엣지 (top+height) → 라인 y 또는 부모 편집 영역 하단
-        let best: { dist: number; value: number } | null = null;
-        for (let i = 0; ; i++) {
-          const lineY = baseY + lineHeight * i;
-          if (lineY > maxLineY + thresholdMm + height) break;
-          const dist = Math.abs((top + height) - lineY);
-          if (dist <= thresholdMm && (!best || dist < best.dist)) {
-            best = { dist, value: lineY };
-          }
-        }
-        // 부모 편집 영역 하단(maxLineY)을 추가 후보로 수집.
-        // maxLineY가 라인 경계가 아닌 경우(라인 중간에 걸친 경우)에만 추가하여 중복을 방지한다.
-        const lastLineY = baseY + lineHeight * Math.floor((maxLineY - baseY) / lineHeight);
-        if (Math.abs(maxLineY - lastLineY) > 0.001) {
-          const dist = Math.abs((top + height) - maxLineY);
-          if (dist <= thresholdMm && (!best || dist < best.dist)) {
-            best = { dist, value: maxLineY };
-          }
-        }
-        if (best) {
-          return { left, top, width, height: Math.max(1, best.value - top) };
-        }
-        return { left, top, width, height };
-      }
-      case 'top': {
-        // 상단 엣지 (top) → 라인 y. 하단 끝(top+height) 고정
-        const bottomEdge = top + height;
-        let best: { dist: number; value: number } | null = null;
-        for (let i = 0; ; i++) {
-          const lineY = baseY + lineHeight * i;
-          if (lineY > maxLineY + thresholdMm + height) break;
-          const dist = Math.abs(top - lineY);
-          if (dist <= thresholdMm && (!best || dist < best.dist)) {
-            best = { dist, value: lineY };
-          }
-        }
-        if (best) {
-          const newTop = Math.max(0, Math.min(bottomEdge - 1, best.value));
-          return { left, top: newTop, width, height: Math.max(1, bottomEdge - newTop) };
-        }
-        return { left, top, width, height };
-      }
+    if (!isUnionOverride && (frame.rotation ?? 0) !== 0 && frame.engine) {
+      const aabb = frame.engine.rotatedAabbOf();
+      const overhangW = Math.max(0, aabb.absWidth - frame.absWidth);
+      const overhangH = Math.max(0, aabb.absHeight - frame.absHeight);
+      const aabbRect = {
+        left: left - overhangW / 2,
+        top: top - overhangH / 2,
+        width: width + overhangW,
+        height: height + overhangH,
+      };
+      const snapped = snapAbsoluteMove(aabbRect, ctx.candidates, thresholdMm, ctx.parentOffsetInPage);
+      ctx.pageEl?.setSmartGuides(snapped.activeGuides);
+      return {
+        left: left + (snapped.left - aabbRect.left),
+        top: top + (snapped.top - aabbRect.top),
+      };
     }
+
+    const snapped = snapAbsoluteMove(
+      { left, top, width, height },
+      ctx.candidates,
+      thresholdMm,
+      ctx.parentOffsetInPage,
+    );
+    ctx.pageEl?.setSmartGuides(snapped.activeGuides);
+    return { left: snapped.left, top: snapped.top };
+  }
+
+  private _computeMultiSelectUnionSnapDelta(
+    anchorFrame: LayoutFrameElement,
+    dragTargets: readonly LayoutFrameElement[],
+    dxPx: number,
+    dyPx: number,
+    interactionState: FrameDragState,
+  ): { deltaLeft: number; deltaTop: number } | null {
+    if (!this._manager.snapEnabled) return null;
+    const absMembers = dragTargets.filter(
+      (t) => !this._isLockupUnitMember(t) && t.position === 'absolute' && t.parentElement === anchorFrame.parentElement,
+    );
+    if (absMembers.length <= 1) return null;
+
+    let minLeft = Infinity;
+    let minTop = Infinity;
+    let maxRight = -Infinity;
+    let maxBottom = -Infinity;
+    for (const member of absMembers) {
+      const mState = this._getOrCreateDragState(member);
+      let overhangW = 0;
+      let overhangH = 0;
+      if ((member.rotation ?? 0) !== 0 && member.engine) {
+        const aabb = member.engine.rotatedAabbOf();
+        overhangW = Math.max(0, aabb.absWidth - member.absWidth);
+        overhangH = Math.max(0, aabb.absHeight - member.absHeight);
+      }
+      minLeft = Math.min(minLeft, mState.startLeft - overhangW / 2);
+      minTop = Math.min(minTop, mState.startTop - overhangH / 2);
+      maxRight = Math.max(maxRight, mState.startLeft + member.absWidth + overhangW / 2);
+      maxBottom = Math.max(maxBottom, mState.startTop + member.absHeight + overhangH / 2);
+    }
+    if (!Number.isFinite(minLeft) || !Number.isFinite(minTop)) return null;
+
+    const unionWidth = Math.max(0, maxRight - minLeft);
+    const unionHeight = Math.max(0, maxBottom - minTop);
+    const snappedUnion = this._computeNewPosition(
+      anchorFrame,
+      dxPx,
+      dyPx,
+      minLeft,
+      minTop,
+      { width: unionWidth, height: unionHeight },
+      interactionState,
+    );
+    return {
+      deltaLeft: snappedUnion.left - minLeft,
+      deltaTop: snappedUnion.top - minTop,
+    };
+  }
+
+  private _snapAbsoluteResizeForFrame(
+    frame: LayoutFrameElement,
+    handle: 'top' | 'bottom' | 'left' | 'right' | 'nw' | 'ne' | 'sw' | 'se',
+    startRect: { left: number; top: number; width: number; height: number },
+    currentRect: { left: number; top: number; width: number; height: number },
+    thresholdMm: number,
+    options: {
+      aspectRatio?: number;
+      minWidth: number;
+      minHeight: number;
+      maxLeft: number;
+      maxTop: number;
+      maxRight: number;
+      maxBottom: number;
+    },
+  ): { left: number; top: number; width: number; height: number } {
+    const ctx = this._getSnapContext(frame);
+    if (!ctx) return currentRect;
+
+    if ((frame.rotation ?? 0) !== 0 && frame.engine) {
+      const deg = effectiveRotationDeg(frame.engine.absTransform);
+      const curAabb = rotatedAabb(
+        rotationAboutCenterTransform(deg, currentRect.width / 2, currentRect.height / 2),
+        { absLeft: 0, absTop: 0, absWidth: currentRect.width, absHeight: currentRect.height },
+      );
+      const startAabb = rotatedAabb(
+        rotationAboutCenterTransform(deg, startRect.width / 2, startRect.height / 2),
+        { absLeft: 0, absTop: 0, absWidth: startRect.width, absHeight: startRect.height },
+      );
+      const overhangW = Math.max(0, curAabb.absWidth - currentRect.width);
+      const overhangH = Math.max(0, curAabb.absHeight - currentRect.height);
+      const startOverhangW = Math.max(0, startAabb.absWidth - startRect.width);
+      const startOverhangH = Math.max(0, startAabb.absHeight - startRect.height);
+      const aabbStart = {
+        left: startRect.left - startOverhangW / 2,
+        top: startRect.top - startOverhangH / 2,
+        width: startRect.width + startOverhangW,
+        height: startRect.height + startOverhangH,
+      };
+      const aabbCurrent = {
+        left: currentRect.left - overhangW / 2,
+        top: currentRect.top - overhangH / 2,
+        width: currentRect.width + overhangW,
+        height: currentRect.height + overhangH,
+      };
+      const snappedAabb = snapAbsoluteResize(
+        handle,
+        aabbStart,
+        aabbCurrent,
+        ctx.candidates,
+        thresholdMm,
+        {
+          ...options,
+          minWidth: options.minWidth + overhangW,
+          minHeight: options.minHeight + overhangH,
+          parentOffsetInPage: ctx.parentOffsetInPage,
+        },
+      );
+      ctx.pageEl?.setSmartGuides(snappedAabb.activeGuides);
+      const dLeft = snappedAabb.left - aabbCurrent.left;
+      const dTop = snappedAabb.top - aabbCurrent.top;
+      const dWidth = snappedAabb.width - aabbCurrent.width;
+      const dHeight = snappedAabb.height - aabbCurrent.height;
+      let nextWidth = Math.max(options.minWidth, currentRect.width + dWidth);
+      let nextHeight = Math.max(options.minHeight, currentRect.height + dHeight);
+      if (options.aspectRatio && options.aspectRatio > 0) {
+        if (Math.abs(dWidth) >= Math.abs(dHeight)) {
+          nextHeight = Math.max(options.minHeight, nextWidth / options.aspectRatio);
+        } else {
+          nextWidth = Math.max(options.minWidth, nextHeight * options.aspectRatio);
+        }
+      }
+      return {
+        left: currentRect.left + dLeft,
+        top: currentRect.top + dTop,
+        width: nextWidth,
+        height: nextHeight,
+      };
+    }
+
+    const snapped = snapAbsoluteResize(
+      handle,
+      startRect,
+      currentRect,
+      ctx.candidates,
+      thresholdMm,
+      {
+        ...options,
+        parentOffsetInPage: ctx.parentOffsetInPage,
+      },
+    );
+    ctx.pageEl?.setSmartGuides(snapped.activeGuides);
+    return {
+      left: snapped.left,
+      top: snapped.top,
+      width: snapped.width,
+      height: snapped.height,
+    };
   }
 
   /**
@@ -3330,6 +3476,15 @@ export class LayoutEditController {
         overhangW = Math.max(0, aabb.absWidth - frame.absWidth);
         overhangH = Math.max(0, aabb.absHeight - frame.absHeight);
       }
+      const startRect = { left: sLeft, top: sTop, width: sWidth, height: sHeight };
+      const resizeSnapOpts = {
+        minWidth: effectiveMinW,
+        minHeight: effectiveMinH,
+        maxLeft: -overhangW / 2,
+        maxTop: -overhangH / 2,
+        maxRight: parentW + overhangW / 2,
+        maxBottom: parentH + overhangH / 2,
+      };
       const finalize = (result: { left: number; top: number; width: number; height: number }) =>
         this._finalizeAbsoluteResize(frame, handle, sLeft, sTop, sWidth, sHeight, result, parentW, parentH, overhangW, overhangH);
 
@@ -3340,8 +3495,11 @@ export class LayoutEditController {
           const minWidth = effectiveMinW;
           const width = Math.max(minWidth, Math.min(maxWidth, rawWidth));
           const result = { left: sLeft, top: sTop, width, height: sHeight };
-          if (!snapEnabled) return finalize(result);
-          return finalize(this._snapAbsoluteResize('right', result.left, result.top, result.width, result.height, parentModel, thresholdMm));
+          if (!snapEnabled) {
+            this._manager.clearSmartGuides();
+            return finalize(result);
+          }
+          return finalize(this._snapAbsoluteResizeForFrame(frame, 'right', startRect, result, thresholdMm, resizeSnapOpts));
         }
         case 'left': {
           const maxWidth = sLeft + sWidth;
@@ -3350,8 +3508,11 @@ export class LayoutEditController {
           const width = Math.max(minWidth, Math.min(maxWidth, rawWidth));
           const left = Math.max(-overhangW / 2, Math.min(sLeft + sWidth - width, sLeft + deltaMmX));
           const result = { left, top: sTop, width, height: sHeight };
-          if (!snapEnabled) return finalize(result);
-          return finalize(this._snapAbsoluteResize('left', result.left, result.top, result.width, result.height, parentModel, thresholdMm));
+          if (!snapEnabled) {
+            this._manager.clearSmartGuides();
+            return finalize(result);
+          }
+          return finalize(this._snapAbsoluteResizeForFrame(frame, 'left', startRect, result, thresholdMm, resizeSnapOpts));
         }
         case 'bottom': {
           const maxHeight = parentH - sTop + overhangH / 2;
@@ -3359,8 +3520,11 @@ export class LayoutEditController {
           const minHeight = effectiveMinH;
           const height = Math.max(minHeight, Math.min(maxHeight, rawHeight));
           const result = { left: sLeft, top: sTop, width: sWidth, height };
-          if (!snapEnabled) return finalize(result);
-          return finalize(this._snapAbsoluteResize('bottom', result.left, result.top, result.width, result.height, parentModel, thresholdMm));
+          if (!snapEnabled) {
+            this._manager.clearSmartGuides();
+            return finalize(result);
+          }
+          return finalize(this._snapAbsoluteResizeForFrame(frame, 'bottom', startRect, result, thresholdMm, resizeSnapOpts));
         }
         case 'top': {
           const maxHeight = sTop + sHeight;
@@ -3369,8 +3533,11 @@ export class LayoutEditController {
           const height = Math.max(minHeight, Math.min(maxHeight, rawHeight));
           const top = Math.max(-overhangH / 2, Math.min(sTop + sHeight - height, sTop + deltaMmY));
           const result = { left: sLeft, top, width: sWidth, height };
-          if (!snapEnabled) return finalize(result);
-          return finalize(this._snapAbsoluteResize('top', result.left, result.top, result.width, result.height, parentModel, thresholdMm));
+          if (!snapEnabled) {
+            this._manager.clearSmartGuides();
+            return finalize(result);
+          }
+          return finalize(this._snapAbsoluteResizeForFrame(frame, 'top', startRect, result, thresholdMm, resizeSnapOpts));
         }
         case 'nw':
         case 'ne':
@@ -3440,7 +3607,22 @@ export class LayoutEditController {
               newHeight = Math.max(minChildH, Math.min(parentH - sTop + overhangH / 2, newHeight));
             }
           }
-          return finalize({ left: newLeft, top: newTop, width: newWidth, height: newHeight });
+          const cornerResult = { left: newLeft, top: newTop, width: newWidth, height: newHeight };
+          if (!snapEnabled) {
+            this._manager.clearSmartGuides();
+            return finalize(cornerResult);
+          }
+          return finalize(this._snapAbsoluteResizeForFrame(
+            frame,
+            handle,
+            startRect,
+            cornerResult,
+            thresholdMm,
+            {
+              ...resizeSnapOpts,
+              ...(state.shiftKey && sWidth > 0 && sHeight > 0 && { aspectRatio: sWidth / sHeight }),
+            },
+          ));
         }
       }
     }
@@ -5077,6 +5259,35 @@ export class LayoutEditController {
       }
 
       applyHostTransform(frame, { translateX: outsideDx, translateY: outsideDy });
+
+      if (frame.position === 'absolute' && crossTargetPage !== null && manager.snapEnabled) {
+        const targetCtx = this._getSnapContextForContainer(crossTargetPage, frame);
+        const targetRect = crossTargetPage.getBoundingClientRect();
+        const pxPerMm = crossTargetPage.ppm * manager.scale;
+        if (pxPerMm > 0) {
+          const rawRect = frame.getBoundingClientRect();
+          const rawLeftMm = (rawRect.left - targetRect.left) / pxPerMm;
+          const rawTopMm = (rawRect.top - targetRect.top) / pxPerMm;
+          const widthMm = rawRect.width / pxPerMm;
+          const heightMm = rawRect.height / pxPerMm;
+          const snapped = snapAbsoluteMove(
+            { left: rawLeftMm, top: rawTopMm, width: widthMm, height: heightMm },
+            targetCtx.candidates,
+            manager.screenPxToMm(SNAP_THRESHOLD_PX),
+            targetCtx.parentOffsetInPage,
+          );
+          const snapDxPx = ((snapped.left - rawLeftMm) * pxPerMm) / manager.scale;
+          const snapDyPx = ((snapped.top - rawTopMm) * pxPerMm) / manager.scale;
+          if (Math.abs(snapDxPx) > 1e-4 || Math.abs(snapDyPx) > 1e-4) {
+            applyHostTransform(frame, {
+              translateX: outsideDx + snapDxPx,
+              translateY: outsideDy + snapDyPx,
+            });
+          }
+          manager.clearSmartGuides();
+          crossTargetPage.setSmartGuides(snapped.activeGuides);
+        }
+      }
     }
   }
 
@@ -5726,5 +5937,6 @@ export class LayoutEditController {
     document.removeEventListener('mouseup', this._onResizeMouseUp);
     document.removeEventListener('keydown', this._onResizeKeyDown);
     this._clearReparentHighlight();
+    this._clearSnapCacheAndGuides();
   }
 }
