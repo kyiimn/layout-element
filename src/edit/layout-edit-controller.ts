@@ -2557,6 +2557,10 @@ export class LayoutEditController {
     if (!state || !state.isDragging) return;
     if (event.key !== 'Escape') return;
 
+    const docEl = frame.closest('x-layout-document') as
+      | (HTMLElement & { engine?: DocumentEngine; items?: LayoutPageElement[] })
+      | null;
+
     // stopPropagation: 드래그 취소 ESC가 window keydown 리스너(호스트의 모드 전환)
     // 까지 전파되면 모드가 select로 빠지는 부작용이 발생한다. 동작 취소만 수행하고
     // 모드는 유지되어야 하므로 전파를 차단한다. InsertController._onKeyDown와 동일 정책.
@@ -2573,7 +2577,6 @@ export class LayoutEditController {
     this._clearSnapCacheAndGuides();
     state.isDragging = false;
     state.dragMoved = false;
-    this._flushRerenderAffectedTextFrames(frame, state);
     frame.style.cursor = this._isFrameEditable(frame) ? 'grab' : '';
     this._clearSpanInline(frame);
     this._applySpanContentPreview(frame, state.spanStartOverride);
@@ -2591,6 +2594,7 @@ export class LayoutEditController {
         this._clearLockupMemberPreview(member, this._getOrCreateDragState(member));
         member.left = start.left;
         member.top = start.top;
+        member.flushDragRerender();
         manager._dispatchLayoutMove(member, start.left, start.top, start.left, start.top, true);
       }
       // 혼합 선택: 앵커 lockup만 복원하면 동반 유닛·비멤버가 드래그 중 좌표에
@@ -2599,6 +2603,7 @@ export class LayoutEditController {
         if (lockupDrag.members.includes(target)) continue;
         const targetState = this._getOrCreateDragState(target);
         this._restoreFrameToDragStart(target, targetState);
+        target.flushDragRerender();
         manager._dispatchLayoutMove(
           target,
           targetState.originalLeft, targetState.originalTop,
@@ -2606,6 +2611,9 @@ export class LayoutEditController {
           true,
         );
       }
+      this._flushRerenderAffectedTextFrames(frame, state);
+      frame.flushDragRerender();
+      this._refreshForeignOverlays(docEl);
       state.reparentOutside = null;
       manager._endLayoutDrag();
       this._activeDragFrame = null;
@@ -2628,6 +2636,7 @@ export class LayoutEditController {
       if (target === frame) continue;
       const targetState = this._getOrCreateDragState(target);
       this._restoreFrameToDragStart(target, targetState);
+      target.flushDragRerender();
       manager._dispatchLayoutMove(
         target,
         targetState.originalLeft, targetState.originalTop,
@@ -2635,6 +2644,10 @@ export class LayoutEditController {
         true,
       );
     }
+    // 좌표·스팬·트랜지언트 오버레이 복원 후 영향받는 단락 및 foreign overlay를 일괄 재렌더
+    this._flushRerenderAffectedTextFrames(frame, state);
+    frame.flushDragRerender();
+    this._refreshForeignOverlays(docEl);
     state.reparentOutside = null;
 
     manager._endLayoutDrag();
@@ -2885,6 +2898,10 @@ export class LayoutEditController {
     if (!state || !state.isResizing) return;
     if (event.key !== 'Escape') return;
 
+    const docEl = frame.closest('x-layout-document') as
+      | (HTMLElement & { engine?: DocumentEngine; items?: LayoutPageElement[] })
+      | null;
+
     // stopPropagation: 리사이즈 취소 ESC가 window keydown 리스너(호스트 모드 전환)까지
     // 전파되면 모드가 select로 빠진다. _onKeyDown(드래그 취소)과 동일 정책.
     event.preventDefault();
@@ -2900,7 +2917,6 @@ export class LayoutEditController {
     state.handle = null;
     this._clearSpanInline(frame);
     this._applySpanContentPreview(frame, state.spanStartOverride);
-    this._flushRerenderAffectedTextFrames(frame, state);
     this._manager._endLayoutResize();
     this._clearSnapCacheAndGuides();
 
@@ -2909,7 +2925,10 @@ export class LayoutEditController {
     if (frame.top !== state.startTop) frame.top = state.startTop;
     if (frame.width !== state.startWidth) frame.width = state.startWidth;
     if (frame.height !== state.startHeight) frame.height = state.startHeight;
+    // 크기·스팬 복원 후 영향받는 단락 및 foreign overlay를 일괄 재렌더
+    this._flushRerenderAffectedTextFrames(frame, state);
     frame.flushDragRerender();
+    this._refreshForeignOverlays(docEl);
 
     this._manager._dispatchLayoutResize(
       frame,
