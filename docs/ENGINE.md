@@ -2164,3 +2164,14 @@ bleed는 **레이아웃 좌표를 바꾸지 않는다.** 페이지 루트는 tri
 - 새 z 규칙 금지 (`renderZIndex` + 안정 정렬 재사용).
 
 검증: `scripts/verify-bleed-guide.mjs`(표시·containment·위치 불변·S11 round-trip) · pdf-gen `bleed-and-spread.test.ts`(S3~S7 — 박스·오프셋·스니펫).
+
+---
+
+## 19. 마스터 페이지(Parent Page) · 동적 변수 · 스프레드 대칭 여백/도련
+
+> 상세 전체 명세는 [`MASTER_PAGE.md`](./MASTER_PAGE.md)를 참조한다.
+
+- **마스터 투영 및 변수 조판 (`src/engine/master-resolver.ts`, `page-order.ts`)**: `DocumentEngine.layout()`이 `_ensureAutoThreads()` 직전에 `_resolveMasterPages()`를 실행하여 `basedOnMasterId` 상속 체인을 합산한 `_masterProjected: true` 프레임을 `PageEngine`에 투영하고, `resolvePageEffectiveNumbers`/`resolvePageEffectiveSections` 기반 `PageVariableContext`를 `TextFrameEngine.updateVariableContext()`로 전파한다(`variable` 런 미사용 문단은 `WeakMap` 캐시 무효화 0회). `PageEngine.printPostData`는 `underlay` 마스터 → 일반 프레임 → `overlay` 마스터 순으로 정렬 방출한다.
+- **오버랩 단방향 규칙 (`src/engine/overlay-filter.ts`)**: 투영 마스터 프레임은 일반 프레임을 회피하지 않으며, 일반 프레임은 투영 마스터 프레임을 항상 회피한다.
+- **마스터 순수 편집 연산 (`src/engine/master-ops.ts`)**: 생성·수정·복제·삭제·적용(`applyMasterToPages`)·일괄/개별 잠금 해제(`overrideMasterFrameOnPage`/`overrideAllMasterFramesOnPage`, `allowMasterOverride === false` 차단)·분리(`detachMasterFrameOnPage`, `detachedMasterFrameIds`)·내용 유지 레이아웃 재적용(`reapplyMasterPreservingContent`)·Primary Flow 연결(`setMasterFramePrimaryFlow`/`connectPrimaryTextFlow`)·마스터 캔버스 뷰 변환(`buildMasterEditViewData`/`mergeMasterCanvasData`)을 제공한다.
+- **스프레드 대칭 여백·도련 (`src/engine/spread-facing.ts`)**: 물리 `paddingLeft/Right`, `bleedLeft/Right` 저장 구조를 유지한 채, `spreadPages === 1`(좌/우) ↔ `spreadPages >= 2`(안쪽/바깥쪽) 1:1 무손실 매핑, `resolveFacingSide`(2면 및 3면 이상 제본선 판정), 구조 연산·문서 설정 전환 시 `syncDocumentSpreadMargins`(마스터 상속 vs `marginOverridden` 로컬 보호), 다중 페이지·마스터 슬롯 규격 적용(`applyPageSpecToPages`/`applyPageSpecToMaster`), 삽입 착지 슬롯 계산(`resolveInsertedPageSlotPos`)을 제공한다.
