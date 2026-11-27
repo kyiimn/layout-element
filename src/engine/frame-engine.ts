@@ -98,8 +98,8 @@ export class FrameEngine {
    */
   private _transientSizeOverride: CrossPageSpanOverride | null = null;
 
-  /** 소유 면 전환 스팬의 논리 소유 면 foreign overlay (B-43 — overlayElements 소비용). */
-  private _spanForeignOverlays: FrameEngine[] = [];
+  /** 소유 면 전환 스팬의 논리 소유 면 foreign overlay (B-43 — overlayElements 소비용). null이면 정방향(물리 부모 기준). */
+  private _spanForeignOverlays: FrameEngine[] | null = null;
 
   /**
    * 크로스페이지 드래그 중 이 프레임이 소비자(consumer)일 때 사용할 오버랩 후보 뷰.
@@ -1123,8 +1123,8 @@ export class FrameEngine {
     const selfGen = this._generation;
     // B-43: 스팬 프레임이 논리 소유 면 foreign overlay(_spanForeignOverlays)를
     // 보유한 경우에만(역방향 제스처) 그걸 소비한다. 커밋 후 reparent로 소유 면 ==
-    // 물리 부모가 되면 _spanForeignOverlays가 비어, 물리 부모 기반(정방향)으로 폴백.
-    const isSpanReverse = this._crossPageSpan !== null && this._spanForeignOverlays.length > 0;
+    // 물리 부모가 되면 _spanForeignOverlays가 null이 되어, 물리 부모 기반(정방향)으로 폴백.
+    const isSpanReverse = this._crossPageSpan !== null && this._spanForeignOverlays !== null;
     // 소비자 채널은 "바깥 분기"(비걸침 프레임이 실제로 소유 면을 벗어난 경우) 전용 —
     // 커밋된 걸침(선언 `_data.crossPage`)·전환 중(스팬 프리뷰 `_crossPageSpan`) 프레임은
     // span 경로가 오버랩을 담당하므로 배제한다. 커서만 타 면에 올라간 프레임은 컨트롤러가
@@ -1134,7 +1134,7 @@ export class FrameEngine {
       && this._crossPageSpan === null;
     const rawSiblingFramees = (isSpanReverse || isTransientConsumer) ? [] : this._parent.childFrameEngines;
     const foreignFramees = isSpanReverse
-      ? this._spanForeignOverlays
+      ? this._spanForeignOverlays!
       : isTransientConsumer
         ? this._transientConsumerOverlays!
         : (this._parent.foreignOverlays ?? []);
@@ -1609,6 +1609,9 @@ export class FrameEngine {
   applyCrossPageSpan(span: CrossPageSpanOverride | null, ctx?: FrameBuildContext): boolean {
     if (spanOverrideEqual(this._crossPageSpan, span)) return false;
     this._crossPageSpan = span;
+    if (span === null) {
+      this._spanForeignOverlays = null;
+    }
     // `_transientSizeOverride`(비스팬 착지 크기)와의 상호 배타성 복원 — 비스팬 단일 면
     // 착지에서 transient가 남은 채 스팬으로 전환되면 `absWidth`/`absHeight`가 stale
     // 착지 크기를 반환해 오버랩 기하가 어긋난다(잔상).
@@ -1654,8 +1657,9 @@ export class FrameEngine {
    */
   applySpanForeignOverlays(overlays: readonly FrameEngine[]): boolean {
     const next = [...overlays];
-    const refChanged = next.length !== this._spanForeignOverlays.length
-      || next.some((o, i) => o !== this._spanForeignOverlays[i]);
+    const refChanged = this._spanForeignOverlays === null
+      || next.length !== this._spanForeignOverlays.length
+      || next.some((o, i) => o !== this._spanForeignOverlays![i]);
     this._spanForeignOverlays = next;
     if (refChanged) this._generation++;
     let changed = false;
@@ -1687,15 +1691,15 @@ export class FrameEngine {
    *
    * `applySpanForeignOverlays([])`는 텍스트에 **빈 목록**을 주입해 정방향
    * foreignOverlays를 잃게 하므로 사용하지 않는다 — 여기서는 `_spanForeignOverlays`를
-   * 비운 뒤(→ `isSpanReverse` false → `overlayElements`가 부모 foreignOverlays로
-   * 폴백) 그 결과를 재주입한다. 정방향 상태(`_spanForeignOverlays`가 이미 빈)면
+   * null로 비운 뒤(→ `isSpanReverse` false → `overlayElements`가 부모 foreignOverlays로
+   * 폴백) 그 결과를 재주입한다. 정방향 상태(`_spanForeignOverlays`가 이미 null)면
    * no-op이다.
    *
    * @returns 텍스트 자식 오버레이 문맥을 실제로 갱신했는지 여부
    */
   clearSpanForeignOverlays(): boolean {
-    if (this._spanForeignOverlays.length === 0) return false;
-    this._spanForeignOverlays = [];
+    if (this._spanForeignOverlays === null) return false;
+    this._spanForeignOverlays = null;
     this._generation++;
     let changed = false;
     for (const child of this._childEngines) {

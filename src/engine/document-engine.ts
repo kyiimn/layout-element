@@ -668,9 +668,11 @@ export class DocumentEngine {
     // 단 스팬 프레임은 `applyCrossPageSpan` override로 기하가 라이브(crossPageSpan 비어
     // 있지 않음)이므로 제외하지 않는다 — target으로 남아 타 면 foreign overlay를 받아야 한다.
     const ownedByIndex = new Map<number, FrameEngine[]>();
+    const physicalPageOf = new Map<FrameEngine, number>();
     for (let i = 0; i < pageEngines.length; i++) {
       for (const frame of pageEngines[i].childFrameEngines) {
         if (frame.data.id && draggedIds.has(frame.data.id) && !frame.crossPageSpan) continue;
+        physicalPageOf.set(frame, i);
         const owner = frame.crossPageSpan?.ownerPageIndex ?? i;
         let list = ownedByIndex.get(owner);
         if (!list) { list = []; ownedByIndex.set(owner, list); }
@@ -682,12 +684,23 @@ export class DocumentEngine {
       for (const targetEntry of row) {
         if (!pageEngines[targetEntry.pageIndex]) continue;
         for (const sourceEntry of row) {
-          if (sourceEntry.pageIndex === targetEntry.pageIndex) continue;
           if (!pageEngines[sourceEntry.pageIndex]) continue;
-          const sources = [
-            ...(ownedByIndex.get(sourceEntry.pageIndex) ?? []),
-            ...(transientByIndex.get(sourceEntry.pageIndex) ?? []),
-          ];
+          let sources: FrameEngine[];
+          if (sourceEntry.pageIndex === targetEntry.pageIndex) {
+            // 같은 논리 소유 면 내 쌍은 물리 멤버십이 이미 해당 면(childFrameEngines)인
+            // 프레임끼리는 형제 경로가 처리하므로 제외하되, 제스처 중 소유 면 전환으로
+            // 물리 부모 !== 논리 소유 면인 프레임은 아직 target 면 childFrameEngines에
+            // 없으므로 foreignOverlays(dx=0)로 주입해야 타깃 면 텍스트가 회피한다.
+            sources = (ownedByIndex.get(sourceEntry.pageIndex) ?? []).filter(
+              f => physicalPageOf.get(f) !== targetEntry.pageIndex,
+            );
+            if (sources.length === 0) continue;
+          } else {
+            sources = [
+              ...(ownedByIndex.get(sourceEntry.pageIndex) ?? []),
+              ...(transientByIndex.get(sourceEntry.pageIndex) ?? []),
+            ];
+          }
           for (const source of sources) {
             if (getOverlayWrapMode(source) === 'none') continue;
             // 숨김 프레임은 인쇄·회피 미참여 (ENGINE.md §16 V-4) — 타 면 오버레이도 동일.
@@ -745,7 +758,17 @@ export class DocumentEngine {
     const globalDraggedIds = new Set<string>();
     // 컨트롤러 등록분(transform 드래그 — reparent 등 transient 미포함 경로) 우선 합집합.
     for (const id of this._controllerDraggedIds) globalDraggedIds.add(id);
-    for (const pe of pageEngines) {
+    for (let peIndex = 0; peIndex < pageEngines.length; peIndex++) {
+      const pe = pageEngines[peIndex];
+      // 제스처 중 소유 면 전환된 스팬 프레임(ownerPageIndex !== 물리 부모 peIndex)은
+      // absRect가 새 논리 소유 면 좌표계이므로 물리 부모 면의 형제 오버랩에서 제외한다
+      // (물리 부모 면에는 아래 foreignPairs가 물리 부모 좌표계로 병진한 TransientOverlay를 주입).
+      for (const f of pe.childFrameEngines) {
+        const ownerIdx = f.crossPageSpan?.ownerPageIndex;
+        if (ownerIdx !== undefined && ownerIdx !== peIndex && f.data?.id) {
+          globalDraggedIds.add(f.data.id);
+        }
+      }
       for (const t of pe.transientOverlays as unknown as FrameEngine[]) {
         const id = t.data?.id;
         if (id) globalDraggedIds.add(id);

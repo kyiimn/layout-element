@@ -2786,6 +2786,9 @@ export class LayoutEditController {
       const deltaHeight = frame.height - prevHeight;
       this._applyMultiResize(frame, deltaLeft, deltaTop, deltaWidth, deltaHeight);
 
+      // 비걸침 리사이즈도 스팬 소유 면(건넌 면)의 foreign 오버랩을 실시간 갱신한다.
+      this._refreshForeignOverlayDuringDrag(frame);
+
       // 리사이즈로 프레임 위치/크기가 바뀌면 스레드 연결선이 실시간 추종하도록 갱신한다.
       this._manager.refreshThreadConnectors();
       this._updateDragPageSpanFromFrame(frame);
@@ -2868,6 +2871,7 @@ export class LayoutEditController {
     const deltaWidth = applied.width - prevWidth;
     const deltaHeight = applied.height - prevHeight;
     this._applyMultiResize(applied, deltaLeft, deltaTop, deltaWidth, deltaHeight);
+    if (!spanSize) this._refreshForeignOverlayDuringDrag(applied);
 
     this._manager._dispatchLayoutResize(
       applied,
@@ -4213,13 +4217,15 @@ export class LayoutEditController {
     const engine = frame.engine;
     if (!engine) return;
     if (engine.applyCrossPageSpan(override)) {
-      // B-43: foreign 주입을 DOM 레이아웃 이후에 실행한다. refreshCrossPageLayout의
-      // text-frame._layoutStructure가 overlayEngines를 물리 부모(원래 면) 기준으로
-      // 재파생해 덮어쓰므로, 소유 면 전환 중에는 foreign overlay가 소실된다. 엔진
-      // 측 foreign 주입(_syncSpanForeignOverlays → applySpanForeignOverlays)이
-      // 최종 승리하도록 뒤에 배치한다.
-      frame.refreshCrossPageLayout();
+      // foreign overlay 및 소유 면 형제 오버랩을 먼저 재계산하여, 뒤이어 실행되는
+      // refreshCrossPageLayout(text-frame._layoutStructure → overlayElements)이
+      // 정방향(foreignOverlays)·역방향(_spanForeignOverlays) 모두 최신 오버레이를
+      // 소비하도록 하고, 영향 면(소유 면 + 타 면) 문단 DOM도 즉시 재렌더한다.
       this._refreshForeignOverlayPreview(frame);
+      frame.refreshCrossPageLayout();
+      for (const tf of frame.querySelectorAll<LayoutTextFrameElement>('x-layout-text-frame')) {
+        tf.flushRender();
+      }
     }
   }
 
@@ -4245,8 +4251,28 @@ export class LayoutEditController {
   }
 
   private _refreshForeignOverlayPreview(frame: LayoutFrameElement): void {
-    const docEl = frame.closest('x-layout-document') as (HTMLElement & { engine?: DocumentEngine }) | null;
-    docEl?.engine?.refreshForeignOverlayPreview();
+    const docEl = frame.closest('x-layout-document') as
+      | (HTMLElement & { engine?: DocumentEngine; items?: LayoutPageElement[] })
+      | null;
+    const engine = docEl?.engine;
+    if (!engine || !engine.crossPageSpan || !docEl) return;
+    const changedPages = new Set(engine.refreshForeignOverlayPreview());
+    // 스팬 프리뷰(applyCrossPageSpan)는 frame.left/top/width/height setter를 타지 않으므로
+    // 물리 부모(소유 면)의 형제 문단도 오버랩 문맥을 강제 갱신하고 재렌더 대상에 합류시킨다.
+    const hostPageEl = frame.closest('x-layout-page') as LayoutPageElement | null;
+    const hostPageEngine = hostPageEl?.engine;
+    if (hostPageEngine && !changedPages.has(hostPageEngine)) {
+      hostPageEngine.refreshOverlaysAfterCrossPage();
+      changedPages.add(hostPageEngine);
+    }
+    for (const pageEl of docEl.items ?? []) {
+      const pageEngine = pageEl.engine;
+      if (!pageEngine || !changedPages.has(pageEngine)) continue;
+      for (const tf of pageEl.querySelectorAll<LayoutTextFrameElement>('x-layout-text-frame')) {
+        if (frame.contains(tf)) continue;
+        tf.renderForDrag();
+      }
+    }
   }
 
   /**
