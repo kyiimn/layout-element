@@ -2,16 +2,15 @@ import { Z_INDEX_MAX_LAYOUT, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER } from "@/cons
 import { FramePosition } from "@/types";
 import { LayoutFrameElement } from "@/components/layout/frame.element";
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
-import { LayoutImageElement } from "@/components/layout/image.element";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
-import { cloneFrameDataWithNewIds, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid, mmToColumns, mmToColumnsCeil, clampLockupDelta } from "@/utils";
+import { cloneFrameDataWithNewIds, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid, clampLockupDelta } from "@/utils";
 import { EditManager } from "./edit-manager";
-import { TransientOverlay, inverseRotateDelta, rotateDelta, anchorDelta, staticLandingSizeMm, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage, declaredRenderRectOf, clampSpanMoveToRow, buildReparentedLockupDocument } from "@/engine";
+import { TransientOverlay, inverseRotateDelta, rotateDelta, staticLandingSizeMm, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage, declaredRenderRectOf, clampSpanMoveToRow, buildReparentedLockupDocument } from "@/engine";
 import { resolveSpanDocHost, buildSpanRowContext, spanRowDocMeta, spanRowPagesData } from "./span-edit-context";
 import type { SpanRowCtx } from "./span-edit-context";
-import type { FrameEngine, AbsRect, ImageEngine, CrossPageSpanOverride, DocumentEngine } from "@/engine";
+import type { FrameEngine, AbsRect, ImageEngine, CrossPageSpanOverride, DocumentEngine, PageEngine } from "@/engine";
 import type { FrameData } from "@/types/layout/frame.type";
 import type { DocumentData } from "@/types";
 import type { TableCellSelection, CellCoord } from "@/types";
@@ -21,7 +20,9 @@ import {
   snapAbsoluteResize,
   snapRotatedAbsoluteResize,
 } from "./snap-engine";
+import type { ActiveSmartGuide } from "./snap-engine";
 import { collectContainerSnapCandidates, getMountedPages, type ContainerSnapContext } from "./snap-context";
+import { computeMoveGeometry, computeResizeGeometry, resolveAxisLock } from "./frame-geometry-strategy";
 
 /**
  * Alt+드래그 복제 데이터에서 lockup 소속 정보를 재귀적으로 제거한다.
@@ -40,6 +41,31 @@ const stripLockupIds = (frame: FrameData): FrameData => {
     rest.children = frame.children.map(stripLockupIds);
   }
   return rest;
+};
+
+/** `_syncGestureOverlapPreview`의 호출 의도 옵션. */
+type GestureOverlapSyncOptions = {
+  /**
+   * 스팬 프리뷰(applyCrossPageSpan)처럼 frame setter 경로를 타지 않을 때
+   * 물리 부모(호스트) 페이지의 형제 문단 오버랩도 강제 갱신·재렌더할지 여부.
+   * 기본값: false
+   */
+  includeHostPage?: boolean;
+  /**
+   * 물리 부모(호스트) 페이지 요소. `includeHostPage`가 true일 때 명시적으로 전달한다.
+   * 생략하면 `skipFrame?.closest('x-layout-page')`로 유도한다.
+   */
+  hostPageEl?: LayoutPageElement | null;
+  /**
+   * 대상 프레임 자신 하위의 x-layout-text-frame을 renderForDrag 대상에서 제외할지 여부.
+   * applySpanContentPreview 직후 flushRender()가 별도로 실행되는 경우 중복 렌더 방지용.
+   */
+  skipFrame?: LayoutFrameElement;
+  /**
+   * 동일 페이지 형제 중 지정된 문단 집합도 renderForDrag로 함께 갱신할 때 전달한다.
+   * (Phase 2에서 단일 면 동기화까지 흡수할 때 재사용)
+   */
+  extraTextFrames?: ReadonlySet<LayoutTextFrameElement>;
 };
 
 /**
@@ -90,8 +116,6 @@ interface FrameDragState {
   lastClientY: number;
   /** requestAnimationFrame ID. 중복 rAF 스케줄링을 방지하기 위해 null 체크 */
   rafId: number | null;
-  /** 드래그 시작 시 미리 수집된 영향받는 단락 집합. 드래그 종료 시 일괄 재렌더링에 사용 */
-  affectedTextFrames: Set<LayoutTextFrameElement> | null;
   /**
    * reparent 모드에서 부모 밖으로 나간 시점의 상태.
    * 부모 안에서는 frame.left/top으로 이동하고, 부모 밖으로 나가면
@@ -169,8 +193,6 @@ interface FrameResizeState {
   lastClientY: number;
   /** requestAnimationFrame ID */
   rafId: number | null;
-  /** 리사이즈 시작 시 미리 수집된 영향받는 단락 집합 */
-  affectedTextFrames: Set<LayoutTextFrameElement> | null;
   /**
    * 최신 mousemove 이벤트의 Shift 키 누름 상태.
    * `true`이면 코너 핸들 리사이즈 시 가로세로 비율을 유지(비례 제한)한다.
@@ -204,7 +226,6 @@ function createDragState(): FrameDragState {
     lastClientX: 0,
     lastClientY: 0,
     rafId: null,
-    affectedTextFrames: null,
     reparentOutside: null,
     shiftKey: false,
     lockAxis: null,
@@ -233,7 +254,6 @@ function createResizeState(): FrameResizeState {
     lastClientX: 0,
     lastClientY: 0,
     rafId: null,
-    affectedTextFrames: null,
     shiftKey: false,
     spanStartOverride: null,
   };
@@ -874,16 +894,13 @@ export class LayoutEditController {
     // EditManager에 드래그 시작을 알리고, 다중 선택된 frame들을 드래그 대상으로 설정
     manager._startLayoutDrag();
     this._lockupDragUnits = this._captureLockupDragUnits(frame);
-    // 시작 시점의 frame 부모 좌표계 AABB를 캡처하여 _collectAffectedTextFrames의
-    // AABB union 비교에 사용한다. move 모드에서 이동 전/후 위치와 교차하는
-    // 형제 frame만 재렌더링 대상이 된다.
-    const startRect = this._getRectInParent(frame);
-    state.affectedTextFrames = this._collectAffectedTextFrames(frame, startRect);
 
-    // 다중 선택된 모든 frame의 시작 위치를 각각의 FrameDragState에 기록.
+    // 다중 선택된 모든 frame(및 lockup 멤버 전체)의 시작 위치를 각각의 FrameDragState에 기록.
     // 이 값들은 _onMouseMove에서 각 frame를 독립적으로 이동시킬 때 사용된다.
-    const dragTargets = manager._getDragTargets();
-    for (const target of dragTargets) {
+    this._activeLockupDrag = state.lockupUid
+      ? this._captureLockupDrag(frame, state.lockupUid)
+      : null;
+    for (const target of this._getAllActiveDragFrames(frame)) {
       if (target === frame) continue;
       const targetState = this._getOrCreateDragState(target);
       // 다중 선택 대상의 시작 상자·마우스 시작점도 캡처한다 — 프리뷰 파생이 활성
@@ -901,12 +918,9 @@ export class LayoutEditController {
       targetState.originalWidth = target.width;
       targetState.originalHeight = target.height;
       targetState.originalPosition = target.position;
-      target.startDragTracking();
+      target.startDragTracking({ externalRerender: true });
     }
-    this._activeLockupDrag = state.lockupUid
-      ? this._captureLockupDrag(frame, state.lockupUid)
-      : null;
-    frame.startDragTracking();
+    frame.startDragTracking({ externalRerender: true });
     // 히트 테스트 억제는 드래그 시작이 아니라 frame이 부모 밖으로 나간
     // 시점(_applyReparentDragMove outside 분기)에만 건다 — 시작 시점에 걸면
     // mouseup/click의 브라우저 히트 타깃이 페이지로 리타깃되어 더블클릭 기반
@@ -1096,8 +1110,18 @@ export class LayoutEditController {
       // 열거에서 제외한다 — cross-page transient 파생만으로는 reparent가 누락됐다(잔상).
       this._syncControllerDraggedIds(frame, dragTargets);
 
-      // 비걸침 드래그도 스팬 소유 면(건넌 면)의 foreign 오버랩을 실시간 갱신한다.
-      this._refreshForeignOverlayDuringDrag(frame);
+      // 단일 rAF 동기화: 활성·다중 선택·lockup 멤버 중 비걸침(non-span) 프레임이 하나라도
+      // 있으면 같은 페이지 형제 문단 + 타 면 foreign 문단을 함께 renderForDrag한다.
+      // 이미 걸침인 프레임은 `_applySpanContentPreview` → `_syncGestureOverlapPreview(includeHostPage)`가
+      // 소유 면 + 타 면을 렌더하므로 제외하고, 비걸침 대상(혼합 선택의 동반 단일 면 프레임·
+      // lockup 멤버 포함)만 수집해 중복 호출 없이 누락을 막는다.
+      const nonSpanTargets = this._getAllActiveDragFrames(frame).filter(
+        (target) => !target.engine?.crossPageSpan,
+      );
+      if (nonSpanTargets.length > 0) {
+        const extraTextFrames = this._collectDragOverlapTextFrames(nonSpanTargets);
+        this._syncGestureOverlapPreview(this._resolveDocHost(frame), { extraTextFrames });
+      }
 
       // 드래그로 프레임 위치가 바뀌면 스레드 연결선이 실시간 추종하도록 갱신한다.
       this._manager.refreshThreadConnectors();
@@ -1477,15 +1501,8 @@ export class LayoutEditController {
     deltaMmX = rotated.dx;
     deltaMmY = rotated.dy;
 
-    let dxMm = deltaMmX;
-    let dyMm = deltaMmY;
-    if (state.shiftKey) {
-      if (state.lockAxis === null && (Math.abs(deltaMmX) >= 1 || Math.abs(deltaMmY) >= 1)) {
-        state.lockAxis = Math.abs(deltaMmX) >= Math.abs(deltaMmY) ? 'x' : 'y';
-      }
-      if (state.lockAxis === 'x') dyMm = 0;
-      else if (state.lockAxis === 'y') dxMm = 0;
-    }
+    const { dxMm, dyMm, nextLockAxis } = resolveAxisLock(deltaMmX, deltaMmY, state.shiftKey, state.lockAxis);
+    state.lockAxis = nextLockAxis;
 
     if (snapMember.position === 'static') {
       const parentModel = snapMember.parentModel;
@@ -2107,9 +2124,6 @@ export class LayoutEditController {
       state.rafId = null;
     }
     state.isDragging = false;
-
-    // 드래그 중 보류된 단락 재렌더링을 즉시 실행 (텍스트 회피 최종 적용)
-    this._flushRerenderAffectedTextFrames(frame, state);
     frame.style.cursor = this._isFrameEditable(frame) ? 'grab' : '';
 
     const manager = this._manager;
@@ -2117,6 +2131,12 @@ export class LayoutEditController {
     // 드래그 이동이 없었으면 (임계값 미충족 = 단순 클릭)
     if (!state.dragMoved) {
       applyHostTransform(frame, {});
+      // 단순 클릭에서도 드래그 추적을 해제한다 — externalRerender 플래그가 잔류하면
+      // 이후 인스펙터 등에서 frame.left/top/width/height를 직접 변경해도 재렌더가
+      // 생략되는 회귀가 생긴다.
+      for (const target of this._getAllActiveDragFrames(frame)) {
+        target.flushDragRerender();
+      }
       // 단순 클릭 시에는 선택 상태를 갱신한다. mousedown에서 _startDrag가
       // 미선택 frame에 대해 selectLayout을 이미 호출했을 수 있으므로, mouseup에서는
       // 그 결과를 덮어쓰지 않도록 wasSelectedOnMouseDown 플래그로 분기한다.
@@ -2197,7 +2217,7 @@ export class LayoutEditController {
       // 드롭 순간 깜빡인다. 임시 오버레이는 곧 드롭될 프레임이므로, 실제 프레임 배치
       // 후 해제하면 재래핑이 1회로 수렴해 부드럽게 전환된다.
       this._clearTransientOverlay();
-      for (const target of dragTargets) {
+      for (const target of this._getAllActiveDragFrames(frame)) {
         target.flushDragRerender();
         const targetState = this._dragStates.get(target);
         if (targetState) targetState.reparentOutside = null;
@@ -2213,7 +2233,7 @@ export class LayoutEditController {
     // 드롭 커밋 후 foreign overlay를 재계산한다 — 리파렌트(옆 페이지 이동)는
     // 페이지 로컬 layout만 유발하고 `document.layout()`을 트리거하지 않으므로,
     // 커밋 기하로 재열거하지 않으면 이동한 이미지의 이전 위치 회피(잔상)가 남는다.
-    this._refreshForeignOverlays(docEl);
+    this._syncGestureOverlapPreview(docEl);
   }
 
   /**
@@ -2586,6 +2606,7 @@ export class LayoutEditController {
     this._clearSnapCacheAndGuides();
 
     const manager = this._manager;
+    const allDragFrames = this._getAllActiveDragFrames(frame);
     const lockupDrag = this._activeLockupDrag;
     if (lockupDrag) {
       for (const member of lockupDrag.members) {
@@ -2597,9 +2618,9 @@ export class LayoutEditController {
         member.flushDragRerender();
         manager._dispatchLayoutMove(member, start.left, start.top, start.left, start.top, true);
       }
-      // 혼합 선택: 앵커 lockup만 복원하면 동반 유닛·비멤버가 드래그 중 좌표에
-      // 남는다. 모든 드래그 대상의 시작 상태를 복원하고 취소를 통지한다.
-      for (const target of manager._getDragTargets()) {
+      // 혼합 선택: 앵커 lockup만 복원하면 동반 유닛(_lockupDragUnits) 멤버·비멤버가
+      // 드래그 중 좌표에 남는다. 모든 참여 드래그 프레임의 시작 상태를 복원하고 취소를 통지한다.
+      for (const target of allDragFrames) {
         if (lockupDrag.members.includes(target)) continue;
         const targetState = this._getOrCreateDragState(target);
         this._restoreFrameToDragStart(target, targetState);
@@ -2611,9 +2632,8 @@ export class LayoutEditController {
           true,
         );
       }
-      this._flushRerenderAffectedTextFrames(frame, state);
       frame.flushDragRerender();
-      this._refreshForeignOverlays(docEl);
+      this._syncGestureOverlapPreview(docEl);
       state.reparentOutside = null;
       manager._endLayoutDrag();
       this._activeDragFrame = null;
@@ -2631,8 +2651,8 @@ export class LayoutEditController {
       manager._dispatchLayoutMove(frame, state.originalLeft, state.originalTop, state.originalLeft, state.originalTop, true);
     }
 
-    // 다중 선택된 다른 frame들도 원래 위치로 복원
-    for (const target of dragTargets) {
+    // 다중 선택된 다른 frame들(동반 lockup 유닛 멤버 포함)도 원래 위치로 복원
+    for (const target of allDragFrames) {
       if (target === frame) continue;
       const targetState = this._getOrCreateDragState(target);
       this._restoreFrameToDragStart(target, targetState);
@@ -2645,9 +2665,8 @@ export class LayoutEditController {
       );
     }
     // 좌표·스팬·트랜지언트 오버레이 복원 후 영향받는 단락 및 foreign overlay를 일괄 재렌더
-    this._flushRerenderAffectedTextFrames(frame, state);
     frame.flushDragRerender();
-    this._refreshForeignOverlays(docEl);
+    this._syncGestureOverlapPreview(docEl);
     state.reparentOutside = null;
 
     manager._endLayoutDrag();
@@ -2711,11 +2730,17 @@ export class LayoutEditController {
     state.lastClientY = event.clientY;
 
     manager._startLayoutResize();
-    frame.startDragTracking();
-    // 시작 시점의 frame 부모 좌표계 AABB를 캡처한다. 리사이즈도 move 모드와 동일하게
-    // AABB union으로 형제 frame 필터링이 가능하다 (resize는 frame의 width/height 변경).
-    const startRect = this._getRectInParent(frame);
-    state.affectedTextFrames = this._collectAffectedTextFrames(frame, startRect);
+    for (const target of this._getResizeTargets(frame)) {
+      if (target !== frame) {
+        const targetState = this._getOrCreateResizeState(target);
+        targetState.startLeft = target.left;
+        targetState.startTop = target.top;
+        targetState.startWidth = target.width;
+        targetState.startHeight = target.height;
+        targetState.spanStartOverride = target.engine?.crossPageSpan ?? null;
+      }
+      target.startDragTracking({ externalRerender: true });
+    }
 
     this._activeResizeFrame = frame;
     document.addEventListener('mousemove', this._onResizeMouseMove);
@@ -2767,29 +2792,28 @@ export class LayoutEditController {
         // B-36 텍스트 리플로우: 스팬 텍스트를 예정 기하로 재래핑해 비걸침과
         // 동등한 실시간 콘텐츠 프리뷰를 보인다(단일 스팬 타깃, doc.layout 0회).
         this._applySpanContentPreview(frame, spanPreview.override);
-        return;
+      } else {
+        this._clearSpanInline(frame);
+        this._applySpanContentPreview(frame, state.spanStartOverride);
+        const { left, top, width, height } = this._computeNewSize(frame, state, dx, dy);
+        const prevLeft = frame.left;
+        const prevTop = frame.top;
+        const prevWidth = frame.width;
+        const prevHeight = frame.height;
+        if (left !== frame.left) frame.left = left;
+        if (top !== frame.top) frame.top = top;
+        if (width !== frame.width) frame.width = width;
+        if (height !== frame.height) frame.height = height;
+        const deltaLeft = frame.left - prevLeft;
+        const deltaTop = frame.top - prevTop;
+        const deltaWidth = frame.width - prevWidth;
+        const deltaHeight = frame.height - prevHeight;
+        this._applyMultiResize(frame, deltaLeft, deltaTop, deltaWidth, deltaHeight);
+        const extraTextFrames = this._collectDragOverlapTextFrames(this._getResizeTargets(frame));
+        this._syncGestureOverlapPreview(this._resolveDocHost(frame), { extraTextFrames });
       }
-      this._clearSpanInline(frame);
-      this._applySpanContentPreview(frame, state.spanStartOverride);
-      const { left, top, width, height } = this._computeNewSize(frame, state, dx, dy);
-      const prevLeft = frame.left;
-      const prevTop = frame.top;
-      const prevWidth = frame.width;
-      const prevHeight = frame.height;
-      if (left !== frame.left) frame.left = left;
-      if (top !== frame.top) frame.top = top;
-      if (width !== frame.width) frame.width = width;
-      if (height !== frame.height) frame.height = height;
-      const deltaLeft = frame.left - prevLeft;
-      const deltaTop = frame.top - prevTop;
-      const deltaWidth = frame.width - prevWidth;
-      const deltaHeight = frame.height - prevHeight;
-      this._applyMultiResize(frame, deltaLeft, deltaTop, deltaWidth, deltaHeight);
 
-      // 비걸침 리사이즈도 스팬 소유 면(건넌 면)의 foreign 오버랩을 실시간 갱신한다.
-      this._refreshForeignOverlayDuringDrag(frame);
-
-      // 리사이즈로 프레임 위치/크기가 바뀌면 스레드 연결선이 실시간 추종하도록 갱신한다.
+      // 걸침/비걸침, static/absolute 공통 후처리
       this._manager.refreshThreadConnectors();
       this._updateDragPageSpanFromFrame(frame);
     });
@@ -2830,9 +2854,10 @@ export class LayoutEditController {
     this._clearSpanInline(frame);
     this._clearSnapCacheAndGuides();
 
-    // 리사이즈 중 보류된 단락 재렌더링을 즉시 실행
-    this._flushRerenderAffectedTextFrames(frame, state);
-    frame.flushDragRerender();
+    // 리사이즈 중 보류된 단락 재렌더링을 즉시 실행 (활성 + 다중 선택 대상 전체)
+    for (const target of this._getResizeTargets(frame)) {
+      target.flushDragRerender();
+    }
     this._manager._endLayoutResize();
 
     // 리사이즈 이동이 없었으면 (임계값 미충족 = 단순 클릭)
@@ -2871,7 +2896,7 @@ export class LayoutEditController {
     const deltaWidth = applied.width - prevWidth;
     const deltaHeight = applied.height - prevHeight;
     this._applyMultiResize(applied, deltaLeft, deltaTop, deltaWidth, deltaHeight);
-    if (!spanSize) this._refreshForeignOverlayDuringDrag(applied);
+    if (!spanSize) this._syncGestureOverlapPreview(this._resolveDocHost(applied));
 
     this._manager._dispatchLayoutResize(
       applied,
@@ -2924,15 +2949,21 @@ export class LayoutEditController {
     this._manager._endLayoutResize();
     this._clearSnapCacheAndGuides();
 
-    // 원래 크기로 복원
-    if (frame.left !== state.startLeft) frame.left = state.startLeft;
-    if (frame.top !== state.startTop) frame.top = state.startTop;
-    if (frame.width !== state.startWidth) frame.width = state.startWidth;
-    if (frame.height !== state.startHeight) frame.height = state.startHeight;
-    // 크기·스팬 복원 후 영향받는 단락 및 foreign overlay를 일괄 재렌더
-    this._flushRerenderAffectedTextFrames(frame, state);
-    frame.flushDragRerender();
-    this._refreshForeignOverlays(docEl);
+    // 원래 크기로 복원 (활성 frame + 다중 선택 리사이즈 대상 전체)
+    const resizeTargets = this._getResizeTargets(frame);
+    for (const target of resizeTargets) {
+      const targetState = target === frame ? state : this._resizeStates.get(target);
+      if (!targetState) continue;
+      if (target.left !== targetState.startLeft) target.left = targetState.startLeft;
+      if (target.top !== targetState.startTop) target.top = targetState.startTop;
+      if (target.width !== targetState.startWidth) target.width = targetState.startWidth;
+      if (target.height !== targetState.startHeight) target.height = targetState.startHeight;
+    }
+    // 크기·스팬 복원 후 영향받는 단락 및 foreign overlay를 일괄 재렌더 (활성 + 다중 선택 대상 전체)
+    for (const target of resizeTargets) {
+      target.flushDragRerender();
+    }
+    this._syncGestureOverlapPreview(docEl);
 
     this._manager._dispatchLayoutResize(
       frame,
@@ -2991,145 +3022,44 @@ export class LayoutEditController {
     deltaMmY = rotated.dy;
 
     const isPageChild = frame.parentElement?.type === 'page';
-
-    if (frame.position === 'absolute') {
-      // Shift 누름 시 주축(수평/수직) 제한. 축은 첫 유의미 이동 시 한 번 결정되어
-      // 드래그 종료 시까지 유지된다 (사용자 의도치 않은 축 전환 방지).
-      let dxMm = deltaMmX;
-      let dyMm = deltaMmY;
-      if (state?.shiftKey) {
-        if (state.lockAxis === null) {
-          if (Math.abs(deltaMmX) >= 1 || Math.abs(deltaMmY) >= 1) {
-            state.lockAxis = Math.abs(deltaMmX) >= Math.abs(deltaMmY) ? 'x' : 'y';
-          }
-        }
-        if (state.lockAxis === 'x') dyMm = 0;
-        else if (state.lockAxis === 'y') dxMm = 0;
-      }
-      // 문서 직계 자식 absolute 요소는 편집 영역 밖으로 자유롭게 이동 가능
-      if (isPageChild) {
-        const raw = { left: sLeft + dxMm, top: sTop + dyMm };
-        if (!manager.snapEnabled) {
-          this._manager.clearSmartGuides();
-          return raw;
-        }
-        return this._snapAbsoluteMoveForFrame(
-          frame,
-          raw.left,
-          raw.top,
-          width,
-          height,
-          manager.screenPxToMm(SNAP_THRESHOLD_PX),
-          !!sizeOverride,
-        );
-      }
-
-      // parentWidth/parentHeight는 editableWidth/editableHeight로부터 온 값으로
-      // 이미 부모의 padding이 차감되어 있다. 따라서 padding을 다시 빼면 이중 차감이 된다.
-      // absolute frame는 mm 단위로 자유롭게 이동하므로 부모의 실제 콘텐츠 영역 하단까지
-      // 이동할 수 있어야 한다. editableHeight는 lineHeight 배수로 버림되어 있어
-      // 부모 하단이 라인 중간에 걸친 경우 editableHeight보다 더 아래로 갈 수 없었다.
-      // parentModel.contentHeight(= height - paddingTop - paddingBottom)를 사용하여
-      // 부모의 실제 하단까지 이동할 수 있도록 한다.
-      const parentModel = frame.parentModel ?? null;
-      // 회전 프레임 클램프 (EDITING_LAYOUT.md § 9.1.4): static 클램프는 스켈레톤(로컬) 그대로 —
-      // RULES §1.8 원칙 유지. absolute 드래그 클램프는 회전 AABB가 부모를 벗어나는
-      // 것을 방지해야 한다(page-mount footprint/가상화 히스테리시스/인쇄 블리드) —
-      // 스켈레톤 rect 대비 쿼드 AABB의 오버행(확장분)만큼 max를 넓히고 min을
-      // 좁힌다. 스켈레톤 기준 오버행은 중심 기준 대칭(중심 회전)이므로 확장분/2.
-      let overhangW = 0;
-      let overhangH = 0;
-      if (frame.rotation !== undefined && frame.engine) {
-        const aabb = frame.engine.rotatedAabbOf();
-        overhangW = Math.max(0, aabb.absWidth - frame.absWidth);
-        overhangH = Math.max(0, aabb.absHeight - frame.absHeight);
-      }
-      const maxLeft = Math.max(0, (frame.inheritStyle?.parentWidth || 0) - width + overhangW / 2);
-      const maxTop = parentModel
-        ? Math.max(0, parentModel.contentHeight - height + overhangH / 2)
-        : Math.max(0, (frame.inheritStyle?.parentHeight || 0) - height + overhangH / 2);
-      const clamped = {
-        left: Math.max(0, Math.min(maxLeft, sLeft + dxMm)),
-        top: Math.max(0, Math.min(maxTop, sTop + dyMm)),
-      };
-      if (!manager.snapEnabled) {
-        this._manager.clearSmartGuides();
-        return clamped;
-      }
-      const snapped = this._snapAbsoluteMoveForFrame(
-        frame,
-        clamped.left,
-        clamped.top,
-        width,
-        height,
-        manager.screenPxToMm(SNAP_THRESHOLD_PX),
-        !!sizeOverride,
-      );
-      // 스냅 후에도 부모 경계를 벗어나지 않도록 재클램핑
-      return {
-        left: Math.max(0, Math.min(maxLeft, snapped.left)),
-        top: Math.max(0, Math.min(maxTop, snapped.top)),
-      };
+    const parentModel = frame.parentModel ?? null;
+    let overhangW = 0;
+    let overhangH = 0;
+    if (frame.rotation !== undefined && frame.engine) {
+      const aabb = frame.engine.rotatedAabbOf();
+      overhangW = Math.max(0, aabb.absWidth - frame.absWidth);
+      overhangH = Math.max(0, aabb.absHeight - frame.absHeight);
     }
 
-    // static 모드: 컬럼/라인 스냅 적용
-    const parentModel = frame.parentModel;
-    if (!parentModel) {
-      return { left: sLeft, top: sTop };
+    const thresholdMm = manager.screenPxToMm(SNAP_THRESHOLD_PX);
+    const result = computeMoveGeometry({
+      position: frame.position,
+      isPageChild,
+      startLeft: sLeft,
+      startTop: sTop,
+      width,
+      height,
+      deltaMmX,
+      deltaMmY,
+      shiftKey: !!state?.shiftKey,
+      lockAxis: state?.lockAxis ?? null,
+      snapEnabled: manager.snapEnabled,
+      thresholdMm,
+      parentWidthMm: frame.inheritStyle?.parentWidth || 0,
+      parentHeightMm: frame.inheritStyle?.parentHeight || 0,
+      overhangW,
+      overhangH,
+      parentModel,
+      snapMove: (l, t, w, h, th) => this._snapAbsoluteMoveForFrame(frame, l, t, w, h, th, !!sizeOverride),
+    });
+
+    if (state) state.lockAxis = result.nextLockAxis;
+    if (result.clearGuides) {
+      this._manager.clearSmartGuides();
+    } else if (result.guides !== null) {
+      this._getSnapContext(frame)?.pageEl?.setSmartGuides(result.guides);
     }
-
-    const { columnCoords, lineHeight, columnCount, fontSize } = parentModel;
-    const editableTextHeight = parentModel.editableTextHeight;
-    const startX = columnCoords[sLeft].x1;
-    const startY = columnCoords[sLeft].y1 + lineHeight * sTop;
-
-    // Shift 누름 시 주축(수평/수직) 제한. 축은 첫 유의미 이동 시 한 번 결정되어
-    // 드래그 종료 시까지 유지된다.
-    let dxMm = deltaMmX;
-    let dyMm = deltaMmY;
-    if (state?.shiftKey) {
-      if (state.lockAxis === null) {
-        if (Math.abs(deltaMmX) >= 1 || Math.abs(deltaMmY) >= 1) {
-          state.lockAxis = Math.abs(deltaMmX) >= Math.abs(deltaMmY) ? 'x' : 'y';
-        }
-      }
-      if (state.lockAxis === 'x') dyMm = 0;
-      else if (state.lockAxis === 'y') dxMm = 0;
-    }
-    const newLeftMm = startX + dxMm;
-    const newTopMm = startY + dyMm;
-
-    // static frame 렌더링 원칙: 프레임 높이 N라인 = (N-1)*lineHeight + fontSize.
-    // 즉, 마지막 라인의 line gap(= lineHeight - fontSize)은 렌더링에서 제외된다.
-    // 드래그 클램핑도 이 원칙을 따라야 한다:
-    //   (top + height - 1) * lineHeight + fontSize ≤ editableTextHeight
-    //   top ≤ (editableTextHeight - fontSize) / lineHeight - height + 1
-    const maxTop = Math.max(0, Math.floor((editableTextHeight - fontSize) / lineHeight) - height + 1);
-
-    if (!manager.snapEnabled) {
-      // 스냅 비활성화: 컬럼/라인을 정수로 반올림하되 자유 배치
-      const avgColWidth = parentModel.editableWidth / parentModel.columnCount;
-      const freeLeft = Math.max(0, Math.min(columnCount - width, Math.round((newLeftMm - columnCoords[0]!.x1) / avgColWidth)));
-      const freeTop = Math.max(0, Math.min(maxTop, Math.round((newTopMm - columnCoords[freeLeft]!.y1) / lineHeight)));
-      return { left: freeLeft, top: freeTop };
-    }
-
-    // 가장 가까운 컬럼 인덱스 찾기 (스냅)
-    let newLeft = 0;
-    let minDist = Infinity;
-    for (let i = 0; i <= columnCount - width; i++) {
-      const dist = Math.abs(newLeftMm - columnCoords[i]!.x1);
-      if (dist < minDist) {
-        minDist = dist;
-        newLeft = i;
-      }
-    }
-    newLeft = Math.max(0, Math.min(columnCount - width, newLeft));
-
-    // 세로 라인 스냅 및 클램핑
-    const newTop = Math.max(0, Math.min(maxTop, Math.round((newTopMm - columnCoords[newLeft]!.y1) / lineHeight)));
-
-    return { left: newLeft, top: newTop };
+    return { left: result.left, top: result.top };
   }
 
   private _clearSnapCacheAndGuides(): void {
@@ -3233,9 +3163,9 @@ export class LayoutEditController {
     height: number,
     thresholdMm: number,
     isUnionOverride: boolean,
-  ): { left: number; top: number } {
+  ): { left: number; top: number; guides: ActiveSmartGuide[] | null } {
     const ctx = this._getSnapContext(frame);
-    if (!ctx) return { left, top };
+    if (!ctx) return { left, top, guides: null };
 
     if (!isUnionOverride && (frame.rotation ?? 0) !== 0 && frame.engine) {
       const aabb = frame.engine.rotatedAabbOf();
@@ -3248,10 +3178,10 @@ export class LayoutEditController {
         height: height + overhangH,
       };
       const snapped = snapAbsoluteMove(aabbRect, ctx.candidates, thresholdMm, ctx.parentOffsetInPage);
-      ctx.pageEl?.setSmartGuides(snapped.activeGuides);
       return {
         left: left + (snapped.left - aabbRect.left),
         top: top + (snapped.top - aabbRect.top),
+        guides: snapped.activeGuides,
       };
     }
 
@@ -3261,8 +3191,7 @@ export class LayoutEditController {
       thresholdMm,
       ctx.parentOffsetInPage,
     );
-    ctx.pageEl?.setSmartGuides(snapped.activeGuides);
-    return { left: snapped.left, top: snapped.top };
+    return { left: snapped.left, top: snapped.top, guides: snapped.activeGuides };
   }
 
   private _computeMultiSelectUnionSnapDelta(
@@ -3330,9 +3259,9 @@ export class LayoutEditController {
       maxRight: number;
       maxBottom: number;
     },
-  ): { left: number; top: number; width: number; height: number } {
+  ): { left: number; top: number; width: number; height: number; guides: ActiveSmartGuide[] | null } {
     const ctx = this._getSnapContext(frame);
-    if (!ctx) return currentRect;
+    if (!ctx) return { ...currentRect, guides: null };
 
     const rotation = frame.rotation ?? 0;
     if (rotation !== 0 && frame.engine) {
@@ -3348,12 +3277,12 @@ export class LayoutEditController {
           parentOffsetInPage: ctx.parentOffsetInPage,
         },
       );
-      ctx.pageEl?.setSmartGuides(snappedRotated.activeGuides);
       return {
         left: snappedRotated.left,
         top: snappedRotated.top,
         width: snappedRotated.width,
         height: snappedRotated.height,
+        guides: snappedRotated.activeGuides,
       };
     }
 
@@ -3368,12 +3297,12 @@ export class LayoutEditController {
         parentOffsetInPage: ctx.parentOffsetInPage,
       },
     );
-    ctx.pageEl?.setSmartGuides(snapped.activeGuides);
     return {
       left: snapped.left,
       top: snapped.top,
       width: snapped.width,
       height: snapped.height,
+      guides: snapped.activeGuides,
     };
   }
 
@@ -3415,13 +3344,6 @@ export class LayoutEditController {
     const childMinRightMm = this._computeChildMinRightMm(frame);
     const childMinBottomMm = this._computeChildMinBottomMm(frame);
 
-    // 최소 크기: static 1단/1라인, absolute 5mm/5mm. 하위 요소 차단값과 비교해 더 큰 값을 사용.
-    const isAbs = frame.position === 'absolute';
-    const minSizeW = isAbs ? 5 : 1;
-    const minSizeH = isAbs ? 5 : 1;
-    const effectiveMinW = Math.max(minSizeW, childMinRightMm);
-    const effectiveMinH = Math.max(minSizeH, childMinBottomMm);
-
     // RC-4 역회전 강등 (EDITING_LAYOUT.md § 9.1.2): 리사이즈 핸들은 프레임의 회전된
     // 로컬 축(Σθ = 조상+자기)을 따라 움직이므로 자기 absTransform(Σθ 포함)의 역으로
     // 화면 델타를 선언(S) 공간 델타로 강등한다. 회전 0이면 inverseRotateDelta가 항등이라
@@ -3433,307 +3355,43 @@ export class LayoutEditController {
     const deltaMmX = localDelta.dx;
     const deltaMmY = localDelta.dy;
 
-    if (frame.position === 'absolute') {
-      // parentWidth/parentHeight는 editableWidth/editableHeight로부터 온 값으로
-      // 이미 부모의 padding이 차감되어 있다. 따라서 padding을 다시 빼면 이중 차감이 된다.
-      const parentW = frame.inheritStyle?.parentWidth || 0;
-      const parentModel = frame.parentModel ?? null;
-      // absolute frame의 하단 클램핑은 contentHeight(= height - paddingTop - paddingBottom)를 기준으로 한다.
-      // editableHeight는 lineHeight 배수로 버림되어 부모 하단이 라인 중간에 걸친 경우
-      // 더 아래로 확장할 수 없었다. contentHeight를 사용하여 부모의 실제 하단까지 확장 가능하다.
-      const parentH = parentModel
-        ? parentModel.contentHeight
-        : (frame.inheritStyle?.parentHeight || 0);
-      const thresholdMm = manager.screenPxToMm(SNAP_THRESHOLD_PX);
-      const snapEnabled = manager.snapEnabled;
-
-      // 회전 AABB 클램프 (EDITING_LAYOUT.md § 9.1.4): 회전 프레임은 선언 rect가
-      // 부모 안이어도 회전 AABB가 부모를 벗어날 수 있다. 이동 경로(L1566)와 동일하게
-      // 쿼드 AABB 오버행/2만큼 상/하한을 확장한다. 회전 0이면 0 → 기존 경로와 byte-identical.
-      // ⚠️ (리뷰 A-4/R-9) 오버행은 **호출 시점 프레임 크기**의 rotatedAabbOf()로 계산한다.
-      // 드래그 중 rAF 프리뷰가 직전 후보 크기를 프레임에 커밋하므로 오버행은 후보 크기를
-      // 추적해 A-4가 요구한 "후보 크기 기준" 상한의 고정점
-      // W* = (2·(parentW−sLeft) + H·|sinΣθ|)/(3−|cosΣθ|)에 수렴한다 (V2-5 실측 정합).
-      // mouseup은 항상 전체 델타로 재계산하므로 최종 커밋도 동일 고정점에 착지한다.
-      let overhangW = 0;
-      let overhangH = 0;
-      if ((frame.rotation ?? 0) !== 0 && frame.engine) {
-        const aabb = frame.engine.rotatedAabbOf();
-        overhangW = Math.max(0, aabb.absWidth - frame.absWidth);
-        overhangH = Math.max(0, aabb.absHeight - frame.absHeight);
-      }
-      const startRect = { left: sLeft, top: sTop, width: sWidth, height: sHeight };
-      const resizeSnapOpts = {
-        minWidth: effectiveMinW,
-        minHeight: effectiveMinH,
-        maxLeft: -overhangW / 2,
-        maxTop: -overhangH / 2,
-        maxRight: parentW + overhangW / 2,
-        maxBottom: parentH + overhangH / 2,
-      };
-      const finalize = (result: { left: number; top: number; width: number; height: number }) =>
-        this._finalizeAbsoluteResize(frame, handle, sLeft, sTop, sWidth, sHeight, result, parentW, parentH, overhangW, overhangH);
-
-      switch (handle) {
-        case 'right': {
-          const maxWidth = parentW - sLeft + overhangW / 2;
-          const rawWidth = sWidth + deltaMmX;
-          const minWidth = effectiveMinW;
-          const width = Math.max(minWidth, Math.min(maxWidth, rawWidth));
-          const result = { left: sLeft, top: sTop, width, height: sHeight };
-          if (!snapEnabled) {
-            this._manager.clearSmartGuides();
-            return finalize(result);
-          }
-          return finalize(this._snapAbsoluteResizeForFrame(frame, 'right', startRect, result, thresholdMm, resizeSnapOpts));
-        }
-        case 'left': {
-          const maxWidth = sLeft + sWidth;
-          const rawWidth = sWidth - deltaMmX;
-          const minWidth = effectiveMinW;
-          const width = Math.max(minWidth, Math.min(maxWidth, rawWidth));
-          const left = Math.max(-overhangW / 2, Math.min(sLeft + sWidth - width, sLeft + deltaMmX));
-          const result = { left, top: sTop, width, height: sHeight };
-          if (!snapEnabled) {
-            this._manager.clearSmartGuides();
-            return finalize(result);
-          }
-          return finalize(this._snapAbsoluteResizeForFrame(frame, 'left', startRect, result, thresholdMm, resizeSnapOpts));
-        }
-        case 'bottom': {
-          const maxHeight = parentH - sTop + overhangH / 2;
-          const rawHeight = sHeight + deltaMmY;
-          const minHeight = effectiveMinH;
-          const height = Math.max(minHeight, Math.min(maxHeight, rawHeight));
-          const result = { left: sLeft, top: sTop, width: sWidth, height };
-          if (!snapEnabled) {
-            this._manager.clearSmartGuides();
-            return finalize(result);
-          }
-          return finalize(this._snapAbsoluteResizeForFrame(frame, 'bottom', startRect, result, thresholdMm, resizeSnapOpts));
-        }
-        case 'top': {
-          const maxHeight = sTop + sHeight;
-          const rawHeight = sHeight - deltaMmY;
-          const minHeight = effectiveMinH;
-          const height = Math.max(minHeight, Math.min(maxHeight, rawHeight));
-          const top = Math.max(-overhangH / 2, Math.min(sTop + sHeight - height, sTop + deltaMmY));
-          const result = { left: sLeft, top, width: sWidth, height };
-          if (!snapEnabled) {
-            this._manager.clearSmartGuides();
-            return finalize(result);
-          }
-          return finalize(this._snapAbsoluteResizeForFrame(frame, 'top', startRect, result, thresholdMm, resizeSnapOpts));
-        }
-        case 'nw':
-        case 'ne':
-        case 'sw':
-        case 'se': {
-          // 코너 핸들: 두 축 동시 리사이즈. 고정점은 대각 코너.
-          // Shift 키 시 가로세로 비율 유지 (시작 크기 기준).
-          const isLeftHandle = handle === 'nw' || handle === 'sw';
-          const isTopHandle = handle === 'nw' || handle === 'ne';
-          // 고정 대각점
-          const fixedRight = sLeft + sWidth;
-          const fixedBottom = sTop + sHeight;
-          // 가로축 새 값
-          const minChildW = effectiveMinW;
-          const minChildH = effectiveMinH;
-          let newWidth: number;
-          let newLeft = sLeft;
-          if (isLeftHandle) {
-            newWidth = Math.max(minChildW, Math.min(fixedRight, sWidth - deltaMmX));
-            newLeft = Math.max(-overhangW / 2, Math.min(fixedRight - newWidth, sLeft + deltaMmX));
-          } else {
-            const maxWidth = parentW - sLeft + overhangW / 2;
-            newWidth = Math.max(minChildW, Math.min(maxWidth, sWidth + deltaMmX));
-          }
-          let newHeight: number;
-          let newTop = sTop;
-          if (isTopHandle) {
-            newHeight = Math.max(minChildH, Math.min(fixedBottom, sHeight - deltaMmY));
-            newTop = Math.max(-overhangH / 2, Math.min(fixedBottom - newHeight, sTop + deltaMmY));
-          } else {
-            const maxHeight = parentH - sTop + overhangH / 2;
-            newHeight = Math.max(minChildH, Math.min(maxHeight, sHeight + deltaMmY));
-          }
-          // Shift 비례 제한 (absolute 전용)
-          if (state.shiftKey && sWidth > 0 && sHeight > 0) {
-            const ratio = sWidth / sHeight;
-            const widthDelta = Math.abs(newWidth - sWidth);
-            const heightDelta = Math.abs(newHeight - sHeight);
-            if (widthDelta >= heightDelta) {
-              const derivedHeight = newWidth / ratio;
-              if (isTopHandle) {
-                newTop = fixedBottom - derivedHeight;
-                newHeight = derivedHeight;
-              } else {
-                newHeight = derivedHeight;
-              }
-            } else {
-              const derivedWidth = newHeight * ratio;
-              if (isLeftHandle) {
-                newLeft = fixedRight - derivedWidth;
-                newWidth = derivedWidth;
-              } else {
-                newWidth = derivedWidth;
-              }
-            }
-            // 클램핑 재적용
-            if (isLeftHandle) {
-              newLeft = Math.max(-overhangW / 2, Math.min(fixedRight - minChildW, newLeft));
-              newWidth = Math.max(minChildW, Math.min(fixedRight - newLeft, newWidth));
-            } else {
-              newWidth = Math.max(minChildW, Math.min(parentW - sLeft + overhangW / 2, newWidth));
-            }
-            if (isTopHandle) {
-              newTop = Math.max(-overhangH / 2, Math.min(fixedBottom - minChildH, newTop));
-              newHeight = Math.max(minChildH, Math.min(fixedBottom - newTop, newHeight));
-            } else {
-              newHeight = Math.max(minChildH, Math.min(parentH - sTop + overhangH / 2, newHeight));
-            }
-          }
-          const cornerResult = { left: newLeft, top: newTop, width: newWidth, height: newHeight };
-          if (!snapEnabled) {
-            this._manager.clearSmartGuides();
-            return finalize(cornerResult);
-          }
-          return finalize(this._snapAbsoluteResizeForFrame(
-            frame,
-            handle,
-            startRect,
-            cornerResult,
-            thresholdMm,
-            {
-              ...resizeSnapOpts,
-              ...(state.shiftKey && sWidth > 0 && sHeight > 0 && { aspectRatio: sWidth / sHeight }),
-            },
-          ));
-        }
-      }
+    const parentModel = frame.parentModel ?? null;
+    let overhangW = 0;
+    let overhangH = 0;
+    if ((frame.rotation ?? 0) !== 0 && frame.engine) {
+      const aabb = frame.engine.rotatedAabbOf();
+      overhangW = Math.max(0, aabb.absWidth - frame.absWidth);
+      overhangH = Math.max(0, aabb.absHeight - frame.absHeight);
     }
 
-    // static 모드: 컬럼/라인 단위 스냅
-    const parentModel = frame.parentModel;
-    if (!parentModel) return { left: sLeft, top: sTop, width: sWidth, height: sHeight };
+    const thresholdMm = manager.screenPxToMm(SNAP_THRESHOLD_PX);
+    const result = computeResizeGeometry({
+      position: frame.position,
+      handle,
+      startRect: { left: sLeft, top: sTop, width: sWidth, height: sHeight },
+      deltaMmX,
+      deltaMmY,
+      rotationDeg: frame.rotation ?? 0,
+      shiftKey: state.shiftKey,
+      snapEnabled: manager.snapEnabled,
+      thresholdMm,
+      childMinRightMm,
+      childMinBottomMm,
+      parentWidthMm: frame.inheritStyle?.parentWidth || 0,
+      parentHeightMm: frame.inheritStyle?.parentHeight || 0,
+      overhangW,
+      overhangH,
+      parentModel,
+      snapResize: (h, startRect, currentRect, opts, th) =>
+        this._snapAbsoluteResizeForFrame(frame, h, startRect, currentRect, th, opts),
+    });
 
-    const { columnCount, lineHeight, fontSize } = parentModel;
-    const editableTextHeight = parentModel.editableTextHeight;
-
-    // 픽셀 단위 델타를 컬럼/라인 정수 단위로 변환 (스냅)
-    const deltaCols = mmToColumns(parentModel, deltaMmX);
-    const deltaLines = Math.round(deltaMmY / lineHeight);
-    // static frame 렌더링 원칙: (N-1)*lineHeight + fontSize.
-    // 프레임 렌더링 하단이 editableTextHeight를 넘지 않도록:
-    //   (height - 1) * lineHeight + fontSize ≤ editableTextHeight
-    //   height ≤ (editableTextHeight - fontSize) / lineHeight + 1
-    const maxLines = Math.floor((editableTextHeight - fontSize) / lineHeight) + 1;
-
-    // static: mm 기준 하위 요소 최대 right/bottom을 컬럼/라인 수로 역변환
-    const effectiveMinCols = Math.max(1, mmToColumnsCeil(parentModel, childMinRightMm));
-    const effectiveMinLines = Math.max(1, Math.ceil(childMinBottomMm / lineHeight));
-
-    switch (handle) {
-      case 'right': {
-        const maxWidth = columnCount - sLeft;
-        const width = Math.max(effectiveMinCols, Math.min(maxWidth, sWidth + deltaCols));
-        return { left: sLeft, top: sTop, width, height: sHeight };
-      }
-      case 'left': {
-        const maxWidth = sLeft + sWidth;
-        const width = Math.max(effectiveMinCols, Math.min(maxWidth, sWidth - deltaCols));
-        const left = Math.max(0, Math.min(sLeft + sWidth - width, sLeft + deltaCols));
-        return { left, top: sTop, width, height: sHeight };
-      }
-      case 'bottom': {
-        const maxHeightForFrame = maxLines - sTop;
-        const height = Math.max(effectiveMinLines, Math.min(maxHeightForFrame, sHeight + deltaLines));
-        return { left: sLeft, top: sTop, width: sWidth, height };
-      }
-      case 'top': {
-        const maxHeight = sTop + sHeight;
-        const height = Math.max(effectiveMinLines, Math.min(maxHeight, sHeight - deltaLines));
-        const top = Math.max(0, Math.min(sTop + sHeight - height, sTop + deltaLines));
-        return { left: sLeft, top, width: sWidth, height };
-      }
-      case 'nw':
-      case 'ne':
-      case 'sw':
-      case 'se': {
-        // static 코너 핸들: 가로(left/right) + 세로(top/bottom) 동작 조합.
-        // 비례 제한 불가 (단/라인 정수 단위이므로).
-        const isLeftHandle = handle === 'nw' || handle === 'sw';
-        const isTopHandle = handle === 'nw' || handle === 'ne';
-        let newLeft = sLeft;
-        let newWidth = sWidth;
-        let newTop = sTop;
-        let newHeight = sHeight;
-        if (isLeftHandle) {
-          const maxWidth = sLeft + sWidth;
-          newWidth = Math.max(effectiveMinCols, Math.min(maxWidth, sWidth - deltaCols));
-          newLeft = Math.max(0, Math.min(sLeft + sWidth - newWidth, sLeft + deltaCols));
-        } else {
-          const maxWidth = columnCount - sLeft;
-          newWidth = Math.max(effectiveMinCols, Math.min(maxWidth, sWidth + deltaCols));
-        }
-        if (isTopHandle) {
-          const maxHeight = sTop + sHeight;
-          newHeight = Math.max(effectiveMinLines, Math.min(maxHeight, sHeight - deltaLines));
-          newTop = Math.max(0, Math.min(sTop + sHeight - newHeight, sTop + deltaLines));
-        } else {
-          const maxHeightForFrame = maxLines - sTop;
-          newHeight = Math.max(effectiveMinLines, Math.min(maxHeightForFrame, sHeight + deltaLines));
-        }
-        return { left: newLeft, top: newTop, width: newWidth, height: newHeight };
-      }
+    if (result.clearGuides) {
+      this._manager.clearSmartGuides();
+    } else if (result.guides !== null) {
+      this._getSnapContext(frame)?.pageEl?.setSmartGuides(result.guides);
     }
-
-    return { left: sLeft, top: sTop, width: sWidth, height: sHeight };
-  }
-
-  /**
-   * absolute 리사이즈 결과에 시각 앵커 보정 + 회전 AABB 재클램프를 적용한다
-   * (docs/EDITING_LAYOUT.md § 9.1.3).
-   *
-   * 중심 회전 모델(R2)에서 선언만 고정하면 반대편 핸들의 화면 위치가 흐르므로,
-   * `anchorDelta`(자기 회전 θ만 사용)로 원점을 재산출한 뒤 부모 경계로 재클램프한다
-   * (보정 후 원점이 부모 밖으로 밀리는 드문 경우에 클램프가 우선 — §4-2).
-   *
-   * @param frame - 리사이즈 대상 프레임
-   * @param handle - 리사이즈 핸들
-   * @param sLeft - 옛 left
-   * @param sTop - 옛 top
-   * @param sWidth - 옛 width
-   * @param sHeight - 옛 height
-   * @param result - 클램프·스냅이 끝난 후보 `{ left, top, width, height }`
-   * @param parentW - 부모 편집 폭 (mm)
-   * @param parentH - 부모 편집 높이 (mm)
-   * @param overhangW - 회전 AABB 수평 오버행 (0 = 비회전)
-   * @param overhangH - 회전 AABB 수직 오버행
-   * @returns 보정·재클램프된 `{ left, top, width, height }`. 회전 0이면 `result` 그대로
-   */
-  private _finalizeAbsoluteResize(
-    frame: LayoutFrameElement,
-    handle: 'top' | 'bottom' | 'left' | 'right' | 'nw' | 'ne' | 'sw' | 'se',
-    sLeft: number,
-    sTop: number,
-    sWidth: number,
-    sHeight: number,
-    result: { left: number; top: number; width: number; height: number },
-    parentW: number,
-    parentH: number,
-    overhangW: number,
-    overhangH: number,
-  ): { left: number; top: number; width: number; height: number } {
-    const rotation = frame.rotation ?? 0;
-    if (rotation === 0) return result;
-    const anchored = anchorDelta(handle, rotation, sWidth, sHeight, sLeft, sTop, result.width, result.height);
-    return {
-      left: Math.max(-overhangW / 2, Math.min(parentW - result.width + overhangW / 2, anchored.left)),
-      top: Math.max(-overhangH / 2, Math.min(parentH - result.height + overhangH / 2, anchored.top)),
-      width: result.width,
-      height: result.height,
-    };
+    return { left: result.left, top: result.top, width: result.width, height: result.height };
   }
 
   /**
@@ -3804,6 +3462,43 @@ export class LayoutEditController {
   }
 
   /**
+   * 리사이즈에 참여하는 전체 대상 프레임(활성 + 동일 position 다중 선택)을 반환한다.
+   * `_applyMultiResize`와 동일한 필터(`selectedLayouts` 중 같은 position의 연결된 프레임)를 사용한다.
+   */
+  private _getResizeTargets(frame: LayoutFrameElement): LayoutFrameElement[] {
+    const targets: LayoutFrameElement[] = [frame];
+    for (const el of this._manager.selectedLayouts) {
+      if (!(el instanceof LayoutFrameElement)) continue;
+      if (el === frame) continue;
+      if (el.position !== frame.position) continue;
+      if (!el.isConnected) continue;
+      targets.push(el);
+    }
+    return targets;
+  }
+
+  /**
+   * 현재 드래그 세션에 참여하는 모든 프레임(활성 + 다중 선택 대상 + lockup 멤버 전체)을 중복 없이 반환한다.
+   */
+  private _getAllActiveDragFrames(anchorFrame: LayoutFrameElement): LayoutFrameElement[] {
+    const seen = new Set<LayoutFrameElement>([anchorFrame]);
+    for (const target of this._manager._getDragTargets()) {
+      seen.add(target);
+    }
+    if (this._activeLockupDrag) {
+      for (const member of this._activeLockupDrag.members) {
+        seen.add(member);
+      }
+    }
+    for (const unit of this._lockupDragUnits) {
+      for (const member of unit.members) {
+        seen.add(member);
+      }
+    }
+    return Array.from(seen);
+  }
+
+  /**
    * position 변환 시 frame의 모든 좌표 필드를 원자적으로 갱신한다.
    *
    * `frame.applyPositionConversion()` public 메서드로 위임한다.
@@ -3827,211 +3522,6 @@ export class LayoutEditController {
     height: number,
   ): void {
     frame.applyPositionConversion(position, left, top, width, height);
-  }
-
-  // ─── Affected TextFrames ──────────────────────────────────────
-
-  /**
-   * 부모 좌표계 기준 사각형 (AABB) — `getBoundingClientRect()` 차이로 계산한다.
-   *
-   * 부모와 자식에 동일한 CSS `transform`이 적용되면(예: 미리보기 zoom) 차이
-   * 계산 시 자동으로 상쇄되어 부모 좌표계 픽셀이 정확하게 얻어진다. reparent
-   * 모드에서 frame가 `style.transform`으로 부모 밖으로 이동한 경우 부모의 rect는
-   * 변하지 않으므로 frame의 rect만 변환되어 부정확해진다. 따라서 reparent 모드에
-   * 서는 이 함수를 사용하지 않고 모든 형제를 수집한다.
-   *
-   * @param frame - 사각형을 계산할 frame 요소
-   * @returns 부모 좌표계 기준 픽셀 사각형. 부모가 없으면 null
-   */
-  private _getRectInParent(frame: LayoutFrameElement): { left: number; top: number; right: number; bottom: number } | null {
-    const parent = frame.parentElement;
-    if (!parent) return null;
-    const parentRect = parent.getBoundingClientRect();
-    const frameRect = frame.getBoundingClientRect();
-    return {
-      left: frameRect.left - parentRect.left,
-      top: frameRect.top - parentRect.top,
-      right: frameRect.right - parentRect.left,
-      bottom: frameRect.bottom - parentRect.top,
-    };
-  }
-
-  /**
-   * 두 AABB가 교차하는지 판별한다.
-   *
-   * 경계 접촉만 있는 경우(`b.right === a.left`)는 교차하지 않는 것으로 간주하여
-   * 불필요한 재렌더링을 방지한다. 엄격한 비교(`>`)를 사용한다.
-   *
-   * @param a - 첫 번째 사각형
-   * @param b - 두 번째 사각형
-   * @returns 교차하면 `true`
-   */
-  private _aabbIntersects(
-    a: { left: number; top: number; right: number; bottom: number },
-    b: { left: number; top: number; right: number; bottom: number },
-  ): boolean {
-    return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
-  }
-
-  /**
-   * 두 AABB의 union을 반환한다.
-   *
-   * @param a - 첫 번째 사각형
-   * @param b - 두 번째 사각형
-   * @returns union 사각형
-   */
-  private _aabbUnion(
-    a: { left: number; top: number; right: number; bottom: number },
-    b: { left: number; top: number; right: number; bottom: number },
-  ): { left: number; top: number; right: number; bottom: number } {
-    return {
-      left: Math.min(a.left, b.left),
-      top: Math.min(a.top, b.top),
-      right: Math.max(a.right, b.right),
-      bottom: Math.max(a.bottom, b.bottom),
-    };
-  }
-
-  /**
-   * 드래그/리사이즈 중 영향받는 모든 단락 요소를 수집한다.
-   *
-   * **최적화**: 기본적으로는 frame의 모든 형제 frame의 자식 단락을 수집하지만,
-   * 일반 move 모드(`layoutEditType === 'move'`)에서는 이동 전/후 frame의 AABB
-   * union과 교차하는 형제 frame만 수집하여 재렌더링 비용을 줄인다. reparent
-   * 모드에서는 frame가 부모 밖으로 나갈 수 있어 AABB 비교가 부정확하므로 모든
-   * 형제를 수집한다.
-   *
-   * frame 자체의 자식 단락은 항상 수집한다 (frame 내부 텍스트가 frame의 새 위치에
-   * 맞춰 재배치되어야 함).
-   *
-   * @param frame - 기준이 되는 frame 요소
-   * @param startRect - 이동/리사이즈 시작 시점의 frame 부모 좌표계 AABB.
-   *   `null`이면 현재 위치만 사용 (모든 형제 수집)
-   * @returns 영향받는 단락 요소 집합
-   */
-  private _collectAffectedTextFrames(
-    frame: LayoutFrameElement,
-    startRect: { left: number; top: number; right: number; bottom: number } | null,
-  ): Set<LayoutTextFrameElement> {
-    const affected = new Set<LayoutTextFrameElement>();
-
-    // frame 자체의 자식 단락 수집 (항상)
-    for (const item of frame.items) {
-      this._collectTextFrames(item, affected);
-    }
-
-    // 형제 frame의 자식 단락 수집
-    if (frame.parentElement) {
-      const manager = this._manager;
-      // reparent 모드에서는 frame가 부모 밖으로 나갈 수 있어 AABB 비교가 부정확.
-      // startRect가 없으면 (단순 클릭, 리사이즈 등) 안전하게 모든 형제 수집.
-      if (manager.layoutEditType === 'reparent' || startRect === null) {
-        for (const sibling of frame.parentElement.items) {
-          if (sibling === frame) continue;
-          this._collectTextFrames(sibling, affected);
-        }
-      } else {
-        // 일반 move 모드: 이동 전/후 AABB union과 교차하는 형제만 수집
-        const currentRect = this._getRectInParent(frame);
-        if (!currentRect) {
-          // 부모가 사라진 등 예외 상황. 안전하게 모든 형제 수집.
-          for (const sibling of frame.parentElement.items) {
-            if (sibling === frame) continue;
-            this._collectTextFrames(sibling, affected);
-          }
-          return affected;
-        }
-        const unionRect = this._aabbUnion(startRect, currentRect);
-        for (const sibling of frame.parentElement.items) {
-          if (sibling === frame) continue;
-          // textFrame/image는 frame가 아니므로 AABB 비교가 불가능하다.
-          // 텍스트 회피의 실제 대상이므로 무조건 수집한다.
-          if (!(sibling instanceof LayoutFrameElement)) {
-            this._collectTextFrames(sibling, affected);
-            continue;
-          }
-          const siblingRect = this._getRectInParent(sibling);
-          if (siblingRect && this._aabbIntersects(unionRect, siblingRect)) {
-            this._collectTextFrames(sibling, affected);
-          }
-        }
-      }
-    }
-
-    return affected;
-  }
-
-  /**
-   * 요소 트리를 재귀적으로 탐색하여 모든 단락 요소를 수집한다.
-   *
-   * - `textFrame` 타입이면 Set에 추가하고 반환
-   * - `frame` 타입이면 자식을 재귀적으로 탐색
-   * - `image` 타입이면 무시
-   *
-   * @param element - 탐색을 시작할 요소
-   * @param set - 단락 요소를 추가할 Set
-   */
-  private _collectTextFrames(
-    element: LayoutFrameElement | LayoutTextFrameElement | LayoutImageElement | LayoutTableElement,
-    set: Set<LayoutTextFrameElement>,
-  ): void {
-    if (element.type === 'text-frame') {
-      set.add(element as LayoutTextFrameElement);
-      return;
-    }
-    if (element.type === 'frame') {
-      for (const child of (element as LayoutFrameElement).items) {
-        this._collectTextFrames(child, set);
-      }
-      return;
-    }
-    if (element.type === 'table') {
-      for (const tr of (element as LayoutTableElement).items) {
-        for (const td of tr.items) {
-          for (const frame of td.items) {
-            this._collectTextFrames(frame, set);
-          }
-        }
-      }
-    }
-  }
-
-  /**
-   * 수집된 단락 요소들을 다시 렌더링한다.
-   *
-   * 각 단락의 `markStructureChangedAndRender()`를 호출하여
-   * 구조 변경 플래그를 설정하고 `render()`를 실행한다.
-   * 이를 통해 텍스트가 frame의 새 위치/크기에 맞춰 재배치된다.
-   *
-   * @param affected - 재렌더링할 단락 요소 집합
-   */
-  private _renderAffectedTextFrames(affected: Set<LayoutTextFrameElement>): void {
-    for (const p of affected) {
-      if (p.isConnected) {
-        p.markStructureChangedAndRender();
-      }
-    }
-  }
-
-  /**
-   * 대기 중인 rAF 재렌더링을 취소하고, 영향받는 단락을 즉시 재렌더링한다.
-   *
-   * 드래그/리사이즈 종료 시 호출되어, rAF로 지연되어 있던
-   * 단락 재렌더링을 즉시 실행한다.
-   *
-   * @param _frame - frame 요소 (사용되지 않음, 향후 확장을 위해 유지)
-   * @param state - 드래그 또는 리사이즈 상태 객체
-   */
-  private _flushRerenderAffectedTextFrames(_frame: LayoutFrameElement, state: FrameDragState | FrameResizeState): void {
-    if (state.rafId !== null) {
-      cancelAnimationFrame(state.rafId);
-      state.rafId = null;
-    }
-    const affected = state.affectedTextFrames;
-    state.affectedTextFrames = null;
-    if (affected) {
-      this._renderAffectedTextFrames(affected);
-    }
   }
 
   // ─── Helpers ──────────────────────────────────────────────────
@@ -4114,19 +3604,7 @@ export class LayoutEditController {
     const ctx = this._spanCtxForPage(frame.parentElement as LayoutPageElement);
     if (!ctx) return null;
     const rawData = frame.engine?.data ?? frame.data;
-    const isSpan = !!rawData.crossPage;
-    // 비걸침 프레임이 단일 면 리사이즈 구간을 거쳐 면 경계를 넘을 때, 단일 면 구간에서
-    // 변이된 left/width(클램프·비율 고정·스냅 등)가 인코더 기준점(고정 반대편 끝점)을
-    // 오염시키지 않도록 리사이즈 시작 기하(startLeft/Top/Width/Height)를 기준으로 인코딩한다.
-    const data = isSpan
-      ? rawData
-      : {
-          ...rawData,
-          left: state.startLeft,
-          top: state.startTop,
-          width: state.startWidth,
-          height: state.startHeight,
-        };
+    const { data, isSpan } = this._resolveResizeSpanSourceData(state, rawData);
     // 수직 성분(상/하·모서리) 프리뷰용 양자화 크기 — 커밋(_applySpanResize)이
     // mouseup에 다시 계산하는 것과 동일한 `_computeNewSize` 규칙으로 파생한다.
     const needsVertical = (!isLeft && !isRight) || isTop || isBottom;
@@ -4204,6 +3682,32 @@ export class LayoutEditController {
   }
 
   /**
+   * 리사이즈 인코더 입력 데이터를 단일 경로로 해석한다.
+   *
+   * 걸침 프레임이면 원본 데이터를 그대로 쓰고, 비걸침 프레임이 단일 면 리사이즈
+   * 구간을 거쳐 면 경계를 넘을 때는 단일 면 구간에서 변이된 left/width(클램프·비율
+   * 고정·스냅 등)가 인코더 기준점(고정 반대편 끝점)을 오염시키지 않도록 시작
+   * 기하(startLeft/Top/Width/Height)로 되돌린다.
+   */
+  private _resolveResizeSpanSourceData(
+    state: FrameResizeState,
+    rawData: FrameData,
+  ): { data: FrameData; isSpan: boolean } {
+    const isSpan = !!rawData.crossPage;
+    if (isSpan) return { data: rawData, isSpan: true };
+    return {
+      data: {
+        ...rawData,
+        left: state.startLeft,
+        top: state.startTop,
+        width: state.startWidth,
+        height: state.startHeight,
+      },
+      isSpan: false,
+    };
+  }
+
+  /**
    * 제스처(리사이즈·드래그) 중 스팬 콘텐츠를 예정 기하로 재래핑한다 (콘텐츠 프리뷰).
    *
    * 프리뷰 해석 오버라이드를 프레임 엔진에 일시 적용한다. `applyCrossPageSpan`
@@ -4233,7 +3737,11 @@ export class LayoutEditController {
       // refreshCrossPageLayout(text-frame._layoutStructure → overlayElements)이
       // 정방향(foreignOverlays)·역방향(_spanForeignOverlays) 모두 최신 오버레이를
       // 소비하도록 하고, 영향 면(소유 면 + 타 면) 문단 DOM도 즉시 재렌더한다.
-      this._refreshForeignOverlayPreview(frame);
+      this._syncGestureOverlapPreview(this._resolveDocHost(frame), {
+        includeHostPage: true,
+        hostPageEl: frame.closest('x-layout-page') as LayoutPageElement | null,
+        skipFrame: frame,
+      });
       frame.refreshCrossPageLayout();
       for (const tf of frame.querySelectorAll<LayoutTextFrameElement>('x-layout-text-frame')) {
         tf.flushRender();
@@ -4262,52 +3770,80 @@ export class LayoutEditController {
     }
   }
 
-  private _refreshForeignOverlayPreview(frame: LayoutFrameElement): void {
-    const docEl = frame.closest('x-layout-document') as
-      | (HTMLElement & { engine?: DocumentEngine; items?: LayoutPageElement[] })
-      | null;
+  /**
+   * 제스처(드래그·리사이즈) 중 오버랩·걸침 프리뷰를 단일 경로로 동기화한다.
+   *
+   * foreign overlay 쌍 재열거(`refreshForeignOverlayPreview`, layout 0회 — C-3)와
+   * 물리 부모(호스트) 페이지 강제 합류, 변경된 면 문단의 `renderForDrag()`를
+   * 한 곳에서 수행한다. `extraTextFrames`로 같은 페이지 형제 문단도 단일 rAF 내에서
+   * 함께 갱신한다(Phase 2 단일 면 동기화).
+   */
+  private _syncGestureOverlapPreview(
+    docEl: (HTMLElement & { engine?: DocumentEngine; items?: LayoutPageElement[] }) | null,
+    opts: GestureOverlapSyncOptions = {},
+  ): void {
     const engine = docEl?.engine;
-    if (!engine || !engine.crossPageSpan || !docEl) return;
-    const changedPages = new Set(engine.refreshForeignOverlayPreview());
-    // 스팬 프리뷰(applyCrossPageSpan)는 frame.left/top/width/height setter를 타지 않으므로
-    // 물리 부모(소유 면)의 형제 문단도 오버랩 문맥을 강제 갱신하고 재렌더 대상에 합류시킨다.
-    const hostPageEl = frame.closest('x-layout-page') as LayoutPageElement | null;
-    const hostPageEngine = hostPageEl?.engine;
-    if (hostPageEngine && !changedPages.has(hostPageEngine)) {
-      hostPageEngine.refreshOverlaysAfterCrossPage();
-      changedPages.add(hostPageEngine);
+    const changedPages = new Set<PageEngine>(
+      engine && engine.crossPageSpan ? engine.refreshForeignOverlayPreview() : [],
+    );
+
+    if (opts.includeHostPage) {
+      const hostPageEl = opts.hostPageEl
+        ?? (opts.skipFrame?.closest('x-layout-page') as LayoutPageElement | null);
+      const hostPageEngine = hostPageEl?.engine;
+      if (hostPageEngine && !changedPages.has(hostPageEngine)) {
+        hostPageEngine.refreshOverlaysAfterCrossPage();
+        changedPages.add(hostPageEngine);
+      }
     }
-    for (const pageEl of docEl.items ?? []) {
+
+    const rendered = new Set<LayoutTextFrameElement>();
+    for (const pageEl of docEl?.items ?? []) {
       const pageEngine = pageEl.engine;
       if (!pageEngine || !changedPages.has(pageEngine)) continue;
       for (const tf of pageEl.querySelectorAll<LayoutTextFrameElement>('x-layout-text-frame')) {
-        if (frame.contains(tf)) continue;
+        if (opts.skipFrame?.contains(tf)) continue;
+        rendered.add(tf);
+        tf.renderForDrag();
+      }
+    }
+
+    if (opts.extraTextFrames) {
+      for (const tf of opts.extraTextFrames) {
+        if (rendered.has(tf)) continue;
         tf.renderForDrag();
       }
     }
   }
 
-  /**
-   * 드래그 중 foreign overlay를 실시간 재계산하고 영향 면 문단을 재렌더한다.
-   *
-   * 일반(비걸침) 프레임을 걸침 프레임의 건넌 면 위로 드래그할 때, 드래그 대상의
-   * 엔진 위치는 setter 경로(`frame.left/top`)로 실시간 반영되지만 foreign overlay
-   * 쌍(`DocumentEngine._buildForeignOverlays`)은 `document.layout()`에서만 재열거되므로
-   * 스팬 소유 면 문단이 드래그 중 회피하지 못한다(C-3: 제스처 중 layout 0회).
-   * `refreshForeignOverlayPreview()`는 layout 없이 foreign 쌍만 재열거·주입·재래핑하므로,
-   * 드래그 rAF마다 이를 호출하고 실제로 foreign overlay가 바뀐 면의 문단 DOM을
-   * `renderForDrag()`로 즉시 재렌더한다 — 모든 프레임 유형(이미지/문단/표/컨테이너)에
-   * 동일하게 적용된다.
-   *
-   * @param frame - 드래그 중인 frame (문서 요소 조회 기준)
-   * @returns 없음
-   * @throws 없음
-   */
-  private _refreshForeignOverlayDuringDrag(frame: LayoutFrameElement): void {
-    const docEl = frame.closest('x-layout-document') as
+  /** 드래그/리사이즈 대상 frame의 문서 요소를 조회한다 (드롭 후 detach 대비 호출자가 미리 캡처). */
+  private _resolveDocHost(
+    frame: LayoutFrameElement,
+  ): (HTMLElement & { engine?: DocumentEngine; items?: LayoutPageElement[] }) | null {
+    return frame.closest('x-layout-document') as
       | (HTMLElement & { engine?: DocumentEngine; items?: LayoutPageElement[] })
       | null;
-    this._refreshForeignOverlays(docEl);
+  }
+
+  /**
+   * 드래그/리사이즈 대상들의 영향 문단을 수집·누적하고, 재렌더할 누적 전체 집합을 반환한다.
+   *
+   * 각 대상의 현재 영향 문단(`collectAffectedTextFrames`)을 `_dragAffectedTextFrames`에
+   * 누적한 뒤, 누적 전체를 반환한다. 이렇게 하면 드래그 중 진입했다가 벗어난 문단도
+   * 매 rAF `renderForDrag()`로 재렌더되어 회피 잔상이 남지 않는다(구 `_scheduleDragRerender`
+   * 의 "누적 전체 렌더" 동작과 동일).
+   */
+  private _collectDragOverlapTextFrames(targets: readonly LayoutFrameElement[]): Set<LayoutTextFrameElement> {
+    const extraTextFrames = new Set<LayoutTextFrameElement>();
+    for (const target of targets) {
+      const current = target.collectAffectedTextFrames();
+      target.accumulateAffectedTextFrames(current);
+      const accumulated = target.accumulatedAffectedTextFrames;
+      if (accumulated) {
+        for (const tf of accumulated) extraTextFrames.add(tf);
+      }
+    }
+    return extraTextFrames;
   }
 
   /**
@@ -4334,34 +3870,6 @@ export class LayoutEditController {
     }
     engine.setControllerDraggedIds(ids);
     this._draggedDocEngine = engine;
-  }
-
-  /**
-   * foreign overlay를 재계산하고 변경된 면의 문단 DOM을 즉시 재렌더한다.
-   *
-   * 드래그 rAF(위치 실시간 반영)와 드롭 커밋 후(리파렌트 등으로 커밋 기하가
-   * 바뀌는 지점) 양쪽에서 호출되는 공통 헬퍼다. `refreshForeignOverlayPreview()`는
-   * layout 없이 foreign 쌍만 재열거·주입·재래핑하므로(C-3 준수), 드래그 중에는
-   * 실시간 회피를, 드롭 후에는 잔상(이동한 이미지의 이전 위치 회피)을 소거한다.
-   *
-   * @param docEl - 문서 요소 (드롭 후에는 드래그 frame이 detached일 수 있어 호출자가 미리 캡처)
-   * @returns 없음
-   * @throws 없음
-   */
-  private _refreshForeignOverlays(
-    docEl: (HTMLElement & { engine?: DocumentEngine; items?: LayoutPageElement[] }) | null,
-  ): void {
-    const engine = docEl?.engine;
-    if (!engine || !engine.crossPageSpan) return;
-    const changedPages = engine.refreshForeignOverlayPreview();
-    if (changedPages.size === 0 || !docEl) return;
-    for (const pageEl of docEl.items ?? []) {
-      const pageEngine = pageEl.engine;
-      if (!pageEngine || !changedPages.has(pageEngine)) continue;
-      for (const tf of pageEl.querySelectorAll<LayoutTextFrameElement>('x-layout-text-frame')) {
-        tf.renderForDrag();
-      }
-    }
   }
 
   /** 프리뷰 렌더 사각형(mm, 부모 로컬)을 호스트 inline 박스에 반영한다. */
@@ -4399,16 +3907,7 @@ export class LayoutEditController {
     // 재부모/재배치 시 텍스트·이미지·표 자식이 유실된다(B-14).
     (frame.parentElement as LayoutPageElement).engine?.ensureCommitted();
     const rawData = frame.data;
-    const isSpan = !!rawData.crossPage;
-    const data = isSpan
-      ? rawData
-      : {
-          ...rawData,
-          left: state.startLeft,
-          top: state.startTop,
-          width: state.startWidth,
-          height: state.startHeight,
-        };
+    const { data, isSpan } = this._resolveResizeSpanSourceData(state, rawData);
     const isLeft = handle === 'left' || handle === 'nw' || handle === 'sw';
     const isRight = handle === 'right' || handle === 'ne' || handle === 'se';
     const isTop = handle === 'top' || handle === 'nw' || handle === 'ne';
@@ -5863,6 +5362,20 @@ export class LayoutEditController {
   }
 
   /**
+   * frame의 `FrameResizeState`를 가져오거나, 없으면 새로 생성하여 반환한다.
+   *
+   * 다중 선택 리사이즈 시 동반 프레임의 시작 위치/크기를 기록하고 ESC 취소 시 복원하기 위해 사용된다.
+   */
+  private _getOrCreateResizeState(frame: LayoutFrameElement): FrameResizeState {
+    let state = this._resizeStates.get(frame);
+    if (!state) {
+      state = createResizeState();
+      this._resizeStates.set(frame, state);
+    }
+    return state;
+  }
+
+  /**
    * 마우스 이벤트의 `composedPath()`를 순회하여 편집 가능한(드래그/이동 대상) frame를 찾는다.
    *
    * shadow DOM 내부의 frame도 `composedPath()`를 통해 추적할 수 있으며, 가장 먼저
@@ -5937,14 +5450,18 @@ export class LayoutEditController {
    */
   private _cancelAllDrags(): void {
     if (this._activeDragFrame) {
-      const state = this._dragStates.get(this._activeDragFrame);
+      const dragFrame = this._activeDragFrame;
+      const state = this._dragStates.get(dragFrame);
       if (state) {
         state.isDragging = false;
         if (state.rafId !== null) {
           cancelAnimationFrame(state.rafId);
           state.rafId = null;
         }
-        this._flushRerenderAffectedTextFrames(this._activeDragFrame, state);
+        // 외부 렌더 플래그·추적 Set를 확정 정리 — detach 후 일반 setter가 다시 정상 예약하도록 복원
+        for (const target of this._getAllActiveDragFrames(dragFrame)) {
+          target.flushDragRerender();
+        }
       }
       this._activeDragFrame = null;
     }
@@ -5953,12 +5470,16 @@ export class LayoutEditController {
     this._restoreDragHitTesting();
     this._clearTransientOverlay();
     if (this._activeResizeFrame) {
-      const state = this._resizeStates.get(this._activeResizeFrame);
+      const resizeFrame = this._activeResizeFrame;
+      const state = this._resizeStates.get(resizeFrame);
       if (state) {
         state.isResizing = false;
         if (state.rafId !== null) {
           cancelAnimationFrame(state.rafId);
           state.rafId = null;
+        }
+        for (const target of this._getResizeTargets(resizeFrame)) {
+          target.flushDragRerender();
         }
       }
       this._activeResizeFrame = null;

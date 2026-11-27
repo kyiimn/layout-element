@@ -14,3 +14,4 @@ export * from "./table-keyboard-controller";
 export * from "./table-structure-editor";
 export * from "./snap-engine";
 export * from "./snap-context";
+export * from "./frame-geometry-strategy";

@@ -23,6 +23,17 @@ const HOST_STYLE_ID = '__layout_host_style__';
  */
 type DragAffectedSet = Set<LayoutTextFrameElement> | null;
 
+/** `startDragTracking()` 옵션 — 재렌더 소유권을 컨트롤러에 위임할지 여부. */
+export type DragTrackingOptions = {
+  /**
+   * true면 컨트롤러가 자체 rAF 루프에서 오버랩 재렌더를 동기 소유한다.
+   * 이 경우 left/top/width/height setter는 내부 `_dragRafId`나
+   * `scheduleRerenderAffectedTextFrames` 마이크로태스크를 예약하지 않는다.
+   * 기본값: false (ImageEditController 등 기존 호출부 호환)
+   */
+  externalRerender?: boolean;
+};
+
 /**
  * 위치 지정 가능한 컨테이너 요소. `<x-layout-frame>` 커스텀 엘리먼트.
  *
@@ -90,6 +101,9 @@ export class LayoutFrameElement extends HTMLElement {
 
   /** 드래그/리사이즈 중 보류된 rAF ID. */
   private _dragRafId: number | null = null;
+
+  /** 컨트롤러가 외부 rAF에서 오버랩 재렌더를 동기 소유하는지 여부. */
+  private _externalDragRerender = false;
 
   /** 비드래그 시 영향받는 단락 재렌더링 배치 플래그. */
   private _rerenderScheduled: boolean = false;
@@ -1362,8 +1376,7 @@ export class LayoutFrameElement extends HTMLElement {
     this._left = value;
     this._syncEngineFrameData();
     this.layout();
-    if (this._dragAffectedTextFrames !== null) this._scheduleDragRerender();
-    else this.scheduleRerenderAffectedTextFrames();
+    this._scheduleRerenderAfterGeometryChange();
   }
 
   set top(value: number) {
@@ -1371,8 +1384,7 @@ export class LayoutFrameElement extends HTMLElement {
     this._top = value;
     this._syncEngineFrameData();
     this.layout();
-    if (this._dragAffectedTextFrames !== null) this._scheduleDragRerender();
-    else this.scheduleRerenderAffectedTextFrames();
+    this._scheduleRerenderAfterGeometryChange();
   }
 
   set width(value: number) {
@@ -1380,8 +1392,7 @@ export class LayoutFrameElement extends HTMLElement {
     this._width = value;
     this._syncEngineFrameData();
     this.layout();
-    if (this._dragAffectedTextFrames !== null) this._scheduleDragRerender();
-    else this.scheduleRerenderAffectedTextFrames();
+    this._scheduleRerenderAfterGeometryChange();
     this._requestThreadRelayoutOnCapacityChange();
   }
 
@@ -1390,8 +1401,7 @@ export class LayoutFrameElement extends HTMLElement {
     this._height = value;
     this._syncEngineFrameData();
     this.layout();
-    if (this._dragAffectedTextFrames !== null) this._scheduleDragRerender();
-    else this.scheduleRerenderAffectedTextFrames();
+    this._scheduleRerenderAfterGeometryChange();
     this._requestThreadRelayoutOnCapacityChange();
   }
 
@@ -1472,8 +1482,7 @@ export class LayoutFrameElement extends HTMLElement {
     this._paddingTop = value;
     this._syncEngineFrameData();
     this.layout();
-    if (this._dragAffectedTextFrames !== null) this._scheduleDragRerender();
-    else this.scheduleRerenderAffectedTextFrames();
+    this._scheduleRerenderAfterGeometryChange();
     this._requestThreadRelayoutOnCapacityChange();
   }
 
@@ -1482,8 +1491,7 @@ export class LayoutFrameElement extends HTMLElement {
     this._paddingRight = value;
     this._syncEngineFrameData();
     this.layout();
-    if (this._dragAffectedTextFrames !== null) this._scheduleDragRerender();
-    else this.scheduleRerenderAffectedTextFrames();
+    this._scheduleRerenderAfterGeometryChange();
     this._requestThreadRelayoutOnCapacityChange();
   }
 
@@ -1492,8 +1500,7 @@ export class LayoutFrameElement extends HTMLElement {
     this._paddingBottom = value;
     this._syncEngineFrameData();
     this.layout();
-    if (this._dragAffectedTextFrames !== null) this._scheduleDragRerender();
-    else this.scheduleRerenderAffectedTextFrames();
+    this._scheduleRerenderAfterGeometryChange();
     this._requestThreadRelayoutOnCapacityChange();
   }
 
@@ -1502,8 +1509,7 @@ export class LayoutFrameElement extends HTMLElement {
     this._paddingLeft = value;
     this._syncEngineFrameData();
     this.layout();
-    if (this._dragAffectedTextFrames !== null) this._scheduleDragRerender();
-    else this.scheduleRerenderAffectedTextFrames();
+    this._scheduleRerenderAfterGeometryChange();
     this._requestThreadRelayoutOnCapacityChange();
   }
 
@@ -2627,21 +2633,22 @@ export class LayoutFrameElement extends HTMLElement {
     this._rerenderScheduled = true;
     queueMicrotask(() => {
       this._rerenderScheduled = false;
-      const affected = this._collectAffectedTextFrames();
+      const affected = this.collectAffectedTextFrames();
       this._renderAffectedTextFrames(affected);
     });
   }
 
   /**
-   * 드래그/리사이즈 시작. 추적 Set 초기화.
+   * 드래그/리사이즈 시작. 추적 Set를 초기화하고 시작 시점 영향 문단을 선제 누적한다.
    * `LayoutEditController`가 드래그/리사이즈 시작 시 호출한다.
    */
-  startDragTracking(): void {
-    this._dragAffectedTextFrames = new Set();
+  startDragTracking(options?: DragTrackingOptions): void {
+    this._dragAffectedTextFrames = this.collectAffectedTextFrames();
+    this._externalDragRerender = options?.externalRerender === true;
   }
 
   /**
-   * 드래그/리사이즈 종료. 보류된 rAF 취소 후 모든 누적 단락 즉시 갱신.
+   * 드래그/리사이즈 종료. 보류된 rAF 취소 후 현재 위치의 영향 문단까지 합쳐 모든 누적 단락을 즉시 갱신한다.
    * `LayoutEditController`가 드래그/리사이즈 종료 시 호출한다.
    */
   flushDragRerender(): void {
@@ -2649,11 +2656,37 @@ export class LayoutFrameElement extends HTMLElement {
       cancelAnimationFrame(this._dragRafId);
       this._dragRafId = null;
     }
+    this._externalDragRerender = false;
     this.layout();
     if (this._dragAffectedTextFrames) {
+      for (const p of this.collectAffectedTextFrames()) {
+        this._dragAffectedTextFrames.add(p);
+      }
       this._renderAffectedTextFrames(this._dragAffectedTextFrames);
     }
     this._dragAffectedTextFrames = null;
+  }
+
+  /** 드래그/리사이즈 중 영향 문단을 누적한다 — `flushDragRerender()`에서 최종 재렌더한다. */
+  accumulateAffectedTextFrames(frames: ReadonlySet<LayoutTextFrameElement>): void {
+    if (this._dragAffectedTextFrames === null) return;
+    for (const p of frames) this._dragAffectedTextFrames.add(p);
+  }
+
+  /** 드래그/리사이즈 중 누적된 영향 문단 전체 (null이면 추적 중이 아님). */
+  get accumulatedAffectedTextFrames(): ReadonlySet<LayoutTextFrameElement> | null {
+    return this._dragAffectedTextFrames;
+  }
+
+  /** 기하 setter 공통 재렌더 예약 — `_externalDragRerender`이면 예약을 생략한다. */
+  private _scheduleRerenderAfterGeometryChange(): void {
+    if (this._externalDragRerender) {
+      // 컨트롤러 단일 rAF가 동기 재렌더를 수행하므로 중복 rAF/마이크로태스크 예약 생략
+    } else if (this._dragAffectedTextFrames !== null) {
+      this._scheduleDragRerender();
+    } else {
+      this.scheduleRerenderAffectedTextFrames();
+    }
   }
 
   /**
@@ -2665,7 +2698,7 @@ export class LayoutFrameElement extends HTMLElement {
       this._dragRafId = requestAnimationFrame(() => {
         this._dragRafId = null;
         this.layout();
-        const current = this._collectAffectedTextFrames();
+        const current = this.collectAffectedTextFrames();
         if (this._dragAffectedTextFrames) {
           for (const p of current) this._dragAffectedTextFrames.add(p);
           // 드래그 중: diff 렌더링 경로로 전체 재생성 회피
@@ -2685,7 +2718,7 @@ export class LayoutFrameElement extends HTMLElement {
    * frame 자체의 자식 단락은 항상 수집한다 (frame 내부 텍스트가 frame의 새 위치에
    * 맞춰 재배치되어야 함).
    */
-  private _collectAffectedTextFrames(): Set<LayoutTextFrameElement> {
+  collectAffectedTextFrames(): Set<LayoutTextFrameElement> {
     const affected = new Set<LayoutTextFrameElement>();
 
     for (const item of this.items) {
