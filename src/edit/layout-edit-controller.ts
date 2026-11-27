@@ -1608,20 +1608,37 @@ export class LayoutEditController {
       (targetModel.editableTextHeight - targetModel.fontSize) / targetModel.lineHeight,
     ) + 1;
     const planned = new Map<LayoutFrameElement, { left: number; top: number }>();
+    let minColumn = Infinity;
+    let maxColumn = -Infinity;
+    let minLine = Infinity;
+    let maxLine = -Infinity;
     for (const member of context.members) {
       const start = context.startPositions.get(member);
       if (!start) return false;
       const mLeft = start.left + deltaColumn;
       const mTop = start.top + deltaLine;
-      if (
-        mLeft < 0
-        || mLeft + member.width > targetModel.columnCount
-        || mTop < 0
-        || mTop + member.height > maxLineBottom
-      ) {
-        return false;
-      }
       planned.set(member, { left: mLeft, top: mTop });
+      minColumn = Math.min(minColumn, mLeft);
+      maxColumn = Math.max(maxColumn, mLeft + member.width);
+      minLine = Math.min(minLine, mTop);
+      maxLine = Math.max(maxLine, mTop + member.height);
+    }
+    if (maxColumn - minColumn > targetModel.columnCount || maxLine - minLine > maxLineBottom) {
+      return false;
+    }
+    let shiftColumn = 0;
+    let shiftLine = 0;
+    if (minColumn < 0) shiftColumn = -minColumn;
+    else if (maxColumn > targetModel.columnCount) shiftColumn = targetModel.columnCount - maxColumn;
+    if (minLine < 0) shiftLine = -minLine;
+    else if (maxLine > maxLineBottom) shiftLine = maxLineBottom - maxLine;
+    if (shiftColumn !== 0 || shiftLine !== 0) {
+      for (const [member, placement] of planned) {
+        planned.set(member, {
+          left: placement.left + shiftColumn,
+          top: placement.top + shiftLine,
+        });
+      }
     }
 
     const { columnCoords, lineHeight } = targetModel;
@@ -1953,8 +1970,22 @@ export class LayoutEditController {
       const maxLineBottom = Math.floor(
         (targetModel.editableTextHeight - targetModel.fontSize) / targetModel.lineHeight,
       ) + 1;
-      if (minColumn < 0 || maxColumn > targetModel.columnCount || minLine < 0 || maxLine > maxLineBottom) {
+      if (maxColumn - minColumn > targetModel.columnCount || maxLine - minLine > maxLineBottom) {
         return 'rejected';
+      }
+      let shiftColumn = 0;
+      let shiftLine = 0;
+      if (minColumn < 0) shiftColumn = -minColumn;
+      else if (maxColumn > targetModel.columnCount) shiftColumn = targetModel.columnCount - maxColumn;
+      if (minLine < 0) shiftLine = -minLine;
+      else if (maxLine > maxLineBottom) shiftLine = maxLineBottom - maxLine;
+      if (shiftColumn !== 0 || shiftLine !== 0) {
+        for (const [member, placement] of planned) {
+          planned.set(member, {
+            left: placement.left + shiftColumn,
+            top: placement.top + shiftLine,
+          });
+        }
       }
     } else {
       const rawPlacements = new Map<LayoutFrameElement, { left: number; top: number }>();
@@ -2228,6 +2259,7 @@ export class LayoutEditController {
       this._restoreDragHitTesting();
       this._activeLockupDrag = null;
       this._lockupDragUnits = [];
+      manager.refreshLockupBox();
     }
 
     // 드롭 커밋 후 foreign overlay를 재계산한다 — 리파렌트(옆 페이지 이동)는
@@ -2268,13 +2300,29 @@ export class LayoutEditController {
       const context = this._activeLockupDrag;
       this._draggedDocEngine?.setControllerDraggedIds(new Set());
       const framePage = frame.closest('x-layout-page') as LayoutPageElement | null;
-      const boxHit = context.unionStartRect
-        ? this._boxLeftPageFromRect(context.unionStartRect, deltaX, deltaY)
-        : this._boxLeftPageOf(frame, state, event.clientX, event.clientY);
       const cursorOverOther = this._isCursorOverOtherPage(frame, event.clientX, event.clientY);
-      const boxDrop = boxHit !== null && boxHit.page !== null && boxHit.page !== framePage
-        ? { x: boxHit.x, y: boxHit.y }
-        : null;
+      let boxDrop: { x: number; y: number } | null = null;
+      if (context.unionStartRect) {
+        const freeLeft = context.unionStartRect.left + deltaX;
+        const freeRight = freeLeft + context.unionStartRect.width;
+        const freeCenterX = (freeLeft + freeRight) / 2;
+        const freeCenterY = context.unionStartRect.top + deltaY + context.unionStartRect.height / 2;
+        const centerPage = this._manager.resolvePageAtPoint(freeCenterX, freeCenterY);
+        const leftPage = this._manager.resolvePageAtPoint(freeLeft, freeCenterY);
+        const rightPage = this._manager.resolvePageAtPoint(freeRight, freeCenterY);
+        if (centerPage !== null && centerPage !== framePage) {
+          boxDrop = { x: freeCenterX, y: freeCenterY };
+        } else if (leftPage !== null && leftPage !== framePage) {
+          boxDrop = { x: freeLeft, y: freeCenterY };
+        } else if (leftPage === null && rightPage !== null && rightPage !== framePage) {
+          boxDrop = { x: freeRight, y: freeCenterY };
+        }
+      } else {
+        const boxHit = this._boxLeftPageOf(frame, state, event.clientX, event.clientY);
+        if (boxHit !== null && boxHit.page !== null && boxHit.page !== framePage) {
+          boxDrop = { x: boxHit.x, y: boxHit.y };
+        }
+      }
       const wantsReparent = this._manager.layoutEditType === 'reparent'
         || cursorOverOther
         || boxDrop !== null;
@@ -2640,6 +2688,7 @@ export class LayoutEditController {
       this._activeLockupDrag = null;
       this._lockupDragUnits = [];
       this._restoreDragHitTesting();
+      manager.refreshLockupBox();
       return;
     }
     const dragTargets = manager._getDragTargets();
@@ -2674,6 +2723,7 @@ export class LayoutEditController {
     this._activeLockupDrag = null;
     this._lockupDragUnits = [];
     this._restoreDragHitTesting();
+    manager.refreshLockupBox();
   }
 
   // ─── Resize ───────────────────────────────────────────────────
