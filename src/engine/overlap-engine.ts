@@ -16,8 +16,14 @@ import type {
   TextWrapParts,
   TextWrapResult,
   ImageEngineRef,
+  ResolvedCornerRadii,
 } from "./types";
 import { absRectToMmRect } from "./types";
+import {
+  computeRoundedRectOverlaySpanMm,
+  hasNonZeroCornerRadius,
+  isPointInsideRoundedRectMm,
+} from "./corner-radius";
 
 /**
  * 두 사각형이 교차하는지 판정한다.
@@ -152,6 +158,30 @@ export function computeTextWrapSizeMm(lineRectMm: MmRect, overlay: TextWrapInput
     );
   }
 
+  // 둥근 모서리 오버레이 — 확장 둥근 사각형과 라인 세로 밴드의 실제 현(chord)
+  // 교차 구간만 차단한다 (잘려나간 빈 코너 영역은 회피하지 않는다).
+  // cornerRadii가 없으면 기존 직사각형 판정과 바이트 동일.
+  if (overlay.cornerRadii && hasNonZeroCornerRadius(overlay.cornerRadii)) {
+    const span = computeRoundedRectOverlaySpanMm({
+      rect: r2,
+      radii: overlay.cornerRadii,
+      pad: { top: padTop, right: padRight, bottom: padBottom, left: padLeft },
+      bandTop: r1.top,
+      bandBottom: r1.bottom,
+    });
+    if (!span) {
+      return { direction: 'NONE', parts: [] };
+    }
+    const spanStart = Math.max(r1.left, span.minX);
+    const spanEnd = Math.min(r1.right, span.maxX);
+    if (spanEnd <= spanStart) {
+      return { direction: 'NONE', parts: [] };
+    }
+    if (span.minX <= r1.left && span.maxX >= r1.right) {
+      return { direction: 'COVERS', parts: [{ x1: 0, x2: r1.width }] };
+    }
+    return { direction: 'PART', parts: [{ x1: spanStart - r1.left, x2: spanEnd - r1.left }] };
+  }
 
   // 'frame' 모드 또는 이미지 아님 또는 RGBA 없음 → 기하학적 판정
   if (r2.left <= r1.left && r2.right >= r1.right) {
@@ -196,24 +226,33 @@ function computePixelTextWrap(
   const scaleX = rgba.width / pixelRectMm.width;
   const scaleY = rgba.height / pixelRectMm.height;
 
+  // 소유 프레임의 콘텐츠 내측 모서리 반경 — 둥근 코너 바깥 픽셀을 클리핑된
+  // 것으로 간주하는 필터의 근거 (없으면 기존 픽셀 판정과 바이트 동일).
+  const cornerRadii = image.contentCornerRadii;
+
   if (hasTextWrapOffset) {
     return computeEllipseTextWrap(
       r1, imgRectMm, pixelRectMm, rgba,
       scaleX, scaleY,
       padTop, padRight, padBottom, padLeft,
+      cornerRadii,
     );
   }
 
   const bitmap = image.opaqueRowBitmap;
   if (bitmap) {
-    return computeSimplePixelTextWrap(r1, imgRectMm, pixelRectMm, rgba, scaleX, scaleY, bitmap);
+    return computeSimplePixelTextWrap(r1, imgRectMm, pixelRectMm, rgba, scaleX, scaleY, bitmap, cornerRadii);
   }
 
-  return computeSimplePixelTextWrap(r1, imgRectMm, pixelRectMm, rgba, scaleX, scaleY, null);
+  return computeSimplePixelTextWrap(r1, imgRectMm, pixelRectMm, rgba, scaleX, scaleY, null, cornerRadii);
 }
 
 /**
  * 타원 패딩 기반 오버랩 판정.
+ *
+ * `cornerRadii`(소유 프레임 내측 반경)가 있으면 둥근 코너 사분면 바깥의
+ * 불투명 픽셀을 클리핑된 것으로 간주해 스킵한다 — 화면/PDF에서 보이지
+ * 않는 픽셀이 오버랩을 유발하지 않게 한다.
  */
 function computeEllipseTextWrap(
   r1: MmRect,
@@ -226,6 +265,7 @@ function computeEllipseTextWrap(
   padRight: number,
   padBottom: number,
   padLeft: number,
+  cornerRadii: ResolvedCornerRadii | null | undefined = undefined,
 ): TextWrapResult {
 
   const sampleTopMm = Math.max(imgMmRect.top, r1.top - padBottom);
@@ -276,6 +316,7 @@ function computeEllipseTextWrap(
   }
 
   const opaqueColumns = new Set<number>();
+  const hasCornerClip = cornerRadii !== undefined && cornerRadii !== null && hasNonZeroCornerRadius(cornerRadii);
 
   for (let y = 0; y < sh; y++) {
     const pixelMmY = (sy + y) / scaleY + pixelRectMm.top;
@@ -298,6 +339,11 @@ function computeEllipseTextWrap(
       if (rgba.data[alphaIndex] === 0) continue;
 
       const pixelMmX = (sx + x) / scaleX + pixelRectMm.left;
+
+      // 둥근 모서리 클리핑 영역 밖 픽셀은 투명(클리핑됨)으로 간주한다.
+      if (hasCornerClip && !isPointInsideRoundedRectMm(pixelMmX, pixelMmY, imgMmRect, cornerRadii)) {
+        continue;
+      }
 
       let dx: number;
       if (pixelMmX < r1.left) {
@@ -368,6 +414,8 @@ function computeEllipseTextWrap(
  * @param scaleX - 픽셀→mm x 스케일 (px/mm)
  * @param scaleY - 픽셀→mm y 스케일 (px/mm)
  * @param bitmap - 행별 opaque 컬럼 bitmap. null이면 rgba.data 직접 스캔 폴백
+ * @param cornerRadii - 소유 프레임 내측 모서리 반경. 있으면 코너 세로 밴드의
+ *   행에서만 픽셀별 둥근 사각형 필터를 적용한다 (bitmap fast-path 보존)
  * @returns 오버랩 판정 결과
  */
 function computeSimplePixelTextWrap(
@@ -378,6 +426,7 @@ function computeSimplePixelTextWrap(
   scaleX: number,
   scaleY: number,
   bitmap: Uint8Array[] | null,
+  cornerRadii: ResolvedCornerRadii | null | undefined = undefined,
 ): TextWrapResult {
   const imgIntersectionStart = Math.max(r1.left, imgMmRect.left);
   const imgIntersectionEnd = Math.min(r1.right, imgMmRect.right);
@@ -402,14 +451,34 @@ function computeSimplePixelTextWrap(
 
   const opaqueColumns = new Set<number>();
   const endX = sx + sw;
+  // 둥근 모서리 클리핑 — 코너 세로 밴드에 걸친 행에서만 픽셀별 필터를 적용한다
+  // (직선 몸통 구간 행은 둥근 사각형이 전폭이므로 bitmap fast-path 그대로).
+  const hasCornerClip = cornerRadii !== undefined && cornerRadii !== null && hasNonZeroCornerRadius(cornerRadii);
+  const cornerTopBandEnd = hasCornerClip
+    ? imgMmRect.top + Math.max(cornerRadii!.tl, cornerRadii!.tr)
+    : -Infinity;
+  const cornerBottomBandStart = hasCornerClip
+    ? imgMmRect.bottom - Math.max(cornerRadii!.bl, cornerRadii!.br)
+    : Infinity;
   for (let y = 0; y < sh; y++) {
     const row = bitmap ? bitmap[sy + y] : null;
     if (bitmap && !row) continue;
+    let rowCornerFilter = false;
+    let pixelMmY = 0;
+    if (hasCornerClip) {
+      pixelMmY = (sy + y) / scaleY + pixelRectMm.top;
+      rowCornerFilter = pixelMmY < cornerTopBandEnd || pixelMmY > cornerBottomBandStart;
+    }
     for (let x = sx; x < endX; x++) {
       const opaque = bitmap
         ? (row![x >> 3] & (1 << (x & 7))) !== 0
         : rgba.data[((y + sy) * rgba.width + x) * 4 + 3] > 0;
-      if (opaque) opaqueColumns.add(x);
+      if (!opaque) continue;
+      if (rowCornerFilter) {
+        const pixelMmX = x / scaleX + pixelRectMm.left;
+        if (!isPointInsideRoundedRectMm(pixelMmX, pixelMmY, imgMmRect, cornerRadii)) continue;
+      }
+      opaqueColumns.add(x);
     }
   }
 

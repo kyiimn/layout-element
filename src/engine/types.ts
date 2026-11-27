@@ -26,6 +26,7 @@ import type {
   ImageData,
   TableData,
   TextData,
+  ResolvedCornerRadii,
 } from "@/types";
 import type { GridResolution } from "./table-grid-resolver";
 import type { FrameEngine } from "./frame-engine";
@@ -177,6 +178,13 @@ export interface TextWrapInput {
   textWrapMode: TextWrapMode | TextFrameWrapMode;
   /** 오버랩 패딩 (mm) */
   textWrapOffset?: number | { top?: number; right?: number; bottom?: number; left?: number };
+  /**
+   * 오버레이의 둥근 모서리 유효 반경 (mm).
+   * 프레임 오버레이면 `FrameEngine.effectiveCornerRadii`, 이미지 오버레이면
+   * 소유 프레임의 `contentCornerRadii`(가시 클리핑 반경)이다.
+   * 생략/모두 0이면 직사각형 판정 — 기존 오버랩 결과와 바이트 동일.
+   */
+  cornerRadii?: ResolvedCornerRadii;
   /** 이미지 엔진 (textWrapMode === 'contour'일 때 픽셀 검사용) */
   image?: ImageEngineRef | null;
   /** 콘텐츠 타입 ('image' | 'text-frame' | 'table' | null) */
@@ -209,6 +217,13 @@ export interface ImageEngineRef {
    * 없으면(undefined/null) 클램프 생략.
    */
   contentAbsRect?: AbsRect | null;
+  /**
+   * 이미지 소유 프레임의 콘텐츠 영역 내측 모서리 반경 (`FrameEngine.contentCornerRadii`, mm).
+   * 둥근 모서리에 의해 잘려나간 코너 바깥의 픽셀은 화면/PDF에서 보이지 않으므로
+   * 'contour' 픽셀 스캔에서 투명(클리핑됨)으로 간주한다.
+   * 생략/모두 0이면 픽셀 필터 미적용 — 기존 판정 결과와 바이트 동일.
+   */
+  contentCornerRadii?: ResolvedCornerRadii | null;
 }
 
 /**
@@ -658,6 +673,7 @@ export type {
   PrintPostDataRect,
   PrintPostBorderEdge,
   PrintPostDiagonal,
+  ResolvedCornerRadii,
   TableCellData,
   TableRowData,
 } from "@/types";

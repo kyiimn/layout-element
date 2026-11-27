@@ -1,4 +1,5 @@
 import { FrameData, ImageData, TextFrameData, TableData, TableRowData, TableCellData } from "../layout";
+import type { ResolvedCornerRadii } from "../layout/frame.type";
 import { CMYKColor } from "../style";
 
 /**
@@ -199,6 +200,20 @@ export type PrintPostData<T = FrameData | ImageData | TextFrameData | TableData 
    * `data.type === 'td'`인 경우에만 사용.
    */
   diagonals?: PrintPostDiagonal[];
+
+  /**
+   * 부모 프레임의 둥근 모서리에 의한 콘텐츠 클리핑 반경 (단위: mm).
+   *
+   * `data.type === 'image'`인 경우에만 사용한다 — 소유 프레임의
+   * `FrameEngine.contentCornerRadii`(패딩 반영 내측 반경)를 `FrameEngine.printPostData`가
+   * 자식 `ImageEngine.buildPrintPostData`에 전달한 값이다. 인쇄 후처리 시스템은 이 값을
+   * 둥근 사각형 클리핑 마스크로 사용해 이미지를 마스킹한다 (DOM `border-radius` +
+   * `overflow: hidden` 클리핑과 1:1 출력 일치).
+   *
+   * **omit-when-zero**: 모든 모서리가 `0`이면 키가 생략되어 기존 비둥근
+   * 문서의 print 스냅샷과 바이트 동일성을 유지한다.
+   */
+  clipBorderRadius?: ResolvedCornerRadii;
 };
 
 /**

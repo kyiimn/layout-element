@@ -4,7 +4,9 @@
  * `text-frame-engine.ts`의 digest 직렬화 본체, 프리픽스 해시 키 구성 본체,
  * 정적 WeakMap 3종을 본문 그대로 이동한 파일이다. 해시 문자열 규칙
  * (cw:/g:/lh:/lg:/lgm:/wr:/ls:/sr:/fs:/ph:/ta:/va:/in:/hp:/ww: + 조건부
- * tf:/tc:)은 1바이트도 변경하지 않는다 — snapshot byte-identical 계약.
+ * tf:/tc:/cr:)은 1바이트도 변경하지 않는다 — snapshot byte-identical 계약.
+ * (cr:은 부모 프레임 모서리 둥글기가 있을 때만 추가된다 — 없는 문서는 기존
+ * 해시와 바이트 동일.)
  *
  * 인스턴스 메모(`_lastDigestKey`/`_lastDigest`)와 인스턴스 캐시
  * (`_layoutCache`/`_parsedContentsCache`/`_prefixCache`)는 클래스에 유지된다.
@@ -128,6 +130,12 @@ export function computePrefixHashKey(m: {
   styles?: readonly NamedStyleDefinition[];
   paragraphs?: readonly ParagraphBlockStyle[];
   paragraphBlockHashSegs?: string[];
+  /**
+   * 부모 프레임의 모서리 둥글기+패딩+크기 해시 키 (모서리 반경이 있을 때만
+   * 비어있지 않은 문자열). 라인 코너 인셋의 배치 입력이므로 프리픽스 캐시
+   * 무효화에 포함된다. 빈 문자열/undefined면 해시에 아무것도 추가하지 않는다.
+   */
+  cornerRadiusKey?: string;
 }): string {
   const parts: string[] = [];
   const prefixText = m.plainText.slice(0, m.caretOffset);
@@ -188,6 +196,8 @@ export function computePrefixHashKey(m: {
     "va:" + m.verticalAlign,
     "hp:" + JSON.stringify(m.hangingPunctuation ?? false),
     "ww:" + (m.wordWrap ?? false),
+    // 부모 프레임 모서리 둥글기 — 비어있지 않을 때만 추가 (기존 해시와 바이트 동일).
+    ...(m.cornerRadiusKey ? ["cr:" + m.cornerRadiusKey] : [] as string[]),
     ...((m.spaceBefore ?? 0) !== 0 ? ["sb:" + m.spaceBefore] : [] as string[]),
     ...((m.spaceAfter ?? 0) !== 0 ? ["sa:" + m.spaceAfter] : [] as string[]),
     ...((m.leftIndent ?? 0) !== 0 ? ["li:" + m.leftIndent] : [] as string[]),

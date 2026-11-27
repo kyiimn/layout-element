@@ -2,7 +2,7 @@ import { InheritStyle, ImageData, ImageObjectFit, TextWrapMode } from "@/types";
 import { LayoutFrameElement } from "./frame.element";
 import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay } from "@/utils";
 import { DEFAULT_IMAGE_DPI } from "@/constants";
-import { ImageEngine } from "@/engine";
+import { ImageEngine, toCssBorderRadiusMm } from "@/engine";
 
 /**
  * URL 로더 함수 타입.
@@ -235,6 +235,37 @@ export class LayoutImageElement extends HTMLElement {
         zIndex: `${this.zIndex}`,
       }
     );
+
+    this.refreshParentCornerClip();
+  }
+
+  /**
+   * 소유 프레임의 둥근 모서리에 맞춰 이 이미지의 클리핑을 갱신한다.
+   *
+   * `:host`는 프레임의 콘텐츠 영역(`contentAbsRect`)에 정확히 일치하므로
+   * (`left/relLeft`, `top/paddingTop`, `width/height` = 콘텐츠 폭·높이),
+   * 부모 엔진의 `contentCornerRadii`(패딩 반영 내측 반경)를 `border-radius`로
+   * 적용하고 `overflow: hidden`으로 canvas를 클리핑한다 — 엔진의
+   * `printPostData` `clipBorderRadius`·오버랩 픽셀 판정과 1:1 출력 일치.
+   * 부모 엔진이 없거나 반경이 모두 0이면 인라인 스타일을 해제한다
+   * (기존 직각 프레임 동작 불변).
+   *
+   * 프레임의 `borderRadius`/크기/패딩 변경 시 `LayoutFrameElement`가 호출하고,
+   * 이미지 자체의 `_applyStyle()` 말미에서도 항상 호출된다.
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  refreshParentCornerClip(): void {
+    const parentEngine = this.parentElement?.engine;
+    if (!parentEngine) {
+      this.style.borderRadius = '';
+      this.style.overflow = '';
+      return;
+    }
+    const cssRadius = toCssBorderRadiusMm(parentEngine.contentCornerRadii);
+    this.style.borderRadius = cssRadius;
+    this.style.overflow = cssRadius ? 'hidden' : '';
   }
 
   /**

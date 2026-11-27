@@ -17,6 +17,46 @@ export type FramePosition = 'static' | 'absolute';
 export type FrameBorderStyle = 'solid' | 'dotted' | 'dashed';
 
 /**
+ * 프레임 모서리 둥글기 (단위: mm).
+ *
+ * - 단일 숫자: 네 모서리에 동일한 반경 적용
+ * - 객체: 각 모서리(`tl`: 좌상, `tr`: 우상, `br`: 우하, `bl`: 좌하)에 개별 반경 적용
+ *
+ * **omit-when-zero 직렬화 계약** (docs/CORNER_RADIUS_IMPLEMENTATION_PLAN.md §1.1):
+ * 네 모서리가 모두 `0`/`undefined`이면 직렬화 시 `borderRadius` 키 자체를 생략한다
+ * (`FrameEngine._normalizeOptionalFields` 정규화). 네 모서리가 동일한 양수이면
+ * 단일 숫자로, 그 외에는 `> 0`인 모서리 키만 포함한 객체로 정규화된다.
+ *
+ * @example
+ * ```ts
+ * borderRadius: 3;                        // 네 모서리 3mm
+ * borderRadius: { tl: 5, tr: 5 };         // 좌상·우상만 5mm
+ * ```
+ */
+export type FrameBorderRadius =
+  | number
+  | {
+      tl?: number;
+      tr?: number;
+      br?: number;
+      bl?: number;
+    };
+
+/**
+ * 네 모서리가 모두 숫자로 해석된 모서리 반경 (단위: mm).
+ *
+ * `unpackBorderRadius`/`resolveEffectiveCornerRadii`(`src/engine/corner-radius.ts`)가
+ * `FrameBorderRadius`를 풀어낸 결과 형태다. 클램핑 전 원시 값과 CSS Level 3
+ * 비례 축소된 유효 값 모두 이 형태로 표현된다.
+ */
+export type ResolvedCornerRadii = {
+  tl: number;
+  tr: number;
+  br: number;
+  bl: number;
+};
+
+/**
  * 프레임의 의미적 역할.
  * - `'group-article'`: 기사 그룹 컨테이너
  * - `'body'`: 본문 영역
@@ -168,6 +208,18 @@ export type FrameData = {
 
   /** 테두리 스타일. 기본값: `'solid'` */
   borderStyle?: FrameBorderStyle;
+
+  /**
+   * 프레임 모서리 둥글기 (단위: mm, 기본값: `undefined` = 직각).
+   *
+   * 프레임 전용 속성이다 — 문단(`TextFrameData`)/이미지(`ImageData`)에는
+   * 중복 저장되지 않으며, 소유 프레임의 `FrameEngine.effectiveCornerRadii`/
+   * `contentCornerRadii`에서 파생 소비된다 (엔진-우선 원칙).
+   *
+   * **omit-when-zero**: `0`이거나 모든 모서리가 `0`인 경우 직렬화에서
+   * 키가 생략되어 기존 CTS 문서 JSON 및 스냅샷과 바이트 동일성을 유지한다.
+   */
+  borderRadius?: FrameBorderRadius;
 
   /** 내부 상단 여백 */
   paddingTop?: number;

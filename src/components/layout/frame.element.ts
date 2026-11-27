@@ -1,10 +1,10 @@
 import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_FRAME_BORDER, Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_PORT, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT, Z_INDEX_LOCKUP_BOX, DEFAULT_PPM } from "@/constants";
 import { ColorRegistry } from "@/resource";
-import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameRole, CrossPageDescriptor } from "@/types";
+import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameBorderRadius, FrameRole, CrossPageDescriptor, ResolvedCornerRadii } from "@/types";
 import type { PrimaryFlowKind } from "@/types/layout/master-page.type";
 import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
-import { checkTextWrapMm } from "@/engine";
+import { checkTextWrapMm, normalizeBorderRadius, toCssBorderRadiusMm, hasNonZeroCornerRadius, resolveEffectiveCornerRadii } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutPageElement } from "./page.element";
 import { LayoutImageElement } from "./image.element";
@@ -60,6 +60,11 @@ export class LayoutFrameElement extends HTMLElement {
   private _backgroundOpacity?: number;
   private _borderColor?: string;
   private _borderStyle: FrameBorderStyle = "solid";
+  /**
+   * 프레임 모서리 둥글기 (mm). `undefined` = 직각 (omit-when-zero —
+   * `normalizeBorderRadius`로 정규화된 값만 저장).
+   */
+  private _borderRadius: FrameBorderRadius | undefined = undefined;
   private _borderTopWidth: number = 0;
   private _borderBottomWidth: number = 0;
   private _borderLeftWidth: number = 0;
@@ -112,6 +117,13 @@ export class LayoutFrameElement extends HTMLElement {
   private _borderEls: Record<string, HTMLDivElement | null> = {
     top: null, bottom: null, left: null, right: null,
   };
+
+  /**
+   * 둥근 모서리 테두리 오버레이 요소 (`border="rounded"`).
+   * 모서리 반경이 하나라도 > 0일 때 4개 직선 테두리 div를 대체한다.
+   * 직각으로 복귀하면 제거된다.
+   */
+  private _roundedBorderEl: HTMLDivElement | null = null;
 
   /** 선택된 프레임의 좌측상단에 표시되는 타입/role 라벨 요소. */
   private _labelEl: HTMLDivElement | null = null;
@@ -269,6 +281,7 @@ export class LayoutFrameElement extends HTMLElement {
       borderRightWidth: this._borderRightWidth,
       borderStyle: this._borderStyle,
       borderColor: this._borderColor,
+      ...(this._borderRadius !== undefined && { borderRadius: this._borderRadius }),
       paddingTop: this._paddingTop,
       paddingRight: this._paddingRight,
       paddingBottom: this._paddingBottom,
@@ -687,6 +700,36 @@ export class LayoutFrameElement extends HTMLElement {
     } else {
       this.removeAttribute('rotated');
     }
+
+    // 모서리 둥글기 — :host의 배경색·외곽선이 둥근 모서리를 따르도록 한다.
+    // overflow는 건드리지 않는다: 리사이즈 핸들(-4px)·스레드 포트(-5px)가
+    // :host 바깥으로 돌출되므로 hidden이면 잘린다. 반경이 0이면 빈 문자열로
+    // 인라인 스타일이 해제된다 (기존 직각 프레임 스타일 불변).
+    this.style.borderRadius = toCssBorderRadiusMm(this._effectiveCornerRadii());
+
+    // 프레임 크기/패딩/모서리 변경 시 contentCornerRadii가 달라질 수 있으므로
+    // 자식 이미지의 클리핑 반경을 항상 갱신한다 (모서리 해제 시에도 이전
+    // border-radius/overflow: hidden을 지운다).
+    for (const item of this.items) {
+      if (item instanceof LayoutImageElement) {
+        item.refreshParentCornerClip();
+      }
+    }
+  }
+
+  /**
+   * 프레임의 현재 폭·높이에 맞게 클램핑된 유효 모서리 반경 (mm).
+   *
+   * 엔진이 있으면 `FrameEngine.effectiveCornerRadii`(CSS Level 3 비례 축소
+   * 포함)를 단일 소스로 소비하고, 엔진 부재(초기 라이프사이클) 시에만
+   * 동일 공식으로 로컬 계산한다.
+   *
+   * @returns 유효 외곽 4모서리 반경 (직각이면 모두 0)
+   * @throws 없음
+   */
+  private _effectiveCornerRadii(): ResolvedCornerRadii {
+    if (this._engine) return this._engine.effectiveCornerRadii;
+    return resolveEffectiveCornerRadii(this._borderRadius, this.absWidth, this.absHeight);
   }
 
   private _ensureResizeHandles(): void {
@@ -854,6 +897,11 @@ export class LayoutFrameElement extends HTMLElement {
   /**
    * 테두리 DOM 생성·갱신: `borderColor`가 설정된 경우 상/하/좌/우 테두리 요소를
    * 생성하거나 기존 요소를 갱신한다. `borderColor`가 없으면 모든 테두리 요소를 제거한다.
+   *
+   * 모서리 둥글기가 하나라도 > 0이면 4개 직선 테두리 div 대신 단일 둥근 오버레이
+   * (`border="rounded"`)로 렌더링한다 — CSS `border-radius` + 면별 두께가 브라우저
+   * 네이티브 벡터 곡선으로 균일/비균일 두께·`solid`/`dashed`/`dotted`를 모두
+   * 정확히 표현한다. 직각(모두 0)이면 기존 4-div 경로를 그대로 쓴다 (byte-identity).
    * 내부 전용. `layout()`에서만 호출된다.
    */
   private _renderBorder() {
@@ -861,6 +909,18 @@ export class LayoutFrameElement extends HTMLElement {
 
     const ppm = this._getPpm();
     const colorRegistry = ColorRegistry.getInstance();
+
+    const effectiveRadii = this._effectiveCornerRadii();
+    if (hasNonZeroCornerRadius(effectiveRadii)) {
+      this._renderRoundedBorder(effectiveRadii, ppm, colorRegistry);
+      return;
+    }
+
+    // 직각 복귀 시 둥근 오버레이 잔여물을 제거한다.
+    if (this._roundedBorderEl) {
+      this._roundedBorderEl.remove();
+      this._roundedBorderEl = null;
+    }
 
     if (this.borderColor) {
       this.setAttribute('border', '');
@@ -958,6 +1018,80 @@ export class LayoutFrameElement extends HTMLElement {
         }
       }
     }
+  }
+
+  /**
+   * 둥근 모서리 테두리 오버레이를 생성·갱신한다.
+   *
+   * 4개 직선 테두리 div를 모두 제거하고(이중 렌더 방지), `borderColor`가 있으면
+   * `inset: 0` + `border-radius` + 면별 `border-*-width`의 단일 오버레이로
+   * 테두리를 그린다. `borderColor`가 없으면 오버레이와 `border` 속성을
+   * 제거한다(배경 클리핑은 `:host`의 border-radius가 담당).
+   *
+   * @param effectiveRadii - 클램핑된 유효 외곽 반경 (mm)
+   * @param ppm - pixels-per-mm (두께 px 환산)
+   * @param colorRegistry - 테두리 색상 hex 변환 레지스트리
+   * @returns 없음
+   * @throws 없음
+   */
+  private _renderRoundedBorder(
+    effectiveRadii: ResolvedCornerRadii,
+    ppm: number,
+    colorRegistry: ColorRegistry,
+  ): void {
+    // 둥근 경로에서는 직선 4분할 테두리 div를 제거한다.
+    for (const dir of ['top', 'bottom', 'left', 'right'] as const) {
+      if (this._borderEls[dir]) {
+        this._borderEls[dir]!.remove();
+        this._borderEls[dir] = null;
+      }
+    }
+
+    // 직선 경로와 동일하게 면 두께가 전부 0이면 테두리 없음 취급한다 —
+    // `border` 속성 유무가 placeholder 외곽선 CSS(:not([border]))의 입력이다.
+    const hasAnyBorderWidth = this.borderTopWidth > 0 || this.borderRightWidth > 0
+      || this.borderBottomWidth > 0 || this.borderLeftWidth > 0;
+    if (!this.borderColor || !hasAnyBorderWidth) {
+      this.removeAttribute('border');
+      if (this._roundedBorderEl) {
+        this._roundedBorderEl.remove();
+        this._roundedBorderEl = null;
+      }
+      return;
+    }
+
+    this.setAttribute('border', '');
+    const overlayStyle: Partial<CSSStyleDeclaration> = {
+      position: 'absolute',
+      inset: '0',
+      pointerEvents: 'none',
+      boxSizing: 'border-box',
+      zIndex: String(Z_INDEX_FRAME_BORDER),
+      borderRadius: toCssBorderRadiusMm(effectiveRadii),
+      borderStyle: this.borderStyle || DEFAULT_BORDER_STYLE,
+      borderColor: colorRegistry.getCSSColor(this.borderColor),
+      borderTopWidth: `${Math.ceil(this.borderTopWidth * ppm)}px`,
+      borderRightWidth: `${Math.ceil(this.borderRightWidth * ppm)}px`,
+      borderBottomWidth: `${Math.ceil(this.borderBottomWidth * ppm)}px`,
+      borderLeftWidth: `${Math.ceil(this.borderLeftWidth * ppm)}px`,
+    };
+
+    if (this._roundedBorderEl && this._roundedBorderEl.isConnected) {
+      Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(
+        this._roundedBorderEl.style,
+        overlayStyle,
+      );
+      return;
+    }
+    this._roundedBorderEl?.remove();
+    const overlay = document.createElement('div');
+    overlay.setAttribute('border', 'rounded');
+    Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(
+      overlay.style,
+      overlayStyle,
+    );
+    this._shadowRoot.appendChild(overlay);
+    this._roundedBorderEl = overlay;
   }
 
   /**
@@ -1142,6 +1276,9 @@ export class LayoutFrameElement extends HTMLElement {
       if (data.borderRightWidth !== undefined) this._borderRightWidth = data.borderRightWidth;
       if (data.borderStyle !== undefined) this._borderStyle = data.borderStyle;
       if (data.borderColor !== undefined) this._borderColor = data.borderColor;
+      // 모서리 둥글기는 full-replacement — 키 부재/0/전 모서리 0 모두 직각으로
+      // 정규화한다 (rotation과 동일 계약: data setter는 전체 교체다).
+      this._borderRadius = normalizeBorderRadius(data.borderRadius);
       if (data.paddingTop !== undefined) this._paddingTop = data.paddingTop;
       if (data.paddingBottom !== undefined) this._paddingBottom = data.paddingBottom;
       if (data.paddingLeft !== undefined) this._paddingLeft = data.paddingLeft;
@@ -1477,6 +1614,67 @@ export class LayoutFrameElement extends HTMLElement {
     this.layout();
   }
 
+  /**
+   * 프레임 모서리 둥글기 (mm). `undefined` = 직각.
+   *
+   * @returns 정규화된 모서리 둥글기 (omit-when-zero — 직각이면 `undefined`)
+   * @throws 없음
+   */
+  get borderRadius(): FrameBorderRadius | undefined {
+    return this._borderRadius;
+  }
+
+  /**
+   * 프레임 모서리 둥글기를 설정한다.
+   *
+   * 주입값은 `normalizeBorderRadius`로 정규화한다(직각 → `undefined`, 균일
+   * 양수 → 스칼라 축약, 그 외 → 양수 키만 포함 객체) — data round-trip
+   * byte-identity 계약을 유지한다. 변경 시:
+   * 1. 엔진 데이터 동기화(`_syncEngineFrameData`) + `layout()` —
+   *    `:host` border-radius·둥근 테두리 오버레이·자식 엔진
+   *    (`contentCornerRadii`)이 모두 갱신된다.
+   * 2. 자식 갱신 — 이미지는 `refreshParentCornerClip()`(클리핑 반경),
+   *    텍스트 프레임은 `layout()`(코너 인셋 재조판 유도).
+   * 3. 이 프레임과 겹치는 하위 텍스트 프레임(오버랩 대상) 재조판 예약
+   *    (`scheduleRerenderAffectedTextFrames`) + 스레드 용량 재배치 예약.
+   * 4. `framePropertyChange { property: 'borderRadius' }` 1회 발화.
+   *
+   * @param v - 새 모서리 둥글기 (0/전 모서리 0이면 직각으로 정규화)
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * frame.borderRadius = 5;          // 네 모서리 5mm
+   * frame.borderRadius = { tl: 3 };  // 좌상단만 3mm
+   * frame.borderRadius = 0;          // 직각 — borderRadius 키 소거
+   * ```
+   */
+  set borderRadius(v: FrameBorderRadius | undefined) {
+    const normalized = normalizeBorderRadius(v);
+    if (JSON.stringify(this._borderRadius) === JSON.stringify(normalized)) return;
+    const oldValue = this._borderRadius;
+    this._borderRadius = normalized;
+    this._syncEngineFrameData();
+    this.layout();
+    // 자식 이미지 클리핑 반경 갱신 + 내부 텍스트 프레임 재조판
+    for (const item of this.items) {
+      if (item instanceof LayoutImageElement) {
+        item.refreshParentCornerClip();
+      } else if (item instanceof LayoutTextFrameElement) {
+        item.layout();
+      }
+    }
+    // 이 프레임과 겹치는 하위 텍스트 프레임(오버랩 대상)들도 재조판 예약
+    this.scheduleRerenderAffectedTextFrames();
+    this._requestThreadRelayoutOnCapacityChange();
+    this.editManager?._dispatchFramePropertyChange({
+      frame: this,
+      property: 'borderRadius',
+      oldValue,
+      newValue: normalized,
+    });
+  }
+
   set paddingTop(value: number) {
     if (this._paddingTop === value) return;
     this._paddingTop = value;
@@ -1556,6 +1754,7 @@ export class LayoutFrameElement extends HTMLElement {
       borderRightWidth: this._borderRightWidth,
       borderStyle: this._borderStyle,
       borderColor: this._borderColor,
+      ...(this._borderRadius !== undefined && { borderRadius: this._borderRadius }),
       paddingTop: this._paddingTop,
       paddingRight: this._paddingRight,
       paddingBottom: this._paddingBottom,
@@ -1603,6 +1802,7 @@ export class LayoutFrameElement extends HTMLElement {
       borderRightWidth: this.borderRightWidth,
       borderStyle: this.borderStyle,
       borderColor: this.borderColor,
+      ...(this._borderRadius !== undefined && { borderRadius: this._borderRadius }),
       paddingTop: this.paddingTop,
       paddingRight: this.paddingRight,
       paddingBottom: this.paddingBottom,

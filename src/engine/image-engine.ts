@@ -1,11 +1,13 @@
 import { DEFAULT_IMAGE_DPI } from "@/constants";
 import type { TextWrapMode, ImageObjectFit } from "@/types";
 import type { ImageData, PrintPostData } from "@/types";
+import type { ResolvedCornerRadii } from "@/types";
 import type { ImageEngineData, MmRect, TextWrapResult, AbsRect } from "./types";
 import { createDirtyError } from "./types";
 import type { AbsTransform } from "./affine-transform";
 import { applyTransform, effectiveRotationDeg } from "./affine-transform";
 import { computeTextWrapSizeMm, clampAbsRectToContent } from "./overlap-engine";
+import { hasNonZeroCornerRadius } from "./corner-radius";
 import { computeObjectFit } from "./object-fit-engine";
 
 export interface RgbaData {
@@ -48,6 +50,13 @@ export class ImageEngine {
   private _rgbaData: RgbaData | null = null;
   private _rgbaDataVersion = 0;
   private _contentAbsRect: AbsRect | null = null;
+  /**
+   * 소유 프레임의 콘텐츠 영역 내측 모서리 반경 (`FrameEngine.contentCornerRadii`).
+   * `FrameEngine`이 이미지 엔진 구축/동기화 시 주입한다 — 둥근 모서리에 의해
+   * 잘려나간 코너 바깥의 픽셀을 오버랩 판정에서 제외하는 근거가 된다.
+   * `null` = 소유 프레임에 모서리 둥글기 없음 (기존 판정과 바이트 동일).
+   */
+  private _contentCornerRadii: ResolvedCornerRadii | null = null;
   /**
    * 소유 프레임의 S(지면 절대)→P 아핀 변환 — 승격된 absTransformS 주입 (§2.2).
    * 소비 좌표(contentAbsRect/displayRect)는 지면 절대이므로 프레임-로컬
@@ -109,6 +118,24 @@ export class ImageEngine {
 
   get contentAbsRect(): AbsRect | null {
     return this._contentAbsRect;
+  }
+
+  /**
+   * 소유 프레임의 콘텐츠 영역 내측 모서리 반경 (mm).
+   *
+   * `FrameEngine`이 `contentAbsRect`와 같은 시점에 주입한다. `null` 또는
+   * 모두 0인 반경은 클리핑 없음을 의미한다.
+   *
+   * @returns 내측 모서리 반경 (없으면 `null`)
+   * @throws 없음
+   */
+  get contentCornerRadii(): ResolvedCornerRadii | null {
+    return this._contentCornerRadii;
+  }
+
+  set contentCornerRadii(radii: ResolvedCornerRadii | null) {
+    this._contentCornerRadii = radii;
+    this._dirty = true;
   }
 
   /**
@@ -292,16 +319,24 @@ export class ImageEngine {
       return { direction: 'NONE', parts: [] };
     }
 
+    // 소유 프레임의 둥근 모서리 클리핑 반경 — 'frame' 모드 현(chord) 판정과
+    // 'contour' 픽셀 스캔에서 잘려나간 코너 바깥 영역을 제외하는 근거.
+    // 모두 0이면 키를 생략해 기존 판정 결과와 바이트 동일.
+    const contentCornerRadii = this._contentCornerRadii;
+    const hasCornerClip = contentCornerRadii !== null && hasNonZeroCornerRadius(contentCornerRadii);
+
     return computeTextWrapSizeMm(lineRectMm, {
       absRect: clampedAbsRect,
       textWrapMode,
       textWrapOffset: this._data.textWrapOffset,
+      ...(hasCornerClip && { cornerRadii: contentCornerRadii }),
       image: this._rgbaData ? {
         rgbaData: this._rgbaData,
         textWrapMode,
         textWrapOffset: this._data.textWrapOffset,
         opaqueRowBitmap: this._opaqueRowBitmap,
         displayRect,
+        ...(hasCornerClip && { contentCornerRadii }),
       } : null,
       contentType: 'image',
     });
@@ -461,7 +496,18 @@ export class ImageEngine {
     };
   }
 
-  buildPrintPostData(absRect: AbsRect): PrintPostData[] {
+  /**
+   * 이 이미지의 printPostData를 생성한다.
+   *
+   * @param absRect - 소유 프레임의 콘텐츠 영역 (절대 좌표 mm)
+   * @param clipBorderRadius - 소유 프레임의 콘텐츠 클리핑 반경 (mm).
+   *   `FrameEngine.printPostData`가 `contentCornerRadii` 중 0이 아닌 값을 전달한다.
+   *   생략/모두 0이면 `clipBorderRadius` 키를 생략한다 (omit-when-zero —
+   *   기존 비둥근 문서의 print 스냅샷과 바이트 동일).
+   * @returns printPostData 배열 (항상 1항목)
+   * @throws 없음
+   */
+  buildPrintPostData(absRect: AbsRect, clipBorderRadius?: ResolvedCornerRadii): PrintPostData[] {
     const display = this.displayRect;
     const x = display.absLeft - absRect.absLeft;
     const y = display.absTop - absRect.absTop;
@@ -476,6 +522,12 @@ export class ImageEngine {
       width: width,
       height: height,
     };
+
+    // omit-when-zero: 클리핑 반경이 존재할 때만 키를 방출한다.
+    const clipEntry =
+      clipBorderRadius && hasNonZeroCornerRadius(clipBorderRadius)
+        ? { clipBorderRadius }
+        : {};
 
     // 계약 (docs/ENGINE.md § 13.3): 소유 프레임 회전 시 rect 원점에 T 적용.
     // 주입 변환은 S-abs 프레임(absTransformS)이므로 absRect 절대 좌표에 직접
@@ -493,6 +545,7 @@ export class ImageEngine {
           height: absRect.absHeight,
         },
         rotation: effectiveRotationDeg(t),
+        ...clipEntry,
       }];
     }
 
@@ -504,6 +557,7 @@ export class ImageEngine {
         width: absRect.absWidth,
         height: absRect.absHeight,
       },
+      ...clipEntry,
     }];
   }
 }

@@ -61,6 +61,7 @@ import {
   TextWrapParts,
   TextFrameData,
   PrintPostData,
+  ResolvedCornerRadii,
 } from "@/types";
 import {
   resolveBlockParagraphStyle,
@@ -93,6 +94,12 @@ import { buildTextFramePrintPostData, sliceInlineContent } from "./paragraph-pri
 import { buildTextFrameDrawList, type TextFrameDrawList } from "./paragraph-canvas";
 import { _TEXT_DIGEST_BY_REF, _PLAIN_TEXT_BY_REF, _PARSED_CONTENTS_BY_REF, textContentSegs, computePrefixHashKey, overlayKeysFor } from "./paragraph-hash";
 import { computeFreeRegions, detectTextWrapWithCache, overlayHashKey, isRelativeTranslationOnly, FreeRegion } from "./paragraph-overlap";
+import {
+  computeCornerLineInsetsMm,
+  hasNonZeroCornerRadius,
+  toCornerRadiusHashKey,
+  type FramePaddingMm,
+} from "./corner-radius";
 
 // 순수 헬퍼 재-export — 기존 소비처 import 경로(`@/engine/text-frame-engine`) 호환 유지
 export { firstNonEmpty, inlineStyleEqual, countTrailingSpaces, computeStripRange };
@@ -1453,6 +1460,58 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   }
 
   /**
+   * 부모 `FrameEngine`의 유효 모서리 반경과 외곽 크기·패딩 기하를 반환한다.
+   *
+   * 라인 코너 인셋(`computeCornerLineInsetsMm`)의 배치 입력이다. 부모 프레임이
+   * 없거나(`parentFrame` 미주입 — 스레드 tail 등) 모든 모서리 반경이 0이면
+   * `null`을 반환해 호출자가 기존 직사각형 배치 경로를 그대로 쓰게 한다
+   * (byte-identity).
+   *
+   * @returns 부모 코너 기하 (모서리가 없으면 `null`)
+   * @throws 없음
+   */
+  private _getParentCornerGeometry(): {
+    frameWidthMm: number;
+    frameHeightMm: number;
+    effectiveRadii: ResolvedCornerRadii;
+    padding: FramePaddingMm;
+  } | null {
+    const parent = this._data.parentFrame;
+    if (!parent) return null;
+    const effectiveRadii = parent.effectiveCornerRadii;
+    if (!hasNonZeroCornerRadius(effectiveRadii)) return null;
+    return {
+      frameWidthMm: parent.absWidth,
+      frameHeightMm: parent.absHeight,
+      effectiveRadii,
+      padding: {
+        top: parent.paddingTop,
+        right: parent.paddingRight,
+        bottom: parent.paddingBottom,
+        left: parent.paddingLeft,
+      },
+    };
+  }
+
+  /**
+   * 부모 프레임의 모서리 둥글기 배치 입력 해시 키.
+   *
+   * `_computeLayoutInputHash`와 `_computePrefixHash`가 동일 키를 사용해야
+   * 전체 캐시와 프리픽스 캐시가 일관되게 무효화되므로 단일 소스로 추출했다.
+   * 반경·패딩·프레임 크기(라인 인셋의 전체 입력)를 모두 포함한다.
+   *
+   * @returns `"반경|패딩|폭x높이"` 키 (모서리가 없으면 빈 문자열 — 해시 무영향)
+   * @throws 없음
+   */
+  private _getParentCornerRadiusHashKey(): string {
+    const geo = this._getParentCornerGeometry();
+    if (!geo) return "";
+    const rKey = toCornerRadiusHashKey(geo.effectiveRadii);
+    const { top, right, bottom, left } = geo.padding;
+    return `${rKey}|${top},${right},${bottom},${left}|${geo.frameWidthMm}x${geo.frameHeightMm}`;
+  }
+
+  /**
    * 라인의 mm 좌표를 계산하고 오버랩을 감지하여 파트를 구성한다.
    *
    * DOM은 생성하지 않는다. 모든 측정값과 산술은 **mm 단위**로 수행된다.
@@ -1555,6 +1614,28 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
     const freeRegions = this._computeFreeRegions(lineWidthMm, textWrapParts);
 
+    // 부모 프레임 모서리 둥글기 현(chord) 인셋 — 모서리가 없으면 0을 유지해
+    // 아래 기존 들여쓰기 경로를 그대로 쓴다 (byte-identity). 줄의 세로 잉크
+    // 밴드는 렌더링 top(alignOffset + cumulative + spaceBefore) 기준으로 평가한다.
+    const cornerGeo = this._getParentCornerGeometry();
+    let cornerLeftInsetMm = 0;
+    let cornerRightInsetMm = 0;
+    if (cornerGeo) {
+      const glyphHeightMm = Math.min(lineHeightMm, Math.max(this.fontSize, pendingMaxFontSizeMm));
+      const cornerInsets = computeCornerLineInsetsMm({
+        frameWidthMm: cornerGeo.frameWidthMm,
+        frameHeightMm: cornerGeo.frameHeightMm,
+        effectiveRadii: cornerGeo.effectiveRadii,
+        padding: cornerGeo.padding,
+        columnLeftOffsetMm: columnLeftMm,
+        columnWidthMm: lineWidthMm,
+        lineRelTopMm: alignOffsetMm + cumulativeTopMm + spaceBeforeMm,
+        glyphHeightMm,
+      });
+      cornerLeftInsetMm = cornerInsets.leftInsetMm;
+      cornerRightInsetMm = cornerInsets.rightInsetMm;
+    }
+
     const fontSize = this._getBlockBaseFontSize(blockIndex);
     const leftIndentMm = Math.max(0, effPs.leftIndent ?? 0);
     const rightIndentMm = Math.max(0, effPs.rightIndent ?? 0);
@@ -1562,7 +1643,31 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const totalLeftInsetMm = Math.max(0, leftIndentMm + firstLineDeltaMm);
 
     let adjustedFreeRegions = freeRegions;
-    if (leftIndentMm === 0 && rightIndentMm === 0 && (effPs.firstLineIndent === undefined || effPs.firstLineIndent >= 0)) {
+    if (cornerLeftInsetMm > 0 || cornerRightInsetMm > 0) {
+      // 둥근 모서리 인셋 경로 — 단락 들여쓰기(leftIndent/rightIndent/firstLineIndent)와
+      // 코너 인셋을 합산해 가용 영역을 축소한다. 첫 파트는 firstLineIndent를 포함하고
+      // 이후 파트는 leftIndent 기준으로 시작을 클램프한다(기존 general 경로와 동일 구조).
+      // 남은 폭이 minCharWidthMm보다 작으면 아래 usableRegions 필터에서 전부 제외되어
+      // cover: true로 건너뛴다(_layoutColumnsPass의 빈 줄 전진 루프가 처리).
+      const cornerMaxX = Math.max(0, lineWidthMm - cornerRightInsetMm - rightIndentMm);
+      const cornerMinX = Math.min(
+        Math.max(0, cornerLeftInsetMm + leftIndentMm + firstLineDeltaMm),
+        cornerMaxX,
+      );
+      const indentedRegions: FreeRegion[] = [];
+      let appliedFirstRegion = false;
+      for (const r of freeRegions) {
+        const rStart = !appliedFirstRegion
+          ? Math.max(r.start, cornerMinX)
+          : Math.max(r.start, cornerLeftInsetMm + leftIndentMm);
+        const rEnd = Math.min(r.end, cornerMaxX);
+        appliedFirstRegion = true;
+        if (rEnd > rStart) {
+          indentedRegions.push({ start: rStart, end: rEnd });
+        }
+      }
+      adjustedFreeRegions = indentedRegions;
+    } else if (leftIndentMm === 0 && rightIndentMm === 0 && (effPs.firstLineIndent === undefined || effPs.firstLineIndent >= 0)) {
       if (totalLeftInsetMm > 0) {
         adjustedFreeRegions = freeRegions.map((r, i) =>
           i === 0 ? { start: r.start + totalLeftInsetMm, end: r.end } : r,
@@ -1786,6 +1891,9 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
     this._layoutColumnsPass(new Array(this.columnCount).fill(0));
 
+    // verticalAlign('center'/'bottom') 이동 후 라인의 세로 위치가 바뀌면
+    // 오버랩 및 부모 프레임 코너 현(chord) 인셋도 달라져 재배치가 필요하다.
+    // ('top'이면 alignOffsets가 모두 0이므로 2차 패스가 불필요하다.)
     if (verticalAlign === 'center' || verticalAlign === 'bottom') {
       for (let iter = 0; iter < 3; iter++) {
         const alignOffsetsMm = this._columnContents.map(column =>
@@ -1926,6 +2034,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const pAbsLeft = this._data.parentAbsRect.absLeft;
     const pAbsTop = this._data.parentAbsRect.absTop;
     const effPs = this.effectiveParagraphStyle;
+    // 부모 프레임 모서리 둥글기 — 라인 코너 인셋의 배치 입력 (비어있으면 미전달).
+    const crKey = this._getParentCornerRadiusHashKey();
     return computePrefixHashKey({
       caretOffset,
       plainText: this.plainText,
@@ -1957,6 +2067,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       tailClampFrom: this._tailClampFrom,
       overlayKeys: this._data.overlayEngines.map((el) => this._overlayHashKey(el, pAbsLeft, pAbsTop)),
       ownRotationKey: this._ownRotationKey(),
+      // 부모 프레임 모서리 둥글기 — 비어있지 않을 때만 전달 (기존 해시와 바이트 동일).
+      ...(crKey && { cornerRadiusKey: crKey }),
     });
   }
 
@@ -3633,6 +3745,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     }
     const ownRotationKey = this._ownRotationKey();
     if (ownRotationKey) parts.push(ownRotationKey);
+    // 부모 프레임 모서리 둥글기 — 라인 코너 인셋의 배치 입력 (비어있으면 미추가).
+    const crKey = this._getParentCornerRadiusHashKey();
 
     parts.push(
       "cw:" + this._columnWidths.join(","),
@@ -3667,6 +3781,10 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       // 워드 래핑 여부는 배치(워드 단위 라인 브레이크)에 직접 개입하므로
       // 해시에 포함해야 한다. _computePrefixHash와 동일 키.
       "ww:" + (this.effectiveParagraphStyle.wordWrap ?? false),
+      // 부모 프레임 모서리 둥글기 — 라인 코너 인셋에 직접 개입하므로 해시에
+      // 포함한다. 반경이 없으면 빈 문자열(키 미추가) — 기존 해시와 바이트 동일.
+      // _computePrefixHash와 동일 키.
+      ...(crKey ? ["cr:" + crKey] : [] as string[]),
       ...((this.effectiveParagraphStyle.spaceBefore ?? 0) !== 0 ? ["sb:" + this.effectiveParagraphStyle.spaceBefore] : [] as string[]),
       ...((this.effectiveParagraphStyle.spaceAfter ?? 0) !== 0 ? ["sa:" + this.effectiveParagraphStyle.spaceAfter] : [] as string[]),
       ...((this.effectiveParagraphStyle.leftIndent ?? 0) !== 0 ? ["li:" + this.effectiveParagraphStyle.leftIndent] : [] as string[]),

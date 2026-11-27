@@ -11,7 +11,7 @@
  * @file src/engine/frame-engine.ts
  */
 
-import type { FrameData, FramePosition, FrameRole, FrameBorderStyle, TextFrameData, ImageData, TableData, InheritStyle, NamedStyles, ParagraphStyle, TextStyle, TextData, PageVariableContext, PrimaryFlowKind } from "@/types";
+import type { FrameData, FramePosition, FrameRole, FrameBorderStyle, FrameBorderRadius, ResolvedCornerRadii, TextFrameData, ImageData, TableData, InheritStyle, NamedStyles, ParagraphStyle, TextStyle, TextData, PageVariableContext, PrimaryFlowKind } from "@/types";
 import type { AbsRect, FrameContentType, EngineResources, GridCalculatorEngineOptions } from "./types";
 import type { PrintPostData } from "@/types";
 import { createDirtyError, createNoParentError, removeFrameDataFromChildren } from "./types";
@@ -21,6 +21,13 @@ import type { RgbaData } from "./image-engine";
 import { TextFrameEngine } from "./text-frame-engine";
 import { TableEngine, TableCellEngine } from "./table-engine";
 import { checkTextWrapMm } from "./overlap-engine";
+import {
+  flipBorderRadius,
+  hasNonZeroCornerRadius,
+  normalizeBorderRadius,
+  resolveContentCornerRadii,
+  resolveEffectiveCornerRadii,
+} from "./corner-radius";
 import { filterOverlayCandidates, type LockupOrderKey } from "./overlay-filter";
 import type { FrameEngineParent } from "./types";
 import { PageEngine, generateEngineId } from "./page-engine";
@@ -223,7 +230,7 @@ export class FrameEngine {
   }
 
   private constructor(data: FrameData, parent: FrameEngineParent) {
-    this._data = this._normalizeRotation(data);
+    this._data = this._normalizeBorderRadiusField(this._normalizeRotation(data));
     this._parent = parent;
   }
 
@@ -256,7 +263,11 @@ export class FrameEngine {
       old.lockupId !== d.lockupId ||
       // 표시/숨김은 오버랩 회피 대상 여부를 바꾼다 — 형제 overlayElements 캐시
       // (형제 generation 합계 키)를 무효화해야 warp 해제가 즉시 반영된다 (V-4).
-      (old.visible !== false) !== (d.visible !== false);
+      (old.visible !== false) !== (d.visible !== false) ||
+      // 모서리 둥글기는 형제 텍스트의 오버랩 회피 기하(현)를 바꾼다. 텍스트 재조판은
+      // overlayHashKey의 `,cr:` 키로 즉시 반영되지만, 형제 overlayElements 캐시
+      // (형제 generation 합계)와의 일관성·미래 방어를 위해 self generation도 무효화한다.
+      JSON.stringify(old.borderRadius) !== JSON.stringify(normalizeBorderRadius(d.borderRadius));
     // omit-when-zero 규약 (docs/ENGINE.md § 13.6): 회전 0은 필드 소거로
     // 정규화한다 — `rotation: 0`이 data round-trip에 영구 고착되는 것을 방지.
     // `undefined` 주입도 소거한다 — `{ rotation: undefined }` 스프레드는
@@ -278,6 +289,10 @@ export class FrameEngine {
    * 기본값 `true`/`undefined`는 키를 방출하지 않아 기능 도입 전 문서의
    * 직렬화 결과가 byte 단위로 동일하다.
    *
+   * `borderRadius`는 **omit-when-zero** 규약을 따른다 — 0/모서리 전부 0은
+   * 키를 소거하고, 나머지는 정규화된 형태(스칼라 축약/양수 키만 포함 객체)로
+   * 정규화한다 (`_normalizeBorderRadiusField`).
+   *
    * @param d - 주입 프레임 데이터
    * @returns 선택 필드가 정규화된 프레임 데이터
    * @throws 없음
@@ -289,6 +304,7 @@ export class FrameEngine {
       const { visible: _omitted, ...rest } = rotated;
       normalized = rest;
     }
+    normalized = this._normalizeBorderRadiusField(normalized);
     if (normalized.lockupId !== undefined) return normalized;
     if (!('lockupId' in normalized)) return normalized;
     const rest = { ...normalized };
@@ -309,6 +325,28 @@ export class FrameEngine {
   private _omitRotation(d: FrameData): FrameData {
     const { rotation: _removed, ...rest } = d;
     return rest;
+  }
+
+  /**
+   * `borderRadius` 필드를 omit-when-zero 규약으로 정규화한다.
+   *
+   * `normalizeBorderRadius` 결과가 `undefined`(직각)면 키를 소거해
+   * `extractData` round-trip이 `borderRadius: 0`을 영구 고착시키는 것을
+   * 방지한다. 생성자와 `data` setter 양쪽에서 호출된다 — `FrameEngine.create`
+   * 경로(생성자)도 `borderRadius: 0`이 저장 데이터에 유출되지 않아야 한다.
+   *
+   * @param d - 주입 프레임 데이터
+   * @returns borderRadius가 정규화된 프레임 데이터
+   * @throws 없음
+   */
+  private _normalizeBorderRadiusField(d: FrameData): FrameData {
+    const normalizedRadius = normalizeBorderRadius(d.borderRadius);
+    if (normalizedRadius === undefined) {
+      if (!('borderRadius' in d)) return d;
+      const { borderRadius: _omitted, ...rest } = d;
+      return rest;
+    }
+    return { ...d, borderRadius: normalizedRadius };
   }
 
   /** 현재 프레임 데이터 */
@@ -682,6 +720,93 @@ export class FrameEngine {
     if (this._data.borderColor === value) return;
     this._data = { ...this._data, borderColor: value };
     this._dirty = true;
+  }
+
+  /**
+   * 프레임 모서리 둥글기 (mm). `undefined` = 직각.
+   *
+   * @returns 정규화된 모서리 둥글기 (omit-when-zero — 직각이면 `undefined`)
+   * @throws 없음
+   */
+  get borderRadius(): FrameBorderRadius | undefined {
+    return this._data.borderRadius;
+  }
+
+  /**
+   * 프레임 모서리 둥글기를 설정한다.
+   *
+   * 주입값은 `normalizeBorderRadius`로 정규화한다(직각 → 키 소거, 균일 양수 →
+   * 스칼라 축약, 그 외 → 양수 키만 포함 객체) — data round-trip byte-identity
+   * 변경 시 `_generation++`(캐시 무효화) + `_dirty`를 세우고, 헤드리스 경로에서도
+   * 즉시 정합되도록 기존 자식 엔진(`ImageEngine.contentCornerRadii`,
+   * `TextFrameEngine.layoutText`)을 동기화한다.
+   *
+   * @param v - 새 모서리 둥글기 (0/전 모서리 0이면 직각으로 정규화)
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * frameEngine.borderRadius = 5;             // 네 모서리 5mm
+   * frameEngine.borderRadius = { tl: 3 };     // 좌상단만 3mm
+   * frameEngine.borderRadius = 0;             // 직각 — borderRadius 키 소거
+   * ```
+   */
+  set borderRadius(v: FrameBorderRadius | undefined) {
+    const normalized = normalizeBorderRadius(v);
+    const prev = this._data.borderRadius;
+    if (JSON.stringify(prev) === JSON.stringify(normalized)) return;
+    if (normalized === undefined) {
+      const { borderRadius: _omitted, ...rest } = this._data;
+      this._data = rest;
+    } else {
+      this._data = { ...this._data, borderRadius: normalized };
+    }
+    this._generation++;
+    this._dirty = true;
+    const nextContentRadii = this.contentCornerRadii;
+    for (const child of this._childEngines) {
+      if (child instanceof ImageEngine) {
+        child.contentCornerRadii = nextContentRadii;
+      } else if (child instanceof TextFrameEngine) {
+        child.layoutText();
+      }
+    }
+  }
+
+  /**
+   * 프레임의 현재 폭·높이에 맞게 클램핑된 유효 외곽 4모서리 반경 (mm).
+   *
+   * CSS Backgrounds & Borders Level 3 규격에 따라 인접 코너 반경의 합이
+   * 변의 길이를 넘지 않도록 비례 축소된 값이다 (`resolveEffectiveCornerRadii`).
+   *
+   * @returns 유효 외곽 반경 (직각이면 모두 0)
+   * @throws 없음
+   */
+  get effectiveCornerRadii(): ResolvedCornerRadii {
+    return resolveEffectiveCornerRadii(
+      this._data.borderRadius,
+      this.absWidth,
+      this.absHeight,
+    );
+  }
+
+  /**
+   * 프레임의 안쪽 여백(padding)이 반영된 콘텐츠 영역의 유효 내측 4모서리 반경 (mm).
+   *
+   * 각 모서리는 동심 내측 값 `max(0, r_k − min(P_x, P_y))`이다 — 자식
+   * 이미지 클리핑(`printPostData`의 `clipBorderRadius`)과 내부 텍스트 라인
+   * 인셋의 기준이 된다.
+   *
+   * @returns 콘텐츠 영역 내측 반경 (직각이면 모두 0)
+   * @throws 없음
+   */
+  get contentCornerRadii(): ResolvedCornerRadii {
+    return resolveContentCornerRadii(this.effectiveCornerRadii, {
+      top: this.paddingTop,
+      right: this.paddingRight,
+      bottom: this.paddingBottom,
+      left: this.paddingLeft,
+    });
   }
 
   set backgroundColor(value: string | undefined) {
@@ -1426,11 +1551,17 @@ export class FrameEngine {
       const bz = b instanceof FrameEngine ? b.zIndex : 0;
       return az - bz;
     });
+    // 자식 이미지에 전달할 콘텐츠 클리핑 반경 — omit-when-zero (모두 0이면
+    // undefined를 전달해 PrintPostData에서 clipBorderRadius 키가 생략된다).
+    const contentRadii = this.contentCornerRadii;
+    const clipBorderRadius = hasNonZeroCornerRadius(contentRadii)
+      ? contentRadii
+      : undefined;
     for (const child of sorted) {
       if (child instanceof FrameEngine) data.push(...child.printPostData);
       else if (child instanceof TextFrameEngine) data.push(...child.printPostData);
       else if (child instanceof ImageEngine) {
-        data.push(...child.buildPrintPostData(this.contentAbsRect));
+        data.push(...child.buildPrintPostData(this.contentAbsRect, clipBorderRadius));
       }
       else if (child instanceof TableEngine) {
         data.push(...child.printPostData);
@@ -1872,6 +2003,7 @@ export class FrameEngine {
         this._syncTextFrameForSpan(child);
       } else if (child instanceof ImageEngine) {
         child.contentAbsRect = this.contentAbsRect;
+        child.contentCornerRadii = this.contentCornerRadii;
         child.absTransform = this.absTransformS;
         child.layout();
       } else if (child instanceof TableEngine) {
@@ -2211,6 +2343,18 @@ export class FrameEngine {
       this._data = { ...this._data, paddingTop: this._data.paddingBottom, paddingBottom: tmpP };
     }
 
+    // 모서리 둥글기 대칭 이동 — 반전 축에 맞춰 코너를 스왑하고 omit-when-zero
+    // 정규화를 유지한다 (flipBorderRadius는 직각이면 undefined 반환).
+    if (this._data.borderRadius !== undefined) {
+      const flipped = flipBorderRadius(this._data.borderRadius, axis);
+      if (flipped === undefined) {
+        const { borderRadius: _omitted, ...rest } = this._data;
+        this._data = rest;
+      } else {
+        this._data = { ...this._data, borderRadius: flipped };
+      }
+    }
+
     // 자식 재귀 반전
     const injected = this._data.id ? metricsById.get(this._data.id) : undefined;
     const childContainer = {
@@ -2387,6 +2531,7 @@ export class FrameEngine {
       imgEngine.id = imgData.id;
       imgEngine.zIndex = imgData.zIndex;
       imgEngine.contentAbsRect = contentAbsRect;
+      imgEngine.contentCornerRadii = this.contentCornerRadii;
       imgEngine.absTransform = parentAbsTransform;
       if (preservedRgba) {
         imgEngine.rgbaData = preservedRgba;
@@ -2413,6 +2558,7 @@ export class FrameEngine {
     newEngine.id = imgData.id;
     newEngine.zIndex = imgData.zIndex;
     newEngine.contentAbsRect = contentAbsRect;
+    newEngine.contentCornerRadii = this.contentCornerRadii;
     newEngine.absTransform = parentAbsTransform;
     newEngine.rgbaData = this._decodeRgbaIfNode(imgData.url);
     newEngine.layout();
