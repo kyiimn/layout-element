@@ -4113,8 +4113,20 @@ export class LayoutEditController {
     if (!(frame.parentElement instanceof LayoutPageElement)) return null;
     const ctx = this._spanCtxForPage(frame.parentElement as LayoutPageElement);
     if (!ctx) return null;
-    const data = frame.engine?.data ?? frame.data;
-    const isSpan = !!data.crossPage;
+    const rawData = frame.engine?.data ?? frame.data;
+    const isSpan = !!rawData.crossPage;
+    // 비걸침 프레임이 단일 면 리사이즈 구간을 거쳐 면 경계를 넘을 때, 단일 면 구간에서
+    // 변이된 left/width(클램프·비율 고정·스냅 등)가 인코더 기준점(고정 반대편 끝점)을
+    // 오염시키지 않도록 리사이즈 시작 기하(startLeft/Top/Width/Height)를 기준으로 인코딩한다.
+    const data = isSpan
+      ? rawData
+      : {
+          ...rawData,
+          left: state.startLeft,
+          top: state.startTop,
+          width: state.startWidth,
+          height: state.startHeight,
+        };
     // 수직 성분(상/하·모서리) 프리뷰용 양자화 크기 — 커밋(_applySpanResize)이
     // mouseup에 다시 계산하는 것과 동일한 `_computeNewSize` 규칙으로 파생한다.
     const needsVertical = (!isLeft && !isRight) || isTop || isBottom;
@@ -4374,7 +4386,7 @@ export class LayoutEditController {
    */
   private _applySpanResize(
     frame: LayoutFrameElement,
-    state: { handle: 'top' | 'bottom' | 'left' | 'right' | 'nw' | 'ne' | 'sw' | 'se' | null },
+    state: FrameResizeState,
     event: MouseEvent,
     computed: { left: number; top: number; width: number; height: number },
   ): { left: number; top: number; width: number; height: number; applied: LayoutFrameElement } | null {
@@ -4386,8 +4398,17 @@ export class LayoutEditController {
     // 자손(content) 포함 데이터 추출 — raw `engine.data`(자손 제외)로 인코딩하면
     // 재부모/재배치 시 텍스트·이미지·표 자식이 유실된다(B-14).
     (frame.parentElement as LayoutPageElement).engine?.ensureCommitted();
-    const data = frame.data;
-    const isSpan = !!data.crossPage;
+    const rawData = frame.data;
+    const isSpan = !!rawData.crossPage;
+    const data = isSpan
+      ? rawData
+      : {
+          ...rawData,
+          left: state.startLeft,
+          top: state.startTop,
+          width: state.startWidth,
+          height: state.startHeight,
+        };
     const isLeft = handle === 'left' || handle === 'nw' || handle === 'sw';
     const isRight = handle === 'right' || handle === 'ne' || handle === 'se';
     const isTop = handle === 'top' || handle === 'nw' || handle === 'ne';
@@ -5161,16 +5182,15 @@ export class LayoutEditController {
         applyHostTransform(frame, {});
         this._applySpanInline(frame, preview);
         this._applySpanContentPreview(frame, preview.override);
-      } else {
+        this._reserveReparentOutside(frame, state, frame.left, frame.top);
+        return;
+      }
+      if (frame.engine?.data?.crossPage || state.spanStartOverride !== null) {
         applyHostTransform(frame, { translateX: dx / scale, translateY: dy / scale });
         this._applySpanContentPreview(frame, state.spanStartOverride);
+        this._reserveReparentOutside(frame, state, frame.left, frame.top);
+        return;
       }
-      // 훅이 크로스페이지 구간을 가로채면 outside 분기의 진입 예약(히트테스트
-      // 서프레션·앵커)이 생략된다 — mouseup의 `elementsFromPoint` 컨테이너 탐지가
-      // 드래그 프레임에 가려져 중첩 컨테이너를 오 탐지한다. 진입 예약을 동일하게
-      // 수행한다(리셋은 금지 — B-23: 앵커 부패로 착지 셀이 폭만큼 밀린다).
-      this._reserveReparentOutside(frame, state, frame.left, frame.top);
-      return;
     }
 
     // 비걸침 프레임도 드래그 상자로 면 경계를 넘으면 커밋에서 스팬으로 전환된다(D-9) —
@@ -5380,8 +5400,13 @@ export class LayoutEditController {
     const start = state.spanStartRect;
     if (!start) return null;
     const engine = frame.engine;
-    const viewWidth = engine && engine.absWidth > 0 ? engine.absWidth : Math.max(1, manager.screenPxToMm(start.width));
-    const height = engine ? engine.absHeight : manager.screenPxToMm(start.height);
+    const startSpanWidth = state.spanStartOverride?.spanWidthMm;
+    const declaredWidth = (engine?.data?.position ?? 'static') === 'absolute' ? state.originalWidth : undefined;
+    const viewWidth = startSpanWidth
+      ?? (declaredWidth && declaredWidth > 0 ? declaredWidth : undefined)
+      ?? (engine && engine.absWidth > 0 ? engine.absWidth : Math.max(1, manager.screenPxToMm(start.width)));
+    const height = state.spanStartOverride?.spanHeightMm
+      ?? (engine ? engine.absHeight : manager.screenPxToMm(start.height));
     const leftViewMm = ctx.originLeftMm + manager.screenPxToMm(start.left - ctx.originLeft) + manager.screenPxToMm(dxPx);
     let left = ctx.viewToPhysicalX(leftViewMm);
     const right = ctx.viewToPhysicalX(leftViewMm + viewWidth);
@@ -5420,11 +5445,11 @@ export class LayoutEditController {
     dyPx: number,
   ): { left: number; top: number; width: number; height: number; override: CrossPageSpanOverride | null } | null {
     const manager = this._manager;
-    if (!manager.snapEnabled) return null;
     const ownerPage = frame.parentElement;
     if (!(ownerPage instanceof LayoutPageElement)) return null;
     const data = frame.engine?.data ?? frame.data;
-    if ((data.position ?? 'static') !== 'static') return null;
+    const isStatic = (data.position ?? 'static') === 'static';
+    if (isStatic && !manager.snapEnabled) return null;
     const ctx = this._spanCtxForPage(ownerPage);
     if (!ctx) return null;
     const start = state.spanStartRect;
@@ -5459,11 +5484,11 @@ export class LayoutEditController {
     }
     // 걸침 해소 구간(스팬 한정) — 커밋의 collapse 배치를 그대로 프리뷰한다(B-20).
     // 비걸침 프레임의 한 면 안 착지는 기존 reparent 시각화 소관(B-21에서 제외).
-    // 단, 드래그 중 스트래들로 전환된 프레임은 `data.crossPage`가 아직 미기입
-    // (커밋 전)이라 `engine.crossPageSpan`만으로 걸침 상태를 판정해야 한다 —
-    // data.crossPage만 보면 수렴(collapse) 프리뷰가 누락되어 단 너비 상이 면에서
-    // 소스 면 폭으로 착지한다(오버랩 잔상).
-    if (!data.crossPage && !frame.engine?.crossPageSpan) return null;
+    // 단, static 프레임이 드래그 중 스트래들로 전환된 경우는 `data.crossPage`가 아직 미기입
+    // (커밋 전)이라 `engine.crossPageSpan`만으로 걸침 상태를 판정해 수렴 폭을 추적하고,
+    // absolute 비걸침 프레임은 한 면 안으로 들어오면 null을 반환해 일반 단일 면/reparent
+    // 스마트 스냅 경로로 복귀시킨다.
+    if (!data.crossPage && (!isStatic || !frame.engine?.crossPageSpan)) return null;
     const collapse = encodeSpanCollapse(ctx.rowPages, ctx.ownerEntry.pageNumber, data, dropRect);
     if (!collapse) return null;
     const newOwnerEntry = ctx.rowPages.find(e => e.pageNumber === collapse.ownerPageNumber);

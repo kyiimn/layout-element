@@ -284,6 +284,10 @@ export class LayoutFrameElement extends HTMLElement {
         this._syncGridCalculatorData();
       }
       this._rebuildChildEngines();
+      if (found.gridCalculator && this._model !== found.gridCalculator) {
+        this._model = found.gridCalculator;
+        this._syncGridCalculatorData();
+      }
       return;
     }
 
@@ -297,6 +301,10 @@ export class LayoutFrameElement extends HTMLElement {
       this._engine.gridCalculator = this._model;
       this._registerInParent(parentEngine);
       this._rebuildChildEngines();
+      if (this._engine.gridCalculator && this._model !== this._engine.gridCalculator) {
+        this._model = this._engine.gridCalculator;
+        this._syncGridCalculatorData();
+      }
     } else {
       this._engine.data = frameData;
       this._engine.parent = parentEngine;
@@ -307,6 +315,10 @@ export class LayoutFrameElement extends HTMLElement {
         this._syncGridCalculatorData();
       }
       this._rebuildChildEngines();
+      if (this._engine.gridCalculator && this._model !== this._engine.gridCalculator) {
+        this._model = this._engine.gridCalculator;
+        this._syncGridCalculatorData();
+      }
     }
   }
 
@@ -946,6 +958,13 @@ export class LayoutFrameElement extends HTMLElement {
    */
   refreshCrossPageLayout(): void {
     if (!this.isConnected || !this._engine) return;
+    if (this._dragRafId !== null) {
+      cancelAnimationFrame(this._dragRafId);
+      this._dragRafId = null;
+    }
+    if (this._engine.gridCalculator && this._model !== this._engine.gridCalculator) {
+      this._model = this._engine.gridCalculator;
+    }
     const gridOptions = this._engine.activeSpanGridOptions;
     if (gridOptions && this._model) {
       // 엔진의 연속 공간 공식과 동일 값을 `_model`에 적용한다 — 그리드 구성의

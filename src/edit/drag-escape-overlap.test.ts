@@ -438,9 +438,15 @@ describe('Drag & Resize ESC overlap restoration', () => {
     const tf2DragSpy = vi.spyOn(tf2, 'renderForDrag');
 
     seHandle!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, composed: true, button: 0, clientX: 170 * ppm, clientY: 50 * ppm }));
+    // 단일 면 내 리사이즈 선행(절대 모드 연속 mm 변경 -> _scheduleDragRerender 예약) 후 면 경계 진입
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 185 * ppm, clientY: 60 * ppm }));
+    await flushRaf();
+    expect(p1Resizer.model).toBe(p1Resizer.engine?.gridCalculator);
+
     document.dispatchEvent(new MouseEvent('mousemove', { clientX: 250 * ppm, clientY: 70 * ppm }));
     await flushRaf();
 
+    expect(p1Resizer.model).toBe(p1Resizer.engine?.gridCalculator);
     expect(p2.engine?.foreignOverlays.length ?? 0).toBeGreaterThan(0);
     expect(tf2.model?.data.overlayEngines.length ?? 0).toBeGreaterThan(0);
     expect(tf1DragSpy).toHaveBeenCalled();
