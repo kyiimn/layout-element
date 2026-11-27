@@ -2,7 +2,7 @@
 
 
 
-> 작성 기준: `src/edit/edit-manager.ts`, `src/edit/layout-edit-controller.ts`, `src/edit/layout-selection-controller.ts`, `src/components/layout/frame.element.ts`, `src/react/hooks/use-edit-manager.ts`
+> 작성 기준: `src/edit/edit-manager.ts`, `src/edit/layout-edit-controller.ts`, `src/edit/frame-geometry-strategy.ts`, `src/edit/layout-selection-controller.ts`, `src/components/layout/frame.element.ts`, `src/react/hooks/use-edit-manager.ts`
 >
 > 본 문서는 `layout-element` 라이브러리의 레이아웃 편집 모드 기능, 공개 API, 선택 동작, 드래그-이동, 스냅-그리드, 경계 클램핑, 텍스트 회피(리플로우), ESC 취소, 시각적 피드백, React 연동 방법을 상세히 기술한다.
 >
@@ -2393,12 +2393,13 @@ overhangW = max(0, aabb.absWidth − frame.absWidth)   // aabb = 후보 크기 �
 
 | 파일 | 역할 |
 |------|------|
-| `src/components/layout/frame.element.ts` | 프레임 렌더링, 위치/크기 setter, `convertPosition()`, `applyPositionConversion()`, `requestRerenderAffectedTextFrames()`, `editableLayout` 속성(DOM 속성/커서/시각적 피드백), `_onLayoutMouseEnter`/`_onLayoutMouseLeave` |
+| `src/components/layout/frame.element.ts` | 프레임 렌더링, 위치/크기 setter, `_scheduleRerenderAfterGeometryChange()`, `startDragTracking(options?)` / `flushDragRerender()`, 엔진 mm 기하 기반 `collectAffectedTextFrames()` / `accumulateAffectedTextFrames()`, `convertPosition()`, `applyPositionConversion()`, `requestRerenderAffectedTextFrames()`, `editableLayout` 속성(DOM 속성/커서/시각적 피드백), `_onLayoutMouseEnter`/`_onLayoutMouseLeave` |
 | `src/edit/edit-manager.ts` | 레이아웃 편집 모드/필터(`layoutEditMode`, `editableRoles`, `editableFrameIds`, `isFrameEditable`), 레이아웃 선택 상태 관리, `selectLayout`, `clearLayoutSelection(preserveFocusedFrame?)`, `_lastFocusedFrame`, `_reduceSelectionToSingleForTextMode`, `_startLayoutDrag`, `_endLayoutDrag`, `_startLayoutResize`, `_endLayoutResize`, `_isDraggingLayout`, `_isResizingLayout`, `getTopLevelDragTargets`, `_unregisterLayout`, `layoutSelectionChange` 이벤트, `_dispatchLayoutResize`, `insertMode`, `activateInsert`, `deactivateInsert`, `insert`/`insertCancel` 이벤트 |
-| `src/edit/layout-edit-controller.ts` | 문서 수준 이벤트 처리, 드래그/리사이즈 상태(`Map` 기반), `_computeNewPosition`, `_computeNewSize`, ESC 취소, `applyPositionConversion` 호출, 영향받는 단락 재렌더링 |
+| `src/edit/layout-edit-controller.ts` | 문서 수준 이벤트 처리, 드래그/리사이즈 단일 rAF 오케스트레이션(`Map` 기반 상태), `_computeNewPosition` / `_computeNewSize`(전략 모듈 어댑터), `_syncGestureOverlapPreview`(단일 면 형제 + 타 면 foreign 오버랩 일괄 동기화), `_resolveResizeSpanSourceData`, ESC 취소, `applyPositionConversion` 호출 |
+| `src/edit/frame-geometry-strategy.ts` | DOM-free 순수 좌표·스냅 계산 전략 모듈: `resolveAxisLock`(Shift 축 고정), `computeMoveGeometry`(`static`/`absolute` 이동·클램프·스냅), `computeResizeGeometry`(8방향 핸들 × `static`/`absolute` × Shift 비율 × 회전 `anchorDelta` × 자식 하한 클램프) |
 | `src/react/hooks/use-edit-manager.ts` | React 훅: `selectedLayouts`, `selectLayout`, `clearLayoutSelection`, `layoutEditMode`, `setLayoutEditMode`, `setEditableRoles`, `setEditableFrameIds`, `onLayoutSelectionChange` |
 | `src/engine/text-frame-engine.ts` | `_layoutTextIntoColumns`, 오버랩 회피, COVER 라인, PART 분할 |
-| `src/components/layout/text-frame.element.ts` | `render()`, `_structureDirty`, TextFrameEngine 생성 |
+| `src/components/layout/text-frame.element.ts` | `render()`, `renderForDrag()`, `_structureDirty`, TextFrameEngine 생성 |
 | `src/components/layout/column.element.ts` | `renderText()`, span 기반 diff 렌더링 |
 | `src/engine/overlap-engine.ts` | `checkTextWrapMm()`, `mergeTextWrapParts()`, `computeTextWrapSizeMm()` |
 
@@ -2521,33 +2522,23 @@ mouseup
 
 `_rerenderAffectedTextFrames()`에서 `_structureDirty = true`를 설정하면, 다음 `textFrame.render()` 호출 시 `TextFrameEngine.create()`가 재실행되어 `_overlayRects` 캐시가 새로 계산된다. 프레임가 이동할 때마다 오버랩 영역이 변하므로 이 캐시 무효화가 필수적이다.
 
-### 10.6 성능: 중첩된 하위 요소를 가진 프레임의 드래그/리사이즈
+### 10.6 성능: 중첩된 하위 요소를 가진 프레임의 드래그/리사이즈 및 단일 rAF 오버랩 파이프라인
 
-> **공유 단락/컬럼 렌더링 최적화(LRU 캐시, span 스킵, 배치 렌더링)는 `docs/PERFORMANCE.md`를 참조.** 이 절은 레이아웃 편집 특화 드래그/리사이즈 성능을 다룬다.
+> **공유 단락/컬럼 렌더링 최적화(LRU 캐시, span 스킵, 배치 렌더링)는 `docs/PERFORMANCE.md`를 참조.** 이 절은 레이아웃 편집 특화 드래그/리사이즈 오버랩 파이프라인과 성능을 다룬다.
 
-드래그나 리사이즈 중 **프레임가 움직이거나 크기가 바뀔 때마다** 영향받는 단락들을 다시 렌더링한다. `LayoutEditController`는 `_startDrag()`/`_startResize()`에서 `_collectAffectedTextFrames(frame, startRect)`로 영향받는 단락 집합을 수집하고, drag/resize 종료 시 `_flushRerenderAffectedTextFrames()`로 한 번에 다시 렌더링한다. 이 메서드는 다음 작업을 수행한다:
+드래그나 리사이즈 중 **프레임이 움직이거나 크기가 바뀔 때마다** 영향받는 단락들을 다시 렌더링한다. 영향 문단 추적·누적은 `LayoutFrameElement`가 엔진 mm 기하(`checkTextWrapMm`) 기반으로 단일 소유하며, 제스처 중 오케스트레이션은 `LayoutEditController`의 단일 rAF 파이프라인(`_syncGestureOverlapPreview`)이 담당한다(§ 13.8 참조):
 
-1. 자식 단락 수집: `frame.items`를 재귀적으로 순회
-2. 형제 단락 수집: 부모의 `items` 중 **frame의 이동 전/후 AABB union과 교차하는 형제**의 단락만 재귀적으로 순회 (AABB 최적화)
-3. 수집된 모든 `LayoutTextFrameElement`에 대해 `_structureDirty = true`를 설정하고 `render()` 호출
+1. **제스처 시작(`startDragTracking({ externalRerender: true })`)**: 활성 프레임 + 다중 선택 타깃 + Lockup 멤버 전원에 대해 시작 시점에 이미 겹쳐 있던 자식·형제 문단을 `collectAffectedTextFrames()`로 즉시 선제 누적하고, 프레임 setter 내부의 별도 `_dragRafId`/마이크로태스크 예약을 억제한다(`_externalDragRerender = true`).
+2. **제스처 rAF(`_collectDragOverlapTextFrames` + `_syncGestureOverlapPreview`)**: 기하 반영 직후 각 타깃의 현재 `collectAffectedTextFrames()`를 `accumulateAffectedTextFrames()`에 누적하고, 누적 합집합(`extraTextFrames`)과 타 면 foreign 변경 페이지의 문단들을 단일 rAF 안에서 중복 없이 `tf.renderForDrag()`로 동기 갱신한다. (한 번 겹쳤다가 벗어난 문단도 누적 집합에 남아 매 rAF 갱신되므로 회피 잔상이 남지 않는다.)
+3. **제스처 종료/취소(`flushDragRerender()`)**: `_externalDragRerender = false` 해제 + 최종(또는 ESC 복원) 위치의 `collectAffectedTextFrames()`를 한 번 더 합집합으로 누적한 뒤 `markStructureChangedAndFlushRender()`로 최종 확정 렌더링하고 `_dragAffectedTextFrames = null`로 정리한다.
 
-`render()`는 `TextFrameEngine.layoutText()`를 실행하여 **문자 단위**로 줄바꿈과 오버랩 회피를 다시 계산한다. 따라서 단락 수가 많거나 텍스트가 길수록 비용이 커진다. 특히 중첩된 프레임 하위에 많은 단락이 있으면, 상위 프레임 하나를 움직여도 하위 트리 전체의 단락을 다시 렌더링하게 되어 프레임 저하가 발생할 수 있다. **AABB 최적화**는 이 비용을 줄이기 위해 형제 frame의 AABB와 교차 검사하여 실제로 영향이 있는 형제만 수집한다. 단, `frame.element.ts`의 setter에서 호출되는 `scheduleRerenderAffectedTextFrames`는 이전 위치 정보가 없으므로 **현재 frame의 사각형과 교차하는 형제만** 수집하는 약간 다른 최적화를 적용한다.
+#### 10.6.1 엔진 mm 기하 기반 교차 최적화 (`checkTextWrapMm`)
 
-#### 10.6.1 AABB 교차 최적화
+부모의 모든 형제 frame의 자식 단락을 무조건 재렌더링하지 않고, 실제로 이동 전/중/후 frame과 **교차하는 형제 frame**만 텍스트 회피의 영향을 받으므로 `LayoutFrameElement.collectAffectedTextFrames()`가 엔진 mm 기하(`checkTextWrapMm(sibling.engine, this._engine)`)로 교차 형제만 필터링한다.
 
-기본 구현은 부모의 모든 형제 frame의 자식 단락을 재렌더링 대상으로 수집하지만, 실제로는 이동 전/후 frame의 사각형과 **교차하는 형제 frame**만 텍스트 회피의 영향을 받는다. AABB 최적화는 이 원리를 활용한다.
-
-**구현 위치별 차이**:
-- `LayoutEditController._collectAffectedTextFrames(frame, startRect)`: drag/resize 시작 시점에 호출되며, `startRect`(시작 시점의 frame 부모 좌표계 사각형)와 `currentRect`(현재 frame 부모 좌표계 사각형)의 **union**과 교차하는 형제만 수집. move 모드에서만 적용. **reparent 모드**에서는 frame가 `style.transform`으로 부모 밖으로 이동하여 `getBoundingClientRect()`가 부정확하므로 모든 형제를 수집한다.
-- `frame.element.ts._collectAffectedTextFrames()`: `frame.left/top/width/height` setter가 호출될 때마다 실행되며, 이전 위치 정보 없이 **현재 frame의 사각형과 교차하는 형제만** 수집.
-
-**AABB 좌표 계산**:
-- `getBoundingClientRect()`를 사용. 부모와 자식에 동일한 CSS `transform`이 적용되면(미리보기 zoom 등) 차이 계산 시 자동 상쇄되어 부모 좌표계 픽셀이 정확하게 얻어진다.
-- reparent 모드에서는 frame의 `style.transform`이 부모와 독립적으로 적용되므로 부모 좌표계 비교가 부정확 → AABB 최적화 제외.
-
-**효과**:
-- document 직계 자식 frame 이동 시: 부모의 모든 직계 자식(형제)을 순회 → AABB 교차 형제만 순회로 감소
-- 신문 지면처럼 형제가 100+ 개 있는 경우, **이동 거리에 따라 O(N)에서 O(k) (k = 교차하는 형제 수)로 감소**
+- **단일 소유**: 과거 `LayoutEditController`에 중복 존재하던 DOM 픽셀(`getBoundingClientRect()`) 기반 `_collectAffectedTextFrames`/`state.affectedTextFrames`는 제거되었고, `LayoutFrameElement`의 엔진 mm 기반 `collectAffectedTextFrames()` / `accumulateAffectedTextFrames()`로 일원화되었다.
+- **`ImageEditController` 호환**: 프레임 내부 이미지 위치/크기 조절 시에는 `parentFrame.startDragTracking()`(기본값 `externalRerender: false`)을 호출하여 `frame.element.ts` 자체 `_scheduleDragRerender()` rAF 배치를 그대로 사용한다.
+- **효과**: 신문 지면처럼 형제가 100+ 개 있는 경우, **O(N)에서 O(k) (k = 교차하는 형제 수)로 감소**한다.
 
 #### 10.6.2 성능 병목 현황
 
@@ -2898,6 +2889,74 @@ top handle:
 5. **일시 de-span(null) 프리뷰 — 금지**(단일 면 오버라이드 사용, § 13.4).
 6. **스팬 시작 rect의 `getBoundingClientRect()` 직접 캡처 — 금지**(회전 AABB 부풀림 — `_captureSpanStartRect` 스켈레톤 재구성 사용, § 9.1.8).
 7. **콘텐츠 엔진의 걸침 인지 코딩 — 금지**(콘텐츠는 부모의 해석 기하만 소비 — C-2, `ENGINE.md` § 14.7).
+8. **제스처 중 `LayoutFrameElement` 내부 `_dragRafId` 이중 예약 — 금지**(컨트롤러 드래그/리사이즈는 `startDragTracking({ externalRerender: true })`로 단일 rAF에서 기하 반영과 오버랩 재렌더를 동기 완결, § 13.8).
+
+### 13.8 제스처(이동·리사이즈) 좌표 전략 분리 및 오버랩 프리뷰 단일 파이프라인
+
+> **통합 기록**: 본 절은 구 `docs/GESTURE_OVERLAP_UNIFICATION_DESIGN.md`(Phase 1·Phase 2 완료, 2026-11-27)를 흡수 통합한 것이다. 이력 및 검증 매트릭스는 `FRAME_HISTORY.md` § 13 참조.
+
+#### 13.8.1 설계 원칙
+
+> **"어떻게 좌표를 단/라인(`static`) 또는 mm(`absolute`)로 계산·스냅할지"만 순수 전략 모듈로 분리하고, "드래그/리사이즈 중 프리뷰 적용·걸침 라우팅·오버랩 갱신·스레드/눈금자 동기화"는 단일 파이프라인으로 통합한다.**
+
+- **배경**: `static`(정수 컬럼/라인)과 `absolute`(연속 mm)는 단위 변환과 스냅 규칙만 달라야 하지만, 과거에는 제스처 오케스트레이션(rAF 루프·걸침 프리뷰 진입·오버랩 갱신·DOM 재렌더)까지 파편화되어 ① 오버랩 갱신 경로 3종 분열, ② `LayoutFrameElement` setter의 내부 `_dragRafId`와 컨트롤러 rAF 간 이중 rAF 비동기 경합(특히 `absolute` 연속 mm 이동 시), ③ 중간 rAF에서 변이된 `frame.data` 재사용으로 인한 반대편 고정 끝점 오염이 발생했다.
+
+#### 13.8.2 순수 좌표·스냅 전략 모듈 (`src/edit/frame-geometry-strategy.ts`)
+
+DOM에 직접 접근하지 않는 순수 함수 모듈로 `static`/`absolute` 분기 계산을 캡슐화한다:
+
+| 함수 | 역할 |
+|---|---|
+| `resolveAxisLock(deltaMmX, deltaMmY, shiftKey, lockAxis)` | Shift 제약 이동 시 첫 의미 있는 이동(≥1mm)에서 잠금 축(`'x' \| 'y'`)을 결정·유지. 일반 이동과 Lockup 유니온 판정(`_isLockupUnionInsideParent`)이 공유 |
+| `computeMoveGeometry(input: MoveComputeInput): MoveComputeResult` | `position === 'absolute' \| 'static'` 분기 이동 계산 (`isPageChild` 자유 이동, `overhangW/H` 클램핑, `editableTextHeight` 기반 `maxTop`, `snapMove` 콜백 주입 후 재클램프 및 스마트 가이드 반환) |
+| `computeResizeGeometry(input: ResizeComputeInput): ResizeComputeResult` | 8방향 핸들(`ResizeHandle`) × `static`/`absolute` × Shift 비율 유지 × 회전 `anchorDelta` 원점 재산출 후 재클램프 × `childMinRightMm`/`childMinBottomMm` 하한 클램프 × `snapResize` 콜백 |
+
+- **컨트롤러 어댑터 유지**: `LayoutEditController._computeNewPosition`과 `_computeNewSize`는 시그니처를 그대로 유지하고 DOM/매니저에서 입력값을 수집해 `computeMoveGeometry`/`computeResizeGeometry`에 위임한 뒤 가이드 및 축 잠금 상태를 반영한다(`guides-integration.test.ts` 호환).
+- **리사이즈 시작 기하 스냅샷 단일화 (`_resolveResizeSpanSourceData`)**: `_spanResizePreview`와 `_applySpanResize` 모두 이 헬퍼를 통해 비걸침 프레임(`!rawData.crossPage`)의 시작 기하(`state.startLeft/Top/Width/Height`)를 복원한 `FrameData`를 인코더 입력으로 사용한다 — 중간 rAF에서 변이된 `frame.data`가 스팬 인코더로 유입되어 고정 끝점이 어긋나는 현상을 구조적으로 방지한다.
+
+#### 13.8.3 이중 rAF(`_dragRafId`) 제거 및 외부 재렌더 소유 (`DragTrackingOptions`)
+
+```typescript
+export type DragTrackingOptions = {
+  /**
+   * true면 컨트롤러가 자체 rAF 루프에서 오버랩 재렌더를 동기 소유한다.
+   * 이 경우 left/top/width/height/padding setter는 내부 `_dragRafId`나
+   * `scheduleRerenderAffectedTextFrames` 마이크로태스크를 예약하지 않는다.
+   * 기본값: false (ImageEditController 등 기존 호출부 호환)
+   */
+  externalRerender?: boolean;
+};
+```
+
+1. **시작 (`startDragTracking(options?)`)**:
+   - `this._dragAffectedTextFrames = this.collectAffectedTextFrames()`로 시작 시점 오버랩 문단을 즉시 선제 누적한다.
+   - `LayoutEditController`는 `_getAllActiveDragFrames(anchorFrame)`(단일·다중 선택 `dragTargets`·`_activeLockupDrag.members`·혼합 선택 `_lockupDragUnits` 전 멤버) 및 `_getResizeTargets(frame)`(활성 + 동일 `position` 다중 선택 프레임) 전원에 `startDragTracking({ externalRerender: true })`를 호출한다.
+2. **세터 게이트 (`_scheduleRerenderAfterGeometryChange()`)**:
+   - `left`/`top`/`width`/`height` 및 4방향 `padding` setter(총 8곳)는 `_externalDragRerender === true`이면 내부 `_scheduleDragRerender()`(`_dragRafId`) 및 마이크로태스크 예약을 생략한다.
+3. **종료 (`flushDragRerender()`)**:
+   - `_dragRafId` 취소 + `_externalDragRerender = false` 초기화 + `this.layout()`.
+   - 최종(또는 ESC 복원) 위치의 `this.collectAffectedTextFrames()`를 합집합으로 한 번 더 누적한 뒤 `markStructureChangedAndFlushRender()`로 확정 렌더링하고 `_dragAffectedTextFrames = null`로 정리한다.
+   - **라이프사이클 방어**: ① 단순 클릭(`!state.dragMoved` in `_onMouseUp`), ② 다중 선택 리사이즈 완료 및 ESC 취소(`_onResizeKeyDown` — 전 타깃 `start*` 원복 후 `flushDragRerender()`), ③ 제스처 강제 중단(`_cancelAllDrags`) 모두에서 활성 타깃 전원에 `flushDragRerender()`를 호출하여 `_externalDragRerender` 플래그가 잔류하지 않도록 보장한다.
+
+#### 13.8.4 오버랩 프리뷰 갱신 단일 진입점 (`_syncGestureOverlapPreview`)
+
+과거 3개로 분열되어 있던 오버랩 갱신 헬퍼(`_refreshForeignOverlayPreview`, `_refreshForeignOverlayDuringDrag`, `_refreshForeignOverlays`)는 `_syncGestureOverlapPreview(docEl, opts?)` 단일 진입점으로 통합되었다:
+
+```typescript
+type GestureOverlapSyncOptions = {
+  /** 스팬 프리뷰(applyCrossPageSpan)처럼 frame setter를 타지 않을 때 물리 부모 페이지 형제 문단 오버랩도 강제 갱신할지 여부 */
+  includeHostPage?: boolean;
+  hostPageEl?: LayoutPageElement | null;
+  /** applySpanContentPreview 직후 flushRender()가 별도 실행되는 대상 프레임 하위 문단 중복 렌더 제외 */
+  skipFrame?: LayoutFrameElement;
+  /** 동일 페이지 형제 중 함께 renderForDrag()로 갱신할 누적 영향 문단 집합 */
+  extraTextFrames?: ReadonlySet<LayoutTextFrameElement>;
+};
+```
+
+- **단일 면 이동/리사이즈 rAF**: 기하 반영 직후 `_collectDragOverlapTextFrames(targets)`로 각 타깃의 `collectAffectedTextFrames()`를 `accumulateAffectedTextFrames()`에 누적하고 그 합집합을 `extraTextFrames`로 전달하여, **소유 면 형제 문단 + 타 면 foreign 문단을 컨트롤러의 단일 rAF 안에서 일괄 `renderForDrag()`**한다(`crossPageSpan === false`인 문서에서도 `extraTextFrames` 갱신은 항상 동작).
+- **걸침 프리뷰 (`_applySpanContentPreview`)**: `engine.applyCrossPageSpan(override)` 직후 `this._syncGestureOverlapPreview(docEl, { includeHostPage: true, hostPageEl, skipFrame: frame })`를 실행한 뒤 `frame.refreshCrossPageLayout()` + 자식 `tf.flushRender()`를 호출한다(B-43 순서 계약 준수).
+- **rAF 공통 후처리**: `_onResizeMouseMove`와 `_onMouseMove` 모두 걸침 프리뷰 분기에서 조기 `return`하지 않고, 말미에서 `this._manager.refreshThreadConnectors()`와 `this._updateDragPageSpanFromFrame(frame)`를 공통 실행한다.
 
 ---
 

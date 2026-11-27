@@ -812,26 +812,27 @@ span이 담당한다. postRender의 소량 동기 배치(`POST_RENDER_DEFER_THRE
 
 `Math.abs(deltaX) > 3 || Math.abs(deltaY) > 3`일 때만 `dragMoved`/`moved`를 `true`로 설정. 미세한 마우스 이동을 드래그/리사이즈로 처리하지 않음.
 
-### 4.10 LayoutEditController 시작 시 AABB 사전 수집
+### 4.10 제스처 중 엔진 mm 교차 필터링 및 단일 rAF 오버랩 동기화
 
 | 항목     | 위치                                  |
 | -------- | ------------------------------------- |
-| 드래그   | `layout-edit-controller.ts:660`       |
-| 리사이즈 | `layout-edit-controller.ts:1067`      |
+| 영향 문단 추적·누적 | `frame.element.ts` (`startDragTracking`, `collectAffectedTextFrames`, `accumulateAffectedTextFrames`, `flushDragRerender`) |
+| 단일 rAF 오버랩 동기화 | `layout-edit-controller.ts` (`_collectDragOverlapTextFrames`, `_syncGestureOverlapPreview`) |
 
-드래그/리사이즈 시작 시 프레임의 parent-relative rect를 캡처하고 `state.affectedTextFrames`에 영향받는 단락 집합을 한 번에 수집. 매 프레임마다 재계산하지 않음.
+드래그/리사이즈 시작 시 참여 프레임 전원(단일·다중 선택·Lockup 멤버)에 `target.startDragTracking({ externalRerender: true })`를 호출해 시작 시점의 교차 문단 집합을 선제 누적하고, setter 내부의 별도 `_dragRafId` 예약을 억제(`_externalDragRerender = true`)한다.
 
-#### Frame AABB 필터링 영향 단락 수집
+#### Frame 엔진 mm 교차 필터링 영향 단락 수집 (`collectAffectedTextFrames`)
 
-`frame.element.ts:1832-1860` — 드래그/리사이즈 중 프레임의 AABB와 교차하는 형제 프레임(`checkTextWrapMm(sibling, this)` `:1853`)의 자식 단락만 수집. 매 setter 호출마다 형제 전체 순회 비용을 줄임.
+`frame.element.ts` — 드래그/리사이즈 중 프레임과 엔진 mm 기하로 교차하는 형제 프레임(`checkTextWrapMm(sibling.engine, this._engine)`)의 자식 단락만 수집하고 `accumulateAffectedTextFrames()`에 누적한다. 매 프레임 형제 전체 순회 비용을 줄이면서도, 제스처 중 한 번 겹쳤다가 벗어난 문단까지 누적 집합에 유지해 회피 잔상을 방지한다.
 
-#### Frame 드래그/리사이즈 rAF 배치
+#### 컨트롤러 단일 rAF 동기화 vs Frame 자체 rAF 배치
 
-`frame.element.ts:1807-1820` — `_scheduleDragRerender`로 단일 `requestAnimationFrame`을 스케줄하고 동일 rAF 프레임 내 여러 setter 호출을 1회 갱신으로 배치.
+- **`LayoutEditController` 프레임 드래그/리사이즈 (`externalRerender: true`)**: setter의 `_scheduleRerenderAfterGeometryChange()`가 내부 `_dragRafId` 예약을 생략하고, 컨트롤러의 단일 rAF 안에서 기하 반영 직후 `_syncGestureOverlapPreview(docEl, { extraTextFrames })`가 동일 페이지 누적 영향 문단과 타 면 foreign 변경 페이지 문단을 한 번에 `renderForDrag()`로 동기 갱신한다 (`static`/`absolute` 이중 rAF 비동기 경합 제거 — `EDITING_LAYOUT.md` § 13.8).
+- **`ImageEditController` 이미지 드래그/리사이즈 (`externalRerender: false`, 기본값)**: 부모 프레임에 `startDragTracking()`을 호출하고 `_scheduleDragRerender`로 단일 `requestAnimationFrame`을 스케줄해 동일 rAF 프레임 내 여러 setter 호출을 1회 갱신으로 배치한다.
 
 #### 드래그 중 diff 렌더링 경로 (`renderForDrag`)
 
-`frame.element.ts:_renderAffectedTextFrames(affected, isDrag=true)`(`frame.element.ts:1870-1880`) — 드래그/리사이즈 중에는 `markStructureChangedAndFlushRender()` 대신 `textFrame.renderForDrag()`(`text-frame.element.ts:1363-1366`)를 호출. `renderForDrag()`는 `_perfStructureChanged`를 명시적으로 `false`로 설정하고 `flushRender()`만 실행.
+`frame.element.ts:_renderAffectedTextFrames(affected, isDrag=true)` 및 `layout-edit-controller.ts:_syncGestureOverlapPreview` — 드래그/리사이즈 중에는 `markStructureChangedAndFlushRender()` 대신 `textFrame.renderForDrag()`(`text-frame.element.ts`)를 호출. `renderForDrag()`는 `_perfStructureChanged`를 명시적으로 `false`로 설정하고 `flushRender()`만 실행.
 
 > **주의**: 드래그 중 영향 문단이 canvas 모드면 `render()`가 `renderMode` 분기를 통과해 `_renderCanvas()`로 그려진다 — canvas 경로에서도 Skeleton/drawList 해시가 동일하게 히트하므로 드래그 중 재배치 스킵 계약은 유지된다.
 
@@ -840,13 +841,13 @@ span이 담당한다. postRender의 소량 동기 배치(`POST_RENDER_DEFER_THRE
 
 이로써 드래그 중 매 프레임 `replaceChildren()` + 전체 span 재생성이 발생하던 성능 저하를 해결. 텍스트 내용이 아닌 프레임 위치만 변경된 경우 Skeleton 캐시가 히트하면 0ms에 가까운 렌더링.
 
-### 4.11 LayoutEditController lockAxis 메모이제이션
+### 4.11 LayoutEditController lockAxis 메모이제이션 (`resolveAxisLock`)
 
 | 항목 | 값                                              |
 | ---- | ----------------------------------------------- |
-| 위치 | `layout-edit-controller.ts:1310-1316, 1385-1391` |
+| 위치 | `frame-geometry-strategy.ts` (`resolveAxisLock`), `layout-edit-controller.ts` |
 
-Shift 제약 드래그 중 첫 의미 있는 이동이 발생할 때 잠금 축을 한 번 결정하고 드래그 세션 종료까지 유지. 매 이벤트마다 축을 재계산하지 않음.
+Shift 제약 드래그 중 첫 의미 있는 이동(≥1mm)이 발생할 때 잠금 축(`'x' | 'y'`)을 한 번 결정하고 드래그 세션 종료(또는 Shift 해제)까지 유지. 매 이벤트마다 축을 재계산하지 않음.
 
 ### 4.12 LayoutSelectionController marquee rAF + 3px
 

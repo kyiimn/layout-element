@@ -1265,3 +1265,31 @@ foreign 쌍 조건). 사전 실패는 별도 기록하며 본 이력의 수용 �
   `insertPage`는 explicit을 번호 비감소 위치에 직접 삽입(정렬 의존 제거).
 - **검증**: `pnpm vitest run` layout-ui 413 · 엔진 87 통과, `verify-page-reorder-permutation`
   (3·4페이지 전 순열 + parked + 프레임 자식) ALL PASS.
+
+---
+
+## 13. 제스처(이동·리사이즈) 좌표 전략 분리 및 오버랩 파이프라인 통합 이력 (2026-11-27)
+
+> **현재 계약**: `docs/EDITING_LAYOUT.md` § 10.6·§ 13.8 · `docs/PERFORMANCE.md` § 4.10~4.11.
+> 구 설계 문서 `docs/GESTURE_OVERLAP_UNIFICATION_DESIGN.md`는 Phase 1·Phase 2 구현 및 검증 완료 후 위 문서로 흡수·제거되었다.
+
+### 13.1 배경 및 3대 근본 원인
+
+`static`(정수 컬럼/라인)과 `absolute`(연속 mm)는 단위 변환과 스냅 규칙만 달라야 하지만, 제스처 오케스트레이션까지 파편화되어 다음 결함이 반복되었다:
+
+1. **오버랩 갱신 경로 파편화**: 단일 면 setter(`_scheduleDragRerender`), 걸침 프리뷰(`_refreshForeignOverlayPreview`), 크로스페이지 이동(`_applyCrossPageOverlays` + `_refreshForeignOverlayDuringDrag`)이 서로 다른 헬퍼와 타이밍에 의존.
+2. **이중 rAF 경합(`_dragRafId`)**: `LayoutFrameElement`의 `left/top/width/height` setter가 내부에서 별도 `requestAnimationFrame`(`_dragRafId`)을 예약. `static`은 정수 단위로 값이 변해 면 경계에서 setter가 스킵되지만, `absolute`는 연속 mm로 매 프레임 setter가 호출되어 컨트롤러의 걸침 프리뷰 rAF와 비동기 경합/덮어쓰기 발생.
+3. **모드별 임의 가드 및 기준점 오염**: 중간 rAF에서 변이된 `frame.data`를 스팬 인코더 입력으로 재사용해 고정 반대편 끝점이 어긋남.
+
+### 13.2 구현 범위 (Phase 1 → Phase 2)
+
+| 단계 | 범위 |
+|---|---|
+| **Phase 1** | 오버랩 갱신 진입점 단일화(`_syncGestureOverlapPreview` — `includeHostPage`/`skipFrame`/`extraTextFrames`), 리사이즈 시작 기하 스냅샷 헬퍼 단일화(`_resolveResizeSpanSourceData`), `_onResizeMouseMove` rAF 후처리(`refreshThreadConnectors` + `_updateDragPageSpanFromFrame`) 걸침/단일 면 통합 |
+| **Phase 2** | DOM-free 순수 좌표·스냅 전략 모듈 `src/edit/frame-geometry-strategy.ts`(`resolveAxisLock`, `computeMoveGeometry`, `computeResizeGeometry`) 분리, `LayoutFrameElement.startDragTracking({ externalRerender: true })` + `_scheduleRerenderAfterGeometryChange()`로 setter 이중 rAF(`_dragRafId`) 억제, 엔진 mm(`checkTextWrapMm`) 기반 `collectAffectedTextFrames`/`accumulateAffectedTextFrames` 단일 소유 및 컨트롤러 내 DOM 픽셀 기반 중복 수집·렌더 코드 제거, 단순 클릭/다중 리사이즈 ESC/`_cancelAllDrags` 시 `flushDragRerender()` 정리 |
+
+### 13.3 검증
+
+- `src/edit/frame-geometry-strategy.test.ts` (27개 단위 테스트): `resolveAxisLock`, `computeMoveGeometry`(`static`/`absolute`), `computeResizeGeometry`(8방향 핸들 × `static`/`absolute` × Shift 비율 × 회전 `anchorDelta` × 자식 min-bound).
+- `src/edit/drag-escape-overlap.test.ts` (19개 통합 테스트): `static`/`absolute` 매트릭스(비걸침→타 면 `se` 리사이즈→단일 면 복귀→ESC, `left` 핸들 소유 면 전환 리사이즈, 면 경계 걸침 이동), 제스처 rAF 중 `frame._dragRafId === null` 검증, 단순 클릭·다중 리사이즈 ESC·Lockup·혼합 선택·`_cancelAllDrags()` 후 `_externalDragRerender === false` 및 `_dragAffectedTextFrames === null` 검증.
+- `pnpm tsc --noEmit` · `verify:engine-dom-free` · `pnpm vitest run` · `pnpm build` · `check-dist-stamp.mjs` PASS.
