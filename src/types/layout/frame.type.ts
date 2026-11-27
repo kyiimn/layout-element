@@ -22,7 +22,7 @@ export type FrameBorderStyle = 'solid' | 'dotted' | 'dashed';
  * - 단일 숫자: 네 모서리에 동일한 반경 적용
  * - 객체: 각 모서리(`tl`: 좌상, `tr`: 우상, `br`: 우하, `bl`: 좌하)에 개별 반경 적용
  *
- * **omit-when-zero 직렬화 계약** (docs/CORNER_RADIUS_IMPLEMENTATION_PLAN.md §1.1):
+ * **omit-when-zero 직렬화 계약** (docs/ENGINE.md §20.1):
  * 네 모서리가 모두 `0`/`undefined`이면 직렬화 시 `borderRadius` 키 자체를 생략한다
  * (`FrameEngine._normalizeOptionalFields` 정규화). 네 모서리가 동일한 양수이면
  * 단일 숫자로, 그 외에는 `> 0`인 모서리 키만 포함한 객체로 정규화된다.

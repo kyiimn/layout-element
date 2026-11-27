@@ -443,6 +443,7 @@ class LayoutFrameElement extends HTMLElement
 | `borderLeftWidth` | `number` | mm | 좌측 테두리 두께. |
 | `borderStyle` | `'solid' \| 'dotted' \| 'dashed'` | — | 테두리 스타일. |
 | `borderColor` | `string \| undefined` | — | 테두리 색상. `ColorRegistry`에 등록된 CMYK 색상 이름만 사용 가능. |
+| `borderRadius` | `FrameBorderRadius \| undefined` | mm | 프레임 모서리 둥글기. 단일 숫자(4모서리 동일) 또는 `{ tl?, tr?, br?, bl? }`. 0/전체 0은 `undefined`로 정규화(`omit-when-zero`, `ENGINE.md` §20). |
 
 > **스타일 setter의 엔진 동기화**: 스타일 관련 setter(`borderTopWidth` 등 4종, `borderStyle`,
 > `borderColor`, `backgroundColor`, `backgroundOpacity`)는 변경 시 `layout()`을 호출한다.
@@ -3406,6 +3407,7 @@ type FrameData = {
   borderLeftWidth?: number;
   borderColor?: string;
   borderStyle?: 'solid' | 'dotted' | 'dashed';
+  borderRadius?: FrameBorderRadius;    // 모서리 둥글기 (mm). omit-when-zero (ENGINE.md §20)
   paddingTop?: number;
   paddingRight?: number;
   paddingBottom?: number;
@@ -3422,6 +3424,8 @@ type FrameData = {
 
 type FramePosition = 'static' | 'absolute';
 type FrameBorderStyle = 'solid' | 'dotted' | 'dashed';
+type FrameBorderRadius = number | { tl?: number; tr?: number; br?: number; bl?: number };
+type ResolvedCornerRadii = { tl: number; tr: number; br: number; bl: number };
 
 type CrossPageDescriptor = {
   direction: 'next';        // 항상 'next' (소유 면 = 최좌측 정규화)

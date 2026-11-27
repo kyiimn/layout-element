@@ -341,7 +341,7 @@ export type CornerLineInsetsMm = {
  * 텍스트 줄의 세로 잉크 밴드 `[yInkTop, yInkBottom]`이 프레임의 4모서리 원호와
  * 교차할 때, 현재 단(column) 내부에서 들여쓰기해야 하는 좌/우 인셋(mm)을 계산한다.
  *
- * 수학적 모델 (docs/CORNER_RADIUS_IMPLEMENTATION_PLAN.md §3.2–§3.3):
+ * 수학적 모델 (docs/ENGINE.md §20.2–§20.3):
  * - 각 모서리의 내측 유효 반경은 동심 값 `r_in = max(0, r − min(P_x, P_y))`이다.
  * - 상단 모서리(tl/tr)는 밴드 상단 `yInkTop`에서, 하단 모서리(bl/br)는 밴드 하단
  *   `yInkBottom`에서 평가한다 (y가 극단일수록 원호가 가장 안쪽으로 들어온다).

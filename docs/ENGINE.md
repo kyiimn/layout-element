@@ -2175,3 +2175,66 @@ bleed는 **레이아웃 좌표를 바꾸지 않는다.** 페이지 루트는 tri
 - **오버랩 단방향 규칙 (`src/engine/overlay-filter.ts`)**: 투영 마스터 프레임은 일반 프레임을 회피하지 않으며, 일반 프레임은 투영 마스터 프레임을 항상 회피한다.
 - **마스터 순수 편집 연산 (`src/engine/master-ops.ts`)**: 생성·수정·복제·삭제·적용(`applyMasterToPages`)·일괄/개별 잠금 해제(`overrideMasterFrameOnPage`/`overrideAllMasterFramesOnPage`, `allowMasterOverride === false` 차단)·분리(`detachMasterFrameOnPage`, `detachedMasterFrameIds`)·내용 유지 레이아웃 재적용(`reapplyMasterPreservingContent`)·Primary Flow 연결(`setMasterFramePrimaryFlow`/`connectPrimaryTextFlow`)·마스터 캔버스 뷰 변환(`buildMasterEditViewData`/`mergeMasterCanvasData`)을 제공한다.
 - **스프레드 대칭 여백·도련 (`src/engine/spread-facing.ts`)**: 물리 `paddingLeft/Right`, `bleedLeft/Right` 저장 구조를 유지한 채, `spreadPages === 1`(좌/우) ↔ `spreadPages >= 2`(안쪽/바깥쪽) 1:1 무손실 매핑, `resolveFacingSide`(2면 및 3면 이상 제본선 판정), 구조 연산·문서 설정 전환 시 `syncDocumentSpreadMargins`(마스터 상속 vs `marginOverridden` 로컬 보호), 다중 페이지·마스터 슬롯 규격 적용(`applyPageSpecToPages`/`applyPageSpecToMaster`), 삽입 착지 슬롯 계산(`resolveInsertedPageSlotPos`)을 제공한다.
+
+---
+
+## 20. 모서리 둥글기 (Corner Radius — 엔진 · DOM · 오버랩 · 인쇄 계약)
+
+> 모서리 둥글기(`borderRadius`)의 데이터·기하·텍스트 조판·오버랩 회피·DOM/이미지 클리핑·PDF 인쇄 계약을 정리한다. (구 설계서 `docs/CORNER_RADIUS_IMPLEMENTATION_PLAN.md`는 구현 완료 후 본 절로 흡수·제거됨)
+
+### 20.1 데이터 모델 및 직렬화 계약 (`omit-when-zero`)
+
+- **프레임 전용 속성**: `FrameData.borderRadius?: FrameBorderRadius` (단위: `mm`). `TextFrameData`·`ImageData`에는 중복 저장하지 않는다.
+- **타입** (`src/types/layout/frame.type.ts`):
+  - `FrameBorderRadius = number | { tl?: number; tr?: number; br?: number; bl?: number }`
+  - `ResolvedCornerRadii = { tl: number; tr: number; br: number; bl: number }`
+- **정규화 단일 소스** (`normalizeBorderRadius`, `src/engine/corner-radius.ts`):
+  - 유한 양수만 유효하며 µm 정밀도(`1/1000 mm`)로 반올림하고, `0`/음수/비유수는 `0`으로 정리한다.
+  - **omit-when-zero**: 4모서리가 모두 `0`이면 `undefined`를 반환하고 `FrameEngine._normalizeOptionalFields`가 `borderRadius` 키를 삭제한다(기존 문서와 100% 바이트 동일).
+  - 4모서리가 동일한 양수이면 단일 `number`로 축약하고, 서로 다르면 `> 0`인 모서리 키만 포함한 객체로 정규화한다.
+- **대칭 반전**: `FrameEngine.flipLayout(axis)`는 `flipBorderRadius`를 통해 가로 반전 시 `tl↔tr`·`bl↔br`, 세로 반전 시 `tl↔bl`·`tr↔br`를 스왑한다.
+
+### 20.2 유효 반경 클램핑 · 패딩 내측 기하 (`src/engine/corner-radius.ts`)
+
+- **CSS Level 3 코너 중첩 축소** (`resolveEffectiveCornerRadii(borderRadius, widthMm, heightMm)`):
+  인접 두 모서리의 반경 합이 변 길이($W$ 또는 $H$)를 초과하면 모든 반경에 동일 비례 계수 $f = \min(1, W/(r_{\text{tl}}+r_{\text{tr}}), W/(r_{\text{bl}}+r_{\text{br}}), H/(r_{\text{tl}}+r_{\text{bl}}), H/(r_{\text{tr}}+r_{\text{br}}))$를 곱해 원호 겹침을 방지한다. (`FrameEngine.effectiveCornerRadii`)
+- **동심 내측 반경** (`resolveContentCornerRadii(effectiveOuterRadii, padding)`):
+  프레임 안쪽 여백 $(P_T, P_R, P_B, P_L)$이 적용된 콘텐츠 영역(`contentAbsRect`)의 유효 클리핑 반경은 각 모서리의 인접 패딩 최솟값을 차감한 $R_{\text{in},k} = \max(0, R_k - \min(P_x, P_y))$를 사용한다. (`FrameEngine.contentCornerRadii`)
+
+### 20.3 내부 텍스트 조판 인셋 (`TextFrameEngine`)
+
+- `TextFrameEngine._createLineWithParts`는 부모 프레임(`_data.parentEngine`)의 `effectiveCornerRadii`와 패딩을 바탕으로 `computeCornerLineInsetsMm`를 호출하여 현재 줄의 글자 잉크 세로 밴드 $[y_{\text{inkTop}}, y_{\text{inkBottom}}]$ ($y_{\text{inkTop}} = P_T + \text{lineRelTopMm}$, $y_{\text{inkBottom}} = y_{\text{inkTop}} + \min(\text{lineHeightMm}, \max(\text{fontSize}, \text{pendingMaxFontSizeMm}))$)에서의 좌/우 현(chord) 인셋을 산출한다.
+  - 상단 모서리(`tl`/`tr`)는 가장 좁은 $y_{\text{inkTop}}$, 하단 모서리(`bl`/`br`)는 가장 좁은 $y_{\text{inkBottom}}$에서 평가한다.
+  - 다단(`column > 1`)에서는 프레임 가용 구간 $[x_{\text{frameMin}}, x_{\text{frameMax}}]$을 각 단의 프레임 로컬 범위 $[P_L + \text{columnLeftOffset}, + \text{columnWidth}]$로 투영하므로 좌/우 외곽 단만 자연스럽게 인셋된다.
+  - 산출된 `cornerLeftInsetMm`/`cornerRightInsetMm`은 `leftIndent`/`rightIndent`/`firstLineIndent`와 합산되어 `freeRegions`를 축소한다. 가용 폭이 최소 글자 폭 미만이면 `usableRegions`가 비어 `cover: true`를 반환하고 다음 줄로 자동 전진한다(원형·캡슐형 프레임 지원).
+- **2차 패스·캐시 무효화**:
+  - `verticalAlign !== 'top'`일 때 부모 프레임에 `borderRadius`가 있으면 `_layoutTextIntoColumns`가 `alignOffsetsMm` 반영 후 2차 조판 패스를 실행한다.
+  - `_computeLayoutInputHash` 및 `computePrefixHashKey`(`paragraph-hash.ts`의 `cornerRadiusKey`)는 코너 반경이 0이 아닐 때만 해시에 `\x00cr:...` 세그먼트를 추가해 0일 때의 해시 바이트 동일성을 보존한다.
+
+### 20.4 외부 텍스트 오버랩 회피 (`overlap-engine.ts` · `paragraph-overlap.ts`)
+
+- **기하학적 오버랩 (`textWrapMode: 'frame'` 및 비이미지 프레임)**:
+  `computeTextWrapSizeMm`는 `overlay.cornerRadii`가 존재할 때 `computeRoundedRectOverlaySpanMm`를 호출하여, 오버랩 간격(`textWrapOffset`)만큼 확장된 둥근 사각형과 줄 세로 밴드 $[r_1.\text{top}, r_1.\text{bottom}]$이 교차하는 실제 수평 현 구간 `[minX, maxX]`만 차단한다. 줄이 둥근 코너 바깥 빈 공간만 지나면 `NONE`을 반환한다.
+- **이미지 윤곽선 픽셀 오버랩 (`textWrapMode: 'contour'` + `rgbaData`)**:
+  `computeSimplePixelTextWrap`, `computeEllipseTextWrap`, `rotatedPixelTextWrap`은 `image.contentCornerRadii`가 존재할 때 `isPointInsideRoundedRectMm`로 판정해 프레임 둥근 모서리 바깥에 잘려나간 픽셀을 투명 픽셀로 간주하고 스킵한다.
+- **오버레이 캐시 해시**: `overlayHashKey`는 `el.effectiveCornerRadii`가 0이 아닐 때만 말미에 `,cr:${toCornerRadiusHashKey(...)}`를 부착한다.
+
+### 20.5 DOM · 이미지 클리핑 · PDF 인쇄 계약
+
+- **DOM (`LayoutFrameElement`, `LayoutImageElement`)**:
+  - `LayoutFrameElement` `:host`에는 `border-radius`만 설정하고 **`overflow: visible`을 유지**한다(`-4px` 리사이즈 핸들 및 `-5px` 스레드 포트가 잘리지 않도록 함).
+  - 테두리는 4모서리 반경이 0일 때 기존 4개 직선 div를 유지하고, 반경 $> 0$일 때 단일 `border="rounded"` 오버레이 div로 `border-radius` + 방향별 `border*Width`를 렌더링한다.
+  - 자식 `LayoutImageElement` `:host`는 `refreshParentCornerClip()`을 통해 부모의 `contentCornerRadii`를 읽어 `border-radius`와 `overflow: hidden`을 적용한다.
+  - `LayoutFrameElement.set borderRadius`는 정규화·엔진 동기화·`layout()`·자식 이미지/텍스트 갱신·`scheduleRerenderAffectedTextFrames()`(하위 오버랩 텍스트 재조판)·스레드 리플로우·`framePropertyChange { property: 'borderRadius' }` 발화를 1회 setter 안에서 완결한다.
+- **PDF (`PrintPostData`, `@publix/imaging`, `apps/pdf-gen`)**:
+  - `FrameEngine.printPostData`는 자식 `ImageEngine.buildPrintPostData(this.contentAbsRect, clipBorderRadius)`에 `contentCornerRadii`를 전달하며, 반경이 0일 때는 `PrintPostData.clipBorderRadius` 키를 생략한다(`omit-when-zero`).
+  - `@publix/imaging`의 `buildRoundedRectPdfPathOps`(`rounded-rect-path.ts`, Cubic Bézier $\kappa \approx 0.55228475$)를 공유하여 `drawBackground`, `drawBorder`, `overlayImageOnPdf`(`clip()` + `endPath()`)가 비회전/회전 모두 동일한 벡터 둥근 모서리를 출력한다.
+
+### 20.6 DO NOT
+
+1. `:host`(`LayoutFrameElement`)에 `overflow: hidden` 설정 금지 (리사이즈 핸들·스레드 포트 절단).
+2. `borderRadius: 0` 또는 모든 모서리가 `0`인 객체 직렬화 금지 (`omit-when-zero`).
+3. `TextFrameData`·`ImageData`에 `borderRadius` 중복 저장 금지 (프레임 단일 소스).
+4. `borderRadius === undefined`인 문서의 해시·`PrintPostData`·PDF 연산에 신규 키/연산자 유입 금지 (바이트 동일성).
+
+검증: `src/engine/corner-radius.test.ts` · `src/engine/text-frame-corner-radius.test.ts` · `@publix/imaging` `draw-background.test.ts`/`draw-border.test.ts` · `apps/pdf-gen` `render-pdf.test.ts`.
