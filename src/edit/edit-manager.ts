@@ -18,13 +18,13 @@ import { clipRangeTotextFrame, computeThreadSelectionMaskRects, clampOffsetToThr
 import type { LayoutSelectionElement } from "@/components/edit/selection.element";
 import { SelectionRange } from "@/types/edit";
 import type { StorySelectionState } from "@/types/edit";
-import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, MasterAutoOverrideRequest, MasterPrimaryActivateDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, PlaceGunTargetElement, PlaceGunContentPlan, PlaceGunPlaceResult, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail, ZIndexOrder, ZOrderChangeEventDetail, ZOrderChangeGroup } from "@/types/edit";
+import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, MasterAutoOverrideRequest, MasterPrimaryActivateDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, PlaceGunTargetElement, PlaceGunContentPlan, PlaceGunPlaceResult, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail, ZIndexOrder, ZOrderChangeEventDetail, ZOrderChangeGroup, AlignCapability, AlignSelectedOptions, DistributeSelectedOptions, AlignChangeEventDetail, AlignFrameChangeItem } from "@/types/edit";
 import type { TextVariableKind } from "@/types/layout/master-page.type";
 import type { StoryData } from "@/types";
 import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide } from "@/types";
 import { normalizeDocumentData, normalizePageGuides } from "@/types";
-import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument } from "@/engine";
-import type { RepositionAnchor, SpanTransitionInput } from "@/engine";
+import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove } from "@/engine";
+import type { RepositionAnchor, SpanTransitionInput, AlignKind, DistributeKind, AlignReference, AlignStaticPolicy, AlignUnitInput, AlignRect } from "@/engine";
 import { collectFrameLocations } from "@/types/layout/lockup-data";
 import { genUUID } from "@/utils/gen-uuid";
 import { clampLockupDelta } from "@/utils/lockup-delta";
@@ -95,7 +95,9 @@ export type EditManagerEventType =
   | 'masterOverrideRequest'
   | 'masterPrimaryActivateRequest'
   | 'dragPageSpanChange'
-  | 'pageGuidesChange';
+  | 'pageGuidesChange'
+  | 'alignChange'
+  | 'alignKeyObjectChange';
 
 /**
  * 글로벌 편집 관리 이벤트.
@@ -205,6 +207,10 @@ export interface EditManagerEvent {
   pageId?: string;
   /** 변경 후 사용자 가이드선 목록 (`pageGuidesChange` 이벤트에서만) */
   guides?: PageGuide[];
+  /** 정렬·분배 완료 상세 정보 (`alignChange` 이벤트에서만) */
+  alignDetail?: AlignChangeEventDetail;
+  /** Key Object 변경 상세 (`alignKeyObjectChange` 이벤트에서만) */
+  alignKeyObjectId?: string | null;
 }
 
 /**
@@ -311,6 +317,9 @@ export class EditManager {
   private _selectableRoles: Set<FrameRole> | null = null;
   private _selectableFrameIds: Set<string> | null = null;
   private _selectableRootId: string | null = null;
+
+  /** 정렬·분배 Key Object 유닛/프레임 id (없으면 null). 선택 축소·변경 시 자동 해제된다. */
+  private _alignKeyObjectId: string | null = null;
 
   private _placeGunItems: PlaceGunItem[] = [];
   private _placeGunPaused: boolean = false;
@@ -719,6 +728,8 @@ export class EditManager {
       el.removeAttribute('text-focused');
     }
     this._selectedLayouts = [];
+    this._alignKeyObjectId = null;
+    this._syncAlignKeyObjectAttribute();
 
     this._blurFocusedTextFrame();
     this._focusedController = null;
@@ -5815,9 +5826,780 @@ export class EditManager {
     this._syncLockupBox(this.getLockupState());
   }
 
+  /**
+   * 현재 지정된 Key Object 유닛/프레임 id를 반환한다.
+   *
+   * @returns Key Object id (없으면 null)
+   * @throws 없음
+   */
+  get alignKeyObjectId(): string | null {
+    return this._alignKeyObjectId;
+  }
+
+  /**
+   * Key Object 유닛의 멤버 프레임 id 집합을 계산한다.
+   *
+   * @returns 멤버 id 집합 (Key Object 미지정이면 빈 집합)
+   * @throws 없음
+   */
+  private _alignKeyObjectMemberIds(): Set<string> {
+    const id = this._alignKeyObjectId;
+    if (id === null) return new Set();
+    const lockup = this.getLockup(id);
+    if (lockup) return new Set(lockup.memberIds);
+    return new Set([id]);
+  }
+
+  /**
+   * Key Object `data-align-key-object` 속성을 프레임에 반영한다.
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  private _syncAlignKeyObjectAttribute(): void {
+    const memberIds = this._alignKeyObjectMemberIds();
+    for (const frame of this._pageEl.querySelectorAll<LayoutFrameElement>('x-layout-frame')) {
+      if (frame.id && memberIds.has(frame.id)) frame.setAttribute('data-align-key-object', '');
+      else frame.removeAttribute('data-align-key-object');
+    }
+  }
+
+  /**
+   * 선택 축소·변경 시 Key Object를 자동 해제한다.
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  private _autoClearAlignKeyObject(): void {
+    if (this._alignKeyObjectId === null) return;
+    const capability = this.getAlignCapability();
+    const memberIds = this._alignKeyObjectMemberIds();
+    const stillSelected = memberIds.size > 0
+      && [...memberIds].every(id => this._selectedLayouts.some(el => el.id === id));
+    if (capability.unitCount < 2 || !capability.canUseKeyObject || !stillSelected) {
+      this._alignKeyObjectId = null;
+      this._syncAlignKeyObjectAttribute();
+      this._dispatchAlignKeyObjectChange();
+    }
+  }
+
+  /**
+   * Key Object를 지정하거나 해제한다.
+   *
+   * `id === null`이면 해제한다. 지정 시 유효 유닛(선택 집합의 최상위 단일 프레임
+   * 또는 lockup uid/멤버 id)이며 유닛 수 2개 이상일 때만 성공한다. lockup 멤버
+   * id는 해당 lockup uid로 정규화된다.
+   *
+   * @param id - Key Object로 지정할 프레임/유닛 id, null이면 해제
+   * @returns 지정/해제 성공 여부
+   * @throws 없음
+   * @example
+   * ```ts
+   * manager.setAlignKeyObject('frame-a');   // 지정
+   * manager.setAlignKeyObject(null);        // 해제
+   * ```
+   */
+  setAlignKeyObject(id: string | null): boolean {
+    if (id === null) {
+      if (this._alignKeyObjectId === null) return true;
+      this._alignKeyObjectId = null;
+      this._syncAlignKeyObjectAttribute();
+      this._dispatchAlignKeyObjectChange();
+      return true;
+    }
+    const capability = this.getAlignCapability();
+    if (capability.unitCount < 2 || !capability.canUseKeyObject) return false;
+    const normalized = this._normalizeAlignUnitId(id);
+    if (normalized === null) return false;
+    if (this._alignKeyObjectId === normalized) return true;
+    this._alignKeyObjectId = normalized;
+    this._syncAlignKeyObjectAttribute();
+    this._dispatchAlignKeyObjectChange();
+    return true;
+  }
+
+  /**
+   * Key Object id를 유닛 id로 정규화한다 (lockup 멤버 → lockup uid).
+   *
+   * @param id - 프레임/유닛 id
+   * @returns 정규화된 유닛 id 또는 무효 시 null
+   * @throws 없음
+   */
+  private _normalizeAlignUnitId(id: string): string | null {
+    const targets = this.getTopLevelDragTargets();
+    const lockupUnits = this.getSelectedLockupUnits();
+    const frame = this._resolveLayoutElement(id);
+    if (frame instanceof LayoutFrameElement) {
+      if (!targets.includes(frame)) return null;
+      if (frame.lockupId !== undefined) {
+        return lockupUnits.some(unit => unit.uid === frame.lockupId) ? frame.lockupId : null;
+      }
+      return id;
+    }
+    return lockupUnits.some(unit => unit.uid === id) ? id : null;
+  }
+
+  /**
+   * 정렬·분배 기능의 현재 가능 상태를 반환한다.
+   *
+   * UI(리본·컨텍스트 메뉴)의 활성/비활성 판정 단일 소스다.
+   *
+   * @returns 가능 상태 스냅샷
+   * @throws 없음
+   */
+  getAlignCapability(): AlignCapability {
+    const targets = this.getTopLevelDragTargets();
+    const lockupUnits = this.getSelectedLockupUnits();
+    const lockupMemberIds = new Set(lockupUnits.flatMap(unit => unit.memberIds));
+    let partialLockup = false;
+    for (const frame of targets) {
+      if (frame.lockupId !== undefined && !lockupMemberIds.has(frame.id)) {
+        partialLockup = true;
+        break;
+      }
+      if (this._isFrameOrAncestorLocked(frame) || frame.engine?.isMasterProjected) {
+        partialLockup = true;
+        break;
+      }
+    }
+    for (const unit of lockupUnits) {
+      if (this.isLockupLocked(unit.uid)) {
+        partialLockup = true;
+        break;
+      }
+    }
+    const unitCount = targets.filter(frame => !lockupMemberIds.has(frame.id)).length + lockupUnits.length;
+    const shareContainer = this._targetsShareContainer(targets);
+    const alignCompatible = this._targetsAreAlignCompatible(targets);
+    const pageDirect = targets.length > 0 && targets.every(t => t.parentElement instanceof LayoutPageElement);
+    const spreadAvailable = pageDirect && this._documentSpreadPages() >= 2;
+
+    return {
+      unitCount,
+      canAlign: !partialLockup && unitCount >= 1 && (unitCount < 2 || alignCompatible),
+      canAlignToSelection: !partialLockup && unitCount >= 2 && shareContainer,
+      canAlignToSpread: !partialLockup && unitCount >= 1 && spreadAvailable && (unitCount < 2 || shareContainer),
+      canUseKeyObject: !partialLockup && unitCount >= 2 && shareContainer,
+      canDistribute: !partialLockup && unitCount >= 3 && shareContainer,
+      canDistributeSpacing: !partialLockup && unitCount >= 2 && shareContainer,
+      keyObjectId: this._alignKeyObjectId,
+      isMultiPage: new Set(targets.map(t => t.parentElement)).size > 1,
+    };
+  }
+
+  /**
+   * 문서의 `spreadPages` 값을 조회한다.
+   *
+   * @returns spreadPages (기본 1)
+   * @throws 없음
+   */
+  private _documentSpreadPages(): number {
+    const host = this._resolveLockupCommitHost();
+    return host?.engine?.data?.spreadPages ?? 1;
+  }
+
+  /**
+   * 대상들이 공통 좌표 공간(같은 부모 또는 같은 스프레드 행)을 공유하는지 판정한다.
+   *
+   * @param targets - 대상 프레임
+   * @returns 같은 부모 또는 같은 스프레드 행이면 true
+   * @throws 없음
+   */
+  private _targetsShareContainer(targets: readonly LayoutFrameElement[]): boolean {
+    if (targets.length === 0) return false;
+    const firstParent = targets[0]!.parentElement;
+    if (targets.every(t => t.parentElement === firstParent)) return true;
+    if (!targets.every(t => t.parentElement instanceof LayoutPageElement)) return false;
+    return this._pagesShareRow(targets);
+  }
+
+  /**
+   * 대상들이 정렬 호환 컨테이너인지 판정한다 (canAlign 전용 — 행 검사 없음).
+   *
+   * 단일 유닛은 항상 호환(여백/페이지 기준), 2+ 유닛은 같은 부모이거나 전부
+   * 페이지 직계(각자 면 기준 정렬 가능)일 때만 호환이다. `_targetsShareContainer`가
+   * selection/key-object/분배용으로 같은 행을 요구하는 것과 달리, margin/page
+   * 기준은 서로 다른 행의 면 직계도 허용한다(§8.1).
+   *
+   * @param targets - 대상 프레임
+   * @returns 정렬 호환이면 true
+   * @throws 없음
+   */
+  private _targetsAreAlignCompatible(targets: readonly LayoutFrameElement[]): boolean {
+    if (targets.length === 0) return false;
+    const firstParent = targets[0]!.parentElement;
+    if (targets.every(t => t.parentElement === firstParent)) return true;
+    return targets.every(t => t.parentElement instanceof LayoutPageElement);
+  }
+
+  /**
+   * 페이지 직계 대상들이 같은 스프레드 행에 속하는지 판정한다.
+   *
+   * `buildRowTable`(단일 소스)의 행 인덱스를 대조해 서로 다른 행(예: 1면·3면)을
+   * 거부한다 — UI 활성화와 실행 거부의 불일치를 제거한다.
+   *
+   * @param targets - 페이지 직계 프레임
+   * @returns 같은 행이면 true
+   * @throws 없음
+   */
+  private _pagesShareRow(targets: readonly LayoutFrameElement[]): boolean {
+    const host = this._resolveLockupCommitHost();
+    if (!host) return false;
+    const pageEls = Array.from(host.querySelectorAll('x-layout-page'));
+    if (pageEls.length <= 1) return true;
+    const doc = this._readFullDocument(host);
+    if (!doc) return false;
+    const pages = doc.pages ?? [];
+    const table = buildRowTable(
+      { width: doc.width, height: doc.height, spread: doc.spreadPages ?? 1, pageStart: doc.pageStart, paragraphStyle: doc.paragraphStyle, textStyle: doc.textStyle },
+      pages,
+    );
+    const rows = new Set<number>();
+    for (const target of targets) {
+      const page = target.parentElement;
+      if (!(page instanceof LayoutPageElement)) return false;
+      const index = pageEls.indexOf(page);
+      const entry = [...table.values()].find(e => e.pageIndex === index);
+      if (!entry) return false;
+      rows.add(entry.row);
+    }
+    return rows.size <= 1;
+  }
+
+  /**
+   * 선택된 프레임들을 정렬한다.
+   *
+   * @param kind - 정렬 종류
+   * @param options - 정렬 옵션
+   * @returns 정렬 실행 여부 (no-op/거부 시 false)
+   * @throws 없음
+   */
+  alignSelectedLayouts(kind: AlignKind, options?: AlignSelectedOptions): boolean {
+    return this._executeAlign(this.getTopLevelDragTargets(), kind, 'align', options);
+  }
+
+  /**
+   * 선택된 프레임들을 분배한다.
+   *
+   * @param kind - 분배 종류
+   * @param options - 분배 옵션
+   * @returns 분배 실행 여부 (no-op/거부 시 false)
+   * @throws 없음
+   */
+  distributeSelectedLayouts(kind: DistributeKind, options?: DistributeSelectedOptions): boolean {
+    return this._executeAlign(this.getTopLevelDragTargets(), kind, 'distribute', options);
+  }
+
+  /**
+   * 선택 상태를 바꾸지 않고 ID 기반으로 정렬한다.
+   *
+   * @param frameIds - 대상 프레임 id
+   * @param kind - 정렬 종류
+   * @param options - 정렬 옵션
+   * @returns 정렬 실행 여부 (no-op/거부 시 false)
+   * @throws 없음
+   */
+  alignFrames(frameIds: readonly string[], kind: AlignKind, options?: AlignSelectedOptions): boolean {
+    const targets = this._resolveFramesByIds(frameIds);
+    return this._executeAlign(targets, kind, 'align', options);
+  }
+
+  /**
+   * 선택 상태를 바꾸지 않고 ID 기반으로 분배한다.
+   *
+   * @param frameIds - 대상 프레임 id
+   * @param kind - 분배 종류
+   * @param options - 분배 옵션
+   * @returns 분배 실행 여부 (no-op/거부 시 false)
+   * @throws 없음
+   */
+  distributeFrames(frameIds: readonly string[], kind: DistributeKind, options?: DistributeSelectedOptions): boolean {
+    const targets = this._resolveFramesByIds(frameIds);
+    return this._executeAlign(targets, kind, 'distribute', options);
+  }
+
+  /**
+   * id 목록을 프레임 요소 배열로 해석한다 (lockup 확장 + 중첩 중복 제거).
+   *
+   * - lockup 멤버 id가 전달되면 해당 lockup **전체**로 확장한다 (§5.2 D — 부분
+   *   lockup 거부 대신 확장).
+   * - 부모+자식 id가 함께 전달되면 최상위(부모)만 남긴다 (자식은 부모 이동에
+   *   따라 자동 이동).
+   *
+   * @param frameIds - 프레임 id
+   * @returns 최상위 프레임 요소 배열 (미발견/비프레임 제외, 중복 제거)
+   * @throws 없음
+   */
+  private _resolveFramesByIds(frameIds: readonly string[]): LayoutFrameElement[] {
+    const frames: LayoutFrameElement[] = [];
+    const seen = new Set<string>();
+    for (const frameId of frameIds) {
+      const element = this._resolveLayoutElement(frameId);
+      if (!(element instanceof LayoutFrameElement)) continue;
+      const lockupId = element.lockupId;
+      if (lockupId !== undefined) {
+        for (const member of this.getLockupMembers(lockupId)) {
+          if (member.id && !seen.has(member.id)) {
+            seen.add(member.id);
+            frames.push(member);
+          }
+        }
+      } else if (element.id && !seen.has(element.id)) {
+        seen.add(element.id);
+        frames.push(element);
+      }
+    }
+    return this._filterTopLevelLayouts(frames);
+  }
+
+  /**
+   * 대상 프레임 집합의 시각 AABB를 계산한다 (멤버 합집합).
+   *
+   * @param frames - 프레임 요소
+   * @returns 합집합 AABB
+   * @throws 없음
+   */
+  /**
+   * 단일 프레임의 부모-로컬 시각 AABB를 계산한다.
+   *
+   * @param frame - 프레임 요소
+   * @returns 시각 AABB (부모 로컬 mm)
+   * @throws 없음
+   */
+  private _frameVisualAabb(frame: LayoutFrameElement): AlignRect {
+    const engine = frame.engine;
+    return computeFrameLocalVisualAabb(
+      engine?.relLeft ?? 0,
+      engine?.relTop ?? 0,
+      engine?.absWidth ?? 0,
+      engine?.absHeight ?? 0,
+      engine?.rotation ?? 0,
+    );
+  }
+
+  /**
+   * 대상 프레임을 유닛(단일 프레임 / lockup)으로 그룹화한다.
+   *
+   * @param targets - 대상 프레임
+   * @returns 유닛 배열 + 부분 lockup 여부
+   * @throws 없음
+   */
+  private _groupAlignUnits(targets: readonly LayoutFrameElement[]): { units: AlignUnitInput[]; partialLockup: boolean } {
+    return groupFramesIntoAlignUnits(
+      targets.map(frame => {
+        const lockupId = frame.lockupId;
+        const lockup = lockupId !== undefined ? this.getLockup(lockupId) : undefined;
+        return {
+          id: frame.id ?? '',
+          ...(lockupId !== undefined && { lockupId }),
+          ...(lockup !== undefined && { lockupMemberIds: lockup.memberIds }),
+          aabb: this._frameVisualAabb(frame),
+          position: frame.position,
+          ...this._unitOwnerRects(frame),
+        };
+      }),
+    );
+  }
+
+  /**
+   * 프레임의 소유 여백/트림 박스를 계산한다.
+   *
+   * @param frame - 프레임 요소
+   * @returns 소유 여백/트림 박스 (없으면 빈 객체)
+   * @throws 없음
+   */
+  private _unitOwnerRects(frame: LayoutFrameElement): Pick<AlignUnitInput, 'ownerMarginRect' | 'ownerPageRect'> {
+    const parent = frame.parentElement;
+    const gc = frame.parentModel;
+    if (!gc) {
+      // 그리드 없는 부모(absolute 프레임) — 부모 엔진 치수·패딩으로 폴백.
+      const parentEngine = (parent as LayoutFrameElement | null)?.engine;
+      if (parentEngine) {
+        const boxes = computeOwnerBoxes(
+          parentEngine.absWidth,
+          parentEngine.absHeight,
+          parentEngine.paddingTop,
+          parentEngine.paddingRight,
+          parentEngine.paddingBottom,
+          parentEngine.paddingLeft,
+        );
+        return { ownerMarginRect: boxes.margin, ownerPageRect: boxes.trim };
+      }
+      return {};
+    }
+    const margin: AlignRect = {
+      left: gc.columnCoords[0]?.x1 ?? 0,
+      top: gc.columnCoords[0]?.y1 ?? 0,
+      width: gc.editableWidth,
+      height: gc.editableTextHeight,
+    };
+    let trim: AlignRect;
+    if (parent instanceof LayoutPageElement) {
+      trim = { left: 0, top: 0, width: parent.width, height: parent.height };
+    } else if (parent instanceof LayoutTableCellElement) {
+      const cell = parent as LayoutTableCellElement;
+      trim = { left: 0, top: 0, width: cell.absWidth, height: cell.absHeight };
+    } else {
+      const parentEngine = (parent as LayoutFrameElement | null)?.engine;
+      trim = parentEngine
+        ? { left: 0, top: 0, width: parentEngine.absWidth, height: parentEngine.absHeight }
+        : margin;
+    }
+    return { ownerMarginRect: margin, ownerPageRect: trim };
+  }
+
+  /**
+   * 기준 여백/페이지/스프레드 참조 박스를 계산한다.
+   *
+   * @param targets - 대상 프레임
+   * @param reference - 기준
+   * @returns 참조 박스 (없으면 null)
+   * @throws 없음
+   */
+  private _containerRefRect(targets: readonly LayoutFrameElement[], reference: AlignReference): AlignRect | null {
+    if (targets.length === 0) return null;
+    if (reference === 'margin' || reference === 'page') {
+      const owner = this._unitOwnerRects(targets[0]!);
+      return reference === 'margin' ? (owner.ownerMarginRect ?? null) : (owner.ownerPageRect ?? null);
+    }
+    return null;
+  }
+
+  /**
+   * 대상이 크로스페이지 재부모·수평 재인코딩을 필요로 하는지 판정한다.
+   *
+   * @param targets - 대상 프레임
+   * @param units - 유닛
+   * @param deltas - 델타
+   * @returns Full Commit Path 필요 여부
+   * @throws 없음
+   */
+  private _needsFullCommit(targets: readonly LayoutFrameElement[], units: readonly AlignUnitInput[], deltas: readonly { unitId: string; dx: number; dy: number }[]): boolean {
+    const parents = new Set(targets.map(t => t.parentElement));
+    if (parents.size > 1) return true;
+    const spreadPages = this._documentSpreadPages();
+    const deltaByUnit = new Map(deltas.map(d => [d.unitId, d]));
+    for (const unit of units) {
+      const delta = deltaByUnit.get(unit.unitId);
+      if (!delta) continue;
+      if (Math.abs(delta.dx) <= 1e-4) continue;
+      for (const memberId of unit.memberIds) {
+        const frame = this._resolveLayoutElement(memberId);
+        if (!(frame instanceof LayoutFrameElement)) continue;
+        if (frame.crossPage !== undefined && frame.crossPage.destCount >= 1) return true;
+        // 페이지 직계 absolute 프레임이 스프레드에서 면 경계를 넘으면 재부모가 필요하다
+        // (같은 면에서 시작해도 분배 등으로 인접 면으로 밀려날 수 있다).
+        if (spreadPages >= 2 && frame.parentElement instanceof LayoutPageElement && frame.position === 'absolute') {
+          const page = frame.parentElement as LayoutPageElement;
+          const newLeft = frame.left + delta.dx;
+          if (newLeft < 0 || newLeft + frame.width > page.width) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 정렬·분배 실행 파이프라인 (Fast Live Path vs Full Commit Path).
+   *
+   * @param targets - 대상 프레임
+   * @param kind - 정렬/분배 종류
+   * @param operation - 'align' | 'distribute'
+   * @param options - 옵션
+   * @returns 실행 여부
+   * @throws 없음
+   */
+  private _executeAlign(
+    targets: LayoutFrameElement[],
+    kind: AlignKind | DistributeKind,
+    operation: 'align' | 'distribute',
+    options?: AlignSelectedOptions | DistributeSelectedOptions,
+  ): boolean {
+    if (targets.length === 0) return false;
+    // 호환되지 않는 컨테이너(예: td/중첩 프레임 + 페이지 직계 혼합)는 조기 거부 —
+    // Full Commit Path(다중 부모)가 페이지 직계만 지원하므로 조용한 실패를 막는다.
+    if (targets.length >= 2 && !this._targetsAreAlignCompatible(targets)) return false;
+    const { units, partialLockup } = this._groupAlignUnits(targets);
+    if (partialLockup) return false;
+    if (units.length === 0) return false;
+    for (const frame of targets) {
+      if (!frame.isConnected) return false;
+      if (this._isFrameOrAncestorLocked(frame)) return false;
+      if (frame.engine?.isMasterProjected) return false;
+    }
+
+    const reference = options?.reference ?? 'auto';
+    const keyObjectId = options?.keyObjectId ?? this._alignKeyObjectId ?? undefined;
+    const staticPolicy = options?.staticPolicy;
+    const spacingMm = (options as DistributeSelectedOptions | undefined)?.spacingMm;
+
+    // 다중 부모(같은 스프레드 행) — 행 로컬 좌표가 필요하므로 Fast Live 델타를
+    // 우회하고 Full Commit Path로 직행한다(행 로컬 델타가 페이지 로컬로 오인돼
+    // no-op으로 빠지는 것을 방지).
+    const isMultiParent = new Set(targets.map(t => t.parentElement)).size > 1;
+
+    let changes: AlignFrameChangeItem[];
+    if (reference === 'spread' || isMultiParent) {
+      const built = this._runFullCommitAlign(units, kind, operation, reference, keyObjectId, spacingMm, staticPolicy);
+      if (!built) return false;
+      changes = built;
+    } else {
+      const containerRefRect = this._containerRefRect(targets, reference);
+      const deltas = operation === 'distribute'
+        ? computeDistributeDeltas({
+            units,
+            kind: kind as DistributeKind,
+            reference,
+            keyObjectUnitId: keyObjectId,
+            containerRefRect: containerRefRect ?? undefined,
+            spacingMm,
+          })
+        : computeAlignDeltas({
+            units,
+            kind: kind as AlignKind,
+            reference,
+            keyObjectUnitId: keyObjectId,
+            containerRefRect: containerRefRect ?? undefined,
+          });
+      if (deltas.length === 0) return false;
+      if (this._needsFullCommit(targets, units, deltas)) {
+        const built = this._runFullCommitAlign(units, kind, operation, reference, keyObjectId, spacingMm, staticPolicy);
+        if (!built) return false;
+        changes = built;
+      } else {
+        changes = this._applyFastLiveAlign(units, deltas, staticPolicy);
+      }
+    }
+
+    if (changes.length === 0) return false;
+
+    this._dispatchAlignChange({
+      operation,
+      kind,
+      reference,
+      keyObjectId,
+      spacingMm,
+      changes,
+      unchanged: false,
+    });
+    return true;
+  }
+
+  /**
+   * Full Commit Path — 문서를 1회 커밋해 정렬·분배를 반영한다.
+   *
+   * @param units - 유닛
+   * @param kind - 정렬/분배 종류
+   * @param operation - 'align' | 'distribute'
+   * @param reference - 기준
+   * @param keyObjectId - Key Object id
+   * @param spacingMm - 고정 간격(mm)
+   * @param staticPolicy - static 정책
+   * @returns 변경 항목 (거부/no-op이면 null)
+   * @throws 없음
+   */
+  private _runFullCommitAlign(
+    units: readonly AlignUnitInput[],
+    kind: AlignKind | DistributeKind,
+    operation: 'align' | 'distribute',
+    reference: AlignReference,
+    keyObjectId?: string,
+    spacingMm?: number,
+    staticPolicy?: AlignStaticPolicy,
+  ): AlignFrameChangeItem[] | null {
+    const host = this._resolveLockupCommitHost();
+    if (!host) return null;
+    const doc = this._readFullDocument(host);
+    if (!doc) return null;
+    const frameIds = units.flatMap(unit => unit.memberIds);
+    const built = operation === 'distribute'
+      ? buildDistributeDocument(doc, { frameIds, kind: kind as DistributeKind, reference, keyObjectId, spacingMm, staticPolicy })
+      : buildAlignDocument(doc, { frameIds, kind: kind as AlignKind, reference, keyObjectId, staticPolicy });
+    if (!built) return null;
+    host.data = built.document;
+    this._syncLockupSelectedAttribute();
+    this._syncAlignKeyObjectAttribute();
+    return built.changes;
+  }
+
+  /**
+   * Fast Live Path — DOM 프레임에 델타를 직접 적용한다 (재부모/재인코딩 없음).
+   *
+   * @param units - 유닛
+   * @param deltas - 델타
+   * @param staticPolicy - static 정책
+   * @returns 변경 항목 (no-op은 빈 배열)
+   * @throws 없음
+   */
+  private _applyFastLiveAlign(
+    units: readonly AlignUnitInput[],
+    deltas: readonly { unitId: string; dx: number; dy: number }[],
+    staticPolicy?: AlignStaticPolicy,
+  ): AlignFrameChangeItem[] {
+    const deltaByUnit = new Map(deltas.map(d => [d.unitId, d]));
+    const changes: AlignFrameChangeItem[] = [];
+    for (const unit of units) {
+      const delta = deltaByUnit.get(unit.unitId);
+      if (!delta) continue;
+
+      // static lockup: 균일 (dCol, dLine) + clampLockupDelta (§4.5 — 개별 스냅 금지).
+      if (unit.kind === 'lockup' && unit.position === 'static') {
+        const members = unit.memberIds
+          .map(memberId => this._resolveLayoutElement(memberId))
+          .filter((el): el is LayoutFrameElement => el instanceof LayoutFrameElement);
+        const first = members[0];
+        if (!first) continue;
+        const gc = first.parentModel;
+        if (!gc) continue;
+        const snapInputs = members.map(m => ({
+          left: m.left,
+          top: m.top,
+          width: m.width,
+          height: m.height,
+          relLeft: m.engine?.relLeft ?? 0,
+          relTop: m.engine?.relTop ?? 0,
+          absWidth: m.engine?.absWidth ?? 0,
+          absHeight: m.engine?.absHeight ?? 0,
+        }));
+        const { dCol, dLine } = snapAndClampStaticLockup(snapInputs, delta.dx, delta.dy, gc);
+        if (dCol === 0 && dLine === 0) continue;
+        for (const member of members) {
+          const previousLeft = member.left;
+          const previousTop = member.top;
+          member.left = previousLeft + dCol;
+          member.top = previousTop + dLine;
+          changes.push({
+            frameId: member.id ?? '',
+            parentId: member.parentElement?.getAttribute('id') ?? '',
+            previousLeft,
+            previousTop,
+            left: member.left,
+            top: member.top,
+          });
+        }
+        continue;
+      }
+
+      for (const memberId of unit.memberIds) {
+        const frame = this._resolveLayoutElement(memberId);
+        if (!(frame instanceof LayoutFrameElement)) continue;
+        const previousLeft = frame.left;
+        const previousTop = frame.top;
+        const parentId = frame.parentElement?.getAttribute('id') ?? '';
+        const isSpan = frame.crossPage !== undefined && frame.crossPage.destCount >= 1;
+        const gc = frame.parentModel ?? undefined;
+        const engine = frame.engine;
+        const snapInput = frame.position === 'static'
+          ? {
+              left: frame.left,
+              top: frame.top,
+              width: frame.width,
+              height: frame.height,
+              relLeft: engine?.relLeft ?? 0,
+              relTop: engine?.relTop ?? 0,
+              absWidth: engine?.absWidth ?? 0,
+              absHeight: engine?.absHeight ?? 0,
+            }
+          : undefined;
+        const plan = planAlignMemberMove({
+          left: previousLeft,
+          top: previousTop,
+          position: frame.position,
+          isSpan,
+          dx: delta.dx,
+          dy: delta.dy,
+          ...(staticPolicy !== undefined && { staticPolicy }),
+          ...(gc !== undefined && { grid: gc }),
+          ...(snapInput !== undefined && { snapInput }),
+          paddingLeft: frame.paddingLeft,
+          paddingTop: frame.paddingTop,
+        });
+        if (plan.kind === 'noop') continue;
+        if (plan.kind === 'convert-absolute') {
+          frame.convertPosition('absolute');
+        }
+        frame.left = plan.left;
+        frame.top = plan.top;
+        changes.push({
+          frameId: memberId,
+          parentId,
+          previousLeft,
+          previousTop,
+          left: frame.left,
+          top: frame.top,
+        });
+      }
+    }
+    if (changes.length > 0) {
+      this._syncLockupSelectedAttribute();
+      this._refreshThreadConnectors();
+    }
+    return changes;
+  }
+
+  /**
+   * `alignChange` 이벤트를 발생시킨다.
+   *
+   * @param detail - 정렬·분배 완료 상세
+   * @returns 없음
+   * @throws 없음
+   */
+  private _dispatchAlignChange(detail: AlignChangeEventDetail): void {
+    if (this._dispatching) return;
+    const listeners = this._listeners.get('alignChange');
+    if (!listeners || listeners.size === 0) return;
+    this._dispatching = true;
+    try {
+      for (const listener of listeners) {
+        try {
+          listener({
+            type: 'alignChange',
+            textFrame: null as unknown as LayoutTextFrameElement,
+            controller: null,
+            alignDetail: detail,
+          });
+        } catch (e) {
+          console.error(e);
+        }
+      }
+    } finally {
+      this._dispatching = false;
+    }
+  }
+
+  /**
+   * `alignKeyObjectChange` 이벤트를 발생시킨다.
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  private _dispatchAlignKeyObjectChange(): void {
+    if (this._dispatching) return;
+    const listeners = this._listeners.get('alignKeyObjectChange');
+    if (!listeners || listeners.size === 0) return;
+    this._dispatching = true;
+    try {
+      for (const listener of listeners) {
+        try {
+          listener({
+            type: 'alignKeyObjectChange',
+            textFrame: null as unknown as LayoutTextFrameElement,
+            controller: null,
+            alignKeyObjectId: this._alignKeyObjectId,
+          });
+        } catch (e) {
+          console.error(e);
+        }
+      }
+    } finally {
+      this._dispatching = false;
+    }
+  }
+
   private _dispatchLayoutSelection(previousLayouts: LayoutElement[]): void {
     if (this._dispatching) return;
     this._syncLockupSelectedAttribute();
+    this._autoClearAlignKeyObject();
     this._refreshThreadConnectors();
     const listeners = this._listeners.get('layoutSelectionChange');
     if (!listeners || listeners.size === 0) return;

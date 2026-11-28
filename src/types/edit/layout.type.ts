@@ -5,6 +5,7 @@ import type { LayoutPageElement } from "@/components/layout/page.element";
 import type { LayoutTableCellElement } from "@/components/layout/td.element";
 import type { LayoutImageElement } from "@/components/layout/image.element";
 import type { ImageObjectFit } from "@/types/layout/image.type";
+import type { AlignKind, DistributeKind, AlignReference, AlignStaticPolicy } from "@/engine/align-distribute";
 
 /**
  * 레이아웃 편집 모드의 동작 타입.
@@ -301,4 +302,123 @@ export type ZOrderChangeEventDetail = {
   changes: ZOrderChangeGroup[];
   /** true = 검증 결과 변경 없음 (no-op) */
   unchanged: boolean;
+};
+
+/**
+ * 정렬/분배 명령에서 프레임 한 건의 변경 항목.
+ *
+ * `alignChange` 이벤트 상세(`AlignChangeEventDetail.changes`)의 원소이며,
+ * 엔진 빌더(`buildAlignDocument`/`buildDistributeDocument`)의 `changes`와
+ * 동일한 형태다. 크로스페이지 재부모 시 `previousPageId`/`pageId`로 소유 면
+ * 이동을 기록한다.
+ *
+ * @example
+ * ```ts
+ * const item: AlignFrameChangeItem = {
+ *   frameId: 'frame-a',
+ *   parentId: 'page-1',
+ *   previousLeft: 10,
+ *   previousTop: 20,
+ *   left: 30,
+ *   top: 20,
+ * };
+ * ```
+ */
+export type AlignFrameChangeItem = {
+  /** 변경된 프레임 id */
+  frameId: string;
+  /** 직계 부모 id (페이지 또는 프레임) */
+  parentId: string;
+  /** 변경 전 소유 페이지 id (크로스페이지 재부모 시에만) */
+  previousPageId?: string;
+  /** 변경 후 소유 페이지 id (크로스페이지 재부모 시에만) */
+  pageId?: string;
+  /** 변경 전 left */
+  previousLeft: number;
+  /** 변경 전 top */
+  previousTop: number;
+  /** 변경 후 left */
+  left: number;
+  /** 변경 후 top */
+  top: number;
+};
+
+/**
+ * 정렬/분배 완료 이벤트 상세 정보.
+ *
+ * `alignChange` 이벤트는 배치 전체 완료 후 **정확히 1회** 발생한다 (Undo 스텝
+ * 분리 방지). `unchanged === true`인 no-op은 이벤트가 발행되지 않는다.
+ *
+ * @example
+ * ```ts
+ * manager.addEventListener('alignChange', (event) => {
+ *   const detail = event.alignDetail!;
+ *   if (!detail.unchanged) console.log(detail.kind, detail.changes);
+ * });
+ * ```
+ */
+export type AlignChangeEventDetail = {
+  /** 연산 종류 */
+  operation: 'align' | 'distribute';
+  /** 정렬/분배 종류 */
+  kind: AlignKind | DistributeKind;
+  /** 기준 */
+  reference: AlignReference;
+  /** Key Object id (지정 시) */
+  keyObjectId?: string;
+  /** 고정 간격(mm) (분배에서 지정 시) */
+  spacingMm?: number;
+  /** 프레임별 변경 항목 */
+  changes: AlignFrameChangeItem[];
+  /** true = 변경 없음 (이벤트는 발행되지 않음) */
+  unchanged: boolean;
+};
+
+/**
+ * 정렬 공통 옵션.
+ *
+ * `alignSelectedLayouts`/`alignFrames`의 옵션 입력이다.
+ */
+export type AlignSelectedOptions = {
+  /** 기준 (기본 'auto') */
+  reference?: AlignReference;
+  /** Key Object id */
+  keyObjectId?: string;
+  /** static 프레임 정책 (기본 'snap-grid') */
+  staticPolicy?: AlignStaticPolicy;
+};
+
+/**
+ * 분배 옵션 — 정렬 옵션에 고정 간격(mm)을 더한다.
+ */
+export type DistributeSelectedOptions = AlignSelectedOptions & {
+  /** 고정 간격 분배(mm) */
+  spacingMm?: number;
+};
+
+/**
+ * 정렬/분배 기능의 현재 가능 상태 스냅샷.
+ *
+ * `EditManager.getAlignCapability()`가 반환하며, UI(리본·컨텍스트 메뉴)의
+ * 활성/비활성 판정의 단일 소스다.
+ */
+export type AlignCapability = {
+  /** 선택된 최상위 유효 유닛 수 (lockup은 1유닛) */
+  unitCount: number;
+  /** 정렬 가능 여부 (>= 1유닛, 모든 유닛이 호환 컨테이너/비잠금/비부분lockup) */
+  canAlign: boolean;
+  /** 'selection' 기준 정렬 가능 여부 (>= 2유닛 및 동일 부모 또는 동일 스프레드 행) */
+  canAlignToSelection: boolean;
+  /** 'spread' 기준 사용 가능 여부 (페이지 직계이며 spreadPages >= 2 또는 유효 스프레드 존재) */
+  canAlignToSpread: boolean;
+  /** 'key-object' 지정 가능 여부 (>= 2유닛 및 동일 부모 또는 동일 스프레드 행) */
+  canUseKeyObject: boolean;
+  /** 자동 균등 분배 가능 여부 (>= 3유닛 및 동일 부모 또는 동일 스프레드 행) */
+  canDistribute: boolean;
+  /** 고정 간격 분배 가능 여부 (>= 2유닛 및 동일 부모 또는 동일 스프레드 행) */
+  canDistributeSpacing: boolean;
+  /** 현재 지정된 Key Object 유닛/프레임 ID (없으면 null) */
+  keyObjectId: string | null;
+  /** 선택 대상이 서로 다른 페이지에 걸쳐 있는지 여부 (다중 면 분배 margin/page 가드용) */
+  isMultiPage?: boolean;
 };

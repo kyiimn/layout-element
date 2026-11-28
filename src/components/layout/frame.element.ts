@@ -563,6 +563,7 @@ export class LayoutFrameElement extends HTMLElement {
       styleEl.sheet.insertRule('@media screen { :host([show-placeholder-borders][empty]) .empty-guide { display: block; } }', 29);
       styleEl.sheet.insertRule('@media screen { :host([lockup-selected]) { box-shadow: none !important; } }', styleEl.sheet.cssRules.length);
       styleEl.sheet.insertRule('@media screen { :host([lockup-selected]) .resize-handle { display: none !important; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { :host([data-align-key-object]) { outline: 2.5px solid #1d4ed8 !important; outline-offset: 1px !important; box-shadow: none !important; } }', styleEl.sheet.cssRules.length);
       styleEl.sheet.insertRule('@media screen { :host([data-master-projected="true"][show-placeholder-borders]:not([hovered]):not([selected])) { outline: #6366f1 dashed 1px !important; outline-offset: -1px !important; box-shadow: none !important; } }', styleEl.sheet.cssRules.length);
       styleEl.sheet.insertRule('@media screen { :host([data-master-projected="true"]:not([show-placeholder-borders])) { outline: none !important; } }', styleEl.sheet.cssRules.length);
       styleEl.sheet.insertRule(`@media screen { :host([data-master-primary="text"][show-placeholder-borders])::before { content: "P·T"; position: absolute; top: 0; left: 0; z-index: ${Z_INDEX_TYPE_LABEL}; padding: 1px 3px; font-size: 8px; line-height: 1; font-family: sans-serif; font-weight: 700; color: #ffffff; background: #4f46e5; pointer-events: none; } }`, styleEl.sheet.cssRules.length);
