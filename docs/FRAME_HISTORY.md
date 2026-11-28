@@ -1293,3 +1293,50 @@ foreign 쌍 조건). 사전 실패는 별도 기록하며 본 이력의 수용 �
 - `src/edit/frame-geometry-strategy.test.ts` (27개 단위 테스트): `resolveAxisLock`, `computeMoveGeometry`(`static`/`absolute`), `computeResizeGeometry`(8방향 핸들 × `static`/`absolute` × Shift 비율 × 회전 `anchorDelta` × 자식 min-bound).
 - `src/edit/drag-escape-overlap.test.ts` (19개 통합 테스트): `static`/`absolute` 매트릭스(비걸침→타 면 `se` 리사이즈→단일 면 복귀→ESC, `left` 핸들 소유 면 전환 리사이즈, 면 경계 걸침 이동), 제스처 rAF 중 `frame._dragRafId === null` 검증, 단순 클릭·다중 리사이즈 ESC·Lockup·혼합 선택·`_cancelAllDrags()` 후 `_externalDragRerender === false` 및 `_dragAffectedTextFrames === null` 검증.
 - `pnpm tsc --noEmit` · `verify:engine-dom-free` · `pnpm vitest run` · `pnpm build` · `check-dist-stamp.mjs` PASS.
+
+## 14. 객체 정렬·균등 분배 이력 (2026-11-28 ~ )
+
+> **현재 계약**: `docs/ENGINE.md` §21 · `docs/EDITING_LAYOUT.md` §16 · `docs/EDITING_EVENTS.md` §21 · `docs/API.md` "객체 정렬·균등 분배 API".
+> 구 설계 문서 `OBJECT_ALIGNMENT_DISTRIBUTION_DESIGN.md`(리포 루트 `docs/`)는 Track 1~4 구현 및 검증(11회) 완료 후 위 문서로 흡수·제거되었다.
+
+### 14.1 배경
+
+DTP 갭 분석(`docs/DTP_INDESIGN_GAP_ANALYSIS.md` §3.4)의 다중 객체 정렬·분배가 미구현이었다.
+InDesign 대비 P0 기능으로, 기존 좌표계(`static`/`absolute` 이중 배치)·회전 외접 AABB·lockup 단일 유닛·
+걸침(cross-page) 재인코딩·마스터 투영 가드와 정합하는 정렬·분배가 요구되었다.
+
+### 14.2 구현 범위
+
+| Track | 범위 | 계약 위치 |
+|---|---|---|
+| 1 | 순수 엔진 `src/engine/align-distribute.ts` (AABB·델타·분배·static 스냅·문서 빌더) | `ENGINE.md` §21 |
+| 2 | `EditManager` 공개 API·Key Object·Fast/Full 경로·이벤트 | `EDITING_LAYOUT.md` §16 · `EDITING_EVENTS.md` §21 |
+| 3 | 편집기 리본·컨텍스트 메뉴·피처 게이팅 (`@publix/layout-editor`) | `layout-editor` 코드·테스트 |
+| 4 | 에이전트 `frame.align`/`frame.distribute` LayoutOp (`@publix/dto` · `editor-commands.ts`) | dto 스키마·툴 카탈로그 |
+
+### 14.3 설계 대비 확정 편차 (검증 반영)
+
+1. **소유 박스 단일 소스** — `computeOwnerBoxes`를 export해 엔진 행 테이블·`resolveAlignUnits`·
+   `EditManager._unitOwnerRects`의 여백/트림 공식을 통일(설계안은 각자 재구현).
+2. **`td`/중첩 프레임 Full Commit 가드** — `_executeAlign`에서 2+유닛의 `_targetsAreAlignCompatible`를
+   조기 검사. `indexAllFrames`는 페이지 직계·중첩(frame→frame)만 순회하므로, 표 셀 내부 프레임이
+   Full Commit Path로 진입해 조용히 실패하는 것을 차단(설계안의 `indexAllFrames` td 순회 대신 가드 방식 채택).
+3. **`convert-absolute` 역연산** — `editor-commands.ts`가 `staticPolicy === 'convert-absolute'`일 때
+   `frame.setProps { convertPosition: 'static' }`를 `frame.move` 앞에 unshift해 position 모드 복원.
+   `crossPage`/reparent는 호스트 히스토리 롤백 의존(경고)으로 한계 명시.
+4. **엔진 헬퍼 확장** — 설계안에 없던 `snapStaticLockupDelta`/`snapAndClampStaticLockup`(lockup 유니온
+   스냅), `groupFramesIntoAlignUnits`/`planAlignMemberMove`(유닛 해석·멤버 계획 단일 소스) 추가.
+5. **Key Object 이벤트** — 설계안의 "택1"에서 `alignKeyObjectChange` 별도 이벤트로 확정.
+6. **`@publix/ui` 최소 확장** — `RibbonComboBox`에 `option.disabled`·`aria-label` 추가(사용자 승인).
+
+### 14.4 검증
+
+- `src/engine/align-distribute.test.ts` (51개): 6종 정렬 × 5기준, 8종 분배 + 고정 간격,
+  회전 외접 AABB(30/45/90/180°), `paddingLeft` 이중 가감 없음, static 스냅·클램프,
+  걸침 재인코딩, lock/부분 lockup/다른 행 거부, `omit-when-*` byte-identity.
+- `src/edit/align-integration.test.ts` (14개): 단일/다중/락업/부분 락업/중첩, Key Object 자동 해제,
+  no-op 무발행, `alignChange` 1회, 크로스페이지 재부모, 비페이지직계 컨테이너 가드.
+- `@publix/layout-editor`: `align-ribbon-group.test.tsx`·`align-editor-integration.test.tsx` (1-Undo/Redo,
+  피처 게이팅, Key Object), `editor-commands.test.ts`(역연산·convert-absolute position 복원).
+- `pnpm tsc --noEmit` · `verify:engine-dom-free` · `pnpm vitest run` · `pnpm build` PASS.
+  검증 에이전트 11회 반복 후 결함·경미 항목 전수 해소.

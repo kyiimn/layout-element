@@ -4510,3 +4510,106 @@ manager.normalizeZOrder('page-1');  // 특정 페이지만
 
 이벤트: `lockupChange` (`EDITING_EVENTS.md` §19).
 검증: `scripts/verify-lockup.mjs`, `scripts/verify-lockup-edit.mjs`.
+
+---
+
+## 객체 정렬·균등 분배 API
+
+다중 프레임(단일 프레임·lockup 유닛)을 기준 박스에 대해 정렬(6종)·분배(8종 + 고정 간격)하는
+`EditManager` 공개 API다. 순수 수식·유닛 해석은 엔진 `src/engine/align-distribute.ts`
+(`ENGINE.md` §21), 편집 상호작용은 `EDITING_LAYOUT.md` §16, 이벤트 계약은 `EDITING_EVENTS.md` §21.
+
+### 데이터 타입
+
+```ts
+type AlignKind = 'left' | 'center-x' | 'right' | 'top' | 'center-y' | 'bottom';
+type DistributeKind = AlignKind | 'space-x' | 'space-y';
+type AlignReference = 'auto' | 'selection' | 'key-object' | 'margin' | 'page' | 'spread';
+type AlignStaticPolicy = 'snap-grid' | 'convert-absolute';
+
+type AlignSelectedOptions = {
+  reference?: AlignReference;
+  keyObjectId?: string;
+  staticPolicy?: AlignStaticPolicy;
+};
+
+type DistributeSelectedOptions = AlignSelectedOptions & { spacingMm?: number };
+
+type AlignCapability = {
+  unitCount: number;               // 선택 유효 유닛 수 (lockup=1)
+  canAlign: boolean;               // >= 1유닛 & 호환 컨테이너/비잠금/비부분 lockup
+  canAlignToSelection: boolean;    // >= 2유닛 & 같은 부모/같은 스프레드 행
+  canAlignToSpread: boolean;       // 페이지 직계 & spreadPages >= 2
+  canUseKeyObject: boolean;        // >= 2유닛 & 같은 부모/같은 스프레드 행
+  canDistribute: boolean;          // >= 3유닛 (자동 균등)
+  canDistributeSpacing: boolean;   // >= 2유닛 (고정 간격)
+  keyObjectId: string | null;      // 지정된 Key Object (없으면 null)
+};
+```
+
+### `EditManager` API
+
+| API | 설명 |
+|---|---|
+| `getAlignCapability()` | UI 활성/비활성 판정 단일 소스 (`AlignCapability`) |
+| `get alignKeyObjectId` | 현재 Key Object id (`string \| null`, lockup 멤버는 uid 정규화) |
+| `setAlignKeyObject(id \| null)` | Key Object 지정/해제. 유효 유닛 ≥ 2일 때만 지정, 변경 시 `alignKeyObjectChange` |
+| `alignSelectedLayouts(kind, options?)` | 선택(`getTopLevelDragTargets`) 대상 정렬. 성공 시 `alignChange` 1회 |
+| `distributeSelectedLayouts(kind, options?)` | 선택 대상 분배 |
+| `alignFrames(frameIds, kind, options?)` | 선택 상태 무변경 ID 기반 정렬 (에이전트/프로그래밍) |
+| `distributeFrames(frameIds, kind, options?)` | ID 기반 분배 |
+
+모든 정렬·분배 메서드는 `boolean`을 반환한다. `true` = 반영·`alignChange` 1회,
+`false` = no-op(델타 ≤ 1e-4)·가드 거부·대상 없음(문서·이벤트 무변경, Undo 미기록).
+
+#### `setAlignKeyObject(id)`
+
+```ts
+setAlignKeyObject(id: string | null): boolean;
+```
+
+Key Object를 지정/해제한다. 지정 시 `data-align-key-object` DOM 속성을 부여해 캔버스에서
+강조 아웃라인을 표시한다. lockup 멤버 id는 lockup uid로 정규화된다. 선택 유닛이 2개
+미만으로 줄거나 Key Object 유닛이 선택에서 빠지면 자동 해제된다.
+
+```ts
+const manager = documentEl.editManager;
+manager.setAlignKeyObject('frame-a');   // 지정
+manager.setAlignKeyObject(null);        // 해제
+```
+
+#### `alignSelectedLayouts(kind, options?)` / `alignFrames(frameIds, kind, options?)`
+
+```ts
+alignSelectedLayouts(kind: AlignKind, options?: AlignSelectedOptions): boolean;
+alignFrames(frameIds: readonly string[], kind: AlignKind, options?: AlignSelectedOptions): boolean;
+```
+
+```ts
+const manager = documentEl.editManager;
+manager.alignSelectedLayouts('left');                                  // 선택 대상 왼쪽 맞춤
+manager.alignFrames(['a', 'b'], 'center-x', { reference: 'selection' });
+manager.alignSelectedLayouts('left', { staticPolicy: 'convert-absolute' });
+```
+
+#### `distributeSelectedLayouts(kind, options?)` / `distributeFrames(frameIds, kind, options?)`
+
+```ts
+distributeSelectedLayouts(kind: DistributeKind, options?: DistributeSelectedOptions): boolean;
+distributeFrames(frameIds: readonly string[], kind: DistributeKind, options?: DistributeSelectedOptions): boolean;
+```
+
+```ts
+manager.distributeSelectedLayouts('space-x');                             // 자동 균등
+manager.distributeFrames(['a', 'b', 'c'], 'space-x', { spacingMm: 5 });   // 고정 간격
+manager.distributeSelectedLayouts('center-y', { reference: 'key-object', keyObjectId: 'a' });
+```
+
+### 요소 속성
+
+| 속성 | 영속 | 설명 |
+|---|---|---|
+| `data-align-key-object` | ✗ (휘발성) | Key Object 지정 표시 — 강조 아웃라인 (`@media print` 미출력) |
+
+이벤트: `alignChange` · `alignKeyObjectChange` (`EDITING_EVENTS.md` §21).
+검증: `src/engine/align-distribute.test.ts` · `src/edit/align-integration.test.ts`.

@@ -2238,3 +2238,94 @@ bleed는 **레이아웃 좌표를 바꾸지 않는다.** 페이지 루트는 tri
 4. `borderRadius === undefined`인 문서의 해시·`PrintPostData`·PDF 연산에 신규 키/연산자 유입 금지 (바이트 동일성).
 
 검증: `src/engine/corner-radius.test.ts` · `src/engine/text-frame-corner-radius.test.ts` · `@publix/imaging` `draw-background.test.ts`/`draw-border.test.ts` · `apps/pdf-gen` `render-pdf.test.ts`.
+
+---
+
+## 21. 객체 정렬·균등 분배 (Object Alignment & Distribution — 엔진 계약)
+
+다중 프레임(단일 프레임·lockup 유닛)을 기준 박스(선택 영역/주요 오브젝트/여백/페이지/스프레드)에 대해
+정렬(맞춤 6종)·분배(8종 + 고정 간격)하는 **순수 엔진 모듈**이다. 모든 수식은
+`src/engine/align-distribute.ts`가 단일 소스이며 DOM/Canvas/HTMLElement를 참조하지 않는다
+(`verify:engine-dom-free.mjs` 필수 통과). 편집 계층(`EditManager`)과 UI/에이전트 경로가 이 모듈을 소비한다.
+
+### 21.1 데이터 모델 (순수 타입)
+
+| 타입 | 값/필드 | 설명 |
+|---|---|---|
+| `AlignKind` | `'left' \| 'center-x' \| 'right' \| 'top' \| 'center-y' \| 'bottom'` | 맞춤 6종 |
+| `DistributeKind` | `AlignKind + 'space-x' \| 'space-y'` | 분배 8종 (`space-*`는 고정 간격 시 2+유닛 동작) |
+| `AlignReference` | `'auto' \| 'selection' \| 'key-object' \| 'margin' \| 'page' \| 'spread'` | 정렬·분배 기준 |
+| `AlignStaticPolicy` | `'snap-grid' \| 'convert-absolute'` | static 프레임 처리 정책 (기본 `'snap-grid'`) |
+| `AlignRect` | `{ left, top, width, height }` | 좌상단+크기 사각형 (mm) |
+| `AlignUnitInput` | `{ unitId, kind: 'frame'\|'lockup', aabb, memberIds, position, ownerPageIndex?, ownerMarginRect?, ownerPageRect? }` | 계산 입력 유닛 (부모 로컬 또는 행 로컬 mm) |
+| `AlignDeltaResult` | `{ unitId, dx, dy }` | 유닛별 이동 델타 |
+
+- **`AlignReference` 실효 해석** (`resolveEffectiveReference`): `'auto'`는 1유닛이면 `'margin'`,
+  2+유닛이면 `'selection'`, `keyObjectUnitId`가 유닛 목록에 있으면 `'key-object'`로 해석한다.
+- **회전 포함 AABB**: 유닛 `aabb`는 회전 프레임의 **외접 AABB**(`rotatedAabbOf` 등가)다.
+
+### 21.2 순수 기하 함수
+
+- **`computeFrameLocalVisualAabb(originLeft, originTop, absWidth, absHeight, rotationDeg)`**
+  — 부모 로컬 스켈레톤 공간에서 프레임 1개의 시각 AABB. `rotation === 0`이면 `{left,top,width,height}` 그대로,
+  아니면 `Translate(originLeft,originTop) ∘ RotateAboutCenter(rot, w/2, h/2)`를 적용한 `rotatedAabb`.
+  `PageEngine` 직계는 `absTransformS === identity`라 `frameEngine.rotatedAabbOf()`와 부동소수 오차 없이 일치한다.
+- **`unionAlignRects(rects)`** — 사각형 합집합(유니온 AABB). 빈 배열은 0 박스.
+- **`computeAlignDeltas(params)`** / **`computeDistributeDeltas(params)`** — 기준별 참조 박스와 유닛 AABB로
+  축별 델타를 산출. `ALIGN_EPSILON_MM = 1e-4` 이하 델타는 no-op으로 간주한다.
+  - `computeRefRect`: `selection`(2+유닛 유니온)/`key-object`(지정 유닛 AABB)/`spread`(공통 박스)를 담당.
+    `margin`/`page`는 유닛별 `ownerMarginRect`/`ownerPageRect`로 해석한다.
+  - 분배는 **결정적 안정 정렬**(X축: left/centerX/right 키 + `centerX`→`top`→원본 인덱스 타이브레이커,
+    Y축 대칭) 후 등분/고정 간격을 적용한다. `spacingMm`은 `space-x`/`space-y`에서만 유효하며 앵커는
+    Key Object 위치(없으면 0번)다.
+- **`computeOwnerBoxes(width, height, padTop, padRight, padBottom, padLeft)`**
+  — 여백(콘텐츠) 박스 `{ padLeft, padTop, width-padLR, height-padTB }`와 트림 박스 `{0,0,w,h}`의 **단일 소스**.
+  행 로컬 `pageRowMarginRect`/`pageRowTrimRect`, `resolveAlignUnits`의 부모 프레임 경로, `EditManager._unitOwnerRects`
+  폴백이 이 헬퍼를 공유해 공식 드리프트를 막는다.
+
+### 21.3 static 스냅
+
+- **`snapStaticFrameDelta(frame, dxMm, dyMm, grid)`** — `position:'static'` 불변식을 깨지 않고 mm 델타를
+  가장 가까운 유효 정수 `(column, line)`으로 스냅. X/Y 모두 `|delta| <= 1e-4`면 기존 좌표를 보존한다.
+  `maxCol = columnCount - width`, `maxTop = floor((editableTextHeight - fontSize)/lineHeight) - height + 1`
+  (`EditManager._nudgeFrame`과 동일 공식)로 클램프.
+- **`snapStaticLockupDelta` / `snapAndClampStaticLockup`** — lockup 유닛의 유니온 델타에 대해
+  `(dCol, dLine)`을 1회 구한 뒤 `clampLockupDelta`로 전 멤버를 동일 델타 이동(부분 클램프 붕괴 방지).
+- **`staticPolicy === 'convert-absolute'`** — 비걸침·비록업 static 프레임을 `absolute`
+  (`left=relLeft, top=relTop, width=absWidth, height=absHeight`)로 전환 후 mm 델타를 적용한다.
+
+### 21.4 문서 수준 순수 빌더
+
+- **`buildAlignDocument` / `buildDistributeDocument`** — `DocumentData` → `{ document, changes } | null` 순수 변환.
+  크로스페이지 재부모·걸침 수평 재인코딩이 필요한 경로와 Headless Node/Agent(`@publix/dto`) 호출용.
+  내부에서 `buildRowTable`·`clampSpanMoveToRow`·`encodeSpanDrop`으로 면 간 재부모(`pages[from]`→`pages[to]`)와
+  스팬 재인코딩을 DOM 없이 수행한다.
+- **`groupFramesIntoAlignUnits` / `planAlignMemberMove`** — 유닛 해석(lockup 원자화·부분 lockup 거부)과
+  멤버별 최종 좌표 계획(static 스냅/absolute 델타/재부모)의 단일 소스. `indexAllFrames`는 **페이지 직계와
+  중첩 프레임(frame→frame)만** 순회하며, 표 셀(`td`) 내부 프레임은 순회하지 않는다 — td 내부 정렬은
+  편집 계층 가드가 조기 거부한다(§16).
+- `DocumentData`에 `lock: true` 또는 마스터 투영(`_masterProjected`) 프레임은 거부한다.
+
+### 21.5 엣지 케이스
+
+| 케이스 | 기대 동작 |
+|---|---|
+| 유닛 0개 | 빈 델타/`null` 반환 (no-op) |
+| 회전 프레임 포함 | 외접 AABB 기준 정렬·분배, `frame.left += dx` 병진 등변성 유지 |
+| `absolute` 프레임 자체 `paddingLeft` | 델타 가산(`frame.left += dx`)으로 이중 가감 없음 |
+| `static` 프레임 | 유효 정수 `(column, line)` 스냅 + 클램프 (`convert-absolute` 명시 시 전환) |
+| 부분 lockup | 거부 (`null`) |
+| 서로 다른 스프레드 행 | `margin`/`page`는 각자 면 기준 허용, `selection`/`key-object`/`spread`/분배는 거부 |
+| 걸침 프레임 수평 이동 | `clampSpanMoveToRow`+`encodeSpanDrop` 재인코딩, 수직은 `top`만 갱신 |
+| 이미 정렬(델타 ≤ 1e-4) | 변경 없음, 호출부는 이벤트 미발행·Undo 미기록 |
+
+### 21.6 DO NOT
+
+1. mm 계산·배치·판정 로직을 DOM(`src/components/`)에 추가 — 금지(엔진 단일 소스).
+2. 회전 프레임을 스켈레톤 `width/height` 기준으로 정렬 — 금지(외접 AABB 기준).
+3. `static` 프레임을 `staticPolicy: 'convert-absolute'` 명시 없이 임의로 `absolute` 전환 — 금지.
+4. 여백/트림 박스 공식을 재구현 — 금지(`computeOwnerBoxes` 공유).
+5. 분배 정렬에 비결정적 키(불안정 sort) 사용 — 금지(결정적 타이브레이커 필수).
+6. `td` 내부 프레임을 문서 빌더로 직접 전달 — 금지(편집 가드가 조기 거부).
+
+검증: `src/engine/align-distribute.test.ts` · `src/edit/align-integration.test.ts` · `pnpm verify:engine-dom-free`.

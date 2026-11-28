@@ -3236,3 +3236,75 @@ lockup 선택(멤버별 `selectLayout` → 숨김 멤버 제외)이 추가 코�
 3. 토글 정리를 호스트로 이관 — 금지(V-5).
 4. `visible`을 attribute/`hidden`으로 구현 — 금지.
 5. 스레드 재배치를 `renderSources=false`로 예약 — 금지(숨김 해제 프레임이 빈칸).
+
+---
+
+## 16. 객체 정렬·균등 분배 (편집)
+
+`EditManager`가 선택된(또는 ID 기반) 프레임·lockup 유닛을 정렬·분배한다. 순수 수식은
+`src/engine/align-distribute.ts`(엔진 계약 §21)가 단일 소스이고, 편집 계층은 유닛 해석·가드·적용 경로
+(Fast Live / Full Commit)·이벤트 발행을 담당한다.
+
+### 16.1 공개 API
+
+| 메서드 | 반환 | 설명 |
+|---|---|---|
+| `getAlignCapability()` | `AlignCapability` | UI 활성/비활성 판정 단일 소스 |
+| `setAlignKeyObject(id \| null)` | `boolean` | Key Object 지정/해제 |
+| `alignSelectedLayouts(kind, options?)` | `boolean` | `getTopLevelDragTargets()` 대상 정렬 |
+| `distributeSelectedLayouts(kind, options?)` | `boolean` | 선택 대상 분배 |
+| `alignFrames(frameIds, kind, options?)` | `boolean` | 선택 상태 무변경 ID 기반 정렬 (에이전트/프로그래밍) |
+| `distributeFrames(frameIds, kind, options?)` | `boolean` | ID 기반 분배 |
+
+- `get alignKeyObjectId(): string | null` — 현재 Key Object (lockup 멤버는 lockup uid로 정규화).
+- `AlignCapability` 필드: `unitCount`(lockup=1유닛), `canAlign`, `canAlignToSelection`, `canAlignToSpread`,
+  `canUseKeyObject`, `canDistribute`, `canDistributeSpacing`, `keyObjectId`.
+
+### 16.2 Key Object
+
+- `setAlignKeyObject(id)`: 유효 유닛 수 ≥ 2이고 대상이 현재 선택 집합에 속할 때만 지정.
+  lockup 멤버 id는 lockup uid로 정규화. 지정 시 `data-align-key-object` DOM 속성 부여(프레임 CSS 강조 아웃라인).
+- **자동 해제 가드**: `_dispatchLayoutSelection`/`clearLayoutSelection`/`reset()`에서 선택 유닛이 2개 미만이 되거나
+  Key Object 유닛이 선택에서 빠지면 `_alignKeyObjectId = null`로 자동 해제 + 속성 제거.
+- Key Object는 `'key-object'` 기준에서 `dx=0, dy=0`(불변), 고정 간격 분배에서 앵커로 동작한다.
+
+### 16.3 실행 파이프라인 (`_executeAlign`)
+
+1. **가드**: `isConnected` · `!_isFrameOrAncestorLocked` · `!frame.engine?.isMasterProjected` 확인.
+   - **부모 호환성**: 2+유닛이면 `_targetsAreAlignCompatible`(전부 같은 부모 또는 전부 페이지 직계) 검사.
+     페이지 직계+중첩 혼합, 서로 다른 부모 프레임, 서로 다른 스프레드 행(selection/key-object/spread/분배)은
+     조기 거부(`return false`) — Full Commit Path가 페이지 직계만 지원하므로 td/중첩 프레임의 조용한 실패를 차단한다.
+   - 부분 lockup 선택은 거부, `alignFrames`는 lockup 멤버 id를 lockup 전체로 확장.
+2. **좌표 계산**: `computeAlignDeltas`/`computeDistributeDeltas` → static은 `snapStaticFrameDelta`(또는 `convert-absolute`).
+3. **No-op 검사**: 전 멤버 델타 ≤ 1e-4이고 재부모·재인코딩 변화 없으면 `return false`(DOM 무변경·이벤트 미발행·Undo 미기록).
+4. **적용 경로 분기**:
+   - **Fast Live Path** (재부모·걸침 수평 재인코딩 없음 — 99%): 각 `LayoutFrameElement`에
+     `frame.left/top` setter 적용 → `_syncLockupSelectedAttribute()` · `_refreshThreadConnectors()` → `alignChange` 1회.
+   - **Full Commit Path** (크로스페이지 재부모·걸침 재인코딩): `_readFullDocument(host)` → `buildAlignDocument(...)` →
+     `host.data = built.document` 1회 커밋 → 속성 재동기화 → `alignChange` 1회.
+5. 두 경로 모두 `alignChange` 이벤트를 **정확히 1회** 발행해 1-Undo 스텝을 보장한다.
+
+### 16.4 엣지 케이스
+
+| 시나리오 | 기대 동작 |
+|---|---|
+| 선택 0개 | 모든 정렬·분배 disabled, API `false` |
+| 단일 프레임 + `'auto'` | 소유 페이지 여백 기준 정렬, 분배 disabled |
+| 단일 lockup 전체 선택 | 1유닛(유니온 AABB), 멤버 동일 델타, 분배 disabled |
+| lockup + 독립 프레임 혼합 | lockup=1유닛, 독립 프레임 각 1유닛 |
+| 부분 lockup | `canAlign=false`, `return false` |
+| 중첩 선택(부모+자식) | `getTopLevelDragTargets()`가 자식 제외, 부모만 이동 |
+| 부모 프레임 내부 자식만 선택 | 부모 컨테이너 기준(`margin`=부모 패딩 내측, `page`=부모 외곽) |
+| 같은 스프레드 서로 다른 면 | `page`/`margin` 각자 면, `selection`/`key-object`/`spread`/분배는 행 로컬 계산 + 면 경계 넘으면 재부모 |
+| 이미 정렬(≤1e-4) | no-op, 이벤트 미발행 |
+| `NEWSPAPER_PROFILE` (`alignAndDistribute:false`) | 리본·컨텍스트 메뉴 비노출(편집 계층은 호스트 게이팅) |
+
+### 16.5 DO NOT
+
+1. 프레임별 setter N번 호출로 N 이벤트/N 레이아웃 생성 — 금지(배치 완료 후 `alignChange` 1회).
+2. 정렬·분배 버튼 클릭 시 `EditManager` 포커스/선택 해제 — 금지(`onMouseDown` preventDefault 유지).
+3. `LayoutSelectionController`의 다중 선택 일반 클릭 축소 동작 변경 — 금지(Key Object는 우클릭/리본/API 경로).
+4. td/중첩 프레임을 Full Commit Path로 우회 전달 — 금지(호환 가드가 조기 거부).
+5. `static` 프레임을 명시 옵션 없이 `absolute` 전환 — 금지.
+
+검증: `src/edit/align-integration.test.ts` · `packages/layout-editor` `align-ribbon-group.test.tsx` · `align-editor-integration.test.tsx`.

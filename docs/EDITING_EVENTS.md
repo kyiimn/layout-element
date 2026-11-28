@@ -1662,3 +1662,50 @@ push하지 않는다 — 걸침 descriptor 변경과 z 배치가 같은 스냅�
   "unchanged": false
 }
 ```
+
+---
+
+## 21. alignChange · alignKeyObjectChange
+
+객체 정렬·분배 완료 후 문서 반영(1회 커밋 또는 Fast Live 적용)을 마친 뒤 1회 발생한다.
+발행 주체는 `EditManager._executeAlign`(→ `_dispatchAlignChange`)이며, no-op/거부는 이벤트를
+발생시키지 않는다.
+
+### 21.1 `alignChange`
+
+payload는 `event.alignDetail: AlignChangeEventDetail`에 담긴다.
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `operation` | `'align' \| 'distribute'` | 실행 연산 |
+| `kind` | `AlignKind \| DistributeKind` | 맞춤/분배 종류 |
+| `reference` | `AlignReference` | 실효 기준 |
+| `keyObjectId` | `string \| undefined` | Key Object 유닛 id |
+| `spacingMm` | `number \| undefined` | 고정 간격(mm) |
+| `changes` | `AlignFrameChangeItem[]` | 변경 프레임 목록 |
+| `unchanged` | `boolean` | 변경 없음(현재 발행 경로에서는 항상 `false`) |
+
+`AlignFrameChangeItem`:
+
+| 필드 | 타입 | 설명 |
+|---|---|---|
+| `frameId` | `string` | 변경 프레임 id |
+| `parentId` | `string` | 변경 후 부모 컨테이너 id |
+| `previousPageId` | `string \| undefined` | 재부모 시 이전 면 id |
+| `pageId` | `string \| undefined` | 변경 후 면 id |
+| `previousLeft`/`previousTop` | `number` | 변경 전 좌표 (mm 또는 컬럼/라인) |
+| `left`/`top` | `number` | 변경 후 좌표 |
+
+### 21.2 발생 규칙
+
+- Fast Live Path / Full Commit Path 모두 **정확히 1회** 발행(1-Undo 스텝). 프레임별 setter 루프로
+  N 이벤트를 만들지 않는다(`layoutMove` N발화 방지와 동일 원칙).
+- no-op(델타 ≤ 1e-4, 재부모·재인코딩 없음)·가드 거부·대상 없음은 이벤트 미발행 + 메서드 `false` 반환.
+- 호스트는 `zOrderChange`/`lockupChange`와 동일한 rAF 병합·JSON dedupe 경로로 1 undo 스텝을 만든다.
+  `LayoutEditor`는 `alignChange` 수신 시 `handleMutation`(1회) + `recomputeSelectionFrameStyle` +
+  `setAlignRevision`으로 리본 수치·capability를 동기화한다.
+
+### 21.3 `alignKeyObjectChange`
+
+Key Object 지정/해제 시 발생한다. payload는 `event.alignKeyObjectId: string | null`.
+`LayoutEditor`는 이 이벤트로 `setAlignRevision`을 올려 리본 기준 콤보·주요 오브젝트 상태를 즉시 갱신한다.
