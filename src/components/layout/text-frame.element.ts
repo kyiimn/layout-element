@@ -452,6 +452,7 @@ export class LayoutTextFrameElement extends HTMLElement {
   refreshStyleResources(): void {
     if (!this.isConnected || !this.parentModel || !this._inheritStyle) return;
     this._layoutStructure();
+    this._model?.resetIncrementalState();
     this._applyStyle();
     this._perfStructureChanged = true;
     this.scheduleRender();

@@ -1582,10 +1582,11 @@ export const mergeMasterCanvasData = (
       ...(canvasData.lockups && canvasData.lockups.length > 0 && { lockups: canvasData.lockups }),
     };
   });
+  const { styles: _prevStyles, colors: _prevColors, ...fullDocRest } = fullDoc;
   return {
-    ...fullDoc,
-    ...(canvasData.styles !== undefined && { styles: canvasData.styles }),
-    ...(canvasData.colors !== undefined && { colors: canvasData.colors }),
+    ...fullDocRest,
+    ...(canvasData.styles !== undefined && canvasData.styles.length > 0 && { styles: canvasData.styles }),
+    ...(canvasData.colors !== undefined && Object.keys(canvasData.colors).length > 0 && { colors: canvasData.colors }),
     ...(canvasData.outputMode !== undefined && { outputMode: canvasData.outputMode }),
     masters: nextMasters,
   };

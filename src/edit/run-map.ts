@@ -969,6 +969,59 @@ export function applyCharacterStyleNameToRange(
   return mergeAdjacentSameStyle(result);
 }
 
+/**
+ * 런 맵의 `[start, end)` 구간에서 인라인 스타일 오버라이드(`entry.style`)만 제거한다.
+ * 런의 `characterStyleName`과 `variable` 토큰은 그대로 보존한다.
+ *
+ * @param runMap - 대상 RunMap
+ * @param start - 시작 텍스트 오프셋 (inclusive)
+ * @param end - 끝 텍스트 오프셋 (exclusive)
+ * @returns 인라인 오버라이드가 제거되고 인접 동일 런이 병합된 새 RunMap
+ */
+export function clearInlineStyleOverridesInRange(
+  runMap: RunMap,
+  start: number,
+  end: number,
+): RunMap {
+  if (start >= end || runMap.length === 0) return runMap;
+  const result: RunMap = [];
+
+  for (const entry of runMap) {
+    if (entry.end <= start || entry.start >= end) {
+      result.push(entry);
+      continue;
+    }
+    if (entry.start < start) {
+      result.push({
+        start: entry.start,
+        end: start,
+        style: entry.style,
+        ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+        ...(entry.variable !== undefined && { variable: entry.variable }),
+      });
+    }
+    const segStart = Math.max(entry.start, start);
+    const segEnd = Math.min(entry.end, end);
+    result.push({
+      start: segStart,
+      end: segEnd,
+      style: {},
+      ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+      ...(entry.variable !== undefined && { variable: entry.variable }),
+    });
+    if (entry.end > end) {
+      result.push({
+        start: end,
+        end: entry.end,
+        style: entry.style,
+        ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+        ...(entry.variable !== undefined && { variable: entry.variable }),
+      });
+    }
+  }
+  return mergeAdjacentSameStyle(result);
+}
+
 /** `\n`으로 구분된 각 블록의 평문 오프셋 구간 `[start, end]`를 반환한다. */
 export function getBlockRangesFromPlain(
   plainText: string,

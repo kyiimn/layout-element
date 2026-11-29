@@ -318,8 +318,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       stories: this._threads,
       paragraphStyle: this._paragraphStyle,
       textStyle: this._textStyle,
-      ...(this._styles !== undefined && { styles: this._styles }),
-      ...(this._colors !== undefined && { colors: this._colors }),
+      ...(this._styles !== undefined && this._styles.length > 0 && { styles: this._styles }),
+      ...(this._colors !== undefined && Object.keys(this._colors).length > 0 && { colors: this._colors }),
       width: this._width,
       height: this._height,
       columns: this._columns,
@@ -440,15 +440,25 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    */
   updateStyleResources(styles: NamedStyles | undefined, colors: CMYKColorSet | undefined): void {
     if (!this.isConnected) return;
-    if (styles !== undefined) this._styles = styles;
-    if (colors !== undefined) this._colors = colors;
+    if (styles !== undefined) {
+      this._styles = styles.length > 0 ? styles : undefined;
+    }
+    if (colors !== undefined) {
+      this._colors = Object.keys(colors).length > 0 ? colors : undefined;
+      void ColorRegistry.getInstance().init(colors);
+    }
 
     if (this._engine) {
-      this._engine.data = {
-        ...this._engine.data,
-        ...(styles !== undefined && { styles }),
-        ...(colors !== undefined && { colors }),
-      };
+      const nextEngineData: DocumentData = { ...this._engine.data };
+      if (styles !== undefined) {
+        if (styles.length > 0) nextEngineData.styles = styles;
+        else delete nextEngineData.styles;
+      }
+      if (colors !== undefined) {
+        if (Object.keys(colors).length > 0) nextEngineData.colors = colors;
+        else delete nextEngineData.colors;
+      }
+      this._engine.data = nextEngineData;
     }
 
     // 전 페이지 구조 재구축을 강제한다 — 스타일 정의(fontSize 등)가 바뀌면
@@ -1604,8 +1614,14 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       if (data.spreadPages !== undefined) this._spreadPages = data.spreadPages;
       if (data.paragraphStyle !== undefined) this._paragraphStyle = data.paragraphStyle;
       if (data.textStyle !== undefined) this._textStyle = data.textStyle;
-      this._styles = data.styles;
-      this._colors = data.colors;
+      const prevColors = this._colors;
+      this._styles = data.styles && data.styles.length > 0 ? data.styles : undefined;
+      this._colors = data.colors && Object.keys(data.colors).length > 0 ? data.colors : undefined;
+      if (data.colors !== undefined) {
+        void ColorRegistry.getInstance().init(data.colors);
+      } else if (prevColors !== undefined) {
+        void ColorRegistry.getInstance().init({});
+      }
       this._threads = data.stories;
       this._masters = data.masters;
       this._defaultMasterId = data.defaultMasterId;
@@ -1790,8 +1806,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       ...(this._bleedLeft > 0 && { bleedLeft: this._bleedLeft }),
       paragraphStyle: this.paragraphStyle,
       textStyle: this.textStyle,
-      ...(this._styles !== undefined && { styles: this._styles }),
-      ...(this._colors !== undefined && { colors: this._colors }),
+      ...(this._styles !== undefined && this._styles.length > 0 && { styles: this._styles }),
+      ...(this._colors !== undefined && Object.keys(this._colors).length > 0 && { colors: this._colors }),
       ...(this._masters && this._masters.length > 0 && { masters: this._masters }),
       ...(this._defaultMasterId !== undefined && { defaultMasterId: this._defaultMasterId }),
       stories: this._threads,

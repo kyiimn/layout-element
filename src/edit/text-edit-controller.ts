@@ -27,6 +27,7 @@ import {
   getStyleAtOffset,
   applyStyleToRange,
   applyCharacterStyleNameToRange,
+  clearInlineStyleOverridesInRange,
   getBlockRangesFromPlain,
   getBlockIndexAtPlainOffset,
   getBlockRangeForOffsets,
@@ -3899,6 +3900,252 @@ export class TextEditController {
     this._emitStyleChange();
     this._manager._notifyTextChange(this);
     return true;
+  }
+
+  /**
+   * 포커스된 텍스트 프레임에서 현재 커서/선택 블록의 로컬 문단·글자 오버라이드를 지운다.
+   * 프레임/블록의 `styleName`과 런의 `characterStyleName`·`variable`은 보존한다.
+   */
+  _clearParagraphStyleOverrides(): boolean {
+    const model = this._textFrame.model;
+    if (!model) return false;
+
+    const plain = this._getPlainText();
+    const totalBlocks = plain.split("\n").length;
+    const offset = this._cursorModel.offset;
+    const sel = this._cursorModel.selection;
+    const normSel = sel?.normalized();
+    const hasSelection = normSel !== undefined && normSel.start.textOffset < normSel.end.textOffset;
+
+    if (totalBlocks === 1 && (!model.paragraphs || model.paragraphs.length === 0)) {
+      this._textFrame.textStyle = {};
+      this._textFrame.paragraphStyle = {};
+      const rangeStart = hasSelection ? normSel.start.textOffset : 0;
+      const rangeEnd = hasSelection ? normSel.end.textOffset : plain.length;
+      if (rangeEnd > rangeStart) {
+        this._runMap = clearInlineStyleOverridesInRange(this._runMap, rangeStart, rangeEnd);
+        model.textContent = plainToInline(plain, this._runMap);
+      }
+      this._textFrame.flushRender();
+      this._cursorModel.offset = offset;
+      if (sel) this._cursorModel.selection = sel;
+      this._syncTextareaSelection();
+      this._updateCursorPosition();
+      this._updateSelection();
+      this._emitStyleChange();
+      this._manager._notifyTextChange(this);
+      return true;
+    }
+
+    const { startBlock, endBlock } = hasSelection
+      ? getBlockRangeForOffsets(plain, normSel.start.textOffset, normSel.end.textOffset)
+      : (() => {
+          const b = getBlockIndexAtPlainOffset(plain, offset);
+          return { startBlock: b, endBlock: b };
+        })();
+
+    const blockRanges = getBlockRangesFromPlain(plain);
+    const rangeStart = hasSelection
+      ? normSel.start.textOffset
+      : (blockRanges[startBlock]?.start ?? 0);
+    const rangeEnd = hasSelection
+      ? normSel.end.textOffset
+      : (blockRanges[endBlock]?.end ?? plain.length);
+
+    const existing = model.paragraphs ?? [];
+    const frameStyleName = this._textFrame.styleName;
+    const frameTextStyle = this._textFrame.textStyle;
+    const frameParagraphStyle = this._textFrame.paragraphStyle;
+    const hasFrameText = frameTextStyle && Object.keys(frameTextStyle).length > 0;
+    const hasFramePara = frameParagraphStyle && Object.keys(frameParagraphStyle).length > 0;
+
+    const arr: ParagraphBlockStyle[] = [];
+    for (let i = 0; i < totalBlocks; i++) {
+      const cur = existing[i] ? { ...existing[i] } : {};
+      if (frameStyleName !== undefined && cur.styleName === undefined) {
+        cur.styleName = frameStyleName;
+      }
+      if (i < startBlock || i > endBlock) {
+        if (hasFrameText) {
+          cur.textStyle = { ...frameTextStyle, ...cur.textStyle };
+        }
+        if (hasFramePara) {
+          cur.paragraphStyle = { ...frameParagraphStyle, ...cur.paragraphStyle };
+        }
+        arr.push(cur);
+      } else {
+        arr.push({
+          ...(cur.styleName !== undefined && { styleName: cur.styleName }),
+        });
+      }
+    }
+
+    if (frameStyleName !== undefined && arr.every((blk) => blk.styleName === frameStyleName)) {
+      for (const blk of arr) delete blk.styleName;
+    } else if (frameStyleName !== undefined) {
+      this._textFrame.styleName = undefined;
+    }
+    if (hasFrameText) this._textFrame.textStyle = {};
+    if (hasFramePara) this._textFrame.paragraphStyle = {};
+
+    const normalized = normalizeParagraphBlocks(arr);
+    model.paragraphs = normalized;
+    this._textFrame.paragraphs = normalized;
+
+    if (rangeEnd > rangeStart) {
+      this._runMap = clearInlineStyleOverridesInRange(this._runMap, rangeStart, rangeEnd);
+      model.textContent = plainToInline(plain, this._runMap);
+    }
+
+    this._textFrame.flushRender();
+    this._cursorModel.offset = offset;
+    if (sel) this._cursorModel.selection = sel;
+    this._syncTextareaSelection();
+    this._updateCursorPosition();
+    this._updateSelection();
+    this._emitStyleChange();
+    this._manager._notifyTextChange(this);
+    return true;
+  }
+
+  /**
+   * 포커스된 텍스트 프레임에서 선택 구간(또는 커서 위치 문자 스타일 런)의 인라인 오버라이드만 지운다.
+   * `characterStyleName`과 `variable`은 보존한다.
+   */
+  _clearCharacterStyleOverrides(): boolean {
+    const model = this._textFrame.model;
+    if (!model) return false;
+    const plain = this._getPlainText();
+    const offset = this._cursorModel.offset;
+    const sel = this._cursorModel.selection;
+    const normSel = sel?.normalized();
+    const hasSelection = normSel !== undefined && normSel.start.textOffset < normSel.end.textOffset;
+
+    let rangeStart = 0;
+    let rangeEnd = 0;
+    if (hasSelection) {
+      rangeStart = normSel.start.textOffset;
+      rangeEnd = normSel.end.textOffset;
+    } else if (offset > 0 && plain[offset - 1] !== "\n") {
+      const targetIdx = this._runMap.findIndex((e) => e.start <= offset - 1 && offset - 1 < e.end);
+      if (targetIdx >= 0) {
+        const targetEntry = this._runMap[targetIdx]!;
+        rangeStart = targetEntry.start;
+        rangeEnd = targetEntry.end;
+        if (targetEntry.characterStyleName !== undefined) {
+          for (let i = targetIdx - 1; i >= 0; i--) {
+            const prev = this._runMap[i]!;
+            if (prev.end !== rangeStart || prev.characterStyleName !== targetEntry.characterStyleName) break;
+            rangeStart = prev.start;
+          }
+          for (let i = targetIdx + 1; i < this._runMap.length; i++) {
+            const next = this._runMap[i]!;
+            if (next.start !== rangeEnd || next.characterStyleName !== targetEntry.characterStyleName) break;
+            rangeEnd = next.end;
+          }
+        }
+      }
+    }
+    if (rangeEnd <= rangeStart) return false;
+
+    this._runMap = clearInlineStyleOverridesInRange(this._runMap, rangeStart, rangeEnd);
+    model.textContent = plainToInline(plain, this._runMap);
+    this._textFrame.flushRender();
+
+    this._cursorModel.offset = offset;
+    if (sel) this._cursorModel.selection = sel;
+    this._syncTextareaSelection();
+    this._updateCursorPosition();
+    this._updateSelection();
+    this._emitStyleChange();
+    this._manager._notifyTextChange(this);
+    return true;
+  }
+
+  /**
+   * 현재 커서/선택의 로컬 오버라이드 패치를 추출하여 스타일 재정의(Redefine Style)용 페이로드를 만든다.
+   */
+  _extractStyleOverrideForRedefine(
+    targetType: "paragraph" | "character",
+  ): {
+    targetType: "paragraph" | "character";
+    styleName: string;
+    textStylePatch: Partial<TextStyle>;
+    paragraphStylePatch: Partial<ParagraphStyle>;
+  } | null {
+    const model = this._textFrame.model;
+    if (!model) return null;
+    const cur = this.currentStyle;
+
+    if (targetType === "character") {
+      const styleName = cur.characterStyleName;
+      if (!styleName || cur.characterStyleNameMixed || !cur.characterStyleNameOverride) {
+        return null;
+      }
+      const sel = this._cursorModel.selection?.normalized();
+      const hasSel = sel !== undefined && sel.start.textOffset < sel.end.textOffset;
+      const start = hasSel ? sel.start.textOffset : Math.max(0, this._cursorModel.offset - 1);
+      const end = hasSel ? sel.end.textOffset : Math.min(this._getPlainText().length, start + 1);
+      const matchingEntries = this._runMap.filter((entry) => entry.end > start && entry.start < end);
+      const textStylePatch: Partial<TextStyle> = {};
+      if (matchingEntries.length > 0) {
+        const firstStyle = matchingEntries[0]!.style ?? {};
+        for (const [key, val] of Object.entries(firstStyle)) {
+          if (val === undefined) continue;
+          const allMatch = matchingEntries.every(
+            (e) => (e.style as Record<string, unknown> | undefined)?.[key] === val,
+          );
+          if (allMatch) {
+            (textStylePatch as Record<string, unknown>)[key] = val;
+          }
+        }
+      }
+      return {
+        targetType: "character",
+        styleName,
+        textStylePatch,
+        paragraphStylePatch: {},
+      };
+    }
+
+    const styleName = cur.paragraphStyleName;
+    if (!styleName || cur.paragraphStyleNameMixed || !cur.paragraphStyleNameOverride) {
+      return null;
+    }
+
+    const plain = this._getPlainText();
+    const sel = this._cursorModel.selection?.normalized();
+    const hasSel = sel !== undefined && sel.start.textOffset < sel.end.textOffset;
+    const startBlock = hasSel
+      ? getBlockRangeForOffsets(plain, sel.start.textOffset, sel.end.textOffset).startBlock
+      : getBlockIndexAtPlainOffset(plain, this._cursorModel.offset);
+
+    const block = model.paragraphs?.[startBlock];
+    const textStylePatch: Partial<TextStyle> = {
+      ...(this._textFrame.textStyle ?? {}),
+      ...(block?.textStyle ?? {}),
+    };
+    const paragraphStylePatch: Partial<ParagraphStyle> = {
+      ...(this._textFrame.paragraphStyle ?? {}),
+      ...(block?.paragraphStyle ?? {}),
+    };
+
+    const blockRange = getBlockRangesFromPlain(plain)[startBlock];
+    if (blockRange) {
+      for (const entry of this._runMap) {
+        if (entry.end <= blockRange.start || entry.start >= blockRange.end) continue;
+        if (entry.characterStyleName === undefined && entry.style && Object.keys(entry.style).length > 0) {
+          Object.assign(textStylePatch, entry.style);
+        }
+      }
+    }
+
+    return {
+      targetType: "paragraph",
+      styleName,
+      textStylePatch,
+      paragraphStylePatch,
+    };
   }
 
   _applyTextStyle(textPatch: Partial<TextStyle>, paragraphPatch: Partial<ParagraphStyle>): void {

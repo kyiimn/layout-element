@@ -7,7 +7,7 @@ import { LayoutTableElement } from "@/components/layout/table.element";
 import type { EditManagerHost } from "./edit-manager-host";
 import type { TextEditController, CurrentStyle } from "./text-edit-controller";
 import type { TextInlineStyle, TextStyle, ParagraphStyle } from "@/types/style";
-import { inlineToPlain, plainToInline, normalizeRunMap, resolvePatchAgainstInherit, stripRunFields, type NumericInlineMetricField, type RunMap } from "./run-map";
+import { clearInlineStyleOverridesInRange, inlineToPlain, plainToInline, normalizeRunMap, resolvePatchAgainstInherit, stripRunFields, type NumericInlineMetricField, type RunMap } from "./run-map";
 import { InsertController } from "./insert-controller";
 import { LayoutEditController } from "./layout-edit-controller";
 import { LayoutSelectionController } from "./layout-selection-controller";
@@ -39,6 +39,16 @@ import { getMountedPages } from "./snap-context";
 
 /** 레이아웃 편집 대상 요소 (frame 및 TD) */
 export type LayoutElement = LayoutFrameElement | LayoutTableCellElement;
+
+/**
+ * 스타일 재정의(Redefine Style) 시 대상에서 추출한 로컬 오버라이드 페이로드.
+ */
+export type RedefineStylePayload = {
+  targetType: 'paragraph' | 'character';
+  styleName: string;
+  textStylePatch: Partial<TextStyle>;
+  paragraphStylePatch: Partial<ParagraphStyle>;
+};
 
 /**
  * lockup 커밋 대상 문서 요소의 최소 계약.
@@ -1288,6 +1298,99 @@ export class EditManager {
   applyCharacterStyleName(name: string | null): boolean {
     if (!this._focusedController) return false;
     return this._focusedController._applyCharacterStyleName(name);
+  }
+
+  /**
+   * 선택(또는 포커스)된 텍스트 프레임/문단 블록의 로컬 오버라이드를 제거한다.
+   * `styleName`, `characterStyleName`, `variable`은 보존한다.
+   */
+  clearParagraphStyleOverrides(): boolean {
+    if (this._focusedController) {
+      return this._focusedController._clearParagraphStyleOverrides();
+    }
+    const targets = this._resolveSelectedTextFrameTargets();
+    let succeeded = false;
+    for (const target of targets) {
+      const oldValue = target.styleName;
+      target.textStyle = {};
+      target.paragraphStyle = {};
+      if (target.paragraphs && target.paragraphs.length > 0) {
+        const cleared = target.paragraphs.map((blk) => ({
+          ...(blk.styleName !== undefined && { styleName: blk.styleName }),
+        }));
+        target.paragraphs = normalizeParagraphBlocks(cleared);
+      }
+      const model = target.model;
+      if (model) {
+        const { text: plain, runMap } = inlineToPlain(model.textContent);
+        if (plain.length > 0) {
+          const clearedRuns = clearInlineStyleOverridesInRange(runMap, 0, plain.length);
+          model.textContent = plainToInline(plain, clearedRuns);
+        }
+        target.flushRender();
+      }
+      this._dispatchFramePropertyChange({
+        frame: target,
+        property: 'styleName',
+        oldValue,
+        newValue: oldValue,
+      });
+      succeeded = true;
+    }
+    return succeeded;
+  }
+
+  /**
+   * 포커스된 편집기의 선택 영역(또는 커서 위치 런)에서 인라인 문자 스타일 오버라이드를 제거한다.
+   * `characterStyleName`은 보존한다.
+   */
+  clearCharacterStyleOverrides(): boolean {
+    if (!this._focusedController) return false;
+    return this._focusedController._clearCharacterStyleOverrides();
+  }
+
+  /**
+   * 현재 선택(또는 포커스)된 대상의 로컬 오버라이드를 추출하여 스타일 재정의 페이로드를 반환한다.
+   */
+  extractStyleOverrideForRedefine(targetType: 'paragraph' | 'character'): RedefineStylePayload | null {
+    if (this._focusedController) {
+      return this._focusedController._extractStyleOverrideForRedefine(targetType);
+    }
+    if (targetType !== 'paragraph') return null;
+    const targets = this._resolveSelectedTextFrameTargets();
+    if (targets.length === 0) return null;
+
+    const firstStyleName = targets[0]?.styleName;
+    if (!firstStyleName) return null;
+    if (targets.some((t) => t.styleName !== firstStyleName)) return null;
+
+    const textStylePatch: Partial<TextStyle> = {};
+    const paragraphStylePatch: Partial<ParagraphStyle> = {};
+    for (const target of targets) {
+      Object.assign(textStylePatch, target.textStyle ?? {});
+      Object.assign(paragraphStylePatch, target.paragraphStyle ?? {});
+      const firstBlock = target.paragraphs?.[0];
+      if (firstBlock?.textStyle) Object.assign(textStylePatch, firstBlock.textStyle);
+      if (firstBlock?.paragraphStyle) Object.assign(paragraphStylePatch, firstBlock.paragraphStyle);
+      const model = target.model;
+      if (model) {
+        const { runMap } = inlineToPlain(model.textContent);
+        for (const entry of runMap) {
+          if (entry.characterStyleName === undefined && entry.style && Object.keys(entry.style).length > 0) {
+            Object.assign(textStylePatch, entry.style);
+          }
+        }
+      }
+    }
+    if (Object.keys(textStylePatch).length === 0 && Object.keys(paragraphStylePatch).length === 0) {
+      return null;
+    }
+    return {
+      targetType: 'paragraph',
+      styleName: firstStyleName,
+      textStylePatch,
+      paragraphStylePatch,
+    };
   }
 
   /**
