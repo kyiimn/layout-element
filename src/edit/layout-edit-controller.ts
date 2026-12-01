@@ -2785,10 +2785,21 @@ export class LayoutEditController {
     state.lastClientY = event.clientY;
     state.shiftKey = event.shiftKey;
     if (isLineEndpointHandle(handle) && frame.shape === 'line') {
-      const { start, end } = lineFrameRectToEndpoints(
-        { left: frame.left, top: frame.top, width: frame.width, height: frame.height },
-        frame.rotation ?? 0,
-      );
+      const span = frame.engine?.crossPageSpan;
+      const baseRect = span
+        ? {
+            left: span.renderRect.left,
+            top: span.renderRect.top,
+            width: span.spanWidthMm,
+            height: span.spanHeightMm,
+          }
+        : {
+            left: frame.left,
+            top: frame.top,
+            width: frame.width,
+            height: frame.height,
+          };
+      const { start, end } = lineFrameRectToEndpoints(baseRect, frame.rotation ?? 0);
       state.startRotation = frame.rotation ?? 0;
       state.lineAnchorPoint = handle === 'start' ? end : start;
     } else {
@@ -2943,15 +2954,15 @@ export class LayoutEditController {
 
     if (state.handle && isLineEndpointHandle(state.handle) && frame.shape === 'line' && state.lineAnchorPoint) {
       state.shiftKey = event.shiftKey;
-      const appliedRect = this._applyLineEndpointResize(frame, state, event.clientX, event.clientY);
+      const committed = this._commitLineEndpointResize(frame, state, event.clientX, event.clientY);
       this._clearSnapCacheAndGuides();
       state.handle = null;
       delete state.lineAnchorPoint;
       delete state.startRotation;
       this._manager._dispatchLayoutResize(
-        frame,
+        committed.applied,
         state.startLeft, state.startTop, state.startWidth, state.startHeight,
-        appliedRect.left, appliedRect.top, appliedRect.width, appliedRect.height,
+        committed.left, committed.top, committed.width, committed.height,
         false,
       );
       return;
@@ -3398,6 +3409,24 @@ export class LayoutEditController {
     frame.width = result.width;
     frame.height = result.height;
     frame.rotation = result.rotation === 0 ? undefined : result.rotation;
+    if (frame.engine && (frame.engine.crossPageSpan || state.spanStartOverride !== null)) {
+      const ownerPageIndex =
+        state.spanStartOverride?.ownerPageIndex ??
+        frame.engine.crossPageSpan?.ownerPageIndex ??
+        0;
+      frame.engine.applyCrossPageSpan({
+        renderRect: {
+          left: result.left,
+          top: result.top,
+          width: result.width,
+          height: result.height,
+        },
+        spanWidthMm: result.width,
+        spanHeightMm: result.height,
+        ownerPageIndex,
+      });
+      frame.refreshCrossPageLayout();
+    }
     ctx?.pageEl?.setSmartGuides(result.guides);
 
     return {
@@ -3406,6 +3435,77 @@ export class LayoutEditController {
       width: result.width,
       height: result.height,
     };
+  }
+
+  private _commitLineEndpointResize(
+    frame: LayoutFrameElement,
+    state: FrameResizeState,
+    clientX: number,
+    clientY: number,
+  ): { left: number; top: number; width: number; height: number; applied: LayoutFrameElement } {
+    const result = this._applyLineEndpointResize(frame, state, clientX, clientY);
+    if (!(frame.parentElement instanceof LayoutPageElement)) {
+      return { ...result, applied: frame };
+    }
+    const spanCtx = this._spanCtxForPage(frame.parentElement as LayoutPageElement);
+    if (!spanCtx) {
+      return { ...result, applied: frame };
+    }
+
+    (frame.parentElement as LayoutPageElement).engine?.ensureCommitted();
+    const rawData = frame.data;
+    const withRotation = (fd: FrameData, rotationDeg: number): FrameData => {
+      if (rotationDeg === 0) {
+        const { rotation: _removed, ...rest } = fd;
+        return rest;
+      }
+      return { ...fd, rotation: rotationDeg };
+    };
+    const rotationDeg = frame.rotation ?? 0;
+    const dataWithRot = withRotation(rawData, rotationDeg);
+    const dropRectRowMm = {
+      left: spanCtx.ownerEntry.leftMm + (frame.paddingLeft ?? 0) + result.left,
+      top: spanCtx.ownerEntry.topMm + (frame.paddingTop ?? 0) + result.top,
+      width: result.width,
+      height: result.height,
+    };
+
+    const placement = encodeSpanDrop(spanCtx.rowPages, spanCtx.ownerEntry.pageNumber, dataWithRot, dropRectRowMm);
+    if (placement) {
+      const placedData = withRotation(placement.frameData, rotationDeg);
+      const applied = this._applySpanPlacement(frame, { ...placement, frameData: placedData }, spanCtx);
+      if (applied !== frame) this._manager.selectLayout(applied);
+      return {
+        left: applied.left,
+        top: applied.top,
+        width: applied.width,
+        height: applied.height,
+        applied,
+      };
+    }
+
+    if (rawData.crossPage) {
+      const collapse = encodeSpanCollapse(spanCtx.rowPages, spanCtx.ownerEntry.pageNumber, dataWithRot, dropRectRowMm);
+      if (collapse) {
+        const collapsedData = withRotation(
+          { ...collapse.frameData, width: result.width, height: result.height },
+          rotationDeg,
+        );
+        const applied = this._applySpanPlacement(frame, { ...collapse, frameData: collapsedData }, spanCtx);
+        if (applied !== frame) this._manager.selectLayout(applied);
+        return {
+          left: applied.left,
+          top: applied.top,
+          width: applied.width,
+          height: applied.height,
+          applied,
+        };
+      }
+      frame.crossPage = undefined;
+      spanCtx.doc.layout?.();
+    }
+
+    return { ...result, applied: frame };
   }
 
   private _snapAbsoluteResizeForFrame(
@@ -3759,7 +3859,7 @@ export class LayoutEditController {
     dy: number,
   ): { rect: { left: number; top: number; width: number; height: number }; override: CrossPageSpanOverride | null } | null {
     const handle = state.handle;
-    if (!handle) return null;
+    if (!handle || isLineEndpointHandle(handle)) return null;
     const isLeft = handle === 'left' || handle === 'nw' || handle === 'sw';
     const isRight = handle === 'right' || handle === 'ne' || handle === 'se';
     const isTop = handle === 'top' || handle === 'nw' || handle === 'ne';
@@ -4063,7 +4163,7 @@ export class LayoutEditController {
     computed: { left: number; top: number; width: number; height: number },
   ): { left: number; top: number; width: number; height: number; applied: LayoutFrameElement } | null {
     const handle = state.handle;
-    if (!handle) return null;
+    if (!handle || isLineEndpointHandle(handle)) return null;
     if (!(frame.parentElement instanceof LayoutPageElement)) return null;
     const ctx = this._spanCtxForPage(frame.parentElement as LayoutPageElement);
     if (!ctx) return null;

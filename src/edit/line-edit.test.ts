@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { LayoutDocumentElement } from '@/components/layout/document.element';
 import { LayoutPageElement } from '@/components/layout/page.element';
 import { LayoutFrameElement } from '@/components/layout/frame.element';
+import { lineFrameRectToEndpoints } from '@/engine';
 import { EditManager } from './edit-manager';
 import { FontLoader } from '@/resource/font-loader';
 import { ColorRegistry } from '@/resource/color-registry';
@@ -25,6 +27,9 @@ const makePageData = (children: FrameData[] = []): PageData => ({
 
 describe('line-edit & DOM rendering', () => {
   beforeEach(() => {
+    if (typeof globalThis.CSS === 'undefined') {
+      (globalThis as unknown as { CSS: { escape: (s: string) => string } }).CSS = { escape: (s: string) => s };
+    }
     const fl = FontLoader.getInstance();
     vi.spyOn(fl, 'ready', 'get').mockReturnValue(true);
     vi.spyOn(fl, 'getParsedFont').mockReturnValue(null);
@@ -260,6 +265,187 @@ describe('line-edit & DOM rendering', () => {
       expect(created.position).toBe('absolute');
       expect(created.rotation).toBeUndefined();
       expect(created.width).toBeCloseTo(50, 1);
+    });
+  });
+
+  describe('crossPage span line endpoint resize', () => {
+    it('adjusts angle and keeps anchor fixed when dragging end handle up/down on a spanning line', async () => {
+      const docEl = new LayoutDocumentElement();
+      docEl.crossPageSpan = true;
+      document.body.appendChild(docEl);
+      docEl.data = {
+        width: 200,
+        height: 300,
+        spreadPages: 2,
+        pageStart: 'left',
+        paddingLeft: 10,
+        paddingRight: 10,
+        paddingTop: 10,
+        paddingBottom: 10,
+        columns: 2,
+        gap: 10,
+        paragraphStyle: { lineGap: 1.25 },
+        textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+        pages: [
+          {
+            ...makePageData([
+              {
+                id: 'span-line',
+                type: 'frame',
+                shape: 'line',
+                position: 'absolute',
+                left: 150,
+                top: 50,
+                width: 100,
+                height: 0.4,
+                crossPage: { direction: 'next', destCount: 1, destWidthMm: 40 },
+                lineStyle: { strokeWidth: 0.4 },
+              },
+            ]),
+            id: 'sp-1',
+            paddingLeft: 10,
+            paddingRight: 10,
+            paddingTop: 10,
+            paddingBottom: 10,
+          },
+          {
+            ...makePageData([]),
+            id: 'sp-2',
+            paddingLeft: 10,
+            paddingRight: 10,
+            paddingTop: 10,
+            paddingBottom: 10,
+          },
+        ],
+      };
+      docEl.layout();
+
+      const pages = Array.from(docEl.querySelectorAll('x-layout-page')) as LayoutPageElement[];
+      expect(pages).toHaveLength(2);
+      vi.spyOn(pages[0], 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 600));
+      vi.spyOn(pages[1], 'getBoundingClientRect').mockReturnValue(new DOMRect(400, 0, 400, 600));
+      vi.spyOn(docEl, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600));
+
+      const lineEl = docEl.querySelector('#span-line') as LayoutFrameElement;
+      expect(lineEl).toBeTruthy();
+      expect(lineEl.absWidth).toBeCloseTo(100, 3);
+
+      const em = new EditManager(docEl);
+      em.snapEnabled = false;
+      em.layoutEditMode = true;
+      em.selectLayout(lineEl);
+
+      const endHandle = lineEl.shadowRoot!.querySelector('.resize-handle[data-handle="end"]') as HTMLElement;
+      expect(endHandle).toBeTruthy();
+
+      // ppm = 400px / 200mm = 2 px/mm.
+      // Initial endpoints in page-1 local mm: start=(150, 50.2), end=(250, 50.2).
+      // Drag end handle vertically down by +50mm -> (250mm, 100.2mm) => (500px, 200.4px).
+      endHandle.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 500, clientY: 100.4, bubbles: true, composed: true, cancelable: true }));
+      document.dispatchEvent(new MouseEvent('mousemove', { clientX: 500, clientY: 200.4, bubbles: true }));
+      await new Promise((r) => setTimeout(r, 20));
+
+      // Preview should already reflect rotation and updated span width
+      const expectedAngle = (Math.atan2(50, 100) * 180) / Math.PI;
+      const expectedLen = Math.hypot(100, 50);
+      expect(lineEl.rotation).toBeCloseTo(expectedAngle, 1);
+      expect(lineEl.absWidth).toBeCloseTo(expectedLen, 1);
+
+      document.dispatchEvent(new MouseEvent('mouseup', { clientX: 500, clientY: 200.4, bubbles: true }));
+
+      expect(lineEl.crossPage).toBeDefined();
+      expect(lineEl.rotation).toBeCloseTo(expectedAngle, 1);
+      expect(lineEl.absWidth).toBeCloseTo(expectedLen, 1);
+
+      const { start, end } = lineFrameRectToEndpoints(
+        { left: lineEl.absLeft, top: lineEl.absTop, width: lineEl.absWidth, height: lineEl.absHeight },
+        lineEl.rotation ?? 0,
+      );
+      expect(start.x).toBeCloseTo(150, 1);
+      expect(start.y).toBeCloseTo(50.2, 1);
+      expect(end.x).toBeCloseTo(250, 1);
+      expect(end.y).toBeCloseTo(100.2, 1);
+    });
+
+    it('collapses crossPage when end handle is dragged back onto the owner page without clamping height to 1mm', async () => {
+      const docEl = new LayoutDocumentElement();
+      docEl.crossPageSpan = true;
+      document.body.appendChild(docEl);
+      docEl.data = {
+        width: 200,
+        height: 300,
+        spreadPages: 2,
+        pageStart: 'left',
+        paddingLeft: 10,
+        paddingRight: 10,
+        paddingTop: 10,
+        paddingBottom: 10,
+        columns: 2,
+        gap: 10,
+        paragraphStyle: { lineGap: 1.25 },
+        textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+        pages: [
+          {
+            ...makePageData([
+              {
+                id: 'span-line-collapse',
+                type: 'frame',
+                shape: 'line',
+                position: 'absolute',
+                left: 150,
+                top: 50,
+                width: 100,
+                height: 0.4,
+                crossPage: { direction: 'next', destCount: 1, destWidthMm: 40 },
+                lineStyle: { strokeWidth: 0.4 },
+              },
+            ]),
+            id: 'sp-1',
+            paddingLeft: 10,
+            paddingRight: 10,
+            paddingTop: 10,
+            paddingBottom: 10,
+          },
+          {
+            ...makePageData([]),
+            id: 'sp-2',
+            paddingLeft: 10,
+            paddingRight: 10,
+            paddingTop: 10,
+            paddingBottom: 10,
+          },
+        ],
+      };
+      docEl.layout();
+
+      const pages = Array.from(docEl.querySelectorAll('x-layout-page')) as LayoutPageElement[];
+      vi.spyOn(pages[0], 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 600));
+      vi.spyOn(pages[1], 'getBoundingClientRect').mockReturnValue(new DOMRect(400, 0, 400, 600));
+      vi.spyOn(docEl, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 600));
+
+      const lineEl = docEl.querySelector('#span-line-collapse') as LayoutFrameElement;
+      const em = new EditManager(docEl);
+      em.snapEnabled = false;
+      em.layoutEditMode = true;
+      em.selectLayout(lineEl);
+
+      const endHandle = lineEl.shadowRoot!.querySelector('.resize-handle[data-handle="end"]') as HTMLElement;
+      // Drag end handle back onto page 1: (180mm, 80.2mm) -> (360px, 160.4px)
+      endHandle.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 500, clientY: 100.4, bubbles: true, composed: true, cancelable: true }));
+      document.dispatchEvent(new MouseEvent('mousemove', { clientX: 360, clientY: 160.4, bubbles: true }));
+      await new Promise((r) => setTimeout(r, 20));
+      document.dispatchEvent(new MouseEvent('mouseup', { clientX: 360, clientY: 160.4, bubbles: true }));
+
+      expect(lineEl.crossPage).toBeUndefined();
+      expect(lineEl.height).toBeCloseTo(0.4, 3);
+      const { start, end } = lineFrameRectToEndpoints(
+        { left: lineEl.left, top: lineEl.top, width: lineEl.width, height: lineEl.height },
+        lineEl.rotation ?? 0,
+      );
+      expect(start.x).toBeCloseTo(150, 1);
+      expect(start.y).toBeCloseTo(50.2, 1);
+      expect(end.x).toBeCloseTo(180, 1);
+      expect(end.y).toBeCloseTo(80.2, 1);
     });
   });
 });
