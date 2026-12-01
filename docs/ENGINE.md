@@ -2383,3 +2383,26 @@ bleed는 **레이아웃 좌표를 바꾸지 않는다.** 페이지 루트는 tri
 5. `shape` 미지정 문서의 해시·`PrintPostData`·PDF 연산에 신규 키/연산자 유입 금지 (바이트 동일성).
 
 검증: `src/engine/ellipse-geometry.test.ts` · `src/engine/frame-ellipse.test.ts` · `src/engine/text-frame-ellipse.test.ts` · `@publix/imaging` `ellipse-path.test.ts` · `apps/pdf-gen` `ellipse-frame.test.ts` · `@publix/layout-editor` `layout-element-ellipse.test.ts`.
+
+---
+
+## 23. 독립 직선 프레임 (`shape: 'line'`, `lineStyle`)
+
+### 23.1 데이터 계약 & 직렬화
+
+- **`FrameData.shape` (`FrameShape`)**: `'rect' | 'ellipse' | 'line'`. `'rect'`/`undefined`는 키를 생략한다(`omit-when-undefined`).
+- **`FrameData.lineStyle` (`FrameLineStyle`)**: `{ strokeWidth?, strokeColor?, strokeStyle?, lineCap?, startArrow?, endArrow?, arrowScale? }`.
+  - **omit-when-default 직렬화**: `shape !== 'line'`이면 정규화 시 `lineStyle` 키를 강제 제거한다. `shape === 'line'`일 때도 각 필드가 기본값(`strokeWidth: 0.3`, `strokeColor: 'black'`, `strokeStyle: 'solid'`, `lineCap: 'butt'`, `startArrow: 'none'`, `endArrow: 'none'`, `arrowScale: 1`)과 같으면 생략하고, 모든 필드가 기본값이면 `lineStyle` 키 자체를 생략한다.
+  - 소비 측(`FrameEngine.resolvedLineStyle`, DOM, PDF, Preflight)은 항상 `resolveLineStyle(lineStyle)`로 기본값을 복원한다.
+
+### 23.2 기하 표현 — 수평 중심선 + 회전(`rotation`)
+
+- 부모 로컬 mm 좌표계의 두 점 $P_1 = (x_1, y_1)$, $P_2 = (x_2, y_2)$는 `endpointsToLineFrameRect(start, end, strokeWidthMm)`로 `(left, top, width, height, rotation)`에 1:1 매핑된다(`src/engine/line-geometry.ts`).
+  - 프레임 로컬 공간에서 선분은 항상 수평 중심선 `(0, H/2) → (W, H/2)`이며 `height = max(strokeWidthMm, LINE_MIN_FRAME_HEIGHT_MM)`.
+  - `strokeWidth` 변경으로 `height`가 바뀌어도 중심 $C$를 보존하도록 `top += (oldH - newH) / 2`로 보정하면 양 끝점 $P_1, P_2$가 흔들리지 않는다.
+
+### 23.3 오버랩(텍스트 회피) & `PrintPostData`
+
+- **텍스트 회피 `'none'` 고정**: `overlay-filter.ts` `getOverlayWrapMode(candidate)`에서 `candidate.shape === 'line'`이면 항상 `'none'`을 반환해 형제 문단 텍스트를 밀어내지 않는다.
+- **`PrintPostData`**: `FrameEngine.isLine`일 때 `color`를 `colorRegistry.get(resolvedLineStyle.strokeColor)`로 설정하고 `backgroundColor`/`backgroundOpacity`는 방출하지 않는다. 선 프레임은 순수 벡터 리프이므로 `children`을 담지 않는다.
+- **화살표·트리밍 단일 수학**: `computeArrowheadGeometry`(8종) · `computeTrimmedLineSegmentMm` · `computeLineDashArray` · `computeDoubleLineMetrics` 공식이 DOM(`frame.element.ts`)과 PDF(`@publix/imaging/src/pdf/draw-line.ts`) 간 패리티를 보장한다.

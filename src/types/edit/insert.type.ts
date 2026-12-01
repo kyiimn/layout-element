@@ -5,8 +5,9 @@
  * - `'text-frame'`: 단락
  * - `'image'`: 이미지
  * - `'table'`: 표
+ * - `'line'`: 독립 직선 (`shape: 'line'`)
  */
-export type InsertType = 'frame' | 'text' | 'text-frame' | 'image' | 'table';
+export type InsertType = 'frame' | 'text' | 'text-frame' | 'image' | 'table' | 'line';
 
 /**
  * 삽입할 요소의 배치 모드.

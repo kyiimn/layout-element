@@ -157,6 +157,10 @@ export class TransientOverlay {
     return this._source.data;
   }
 
+  get shape() {
+    return this._source.shape;
+  }
+
   /** 드래그 중 위치 갱신. */
   set rect(value: AbsRect) {
     this._rect = value;

@@ -1,4 +1,11 @@
-import { Z_INDEX_INSERT_PREVIEW, Z_INDEX_MAX_LAYOUT, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER } from "@/constants";
+import {
+  DEFAULT_LINE_STROKE_WIDTH_MM,
+  LINE_MIN_LENGTH_MM,
+  Z_INDEX_INSERT_PREVIEW,
+  Z_INDEX_MAX_LAYOUT,
+  Z_INDEX_ROLE_AD,
+  Z_INDEX_ROLE_HEADER,
+} from "@/constants";
 import { EditManager } from "./edit-manager";
 import type { EditManagerHost } from "./edit-manager-host";
 import { LayoutPageElement } from "@/components/layout/page.element";
@@ -6,7 +13,15 @@ import { LayoutFrameElement } from "@/components/layout/frame.element";
 import type { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { FrameData, TableData, TableRowData, TableCellData } from "@/types";
-import { encodeSpanInsert, resolveCrossPage, applyTransform, isTranslationOnly } from "@/engine";
+import {
+  encodeSpanInsert,
+  resolveCrossPage,
+  applyTransform,
+  isTranslationOnly,
+  endpointsToLineFrameRect,
+  type LinePointMm,
+} from "@/engine";
+import { computeLineEndpointGeometry } from "./frame-geometry-strategy";
 import { resolveSpanDocHost, buildSpanRowContext, spanRowDocMeta, spanRowPagesData } from "./span-edit-context";
 import type { SpanRowCtx } from "./span-edit-context";
 import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer, snapMmToGrid, mmToColumns, screenPointToContainerMm } from "@/utils";
@@ -30,6 +45,11 @@ export class InsertController {
   private _currentClientX = 0;
   private _currentClientY = 0;
   private _previewEl: HTMLDivElement | null = null;
+  private _linePreviewSvg: SVGSVGElement | null = null;
+  private _shiftKey = false;
+  private _lineStartContainerMm: LinePointMm | null = null;
+  private _lineEndContainerMm: LinePointMm | null = null;
+  private _lineContainer: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement | null = null;
   private _lastPreviewRect: { left: number; top: number; width: number; height: number } | null = null;
   /** 커밋용 물리 행-로컬(mm) 드래그 사각형(뷰 변환 후) — 프리뷰와 동일 인코더 입력으로 WYSIWYP를 보장. */
   private _lastSpanRowRect: { left: number; top: number; width: number; height: number } | null = null;
@@ -53,6 +73,7 @@ export class InsertController {
   private _boundOnMouseMove: (event: MouseEvent) => void;
   private _boundOnMouseUp: (event: MouseEvent) => void;
   private _boundOnKeyDown: (event: KeyboardEvent) => void;
+  private _boundOnKeyUp: (event: KeyboardEvent) => void;
 
   private static readonly DRAG_THRESHOLD = 3;
 
@@ -67,6 +88,7 @@ export class InsertController {
     this._boundOnMouseMove = this._onMouseMove.bind(this);
     this._boundOnMouseUp = this._onMouseUp.bind(this);
     this._boundOnKeyDown = this._onKeyDown.bind(this);
+    this._boundOnKeyUp = this._onKeyUp.bind(this);
   }
 
   /** 현재 삽입 모드를 반환한다. */
@@ -121,6 +143,41 @@ export class InsertController {
     this._insertSnapCache.clear();
     this._lastSnappedAbsoluteRect = null;
     this._lastInsertSpanPageIds = [];
+    this._shiftKey = event.shiftKey;
+
+    if (this._mode.type === 'line') {
+      const startContainer = this._resolveInsertContainer(
+        event.clientX, event.clientY, event.clientX, event.clientY,
+      ) ?? dragPage;
+      let startMm = this._screenToContainerMm(event.clientX, event.clientY, startContainer);
+      if (this._manager.snapEnabled) {
+        const ctx = this._getInsertSnapContext(startContainer);
+        const snappedStart = snapAbsoluteInsertStart(
+          { x: startMm.left, y: startMm.top },
+          ctx.candidates,
+          this._manager.screenPxToMm(SNAP_THRESHOLD_PX),
+          ctx.parentOffsetInPage,
+        );
+        startMm = { left: snappedStart.x, top: snappedStart.y };
+        ctx.pageEl?.setSmartGuides(snappedStart.activeGuides);
+      }
+      this._lineContainer = startContainer;
+      this._lineStartContainerMm = { x: startMm.left, y: startMm.top };
+      this._lineEndContainerMm = { x: startMm.left, y: startMm.top };
+      const startPt = this._containerMmToScreenPoint(startContainer, startMm.left, startMm.top);
+      this._startClientX = startPt.x;
+      this._startClientY = startPt.y;
+      this._currentClientX = startPt.x;
+      this._currentClientY = startPt.y;
+      this._linePreviewSvg = this._createLinePreview();
+      this._updateLinePreview();
+      this._isDragging = true;
+      document.addEventListener('mousemove', this._boundOnMouseMove);
+      document.addEventListener('mouseup', this._boundOnMouseUp);
+      document.addEventListener('keydown', this._boundOnKeyDown);
+      document.addEventListener('keyup', this._boundOnKeyUp);
+      return;
+    }
 
     let startClientX = event.clientX;
     let startClientY = event.clientY;
@@ -160,6 +217,11 @@ export class InsertController {
   private _onMouseMove(event: MouseEvent): void {
     this._currentClientX = event.clientX;
     this._currentClientY = event.clientY;
+    this._shiftKey = event.shiftKey;
+    if (this._mode?.type === 'line') {
+      this._updateLinePreview();
+      return;
+    }
     this._lastPreviewRect = this._updatePreview(this._startClientX, this._startClientY, this._currentClientX, this._currentClientY);
     this._updateInsertHighlight(this._lastPreviewRect);
   }
@@ -183,6 +245,18 @@ export class InsertController {
       event.preventDefault();
       event.stopPropagation();
       this._cancel();
+      return;
+    }
+    if (event.key === 'Shift' && this._isDragging && this._mode?.type === 'line') {
+      this._shiftKey = true;
+      this._updateLinePreview();
+    }
+  }
+
+  private _onKeyUp(event: KeyboardEvent): void {
+    if (event.key === 'Shift' && this._isDragging && this._mode?.type === 'line') {
+      this._shiftKey = false;
+      this._updateLinePreview();
     }
   }
 
@@ -201,6 +275,50 @@ export class InsertController {
     }
 
     const mode = this._mode;
+
+    if (mode.type === 'line') {
+      const container = this._lineContainer;
+      const startMm = this._lineStartContainerMm;
+      const endMm = this._lineEndContainerMm;
+      if (!container || !startMm || !endMm || Math.hypot(endMm.x - startMm.x, endMm.y - startMm.y) < LINE_MIN_LENGTH_MM) {
+        this._cleanup();
+        return;
+      }
+      const lineRect = endpointsToLineFrameRect(startMm, endMm, DEFAULT_LINE_STROKE_WIDTH_MM);
+      const zIndex = this._getNextZIndex(container);
+      const frameData: FrameData = {
+        type: 'frame',
+        shape: 'line',
+        position: 'absolute',
+        left: lineRect.left,
+        top: lineRect.top,
+        width: lineRect.width,
+        height: lineRect.height,
+        ...(lineRect.rotation !== 0 && { rotation: lineRect.rotation }),
+        zIndex,
+      };
+      const element = container.appendChildData(frameData) as HTMLElement;
+      this._cleanup();
+      const detail: InsertEventDetail = {
+        type: 'line',
+        position: 'absolute',
+        element,
+        container,
+        left: lineRect.left,
+        top: lineRect.top,
+        width: lineRect.width,
+        height: lineRect.height,
+        zIndex,
+        canceled: false,
+      };
+      this._manager._dispatchInsert(detail);
+      this._manager._dispatchLayoutAdd({
+        element,
+        container,
+        source: 'insert',
+      });
+      return;
+    }
 
     const previewRect = this._lastPreviewRect;
     if (!previewRect || previewRect.width <= 1 || previewRect.height <= 1) {
@@ -408,6 +526,7 @@ export class InsertController {
       for (const frame of allFramees) {
         if (frame.lock) continue;
         if (frame.visible === false) continue;
+        if (frame.shape === 'line') continue;
       if (frame.items.some(item => item.type !== 'frame')) continue;
       if (frame.contentType === 'table') continue;
       if (rootFrame && !rootFrame.contains(frame)) continue;
@@ -493,6 +612,7 @@ export class InsertController {
         if (candidates.has(frame)) continue; // 이미 hit test에서 처리됨
         if (frame.lock) continue;
         if (frame.visible === false) continue;
+        if (frame.shape === 'line') continue;
         // editableRootId가 설정된 경우 root frame 내부의 frame만 후보로 검토
         if (rootFrame && !rootFrame.contains(frame)) continue;
         const items = frame.items;
@@ -928,6 +1048,92 @@ export class InsertController {
     return { type: 'table', children };
   }
 
+  /** 직선 삽입용 풀-뷰포트 SVG 프리뷰를 생성한다. */
+  private _createLinePreview(): SVGSVGElement {
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    Object.assign(svg.style, {
+      position: 'fixed',
+      inset: '0',
+      width: '100vw',
+      height: '100vh',
+      pointerEvents: 'none',
+      zIndex: String(Z_INDEX_INSERT_PREVIEW),
+    });
+    const line = document.createElementNS(SVG_NS, 'line');
+    line.setAttribute('stroke', '#1a73e8');
+    line.setAttribute('stroke-width', '1.5');
+    line.setAttribute('stroke-dasharray', '4 2');
+    const c1 = document.createElementNS(SVG_NS, 'circle');
+    c1.setAttribute('r', '3');
+    c1.setAttribute('fill', '#1a73e8');
+    const c2 = document.createElementNS(SVG_NS, 'circle');
+    c2.setAttribute('r', '3');
+    c2.setAttribute('fill', '#1a73e8');
+    svg.appendChild(line);
+    svg.appendChild(c1);
+    svg.appendChild(c2);
+    document.body.appendChild(svg);
+    return svg;
+  }
+
+  /** 직선 프리뷰 좌표를 Shift 각도 제약 + 스마트 가이드 스냅과 함께 갱신한다. */
+  private _updateLinePreview(): void {
+    const svg = this._linePreviewSvg;
+    const container = this._lineContainer;
+    const startMm = this._lineStartContainerMm;
+    if (!svg || !container || !startMm) return;
+
+    const rawMm = this._screenToContainerMm(this._currentClientX, this._currentClientY, container);
+    const snapCtx = this._manager.snapEnabled ? this._getInsertSnapContext(container) : null;
+    const result = computeLineEndpointGeometry({
+      handle: 'end',
+      anchorPoint: startMm,
+      pointerPoint: { x: rawMm.left, y: rawMm.top },
+      strokeWidthMm: DEFAULT_LINE_STROKE_WIDTH_MM,
+      shiftKey: this._shiftKey,
+      snapEnabled: this._manager.snapEnabled,
+      thresholdMm: this._manager.screenPxToMm(SNAP_THRESHOLD_PX),
+      ...(snapCtx
+        ? {
+            snapPoint: (pt: LinePointMm, th: number) => {
+              const snapped = snapAbsoluteInsertStart(pt, snapCtx.candidates, th, snapCtx.parentOffsetInPage);
+              return { x: snapped.x, y: snapped.y, guides: snapped.activeGuides };
+            },
+          }
+        : {}),
+    });
+
+    if (snapCtx) {
+      snapCtx.pageEl?.setSmartGuides(result.guides);
+    } else {
+      this._manager.clearSmartGuides();
+    }
+
+    const endMm = result.movedPoint;
+    this._lineEndContainerMm = endMm;
+    const p1 = this._containerMmToScreenPoint(container, startMm.x, startMm.y);
+    const p2 = this._containerMmToScreenPoint(container, endMm.x, endMm.y);
+
+    const line = svg.children[0] as SVGLineElement | undefined;
+    const c1 = svg.children[1] as SVGCircleElement | undefined;
+    const c2 = svg.children[2] as SVGCircleElement | undefined;
+    if (line) {
+      line.setAttribute('x1', String(p1.x));
+      line.setAttribute('y1', String(p1.y));
+      line.setAttribute('x2', String(p2.x));
+      line.setAttribute('y2', String(p2.y));
+    }
+    if (c1) {
+      c1.setAttribute('cx', String(p1.x));
+      c1.setAttribute('cy', String(p1.y));
+    }
+    if (c2) {
+      c2.setAttribute('cx', String(p2.x));
+      c2.setAttribute('cy', String(p2.y));
+    }
+  }
+
   /** 미리보기 사각형 DOM 요소를 생성한다. */
   private _createPreview(): HTMLDivElement {
     const el = document.createElement('div');
@@ -1226,12 +1432,21 @@ export class InsertController {
     }
     this._lastPreviewRect = null;
     this._lastSpanRowRect = null;
+    this._lineStartContainerMm = null;
+    this._lineEndContainerMm = null;
+    this._lineContainer = null;
+    this._shiftKey = false;
+    if (this._linePreviewSvg) {
+      this._linePreviewSvg.remove();
+      this._linePreviewSvg = null;
+    }
     this._manager.clearSmartGuides();
     this._clearInsertHighlight();
     this._removePreview();
     document.removeEventListener('mousemove', this._boundOnMouseMove);
     document.removeEventListener('mouseup', this._boundOnMouseUp);
     document.removeEventListener('keydown', this._boundOnKeyDown);
+    document.removeEventListener('keyup', this._boundOnKeyUp);
   }
 
   /** 컨트롤러를 완전히 파괴한다. 삽입 모드 해제 시 호출된다. */

@@ -27,6 +27,7 @@
 import { checkTextWrapMm } from "./overlap-engine";
 import { TextFrameEngine } from "./text-frame-engine";
 import type { AbsRect, FrameContentType } from "./types";
+import type { FrameShape } from "@/types";
 
 /** textWrapMode가 'none'인 콘텐츠 엔진을 식별하기 위한 최소 구조. */
 interface WrapModeCarrier {
@@ -35,6 +36,7 @@ interface WrapModeCarrier {
 
 /** 오버랩 후보의 textWrapMode 판정에 필요한 최소 멤버 (`FrameEngine`·`TransientOverlay` 공통). */
 export interface WrapModeCandidate {
+  readonly shape?: FrameShape;
   readonly contentType: FrameContentType;
   readonly contentElement: unknown;
   readonly childEngines: readonly unknown[];
@@ -54,6 +56,7 @@ export interface WrapModeCandidate {
 export function getOverlayWrapMode(
   candidate: WrapModeCandidate,
 ): "contour" | "bounding-box" | "none" {
+  if (candidate.shape === "line") return "none";
   const ct = candidate.contentType;
   const content = candidate.contentElement as WrapModeCarrier | null;
   if (ct === "image") return content?.textWrapMode ?? "contour";

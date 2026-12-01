@@ -11,7 +11,7 @@
  * @file src/engine/frame-engine.ts
  */
 
-import type { FrameData, FramePosition, FrameRole, FrameBorderStyle, FrameBorderRadius, FrameShape, ResolvedCornerRadii, TextFrameData, ImageData, TableData, InheritStyle, NamedStyles, ParagraphStyle, TextStyle, TextData, PageVariableContext, PrimaryFlowKind } from "@/types";
+import type { FrameData, FramePosition, FrameRole, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameLineStyle, ResolvedLineStyle, ResolvedCornerRadii, TextFrameData, ImageData, TableData, InheritStyle, NamedStyles, ParagraphStyle, TextStyle, TextData, PageVariableContext, PrimaryFlowKind } from "@/types";
 import type { AbsRect, FrameContentType, EngineResources, GridCalculatorEngineOptions } from "./types";
 import type { PrintPostData } from "@/types";
 import { createDirtyError, createNoParentError, removeFrameDataFromChildren } from "./types";
@@ -29,6 +29,7 @@ import {
   resolveEffectiveCornerRadii,
 } from "./corner-radius";
 import { normalizeFrameShape } from "./ellipse-geometry";
+import { normalizeLineStyle, resolveLineStyle } from "./line-geometry";
 import { filterOverlayCandidates, type LockupOrderKey } from "./overlay-filter";
 import type { FrameEngineParent } from "./types";
 import { PageEngine, generateEngineId } from "./page-engine";
@@ -231,8 +232,10 @@ export class FrameEngine {
   }
 
   private constructor(data: FrameData, parent: FrameEngineParent) {
-    this._data = this._normalizeShapeField(
-      this._normalizeBorderRadiusField(this._normalizeRotation(data)),
+    this._data = this._normalizeLineStyleField(
+      this._normalizeShapeField(
+        this._normalizeBorderRadiusField(this._normalizeRotation(data)),
+      ),
     );
     this._parent = parent;
   }
@@ -271,9 +274,10 @@ export class FrameEngine {
       // overlayHashKey의 `,cr:` 키로 즉시 반영되지만, 형제 overlayElements 캐시
       // (형제 generation 합계)와의 일관성·미래 방어를 위해 self generation도 무효화한다.
       JSON.stringify(old.borderRadius) !== JSON.stringify(normalizeBorderRadius(d.borderRadius)) ||
-      // shape(타원)은 borderRadius와 동일하게 형제 텍스트 회피 기하와 내부 텍스트 라인
+      // shape(타원/선)은 borderRadius와 동일하게 형제 텍스트 회피 기하와 내부 텍스트 라인
       // 인셋을 바꾸므로 self generation 무효화가 필요하다 (동일 계약).
-      (old.shape === 'ellipse') !== (d.shape === 'ellipse');
+      (old.shape ?? 'rect') !== (d.shape ?? 'rect') ||
+      JSON.stringify(old.lineStyle) !== JSON.stringify(normalizeLineStyle(d.lineStyle));
     // omit-when-zero 규약 (docs/ENGINE.md § 13.6): 회전 0은 필드 소거로
     // 정규화한다 — `rotation: 0`이 data round-trip에 영구 고착되는 것을 방지.
     // `undefined` 주입도 소거한다 — `{ rotation: undefined }` 스프레드는
@@ -312,6 +316,7 @@ export class FrameEngine {
     }
     normalized = this._normalizeBorderRadiusField(normalized);
     normalized = this._normalizeShapeField(normalized);
+    normalized = this._normalizeLineStyleField(normalized);
     if (normalized.lockupId !== undefined) return normalized;
     if (!('lockupId' in normalized)) return normalized;
     const rest = { ...normalized };
@@ -368,10 +373,29 @@ export class FrameEngine {
    */
   private _normalizeShapeField(d: FrameData): FrameData {
     const normalized = normalizeFrameShape(d.shape);
-    if (normalized === 'ellipse') return d;
+    if (normalized !== undefined) return d;
     if (!('shape' in d)) return d;
     const { shape: _omitted, ...rest } = d;
     return rest;
+  }
+
+  /**
+   * `lineStyle` 필드를 omit-when-undefined 규약으로 정규화한다.
+   * `shape !== 'line'`이거나 모든 필드가 기본값이면 키를 소거한다.
+   */
+  private _normalizeLineStyleField(d: FrameData): FrameData {
+    if (d.shape !== 'line') {
+      if (!('lineStyle' in d)) return d;
+      const { lineStyle: _omitted, ...rest } = d;
+      return rest;
+    }
+    const normalized = normalizeLineStyle(d.lineStyle);
+    if (normalized === undefined) {
+      if (!('lineStyle' in d)) return d;
+      const { lineStyle: _omitted, ...rest } = d;
+      return rest;
+    }
+    return { ...d, lineStyle: normalized };
   }
 
   /** 현재 프레임 데이터 */
@@ -857,6 +881,36 @@ export class FrameEngine {
    */
   get isEllipse(): boolean {
     return this._data.shape === 'ellipse';
+  }
+
+  /** 프레임 외곽 경계가 직선인지 여부. */
+  get isLine(): boolean {
+    return this._data.shape === 'line';
+  }
+
+  /** 직선 스타일 (정규화된 raw 값, omit-when-default). */
+  get lineStyle(): FrameLineStyle | undefined {
+    return this._data.lineStyle;
+  }
+
+  /** 직선 스타일 (모든 필드가 기본값으로 해석된 값). */
+  get resolvedLineStyle(): ResolvedLineStyle {
+    return resolveLineStyle(this._data.lineStyle);
+  }
+
+  set lineStyle(v: FrameLineStyle | undefined) {
+    const next = this._normalizeLineStyleField(
+      v === undefined
+        ? (() => {
+            const { lineStyle: _omitted, ...rest } = this._data;
+            return rest;
+          })()
+        : { ...this._data, lineStyle: v },
+    );
+    if (JSON.stringify(this._data.lineStyle) === JSON.stringify(next.lineStyle)) return;
+    this._data = next;
+    this._generation++;
+    this._dirty = true;
   }
 
   /**
@@ -1633,6 +1687,24 @@ export class FrameEngine {
       ? applyTransform(selfTransform, 0, 0)
       : { x: rect.absLeft, y: rect.absTop };
     const selfRotation = rotated ? effectiveRotationDeg(selfTransform) : undefined;
+    if (this.isLine) {
+      const resolved = this.resolvedLineStyle;
+      data.push({
+        color: colorRegistry ? colorRegistry.get(resolved.strokeColor) : undefined,
+        data: this.extractData,
+        rect: {
+          x: entryOrigin.x,
+          y: entryOrigin.y,
+          width: rect.absWidth,
+          height: rect.absHeight,
+        },
+        ...(selfRotation !== undefined && Math.abs(selfRotation) >= 1e-9
+          ? { rotation: selfRotation }
+          : {}),
+      });
+      return data;
+    }
+
     data.push({
       color: this._data.borderColor && colorRegistry
         ? colorRegistry.get(this._data.borderColor)

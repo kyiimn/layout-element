@@ -34,7 +34,7 @@ import { sanitizeCornerValue, type FramePaddingMm } from "./corner-radius";
  * @throws 없음
  */
 export const normalizeFrameShape = (shape: FrameShape | undefined): FrameShape | undefined =>
-  shape === "ellipse" ? "ellipse" : undefined;
+  shape === "ellipse" || shape === "line" ? shape : undefined;
 
 /**
  * `computeEllipseLineInsetsMm`의 입력 파라미터.

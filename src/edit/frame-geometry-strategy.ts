@@ -1,5 +1,6 @@
-import { anchorDelta } from "@/engine";
-import type { GridCalculatorEngine } from "@/engine";
+import { anchorDelta, constrainLineEndpointByAngle, endpointsToLineFrameRect } from "@/engine";
+import type { GridCalculatorEngine, LineFrameRect, LinePointMm } from "@/engine";
+import { LINE_SHIFT_ANGLE_STEP_DEG } from "@/constants";
 import { mmToColumns, mmToColumnsCeil } from "@/utils";
 import type { ActiveSmartGuide } from "./snap-engine";
 
@@ -14,7 +15,80 @@ import type { ActiveSmartGuide } from "./snap-engine";
 
 export type FramePositionMode = "static" | "absolute";
 
+export type LineEndpointHandle = "start" | "end";
+
 export type ResizeHandle = "top" | "bottom" | "left" | "right" | "nw" | "ne" | "sw" | "se";
+
+export type AnyResizeHandle = ResizeHandle | LineEndpointHandle;
+
+export const isLineEndpointHandle = (handle: AnyResizeHandle): handle is LineEndpointHandle =>
+  handle === "start" || handle === "end";
+
+export type LineEndpointComputeInput = {
+  handle: LineEndpointHandle;
+  /** 드래그 시작 시 고정되는 반대쪽 끝점 (부모 로컬 mm) */
+  anchorPoint: LinePointMm;
+  /** 현재 포인터 위치 (부모 로컬 mm) */
+  pointerPoint: LinePointMm;
+  strokeWidthMm: number;
+  shiftKey: boolean;
+  snapEnabled: boolean;
+  thresholdMm: number;
+  snapPoint?: (
+    point: LinePointMm,
+    thresholdMm: number,
+  ) => { x: number; y: number; guides: ActiveSmartGuide[] };
+};
+
+export type LineEndpointComputeResult = LineFrameRect & {
+  /** 제약 및 스냅이 적용된 최종 이동 끝점 (부모 로컬 mm) */
+  movedPoint: LinePointMm;
+  guides: ActiveSmartGuide[];
+};
+
+/**
+ * 직선(`shape === 'line'`)의 `start`/`end` 끝점 드래그 기하를 계산한다.
+ * - Shift 시 45° 증분 제약 적용
+ * - 스냅 활성 시 자유 각도 2D 스냅 / 수평·수직 시 1D 축 스냅 / 대각선 미스냅
+ */
+export const computeLineEndpointGeometry = (
+  input: LineEndpointComputeInput,
+): LineEndpointComputeResult => {
+  const { handle, anchorPoint, pointerPoint, strokeWidthMm, shiftKey, snapEnabled, thresholdMm, snapPoint } = input;
+
+  let movedPoint: LinePointMm = { x: pointerPoint.x, y: pointerPoint.y };
+  let axisKind: "horizontal" | "vertical" | "diagonal" | null = null;
+
+  if (shiftKey) {
+    const constrained = constrainLineEndpointByAngle(
+      anchorPoint,
+      pointerPoint,
+      LINE_SHIFT_ANGLE_STEP_DEG,
+    );
+    movedPoint = constrained.point;
+    axisKind = constrained.axisKind;
+  }
+
+  let guides: ActiveSmartGuide[] = [];
+  if (snapEnabled && snapPoint && axisKind !== "diagonal") {
+    const snapped = snapPoint(movedPoint, thresholdMm);
+    if (axisKind === null) {
+      movedPoint = { x: snapped.x, y: snapped.y };
+      guides = snapped.guides;
+    } else if (axisKind === "horizontal") {
+      movedPoint = { x: snapped.x, y: anchorPoint.y };
+      guides = snapped.guides.filter((g) => g.axis === "x");
+    } else if (axisKind === "vertical") {
+      movedPoint = { x: anchorPoint.x, y: snapped.y };
+      guides = snapped.guides.filter((g) => g.axis === "y");
+    }
+  }
+
+  const start = handle === "start" ? movedPoint : anchorPoint;
+  const end = handle === "end" ? movedPoint : anchorPoint;
+  const rect = endpointsToLineFrameRect(start, end, strokeWidthMm);
+  return { ...rect, movedPoint, guides };
+};
 
 export type FrameGeometryRect = {
   left: number;

@@ -5,9 +5,9 @@ import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
-import { cloneFrameDataWithNewIds, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid, clampLockupDelta } from "@/utils";
+import { cloneFrameDataWithNewIds, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid, clampLockupDelta, screenPointToContainerMm } from "@/utils";
 import { EditManager } from "./edit-manager";
-import { TransientOverlay, inverseRotateDelta, rotateDelta, staticLandingSizeMm, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage, declaredRenderRectOf, clampSpanMoveToRow, buildReparentedLockupDocument } from "@/engine";
+import { TransientOverlay, inverseRotateDelta, rotateDelta, staticLandingSizeMm, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage, declaredRenderRectOf, clampSpanMoveToRow, buildReparentedLockupDocument, lineFrameRectToEndpoints, resolveLineStyle, type LinePointMm } from "@/engine";
 import { resolveSpanDocHost, buildSpanRowContext, spanRowDocMeta, spanRowPagesData } from "./span-edit-context";
 import type { SpanRowCtx } from "./span-edit-context";
 import type { FrameEngine, AbsRect, ImageEngine, CrossPageSpanOverride, DocumentEngine, PageEngine } from "@/engine";
@@ -16,13 +16,14 @@ import type { DocumentData } from "@/types";
 import type { TableCellSelection, CellCoord } from "@/types";
 import {
   SNAP_THRESHOLD_PX,
+  snapAbsoluteInsertStart,
   snapAbsoluteMove,
   snapAbsoluteResize,
   snapRotatedAbsoluteResize,
 } from "./snap-engine";
 import type { ActiveSmartGuide } from "./snap-engine";
 import { collectContainerSnapCandidates, getMountedPages, type ContainerSnapContext } from "./snap-context";
-import { computeMoveGeometry, computeResizeGeometry, resolveAxisLock } from "./frame-geometry-strategy";
+import { computeLineEndpointGeometry, computeMoveGeometry, computeResizeGeometry, isLineEndpointHandle, resolveAxisLock, type AnyResizeHandle, type ResizeHandle } from "./frame-geometry-strategy";
 
 /**
  * Alt+드래그 복제 데이터에서 lockup 소속 정보를 재귀적으로 제거한다.
@@ -171,8 +172,8 @@ interface FrameDragState {
 interface FrameResizeState {
   /** 현재 리사이즈 중인지 여부 */
   isResizing: boolean;
-  /** 리사이즈 핸들 방향. null이면 비활성. 코너 핸들(nw/ne/sw/se)은 absolute frame만 지원. */
-  handle: 'top' | 'bottom' | 'left' | 'right' | 'nw' | 'ne' | 'sw' | 'se' | null;
+  /** 리사이즈 핸들 방향. null이면 비활성. 코너 핸들(nw/ne/sw/se)은 absolute frame만, start/end는 선 프레임만 지원. */
+  handle: AnyResizeHandle | null;
   /** 리사이즈 임계값(3px)을 넘어 실제로 크기 변경이 발생했는지 여부 */
   moved: boolean;
   /** 리사이즈 시작 시점의 마우스 X 좌표 (clientX) */
@@ -199,6 +200,10 @@ interface FrameResizeState {
    * rAF 콜백에서 읽기 위해 state에 보관한다.
    */
   shiftKey: boolean;
+  /** 선 끝점 드래그 시 시작 회전각(ESC 복원용) */
+  startRotation?: number;
+  /** 선 끝점 드래그 시 고정되는 반대쪽 끝점 (부모 로컬 mm) */
+  lineAnchorPoint?: LinePointMm;
   /** 리사이즈 시작 시점의 걸침 렌더 오버라이드 — 취소·단일 면 복귀 시 원복 기준. */
   spanStartOverride: CrossPageSpanOverride | null;
 }
@@ -2778,6 +2783,18 @@ export class LayoutEditController {
     state.spanStartOverride = frame.engine?.crossPageSpan ?? null;
     state.lastClientX = event.clientX;
     state.lastClientY = event.clientY;
+    state.shiftKey = event.shiftKey;
+    if (isLineEndpointHandle(handle) && frame.shape === 'line') {
+      const { start, end } = lineFrameRectToEndpoints(
+        { left: frame.left, top: frame.top, width: frame.width, height: frame.height },
+        frame.rotation ?? 0,
+      );
+      state.startRotation = frame.rotation ?? 0;
+      state.lineAnchorPoint = handle === 'start' ? end : start;
+    } else {
+      delete state.startRotation;
+      delete state.lineAnchorPoint;
+    }
 
     manager._startLayoutResize();
     for (const target of this._getResizeTargets(frame)) {
@@ -2796,6 +2813,7 @@ export class LayoutEditController {
     document.addEventListener('mousemove', this._onResizeMouseMove);
     document.addEventListener('mouseup', this._onResizeMouseUp);
     document.addEventListener('keydown', this._onResizeKeyDown);
+    document.addEventListener('keyup', this._onResizeKeyUp);
   }
 
   /**
@@ -2842,6 +2860,8 @@ export class LayoutEditController {
         // B-36 텍스트 리플로우: 스팬 텍스트를 예정 기하로 재래핑해 비걸침과
         // 동등한 실시간 콘텐츠 프리뷰를 보인다(단일 스팬 타깃, doc.layout 0회).
         this._applySpanContentPreview(frame, spanPreview.override);
+      } else if (state.handle && isLineEndpointHandle(state.handle) && frame.shape === 'line' && state.lineAnchorPoint) {
+        this._applyLineEndpointResize(frame, state, state.lastClientX, state.lastClientY);
       } else {
         this._clearSpanInline(frame);
         this._applySpanContentPreview(frame, state.spanStartOverride);
@@ -2896,6 +2916,7 @@ export class LayoutEditController {
     document.removeEventListener('mousemove', this._onResizeMouseMove);
     document.removeEventListener('mouseup', this._onResizeMouseUp);
     document.removeEventListener('keydown', this._onResizeKeyDown);
+    document.removeEventListener('keyup', this._onResizeKeyUp);
     if (state.rafId !== null) {
       cancelAnimationFrame(state.rafId);
       state.rafId = null;
@@ -2919,6 +2940,22 @@ export class LayoutEditController {
     // 리사이즈 이동이 있었으면 후속 click 이벤트가 빈 영역 클릭으로
     // 처리되어 선택이 해제되는 것을 방지한다.
     this._manager._suppressLayoutClick();
+
+    if (state.handle && isLineEndpointHandle(state.handle) && frame.shape === 'line' && state.lineAnchorPoint) {
+      state.shiftKey = event.shiftKey;
+      const appliedRect = this._applyLineEndpointResize(frame, state, event.clientX, event.clientY);
+      this._clearSnapCacheAndGuides();
+      state.handle = null;
+      delete state.lineAnchorPoint;
+      delete state.startRotation;
+      this._manager._dispatchLayoutResize(
+        frame,
+        state.startLeft, state.startTop, state.startWidth, state.startHeight,
+        appliedRect.left, appliedRect.top, appliedRect.width, appliedRect.height,
+        false,
+      );
+      return;
+    }
 
     // 최종 크기 계산 및 적용
     const deltaX = event.clientX - state.startMouseX;
@@ -2975,6 +3012,11 @@ export class LayoutEditController {
     if (!frame) return;
     const state = this._resizeStates.get(frame);
     if (!state || !state.isResizing) return;
+    if (event.key === 'Shift' && state.handle && isLineEndpointHandle(state.handle) && frame.shape === 'line' && state.lineAnchorPoint && state.moved) {
+      state.shiftKey = true;
+      this._applyLineEndpointResize(frame, state, state.lastClientX, state.lastClientY);
+      return;
+    }
     if (event.key !== 'Escape') return;
 
     const docEl = frame.closest('x-layout-document') as
@@ -2992,8 +3034,14 @@ export class LayoutEditController {
     document.removeEventListener('mousemove', this._onResizeMouseMove);
     document.removeEventListener('mouseup', this._onResizeMouseUp);
     document.removeEventListener('keydown', this._onResizeKeyDown);
+    document.removeEventListener('keyup', this._onResizeKeyUp);
     state.isResizing = false;
     state.handle = null;
+    if (state.startRotation !== undefined) {
+      frame.rotation = state.startRotation === 0 ? undefined : state.startRotation;
+      delete state.startRotation;
+    }
+    delete state.lineAnchorPoint;
     this._clearSpanInline(frame);
     this._applySpanContentPreview(frame, state.spanStartOverride);
     this._manager._endLayoutResize();
@@ -3294,6 +3342,72 @@ export class LayoutEditController {
     };
   }
 
+  private _onResizeKeyUp = (event: KeyboardEvent): void => {
+    const frame = this._activeResizeFrame;
+    if (!frame) return;
+    const state = this._resizeStates.get(frame);
+    if (!state || !state.isResizing) return;
+    if (event.key === 'Shift' && state.handle && isLineEndpointHandle(state.handle) && frame.shape === 'line' && state.lineAnchorPoint && state.moved) {
+      state.shiftKey = false;
+      this._applyLineEndpointResize(frame, state, state.lastClientX, state.lastClientY);
+    }
+  };
+
+  /**
+   * 직선(`shape === 'line'`)의 start/end 끝점 드래그를 계산해 프레임에 즉시 반영한다.
+   */
+  private _applyLineEndpointResize(
+    frame: LayoutFrameElement,
+    state: FrameResizeState,
+    clientX: number,
+    clientY: number,
+  ): { left: number; top: number; width: number; height: number } {
+    const parent = frame.parentElement as (LayoutPageElement | LayoutFrameElement | LayoutTableCellElement | null);
+    const padLeft = parent instanceof LayoutFrameElement ? (parent.paddingLeft ?? 0) : 0;
+    const padTop = parent instanceof LayoutFrameElement ? (parent.paddingTop ?? 0) : 0;
+    const pointerMm = parent
+      ? screenPointToContainerMm(
+          parent,
+          clientX,
+          clientY,
+          (px) => this._manager.screenPxToMm(px),
+          padLeft,
+          padTop,
+        )
+      : { left: 0, top: 0 };
+    const resolved = resolveLineStyle(frame.lineStyle);
+    const ctx = this._getSnapContext(frame);
+    const result = computeLineEndpointGeometry({
+      handle: state.handle as 'start' | 'end',
+      anchorPoint: state.lineAnchorPoint!,
+      pointerPoint: { x: pointerMm.left, y: pointerMm.top },
+      strokeWidthMm: resolved.strokeWidth,
+      shiftKey: state.shiftKey,
+      snapEnabled: this._manager.snapEnabled,
+      thresholdMm: this._manager.screenPxToMm(SNAP_THRESHOLD_PX),
+      ...(ctx ? {
+        snapPoint: (pt: LinePointMm, th: number) => {
+          const snapped = snapAbsoluteInsertStart(pt, ctx.candidates, th, ctx.parentOffsetInPage);
+          return { x: snapped.x, y: snapped.y, guides: snapped.activeGuides };
+        },
+      } : {}),
+    });
+
+    frame.left = result.left;
+    frame.top = result.top;
+    frame.width = result.width;
+    frame.height = result.height;
+    frame.rotation = result.rotation === 0 ? undefined : result.rotation;
+    ctx?.pageEl?.setSmartGuides(result.guides);
+
+    return {
+      left: result.left,
+      top: result.top,
+      width: result.width,
+      height: result.height,
+    };
+  }
+
   private _snapAbsoluteResizeForFrame(
     frame: LayoutFrameElement,
     handle: 'top' | 'bottom' | 'left' | 'right' | 'nw' | 'ne' | 'sw' | 'se',
@@ -3314,7 +3428,7 @@ export class LayoutEditController {
     if (!ctx) return { ...currentRect, guides: null };
 
     const rotation = frame.rotation ?? 0;
-    if (rotation !== 0 && frame.engine) {
+    if (rotation !== 0 && frame.engine && !isLineEndpointHandle(handle)) {
       const snappedRotated = snapRotatedAbsoluteResize(
         handle,
         rotation,
@@ -3417,7 +3531,7 @@ export class LayoutEditController {
     const thresholdMm = manager.screenPxToMm(SNAP_THRESHOLD_PX);
     const result = computeResizeGeometry({
       position: frame.position,
-      handle,
+      handle: handle as ResizeHandle,
       startRect: { left: sLeft, top: sTop, width: sWidth, height: sHeight },
       deltaMmX,
       deltaMmY,
@@ -4520,6 +4634,7 @@ export class LayoutEditController {
    * @throws 없음
    */
   private _isFrameHostCandidate(el: LayoutFrameElement, rootFrame: LayoutFrameElement | null): boolean {
+    if (el.shape === 'line') return false;
     if (el.lock) return false;
     if (el.visible === false) return false;
     if (el.items.some(item => item.type !== 'frame')) return false;
@@ -5478,10 +5593,10 @@ export class LayoutEditController {
    * @param _frame - frame 요소 (현재 사용되지 않음)
    * @returns 핸들 방향. 없으면 `null`
    */
-  private _getResizeHandle(event: MouseEvent, _frame: LayoutFrameElement): 'top' | 'bottom' | 'left' | 'right' | 'nw' | 'ne' | 'sw' | 'se' | null {
+  private _getResizeHandle(event: MouseEvent, _frame: LayoutFrameElement): AnyResizeHandle | null {
     for (const el of event.composedPath()) {
       if (el instanceof HTMLElement && el.classList.contains('resize-handle')) {
-        return (el.getAttribute('data-handle') as 'top' | 'bottom' | 'left' | 'right' | 'nw' | 'ne' | 'sw' | 'se') ?? null;
+        return (el.getAttribute('data-handle') as AnyResizeHandle) ?? null;
       }
     }
     return null;

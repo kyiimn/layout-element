@@ -1,10 +1,10 @@
-import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_FRAME_BORDER, Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_PORT, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT, Z_INDEX_LOCKUP_BOX, DEFAULT_PPM } from "@/constants";
+import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_FRAME_BORDER, Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_PORT, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT, Z_INDEX_LOCKUP_BOX, DEFAULT_PPM, LINE_DOM_HIT_STROKE_MIN_PX, LINE_MIN_FRAME_HEIGHT_MM } from "@/constants";
 import { ColorRegistry } from "@/resource";
-import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameRole, CrossPageDescriptor, ResolvedCornerRadii } from "@/types";
+import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameLineStyle, FrameRole, CrossPageDescriptor, ResolvedCornerRadii } from "@/types";
 import type { PrimaryFlowKind } from "@/types/layout/master-page.type";
 import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
-import { checkTextWrapMm, normalizeBorderRadius, toCssBorderRadiusMm, hasNonZeroCornerRadius, resolveEffectiveCornerRadii, normalizeFrameShape } from "@/engine";
+import { checkTextWrapMm, normalizeBorderRadius, toCssBorderRadiusMm, hasNonZeroCornerRadius, resolveEffectiveCornerRadii, normalizeFrameShape, normalizeLineStyle, resolveLineStyle, computeLineDashArray, computeDoubleLineMetrics, computeArrowheadGeometry, computeTrimmedLineSegmentMm } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutPageElement } from "./page.element";
 import { LayoutImageElement } from "./image.element";
@@ -70,8 +70,11 @@ export class LayoutFrameElement extends HTMLElement {
    * `normalizeFrameShape`로 정규화된 값만 저장).
    */
   private _shape: FrameShape | undefined = undefined;
+  private _lineStyle: FrameLineStyle | undefined = undefined;
   /** 타원 오버레이 SVG (배경·테두리·placeholder 외곽선). shape === 'ellipse'일 때만 생성. */
   private _ellipseOverlayEl: SVGSVGElement | null = null;
+  /** 직선 오버레이 SVG (선 본체·화살표·투명 히트 영역). shape === 'line'일 때만 생성. */
+  private _lineOverlayEl: SVGSVGElement | null = null;
   private _borderTopWidth: number = 0;
   private _borderBottomWidth: number = 0;
   private _borderLeftWidth: number = 0;
@@ -252,6 +255,7 @@ export class LayoutFrameElement extends HTMLElement {
         this._refreshThreadPortsState();
         // 선택 상태가 바뀌면 타원 placeholder 외곽선(:not([selected]))도 즉시 갱신한다.
         if (this._shape === 'ellipse') this._renderEllipseOverlay();
+        else if (this._shape === 'line') this._renderLineOverlay();
       } else if (name === 'show-placeholder-borders') {
         // placeholder 외곽선은 CSS 셀렉터가 소비하지만, 타원 placeholder ellipse는
         // SVG 오버레이가 JS로 그리므로 속성 토글 시 재렌더가 필요하다.
@@ -295,7 +299,8 @@ export class LayoutFrameElement extends HTMLElement {
       borderStyle: this._borderStyle,
       borderColor: this._borderColor,
       ...(this._borderRadius !== undefined && { borderRadius: this._borderRadius }),
-      ...(this._shape === 'ellipse' && { shape: 'ellipse' }),
+      ...(this._shape !== undefined && { shape: this._shape }),
+      ...(this._shape === 'line' && this._lineStyle !== undefined && { lineStyle: this._lineStyle }),
       paddingTop: this._paddingTop,
       paddingRight: this._paddingRight,
       paddingBottom: this._paddingBottom,
@@ -561,6 +566,10 @@ export class LayoutFrameElement extends HTMLElement {
       styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="ne"] { top: -4px; right: -4px; cursor: nesw-resize; } }', 17);
       styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="sw"] { bottom: -4px; left: -4px; cursor: nesw-resize; } }', 18);
       styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="se"] { bottom: -4px; right: -4px; cursor: nwse-resize; } }', 19);
+      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="start"] { left: -5px; top: 50%; transform: translateY(-50%); cursor: crosshair; } }', 20);
+      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="end"] { right: -5px; top: 50%; transform: translateY(-50%); cursor: crosshair; } }', 21);
+      styleEl.sheet.insertRule('@media screen { :host([data-line-shape]) { border: none !important; outline: none !important; box-shadow: none !important; } }', 22);
+      styleEl.sheet.insertRule('@media screen { :host([data-line-shape]) .empty-guide { display: none !important; } }', 23);
       styleEl.sheet.insertRule('@media screen { .type-label { position: absolute; top: 0; left: 0; padding: 0px 0px 0px 6px; color: #fff; font-family: "Wanted Sans Variable"; font-size: 12px; line-height: 1.3; pointer-events: auto; user-select: none; cursor: grab; z-index: ' + Z_INDEX_TYPE_LABEL + '; display: none; white-space: nowrap; } }', 20);
       styleEl.sheet.insertRule('@media screen { :host([selected]) .type-label { display: flex; align-items: center; gap: 4px; background: rgba(255, 0, 0, 0.85); cursor: grab; } }', 21);
       styleEl.sheet.insertRule('@media screen { :host([hovered]) .type-label { display: flex; align-items: center; gap: 4px; background: rgba(74, 144, 217, 0.85); cursor: grab; } }', 22);
@@ -698,7 +707,7 @@ export class LayoutFrameElement extends HTMLElement {
         width: styleWidth,
         zIndex: `${this.renderZIndex}`,
         transformOrigin: 'center center',
-        backgroundColor: this._shape === 'ellipse'
+        backgroundColor: this._shape === 'ellipse' || this._shape === 'line'
           ? 'transparent'
           : this._backgroundColor
             ? colorRegistry.getCSSColor(this._backgroundColor) +
@@ -723,7 +732,7 @@ export class LayoutFrameElement extends HTMLElement {
     // :host 바깥으로 돌출되므로 hidden이면 잘린다. 반경이 0이면 빈 문자열로
     // 인라인 스타일이 해제된다 (기존 직각 프레임 스타일 불변).
     // 타원(shape === 'ellipse')에서는 코너 라운딩을 소비하지 않는다 (shape 우선).
-    this.style.borderRadius = this._shape === 'ellipse'
+    this.style.borderRadius = this._shape === 'ellipse' || this._shape === 'line'
       ? ''
       : toCssBorderRadiusMm(this._effectiveCornerRadii());
 
@@ -754,12 +763,24 @@ export class LayoutFrameElement extends HTMLElement {
   }
 
   private _ensureResizeHandles(): void {
-    if (this._resizeHandles.length === 8) return;
+    const isLine = this._shape === 'line';
+    const expectedCount = isLine ? 2 : 8;
+    const expectedFirst = isLine ? 'start' : 'top';
+    if (
+      this._resizeHandles.length === expectedCount &&
+      this._resizeHandles[0]?.getAttribute('data-handle') === expectedFirst
+    ) {
+      return;
+    }
 
     this._resizeHandles = [];
     this._shadowRoot.querySelectorAll('.resize-handle').forEach((h) => h.remove());
 
-    for (const dir of ['top', 'bottom', 'left', 'right', 'nw', 'ne', 'sw', 'se'] as const) {
+    const dirs = isLine
+      ? (['start', 'end'] as const)
+      : (['top', 'bottom', 'left', 'right', 'nw', 'ne', 'sw', 'se'] as const);
+
+    for (const dir of dirs) {
       const handle = document.createElement('div');
       handle.classList.add('resize-handle');
       handle.setAttribute('data-handle', dir);
@@ -894,11 +915,12 @@ export class LayoutFrameElement extends HTMLElement {
     // 체인 합이므로 absTransform에서 산출한다. 회전 0이면 인라인 커서를 지운다.
     const rot = hostRotationDeg(this._engine?.absTransform);
     for (const handle of this._resizeHandles) {
-      if (rot === 0) {
+      const dir = handle.getAttribute('data-handle') ?? '';
+      if (rot === 0 || dir === 'start' || dir === 'end') {
         handle.style.cursor = '';
         continue;
       }
-      handle.style.cursor = this._rotatedCursor(handle.getAttribute('data-handle') ?? '', rot);
+      handle.style.cursor = this._rotatedCursor(dir, rot);
     }
   }
 
@@ -1054,6 +1076,159 @@ export class LayoutFrameElement extends HTMLElement {
   }
 
   /**
+   * 직선(`shape === 'line'`) 단일 SVG 오버레이를 생성·갱신한다.
+   * 엔진 순수 함수(`line-geometry.ts`)가 산출한 mm 좌표를 viewBox에 직접 삽입해
+   * DOM과 PDF 출력을 100% 일치시킨다.
+   */
+  private _renderLineOverlay(): void {
+    if (!this.isConnected || !this.parentModel) return;
+    if (this._shape !== 'line') return;
+
+    const ppm = this._getPpm();
+    if (ppm <= 0) return;
+
+    this.removeAttribute('border');
+    for (const dir of ['top', 'bottom', 'left', 'right'] as const) {
+      if (this._borderEls[dir]) {
+        this._borderEls[dir]!.remove();
+        this._borderEls[dir] = null;
+      }
+    }
+
+    const wMm = this.absWidth;
+    const hMm = this.absHeight;
+    if (wMm <= 0 || hMm <= 0) {
+      if (this._lineOverlayEl) {
+        this._lineOverlayEl.remove();
+        this._lineOverlayEl = null;
+      }
+      return;
+    }
+
+    const colorRegistry = ColorRegistry.getInstance();
+    const resolved = resolveLineStyle(this._lineStyle);
+    const cssColor = colorRegistry.getCSSColor(resolved.strokeColor);
+    const cy = hMm / 2;
+
+    if (this._lineOverlayEl) {
+      this._lineOverlayEl.remove();
+      this._lineOverlayEl = null;
+    }
+
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('data-line-overlay', '');
+    svg.setAttribute('viewBox', `0 0 ${wMm} ${hMm}`);
+    Object.assign(svg.style, {
+      position: 'absolute',
+      left: '0',
+      top: '0',
+      width: '100%',
+      height: '100%',
+      overflow: 'visible',
+      pointerEvents: 'none',
+      zIndex: String(Z_INDEX_FRAME_BORDER),
+    });
+
+    // 1. 넓은 투명 히트 영역 (<line> stroke만 클릭 가능)
+    const hitStrokeMm = Math.max(resolved.strokeWidth, LINE_DOM_HIT_STROKE_MIN_PX / ppm);
+    const hitLine = document.createElementNS(SVG_NS, 'line');
+    hitLine.setAttribute('x1', '0');
+    hitLine.setAttribute('y1', String(cy));
+    hitLine.setAttribute('x2', String(wMm));
+    hitLine.setAttribute('y2', String(cy));
+    hitLine.setAttribute('stroke', 'transparent');
+    hitLine.setAttribute('stroke-width', String(hitStrokeMm));
+    hitLine.style.pointerEvents = 'stroke';
+    hitLine.style.cursor = 'move';
+    svg.appendChild(hitLine);
+
+    // 2. 양 끝 화살표 기하 & 선 본체 트리밍
+    const startPrim = computeArrowheadGeometry(resolved.startArrow, resolved.strokeWidth, resolved.arrowScale, 0, cy, -1);
+    const endPrim = computeArrowheadGeometry(resolved.endArrow, resolved.strokeWidth, resolved.arrowScale, wMm, cy, 1);
+    const seg = computeTrimmedLineSegmentMm(wMm, startPrim?.trimMm ?? 0, endPrim?.trimMm ?? 0);
+
+    // 3. 선 본체 스트로크
+    if (seg !== null) {
+      if (resolved.strokeStyle === 'double') {
+        const { bandWidth, offset } = computeDoubleLineMetrics(resolved.strokeWidth);
+        for (const dy of [-offset, offset]) {
+          const lineEl = document.createElementNS(SVG_NS, 'line');
+          lineEl.setAttribute('x1', String(seg.x1));
+          lineEl.setAttribute('y1', String(cy + dy));
+          lineEl.setAttribute('x2', String(seg.x2));
+          lineEl.setAttribute('y2', String(cy + dy));
+          lineEl.setAttribute('stroke', cssColor);
+          lineEl.setAttribute('stroke-width', String(bandWidth));
+          lineEl.setAttribute('stroke-linecap', resolved.lineCap);
+          svg.appendChild(lineEl);
+        }
+      } else {
+        const lineEl = document.createElementNS(SVG_NS, 'line');
+        lineEl.setAttribute('x1', String(seg.x1));
+        lineEl.setAttribute('y1', String(cy));
+        lineEl.setAttribute('x2', String(seg.x2));
+        lineEl.setAttribute('y2', String(cy));
+        lineEl.setAttribute('stroke', cssColor);
+        lineEl.setAttribute('stroke-width', String(resolved.strokeWidth));
+        lineEl.setAttribute('stroke-linecap', resolved.lineCap);
+        const dash = computeLineDashArray(resolved.strokeStyle, resolved.strokeWidth, resolved.lineCap);
+        if (dash.length > 0) {
+          lineEl.setAttribute('stroke-dasharray', dash.join(' '));
+        }
+        svg.appendChild(lineEl);
+      }
+    }
+
+    // 4. 화살표 프리미티브
+    for (const prim of [startPrim, endPrim]) {
+      if (!prim) continue;
+      if (prim.kind === 'polygon') {
+        const poly = document.createElementNS(SVG_NS, 'polygon');
+        poly.setAttribute('points', prim.points.map((p) => `${p.x},${p.y}`).join(' '));
+        poly.setAttribute('fill', cssColor);
+        poly.setAttribute('stroke', 'none');
+        svg.appendChild(poly);
+      } else if (prim.kind === 'polyline') {
+        const pl = document.createElementNS(SVG_NS, 'polyline');
+        pl.setAttribute('points', prim.points.map((p) => `${p.x},${p.y}`).join(' '));
+        pl.setAttribute('fill', 'none');
+        pl.setAttribute('stroke', cssColor);
+        pl.setAttribute('stroke-width', String(prim.strokeWidthMm));
+        pl.setAttribute('stroke-linecap', prim.lineCap);
+        pl.setAttribute('stroke-linejoin', 'round');
+        svg.appendChild(pl);
+      } else if (prim.kind === 'circle') {
+        const c = document.createElementNS(SVG_NS, 'circle');
+        c.setAttribute('cx', String(prim.cx));
+        c.setAttribute('cy', String(prim.cy));
+        c.setAttribute('r', String(prim.r));
+        c.setAttribute('fill', prim.filled ? cssColor : 'none');
+        c.setAttribute('stroke', prim.filled ? 'none' : cssColor);
+        c.setAttribute('stroke-width', prim.filled ? '0' : String(prim.strokeWidthMm));
+        svg.appendChild(c);
+      }
+    }
+
+    // 5. 선택 시 중심 가이드선
+    if (this.hasAttribute('selected')) {
+      const guide = document.createElementNS(SVG_NS, 'line');
+      guide.setAttribute('data-line-selection-guide', '');
+      guide.setAttribute('x1', '0');
+      guide.setAttribute('y1', String(cy));
+      guide.setAttribute('x2', String(wMm));
+      guide.setAttribute('y2', String(cy));
+      guide.setAttribute('stroke', '#1a73e8');
+      guide.setAttribute('stroke-width', String(1 / ppm));
+      guide.setAttribute('opacity', '0.6');
+      svg.appendChild(guide);
+    }
+
+    this._shadowRoot.insertBefore(svg, this._shadowRoot.firstChild);
+    this._lineOverlayEl = svg;
+  }
+
+  /**
    * 테두리 DOM 생성·갱신: `borderColor`가 설정된 경우 상/하/좌/우 테두리 요소를
    * 생성하거나 기존 요소를 갱신한다. `borderColor`가 없으면 모든 테두리 요소를 제거한다.
    *
@@ -1071,8 +1246,34 @@ export class LayoutFrameElement extends HTMLElement {
 
     // 타원 경계 — 단일 SVG 오버레이(배경·테두리·placeholder)로 렌더링한다.
     if (this._shape === 'ellipse') {
+      this.removeAttribute('data-line-shape');
+      if (this._lineOverlayEl) {
+        this._lineOverlayEl.remove();
+        this._lineOverlayEl = null;
+      }
       this._renderEllipseOverlay();
       return;
+    }
+
+    // 직선 경계 — 단일 SVG 오버레이(선 본체·화살표·히트 영역)로 렌더링한다.
+    if (this._shape === 'line') {
+      this.setAttribute('data-line-shape', '');
+      if (this._ellipseOverlayEl) {
+        this._ellipseOverlayEl.remove();
+        this._ellipseOverlayEl = null;
+      }
+      if (this._roundedBorderEl) {
+        this._roundedBorderEl.remove();
+        this._roundedBorderEl = null;
+      }
+      this._renderLineOverlay();
+      return;
+    }
+
+    this.removeAttribute('data-line-shape');
+    if (this._lineOverlayEl) {
+      this._lineOverlayEl.remove();
+      this._lineOverlayEl = null;
     }
 
     // 사각형 복귀 시 타원 오버레이 잔여물을 제거한다.
@@ -1452,6 +1653,8 @@ export class LayoutFrameElement extends HTMLElement {
       this._borderRadius = normalizeBorderRadius(data.borderRadius);
       // shape도 full-replacement — 키 부재/'rect' 모두 사각형으로 정규화한다.
       this._shape = normalizeFrameShape(data.shape);
+      this._lineStyle = this._shape === 'line' ? normalizeLineStyle(data.lineStyle) : undefined;
+      this._ensureResizeHandles();
       if (data.paddingTop !== undefined) this._paddingTop = data.paddingTop;
       if (data.paddingBottom !== undefined) this._paddingBottom = data.paddingBottom;
       if (data.paddingLeft !== undefined) this._paddingLeft = data.paddingLeft;
@@ -1866,6 +2069,10 @@ export class LayoutFrameElement extends HTMLElement {
     if (this._shape === normalized) return;
     const oldValue = this._shape;
     this._shape = normalized;
+    if (normalized !== 'line') {
+      this._lineStyle = undefined;
+    }
+    this._ensureResizeHandles();
     this._syncEngineFrameData();
     this.layout();
     for (const item of this.items) {
@@ -1880,6 +2087,35 @@ export class LayoutFrameElement extends HTMLElement {
     this.editManager?._dispatchFramePropertyChange({
       frame: this,
       property: 'shape',
+      oldValue,
+      newValue: normalized,
+    });
+  }
+
+  /** 직선(`shape === 'line'`) 전용 스타일. */
+  get lineStyle(): FrameLineStyle | undefined {
+    return this._lineStyle;
+  }
+
+  set lineStyle(v: FrameLineStyle | undefined) {
+    const normalized = this._shape === 'line' ? normalizeLineStyle(v) : undefined;
+    if (JSON.stringify(this._lineStyle) === JSON.stringify(normalized)) return;
+    const oldValue = this._lineStyle;
+    this._lineStyle = normalized;
+    if (this._shape === 'line') {
+      const resolved = resolveLineStyle(normalized);
+      const newHeight = Math.max(LINE_MIN_FRAME_HEIGHT_MM, Math.round(resolved.strokeWidth * 1000) / 1000);
+      const oldHeight = this._height;
+      if (this._position === 'absolute' && Math.abs(newHeight - oldHeight) > 1e-4) {
+        this._top = Math.round((this._top + (oldHeight - newHeight) / 2) * 100) / 100;
+        this._height = newHeight;
+      }
+    }
+    this._syncEngineFrameData();
+    this.layout();
+    this.editManager?._dispatchFramePropertyChange({
+      frame: this,
+      property: 'lineStyle',
       oldValue,
       newValue: normalized,
     });
@@ -1965,7 +2201,8 @@ export class LayoutFrameElement extends HTMLElement {
       borderStyle: this._borderStyle,
       borderColor: this._borderColor,
       ...(this._borderRadius !== undefined && { borderRadius: this._borderRadius }),
-      ...(this._shape === 'ellipse' && { shape: 'ellipse' }),
+      ...(this._shape !== undefined && { shape: this._shape }),
+      ...(this._shape === 'line' && this._lineStyle !== undefined && { lineStyle: this._lineStyle }),
       paddingTop: this._paddingTop,
       paddingRight: this._paddingRight,
       paddingBottom: this._paddingBottom,
@@ -2014,7 +2251,8 @@ export class LayoutFrameElement extends HTMLElement {
       borderStyle: this.borderStyle,
       borderColor: this.borderColor,
       ...(this._borderRadius !== undefined && { borderRadius: this._borderRadius }),
-      ...(this._shape === 'ellipse' && { shape: 'ellipse' }),
+      ...(this._shape !== undefined && { shape: this._shape }),
+      ...(this._shape === 'line' && this._lineStyle !== undefined && { lineStyle: this._lineStyle }),
       paddingTop: this.paddingTop,
       paddingRight: this.paddingRight,
       paddingBottom: this.paddingBottom,

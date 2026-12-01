@@ -46,11 +46,86 @@ export type FrameBorderRadius =
  * 프레임 외곽 경계 형태.
  * - `'rect'` (기본값, 생략): 사각형 — 기존 동작 (borderRadius로 코너 둥글기)
  * - `'ellipse'`: 프레임 크기에 내접하는 타원 (정사각형이면 원)
+ * - `'line'`: 프레임 수평 중심선 `(0, H/2) → (W, H/2)`을 따라 그리는 독립 직선 (회전으로 각도 표현)
  *
  * **omit-when-undefined 직렬화 계약**: `'rect'`/생략은 키를 방출하지 않는다.
  * `shape === 'ellipse'`이면 borderRadius(코너 둥글기)는 소비되지 않는다(데이터 보존).
  */
-export type FrameShape = 'rect' | 'ellipse';
+export type FrameShape = 'rect' | 'ellipse' | 'line';
+
+/**
+ * 직선 선 모양.
+ * - `'solid'`: 실선 (기본값)
+ * - `'dotted'`: 점선
+ * - `'dashed'`: 파선
+ * - `'dash-dot'`: 일점쇄선 (긴 선 - 짧은 점 교대)
+ * - `'double'`: 이중선 (2개의 평행 실선)
+ */
+export type LineStrokeStyle = 'solid' | 'dotted' | 'dashed' | 'dash-dot' | 'double';
+
+/**
+ * 직선 끝 처리 (SVG `stroke-linecap` / PDF `LineCapStyle` 1:1 대응).
+ * - `'butt'`: 선 끝에서 정확히 절단 (기본값)
+ * - `'round'`: 반원 캡 (두께/2 돌출)
+ * - `'square'`: 사각 캡 (두께/2 돌출)
+ */
+export type LineCap = 'butt' | 'round' | 'square';
+
+/**
+ * 직선 시작/끝 화살표 모양 (InDesign 표준 8종).
+ * - `'none'`: 없음 (기본값)
+ * - `'triangle'`: 채운 삼각형
+ * - `'triangle-open'`: 열린 V형 화살표 (선 스트로크)
+ * - `'stealth'`: 오목한 뒷면의 스텔스 화살표 (채움)
+ * - `'circle'`: 채운 원
+ * - `'circle-open'`: 빈 원 (테두리만 스트로크)
+ * - `'diamond'`: 채운 마름모
+ * - `'bar'`: 선에 수직인 막대
+ */
+export type LineArrowhead =
+  | 'none'
+  | 'triangle'
+  | 'triangle-open'
+  | 'stealth'
+  | 'circle'
+  | 'circle-open'
+  | 'diamond'
+  | 'bar';
+
+/**
+ * 직선(`shape === 'line'`) 전용 스타일 속성.
+ *
+ * **omit-when-undefined 직렬화 계약**:
+ * - `shape !== 'line'`인 프레임에는 방출하지 않는다.
+ * - 각 선택 필드는 기본값과 동일하면 정규화 시 생략된다(모두 기본값이면 키 생략 → `resolveLineStyle`이 기본값 복원).
+ */
+export type FrameLineStyle = {
+  /** 선 굵기 (mm, 기본값 0.3, 범위 0.05~50) */
+  strokeWidth?: number;
+  /** 선 색상 (`ColorRegistry` CMYK 키, 기본값 `'black'`) */
+  strokeColor?: string;
+  /** 선 모양 (기본값 `'solid'`) */
+  strokeStyle?: LineStrokeStyle;
+  /** 선 끝 처리 (기본값 `'butt'`) */
+  lineCap?: LineCap;
+  /** 시작점(P1) 화살표 모양 (기본값 `'none'`) */
+  startArrow?: LineArrowhead;
+  /** 끝점(P2) 화살표 모양 (기본값 `'none'`) */
+  endArrow?: LineArrowhead;
+  /** 화살표 크기 배율 (기본값 1.0, 범위 0.5~3.0) */
+  arrowScale?: number;
+};
+
+/** 모든 선택 필드가 기본값으로 해석된 직선 스타일 (엔진·DOM·PDF 소비용). */
+export type ResolvedLineStyle = {
+  strokeWidth: number;
+  strokeColor: string;
+  strokeStyle: LineStrokeStyle;
+  lineCap: LineCap;
+  startArrow: LineArrowhead;
+  endArrow: LineArrowhead;
+  arrowScale: number;
+};
 
 /**
  * 네 모서리가 모두 숫자로 해석된 모서리 반경 (단위: mm).
@@ -241,6 +316,14 @@ export type FrameData = {
    * 회피가 모두 타원 경계를 따른다. `borderRadius`는 무시된다(데이터 보존).
    */
   shape?: FrameShape;
+
+  /**
+   * 직선(`shape === 'line'`) 전용 스타일.
+   *
+   * **omit-when-undefined**: `shape !== 'line'`이면 정규화 시 키를 소거해
+   * 기존 CTS/사각/타원 문서 JSON과 바이트 동일성을 유지한다.
+   */
+  lineStyle?: FrameLineStyle;
 
   /** 내부 상단 여백 */
   paddingTop?: number;

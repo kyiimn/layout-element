@@ -116,7 +116,7 @@ controller.isDragging;  // boolean
 import type { InsertMode } from 'layout-element';
 
 interface InsertMode {
-  type: 'frame' | 'text' | 'text-frame' | 'image' | 'table';
+  type: 'frame' | 'text' | 'text-frame' | 'image' | 'table' | 'line';
   position: 'absolute' | 'static';
   tableRows?: number;       // type === 'table'일 때만 사용 (기본값 3)
   tableCols?: number;       // type === 'table'일 때만 사용 (기본값 3)
@@ -126,7 +126,7 @@ interface InsertMode {
 
 | 필드 | 타입 | 설명 |
 |------|------|------|
-| `type` | `'frame' \| 'text' \| 'text-frame' \| 'image' \| 'table'` | 삽입할 요소의 종류 |
+| `type` | `'frame' \| 'text' \| 'text-frame' \| 'image' \| 'table' \| 'line'` | 삽입할 요소의 종류 |
 | `position` | `'absolute' \| 'static'` | 새 요소의 배치 모드 |
 | `tableRows` | `number` | 테이블 행 수 (`type === 'table'`일 때만, 기본값 3) |
 | `tableCols` | `number` | 테이블 열 수 (`type === 'table'`일 때만, 기본값 3) |
@@ -137,12 +137,13 @@ interface InsertMode {
 ### 3.2 `InsertType`
 
 ```typescript
-export type InsertType = 'frame' | 'text' | 'text-frame' | 'image' | 'table';
+export type InsertType = 'frame' | 'text' | 'text-frame' | 'image' | 'table' | 'line';
 ```
 
 삽입할 요소의 타입.
 
 - `'frame'`: 빈 프레임 컨테이너
+- `'line'`: 독립 직선 요소 (`shape: 'line'`, `position: 'absolute'` 강제). 풀-뷰포트 SVG 직선 프리뷰, 드래그 중 **Shift 키 45°(수평/수직/대각선) 각도 제약**(`keydown`/`keyup` 실시간 반영), 스마트 가이드 스냅(수평/수직 1D 축 스냅·대각선 미스냅), 0-폭/0-높이 수직·수평선 허용(`LINE_MIN_LENGTH_MM` 이상) 지원. `shape === 'line'` 프레임은 다른 요소 삽입 시 컨테이너 후보에서 제외된다.
 - `'text'`: 텍스트 (내부적으로 textFrame로 변환됨)
 - `'text-frame'`: 단락
 - `'image'`: 이미지

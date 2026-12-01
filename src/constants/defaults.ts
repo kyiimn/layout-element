@@ -1,4 +1,42 @@
 export const DEFAULT_BORDER_STYLE = 'solid';
+
+/** 선 기본 두께 (mm) */
+export const DEFAULT_LINE_STROKE_WIDTH_MM = 0.3;
+
+/** 선 기본 색상 (ColorRegistry CMYK 키) */
+export const DEFAULT_LINE_STROKE_COLOR = 'black';
+
+/** 선 기본 모양 */
+export const DEFAULT_LINE_STROKE_STYLE = 'solid' as const;
+
+/** 선 기본 끝 처리 */
+export const DEFAULT_LINE_CAP = 'butt' as const;
+
+/** 선 기본 화살표 모양 */
+export const DEFAULT_LINE_ARROWHEAD = 'none' as const;
+
+/** 선 기본 화살표 크기 배율 */
+export const DEFAULT_LINE_ARROW_SCALE = 1;
+
+/** 선 화살표 크기 배율 최소/최대 */
+export const MIN_LINE_ARROW_SCALE = 0.5;
+export const MAX_LINE_ARROW_SCALE = 3;
+
+/** 선 최소/최대 두께 (mm) */
+export const MIN_LINE_STROKE_WIDTH_MM = 0.05;
+export const MAX_LINE_STROKE_WIDTH_MM = 50;
+
+/** 선 최소 길이 (mm) */
+export const LINE_MIN_LENGTH_MM = 0.5;
+
+/** 선 프레임 최소 높이 (mm) — AABB/클램프 0-높이 방지 */
+export const LINE_MIN_FRAME_HEIGHT_MM = 0.1;
+
+/** Shift 선 그리기/편집 각도 스냅 증분 (deg) */
+export const LINE_SHIFT_ANGLE_STEP_DEG = 45;
+
+/** DOM 선 클릭/드래그 투명 히트 영역 최소 두께 (px) */
+export const LINE_DOM_HIT_STROKE_MIN_PX = 12;
 export const DEFAULT_FONT_SIZE = 4;
 export const DEFAULT_FONT_STYLE = 'normal';
 export const DEFAULT_FONT_WEIGHT = 400;
