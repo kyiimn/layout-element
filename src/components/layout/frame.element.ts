@@ -1,10 +1,10 @@
 import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_FRAME_BORDER, Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_PORT, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT, Z_INDEX_LOCKUP_BOX, DEFAULT_PPM } from "@/constants";
 import { ColorRegistry } from "@/resource";
-import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameBorderRadius, FrameRole, CrossPageDescriptor, ResolvedCornerRadii } from "@/types";
+import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameRole, CrossPageDescriptor, ResolvedCornerRadii } from "@/types";
 import type { PrimaryFlowKind } from "@/types/layout/master-page.type";
 import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
-import { checkTextWrapMm, normalizeBorderRadius, toCssBorderRadiusMm, hasNonZeroCornerRadius, resolveEffectiveCornerRadii } from "@/engine";
+import { checkTextWrapMm, normalizeBorderRadius, toCssBorderRadiusMm, hasNonZeroCornerRadius, resolveEffectiveCornerRadii, normalizeFrameShape } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutPageElement } from "./page.element";
 import { LayoutImageElement } from "./image.element";
@@ -65,6 +65,13 @@ export class LayoutFrameElement extends HTMLElement {
    * `normalizeBorderRadius`로 정규화된 값만 저장).
    */
   private _borderRadius: FrameBorderRadius | undefined = undefined;
+  /**
+   * 프레임 외곽 경계 형태. `undefined` = 사각형 (omit-when-undefined —
+   * `normalizeFrameShape`로 정규화된 값만 저장).
+   */
+  private _shape: FrameShape | undefined = undefined;
+  /** 타원 오버레이 SVG (배경·테두리·placeholder 외곽선). shape === 'ellipse'일 때만 생성. */
+  private _ellipseOverlayEl: SVGSVGElement | null = null;
   private _borderTopWidth: number = 0;
   private _borderBottomWidth: number = 0;
   private _borderLeftWidth: number = 0;
@@ -223,7 +230,7 @@ export class LayoutFrameElement extends HTMLElement {
   }
 
   static get observedAttributes() {
-    return ['role', 'content-uid', 'group-member', 'priority', 'lock', 'selected'] as const;
+    return ['role', 'content-uid', 'group-member', 'priority', 'lock', 'selected', 'show-placeholder-borders'] as const;
   }
 
   attributeChangedCallback(name: string, _oldVal: string | null, newVal: string | null) {
@@ -243,6 +250,12 @@ export class LayoutFrameElement extends HTMLElement {
         this._lock = newVal !== null;
       } else if (name === 'selected') {
         this._refreshThreadPortsState();
+        // 선택 상태가 바뀌면 타원 placeholder 외곽선(:not([selected]))도 즉시 갱신한다.
+        if (this._shape === 'ellipse') this._renderEllipseOverlay();
+      } else if (name === 'show-placeholder-borders') {
+        // placeholder 외곽선은 CSS 셀렉터가 소비하지만, 타원 placeholder ellipse는
+        // SVG 오버레이가 JS로 그리므로 속성 토글 시 재렌더가 필요하다.
+        if (this._shape === 'ellipse') this._renderEllipseOverlay();
       }
     } finally {
       this._isSyncingAttribute = false;
@@ -282,6 +295,7 @@ export class LayoutFrameElement extends HTMLElement {
       borderStyle: this._borderStyle,
       borderColor: this._borderColor,
       ...(this._borderRadius !== undefined && { borderRadius: this._borderRadius }),
+      ...(this._shape === 'ellipse' && { shape: 'ellipse' }),
       paddingTop: this._paddingTop,
       paddingRight: this._paddingRight,
       paddingBottom: this._paddingBottom,
@@ -684,10 +698,12 @@ export class LayoutFrameElement extends HTMLElement {
         width: styleWidth,
         zIndex: `${this.renderZIndex}`,
         transformOrigin: 'center center',
-        backgroundColor: this._backgroundColor
-          ? colorRegistry.getCSSColor(this._backgroundColor) +
-          colorRegistry.getOpacityHex(this._backgroundOpacity ?? 1)
-          : 'transparent',
+        backgroundColor: this._shape === 'ellipse'
+          ? 'transparent'
+          : this._backgroundColor
+            ? colorRegistry.getCSSColor(this._backgroundColor) +
+            colorRegistry.getOpacityHex(this._backgroundOpacity ?? 1)
+            : 'transparent',
       }
     );
 
@@ -706,14 +722,18 @@ export class LayoutFrameElement extends HTMLElement {
     // overflow는 건드리지 않는다: 리사이즈 핸들(-4px)·스레드 포트(-5px)가
     // :host 바깥으로 돌출되므로 hidden이면 잘린다. 반경이 0이면 빈 문자열로
     // 인라인 스타일이 해제된다 (기존 직각 프레임 스타일 불변).
-    this.style.borderRadius = toCssBorderRadiusMm(this._effectiveCornerRadii());
+    // 타원(shape === 'ellipse')에서는 코너 라운딩을 소비하지 않는다 (shape 우선).
+    this.style.borderRadius = this._shape === 'ellipse'
+      ? ''
+      : toCssBorderRadiusMm(this._effectiveCornerRadii());
 
-    // 프레임 크기/패딩/모서리 변경 시 contentCornerRadii가 달라질 수 있으므로
-    // 자식 이미지의 클리핑 반경을 항상 갱신한다 (모서리 해제 시에도 이전
-    // border-radius/overflow: hidden을 지운다).
+    // 프레임 크기/패딩/모서리/타원 변경 시 contentCornerRadii/clipShape가
+    // 달라질 수 있으므로 자식 이미지의 클리핑을 항상 갱신한다 (해제 시에도
+    // 이전 border-radius/clip-path를 지운다).
     for (const item of this.items) {
       if (item instanceof LayoutImageElement) {
         item.refreshParentCornerClip();
+        item.refreshParentShapeClip();
       }
     }
   }
@@ -896,6 +916,144 @@ export class LayoutFrameElement extends HTMLElement {
   }
 
   /**
+   * 타원 프레임의 배경·테두리·placeholder 외곽선을 단일 SVG 오버레이로 렌더링한다.
+   *
+   * CSS `clip-path`를 `:host`에 직접 걸지 않는다 — 리사이즈 핸들(-4px)·스레드
+   * 포트(-5px)가 `:host` 바깥으로 돌출되므로 클리핑되면 안 된다. 대신 slot 앞에
+   * SVG를 배치해 slotted 콘텐츠 아래에 페인트한다.
+   *
+   * 테두리는 **균일 두께 단일 스트로크**(§2.3 스펙): 4면 두께 최댓값을 쓰고,
+   * 외곽에서 t/2 내측 축소 타원을 중심선으로 스트로크한다. dash 계수는 PDF
+   * `getDash`와 동일(`dashed [3t, 1.5t]` / `dotted [t, t]`) — 시각 패리티 계약.
+   *
+   * @throws 없음
+   */
+  private _renderEllipseOverlay(): void {
+    const ppm = this._getPpm();
+    const colorRegistry = ColorRegistry.getInstance();
+
+    // 사각형/둥근 경로에서 전환 시 기존 테두리 DOM 잔여물을 제거한다(이중 렌더 방지).
+    for (const dir of ['top', 'bottom', 'left', 'right'] as const) {
+      if (this._borderEls[dir]) {
+        this._borderEls[dir]!.remove();
+        this._borderEls[dir] = null;
+      }
+    }
+    if (this._roundedBorderEl) {
+      this._roundedBorderEl.remove();
+      this._roundedBorderEl = null;
+    }
+
+    if (this._ellipseOverlayEl) {
+      this._ellipseOverlayEl.remove();
+      this._ellipseOverlayEl = null;
+    }
+
+    const strokeMm = this._engine
+      ? this._engine.effectiveEllipseStrokeWidthMm
+      : Math.max(
+          this.borderTopWidth,
+          this.borderRightWidth,
+          this.borderBottomWidth,
+          this.borderLeftWidth,
+          0,
+        );
+    const hasBorder = !!this.borderColor && strokeMm > 0;
+    const hasBackground = !!this._backgroundColor;
+
+    // `border` 속성은 placeholder 외곽선 CSS(`:not([border])`)의 입력 계약이다 —
+    // rect/rounded 경로와 동일하게 타원에서도 유지해, 타원 프레임에 직사각형
+    // placeholder 외곽선이 이중으로 그려지지 않게 한다.
+    if (hasBorder) {
+      this.setAttribute('border', '');
+    } else {
+      this.removeAttribute('border');
+    }
+
+    // placeholder 외곽선 — CSS 직사각 placeholder(:not([border])·:not([td-static])
+    // ·:not([hovered])·:not([reparent-target])·:not([selected]))와 동일한 가드 조건.
+    const hasPlaceholder = this.hasAttribute('show-placeholder-borders')
+      && !this.hasAttribute('border')
+      && !this.hasAttribute('td-static')
+      && !this.hasAttribute('hovered')
+      && !this.hasAttribute('reparent-target')
+      && !this.hasAttribute('selected');
+
+    if (!hasBorder && !hasBackground && !hasPlaceholder) return;
+
+    const Wpx = this.absWidth * ppm;
+    const Hpx = this.absHeight * ppm;
+    const cx = Wpx / 2;
+    const cy = Hpx / 2;
+    const ns = 'http://www.w3.org/2000/svg';
+
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('data-ellipse-overlay', '');
+    svg.style.position = 'absolute';
+    svg.style.inset = '0';
+    svg.style.width = '100%';
+    svg.style.height = '100%';
+    svg.style.pointerEvents = 'none';
+    svg.style.overflow = 'visible';
+    svg.style.zIndex = String(Z_INDEX_FRAME_BORDER);
+
+    const makeEllipse = (rx: number, ry: number): SVGEllipseElement => {
+      const el = document.createElementNS(ns, 'ellipse');
+      el.setAttribute('cx', String(cx));
+      el.setAttribute('cy', String(cy));
+      el.setAttribute('rx', String(rx));
+      el.setAttribute('ry', String(ry));
+      return el;
+    };
+
+    // 배경 — 외곽 타원 전체 (색상 + 투명도 hex8)
+    if (hasBackground) {
+      const bg = makeEllipse(cx, cy);
+      bg.setAttribute(
+        'fill',
+        colorRegistry.getCSSColor(this._backgroundColor!) +
+        colorRegistry.getOpacityHex(this._backgroundOpacity ?? 1),
+      );
+      svg.appendChild(bg);
+    }
+
+    // 테두리 — 중심선 타원 (외곽에서 t/2 내측 축소)
+    if (hasBorder) {
+      const tpx = Math.ceil(strokeMm * ppm);
+      const rx = cx - tpx / 2;
+      const ry = cy - tpx / 2;
+      if (rx > 0 && ry > 0) {
+        const stroke = makeEllipse(rx, ry);
+        stroke.setAttribute('fill', 'none');
+        stroke.setAttribute('stroke', colorRegistry.getCSSColor(this.borderColor!));
+        stroke.setAttribute('stroke-width', String(tpx));
+        stroke.setAttribute('stroke-linecap', 'butt');
+        const style = this.borderStyle || DEFAULT_BORDER_STYLE;
+        if (style === 'dashed') {
+          stroke.setAttribute('stroke-dasharray', `${3 * tpx} ${1.5 * tpx}`);
+        } else if (style === 'dotted') {
+          stroke.setAttribute('stroke-dasharray', `${tpx} ${tpx}`);
+        }
+        svg.appendChild(stroke);
+      }
+    }
+
+    // placeholder 외곽선 — CSS 직사각 placeholder의 타원 상응물
+    if (hasPlaceholder) {
+      const ph = makeEllipse(cx, cy);
+      ph.setAttribute('fill', 'none');
+      ph.setAttribute('stroke', '#aaaaaa');
+      ph.setAttribute('stroke-width', '1');
+      ph.setAttribute('stroke-dasharray', '4 3');
+      svg.appendChild(ph);
+    }
+
+    // slot 앞(가장 앞)에 배치해 slotted 콘텐츠 아래에 페인트한다.
+    this._shadowRoot.insertBefore(svg, this._shadowRoot.firstChild);
+    this._ellipseOverlayEl = svg;
+  }
+
+  /**
    * 테두리 DOM 생성·갱신: `borderColor`가 설정된 경우 상/하/좌/우 테두리 요소를
    * 생성하거나 기존 요소를 갱신한다. `borderColor`가 없으면 모든 테두리 요소를 제거한다.
    *
@@ -910,6 +1068,18 @@ export class LayoutFrameElement extends HTMLElement {
 
     const ppm = this._getPpm();
     const colorRegistry = ColorRegistry.getInstance();
+
+    // 타원 경계 — 단일 SVG 오버레이(배경·테두리·placeholder)로 렌더링한다.
+    if (this._shape === 'ellipse') {
+      this._renderEllipseOverlay();
+      return;
+    }
+
+    // 사각형 복귀 시 타원 오버레이 잔여물을 제거한다.
+    if (this._ellipseOverlayEl) {
+      this._ellipseOverlayEl.remove();
+      this._ellipseOverlayEl = null;
+    }
 
     const effectiveRadii = this._effectiveCornerRadii();
     if (hasNonZeroCornerRadius(effectiveRadii)) {
@@ -1280,6 +1450,8 @@ export class LayoutFrameElement extends HTMLElement {
       // 모서리 둥글기는 full-replacement — 키 부재/0/전 모서리 0 모두 직각으로
       // 정규화한다 (rotation과 동일 계약: data setter는 전체 교체다).
       this._borderRadius = normalizeBorderRadius(data.borderRadius);
+      // shape도 full-replacement — 키 부재/'rect' 모두 사각형으로 정규화한다.
+      this._shape = normalizeFrameShape(data.shape);
       if (data.paddingTop !== undefined) this._paddingTop = data.paddingTop;
       if (data.paddingBottom !== undefined) this._paddingBottom = data.paddingBottom;
       if (data.paddingLeft !== undefined) this._paddingLeft = data.paddingLeft;
@@ -1661,6 +1833,7 @@ export class LayoutFrameElement extends HTMLElement {
     for (const item of this.items) {
       if (item instanceof LayoutImageElement) {
         item.refreshParentCornerClip();
+        item.refreshParentShapeClip();
       } else if (item instanceof LayoutTextFrameElement) {
         item.layout();
       }
@@ -1671,6 +1844,42 @@ export class LayoutFrameElement extends HTMLElement {
     this.editManager?._dispatchFramePropertyChange({
       frame: this,
       property: 'borderRadius',
+      oldValue,
+      newValue: normalized,
+    });
+  }
+
+  /** 프레임 외곽 경계 형태 (mm). `undefined` = 사각형. */
+  get shape(): FrameShape | undefined {
+    return this._shape;
+  }
+
+  /**
+   * 프레임 외곽 경계 형태를 설정한다.
+   *
+   * `normalizeFrameShape`로 정규화(`'rect'`/undefined → 사각형)해 data
+   * round-trip byte-identity를 유지한다. 변경 시 엔진 동기화 + `layout()`으로
+   * 타원 SVG 오버레이·자식 클리핑을 갱신하고 `framePropertyChange`를 발화한다.
+   */
+  set shape(v: FrameShape | undefined) {
+    const normalized = normalizeFrameShape(v);
+    if (this._shape === normalized) return;
+    const oldValue = this._shape;
+    this._shape = normalized;
+    this._syncEngineFrameData();
+    this.layout();
+    for (const item of this.items) {
+      if (item instanceof LayoutImageElement) {
+        item.refreshParentShapeClip();
+      } else if (item instanceof LayoutTextFrameElement) {
+        item.layout();
+      }
+    }
+    this.scheduleRerenderAffectedTextFrames();
+    this._requestThreadRelayoutOnCapacityChange();
+    this.editManager?._dispatchFramePropertyChange({
+      frame: this,
+      property: 'shape',
       oldValue,
       newValue: normalized,
     });
@@ -1756,6 +1965,7 @@ export class LayoutFrameElement extends HTMLElement {
       borderStyle: this._borderStyle,
       borderColor: this._borderColor,
       ...(this._borderRadius !== undefined && { borderRadius: this._borderRadius }),
+      ...(this._shape === 'ellipse' && { shape: 'ellipse' }),
       paddingTop: this._paddingTop,
       paddingRight: this._paddingRight,
       paddingBottom: this._paddingBottom,
@@ -1804,6 +2014,7 @@ export class LayoutFrameElement extends HTMLElement {
       borderStyle: this.borderStyle,
       borderColor: this.borderColor,
       ...(this._borderRadius !== undefined && { borderRadius: this._borderRadius }),
+      ...(this._shape === 'ellipse' && { shape: 'ellipse' }),
       paddingTop: this.paddingTop,
       paddingRight: this.paddingRight,
       paddingBottom: this.paddingBottom,

@@ -1002,6 +1002,22 @@ header 편집자가 사용자 잠금으로 물려받아 분업이 막힌다. **�
 `lock` setter 대신 `lock` 어트리뷰트를 직접 쓴다 — `attributeChangedCallback`이
 `_lock`만 갱신하므로 엔진 동기화·이벤트·dirty·문서 데이터 포함이 발생하지 않는다.
 
+### 2.4.3 `shape` (프레임 외곽 경계 형태)
+
+`FrameData.shape?: 'rect' | 'ellipse'`는 프레임 외곽 경계를 결정한다.
+
+- `'rect'`(기본, 생략): 사각형 — 코너 라운딩은 `borderRadius`가 담당한다.
+- `'ellipse'`: 프레임 사각형에 내접하는 타원(정사각형이면 원). 배경·테두리·이미지
+  클리핑·내부 텍스트 라인 인셋·외부 텍스트 오버랩 회피가 모두 타원 경계를 따른다.
+
+**상호 배타 규칙 (shape 우선)**: `shape === 'ellipse'`이면 `borderRadius`(코너
+둥글기)는 **소비되지 않는다**. 데이터는 보존되므로 사각형으로 복귀하면 원래 반경이
+복원된다. 스타일 다이얼로그(도형 셀렉트)와 리본 토글, 에이전트 op
+(`frame.setProps`/`frame.create`의 `shape`)로 편집하며, `framePropertyChange
+{ property: 'shape' }` 1회로 통지된다. `'rect'`/`undefined`는 키를 소거해
+(`omit-when-undefined`) 기존 문서와 byte-identical이다. 상세 기하·직렬화 계약은
+`ENGINE.md` §22를 참조한다.
+
 ### 2.5 React API
 
 #### `useEditManager` 훅

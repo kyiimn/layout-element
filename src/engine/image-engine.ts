@@ -139,6 +139,26 @@ export class ImageEngine {
   }
 
   /**
+   * 소유 프레임의 외곽 경계 형태 (`'ellipse'` = 타원).
+   *
+   * `FrameEngine`이 이미지 엔진 구축/동기화 시 주입한다 — 타원 밖 픽셀을
+   * 오버랩 판정·클리핑에서 제외하는 근거가 된다. `contentCornerRadii`와
+   * 상호 배타이며 shape이 우선한다 (shape이면 반경은 소비되지 않는다).
+   * `null` = 소유 프레임이 사각형 (기존 판정과 바이트 동일).
+   */
+  private _clipShape: 'ellipse' | null = null;
+
+  /** 소유 프레임의 shape (borderRadius와 상호 배타 — shape 우선). */
+  get clipShape(): 'ellipse' | null {
+    return this._clipShape;
+  }
+
+  set clipShape(v: 'ellipse' | null) {
+    this._clipShape = v;
+    this._dirty = true;
+  }
+
+  /**
    * 소유 프레임의 S(지면 절대)→P 아핀 변환 (승격 계약 — §2.2).
    * `null` = 회전 없음 (항등 수렴 — 기존 비회전 문서에서는 설정되지 않는다).
    */
@@ -323,20 +343,31 @@ export class ImageEngine {
     // 'contour' 픽셀 스캔에서 잘려나간 코너 바깥 영역을 제외하는 근거.
     // 모두 0이면 키를 생략해 기존 판정 결과와 바이트 동일.
     const contentCornerRadii = this._contentCornerRadii;
-    const hasCornerClip = contentCornerRadii !== null && hasNonZeroCornerRadius(contentCornerRadii);
+    const isEllipse = this._clipShape === 'ellipse';
+    const hasCornerClip = !isEllipse
+      && contentCornerRadii !== null
+      && hasNonZeroCornerRadius(contentCornerRadii);
 
     return computeTextWrapSizeMm(lineRectMm, {
       absRect: clampedAbsRect,
       textWrapMode,
       textWrapOffset: this._data.textWrapOffset,
-      ...(hasCornerClip && { cornerRadii: contentCornerRadii }),
+      ...(isEllipse
+        ? { shape: 'ellipse' as const }
+        : hasCornerClip
+          ? { cornerRadii: contentCornerRadii }
+          : {}),
       image: this._rgbaData ? {
         rgbaData: this._rgbaData,
         textWrapMode,
         textWrapOffset: this._data.textWrapOffset,
         opaqueRowBitmap: this._opaqueRowBitmap,
         displayRect,
-        ...(hasCornerClip && { contentCornerRadii }),
+        ...(isEllipse
+          ? { clipShape: 'ellipse' as const }
+          : hasCornerClip
+            ? { contentCornerRadii }
+            : {}),
       } : null,
       contentType: 'image',
     });
@@ -504,10 +535,16 @@ export class ImageEngine {
    *   `FrameEngine.printPostData`가 `contentCornerRadii` 중 0이 아닌 값을 전달한다.
    *   생략/모두 0이면 `clipBorderRadius` 키를 생략한다 (omit-when-zero —
    *   기존 비둥근 문서의 print 스냅샷과 바이트 동일).
+   * @param clipShape - 소유 프레임의 shape. `'ellipse'`면 타원 클리핑을 방출하고
+   *   `clipBorderRadius`는 방출하지 않는다 (shape 우선, 상호 배타).
    * @returns printPostData 배열 (항상 1항목)
    * @throws 없음
    */
-  buildPrintPostData(absRect: AbsRect, clipBorderRadius?: ResolvedCornerRadii): PrintPostData[] {
+  buildPrintPostData(
+    absRect: AbsRect,
+    clipBorderRadius?: ResolvedCornerRadii,
+    clipShape?: 'ellipse',
+  ): PrintPostData[] {
     const display = this.displayRect;
     const x = display.absLeft - absRect.absLeft;
     const y = display.absTop - absRect.absTop;
@@ -523,11 +560,14 @@ export class ImageEngine {
       height: height,
     };
 
-    // omit-when-zero: 클리핑 반경이 존재할 때만 키를 방출한다.
+    // omit-when-zero/undefined: 클리핑 반경/타원 shape가 존재할 때만 키를 방출한다.
+    // shape(타원)이 cornerRadii보다 우선한다 (상호 배타).
     const clipEntry =
-      clipBorderRadius && hasNonZeroCornerRadius(clipBorderRadius)
-        ? { clipBorderRadius }
-        : {};
+      clipShape === 'ellipse'
+        ? { clipShape }
+        : clipBorderRadius && hasNonZeroCornerRadius(clipBorderRadius)
+          ? { clipBorderRadius }
+          : {};
 
     // 계약 (docs/ENGINE.md § 13.3): 소유 프레임 회전 시 rect 원점에 T 적용.
     // 주입 변환은 S-abs 프레임(absTransformS)이므로 absRect 절대 좌표에 직접

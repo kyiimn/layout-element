@@ -30,6 +30,7 @@ import {
   isPointInsideRoundedRectMm,
   toCornerRadiusHashKey,
 } from "./corner-radius";
+import { isPointInsideEllipseMm, toEllipseOverlayHashKey } from "./ellipse-geometry";
 import type {
   ImageEngineRef,
   ImageOverlapSource,
@@ -288,7 +289,11 @@ export function detectTextWrapWithCache(
           textWrapOffset: padding,
           image: null,
           contentType: contentType ?? 'text-frame',
-          ...(hasNonZeroCornerRadius(effRadii) && { cornerRadii: effRadii }),
+          ...(el.isEllipse
+            ? { shape: 'ellipse' as const }
+            : hasNonZeroCornerRadius(effRadii)
+              ? { cornerRadii: effRadii }
+              : {}),
         });
       }
     }
@@ -488,11 +493,13 @@ function rotatedPixelTextWrap(
   // computeTextWrap과 동일 계약). 회전 프레임에서도 contentAbsRect(스켈레톤 공간)와
   // displayRect는 같은 공간이므로 단순 AABB 교차로 정확하다.
   const clamp = clampAbsRectToContent(displayRect, img.contentAbsRect);
-  // 둥근 모서리 클리핑 판정용 사각형(클램프 영역) — 회전 프레임에서도
+  // 타원/둥근 모서리 클리핑 판정용 사각형(클램프 영역) — 회전 프레임에서도
   // contentAbsRect/displayRect는 같은 스켈레톤 공간이므로 클램프 rect 기준으로
-  // 픽셀을 필터한다. 소유 프레임에 모서리가 없으면 필터 미적용 (바이트 동일).
+  // 픽셀을 필터한다. 소유 프레임에 타원/모서리가 없으면 필터 미적용 (바이트 동일).
+  const contentClipShape = el.isEllipse ? ('ellipse' as const) : undefined;
   const contentCornerRadii = el.contentCornerRadii;
-  const cornerClipRect = hasNonZeroCornerRadius(contentCornerRadii)
+  const hasCornerClip = contentClipShape === undefined && hasNonZeroCornerRadius(contentCornerRadii);
+  const clipRect = contentClipShape === 'ellipse' || hasCornerClip
     ? {
         left: clamp.absLeft,
         top: clamp.absTop,
@@ -544,18 +551,16 @@ function rotatedPixelTextWrap(
         ? ((bitmap[py]?.[px >> 3] ?? 0) & (1 << (px & 7))) !== 0
         : rgba.data[(py * rgba.width + px) * 4 + 3] > 0;
       if (!opaque) continue;
-      // 둥근 모서리 클리핑 영역(클램프 rect + 내측 반경) 바깥의 불투명 픽셀은
-      // 화면/PDF에서 보이지 않으므로 오버랩 판정에서 제외한다.
-      if (
-        cornerClipRect
-        && !isPointInsideRoundedRectMm(
-          displayRect.absLeft + px / scaleX,
-          displayRect.absTop + py / scaleY,
-          cornerClipRect,
-          contentCornerRadii,
-        )
-      ) {
-        continue;
+      // 타원/둥근 모서리 클리핑 영역 바깥의 불투명 픽셀은 화면/PDF에서 보이지
+      // 않으므로 오버랩 판정에서 제외한다. shape(타원)이 cornerRadii보다 우선한다.
+      if (clipRect) {
+        const pxMmX = displayRect.absLeft + px / scaleX;
+        const pxMmY = displayRect.absTop + py / scaleY;
+        if (contentClipShape === 'ellipse') {
+          if (!isPointInsideEllipseMm(pxMmX, pxMmY, clipRect)) continue;
+        } else if (!isPointInsideRoundedRectMm(pxMmX, pxMmY, clipRect, contentCornerRadii)) {
+          continue;
+        }
       }
       const p = applyTransform(rel, displayRect.absLeft + px / scaleX, displayRect.absTop + py / scaleY);
       // 이미지 S-abs → 문단 S-abs(rel) → 문단 로컬(-paraOrigin) → 라인-상대(-localBand.left)
@@ -665,9 +670,17 @@ export function overlayHashKey(el: FrameEngine, pAbsLeft: number, pAbsTop: numbe
   // 오버레이 프레임의 모서리 둥글기 — 둥근 코너 바깥 빈 영역의 회피 결과를
   // 바꾸는 입력이므로 해시에 반영한다. 반경이 없으면 빈 문자열(키 미추가) —
   // 기존 해시와 바이트 동일.
-  const crKey = toCornerRadiusHashKey(el.effectiveCornerRadii);
+  // shape 우선 (§2.4): 타원이면 모서리 둥글기는 소비되지 않으므로 `,cr:`를
+  // 방출하지 않는다 (타원 프레임이 보존된 borderRadius를 가져도 해시가
+  // 불필요하게 무효화되지 않는다).
+  const crKey = el.isEllipse ? "" : toCornerRadiusHashKey(el.effectiveCornerRadii);
   const cornerRadiusHashPart = crKey ? ",cr:" + crKey : "";
+  // 타원 오버레이 — 타원 기하(현 회피)를 바꾸는 입력이므로 해시에 반영한다.
+  // 사각형이면 빈 문자열(키 미추가) — 기존 해시와 바이트 동일.
+  const ellipseKey = el.isEllipse
+    ? ",sh:" + toEllipseOverlayHashKey(rect.absWidth, rect.absHeight)
+    : "";
   return "o:" + relLeft + "," + relTop + "," + rect.absWidth + "," + rect.absHeight
     + "," + mode + "," + (hasRgba ? "1:" + rgbaVersion : 0) + "," + paddingKey + "," + displayRectKey
-    + relAngleKey + cornerRadiusHashPart;
+    + relAngleKey + cornerRadiusHashPart + ellipseKey;
 }

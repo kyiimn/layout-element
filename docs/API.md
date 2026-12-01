@@ -444,6 +444,7 @@ class LayoutFrameElement extends HTMLElement
 | `borderStyle` | `'solid' \| 'dotted' \| 'dashed'` | — | 테두리 스타일. |
 | `borderColor` | `string \| undefined` | — | 테두리 색상. `ColorRegistry`에 등록된 CMYK 색상 이름만 사용 가능. |
 | `borderRadius` | `FrameBorderRadius \| undefined` | mm | 프레임 모서리 둥글기. 단일 숫자(4모서리 동일) 또는 `{ tl?, tr?, br?, bl? }`. 0/전체 0은 `undefined`로 정규화(`omit-when-zero`, `ENGINE.md` §20). |
+| `shape` | `'rect' \| 'ellipse' \| undefined` | — | 프레임 외곽 경계 형태. `'ellipse'`는 사각형에 내접하는 타원(정사각형이면 원). `'rect'`/`undefined`는 키 생략(`omit-when-undefined`, `ENGINE.md` §22). 타원에서는 `borderRadius`가 소비되지 않는다. |
 
 > **스타일 setter의 엔진 동기화**: 스타일 관련 setter(`borderTopWidth` 등 4종, `borderStyle`,
 > `borderColor`, `backgroundColor`, `backgroundOpacity`)는 변경 시 `layout()`을 호출한다.
@@ -3408,6 +3409,7 @@ type FrameData = {
   borderColor?: string;
   borderStyle?: 'solid' | 'dotted' | 'dashed';
   borderRadius?: FrameBorderRadius;    // 모서리 둥글기 (mm). omit-when-zero (ENGINE.md §20)
+  shape?: FrameShape;                 // 외곽 경계 형태 ('rect' | 'ellipse'). omit-when-undefined (ENGINE.md §22)
   paddingTop?: number;
   paddingRight?: number;
   paddingBottom?: number;
@@ -3751,6 +3753,7 @@ type PrintPostData<T = FrameData | ImageData | TextFrameData | TableData | Table
   decorations?: PrintPostDecoration[];  // textFrame 전용. 밑줄/취소선 세그먼트 (절대 mm — TEXT_ENGINE.md §25.4)
   borderEdges?: PrintPostBorderEdge[];  // table 전용. 보더 엣지 정보 (mm)
   diagonals?: PrintPostDiagonal[];      // td 전용. 셀 대각선 정보 (mm)
+  clipShape?: 'ellipse';               // image 전용. 소유 프레임 shape === 'ellipse'일 때 타원 클리핑 (omit-when-undefined, ENGINE.md §22)
 };
 
 type PrintPostDataRect = {

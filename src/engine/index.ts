@@ -12,6 +12,7 @@ export * from "./types";
 export * from "./layout-document";
 export * from "./affine-transform";
 export * from "./corner-radius";
+export * from "./ellipse-geometry";
 export * from "./line-height";
 export * from "./table-grid-resolver";
 export * from "./border-store";

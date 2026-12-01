@@ -237,6 +237,7 @@ export class LayoutImageElement extends HTMLElement {
     );
 
     this.refreshParentCornerClip();
+    this.refreshParentShapeClip();
   }
 
   /**
@@ -266,6 +267,27 @@ export class LayoutImageElement extends HTMLElement {
     const cssRadius = toCssBorderRadiusMm(parentEngine.contentCornerRadii);
     this.style.borderRadius = cssRadius;
     this.style.overflow = cssRadius ? 'hidden' : '';
+  }
+
+  /**
+   * 소유 프레임의 타원 shape에 맞춰 이 이미지의 클리핑을 갱신한다.
+   *
+   * 캔버스 `:host`는 프레임 콘텐츠 영역(`contentAbsRect`)에 정확히 일치하므로
+   * `clip-path: ellipse(50% 50%)`가 콘텐츠 타원과 1:1 일치한다. shape이 타원이면
+   * corner 클리핑(border-radius)을 해제하고 clip-path를 적용하며(shape 우선),
+   * 사각형이면 clip-path만 해제한다(코너 클리핑은 `refreshParentCornerClip` 담당).
+   *
+   * 프레임의 `shape` 변경 시 `LayoutFrameElement`가 호출한다.
+   */
+  refreshParentShapeClip(): void {
+    const parentEngine = this.parentElement?.engine;
+    if (parentEngine?.isEllipse === true) {
+      this.style.borderRadius = '';
+      this.style.clipPath = 'ellipse(50% 50% at 50% 50%)';
+      this.style.overflow = 'hidden';
+    } else {
+      this.style.clipPath = '';
+    }
   }
 
   /**

@@ -43,6 +43,16 @@ export type FrameBorderRadius =
     };
 
 /**
+ * 프레임 외곽 경계 형태.
+ * - `'rect'` (기본값, 생략): 사각형 — 기존 동작 (borderRadius로 코너 둥글기)
+ * - `'ellipse'`: 프레임 크기에 내접하는 타원 (정사각형이면 원)
+ *
+ * **omit-when-undefined 직렬화 계약**: `'rect'`/생략은 키를 방출하지 않는다.
+ * `shape === 'ellipse'`이면 borderRadius(코너 둥글기)는 소비되지 않는다(데이터 보존).
+ */
+export type FrameShape = 'rect' | 'ellipse';
+
+/**
  * 네 모서리가 모두 숫자로 해석된 모서리 반경 (단위: mm).
  *
  * `unpackBorderRadius`/`resolveEffectiveCornerRadii`(`src/engine/corner-radius.ts`)가
@@ -220,6 +230,17 @@ export type FrameData = {
    * 키가 생략되어 기존 CTS 문서 JSON 및 스냅샷과 바이트 동일성을 유지한다.
    */
   borderRadius?: FrameBorderRadius;
+
+  /**
+   * 프레임 외곽 경계 형태 (기본값: `undefined` = 사각형).
+   *
+   * **omit-when-undefined**: `'rect'` 주입/기본값은 키를 소거해 기존 CTS 문서
+   * JSON 및 스냅샷과 바이트 동일성을 유지한다 (`FrameEngine._normalizeShapeField`).
+   *
+   * `'ellipse'`이면: 배경·테두리·이미지 클리핑·텍스트 라인 인셋·외부 오버랩
+   * 회피가 모두 타원 경계를 따른다. `borderRadius`는 무시된다(데이터 보존).
+   */
+  shape?: FrameShape;
 
   /** 내부 상단 여백 */
   paddingTop?: number;

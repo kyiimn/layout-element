@@ -136,6 +136,12 @@ export function computePrefixHashKey(m: {
    * 무효화에 포함된다. 빈 문자열/undefined면 해시에 아무것도 추가하지 않는다.
    */
   cornerRadiusKey?: string;
+  /**
+   * 부모 프레임의 타원 shape+패딩+크기 해시 키 (타원일 때만 비어있지 않은
+   * 문자열). 라인 타원 인셋의 배치 입력이므로 프리픽스 캐시 무효화에 포함된다.
+   * `cornerRadiusKey`와 상호 배타(빈 문자열/undefined면 해시에 추가하지 않는다).
+   */
+  shapeKey?: string;
 }): string {
   const parts: string[] = [];
   const prefixText = m.plainText.slice(0, m.caretOffset);
@@ -196,8 +202,9 @@ export function computePrefixHashKey(m: {
     "va:" + m.verticalAlign,
     "hp:" + JSON.stringify(m.hangingPunctuation ?? false),
     "ww:" + (m.wordWrap ?? false),
-    // 부모 프레임 모서리 둥글기 — 비어있지 않을 때만 추가 (기존 해시와 바이트 동일).
+    // 부모 프레임 모서리 둥글기/타원 — 비어있지 않을 때만 추가 (기존 해시와 바이트 동일).
     ...(m.cornerRadiusKey ? ["cr:" + m.cornerRadiusKey] : [] as string[]),
+    ...(m.shapeKey ? ["sh:" + m.shapeKey] : [] as string[]),
     ...((m.spaceBefore ?? 0) !== 0 ? ["sb:" + m.spaceBefore] : [] as string[]),
     ...((m.spaceAfter ?? 0) !== 0 ? ["sa:" + m.spaceAfter] : [] as string[]),
     ...((m.leftIndent ?? 0) !== 0 ? ["li:" + m.leftIndent] : [] as string[]),

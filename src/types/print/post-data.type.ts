@@ -214,6 +214,20 @@ export type PrintPostData<T = FrameData | ImageData | TextFrameData | TableData 
    * 문서의 print 스냅샷과 바이트 동일성을 유지한다.
    */
   clipBorderRadius?: ResolvedCornerRadii;
+
+  /**
+   * 소유 프레임의 외곽 경계 형태가 타원임을 나타낸다.
+   *
+   * `data.type === 'image'`인 경우에만 사용한다 — 소유 프레임의 `shape === 'ellipse'`
+   * 를 `FrameEngine.printPostData`가 자식 `ImageEngine.buildPrintPostData`에 전달한
+   * 값이다. 인쇄 후처리 시스템은 콘텐츠 사각형(rect)에 내접하는 타원 클리핑
+   * 마스크로 이미지를 마스킹한다 (DOM `clip-path: ellipse()`와 1:1 출력 일치).
+   *
+   * **omit-when-undefined**: 사각형 프레임이면 키가 생략되어 기존 문서의
+   * print 스냅샷과 바이트 동일성을 유지한다. `clipBorderRadius`와 상호 배타다
+   * (shape 우선).
+   */
+  clipShape?: 'ellipse';
 };
 
 /**

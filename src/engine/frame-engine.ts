@@ -11,7 +11,7 @@
  * @file src/engine/frame-engine.ts
  */
 
-import type { FrameData, FramePosition, FrameRole, FrameBorderStyle, FrameBorderRadius, ResolvedCornerRadii, TextFrameData, ImageData, TableData, InheritStyle, NamedStyles, ParagraphStyle, TextStyle, TextData, PageVariableContext, PrimaryFlowKind } from "@/types";
+import type { FrameData, FramePosition, FrameRole, FrameBorderStyle, FrameBorderRadius, FrameShape, ResolvedCornerRadii, TextFrameData, ImageData, TableData, InheritStyle, NamedStyles, ParagraphStyle, TextStyle, TextData, PageVariableContext, PrimaryFlowKind } from "@/types";
 import type { AbsRect, FrameContentType, EngineResources, GridCalculatorEngineOptions } from "./types";
 import type { PrintPostData } from "@/types";
 import { createDirtyError, createNoParentError, removeFrameDataFromChildren } from "./types";
@@ -28,6 +28,7 @@ import {
   resolveContentCornerRadii,
   resolveEffectiveCornerRadii,
 } from "./corner-radius";
+import { normalizeFrameShape } from "./ellipse-geometry";
 import { filterOverlayCandidates, type LockupOrderKey } from "./overlay-filter";
 import type { FrameEngineParent } from "./types";
 import { PageEngine, generateEngineId } from "./page-engine";
@@ -230,7 +231,9 @@ export class FrameEngine {
   }
 
   private constructor(data: FrameData, parent: FrameEngineParent) {
-    this._data = this._normalizeBorderRadiusField(this._normalizeRotation(data));
+    this._data = this._normalizeShapeField(
+      this._normalizeBorderRadiusField(this._normalizeRotation(data)),
+    );
     this._parent = parent;
   }
 
@@ -267,7 +270,10 @@ export class FrameEngine {
       // 모서리 둥글기는 형제 텍스트의 오버랩 회피 기하(현)를 바꾼다. 텍스트 재조판은
       // overlayHashKey의 `,cr:` 키로 즉시 반영되지만, 형제 overlayElements 캐시
       // (형제 generation 합계)와의 일관성·미래 방어를 위해 self generation도 무효화한다.
-      JSON.stringify(old.borderRadius) !== JSON.stringify(normalizeBorderRadius(d.borderRadius));
+      JSON.stringify(old.borderRadius) !== JSON.stringify(normalizeBorderRadius(d.borderRadius)) ||
+      // shape(타원)은 borderRadius와 동일하게 형제 텍스트 회피 기하와 내부 텍스트 라인
+      // 인셋을 바꾸므로 self generation 무효화가 필요하다 (동일 계약).
+      (old.shape === 'ellipse') !== (d.shape === 'ellipse');
     // omit-when-zero 규약 (docs/ENGINE.md § 13.6): 회전 0은 필드 소거로
     // 정규화한다 — `rotation: 0`이 data round-trip에 영구 고착되는 것을 방지.
     // `undefined` 주입도 소거한다 — `{ rotation: undefined }` 스프레드는
@@ -305,6 +311,7 @@ export class FrameEngine {
       normalized = rest;
     }
     normalized = this._normalizeBorderRadiusField(normalized);
+    normalized = this._normalizeShapeField(normalized);
     if (normalized.lockupId !== undefined) return normalized;
     if (!('lockupId' in normalized)) return normalized;
     const rest = { ...normalized };
@@ -347,6 +354,24 @@ export class FrameEngine {
       return rest;
     }
     return { ...d, borderRadius: normalizedRadius };
+  }
+
+  /**
+   * `shape` 필드를 omit-when-undefined 규약으로 정규화한다.
+   *
+   * `undefined`/`'rect'`는 키를 소거해 `extractData` round-trip이
+   * `shape: 'rect'`를 영구 고착시키는 것을 방지한다. `'ellipse'`만 방출한다.
+   *
+   * @param d - 주입 프레임 데이터
+   * @returns shape가 정규화된 프레임 데이터
+   * @throws 없음
+   */
+  private _normalizeShapeField(d: FrameData): FrameData {
+    const normalized = normalizeFrameShape(d.shape);
+    if (normalized === 'ellipse') return d;
+    if (!('shape' in d)) return d;
+    const { shape: _omitted, ...rest } = d;
+    return rest;
   }
 
   /** 현재 프레임 데이터 */
@@ -771,6 +796,88 @@ export class FrameEngine {
         child.layoutText();
       }
     }
+  }
+
+  /**
+   * 프레임 외곽 경계 형태 (mm). `undefined` = 사각형.
+   *
+   * @returns 정규화된 형태 (omit-when-undefined — 사각형이면 `undefined`)
+   * @throws 없음
+   */
+  get shape(): FrameShape | undefined {
+    return this._data.shape;
+  }
+
+  /**
+   * 프레임 외곽 경계 형태를 설정한다.
+   *
+   * 주입값은 `normalizeFrameShape`로 정규화한다(`'rect'`/undefined → 키 소거) —
+   * data round-trip byte-identity 계약을 유지한다. 변경 시 `_generation++` +
+   * `_dirty`를 세우고, 헤드리스 경로에서도 즉시 정합되도록 기존 자식 엔진
+   * (`ImageEngine.clipShape`, `TextFrameEngine.layoutText`)을 동기화한다.
+   *
+   * @param v - 새 형태 (`'ellipse'`만 저장, 그 외 사각형으로 정규화)
+   * @throws 없음
+   *
+   * @example
+   * ```ts
+   * frameEngine.shape = 'ellipse';  // 타원 (정사각형이면 원)
+   * frameEngine.shape = 'rect';     // 사각형 — shape 키 소거
+   * ```
+   */
+  set shape(v: FrameShape | undefined) {
+    const normalized = normalizeFrameShape(v);
+    if (this._data.shape === normalized) return;
+    if (normalized === undefined) {
+      const { shape: _omitted, ...rest } = this._data;
+      this._data = rest;
+    } else {
+      this._data = { ...this._data, shape: normalized };
+    }
+    this._generation++;
+    this._dirty = true;
+    const nextClipShape = this.isEllipse ? ('ellipse' as const) : null;
+    for (const child of this._childEngines) {
+      if (child instanceof ImageEngine) {
+        child.clipShape = nextClipShape;
+      } else if (child instanceof TextFrameEngine) {
+        child.layoutText();
+      }
+    }
+  }
+
+  /**
+   * 프레임 외곽 경계가 타원인지 여부.
+   *
+   * 모든 소비 지점(렌더·기하·해시·클립)은 이 getter만 본다 — `shape === 'ellipse'`
+   * 일 때 borderRadius(코너 둥글기)는 소비되지 않는다(데이터 보존, shape 우선).
+   *
+   * @returns 타원 프레임이면 true
+   * @throws 없음
+   */
+  get isEllipse(): boolean {
+    return this._data.shape === 'ellipse';
+  }
+
+  /**
+   * 타원 테두리의 유효 균일 스트로크 두께 (mm).
+   *
+   * 타원 테두리는 닫힌 곡선 하나이므로 4면 두께 중 **최댓값**을 단일 두께로
+   * 사용한다 (면별 개별 두께는 기하적으로 성립하지 않는다). 사각형 프레임이거나
+   * 4면이 전부 0이면 0을 반환한다. DOM/PDF가 동일 공식을 소비한다.
+   *
+   * @returns 유효 스트로크 두께 (타원이 아니거나 테두리 없으면 0)
+   * @throws 없음
+   */
+  get effectiveEllipseStrokeWidthMm(): number {
+    if (!this.isEllipse) return 0;
+    const t = Math.max(
+      this._data.borderTopWidth ?? 0,
+      this._data.borderRightWidth ?? 0,
+      this._data.borderBottomWidth ?? 0,
+      this._data.borderLeftWidth ?? 0,
+    );
+    return t > 0 ? t : 0;
   }
 
   /**
@@ -1551,17 +1658,18 @@ export class FrameEngine {
       const bz = b instanceof FrameEngine ? b.zIndex : 0;
       return az - bz;
     });
-    // 자식 이미지에 전달할 콘텐츠 클리핑 반경 — omit-when-zero (모두 0이면
-    // undefined를 전달해 PrintPostData에서 clipBorderRadius 키가 생략된다).
+    // 자식 이미지에 전달할 콘텐츠 클리핑 반경/타원 shape — omit-when-zero/undefined
+    // (모두 0이면 undefined를 전달해 PrintPostData에서 키가 생략된다).
     const contentRadii = this.contentCornerRadii;
     const clipBorderRadius = hasNonZeroCornerRadius(contentRadii)
       ? contentRadii
       : undefined;
+    const clipShape = this.isEllipse ? ('ellipse' as const) : undefined;
     for (const child of sorted) {
       if (child instanceof FrameEngine) data.push(...child.printPostData);
       else if (child instanceof TextFrameEngine) data.push(...child.printPostData);
       else if (child instanceof ImageEngine) {
-        data.push(...child.buildPrintPostData(this.contentAbsRect, clipBorderRadius));
+        data.push(...child.buildPrintPostData(this.contentAbsRect, clipBorderRadius, clipShape));
       }
       else if (child instanceof TableEngine) {
         data.push(...child.printPostData);
@@ -2004,6 +2112,7 @@ export class FrameEngine {
       } else if (child instanceof ImageEngine) {
         child.contentAbsRect = this.contentAbsRect;
         child.contentCornerRadii = this.contentCornerRadii;
+        child.clipShape = this.isEllipse ? 'ellipse' : null;
         child.absTransform = this.absTransformS;
         child.layout();
       } else if (child instanceof TableEngine) {
@@ -2532,6 +2641,7 @@ export class FrameEngine {
       imgEngine.zIndex = imgData.zIndex;
       imgEngine.contentAbsRect = contentAbsRect;
       imgEngine.contentCornerRadii = this.contentCornerRadii;
+      imgEngine.clipShape = this.isEllipse ? 'ellipse' : null;
       imgEngine.absTransform = parentAbsTransform;
       if (preservedRgba) {
         imgEngine.rgbaData = preservedRgba;
@@ -2559,6 +2669,7 @@ export class FrameEngine {
     newEngine.zIndex = imgData.zIndex;
     newEngine.contentAbsRect = contentAbsRect;
     newEngine.contentCornerRadii = this.contentCornerRadii;
+    newEngine.clipShape = this.isEllipse ? 'ellipse' : null;
     newEngine.absTransform = parentAbsTransform;
     newEngine.rgbaData = this._decodeRgbaIfNode(imgData.url);
     newEngine.layout();

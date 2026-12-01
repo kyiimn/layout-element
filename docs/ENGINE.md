@@ -2329,3 +2329,57 @@ bleed는 **레이아웃 좌표를 바꾸지 않는다.** 페이지 루트는 tri
 6. `td` 내부 프레임을 문서 빌더로 직접 전달 — 금지(편집 가드가 조기 거부).
 
 검증: `src/engine/align-distribute.test.ts` · `src/edit/align-integration.test.ts` · `pnpm verify:engine-dom-free`.
+
+---
+
+## 22. 타원 프레임 (Ellipse Frame — 엔진 · DOM · 오버랩 · 인쇄 계약)
+
+> 프레임 외곽 경계 형태 `FrameData.shape`(`'rect' | 'ellipse'`)의 데이터·기하·텍스트 조판·오버랩 회피·DOM/이미지 클리핑·PDF 인쇄 계약을 정리한다. 사각형 코너 원호(`borderRadius`, §20)와 달리 **직선 구간 없는 완전한 타원**(사각형에 내접, 정사각형이면 원)을 다룬다.
+
+### 22.1 데이터 모델 및 직렬화 계약 (`omit-when-undefined`)
+
+- **프레임 전용 속성**: `FrameData.shape?: FrameShape` (`'rect' | 'ellipse'`). `TextFrameData`·`ImageData`에는 중복 저장하지 않는다.
+- **정규화 단일 소스** (`normalizeFrameShape`, `src/engine/ellipse-geometry.ts`): `'ellipse'`만 통과, `'rect'`/`undefined`는 `undefined`로 수렴.
+- **omit-when-undefined**: `FrameEngine._normalizeShapeField`가 `'rect'`/`undefined`에서 `shape` 키를 삭제한다(기존 문서와 100% 바이트 동일).
+- **`shape === 'ellipse'`이면 `borderRadius`는 소비되지 않는다** (데이터는 보존 — rect 복귀 시 원래 값 복원). 모든 소비 지점에서 shape 우선 분기.
+- **타원 테두리는 균일 두께 단일 스트로크**: 닫힌 곡선에 면별 두께·변별 점선은 기하적으로 성립하지 않으므로, 유효 두께는 `FrameEngine.effectiveEllipseStrokeWidthMm = max(4면 두께)`를 사용하고 DOM/PDF가 동일 공식을 소비한다.
+
+### 22.2 순수 기하 (`src/engine/ellipse-geometry.ts`)
+
+- 타원은 항상 사각형에 내접: 외곽 `cx = left + W/2, cy = top + H/2, rx = W/2, ry = H/2`, 콘텐츠 타원은 콘텐츠 사각형(`[P_L, W−P_R] × [P_T, H−P_B]`)에 내접.
+- **내부 텍스트 라인 인셋** (`computeEllipseLineInsetsMm`): 현 반폭 `halfChord = rx_c·√(max(0, 1−(dy/ry_c)²))`은 `|y − cy_c|`에 단조 감소하므로, 줄 잉크 밴드에서 가장 좁은 지점은 **중심에서 더 먼** 밴드 끝에서 평가한다. `dy ≥ ry_c`이면 `halfChord = 0`(꼭대기/바닥 접선점).
+- **외부 텍스트 오버랩 회피** (`computeEllipseOverlaySpanMm`): 오버랩 간격으로 확장한 사각형에 내접하는 확장 타원(비대칭 pad는 반경 분리가 아닌 **중심 이동**)과 밴드 교차의 가장 넓은 지점(**중심에서 더 가까운** 밴드 끝)에서 현을 구한다.
+- **이미지 contour 픽셀 판정** (`isPointInsideEllipseMm`): `((x−cx)/rx)² + ((y−cy)/ry)² ≤ 1`.
+
+### 22.3 내부 텍스트 조판 인셋 (`TextFrameEngine`)
+
+- `_getParentEllipseGeometry()`가 부모 `parentFrame.isEllipse`를 판정하고, `_createLineWithParts`는 `computeEllipseLineInsetsMm`로 좌/우 인셋을 산출해 §20.3과 동일한 `freeRegions` 축소 경로를 재사용한다.
+- 해시(`_computeLayoutInputHash`/`_computePrefixHash`)는 `_getParentShapeHashKey()`(모서리/타원 통합, 비빈값일 때만 `cornerRadiusKey` 세그먼트)를 사용해 shape 변경 시 캐시를 무효화한다.
+
+### 22.4 외부 텍스트 오버랩 회피 (`overlap-engine.ts` · `paragraph-overlap.ts`)
+
+- `TextWrapInput.shape === 'ellipse'`이면 `computeTextWrapSizeMm`가 cornerRadii 대신 `computeEllipseOverlaySpanMm`로 현(chord) 구간만 차단한다(§20.4와 동일한 COVERS/PART 규칙).
+- contour 픽셀 판정은 `image.clipShape === 'ellipse'`일 때 `isPointInsideEllipseMm`로 타원 밖 픽셀을 투명으로 간주한다(bitmap fast-path는 타원에 성립하지 않으므로 전 행 픽셀별 필터).
+- `overlayHashKey`는 `el.isEllipse`일 때 말미에 `,sh:${toEllipseOverlayHashKey(W, H)}`를 부착한다.
+- **회전 제약**: `computeEllipseOverlaySpanMm`는 축정렬 타원만 정확하다. 회전 오버레이는 기존 `rotatedQuadTextWrap` 쿼드 폴백(§20.4와 동일 등급)으로 판정한다.
+
+### 22.5 DOM · 이미지 클리핑 · PDF 인쇄 계약
+
+- **DOM (`LayoutFrameElement`)**:
+  - shape가 타원이면 배경·테두리·placeholder 외곽선을 단일 `svg[data-ellipse-overlay]`(shadow root slot 앞)로 렌더링한다. `:host`에 `clip-path`를 걸지 않는다(리사이즈 핸들·스레드 포트 절단 방지).
+  - `:host` 배경은 `transparent`로, 테두리는 `t/2` 내측 축소 타원 중심선 스트로크(`stroke-width = t·ppm`)로 그린다. dash 계수는 PDF `getDash`와 동일(`dashed [3t,1.5t]` / `dotted [t,t]`).
+  - 자식 `LayoutImageElement`는 `refreshParentShapeClip()`으로 `clip-path: ellipse(50% 50%)`를 적용하고 `borderRadius` 클리핑을 해제한다(shape 우선).
+  - `LayoutFrameElement.set shape`는 정규화·엔진 동기화·`layout()`·자식 갱신·`scheduleRerenderAffectedTextFrames()`·`framePropertyChange { property: 'shape' }` 발화를 1회 setter 안에서 완결한다.
+- **PDF (`PrintPostData`, `@publix/imaging`, `apps/pdf-gen`)**:
+  - `FrameEngine.printPostData`는 자식 이미지에 `clipShape: 'ellipse'`를 전달하고 `PrintPostData.clipShape` 키를 방출한다(사각형이면 생략 — omit-when-undefined). `clipBorderRadius`와 상호 배타(shape 우선).
+  - `@publix/imaging`의 `buildEllipsePdfPathOps`(`ellipse-path.ts`, `BEZIER_ARC_KAPPA` 재사용, 직선 구간 없음)를 공유하여 `drawBackground`(fill), `drawBorder`(균일 스트로크 + dash), `overlayImageOnPdf`(`clip()` + `endPath()`)가 동일한 타원 벡터를 출력한다.
+
+### 22.6 DO NOT
+
+1. `:host`(`LayoutFrameElement`)에 `clip-path` 직접 적용 금지 (리사이즈 핸들·스레드 포트 절단).
+2. `shape: 'rect'`/`undefined` 직렬화 금지 (`omit-when-undefined`).
+3. 타원 테두리에 면별 두께·변별 점선 구현 금지 (균일 두께 단일 스트로크 계약).
+4. `TextFrameData`·`ImageData`에 `shape` 중복 저장 금지 (프레임 단일 소스).
+5. `shape` 미지정 문서의 해시·`PrintPostData`·PDF 연산에 신규 키/연산자 유입 금지 (바이트 동일성).
+
+검증: `src/engine/ellipse-geometry.test.ts` · `src/engine/frame-ellipse.test.ts` · `src/engine/text-frame-ellipse.test.ts` · `@publix/imaging` `ellipse-path.test.ts` · `apps/pdf-gen` `ellipse-frame.test.ts` · `@publix/layout-editor` `layout-element-ellipse.test.ts`.

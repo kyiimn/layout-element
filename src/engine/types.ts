@@ -185,6 +185,11 @@ export interface TextWrapInput {
    * 생략/모두 0이면 직사각형 판정 — 기존 오버랩 결과와 바이트 동일.
    */
   cornerRadii?: ResolvedCornerRadii;
+  /**
+   * 오버레이 프레임의 외곽 경계 형태. `'ellipse'`면 rect/cornerRadii 판정을
+   * 대신 타원 현(chord) 판정으로 교체한다. 생략/`'rect'`면 기존 판정과 바이트 동일.
+   */
+  shape?: 'ellipse';
   /** 이미지 엔진 (textWrapMode === 'contour'일 때 픽셀 검사용) */
   image?: ImageEngineRef | null;
   /** 콘텐츠 타입 ('image' | 'text-frame' | 'table' | null) */
@@ -224,6 +229,11 @@ export interface ImageEngineRef {
    * 생략/모두 0이면 픽셀 필터 미적용 — 기존 판정 결과와 바이트 동일.
    */
   contentCornerRadii?: ResolvedCornerRadii | null;
+  /**
+   * 이미지 소유 프레임의 shape. `'ellipse'`면 타원 밖 픽셀을 클리핑됨으로 간주한다.
+   * `contentCornerRadii`와 상호 배타 (shape 우선).
+   */
+  clipShape?: 'ellipse';
 }
 
 /**
