@@ -1,5 +1,22 @@
 import { ParagraphStyle, TextStyle } from "../style";
+import type { FrameBorderStyle } from "./frame.type";
 import { TextInlineData } from "./text/text-inline.type";
+
+/**
+ * 다단 텍스트 프레임의 단 사이 세로 구분선(Column Rule) 설정.
+ */
+export type TextFrameColumnRule = {
+  /** 구분선 두께 (mm). 0 이하이면 비표시 */
+  width: number;
+  /** 구분선 색상 (`ColorRegistry` CMYK 키 이름) */
+  color: string;
+  /** 선 스타일. 기본값 `'solid'` */
+  style?: FrameBorderStyle;
+  /** 상단 인셋 오프셋 (mm, 양수면 위에서 안쪽으로 축소). 기본값 0 */
+  insetTop?: number;
+  /** 하단 인셋 오프셋 (mm, 양수면 아래에서 안쪽으로 축소). 기본값 0 */
+  insetBottom?: number;
+};
 
 /**
  * `\n`으로 구분된 개별 문단 블록(0 기반 blockIdx)의 스타일 데이터.
@@ -74,6 +91,12 @@ export type TextFrameData = {
    * 생략 시 부모의 간격 설정을 상속받음.
    */
   gap?: number | number[];
+
+  /**
+   * 다단(2단 이상) 텍스트 프레임의 단 사이 세로 구분선 설정.
+   * 생략 또는 `width <= 0`이면 표시하지 않는다(**omit-when-undefined**).
+   */
+  columnRule?: TextFrameColumnRule;
 
   /**
    * 텍스트 콘텐츠.

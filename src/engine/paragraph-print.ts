@@ -19,6 +19,7 @@ import type {
   PrintPostData,
   PrintPostDataChar,
   PrintPostDecoration,
+  PrintPostColumnRule,
   TextInlineData,
 } from "@/types";
 import { computeStripRange, firstNonEmpty } from "./paragraph-text-utils";
@@ -75,7 +76,7 @@ export function buildTextFramePrintPostData(
       : 0;
 
     const columnHeightMm = parentHeightMm;
-    const alignOffsetMm = engine._computeAlignOffsetMm(col, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm);
+    const { alignOffsetMm, lineExtraGapMm } = engine._computeColumnVerticalLayoutMm(col, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm);
 
     let cumulativeTopMm = 0;
     let hasOverflowed = false;
@@ -94,7 +95,7 @@ export function buildTextFramePrintPostData(
         break;
       }
 
-      const lineTopMm = absTopMm + alignOffsetMm + cumulativeTopMm + sb;
+      const lineTopMm = absTopMm + alignOffsetMm + cumulativeTopMm + sb + li * lineExtraGapMm;
 
       let partStartMm = 0;
       for (let pi = 0; pi < lineData.parts.length; pi++) {
@@ -215,10 +216,11 @@ export function buildTextFramePrintPostData(
     const effectiveColumnHeightMm2 = parentHeightMm > 0
       ? parentHeightMm + (defaultLineHeightMm - baseFontSizeMm2)
       : 0;
-    const alignOffsetMm2 = engine._computeAlignOffsetMm(col, effectiveColumnHeightMm2, baseFontSizeMm2, parentHeightMm);
+    const { alignOffsetMm: alignOffsetMm2, lineExtraGapMm: lineExtraGapMm2 } = engine._computeColumnVerticalLayoutMm(col, effectiveColumnHeightMm2, baseFontSizeMm2, parentHeightMm);
 
     let cumulativeTopMm = 0;
-    for (const lineData of col) {
+    for (let li = 0; li < col.length; li++) {
+      const lineData = col[li];
       if (!lineData) continue;
       const lineH = lineData.lineHeight ?? defaultLineHeightMm;
       const sb = lineData.spaceBefore ?? 0;
@@ -244,7 +246,7 @@ export function buildTextFramePrintPostData(
             kind: deco.kind,
             ...printCharRectOf(
               colLeftMm + decoStartMm + deco.x,
-              absTopMm + alignOffsetMm2 + cumulativeTopMm + sb + deco.y,
+              absTopMm + alignOffsetMm2 + cumulativeTopMm + sb + li * lineExtraGapMm2 + deco.y,
               deco.width,
               deco.height,
               engine.absTransform,
@@ -258,11 +260,31 @@ export function buildTextFramePrintPostData(
     }
   }
 
+  const ruleSegments = engine.computeColumnRuleSegments();
+  const columnRules: PrintPostColumnRule[] = ruleSegments.map((seg) => {
+    const transformed = printRectOf(
+      absLeftMm + seg.x,
+      absTopMm + seg.y1,
+      0,
+      seg.y2 - seg.y1,
+      engine.absTransform,
+    );
+    return {
+      x: transformed.x,
+      y1: transformed.y,
+      y2: transformed.y + transformed.height,
+      width: seg.width,
+      color: colorRegistry.get(seg.color),
+      style: seg.style,
+    };
+  });
+
   return [{
     data: textFrameData,
     rect: printRectOf(absLeftMm, absTopMm, parentWidthMm, parentHeightMm, engine.absTransform),
     chars,
     decorations,
+    ...(columnRules.length > 0 ? { columnRules } : {}),
     ...(rotationFieldOf(engine.absTransform) ? { rotation: rotationFieldOf(engine.absTransform) } : {}),
   }];
 }

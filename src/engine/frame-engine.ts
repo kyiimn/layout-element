@@ -18,7 +18,7 @@ import { createDirtyError, createNoParentError, removeFrameDataFromChildren } fr
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { ImageEngine } from "./image-engine";
 import type { RgbaData } from "./image-engine";
-import { TextFrameEngine } from "./text-frame-engine";
+import { TextFrameEngine, columnRulesEqual } from "./text-frame-engine";
 import { TableEngine, TableCellEngine } from "./table-engine";
 import { checkTextWrapMm } from "./overlap-engine";
 import {
@@ -219,6 +219,15 @@ export class FrameEngine {
   }
 
   /**
+   * 프레임 전체 불투명도(`opacity`)를 정규화한다.
+   * `undefined`, 비유한수, `>= 1`이면 `undefined`를 반환하고(omit-when-one), 그 외 `[0, 1)`로 클램프한다.
+   */
+  static normalizeOpacity(value: number | undefined): number | undefined {
+    if (value === undefined || !Number.isFinite(value) || value >= 1 - 1e-9) return undefined;
+    return Math.max(0, value);
+  }
+
+  /**
    * 부모 없이 프레임 엔진을 생성한다 (고아 엔진).
    *
    * `appendChildFrameEngine()`으로 부모에 연결하기 전에 `layout()`을 호출하면 예외가 발생한다.
@@ -232,9 +241,11 @@ export class FrameEngine {
   }
 
   private constructor(data: FrameData, parent: FrameEngineParent) {
-    this._data = this._normalizeLineStyleField(
-      this._normalizeShapeField(
-        this._normalizeBorderRadiusField(this._normalizeRotation(data)),
+    this._data = this._normalizeOpacityField(
+      this._normalizeLineStyleField(
+        this._normalizeShapeField(
+          this._normalizeBorderRadiusField(this._normalizeRotation(data)),
+        ),
       ),
     );
     this._parent = parent;
@@ -317,6 +328,7 @@ export class FrameEngine {
     normalized = this._normalizeBorderRadiusField(normalized);
     normalized = this._normalizeShapeField(normalized);
     normalized = this._normalizeLineStyleField(normalized);
+    normalized = this._normalizeOpacityField(normalized);
     if (normalized.lockupId !== undefined) return normalized;
     if (!('lockupId' in normalized)) return normalized;
     const rest = { ...normalized };
@@ -396,6 +408,21 @@ export class FrameEngine {
       return rest;
     }
     return { ...d, lineStyle: normalized };
+  }
+
+  /**
+   * `opacity` 필드를 omit-when-one 규약으로 정규화한다.
+   * `undefined`, 비유한수, `>= 1`은 키를 소거한다.
+   */
+  private _normalizeOpacityField(d: FrameData): FrameData {
+    const normalized = FrameEngine.normalizeOpacity(d.opacity);
+    if (normalized === undefined) {
+      if (!('opacity' in d)) return d;
+      const { opacity: _omitted, ...rest } = d;
+      return rest;
+    }
+    if (normalized === d.opacity) return d;
+    return { ...d, opacity: normalized };
   }
 
   /** 현재 프레임 데이터 */
@@ -979,6 +1006,24 @@ export class FrameEngine {
   set backgroundOpacity(value: number | undefined) {
     if (this._data.backgroundOpacity === value) return;
     this._data = { ...this._data, backgroundOpacity: value };
+    this._dirty = true;
+  }
+
+  get opacity(): number | undefined {
+    return this._data.opacity;
+  }
+
+  set opacity(value: number | undefined) {
+    const next = this._normalizeOpacityField(
+      value === undefined
+        ? (() => {
+            const { opacity: _omitted, ...rest } = this._data;
+            return rest;
+          })()
+        : { ...this._data, opacity: value },
+    );
+    if (next.opacity === this._data.opacity && ('opacity' in next) === ('opacity' in this._data)) return;
+    this._data = next;
     this._dirty = true;
   }
 
@@ -1666,6 +1711,10 @@ export class FrameEngine {
    * z-index 오름차순으로 자식을 정렬하여 반환한다.
    */
   get printPostData(): PrintPostData[] {
+    return this._buildPrintPostData(1);
+  }
+
+  private _buildPrintPostData(inheritedOpacity: number): PrintPostData[] {
     if (this._dirty) throw createDirtyError('FrameEngine');
     // V-4: 숨김 프레임은 자기 엔트리(테두리·배경 포함)와 하위 전체를 조립하지
     // 않는다. 이 한 곳의 가드가 PageEngine/DocumentEngine/걸침 스니펫 모든 인쇄
@@ -1675,6 +1724,10 @@ export class FrameEngine {
 
     const doc = this._findPageEngine();
     const colorRegistry = doc?._colorRegistry;
+
+    const selfOpacity = this._data.opacity ?? 1;
+    const effectiveOpacity = Math.max(0, Math.min(1, inheritedOpacity * selfOpacity));
+    const hasOpacity = effectiveOpacity < 1 - 1e-9;
 
     const rect = this.absRect;
     const selfTransform = this.absTransform;
@@ -1691,6 +1744,7 @@ export class FrameEngine {
       const resolved = this.resolvedLineStyle;
       data.push({
         color: colorRegistry ? colorRegistry.get(resolved.strokeColor) : undefined,
+        ...(hasOpacity ? { opacity: effectiveOpacity } : {}),
         data: this.extractData,
         rect: {
           x: entryOrigin.x,
@@ -1713,6 +1767,7 @@ export class FrameEngine {
         ? colorRegistry.get(this._data.backgroundColor)
         : undefined,
       backgroundOpacity: this._data.backgroundOpacity ?? 1,
+      ...(hasOpacity ? { opacity: effectiveOpacity } : {}),
       data: this.extractData,
       rect: {
         x: entryOrigin.x,
@@ -1737,14 +1792,29 @@ export class FrameEngine {
       ? contentRadii
       : undefined;
     const clipShape = this.isEllipse ? ('ellipse' as const) : undefined;
+    const appendWithOpacity = (items: PrintPostData[]): void => {
+      if (!hasOpacity) {
+        data.push(...items);
+        return;
+      }
+      for (const item of items) {
+        const nextOpacity = item.opacity !== undefined
+          ? Math.max(0, Math.min(1, item.opacity * effectiveOpacity))
+          : effectiveOpacity;
+        data.push({
+          ...item,
+          ...(nextOpacity < 1 - 1e-9 ? { opacity: nextOpacity } : {}),
+        });
+      }
+    };
     for (const child of sorted) {
-      if (child instanceof FrameEngine) data.push(...child.printPostData);
-      else if (child instanceof TextFrameEngine) data.push(...child.printPostData);
+      if (child instanceof FrameEngine) data.push(...child._buildPrintPostData(effectiveOpacity));
+      else if (child instanceof TextFrameEngine) appendWithOpacity(child.printPostData);
       else if (child instanceof ImageEngine) {
-        data.push(...child.buildPrintPostData(this.contentAbsRect, clipBorderRadius, clipShape));
+        appendWithOpacity(child.buildPrintPostData(this.contentAbsRect, clipBorderRadius, clipShape));
       }
       else if (child instanceof TableEngine) {
-        data.push(...child.printPostData);
+        appendWithOpacity(child.printPostData);
       }
     }
 
@@ -2616,6 +2686,7 @@ export class FrameEngine {
         oldData.paragraphStyle === paraData.paragraphStyle &&
         oldData.textStyle === paraData.textStyle &&
         oldData.styleName === paraData.styleName &&
+        columnRulesEqual(oldData.columnRule, paraData.columnRule) &&
         inheritStyleFieldsEqual(oldData.inheritStyle, newInheritStyle);
 
       if (structureUnchanged) {
@@ -2633,6 +2704,7 @@ export class FrameEngine {
           content: paraData.content ?? pe.textContent,
           column,
           gap,
+          ...(paraData.columnRule !== undefined && { columnRule: paraData.columnRule }),
           paragraphStyle: paraData.paragraphStyle ?? {},
           textStyle: paraData.textStyle ?? {},
           inheritStyle: newInheritStyle,
@@ -2658,6 +2730,7 @@ export class FrameEngine {
       content: paraData.content ?? '',
       column,
       gap,
+      ...(paraData.columnRule !== undefined && { columnRule: paraData.columnRule }),
       paragraphStyle: paraData.paragraphStyle ?? {},
       textStyle: paraData.textStyle ?? {},
       inheritStyle: newInheritStyle,

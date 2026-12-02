@@ -1,5 +1,5 @@
 import { FrameData, ImageData, TextFrameData, TableData, TableRowData, TableCellData } from "../layout";
-import type { ResolvedCornerRadii } from "../layout/frame.type";
+import type { FrameBorderStyle, ResolvedCornerRadii } from "../layout/frame.type";
 import { CMYKColor } from "../style";
 
 /**
@@ -122,6 +122,21 @@ export type PrintPostDecoration = {
  *   rect: { x: 100, y: 200, width: 300, height: 150 }  // 렌더링된 위치
  * };
  */
+export type PrintPostColumnRule = {
+  /** 구분선 X 좌표 (mm, 회전 시 변환 원점 기준 로컬) */
+  x: number;
+  /** 구분선 상단 Y 좌표 (mm) */
+  y1: number;
+  /** 구분선 하단 Y 좌표 (mm) */
+  y2: number;
+  /** 선 두께 (mm) */
+  width: number;
+  /** 선 색상 (CMYK) */
+  color: CMYKColor;
+  /** 선 스타일 */
+  style: FrameBorderStyle;
+};
+
 export type PrintPostData<T = FrameData | ImageData | TextFrameData | TableData | TableRowData | TableCellData> = {
   /** 이 요소에 사용된 CMYK 색상 (인쇄용). frame의 경우 테두리 색상 */
   color?: CMYKColor;
@@ -138,6 +153,12 @@ export type PrintPostData<T = FrameData | ImageData | TextFrameData | TableData 
    * 미설정 시 `undefined`(불투명으로 간주).
    */
   backgroundOpacity?: number;
+
+  /**
+   * 유효 누적 객체 불투명도 (0~1, 조상 프레임들의 opacity 곱 × 자기 opacity).
+   * **omit-when-one**: 1 이상이거나 미설정이면 키를 생략한다 (기존 스냅샷 byte-identity).
+   */
+  opacity?: number;
 
   /** 원본 레이아웃 데이터. `data.type`으로 요소 종류 구분 */
   data: T;
@@ -176,6 +197,12 @@ export type PrintPostData<T = FrameData | ImageData | TextFrameData | TableData 
    * 밑줄/취소선이 활성화된 문단에서 실제 선의 절대 mm 좌표를 제공한다.
    */
   decorations?: PrintPostDecoration[];
+
+  /**
+   * 다단 구분선(Column Rule) 세그먼트 목록.
+   * `data.type === 'text-frame'`이고 2단 이상 + `columnRule.width > 0`일 때만 포함된다 (**omit-when-empty**).
+   */
+  columnRules?: PrintPostColumnRule[];
 
   /**
    * 테이블 보더 엣지 정보.

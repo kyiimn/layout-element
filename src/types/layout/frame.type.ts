@@ -269,6 +269,13 @@ export type FrameData = {
    */
   backgroundOpacity?: number;
 
+  /**
+   * 객체 전체 불투명도 (0~1).
+   * 프레임의 배경·테두리·내부 텍스트·이미지·표·자식 프레임 전체에 곱연산으로 적용된다.
+   * 생략 또는 1이면 완전 불투명(**omit-when-one** — 직렬화 시 키 생략).
+   */
+  opacity?: number;
+
   /** 상단 테두리 두께 */
   borderTopWidth?: number;
 

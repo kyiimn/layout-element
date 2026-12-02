@@ -992,6 +992,7 @@ export const mergeFrameLayoutFromMaster = (
   syncOptionalFrameField(next, masterFrame, "borderColor");
   syncOptionalFrameField(next, masterFrame, "backgroundColor");
   syncOptionalFrameField(next, masterFrame, "backgroundOpacity");
+  syncOptionalFrameField(next, masterFrame, "opacity");
 
   if (masterFrame.visible === false) {
     next.visible = false;

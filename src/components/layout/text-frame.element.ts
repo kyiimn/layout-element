@@ -1,7 +1,7 @@
 import { TextEditController } from "@/edit/text-edit-controller";
 import { EditManager } from "@/edit/edit-manager";
 import { ColorRegistry, FontLoader } from "@/resource";
-import { InheritStyle, TextFrameData, TextFrameWrapMode, ParagraphStyle, RenderCompleteEventDetail, TextInlineData, TextStyle } from "@/types";
+import { InheritStyle, TextFrameData, TextFrameColumnRule, TextFrameWrapMode, ParagraphStyle, RenderCompleteEventDetail, TextInlineData, TextStyle } from "@/types";
 import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay } from "@/utils";
 import { DEFAULT_PARAGRAPH_RENDER_MODE, DEFAULT_CANVAS_DRAW_MODE, Z_INDEX_TEXTAREA } from "@/constants/defaults";
 import { LayoutFrameElement } from "./frame.element";
@@ -10,7 +10,7 @@ import { LayoutCanvasElement } from "./canvas.element";
 
 const HOST_STYLE_ID = '__layout_host_style__';
 import { LayoutPageElement } from "./page.element";
-import { TextFrameEngine, transformShallowEqual, foldNamedStyle, inheritStyleFieldsEqual } from "@/engine";
+import { TextFrameEngine, transformShallowEqual, foldNamedStyle, inheritStyleFieldsEqual, normalizeColumnRule, columnRulesEqual } from "@/engine";
 import type { TextFrameEngineData } from "@/engine";
 
 /**
@@ -42,6 +42,7 @@ export class LayoutTextFrameElement extends HTMLElement {
   private _zIndex: number;
 
   private _textWrapMode: TextFrameWrapMode = 'bounding-box';
+  private _columnRule?: TextFrameColumnRule;
 
   /** 적용된 명명 스타일 이름 (참조). omit-when-undefined — `[스타일없음]`이면 undefined. */
   private _styleName: string | undefined;
@@ -259,6 +260,7 @@ export class LayoutTextFrameElement extends HTMLElement {
         content: newContent,
         column: newColumn,
         gap: newGap,
+        ...(this._columnRule !== undefined && { columnRule: this._columnRule }),
         textWrapMode: this._textWrapMode,
         paragraphStyle: this._paragraphStyle,
         textStyle: this._textStyle,
@@ -289,6 +291,7 @@ export class LayoutTextFrameElement extends HTMLElement {
         oldData.gap === newGap &&
         // textWrapMode는 updateOverlayContext가 반영하지 않으므로 data 경로를 타야 한다.
         oldData.textWrapMode === this._textWrapMode &&
+        columnRulesEqual(oldData.columnRule, this._columnRule) &&
         oldData.paragraphStyle === this._paragraphStyle &&
         oldData.textStyle === this._textStyle &&
         oldData.styleName === this._styleName &&
@@ -307,6 +310,7 @@ export class LayoutTextFrameElement extends HTMLElement {
           content: newContent,
           column: newColumn,
           gap: newGap,
+          ...(this._columnRule !== undefined && { columnRule: this._columnRule }),
           textWrapMode: this._textWrapMode,
           paragraphStyle: this._paragraphStyle,
           textStyle: this._textStyle,
@@ -423,6 +427,48 @@ export class LayoutTextFrameElement extends HTMLElement {
           ? 'inset 0 -8px 0 0 #ff0000'
           : '',
       }
+    );
+
+    this._renderColumnRules();
+  }
+
+  private _renderColumnRules(): void {
+    const existing = this._shadowRoot.querySelector('[data-column-rules]');
+    const segments = this._model?.computeColumnRuleSegments() ?? [];
+    if (segments.length === 0) {
+      if (existing) existing.remove();
+      return;
+    }
+
+    const colorRegistry = ColorRegistry.getInstance();
+    const container = existing instanceof HTMLElement ? existing : document.createElement('div');
+    if (!existing) {
+      container.setAttribute('data-column-rules', '');
+      Object.assign(container.style, {
+        position: 'absolute',
+        inset: '0',
+        pointerEvents: 'none',
+        zIndex: '0',
+      });
+      this._shadowRoot.appendChild(container);
+    }
+
+    container.replaceChildren(
+      ...segments.map((seg) => {
+        const line = document.createElement('div');
+        const cssColor = colorRegistry.getCSSColor(seg.color);
+        Object.assign(line.style, {
+          position: 'absolute',
+          left: `${seg.x}mm`,
+          top: `${seg.y1}mm`,
+          height: `${Math.max(0, seg.y2 - seg.y1)}mm`,
+          width: '0',
+          borderLeft: `${seg.width}mm ${seg.style} ${cssColor}`,
+          transform: 'translateX(-50%)',
+          pointerEvents: 'none',
+        });
+        return line;
+      }),
     );
   }
 
@@ -822,6 +868,7 @@ export class LayoutTextFrameElement extends HTMLElement {
     this._paragraphs = data.paragraphs;
     if (data.zIndex !== undefined) this._zIndex = data.zIndex;
     if (data.textWrapMode !== undefined) this._textWrapMode = data.textWrapMode;
+    this._columnRule = normalizeColumnRule(data.columnRule);
 
     this._sourceContent = data.content ?? '';
     let editingPath = false;
@@ -881,6 +928,7 @@ export class LayoutTextFrameElement extends HTMLElement {
       content: this.content,
       ...(paragraphs !== undefined && { paragraphs }),
       gap: this._gap,
+      ...(this._columnRule !== undefined && { columnRule: this._columnRule }),
       ...(this._styleName !== undefined && { styleName: this._styleName }),
       paragraphStyle: this._paragraphStyle,
       textStyle: this._textStyle,
@@ -1285,6 +1333,18 @@ export class LayoutTextFrameElement extends HTMLElement {
 
   get textWrapMode(): TextFrameWrapMode {
     return this._textWrapMode;
+  }
+
+  set columnRule(value: TextFrameColumnRule | undefined) {
+    const normalized = normalizeColumnRule(value);
+    if (columnRulesEqual(this._columnRule, normalized)) return;
+    this._columnRule = normalized;
+    this.layout();
+    this.scheduleRender();
+  }
+
+  get columnRule(): TextFrameColumnRule | undefined {
+    return this._columnRule;
   }
 
   /**

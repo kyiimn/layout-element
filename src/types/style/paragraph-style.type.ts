@@ -2,7 +2,7 @@
 export type TextAlign = 'left' | 'right' | 'center' | 'justify';
 
 /** 수직 정렬 방식. 프레임 내에서 텍스트 콘텐츠의 수직 위치 */
-export type VerticalAlign = 'top' | 'center' | 'bottom';
+export type VerticalAlign = 'top' | 'center' | 'bottom' | 'justify';
 
 /**
  * 걸침표 (hanging punctuation) 방향별 설정.

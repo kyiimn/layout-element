@@ -58,6 +58,7 @@ export class LayoutFrameElement extends HTMLElement {
   private _position: FramePosition = "static";
   private _backgroundColor?: string;
   private _backgroundOpacity?: number;
+  private _opacity?: number;
   private _borderColor?: string;
   private _borderStyle: FrameBorderStyle = "solid";
   /**
@@ -292,6 +293,7 @@ export class LayoutFrameElement extends HTMLElement {
       role: this._role,
       backgroundColor: this._backgroundColor,
       backgroundOpacity: this._backgroundOpacity,
+      ...(this._opacity !== undefined && this._opacity < 1 ? { opacity: this._opacity } : {}),
       borderTopWidth: this._borderTopWidth,
       borderBottomWidth: this._borderBottomWidth,
       borderLeftWidth: this._borderLeftWidth,
@@ -587,6 +589,7 @@ export class LayoutFrameElement extends HTMLElement {
       styleEl.sheet.insertRule('@media screen { :host([lockup-selected]) { box-shadow: none !important; } }', styleEl.sheet.cssRules.length);
       styleEl.sheet.insertRule('@media screen { :host([lockup-selected]) .resize-handle { display: none !important; } }', styleEl.sheet.cssRules.length);
       styleEl.sheet.insertRule('@media screen { :host([data-align-key-object]) { outline: 2.5px solid #1d4ed8 !important; outline-offset: 1px !important; box-shadow: none !important; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { :host([data-low-opacity][selected]), :host([data-low-opacity][hovered]) { opacity: 0.25 !important; } }', styleEl.sheet.cssRules.length);
       styleEl.sheet.insertRule('@media screen { :host([data-master-projected="true"][show-placeholder-borders]:not([hovered]):not([selected])) { outline: #6366f1 dashed 1px !important; outline-offset: -1px !important; box-shadow: none !important; } }', styleEl.sheet.cssRules.length);
       styleEl.sheet.insertRule('@media screen { :host([data-master-projected="true"]:not([show-placeholder-borders])) { outline: none !important; } }', styleEl.sheet.cssRules.length);
       styleEl.sheet.insertRule(`@media screen { :host([data-master-primary="text"][show-placeholder-borders])::before { content: "P·T"; position: absolute; top: 0; left: 0; z-index: ${Z_INDEX_TYPE_LABEL}; padding: 1px 3px; font-size: 8px; line-height: 1; font-family: sans-serif; font-weight: 700; color: #ffffff; background: #4f46e5; pointer-events: none; } }`, styleEl.sheet.cssRules.length);
@@ -713,8 +716,14 @@ export class LayoutFrameElement extends HTMLElement {
             ? colorRegistry.getCSSColor(this._backgroundColor) +
             colorRegistry.getOpacityHex(this._backgroundOpacity ?? 1)
             : 'transparent',
+        opacity: this._opacity !== undefined && this._opacity < 1 ? String(this._opacity) : '',
       }
     );
+    if (this._opacity !== undefined && this._opacity < 0.25) {
+      this.setAttribute('data-low-opacity', '');
+    } else {
+      this.removeAttribute('data-low-opacity');
+    }
 
     // 회전 표시 (ENGINE.md § 13.5) — host에 자기 중심 회전. transform-origin은
     // 프레임 중심(border-box). 자식(문단/컬럼/라인/스팬/커서)은 전부 로컬 좌표라
@@ -1642,6 +1651,7 @@ export class LayoutFrameElement extends HTMLElement {
       if (data.zIndex !== undefined && this._role !== 'ad' && this._role !== 'header') this._zIndex = data.zIndex;
       if (data.backgroundColor !== undefined) this._backgroundColor = data.backgroundColor;
       if (data.backgroundOpacity !== undefined) this._backgroundOpacity = data.backgroundOpacity;
+      this._opacity = FrameEngine.normalizeOpacity(data.opacity);
       if (data.borderTopWidth !== undefined) this._borderTopWidth = data.borderTopWidth;
       if (data.borderBottomWidth !== undefined) this._borderBottomWidth = data.borderBottomWidth;
       if (data.borderLeftWidth !== undefined) this._borderLeftWidth = data.borderLeftWidth;
@@ -1954,6 +1964,17 @@ export class LayoutFrameElement extends HTMLElement {
     this.layout();
   }
 
+  get opacity(): number | undefined {
+    return this._opacity;
+  }
+
+  set opacity(value: number | undefined) {
+    const normalized = FrameEngine.normalizeOpacity(value);
+    if (this._opacity === normalized) return;
+    this._opacity = normalized;
+    this.layout();
+  }
+
   set borderTopWidth(value: number) {
     if (this._borderTopWidth === value) return;
     this._borderTopWidth = value;
@@ -2194,6 +2215,7 @@ export class LayoutFrameElement extends HTMLElement {
       role: this._role,
       backgroundColor: this._backgroundColor,
       backgroundOpacity: this._backgroundOpacity,
+      ...(this._opacity !== undefined && this._opacity < 1 ? { opacity: this._opacity } : {}),
       borderTopWidth: this._borderTopWidth,
       borderBottomWidth: this._borderBottomWidth,
       borderLeftWidth: this._borderLeftWidth,

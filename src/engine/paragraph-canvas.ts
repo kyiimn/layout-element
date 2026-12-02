@@ -277,7 +277,7 @@ export function buildTextFrameDrawList(
     const effectiveColumnHeightMm = parentHeightMm > 0
       ? parentHeightMm + (defaultLineHeightMm - baseFontSizeMm)
       : 0;
-    const alignOffsetMm = engine._computeAlignOffsetMm(col, effectiveColumnHeightMm, baseFontSizeMm, parentHeightMm);
+    const { alignOffsetMm, lineExtraGapMm } = engine._computeColumnVerticalLayoutMm(col, effectiveColumnHeightMm, baseFontSizeMm, parentHeightMm);
 
     let cumulativeTopMm = 0;
     let hasOverflowed = false;
@@ -296,7 +296,7 @@ export function buildTextFrameDrawList(
         break;
       }
 
-      const lineTopMm = alignOffsetMm + cumulativeTopMm + sb;
+      const lineTopMm = alignOffsetMm + cumulativeTopMm + sb + li * lineExtraGapMm;
 
       // ⑧ 레버 2 — 라인 재사용 판정: 이전 drawList의 동일 (컬럼, 라인 인덱스) 스팬에서
       // 라인 데이터가 내용 동등(lineEquals)이면 이 구간의 명령 객체를 그대로 공유한다 —

@@ -13,6 +13,7 @@ export interface LayoutFrameProps {
   zIndex?: number;
   backgroundColor?: string;
   backgroundOpacity?: number;
+  opacity?: number;
   borderTopWidth?: number;
   borderBottomWidth?: number;
   borderLeftWidth?: number;
@@ -44,6 +45,7 @@ export const LayoutFrame = forwardRef<LayoutFrameElement, LayoutFrameProps>(
     zIndex,
     backgroundColor,
     backgroundOpacity,
+    opacity,
     borderTopWidth,
     borderBottomWidth,
     borderLeftWidth,
@@ -77,6 +79,7 @@ export const LayoutFrame = forwardRef<LayoutFrameElement, LayoutFrameProps>(
       zIndex,
       backgroundColor,
       backgroundOpacity,
+      opacity,
       borderTopWidth,
       borderBottomWidth,
       borderLeftWidth,

@@ -60,6 +60,8 @@ import {
   TextDecorationRect,
   TextWrapParts,
   TextFrameData,
+  TextFrameColumnRule,
+  FrameBorderStyle,
   PrintPostData,
   ResolvedCornerRadii,
 } from "@/types";
@@ -145,6 +147,49 @@ const DEFAULT_TEXT_STYLE: Required<TextStyle> = {
   outlineColor: DEFAULT_OUTLINE_COLOR,
 };
 
+export type ColumnRuleLocalSegment = {
+  x: number;
+  y1: number;
+  y2: number;
+  width: number;
+  color: string;
+  style: FrameBorderStyle;
+};
+
+export const normalizeColumnRule = (rule: TextFrameColumnRule | undefined): TextFrameColumnRule | undefined => {
+  if (!rule || !Number.isFinite(rule.width) || rule.width <= 0 || !rule.color) return undefined;
+  const insetTop = rule.insetTop !== undefined && Number.isFinite(rule.insetTop) && rule.insetTop > 0
+    ? rule.insetTop
+    : undefined;
+  const insetBottom = rule.insetBottom !== undefined && Number.isFinite(rule.insetBottom) && rule.insetBottom > 0
+    ? rule.insetBottom
+    : undefined;
+  return {
+    width: rule.width,
+    color: rule.color,
+    ...(rule.style !== undefined && rule.style !== 'solid' ? { style: rule.style } : {}),
+    ...(insetTop !== undefined ? { insetTop } : {}),
+    ...(insetBottom !== undefined ? { insetBottom } : {}),
+  };
+};
+
+export const columnRulesEqual = (
+  a: TextFrameColumnRule | undefined,
+  b: TextFrameColumnRule | undefined,
+): boolean => {
+  const na = normalizeColumnRule(a);
+  const nb = normalizeColumnRule(b);
+  if (na === nb) return true;
+  if (!na || !nb) return false;
+  return (
+    na.width === nb.width &&
+    na.color === nb.color &&
+    na.style === nb.style &&
+    na.insetTop === nb.insetTop &&
+    na.insetBottom === nb.insetBottom
+  );
+};
+
 /** 엔진 생성 옵션. */
 export interface TextFrameEngineData {
   id?: string;
@@ -162,6 +207,8 @@ export interface TextFrameEngineData {
   paragraphs?: ParagraphBlockStyle[];
   /** 문서 명명 스타일 레지스트리 (`DocumentData.styles`). 블록·런 스타일 해석용 */
   styles?: readonly NamedStyleDefinition[];
+  /** 다단 구분선 설정 (omit-when-undefined) */
+  columnRule?: TextFrameColumnRule;
   /**
    * 다른 프레임이 이 문단을 오버랩 회피 대상으로 볼지 여부.
    * 미지정이면 기존 주입값을 유지한다(초기 기본 `'bounding-box'`).
@@ -389,6 +436,7 @@ export class TextFrameEngine {
   private _resources: EngineResources;
 
   private _textWrapMode: TextFrameWrapMode = "bounding-box";
+  private _columnRule: TextFrameColumnRule | undefined = undefined;
 
   /** 성능 캐시: 오버랩 요소의 mm rect 캐시. 렌더링 사이클마다 한 번 구성 후 재사용한다. */
   private _overlayRectsMm: Map<FrameEngine, MmRect> | null = null;
@@ -1932,7 +1980,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       !pendingClamp &&
       caretOffset !== undefined && caretOffset > 0 &&
       this._prefixCache !== null &&
-      verticalAlign !== 'center' && verticalAlign !== 'bottom'
+      verticalAlign !== 'center' && verticalAlign !== 'bottom' && verticalAlign !== 'justify'
     ) {
       const cachedCaret = this._prefixCache.caretOffset;
       const prefixHash = this._computePrefixHash(cachedCaret);
@@ -1956,20 +2004,26 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
     this._layoutColumnsPass(new Array(this.columnCount).fill(0));
 
-    // verticalAlign('center'/'bottom') 이동 후 라인의 세로 위치가 바뀌면
+    // verticalAlign('center'/'bottom'/'justify') 이동 후 라인의 세로 위치가 바뀌면
     // 오버랩 및 부모 프레임 코너 현(chord) 인셋도 달라져 재배치가 필요하다.
-    // ('top'이면 alignOffsets가 모두 0이므로 2차 패스가 불필요하다.)
-    if (verticalAlign === 'center' || verticalAlign === 'bottom') {
+    // ('top'이면 alignOffsets/lineExtraGaps가 모두 0이므로 2차 패스가 불필요하다.)
+    if (verticalAlign === 'center' || verticalAlign === 'bottom' || verticalAlign === 'justify') {
+      let prevLineExtraGaps: number[] = new Array(this.columnCount).fill(0);
       for (let iter = 0; iter < 3; iter++) {
-        const alignOffsetsMm = this._columnContents.map(column =>
-          this._computeAlignOffsetMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm),
+        const layouts = this._columnContents.map(column =>
+          this._computeColumnVerticalLayoutMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm),
         );
-        if (alignOffsetsMm.every(o => o === 0)) break;
+        const alignOffsetsMm = layouts.map(l => l.alignOffsetMm);
+        const lineExtraGapsMm = layouts.map(l => l.lineExtraGapMm);
+        if (alignOffsetsMm.every(o => o === 0) && lineExtraGapsMm.every(g => g === 0)) break;
 
         const prevLineCounts = this._columnContents.map(c => c.length);
-        this._layoutColumnsPass(alignOffsetsMm);
+        this._layoutColumnsPass(alignOffsetsMm, 0, 0, 0, 0, lineExtraGapsMm);
         const newLineCounts = this._columnContents.map(c => c.length);
-        if (prevLineCounts.every((n, i) => n === newLineCounts[i])) break;
+        const lineCountsUnchanged = prevLineCounts.every((n, i) => n === newLineCounts[i]);
+        const extraGapsUnchanged = lineExtraGapsMm.every((g, i) => Math.abs(g - (prevLineExtraGaps[i] ?? 0)) < 1e-6);
+        prevLineExtraGaps = lineExtraGapsMm;
+        if (lineCountsUnchanged && extraGapsUnchanged) break;
       }
     }
 
@@ -2011,7 +2065,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     // 배치가 columnContents를 재작성했다 — walk 캐시를 무효화한다 (A-9).
     this._cursorLineWalkCache = null;
 
-    if (caretOffset !== undefined && caretOffset > 0 && verticalAlign !== 'center' && verticalAlign !== 'bottom') {
+    if (caretOffset !== undefined && caretOffset > 0 && verticalAlign !== 'center' && verticalAlign !== 'bottom' && verticalAlign !== 'justify') {
       this._buildPrefixCache(caretOffset);
     }
 
@@ -3021,6 +3075,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     startBlockIdx: number = 0,
     startRunIdx: number = 0,
     startCharIdx: number = 0,
+    lineExtraGapsMm?: number[],
   ): void {
     if (startColumn === 0) {
       this._columnContents = [];
@@ -3120,6 +3175,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       let runIdx = beforeRunIdx;
       let charIdx = beforeCharIdx;
       const alignOffsetMm = alignOffsetsMm[curColumn] ?? 0;
+      const lineExtraGapMm = lineExtraGapsMm?.[curColumn] ?? 0;
       const columnWidthMm = this._columnWidths[curColumn];
 
       for (; idxBlock < this.contents.length; idxBlock++) {
@@ -3153,7 +3209,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
               curColumn,
               isFirstInColumn,
               runIdx === 0 && charIdx === 0,
-              alignOffsetMm,
+              alignOffsetMm + columnContent.length * lineExtraGapMm,
               cumulativeTopForRect,
               pendingMaxFontSizeMm,
               runs[runIdx]?.textInlineStyle,
@@ -3451,7 +3507,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
                 curColumn,
                 false,
                 false,
-                alignOffsetMm,
+                alignOffsetMm + columnContent.length * lineExtraGapMm,
                 cumulativeTopForRect,
                 pendingMaxFontSizeMm,
                 runs[runIdx]?.textInlineStyle,
@@ -4081,12 +4137,17 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
         ? columnHeightMm + (this._lineHeight - baseFontSizeMm)
         : 0;
       const column = this._columnContents[columnIndex] ?? [];
-      const alignOffsetMm = this._computeAlignOffsetMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm);
+      const { alignOffsetMm, lineExtraGapMm } = this._computeColumnVerticalLayoutMm(
+        column,
+        effectiveColumnHeightMm,
+        baseFontSizeMm,
+        columnHeightMm,
+      );
       const cumulativeTop = this._getCumulativeLineTop(columnIndex, lineIndex);
       const isLastLine = lineIndex === column.length - 1;
       const lineMaxFontSize = column[lineIndex]?.maxFontSize ?? baseFontSizeMm;
       positionStyle.position = "absolute";
-      positionStyle.top = `${alignOffsetMm + cumulativeTop}mm`;
+      positionStyle.top = `${alignOffsetMm + cumulativeTop + lineIndex * lineExtraGapMm}mm`;
       positionStyle.height = `${isLastLine ? lineMaxFontSize : this._getLineHeightForLine(columnIndex, lineIndex)}mm`;
     }
 
@@ -4424,7 +4485,25 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     baseFontSizeMm: number,
     columnHeightMm: number,
   ): number {
-    if (columnHeightMm <= 0) return 0;
+    return this._computeColumnVerticalLayoutMm(
+      column,
+      effectiveColumnHeightMm,
+      baseFontSizeMm,
+      columnHeightMm,
+    ).alignOffsetMm;
+  }
+
+  /**
+   * 컬럼 내 가시 라인 수를 세고 `verticalAlign`(`top`/`center`/`bottom`/`justify`)에 따른
+   * 시작 y 오프셋(`alignOffsetMm`)과 라인 간 추가 간격(`lineExtraGapMm`)을 계산한다.
+   */
+  public _computeColumnVerticalLayoutMm(
+    column: TextLineData[],
+    effectiveColumnHeightMm: number,
+    baseFontSizeMm: number,
+    columnHeightMm: number,
+  ): { alignOffsetMm: number; lineExtraGapMm: number } {
+    if (columnHeightMm <= 0) return { alignOffsetMm: 0, lineExtraGapMm: 0 };
 
     let visibleLineCount = 0;
     let cumulativeHeightMm = 0;
@@ -4460,12 +4539,18 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const verticalAlign = this.effectiveParagraphStyle.verticalAlign!;
 
     if (verticalAlign === 'center' && columnHeightMm > contentHeightMm) {
-      return (columnHeightMm - contentHeightMm) / 2;
+      return { alignOffsetMm: (columnHeightMm - contentHeightMm) / 2, lineExtraGapMm: 0 };
     }
     if (verticalAlign === 'bottom' && columnHeightMm > contentHeightMm) {
-      return columnHeightMm - contentHeightMm;
+      return { alignOffsetMm: columnHeightMm - contentHeightMm, lineExtraGapMm: 0 };
     }
-    return 0;
+    if (verticalAlign === 'justify' && visibleLineCount >= 2 && columnHeightMm > contentHeightMm) {
+      return {
+        alignOffsetMm: 0,
+        lineExtraGapMm: (columnHeightMm - contentHeightMm) / (visibleLineCount - 1),
+      };
+    }
+    return { alignOffsetMm: 0, lineExtraGapMm: 0 };
   }
 
   /**
@@ -4502,14 +4587,14 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       const column = this._columnContents[c];
       const columnLeftMm = this.columnLeftOffset(c);
 
-      const alignOffsetMm = this._computeAlignOffsetMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm);
+      const { alignOffsetMm, lineExtraGapMm } = this._computeColumnVerticalLayoutMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm);
 
       let cumulativeTopMm = 0;
       for (let li = 0; li < column.length; li++) {
         const line = column[li];
         const sb = line?.spaceBefore ?? 0;
         const sa = lineSpaceAfterMm(line);
-        const lineTopMm = this._data.parentAbsRect.absTop + alignOffsetMm + cumulativeTopMm + sb;
+        const lineTopMm = this._data.parentAbsRect.absTop + alignOffsetMm + cumulativeTopMm + sb + li * lineExtraGapMm;
         const lineH = line?.lineHeight ?? this._lineHeight;
 
         let partStartMm = 0;
@@ -4664,14 +4749,14 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     for (let c = 0; c < this._columnContents.length; c++) {
       const column = this._columnContents[c];
       const columnLeftMm = this.columnLeftOffset(c);
-      const alignOffsetMm = this._computeAlignOffsetMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm);
+      const { alignOffsetMm, lineExtraGapMm } = this._computeColumnVerticalLayoutMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm);
 
       let cumulativeTopMm = 0;
       for (let li = 0; li < column.length; li++) {
         const line = column[li];
         const sb = line?.spaceBefore ?? 0;
         const sa = lineSpaceAfterMm(line);
-        const lineTopMm = this._data.parentAbsRect.absTop + alignOffsetMm + cumulativeTopMm + sb;
+        const lineTopMm = this._data.parentAbsRect.absTop + alignOffsetMm + cumulativeTopMm + sb + li * lineExtraGapMm;
         const lineH = line?.lineHeight ?? this._lineHeight;
 
         let partStartMm = 0;
@@ -4909,7 +4994,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const effectiveColumnHeightMm = columnHeightMm > 0
       ? columnHeightMm + (this._lineHeight - baseFontSizeMm)
       : 0;
-    const alignOffsetMm = this._computeAlignOffsetMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm);
+    const { alignOffsetMm, lineExtraGapMm } = this._computeColumnVerticalLayoutMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm);
 
     let lineIdx = -1;
     let cumulativeTopMm = 0;
@@ -4923,7 +5008,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       const sb = line?.spaceBefore ?? 0;
       const sa = lineSpaceAfterMm(line);
       const lineH = line?.lineHeight ?? this._lineHeight;
-      const yStart = alignOffsetMm + cumulativeTopMm + sb;
+      const yStart = alignOffsetMm + cumulativeTopMm + sb + li * lineExtraGapMm;
       const yEnd = yStart + lineH;
       const effectiveStart = relaxedStart ? yStart - 0.15 : yStart;
       if (relY >= effectiveStart && relY < yEnd) {
@@ -5094,7 +5179,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const effectiveColumnHeightMm = columnHeightMm > 0
       ? columnHeightMm + (this._lineHeight - baseFontSizeMm)
       : 0;
-    const alignOffsetMm = this._computeAlignOffsetMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm);
+    const { alignOffsetMm, lineExtraGapMm } = this._computeColumnVerticalLayoutMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm);
 
     // visible 라인 판별 — renderText/column.element의 overflow 판정과 동일 산식:
     // 누적 높이 + lineHeight > effectiveColumnHeight + 1e-6 이면 overflow
@@ -5106,7 +5191,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       const sb = line?.spaceBefore ?? 0;
       const sa = lineSpaceAfterMm(line);
       const lineH = line?.lineHeight ?? this._lineHeight;
-      const yStart = alignOffsetMm + cumulativeTopMm + sb;
+      const yStart = alignOffsetMm + cumulativeTopMm + sb + li * lineExtraGapMm;
       const yEnd = yStart + lineH;
       const isOverflow = effectiveColumnHeightMm > 0 && cumulativeTopMm + sb + lineH > effectiveColumnHeightMm + 1e-6;
       cumulativeTopMm += sb + lineH + sa;
@@ -5563,13 +5648,14 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     for (let c = 0; c < this._columnContents.length; c++) {
       const column = this._columnContents[c];
       const columnLeftMm = this.columnLeftOffset(c);
-      const alignOffsetMm = this._computeAlignOffsetMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm);
+      const { alignOffsetMm, lineExtraGapMm } = this._computeColumnVerticalLayoutMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm);
 
       let cumulativeTopMm = 0;
-      for (const line of column) {
+      for (let li = 0; li < column.length; li++) {
+        const line = column[li]!;
         const sb = line?.spaceBefore ?? 0;
         const sa = lineSpaceAfterMm(line);
-        const lineTopMm = this._data.parentAbsRect.absTop + alignOffsetMm + cumulativeTopMm + sb;
+        const lineTopMm = this._data.parentAbsRect.absTop + alignOffsetMm + cumulativeTopMm + sb + li * lineExtraGapMm;
         const lineH = line?.lineHeight ?? this._lineHeight;
         const lineMaxFs = line?.maxFontSize ?? baseFontSizeMm;
 
@@ -5674,6 +5760,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       this._effectivePsDirty = true;
       this._effectiveTsDirty = true;
       if (options.textWrapMode !== undefined) this._textWrapMode = options.textWrapMode;
+      this._columnRule = normalizeColumnRule(options.columnRule);
       this._applyColumnGapFromData();
       return;
     }
@@ -5700,6 +5787,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     this._id = options.id;
     this._zIndex = options.zIndex;
     if (options.textWrapMode !== undefined) this._textWrapMode = options.textWrapMode;
+    this._columnRule = normalizeColumnRule(options.columnRule);
 
     this._effectivePsDirty = true;
     this._effectiveTsDirty = true;
@@ -5735,6 +5823,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       && transformShallowEqual(next.absTransform, prev.absTransform)
       && valueEqual(next.column, prev.column)
       && valueEqual(next.gap, prev.gap)
+      && columnRulesEqual(next.columnRule, prev.columnRule)
       && styleShallowEqual(next.paragraphStyle, prev.paragraphStyle)
       && styleShallowEqual(next.textStyle, prev.textStyle)
       && styleShallowEqual(next.inheritStyle as Record<string, unknown>, prev.inheritStyle as Record<string, unknown>)
@@ -6546,6 +6635,42 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     this._textWrapMode = v;
   }
 
+  public get columnRule(): TextFrameColumnRule | undefined {
+    return this._columnRule;
+  }
+
+  public set columnRule(v: TextFrameColumnRule | undefined) {
+    const normalized = normalizeColumnRule(v);
+    if (columnRulesEqual(normalized, this._columnRule)) return;
+    this._columnRule = normalized;
+    this._dirty = true;
+  }
+
+  /**
+   * 다단(2단 이상) 텍스트 프레임의 단 사이 세로 구분선 로컬 좌표를 계산한다.
+   */
+  public computeColumnRuleSegments(): ColumnRuleLocalSegment[] {
+    const rule = this._columnRule;
+    if (!rule || rule.width <= 0 || this._columnWidths.length < 2) return [];
+    const parentH = this._inheritStyle?.parentHeight ?? 0;
+    const y1 = Math.max(0, rule.insetTop ?? 0);
+    const y2 = Math.max(y1, parentH - Math.max(0, rule.insetBottom ?? 0));
+    if (y2 <= y1) return [];
+    const segments: ColumnRuleLocalSegment[] = [];
+    for (let i = 0; i < this._columnWidths.length - 1; i++) {
+      const x = this.columnLeftOffset(i) + (this._columnWidths[i] ?? 0) + (this._gaps[i] ?? 0) / 2;
+      segments.push({
+        x,
+        y1,
+        y2,
+        width: rule.width,
+        color: rule.color,
+        style: rule.style ?? 'solid',
+      });
+    }
+    return segments;
+  }
+
   set id(v: string | undefined) {
     this._id = v;
   }
@@ -6963,6 +7088,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       ...(normalizedParagraphs !== undefined && !isThreadtextFrame && { paragraphs: normalizedParagraphs }),
       column: this._columnWidths,
       gap: this._gaps,
+      ...(this._columnRule !== undefined && { columnRule: this._columnRule }),
       paragraphStyle: Object.keys(paragraphStyle).length > 0 ? paragraphStyle as ParagraphStyle : undefined,
       textStyle: Object.keys(textStyle).length > 0 ? textStyle as TextStyle : undefined,
       textWrapMode: this._textWrapMode ?? 'bounding-box',
