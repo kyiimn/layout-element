@@ -107,7 +107,21 @@ export type EditManagerEventType =
   | 'dragPageSpanChange'
   | 'pageGuidesChange'
   | 'alignChange'
-  | 'alignKeyObjectChange';
+  | 'alignKeyObjectChange'
+  | 'layoutPreview';
+
+/**
+ * 드래그·리사이즈 중 실시간 기하 프리뷰 상세 (`layoutPreview` 이벤트).
+ */
+export type LayoutPreviewDetail = {
+  target: LayoutFrameElement;
+  position: FramePosition;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  rotation?: number;
+};
 
 /**
  * 글로벌 편집 관리 이벤트.
@@ -221,6 +235,8 @@ export interface EditManagerEvent {
   alignDetail?: AlignChangeEventDetail;
   /** Key Object 변경 상세 (`alignKeyObjectChange` 이벤트에서만) */
   alignKeyObjectId?: string | null;
+  /** 드래그·리사이즈 중 실시간 기하 프리뷰 (`layoutPreview` 이벤트에서만, null이면 프리뷰 종료) */
+  layoutPreviewDetail?: LayoutPreviewDetail | null;
 }
 
 /**
@@ -4900,6 +4916,25 @@ export class EditManager {
       }
     } finally {
       this._dispatching = false;
+    }
+  }
+
+  _dispatchLayoutPreview(detail: LayoutPreviewDetail | null): void {
+    const listeners = this._listeners.get('layoutPreview');
+    if (!listeners || listeners.size === 0) return;
+
+    for (const listener of listeners) {
+      try {
+        listener({
+          type: 'layoutPreview',
+          textFrame: null as unknown as LayoutTextFrameElement,
+          controller: null,
+          ...(detail ? { layoutElement: detail.target } : {}),
+          layoutPreviewDetail: detail,
+        });
+      } catch (e) {
+        console.error(e);
+      }
     }
   }
 

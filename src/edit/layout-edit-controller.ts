@@ -6,7 +6,7 @@ import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
 import { cloneFrameDataWithNewIds, clampStaticToContainer, clampAbsoluteToContainer, applyHostTransform, snapMmToGrid, clampLockupDelta, screenPointToContainerMm } from "@/utils";
-import { EditManager } from "./edit-manager";
+import { EditManager, type LayoutPreviewDetail } from "./edit-manager";
 import { TransientOverlay, inverseRotateDelta, rotateDelta, staticLandingSizeMm, pageAtRowX, encodeSpanResizeRight, encodeSpanResizeLeft, encodeSpanDrop, encodeSpanCollapse, resolveCrossPage, declaredRenderRectOf, clampSpanMoveToRow, buildReparentedLockupDocument, lineFrameRectToEndpoints, resolveLineStyle, type LinePointMm } from "@/engine";
 import { resolveSpanDocHost, buildSpanRowContext, spanRowDocMeta, spanRowPagesData } from "./span-edit-context";
 import type { SpanRowCtx } from "./span-edit-context";
@@ -332,6 +332,7 @@ export class LayoutEditController {
 
   /** 직전에 발행한 걸침 드래그 관여 페이지 ID 목록 */
   private _lastDragSpanPageIds: string[] = [];
+  private _activePreview: LayoutPreviewDetail | null = null;
 
   /** lockup 단위 드래그 컨텍스트 (멤버 전원 동일 델타 — 앵커 1회 스냅). */
   private _activeLockupDrag: LockupDragContext | null = null;
@@ -1133,6 +1134,10 @@ export class LayoutEditController {
 
       // 걸침 드래그 중 관여 면 상태 추적 (눈금자 다중 면 표시 연동)
       this._updateDragPageSpanFromFrame(frame);
+
+      if (this._activePreview && this._activePreview.target === frame) {
+        this._manager._dispatchLayoutPreview(this._activePreview);
+      }
     });
   }
 
@@ -1171,6 +1176,15 @@ export class LayoutEditController {
       const result = this._computeNewPosition(frame, dx, dy, state.startLeft, state.startTop);
       if (frame.left !== result.left) frame.left = result.left;
       if (frame.top !== result.top) frame.top = result.top;
+      this._activePreview = {
+        target: frame,
+        position: frame.position ?? 'static',
+        left: frame.left,
+        top: frame.top,
+        width: frame.width,
+        height: frame.height,
+        ...(frame.rotation !== undefined ? { rotation: frame.rotation } : {}),
+      };
     }
   }
 
@@ -2160,6 +2174,8 @@ export class LayoutEditController {
       state.rafId = null;
     }
     state.isDragging = false;
+    this._activePreview = null;
+    this._manager._dispatchLayoutPreview(null);
     frame.style.cursor = this._isFrameEditable(frame) ? 'grab' : '';
 
     const manager = this._manager;
@@ -2650,6 +2666,8 @@ export class LayoutEditController {
     this._clearSnapCacheAndGuides();
     state.isDragging = false;
     state.dragMoved = false;
+    this._activePreview = null;
+    this._manager._dispatchLayoutPreview(null);
     frame.style.cursor = this._isFrameEditable(frame) ? 'grab' : '';
     this._clearSpanInline(frame);
     this._applySpanContentPreview(frame, state.spanStartOverride);
@@ -2897,6 +2915,23 @@ export class LayoutEditController {
       // 걸침/비걸침, static/absolute 공통 후처리
       this._manager.refreshThreadConnectors();
       this._updateDragPageSpanFromFrame(frame);
+      this._manager._dispatchLayoutPreview(
+        spanPreview?.previewData
+          ? {
+              target: frame,
+              ...spanPreview.previewData,
+              ...(frame.rotation !== undefined ? { rotation: frame.rotation } : {}),
+            }
+          : {
+              target: frame,
+              position: frame.position ?? 'static',
+              left: frame.left,
+              top: frame.top,
+              width: frame.width,
+              height: frame.height,
+              ...(frame.rotation !== undefined ? { rotation: frame.rotation } : {}),
+            },
+      );
     });
   }
 
@@ -2933,6 +2968,8 @@ export class LayoutEditController {
       state.rafId = null;
     }
     state.isResizing = false;
+    this._activePreview = null;
+    this._manager._dispatchLayoutPreview(null);
     this._clearSpanInline(frame);
     this._clearSnapCacheAndGuides();
 
@@ -3026,6 +3063,15 @@ export class LayoutEditController {
     if (event.key === 'Shift' && state.handle && isLineEndpointHandle(state.handle) && frame.shape === 'line' && state.lineAnchorPoint && state.moved) {
       state.shiftKey = true;
       this._applyLineEndpointResize(frame, state, state.lastClientX, state.lastClientY);
+      this._manager._dispatchLayoutPreview({
+        target: frame,
+        position: frame.position ?? 'static',
+        left: frame.left,
+        top: frame.top,
+        width: frame.width,
+        height: frame.height,
+        ...(frame.rotation !== undefined ? { rotation: frame.rotation } : {}),
+      });
       return;
     }
     if (event.key !== 'Escape') return;
@@ -3048,6 +3094,8 @@ export class LayoutEditController {
     document.removeEventListener('keyup', this._onResizeKeyUp);
     state.isResizing = false;
     state.handle = null;
+    this._activePreview = null;
+    this._manager._dispatchLayoutPreview(null);
     if (state.startRotation !== undefined) {
       frame.rotation = state.startRotation === 0 ? undefined : state.startRotation;
       delete state.startRotation;
@@ -3361,6 +3409,15 @@ export class LayoutEditController {
     if (event.key === 'Shift' && state.handle && isLineEndpointHandle(state.handle) && frame.shape === 'line' && state.lineAnchorPoint && state.moved) {
       state.shiftKey = false;
       this._applyLineEndpointResize(frame, state, state.lastClientX, state.lastClientY);
+      this._manager._dispatchLayoutPreview({
+        target: frame,
+        position: frame.position ?? 'static',
+        left: frame.left,
+        top: frame.top,
+        width: frame.width,
+        height: frame.height,
+        ...(frame.rotation !== undefined ? { rotation: frame.rotation } : {}),
+      });
     }
   };
 
@@ -3857,7 +3914,11 @@ export class LayoutEditController {
     state: FrameResizeState,
     dx: number,
     dy: number,
-  ): { rect: { left: number; top: number; width: number; height: number }; override: CrossPageSpanOverride | null } | null {
+  ): {
+    rect: { left: number; top: number; width: number; height: number };
+    override: CrossPageSpanOverride | null;
+    previewData?: { position: FramePosition; left: number; top: number; width: number; height: number };
+  } | null {
     const handle = state.handle;
     if (!handle || isLineEndpointHandle(handle)) return null;
     const isLeft = handle === 'left' || handle === 'nw' || handle === 'sw';
@@ -3888,6 +3949,13 @@ export class LayoutEditController {
       return {
         rect: { left: vertical.renderRect.left, top: vertical.renderRect.top, width: vertical.renderRect.width, height: vertical.renderRect.height },
         override: { renderRect: vertical.renderRect, spanWidthMm: vertical.spanWidthMm, spanHeightMm: vertical.renderRect.height, totalColumns: vertical.totalColumns, ownerPageIndex: vertical.ownerPageIndex },
+        previewData: {
+          position: data.position ?? 'static',
+          left: data.left,
+          top: computed.top,
+          width: (data.position ?? 'static') === 'static' ? (vertical.totalColumns ?? data.width) : vertical.spanWidthMm,
+          height: computed.height,
+        },
       };
     }
 
@@ -3924,6 +3992,13 @@ export class LayoutEditController {
       return {
         rect: { left: resolution.renderRect.left + offsetMm, top: resolution.renderRect.top, width: resolution.renderRect.width, height: resolution.renderRect.height },
         override: { renderRect: resolution.renderRect, spanWidthMm: resolution.spanWidthMm, spanHeightMm: resolution.renderRect.height, totalColumns: resolution.totalColumns, ownerPageIndex: resolution.ownerPageIndex },
+        previewData: {
+          position: previewFd.position ?? 'static',
+          left: previewFd.left,
+          top: previewFd.top,
+          width: (previewFd.position ?? 'static') === 'static' ? (resolution.totalColumns ?? previewFd.width) : resolution.spanWidthMm,
+          height: previewFd.height,
+        },
       };
     }
     // 단일 면(축소/소거) 결과 — descriptor가 없으므로 선언 기하 렌더 공식
@@ -3942,7 +4017,17 @@ export class LayoutEditController {
       totalColumns: (previewFd.position ?? 'static') === 'static' ? Math.max(1, previewFd.width) : undefined,
       ownerPageIndex: placement.ownerPageIndex,
     };
-    return { rect, override: singleFaceOverride };
+    return {
+      rect,
+      override: singleFaceOverride,
+      previewData: {
+        position: previewFd.position ?? 'static',
+        left: previewFd.left,
+        top: previewFd.top,
+        width: previewFd.width,
+        height: previewFd.height,
+      },
+    };
   }
 
   /**
@@ -4947,6 +5032,13 @@ export class LayoutEditController {
         this._applySpanInline(frame, preview);
         this._applySpanContentPreview(frame, preview.override);
         this._reserveReparentOutside(frame, state, frame.left, frame.top);
+        if (preview.previewData) {
+          this._activePreview = {
+            target: frame,
+            ...preview.previewData,
+            ...(frame.rotation !== undefined ? { rotation: frame.rotation } : {}),
+          };
+        }
         return;
       }
       if (frame.engine?.data?.crossPage || state.spanStartOverride !== null) {
@@ -4969,6 +5061,13 @@ export class LayoutEditController {
         this._applySpanInline(frame, nonSpanPreview);
         this._applySpanContentPreview(frame, nonSpanPreview.override);
         this._reserveReparentOutside(frame, state, frame.left, frame.top);
+        if (nonSpanPreview.previewData) {
+          this._activePreview = {
+            target: frame,
+            ...nonSpanPreview.previewData,
+            ...(frame.rotation !== undefined ? { rotation: frame.rotation } : {}),
+          };
+        }
         return;
       }
     }
@@ -5021,6 +5120,15 @@ export class LayoutEditController {
       if (frame.top !== clamped.top) frame.top = clamped.top;
       state.reparentOutside = null;
       this._unsuppressFrameHitTesting(frame);
+      this._activePreview = {
+        target: frame,
+        position: frame.position ?? 'static',
+        left: frame.left,
+        top: frame.top,
+        width: frame.width,
+        height: frame.height,
+        ...(frame.rotation !== undefined ? { rotation: frame.rotation } : {}),
+      };
     } else {
       // 부모 밖: frame.left/top을 클램핑 위치로 고정, transform으로 초과분 이동
       // 부모 밖으로 나온 frame은 커서를 가린다 — 히트 테스트에서 제외해
@@ -5078,6 +5186,26 @@ export class LayoutEditController {
           }
           manager.clearSmartGuides();
           crossTargetPage.setSmartGuides(snapped.activeGuides);
+        }
+      }
+
+      const targetPage = crossTargetPage ?? (frame.closest('x-layout-page') as LayoutPageElement | null);
+      if (frame.position === 'absolute' && targetPage) {
+        const fRect = frame.getBoundingClientRect();
+        const tRect = targetPage.getBoundingClientRect();
+        const wMm = frame.engine?.absWidth ?? frame.width;
+        const hMm = frame.engine?.absHeight ?? frame.height;
+        const pxPerMm = targetPage.ppm * manager.scale;
+        if (pxPerMm > 0) {
+          this._activePreview = {
+            target: frame,
+            position: 'absolute',
+            left: (fRect.left + fRect.width / 2 - tRect.left) / pxPerMm - wMm / 2 - (frame.paddingLeft ?? 0),
+            top: (fRect.top + fRect.height / 2 - tRect.top) / pxPerMm - hMm / 2 - (frame.paddingTop ?? 0),
+            width: wMm,
+            height: hMm,
+            ...(frame.rotation !== undefined ? { rotation: frame.rotation } : {}),
+          };
         }
       }
     }
@@ -5207,7 +5335,14 @@ export class LayoutEditController {
     state: FrameDragState,
     dxPx: number,
     dyPx: number,
-  ): { left: number; top: number; width: number; height: number; override: CrossPageSpanOverride | null } | null {
+  ): {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+    override: CrossPageSpanOverride | null;
+    previewData?: { position: FramePosition; left: number; top: number; width: number; height: number };
+  } | null {
     const manager = this._manager;
     const ownerPage = frame.parentElement;
     if (!(ownerPage instanceof LayoutPageElement)) return null;
@@ -5232,6 +5367,7 @@ export class LayoutEditController {
       );
       if (!resolution) return null;
       const offsetMm = ctx.pageViewLeftMm(placement.ownerPageIndex) - ctx.pageViewLeftMm(ctx.ownerEntry.pageIndex);
+      const fd = placement.frameData;
       return {
         left: resolution.renderRect.left + offsetMm,
         top: resolution.renderRect.top,
@@ -5243,6 +5379,13 @@ export class LayoutEditController {
           spanHeightMm: resolution.renderRect.height,
           totalColumns: resolution.totalColumns,
           ownerPageIndex: resolution.ownerPageIndex,
+        },
+        previewData: {
+          position: fd.position ?? 'static',
+          left: fd.left,
+          top: fd.top,
+          width: (fd.position ?? 'static') === 'static' ? (resolution.totalColumns ?? fd.width) : resolution.spanWidthMm,
+          height: fd.height,
         },
       };
     }
@@ -5269,7 +5412,18 @@ export class LayoutEditController {
       totalColumns: (collapse.frameData.position ?? 'static') === 'static' ? Math.max(1, collapse.frameData.width) : undefined,
       ownerPageIndex: newOwnerEntry.pageIndex,
     };
-    return { ...collapseRect, override: singleFaceOverride };
+    const cfd = collapse.frameData;
+    return {
+      ...collapseRect,
+      override: singleFaceOverride,
+      previewData: {
+        position: cfd.position ?? 'static',
+        left: cfd.left,
+        top: cfd.top,
+        width: cfd.width,
+        height: cfd.height,
+      },
+    };
   }
 
   /**
@@ -5386,6 +5540,15 @@ export class LayoutEditController {
       spanHeightMm: hMm,
       totalColumns: Math.max(1, Math.floor(frame.width ?? 1)),
     });
+    this._activePreview = {
+      target: frame,
+      position: 'static',
+      left: clamped.left,
+      top: clamped.top,
+      width: frame.width,
+      height: frame.height,
+      ...(frame.rotation !== undefined ? { rotation: frame.rotation } : {}),
+    };
     return true;
   }
 
