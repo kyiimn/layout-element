@@ -444,7 +444,8 @@ class LayoutFrameElement extends HTMLElement
 | `borderStyle` | `'solid' \| 'dotted' \| 'dashed'` | — | 테두리 스타일. |
 | `borderColor` | `string \| undefined` | — | 테두리 색상. `ColorRegistry`에 등록된 CMYK 색상 이름만 사용 가능. |
 | `borderRadius` | `FrameBorderRadius \| undefined` | mm | 프레임 모서리 둥글기. 단일 숫자(4모서리 동일) 또는 `{ tl?, tr?, br?, bl? }`. 0/전체 0은 `undefined`로 정규화(`omit-when-zero`, `ENGINE.md` §20). |
-| `shape` | `'rect' \| 'ellipse' \| undefined` | — | 프레임 외곽 경계 형태. `'ellipse'`는 사각형에 내접하는 타원(정사각형이면 원). `'rect'`/`undefined`는 키 생략(`omit-when-undefined`, `ENGINE.md` §22). 타원에서는 `borderRadius`가 소비되지 않는다. |
+| `shape` | `'rect' \| 'ellipse' \| 'line' \| undefined` | — | 프레임 외곽 경계 형태. `'ellipse'`는 사각형에 내접하는 타원(정사각형이면 원), `'line'`은 독립 직선(`lineStyle`로 굵기·색상·모양·선 끝·화살표 지정). `'rect'`/`undefined`는 키 생략(`omit-when-undefined`, `ENGINE.md` §22·§23). 타원에서는 `borderRadius`가 소비되지 않는다. |
+| `lineStyle` | `FrameLineStyle \| undefined` | — | 직선(`shape === 'line'`) 전용 스타일. `{ strokeWidth?, strokeColor?, strokeStyle?, lineCap?, startArrow?, endArrow?, arrowScale? }`. `shape !== 'line'`이면 정규화 시 키가 소거된다(`omit-when-default`, `ENGINE.md` §23). |
 
 > **스타일 setter의 엔진 동기화**: 스타일 관련 setter(`borderTopWidth` 등 4종, `borderStyle`,
 > `borderColor`, `backgroundColor`, `backgroundOpacity`)는 변경 시 `layout()`을 호출한다.
@@ -3409,7 +3410,8 @@ type FrameData = {
   borderColor?: string;
   borderStyle?: 'solid' | 'dotted' | 'dashed';
   borderRadius?: FrameBorderRadius;    // 모서리 둥글기 (mm). omit-when-zero (ENGINE.md §20)
-  shape?: FrameShape;                 // 외곽 경계 형태 ('rect' | 'ellipse'). omit-when-undefined (ENGINE.md §22)
+  shape?: FrameShape;                 // 외곽 경계 형태 ('rect' | 'ellipse' | 'line'). omit-when-undefined (ENGINE.md §22·§23)
+  lineStyle?: FrameLineStyle;           // 직선(shape === 'line') 전용 스타일. omit-when-default (ENGINE.md §23)
   paddingTop?: number;
   paddingRight?: number;
   paddingBottom?: number;
@@ -3428,6 +3430,30 @@ type FramePosition = 'static' | 'absolute';
 type FrameBorderStyle = 'solid' | 'dotted' | 'dashed';
 type FrameBorderRadius = number | { tl?: number; tr?: number; br?: number; bl?: number };
 type ResolvedCornerRadii = { tl: number; tr: number; br: number; bl: number };
+type FrameShape = 'rect' | 'ellipse' | 'line';
+type LineStrokeStyle = 'solid' | 'dotted' | 'dashed' | 'dash-dot' | 'double';
+type LineCap = 'butt' | 'round' | 'square';
+type LineArrowhead =
+  | 'none' | 'triangle' | 'triangle-open' | 'stealth'
+  | 'circle' | 'circle-open' | 'diamond' | 'bar';
+type FrameLineStyle = {
+  strokeWidth?: number;           // 선 굵기 (mm, 0.05~50, 기본 0.3)
+  strokeColor?: string;           // ColorRegistry CMYK 키 (기본 'black')
+  strokeStyle?: LineStrokeStyle;  // 기본 'solid'
+  lineCap?: LineCap;              // 기본 'butt'
+  startArrow?: LineArrowhead;     // 시작점(P1) 화살표 (기본 'none')
+  endArrow?: LineArrowhead;       // 끝점(P2) 화살표 (기본 'none')
+  arrowScale?: number;            // 화살표 배율 (0.5~3.0, 기본 1)
+};
+type ResolvedLineStyle = {
+  strokeWidth: number;
+  strokeColor: string;
+  strokeStyle: LineStrokeStyle;
+  lineCap: LineCap;
+  startArrow: LineArrowhead;
+  endArrow: LineArrowhead;
+  arrowScale: number;
+};
 
 type CrossPageDescriptor = {
   direction: 'next';        // 항상 'next' (소유 면 = 최좌측 정규화)

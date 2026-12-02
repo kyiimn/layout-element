@@ -1004,11 +1004,14 @@ header 편집자가 사용자 잠금으로 물려받아 분업이 막힌다. **�
 
 ### 2.4.3 `shape` (프레임 외곽 경계 형태)
 
-`FrameData.shape?: 'rect' | 'ellipse'`는 프레임 외곽 경계를 결정한다.
+`FrameData.shape?: 'rect' | 'ellipse' | 'line'`은 프레임 외곽 경계를 결정한다.
 
 - `'rect'`(기본, 생략): 사각형 — 코너 라운딩은 `borderRadius`가 담당한다.
 - `'ellipse'`: 프레임 사각형에 내접하는 타원(정사각형이면 원). 배경·테두리·이미지
   클리핑·내부 텍스트 라인 인셋·외부 텍스트 오버랩 회피가 모두 타원 경계를 따른다.
+- `'line'`: 독립 직선 프레임 — 배경·테두리·모서리·안쪽 여백은 소비하지 않고
+  `lineStyle`(§2.4.4)가 스타일을 담당한다. 선택 시 8방향 사각 핸들 대신 시작점
+  (`data-handle="start"`)·끝점(`data-handle="end"`) 2-엔드포인트 핸들만 표시된다(§1 개요).
 
 **상호 배타 규칙 (shape 우선)**: `shape === 'ellipse'`이면 `borderRadius`(코너
 둥글기)는 **소비되지 않는다**. 데이터는 보존되므로 사각형으로 복귀하면 원래 반경이
@@ -1016,7 +1019,17 @@ header 편집자가 사용자 잠금으로 물려받아 분업이 막힌다. **�
 (`frame.setProps`/`frame.create`의 `shape`)로 편집하며, `framePropertyChange
 { property: 'shape' }` 1회로 통지된다. `'rect'`/`undefined`는 키를 소거해
 (`omit-when-undefined`) 기존 문서와 byte-identical이다. 상세 기하·직렬화 계약은
-`ENGINE.md` §22를 참조한다.
+`ENGINE.md` §22(타원)·§23(직선)을 참조한다.
+
+### 2.4.4 `lineStyle` (독립 직선 스타일)
+
+`shape === 'line'` 프레임은 `FrameData.lineStyle?: FrameLineStyle`
+(`{ strokeWidth?, strokeColor?, strokeStyle?, lineCap?, startArrow?, endArrow?, arrowScale? }`)을
+소비한다. 소비 측은 항상 `resolveLineStyle(lineStyle)`으로 기본값(`0.3mm`·`'black'`·
+`'solid'`·`'butt'`·`'none'`·`'none'`·`1`)을 복원하며, `strokeWidth` 변경 시 중심선
+고정 보정(`top += (oldH − newH) / 2`)으로 양 끝점 좌표가 흔들리지 않는다. `lineStyle`
+변경은 `framePropertyChange { property: 'lineStyle' }` 1회로 통지된다. 상세 계약은
+`ENGINE.md` §23을 참조한다.
 
 ### 2.5 React API
 
