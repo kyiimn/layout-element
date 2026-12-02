@@ -1,3 +1,5 @@
+import type { TextStyle } from "./text-style.type";
+
 /** 수평 정렬 방식. 'justify'는 양쪽 정렬 (신문 본문에서 주로 사용) */
 export type TextAlign = 'left' | 'right' | 'center' | 'justify';
 
@@ -156,4 +158,90 @@ export type ParagraphStyle = {
    * 기본값: 0 (omit-when-undefined/zero).
    */
   firstLineIndent?: number;
-}
+
+  /**
+   * 글머리 기호 및 번호 매기기 설정.
+   * 비인라인(non-inlinable) 문단 전용 속성. 생략 시 목록 비활성 (omit-when-undefined).
+   */
+  listStyle?: ListStyleConfig;
+};
+
+/** 목록 마커 유형 */
+export type ListMarkerType =
+  | 'none'
+  | 'bullet'
+  | 'decimal'
+  | 'lower-alpha'
+  | 'upper-alpha'
+  | 'lower-roman'
+  | 'upper-roman';
+
+/** left/justify 정렬 시 마커 슬롯 내 마커 정렬 */
+export type ListMarkerAlign = 'left' | 'center' | 'right';
+
+/**
+ * 문단 목록(글머리 기호 / 번호 매기기) 설정.
+ *
+ * 생략(`undefined`) 시 목록이 비활성화되며 기존 동작과 byte-identical하다.
+ */
+export type ListStyleConfig = {
+  /** 마커 유형 (필수) */
+  type: ListMarkerType;
+
+  /**
+   * 글머리 기호 문자 (`type === 'bullet'`일 때만 유효).
+   * 생략 시 기본값 `'•'` (U+2022).
+   */
+  bulletChar?: string;
+
+  /**
+   * 다단계 목록 들여쓰기 깊이 (0..8 정수).
+   * 생략 시 `0`.
+   */
+  level?: number;
+
+  /**
+   * 계층형 번호 조합 여부 (`type !== 'bullet'`일 때 유효).
+   * - `false` (기본값): 현재 레벨 번호만 표시 (예: `a.`)
+   * - `true`: 0레벨부터 현재 레벨까지 각 레벨 번호를 `.`으로 결합 (예: `1.1.`, `1.a.`)
+   */
+  hierarchical?: boolean;
+
+  /**
+   * 번호 포맷 템플릿 (`type !== 'bullet'`일 때 유효).
+   * `{n}` 플레이스홀더가 산출된 번호 문자열(또는 계층형 결합 문자열)로 치환된다.
+   * 생략 시 기본값 `'{n}.'`.
+   */
+  format?: string;
+
+  /**
+   * 번호 시작값 재지정 (1 이상의 정수, `type !== 'bullet'`일 때 유효).
+   * 지정된 블록에서 현재 레벨의 카운터를 `startAt`으로 리셋하고,
+   * 더 깊은 하위 레벨 카운터는 모두 초기화한다.
+   */
+  startAt?: number;
+
+  /**
+   * 레벨당 기본 들여쓰기 및 마커 슬롯 기준 폭 (mm, >= 0).
+   * 생략 시 `DEFAULT_LIST_INDENT_MM` (5mm).
+   */
+  indentMm?: number;
+
+  /**
+   * 마커 우측 끝과 본문 첫 글자 사이 간격 (mm, >= 0).
+   * 생략 시 `DEFAULT_LIST_GAP_MM` (2mm).
+   */
+  gapMm?: number;
+
+  /**
+   * `textAlign`이 `'left' | 'justify'`일 때 마커 슬롯 내 마커 정렬.
+   * 생략 시 `'left'`. (`'center' | 'right'` 문단 정렬에서는 무시되고 본문 앞 `gapMm`에 붙는다.)
+   */
+  markerAlign?: ListMarkerAlign;
+
+  /**
+   * 마커 전용 글자 스타일 오버라이드 (색상, 굵기, 폰트 등).
+   * 지정하지 않은 속성은 블록 첫 글자(빈 문단이면 블록 기본 TextStyle)의 속성을 상속한다.
+   */
+  markerStyle?: Partial<TextStyle>;
+};

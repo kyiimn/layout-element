@@ -42,7 +42,11 @@ import {
   TEXT_INLINE_STYLE_FIELDS,
   BLOCK_PARAGRAPH_STYLE_FIELDS,
   RIGHT_INDENT_TAB_CHAR,
+  DEFAULT_LIST_INDENT_MM,
+  DEFAULT_LIST_GAP_MM,
+  DEFAULT_LIST_MARKER_ALIGN,
 } from "@/constants";
+import { computeBlockListMarkers, type ResolvedBlockListMarker } from "./list-numbering";
 import { computeLineHeightMm, resolveLineGap } from "./line-height";
 import { resolveContentVariables, canonicalizeVariablePlaceholder } from "./master-resolver";
 import { valueEqual } from "@/utils/value-equal";
@@ -57,6 +61,7 @@ import {
   TextStyle,
   TextPartData,
   TextLineData,
+  TextListMarkerData,
   TextDecorationRect,
   TextWrapParts,
   TextFrameData,
@@ -414,6 +419,20 @@ export class TextFrameEngine {
   private _paragraphs: ParagraphBlockStyle[] | undefined = undefined;
   private _namedStyles: readonly NamedStyleDefinition[] | undefined = undefined;
   private _blockEffectivePsCache: (ParagraphStyle | undefined)[] = [];
+  private _resolvedListMarkersCache: (ResolvedBlockListMarker | undefined)[] | null = null;
+  private _blockListGeometryCache: Map<number, {
+    text: string;
+    width: number;
+    charWidths: number[];
+    style: TextInlineStyle;
+    indentUnitMm: number;
+    gapMm: number;
+    slotWidthMm: number;
+    listBaseIndentMm: number;
+    markerReserveMm: number;
+    markerAlign: 'left' | 'center' | 'right';
+    isCenterOrRight: boolean;
+  } | null> = new Map();
   private _blockRanges: readonly { blockIndex: number; start: number; end: number }[] | null = null;
 
   /** 성능 캐시: 문자별 외부 span 스타일. 키 `${char}|${widthRatio}|${letterSpacing}|${spaceRatio}|${fontSize}`. LRU (5000). */
@@ -1344,22 +1363,31 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
           const offsets = new Array<number>(strippedCount);
           const remaining = Math.max(0, partWidth - totalWidth);
+          const listGeo = (p === 0 && line.firstOfBlock === true && line.listMarker !== undefined)
+            ? this._getBlockListGeometry(line.blockIndex ?? 0)
+            : null;
+          const markerReserve = (listGeo !== null && listGeo.isCenterOrRight && (textAlign === "center" || textAlign === "right"))
+            ? listGeo.markerReserveMm
+            : 0;
 
           if (tabIdx !== -1) {
             // 좌우 밀기 탭: 탭을 기준으로 파트를 좌측/우측 세그먼트로 분할한다.
-            // - 탭 이전 글자: 좌측 정렬 (파트 왼쪽 끝부터)
+            // - 탭 이전 글자: 좌측 정렬 (파트 왼쪽 끝부터; 목록 마커 예약 폭이 있으면 그 뒤부터)
             // - 탭: 우측 세그먼트 시작 위치 (= partWidth - ΣpostWidths)
             // - 탭 이후 글자: 우측 정렬 (파트 오른쪽 끝에 붙임)
             // 탭이 있으면 문단 textAlign을 무시한다 — justify/center 분산은
             // 적용하지 않고 세그먼트별로 left/right를 강제한다.
             // 배치 단계(0-폭 마커)가 이미 전체 세그먼트를 파트 내에
             // 제한했으므로 우측 세그먼트 시작 offset은 항상 탭 이전
-            // 글자들의 끝(≥ 0)보다 크거나 같다.
+            // 글자들의 끝(≥ markerReserve)보다 크거나 같다.
+            if (markerReserve > 0 && line.listMarker !== undefined) {
+              line.listMarker.x = part.left;
+            }
             let postWidths = 0;
             for (let i = tabIdx + 1; i < strippedCount; i++) postWidths += charWidths[i]!;
-            const postStart = Math.max(partWidth - postWidths, 0);
+            const postStart = Math.max(partWidth - postWidths, markerReserve);
 
-            let cursor = 0;
+            let cursor = markerReserve;
             for (let i = 0; i < tabIdx; i++) {
               offsets[i] = cursor;
               cursor += charWidths[i]!;
@@ -1420,7 +1448,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
             if (endHangStart < strippedCount) {
               visiblePartWidth -= charWidths[endHangStart]! * 0.5;
             }
-            const visibleRemaining = Math.max(0, visiblePartWidth - visibleWidth);
+            const visibleRemaining = Math.max(0, visiblePartWidth - (visibleWidth + markerReserve));
 
             let hangAlign: "left" | "right" | "center" | "justify";
             if (textAlign === "center") hangAlign = "center";
@@ -1429,8 +1457,18 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
             else hangAlign = "left";
 
             let cursor = 0;
-            if (hangAlign === "right") cursor = visibleRemaining;
-            else if (hangAlign === "center") cursor = visibleRemaining / 2;
+            if (hangAlign === "right") {
+              if (markerReserve > 0 && line.listMarker !== undefined) {
+                line.listMarker.x = part.left + visibleRemaining;
+              }
+              cursor = visibleRemaining + markerReserve;
+            } else if (hangAlign === "center") {
+              const blockStart = visibleRemaining / 2;
+              if (markerReserve > 0 && line.listMarker !== undefined) {
+                line.listMarker.x = part.left + blockStart;
+              }
+              cursor = blockStart + markerReserve;
+            }
             const hangGap = hangAlign === "justify" && visibleCount > 1 ? visibleRemaining / (visibleCount - 1) : 0;
 
             for (let i = 0; i < strippedCount; i++) {
@@ -1452,6 +1490,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
             continue;
           }
 
+          const adjRemaining = Math.max(0, partWidth - (totalWidth + markerReserve));
+
           let align: "left" | "right" | "center" | "justify";
           if (textAlign === "center") align = "center";
           else if (textAlign === "right") align = "right";
@@ -1465,13 +1505,20 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
               cursor += charWidths[i]!;
             }
           } else if (align === "right") {
-            cursor = remaining;
+            if (markerReserve > 0 && line.listMarker !== undefined) {
+              line.listMarker.x = part.left + adjRemaining;
+            }
+            cursor = adjRemaining + markerReserve;
             for (let i = 0; i < strippedCount; i++) {
               offsets[i] = cursor;
               cursor += charWidths[i]!;
             }
           } else if (align === "center") {
-            cursor = remaining / 2;
+            const blockStart = adjRemaining / 2;
+            if (markerReserve > 0 && line.listMarker !== undefined) {
+              line.listMarker.x = part.left + blockStart;
+            }
+            cursor = blockStart + markerReserve;
             for (let i = 0; i < strippedCount; i++) {
               offsets[i] = cursor;
               cursor += charWidths[i]!;
@@ -1655,6 +1702,156 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       ?? this.effectiveTextStyle.fontSize!;
   }
 
+  private _invalidateListMarkerCaches(): void {
+    this._resolvedListMarkersCache = null;
+    this._blockListGeometryCache.clear();
+  }
+
+  private _hasAnyListStyle(): boolean {
+    if (this.effectiveParagraphStyle.listStyle !== undefined) return true;
+    if (!this._paragraphs) return false;
+    for (let i = 0; i < this._paragraphs.length; i++) {
+      const blk = this._paragraphs[i]!;
+      if (blk.paragraphStyle?.listStyle !== undefined) return true;
+      if (blk.styleName && this._getBlockParagraphStyle(i).listStyle !== undefined) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private _getResolvedListMarkers(): (ResolvedBlockListMarker | undefined)[] {
+    if (this._resolvedListMarkersCache !== null) return this._resolvedListMarkersCache;
+    if (!this._hasAnyListStyle()) {
+      this._resolvedListMarkersCache = [];
+      return this._resolvedListMarkersCache;
+    }
+    const count = this._contents.length > 0
+      ? this._contents.length
+      : (this.plainText.length > 0 ? this.plainText.split("\n").length : 1);
+    const markers = computeBlockListMarkers(count, (bi) => {
+      const blk = this._paragraphs?.[bi];
+      const ls = this._getBlockParagraphStyle(bi).listStyle;
+      if (!ls || ls.startAt === undefined) return ls;
+      if (blk?.paragraphStyle?.listStyle?.startAt !== undefined) return ls;
+      if (bi > 0) {
+        const prevBlk = this._paragraphs?.[bi - 1];
+        const prevLs = this._getBlockParagraphStyle(bi - 1).listStyle;
+        if (
+          prevLs?.startAt === ls.startAt &&
+          prevBlk?.paragraphStyle?.listStyle?.startAt === undefined &&
+          prevBlk?.styleName === blk?.styleName
+        ) {
+          const { startAt: _omit, ...rest } = ls;
+          return rest;
+        }
+      }
+      return ls;
+    });
+    this._resolvedListMarkersCache = markers;
+    return markers;
+  }
+
+  private _resolveListMarkerStyle(blockIndex: number, markerOverride?: Partial<TextStyle>): TextInlineStyle {
+    const firstRunStyle = this.contents[blockIndex]?.[0]?.textInlineStyle;
+    const blockTsPatch = this._paragraphs ? resolveBlockTextStylePatch(this._paragraphs[blockIndex], this._namedStyles) : undefined;
+    const effTs = this.effectiveTextStyle;
+
+    const fontFamily = markerOverride?.fontFamily ?? firstRunStyle?.fontFamily ?? blockTsPatch?.fontFamily ?? effTs.fontFamily;
+    const fontSize = markerOverride?.fontSize ?? firstRunStyle?.fontSize ?? blockTsPatch?.fontSize ?? effTs.fontSize;
+    const fontWeight = markerOverride?.fontWeight ?? firstRunStyle?.fontWeight ?? blockTsPatch?.fontWeight ?? effTs.fontWeight;
+    const fontStyle = markerOverride?.fontStyle ?? firstRunStyle?.fontStyle ?? blockTsPatch?.fontStyle ?? effTs.fontStyle;
+    const color = markerOverride?.color ?? firstRunStyle?.color ?? blockTsPatch?.color ?? effTs.color;
+    const widthRatio = markerOverride?.widthRatio ?? firstRunStyle?.widthRatio ?? blockTsPatch?.widthRatio ?? effTs.widthRatio;
+    const letterSpacing = markerOverride?.letterSpacing ?? firstRunStyle?.letterSpacing ?? blockTsPatch?.letterSpacing ?? effTs.letterSpacing;
+    const spaceRatio = markerOverride?.spaceRatio ?? firstRunStyle?.spaceRatio ?? blockTsPatch?.spaceRatio ?? effTs.spaceRatio;
+
+    return {
+      ...(fontFamily !== undefined && { fontFamily }),
+      ...(fontSize !== undefined && { fontSize }),
+      ...(fontWeight !== undefined && { fontWeight }),
+      ...(fontStyle !== undefined && { fontStyle }),
+      ...(color !== undefined && { color }),
+      ...(widthRatio !== undefined && { widthRatio }),
+      ...(letterSpacing !== undefined && { letterSpacing }),
+      ...(spaceRatio !== undefined && { spaceRatio }),
+    };
+  }
+
+  private _getBlockListGeometry(blockIndex: number) {
+    if (!this._hasAnyListStyle()) return null;
+    if (this._blockListGeometryCache.has(blockIndex)) {
+      return this._blockListGeometryCache.get(blockIndex) ?? null;
+    }
+    const markers = this._getResolvedListMarkers();
+    const resolved = markers[blockIndex];
+    if (!resolved) {
+      this._blockListGeometryCache.set(blockIndex, null);
+      return null;
+    }
+    const effPs = this._getBlockParagraphStyle(blockIndex);
+    const ls = resolved.config;
+    const style = this._resolveListMarkerStyle(blockIndex, ls.markerStyle);
+    const charWidths: number[] = new Array(resolved.text.length);
+    let width = 0;
+    for (let i = 0; i < resolved.text.length; i++) {
+      const sw = this.getCharWidths(resolved.text[i]!, style).swidth;
+      charWidths[i] = sw;
+      width += sw;
+    }
+    const textAlign = effPs.textAlign ?? DEFAULT_TEXT_ALIGN;
+    const isCenterOrRight = textAlign === 'center' || textAlign === 'right';
+    const indentUnitMm = Math.max(0, ls.indentMm ?? DEFAULT_LIST_INDENT_MM);
+    const gapMm = Math.max(0, ls.gapMm ?? DEFAULT_LIST_GAP_MM);
+    const slotWidthMm = Math.max(indentUnitMm, width + gapMm);
+    const listBaseIndentMm = isCenterOrRight ? 0 : (resolved.level * indentUnitMm + slotWidthMm);
+    const markerReserveMm = isCenterOrRight ? (width + gapMm) : 0;
+    const markerAlign = ls.markerAlign ?? DEFAULT_LIST_MARKER_ALIGN;
+    const geo = {
+      text: resolved.text,
+      width,
+      charWidths,
+      style,
+      indentUnitMm,
+      gapMm,
+      slotWidthMm,
+      listBaseIndentMm,
+      markerReserveMm,
+      markerAlign,
+      isCenterOrRight,
+    };
+    this._blockListGeometryCache.set(blockIndex, geo);
+    return geo;
+  }
+
+  /**
+   * 빈 목록 문단 줄에서 커서가 위치해야 할 컬럼 상대 X 좌표(mm)를 반환한다.
+   * 마커가 없는 일반 줄이면 `null`을 반환해 호출자의 기존 정렬 폴백에 위임한다.
+   */
+  public getEmptyLineCaretXMm(columnIndex: number, lineIndex: number): number | null {
+    const line = this.columnContents[columnIndex]?.[lineIndex];
+    if (!line || line.firstOfBlock !== true || line.listMarker === undefined) return null;
+    const listGeo = this._getBlockListGeometry(line.blockIndex ?? 0);
+    if (!listGeo) return null;
+    if (!listGeo.isCenterOrRight) {
+      if (line.parts.length > 0) {
+        return line.parts[0]!.left;
+      }
+      if (listGeo.markerAlign === "right") {
+        return line.listMarker.x + listGeo.width + listGeo.gapMm;
+      }
+      if (listGeo.markerAlign === "center") {
+        return line.listMarker.x + (listGeo.slotWidthMm + listGeo.gapMm + listGeo.width) / 2;
+      }
+      return line.listMarker.x + listGeo.slotWidthMm;
+    }
+    const effPs = this._getBlockParagraphStyle(line.blockIndex ?? 0);
+    if (effPs.textAlign === "right") {
+      return line.listMarker.x + listGeo.width;
+    }
+    return line.listMarker.x + listGeo.width + listGeo.gapMm;
+  }
+
   private _hasVariableLineMetrics(): boolean {
     const baseFontSizeMmForPending = this.fontSize;
     const effPs = this.effectiveParagraphStyle;
@@ -1676,11 +1873,13 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     startRunInlineStyle?: TextInlineStyle,
     blockIndex: number = 0,
     isFirstLineInColumn: boolean = false,
+    allowCoverListMarker: boolean = false,
   ): {
     cover: boolean;
     overflow: boolean;
     partWidths: number[];
     lineData: TextLineData;
+    markerReserveMm: number;
   } {
     const columnLeftMm = this.columnLeftOffset(columnIndex);
     const lineLeftMm = this._data.parentAbsRect.absLeft + columnLeftMm;
@@ -1708,7 +1907,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
         ...(this._paragraphs !== undefined && { blockIndex }),
         ...(spaceBeforeMm > 0 && { spaceBefore: spaceBeforeMm }),
       };
-      return { cover: true, overflow: isOverflow, partWidths: [], lineData };
+      return { cover: true, overflow: isOverflow, partWidths: [], lineData, markerReserveMm: 0 };
     }
 
     const freeRegions = this._computeFreeRegions(lineWidthMm, textWrapParts);
@@ -1750,9 +1949,12 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     }
 
     const fontSize = this._getBlockBaseFontSize(blockIndex);
-    const leftIndentMm = Math.max(0, effPs.leftIndent ?? 0);
+    const listGeo = this._getBlockListGeometry(blockIndex);
+    const leftIndentMm = Math.max(0, effPs.leftIndent ?? 0) + (listGeo?.listBaseIndentMm ?? 0);
     const rightIndentMm = Math.max(0, effPs.rightIndent ?? 0);
-    const firstLineDeltaMm = isFirstOfBlock ? (effPs.firstLineIndent ?? 0) : 0;
+    const firstLineDeltaMm = listGeo !== null
+      ? 0
+      : (isFirstOfBlock ? (effPs.firstLineIndent ?? 0) : 0);
     const totalLeftInsetMm = Math.max(0, leftIndentMm + firstLineDeltaMm);
 
     let adjustedFreeRegions = freeRegions;
@@ -1799,17 +2001,52 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const regionFilterWr = startRunInlineStyle?.widthRatio ?? this.widthRatio;
     const regionFilterLs = startRunInlineStyle?.letterSpacing ?? this.effectiveTextStyle.letterSpacing!;
     const minCharWidthMm = regionFilterWr * regionFilterFs + regionFilterLs * regionFilterFs;
-    const usableRegions = adjustedFreeRegions.filter((r) => r.end - r.start >= minCharWidthMm);
+    const markerReserveForFilter = (isFirstOfBlock && listGeo !== null) ? listGeo.markerReserveMm : 0;
+    const usableRegions = adjustedFreeRegions.filter((r, i) =>
+      r.end - r.start >= minCharWidthMm + (i === 0 ? markerReserveForFilter : 0),
+    );
+
+    /** 첫 블록 줄(`isFirstOfBlock`)에 대한 목록 마커 데이터를 산출한다 (빈 줄·오버플로우 줄 포함). */
+    const buildLineListMarker = (): TextListMarkerData | undefined => {
+      if (!isFirstOfBlock || listGeo === null) return undefined;
+      const fallbackStart = Math.max(0, cornerLeftInsetMm + totalLeftInsetMm);
+      const fallbackEnd = Math.max(fallbackStart, lineWidthMm - cornerRightInsetMm - rightIndentMm);
+      const rStart = usableRegions[0]?.start ?? fallbackStart;
+      const rEnd = usableRegions[0]?.end ?? fallbackEnd;
+      let markerX: number;
+      if (!listGeo.isCenterOrRight) {
+        if (listGeo.markerAlign === 'right') {
+          markerX = rStart - listGeo.gapMm - listGeo.width;
+        } else if (listGeo.markerAlign === 'center') {
+          markerX = rStart - listGeo.slotWidthMm + (listGeo.slotWidthMm - listGeo.gapMm - listGeo.width) / 2;
+        } else {
+          markerX = rStart - listGeo.slotWidthMm;
+        }
+      } else if (effPs.textAlign === 'right') {
+        markerX = Math.max(rStart, rEnd - listGeo.width);
+      } else {
+        markerX = rStart + Math.max(0, (rEnd - rStart) - listGeo.width) / 2;
+      }
+      return {
+        text: listGeo.text,
+        x: markerX,
+        width: listGeo.width,
+        charWidths: listGeo.charWidths,
+        style: listGeo.style,
+      };
+    };
 
     if (usableRegions.length === 0) {
+      const emptyMarker = allowCoverListMarker ? buildLineListMarker() : undefined;
       const lineData: TextLineData = {
         firstOfText: isFirstInColumn,
         firstOfBlock: isFirstOfBlock,
         parts: [],
-        ...(this._paragraphs !== undefined && { blockIndex }),
+        ...((this._paragraphs !== undefined || listGeo !== null) && { blockIndex }),
         ...(spaceBeforeMm > 0 && { spaceBefore: spaceBeforeMm }),
+        ...(emptyMarker !== undefined && { listMarker: emptyMarker }),
       };
-      return { cover: true, overflow: isOverflow, partWidths: [], lineData };
+      return { cover: true, overflow: isOverflow, partWidths: [], lineData, markerReserveMm: 0 };
     }
 
     const parts: TextPartData[] = usableRegions.map((region, i) => ({
@@ -1819,16 +2056,24 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     }));
 
     const partWidths = usableRegions.map((r) => r.end - r.start);
+    const listMarker = buildLineListMarker();
 
     const lineData: TextLineData = {
       firstOfText: isFirstInColumn,
       firstOfBlock: isFirstOfBlock,
       parts,
-      ...(this._paragraphs !== undefined && { blockIndex }),
+      ...((this._paragraphs !== undefined || listGeo !== null) && { blockIndex }),
       ...(spaceBeforeMm > 0 && { spaceBefore: spaceBeforeMm }),
+      ...(listMarker !== undefined && { listMarker }),
     };
 
-    return { cover: false, overflow: isOverflow, partWidths, lineData };
+    return {
+      cover: false,
+      overflow: isOverflow,
+      partWidths,
+      lineData,
+      markerReserveMm: (isFirstOfBlock && listGeo !== null) ? listGeo.markerReserveMm : 0,
+    };
   }
 
   /**
@@ -2141,12 +2386,29 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * 이전 키스트로크의 prefix와 현재 텍스트의 동일 구간을 비교한다.
    */
   private _paragraphBlockHashSegs(): string[] | undefined {
-    if (!this._paragraphs || this._paragraphs.length === 0) return undefined;
-    return this._paragraphs.map((blk, bi) => {
-      if (isParagraphBlockStyleEmpty(blk)) return `pb:${bi}:`;
-      const eps = this._getBlockParagraphStyle(bi);
-      return `pb:${bi}:${eps.lineGap},${eps.lineGapMode ?? ""},${eps.textAlign},${eps.firstLineIndent ?? ""},${eps.leftIndent ?? 0},${eps.rightIndent ?? 0},${eps.spaceBefore ?? 0},${eps.spaceAfter ?? 0},${JSON.stringify(eps.hangingPunctuation ?? false)},${eps.wordWrap ?? false}`;
-    });
+    const markers = this._hasAnyListStyle() ? this._getResolvedListMarkers() : undefined;
+    if ((!this._paragraphs || this._paragraphs.length === 0) && (!markers || markers.length === 0)) {
+      return undefined;
+    }
+    const segs: string[] = [];
+    if (this._paragraphs && this._paragraphs.length > 0) {
+      for (let bi = 0; bi < this._paragraphs.length; bi++) {
+        const blk = this._paragraphs[bi];
+        if (isParagraphBlockStyleEmpty(blk)) {
+          segs.push(`pb:${bi}:`);
+        } else {
+          const eps = this._getBlockParagraphStyle(bi);
+          segs.push(`pb:${bi}:${eps.lineGap},${eps.lineGapMode ?? ""},${eps.textAlign},${eps.firstLineIndent ?? ""},${eps.leftIndent ?? 0},${eps.rightIndent ?? 0},${eps.spaceBefore ?? 0},${eps.spaceAfter ?? 0},${JSON.stringify(eps.hangingPunctuation ?? false)},${eps.wordWrap ?? false}${eps.listStyle !== undefined ? `,${JSON.stringify(eps.listStyle)}` : ""}`);
+        }
+      }
+    }
+    if (markers) {
+      for (let bi = 0; bi < markers.length; bi++) {
+        const m = markers[bi];
+        if (m !== undefined) segs.push(`lm:${bi}:${m.text}`);
+      }
+    }
+    return segs.length > 0 ? segs : undefined;
   }
 
   private _computePrefixHash(caretOffset: number): string {
@@ -2180,6 +2442,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       leftIndent: effPs.leftIndent,
       rightIndent: effPs.rightIndent,
       firstLineIndent: effPs.firstLineIndent,
+      ...(effPs.listStyle !== undefined && { listStyle: effPs.listStyle }),
       styles: this._namedStyles,
       paragraphs: this._paragraphs,
       paragraphBlockHashSegs: this._paragraphBlockHashSegs(),
@@ -3248,6 +3511,9 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
             partWidths = result.partWidths;
             currentPartIdx = 0;
             cumulativeWidths = new Array(partWidths.length).fill(0);
+            if (result.markerReserveMm > 0 && cumulativeWidths.length > 0) {
+              cumulativeWidths[0] = result.markerReserveMm;
+            }
             isFirstLineInLoop = false;
             break;
           }
@@ -3736,9 +4002,34 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
         }
       }
 
+      if (
+        curColumn === 0 &&
+        this.contents.length === 0 &&
+        columnContent.length === 0 &&
+        (!this._isThreadtextFrame || this._contentFrom === 0) &&
+        this._getBlockListGeometry(0) !== null
+      ) {
+        const emptyResult = this._createLineWithParts(
+          curColumn,
+          true,
+          true,
+          alignOffsetMm,
+          0,
+          baseFontSizeMmForPending,
+          undefined,
+          0,
+          true,
+          true,
+        );
+        emptyResult.lineData.endOfBlock = true;
+        emptyResult.lineData.endOfText = true;
+        columnContent.push(emptyResult.lineData);
+      }
+
       if (columnContent.length > 0) {
         const isEndOfText = !clampHit
           && idxBlock === this.contents.length
+          && this.contents.length > 0
           && runIdx >= this.contents[this.contents.length - 1].length;
         if (isEndOfText || isColumnOverflow) {
           columnContent[columnContent.length - 1].endOfText = true;
@@ -3916,6 +4207,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       ...((this.effectiveParagraphStyle.leftIndent ?? 0) !== 0 ? ["li:" + this.effectiveParagraphStyle.leftIndent] : [] as string[]),
       ...((this.effectiveParagraphStyle.rightIndent ?? 0) !== 0 ? ["ri:" + this.effectiveParagraphStyle.rightIndent] : [] as string[]),
       ...((this.effectiveParagraphStyle.firstLineIndent ?? 0) !== 0 ? ["fli:" + this.effectiveParagraphStyle.firstLineIndent] : [] as string[]),
+      ...(this.effectiveParagraphStyle.listStyle !== undefined ? ["ls:" + JSON.stringify(this.effectiveParagraphStyle.listStyle)] : [] as string[]),
       ...(this._paragraphBlockHashSegs() ?? [] as string[]),
       ...(this._contentFrom > 0 ? ["tf:" + this._contentFrom] : [] as string[]),
       // 경계 교정 clamp는 키에 넣지 않는다 — clamp는 소모되는 일회성 입력이고,
@@ -4031,6 +4323,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     this._overlayRectsMm = null;
     this._cursorLineWalkCache = null;
     this._drawListCache = null;
+    this._invalidateListMarkerCaches();
   }
 
   /**
@@ -5757,6 +6050,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       this._namedStyles = options.styles;
       this._paragraphs = options.paragraphs;
       this._blockEffectivePsCache = [];
+      this._invalidateListMarkerCaches();
       this._effectivePsDirty = true;
       this._effectiveTsDirty = true;
       if (options.textWrapMode !== undefined) this._textWrapMode = options.textWrapMode;
@@ -5773,6 +6067,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     this._namedStyles = options.styles;
     this._paragraphs = options.paragraphs;
     this._blockEffectivePsCache = [];
+    this._invalidateListMarkerCaches();
     this._rawTextContent = this._isThreadtextFrame && options.content === ''
       ? this._rawTextContent
       : options.content;
@@ -5953,6 +6248,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     if (paragraphs !== undefined) {
       this._paragraphs = paragraphs;
       this._blockEffectivePsCache = [];
+      this._invalidateListMarkerCaches();
     }
     // 참조 키 없는 직접 유도 메모만 무효화 — 재산출은 정적 참조 캐시로 수렴.
     this._plainTextCache = null;
@@ -6013,6 +6309,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     // `_dirty`는 허용한다 — StoryEngine step-1의 textContent 재주입이 세운
     // dirty이며, 증명 성공 시 "배치에 반영됨"을 확정하므로 false로 청산한다.
     if (this._layoutCache === null || !this._isThreadtextFrame) return false;
+    if (this._hasAnyListStyle()) return false;
     if (shift === 0 || newContentFrom === this._contentFrom) return false;
     if (newContentFrom - this._contentFrom !== shift) return false;
     if (newContentFrom < 0) return false;
@@ -6119,6 +6416,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     if (this._paragraphStyle === value) return;
     this._paragraphStyle = value;
     this._blockEffectivePsCache = [];
+    this._invalidateListMarkerCaches();
     this._effectivePsDirty = true;
     this._initLayoutMetrics();
     this._dirty = true;
@@ -6142,6 +6440,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     }
     this._paragraphs = normalized;
     this._blockEffectivePsCache = [];
+    this._invalidateListMarkerCaches();
     this._styleRuns = null;
     this._parsedContentsCache = null;
     this._prefixCache = null;

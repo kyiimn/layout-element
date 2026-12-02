@@ -884,8 +884,15 @@ export class LayoutTextFrameElement extends HTMLElement {
           this._model.textContent = data.content;
         }
         editingPath = true;
+        this._model.paragraphs = data.paragraphs;
+        if (data.paragraphStyle !== undefined) {
+          this._model.paragraphStyle = data.paragraphStyle;
+        } else if (this._model.effectiveParagraphStyle.listStyle !== undefined) {
+          this._model.paragraphStyle = {};
+        }
       } else if (!isEditingThis && !this._model.isThreadtextFrame) {
         this._model.textContent = data.content;
+        this._model.paragraphs = data.paragraphs;
       } else if (!isEditingThis && this._model.isThreadtextFrame) {
         // 스레드 프레임 — 비어 있지 않은 data 주입은 새 story로 전달한다
         // (프레임 = story 전체 소유 계약). '' 주입은 기존 계약대로 no-op —

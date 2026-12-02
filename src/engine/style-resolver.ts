@@ -1,10 +1,11 @@
 import type { NamedStyleDefinition } from "../types/style/named-style.type";
-import type { ParagraphStyle } from "../types/style/paragraph-style.type";
+import type { ListStyleConfig, ParagraphStyle } from "../types/style/paragraph-style.type";
 import type { TextStyle } from "../types/style/text-style.type";
 import type { TextInlineStyle } from "../types";
 import type { InheritStyle } from "../types/style/inherit-style.type";
 import type { ParagraphBlockStyle } from "../types/layout/text-frame.type";
 import { resolveLineGap } from "./line-height";
+import { normalizeListLevel } from "./list-numbering";
 
 /**
  * 명명 스타일 해석 결과 — basedOn 체인까지 펴서 병합한 부분 스타일.
@@ -275,6 +276,111 @@ export const resolveRunBaseTextStyle = (
 };
 
 /**
+ * `ListStyleConfig`에서 `undefined` 필드를 제거하고 `markerStyle`을 정규화한다.
+ */
+export const cleanListStyle = (
+  ls: ListStyleConfig | undefined,
+): ListStyleConfig | undefined => {
+  if (!ls) return undefined;
+  if (ls.type === "none") return { type: "none" };
+  const cleaned = definedFields(ls) as Record<string, unknown>;
+  if (ls.level !== undefined) {
+    cleaned.level = normalizeListLevel(ls.level);
+  }
+  if (ls.markerStyle !== undefined) {
+    const ms = definedFields(ls.markerStyle);
+    if (Object.keys(ms).length > 0) {
+      cleaned.markerStyle = ms;
+    } else {
+      delete cleaned.markerStyle;
+    }
+  }
+  return cleaned as ListStyleConfig;
+};
+
+/**
+ * 두 `ListStyleConfig`의 정규화된 값 기준 깊은 동등 비교.
+ */
+export const areListStylesEqual = (
+  a: ListStyleConfig | undefined,
+  b: ListStyleConfig | undefined,
+): boolean => {
+  if (a === b) return true;
+  const ca = cleanListStyle(a);
+  const cb = cleanListStyle(b);
+  if (!ca || !cb) return ca === cb;
+  const keysA = Object.keys(ca);
+  const keysB = Object.keys(cb);
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    if (k === "markerStyle") {
+      const ma = (ca.markerStyle ?? {}) as Record<string, unknown>;
+      const mb = (cb.markerStyle ?? {}) as Record<string, unknown>;
+      const mKeysA = Object.keys(ma);
+      const mKeysB = Object.keys(mb);
+      if (mKeysA.length !== mKeysB.length) return false;
+      for (const mk of mKeysA) {
+        if (ma[mk] !== mb[mk]) return false;
+      }
+      continue;
+    }
+    if ((ca as Record<string, unknown>)[k] !== (cb as Record<string, unknown>)[k]) return false;
+  }
+  return true;
+};
+
+/**
+ * `ParagraphStyle` 단일 필드 값 비교 — 원시값은 `===`, 중첩 객체(`listStyle`, `hangingPunctuation`)는 깊은 비교.
+ */
+export const areParagraphFieldValuesEqual = (
+  field: string,
+  a: unknown,
+  b: unknown,
+): boolean => {
+  if (a === b) return true;
+  if (field === "listStyle") {
+    return areListStylesEqual(
+      a as ListStyleConfig | undefined,
+      b as ListStyleConfig | undefined,
+    );
+  }
+  if (field === "hangingPunctuation") {
+    if (typeof a === "object" && a !== null && typeof b === "object" && b !== null) {
+      const ha = definedFields(a as Record<string, unknown>);
+      const hb = definedFields(b as Record<string, unknown>);
+      const ka = Object.keys(ha);
+      const kb = Object.keys(hb);
+      if (ka.length !== kb.length) return false;
+      return ka.every((k) => (ha as Record<string, unknown>)[k] === (hb as Record<string, unknown>)[k]);
+    }
+    return false;
+  }
+  return false;
+};
+
+/**
+ * 문단 필드 패치 적용 시 오버라이드를 제거(`delete`)해야 하는지 판별한다.
+ * - `undefined` 전달 시 항상 제거(상속 복귀).
+ * - `listStyle: { type: 'none' }`은 상위/기본 `listStyle`이 없을 때만 제거해 `omit-when-undefined`를 유지하고,
+ *   상속된 `listStyle`이 존재할 때는 `{ type: 'none' }` 오버라이드를 보존해 목록 해제를 유지한다.
+ */
+export const shouldClearParagraphFieldOverride = (
+  field: string,
+  value: unknown,
+  baseValue: unknown,
+): boolean => {
+  if (value === undefined) return true;
+  if (
+    field === "listStyle" &&
+    (value as ListStyleConfig | undefined)?.type === "none" &&
+    (baseValue === undefined || (baseValue as ListStyleConfig).type === "none")
+  ) {
+    return true;
+  }
+  return areParagraphFieldValuesEqual(field, value, baseValue);
+};
+
+/**
  * 단일 블록 엔트리에서 빈 paragraphStyle/textStyle 객체를 제거한다.
  */
 export const cleanParagraphBlockStyle = (
@@ -283,6 +389,14 @@ export const cleanParagraphBlockStyle = (
   if (!block) return {};
   const styleName = block.styleName && block.styleName.length > 0 ? block.styleName : undefined;
   const ps = definedFields(block.paragraphStyle);
+  if (ps.listStyle !== undefined) {
+    const cleanedLs = cleanListStyle(ps.listStyle);
+    if (cleanedLs !== undefined) {
+      ps.listStyle = cleanedLs;
+    } else {
+      delete ps.listStyle;
+    }
+  }
   const ts = definedFields(block.textStyle);
   return {
     ...(styleName !== undefined && { styleName }),

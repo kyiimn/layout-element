@@ -16,6 +16,7 @@
 import type { StoryData } from "@/types";
 import type { TextFrameEngine } from "./text-frame-engine";
 import { isLineStartForbidden, isLineEndForbidden, isWordChar } from "@/constants/line-break";
+import { resolveBlockBaseParagraphStyle } from "./style-resolver";
 
 /**
  * 스레드 프레임 일괄 조회 계약 (`PageEngine.findEnginesByIds`).
@@ -423,12 +424,30 @@ export class StoryEngine {
       && committedForAssign.contentFrom.length === engines.length
       ? committedForAssign
       : null;
+    const namedStyles = head.data.styles;
+    const storyHasList =
+      engines.some((e) => e.effectiveParagraphStyle.listStyle !== undefined) ||
+      storyParagraphs?.some((p) => {
+        if (p.paragraphStyle?.listStyle !== undefined) return true;
+        if (p.styleName && namedStyles) {
+          return resolveBlockBaseParagraphStyle(
+            head.effectiveParagraphStyle,
+            p.styleName,
+            namedStyles,
+          ).listStyle !== undefined;
+        }
+        return false;
+      }) === true;
+    const effectiveEditPs =
+      storyHasList && (editPs >= storyContent.length || engines.some((e) => e.paragraphs !== storyParagraphs))
+        ? 0
+        : editPs;
     for (let ei = 0; ei < engines.length; ei++) {
       const engine = engines[ei];
       const contentSame = engine.textContent === storyContent;
       const paragraphsSame = engine.paragraphs === storyParagraphs;
       if (contentSame && paragraphsSame) continue;
-      if (committedChain !== null && this._istextFrameClean(committedChain, engines, ei, editPs, pinned)) {
+      if (committedChain !== null && this._istextFrameClean(committedChain, engines, ei, effectiveEditPs, pinned)) {
         engine.refreshStoryReference(storyContent, storyParagraphs);
       } else {
         if (!contentSame) engine.textContent = storyContent;
@@ -521,7 +540,7 @@ export class StoryEngine {
       // 포커스 진입 시 ensureThreadtextFramesFresh가 동기한다 (잔여 경로 방어).
       if (committedChain !== null
         && !hidden
-        && this._istextFrameClean(committedChain, engines, i, editPs, pinned)) {
+        && this._istextFrameClean(committedChain, engines, i, effectiveEditPs, pinned)) {
         contentFromChain.push(committedChain.contentFrom[i]);
         contentFrom = i + 1 < engines.length
           ? committedChain.contentFrom[i + 1]

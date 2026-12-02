@@ -806,8 +806,19 @@ export class LayoutColumnElement extends HTMLElement {
 
       if (line.parts.length === 0) {
         while (lineEl.firstChild) lineEl.firstChild.remove();
+        if (line.firstOfBlock === true && line.listMarker !== undefined) {
+          this._renderListMarkerElement(lineEl, line.listMarker, lineMaxFontSize);
+        }
         if (endOfBlock && curSourceOffset < this.model!.plainText.length && this.model!.plainText[(this.model!.isThreadtextFrame ? this.model!.contentFrom : 0) + curSourceOffset] === '\n') curSourceOffset++;
         continue;
+      }
+
+      const existingMarkerEl = lineEl.querySelector<HTMLSpanElement>(':scope > span[data-list-marker="true"]');
+      if (line.firstOfBlock === true && line.listMarker !== undefined) {
+        if (existingMarkerEl) existingMarkerEl.remove();
+        this._renderListMarkerElement(lineEl, line.listMarker, lineMaxFontSize);
+      } else if (existingMarkerEl) {
+        existingMarkerEl.remove();
       }
 
       const existingPartEls = Array.from(lineEl.children).filter(
@@ -966,6 +977,42 @@ export class LayoutColumnElement extends HTMLElement {
    * const adv = this._computeSkippedLineOffsets(line, 10, 20);
    * // adv.renderedOffset === 14, adv.sourceOffset === 24
    */
+  private _renderListMarkerElement(
+    lineEl: HTMLDivElement,
+    marker: NonNullable<import('@/types').TextLineData['listMarker']>,
+    lineMaxFontSize: number,
+  ): void {
+    if (!this.model) return;
+    const container = document.createElement('span');
+    container.setAttribute('data-list-marker', 'true');
+    container.style.position = 'absolute';
+    container.style.left = `${marker.x}mm`;
+    container.style.top = '0';
+    container.style.whiteSpace = 'nowrap';
+    container.style.pointerEvents = 'none';
+    container.style.userSelect = 'none';
+
+    const mStyle = marker.style;
+    let markerCursorMm = 0;
+    for (let mi = 0; mi < marker.text.length; mi++) {
+      const ch = marker.text[mi]!;
+      const chW = marker.charWidths[mi] ?? this.model.getCharWidths(ch, mStyle).swidth;
+      if (ch.length > 0 && ch !== ' ') {
+        const charSpan = document.createElement('span');
+        charSpan.style.cssText = this.model.genCharStyleFlatCss(ch, mStyle, lineMaxFontSize);
+        charSpan.style.position = 'absolute';
+        charSpan.style.left = `${markerCursorMm}mm`;
+        charSpan.style.top = this.model.getCachedCharFlatStyleTop(ch, mStyle, lineMaxFontSize);
+        this._applyInlineOverrides(charSpan, mStyle);
+        charSpan.textContent = ch;
+        container.appendChild(charSpan);
+      }
+      markerCursorMm += chW;
+    }
+
+    lineEl.appendChild(container);
+  }
+
   private _computeSkippedLineOffsets(
     line: TextLineData,
     renderedOffset: number,

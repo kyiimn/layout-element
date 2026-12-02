@@ -14,7 +14,7 @@
  * @file src/engine/paragraph-hash.ts
  */
 
-import type { NamedStyleDefinition, ParagraphBlockStyle, TextInlineData } from "@/types";
+import type { ListStyleConfig, NamedStyleDefinition, ParagraphBlockStyle, TextInlineData } from "@/types";
 import { resolveBlockTextStylePatch, resolveRunCharacterStyle } from "./style-resolver";
 
 export const _TEXT_DIGEST_BY_REF = new WeakMap<
@@ -127,6 +127,7 @@ export function computePrefixHashKey(m: {
   leftIndent?: number;
   rightIndent?: number;
   firstLineIndent?: number;
+  listStyle?: ListStyleConfig;
   styles?: readonly NamedStyleDefinition[];
   paragraphs?: readonly ParagraphBlockStyle[];
   paragraphBlockHashSegs?: string[];
@@ -210,6 +211,7 @@ export function computePrefixHashKey(m: {
     ...((m.leftIndent ?? 0) !== 0 ? ["li:" + m.leftIndent] : [] as string[]),
     ...((m.rightIndent ?? 0) !== 0 ? ["ri:" + m.rightIndent] : [] as string[]),
     ...((m.firstLineIndent ?? 0) !== 0 ? ["fli:" + m.firstLineIndent] : [] as string[]),
+    ...(m.listStyle !== undefined ? ["ls:" + JSON.stringify(m.listStyle)] : [] as string[]),
     ...(m.paragraphBlockHashSegs ?? []),
     ...(m.contentFrom > 0 ? ["tf:" + m.contentFrom] : [] as string[]),
     ...(m.tailClampFrom >= 0 ? ["tc:" + m.tailClampFrom] : [] as string[]),

@@ -63,6 +63,24 @@ export const DEFAULT_LEFT_INDENT = 0;
 export const DEFAULT_RIGHT_INDENT = 0;
 export const DEFAULT_FIRST_LINE_INDENT = 0;
 
+/** 목록 기본 글머리 기호 */
+export const DEFAULT_LIST_BULLET_CHAR = '•';
+
+/** 목록 번호 기본 포맷 템플릿 */
+export const DEFAULT_LIST_FORMAT = '{n}.';
+
+/** 목록 레벨당 기본 들여쓰기 폭 (mm) */
+export const DEFAULT_LIST_INDENT_MM = 5;
+
+/** 목록 마커와 본문 첫 글자 사이 기본 간격 (mm) */
+export const DEFAULT_LIST_GAP_MM = 2;
+
+/** left/justify 정렬 시 기본 마커 정렬 */
+export const DEFAULT_LIST_MARKER_ALIGN = 'left' as const;
+
+/** 다단계 목록 최대 깊이 (0..8) */
+export const MAX_LIST_LEVEL = 8;
+
 /**
  * 문단 스타일 필드 단일 소스 — 편집 레이어(회귀/주입/캐스케이드)와 엔진이 공유한다.
  * (`TEXT_INLINE_STYLE_FIELDS`의 문단 대응 상수.)
@@ -79,6 +97,7 @@ export const PARAGRAPH_STYLE_FIELDS = [
   "verticalAlign",
   "hangingPunctuation",
   "wordWrap",
+  "listStyle",
 ] as const;
 
 /** 블록 단위로 적용 가능한 문단 필드 (`verticalAlign`은 프레임 전용이므로 제외). */
@@ -93,6 +112,7 @@ export const BLOCK_PARAGRAPH_STYLE_FIELDS = [
   "textAlign",
   "hangingPunctuation",
   "wordWrap",
+  "listStyle",
 ] as const;
 
 export const DEFAULT_TEXT_ALIGN = 'justify';

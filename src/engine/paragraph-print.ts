@@ -97,6 +97,55 @@ export function buildTextFramePrintPostData(
 
       const lineTopMm = absTopMm + alignOffsetMm + cumulativeTopMm + sb + li * lineExtraGapMm;
 
+      if (lineData.firstOfBlock === true && lineData.listMarker !== undefined) {
+        const marker = lineData.listMarker;
+        const mStyle = marker.style;
+        const mFontFamilyName = mStyle.fontFamily ?? textStyle?.fontFamily ?? inheritStyle?.fontFamily;
+        const mFontFamily = mFontFamilyName !== undefined
+          ? fontLoader.getFontFamily(mFontFamilyName)
+          : fontLoader.getFontFamily();
+        const mFontSize = mStyle.fontSize ?? engine.effectiveTextStyle.fontSize!;
+        const mFontWeight = mStyle.fontWeight ?? textStyle?.fontWeight ?? inheritStyle?.fontWeight ?? 400;
+        const mFontStyle = mStyle.fontStyle ?? textStyle?.fontStyle ?? inheritStyle?.fontStyle ?? DEFAULT_FONT_STYLE;
+        const mColorName = firstNonEmpty(mStyle.color, textStyle?.color, inheritStyle?.color);
+        const mCmyk = mColorName !== '' ? colorRegistry.get(mColorName) : { c: 0, m: 0, y: 0, k: 255 };
+        const mWr = mStyle.widthRatio ?? engine.widthRatio;
+        const mLs = mStyle.letterSpacing ?? engine.effectiveTextStyle.letterSpacing!;
+        const mSr = mStyle.spaceRatio ?? engine.spaceRatio;
+        const mOutline = mStyle.outline ?? textStyle?.outline ?? inheritStyle?.outline ?? 0;
+        const mOutlineColorName = firstNonEmpty(mStyle.outlineColor, textStyle?.outlineColor, inheritStyle?.outlineColor, mColorName);
+        const mOutlineCmyk = mOutlineColorName !== '' ? colorRegistry.get(mOutlineColorName) : { c: 0, m: 0, y: 0, k: 255 };
+
+        let markerCursorMm = 0;
+        for (let mi = 0; mi < marker.text.length; mi++) {
+          const ch = marker.text[mi]!;
+          const chW = marker.charWidths[mi] ?? engine.getCharWidths(ch, mStyle).swidth;
+          if (ch.length > 0 && ch !== ' ') {
+            chars.push({
+              char: ch,
+              rect: printCharRectOf(
+                colLeftMm + marker.x + markerCursorMm,
+                lineTopMm + engine._getCharVerticalOffset(lineMaxFs, mFontSize),
+                chW,
+                mFontSize,
+                engine.absTransform,
+              ),
+              fontSize: mFontSize,
+              fontFamily: mFontFamily,
+              fontWeight: mFontWeight,
+              fontStyle: mFontStyle,
+              widthRatio: mWr,
+              letterSpacing: mLs,
+              spaceRatio: mSr,
+              color: mCmyk,
+              outline: mOutline * mFontSize,
+              outlineColor: mOutlineCmyk,
+            });
+          }
+          markerCursorMm += chW;
+        }
+      }
+
       let partStartMm = 0;
       for (let pi = 0; pi < lineData.parts.length; pi++) {
         const part = lineData.parts[pi];

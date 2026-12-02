@@ -47,6 +47,8 @@ import {
 import { navigateArrowLeft, navigateArrowRight, navigateVertical, navigateHome, navigateEnd, type NavContext } from "./text-navigation";
 import { ColorRegistry } from "@/resource/color-registry";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
+import { areParagraphFieldValuesEqual, shouldClearParagraphFieldOverride } from "@/engine/style-resolver";
+import { normalizeListLevel } from "@/engine/list-numbering";
 
 /**
  * postRender의 커서/선택 rect 읽기를 rAF로 지연할 span 재적용 수 임계값.
@@ -1214,17 +1216,35 @@ export class TextEditController {
       const activeSelection = this._cursorModel.selection;
       if (activeSelection) {
         this._replaceSelection("");
-      } else if (offset > 0) {
-        const varRun = this._runMap.find((e) => e.variable !== undefined && offset === e.end);
-        const delStart = varRun ? varRun.start : offset - 1;
-        const delLen = varRun ? varRun.end - varRun.start : 1;
-        const plainBefore = model.plainText;
-        model.textContent = deleteTextFromInline(model.textContent, delStart, delLen);
-        this._syncParagraphsOnSplice(model, plainBefore, delStart, delLen);
-        this._runMap = runMapFromContent(model.textContent);
-        this._taResyncAfterWindowChange();
-        this._cursorModel.offset = delStart;
-        this._debouncedRender();
+      } else {
+        const plain = model.plainText;
+        const blockRanges = getBlockRangesFromPlain(plain);
+        const curBlockIdx = getBlockIndexAtPlainOffset(plain, offset);
+        const curBlockRange = blockRanges[curBlockIdx];
+        const curBlockLs = this._getResolvedBlockListStyle(model, curBlockIdx);
+        if (curBlockRange && offset === curBlockRange.start && curBlockLs !== undefined) {
+          if ((curBlockLs.level ?? 0) > 0) {
+            this._setBlockListStyle(curBlockIdx, {
+              ...curBlockLs,
+              level: normalizeListLevel((curBlockLs.level ?? 0) - 1),
+            });
+          } else {
+            this._clearBlockListStyle(curBlockIdx);
+          }
+          break;
+        }
+        if (offset > 0) {
+          const varRun = this._runMap.find((e) => e.variable !== undefined && offset === e.end);
+          const delStart = varRun ? varRun.start : offset - 1;
+          const delLen = varRun ? varRun.end - varRun.start : 1;
+          const plainBefore = model.plainText;
+          model.textContent = deleteTextFromInline(model.textContent, delStart, delLen);
+          this._syncParagraphsOnSplice(model, plainBefore, delStart, delLen);
+          this._runMap = runMapFromContent(model.textContent);
+          this._taResyncAfterWindowChange();
+          this._cursorModel.offset = delStart;
+          this._debouncedRender();
+        }
       }
       break;
     }
@@ -1252,6 +1272,17 @@ export class TextEditController {
         event.preventDefault();
         this._cursorModel.bias = 'start';
         const activeSelection = this._cursorModel.selection;
+        if (!activeSelection) {
+          const plain = model.plainText;
+          const blockRanges = getBlockRangesFromPlain(plain);
+          const curBlockIdx = getBlockIndexAtPlainOffset(plain, offset);
+          const curBlockRange = blockRanges[curBlockIdx];
+          const curBlockLs = this._getResolvedBlockListStyle(model, curBlockIdx);
+          if (curBlockRange && curBlockRange.start === curBlockRange.end && curBlockLs !== undefined) {
+            this._clearBlockListStyle(curBlockIdx);
+            break;
+          }
+        }
         const { start, end } = activeSelection?.normalized() ?? { start: null, end: null };
         const replaceStart = start?.textOffset ?? offset;
         const replaceEnd = end?.textOffset ?? offset;
@@ -3392,14 +3423,19 @@ export class TextEditController {
     if (lineInfo !== null) {
       const lineRect = this._mapper.getLineRect(lineInfo.columnIndex, lineInfo.lineIndex);
       if (lineRect) {
-        const textAlign = this._textFrame.paragraphStyle?.textAlign || DEFAULT_TEXT_ALIGN;
+        const caretXMm = this._textFrame.model?.getEmptyLineCaretXMm(lineInfo.columnIndex, lineInfo.lineIndex) ?? null;
         let left: number;
-        if (textAlign === 'center') {
-          left = lineRect.left + lineRect.width / 2;
-        } else if (textAlign === 'right') {
-          left = lineRect.left + lineRect.width;
+        if (caretXMm !== null) {
+          left = lineRect.left + caretXMm * this._getMapperPpm();
         } else {
-          left = lineRect.left;
+          const textAlign = this._textFrame.paragraphStyle?.textAlign || DEFAULT_TEXT_ALIGN;
+          if (textAlign === 'center') {
+            left = lineRect.left + lineRect.width / 2;
+          } else if (textAlign === 'right') {
+            left = lineRect.left + lineRect.width;
+          } else {
+            left = lineRect.left;
+          }
         }
         const fontSize = this._mapper.getFirstColumnRect()?.fontSize ?? lineRect.height;
         this._cursorEl.top = lineRect.top + (lineRect.height - fontSize) / 2;
@@ -3415,12 +3451,14 @@ export class TextEditController {
     if (offset === 0) {
       const firstCol = this._mapper.getFirstColumnRect();
       if (firstCol) {
+        const caretXMm = this._textFrame.model?.getEmptyLineCaretXMm(0, 0) ?? null;
+        const left = caretXMm !== null ? firstCol.left + caretXMm * this._getMapperPpm() : firstCol.left;
         this._cursorEl.top = firstCol.top;
-        this._cursorEl.left = firstCol.left;
+        this._cursorEl.left = left;
         this._cursorEl.height = firstCol.fontSize;
         this._cursorEl.visible = cursorVisible;
         this._textarea.style.top = `${clampTop(firstCol.top)}px`;
-        this._textarea.style.left = `${firstCol.left}px`;
+        this._textarea.style.left = `${left}px`;
         return true;
       }
     }
@@ -4148,6 +4186,169 @@ export class TextEditController {
     };
   }
 
+  private _getResolvedBlockListStyle(
+    model: NonNullable<typeof this._textFrame.model>,
+    blockIdx: number,
+  ): ParagraphStyle["listStyle"] {
+    const blk = model.paragraphs?.[blockIdx];
+    const basePs = resolveBlockBaseParagraphStyle(
+      model.effectiveParagraphStyle,
+      blk?.styleName,
+      model.data.styles,
+    );
+    const resolved = blk?.paragraphStyle?.listStyle ?? basePs.listStyle;
+    return resolved?.type === 'none' ? undefined : resolved;
+  }
+
+  private _cloneParagraphBlocks(
+    model: NonNullable<typeof this._textFrame.model>,
+    totalBlocks: number,
+  ): ParagraphBlockStyle[] {
+    const existing = model.paragraphs ?? [];
+    const arr: ParagraphBlockStyle[] = [];
+    for (let i = 0; i < totalBlocks; i++) {
+      arr.push(existing[i] ? { ...existing[i] } : {});
+    }
+    return arr;
+  }
+
+  private _commitParagraphBlocks(
+    model: NonNullable<typeof this._textFrame.model>,
+    arr: ParagraphBlockStyle[],
+  ): void {
+    const norm = normalizeParagraphBlocks(arr);
+    model.paragraphs = norm;
+    this._textFrame.paragraphs = norm;
+    this._textFrame.flushRender();
+    this._updateCursorPosition();
+    this._updateSelection();
+    this._emitStyleChange();
+    this._manager._notifyTextChange(this);
+  }
+
+  private _setBlockListStyle(blockIdx: number, nextListStyle: NonNullable<ParagraphStyle["listStyle"]>): void {
+    const model = this._textFrame.model;
+    if (!model) return;
+    const plain = model.plainText;
+    const totalBlocks = plain.split("\n").length;
+    if (totalBlocks === 1 && (!model.paragraphs || model.paragraphs.length === 0)) {
+      this._applyTextStyle({}, { listStyle: nextListStyle });
+      return;
+    }
+    const arr = this._cloneParagraphBlocks(model, totalBlocks);
+    const curBlk = arr[blockIdx]!;
+    const basePs = resolveBlockBaseParagraphStyle(model.effectiveParagraphStyle, curBlk.styleName, model.data.styles);
+    const nextBlockPs: Partial<ParagraphStyle> = { ...curBlk.paragraphStyle };
+    if (areParagraphFieldValuesEqual("listStyle", nextListStyle, basePs.listStyle)) {
+      delete nextBlockPs.listStyle;
+    } else {
+      nextBlockPs.listStyle = nextListStyle;
+    }
+    arr[blockIdx] = { ...curBlk, paragraphStyle: nextBlockPs };
+    this._commitParagraphBlocks(model, arr);
+  }
+
+  private _clearBlockListStyle(blockIdx: number): void {
+    const model = this._textFrame.model;
+    if (!model) return;
+    const plain = model.plainText;
+    const totalBlocks = plain.split("\n").length;
+    if (totalBlocks === 1 && (!model.paragraphs || model.paragraphs.length === 0)) {
+      const inheritLs = model.inheritStyle?.listStyle;
+      this._applyTextStyle({}, {
+        listStyle: inheritLs !== undefined && inheritLs.type !== 'none'
+          ? { type: 'none' }
+          : undefined,
+      });
+      return;
+    }
+
+    const arr = this._cloneParagraphBlocks(model, totalBlocks);
+
+    // 프레임 수준 paragraphStyle.listStyle이 설정돼 있으면 다른 블록들로 강등하고 프레임 수준에서는 제거한다.
+    const frameListStyle = model.paragraphStyle?.listStyle;
+    if (frameListStyle !== undefined) {
+      for (let i = 0; i < totalBlocks; i++) {
+        if (i === blockIdx) continue;
+        const blk = arr[i]!;
+        if (blk.paragraphStyle?.listStyle === undefined) {
+          arr[i] = {
+            ...blk,
+            paragraphStyle: { ...blk.paragraphStyle, listStyle: { ...frameListStyle } },
+          };
+        }
+      }
+      const nextFramePs: Partial<ParagraphStyle> = { ...model.paragraphStyle };
+      delete nextFramePs.listStyle;
+      this._textFrame.paragraphStyle = nextFramePs as ParagraphStyle;
+    }
+
+    const curBlk = arr[blockIdx]!;
+    const basePs = resolveBlockBaseParagraphStyle(model.effectiveParagraphStyle, curBlk.styleName, model.data.styles);
+    const nextBlockPs: Partial<ParagraphStyle> = { ...curBlk.paragraphStyle };
+    if (basePs.listStyle !== undefined && basePs.listStyle.type !== 'none') {
+      nextBlockPs.listStyle = { type: 'none' };
+      arr[blockIdx] = { ...curBlk, paragraphStyle: nextBlockPs };
+    } else if (curBlk.paragraphStyle?.listStyle !== undefined) {
+      delete nextBlockPs.listStyle;
+      arr[blockIdx] = { ...curBlk, paragraphStyle: nextBlockPs };
+    }
+
+    this._commitParagraphBlocks(model, arr);
+  }
+
+  /**
+   * 현재 커서 또는 선택 범위에 속한 목록 문단들의 들여쓰기 깊이(`listStyle.level`)를 증감한다.
+   */
+  _indentList(delta: 1 | -1): boolean {
+    const model = this._textFrame.model;
+    if (!model) return false;
+    const plain = model.plainText;
+    const activeSel = this._cursorModel.selection;
+    const norm = activeSel ? activeSel.normalized() : null;
+    const { startBlock, endBlock } = norm
+      ? getBlockRangeForOffsets(plain, norm.start.textOffset, norm.end.textOffset)
+      : (() => {
+          const bi = getBlockIndexAtPlainOffset(plain, this._cursorModel.offset);
+          return { startBlock: bi, endBlock: bi };
+        })();
+
+    const totalBlocks = plain.split("\n").length;
+    if (totalBlocks === 1 && (!model.paragraphs || model.paragraphs.length === 0)) {
+      const curLs = this._getResolvedBlockListStyle(model, 0);
+      if (!curLs) return false;
+      const nextLevel = normalizeListLevel((curLs.level ?? 0) + delta);
+      if (nextLevel === (curLs.level ?? 0)) return false;
+      this._applyTextStyle({}, { listStyle: { ...curLs, level: nextLevel } });
+      return true;
+    }
+
+    const arr = this._cloneParagraphBlocks(model, totalBlocks);
+
+    let changed = false;
+    for (let b = startBlock; b <= endBlock; b++) {
+      const curLs = this._getResolvedBlockListStyle(model, b);
+      if (!curLs) continue;
+      const nextLevel = normalizeListLevel((curLs.level ?? 0) + delta);
+      if (nextLevel === (curLs.level ?? 0)) continue;
+      const curBlk = arr[b]!;
+      const basePs = resolveBlockBaseParagraphStyle(model.effectiveParagraphStyle, curBlk.styleName, model.data.styles);
+      const nextBlockPs: Partial<ParagraphStyle> = { ...curBlk.paragraphStyle };
+      const nextLs = { ...curLs, level: nextLevel };
+      if (areParagraphFieldValuesEqual("listStyle", nextLs, basePs.listStyle)) {
+        delete nextBlockPs.listStyle;
+      } else {
+        nextBlockPs.listStyle = nextLs;
+      }
+      arr[b] = { ...curBlk, paragraphStyle: nextBlockPs };
+      changed = true;
+    }
+
+    if (!changed) return false;
+    this._commitParagraphBlocks(model, arr);
+    return true;
+  }
+
   _applyTextStyle(textPatch: Partial<TextStyle>, paragraphPatch: Partial<ParagraphStyle>): void {
     const model = this._textFrame.model;
     if (!model) return;
@@ -4175,7 +4376,7 @@ export class TextEditController {
     const revertTextFrameFields: string[] = [];
     for (const field of PARAGRAPH_FIELDS) {
       if (!Object.prototype.hasOwnProperty.call(paragraphPatch, field)) continue;
-      if (paragraphPatch[field as keyof ParagraphStyle] === undefined || paragraphPatch[field as keyof ParagraphStyle] === inheritStyle?.[field]) {
+      if (shouldClearParagraphFieldOverride(field, paragraphPatch[field as keyof ParagraphStyle], inheritStyle?.[field])) {
         revertTextFrameFields.push(field);
       }
     }
@@ -4232,7 +4433,7 @@ export class TextEditController {
           for (const field of BLOCK_PARAGRAPH_STYLE_FIELDS) {
             if (!Object.prototype.hasOwnProperty.call(paragraphPatch, field)) continue;
             const v = paragraphPatch[field];
-            if (v === undefined || v === basePs[field]) {
+            if (shouldClearParagraphFieldOverride(field, v, basePs[field])) {
               delete (nextBlockPs as Record<string, unknown>)[field];
             } else {
               (nextBlockPs as Record<string, unknown>)[field] = v;
@@ -4327,7 +4528,7 @@ export class TextEditController {
       for (const field of BLOCK_PARAGRAPH_STYLE_FIELDS) {
         if (!Object.prototype.hasOwnProperty.call(paragraphPatch, field)) continue;
         const v = paragraphPatch[field];
-        if (v === undefined || v === basePs[field]) {
+        if (shouldClearParagraphFieldOverride(field, v, basePs[field])) {
           delete (nextBlockPs as Record<string, unknown>)[field];
         } else {
           (nextBlockPs as Record<string, unknown>)[field] = v;
@@ -4520,6 +4721,16 @@ export class TextEditController {
         event.preventDefault();
         event.stopPropagation();
         this._toggleOrPendingStyle("underline", true);
+        return true;
+      }
+      if (event.code === "BracketRight" && this._indentList(1)) {
+        event.preventDefault();
+        event.stopPropagation();
+        return true;
+      }
+      if (event.code === "BracketLeft" && this._indentList(-1)) {
+        event.preventDefault();
+        event.stopPropagation();
         return true;
       }
       return false;

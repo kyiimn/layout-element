@@ -4,6 +4,7 @@ import {
   normalizeParagraphBlocks,
   resolveBlockBaseTextStyle,
   resolveRunBaseTextStyle,
+  shouldClearParagraphFieldOverride,
 } from "@/engine/style-resolver";
 
 /**
@@ -407,8 +408,7 @@ export function resolvePatchAgainstInherit<T extends Record<string, unknown>>(
   const result: Record<string, unknown> = {};
   for (const key of Object.keys(patch)) {
     const value = patch[key];
-    if (value === undefined) continue;
-    if (inheritStyle && inheritStyle[key] === value) continue;
+    if (shouldClearParagraphFieldOverride(key, value, inheritStyle?.[key])) continue;
     result[key] = value;
   }
   return result as T;
@@ -1099,11 +1099,23 @@ export function spliceParagraphBlocks(
   }
   if (insertedNewlines > 0) {
     const template = cleanParagraphBlockStyle(arr[startBlock]);
+    const clonedParagraphStyle = template.paragraphStyle !== undefined
+      ? { ...template.paragraphStyle }
+      : undefined;
+    if (clonedParagraphStyle?.listStyle !== undefined && clonedParagraphStyle.listStyle.startAt !== undefined) {
+      const { startAt: _omitStartAt, ...restListStyle } = clonedParagraphStyle.listStyle;
+      clonedParagraphStyle.listStyle = restListStyle;
+    }
     const clones: ParagraphBlockStyle[] = [];
     for (let k = 0; k < insertedNewlines; k++) {
       clones.push({
         ...(template.styleName !== undefined && { styleName: template.styleName }),
-        ...(template.paragraphStyle !== undefined && { paragraphStyle: { ...template.paragraphStyle } }),
+        ...(clonedParagraphStyle !== undefined && {
+          paragraphStyle: {
+            ...clonedParagraphStyle,
+            ...(clonedParagraphStyle.listStyle !== undefined && { listStyle: { ...clonedParagraphStyle.listStyle } }),
+          },
+        }),
         ...(template.textStyle !== undefined && { textStyle: { ...template.textStyle } }),
       });
     }

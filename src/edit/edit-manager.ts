@@ -33,7 +33,7 @@ import type { FrameRole } from "@/types/layout";
 import { LayoutImageElement } from "@/components/layout/image.element";
 import { ImageEditController } from "./image-edit-controller";
 import { DEFAULT_SHORTCUT_METRIC_STEPS, PARAGRAPH_STYLE_FIELDS, TEXT_INLINE_STYLE_FIELDS, type ShortcutMetricSteps } from "@/constants";
-import { normalizeParagraphBlocks } from "@/engine/style-resolver";
+import { normalizeParagraphBlocks, shouldClearParagraphFieldOverride } from "@/engine/style-resolver";
 import { resolveRunBaseStyleForOffset } from "./run-map";
 import { getMountedPages } from "./snap-context";
 
@@ -1278,6 +1278,16 @@ export class EditManager {
    * manager.applyStyleName(null);     // [스타일없음] — styleName 키 소거
    * ```
    */
+  /**
+   * 현재 편집 중인 문단 블록(또는 선택 블록들)의 목록 들여쓰기 깊이(`listStyle.level`)를 증감한다.
+   */
+  public indentList(delta: 1 | -1): boolean {
+    if (this._focusedController) {
+      return this._focusedController._indentList(delta);
+    }
+    return false;
+  }
+
   applyStyleName(name: string | null): boolean {
     if (this._focusedController) {
       return this._focusedController._applyParagraphStyleName(name);
@@ -1588,7 +1598,7 @@ export class EditManager {
       // textFrame.paragraphStyle의 해당 필드 override를 제거해야 한다.
       const isExplicitlyPassed = Object.prototype.hasOwnProperty.call(paragraphPatch, field);
       if (!isExplicitlyPassed) continue;
-      if (paragraphPatch[field] === undefined || paragraphPatch[field] === inheritStyle?.[field]) {
+      if (shouldClearParagraphFieldOverride(field, paragraphPatch[field], inheritStyle?.[field])) {
         revertTextFrameFields.push(field);
       }
     }

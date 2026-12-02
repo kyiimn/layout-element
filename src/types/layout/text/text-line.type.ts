@@ -203,4 +203,21 @@ export type TextLineData = {
 
   /** 이 줄 아래에 적용된 문단 뒤 여백 (mm, > 0일 때만 설정 — omit-when-zero) */
   spaceAfter?: number;
+
+  /** 이 줄(`firstOfBlock === true`)의 글머리 기호/번호 마커 파생 데이터 (엔진 내부 파생값) */
+  listMarker?: TextListMarkerData;
+};
+
+/** 엔진이 파생한 목록 마커 렌더링 데이터 (직렬화 대상 아님) */
+export type TextListMarkerData = {
+  /** 렌더링할 최종 마커 문자열 (예: '•', '1.', '1.2.') */
+  text: string;
+  /** 컬럼 좌측 끝 기준 마커 시작 x 좌표 (mm) */
+  x: number;
+  /** 엔진이 측정한 마커 총 폭 (mm) */
+  width: number;
+  /** 마커 각 글자의 소비 폭 (mm) — DOM/Canvas/PDF 글자 배치용 */
+  charWidths: number[];
+  /** 마커 렌더링 스타일 (color, fontSize, fontFamily, fontWeight, fontStyle 등 해석 완료) */
+  style: TextInlineStyle;
 };

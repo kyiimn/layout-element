@@ -16,7 +16,7 @@
 import { RIGHT_INDENT_TAB_CHAR } from "@/constants";
 import { computeStripRange, firstNonEmpty } from "./paragraph-text-utils";
 import { lineSpaceAfterMm } from "./style-resolver";
-import type { TextLineData } from "@/types";
+import type { TextInlineStyle, TextLineData } from "@/types";
 import type { TextFrameEngine } from "./text-frame-engine";
 
 /**
@@ -135,6 +135,28 @@ export type LineSpan = {
  * if (lineEquals(prevLine, nextLine, prevTop, nextTop)) reuse(prevSpan);
  * ```
  */
+const inlineStyleEquals = (
+  sa: TextInlineStyle | undefined,
+  sb: TextInlineStyle | undefined,
+): boolean => {
+  if (sa === sb) return true;
+  if (!sa || !sb) return false;
+  return (
+    sa.fontSize === sb.fontSize &&
+    sa.fontWeight === sb.fontWeight &&
+    sa.fontStyle === sb.fontStyle &&
+    sa.color === sb.color &&
+    sa.letterSpacing === sb.letterSpacing &&
+    sa.widthRatio === sb.widthRatio &&
+    sa.spaceRatio === sb.spaceRatio &&
+    sa.underline === sb.underline &&
+    sa.breakline === sb.breakline &&
+    sa.outline === sb.outline &&
+    sa.fontFamily === sb.fontFamily &&
+    sa.outlineColor === sb.outlineColor
+  );
+};
+
 function lineEquals(
   prev: TextLineData,
   next: TextLineData,
@@ -150,6 +172,17 @@ function lineEquals(
   if ((prev.endOfBlock ?? undefined) !== (next.endOfBlock ?? undefined)) return false;
   if ((prev.endOfText ?? undefined) !== (next.endOfText ?? undefined)) return false;
   if ((prev.clampTruncated ?? undefined) !== (next.clampTruncated ?? undefined)) return false;
+  if (prev.listMarker === undefined !== (next.listMarker === undefined)) return false;
+  if (prev.listMarker && next.listMarker) {
+    if (
+      prev.listMarker.text !== next.listMarker.text ||
+      prev.listMarker.x !== next.listMarker.x ||
+      prev.listMarker.width !== next.listMarker.width ||
+      !inlineStyleEquals(prev.listMarker.style, next.listMarker.style)
+    ) {
+      return false;
+    }
+  }
   for (let pi = 0; pi < prev.parts.length; pi++) {
     const a = prev.parts[pi];
     const b = next.parts[pi];
@@ -173,26 +206,7 @@ function lineEquals(
     if (a.inlineStyles && b.inlineStyles) {
       if (a.inlineStyles.length !== b.inlineStyles.length) return false;
       for (let j = 0; j < a.inlineStyles.length; j++) {
-        const sa = a.inlineStyles[j];
-        const sb = b.inlineStyles[j];
-        if (sa === sb) continue;
-        if (sa === undefined !== (sb === undefined)) return false;
-        if (sa && sb) {
-          if (sa.fontSize !== sb.fontSize) return false;
-          if (sa.fontWeight !== sb.fontWeight) return false;
-          if (sa.fontStyle !== sb.fontStyle) return false;
-          if (sa.color !== sb.color) return false;
-          if (sa.letterSpacing !== sb.letterSpacing) return false;
-          if (sa.widthRatio !== sb.widthRatio) return false;
-          if (sa.spaceRatio !== sb.spaceRatio) return false;
-          if (sa.underline !== sb.underline) return false;
-          if (sa.breakline !== sb.breakline) return false;
-          if (sa.outline !== sb.outline) return false;
-          // fontFamily/outlineColor도 명령(runStyle)에 반영되는 시각 필드다 —
-          // 누락 시 캔버스가 이전 라인 명령을 재사용해 폰트/아웃라인 색이 stale해진다.
-          if (sa.fontFamily !== sb.fontFamily) return false;
-          if (sa.outlineColor !== sb.outlineColor) return false;
-        }
+        if (!inlineStyleEquals(a.inlineStyles[j], b.inlineStyles[j])) return false;
       }
     }
     // hangs — 걸침 마킹 요소 비교 (대다수 라인은 undefined — O(1) 스킵)
@@ -325,6 +339,33 @@ export function buildTextFrameDrawList(
       }
       const spanCharsStart = chars.length;
       const spanDecosStart = decos.length;
+
+      if (lineData.firstOfBlock === true && lineData.listMarker !== undefined) {
+        const marker = lineData.listMarker;
+        const mStyle = marker.style;
+        const mFontSize = mStyle.fontSize ?? engine.effectiveTextStyle.fontSize!;
+        let markerCursorMm = 0;
+        for (let mi = 0; mi < marker.text.length; mi++) {
+          const ch = marker.text[mi]!;
+          const chW = marker.charWidths[mi] ?? engine.getCharWidths(ch, mStyle).swidth;
+          if (ch.length > 0 && ch !== ' ') {
+            chars.push({
+              kind: 'char',
+              char: ch,
+              charOffsetMm: markerCursorMm,
+              lineLeftMm: colLeftMm + marker.x,
+              lineTopMm,
+              widthMm: chW,
+              fontSizeMm: mFontSize,
+              lineMaxFontSizeMm: lineMaxFs,
+              runStyle: { inlineStyle: mStyle, textFrame: paragraphStyleRef },
+              hangs: undefined,
+            });
+          }
+          markerCursorMm += chW;
+        }
+      }
+
       let partStartMm = 0;
       for (let pi = 0; pi < lineData.parts.length; pi++) {
         const part = lineData.parts[pi];
