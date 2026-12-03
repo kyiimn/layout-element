@@ -904,7 +904,7 @@ export class LayoutFrameElement extends HTMLElement {
         state.isOverset ? 'overset' : (linked && state.index < state.totalFrames - 1 ? 'linked' : 'empty'));
     }
     inPort.title = '이전 프레임과 연결됨';
-    outPort.title = state.isOverset ? '넘친 텍스트 있음 (out-port)' : '다음 프레임에 연결 (드래그)';
+    outPort.title = state.isOverset ? '넘친 텍스트 있음' : '다음 프레임에 연결 (드래그)';
   }
 
   /**
