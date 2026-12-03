@@ -6,7 +6,7 @@ import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
 import type { EditManagerHost } from "./edit-manager-host";
 import type { TextEditController, CurrentStyle } from "./text-edit-controller";
-import type { TextInlineStyle, TextStyle, ParagraphStyle } from "@/types/style";
+import type { TextInlineStyle, TextStyle, ParagraphStyle, NamedStyleDefinition } from "@/types/style";
 import { clearInlineStyleOverridesInRange, inlineToPlain, plainToInline, normalizeRunMap, resolvePatchAgainstInherit, stripRunFields, type NumericInlineMetricField, type RunMap } from "./run-map";
 import { InsertController } from "./insert-controller";
 import { LayoutEditController } from "./layout-edit-controller";
@@ -21,7 +21,7 @@ import type { StorySelectionState } from "@/types/edit";
 import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, MasterAutoOverrideRequest, MasterPrimaryActivateDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, PlaceGunTargetElement, PlaceGunContentPlan, PlaceGunPlaceResult, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail, ZIndexOrder, ZOrderChangeEventDetail, ZOrderChangeGroup, AlignCapability, AlignSelectedOptions, DistributeSelectedOptions, AlignChangeEventDetail, AlignFrameChangeItem } from "@/types/edit";
 import type { TextVariableKind } from "@/types/layout/master-page.type";
 import type { StoryData } from "@/types";
-import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide } from "@/types";
+import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle } from "@/types";
 import { normalizeDocumentData, normalizePageGuides } from "@/types";
 import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove } from "@/engine";
 import type { RepositionAnchor, SpanTransitionInput, AlignKind, DistributeKind, AlignReference, AlignStaticPolicy, AlignUnitInput, AlignRect } from "@/engine";
@@ -34,7 +34,7 @@ import { LayoutImageElement } from "@/components/layout/image.element";
 import { ImageEditController } from "./image-edit-controller";
 import { DEFAULT_SHORTCUT_METRIC_STEPS, PARAGRAPH_STYLE_FIELDS, TEXT_INLINE_STYLE_FIELDS, type ShortcutMetricSteps } from "@/constants";
 import { normalizeParagraphBlocks, shouldClearParagraphFieldOverride } from "@/engine/style-resolver";
-import { resolveRunBaseStyleForOffset } from "./run-map";
+import { resolveRunBaseStyleForOffset, resolveNextParagraphStyleName } from "./run-map";
 import { getMountedPages } from "./snap-context";
 
 /** 레이아웃 편집 대상 요소 (frame 및 TD) */
@@ -1293,6 +1293,82 @@ export class EditManager {
     return false;
   }
 
+  private _applyStyleNameToFrame(target: LayoutTextFrameElement, next: string | undefined): void {
+    const oldValue = target.styleName;
+    target.styleName = next;
+    if (target.paragraphs && target.paragraphs.length > 0) {
+      const cleared = target.paragraphs.map((blk) => {
+        const { styleName: _s, ...rest } = blk;
+        return rest;
+      });
+      target.paragraphs = normalizeParagraphBlocks(cleared);
+    }
+    this._dispatchFramePropertyChange({
+      frame: target,
+      property: 'styleName',
+      oldValue,
+      newValue: next,
+    });
+  }
+
+  /** @internal */
+  _resolveDocumentStyles(model: TextFrameEngine): readonly NamedStyleDefinition[] | undefined {
+    if (model.data.styles && model.data.styles.length > 0) return model.data.styles;
+    const host = this._resolveThreadCommitHost() as (HTMLElement & {
+      data?: { styles?: readonly NamedStyleDefinition[] };
+      engine?: { docDefaults?: { styles?: readonly NamedStyleDefinition[] } };
+    }) | null;
+    return host?.data?.styles ?? host?.engine?.docDefaults?.styles;
+  }
+
+  /**
+   * 선택된 문단 블록(또는 프레임 전체 블록)에 `name`을 시작으로 `nextStyle` 체인을 순차 일괄 적용한다.
+   */
+  public applyStyleNameThenNext(name: string): boolean {
+    if (this._focusedController) {
+      return this._focusedController._applyParagraphStyleNameThenNext(name);
+    }
+
+    const targets = this._resolveSelectedTextFrameTargets();
+    let succeeded = false;
+    for (const target of targets) {
+      const model = target.model;
+      if (!model) continue;
+      const totalBlocks = model.plainText.split("\n").length;
+      if (totalBlocks <= 1) {
+        this._applyStyleNameToFrame(target, name);
+        succeeded = true;
+        continue;
+      }
+      const styles = this._resolveDocumentStyles(model);
+      const arr: ParagraphBlockStyle[] = [];
+      let currName = name;
+      for (let b = 0; b < totalBlocks; b++) {
+        arr.push({ styleName: currName });
+        currName = resolveNextParagraphStyleName(styles, currName) ?? currName;
+      }
+      const oldStyleName = target.styleName;
+      if (oldStyleName !== undefined) {
+        target.styleName = undefined;
+      }
+      const normalized = normalizeParagraphBlocks(arr);
+      model.paragraphs = normalized;
+      target.paragraphs = normalized;
+      target.flushRender();
+      this._dispatchFramePropertyChange({
+        frame: target,
+        property: "styleName",
+        oldValue: oldStyleName,
+        newValue: undefined,
+      });
+      succeeded = true;
+    }
+    if (succeeded) {
+      this._resolveThreadCommitHost()?.syncDocumentListCounters?.();
+    }
+    return succeeded;
+  }
+
   applyStyleName(name: string | null): boolean {
     if (this._focusedController) {
       return this._focusedController._applyParagraphStyleName(name);
@@ -1302,21 +1378,7 @@ export class EditManager {
     const targets = this._resolveSelectedTextFrameTargets();
     let succeeded = false;
     for (const target of targets) {
-      const oldValue = target.styleName;
-      target.styleName = next;
-      if (target.paragraphs && target.paragraphs.length > 0) {
-        const cleared = target.paragraphs.map((blk) => {
-          const { styleName: _s, ...rest } = blk;
-          return rest;
-        });
-        target.paragraphs = normalizeParagraphBlocks(cleared);
-      }
-      this._dispatchFramePropertyChange({
-        frame: target,
-        property: 'styleName',
-        oldValue,
-        newValue: next,
-      });
+      this._applyStyleNameToFrame(target, next);
       succeeded = true;
     }
     if (succeeded) {

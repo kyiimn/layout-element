@@ -42,6 +42,7 @@ import {
   runMapFromContent,
   adjustStyleInRange,
   resolveRunBaseStyleForOffset,
+  resolveNextParagraphStyleName,
   NumericInlineMetricField,
 } from "./run-map";
 import { navigateArrowLeft, navigateArrowRight, navigateVertical, navigateHome, navigateEnd, type NavContext } from "./text-navigation";
@@ -3849,7 +3850,7 @@ export class TextEditController {
     replaceStart: number,
     replaceEnd: number,
   ): string | undefined {
-    const styles = model.data.styles;
+    const styles = this._manager._resolveDocumentStyles(model);
     if (!styles || styles.length === 0) return undefined;
     const blockRanges = getBlockRangesFromPlain(plainBefore);
     const endBlockIdx = getBlockIndexAtPlainOffset(plainBefore, replaceEnd);
@@ -3857,11 +3858,7 @@ export class TextEditController {
     if (!endBlockRange || replaceEnd !== endBlockRange.end) return undefined;
     const startBlockIdx = getBlockIndexAtPlainOffset(plainBefore, replaceStart);
     const currentStyleName = model.paragraphs?.[startBlockIdx]?.styleName ?? model.data.styleName;
-    if (!currentStyleName) return undefined;
-    const def = styles.find((s) => s.type !== 'character' && s.name === currentStyleName);
-    if (!def?.nextStyle || def.nextStyle === currentStyleName) return undefined;
-    const targetExists = styles.some((s) => s.type !== 'character' && s.name === def.nextStyle);
-    return targetExists ? def.nextStyle : undefined;
+    return resolveNextParagraphStyleName(styles, currentStyleName);
   }
 
   private _syncParagraphsOnSplice(
@@ -3894,6 +3891,36 @@ export class TextEditController {
     );
   }
 
+  private _resolveSelectedBlockRange(plain: string): { startBlock: number; endBlock: number } {
+    const sel = this._cursorModel.selection;
+    const norm = sel ? sel.normalized() : null;
+    if (norm && norm.start.textOffset < norm.end.textOffset) {
+      return getBlockRangeForOffsets(plain, norm.start.textOffset, norm.end.textOffset);
+    }
+    const b = getBlockIndexAtPlainOffset(plain, this._cursorModel.offset);
+    return { startBlock: b, endBlock: b };
+  }
+
+  private _promoteFrameStyleToBlocks(
+    existing: readonly ParagraphBlockStyle[] | undefined,
+    totalBlocks: number,
+  ): ParagraphBlockStyle[] {
+    const arr: ParagraphBlockStyle[] = [];
+    const src = existing ?? [];
+    const frameStyleName = this._textFrame.styleName;
+    for (let i = 0; i < totalBlocks; i++) {
+      const cur = src[i] ? { ...src[i] } : {};
+      if (frameStyleName !== undefined && cur.styleName === undefined) {
+        cur.styleName = frameStyleName;
+      }
+      arr.push(cur);
+    }
+    if (frameStyleName !== undefined) {
+      this._textFrame.styleName = undefined;
+    }
+    return arr;
+  }
+
   _applyParagraphStyleName(name: string | null): boolean {
     const model = this._textFrame.model;
     if (!model) return false;
@@ -3915,27 +3942,8 @@ export class TextEditController {
       return true;
     }
 
-    const sel = this._cursorModel.selection;
-    const { startBlock, endBlock } = sel && sel.normalized().start.textOffset < sel.normalized().end.textOffset
-      ? getBlockRangeForOffsets(plain, sel.normalized().start.textOffset, sel.normalized().end.textOffset)
-      : (() => {
-          const b = getBlockIndexAtPlainOffset(plain, this._cursorModel.offset);
-          return { startBlock: b, endBlock: b };
-        })();
-
-    const arr: ParagraphBlockStyle[] = [];
-    const existing = model.paragraphs ?? [];
-    const frameStyleName = this._textFrame.styleName;
-    for (let i = 0; i < totalBlocks; i++) {
-      const cur = existing[i] ? { ...existing[i] } : {};
-      if (frameStyleName !== undefined && cur.styleName === undefined) {
-        cur.styleName = frameStyleName;
-      }
-      arr.push(cur);
-    }
-    if (frameStyleName !== undefined) {
-      this._textFrame.styleName = undefined;
-    }
+    const { startBlock, endBlock } = this._resolveSelectedBlockRange(plain);
+    const arr = this._promoteFrameStyleToBlocks(model.paragraphs, totalBlocks);
 
     for (let b = startBlock; b <= endBlock; b++) {
       arr[b] = { ...arr[b], styleName: nextName };
@@ -3944,6 +3952,41 @@ export class TextEditController {
     model.paragraphs = normalized;
     this._textFrame.paragraphs = normalized;
     this._textFrame.flushRender();
+    this._emitStyleChange();
+    this._manager._notifyTextChange(this);
+    return true;
+  }
+
+  /**
+   * 선택된 문단 블록들(`startBlock..endBlock`)에 `startStyleName`을 시작으로
+   * 각 스타일의 `nextStyle` 체인을 순차 일괄 적용한다 (InDesign "Apply Style then Next Style").
+   */
+  _applyParagraphStyleNameThenNext(startStyleName: string): boolean {
+    const model = this._textFrame.model;
+    if (!model) return false;
+    const styles = this._manager._resolveDocumentStyles(model);
+    const plain = model.plainText;
+    const totalBlocks = plain.split("\n").length;
+
+    if (totalBlocks === 1 && (!model.paragraphs || model.paragraphs.length === 0)) {
+      return this._applyParagraphStyleName(startStyleName);
+    }
+
+    const { startBlock, endBlock } = this._resolveSelectedBlockRange(plain);
+    const arr = this._promoteFrameStyleToBlocks(model.paragraphs, totalBlocks);
+
+    let currName = startStyleName;
+    for (let b = startBlock; b <= endBlock; b++) {
+      arr[b] = { styleName: currName };
+      currName = resolveNextParagraphStyleName(styles, currName) ?? currName;
+    }
+
+    const normalized = normalizeParagraphBlocks(arr);
+    model.paragraphs = normalized;
+    this._textFrame.paragraphs = normalized;
+    this._textFrame.flushRender();
+    this._updateCursorPosition();
+    this._updateSelection();
     this._emitStyleChange();
     this._manager._notifyTextChange(this);
     return true;

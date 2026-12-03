@@ -1147,3 +1147,20 @@ export function resolveRunBaseStyleForOffset(
   const blockEffTs = blk?.textStyle ? { ...blockBaseTs, ...blk.textStyle } : blockBaseTs;
   return resolveRunBaseTextStyle(blockEffTs, entry.characterStyleName, styles);
 }
+
+/**
+ * 문단 스타일 정의에서 유효한 다음 스타일(`nextStyle`) 이름을 조회한다.
+ *
+ * 자기 자신(`nextStyle === currentStyleName`)이거나 대상 문단 스타일이 존재하지 않으면
+ * `undefined`를 반환한다.
+ */
+export const resolveNextParagraphStyleName = (
+  styles: readonly NamedStyleDefinition[] | undefined,
+  currentStyleName: string | undefined,
+): string | undefined => {
+  if (!styles || styles.length === 0 || !currentStyleName) return undefined;
+  const def = styles.find((s) => s.type !== "character" && s.name === currentStyleName);
+  if (!def?.nextStyle || def.nextStyle === currentStyleName) return undefined;
+  const targetExists = styles.some((s) => s.type !== "character" && s.name === def.nextStyle);
+  return targetExists ? def.nextStyle : undefined;
+};

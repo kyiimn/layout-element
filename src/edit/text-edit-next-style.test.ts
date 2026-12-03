@@ -415,4 +415,172 @@ describe("Phase 2: NamedStyleDefinition.nextStyle on Enter", () => {
       { styleName: "본문" },
     ]);
   });
+
+  it("applies nextStyle chain across selected blocks via EditManager.applyStyleNameThenNext", () => {
+    const docData: DocumentData = {
+      width: 210,
+      height: 297,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: { lineGap: 1.2 },
+      textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+      styles: [
+        { name: "제목", nextStyle: "부제" },
+        { name: "부제", nextStyle: "본문" },
+        { name: "본문" },
+      ],
+      pages: [
+        {
+          id: "p1",
+          width: 210,
+          height: 297,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: { lineGap: 1.2 },
+          textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+          children: [
+            {
+              type: "frame",
+              id: "f1",
+              position: "absolute",
+              left: 10,
+              top: 10,
+              width: 100,
+              height: 100,
+              children: {
+                type: "text-frame",
+                id: "tf1",
+                content: "첫줄\n둘째\n셋째\n넷째",
+                paragraphs: [
+                  { paragraphStyle: { spaceAfter: 4 } },
+                  {},
+                  {},
+                  {},
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const { mgr, frameEl, ctrl } = mountDocAndFocus(docData, "tf1");
+    ctrl.setSelection(SelectionRange.fromOffsets(0, 11));
+    expect(mgr.applyStyleNameThenNext("제목")).toBe(true);
+    expect(frameEl.model?.paragraphs).toEqual([
+      { styleName: "제목" },
+      { styleName: "부제" },
+      { styleName: "본문" },
+      { styleName: "본문" },
+    ]);
+  });
+
+  it("applies nextStyle chain across multiple selected frames without clobbering and syncs document list counters", () => {
+    ensureJsdomShims();
+    document.body.innerHTML = "";
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+
+    const docData: DocumentData = {
+      width: 210,
+      height: 297,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: { lineGap: 1.2 },
+      textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+      lists: [{ name: "sec" }],
+      styles: [
+        {
+          name: "제목",
+          nextStyle: "부제",
+          paragraphStyle: { listStyle: { type: "decimal", listName: "sec", format: "{n}." } },
+        },
+        { name: "부제", nextStyle: "본문" },
+        { name: "본문" },
+      ],
+      pages: [
+        {
+          id: "p1",
+          width: 210,
+          height: 297,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: { lineGap: 1.2 },
+          textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+          children: [
+            {
+              type: "frame",
+              id: "f1",
+              position: "absolute",
+              left: 10,
+              top: 10,
+              width: 80,
+              height: 40,
+              children: {
+                type: "text-frame",
+                id: "tf1",
+                content: "단일",
+              },
+            },
+            {
+              type: "frame",
+              id: "f2",
+              position: "absolute",
+              left: 10,
+              top: 60,
+              width: 80,
+              height: 40,
+              children: {
+                type: "text-frame",
+                id: "tf2",
+                content: "첫줄\n둘째\n셋째",
+              },
+            },
+            {
+              type: "frame",
+              id: "f3",
+              position: "absolute",
+              left: 10,
+              top: 110,
+              width: 80,
+              height: 40,
+              children: {
+                type: "text-frame",
+                id: "tf3",
+                content: "후속",
+                paragraphs: [{ paragraphStyle: { listStyle: { type: "decimal", listName: "sec", format: "{n}." } } }],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    docEl.data = docData;
+    docEl.layout();
+    const mgr = new EditManager(docEl);
+    const tf1 = docEl.querySelector("#tf1") as unknown as {
+      styleName?: string;
+      model?: import("@/engine/text-frame-engine").TextFrameEngine;
+    };
+    const tf2 = docEl.querySelector("#tf2") as unknown as {
+      model?: import("@/engine/text-frame-engine").TextFrameEngine;
+    };
+    const tf3 = docEl.querySelector("#tf3") as unknown as {
+      model?: import("@/engine/text-frame-engine").TextFrameEngine;
+    };
+
+    expect(tf3.model?.columnContents[0]?.[0]?.listMarker?.text).toBe("1.");
+
+    expect(mgr.selectLayout(["f1", "f2"])).toBe(true);
+    expect(mgr.applyStyleNameThenNext("제목")).toBe(true);
+
+    expect(tf1.styleName).toBe("제목");
+    expect(tf2.model?.paragraphs).toEqual([
+      { styleName: "제목" },
+      { styleName: "부제" },
+      { styleName: "본문" },
+    ]);
+    expect(tf3.model?.columnContents[0]?.[0]?.listMarker?.text).toBe("3.");
+  });
 });
