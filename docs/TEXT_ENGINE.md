@@ -2730,3 +2730,314 @@ setter(독립 페이지는 `LayoutPageElement.stories` setter)가 담당한다. 
 - **캐시·스레딩**:
   - `computePrefixHashKey`, `_paragraphBlockHashSegs`, `set paragraphs`가 `styles`, `paragraphs`, 5개 기하 필드를 포함하고 `_prefixCache`를 무효화한다.
   - `StoryData.paragraphs`는 스레드 체인 내 프레임 간 블록 스타일을 손실 없이 feed-forward 한다.
+
+---
+
+## 29. 다단 구분선 (Column Rule — `TextFrameData.columnRule`)
+
+> 구 `docs/DTP_PREVIEW_OPACITY_COLUMN_RULE_IMPLEMENTATION_PLAN.md`(Track C 일부)는 구현·검증 완료 후 이 섹션으로 흡수·제거되었다.
+
+다단 텍스트 프레임의 단(column) 사이에 세로 구분선을 그리는 기능. `TextFrameData`에는 `column`/`gap`만 있고 단 사이 세로 구분선 모델/렌더러/PDF 출력이 없었으므로 이를 추가한다. 프레임 내 텍스트 인셋(`paddingTop/Right/Bottom/Left`)은 기구현이므로 구분선·수직 균등 배치가 `contentAbsRect`(`absHeight - paddingTop - paddingBottom`) 기준으로 정확히 계산되는지 확인하는 스코프다.
+
+### 29.1 데이터 모델 (`omit-when-undefined` / `omit-when-empty`)
+
+```typescript
+export type TextFrameColumnRule = {
+  /** 구분선 두께 (mm). 0 이하이면 비표시 */
+  width: number;
+  /** 구분선 색상 (`ColorRegistry` CMYK 키 이름) */
+  color: string;
+  /** 선 스타일. 기본값 `'solid'` */
+  style?: FrameBorderStyle; // 'solid' | 'dotted' | 'dashed'
+  /** 상단 인셋 오프셋 (mm, 양수면 위에서 안쪽으로 축소). 기본값 0 */
+  insetTop?: number;
+  /** 하단 인셋 오프셋 (mm, 양수면 아래에서 안쪽으로 축소). 기본값 0 */
+  insetBottom?: number;
+};
+```
+
+- `TextFrameData.columnRule?: TextFrameColumnRule` — `undefined` 또는 `width <= 0`이면 직렬화·`PrintPostData`에서 키 생략(**omit-when-undefined**).
+- `PrintPostData.columnRules?: PrintPostColumnRule[]` (**omit-when-empty**):
+  ```typescript
+  export type PrintPostColumnRule = {
+    x: number;       // 시작 X (mm, 회전 시 변환 원점 기준 로컬 또는 절대 좌표)
+    y1: number;      // 상단 Y (mm)
+    y2: number;      // 하단 Y (mm)
+    width: number;   // 두께 (mm)
+    color: CMYKColor;
+    style: FrameBorderStyle;
+  };
+  ```
+
+### 29.2 엔진 기하 계산 (`TextFrameEngine.computeColumnRuleSegments()`)
+
+- `rule = this._data.columnRule`; `!rule || rule.width <= 0 || this._columnWidths.length < 2`면 `[]`.
+- `parentH = this._inheritStyle?.parentHeight ?? 0`; `y1 = Math.max(0, rule.insetTop ?? 0)`; `y2 = Math.max(y1, parentH - Math.max(0, rule.insetBottom ?? 0))`; `y2 <= y1`이면 `[]`.
+- 각 단 경계 $i \in [0, K-2]$: `x = columnLeftOffset(i) + _columnWidths[i] + _gaps[i] / 2` → `{ x, y1, y2, width, color, style }` 방출.
+- **`paragraph-print.ts` (`buildTextFramePrintPostData`)**:
+  - 무회전: `x = absLeftMm + seg.x`, `y1 = absTopMm + seg.y1`, `y2 = absTopMm + seg.y2`.
+  - 회전: `PrintPostData<TextFrameData>`의 `rect`/`rotation` 규약과 동일하게 변환 원점 `entryOrigin` 기준 상대 좌표(`absTransform` — 기존 `decorations` 좌표 변환 패턴과 100% 동일).
+  - `columnRules.length > 0`일 때만 `PrintPostData`에 `columnRules` 키 포함(omit-when-empty).
+
+### 29.3 DOM 렌더링 (`text-frame.element.ts`)
+
+- `TextFrameElement`에 `columnRule` getter/setter 및 `_model.data` 비교(`structureUnchanged` 또는 별도 스타일 갱신) 반영.
+- Shadow DOM 내부에 `<div data-column-rules>`(또는 `<svg data-column-rules>`) 컨테이너로 `computeColumnRuleSegments()` 결과를 렌더(`pointer-events: none`, `zIndex: 0`).
+- 각 구분선: `left: ${seg.x}mm; top: ${seg.y1}mm; height: ${seg.y2 - seg.y1}mm; width: 0; border-left: ${seg.width}mm ${seg.style} ${cssColor}; transform: translateX(-50%);`(또는 SVG `<line>`으로 `solid`/`dashed`/`dotted` 정밀 패리티).
+
+### 29.4 PDF 렌더링 (`apps/pdf-gen` `render-pdf.ts`)
+
+- `drawBorderTextItems` 내 `type === 'text-frame'` 분기에서 `columnRules` 존재 시 각 rule을 `drawLine`(`@publix/imaging`)으로 그린다(`rect: { x: rule.x, y: rule.y1, width: 0, height: rule.y2 - rule.y1 }` 또는 수직선 좌표, `strokeWidth: rule.width`, `strokeStyle: rule.style`, `color: rule.color`, `rotation`, `opacity`).
+
+### 29.5 DO NOT
+
+1. 1단 프레임에 `columnRule` 설정 시 세그먼트 0개(렌더/인쇄 미방출)를 보장해야 한다.
+2. `columnRule` 미설정 문서의 `extractData`/`printPostData`에 `columnRule`/`columnRules` 키를 방출 금지(byte-identity).
+3. 회전·걸침 프레임에서 구분선 좌표를 `decorations`와 다른 변환 규약으로 처리 금지(단일 변환 경로).
+
+검증: `packages/layout-element/src/engine/column-rule.test.ts` · `apps/pdf-gen/src/document-pdf/column-rule.test.ts`.
+
+---
+
+## 30. 수직 균등 배치 (`verticalAlign: 'justify'`)
+
+> 구 `docs/DTP_PREVIEW_OPACITY_COLUMN_RULE_IMPLEMENTATION_PLAN.md`(Track C 일부)는 구현·검증 완료 후 이 섹션으로 흡수·제거되었다.
+
+`VerticalAlign`은 기존 `'top' | 'center' | 'bottom'`뿐이었다. `'justify'`를 추가해 컬럼 내 가시 라인들을 컬럼 높이에 **균등 분배**(라인 간 간격 균일 확장)한다.
+
+### 30.1 데이터 모델
+
+- `paragraph-style.type.ts`: `export type VerticalAlign = 'top' | 'center' | 'bottom' | 'justify';` — 기존 기본값 `'top'`/`undefined` 동작 불변, `'justify'`일 때만 신규 분기.
+
+### 30.2 엔진 수직 배치 공식 (`TextFrameEngine`)
+
+- 기존 `_computeAlignOffsetMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm)`는 단일 `alignOffsetMm`만 반환하므로, 신규 메서드로 확장한다:
+  ```typescript
+  public _computeColumnVerticalLayoutMm(
+    column: TextLineData[],
+    effectiveColumnHeightMm: number,
+    baseFontSizeMm: number,
+    columnHeightMm: number,
+  ): { alignOffsetMm: number; lineExtraGapMm: number }
+  ```
+- 계산 규칙($N$ = `visibleLineCount`, `contentHeightMm` = 기존과 동일):
+  - `'center'`: `{ (columnHeightMm > contentHeightMm ? (columnHeightMm - contentHeightMm) / 2 : 0), 0 }`
+  - `'bottom'`: `{ (columnHeightMm > contentHeightMm ? columnHeightMm - contentHeightMm : 0), 0 }`
+  - `'justify'`: `visibleLineCount >= 2 && columnHeightMm > contentHeightMm`이면 `lineExtraGapMm = (columnHeightMm - contentHeightMm) / (visibleLineCount - 1)`, `alignOffsetMm = 0`; 그 외($N \le 1$ 또는 넘침/꽉 참) `{ 0, 0 }`(상단 정렬과 동일).
+  - `'top'`(기본): `{ 0, 0 }`.
+- **모든 라인 Y 좌표 소비처 일괄 업데이트**(반드시 빠짐없이 통합):
+  1. `genLineStyle(columnIndex, lineIndex)`: `top = ${alignOffsetMm + cumulativeTop + lineIndex * lineExtraGapMm}mm`
+  2. `getCharRect(sourceOffset)`
+  3. `getSelectionRects(start, end)`
+  4. hit-test(`_hitTestColumn` 등 `_computeAlignOffsetMm` 호출부)
+  5. `paragraph-print.ts` (`buildTextFramePrintPostData` — 1차/2차 패스 모두)
+  6. `paragraph-canvas.ts` (라인 top 계산부)
+
+### 30.3 오버랩(텍스트 회피)·걸침 상태 필수 연동 계약
+
+- **Prefix Cache 우회 가드**: 기존 `verticalAlign !== 'center' && verticalAlign !== 'bottom'` 조건(캐시 조회·빌드)을 `... && verticalAlign !== 'justify'`로 확장한다(`justify`는 라인 추가/높이 변화 시 전체 라인 Y 위치와 오버랩 회피 영역이 재계산되므로 prefix cache 우회 필요).
+- **2패스 재조판 확장** `_layoutColumnsPass(alignOffsetsMm, lineExtraGapsMm?)`: 컬럼 `lineIndex`번째 라인 Y 추정 시 `alignOffsetsMm[curColumn] + lineIndex * (lineExtraGapsMm?.[curColumn] ?? 0)`를 반영해 `_detectTextWrapWithCache`에 전달되는 `lineRectMm.top`이 정확히 갱신 → 오버랩 객체 충돌 회피 영역이 새 Y 좌표 기준으로 재계산된다. 재조판 루프(최대 3회) 조건을 `verticalAlign === 'center' | 'bottom' | 'justify'`로 확장하고 `prevLineCounts`뿐 아니라 `lineExtraGapsMm` 수렴 여부도 확인한다.
+- **타원(`shape: 'ellipse'`)·둥근 모서리(`borderRadius`)**: 갱신된 `lineRectMm.top`으로 코너/타원 현(chord) 좌우 인셋을 계산하므로 `justify`로 내려간 줄도 경계를 벗어나지 않는다.
+- **걸침 프레임(Cross-Page Span)**: 걸침 `TextFrameEngine`은 소유 면·건넌 면의 모든 `overlayEngines`와 스프레드 기준 `parentAbsRect`를 주입받아 조판하므로, 위 `_layoutColumnsPass` 갱신만으로 건넌 면 오버랩 객체도 동일 회피한다. 인쇄 시 `buildTextFramePrintPostData`가 `chars`/`decorations`/`columnRules`를 산출하며 걸침 스니펫(`crossPageSnippets`)은 `PrintPostData<TextFrameData>` 단위를 면 경계로 평행이동·클립해 그리므로 수직 균등 배치·다단 구분선 모두 DOM과 100% 패리티를 유지한다.
+
+### 30.4 UI · DTO
+
+- `@publix/layout-editor`: `text-style-ribbon-group.tsx`/`text-style-panel.tsx`/`text-style.ts`/`text-style-briefing.tsx`/`text-style-dialog.tsx`/`page-setting-dialog.tsx`의 `VERTICAL_ALIGN_OPTIONS`·라벨 맵에 `{ value: 'justify', label: '균등 배치', icon: <AlignVerticalSpaceAround /> }` 추가.
+- `packages/dto/src/agent/layout-op.schema.ts`: `ParagraphStyleSchema.verticalAlign` enum에 `'justify'` 추가.
+
+### 30.5 DO NOT
+
+1. `verticalAlign: 'justify'`가 `_computeAlignOffsetMm` 단일 소스를 우회해 별도 Y 계산을 만들지 않는다(단일 소스).
+2. prefix cache 우회 조건에서 `justify` 누락 금지(캐시 stale 배치 유발).
+3. 1줄($N=1$) 또는 넘침($contentHeightMm >= columnHeightMm$)일 때 `lineExtraGapMm === 0`(상단 정렬과 동일)을 보장.
+
+검증: `packages/layout-element/src/engine/vertical-justify.test.ts`.
+
+---
+
+## 31. 글머리 기호 및 번호 매기기 (Bullets & Numbering)
+
+> 구 `docs/BULLETS_AND_NUMBERING_DESIGN.md`는 구현·검증 완료 후 이 섹션(엔진 계약)과 `EDITING_TEXT.md`(편집), `FEATURES.md`·`STYLE_AND_COLOR_EDITING.md`(UI)로 흡수·제거되었다.
+
+### 31.1 확정된 제품 결정
+
+1. **가상 파생 마커(Virtual Marker)**: 마커 문자열(`• `, `1. `)을 `content`에 삽입하지 않는다. `content`는 순수 본문 텍스트만 유지하고, `ParagraphStyle.listStyle`을 기반으로 `TextFrameEngine`이 레이아웃 시점에 마커 문자열·스타일·좌표를 파생(`TextLineData.listMarker`)한다.
+2. **계층형 다단계 번호**: 단일 레벨뿐 아니라 상위 레벨 카운터를 `.`으로 결합하는 계층형 번호(`1.`, `1.1.`, `1.1.1.`)를 포함한다.
+3. **정렬별 마커 배치(InDesign 개선 모델)**: `left`/`justify`는 좌측 내어쓰기 슬롯(`indentMm`)에 본문 시작선을 수직 정렬하고 마커는 `markerAlign`에 따라 정렬. `center`/`right`는 좌측 슬롯 고정을 해제하고 첫 줄의 `[마커 + gapMm + 첫 줄 본문]` 전체를 하나의 정렬 폭으로 계산한다.
+4. **Byte-Identity**: `listStyle` 미지정 문서는 직렬화·해시·레이아웃·렌더·PDF가 기존과 1바이트도 다르지 않다(`omit-when-undefined`).
+
+### 31.2 데이터 모델 (`ListStyleConfig`)
+
+```typescript
+export type ListMarkerType =
+  | 'bullet' | 'decimal' | 'lower-alpha' | 'upper-alpha' | 'lower-roman' | 'upper-roman';
+export type ListMarkerAlign = 'left' | 'center' | 'right';
+
+export type ListStyleConfig = {
+  type: ListMarkerType;
+  bulletChar?: string;        // type==='bullet' 전용. 기본 '•' (U+2022)
+  level?: number;             // 0..8 정수. 기본 0
+  hierarchical?: boolean;     // type!=='bullet'. true면 0레벨부터 현재 레벨까지 '.' 결합(1.1., 1.a.)
+  format?: string;            // '{n}' 플레이스홀더 치환. 기본 '{n}.'
+  startAt?: number;           // 1 이상. 현재 레벨 카운터 리셋 + 하위 레벨 초기화
+  indentMm?: number;          // 레벨당 기본 들여쓰기·마커 슬롯 기준 폭. 기본 DEFAULT_LIST_INDENT_MM(5)
+  gapMm?: number;             // 마커 우측 끝~본문 첫 글자 간격. 기본 DEFAULT_LIST_GAP_MM(2)
+  markerAlign?: ListMarkerAlign; // left/justify 문단의 슬롯 내 마커 정렬. 기본 'left'
+  markerStyle?: Partial<TextStyle>; // 마커 전용 스타일 오버라이드(미지정 속성은 블록 첫 글자 스타일 상속)
+};
+```
+
+- `ParagraphStyle.listStyle?: ListStyleConfig` (**omit-when-undefined**).
+- 파생 출력 타입(`types/layout/text/text-line.type.ts`) — 직렬화 대상 아님:
+  ```typescript
+  export type TextListMarkerData = {
+    text: string;          // 최종 마커 문자열 ('•', '1.', '1.2.')
+    x: number;             // 컬럼 좌측 끝 기준 마커 시작 x (mm)
+    width: number;         // 마커 총 폭 (mm)
+    charWidths: number[];  // 글자별 폭 (DOM/Canvas/PDF 글자 배치용)
+    style: TextInlineStyle;
+  };
+  // TextLineData.listMarker?: TextListMarkerData (firstOfBlock === true인 줄)
+  ```
+
+### 31.3 상수 및 정규화
+
+- `constants/defaults.ts`: `DEFAULT_LIST_BULLET_CHAR = '•'`, `DEFAULT_LIST_FORMAT = '{n}.'`, `DEFAULT_LIST_INDENT_MM = 5`, `DEFAULT_LIST_GAP_MM = 2`, `DEFAULT_LIST_MARKER_ALIGN = 'left'`, `MAX_LIST_LEVEL = 8`. `PARAGRAPH_STYLE_FIELDS`와 `BLOCK_PARAGRAPH_STYLE_FIELDS` 모두에 `"listStyle"` 추가.
+- `engine/style-resolver.ts` `cleanListStyle(ls)`: `markerStyle`에 `definedFields()` 적용 후 빈 객체 제거; `level` 0..8 클램프; `undefined` 키만 `definedFields` 제거. `cleanParagraphBlockStyle()`에서 `paragraphStyle.listStyle` 정규화.
+- **객체 비교 주의**: `listStyle`은 중첩 객체이므로 `===` 대신 `areParagraphFieldValuesEqual`/`areListStylesEqual`(정규화 후 깊은 비교) 사용 — 객체 참조 차이로 인한 로컬 오버라이드 잔류/해시 미스 방지.
+
+### 31.4 순수 번호 엔진 (`engine/list-numbering.ts`)
+
+- **숫자 포매터** `formatListNumber(n, type)`:
+  - `'decimal'`: `String(n)`; `'lower-alpha'`/`'upper-alpha'`: Bijective base-26(`1→a`, `26→z`, `27→aa`); `'lower-roman'`/`'upper-roman'`: `1..3999` 표준 로마 숫자(범위 밖 `String(n)` 폴백).
+- **블록 순회·카운터** `computeBlockListMarkers(blockCount, getBlockListStyle)` → `(ResolvedBlockListMarker | undefined)[]`:
+  - `ResolvedBlockListMarker = { text, config: ListStyleConfig, level: number }`.
+  - 일반 문단(`ls === undefined`) → 카운터 리셋(`counters.length = 0`), 결과 `undefined`.
+  - `bullet` → 번호 시퀀스 유지하지 않고 `counters.length = 0`, `text = bulletChar ?? DEFAULT_LIST_BULLET_CHAR`.
+  - 번호(`type !== 'bullet'`) → `lv = clamp(floor(level ?? 0), 0, MAX_LIST_LEVEL)`; `startAt >= 1`이면 `counters[lv] = floor(startAt)`, `counters.length = lv+1`, 상위 미정의 레벨 `1` 보충; 그 외 연속 증가/레벨 전이(상승 시 하위 1 초기화, 하강 시 하위 리셋); `hierarchical`이면 `0..lv`를 `levelTypes[k] ?? ls.type`으로 포매팅해 `.` 조인, 아니면 `formatListNumber(counters[lv], ls.type)`; 최종 `(format ?? DEFAULT_LIST_FORMAT).replace('{n}', core)`.
+
+### 31.5 마커 스타일 해석 및 폭 측정 (`TextFrameEngine`)
+
+- `_resolveListMarkerStyle(blockIndex)`: 기준 = 블록 첫 글자 인라인 스타일(`fontFamily`/`fontSize`/`fontWeight`/`fontStyle`/`color`/`widthRatio`/`letterSpacing`/`spaceRatio` — `underline`/`breakline`은 상속 안 함), 첫 글자 없거나 빈 문단이면 `_getBlockTextStyle(blockIndex)`; 그 위에 `ls.markerStyle`의 정의된 필드 병합.
+- `_measureListMarker(text, style)`: 기존 `_charWidthMmFromFont` + `widthRatio` + `letterSpacing` + `spaceRatio` 동일 적용. `charWidths[i]`와 `markerWidthMm = Σ charWidths[i]` 산출.
+
+### 31.6 기하 레이아웃·정렬 수학
+
+#### 모드 A: `textAlign === 'left' | 'justify'` (내어쓰기 슬롯 고정)
+
+- `indentUnitMm = max(0, indentMm ?? 5)`, `gapMm = max(0, gapMm ?? 2)`, `slotWidthMm = max(indentUnitMm, markerWidthMm + gapMm)`(번호 자릿수가 커져도 본문과 겹치지 않게 자동 확장, 블록 내 모든 줄이 같은 `slotWidthMm` 사용).
+- `listBaseIndentMm = level * indentUnitMm + slotWidthMm`; 블록의 첫 줄·후속 줄 모두 `effectiveLeftIndentMm = leftIndentMm + listBaseIndentMm`. 목록 블록에서는 `firstLineIndent` 대신 `slotWidthMm` 내어쓰기를 사용한다.
+- `adjustedFreeRegions`는 `cornerLeftInsetMm + effectiveLeftIndentMm`부터 시작. 첫 줄 첫 파트 `p0`의 `anchorX = p0.left`(빈 줄이면 `cornerLeftInsetMm + effectiveLeftIndentMm`).
+  - `markerX`: `'left'` → `anchorX - slotWidthMm`; `'right'` → `anchorX - gapMm - markerWidthMm`; `'center'` → `anchorX - slotWidthMm + (slotWidthMm - gapMm - markerWidthMm) / 2`.
+  - **오버랩 회피 대응**: 이미지가 좌측을 덮어 `p0.left`가 밀려도 `anchorX = p0.left` 기준이라 마커가 이미지와 겹치지 않는다.
+
+#### 모드 B: `textAlign === 'center' | 'right'` (본문 동반 이동)
+
+- `listBaseIndentMm = 0`(명시 `leftIndent`/`rightIndent`만 적용).
+- **줄바꿈 가용 폭 예약**: 첫 줄(`isFirstOfBlock`)의 첫 번째 `usableRegions[0]` 가용 폭에서 `markerReserveMm = markerWidthMm + gapMm`이 마커 몫. `usableRegions` 필터(`r.end - r.start >= minCharWidthMm`)에서도 첫 리전(`i === 0`)은 `r.end - r.start >= markerReserveMm + minCharWidthMm`으로 판정(이미지 옆 좁은 틈에 본문 1글자만 배치되는 겹침 방지). 첫 파트(`partIdx === 0`) 줄바꿈 시 최대 배치 폭을 `regionWidth - markerReserveMm`로 제한.
+- **정렬 오프셋(`_computeCharOffsets`)**: `firstOfBlock && listMarker !== undefined`이고 `center`/`right`일 때, `p0`(일반 정렬): `totalContentWidth = Σ charWidths`, `combinedWidth = totalContentWidth + markerReserve`, `remaining = max(0, p0.width - combinedWidth)`.
+  - `right`: `blockStart = remaining`, `marker.x = p0.left + blockStart`, 본문 시작 `cursor = blockStart + markerReserve`(본문 마지막 글자 끝이 `p0.left + p0.width`에 정확히 일치).
+  - `center`: `blockStart = remaining / 2`, `marker.x = p0.left + blockStart`, `cursor = blockStart + markerReserve`.
+  - 걸침표(`hangs`) 결합: `visibleRemaining = max(0, visiblePartWidth - (visibleWidth + markerReserve))` 기준 동일 공식.
+  - 다중 파트(`parts.length > 1`): 마커는 `p0`에만 소속 — `p0` 안에서만 공식 적용, `parts[1..]`은 기존 정렬 유지.
+
+#### 빈 문단(Empty Block) 엣지케이스
+
+`"\n"` 직후 빈 문단(`parts: []`)에도 `listStyle`이 있으면 `firstOfBlock = true` + `listMarker` 부착해 Enter 직후 새 마커가 즉시 보이게 한다. `parts` 비어 있을 때 `marker.x`(가용 구간 `[rStart, rEnd]`):
+- `left`/`justify`: `anchorX = rStart` → 모드 A 공식.
+- `center`: `rStart + max(0, (rEnd - rStart) - markerWidthMm) / 2`.
+- `right`: `max(rStart, rEnd - markerWidthMm)`.
+
+### 31.7 캐시·해시·스레딩 무결성 (실수 최다 구간)
+
+목록 번호는 **앞 문단 수정 → 뒤 문단(또는 다음 스레드 프레임)의 파생 번호 변경**이라는 비지역 의존성을 가진다.
+
+1. **`_paragraphBlockHashSegs()` 빈 블록 조기 반환 함정**: `if (isParagraphBlockStyleEmpty(blk)) return \`pb:${bi}:\`;`로 조기 반환하면, 프레임 기본 `listStyle`이 켜져 있거나 앞 문단 편집으로 뒤 문단 파생 번호가 바뀌어도 해시가 불변하는 버그가 난다. **해결**: `resolvedListMarkers[bi]`가 존재하는 블록에 한해 `lm:${bi}:${resolvedListMarkers[bi].text}` 세그먼트 추가. `listStyle` 미사용 문서는 전부 `undefined`라 세그먼트 0개(byte-identity).
+2. **`_computeLayoutInputHash()`·`_computePrefixHash()` 양쪽 동기화**: 프레임 수준 `effectiveParagraphStyle.listStyle` 존재 시 `ls:${JSON.stringify(...)}`를 두 함수 모두에 동일 키 포맷으로 추가(한쪽 누락 시 prefix/전체 캐시 어긋남).
+3. **prefix cache와 번호 변경 경계**: 캐럿 이전 문단 번호는 불변, 이후는 +1 증가 — 캐럿 이후 구간 재레이아웃 시 최신 `resolvedListMarkers`를 참조하므로 안전. 단 현재 문단 `listStyle`(`startAt`/`type`/`level`) 변경 시 캐럿 이전 라인 마커/기하까지 바뀔 수 있으므로 `lm:` 해시로 자동 cache miss.
+4. **스레딩 스킵 게이트(`ThreadEngine._istextFrameClean`)**: 앞 프레임에서 Enter/Backspace로 문단 수가 변하거나 `listStyle`이 변경되면 뒤 프레임이 재계산되도록 `relayoutThread`/`layoutThreads`에서 `paragraphs`/`styles` 변경 시 `pinned`에 해당 스레드 프레임 포함 또는 `editPs = 0` 전달 보장. `lm:` 해시로 `hasLayoutCache`도 정확히 무효화.
+5. **Canvas `LineSpan` 동등 판정(`paragraph-canvas.ts`)**: `line.listMarker?.text/x/width`가 다르면 라인을 불변으로 판정하지 않고 명령 재구성(번호 `2.` → `3.` 갱신).
+
+### 31.8 3대 출력 파이프라인
+
+- **DOM(`column.element.ts` `renderText`)**: `firstOfBlock && listMarker` 존재 시 마커 `<span data-list-marker="true">`를 `position: absolute; left: ${marker.x * ppm}px; pointer-events: none; user-select: none;`으로 렌더. 소스 오프셋 계산은 `line.parts[].content`만 순회하므로 마커 span이 `data-source-offset`에 영향 없음.
+- **Canvas(`paragraph-canvas.ts`)**: `marker.text` 각 글자 `i`에 `kind: 'char'` `DrawCommand` 생성(`charOffsetMm = marker.x - part0Left` 또는 `lineLeftMm + marker.x + Σ marker.charWidths[0..i-1]`), `runStyle = marker.style`. `LineSpan` 동등 판정에 `listMarker?.text/x` 포함.
+- **PDF(`paragraph-print.ts`)**: `marker.text` 각 글자에 `charXMm = colLeftMm + marker.x + Σ charWidths[0..i-1]`, 기존 글자와 동일하게 회전 변환·색상·폰트 적용해 `PrintPostDataChar`를 `chars[]`에 push. `render-pdf.ts`는 `PrintPostDataChar[]`를 그대로 그려 추가 수정 없이 100% CMYK 패리티.
+
+### 31.9 DO NOT
+
+1. 마커 문자열을 `content`에 삽입 금지(가상 파생 마커 전략).
+2. `listStyle` 미지정 문서의 직렬화·해시에 `lm:`/`ls:` 세그먼트 유입 금지(byte-identity).
+3. `listStyle` 객체를 `===` 참조 비교로 판정 금지(깊은 동등 비교 사용).
+4. `_computeLayoutInputHash`/`_computePrefixHash` 한쪽에만 `ls:` 키 추가 금지.
+
+검증: `list-numbering.test.ts` · `text-frame-list.test.ts` · `paragraph-print-list.test.ts` · `apps/pdf-gen` `list-style.test.ts` · `text-edit-list.test.ts` · `@publix/layout-editor` `text-style-list.test.tsx`.
+
+---
+
+## 32. 명명 목록 시퀀스 (Define Lists — `listName`)
+
+> 구 `docs/INDESIGN_LISTS_AND_NEXT_STYLE_DESIGN.md`(listName 파트)는 구현·검증 완료 후 이 섹션으로 흡수·제거되었다. `nextStyle` 파트는 `NAMED_STYLE.md`·`EDITING_TEXT.md`로 흡수되었다.
+
+InDesign *Define Lists* 대응 — `ListStyleConfig.listName`을 지정하면 일반 문단·글머리 기호·다른 목록이 사이에 끼어도 번호가 리셋되지 않고, **문서 전체(페이지 경계·스레드되지 않은 별도 텍스트 프레임 포함)에서 동일 `listName`의 번호 시퀀스가 연속**된다.
+
+### 32.1 데이터 모델
+
+- `ListStyleConfig.listName?: string` — 생략 시 지역 익명 목록(일반 문단·bullet 개입 시 리셋, 현재 프레임/스토리 범위 내 번호); 지정 시 동일 `listName`끼리 독립 카운터 유지, 문서 전체에서 번호 연속.
+- `DocumentData.lists?: ListDefinition[]` (**omit-when-empty**):
+  ```typescript
+  export type ListDefinition = {
+    name: string;                       // 문서 내 유일 키(공백 트림)
+    continueAcrossStories?: boolean;   // 기본 true(문서 전체 연속). false면 각 스토리/프레임마다 1부터
+    continueAcrossPages?: boolean;     // 기본 true. false면 새 페이지 진입 시 카운터 리셋
+  };
+  ```
+- **미등록 `listName` 폴백**: `lists`에 없는 `listName`이어도 기본 옵션(`continueAcrossStories: true`, `continueAcrossPages: true`)으로 정상 번호를 매긴다. `lists`는 옵션·편집기 UI 드롭다운의 단일 소스.
+- **정규화**: `cleanListStyle`에서 `listName` trim 후 빈 문자열 제거(`areListStylesEqual`은 `listName: ""`과 `undefined` 동등). `normalizeListDefinitions(raw)`: 빈 `name` 제거, 중복 `name` 첫 등장 유지, 빈 배열이면 `undefined`.
+
+### 32.2 순수 상태 모델 (`list-numbering.ts`)
+
+- `computeBlockListMarkers`는 하위호환 유지, 내부에 상태 입출력 순수 함수 추가:
+  ```typescript
+  export type ListCounterState = {
+    counters: number[];
+    levelTypes: Exclude<ListMarkerType, 'bullet' | 'none'>[];
+    prevLevel: number;
+  };
+  export type ComputeBlockListMarkersResult = {
+    markers: (ResolvedBlockListMarker | undefined)[];
+    finalNamedStates: Map<string, ListCounterState>; // 종료 시점 명명 목록별 최종 카운터(깊은 복사)
+  };
+  ```
+- `computeBlockListMarkersWithState(blockCount, getBlockListStyle, initialNamedStates?)`:
+  - 내부 `anonState`(익명 번호 목록) + `namedStates`(initialNamedStates 깊은 복사).
+  - 일반 문단/`bullet` → `anonState = null`(익명만 리셋), **`namedStates`는 절대 건드리지 않음**.
+  - 번호 목록 → `listKey = listName?.trim() || undefined`; `undefined`면 `anonState`, 아니면 `namedStates.get(listKey)`(없으면 생성). 카운터 전이는 `advanceListCounterState(state, ls, lv)` 공용 헬퍼로 익명/명명 완전 동일 로직.
+  - 명명 목록 처리 시 `anonState = null`(익명 목록 사이에 명명 목록이 끼면 익명 목록 끊김).
+
+### 32.3 `TextFrameEngine` 시드 주입·해시 무결성
+
+- 신규 필드/메서드:
+  - `_externalListSeeds: ReadonlyMap<string, ListCounterState> | null`, `_finalNamedListStates: Map<string, ListCounterState>`.
+  - `setExternalListSeeds(seeds): boolean` — 프레임이 실제 사용하는 `listName` 집합(`_getUsedListNames()`) 기준 관련 시드만 정규화 비교, 동일하면 `false`(재레이아웃 불필요), 다르면 갱신 + `_invalidateListMarkerCaches()` + `_dirty = true` → `true`.
+  - `getFinalNamedListStates(): ReadonlyMap<string, ListCounterState>`, `getUsedListNames(): ReadonlySet<string>`(빈 Set O(1) 빠른 경로).
+- **해시 무결성(byte-identity)**: `_computeLayoutInputHash()`·`_computePrefixHash()`에 `_externalListSeeds`가 존재하고 `usedListNames.size > 0`일 때만, 사용 중 `listName` 시드만 직렬화해 `lseed:${JSON.stringify(...)}` 세그먼트를 **두 함수 모두에** 추가. `listName` 미사용 프레임은 0바이트 추가.
+- **스레드 관계**: 스레드 체인 내 모든 `TextFrameEngine`은 전체 `StoryData`를 공유하므로, 스레드 헤드(`ei === 0`)의 시드만 전체 스레드에 동일 전달하면 모든 스레드 프레임의 `blockIndex` 계산이 100% 일치한다.
+
+### 32.4 `DocumentEngine` 문서 전역 전파 (`_resolveDocumentListCounters`)
+
+- **호출 지점**: `DocumentEngine.layout()` 마지막(`_layoutThreads()` 직후) 및 `relayoutThreads()` 완료 후(편집 중 1페이지 스레드 프레임 번호 변경 시 2페이지 비스레드 프레임 즉시 갱신).
+- **순회 순서(결정론적 읽기 순서)**: 페이지 인덱스 `pi` 순, 각 페이지 내 프레임 트리 깊이 우선으로 `TextFrameEngine` 수집(숨김 `frame.visible === false` 제외 — FRAME_VISIBLE 정책 일관).
+- **스레드 중복 방지**: 스레드 소속 프레임은 `storyId` 미처리 시(=헤드 등장 시점)만: `continueAcrossStories !== false`인 `listName` 시드만 추려 스레드 내 모든 프레임에 `setExternalListSeeds(storySeed)`, 시드 변경 시 `relayoutThreads`, 스레드 테일의 `getFinalNamedListStates()`로 `accumulatedStates` 갱신. 후속 프레임 건너뜀.
+- **비스레드 단독 프레임**: 사용 `listName` 중 `continueAcrossStories !== false` 시드만 추려 `setExternalListSeeds(frameSeed)`, `true` 반환 시 해당 `TextFrameEngine.layout()`(또는 소속 `PageEngine` 부분 갱신), `getFinalNamedListStates()` 병합.
+- **페이지 경계(`continueAcrossPages === false`)**: `pi` 변경 시 해당 `listName`을 `accumulatedStates.delete(name)`.
+- **빠른 경로**: 문서 내 어떤 프레임/스토리/스타일에도 `listName`이 없으면(`!this._documentHasAnyNamedList()`) 즉시 반환(기존 문서 성능 0ms 영향).
+- **단일 프레임 편집 전파**: `EditManager._notifyTextChange()` 또는 `LayoutDocumentElement`의 `text-change`/`style-change` 커밋 훅에서 `DocumentEngine.resolveDocumentListCounters()`(public) 호출 — 비스레드 프레임에서 `listName` 목록 편집 시 다른 페이지/프레임 번호 즉시 갱신.
+
+### 32.5 DO NOT
+
+1. `listName` 미사용 문서의 직렬화·해시·레이아웃에 `lists`/`lseed:` 세그먼트 유입 금지(byte-identity).
+2. `namedStates`를 일반 문단·bullet 처리에서 리셋 금지(명명 시퀀스는 일반 문단 개입에도 유지).
+3. `_resolveDocumentListCounters`가 `listName`이 전혀 없는 문서에서 순회 금지(빠른 경로 필수).
+
+검증: `packages/layout-element/src/engine/list-define-lists.test.ts` · `apps/pdf-gen/src/document-pdf/list-define-lists.test.ts`.

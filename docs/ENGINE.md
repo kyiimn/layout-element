@@ -2406,3 +2406,53 @@ bleed는 **레이아웃 좌표를 바꾸지 않는다.** 페이지 루트는 tri
 - **텍스트 회피 `'none'` 고정**: `overlay-filter.ts` `getOverlayWrapMode(candidate)`에서 `candidate.shape === 'line'`이면 항상 `'none'`을 반환해 형제 문단 텍스트를 밀어내지 않는다.
 - **`PrintPostData`**: `FrameEngine.isLine`일 때 `color`를 `colorRegistry.get(resolvedLineStyle.strokeColor)`로 설정하고 `backgroundColor`/`backgroundOpacity`는 방출하지 않는다. 선 프레임은 순수 벡터 리프이므로 `children`을 담지 않는다.
 - **화살표·트리밍 단일 수학**: `computeArrowheadGeometry`(8종) · `computeTrimmedLineSegmentMm` · `computeLineDashArray` · `computeDoubleLineMetrics` 공식이 DOM(`frame.element.ts`)과 PDF(`@publix/imaging/src/pdf/draw-line.ts`) 간 패리티를 보장한다.
+
+---
+
+## 24. 객체 전체 투명도 (Object Opacity — 엔진 · DOM · 인쇄 계약)
+
+> 구 `docs/DTP_PREVIEW_OPACITY_COLUMN_RULE_IMPLEMENTATION_PLAN.md`(Track B)는 구현·검증 완료 후 이 섹션으로 흡수·제거되었다.
+
+`FrameData.backgroundOpacity`는 프레임 배경색의 알파만 제어한다. `opacity`는 **배경·테두리·내부 텍스트·이미지·표·자식 프레임 전체**(`shape: 'line'` 포함)에 곱연산으로 적용되는 객체 전체 불투명도다.
+
+### 24.1 데이터 모델 및 직렬화 계약 (`omit-when-one`)
+
+- **`FrameData.opacity?: number`** (`types/layout/frame.type.ts`) — 0~1. 생략 또는 `>= 1`이면 직렬화·`PrintPostData`에서 키를 생략한다(**omit-when-one**).
+- **`PrintPostData.opacity?: number`** (`types/print/post-data.type.ts`) — 유효 누적 객체 불투명도(조상 프레임들의 `opacity` 곱 × 자기 `opacity`). 1 이상이거나 미설정이면 키 생략(기존 스냅샷 byte-identity).
+
+### 24.2 엔진 정규화 및 전파 (`FrameEngine`)
+
+- **정규화 유틸** `normalizeFrameOpacity(value: number | undefined): number | undefined`:
+  - `undefined`/비유한수 → `undefined`; `clamped = Math.max(0, Math.min(1, value))`; `clamped >= 1 - 1e-9` → `undefined`; 그 외 `clamped`.
+- **Getter/Setter**: `get opacity(): number | undefined`, `set opacity(v)` — 정규화 후 동일하면 no-op; `undefined`면 `_data`에서 키 제거 후 `_dirty`/업데이트. `data` 변경 비교와 `extractData`는 정규화된 `opacity`만 보존(1이면 생략).
+- **누적 투명도 계산·`printPostData` 전파** `_buildPrintPostData(inheritedOpacity = 1)`:
+  - `selfOpacity = this._data.opacity ?? 1`; `effectiveOpacity = inheritedOpacity * selfOpacity`; `effectiveOpacity < 1 - 1e-9`일 때만 `{ opacity: effectiveOpacity }` 엔트리를 프레임 자신(`line` 포함)에 부여.
+  - 직계 자식 전파: `child instanceof FrameEngine` → `child._buildPrintPostData(effectiveOpacity)`(중첩 곱연산); `TextFrameEngine`/`ImageEngine`/`TableEngine` → 반환된 각 `PrintPostData` 항목(표의 `table`/`td`/셀 내부 중첩 프레임·텍스트·이미지 포함)에 `opacity`가 있으면 `item.opacity * effectiveOpacity`, 없으면 `effectiveOpacity < 1`일 때 `opacity: effectiveOpacity` 병합.
+- **마스터 동기화** (`master-ops.ts`): `syncOptionalFrameField(next, masterFrame, "opacity")` 추가.
+- **복제/변환**: `clone` / `extractData` / `flip` 경로에서 `opacity` 누락 없이 보존·생략.
+
+### 24.3 DOM 렌더링 (`frame.element.ts`)
+
+- `FrameElement`에 `_opacity?`, `get opacity()`/`set opacity()`, `getData()`/`setData()` 연동. `_applyStyle()`에서 `:host`에 `opacity: _opacity !== undefined && _opacity < 1 ? String(_opacity) : ''` 적용.
+- **트레이드오프**: `:host` `opacity`는 CSS 스펙상 배경·테두리·SVG 타원/선·내부 텍스트·이미지·자식 프레임을 하나의 오프스크린 그룹으로 합성해 내부 요소 간 이중 블렌딩이 없다. 단 Shadow DOM의 `.resize-handle`·스레드 포트도 함께 반투명해지므로, 매우 낮은 `opacity` 선택 시 핸들 가시성은 선택 상태(`:host([selected])`)에서 별도 최소 외곽선 유지 등으로 보완한다.
+
+### 24.4 PDF 렌더링 (1차 전략 — `@publix/imaging` + `apps/pdf-gen`)
+
+- 기존 3패스(`drawBackgroundItems` → `drawImageItems` → `drawBorderTextItems`)를 유지하며, 각 드로잉 프리미티브에 `ExtGState`(`/ca` fill alpha, `/CA` stroke alpha)를 일관 적용한다. 프레임 단위 Transparency Group Form XObject 합성은 블렌드 모드/드롭 섀도우 도입 시 일괄 전환한다(1차 방식은 프레임 내부 요소끼리 겹칠 때 미세 투과 가능).
+- 공용 헬퍼 `buildOpacityGraphicsStateOperator(page, fillAlpha, strokeAlpha = fillAlpha)`: `fillAlpha >= 1 && strokeAlpha >= 1`이면 `null`(기존 무투명 PDF 스트림 **byte-identical**); 그 외 `page.doc.context.obj({ Type: 'ExtGState', ...(fillAlpha < 1 && { ca: fillAlpha }), ...(strokeAlpha < 1 && { CA: strokeAlpha }) })` 등록 후 `setGraphicsState(key)` 반환.
+- 드로잉 함수 확장(`opacity?: number` 옵셔널 파라미터, 생략/`>= 1` 시 기존 경로 100% 불변): `drawBackground`(이미 지원 — `effectiveOpacity = (backgroundOpacity ?? 1) * (postItem.opacity ?? 1)`), `drawBorder`(`DrawBorderConfig.opacity` — `pushGraphicsState()` 직후 삽입), `drawLine`, `drawTextDecoration`, `drawTableBorderEdges`/`drawDiagonals`, `overlayImageOnPdf`(`OverlayConfig.opacity` — `rotated`/비회전 분기 모두), `drawTextFrameChars`(`opacity` — `opacity < 1`이면 글자 루프를 `pushGraphicsState()`+`setGraphicsState`+`popGraphicsState()`로 감싸 1회 설정).
+- `merge-pdfs.ts`가 페이지 리소스(`ExtGState`) 병합 시 보존하는지 기존 `merge-pdfs.test.ts`로 확인.
+
+### 24.5 DTO · 편집기 UI
+
+- `packages/dto/src/agent/layout-op.schema.ts`: `FrameSetPropsOpSchema`/`FrameCreateOpSchema`에 `opacity: z.number().min(0).max(1).optional()`; `tool-catalog.ts`의 `frame.setProps`/`frame.create` 설명에 `opacity` 문서화.
+- `@publix/layout-editor`: `frame-style-dialog.tsx`(전체 투명도 슬라이더/숫자 입력, 기존 `배경 투명도`와 라벨 구분) · `frame-ribbon-group.tsx` · `layout-editor-utils.ts`/`editor-commands.ts`(다중 선택 공통값 추출, `opacity` 변경 및 undo/redo 연동) · `layout-frame.tsx`(`opacity` prop).
+
+### 24.6 DO NOT
+
+1. `opacity === undefined || opacity >= 1`인 기존 문서의 직렬화 JSON·`PrintPostData`·PDF에 신규 키/연산자를 유입 금지 (byte-identity — `omit-when-one`).
+2. `backgroundOpacity`와 `opacity`를 혼용 금지 — `backgroundOpacity`는 배경 알파, `opacity`는 전체 곱연산이며 PDF 호출 측에서 `(backgroundOpacity ?? 1) * (postItem.opacity ?? 1)`로 곱한다.
+3. 누적 투명도를 `extractData`에 기록 금지 — 누적은 `printPostData` 전파에서만 산출한다.
+4. `opacity >= 1`인 프레임에 `ExtGState` 오퍼레이터를 방출 금지 (무투명 PDF byte-identical 유지).
+
+검증: `packages/layout-element/src/engine/frame-opacity.test.ts` · `apps/pdf-gen/src/document-pdf/frame-opacity.test.ts`.

@@ -3034,7 +3034,52 @@ unpark 후에는 v1 API로 재설정이 가능하다 — mask는 포커스가 �
 
 ---
 
-## 15. 연관 문서
+## 15. 목록 편집 및 다음 스타일(`nextStyle`) 전환
+
+> 구 `docs/BULLETS_AND_NUMBERING_DESIGN.md`(§7)와 `docs/INDESIGN_LISTS_AND_NEXT_STYLE_DESIGN.md`(§5)는 구현·검증 완료 후 이 섹션(편집 계약)으로 흡수·제거되었다. 엔진 계약은 `TEXT_ENGINE.md` §31·§32, 명명 스타일 계약은 `NAMED_STYLE.md`를 참조.
+
+### 15.1 히트 테스트 및 커서 스냅
+
+- 마커는 `content`에 존재하지 않으므로, 마커 영역(`x < p0.left`)을 클릭하면 `getOffsetFromPoint`가 기존 클램프 로직으로 해당 줄(블록)의 첫 글자(offset 0)로 자연 매핑된다(단위 테스트로 명시 검증).
+
+### 15.2 키보드 편집 규칙 (`text-edit-controller.ts`)
+
+1. **Enter — 목록 승계/탈출**:
+   - 커서 블록에 `listStyle`이 있고 **블록 텍스트가 비어 있으면**(`block.start === block.end`, 단일 커서): 새 `\n` 삽입 없이 현재 블록의 `listStyle`만 제거해 목록 탈출(InDesign/Google Docs "빈 줄 Enter 시 즉시 목록 해제" 기본 동작).
+   - 블록에 텍스트가 있으면 `run-map.ts` `spliceParagraphBlocks`가 현재 블록 `listStyle`을 새 블록으로 자동 복제하되, **원본에 `startAt`이 있으면 복제본에서 `startAt` 제거**(다음 줄이 계속 `startAt`으로 고정되는 버그 방지).
+2. **Backspace — 목록 해제**:
+   - 커서가 블록 맨 앞(`cursorOffset === block.start`) + 빈 선택 + 현재 블록에 `listStyle`이면, 앞 문단과 `\n` 병합 전에 현재 블록 `listStyle` 제거(`level > 0`이면 `level - 1`).
+3. **들여쓰기 레벨 증감(`EditManager.indentList(delta: 1 | -1): boolean`)**:
+   - `Tab`은 단락 간 포커스 이동, `Shift+Tab`은 Right Indent Tab(`\t`)에 이미 바인딩 — 덮어쓰지 않는다. `indentList`는 선택 블록들의 `listStyle.level`을 `0..MAX_LIST_LEVEL` 범위 내 증감(`Ctrl/Cmd+]`·`Ctrl/Cmd+[` 또는 리본/패널 버튼).
+
+### 15.3 객체 동등 비교·스타일 회귀 감지·Undo/Redo 정합성
+
+`listStyle`은 중첩 객체이므로 아래 4개 지점에서 참조 비교(`===`) 함정을 제거해야 한다.
+
+1. **상속 회귀 감지(`edit-manager.ts`·`style-resolver.ts` `resolvePatchAgainstInherit`)**: `paragraphPatch[field] === inheritStyle?.[field]` 참조 비교 대신 `areParagraphFieldValuesEqual(field, a, b)`(listStyle·hangingPunctuation은 정규화 후 깊은 동등 비교 `areListStylesEqual`). 아니면 명명/상위 스타일과 동일한 `listStyle` 재적용 시 불필요한 로컬 오버라이드(`+`)가 영구 잔류.
+2. **블록 오버라이드 제거(`text-edit-controller.ts` `_applyTextStyle`)**: 프레임/명명 스타일(`basePs`)과 동일한 `listStyle`을 블록에 적용 시 `basePs.listStyle`과 깊은 비교로 동일하면 `arr[b].paragraphStyle.listStyle`을 `delete`해 `normalizeParagraphBlocks()`가 불필요한 `{}` 엔트리를 남기지 않게 한다.
+3. **Enter 복제 시 `startAt` 소거(`run-map.ts` `spliceParagraphBlocks`)**: `template = cleanParagraphBlockStyle(arr[startBlock])` 복제 시 `template.paragraphStyle?.listStyle?.startAt !== undefined`면 복제본에서 `startAt`만 제거. `startAt`은 블록 오버라이드(`ParagraphBlockStyle.paragraphStyle.listStyle.startAt`)에서 주로 사용되며 프레임 기본/명명 스타일에는 두지 않는다.
+4. **Undo/Redo 트랜잭션 경계**: 빈 줄 Enter 탈출, offset 0 Backspace 해제, `indentList()`는 `textContent`/`paragraphs` 변이 전후로 기존 히스토리 스냅샷(`paragraphs` 포함)과 함께 **단일 Undo 스텝**으로 기록. `paragraphs`만 변이하고 히스토리 푸시를 누락하면 `Ctrl+Z` 시 텍스트는 복원되나 목록 서식만 남는 불일치 발생.
+
+### 15.4 다음 스타일(`nextStyle`) Enter 전환
+
+InDesign *Next Style* 대응 — `NamedStyleDefinition.nextStyle`이 지정된 단락의 **끝에서** Enter 시 새 단락에 `nextStyle`을 자동 적용한다.
+
+1. **Enter 3분기(`case "Enter"`)**:
+   - **분기 1 — 빈 목록 줄 탈출(기존 유지)**: `!activeSelection && curBlockRange.start === curBlockRange.end && curBlockLs !== undefined` → `_clearBlockListStyle(curBlockIdx)`(목록 해제, `nextStyle` 미적용).
+   - **분기 2 — 단락 끝 Enter(`nextStyle` 전환)**: 선택 없음(또는 선택 끝이 블록 끝) + 블록에 텍스트 1자 이상(또는 목록 아닌 빈 단락) + 현재 블록 유효 `styleName` 존재 + 해당 `NamedStyleDefinition.nextStyle` 정의 + `nextStyle !== currentStyleName` + `nextStyle`이 `type !== 'character'`인 유효 문단 스타일로 존재 → `spliceParagraphBlocks(..., { nextStyleName })` 호출. 새 블록(`startBlock + 1`)은 `{ styleName: nextStyleName }`(이전 블록 로컬 `paragraphStyle`/`textStyle` 오버라이드 미복제 — 새 스타일 깨끗 적용). **프레임 수준 `styleName` 승격 주의**: `model.paragraphs`가 `undefined`였던 상태에서 Enter 시 `arr[0]`은 `{}`(또는 `styleName` 유지)로 두고 `arr[1]`에만 `{ styleName: nextStyleName }`를 명시해 1번 블록은 원 스타일 유지, 2번 블록만 전환.
+   - **분기 3 — 단락 시작/중간 Enter(`replaceEnd < curBlockRange.end`)**: 단락 분할이므로 `nextStyleName` 미전달, 기존 `cleanParagraphBlockStyle(arr[startBlock])` 복제(`startAt` 소거 포함) 유지.
+2. **`spliceParagraphBlocks` 확장**: 시그니처에 `options?: { nextStyleName?: string }` 추가. `insertedNewlines > 0 && nextStyleName`이면 첫 번째 새 블록을 `{ styleName: nextStyleName }`로 생성, `undefined`면 기존 로직과 100% 동일.
+3. **인라인 대기 스타일 및 Undo/Redo**: 전환 직후 `_emitStyleChange()` 호출(리본/패널 표시 즉시 갱신). `model.textContent` 변경과 `_syncParagraphsOnSplice`가 같은 Enter 핸들러 안에서 실행되므로 단일 Undo 스텝으로 묶여 `Ctrl+Z` 시 줄바꿈과 `styleName` 전환이 동시 원복.
+
+### 15.5 다중 블록 일괄 체인 적용(`Apply Style then Next Style`)
+
+- `EditManager.applyStyleNameThenNext(name: string): boolean`: 텍스트 편집 중이면 선택 범위(`startBlock..endBlock`, 단일 커서면 해당 블록)에, 프레임 선택 모드면 선택 프레임 전체 블록(`0..totalBlocks-1`)에 적용.
+- **체인 전이**: `currName = name`으로 시작해 블록마다 `{ styleName: currName }` 기록(로컬 오버라이드 정리), `currName = findParagraphStyle(currName)?.nextStyle ?? currName`로 전이(상호 순환·말단 유지 자동 처리).
+
+---
+
+## 16. 연관 문서
 
 - `docs/TEXT_ENGINE.md` — `TextFrameEngine`의 렌더링 파이프라인과 텍스트 래핑 상세 설명
 - `AGENTS.md` — 프로젝트 전체 아키텍처 개요

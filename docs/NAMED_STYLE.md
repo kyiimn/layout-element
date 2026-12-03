@@ -99,6 +99,8 @@ export type NamedStyleDefinition = {
   type?: NamedStyleType;
   sort?: number;
   basedOn?: string;
+  /** 다음 단락 스타일 이름 (문단 스타일 전용, `type !== 'character'`). omit-when-undefined. `basedOn`과 달리 순환 참조(예: `질문` ↔ `답변`)가 유효한 실무 패턴. */
+  nextStyle?: string;
   textStyle?: Partial<TextStyle>;
   /** `'character'` 스타일에서는 해석 시 무시된다 */
   paragraphStyle?: Partial<ParagraphStyle>;
@@ -119,6 +121,7 @@ export type NamedStyles = NamedStyleDefinition[];
 2. `colors` undefined/빈 객체 → 키 소거.
 3. `styles` 내 `name` 중복 → 첫 등장만 유지 + `console.warn`.
 4. 레거시 래핑 시 `styles`/`colors`는 최상위 그대로 통과(페이지로 복사 안 함).
+5. `normalizeNamedStyles`: `nextStyle` 존재 시 `trim()` 후 빈 문자열이면 키 제거(`type === 'character'`인 경우에도 `nextStyle` 제거).
 
 ### 3.3 `TextFrameData` 확장 — `src/types/layout/text-frame.type.ts`
 
@@ -349,6 +352,18 @@ Clear Overrides / Redefine Style, TOC·Preflight·Data Merge.
 - **포커스 + 선택 영역 있음**: 문단 스타일·문단 속성은 선택이 걸친 `startBlock..endBlock`에 적용. 글자 속성·`applyCharacterStyleName`은 선택 범위 `[start, end)` 인라인 런에만 적용.
 - **레이아웃 선택 모드(포커스 없음)**: 선택된 텍스트 프레임 전체에 일괄 적용하고 블록 오버라이드를 정리한다.
 - **편집기 UI (`layout-editor`)**: 리본 `문단` 그룹은 좌측 스택에 `firstLineIndent`(위) · `spaceRatio`(아래), 우측 스택에 `spaceBefore`/`leftIndent` · `spaceAfter`/`rightIndent` 2×2로 배치하며, 5개 항목 모두 기본값 `0` 및 전용 SVG 아이콘(`FirstLineIndentIcon`, `SpaceBeforeIcon`, `SpaceAfterIcon`, `LeftIndentIcon`, `RightIndentIcon`)을 사용한다.
+
+---
+
+## 9B. 다음 스타일(`nextStyle`) — InDesign Next Style 대응
+
+> 구 `docs/INDESIGN_LISTS_AND_NEXT_STYLE_DESIGN.md`(nextStyle 파트)는 구현·검증 완료 후 이 섹션과 `EDITING_TEXT.md` §15.4·§15.5로 흡수·제거되었다.
+
+- **의미**: `NamedStyleDefinition.nextStyle`(문단 스타일 전용, `type !== 'character'`)이 지정되면, 해당 스타일이 적용된 단락의 **끝에서** Enter 시 새 단락에 `nextStyle`이 자동 적용된다(예: `"제목 1"` → Enter → `"본문"`, `"질문"` ↔ `"답변"` 교대).
+- **`basedOn`과의 차이**: `nextStyle`은 **순환 참조가 유효**한 실무 패턴이다(`질문` ↔ `답변`). 따라서 `basedOn` 순환 제한(`wouldCreateBasedOnCycle`)을 걸지 않는다.
+- **편집기 동작**: 단락 끝 Enter 3분기·프레임 수준 `styleName` 승격·`spliceParagraphBlocks` `nextStyleName` 확장·`applyStyleNameThenNext` 체인 적용은 `EDITING_TEXT.md` §15.4·§15.5가 소유한다.
+- **편집 UI(`NamedStyleDialog`)**: 문단 스타일 탭에서 `기반 스타일(basedOn)` 아래 `다음 스타일(nextStyle)` Select — 옵션 `[동일 스타일 유지]`(`NO_NEXT_STYLE = '__same__'`) + 동일 타입 스타일 목록(자기 자신 선택 가능, `undefined`와 동일 의미). 이름 변경 시 `s.nextStyle === selectedName`이면 새 이름으로 연쇄 갱신, 삭제 시 삭제 스타일을 가리키던 `nextStyle`을 `undefined`로 정리. `namedStylesEqual`에 `x.nextStyle !== y.nextStyle` 비교 추가(dirty 감지).
+- **Preflight**: `ref-dangling-style` 규칙에 `style.type !== 'character' && style.nextStyle`이 유효 문단 스타일이 아니면 `ref-dangling-style:nextStyle:doc:${style.name}` 이슈 방출(순환 검사는 의도적으로 하지 않음).
 
 ---
 
