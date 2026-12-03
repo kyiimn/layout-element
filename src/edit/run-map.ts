@@ -1077,21 +1077,23 @@ export function spliceParagraphBlocks(
   at: number,
   deleteCount: number,
   insertText?: string,
+  options?: { nextStyleName?: string },
 ): ParagraphBlockStyle[] | undefined {
-  if (!paragraphs || paragraphs.length === 0) return undefined;
+  const nextStyleName = options?.nextStyleName;
+  if ((!paragraphs || paragraphs.length === 0) && !nextStyleName) return undefined;
   const startBlock = getBlockIndexAtPlainOffset(plainBefore, at);
   const endBlock = getBlockIndexAtPlainOffset(plainBefore, at + deleteCount);
   const deletedBlocks = endBlock - startBlock;
   const insertedNewlines = insertText ? insertText.split("\n").length - 1 : 0;
   if (deletedBlocks === 0 && insertedNewlines === 0) {
-    return paragraphs as ParagraphBlockStyle[];
+    return paragraphs as ParagraphBlockStyle[] | undefined;
   }
 
   const totalBefore = plainBefore.split("\n").length;
   const arr: ParagraphBlockStyle[] = [];
-  const len = Math.max(totalBefore, paragraphs.length);
+  const len = Math.max(totalBefore, paragraphs?.length ?? 0);
   for (let i = 0; i < len; i++) {
-    arr.push(paragraphs[i] ? { ...paragraphs[i] } : {});
+    arr.push(paragraphs?.[i] ? { ...paragraphs[i] } : {});
   }
 
   if (deletedBlocks > 0) {
@@ -1108,6 +1110,10 @@ export function spliceParagraphBlocks(
     }
     const clones: ParagraphBlockStyle[] = [];
     for (let k = 0; k < insertedNewlines; k++) {
+      if (nextStyleName !== undefined && k === 0) {
+        clones.push({ styleName: nextStyleName });
+        continue;
+      }
       clones.push({
         ...(template.styleName !== undefined && { styleName: template.styleName }),
         ...(clonedParagraphStyle !== undefined && {

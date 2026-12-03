@@ -24,6 +24,7 @@ import { PageEngine } from "./page-engine";
 import { buildRowTable, buildRowGutters, type RowGutters, type RowPageEntry, type RowTableDocMeta } from "./cross-page-geometry";
 import { resolvePageEffectiveNumbers, resolvePageEffectiveSections } from "./page-order";
 import { projectMasterFramesForPage } from "./master-resolver";
+import { cloneListCounterState, type ListCounterState } from "./list-numbering";
 import { normalizeParagraphBlocks } from "./style-resolver";
 import {
   localRectOf,
@@ -74,6 +75,8 @@ export class DocumentEngine {
   private _colorRegistry: ColorRegistryEngine;
   private _pageEngines: PageEngine[] = [];
   private _masterVariableContext: PageVariableContext | undefined = undefined;
+  private _hasNamedListSeedsActive = false;
+  private _lastListCounterChangedIds: Set<string> = new Set();
   private _storyEngine: StoryEngine | null = null;
 
   /**
@@ -335,6 +338,7 @@ export class DocumentEngine {
     this._ensureAutoThreads();
     this._resolveCrossPage();
     this._layoutThreads();
+    this.resolveDocumentListCounters();
   }
 
   /**
@@ -1250,7 +1254,175 @@ export class DocumentEngine {
     if (sourcetextFrameIds && sourcetextFrameIds.size > 0) {
       editPsByThreadKey = this._writebackThreadStory(sourcetextFrameIds);
     }
-    return this._layoutThreads({ editPsByThreadKey, pinnedtextFrameIds, force });
+    const results = this._layoutThreads({ editPsByThreadKey, pinnedtextFrameIds, force });
+    this.resolveDocumentListCounters();
+    return results;
+  }
+
+  /**
+   * 직전 `resolveDocumentListCounters()` 호출로 시드가 변경·재레이아웃된 프레임 ID들을 반환하고 비운다.
+   */
+  public consumeLastListCounterChangedIds(): string[] {
+    if (this._lastListCounterChangedIds.size === 0) return [];
+    const ids = [...this._lastListCounterChangedIds];
+    this._lastListCounterChangedIds.clear();
+    return ids;
+  }
+
+  /**
+   * 문서 전체의 명명된 목록(`listName`) 카운터를 페이지·프레임 순서대로 전파한다.
+   * 스레드 프레임과 비스레드 단독 프레임 모두를 단일 소스로 동기화한다.
+   */
+  public resolveDocumentListCounters(outChangedIds?: Set<string>): boolean {
+    this._lastListCounterChangedIds.clear();
+    const recordChanged = (id: string | undefined): void => {
+      if (!id) return;
+      this._lastListCounterChangedIds.add(id);
+      outChangedIds?.add(id);
+    };
+
+    const pageFrames = this._pageEngines.map((pe) => pe.collectVisibleTextFrameEngines());
+    let anyUsed = false;
+    for (const frames of pageFrames) {
+      for (const tf of frames) {
+        if (tf.getUsedListNames().size > 0) {
+          anyUsed = true;
+          break;
+        }
+      }
+      if (anyUsed) break;
+    }
+
+    if (!anyUsed && !this._hasNamedListSeedsActive) {
+      return false;
+    }
+
+    const storyByFrameId = new Map<string, { key: string; frameIds: string[] }>();
+    for (const thread of this._data.stories ?? []) {
+      const key = StoryEngine.threadKeyOf(thread);
+      const frameIds = thread.textFrameIds ?? [];
+      for (const fid of frameIds) {
+        if (!storyByFrameId.has(fid)) {
+          storyByFrameId.set(fid, { key, frameIds });
+        }
+      }
+    }
+
+    if (!anyUsed) {
+      let cleared = false;
+      const clearedStories = new Set<string>();
+      for (const frames of pageFrames) {
+        for (const tf of frames) {
+          if (!tf.setExternalListSeeds(null)) continue;
+          const storyInfo = tf.id ? storyByFrameId.get(tf.id) : undefined;
+          if (storyInfo) {
+            if (!clearedStories.has(storyInfo.key)) {
+              clearedStories.add(storyInfo.key);
+              for (const fid of storyInfo.frameIds) {
+                const eng = this.findEngineById(fid);
+                if (eng instanceof TextFrameEngine) {
+                  eng.setExternalListSeeds(null);
+                }
+              }
+              this._layoutThreads({
+                pinnedtextFrameIds: new Set(storyInfo.frameIds),
+                force: true,
+              });
+              for (const fid of storyInfo.frameIds) {
+                recordChanged(fid);
+              }
+            }
+          } else {
+            tf.layoutText();
+            recordChanged(tf.id);
+          }
+          cleared = true;
+        }
+      }
+      this._hasNamedListSeedsActive = false;
+      return cleared;
+    }
+
+    const listDefMap = new Map<string, { continueAcrossStories: boolean; continueAcrossPages: boolean }>();
+    for (const def of this._data.lists ?? []) {
+      listDefMap.set(def.name, {
+        continueAcrossStories: def.continueAcrossStories !== false,
+        continueAcrossPages: def.continueAcrossPages !== false,
+      });
+    }
+
+    const accumulatedStates = new Map<string, ListCounterState>();
+    const processedStories = new Set<string>();
+    let anyChanged = false;
+    let seedsActive = false;
+
+    const buildAllowedSeed = (): Map<string, ListCounterState> | null => {
+      if (accumulatedStates.size === 0) return null;
+      const out = new Map<string, ListCounterState>();
+      for (const [name, st] of accumulatedStates) {
+        const def = listDefMap.get(name);
+        if (def && !def.continueAcrossStories) continue;
+        out.set(name, cloneListCounterState(st));
+      }
+      return out.size > 0 ? out : null;
+    };
+
+    const mergeFinalStates = (finalStates: ReadonlyMap<string, ListCounterState>): void => {
+      for (const [name, st] of finalStates) {
+        const def = listDefMap.get(name);
+        if (def && !def.continueAcrossStories) continue;
+        accumulatedStates.set(name, cloneListCounterState(st));
+      }
+    };
+
+    for (let pi = 0; pi < pageFrames.length; pi++) {
+      if (pi > 0) {
+        for (const [name, def] of listDefMap) {
+          if (!def.continueAcrossPages) {
+            accumulatedStates.delete(name);
+          }
+        }
+      }
+      for (const tf of pageFrames[pi]!) {
+        const storyInfo = tf.id ? storyByFrameId.get(tf.id) : undefined;
+        if (storyInfo) {
+          if (processedStories.has(storyInfo.key)) continue;
+          processedStories.add(storyInfo.key);
+          const seed = buildAllowedSeed();
+          if (seed) seedsActive = true;
+          let storySeedChanged = false;
+          for (const fid of storyInfo.frameIds) {
+            const eng = this.findEngineById(fid);
+            if (eng instanceof TextFrameEngine && eng.setExternalListSeeds(seed)) {
+              storySeedChanged = true;
+            }
+          }
+          if (storySeedChanged) {
+            this._layoutThreads({
+              pinnedtextFrameIds: new Set(storyInfo.frameIds),
+              force: true,
+            });
+            for (const fid of storyInfo.frameIds) {
+              recordChanged(fid);
+            }
+            anyChanged = true;
+          }
+          mergeFinalStates(tf.getFinalNamedListStates());
+        } else {
+          const seed = buildAllowedSeed();
+          if (seed) seedsActive = true;
+          if (tf.setExternalListSeeds(seed)) {
+            tf.layoutText();
+            recordChanged(tf.id);
+            anyChanged = true;
+          }
+          mergeFinalStates(tf.getFinalNamedListStates());
+        }
+      }
+    }
+
+    this._hasNamedListSeedsActive = seedsActive;
+    return anyChanged;
   }
 
   /**

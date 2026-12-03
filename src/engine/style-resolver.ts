@@ -287,6 +287,14 @@ export const cleanListStyle = (
   if (ls.level !== undefined) {
     cleaned.level = normalizeListLevel(ls.level);
   }
+  if (ls.listName !== undefined) {
+    const trimmed = ls.listName.trim();
+    if (trimmed.length > 0) {
+      cleaned.listName = trimmed;
+    } else {
+      delete cleaned.listName;
+    }
+  }
   if (ls.markerStyle !== undefined) {
     const ms = definedFields(ls.markerStyle);
     if (Object.keys(ms).length > 0) {

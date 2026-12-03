@@ -128,6 +128,7 @@ export function computePrefixHashKey(m: {
   rightIndent?: number;
   firstLineIndent?: number;
   listStyle?: ListStyleConfig;
+  listSeedKey?: string;
   styles?: readonly NamedStyleDefinition[];
   paragraphs?: readonly ParagraphBlockStyle[];
   paragraphBlockHashSegs?: string[];
@@ -212,6 +213,7 @@ export function computePrefixHashKey(m: {
     ...((m.rightIndent ?? 0) !== 0 ? ["ri:" + m.rightIndent] : [] as string[]),
     ...((m.firstLineIndent ?? 0) !== 0 ? ["fli:" + m.firstLineIndent] : [] as string[]),
     ...(m.listStyle !== undefined ? ["ls:" + JSON.stringify(m.listStyle)] : [] as string[]),
+    ...(m.listSeedKey !== undefined ? ["lseed:" + m.listSeedKey] : [] as string[]),
     ...(m.paragraphBlockHashSegs ?? []),
     ...(m.contentFrom > 0 ? ["tf:" + m.contentFrom] : [] as string[]),
     ...(m.tailClampFrom >= 0 ? ["tc:" + m.tailClampFrom] : [] as string[]),

@@ -20,6 +20,19 @@ export type ResolvedBlockListMarker = {
   level: number;
 };
 
+/** 특정 목록 시퀀스(익명 또는 명명)의 누적 카운터 상태 */
+export type ListCounterState = {
+  counters: number[];
+  levelTypes: Exclude<ListMarkerType, "bullet" | "none">[];
+  prevLevel: number;
+};
+
+/** 블록 목록 마커 산출 및 최종 명명 목록 상태 결과 */
+export type ComputeBlockListMarkersResult = {
+  markers: (ResolvedBlockListMarker | undefined)[];
+  finalNamedStates: Map<string, ListCounterState>;
+};
+
 const ROMAN_PAIRS: readonly [number, string][] = [
   [1000, "m"],
   [900, "cm"],
@@ -93,104 +106,176 @@ export const normalizeListLevel = (level: number | undefined): number => {
   return Math.max(0, Math.min(MAX_LIST_LEVEL, Math.floor(level)));
 };
 
+/** `ListCounterState`의 깊은 복사본을 생성한다. */
+export const cloneListCounterState = (state: ListCounterState): ListCounterState => ({
+  counters: [...state.counters],
+  levelTypes: [...state.levelTypes],
+  prevLevel: state.prevLevel,
+});
+
+/** 두 `ListCounterState` 맵의 값 동등성을 비교한다. */
+export const areListCounterSeedMapsEqual = (
+  a: ReadonlyMap<string, ListCounterState> | null | undefined,
+  b: ReadonlyMap<string, ListCounterState> | null | undefined,
+): boolean => {
+  const sizeA = a?.size ?? 0;
+  const sizeB = b?.size ?? 0;
+  if (sizeA !== sizeB) return false;
+  if (sizeA === 0) return true;
+  for (const [key, sa] of a!) {
+    const sb = b!.get(key);
+    if (!sb) return false;
+    if (sa.prevLevel !== sb.prevLevel) return false;
+    if (sa.counters.length !== sb.counters.length) return false;
+    if (sa.levelTypes.length !== sb.levelTypes.length) return false;
+    for (let i = 0; i < sa.counters.length; i++) {
+      if (sa.counters[i] !== sb.counters[i]) return false;
+    }
+    for (let i = 0; i < sa.levelTypes.length; i++) {
+      if (sa.levelTypes[i] !== sb.levelTypes[i]) return false;
+    }
+  }
+  return true;
+};
+
 /**
- * 전체 문단 블록(`0..blockCount-1`)을 선형 스캔하여 각 블록의 목록 마커를 산출한다.
- *
- * - 일반 문단(`listStyle === undefined`)을 만나면 번호 카운터를 리셋한다.
- * - `bullet` 문단은 번호 시퀀스를 중단한다.
- * - `hierarchical: true`이면 0레벨부터 현재 레벨까지 각 레벨 번호를 `.`으로 결합한다.
+ * 단일 번호 목록 블록에 대해 카운터 상태를 전이하고 최종 마커 문자열을 산출한다.
  */
-export const computeBlockListMarkers = (
+export const advanceListCounterState = (
+  state: ListCounterState | null,
+  ls: ListStyleConfig,
+  type: Exclude<ListMarkerType, "bullet" | "none">,
+  lv: number,
+): { nextState: ListCounterState; text: string } => {
+  const s: ListCounterState = state ?? {
+    counters: [],
+    levelTypes: [],
+    prevLevel: -1,
+  };
+
+  if (ls.startAt !== undefined && Number.isFinite(ls.startAt) && ls.startAt >= 1) {
+    s.counters[lv] = Math.floor(ls.startAt);
+    s.counters.length = lv + 1;
+    s.levelTypes[lv] = type;
+    s.levelTypes.length = lv + 1;
+    for (let k = 0; k < lv; k++) {
+      if (s.counters[k] === undefined) s.counters[k] = 1;
+      if (s.levelTypes[k] === undefined) s.levelTypes[k] = type;
+    }
+  } else if (s.prevLevel < 0) {
+    s.counters.length = 0;
+    s.levelTypes.length = 0;
+    for (let k = 0; k <= lv; k++) {
+      s.counters[k] = 1;
+      s.levelTypes[k] = type;
+    }
+  } else if (lv === s.prevLevel) {
+    s.counters[lv] = (s.counters[lv] ?? 0) + 1;
+    s.levelTypes[lv] = type;
+  } else if (lv > s.prevLevel) {
+    for (let k = s.prevLevel + 1; k <= lv; k++) {
+      s.counters[k] = 1;
+      s.levelTypes[k] = type;
+    }
+    s.counters.length = lv + 1;
+    s.levelTypes.length = lv + 1;
+  } else {
+    s.counters[lv] = (s.counters[lv] ?? 0) + 1;
+    s.levelTypes[lv] = type;
+    s.counters.length = lv + 1;
+    s.levelTypes.length = lv + 1;
+  }
+
+  s.prevLevel = lv;
+
+  let coreNumberStr: string;
+  if (ls.hierarchical === true) {
+    const segs: string[] = [];
+    for (let k = 0; k <= lv; k++) {
+      const val = s.counters[k] ?? 1;
+      const segType = k === lv ? type : (s.levelTypes[k] ?? type);
+      segs.push(formatListNumber(val, segType));
+    }
+    coreNumberStr = segs.join(".");
+  } else {
+    coreNumberStr = formatListNumber(s.counters[lv] ?? 1, type);
+  }
+
+  const template = ls.format !== undefined ? ls.format : DEFAULT_LIST_FORMAT;
+  const text = template.includes("{n}")
+    ? template.replace("{n}", coreNumberStr)
+    : `${coreNumberStr}${template}`;
+
+  return { nextState: s, text };
+};
+
+/**
+ * 전체 문단 블록(`0..blockCount-1`)을 선형 스캔하여 각 블록의 목록 마커와
+ * 명명 목록(`listName`)별 최종 카운터 상태를 함께 산출한다.
+ *
+ * - 익명 목록(`listName` 미지정): 일반 문단·`bullet`·명명 목록 개입 시 리셋된다.
+ * - 명명 목록(`listName` 지정): 동일 `listName`끼리 독립 카운터를 유지하며
+ *   중간에 일반 문단이나 다른 목록이 끼어도 리셋되지 않는다.
+ */
+export const computeBlockListMarkersWithState = (
   blockCount: number,
   getBlockListStyle: (blockIndex: number) => ListStyleConfig | undefined,
-): (ResolvedBlockListMarker | undefined)[] => {
-  const result: (ResolvedBlockListMarker | undefined)[] = new Array(blockCount);
-  const counters: number[] = [];
-  const levelTypes: Exclude<ListMarkerType, "bullet" | "none">[] = [];
-  let prevType: ListMarkerType | null = null;
-  let prevLevel = -1;
+  initialNamedStates?: ReadonlyMap<string, ListCounterState>,
+): ComputeBlockListMarkersResult => {
+  const markers: (ResolvedBlockListMarker | undefined)[] = new Array(blockCount);
+  let anonState: ListCounterState | null = null;
+  const namedStates = new Map<string, ListCounterState>();
+  if (initialNamedStates) {
+    for (const [k, v] of initialNamedStates) {
+      namedStates.set(k, cloneListCounterState(v));
+    }
+  }
 
   for (let i = 0; i < blockCount; i++) {
     const ls = getBlockListStyle(i);
     if (!ls || ls.type === "none") {
-      counters.length = 0;
-      levelTypes.length = 0;
-      prevType = null;
-      prevLevel = -1;
-      result[i] = undefined;
+      anonState = null;
+      markers[i] = undefined;
       continue;
     }
 
     const lv = normalizeListLevel(ls.level);
 
     if (ls.type === "bullet") {
-      counters.length = 0;
-      levelTypes.length = 0;
-      prevType = "bullet";
-      prevLevel = lv;
+      anonState = null;
       const text = ls.bulletChar && ls.bulletChar.length > 0
         ? ls.bulletChar
         : DEFAULT_LIST_BULLET_CHAR;
-      result[i] = { text, config: ls, level: lv };
+      markers[i] = { text, config: ls, level: lv };
       continue;
     }
 
-    if (ls.startAt !== undefined && Number.isFinite(ls.startAt) && ls.startAt >= 1) {
-      counters[lv] = Math.floor(ls.startAt);
-      counters.length = lv + 1;
-      levelTypes[lv] = ls.type;
-      levelTypes.length = lv + 1;
-      for (let k = 0; k < lv; k++) {
-        if (counters[k] === undefined) counters[k] = 1;
-        if (levelTypes[k] === undefined) levelTypes[k] = ls.type;
-      }
-    } else if (prevType === null || prevType === "bullet") {
-      counters.length = 0;
-      levelTypes.length = 0;
-      for (let k = 0; k <= lv; k++) {
-        counters[k] = 1;
-        levelTypes[k] = ls.type;
-      }
-    } else if (lv === prevLevel) {
-      counters[lv] = (counters[lv] ?? 0) + 1;
-      levelTypes[lv] = ls.type;
-    } else if (lv > prevLevel) {
-      for (let k = prevLevel + 1; k <= lv; k++) {
-        counters[k] = 1;
-        levelTypes[k] = ls.type;
-      }
-      counters.length = lv + 1;
-      levelTypes.length = lv + 1;
+    const trimmedName = ls.listName?.trim();
+    const listKey = trimmedName && trimmedName.length > 0 ? trimmedName : undefined;
+
+    if (listKey !== undefined) {
+      // 명명 목록이 등장하면 익명 목록 시퀀스는 중단된다.
+      anonState = null;
+      const existing = namedStates.get(listKey) ?? null;
+      const { nextState, text } = advanceListCounterState(existing, ls, ls.type, lv);
+      namedStates.set(listKey, nextState);
+      markers[i] = { text, config: ls, level: lv };
     } else {
-      counters[lv] = (counters[lv] ?? 0) + 1;
-      levelTypes[lv] = ls.type;
-      counters.length = lv + 1;
-      levelTypes.length = lv + 1;
+      const { nextState, text } = advanceListCounterState(anonState, ls, ls.type, lv);
+      anonState = nextState;
+      markers[i] = { text, config: ls, level: lv };
     }
-
-    prevType = ls.type;
-    prevLevel = lv;
-
-    let coreNumberStr: string;
-    if (ls.hierarchical === true) {
-      const segs: string[] = [];
-      for (let k = 0; k <= lv; k++) {
-        const val = counters[k] ?? 1;
-        const segType = k === lv ? ls.type : (levelTypes[k] ?? ls.type);
-        segs.push(formatListNumber(val, segType));
-      }
-      coreNumberStr = segs.join(".");
-    } else {
-      coreNumberStr = formatListNumber(counters[lv] ?? 1, ls.type);
-    }
-
-    const template = ls.format !== undefined ? ls.format : DEFAULT_LIST_FORMAT;
-    const text = template.includes("{n}")
-      ? template.replace("{n}", coreNumberStr)
-      : `${coreNumberStr}${template}`;
-
-    result[i] = { text, config: ls, level: lv };
   }
 
-  return result;
+  return { markers, finalNamedStates: namedStates };
 };
+
+/**
+ * 전체 문단 블록(`0..blockCount-1`)을 선형 스캔하여 각 블록의 목록 마커를 산출한다.
+ */
+export const computeBlockListMarkers = (
+  blockCount: number,
+  getBlockListStyle: (blockIndex: number) => ListStyleConfig | undefined,
+  initialNamedStates?: ReadonlyMap<string, ListCounterState>,
+): (ResolvedBlockListMarker | undefined)[] =>
+  computeBlockListMarkersWithState(blockCount, getBlockListStyle, initialNamedStates).markers;

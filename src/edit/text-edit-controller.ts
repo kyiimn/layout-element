@@ -1289,16 +1289,27 @@ export class TextEditController {
 
     const deleteLen = replaceEnd - replaceStart;
     const plainBefore = model.plainText;
+    const nextStyleName = this._resolveNextStyleForEnter(model, plainBefore, replaceStart, replaceEnd);
     model.textContent = insertTextIntoInline(
       deleteTextFromInline(model.textContent, replaceStart, deleteLen),
       replaceStart,
       "\n",
     );
-    this._syncParagraphsOnSplice(model, plainBefore, replaceStart, deleteLen, "\n");
+    this._syncParagraphsOnSplice(
+      model,
+      plainBefore,
+      replaceStart,
+      deleteLen,
+      "\n",
+      nextStyleName !== undefined ? { nextStyleName } : undefined,
+    );
     this._runMap = runMapFromContent(model.textContent);
     this._cursorModel.offset = replaceStart + 1;
     this._taResyncAfterWindowChange();
     this._cursorModel.selection = null;
+    if (nextStyleName !== undefined) {
+      this._emitStyleChange();
+    }
     this._debouncedRender();
     break;
   }
@@ -3832,15 +3843,37 @@ export class TextEditController {
    * @param textPatch - 적용할 TextStyle 부분 객체
    * @param paragraphPatch - 적용할 ParagraphStyle 부분 객체
    */
+  private _resolveNextStyleForEnter(
+    model: TextFrameEngine,
+    plainBefore: string,
+    replaceStart: number,
+    replaceEnd: number,
+  ): string | undefined {
+    const styles = model.data.styles;
+    if (!styles || styles.length === 0) return undefined;
+    const blockRanges = getBlockRangesFromPlain(plainBefore);
+    const endBlockIdx = getBlockIndexAtPlainOffset(plainBefore, replaceEnd);
+    const endBlockRange = blockRanges[endBlockIdx];
+    if (!endBlockRange || replaceEnd !== endBlockRange.end) return undefined;
+    const startBlockIdx = getBlockIndexAtPlainOffset(plainBefore, replaceStart);
+    const currentStyleName = model.paragraphs?.[startBlockIdx]?.styleName ?? model.data.styleName;
+    if (!currentStyleName) return undefined;
+    const def = styles.find((s) => s.type !== 'character' && s.name === currentStyleName);
+    if (!def?.nextStyle || def.nextStyle === currentStyleName) return undefined;
+    const targetExists = styles.some((s) => s.type !== 'character' && s.name === def.nextStyle);
+    return targetExists ? def.nextStyle : undefined;
+  }
+
   private _syncParagraphsOnSplice(
     model: TextFrameEngine,
     plainBefore: string,
     at: number,
     deleteCount: number,
     insertText?: string,
+    options?: { nextStyleName?: string },
   ): void {
-    if (!model.paragraphs || model.paragraphs.length === 0) return;
-    const next = spliceParagraphBlocks(model.paragraphs, plainBefore, at, deleteCount, insertText);
+    if ((!model.paragraphs || model.paragraphs.length === 0) && !options?.nextStyleName) return;
+    const next = spliceParagraphBlocks(model.paragraphs, plainBefore, at, deleteCount, insertText, options);
     if (next !== model.paragraphs) {
       model.paragraphs = next;
       this._textFrame.syncParagraphsFromModel(next);

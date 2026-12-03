@@ -45,6 +45,13 @@ export type NamedStyleDefinition = {
    */
   basedOn?: string;
 
+  /**
+   * 다음 단락 스타일 이름 (문단 스타일 전용, `type !== 'character'`).
+   * 이 스타일이 적용된 단락의 끝에서 Enter를 입력하면 새로 생성되는 단락에
+   * 이 이름의 스타일이 자동 적용된다. omit-when-undefined.
+   */
+  nextStyle?: string;
+
   /** 문단 기본 글자 속성 (부분 정의) */
   textStyle?: Partial<TextStyle>;
 

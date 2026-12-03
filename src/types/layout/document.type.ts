@@ -223,10 +223,37 @@ export type DocumentData = {
   defaultMasterId?: string;
 
   /**
+   * 명명된 목록 정의 레지스트리 (InDesign Define Lists 대응).
+   * omit-when-empty: 정의가 없으면 키를 방출하지 않는다 (기존 문서 byte-identity).
+   */
+  lists?: ListDefinition[];
+
+  /**
    * @internal 런타임 전용 — 마스터 편집 뷰에서 변수 토큰(`pageNumber`, `pageCount`, `sectionName`)을
    * 마스터 접두사(`'A'`) 및 `'<섹션 이름>'`으로 표시하기 위한 문맥 오버라이드. 직렬화 금지.
    */
   _masterVariableContext?: PageVariableContext;
+};
+
+/**
+ * 문서 레벨 명명 목록 정의 (InDesign Define Lists 대응).
+ * `DocumentData.lists[]`에 저장된다.
+ */
+export type ListDefinition = {
+  /** 목록 이름 (문서 내 유일 키, 공백 트림) */
+  name: string;
+
+  /**
+   * 서로 다른 텍스트 프레임/스토리 간 번호 연속 여부.
+   * 생략 시 `true` (문서 전체에서 번호 연속). `false`면 각 스토리/프레임마다 1부터 시작.
+   */
+  continueAcrossStories?: boolean;
+
+  /**
+   * 페이지 경계를 넘어 번호를 이어갈지 여부.
+   * 생략 시 `true`. `false`면 새 페이지에 진입할 때 카운터를 리셋.
+   */
+  continueAcrossPages?: boolean;
 };
 
 /** lockup 검증 중 수집한 프레임 위치 정보 (부모·조상 체인). */
@@ -272,7 +299,46 @@ function normalizeNamedStyles(raw: unknown): NamedStyles | undefined {
       continue;
     }
     seen.add(key);
+
+    if (normalizedEntry.nextStyle !== undefined) {
+      const trimmedNext = typeof normalizedEntry.nextStyle === "string"
+        ? normalizedEntry.nextStyle.trim()
+        : "";
+      if (effectiveType === "character" || trimmedNext.length === 0) {
+        const { nextStyle: _omitNext, ...rest } = normalizedEntry;
+        normalizedEntry = rest;
+      } else if (trimmedNext !== normalizedEntry.nextStyle) {
+        normalizedEntry = { ...normalizedEntry, nextStyle: trimmedNext };
+      }
+    }
+
     result.push(normalizedEntry);
+  }
+
+  return result.length > 0 ? result : undefined;
+}
+
+/**
+ * 문서 레벨 명명 목록 정의(`DocumentData.lists`)를 정규화한다 (omit-when-empty + name 중복 치유).
+ */
+function normalizeListDefinitions(raw: unknown): ListDefinition[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+
+  const seen = new Set<string>();
+  const result: ListDefinition[] = [];
+
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const rawEntry = entry as { name?: unknown; continueAcrossStories?: unknown; continueAcrossPages?: unknown };
+    if (typeof rawEntry.name !== "string") continue;
+    const name = rawEntry.name.trim();
+    if (name.length === 0 || seen.has(name)) continue;
+    seen.add(name);
+    result.push({
+      name,
+      ...(typeof rawEntry.continueAcrossStories === "boolean" && { continueAcrossStories: rawEntry.continueAcrossStories }),
+      ...(typeof rawEntry.continueAcrossPages === "boolean" && { continueAcrossPages: rawEntry.continueAcrossPages }),
+    });
   }
 
   return result.length > 0 ? result : undefined;
@@ -648,10 +714,13 @@ export function normalizeDocumentData(raw: DocumentData): Required<Pick<Document
 
   const normalizedStyles = normalizeNamedStyles(raw.styles);
   const normalizedColors = normalizeColorSet(raw.colors);
+  const normalizedLists = normalizeListDefinitions(raw.lists);
   if (normalizedStyles !== undefined) base.styles = normalizedStyles;
   else delete base.styles;
   if (normalizedColors !== undefined) base.colors = normalizedColors;
   else delete base.colors;
+  if (normalizedLists !== undefined) base.lists = normalizedLists;
+  else delete base.lists;
 
   const normalizedBleed = normalizeBleedQuad(base);
   if (normalizedBleed.bleedTop !== undefined) base.bleedTop = normalizedBleed.bleedTop;

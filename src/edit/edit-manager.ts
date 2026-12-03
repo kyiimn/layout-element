@@ -1007,6 +1007,7 @@ export class EditManager {
    * @internal
    */
   _notifyTextChange(controller: TextEditController): void {
+    this._resolveThreadCommitHost()?.syncDocumentListCounters?.();
     this._dispatch('textChange', controller);
     this._scheduleThreadMaskSync();
   }
@@ -1037,6 +1038,7 @@ export class EditManager {
     if (model?.hasPendingChanges) {
       textFrame.flushRender();
     }
+    this._resolveThreadCommitHost()?.syncDocumentListCounters?.();
     const listeners = this._listeners.get('textChange');
     if (!listeners || listeners.size === 0) return;
 
@@ -1253,6 +1255,9 @@ export class EditManager {
         succeeded = true;
       }
     }
+    if (succeeded && Object.keys(paragraphPatch as Record<string, unknown>).length > 0) {
+      this._resolveThreadCommitHost()?.syncDocumentListCounters?.();
+    }
     return succeeded;
   }
 
@@ -1313,6 +1318,9 @@ export class EditManager {
         newValue: next,
       });
       succeeded = true;
+    }
+    if (succeeded) {
+      this._resolveThreadCommitHost()?.syncDocumentListCounters?.();
     }
     return succeeded;
   }
@@ -2605,17 +2613,17 @@ export class EditManager {
    * @throws 없음
    */
   private _resolveThreadCommitHost():
-    | (HTMLElement & { confirmThreadChain(): void; stories?: StoryData[] })
+    | (HTMLElement & { confirmThreadChain(): void; syncDocumentListCounters?: () => boolean; stories?: StoryData[] })
     | null {
     let el: Element | null = this._pageEl;
     while (el) {
       if ((el as unknown as { isDocumentHost?: () => boolean }).isDocumentHost?.() === true) {
-        return el as unknown as HTMLElement & { confirmThreadChain(): void; stories?: StoryData[] };
+        return el as unknown as HTMLElement & { confirmThreadChain(): void; syncDocumentListCounters?: () => boolean; stories?: StoryData[] };
       }
       el = el.parentElement;
     }
     if (this._pageEl.localName === 'x-layout-page') {
-      return this._pageEl as unknown as HTMLElement & { confirmThreadChain(): void; stories?: StoryData[] };
+      return this._pageEl as unknown as HTMLElement & { confirmThreadChain(): void; syncDocumentListCounters?: () => boolean; stories?: StoryData[] };
     }
     return null;
   }

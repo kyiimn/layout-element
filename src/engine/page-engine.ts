@@ -627,6 +627,15 @@ export class PageEngine {
   }
 
   /**
+   * 페이지 내 표시 상태(`visible !== false`)인 모든 `TextFrameEngine`을 깊이 우선 트리 순서로 수집한다.
+   */
+  collectVisibleTextFrameEngines(): TextFrameEngine[] {
+    const out: TextFrameEngine[] = [];
+    _collectVisibleTextFrameEnginesInFrames(this._childFrameEngines, out);
+    return out;
+  }
+
+  /**
    * 엔진 트리에서 특정 자식 엔진을 제거한다.
    *
    * 엔진 우선 원칙: DOM 요소 제거 시 엔진 트리 동기화는 엔진이 담당한다.
@@ -1689,6 +1698,36 @@ function _collectEnginesByIdsInFramees(
             const cellFrame = cellEngine.frameEngine;
             if (cellFrame) {
               _collectEnginesByIdsInFramees([cellFrame], ids, out);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+function _collectVisibleTextFrameEnginesInFrames(
+  frameEngines: FrameEngine[],
+  out: TextFrameEngine[],
+): void {
+  for (const be of frameEngines) {
+    if (be.data.visible === false) continue;
+    for (const ce of be.childEngines) {
+      if (ce instanceof TextFrameEngine) {
+        out.push(ce);
+      }
+    }
+    const childFramees = be.childFrameEngines;
+    if (childFramees.length > 0) {
+      _collectVisibleTextFrameEnginesInFrames(childFramees, out);
+    }
+    for (const ce of be.childEngines) {
+      if (ce instanceof TableEngine) {
+        for (const rowEngine of ce.rowEngines) {
+          for (const cellEngine of rowEngine.cellEngines) {
+            const cellFrame = cellEngine.frameEngine;
+            if (cellFrame) {
+              _collectVisibleTextFrameEnginesInFrames([cellFrame], out);
             }
           }
         }

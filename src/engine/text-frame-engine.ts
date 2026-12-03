@@ -46,7 +46,13 @@ import {
   DEFAULT_LIST_GAP_MM,
   DEFAULT_LIST_MARKER_ALIGN,
 } from "@/constants";
-import { computeBlockListMarkers, type ResolvedBlockListMarker } from "./list-numbering";
+import {
+  areListCounterSeedMapsEqual,
+  cloneListCounterState,
+  computeBlockListMarkersWithState,
+  type ListCounterState,
+  type ResolvedBlockListMarker,
+} from "./list-numbering";
 import { computeLineHeightMm, resolveLineGap } from "./line-height";
 import { resolveContentVariables, canonicalizeVariablePlaceholder } from "./master-resolver";
 import { valueEqual } from "@/utils/value-equal";
@@ -420,6 +426,8 @@ export class TextFrameEngine {
   private _namedStyles: readonly NamedStyleDefinition[] | undefined = undefined;
   private _blockEffectivePsCache: (ParagraphStyle | undefined)[] = [];
   private _resolvedListMarkersCache: (ResolvedBlockListMarker | undefined)[] | null = null;
+  private _externalListSeeds: Map<string, ListCounterState> | null = null;
+  private _finalNamedListStates: Map<string, ListCounterState> = new Map();
   private _blockListGeometryCache: Map<number, {
     text: string;
     width: number;
@@ -1704,11 +1712,74 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
   private _invalidateListMarkerCaches(): void {
     this._resolvedListMarkersCache = null;
+    this._finalNamedListStates.clear();
     this._blockListGeometryCache.clear();
+  }
+
+  public getUsedListNames(): ReadonlySet<string> {
+    const names = new Set<string>();
+    const addName = (ls: ParagraphStyle["listStyle"]) => {
+      if (!ls || ls.type === "none") return;
+      const trimmed = ls.listName?.trim();
+      if (trimmed) names.add(trimmed);
+    };
+    addName(this.effectiveParagraphStyle.listStyle);
+    if (this._data.styleName) {
+      addName(this._getBlockParagraphStyle(0).listStyle);
+    }
+    if (this._paragraphs) {
+      for (let i = 0; i < this._paragraphs.length; i++) {
+        const blk = this._paragraphs[i]!;
+        if (blk.paragraphStyle?.listStyle !== undefined) {
+          addName(blk.paragraphStyle.listStyle);
+        }
+        if (blk.styleName) {
+          addName(this._getBlockParagraphStyle(i).listStyle);
+        }
+      }
+    }
+    return names;
+  }
+
+  public setExternalListSeeds(seeds: ReadonlyMap<string, ListCounterState> | null): boolean {
+    const used = this.getUsedListNames();
+    let filtered: Map<string, ListCounterState> | null = null;
+    if (seeds && seeds.size > 0 && used.size > 0) {
+      for (const name of used) {
+        const st = seeds.get(name);
+        if (st) {
+          if (!filtered) filtered = new Map();
+          filtered.set(name, cloneListCounterState(st));
+        }
+      }
+    }
+    if (areListCounterSeedMapsEqual(this._externalListSeeds, filtered)) {
+      return false;
+    }
+    this._externalListSeeds = filtered;
+    this._invalidateListMarkerCaches();
+    this._dirty = true;
+    return true;
+  }
+
+  public getFinalNamedListStates(): ReadonlyMap<string, ListCounterState> {
+    if (this._resolvedListMarkersCache === null && this._hasAnyListStyle()) {
+      this._getResolvedListMarkers();
+    }
+    return this._finalNamedListStates;
+  }
+
+  private _getListSeedHashKey(): string | undefined {
+    if (!this._externalListSeeds || this._externalListSeeds.size === 0) return undefined;
+    const entries = [...this._externalListSeeds.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([k, v]) => [k, v.counters, v.levelTypes, v.prevLevel]);
+    return JSON.stringify(entries);
   }
 
   private _hasAnyListStyle(): boolean {
     if (this.effectiveParagraphStyle.listStyle !== undefined) return true;
+    if (this._data.styleName && this._getBlockParagraphStyle(0).listStyle !== undefined) return true;
     if (!this._paragraphs) return false;
     for (let i = 0; i < this._paragraphs.length; i++) {
       const blk = this._paragraphs[i]!;
@@ -1724,12 +1795,11 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     if (this._resolvedListMarkersCache !== null) return this._resolvedListMarkersCache;
     if (!this._hasAnyListStyle()) {
       this._resolvedListMarkersCache = [];
+      this._finalNamedListStates.clear();
       return this._resolvedListMarkersCache;
     }
-    const count = this._contents.length > 0
-      ? this._contents.length
-      : (this.plainText.length > 0 ? this.plainText.split("\n").length : 1);
-    const markers = computeBlockListMarkers(count, (bi) => {
+    const count = this.plainText.length > 0 ? this.plainText.split("\n").length : 1;
+    const { markers, finalNamedStates } = computeBlockListMarkersWithState(count, (bi) => {
       const blk = this._paragraphs?.[bi];
       const ls = this._getBlockParagraphStyle(bi).listStyle;
       if (!ls || ls.startAt === undefined) return ls;
@@ -1747,8 +1817,9 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
         }
       }
       return ls;
-    });
+    }, this._externalListSeeds ?? undefined);
     this._resolvedListMarkersCache = markers;
+    this._finalNamedListStates = finalNamedStates;
     return markers;
   }
 
@@ -2443,6 +2514,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       rightIndent: effPs.rightIndent,
       firstLineIndent: effPs.firstLineIndent,
       ...(effPs.listStyle !== undefined && { listStyle: effPs.listStyle }),
+      ...(this._getListSeedHashKey() !== undefined && { listSeedKey: this._getListSeedHashKey() }),
       styles: this._namedStyles,
       paragraphs: this._paragraphs,
       paragraphBlockHashSegs: this._paragraphBlockHashSegs(),
@@ -4208,6 +4280,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       ...((this.effectiveParagraphStyle.rightIndent ?? 0) !== 0 ? ["ri:" + this.effectiveParagraphStyle.rightIndent] : [] as string[]),
       ...((this.effectiveParagraphStyle.firstLineIndent ?? 0) !== 0 ? ["fli:" + this.effectiveParagraphStyle.firstLineIndent] : [] as string[]),
       ...(this.effectiveParagraphStyle.listStyle !== undefined ? ["ls:" + JSON.stringify(this.effectiveParagraphStyle.listStyle)] : [] as string[]),
+      ...(this._getListSeedHashKey() !== undefined ? ["lseed:" + this._getListSeedHashKey()] : [] as string[]),
       ...(this._paragraphBlockHashSegs() ?? [] as string[]),
       ...(this._contentFrom > 0 ? ["tf:" + this._contentFrom] : [] as string[]),
       // 경계 교정 clamp는 키에 넣지 않는다 — clamp는 소모되는 일회성 입력이고,
@@ -6163,6 +6236,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     this._plainTextCache = null;
     this._styleRuns = null;
     this._parsedContentsCache = null;
+    this._invalidateListMarkerCaches();
     this._dirty = true;
   }
 

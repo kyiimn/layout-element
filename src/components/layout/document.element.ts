@@ -1,6 +1,6 @@
 import { PARKED_PAGE_ATTR, SPREAD_BACKDROP_ATTR, SPREAD_BACKDROP_BOX_SHADOW, SPREAD_ROW_GAP_MM, BLEED_GUIDE_CUT_BORDER, Z_INDEX_THREAD_CONNECTOR } from "@/constants";
 import { arrowPoints } from "@/utils/thread-connector";
-import { DocumentData, PageData, ParagraphStyle, TextStyle, StoryData, NamedStyles, CMYKColorSet } from "@/types";
+import { DocumentData, PageData, ParagraphStyle, TextStyle, StoryData, NamedStyles, CMYKColorSet, ListDefinition } from "@/types";
 import { normalizeDocumentData } from "@/types";
 import type { MasterPageData, PageVariableContext } from "@/types";
 import { LayoutPageElement, FontLoaderSingletonAdapter, ColorRegistrySingletonAdapter } from "./page.element";
@@ -127,6 +127,9 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
 
   /** CMYK 색상 스냅샷 (문서 임베드). `data` 세터에서 설정되어 엔진에 전달된다. */
   private _colors?: CMYKColorSet;
+
+  /** 명명된 목록 정의 레지스트리 (InDesign Define Lists 대응). `data` 세터에서 설정되어 엔진에 전달된다. */
+  private _lists?: ListDefinition[];
 
   /** 스레딩 정의 (옵셔널). `data` 세터에서 설정되어 엔진에 전달된다. */
   private _threads?: StoryData[];
@@ -320,6 +323,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       textStyle: this._textStyle,
       ...(this._styles !== undefined && this._styles.length > 0 && { styles: this._styles }),
       ...(this._colors !== undefined && Object.keys(this._colors).length > 0 && { colors: this._colors }),
+      ...(this._lists !== undefined && this._lists.length > 0 && { lists: this._lists }),
       width: this._width,
       height: this._height,
       columns: this._columns,
@@ -415,6 +419,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         entry.element.syncMasterProjectedDom();
       }
       this._syncThreadtextFramesToDom();
+      this._syncListCounterFramesToDom();
       this._syncCrossPageDomState();
     } finally {
       this._suppressThreadConfirm = false;
@@ -474,6 +479,26 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       this._engine.relayoutThreads(undefined, undefined, true);
       this._syncThreadtextFramesToDom();
     }
+    this._syncListCounterFramesToDom();
+  }
+
+  /**
+   * 명명된 목록 정의(`DocumentData.lists`)만 비파괴로 갱신하고 문서 전역 목록 카운터를 재전파한다.
+   *
+   * @param lists - 새 목록 정의 배열 (`undefined` 또는 빈 배열이면 제거)
+   * @returns 없음
+   * @throws 없음 — 문서가 연결되지 않았으면 무동작
+   */
+  updateListDefinitions(lists: ListDefinition[] | undefined): void {
+    if (!this.isConnected) return;
+    this._lists = lists && lists.length > 0 ? lists : undefined;
+    if (this._engine) {
+      const nextEngineData: DocumentData = { ...this._engine.data };
+      if (this._lists !== undefined) nextEngineData.lists = this._lists;
+      else delete nextEngineData.lists;
+      this._engine.data = nextEngineData;
+    }
+    this.syncDocumentListCounters();
   }
 
   /** 연결된 가상화 마운트 매니저 (없으면 null). */
@@ -1107,6 +1132,34 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     if (this._suppressThreadConfirm) return;
     this._relayoutThreads();
     this._syncThreadtextFramesToDom();
+    this._syncListCounterFramesToDom();
+  }
+
+  /**
+   * 명명된 목록(`listName`) 카운터를 문서 전체에 재전파하고, 시드가 변경된 프레임 DOM을 갱신한다.
+   */
+  public syncDocumentListCounters(): boolean {
+    const engine = this._engine;
+    if (!engine) return false;
+    const changedIds = new Set<string>();
+    const changed = engine.resolveDocumentListCounters(changedIds);
+    if (changed) {
+      this._syncThreadtextFramesToDom();
+      this._syncListCounterFramesToDom([...changedIds]);
+    }
+    return changed;
+  }
+
+  private _syncListCounterFramesToDom(changedIds?: readonly string[]): void {
+    const ids = changedIds ?? this._engine?.consumeLastListCounterChangedIds();
+    if (!ids || ids.length === 0) return;
+    const idSet = new Set(ids);
+    for (const el of this.querySelectorAll('x-layout-text-frame')) {
+      const tf = el as LayoutTextFrameElement;
+      if (tf.id && idSet.has(tf.id)) {
+        tf.render();
+      }
+    }
   }
 
   /**
@@ -1617,6 +1670,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       const prevColors = this._colors;
       this._styles = data.styles && data.styles.length > 0 ? data.styles : undefined;
       this._colors = data.colors && Object.keys(data.colors).length > 0 ? data.colors : undefined;
+      this._lists = data.lists && data.lists.length > 0 ? data.lists : undefined;
       if (data.colors !== undefined) {
         void ColorRegistry.getInstance().init(data.colors);
       } else if (prevColors !== undefined) {
@@ -1808,6 +1862,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       textStyle: this.textStyle,
       ...(this._styles !== undefined && this._styles.length > 0 && { styles: this._styles }),
       ...(this._colors !== undefined && Object.keys(this._colors).length > 0 && { colors: this._colors }),
+      ...(this._lists !== undefined && this._lists.length > 0 && { lists: this._lists }),
       ...(this._masters && this._masters.length > 0 && { masters: this._masters }),
       ...(this._defaultMasterId !== undefined && { defaultMasterId: this._defaultMasterId }),
       stories: this._threads,

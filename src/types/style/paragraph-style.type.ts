@@ -244,4 +244,13 @@ export type ListStyleConfig = {
    * 지정하지 않은 속성은 블록 첫 글자(빈 문단이면 블록 기본 TextStyle)의 속성을 상속한다.
    */
   markerStyle?: Partial<TextStyle>;
+
+  /**
+   * 명명된 목록 시퀀스 식별자 (`DocumentData.lists[].name` 또는 임의 문자열).
+   * - 생략(`undefined`): 지역 익명 목록 — 일반 문단·`bullet`·다른 목록 개입 시 리셋되며
+   *   현재 프레임/스토리 범위 내에서만 번호를 매긴다 (기존 동작 byte-identical).
+   * - 지정: 동일 `listName`끼리 독립 카운터를 유지하여 일반 문단 개입 시에도 리셋되지 않으며,
+   *   문서 전체(페이지·비스레드 프레임 경계 포함)에서 번호를 이어간다.
+   */
+  listName?: string;
 };
