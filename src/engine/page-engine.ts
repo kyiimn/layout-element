@@ -28,7 +28,7 @@ import { TableEngine, TableCellEngine } from "./table-engine";
 import { prepareImageDecoder } from "./image-decoder";
 import { computeLineHeightMm, resolveLineGap } from "./line-height";
 import { filterOverlayCandidates } from "./overlay-filter";
-import { foldNamedStyle } from "./style-resolver";
+import { foldNamedStyle, resolveNamedStyle } from "./style-resolver";
 import { DEFAULT_LINE_GAP_MODE, DEFAULT_FONT_SIZE } from "@/constants";
 
 let _engineIdCounter = 0;
@@ -122,7 +122,7 @@ export class PageEngine {
    * 문서 기본값을 오버라이드한다. `extractData`는 주입값만 반환하므로
    * 왕복 보존이 유지된다.
    */
-  docDefaults: { paragraphStyle?: ParagraphStyle; textStyle?: TextStyle; styles?: NamedStyles } = {};
+  docDefaults: { styleName?: string; paragraphStyle?: ParagraphStyle; textStyle?: TextStyle; styles?: NamedStyles } = {};
 
   /** Generation counter — incremented on data/ppm change. Used by child FrameEngine for cache invalidation. */
   private _generation: number = 0;
@@ -335,15 +335,38 @@ export class PageEngine {
   get gap(): number | number[] { return this._data.gap; }
   get paragraphStyle(): ParagraphStyle { return this._data.paragraphStyle; }
   get textStyle(): TextStyle { return this._data.textStyle; }
+  get styleName(): string | undefined { return this._data.styleName; }
 
-  /** 문서 기본값 + 페이지 주입값 병합 문단 스타일 (내부 소비용). */
+  /** 문서 기본값(styleName 포함) + 페이지 주입값(styleName 포함) 병합 문단 스타일 (내부 소비용). */
   get effectiveParagraphStyle(): ParagraphStyle {
-    return { ...this.docDefaults.paragraphStyle, ...this._data.paragraphStyle };
+    const docNamed = this.docDefaults.styleName
+      ? resolveNamedStyle(this.docDefaults.styleName, this.docDefaults.styles, "paragraph")?.paragraphStyle
+      : undefined;
+    const pageNamed = this._data.styleName
+      ? resolveNamedStyle(this._data.styleName, this.docDefaults.styles, "paragraph")?.paragraphStyle
+      : undefined;
+    return {
+      ...docNamed,
+      ...this.docDefaults.paragraphStyle,
+      ...pageNamed,
+      ...this._data.paragraphStyle,
+    };
   }
 
-  /** 문서 기본값 + 페이지 주입값 병합 텍스트 스타일 (내부 소비용). */
+  /** 문서 기본값(styleName 포함) + 페이지 주입값(styleName 포함) 병합 텍스트 스타일 (내부 소비용). */
   get effectiveTextStyle(): TextStyle {
-    return { ...this.docDefaults.textStyle, ...this._data.textStyle };
+    const docNamed = this.docDefaults.styleName
+      ? resolveNamedStyle(this.docDefaults.styleName, this.docDefaults.styles, "paragraph")?.textStyle
+      : undefined;
+    const pageNamed = this._data.styleName
+      ? resolveNamedStyle(this._data.styleName, this.docDefaults.styles, "paragraph")?.textStyle
+      : undefined;
+    return {
+      ...docNamed,
+      ...this.docDefaults.textStyle,
+      ...pageNamed,
+      ...this._data.textStyle,
+    };
   }
 
   // ── 개별 setter (dirty 표시만, layout() 호출 시 원자 반영) ──

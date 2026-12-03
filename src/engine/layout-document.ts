@@ -293,6 +293,8 @@ export type PageStructData = {
   columns: number[];
   /** 컬럼 간격 (mm) */
   gap: number;
+  /** 기본 명명 문단 스타일 이름 (선택) */
+  styleName?: string;
   /** 전역 기본 텍스트 스타일 (선택) */
   textStyle?: TextStyle;
   /** 전역 기본 문단 스타일 (선택) */
@@ -324,6 +326,10 @@ export type PageSkeleton = Omit<PageData, "paragraphStyle" | "textStyle"> & {
  * const skeleton = createPageSkeleton({ width: 350, height: 540, columns: [70, 70, 70, 70, 70], gap: 3 });
  */
 export const createPageSkeleton = (structData: PageStructData): PageSkeleton => {
+  const normalizedStyleName =
+    typeof structData.styleName === "string" && structData.styleName.trim().length > 0
+      ? structData.styleName.trim()
+      : undefined;
   return {
     width: structData.width,
     height: structData.height,
@@ -333,6 +339,7 @@ export const createPageSkeleton = (structData: PageStructData): PageSkeleton => 
     ...(structData.paddingRight !== undefined && { paddingRight: structData.paddingRight }),
     columns: structData.columns,
     gap: structData.gap,
+    ...(normalizedStyleName !== undefined && { styleName: normalizedStyleName }),
     ...(structData.paragraphStyle && { paragraphStyle: structData.paragraphStyle }),
     ...(structData.textStyle && { textStyle: structData.textStyle }),
     children: [],
@@ -397,6 +404,10 @@ export type DocumentSkeleton = Omit<DocumentData, "paragraphStyle" | "textStyle"
  */
 export const createDocumentSkeleton = (structData: PageStructData): DocumentSkeleton => {
   const page = createPageSkeleton(structData);
+  const normalizedStyleName =
+    typeof structData.styleName === "string" && structData.styleName.trim().length > 0
+      ? structData.styleName.trim()
+      : undefined;
   return {
     width: structData.width,
     height: structData.height,
@@ -406,6 +417,7 @@ export const createDocumentSkeleton = (structData: PageStructData): DocumentSkel
     ...(structData.paddingBottom !== undefined && { paddingBottom: structData.paddingBottom }),
     ...(structData.paddingLeft !== undefined && { paddingLeft: structData.paddingLeft }),
     ...(structData.paddingRight !== undefined && { paddingRight: structData.paddingRight }),
+    ...(normalizedStyleName !== undefined && { styleName: normalizedStyleName }),
     ...(structData.paragraphStyle && { paragraphStyle: structData.paragraphStyle }),
     ...(structData.textStyle && { textStyle: structData.textStyle }),
     pageStart: "right",

@@ -166,7 +166,11 @@ export const resolveNamedStyle = (
 ### 4.2 유효 스타일 해석 순서 (7층 우선순위)
 
 ```
-1. inheritStyle              — 문서/페이지 상속
+0a. doc styleName             — DocumentData.styleName ('paragraph')
+0b. doc 직접 지정             — DocumentData.textStyle / paragraphStyle
+0c. page styleName            — PageData.styleName ('paragraph')
+0d. page 직접 지정            — PageData.textStyle / paragraphStyle
+1. inheritStyle               — 0a~0d 병합 결과 (문서/페이지 상속)
 2. frame styleName           — TextFrameData.styleName ('paragraph')
 3. frame 직접 지정           — TextFrameData.textStyle / paragraphStyle
 4. block styleName           — TextFrameData.paragraphs[b].styleName ('paragraph')

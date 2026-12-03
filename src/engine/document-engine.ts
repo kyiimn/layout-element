@@ -304,13 +304,16 @@ export class DocumentEngine {
   adoptPageEngines(pageEngines: PageEngine[]): void {
     this._pageEngines = [...pageEngines];
     const docDefaults = {
+      ...(this._data.styleName !== undefined && { styleName: this._data.styleName }),
       paragraphStyle: this._data.paragraphStyle,
       textStyle: this._data.textStyle,
       ...(this._data.styles !== undefined && { styles: this._data.styles }),
     };
     let anyStylesChanged = false;
     for (const pe of this._pageEngines) {
-      const stylesChanged = pe.docDefaults.styles !== docDefaults.styles;
+      const stylesChanged =
+        pe.docDefaults.styles !== docDefaults.styles ||
+        pe.docDefaults.styleName !== docDefaults.styleName;
       pe.docDefaults = docDefaults;
       // styles는 편집 세션 중 불변(T8)이므로 참조가 바뀐 최초 주입·재주입 시에만
       // 재레이아웃한다 — frameEngine이 이미 구축된 뒤 docDefaults가 주입되는

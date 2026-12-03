@@ -108,6 +108,12 @@ export type PageData = {
   /** 문서 전체 기본 텍스트 스타일 (필수). 자식 요소에서 오버라이드 가능 */
   textStyle: TextStyle;
 
+  /**
+   * 페이지 기본 명명 문단 스타일 이름 (`DocumentData.styles` 참조).
+   * 페이지 `textStyle`/`paragraphStyle`보다 낮은 우선순위로 fold된다. omit-when-undefined.
+   */
+  styleName?: string;
+
   /** 최상위 프레임 자식들 */
   children?: FrameData[];
 

@@ -151,6 +151,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
   private _overriddenMasterFrameIds: string[] | undefined = undefined;
   private _detachedMasterFrameIds: string[] | undefined = undefined;
   private _sectionName: string | undefined = undefined;
+  private _styleName: string | undefined = undefined;
 
   /**
    * 가상화로 DOM에서 분리된 페이지 프레임 보관소 (G1 방어).
@@ -635,6 +636,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       ...(this._pageNumber !== undefined && { pageNumber: this._pageNumber }),
       paragraphStyle: this._paragraphStyle,
       textStyle: this._textStyle,
+      ...(this._styleName ? { styleName: this._styleName } : {}),
       stories: this._threads,
       ...(this._masterId !== undefined && { masterId: this._masterId }),
       ...(this._marginOverridden === true && { marginOverridden: true }),
@@ -1585,6 +1587,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       this._overriddenMasterFrameIds = data.overriddenMasterFrameIds;
       this._detachedMasterFrameIds = data.detachedMasterFrameIds;
       this._sectionName = data.sectionName;
+      this._styleName = data.styleName;
       this._guides = normalizePageGuides(data.guides);
 
       // reconcile 전에 엔진의 문서 속성(width/height/columns/gap/styles)만 갱신한다.
@@ -1610,6 +1613,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
         ...(this._pageNumber !== undefined && { pageNumber: this._pageNumber }),
         paragraphStyle: this._paragraphStyle,
         textStyle: this._textStyle,
+        ...(this._styleName ? { styleName: this._styleName } : {}),
         stories: this._threads,
         ...(this._masterId !== undefined && { masterId: this._masterId }),
         ...(this._marginOverridden === true && { marginOverridden: true }),
@@ -1854,6 +1858,17 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     this.render();
   }
 
+  get styleName(): string | undefined { return this._styleName; }
+
+  set styleName(value: string | undefined) {
+    const normalized = value && value.trim().length > 0 ? value.trim() : undefined;
+    if (this._styleName === normalized) return;
+    this._styleName = normalized;
+    this._structureDirty = true;
+    this.layout();
+    this.render();
+  }
+
   get data() {
     if (this._rebuildingChildren && this._pendingData) {
       return this._pendingData;
@@ -1880,6 +1895,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       ...(this._pageNumber !== undefined && { pageNumber: this._pageNumber }),
       paragraphStyle: this.paragraphStyle,
       textStyle: this.textStyle,
+      ...(this._styleName ? { styleName: this._styleName } : {}),
       ...(this._masterId !== undefined && { masterId: this._masterId }),
       ...(this._marginOverridden === true && { marginOverridden: true }),
       ...(this._overriddenMasterFrameIds && this._overriddenMasterFrameIds.length > 0 && { overriddenMasterFrameIds: this._overriddenMasterFrameIds }),

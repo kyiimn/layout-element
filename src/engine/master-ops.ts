@@ -48,6 +48,7 @@ export type CreateMasterPageSpec = {
   name: string;
   basedOnMasterId?: string;
   pageCount: number;
+  styleName?: string;
   textStyle?: TextStyle;
   paragraphStyle?: ParagraphStyle;
 } & MasterGeometrySpec;
@@ -58,6 +59,7 @@ export type UpdateMasterPagePatch = {
   basedOnMasterId?: string | null;
   pageCount?: number;
   geometry?: Partial<MasterGeometrySpec>;
+  styleName?: string | null;
   textStyle?: TextStyle;
   paragraphStyle?: ParagraphStyle;
   syncConnectedPages?: boolean;
@@ -101,7 +103,7 @@ const stripIdsDeep = (frame: FrameData): FrameData => {
 
 const createEmptySlotPage = (
   doc: DocumentData,
-  spec: MasterGeometrySpec & { textStyle?: TextStyle; paragraphStyle?: ParagraphStyle },
+  spec: MasterGeometrySpec & { styleName?: string; textStyle?: TextStyle; paragraphStyle?: ParagraphStyle },
 ): PageData => ({
   id: genUUID(),
   width: spec.width,
@@ -116,6 +118,7 @@ const createEmptySlotPage = (
   ...(spec.bleedLeft !== undefined && spec.bleedLeft > 0 && { bleedLeft: spec.bleedLeft }),
   columns: spec.columns,
   gap: spec.gap,
+  ...((spec.styleName ?? doc.styleName) !== undefined && { styleName: spec.styleName ?? doc.styleName }),
   paragraphStyle: spec.paragraphStyle ?? doc.paragraphStyle ?? {},
   textStyle: spec.textStyle ?? doc.textStyle ?? {},
   children: [],
@@ -322,9 +325,16 @@ export const updateMasterPage = (
     const slotSide = effectiveCount >= 2 ? resolveFacingSide(effectiveCount, idx) : "single";
     const slotGeom = patch.geometry ? mirrorGeometryForFacingSide(patch.geometry, slotSide) : undefined;
     const withGeom = slotGeom ? applyGeometryToPage(slot, slotGeom).page : slot;
-    if (patch.textStyle === undefined && patch.paragraphStyle === undefined) return withGeom;
+    if (patch.styleName === undefined && patch.textStyle === undefined && patch.paragraphStyle === undefined) {
+      return withGeom;
+    }
+    const { styleName: _prevStyleName, ...restGeom } = withGeom;
+    const nextStyleName = patch.styleName === undefined
+      ? withGeom.styleName
+      : (patch.styleName === null || patch.styleName === '' ? undefined : patch.styleName);
     return {
-      ...withGeom,
+      ...restGeom,
+      ...(nextStyleName !== undefined && { styleName: nextStyleName }),
       ...(patch.textStyle !== undefined && { textStyle: patch.textStyle }),
       ...(patch.paragraphStyle !== undefined && { paragraphStyle: patch.paragraphStyle }),
     };

@@ -121,6 +121,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
 
   private _paragraphStyle: ParagraphStyle = {};
   private _textStyle: TextStyle = {};
+  private _styleName: string | undefined = undefined;
 
   /** 명명 스타일 레지스트리 (문서 임베드). `data` 세터에서 설정되어 엔진에 전달된다. */
   private _styles?: NamedStyles;
@@ -1667,6 +1668,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       if (data.spreadPages !== undefined) this._spreadPages = data.spreadPages;
       if (data.paragraphStyle !== undefined) this._paragraphStyle = data.paragraphStyle;
       if (data.textStyle !== undefined) this._textStyle = data.textStyle;
+      this._styleName = data.styleName && data.styleName.trim().length > 0 ? data.styleName.trim() : undefined;
       const prevColors = this._colors;
       this._styles = data.styles && data.styles.length > 0 ? data.styles : undefined;
       this._colors = data.colors && Object.keys(data.colors).length > 0 ? data.colors : undefined;
@@ -1699,6 +1701,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         stories: this._threads,
         paragraphStyle: this._paragraphStyle,
         textStyle: this._textStyle,
+        ...(this._styleName !== undefined && { styleName: this._styleName }),
       };
       const res = this.resources;
       if (!this._engine) {
@@ -1860,6 +1863,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       ...(this._bleedLeft > 0 && { bleedLeft: this._bleedLeft }),
       paragraphStyle: this.paragraphStyle,
       textStyle: this.textStyle,
+      ...(this._styleName !== undefined && { styleName: this._styleName }),
       ...(this._styles !== undefined && this._styles.length > 0 && { styles: this._styles }),
       ...(this._colors !== undefined && Object.keys(this._colors).length > 0 && { colors: this._colors }),
       ...(this._lists !== undefined && this._lists.length > 0 && { lists: this._lists }),
@@ -1872,6 +1876,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
 
   get paragraphStyle() { return this._paragraphStyle; }
   get textStyle() { return this._textStyle; }
+  get styleName(): string | undefined { return this._styleName; }
   /** 스레딩 정의 (옵셔널) */
   get stories() { return this._threads; }
 

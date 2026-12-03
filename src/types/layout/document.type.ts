@@ -96,6 +96,12 @@ export type DocumentData = {
   textStyle: TextStyle;
 
   /**
+   * 문서 전체 기본 명명 문단 스타일 이름 (`styles` 참조).
+   * 문서 `textStyle`/`paragraphStyle`보다 낮은 우선순위로 fold된다. omit-when-undefined.
+   */
+  styleName?: string;
+
+  /**
    * 문서 기준 용지 너비 (mm). 개별 페이지 크기가 아니라 문서 전체의 기준점 —
    * 페이지마다 다른 사이즈를 가질 수 있으나, 새 페이지 추가 시 이 값이 기본값이 된다.
    */
@@ -715,6 +721,11 @@ export function normalizeDocumentData(raw: DocumentData): Required<Pick<Document
   const normalizedStyles = normalizeNamedStyles(raw.styles);
   const normalizedColors = normalizeColorSet(raw.colors);
   const normalizedLists = normalizeListDefinitions(raw.lists);
+  if (typeof base.styleName === 'string' && base.styleName.trim().length > 0) {
+    base.styleName = base.styleName.trim();
+  } else {
+    delete base.styleName;
+  }
   if (normalizedStyles !== undefined) base.styles = normalizedStyles;
   else delete base.styles;
   if (normalizedColors !== undefined) base.colors = normalizedColors;
@@ -755,10 +766,14 @@ export function normalizeDocumentData(raw: DocumentData): Required<Pick<Document
     // bleed 키를 먼저 구조분해로 제거한 뒤 정규화 결과만 재조립한다.
     // `{...page, ...bleed}`는 normalizeBleedQuad가 생략한 0/음수 키를 page에
     // 잔존시키므로(M-3-1), omit-when-zero 계약을 보장할 수 없다.
-    const { bleedTop: _bt, bleedRight: _br, bleedBottom: _bb, bleedLeft: _bl, guides: rawGuides, ...restPage } = page;
+    const { bleedTop: _bt, bleedRight: _br, bleedBottom: _bb, bleedLeft: _bl, guides: rawGuides, styleName: rawPageStyleName, ...restPage } = page;
     const normalizedGuides = normalizePageGuides(rawGuides);
+    const normalizedPageStyleName = typeof rawPageStyleName === 'string' && rawPageStyleName.trim().length > 0
+      ? rawPageStyleName.trim()
+      : undefined;
     const withBleed: PageData = {
       ...restPage,
+      ...(normalizedPageStyleName !== undefined && { styleName: normalizedPageStyleName }),
       ...normalizeBleedQuad(page),
       ...(normalizedGuides !== undefined && { guides: normalizedGuides }),
     };
