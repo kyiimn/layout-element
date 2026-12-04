@@ -58,4 +58,25 @@ export interface EditManagerHost {
    * @throws 없음 — 구현은 실패를 예외로 전파해서는 안 된다
    */
   ensureTextFrameMounted?(textFrameId: string): void;
+  /**
+   * 가상화 호스트: 포커스·선택 레이아웃 페이지의 `pin/unpin`을 현재 편집 상태로 동기화한다.
+   *
+   * `EditManager`가 `layoutSelectionChange`·`focusChange`·`reset()`·이미지 포커스
+   * 해제 시 호출한다. 가상화를 사용하지 않는 호스트는 구현하지 않는다.
+   */
+  syncMountPins?(): void;
+  /**
+   * 가상화 호스트: 보관(parked) 중인 페이지 내부에서 id로 요소를 조회한다.
+   *
+   * `EditManager._resolveLayoutElement()`가 DOM에 마운트되지 않은 parked
+   * 페이지의 프레임을 문자열 ID로 선택할 때 폴백으로 사용한다.
+   *
+   * @param id - 찾을 요소의 id
+   * @returns 찾은 요소. 없으면 null
+   */
+  findParkedElementById?(id: string): Element | null;
+  /**
+   * 스레드 연결선 오버레이를 갱신한다 (문서·페이지 호스트 공통).
+   */
+  refreshThreadConnectors?(): void;
 }

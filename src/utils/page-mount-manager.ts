@@ -79,8 +79,9 @@ export interface PageMountManagerOptions {
  *   flapping을 유발한다.
  * - 호스트가 매니저 몰래 문서 구조를 바꾸면(appendChildData 등) `refresh()`를
  *   호출해야 한다.
- * - 편집 중인 페이지는 `pin()`으로 고정한다. 포커스된 페이지가 언마운트되면
- *   IME 조합 상태가 소실되므로, 호스트는 focusChange에서 pin/unpin해야 한다.
+ * - 편집·선택 중인 페이지는 `pin()`으로 고정한다. 포커스된 페이지가 언마운트되면
+ *   IME 조합 상태가 소실되고 선택 프레임이 detach되므로, `LayoutDocumentElement.syncMountPins()`가
+ *   `focusChange`·`layoutSelectionChange` 등에서 단일 소스로 `pin/unpin`을 관리한다.
  *   pin/unpin은 즉시 `_apply`로 수렴한다 — 해제 후 다음 IO 배치까지 잔류
  *   마운트가 남지 않는다.
  * - `ensureMounted(id)`는 지정 페이지가 속한 그룹 전체를 즉시 마운트하는 원자
@@ -98,12 +99,7 @@ export interface PageMountManagerOptions {
  * ```ts
  * const manager = new PageMountManager({ page: pageEl, window: 1 });
  * manager.attach();
- * editManager.addEventListener('focusChange', (e) => {
- *   // e.controller? — 포커스된 문단의 페이지를 pin
- *   const para = editManager.focusedTextFrame;
- *   const pageId = para?.closest('x-layout-frame')?.id;
- *   ...
- * });
+ * pageEl.setMountManager(manager); // 포커스·선택·연결선 pin은 엔진이 단일 소스로 관리
  * ```
  */
 export class PageMountManager extends EventTarget {

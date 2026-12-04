@@ -206,6 +206,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   private _threadConnectorPinnedIds: Set<string> = new Set();
   /** 포커스 이동 중 선행 리스너(_syncThreadConnectorPins 등)의 동기 언마운트를 방지하기 위한 포커스 면 pin. */
   private _focusedPagePinId: string | null = null;
+  /** 선택된 레이아웃 요소(`editManager.selectedLayouts`)가 속한 페이지 pin 집합. */
+  private _selectedLayoutPinnedIds: Set<string> = new Set();
 
   /** 문서 요소 전용 EditManager 인스턴스 */
   get editManager(): EditManager { return this._editManager; }
@@ -523,8 +525,10 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     this._mountManager = manager;
     this._focusedPagePinId = null;
     this._threadConnectorPinnedIds = new Set();
+    this._selectedLayoutPinnedIds = new Set();
     if (manager) {
       manager.setCrossPageOwnersResolver((mountedIds) => this._resolveCrossPageOwners(mountedIds));
+      this.syncMountPins();
     }
   }
 
@@ -550,6 +554,24 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     }
     const el = this.unparkPage(pageId);
     if (el) void el.render();
+  }
+
+  /**
+   * 보관(parked) 중인 페이지 내부에서 id로 요소를 조회한다 (`EditManagerHost` 계약).
+   *
+   * @param id - 찾을 요소의 id
+   * @returns 찾은 요소. 없으면 null
+   * @throws 없음
+   */
+  findParkedElementById(id: string): Element | null {
+    if (!id || this._parkedPages.size === 0) return null;
+    const selector = '#' + CSS.escape(id);
+    for (const { element } of this._parkedPages.values()) {
+      if (element.id === id) return element;
+      const found = element.querySelector(selector);
+      if (found) return found;
+    }
+    return null;
   }
 
   /** 마운트 대상 면 id로부터 함께 유지할 스팬 소유 면 id를 도출한다. */
@@ -1192,6 +1214,21 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   }
 
   /**
+   * 포커스·선택 레이아웃 페이지 pin을 현재 EditManager 상태로 동기화한다.
+   *
+   * `EditManager`(`focusChange`·`layoutSelectionChange`·`reset()`·이미지 포커스
+   * 해제) 및 `setMountManager()`에서 호출되어, 선행 `unpin → _apply()`가 현재
+   * 포커스/선택 페이지를 동기적으로 park하지 않도록 보장한다.
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  syncMountPins(): void {
+    this._syncFocusedPagePin();
+    this._syncSelectedLayoutPins();
+  }
+
+  /**
    * 문서 레벨 스레드 연결선을 다시 그린다 (크로스페이지 연속선).
    *
    * 선택된 프레임이 속한 스토리에서 서로 다른 페이지에 걸친 인접 쌍(out-port →
@@ -1204,7 +1241,6 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    * @throws 없음
    */
   refreshThreadConnectors(): void {
-    this._syncFocusedPagePin();
     const layer = this._ensureDocumentThreadConnectorLayer();
     for (const child of Array.from(layer.children)) child.remove();
 
@@ -1311,14 +1347,32 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       if (pageId !== null) want.add(pageId);
     }
 
-    const prev = this._threadConnectorPinnedIds;
-    for (const id of prev) {
-      if (!want.has(id)) mountManager.unpin(id);
-    }
-    for (const id of want) {
+    this._threadConnectorPinnedIds = this._syncPinSet(mountManager, this._threadConnectorPinnedIds, want);
+  }
+
+  /**
+   * 이전/다음 pin 집합을 차분 동기화한다.
+   *
+   * 새 집합을 먼저 `pin()`한 뒤 빠진 id를 `unpin()`하여 중간 `_apply()` 호출 시
+   * 새로 유지되어야 할 페이지가 동기적으로 언마운트되는 것을 방지한다.
+   *
+   * @param mountManager - 마운트 매니저 인스턴스
+   * @param prev - 이전 pin 집합
+   * @param next - 새 pin 집합
+   * @returns 갱신된 pin 집합 (`next`)
+   */
+  private _syncPinSet(
+    mountManager: PageMountManager,
+    prev: ReadonlySet<string>,
+    next: Set<string>,
+  ): Set<string> {
+    for (const id of next) {
       if (!prev.has(id)) mountManager.pin(id);
     }
-    this._threadConnectorPinnedIds = want;
+    for (const id of prev) {
+      if (!next.has(id)) mountManager.unpin(id);
+    }
+    return next;
   }
 
   /**
@@ -1338,10 +1392,10 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   /**
    * 현재 포커스된 문단/이미지 요소가 속한 페이지를 pin/unpin한다.
    *
-   * `EditManager._dispatch('focusChange')`는 호스트 리스너(`usePageMountManager`)보다
-   * 먼저 `refreshThreadConnectors()`를 호출하므로, 선행 `_syncThreadConnectorPins` /
-   * `_clearThreadConnectorPins`의 `pin/unpin → _apply()`가 방금 마운트한 포커스 면을
-   * 동기적으로 재-park하지 않도록 포커스 면을 먼저 pin한다.
+   * `EditManager._dispatch('focusChange')`는 호스트 리스너(`usePageMountManager`) 및
+   * `_refreshThreadConnectors()`보다 먼저 `syncMountPins()`를 호출하므로, 선행
+   * `_syncThreadConnectorPins` / `_clearThreadConnectorPins`의 `pin/unpin → _apply()`가
+   * 방금 마운트한 포커스 면을 동기적으로 재-park하지 않도록 포커스 면을 먼저 pin한다.
    *
    * @returns 없음
    * @throws 없음
@@ -1354,13 +1408,55 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     }
     const manager = this._editManager;
     const source: Element | null = manager?.focusedTextFrame ?? manager?.focusedImage ?? null;
-    const nextPageId = source?.closest('x-layout-page')?.id
-      ?? (source?.id ? this._pageIdOfFrame(source.id) : null);
+    const nextPageId = source ? this._resolvePageIdOfElement(source) : null;
     if (nextPageId === this._focusedPagePinId) return;
     const prevPageId = this._focusedPagePinId;
     this._focusedPagePinId = nextPageId;
     if (nextPageId !== null) mountManager.pin(nextPageId);
     if (prevPageId !== null) mountManager.unpin(prevPageId);
+  }
+
+  /**
+   * 현재 선택된 레이아웃 요소(`editManager.selectedLayouts`)가 속한 페이지를 pin/unpin한다.
+   *
+   * `EditManager._dispatchLayoutSelection()`은 호스트 리스너 및
+   * `_refreshThreadConnectors()`보다 먼저 `syncMountPins()`를 호출하므로, 선행
+   * `_clearThreadConnectorPins()` 등이 `_apply()`를 돌리기 전에 선택 면을 먼저 pin해
+   * 원거리 스크롤 및 전환 중 선택 프레임 페이지의 동기적 언마운트를 방지한다.
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  private _syncSelectedLayoutPins(): void {
+    const mountManager = this._mountManager;
+    if (mountManager === null) {
+      this._selectedLayoutPinnedIds = new Set();
+      return;
+    }
+    const nextIds = new Set<string>();
+    for (const el of this._editManager?.selectedLayouts ?? []) {
+      const pageId = this._resolvePageIdOfElement(el);
+      if (pageId) nextIds.add(pageId);
+    }
+    this._selectedLayoutPinnedIds = this._syncPinSet(mountManager, this._selectedLayoutPinnedIds, nextIds);
+  }
+
+  /**
+   * 요소가 속한 페이지 id를 조회한다 (DOM 조상 우선, 분리 시 엔진 트리 폴백).
+   *
+   * @param el - 대상 요소
+   * @returns 페이지 id. 없으면 null
+   * @throws 없음
+   */
+  private _resolvePageIdOfElement(el: Element): string | null {
+    const domPageId = el.closest('x-layout-page')?.id;
+    if (domPageId) return domPageId;
+    if (el.id) {
+      const byElId = this._pageIdOfFrame(el.id);
+      if (byElId) return byElId;
+    }
+    const parentFrameId = el.closest('x-layout-frame')?.id;
+    return parentFrameId ? this._pageIdOfFrame(parentFrameId) : null;
   }
 
   /**

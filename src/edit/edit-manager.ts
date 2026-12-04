@@ -770,8 +770,9 @@ export class EditManager {
     this.textEditMode = false;
     this.layoutEditMode = false;
     this._imageEditMode = false;
-    this._releaseImageFocus();
+    this._releaseImageFocus(false);
     this._imageEditModeRestoreTarget = null;
+    this._syncMountPins();
     this.insertMode = null;
     this._modeChangeSuppressed = false;
 
@@ -2736,6 +2737,13 @@ export class EditManager {
   }
 
   /**
+   * 가상화 호스트의 포커스·선택 페이지 pin 상태를 현재 EditManager와 동기화한다.
+   */
+  private _syncMountPins(): void {
+    this._pageEl.syncMountPins?.();
+  }
+
+  /**
    * 모든 페이지의 스레드 연결선 오버레이를 갱신한다 (P3).
    *
    * 선택·포커스·스레드 변경 시 호출된다. 페이지가 없으면 no-op.
@@ -2748,13 +2756,13 @@ export class EditManager {
     // 빈 결과를 반환하므로 자기 자신의 오버레이를 직접 갱신한다 (커밋 호스트
     // `_resolveThreadCommitHost`의 독립 페이지 폴백과 일치).
     if (this._pageEl.localName === 'x-layout-page') {
-      (this._pageEl as unknown as { refreshThreadConnectors?: () => void }).refreshThreadConnectors?.();
+      this._pageEl.refreshThreadConnectors?.();
       return;
     }
     // 문서 호스트: 문서 레벨 크로스페이지 연속선 + 페이지별 동일 페이지 선.
-    (this._pageEl as unknown as { refreshThreadConnectors?: () => void }).refreshThreadConnectors?.();
+    this._pageEl.refreshThreadConnectors?.();
     this._pageEl
-      .querySelectorAll<HTMLElement & { refreshThreadConnectors?: () => void }>('x-layout-page')
+      .querySelectorAll<EditManagerHost & HTMLElement>('x-layout-page')
       .forEach((page) => page.refreshThreadConnectors?.());
   }
 
@@ -3689,12 +3697,12 @@ export class EditManager {
   ): boolean {
     let image: LayoutImageElement | null;
     if (typeof target === 'string') {
-      const element = this._pageEl.querySelector('#' + CSS.escape(target));
+      const element = this._findElementById(target);
       image = element instanceof LayoutImageElement ? element : null;
     } else {
       image = target;
     }
-    if (!image || !image.isConnected) return false;
+    if (!image || !this._isConnectedOrParkedInHost(image)) return false;
     this._flushProgressiveDisplay();
     if (this._isAncestorFrameLocked(image)) return false;
     if (this._isAncestorHidden(image)) return false;
@@ -3723,6 +3731,7 @@ export class EditManager {
     this._imageEditModeRestoreTarget = wasLayoutEditMode ? 'layout' : null;
     image.setAttribute('image-edit-focus', '');
     this._selectFrameForImage(image);
+    this._syncMountPins();
     this._updateImageEditController();
     this._dispatchModeChange(prevMode);
     return true;
@@ -3783,23 +3792,17 @@ export class EditManager {
    */
   blurImage(target?: LayoutImageElement | string): boolean {
     if (!this._focusedImage) return false;
-    if (target === undefined) {
-      this._focusedImage.removeAttribute('image-edit-focus');
-      this._clearFrameSelectionForImage(this._focusedImage);
-      this._focusedImage = null;
-      return true;
+    if (target !== undefined) {
+      let image: LayoutImageElement | null;
+      if (typeof target === 'string') {
+        const element = this._findElementById(target);
+        image = element instanceof LayoutImageElement ? element : null;
+      } else {
+        image = target;
+      }
+      if (!image || this._focusedImage !== image) return false;
     }
-    let image: LayoutImageElement | null;
-    if (typeof target === 'string') {
-      const element = this._pageEl.querySelector('#' + CSS.escape(target));
-      image = element instanceof LayoutImageElement ? element : null;
-    } else {
-      image = target;
-    }
-    if (!image || this._focusedImage !== image) return false;
-    this._focusedImage.removeAttribute('image-edit-focus');
-    this._clearFrameSelectionForImage(image);
-    this._focusedImage = null;
+    this._releaseImageFocus();
     return true;
   }
 
@@ -3870,11 +3873,12 @@ export class EditManager {
    * 이미지 편집 포커스를 해제한다 (image-edit-focus 속성 + 부모 frame text-focused 제거).
    * 레이아웃 선택(selected)은 유지한다.
    */
-  private _releaseImageFocus(): void {
+  private _releaseImageFocus(syncPins: boolean = true): void {
     if (!this._focusedImage) return;
     this._focusedImage.removeAttribute('image-edit-focus');
     this._clearFrameSelectionForImage(this._focusedImage);
     this._focusedImage = null;
+    if (syncPins) this._syncMountPins();
   }
 
   /**
@@ -4118,16 +4122,50 @@ export class EditManager {
    * @returns 루트가 지정되지 않았거나, 요소가 루트의 자손이면 `true`.
    *           요소가 루트 자체이거나 루트 외부이면 `false`.
    */
-  private _isWithinSelectableRoot(element: Element): boolean {
-    const rootId = this._selectableRootId ?? this._editableRootId;
+  private _isWithinRoot(element: Element, rootId: string | null): boolean {
     if (rootId === null) return true;
     if (element.id === rootId) return false;
     let current: Element | null = element.parentElement;
+    let topAncestor: Element | null = null;
     while (current) {
       if (current.id === rootId) return true;
+      topAncestor = current;
       current = current.parentElement;
     }
+    // parked 페이지는 _pageEl에서 분리되어 parentElement가 null이므로,
+    // _pageEl에 보관된 페이지 내부 요소라면 _pageEl 및 그 조상까지 루트 일치 여부를 확인한다.
+    if (this._isParkedPageInHost(topAncestor)) {
+      let hostCurrent: Element | null = this._pageEl;
+      while (hostCurrent) {
+        if (hostCurrent.id === rootId) return true;
+        hostCurrent = hostCurrent.parentElement;
+      }
+    }
     return false;
+  }
+
+  private _isParkedPageInHost(topAncestor: Element | null): boolean {
+    return Boolean(
+      topAncestor?.localName === 'x-layout-page' &&
+      topAncestor.id &&
+      this._pageEl.findParkedElementById?.(topAncestor.id) === topAncestor,
+    );
+  }
+
+  private _isConnectedOrParkedInHost(element: Element): boolean {
+    if (element.isConnected) return true;
+    if (!this._pageEl.isConnected) return false;
+    let current: Element | null = element.parentElement;
+    let topAncestor: Element | null = null;
+    while (current) {
+      topAncestor = current;
+      current = current.parentElement;
+    }
+    return this._isParkedPageInHost(topAncestor);
+  }
+
+  private _isWithinSelectableRoot(element: Element): boolean {
+    return this._isWithinRoot(element, this._selectableRootId ?? this._editableRootId);
   }
 
   /**
@@ -4138,14 +4176,7 @@ export class EditManager {
    *           요소가 루트 자체이거나 루트 외부이면 `false`.
    */
   private _isWithinEditableRoot(element: Element): boolean {
-    if (this._editableRootId === null) return true;
-    if (element.id === this._editableRootId) return false;
-    let current: Element | null = element.parentElement;
-    while (current) {
-      if (current.id === this._editableRootId) return true;
-      current = current.parentElement;
-    }
-    return false;
+    return this._isWithinRoot(element, this._editableRootId);
   }
 
   /**
@@ -4189,17 +4220,7 @@ export class EditManager {
   isFrameSelectable(frame: LayoutElement): boolean {
     if (this._isFrameOrAncestorLocked(frame)) return false;
     if (this._isFrameOrAncestorHidden(frame)) return false;
-    const rootId = this._selectableRootId ?? this._editableRootId;
-    if (rootId !== null) {
-      if (frame.id === rootId) return false;
-      let parent: Element | null = frame.parentElement;
-      let found = false;
-      while (parent) {
-        if (parent.id === rootId) { found = true; break; }
-        parent = parent.parentElement;
-      }
-      if (!found) return false;
-    }
+    if (!this._isWithinSelectableRoot(frame)) return false;
     if (frame instanceof LayoutFrameElement) {
       const roles = this._selectableRoles ?? this._editableRoles;
       if (roles !== null && !roles.has(frame.role)) return false;
@@ -5271,9 +5292,17 @@ export class EditManager {
     }
   }
 
+  /**
+   * id로 호스트 DOM 또는 보관(parked) 페이지 내부의 요소를 조회한다.
+   */
+  private _findElementById(id: string): Element | null {
+    const selector = '#' + CSS.escape(id);
+    return this._pageEl.querySelector(selector) ?? this._pageEl.findParkedElementById?.(id) ?? null;
+  }
+
   private _resolveLayoutElement(target: LayoutElement | string): LayoutElement | null {
     if (typeof target === 'string') {
-      const element = this._pageEl.querySelector('#' + CSS.escape(target));
+      const element = this._findElementById(target);
       if (element instanceof LayoutFrameElement) {
         return element;
       }
@@ -6670,20 +6699,20 @@ export class EditManager {
       const containerRefRect = this._containerRefRect(targets, reference);
       const deltas = operation === 'distribute'
         ? computeDistributeDeltas({
-            units,
-            kind: kind as DistributeKind,
-            reference,
-            keyObjectUnitId: keyObjectId,
-            containerRefRect: containerRefRect ?? undefined,
-            spacingMm,
-          })
+          units,
+          kind: kind as DistributeKind,
+          reference,
+          keyObjectUnitId: keyObjectId,
+          containerRefRect: containerRefRect ?? undefined,
+          spacingMm,
+        })
         : computeAlignDeltas({
-            units,
-            kind: kind as AlignKind,
-            reference,
-            keyObjectUnitId: keyObjectId,
-            containerRefRect: containerRefRect ?? undefined,
-          });
+          units,
+          kind: kind as AlignKind,
+          reference,
+          keyObjectUnitId: keyObjectId,
+          containerRefRect: containerRefRect ?? undefined,
+        });
       if (deltas.length === 0) return false;
       if (this._needsFullCommit(targets, units, deltas)) {
         const built = this._runFullCommitAlign(units, kind, operation, reference, keyObjectId, spacingMm, staticPolicy);
@@ -6814,15 +6843,15 @@ export class EditManager {
         const engine = frame.engine;
         const snapInput = frame.position === 'static'
           ? {
-              left: frame.left,
-              top: frame.top,
-              width: frame.width,
-              height: frame.height,
-              relLeft: engine?.relLeft ?? 0,
-              relTop: engine?.relTop ?? 0,
-              absWidth: engine?.absWidth ?? 0,
-              absHeight: engine?.absHeight ?? 0,
-            }
+            left: frame.left,
+            top: frame.top,
+            width: frame.width,
+            height: frame.height,
+            relLeft: engine?.relLeft ?? 0,
+            relTop: engine?.relTop ?? 0,
+            absWidth: engine?.absWidth ?? 0,
+            absHeight: engine?.absHeight ?? 0,
+          }
           : undefined;
         const plan = planAlignMemberMove({
           left: previousLeft,
@@ -6920,10 +6949,11 @@ export class EditManager {
   }
 
   private _dispatchLayoutSelection(previousLayouts: LayoutElement[]): void {
-    if (this._dispatching) return;
     this._syncLockupSelectedAttribute();
     this._autoClearAlignKeyObject();
+    this._syncMountPins();
     this._refreshThreadConnectors();
+    if (this._dispatching) return;
     const listeners = this._listeners.get('layoutSelectionChange');
     if (!listeners || listeners.size === 0) return;
 
@@ -7078,8 +7108,11 @@ export class EditManager {
     previousTextFrame?: LayoutTextFrameElement | null,
     previousController?: TextEditController | null,
   ): void {
+    if (type === 'focusChange') {
+      this._syncMountPins();
+      this._refreshThreadConnectors();
+    }
     if (this._dispatching) return;
-    if (type === 'focusChange') this._refreshThreadConnectors();
     const listeners = this._listeners.get(type);
     if (!listeners || listeners.size === 0) return;
 
@@ -7325,9 +7358,9 @@ export class EditManager {
   placeGunItem(targetId: string, item: PlaceGunItem): PlaceGunPlaceResult {
     const kind: PlaceGunPlaceResult['kind'] =
       item.contentType === 'text' ? 'text'
-      : item.contentType === 'image' ? 'image'
-      : item.contentType === 'element' ? 'element'
-      : 'style';
+        : item.contentType === 'image' ? 'image'
+          : item.contentType === 'element' ? 'element'
+            : 'style';
 
     const target = this._resolvePlaceGunTarget(targetId);
     if (target === null) {
