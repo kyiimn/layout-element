@@ -204,6 +204,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
 
   /** 연결선 표시를 위해 pin된 페이지 id 집합 (선택 프레임의 이전/다음 프레임 페이지). */
   private _threadConnectorPinnedIds: Set<string> = new Set();
+  /** 포커스 이동 중 선행 리스너(_syncThreadConnectorPins 등)의 동기 언마운트를 방지하기 위한 포커스 면 pin. */
+  private _focusedPagePinId: string | null = null;
 
   /** 문서 요소 전용 EditManager 인스턴스 */
   get editManager(): EditManager { return this._editManager; }
@@ -519,9 +521,35 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    */
   setMountManager(manager: PageMountManager | null): void {
     this._mountManager = manager;
+    this._focusedPagePinId = null;
+    this._threadConnectorPinnedIds = new Set();
     if (manager) {
       manager.setCrossPageOwnersResolver((mountedIds) => this._resolveCrossPageOwners(mountedIds));
     }
+  }
+
+  /**
+   * 문단이 속한 면을 마운트한다 (가상화 분리 해소 — `EditManagerHost` 계약).
+   *
+   * 마운트 매니저가 연결되어 있으면 그룹(스프레드) 폐포와 매니저 부기 정합을
+   * 매니저가 소유하는 원자 API `ensureMounted(pageId)`로 경유하고, 매니저가
+   * 없으면 `unparkPage()`로 직접 복원한다(직접 park을 수행하는 호스트 전용
+   * 폴백 — 매니저 연결 시 직접 `unparkPage`는 부기 역동기 안티패턴이다).
+   * 면 id 해석은 엔진 트리 기준이라 분리(parked)된 면도 조회된다.
+   *
+   * @param textFrameId - 문단 id
+   * @returns void
+   * @throws 없음 — 불명 id·미보관 면은 no-op이다
+   */
+  ensureTextFrameMounted(textFrameId: string): void {
+    const pageId = this._pageIdOfFrame(textFrameId);
+    if (pageId === null || !this._parkedPages.has(pageId)) return;
+    if (this._mountManager !== null) {
+      this._mountManager.ensureMounted(pageId);
+      return;
+    }
+    const el = this.unparkPage(pageId);
+    if (el) void el.render();
   }
 
   /** 마운트 대상 면 id로부터 함께 유지할 스팬 소유 면 id를 도출한다. */
@@ -1176,6 +1204,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    * @throws 없음
    */
   refreshThreadConnectors(): void {
+    this._syncFocusedPagePin();
     const layer = this._ensureDocumentThreadConnectorLayer();
     for (const child of Array.from(layer.children)) child.remove();
 
@@ -1276,9 +1305,9 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     }
 
     const want = new Set<string>();
-    for (const neighbor of [ids[idx - 1], ids[idx + 1]]) {
-      if (typeof neighbor !== 'string') continue;
-      const pageId = this._pageIdOfFrame(neighbor);
+    for (const frameId of [selectedFrameId, ids[idx - 1], ids[idx + 1]]) {
+      if (typeof frameId !== 'string') continue;
+      const pageId = this._pageIdOfFrame(frameId);
       if (pageId !== null) want.add(pageId);
     }
 
@@ -1304,6 +1333,34 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       for (const id of this._threadConnectorPinnedIds) mountManager.unpin(id);
     }
     this._threadConnectorPinnedIds = new Set();
+  }
+
+  /**
+   * 현재 포커스된 문단/이미지 요소가 속한 페이지를 pin/unpin한다.
+   *
+   * `EditManager._dispatch('focusChange')`는 호스트 리스너(`usePageMountManager`)보다
+   * 먼저 `refreshThreadConnectors()`를 호출하므로, 선행 `_syncThreadConnectorPins` /
+   * `_clearThreadConnectorPins`의 `pin/unpin → _apply()`가 방금 마운트한 포커스 면을
+   * 동기적으로 재-park하지 않도록 포커스 면을 먼저 pin한다.
+   *
+   * @returns 없음
+   * @throws 없음
+   */
+  private _syncFocusedPagePin(): void {
+    const mountManager = this._mountManager;
+    if (mountManager === null) {
+      this._focusedPagePinId = null;
+      return;
+    }
+    const manager = this._editManager;
+    const source: Element | null = manager?.focusedTextFrame ?? manager?.focusedImage ?? null;
+    const nextPageId = source?.closest('x-layout-page')?.id
+      ?? (source?.id ? this._pageIdOfFrame(source.id) : null);
+    if (nextPageId === this._focusedPagePinId) return;
+    const prevPageId = this._focusedPagePinId;
+    this._focusedPagePinId = nextPageId;
+    if (nextPageId !== null) mountManager.pin(nextPageId);
+    if (prevPageId !== null) mountManager.unpin(prevPageId);
   }
 
   /**

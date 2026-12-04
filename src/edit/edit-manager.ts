@@ -1795,10 +1795,7 @@ export class EditManager {
     let textFrame: LayoutTextFrameElement | null;
 
     if (typeof target === 'string') {
-      const element = this._pageEl.querySelector('#' + CSS.escape(target));
-      textFrame = element instanceof LayoutTextFrameElement
-        ? element
-        : null;
+      textFrame = this._materializeTextFrame(target);
     } else {
       textFrame = target;
     }
@@ -1809,7 +1806,7 @@ export class EditManager {
 
     let resolvedOptions = options;
     if (!options?.selection && options?.cursorOffset === undefined) {
-      const redirect = this._findThreadFocusRedirectTarget(textFrame);
+      const redirect = this._findThreadFocusRedirectTarget(textFrame, { materialize: true });
       if (redirect) {
         textFrame = redirect.textFrame;
         resolvedOptions = { cursorOffset: redirect.cursorOffset };
@@ -1846,13 +1843,41 @@ export class EditManager {
     return true;
   }
 
+  /**
+   * 문단 id로 문단 요소를 확정한다 — 분리(parked) 상태면 먼저 마운트를 시도한다.
+   *
+   * 이미 DOM에 마운트되어 있으면 즉시 반환하고(fast-path — 불필요한 엔진 트리
+   * 순회 회피), 없을 때만 호스트의 `ensureTextFrameMounted`를 호출한 뒤 DOM을
+   * 재조회한다("마운트 후 조회" — ThreadStatusChip·PageUp/Down 스레드 이동과
+   * 동일한 순서의 엔진 내부 버전). 미구현 호스트·불명 id·마운트 실패에는 기존
+   * `querySelector` 결과(또는 `null`)를 그대로 돌려준다.
+   *
+   * @param textFrameId - 문단 id
+   * @returns 문단 요소. DOM에 없으면 `null`
+   * @throws 없음 — 호스트 훅 계약상 마운트 실패는 예외가 아니다
+   */
+  private _materializeTextFrame(textFrameId: string): LayoutTextFrameElement | null {
+    const selector = '#' + CSS.escape(textFrameId);
+    const existing = this._pageEl.querySelector(selector);
+    if (existing instanceof LayoutTextFrameElement) return existing;
+    this._pageEl.ensureTextFrameMounted?.(textFrameId);
+    const el = this._pageEl.querySelector(selector);
+    return el instanceof LayoutTextFrameElement ? el : null;
+  }
+
   private _findThreadFocusRedirectTarget(
     textFrame: LayoutTextFrameElement,
+    options: { materialize?: boolean } = {},
   ): { textFrame: LayoutTextFrameElement; cursorOffset: number } | null {
     if (!textFrame.id) return null;
+    // materialize는 마운트 부작용을 수반한다 — 실제 리다이렉트 경로만 true를
+    // 명시하고, 후보 나열(Tab 필터)은 기본값 false로 무부작용을 유지한다 (P2).
+    const materialize = options.materialize === true;
     const focusableEls = new Map<string, LayoutTextFrameElement>();
     const resolved = resolveThreadFocusTarget(this._storyEngine, textFrame.id, (id) => {
-      const el = this._pageEl.querySelector('#' + CSS.escape(id));
+      const el = materialize
+        ? this._materializeTextFrame(id)
+        : this._pageEl.querySelector('#' + CSS.escape(id));
       if (el instanceof LayoutTextFrameElement && !this._isAncestorHidden(el)) {
         focusableEls.set(id, el);
         return true;
@@ -1872,7 +1897,7 @@ export class EditManager {
    * @internal
    */
   _resolveThreadFocusRedirect(textFrame: LayoutTextFrameElement): boolean {
-    const redirect = this._findThreadFocusRedirectTarget(textFrame);
+    const redirect = this._findThreadFocusRedirectTarget(textFrame, { materialize: true });
     if (!redirect) return false;
     return this.focusTextFrame(redirect.textFrame, { cursorOffset: redirect.cursorOffset });
   }
@@ -1895,7 +1920,7 @@ export class EditManager {
 
   private _isEmptyTrailingThreadFrame(textFrame: LayoutTextFrameElement): boolean {
     if (!textFrame.id || !textFrame.model?.isThreadtextFrame) return false;
-    return this._findThreadFocusRedirectTarget(textFrame) !== null;
+    return this._findThreadFocusRedirectTarget(textFrame, { materialize: false }) !== null;
   }
 
   private _findThreadCoverageBounds(textFrameIds: string[]): {
@@ -2066,8 +2091,8 @@ export class EditManager {
     }
     if (targetId === null || targetId === current.id) return false;
 
-    const targetEl = this._pageEl.querySelector('#' + CSS.escape(targetId));
-    if (!(targetEl instanceof LayoutTextFrameElement)) return false;
+    const targetEl = this._materializeTextFrame(targetId);
+    if (!targetEl) return false;
     if (!targetEl.editableText) {
       targetEl.editableText = true;
     }
@@ -2174,8 +2199,8 @@ export class EditManager {
       ?? this._threadSelection?.anchor
       ?? (focusedController as unknown as { cursorOffset: number }).cursorOffset;
 
-    const targetEl = this._pageEl.querySelector('#' + CSS.escape(targetId));
-    if (!(targetEl instanceof LayoutTextFrameElement)) return false;
+    const targetEl = this._materializeTextFrame(targetId);
+    if (!targetEl) return false;
     if (!targetEl.editableText) {
       targetEl.editableText = true;
     }

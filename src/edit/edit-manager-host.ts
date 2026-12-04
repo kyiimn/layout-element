@@ -44,4 +44,18 @@ export interface EditManagerHost {
   isDocumentHost?(): boolean;
   /** 호스트가 소유한 레이아웃 엔진 (`DocumentEngine` 또는 `PageEngine`) */
   readonly engine?: DocumentEngine | PageEngine;
+  /**
+   * 가상화 호스트: 문단(`x-layout-text-frame`)이 속한 마운트 단위를 마운트 상태로
+   * 만든다 (DOM 가상화 — parked 해소).
+   *
+   * `EditManager`가 parked 가능 문단으로 포커스·커서를 보내기 직전에 호출한다.
+   * 이미 마운트된 문단·존재하지 않는 id에는 아무 동작도 하지 않는다(멱등).
+   * 가상화를 사용하지 않는 호스트는 구현하지 않는다 — 선택 프로퍼티이며,
+   * 미구현 시 `EditManager`는 기존 `querySelector` 동작으로 폴백한다.
+   *
+   * @param textFrameId - 마운트할 문단 id
+   * @returns void — 마운트 실패는 예외가 아니라 "DOM에 여전히 없음"으로 드러난다
+   * @throws 없음 — 구현은 실패를 예외로 전파해서는 안 된다
+   */
+  ensureTextFrameMounted?(textFrameId: string): void;
 }

@@ -133,6 +133,7 @@ class LayoutDocumentElement extends HTMLElement
 | `layout()` | `(): void` | DOM 트리/스타일 재구성 + `DocumentEngine` 편입 + 스레드 배치. `connectedCallback`에서 자동 호출. |
 | `render()` | `(): Promise<this \| null>` | 페이지를 비동기 렌더링 (`progressive=true`면 표시 패스를 청크로 펌프). |
 | `parkPage(id)` / `unparkPage(id)` | page와 동일 계약 | 문서 소속 페이지 가상화. |
+| `ensureTextFrameMounted(id)` | `(textFrameId: string): void` | 문단이 속한 면을 마운트(parked 해소). 마운트 매니저 연결 시 `ensureMounted` 경유. `EditManagerHost` 계약 — 포커스 리다이렉트·커서 이관이 사용. |
 | `flushProgressiveLayout()` | `(): void` | 시분할 표시 패스 대기열 동기 소진 (편집 진입 관문). |
 | `appendChildData(child)` | `(child: PageData): LayoutPageElement` | 페이지를 O(1) 추가 (data setter 전체 reconcile 회피). |
 | `removeChildData(id)` | `(id: string): void` | 페이지 제거 (parked 엔트리/플레이스홀더도 정리). |
@@ -327,6 +328,7 @@ doc.flipLayout({ axis: 'horizontal', targetId: 'frame-42' });       // frame-42�
 수백 페이지 문서에서 뷰포트 밖 페이지의 DOM(span 수만 개)을 분리한다.
 엔진 트리는 유지되므로 스레딩·`extractData`·`printPostData`는 분리 페이지 포함
 완결 동작한다. 마운트 단위는 최상위 프레임 서브트리 전체이다.
+`EditManager`는 parked 문단으로 포커스를 보내기 직전에 호스트 훅 `ensureTextFrameMounted(textFrameId)`를 경유해 해당 면을 먼저 마운트한다(미구현 호스트는 기존 동작).
 
 관측용 데모: `examples/virtualization.html` (`npm run dev` 후 접속) —
 30페이지 6스레드 체인(각 5프레임) + 매니저 기본 장착 + 마운트 상태 패널 +

@@ -1247,7 +1247,7 @@ P1~P4로 해소되어 있다:
   언마운트: 분리 전 footprint를 플레이스홀더에 지정. `pin()`으로 편집 중 페이지 고정
   (IME 조합 상태 보호 — 호스트가 focusChange에서 pin/unpin). pin/unpin은 즉시
   수렴하고, `ensureMounted(id)`가 원거리 명령용 원자 마운트 API다. 마운트 집합
-  변화는 `mountchange` 이벤트로 노출된다.
+  변화는 `mountchange` 이벤트로 노출된다. 포커스 리다이렉트·커서 이관도 `ensureTextFrameMounted` 훅으로 원거리 parked 면을 마운트한다(`focusChange` 시 `refreshThreadConnectors()`의 `_syncFocusedPagePin()`과 호스트 `pin()`이 즉시 `mountTargets`에 합류해 유지 마운트를 확정한다).
 - **P5 (스프레드 단위)**: `setGroups()` — 그룹(스프레드) 마운트 단위. 기본 마운트
   단위는 페이지(평탄 인덱스 윈도우)지만, 신문 스프레드가 열람·편집 단위이므로
   윈도우 경계에서 스프레드의 절반만 마운트되는 상태(반쪽 스프레드)가 편집 맥락을

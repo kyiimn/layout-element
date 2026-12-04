@@ -447,20 +447,19 @@ export class PageMountManager extends EventTarget {
     }
 
     let changed = false;
-    // 마운트 — 대상 집합을 그룹(스프레드) 폐포로 확장한다.
+    // 마운트 — 가시 윈도우·걸침 소유 면·pin 대상을 모두 그룹(스프레드) 폐포로 확장한다.
+    // pin 대상도 park된 상태라면 마운트되어야 연결선/포커스 대상이 DOM에 유지된다.
     const mountTargets = new Set<string>();
     this._closeGroupsInto(mountTargets, mountSet);
+    this._closeGroupsInto(mountTargets, this._pinned);
     for (const id of mountTargets) {
       if (!this._mounted.has(id)) {
         this._mount(id);
         changed = true;
       }
     }
-    // pin의 그룹 폐포까지 유지 집합에 담아 보관 여부를 결정한다.
-    const keep = new Set<string>(mountTargets);
-    this._closeGroupsInto(keep, this._pinned);
     for (const id of [...this._mounted]) {
-      if (!keep.has(id)) {
+      if (!mountTargets.has(id)) {
         this._unmount(id);
         changed = true;
       }
