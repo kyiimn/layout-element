@@ -13,7 +13,7 @@ import { LayoutEditController } from "./layout-edit-controller";
 import { LayoutSelectionController } from "./layout-selection-controller";
 import { PlaceGunController } from "./place-gun-controller";
 import { ThreadLinkController } from "./thread-link-controller";
-import { threadtextFrameCoverage, filterTopLevelLayouts } from "./edit-manager-introspect";
+import { threadtextFrameCoverage, filterTopLevelLayouts, findStoryByTextFrameId, resolveThreadFocusTarget } from "./edit-manager-introspect";
 import { clipRangeTotextFrame, computeThreadSelectionMaskRects, clampOffsetToThreadChain, findThreadByTextFrameId, mapPointToThreadtextFrames, type ThreadtextFrameHit } from "./thread-selection";
 import type { LayoutSelectionElement } from "@/components/edit/selection.element";
 import { SelectionRange } from "@/types/edit";
@@ -1807,6 +1807,15 @@ export class EditManager {
 
     if (this._isAncestorHidden(textFrame)) return false;
 
+    let resolvedOptions = options;
+    if (!options?.selection && options?.cursorOffset === undefined) {
+      const redirect = this._findThreadFocusRedirectTarget(textFrame);
+      if (redirect) {
+        textFrame = redirect.textFrame;
+        resolvedOptions = { cursorOffset: redirect.cursorOffset };
+      }
+    }
+
     if (!textFrame.editableText) {
       textFrame.editableText = true;
     }
@@ -1828,13 +1837,81 @@ export class EditManager {
 
     controller.focus();
 
-    if (options?.selection) {
-      controller.setSelection(options.selection);
-    } else if (options?.cursorOffset !== undefined) {
-      controller.setCursor({ textOffset: options.cursorOffset });
+    if (resolvedOptions?.selection) {
+      controller.setSelection(resolvedOptions.selection);
+    } else if (resolvedOptions?.cursorOffset !== undefined) {
+      controller.setCursor({ textOffset: resolvedOptions.cursorOffset });
     }
 
     return true;
+  }
+
+  private _findThreadFocusRedirectTarget(
+    textFrame: LayoutTextFrameElement,
+  ): { textFrame: LayoutTextFrameElement; cursorOffset: number } | null {
+    if (!textFrame.id) return null;
+    const focusableEls = new Map<string, LayoutTextFrameElement>();
+    const resolved = resolveThreadFocusTarget(this._storyEngine, textFrame.id, (id) => {
+      const el = this._pageEl.querySelector('#' + CSS.escape(id));
+      if (el instanceof LayoutTextFrameElement && !this._isAncestorHidden(el)) {
+        focusableEls.set(id, el);
+        return true;
+      }
+      return false;
+    });
+    if (!resolved || resolved.targetTextFrameId === textFrame.id) return null;
+    const targetEl = focusableEls.get(resolved.targetTextFrameId);
+    if (!targetEl) return null;
+    return { textFrame: targetEl, cursorOffset: resolved.cursorOffset };
+  }
+
+  /**
+   * 빈 후속 스레드 프레임 클릭·더블클릭 시 실제 커서가 놓여야 할 앞선 프레임의 끝으로
+   * 포커스를 리다이렉트한다.
+   *
+   * @internal
+   */
+  _resolveThreadFocusRedirect(textFrame: LayoutTextFrameElement): boolean {
+    const redirect = this._findThreadFocusRedirectTarget(textFrame);
+    if (!redirect) return false;
+    return this.focusTextFrame(redirect.textFrame, { cursorOffset: redirect.cursorOffset });
+  }
+
+  private _getAdjacentThreadCoverage(
+    textFrameIds: string[],
+    currentIdx: number,
+  ): {
+    prevId: string | null;
+    prevHasCoverage: boolean;
+    nextId: string | null;
+    nextHasCoverage: boolean;
+  } {
+    const prevId = currentIdx > 0 ? textFrameIds[currentIdx - 1] : null;
+    const prevHasCoverage = prevId !== null && this._threadtextFrameCoverage(prevId) !== null;
+    const nextId = currentIdx < textFrameIds.length - 1 ? textFrameIds[currentIdx + 1] : null;
+    const nextHasCoverage = nextId !== null && this._threadtextFrameCoverage(nextId) !== null;
+    return { prevId, prevHasCoverage, nextId, nextHasCoverage };
+  }
+
+  private _isEmptyTrailingThreadFrame(textFrame: LayoutTextFrameElement): boolean {
+    if (!textFrame.id || !textFrame.model?.isThreadtextFrame) return false;
+    return this._findThreadFocusRedirectTarget(textFrame) !== null;
+  }
+
+  private _findThreadCoverageBounds(textFrameIds: string[]): {
+    first: { id: string; start: number; end: number } | null;
+    last: { id: string; start: number; end: number } | null;
+  } {
+    let first: { id: string; start: number; end: number } | null = null;
+    let last: { id: string; start: number; end: number } | null = null;
+    for (const id of textFrameIds) {
+      const cov = this._threadtextFrameCoverage(id);
+      if (!cov) continue;
+      const entry = { id, start: cov.start, end: cov.end };
+      if (first === null) first = entry;
+      last = entry;
+    }
+    return { first, last };
   }
 
   /**
@@ -1925,9 +2002,7 @@ export class EditManager {
     const engine = this._storyEngine;
     if (!engine || !current) return false;
 
-    const stories = engine.data.stories ?? [];
-    const owner = stories.find(t =>
-      (t.textFrameIds ?? []).some(id => id === current.id));
+    const owner = findStoryByTextFrameId(engine, current.id);
     if (!owner) return false;
     const textFrameIds = owner.textFrameIds ?? [];
     const currentIdx = textFrameIds.indexOf(current.id);
@@ -1943,9 +2018,11 @@ export class EditManager {
     const own = this._threadtextFrameCoverage(current.id);
     const atBoundaryStart = own !== null && storyOffset === own.start;
     const atBoundaryEnd = own !== null && storyOffset === own.end;
+    const { prevId, prevHasCoverage, nextId, nextHasCoverage } =
+      this._getAdjacentThreadCoverage(textFrameIds, currentIdx);
     if (own && storyOffset >= own.start && storyOffset <= own.end) {
-      const hasLeftClaim = atBoundaryStart && approachDirection === 'left' && currentIdx > 0;
-      const hasRightClaim = atBoundaryEnd && approachDirection === 'right' && currentIdx < textFrameIds.length - 1;
+      const hasLeftClaim = atBoundaryStart && approachDirection === 'left' && prevHasCoverage;
+      const hasRightClaim = atBoundaryEnd && approachDirection === 'right' && nextHasCoverage;
       if (!hasLeftClaim && !hasRightClaim) {
         return false;
       }
@@ -1954,15 +2031,15 @@ export class EditManager {
     // 이관 대상: 오프셋을 커버하는 프레임 (없으면 경계 클램프)
     let targetId: string | null = null;
     let targetOffset = storyOffset;
-    if (atBoundaryStart && approachDirection === 'left' && currentIdx > 0) {
+    if (atBoundaryStart && approachDirection === 'left' && prevHasCoverage && prevId !== null) {
       // 경계점 왼쪽 편입: 이전 프레임의 끝(= 현재 start)으로
-      targetId = textFrameIds[currentIdx - 1];
+      targetId = prevId;
       targetOffset = storyOffset;
-    } else if (atBoundaryEnd && approachDirection === 'right' && currentIdx < textFrameIds.length - 1) {
+    } else if (atBoundaryEnd && approachDirection === 'right' && nextHasCoverage && nextId !== null) {
       // 경계점 오른쪽 편입: 다음 프레임의 시작(= 현재 end)으로.
       // 커서는 다음 프레임의 첫 글자 앞에 놓인다 — ArrowDown@tail의 자연스러운
       // 착지점이며, ArrowRight@tail과 동일한 오프셋 시맨틱(경계 공유 지점)이다.
-      targetId = textFrameIds[currentIdx + 1];
+      targetId = nextId;
       targetOffset = storyOffset;
     } else {
       for (const id of textFrameIds) {
@@ -1977,14 +2054,13 @@ export class EditManager {
       }
     }
     if (targetId === null) {
-      // 커버 프레임 없음 — story 앞/뒤 클램프
-      const first = this._threadtextFrameCoverage(textFrameIds[0]);
-      const last = this._threadtextFrameCoverage(textFrameIds[textFrameIds.length - 1]);
-      if (storyOffset <= (first?.start ?? 0)) {
-        targetId = textFrameIds[0];
-        targetOffset = first?.start ?? 0;
+      // 커버 프레임 없음 — story 앞/뒤 비어 있지 않은 프레임으로 클램프
+      const { first, last } = this._findThreadCoverageBounds(textFrameIds);
+      if (first && storyOffset <= first.start) {
+        targetId = first.id;
+        targetOffset = first.start;
       } else if (last) {
-        targetId = textFrameIds[textFrameIds.length - 1];
+        targetId = last.id;
         targetOffset = last.end;
       }
     }
@@ -2038,9 +2114,7 @@ export class EditManager {
     const engine = this._storyEngine;
     if (!engine || !current) return false;
 
-    const stories = engine.data.stories ?? [];
-    const owner = stories.find(t =>
-      (t.textFrameIds ?? []).some(id => id === current.id));
+    const owner = findStoryByTextFrameId(engine, current.id);
     if (!owner) return false;
     const textFrameIds = owner.textFrameIds ?? [];
     const currentIdx = textFrameIds.indexOf(current.id);
@@ -2054,6 +2128,8 @@ export class EditManager {
     // 컨트롤러 내부 경로(`_extendSelection`)가 소유한다. 이 함수는 coverage
     // 밖 목표만 이관한다. 경계 공유 오프셋은 방향 소유 판정과 동일하게
     // 밖 목표로 취급한다 (left → 이전 프레임, right → 다음 프레임).
+    const { prevId, prevHasCoverage, nextId, nextHasCoverage } =
+      this._getAdjacentThreadCoverage(textFrameIds, currentIdx);
     const own = this._threadtextFrameCoverage(current.id);
     if (own && storyOffset > own.start && storyOffset < own.end) return false;
     if (own && storyOffset === own.start && direction === 'right' && currentIdx > 0) return false;
@@ -2066,12 +2142,13 @@ export class EditManager {
 
     // 이관 대상 프레임 판정 — 커서 이관과 동일 규칙(경계점 방향 소유)이되,
     // 확장은 "목표 오프셋의 소유 프레임"으로 포커스만 옮기고 selection은
-    // anchor + storyOffset으로 재구성된다.
+    // anchor + storyOffset으로 재구성된다. 빈 후속/선행 프레임(coverage === null)은
+    // 이관 대상에서 제외한다.
     let targetId: string | null = null;
-    if (direction === 'left' && currentIdx > 0 && own !== null && storyOffset < own.start) {
-      targetId = textFrameIds[currentIdx - 1];
-    } else if (direction === 'right' && currentIdx < textFrameIds.length - 1 && own !== null && storyOffset > own.end) {
-      targetId = textFrameIds[currentIdx + 1];
+    if (direction === 'left' && prevHasCoverage && prevId !== null && own !== null && storyOffset < own.start) {
+      targetId = prevId;
+    } else if (direction === 'right' && nextHasCoverage && nextId !== null && own !== null && storyOffset > own.end) {
+      targetId = nextId;
     } else {
       for (const id of textFrameIds) {
         if (id === current.id) continue;
@@ -2150,11 +2227,11 @@ export class EditManager {
     const thread = (engine.data.stories ?? []).find(t => t.id === threadId);
     if (!thread) return false;
     const textFrameIds = thread.textFrameIds ?? [];
+    if (textFrameIds.length === 0) return false;
 
     // focus 오프셋 소유 프레임 판정: 경계 오프셋은 다음 프레임 우선(이전
-    // 프레임 cov.end == 다음 cov.start). coverage 밖은 최근접 프레임으로
-    // 소유 프레임만 결정한다 — selection은 요청 anchor/focus 그대로 적용되고
-    // mask 클립(`clipRangeTotextFrame`)이 구간을 절단한다.
+    // 프레임 cov.end == 다음 cov.start). coverage 밖은 실제 텍스트가 표시 중인
+    // 첫/마지막 프레임으로 클램프한다 (빈 후속 프레임 제외).
     let ownertextFrameId: string | null = null;
     for (const id of textFrameIds) {
       const cov = this._threadtextFrameCoverage(id);
@@ -2164,10 +2241,13 @@ export class EditManager {
       }
     }
     if (ownertextFrameId === null) {
-      if (focus <= (this._threadtextFrameCoverage(textFrameIds[0])?.start ?? 0)) {
+      const { first, last } = this._findThreadCoverageBounds(textFrameIds);
+      if (!first) {
         ownertextFrameId = textFrameIds[0];
+      } else if (focus <= first.start) {
+        ownertextFrameId = first.id;
       } else {
-        ownertextFrameId = textFrameIds[textFrameIds.length - 1];
+        ownertextFrameId = (last ?? first).id;
       }
     }
 
@@ -7449,8 +7529,11 @@ export class EditManager {
         }
       }
 
-      const candidates: LayoutTextFrameElement[] = [];
-      this._flattenTextFrames(this._pageEl as unknown as LayoutElement, candidates);
+      const rawCandidates: LayoutTextFrameElement[] = [];
+      this._flattenTextFrames(this._pageEl as unknown as LayoutElement, rawCandidates);
+      const candidates = rawCandidates.filter(
+        (tf) => tf === current || !this._isEmptyTrailingThreadFrame(tf),
+      );
       if (candidates.length === 0) return false;
 
       const currentIdx = current ? candidates.indexOf(current) : -1;

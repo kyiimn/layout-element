@@ -22,6 +22,7 @@
 
 import { TextFrameEngine } from "@/engine";
 import type { DocumentEngine } from "@/engine";
+import type { StoryData } from "@/types";
 import { LayoutFrameElement } from "@/components/layout/frame.element";
 import type { LayoutTableCellElement } from "@/components/layout/td.element";
 
@@ -76,6 +77,92 @@ export function threadtextFrameCoverage(
   if (!(pe instanceof TextFrameEngine)) return null;
   return threadtextFrameCoverageFromEngine(pe);
 }
+
+/**
+ * 스레드 빈 후속 프레임 포커스 리다이렉트 해석 결과.
+ */
+export type ThreadFocusTarget = {
+  targetTextFrameId: string;
+  cursorOffset: number;
+};
+
+/**
+ * 지정한 텍스트 프레임 ID가 소속된 스레드(StoryData)를 조회한다.
+ *
+ * @param engine - 문서/스토리 엔진
+ * @param textFrameId - 조회할 텍스트 프레임 ID
+ * @returns 소속 StoryData 또는 null
+ */
+export const findStoryByTextFrameId = (
+  engine: DocumentEngine | undefined,
+  textFrameId: string,
+): StoryData | null => {
+  if (!engine || !textFrameId) return null;
+  const stories = engine.data.stories ?? [];
+  return stories.find((t) => (t.textFrameIds ?? []).includes(textFrameId)) ?? null;
+};
+
+/**
+ * 스레드에 속한 빈 후속 프레임으로 포커스가 진입할 때 실제 커서가 놓여야 할
+ * 대상 프레임과 story 절대 커서 오프셋을 계산한다.
+ *
+ * - 비스레드 프레임이거나, 대상 프레임에 표시 중인 텍스트가 있으면(`coverage !== null`)
+ *   리다이렉트가 불필요하므로 `null`을 반환한다.
+ * - 대상 프레임이 비어 있으면(`coverage === null`) 체인 내 앞선 프레임 중
+ *   가장 마지막으로 텍스트를 표시 중인 프레임의 끝(`cov.end`)을 반환한다.
+ * - 체인 전체가 비어 있으면 스레드 head(첫 프레임)와 `cursorOffset: 0`을 반환한다.
+ *
+ * @param engine - 문서/스토리 엔진
+ * @param textFrameId - 포커스 진입이 요청된 텍스트 프레임 ID
+ * @param isFrameFocusable - 포커스 가능 여부 판별 콜백 (생략 시 모든 프레임 허용)
+ * @returns 리다이렉트 대상 정보. 리다이렉트가 불필요하면 `null`.
+ * @throws 없음
+ */
+export const resolveThreadFocusTarget = (
+  engine: DocumentEngine | undefined,
+  textFrameId: string,
+  isFrameFocusable?: (textFrameId: string) => boolean,
+): ThreadFocusTarget | null => {
+  const owner = findStoryByTextFrameId(engine, textFrameId);
+  if (!owner || !engine) return null;
+
+  const textFrameIds = owner.textFrameIds ?? [];
+  const targetIdx = textFrameIds.indexOf(textFrameId);
+  if (targetIdx < 0) return null;
+
+  // 대상 프레임에 이미 표시 중인 텍스트가 있으면 리다이렉트 불필요
+  const ownCov = threadtextFrameCoverage(engine, textFrameId);
+  if (ownCov !== null) return null;
+
+  // 앞선 프레임 중 텍스트를 표시 중인 마지막 포커스 가능 프레임의 끝으로 이동
+  for (let i = targetIdx - 1; i >= 0; i--) {
+    const prevId = textFrameIds[i];
+    const prevCov = threadtextFrameCoverage(engine, prevId);
+    if (prevCov !== null) {
+      if (isFrameFocusable && !isFrameFocusable(prevId)) {
+        continue;
+      }
+      return {
+        targetTextFrameId: prevId,
+        cursorOffset: prevCov.end,
+      };
+    }
+  }
+
+  // 스레드 전체가 비어 있거나 앞선 비어있지 않은 프레임이 모두 포커스 불가인 경우
+  // 체인 앞에서부터 첫 번째 포커스 가능한 프레임(통상 head)의 시작(0)으로 이동
+  for (let i = 0; i <= targetIdx; i++) {
+    const candidateId = textFrameIds[i];
+    if (!candidateId) continue;
+    if (!isFrameFocusable || isFrameFocusable(candidateId)) {
+      return {
+        targetTextFrameId: candidateId,
+        cursorOffset: 0,
+      };
+    }
+  }
+  return null;
+};
 
 /**
  * 주어진 레이아웃 요소 목록에서 중첩 관계의 하위 요소를 제거하고

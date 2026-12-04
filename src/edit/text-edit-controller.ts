@@ -694,6 +694,9 @@ export class TextEditController {
 
     const sourceOffset = this._getSourceOffsetFromEvent(event);
     if (sourceOffset === null) {
+      if (this._textFrame.model?.isThreadtextFrame && this._manager._resolveThreadFocusRedirect(this._textFrame)) {
+        return;
+      }
       const rect = this._textFrame.getBoundingClientRect();
       if (
         event.clientX >= rect.left &&
@@ -742,6 +745,9 @@ export class TextEditController {
 
   private _onTripleClick(event: MouseEvent): void {
     event.preventDefault();
+    if (this._textFrame.model?.isThreadtextFrame && this._manager._resolveThreadFocusRedirect(this._textFrame)) {
+      return;
+    }
     this._selectAll();
   }
 
@@ -762,6 +768,9 @@ export class TextEditController {
     const sourceOffset = this._getSourceOffsetFromEvent(event);
     event.preventDefault();
     if (sourceOffset === null) {
+      if (this._textFrame.model?.isThreadtextFrame && this._manager._resolveThreadFocusRedirect(this._textFrame)) {
+        return;
+      }
       const rect = this._textFrame.getBoundingClientRect();
       if (
         event.clientX >= rect.left &&
@@ -954,7 +963,12 @@ export class TextEditController {
       const nearest = this._mapper.getNearestOffsetFromPoint(event.clientX, event.clientY);
       sourceOffset = nearest ? nearest.textOffset : null;
     }
-    if (sourceOffset === null) return;
+    if (sourceOffset === null) {
+      if (this._textFrame.model?.isThreadtextFrame) {
+        this._manager._resolveThreadFocusRedirect(this._textFrame);
+      }
+      return;
+    }
 
     const model = this._textFrame.model;
     if (!model) return;

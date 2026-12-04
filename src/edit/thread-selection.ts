@@ -20,7 +20,7 @@
 
 import { TextFrameEngine } from "@/engine/text-frame-engine";
 import type { DocumentEngine, MmRect } from "@/engine";
-import { threadtextFrameCoverageFromEngine } from "./edit-manager-introspect";
+import { threadtextFrameCoverageFromEngine, findStoryByTextFrameId } from "./edit-manager-introspect";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 
 /**
@@ -56,14 +56,8 @@ export function findThreadByTextFrameId(
   engine: DocumentEngine | undefined,
   textFrameId: string,
 ): string | null {
-  if (!engine) return null;
-  const stories = engine.data.stories ?? [];
-  for (const thread of stories) {
-    if (thread.id && (thread.textFrameIds ?? []).some(id => id === textFrameId)) {
-      return thread.id;
-    }
-  }
-  return null;
+  const story = findStoryByTextFrameId(engine, textFrameId);
+  return story?.id || null;
 }
 
 /**

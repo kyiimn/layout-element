@@ -199,14 +199,7 @@ export class LayoutSelectionController {
       const textFrame = this._findTextFrameFromEvent(event);
       if (textFrame && manager.isTextFrameEditable(textFrame)) {
         if (!textFrame.editController) {
-          manager.focusTextFrame(textFrame);
-          const controller = manager.focusedController;
-          if (controller) {
-            const offset = controller.getOffsetFromPoint(event.clientX, event.clientY);
-            if (offset !== null) {
-              controller.setCursor({ textOffset: offset });
-            }
-          }
+          this._focusTextFrameAtPoint(textFrame, event.clientX, event.clientY);
         }
         // 컨트롤러가 있는 문단은 컨트롤러 mousedown 핸들러가 소유한다
         // (버블 단계) — 이후 click 의존 처리가 필요 없다.
@@ -904,14 +897,7 @@ export class LayoutSelectionController {
         // 미포커스 문단 빠른 dblclick에서 focused 소실).
         if (textFrame.editController) return;
         event.stopPropagation();
-        manager.focusTextFrame(textFrame);
-        const controller = manager.focusedController;
-        if (controller) {
-          const offset = controller.getOffsetFromPoint(event.clientX, event.clientY);
-          if (offset !== null) {
-            controller.setCursor({ textOffset: offset });
-          }
-        }
+        this._focusTextFrameAtPoint(textFrame, event.clientX, event.clientY);
         return;
       }
       // 편집 불가 textFrame/textFrame 없는 frame 클릭은 기존 선택 경로로 진행한다.
@@ -1022,11 +1008,23 @@ export class LayoutSelectionController {
     event.preventDefault();
 
     manager.textEditMode = true;
-    manager.focusTextFrame(textFrame);
+    this._focusTextFrameAtPoint(textFrame, event.clientX, event.clientY);
+  }
 
+  /**
+   * textFrame에 포커스를 진입하고, 다른 프레임으로 리다이렉트되지 않은 경우에만
+   * 클릭 좌표에 해당하는 커서 오프셋을 설정한다.
+   */
+  private _focusTextFrameAtPoint(
+    textFrame: LayoutTextFrameElement,
+    clientX: number,
+    clientY: number,
+  ): void {
+    const manager = this._manager;
+    manager.focusTextFrame(textFrame);
     const controller = manager.focusedController;
-    if (controller) {
-      const offset = controller.getOffsetFromPoint(event.clientX, event.clientY);
+    if (controller && manager.focusedTextFrame === textFrame) {
+      const offset = controller.getOffsetFromPoint(clientX, clientY);
       if (offset !== null) {
         controller.setCursor({ textOffset: offset });
       }
