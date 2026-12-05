@@ -1,3 +1,5 @@
+export * from "./find-replace";
+export * from "./thread-coverage";
 export * from "./text-edit-controller";
 export * from "./text-edit-coordinate-mapper";
 export * from "./edit-manager";
