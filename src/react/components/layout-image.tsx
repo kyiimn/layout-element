@@ -14,11 +14,14 @@ export interface LayoutImageProps {
   zIndex?: number;
   textWrapOffset?: number | { top?: number; right?: number; bottom?: number; left?: number };
   textWrapMode?: TextWrapMode;
+  flipX?: boolean;
+  flipY?: boolean;
+  rotation?: number;
   aiProcessing?: boolean;
 }
 
 export const LayoutImage = forwardRef<LayoutImageElement, LayoutImageProps>(
-  function LayoutImage({ data, x, y, width, height, dpi, url, zIndex, textWrapOffset, textWrapMode, aiProcessing }, ref) {
+  function LayoutImage({ data, x, y, width, height, dpi, url, zIndex, textWrapOffset, textWrapMode, flipX, flipY, rotation, aiProcessing }, ref) {
     const { ref: innerRef, define } = useLayoutElement<LayoutImageElement>();
 
     useEffect(() => {
@@ -35,6 +38,9 @@ export const LayoutImage = forwardRef<LayoutImageElement, LayoutImageProps>(
       zIndex,
       textWrapOffset,
       textWrapMode,
+      flipX,
+      flipY,
+      rotation,
       aiProcessing,
     });
 

@@ -234,6 +234,12 @@ export interface ImageEngineRef {
    * `contentCornerRadii`와 상호 배타 (shape 우선).
    */
   clipShape?: 'ellipse';
+  /** 좌우 반전 여부 (기본 false). */
+  readonly flipX?: boolean;
+  /** 상하 반전 여부 (기본 false). */
+  readonly flipY?: boolean;
+  /** 이미지 콘텐츠 개별 회전 각도 (도, `[-180, 180)`, 기본 0). */
+  readonly rotation?: number;
 }
 
 /**
@@ -524,6 +530,12 @@ export interface ImageEngineData {
   originalWidth?: number;
   /** 원본 이미지 높이 (mm) */
   originalHeight?: number;
+  /** 좌우 반전 여부 */
+  flipX?: boolean;
+  /** 상하 반전 여부 */
+  flipY?: boolean;
+  /** 이미지 콘텐츠 개별 회전 각도 (도) */
+  rotation?: number;
 }
 
 // ─────────────────────────────────────────────────────────────

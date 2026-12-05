@@ -5,8 +5,15 @@ import type { ResolvedCornerRadii } from "@/types";
 import type { ImageEngineData, MmRect, TextWrapResult, AbsRect } from "./types";
 import { createDirtyError } from "./types";
 import type { AbsTransform } from "./affine-transform";
-import { applyTransform, effectiveRotationDeg } from "./affine-transform";
-import { computeTextWrapSizeMm, clampAbsRectToContent } from "./overlap-engine";
+import {
+  applyTransform,
+  buildImageContentTransform,
+  effectiveRotationDeg,
+  identityTransform,
+  normalizeImageFlip,
+  normalizeImageRotation,
+} from "./affine-transform";
+import { computeTextWrapSizeMm, clampAbsRectToContent, computeTransformedImageTextWrap } from "./overlap-engine";
 import { hasNonZeroCornerRadius } from "./corner-radius";
 import { computeObjectFit } from "./object-fit-engine";
 
@@ -81,11 +88,11 @@ export class ImageEngine {
   }
 
   private constructor(data: ImageEngineData) {
-    this._data = data;
+    this._data = normalizeImageTransformFields(data);
   }
 
   set data(d: ImageEngineData) {
-    this._data = d;
+    this._data = normalizeImageTransformFields(d);
     this._displayRectDirty = true;
   }
 
@@ -327,8 +334,45 @@ export class ImageEngine {
   }
 
   computeTextWrap(lineRectMm: MmRect): TextWrapResult {
-    const displayRect: AbsRect = this.displayRect;
     const textWrapMode = this.effectiveTextWrapMode;
+    if (textWrapMode === 'none') {
+      return { direction: 'NONE', parts: [] };
+    }
+
+    if (Math.abs(this.rotation) > 1e-9) {
+      const offset = this._data.textWrapOffset;
+      const pad = offset === undefined
+        ? null
+        : typeof offset === 'number'
+          ? { top: offset, right: offset, bottom: offset, left: offset }
+          : {
+              top: offset.top ?? 0,
+              right: offset.right ?? 0,
+              bottom: offset.bottom ?? 0,
+              left: offset.left ?? 0,
+            };
+      return computeTransformedImageTextWrap(
+        lineRectMm,
+        identityTransform(),
+        null,
+        {
+          rgbaData: this._rgbaData,
+          opaqueRowBitmap: this._opaqueRowBitmap,
+          textWrapMode,
+          textWrapOffset: this._data.textWrapOffset,
+          displayRect: this.displayRect,
+          contentAbsRect: this._contentAbsRect,
+          contentCornerRadii: this._contentCornerRadii,
+          clipShape: this._clipShape ?? undefined,
+          flipX: this.flipX,
+          flipY: this.flipY,
+          rotation: this.rotation,
+        },
+        pad,
+      );
+    }
+
+    const displayRect: AbsRect = this.displayRect;
 
     // displayRect를 contentAbsRect로 클램프하여 프레임 밖 잘린 부분을 오버랩 판정에서 제외.
     // cover 모드 등에서 displayRect가 contentAbsRect 밖으로 넘칠 때,
@@ -363,6 +407,9 @@ export class ImageEngine {
         textWrapOffset: this._data.textWrapOffset,
         opaqueRowBitmap: this._opaqueRowBitmap,
         displayRect,
+        flipX: this.flipX,
+        flipY: this.flipY,
+        rotation: this.rotation,
         ...(isEllipse
           ? { clipShape: 'ellipse' as const }
           : hasCornerClip
@@ -416,6 +463,105 @@ export class ImageEngine {
 
   get effectiveOriginalHeight(): number {
     return this._data.originalHeight ?? 0;
+  }
+
+  get flipX(): boolean {
+    return this._data.flipX === true;
+  }
+
+  get flipY(): boolean {
+    return this._data.flipY === true;
+  }
+
+  get rotation(): number {
+    return this._data.rotation ?? 0;
+  }
+
+  /**
+   * 이미지 콘텐츠 반전·개별 회전의 S 공간 아핀 변환 (`displayRect` 중심 기준).
+   * 무변환이면 `identityTransform()`을 반환한다.
+   */
+  get contentTransform(): AbsTransform {
+    return buildImageContentTransform(
+      this.displayRect,
+      this._data.flipX,
+      this._data.flipY,
+      this._data.rotation,
+    );
+  }
+
+  set flipX(value: boolean | undefined) {
+    const next = normalizeImageFlip(value);
+    if (this._data.flipX === next) return;
+    if (next) {
+      this._data = { ...this._data, flipX: true };
+    } else {
+      const { flipX: _removed, ...rest } = this._data;
+      this._data = rest;
+    }
+    this._dirty = true;
+  }
+
+  set flipY(value: boolean | undefined) {
+    const next = normalizeImageFlip(value);
+    if (this._data.flipY === next) return;
+    if (next) {
+      this._data = { ...this._data, flipY: true };
+    } else {
+      const { flipY: _removed, ...rest } = this._data;
+      this._data = rest;
+    }
+    this._dirty = true;
+  }
+
+  set rotation(value: number | undefined) {
+    const next = normalizeImageRotation(value);
+    if (this._data.rotation === next) return;
+    if (next !== undefined) {
+      this._data = { ...this._data, rotation: next };
+    } else {
+      const { rotation: _removed, ...rest } = this._data;
+      this._data = rest;
+    }
+    this._dirty = true;
+  }
+
+  /**
+   * 소유 프레임/페이지 대칭 반전(`FrameEngine.flipLayout`) 시 이미지 콘텐츠도
+   * 함께 반전시킨다. 한 축만 반전된 경우 개별 회전 각도의 부호도 반전한다.
+   */
+  flipLayout(
+    axis: 'horizontal' | 'vertical' | 'both',
+    containerWidth: number,
+    containerHeight: number,
+  ): void {
+    const nextFlipX = axis === 'horizontal' || axis === 'both' ? !this.flipX : this.flipX;
+    const nextFlipY = axis === 'vertical' || axis === 'both' ? !this.flipY : this.flipY;
+    const singleAxisFlip = axis === 'horizontal' || axis === 'vertical';
+    const nextRotation = singleAxisFlip ? -this.rotation : this.rotation;
+
+    let nextX = this._data.x;
+    let nextY = this._data.y;
+    if (this.effectiveObjectFit === 'none') {
+      const w = this._data.width ?? this.effectiveOriginalWidth ?? 0;
+      const h = this._data.height ?? this.effectiveOriginalHeight ?? 0;
+      if (axis === 'horizontal' || axis === 'both') {
+        nextX = containerWidth - (this._data.x ?? 0) - w;
+      }
+      if (axis === 'vertical' || axis === 'both') {
+        nextY = containerHeight - (this._data.y ?? 0) - h;
+      }
+    }
+
+    this._data = normalizeImageTransformFields({
+      ...this._data,
+      ...(nextX !== undefined && { x: nextX }),
+      ...(nextY !== undefined && { y: nextY }),
+      flipX: nextFlipX,
+      flipY: nextFlipY,
+      rotation: nextRotation,
+    });
+    this._displayRectDirty = true;
   }
 
   // ── 개별 setter (dirty 표시만, layout() 호출 시 원자 반영) ──
@@ -524,6 +670,9 @@ export class ImageEngine {
       originalWidth: this.effectiveOriginalWidth,
       originalHeight: this.effectiveOriginalHeight,
       objectFit: this.effectiveObjectFit,
+      ...(this._data.flipX ? { flipX: true } : {}),
+      ...(this._data.flipY ? { flipY: true } : {}),
+      ...(this._data.rotation !== undefined && this._data.rotation !== 0 ? { rotation: this._data.rotation } : {}),
     };
   }
 
@@ -601,3 +750,16 @@ export class ImageEngine {
     }];
   }
 }
+
+const normalizeImageTransformFields = (d: ImageEngineData): ImageEngineData => {
+  const { flipX: rawFx, flipY: rawFy, rotation: rawRot, ...rest } = d;
+  const fx = normalizeImageFlip(rawFx);
+  const fy = normalizeImageFlip(rawFy);
+  const rot = normalizeImageRotation(rawRot);
+  return {
+    ...rest,
+    ...(fx !== undefined ? { flipX: fx } : {}),
+    ...(fy !== undefined ? { flipY: fy } : {}),
+    ...(rot !== undefined ? { rotation: rot } : {}),
+  };
+};

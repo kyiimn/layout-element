@@ -19,6 +19,17 @@ import type {
   ResolvedCornerRadii,
 } from "./types";
 import { absRectToMmRect } from "./types";
+import type { AbsTransform, AbsTransformPoint } from "./affine-transform";
+import {
+  applyTransform,
+  buildImageContentTransform,
+  clipConvexPolygonToRect,
+  composeTransform,
+  inverseTransform,
+  isTranslationOnly,
+  quadScanlineBand,
+  rectCornersTransform,
+} from "./affine-transform";
 import {
   computeRoundedRectOverlaySpanMm,
   hasNonZeroCornerRadius,
@@ -263,15 +274,23 @@ function computePixelTextWrap(
       padTop, padRight, padBottom, padLeft,
       cornerRadii,
       clipShape,
+      image.flipX === true,
+      image.flipY === true,
     );
   }
 
   const bitmap = image.opaqueRowBitmap;
+  const flipX = image.flipX === true;
+  const flipY = image.flipY === true;
   if (bitmap) {
-    return computeSimplePixelTextWrap(r1, imgRectMm, pixelRectMm, rgba, scaleX, scaleY, bitmap, cornerRadii, clipShape);
+    return computeSimplePixelTextWrap(
+      r1, imgRectMm, pixelRectMm, rgba, scaleX, scaleY, bitmap, cornerRadii, clipShape, flipX, flipY,
+    );
   }
 
-  return computeSimplePixelTextWrap(r1, imgRectMm, pixelRectMm, rgba, scaleX, scaleY, null, cornerRadii, clipShape);
+  return computeSimplePixelTextWrap(
+    r1, imgRectMm, pixelRectMm, rgba, scaleX, scaleY, null, cornerRadii, clipShape, flipX, flipY,
+  );
 }
 
 /**
@@ -294,6 +313,8 @@ function computeEllipseTextWrap(
   padLeft: number,
   cornerRadii: ResolvedCornerRadii | null | undefined = undefined,
   clipShape: 'ellipse' | null | undefined = undefined,
+  flipX: boolean = false,
+  flipY: boolean = false,
 ): TextWrapResult {
 
   const sampleTopMm = Math.max(imgMmRect.top, r1.top - padBottom);
@@ -367,7 +388,9 @@ function computeEllipseTextWrap(
     if (vertPad > 0 && dy > vertPad) continue;
 
     for (let x = 0; x < sw; x++) {
-      const alphaIndex = ((y + sy) * rgba.width + (x + sx)) * 4 + 3;
+      const srcY = flipY ? (rgba.height - 1 - (y + sy)) : (y + sy);
+      const srcX = flipX ? (rgba.width - 1 - (x + sx)) : (x + sx);
+      const alphaIndex = (srcY * rgba.width + srcX) * 4 + 3;
       if (rgba.data[alphaIndex] === 0) continue;
 
       const pixelMmX = (sx + x) / scaleX + pixelRectMm.left;
@@ -463,6 +486,8 @@ function computeSimplePixelTextWrap(
   bitmap: Uint8Array[] | null,
   cornerRadii: ResolvedCornerRadii | null | undefined = undefined,
   clipShape: 'ellipse' | null | undefined = undefined,
+  flipX: boolean = false,
+  flipY: boolean = false,
 ): TextWrapResult {
   const imgIntersectionStart = Math.max(r1.left, imgMmRect.left);
   const imgIntersectionEnd = Math.min(r1.right, imgMmRect.right);
@@ -501,7 +526,8 @@ function computeSimplePixelTextWrap(
     ? imgMmRect.bottom - Math.max(cornerRadii!.bl, cornerRadii!.br)
     : Infinity;
   for (let y = 0; y < sh; y++) {
-    const row = bitmap ? bitmap[sy + y] : null;
+    const srcY = flipY ? (rgba.height - 1 - (sy + y)) : (sy + y);
+    const row = bitmap ? bitmap[srcY] : null;
     if (bitmap && !row) continue;
     let rowCornerFilter = false;
     let pixelMmY = 0;
@@ -515,9 +541,10 @@ function computeSimplePixelTextWrap(
       rowCornerFilter = pixelMmY < cornerTopBandEnd || pixelMmY > cornerBottomBandStart;
     }
     for (let x = sx; x < endX; x++) {
+      const srcX = flipX ? (rgba.width - 1 - x) : x;
       const opaque = bitmap
-        ? (row![x >> 3] & (1 << (x & 7))) !== 0
-        : rgba.data[((y + sy) * rgba.width + x) * 4 + 3] > 0;
+        ? (row![srcX >> 3] & (1 << (srcX & 7))) !== 0
+        : rgba.data[(srcY * rgba.width + srcX) * 4 + 3] > 0;
       if (!opaque) continue;
       if (rowCornerFilter) {
         const pixelMmX = x / scaleX + pixelRectMm.left;
@@ -590,4 +617,281 @@ export function mergeTextWrapParts(parts: TextWrapParts[]): TextWrapParts[] {
     }
   }
   return merged;
+}
+
+/**
+ * 아핀 변환(이미지 반전·개별 회전 × 소유 프레임 상대 회전)이 포함된 이미지의
+ * 오버랩(`bounding-box` 및 `contour`)을 정직하게 계산하는 단일 관문.
+ *
+ * - `bounding-box` 또는 `rgbaData === null`: `T_img(displayRect)`를 `contentAbsRect`로
+ *   클리핑한 실제 볼록 다각형으로 스캔라인 교차 및 cover를 판정한다.
+ * - `contour` + `rgbaData`: `T_total = T_frameRel ∘ T_img`의 역변환으로 라인 밴드(패딩 포함)를
+ *   픽셀 공간에 사상한 뒤, 각 불투명 픽셀을 `S` 공간 클리핑(`contentAbsRect`, `ellipse`,
+ *   `cornerRadii`) 및 문단 공간 4방향 타원 패딩(`textWrapOffset`)으로 정밀 검증한다.
+ */
+export function computeTransformedImageTextWrap(
+  localBand: MmRect,
+  frameRel: AbsTransform,
+  paraOrigin: AbsTransformPoint | null,
+  img: ImageEngineRef,
+  padding: { top: number; right: number; bottom: number; left: number } | null = null,
+): TextWrapResult {
+  if (img.textWrapMode === 'none') {
+    return { direction: 'NONE', parts: [] };
+  }
+
+  const displayRect = img.displayRect;
+  if (!displayRect || displayRect.absWidth <= 0 || displayRect.absHeight <= 0) {
+    return { direction: 'NONE', parts: [] };
+  }
+
+  const imgTransform = buildImageContentTransform(displayRect, img.flipX, img.flipY, img.rotation);
+  const padTop = padding?.top ?? 0;
+  const padRight = padding?.right ?? 0;
+  const padBottom = padding?.bottom ?? 0;
+  const padLeft = padding?.left ?? 0;
+  const ox = paraOrigin?.x ?? 0;
+  const oy = paraOrigin?.y ?? 0;
+
+  const contentRect = img.contentAbsRect;
+  const clipMmRect = contentRect ? absRectToMmRect(contentRect) : null;
+  const hasEllipseClip = img.clipShape === 'ellipse' && clipMmRect !== null;
+  const contentCornerRadii = img.contentCornerRadii;
+  const hasCornerClip = !hasEllipseClip
+    && clipMmRect !== null
+    && contentCornerRadii !== undefined
+    && contentCornerRadii !== null
+    && hasNonZeroCornerRadius(contentCornerRadii);
+
+  const rgba = img.rgbaData;
+  if (img.textWrapMode !== 'contour' || !rgba) {
+    const imgQuadS = rectCornersTransform(imgTransform, displayRect);
+    const polyS = contentRect
+      ? clipConvexPolygonToRect(imgQuadS, contentRect)
+      : imgQuadS;
+    if (polyS.length < 3) {
+      return { direction: 'NONE', parts: [] };
+    }
+    const polyPara = polyS.map((pt) => {
+      const q = applyTransform(frameRel, pt.x, pt.y);
+      return paraOrigin ? { x: q.x - ox, y: q.y - oy } : q;
+    });
+
+    const band = quadScanlineBand(polyPara, localBand.top - padBottom, localBand.bottom + padTop);
+    if (!band) return { direction: 'NONE', parts: [] };
+    let x1 = Math.max(0, band.minX - padLeft - localBand.left);
+    let x2 = Math.min(localBand.width, band.maxX + padRight - localBand.left);
+    if (x2 <= x1) return { direction: 'NONE', parts: [] };
+
+    if (clipMmRect && (hasEllipseClip || hasCornerClip)) {
+      if (isTranslationOnly(frameRel)) {
+        const shiftedClip = {
+          left: clipMmRect.left + frameRel.e - ox,
+          right: clipMmRect.right + frameRel.e - ox,
+          top: clipMmRect.top + frameRel.f - oy,
+          bottom: clipMmRect.bottom + frameRel.f - oy,
+        };
+        const span = hasEllipseClip
+          ? computeEllipseOverlaySpanMm({
+              rect: shiftedClip,
+              pad: { top: padTop, right: padRight, bottom: padBottom, left: padLeft },
+              bandTop: localBand.top,
+              bandBottom: localBand.bottom,
+            })
+          : computeRoundedRectOverlaySpanMm({
+              rect: shiftedClip,
+              radii: contentCornerRadii!,
+              pad: { top: padTop, right: padRight, bottom: padBottom, left: padLeft },
+              bandTop: localBand.top,
+              bandBottom: localBand.bottom,
+            });
+        if (!span) return { direction: 'NONE', parts: [] };
+        x1 = Math.max(x1, span.minX - localBand.left);
+        x2 = Math.min(x2, span.maxX - localBand.left);
+      } else {
+        const invFrame = inverseTransform(frameRel);
+        const ySamples = [
+          localBand.top - padBottom,
+          localBand.top,
+          (localBand.top + localBand.bottom) * 0.5,
+          localBand.bottom,
+          localBand.bottom + padTop,
+        ];
+        const isInsideAtRx = (rx: number): boolean => {
+          const lx = localBand.left + rx;
+          for (const ly of ySamples) {
+            const sPt = applyTransform(invFrame, lx + ox, ly + oy);
+            if (hasEllipseClip
+              ? isPointInsideEllipseMm(sPt.x, sPt.y, clipMmRect)
+              : isPointInsideRoundedRectMm(sPt.x, sPt.y, clipMmRect, contentCornerRadii)) {
+              return true;
+            }
+          }
+          return false;
+        };
+        const steps = 32;
+        const stepSize = (x2 - x1) / steps;
+        let firstIdx = -1;
+        let lastIdx = -1;
+        for (let i = 0; i <= steps; i++) {
+          if (isInsideAtRx(x1 + i * stepSize)) {
+            if (firstIdx === -1) firstIdx = i;
+            lastIdx = i;
+          }
+        }
+        if (firstIdx === -1) return { direction: 'NONE', parts: [] };
+        let minIn = x1 + firstIdx * stepSize;
+        if (firstIdx > 0) {
+          let lo = x1 + (firstIdx - 1) * stepSize;
+          let hi = minIn;
+          for (let b = 0; b < 8; b++) {
+            const mid = (lo + hi) * 0.5;
+            if (isInsideAtRx(mid)) hi = mid; else lo = mid;
+          }
+          minIn = hi;
+        }
+        let maxIn = x1 + lastIdx * stepSize;
+        if (lastIdx < steps) {
+          let lo = maxIn;
+          let hi = x1 + (lastIdx + 1) * stepSize;
+          for (let b = 0; b < 8; b++) {
+            const mid = (lo + hi) * 0.5;
+            if (isInsideAtRx(mid)) lo = mid; else hi = mid;
+          }
+          maxIn = lo;
+        }
+        if (maxIn <= minIn) return { direction: 'NONE', parts: [] };
+        x1 = Math.max(x1, minIn - padLeft);
+        x2 = Math.min(x2, maxIn + padRight);
+      }
+    }
+
+    if (x2 <= x1) return { direction: 'NONE', parts: [] };
+    if (x1 <= 0 && x2 >= localBand.width) {
+      return { direction: 'COVERS', parts: [{ x1: 0, x2: localBand.width }] };
+    }
+    return { direction: 'PART', parts: [{ x1, x2 }] };
+  }
+
+  const scaleX = rgba.width / displayRect.absWidth;
+  const scaleY = rgba.height / displayRect.absHeight;
+  const totalTransform = composeTransform(frameRel, imgTransform);
+  const invTotal = inverseTransform(totalTransform);
+  const hasPad = padTop > 0 || padRight > 0 || padBottom > 0 || padLeft > 0;
+
+  const toPx = (lx: number, ly: number): AbsTransformPoint => {
+    const p = applyTransform(invTotal, lx + ox, ly + oy);
+    return { x: (p.x - displayRect.absLeft) * scaleX, y: (p.y - displayRect.absTop) * scaleY };
+  };
+  const corners = [
+    toPx(localBand.left - padRight, localBand.top - padBottom),
+    toPx(localBand.right + padLeft, localBand.top - padBottom),
+    toPx(localBand.right + padLeft, localBand.bottom + padTop),
+    toPx(localBand.left - padRight, localBand.bottom + padTop),
+  ];
+
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const c of corners) {
+    if (c.y < minY) minY = c.y;
+    if (c.y > maxY) maxY = c.y;
+  }
+
+  const bitmap = img.opaqueRowBitmap;
+  const yStart = Math.max(0, Math.floor(minY));
+  const yEnd = Math.min(rgba.height, Math.ceil(maxY));
+  const mmPerCol = Math.hypot(totalTransform.a / scaleX, totalTransform.c / scaleY);
+  const halfCol = mmPerCol * 0.5;
+  const lineXs: number[] = [];
+  const paddedParts: TextWrapParts[] = [];
+
+  for (let py = yStart; py < yEnd; py++) {
+    const band = quadScanlineBand(corners, py - 0.5, py + 0.5);
+    if (!band) continue;
+    const xStart = Math.max(0, Math.floor(band.minX));
+    const xEnd = Math.min(rgba.width, Math.ceil(band.maxX));
+    if (xEnd <= xStart) continue;
+
+    for (let px = xStart; px < xEnd; px++) {
+      const opaque = bitmap
+        ? ((bitmap[py]?.[px >> 3] ?? 0) & (1 << (px & 7))) !== 0
+        : rgba.data[(py * rgba.width + px) * 4 + 3] > 0;
+      if (!opaque) continue;
+
+      const ux = displayRect.absLeft + (px + 0.5) / scaleX;
+      const uy = displayRect.absTop + (py + 0.5) / scaleY;
+      const s = applyTransform(imgTransform, ux, uy);
+
+      if (clipMmRect) {
+        if (s.x < clipMmRect.left || s.x > clipMmRect.right || s.y < clipMmRect.top || s.y > clipMmRect.bottom) {
+          continue;
+        }
+        if (hasEllipseClip) {
+          if (!isPointInsideEllipseMm(s.x, s.y, clipMmRect)) continue;
+        } else if (hasCornerClip && !isPointInsideRoundedRectMm(s.x, s.y, clipMmRect, contentCornerRadii)) {
+          continue;
+        }
+      }
+
+      const p = applyTransform(frameRel, s.x, s.y);
+      const lx = p.x - ox;
+      const ly = p.y - oy;
+
+      if (!hasPad) {
+        if (ly < localBand.top || ly > localBand.bottom) continue;
+        lineXs.push(lx - localBand.left);
+      } else {
+        const dy = ly < localBand.top ? localBand.top - ly : ly > localBand.bottom ? ly - localBand.bottom : 0;
+        const vertPad = ly < localBand.top ? padBottom : padTop;
+        if (dy > 0 && (vertPad <= 0 || dy > vertPad)) continue;
+
+        const dx = lx < localBand.left ? localBand.left - lx : lx > localBand.right ? lx - localBand.right : 0;
+        const horizPad = lx < localBand.left ? padRight : padLeft;
+        if (dx > 0 && (horizPad <= 0 || dx > horizPad)) continue;
+
+        const ndx = horizPad > 0 ? dx / horizPad : 0;
+        const ndy = vertPad > 0 ? dy / vertPad : 0;
+        if (ndx * ndx + ndy * ndy > 1) continue;
+
+        const x1 = Math.max(0, lx - halfCol - localBand.left - padLeft);
+        const x2 = Math.min(localBand.width, lx + halfCol - localBand.left + padRight);
+        if (x2 > x1) {
+          paddedParts.push({ x1, x2 });
+        }
+      }
+    }
+  }
+
+  let parts: TextWrapParts[];
+  if (hasPad) {
+    if (paddedParts.length === 0) return { direction: 'NONE', parts: [] };
+    parts = mergeTextWrapParts(paddedParts);
+  } else {
+    if (lineXs.length === 0) return { direction: 'NONE', parts: [] };
+    const sorted = [...lineXs].sort((a, b) => a - b);
+    const rawParts: TextWrapParts[] = [];
+    let start = sorted[0];
+    let prev = sorted[0];
+    for (let i = 1; i < sorted.length; i++) {
+      if (sorted[i] - prev <= mmPerCol * 1.5) {
+        prev = sorted[i];
+      } else {
+        const x1 = Math.max(0, start - mmPerCol * 0.5);
+        const x2 = Math.min(localBand.width, prev + mmPerCol * 0.5);
+        if (x2 > x1) rawParts.push({ x1, x2 });
+        start = sorted[i];
+        prev = sorted[i];
+      }
+    }
+    const x1 = Math.max(0, start - mmPerCol * 0.5);
+    const x2 = Math.min(localBand.width, prev + mmPerCol * 0.5);
+    if (x2 > x1) rawParts.push({ x1, x2 });
+    if (rawParts.length === 0) return { direction: 'NONE', parts: [] };
+    parts = mergeTextWrapParts(rawParts);
+  }
+
+  if (parts.length === 1 && parts[0].x1 <= 0 && parts[0].x2 >= localBand.width) {
+    return { direction: 'COVERS', parts: [{ x1: 0, x2: localBand.width }] };
+  }
+  return { direction: 'PART', parts };
 }

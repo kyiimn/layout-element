@@ -2627,6 +2627,8 @@ export class FrameEngine {
         child.flipLayout(axis, childContainer, metricsById);
       } else if (child instanceof TextFrameEngine) {
         child.flipLayout(axis);
+      } else if (child instanceof ImageEngine) {
+        child.flipLayout(axis, childContainer.innerWidth, childContainer.innerHeight);
       }
     }
 
@@ -2781,6 +2783,9 @@ export class FrameEngine {
         objectFit: imgData.objectFit ?? 'cover',
         originalWidth: imgData.originalWidth,
         originalHeight: imgData.originalHeight,
+        ...(imgData.flipX ? { flipX: true } : {}),
+        ...(imgData.flipY ? { flipY: true } : {}),
+        ...(imgData.rotation !== undefined && imgData.rotation !== 0 ? { rotation: imgData.rotation } : {}),
       };
       imgEngine.id = imgData.id;
       imgEngine.zIndex = imgData.zIndex;
@@ -2809,6 +2814,9 @@ export class FrameEngine {
       objectFit: imgData.objectFit ?? 'cover',
       originalWidth: imgData.originalWidth,
       originalHeight: imgData.originalHeight,
+      ...(imgData.flipX ? { flipX: true } : {}),
+      ...(imgData.flipY ? { flipY: true } : {}),
+      ...(imgData.rotation !== undefined && imgData.rotation !== 0 ? { rotation: imgData.rotation } : {}),
     });
     newEngine.id = imgData.id;
     newEngine.zIndex = imgData.zIndex;

@@ -184,7 +184,7 @@ export interface FramePropertyChangeEventDetail {
  * `imagePropertyChange` 이벤트의 `property` 필드로 사용되며,
  * 어떤 속성이 변경되었는지 리스너에 알려준다.
  */
-export type ImagePropertyName = 'x' | 'y' | 'width' | 'height' | 'objectFit';
+export type ImagePropertyName = 'x' | 'y' | 'width' | 'height' | 'objectFit' | 'flipX' | 'flipY' | 'rotation';
 
 /**
  * 이미지 속성 변경 이벤트 상세 정보.
@@ -207,9 +207,9 @@ export interface ImagePropertyChangeEventDetail {
   /** 변경된 속성명 */
   property: ImagePropertyName;
   /** 변경 전 값 */
-  oldValue: number | ImageObjectFit | undefined;
+  oldValue: number | boolean | ImageObjectFit | undefined;
   /** 변경 후 값 */
-  newValue: number | ImageObjectFit | undefined;
+  newValue: number | boolean | ImageObjectFit | undefined;
   /**
    * 변경 원인.
    * - `'drag'`: 이미지 편집 모드 드래그 (x/y)

@@ -2,7 +2,7 @@ import { InheritStyle, ImageData, ImageObjectFit, TextWrapMode } from "@/types";
 import { LayoutFrameElement } from "./frame.element";
 import { genUUID, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay } from "@/utils";
 import { DEFAULT_IMAGE_DPI } from "@/constants";
-import { ImageEngine, toCssBorderRadiusMm } from "@/engine";
+import { ImageEngine, normalizeImageFlip, normalizeImageRotation, toCssBorderRadiusMm } from "@/engine";
 
 /**
  * URL 로더 함수 타입.
@@ -78,6 +78,9 @@ export class LayoutImageElement extends HTMLElement {
   private _originalWidth?: number;
   private _originalHeight?: number;
   private _objectFit: ImageObjectFit = 'cover';
+  private _flipX?: boolean;
+  private _flipY?: boolean;
+  private _rotation?: number;
 
   /**
    * 캐싱된 `HTMLImageElement`. `render()`가 호출될 때마다 `new Image()`를 만들고
@@ -512,8 +515,26 @@ export class LayoutImageElement extends HTMLElement {
       dh = Math.round(this.absHeight * ppm);
     }
 
+    const flipX = engine ? engine.flipX : this._flipX === true;
+    const flipY = engine ? engine.flipY : this._flipY === true;
+    const rotation = engine ? engine.rotation : (this._rotation ?? 0);
+    const hasRot = Math.abs(rotation) > 1e-9;
+
     try {
-      ctx.drawImage(img, 0, 0, img.naturalWidth, img.naturalHeight, dx, dy, dw, dh);
+      if (!flipX && !flipY && !hasRot) {
+        ctx.drawImage(img, 0, 0, img.naturalWidth, img.naturalHeight, dx, dy, dw, dh);
+      } else {
+        ctx.save();
+        ctx.translate(dx + dw / 2, dy + dh / 2);
+        if (hasRot) {
+          ctx.rotate((rotation * Math.PI) / 180);
+        }
+        if (flipX || flipY) {
+          ctx.scale(flipX ? -1 : 1, flipY ? -1 : 1);
+        }
+        ctx.drawImage(img, 0, 0, img.naturalWidth, img.naturalHeight, -dw / 2, -dh / 2, dw, dh);
+        ctx.restore();
+      }
     } catch (e) {
       this._dispatchRenderError('image-draw-failed', String(e));
     }
@@ -582,6 +603,9 @@ export class LayoutImageElement extends HTMLElement {
     this._originalWidth = data.originalWidth;
     this._originalHeight = data.originalHeight;
     this._objectFit = data.objectFit ?? 'cover';
+    this._flipX = normalizeImageFlip(data.flipX);
+    this._flipY = normalizeImageFlip(data.flipY);
+    this._rotation = normalizeImageRotation(data.rotation);
 
     if (urlChanged) {
       this._clearImageCache();
@@ -624,6 +648,9 @@ export class LayoutImageElement extends HTMLElement {
       objectFit: this._objectFit,
       originalWidth: this._originalWidth,
       originalHeight: this._originalHeight,
+      ...(this._flipX ? { flipX: true } : {}),
+      ...(this._flipY ? { flipY: true } : {}),
+      ...(this._rotation !== undefined && this._rotation !== 0 ? { rotation: this._rotation } : {}),
     };
     if (!this._engine) {
       this._engine = ImageEngine.create(engineData);
@@ -815,6 +842,45 @@ export class LayoutImageElement extends HTMLElement {
     return this._objectFit;
   }
 
+  set flipX(value: boolean | undefined) {
+    const next = normalizeImageFlip(value);
+    if (this._flipX === next) return;
+    this._flipX = next;
+    this._updateEngine();
+    this.render();
+    this.parentElement?.requestRerenderAffectedTextFrames();
+  }
+
+  get flipX(): boolean {
+    return this._flipX === true;
+  }
+
+  set flipY(value: boolean | undefined) {
+    const next = normalizeImageFlip(value);
+    if (this._flipY === next) return;
+    this._flipY = next;
+    this._updateEngine();
+    this.render();
+    this.parentElement?.requestRerenderAffectedTextFrames();
+  }
+
+  get flipY(): boolean {
+    return this._flipY === true;
+  }
+
+  set rotation(value: number | undefined) {
+    const next = normalizeImageRotation(value);
+    if (this._rotation === next) return;
+    this._rotation = next;
+    this._updateEngine();
+    this.render();
+    this.parentElement?.requestRerenderAffectedTextFrames();
+  }
+
+  get rotation(): number {
+    return this._rotation ?? 0;
+  }
+
   /**
    * AI 처리 중 상태를 반환한다.
    *
@@ -894,6 +960,9 @@ export class LayoutImageElement extends HTMLElement {
       originalWidth: this._originalWidth,
       originalHeight: this._originalHeight,
       objectFit: this._objectFit,
+      ...(this._flipX ? { flipX: true } : {}),
+      ...(this._flipY ? { flipY: true } : {}),
+      ...(this._rotation !== undefined && this._rotation !== 0 ? { rotation: this._rotation } : {}),
       type: this.type,
     };
   }

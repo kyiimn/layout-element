@@ -96,8 +96,8 @@ export function identityTransform(): AbsTransform {
  * ```
  */
 export function isTranslationOnly(t: AbsTransform, epsilon: number = 1e-9): boolean {
-  // `a > 0`는 180°(선형부 −I)를 병진 전용으로 오판하지 않게 한다 (리뷰 A-1).
-  return t.a > 0 && Math.abs(t.b) <= epsilon && Math.abs(t.c) <= epsilon;
+  // `a > 0 && d > 0`는 180°(선형부 −I)와 단독 반전(flipX/flipY)을 병진 전용으로 오판하지 않게 한다.
+  return t.a > 0 && t.d > 0 && Math.abs(t.b) <= epsilon && Math.abs(t.c) <= epsilon;
 }
 
 /**
@@ -319,6 +319,41 @@ export function effectiveRotationDeg(t: AbsTransform): number {
   const deg = (Math.atan2(t.b, t.a) * 180) / Math.PI;
   return deg >= 180 ? deg - 360 : deg;
 }
+
+/**
+ * 임의 각도(도)를 `[-180, 180)` 범위로 정규화한다. `-0` 및 부동소수 0 근사는 `0`으로 수렴한다.
+ *
+ * @param deg - 입력 각도 (도)
+ * @returns `[-180, 180)` 정규화 각도 (비유한수는 `0`)
+ */
+export function normalizeRotationDeg(deg: number): number {
+  if (!Number.isFinite(deg)) return 0;
+  const norm = (((deg + 180) % 360) + 360) % 360 - 180;
+  if (Math.abs(norm) <= 1e-9 || Object.is(norm, -0)) return 0;
+  if (norm >= 180 - 1e-9) return -180;
+  return norm;
+}
+
+/**
+ * 이미지 반전 플래그를 `omit-when-false` 규약으로 정규화한다.
+ *
+ * @param value - 입력 반전 플래그
+ * @returns `true`이면 `true`, 그 외 `undefined`
+ */
+export const normalizeImageFlip = (value: boolean | undefined): true | undefined =>
+  value === true ? true : undefined;
+
+/**
+ * 이미지 개별 회전 각도를 `omit-when-zero` + `[-180, 180)` 규약으로 정규화한다.
+ *
+ * @param value - 입력 각도 (도)
+ * @returns `0`/비유한수/`undefined`이면 `undefined`, 그 외 `[-180, 180)` 정규화 값
+ */
+export const normalizeImageRotation = (value: number | undefined): number | undefined => {
+  if (value === undefined || !Number.isFinite(value)) return undefined;
+  const norm = normalizeRotationDeg(value);
+  return norm !== 0 ? norm : undefined;
+};
 
 /**
  * S 공간 사각형(AbsRect)의 4 모서리를 P 공간 좌표로 변환한다.
@@ -581,4 +616,133 @@ export function anchorDelta(
   const b1 = applyTransform(rotationAboutCenterTransform(degrees, width / 2, height / 2), q1x, q1y);
 
   return { left: sLeft + b0.x - b1.x, top: sTop + b0.y - b1.y };
+}
+
+/**
+ * 이미지 콘텐츠 반전(`flipX`/`flipY`)과 개별 회전(`rotationDeg`)을 `displayRect` 중심
+ * 기준으로 합성하는 2×3 아핀 변환을 생성한다.
+ *
+ * 변환 순서: `Translate(cx, cy) ∘ R(θ) ∘ Scale(sx, sy) ∘ Translate(-cx, -cy)`
+ * (이미지 로컬 반전 후 회전 — CSS `rotate(θ) scale(sx, sy)` 및 PDF CTM과 동일 규약).
+ * `sx, sy ∈ {-1, +1}`이므로 선형부는 항상 직교(`M⁻¹ = Mᵀ`)하며 `inverseTransform`이
+ * 정확히 성립한다.
+ *
+ * @param displayRect - 이미지 기준 표시 영역 (mm)
+ * @param flipX - 좌우 반전 여부
+ * @param flipY - 상하 반전 여부
+ * @param rotationDeg - 이미지 개별 회전 각도 (도, 화면 y-down 시계 방향 +)
+ * @returns S 공간 아핀 변환. 무변환이면 `identityTransform()`
+ */
+export function buildImageContentTransform(
+  displayRect: AbsRect,
+  flipX?: boolean,
+  flipY?: boolean,
+  rotationDeg?: number,
+): AbsTransform {
+  const sx = flipX === true ? -1 : 1;
+  const sy = flipY === true ? -1 : 1;
+  const deg = rotationDeg !== undefined && Number.isFinite(rotationDeg) ? rotationDeg : 0;
+  const hasRot = Math.abs(deg) > 1e-9;
+
+  if (sx === 1 && sy === 1 && !hasRot) {
+    return identityTransform();
+  }
+
+  const cx = displayRect.absLeft + displayRect.absWidth / 2;
+  const cy = displayRect.absTop + displayRect.absHeight / 2;
+  const rad = (deg * Math.PI) / 180;
+  const cos = hasRot ? Math.cos(rad) : 1;
+  const sin = hasRot ? Math.sin(rad) : 0;
+
+  const a = sx * cos;
+  const b = sx * sin;
+  const c = -sy * sin;
+  const d = sy * cos;
+
+  return {
+    a,
+    b,
+    c,
+    d,
+    e: cx - (a * cx + c * cy),
+    f: cy - (b * cx + d * cy),
+  };
+}
+
+/**
+ * 볼록 다각형을 축 정렬 사각형(`rect`)으로 클리핑한다 (Sutherland-Hodgman).
+ *
+ * 회전된 이미지의 `displayRect` 쿼드를 소유 프레임의 `contentAbsRect`로
+ * 정직하게 잘라내어 보이는 실제 볼록 다각형을 산출할 때 사용한다.
+ *
+ * @param poly - 볼록 다각형 정점 배열 (mm)
+ * @param rect - 클리핑 경계 사각형 (mm)
+ * @returns 클리핑된 볼록 다각형 정점 배열 (교차 없으면 빈 배열)
+ */
+export function clipConvexPolygonToRect(
+  poly: readonly AbsTransformPoint[],
+  rect: AbsRect,
+): AbsTransformPoint[] {
+  if (poly.length === 0 || rect.absWidth <= 0 || rect.absHeight <= 0) return [];
+
+  const minX = rect.absLeft;
+  const maxX = rect.absLeft + rect.absWidth;
+  const minY = rect.absTop;
+  const maxY = rect.absTop + rect.absHeight;
+
+  const clipEdge = (
+    input: readonly AbsTransformPoint[],
+    inside: (p: AbsTransformPoint) => boolean,
+    intersect: (a: AbsTransformPoint, b: AbsTransformPoint) => AbsTransformPoint,
+  ): AbsTransformPoint[] => {
+    if (input.length === 0) return [];
+    const output: AbsTransformPoint[] = [];
+    for (let i = 0; i < input.length; i++) {
+      const curr = input[i];
+      const prev = input[(i + input.length - 1) % input.length];
+      const currIn = inside(curr);
+      const prevIn = inside(prev);
+      if (currIn) {
+        if (!prevIn) output.push(intersect(prev, curr));
+        output.push(curr);
+      } else if (prevIn) {
+        output.push(intersect(prev, curr));
+      }
+    }
+    return output;
+  };
+
+  let res = clipEdge(
+    poly,
+    (p) => p.x >= minX,
+    (a, b) => {
+      const t = (minX - a.x) / (b.x - a.x);
+      return { x: minX, y: a.y + t * (b.y - a.y) };
+    },
+  );
+  res = clipEdge(
+    res,
+    (p) => p.x <= maxX,
+    (a, b) => {
+      const t = (maxX - a.x) / (b.x - a.x);
+      return { x: maxX, y: a.y + t * (b.y - a.y) };
+    },
+  );
+  res = clipEdge(
+    res,
+    (p) => p.y >= minY,
+    (a, b) => {
+      const t = (minY - a.y) / (b.y - a.y);
+      return { x: a.x + t * (b.x - a.x), y: minY };
+    },
+  );
+  res = clipEdge(
+    res,
+    (p) => p.y <= maxY,
+    (a, b) => {
+      const t = (maxY - a.y) / (b.y - a.y);
+      return { x: a.x + t * (b.x - a.x), y: maxY };
+    },
+  );
+  return res;
 }

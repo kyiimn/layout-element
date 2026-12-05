@@ -158,4 +158,29 @@ export type ImageData = {
    * 기본값 `'cover'`.
    */
   objectFit?: ImageObjectFit;
+
+  /**
+   * 좌우 반전 여부 (`omit-when-false`).
+   *
+   * `displayRect` 중심을 기준으로 이미지를 수평 미러링한다.
+   * `false` 또는 생략 시 직렬화에서 생략된다.
+   */
+  flipX?: boolean;
+
+  /**
+   * 상하 반전 여부 (`omit-when-false`).
+   *
+   * `displayRect` 중심을 기준으로 이미지를 수직 미러링한다.
+   * `false` 또는 생략 시 직렬화에서 생략된다.
+   */
+  flipY?: boolean;
+
+  /**
+   * 이미지 콘텐츠 개별 회전 각도 (도, `[-180, 180)`, `omit-when-zero`).
+   *
+   * 소유 프레임의 `FrameData.rotation`과 독립적으로 프레임 내부 이미지 콘텐츠만
+   * `displayRect` 중심 기준으로 회전한다. 양의 각도는 화면(y-down) 시계 방향.
+   * `0` 또는 생략 시 직렬화에서 생략된다.
+   */
+  rotation?: number;
 }
