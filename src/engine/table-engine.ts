@@ -192,6 +192,20 @@ export class TableCellEngine {
   }
 
   /**
+   * 이 셀이 속한 테이블을 감싸는 프레임 엔진 (조상 프레임 체인 walk용).
+   *
+   * 셀 내부 프레임(`frameEngine`)의 `parent`는 이 `TableCellEngine`이므로,
+   * `parent instanceof FrameEngine`만으로는 조상 프레임 체인을 계속 올라갈 수
+   * 없다. 이 getter가 `TableEngine.parentFrame`(테이블을 포함하는 외부 프레임)을
+   * 노출해 순수 데이터 수준의 조상 순회가 끊기지 않게 한다.
+   *
+   * @returns 테이블을 포함하는 외부 `FrameEngine`. 테이블이 아직 구축되지 않았으면 `undefined`.
+   */
+  get parentFrame(): FrameEngine | undefined {
+    return this._tableEngine?.parentFrame;
+  }
+
+  /**
    * 프레임 엔진을 셀의 자식으로 추가한다. 기존 frameEngine이 있으면 교체한다.
    * 다른 부모에 속해 있던 프레임인 경우 reparent된다.
    */
