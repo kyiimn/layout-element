@@ -1,5 +1,6 @@
-import { Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_CONNECTOR, Z_INDEX_LOCKUP_BOX, Z_INDEX_BLEED_GUIDE, Z_INDEX_USER_GUIDE, Z_INDEX_SMART_GUIDE, BLEED_GUIDE_TRIM_BORDER, BLEED_GUIDE_BOX_BORDER, MARGIN_GUIDE_BORDER, PARKED_PAGE_ATTR } from "@/constants";
+import { Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_CONNECTOR, Z_INDEX_LOCKUP_BOX, Z_INDEX_BLEED_GUIDE, Z_INDEX_USER_GUIDE, Z_INDEX_SMART_GUIDE, Z_INDEX_TEXT_HIGHLIGHT, BLEED_GUIDE_TRIM_BORDER, BLEED_GUIDE_BOX_BORDER, MARGIN_GUIDE_BORDER, PARKED_PAGE_ATTR } from "@/constants";
 import { PageData, PageGuide, normalizePageGuides, ParagraphStyle, TextStyle, FrameData, Font, CMYKColorSet, StoryData } from "@/types";
+import type { TextHighlightItem } from "@/types";
 import type { ActiveSmartGuide } from "@/edit/snap-engine";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutTextFrameElement } from "./text-frame.element";
@@ -12,15 +13,24 @@ import { EditManager } from "@/edit/edit-manager";
 import type { EditManagerHost } from "@/edit/edit-manager-host";
 import { PageEngine, FrameEngine, DocumentEngine, applyTransform } from "@/engine";
 import { collectStoryFrameIds } from "@/engine";
-import type { FontLoaderEngine, ColorRegistryEngine, ParsedFont, GridCalculatorEngine } from "@/engine";
+import type { FontLoaderEngine, ColorRegistryEngine, ParsedFont, GridCalculatorEngine, AbsTransform } from "@/engine";
 import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
 import { flushThreadRelayout, syncThreadtextFramesToDom, hasUnsyncedThreadtextFrames, type StoryRelayoutContext } from "@/utils/thread-relayout-coordinator";
 import { releaseThreadFrames } from "@/utils/release-thread-frames";
 import { arrowPoints } from "@/utils/thread-connector";
 import { measurePpm } from "@/utils/measure-ppm";
-import { genUUID } from "@/utils";
+import { genUUID, transformMmRectCorners } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
+
+/** 찾기/바꾸기 일반 매치 하이라이트 채우기 (반투명 노란 계열). */
+const TEXT_HIGHLIGHT_FIND_FILL = "rgba(250, 204, 21, 0.32)";
+/** 찾기/바꾸기 활성 매치 하이라이트 채우기 (반투명 주황 계열). */
+const TEXT_HIGHLIGHT_ACTIVE_FILL = "rgba(251, 146, 60, 0.48)";
+
+const isIdentityAbsTransform = (t: AbsTransform | undefined): boolean =>
+  t === undefined ||
+  (t.a === 1 && t.b === 0 && t.c === 0 && t.d === 1 && t.e === 0 && t.f === 0);
 
 /**
  * `FontLoader` 싱글톤을 `FontLoaderEngine` 인터페이스로 래핑하는 어댑터.
@@ -202,6 +212,9 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
 
   /** 스마트 가이드 스냅 선 오버레이 (페이지 로컬 SVG, pointer-events: none). */
   private _smartGuideLayerEl: SVGSVGElement | null = null;
+
+  /** 찾기/바꾸기 텍스트 하이라이트 오버레이 (페이지 로컬 SVG, pointer-events: none). */
+  private _textHighlightLayerEl: SVGSVGElement | null = null;
 
   /**
    * 페이지 구조 변경 플래그 — 문서 `layout()`의 페이지 루프 게이트가 소비한다.
@@ -2213,13 +2226,82 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     svg.replaceChildren(frag);
   }
 
-  private _ensureOverlaySvgLayer(kind: 'user' | 'smart'): SVGSVGElement {
-    const existing = kind === 'user' ? this._userGuideLayerEl : this._smartGuideLayerEl;
+  /**
+   * 찾기/바꾸기 텍스트 하이라이트 오버레이를 갱신한다.
+   *
+   * `null` 또는 빈 배열이면 레이어를 제거한다. 레이어는 최초 비-빈 설정 시에만
+   * 생성되며(휘발성 — `extractData`/직렬화/`data`와 무관), mm viewBox 좌표로
+   * 렌더링한다(스마트 가이드와 동일 규약). 항목별 rect는 소유 회전 컨텍스트로
+   * 코너 변환해 축정렬이면 `<rect>`, 그렇지 않으면 `<polygon>`으로 그린다.
+   */
+  set textHighlights(items: readonly TextHighlightItem[] | null) {
+    const list = items ?? [];
+    if (list.length === 0 || this._width <= 0 || this._height <= 0) {
+      if (this._textHighlightLayerEl) {
+        this._textHighlightLayerEl.remove();
+        this._textHighlightLayerEl = null;
+      }
+      return;
+    }
+
+    const svg = this._ensureOverlaySvgLayer("highlight");
+    svg.setAttribute("viewBox", `0 0 ${this._width} ${this._height}`);
+    svg.setAttribute("preserveAspectRatio", "none");
+
+    const ns = "http://www.w3.org/2000/svg";
+    const frag = document.createDocumentFragment();
+
+    for (const item of list) {
+      const fill =
+        item.kind === "find-active" ? TEXT_HIGHLIGHT_ACTIVE_FILL : TEXT_HIGHLIGHT_FIND_FILL;
+      const axisAligned = isIdentityAbsTransform(item.absTransform);
+
+      for (const rect of item.rects) {
+        const el = document.createElementNS(ns, axisAligned ? "rect" : "polygon");
+        el.setAttribute("data-kind", item.kind);
+        el.setAttribute("fill", fill);
+        if (axisAligned) {
+          el.setAttribute("x", String(rect.left));
+          el.setAttribute("y", String(rect.top));
+          el.setAttribute("width", String(rect.width));
+          el.setAttribute("height", String(rect.height));
+        } else {
+          const points = transformMmRectCorners(rect, item.absTransform)
+            .map(([x, y]) => `${x},${y}`)
+            .join(" ");
+          el.setAttribute("points", points);
+        }
+        frag.appendChild(el);
+      }
+    }
+
+    svg.replaceChildren(frag);
+  }
+
+  private _ensureOverlaySvgLayer(kind: 'user' | 'smart' | 'highlight'): SVGSVGElement {
+    const existing =
+      kind === 'user'
+        ? this._userGuideLayerEl
+        : kind === 'smart'
+          ? this._smartGuideLayerEl
+          : this._textHighlightLayerEl;
     if (existing !== null && existing.isConnected) {
       return existing;
     }
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.setAttribute(kind === 'user' ? 'data-user-guides' : 'data-smart-guides', 'true');
+    const dataAttr =
+      kind === 'user'
+        ? 'data-user-guides'
+        : kind === 'smart'
+          ? 'data-smart-guides'
+          : 'data-text-highlights';
+    const zIndex =
+      kind === 'user'
+        ? Z_INDEX_USER_GUIDE
+        : kind === 'smart'
+          ? Z_INDEX_SMART_GUIDE
+          : Z_INDEX_TEXT_HIGHLIGHT;
+    svg.setAttribute(dataAttr, 'true');
     svg.setAttribute('aria-hidden', 'true');
     svg.setAttribute('width', '100%');
     svg.setAttribute('height', '100%');
@@ -2231,12 +2313,13 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
       'height: 100%',
       'overflow: visible',
       'pointer-events: none',
-      `z-index: ${kind === 'user' ? Z_INDEX_USER_GUIDE : Z_INDEX_SMART_GUIDE}`,
+      `z-index: ${zIndex}`,
       'display: block',
     ].join(';');
     this._shadowRoot.appendChild(svg);
     if (kind === 'user') this._userGuideLayerEl = svg;
-    else this._smartGuideLayerEl = svg;
+    else if (kind === 'smart') this._smartGuideLayerEl = svg;
+    else this._textHighlightLayerEl = svg;
     return svg;
   }
 

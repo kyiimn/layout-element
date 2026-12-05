@@ -236,6 +236,9 @@ export const Z_INDEX_USER_GUIDE = 99986;
 /** 예약: 스마트 가이드 스냅 선 오버레이 (페이지 로컬, 드래그 중 가시성 확보) z-index */
 export const Z_INDEX_SMART_GUIDE = 99987;
 
+/** 예약: 찾기/바꾸기 텍스트 하이라이트 오버레이 (페이지 로컬, 사용자 가이드·스마트 가이드 아래) z-index */
+export const Z_INDEX_TEXT_HIGHLIGHT = 99985;
+
 /** 예약: 타입 라벨 (type-label) z-index */
 export const Z_INDEX_TYPE_LABEL = 99998;
 
