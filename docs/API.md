@@ -4644,3 +4644,85 @@ manager.distributeSelectedLayouts('center-y', { reference: 'key-object', keyObje
 
 이벤트: `alignChange` · `alignKeyObjectChange` (`EDITING_EVENTS.md` §21).
 검증: `src/engine/align-distribute.test.ts` · `src/edit/align-integration.test.ts`.
+
+---
+
+## 찾기/바꾸기 API
+
+문서 전체 문자열 검색·치환의 엔진 프리미티브다. 순수·DOM-free 모듈 `src/edit/find-replace.ts`가
+단일 소스이며, 호스트 오케스트레이션(세션·훅·다이얼로그·단축키)은 `@publix/layout-editor`가 소유한다.
+오프셋 공간·검색 제외 규칙·치환 합성·하이라이트 오버레이 계약은 `EDITING_TEXT.md` §16이 소유한다.
+
+### 엔진 프리미티브 (`src/edit/find-replace.ts`)
+
+| 함수 | 설명 |
+|---|---|
+| `findTextMatchesInContent(content, options)` | content 1건(문자열 또는 `(string \| TextInlineData)[]`)에 검색 조건을 적용해 `ContentTextMatch[]`를 반환 (변수 런 교차 매치 제외) |
+| `replaceTextInRange(content, paragraphs, plainBefore, start, end, replacement)` | `[start, end)` 범위를 순수 치환한 `{ content, paragraphs }` 반환 (`deleteTextFromInline` → `insertTextIntoInline` → `spliceParagraphBlocks`, 원본 불변) |
+| `collectDocumentTextMatches(documentEngine, options)` | 문서 전체를 결정적 순서(페이지 → 프레임 → 오프셋 오름차순)로 검색해 `DocumentTextMatch[]` 반환 (스레드 스토리는 1회 검색 후 커버리지 귀속) |
+| `buildTextHighlightItems(documentEngine, matches, { activeIndex? })` | 매치를 `TextHighlightItem[]`로 변환 (`getSelectionRects`로 rect 산출, 빈 rect 매치 제외) |
+
+### 데이터 타입
+
+```ts
+type FindTextOptions = {
+  query: string;        // 빈 문자열이면 결과 없음
+  matchCase?: boolean;  // 기본 false
+  wholeWord?: boolean;  // 기본 false (워드 경계 + CJK 음절 인접 제외)
+};
+
+/** content plain 공간(변수 해석됨)의 매치. 반개구간 [start, end). */
+type ContentTextMatch = {
+  start: number;
+  end: number;
+};
+
+/** 문서 단위 매치 — 오프셋은 소속 프레임의 model plain 공간(스레드=스토리 절대). */
+type DocumentTextMatch = {
+  pageId: string;
+  frameId: string;      // 매치를 표시하는 커버링 프레임 엔진 id
+  storyId?: string;     // 스레드 소속 시, 단일 프레임이면 undefined
+  start: number;
+  end: number;
+  text: string;         // 매치 원문 (컨텍스트/표시용)
+};
+
+/** 텍스트 하이라이트 오버레이 항목 (휘발성 — 직렬화 무관). */
+type TextHighlightItem = {
+  frameId: string;
+  kind: 'find' | 'find-active' | 'spell';  // 'spell'은 철자교정 후속 확장 슬롯
+  rects: MmRect[];                          // getSelectionRects 출력 (S 공간 skeleton mm)
+  absTransform?: AbsTransform;              // 소유 회전 컨텍스트 (undefined면 축정렬)
+};
+```
+
+### 스레드 커버리지 (`src/edit/thread-coverage.ts`)
+
+| 함수 | 설명 |
+|---|---|
+| `threadtextFrameCoverageFromEngine(pe)` | 프레임 문단 엔진의 story 절대 커버리지 `{ start, end } \| null` 반환. 커버리지 공식(`contentFrom`~`overflowContentFrom`/`totalChars`)의 저수준 단일 소스 (DOM-free). 비스레드/빈 구간이면 `null` |
+
+`find-replace.ts`는 엔진을 이미 보유하므로 id 역직렬화 없이 이 함수를 직접 소비한다. 스레드 스토리는 head 프레임 `textContent`를 1회 검색하고, 각 매치를 커버리지 교차 프레임에 귀속한다(오버셋 매치는 마지막 커버 프레임).
+
+### 좌표 변환 (`src/utils/mm-rect-transform.ts`)
+
+| 함수 | 설명 |
+|---|---|
+| `transformMmRectCorners(rect, transform)` | `MmRect`의 4코너를 S 공간(skeleton mm)에서 P 공간(페이지, 회전+이동)으로 변환해 `[좌상, 우상, 우하, 좌하]` `[number, number][]` 반환. `transform`이 `undefined`/항등이면 축정렬 fast-path |
+
+`getSelectionRects`는 회전 미적용 S 공간을 반환하므로, 페이지 하이라이트 오버레이는 이 함수로 소유 `absTransform`을 적용해 P 공간 코너를 얻는다.
+
+### 요소 속성
+
+| 속성 | 영속 | 설명 |
+|---|---|---|
+| `textHighlights` | ✗ (휘발성) | `LayoutPageElement` 페이지-로컬 SVG 오버레이(`[data-text-highlights]`)를 갱신한다. `null`/빈 배열이면 레이어 제거. `extractData`/직렬화/`data` 경로에 진입하지 않으며, 축정렬 rect는 `<rect>`, 회전 rect는 `transformMmRectCorners`로 `<polygon>` 렌더 |
+
+### 상수
+
+```ts
+// packages/layout-element/src/constants/defaults.ts
+export const Z_INDEX_TEXT_HIGHLIGHT = 99985; // 찾기/바꾸기 텍스트 하이라이트 오버레이 (페이지-로컬, pointer-events: none)
+```
+
+검증: `src/edit/find-replace.test.ts` · `src/utils/mm-rect-transform.test.ts`. 상세 계약: `EDITING_TEXT.md` §16.

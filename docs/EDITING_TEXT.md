@@ -3101,7 +3101,119 @@ InDesign *Next Style* 대응 — `NamedStyleDefinition.nextStyle`이 지정된 �
 
 ---
 
-## 16. 연관 문서
+## 16. 찾기/바꾸기 (Find & Replace)
+
+> 작성 기준: `src/edit/find-replace.ts`(순수·DOM-free), `src/edit/thread-coverage.ts`, `src/utils/mm-rect-transform.ts`, `src/types/edit/text-highlight.type.ts`, `src/components/layout/page.element.ts`
+>
+> 이 섹션은 문서 전체 문자열 검색·치환의 **엔진 프리미티브**, 오프셋 공간, 검색 제외 규칙, 스레드 귀속, 치환 합성, 휘발성 하이라이트 오버레이 계약을 기술한다. 호스트 오케스트레이션(세션·훅·다이얼로그·단축키)은 `@publix/layout-editor`(`hooks/use-find-replace.ts`, `components/dialog/find-replace-dialog.tsx`, `docs/FEATURES.md`)가 소유한다.
+
+### 16.1 오프셋 공간 (Offset Space)
+
+검색·치환·하이라이트는 모두 **`TextFrameEngine.textContent`의 평문(plain) 오프셋 공간**에서 동작한다. 이 공간은 변수 런이 **표시값으로 해석된** 상태이며, 스레드 교차 선택 커버리지(`threadFrameCoverage`)·`getSelectionRects`·`plainText`가 공유하는 것과 **동일한 공간**이다. 좌표·오프셋 계산은 새 공간을 정의하지 않고 이 단일 공간을 그대로 소비한다.
+
+- 단일 프레임: `textContent` 평문 인덱스가 곧 모델 plain 오프셋이다(`contentFrom === 0`).
+- 스레드 프레임: 매치 오프셋은 **스토리 절대 오프셋**(head 프레임 `textContent` = 전 스토리 plain)이며, 각 프레임의 `contentFrom`이 프레임-로컬 시작 오프셋이다.
+- `\n`(문단 블록 구분자)과 제거되지 않은 공백을 포함한다. `textContent`가 배열(`(string | TextInlineData)[]`)이면 `plainText`로 평문을 얻고(`run-map.ts` `inlineToPlain`), 문자열 인덱싱(`textContent[i] === '\n'`)은 사용하지 않는다(§3.4 plainText 규약).
+- 매치는 반개구간 `[start, end)`로 표현한다(`end - start === query.length`).
+
+### 16.2 엔진 프리미티브 (`src/edit/find-replace.ts`)
+
+| 함수 | 역할 |
+|------|------|
+| `findTextMatchesInContent(content, options)` | content 1건(문자열 또는 인라인 배열)에 대해 검색 조건을 적용해 `ContentTextMatch[]`를 반환한다. |
+| `replaceTextInRange(content, paragraphs, plainBefore, start, end, replacement)` | `[start, end)` 범위를 순수 치환한 `{ content, paragraphs }`를 반환한다(원본 불변). |
+| `collectDocumentTextMatches(documentEngine, options)` | 문서 전체를 결정적 순서로 검색해 `DocumentTextMatch[]`를 반환한다(스레드 스토리는 1회 검색 후 커버리지 귀속). |
+| `buildTextHighlightItems(documentEngine, matches, { activeIndex? })` | 매치를 `TextHighlightItem[]`로 변환한다(`getSelectionRects`로 rect 산출, 빈 rect 매치 제외). |
+
+### 16.3 검색 옵션 (`FindTextOptions`)
+
+```ts
+type FindTextOptions = {
+  query: string;        // 빈 문자열이면 결과 없음
+  matchCase?: boolean;  // 기본 false (InDesign 기본 동일)
+  wholeWord?: boolean;  // 기본 false
+};
+```
+
+- **대소문자 구분**: `matchCase`가 `false`면 양쪽을 소문자로 정규화해 비교한다.
+- **전체 단어**: `wholeWord`가 `true`면 매치 양단 인접 글자가 워드 글자(영문·숫자·조인터, `isWordChar` 재사용)이거나 CJK 음절(한글·한자·가나)이면 단어 경계가 아니므로 제외한다(InDesign 유사 동작). 새 경계 정의를 만들지 않고 `src/constants/line-break.ts`의 분류를 재사용한다.
+- **범위 밖**: 정규식(GREP)·서식 검색은 지원하지 않는다.
+
+### 16.4 매치 수집과 순서
+
+`findTextMatchesInContent`는 비중복 전진 스캔으로 매치를 모은다(`indexOf` 결과로 전진, 겹치지 않음). 문자열 content는 변수 고려 없이, 배열 content는 런 맵(`inlineToPlain().runMap`)으로 변수 런 교차 여부를 판정한다.
+
+`collectDocumentTextMatches`의 결과 순서는 **페이지(`DocumentEngine.pageEngines`) 순서 → 페이지 내 `collectVisibleTextFrameEngines` 순서 → 오프셋 오름차순**으로 결정적이다. 각 `DocumentTextMatch`는 `pageId`, `frameId`(매치를 표시하는 커버링 프레임 엔진 id), `storyId`(스레드 소속 시), `start`/`end`(프레임 model plain 공간 — 스레드는 스토리 절대), `text`(표시용 원문)를 담는다.
+
+### 16.5 검색 제외 규칙
+
+아래 매치는 검색 결과에서 제외한다(스레드·단일 공통):
+
+- **변수 런 교차**: 매치가 변수(`variable`) 런과 반개구간으로 교차하면 제외한다(`start < entry.end && end > entry.start`). 경계에만 접촉(`end === variableStart` 또는 `start === variableEnd`)은 교차가 아니므로 포함한다.
+- **숨김 프레임**: `visible === false`인 프레임(자신 또는 조상)은 제외한다 — 단일 프레임은 수집 단계에서, 스레드는 귀속 시점에 제외한다.
+- **미오버라이드 투영 마스터 프레임**: `isMasterProjected`인 프레임(자신 또는 조상)은 제외한다(`MASTER_PAGE.md` 3단계 생명주기).
+- **잠김 프레임**: `lock === true`인 프레임(자신 또는 조상)은 제외한다.
+- **스레드 중복 검색 방지**: 스레드에 속한 프레임 id는 단일(비스레드) 순회에서 건너뛴다 — 스토리는 체인당 1회만 검색한다.
+
+### 16.6 스레드 커버리지 귀속 (`threadtextFrameCoverageFromEngine`)
+
+`threadtextFrameCoverageFromEngine(pe)`는 프레임 문단 엔진의 story 절대 커버리지 `{ start, end } | null`을 반환하는 **저수준 단일 소스**다. 커버리지 공식(`contentFrom` ~ `overflowContentFrom`/`totalChars`)의 유일한 정의이며, `edit-manager-introspect.ts`에서 추출되어 DOM-free를 유지한다(`threadtextFrameCoverage`(id 기반)와 `thread-selection.ts`의 엔진-보유 경로도 이 함수로 위임).
+
+- `start = pe.contentFrom`, `end = pe.overflowContentFrom >= 0 ? pe.overflowContentFrom : pe.totalChars`.
+- `end > start`가 아니면(비스레드/빈 구간) `null`.
+- `find-replace.ts`는 엔진을 이미 손에 들고 있으므로 id 역직렬화(`querySelector` + `findEngineById`) 없이 이 오버로드를 직접 소비한다.
+
+스레드 스토리는 head 프레임의 `textContent`를 1회 읽어 검색하고, 각 매치를 **커버리지와 교차하는 프레임**에 귀속한다(`m.start < cov.end && m.end > cov.start`). 커버리지를 모두 벗어난 오버셋 매치는 **마지막 커버 프레임**에 귀속한다. 귀속 프레임이 투영/잠김이면 그 매치는 제외된다.
+
+### 16.7 치환 합성 (`replaceTextInRange`)
+
+치환은 순수하게 **삭제 선행 → 삽입 → 문단 블록 동기화** 순서로 합성한다. 순서가 오프셋 안전을 보장한다.
+
+1. `deleteTextFromInline(content, start, end - start)`
+2. `insertTextIntoInline(afterDelete, start, replacement)`
+3. `spliceParagraphBlocks(paragraphs, plainBefore, start, end - start, replacement)`
+
+- **삽입 스타일**: 미지정(경계 런 스타일 상속 — 타이핑과 동일 의미론).
+- **문단 경계**: 매치가 `\n`을 포함하면 병합, 치환어가 `\n`을 포함하면 분할을 `spliceParagraphBlocks`가 반영한다.
+- **변수 플래그 보존**: 런 조작을 거쳐도 `TextInlineData.variable` 플래그는 보존되며, 직렬화(`extractData`) 단계에서 placeholder가 재정규화(re-canonicalize)된다.
+- 원본 `content`/`paragraphs`는 변경하지 않고 새 값을 반환한다.
+
+### 16.8 하이라이트 오버레이 (`buildTextHighlightItems` / `LayoutPageElement.textHighlights`)
+
+`buildTextHighlightItems`는 각 매치의 `frameId`를 `findEngineById`로 해석해 `TextFrameEngine`이 아니면 건너뛴다. rect는 `engine.getSelectionRects(match.start - engine.contentFrom, match.end - engine.contentFrom)`로 산출하며, 두 오프셋 공간(단일=0, 스레드=스토리 절대)을 프레임-로컬로 정규화한다. rect가 비면(오버셋 등) 그 매치의 아이템을 만들지 않는다. `activeIndex`의 매치는 `kind: 'find-active'`, 나머지는 `'find'`다.
+
+```ts
+type TextHighlightItem = {
+  frameId: string;
+  kind: 'find' | 'find-active' | 'spell';  // 'spell'은 철자교정 후속 확장 슬롯
+  rects: MmRect[];                          // getSelectionRects 출력 (S 공간 skeleton mm)
+  absTransform?: AbsTransform;              // 소유 회전 컨텍스트 (undefined면 축정렬)
+};
+```
+
+`LayoutPageElement.textHighlights` setter는 **휘발성** 페이지-로컬 SVG 오버레이(`[data-text-highlights]`)를 갱신한다.
+
+- **휘발성 불변식**: 오버레이는 `extractData`/`DocumentData`/직렬화/`data` 경로에 **절대 진입하지 않는다**. 페이지 오버레이 소비 전용 상태다.
+- **z-index**: `Z_INDEX_TEXT_HIGHLIGHT = 99985`(페이지-로컬 예약 밴드, `RULES.md#z-index`), `pointer-events: none`이라 히트테스트를 가로채지 않는다.
+- **좌표**: mm `viewBox`(스마트 가이드와 동일 규약). 항목별 rect는 소유 회전 컨텍스트로 코너 변환해 **축정렬이면 `<rect>`, 회전이면 `<polygon>`**으로 그린다(§16.9).
+- **항목 단위 스타일**: `kind`에 따라 `find`/`find-active` 채움색을 달리한다.
+- **확장 슬롯**: `kind: 'spell'`은 철자교정(spell-check) 후속 기능을 위한 예약 슬롯이다. 타입·채움 스타일만 정의되어 있으며, 후속 기능이 동일 오버레이 파이프라인을 재사용한다.
+
+### 16.9 좌표 변환 (`transformMmRectCorners`)
+
+`getSelectionRects`는 지면 절대 **S 공간(skeleton mm, 회전 미적용)**을 반환하므로, 페이지 레벨 오버레이는 소유 회전 컨텍스트(`absTransform`)로 **P(페이지) 공간**으로 변환해야 한다. `transformMmRectCorners(rect, transform)`는 그 코너 변환의 단일 소스이며 철자교정 등 후속 기능이 동일하게 소비한다.
+
+- 4코너를 `[좌상, 우상, 우하, 좌하]` 순서로 반환한다(`rectCornersTransform` 쿼드 규약과 동일).
+- `transform`이 `undefined`이거나 항등(`{a:1,b:0,c:0,d:1,e:0,f:0}`)이면 축정렬 fast-path로 원본 코너를 그대로 반환한다. 순수 병진(`e`/`f` ≠ 0)은 fast-path가 아니며, 180° 회전(선형부 `-I`)은 항등으로 오판되지 않는다.
+- 변환 수학은 `applyTransform`(`@/engine/affine-transform`)을 재사용한다(S→P 점 변환의 기존 단일 소스).
+
+### 16.10 호스트 통합 요약
+
+엔진 프리미티브는 순수·DOM-free이므로 호스트가 오케스트레이션을 소유한다. `@publix/layout-editor`의 `find-replace-session.ts`는 **콘텐츠 타깃 단위 그룹핑**(스레드=storyId, 단일=frameId)과 **역방향 오프셋 순수 연쇄 합성**으로 그룹당 1회 커밋·1 Undo 스텝을 실현하고, 커밋 후 **항상 재검색**해 스테일 오프셋을 폐기한다. 세부 계약은 `docs/FEATURES.md`와 `hooks/use-find-replace.ts`가 소유한다.
+
+---
+
+## 17. 연관 문서
 
 - `docs/TEXT_ENGINE.md` — `TextFrameEngine`의 렌더링 파이프라인과 텍스트 래핑 상세 설명
 - `AGENTS.md` — 프로젝트 전체 아키텍처 개요
