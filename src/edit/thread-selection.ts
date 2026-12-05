@@ -20,7 +20,8 @@
 
 import { TextFrameEngine } from "@/engine/text-frame-engine";
 import type { DocumentEngine, MmRect } from "@/engine";
-import { threadtextFrameCoverageFromEngine, findStoryByTextFrameId } from "./edit-manager-introspect";
+import { threadtextFrameCoverageFromEngine } from "./thread-coverage";
+import { findStoryByTextFrameId } from "./edit-manager-introspect";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 
 /**
