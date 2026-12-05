@@ -1184,7 +1184,7 @@ Headless(`pdf-gen` 등)에서는 `layout()` 명시적 호출이 필요하다. DO
 
 | # | 요구 |
 |---|---|
-| R1 | 프레임만 회전 (`FrameData.rotation`). 문단/이미지/테이블 개별 회전 불가 |
+| R1 | 프레임 회전은 `FrameData.rotation`만 (문단/테이블 개별 회전 불가). **이미지 콘텐츠 개별 회전은 독립 메커니즘(`ImageData.rotation`)이며 § 25에서 다룬다** |
 | R2 | 회전 원점 = 프레임 border-box 중심 |
 | R3 | 자식은 부모 중심 둘레 **공전** + 자전. 유효 각도 = 체인 합(Σθ) |
 | R4 | 오버랩 평가는 회전된 모양 기준 (쿼드) |
@@ -2456,3 +2456,84 @@ bleed는 **레이아웃 좌표를 바꾸지 않는다.** 페이지 루트는 tri
 4. `opacity >= 1`인 프레임에 `ExtGState` 오퍼레이터를 방출 금지 (무투명 PDF byte-identical 유지).
 
 검증: `packages/layout-element/src/engine/frame-opacity.test.ts` · `apps/pdf-gen/src/document-pdf/frame-opacity.test.ts`.
+
+---
+
+## 25. 이미지 콘텐츠 반전·개별 회전 (Image Content Transform — 엔진 계약)
+
+> **통합 기록**: 본 섹션은 `docs/IMAGE_TRANSFORM_DESIGN.md`(이미지 좌우/상하 반전 `flipX`/`flipY` 및 프레임 독립 개별 회전 `rotation` 설계·작업 분할)를 구현·검증 완료 후 흡수 통합한 것이다(2026-12-06). 설계 원문의 작업 단위(WU-1~8)는 구현 완료로 소멸하며, 아래 계약이 영속 사양이다. pdf-gen 출력 계약은 §25.6, 편집기 UI 계약은 `@publix/layout-editor` `docs/IMAGE_STYLE_EDITING.md`에 있다.
+
+### 25.1 핵심 원칙
+
+1. **단일 소스 — 엔진 우선 & DOM·오버랩·PDF 패리티**: `buildImageContentTransform`(`src/engine/affine-transform.ts`)이 이미지 콘텐츠 아핀 변환의 유일한 수학 정의다. `<canvas>` 렌더(`LayoutImageElement._drawImage`), 오버랩 판정(`overlap-engine.ts`/`paragraph-overlap.ts`), PDF 출력(`apps/pdf-gen`)은 모두 이 정의를 소비한다.
+2. **직렬화 Byte-Identity (`omit-when-*`)**: `flipX`/`flipY`는 `false`/`undefined`일 때, `rotation`은 `0`/`undefined`/비유한수일 때 직렬화(`extractData`)·해시(`overlayHashKey`)·PDF 연산자에서 **완전 생략**한다. 기존 반전/회전 미사용 문서의 JSON·오버랩·PDF 바이트는 1바이트도 변하지 않는다.
+3. **근사·중복 구현 금지**: `rgbaData` 픽셀 버퍼를 반전/회전으로 재샘플링하지 않는다 — 항상 원본 무변환 픽셀을 유지하고, 모든 기하·오버랩·렌더는 $T_{img}$로 정직하게 사상한다. `paragraph-overlap.ts` `rotatedPixelTextWrap`의 `textWrapOffset` 수평 근사를 제거하고 4방향 타원 패딩을 변환 공간에서 정직 계산한다.
+4. **프레임 회전과 완전 독립**: `ImageData.rotation`(이미지 콘텐츠 개별 회전)은 `FrameData.rotation`(프레임 회전, §13)과 무관한 독립 메커니즘이다. 프레임 회전은 `FrameEngine.absTransformS`, 이미지 개별 회전은 `ImageEngine` 콘텐츠 변환이 각각 담당하며 합성 순서가 명확히 분리된다.
+
+### 25.2 수학 모델 ($T_{img}$)
+
+- `ImageEngine.displayRect`는 반전·회전 **적용 전** 기준 사각형 `(dx, dy, dw, dh)`(S 공간). 반전·회전은 항상 `displayRect`의 기하 중심 $(cx, cy)$ 기준:
+  $$cx = absLeft + \frac{absWidth}{2}, \qquad cy = absTop + \frac{absHeight}{2}$$
+- $s_x = flipX ? -1 : 1$, $s_y = flipY ? -1 : 1$. 이미지 로컬 반전을 먼저, 그 위에 개별 회전 $\theta_{img}$:
+  $$T_{img} = Translate(cx, cy) \circ R(\theta_{img}) \circ Scale(s_x, s_y) \circ Translate(-cx, -cy)$$
+- 행렬 성분(`x' = a x + c y + e`, `y' = b x + d y + f`), $M = R(\theta_{img}) \cdot diag(s_x, s_y)$:
+  $$a = s_x \cos\theta, \quad b = s_x \sin\theta, \quad c = -s_y \sin\theta, \quad d = s_y \cos\theta$$
+  $$e = cx - (a\,cx + c\,cy), \quad f = cy - (b\,cx + d\,cy)$$
+- **직교성(Orthogonality)**: $s_x, s_y \in \{-1,+1\}$이므로 $M^T M = I$가 항상 성립($\det(M) = s_x s_y = \pm 1$). 기존 `inverseTransform(t)`($M^{-1} = M^T$)가 반전 포함 $T_{img}$ 및 합성 $T_{total} = T_{frameRel} \circ T_{img}$에 대해서도 **나눗셈 없이 100% 정확한 역변환**을 제공한다.
+- **`isTranslationOnly(t)` 강화**: 기존 `a > 0 && |b| ≤ ε && |c| ≤ ε`는 `flipY` 단독 반전(`a=1, d=-1`)을 병진 전용으로 오판할 위험이 있다. **`t.d > 0`를 추가**해 `a > 0 && d > 0 && |b| ≤ ε && |c| ≤ ε`로 강화한다(회전 전용 행렬은 `a === d`이므로 기존 회전 동작과 100% 동일, `flipY` 단독 반전을 안전 구분). 180° 방어는 §13의 `a > 0` 게이트와 동일 취지다.
+- **신규 순수 함수 `clipConvexPolygonToRect(poly, rect)`**: Sutherland-Hodgman으로 임의 볼록 사각형(회전된 `displayRect` 쿼드)을 축 정렬 사각형(`contentAbsRect`)으로 클리핑한다. `bounding-box` 모드에서 이미지 개별 회전 시 근사 AABB가 아닌 실제 보이는 클리핑 다각형을 계산하는 데 사용한다.
+
+### 25.3 데이터 타입·엔진 계약
+
+| 대상 | 변경 |
+| --- | --- |
+| `ImageData` | `flipX?: boolean`(omit-when-false) · `flipY?: boolean`(omit-when-false) · `rotation?: number`(도, `[-180, 180)`, omit-when-zero) |
+| `ImageEngineData` / `ImageEngineRef` | 위 3필드 추가(ref는 `overlayHashKey`·`paragraph-overlap` 소비용) |
+| `ImagePropertyName` | `'x'\|'y'\|'width'\|'height'\|'objectFit'\|'flipX'\|'flipY'\|'rotation'` |
+| `LayoutImageProps`(React) | `flipX?`·`flipY?`·`rotation?` prop 전달 |
+
+- 정규화 헬퍼(모듈 내부): `normalizeImageFlip(v)` → `v === true ? true : undefined`; `normalizeImageRotation(v)` → 비유한수/0이면 `undefined`, 그 외 `normalizeRotationDeg(v)`(`[-180, 180)`, `-0` 방지). 생성자·`set data`에서 `_data` 저장 시 적용.
+- Getter/Setter: `get flipX()`/`get flipY()`(`_data.flipX === true`), `set flipX/flipY(v: boolean | undefined)`, `get rotation()`(`_data.rotation ?? 0`), `set rotation(v)`. 변경 시 `_dirty = true`(기존 `objectFit`/`x`/`y` setter 계약과 동일). `displayRect`는 변환 전 기준 rect이므로 `_displayRectDirty`는 건드리지 않는다(변환 캐시만 무효화).
+- `get contentTransform(): AbsTransform` → `buildImageContentTransform(this.displayRect, this._data.flipX, this._data.flipY, this._data.rotation)`.
+- `get extractData()`: 기본값(`false`/`false`/`0`)일 때 키 자체를 방출하지 않아 기존 문서와 **byte-identical**.
+- `flipLayout(axis, containerWidth, containerHeight)`: `horizontal`/`both` → `flipX` 토글 + `objectFit === 'none'`이면 x 대칭 이동(`containerWidth - (x ?? 0) - (width ?? originalWidth ?? 0)`); `vertical`/`both` → `flipY` 토글 + y 대칭 이동. **단축 반전 시 `rotation = -rotation`**(거울 반전 시 각도 부호 반전).
+- `FrameEngine._buildImageEngine`이 `imgData.flipX/flipY/rotation`을 `imgEngine.data`/`ImageEngine.create`에 전달하고, `FrameEngine.flipLayout` 자식 순회에 `else if (child instanceof ImageEngine) { child.flipLayout(axis, childContainer.innerWidth, childContainer.innerHeight); }` 분기를 추가한다.
+
+### 25.4 DOM Canvas (`LayoutImageElement._drawImage`)
+
+- Private 필드 `_flipX?`/`_flipY?`/`_rotation?`, `data` setter에서 동기화. Property getter/setter(`flipX`/`flipY`/`rotation`)는 `_updateEngine()` + `render()` + `requestRerenderAffectedTextFrames()` 호출.
+- 변환이 전혀 없으면 기존 `ctx.drawImage(img, 0, 0, nw, nh, dx, dy, dw, dh)` 그대로. 변환이 있으면:
+  ```ts
+  ctx.translate(dx + dw / 2, dy + dh / 2);
+  ctx.rotate((rotation * Math.PI) / 180);          // |rotation| > ε일 때
+  ctx.scale(flipX ? -1 : 1, flipY ? -1 : 1);        // flipX || flipY일 때
+  ctx.drawImage(img, 0, 0, nw, nh, -dw / 2, -dh / 2, dw, dh);
+  ```
+- `_rawData()`는 `flipX`/`flipY`/`rotation`을 omit-when-*로 방출.
+
+### 25.5 오버랩 판정
+
+합성 변환 관문: `T_img = buildImageContentTransform(displayRect, flipX, flipY, rotation)`, `T_frameRel = relativeTransform(paraTransform, el.absTransformS)`, `T_total = composeTransform(T_frameRel, T_img)`.
+
+1. **Fast-path 1 — 무회전·무반전**: `isTranslationOnly(T_frameRel)` AND `!flipX && !flipY && |imgRotation| ≤ ε` → 기존 `img.computeTextWrap(lineRectMm)` 경로 100% 그대로(**byte-identical**).
+2. **Fast-path 2 — 반전만** (`isTranslationOnly(T_frameRel)` AND `(flipX || flipY)` AND `|imgRotation| ≤ ε`): `displayRect`/`contentAbsRect` 기하 AABB는 불변(`bounding-box` 동일). `contour`는 `computeSimplePixelTextWrap`/`computeEllipseTextWrap`에 `flipX`/`flipY`를 전달해 픽셀 인덱스만 대칭 매핑(`srcPx = flipX ? rgba.width - 1 - px : px`, `srcPy = flipY ? rgba.height - 1 - py : py`) — `opaqueRowBitmap`도 동일 O(1) 조회. 4방향 타원 패딩·`cornerRadii`·`clipShape:'ellipse'` 필터가 추가 근사 없이 정확히 동작한다.
+3. **일반 변환 경로 — 개별 회전(`|imgRotation| > ε`) 또는 프레임 상대 회전(`!isTranslationOnly(T_frameRel)`)**:
+   - `textWrapMode === 'bounding-box'`(`transformedBoundingBoxTextWrap`): `displayRect` 4모서리에 `T_img` 적용 → S 공간 쿼드 → `contentAbsRect` 있으면 `clipConvexPolygonToRect(quad, contentAbsRect)`로 실제 보이는 다각형 $P_S$ → 각 꼭짓점에 `T_frameRel` 적용 → 문단 로컬 $P_{para}$ → 패딩(`textWrapOffset`)은 문단 로컬 좌표계에서 라인 밴드 교차 전 확장(또는 다각형 스캔라인 + `padLeft`/`padRight`)으로 정직하게 x-구간 산출.
+   - `textWrapMode === 'contour'`(`transformedPixelTextWrap`, 구 `rotatedPixelTextWrap` 리팩터): `rgbaData` 없으면 bounding-box 폴백. `invTotal = inverseTransform(T_total)`로 패딩 확장 rect의 4모서리를 원본 픽셀 좌표로 역변환해 스캔 범위 결정. 각 불투명 픽셀에 대해 (1) 원본 S 좌표 → (2) `T_img` 적용 → (3) **S 공간 클리핑 검증**(`contentAbsRect`/`ellipse`/`rounded-rect`) → (4) `T_frameRel` 적용 후 문단 로컬 타원 패딩 검증. 기존 `displayRect` 공간 클램프를 S 공간 검증으로 교체해 이미지 자체 회전 시 프레임 경계 클리핑 어긋남을 100% 해결한다.
+- **`overlayHashKey` 무효화**: 이미지 블록에서 `flipKey = (flipX ? ",fx:1" : "") + (flipY ? ",fy:1" : "")`, `imgRotKey = |rotation| > ε ? ",ir:" + rotation.toFixed(6) : ""`을 해시 말미에 추가. 기본값이면 빈 문자열 → 기존 해시 **byte-identical**.
+
+### 25.6 PDF 출력 패리티 (`apps/pdf-gen`)
+
+- `render-pdf.ts`(`drawImageItems`) → `overlayImageOnPdf`의 `image`에 `flipX`/`flipY`/`rotation` 전달(omit-when-*). `overlay-image.ts`(`ImageDisplay`)와 `image-to-pdf-snippet.ts`(`SnippetInput`)에 3필드 추가.
+- `imageToPdfSnippet`: `page.pushOperators(pushGraphicsState())` 직후, `dValue`/`drawPage` **이전**에 CTM 삽입 — `translate(cxPt, cyPt)` → `rotateDegrees(-θ)` → `scale(sx, sy)` → `translate(-cxPt, -cyPt)`(snippet y-up pt, `cxPt = imageXPt + imageWidthPt/2`, `cyPt = pageHeightPt - (imageYPt + imageHeightPt/2)`). 벡터 클리핑 패스 `dValue`와 이미지 Form XObject `drawPage`가 동시에 반전·회전되고, 프레임 경계 클리핑·`clipBorderRadius`·`clipShape:'ellipse'`·프레임 `rotation`은 바깥(`overlayImageOnPdf`)에서 그대로 유지된다.
+- 변환이 전혀 없으면(`!hasFlipX && !hasFlipY && !hasRot`) 연산자 미방출 → 기존 PDF 스니펫 **byte-identical**.
+
+### 25.7 DO NOT
+
+1. `rgbaData`를 반전/회전으로 재샘플링 금지 — 픽셀은 원본 유지, 변환은 행렬로.
+2. 기본값(`false`/`false`/`0`) 문서에 `flipX`/`flipY`/`rotation` 키·연산자 유입 금지(byte-identity).
+3. `isTranslationOnly`를 `d > 0` 조건 없이 `flipY` 단독 반전을 병진 전용으로 오판하는 회귀 금지.
+4. 이미지 개별 회전(`ImageData.rotation`)과 프레임 회전(`FrameData.rotation`)을 합성 순서 없이 혼용 금지.
+5. `textWrapOffset` 수평 근사를 재도입하지 않는다 — 4방향 타원 패딩은 변환 공간에서 정직 계산.
+
+검증: `packages/layout-element/src/engine/affine-transform.test.ts`(직교 역변환·180°·flipY 단독·다각형 클립) · `packages/layout-element/src/engine/image-transform-overlap.test.ts`(비대칭 `flipX`/`flipY`/`rotation=45°/90°`, contour/bounding-box/none, 4방향 패딩, 프레임 회전 조합, `overlayHashKey` 무효화, 미변환 byte-identity) · `apps/pdf-gen/src/document-pdf/image-transform-print.test.ts`(cm 회전/반전 연산자 존재·미변환 byte-identity).
