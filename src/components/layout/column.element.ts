@@ -1,5 +1,6 @@
 import { LayoutTextFrameElement } from "./text-frame.element";
 import { ColorRegistry } from "@/resource";
+import { VARIABLE_GUIDE_BG_COLOR, VARIABLE_GUIDE_BORDER_COLOR } from "@/constants/defaults";
 import type { TextLineData, TextPartData } from "@/types/layout/text/text-line.type";
 import type { TextInlineStyle } from "@/types/style/text-inline-style.type";
 
@@ -458,6 +459,58 @@ export class LayoutColumnElement extends HTMLElement {
   }
 
   /**
+   * 동적 텍스트 변수 토큰 가이드를 DOM `div[data-var-key]`로 렌더링한다.
+   * `visibleGuide`가 false이면 기존 가이드 요소를 모두 제거한다.
+   */
+  private _renderVariableRects(partEl: HTMLDivElement, part: TextPartData, visibleGuide: boolean): void {
+    const rects = visibleGuide ? part.variableRects : undefined;
+    if (!rects || rects.length === 0) {
+      for (const el of Array.from(partEl.querySelectorAll(':scope > div[data-var-key]'))) {
+        el.remove();
+      }
+      return;
+    }
+
+    const existingByKey = new Map<string, HTMLDivElement>();
+    for (const el of Array.from(partEl.children)) {
+      if (el instanceof HTMLDivElement && el.dataset.varKey !== undefined) {
+        existingByKey.set(el.dataset.varKey, el);
+      }
+    }
+
+    const usedKeys = new Set<string>();
+    for (const rect of rects) {
+      const key = `${rect.kind}|${rect.x}|${rect.y}|${rect.width}|${rect.height}`;
+      usedKeys.add(key);
+      let varEl = existingByKey.get(key);
+      if (!varEl) {
+        varEl = document.createElement('div');
+        varEl.dataset.varKey = key;
+        varEl.style.position = 'absolute';
+        varEl.style.pointerEvents = 'none';
+        varEl.style.backgroundColor = VARIABLE_GUIDE_BG_COLOR;
+        varEl.style.borderBottom = `1px dashed ${VARIABLE_GUIDE_BORDER_COLOR}`;
+        varEl.style.boxSizing = 'border-box';
+        partEl.appendChild(varEl);
+      }
+      const needLeft = `${rect.x}mm`;
+      const needTop = `${rect.y}mm`;
+      const needWidth = `${rect.width}mm`;
+      const needHeight = `${rect.height}mm`;
+      if (varEl.style.left !== needLeft) varEl.style.left = needLeft;
+      if (varEl.style.top !== needTop) varEl.style.top = needTop;
+      if (varEl.style.width !== needWidth) varEl.style.width = needWidth;
+      if (varEl.style.height !== needHeight) varEl.style.height = needHeight;
+    }
+
+    for (const el of Array.from(partEl.querySelectorAll(':scope > div[data-var-key]'))) {
+      if (el instanceof HTMLDivElement && el.dataset.varKey !== undefined && !usedKeys.has(el.dataset.varKey)) {
+        el.remove();
+      }
+    }
+  }
+
+  /**
    * 탭 span에 편집 모드 전용 점선 가이드를 적용한다.
    *
    * 갭 시작점은 같은 파트에서 탭 **앞쪽**에 위치한 마지막 span의 우측 끝
@@ -708,6 +761,9 @@ export class LayoutColumnElement extends HTMLElement {
 
     const lines = this.model.columnContents[this._index] || [];
     const colStyle = this.model.genColumnStyle(this._index);
+    const pageEl = (this.parentElement as unknown as { _findPageElement?: () => { visibleGuide?: boolean } | null } | null)
+      ?._findPageElement?.() ?? (this.closest('x-layout-page') as { visibleGuide?: boolean } | null);
+    const visibleGuide = pageEl?.visibleGuide ?? true;
 
     const { renderedOffset, sourceOffset } = this._computePerfSourceOffsets();
 
@@ -939,6 +995,7 @@ export class LayoutColumnElement extends HTMLElement {
         }
 
         this._renderDecorationRects(partEl, part);
+        this._renderVariableRects(partEl, part, visibleGuide);
 
         if (isLast && line.endOfBlock !== true) {
           const afterLeading: string[] = isFirst ? original.slice(leadingSpaces) : original;

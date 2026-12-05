@@ -69,6 +69,8 @@ import {
   TextLineData,
   TextListMarkerData,
   TextDecorationRect,
+  TextVariableKind,
+  TextVariableRect,
   TextWrapParts,
   TextFrameData,
   TextFrameColumnRule,
@@ -281,6 +283,7 @@ export class TextFrameEngine {
   private _textContent: string | (string | TextInlineData)[] = "";
   private _rawTextContent: string | (string | TextInlineData)[] = "";
   private _variableContext: PageVariableContext | undefined = undefined;
+  private _hasVariableRects: boolean = false;
 
   private _textStyle: TextStyle = {};
   private _paragraphStyle: ParagraphStyle = {};
@@ -2348,6 +2351,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     this._computeCharOffsets();
     this._computePerLineHeights();
     this._computeDecorations();
+    this._computeVariableRects();
 
     this._captureThreadTail();
 
@@ -2449,6 +2453,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
     this._computePerLineHeights();
     this._computeDecorations();
+    this._computeVariableRects();
   }
 
   /**
@@ -2846,6 +2851,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     this._computeCharOffsets();
     this._computePerLineHeights();
     this._computeDecorations();
+    this._computeVariableRects();
 
     this._captureThreadTail();
 
@@ -3109,6 +3115,175 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
         for (let pi = 0; pi < line.parts.length; pi++) {
           const part = line.parts[pi];
           if (part) part.decorationRects = undefined;
+        }
+      }
+    }
+  }
+
+  /** 배치 결과에 동적 변수 토큰 rect가 하나 이상 존재하는지 여부. */
+  get hasVariableRects(): boolean {
+    return this._hasVariableRects;
+  }
+
+  /**
+   * 동적 텍스트 변수 토큰 구간 rect를 산출해 `TextPartData.variableRects`를 채운다.
+   *
+   * 가이드 표시(`visibleGuide === true`) 시 일반 텍스트와 구분해 시각 표시를 그릴 때
+   * 소비한다. 변수 런이 없으면 즉시 클리어 후 반환한다.
+   */
+  private _computeVariableRects(): void {
+    let hasAnyVar = false;
+    for (let b = 0; b < this._contents.length; b++) {
+      const runs = this._contents[b];
+      for (let r = 0; r < runs.length; r++) {
+        if (runs[r]?.variable !== undefined) {
+          hasAnyVar = true;
+          break;
+        }
+      }
+      if (hasAnyVar) break;
+    }
+
+    if (!hasAnyVar) {
+      if (this._hasVariableRects) {
+        this._clearAllVariableRects();
+        this._hasVariableRects = false;
+      }
+      return;
+    }
+
+    const startPos = this._contentFrom > 0 ? this._plainOffsetToContentsPos(this._contentFrom) : null;
+    let blockIdx = startPos?.blockIdx ?? 0;
+    let runIdx = startPos?.runIdx ?? 0;
+    let charIdx = startPos?.charIdx ?? 0;
+
+    const nextVar = (): TextVariableKind | undefined => {
+      while (blockIdx < this._contents.length) {
+        const runs = this._contents[blockIdx];
+        if (runIdx >= runs.length) {
+          blockIdx++;
+          runIdx = 0;
+          charIdx = 0;
+          continue;
+        }
+        const run = runs[runIdx];
+        if (charIdx >= run.content.length) {
+          runIdx++;
+          charIdx = 0;
+          continue;
+        }
+        const v = run.variable;
+        charIdx++;
+        return v;
+      }
+      return undefined;
+    };
+
+    const baseFontSizeMm = this.effectiveTextStyle.fontSize!;
+    let anyRects = false;
+
+    for (let c = 0; c < this._columnContents.length; c++) {
+      const column = this._columnContents[c];
+      for (let li = 0; li < column.length; li++) {
+        const line = column[li];
+        if (!line) continue;
+        const lineMaxFs = line.maxFontSize ?? baseFontSizeMm;
+
+        for (let pi = 0; pi < line.parts.length; pi++) {
+          const part = line.parts[pi];
+          if (!part || part.content.length === 0) {
+            if (part) part.variableRects = undefined;
+            continue;
+          }
+
+          let partHasVar = false;
+          const partVars: (TextVariableKind | undefined)[] = new Array(part.content.length);
+          for (let j = 0; j < part.content.length; j++) {
+            const v = nextVar();
+            partVars[j] = v;
+            if (v !== undefined) partHasVar = true;
+          }
+
+          if (!partHasVar) {
+            part.variableRects = undefined;
+            continue;
+          }
+
+          const { stripStart, stripEnd } = this._computeStripRange(part, line, pi);
+          if (stripEnd <= stripStart) {
+            part.variableRects = undefined;
+            continue;
+          }
+
+          const rects: TextVariableRect[] = [];
+          let activeKind: TextVariableKind | undefined = undefined;
+          let startMm = 0;
+          let endMm = 0;
+          let maxCharFs = 0;
+
+          const flush = (): void => {
+            if (activeKind === undefined) return;
+            const width = endMm - startMm;
+            if (width > 0) {
+              rects.push({
+                kind: activeKind,
+                x: startMm,
+                y: Math.max(0, lineMaxFs - maxCharFs),
+                width,
+                height: maxCharFs,
+              });
+            }
+            activeKind = undefined;
+          };
+
+          for (let i = stripStart; i < stripEnd; i++) {
+            const char = part.content[i]!;
+            const v = partVars[i];
+            if (v === undefined || char === RIGHT_INDENT_TAB_CHAR || char === '\t') {
+              flush();
+              continue;
+            }
+            const inlineStyle = part.inlineStyles?.[i];
+            const fs = inlineStyle?.fontSize ?? baseFontSizeMm;
+            const charStartMm = this._charOffsetMmAt(part, i - stripStart, stripStart);
+            const charEndMm = charStartMm + this._charSwidthAt(part, i, inlineStyle);
+
+            if (activeKind === v) {
+              endMm = charEndMm;
+              if (fs > maxCharFs) maxCharFs = fs;
+            } else {
+              flush();
+              activeKind = v;
+              startMm = charStartMm;
+              endMm = charEndMm;
+              maxCharFs = fs;
+            }
+          }
+          flush();
+
+          if (rects.length > 0) {
+            part.variableRects = rects;
+            anyRects = true;
+          } else {
+            part.variableRects = undefined;
+          }
+        }
+      }
+    }
+
+    this._hasVariableRects = anyRects;
+  }
+
+  /** 모든 파트의 `variableRects`를 `undefined`로 클리어한다. */
+  private _clearAllVariableRects(): void {
+    for (let c = 0; c < this._columnContents.length; c++) {
+      const column = this._columnContents[c];
+      for (let li = 0; li < column.length; li++) {
+        const line = column[li];
+        if (!line) continue;
+        for (let pi = 0; pi < line.parts.length; pi++) {
+          const part = line.parts[pi];
+          if (part) part.variableRects = undefined;
         }
       }
     }

@@ -2106,6 +2106,12 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
     });
     this._renderMarginGuide();
     this._renderUserGuides();
+    for (const tf of this.querySelectorAll('x-layout-text-frame')) {
+      const tfEl = tf as { model?: { hasVariableRects?: boolean }; render?: () => void };
+      if (tfEl.model?.hasVariableRects) {
+        tfEl.render?.();
+      }
+    }
   }
 
   /** 사용자 가이드선 목록 (페이지 trim (0, 0) 기준 mm). */

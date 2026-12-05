@@ -16,7 +16,7 @@
 import { RIGHT_INDENT_TAB_CHAR } from "@/constants";
 import { computeStripRange, firstNonEmpty } from "./paragraph-text-utils";
 import { lineSpaceAfterMm } from "./style-resolver";
-import type { TextInlineStyle, TextLineData } from "@/types";
+import type { TextInlineStyle, TextLineData, TextVariableKind } from "@/types";
 import type { TextFrameEngine } from "./text-frame-engine";
 
 /**
@@ -74,6 +74,17 @@ export type DrawCommand =
       heightMm: number;
       /** 색상 이름 (페인트 시점에 ColorRegistry가 hex로 해석 — bake 금지) */
       colorName: string;
+    }
+  | {
+      kind: 'variable';
+      /** 변수 토큰 종류 */
+      varKind: TextVariableKind;
+      /** 문단 프레임 로컬 기준 좌측 x (mm) */
+      xMm: number;
+      /** 문단 프레임 로컬 기준 상단 y (mm) */
+      yMm: number;
+      widthMm: number;
+      heightMm: number;
     };
 
 /**
@@ -84,6 +95,8 @@ export type TextFrameDrawList = {
   chars: Extract<DrawCommand, { kind: 'char' }>[];
   /** 장식선 명령 (underline/breakline) */
   decos: Extract<DrawCommand, { kind: 'deco' }>[];
+  /** 동적 텍스트 변수 토큰 가이드 명령 (visibleGuide=true일 때만 페인트) */
+  variables?: Extract<DrawCommand, { kind: 'variable' }>[];
   /**
    * 라인 단위 명령 경계 (⑧ 레버 2 — drawList diff 캐시의 재사용 인덱스).
    * 재래핑(라인 파문) 프레임의 라인 중 대다수(실측 99.2%)는 내용 불변 —
@@ -108,6 +121,9 @@ export type LineSpan = {
   /** decos 배열 내 시작/끝 (end 배타) */
   decoStart: number;
   decoEnd: number;
+  /** variables 배열 내 시작/끝 (end 배타) */
+  varStart?: number;
+  varEnd?: number;
   /** 라인 상단 절대 mm (라인 소속 판정 — cumulativeTop 변화 감지) */
   lineTopMm: number;
   /** 이 스팬이 산출된 라인 데이터 (동등 판정 소스 — live 참조) */
@@ -233,6 +249,19 @@ function lineEquals(
         }
       }
     }
+    if (a.variableRects === undefined !== (b.variableRects === undefined)) return false;
+    if (a.variableRects && b.variableRects) {
+      if (a.variableRects !== b.variableRects) {
+        if (a.variableRects.length !== b.variableRects.length) return false;
+        for (let j = 0; j < a.variableRects.length; j++) {
+          const va = a.variableRects[j];
+          const vb = b.variableRects[j];
+          if (va === vb) continue;
+          if (va?.kind !== vb?.kind || va?.x !== vb?.x || va?.y !== vb?.y
+            || va?.width !== vb?.width || va?.height !== vb?.height) return false;
+        }
+      }
+    }
   }
   return true;
 }
@@ -261,6 +290,7 @@ export function buildTextFrameDrawList(
 ): TextFrameDrawList {
   const chars: TextFrameDrawList['chars'] = [];
   const decos: TextFrameDrawList['decos'] = [];
+  const variables: NonNullable<TextFrameDrawList['variables']> = [];
   const lineSpans: NonNullable<TextFrameDrawList['lineSpans']> = [];
   const columnContents = engine.columnContents;
   const columnWidths = engine.columnWidths;
@@ -322,23 +352,30 @@ export function buildTextFrameDrawList(
         // 라인 내용 불변 — 명령 객체 공유 (slice 복사, 객체 할당 없음)
         const reuseStart = chars.length;
         const reuseDecoStart = decos.length;
+        const reuseVarStart = variables.length;
         for (let ci = prevSpan.start; ci < prevSpan.end; ci++) {
           chars.push(previous!.chars[ci]);
         }
         for (let di = prevSpan.decoStart; di < prevSpan.decoEnd; di++) {
           decos.push(previous!.decos[di]);
         }
+        if (previous?.variables && prevSpan.varStart !== undefined && prevSpan.varEnd !== undefined) {
+          for (let vi = prevSpan.varStart; vi < prevSpan.varEnd; vi++) {
+            variables.push(previous.variables[vi]);
+          }
+        }
         // 스팬 경계는 **새 chars/decos 배열의 인덱스**로 기록한다 — 이전
         // 배열의 인덱스(prevSpan.start/end)를 재기록하면 재구성 라인 수 차이로
         // 이후 스팬의 [start, end)가 어긋나 paint slice가 다른 라인의 명령을
         // 그리는 **라인 겹침**이 발생한다 (실측: Shift+Tab 후 6컬럼 문단의
         // 라인 438 중 193 명령↔라인 데이터 어긋남).
-        lineSpans.push({ colIdx, lineIdx: li, start: reuseStart, end: chars.length, decoStart: reuseDecoStart, decoEnd: decos.length, lineTopMm, lineData });
+        lineSpans.push({ colIdx, lineIdx: li, start: reuseStart, end: chars.length, decoStart: reuseDecoStart, decoEnd: decos.length, varStart: reuseVarStart, varEnd: variables.length, lineTopMm, lineData });
         cumulativeTopMm += sb + lineH + sa;
         continue;
       }
       const spanCharsStart = chars.length;
       const spanDecosStart = decos.length;
+      const spanVarsStart = variables.length;
 
       if (lineData.firstOfBlock === true && lineData.listMarker !== undefined) {
         const marker = lineData.listMarker;
@@ -433,13 +470,23 @@ export function buildTextFrameDrawList(
             colorName: firstNonEmpty(deco.colorName, ''),
           });
         }
+        for (const varRect of part.variableRects ?? []) {
+          variables.push({
+            kind: 'variable',
+            varKind: varRect.kind,
+            xMm: colLeftMm + decoStartMm + varRect.x,
+            yMm: lineTopMm + varRect.y,
+            widthMm: varRect.width,
+            heightMm: varRect.height,
+          });
+        }
         decoStartMm += part.width;
       }
 
-      lineSpans.push({ colIdx, lineIdx: li, start: spanCharsStart, end: chars.length, decoStart: spanDecosStart, decoEnd: decos.length, lineTopMm, lineData });
+      lineSpans.push({ colIdx, lineIdx: li, start: spanCharsStart, end: chars.length, decoStart: spanDecosStart, decoEnd: decos.length, varStart: spanVarsStart, varEnd: variables.length, lineTopMm, lineData });
       cumulativeTopMm += sb + lineH + sa;
     }
   }
 
-  return { chars, decos, lineSpans };
+  return variables.length > 0 ? { chars, decos, variables, lineSpans } : { chars, decos, lineSpans };
 }

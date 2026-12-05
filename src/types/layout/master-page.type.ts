@@ -23,11 +23,11 @@ export type PrimaryFlowKind = 'text' | 'image';
  * `DocumentEngine`이 산출하여 각 `PageEngine` → `FrameEngine` → `TextFrameEngine`으로 전파한다.
  */
 export type PageVariableContext = {
-  /** 현재 페이지 번호 문자열 (예: '1', '12', 또는 마스터 편집 모드 시 'A') */
+  /** 현재 페이지 번호 문자열 (예: '1', '12', 또는 마스터 편집 모드 시 '[쪽번호]') */
   pageNumber: string;
-  /** 전체 페이지 수 문자열 (예: '32', 또는 마스터 편집 모드 시 'A') */
+  /** 전체 페이지 수 문자열 (예: '32', 또는 마스터 편집 모드 시 '[전체쪽수]') */
   pageCount: string;
-  /** 현재 페이지의 유효 섹션 이름 (없으면 빈 문자열 '', 마스터 편집 모드 시 '<섹션 이름>') */
+  /** 현재 페이지의 유효 섹션 이름 (없으면 빈 문자열 '', 마스터 편집 모드 시 '[섹션이름]') */
   sectionName: string;
 };
 

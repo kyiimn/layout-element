@@ -1,4 +1,29 @@
 import { TextInlineStyle } from "../../style";
+import type { TextVariableKind } from "../master-page.type";
+
+/**
+ * 동적 텍스트 변수 토큰 구간 rect. 파트 로컬 mm 좌표.
+ *
+ * 가이드 표시(`visibleGuide === true`) 시 캔버스/DOM 편집기가 일반 텍스트와
+ * 구분해 시각 표시(배경 틴트·점선 밑줄)를 그릴 때 소비한다. 인쇄/PDF 경로에서는
+ * 사용하지 않는다.
+ */
+export type TextVariableRect = {
+  /** 변수 토큰 종류 */
+  kind: TextVariableKind;
+
+  /** 파트 기준 좌측 x (mm) */
+  x: number;
+
+  /** 라인 top 기준 y (mm) */
+  y: number;
+
+  /** 변수 토큰 폭 (mm) */
+  width: number;
+
+  /** 변수 토큰 높이 (mm) */
+  height: number;
+};
 
 /**
  * 장식선(밑줄/취소선) 구간 rect. 파트 로컬 mm 좌표.
@@ -151,6 +176,13 @@ export type TextPartData = {
    * `buildTextFramePrintPostData`(인쇄 export).
    */
   decorationRects?: TextDecorationRect[];
+
+  /**
+   * 동적 텍스트 변수 토큰 구간 rect 목록.
+   *
+   * `_computeVariableRects()` 후처리 패스가 채운다. 변수가 없는 파트는 `undefined`.
+   */
+  variableRects?: TextVariableRect[];
 };
 
 export type TextLineData = {

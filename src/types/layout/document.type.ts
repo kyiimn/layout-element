@@ -236,7 +236,7 @@ export type DocumentData = {
 
   /**
    * @internal 런타임 전용 — 마스터 편집 뷰에서 변수 토큰(`pageNumber`, `pageCount`, `sectionName`)을
-   * 마스터 접두사(`'A'`) 및 `'<섹션 이름>'`으로 표시하기 위한 문맥 오버라이드. 직렬화 금지.
+   * `[쪽번호]`, `[전체쪽수]`, `[섹션이름]`으로 표시하기 위한 문맥 오버라이드. 직렬화 금지.
    */
   _masterVariableContext?: PageVariableContext;
 };

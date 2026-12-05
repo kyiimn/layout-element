@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { LayoutPageElement } from '@/components/layout/page.element';
 import { LayoutDocumentElement } from '@/components/layout/document.element';
 import { LayoutFrameElement } from '@/components/layout/frame.element';
+import '@/components/layout/column.element';
+import '@/components/layout/canvas.element';
 import { InsertController } from './insert-controller';
 import { FontLoader } from '@/resource/font-loader';
 import { applyTransform, composeTransform, rotatedAabb, rotationAboutCenterTransform, translationTransform } from '@/engine';
@@ -61,6 +63,9 @@ const stubFontLoaderReady = (): void => {
             );
             rules.splice(index, 0, { cssText: rule, style: styleObj as unknown as Record<string, string> & { setProperty: (k: string, v: string) => void } });
             return index;
+          },
+          deleteRule: (index: number) => {
+            rules.splice(index, 1);
           },
         } as unknown as CSSStyleSheet;
         sheetStore.set(this, s);
@@ -513,6 +518,116 @@ describe('Guides & Smart Snap DOM/Controller Integration', () => {
     window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 60 * ppm, clientY: 60 * ppm }));
     document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 60 * ppm, clientY: 60 * ppm }));
     expect(document.querySelector('.layout-marquee-rect')).toBeNull();
+
+    docEl.remove();
+  });
+
+  it('toggles dynamic variable visual guides ([data-var-key] in DOM & paint key in Canvas) when visibleGuide changes', () => {
+    stubFontLoaderReady();
+    vi.spyOn(FontLoader.getInstance(), 'getFontFamily').mockReturnValue('sans-serif');
+    const mockCtx = {
+      setTransform: vi.fn(),
+      clearRect: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      fillRect: vi.fn(),
+      fillText: vi.fn(),
+      strokeText: vi.fn(),
+      setLineDash: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
+      translate: vi.fn(),
+      scale: vi.fn(),
+      transform: vi.fn(),
+      font: '',
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      textBaseline: 'alphabetic',
+    };
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(mockCtx as unknown as CanvasRenderingContext2D);
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = {
+      width: 200,
+      height: 300,
+      columns: 2,
+      gap: 10,
+      paragraphStyle: { lineGap: 1.25 },
+      textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+      pages: [
+        makePageData('p-var-guide', {
+          sectionName: '제1장',
+          children: [
+            {
+              id: 'f-var',
+              type: 'frame',
+              position: 'absolute',
+              left: 10,
+              top: 10,
+              width: 120,
+              height: 20,
+              children: {
+                type: 'text-frame',
+                id: 'tf-var',
+                content: [
+                  { content: '§', variable: 'sectionName' },
+                  ' ',
+                  { content: '#', variable: 'pageNumber' },
+                ],
+                column: [120],
+                gap: [],
+                paragraphStyle: {},
+                textStyle: {},
+              },
+            },
+          ],
+        }),
+      ],
+    };
+
+    const pageEl = docEl.items[0]!;
+    const tfEl = pageEl.querySelector('x-layout-text-frame') as (HTMLElement & {
+      renderMode: 'dom' | 'canvas';
+      render: () => void;
+    }) | null;
+    expect(tfEl).not.toBeNull();
+
+    // 1. DOM 모드: visibleGuide = true → div[data-var-key] 생성, false → 즉시 제거, true → 복원
+    tfEl!.renderMode = 'dom';
+    tfEl!.render();
+    const colEl = tfEl!.querySelector('x-layout-column');
+    expect(colEl).not.toBeNull();
+    expect(colEl!.shadowRoot!.querySelectorAll('div[data-var-key]').length).toBeGreaterThanOrEqual(2);
+
+    docEl.visibleGuide = false;
+    expect(colEl!.shadowRoot!.querySelectorAll('div[data-var-key]')).toHaveLength(0);
+
+    docEl.visibleGuide = true;
+    expect(colEl!.shadowRoot!.querySelectorAll('div[data-var-key]').length).toBeGreaterThanOrEqual(2);
+
+    // 2. Canvas 모드: visibleGuide 토글 시 paint() 스킵 키가 :1 / :0으로 전환되고 가이드 드로잉이 켜고 꺼진다
+    mockCtx.fillRect.mockClear();
+    mockCtx.stroke.mockClear();
+    tfEl!.renderMode = 'canvas';
+    tfEl!.render();
+    const canvasEl = tfEl!.querySelector('x-layout-canvas') as (HTMLElement & {
+      _lastPaintKey?: string;
+      paint: () => void;
+    }) | null;
+    expect(canvasEl).not.toBeNull();
+    expect(canvasEl!._lastPaintKey).toMatch(/:1$/);
+    expect(mockCtx.fillRect).toHaveBeenCalled();
+    expect(mockCtx.stroke).toHaveBeenCalled();
+
+    mockCtx.fillRect.mockClear();
+    mockCtx.stroke.mockClear();
+    docEl.visibleGuide = false;
+    expect(canvasEl!._lastPaintKey).toMatch(/:0$/);
+    expect(mockCtx.fillRect).not.toHaveBeenCalled();
+    expect(mockCtx.stroke).not.toHaveBeenCalled();
 
     docEl.remove();
   });

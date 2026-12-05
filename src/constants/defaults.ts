@@ -387,6 +387,10 @@ export const BLEED_GUIDE_TRIM_BORDER = '1px solid #333333';
 export const BLEED_GUIDE_BOX_BORDER = '1px solid #e11d48';
 /** 페이지 여백(편집 가능 영역) 가이드 점선 스타일 (InDesign식 마젠타 — 도련 #e11d48·마스터 #6366f1과 구분). */
 export const MARGIN_GUIDE_BORDER = '1px dashed #d946ef';
+/** 동적 텍스트 변수 토큰 가이드 배경색 (가이드 ON 시 캔버스/DOM 공용). */
+export const VARIABLE_GUIDE_BG_COLOR = 'rgba(99, 102, 241, 0.12)';
+/** 동적 텍스트 변수 토큰 가이드 하단 점선 색상 (가이드 ON 시 캔버스/DOM 공용). */
+export const VARIABLE_GUIDE_BORDER_COLOR = 'rgba(99, 102, 241, 0.75)';
 
 /** 스프레드 backdrop 컨테이너 식별 속성 (문서 요소 shadow root 전용). */
 export const SPREAD_BACKDROP_ATTR = 'data-spread-backdrops';

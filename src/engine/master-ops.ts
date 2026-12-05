@@ -1561,9 +1561,9 @@ export const buildMasterEditViewData = (
     })),
     ...(master.lockups !== undefined && master.lockups.length > 0 && { lockups: master.lockups }),
     _masterVariableContext: {
-      pageNumber: master.prefix,
-      pageCount: master.prefix,
-      sectionName: "<섹션 이름>",
+      pageNumber: "[쪽번호]",
+      pageCount: "[전체쪽수]",
+      sectionName: "[섹션이름]",
     },
   };
 };

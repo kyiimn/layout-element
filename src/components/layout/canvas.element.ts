@@ -27,7 +27,7 @@ import type { DrawCommand, TextFrameDrawList } from "@/engine/paragraph-canvas";
 import type { TextStyle, InheritStyle } from "@/types";
 import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
-import { DEFAULT_CANVAS_DRAW_MODE, DEFAULT_PPM } from "@/constants/defaults";
+import { DEFAULT_CANVAS_DRAW_MODE, DEFAULT_PPM, VARIABLE_GUIDE_BG_COLOR, VARIABLE_GUIDE_BORDER_COLOR } from "@/constants/defaults";
 
 const HOST_STYLE_ID = '__layout_canvas_style__';
 
@@ -376,9 +376,10 @@ export class LayoutCanvasElement extends HTMLElement {
     if (!engine) return;
     if (engine.hasPendingChanges) return;
 
-    const pageEl = (this.parentElement as unknown as { _findPageElement?: () => { engine?: { ppm: number } } | null } | null)
+    const pageEl = (this.parentElement as unknown as { _findPageElement?: () => { engine?: { ppm: number }; visibleGuide?: boolean } | null } | null)
       ?._findPageElement?.() ?? this._findPageElement();
     const ppm = pageEl?.engine?.ppm ?? DEFAULT_PPM;
+    const visibleGuide = pageEl?.visibleGuide ?? true;
     const hostScale = this._findHostScale();
     // 총 해상도 배율 = 호스트 CSS scale × devicePixelRatio (§28.3 DPR·scale 계약).
     // 호스트 transform: scale(1.5)에서 backing store가 local px × DPR뿐이면
@@ -426,7 +427,7 @@ export class LayoutCanvasElement extends HTMLElement {
     // _fontsReadyFor가 통과한 상태라 해시 키(fontName) 이상 동작이 없고, 색상은
     // name → hex 치환이 ColorRegistry 단일 소스라 해시(fontName 커밋)와 무관하게
     // 동일 결과가 보장된다.
-    const dprKey = `${backingW}x${backingH}@${dpr}`;
+    const dprKey = `${backingW}x${backingH}@${dpr}:${visibleGuide ? 1 : 0}`;
     const drawList = engine.drawList;
 
     // 뷰포트 교차 게이트 (⑦ 레버 3 — 제품 결정): 화면에 표시되지 않는 캔버스의
@@ -473,6 +474,11 @@ export class LayoutCanvasElement extends HTMLElement {
     void absLeftMm;
     void absTopMm;
 
+    if (visibleGuide && drawList.variables && drawList.variables.length > 0) {
+      for (const cmd of drawList.variables) {
+        this._paintVariableGuide(ctx, cmd, ppm, bleedMm);
+      }
+    }
     for (const cmd of drawList.chars as Extract<DrawCommand, { kind: 'char' }>[]) {
       if (this._drawMode === 'glyph') {
         this._paintCharGlyph(ctx, cmd, engine, colorRegistry, ppm, bleedMm, fontLoader);
@@ -666,6 +672,31 @@ export class LayoutCanvasElement extends HTMLElement {
     ctx.restore();
   }
 
+  /** 동적 텍스트 변수 토큰 가이드(배경 틴트 + 점선 밑줄)를 그린다. */
+  private _paintVariableGuide(
+    ctx: CanvasRenderingContext2D,
+    cmd: Extract<DrawCommand, { kind: 'variable' }>,
+    ppm: number,
+    bleedMm: number,
+  ): void {
+    const xPx = (bleedMm + cmd.xMm) * ppm;
+    const yPx = cmd.yMm * ppm;
+    const wPx = cmd.widthMm * ppm;
+    const hPx = cmd.heightMm * ppm;
+    ctx.save();
+    ctx.fillStyle = VARIABLE_GUIDE_BG_COLOR;
+    ctx.fillRect(xPx, yPx, wPx, hPx);
+    ctx.strokeStyle = VARIABLE_GUIDE_BORDER_COLOR;
+    ctx.lineWidth = Math.max(1, 0.25 * ppm);
+    ctx.setLineDash([Math.max(2, 0.8 * ppm), Math.max(2, 0.6 * ppm)]);
+    const lineY = yPx + hPx;
+    ctx.beginPath();
+    ctx.moveTo(xPx, lineY);
+    ctx.lineTo(xPx + wPx, lineY);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   /** 장식선 명령을 fillRect로 그린다. */
   private _paintDeco(
     ctx: CanvasRenderingContext2D,
@@ -713,12 +744,12 @@ export class LayoutCanvasElement extends HTMLElement {
     return true;
   }
 
-  private _findPageElement(): { engine?: { ppm: number } } | null {
+  private _findPageElement(): { engine?: { ppm: number }; visibleGuide?: boolean } | null {
     let el: Element | null = this.parentElement;
     while (el) {
       if (el.localName === 'x-layout-page' || el.localName === 'x-layout-document') {
-        const engine = (el as unknown as { engine?: { ppm: number } }).engine;
-        if (engine) return el as unknown as { engine?: { ppm: number } };
+        const engine = (el as unknown as { engine?: { ppm: number }; visibleGuide?: boolean }).engine;
+        if (engine) return el as unknown as { engine?: { ppm: number }; visibleGuide?: boolean };
       }
       el = el.parentElement;
     }

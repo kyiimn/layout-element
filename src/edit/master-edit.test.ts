@@ -7,6 +7,8 @@ import {
 } from '@/types';
 import { DocumentEngine } from '@/engine/document-engine';
 import { PageEngine } from '@/engine/page-engine';
+import { buildMasterEditViewData } from '@/engine/master-ops';
+import { buildTextFrameDrawList } from '@/engine/paragraph-canvas';
 import { FontLoaderEngineImpl } from '@/engine/font-loader-engine';
 import { ColorRegistryEngineImpl } from '@/engine/color-registry-engine';
 import {
@@ -174,5 +176,106 @@ describe('Phase 3: Master Edit Interactions & Variable Context', () => {
 
     navigateArrowLeft(makeCtx());
     expect(cursor.offset).toBe(2);
+  });
+
+  it('buildMasterEditViewData는 변수 미리보기를 [쪽번호]/[전체쪽수]/[섹션이름]으로 설정하고 TextFrameEngine은 variableRects와 drawList.variables를 산출한다', async () => {
+    const font = FontLoaderEngineImpl.create();
+    await font.init([{ family: 'sans-serif', ttfFilename: '', base64Data: '' }]);
+    const color = ColorRegistryEngineImpl.create();
+    color.init({});
+
+    const master: MasterPageData = {
+      id: 'm1',
+      prefix: 'A',
+      name: '마스터',
+      pages: [
+        makePage('ms1', {
+          children: [
+            {
+              id: 'mf1',
+              type: 'frame',
+              position: 'absolute',
+              left: 10,
+              top: 10,
+              width: 150,
+              height: 20,
+              children: {
+                type: 'text-frame',
+                id: 'mtf1',
+                content: [
+                  { content: '§', variable: 'sectionName' },
+                  ' ',
+                  { content: '#', variable: 'pageNumber' },
+                  '/',
+                  { content: '##', variable: 'pageCount' },
+                ],
+                column: [150],
+                gap: [],
+                paragraphStyle: {},
+                textStyle: {},
+              },
+            },
+          ],
+        }),
+      ],
+    };
+
+    const doc: DocumentData = {
+      width: 210,
+      height: 297,
+      columns: 2,
+      gap: 5,
+      paragraphStyle: { lineGap: 1.2 },
+      textStyle: { fontFamily: 'sans-serif', fontSize: 4 },
+      masters: [master],
+      pages: [makePage('p1', { masterId: 'm1' })],
+    };
+
+    const viewDoc = buildMasterEditViewData(doc, 'm1');
+    expect(viewDoc).not.toBeNull();
+    expect(viewDoc!._masterVariableContext).toEqual({
+      pageNumber: '[쪽번호]',
+      pageCount: '[전체쪽수]',
+      sectionName: '[섹션이름]',
+    });
+
+    const engine = DocumentEngine.create(viewDoc!, font, color, 96 / 25.4);
+    const pe = PageEngine.create(viewDoc!.pages![0]!, font, color, 96 / 25.4);
+    pe.layout(viewDoc!.pages![0]!.children ?? []);
+    engine.adoptPageEngines([pe]);
+    engine.layout();
+
+    const text = pe.printPostData
+      .filter((d) => d.data.type === 'text-frame' && Array.isArray(d.chars))
+      .flatMap((d) => d.chars!.map((c) => c.char))
+      .join('');
+    expect(text).toContain('[섹션이름] [쪽번호]/[전체쪽수]');
+
+    const tfEngine = pe.collectVisibleTextFrameEngines()[0]!;
+    expect(tfEngine.hasVariableRects).toBe(true);
+    const varRects = tfEngine.columnContents[0]?.[0]?.parts[0]?.variableRects;
+    expect(varRects?.map((r) => r.kind)).toEqual(['sectionName', 'pageNumber', 'pageCount']);
+    expect(varRects?.every((r) => r.width > 0 && r.height > 0)).toBe(true);
+    expect(tfEngine.drawList.variables?.map((v) => v.varKind)).toEqual([
+      'sectionName',
+      'pageNumber',
+      'pageCount',
+    ]);
+
+    // lineSpans 재사용 경로에서도 variables 명령이 보존된다
+    const prevList = tfEngine.drawList;
+    const reusedList = buildTextFrameDrawList(tfEngine, prevList);
+    expect(reusedList.variables?.map((v) => v.varKind)).toEqual([
+      'sectionName',
+      'pageNumber',
+      'pageCount',
+    ]);
+
+    // 변수 런 제거 시 hasVariableRects 및 variableRects가 초기화된다
+    tfEngine.textContent = 'plain text';
+    tfEngine.layoutText();
+    expect(tfEngine.hasVariableRects).toBe(false);
+    expect(tfEngine.columnContents[0]?.[0]?.parts[0]?.variableRects).toBeUndefined();
+    expect(tfEngine.drawList.variables).toBeUndefined();
   });
 });
