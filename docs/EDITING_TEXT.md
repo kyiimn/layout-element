@@ -1668,7 +1668,7 @@ sequenceDiagram
    - `_compositionData = event.data`.
    - `_cursorModel.offset = _compositionStartOffset + event.data.length`.
 3. `_debouncedRender()` 호출 — 조합 중 표시는 **항상 엔진 렌더 경로**다 (§ 4.1.5). rAF 프레임당 1회 병합으로 엔진 layoutText 전체를 재계산하고 renderText diff가 결과를 화면에 반영한다 — wrap·금칙·걸침·정렬이 매 음절 정확히 반영된다.
-4. `_updateCursorPosition()` 호출.
+4. `_updateCursorPosition()`은 **model이 있는 일반 경로에서는 호출하지 않는다** — `_debouncedRender()`가 다음 rAF에서 `flushRender()` → `postRender()` → `_updateCursorPosition()`을 반드시 호출하므로, stale `_mapper`로 새 offset 좌표를 동기 재계산하지 않는다(§ 7.4.2b — 문단 끝 IME 조합 커서 점프 방지). model이 없는 예외 분기에서만 즉시 호출한다.
 5. `_emitStyleChange()` 호출.
 
 ### 6.3 `compositionend` 내부 처리
@@ -2099,6 +2099,27 @@ textFrame.render();
 #### 7.4.2a dirty 계약과 스냅샷 읽기
 
 `extractData`/`printPostData`는 **순수 읽기**다 — dirty 상태에서 조회하면 `DirtyPendingError`(`e.name === 'DirtyPendingError'`)를 throw하며 자가 치유하지 않는다. 편집 중 단락의 dirty는 이 rAF 디바운스 커밋(커밋 → 이벤트 발행 순서)이 소유하므로, 일관 스냅샷이 필요한 외부 소비자(저장/내보내기/print)는 읽기 전에 `PageEngine.ensureCommitted()`를 호출한다 — `hasPendingChanges`인 **편집 중** 단락은 커밋하지 않고 건너뛰며(편집 파이프라인의 dirty 소유 보호), 나머지 트리(테이블 셀 내부 포함)의 pending 변경을 타입별 커밋한다(Frame/Image → `layout()`, Table → `layout()` + `buildCellFrameEngines()`; 셀 하강에서도 단락은 건너뜀). 이 에러가 정상 편집 흐름에서 관찰되면 커밋 순서 버그 신호이며, 자가 치유로 흡수하지 않는다.
+
+#### 7.4.2b stale 커서 배치 차단 (IME 조합 문단 끝 점프 방지)
+
+> 구 `docs/IME_COMPOSITION_STALE_CURSOR_FIX_IMPLEMENTATION_PLAN.md`(원인 A — 편집기 레이어)는 구현·검증 완료 후 이 섹션으로 흡수·제거되었다. 엔진 레이어(원인 B — `consumedNewline` 스냅샷)는 `docs/TEXT_ENGINE.md` §33으로 흡수되었다.
+
+한글 IME 조합 중 **마지막이 아닌 문단의 끝**(`'\n'` 직전)에서 입력하면 커서가 다음 문단의 2번째 칸으로 1프레임 튀는 결함의 편집기 측 원인은, `_onCompositionUpdate`가 `model.textContent`를 동기 수정한 직후 stale `_mapper`로 `_updateCursorPosition()`을 동기 호출했기 때문이다. 이 시점 `model.hasPendingChanges === true`이며 `_mapper`/엔진(`cursorLineRanges`·`_columnContents`)은 아직 직전 레이아웃 상태다.
+
+**경계 불변식**: `model.hasPendingChanges === true`이고 `_optimisticSpan`이 없는 상태에서는 stale `_mapper`로 커서 위치를 재계산하지 않는다.
+
+1. **`_onCompositionUpdate` 동기 커서 갱신 제거**: `if (model)` 분기에서 `_debouncedRender()` 직후의 `_updateCursorPosition()` 호출을 제거한다. `compositionstart` 시점에 이미 커서/textarea가 시작 오프셋에 있고, `_debouncedRender()`가 다음 rAF의 `flushRender()` → `postRender()` → `_updateCursorPosition()`을 보장하므로 1프레임 오배치가 사라진다. `else` 분기(model 없음)는 유지한다.
+2. **`_updateCursorPosition()` 방어 가드**: DOM span 기반 `_optimisticSpan` 분기 이후, `_resolveBiasedPlacement` 호출 직전에 아래 가드를 추가한다:
+   ```ts
+   if (this._textFrame.model?.hasPendingChanges) {
+     return;
+   }
+   ```
+   - `postRender()`는 `flushRender()`(`layoutText()` 완료 → `hasPendingChanges === false`) 이후 호출되므로 정상 커서 갱신은 절대 차단되지 않는다.
+   - `_onCompositionCancel()`·`_onCompositionEnd()`도 `flushRender()` 직후 `_updateCursorPosition()`을 호출하므로 안전하다.
+   - 다른 호출부가 `model.textContent` 변경 후 `flushRender()` 없이 `_updateCursorPosition()`을 호출해도 stale `_mapper`를 통한 점프가 구조적으로 차단된다.
+
+**엔진 계약과의 결합**: 편집기 가드(§7.4.2b)는 stale `_mapper` 조회를 차단하고, 엔진 스냅샷(`TEXT_ENGINE.md` §33 — `CursorLineRange.consumedNewline`)은 `_ccNewlinesPassedBefore`가 가변 `plainText`와 충돌하지 않도록 한다. 두 계약이 함께 문단 끝 IME 조합 커서 점프를 제거한다.
 
 #### 7.4.3 편집 델타 경로 (run-map 스플라이스)
 

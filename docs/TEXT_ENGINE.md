@@ -1127,7 +1127,7 @@ CSS `transform: scale(s)`가 적용된 환경에서 `getBoundingClientRect()`는
 | `totalChars` | `number` | 입력된 텍스트의 총 문자 수 (`\n` 제외) |
 | `visibleChars` | `number` | 컬럼 영역 내 visible 문자 수. 오버플로우 라인의 문자 제외. visible 판정은 `effectiveColumnHeight = parentHeight + (lineHeight - fontSize)` 기준. **`_cursorLineWalk()` 단일 walk의 `visibleCount`를 반환** — `maxVisibleCursorOffset`/`cursorLineRanges`와 동일 순회 (구조적 분기 불가) |
 | `maxVisibleCursorOffset` | `number` | 커서가 위치할 수 있는 마지막 source 오프셋 — **마지막 컬럼의** 첫 오버플로 라인 직전 경계. 비-마지막 컬럼의 overflow 라인은 콘텐츠가 다음 컬럼에서 보이는 컬럼 전환 phantom이므로 경계 채택에서 제외한다 (블록 경계가 컬럼 마지막 라인과 일치할 때 남던 빈 placeholder가 경계로 오판되면 ArrowRight가 다음 컬럼 진입을 차단·개행 위치로 역행 — `_layoutColumnsPass`는 전환 시 placeholder를 제거한다). `_cursorLineWalk()` 단일 walk가 산출 (mapper offset walk와 동일 누적: 파트 content 길이, endOfBlock 뒤 `\n`). 오버플로 없음/배치 전/부모 높이 미설정이면 `-1`. 편집 커서 화살표·End 이동의 클램프 경계로 소비 (`docs/EDITING_TEXT.md` §오버플로 라인 커서 클램프). 스레드 프레임은 프레임 경계 이관이 커서 이동을 소유하므로 소비하지 않는다 |
-| `cursorLineRanges` | `CursorLineRange[][]` | 라인별 source offset 경계 — **라인 경계의 단일 소스** (`docs/ENGINE.md` §2.5 참조). `[columnIndex][lineIndex]` = `{ startOffset, endOffset, firstVisible, lastVisible, endOfBlock }`. `TextEditCoordinateMapper`가 라인 소속 판정·커서 내비게이션에 소비 |
+| `cursorLineRanges` | `CursorLineRange[][]` | 라인별 source offset 경계 — **라인 경계의 단일 소스** (`docs/ENGINE.md` §2.5 참조). `[columnIndex][lineIndex]` = `{ startOffset, endOffset, firstVisible, lastVisible, endOfBlock, consumedNewline? }`. `consumedNewline`은 레이아웃 확정 시점에 이 라인이 실제 `\n` 문자를 소비했는지 여부(§33 — stale `plainText` 의존 제거). `TextEditCoordinateMapper`가 라인 소속 판정·커서 내비게이션에 소비 |
 | `cursorLineCount` | `number` | 전체 라인 수 — `cursorLineRanges` walk에서 산출 |
 | `widthRatio` | `number` | 장평 비율 |
 | `spaceRatio` | `number` | 공백 너비 비율 (em 단위). 기본값: 0.5 |
@@ -3041,3 +3041,45 @@ InDesign *Define Lists* 대응 — `ListStyleConfig.listName`을 지정하면 �
 3. `_resolveDocumentListCounters`가 `listName`이 전혀 없는 문서에서 순회 금지(빠른 경로 필수).
 
 검증: `packages/layout-element/src/engine/list-define-lists.test.ts` · `apps/pdf-gen/src/document-pdf/list-define-lists.test.ts`.
+
+---
+
+## 33. 커서 라인 레인지 `\n` 소비 스냅샷 (`consumedNewline`)
+
+> 구 `docs/IME_COMPOSITION_STALE_CURSOR_FIX_IMPLEMENTATION_PLAN.md`(원인 B — 엔진 레이어)는 구현·검증 완료 후 이 섹션으로 흡수·제거되었다. 편집기 레이어(원인 A — stale `_mapper` 차단)는 `docs/EDITING_TEXT.md` §7.4.2b로 흡수되었다.
+
+한글 IME 조합 중 **마지막이 아닌 문단의 끝**(`'\n'` 직전)에서 입력하면 커서가 다음 문단의 2번째 칸으로 1프레임 튀었다 제자리로 돌아오는 결함의 엔진 측 근본 원인은, `_ccNewlinesPassedBefore`가 **레이아웃 확정 시점의 stale `cursorLineRanges`** 와 **이미 변형된 `this.plainText`** 를 함께 읽는 TOCTOU였다. `CursorLineRange`가 레이아웃 시점의 `\n` 소비 여부를 스냅샷으로 소유하도록 하여, `textContent`가 변경된 직후 `layoutText()` 전 구간에서도 가변 `plainText`와 충돌하지 않게 한다.
+
+### 33.1 데이터 모델
+
+- **`CursorLineRange.consumedNewline?: boolean`** (`src/engine/types.ts`) — 선택적 불리언. `true`면 레이아웃 시점에 이 라인이 실제 `\n` 문자를 소비했다(라인 끝 문자가 개행). 기존 외부 mock/생성 코드 호환성을 위해 선택적으로 유지(생략 가능).
+
+### 33.2 `_cursorLineWalk()` 스냅샷 기록
+
+- 기존 `if (line.endOfBlock && offset < plain.length && plain[this._contentFrom + offset] === '\n') { offset++; }` 분기를 `consumedNewline` 변수로 추출해 `columnRanges.push({ ... })`에 `consumedNewline`으로 기록한다.
+- `endOffset` 산식은 **기존 그대로 유지**한다(소비 시 `offset - 1`, 미소비 시 `offset`). trailing `\n`(문자열 맨 끝 개행) 케이스의 분기가 의도적일 수 있으므로 `consumedNewline`은 별도 필드로만 기록하고 `endOffset` 의미를 바꾸지 않는다.
+
+### 33.3 레이아웃 확정 시점 walk 캐시 고정
+
+- `layoutText()`가 `_columnContents`를 재작성하고 `this._cursorLineWalkCache = null`을 설정한 직후(`this._dirty = false` 직전), **`this.plainText`가 레이아웃과 100% 일치하는 시점**에 `this._cursorLineWalk()`를 호출해 캐시를 미리 채운다.
+- `layoutText()`를 생략하고 확정 상태를 유지하는 경로(예: `_cursorLineWalkCache`를 무효화하지 않는 증분 경로)에서도 동일하게 `_cursorLineWalk()`를 호출해 walk 캐시를 즉시 고정한다.
+- 이후 `textContent` setter로 `plainText`가 먼저 바뀌더라도, 다음 `layoutText()` 전까지 `_cursorLineWalkCache`는 레이아웃 당시의 `ranges`와 `consumedNewline` 스냅샷을 안전하게 보존한다. `postRender()`의 `_mapper.rebuild()`가 이미 `cursorLineRanges`를 통해 walk를 호출하므로 캐시 히트로 추가 비용은 사실상 0이다.
+
+### 33.4 `_ccNewlinesPassedBefore()`의 `this.plainText` 의존 제거
+
+- 기존 `const plain = this.plainText`와 `plain[absIdx] === '\n'`(`absIdx = _contentFrom + range.endOffset`) 조회를 제거하고 `range.consumedNewline`으로 대체한다:
+  ```ts
+  if (range.endOfBlock && range.consumedNewline && plainOffset > range.endOffset) {
+    shift++;
+  }
+  ```
+- **정상 상태(`hasPendingChanges === false`)**: 기존과 100% 동일한 `shift`를 반환한다(레이아웃 시점 `\n` 소비 판정이 `plainText`와 일치).
+- **stale 상태(`hasPendingChanges === true`)**: 방금 입력된 글자가 `\n` 위치를 밀어 `plain[absIdx] === '\n'`이 false가 되던 1칸 오프셋 왜곡이 발생하지 않는다 — `consumedNewline`은 레이아웃 시점 값이므로 `plainText` 변형과 무관하다.
+
+### 33.5 DO NOT
+
+1. `consumedNewline`을 `endOffset` 산식에 재도입해 의미를 바꾸지 말 것 — `endOffset`은 기존 규칙(소비 시 `offset - 1`)을 그대로 유지하고, 스냅샷은 별도 필드로만 기록한다.
+2. `_ccNewlinesPassedBefore`에 `this.plainText` 인덱싱을 재도입 금지 — `\n` 소비 판정의 단일 소스는 `range.consumedNewline`이다.
+3. `layoutText()` 외 캐시 무효화 지점에서 walk 캐시 고정을 누락 금지 — 무효화 직후 `plainText`가 레이아웃과 일치하는 시점에 `_cursorLineWalk()`를 호출해야 stale 스냅샷이 안전하다.
+
+검증: `src/engine/text-frame-engine-stale-cursor.test.ts` · `src/edit/text-edit-composition-cursor.test.ts`.
