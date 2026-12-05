@@ -450,6 +450,8 @@ export interface CursorLineRange {
   lastVisible: number | null;
   /** 라인이 블록의 끝인지 (`\n` 직전) */
   endOfBlock: boolean;
+  /** 레이아웃 시점에 이 라인이 실제로 `\n` 문자를 소비했는지 여부 */
+  consumedNewline?: boolean;
 }
 
 // ─────────────────────────────────────────────────────────────

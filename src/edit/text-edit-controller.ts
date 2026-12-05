@@ -2310,7 +2310,6 @@ export class TextEditController {
       this._cursorModel.bias = 'start';
 
       this._debouncedRender();
-      this._updateCursorPosition();
     } else {
       this._updateCursorPosition();
     }
@@ -3269,6 +3268,13 @@ export class TextEditController {
       this._cursorEl.visible = cursorVisible;
       this._textarea.style.top = `${clampTop((spanRect.top - textFrameRect.top) / scale)}px`;
       this._textarea.style.left = `${localLeft}px`;
+      return;
+    }
+
+    // 지연 렌더 대기 중(hasPendingChanges=true)에는 _mapper/engine이 직전
+    // 레이아웃 상태(stale)이므로 새 offset으로 좌표를 재계산하지 않는다 —
+    // rAF 커밋 후 postRender()가 _mapper 재구축 뒤 정확한 위치로 갱신한다.
+    if (this._textFrame.model?.hasPendingChanges) {
       return;
     }
 

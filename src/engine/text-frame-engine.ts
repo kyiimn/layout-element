@@ -4311,6 +4311,10 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     }
     this._layoutTextIntoColumns();
     this._dirty = false;
+    // 레이아웃 확정 시점의 plainText와 일치하는 상태에서 walk 캐시(consumedNewline 포함)를
+    // 고정해, 이후 textContent 변경(hasPendingChanges=true) 시 stale _columnContents와
+    // 새 plainText가 혼용되지 않도록 한다.
+    this._cursorLineWalk();
   }
 
   /**
@@ -5799,7 +5803,6 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    */
   private _ccNewlinesPassedBefore(plainOffset: number, gate: 'inclusive' | 'strict'): number {
     const ranges = this._cursorLineWalk().ranges;
-    const plain = this.plainText;
     let shift = 0;
     for (const column of ranges) {
       for (const range of column) {
@@ -5808,13 +5811,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
         if (gate === 'inclusive'
           ? plainOffset < range.startOffset
           : plainOffset <= range.startOffset) return shift;
-        if (range.endOfBlock) {
-          // range.endOffset은 소비 시 \n 위치(프레임 로컬) — plain 절대
-          // 인덱싱에는 contentFrom을 더한다 (비-스레드는 contentFrom 0 항등).
-          const absIdx = this._contentFrom + range.endOffset;
-          if (absIdx < plain.length && plain[absIdx] === '\n' && plainOffset > range.endOffset) {
-            shift++;
-          }
+        if (range.endOfBlock && range.consumedNewline && plainOffset > range.endOffset) {
+          shift++;
         }
       }
     }
@@ -6449,6 +6447,9 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     // 유효하다 (게터의 hash 재계산이 stale 히트를 구조적으로 차단 — runStyleRef
     // 계약상 폰트/색상은 페인트 시점 해석이라 무효화 사유가 없다). null로
     // 날리면 파문 도달 시 4,000자 drawList를 재빌드한다 (④ 실측: 빌드 미스 33회/10키).
+    // layoutText()를 생략하고 확정 상태를 유지하므로 walk 캐시(consumedNewline 포함)도
+    // 현재 plainText와 일치하는 시점에 즉시 고정한다.
+    this._cursorLineWalk();
     return true;
   }
 
@@ -6868,7 +6869,11 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           lastVisibleLineData = line;
         }
         // plain 인덱싱은 절대 공간 (walk 오프셋 로컬 + contentFrom).
-        if (line.endOfBlock && offset < plain.length && plain[this._contentFrom + offset] === '\n') {
+        const consumedNewline =
+          line.endOfBlock === true &&
+          offset < plain.length &&
+          plain[this._contentFrom + offset] === '\n';
+        if (consumedNewline) {
           offset++;
         }
         accumulatedHeightMm += sb + lineHeightMm + sa;
@@ -6885,6 +6890,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           firstVisible: lineStartOffset + leadingSpaces,
           lastVisible: lastVisibleOffset,
           endOfBlock: line.endOfBlock === true,
+          consumedNewline,
         });
       }
       ranges.push(columnRanges);
