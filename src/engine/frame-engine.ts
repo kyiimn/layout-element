@@ -106,6 +106,7 @@ export class FrameEngine {
    * 진입하지 않음) 커밋/ESC 전에 반드시 null로 해제된다.
    */
   private _transientSizeOverride: CrossPageSpanOverride | null = null;
+  private _autoHeightOverride: number | null = null;
 
   /** 소유 면 전환 스팬의 논리 소유 면 foreign overlay (B-43 — overlayElements 소비용). null이면 정방향(물리 부모 기준). */
   private _spanForeignOverlays: FrameEngine[] | null = null;
@@ -329,6 +330,10 @@ export class FrameEngine {
     normalized = this._normalizeShapeField(normalized);
     normalized = this._normalizeLineStyleField(normalized);
     normalized = this._normalizeOpacityField(normalized);
+    if (normalized.autoHeight !== true && 'autoHeight' in normalized) {
+      const { autoHeight: _omitted, ...rest } = normalized;
+      normalized = rest;
+    }
     if (normalized.lockupId !== undefined) return normalized;
     if (!('lockupId' in normalized)) return normalized;
     const rest = { ...normalized };
@@ -1222,6 +1227,7 @@ export class FrameEngine {
   get absHeight(): number {
     if (this._transientSizeOverride) return this._transientSizeOverride.spanHeightMm;
     if (this._crossPageSpan) return this._crossPageSpan.spanHeightMm;
+    if (this._autoHeightOverride !== null) return this._autoHeightOverride;
     if (this.position !== 'absolute') {
       const gc = this._parent.gridCalculator;
       if (!gc) return 0;
@@ -2230,6 +2236,7 @@ export class FrameEngine {
 
   /** 스팬 오버라이드를 무시한 선언 기하 높이 (`absHeight`와 동일 공식). */
   private _declaredAbsHeight(): number {
+    if (this._autoHeightOverride !== null) return this._autoHeightOverride;
     if (this._data.position === 'absolute') return this._data.height;
     const gc = this._parent.gridCalculator;
     if (!gc) return 0;
@@ -2852,34 +2859,35 @@ export class FrameEngine {
     }
     te.childrenData = tableData.children ?? [];
     te.layout();
+    te.buildCellFrameEngines(this, ctx);
 
-    const placements = te.gridResolution?.placements ?? [];
-    for (const placement of placements) {
-      const rowEngine = te.rowEngines[placement.gridRow];
-      if (!rowEngine) continue;
-
-      const placementIdx = rowEngine.cellEngines.findIndex(
-        ce => ce.x === placement.x && ce.y === (placement.y - rowEngine.y),
-      );
-      if (placementIdx < 0) continue;
-      const cellEngine = rowEngine.cellEngines[placementIdx];
-
-      const cellChildren = placement.cell.children;
-      if (!cellChildren || cellChildren.length === 0) {
-        cellEngine.frameEngine = null;
-        continue;
+    if (this._data.autoHeight === true) {
+      const nextHeight = Math.max(te.totalHeightMm + this.paddingTop + this.paddingBottom, 1);
+      if (this._autoHeightOverride === null || Math.abs(this._autoHeightOverride - nextHeight) > 1e-6) {
+        this._autoHeightOverride = nextHeight;
+        this._generation++;
+        if (this._gridCalculator) {
+          this._gridCalculator = GridCalculatorEngine.create(
+            {
+              width: this._declaredAbsWidth(),
+              height: nextHeight,
+              paddingTop: this._data.paddingTop,
+              paddingBottom: this._data.paddingBottom,
+              paddingLeft: this._data.paddingLeft,
+              paddingRight: this._data.paddingRight,
+              columns: this._gridCalculator.columnWidth,
+              gap: this._gridCalculator.gaps,
+              paragraphStyle: this._docStyle!.paragraphStyle,
+              textStyle: this._docStyle!.textStyle,
+              isFrame: true,
+            },
+            this._resources!.ppm,
+          );
+        }
       }
-
-      const cellFrameData = cellChildren.length === 1
-        ? cellChildren[0]
-        : { type: 'frame' as const, left: 0, top: 0, width: 1, height: 1, children: cellChildren };
-      const cellFrameEngine = this._buildCellFrameEngine(cellFrameData, cellEngine, ctx);
-      cellEngine.frameEngine = cellFrameEngine;
-    }
-    for (const row of te.rowEngines) {
-      for (const cell of row.cellEngines) {
-        cell._markClean();
-      }
+    } else if (this._autoHeightOverride !== null) {
+      this._autoHeightOverride = null;
+      this._generation++;
     }
 
     return te;
@@ -2926,12 +2934,6 @@ export class FrameEngine {
     cellFrameEngine.layout(ctx, undefined, this._resources!, this._docStyle!);
     return cellFrameEngine;
   }
-
-  /**
-   * `_buildCellFrameEngine`의 internal 별칭.
-   * 기존 호출 호환성을 위해 유지한다.
-   */
-  private _buildCellFrameEngine = this.buildCellFrameEngine;
 
   /**
    * 기존 GridCalculatorEngine의 입력 파라미터와 새 옵션이 동일한지 비교한다.

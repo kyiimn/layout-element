@@ -2,6 +2,7 @@ import {
   TableData,
   TableRowData,
   TableBorders,
+  TableRowSizingMode,
   BorderFace,
   InheritStyle,
 } from "@/types";
@@ -56,6 +57,9 @@ export class LayoutTableElement extends HTMLElement {
 
   private _colWidths?: number | number[];
   private _borders?: TableBorders;
+  private _rowSizing?: TableRowSizingMode;
+  private _headerRowCount?: number;
+  private _footerRowCount?: number;
 
   _rebuildingChildren = false;
 
@@ -161,6 +165,9 @@ export class LayoutTableElement extends HTMLElement {
     if (this.id) result.id = this.id;
     if (this._colWidths !== undefined) result.colWidths = this._colWidths;
     if (this._borders) result.borders = this._borders;
+    if (this._rowSizing === 'natural') result.rowSizing = 'natural';
+    if (this._headerRowCount && this._headerRowCount > 0) result.headerRowCount = this._headerRowCount;
+    if (this._footerRowCount && this._footerRowCount > 0) result.footerRowCount = this._footerRowCount;
     return result;
   }
 
@@ -169,6 +176,9 @@ export class LayoutTableElement extends HTMLElement {
     if (data.id !== undefined) this.id = data.id;
       this._colWidths = data.colWidths;
       this._borders = data.borders;
+      this._rowSizing = data.rowSizing;
+      this._headerRowCount = data.headerRowCount;
+      this._footerRowCount = data.footerRowCount;
 
       const wasRebuilding = this._rebuildingChildren;
       this._rebuildingChildren = true;
@@ -310,6 +320,9 @@ export class LayoutTableElement extends HTMLElement {
       id: this.id || undefined,
       colWidths: this._colWidths,
       borders: this._borders,
+      ...(this._rowSizing === 'natural' ? { rowSizing: 'natural' as const } : {}),
+      ...(this._headerRowCount && this._headerRowCount > 0 ? { headerRowCount: this._headerRowCount } : {}),
+      ...(this._footerRowCount && this._footerRowCount > 0 ? { footerRowCount: this._footerRowCount } : {}),
     };
 
     if (!this._engine) {
@@ -334,6 +347,11 @@ export class LayoutTableElement extends HTMLElement {
 
     this._gridResolution = this._engine.gridResolution ?? undefined;
     this._resolvedColWidths = this._gridResolution?.colWidths ?? [];
+    if (this._engine.isOverset) {
+      this.setAttribute('data-overset', 'true');
+    } else {
+      this.removeAttribute('data-overset');
+    }
 
     // 계산된 rowHeights/colWidths를 원본 데이터에 write-back하여
     // 이후 layout(부모 frame 리사이즈 등)에서 리사이즈된 값이 입력으로 사용되도록 한다.
@@ -345,7 +363,7 @@ export class LayoutTableElement extends HTMLElement {
       for (let r = 0; r < trEls.length && r < resolvedRowHeights.length; r++) {
         const trEl = trEls[r];
         if (trEl && trEl.height !== resolvedRowHeights[r]) {
-          trEl.height = resolvedRowHeights[r];
+          trEl._setResolvedHeight(resolvedRowHeights[r]);
         }
       }
       if (this._colWidths === undefined || typeof this._colWidths === 'number') {

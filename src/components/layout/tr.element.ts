@@ -1,4 +1,4 @@
-import { TableRowData, TableCellData, InheritStyle } from "@/types";
+import { TableRowData, TableCellData, TableRowHeightMode, TableRowBreakBefore, InheritStyle } from "@/types";
 import { genUUID } from "@/utils";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutPageElement } from "./page.element";
@@ -28,6 +28,11 @@ export class LayoutTableRowElement extends HTMLElement {
 
   private _y: number = 0;
   private _height: number = 0;
+  private _configuredHeight: number = 0;
+  private _heightMode: TableRowHeightMode = 'exact';
+  private _maxHeight: number | undefined;
+  private _keepWithNext: boolean = false;
+  private _breakBefore: TableRowBreakBefore = 'auto';
   private _width: number = 0;
   private _rowIndex: number = 0;
 
@@ -70,7 +75,11 @@ export class LayoutTableRowElement extends HTMLElement {
   _rawData(): TableRowData {
     const result: TableRowData = {
       type: 'tr',
-      height: this._height,
+      height: this._heightMode === 'at-least' ? this._configuredHeight : this._height,
+      ...(this._heightMode === 'at-least' ? { heightMode: 'at-least' as const } : {}),
+      ...(this._maxHeight !== undefined && this._maxHeight > 0 ? { maxHeight: this._maxHeight } : {}),
+      ...(this._keepWithNext ? { keepWithNext: true } : {}),
+      ...(this._breakBefore === 'frame' ? { breakBefore: 'frame' as const } : {}),
       children: this.items.map(e => e._rawData()),
     };
     if (this.id) result.id = this.id;
@@ -81,6 +90,11 @@ export class LayoutTableRowElement extends HTMLElement {
     if (!data.id) data = { ...data, id: genUUID() };
     if (data.id !== undefined) this.id = data.id;
       this._height = data.height;
+      this._configuredHeight = data.height;
+      this._heightMode = data.heightMode ?? 'exact';
+      this._maxHeight = data.maxHeight;
+      this._keepWithNext = data.keepWithNext ?? false;
+      this._breakBefore = data.breakBefore ?? 'auto';
       this.setAttribute('height', String(data.height));
 
       const wasRebuilding = (this as unknown as { _rebuildingChildren?: boolean })._rebuildingChildren;
@@ -135,6 +149,17 @@ export class LayoutTableRowElement extends HTMLElement {
 
   get height(): number { return this._height; }
   set height(value: number) {
+    this._configuredHeight = value;
+    if (this._height === value) return;
+    this._height = value;
+    this.setAttribute('height', String(value));
+    if (this.isConnected) this.layout();
+  }
+
+  /**
+   * 엔진 그리드 해석 결과로 계산된 행 높이만 갱신한다 (`_configuredHeight` 보존).
+   */
+  _setResolvedHeight(value: number): void {
     if (this._height === value) return;
     this._height = value;
     this.setAttribute('height', String(value));

@@ -112,6 +112,59 @@ export class TableBorderStore {
     };
   }
 
+  /**
+   * 마스터 행 인덱스 목록에 해당하는 분할 표 조각의 `TableBorders`를 추출한다.
+   *
+   * 연속 행 사이는 원본 내부 수평 면을 그대로 유지하고,
+   * 불연속 경계(머리글↔본문, 본문↔바닥글)에서는 두 경계 면 중 더 두꺼운 면을 보존한다.
+   *
+   * @param masterRowIndices - 마스터 표 기준 행 인덱스 배열 (조각 내 순서)
+   * @returns 조각용 `TableBorders`
+   */
+  sliceByRowIndices(masterRowIndices: readonly number[]): TableBorders {
+    const k = masterRowIndices.length;
+    if (k === 0) {
+      return {
+        h: [Array.from({ length: this._colCount }, () => ({ ...DEFAULT_BORDER_FACE }))],
+        v: [],
+      };
+    }
+
+    const h: BorderFace[][] = [];
+    h.push(
+      Array.from({ length: this._colCount }, (_, c) => ({ ...this.getHFace(masterRowIndices[0]!, c) })),
+    );
+
+    for (let i = 1; i < k; i++) {
+      const prevRow = masterRowIndices[i - 1]!;
+      const currRow = masterRowIndices[i]!;
+      if (currRow === prevRow + 1) {
+        h.push(
+          Array.from({ length: this._colCount }, (_, c) => ({ ...this.getHFace(currRow, c) })),
+        );
+      } else {
+        h.push(
+          Array.from({ length: this._colCount }, (_, c) => {
+            const bottomOfPrev = this.getHFace(prevRow + 1, c);
+            const topOfCurr = this.getHFace(currRow, c);
+            return topOfCurr.width > bottomOfPrev.width ? { ...topOfCurr } : { ...bottomOfPrev };
+          }),
+        );
+      }
+    }
+
+    const lastRow = masterRowIndices[k - 1]!;
+    h.push(
+      Array.from({ length: this._colCount }, (_, c) => ({ ...this.getHFace(lastRow + 1, c) })),
+    );
+
+    const v: BorderFace[][] = masterRowIndices.map((mr) =>
+      Array.from({ length: this._colCount + 1 }, (_, line) => ({ ...this.getVFace(mr, line) })),
+    );
+
+    return { h, v };
+  }
+
   // ── 수평 면 ──
 
   /**

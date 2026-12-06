@@ -1,6 +1,6 @@
 import type { LayoutTableElement } from "@/components/layout/table.element";
 import type { TableCellSelection, CellCoord } from "@/types";
-import type { TableData, TableRowData, TableCellData, FrameData } from "@/types";
+import type { TableData, TableRowData, TableCellData, TableRowHeightMode, TableRowBreakBefore, TableRowSizingMode, FrameData } from "@/types";
 import type { EditManager } from "./edit-manager";
 import { MIN_TABLE_COL_WIDTH, MIN_TABLE_ROW_HEIGHT } from "@/constants";
 import { normalizeWidths } from "@/engine";
@@ -553,6 +553,62 @@ export class TableStructureEditor {
    * // → EditManager 'framePropertyChange' → LayoutEditor pushSnapshot()
    * ```
    */
+  /**
+   * 지정된 행들의 높이 모드/최소 높이/최대 높이/유지/분할 옵션을 갱신한다.
+   */
+  setRowOptions(
+    rowIndices: readonly number[],
+    options: {
+      height?: number;
+      heightMode?: TableRowHeightMode;
+      maxHeight?: number;
+      keepWithNext?: boolean;
+      breakBefore?: TableRowBreakBefore;
+    },
+  ): void {
+    if (rowIndices.length === 0) return;
+    const currentData = this._tableEl.data;
+    const rowSet = new Set(rowIndices);
+    const newRows = (currentData.children ?? []).map((tr, r) => {
+      if (!rowSet.has(r)) return tr;
+      const next: TableRowData = {
+        ...tr,
+        ...(options.height !== undefined ? { height: Math.max(MIN_TABLE_ROW_HEIGHT, options.height) } : {}),
+        ...(options.heightMode !== undefined ? { heightMode: options.heightMode } : {}),
+        ...(options.maxHeight !== undefined ? { maxHeight: options.maxHeight } : {}),
+        ...(options.keepWithNext !== undefined ? { keepWithNext: options.keepWithNext } : {}),
+        ...(options.breakBefore !== undefined ? { breakBefore: options.breakBefore } : {}),
+      };
+      if (next.heightMode !== 'at-least') delete next.heightMode;
+      if (next.maxHeight === undefined || next.maxHeight <= 0) delete next.maxHeight;
+      if (!next.keepWithNext) delete next.keepWithNext;
+      if (next.breakBefore !== 'frame') delete next.breakBefore;
+      return next;
+    });
+    this._applyNewData({ ...currentData, children: newRows });
+  }
+
+  /**
+   * 표 전체 옵션(행 크기 모드, 반복 머리글/바닥글 행 수)을 갱신한다.
+   */
+  setTableOptions(options: {
+    rowSizing?: TableRowSizingMode;
+    headerRowCount?: number;
+    footerRowCount?: number;
+  }): void {
+    const currentData = this._tableEl.data;
+    const next: TableData = {
+      ...currentData,
+      ...(options.rowSizing !== undefined ? { rowSizing: options.rowSizing } : {}),
+      ...(options.headerRowCount !== undefined ? { headerRowCount: Math.max(0, Math.floor(options.headerRowCount)) } : {}),
+      ...(options.footerRowCount !== undefined ? { footerRowCount: Math.max(0, Math.floor(options.footerRowCount)) } : {}),
+    };
+    if (next.rowSizing !== 'natural') delete next.rowSizing;
+    if (!next.headerRowCount || next.headerRowCount <= 0) delete next.headerRowCount;
+    if (!next.footerRowCount || next.footerRowCount <= 0) delete next.footerRowCount;
+    this._applyNewData(next);
+  }
+
   private _applyNewData(newData: TableData): void {
     this._tableEl.data = newData;
     this._tableEl.notifyTablePropertyChange();

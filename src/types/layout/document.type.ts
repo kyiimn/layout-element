@@ -2,7 +2,7 @@ import { CMYKColorSet, NamedStyles, ParagraphStyle, TextStyle } from "../style";
 import { FrameData } from "./frame.type";
 import type { MasterPageData, PageVariableContext } from "./master-page.type";
 import { PageData, PageGuide } from "./page.type";
-import { StoryData } from "./thread.type";
+import { StoryData, TableStoryData } from "./thread.type";
 
 /**
  * 프레임 lockup 레지스트리 엔트리.
@@ -82,6 +82,12 @@ export type DocumentData = {
    * 프레임 문단 id는 전 페이지 통틀어 유일해야 한다.
    */
   stories?: StoryData[];
+
+  /**
+   * 다중 페이지 표 스레딩 정의 (옵셔널 — 생략 시 표 스레딩 미사용, 기존 동작 byte-identical).
+   * omit-when-empty.
+   */
+  tableStories?: TableStoryData[];
 
   /**
    * 문서 전체 기본 문단 스타일. 페이지가 오버라이드하지 않은 필드의 기본값으로

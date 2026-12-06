@@ -19,6 +19,7 @@ import { ParagraphStyle, TextStyle } from "@/types";
 import type { AbsRect, FontLoaderEngine, ColorRegistryEngine } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { StoryEngine, StoryLayoutOptions, StoryLayoutResult } from "./thread-engine";
+import { TableStoryEngine, type TableStoryLayoutResult } from "./table-story-engine";
 import { collectAutoThreadChains } from "./auto-thread-splitter";
 import { PageEngine } from "./page-engine";
 import { buildRowTable, buildRowGutters, type RowGutters, type RowPageEntry, type RowTableDocMeta } from "./cross-page-geometry";
@@ -78,6 +79,9 @@ export class DocumentEngine {
   private _hasNamedListSeedsActive = false;
   private _lastListCounterChangedIds: Set<string> = new Set();
   private _storyEngine: StoryEngine | null = null;
+  private _tableStoryEngine: TableStoryEngine | null = null;
+  private _tableStoryResults: TableStoryLayoutResult[] = [];
+  private _masterTableByStoryKey: Map<string, import("@/types").TableData> = new Map();
 
   /**
    * 다중 면 걸침(스팬) 피처 플래그 (ENGINE.md § 14 D-21).
@@ -341,7 +345,13 @@ export class DocumentEngine {
     this._ensureAutoThreads();
     this._resolveCrossPage();
     this._layoutThreads();
+    this._layoutTableStories();
     this.resolveDocumentListCounters();
+  }
+
+  /** 다중 페이지 표 스레딩 배치 결과 (가장 최근 layout() 기준). */
+  get tableStoryResults(): readonly TableStoryLayoutResult[] {
+    return this._tableStoryResults;
   }
 
   /**
@@ -1203,10 +1213,100 @@ export class DocumentEngine {
    */
   get extractData(): DocumentData {
     if (this.dirty) throw createDirtyError('DocumentEngine');
+    const { tableStories, ...restData } = this._data;
+    const resolvedTableStories = tableStories && tableStories.length > 0
+      ? tableStories.map((story) => {
+          if (story.table) return story;
+          const key = story.id ?? story.frameIds[0] ?? '';
+          const cached = key ? this._masterTableByStoryKey.get(key) : undefined;
+          return cached ? { ...story, table: cached } : story;
+        })
+      : undefined;
     return {
-      ...this._data,
+      ...restData,
+      ...(resolvedTableStories && resolvedTableStories.length > 0 ? { tableStories: resolvedTableStories } : {}),
       pages: this._pageEngines.map(pe => pe.extractData),
     };
+  }
+
+  /**
+   * 다중 페이지 표 스레딩 체인을 순차 배치한다. `tableStories`가 없으면 no-op.
+   */
+  private _layoutTableStories(): TableStoryLayoutResult[] {
+    const tableStories = this._data.tableStories;
+    if (!tableStories || tableStories.length === 0) {
+      this._tableStoryResults = [];
+      this._masterTableByStoryKey.clear();
+      return [];
+    }
+    if (!this._tableStoryEngine) {
+      this._tableStoryEngine = TableStoryEngine.create();
+    }
+    // story.table이 생략된 경우 headFrame이 fragment 0으로 덮어쓰이기 전에 마스터 표를 캐시해
+    // 재레이아웃/편집 시 후속 행 및 headerRowCount/footerRowCount가 유실되지 않게 보장한다.
+    const resolvedStories = tableStories.map((story) => {
+      const key = story.id ?? story.frameIds[0] ?? '';
+      if (story.table) {
+        if (key) this._masterTableByStoryKey.set(key, story.table);
+        return story;
+      }
+      const cached = key ? this._masterTableByStoryKey.get(key) : undefined;
+      if (cached) {
+        return { ...story, table: cached };
+      }
+      const headFrame = this.findEngineById(story.frameIds[0] ?? '');
+      const headTable = headFrame instanceof FrameEngine
+        ? headFrame.childEngines.find((e): e is import("./table-engine").TableEngine => 'gridResolution' in e)
+        : undefined;
+      if (headTable && key) {
+        const extracted = headTable.extractData;
+        this._masterTableByStoryKey.set(key, extracted);
+        return { ...story, table: extracted };
+      }
+      return story;
+    });
+    this._tableStoryResults = this._tableStoryEngine.layoutTableStories(
+      resolvedStories,
+      (id) => {
+        const found = this.findEngineById(id);
+        return found instanceof FrameEngine ? found : undefined;
+      },
+      { ppm: this._ppm, fontLoader: this._fontLoader, colorRegistry: this._colorRegistry },
+      {
+        paragraphStyle: this._data.paragraphStyle,
+        textStyle: this._data.textStyle,
+        ...(this._data.styles !== undefined ? { styles: this._data.styles } : {}),
+      },
+    );
+    return this._tableStoryResults;
+  }
+
+  /**
+   * 마스터 표 데이터를 갱신하고 해당 `tableStories` 체인을 즉시 재배치한다.
+   */
+  commitTableStoryEdit(
+    storyId: string,
+    updater: (masterTable: import("@/types").TableData) => import("@/types").TableData,
+  ): TableStoryLayoutResult[] {
+    const tableStories = this._data.tableStories;
+    if (!tableStories || tableStories.length === 0) return [];
+    const idx = tableStories.findIndex((s) => s.id === storyId);
+    if (idx < 0) return [];
+    const story = tableStories[idx]!;
+    const key = story.id ?? story.frameIds[0] ?? '';
+    const headFrame = this.findEngineById(story.frameIds[0] ?? '');
+    const headTable = headFrame instanceof FrameEngine
+      ? headFrame.childEngines.find((e): e is import("./table-engine").TableEngine => 'gridResolution' in e)
+      : undefined;
+    const currentMaster = story.table ?? (key ? this._masterTableByStoryKey.get(key) : undefined) ?? headTable?.extractData;
+    if (!currentMaster) return [];
+
+    const nextMaster = updater(currentMaster);
+    if (key) this._masterTableByStoryKey.set(key, nextMaster);
+    const nextStories = [...tableStories];
+    nextStories[idx] = { ...story, table: nextMaster };
+    this._data = { ...this._data, tableStories: nextStories };
+    return this._layoutTableStories();
   }
 
   /**

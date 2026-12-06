@@ -443,6 +443,12 @@ export type FrameData = {
   crossPage?: CrossPageDescriptor;
 
   /**
+   * true이면 내부 TableData(natural 모드) 총 높이에 맞춰 프레임 높이를 자동 확장한다.
+   * omit-when-false.
+   */
+  autoHeight?: boolean;
+
+  /**
    * 마스터 프레임 스태킹 레이어.
    * - `'underlay'`(기본값, 생략): 일반 페이지 프레임 아래(바탕)에 배치
    * - `'overlay'`: 일반 페이지 프레임 위(전면)에 배치 (배경 이미지 위에 찍히는 쪽번호·머리글용)

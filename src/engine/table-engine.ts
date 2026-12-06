@@ -7,9 +7,10 @@
  * @file src/engine/table-engine.ts
  */
 
-import { resolveTableGrid, type GridResolution } from "./table-grid-resolver";
+import { resolveTableGrid, type CellPlacement, type GridResolution } from "./table-grid-resolver";
 import { TableBorderStore } from "./border-store";
-import type { TableData, TableRowData, TableCellData, FrameData, PrintPostData, PrintPostBorderEdge, PrintPostDiagonal, TableBorders } from "@/types";
+import { measureCellRequiredHeightMm, resolveAutoRowHeights } from "./table-row-measure";
+import type { TableData, TableRowData, TableCellData, TableRowHeightMode, TableRowBreakBefore, FrameData, PrintPostData, PrintPostBorderEdge, PrintPostDiagonal, TableBorders } from "@/types";
 import { FrameEngine, type FrameBuildContext } from "./frame-engine";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { PageEngine } from "./page-engine";
@@ -356,6 +357,11 @@ export class TableCellEngine {
 export class TableRowEngine {
   private _y: number = 0;
   private _height: number = 0;
+  private _configuredHeight: number = 0;
+  private _heightMode: TableRowHeightMode = 'exact';
+  private _maxHeight: number | undefined;
+  private _keepWithNext: boolean = false;
+  private _breakBefore: TableRowBreakBefore = 'auto';
   private _rowIndex: number = 0;
   private _rowLabel: string = '';
   private _id: string | undefined;
@@ -370,10 +376,24 @@ export class TableRowEngine {
    * @param rowIndex - 행 인덱스
    * @param rowLabel - 행 라벨 (예: "A")
    * @param id - 행 ID
+   * @param rowData - 원본 행 데이터 (설정 높이 및 행 옵션 보존용)
    */
-  setRowMetrics(y: number, height: number, _contentWidth: number, rowIndex: number, rowLabel: string = '', id?: string): void {
+  setRowMetrics(
+    y: number,
+    height: number,
+    _contentWidth: number,
+    rowIndex: number,
+    rowLabel: string = '',
+    id?: string,
+    rowData?: TableRowData,
+  ): void {
     this._y = y;
     this._height = height;
+    this._configuredHeight = rowData?.height ?? height;
+    this._heightMode = rowData?.heightMode ?? 'exact';
+    this._maxHeight = rowData?.maxHeight;
+    this._keepWithNext = rowData?.keepWithNext ?? false;
+    this._breakBefore = rowData?.breakBefore ?? 'auto';
     this._rowIndex = rowIndex;
     this._rowLabel = rowLabel;
     this._id = id;
@@ -387,8 +407,18 @@ export class TableRowEngine {
 
   /** 행 Y (mm) */
   get y(): number { return this._y; }
-  /** 행 높이 (mm) */
+  /** 계산/렌더 행 높이 (mm) */
   get height(): number { return this._height; }
+  /** 사용자 설정 행 높이 또는 최소 높이 (mm) */
+  get configuredHeight(): number { return this._configuredHeight; }
+  /** 행 높이 모드 */
+  get heightMode(): TableRowHeightMode { return this._heightMode; }
+  /** 최대 행 높이 (mm) */
+  get maxHeight(): number | undefined { return this._maxHeight; }
+  /** 다음 행과 같은 프레임에 유지 여부 */
+  get keepWithNext(): boolean { return this._keepWithNext; }
+  /** 행 앞 강제 분할 옵션 */
+  get breakBefore(): TableRowBreakBefore { return this._breakBefore; }
   /** 행 인덱스 */
   get rowIndex(): number { return this._rowIndex; }
 
@@ -483,17 +513,43 @@ export class TableEngine {
     const children: TableRowData[] = this._rowEngines.map((re) => {
       return {
         type: 'tr' as const,
-        id: re.id,
-        height: re.height,
+        ...(re.id !== undefined ? { id: re.id } : {}),
+        height: re.configuredHeight,
+        ...(re.heightMode === 'at-least' ? { heightMode: 'at-least' as const } : {}),
+        ...(re.maxHeight !== undefined && re.maxHeight > 0 ? { maxHeight: re.maxHeight } : {}),
+        ...(re.keepWithNext ? { keepWithNext: true } : {}),
+        ...(re.breakBefore === 'frame' ? { breakBefore: 'frame' as const } : {}),
         children: re.cellEngines.map(ce => ce.extractData),
       };
     });
 
+    const { rowSizing, headerRowCount, footerRowCount, ...restData } = this._data;
     return {
-      ...this._data,
+      ...restData,
+      ...(rowSizing === 'natural' ? { rowSizing: 'natural' as const } : {}),
+      ...(headerRowCount !== undefined && headerRowCount > 0 ? { headerRowCount } : {}),
+      ...(footerRowCount !== undefined && footerRowCount > 0 ? { footerRowCount } : {}),
       borders: this._borderStore?.toTableBorders() ?? this._data.borders,
       children,
     };
+  }
+
+  /** 자연 높이 모드 여부 (`rowSizing === 'natural'` 또는 `'at-least'` 행 존재). */
+  get isNaturalSizing(): boolean {
+    return this._data.rowSizing === 'natural' || this._rowsData.some((r) => r.heightMode === 'at-least');
+  }
+
+  /** 해석된 전체 행 높이 합계 (mm). */
+  get totalHeightMm(): number {
+    if (!this._gridResolution) return 0;
+    return this._gridResolution.rowHeights.reduce((sum, h) => sum + h, 0);
+  }
+
+  /** 자연 높이 모드에서 표 총 높이가 부모 프레임 콘텐츠 높이를 초과했는지 여부. */
+  get isOverset(): boolean {
+    if (!this._parentFrame || !this._gridResolution || !this.isNaturalSizing) return false;
+    const contentHeight = this._parentFrame.absRect.absHeight - this._parentFrame.paddingTop - this._parentFrame.paddingBottom;
+    return this.totalHeightMm > contentHeight + 1e-6;
   }
 
   /** 그리드 해석 결과 */
@@ -617,8 +673,9 @@ export class TableEngine {
    * @param parentFrame - 테이블을 포함하는 부모 프레임 엔진 (셀 프레임 엔진 빌드에 필요)
    * @param ctx - 프레임 빌드 컨텍스트 (새 엔진 생성 추적용)
    */
-  buildCellFrameEngines(parentFrame: FrameEngine, ctx: FrameBuildContext): void {
+  buildCellFrameEngines(parentFrame: FrameEngine, ctx: FrameBuildContext, skipAutoRowResolve = false): void {
     const placements = this._gridResolution?.placements ?? [];
+    const placementByCellEngine = new Map<TableCellEngine, CellPlacement>();
     for (const placement of placements) {
       const rowEngine = this._rowEngines[placement.gridRow];
       if (!rowEngine) continue;
@@ -628,6 +685,7 @@ export class TableEngine {
       );
       if (placementIdx < 0) continue;
       const cellEngine = rowEngine.cellEngines[placementIdx];
+      placementByCellEngine.set(cellEngine, placement);
 
       const cellChildren = placement.cell.children;
       if (!cellChildren || cellChildren.length === 0) {
@@ -641,9 +699,52 @@ export class TableEngine {
       const cellFrameEngine = parentFrame.buildCellFrameEngine(cellFrameData, cellEngine, ctx);
       cellEngine.frameEngine = cellFrameEngine;
     }
+
+    // Pass 2: heightMode === 'at-least' 행이 있으면 셀 콘텐츠 높이를 측정해 행 높이를 재계산
+    if (!skipAutoRowResolve && this._rowsData.some((r) => r.heightMode === 'at-least') && this._gridResolution) {
+      const cellHeightsMap = new Map<CellPlacement, number>();
+      for (const [cellEngine, placement] of placementByCellEngine) {
+        cellHeightsMap.set(placement, measureCellRequiredHeightMm(cellEngine));
+      }
+      const prevRowHeights = this._gridResolution.rowHeights;
+      const nextRowHeights = resolveAutoRowHeights(
+        this._rowsData,
+        placements,
+        cellHeightsMap,
+        prevRowHeights,
+      );
+      const changed = nextRowHeights.some((h, i) => Math.abs(h - (prevRowHeights[i] ?? 0)) > 1e-6);
+      if (changed) {
+        this.layout(undefined, nextRowHeights);
+        for (const row of this._rowEngines) {
+          for (const cell of row.cellEngines) {
+            if (cell.frameEngine) {
+              cell.frameEngine.layout(ctx);
+              this.layoutCellTextFrames(cell.frameEngine);
+            }
+          }
+        }
+      }
+    }
+
     for (const row of this._rowEngines) {
       for (const cell of row.cellEngines) {
         cell._markClean();
+      }
+    }
+  }
+
+  /**
+   * 셀 내부 프레임 트리의 모든 `TextFrameEngine`에 대해 `layoutText()`를 실행한다.
+   * (`PageEngine.layout()` 이후에 `TableStoryEngine` 또는 Pass 2가 셀 프레임을
+   * 재구축/재배치할 때 `columnContents`가 비어 있거나 stale해지는 것을 방지한다.)
+   */
+  layoutCellTextFrames(frame: FrameEngine): void {
+    for (const child of frame.childEngines) {
+      if (typeof (child as { layoutText?: unknown }).layoutText === 'function') {
+        (child as unknown as TextFrameEngine).layoutText();
+      } else if (child instanceof FrameEngine) {
+        this.layoutCellTextFrames(child);
       }
     }
   }
@@ -653,7 +754,7 @@ export class TableEngine {
    * `resolveTableGrid()`를 호출하고 결과를 행/셀 엔진에 분배.
    * 보더 면 저장소를 그리드 크기에 맞춰 구축한다.
    */
-  layout(rowsData?: TableRowData[]): void {
+  layout(rowsData?: TableRowData[], resolvedRowHeights?: readonly number[]): void {
     if (!this._parentFrame) {
       throw createNoParentError('TableEngine', 'appendChildContentEngine');
     }
@@ -670,6 +771,10 @@ export class TableEngine {
       contentWidth,
       contentHeight,
       this._data.colWidths,
+      {
+        ...(this._data.rowSizing !== undefined ? { rowSizing: this._data.rowSizing } : {}),
+        ...(resolvedRowHeights !== undefined ? { resolvedRowHeights } : {}),
+      },
     );
 
     const rowCount = this._gridResolution.rowCount;
@@ -692,7 +797,7 @@ export class TableEngine {
       const rowHeight = this._gridResolution.rowHeights[r];
       const y = this._gridResolution.rowHeights.slice(0, r).reduce((sum, h) => sum + h, 0);
       const rowLabel = TableEngine._indexToRowLabel(r);
-      this._rowEngines[r].setRowMetrics(y, rowHeight, contentWidth, r, rowLabel, rows[r].id);
+      this._rowEngines[r].setRowMetrics(y, rowHeight, contentWidth, r, rowLabel, rows[r].id, rows[r]);
 
       // 셀 엔진 구축
       const rowPlacements = this._gridResolution.placements.filter(p => p.gridRow === r);
@@ -798,7 +903,7 @@ export class TableEngine {
         x: tableRectOrigin.x,
         y: tableRectOrigin.y,
         width: parentAbsRect.absWidth,
-        height: parentAbsRect.absHeight,
+        height: this.isNaturalSizing ? this.totalHeightMm : parentAbsRect.absHeight,
       },
       borderEdges: borderEdges.length > 0 ? borderEdges : undefined,
       tableRowCount: this._gridResolution?.rowCount,

@@ -1,5 +1,6 @@
 import { ParagraphBlockStyle } from "./text-frame.type";
 import { TextInlineData } from "./text/text-inline.type";
+import type { TableData } from "./table.type";
 
 /**
  * 텍스트 스레딩(threading) 데이터.
@@ -44,4 +45,24 @@ export type StoryData = {
 
   /** 흐름 순서대의 프레임 문단 id 배열 (head가 content를 소유) */
   textFrameIds?: string[];
-}
+};
+
+/**
+ * 다중 페이지 표 스레딩(Table Threading) 데이터.
+ *
+ * `StoryData`와 동일한 single-source-of-truth 모델로, 여러 프레임에 걸쳐
+ * 하나의 표를 행 단위로 자동 분할·연결한다.
+ */
+export type TableStoryData = {
+  /** 스레드 고유 식별자 */
+  id?: string;
+
+  /** 흐름 순서대의 컨테이너 프레임 id 배열 (첫 번째가 head) */
+  frameIds: string[];
+
+  /**
+   * 마스터 표 데이터(단일 소스).
+   * 생략 시 head 프레임(frameIds[0])의 TableData를 소스로 사용한다.
+   */
+  table?: TableData;
+};

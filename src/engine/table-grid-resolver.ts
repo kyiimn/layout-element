@@ -1,4 +1,4 @@
-import type { TableRowData, TableCellData } from "@/types";
+import type { TableRowData, TableCellData, TableRowSizingMode } from "@/types";
 import { MIN_TABLE_COL_WIDTH, MIN_TABLE_ROW_HEIGHT } from "@/constants";
 
 /**
@@ -201,19 +201,35 @@ export function normalizeWidths(
  *   [60, 40], // colWidths
  * );
  */
+export type ResolveTableGridOptions = {
+  /** 행 높이 결정 방식 ('fit-frame' | 'natural'). */
+  rowSizing?: TableRowSizingMode;
+  /** 2-Pass 자동 확장 후 확정된 행 높이 배열 (mm). */
+  resolvedRowHeights?: readonly number[];
+};
+
 export function resolveTableGrid(
   rows: TableRowData[],
   contentWidth: number,
   contentHeight: number,
   colWidthsInput: number | number[] | undefined,
+  options?: ResolveTableGridOptions,
 ): GridResolution {
   const warnings: string[] = [];
 
   const rawRowHeights = rows.map((r) => r.height);
-  const rowSum = rawRowHeights.reduce((a, b) => a + b, 0);
+  const useNatural =
+    options?.resolvedRowHeights !== undefined ||
+    options?.rowSizing === 'natural' ||
+    rows.some((r) => r.heightMode === 'at-least');
+
   let rowHeights: number[];
-  if (rowSum > contentHeight) {
-    rowHeights = normalizeWidths(rawRowHeights, contentHeight, MIN_TABLE_ROW_HEIGHT);
+  if (options?.resolvedRowHeights !== undefined) {
+    rowHeights = rows.map((r, i) =>
+      Math.max(options.resolvedRowHeights![i] ?? r.height, MIN_TABLE_ROW_HEIGHT),
+    );
+  } else if (useNatural) {
+    rowHeights = rawRowHeights.map((h) => Math.max(h, MIN_TABLE_ROW_HEIGHT));
   } else {
     rowHeights = normalizeWidths(rawRowHeights, contentHeight, MIN_TABLE_ROW_HEIGHT);
   }

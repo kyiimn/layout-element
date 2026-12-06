@@ -89,6 +89,12 @@ export type TableBorders = {
  *   },
  * };
  */
+export type TableRowHeightMode = 'exact' | 'at-least';
+
+export type TableRowBreakBefore = 'auto' | 'frame';
+
+export type TableRowSizingMode = 'fit-frame' | 'natural';
+
 export type TableData = {
   /** 타입 식별자 (리터럴) */
   type: 'table';
@@ -111,6 +117,26 @@ export type TableData = {
    */
   borders?: TableBorders;
 
+  /**
+   * 행 높이 결정 방식.
+   * - `'fit-frame'` (기본/생략): 기존 CTS 동작 — 행 높이 합을 부모 프레임 contentHeight에 정규화
+   * - `'natural'`: 각 행의 height/heightMode(at-least)에 따라 자연 높이 합산
+   * omit-when-default (`'fit-frame'`/생략 시 키 미방출).
+   */
+  rowSizing?: TableRowSizingMode;
+
+  /**
+   * 다중 페이지 분할 시 매 프레임 상단에 반복할 머리글 행 수 (0 이상 정수).
+   * omit-when-zero.
+   */
+  headerRowCount?: number;
+
+  /**
+   * 다중 페이지 분할 시 매 프레임 하단에 반복할 바닥글 행 수 (0 이상 정수).
+   * omit-when-zero.
+   */
+  footerRowCount?: number;
+
   /** 행 데이터 (자식). 기존 명명 규칙에 따라 `children` 사용 */
   children?: TableRowData[];
 };
@@ -129,10 +155,37 @@ export type TableRowData = {
   id?: string;
 
   /**
-   * 행 높이.
+   * 행 높이 (고정 높이 또는 `heightMode === 'at-least'`일 때 최소 높이).
    * @unit mm
    */
   height: number;
+
+  /**
+   * 행 높이 모드.
+   * - `'exact'` (기본/생략): 고정 높이 (초과 콘텐츠는 overset)
+   * - `'at-least'`: `height`를 최소 높이로 삼아 셀 내용에 맞춰 자동 확장
+   * omit-when-exact.
+   */
+  heightMode?: TableRowHeightMode;
+
+  /**
+   * `heightMode === 'at-least'`일 때 최대 행 높이(mm).
+   * 생략 또는 0 이하이면 무제한.
+   * @unit mm
+   */
+  maxHeight?: number;
+
+  /**
+   * true이면 다음 행과 같은 프레임에 유지 (분할 방지).
+   * omit-when-false.
+   */
+  keepWithNext?: boolean;
+
+  /**
+   * `'frame'`이면 이 행 앞에서 강제 다음 프레임 분할.
+   * omit-when-auto.
+   */
+  breakBefore?: TableRowBreakBefore;
 
   /** 셀 데이터 (자식) */
   children: TableCellData[];

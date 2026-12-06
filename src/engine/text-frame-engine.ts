@@ -5099,6 +5099,42 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   }
 
   /**
+   * 이 문단 엔진이 모든 줄(overflow 포함)을 배치하는 데 필요한 순수 콘텐츠 높이(mm)를 반환한다.
+   *
+   * `_computeColumnVerticalLayoutMm`과 동일한 줄 높이·`spaceBefore`·`spaceAfter`·마지막 줄
+   * `maxFontSize` 공식을 사용하며, 표 행 높이 자동 확장(`heightMode: 'at-least'`)의
+   * 단일 진실 소스로 소비된다.
+   *
+   * @returns 필요한 콘텐츠 높이 (mm). 줄이 없으면 0.
+   */
+  public measureContentHeightMm(): number {
+    if (this._dirty || this._columnContents.length === 0) {
+      this.layoutText();
+    }
+    const baseFontSizeMm = this.fontSize;
+    let maxColHeightMm = 0;
+    for (const column of this._columnContents) {
+      if (!column || column.length === 0) continue;
+      let cum = 0;
+      for (let i = 0; i < column.length - 1; i++) {
+        const line = column[i];
+        const sb = line?.spaceBefore ?? 0;
+        const lineH = line?.lineHeight ?? this._lineHeight;
+        const sa = lineSpaceAfterMm(line);
+        cum += sb + lineH + sa;
+      }
+      const lastLine = column[column.length - 1];
+      const lastSb = lastLine?.spaceBefore ?? 0;
+      const lastLineMaxFs = lastLine?.maxFontSize ?? baseFontSizeMm;
+      const colHeight = cum + lastSb + lastLineMaxFs;
+      if (colHeight > maxColHeightMm) {
+        maxColHeightMm = colHeight;
+      }
+    }
+    return maxColHeightMm;
+  }
+
+  /**
    * source offset에 해당하는 문자의 절대 mm 사각형을 반환한다.
    *
    * `verticalAlign`에 따른 `alignOffsetMm`이 `lineTopMm`에 반영된다.
