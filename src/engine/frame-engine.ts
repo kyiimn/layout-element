@@ -2278,6 +2278,7 @@ export class FrameEngine {
           prevCellFrameEnginesById: prevCells,
           newEnginesCreated: false,
         });
+        this.syncAutoHeightFromTable(child);
       }
     }
   }
@@ -2866,38 +2867,64 @@ export class FrameEngine {
     te.childrenData = tableData.children ?? [];
     te.layout();
     te.buildCellFrameEngines(this, ctx);
+    this.syncAutoHeightFromTable(te);
+
+    return te;
+  }
+
+  /**
+   * `autoHeight === true`인 프레임의 `_autoHeightOverride` 및 `GridCalculatorEngine`을
+   * 내부 `TableEngine.totalHeightMm` 기준으로 동기화한다.
+   *
+   * @returns 해석 높이(`_autoHeightOverride`)가 변경되었으면 `true`
+   */
+  syncAutoHeightFromTable(te?: TableEngine): boolean {
+    const tableEngine =
+      te ?? (this._childEngines.find((e) => e instanceof TableEngine) as TableEngine | undefined);
+    if (!tableEngine) return false;
+
+    const rebuildGridCalculator = (targetHeight: number): void => {
+      if (!this._gridCalculator || !this._docStyle || !this._resources) return;
+      this._gridCalculator = GridCalculatorEngine.create(
+        {
+          width: this._declaredAbsWidth(),
+          height: targetHeight,
+          paddingTop: this._data.paddingTop,
+          paddingBottom: this._data.paddingBottom,
+          paddingLeft: this._data.paddingLeft,
+          paddingRight: this._data.paddingRight,
+          columns: this._gridCalculator.columnWidth,
+          gap: this._gridCalculator.gaps,
+          paragraphStyle: this._docStyle.paragraphStyle,
+          textStyle: this._docStyle.textStyle,
+          isFrame: true,
+        },
+        this._resources.ppm,
+      );
+    };
 
     if (this._data.autoHeight === true) {
       const MIN_AUTO_HEIGHT_MM = 1;
-      const nextHeight = Math.max(te.totalHeightMm + this.paddingTop + this.paddingBottom, MIN_AUTO_HEIGHT_MM);
+      const nextHeight = Math.max(
+        tableEngine.totalHeightMm + this.paddingTop + this.paddingBottom,
+        MIN_AUTO_HEIGHT_MM,
+      );
       if (this._autoHeightOverride === null || Math.abs(this._autoHeightOverride - nextHeight) > 1e-6) {
         this._autoHeightOverride = nextHeight;
         this._generation++;
-        if (this._gridCalculator) {
-          this._gridCalculator = GridCalculatorEngine.create(
-            {
-              width: this._declaredAbsWidth(),
-              height: nextHeight,
-              paddingTop: this._data.paddingTop,
-              paddingBottom: this._data.paddingBottom,
-              paddingLeft: this._data.paddingLeft,
-              paddingRight: this._data.paddingRight,
-              columns: this._gridCalculator.columnWidth,
-              gap: this._gridCalculator.gaps,
-              paragraphStyle: this._docStyle!.paragraphStyle,
-              textStyle: this._docStyle!.textStyle,
-              isFrame: true,
-            },
-            this._resources!.ppm,
-          );
-        }
+        rebuildGridCalculator(nextHeight);
+        return true;
       }
-    } else if (this._autoHeightOverride !== null) {
-      this._autoHeightOverride = null;
-      this._generation++;
+      return false;
     }
 
-    return te;
+    if (this._autoHeightOverride !== null) {
+      this._autoHeightOverride = null;
+      this._generation++;
+      rebuildGridCalculator(this._declaredAbsHeight());
+      return true;
+    }
+    return false;
   }
 
   /**

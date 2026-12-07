@@ -1939,12 +1939,31 @@ export class LayoutFrameElement extends HTMLElement {
   }
 
   set height(value: number) {
-    if (this._height === value) return;
+    if (this._height === value && this._autoHeight !== true) return;
     this._height = value;
+    if (this._autoHeight === true) {
+      this._autoHeight = undefined;
+    }
     this._syncEngineFrameData();
+    this._engine?.syncAutoHeightFromTable();
     this.layout();
     this._scheduleRerenderAfterGeometryChange();
     this._requestThreadRelayoutOnCapacityChange();
+  }
+
+  get autoHeight(): boolean {
+    return this._autoHeight === true;
+  }
+
+  set autoHeight(value: boolean) {
+    const next = value ? true : undefined;
+    if (this._autoHeight === next) return;
+    this._autoHeight = next;
+    this._syncEngineFrameData();
+    this._engine?.syncAutoHeightFromTable();
+    this.layout();
+    this._scheduleRerenderAfterGeometryChange();
+    this.requestRerenderAffectedTextFrames();
   }
 
   set position(value: FramePosition) {
@@ -3305,10 +3324,19 @@ export class LayoutFrameElement extends HTMLElement {
    */
   private _requestThreadRelayoutOnCapacityChange(): void {
     const content = this.contentElement;
-    if (!(content instanceof LayoutTextFrameElement)) return;
-    if (!content.engine?.isThreadtextFrame) return;
-    const pageEl = this._findPageElement();
-    pageEl?.requestThreadRelayout(content.id, true);
+    if (content instanceof LayoutTextFrameElement) {
+      if (!content.engine?.isThreadtextFrame) return;
+      const pageEl = this._findPageElement();
+      pageEl?.requestThreadRelayout(content.id, true);
+      return;
+    }
+    if (content instanceof LayoutTableElement) {
+      const manager = this.editManager;
+      const state = manager?.getTableThreadState(this);
+      if (manager && state && state.totalFrames > 1) {
+        manager.syncTableStoryFragment(content);
+      }
+    }
   }
 
   private scheduleRerenderAffectedTextFrames(): void {

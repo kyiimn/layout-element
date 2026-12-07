@@ -143,6 +143,31 @@ export class TableKeyboardController {
 
     if (!this._selection) return false;
 
+    if (
+      key === 'Enter'
+      && !alt
+      && !ctrl
+      && !shift
+      && !event.metaKey
+      && !event.isComposing
+      && this._editManager.textEditMode
+      && !this._editManager.focusedTextFrame
+    ) {
+      const target = event.composedPath()[0];
+      if (
+        target instanceof HTMLInputElement
+        || target instanceof HTMLTextAreaElement
+        || target instanceof HTMLSelectElement
+        || (target instanceof HTMLElement && target.isContentEditable)
+      ) {
+        return false;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      this.handleEscape();
+      return true;
+    }
+
     if (!alt && !ctrl && !shift && (this._selection.mode === 'range' || this._selection.mode === 'single')) {
       if (key === 'ArrowLeft') { event.preventDefault(); event.stopPropagation(); this.handleArrowKey('left'); return true; }
       if (key === 'ArrowRight') { event.preventDefault(); event.stopPropagation(); this.handleArrowKey('right'); return true; }
@@ -316,9 +341,7 @@ export class TableKeyboardController {
       const rowEls = this._tableEl.items;
       const targetRow = bottomEdge;
       const targetEl = rowEls[targetRow];
-      const isNaturalOrAtLeast =
-        this._tableEl.data.rowSizing === 'natural' ||
-        targetEl?._rawData().heightMode === 'at-least';
+      const isNaturalOrAtLeast = this._tableEl.isNaturalRowSizing();
 
       if (isNaturalOrAtLeast && targetEl) {
         const currentHeight = grid.rowHeights[targetRow] ?? targetEl._rawData().height;
@@ -339,12 +362,7 @@ export class TableKeyboardController {
         });
         if (nextHeight === startConfiguredHeight) return;
         targetEl.height = nextHeight;
-        if (this._tableEl.engine) {
-          this._tableEl.engine.childrenData = this._tableEl.items.map((e) => e._rawData());
-          this._tableEl.engine.layout();
-        }
-        this._tableEl.layout();
-        void this._tableEl.render();
+        this._tableEl.relayoutFromEngine();
         this._tableEl.notifyTablePropertyChange();
         this._refreshOverlay();
         return;
@@ -377,8 +395,7 @@ export class TableKeyboardController {
       if (!primaryEl || !neighborEl) return;
       primaryEl.height = newPrimary;
       neighborEl.height = newNeighbor;
-      this._tableEl.layout();
-      void this._tableEl.render();
+      this._tableEl.relayoutFromEngine();
       this._tableEl.notifyTablePropertyChange();
       this._refreshOverlay();
     }

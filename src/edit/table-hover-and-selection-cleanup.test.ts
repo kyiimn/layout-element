@@ -336,7 +336,7 @@ describe("Table cell hover & selection overlay cleanup", () => {
     expect(manager.focusedTextFrame).toBe(cellATextFrame);
     expect(manager.selectedLayouts).toContain(cellAFrame);
 
-    (docEl.querySelector("x-layout-page") as unknown as { engine?: { ensureCommitted?: () => void } }).engine?.ensureCommitted?.();
+    (docEl.querySelector("x-layout-page") as unknown as { model?: { ensureCommitted?: () => void } }).model?.ensureCommitted?.();
     tableEl.structureEditor!.setRowOptions([0], { keepWithNext: true });
     expect(manager.focusedTextFrame).toBe(cellATextFrame);
     expect(manager.selectedLayouts).toContain(cellAFrame);
@@ -377,7 +377,7 @@ describe("Table cell hover & selection overlay cleanup", () => {
     const firstTd = tableEl.querySelector("x-layout-td") as LayoutTableCellElement;
 
     // 1. 마지막 행을 at-least로 전환하면 마지막 행 하단 핸들(h-2)이 생성된다
-    (docEl.querySelector("x-layout-page") as unknown as { engine?: { ensureCommitted?: () => void } }).engine?.ensureCommitted?.();
+    (docEl.querySelector("x-layout-page") as unknown as { model?: { ensureCommitted?: () => void } }).model?.ensureCommitted?.();
     tableEl.structureEditor!.setRowOptions([0, 1], { heightMode: "at-least", maxHeight: 35 });
     await tableEl.render();
     const lastHandle = tableEl.shadowRoot?.querySelector('[data-handle="h-2"]');
@@ -425,5 +425,288 @@ describe("Table cell hover & selection overlay cleanup", () => {
     expect(tableEl.items[0]._rawData().height).toBeGreaterThan(10);
     expect(tableEl.items[1]._rawData().height).toBe(row1Before);
     expect(manager.layoutEditMode).toBe(true);
+  });
+
+  it("셀 선택 모드 + 텍스트 편집 모드에서 Enter를 누르면 셀 선택이 해제되고 빨간콩(focus) 셀의 textFrame에 포커스된다", async () => {
+    ensureJsdomShims();
+    const docEl = document.createElement("x-layout-document") as LayoutDocumentElement;
+    document.body.appendChild(docEl);
+    docEl.data = createTableDocData();
+    docEl.editManager!.layoutEditMode = true;
+    docEl.editManager!.textEditMode = true;
+    await docEl.render();
+
+    const manager = docEl.editManager!;
+    const tableEl = docEl.querySelector("x-layout-table") as LayoutTableElement;
+    const cellAFrame = docEl.querySelector("#cell-a-frame") as LayoutFrameElement;
+    const cellBFrame = docEl.querySelector("#cell-b-frame") as LayoutFrameElement;
+    const cellATextFrame = cellAFrame.querySelector("x-layout-text-frame")!;
+    const cellBTextFrame = cellBFrame.querySelector("x-layout-text-frame")!;
+
+    // 1. 단일 셀 선택 + textEditMode -> Enter로 셀 선택 해제 & A1 textFrame 포커스
+    const firstTd = tableEl.querySelector("x-layout-td") as LayoutTableCellElement;
+    tableEl.keyboardController!.selectCell(firstTd);
+    expect(tableEl.keyboardController!.selection).not.toBeNull();
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(tableEl.keyboardController!.selection).toBeNull();
+    expect(manager.focusedTextFrame).toBe(cellATextFrame);
+
+    // 2. 멀티 셀 선택(anchor: A1, focus/빨간콩: A2) -> Enter로 A2(빨간콩 셀) textFrame 포커스
+    manager.blurTextFrame();
+    (tableEl.keyboardController as unknown as {
+      _updateSelection(sel: { mode: "range"; anchor: { row: number; col: number }; focus: { row: number; col: number }; selectMode: "cell" }): void;
+    })._updateSelection({
+      mode: "range",
+      anchor: { row: 0, col: 0 },
+      focus: { row: 0, col: 1 },
+      selectMode: "cell",
+    });
+    expect(tableEl.keyboardController!.selection?.mode).toBe("range");
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(tableEl.keyboardController!.selection).toBeNull();
+    expect(manager.focusedTextFrame).toBe(cellBTextFrame);
+
+    // 3. 외부 input에서 Enter 입력 시 셀 선택을 가로채지 않는다
+    manager.blurTextFrame();
+    tableEl.keyboardController!.selectCell(firstTd);
+    const externalInput = document.createElement("input");
+    document.body.appendChild(externalInput);
+    externalInput.focus();
+    const enterEvent = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    externalInput.dispatchEvent(enterEvent);
+    expect(enterEvent.defaultPrevented).toBe(false);
+    expect(tableEl.keyboardController!.selection).not.toBeNull();
+    externalInput.remove();
+  });
+
+  it("at-least로 자동 확장된 표를 선택하거나 이동(left/top 변경)해도 확장된 행 높이가 줄어들지 않는다", async () => {
+    ensureJsdomShims();
+    const docEl = document.createElement("x-layout-document") as LayoutDocumentElement;
+    document.body.appendChild(docEl);
+    const data = createTableDocData();
+    const outerFrameData = data.pages![0]!.children![0] as {
+      position?: string;
+      width?: number;
+      autoHeight?: boolean;
+      children: { children: Array<{ height: number; heightMode?: string; children: Array<{ children: Array<{ children: { content: string } }> }> }> };
+    };
+    outerFrameData.position = "absolute";
+    outerFrameData.width = 100;
+    outerFrameData.autoHeight = true;
+    outerFrameData.children.children[0]!.height = 8;
+    outerFrameData.children.children[0]!.heightMode = "at-least";
+    outerFrameData.children.children[0]!.children[0]!.children[0]!.children.content =
+      "Line 1\nLine 2\nLine 3\nLine 4\nLine 5";
+    docEl.data = data;
+    docEl.editManager!.layoutEditMode = true;
+    await docEl.render();
+
+    const manager = docEl.editManager!;
+    const outerFrame = docEl.querySelector("#outer-frame") as LayoutFrameElement;
+    const tableEl = docEl.querySelector("x-layout-table") as LayoutTableElement;
+
+    const initialRowH = tableEl.engine!.gridResolution!.rowHeights[0]!;
+    expect(initialRowH).toBeGreaterThan(15);
+    expect(tableEl.items[0]!.height).toBeCloseTo(initialRowH, 4);
+
+    // 1. 표 선택
+    manager.selectLayout(outerFrame);
+    expect(tableEl.engine!.gridResolution!.rowHeights[0]).toBeCloseTo(initialRowH, 4);
+    expect(tableEl.items[0]!.height).toBeCloseTo(initialRowH, 4);
+
+    // 2. 표 이동 (left/top 변경 → outerFrame.layout() → _rebuildChildEngines())
+    outerFrame.left = 20;
+    outerFrame.top = 20;
+    await outerFrame.render();
+    expect(tableEl.engine!.gridResolution!.rowHeights[0]).toBeCloseTo(initialRowH, 4);
+    expect(tableEl.items[0]!.height).toBeCloseTo(initialRowH, 4);
+    expect(outerFrame.engine!.absHeight).toBeGreaterThanOrEqual(initialRowH);
+
+    // 3. 레이아웃 편집 모드에서 표(외부 프레임)의 높이를 직접 조정하면 autoHeight 고정이 해제되고 새 높이가 적용됨
+    outerFrame.height = 55;
+    await outerFrame.render();
+    expect(outerFrame.autoHeight).toBe(false);
+    expect(outerFrame.engine!.absHeight).toBeCloseTo(55, 4);
+
+    // 4. InDesign 표준: 프레임을 표보다 작게 줄이면 행 높이는 유지되고 Overset 상태 + out-port overset이 표시됨
+    manager.selectLayout(outerFrame);
+    outerFrame.height = 12;
+    await outerFrame.render();
+    expect(tableEl.engine!.gridResolution!.rowHeights[0]).toBeCloseTo(initialRowH, 4);
+    expect(tableEl.engine!.isOverset).toBe(true);
+    expect(tableEl.getAttribute("data-overset")).toBe("true");
+    const outPort = outerFrame.shadowRoot?.querySelector('[data-port-kind="out"]');
+    expect(outPort?.getAttribute("data-port-state")).toBe("overset");
+  });
+
+  it("insertRowBelow는 기존 at-least 행의 최소 높이를 확장 높이로 오염시키지 않고 heightMode를 승계한다", async () => {
+    ensureJsdomShims();
+    const docEl = document.createElement("x-layout-document") as LayoutDocumentElement;
+    document.body.appendChild(docEl);
+    const data = createTableDocData();
+    const outerFrameData = data.pages![0]!.children![0] as {
+      position?: string;
+      width?: number;
+      children: { children: Array<{ height: number; heightMode?: string; children: Array<{ children: Array<{ children: { content: string } }> }> }> };
+    };
+    outerFrameData.position = "absolute";
+    outerFrameData.width = 100;
+    outerFrameData.children.children[0]!.height = 8;
+    outerFrameData.children.children[0]!.heightMode = "at-least";
+    outerFrameData.children.children[0]!.children[0]!.children[0]!.children.content =
+      "Line 1\nLine 2\nLine 3\nLine 4";
+    docEl.data = data;
+    await docEl.render();
+
+    const tableEl = docEl.querySelector("x-layout-table") as LayoutTableElement;
+    const firstTd = tableEl.querySelector("x-layout-td") as LayoutTableCellElement;
+    const initialRowH = tableEl.engine!.gridResolution!.rowHeights[0]!;
+    expect(initialRowH).toBeGreaterThan(15);
+
+    (docEl.querySelector("x-layout-page") as unknown as { model?: { ensureCommitted?: () => void } }).model?.ensureCommitted?.();
+    tableEl.keyboardController!.selectCell(firstTd);
+    tableEl.structureEditor!.insertRowBelow();
+    await docEl.render();
+
+    expect(tableEl.items.length).toBe(2);
+    expect(tableEl.items[0]!._rawData().height).toBe(8);
+    expect(tableEl.items[1]!._rawData().heightMode).toBe("at-least");
+  });
+
+  it("notifyTextChange 및 레이아웃 모드 스타일 변경 시 at-least 행·autoHeight 프레임·겹친 텍스트 프레임이 연동 갱신된다", async () => {
+    ensureJsdomShims();
+    const docEl = document.createElement("x-layout-document") as LayoutDocumentElement;
+    document.body.appendChild(docEl);
+    const data = createTableDocData();
+    const outerFrameData = data.pages![0]!.children![0] as {
+      position?: string;
+      left?: number;
+      top?: number;
+      width?: number;
+      height?: number;
+      autoHeight?: boolean;
+      zIndex?: number;
+      children: { children: Array<{ height: number; heightMode?: string }> };
+    };
+    outerFrameData.position = "absolute";
+    outerFrameData.left = 10;
+    outerFrameData.top = 10;
+    outerFrameData.width = 80;
+    outerFrameData.height = 10;
+    outerFrameData.autoHeight = true;
+    outerFrameData.zIndex = 2;
+    outerFrameData.children.children[0]!.height = 8;
+    outerFrameData.children.children[0]!.heightMode = "at-least";
+
+    const outsideFrameData = data.pages![0]!.children![1] as {
+      position?: string;
+      left?: number;
+      top?: number;
+      width?: number;
+      height?: number;
+      zIndex?: number;
+      children?: { type: string; content: string };
+    };
+    outsideFrameData.position = "absolute";
+    outsideFrameData.left = 10;
+    outsideFrameData.top = 10;
+    outsideFrameData.width = 100;
+    outsideFrameData.height = 60;
+    outsideFrameData.zIndex = 1;
+    outsideFrameData.children = { type: "text-frame", content: "Sibling text wrapping around table" };
+
+    docEl.data = data;
+    docEl.editManager!.layoutEditMode = true;
+    await docEl.render();
+
+    const manager = docEl.editManager!;
+    const outerFrame = docEl.querySelector("#outer-frame") as LayoutFrameElement;
+    const cellAFrame = docEl.querySelector("#cell-a-frame") as LayoutFrameElement;
+    const cellATextFrame = cellAFrame.querySelector("x-layout-text-frame") as unknown as {
+      content: string;
+    };
+    const outsideFrame = docEl.querySelector("#outside-frame") as LayoutFrameElement;
+
+    const absHeightBefore = outerFrame.engine!.absHeight;
+
+    // 1. 외부 텍스트 주입(PlaceGun/Find-Replace 경로) → notifyTextChange
+    cellATextFrame.content = "Line 1\nLine 2\nLine 3\nLine 4\nLine 5";
+    manager.notifyTextChange(cellATextFrame as never);
+    expect(outerFrame.engine!.absHeight).toBeGreaterThan(absHeightBefore + 10);
+    expect(outsideFrame.engine!.overlayElements.map((e) => e.data.id)).toContain("outer-frame");
+
+    // 2. 레이아웃 선택 상태에서 스타일 변경(fontSize 확대) → 추가 확장
+    const absHeightAfterText = outerFrame.engine!.absHeight;
+    manager.selectLayout(cellAFrame);
+    manager.applyTextStyle({ fontSize: 8 }, {});
+    expect(outerFrame.engine!.absHeight).toBeGreaterThan(absHeightAfterText);
+  });
+
+  it("일부 행만 at-least여도 마지막 행 하단 핸들(h-N)이 생성되어 마지막 행을 독립 리사이즈할 수 있다", async () => {
+    ensureJsdomShims();
+    const docEl = document.createElement("x-layout-document") as LayoutDocumentElement;
+    document.body.appendChild(docEl);
+    const data = createTableDocData();
+    const outerFrameData = data.pages![0]!.children![0] as {
+      position?: string;
+      width?: number;
+      height?: number;
+      children: { children: Array<Record<string, unknown>> };
+    };
+    outerFrameData.position = "absolute";
+    outerFrameData.width = 100;
+    outerFrameData.height = 80;
+    const firstRow = outerFrameData.children.children[0]!;
+    firstRow.height = 10;
+    firstRow.heightMode = "at-least";
+    // 2번째(마지막) 행은 exact 모드
+    outerFrameData.children.children.push({
+      type: "tr",
+      height: 15,
+      children: [
+        { type: "td", children: [] },
+        { type: "td", children: [] },
+      ],
+    });
+    docEl.data = data;
+    docEl.editManager!.layoutEditMode = true;
+    await docEl.render();
+
+    const tableEl = docEl.querySelector("x-layout-table") as LayoutTableElement;
+    const lastHandle = tableEl.shadowRoot?.querySelector('[data-handle="h-2"]');
+    expect(lastHandle).not.toBeNull();
+
+    (tableEl as unknown as {
+      _resizeState: unknown;
+      _applyRowResize(row: number, deltaMm: number): void;
+    })._resizeState = {
+      isResizing: true,
+      handle: "h-2",
+      moved: true,
+      startMouseX: 0,
+      startMouseY: 0,
+      startColWidths: [...tableEl.engine!.gridResolution!.colWidths],
+      startRowHeights: [...tableEl.engine!.gridResolution!.rowHeights],
+      startConfiguredRowHeights: tableEl.items.map((e) => e._rawData().height),
+      lastClientX: 0,
+      lastClientY: 0,
+      rafId: null,
+    };
+
+    (tableEl as unknown as { _applyRowResize(row: number, deltaMm: number): void })._applyRowResize(2, 12);
+    expect(tableEl.items[1]!._rawData().height).toBeCloseTo(27, 4);
+    expect(tableEl.items[0]!._rawData().height).toBe(10);
+    (tableEl as unknown as { _resizeState: unknown })._resizeState = null;
+
+    // 키보드 리사이즈(Alt+Down)도 2번째(exact) 행에서 1번째(at-least) 행 높이를 빼앗지 않고 독립 확장됨
+    const secondTd = tableEl.querySelectorAll("x-layout-td")[2] as LayoutTableCellElement;
+    tableEl.keyboardController!.selectCell(secondTd);
+    tableEl.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", altKey: true, bubbles: true, composed: true }),
+    );
+    expect(tableEl.items[1]!._rawData().height).toBeGreaterThan(27);
+    expect(tableEl.items[0]!._rawData().height).toBe(10);
   });
 });

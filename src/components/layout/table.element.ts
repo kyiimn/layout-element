@@ -77,6 +77,7 @@ export class LayoutTableElement extends HTMLElement {
   private _resizeHandleEls: HTMLDivElement[] = [];
   private _resizeState: TableResizeState | null = null;
   private _resizeListenerRegistered: boolean = false;
+  private _syncingParentAutoHeight: boolean = false;
   private _keyboardController: TableKeyboardController | null = null;
   private _structureEditor: TableStructureEditor | null = null;
   private _selectionLayerEl: HTMLDivElement | null = null;
@@ -163,6 +164,7 @@ export class LayoutTableElement extends HTMLElement {
   _rawData(): TableData {
     const result: TableData = {
       type: 'table',
+      children: this.items.map(e => e._rawData()),
     };
     if (this.id) result.id = this.id;
     if (this._colWidths !== undefined) result.colWidths = this._colWidths;
@@ -284,6 +286,15 @@ export class LayoutTableElement extends HTMLElement {
     for (const tr of this.items) {
       tr.layout();
     }
+    if (this._engine) {
+      for (const row of this._engine.rowEngines) {
+        for (const cell of row.cellEngines) {
+          if (cell.frameEngine) {
+            this._engine.layoutCellTextFrames(cell.frameEngine);
+          }
+        }
+      }
+    }
     if (this._keyboardController?.selection) {
       this._renderSelectionOverlay(this._keyboardController.selection);
     }
@@ -348,6 +359,9 @@ export class LayoutTableElement extends HTMLElement {
       newEnginesCreated: false,
     };
     this._engine.buildCellFrameEngines(parentFrameEngine, ctx);
+    if (!this._syncingParentAutoHeight && parentFrameEngine.syncAutoHeightFromTable(this._engine)) {
+      this._syncAutoHeightParentFrame(parentFrame);
+    }
 
     this._gridResolution = this._engine.gridResolution ?? undefined;
     this._resolvedColWidths = this._gridResolution?.colWidths ?? [];
@@ -743,10 +757,7 @@ export class LayoutTableElement extends HTMLElement {
       this._resizeHandleEls.push(handle);
     }
 
-    const lastRowResizable =
-      this._rowSizing === 'natural' ||
-      this.items[grid.rowCount - 1]?._rawData().heightMode === 'at-least';
-    const maxRowHandle = lastRowResizable ? grid.rowCount : grid.rowCount - 1;
+    const maxRowHandle = this.isNaturalRowSizing() ? grid.rowCount : grid.rowCount - 1;
     for (let r = 1; r <= maxRowHandle; r++) {
       const yMm = grid.rowHeights.slice(0, r).reduce((a, b) => a + b, 0);
       const yPx = yMm * ppm;
@@ -868,8 +879,7 @@ export class LayoutTableElement extends HTMLElement {
     this._colWidths = newColWidths;
     // 드래그 중에는 framePropertyChange를 발생시키지 않는다 — undo 스냅샷이
     // 프레임마다 홍수되는 것을 방지한다. 최종 스냅샷은 pointerup에서 1회 발행.
-    this.layout();
-    void this.render();
+    this.relayoutFromEngine();
   }
 
   private _applyRowResize(row: number, deltaMm: number): void {
@@ -881,8 +891,9 @@ export class LayoutTableElement extends HTMLElement {
     const oldBottom = state.startRowHeights[bottomIdx];
     const trEls = this.items;
     const topTr = trEls[topIdx];
-    // natural 모드 또는 at-least 행은 아래 행 높이를 빼앗지 않고 minHeight만 독립 갱신한다.
-    if (this._rowSizing === 'natural' || topTr?._rawData().heightMode === 'at-least') {
+    // natural 모드(표 rowSizing === 'natural' 또는 하나라도 at-least 행 존재)는
+    // 아래 행 높이를 빼앗지 않고 해당 행의 height/minHeight만 독립 갱신한다.
+    if (this.isNaturalRowSizing()) {
       const topRaw = topTr?._rawData();
       const isAtLeast = topRaw?.heightMode === 'at-least';
       const bounds = this._engine?.getRowResizeBounds(topIdx) ?? {
@@ -898,10 +909,7 @@ export class LayoutTableElement extends HTMLElement {
         isAtLeast,
       });
       if (topTr) topTr.height = newTop;
-      if (this._engine) { this._engine.childrenData = this.items.map(e => e._rawData()); this._engine.layout(); }
-      this.layout();
-      void this.render();
-      this._relayoutAutoHeightParentFrame();
+      this.relayoutFromEngine();
       return;
     }
     const total = oldTop + oldBottom;
@@ -910,9 +918,7 @@ export class LayoutTableElement extends HTMLElement {
     if (newTop === oldTop) return;
     if (topTr) topTr.height = newTop;
     if (trEls[bottomIdx]) trEls[bottomIdx].height = newBottom;
-    if (this._engine) { this._engine.childrenData = this.items.map(e => e._rawData()); this._engine.layout(); }
-    this.layout();
-    void this.render();
+    this.relayoutFromEngine();
   }
 
   private _onTableResizeMouseUp = (_event: PointerEvent): void => {
@@ -926,6 +932,11 @@ export class LayoutTableElement extends HTMLElement {
     document.removeEventListener('pointermove', this._onTableResizeMouseMove);
     document.removeEventListener('pointerup', this._onTableResizeMouseUp);
     document.removeEventListener('keydown', this._onTableResizeKeyDown);
+    if (moved) {
+      // 드래그 중에는 _resizeState 때문에 _setResolvedHeight가 보류되므로 종료 후 1회 동기화한다.
+      this.layout();
+      void this.render();
+    }
     if (this._keyboardController?.selection) {
       this._renderSelectionOverlay(this._keyboardController.selection);
     }
@@ -951,23 +962,39 @@ export class LayoutTableElement extends HTMLElement {
         if (trEls[i]) trEls[i].height = state.startConfiguredRowHeights[i];
       }
     }
-    this.layout();
-    void this.render();
-    this._relayoutAutoHeightParentFrame();
+    this.relayoutFromEngine();
     // ESC 취소는 데이터에 변화가 없으므로 스냅샷을 발행하지 않는다
     document.removeEventListener('pointermove', this._onTableResizeMouseMove);
     document.removeEventListener('pointerup', this._onTableResizeMouseUp);
     document.removeEventListener('keydown', this._onTableResizeKeyDown);
   };
 
-  private _relayoutAutoHeightParentFrame(): void {
-    const parentFrame = this.parentElement;
-    if (parentFrame?.localName === 'x-layout-frame') {
-      const parentFrameEl = parentFrame as LayoutFrameElement;
-      if (parentFrameEl.engine?.data.autoHeight === true) {
-        parentFrameEl.layout();
-        void parentFrameEl.render();
-      }
+  /**
+   * DOM 행/셀 변경을 엔진에 동기화한 뒤 표 레이아웃·렌더링 및 `autoHeight` 부모 프레임을 갱신한다.
+   */
+  relayoutFromEngine(rerender = true): void {
+    this.layout();
+    if (rerender) {
+      void this.render();
+    }
+  }
+
+  isNaturalRowSizing(): boolean {
+    return (
+      this._rowSizing === 'natural' ||
+      this.items.some((tr) => tr._rawData().heightMode === 'at-least')
+    );
+  }
+
+  private _syncAutoHeightParentFrame(parentFrame: LayoutFrameElement): void {
+    if (this._syncingParentAutoHeight) return;
+    this._syncingParentAutoHeight = true;
+    try {
+      parentFrame.layout();
+      void parentFrame.render();
+      this.editManager?._relayoutOverlappingTextFrames(parentFrame);
+    } finally {
+      this._syncingParentAutoHeight = false;
     }
   }
 

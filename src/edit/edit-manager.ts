@@ -1,5 +1,5 @@
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
-import { DocumentEngine, TextFrameEngine, TableEngine, FrameEngine, pairGutterMm, findStoryFrameSlot, linkStoryFrames, splitStory, unlinkStoryFrame, overrideMasterFrameOnPage, resolvePageSlotPos } from "@/engine";
+import { DocumentEngine, TextFrameEngine, TableEngine, FrameEngine, checkTextWrapMm, pairGutterMm, findStoryFrameSlot, linkStoryFrames, splitStory, unlinkStoryFrame, overrideMasterFrameOnPage, resolvePageSlotPos } from "@/engine";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutFrameElement } from "@/components/layout/frame.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
@@ -1027,36 +1027,39 @@ export class EditManager {
    * `TextEditController`에서 텍스트가 변경될 때 호출된다.
    * @internal
    */
+  /** @internal */
+  _relayoutOverlappingTextFrames(sourceFrame: LayoutFrameElement): void {
+    const sourceEngine = sourceFrame.engine;
+    if (!sourceEngine) return;
+    const sourceAabb = sourceEngine.rotatedAabbOf();
+    for (const tf of this._pageEl.querySelectorAll('x-layout-text-frame')) {
+      if (!(tf instanceof LayoutTextFrameElement)) continue;
+      const owner = tf.parentElement;
+      if (!(owner instanceof LayoutFrameElement) || owner === sourceFrame) continue;
+      const ownerEngine = owner.engine;
+      if (!ownerEngine) continue;
+      const overlapsNow = checkTextWrapMm(ownerEngine.rotatedAabbOf(), sourceAabb);
+      const overlappedBefore = ownerEngine.overlayElements.includes(sourceEngine);
+      if (overlapsNow || overlappedBefore) {
+        tf.layout();
+        void tf.render();
+      }
+    }
+  }
+
+  private _syncTableAutoGrowForTextFrame(tf: LayoutTextFrameElement | undefined): void {
+    const tableEl = tf?.closest?.('x-layout-table') as LayoutTableElement | null | undefined;
+    if (!tableEl || !tableEl.isNaturalRowSizing()) return;
+    tableEl.relayoutFromEngine();
+  }
+
   _notifyTextChange(controller: TextEditController): void {
     this._resolveThreadCommitHost()?.syncDocumentListCounters?.();
     const tf = controller['_textFrame'] as LayoutTextFrameElement | undefined;
     const tableEl = tf?.closest?.('x-layout-table') as LayoutTableElement | null | undefined;
     if (tableEl) {
       this._pendingTableStorySyncEl = tableEl;
-      const parentFrame = tableEl.parentElement;
-      const parentFrameId = parentFrame?.localName === 'x-layout-frame' ? parentFrame.id : '';
-      const isInTableStory =
-        Boolean(parentFrameId) &&
-        (this._storyEngine?.data.tableStories ?? []).some((s) => s.frameIds.includes(parentFrameId));
-      const hasAutoGrow =
-        !isInTableStory &&
-        (tableEl.data.rowSizing === 'natural' ||
-          tableEl.items.some((tr) => tr._rawData().heightMode === 'at-least'));
-      if (hasAutoGrow) {
-        if (tableEl.engine) {
-          tableEl.engine.childrenData = tableEl.items.map((e) => e._rawData());
-          tableEl.engine.layout();
-        }
-        tableEl.layout();
-        void tableEl.render();
-        if (parentFrame?.localName === 'x-layout-frame') {
-          const parentFrameEl = parentFrame as LayoutFrameElement;
-          if (parentFrameEl.engine?.data.autoHeight === true) {
-            parentFrameEl.layout();
-            void parentFrameEl.render();
-          }
-        }
-      }
+      this._syncTableAutoGrowForTextFrame(tf);
     }
     this._dispatch('textChange', controller);
     this._scheduleThreadMaskSync();
@@ -1091,7 +1094,9 @@ export class EditManager {
     const tableEl = textFrame.closest?.('x-layout-table') as LayoutTableElement | null | undefined;
     if (tableEl) {
       this._pendingTableStorySyncEl = null;
-      this.syncTableStoryFragment(tableEl);
+      if (!this.syncTableStoryFragment(tableEl)) {
+        this._syncTableAutoGrowForTextFrame(textFrame);
+      }
     }
     this._resolveThreadCommitHost()?.syncDocumentListCounters?.();
     const listeners = this._listeners.get('textChange');
@@ -1358,6 +1363,7 @@ export class EditManager {
       });
       target.paragraphs = normalizeParagraphBlocks(cleared);
     }
+    this._syncTableAutoGrowForTextFrame(target);
     this._dispatchFramePropertyChange({
       frame: target,
       property: 'styleName',
@@ -1815,6 +1821,7 @@ export class EditManager {
     // textContent setter가 _dirty만 설정하므로, 이벤트를 받는 쪽이
     // extractData/printPostData를 읽기 전에 커밋(layoutText)이 반드시 선행해야 한다.
     textFrame.flushRender();
+    this._syncTableAutoGrowForTextFrame(textFrame);
     return true;
   }
 

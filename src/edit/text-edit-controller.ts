@@ -4676,14 +4676,14 @@ export class TextEditController {
     model.textContent = plainToInline(this._getPlainText(), this._runMap);
     this._textFrame.flushRender();
 
+    this._emitStyleChange();
+    this._manager._notifyTextChange(this);
+
     this._cursorModel.offset = offset;
     this._cursorModel.selection = savedSelection;
     this._syncTextareaSelection();
     this._updateCursorPosition();
     this._updateSelection();
-
-    this._emitStyleChange();
-    this._manager._notifyTextChange(this);
   }
 
   /**

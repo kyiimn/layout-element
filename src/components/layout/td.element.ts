@@ -213,7 +213,7 @@ export class LayoutTableCellElement extends HTMLElement {
   private _relayoutTableForCellChange(): void {
     if (!this.isConnected) return;
     this.layout();
-    this._getParentTableElement()?.layout();
+    this._getParentTableElement()?.relayoutFromEngine();
   }
 
   get colspan(): number { return this._colspan; }

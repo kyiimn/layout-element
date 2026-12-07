@@ -312,7 +312,7 @@ export class TableCellEngine {
     if (!this._tableEngine) return [];
     const parentFrame = this._tableEngine.parentFrame;
     const cellRect = this.absRect;
-    return parentFrame.overlayElements.filter(e => checkTextWrapMm(e.absRect, cellRect));
+    return parentFrame.overlayElements.filter(e => checkTextWrapMm(e.rotatedAabbOf(), cellRect));
   }
 
   /** 자식 프레임 엔진 목록 (셀 내부 프레임, 0개 또는 1개) */
@@ -676,7 +676,6 @@ export class TableEngine {
    */
   buildCellFrameEngines(parentFrame: FrameEngine, ctx: FrameBuildContext, skipAutoRowResolve = false): void {
     const placements = this._gridResolution?.placements ?? [];
-    const placementByCellEngine = new Map<TableCellEngine, CellPlacement>();
     for (const placement of placements) {
       const rowEngine = this._rowEngines[placement.gridRow];
       if (!rowEngine) continue;
@@ -686,7 +685,6 @@ export class TableEngine {
       );
       if (placementIdx < 0) continue;
       const cellEngine = rowEngine.cellEngines[placementIdx];
-      placementByCellEngine.set(cellEngine, placement);
 
       const cellChildren = placement.cell.children;
       if (!cellChildren || cellChildren.length === 0) {
@@ -703,17 +701,21 @@ export class TableEngine {
 
     let didRelayoutCells = false;
     // Pass 2: heightMode === 'at-least' 행이 있으면 셀 콘텐츠 높이를 측정해 행 높이를 재계산
+    // 행 확장으로 인해 기존 Pass 1 높이 아래에 있던 오버랩 요소와 새로 겹칠 수 있으므로 최대 2회 수렴시킨다.
     if (!skipAutoRowResolve && this._rowsData.some((r) => r.heightMode === 'at-least') && this._gridResolution) {
-      const cellHeightsMap = this._collectCellHeightsMap(placementByCellEngine);
-      const prevRowHeights = this._gridResolution.rowHeights;
-      const nextRowHeights = resolveAutoRowHeights(
-        this._rowsData,
-        placements,
-        cellHeightsMap,
-        prevRowHeights,
-      );
-      const changed = nextRowHeights.some((h, i) => Math.abs(h - (prevRowHeights[i] ?? 0)) > TABLE_LAYOUT_EPSILON);
-      if (changed) {
+      const MAX_PASS2_ITERATIONS = 2;
+      for (let iter = 0; iter < MAX_PASS2_ITERATIONS; iter++) {
+        const currentPlacements = this._gridResolution?.placements ?? [];
+        const cellHeightsMap = this._collectCellHeightsMap();
+        const prevRowHeights = this._gridResolution?.rowHeights ?? [];
+        const nextRowHeights = resolveAutoRowHeights(
+          this._rowsData,
+          currentPlacements,
+          cellHeightsMap,
+          prevRowHeights,
+        );
+        const changed = nextRowHeights.some((h, i) => Math.abs(h - (prevRowHeights[i] ?? 0)) > TABLE_LAYOUT_EPSILON);
+        if (!changed) break;
         didRelayoutCells = true;
         this.layout(undefined, nextRowHeights);
         for (const row of this._rowEngines) {
@@ -746,12 +748,18 @@ export class TableEngine {
     }
   }
 
-  private _collectCellHeightsMap(
-    placementByCellEngine: Map<TableCellEngine, CellPlacement>,
-  ): Map<CellPlacement, number> {
+  private _collectCellHeightsMap(): Map<CellPlacement, number> {
     const cellHeightsMap = new Map<CellPlacement, number>();
-    for (const [cellEngine, placement] of placementByCellEngine) {
-      cellHeightsMap.set(placement, measureCellRequiredHeightMm(cellEngine));
+    const placements = this._gridResolution?.placements ?? [];
+    for (const placement of placements) {
+      const rowEngine = this._rowEngines[placement.gridRow];
+      if (!rowEngine) continue;
+      const cellEngine = rowEngine.cellEngines.find(
+        (ce) => ce.x === placement.x && ce.y === placement.y - rowEngine.y,
+      );
+      if (cellEngine) {
+        cellHeightsMap.set(placement, measureCellRequiredHeightMm(cellEngine));
+      }
     }
     return cellHeightsMap;
   }
@@ -777,17 +785,7 @@ export class TableEngine {
     }
 
     const placements = this._gridResolution.placements;
-    const cellHeightsMap = new Map<CellPlacement, number>();
-    for (const placement of placements) {
-      const rowEngine = this._rowEngines[placement.gridRow];
-      if (!rowEngine) continue;
-      const cellEngine = rowEngine.cellEngines.find(
-        (ce) => ce.x === placement.x && ce.y === placement.y - rowEngine.y,
-      );
-      if (cellEngine) {
-        cellHeightsMap.set(placement, measureCellRequiredHeightMm(cellEngine));
-      }
-    }
+    const cellHeightsMap = this._collectCellHeightsMap();
 
     const probeRows = this._rowsData.map((r, idx) =>
       idx === rowIndex ? { ...r, height: MIN_TABLE_ROW_HEIGHT } : r,

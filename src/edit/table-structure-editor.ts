@@ -326,21 +326,35 @@ export class TableStructureEditor {
       children: tr.children.map(td => ({ ...td, children: [...td.children] })),
     }));
 
-    const allHeights = [...grid.rowHeights];
-    allHeights[focusRow] = halfHeight;
-    allHeights.splice(insertIndex, 0, halfHeight);
-    const totalHeight = allHeights.reduce((a, b) => a + b, 0);
-    const normalizedHeights = normalizeWidths(allHeights, totalHeight, MIN_TABLE_ROW_HEIGHT);
-
     const insertOccupied = insertIndex < rowspanCovered.length ? rowspanCovered[insertIndex] : new Array(grid.colCount).fill(false);
     const sourceOccupied = focusRow < rowspanCovered.length ? rowspanCovered[focusRow] : new Array(grid.colCount).fill(false);
     const newRow = this._cloneRow(sourceRow, grid.colCount, sourceOccupied, insertOccupied);
-    newRow.height = normalizedHeights[insertIndex];
-    newRows.splice(insertIndex, 0, newRow);
 
-    for (let r = 0; r < newRows.length; r++) {
-      if (r === insertIndex) continue;
-      newRows[r].height = normalizedHeights[r];
+    const hasNaturalOrAtLeast =
+      currentData.rowSizing === 'natural' ||
+      newRows.some((r) => r.heightMode === 'at-least');
+    if (hasNaturalOrAtLeast) {
+      // natural / at-least 모드에서는 기존 at-least 행의 최소 높이(tr.height)를
+      // 자동 확장된 grid.rowHeights로 덮어쓰지 않고 보존한다.
+      newRow.height = Math.max(MIN_TABLE_ROW_HEIGHT, halfHeight);
+      if (sourceRow?.heightMode !== 'at-least') {
+        newRows[focusRow].height = Math.max(MIN_TABLE_ROW_HEIGHT, halfHeight);
+      }
+      newRows.splice(insertIndex, 0, newRow);
+    } else {
+      const allHeights = [...grid.rowHeights];
+      allHeights[focusRow] = halfHeight;
+      allHeights.splice(insertIndex, 0, halfHeight);
+      const totalHeight = allHeights.reduce((a, b) => a + b, 0);
+      const normalizedHeights = normalizeWidths(allHeights, totalHeight, MIN_TABLE_ROW_HEIGHT);
+
+      newRow.height = normalizedHeights[insertIndex];
+      newRows.splice(insertIndex, 0, newRow);
+
+      for (let r = 0; r < newRows.length; r++) {
+        if (r === insertIndex) continue;
+        newRows[r].height = normalizedHeights[r];
+      }
     }
 
     for (let r = 0; r < newRows.length; r++) {
@@ -399,7 +413,15 @@ export class TableStructureEditor {
         children.push(this._createEmptyCell());
       }
     }
-    return { type: 'tr', height: MIN_TABLE_ROW_HEIGHT, children };
+    return {
+      type: 'tr',
+      height: MIN_TABLE_ROW_HEIGHT,
+      ...(sourceRow?.heightMode === 'at-least' ? { heightMode: 'at-least' as const } : {}),
+      ...(sourceRow?.maxHeight !== undefined && sourceRow.maxHeight > 0
+        ? { maxHeight: sourceRow.maxHeight }
+        : {}),
+      children,
+    };
   }
 
   private _createEmptyFrame(): FrameData {
