@@ -285,4 +285,223 @@ describe("SVG guide and border overlays", () => {
     manager.notifyTextChange(tf as never);
     expect(tableEl.getAttribute("data-overset")).toBe("true");
   });
+
+  it("splitTableToNextFrame searches only current/later pages (never earlier pages) and draws thread connectors between linked tables", async () => {
+    ensureJsdomShims();
+    const docEl = document.createElement("x-layout-document") as LayoutDocumentElement;
+    document.body.appendChild(docEl);
+    docEl.data = {
+      id: "doc-table-thread",
+      width: 210,
+      height: 297,
+      columns: 4,
+      gap: 4,
+      paragraphStyle: { lineGap: 1.25 },
+      textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+      pages: [
+        {
+          id: "p1",
+          width: 210,
+          height: 297,
+          columns: 4,
+          gap: 4,
+          paragraphStyle: { lineGap: 1.25 },
+          textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+          children: [
+            { id: "empty-p1", type: "frame", position: "absolute", left: 10, top: 10, width: 80, height: 60, children: [] },
+          ],
+        },
+        {
+          id: "p2",
+          width: 210,
+          height: 297,
+          columns: 4,
+          gap: 4,
+          paragraphStyle: { lineGap: 1.25 },
+          textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+          children: [
+            { id: "empty-p2", type: "frame", position: "absolute", left: 10, top: 10, width: 80, height: 60, children: [] },
+          ],
+        },
+        {
+          id: "p3",
+          width: 210,
+          height: 297,
+          columns: 4,
+          gap: 4,
+          paragraphStyle: { lineGap: 1.25 },
+          textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+          children: [
+            {
+              id: "tbl-frame-p3",
+              type: "frame",
+              position: "absolute",
+              left: 10,
+              top: 10,
+              width: 100,
+              height: 20,
+              children: {
+                id: "tbl-p3",
+                type: "table",
+                colWidths: [50, 50],
+                children: [
+                  { id: "r1", type: "tr", height: 15, children: [{ id: "c1", type: "td", children: [] }, { id: "c2", type: "td", children: [] }] },
+                  { id: "r2", type: "tr", height: 15, children: [{ id: "c3", type: "td", children: [] }, { id: "c4", type: "td", children: [] }] },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    await docEl.render();
+
+    const manager = docEl.editManager!;
+    manager.showThreadConnectors = true;
+    const splitRes = manager.splitTableToNextFrame("tbl-frame-p3", { findEmptyFrame: true });
+    expect(splitRes).not.toBeNull();
+    // 1·2페이지의 빈 프레임으로 역행하지 않고, 3페이지 뒤에 새 페이지/프레임을 생성해야 한다.
+    expect(splitRes!.targetFrameId).not.toBe("empty-p1");
+    expect(splitRes!.targetFrameId).not.toBe("empty-p2");
+    expect(docEl.data.pages).toHaveLength(4);
+    expect(docEl.data.tableStories?.[0]?.frameIds).toEqual(["tbl-frame-p3", splitRes!.targetFrameId]);
+
+    manager.layoutEditMode = true;
+    const tblFrameP3 = docEl.querySelector("#tbl-frame-p3") as LayoutFrameElement;
+    expect(manager.selectLayout(tblFrameP3)).toBe(true);
+    const docConnectorLayer = docEl.shadowRoot?.querySelector("svg");
+    expect(docConnectorLayer).not.toBeNull();
+    expect(docConnectorLayer!.children.length).toBeGreaterThan(0);
+  });
+
+  it("splitTableToNextFrame preserves all frame contents, page spec (padding/bleed), and static frame geometry", async () => {
+    ensureJsdomShims();
+    const docEl = document.createElement("x-layout-document") as LayoutDocumentElement;
+    document.body.appendChild(docEl);
+    docEl.data = {
+      id: "doc-preserve",
+      width: 180,
+      height: 250,
+      columns: 4,
+      gap: 5,
+      paddingTop: 15,
+      paddingRight: 12,
+      paddingBottom: 15,
+      paddingLeft: 12,
+      bleedTop: 3,
+      bleedRight: 3,
+      bleedBottom: 3,
+      bleedLeft: 3,
+      paragraphStyle: { lineGap: 1.25 },
+      textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+      pages: [
+        {
+          id: "p1",
+          width: 180,
+          height: 250,
+          columns: 4,
+          gap: 5,
+          paddingTop: 15,
+          paddingRight: 12,
+          paddingBottom: 15,
+          paddingLeft: 12,
+          bleedTop: 3,
+          bleedRight: 3,
+          bleedBottom: 3,
+          bleedLeft: 3,
+          paragraphStyle: { lineGap: 1.25 },
+          textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+          children: [
+            {
+              id: "other-text-frame",
+              type: "frame",
+              position: "static",
+              left: 0,
+              top: 0,
+              width: 1,
+              height: 40,
+              children: {
+                id: "other-tf",
+                type: "text-frame",
+                content: "보존되어야 하는 텍스트",
+                column: 1,
+                gap: 0,
+              },
+            },
+            {
+              id: "static-tbl-frame",
+              type: "frame",
+              position: "static",
+              left: 1,
+              top: 0,
+              width: 3,
+              height: 20,
+              children: {
+                id: "static-tbl",
+                type: "table",
+                colWidths: [30, 30, 30],
+                children: [
+                  { id: "sr1", type: "tr", height: 15, children: [{ id: "sc1", type: "td", children: [] }, { id: "sc2", type: "td", children: [] }, { id: "sc3", type: "td", children: [] }] },
+                  { id: "sr2", type: "tr", height: 15, children: [{ id: "sc4", type: "td", children: [] }, { id: "sc5", type: "td", children: [] }, { id: "sc6", type: "td", children: [] }] },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    await docEl.render();
+
+    const manager = docEl.editManager!;
+    const res = manager.splitTableToNextFrame("static-tbl-frame", { findEmptyFrame: true });
+    expect(res).not.toBeNull();
+    expect(res!.linked).toBe(true);
+
+    const updated = docEl.data;
+    expect(updated.pages).toHaveLength(2);
+
+    // 1. 기존 프레임의 텍스트 콘텐츠 유실 없음
+    const p1Other = updated.pages![0]!.children!.find((c) => c.id === "other-text-frame");
+    expect((p1Other?.children as { content?: string })?.content).toBe("보존되어야 하는 텍스트");
+
+    // 2. 새 페이지가 원본/문서 규격(padding, bleed, width, height, columns, gap) 승계
+    const newPage = updated.pages![1]!;
+    expect(newPage.width).toBe(180);
+    expect(newPage.height).toBe(250);
+    expect(newPage.columns).toBe(4);
+    expect(newPage.gap).toBe(5);
+    expect(newPage.paddingTop).toBe(15);
+    expect(newPage.paddingRight).toBe(12);
+    expect(newPage.paddingBottom).toBe(15);
+    expect(newPage.paddingLeft).toBe(12);
+    expect(newPage.bleedTop).toBe(3);
+    expect(newPage.bleedLeft).toBe(3);
+
+    // 3. 새 표 프레임이 static 배치·컬럼 위치·span·높이를 정확히 승계
+    const contFrame = newPage.children![0]!;
+    expect(contFrame.position).toBe("static");
+    expect(contFrame.left).toBe(1);
+    expect(contFrame.width).toBe(3);
+    expect(contFrame.height).toBe(20);
+  });
+
+  it("splitTableToNextFrame flushes dirty focused text-frame before extractData", async () => {
+    ensureJsdomShims();
+    const docEl = document.createElement("x-layout-document") as LayoutDocumentElement;
+    document.body.appendChild(docEl);
+    docEl.data = createDocData();
+    await docEl.render();
+
+    const manager = docEl.editManager!;
+    const tf = docEl.querySelector("#tf-1") as HTMLElement & { model: { textContent: string }; focus?: () => void };
+    manager.focusTextFrame(tf as never);
+    // rAF 디바운스 커밋 전 dirty 상태를 만든 뒤 즉시 splitTableToNextFrame 호출
+    tf.model.textContent = "1줄\n2줄\n3줄\n4줄";
+
+    const res = manager.splitTableToNextFrame("table-frame", { findEmptyFrame: true });
+    expect(res).not.toBeNull();
+    expect(res!.linked).toBe(true);
+    const updatedTable = docEl.data.tableStories?.[0];
+    expect(updatedTable?.frameIds).toEqual(["table-frame", res!.targetFrameId]);
+  });
 });

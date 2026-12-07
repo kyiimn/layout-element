@@ -2687,6 +2687,51 @@ export class EditManager {
   }
 
   /**
+   * 현재 문서(또는 단독 페이지)의 표 스레딩(`tableStories`) 목록을 반환한다.
+   */
+  getTableStories(): TableStoryData[] {
+    return this._storyEngine?.data.tableStories ?? [];
+  }
+
+  /**
+   * 현재 선택 또는 텍스트 포커스가 가리키는 표 스레드 프레임(`x-layout-frame`) id를 반환한다.
+   */
+  getSelectedTableThreadFrameId(): string | null {
+    const resolveTableOuterFrameId = (el: Element | null): string | null => {
+      if (!el) return null;
+      const tableEl = el.closest('x-layout-table');
+      const outer = tableEl?.parentElement;
+      if (outer && outer.localName === 'x-layout-frame' && outer.id) return outer.id;
+      return null;
+    };
+
+    const focused = this.focusedTextFrame;
+    if (focused) {
+      const fromFocused = resolveTableOuterFrameId(focused);
+      if (fromFocused) return fromFocused;
+    }
+
+    const tableStories = this.getTableStories();
+    for (const element of this._selectedLayouts) {
+      if (element.localName === 'x-layout-td') {
+        const fromTd = resolveTableOuterFrameId(element);
+        if (fromTd) return fromTd;
+        continue;
+      }
+      if (element.localName !== 'x-layout-frame') continue;
+      const fromInner = resolveTableOuterFrameId(element);
+      if (fromInner) return fromInner;
+      if (element.id && (
+        tableStories.some((s) => s.frameIds.includes(element.id))
+        || element.querySelector(':scope > x-layout-table') !== null
+      )) {
+        return element.id;
+      }
+    }
+    return null;
+  }
+
+  /**
    * 현재 선택이 가리키는 스레드 프레임(단락) id를 반환한다.
    *
    * 포커스된 단락 우선, 없으면 선택된 프레임들 중 첫 직계 text-frame 자식.
@@ -2931,11 +2976,15 @@ export class EditManager {
     if (!engine || !sourceId) return null;
 
     const host = this._resolveThreadCommitHost() as (HTMLElement & {
+      engine?: DocumentEngine;
       data?: DocumentData;
       tableStories?: TableStoryData[];
       querySelector?: (sel: string) => Element | null;
     }) | null;
     if (!host) return null;
+
+    const prevDocData = this._readFullDocument(host as LockupCommitHost);
+    if (!prevDocData) return null;
 
     const sourceFe = engine.findEngineById(sourceId);
     if (!(sourceFe instanceof FrameEngine) || sourceFe.data.lock === true) return null;
@@ -2944,16 +2993,21 @@ export class EditManager {
       : sourceFrame;
     if (sourceDomEl && this._isThreadTargetLocked(sourceDomEl)) return null;
 
-    const existingStories = engine.data.tableStories ?? [];
+    const existingStories = prevDocData.tableStories ?? [];
     const inExistingStory = existingStories.some((s) => s.frameIds.includes(sourceId));
     const hasTable = sourceFe.childEngines.some((e) => e instanceof TableEngine);
     if (!inExistingStory && !hasTable) return null;
 
-    const existingTextStories = engine.data.stories ?? [];
+    const existingTextStories = prevDocData.stories ?? [];
+    const pages = prevDocData.pages ?? [];
+    const rawSourcePageIndex = pages.findIndex((p) => (p.children ?? []).some((c) => c.id === sourceId));
+    const sourcePageIndex = rawSourcePageIndex >= 0 ? rawSourcePageIndex : 0;
     let targetFrameId = options?.targetFrameId;
 
     if (!targetFrameId && options?.findEmptyFrame) {
-      for (const pageData of engine.data.pages ?? []) {
+      // 인디자인 방식: 오버플로 분할은 현재 페이지 및 이후 페이지에서만 빈 프레임을 탐색한다(이전 페이지 역행 금지).
+      for (let pIdx = sourcePageIndex; pIdx < pages.length; pIdx++) {
+        const pageData = pages[pIdx]!;
         for (const childData of pageData.children ?? []) {
           const cid = childData.id;
           if (!cid || cid === sourceId) continue;
@@ -2972,35 +3026,64 @@ export class EditManager {
       }
     }
 
-    const prevDocData = engine.data;
     let newPage: PageData | null = null;
     const targetExists = targetFrameId ? engine.findEngineById(targetFrameId) instanceof FrameEngine : false;
 
     if (!targetFrameId || !targetExists) {
       const uid = genUUID().slice(0, 8);
       const newFrameId = targetFrameId ?? `frame-table-cont-${uid}`;
-      const pages = prevDocData.pages ?? [];
-      const sourcePage =
-        pages.find((p) => (p.children ?? []).some((c) => c.id === sourceId)) ??
-        pages[0];
+      const sourcePage = pages[sourcePageIndex] ?? pages[0];
       const srcData = sourceFe.data;
+      const framePos = srcData.position ?? 'absolute';
+      const padTop = sourcePage?.paddingTop ?? prevDocData.paddingTop;
+      const padRight = sourcePage?.paddingRight ?? prevDocData.paddingRight;
+      const padBottom = sourcePage?.paddingBottom ?? prevDocData.paddingBottom;
+      const padLeft = sourcePage?.paddingLeft ?? prevDocData.paddingLeft;
+      const bleedTop = sourcePage?.bleedTop ?? prevDocData.bleedTop;
+      const bleedRight = sourcePage?.bleedRight ?? prevDocData.bleedRight;
+      const bleedBottom = sourcePage?.bleedBottom ?? prevDocData.bleedBottom;
+      const bleedLeft = sourcePage?.bleedLeft ?? prevDocData.bleedLeft;
+
       newPage = {
         id: `page-table-cont-${uid}`,
         width: sourcePage?.width ?? prevDocData.width ?? DEFAULT_TABLE_CONT_PAGE_WIDTH_MM,
         height: sourcePage?.height ?? prevDocData.height ?? DEFAULT_TABLE_CONT_PAGE_HEIGHT_MM,
         columns: sourcePage?.columns ?? prevDocData.columns ?? DEFAULT_TABLE_CONT_PAGE_COLUMNS,
         gap: sourcePage?.gap ?? prevDocData.gap ?? DEFAULT_TABLE_CONT_PAGE_GAP_MM,
+        ...(padTop !== undefined && { paddingTop: padTop }),
+        ...(padRight !== undefined && { paddingRight: padRight }),
+        ...(padBottom !== undefined && { paddingBottom: padBottom }),
+        ...(padLeft !== undefined && { paddingLeft: padLeft }),
+        ...(bleedTop !== undefined && bleedTop > 0 && { bleedTop }),
+        ...(bleedRight !== undefined && bleedRight > 0 && { bleedRight }),
+        ...(bleedBottom !== undefined && bleedBottom > 0 && { bleedBottom }),
+        ...(bleedLeft !== undefined && bleedLeft > 0 && { bleedLeft }),
+        ...(sourcePage?.styleName !== undefined && { styleName: sourcePage.styleName }),
+        ...(sourcePage?.masterId !== undefined && { masterId: sourcePage.masterId }),
+        ...(sourcePage?.sectionName !== undefined && { sectionName: sourcePage.sectionName }),
         paragraphStyle: sourcePage?.paragraphStyle ?? prevDocData.paragraphStyle ?? {},
         textStyle: sourcePage?.textStyle ?? prevDocData.textStyle ?? {},
         children: [
           {
             type: 'frame',
             id: newFrameId,
-            position: 'absolute',
-            left: srcData.left ?? DEFAULT_TABLE_CONT_FRAME_OFFSET_MM,
-            top: srcData.top ?? DEFAULT_TABLE_CONT_FRAME_OFFSET_MM,
-            width: srcData.width ?? DEFAULT_TABLE_CONT_FRAME_SIZE_MM,
-            height: srcData.height ?? DEFAULT_TABLE_CONT_FRAME_SIZE_MM,
+            position: framePos,
+            left: framePos === 'static'
+              ? (srcData.left ?? 0)
+              : (srcData.left ?? sourceFe.absLeft ?? DEFAULT_TABLE_CONT_FRAME_OFFSET_MM),
+            top: framePos === 'static'
+              ? (srcData.top ?? 0)
+              : (srcData.top ?? sourceFe.absTop ?? DEFAULT_TABLE_CONT_FRAME_OFFSET_MM),
+            width: framePos === 'static'
+              ? (srcData.width ?? 1)
+              : (srcData.width ?? sourceFe.absWidth ?? DEFAULT_TABLE_CONT_FRAME_SIZE_MM),
+            height: srcData.height ?? sourceFe.absHeight ?? DEFAULT_TABLE_CONT_FRAME_SIZE_MM,
+            ...(srcData.autoHeight === true && { autoHeight: true }),
+            ...(srcData.zIndex !== undefined && { zIndex: srcData.zIndex }),
+            ...(srcData.paddingTop !== undefined && { paddingTop: srcData.paddingTop }),
+            ...(srcData.paddingRight !== undefined && { paddingRight: srcData.paddingRight }),
+            ...(srcData.paddingBottom !== undefined && { paddingBottom: srcData.paddingBottom }),
+            ...(srcData.paddingLeft !== undefined && { paddingLeft: srcData.paddingLeft }),
             children: [],
           },
         ],
@@ -3024,9 +3107,11 @@ export class EditManager {
               frameIds: [sourceId, targetFrameId],
             },
           ];
+      const nextPages = [...(prevDocData.pages ?? [])];
+      nextPages.splice(sourcePageIndex + 1, 0, newPage);
       host.data = {
         ...prevDocData,
-        pages: [...(prevDocData.pages ?? []), newPage],
+        pages: nextPages,
         tableStories: nextStories,
       };
       return { targetFrameId, linked: true };
@@ -6522,10 +6607,14 @@ export class EditManager {
   private _readFullDocument(host: LockupCommitHost): DocumentData | null {
     if (!host.engine) return null;
     try {
+      const focusedTf = this.focusedTextFrame;
+      if (focusedTf?.model?.hasPendingChanges) {
+        focusedTf.flushRender();
+      }
       host.engine.ensureCommitted();
       return host.engine.extractData;
     } catch (error) {
-      console.error('[layout-element] lockup 문서 스냅샷 추출 실패', error);
+      console.error('[layout-element] 문서 스냅샷 추출 실패', error);
       return null;
     }
   }

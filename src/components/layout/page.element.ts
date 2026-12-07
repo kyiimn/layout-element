@@ -18,7 +18,7 @@ import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
 import { flushThreadRelayout, syncThreadtextFramesToDom, hasUnsyncedThreadtextFrames, type StoryRelayoutContext } from "@/utils/thread-relayout-coordinator";
 import { releaseThreadFrames } from "@/utils/release-thread-frames";
-import { arrowPoints } from "@/utils/thread-connector";
+import { arrowPoints, resolveThreadConnectorChain } from "@/utils/thread-connector";
 import { measurePpm } from "@/utils/measure-ppm";
 import { genUUID, transformMmRectCorners } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
@@ -1058,17 +1058,18 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
 
     const manager = this.editManager;
     if (!manager || manager.showThreadConnectors === false) return;
-    const selectedFrameId = manager.getSelectedThreadFrameId();
-    if (selectedFrameId === null) return;
+    const chain = resolveThreadConnectorChain<LayoutFrameElement>(
+      manager,
+      this.ownerDocument,
+      (id) => this._threadFrameElement(id),
+    );
+    if (!chain) return;
 
-    const story = manager.getStories().find((s) => (s.textFrameIds ?? []).includes(selectedFrameId));
-    if (!story) return;
-    const ids = story.textFrameIds ?? [];
-    if (ids.length < 2) return;
+    const { ids, resolveContainerFrame } = chain;
 
     for (let i = 0; i < ids.length - 1; i++) {
-      const fromFrame = this._threadFrameElement(ids[i]!);
-      const toFrame = this._threadFrameElement(ids[i + 1]!);
+      const fromFrame = resolveContainerFrame(ids[i]!);
+      const toFrame = resolveContainerFrame(ids[i + 1]!);
       if (fromFrame === null || toFrame === null) continue;
       const fromPage = this._threadPageOf(fromFrame);
       const toPage = this._threadPageOf(toFrame);

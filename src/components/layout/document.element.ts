@@ -1,5 +1,5 @@
 import { PARKED_PAGE_ATTR, SPREAD_BACKDROP_ATTR, SPREAD_BACKDROP_BOX_SHADOW, SPREAD_ROW_GAP_MM, BLEED_GUIDE_CUT_BORDER, Z_INDEX_THREAD_CONNECTOR } from "@/constants";
-import { arrowPoints } from "@/utils/thread-connector";
+import { arrowPoints, resolveThreadConnectorChain } from "@/utils/thread-connector";
 import { DocumentData, PageData, ParagraphStyle, TextStyle, StoryData, TableStoryData, TableData, NamedStyles, CMYKColorSet, ListDefinition } from "@/types";
 import { normalizeDocumentData } from "@/types";
 import type { MasterPageData, PageVariableContext } from "@/types";
@@ -1255,25 +1255,20 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       this._clearThreadConnectorPins();
       return;
     }
-    const selectedFrameId = manager.getSelectedThreadFrameId();
-    if (selectedFrameId === null) {
+    const chain = resolveThreadConnectorChain<LayoutFrameElement>(
+      manager,
+      this.ownerDocument,
+      (id) => this._threadFrameElement(id),
+    );
+    if (!chain) {
       this._clearThreadConnectorPins();
       return;
     }
 
-    const story = manager.getStories().find((s) => (s.textFrameIds ?? []).includes(selectedFrameId));
-    if (!story) {
-      this._clearThreadConnectorPins();
-      return;
-    }
-    const ids = story.textFrameIds ?? [];
-    if (ids.length < 2) {
-      this._clearThreadConnectorPins();
-      return;
-    }
+    const { activeSelectedId, ids, resolveContainerFrame } = chain;
 
     // 선택 프레임의 이전/다음 프레임이 있는 페이지를 마운트 보장한다 (연속선 양 끝).
-    this._syncThreadConnectorPins(selectedFrameId, ids);
+    this._syncThreadConnectorPins(activeSelectedId, ids);
 
     const docRect = this.getBoundingClientRect();
     const scale = manager.scale || 1;
@@ -1283,8 +1278,8 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     });
 
     for (let i = 0; i < ids.length - 1; i++) {
-      const fromFrame = this._threadFrameElement(ids[i]!);
-      const toFrame = this._threadFrameElement(ids[i + 1]!);
+      const fromFrame = resolveContainerFrame(ids[i]!);
+      const toFrame = resolveContainerFrame(ids[i + 1]!);
       if (fromFrame === null || toFrame === null) continue;
       const fromPage = this._threadPageOf(fromFrame);
       const toPage = this._threadPageOf(toFrame);
@@ -1336,7 +1331,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    * @returns 없음
    * @throws 없음
    */
-  private _syncThreadConnectorPins(selectedFrameId: string, ids: string[]): void {
+  private _syncThreadConnectorPins(selectedFrameId: string, ids: readonly string[]): void {
     const mountManager = this._mountManager;
     if (mountManager === null) return;
 

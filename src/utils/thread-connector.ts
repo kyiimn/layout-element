@@ -74,3 +74,57 @@ export function arrowPoints(from: ConnectorPoint, to: ConnectorPoint, size = 7):
     { x: to.x - size * Math.cos(angle + spread), y: to.y - size * Math.sin(angle + spread) },
   ];
 }
+
+export type ThreadConnectorSource = {
+  getSelectedThreadFrameId: () => string | null;
+  getStories: () => ReadonlyArray<{ textFrameIds?: readonly string[] }>;
+  getSelectedTableThreadFrameId: () => string | null;
+  getTableStories: () => ReadonlyArray<{ frameIds: readonly string[] }>;
+};
+
+export type ResolvedThreadConnectorChain<TFrame extends Element> = {
+  activeSelectedId: string;
+  ids: readonly string[];
+  resolveContainerFrame: (id: string) => TFrame | null;
+};
+
+/**
+ * 현재 선택/포커스된 텍스트 스레드 또는 표 스레드 체인을 해석해
+ * 연결선 대상 ID 목록과 컨테이너 프레임 조회 함수를 반환한다.
+ */
+export const resolveThreadConnectorChain = <TFrame extends Element>(
+  manager: ThreadConnectorSource,
+  ownerDocument: Document,
+  resolveTextFrameContainer: (textFrameId: string) => TFrame | null,
+): ResolvedThreadConnectorChain<TFrame> | null => {
+  const selectedFrameId = manager.getSelectedThreadFrameId();
+  const textStory = selectedFrameId !== null
+    ? manager.getStories().find((s) => (s.textFrameIds ?? []).includes(selectedFrameId))
+    : undefined;
+
+  if (textStory && (textStory.textFrameIds?.length ?? 0) >= 2 && selectedFrameId !== null) {
+    return {
+      activeSelectedId: selectedFrameId,
+      ids: textStory.textFrameIds ?? [],
+      resolveContainerFrame: resolveTextFrameContainer,
+    };
+  }
+
+  const selectedTableFrameId = manager.getSelectedTableThreadFrameId();
+  const tableStory = selectedTableFrameId !== null
+    ? manager.getTableStories().find((s) => s.frameIds.includes(selectedTableFrameId))
+    : undefined;
+
+  if (tableStory && tableStory.frameIds.length >= 2 && selectedTableFrameId !== null) {
+    return {
+      activeSelectedId: selectedTableFrameId,
+      ids: tableStory.frameIds,
+      resolveContainerFrame: (id: string): TFrame | null => {
+        const el = ownerDocument.getElementById(id);
+        return el !== null && el.localName === 'x-layout-frame' ? (el as unknown as TFrame) : null;
+      },
+    };
+  }
+
+  return null;
+};
