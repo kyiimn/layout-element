@@ -130,7 +130,12 @@ export class LayoutSelectionController {
   private _onMouseDown = (event: MouseEvent): void => {
     const manager = this._manager;
     for (const el of event.composedPath()) {
-      if (el instanceof HTMLElement && el.classList.contains('thread-port')) return;
+      if (
+        el instanceof HTMLElement &&
+        (el.classList.contains('thread-port') || el.classList.contains('parent-btn'))
+      ) {
+        return;
+      }
     }
     if (manager.insertMode) return;
     if (manager.placeGunActive) return;
@@ -970,7 +975,12 @@ export class LayoutSelectionController {
   private _onDblClick = (event: MouseEvent): void => {
     const manager = this._manager;
     for (const el of event.composedPath()) {
-      if (el instanceof HTMLElement && el.classList.contains('thread-port')) return;
+      if (
+        el instanceof HTMLElement &&
+        (el.classList.contains('thread-port') || el.classList.contains('parent-btn'))
+      ) {
+        return;
+      }
     }
     if (manager.insertMode) return;
 

@@ -701,6 +701,7 @@ export class TableEngine {
       cellEngine.frameEngine = cellFrameEngine;
     }
 
+    let didRelayoutCells = false;
     // Pass 2: heightMode === 'at-least' 행이 있으면 셀 콘텐츠 높이를 측정해 행 높이를 재계산
     if (!skipAutoRowResolve && this._rowsData.some((r) => r.heightMode === 'at-least') && this._gridResolution) {
       const cellHeightsMap = this._collectCellHeightsMap(placementByCellEngine);
@@ -713,6 +714,7 @@ export class TableEngine {
       );
       const changed = nextRowHeights.some((h, i) => Math.abs(h - (prevRowHeights[i] ?? 0)) > TABLE_LAYOUT_EPSILON);
       if (changed) {
+        didRelayoutCells = true;
         this.layout(undefined, nextRowHeights);
         for (const row of this._rowEngines) {
           for (const cell of row.cellEngines) {
@@ -720,6 +722,18 @@ export class TableEngine {
               cell.frameEngine.layout(ctx);
               this.layoutCellTextFrames(cell.frameEngine);
             }
+          }
+        }
+      }
+    }
+
+    // Pass 2 재레이아웃이 생략된 경우에도 buildCellFrameEngine에서 갱신된
+    // 셀 내부 TextFrameEngine의 _dirty 상태를 커밋하여 extractData 시 DirtyPendingError를 방지한다.
+    if (!didRelayoutCells) {
+      for (const row of this._rowEngines) {
+        for (const cell of row.cellEngines) {
+          if (cell.frameEngine) {
+            this.layoutCellTextFrames(cell.frameEngine);
           }
         }
       }

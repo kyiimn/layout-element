@@ -237,6 +237,69 @@ describe("Table cell hover & selection overlay cleanup", () => {
     expect(tableEl.keyboardController!.selection).toBeNull();
     expect(tableEl.shadowRoot!.querySelectorAll("[data-cell]").length).toBe(0);
     expect(cellSelectionEvents.at(-1)?.selection).toBeNull();
+
+    // 4. 동일 표 내 다른 셀의 프레임을 선택해도 기존 셀 블록 selection 및 오버레이가 해제됨
+    const cellBFrame = docEl.querySelector("#cell-b-frame") as LayoutFrameElement;
+    tableEl.keyboardController!.selectCell(firstTd);
+    expect(tableEl.keyboardController!.selection).not.toBeNull();
+    expect(tableEl.shadowRoot!.querySelectorAll("[data-cell]").length).toBeGreaterThan(0);
+
+    manager.selectLayout(cellBFrame);
+    expect(tableEl.keyboardController!.selection).toBeNull();
+    expect(tableEl.shadowRoot!.querySelectorAll("[data-cell]").length).toBe(0);
+    expect(cellSelectionEvents.at(-1)?.selection).toBeNull();
+
+    // 5. 텍스트 편집 모드에서 다른 셀의 textFrame에 포커스(클릭)해도 기존 셀 블록 selection 및 오버레이가 해제됨
+    const cellBTextFrame = cellBFrame.querySelector("x-layout-text-frame")!;
+    tableEl.keyboardController!.selectCell(firstTd);
+    expect(tableEl.keyboardController!.selection).not.toBeNull();
+    expect(tableEl.shadowRoot!.querySelectorAll("[data-cell]").length).toBeGreaterThan(0);
+
+    manager.focusTextFrame(cellBTextFrame as never);
+    expect(tableEl.keyboardController!.selection).toBeNull();
+    expect(tableEl.shadowRoot!.querySelectorAll("[data-cell]").length).toBe(0);
+    expect(cellSelectionEvents.at(-1)?.selection).toBeNull();
+  });
+
+  it("셀 내부 텍스트프레임 라벨의 상위 선택 화살표(▲)를 클릭하면 표(외부 프레임)가 선택된다", async () => {
+    ensureJsdomShims();
+    const docEl = document.createElement("x-layout-document") as LayoutDocumentElement;
+    document.body.appendChild(docEl);
+    docEl.data = createTableDocData();
+    docEl.editManager!.layoutEditMode = true;
+    await docEl.render();
+
+    const manager = docEl.editManager!;
+    const cellAFrame = docEl.querySelector("#cell-a-frame") as LayoutFrameElement;
+    const outerFrame = docEl.querySelector("#outer-frame") as LayoutFrameElement;
+    manager.selectLayout(cellAFrame);
+    expect(manager.selectedLayouts).toContain(cellAFrame);
+
+    const parentBtn = cellAFrame.shadowRoot?.querySelector(".parent-btn") as HTMLElement | null;
+    expect(parentBtn).not.toBeNull();
+
+    // 실제 클릭 시퀀스(mousedown → click): LayoutSelectionController._onMouseDown이 가로채지 않아야 함
+    parentBtn!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, composed: true, button: 0 }));
+    parentBtn!.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+
+    expect(manager.selectedLayouts).toEqual([outerFrame]);
+  });
+
+  it("selected와 hovered가 동시에 존재하는 프레임의 .type-label 규칙은 selected(빨간색)가 hovered(파란색)보다 우선한다", async () => {
+    ensureJsdomShims();
+    const docEl = document.createElement("x-layout-document") as LayoutDocumentElement;
+    document.body.appendChild(docEl);
+    docEl.data = createTableDocData();
+    await docEl.render();
+
+    const outsideFrame = docEl.querySelector("#outside-frame") as LayoutFrameElement;
+    const styleEl = outsideFrame.shadowRoot?.querySelector("style") as HTMLStyleElement | null;
+    expect(styleEl?.sheet).not.toBeNull();
+    const cssTexts = Array.from(styleEl!.sheet!.cssRules).map((r) => r.cssText);
+    const hoveredIdx = cssTexts.findIndex((t) => t.includes(":host([hovered]) .type-label"));
+    const selectedIdx = cssTexts.findIndex((t) => t.includes(":host([selected]) .type-label"));
+    expect(hoveredIdx).toBeGreaterThanOrEqual(0);
+    expect(selectedIdx).toBeGreaterThan(hoveredIdx);
   });
 
   it("structureEditor로 행/표 옵션을 변경해도 셀 선택(selectedLayouts, cellSelection)과 텍스트 포커스가 유지된다", async () => {

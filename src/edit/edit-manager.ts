@@ -3867,6 +3867,7 @@ export class EditManager {
       parentFrame.setAttribute('selected', '');
     }
     parentFrame.setAttribute('text-focused', '');
+    this._clearTableCellSelections([parentFrame]);
     this._dispatchLayoutSelection(previousLayouts);
   }
 
@@ -4128,6 +4129,7 @@ export class EditManager {
       parentFrame.setAttribute('selected', '');
     }
     parentFrame.setAttribute('text-focused', '');
+    this._clearTableCellSelections([parentFrame]);
     this._dispatchLayoutSelection(previousLayouts);
   }
 
@@ -4750,6 +4752,7 @@ export class EditManager {
     this._selectedLayouts = [element];
     element.setAttribute('selected', '');
 
+    this._clearTableCellSelections([element]);
     this._releaseImageFocusIfFrameDeselected([element]);
 
     this._dispatchLayoutSelection(previousLayouts);
@@ -4838,25 +4841,43 @@ export class EditManager {
   }
 
   /**
-   * 현재 선택된 레이아웃에 속하지 않는 표의 셀 블록 선택과 오버레이를 해제한다.
+   * 현재 선택된 레이아웃에 속하지 않는 표(또는 동일 표 내 다른 셀)의 셀 블록 선택과 오버레이를 해제한다.
    */
   private _clearTableCellSelections(activeLayouts: readonly LayoutElement[] = []): void {
-    const activeTables = new Set<Element>();
+    const activeTdsByTable = new Map<Element, Set<Element>>();
     for (const el of activeLayouts) {
       const tbl = el.closest('x-layout-table');
-      if (tbl) activeTables.add(tbl);
+      if (!tbl) continue;
+      let tdSet = activeTdsByTable.get(tbl);
+      if (!tdSet) {
+        tdSet = new Set<Element>();
+        activeTdsByTable.set(tbl, tdSet);
+      }
+      const td = el.closest('x-layout-td');
+      if (td) tdSet.add(td);
     }
     for (const t of this._pageEl.querySelectorAll('x-layout-table')) {
-      if (activeTables.has(t)) continue;
-      const kc = (t as unknown as { keyboardController?: { selection: unknown } }).keyboardController;
-      if (kc && kc.selection) {
-        kc.selection = null;
-        this._dispatchCellSelectionChange({
-          selection: null,
-          selectedCells: [],
-          source: 'programmatic',
-        });
+      const kc = (t as unknown as {
+        keyboardController?: {
+          selection: unknown;
+          getSelectedCells?: () => Element[];
+        };
+      }).keyboardController;
+      if (!kc || !kc.selection) continue;
+
+      const activeTds = activeTdsByTable.get(t);
+      if (activeTds && activeTds.size > 0) {
+        const selectedCells = new Set(kc.getSelectedCells?.() ?? []);
+        const matchesSelectedCell = Array.from(activeTds).some((td) => selectedCells.has(td));
+        if (matchesSelectedCell) continue;
       }
+
+      kc.selection = null;
+      this._dispatchCellSelectionChange({
+        selection: null,
+        selectedCells: [],
+        source: 'programmatic',
+      });
     }
   }
 
