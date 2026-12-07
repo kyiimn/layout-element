@@ -88,6 +88,7 @@ export class LayoutSelectionController {
     this._document.addEventListener('click', this._onClick, true);
     this._document.addEventListener('dblclick', this._onDblClick, true);
     this._document.addEventListener('contextmenu', this._onContextMenu, true);
+    this._document.addEventListener('mouseleave', this._onDocumentMouseLeave);
   }
 
   /**
@@ -100,8 +101,13 @@ export class LayoutSelectionController {
     this._document.removeEventListener('click', this._onClick, true);
     this._document.removeEventListener('dblclick', this._onDblClick, true);
     this._document.removeEventListener('contextmenu', this._onContextMenu, true);
+    this._document.removeEventListener('mouseleave', this._onDocumentMouseLeave);
     this._cancelMarquee();
   }
+
+  private _onDocumentMouseLeave = (): void => {
+    this._manager._clearHoveredElement();
+  };
 
   /**
    * 컨트롤러를 완전히 파괴한다. `detach()`와 동일하다.

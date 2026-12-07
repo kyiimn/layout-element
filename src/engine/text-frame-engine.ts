@@ -4484,6 +4484,9 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     if (!this._data.parentFrame) {
       throw createNoParentError('TextFrameEngine', 'appendChildContentEngine');
     }
+    if (!this._isMeasuringContentHeight) {
+      this._measuredContentHeightCache = null;
+    }
     this._layoutTextIntoColumns();
     this._dirty = false;
     // 레이아웃 확정 시점의 plainText와 일치하는 상태에서 walk 캐시(consumedNewline 포함)를
@@ -4575,6 +4578,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     this._overlayRectsMm = null;
     this._cursorLineWalkCache = null;
     this._drawListCache = null;
+    this._measuredContentHeightCache = null;
     this._invalidateListMarkerCaches();
   }
 
@@ -5105,33 +5109,121 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * `maxFontSize` 공식을 사용하며, 표 행 높이 자동 확장(`heightMode: 'at-least'`)의
    * 단일 진실 소스로 소비된다.
    *
+   * @param availableWidthMm - 선택적 가용 폭(mm). 지정 시 해당 폭 기준으로 측정 후 원래 폭을 복원한다.
    * @returns 필요한 콘텐츠 높이 (mm). 줄이 없으면 0.
    */
-  public measureContentHeightMm(): number {
-    if (this._dirty || this._columnContents.length === 0) {
-      this.layoutText();
+  private _measuredContentHeightCache: { widthMm: number; heightMm: number } | null = null;
+  private _isMeasuringContentHeight = false;
+
+  public measureContentHeightMm(availableWidthMm?: number): number {
+    const UNBOUNDED_COLUMN_HEIGHT_MM = 1_000_000;
+    const MEASURE_WIDTH_EPSILON_MM = 1e-6;
+    const prevWidths = [...this._columnWidths];
+    const hasPrevParentHeight = this._inheritStyle ? 'parentHeight' in this._inheritStyle : false;
+    const prevParentHeight = this._inheritStyle?.parentHeight;
+    const totalPrevWidth = prevWidths.reduce((sum, w) => sum + w, 0);
+    const targetWidthMm =
+      availableWidthMm !== undefined && availableWidthMm > 0 ? availableWidthMm : totalPrevWidth;
+    if (
+      !this._dirty &&
+      this._measuredContentHeightCache !== null &&
+      Math.abs(this._measuredContentHeightCache.widthMm - targetWidthMm) <= MEASURE_WIDTH_EPSILON_MM
+    ) {
+      return this._measuredContentHeightCache.heightMm;
     }
-    const baseFontSizeMm = this.fontSize;
-    let maxColHeightMm = 0;
-    for (const column of this._columnContents) {
-      if (!column || column.length === 0) continue;
-      let cum = 0;
-      for (let i = 0; i < column.length - 1; i++) {
-        const line = column[i];
-        const sb = line?.spaceBefore ?? 0;
-        const lineH = line?.lineHeight ?? this._lineHeight;
-        const sa = lineSpaceAfterMm(line);
-        cum += sb + lineH + sa;
-      }
-      const lastLine = column[column.length - 1];
-      const lastSb = lastLine?.spaceBefore ?? 0;
-      const lastLineMaxFs = lastLine?.maxFontSize ?? baseFontSizeMm;
-      const colHeight = cum + lastSb + lastLineMaxFs;
-      if (colHeight > maxColHeightMm) {
-        maxColHeightMm = colHeight;
-      }
+    const hasCustomWidth =
+      availableWidthMm !== undefined &&
+      availableWidthMm > 0 &&
+      Math.abs(availableWidthMm - totalPrevWidth) > MEASURE_WIDTH_EPSILON_MM;
+    const isMultiCol = prevWidths.length > 1;
+    const overrideWidth = hasCustomWidth && !isMultiCol;
+    const overrideMultiColWidth = hasCustomWidth && isMultiCol && totalPrevWidth > 0;
+    const overrideParentHeight = this._inheritStyle !== undefined;
+    if (overrideWidth && availableWidthMm !== undefined) {
+      this._columnWidths = [availableWidthMm];
+      this._dirty = true;
+    } else if (overrideMultiColWidth && availableWidthMm !== undefined) {
+      const scale = availableWidthMm / totalPrevWidth;
+      this._columnWidths = prevWidths.map((w) => w * scale);
+      this._dirty = true;
     }
-    return maxColHeightMm;
+    if (overrideParentHeight && this._inheritStyle) {
+      this._inheritStyle.parentHeight = UNBOUNDED_COLUMN_HEIGHT_MM;
+      this._dirty = true;
+    }
+    this._isMeasuringContentHeight = true;
+    try {
+      if (this._dirty || this._columnContents.length === 0) {
+        this.layoutText();
+      }
+      const baseFontSizeMm = this.fontSize;
+      const computeMaxColHeight = (): number => {
+        let maxH = 0;
+        for (const column of this._columnContents) {
+          if (!column || column.length === 0) continue;
+          let cum = 0;
+          for (let i = 0; i < column.length - 1; i++) {
+            const line = column[i];
+            const sb = line?.spaceBefore ?? 0;
+            const lineH = line?.lineHeight ?? this._lineHeight;
+            const sa = lineSpaceAfterMm(line);
+            cum += sb + lineH + sa;
+          }
+          const lastLine = column[column.length - 1];
+          const lastSb = lastLine?.spaceBefore ?? 0;
+          const lastLineMaxFs = lastLine?.maxFontSize ?? baseFontSizeMm;
+          const colHeight = cum + lastSb + lastLineMaxFs;
+          if (colHeight > maxH) {
+            maxH = colHeight;
+          }
+        }
+        return maxH;
+      };
+
+      let maxColHeightMm = computeMaxColHeight();
+      const firstColLines = this._columnContents[0]?.length ?? 0;
+      if (isMultiCol && overrideParentHeight && this._inheritStyle && firstColLines > 1 && maxColHeightMm > 0) {
+        const BALANCE_EPSILON_MM = 0.0005;
+        const MAX_BALANCE_ITERS = 20;
+        let lo = 0;
+        let hi = maxColHeightMm;
+        let bestColHeightMm = maxColHeightMm;
+        for (let iter = 0; iter < MAX_BALANCE_ITERS && hi - lo > BALANCE_EPSILON_MM; iter++) {
+          const mid = (lo + hi) * 0.5;
+          this._inheritStyle.parentHeight = mid;
+          this._dirty = true;
+          this.layoutText();
+          const colH = computeMaxColHeight();
+          if (this._overflow === 0 && colH <= mid + 1e-6) {
+            hi = mid;
+            bestColHeightMm = colH;
+          } else {
+            lo = mid;
+          }
+        }
+        maxColHeightMm = bestColHeightMm;
+      }
+
+      this._measuredContentHeightCache = { widthMm: targetWidthMm, heightMm: maxColHeightMm };
+      return maxColHeightMm;
+    } finally {
+      if (overrideWidth || overrideMultiColWidth) {
+        this._columnWidths = prevWidths;
+        this._dirty = true;
+      }
+      if (overrideParentHeight && this._inheritStyle) {
+        if (hasPrevParentHeight) {
+          this._inheritStyle.parentHeight = prevParentHeight;
+        } else {
+          delete (this._inheritStyle as { parentHeight?: number }).parentHeight;
+        }
+        this._dirty = true;
+      }
+      if (overrideWidth || overrideMultiColWidth || overrideParentHeight) {
+        this.layoutText();
+      }
+      this._isMeasuringContentHeight = false;
+    }
   }
 
   /**
@@ -6397,6 +6489,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       && next.parentFrame === prev.parentFrame
       && next.id === prev.id
       && next.zIndex === prev.zIndex
+      && next.styleName === prev.styleName
       && transformShallowEqual(next.absTransform, prev.absTransform)
       && valueEqual(next.column, prev.column)
       && valueEqual(next.gap, prev.gap)

@@ -786,6 +786,21 @@ export function normalizeDocumentData(raw: DocumentData): Required<Pick<Document
     return normalizePageMasterFields(withBleed, validMasterIds);
   });
 
+  if ('tableStories' in base) {
+    if (!Array.isArray(base.tableStories)) {
+      delete base.tableStories;
+    } else {
+      const validStories = base.tableStories.filter(
+        (s) => s && Array.isArray(s.frameIds) && s.frameIds.length > 0,
+      );
+      if (validStories.length === 0) {
+        delete base.tableStories;
+      } else {
+        base.tableStories = validStories;
+      }
+    }
+  }
+
   const pages = base.pages;
   const locations = collectFrameLocations(pages);
   const rawLockups: unknown = raw.lockups;

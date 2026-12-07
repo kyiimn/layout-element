@@ -1246,3 +1246,18 @@ editManager.insertMode = { type: 'table', position: 'static', tableRows: 3, tabl
 ```
 
 드래그로 영역을 그린 후 mouseup하면 해당 영역에 테이블이 생성된다. `tableRows`/`tableCols`를 생략하면 기본값(3×3)이, `tableFillCells`를 생략하면 `true`가 사용된다. 생성 후 `insertRowBelow`/`insertColRight`/`deleteRow`/`deleteCol` 등으로 행/열을 조정할 수 있다.
+
+---
+
+## 16. 행 높이 자동 확장·다중 페이지 스레딩 편집
+
+- **행 높이 모드 및 표 옵션 (`TableStructureEditor`)**:
+  - `setRowOptions(rowIndices, { height, heightMode, maxHeight, keepWithNext, breakBefore })`
+  - `setTableOptions({ rowSizing, headerRowCount, footerRowCount })`
+- **오버셋 포트 및 스레딩 연결 (`frame.element.ts`, `thread-link-controller.ts`, `edit-manager.ts`)**:
+  - 직계 자식이 단일 `x-layout-table`인 프레임은 텍스트 프레임과 동일한 규격의 `data-thread-port` (`in` / `out`)를 표시하며, 오버셋 시 빨간 `+` 배지가 나타난다.
+  - `out` 포트를 드래그해 빈 프레임 또는 다른 표 프레임에 연결하면 `EditManager.linkTableFrames()`가 `DocumentData.tableStories`에 추가하고 전체 체인을 재분배한다.
+- **조각 편집 역매핑**:
+  - `TableStructureEditor._applyNewData()`는 `EditManager.syncTableStoryFragment()` → `LayoutDocumentElement.syncTableStoryFromFragment()` → `DocumentEngine.syncTableStoryFromFragment()`를 통해 2페이지 이후 조각의 구조/셀 변경을 마스터 `TableData`에 역반영한다.
+- **행 높이 리사이즈 핸들 (`table.element.ts`)**:
+  - `rowSizing === 'natural'` 또는 `heightMode === 'at-least'` 행의 경계 드래그 시, 아래 행의 높이를 빼앗지 않고 해당 행의 `height`(=`minHeight`)만 독립 갱신한다.

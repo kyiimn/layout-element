@@ -163,6 +163,7 @@ export class LayoutFrameElement extends HTMLElement {
   private _masterLayer: 'underlay' | 'overlay' | undefined = undefined;
   private _allowMasterOverride: boolean | undefined = undefined;
   private _primaryFlow: PrimaryFlowKind | undefined = undefined;
+  private _autoHeight: boolean | undefined = undefined;
 
   constructor() {
     super();
@@ -320,6 +321,7 @@ export class LayoutFrameElement extends HTMLElement {
       ...(this._masterOriginId !== undefined ? { masterOriginId: this._masterOriginId } : {}),
       ...(this._allowMasterOverride === false ? { allowMasterOverride: false } : {}),
       ...(this._primaryFlow !== undefined ? { primaryFlow: this._primaryFlow } : {}),
+      ...(this._autoHeight === true ? { autoHeight: true } : {}),
     };
 
     const found = this.id ? parentEngine.findFrameEngineById(this.id) : undefined;
@@ -809,7 +811,7 @@ export class LayoutFrameElement extends HTMLElement {
    * @throws 없음
    */
   private _ensureThreadPorts(): void {
-    if (this._threadPortTextFrame() === null) {
+    if (this._threadPortTextFrame() === null && this._threadPortTable() === null) {
       this._threadPortIn?.remove();
       this._threadPortOut?.remove();
       this._threadPortIn = null;
@@ -854,6 +856,17 @@ export class LayoutFrameElement extends HTMLElement {
   }
 
   /**
+   * 직계 자식이 단일 `x-layout-table`일 때 해당 표 요소를 반환한다.
+   */
+  private _threadPortTable(): HTMLElement | null {
+    const items = this.items;
+    if (items.length !== 1) return null;
+    const only = items[0];
+    if (!only || only.localName !== 'x-layout-table') return null;
+    return only as HTMLElement;
+  }
+
+  /**
    * 포트를 생성·갱신한다 (호스트/컨트롤러 커밋 경로용 공개 진입점).
    *
    * 스레드 변경(link/unlink/split) 후 문서/페이지 `stories` setter가 호출한다.
@@ -886,8 +899,11 @@ export class LayoutFrameElement extends HTMLElement {
     if (!this.hasAttribute('selected') && !this.hasAttribute('thread-linking')) return;
 
     const textFrame = this._threadPortTextFrame();
-    const manager = textFrame !== null ? this.editManager : null;
-    const state = manager !== null && textFrame !== null ? manager.getThreadState(textFrame) : null;
+    const tableEl = textFrame === null ? this._threadPortTable() : null;
+    const manager = (textFrame !== null || tableEl !== null) ? this.editManager : null;
+    const state = manager !== null && textFrame !== null
+      ? manager.getThreadState(textFrame)
+      : (manager !== null && tableEl !== null ? manager.getTableThreadState(this) : null);
     if (state === null) {
       inPort.setAttribute('data-port-state', 'empty');
       outPort.setAttribute('data-port-state', 'empty');
@@ -904,7 +920,9 @@ export class LayoutFrameElement extends HTMLElement {
         state.isOverset ? 'overset' : (linked && state.index < state.totalFrames - 1 ? 'linked' : 'empty'));
     }
     inPort.title = '이전 프레임과 연결됨';
-    outPort.title = state.isOverset ? '넘친 텍스트 있음' : '다음 프레임에 연결 (드래그)';
+    outPort.title = state.isOverset
+      ? (tableEl !== null ? '넘친 표 행 있음' : '넘친 텍스트 있음')
+      : '다음 프레임에 연결 (드래그)';
   }
 
   /**
@@ -1715,6 +1733,7 @@ export class LayoutFrameElement extends HTMLElement {
       this._masterLayer = data.masterLayer;
       this._allowMasterOverride = data.allowMasterOverride === false ? false : undefined;
       this._primaryFlow = data.primaryFlow === 'text' || data.primaryFlow === 'image' ? data.primaryFlow : undefined;
+      this._autoHeight = data.autoHeight === true ? true : undefined;
       this._syncMasterDomAttributes();
 
       this._left = data.left;
@@ -2242,6 +2261,7 @@ export class LayoutFrameElement extends HTMLElement {
       ...(this._masterOriginId !== undefined ? { masterOriginId: this._masterOriginId } : {}),
       ...(this._allowMasterOverride === false ? { allowMasterOverride: false } : {}),
       ...(this._primaryFlow !== undefined ? { primaryFlow: this._primaryFlow } : {}),
+      ...(this._autoHeight === true ? { autoHeight: true } : {}),
     };
     this._engine.data = frameData;
   }
@@ -2293,6 +2313,7 @@ export class LayoutFrameElement extends HTMLElement {
       ...(this._masterOriginId !== undefined && !this._masterProjected ? { masterOriginId: this._masterOriginId } : {}),
       ...(this._allowMasterOverride === false && !this._masterProjected ? { allowMasterOverride: false } : {}),
       ...(this._primaryFlow !== undefined && !this._masterProjected ? { primaryFlow: this._primaryFlow } : {}),
+      ...(this._autoHeight === true ? { autoHeight: true } : {}),
     };
   }
 
@@ -2992,47 +3013,37 @@ export class LayoutFrameElement extends HTMLElement {
     if (!manager) return;
     if (manager._isDraggingLayout() || manager._isResizingLayout()) return;
     if (manager._isInsertDragging()) return;
-    let ancestor: Element | null = this.parentElement;
-    while (ancestor) {
-      if (ancestor.hasAttribute('hovered')) {
-        ancestor.removeAttribute('hovered');
-      }
-      ancestor = ancestor.parentElement;
+    if (this.hasAttribute('selected')) {
+      manager._clearHoveredElement();
+      return;
     }
-    if (this.hasAttribute('selected')) return;
-    this.setAttribute('hovered', '');
+    manager._setHoveredElement(this);
   }
 
   private _onLayoutMouseLeave = (event: MouseEvent): void => {
-    this.removeAttribute('hovered');
     const manager = this.editManager;
+    if (manager) {
+      manager._clearHoveredElement(this);
+    } else {
+      this.removeAttribute('hovered');
+    }
     if (!manager) return;
     if (manager._isDraggingLayout() || manager._isResizingLayout()) return;
     if (manager._isInsertDragging()) return;
     const related = event.relatedTarget as Element | null;
-    if (!related) return;
-    let target: Element | null = related;
-    while (target) {
-      if (target === this) return;
-      target = target.parentElement;
-    }
-    this._hoverNearestLayoutChild(event.clientX, event.clientY);
-  }
-
-  private _hoverNearestLayoutChild(clientX: number, clientY: number): void {
-    const root = this.shadowRoot;
-    if (!root) return;
-    const hit = root.elementFromPoint(clientX, clientY);
-    if (!hit) return;
-    // 라벨/버튼은 frame 영역의 일부이므로 hit 대상에서 제외한다.
-    if (hit.closest('.type-label')) return;
-    let el: Element | null = hit;
-    while (el) {
-      if (el instanceof LayoutFrameElement && !el.hasAttribute('selected')) {
-        el._onLayoutMouseEnter();
-        return;
-      }
-      el = el.parentElement;
+    if (!related || related === this || this.contains(related)) return;
+    const parentLayout = related instanceof LayoutFrameElement
+      ? related
+      : related.closest('x-layout-frame');
+    if (
+      parentLayout instanceof LayoutFrameElement
+      && parentLayout !== this
+      && parentLayout.contains(this)
+      && !parentLayout._lock
+      && parentLayout._visible !== false
+      && !parentLayout.hasAttribute('selected')
+    ) {
+      manager._setHoveredElement(parentLayout);
     }
   }
 

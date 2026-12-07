@@ -1,6 +1,6 @@
 import { PARKED_PAGE_ATTR, SPREAD_BACKDROP_ATTR, SPREAD_BACKDROP_BOX_SHADOW, SPREAD_ROW_GAP_MM, BLEED_GUIDE_CUT_BORDER, Z_INDEX_THREAD_CONNECTOR } from "@/constants";
 import { arrowPoints } from "@/utils/thread-connector";
-import { DocumentData, PageData, ParagraphStyle, TextStyle, StoryData, NamedStyles, CMYKColorSet, ListDefinition } from "@/types";
+import { DocumentData, PageData, ParagraphStyle, TextStyle, StoryData, TableStoryData, TableData, NamedStyles, CMYKColorSet, ListDefinition } from "@/types";
 import { normalizeDocumentData } from "@/types";
 import type { MasterPageData, PageVariableContext } from "@/types";
 import { LayoutPageElement, FontLoaderSingletonAdapter, ColorRegistrySingletonAdapter } from "./page.element";
@@ -8,7 +8,7 @@ import { LayoutTextFrameElement } from "./text-frame.element";
 import type { LayoutFrameElement } from "./frame.element";
 import { EditManager } from "@/edit/edit-manager";
 import type { EditManagerHost } from "@/edit/edit-manager-host";
-import { DocumentEngine, PageEngine, pairGutterMm, resolvePageEffectiveNumbers } from "@/engine";
+import { DocumentEngine, PageEngine, FrameEngine, TableEngine, pairGutterMm, resolvePageEffectiveNumbers } from "@/engine";
 import type { FontLoaderEngine, ColorRegistryEngine } from "@/engine";
 import { collectStoryFrameIds } from "@/engine";
 import { FontLoader } from "@/resource/font-loader";
@@ -134,6 +134,9 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
 
   /** 스레딩 정의 (옵셔널). `data` 세터에서 설정되어 엔진에 전달된다. */
   private _threads?: StoryData[];
+
+  /** 다중 페이지 표 스레딩 정의 (옵셔널). `data` 세터 / `tableStories` 세터에서 설정된다. */
+  private _tableStories?: TableStoryData[];
 
   /** 마스터 페이지 레지스트리 및 기본 마스터 ID (omit-when-*) */
   private _masters?: MasterPageData[];
@@ -320,10 +323,12 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
 
     this._measurePpm();
 
+    const activeTableStories = this._engine ? this._engine.data.tableStories : this._tableStories;
     const docData = normalizeDocumentData({
       id: this.id || undefined,
       pages: this._collectPagesData(),
       stories: this._threads,
+      ...(activeTableStories && activeTableStories.length > 0 && { tableStories: activeTableStories }),
       paragraphStyle: this._paragraphStyle,
       textStyle: this._textStyle,
       ...(this._styles !== undefined && this._styles.length > 0 && { styles: this._styles }),
@@ -426,6 +431,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       this._syncThreadtextFramesToDom();
       this._syncListCounterFramesToDom();
       this._syncCrossPageDomState();
+      this._syncTableStoriesToDom();
     } finally {
       this._suppressThreadConfirm = false;
     }
@@ -1832,6 +1838,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         void ColorRegistry.getInstance().init({});
       }
       this._threads = data.stories;
+      this._tableStories = data.tableStories && data.tableStories.length > 0 ? data.tableStories : undefined;
       this._masters = data.masters;
       this._defaultMasterId = data.defaultMasterId;
       this._masterVariableContext = data._masterVariableContext;
@@ -1852,6 +1859,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         columns: this._columns,
         gap: this._gap,
         stories: this._threads,
+        ...(this._tableStories !== undefined && this._tableStories.length > 0 && { tableStories: this._tableStories }),
         paragraphStyle: this._paragraphStyle,
         textStyle: this._textStyle,
         ...(this._styleName !== undefined && { styleName: this._styleName }),
@@ -2023,6 +2031,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       ...(this._masters && this._masters.length > 0 && { masters: this._masters }),
       ...(this._defaultMasterId !== undefined && { defaultMasterId: this._defaultMasterId }),
       stories: this._threads,
+      ...(this._tableStories !== undefined && this._tableStories.length > 0 && { tableStories: this._tableStories }),
       pages: this._collectPagesData(),
     }
   }
@@ -2081,6 +2090,81 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       (para.parentElement as (HTMLElement & { refreshThreadPorts?: () => void }) | null)
         ?.refreshThreadPorts?.();
     });
+  }
+
+  /** 다중 페이지 표 스레딩 체인. */
+  get tableStories(): TableStoryData[] | undefined {
+    return this._engine?.data.tableStories ?? this._tableStories;
+  }
+
+  set tableStories(value: TableStoryData[] | undefined) {
+    this._tableStories = value && value.length > 0 ? value : undefined;
+    const engine = this._engine;
+    if (!engine) return;
+    const { tableStories: _prev, ...rest } = engine.data;
+    engine.data = {
+      ...rest,
+      ...(this._tableStories ? { tableStories: this._tableStories } : {}),
+    };
+    engine.layout();
+    this._syncTableStoriesToDom();
+  }
+
+  /**
+   * 분할 표 조각에서 편집된 TableData를 마스터 TableData에 역매핑하고
+   * 전체 체인의 DOM 조각을 재동기화한다.
+   */
+  syncTableStoryFromFragment(frameId: string, fragmentTable: TableData): boolean {
+    const engine = this._engine;
+    if (!engine || !engine.getTableFragmentMeta(frameId)) return false;
+    engine.syncTableStoryFromFragment(frameId, fragmentTable);
+    this._tableStories = engine.data.tableStories;
+    this._syncTableStoriesToDom();
+    return true;
+  }
+
+  private _findFrameElementById(fid: string): LayoutFrameElement | null {
+    const escaped = CSS.escape(fid);
+    const direct = this.querySelector<LayoutFrameElement>(`#${escaped}`);
+    if (direct) return direct;
+    for (const { element } of this._parkedPages.values()) {
+      const parkedFrame = element.querySelector<LayoutFrameElement>(`#${escaped}`);
+      if (parkedFrame) return parkedFrame;
+    }
+    return null;
+  }
+
+  /**
+   * 엔진의 `tableStories` 레이아웃 결과를 각 프레임 DOM `<x-layout-table>`에 반영한다.
+   */
+  private _syncTableStoriesToDom(): void {
+    const engine = this._engine;
+    if (!engine) return;
+    const tableStories = engine.data.tableStories ?? [];
+    for (const story of tableStories) {
+      for (const fid of story.frameIds) {
+        const frameEl = this._findFrameElementById(fid);
+        const fe = engine.findEngineById(fid);
+        if (!frameEl || !(fe instanceof FrameEngine)) continue;
+        const te = fe.childEngines.find((e): e is TableEngine => e instanceof TableEngine);
+        if (!te) continue;
+        const nextTableData = te.extractData;
+        let tableEl = Array.from(frameEl.children).find(
+          (c): c is HTMLElement & { data: TableData; layout?: () => void; render?: () => Promise<void> } =>
+            c.localName === 'x-layout-table',
+        );
+        if (!tableEl) {
+          tableEl = this.ownerDocument.createElement('x-layout-table') as HTMLElement & {
+            data: TableData;
+            layout?: () => void;
+            render?: () => Promise<void>;
+          };
+          frameEl.appendChild(tableEl);
+        }
+        tableEl.data = nextTableData;
+        (frameEl as HTMLElement & { refreshThreadPorts?: () => void }).refreshThreadPorts?.();
+      }
+    }
   }
 
   /** 문서 기준 용지 너비 (mm) — 새 페이지 추가 시 기본값 */

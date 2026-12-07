@@ -14,12 +14,19 @@
  * @file src/engine/document-engine.ts
  */
 
-import { DocumentData, LockupData, PageData, FrameData, PageVariableContext, normalizeDocumentData } from "@/types";
+import { DocumentData, LockupData, PageData, FrameData, TableData, PageVariableContext, normalizeDocumentData } from "@/types";
 import { ParagraphStyle, TextStyle } from "@/types";
 import type { AbsRect, FontLoaderEngine, ColorRegistryEngine } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import { StoryEngine, StoryLayoutOptions, StoryLayoutResult } from "./thread-engine";
-import { TableStoryEngine, type TableStoryLayoutResult } from "./table-story-engine";
+import {
+  TableStoryEngine,
+  stripRowFragmentIds,
+  type TableStoryLayoutResult,
+  type TableFragmentCellMapping,
+  type TableFragmentFrameMeta,
+} from "./table-story-engine";
+import { TableBorderStore } from "./border-store";
 import { collectAutoThreadChains } from "./auto-thread-splitter";
 import { PageEngine } from "./page-engine";
 import { buildRowTable, buildRowGutters, type RowGutters, type RowPageEntry, type RowTableDocMeta } from "./cross-page-geometry";
@@ -1282,6 +1289,20 @@ export class DocumentEngine {
   }
 
   /**
+   * 분할 표 조각의 컨테이너 프레임 메타데이터(`storyKey`, `masterRowIndices`)를 조회한다.
+   */
+  getTableFragmentMeta(frameId: string): TableFragmentFrameMeta | undefined {
+    return this._tableStoryEngine?.fragmentFrameMap.get(frameId);
+  }
+
+  /**
+   * 분할 표 조각의 셀 프레임 ID에 대응하는 마스터 행/열 매핑을 조회한다.
+   */
+  getFragmentCellMapping(cellFrameId: string): TableFragmentCellMapping | undefined {
+    return this._tableStoryEngine?.fragmentCellMap.get(cellFrameId);
+  }
+
+  /**
    * 마스터 표 데이터를 갱신하고 해당 `tableStories` 체인을 즉시 재배치한다.
    */
   commitTableStoryEdit(
@@ -1290,9 +1311,10 @@ export class DocumentEngine {
   ): TableStoryLayoutResult[] {
     const tableStories = this._data.tableStories;
     if (!tableStories || tableStories.length === 0) return [];
-    const idx = tableStories.findIndex((s) => s.id === storyId);
+    const idx = tableStories.findIndex((s) => (s.id ?? s.frameIds[0]) === storyId || s.id === storyId);
     if (idx < 0) return [];
-    const story = tableStories[idx]!;
+    const story = tableStories[idx];
+    if (!story) return [];
     const key = story.id ?? story.frameIds[0] ?? '';
     const headFrame = this.findEngineById(story.frameIds[0] ?? '');
     const headTable = headFrame instanceof FrameEngine
@@ -1307,6 +1329,318 @@ export class DocumentEngine {
     nextStories[idx] = { ...story, table: nextMaster };
     this._data = { ...this._data, tableStories: nextStories };
     return this._layoutTableStories();
+  }
+
+  /**
+   * 분할된 표 조각 프레임에서 발생한 TableData 변경(셀 편집·구조 변경)을
+   * `masterRowIndices` 역매핑을 통해 마스터 TableData에 반영하고 전체 체인을 재배치한다.
+   */
+  syncTableStoryFromFragment(
+    frameId: string,
+    fragmentTable: TableData,
+  ): TableStoryLayoutResult[] {
+    const meta = this.getTableFragmentMeta(frameId);
+    if (!meta) return [];
+    return this.commitTableStoryEdit(meta.storyKey, (master) => {
+      const masterRows = [...(master.children ?? [])];
+      const fragRows = fragmentTable.children ?? [];
+      const headerCount = Math.max(0, Math.min(masterRows.length, master.headerRowCount ?? 0));
+      const footerCount = Math.max(0, Math.min(masterRows.length - headerCount, master.footerRowCount ?? 0));
+
+      const bodyIndices = meta.masterRowIndices.filter(
+        (mr) => mr >= headerCount && mr < masterRows.length - footerCount,
+      );
+      let bodySpliceStart = bodyIndices[0] ?? headerCount;
+      let bodySpliceDeleteCount = bodyIndices.length;
+      let newFragBodyLength = bodyIndices.length;
+
+      if (fragRows.length === meta.masterRowIndices.length) {
+        for (let localR = 0; localR < fragRows.length; localR++) {
+          const masterR = meta.masterRowIndices[localR];
+          const fragRow = fragRows[localR];
+          if (masterR === undefined || !fragRow || masterR < 0 || masterR >= masterRows.length) continue;
+          const prevMasterRow = masterRows[masterR];
+          if (!prevMasterRow) continue;
+          // 반복 조각(::frag:N)에서 부여된 suffix id(tr/td/frame/text-frame)는 마스터에 전파하지 않는다.
+          const isRepeatedFrag = meta.fragmentIndex > 0 && (masterR < headerCount || masterR >= masterRows.length - footerCount);
+          if (isRepeatedFrag) {
+            const stripped = stripRowFragmentIds(fragRow);
+            masterRows[masterR] = {
+              ...stripped,
+              ...(prevMasterRow.id !== undefined ? { id: prevMasterRow.id } : {}),
+            };
+          } else {
+            masterRows[masterR] = fragRow;
+          }
+        }
+      } else {
+        const bodyIdSet = new Set(
+          bodyIndices
+            .map((idx) => masterRows[idx]?.id)
+            .filter((id): id is string => id !== undefined),
+        );
+        const footerIdSet = new Set(
+          Array.from({ length: footerCount }, (_, f) => masterRows[masterRows.length - footerCount + f]?.id)
+            .filter((id): id is string => id !== undefined),
+        );
+        const firstBodyPos =
+          bodyIdSet.size > 0
+            ? fragRows.findIndex((r) => {
+                const sid = stripRowFragmentIds(r).id;
+                return sid !== undefined && bodyIdSet.has(sid);
+              })
+            : -1;
+        const firstFooterPos =
+          footerIdSet.size > 0
+            ? fragRows.findIndex((r, idx) => {
+                if (firstBodyPos >= 0 && idx <= firstBodyPos) return false;
+                const sid = stripRowFragmentIds(r).id;
+                return sid !== undefined && footerIdSet.has(sid);
+              })
+            : -1;
+
+        const effectiveHeader =
+          headerCount > 0 && firstBodyPos >= 0
+            ? firstBodyPos
+            : Math.min(headerCount, fragRows.length);
+        const effectiveFooter =
+          footerCount > 0 && firstFooterPos >= 0
+            ? fragRows.length - firstFooterPos
+            : Math.min(footerCount, Math.max(0, fragRows.length - effectiveHeader));
+
+        // 머리글/바닥글 영역의 셀 내용 또는 행 추가/삭제를 마스터에 동기화한다.
+        if (headerCount > 0 && firstBodyPos >= 0 && effectiveHeader !== headerCount) {
+          const newHeaderRows = fragRows.slice(0, effectiveHeader).map(stripRowFragmentIds);
+          masterRows.splice(0, headerCount, ...newHeaderRows);
+          master = {
+            ...master,
+            ...(effectiveHeader > 0 ? { headerRowCount: effectiveHeader } : { headerRowCount: 0 }),
+          };
+        } else {
+          for (let h = 0; h < effectiveHeader; h++) {
+            const fragRow = fragRows[h];
+            const prevMasterRow = masterRows[h];
+            if (!fragRow || !prevMasterRow) continue;
+            const stripped = stripRowFragmentIds(fragRow);
+            masterRows[h] = {
+              ...stripped,
+              ...(prevMasterRow.id !== undefined ? { id: prevMasterRow.id } : {}),
+            };
+          }
+        }
+        if (footerCount > 0 && firstFooterPos >= 0 && effectiveFooter !== footerCount) {
+          const newFooterRows = fragRows.slice(firstFooterPos).map(stripRowFragmentIds);
+          const footerStartInMaster = masterRows.length - footerCount;
+          masterRows.splice(footerStartInMaster, footerCount, ...newFooterRows);
+          master = {
+            ...master,
+            ...(effectiveFooter > 0 ? { footerRowCount: effectiveFooter } : { footerRowCount: 0 }),
+          };
+        } else {
+          for (let f = 0; f < effectiveFooter; f++) {
+            const fragRow = fragRows[fragRows.length - effectiveFooter + f];
+            const masterFooterIdx = masterRows.length - footerCount + f;
+            const prevMasterRow = masterRows[masterFooterIdx];
+            if (!fragRow || !prevMasterRow) continue;
+            const stripped = stripRowFragmentIds(fragRow);
+            masterRows[masterFooterIdx] = {
+              ...stripped,
+              ...(prevMasterRow.id !== undefined ? { id: prevMasterRow.id } : {}),
+            };
+          }
+        }
+
+        // 행 삽입/삭제 등 행 개수가 바뀐 경우: 본문 슬라이스 구간을 교체
+        const fragBodyStart = effectiveHeader;
+        const fragBodyEnd = Math.max(fragBodyStart, fragRows.length - effectiveFooter);
+        const newFragBodyRows = fragRows.slice(fragBodyStart, fragBodyEnd).map(stripRowFragmentIds);
+        newFragBodyLength = newFragBodyRows.length;
+        if (bodyIndices.length > 0) {
+          bodySpliceStart = bodyIndices[0] ?? headerCount;
+          bodySpliceDeleteCount = bodyIndices.length;
+          masterRows.splice(bodySpliceStart, bodySpliceDeleteCount, ...newFragBodyRows);
+        } else {
+          // 빈 본문 조각(예: 비어 있는 tail 조각)에 행이 추가된 경우 직전 조각들의 마지막 본문 행 다음 위치에 삽입한다.
+          let prevMaxBodyRow = headerCount - 1;
+          for (const otherMeta of this._tableStoryEngine?.fragmentFrameMap.values() ?? []) {
+            if (otherMeta.storyKey !== meta.storyKey || otherMeta.fragmentIndex >= meta.fragmentIndex) continue;
+            for (const mr of otherMeta.masterRowIndices) {
+              if (mr >= headerCount && mr < masterRows.length - footerCount && mr > prevMaxBodyRow) {
+                prevMaxBodyRow = mr;
+              }
+            }
+          }
+          bodySpliceStart = Math.min(prevMaxBodyRow + 1, Math.max(headerCount, masterRows.length - footerCount));
+          bodySpliceDeleteCount = 0;
+          masterRows.splice(bodySpliceStart, 0, ...newFragBodyRows);
+        }
+      }
+
+      const prevMasterRows = master.children ?? [];
+      const resolveTableColCount = (
+        cw: typeof master.colWidths,
+        rows: typeof masterRows,
+      ): number => {
+        if (Array.isArray(cw)) return cw.length;
+        let maxCols = 0;
+        for (const r of rows) {
+          let sum = 0;
+          for (const c of r.children) sum += c.colspan ?? 1;
+          if (sum > maxCols) maxCols = sum;
+        }
+        return maxCols;
+      };
+      const nextColCount = resolveTableColCount(fragmentTable.colWidths ?? master.colWidths, masterRows);
+      const prevColCount = resolveTableColCount(master.colWidths, prevMasterRows);
+
+      // 열 개수가 변경된 경우 조각에 포함되지 않은 마스터 행들의 열 개수도 동기화한다.
+      if (nextColCount !== prevColCount && nextColCount > 0) {
+        const fragRowSet = new Set(meta.masterRowIndices);
+        const refMasterIdx = meta.masterRowIndices[0] ?? 0;
+        const refPrevCells = prevMasterRows[refMasterIdx]?.children ?? [];
+        const refFragCells = fragRows[0]?.children ?? [];
+        const colDelta = nextColCount - prevColCount;
+        if (colDelta > 0) {
+          let insertIdx = refPrevCells.length;
+          for (let i = 0; i < refPrevCells.length; i++) {
+            const prevId = refPrevCells[i]?.id;
+            const fragId = refFragCells[i]?.id;
+            if (prevId && fragId && prevId !== fragId) {
+              insertIdx = i;
+              break;
+            }
+          }
+          for (let r = 0; r < masterRows.length; r++) {
+            if (fragRowSet.has(r)) continue;
+            const row = masterRows[r];
+            if (!row) continue;
+            const nextCells = [...row.children];
+            for (let k = 0; k < colDelta; k++) {
+              nextCells.splice(Math.min(insertIdx + k, nextCells.length), 0, {
+                type: 'td',
+                children: [],
+              });
+            }
+            masterRows[r] = { ...row, children: nextCells };
+          }
+        } else if (colDelta < 0) {
+          const removeCount = -colDelta;
+          let deleteIdx = nextColCount;
+          for (let i = 0; i < refFragCells.length; i++) {
+            const prevId = refPrevCells[i]?.id;
+            const fragId = refFragCells[i]?.id;
+            if (prevId && fragId && prevId !== fragId) {
+              deleteIdx = i;
+              break;
+            }
+          }
+          for (let r = 0; r < masterRows.length; r++) {
+            if (fragRowSet.has(r)) continue;
+            const row = masterRows[r];
+            if (!row || row.children.length <= nextColCount) continue;
+            const nextCells = [...row.children];
+            nextCells.splice(Math.min(deleteIdx, nextCells.length - 1), removeCount);
+            masterRows[r] = { ...row, children: nextCells };
+          }
+        }
+      }
+
+      let nextBorders = master.borders;
+      if (fragmentTable.borders && nextColCount > 0) {
+        if (fragRows.length === meta.masterRowIndices.length && nextColCount === prevColCount) {
+          const masterStore = TableBorderStore.create(
+            masterRows.length,
+            nextColCount,
+            master.borders,
+          );
+          masterStore.applySlicedBorders(meta.masterRowIndices, fragmentTable.borders);
+          nextBorders = masterStore.toTableBorders();
+        } else {
+          // 행/열 개수가 바뀐 경우 목표 차원으로 새 스토어를 생성해 차원 불일치를 방지한다.
+          const rebuilt = TableBorderStore.create(
+            masterRows.length,
+            nextColCount,
+          );
+          if (master.borders && prevColCount > 0) {
+            const prevStore = TableBorderStore.create(
+              prevMasterRows.length,
+              prevColCount,
+              master.borders,
+            );
+            const rowDelta = masterRows.length - prevMasterRows.length;
+            const spliceNewEnd = bodySpliceStart + newFragBodyLength;
+            const copyCols = Math.min(prevColCount, nextColCount);
+            const mapRowToPrev = (r: number): number => {
+              if (r < bodySpliceStart) return r;
+              if (r >= spliceNewEnd) return Math.max(0, Math.min(prevMasterRows.length - 1, r - rowDelta));
+              return Math.min(prevMasterRows.length - 1, r);
+            };
+            const mapHLineToPrev = (lineR: number): number => {
+              if (lineR <= bodySpliceStart) return lineR;
+              if (lineR >= spliceNewEnd) return Math.max(0, Math.min(prevMasterRows.length, lineR - rowDelta));
+              return Math.min(prevMasterRows.length, lineR);
+            };
+            for (let r = 0; r <= masterRows.length; r++) {
+              const prevLine = mapHLineToPrev(r);
+              for (let c = 0; c < copyCols; c++) {
+                rebuilt.setHFace(r, c, prevStore.getHFace(prevLine, c));
+              }
+            }
+            for (let r = 0; r < masterRows.length; r++) {
+              const prevR = mapRowToPrev(r);
+              for (let c = 0; c <= copyCols; c++) {
+                rebuilt.setVFace(r, c, prevStore.getVFace(prevR, c));
+              }
+            }
+          }
+          if (fragRows.length === meta.masterRowIndices.length) {
+            rebuilt.applySlicedBorders(meta.masterRowIndices, fragmentTable.borders);
+          } else {
+            const effectiveHeader = Math.min(headerCount, fragRows.length);
+            const effectiveFooter = Math.min(footerCount, Math.max(0, fragRows.length - effectiveHeader));
+            const nextMasterRowIndices = [
+              ...Array.from({ length: effectiveHeader }, (_, i) => i),
+              ...Array.from({ length: newFragBodyLength }, (_, i) => bodySpliceStart + i),
+              ...Array.from({ length: effectiveFooter }, (_, i) => masterRows.length - footerCount + i),
+            ];
+            if (nextMasterRowIndices.length === fragRows.length) {
+              rebuilt.applySlicedBorders(nextMasterRowIndices, fragmentTable.borders);
+            }
+          }
+          nextBorders = rebuilt.toTableBorders();
+        }
+      }
+
+      const {
+        headerRowCount: _mh,
+        footerRowCount: _mf,
+        rowSizing: _mr,
+        ...restMaster
+      } = master;
+
+      const nextHeaderCount =
+        (master.headerRowCount ?? 0) !== headerCount
+          ? master.headerRowCount
+          : fragmentTable.headerRowCount;
+      const nextFooterCount =
+        (master.footerRowCount ?? 0) !== footerCount
+          ? master.footerRowCount
+          : fragmentTable.footerRowCount;
+
+      return {
+        ...restMaster,
+        ...(fragmentTable.rowSizing === 'natural' ? { rowSizing: 'natural' as const } : {}),
+        ...(nextHeaderCount !== undefined && nextHeaderCount > 0
+          ? { headerRowCount: nextHeaderCount }
+          : {}),
+        ...(nextFooterCount !== undefined && nextFooterCount > 0
+          ? { footerRowCount: nextFooterCount }
+          : {}),
+        ...(fragmentTable.colWidths !== undefined ? { colWidths: fragmentTable.colWidths } : {}),
+        ...(nextBorders !== undefined ? { borders: nextBorders } : {}),
+        children: masterRows,
+      };
+    });
   }
 
   /**

@@ -123,7 +123,8 @@ export class TableBorderStore {
    */
   sliceByRowIndices(masterRowIndices: readonly number[]): TableBorders {
     const k = masterRowIndices.length;
-    if (k === 0) {
+    const firstRow = masterRowIndices[0];
+    if (k === 0 || firstRow === undefined) {
       return {
         h: [Array.from({ length: this._colCount }, () => ({ ...DEFAULT_BORDER_FACE }))],
         v: [],
@@ -132,12 +133,12 @@ export class TableBorderStore {
 
     const h: BorderFace[][] = [];
     h.push(
-      Array.from({ length: this._colCount }, (_, c) => ({ ...this.getHFace(masterRowIndices[0]!, c) })),
+      Array.from({ length: this._colCount }, (_, c) => ({ ...this.getHFace(firstRow, c) })),
     );
 
     for (let i = 1; i < k; i++) {
-      const prevRow = masterRowIndices[i - 1]!;
-      const currRow = masterRowIndices[i]!;
+      const prevRow = masterRowIndices[i - 1] ?? 0;
+      const currRow = masterRowIndices[i] ?? 0;
       if (currRow === prevRow + 1) {
         h.push(
           Array.from({ length: this._colCount }, (_, c) => ({ ...this.getHFace(currRow, c) })),
@@ -153,7 +154,7 @@ export class TableBorderStore {
       }
     }
 
-    const lastRow = masterRowIndices[k - 1]!;
+    const lastRow = masterRowIndices[k - 1] ?? firstRow;
     h.push(
       Array.from({ length: this._colCount }, (_, c) => ({ ...this.getHFace(lastRow + 1, c) })),
     );
@@ -163,6 +164,77 @@ export class TableBorderStore {
     );
 
     return { h, v };
+  }
+
+  /**
+   * 분할 조각에서 편집된 `TableBorders`를 `masterRowIndices` 역매핑을 통해
+   * 마스터 `TableBorderStore`에 병합한다.
+   *
+   * 불연속 경계(header↔body, body↔footer)는 기존 슬라이스 결과와 달라진 면만
+   * 선택적으로 반영하여 미수정 경계선이 덮어쓰이지 않도록 보호한다.
+   */
+  applySlicedBorders(
+    masterRowIndices: readonly number[],
+    fragmentBorders: TableBorders,
+  ): void {
+    const k = masterRowIndices.length;
+    if (k === 0) return;
+
+    const prevSliced = this.sliceByRowIndices(masterRowIndices);
+    const fragH = fragmentBorders.h ?? [];
+    const fragV = fragmentBorders.v ?? [];
+
+    for (let localR = 0; localR < k; localR++) {
+      const mr = masterRowIndices[localR];
+      const vRow = fragV[localR];
+      if (mr === undefined || !vRow) continue;
+      for (let c = 0; c <= this._colCount; c++) {
+        const face = vRow[c];
+        if (face) this.setVFace(mr, c, face);
+      }
+    }
+
+    const firstRow = masterRowIndices[0];
+    const topH = fragH[0];
+    if (firstRow !== undefined && topH) {
+      for (let c = 0; c < this._colCount; c++) {
+        const face = topH[c];
+        if (face) this.setHFace(firstRow, c, face);
+      }
+    }
+
+    for (let localL = 1; localL < k; localL++) {
+      const prevRow = masterRowIndices[localL - 1];
+      const currRow = masterRowIndices[localL];
+      const hRow = fragH[localL];
+      if (prevRow === undefined || currRow === undefined || !hRow) continue;
+
+      if (currRow === prevRow + 1) {
+        for (let c = 0; c < this._colCount; c++) {
+          const face = hRow[c];
+          if (face) this.setHFace(currRow, c, face);
+        }
+      } else {
+        const prevSlicedRow = prevSliced.h?.[localL];
+        for (let c = 0; c < this._colCount; c++) {
+          const face = hRow[c];
+          const prevFace = prevSlicedRow?.[c];
+          if (!face) continue;
+          if (!prevFace || !faceEqual(face, prevFace)) {
+            this.setHFace(currRow, c, face);
+          }
+        }
+      }
+    }
+
+    const lastRow = masterRowIndices[k - 1];
+    const bottomH = fragH[k];
+    if (lastRow !== undefined && bottomH) {
+      for (let c = 0; c < this._colCount; c++) {
+        const face = bottomH[c];
+        if (face) this.setHFace(lastRow + 1, c, face);
+      }
+    }
   }
 
   // ── 수평 면 ──

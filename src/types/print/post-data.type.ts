@@ -167,6 +167,12 @@ export type PrintPostData<T = FrameData | ImageData | TextFrameData | TableData 
   rect: PrintPostDataRect;
 
   /**
+   * 부모 프레임 경계 클리핑 사각형 (mm).
+   * `omit-when-not-overset`: 표 등이 프레임 높이를 초과해 Overset 상태일 때만 방출.
+   */
+  clipRect?: PrintPostDataRect;
+
+  /**
    * 이 요소의 유효 누적 회전 각도 (도, `[-180, 180)`) —
    * 조상 프레임들의 `rotation` 합(Σθ) + 자기 자신의 회전 (frame인 경우).
    *

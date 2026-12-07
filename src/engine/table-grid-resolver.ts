@@ -218,15 +218,16 @@ export function resolveTableGrid(
   const warnings: string[] = [];
 
   const rawRowHeights = rows.map((r) => r.height);
+  const resolvedHeights = options?.resolvedRowHeights;
   const useNatural =
-    options?.resolvedRowHeights !== undefined ||
+    resolvedHeights !== undefined ||
     options?.rowSizing === 'natural' ||
     rows.some((r) => r.heightMode === 'at-least');
 
   let rowHeights: number[];
-  if (options?.resolvedRowHeights !== undefined) {
+  if (resolvedHeights !== undefined) {
     rowHeights = rows.map((r, i) =>
-      Math.max(options.resolvedRowHeights![i] ?? r.height, MIN_TABLE_ROW_HEIGHT),
+      Math.max(resolvedHeights[i] ?? r.height, MIN_TABLE_ROW_HEIGHT),
     );
   } else if (useNatural) {
     rowHeights = rawRowHeights.map((h) => Math.max(h, MIN_TABLE_ROW_HEIGHT));
@@ -335,7 +336,7 @@ export function resolveTableGrid(
   }
 
   const rowHeightsSum = rowHeights.reduce((a, b) => a + b, 0);
-  if (Math.abs(rowHeightsSum - contentHeight) > 0.01) {
+  if (!useNatural && Math.abs(rowHeightsSum - contentHeight) > 0.01) {
     warnings.push(
       `rowHeights 합(${rowHeightsSum.toFixed(2)})이 콘텐츠 높이(${contentHeight.toFixed(2)})과 불일치`,
     );

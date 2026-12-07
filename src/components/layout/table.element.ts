@@ -9,6 +9,7 @@ import {
 import {
   GridResolution,
   TableEngine,
+  computeTargetMinRowHeight,
   inverseRotateDelta,
   type BorderSegment,
   type FrameBuildContext,
@@ -33,6 +34,7 @@ interface TableResizeState {
   startMouseY: number;
   startColWidths: number[];
   startRowHeights: number[];
+  startConfiguredRowHeights: number[];
   lastClientX: number;
   lastClientY: number;
   rafId: number | null;
@@ -201,7 +203,9 @@ export class LayoutTableElement extends HTMLElement {
           const existingEl = existingById.get(rowId)!;
           usedIds.add(rowId);
           existingEl.data = rowData;
-          this.appendChild(existingEl);
+          if (existingEl !== this.children[i]) {
+            this.appendChild(existingEl);
+          }
         } else {
           this._appendChildData(rowData);
           if (rowId) usedIds.add(rowId);
@@ -352,6 +356,7 @@ export class LayoutTableElement extends HTMLElement {
     } else {
       this.removeAttribute('data-overset');
     }
+    (parentFrame as unknown as { refreshThreadPorts?: () => void }).refreshThreadPorts?.();
 
     // 계산된 rowHeights/colWidths를 원본 데이터에 write-back하여
     // 이후 layout(부모 frame 리사이즈 등)에서 리사이즈된 값이 입력으로 사용되도록 한다.
@@ -580,6 +585,7 @@ export class LayoutTableElement extends HTMLElement {
     if (this.isConnected) {
       this._borders = store.toTableBorders();
       this._renderBorder();
+      this._notifyTablePropertyChange();
     }
   }
 
@@ -673,12 +679,14 @@ export class LayoutTableElement extends HTMLElement {
     this._layoutStructure();
     this._borders = this._engine?.borderStore?.toTableBorders();
     this._renderBorder();
+    this._notifyTablePropertyChange();
   }
 
   private _notifyTablePropertyChange(): void {
     const parentFrame = this.parentElement;
     if (parentFrame instanceof LayoutFrameElement) {
       const editManager = parentFrame.editManager;
+      editManager?.syncTableStoryFragment(this);
       editManager?._dispatchFramePropertyChange({
         element: parentFrame,
         property: 'table-grid',
@@ -735,7 +743,11 @@ export class LayoutTableElement extends HTMLElement {
       this._resizeHandleEls.push(handle);
     }
 
-    for (let r = 1; r < grid.rowCount; r++) {
+    const lastRowResizable =
+      this._rowSizing === 'natural' ||
+      this.items[grid.rowCount - 1]?._rawData().heightMode === 'at-least';
+    const maxRowHandle = lastRowResizable ? grid.rowCount : grid.rowCount - 1;
+    for (let r = 1; r <= maxRowHandle; r++) {
       const yMm = grid.rowHeights.slice(0, r).reduce((a, b) => a + b, 0);
       const yPx = yMm * ppm;
       const totalWidthPx = grid.colWidths.reduce((a, b) => a + b, 0) * ppm;
@@ -785,6 +797,7 @@ export class LayoutTableElement extends HTMLElement {
       startMouseY: event.clientY,
       startColWidths: [...this._resolvedColWidths],
       startRowHeights: [...grid.rowHeights],
+      startConfiguredRowHeights: this.items.map((e) => e._rawData().height),
       lastClientX: event.clientX,
       lastClientY: event.clientY,
       rafId: null,
@@ -866,12 +879,36 @@ export class LayoutTableElement extends HTMLElement {
     const bottomIdx = row;
     const oldTop = state.startRowHeights[topIdx];
     const oldBottom = state.startRowHeights[bottomIdx];
+    const trEls = this.items;
+    const topTr = trEls[topIdx];
+    // natural 모드 또는 at-least 행은 아래 행 높이를 빼앗지 않고 minHeight만 독립 갱신한다.
+    if (this._rowSizing === 'natural' || topTr?._rawData().heightMode === 'at-least') {
+      const topRaw = topTr?._rawData();
+      const isAtLeast = topRaw?.heightMode === 'at-least';
+      const bounds = this._engine?.getRowResizeBounds(topIdx) ?? {
+        contentMinHeight: MIN_TABLE_ROW_HEIGHT,
+        maxHeight: Infinity,
+      };
+      const newTop = computeTargetMinRowHeight({
+        currentHeight: oldTop,
+        startConfiguredHeight: state.startConfiguredRowHeights[topIdx] ?? oldTop,
+        deltaMm,
+        contentMinHeight: bounds.contentMinHeight,
+        maxHeight: bounds.maxHeight,
+        isAtLeast,
+      });
+      if (topTr) topTr.height = newTop;
+      if (this._engine) { this._engine.childrenData = this.items.map(e => e._rawData()); this._engine.layout(); }
+      this.layout();
+      void this.render();
+      this._relayoutAutoHeightParentFrame();
+      return;
+    }
     const total = oldTop + oldBottom;
     const newTop = Math.max(MIN_TABLE_ROW_HEIGHT, Math.min(oldTop + deltaMm, total - MIN_TABLE_ROW_HEIGHT));
     const newBottom = total - newTop;
     if (newTop === oldTop) return;
-    const trEls = this.items;
-    if (trEls[topIdx]) trEls[topIdx].height = newTop;
+    if (topTr) topTr.height = newTop;
     if (trEls[bottomIdx]) trEls[bottomIdx].height = newBottom;
     if (this._engine) { this._engine.childrenData = this.items.map(e => e._rawData()); this._engine.layout(); }
     this.layout();
@@ -910,17 +947,29 @@ export class LayoutTableElement extends HTMLElement {
       this._colWidths = state.startColWidths;
     } else if (state.handle!.startsWith('h-')) {
       const trEls = this.items;
-      for (let i = 0; i < state.startRowHeights.length; i++) {
-        if (trEls[i]) trEls[i].height = state.startRowHeights[i];
+      for (let i = 0; i < state.startConfiguredRowHeights.length; i++) {
+        if (trEls[i]) trEls[i].height = state.startConfiguredRowHeights[i];
       }
     }
     this.layout();
     void this.render();
+    this._relayoutAutoHeightParentFrame();
     // ESC 취소는 데이터에 변화가 없으므로 스냅샷을 발행하지 않는다
     document.removeEventListener('pointermove', this._onTableResizeMouseMove);
     document.removeEventListener('pointerup', this._onTableResizeMouseUp);
     document.removeEventListener('keydown', this._onTableResizeKeyDown);
   };
+
+  private _relayoutAutoHeightParentFrame(): void {
+    const parentFrame = this.parentElement;
+    if (parentFrame?.localName === 'x-layout-frame') {
+      const parentFrameEl = parentFrame as LayoutFrameElement;
+      if (parentFrameEl.engine?.data.autoHeight === true) {
+        parentFrameEl.layout();
+        void parentFrameEl.render();
+      }
+    }
+  }
 
   _activateTableEditing(): void {
     const editManager = this.editManager;

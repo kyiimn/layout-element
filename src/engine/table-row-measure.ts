@@ -1,10 +1,12 @@
 import type { TableRowData } from "@/types";
 import { MIN_TABLE_ROW_HEIGHT } from "@/constants";
 import type { CellPlacement } from "./table-grid-resolver";
-import type { TableCellEngine, TableEngine } from "./table-engine";
+import type { TableCellEngine } from "./table-engine";
 import { TextFrameEngine } from "./text-frame-engine";
 import { ImageEngine } from "./image-engine";
 import { FrameEngine } from "./frame-engine";
+
+export const TABLE_LAYOUT_EPSILON = 1e-6;
 
 /**
  * 단일 테이블 셀이 콘텐츠를 온전히 표시하는 데 필요한 최소 높이(mm)를 측정한다.
@@ -29,19 +31,17 @@ export const measureCellRequiredHeightMm = (cellEngine: TableCellEngine): number
     if (child instanceof TextFrameEngine) {
       contentHeight = Math.max(contentHeight, child.measureContentHeightMm());
     } else if (child instanceof ImageEngine) {
-      const imgH = cellFrame.data.position === 'absolute'
+      const rawH = cellFrame.data.height > 0
         ? cellFrame.data.height
         : cellFrame.absRect.absHeight;
-      contentHeight = Math.max(contentHeight, imgH);
+      const imgContentH = Math.max(0, rawH - framePadding);
+      contentHeight = Math.max(contentHeight, imgContentH);
     } else if (child instanceof FrameEngine) {
-      const relBottom = (child.absRect.absTop - cellFrame.absRect.absTop) + child.absRect.absHeight;
-      contentHeight = Math.max(contentHeight, relBottom);
-    } else {
-      // 중첩 TableEngine (순환 import 방지를 위해 duck-typing 또는 totalHeightMm 프로퍼티 조회)
-      const maybeTable = child as unknown as TableEngine;
-      if (typeof maybeTable.totalHeightMm === 'number') {
-        contentHeight = Math.max(contentHeight, maybeTable.totalHeightMm);
-      }
+      const relBottom = (child.absRect.absTop - (cellFrame.absRect.absTop + cellFrame.paddingTop)) + child.absRect.absHeight;
+      contentHeight = Math.max(contentHeight, Math.max(0, relBottom));
+    } else if ('totalHeightMm' in child && typeof child.totalHeightMm === 'number') {
+      // 중첩 TableEngine (순환 import 방지를 위해 duck-typing 조회)
+      contentHeight = Math.max(contentHeight, child.totalHeightMm);
     }
   }
 
@@ -74,7 +74,11 @@ export const resolveAutoRowHeights = (
 
   // Pass 1: rowspan === 1 셀 기준 행 높이 산출
   for (let r = 0; r < rows.length; r++) {
-    const row = rows[r]!;
+    const row = rows[r];
+    if (!row) {
+      heights[r] = MIN_TABLE_ROW_HEIGHT;
+      continue;
+    }
     if (row.heightMode === 'at-least') {
       let maxSingleH = 0;
       for (const p of placements) {
@@ -104,23 +108,65 @@ export const resolveAutoRowHeights = (
     const spanEnd = Math.min(rows.length - 1, p.gridRow + p.spanRows - 1);
     let currentSpanSum = 0;
     for (let r = p.gridRow; r <= spanEnd; r++) {
-      currentSpanSum += heights[r]!;
+      currentSpanSum += heights[r] ?? 0;
     }
-    const deficit = reqH - currentSpanSum;
-    if (deficit <= 1e-6) continue;
+    let remainingDeficit = reqH - currentSpanSum;
+    if (remainingDeficit <= TABLE_LAYOUT_EPSILON) continue;
 
-    for (let r = spanEnd; r >= p.gridRow; r--) {
-      const row = rows[r]!;
-      if (row.heightMode === 'at-least') {
-        let nextH = heights[r]! + deficit;
+    for (let r = spanEnd; r >= p.gridRow && remainingDeficit > TABLE_LAYOUT_EPSILON; r--) {
+      const row = rows[r];
+      if (row?.heightMode === 'at-least') {
+        const prevH = heights[r] ?? MIN_TABLE_ROW_HEIGHT;
+        let nextH = prevH + remainingDeficit;
         if (row.maxHeight !== undefined && row.maxHeight > 0) {
           nextH = Math.min(nextH, Math.max(row.maxHeight, MIN_TABLE_ROW_HEIGHT));
         }
+        const absorbed = Math.max(0, nextH - prevH);
         heights[r] = nextH;
-        break;
+        remainingDeficit -= absorbed;
       }
     }
   }
 
   return heights;
+};
+
+/**
+ * `natural` / `at-least` 행 리사이즈 시 새로 기록할 `TableRowData.height`(최소/고정 높이)를 계산한다.
+ *
+ * - `at-least` 행:
+ *   - 목표 높이가 `contentMinHeight` 이하이면 시각적으로는 `contentMinHeight`에서 멈추며,
+ *     드래그 시작 시 설정값(`startConfiguredHeight`)이 이미 `contentMinHeight`보다 작았다면
+ *     줄이려는 의도에 따라 기존 설정값을 유지한다(최소 높이가 상향 오염되지 않음).
+ *   - 목표 높이가 `contentMinHeight`를 초과하면 `maxHeight` 상한 내에서 `targetHeight`를 반환한다.
+ * - `exact` 행 (`natural` 모드): `MIN_TABLE_ROW_HEIGHT` 이상으로 증감한다.
+ */
+export const computeTargetMinRowHeight = (params: {
+  currentHeight: number;
+  startConfiguredHeight: number;
+  deltaMm: number;
+  contentMinHeight: number;
+  maxHeight: number;
+  isAtLeast: boolean;
+}): number => {
+  const {
+    currentHeight,
+    startConfiguredHeight,
+    deltaMm,
+    contentMinHeight,
+    maxHeight,
+    isAtLeast,
+  } = params;
+  const targetHeight = currentHeight + deltaMm;
+  if (!isAtLeast) {
+    return Math.max(MIN_TABLE_ROW_HEIGHT, targetHeight);
+  }
+  const floor = Math.max(MIN_TABLE_ROW_HEIGHT, contentMinHeight);
+  const ceil = Number.isFinite(maxHeight) && maxHeight > 0
+    ? Math.max(floor, maxHeight)
+    : Infinity;
+  if (targetHeight <= floor) {
+    return Math.max(MIN_TABLE_ROW_HEIGHT, Math.min(startConfiguredHeight, floor));
+  }
+  return Math.max(MIN_TABLE_ROW_HEIGHT, Math.min(ceil, targetHeight));
 };

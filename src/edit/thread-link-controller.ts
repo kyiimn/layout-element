@@ -125,7 +125,7 @@ export class ThreadLinkController {
     if (port.getAttribute('data-port-kind') === 'in') return;
     const frame = this._frameOfPort(port);
     if (frame === null) return;
-    if (this._firstTextFrame(frame) === null) return;
+    if (this._firstTextFrame(frame) === null && this._firstTable(frame) === null) return;
 
     event.preventDefault();
     event.stopPropagation();
@@ -266,6 +266,11 @@ export class ThreadLinkController {
     if (sourceFrame === null) return;
 
     if (target !== null) {
+      if (this._firstTable(sourceFrame) !== null) {
+        this._manager.linkTableFrames(sourceFrame, target);
+        this._manager._suppressLayoutClick();
+        return;
+      }
       if (this._firstTextFrame(target) !== null) {
         // 유효·부적격 모두 linkTextFrames를 경유한다 — 부적격(self/locked/
         // target-threaded/target-has-content)은 reject 이벤트를 발화하고, 완료
@@ -399,6 +404,19 @@ export class ThreadLinkController {
     return only as LayoutTextFrameElement;
   }
 
+  private _firstTable(frame: LayoutFrameElement): HTMLElement | null {
+    const items = (frame as LayoutFrameElement & { items: { localName: string }[] }).items;
+    if (items.length !== 1) return null;
+    const only = items[0];
+    if (!only || only.localName !== 'x-layout-table') return null;
+    return only as HTMLElement;
+  }
+
+  private _isEmptyFrame(frame: LayoutFrameElement): boolean {
+    const items = (frame as LayoutFrameElement & { items: { localName: string }[] }).items;
+    return items.length === 0;
+  }
+
   /**
    * 화면 좌표 아래의 가장 안쪽 프레임을 해석한다 (shadow DOM 조상 보정).
    *
@@ -429,6 +447,12 @@ export class ThreadLinkController {
   private _isValidTarget(frame: LayoutFrameElement): boolean {
     if (frame === this._sourceFrame) return false;
     if (this._isLocked(frame)) return false;
+    if (this._sourceFrame && this._firstTable(this._sourceFrame) !== null) {
+      if (!this._isEmptyFrame(frame)) return false;
+      const tState = this._manager.getTableThreadState(frame);
+      if (tState !== null) return false;
+      return true;
+    }
     const textFrame = this._firstTextFrame(frame);
     if (textFrame === null) return false;
     const state = this._manager.getThreadState(textFrame);

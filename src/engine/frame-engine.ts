@@ -242,13 +242,19 @@ export class FrameEngine {
   }
 
   private constructor(data: FrameData, parent: FrameEngineParent) {
-    this._data = this._normalizeOpacityField(
+    const normalized = this._normalizeOpacityField(
       this._normalizeLineStyleField(
         this._normalizeShapeField(
           this._normalizeBorderRadiusField(this._normalizeRotation(data)),
         ),
       ),
     );
+    if ('autoHeight' in normalized && normalized.autoHeight !== true) {
+      const { autoHeight: _ah, ...rest } = normalized;
+      this._data = rest;
+    } else {
+      this._data = normalized;
+    }
     this._parent = parent;
   }
 
@@ -2862,7 +2868,8 @@ export class FrameEngine {
     te.buildCellFrameEngines(this, ctx);
 
     if (this._data.autoHeight === true) {
-      const nextHeight = Math.max(te.totalHeightMm + this.paddingTop + this.paddingBottom, 1);
+      const MIN_AUTO_HEIGHT_MM = 1;
+      const nextHeight = Math.max(te.totalHeightMm + this.paddingTop + this.paddingBottom, MIN_AUTO_HEIGHT_MM);
       if (this._autoHeightOverride === null || Math.abs(this._autoHeightOverride - nextHeight) > 1e-6) {
         this._autoHeightOverride = nextHeight;
         this._generation++;

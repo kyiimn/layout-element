@@ -983,29 +983,19 @@ export class LayoutTableCellElement extends HTMLElement {
     if (!manager) return;
     if (manager._isDraggingLayout() || manager._isResizingLayout()) return;
     if (manager._isInsertDragging()) return;
-    let ancestor: Element | null = this.parentElement;
-    while (ancestor) {
-      if (ancestor.hasAttribute('hovered')) {
-        ancestor.removeAttribute('hovered');
-      }
-      ancestor = ancestor.parentElement;
+    if (this.hasAttribute('selected')) {
+      manager._clearHoveredElement();
+      return;
     }
-    if (this.hasAttribute('selected')) return;
-    this.setAttribute('hovered', '');
+    manager._setHoveredElement(this);
   };
 
-  private _onLayoutMouseLeave = (event: MouseEvent): void => {
-    this.removeAttribute('hovered');
+  private _onLayoutMouseLeave = (): void => {
     const manager = this.editManager;
-    if (!manager) return;
-    if (manager._isDraggingLayout() || manager._isResizingLayout()) return;
-    if (manager._isInsertDragging()) return;
-    const related = event.relatedTarget as Element | null;
-    if (!related) return;
-    let target: Element | null = related;
-    while (target) {
-      if (target === this) return;
-      target = target.parentElement;
+    if (manager) {
+      manager._clearHoveredElement(this);
+    } else {
+      this.removeAttribute('hovered');
     }
   };
 }

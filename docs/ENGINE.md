@@ -2537,3 +2537,27 @@ bleed는 **레이아웃 좌표를 바꾸지 않는다.** 페이지 루트는 tri
 5. `textWrapOffset` 수평 근사를 재도입하지 않는다 — 4방향 타원 패딩은 변환 공간에서 정직 계산.
 
 검증: `packages/layout-element/src/engine/affine-transform.test.ts`(직교 역변환·180°·flipY 단독·다각형 클립) · `packages/layout-element/src/engine/image-transform-overlap.test.ts`(비대칭 `flipX`/`flipY`/`rotation=45°/90°`, contour/bounding-box/none, 4방향 패딩, 프레임 회전 조합, `overlayHashKey` 무효화, 미변환 byte-identity) · `apps/pdf-gen/src/document-pdf/image-transform-print.test.ts`(cm 회전/반전 연산자 존재·미변환 byte-identity).
+
+---
+
+## 26. 표 행 높이 자동 확장 및 다중 페이지 표 분할
+
+### 26.1 행 높이 자동 확장 (`heightMode: 'at-least'` / `rowSizing: 'natural'`)
+
+- **데이터 계약 (`table.type.ts`, `frame.type.ts`)**:
+  - `TableRowData.heightMode?: 'exact' | 'at-least'` (`exact`/생략 시 기존 고정 높이), `maxHeight?: number`, `keepWithNext?: boolean`, `breakBefore?: 'auto' | 'frame'`.
+  - `TableData.rowSizing?: 'fit-frame' | 'natural'`, `headerRowCount?: number`, `footerRowCount?: number`.
+  - `FrameData.autoHeight?: boolean`: `natural` 표의 총 높이에 맞춰 부모 프레임 높이를 자동 확장.
+  - 모든 신규 필드는 `omit-when-default` / `omit-when-empty` 계약을 따라 기존 CTS 문서의 `extractData` 및 `printPostData`를 **100% byte-identical**하게 유지한다.
+- **2-Pass 측정 (`table-row-measure.ts`, `table-grid-resolver.ts`, `table-engine.ts`)**:
+  - `TextFrameEngine.measureContentHeightMm(availableWidthMm?)`가 `layoutText()`의 `_columnContents` 줄 높이·`spaceBefore`·`spaceAfter`를 그대로 재사용한다.
+  - Pass 1에서 `colWidths` 확정 후 셀 내부 프레임 엔진을 구축하고, Pass 2(`resolveAutoRowHeights`)에서 `rowspan === 1` 셀 높이 산출 후 `rowspan > 1` 부족분을 스팬 내 마지막 `'at-least'` 행에 분배한다.
+  - `TableRowData.height`는 최소/고정 설정값으로 불변 보존되며 계산된 높이는 `TableRowEngine.height` / `GridResolution.rowHeights`로 분리된다.
+  - `TableEngine.isOverset`이 `true`일 때 `printPostData`는 `clipRect`를 방출(omit-when-not-overset)하여 `apps/pdf-gen` PDF 클리핑과 DOM `overflow: hidden` 패리티를 맞춘다.
+
+### 26.2 다중 페이지 표 분할 (`TableStoryEngine`)
+
+- `DocumentData.tableStories?: TableStoryData[]` (`{ id?, frameIds, table? }`)를 기반으로 `TableStoryEngine` (`table-story-engine.ts`)이 `DocumentEngine._layoutTableStories()` 단계에서 순수 TS로 분할을 수행한다.
+- `partitionTableRows()`는 `headerRowCount` / `footerRowCount`를 매 조각 상·하단에 반복 배치하고, `rowspan > 1` 원자적 블록, `keepWithNext` 역추적(무한 루프 방지 게이트 포함), `breakBefore: 'frame'`을 처리한다.
+- `TableBorderStore.sliceByRowIndices()`는 조각 행 인덱스에 맞는 수직/수평 보더 면을 추출해 기존 `drawTableBorderEdges` 파이프라인을 그대로 재사용한다.
+- `DocumentEngine.getTableFragmentMeta()`, `getFragmentCellMapping()`, `commitTableStoryEdit()`, `syncTableStoryFromFragment()`가 조각 편집의 마스터 역매핑 및 Push-Forward/Pull-Back을 담당한다.

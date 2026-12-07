@@ -4,6 +4,7 @@ import type { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import type { TableCellSelection, CellCoord } from "@/types";
 import { MIN_TABLE_COL_WIDTH, MIN_TABLE_ROW_HEIGHT, TABLE_KEYBOARD_RESIZE_STEP } from "@/constants";
+import { computeTargetMinRowHeight } from "@/engine";
 import type { TableStructureEditor } from "./table-structure-editor";
 
 export class TableKeyboardController {
@@ -312,6 +313,43 @@ export class TableKeyboardController {
       this._tableEl.notifyTablePropertyChange();
       this._refreshOverlay();
     } else {
+      const rowEls = this._tableEl.items;
+      const targetRow = bottomEdge;
+      const targetEl = rowEls[targetRow];
+      const isNaturalOrAtLeast =
+        this._tableEl.data.rowSizing === 'natural' ||
+        targetEl?._rawData().heightMode === 'at-least';
+
+      if (isNaturalOrAtLeast && targetEl) {
+        const currentHeight = grid.rowHeights[targetRow] ?? targetEl._rawData().height;
+        const startConfiguredHeight = targetEl._rawData().height;
+        const isAtLeast = targetEl._rawData().heightMode === 'at-least';
+        const bounds = this._tableEl.engine?.getRowResizeBounds(targetRow) ?? {
+          contentMinHeight: MIN_TABLE_ROW_HEIGHT,
+          maxHeight: Infinity,
+        };
+        const deltaMm = direction === 'down' ? TABLE_KEYBOARD_RESIZE_STEP : -TABLE_KEYBOARD_RESIZE_STEP;
+        const nextHeight = computeTargetMinRowHeight({
+          currentHeight,
+          startConfiguredHeight,
+          deltaMm,
+          contentMinHeight: bounds.contentMinHeight,
+          maxHeight: bounds.maxHeight,
+          isAtLeast,
+        });
+        if (nextHeight === startConfiguredHeight) return;
+        targetEl.height = nextHeight;
+        if (this._tableEl.engine) {
+          this._tableEl.engine.childrenData = this._tableEl.items.map((e) => e._rawData());
+          this._tableEl.engine.layout();
+        }
+        this._tableEl.layout();
+        void this._tableEl.render();
+        this._tableEl.notifyTablePropertyChange();
+        this._refreshOverlay();
+        return;
+      }
+
       const hasBelow = bottomEdge + 1 < grid.rowCount;
       let primaryRow: number, neighborRow: number, grow: boolean;
       if (direction === 'down' && hasBelow) {
@@ -334,7 +372,6 @@ export class TableKeyboardController {
       if (newPrimary === primaryHeight) return;
       const newNeighbor = total - newPrimary;
       // rows 게터는 매번 새 데이터 사본을 만들므로 요소(height setter)를 직접 갱신한다.
-      const rowEls = this._tableEl.items;
       const primaryEl = rowEls[primaryRow];
       const neighborEl = rowEls[neighborRow];
       if (!primaryEl || !neighborEl) return;

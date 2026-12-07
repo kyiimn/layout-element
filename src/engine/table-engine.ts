@@ -9,7 +9,8 @@
 
 import { resolveTableGrid, type CellPlacement, type GridResolution } from "./table-grid-resolver";
 import { TableBorderStore } from "./border-store";
-import { measureCellRequiredHeightMm, resolveAutoRowHeights } from "./table-row-measure";
+import { measureCellRequiredHeightMm, resolveAutoRowHeights, TABLE_LAYOUT_EPSILON } from "./table-row-measure";
+import { MIN_TABLE_ROW_HEIGHT } from "../constants";
 import type { TableData, TableRowData, TableCellData, TableRowHeightMode, TableRowBreakBefore, FrameData, PrintPostData, PrintPostBorderEdge, PrintPostDiagonal, TableBorders } from "@/types";
 import { FrameEngine, type FrameBuildContext } from "./frame-engine";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
@@ -549,7 +550,7 @@ export class TableEngine {
   get isOverset(): boolean {
     if (!this._parentFrame || !this._gridResolution || !this.isNaturalSizing) return false;
     const contentHeight = this._parentFrame.absRect.absHeight - this._parentFrame.paddingTop - this._parentFrame.paddingBottom;
-    return this.totalHeightMm > contentHeight + 1e-6;
+    return this.totalHeightMm > contentHeight + TABLE_LAYOUT_EPSILON;
   }
 
   /** 그리드 해석 결과 */
@@ -702,10 +703,7 @@ export class TableEngine {
 
     // Pass 2: heightMode === 'at-least' 행이 있으면 셀 콘텐츠 높이를 측정해 행 높이를 재계산
     if (!skipAutoRowResolve && this._rowsData.some((r) => r.heightMode === 'at-least') && this._gridResolution) {
-      const cellHeightsMap = new Map<CellPlacement, number>();
-      for (const [cellEngine, placement] of placementByCellEngine) {
-        cellHeightsMap.set(placement, measureCellRequiredHeightMm(cellEngine));
-      }
+      const cellHeightsMap = this._collectCellHeightsMap(placementByCellEngine);
       const prevRowHeights = this._gridResolution.rowHeights;
       const nextRowHeights = resolveAutoRowHeights(
         this._rowsData,
@@ -713,7 +711,7 @@ export class TableEngine {
         cellHeightsMap,
         prevRowHeights,
       );
-      const changed = nextRowHeights.some((h, i) => Math.abs(h - (prevRowHeights[i] ?? 0)) > 1e-6);
+      const changed = nextRowHeights.some((h, i) => Math.abs(h - (prevRowHeights[i] ?? 0)) > TABLE_LAYOUT_EPSILON);
       if (changed) {
         this.layout(undefined, nextRowHeights);
         for (const row of this._rowEngines) {
@@ -732,6 +730,62 @@ export class TableEngine {
         cell._markClean();
       }
     }
+  }
+
+  private _collectCellHeightsMap(
+    placementByCellEngine: Map<TableCellEngine, CellPlacement>,
+  ): Map<CellPlacement, number> {
+    const cellHeightsMap = new Map<CellPlacement, number>();
+    for (const [cellEngine, placement] of placementByCellEngine) {
+      cellHeightsMap.set(placement, measureCellRequiredHeightMm(cellEngine));
+    }
+    return cellHeightsMap;
+  }
+
+  /**
+   * 특정 행의 리사이즈 경계(`contentMinHeight`, `maxHeight`)를 반환한다.
+   *
+   * `heightMode === 'at-least'` 행의 경우 `height`를 `MIN_TABLE_ROW_HEIGHT`로
+   * 가정한 상태로 `resolveAutoRowHeights()`를 계산하여 단일 행 및 `rowspan > 1`
+   * 셀이 요구하는 실제 최소 콘텐츠 높이를 산출한다.
+   */
+  getRowResizeBounds(rowIndex: number): { contentMinHeight: number; maxHeight: number } {
+    const row = this._rowsData[rowIndex];
+    if (!row) {
+      return { contentMinHeight: MIN_TABLE_ROW_HEIGHT, maxHeight: Infinity };
+    }
+    const maxHeight =
+      row.maxHeight !== undefined && row.maxHeight > 0
+        ? Math.max(row.maxHeight, MIN_TABLE_ROW_HEIGHT)
+        : Infinity;
+    if (row.heightMode !== 'at-least' || !this._gridResolution) {
+      return { contentMinHeight: MIN_TABLE_ROW_HEIGHT, maxHeight };
+    }
+
+    const placements = this._gridResolution.placements;
+    const cellHeightsMap = new Map<CellPlacement, number>();
+    for (const placement of placements) {
+      const rowEngine = this._rowEngines[placement.gridRow];
+      if (!rowEngine) continue;
+      const cellEngine = rowEngine.cellEngines.find(
+        (ce) => ce.x === placement.x && ce.y === placement.y - rowEngine.y,
+      );
+      if (cellEngine) {
+        cellHeightsMap.set(placement, measureCellRequiredHeightMm(cellEngine));
+      }
+    }
+
+    const probeRows = this._rowsData.map((r, idx) =>
+      idx === rowIndex ? { ...r, height: MIN_TABLE_ROW_HEIGHT } : r,
+    );
+    const probeBaseHeights = this._gridResolution.rowHeights.map((h, idx) =>
+      idx === rowIndex ? MIN_TABLE_ROW_HEIGHT : h,
+    );
+    const resolved = resolveAutoRowHeights(probeRows, placements, cellHeightsMap, probeBaseHeights);
+    return {
+      contentMinHeight: resolved[rowIndex] ?? MIN_TABLE_ROW_HEIGHT,
+      maxHeight,
+    };
   }
 
   /**
@@ -832,9 +886,13 @@ export class TableEngine {
           textStyle: {},
           isFrame: true,
         });
-        // 기존 frameEngine 참조 복원
+        // 기존 frameEngine 참조 복원 (Pass 2 등에서 새 TableCellEngine이 생성되므로 parent 참조도 동기화)
         if (prevFrameEngines.has(cellLabel)) {
-          cellEngine.frameEngine = prevFrameEngines.get(cellLabel) ?? null;
+          const restored = prevFrameEngines.get(cellLabel) ?? null;
+          cellEngine.frameEngine = restored;
+          if (restored && restored.parent !== cellEngine) {
+            restored.parent = cellEngine;
+          }
         }
         return cellEngine;
       });
@@ -1006,11 +1064,61 @@ export class TableEngine {
             height: cellAbsRect.absHeight,
           },
           diagonals: diagonals.length > 0 ? diagonals : undefined,
+          ...(tableRotation !== undefined && Math.abs(tableRotation) >= 1e-9
+            ? { rotation: tableRotation }
+            : {}),
         });
 
         const frameEngine = cellEngine.frameEngine;
         if (frameEngine) {
           data.push(...frameEngine.printPostData);
+        }
+      }
+    }
+
+    if (this.isOverset) {
+      const frameClipRect = {
+        x: tableRectOrigin.x,
+        y: tableRectOrigin.y,
+        width: parentAbsRect.absWidth,
+        height: parentAbsRect.absHeight,
+      };
+      const hasRotation = tableRotation !== undefined && Math.abs(tableRotation) >= 1e-9;
+      const rad = hasRotation ? (tableRotation * Math.PI) / 180 : 0;
+      const cosA = hasRotation ? Math.cos(rad) : 1;
+      const sinA = hasRotation ? Math.sin(rad) : 0;
+      for (const item of data) {
+        if (item.clipRect) {
+          if (!hasRotation) {
+            const x1 = Math.max(item.clipRect.x, frameClipRect.x);
+            const y1 = Math.max(item.clipRect.y, frameClipRect.y);
+            const x2 = Math.min(item.clipRect.x + item.clipRect.width, frameClipRect.x + frameClipRect.width);
+            const y2 = Math.min(item.clipRect.y + item.clipRect.height, frameClipRect.y + frameClipRect.height);
+            item.clipRect = {
+              x: x1,
+              y: y1,
+              width: Math.max(0, x2 - x1),
+              height: Math.max(0, y2 - y1),
+            };
+          } else {
+            // 회전 좌표계에서는 tableRectOrigin 기준 로컬 좌표로 역변환하여 교차 후 다시 페이지 좌표로 복원한다.
+            const dx = item.clipRect.x - tableRectOrigin.x;
+            const dy = item.clipRect.y - tableRectOrigin.y;
+            const localX = dx * cosA + dy * sinA;
+            const localY = -dx * sinA + dy * cosA;
+            const ix1 = Math.max(localX, 0);
+            const iy1 = Math.max(localY, 0);
+            const ix2 = Math.min(localX + item.clipRect.width, parentAbsRect.absWidth);
+            const iy2 = Math.min(localY + item.clipRect.height, parentAbsRect.absHeight);
+            item.clipRect = {
+              x: tableRectOrigin.x + ix1 * cosA - iy1 * sinA,
+              y: tableRectOrigin.y + ix1 * sinA + iy1 * cosA,
+              width: Math.max(0, ix2 - ix1),
+              height: Math.max(0, iy2 - iy1),
+            };
+          }
+        } else {
+          item.clipRect = frameClipRect;
         }
       }
     }

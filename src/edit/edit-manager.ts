@@ -1,5 +1,5 @@
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
-import { DocumentEngine, TextFrameEngine, pairGutterMm, findStoryFrameSlot, linkStoryFrames, splitStory, unlinkStoryFrame, overrideMasterFrameOnPage, resolvePageSlotPos } from "@/engine";
+import { DocumentEngine, TextFrameEngine, TableEngine, FrameEngine, pairGutterMm, findStoryFrameSlot, linkStoryFrames, splitStory, unlinkStoryFrame, overrideMasterFrameOnPage, resolvePageSlotPos } from "@/engine";
 import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutFrameElement } from "@/components/layout/frame.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
@@ -20,7 +20,7 @@ import { SelectionRange } from "@/types/edit";
 import type { StorySelectionState } from "@/types/edit";
 import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, MasterAutoOverrideRequest, MasterPrimaryActivateDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, PlaceGunTargetElement, PlaceGunContentPlan, PlaceGunPlaceResult, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail, ZIndexOrder, ZOrderChangeEventDetail, ZOrderChangeGroup, AlignCapability, AlignSelectedOptions, DistributeSelectedOptions, AlignChangeEventDetail, AlignFrameChangeItem } from "@/types/edit";
 import type { TextVariableKind } from "@/types/layout/master-page.type";
-import type { StoryData } from "@/types";
+import type { StoryData, TableStoryData, TableData, PageData } from "@/types";
 import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle } from "@/types";
 import { normalizeDocumentData, normalizePageGuides } from "@/types";
 import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove } from "@/engine";
@@ -36,6 +36,13 @@ import { DEFAULT_SHORTCUT_METRIC_STEPS, PARAGRAPH_STYLE_FIELDS, TEXT_INLINE_STYL
 import { normalizeParagraphBlocks, shouldClearParagraphFieldOverride } from "@/engine/style-resolver";
 import { resolveRunBaseStyleForOffset, resolveNextParagraphStyleName } from "./run-map";
 import { getMountedPages } from "./snap-context";
+
+const DEFAULT_TABLE_CONT_PAGE_WIDTH_MM = 210;
+const DEFAULT_TABLE_CONT_PAGE_HEIGHT_MM = 297;
+const DEFAULT_TABLE_CONT_PAGE_COLUMNS = 1;
+const DEFAULT_TABLE_CONT_PAGE_GAP_MM = 0;
+const DEFAULT_TABLE_CONT_FRAME_OFFSET_MM = 10;
+const DEFAULT_TABLE_CONT_FRAME_SIZE_MM = 100;
 
 /** 레이아웃 편집 대상 요소 (frame 및 TD) */
 export type LayoutElement = LayoutFrameElement | LayoutTableCellElement;
@@ -794,6 +801,7 @@ export class EditManager {
     this._smartGuidesEnabled = true;
     this.clearSmartGuides();
     this._spacePressed = false;
+    this._clearHoveredElement();
 
     if (this._layoutEditController) {
       this._layoutEditController.destroy();
@@ -970,6 +978,13 @@ export class EditManager {
     }
     this._scheduleThreadMaskSync();
 
+    const nextTableEl = newTextFrame.closest('x-layout-table') as LayoutTableElement | null;
+    if (this._pendingTableStorySyncEl && this._pendingTableStorySyncEl !== nextTableEl) {
+      const syncEl = this._pendingTableStorySyncEl;
+      this._pendingTableStorySyncEl = null;
+      this.syncTableStoryFragment(syncEl);
+    }
+
     if (previousTextFrame) {
       this._clearFrameSelectionForTextFrame(previousTextFrame);
     }
@@ -997,6 +1012,11 @@ export class EditManager {
     this._dispatch('focusChange', null, previousTextFrame, controller);
     this._scheduleThreadMaskSync();
 
+    if (this._pendingTableStorySyncEl) {
+      const syncEl = this._pendingTableStorySyncEl;
+      this._pendingTableStorySyncEl = null;
+      this.syncTableStoryFragment(syncEl);
+    }
     if (controller._consumePendingTextChange()) {
       this._dispatch('textChange', controller);
     }
@@ -1009,6 +1029,35 @@ export class EditManager {
    */
   _notifyTextChange(controller: TextEditController): void {
     this._resolveThreadCommitHost()?.syncDocumentListCounters?.();
+    const tf = controller['_textFrame'] as LayoutTextFrameElement | undefined;
+    const tableEl = tf?.closest?.('x-layout-table') as LayoutTableElement | null | undefined;
+    if (tableEl) {
+      this._pendingTableStorySyncEl = tableEl;
+      const parentFrame = tableEl.parentElement;
+      const parentFrameId = parentFrame?.localName === 'x-layout-frame' ? parentFrame.id : '';
+      const isInTableStory =
+        Boolean(parentFrameId) &&
+        (this._storyEngine?.data.tableStories ?? []).some((s) => s.frameIds.includes(parentFrameId));
+      const hasAutoGrow =
+        !isInTableStory &&
+        (tableEl.data.rowSizing === 'natural' ||
+          tableEl.items.some((tr) => tr._rawData().heightMode === 'at-least'));
+      if (hasAutoGrow) {
+        if (tableEl.engine) {
+          tableEl.engine.childrenData = tableEl.items.map((e) => e._rawData());
+          tableEl.engine.layout();
+        }
+        tableEl.layout();
+        void tableEl.render();
+        if (parentFrame?.localName === 'x-layout-frame') {
+          const parentFrameEl = parentFrame as LayoutFrameElement;
+          if (parentFrameEl.engine?.data.autoHeight === true) {
+            parentFrameEl.layout();
+            void parentFrameEl.render();
+          }
+        }
+      }
+    }
     this._dispatch('textChange', controller);
     this._scheduleThreadMaskSync();
   }
@@ -1038,6 +1087,11 @@ export class EditManager {
     const model = textFrame.model;
     if (model?.hasPendingChanges) {
       textFrame.flushRender();
+    }
+    const tableEl = textFrame.closest?.('x-layout-table') as LayoutTableElement | null | undefined;
+    if (tableEl) {
+      this._pendingTableStorySyncEl = null;
+      this.syncTableStoryFragment(tableEl);
     }
     this._resolveThreadCommitHost()?.syncDocumentListCounters?.();
     const listeners = this._listeners.get('textChange');
@@ -2694,6 +2748,317 @@ export class EditManager {
   }
 
   /**
+   * 단일 `x-layout-table`을 직계 자식으로 가진 프레임의 표 스레드 상태를 반환한다.
+   */
+  getTableThreadState(
+    frameEl: LayoutFrameElement,
+  ): { index: number; totalFrames: number; isOverset: boolean } | null {
+    const engine = this._storyEngine;
+    const frameId = frameEl.id;
+    if (!engine || !frameId) return null;
+
+    const tableStories = engine.data.tableStories ?? [];
+    for (let si = 0; si < tableStories.length; si++) {
+      const story = tableStories[si];
+      if (!story) continue;
+      const frameIndex = story.frameIds.indexOf(frameId);
+      if (frameIndex < 0) continue;
+      const result = engine.tableStoryResults[si];
+      const isTail = frameIndex === story.frameIds.length - 1;
+      const fragOverset = result?.fragments[frameIndex]?.isOverset ?? false;
+      const tailOverflow = isTail && (result?.overflowRowCount ?? 0) > 0;
+      return {
+        index: frameIndex,
+        totalFrames: story.frameIds.length,
+        isOverset: fragOverset || tailOverflow,
+      };
+    }
+
+    const fe = engine.findEngineById(frameId);
+    const te = fe instanceof FrameEngine
+      ? fe.childEngines.find((e): e is TableEngine => e instanceof TableEngine)
+      : undefined;
+    if (!te) return null;
+    return {
+      index: 0,
+      totalFrames: 1,
+      isOverset: te.isOverset,
+    };
+  }
+
+  /**
+   * 표 프레임과 대상 프레임(빈 프레임 또는 표 프레임)을 `DocumentData.tableStories`에 연결한다.
+   */
+  linkTableFrames(sourceFrameEl: LayoutFrameElement, targetFrameEl: LayoutFrameElement): boolean {
+    const engine = this._storyEngine;
+    const sourceId = sourceFrameEl.id;
+    const targetId = targetFrameEl.id;
+    const reject = (reason: ThreadRejectReason): false => {
+      this._dispatchThreadChange({
+        kind: 'reject',
+        reason,
+        sourceId: sourceId || undefined,
+        targetId: targetId || undefined,
+      });
+      return false;
+    };
+
+    if (!engine || !sourceId || !targetId) return reject('not-found');
+    if (sourceId === targetId) return reject('self');
+    if (this._isThreadTargetLocked(sourceFrameEl) || this._isThreadTargetLocked(targetFrameEl)) {
+      return reject('locked');
+    }
+
+    const host = this._resolveThreadCommitHost() as (HTMLElement & { tableStories?: TableStoryData[] }) | null;
+    if (!host) return reject('not-found');
+
+    const currentStories = engine.data.tableStories ?? [];
+    // 대상이 이미 다른 표 스토리에 속해 있으면 거절
+    const targetInStory = currentStories.some((s) => s.frameIds.includes(targetId));
+    if (targetInStory) return reject('target-threaded');
+
+    // 대상이 텍스트 스토리에 속해 있거나 기존 콘텐츠(텍스트/이미지/다른 표 등)를 보유하고 있으면 거절
+    const targetInTextStory = (engine.data.stories ?? []).some((s) => s.textFrameIds?.includes(targetId));
+    if (targetInTextStory) return reject('target-has-content');
+    const targetFe = engine.findEngineById(targetId);
+    if (!(targetFe instanceof FrameEngine)) return reject('not-found');
+    if (targetFe.childEngines.length > 0) return reject('target-has-content');
+
+    const existingIdx = currentStories.findIndex((s) => s.frameIds.includes(sourceId));
+    if (existingIdx < 0) {
+      const sourceFe = engine.findEngineById(sourceId);
+      const hasTable = sourceFe instanceof FrameEngine
+        && sourceFe.childEngines.some((e) => e instanceof TableEngine);
+      if (!hasTable) return reject('not-found');
+    }
+
+    let nextStories: TableStoryData[];
+    if (existingIdx >= 0) {
+      const story = currentStories[existingIdx];
+      if (!story) return false;
+      const insertAt = story.frameIds.indexOf(sourceId) + 1;
+      const nextFrameIds = [...story.frameIds];
+      nextFrameIds.splice(insertAt, 0, targetId);
+      nextStories = [...currentStories];
+      nextStories[existingIdx] = { ...story, frameIds: nextFrameIds };
+    } else {
+      nextStories = [
+        ...currentStories,
+        {
+          id: `table-story-${sourceId}`,
+          frameIds: [sourceId, targetId],
+        },
+      ];
+    }
+
+    host.tableStories = nextStories;
+    return true;
+  }
+
+  /**
+   * 명시된 프레임 ID 목록을 하나의 `TableStoryData` 체인으로 연결한다 (`table.thread` op용).
+   */
+  threadTableFrames(frameIds: readonly string[], storyId?: string): boolean {
+    const engine = this._storyEngine;
+    if (!engine || frameIds.length < 2) return false;
+    const host = this._resolveThreadCommitHost() as (HTMLElement & {
+      tableStories?: TableStoryData[];
+      querySelector?: (sel: string) => Element | null;
+    }) | null;
+    if (!host) return false;
+
+    const headId = frameIds[0];
+    if (!headId) return false;
+    const uniqueIds = new Set(frameIds);
+    if (uniqueIds.size !== frameIds.length) return false;
+
+    for (const fid of frameIds) {
+      const fe = engine.findEngineById(fid);
+      if (!(fe instanceof FrameEngine) || fe.data.lock === true) return false;
+      const domEl = host.querySelector?.(`x-layout-frame#${CSS.escape(fid)}`) as HTMLElement | null;
+      if (domEl && this._isThreadTargetLocked(domEl)) return false;
+    }
+
+    const existingStories = engine.data.tableStories ?? [];
+    const matchingExisting = existingStories.find(
+      (s) => (storyId !== undefined && s.id === storyId) || s.frameIds[0] === headId,
+    );
+    const headFe = engine.findEngineById(headId);
+    const headTableEngine = headFe instanceof FrameEngine
+      ? headFe.childEngines.find((e): e is TableEngine => e instanceof TableEngine)
+      : undefined;
+    if (!matchingExisting?.table && !headTableEngine) return false;
+
+    const resolvedStoryId = storyId ?? matchingExisting?.id ?? `table-story-${genUUID().slice(0, 8)}`;
+    const cleanedStories = existingStories
+      .filter((s) => s.id !== resolvedStoryId && s.id !== matchingExisting?.id)
+      .map((s) => ({
+        ...s,
+        frameIds: s.frameIds.filter((fid) => !uniqueIds.has(fid)),
+      }))
+      .filter((s) => s.frameIds.length >= 2);
+
+    const masterTable = matchingExisting?.table ?? headTableEngine?.data;
+    const nextStories: TableStoryData[] = [
+      ...cleanedStories,
+      {
+        id: resolvedStoryId,
+        frameIds: [...frameIds],
+        ...(masterTable ? { table: masterTable } : {}),
+      },
+    ];
+    host.tableStories = nextStories;
+    return true;
+  }
+
+  /**
+   * 표 분할 대상 프레임을 확보(빈 프레임 탐색 또는 새 페이지 + 동일 크기 프레임 생성)한 뒤
+   * `DocumentData.tableStories`에 연결한다.
+   */
+  splitTableToNextFrame(
+    sourceFrame: LayoutFrameElement | string,
+    options?: { targetFrameId?: string; findEmptyFrame?: boolean },
+  ): { targetFrameId: string; linked: boolean } | null {
+    const engine = this._storyEngine;
+    const sourceId = typeof sourceFrame === 'string' ? sourceFrame : sourceFrame.id;
+    if (!engine || !sourceId) return null;
+
+    const host = this._resolveThreadCommitHost() as (HTMLElement & {
+      data?: DocumentData;
+      tableStories?: TableStoryData[];
+      querySelector?: (sel: string) => Element | null;
+    }) | null;
+    if (!host) return null;
+
+    const sourceFe = engine.findEngineById(sourceId);
+    if (!(sourceFe instanceof FrameEngine) || sourceFe.data.lock === true) return null;
+    const sourceDomEl = typeof sourceFrame === 'string'
+      ? (host.querySelector?.(`x-layout-frame#${CSS.escape(sourceId)}`) as LayoutFrameElement | null)
+      : sourceFrame;
+    if (sourceDomEl && this._isThreadTargetLocked(sourceDomEl)) return null;
+
+    const existingStories = engine.data.tableStories ?? [];
+    const inExistingStory = existingStories.some((s) => s.frameIds.includes(sourceId));
+    const hasTable = sourceFe.childEngines.some((e) => e instanceof TableEngine);
+    if (!inExistingStory && !hasTable) return null;
+
+    const existingTextStories = engine.data.stories ?? [];
+    let targetFrameId = options?.targetFrameId;
+
+    if (!targetFrameId && options?.findEmptyFrame) {
+      for (const pageData of engine.data.pages ?? []) {
+        for (const childData of pageData.children ?? []) {
+          const cid = childData.id;
+          if (!cid || cid === sourceId) continue;
+          const child = engine.findEngineById(cid);
+          if (!(child instanceof FrameEngine)) continue;
+          if (child.data.lock === true) continue;
+          if (child.childEngines.length > 0) continue;
+          if (existingStories.some((s) => s.frameIds.includes(cid))) continue;
+          if (existingTextStories.some((s) => s.textFrameIds?.includes(cid))) continue;
+          const domCand = host.querySelector?.(`x-layout-frame#${CSS.escape(cid)}`) as HTMLElement | null;
+          if (domCand && this._isThreadTargetLocked(domCand)) continue;
+          targetFrameId = cid;
+          break;
+        }
+        if (targetFrameId) break;
+      }
+    }
+
+    const prevDocData = engine.data;
+    let newPage: PageData | null = null;
+    const targetExists = targetFrameId ? engine.findEngineById(targetFrameId) instanceof FrameEngine : false;
+
+    if (!targetFrameId || !targetExists) {
+      const uid = genUUID().slice(0, 8);
+      const newFrameId = targetFrameId ?? `frame-table-cont-${uid}`;
+      const pages = prevDocData.pages ?? [];
+      const sourcePage =
+        pages.find((p) => (p.children ?? []).some((c) => c.id === sourceId)) ??
+        pages[0];
+      const srcData = sourceFe.data;
+      newPage = {
+        id: `page-table-cont-${uid}`,
+        width: sourcePage?.width ?? prevDocData.width ?? DEFAULT_TABLE_CONT_PAGE_WIDTH_MM,
+        height: sourcePage?.height ?? prevDocData.height ?? DEFAULT_TABLE_CONT_PAGE_HEIGHT_MM,
+        columns: sourcePage?.columns ?? prevDocData.columns ?? DEFAULT_TABLE_CONT_PAGE_COLUMNS,
+        gap: sourcePage?.gap ?? prevDocData.gap ?? DEFAULT_TABLE_CONT_PAGE_GAP_MM,
+        paragraphStyle: sourcePage?.paragraphStyle ?? prevDocData.paragraphStyle ?? {},
+        textStyle: sourcePage?.textStyle ?? prevDocData.textStyle ?? {},
+        children: [
+          {
+            type: 'frame',
+            id: newFrameId,
+            position: 'absolute',
+            left: srcData.left ?? DEFAULT_TABLE_CONT_FRAME_OFFSET_MM,
+            top: srcData.top ?? DEFAULT_TABLE_CONT_FRAME_OFFSET_MM,
+            width: srcData.width ?? DEFAULT_TABLE_CONT_FRAME_SIZE_MM,
+            height: srcData.height ?? DEFAULT_TABLE_CONT_FRAME_SIZE_MM,
+            children: [],
+          },
+        ],
+      };
+      targetFrameId = newFrameId;
+    }
+
+    if (newPage) {
+      const existingStory = existingStories.find((s) => s.frameIds.includes(sourceId));
+      const nextStories: TableStoryData[] = existingStory
+        ? existingStories.map((s) => {
+            if (s.id !== existingStory.id) return s;
+            const ids = [...s.frameIds];
+            ids.splice(ids.indexOf(sourceId) + 1, 0, targetFrameId!);
+            return { ...s, frameIds: ids };
+          })
+        : [
+            ...existingStories,
+            {
+              id: `table-story-${sourceId}`,
+              frameIds: [sourceId, targetFrameId],
+            },
+          ];
+      host.data = {
+        ...prevDocData,
+        pages: [...(prevDocData.pages ?? []), newPage],
+        tableStories: nextStories,
+      };
+      return { targetFrameId, linked: true };
+    }
+
+    const latestSource = host.querySelector?.(`x-layout-frame#${CSS.escape(sourceId)}`) as LayoutFrameElement | null;
+    const latestTarget = host.querySelector?.(`x-layout-frame#${CSS.escape(targetFrameId)}`) as LayoutFrameElement | null;
+    let linked = false;
+    if (latestSource && latestTarget) {
+      linked = this.linkTableFrames(latestSource, latestTarget);
+    } else {
+      const currentStories = (host.tableStories ?? engine.data.tableStories ?? []);
+      const existingStory = currentStories.find((s) => s.frameIds.includes(sourceId));
+      const nextFrameIds = existingStory
+        ? (() => {
+            const ids = [...existingStory.frameIds];
+            ids.splice(ids.indexOf(sourceId) + 1, 0, targetFrameId);
+            return ids;
+          })()
+        : [sourceId, targetFrameId];
+      linked = this.threadTableFrames(nextFrameIds, existingStory?.id);
+    }
+    return { targetFrameId, linked };
+  }
+
+  /**
+   * 분할 표 조각에서 편집된 TableData를 마스터 TableData에 역매핑하고 전체 체인을 재배치한다.
+   */
+  syncTableStoryFragment(tableEl: HTMLElement & { data: TableData }): boolean {
+    const parentFrame = tableEl.parentElement;
+    if (!parentFrame || parentFrame.localName !== 'x-layout-frame' || !parentFrame.id) return false;
+    const host = this._resolveThreadCommitHost() as
+      | (HTMLElement & { syncTableStoryFromFragment?: (frameId: string, data: TableData) => boolean })
+      | null;
+    if (!host?.syncTableStoryFromFragment) return false;
+    return host.syncTableStoryFromFragment(parentFrame.id, tableEl.data);
+  }
+
+  /**
    * `ThreadTarget`을 프레임 문단 id와 잠금 판정용 요소로 해석한다.
    *
    * 컨테이너 프레임은 자동 분할기와 동일하게 첫 `x-layout-text-frame` 자손을
@@ -3038,6 +3403,7 @@ export class EditManager {
   // ─── Text Edit Mode ───────────────────────────────────────────
 
   private _textEditMode: boolean = false;
+  private _pendingTableStorySyncEl: LayoutTableElement | null = null;
   private _editableTextRoles: Set<FrameRole> | null = null;
   private _editableParentFrameIds: Set<string> | null = null;
   private _editableTextFrameIds: Set<string> | null = null;
@@ -4326,9 +4692,10 @@ export class EditManager {
         } else {
           this._selectedLayouts.push(el);
           el.setAttribute('selected', '');
-          el.removeAttribute('hovered');
+          this._clearHoveredElement(el);
         }
       }
+      this._clearTableCellSelections(this._selectedLayouts);
     } else {
       for (const prev of this._selectedLayouts) {
         prev.removeAttribute('selected');
@@ -4339,8 +4706,9 @@ export class EditManager {
       this._selectedLayouts = newSelections;
       for (const el of newSelections) {
         el.setAttribute('selected', '');
-        el.removeAttribute('hovered');
+        this._clearHoveredElement(el);
       }
+      this._clearTableCellSelections(newSelections);
     }
 
     // 이미지 편집 포커스가 있고 새 선택이 포커스 frame가 아니면 포커스를 해제한다.
@@ -4400,12 +4768,12 @@ export class EditManager {
    *   기본값 `true`. 빈 공간 클릭 등 명시적 해제 시 `false`로 호출한다.
    */
   clearLayoutSelection(preserveFocusedFrame: boolean = true): void {
+    const preserveFrame = preserveFocusedFrame ? this._getFocusedParentFrame() : null;
+    this._clearTableCellSelections(preserveFrame ? [preserveFrame] : []);
     if (this._selectedLayouts.length === 0) return;
     const previousLayouts = [...this._selectedLayouts];
 
     if (preserveFocusedFrame) {
-      const preserveFrame = this._getFocusedParentFrame();
-
       for (const el of this._selectedLayouts) {
         if (el === preserveFrame) continue;
         el.removeAttribute('selected');
@@ -4427,6 +4795,69 @@ export class EditManager {
     }
     this._releaseImageFocusIfFrameDeselected(this._selectedLayouts);
     this._dispatchLayoutSelection(previousLayouts);
+  }
+
+  private _hoveredElement: Element | null = null;
+
+  /**
+   * 문서 내 단일 요소에만 `hovered` 속성을 유지한다.
+   * 이전에 hover된 다른 요소가 있으면 `hovered`를 즉시 제거한다.
+   *
+   * @internal
+   */
+  _setHoveredElement(el: Element | null): void {
+    if (this._hoveredElement && this._hoveredElement !== el) {
+      this._hoveredElement.removeAttribute('hovered');
+    }
+    this._hoveredElement = el;
+    if (el && !el.hasAttribute('selected')) {
+      el.setAttribute('hovered', '');
+    }
+  }
+
+  /**
+   * 지정 요소(생략 시 문서 내 모든 요소)의 `hovered` 속성을 회수한다.
+   *
+   * @internal
+   */
+  _clearHoveredElement(el?: Element): void {
+    if (el) {
+      el.removeAttribute('hovered');
+      if (this._hoveredElement === el) {
+        this._hoveredElement = null;
+      }
+      return;
+    }
+    if (this._hoveredElement) {
+      this._hoveredElement.removeAttribute('hovered');
+      this._hoveredElement = null;
+    }
+    for (const h of this._pageEl.querySelectorAll('[hovered]')) {
+      h.removeAttribute('hovered');
+    }
+  }
+
+  /**
+   * 현재 선택된 레이아웃에 속하지 않는 표의 셀 블록 선택과 오버레이를 해제한다.
+   */
+  private _clearTableCellSelections(activeLayouts: readonly LayoutElement[] = []): void {
+    const activeTables = new Set<Element>();
+    for (const el of activeLayouts) {
+      const tbl = el.closest('x-layout-table');
+      if (tbl) activeTables.add(tbl);
+    }
+    for (const t of this._pageEl.querySelectorAll('x-layout-table')) {
+      if (activeTables.has(t)) continue;
+      const kc = (t as unknown as { keyboardController?: { selection: unknown } }).keyboardController;
+      if (kc && kc.selection) {
+        kc.selection = null;
+        this._dispatchCellSelectionChange({
+          selection: null,
+          selectedCells: [],
+          source: 'programmatic',
+        });
+      }
+    }
   }
 
   /**
