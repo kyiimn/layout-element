@@ -2,6 +2,7 @@ export * from "./ai-processing-overlay";
 export * from "./append-byline";
 export * from "./clone-layout-data";
 export * from "./gen-uuid";
+export * from "./guide-overlay";
 export * from "./host-transform";
 export * from "./lockup-box";
 export * from "./lockup-delta";

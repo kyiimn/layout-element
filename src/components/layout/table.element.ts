@@ -16,7 +16,13 @@ import {
 } from "@/engine";
 import { ColorRegistry } from "@/resource";
 import { Z_INDEX_TABLE_BORDER, Z_INDEX_TABLE_RESIZE, Z_INDEX_TABLE_SELECTION, MIN_TABLE_COL_WIDTH, MIN_TABLE_ROW_HEIGHT, DEFAULT_PPM } from "@/constants";
-import { genUUID } from "@/utils";
+import {
+  genUUID,
+  ensureOverlaySvg,
+  configureOverlaySvgBox,
+  createSvgLine,
+  strokeDasharrayForBorderStyle,
+} from "@/utils";
 import { EditManager } from "@/edit/edit-manager";
 import { TableKeyboardController } from "@/edit/table-keyboard-controller";
 import { TableStructureEditor } from "@/edit/table-structure-editor";
@@ -54,8 +60,7 @@ export class LayoutTableElement extends HTMLElement {
   private _shadowRoot: ShadowRoot;
   private _engine?: TableEngine;
 
-  private _borderLayerEl: HTMLDivElement | null = null;
-  private _borderEdgeMap: Map<string, HTMLDivElement> = new Map();
+  private _borderSvgEl: SVGSVGElement | null = null;
 
   private _colWidths?: number | number[];
   private _borders?: TableBorders;
@@ -454,6 +459,7 @@ export class LayoutTableElement extends HTMLElement {
       this._shadowRoot.appendChild(styleEl);
       if (!styleEl.sheet) throw new Error("stylesheet is not initialized");
       styleEl.sheet.insertRule(":host { display: block; position: absolute; top: 0; left: 0; width: 100%; height: 100%; }", 0);
+      styleEl.sheet.insertRule(`:host([data-overset="true"])::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 8px; background: #ff0000; pointer-events: none; z-index: ${Z_INDEX_TABLE_BORDER}; }`, 1);
 
       if (!this._shadowRoot.querySelector('slot')) {
         this._shadowRoot.appendChild(document.createElement('slot'));
@@ -465,100 +471,79 @@ export class LayoutTableElement extends HTMLElement {
     if (!this.isConnected) return;
 
     const segments = this._resolveBorderSegments();
-    if (!segments) return;
-
-    if (!this._borderLayerEl) {
-      const layer = document.createElement('div');
-      layer.classList.add('border-layer');
-      layer.style.position = 'absolute';
-      layer.style.top = '0';
-      layer.style.left = '0';
-      layer.style.width = '100%';
-      layer.style.height = '100%';
-      layer.style.pointerEvents = 'none';
-      layer.style.zIndex = String(Z_INDEX_TABLE_BORDER);
-      this._shadowRoot.appendChild(layer);
-      this._borderLayerEl = layer;
+    if (!segments || !this._gridResolution) {
+      this._borderSvgEl?.replaceChildren();
+      return;
     }
 
-    this._renderBorderLayer(segments);
+    const svg = ensureOverlaySvg(this._shadowRoot, 'data-table-border', Z_INDEX_TABLE_BORDER);
+    this._borderSvgEl = svg;
+    this._renderBorderLayer(svg, segments);
   }
 
-  private _renderBorderLayer(segments: BorderSegment[]): void {
+  private _renderBorderLayer(svg: SVGSVGElement, segments: BorderSegment[]): void {
     const ppm = this._getPpm();
     const colorRegistry = ColorRegistry.getInstance();
-    const layer = this._borderLayerEl!;
-    const newKeys = new Set<string>();
-    const rowCount = this._gridResolution?.rowCount ?? 0;
-    const colCount = this._gridResolution?.colCount ?? 0;
+    const grid = this._gridResolution!;
+    const rowCount = grid.rowCount;
+    const colCount = grid.colCount;
+    const totalWidthPx = grid.colWidths.reduce((a, b) => a + b, 0) * ppm;
+    const totalHeightPx = grid.rowHeights.reduce((a, b) => a + b, 0) * ppm;
 
+    configureOverlaySvgBox(svg, totalWidthPx, totalHeightPx, false);
+
+    const lines: SVGLineElement[] = [];
     for (const seg of segments) {
-      newKeys.add(seg.key);
-
-      let div = this._borderEdgeMap.get(seg.key);
-      if (!div || !div.isConnected) {
-        div = document.createElement('div');
-        div.style.position = 'absolute';
-        div.style.pointerEvents = 'none';
-        layer.appendChild(div);
-        this._borderEdgeMap.set(seg.key, div);
-      }
-
       const cssColor = colorRegistry.getCSSColor(seg.color);
       const widthPx = Math.ceil(seg.width * ppm);
       const halfWidthPx = widthPx / 2;
       const lengthPx = seg.length * ppm;
-      const borderStyleStr = `${widthPx}px ${seg.style} ${cssColor}`;
+      const dasharray = strokeDasharrayForBorderStyle(seg.style, widthPx);
 
       if (seg.direction === 'horizontal') {
-        const isOuter = seg.lineIndex === 0 || seg.lineIndex === rowCount;
-        let topPx: number;
-        if (isOuter) {
-          if (seg.lineIndex === 0) {
-            topPx = seg.y * ppm;
-          } else {
-            topPx = seg.y * ppm - widthPx;
-          }
+        let cy: number;
+        if (seg.lineIndex === 0) {
+          cy = halfWidthPx;
+        } else if (seg.lineIndex === rowCount) {
+          cy = seg.y * ppm - halfWidthPx;
         } else {
-          topPx = seg.y * ppm - halfWidthPx;
+          cy = seg.y * ppm;
         }
-        div.style.left = `${seg.x * ppm}px`;
-        div.style.top = `${topPx}px`;
-        div.style.width = `${lengthPx}px`;
-        div.style.height = '0';
-        div.style.borderTop = borderStyleStr;
-        div.style.borderBottom = 'none';
-        div.style.borderLeft = 'none';
-        div.style.borderRight = 'none';
+        const x1 = seg.x * ppm;
+        lines.push(createSvgLine({
+          x1,
+          y1: cy,
+          x2: x1 + lengthPx,
+          y2: cy,
+          stroke: cssColor,
+          strokeWidth: widthPx,
+          ...(dasharray !== undefined && { dasharray }),
+          nonScalingStroke: false,
+        }));
       } else {
-        const isOuter = seg.lineIndex === 0 || seg.lineIndex === colCount;
-        let leftPx: number;
-        if (isOuter) {
-          if (seg.lineIndex === 0) {
-            leftPx = seg.x * ppm;
-          } else {
-            leftPx = seg.x * ppm - widthPx;
-          }
+        let cx: number;
+        if (seg.lineIndex === 0) {
+          cx = halfWidthPx;
+        } else if (seg.lineIndex === colCount) {
+          cx = seg.x * ppm - halfWidthPx;
         } else {
-          leftPx = seg.x * ppm - halfWidthPx;
+          cx = seg.x * ppm;
         }
-        div.style.left = `${leftPx}px`;
-        div.style.top = `${seg.y * ppm}px`;
-        div.style.width = '0';
-        div.style.height = `${lengthPx}px`;
-        div.style.borderLeft = borderStyleStr;
-        div.style.borderTop = 'none';
-        div.style.borderBottom = 'none';
-        div.style.borderRight = 'none';
+        const y1 = seg.y * ppm;
+        lines.push(createSvgLine({
+          x1: cx,
+          y1,
+          x2: cx,
+          y2: y1 + lengthPx,
+          stroke: cssColor,
+          strokeWidth: widthPx,
+          ...(dasharray !== undefined && { dasharray }),
+          nonScalingStroke: false,
+        }));
       }
     }
 
-    for (const [key, div] of this._borderEdgeMap) {
-      if (!newKeys.has(key)) {
-        div.remove();
-        this._borderEdgeMap.delete(key);
-      }
-    }
+    svg.replaceChildren(...lines);
   }
 
   private _resolveBorderSegments(): BorderSegment[] | undefined {

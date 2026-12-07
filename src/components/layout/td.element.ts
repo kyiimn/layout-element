@@ -7,8 +7,8 @@ import {
   BorderFace,
   InheritStyle,
 } from "@/types";
-import { Z_INDEX_TABLE_DIAGONAL, Z_INDEX_TYPE_LABEL, DEFAULT_PPM } from "@/constants";
-import { genUUID } from "@/utils";
+import { Z_INDEX_TABLE_BORDER, Z_INDEX_TABLE_DIAGONAL, Z_INDEX_TYPE_LABEL, DEFAULT_PPM } from "@/constants";
+import { genUUID, ensureOverlaySvg, configureOverlaySvgBox, createSvgLine, createSvgRect } from "@/utils";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutPageElement } from "./page.element";
@@ -53,7 +53,7 @@ export class LayoutTableCellElement extends HTMLElement {
   private _paddingLeft: number = 0;
 
   private _diagonalEls: HTMLDivElement[] = [];
-  private _placeholderBorderEls: HTMLDivElement[] = [];
+  private _guideSvgEl: SVGSVGElement | null = null;
   private _labelEl: HTMLDivElement | null = null;
 
   private _inheritStyle?: InheritStyle;
@@ -576,14 +576,11 @@ export class LayoutTableCellElement extends HTMLElement {
       if (!styleEl.sheet) throw new Error("stylesheet is not initialized");
 
       styleEl.sheet.insertRule(":host {}", 0);
-      styleEl.sheet.insertRule("@media screen { :host([hovered]) { outline: #4a90d9 solid 1px !important; outline-offset: -1px !important; } }", 1);
-      styleEl.sheet.insertRule("@media screen { :host([selected]) { outline: red solid 1px !important; outline-offset: -1px !important; } }", 2);
-      styleEl.sheet.insertRule("@media screen { :host([reparent-target]) { outline: #ff9800 solid 2px !important; outline-offset: -2px !important; } }", 3);
-      styleEl.sheet.insertRule(`@media screen { .type-label { position: absolute; top: 0; left: 0; padding: 0px 0px 0px 6px; color: #fff; font-family: "Wanted Sans Variable"; font-size: 12px; line-height: 1.3; pointer-events: none; user-select: none; z-index: ${Z_INDEX_TYPE_LABEL}; display: none; white-space: nowrap; } }`, 4);
-      styleEl.sheet.insertRule("@media screen { :host([selected]) .type-label { display: flex; align-items: center; gap: 4px; background: rgba(255, 0, 0, 0.85); } }", 5);
-      styleEl.sheet.insertRule("@media screen { :host([hovered]) .type-label { display: flex; align-items: center; gap: 4px; background: rgba(74, 144, 217, 0.85); } }", 6);
-      styleEl.sheet.insertRule("@media screen { .type-label .parent-btn { pointer-events: auto; cursor: pointer; padding: 1px 8px 3px 0px; user-select: none; opacity: 0.85; } }", 7);
-      styleEl.sheet.insertRule("@media screen { .type-label .parent-btn:hover { opacity: 1; } }", 8);
+      styleEl.sheet.insertRule(`@media screen { .type-label { position: absolute; top: 0; left: 0; padding: 0px 0px 0px 6px; color: #fff; font-family: "Wanted Sans Variable"; font-size: 12px; line-height: 1.3; pointer-events: auto; user-select: none; z-index: ${Z_INDEX_TYPE_LABEL}; display: none; white-space: nowrap; } }`, 1);
+      styleEl.sheet.insertRule("@media screen { :host([selected]) .type-label { display: flex; align-items: center; gap: 4px; background: rgba(255, 0, 0, 0.85); } }", 2);
+      styleEl.sheet.insertRule("@media screen { :host([hovered]) .type-label { display: flex; align-items: center; gap: 4px; background: rgba(74, 144, 217, 0.85); } }", 3);
+      styleEl.sheet.insertRule("@media screen { .type-label .parent-btn { pointer-events: auto; cursor: pointer; padding: 1px 8px 3px 0px; user-select: none; opacity: 0.85; } }", 4);
+      styleEl.sheet.insertRule("@media screen { .type-label .parent-btn:hover { opacity: 1; } }", 5);
 
       if (!this._shadowRoot.querySelector('slot')) {
         this._shadowRoot.appendChild(document.createElement('slot'));
@@ -690,80 +687,129 @@ export class LayoutTableCellElement extends HTMLElement {
     * 레이아웃에 영향을 주지 않도록 shadow DOM 내부에 div 요소로 점선을 그린다.
     */
   private _renderPlaceholderBorder(): void {
-    for (const el of this._placeholderBorderEls) el.remove();
-    this._placeholderBorderEls = [];
-
-    if (!this.isConnected) return;
-    if (!this.editManager?.showPlaceholderBorders) return;
-    if (this.hasAttribute('selected')) return;
-    if (this.hasAttribute('hovered')) return;
-    if (this.hasAttribute('reparent-target')) return;
-    if (this._cellLabels.length === 0) return;
-
-    const parentTable = this._getParentTableElement();
-    if (!parentTable) return;
-    const grid = parentTable.gridResolution;
-    if (!grid) return;
-
-    const maxRow = this._getMaxLogicalRow();
-    const maxCol = this._getMaxLogicalCol();
-    const isLastRow = maxRow >= grid.rowCount - 1;
-    const isLastCol = maxCol >= grid.colCount - 1;
+    if (!this.isConnected) {
+      this._guideSvgEl?.replaceChildren();
+      return;
+    }
 
     const ppm = this._getPpm();
     const width = this._cellEngine?.width ?? this._width;
     const height = this._cellEngine?.height ?? this._height;
     const widthPx = width * ppm;
     const heightPx = height * ppm;
-    const borderWidth = '1px';
-    const borderStyle = 'dashed';
-    const borderColor = '#aaaaaa';
-
-    const sides: Array<{ side: 'top' | 'bottom' | 'left' | 'right' }> = [];
-    const topFace = this._queryFace('top');
-    if (!topFace || topFace.width <= 0) sides.push({ side: 'top' });
-    const leftFace = this._queryFace('left');
-    if (!leftFace || leftFace.width <= 0) sides.push({ side: 'left' });
-    const rightFace = this._queryFace('right');
-    if (isLastCol && (!rightFace || rightFace.width <= 0)) sides.push({ side: 'right' });
-    const bottomFace = this._queryFace('bottom');
-    if (isLastRow && (!bottomFace || bottomFace.width <= 0)) sides.push({ side: 'bottom' });
-
-    for (const { side } of sides) {
-      const div = document.createElement('div');
-      div.style.position = 'absolute';
-      div.style.pointerEvents = 'none';
-      div.style.boxSizing = 'border-box';
-
-      if (side === 'top') {
-        div.style.left = '0';
-        div.style.top = '0';
-        div.style.width = `${widthPx}px`;
-        div.style.height = '0';
-        div.style.borderTop = `${borderWidth} ${borderStyle} ${borderColor}`;
-      } else if (side === 'bottom') {
-        div.style.left = '0';
-        div.style.top = `${heightPx}px`;
-        div.style.width = `${widthPx}px`;
-        div.style.height = '0';
-        div.style.borderTop = `${borderWidth} ${borderStyle} ${borderColor}`;
-      } else if (side === 'left') {
-        div.style.left = '0';
-        div.style.top = '0';
-        div.style.width = '0';
-        div.style.height = `${heightPx}px`;
-        div.style.borderLeft = `${borderWidth} ${borderStyle} ${borderColor}`;
-      } else {
-        div.style.left = `${widthPx}px`;
-        div.style.top = '0';
-        div.style.width = '0';
-        div.style.height = `${heightPx}px`;
-        div.style.borderLeft = `${borderWidth} ${borderStyle} ${borderColor}`;
-      }
-
-      this._shadowRoot.appendChild(div);
-      this._placeholderBorderEls.push(div);
+    if (widthPx <= 0 || heightPx <= 0) {
+      this._guideSvgEl?.replaceChildren();
+      return;
     }
+
+    const isReparentTarget = this.hasAttribute('reparent-target');
+    const isSelected = this.hasAttribute('selected');
+    const isHovered = this.hasAttribute('hovered');
+
+    if (isReparentTarget || isSelected || isHovered) {
+      const svg = ensureOverlaySvg(this._shadowRoot, 'data-cell-guide', Z_INDEX_TABLE_BORDER);
+      this._guideSvgEl = svg;
+      configureOverlaySvgBox(svg, widthPx, heightPx, true);
+      const stroke = isReparentTarget ? '#ff9800' : isSelected ? 'red' : '#4a90d9';
+      const strokeWidth = isReparentTarget ? 2 : 1;
+      const inset = strokeWidth / 2;
+      svg.replaceChildren(createSvgRect({
+        x: inset,
+        y: inset,
+        width: Math.max(0, widthPx - strokeWidth),
+        height: Math.max(0, heightPx - strokeWidth),
+        stroke,
+        strokeWidth,
+        nonScalingStroke: true,
+      }));
+      return;
+    }
+
+    if (!this.editManager?.showPlaceholderBorders || this._cellLabels.length === 0) {
+      this._guideSvgEl?.replaceChildren();
+      return;
+    }
+
+    const parentTable = this._getParentTableElement();
+    const grid = parentTable?.gridResolution;
+    if (!grid) {
+      this._guideSvgEl?.replaceChildren();
+      return;
+    }
+
+    const maxRow = this._getMaxLogicalRow();
+    const maxCol = this._getMaxLogicalCol();
+    const isLastRow = maxRow >= grid.rowCount - 1;
+    const isLastCol = maxCol >= grid.colCount - 1;
+
+    const guideColor = '#aaaaaa';
+    const dasharray = '4 3';
+    const shapes: SVGElement[] = [];
+
+    const topFace = this._queryFace('top');
+    if (!topFace || topFace.width <= 0) {
+      shapes.push(createSvgLine({
+        x1: 0,
+        y1: 0.5,
+        x2: widthPx,
+        y2: 0.5,
+        stroke: guideColor,
+        strokeWidth: 1,
+        dasharray,
+        nonScalingStroke: true,
+      }));
+    }
+    const leftFace = this._queryFace('left');
+    if (!leftFace || leftFace.width <= 0) {
+      shapes.push(createSvgLine({
+        x1: 0.5,
+        y1: 0,
+        x2: 0.5,
+        y2: heightPx,
+        stroke: guideColor,
+        strokeWidth: 1,
+        dasharray,
+        nonScalingStroke: true,
+      }));
+    }
+    const rightFace = this._queryFace('right');
+    if (isLastCol && (!rightFace || rightFace.width <= 0)) {
+      const x = Math.max(0.5, widthPx - 0.5);
+      shapes.push(createSvgLine({
+        x1: x,
+        y1: 0,
+        x2: x,
+        y2: heightPx,
+        stroke: guideColor,
+        strokeWidth: 1,
+        dasharray,
+        nonScalingStroke: true,
+      }));
+    }
+    const bottomFace = this._queryFace('bottom');
+    if (isLastRow && (!bottomFace || bottomFace.width <= 0)) {
+      const y = Math.max(0.5, heightPx - 0.5);
+      shapes.push(createSvgLine({
+        x1: 0,
+        y1: y,
+        x2: widthPx,
+        y2: y,
+        stroke: guideColor,
+        strokeWidth: 1,
+        dasharray,
+        nonScalingStroke: true,
+      }));
+    }
+
+    if (shapes.length === 0) {
+      this._guideSvgEl?.replaceChildren();
+      return;
+    }
+
+    const svg = ensureOverlaySvg(this._shadowRoot, 'data-cell-guide', Z_INDEX_TABLE_BORDER);
+    this._guideSvgEl = svg;
+    configureOverlaySvgBox(svg, widthPx, heightPx, true);
+    svg.replaceChildren(...shapes);
   }
 
   /**

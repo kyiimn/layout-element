@@ -2,7 +2,7 @@ import { DEFAULT_BORDER_STYLE, Z_INDEX_RESIZE_HANDLE, Z_INDEX_FRAME_BORDER, Z_IN
 import { ColorRegistry } from "@/resource";
 import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData, ParagraphStyle, TextStyle, FramePosition, FrameBorderStyle, FrameBorderRadius, FrameShape, FrameLineStyle, FrameRole, CrossPageDescriptor, ResolvedCornerRadii } from "@/types";
 import type { PrimaryFlowKind } from "@/types/layout/master-page.type";
-import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns } from "@/utils";
+import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns, ensureOverlaySvg, configureOverlaySvgBox, createSvgRect } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
 import { checkTextWrapMm, normalizeBorderRadius, toCssBorderRadiusMm, hasNonZeroCornerRadius, resolveEffectiveCornerRadii, normalizeFrameShape, normalizeLineStyle, resolveLineStyle, computeLineDashArray, computeDoubleLineMetrics, computeArrowheadGeometry, computeTrimmedLineSegmentMm } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
@@ -142,6 +142,9 @@ export class LayoutFrameElement extends HTMLElement {
   /** 비어 있는 프레임에 표시되는 안내선 X 표시 요소(SVG). */
   private _emptyGuideEl: SVGSVGElement | null = null;
 
+  /** 프레임 안내선·호버·선택 외곽선 오버레이 요소(SVG). */
+  private _guideSvgEl: SVGSVGElement | null = null;
+
   /** `data` 세터에서 자식을 재구축할 때 observer 중복 트리거를 방지하는 플래그. */
   private _rebuildingChildren = false;
 
@@ -235,7 +238,11 @@ export class LayoutFrameElement extends HTMLElement {
   }
 
   static get observedAttributes() {
-    return ['role', 'content-uid', 'group-member', 'priority', 'lock', 'selected', 'show-placeholder-borders'] as const;
+    return [
+      'role', 'content-uid', 'group-member', 'priority', 'lock',
+      'selected', 'hovered', 'reparent-target', 'td-static',
+      'content-type-null', 'data-master-projected', 'border', 'show-placeholder-borders',
+    ] as const;
   }
 
   attributeChangedCallback(name: string, _oldVal: string | null, newVal: string | null) {
@@ -258,10 +265,23 @@ export class LayoutFrameElement extends HTMLElement {
         // 선택 상태가 바뀌면 타원 placeholder 외곽선(:not([selected]))도 즉시 갱신한다.
         if (this._shape === 'ellipse') this._renderEllipseOverlay();
         else if (this._shape === 'line') this._renderLineOverlay();
+        this._renderGuideOverlay();
       } else if (name === 'show-placeholder-borders') {
-        // placeholder 외곽선은 CSS 셀렉터가 소비하지만, 타원 placeholder ellipse는
-        // SVG 오버레이가 JS로 그리므로 속성 토글 시 재렌더가 필요하다.
+        // placeholder 외곽선은 SVG 오버레이가 그리므로 속성 토글 시 재렌더한다.
         if (this._shape === 'ellipse') this._renderEllipseOverlay();
+        this._renderGuideOverlay();
+      } else if (
+        name === 'hovered'
+        || name === 'reparent-target'
+        || name === 'td-static'
+        || name === 'content-type-null'
+        || name === 'data-master-projected'
+        || name === 'border'
+      ) {
+        if (this._shape === 'ellipse' && (name === 'hovered' || name === 'reparent-target')) {
+          this._renderEllipseOverlay();
+        }
+        this._renderGuideOverlay();
       }
     } finally {
       this._isSyncingAttribute = false;
@@ -551,49 +571,39 @@ export class LayoutFrameElement extends HTMLElement {
       if (!styleEl.sheet) throw new Error("stylesheet is not initialized");
 
       styleEl.sheet.insertRule(":host {}", 0);
-      styleEl.sheet.insertRule("@media screen { :host([show-placeholder-borders]:not([border]):not([td-static]):not([hovered]):not([reparent-target]):not([selected])) { outline: #aaaaaa dashed 1px !important; outline-offset: -1px !important; box-shadow: none !important; } }", 1);
-      styleEl.sheet.insertRule("@media screen { :host([hovered]) { outline: #4a90d9 solid 1px !important; outline-offset: -1px !important; box-shadow: none !important; } }", 2);
-      styleEl.sheet.insertRule("@media screen { :host([selected]) { outline: red solid 1px !important; outline-offset: -1px !important; box-shadow: none !important; } }", 3);
-      styleEl.sheet.insertRule("@media screen { :host([content-type-null][selected]) { outline: red solid 3px !important; outline-offset: -2px !important; box-shadow: none !important; } }", 4);
-      styleEl.sheet.insertRule("@media screen { :host([reparent-target]) { outline: #ff9800 solid 2px !important; outline-offset: -2px !important; box-shadow: none !important; } }", 5);
-      styleEl.sheet.insertRule('@media screen { .resize-handle { position: absolute; width: 8px; height: 8px; background: white; border: 1px solid #4a90d9; border-radius: 50%; z-index: ' + Z_INDEX_RESIZE_HANDLE + '; pointer-events: auto; display: none; } }', 6);
-      styleEl.sheet.insertRule('@media screen { :host([editable-layout][selected]) .resize-handle { display: block; } }', 7);
-      styleEl.sheet.insertRule('@media screen { :host([td-static]) .resize-handle { display: none !important; } }', 8);
-      styleEl.sheet.insertRule('@media screen { :host([td-static][hovered]) { outline: #4a90d9 solid 1px !important; outline-offset: -1px !important; box-shadow: none !important; } }', 9);
-      styleEl.sheet.insertRule('@media screen { :host([td-static][selected]) { outline: red solid 1px !important; outline-offset: -1px !important; box-shadow: none !important; } }', 10);
-      styleEl.sheet.insertRule('@media screen { :host([td-static][content-type-null][selected]) { outline: red solid 3px !important; outline-offset: -2px !important; box-shadow: none !important; } }', 11);
-      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="top"] { top: -4px; left: 50%; transform: translateX(-50%); cursor: ns-resize; } }', 12);
-      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="bottom"] { bottom: -4px; left: 50%; transform: translateX(-50%); cursor: ns-resize; } }', 13);
-      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="left"] { left: -4px; top: 50%; transform: translateY(-50%); cursor: ew-resize; } }', 14);
-      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="right"] { right: -4px; top: 50%; transform: translateY(-50%); cursor: ew-resize; } }', 15);
-      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="nw"] { top: -4px; left: -4px; cursor: nwse-resize; } }', 16);
-      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="ne"] { top: -4px; right: -4px; cursor: nesw-resize; } }', 17);
-      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="sw"] { bottom: -4px; left: -4px; cursor: nesw-resize; } }', 18);
-      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="se"] { bottom: -4px; right: -4px; cursor: nwse-resize; } }', 19);
-      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="start"] { left: -5px; top: 50%; transform: translateY(-50%); cursor: crosshair; } }', 20);
-      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="end"] { right: -5px; top: 50%; transform: translateY(-50%); cursor: crosshair; } }', 21);
-      styleEl.sheet.insertRule('@media screen { :host([data-line-shape]) { border: none !important; outline: none !important; box-shadow: none !important; } }', 22);
-      styleEl.sheet.insertRule('@media screen { :host([data-line-shape]) .empty-guide { display: none !important; } }', 23);
-      styleEl.sheet.insertRule('@media screen { .type-label { position: absolute; top: 0; left: 0; padding: 0px 0px 0px 6px; color: #fff; font-family: "Wanted Sans Variable"; font-size: 12px; line-height: 1.3; pointer-events: auto; user-select: none; cursor: grab; z-index: ' + Z_INDEX_TYPE_LABEL + '; display: none; white-space: nowrap; } }', 20);
-      styleEl.sheet.insertRule('@media screen { :host([hovered]) .type-label { display: flex; align-items: center; gap: 4px; background: rgba(74, 144, 217, 0.85); cursor: grab; } }', 21);
-      styleEl.sheet.insertRule('@media screen { :host([selected]) .type-label { display: flex; align-items: center; gap: 4px; background: rgba(255, 0, 0, 0.85); cursor: grab; } }', 22);
-      styleEl.sheet.insertRule('@media screen { :host([reparent-target]) .type-label { display: flex; align-items: center; gap: 4px; background: rgba(255, 152, 0, 0.85); cursor: grab; } }', 23);
-      styleEl.sheet.insertRule('@media screen { :host([editable-layout][selected]) .type-label:active, :host([editable-layout][hovered]) .type-label:active { cursor: grabbing; } }', 24);
-      styleEl.sheet.insertRule('@media screen { :host([td-static]) .type-label { cursor: default; } }', 25);
-      styleEl.sheet.insertRule('@media screen { :host([td-static][selected]) .type-label { background: rgba(255, 0, 0, 0.85); cursor: default; } }', 26);
-      styleEl.sheet.insertRule('@media screen { :host([text-focused]) .type-label { display: none; } }', 27);
-      styleEl.sheet.insertRule('@media screen { .type-label .parent-btn { pointer-events: auto; cursor: pointer; padding: 1px 8px 3px 0px; user-select: none; opacity: 0.85; } }', 26);
-      styleEl.sheet.insertRule('@media screen { .type-label .parent-btn:hover { opacity: 1; } }', 27);
+      styleEl.sheet.insertRule('@media screen { .resize-handle { position: absolute; width: 8px; height: 8px; background: white; border: 1px solid #4a90d9; border-radius: 50%; z-index: ' + Z_INDEX_RESIZE_HANDLE + '; pointer-events: auto; display: none; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { :host([editable-layout][selected]) .resize-handle { display: block; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { :host([td-static]) .resize-handle { display: none !important; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="top"] { top: -4px; left: 50%; transform: translateX(-50%); cursor: ns-resize; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="bottom"] { bottom: -4px; left: 50%; transform: translateX(-50%); cursor: ns-resize; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="left"] { left: -4px; top: 50%; transform: translateY(-50%); cursor: ew-resize; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="right"] { right: -4px; top: 50%; transform: translateY(-50%); cursor: ew-resize; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="nw"] { top: -4px; left: -4px; cursor: nwse-resize; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="ne"] { top: -4px; right: -4px; cursor: nesw-resize; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="sw"] { bottom: -4px; left: -4px; cursor: nesw-resize; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="se"] { bottom: -4px; right: -4px; cursor: nwse-resize; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="start"] { left: -5px; top: 50%; transform: translateY(-50%); cursor: crosshair; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { .resize-handle[data-handle="end"] { right: -5px; top: 50%; transform: translateY(-50%); cursor: crosshair; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { :host([data-line-shape]) { border: none !important; outline: none !important; box-shadow: none !important; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { :host([data-line-shape]) .empty-guide { display: none !important; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { .type-label { position: absolute; top: 0; left: 0; padding: 0px 0px 0px 6px; color: #fff; font-family: "Wanted Sans Variable"; font-size: 12px; line-height: 1.3; pointer-events: auto; user-select: none; cursor: grab; z-index: ' + Z_INDEX_TYPE_LABEL + '; display: none; white-space: nowrap; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { :host([hovered]) .type-label { display: flex; align-items: center; gap: 4px; background: rgba(74, 144, 217, 0.85); cursor: grab; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { :host([selected]) .type-label { display: flex; align-items: center; gap: 4px; background: rgba(255, 0, 0, 0.85); cursor: grab; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { :host([reparent-target]) .type-label { display: flex; align-items: center; gap: 4px; background: rgba(255, 152, 0, 0.85); cursor: grab; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { :host([editable-layout][selected]) .type-label:active, :host([editable-layout][hovered]) .type-label:active { cursor: grabbing; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { :host([td-static]) .type-label { cursor: default; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { :host([td-static][selected]) .type-label { background: rgba(255, 0, 0, 0.85); cursor: default; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { :host([text-focused]) .type-label { display: none; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { .type-label .parent-btn { pointer-events: auto; cursor: pointer; padding: 1px 8px 3px 0px; user-select: none; opacity: 0.85; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { .type-label .parent-btn:hover { opacity: 1; } }', styleEl.sheet.cssRules.length);
       // 완전히 비어 있는 프레임(자식 없음)의 안내선 X — SVG 두 대각선을 회색으로 그려
       // "내용이 비어 있음"을 표시한다. pointer-events는 none이라 편집 이벤트를 가로채지 않는다.
-      styleEl.sheet.insertRule('@media screen { .empty-guide { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; display: none; } }', 28);
-      styleEl.sheet.insertRule('@media screen { :host([show-placeholder-borders][empty]) .empty-guide { display: block; } }', 29);
+      styleEl.sheet.insertRule('@media screen { .empty-guide { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; display: none; } }', styleEl.sheet.cssRules.length);
+      styleEl.sheet.insertRule('@media screen { :host([show-placeholder-borders][empty]) .empty-guide { display: block; } }', styleEl.sheet.cssRules.length);
       styleEl.sheet.insertRule('@media screen { :host([lockup-selected]) { box-shadow: none !important; } }', styleEl.sheet.cssRules.length);
       styleEl.sheet.insertRule('@media screen { :host([lockup-selected]) .resize-handle { display: none !important; } }', styleEl.sheet.cssRules.length);
       styleEl.sheet.insertRule('@media screen { :host([data-align-key-object]) { outline: 2.5px solid #1d4ed8 !important; outline-offset: 1px !important; box-shadow: none !important; } }', styleEl.sheet.cssRules.length);
       styleEl.sheet.insertRule('@media screen { :host([data-low-opacity][selected]), :host([data-low-opacity][hovered]) { opacity: 0.25 !important; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { :host([data-master-projected="true"][show-placeholder-borders]:not([hovered]):not([selected])) { outline: #6366f1 dashed 1px !important; outline-offset: -1px !important; box-shadow: none !important; } }', styleEl.sheet.cssRules.length);
-      styleEl.sheet.insertRule('@media screen { :host([data-master-projected="true"]:not([show-placeholder-borders])) { outline: none !important; } }', styleEl.sheet.cssRules.length);
       styleEl.sheet.insertRule(`@media screen { :host([data-master-primary="text"][show-placeholder-borders])::before { content: "P·T"; position: absolute; top: 0; left: 0; z-index: ${Z_INDEX_TYPE_LABEL}; padding: 1px 3px; font-size: 8px; line-height: 1; font-family: sans-serif; font-weight: 700; color: #ffffff; background: #4f46e5; pointer-events: none; } }`, styleEl.sheet.cssRules.length);
       styleEl.sheet.insertRule(`@media screen { :host([data-master-primary="image"][show-placeholder-borders])::before { content: "P·I"; position: absolute; top: 0; left: 0; z-index: ${Z_INDEX_TYPE_LABEL}; padding: 1px 3px; font-size: 8px; line-height: 1; font-family: sans-serif; font-weight: 700; color: #ffffff; background: #0891b2; pointer-events: none; } }`, styleEl.sheet.cssRules.length);
 
@@ -1279,6 +1289,7 @@ export class LayoutFrameElement extends HTMLElement {
         this._lineOverlayEl = null;
       }
       this._renderEllipseOverlay();
+      this._renderGuideOverlay();
       return;
     }
 
@@ -1294,6 +1305,7 @@ export class LayoutFrameElement extends HTMLElement {
         this._roundedBorderEl = null;
       }
       this._renderLineOverlay();
+      this._guideSvgEl?.replaceChildren();
       return;
     }
 
@@ -1312,6 +1324,7 @@ export class LayoutFrameElement extends HTMLElement {
     const effectiveRadii = this._effectiveCornerRadii();
     if (hasNonZeroCornerRadius(effectiveRadii)) {
       this._renderRoundedBorder(effectiveRadii, ppm, colorRegistry);
+      this._renderGuideOverlay();
       return;
     }
 
@@ -1379,6 +1392,7 @@ export class LayoutFrameElement extends HTMLElement {
             this._borderEls[dir] = null;
           }
         }
+        this._renderGuideOverlay();
         return;
       }
 
@@ -1417,6 +1431,84 @@ export class LayoutFrameElement extends HTMLElement {
         }
       }
     }
+    this._renderGuideOverlay();
+  }
+
+  private _renderGuideOverlay(): void {
+    if (!this.isConnected || this._shape === 'line') {
+      this._guideSvgEl?.replaceChildren();
+      return;
+    }
+
+    const ppm = this._getPpm();
+    const widthPx = this.absWidth * ppm;
+    const heightPx = this.absHeight * ppm;
+    if (widthPx <= 0 || heightPx <= 0) {
+      this._guideSvgEl?.replaceChildren();
+      return;
+    }
+
+    const isReparentTarget = this.hasAttribute('reparent-target');
+    const isSelected = this.hasAttribute('selected');
+    const isHovered = this.hasAttribute('hovered');
+    const isContentTypeNull = this.hasAttribute('content-type-null');
+    const showPlaceholder = this.hasAttribute('show-placeholder-borders');
+    const isMasterProjected = this.getAttribute('data-master-projected') === 'true';
+    const hasBorder = this.hasAttribute('border');
+    const isTdStatic = this.hasAttribute('td-static');
+
+    let stroke: string | null = null;
+    let strokeWidth = 1;
+    let dasharray: string | undefined;
+
+    if (isReparentTarget) {
+      stroke = '#ff9800';
+      strokeWidth = 2;
+    } else if (isSelected) {
+      stroke = 'red';
+      strokeWidth = isContentTypeNull ? 3 : 1;
+    } else if (isHovered) {
+      stroke = '#4a90d9';
+      strokeWidth = 1;
+    } else if (this._shape !== 'ellipse' && showPlaceholder && isMasterProjected) {
+      stroke = '#6366f1';
+      strokeWidth = 1;
+      dasharray = '4 3';
+    } else if (this._shape !== 'ellipse' && showPlaceholder && !hasBorder && !isTdStatic) {
+      stroke = '#aaaaaa';
+      strokeWidth = 1;
+      dasharray = '4 3';
+    }
+
+    if (!stroke) {
+      this._guideSvgEl?.replaceChildren();
+      return;
+    }
+
+    const svg = ensureOverlaySvg(this._shadowRoot, 'data-frame-guide', Z_INDEX_FRAME_BORDER);
+    this._guideSvgEl = svg;
+    configureOverlaySvgBox(svg, widthPx, heightPx, true);
+
+    const inset = strokeWidth / 2;
+    const radiiMm = this._shape === 'ellipse' ? { tl: 0, tr: 0, br: 0, bl: 0 } : this._effectiveCornerRadii();
+    const radiiPx: ResolvedCornerRadii = {
+      tl: Math.max(0, radiiMm.tl * ppm - inset),
+      tr: Math.max(0, radiiMm.tr * ppm - inset),
+      br: Math.max(0, radiiMm.br * ppm - inset),
+      bl: Math.max(0, radiiMm.bl * ppm - inset),
+    };
+
+    svg.replaceChildren(createSvgRect({
+      x: inset,
+      y: inset,
+      width: Math.max(0, widthPx - strokeWidth),
+      height: Math.max(0, heightPx - strokeWidth),
+      stroke,
+      strokeWidth,
+      ...(dasharray !== undefined && { dasharray }),
+      nonScalingStroke: true,
+      radiiPx,
+    }));
   }
 
   /**
