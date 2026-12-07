@@ -477,12 +477,14 @@ describe("SVG guide and border overlays", () => {
     expect(newPage.bleedTop).toBe(3);
     expect(newPage.bleedLeft).toBe(3);
 
-    // 3. 새 표 프레임이 static 배치·컬럼 위치·span·높이를 정확히 승계
+    // 3. 새 표 프레임이 static 배치·컬럼 위치·span·높이를 정확히 승계하고 empty X 표시가 제거됨
     const contFrame = newPage.children![0]!;
     expect(contFrame.position).toBe("static");
     expect(contFrame.left).toBe(1);
     expect(contFrame.width).toBe(3);
     expect(contFrame.height).toBe(20);
+    const contFrameEl = docEl.querySelector(`#${CSS.escape(res!.targetFrameId)}`) as LayoutFrameElement;
+    expect(contFrameEl.hasAttribute("empty")).toBe(false);
   });
 
   it("splitTableToNextFrame flushes dirty focused text-frame before extractData", async () => {

@@ -2142,12 +2142,20 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         const fe = engine.findEngineById(fid);
         if (!frameEl || !(fe instanceof FrameEngine)) continue;
         const te = fe.childEngines.find((e): e is TableEngine => e instanceof TableEngine);
-        if (!te) continue;
-        const nextTableData = te.extractData;
         let tableEl = Array.from(frameEl.children).find(
           (c): c is HTMLElement & { data: TableData; layout?: () => void; render?: () => Promise<void> } =>
             c.localName === 'x-layout-table',
         );
+        if (!te) {
+          if (tableEl) {
+            tableEl.remove();
+            frameEl.layout();
+            (frameEl as HTMLElement & { refreshThreadPorts?: () => void }).refreshThreadPorts?.();
+          }
+          continue;
+        }
+        const nextTableData = te.extractData;
+        const created = !tableEl;
         if (!tableEl) {
           tableEl = this.ownerDocument.createElement('x-layout-table') as HTMLElement & {
             data: TableData;
@@ -2157,6 +2165,9 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
           frameEl.appendChild(tableEl);
         }
         tableEl.data = nextTableData;
+        if (created) {
+          frameEl.layout();
+        }
         (frameEl as HTMLElement & { refreshThreadPorts?: () => void }).refreshThreadPorts?.();
       }
     }
