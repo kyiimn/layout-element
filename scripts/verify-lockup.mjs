@@ -10,7 +10,7 @@
  * @file scripts/verify-lockup.mjs
  */
 
-import { normalizeDocumentData } from '../src/types/layout/document.type.ts';
+import { normalizeDocumentData } from '../src/engine/document-normalize.ts';
 import { buildLockupDocument, buildDisbandLockupDocument, validateLockupCreation } from '../src/engine/lockup-engine.ts';
 import { clampLockupDelta } from '../src/utils/lockup-delta.ts';
 

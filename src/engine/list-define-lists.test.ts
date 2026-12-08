@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { normalizeDocumentData, type DocumentData, type ListStyleConfig } from "@/types";
+import { type DocumentData, type ListStyleConfig } from "@/types";
+import { normalizeDocumentData } from "./document-normalize";
 import { computeBlockListMarkersWithState } from "./list-numbering";
 import { DocumentEngine } from "./document-engine";
 import { PageEngine } from "./page-engine";

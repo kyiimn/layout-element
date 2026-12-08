@@ -1,6 +1,7 @@
 import { TextEditController } from "@/edit/text-edit-controller";
 import { EditManager } from "@/edit/edit-manager";
 import { ColorRegistry, FontLoader } from "@/resource";
+import { buildFootnoteGlyphAreas } from "@/engine/footnote-layout";
 import { InheritStyle, TextFrameData, TextFrameColumnRule, TextFrameWrapMode, ParagraphStyle, RenderCompleteEventDetail, TextInlineData, TextStyle } from "@/types";
 import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay } from "@/utils";
 import { DEFAULT_PARAGRAPH_RENDER_MODE, DEFAULT_CANVAS_DRAW_MODE, Z_INDEX_TEXTAREA } from "@/constants/defaults";
@@ -653,16 +654,20 @@ export class LayoutTextFrameElement extends HTMLElement {
       old.remove();
     }
     const model = this._model;
-    const fnAreas = model?.footnoteAreaResults ?? [];
-    if (!model || fnAreas.length === 0) return;
+    if (!model) return;
+    const glyphAreas = buildFootnoteGlyphAreas(model);
+    if (glyphAreas.length === 0) return;
 
-    const colWidths = model.columnWidths ?? [];
-    const gaps = model.gaps ?? [];
-    const totalFrameW = colWidths.reduce((a, b) => a + b, 0) + gaps.reduce((a, b) => a + b, 0);
-    const isSpanning = fnAreas.length === 1 && model.columnContents.length > 1;
-    const { textStyle: fnEffText } = model.resolveFootnoteEffectiveStyles();
-    const defaultFnFs = fnEffText.fontSize ?? Math.max(2.5, (model.effectiveTextStyle.fontSize ?? 4) * 0.8);
-    const defaultFnColor = fnEffText.color ?? '';
+    const fnStyles = model.resolveFootnoteEffectiveStyles();
+    const fnEffText = fnStyles.textStyle;
+    const defaultFs = fnEffText.fontSize ?? model.effectiveTextStyle.fontSize ?? 4;
+    const defaultColor = fnEffText.color ?? '';
+    const defaultWeight = fnEffText.fontWeight ?? model.effectiveTextStyle.fontWeight ?? 400;
+    const defaultStyle = fnEffText.fontStyle ?? model.effectiveTextStyle.fontStyle ?? '';
+    const defaultFamilyName = fnEffText.fontFamily ?? model.effectiveTextStyle.fontFamily ?? '';
+    const defaultFamily = defaultFamilyName !== '' ? FontLoader.getInstance().getFontFamily(defaultFamilyName) : '';
+    const defaultLetterSpacing = fnEffText.letterSpacing ?? model.effectiveTextStyle.letterSpacing ?? 0;
+    const defaultWidthRatio = fnEffText.widthRatio ?? model.effectiveTextStyle.widthRatio ?? 1;
     const colorRegistry = ColorRegistry.getInstance();
     const resolveCssColor = (name: string): string => {
       if (!name) return '#000000';
@@ -672,87 +677,78 @@ export class LayoutTextFrameElement extends HTMLElement {
         return name;
       }
     };
-    let colLeftMm = 0;
 
-    for (let c = 0; c < fnAreas.length; c++) {
-      const fnArea = fnAreas[c]!;
-      const colW = isSpanning ? totalFrameW : (colWidths[c] ?? 50);
-      if (fnArea.blocks.length > 0) {
-        const container = document.createElement('div');
-        container.dataset.footnoteArea = String(c);
-        container.style.position = 'absolute';
-        container.style.left = `${colLeftMm}mm`;
-        container.style.top = '0mm';
-        container.style.width = `${colW}mm`;
-        container.style.pointerEvents = 'none';
-
-        if (fnArea.rule.enabled) {
-          const ruleEl = document.createElement('div');
-          ruleEl.style.position = 'absolute';
-          ruleEl.style.left = `${fnArea.rule.leftIndentMm ?? 0}mm`;
-          ruleEl.style.top = `${fnArea.ruleY}mm`;
-          ruleEl.style.width = `${fnArea.rule.widthMm ?? colW}mm`;
-          ruleEl.style.borderTop = `${fnArea.rule.weightMm}mm ${fnArea.rule.style} ${resolveCssColor(fnArea.rule.color)}`;
-          container.appendChild(ruleEl);
-        }
-
-        for (const blk of fnArea.blocks) {
-          const blkEl = document.createElement('div');
-          blkEl.dataset.footnoteId = blk.footnoteId;
-          blkEl.style.position = 'absolute';
-          blkEl.style.left = '0mm';
-          blkEl.style.top = `${blk.yMm}mm`;
-          blkEl.style.width = `${colW}mm`;
-          blkEl.style.height = `${blk.heightMm}mm`;
-          blkEl.style.pointerEvents = 'auto';
-          blkEl.style.cursor = 'pointer';
-          blkEl.addEventListener('click', (ev) => {
-            ev.stopPropagation();
-            this.dispatchEvent(
-              new CustomEvent('footnote-click', {
-                bubbles: true,
-                composed: true,
-                detail: { footnoteId: blk.footnoteId },
-              }),
-            );
-          });
-
-          let lineY = 0;
-          for (const line of blk.lines) {
-            const lineH = line.lineHeight ?? 4;
-            const maxFs = line.maxFontSize ?? defaultFnFs;
-            let partStartMm = 0;
-            for (const part of line.parts) {
-              partStartMm += part.left;
-              const charOffsets = part.charOffsets;
-              for (let j = 0; j < part.content.length; j++) {
-                const ch = part.content[j];
-                if (!ch || ch === '\r' || ch === '\uFFFC') continue;
-                const ist = part.inlineStyles?.[j];
-                const chFs = ist?.fontSize ?? defaultFnFs;
-                const chX = partStartMm + (charOffsets?.[j] ?? 0);
-                const chTop = lineY + model._getCharVerticalOffset(maxFs, chFs, ist?.baselineShift ?? 0);
-                const span = document.createElement('span');
-                span.style.position = 'absolute';
-                span.style.left = `${chX}mm`;
-                span.style.top = `${chTop}mm`;
-                span.style.fontSize = `${chFs}mm`;
-                span.style.lineHeight = '1';
-                span.style.color = resolveCssColor(ist?.color ?? defaultFnColor);
-                if (ist?.fontWeight !== undefined) span.style.fontWeight = String(ist.fontWeight);
-                if (ist?.fontStyle !== undefined) span.style.fontStyle = ist.fontStyle;
-                span.textContent = ch;
-                blkEl.appendChild(span);
-              }
-              partStartMm += part.width;
-            }
-            lineY += lineH;
-          }
-          container.appendChild(blkEl);
-        }
-        host.appendChild(container);
+    for (const gArea of glyphAreas) {
+      if (gArea.rule !== null) {
+        const ruleEl = document.createElement('div');
+        ruleEl.dataset.footnoteArea = `rule-${gArea.colLeftMm}`;
+        ruleEl.style.position = 'absolute';
+        ruleEl.style.left = `${gArea.rule.xMm}mm`;
+        ruleEl.style.top = `${gArea.rule.yMm}mm`;
+        ruleEl.style.width = `${gArea.rule.widthMm}mm`;
+        ruleEl.style.borderTop = `${gArea.rule.weightMm}mm ${gArea.rule.style} ${resolveCssColor(gArea.rule.colorName)}`;
+        ruleEl.style.pointerEvents = 'none';
+        host.appendChild(ruleEl);
       }
-      colLeftMm += colW + (gaps[c] ?? 0);
+      for (const gBlock of gArea.blocks) {
+        const blkEl = document.createElement('div');
+        blkEl.dataset.footnoteArea = String(gArea.colLeftMm);
+        blkEl.dataset.footnoteId = gBlock.footnoteId;
+        blkEl.style.position = 'absolute';
+        blkEl.style.left = '0mm';
+        blkEl.style.top = '0mm';
+        blkEl.style.width = `${gArea.colWidthMm}mm`;
+        blkEl.style.height = `${Math.max(1, gBlock.glyphs.reduce((h, g) => Math.max(h, g.yMm + g.fontSizeMm), 0))}mm`;
+        blkEl.style.pointerEvents = 'auto';
+        blkEl.style.cursor = 'pointer';
+        blkEl.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          this.dispatchEvent(
+            new CustomEvent('footnote-click', {
+              bubbles: true,
+              composed: true,
+              detail: { footnoteId: gBlock.footnoteId },
+            }),
+          );
+        });
+        for (const glyph of gBlock.glyphs) {
+          const ist = glyph.inlineStyle;
+          const span = document.createElement('span');
+          span.style.position = 'absolute';
+          span.style.left = `${glyph.xMm}mm`;
+          span.style.top = `${glyph.yMm}mm`;
+          const fs = ist?.fontSize ?? defaultFs;
+          span.style.fontSize = `${fs}mm`;
+          span.style.lineHeight = '1';
+          const colName = ist?.color ?? defaultColor;
+          span.style.color = resolveCssColor(colName);
+          const familyName = ist?.fontFamily ?? defaultFamilyName;
+          const family = familyName !== '' ? FontLoader.getInstance().getFontFamily(familyName) : defaultFamily;
+          if (family !== '') span.style.fontFamily = family;
+          const weight = ist?.fontWeight ?? defaultWeight;
+          if (weight !== 400) span.style.fontWeight = String(weight);
+          const fontStyle = ist?.fontStyle ?? defaultStyle;
+          if (fontStyle !== '') span.style.fontStyle = fontStyle;
+          const letterSpacing = (ist?.letterSpacing ?? defaultLetterSpacing) * fs;
+          if (letterSpacing !== 0) {
+            span.style.letterSpacing = `${letterSpacing}mm`;
+            span.style.marginRight = `-${letterSpacing}mm`;
+          }
+          const spanInner = ((ist?.widthRatio ?? defaultWidthRatio) !== 1)
+            ? (() => {
+                const inner = document.createElement('span');
+                inner.style.display = 'inline-block';
+                inner.style.transformOrigin = 'left center';
+                inner.style.transform = `scaleX(${(ist?.widthRatio ?? defaultWidthRatio) * 0.88})`;
+                span.appendChild(inner);
+                return inner;
+              })()
+            : span;
+          spanInner.textContent = glyph.char;
+          blkEl.appendChild(span);
+        }
+        host.appendChild(blkEl);
+      }
     }
   }
 

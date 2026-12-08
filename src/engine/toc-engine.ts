@@ -10,6 +10,7 @@ import { INLINE_MARKER_SENTINEL } from "../constants/defaults";
 import type {
   DocumentData,
   FrameData,
+  PageData,
   ParagraphBlockStyle,
   StoryData,
   TextAnchorData,
@@ -18,13 +19,14 @@ import type {
   TocInstanceData,
   TocStyleDefinition,
 } from "../types";
-import {
-  extractPlainParagraphText,
-  resolveParagraphLocationInDocument,
-  splitInlineContentIntoBlocks,
-} from "./cross-ref-engine";
+import { resolveParagraphLocationInDocument } from "./cross-ref-engine";
 import type { DocumentEngine } from "./document-engine";
-import { collectTextFramesInReadingOrder } from "./document-walker";
+import {
+  buildStoryByFrameId,
+  collectTextFramesInReadingOrder,
+  extractPlainParagraphText,
+  splitInlineContentIntoBlocks,
+} from "./document-walker";
 import { computeBlockListMarkersWithState } from "./list-numbering";
 import { resolvePageEffectiveNumbers } from "./page-order";
 import { resolveBlockBaseParagraphStyle } from "./style-resolver";
@@ -152,18 +154,60 @@ export const collectTocEntries = (
     pages.map((p, i) => ({ id: p.id ?? `page-${i}`, ...(p.pageNumber !== undefined && { pageNumber: p.pageNumber }) })),
   );
 
-  const storyByFrameId = new Map<string, StoryData>();
-  for (const s of doc.stories ?? []) {
-    if (s.role === "toc" || s.role === "index") continue;
-    for (const fid of s.textFrameIds ?? []) {
-      storyByFrameId.set(fid, s);
-    }
-  }
+  const storyByFrameId = buildStoryByFrameId(doc, ["toc", "index"]);
 
   const visitedStoryIds = new Set<string>();
   const includeHidden = tocStyle.includeHidden === true;
   const includeListNumbering = tocStyle.includeListNumbering !== false;
   const collected: CollectedTocEntry[] = [];
+
+  /** 스토리/프레임 한 본문의 문단 블록을 순회해 매핑된 스타일의 목차 항목을 수집한다. */
+  const collectFromSource = (
+    source: Pick<StoryData, "content" | "paragraphs">,
+    ctx: {
+      page: PageData;
+      frameStyleName: string | undefined;
+      frameId: string | undefined;
+      storyId: string | undefined;
+      resolvePlacement: (blockIdx: number) => { pageIndex: number; pageNumber: string };
+    },
+  ): void => {
+    const blocks = splitInlineContentIntoBlocks(source.content);
+    const basePara = { ...doc.paragraphStyle, ...ctx.page.paragraphStyle };
+    const effectiveStyleNameOf = (idx: number): string | undefined =>
+      source.paragraphs?.[idx]?.styleName ?? ctx.frameStyleName ?? ctx.page.styleName ?? doc.styleName;
+    const { markers } = computeBlockListMarkersWithState(blocks.length, (idx) => {
+      const resolved = resolveBlockBaseParagraphStyle(basePara, effectiveStyleNameOf(idx), doc.styles);
+      return source.paragraphs?.[idx]?.paragraphStyle?.listStyle ?? resolved.listStyle;
+    });
+
+    for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+      const effStyleName = effectiveStyleNameOf(bIdx);
+      if (!effStyleName) continue;
+      const mapping = mappingByStyle.get(effStyleName);
+      if (!mapping) continue;
+
+      const plain = extractPlainParagraphText(blocks[bIdx]!).trim();
+      if (plain.length === 0) continue;
+
+      const paraNum = includeListNumbering ? (markers[bIdx]?.text ?? "") : "";
+      const text = paraNum.length > 0 ? `${paraNum} ${plain}` : plain;
+      const placement = ctx.resolvePlacement(bIdx);
+      const anchorId = findExistingAnchorInBlock(blocks[bIdx]!);
+
+      collected.push({
+        text,
+        pageNumber: placement.pageNumber,
+        pageIndex: placement.pageIndex,
+        level: mapping.level,
+        mapping,
+        ...(ctx.frameId !== undefined && { frameId: ctx.frameId }),
+        ...(ctx.storyId !== undefined && { storyId: ctx.storyId }),
+        paragraphIndex: bIdx,
+        ...(anchorId !== undefined && { targetAnchorId: anchorId }),
+      });
+    }
+  };
 
   for (let pageIdx = 0; pageIdx < pages.length; pageIdx++) {
     const page = pages[pageIdx]!;
@@ -172,97 +216,34 @@ export const collectTocEntries = (
     for (const { textFrame } of framePairs) {
       const tfId = textFrame.id;
       const story = tfId ? storyByFrameId.get(tfId) : undefined;
+      const pageNumberOf = (idx: number): string => String(effectiveNumbers[idx] ?? idx + 1);
 
       if (story) {
         const sKey = story.id ?? (story.textFrameIds ?? []).join("|");
         if (visitedStoryIds.has(sKey)) continue;
         visitedStoryIds.add(sKey);
 
-        const blocks = splitInlineContentIntoBlocks(story.content);
-        const basePara = { ...doc.paragraphStyle, ...page.paragraphStyle };
-        const { markers } = computeBlockListMarkersWithState(blocks.length, (idx) => {
-          const blk = story.paragraphs?.[idx];
-          const resolved = resolveBlockBaseParagraphStyle(
-            basePara,
-            blk?.styleName ?? textFrame.styleName ?? page.styleName ?? doc.styleName,
-            doc.styles,
-          );
-          return blk?.paragraphStyle?.listStyle ?? resolved.listStyle;
+        collectFromSource(story, {
+          page,
+          frameStyleName: textFrame.styleName,
+          frameId: tfId,
+          storyId: story.id,
+          resolvePlacement: (bIdx) => {
+            const loc = resolveParagraphLocationInDocument(doc, documentEngine, tfId, story.id, bIdx);
+            const pageIndex = loc?.pageIndex ?? pageIdx;
+            return { pageIndex, pageNumber: loc?.pageNumber ?? pageNumberOf(pageIndex) };
+          },
         });
-
-        for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
-          const blkStyle = story.paragraphs?.[bIdx];
-          const effStyleName =
-            blkStyle?.styleName ?? textFrame.styleName ?? page.styleName ?? doc.styleName;
-          if (!effStyleName) continue;
-          const mapping = mappingByStyle.get(effStyleName);
-          if (!mapping) continue;
-
-          const plain = extractPlainParagraphText(blocks[bIdx]!).trim();
-          if (plain.length === 0) continue;
-
-          const paraNum = includeListNumbering ? (markers[bIdx]?.text ?? "") : "";
-          const text = paraNum.length > 0 ? `${paraNum} ${plain}` : plain;
-
-          const loc = resolveParagraphLocationInDocument(doc, documentEngine, tfId, story.id, bIdx);
-          const actualPageIdx = loc?.pageIndex ?? pageIdx;
-          const actualPageNum = loc?.pageNumber ?? String(effectiveNumbers[actualPageIdx] ?? actualPageIdx + 1);
-          const anchorId = findExistingAnchorInBlock(blocks[bIdx]!);
-
-          collected.push({
-            text,
-            pageNumber: actualPageNum,
-            pageIndex: actualPageIdx,
-            level: mapping.level,
-            mapping,
-            ...(tfId !== undefined && { frameId: tfId }),
-            ...(story.id !== undefined && { storyId: story.id }),
-            paragraphIndex: bIdx,
-            ...(anchorId !== undefined && { targetAnchorId: anchorId }),
-          });
-        }
         continue;
       }
 
-      const blocks = splitInlineContentIntoBlocks(textFrame.content);
-      const basePara = { ...doc.paragraphStyle, ...page.paragraphStyle };
-      const { markers } = computeBlockListMarkersWithState(blocks.length, (idx) => {
-        const blk = textFrame.paragraphs?.[idx];
-        const resolved = resolveBlockBaseParagraphStyle(
-          basePara,
-          blk?.styleName ?? textFrame.styleName ?? page.styleName ?? doc.styleName,
-          doc.styles,
-        );
-        return blk?.paragraphStyle?.listStyle ?? resolved.listStyle;
+      collectFromSource(textFrame, {
+        page,
+        frameStyleName: textFrame.styleName,
+        frameId: tfId,
+        storyId: undefined,
+        resolvePlacement: () => ({ pageIndex: pageIdx, pageNumber: pageNumberOf(pageIdx) }),
       });
-
-      for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
-        const blkStyle = textFrame.paragraphs?.[bIdx];
-        const effStyleName =
-          blkStyle?.styleName ?? textFrame.styleName ?? page.styleName ?? doc.styleName;
-        if (!effStyleName) continue;
-        const mapping = mappingByStyle.get(effStyleName);
-        if (!mapping) continue;
-
-        const plain = extractPlainParagraphText(blocks[bIdx]!).trim();
-        if (plain.length === 0) continue;
-
-        const paraNum = includeListNumbering ? (markers[bIdx]?.text ?? "") : "";
-        const text = paraNum.length > 0 ? `${paraNum} ${plain}` : plain;
-        const pageNumber = String(effectiveNumbers[pageIdx] ?? pageIdx + 1);
-        const anchorId = findExistingAnchorInBlock(blocks[bIdx]!);
-
-        collected.push({
-          text,
-          pageNumber,
-          pageIndex: pageIdx,
-          level: mapping.level,
-          mapping,
-          ...(tfId !== undefined && { frameId: tfId }),
-          paragraphIndex: bIdx,
-          ...(anchorId !== undefined && { targetAnchorId: anchorId }),
-        });
-      }
     }
   }
 
@@ -390,7 +371,9 @@ const attachTextAnchorsForToc = (
     if (entry.targetAnchorId !== undefined) return entry;
     const anchorId = `ta-toc-${fnv1aHex(`${entry.storyId ?? entry.frameId ?? ""}:${entry.paragraphIndex}:${entry.text}`)}`;
     const anchor: TextAnchorData = { id: anchorId, name: entry.text };
-    newAnchors.push(anchor);
+    // 의도적 방어: 결정론적 id가 유실 전 기존 엔트리와 우연히 일치하면 레지스트리 중복 push 금지
+    const anchorIdTaken = newAnchors.some((a) => a.id === anchorId);
+    if (!anchorIdTaken) newAnchors.push(anchor);
 
     if (entry.storyId && nextDoc.stories) {
       nextDoc = {
@@ -469,8 +452,11 @@ export const generateOrUpdateToc = (
     tocStyle.replaceExisting !== false
       ? workingDoc.tocInstances?.find((inst) => inst.tocStyleId === tocStyleId)
       : undefined;
+  const existingStoryExists =
+    existingInstance !== undefined &&
+    (workingDoc.stories ?? []).some((s) => s.id === existingInstance.storyId);
 
-  if (existingInstance) {
+  if (existingInstance && existingStoryExists) {
     const updatedInstance: TocInstanceData = {
       ...existingInstance,
       sourceHash: payload.sourceHash,
@@ -489,8 +475,19 @@ export const generateOrUpdateToc = (
     };
   }
 
-  const storyId = `story-toc-${fnv1aHex(`${tocStyleId}:${payload.sourceHash}`)}`;
-  const instanceId = `toc-${fnv1aHex(`${tocStyleId}:${storyId}`)}`;
+  const existingStoryIds = new Set((workingDoc.stories ?? []).map((st) => st.id));
+  const replaceResurrection = existingInstance !== undefined;
+  let storyId = replaceResurrection
+    ? existingInstance!.storyId
+    : `story-toc-${fnv1aHex(`${tocStyleId}:${payload.sourceHash}`)}`;
+  let serial = 1;
+  while (existingStoryIds.has(storyId)) {
+    storyId = `story-toc-${fnv1aHex(`${tocStyleId}:${payload.sourceHash}:${serial}`)}`;
+    serial++;
+  }
+  const instanceId = replaceResurrection
+    ? existingInstance!.id
+    : `toc-${fnv1aHex(`${tocStyleId}:${storyId}`)}`;
   const createdStory: StoryData = {
     id: storyId,
     role: "toc",
@@ -504,12 +501,15 @@ export const generateOrUpdateToc = (
     storyId,
     sourceHash: payload.sourceHash,
   };
+  const nextInstances = replaceResurrection
+    ? (workingDoc.tocInstances ?? []).map((inst) => (inst.id === existingInstance!.id ? tocInstance : inst))
+    : [...(workingDoc.tocInstances ?? []), tocInstance];
 
   return {
     doc: {
       ...workingDoc,
       stories: [...(workingDoc.stories ?? []), createdStory],
-      tocInstances: [...(workingDoc.tocInstances ?? []), tocInstance],
+      tocInstances: nextInstances,
     },
     tocInstance,
     createdStory,

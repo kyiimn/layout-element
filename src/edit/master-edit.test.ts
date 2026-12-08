@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
-  normalizeDocumentData,
   type DocumentData,
   type MasterPageData,
   type PageData,
 } from '@/types';
+import { normalizeDocumentData } from '@/engine';
 import { DocumentEngine } from '@/engine/document-engine';
 import { PageEngine } from '@/engine/page-engine';
 import { buildMasterEditViewData } from '@/engine/master-ops';

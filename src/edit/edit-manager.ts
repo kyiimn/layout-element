@@ -22,8 +22,8 @@ import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, Lay
 import type { TextVariableKind } from "@/types/layout/master-page.type";
 import type { StoryData, TableStoryData, TableData, PageData } from "@/types";
 import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle, FrameData, TextInlineData, TextAnchorData, CrossReferenceData, CrossReferenceDestinationType, CrossReferenceFormatData, TocInstanceData, TocStyleDefinition, IndexGenerateOptions, IndexMarkerData, IndexPageRangeType, IndexTopicData, EndnoteOptions, FootnoteOptions, NoteItemData } from "@/types";
-import { DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS, normalizeDocumentData, normalizePageGuides } from "@/types";
-import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, generateOrUpdateToc, generateOrUpdateIndex, computeDocumentNoteNumbers, syncEndnoteStories } from "@/engine";
+import { DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
+import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, generateOrUpdateToc, generateOrUpdateIndex, computeDocumentNoteNumbers, syncEndnoteStories } from "@/engine";
 import type { RepositionAnchor, SpanTransitionInput, AlignKind, DistributeKind, AlignReference, AlignStaticPolicy, AlignUnitInput, AlignRect } from "@/engine";
 import { collectFrameLocations } from "@/types/layout/lockup-data";
 import { genUUID } from "@/utils/gen-uuid";
@@ -82,6 +82,10 @@ interface FlattenContainer {
 /**
  * 글로벌 편집 관리 이벤트 타입.
  */
+const UNRESOLVED_CROSS_REFERENCE_TEXT = "[미해결 참조]";
+const AUTO_STORY_FRAME_FALLBACK_PADDING_MM = 15;
+const AUTO_STORY_FRAME_MIN_SIZE_MM = 40;
+
 export type EditManagerEventType =
   | 'focusChange'
   | 'textChange'
@@ -6549,8 +6553,8 @@ export class EditManager {
       for (const listener of listeners) {
         try {
           listener({ type: 'documentMutation' } as EditManagerEvent);
-        } catch {
-          // 리스너 오류 격리
+        } catch (e) {
+          console.error(e);
         }
       }
     }
@@ -6717,7 +6721,7 @@ export class EditManager {
         lastResolvedText: "",
       };
       const ev = evaluateCrossReference(doc, draft, host?.engine ?? undefined);
-      const displayStr = ev.text.length > 0 ? ev.text : "[미해결 참조]";
+      const displayStr = ev.text.length > 0 ? ev.text : UNRESOLVED_CROSS_REFERENCE_TEXT;
       created = {
         ...draft,
         lastResolvedText: ev.text,
@@ -6796,6 +6800,121 @@ export class EditManager {
   }
 
   /**
+   * 문서 전체(story·페이지 프레임·표 셀·tableStories)의 인라인 콘텐츠에 항목 단위
+   * 변이를 적용한다. `mapItem`이 `false`를 반환하면 해당 항목을 생략하고, 변이가
+   * 없는 배열·스토리·프레임은 원본 참조를 그대로 유지한다 (무변경 byte-identical).
+   */
+  private _mapInlineItemsInDocument(
+    doc: DocumentData,
+    mapItem: (item: string | TextInlineData) => string | TextInlineData | false,
+  ): DocumentData {
+    const mapContent = (c: string | (string | TextInlineData)[] | undefined) => {
+      if (!Array.isArray(c)) return c;
+      let changed = false;
+      const out: (string | TextInlineData)[] = [];
+      for (const item of c) {
+        const next = mapItem(item);
+        if (next === false) {
+          changed = true;
+          continue;
+        }
+        if (next !== item) changed = true;
+        out.push(next);
+      }
+      return changed ? out : c;
+    };
+
+    const nextStories = doc.stories?.map((s) => {
+      if (!s.content) return s;
+      const mapped = mapContent(s.content);
+      return mapped === s.content ? s : { ...s, content: mapped };
+    });
+
+    const mapFrames = (frames: FrameData[]): FrameData[] =>
+      frames.map((f) => {
+        const ch = f.children;
+        if (!ch) return f;
+        if (Array.isArray(ch)) return { ...f, children: mapFrames(ch) };
+        if (ch.type === "text-frame" && ch.content !== undefined) {
+          const mapped = mapContent(ch.content);
+          return mapped === ch.content ? f : { ...f, children: { ...ch, content: mapped } };
+        }
+        if (ch.type === "table") {
+          const rows = ch.children ?? [];
+          let tableChanged = false;
+          const nextRows = rows.map((row) =>
+            Array.isArray(row.children)
+              ? {
+                  ...row,
+                  children: row.children.map((cell) =>
+                    Array.isArray(cell.children)
+                      ? { ...cell, children: mapFrames(cell.children) }
+                      : cell,
+                  ),
+                }
+              : row,
+          );
+          tableChanged = rows.some((row, i) => nextRows[i] !== row);
+          return tableChanged ? { ...f, children: { ...ch, children: nextRows } as typeof ch } : f;
+        }
+        return f;
+      });
+
+    const nextPages = doc.pages?.map((p) =>
+      Array.isArray(p.children) ? { ...p, children: mapFrames(p.children) } : p,
+    );
+
+    let tableStoriesChanged = false;
+    const nextTableStories = doc.tableStories?.map((ts) => {
+      const tbl = ts.table;
+      if (!tbl || !Array.isArray(tbl.children)) return ts;
+      let changed = false;
+      const nextRows = tbl.children.map((row) =>
+        Array.isArray(row.children)
+          ? {
+              ...row,
+              children: row.children.map((cell) => {
+                if (!Array.isArray(cell.children)) return cell;
+                const mapped = mapFrames(cell.children);
+                if (mapped === cell.children) return cell;
+                changed = true;
+                return { ...cell, children: mapped };
+              }),
+            }
+          : row,
+      );
+      if (!changed && !tbl.children.some((row, i) => nextRows[i] !== row)) return ts;
+      tableStoriesChanged = true;
+      return { ...ts, table: { ...tbl, children: nextRows } };
+    });
+
+    const next: DocumentData = {
+      ...doc,
+      ...(nextStories !== undefined && { stories: nextStories }),
+      ...(nextPages !== undefined && { pages: nextPages }),
+    };
+    if (tableStoriesChanged && nextTableStories !== undefined) {
+      next.tableStories = nextTableStories;
+    }
+    return next;
+  }
+
+  /** `indexMarkerIds`에서 `dropIds`를 제거하되, 토큰이 비면 센티넬 항목을 통째로 생략한다. */
+  private _dropIndexMarkerTokensInDocument(doc: DocumentData, dropIds: ReadonlySet<string>): DocumentData {
+    return this._mapInlineItemsInDocument(doc, (item) => {
+      if (typeof item === "string" || !item.indexMarkerIds) return item;
+      const remaining = item.indexMarkerIds.filter((id) => !dropIds.has(id));
+      if (remaining.length === item.indexMarkerIds.length) return item;
+      if (remaining.length > 0) return { ...item, indexMarkerIds: remaining };
+      if (item.textAnchorId !== undefined || item.content !== INLINE_MARKER_SENTINEL) {
+        const { indexMarkerIds: _omit, ...rest } = item;
+        return rest;
+      }
+      return false;
+    });
+  }
+
+  /**
    * 상호 참조 인스턴스 및 본문 내 참조 토큰을 1 Undo 스냅샷으로 삭제한다.
    */
   deleteCrossReference(xrefId: string): boolean {
@@ -6804,24 +6923,9 @@ export class EditManager {
       if (!existing) return null;
       const nextRefs = existing.filter((x) => x.id !== xrefId);
       if (nextRefs.length === existing.length) return null;
-
-      const stripXref = (c: string | (string | TextInlineData)[] | undefined) =>
-        Array.isArray(c) ? c.filter((i) => typeof i === "string" || i.crossReferenceId !== xrefId) : c;
-      const nextStories = doc.stories?.map((s) => (s.content !== undefined ? { ...s, content: stripXref(s.content)! } : s));
-      const stripFrames = (frames: FrameData[]): FrameData[] =>
-        frames.map((f) => {
-          if (Array.isArray(f.children)) return { ...f, children: stripFrames(f.children) };
-          if (f.children?.type === "text-frame" && f.children.content !== undefined) {
-            return { ...f, children: { ...f.children, content: stripXref(f.children.content)! } };
-          }
-          return f;
-        });
-      const nextPages = doc.pages?.map((p) => (p.children ? { ...p, children: stripFrames(p.children) } : p));
-      const next: DocumentData = {
-        ...doc,
-        ...(nextStories !== undefined && { stories: nextStories }),
-        ...(nextPages !== undefined && { pages: nextPages }),
-      };
+      const next = this._mapInlineItemsInDocument(doc, (item) =>
+        typeof item === "string" || item.crossReferenceId !== xrefId ? item : false,
+      );
       if (nextRefs.length > 0) next.crossReferences = nextRefs;
       else delete next.crossReferences;
       return next;
@@ -6843,10 +6947,10 @@ export class EditManager {
     if (pages.length === 0) return doc;
     const pageIdx = preferPageIndex === "first" ? 0 : pages.length - 1;
     const targetPage = pages[pageIdx]!;
-    const padL = targetPage.paddingLeft ?? 15;
-    const padR = targetPage.paddingRight ?? 15;
-    const padT = targetPage.paddingTop ?? 15;
-    const padB = targetPage.paddingBottom ?? 15;
+    const padL = targetPage.paddingLeft ?? AUTO_STORY_FRAME_FALLBACK_PADDING_MM;
+    const padR = targetPage.paddingRight ?? AUTO_STORY_FRAME_FALLBACK_PADDING_MM;
+    const padT = targetPage.paddingTop ?? AUTO_STORY_FRAME_FALLBACK_PADDING_MM;
+    const padB = targetPage.paddingBottom ?? AUTO_STORY_FRAME_FALLBACK_PADDING_MM;
     const tfId = `tf-${framePrefix}-${genUUID()}`;
     const frameId = `f-${framePrefix}-${genUUID()}`;
     const newFrame: FrameData = {
@@ -6855,8 +6959,8 @@ export class EditManager {
       position: "absolute",
       left: padL,
       top: padT,
-      width: Math.max(40, targetPage.width - padL - padR),
-      height: Math.max(40, targetPage.height - padT - padB),
+      width: Math.max(AUTO_STORY_FRAME_MIN_SIZE_MM, targetPage.width - padL - padR),
+      height: Math.max(AUTO_STORY_FRAME_MIN_SIZE_MM, targetPage.height - padT - padB),
       children: {
         type: "text-frame",
         id: tfId,
@@ -7013,46 +7117,8 @@ export class EditManager {
       if (!existing) return null;
       const nextMarkers = existing.filter((m) => m.id !== markerId);
       if (nextMarkers.length === existing.length) return null;
-
-      const stripMarker = (content: string | (string | TextInlineData)[] | undefined) => {
-        if (!Array.isArray(content)) return content;
-        const out: (string | TextInlineData)[] = [];
-        for (const item of content) {
-          if (typeof item === "string" || !item.indexMarkerIds) {
-            out.push(item);
-            continue;
-          }
-          const remaining = item.indexMarkerIds.filter((id) => id !== markerId);
-          if (remaining.length > 0) {
-            out.push({ ...item, indexMarkerIds: remaining });
-          } else if (item.textAnchorId !== undefined || item.content !== INLINE_MARKER_SENTINEL) {
-            const { indexMarkerIds: _omit, ...rest } = item;
-            out.push(rest);
-          }
-        }
-        return out;
-      };
-
-      const nextStories = doc.stories?.map((s) =>
-        s.content ? { ...s, content: stripMarker(s.content)! } : s,
-      );
-      const stripFrames = (frames: FrameData[]): FrameData[] =>
-        frames.map((f) => {
-          if (Array.isArray(f.children)) return { ...f, children: stripFrames(f.children) };
-          if (f.children?.type === "text-frame" && f.children.content) {
-            return { ...f, children: { ...f.children, content: stripMarker(f.children.content)! } };
-          }
-          return f;
-        });
-      const nextPages = doc.pages?.map((p) =>
-        p.children ? { ...p, children: stripFrames(p.children) } : p,
-      );
-
-      const next: DocumentData = {
-        ...doc,
-        ...(nextStories !== undefined && { stories: nextStories }),
-        ...(nextPages !== undefined && { pages: nextPages }),
-      };
+      const dropIds = new Set<string>([markerId]);
+      const next = this._dropIndexMarkerTokensInDocument(doc, dropIds);
       if (nextMarkers.length > 0) next.indexMarkers = nextMarkers;
       else delete next.indexMarkers;
       return next;
@@ -7069,41 +7135,7 @@ export class EditManager {
       const dropIds = new Set(existing.filter((m) => m.topicId === topicId).map((m) => m.id));
       if (dropIds.size === 0) return null;
       const nextMarkers = existing.filter((m) => !dropIds.has(m.id));
-
-      const stripMarkers = (content: string | (string | TextInlineData)[] | undefined) => {
-        if (!Array.isArray(content)) return content;
-        const out: (string | TextInlineData)[] = [];
-        for (const item of content) {
-          if (typeof item === "string" || !item.indexMarkerIds) {
-            out.push(item);
-            continue;
-          }
-          const remaining = item.indexMarkerIds.filter((id) => !dropIds.has(id));
-          if (remaining.length > 0) {
-            out.push({ ...item, indexMarkerIds: remaining });
-          } else if (item.textAnchorId !== undefined || item.content !== INLINE_MARKER_SENTINEL) {
-            const { indexMarkerIds: _omit, ...rest } = item;
-            out.push(rest);
-          }
-        }
-        return out;
-      };
-
-      const nextStories = doc.stories?.map((s) => (s.content ? { ...s, content: stripMarkers(s.content)! } : s));
-      const stripFrames = (frames: FrameData[]): FrameData[] =>
-        frames.map((f) => {
-          if (Array.isArray(f.children)) return { ...f, children: stripFrames(f.children) };
-          if (f.children?.type === "text-frame" && f.children.content) {
-            return { ...f, children: { ...f.children, content: stripMarkers(f.children.content)! } };
-          }
-          return f;
-        });
-      const nextPages = doc.pages?.map((p) => (p.children ? { ...p, children: stripFrames(p.children) } : p));
-      const next: DocumentData = {
-        ...doc,
-        ...(nextStories !== undefined && { stories: nextStories }),
-        ...(nextPages !== undefined && { pages: nextPages }),
-      };
+      const next = this._dropIndexMarkerTokensInDocument(doc, dropIds);
       if (nextMarkers.length > 0) next.indexMarkers = nextMarkers;
       else delete next.indexMarkers;
       return next;
@@ -7247,72 +7279,19 @@ export class EditManager {
   private _renumberAllNoteTokens(doc: DocumentData, documentEngine?: DocumentEngine): DocumentData {
     const host = this._resolveLockupCommitHost();
     const numbers = computeDocumentNoteNumbers(doc, documentEngine ?? host?.engine ?? undefined);
-    const mapContent = (c: string | (string | TextInlineData)[] | undefined) => {
-      if (!Array.isArray(c)) return c;
-      let changed = false;
-      const mapped = c.map((item) => {
-        if (typeof item === "string") return item;
-        if (item.footnoteId !== undefined) {
-          const nextText = numbers.footnotes.get(item.footnoteId)?.referenceText;
-          if (nextText !== undefined && nextText !== item.content) {
-            changed = true;
-            return { ...item, content: nextText };
-          }
-        }
-        if (item.endnoteId !== undefined) {
-          const nextText = numbers.endnotes.get(item.endnoteId)?.referenceText;
-          if (nextText !== undefined && nextText !== item.content) {
-            changed = true;
-            return { ...item, content: nextText };
-          }
-        }
+    return this._mapInlineItemsInDocument(doc, (item) => {
+      if (typeof item === "string") return item;
+      if (item.footnoteId !== undefined) {
+        const ref = numbers.footnotes.get(item.footnoteId)?.referenceText;
+        if (ref !== undefined && ref !== item.content) return { ...item, content: ref };
         return item;
-      });
-      return changed ? mapped : c;
-    };
-
-    const nextStories = doc.stories?.map((s) => {
-      if (s.content === undefined) return s;
-      const mc = mapContent(s.content)!;
-      return mc === s.content ? s : { ...s, content: mc };
+      }
+      if (item.endnoteId !== undefined) {
+        const ref = numbers.endnotes.get(item.endnoteId)?.referenceText;
+        if (ref !== undefined && ref !== item.content) return { ...item, content: ref };
+      }
+      return item;
     });
-
-    const mapFrames = (frames: FrameData[]): FrameData[] =>
-      frames.map((f) => {
-        if (Array.isArray(f.children)) return { ...f, children: mapFrames(f.children) };
-        if (f.children?.type === "text-frame" && f.children.content !== undefined) {
-          const mc = mapContent(f.children.content)!;
-          return mc === f.children.content ? f : { ...f, children: { ...f.children, content: mc } };
-        }
-        if (f.children?.type === "table" && f.children.children) {
-          return {
-            ...f,
-            children: {
-              ...f.children,
-              children: f.children.children.map((row) => ({
-                ...row,
-                ...(row.children !== undefined && {
-                  children: row.children.map((cell) => ({
-                    ...cell,
-                    ...(cell.children !== undefined && { children: mapFrames(cell.children) }),
-                  })),
-                }),
-              })),
-            },
-          };
-        }
-        return f;
-      });
-
-    const nextPages = doc.pages?.map((p) =>
-      p.children ? { ...p, children: mapFrames(p.children) } : p,
-    );
-
-    return {
-      ...doc,
-      ...(nextStories !== undefined && { stories: nextStories }),
-      ...(nextPages !== undefined && { pages: nextPages }),
-    };
   }
 
   /**
@@ -7353,52 +7332,15 @@ export class EditManager {
       const fns = doc.footnotes ?? [];
       if (fns.length === 0) return null;
 
-      const swapContent = (c: string | (string | TextInlineData)[] | undefined) => {
-        if (!Array.isArray(c)) return c;
-        return c.map((item) => {
-          if (typeof item === "string" || item.footnoteId === undefined) return item;
-          const { footnoteId, ...rest } = item;
-          return { ...rest, endnoteId: footnoteId };
-        });
-      };
-
-      const nextStories = doc.stories?.map((s) =>
-        s.content !== undefined ? { ...s, content: swapContent(s.content)! } : s,
-      );
-      const swapFrames = (frames: FrameData[]): FrameData[] =>
-        frames.map((f) => {
-          if (Array.isArray(f.children)) return { ...f, children: swapFrames(f.children) };
-          if (f.children?.type === "text-frame" && f.children.content !== undefined) {
-            return { ...f, children: { ...f.children, content: swapContent(f.children.content)! } };
-          }
-          if (f.children?.type === "table" && f.children.children) {
-            return {
-              ...f,
-              children: {
-                ...f.children,
-                children: f.children.children.map((row) => ({
-                  ...row,
-                  ...(row.children !== undefined && {
-                    children: row.children.map((cell) => ({
-                      ...cell,
-                      ...(cell.children !== undefined && { children: swapFrames(cell.children) }),
-                    })),
-                  }),
-                })),
-              },
-            };
-          }
-          return f;
-        });
-      const nextPages = doc.pages?.map((p) =>
-        p.children ? { ...p, children: swapFrames(p.children) } : p,
-      );
+      const swappedContent = this._mapInlineItemsInDocument(doc, (item) => {
+        if (typeof item === "string" || item.footnoteId === undefined) return item;
+        const { footnoteId: _omittedFootnoteId, ...rest } = item;
+        return { ...rest, endnoteId: _omittedFootnoteId };
+      });
 
       const nextDoc: DocumentData = {
-        ...doc,
+        ...swappedContent,
         endnotes: [...(doc.endnotes ?? []), ...fns],
-        ...(nextStories !== undefined && { stories: nextStories }),
-        ...(nextPages !== undefined && { pages: nextPages }),
       };
       delete nextDoc.footnotes;
       return syncEndnoteStories(this._renumberAllNoteTokens(nextDoc));
@@ -7413,52 +7355,13 @@ export class EditManager {
       const ens = doc.endnotes ?? [];
       if (ens.length === 0) return null;
 
-      const swapContent = (c: string | (string | TextInlineData)[] | undefined) => {
-        if (!Array.isArray(c)) return c;
-        return c.map((item) => {
-          if (typeof item === "string" || item.endnoteId === undefined) return item;
-          const { endnoteId, ...rest } = item;
-          return { ...rest, footnoteId: endnoteId };
-        });
-      };
-
-      const nextStories = doc.stories?.map((s) =>
-        s.content !== undefined ? { ...s, content: swapContent(s.content)! } : s,
-      );
-      const swapFrames = (frames: FrameData[]): FrameData[] =>
-        frames.map((f) => {
-          if (Array.isArray(f.children)) return { ...f, children: swapFrames(f.children) };
-          if (f.children?.type === "text-frame" && f.children.content !== undefined) {
-            return { ...f, children: { ...f.children, content: swapContent(f.children.content)! } };
-          }
-          if (f.children?.type === "table" && f.children.children) {
-            return {
-              ...f,
-              children: {
-                ...f.children,
-                children: f.children.children.map((row) => ({
-                  ...row,
-                  ...(row.children !== undefined && {
-                    children: row.children.map((cell) => ({
-                      ...cell,
-                      ...(cell.children !== undefined && { children: swapFrames(cell.children) }),
-                    })),
-                  }),
-                })),
-              },
-            };
-          }
-          return f;
-        });
-      const nextPages = doc.pages?.map((p) =>
-        p.children ? { ...p, children: swapFrames(p.children) } : p,
-      );
-
       const nextDoc: DocumentData = {
-        ...doc,
+        ...this._mapInlineItemsInDocument(doc, (item) => {
+          if (typeof item === "string" || item.endnoteId === undefined) return item;
+          const { endnoteId: _omittedEndnoteId, ...rest } = item;
+          return { ...rest, footnoteId: _omittedEndnoteId };
+        }),
         footnotes: [...(doc.footnotes ?? []), ...ens],
-        ...(nextStories !== undefined && { stories: nextStories }),
-        ...(nextPages !== undefined && { pages: nextPages }),
       };
       delete nextDoc.endnotes;
       return syncEndnoteStories(this._renumberAllNoteTokens(nextDoc));

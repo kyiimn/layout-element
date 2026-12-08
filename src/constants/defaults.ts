@@ -405,5 +405,10 @@ export const Z_INDEX_MASTER_OVERLAY_MAX = 90999;
 /** 0폭 인라인 마커(색인 마커, 텍스트 앵커) 센티넬 문자 */
 export const INLINE_MARKER_SENTINEL = '\uFFFC';
 
+/** InDesign 각주 참조 상·하첨자 크기 비율 — 본문 크기의 58.3% */
+export const NOTE_REFERENCE_SIZE_RATIO = 0.583;
+/** InDesign 각주 참조 상·하첨자 베이스라인 오프셋 비율 — 본문 크기의 33.3% */
+export const NOTE_REFERENCE_BASELINE_RATIO = 0.333;
+
 
 

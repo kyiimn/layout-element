@@ -1,4 +1,5 @@
-import type { NamedStyleDefinition, ParagraphBlockStyle, TextInlineStyle, TextInlineData, TextStyle, TextVariableKind } from "@/types";
+import type { AtomicInlineTokenFields, NamedStyleDefinition, ParagraphBlockStyle, TextInlineStyle, TextInlineData, TextStyle, TextVariableKind } from "@/types";
+import { hasAtomicTokenFields, hasLongDocTokenFields } from "@/types";
 import {
   cleanParagraphBlockStyle,
   normalizeParagraphBlocks,
@@ -35,24 +36,21 @@ export type RunEntry = {
 
 export type RunMap = RunEntry[];
 
-type AtomicTokenFields = Pick<
-  RunEntry,
-  "variable" | "footnoteId" | "endnoteId" | "crossReferenceId" | "indexMarkerIds" | "textAnchorId"
->;
+type AtomicTokenFields = AtomicInlineTokenFields;
+
+/**
+ * 런 또는 인라인 아이템이 긴 문서 토큰(각주·미주·상호 참조·색인 마커·텍스트 앵커)인지 판정한다.
+ * 동적 변수(`variable`)는 포함하지 않는다 — 판정 단일 소스 (플랜 WU-0.2).
+ */
+export function isLongDocTokenRun(entry: AtomicTokenFields | undefined): boolean {
+  return hasLongDocTokenFields(entry);
+}
 
 /**
  * 런 또는 인라인 아이템이 인접 런과 병합할 수 없는 원자 토큰인지 판정한다.
  */
 export function isAtomicTokenRun(entry: AtomicTokenFields | undefined): boolean {
-  if (!entry) return false;
-  return (
-    entry.variable !== undefined ||
-    entry.footnoteId !== undefined ||
-    entry.endnoteId !== undefined ||
-    entry.crossReferenceId !== undefined ||
-    (entry.indexMarkerIds !== undefined && entry.indexMarkerIds.length > 0) ||
-    entry.textAnchorId !== undefined
-  );
+  return hasAtomicTokenFields(entry);
 }
 
 function pickAtomicTokenFields(entry: AtomicTokenFields): AtomicTokenFields {

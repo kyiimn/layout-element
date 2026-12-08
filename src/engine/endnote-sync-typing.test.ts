@@ -1,0 +1,179 @@
+import { describe, expect, it } from "vitest";
+import type { DocumentData, NoteItemData, StoryData } from "@/types";
+import { applyEndnoteStoryTextToRegistry, syncEndnoteStories } from "./endnote-sync";
+
+const bodyContent = (): (string | { content: string; endnoteId?: string })[] => [
+  { content: "1", endnoteId: "en-1" },
+  " 본문",
+  "\n",
+  { content: "2", endnoteId: "en-2" },
+  " 본문",
+];
+
+const docWithEndnotes = (endnotes: NoteItemData[], stories?: StoryData[]): DocumentData => ({
+  id: "doc-en-sync",
+  width: 100,
+  height: 100,
+  columns: 1,
+  gap: 0,
+  paragraphStyle: { lineGap: 1.25 },
+  textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+  endnotes,
+  pages: [
+    {
+      id: "p1",
+      pageNumber: 1,
+      width: 100,
+      height: 100,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: {},
+      textStyle: {},
+      children: [
+        {
+          type: "frame",
+          id: "f1",
+          position: "absolute",
+          left: 10,
+          top: 10,
+          width: 80,
+          height: 40,
+          children: { type: "text-frame", id: "tf1", content: bodyContent() },
+        },
+      ],
+    },
+  ],
+  ...(stories !== undefined && { stories }),
+});
+
+const plainOfStory = (story: StoryData | undefined): string =>
+  typeof story?.content === "string"
+    ? story.content
+    : (story?.content ?? [])
+        .map((c) => (typeof c === "string" ? c : c.content))
+        .join("");
+
+const endnoteStoryOf = (doc: DocumentData): StoryData | undefined =>
+  doc.stories?.find((s) => s.role === "endnote");
+
+describe("endnote story typing persistence (WU-NOTE-3 회귀)", () => {
+  it("inserting another endnote does not erase typed endnote body text", () => {
+    const doc = docWithEndnotes(
+      [
+        { id: "en-1", content: "" },
+        { id: "en-2", content: "" },
+      ],
+      [
+        {
+          id: "story-endnotes",
+          role: "endnote",
+          textFrameIds: ["tf-en"],
+          content: "미주\n1\t미주 1 본문 — 타이핑됨\n2\t",
+        },
+      ],
+    );
+    const synced = syncEndnoteStories(doc);
+    const story = endnoteStoryOf(synced);
+    expect(story).toBeDefined();
+    expect(plainOfStory(story)).toContain("타이핑됨");
+  });
+
+  it("mirrors typed story text into the registry (writeback contract)", () => {
+    const doc = docWithEndnotes([
+      { id: "en-1", content: "" },
+      { id: "en-2", content: ["기존"] },
+    ]);
+    const story: StoryData = {
+      id: "story-endnotes",
+      role: "endnote",
+      textFrameIds: ["tf-en"],
+      content: ["미주\n", "1\t", "첫 미주 타이핑", "\n", "2\t", "기존", " 타이핑 연장"],
+    };
+    const changed = applyEndnoteStoryTextToRegistry(doc, story);
+    expect(changed).toBe(true);
+    expect(doc.endnotes?.[0]?.content).toBe("첫 미주 타이핑");
+    const second = doc.endnotes?.[1]?.content;
+    const secondPlain = typeof second === "string"
+      ? second
+      : (second ?? []).map((c) => (typeof c === "string" ? c : c.content)).join("");
+    expect(secondPlain).toBe("기존 타이핑 연장");
+  });
+
+  it("re-sync with no user edits keeps the story unchanged (no churn)", () => {
+    const doc = docWithEndnotes([
+      { id: "en-1", content: "첫 미주" },
+      { id: "en-2", content: "둘째 미주" },
+    ]);
+    const first = syncEndnoteStories(doc);
+    const story = endnoteStoryOf(first);
+    expect(story).toBeDefined();
+    const resynced = syncEndnoteStories(first);
+    expect(resynced).toBe(first);
+    expect(resynced.stories?.find((s) => s.role === "endnote")).toBe(story);
+  });
+
+  it("deleting a note body block empties only that note's registry content", () => {
+    const doc = docWithEndnotes([
+      { id: "en-1", content: "첫 미주" },
+      { id: "en-2", content: "둘째 미주" },
+    ]);
+    const story: StoryData = {
+      id: "story-endnotes",
+      role: "endnote",
+      textFrameIds: ["tf-en"],
+      content: ["미주\n", "1\t", "\n", "2\t", "둘째 미주"],
+    };
+    applyEndnoteStoryTextToRegistry(doc, story);
+    expect(doc.endnotes?.[0]?.content).toBe("");
+    expect(doc.endnotes?.[1]?.content).toBe("둘째 미주");
+
+    const synced = syncEndnoteStories(doc);
+    const plain = plainOfStory(endnoteStoryOf(synced));
+    expect(plain).toContain("둘째 미주");
+    expect(plain).not.toContain("첫 미주");
+  });
+
+  it("preserves multi-paragraph note bodies across resync", () => {
+    const doc = docWithEndnotes([
+      { id: "en-1", content: "첫 줄\n둘째 줄" },
+      { id: "en-2", content: "미주 2" },
+    ]);
+    const resynced = syncEndnoteStories(doc);
+    const plain = plainOfStory(endnoteStoryOf(resynced));
+    expect(plain).toContain("첫 줄\n둘째 줄");
+    expect(plain).toContain("미주 2");
+  });
+
+  it("keeps story-scoped endnote stories separated per story", () => {
+    const doc = docWithEndnotes([
+      { id: "en-1", content: "" },
+      { id: "en-2", content: "" },
+    ]);
+    const withScope: DocumentData = {
+      ...doc,
+      endnoteOptions: {
+        title: "미주",
+        numberingStyle: "arabic",
+        startAt: 1,
+        restartEvery: "continuous",
+        referencePosition: "superscript",
+        separator: "\t",
+        scope: "story",
+      },
+    };
+    // sync가 스코프별 스토리 id(본문 프레임 귀속)를 배정한 뒤에야 미러 대상 id가 확정된다
+    const first = syncEndnoteStories(withScope);
+    const scopedStory = first.stories?.find((s) => s.role === "endnote");
+    expect(scopedStory).toBeDefined();
+    expect(scopedStory?.id).not.toBe("story-endnotes");
+
+    const cloned: DocumentData = JSON.parse(JSON.stringify(first));
+    const clonedStory = cloned.stories?.find((s) => s.role === "endnote");
+    if (clonedStory === undefined) throw new Error("endnote story missing");
+    clonedStory.content = ["미주\n", "1\t", "s1 미주 본문 타이핑"];
+    const changed = applyEndnoteStoryTextToRegistry(cloned, clonedStory);
+    expect(changed).toBe(true);
+    expect(cloned.endnotes?.[0]?.content).toBe("s1 미주 본문 타이핑");
+    expect(cloned.endnotes?.[1]?.content).toBe("");
+  });
+});

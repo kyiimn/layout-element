@@ -8,7 +8,7 @@
  */
 
 import type { DocumentData, FrameData, FramePosition, LockupData, LockupValidationResult, PageData } from "@/types";
-import { normalizeDocumentData } from "@/types";
+import { normalizeDocumentData } from "./document-normalize";
 import { Z_INDEX_MAX_LAYOUT } from "@/constants";
 import { collectFrameLocations, hasLockupDescendant, readFrameId, readParentChildOrder, reorderChildrenByOrder, rewritePages, type FrameLocation } from "@/types/layout/lockup-data";
 import { isComparableSibling } from "./z-order";

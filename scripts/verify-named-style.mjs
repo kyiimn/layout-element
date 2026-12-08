@@ -33,7 +33,7 @@ const {
 const { PageEngine } = await import('../src/engine/page-engine.ts');
 const { DocumentEngine } = await import('../src/engine/document-engine.ts');
 const { resolveNamedStyle } = await import('../src/engine/style-resolver.ts');
-const { normalizeDocumentData } = await import('../src/types/layout/document.type.ts');
+const { normalizeDocumentData } = await import('../src/engine/document-normalize.ts');
 
 const fontLoader = FontLoaderEngineImpl.create();
 await fontLoader.init([{ family: 'Myoungjo', base64Data: ttfBase64 }]);

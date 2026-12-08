@@ -61,6 +61,7 @@ describe("footnote-layout", () => {
     expect(res.bodyLineCount).toBe(1);
     expect(res.blocks).toHaveLength(0);
     expect(res.occupiedHeightMm).toBe(0);
+    expect(res.bodyMaxBottomMm).toBe(10);
   });
 
   it("splits footnotes across columns when allowSplitFootnotes is true and uses continuationRuleAbove", () => {
@@ -275,5 +276,25 @@ describe("footnote-layout", () => {
       const renderedChars = (textItem.chars ?? []).map((c) => c.char).join("");
       expect(renderedChars).toContain("각주 설명 텍스트");
     }
+  });
+
+  it("emits per-column push limits when the spanning trim oscillates", () => {
+    const bodyLines0: BodyLineMetrics[] = [
+      { lineIndex: 0, bottomMm: 10, footnoteIds: [] },
+      { lineIndex: 1, bottomMm: 25, footnoteIds: ["fn-1"] },
+    ];
+    const bodyLines1: BodyLineMetrics[] = [
+      { lineIndex: 0, bottomMm: 10, footnoteIds: [] },
+      { lineIndex: 1, bottomMm: 25, footnoteIds: ["fn-2"] },
+    ];
+    const res = solveSpanningFootnotes({
+      columnHeightMm: 30,
+      columnsBodyLines: [bodyLines0, bodyLines1],
+      options: { ...DEFAULT_FOOTNOTE_OPTIONS, allowSplitFootnotes: false },
+      measureFootnote: (id) => makeMeasured(id, [2]),
+    });
+    expect(res.pushedBodyLimitsMm).toEqual([10, 10]);
+    expect(res.footnoteResult.blocks).toHaveLength(0);
+    expect(res.footnoteResult.bodyMaxBottomMm).toBe(10);
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeDocumentData, type DocumentData, type PageData } from '@/types';
+import { type DocumentData, type PageData } from '@/types';
+import { normalizeDocumentData } from './document-normalize';
 import { DocumentEngine } from './document-engine';
 import { PageEngine } from './page-engine';
 import { FontLoaderEngineImpl } from './font-loader-engine';

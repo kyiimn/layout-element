@@ -17,7 +17,7 @@ import { spawn } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
-import { normalizeDocumentData } from '../src/types/layout/document.type.ts';
+import { normalizeDocumentData } from '../src/engine/document-normalize.ts';
 
 // ── M-3-1 단위 검증 (Node, 브라우저 불필요) ────────────────────────────────
 // normalizeDocumentData의 페이지 bleed 정규화가 omit-when-zero를 보장하는지

@@ -5,8 +5,10 @@ import {
   type BodyLineMetrics,
   type FootnoteAreaResult,
   type FootnoteCarryOver,
+  type MeasuredFootnote,
 } from "./footnote-layout";
 import type { ResolvedNoteNumber } from "./note-numbering";
+import { substituteNoteReferences } from "./note-numbering";
 import {
   DEFAULT_ENDNOTE_OPTIONS,
   type EndnoteOptions,
@@ -17,9 +19,15 @@ import {
 export type TextFrameFootnoteContext = {
   footnotesById: ReadonlyMap<string, NoteItemData>;
   noteNumbers: ReadonlyMap<string, ResolvedNoteNumber>;
+  endnoteNumbers?: ReadonlyMap<string, ResolvedNoteNumber>;
   options: FootnoteOptions;
   endnoteOptions?: EndnoteOptions;
   carryOverIn?: FootnoteCarryOver;
+  /**
+   * 같은 스토리 체인의 직전 프레임 엔진. StoryEngine이 체인 순서로 배치하므로
+   * 이 프레임 배치 시점에는 직전 프레임의 각주 결과(분할 이월분)가 확정되어 있다.
+   */
+  carryFrom?: TextFrameEngine;
 };
 
 /**
@@ -67,6 +75,8 @@ import {
   BLOCK_PARAGRAPH_STYLE_FIELDS,
   RIGHT_INDENT_TAB_CHAR,
   INLINE_MARKER_SENTINEL,
+  NOTE_REFERENCE_SIZE_RATIO,
+  NOTE_REFERENCE_BASELINE_RATIO,
   DEFAULT_LIST_INDENT_MM,
   DEFAULT_LIST_GAP_MM,
   DEFAULT_LIST_MARKER_ALIGN,
@@ -82,6 +92,7 @@ import { computeLineHeightMm, resolveLineGap } from "./line-height";
 import { resolveContentVariables, canonicalizeVariablePlaceholder } from "./master-resolver";
 import { valueEqual } from "@/utils/value-equal";
 import {
+  hasAtomicTokenFields,
   InheritStyle,
   NamedStyleDefinition,
   PageVariableContext,
@@ -312,6 +323,8 @@ export class TextFrameEngine {
   private _hasVariableRects: boolean = false;
   private _footnoteContext: TextFrameFootnoteContext | undefined;
   private _footnoteAreaResults: FootnoteAreaResult[] = [];
+  /** 각 컬럼의 본문 높이 한계(mm). null이면 제한 없음(기존 동작). 각주 영역이 본문 하단을 점유할 때 배치 패스에 반영된다. */
+  private _columnBodyHeightMm: number[] | null = null;
 
   private _textStyle: TextStyle = {};
   private _paragraphStyle: ParagraphStyle = {};
@@ -1965,6 +1978,46 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     );
   }
 
+  /**
+   * 컬럼의 본문 높이(mm). 각주 영역이 본문 하단을 점유하면 컬럼별 높이 제한을
+   * 반환하고, 미설정 시 프레임 높이를 그대로 반환한다 (기존 동작 byte-identical).
+   */
+  private _bodyColumnHeightMm(columnIndex: number): number {
+    const limit = this._columnBodyHeightMm?.[columnIndex];
+    if (limit !== undefined) return Math.max(0, limit);
+    return this._inheritStyle?.parentHeight ?? 0;
+  }
+
+  /**
+   * 배치 패스·라인 경계 walk이 공유하는 컬럼 배치 가능 높이.
+   * `_layoutColumnsPass`의 라인 생성(`_createLineWithParts`)과
+   * `_cursorLineWalk`의 isoverflow 판정이 이 단일 산식을 소비한다.
+   * 제한이 0(각주 영역이 컬럼 전체 점유)이면 어떤 라인도 배치할 수 없다.
+   */
+  private _effectiveColumnHeightMm(columnIndex: number): number {
+    const limit = this._columnBodyHeightMm?.[columnIndex];
+    if (limit !== undefined) {
+      const h = Math.max(0, limit);
+      return h > 0 ? h + (this._lineHeight - this.fontSize) : Number.NEGATIVE_INFINITY;
+    }
+    const parentHeight = this._inheritStyle?.parentHeight ?? 0;
+    return parentHeight > 0 ? parentHeight + (this._lineHeight - this.fontSize) : Number.POSITIVE_INFINITY;
+  }
+
+  /**
+   * 수직 정렬 계산의 컬럼 진입점 — 각주 높이 제한 컬럼에서는 본문 한계를
+   * 기준으로 alignOffset/lineExtraGap을 산출한다 (기존 경로 byte-identical).
+   */
+  private _columnVerticalLayoutMmAt(
+    column: TextLineData[],
+    columnIndex: number,
+    baseFontSizeMm: number,
+  ): { alignOffsetMm: number; lineExtraGapMm: number } {
+    const effHeight = this._effectiveColumnHeightMm(columnIndex);
+    const layoutHeight = effHeight === Number.NEGATIVE_INFINITY ? 0 : effHeight;
+    return this._computeColumnVerticalLayoutMm(column, layoutHeight, baseFontSizeMm, this._bodyColumnHeightMm(columnIndex));
+  }
+
   private _createLineWithParts(
     columnIndex: number,
     isFirstInColumn: boolean,
@@ -1997,8 +2050,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
     const { cover, textWrapParts } = this._detectTextWrapWithCache(lineRectMm);
 
-    const parentHeight = this._inheritStyle?.parentHeight ?? 0;
-    const effectiveColumnHeight = parentHeight + (this._lineHeight - this.fontSize);
+    const effectiveColumnHeight = this._effectiveColumnHeightMm(columnIndex);
     const isOverflow = cumulativeTopMm + spaceBeforeMm + lineHeightMm > effectiveColumnHeight + 1e-6;
 
     if (cover) {
@@ -2237,13 +2289,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       const crossReferenceId = typeof c === "string" ? undefined : c.crossReferenceId;
       const indexMarkerIds = typeof c === "string" ? undefined : c.indexMarkerIds;
       const textAnchorId = typeof c === "string" ? undefined : c.textAnchorId;
-      const isAtomic =
-        variable !== undefined ||
-        footnoteId !== undefined ||
-        endnoteId !== undefined ||
-        crossReferenceId !== undefined ||
-        (indexMarkerIds !== undefined && indexMarkerIds.length > 0) ||
-        textAnchorId !== undefined;
+      const tokenFields = typeof c === "string" ? undefined : c;
+      const isAtomic = hasAtomicTokenFields(tokenFields);
       const content = typeof c === "string" ? c : c.content;
       if (isAtomic) curRun = null;
       let style = resolveRunCharacterStyle(characterStyleName, rawStyle, styles, blockTextPatch);
@@ -2264,8 +2311,9 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           const baseFs = style?.fontSize ?? this.effectiveTextStyle.fontSize ?? DEFAULT_FONT_SIZE;
           style = {
             ...(style ?? {}),
-            fontSize: baseFs * 0.583,
-            baselineShift: pos === "superscript" ? baseFs * 0.333 : -(baseFs * 0.16),
+            fontSize: baseFs * NOTE_REFERENCE_SIZE_RATIO,
+            baselineShift:
+              pos === "superscript" ? baseFs * NOTE_REFERENCE_BASELINE_RATIO : -(baseFs * NOTE_REFERENCE_BASELINE_RATIO),
           };
         }
       }
@@ -2281,14 +2329,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           continue;
         }
         const prev = curLine[curLine.length - 1];
-        const prevIsAtomic =
-          prev !== undefined &&
-          (prev.variable !== undefined ||
-            prev.footnoteId !== undefined ||
-            prev.endnoteId !== undefined ||
-            prev.crossReferenceId !== undefined ||
-            (prev.indexMarkerIds !== undefined && prev.indexMarkerIds.length > 0) ||
-            prev.textAnchorId !== undefined);
+        const prevIsAtomic = hasAtomicTokenFields(prev);
         const canMerge =
           !isAtomic &&
           !prevIsAtomic &&
@@ -2391,11 +2432,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     this._overlayRectsMm = null;
     this._parseContents();
 
-    const columnHeightMm = this._inheritStyle?.parentHeight ?? 0;
     const baseFontSizeMm = this.fontSize;
-    const effectiveColumnHeightMm = columnHeightMm > 0
-      ? columnHeightMm + (this._lineHeight - baseFontSizeMm)
-      : 0;
 
     this._layoutColumnsPass(new Array(this.columnCount).fill(0));
 
@@ -2405,8 +2442,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     if (verticalAlign === 'center' || verticalAlign === 'bottom' || verticalAlign === 'justify') {
       let prevLineExtraGaps: number[] = new Array(this.columnCount).fill(0);
       for (let iter = 0; iter < 3; iter++) {
-        const layouts = this._columnContents.map(column =>
-          this._computeColumnVerticalLayoutMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm),
+        const layouts = this._columnContents.map((column, colIdx) =>
+          this._columnVerticalLayoutMmAt(column, colIdx, baseFontSizeMm),
         );
         const alignOffsetsMm = layouts.map(l => l.alignOffsetMm);
         const lineExtraGapsMm = layouts.map(l => l.lineExtraGapMm);
@@ -2603,6 +2640,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       tailClampFrom: this._tailClampFrom,
       overlayKeys: this._data.overlayEngines.map((el) => this._overlayHashKey(el, pAbsLeft, pAbsTop)),
       ownRotationKey: this._ownRotationKey(),
+      bodyHeightLimits: this._columnBodyHeightMm,
       // 부모 프레임 모서리 둥글기/타원 — 비어있지 않을 때만 전달 (기존 해시와 바이트 동일).
       ...(cornerKey && { cornerRadiusKey: cornerKey }),
       ...(shapeKey && { shapeKey }),
@@ -4579,6 +4617,9 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       ...(this._getListSeedHashKey() !== undefined ? ["lseed:" + this._getListSeedHashKey()] : [] as string[]),
       ...(this._paragraphBlockHashSegs() ?? [] as string[]),
       ...(this._contentFrom > 0 ? ["tf:" + this._contentFrom] : [] as string[]),
+      ...((this._columnBodyHeightMm?.length ?? 0) > 0
+        ? ["fbl:" + this._columnBodyHeightMm!.map((v) => Math.round(v * 1e6) / 1e6).join(",")]
+        : [] as string[]),
       // 경계 교정 clamp는 키에 넣지 않는다 — clamp는 소모되는 일회성 입력이고,
       // 그 결과는 committed 상태다. pending clamp는 캐시 조회를 우회해
       // (`_layoutTextIntoColumns`의 pendingClamp 분기) 반드시 적용된다.
@@ -4625,19 +4666,82 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     return this._footnoteAreaResults;
   }
 
+  get footnoteCarryOut(): FootnoteCarryOver | undefined {
+    return this._footnoteAreaResults[this._footnoteAreaResults.length - 1]?.carryOverOut;
+  }
+
+  private _footnoteContextEquals(
+    a: TextFrameFootnoteContext | undefined,
+    b: TextFrameFootnoteContext | undefined,
+  ): boolean {
+    if (a === b) return true;
+    if (a === undefined || b === undefined) return false;
+    if (a.options !== b.options || a.endnoteOptions !== b.endnoteOptions || a.carryFrom !== b.carryFrom) {
+      return false;
+    }
+    if (a.footnotesById.size !== b.footnotesById.size || a.noteNumbers.size !== b.noteNumbers.size) {
+      return false;
+    }
+    for (const [id, note] of a.footnotesById) {
+      if (b.footnotesById.get(id) !== note) return false;
+    }
+    for (const [id, num] of a.noteNumbers) {
+      const other = b.noteNumbers.get(id);
+      if (other === undefined || other.referenceText !== num.referenceText || other.noteText !== num.noteText) {
+        return false;
+      }
+    }
+    const aEn = a.endnoteNumbers;
+    const bEn = b.endnoteNumbers;
+    if ((aEn?.size ?? 0) !== (bEn?.size ?? 0)) return false;
+    for (const [id, num] of aEn ?? []) {
+      const other = bEn?.get(id);
+      if (other === undefined || other.referenceText !== num.referenceText || other.noteText !== num.noteText) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   public setFootnoteContext(ctx: TextFrameFootnoteContext | undefined): void {
+    if (this._footnoteContextEquals(this._footnoteContext, ctx)) return;
     this._footnoteContext = ctx;
     this._parsedContentsCache = null;
     this._layoutCache = null;
+    this._prefixCache = null;
+    this._plainTextCache = null;
+    this._styleRuns = null;
+    this._blockRanges = null;
+    this._columnBodyHeightMm = null;
+    if (ctx === undefined) {
+      this._textContent = this._rawTextContent;
+    } else {
+      const viewed = this._applyFootnoteReferenceView(this._rawTextContent);
+      if (viewed !== undefined) this._textContent = viewed;
+    }
+    this._dirty = true;
   }
 
-  private _solveFootnotesForColumns(): void {
+  /**
+   * 각주·미주 참조 토큰 런의 표시 문자열을 `noteNumbers`의 참조 문자열로 재조정한
+   * 레이아웃 뷰를 반환한다. 저장값이 이미 최신이면 입력 참조를 그대로 반환한다
+   * (무변경 — run 맵·평문 오프셋과의 정합 유지).
+   */
+  private _applyFootnoteReferenceView(content: string | (string | TextInlineData)[]): string | (string | TextInlineData)[] {
     const ctx = this._footnoteContext;
-    if (!ctx) {
-      this._footnoteAreaResults = [];
-      return;
-    }
+    if (ctx === undefined) return content;
+    if (!Array.isArray(content)) return content;
+    const hasNoteTokens = content.some(
+      (item) => typeof item !== "string" && (item.footnoteId !== undefined || item.endnoteId !== undefined),
+    );
+    if (!hasNoteTokens) return content;
+    return substituteNoteReferences(content, {
+      footnotes: ctx.noteNumbers,
+      endnotes: ctx.endnoteNumbers ?? new Map<string, ResolvedNoteNumber>(),
+    });
+  }
 
+  private _collectBodyLineMetrics(): { colsMetrics: BodyLineMetrics[][]; anyFootnote: boolean } {
     const startPos = this._contentFrom > 0 ? this._plainOffsetToContentsPos(this._contentFrom) : null;
     let blockIdx = startPos?.blockIdx ?? 0;
     let runIdx = startPos?.runIdx ?? 0;
@@ -4666,23 +4770,24 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     };
 
     const baseLineH = this._lineHeight;
+    const baseLineGapMm = this._lineHeight - this.fontSize;
     const colsMetrics: BodyLineMetrics[][] = [];
-    let anyFootnote = ctx.carryOverIn !== undefined;
+    let anyFootnote = false;
 
     for (let c = 0; c < this._columnContents.length; c++) {
       const col = this._columnContents[c] ?? [];
       const colMetrics: BodyLineMetrics[] = [];
       let cumY = 0;
       for (let li = 0; li < col.length; li++) {
-        const line = col[li]!;
-        const lh = line.lineHeight ?? baseLineH;
-        const sb = line.spaceBefore ?? 0;
-        const sa = line.spaceAfter ?? 0;
-        const bottomMm = cumY + sb + lh + sa;
-        cumY = bottomMm;
+        const line = col[li];
+        const lh = line?.lineHeight ?? baseLineH;
+        const sb = line?.spaceBefore ?? 0;
+        const sa = lineSpaceAfterMm(line);
+        const passBottomMm = cumY + sb + lh - baseLineGapMm;
+        cumY = cumY + sb + lh + sa;
 
         const fids: string[] = [];
-        for (const part of line.parts) {
+        for (const part of line?.parts ?? []) {
           for (let j = 0; j < part.content.length; j++) {
             const fid = nextFootnoteId();
             if (fid !== undefined && !fids.includes(fid)) {
@@ -4691,110 +4796,189 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
             }
           }
         }
-        colMetrics.push({ lineIndex: li, bottomMm, footnoteIds: fids });
+        colMetrics.push({ lineIndex: li, bottomMm: passBottomMm, footnoteIds: fids });
       }
       colsMetrics.push(colMetrics);
     }
 
-    if (!anyFootnote) {
+    return { colsMetrics, anyFootnote };
+  }
+
+  /**
+   * 각주 영역 제한(컬럼 하단 점유 높이)을 배치 패스 컬럼 높이에 반영해
+   * 밀린 본문이 다음 컬럼·다음 체인 프레임으로 자연히 흐르도록 수렴시킨다.
+   * 출력 잘라내기(slice)가 아니라 배치 입력(컬럼별 본문 높이 한계)을 반복
+   * 갱신하는 단일 소스이며, `_footnoteAreaResults[k].bodyMaxBottomMm`이
+   * 다음 패스의 컬럼 높이 한계로 사용된다.
+   */
+  private _solveFootnotesForColumns(): void {
+    const ctx = this._footnoteContext;
+    if (!ctx) {
       this._footnoteAreaResults = [];
       return;
     }
 
     const colHeightMm = Math.max(0, this._inheritStyle?.parentHeight ?? 0);
-    const frameWidthMm = this.inheritStyle.parentWidth;
-    const colWidths = this._columnWidths;
+    const measuring = this._isMeasuringContentHeight;
+    const isStoryEnd = measuring ? true : !this._isThreadtextFrame || this._threadTail;
+    const anchorToBody = measuring || (isStoryEnd && ctx.options.placeEndOfStoryAtBottom === true);
 
-    const fnStyleName = ctx.options.footnoteParagraphStyleName;
-    const namedFnStyle = fnStyleName
-      ? this._namedStyles?.find((s) => s.name === fnStyleName)
-      : undefined;
-    const fnInheritText: TextStyle = {
-      ...this.effectiveTextStyle,
-      fontSize: Math.max(2.5, (this.effectiveTextStyle.fontSize ?? DEFAULT_FONT_SIZE) * 0.8),
-      ...(namedFnStyle?.textStyle ?? {}),
-    };
-    const fnInheritPara: ParagraphStyle = {
-      ...this.effectiveParagraphStyle,
-      ...(namedFnStyle?.paragraphStyle ?? {}),
-    };
-
-    const makeMeasurer = (widthMm: number, absLeftMm: number) => (footnoteId: string, fromLineIdx?: number) => {
-      const note = ctx.footnotesById.get(footnoteId) ?? { id: footnoteId, content: "" };
-      const numText = ctx.noteNumbers.get(footnoteId)?.noteText ?? "1";
-      const baseParams = {
-        note,
-        noteNumberText: numText,
-        options: ctx.options,
-        widthMm,
-        maxHeightMm: colHeightMm,
-        ...(fromLineIdx !== undefined && { fromLineIdx }),
-        inheritTextStyle: fnInheritText,
-        inheritParagraphStyle: fnInheritPara,
-        resources: this._resources,
-        ...(this._namedStyles !== undefined && { styles: this._namedStyles }),
-        overlayEngines: this._data.overlayEngines,
-        parentFrame: this._data.parentFrame,
-        absLeftMm,
-      };
-      const first = measureFootnoteWithEngine({
-        ...baseParams,
-        absTopMm: this._data.parentAbsRect.absTop,
-      });
+    const measure = new Map<string, MeasuredFootnote>();
+    const makeMeasurer = (widthMm: number, absLeftMm: number) => (
+      footnoteId: string,
+      fromLineIdx?: number,
+    ): MeasuredFootnote => {
+      const key = `${footnoteId}@${fromLineIdx ?? 0}@${Math.round(widthMm * 1000)}`;
+      const cached = measure.get(key);
+      if (cached !== undefined) return cached;
+      const first = this._measureFootnoteAt(widthMm, colHeightMm, absLeftMm, ctx, footnoteId, fromLineIdx);
       if ((this._data.overlayEngines?.length ?? 0) === 0 || first.totalHeightMm <= 0) {
+        measure.set(key, first);
         return first;
       }
       const bandAbsTop = this._data.parentAbsRect.absTop + Math.max(0, colHeightMm - first.totalHeightMm);
-      return measureFootnoteWithEngine({
-        ...baseParams,
-        absTopMm: bandAbsTop,
-      });
+      const refined = this._measureFootnoteAt(widthMm, colHeightMm, absLeftMm, ctx, footnoteId, fromLineIdx, bandAbsTop);
+      measure.set(key, refined);
+      return refined;
     };
 
-    if (ctx.options.spanFootnotesAcrossColumns && this._columnContents.length > 1) {
-      const spanned = solveSpanningFootnotes({
-        columnHeightMm: colHeightMm,
-        columnsBodyLines: colsMetrics,
-        ...(ctx.carryOverIn !== undefined && { carryOverNote: ctx.carryOverIn }),
-        options: ctx.options,
-        measureFootnote: makeMeasurer(frameWidthMm, this._data.parentAbsRect.absLeft),
-      });
-      for (let c = 0; c < this._columnContents.length; c++) {
-        const keep = spanned.bodyLineCounts[c] ?? this._columnContents[c]!.length;
-        if (keep < this._columnContents[c]!.length) {
-          this._columnContents[c] = this._columnContents[c]!.slice(0, keep);
-          this._overflow += 1;
-        }
+    const limitsEqual = (a: number[] | null, b: number[] | null): boolean => {
+      if (a === b) return true;
+      if (a === null || b === null || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) {
+        if (Math.abs((a[i] ?? 0) - (b[i] ?? 0)) > 1e-9) return false;
       }
-      this._footnoteAreaResults = [spanned.footnoteResult];
-      return;
+      return true;
+    };
+    const seenLimits = new Map<string, FootnoteAreaResult[]>();
+
+    let carry = ctx.carryOverIn;
+    const carryFrame = ctx.carryFrom;
+    if (carry === undefined && carryFrame !== undefined) {
+      const pulled = carryFrame.footnoteCarryOut;
+      if (pulled !== undefined) carry = pulled;
     }
 
-    const results: FootnoteAreaResult[] = [];
-    let carry = ctx.carryOverIn;
-    let colLeftOffset = 0;
-    for (let c = 0; c < this._columnContents.length; c++) {
-      const colW = colWidths[c] ?? frameWidthMm;
-      const res = solveColumnWithFootnotes({
-        columnHeightMm: colHeightMm,
-        bodyLines: colsMetrics[c] ?? [],
-        ...(carry !== undefined && { carryOverNote: carry }),
-        options: ctx.options,
-        measureFootnote: makeMeasurer(colW, this._data.parentAbsRect.absLeft + colLeftOffset),
-      });
-      if (res.bodyLineCount < this._columnContents[c]!.length) {
-        this._columnContents[c] = this._columnContents[c]!.slice(0, res.bodyLineCount);
-        this._overflow += 1;
+    let results: FootnoteAreaResult[] = [];
+
+    const spanned = ctx.options.spanFootnotesAcrossColumns && this._columnContents.length > 1;
+    const frameWidthMm = this.inheritStyle.parentWidth;
+    const colWidths = this._columnWidths;
+
+    for (let iter = 0; iter <= this.columnCount + 2; iter++) {
+      const { colsMetrics, anyFootnote } = this._collectBodyLineMetrics();
+
+      if (!anyFootnote && carry === undefined) {
+        // 가시 본문에 각주 참조가 없다. 한계가 남아 있으면 참조 줄과 각주가 후속
+        // 컬럼/프레임으로 이월된 상태다 — 컬럼 할당을 되돌리지 않는다(이월 상태 고정).
+        // 각주 삭제 회수는 setFootnoteContext의 컨텍스트 변경 리셋이 담당한다.
+        this._footnoteAreaResults = [];
+        return;
       }
-      results.push(res);
-      carry = res.carryOverOut;
-      colLeftOffset += colW + (this._gaps[c] ?? 0);
+
+      results = [];
+      let spannedPushedLimits: number[] | undefined;
+      if (spanned) {
+        const solved = solveSpanningFootnotes({
+          columnHeightMm: colHeightMm,
+          columnsBodyLines: colsMetrics,
+          ...(carry !== undefined && { carryOverNote: carry }),
+          options: ctx.options,
+          measureFootnote: makeMeasurer(frameWidthMm, this._data.parentAbsRect.absLeft),
+          anchorToBody,
+        });
+        results.push(solved.footnoteResult);
+        spannedPushedLimits = solved.pushedBodyLimitsMm;
+      } else {
+        let colLeftOffset = 0;
+        let iterCarry = carry;
+        for (let c = 0; c < this._columnContents.length; c++) {
+          const colW = colWidths[c] ?? frameWidthMm;
+          const res = solveColumnWithFootnotes({
+            columnHeightMm: colHeightMm,
+            bodyLines: colsMetrics[c] ?? [],
+            ...(iterCarry !== undefined && { carryOverNote: iterCarry }),
+            options: ctx.options,
+            measureFootnote: makeMeasurer(colW, this._data.parentAbsRect.absLeft + colLeftOffset),
+            anchorToBody,
+          });
+          results.push(res);
+          iterCarry = res.carryOverOut;
+          colLeftOffset += colW + (this._gaps[c] ?? 0);
+        }
+      }
+
+      // 스팬 수렴은 전 컬럼이 동일 밴드 하단을 공유한다(InDesign 스팬 계약) — 단일
+      // 결과를 복제하고, 경계 진동 이월이 확정되면 컬럼별 푸시 한계를 적용한다.
+      const nextLimits = spanned
+        ? (spannedPushedLimits ??
+          Array.from({ length: this._columnContents.length }, () => results[0]!.bodyMaxBottomMm))
+        : results.map((res) => res.bodyMaxBottomMm);
+      const signature = nextLimits.map((v) => Math.round(v * 1e6) / 1e6).join(",");
+      const revisited = seenLimits.get(signature);
+      if (revisited !== undefined) {
+        // 주기 상태(예: 이월한계와 본문 회복이 교대하는 경우) — 마지막 해석의 한계를
+        // 레이아웃에 고정해 렌더 상태와 확정 결과를 일치시키고 종료한다.
+        this._columnBodyHeightMm = [...nextLimits];
+        this._layoutTextIntoColumns();
+        this._footnoteAreaResults = results;
+        return;
+      }
+      seenLimits.set(signature, results);
+      if (limitsEqual(nextLimits, this._columnBodyHeightMm)) {
+        this._footnoteAreaResults = results;
+        return;
+      }
+      this._columnBodyHeightMm = [...nextLimits];
+      this._layoutTextIntoColumns();
     }
-    this._footnoteAreaResults = results;
+
+    this._footnoteAreaResults = [];
+  }
+
+  private _measureFootnoteAt(
+    widthMm: number,
+    maxHeightMm: number,
+    absLeftMm: number,
+    ctx: TextFrameFootnoteContext,
+    footnoteId: string,
+    fromLineIdx?: number,
+    absTopMmOverride?: number,
+  ): MeasuredFootnote {
+    const note = ctx.footnotesById.get(footnoteId) ?? { id: footnoteId, content: "" };
+    const numText = ctx.noteNumbers.get(footnoteId)?.noteText ?? "1";
+    const { textStyle: fnInheritText, paragraphStyle: fnInheritPara } = this.resolveFootnoteEffectiveStyles();
+    const baseParams = {
+      note,
+      noteNumberText: numText,
+      options: ctx.options,
+      widthMm,
+      maxHeightMm,
+      ...(fromLineIdx !== undefined && { fromLineIdx }),
+      inheritTextStyle: fnInheritText,
+      inheritParagraphStyle: fnInheritPara,
+      resources: this._resources,
+      ...(this._namedStyles !== undefined && { styles: this._namedStyles }),
+      overlayEngines: this._data.overlayEngines,
+      parentFrame: this._data.parentFrame,
+      absLeftMm,
+    };
+    const first = measureFootnoteWithEngine({
+      ...baseParams,
+      absTopMm: absTopMmOverride ?? this._data.parentAbsRect.absTop,
+    });
+    if (absTopMmOverride !== undefined
+      || (this._data.overlayEngines?.length ?? 0) === 0
+      || first.totalHeightMm <= 0) {
+      return first;
+    }
+    const bandAbsTop = this._data.parentAbsRect.absTop + Math.max(0, maxHeightMm - first.totalHeightMm);
+    return measureFootnoteWithEngine({ ...baseParams, absTopMm: bandAbsTop });
   }
 
   /**
    * 각주 영역 렌더링(DOM/Canvas/Print)용 해석된 유효 각주 텍스트·문단 스타일을 반환한다.
+   * InDesign 표준처럼 각주 본문은 지정 문단 스타일이 없으면 본문 스타일을 그대로 상속한다 (기본 축소 없음).
    */
   public resolveFootnoteEffectiveStyles(): { textStyle: TextStyle; paragraphStyle: ParagraphStyle } {
     const fnStyleName = this._footnoteContext?.options.footnoteParagraphStyleName;
@@ -4804,7 +4988,6 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     return {
       textStyle: {
         ...this.effectiveTextStyle,
-        fontSize: Math.max(2.5, (this.effectiveTextStyle.fontSize ?? DEFAULT_FONT_SIZE) * 0.8),
         ...(namedFnStyle?.textStyle ?? {}),
       },
       paragraphStyle: {
@@ -5000,17 +5183,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const positionStyle: Partial<CSSStyleDeclaration> = {};
     if (columnIndex !== undefined && lineIndex !== undefined) {
       const baseFontSizeMm = this.fontSize;
-      const columnHeightMm = this._inheritStyle?.parentHeight ?? 0;
-      const effectiveColumnHeightMm = columnHeightMm > 0
-        ? columnHeightMm + (this._lineHeight - baseFontSizeMm)
-        : 0;
       const column = this._columnContents[columnIndex] ?? [];
-      const { alignOffsetMm, lineExtraGapMm } = this._computeColumnVerticalLayoutMm(
-        column,
-        effectiveColumnHeightMm,
-        baseFontSizeMm,
-        columnHeightMm,
-      );
+      const { alignOffsetMm, lineExtraGapMm } = this._columnVerticalLayoutMmAt(column, columnIndex, baseFontSizeMm);
       const cumulativeTop = this._getCumulativeLineTop(columnIndex, lineIndex);
       const isLastLine = lineIndex === column.length - 1;
       const lineMaxFontSize = column[lineIndex]?.maxFontSize ?? baseFontSizeMm;
@@ -5477,8 +5651,13 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       }
       const baseFontSizeMm = this.fontSize;
       const computeMaxColHeight = (): number => {
+        const spannedBand =
+          this._footnoteAreaResults.length === 1 && this._columnContents.length > 1
+            ? (this._footnoteAreaResults[0]?.occupiedHeightMm ?? 0)
+            : null;
         let maxH = 0;
-        for (const column of this._columnContents) {
+        for (let colIdx = 0; colIdx < this._columnContents.length; colIdx++) {
+          const column = this._columnContents[colIdx];
           if (!column || column.length === 0) continue;
           let cum = 0;
           for (let i = 0; i < column.length - 1; i++) {
@@ -5492,10 +5671,13 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           const lastSb = lastLine?.spaceBefore ?? 0;
           const lastLineMaxFs = lastLine?.maxFontSize ?? baseFontSizeMm;
           const colHeight = cum + lastSb + lastLineMaxFs;
-          if (colHeight > maxH) {
-            maxH = colHeight;
+          if (spannedBand === null) {
+            maxH = Math.max(maxH, colHeight + (this._footnoteAreaResults[colIdx]?.occupiedHeightMm ?? 0));
+          } else {
+            maxH = Math.max(maxH, colHeight);
           }
         }
+        if (spannedBand !== null) maxH += spannedBand;
         return maxH;
       };
 
@@ -5569,17 +5751,13 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const ccOffset = sourceOffset - this._ccShiftFor(sourceOffset);
 
     const baseFontSizeMm = this.fontSize;
-    const columnHeightMm = this._inheritStyle?.parentHeight ?? 0;
-    const effectiveColumnHeightMm = columnHeightMm > 0
-      ? columnHeightMm + (this._lineHeight - baseFontSizeMm)
-      : 0;
 
     let offset = 0;
     for (let c = 0; c < this._columnContents.length; c++) {
       const column = this._columnContents[c];
       const columnLeftMm = this.columnLeftOffset(c);
 
-      const { alignOffsetMm, lineExtraGapMm } = this._computeColumnVerticalLayoutMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm);
+      const { alignOffsetMm, lineExtraGapMm } = this._columnVerticalLayoutMmAt(column, c, baseFontSizeMm);
 
       let cumulativeTopMm = 0;
       for (let li = 0; li < column.length; li++) {
@@ -5732,16 +5910,12 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const ccEnd = ccStart + length;
     const baseFontSizeMm = this.fontSize;
     const eff = this.effectiveTextStyle;
-    const columnHeightMm = this._inheritStyle?.parentHeight ?? 0;
-    const effectiveColumnHeightMm = columnHeightMm > 0
-      ? columnHeightMm + (this._lineHeight - baseFontSizeMm)
-      : 0;
 
     let offset = 0;
     for (let c = 0; c < this._columnContents.length; c++) {
       const column = this._columnContents[c];
       const columnLeftMm = this.columnLeftOffset(c);
-      const { alignOffsetMm, lineExtraGapMm } = this._computeColumnVerticalLayoutMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm);
+      const { alignOffsetMm, lineExtraGapMm } = this._columnVerticalLayoutMmAt(column, c, baseFontSizeMm);
 
       let cumulativeTopMm = 0;
       for (let li = 0; li < column.length; li++) {
@@ -5982,11 +6156,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     if (!column) return null;
 
     const baseFontSizeMm = this.fontSize;
-    const columnHeightMm = this._inheritStyle?.parentHeight ?? 0;
-    const effectiveColumnHeightMm = columnHeightMm > 0
-      ? columnHeightMm + (this._lineHeight - baseFontSizeMm)
-      : 0;
-    const { alignOffsetMm, lineExtraGapMm } = this._computeColumnVerticalLayoutMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm);
+    const { alignOffsetMm, lineExtraGapMm } = this._columnVerticalLayoutMmAt(column, columnIdx, baseFontSizeMm);
 
     let lineIdx = -1;
     let cumulativeTopMm = 0;
@@ -6167,11 +6337,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
     // ── 2. y visible 라인 스냅 ──
     const baseFontSizeMm = this.fontSize;
-    const columnHeightMm = this._inheritStyle?.parentHeight ?? 0;
-    const effectiveColumnHeightMm = columnHeightMm > 0
-      ? columnHeightMm + (this._lineHeight - baseFontSizeMm)
-      : 0;
-    const { alignOffsetMm, lineExtraGapMm } = this._computeColumnVerticalLayoutMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm);
+    const { alignOffsetMm, lineExtraGapMm } = this._columnVerticalLayoutMmAt(column, columnIdx, baseFontSizeMm);
 
     // visible 라인 판별 — renderText/column.element의 overflow 판정과 동일 산식:
     // 누적 높이 + lineHeight > effectiveColumnHeight + 1e-6 이면 overflow
@@ -6185,7 +6351,10 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       const lineH = line?.lineHeight ?? this._lineHeight;
       const yStart = alignOffsetMm + cumulativeTopMm + sb + li * lineExtraGapMm;
       const yEnd = yStart + lineH;
-      const isOverflow = effectiveColumnHeightMm > 0 && cumulativeTopMm + sb + lineH > effectiveColumnHeightMm + 1e-6;
+      const effHeight = this._effectiveColumnHeightMm(columnIdx);
+      const isOverflow =
+        effHeight === Number.NEGATIVE_INFINITY ||
+        (effHeight !== Number.POSITIVE_INFINITY && cumulativeTopMm + sb + lineH > effHeight + 1e-6);
       cumulativeTopMm += sb + lineH + sa;
       if (isOverflow) continue; // 오버플로 라인은 매핑 대상 아님 (DOM도 span 부재)
       const center = (yStart + yEnd) / 2;
@@ -6625,16 +6794,12 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const ccEnd = end - this._ccNewlinesBefore(end);
     const rects: MmRect[] = [];
     const baseFontSizeMm = this.fontSize;
-    const columnHeightMm = this._inheritStyle?.parentHeight ?? 0;
-    const effectiveColumnHeightMm = columnHeightMm > 0
-      ? columnHeightMm + (this._lineHeight - baseFontSizeMm)
-      : 0;
 
     let offset = 0;
     for (let c = 0; c < this._columnContents.length; c++) {
       const column = this._columnContents[c];
       const columnLeftMm = this.columnLeftOffset(c);
-      const { alignOffsetMm, lineExtraGapMm } = this._computeColumnVerticalLayoutMm(column, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm);
+      const { alignOffsetMm, lineExtraGapMm } = this._columnVerticalLayoutMmAt(column, c, baseFontSizeMm);
 
       let cumulativeTopMm = 0;
       for (let li = 0; li < column.length; li++) {
@@ -6853,7 +7018,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    */
   public set textContent(value: string | (string | TextInlineData)[]) {
     this._rawTextContent = value;
-    this._textContent = resolveContentVariables(value, this._variableContext) ?? value;
+    const noteViewed = this._applyFootnoteReferenceView(value);
+    this._textContent = resolveContentVariables(noteViewed, this._variableContext) ?? noteViewed;
     this._plainTextCache = null;
     this._styleRuns = null;
     this._parsedContentsCache = null;
@@ -6864,6 +7030,11 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   /** 현재 텍스트 콘텐츠 */
   public get textContent(): string | (string | TextInlineData)[] {
     return this._textContent;
+  }
+
+  /** 저장 원본 콘텐츠 (변수·참조 번호 치환 전 데이터) */
+  public get rawTextContent(): string | (string | TextInlineData)[] {
+    return this._rawTextContent;
   }
 
   /**
@@ -6939,7 +7110,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     if (typeof value !== "string" && !Array.isArray(value)) {
       throw new TypeError("refreshStoryReference: value must be a string or inline run array");
     }
-    this._textContent = value;
+    this._textContent = this._applyFootnoteReferenceView(value);
     if (paragraphs !== undefined) {
       this._paragraphs = paragraphs;
       this._blockEffectivePsCache = [];
@@ -7392,10 +7563,9 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     if (this._cursorLineWalkCache !== null) {
       return this._cursorLineWalkCache;
     }
-    const parentHeight = this._inheritStyle?.parentHeight ?? 0;
-    const effectiveColumnHeight = parentHeight > 0
-      ? parentHeight + (this._lineHeight - this.fontSize)
-      : Infinity;
+    const effectiveColumnHeightByColumn = this._columnContents.map((_, c) =>
+      this._effectiveColumnHeightMm(c),
+    );
     const plain = this.plainText;
 
     const ranges: CursorLineRange[][] = [];
@@ -7425,8 +7595,9 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
         const sb = line?.spaceBefore ?? 0;
         const sa = lineSpaceAfterMm(line);
         const lineHeightMm = line?.lineHeight ?? this._lineHeight;
+        const effectiveColumnHeight = effectiveColumnHeightByColumn[c];
         const isOverflow: boolean = hasOverflowed
-          || (effectiveColumnHeight !== Infinity
+          || (effectiveColumnHeight !== Number.POSITIVE_INFINITY
             && accumulatedHeightMm + sb + lineHeightMm > effectiveColumnHeight + 1e-6);
         hasOverflowed = hasOverflowed || isOverflow;
         if (isOverflow && overflowBoundary === null && c === lastWalkColumnIndex) {

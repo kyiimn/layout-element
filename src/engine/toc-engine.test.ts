@@ -160,6 +160,15 @@ describe("toc-engine", () => {
     expect(payload.content).toContain("\t");
     expect(payload.content).toContain(" - ");
 
+    const noneStyle: NonNullable<typeof doc.tocStyles>[number] = {
+      id: "toc-none",
+      name: "번호 없음",
+      title: "목차",
+      entries: [{ sourceStyleName: "H1", level: 1, pageNumberPosition: "none" }],
+    };
+    const nonePayload = buildTocStoryPayload(doc, noneStyle, engine);
+    expect(nonePayload.content.some((item) => typeof item === "object")).toBe(false);
+
     const gen = generateOrUpdateToc(doc, "toc-main", "tf-toc", engine);
     expect(gen).not.toBeNull();
     expect(gen!.createdStory?.role).toBe("toc");
@@ -182,5 +191,30 @@ describe("toc-engine", () => {
     const updated = generateOrUpdateToc(editedDoc, "toc-main", undefined, editedEngine);
     expect(updated?.createdStory).toBeUndefined();
     expect(isTocOutOfDate(updated!.doc, updated!.tocInstance, editedEngine)).toBe(false);
+  });
+
+  it("recreates the story when the replaceExisting target story is missing instead of silently updating the hash", () => {
+    const doc = buildDocForToc();
+    const engine = createAndLayoutDocEngine(doc);
+    const gen = generateOrUpdateToc(doc, "toc-main", "tf-toc", engine);
+    expect(gen).not.toBeNull();
+
+    // 목차 스토리가 문서에서 소실된 상태 (tocInstances는 그 인스턴스를 유지)
+    const orphanedDoc: DocumentData = {
+      ...gen!.doc,
+      stories: gen!.doc.stories!.filter((s) => s.id !== gen!.createdStory!.id),
+    };
+    expect(orphanedDoc.tocInstances?.some((inst) => inst.id === gen!.tocInstance.id)).toBe(true);
+
+    const resurrected = generateOrUpdateToc(orphanedDoc, "toc-main", undefined, engine);
+    if (resurrected === null || resurrected.createdStory === undefined) {
+      expect.unreachable("generateOrUpdateToc must resurrect a missing replaceExisting story");
+    }
+    const original = gen!.createdStory!;
+    expect(resurrected.createdStory!.content!.length).toBe(original.content!.length);
+    expect(resurrected.createdStory.id).toBe(original.id);
+    expect(resurrected.tocInstance.id).toBe(gen!.tocInstance.id);
+    expect((resurrected.doc.stories ?? []).some((s) => s.id === original.id)).toBe(true);
+    expect(isTocOutOfDate(resurrected.doc, resurrected.tocInstance, engine)).toBe(false);
   });
 });

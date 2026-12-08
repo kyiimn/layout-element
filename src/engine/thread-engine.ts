@@ -106,6 +106,12 @@ export interface StoryLayoutResult {
      * 해제 시 다음 재배치가 체인에 다시 포함한다.
      */
     skiptextFrameIds?: ReadonlySet<string>;
+    /**
+     * 재배치를 강제할 스레드 키 집합. 각주 영역(컬럼 본문 높이 한계) 등 배치 입력이
+     * 배치 외부에서 재정의되어 `_threadInputUnchanged`·커밋 체인 스킵이 stale인
+     * 스레드만 선별해 강제한다. force보다 좁은 범위다.
+     */
+    forceThreadKeys?: ReadonlySet<string>;
   }
 
 /**
@@ -391,6 +397,7 @@ export class StoryEngine {
     const threadKey = StoryEngine.threadKeyOf(thread);
     const editPs = opts?.editPsByThreadKey?.get(threadKey) ?? 0;
     const pinned = opts?.pinnedtextFrameIds;
+    const force = opts?.force === true || opts?.forceThreadKeys?.has(threadKey) === true;
 
     const skiptextFrameIds = opts?.skiptextFrameIds;
     const isSkippedEngine = (engine: TextFrameEngine): boolean =>
@@ -419,7 +426,7 @@ export class StoryEngine {
     const storyContent = thread.content ?? head.textContent;
     const storyParagraphs = thread.paragraphs ?? head.paragraphs;
     const committedForAssign = this._committedByThread.get(threadKey);
-    const committedChain = !opts?.force
+    const committedChain = !force
       && committedForAssign !== undefined
       && committedForAssign.contentFrom.length === engines.length
       ? committedForAssign
@@ -465,7 +472,7 @@ export class StoryEngine {
     // 스킵한다 — layoutText의 내부 캐시 히트조차 해시 문자열 구성
     // 비용(story 전체 직렬화, 프레임당)을 지불하므로 (R3).
     const lastInput = this._lastInputByThread.get(threadKey);
-    if (!opts?.force
+    if (!force
       && lastInput !== undefined
       && (this._skipSigByThread.get(threadKey) ?? '') === skipSig
       && this._threadInputUnchanged(engines, lastInput)) {

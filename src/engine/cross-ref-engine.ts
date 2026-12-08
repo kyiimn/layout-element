@@ -6,7 +6,6 @@
  * @file src/engine/cross-ref-engine.ts
  */
 
-import { INLINE_MARKER_SENTINEL } from "../constants/defaults";
 import {
   DEFAULT_CROSS_REF_FORMATS,
   type CrossReferenceBuildingBlock,
@@ -21,9 +20,16 @@ import {
   type TextInlineData,
 } from "../types";
 import type { DocumentEngine } from "./document-engine";
-import { collectTextFramesInReadingOrder, resolveStoryBlockPageIndex } from "./document-walker";
+import { FrameEngine } from "./frame-engine";
+import { TextFrameEngine } from "./text-frame-engine";
+import {
+  buildStoryByFrameId,
+  collectTextFramesInReadingOrder,
+  extractPlainParagraphText,
+  resolveStoryBlockPageIndex,
+  splitInlineContentIntoBlocks,
+} from "./document-walker";
 import { computeBlockListMarkersWithState } from "./list-numbering";
-import { resolveContentVariables } from "./master-resolver";
 import { resolvePageEffectiveNumbers, resolvePageEffectiveSections } from "./page-order";
 import { resolveBlockBaseParagraphStyle } from "./style-resolver";
 
@@ -48,88 +54,13 @@ export type EvaluatedCrossReference = {
   target?: ResolvedParagraphLocation;
 };
 
-/**
- * 인라인 콘텐츠를 `\n` 기준으로 문단 블록별 아이템 배열로 분할한다.
- */
-export const splitInlineContentIntoBlocks = (
-  content: string | (string | TextInlineData)[] | undefined,
-): (string | TextInlineData)[][] => {
-  if (content === undefined) return [[]];
-  const items = typeof content === "string" ? [content] : content;
-  const blocks: (string | TextInlineData)[][] = [[]];
-
-  for (const item of items) {
-    const str = typeof item === "string" ? item : item.content;
-    if (!str.includes("\n")) {
-      if (str.length > 0) {
-        blocks[blocks.length - 1]!.push(item);
-      }
-      continue;
-    }
-    const parts = str.split("\n");
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i]!;
-      if (part.length > 0) {
-        if (typeof item === "string") {
-          blocks[blocks.length - 1]!.push(part);
-        } else {
-          blocks[blocks.length - 1]!.push({ ...item, content: part });
-        }
-      }
-      if (i < parts.length - 1) {
-        blocks.push([]);
-      }
-    }
-  }
-  return blocks;
-};
-
-/**
- * 문단 블록 아이템 배열에서 0폭 센티넬(`\uFFFC`)을 제외한 순수 평문 텍스트를 추출한다.
- * `variableCtx`가 주어지면 동적 변수 런(`pageNumber`, `pageCount`, `sectionName`)도 치환한다.
- */
-export const extractPlainParagraphText = (
-  items: readonly (string | TextInlineData)[],
-  variableCtx?: { pageNumber: string; pageCount: string; sectionName: string },
-): string => {
-  const resolved = variableCtx ? resolveContentVariables(items as (string | TextInlineData)[], variableCtx) : items;
-  const arr = Array.isArray(resolved) ? resolved : items;
-  let out = "";
-  for (const item of arr) {
-    const s = typeof item === "string" ? item : item.content;
-    if (s.includes(INLINE_MARKER_SENTINEL)) {
-      out += s.split(INLINE_MARKER_SENTINEL).join("");
-    } else {
-      out += s;
-    }
-  }
-  return out;
-};
-
 const findTextFrameInFrames = (
   frames: readonly FrameData[] | undefined,
   targetId: string,
-): TextFrameData | undefined => {
-  if (!frames) return undefined;
-  for (const frame of frames) {
-    const ch = frame.children;
-    if (!ch) continue;
-    if (Array.isArray(ch)) {
-      const found = findTextFrameInFrames(ch, targetId);
-      if (found) return found;
-    } else if (ch.type === "text-frame" && ch.id === targetId) {
-      return ch;
-    } else if (ch.type === "table" && ch.children) {
-      for (const row of ch.children) {
-        for (const cell of row.children ?? []) {
-          const found = findTextFrameInFrames(cell.children, targetId);
-          if (found) return found;
-        }
-      }
-    }
-  }
-  return undefined;
-};
+): TextFrameData | undefined =>
+  collectTextFramesInReadingOrder(frames, { includeHidden: true, includeTables: true }).find(
+    (pair) => pair.textFrame.id === targetId,
+  )?.textFrame;
 
 const findPageIndexForFrameId = (pages: readonly PageData[], frameId: string): number => {
   for (let i = 0; i < pages.length; i++) {
@@ -674,11 +605,7 @@ export const collectCrossReferenceParagraphTargets = (
     pages.map((p, i) => ({ id: p.id ?? `page-${i}`, ...(p.sectionName !== undefined && { sectionName: p.sectionName }) })),
   );
 
-  const storyByFrameId = new Map<string, StoryData>();
-  for (const s of doc.stories ?? []) {
-    if (s.role === "toc" || s.role === "index" || s.role === "endnote") continue;
-    for (const fid of s.textFrameIds ?? []) storyByFrameId.set(fid, s);
-  }
+  const storyByFrameId = buildStoryByFrameId(doc, ["toc", "index", "endnote"]);
 
   const visitedStories = new Set<string>();
   const targets: CrossRefParagraphTarget[] = [];
@@ -702,10 +629,8 @@ export const collectCrossReferenceParagraphTargets = (
           page.paragraphStyle,
         );
         for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
-          const actualPageIdx =
-            resolveStoryBlockPageIndex(engine, story, bIdx, false) >= 0
-              ? resolveStoryBlockPageIndex(engine, story, bIdx, false)
-              : pIdx;
+          const blockPage = resolveStoryBlockPageIndex(engine, story, bIdx, false);
+          const actualPageIdx = blockPage >= 0 ? blockPage : pIdx;
           const pageNumber = String(effectiveNumbers[actualPageIdx] ?? actualPageIdx + 1);
           const sectionName = effectiveSections[actualPageIdx] ?? "";
           const plain = extractPlainParagraphText(blocks[bIdx]!, {
@@ -763,4 +688,144 @@ export const collectCrossReferenceParagraphTargets = (
   }
 
   return targets;
+};
+
+export type CrossRefLinkRect = {
+  sourcePageIndex: number;
+  rects: { absLeft: number; absTop: number; absWidth: number; absHeight: number }[];
+  targetPageIndex: number;
+};
+
+const tokenRangeInContent = (
+  content: string | (string | TextInlineData)[] | undefined,
+  xrefId: string,
+): { start: number; end: number } | null => {
+  if (!Array.isArray(content)) return null;
+  let start = -1;
+  let end = -1;
+  let offset = 0;
+  for (const item of content) {
+    const len = typeof item === "string" ? item.length : item.content.length;
+    if (typeof item !== "string" && item.crossReferenceId === xrefId) {
+      if (start < 0) start = offset;
+      end = offset + len;
+    }
+    offset += len;
+  }
+  if (start < 0) return null;
+  return { start, end };
+};
+
+/**
+ * 상호 참조 런의 실제 배치 rect(토큰 구간)와 대상 페이지를 엔진 단일 소스로 산출한다.
+ * pdf-gen의 /GoTo 링크 어노테이션이 이 산출을 소비한다 (프레임 전체 rect 근사 제거).
+ *
+ * 소스 토큰은 비스레드 텍스트 프레임(프레임 로컬 `content`)과 스레드 스토리
+ * (`StoryData.content`, 프레임이 표시 범위만 소유) 양쪽에 존재할 수 있으므로
+ * 두 경로를 모두 스캔한다. 스레드 스토리는 스토리 절대 오프셋을 프레임 창문
+ * (`contentFrom`..`overflowContentFrom`)으로 매핑해 `getSelectionRects`의
+ * 프레임 로컬 오프셋으로 변환한다.
+ */
+export const collectCrossReferenceLinkRects = (
+  doc: DocumentData,
+  engine: DocumentEngine,
+): CrossRefLinkRect[] => {
+  const xrefs = doc.crossReferences;
+  if (!xrefs || xrefs.length === 0) return [];
+  const storyByFrameId = buildStoryByFrameId(doc);
+  const pageEngines = engine.pageEngines;
+
+  const out: CrossRefLinkRect[] = [];
+  for (const xref of xrefs) {
+    const ev = evaluateCrossReference(doc, xref, engine);
+    if (ev.status === "unresolved" || !ev.target) continue;
+    const rects: { absLeft: number; absTop: number; absWidth: number; absHeight: number }[] = [];
+    let foundPageIdx = -1;
+
+    const textFrameEngineAt = (pageIdx: number, frameId: string): TextFrameEngine | undefined => {
+      const found = pageEngines[pageIdx]?.findEngineById(frameId);
+      const fe = found instanceof FrameEngine ? found.contentElement : found;
+      return fe instanceof TextFrameEngine ? fe : undefined;
+    };
+
+    const pushRects = (fe: TextFrameEngine, localStart: number, localEnd: number): void => {
+      for (const rect of fe.getSelectionRects(localStart, localEnd)) {
+        rects.push({ absLeft: rect.left, absTop: rect.top, absWidth: rect.width, absHeight: rect.height });
+      }
+    };
+
+    // 1) 비스레드 텍스트 프레임·표 셀의 로컬 content (스레드 프레임은 아래 스토리 스캔이 처리)
+    const visitFrames = (frames: readonly FrameData[]): void => {
+      for (const frame of frames) {
+        const ch = frame.children;
+        if (!ch) continue;
+        if (Array.isArray(ch)) {
+          visitFrames(ch);
+          continue;
+        }
+        if (ch.type === "text-frame") {
+          if (ch.id !== undefined && storyByFrameId.has(ch.id)) continue;
+          if (frame.id === undefined) continue;
+          const range = tokenRangeInContent(ch.content, xref.id);
+          if (range === null) continue;
+          const fe = textFrameEngineAt(foundPageIdx, frame.id);
+          if (fe) pushRects(fe, range.start, range.end);
+          continue;
+        }
+        if (ch.type === "table") {
+          for (const row of ch.children ?? []) {
+            for (const cell of row.children ?? []) {
+              if (Array.isArray(cell.children)) visitFrames(cell.children);
+            }
+          }
+        }
+      }
+    };
+
+    const pages = doc.pages ?? [];
+    for (let pageIdx = 0; pageIdx < pages.length; pageIdx++) {
+      const page = pages[pageIdx];
+      if (!page?.children) continue;
+      foundPageIdx = pageIdx;
+      rects.length = 0;
+      visitFrames(page.children);
+      if (rects.length > 0) break;
+    }
+
+    // 2) 스레드 스토리 content — 스토리 절대 오프셋을 표시 프레임의 로컬 오프셋으로 매핑
+    if (rects.length === 0) {
+      for (const story of doc.stories ?? []) {
+        const range = tokenRangeInContent(story.content, xref.id);
+        if (range === null) continue;
+        for (const fid of story.textFrameIds ?? []) {
+          let framePageIdx = -1;
+          let fe: TextFrameEngine | undefined;
+          for (let p = 0; p < pageEngines.length; p++) {
+            const candidate = textFrameEngineAt(p, fid);
+            if (candidate) {
+              framePageIdx = p;
+              fe = candidate;
+              break;
+            }
+          }
+          if (!fe || framePageIdx < 0) continue;
+          const from = fe.contentFrom;
+          const tail = fe.overflowContentFrom;
+          const to = tail === undefined || tail < 0 ? Number.POSITIVE_INFINITY : tail;
+          const localStart = Math.max(range.start, from);
+          const localEnd = Math.min(range.end, to);
+          if (localStart >= localEnd) continue;
+          foundPageIdx = framePageIdx;
+          pushRects(fe, localStart - from, localEnd - from);
+          break;
+        }
+        if (rects.length > 0) break;
+      }
+    }
+
+    if (rects.length > 0) {
+      out.push({ sourcePageIndex: foundPageIdx, rects, targetPageIndex: ev.target.pageIndex });
+    }
+  }
+  return out;
 };

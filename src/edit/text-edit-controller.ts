@@ -22,7 +22,10 @@ import type { CursorPlacement } from "@/engine/types";
 import {
   RunEntry,
   RunMap,
+  deleteRangeFromRunMap,
+  insertAtomicTokenIntoContent,
   isAtomicTokenRun,
+  isLongDocTokenRun,
   inlineToPlain,
   plainToInline,
   getStyleAtOffset,
@@ -1435,25 +1438,28 @@ export class TextEditController {
     const model = this._textFrame.model;
     if (!model) return;
 
+    if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
+
     const selection = this._cursorModel.selection;
     if (!selection) return;
-
-    if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
 
     const { start, end } = selection.normalized();
     const plainBefore = model.plainText;
     const prevRuns = this._runMap;
+    // 원자 토큰(변수·각주·상호참조 등)이 삭제 범위와 1글자라도 겹치면 해당 토큰
+    // 전체를 삭제한다(플랜 WU-0.2 — deleteRangeFromRunMap 단일 소스 확장).
+    const adjusted = deleteRangeFromRunMap(prevRuns, start.textOffset, end.textOffset);
 
-    model.textContent = deleteTextFromInline(model.textContent, start.textOffset, end.textOffset - start.textOffset);
-    this._syncParagraphsOnSplice(model, plainBefore, start.textOffset, end.textOffset - start.textOffset);
+    model.textContent = deleteTextFromInline(model.textContent, adjusted.adjustedDelStart, adjusted.adjustedDelEnd - adjusted.adjustedDelStart);
+    this._syncParagraphsOnSplice(model, plainBefore, adjusted.adjustedDelStart, adjusted.adjustedDelEnd - adjusted.adjustedDelStart);
     this._runMap = runMapFromContent(model.textContent);
-    this._cursorModel.offset = start.textOffset;
+    this._cursorModel.offset = adjusted.adjustedDelStart;
     this._cursorModel.bias = 'start';
     this._cursorModel.selection = null;
     // window 재동기 — model이 진실이고 textarea는 이 프레임 window의 뷰다.
     this._taResyncAfterWindowChange();
     this._debouncedRender();
-    this._pruneOrphanedIfTokenRemoved(prevRuns, start.textOffset, end.textOffset);
+    this._pruneOrphanedIfTokenRemoved(prevRuns, adjusted.adjustedDelStart, adjusted.adjustedDelEnd);
   }
 
   private _onPaste(event: ClipboardEvent): void {
@@ -1482,15 +1488,16 @@ export class TextEditController {
     }
 
     const plainBefore = model.plainText;
+    const adjusted = deleteRangeFromRunMap(this._runMap, startOffset, endOffset);
     model.textContent = insertTextIntoInline(
-      deleteTextFromInline(model.textContent, startOffset, endOffset - startOffset),
-      startOffset,
+      deleteTextFromInline(model.textContent, adjusted.adjustedDelStart, adjusted.adjustedDelEnd - adjusted.adjustedDelStart),
+      adjusted.adjustedDelStart,
       pastedText,
       this._pendingNextStyle,
     );
-    this._syncParagraphsOnSplice(model, plainBefore, startOffset, endOffset - startOffset, pastedText);
+    this._syncParagraphsOnSplice(model, plainBefore, adjusted.adjustedDelStart, adjusted.adjustedDelEnd - adjusted.adjustedDelStart, pastedText);
     this._runMap = runMapFromContent(model.textContent);
-    this._cursorModel.offset = startOffset + pastedText.length;
+    this._cursorModel.offset = adjusted.adjustedDelStart + pastedText.length;
     this._cursorModel.bias = 'start';
     this._cursorModel.selection = null;
     this._taResyncAfterWindowChange();
@@ -2095,20 +2102,21 @@ export class TextEditController {
         inserted = event.data;
       }
 
-      const deletedLen = endOffset - startOffset;
-
       const insertedCount = inserted.length;
-      const newOffset = startOffset + insertedCount;
       const plainBefore = model.plainText;
       const prevRuns = this._runMap;
+      // 원자 토큰 부분 선택 삭제 — 실제 평문 감쇠는 토큰 전체 확장 뒤의 길이다.
+      const adjusted = deleteRangeFromRunMap(prevRuns, startOffset, endOffset);
+      const adjustLen = adjusted.adjustedDelEnd - adjusted.adjustedDelStart;
+      const newOffset = adjusted.adjustedDelStart + insertedCount;
 
       model.textContent = insertTextIntoInline(
-        deleteTextFromInline(model.textContent, startOffset, deletedLen),
-        startOffset,
+        deleteTextFromInline(model.textContent, adjusted.adjustedDelStart, adjustLen),
+        adjusted.adjustedDelStart,
         inserted,
         this._pendingNextStyle,
       );
-      this._syncParagraphsOnSplice(model, plainBefore, startOffset, deletedLen, inserted);
+      this._syncParagraphsOnSplice(model, plainBefore, adjusted.adjustedDelStart, adjustLen, inserted);
       this._runMap = runMapFromContent(model.textContent);
       // 커서 모델을 먼저 갱신한 뒤 textarea selection을 동기화한다 — _taSetSelection()은
       // _cursorModel을 읽으므로, 순서가 뒤집히면 대체된 선택 범위가 textarea에 남는다.
@@ -2131,8 +2139,8 @@ export class TextEditController {
         this._scheduleCursorSelectionUpdate();
       }
       this._debouncedRender();
-      if (deletedLen > 0) {
-        this._pruneOrphanedIfTokenRemoved(prevRuns, startOffset, startOffset + deletedLen);
+      if (adjustLen > 0) {
+        this._pruneOrphanedIfTokenRemoved(prevRuns, adjusted.adjustedDelStart, adjusted.adjustedDelEnd);
       }
       return;
     }
@@ -2174,20 +2182,23 @@ export class TextEditController {
     // 델타 경로: _computeTextChange의 removed/inserted는 같은 prefix 위치에서
     // 시작하므로, splice 위치 = newOffset - inserted.length 로 (삭제+삽입) 한 패스에 반영된다.
     const { text: insertedText, newOffset: newOffsetWin } = change;
-    const newOffset = newOffsetWin + winStart;
     const spliceAt = newOffsetWin - insertedText.length + winStart;
     const plainBefore = model.plainText;
     const prevRuns = this._runMap;
+    // 원자 토큰 부분 삭제 — 전체 확장 뒤의 실제 범위로 커서·문단 동기화를 보정한다.
+    const adjusted = deleteRangeFromRunMap(prevRuns, spliceAt, spliceAt + deletedLen);
+    const adjustLen = adjusted.adjustedDelEnd - adjusted.adjustedDelStart;
+    const newOffset = adjusted.adjustedDelStart + insertedText.length;
     model.textContent = insertTextIntoInline(
-      deleteTextFromInline(model.textContent, spliceAt, deletedLen),
-      spliceAt,
+      deleteTextFromInline(model.textContent, adjusted.adjustedDelStart, adjustLen),
+      adjusted.adjustedDelStart,
       insertedText,
       this._pendingNextStyle,
     );
-    this._syncParagraphsOnSplice(model, plainBefore, spliceAt, deletedLen, insertedText);
+    this._syncParagraphsOnSplice(model, plainBefore, adjusted.adjustedDelStart, adjustLen, insertedText);
     this._runMap = runMapFromContent(model.textContent);
-    if (deletedLen > 0) {
-      this._pruneOrphanedIfTokenRemoved(prevRuns, spliceAt, spliceAt + deletedLen);
+    if (adjustLen > 0) {
+      this._pruneOrphanedIfTokenRemoved(prevRuns, adjusted.adjustedDelStart, adjusted.adjustedDelEnd);
     }
     this._cursorModel.offset = newOffset;
     this._pendingTypingBoundary = true;
@@ -2218,19 +2229,20 @@ export class TextEditController {
     if (!activeSelection) return;
 
     const { start, end } = activeSelection.normalized();
-    const deletedLen = end.textOffset - start.textOffset;
     const plainBefore = model.plainText;
     const prevRuns = this._runMap;
+    const adjusted = deleteRangeFromRunMap(prevRuns, start.textOffset, end.textOffset);
+    const adjustLen = adjusted.adjustedDelEnd - adjusted.adjustedDelStart;
 
     model.textContent = insertTextIntoInline(
-      deleteTextFromInline(model.textContent, start.textOffset, deletedLen),
-      start.textOffset,
+      deleteTextFromInline(model.textContent, adjusted.adjustedDelStart, adjustLen),
+      adjusted.adjustedDelStart,
       replacement,
     );
-    this._syncParagraphsOnSplice(model, plainBefore, start.textOffset, deletedLen, replacement);
-    this._pruneOrphanedIfTokenRemoved(prevRuns, start.textOffset, end.textOffset);
+    this._syncParagraphsOnSplice(model, plainBefore, adjusted.adjustedDelStart, adjustLen, replacement);
+    this._pruneOrphanedIfTokenRemoved(prevRuns, adjusted.adjustedDelStart, adjusted.adjustedDelEnd);
     this._runMap = runMapFromContent(model.textContent);
-    this._cursorModel.offset = start.textOffset + replacement.length;
+    this._cursorModel.offset = adjusted.adjustedDelStart + replacement.length;
     this._cursorModel.bias = 'start';
     this._taResyncAfterWindowChange();
     this._cursorModel.selection = null;
@@ -2256,15 +2268,17 @@ export class TextEditController {
 
     if (this._cursorModel.selection) {
       const normalized = this._cursorModel.selection.normalized();
-      this._compositionStartOffset = normalized.start.textOffset;
 
       if (model) {
-        const deletedLen = normalized.end.textOffset - normalized.start.textOffset;
         const plainBefore = model.plainText;
-        model.textContent = deleteTextFromInline(model.textContent, normalized.start.textOffset, deletedLen);
-        this._syncParagraphsOnSplice(model, plainBefore, normalized.start.textOffset, deletedLen);
+        const adjusted = deleteRangeFromRunMap(this._runMap, normalized.start.textOffset, normalized.end.textOffset);
+        model.textContent = deleteTextFromInline(model.textContent, adjusted.adjustedDelStart, adjusted.adjustedDelEnd - adjusted.adjustedDelStart);
+        this._syncParagraphsOnSplice(model, plainBefore, adjusted.adjustedDelStart, adjusted.adjustedDelEnd - adjusted.adjustedDelStart);
+        this._compositionStartOffset = adjusted.adjustedDelStart;
         this._runMap = runMapFromContent(model.textContent);
         this._taResyncAfterWindowChange();
+      } else {
+        this._compositionStartOffset = normalized.start.textOffset;
       }
     } else {
       this._compositionStartOffset = this._cursorModel.offset;
@@ -3664,14 +3678,7 @@ export class TextEditController {
   private _pruneOrphanedIfTokenRemoved(prevRuns: RunMap, delStart: number, delEnd: number): void {
     if (delStart >= delEnd) return;
     const hadLongDocToken = prevRuns.some(
-      (r) =>
-        r.start < delEnd &&
-        r.end > delStart &&
-        (r.footnoteId !== undefined ||
-          r.endnoteId !== undefined ||
-          r.crossReferenceId !== undefined ||
-          (r.indexMarkerIds !== undefined && r.indexMarkerIds.length > 0) ||
-          r.textAnchorId !== undefined),
+      (r) => r.start < delEnd && r.end > delStart && isLongDocTokenRun(r),
     );
     if (!hadLongDocToken) return;
     this._textFrame.flushRender();
@@ -3699,40 +3706,13 @@ export class TextEditController {
     const deleteLen = end && start ? end.textOffset - start.textOffset : 0;
     const plainBefore = model.plainText;
 
-    const baseContent = deleteLen > 0
-      ? deleteTextFromInline(model.textContent, insertAt, deleteLen)
-      : model.textContent;
-    const insertedContent = insertTextIntoInline(baseContent, insertAt, displayStr);
-    const { text: nextPlain, runMap: nextRuns } = inlineToPlain(insertedContent);
-
-    // 삽입된 [insertAt, insertAt + displayStr.length) 구간의 런을 variable 토큰으로 분리·마킹
-    const tokenEnd = insertAt + displayStr.length;
-    const markedRuns: RunMap = [];
-    for (const entry of nextRuns) {
-      if (entry.end <= insertAt || entry.start >= tokenEnd) {
-        markedRuns.push(entry);
-        continue;
-      }
-      if (entry.start < insertAt) {
-        markedRuns.push({ ...entry, end: insertAt });
-      }
-      markedRuns.push({
-        start: Math.max(entry.start, insertAt),
-        end: Math.min(entry.end, tokenEnd),
-        style: entry.style,
-        ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
-        variable: kind,
-      });
-      if (entry.end > tokenEnd) {
-        markedRuns.push({ ...entry, start: tokenEnd });
-      }
-    }
-
-    model.textContent = plainToInline(nextPlain, markedRuns);
+    model.textContent = insertAtomicTokenIntoContent(model.textContent, insertAt, deleteLen, displayStr, {
+      variable: kind,
+    });
     this._syncParagraphsOnSplice(model, plainBefore, insertAt, deleteLen, displayStr);
     this._runMap = runMapFromContent(model.textContent);
     this._cursorModel.selection = null;
-    this._cursorModel.offset = tokenEnd;
+    this._cursorModel.offset = insertAt + displayStr.length;
     this._cursorModel.bias = 'start';
     this._taResyncAfterWindowChange();
     this._textFrame.flushRender();

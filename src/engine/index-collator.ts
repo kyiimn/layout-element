@@ -41,10 +41,12 @@ export const resolveIndexSectionHeading = (rawText: string): string => {
   if (code >= 0x1100 && code <= 0x1112) {
     return CHOSEONG_TO_SECTION[code - 0x1100] ?? "기호";
   }
-  // 호환 자모 (ㄱ..ㅎ)
+  // 호환 자모 (ㄱ..ㅎ) — 겹자모는 대표 자모 섹션으로 접는다
   if (code >= 0x3131 && code <= 0x314e) {
     const map: Record<string, string> = {
-      "ㄲ": "ㄱ", "ㄸ": "ㄷ", "ㅃ": "ㅂ", "ㅆ": "ㅅ", "ㅉ": "ㅈ",
+      "ㄲ": "ㄱ", "ㄳ": "ㄱ", "ㄵ": "ㄴ", "ㄶ": "ㄴ", "ㄸ": "ㄷ",
+      "ㄺ": "ㄹ", "ㄻ": "ㄹ", "ㄼ": "ㄹ", "ㄽ": "ㄹ", "ㄾ": "ㄹ",
+      "ㄿ": "ㄹ", "ㅀ": "ㄹ", "ㅃ": "ㅂ", "ㅄ": "ㅂ", "ㅆ": "ㅅ", "ㅉ": "ㅈ",
     };
     const ch = trimmed[0]!;
     return map[ch] ?? ch;

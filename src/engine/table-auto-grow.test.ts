@@ -10,7 +10,8 @@ import type { TableEngine } from './table-engine';
 import { resolveTableGrid } from './table-grid-resolver';
 import { computeTargetMinRowHeight } from './table-row-measure';
 import type { TextFrameEngine } from './text-frame-engine';
-import { normalizeDocumentData, type PageData, type FrameData } from '../types';
+import { type PageData, type FrameData } from '../types';
+import { normalizeDocumentData } from './document-normalize';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const FONT_BASE64 = readFileSync(

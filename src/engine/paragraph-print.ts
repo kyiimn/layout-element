@@ -22,11 +22,15 @@ import type {
   PrintPostColumnRule,
   TextInlineData,
 } from "@/types";
+import { buildFootnoteGlyphAreas } from "./footnote-layout";
 import { computeStripRange, firstNonEmpty } from "./paragraph-text-utils";
 import type { TextFrameEngine } from "./text-frame-engine";
 import type { AbsTransform } from "./affine-transform";
 import { applyTransform, effectiveRotationDeg } from "./affine-transform";
 import { lineSpaceAfterMm } from "./style-resolver";
+
+/** K100 블랙 CMYK 폴백 — 색 이름이 비었을 때 ColorRegistry 폴백과 동일한 값. */
+const FALLBACK_BLACK_CMYK: { c: number; m: number; y: number; k: number } = { c: 0, m: 0, y: 0, k: 255 };
 
 /**
  * TextFrameEngine의 printPostData를 생성한다.
@@ -108,13 +112,13 @@ export function buildTextFramePrintPostData(
         const mFontWeight = mStyle.fontWeight ?? textStyle?.fontWeight ?? inheritStyle?.fontWeight ?? 400;
         const mFontStyle = mStyle.fontStyle ?? textStyle?.fontStyle ?? inheritStyle?.fontStyle ?? DEFAULT_FONT_STYLE;
         const mColorName = firstNonEmpty(mStyle.color, textStyle?.color, inheritStyle?.color);
-        const mCmyk = mColorName !== '' ? colorRegistry.get(mColorName) : { c: 0, m: 0, y: 0, k: 255 };
+        const mCmyk = mColorName !== '' ? colorRegistry.get(mColorName) : FALLBACK_BLACK_CMYK;
         const mWr = mStyle.widthRatio ?? engine.widthRatio;
         const mLs = mStyle.letterSpacing ?? engine.effectiveTextStyle.letterSpacing!;
         const mSr = mStyle.spaceRatio ?? engine.spaceRatio;
         const mOutline = mStyle.outline ?? textStyle?.outline ?? inheritStyle?.outline ?? 0;
         const mOutlineColorName = firstNonEmpty(mStyle.outlineColor, textStyle?.outlineColor, inheritStyle?.outlineColor, mColorName);
-        const mOutlineCmyk = mOutlineColorName !== '' ? colorRegistry.get(mOutlineColorName) : { c: 0, m: 0, y: 0, k: 255 };
+        const mOutlineCmyk = mOutlineColorName !== '' ? colorRegistry.get(mOutlineColorName) : FALLBACK_BLACK_CMYK;
 
         let markerCursorMm = 0;
         for (let mi = 0; mi < marker.text.length; mi++) {
@@ -207,7 +211,7 @@ export function buildTextFramePrintPostData(
           );
           const cmyk = colorName !== ''
             ? colorRegistry.get(colorName)
-            : { c: 0, m: 0, y: 0, k: 255 };
+            : FALLBACK_BLACK_CMYK;
 
           const outlineEm = inlineStyle?.outline
             ?? textStyle?.outline
@@ -221,7 +225,7 @@ export function buildTextFramePrintPostData(
           );
           const outlineCmyk = outlineColorName !== ''
             ? colorRegistry.get(outlineColorName)
-            : { c: 0, m: 0, y: 0, k: 255 };
+            : FALLBACK_BLACK_CMYK;
 
           chars.push({
             char,
@@ -290,7 +294,7 @@ export function buildTextFramePrintPostData(
         for (const deco of part.decorationRects ?? []) {
           const decoCmyk = deco.colorName !== ''
             ? colorRegistry.get(deco.colorName)
-            : { c: 0, m: 0, y: 0, k: 255 };
+            : FALLBACK_BLACK_CMYK;
           decorations.push({
             kind: deco.kind,
             ...printCharRectOf(
@@ -329,111 +333,72 @@ export function buildTextFramePrintPostData(
   });
 
   const footnoteRules: PrintPostColumnRule[] = [];
-  const fnAreas = engine.footnoteAreaResults;
-  if (fnAreas.length > 0) {
-    const colWidths = engine.columnWidths;
-    const gaps = engine.gaps;
-    const { textStyle: fnEffText, paragraphStyle: fnEffPara } = engine.resolveFootnoteEffectiveStyles();
-    const defaultFnFs = fnEffText.fontSize ?? Math.max(2.5, (engine.effectiveTextStyle.fontSize ?? 4) * 0.8);
-    const defaultFnLg = fnEffPara.lineGap ?? engine.effectiveParagraphStyle.lineGap ?? 1.25;
-    const defaultFnColor = firstNonEmpty(fnEffText.color, textStyle?.color, inheritStyle?.color);
-    const defaultFnCmyk = defaultFnColor !== '' ? colorRegistry.get(defaultFnColor) : { c: 0, m: 0, y: 0, k: 255 };
-    const defaultFnFamilyName = fnEffText.fontFamily ?? textStyle?.fontFamily ?? inheritStyle?.fontFamily;
-    const defaultFnFamily = defaultFnFamilyName !== undefined ? fontLoader.getFontFamily(defaultFnFamilyName) : fontLoader.getFontFamily();
-    const defaultFnWeight = fnEffText.fontWeight ?? textStyle?.fontWeight ?? inheritStyle?.fontWeight ?? 400;
-    const defaultFnStyle = fnEffText.fontStyle ?? textStyle?.fontStyle ?? inheritStyle?.fontStyle ?? DEFAULT_FONT_STYLE;
-    const isSpanning = fnAreas.length === 1 && engine.columnContents.length > 1;
+  const glyphAreas = buildFootnoteGlyphAreas(engine);
+  const { textStyle: fnEffText } = engine.resolveFootnoteEffectiveStyles();
+  const defaultFnColor = firstNonEmpty(fnEffText.color, textStyle?.color, inheritStyle?.color);
+  const defaultFnCmyk = defaultFnColor !== '' ? colorRegistry.get(defaultFnColor) : FALLBACK_BLACK_CMYK;
+  const defaultFnFamilyName = fnEffText.fontFamily ?? textStyle?.fontFamily ?? inheritStyle?.fontFamily;
+  const defaultFnFamily = defaultFnFamilyName !== undefined ? fontLoader.getFontFamily(defaultFnFamilyName) : fontLoader.getFontFamily();
+  const defaultFnWeight = fnEffText.fontWeight ?? textStyle?.fontWeight ?? inheritStyle?.fontWeight ?? 400;
+  const defaultFnStyle = fnEffText.fontStyle ?? textStyle?.fontStyle ?? inheritStyle?.fontStyle ?? DEFAULT_FONT_STYLE;
 
-    let fnColLeftMm = 0;
-    for (let c = 0; c < fnAreas.length; c++) {
-      const fnArea = fnAreas[c]!;
-      const colW = isSpanning ? parentWidthMm : (colWidths[c] ?? parentWidthMm);
-      if (fnArea.blocks.length > 0) {
-        if (fnArea.rule.enabled) {
-          const ruleX = absLeftMm + fnColLeftMm + (fnArea.rule.leftIndentMm ?? 0);
-          const ruleW = fnArea.rule.widthMm ?? colW;
-          const tr = printRectOf(ruleX, absTopMm + fnArea.ruleY, ruleW, 0, engine.absTransform);
-          footnoteRules.push({
-            x: tr.x,
-            x2: tr.x + tr.width,
-            y1: tr.y,
-            y2: tr.y,
-            width: fnArea.rule.weightMm,
-            color: colorRegistry.get(fnArea.rule.color),
-            style: fnArea.rule.style,
-          });
-        }
-        for (const blk of fnArea.blocks) {
-          let fnLineTopMm = absTopMm + blk.yMm;
-          for (const fnLine of blk.lines) {
-            const fnLineH = fnLine.lineHeight ?? defaultFnFs * defaultFnLg;
-            const fnMaxFs = fnLine.maxFontSize ?? defaultFnFs;
-            let fnPartStartMm = 0;
-            for (let pi = 0; pi < fnLine.parts.length; pi++) {
-              const part = fnLine.parts[pi]!;
-              if (part.content.length === 0) {
-                fnPartStartMm += part.left + part.width;
-                continue;
-              }
-              fnPartStartMm += part.left;
-              const partAbsLeft = absLeftMm + fnColLeftMm + fnPartStartMm;
-              const charOffsets = part.charOffsets;
-              const { stripStart, stripEnd } = computeStripRange(part, fnLine, pi);
-              for (let j = stripStart; j < stripEnd; j++) {
-                const ch = part.content[j];
-                if (!ch || ch === '\r' || ch === RIGHT_INDENT_TAB_CHAR || ch === INLINE_MARKER_SENTINEL) continue;
-                const ist = part.inlineStyles?.[j];
-                const chFs = ist?.fontSize ?? defaultFnFs;
-                const k = j - stripStart;
-                const chX = partAbsLeft + (charOffsets !== undefined && k < charOffsets.length ? (charOffsets[k] ?? 0) : 0);
-                const { swidth } = engine.getCharWidths(ch, { fontSize: chFs, ...ist });
-                const chColName = firstNonEmpty(ist?.color, defaultFnColor);
-                const chCmyk = chColName !== '' ? colorRegistry.get(chColName) : defaultFnCmyk;
-                const chOlColorName = firstNonEmpty(ist?.outlineColor, chColName);
-                const chOlCmyk = chOlColorName !== '' ? colorRegistry.get(chOlColorName) : chCmyk;
-                chars.push({
-                  char: ch,
-                  rect: printCharRectOf(
-                    chX,
-                    fnLineTopMm + engine._getCharVerticalOffset(fnMaxFs, chFs, ist?.baselineShift ?? 0),
-                    swidth,
-                    chFs,
-                    engine.absTransform,
-                  ),
-                  fontFamily: ist?.fontFamily ? fontLoader.getFontFamily(ist.fontFamily) : defaultFnFamily,
-                  fontSize: chFs,
-                  fontWeight: ist?.fontWeight ?? defaultFnWeight,
-                  fontStyle: ist?.fontStyle ?? defaultFnStyle,
-                  widthRatio: ist?.widthRatio ?? engine.widthRatio,
-                  letterSpacing: ist?.letterSpacing ?? fnEffText.letterSpacing ?? engine.effectiveTextStyle.letterSpacing!,
-                  spaceRatio: ist?.spaceRatio ?? fnEffText.spaceRatio ?? engine.spaceRatio,
-                  color: chCmyk,
-                  outline: (ist?.outline ?? 0) * chFs,
-                  outlineColor: chOlCmyk,
-                });
-              }
-              for (const deco of part.decorationRects ?? []) {
-                const decoColName = firstNonEmpty(deco.colorName, defaultFnColor);
-                const decoColor = decoColName !== '' ? colorRegistry.get(decoColName) : defaultFnCmyk;
-                decorations.push({
-                  kind: deco.kind,
-                  ...printCharRectOf(
-                    partAbsLeft + deco.x,
-                    fnLineTopMm + deco.y,
-                    deco.width,
-                    deco.height,
-                    engine.absTransform,
-                  ),
-                  color: decoColor,
-                });
-              }
-              fnPartStartMm += part.width;
-            }
-            fnLineTopMm += fnLineH;
-          }
-        }
+  for (const gArea of glyphAreas) {
+    if (gArea.rule !== null) {
+      const ruleX = absLeftMm + gArea.rule.xMm;
+      const ruleW = gArea.rule.widthMm;
+      const tr = printRectOf(ruleX, absTopMm + gArea.rule.yMm, ruleW, 0, engine.absTransform);
+      footnoteRules.push({
+        x: tr.x,
+        x2: tr.x + tr.width,
+        y1: tr.y,
+        y2: tr.y,
+        width: gArea.rule.weightMm,
+        color: colorRegistry.get(gArea.rule.colorName),
+        style: gArea.rule.style,
+      });
+    }
+    for (const gBlock of gArea.blocks) {
+      for (const glyph of gBlock.glyphs) {
+        const ist = glyph.inlineStyle;
+        const chFs = glyph.fontSizeMm;
+        const chColName = firstNonEmpty(ist?.color, defaultFnColor);
+        const chCmyk = chColName !== '' ? colorRegistry.get(chColName) : defaultFnCmyk;
+        const chOlColorName = firstNonEmpty(ist?.outlineColor, chColName);
+        const chOlCmyk = chOlColorName !== '' ? colorRegistry.get(chOlColorName) : chCmyk;
+        chars.push({
+          char: glyph.char,
+          rect: printCharRectOf(
+            absLeftMm + glyph.xMm,
+            absTopMm + glyph.yMm,
+            glyph.widthMm,
+            chFs,
+            engine.absTransform,
+          ),
+          fontFamily: ist?.fontFamily ? fontLoader.getFontFamily(ist.fontFamily) : defaultFnFamily,
+          fontSize: chFs,
+          fontWeight: ist?.fontWeight ?? defaultFnWeight,
+          fontStyle: ist?.fontStyle ?? defaultFnStyle,
+          widthRatio: ist?.widthRatio ?? engine.widthRatio,
+          letterSpacing: ist?.letterSpacing ?? fnEffText.letterSpacing ?? engine.effectiveTextStyle.letterSpacing ?? 0,
+          spaceRatio: ist?.spaceRatio ?? fnEffText.spaceRatio ?? engine.spaceRatio,
+          color: chCmyk,
+          outline: (ist?.outline ?? 0) * chFs,
+          outlineColor: chOlCmyk,
+        });
       }
-      fnColLeftMm += colW + (gaps[c] ?? 0);
+      for (const deco of gBlock.decos) {
+        decorations.push({
+          kind: deco.kind as PrintPostDecoration["kind"],
+          ...printCharRectOf(
+            absLeftMm + deco.xMm,
+            absTopMm + deco.yMm,
+            deco.widthMm,
+            deco.heightMm,
+            engine.absTransform,
+          ),
+          color: deco.colorName !== '' ? colorRegistry.get(deco.colorName) : defaultFnCmyk,
+        });
+      }
     }
   }
 

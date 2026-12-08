@@ -14,6 +14,7 @@
  */
 
 import { INLINE_MARKER_SENTINEL, RIGHT_INDENT_TAB_CHAR } from "@/constants";
+import { buildFootnoteGlyphAreas } from "./footnote-layout";
 import { computeStripRange, firstNonEmpty } from "./paragraph-text-utils";
 import { lineSpaceAfterMm } from "./style-resolver";
 import type { TextInlineStyle, TextLineData, TextVariableKind } from "@/types";
@@ -524,91 +525,49 @@ export function buildTextFrameDrawList(
     }
   }
 
-  // 각주 영역 (구분선 + 각주 글자 + 장식선)
   const footnoteRules: Extract<DrawCommand, { kind: 'footnoteRule' }>[] = [];
-  const fnAreas = engine.footnoteAreaResults;
-  if (fnAreas.length > 0) {
-    const fnStyles = engine.resolveFootnoteEffectiveStyles();
-    const fnStyleRef = {
-      textStyle: fnStyles.textStyle,
-      inheritStyle: paragraphStyleRef.inheritStyle,
-    };
-    const defaultFnFs = fnStyles.textStyle.fontSize ?? Math.max(2.5, (engine.effectiveTextStyle.fontSize ?? 4) * 0.8);
-    const defaultFnLg = fnStyles.paragraphStyle.lineGap ?? engine.effectiveParagraphStyle.lineGap ?? 1.25;
-    const isSpanning = fnAreas.length === 1 && engine.columnContents.length > 1;
-    const totalFrameW = columnWidths.reduce((a, b) => a + b, 0) + gaps.reduce((a, b) => a + b, 0);
-
-    let fnColLeftMm = 0;
-    for (let c = 0; c < fnAreas.length; c++) {
-      const fnArea = fnAreas[c]!;
-      const colW = isSpanning ? totalFrameW : (columnWidths[c] ?? 0);
-      if (fnArea.blocks.length > 0) {
-        if (fnArea.rule.enabled) {
-          footnoteRules.push({
-            kind: 'footnoteRule',
-            xMm: fnColLeftMm + (fnArea.rule.leftIndentMm ?? 0),
-            yMm: fnArea.ruleY,
-            widthMm: fnArea.rule.widthMm ?? colW,
-            weightMm: fnArea.rule.weightMm,
-            style: fnArea.rule.style,
-            colorName: fnArea.rule.color,
-          });
-        }
-        for (const blk of fnArea.blocks) {
-          let fnLineTopMm = blk.yMm;
-          for (const fnLine of blk.lines) {
-            const fnLineH = fnLine.lineHeight ?? defaultFnFs * defaultFnLg;
-            const fnMaxFs = fnLine.maxFontSize ?? defaultFnFs;
-            let fnPartStartMm = 0;
-            for (let pi = 0; pi < fnLine.parts.length; pi++) {
-              const part = fnLine.parts[pi]!;
-              if (part.content.length === 0) {
-                fnPartStartMm += part.left + part.width;
-                continue;
-              }
-              fnPartStartMm += part.left;
-              const partAbsLeftMm = fnPartStartMm;
-              const { stripStart, stripEnd } = computeStripRange(part, fnLine, pi);
-              for (let j = stripStart; j < stripEnd; j++) {
-                const ch = part.content[j];
-                if (!ch || ch === '\r' || ch === RIGHT_INDENT_TAB_CHAR || ch === INLINE_MARKER_SENTINEL || ch === ' ') continue;
-                const ist = part.inlineStyles?.[j];
-                const chFs = ist?.fontSize ?? defaultFnFs;
-                const k = j - stripStart;
-                const chX = part.charOffsets !== undefined && k < part.charOffsets.length ? (part.charOffsets[k] ?? 0) : 0;
-                const { swidth } = engine.getCharWidths(ch, { fontSize: chFs, ...ist });
-                chars.push({
-                  kind: 'char',
-                  char: ch,
-                  charOffsetMm: chX,
-                  lineLeftMm: fnColLeftMm + partAbsLeftMm,
-                  lineTopMm: fnLineTopMm,
-                  widthMm: swidth,
-                  fontSizeMm: chFs,
-                  lineMaxFontSizeMm: fnMaxFs,
-                  ...(ist?.baselineShift !== undefined && { baselineShiftMm: ist.baselineShift }),
-                  runStyle: { inlineStyle: ist, textFrame: fnStyleRef },
-                  hangs: undefined,
-                });
-              }
-              for (const deco of part.decorationRects ?? []) {
-                decos.push({
-                  kind: 'deco',
-                  decoKind: deco.kind,
-                  xMm: fnColLeftMm + partAbsLeftMm + deco.x,
-                  yMm: fnLineTopMm + deco.y,
-                  widthMm: deco.width,
-                  heightMm: deco.height,
-                  colorName: firstNonEmpty(deco.colorName, ''),
-                });
-              }
-              fnPartStartMm += part.width;
-            }
-            fnLineTopMm += fnLineH;
-          }
-        }
+  const glyphAreas = buildFootnoteGlyphAreas(engine);
+  for (const gArea of glyphAreas) {
+    if (gArea.rule !== null) {
+      footnoteRules.push({
+        kind: 'footnoteRule',
+        xMm: gArea.rule.xMm,
+        yMm: gArea.rule.yMm,
+        widthMm: gArea.rule.widthMm,
+        weightMm: gArea.rule.weightMm,
+        style: gArea.rule.style,
+        colorName: gArea.rule.colorName,
+      });
+    }
+    for (const gBlock of gArea.blocks) {
+      for (const glyph of gBlock.glyphs) {
+        const ist = glyph.inlineStyle;
+        if (glyph.char === ' ') continue;
+        chars.push({
+          kind: 'char',
+          char: glyph.char,
+          charOffsetMm: glyph.xMm,
+          lineLeftMm: 0,
+          lineTopMm: glyph.yMm,
+          widthMm: glyph.widthMm,
+          fontSizeMm: glyph.fontSizeMm,
+          lineMaxFontSizeMm: glyph.lineMaxFontSizeMm,
+          ...(glyph.baselineShiftMm !== undefined && { baselineShiftMm: glyph.baselineShiftMm }),
+          runStyle: { inlineStyle: ist, textFrame: paragraphStyleRef },
+          hangs: undefined,
+        });
       }
-      fnColLeftMm += colW + (gaps[c] ?? 0);
+      for (const deco of gBlock.decos) {
+        decos.push({
+          kind: 'deco',
+          decoKind: deco.kind,
+          xMm: deco.xMm,
+          yMm: deco.yMm,
+          widthMm: deco.widthMm,
+          heightMm: deco.heightMm,
+          colorName: firstNonEmpty(deco.colorName, ''),
+        });
+      }
     }
   }
 

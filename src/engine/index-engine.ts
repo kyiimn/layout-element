@@ -16,12 +16,13 @@ import type {
   StoryData,
   TextInlineData,
 } from "../types";
-import {
-  resolveParagraphLocationInDocument,
-  splitInlineContentIntoBlocks,
-} from "./cross-ref-engine";
 import type { DocumentEngine } from "./document-engine";
-import { collectTextFramesInReadingOrder, resolveStoryBlockPageIndex } from "./document-walker";
+import {
+  buildStoryByFrameId,
+  collectTextFramesInReadingOrder,
+  resolveStoryBlockPageIndex,
+  splitInlineContentIntoBlocks,
+} from "./document-walker";
 import {
   ALPHA_INDEX_SECTIONS,
   KOREAN_INDEX_SECTIONS,
@@ -57,13 +58,23 @@ const CROSS_REF_LABELS: Record<IndexCrossRefType, string> = {
 };
 
 /**
+ * InDesign 색인 기본 구분자 (Adobe 공식 문서 "Index formatting options in InDesign" 표 기준).
+ * Following Topic = 두 칸 공백, Between Page Numbers = 쉼표 + 인(EN) 공백(U+2002),
+ * Run-in Between Entries = 세미콜론 + 공백, Page Range = 인대시(U+2013).
+ */
+const DEFAULT_INDEX_FOLLOWING_TOPIC = "  ";
+const DEFAULT_INDEX_BETWEEN_PAGE_NUMBERS = ",\u2002";
+const DEFAULT_INDEX_BETWEEN_ENTRIES = "; ";
+const DEFAULT_INDEX_PAGE_RANGE = "–";
+
+/**
  * 동일 토픽의 페이지 범위 구간들을 중복 제거 및 연속 병합한다.
  * (`[10, 11, 12, 15, 16, 16]` -> `10–12, 15–16`; `styleOverride`가 다르면 별도 유지)
  */
 export const mergePageRanges = (
   segments: readonly PageRangeSegment[],
   effectiveNumbers: readonly number[],
-  pageRangeSep = "–",
+  pageRangeSep: string = DEFAULT_INDEX_PAGE_RANGE,
 ): FormattedPageRange[] => {
   if (segments.length === 0) return [];
 
@@ -202,11 +213,7 @@ const collectAllMarkerRefs = (
   const markerById = new Map<string, IndexMarkerData>();
   for (const m of doc.indexMarkers) markerById.set(m.id, m);
 
-  const storyByFrameId = new Map<string, StoryData>();
-  for (const s of doc.stories ?? []) {
-    if (s.role === "toc" || s.role === "index") continue;
-    for (const fid of s.textFrameIds ?? []) storyByFrameId.set(fid, s);
-  }
+  const storyByFrameId = buildStoryByFrameId(doc, ["toc", "index"]);
 
   const visitedStories = new Set<string>();
   const refs: CollectedMarkerRef[] = [];
@@ -233,7 +240,8 @@ const collectAllMarkerRefs = (
         const resolveBlockPage = (bIdx: number, preferLast = false): number => {
           const fromEngine = resolveStoryBlockPageIndex(documentEngine, story, bIdx, preferLast);
           if (fromEngine >= 0) return fromEngine;
-          return resolveParagraphLocationInDocument(doc, documentEngine, tfId, story.id, bIdx)?.pageIndex ?? pIdx;
+          const headFallback = resolveStoryBlockPageIndex(documentEngine, story, 0, false);
+          return headFallback >= 0 ? headFallback : pIdx;
         };
 
         for (const hit of collectMarkerBlockHits(story.content)) {
@@ -306,10 +314,10 @@ export const buildIndexStoryPayload = (
   for (const t of topics) topicById.set(t.id, t);
 
   const seps = {
-    followingTopic: options.separators?.followingTopic ?? ", ",
-    betweenPageNumbers: options.separators?.betweenPageNumbers ?? ", ",
-    betweenEntries: options.separators?.betweenEntries ?? "; ",
-    pageRange: options.separators?.pageRange ?? "–",
+    followingTopic: options.separators?.followingTopic ?? DEFAULT_INDEX_FOLLOWING_TOPIC,
+    betweenPageNumbers: options.separators?.betweenPageNumbers ?? DEFAULT_INDEX_BETWEEN_PAGE_NUMBERS,
+    betweenEntries: options.separators?.betweenEntries ?? DEFAULT_INDEX_BETWEEN_ENTRIES,
+    pageRange: options.separators?.pageRange ?? DEFAULT_INDEX_PAGE_RANGE,
     beforeCrossRef: options.separators?.beforeCrossRef ?? ". ",
     entryEnd: options.separators?.entryEnd ?? "",
   };
@@ -397,20 +405,22 @@ export const buildIndexStoryPayload = (
     if (topic.crossRefs && topic.crossRefs.length > 0) {
       runs.push(seps.beforeCrossRef);
       topic.crossRefs.forEach((cr, i) => {
-        if (i > 0) runs.push("; ");
+        if (i > 0) runs.push(seps.betweenEntries);
         const prefix = CROSS_REF_LABELS[cr.type];
         const targetTopic = topicById.get(cr.targetTopicId);
-        const targetLabel = targetTopic ? targetTopic.levels.filter(Boolean).join(": ") : cr.targetTopicId;
+        const targetLabel = targetTopic?.levels.filter(Boolean).join(": ");
         runs.push(
           options.crossRefStyleName !== undefined
             ? { content: prefix, characterStyleName: options.crossRefStyleName }
             : prefix,
         );
-        runs.push(
-          options.crossRefTopicStyleName !== undefined
-            ? { content: targetLabel, characterStyleName: options.crossRefTopicStyleName }
-            : targetLabel,
-        );
+        if (targetLabel !== undefined) {
+          runs.push(
+            options.crossRefTopicStyleName !== undefined
+              ? { content: targetLabel, characterStyleName: options.crossRefTopicStyleName }
+              : targetLabel,
+          );
+        }
       });
     }
 

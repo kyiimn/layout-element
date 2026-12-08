@@ -14,12 +14,16 @@
  * @file src/engine/document-engine.ts
  */
 
-import { DocumentData, LockupData, PageData, FrameData, TableData, PageVariableContext, DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS, type NoteItemData, normalizeDocumentData } from "@/types";
+import { DocumentData, LockupData, PageData, FrameData, TableData, PageVariableContext, DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS, type NoteItemData } from "@/types";
+import { normalizeDocumentData } from "./document-normalize";
 import { computeDocumentNoteNumbers } from "./note-numbering";
+import { applyEndnoteStoryTextToRegistry } from "./endnote-sync";
 import { ParagraphStyle, TextStyle } from "@/types";
 import type { AbsRect, FontLoaderEngine, ColorRegistryEngine } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
+import type { StoryData } from "@/types";
 import { StoryEngine, StoryLayoutOptions, StoryLayoutResult } from "./thread-engine";
+import { TextFrameFootnoteContext } from "./text-frame-engine";
 import {
   TableStoryEngine,
   stripRowFragmentIds,
@@ -46,7 +50,7 @@ import { FrameEngine, type CrossPageSpanOverride } from "./frame-engine";
 import { TransientOverlay } from "./transient-overlay";
 import { TextFrameEngine } from "./text-frame-engine";
 import type { ImageEngine } from "./image-engine";
-import type { TableEngine } from "./table-engine";
+import { TableEngine } from "./table-engine";
 import type { PrintPostData } from "@/types/print";
 import { createDirtyError } from "./types";
 
@@ -89,6 +93,12 @@ export class DocumentEngine {
   private _storyEngine: StoryEngine | null = null;
   private _tableStoryEngine: TableStoryEngine | null = null;
   private _tableStoryResults: TableStoryLayoutResult[] = [];
+  /**
+   * 각주/미주 컨텍스트가 무장된(`setFootnoteContext`) 엔진 집합. 다음 resolve에서
+   * 재무장되지 않으면 본문 참조가 사라졌다는 뜻이므로 stale 컨텍스트(본문 한계·
+   * 참조 치환 뷰)를 해제해 각주 삭제 시 공간이 회수되게 한다.
+   */
+  private _footnoteContextEngines: Set<TextFrameEngine> = new Set();
   private _masterTableByStoryKey: Map<string, import("@/types").TableData> = new Map();
 
   /**
@@ -359,11 +369,17 @@ export class DocumentEngine {
   }
 
   private _resolveFootnotes(): void {
+    const previousArmedEngines = this._footnoteContextEngines;
+    const armedEngines = new Set<TextFrameEngine>();
     const fns = this._data.footnotes ?? [];
     const ens = this._data.endnotes ?? [];
     const hasFnOpts = this._data.footnoteOptions !== undefined;
     const hasEnOpts = this._data.endnoteOptions !== undefined;
-    if ((fns.length === 0 && ens.length === 0 && !hasFnOpts && !hasEnOpts) || this._pageEngines.length === 0) return;
+    if ((fns.length === 0 && ens.length === 0 && !hasFnOpts && !hasEnOpts) || this._pageEngines.length === 0) {
+      for (const eng of previousArmedEngines) eng.setFootnoteContext(undefined);
+      this._footnoteContextEngines = armedEngines;
+      return;
+    }
 
     const footnotesById = new Map<string, NoteItemData>();
     for (const fn of fns) footnotesById.set(fn.id, fn);
@@ -371,44 +387,128 @@ export class DocumentEngine {
     const options = this._data.footnoteOptions ?? DEFAULT_FOOTNOTE_OPTIONS;
     const endnoteOptions = this._data.endnoteOptions ?? DEFAULT_ENDNOTE_OPTIONS;
 
-    const nextFrameById = new Map<string, string>();
+    const engineOf = (fid: string | undefined): TextFrameEngine | undefined => {
+      if (!fid) return undefined;
+      const found = this.findEngineById(fid);
+      return found instanceof TextFrameEngine ? found : undefined;
+    };
+    const makeContext = (carryFrom?: TextFrameEngine): TextFrameFootnoteContext => ({
+      footnotesById,
+      noteNumbers: numbers.footnotes,
+      endnoteNumbers: numbers.endnotes,
+      options,
+      endnoteOptions,
+      ...(carryFrom !== undefined && { carryFrom }),
+    });
+
+    const storyByFrameId = new Map<string, StoryData>();
+    const threadKeyByStoryId = new Map<string, string>();
+    const affectedThreadKeys = new Set<string>();
+    const hasNoteTokens = (content: unknown): boolean =>
+      Array.isArray(content) &&
+      content.some((item) => typeof item !== "string" && (item.footnoteId !== undefined || item.endnoteId !== undefined));
     for (const s of this._data.stories ?? []) {
-      const fids = s.textFrameIds ?? [];
-      for (let i = 0; i < fids.length - 1; i++) {
-        nextFrameById.set(fids[i]!, fids[i + 1]!);
+      if (s.role === "toc" || s.role === "index" || s.role === "endnote") continue;
+      const key = StoryEngine.threadKeyOf(s);
+      for (const fid of s.textFrameIds ?? []) storyByFrameId.set(fid, s);
+      if (hasNoteTokens(s.content)) {
+        affectedThreadKeys.add(key);
+        threadKeyByStoryId.set(key, key);
       }
     }
 
-    const storyCarryOverByNextFrame = new Map<string, import("./footnote-layout").FootnoteCarryOver>();
+    for (const s of this._data.stories ?? []) {
+      if (s.role === "toc" || s.role === "index" || s.role === "endnote") continue;
+      if (!affectedThreadKeys.has(StoryEngine.threadKeyOf(s))) continue;
+      const engines: TextFrameEngine[] = [];
+      for (const fid of s.textFrameIds ?? []) {
+        const eng = engineOf(fid);
+        if (eng) engines.push(eng);
+      }
+      if (engines.length === 0) continue;
+      for (let i = 0; i < engines.length; i++) {
+        armedEngines.add(engines[i]!);
+        engines[i]!.setFootnoteContext(makeContext(i > 0 ? engines[i - 1] : undefined));
+      }
+    }
 
-    const visitFrames = (frames: readonly FrameEngine[]): void => {
-      for (const fe of frames) {
-        const ch = fe.contentElement;
-        if (ch instanceof TextFrameEngine) {
-          const carryIn = ch.id ? storyCarryOverByNextFrame.get(ch.id) : undefined;
-          ch.setFootnoteContext({
-            footnotesById,
-            noteNumbers: numbers.footnotes,
-            options,
-            endnoteOptions,
-            ...(carryIn !== undefined && { carryOverIn: carryIn }),
-          });
-          ch.layoutStructure();
-          ch.layoutText();
-          const lastArea = ch.footnoteAreaResults[ch.footnoteAreaResults.length - 1];
-          const nextFid = ch.id ? nextFrameById.get(ch.id) : undefined;
-          if (lastArea?.carryOverOut && nextFid) {
-            storyCarryOverByNextFrame.set(nextFid, lastArea.carryOverOut);
-          }
+    const standaloneEngineIds: string[] = [];
+    const tableCellEngineIds: string[] = [];
+    const visitFrameData = (frames: readonly FrameData[], tableStoryMode: boolean): void => {
+      for (const fr of frames) {
+        const ch = fr.children;
+        if (!ch) continue;
+        if (Array.isArray(ch)) {
+          visitFrameData(ch, tableStoryMode);
+          continue;
         }
-        if (fe.childFrameEngines.length > 0) {
-          visitFrames(fe.childFrameEngines);
+        if (ch.type === "text-frame") {
+          if (ch.id !== undefined && storyByFrameId.has(ch.id)) continue;
+          if (hasNoteTokens(ch.content)) {
+            (tableStoryMode ? tableCellEngineIds : standaloneEngineIds).push(ch.id ?? "");
+          }
+          continue;
+        }
+        if (ch.type === "table") {
+          for (const row of ch.children ?? []) {
+            for (const cell of row.children ?? []) {
+              if (Array.isArray(cell.children)) visitFrameData(cell.children, tableStoryMode);
+            }
+          }
         }
       }
     };
 
-    for (const pe of this._pageEngines) {
-      visitFrames(pe.childFrameEngines);
+    for (const page of this._data.pages ?? []) {
+      visitFrameData(page.children ?? [], false);
+    }
+    for (const ts of this._data.tableStories ?? []) {
+      for (const fid of ts.frameIds) {
+        const found = this.findEngineById(fid);
+        const fe = found instanceof FrameEngine ? found : undefined;
+        const tableEngine = fe?.childEngines.find((e): e is TableEngine => e instanceof TableEngine);
+        if (tableEngine === undefined) continue;
+        for (const row of tableEngine.rowEngines) {
+          for (const cell of row.cellEngines) {
+            const cellFrame = cell.frameEngine;
+            if (cellFrame == null) continue;
+            const cellText = cellFrame.contentElement;
+            if (cellText instanceof TextFrameEngine && hasNoteTokens(cellText.rawTextContent)) {
+              tableCellEngineIds.push(cellText.id ?? "");
+            }
+          }
+        }
+      }
+    }
+
+    const standaloneEngines = standaloneEngineIds.map((fid) => engineOf(fid)).filter(
+      (e): e is TextFrameEngine => e !== undefined,
+    );
+    for (const eng of standaloneEngines) {
+      armedEngines.add(eng);
+      eng.setFootnoteContext(makeContext());
+    }
+    const tableCellEngines = [...new Set(tableCellEngineIds)].map((fid) => engineOf(fid)).filter(
+      (e): e is TextFrameEngine => e !== undefined,
+    );
+    for (const eng of tableCellEngines) {
+      armedEngines.add(eng);
+      eng.setFootnoteContext(makeContext());
+    }
+    for (const eng of previousArmedEngines) {
+      if (!armedEngines.has(eng)) eng.setFootnoteContext(undefined);
+    }
+    this._footnoteContextEngines = armedEngines;
+    const storyEnginesTouched = affectedThreadKeys.size > 0;
+
+    if (storyEnginesTouched) {
+      this._layoutThreads({ forceThreadKeys: affectedThreadKeys });
+    }
+    for (const eng of standaloneEngines) {
+      eng.layoutText();
+    }
+    for (const eng of tableCellEngines) {
+      eng.layoutText();
     }
   }
 
@@ -1987,6 +2087,9 @@ export class DocumentEngine {
       const oldStory = thread.content;
       const newStory = sourcePe.textContent;
       thread.content = newStory;
+      if (thread.role === 'endnote') {
+        applyEndnoteStoryTextToRegistry(this._data, thread);
+      }
       const normParagraphs = normalizeParagraphBlocks(sourcePe.paragraphs);
       if (normParagraphs !== undefined) {
         thread.paragraphs = normParagraphs;

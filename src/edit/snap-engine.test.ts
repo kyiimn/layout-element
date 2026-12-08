@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { GridCalculatorEngine } from '@/engine/grid-calculator-engine';
 import { PageEngine, FontLoaderEngine, ColorRegistryEngine, applyTransform, rotatedAabb, rotationAboutCenterTransform, composeTransform, translationTransform } from '@/engine';
-import { normalizeDocumentData, normalizePageGuides, type DocumentData } from '@/types';
+import { type DocumentData } from '@/types';
+import { normalizeDocumentData, normalizePageGuides } from '@/engine';
 import { snapMmToGrid } from '@/utils';
 import {
   SNAP_PRIORITY_GRID,

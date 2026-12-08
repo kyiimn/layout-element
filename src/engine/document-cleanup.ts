@@ -10,17 +10,10 @@
 
 import type { DocumentData, FrameData, TableData, TextInlineData } from "../types";
 
-type IdEntry = { id: string };
-type NoteContentEntry = { id: string; content: string | (string | TextInlineData)[] };
-type CrossRefLike = { id: string; targetAnchorId?: string };
+export type LongDocCleanupDocument = DocumentData;
 
-export type LongDocCleanupDocument = DocumentData & {
-  footnotes?: NoteContentEntry[];
-  endnotes?: NoteContentEntry[];
-  indexMarkers?: IdEntry[];
-  textAnchors?: IdEntry[];
-  crossReferences?: CrossRefLike[];
-};
+type IdEntry = { id: string };
+
 
 export type ReferencedInlineIds = {
   footnoteIds: Set<string>;
@@ -178,20 +171,20 @@ export const pruneOrphanedLongDocEntries = <T extends LongDocCleanupDocument>(do
     return doc;
   }
 
-  const next: LongDocCleanupDocument = { ...doc };
+  const next = { ...doc } as LongDocCleanupDocument & Record<string, unknown>;
   if (fnRes.next !== undefined) next.footnotes = fnRes.next;
   else delete next.footnotes;
 
   if (enRes.next !== undefined) next.endnotes = enRes.next;
   else delete next.endnotes;
 
-  if (imRes.next !== undefined) (next as { indexMarkers?: IdEntry[] }).indexMarkers = imRes.next;
+  if (imRes.next !== undefined) next.indexMarkers = imRes.next;
   else delete next.indexMarkers;
 
-  if (taRes.next !== undefined) (next as { textAnchors?: IdEntry[] }).textAnchors = taRes.next;
+  if (taRes.next !== undefined) next.textAnchors = taRes.next;
   else delete next.textAnchors;
 
-  if (xrRes.next !== undefined) (next as { crossReferences?: CrossRefLike[] }).crossReferences = xrRes.next;
+  if (xrRes.next !== undefined) next.crossReferences = xrRes.next;
   else delete next.crossReferences;
 
   return next as T;

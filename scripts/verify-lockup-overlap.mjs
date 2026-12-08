@@ -22,7 +22,7 @@ const { PageEngine } = await import(`${pkgRoot}/src/engine/page-engine.ts`);
 const { DocumentEngine } = await import(`${pkgRoot}/src/engine/document-engine.ts`);
 const { buildLockupDocument, buildDisbandLockupDocument } = await import(`${pkgRoot}/src/engine/lockup-engine.ts`);
 const { buildZOrderDocument } = await import(`${pkgRoot}/src/engine/z-order.ts`);
-const { normalizeDocumentData } = await import(`${pkgRoot}/src/types/layout/document.type.ts`);
+const { normalizeDocumentData } = await import(`${pkgRoot}/src/engine/document-normalize.ts`);
 const { filterOverlayCandidates, getOverlayWrapMode } = await import(`${pkgRoot}/src/engine/overlay-filter.ts`);
 const { checkTextWrapMm } = await import(`${pkgRoot}/src/engine/overlap-engine.ts`);
 

@@ -1,17 +1,80 @@
 /**
  * 순수 문서 프레임·스토리·표 셀 읽기 순서 탐색 및 블록/오프셋 페이지 매핑 유틸.
  *
- * DOM·window 참조 금지 (`verify-engine-dom-free.mjs` 준수).
+ * DOM·window 참조 금지 (`verify-engine-node.mjs` 준수).
  *
  * @file src/engine/document-walker.ts
  */
 
-import type { FrameData, StoryData, TextFrameData } from "../types";
+import { INLINE_MARKER_SENTINEL } from "../constants/defaults";
+import type { DocumentData, FrameData, StoryData, TextFrameData, TextInlineData } from "../types";
 import type { DocumentEngine } from "./document-engine";
+import { resolveContentVariables } from "./master-resolver";
 
 export type CollectedFrameTextFrame = {
   frame: FrameData;
   textFrame: TextFrameData;
+};
+
+/**
+ * 인라인 콘텐츠를 `\n` 기준으로 문단 블록별 아이템 배열로 분할한다.
+ */
+export const splitInlineContentIntoBlocks = (
+  content: string | (string | TextInlineData)[] | undefined,
+): (string | TextInlineData)[][] => {
+  if (content === undefined) return [[]];
+  const items = typeof content === "string" ? [content] : content;
+  const blocks: (string | TextInlineData)[][] = [[]];
+
+  for (const item of items) {
+    const str = typeof item === "string" ? item : item.content;
+    if (!str.includes("\n")) {
+      if (str.length > 0) {
+        blocks[blocks.length - 1]!.push(item);
+      }
+      continue;
+    }
+    const parts = str.split("\n");
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i]!;
+      if (part.length > 0) {
+        if (typeof item === "string") {
+          blocks[blocks.length - 1]!.push(part);
+        } else {
+          blocks[blocks.length - 1]!.push({ ...item, content: part });
+        }
+      }
+      if (i < parts.length - 1) {
+        blocks.push([]);
+      }
+    }
+  }
+  return blocks;
+};
+
+/**
+ * 문단 블록 아이템 배열에서 0폭 센티넬(`\uFFFC`)을 제외한 순수 평문 텍스트를 추출한다.
+ * `variableCtx`가 주어지면 동적 변수 런(`pageNumber`, `pageCount`, `sectionName`)도 치환한다.
+ */
+export const extractPlainParagraphText = (
+  items: readonly (string | TextInlineData)[],
+  variableCtx?: { pageNumber: string; pageCount: string; sectionName: string },
+): string => {
+  const resolved = variableCtx ? resolveContentVariables(items as (string | TextInlineData)[], variableCtx) : items;
+  const arr = Array.isArray(resolved) ? resolved : items;
+  let out = "";
+  for (const item of arr) {
+    if (typeof item !== "string" && (item.footnoteId !== undefined || item.endnoteId !== undefined)) {
+      continue;
+    }
+    const s = typeof item === "string" ? item : item.content;
+    if (s.includes(INLINE_MARKER_SENTINEL)) {
+      out += s.split(INLINE_MARKER_SENTINEL).join("");
+    } else {
+      out += s;
+    }
+  }
+  return out;
 };
 
 type EngineColumnLineLike = {
@@ -23,6 +86,22 @@ type EngineTextFrameLike = {
   columnContents?: EngineColumnLineLike[][];
   contentFrom?: number;
   overflowContentFrom?: number;
+};
+
+/**
+ * 프레임 id → 소속 스토리 맵을 만든다. `excludeRoles`에 든 `StoryData.role`(목차·색인·미주 등
+ * 파생 스토리)은 제외한다. 긴 문서 엔진(TOC·색인·상호 참조·각주 번호)이 공유한다.
+ */
+export const buildStoryByFrameId = (
+  doc: Pick<DocumentData, "stories">,
+  excludeRoles: readonly NonNullable<StoryData["role"]>[] = [],
+): Map<string, StoryData> => {
+  const map = new Map<string, StoryData>();
+  for (const s of doc.stories ?? []) {
+    if (s.role !== undefined && excludeRoles.includes(s.role)) continue;
+    for (const fid of s.textFrameIds ?? []) map.set(fid, s);
+  }
+  return map;
 };
 
 /**
@@ -117,8 +196,11 @@ export const resolveStoryCharOffsetPageIndex = (
       if (!fe) continue;
       lastValidPage = pIdx;
       const from = fe.contentFrom ?? 0;
-      const to = fe.overflowContentFrom;
-      if (charOffset >= from && (to === undefined || charOffset < to)) {
+      // overflowContentFrom === -1은 tail 없음(체인 마지막·소진)이므로
+      // 프레임 창문을 story 끝까지 열어둔다 (undefined와 동일 개방 계약).
+      const tail = fe.overflowContentFrom;
+      const to = tail === undefined || tail < 0 ? Number.POSITIVE_INFINITY : tail;
+      if (charOffset >= from && charOffset < to) {
         return pIdx;
       }
       break;

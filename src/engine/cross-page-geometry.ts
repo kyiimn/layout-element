@@ -106,6 +106,21 @@ function createGridCalculator(
 }
 
 /**
+ * 페이지 번호를 스프레드 행/슬롯 좌표로 환산한다.
+ * `buildRowTable`과 각주 spread 번호 재시작 그룹 계산이 공유하는 단일 공식이다.
+ */
+export function pageSpreadRowOf(
+  pageNumber: number,
+  spread: number,
+  pageStart: "left" | "right" | undefined,
+): { row: number; pos: number } {
+  const sp = Math.max(1, Math.floor(spread));
+  const lead = (pageStart ?? "right") === "left" ? 0 : sp - 1;
+  const shifted = lead + Math.max(1, Math.floor(pageNumber)) - 1;
+  return { row: Math.floor(shifted / sp), pos: shifted % sp };
+}
+
+/**
  * 행 테이블을 구성한다 (`_layoutPageOrder`의 슬롯 부여·피치 공식과 동일).
  *
  * 각 면의 유효 번호는 `resolvePageEffectiveNumbers`가 문서 배열 순서로 해석한다
@@ -127,18 +142,15 @@ export function buildRowTable(
     pages.map(p => ({ id: p.id ?? '', ...(p.pageNumber !== undefined && { pageNumber: p.pageNumber }) })),
   );
 
-  const lead = (docMeta.pageStart ?? 'right') === 'left' ? 0 : spread - 1;
-  const rowOf = (num: number) => Math.floor((lead + num - 1) / spread);
-  const posOf = (num: number) => (lead + num - 1) % spread;
-
   const slots = pages.map((pageData, pageIndex) => {
     const num = effectiveNumbers[pageIndex]!;
+    const point = pageSpreadRowOf(num, spread, docMeta.pageStart);
     return {
       pageData,
       pageIndex,
       pageNumber: num,
-      row: rowOf(num),
-      pos: posOf(num),
+      row: point.row,
+      pos: point.pos,
       pitch: pageWidthOf(docWidth, pageData),
     };
   });

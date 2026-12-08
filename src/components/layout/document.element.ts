@@ -1,7 +1,7 @@
 import { PARKED_PAGE_ATTR, SPREAD_BACKDROP_ATTR, SPREAD_BACKDROP_BOX_SHADOW, SPREAD_ROW_GAP_MM, BLEED_GUIDE_CUT_BORDER, Z_INDEX_THREAD_CONNECTOR } from "@/constants";
 import { arrowPoints, resolveThreadConnectorChain } from "@/utils/thread-connector";
 import { DocumentData, PageData, ParagraphStyle, TextStyle, StoryData, TableStoryData, TableData, NamedStyles, CMYKColorSet, ListDefinition } from "@/types";
-import { normalizeDocumentData } from "@/types";
+import { normalizeDocumentData } from "@/engine";
 import type { MasterPageData, PageVariableContext } from "@/types";
 import { LayoutPageElement, FontLoaderSingletonAdapter, ColorRegistrySingletonAdapter } from "./page.element";
 import { LayoutTextFrameElement } from "./text-frame.element";

@@ -14,6 +14,7 @@ import type {
   NoteItemData,
   NoteRuleOptions,
   ParagraphStyle,
+  TextInlineStyle,
   TextInlineData,
   TextLineData,
   TextStyle,
@@ -21,7 +22,18 @@ import type {
 import { FrameEngine } from "./frame-engine";
 import { PageEngine } from "./page-engine";
 import { TextFrameEngine } from "./text-frame-engine";
+import { computeLineHeightMm, resolveLineGap } from "./line-height";
+import {
+  DEFAULT_FONT_SIZE,
+  DEFAULT_LINE_GAP_MODE,
+  INLINE_MARKER_SENTINEL,
+  RIGHT_INDENT_TAB_CHAR,
+} from "@/constants";
+import { computeStripRange } from "./paragraph-text-utils";
 import type { EngineResources } from "./types";
+
+/** 각주 측정 서브-인스턴스의 최소 프레임 높이 (mm) — `maxHeightMm`보다 작을 때의 조판 캔버스 하한. */
+const FOOTNOTE_MEASURE_MIN_HEIGHT_MM = 10;
 
 export type FootnoteCarryOver = {
   footnoteId: string;
@@ -43,13 +55,14 @@ export type FootnoteAreaResult = {
   rule: NoteRuleOptions;
   blocks: LaidOutFootnoteBlock[];
   carryOverOut?: FootnoteCarryOver;
+  /** 본문이 점유할 수 있는 하단 한계(mm) — 배치 패스의 컬럼 본문 높이 제한으로 사용된다. */
   bodyMaxBottomMm: number;
   bodyLineCount: number;
-  droppedOscillatingLine: boolean;
 };
 
 export type BodyLineMetrics = {
   lineIndex: number;
+  /** 배치 패스 적합 하단 (mm). 마지막 라인의 line gap·spaceAfter는 배치 패스와 동일하게 제외한다. */
   bottomMm: number;
   footnoteIds: readonly string[];
 };
@@ -67,6 +80,8 @@ export type FootnoteSolveInput = {
   carryOverNote?: FootnoteCarryOver;
   options: FootnoteOptions;
   measureFootnote: (footnoteId: string, fromLineIdx?: number) => MeasuredFootnote;
+  /** 본문 하단 앵커. 기본(false)은 InDesign처럼 컬럼 하단에 붙는다. */
+  anchorToBody?: boolean;
 };
 
 const buildNoteDisplayContent = (
@@ -108,7 +123,7 @@ export const measureFootnoteWithEngine = (params: {
   );
   const absLeft = params.absLeftMm ?? 0;
   const absTop = params.absTopMm ?? 0;
-  const height = Math.max(10, params.maxHeightMm);
+  const height = Math.max(FOOTNOTE_MEASURE_MIN_HEIGHT_MM, params.maxHeightMm);
   let parentFrame = params.parentFrame;
   if (!parentFrame) {
     const dummyPage = PageEngine.create(
@@ -171,9 +186,12 @@ export const measureFootnoteWithEngine = (params: {
   const allLines = subEngine.columnContents[0] ?? [];
   const startIdx = Math.max(0, params.fromLineIdx ?? 0);
   const lines = allLines.slice(startIdx);
-  const fs = subEngine.effectiveTextStyle.fontSize ?? 3.5;
-  const lg = subEngine.effectiveParagraphStyle.lineGap ?? 1.25;
-  const defaultLineH = fs * lg;
+  const fnPara = subEngine.effectiveParagraphStyle;
+  const defaultLineH = computeLineHeightMm(
+    resolveLineGap(fnPara),
+    fnPara.lineGapMode ?? DEFAULT_LINE_GAP_MODE,
+    subEngine.effectiveTextStyle.fontSize ?? DEFAULT_FONT_SIZE,
+  );
 
   const lineHeightsMm = lines.map((l) => {
     const h = l.lineHeight ?? defaultLineH;
@@ -204,26 +222,45 @@ const collectOrderedUniqueFootnotes = (
   }
   return out;
 };
-
 /**
  * 단일 컬럼에 대해 본문 줄과 하단 각주 영역의 반복 수렴 루프를 실행한다.
+ * InDesign 기본: 각주는 컬럼 하단에 붙는다. `isStoryEndColumn === true` &&
+ * `options.placeEndOfStoryAtBottom`일 때만 해당 컬럼의 각주를 본문 바로 아래 배치한다.
  */
 export const solveColumnWithFootnotes = (input: FootnoteSolveInput): FootnoteAreaResult => {
-  const { columnHeightMm, bodyLines, carryOverNote, options, measureFootnote } = input;
+  const { columnHeightMm, bodyLines, carryOverNote, options, measureFootnote, anchorToBody } = input;
   const rule = carryOverNote ? options.continuationRuleAbove : options.ruleAbove;
   const ruleHeightMm = rule.enabled ? rule.weightMm + rule.offsetMm : 0;
   const gapBeforeMm = options.minGapBeforeFirstFootnoteMm;
   const gapBetweenMm = options.spaceBetweenFootnotesMm;
+  const anchorAtBodyBottom = anchorToBody === true;
 
   let activeLines = [...bodyLines];
   const excludedIds = new Set<string>();
-  const seenLineCounts = new Set<number>();
-  let droppedOscillatingLine = false;
+  const blocks: LaidOutFootnoteBlock[] = [];
 
   for (let iter = 0; iter <= bodyLines.length + 2; iter++) {
     const fnIds = collectOrderedUniqueFootnotes(activeLines, excludedIds);
 
     if (!carryOverNote && fnIds.length === 0) {
+      const trimmed = activeLines.length !== bodyLines.length;
+      const lastKept = activeLines[activeLines.length - 1];
+      if (trimmed && lastKept !== undefined) {
+        // 경계 진동 방지(플랜 WU-NOTE-2 — InDesign 동일 동작): 참조 줄 L과 각주 f_k를
+        // 함께 이월한다. 후속 컬럼이 참조 런을 다시 수집해 각주를 배치하므로 유실되지
+        // 않고, 이월처가 없는 꼬리에서는 L과 f_k가 함께 오버셋된다.
+        return {
+          occupiedHeightMm: 0,
+          ruleY: columnHeightMm,
+          rule,
+          blocks: [],
+          bodyMaxBottomMm: lastKept.bottomMm,
+          bodyLineCount: activeLines.length,
+        };
+      }
+      // 본문 전체가 트림된 경우(각주 밴드가 컬럼보다 큼): 밴드가 앵커로 삼을 참조가
+      // 하나도 남지 않았으므로 본문을 유지하고 각주를 미배치(preflight 경고)로 둔다 —
+      // 본문 전체가 후속 컬럼으로 증발하는 것을 방지한다.
       return {
         occupiedHeightMm: 0,
         ruleY: columnHeightMm,
@@ -231,7 +268,6 @@ export const solveColumnWithFootnotes = (input: FootnoteSolveInput): FootnoteAre
         blocks: [],
         bodyMaxBottomMm: columnHeightMm,
         bodyLineCount: activeLines.length,
-        droppedOscillatingLine,
       };
     }
 
@@ -260,13 +296,10 @@ export const solveColumnWithFootnotes = (input: FootnoteSolveInput): FootnoteAre
     const lastActiveBottom = activeLines.length > 0 ? activeLines[activeLines.length - 1]!.bottomMm : 0;
 
     if (lastActiveBottom <= effectiveBodyBottom + 1e-6) {
-      // 수렴 완료
-      const blocks: LaidOutFootnoteBlock[] = [];
-      let cursorY =
-        options.placeEndOfStoryAtBottom === false
-          ? lastActiveBottom + ruleHeightMm + gapBeforeMm
-          : columnHeightMm - totalNotesMm;
+      const anchorCursorY = lastActiveBottom + ruleHeightMm + gapBeforeMm;
+      let cursorY = anchorAtBodyBottom ? anchorCursorY : columnHeightMm - totalNotesMm;
       const ruleY = cursorY - (rule.enabled ? rule.offsetMm : 0);
+      blocks.length = 0;
       for (const item of measuredList) {
         blocks.push({
           footnoteId: item.footnoteId,
@@ -284,11 +317,11 @@ export const solveColumnWithFootnotes = (input: FootnoteSolveInput): FootnoteAre
         blocks,
         bodyMaxBottomMm: effectiveBodyBottom,
         bodyLineCount: activeLines.length,
-        droppedOscillatingLine,
       };
     }
 
-    // 분할 각주 시도: 마지막 각주만 넘치고 allowSplitFootnotes가 true인 경우
+    blocks.length = 0;
+
     if (options.allowSplitFootnotes && measuredList.length > 0) {
       const fittingLines = activeLines.filter((l) => l.bottomMm <= effectiveBodyBottom + 1e-6);
       const candidateBodyLines = fittingLines.length > 0 ? fittingLines : activeLines;
@@ -322,9 +355,9 @@ export const solveColumnWithFootnotes = (input: FootnoteSolveInput): FootnoteAre
         if (fitCount >= 1 && fitCount < lastItem.measured.lines.length) {
           const finalTotalNotes = prevNotesHeight + usedH;
           const finalFnHeight = ruleHeightMm + gapBeforeMm + finalTotalNotes;
-          let cursorY = columnHeightMm - finalTotalNotes;
+          const anchorCursorY = candidateBodyBottom + ruleHeightMm + gapBeforeMm;
+          let cursorY = anchorAtBodyBottom ? anchorCursorY : columnHeightMm - finalTotalNotes;
           const ruleY = cursorY - (rule.enabled ? rule.offsetMm : 0);
-          const blocks: LaidOutFootnoteBlock[] = [];
           for (const prev of prevItems) {
             blocks.push({
               footnoteId: prev.footnoteId,
@@ -355,7 +388,6 @@ export const solveColumnWithFootnotes = (input: FootnoteSolveInput): FootnoteAre
             },
             bodyMaxBottomMm: columnHeightMm - finalFnHeight,
             bodyLineCount: candidateBodyLines.length,
-            droppedOscillatingLine,
           };
         }
       }
@@ -364,7 +396,6 @@ export const solveColumnWithFootnotes = (input: FootnoteSolveInput): FootnoteAre
     const nextLines = activeLines.filter((l) => l.bottomMm <= effectiveBodyBottom + 1e-6);
 
     if (nextLines.length === activeLines.length) {
-      // 모든 줄이 effectiveBodyBottom 위인데도 못 들어가는 경우(이론상 방어) 또는 마지막 줄 제거
       if (activeLines.length === 0) break;
       const popped = activeLines[activeLines.length - 1]!;
       for (const fid of popped.footnoteIds) excludedIds.add(fid);
@@ -372,29 +403,6 @@ export const solveColumnWithFootnotes = (input: FootnoteSolveInput): FootnoteAre
       continue;
     }
 
-    if (seenLineCounts.has(nextLines.length)) {
-      // 경계 진동 감지: 해당 줄과 그 안의 각주를 함께 다음 컬럼/프레임으로 이월하고 종료
-      droppedOscillatingLine = true;
-      for (const dropped of activeLines.slice(nextLines.length)) {
-        for (const fid of dropped.footnoteIds) excludedIds.add(fid);
-      }
-      activeLines = nextLines;
-      const finalFnIds = collectOrderedUniqueFootnotes(activeLines, excludedIds);
-      if (!carryOverNote && finalFnIds.length === 0) {
-        return {
-          occupiedHeightMm: 0,
-          ruleY: columnHeightMm,
-          rule,
-          blocks: [],
-          bodyMaxBottomMm: columnHeightMm,
-          bodyLineCount: activeLines.length,
-          droppedOscillatingLine: true,
-        };
-      }
-      continue;
-    }
-
-    seenLineCounts.add(activeLines.length);
     activeLines = nextLines;
   }
 
@@ -405,7 +413,6 @@ export const solveColumnWithFootnotes = (input: FootnoteSolveInput): FootnoteAre
     blocks: [],
     bodyMaxBottomMm: columnHeightMm,
     bodyLineCount: activeLines.length,
-    droppedOscillatingLine,
   };
 };
 
@@ -419,12 +426,21 @@ export const solveSpanningFootnotes = (params: {
   carryOverNote?: FootnoteCarryOver;
   options: FootnoteOptions;
   measureFootnote: (footnoteId: string, fromLineIdx?: number) => MeasuredFootnote;
+  /** 본문 하단 앵커. 기본(false)은 InDesign처럼 컬럼 하단에 붙는다. */
+  anchorToBody?: boolean;
 }): {
   sharedBandHeightMm: number;
   bodyLineCounts: number[];
   footnoteResult: FootnoteAreaResult;
+  /**
+   * 경계 진동 이월 확정 시 컬럼별 본문 하단 한계(mm) — 참조 줄과 각주를 함께 후속
+   * 컬럼/프레임으로 이월한다(플랜 WU-NOTE-2). 미지정이면 `footnoteResult.bodyMaxBottomMm`
+   * 를 전 컬럼에 적용한다(밴드 수렴 — 전 컬럼 동일 밴드 하단이 스팬 계약이다).
+   */
+  pushedBodyLimitsMm?: number[];
 } => {
-  const { columnHeightMm, columnsBodyLines, carryOverNote, options, measureFootnote } = params;
+  const { columnHeightMm, columnsBodyLines, carryOverNote, options, measureFootnote, anchorToBody } = params;
+  const anchorAtBodyBottom = anchorToBody === true;
   const rule = carryOverNote ? options.continuationRuleAbove : options.ruleAbove;
   const ruleHeightMm = rule.enabled ? rule.weightMm + rule.offsetMm : 0;
   const gapBeforeMm = options.minGapBeforeFirstFootnoteMm;
@@ -447,6 +463,28 @@ export const solveSpanningFootnotes = (params: {
     }
 
     if (!carryOverNote && allOrderedIds.length === 0) {
+      const trimmedExists = activePerCol.some(
+        (col, c) => col.length !== (columnsBodyLines[c] ?? []).length,
+      );
+      if (!trimmedExists) {
+        return {
+          sharedBandHeightMm: 0,
+          bodyLineCounts: activePerCol.map((c) => c.length),
+          footnoteResult: {
+            occupiedHeightMm: 0,
+            ruleY: columnHeightMm,
+            rule,
+            blocks: [],
+            bodyMaxBottomMm: columnHeightMm,
+            bodyLineCount: 0,
+          },
+        };
+      }
+      const pushedPerCol = activePerCol.map((col, c) => {
+        if (col.length === (columnsBodyLines[c] ?? []).length) return columnHeightMm;
+        const lastKept = col[col.length - 1];
+        return lastKept !== undefined ? lastKept.bottomMm : columnHeightMm;
+      });
       return {
         sharedBandHeightMm: 0,
         bodyLineCounts: activePerCol.map((c) => c.length),
@@ -455,10 +493,10 @@ export const solveSpanningFootnotes = (params: {
           ruleY: columnHeightMm,
           rule,
           blocks: [],
-          bodyMaxBottomMm: columnHeightMm,
-          bodyLineCount: 0,
-          droppedOscillatingLine: false,
+          bodyMaxBottomMm: Math.min(...pushedPerCol),
+          bodyLineCount: activePerCol[0]?.length ?? 0,
         },
+        pushedBodyLimitsMm: pushedPerCol,
       };
     }
 
@@ -517,7 +555,15 @@ export const solveSpanningFootnotes = (params: {
         if (fitCount >= 1 && fitCount < lastItem.measured.lines.length) {
           const finalTotalNotes = prevNotesHeight + usedH;
           const finalFnHeight = ruleHeightMm + gapBeforeMm + finalTotalNotes;
-          let cursorY = columnHeightMm - finalTotalNotes;
+          const finalBandBottom = columnHeightMm - finalFnHeight;
+          const keptPerCol = activePerCol.map((col) =>
+            col.filter((l) => l.bottomMm <= finalBandBottom + 1e-6),
+          );
+          const firstKeptBottom =
+            minFirstBottom > finalBandBottom ? minFirstBottom + ruleHeightMm + gapBeforeMm : undefined;
+          let cursorY = anchorAtBodyBottom
+            ? (firstKeptBottom ?? columnHeightMm - finalTotalNotes)
+            : columnHeightMm - finalTotalNotes;
           const ruleY = cursorY - (rule.enabled ? rule.offsetMm : 0);
           const blocks: LaidOutFootnoteBlock[] = [];
           for (const prev of prevItems) {
@@ -538,7 +584,6 @@ export const solveSpanningFootnotes = (params: {
             lines: lastItem.measured.lines.slice(0, fitCount),
           });
           const baseOffset = lastItem.isContinuation && carryOverNote ? carryOverNote.fromLineIdx : 0;
-          const keptPerCol = activePerCol.map((col) => col.slice(0, Math.min(1, col.length)));
           return {
             sharedBandHeightMm: finalFnHeight,
             bodyLineCounts: keptPerCol.map((c) => c.length),
@@ -552,9 +597,8 @@ export const solveSpanningFootnotes = (params: {
                 fromLineIdx: baseOffset + fitCount,
                 rule: options.continuationRuleAbove,
               },
-              bodyMaxBottomMm: columnHeightMm - finalFnHeight,
+              bodyMaxBottomMm: finalBandBottom,
               bodyLineCount: keptPerCol[0]?.length ?? 0,
-              droppedOscillatingLine: false,
             },
           };
         }
@@ -568,10 +612,11 @@ export const solveSpanningFootnotes = (params: {
     activePerCol = trimmedPerCol;
 
     if (!changed) {
-      let cursorY =
-        options.placeEndOfStoryAtBottom === false
-          ? maxLastBottom + ruleHeightMm + gapBeforeMm
-          : columnHeightMm - totalNotes;
+      const bodyCursorY = maxLastBottom + ruleHeightMm + gapBeforeMm;
+      const bottomCursorY = columnHeightMm - totalNotes;
+      let cursorY = anchorAtBodyBottom
+        ? (bodyCursorY > bottomCursorY ? bottomCursorY : bodyCursorY)
+        : bottomCursorY;
       const ruleY = cursorY - (rule.enabled ? rule.offsetMm : 0);
       const blocks: LaidOutFootnoteBlock[] = measuredList.map((item) => {
         const blk: LaidOutFootnoteBlock = {
@@ -594,7 +639,6 @@ export const solveSpanningFootnotes = (params: {
           blocks,
           bodyMaxBottomMm: effectiveBottom,
           bodyLineCount: activePerCol[0]?.length ?? 0,
-          droppedOscillatingLine: false,
         },
       };
     }
@@ -610,7 +654,141 @@ export const solveSpanningFootnotes = (params: {
       blocks: [],
       bodyMaxBottomMm: columnHeightMm,
       bodyLineCount: activePerCol[0]?.length ?? 0,
-      droppedOscillatingLine: false,
     },
   };
+};
+
+export type FootnoteGlyphRect = {
+  kind: "underline" | "breakline";
+  xMm: number;
+  yMm: number;
+  widthMm: number;
+  heightMm: number;
+  colorName: string;
+};
+
+export type FootnoteGlyph = {
+  char: string;
+  xMm: number;
+  yMm: number;
+  widthMm: number;
+  fontSizeMm: number;
+  lineMaxFontSizeMm: number;
+  baselineShiftMm: number | undefined;
+  inlineStyle: TextInlineStyle | undefined;
+};
+
+export type FootnoteGlyphBlock = {
+  footnoteId: string;
+  isContinuation: boolean;
+  glyphs: FootnoteGlyph[];
+  decos: FootnoteGlyphRect[];
+};
+
+export type FootnoteGlyphArea = {
+  isSpanning: boolean;
+  colLeftMm: number;
+  colWidthMm: number;
+  rule: {
+    xMm: number;
+    yMm: number;
+    widthMm: number;
+    weightMm: number;
+    style: NoteRuleOptions["style"];
+    colorName: string;
+  } | null;
+  blocks: FootnoteGlyphBlock[];
+};
+
+/**
+ * 각주 영역의 글자·장식 기하를 단일 소스로 산출한다. 인쇄(paragraph-print),
+ * 캔버스(paragraph-canvas), DOM(text-frame.element)이 이 산출을 소비해
+ * 세 경로의 좌표·순회 중복을 없앤다. 스타일 해석(CMYK/명령/span)은 각 소비자가
+ * `inlineStyle` 해석으로 수행한다.
+ */
+export const buildFootnoteGlyphAreas = (engine: TextFrameEngine): FootnoteGlyphArea[] => {
+  const fnAreas = engine.footnoteAreaResults;
+  if (fnAreas.length === 0) return [];
+  const colWidths = engine.columnWidths;
+  const gaps = engine.gaps;
+  const isSpanning = fnAreas.length === 1 && engine.columnContents.length > 1;
+  const { textStyle: fnEffText } = engine.resolveFootnoteEffectiveStyles();
+  const defaultFnFs = fnEffText.fontSize ?? engine.effectiveTextStyle.fontSize ?? DEFAULT_FONT_SIZE;
+  const areas: FootnoteGlyphArea[] = [];
+  let colLeftMm = 0;
+  const totalFrameW = engine.columnContents.length === 1
+    ? (colWidths[0] ?? 0)
+    : colWidths.reduce((a, b) => a + b, 0) + gaps.reduce((a, b) => a + b, 0);
+
+  for (let c = 0; c < fnAreas.length; c++) {
+    const fnArea = fnAreas[c];
+    const colW = isSpanning ? totalFrameW : (colWidths[c] ?? 0);
+    if (!fnArea || fnArea.blocks.length === 0) {
+      colLeftMm += colW + (gaps[c] ?? 0);
+      continue;
+    }
+    const ruleBlock: FootnoteGlyphArea["rule"] = fnArea.rule.enabled
+      ? {
+          xMm: colLeftMm + (fnArea.rule.leftIndentMm ?? 0),
+          yMm: fnArea.ruleY,
+          widthMm: fnArea.rule.widthMm ?? colW,
+          weightMm: fnArea.rule.weightMm,
+          style: fnArea.rule.style,
+          colorName: fnArea.rule.color,
+        }
+      : null;
+    const blocks: FootnoteGlyphBlock[] = [];
+    for (const blk of fnArea.blocks) {
+      const glyphs: FootnoteGlyph[] = [];
+      const decos: FootnoteGlyphRect[] = [];
+      for (const fnLine of blk.lines) {
+        const fnMaxFs = fnLine.maxFontSize ?? defaultFnFs;
+        let fnPartStartMm = 0;
+        for (let pi = 0; pi < fnLine.parts.length; pi++) {
+          const part = fnLine.parts[pi];
+          if (!part || part.content.length === 0) {
+            if (part) fnPartStartMm += part.left + part.width;
+            continue;
+          }
+          fnPartStartMm += part.left;
+          const partAbsLeft = colLeftMm + fnPartStartMm;
+          const charOffsets = part.charOffsets;
+          const { stripStart, stripEnd } = computeStripRange(part, fnLine, pi);
+          for (let j = stripStart; j < stripEnd; j++) {
+            const ch = part.content[j];
+            if (!ch || ch.length === 0 || ch === "\r" || ch === INLINE_MARKER_SENTINEL || ch === RIGHT_INDENT_TAB_CHAR) continue;
+            const ist = part.inlineStyles?.[j];
+            const chFs = ist?.fontSize ?? defaultFnFs;
+            const k = j - stripStart;
+            const chX = charOffsets !== undefined && k < charOffsets.length ? (charOffsets[k] ?? 0) : 0;
+            glyphs.push({
+              char: ch,
+              xMm: partAbsLeft + chX,
+              yMm: blk.yMm + engine._getCharVerticalOffset(fnMaxFs, chFs, ist?.baselineShift ?? 0),
+              widthMm: engine.getCharWidths(ch, { fontSize: chFs, ...ist }).swidth,
+              fontSizeMm: chFs,
+              lineMaxFontSizeMm: fnMaxFs,
+              baselineShiftMm: ist?.baselineShift,
+              inlineStyle: ist,
+            });
+          }
+          for (const deco of part.decorationRects ?? []) {
+            decos.push({
+              kind: deco.kind,
+              xMm: partAbsLeft + deco.x,
+              yMm: blk.yMm + deco.y,
+              widthMm: deco.width,
+              heightMm: deco.height,
+              colorName: deco.colorName ?? "",
+            });
+          }
+          fnPartStartMm += part.width;
+        }
+      }
+      blocks.push({ footnoteId: blk.footnoteId, isContinuation: blk.isContinuation, glyphs, decos });
+    }
+    areas.push({ isSpanning, colLeftMm, colWidthMm: colW, rule: ruleBlock, blocks });
+    colLeftMm += colW + (gaps[c] ?? 0);
+  }
+  return areas;
 };

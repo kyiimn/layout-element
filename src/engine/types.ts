@@ -47,10 +47,6 @@ export type {
   FrameBorderStyle,
 } from "@/types";
 
-// 문서 정규화는 DOM-free 순수 함수이므로 Node 소비처(api/pdf-gen)가
-// 엔진 서브패스에서 직접 사용할 수 있도록 값으로 재수출한다.
-export { normalizeDocumentData, isLegacyDocumentData } from "@/types";
-
 export type {
   TextInlineStyle,
   TextInlineData,

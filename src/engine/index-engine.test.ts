@@ -148,8 +148,8 @@ describe("index-collator & index-engine", () => {
       includeSectionHeadings: true,
     });
     const nestedPlain = nested.content.map((c) => (typeof c === "string" ? c : c.content)).join("");
-    expect(nestedPlain).toContain("ㄱ\n각주, 1. 함께 보기: 미주");
-    expect(nestedPlain).toContain("ㅁ\n미주, 2–3\n연속 번호, 2–3");
+    expect(nestedPlain).toContain("ㄱ\n각주  1. 함께 보기: 미주");
+    expect(nestedPlain).toContain("ㅁ\n미주  2–3\n연속 번호  2–3");
     expect(nestedPlain).toContain("ㅅ\n숨김. 참고: 각주");
 
     const runIn = buildIndexStoryPayload(doc, {
@@ -158,7 +158,7 @@ describe("index-collator & index-engine", () => {
       includeSectionHeadings: false,
     });
     const runInPlain = runIn.content.map((c) => (typeof c === "string" ? c : c.content)).join("");
-    expect(runInPlain).toContain("미주, 2–3; 연속 번호, 2–3");
+    expect(runInPlain).toContain("미주  2–3; 연속 번호  2–3");
   });
 
   it("resolves toNextStyleChange, toNextUseOfStyle, forNextParagraphs, and toEndOfStory across threaded pages", () => {
@@ -250,10 +250,10 @@ describe("index-collator & index-engine", () => {
       includeSectionHeadings: false,
     }, docEngine);
     const plain = payload.content.map((c) => (typeof c === "string" ? c : c.content)).join("");
-    expect(plain).toContain("다음문단, 1–3");
-    expect(plain).toContain("다음사용, 1–3");
-    expect(plain).toContain("스타일변경, 1–2");
-    expect(plain).toContain("스토리끝, 1–5");
+    expect(plain).toContain("다음문단  1–3");
+    expect(plain).toContain("다음사용  1–3");
+    expect(plain).toContain("스타일변경  1–2");
+    expect(plain).toContain("스토리끝  1–5");
   });
 
   it("synthesizes missing parent headings and emits empty sections when includeEmptySections is true", () => {
@@ -309,9 +309,59 @@ describe("index-collator & index-engine", () => {
       includeEmptySections: true,
     });
     const plain = payload.content.map((c) => (typeof c === "string" ? c : c.content)).join("");
-    expect(plain).toContain("ㄱ\n과일\n사과, 1");
+    expect(plain).toContain("ㄱ\n과일\n사과  1");
     expect(plain).toContain("\nㄴ\nㄷ\n");
     expect(plain).toContain("\nZ");
     expect(plain).not.toContain("사용안함");
   });
+describe("index missing cross-ref target", () => {
+  it("omits dangling cross-references instead of printing raw topic ids", () => {
+    const doc: DocumentData = {
+      width: 100,
+      height: 100,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: {},
+      textStyle: {},
+      indexTopics: [
+        { id: "tp-1", levels: ["항목"], crossRefs: [{ type: "see", targetTopicId: "tp-deleted" }] },
+        { id: "__synthetic__", levels: ["대상 항목"] },
+      ],
+      indexMarkers: [{ id: "m-1", topicId: "tp-1", pageRangeType: "currentPage" }],
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 100,
+          height: 100,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: {},
+          textStyle: {},
+          children: [
+            {
+              type: "frame",
+              id: "f1",
+              position: "absolute",
+              left: 10,
+              top: 10,
+              width: 80,
+              height: 80,
+              children: {
+                type: "text-frame",
+                id: "tf1",
+                content: ["본문", { content: INLINE_MARKER_SENTINEL, indexMarkerIds: ["m-1"] }],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const payload = buildIndexStoryPayload(doc, { title: "색인", format: "nested", includeSectionHeadings: false });
+    const text = payload.content.map((c) => (typeof c === "string" ? c : c.content)).join("");
+    expect(text).toContain("항목");
+    expect(text).not.toContain("tp-deleted");
+  });
+});
 });

@@ -9,6 +9,7 @@
  */
 
 export * from "./types";
+export * from "./document-normalize";
 export * from "./layout-document";
 export * from "./affine-transform";
 export * from "./corner-radius";

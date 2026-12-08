@@ -49,3 +49,31 @@ export type TextInlineData = {
   /** 텍스트 앵커 ID (`DocumentData.textAnchors[].id`). omit-when-undefined */
   textAnchorId?: string;
 }
+
+/** 인라인 원자 토큰 판정의 대상 필드 (`TextInlineData`와 `RunEntry`의 공통 부분 집합). */
+export type AtomicInlineTokenFields = Pick<
+  TextInlineData,
+  "variable" | "footnoteId" | "endnoteId" | "crossReferenceId" | "indexMarkerIds" | "textAnchorId"
+>;
+
+/**
+ * 긴 문서 토큰(각주·미주·상호 참조·색인 마커·텍스트 앵커) 필드 판정 단일 소스.
+ * 색인 마커는 omit-when-empty 계약과 정합하게 빈 배열이 아닐 때만 원자로 본다.
+ */
+export const hasLongDocTokenFields = (fields: AtomicInlineTokenFields | undefined): boolean => {
+  if (!fields) return false;
+  return (
+    fields.footnoteId !== undefined ||
+    fields.endnoteId !== undefined ||
+    fields.crossReferenceId !== undefined ||
+    (fields.indexMarkerIds !== undefined && fields.indexMarkerIds.length > 0) ||
+    fields.textAnchorId !== undefined
+  );
+};
+
+/**
+ * 인라인 원자 토큰(동적 변수 + 긴 문서 토큰) 필드 판정 단일 소스.
+ * 원자 토큰 런은 인접 런과 병합되지 않고, 삭제 시 통째로 제거된다.
+ */
+export const hasAtomicTokenFields = (fields: AtomicInlineTokenFields | undefined): boolean =>
+  fields?.variable !== undefined || hasLongDocTokenFields(fields);

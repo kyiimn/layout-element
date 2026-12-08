@@ -6,6 +6,7 @@ import { DocumentEngine } from "./document-engine";
 import { FontLoaderEngineImpl } from "./font-loader-engine";
 import { PageEngine } from "./page-engine";
 import {
+  collectCrossReferenceLinkRects,
   evaluateCrossReference,
   resolveParagraphLocationInDocument,
   updateAllCrossReferences,
@@ -222,5 +223,74 @@ describe("cross-ref-engine", () => {
       lastResolvedText: "99.",
     });
     expect(unresolvedPara.status).toBe("unresolved");
+  });
+
+  it("collects PDF link rects for a cross-ref source inside threaded story content", () => {
+    const doc: DocumentData = {
+      width: 100,
+      height: 100,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: { lineGap: 1.25 },
+      textStyle: { fontFamily: "sans-serif", fontSize: 5 },
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 100,
+          height: 100,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: { lineGap: 1.25 },
+          textStyle: { fontFamily: "sans-serif", fontSize: 5 },
+          children: [
+            {
+              type: "frame",
+              id: "f1",
+              position: "absolute",
+              left: 10,
+              top: 10,
+              width: 80,
+              height: 40,
+              children: { type: "text-frame", id: "tf1", content: "" },
+            },
+          ],
+        },
+      ],
+      stories: [
+        {
+          id: "s1",
+          textFrameIds: ["tf1"],
+          content: [
+            "본문 문장입니다.",
+            { content: "여기", crossReferenceId: "xr-1" },
+            " 참조",
+          ],
+          paragraphs: [{}],
+        },
+      ],
+      crossReferenceFormats: [
+        { id: "fmt-page", name: "페이지", buildingBlocks: [{ type: "pageNum" }] },
+      ],
+      crossReferences: [
+        {
+          id: "xr-1",
+          destinationType: "paragraph",
+          targetStoryId: "s1",
+          targetParagraphIndex: 0,
+          formatId: "fmt-page",
+          lastResolvedText: "1",
+          lastResolvedPage: "1",
+        },
+      ],
+    };
+
+    const engine = createAndLayoutDocEngine(doc);
+    const links = collectCrossReferenceLinkRects(doc, engine);
+
+    expect(links.length).toBe(1);
+    expect(links[0]?.sourcePageIndex).toBe(0);
+    expect(links[0]?.targetPageIndex).toBe(0);
+    expect(links[0]?.rects.length).toBeGreaterThan(0);
   });
 });

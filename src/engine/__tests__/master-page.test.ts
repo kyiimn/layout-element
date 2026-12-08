@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  normalizeDocumentData,
   type DocumentData,
   type FrameData,
   type MasterPageData,
   type PageData,
 } from '@/types';
+import { normalizeDocumentData } from '../document-normalize';
 import { DocumentEngine } from '../document-engine';
 import { PageEngine } from '../page-engine';
 import { FontLoaderEngineImpl } from '../font-loader-engine';

@@ -122,6 +122,8 @@ export function computePrefixHashKey(m: {
   tailClampFrom: number;
   overlayKeys: string[];
   ownRotationKey: string;
+  /** 컬럼별 본문 높이 한계(mm) — 각주 영역이 본문 하단을 점유할 때만 전달된다. */
+  bodyHeightLimits?: number[] | null;
   spaceBefore?: number;
   spaceAfter?: number;
   leftIndent?: number;
@@ -217,6 +219,9 @@ export function computePrefixHashKey(m: {
     ...(m.paragraphBlockHashSegs ?? []),
     ...(m.contentFrom > 0 ? ["tf:" + m.contentFrom] : [] as string[]),
     ...(m.tailClampFrom >= 0 ? ["tc:" + m.tailClampFrom] : [] as string[]),
+    ...((m.bodyHeightLimits?.length ?? 0) > 0
+      ? ["fbl:" + m.bodyHeightLimits!.map((v) => Math.round(v * 1e6) / 1e6).join(",")]
+      : [] as string[]),
   );
 
   return parts.join("|");

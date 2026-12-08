@@ -11,7 +11,11 @@ export type NoteNumberingStyle =
   | "koreanHangul"
   | "symbols";
 
-export type FootnoteRestartEvery = "none" | "page" | "spread" | "section";
+export type FootnoteRestartEvery =
+  | "none"
+  | "page"
+  | "spread"
+  | "section";
 export type EndnoteRestartEvery = "continuous" | "story";
 export type NotePrefixSuffixScope = "none" | "reference" | "text" | "both";
 export type NoteReferencePosition = "superscript" | "normal" | "subscript";
@@ -29,6 +33,8 @@ export type NoteRuleOptions = {
 export type FootnoteOptions = {
   numberingStyle: NoteNumberingStyle;
   startAt: number;
+  /** 각주 번호 재시작 주기. InDesign 기본처럼 번호는 항상 스토리마다 새로 시작하고,
+   * 지정 모드(page/spread/section)는 스토리 내부에 추가로 적용된다. */
   restartEvery: FootnoteRestartEvery;
   prefix?: string;
   suffix?: string;
@@ -37,9 +43,11 @@ export type FootnoteOptions = {
   referenceCharacterStyleName?: string;
   footnoteParagraphStyleName?: string;
   separator: string; // 기본 '\t'
+  /** InDesign CC 2017+ 새 문서 기본(true): 다단 프레임의 각주를 전 컬럼 공유 대역으로 배치한다. */
   spanFootnotesAcrossColumns: boolean;
   minGapBeforeFirstFootnoteMm: number;
   spaceBetweenFootnotesMm: number;
+  /** true면 스토리 마지막 프레임의 각주를 본문 바로 아래로 올린다. false(기본)면 컬럼 하단에 붙는다. */
   placeEndOfStoryAtBottom: boolean;
   allowSplitFootnotes: boolean;
   ruleAbove: NoteRuleOptions;
@@ -75,7 +83,7 @@ export const DEFAULT_FOOTNOTE_OPTIONS: FootnoteOptions = {
   showPrefixSuffixIn: "none",
   referencePosition: "superscript",
   separator: "\t",
-  spanFootnotesAcrossColumns: false,
+  spanFootnotesAcrossColumns: true,
   minGapBeforeFirstFootnoteMm: 2,
   spaceBetweenFootnotesMm: 1,
   placeEndOfStoryAtBottom: false,

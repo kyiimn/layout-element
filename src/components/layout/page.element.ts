@@ -1,5 +1,6 @@
 import { Z_INDEX_TYPE_LABEL, Z_INDEX_THREAD_CONNECTOR, Z_INDEX_LOCKUP_BOX, Z_INDEX_BLEED_GUIDE, Z_INDEX_USER_GUIDE, Z_INDEX_SMART_GUIDE, Z_INDEX_TEXT_HIGHLIGHT, BLEED_GUIDE_TRIM_BORDER, BLEED_GUIDE_BOX_BORDER, MARGIN_GUIDE_BORDER, PARKED_PAGE_ATTR } from "@/constants";
-import { PageData, PageGuide, normalizePageGuides, ParagraphStyle, TextStyle, FrameData, Font, CMYKColorSet, StoryData } from "@/types";
+import { PageData, PageGuide, ParagraphStyle, TextStyle, FrameData, Font, CMYKColorSet, StoryData } from "@/types";
+import { normalizePageGuides } from "@/engine";
 import type { TextHighlightItem } from "@/types";
 import type { ActiveSmartGuide } from "@/edit/snap-engine";
 import { LayoutFrameElement } from "./frame.element";

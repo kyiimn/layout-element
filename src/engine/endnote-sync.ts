@@ -2,7 +2,11 @@
  * 순수 미주(Endnotes) 스토리 동기화 엔진.
  *
  * 본문 참조 순서(`orderedEndnoteIds`)에 맞춰 `StoryData` (`role: 'endnote'`)를
- * 생성·갱신·정리한다. DOM·window 참조 금지 (`verify-engine-node.mjs` 준수).
+ * 생성·갱신·정리한다. 미주 스토리는 사용자가 직접 타이핑하는 편집 표면이므로,
+ * 동기화는 기존 스토리 블록을 역매핑해 본문 텍스트를 보존하고 구조(호수 접두·
+ * 항목 추가/삭제·옵션 반영)만 재조립한다. 빌드(`buildEndnoteStoryFromMapped`)와
+ * 역매핑(`mapEndnoteBlocksFromStory`)이 정확히 역함수 관계다.
+ * DOM·window 참조 금지 (`verify-engine-node.mjs` 준수).
  *
  * @file src/engine/endnote-sync.ts
  */
@@ -16,15 +20,187 @@ import {
   type StoryData,
   type TextInlineData,
 } from "../types";
-import { computeDocumentNoteNumbers } from "./note-numbering";
+import { extractPlainParagraphText, splitInlineContentIntoBlocks } from "./document-walker";
+import { computeDocumentNoteNumbers, type DocumentNoteNumbers } from "./note-numbering";
 
-const buildEndnoteStoryContent = (
-  orderedIds: readonly string[],
-  endnoteById: ReadonlyMap<string, NoteItemData>,
-  noteNumbers: ReturnType<typeof computeDocumentNoteNumbers>["endnotes"],
+/** 미주 스토리 id 접두 — scope 'document': `story-endnotes`, 'story': `story-endnotes-{sId}`. */
+export const ENDNOTE_STORY_ID_PREFIX = "story-endnotes";
+
+type NoteNumbers = DocumentNoteNumbers["endnotes"];
+type InlineItems = (string | TextInlineData)[];
+
+const countNewlinesInPlain = (plain: string): number => {
+  let count = 0;
+  for (let i = 0; i < plain.length; i++) {
+    if (plain[i] === "\n") count++;
+  }
+  return count;
+};
+
+const countNewlinesInItems = (items: InlineItems): number => {
+  let count = 0;
+  for (const item of items) {
+    count += countNewlinesInPlain(typeof item === "string" ? item : item.content);
+  }
+  return count;
+};
+
+/** 블록의 평문을 산출한다 (0폭 센티넬·참조 토큰 등 비본문 마커 제외). */
+const plainOfItems = (items: readonly (string | TextInlineData)[]): string =>
+  extractPlainParagraphText([...items]);
+
+/**
+ * 블록 아이템에서 평문 접두 `len`자를 잘라낸다.
+ *
+ * 접두부(`noteText + separator`)는 빌드 계약상 항상 스타일 없는 문자열 런이므로
+ * 아이템 경계를 보존하는 절단으로 충분하다. 중간 절단되는 아이템은 남은 텍스트를
+ * 문자열 런으로 유지하고, 완전 소비되는 아이템은 버린다. 접두부는 원자 토큰일 수
+ * 없으므로 중간 절단 아이템에서 원자 토큰 필드를 보존하지 않는다.
+ */
+const stripPlainPrefix = (items: readonly (string | TextInlineData)[], len: number): InlineItems => {
+  if (len <= 0) return [...items];
+  const out: InlineItems = [];
+  let offset = 0;
+  for (const item of items) {
+    const text = typeof item === "string" ? item : item.content;
+    const itemEnd = offset + text.length;
+    if (itemEnd <= len) {
+      offset = itemEnd;
+      continue;
+    }
+    const cut = Math.max(0, len - offset);
+    offset = itemEnd;
+    if (cut === 0) {
+      out.push(item);
+      continue;
+    }
+    const rest = text.slice(cut);
+    if (rest.length === 0) continue;
+    out.push(typeof item === "string" ? rest : { content: rest });
+  }
+  return out;
+};
+
+/** separator가 처음 등장하는 평문 위치와 접두 길이를 반환한다. */
+const findSeparatorInBlock = (
+  items: readonly (string | TextInlineData)[],
+  separator: string,
+): { beforeLength: number; prefixLen: number } | null => {
+  if (separator.length === 0) return null;
+  let offset = 0;
+  for (const item of items) {
+    const text = typeof item === "string" ? item : item.content;
+    const sepIdx = text.indexOf(separator);
+    if (sepIdx >= 0) {
+      const beforeLength = offset + sepIdx;
+      return { beforeLength, prefixLen: beforeLength + separator.length };
+    }
+    offset += text.length;
+  }
+  return null;
+};
+
+/**
+ * 미주 스토리 블록을 레지스트리 순서(`ids`)에 역매핑한다 —
+ * `buildEndnoteStoryFromMapped`의 역함수.
+ *
+ * - 제목 블록: `options.title`이 있고 (평문 일치 또는 `titleStyleName` 일치) 건너뛴다.
+ * - 새 항목 블록: `noteText + separator` 접두로 시작하면 소비한다. 스토리 접두가
+ *   낡은 호수이면 **첫 separator까지 잘라** 흡수한다 — 역매핑은 접두 내용이 아닌
+ *   separator 위치로 결정된다.
+ * - 연속 블록: 레지스트리 본문의 `\n` 개수는 확정 연속 블록이다. 나머지 블록은
+ *   *다음 항목의 접두 형태가 아니고* separator를 포함하지 않으면 추가 연속으로
+ *   흡수한다(재매김 사이 타이핑된 새 문단). separator를 포함하는 미형 블록은 다음
+ *   항목으로 넘긴다.
+ * - 항목에 대응 블록이 없으면 빈 본문으로 매핑한다(레지스트리는 유지).
+ *
+ * 제한: 미주 본문에 separator와 동일한 문자열이 중간에 들어온 블록은 다음 항목의
+ * 접두와 구별할 수 없다(평문 평면 모델 한계). InDesign도 본문 텍스트로 항목 경계를
+ * 산정한다.
+ */
+const mapEndnoteBlocksFromStory = (
+  story: StoryData,
+  ids: readonly string[],
+  noteNumbers: NoteNumbers,
   options: EndnoteOptions,
-): { content: (string | TextInlineData)[]; paragraphs: ParagraphBlockStyle[] } => {
-  const content: (string | TextInlineData)[] = [];
+): Map<string, InlineItems> => {
+  const mapped = new Map<string, InlineItems>();
+  const blocks = splitInlineContentIntoBlocks(story.content);
+  let cursor = 0;
+
+  if (options.title.length > 0 && blocks.length > 0) {
+    const titleByStyle =
+      options.titleStyleName !== undefined &&
+      story.paragraphs?.[0]?.styleName === options.titleStyleName;
+    if (titleByStyle || plainOfItems(blocks[0]!) === options.title) {
+      cursor = 1;
+    }
+  }
+
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i]!;
+    const noteText = noteNumbers.get(id)?.noteText ?? "";
+    const freshPrefix = `${noteText}${options.separator}`;
+    let assigned: InlineItems | undefined;
+
+    if (cursor < blocks.length) {
+      const block = blocks[cursor]!;
+      const blockPlain = plainOfItems(block);
+      if (blockPlain.startsWith(freshPrefix)) {
+        assigned = stripPlainPrefix(block, freshPrefix.length);
+        cursor++;
+      } else {
+        const sep = findSeparatorInBlock(block, options.separator);
+        if (sep !== null && sep.beforeLength > 0) {
+          assigned = stripPlainPrefix(block, sep.prefixLen);
+          cursor++;
+        }
+      }
+    }
+
+    if (assigned === undefined) {
+      mapped.set(id, []);
+      continue;
+    }
+    let continuationsTaken = 0;
+    while (cursor < blocks.length) {
+      const cont = blocks[cursor]!;
+      const contPlain = plainOfItems(cont);
+      // 노트 사이 구조적 구분(`\n`)이 만드는 빈 블록은 연속 본문이 아니므로 건너뛴다.
+      // (본문 중간 공백 줄은 흡수 형태 `\n` 접두로 재조립되어 보존된다)
+      if (contPlain.length === 0) {
+        cursor++;
+        continue;
+      }
+      const nextId = i + 1 < ids.length ? ids[i + 1] : undefined;
+      const nextFreshPrefix = nextId !== undefined
+        ? `${noteNumbers.get(nextId)?.noteText ?? ""}${options.separator}`
+        : undefined;
+      const isNextNoteStart = nextFreshPrefix !== undefined && contPlain.startsWith(nextFreshPrefix);
+      const looksLikePrefixedBlock = findSeparatorInBlock(cont, options.separator) !== null;
+      if (isNextNoteStart || looksLikePrefixedBlock) {
+        break;
+      }
+      assigned.push("\n", ...cont);
+      cursor++;
+      continuationsTaken++;
+    }
+    mapped.set(id, assigned);
+  }
+  return mapped;
+};
+
+/**
+ * 매핑(레지스트리) 본문으로부터 미주 스토리 `content`/`paragraphs`를 조립한다 —
+ * `mapEndnoteBlocksFromStory`의 정방향이다.
+ */
+const buildEndnoteStoryFromMapped = (
+  ids: readonly string[],
+  endnoteById: ReadonlyMap<string, NoteItemData>,
+  noteNumbers: NoteNumbers,
+  options: EndnoteOptions,
+): { content: InlineItems; paragraphs: ParagraphBlockStyle[] } => {
+  const content: InlineItems = [];
   const paragraphs: ParagraphBlockStyle[] = [];
 
   if (options.title.length > 0) {
@@ -34,35 +210,25 @@ const buildEndnoteStoryContent = (
     });
   }
 
-  for (const id of orderedIds) {
+  for (const id of ids) {
     const item = endnoteById.get(id);
     const numInfo = noteNumbers.get(id);
     if (!item || !numInfo) continue;
 
+    const body: InlineItems = Array.isArray(item.content)
+      ? item.content
+      : item.content.length > 0
+        ? [item.content]
+        : [];
     if (content.length > 0) content.push("\n");
-    const prefix = `${numInfo.noteText}${options.separator}`;
-    content.push(prefix);
-    let extraLines = 0;
-    if (typeof item.content === "string") {
-      if (item.content.length > 0) content.push(item.content);
-      for (let i = 0; i < item.content.length; i++) {
-        if (item.content[i] === "\n") extraLines++;
-      }
-    } else {
-      content.push(...item.content);
-      for (const part of item.content) {
-        const s = typeof part === "string" ? part : part.content;
-        for (let i = 0; i < s.length; i++) {
-          if (s[i] === "\n") extraLines++;
-        }
-      }
-    }
+    content.push(`${numInfo.noteText}${options.separator}`);
+    content.push(...body);
     const paraStyle: ParagraphBlockStyle = {
       ...(options.endnoteParagraphStyleName !== undefined && {
         styleName: options.endnoteParagraphStyleName,
       }),
     };
-    for (let k = 0; k <= extraLines; k++) {
+    for (let k = 0; k <= countNewlinesInItems(body); k++) {
       paragraphs.push({ ...paraStyle });
     }
   }
@@ -70,9 +236,76 @@ const buildEndnoteStoryContent = (
   return { content, paragraphs };
 };
 
+/** 스토리 id(scope)에 귀속된 미주 id 목록을 산출한다. */
+const orderedIdsForStoryScope = (
+  storyId: string | undefined,
+  numbers: DocumentNoteNumbers,
+): string[] => {
+  if (storyId === ENDNOTE_STORY_ID_PREFIX) return [...numbers.orderedEndnoteIds];
+  const scopeDash = `${ENDNOTE_STORY_ID_PREFIX}-`;
+  const suffix = storyId?.startsWith(scopeDash) ? storyId.slice(scopeDash.length) : undefined;
+  if (suffix === undefined || suffix.length === 0) return [];
+  return numbers.orderedEndnoteIds.filter(
+    (id) => (numbers.endnotes.get(id)?.storyId ?? "document") === suffix,
+  );
+};
+
 /**
- * `doc.endnotes`와 본문 `endnoteId` 참조 순서를 기준으로 `role: 'endnote'` 스토리를 동기화한다.
- * 미주가 없으면 기존 미주 스토리를 제거(없으면 입력 그대로 반환 — byte-identical)한다.
+ * 미주 스토리(사용자 타이핑)를 레지스트리 `endnotes[].content`로 **역영속**한다.
+ *
+ * 스레드 writeback(`_writebackThreadStory`)이 role 'endnote' 스토리의 plain 커밋마다
+ * 호출해 레지스트리가 항상 스토리 텍스트를 추적하게 한다 — 이 미러가 없으면
+ * `syncEndnoteStories` 재생성 시 타이핑 본문이 소실된다. 대상 `NoteItemData` 객체의
+ * `content`를 **제자리 갱신**한다(스레드 writeback과 동일한 identity 계약).
+ *
+ * @param doc - 대상 문서 (`endnotes` 레지스트리를 소유한 원본 데이터)
+ * @param story - 타이핑이 커밋된 `role: 'endnote'` 스토리
+ * @returns 변경이 있으면 true (참조 동일성 판정)
+ */
+export const applyEndnoteStoryTextToRegistry = (
+  doc: DocumentData,
+  story: StoryData,
+): boolean => {
+  const options: EndnoteOptions = doc.endnoteOptions ?? DEFAULT_ENDNOTE_OPTIONS;
+  const endnotes = doc.endnotes;
+  if (!endnotes || endnotes.length === 0) return false;
+  const numbers = computeDocumentNoteNumbers(doc);
+  const ids = orderedIdsForStoryScope(story.id, numbers);
+  if (ids.length === 0) return false;
+
+  const endnoteById = new Map<string, NoteItemData>();
+  for (const en of endnotes) endnoteById.set(en.id, en);
+  const mapped = mapEndnoteBlocksFromStory(story, ids, numbers.endnotes, options);
+
+  let changed = false;
+  for (const id of ids) {
+    const item = endnoteById.get(id);
+    if (!item) continue;
+    const next = mapped.get(id) ?? [];
+    const current: InlineItems = Array.isArray(item.content)
+      ? item.content
+      : item.content.length > 0
+        ? [item.content]
+        : [];
+    if (next.length === 0) {
+      if (item.content !== "") {
+        item.content = "";
+        changed = true;
+      }
+      continue;
+    }
+    if (JSON.stringify(next) === JSON.stringify(current)) continue;
+    item.content = next.length === 1 && typeof next[0] === "string" ? next[0] : next;
+    changed = true;
+  }
+  return changed;
+};
+
+/**
+ * `doc.endnotes`와 본문 `endnoteId` 참조 순서를 기준으로 `role: 'endnote'` 스토리를
+ * 동기화한다. 기존 스토리 블록을 역매핑해 **사용자 타이핑 본문을 보존**하며 구조
+ * 변경(항목 추가·삭제·호수 변동·옵션 반영)만 재조립한다. 미주가 없으면 기존 미주
+ * 스토리를 제거(없으면 입력 그대로 반환 — byte-identical)한다.
  */
 export const syncEndnoteStories = (doc: DocumentData): DocumentData => {
   const options: EndnoteOptions = doc.endnoteOptions ?? DEFAULT_ENDNOTE_OPTIONS;
@@ -92,8 +325,7 @@ export const syncEndnoteStories = (doc: DocumentData): DocumentData => {
       : restDoc;
   }
 
-  const nextEndnoteStories: StoryData[] = [];
-
+  const targets: { storyId: string; ids: string[] }[] = [];
   if (options.scope === "story") {
     const byStory = new Map<string, string[]>();
     for (const id of numbers.orderedEndnoteIds) {
@@ -103,39 +335,38 @@ export const syncEndnoteStories = (doc: DocumentData): DocumentData => {
       byStory.set(sId, list);
     }
     for (const [sId, ids] of byStory) {
-      const storyId = `story-endnotes-${sId}`;
-      const existing = existingEndnoteStories.find((s) => s.id === storyId);
-      const { content, paragraphs } = buildEndnoteStoryContent(
-        ids,
-        endnoteById,
-        numbers.endnotes,
-        options,
-      );
-      nextEndnoteStories.push({
-        id: storyId,
-        role: "endnote",
-        textFrameIds: existing?.textFrameIds ?? [],
-        content,
-        paragraphs,
-      });
+      targets.push({ storyId: `${ENDNOTE_STORY_ID_PREFIX}-${sId}`, ids });
     }
   } else {
-    const storyId = "story-endnotes";
-    const existing = existingEndnoteStories.find((s) => s.id === storyId);
-    const { content, paragraphs } = buildEndnoteStoryContent(
-      numbers.orderedEndnoteIds,
-      endnoteById,
-      numbers.endnotes,
-      options,
-    );
-    nextEndnoteStories.push({
-      id: storyId,
-      role: "endnote",
-      textFrameIds: existing?.textFrameIds ?? [],
-      content,
-      paragraphs,
-    });
+    targets.push({ storyId: ENDNOTE_STORY_ID_PREFIX, ids: [...numbers.orderedEndnoteIds] });
   }
+
+  const targetIds = new Set(targets.map((t) => t.storyId));
+  let changed = existingEndnoteStories.some((s) => s.id === undefined || !targetIds.has(s.id));
+  const nextEndnoteStories: StoryData[] = targets.map(({ storyId, ids }) => {
+    const existing = existingEndnoteStories.find((s) => s.id === storyId);
+    if (existing !== undefined) {
+      applyEndnoteStoryTextToRegistry(doc, existing);
+    }
+    const rebuilt = buildEndnoteStoryFromMapped(ids, endnoteById, numbers.endnotes, options);
+    if (
+      existing !== undefined &&
+      JSON.stringify(existing.content) === JSON.stringify(rebuilt.content) &&
+      JSON.stringify(existing.paragraphs) === JSON.stringify(rebuilt.paragraphs)
+    ) {
+      return existing;
+    }
+    changed = true;
+    return {
+      id: storyId,
+      role: "endnote" as const,
+      textFrameIds: existing?.textFrameIds ?? [],
+      content: rebuilt.content,
+      paragraphs: rebuilt.paragraphs,
+    };
+  });
+
+  if (!changed) return doc;
 
   return {
     ...doc,
