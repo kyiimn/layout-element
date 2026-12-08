@@ -1709,3 +1709,16 @@ payload는 `event.alignDetail: AlignChangeEventDetail`에 담긴다.
 
 Key Object 지정/해제 시 발생한다. payload는 `event.alignKeyObjectId: string | null`.
 `LayoutEditor`는 이 이벤트로 `setAlignRevision`을 올려 리본 기준 콤보·주요 오브젝트 상태를 즉시 갱신한다.
+
+## documentMutation (문서 전역 커밋 — 장문 기능)
+
+`EditManager._commitDocumentMutation`(각주·미주·목차·색인·상호 참조·앵커 명령)이
+`host.data` 재주입으로 전체 문서를 1회 커밋(1 Undo 스냅샷)할 때 발행한다.
+페이로드는 `{ type: 'documentMutation' }`이고 취소 불가(`canceled` 개념 없음).
+호스트는 `textChange` debounce가 대기 중이면 먼저 flush한 뒤 이 이벤트로
+동기화한다(`layout-editor.tsx` handleMutation).
+
+## footnote-click (DOM 각주 영역 클릭)
+
+`<x-layout-text-frame>`의 각주 블록 클릭 시 `bubbles: composed` 커스텀 이벤트로
+`{ footnoteId }`를 전달한다. 호스트는 이 id로 각주 편집 다이얼로그를 연다.

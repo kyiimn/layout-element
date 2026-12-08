@@ -207,7 +207,7 @@ doc.data = {
 };
 ```
 
-`DocumentData` 타입 상세는 `src/types/layout/document.type.ts`. 레거시 단일 페이지 입력(`PageData` 직접 주입)은 `normalizeDocumentData()`가 1원소 pages로 래핑한다.
+`DocumentData` 타입 상세는 `src/types/layout/document.type.ts`, `normalizeDocumentData()`/`isLegacyDocumentData()` 구현은 `src/engine/document-normalize.ts`(엔진 barrel 소유). 레거시 단일 페이지 입력(`PageData` 직접 주입)은 `normalizeDocumentData()`가 1원소 pages로 래핑한다.
 
 ---
 
@@ -4062,7 +4062,8 @@ const genRandom: (min?: number, max?: number) => number;
 
 ### `normalizeDocumentData(raw)` / `isLegacyDocumentData(raw)`
 
-> 이 함수들은 `@/types` 계층 export다(`layout-element` 루트·`layout-element/engine`).
+> 이 함수들은 `src/engine/document-normalize.ts` 구현이며 `layout-element` 루트·`layout-element/engine`·`layout-element/react` 모든 서브패스에서 export된다
+> (엔진 barrel이 자기 모듈을 export — 패스스루 재수출 아님).
 > `@/utils`가 아니므로 위 Utilities 인트로의 "`@/utils` export" 설명과 구분한다.
 
 ```ts
@@ -4726,3 +4727,27 @@ export const Z_INDEX_TEXT_HIGHLIGHT = 99985; // 찾기/바꾸기 텍스트 하�
 ```
 
 검증: `src/edit/find-replace.test.ts` · `src/utils/mm-rect-transform.test.ts`. 상세 계약: `EDITING_TEXT.md` §16.
+
+## Long Document API (EditManager)
+
+장문(각주/미주/목차/색인/상호 참조/텍스트 앵커) 명령은 `_commitDocumentMutation`
+순수 변이 + `normalizeDocumentData` 재주입으로 **1 커밋 = 1 Undo 스냅샷**을 보장한다.
+
+| Method | 설명 |
+|---|---|
+| `insertTextAnchor(name, target?)` | 커서 위치에 텍스트 앵커(`\uFFFC`) 삽입 |
+| `insertCrossReference(params)` | 상호 참조 필드 삽입 (마지막 해석 텍스트로 즉시 치환) |
+| `updateCrossReferences()` | 전체 상호 참조 재평가·갱신 |
+| `upsertCrossReferenceFormat(format)` / `deleteCrossReferenceFormat(id)` / `deleteCrossReference(id)` | 형식 레지스트리·인스턴스 관리 |
+| `generateToc(tocStyleId, targetFrameId?)` / `updateToc(tocStyleId?)` | 목차 생성(Place Gun 대신 지정 프레임 또는 기본 프레임 배치)/제자리 갱신 |
+| `upsertTocStyle(style)` / `deleteTocStyle(id)` | TOC 스타일 정의 |
+| `upsertIndexTopic(topic)` / `upsertIndexTopicAndInsertMarker(topic, marker)` / `insertIndexMarker(params)` / `updateIndexMarker(marker)` / `deleteIndexMarker(id)` / `deleteIndexMarkersForTopic(topicId)` | 색인 토픽·마커 |
+| `generateIndex(options, targetFrameId?)` | 색인 스토리 생성/갱신 |
+| `insertFootnote(content, target?)` / `insertEndnote(content, target?)` / `updateFootnoteContent(id, content)` | 각주·미주 삽입/편집 |
+| `updateFootnoteOptions(patch)` / `updateEndnoteOptions(patch)` | 문서 전역 각주·미주 옵션 |
+| `convertFootnotesToEndnotes()` / `convertEndnotesToFootnotes()` | 일괄 변환 |
+| `pruneOrphanedLongDocEntries()` | 토큰 삭제 후 고아 엔트리 원자 정리 |
+
+InDesign 기본: 각주 번호는 **스토리마다 새로 시작**하며 각주는 **컬럼 하단**에
+붙는다(`placeEndOfStoryAtBottom`은 스토리 마지막 프레임만 본문 바로 아래로 올린다).
+각주 영역에 밀린 본문은 컬럼 높이 한계 재배치로 다음 컬럼·체인 프레임으로 이월된다.

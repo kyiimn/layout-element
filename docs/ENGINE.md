@@ -2561,3 +2561,64 @@ bleed는 **레이아웃 좌표를 바꾸지 않는다.** 페이지 루트는 tri
 - `partitionTableRows()`는 `headerRowCount` / `footerRowCount`를 매 조각 상·하단에 반복 배치하고, `rowspan > 1` 원자적 블록, `keepWithNext` 역추적(무한 루프 방지 게이트 포함), `breakBefore: 'frame'`을 처리한다.
 - `TableBorderStore.sliceByRowIndices()`는 조각 행 인덱스에 맞는 수직/수평 보더 면을 추출해 기존 `drawTableBorderEdges` 파이프라인을 그대로 재사용한다.
 - `DocumentEngine.getTableFragmentMeta()`, `getFragmentCellMapping()`, `commitTableStoryEdit()`, `syncTableStoryFromFragment()`가 조각 편집의 마스터 역매핑 및 Push-Forward/Pull-Back을 담당한다.
+
+## § 29. 장문 조판 (각주·미주 — 2026-12-08)
+
+`src/engine/footnote-layout.ts`(순수) + `TextFrameEngine.setFootnoteContext` +
+`DocumentEngine._resolveFootnotes` 3계층으로 각주 조판이 수렴한다.
+
+- **컬럼 본문 높이 한계**: 각주 영역 점유 높이 `H_fn`의 하단 한계
+  (`FootnoteAreaResult.bodyMaxBottomMm`)가 배치 패스의 컬럼별 본문 높이(
+  `_effectiveColumnHeightMm`)로 반영된다. 라인 생성(`_createLineWithParts`)과
+  라인 경계 walk(`_cursorLineWalk`)·레이아웃 해시(`fbl:` 키)가 단일 산식을 공유한다.
+  밀린 본문은 잘라내기(slice)가 아니라 **배치 입력 갱신 반복**으로 다음
+  컬럼·체인 프레임의 `contentFrom`으로 자연 이월된다 (출력 변이 금지 원칙).
+- **분할 간주 이월**: `carryOverOut`은 같은 스토리 체인의 다음 프레임이
+  `carryFrom`(직전 프레임 엔진)에서 직접 pull-up한다 (StoryEngine 체인 순서 전제).
+- **경계 진동 이월 (2026-12-08)**: 본문 트림이 각주 집합을 비우면 참조 줄 L과
+  각주 f_k를 함께 후속 컬럼/프레임으로 이월한다(한계 = 마지막 유지 줄 하단,
+  플랜 WU-NOTE-2 계약). 밴드가 컬럼보다 커서 본문 전체가 트림되는 경우에는
+  밴드가 앵커로 삼을 참조가 남지 않으므로 본문을 유지하고 각주를 미배치로 둔다
+  — 프리플라이트 `footnote-overset` 규칙의 "미배치 간주" 경고가 검출한다.
+  스팬 수렴은 전 컬럼이 동일 밴드 하단을 공유하고(단일 결과 복제), 진동 이월이
+  확정되면 컬럼별 푸시 한계(`pushedBodyLimitsMm`)를 적용한다.
+- **이월 상태 고정 (2026-12-08)**: 가시 본문에 각주 참조가 사라진 컬럼은 한계를
+  유지한 채 밴드만 비운다(컬럼 할당 회수 없음 — InDesign 컬럼 할당 계약).
+  회수는 `setFootnoteContext`의 컨텍스트 변경 리셋과 `DocumentEngine._footnoteContextEngines`
+  stale clear(이번 resolve에서 재무장되지 않은 엔진의 컨텍스트 해제 — 삭제 후
+  stale 한계 영구 잔존 방지)가 담당하며, 주기 상태(seenLimits 재방문)는 마지막
+  해석의 한계를 레이아웃에 고정(freeze-pin)해 렌더 상태와 확정 결과를 일치시킨다.
+- **InDesign 기본**: 각주는 컬럼 하단(기본), `placeEndOfStoryAtBottom`은 스토리
+  마지막 프레임만 본문 바로 아래. 번호는 스토리마다 재시작. `spanFootnotesAcrossColumns`
+  기본 true(CC 2017+). 각주 본문 크기 기본 축소 없음(지정 문단 스타일만 적용).
+- **참조 표시**: 각주/미주 참조 런의 표시 문자열은 저장 본문과
+  `noteNumbers`(엔진 재산출)를 `substituteNoteReferences`로 재조정한 **레이아웃
+  뷰**에서 결정한다. 폰트 크기 58.3%·위첨자 시프트 +33.3%(InDesign 표준,
+  `defaults.ts`의 `NOTE_REFERENCE_SIZE_RATIO`·`NOTE_REFERENCE_BASELINE_RATIO` 상수),
+  하첨자 −33.3%.
+- **렌더 단일 소스**: 각주 글자·장식·구분선 기하는
+  `buildFootnoteGlyphAreas`(footnote-layout.ts)가 산출하고 인쇄(paragraph-print)·
+  캔버스(paragraph-canvas)·DOM(text-frame.element)이 소비한다.
+- **미주 본문 역영속(2026-12-08)**: `role: 'endnote'` 스토리는 사용자가 직접 타이핑하는
+  편집 표면이다. `_writebackThreadStory`는 plain 커밋마다
+  `applyEndnoteStoryTextToRegistry`(endnote-sync.ts)로 스토리 블록을
+  `endnotes[].content`에 역매핑한다(제자리 identity 갱신). `syncEndnoteStories`는
+  기존 스토리 블록을 역매핑해 **타이핑 본문을 보존**하고 호수 접두·항목 추가/삭제만
+  재조립하며, 무변경 시 원본을 그대로 반환한다(미주 없는 문서 byte-identical 유지).
+  블록 매핑은 `noteText + separator` 접두(낡은 호수는 첫 separator까지 절단)로
+  새 항목을 판정하고, 노트 사이 구조적 `\n`이 만드는 빈 블록은 건너뛴다. 제한:
+  미주 본문 중간의 separator 동일 문자열은 다음 항목 접두와 구별할 수 없다
+  (평문 평면 모델 한계 — InDesign도 본문 텍스트로 항목 경계를 산정한다).
+- 문단·오프셋 → 배치 페이지 매핑은 `document-walker.ts`(`resolveStoryBlockPageIndex`,
+  `resolveStoryCharOffsetPageIndex`) 단일 소스. 토픽/마커/참조 번호 스캔과
+  목차/색인 수집(`toc-engine.ts`, `index-engine.ts`, `cross-ref-engine.ts`)·
+  고아 정리(`document-cleanup.ts`)도 모두 DOM-free다. 고아 정리 호출 배선:
+  텍스트 토큰 삭제(`TextEditController._pruneOrphanedIfTokenRemoved`)와 호스트의
+  프레임 삭제·잘라내기·페이지 제거 커밋(`use-editor-clipboard`·
+  `handleRemovePagesConfirm` — 플랜 WU-0.3)이 `EditManager.pruneOrphanedLongDocEntries()`
+  를 호출한다(각각 1 사용자 액션 = 1 정리 = 1 undo 스냅샷).
+- **알려진 한계(표 셀 조각)**: 표 셀 안의 각주 밴드 렌더·셀 내 높이 제한은
+  동작하지만, 표 스토리 조각(`TableStoryEngine` 파티셔닝)의 측정에는 각주
+  문맥이 주입되지 않아 셀 본문이 각주에 밀리면 그 라인은 오버셋으로 남는다
+  (자동 이월 없음). 오버셋 검출은 기존 프리플라이트 `text-overset` 규칙이
+  담당하고, 조각 분배에 밴드를 반영하는 확장은 향후 과제로 남긴다.
