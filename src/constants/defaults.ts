@@ -251,6 +251,9 @@ export const Z_INDEX_AI_PROCESSING = 99996;
 /** 텍스트 편집 textarea (IME 입력) z-index */
 export const Z_INDEX_TEXTAREA = 9999;
 
+/** 각주 본문 편집 커서·textarea 오버레이 z-index (텍스처 편집 계열 — 90001 미만) */
+export const Z_INDEX_NOTE_CURSOR = 9999;
+
 /**
  * pixels-per-mm 기본 폴백값 (3.78 = 96dpi / 25.4mm).
  *
