@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { INLINE_MARKER_SENTINEL } from "@/constants";
-import { DEFAULT_FOOTNOTE_OPTIONS, type DocumentData, type TextFrameData } from "@/types";
+import { DEFAULT_FOOTNOTE_OPTIONS, type DocumentData, type TextFrameData, type TextInlineData } from "@/types";
 import { ColorRegistryEngineImpl } from "./color-registry-engine";
 import { DocumentEngine } from "./document-engine";
 import { FontLoaderEngineImpl } from "./font-loader-engine";
@@ -9,6 +9,14 @@ import { buildTextFramePrintPostData } from "./paragraph-print";
 import { TextFrameEngine } from "./text-frame-engine";
 import type { FrameEngine } from "./frame-engine";
 import {
+  buildFootnoteGlyphAreas,
+  enumerateFootnoteGlyphs,
+  footnoteDisplayOffsetToNoteOffset,
+  footnoteNoteOffsetToDisplayOffset,
+  footnotePrefixLength,
+  getFootnoteBlockHitFromPoint,
+  getFootnoteBlockRect,
+  getFootnoteCaretRect,
   measureFootnoteWithEngine,
   solveColumnWithFootnotes,
   solveSpanningFootnotes,
@@ -296,5 +304,351 @@ describe("footnote-layout", () => {
     expect(res.pushedBodyLimitsMm).toEqual([10, 10]);
     expect(res.footnoteResult.blocks).toHaveLength(0);
     expect(res.footnoteResult.bodyMaxBottomMm).toBe(10);
+  });
+});
+
+describe("footnote glyph sourceOffset & caret mapping", () => {
+  const buildSingleFootnoteEngine = (): TextFrameEngine => {
+    const fl = FontLoaderEngineImpl.create();
+    const cr = ColorRegistryEngineImpl.create();
+    const ppm = 96 / 25.4;
+    const doc: DocumentData = {
+      id: "doc-fn-glyph",
+      width: 100,
+      height: 100,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: { lineGap: 1.4 },
+      textStyle: { fontSize: 4 },
+      footnotes: [
+        { id: "fn-1", content: ["각주 설명 텍스트"] },
+      ],
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 100,
+          height: 100,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: { lineGap: 1.4 },
+          textStyle: { fontSize: 4 },
+          children: [
+            {
+              type: "frame",
+              id: "f1",
+              position: "absolute",
+              left: 10,
+              top: 10,
+              width: 80,
+              height: 60,
+              children: {
+                type: "text-frame",
+                id: "tf1",
+                content: [
+                  "본문",
+                  { content: INLINE_MARKER_SENTINEL, footnoteId: "fn-1" },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const docEngine = DocumentEngine.create(doc, fl, cr, ppm);
+    const pageEngines = (doc.pages ?? []).map((p) => {
+      const pe = PageEngine.create(p, fl, cr);
+      pe.layout(p.children);
+      return pe;
+    });
+    docEngine.adoptPageEngines(pageEngines);
+    docEngine.layout();
+    const frameEngine = docEngine.pageEngines[0]?.childFrameEngines[0];
+    const tfEngine = frameEngine?.contentElement;
+    if (!(tfEngine instanceof TextFrameEngine)) throw new Error("text frame engine missing");
+    return tfEngine;
+  };
+
+  it("assigns monotonically increasing display-content offsets to glyphs", () => {
+    const engine = buildSingleFootnoteEngine();
+    const glyphs = enumerateFootnoteGlyphs(engine, "fn-1");
+    // 표시 컨텐츠: "1" + "\t"(구분자 슬롯) + "각주 설명 텍스트"(9자)
+    expect(glyphs[0]).toMatchObject({ char: "1", sourceOffset: 0 });
+    expect(glyphs).toHaveLength(10);
+    for (let i = 1; i < glyphs.length; i++) {
+      expect(glyphs[i]?.sourceOffset).toBeGreaterThan(glyphs[i - 1]!.sourceOffset);
+    }
+    // 본문 첫 글자 '각'은 번호(1) + 구분자(\t) 슬롯 뒤의 절대 오프셋 2
+    const bodyStart = glyphs.find((g) => g.char === "각");
+    expect(bodyStart?.sourceOffset).toBe(footnotePrefixLength("1", "\t"));
+  });
+
+  it("round-trips display and note offsets through the prefix helpers", () => {
+    expect(footnotePrefixLength("1", "\t")).toBe(2);
+    expect(footnoteDisplayOffsetToNoteOffset(2, "1", "\t")).toBe(0);
+    expect(footnoteDisplayOffsetToNoteOffset(10, "1", "\t")).toBe(8);
+    expect(footnoteNoteOffsetToDisplayOffset(8, "1", "\t")).toBe(10);
+    // 하한 클램프 — 보조 없이 표시 오프셋이 prefix 안쪽이면 본문 0으로 스냅
+    expect(footnoteDisplayOffsetToNoteOffset(1, "1", "\t")).toBe(0);
+  });
+
+  it("places caret rects at glyph edges with phantom-end semantics", () => {
+    const engine = buildSingleFootnoteEngine();
+    const glyphs = enumerateFootnoteGlyphs(engine, "fn-1");
+    const firstBody = glyphs.find((g) => g.char === "각")!;
+    const last = glyphs[glyphs.length - 1]!;
+
+    // 본문 첫 글자 좌측 경계 — prefix(2 = "1\t")에서 정확히 닿는 glyph 스냅
+    const atBodyStart = getFootnoteCaretRect(engine, "fn-1", 2);
+    expect(atBodyStart).toEqual({
+      xMm: firstBody.xMm,
+      yMm: firstBody.yMm,
+      heightMm: firstBody.lineMaxFontSizeMm,
+    });
+
+    // 본문 중간 경계 — '주'(sourceOffset 3) 좌측
+    const atThird = getFootnoteCaretRect(engine, "fn-1", 3);
+    const third = glyphs.find((g) => g.char === "주")!;
+    expect(atThird?.xMm).toBe(third.xMm);
+
+    // 본문 끝 — 마지막 glyph 우측 끝에 주차
+    const atEnd = getFootnoteCaretRect(engine, "fn-1", 100);
+    expect(atEnd).toEqual({
+      xMm: last.xMm + last.widthMm,
+      yMm: last.yMm,
+      heightMm: last.lineMaxFontSizeMm,
+    });
+  });
+
+  it("maps click points to body boundaries and block identity", () => {
+    const engine = buildSingleFootnoteEngine();
+    const glyphs = enumerateFootnoteGlyphs(engine, "fn-1");
+    const firstBody = glyphs.find((g) => g.char === "각")!;
+    const last = glyphs[glyphs.length - 1]!;
+    const bandY = firstBody.yMm + firstBody.lineMaxFontSizeMm / 2;
+
+    // '각' 좌측 절반 → 문자 앞 경계(2), 우측 절반 → 문자 뒤 경계(3)
+    const before = getFootnoteBlockHitFromPoint(engine, firstBody.xMm + firstBody.widthMm * 0.25, bandY);
+    expect(before).toMatchObject({ footnoteId: "fn-1", displayOffset: 2, isContinuation: false });
+    const after = getFootnoteBlockHitFromPoint(engine, firstBody.xMm + firstBody.widthMm * 0.75, bandY);
+    expect(after?.displayOffset).toBe(3);
+
+    // 본문 끝 오른쪽 클릭 → 마지막 문자 뒤 경계
+    const farRight = getFootnoteBlockHitFromPoint(engine, last.xMm + last.widthMm + 5, bandY);
+    expect(farRight?.displayOffset).toBe(last.sourceOffset + 1);
+  });
+});
+
+describe("footnote glyph strip/skip & split-block contracts (WU-A/B)", () => {
+  const buildEngine = (
+    noteContent: (string | TextInlineData)[],
+    overrides: {
+      columns?: number;
+      frameHeightMm?: number;
+      footnoteOptions?: Partial<typeof DEFAULT_FOOTNOTE_OPTIONS>;
+    } = {},
+  ): TextFrameEngine => {
+    const fl = FontLoaderEngineImpl.create();
+    const cr = ColorRegistryEngineImpl.create();
+    const ppm = 96 / 25.4;
+    const doc: DocumentData = {
+      id: "doc-fn-strip",
+      width: 100,
+      height: 100,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: { lineGap: 1.4 },
+      textStyle: { fontSize: 4 },
+      footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS, ...(overrides.footnoteOptions ?? {}) },
+      footnotes: [{ id: "fn-1", content: noteContent }],
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 100,
+          height: 100,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: { lineGap: 1.4 },
+          textStyle: { fontSize: 4 },
+          children: [
+            {
+              type: "frame",
+              id: "f1",
+              position: "absolute",
+              left: 10,
+              top: 10,
+              width: 80,
+              height: overrides.frameHeightMm ?? 60,
+              children: {
+                type: "text-frame",
+                id: "tf1",
+                ...(overrides.columns === 2 && { column: 2, gap: 4 }),
+                content: ["본문", { content: INLINE_MARKER_SENTINEL, footnoteId: "fn-1" }],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const docEngine = DocumentEngine.create(doc, fl, cr, ppm);
+    const pageEngines = (doc.pages ?? []).map((p) => {
+      const pe = PageEngine.create(p, fl, cr);
+      pe.layout(p.children);
+      return pe;
+    });
+    docEngine.adoptPageEngines(pageEngines);
+    docEngine.layout();
+    const frameEngine = docEngine.pageEngines[0]?.childFrameEngines[0];
+    const tfEngine = frameEngine?.contentElement;
+    if (!(tfEngine instanceof TextFrameEngine)) throw new Error("text frame engine missing");
+    return tfEngine;
+  };
+
+  it("skips stripped characters (tab/sentinel) from glyphs while consuming their display offsets", () => {
+    const engine = buildEngine([
+      "첫",
+      { content: INLINE_MARKER_SENTINEL, indexMarkerIds: ["m-1"] },
+      "둘",
+    ]);
+    const glyphs = enumerateFootnoteGlyphs(engine, "fn-1");
+    expect(glyphs.some((g) => g.char === INLINE_MARKER_SENTINEL)).toBe(false);
+    expect(glyphs.some((g) => g.char === "\t")).toBe(false);
+    const first = glyphs.find((g) => g.char === "첫");
+    const second = glyphs.find((g) => g.char === "둘");
+    expect(first?.sourceOffset).toBe(footnotePrefixLength("1", "\t"));
+    expect(second!.sourceOffset - first!.sourceOffset).toBe(2);
+  });
+
+  it("starts continuation block glyphs at block-local 0 and covers the carry-over monotonically", () => {
+    const noteBody = "각주본문텍스트가컬럼경계를넘어분할되어이어집니다".repeat(4);
+    const engine = buildEngine(
+      [noteBody],
+      { columns: 2, frameHeightMm: 26, footnoteOptions: { allowSplitFootnotes: true, spanFootnotesAcrossColumns: false } },
+    );
+    const blocks = buildFootnoteGlyphAreas(engine)
+      .flatMap((area) => area.blocks)
+      .filter((blk) => blk.footnoteId === "fn-1");
+    expect(blocks.length).toBeGreaterThanOrEqual(2);
+    const head = blocks[0]!;
+    const continuation = blocks[1]!;
+    expect(head.isContinuation).toBe(false);
+    expect(continuation.isContinuation).toBe(true);
+    expect(continuation.glyphs[0]?.sourceOffset).toBe(0);
+
+    const joined = [...head.glyphs, ...continuation.glyphs].map((g) => g.char).join("");
+    expect(joined.startsWith("1")).toBe(true);
+    expect(joined.slice(1)).toBe(noteBody);
+
+    for (const blk of [head, continuation]) {
+      for (let i = 1; i < blk.glyphs.length; i++) {
+        expect(blk.glyphs[i]!.sourceOffset).toBeGreaterThan(blk.glyphs[i - 1]!.sourceOffset);
+      }
+    }
+  });
+
+  it("keeps print and column serialization deterministic and free of glyph bookkeeping fields", () => {
+    const buildSerialized = (): { print: string; columns: string } => {
+      const fl = FontLoaderEngineImpl.create();
+      const cr = ColorRegistryEngineImpl.create();
+      const ppm = 96 / 25.4;
+      const doc: DocumentData = {
+        id: "doc-fn-print",
+        width: 100,
+        height: 100,
+        columns: 1,
+        gap: 0,
+        paragraphStyle: { lineGap: 1.4 },
+        textStyle: { fontSize: 4 },
+        footnotes: [{ id: "fn-1", content: ["각주 설명 텍스트"] }],
+        pages: [
+          {
+            id: "p1",
+            pageNumber: 1,
+            width: 100,
+            height: 100,
+            columns: 1,
+            gap: 0,
+            paragraphStyle: { lineGap: 1.4 },
+            textStyle: { fontSize: 4 },
+            children: [
+              {
+                type: "frame",
+                id: "f1",
+                position: "absolute",
+                left: 10,
+                top: 10,
+                width: 80,
+                height: 60,
+                children: {
+                  type: "text-frame",
+                  id: "tf1",
+                  content: ["본문", { content: INLINE_MARKER_SENTINEL, footnoteId: "fn-1" }],
+                },
+              },
+            ],
+          },
+        ],
+      };
+      const docEngine = DocumentEngine.create(doc, fl, cr, ppm);
+      const pageEngines = (doc.pages ?? []).map((p) => {
+        const pe = PageEngine.create(p, fl, cr);
+        pe.layout(p.children);
+        return pe;
+      });
+      docEngine.adoptPageEngines(pageEngines);
+      docEngine.layout();
+      const frameEngine = docEngine.pageEngines[0]?.childFrameEngines[0];
+      if (!frameEngine) throw new Error("frame engine missing");
+      const tfEngine = frameEngine.contentElement as TextFrameEngine;
+      const tfData = frameEngine.data.children as TextFrameData;
+      const print = buildTextFramePrintPostData(
+        tfEngine,
+        { get: () => ({ c: 0, m: 0, y: 0, k: 100 }) },
+        { getFontFamily: () => "sans-serif" },
+        tfData,
+        10,
+        10,
+        100,
+        100,
+      );
+      return {
+        print: JSON.stringify(print),
+        columns: JSON.stringify(tfEngine.columnContents ?? []),
+      };
+    };
+    const a = buildSerialized();
+    const b = buildSerialized();
+    expect(b.print).toBe(a.print);
+    expect(b.columns).toBe(a.columns);
+    expect(a.print.includes("sourceOffset")).toBe(false);
+    expect(a.columns.includes("sourceOffset")).toBe(false);
+  });
+
+  it("returns the spanning-aware surface rect consumed by the note textarea (WU-B 단일 소스)", () => {
+    // 2컬럼 프레임(spanFootnotesAcrossColumns 기본 ON) — 블록 rect 폭은 전체 프레임 폭
+    const spanning = buildEngine(["짧은 각주"], { columns: 2, frameHeightMm: 40 });
+    const spanningAreas = buildFootnoteGlyphAreas(spanning);
+    expect(spanningAreas[0]?.isSpanning).toBe(true);
+    const spanningGlyphs = enumerateFootnoteGlyphs(spanning, "fn-1");
+    const lastX =
+      spanningGlyphs[spanningGlyphs.length - 1]!.xMm + spanningGlyphs[spanningGlyphs.length - 1]!.widthMm;
+    const spanningFrameW =
+      spanning.columnWidths.reduce((a, b) => a + b, 0) + spanning.gaps.reduce((a, b) => a + b, 0);
+    const spanningRect = getFootnoteBlockRect(spanning, "fn-1");
+    expect(spanningRect).toBeDefined();
+    expect(spanningRect!.leftMm).toBe(spanningAreas[0]!.colLeftMm);
+    expect(spanningRect!.widthMm).toBe(spanningFrameW);
+    expect(lastX).toBeLessThanOrEqual(spanningRect!.leftMm + spanningRect!.widthMm);
+
+    // 단일 컬럼 — rect가 glyph 산출과 동일 단일 소스에서 나온다
+    const single = buildEngine(["짧은 각주"]);
+    const singleAreas = buildFootnoteGlyphAreas(single);
+    const singleRect = getFootnoteBlockRect(single, "fn-1");
+    expect(singleRect).toBeDefined();
+    expect(singleRect!.leftMm).toBe(singleAreas[0]!.colLeftMm);
+    expect(singleRect!.widthMm).toBe(single.columnWidths[0] ?? 0);
+    expect(singleRect!.heightMm).toBeGreaterThanOrEqual(1);
+    expect(getFootnoteBlockRect(single, "fn-missing")).toBeUndefined();
   });
 });

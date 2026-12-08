@@ -4998,6 +4998,21 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   }
 
   /**
+   * 표시 컨텐츠에 적용된 각주 번호 prefix 구성요소를 반환한다.
+   *
+   * 각주 인컨텍스트 편집이 표시 오프셋 ↔ note 본문 오프셋을 환산할 때 소비한다.
+   */
+  public getFootnotePrefix(footnoteId: string): { noteNumberText: string; separator: string } | undefined {
+    const ctx = this._footnoteContext;
+    if (ctx === undefined) return undefined;
+    if (ctx.footnotesById.size === 0) return undefined;
+    return {
+      noteNumberText: ctx.noteNumbers.get(footnoteId)?.noteText ?? "1",
+      separator: ctx.options.separator,
+    };
+  }
+
+  /**
    * 오버랩 문맥(overlayEngines, parentAbsRect, inheritStyle)만 경량 갱신한다.
    *
    * `data` setter와 달리 `_layoutCache`를 무효화하지 않는다.

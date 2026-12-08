@@ -669,6 +669,17 @@ export type FootnoteGlyphRect = {
 
 export type FootnoteGlyph = {
   char: string;
+  /**
+   * 표시 컨텐츠(번호 prefix 포함) 내 오프셋.
+   *
+   * 첫(단일) 블록은 전체 표시 컨텐츠의 절대 오프셋이다. 분할(carryOver)된
+   * 각주는 캐리 부분만 블록 라인 슬라이스에 들어오므로 continuation 블록은
+   * `displayAcc`가 블록 로컬 0부터 누적된다 — 교차 블록 커서·선택(WU-E 계획)은
+   * note-절대 커버리지 계층에서 블록 로컬↔본문 절대 값을 정렬해야 한다.
+   * 각주 인컨텍스트 편집이 표시 오프셋 ↔ note 본문 오프셋
+   * (`footnoteDisplayOffsetToNoteOffset`)을 환산할 때 소비한다.
+   */
+  sourceOffset: number;
   xMm: number;
   yMm: number;
   widthMm: number;
@@ -681,6 +692,9 @@ export type FootnoteGlyph = {
 export type FootnoteGlyphBlock = {
   footnoteId: string;
   isContinuation: boolean;
+  /** 블록 표면 상단/높이(mm) — 원본 `LaidOutFootnoteBlock`에서 전달 (textarea 배치 등 편집 계층 소비용). */
+  yMm: number;
+  heightMm: number;
   glyphs: FootnoteGlyph[];
   decos: FootnoteGlyphRect[];
 };
@@ -741,6 +755,7 @@ export const buildFootnoteGlyphAreas = (engine: TextFrameEngine): FootnoteGlyphA
     for (const blk of fnArea.blocks) {
       const glyphs: FootnoteGlyph[] = [];
       const decos: FootnoteGlyphRect[] = [];
+      let displayAcc = 0;
       for (const fnLine of blk.lines) {
         const fnMaxFs = fnLine.maxFontSize ?? defaultFnFs;
         let fnPartStartMm = 0;
@@ -763,6 +778,7 @@ export const buildFootnoteGlyphAreas = (engine: TextFrameEngine): FootnoteGlyphA
             const chX = charOffsets !== undefined && k < charOffsets.length ? (charOffsets[k] ?? 0) : 0;
             glyphs.push({
               char: ch,
+              sourceOffset: displayAcc + j,
               xMm: partAbsLeft + chX,
               yMm: blk.yMm + engine._getCharVerticalOffset(fnMaxFs, chFs, ist?.baselineShift ?? 0),
               widthMm: engine.getCharWidths(ch, { fontSize: chFs, ...ist }).swidth,
@@ -782,13 +798,156 @@ export const buildFootnoteGlyphAreas = (engine: TextFrameEngine): FootnoteGlyphA
               colorName: deco.colorName ?? "",
             });
           }
+          displayAcc += part.content.length;
           fnPartStartMm += part.width;
         }
       }
-      blocks.push({ footnoteId: blk.footnoteId, isContinuation: blk.isContinuation, glyphs, decos });
+      blocks.push({
+        footnoteId: blk.footnoteId,
+        isContinuation: blk.isContinuation,
+        yMm: blk.yMm,
+        heightMm: blk.heightMm,
+        glyphs,
+        decos,
+      });
     }
     areas.push({ isSpanning, colLeftMm, colWidthMm: colW, rule: ruleBlock, blocks });
     colLeftMm += colW + (gaps[c] ?? 0);
   }
   return areas;
+};
+
+/** 표시 컨텐츠 선두의 번호 prefix(`noteNumberText + separator`) 길이. */
+export const footnotePrefixLength = (noteNumberText: string, separator: string): number =>
+  noteNumberText.length + separator.length;
+
+/** 표시 컨텐츠 절대 오프셋을 note 본문 오프셋으로 환산한다 (하한 0 클램프). */
+export const footnoteDisplayOffsetToNoteOffset = (
+  displayOffset: number,
+  noteNumberText: string,
+  separator: string,
+): number => Math.max(0, displayOffset - footnotePrefixLength(noteNumberText, separator));
+
+/** note 본문 오프셋을 표시 컨텐츠 절대 오프셋으로 환산한다 (음수는 0 클램프). */
+export const footnoteNoteOffsetToDisplayOffset = (
+  noteOffset: number,
+  noteNumberText: string,
+  separator: string,
+): number => footnotePrefixLength(noteNumberText, separator) + Math.max(0, noteOffset);
+
+/** 클릭 지점 히트 결과 — 커서가 놓이는 표시 컨텐츠 경계 오프셋. */
+export type FootnoteBlockHit = {
+  footnoteId: string;
+  displayOffset: number;
+  isContinuation: boolean;
+};
+
+/** 커서 배치 rect (프레임 로컬 mm). */
+export type FootnoteCaretRect = {
+  xMm: number;
+  yMm: number;
+  heightMm: number;
+};
+
+/** 특정 각주의 glyph을 표시 컨텐츠 오프셋 순으로 나열한다 (블록/컬럼 경계 무관). */
+export const enumerateFootnoteGlyphs = (
+  engine: TextFrameEngine,
+  footnoteId: string,
+): FootnoteGlyph[] => {
+  const out: FootnoteGlyph[] = [];
+  for (const area of buildFootnoteGlyphAreas(engine)) {
+    for (const blk of area.blocks) {
+      if (blk.footnoteId !== footnoteId) continue;
+      for (const g of blk.glyphs) out.push(g);
+    }
+  }
+  return out;
+};
+
+/**
+ * 클릭 지점(mmX, mmY — 프레임 로컬)이 닿는 각주 블록과 문자 경계를 매핑한다.
+ *
+ * 라인 밴드(glyph y ~ y + lineMaxFontSize)에 닿는 glyph 중 문자 중점이 가장 가까운
+ * 것을 찾고, 중점 좌/우로 커서를 문자 앞/뒤로 배치한다. 밴드가 닿지 않으면 수직
+ * 최근접 glyph로 폴백한다. glyph이 없으면 undefined.
+ */
+export const getFootnoteBlockHitFromPoint = (
+  engine: TextFrameEngine,
+  mmX: number,
+  mmY: number,
+): FootnoteBlockHit | undefined => {
+  let bestGlyph: FootnoteGlyph | undefined;
+  let bestBlock: FootnoteGlyphBlock | undefined;
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const area of buildFootnoteGlyphAreas(engine)) {
+    for (const blk of area.blocks) {
+      for (const g of blk.glyphs) {
+        const center = g.yMm + g.lineMaxFontSizeMm / 2;
+        const bandHalf = g.lineMaxFontSizeMm / 2;
+        const dy = Math.max(0, Math.abs(mmY - center) - bandHalf);
+        const mid = g.xMm + g.widthMm / 2;
+        const dx = Math.max(0, Math.abs(mmX - mid) - g.widthMm / 2);
+        // 수직 밴드 이탈을 수평 이탈보다 우선 퇴화시킨다 — 잘못된 라인보다 옆 문자가 낫다
+        const dist = dy * (g.lineMaxFontSizeMm + 1) + dx;
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestGlyph = g;
+          bestBlock = blk;
+        }
+      }
+    }
+  }
+  if (bestGlyph === undefined || bestBlock === undefined) return undefined;
+  return {
+    footnoteId: bestBlock.footnoteId,
+    displayOffset: mmX < bestGlyph.xMm + bestGlyph.widthMm / 2
+      ? bestGlyph.sourceOffset
+      : bestGlyph.sourceOffset + 1,
+    isContinuation: bestBlock.isContinuation,
+  };
+};
+
+/**
+ * 각주 본문 커서(표시 컨텐츠 절대 오프셋)의 배치 rect을 반환한다.
+ *
+ * 정확히 닿는 glyph이 있으면 그 좌측 배치, 없으면 다음 glyph의 좌측(스트립·0폭 문자
+ * 스너프), 글자가 더 없으면 마지막 glyph 우측 끝 — 메인 텍스트의 phantom end
+ * 배치 규약과 동일하게 본문 끝에서 우측 주차한다.
+ */
+export const getFootnoteCaretRect = (
+  engine: TextFrameEngine,
+  footnoteId: string,
+  displayOffset: number,
+): FootnoteCaretRect | undefined => {
+  const glyphs = enumerateFootnoteGlyphs(engine, footnoteId);
+  const next = glyphs.find((g) => g.sourceOffset >= displayOffset);
+  if (next) {
+    return { xMm: next.xMm, yMm: next.yMm, heightMm: next.lineMaxFontSizeMm };
+  }
+  const last = glyphs[glyphs.length - 1];
+  if (last === undefined) return undefined;
+  return { xMm: last.xMm + last.widthMm, yMm: last.yMm, heightMm: last.lineMaxFontSizeMm };
+};
+
+/**
+ * 각주 블록이 차지하는 표면 rect(프레임 로컬 mm)를 반환한다 — 편집 계층
+ * textarea 배치 소비용. 컬럼 왼쪽 오프셋·폭은 glyph 산출의 `colLeftMm`/`colWidthMm`
+ * 단일 소스를 소비한다(spanning 각주의 전체 프레임 폭 포함).
+ */
+export const getFootnoteBlockRect = (
+  engine: TextFrameEngine,
+  footnoteId: string,
+): { leftMm: number; topMm: number; widthMm: number; heightMm: number } | undefined => {
+  for (const area of buildFootnoteGlyphAreas(engine)) {
+    for (const blk of area.blocks) {
+      if (blk.footnoteId !== footnoteId) continue;
+      return {
+        leftMm: area.colLeftMm,
+        topMm: blk.yMm,
+        widthMm: area.colWidthMm,
+        heightMm: Math.max(1, blk.heightMm),
+      };
+    }
+  }
+  return undefined;
 };
