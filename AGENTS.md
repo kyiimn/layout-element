@@ -69,6 +69,7 @@ npx tsx scripts/verify-parked-layout.mjs # 문서 레벨 페이지 park × data 
 npx tsx scripts/verify-progressive-layout.mjs # 시분할 프로그레시브 표시 패스 (OFF byte-identical/ON 세션 완결/park 조합/flush 관문)
 npx tsx scripts/verify-frame-visibility.mjs # 프레임 표시/숨김 (omit-when-true/print·오버랩 제외/round-trip/스레딩 재분배)
 npx tsx scripts/verify-frame-visibility-browser.mjs # 프레임 표시/숨김 화면·이벤트 (화면 제외/클릭 투과/predicate·Tab·마키/토글 정리/오버랩·스레드 토글/Alt+드래그/lockup/undo)
+npx tsx scripts/verify-note-edit.mjs   # 각주 본문 인컨텍스트 편집 전 경로 (glyph sourceOffset/히트→note 오프셋/커밋 런 보존/재래핑 커서/문단 스플라이스 — 14항목)
 ```
 
 각 스크립트의 목적·측정 원칙·오탐 주의사항·워크플로는 **`scripts/README.md`** 참조. 성능 작업 시 `scripts/README.md`의 워크플로(기준선 측정 → 수정 → 검증 → 재측정)를 따른다.

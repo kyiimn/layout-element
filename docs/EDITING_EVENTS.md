@@ -1722,3 +1722,22 @@ Key Object 지정/해제 시 발생한다. payload는 `event.alignKeyObjectId: s
 
 `<x-layout-text-frame>`의 각주 블록 클릭 시 `bubbles: composed` 커스텀 이벤트로
 `{ footnoteId }`를 전달한다. 호스트는 이 id로 각주 편집 다이얼로그를 연다.
+
+`textEditMode`에서는 다이얼로그 우회 대신 **인컨텍스트 편집**이 개입한다:
+`EditManager.focusNote(footnoteId, noteOffset)`이 note 세션(`NoteTextController` —
+투명 textarea+커서 오버레이)을 열어 본문을 직접 편집한다(계획
+FOOTNOTE_IN_CONTEXT_EDITING). 이때 `footnote-click`은 발행되지 않는다. 비-편집
+모드는 기존 다이얼로그 경로를 유지하며, `footnote-click`의 detail은
+`(footnoteId, displayOffset, noteOffset)`으로 확장되어 호스트가 별도 진입점에
+재사용할 수 있다(하위호환 — 기존 `footnoteId` 소비자는 무영향).
+
+## noteFocusChange (각주 본문 편집 포커스)
+
+`EditManager.focusNote`/`blurNote`가 발행한다. payload는
+`event.noteFocusDetail: { footnoteId: string | null }` — `null`이면 블러.
+각주 본문 인컨텍스트 편집 표면(`NoteTextController`)의 수명과 동기화된다.
+본문 텍스트 편집 포커스(`_requestFocus` → `focusChange`)와 **상호 배타**다 —
+포커스 진입 쪽이 상대를 먼저 해제한다. `EditManager.focusedNote`
+(`{ footnoteId, noteOffset }`, 편집 중이 아니면 `null`)가 단일 상태 소스고,
+`noteOffset`은 note 본문 논리 오프셋 단일 축이다(표시 컨텐츠 오프셋과의 환산은
+엔진 `getFootnotePrefix` + `footnoteDisplayOffsetToNoteOffset` 산술).
