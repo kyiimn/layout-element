@@ -373,3 +373,58 @@ export const syncEndnoteStories = (doc: DocumentData): DocumentData => {
     stories: [...nonEndnoteStories, ...nextEndnoteStories],
   };
 };
+
+/**
+ * 미주 스토리 블록에서 한 미주의 본문만 레지스트리 수정본(`nextBody`)으로 치환한다.
+ *
+ * `syncEndnoteStories`는 기존 스토리를 역매핑해 레지스트리에 재기록하므로(스토리 우선),
+ * 레지스트리만 바꾸면 스타 본문 치환이 미러에 의해 되돌려진다. 이 헬퍼는 대상 미주의
+ * 본문만 역매핑→치환→재조립(`buildEndnoteStoryFromMapped` 역함수 관계 재사용)하고
+ * 다른 미주의 타이핑 본문은 그대로 보존한다. 레지스트리는 수정하지 않는다 —
+ * 호스트가 레지스트리를 먼저 갱신한 뒤 호출하면, 이후 `syncEndnoteStories`가
+ * 스토리→레지스트리 미러로 치환본을 되가져와 양쪽이 일치한다.
+ *
+ * @returns 치환이 있으면 새 문서, 없으면 `null`
+ */
+export const patchEndnoteStoryBody = (
+  doc: DocumentData,
+  endnoteId: string,
+  nextBody: InlineItems,
+): DocumentData | null => {
+  const numbers = computeDocumentNoteNumbers(doc);
+  const numInfo = numbers.endnotes.get(endnoteId);
+  if (!numInfo) return null;
+  const options: EndnoteOptions = doc.endnoteOptions ?? DEFAULT_ENDNOTE_OPTIONS;
+
+  let changed = false;
+  const nextStories = (doc.stories ?? []).map((s) => {
+    if (s.role !== "endnote") return s;
+    const ids = orderedIdsForStoryScope(s.id, numbers);
+    if (!ids.includes(endnoteId)) return s;
+    const mapped = mapEndnoteBlocksFromStory(s, ids, numbers.endnotes, options);
+    const bodyById = new Map<string, NoteItemData>();
+    for (const id of ids) {
+      const body = id === endnoteId ? nextBody : (mapped.get(id) ?? []);
+      bodyById.set(id, {
+        id,
+        content:
+          body.length === 0
+            ? ""
+            : body.length === 1 && typeof body[0] === "string"
+              ? body[0]
+              : body,
+      });
+    }
+    const rebuilt = buildEndnoteStoryFromMapped(ids, bodyById, numbers.endnotes, options);
+    if (
+      JSON.stringify(rebuilt.content) === JSON.stringify(s.content) &&
+      JSON.stringify(rebuilt.paragraphs) === JSON.stringify(s.paragraphs)
+    ) {
+      return s;
+    }
+    changed = true;
+    return { ...s, content: rebuilt.content, paragraphs: rebuilt.paragraphs };
+  });
+  if (!changed) return null;
+  return { ...doc, stories: nextStories };
+};

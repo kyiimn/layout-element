@@ -23,7 +23,7 @@ import type { TextVariableKind } from "@/types/layout/master-page.type";
 import type { StoryData, TableStoryData, TableData, PageData } from "@/types";
 import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle, FrameData, TextInlineData, TextAnchorData, CrossReferenceData, CrossReferenceDestinationType, CrossReferenceFormatData, TocInstanceData, TocStyleDefinition, IndexGenerateOptions, IndexMarkerData, IndexPageRangeType, IndexTopicData, EndnoteOptions, FootnoteOptions, NoteItemData } from "@/types";
 import { DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
-import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, generateOrUpdateToc, generateOrUpdateIndex, computeDocumentNoteNumbers, syncEndnoteStories } from "@/engine";
+import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, generateOrUpdateToc, generateOrUpdateIndex, computeDocumentNoteNumbers, syncEndnoteStories, patchEndnoteStoryBody } from "@/engine";
 import type { RepositionAnchor, SpanTransitionInput, AlignKind, DistributeKind, AlignReference, AlignStaticPolicy, AlignUnitInput, AlignRect } from "@/engine";
 import { collectFrameLocations } from "@/types/layout/lockup-data";
 import { genUUID } from "@/utils/gen-uuid";
@@ -6933,6 +6933,27 @@ export class EditManager {
   }
 
   /**
+   * 텍스트 앵커를 레지스트리와 본문에서 제거한다 (1 Undo 스냅샷).
+   *
+   * 이 앵커를 가리키던 `crossReferences`는 유지(unresolved)한다 — InDesign 표준이며
+   * `pruneOrphanedLongDocEntries`의 `textAnchors`/`crossReferences` 계약과 동일하다.
+   */
+  deleteTextAnchor(anchorId: string): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const existing = doc.textAnchors;
+      if (!existing) return null;
+      const nextAnchors = existing.filter((a) => a.id !== anchorId);
+      if (nextAnchors.length === existing.length) return null;
+      const next = this._mapInlineItemsInDocument(doc, (item) =>
+        typeof item === "string" || item.textAnchorId !== anchorId ? item : false,
+      );
+      if (nextAnchors.length > 0) next.textAnchors = nextAnchors;
+      else delete next.textAnchors;
+      return next;
+    });
+  }
+
+  /**
    * 자동 목차를 생성하거나 기존 목차 인스턴스를 제자리 갱신한다 (1 Undo 스냅샷).
    */
   protected _ensureStoryHasTextFrame(
@@ -7321,6 +7342,65 @@ export class EditManager {
       if (nextOpts.prefix === "") delete nextOpts.prefix;
       if (nextOpts.suffix === "") delete nextOpts.suffix;
       return syncEndnoteStories(this._renumberAllNoteTokens({ ...doc, endnoteOptions: nextOpts }));
+    });
+  }
+
+  /**
+   * 각주를 레지스트리와 본문 참조 토큰에서 제거하고 번호를 재매긴다 (1 Undo 스냅샷).
+   */
+  deleteFootnote(footnoteId: string): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const existing = doc.footnotes;
+      if (!existing) return null;
+      const nextFootnotes = existing.filter((f) => f.id !== footnoteId);
+      if (nextFootnotes.length === existing.length) return null;
+      const stripped = this._mapInlineItemsInDocument(doc, (item) =>
+        typeof item === "string" || item.footnoteId !== footnoteId ? item : false,
+      );
+      const withRegistry: DocumentData = { ...stripped };
+      if (nextFootnotes.length > 0) withRegistry.footnotes = nextFootnotes;
+      else delete withRegistry.footnotes;
+      return this._renumberAllNoteTokens(withRegistry);
+    });
+  }
+
+  /**
+   * 미주를 레지스트리와 본문 참조 토큰에서 제거하고 번호를 재매긴 뒤
+   * 미주 스토리를 동기화한다 (1 Undo 스냅샷) — 참조가 모두 사라지면 빈
+   * `role: 'endnote'` 스토리는 `syncEndnoteStories` 계약대로 제거된다.
+   */
+  deleteEndnote(endnoteId: string): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const existing = doc.endnotes;
+      if (!existing) return null;
+      const nextEndnotes = existing.filter((e) => e.id !== endnoteId);
+      if (nextEndnotes.length === existing.length) return null;
+      const stripped = this._mapInlineItemsInDocument(doc, (item) =>
+        typeof item === "string" || item.endnoteId !== endnoteId ? item : false,
+      );
+      const withRegistry: DocumentData = { ...stripped };
+      if (nextEndnotes.length > 0) withRegistry.endnotes = nextEndnotes;
+      else delete withRegistry.endnotes;
+      const renumbered = this._renumberAllNoteTokens(withRegistry);
+      return syncEndnoteStories(renumbered);
+    });
+  }
+
+  /**
+   * 미주 본문 내용을 수정하고 미주 스토리를 동기화한다 (1 Undo 스냅샷).
+   */
+  updateEndnoteContent(endnoteId: string, content: string | (string | TextInlineData)[]): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const ens = doc.endnotes ?? [];
+      if (!ens.some((e) => e.id === endnoteId)) return null;
+      const next = {
+        ...doc,
+        endnotes: ens.map((e) => (e.id === endnoteId ? { ...e, content } : e)),
+      };
+      const body: (string | TextInlineData)[] =
+        typeof content === "string" ? (content.length > 0 ? [content] : []) : content;
+      const patched = patchEndnoteStoryBody(next, endnoteId, body);
+      return syncEndnoteStories(this._renumberAllNoteTokens(patched ?? next));
     });
   }
 
