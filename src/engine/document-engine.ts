@@ -481,6 +481,43 @@ export class DocumentEngine {
       }
     }
 
+    // DOM 병렬 경로 보강: `_layoutStructure`의 문서 스냅샷(`_data.pages`)은 엔진-우선
+    // 수집 계약(frame `_rawData()`의 children 배제)상 frame children이 항상 비어 있어
+    // 위 `_data` 걷기만으로는 standalone 토큰을 발견하지 못한다. 테이블 셀 경로가 이미
+    // 쓰는 엔진 내용 스캔(`hasNoteTokens(rawTextContent)`)을 일반 textFrame으로 확장해
+    // page 엔진 트리를 직접 스캔한다. 스토리 소속 프레임은 story 경로가 carryFrom
+    // 컨텍스트로 arm하므로 건너뛴다(중복 arm 금지).
+    const scanStandaloneEngines = (fe: FrameEngine): void => {
+      for (const eng of fe.childEngines) {
+        if (eng instanceof TextFrameEngine) {
+          if (
+            eng.id !== undefined &&
+            eng.id !== "" &&
+            !storyByFrameId.has(eng.id) &&
+            !standaloneEngineIds.includes(eng.id) &&
+            !tableCellEngineIds.includes(eng.id) &&
+            hasNoteTokens(eng.rawTextContent)
+          ) {
+            standaloneEngineIds.push(eng.id);
+          }
+        } else if (eng instanceof FrameEngine) {
+          scanStandaloneEngines(eng);
+        } else if (eng instanceof TableEngine) {
+          for (const row of eng.rowEngines) {
+            for (const cell of row.cellEngines) {
+              const cellFrame = cell.frameEngine;
+              if (cellFrame != null) scanStandaloneEngines(cellFrame);
+            }
+          }
+        }
+      }
+    };
+    for (const pe of this._pageEngines) {
+      for (const fe of pe.childFrameEngines) {
+        scanStandaloneEngines(fe);
+      }
+    }
+
     const standaloneEngines = standaloneEngineIds.map((fid) => engineOf(fid)).filter(
       (e): e is TextFrameEngine => e !== undefined,
     );
