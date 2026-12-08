@@ -402,4 +402,8 @@ export const SPREAD_BACKDROP_ATTR = 'data-spread-backdrops';
 export const Z_INDEX_MASTER_OVERLAY_BASE = 90500;
 export const Z_INDEX_MASTER_OVERLAY_MAX = 90999;
 
+/** 0폭 인라인 마커(색인 마커, 텍스트 앵커) 센티넬 문자 */
+export const INLINE_MARKER_SENTINEL = '\uFFFC';
+
+
 

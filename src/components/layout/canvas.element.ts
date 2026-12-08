@@ -479,6 +479,14 @@ export class LayoutCanvasElement extends HTMLElement {
         this._paintVariableGuide(ctx, cmd, ppm, bleedMm);
       }
     }
+    if (visibleGuide && drawList.markers && drawList.markers.length > 0) {
+      for (const cmd of drawList.markers) {
+        this._paintMarkerGuide(ctx, cmd, ppm, bleedMm);
+      }
+    }
+    for (const cmd of drawList.footnoteRules ?? []) {
+      this._paintFootnoteRule(ctx, cmd, colorRegistry, ppm, bleedMm);
+    }
     for (const cmd of drawList.chars as Extract<DrawCommand, { kind: 'char' }>[]) {
       if (this._drawMode === 'glyph') {
         this._paintCharGlyph(ctx, cmd, engine, colorRegistry, ppm, bleedMm, fontLoader);
@@ -533,7 +541,7 @@ export class LayoutCanvasElement extends HTMLElement {
 
     const xPx = (bleedMm + cmd.lineLeftMm + cmd.charOffsetMm) * ppm;
     const fontSizeMm = cmd.fontSizeMm;
-    const frameTopMm = cmd.lineTopMm + engine._getCharVerticalOffset(cmd.lineMaxFontSizeMm, fontSizeMm);
+    const frameTopMm = cmd.lineTopMm + engine._getCharVerticalOffset(cmd.lineMaxFontSizeMm, fontSizeMm, cmd.baselineShiftMm ?? 0);
     const ascentMm = engine.getCharAscentMm(inline, fontSizeMm);
     const baselinePx = (frameTopMm + ascentMm) * ppm;
 
@@ -633,7 +641,7 @@ export class LayoutCanvasElement extends HTMLElement {
 
     const xPx = (bleedMm + cmd.lineLeftMm + cmd.charOffsetMm) * ppm;
     // baseline = 라인 top + verticalOffset(하단 앵커 상자 top) + ascent
-    const frameTopMm = cmd.lineTopMm + engine._getCharVerticalOffset(cmd.lineMaxFontSizeMm, fontSizeMm);
+    const frameTopMm = cmd.lineTopMm + engine._getCharVerticalOffset(cmd.lineMaxFontSizeMm, fontSizeMm, cmd.baselineShiftMm ?? 0);
     const ascentMm = engine.getCharAscentMm(inline, fontSizeMm);
     const baselinePx = (frameTopMm + ascentMm) * ppm;
 
@@ -693,6 +701,47 @@ export class LayoutCanvasElement extends HTMLElement {
     ctx.beginPath();
     ctx.moveTo(xPx, lineY);
     ctx.lineTo(xPx + wPx, lineY);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** 마커(^ / ⚓) 가이드를 그린다. */
+  private _paintMarkerGuide(
+    ctx: CanvasRenderingContext2D,
+    cmd: Extract<DrawCommand, { kind: 'marker' }>,
+    ppm: number,
+    bleedMm: number,
+  ): void {
+    ctx.save();
+    ctx.font = '8px sans-serif';
+    ctx.fillStyle = cmd.markerKind === 'indexMarker' ? '#0284c7' : '#059669';
+    ctx.textBaseline = 'top';
+    ctx.fillText(
+      cmd.markerKind === 'indexMarker' ? '^' : '⚓',
+      (bleedMm + cmd.xMm) * ppm,
+      cmd.yMm * ppm,
+    );
+    ctx.restore();
+  }
+
+  /** 각주 구분선을 그린다. */
+  private _paintFootnoteRule(
+    ctx: CanvasRenderingContext2D,
+    cmd: Extract<DrawCommand, { kind: 'footnoteRule' }>,
+    colorRegistry: ColorRegistry,
+    ppm: number,
+    bleedMm: number,
+  ): void {
+    const cssColor = cmd.colorName !== '' ? colorRegistry.getCSSColor(cmd.colorName) : '#000000';
+    ctx.save();
+    ctx.strokeStyle = cssColor;
+    ctx.lineWidth = Math.max(0.5, cmd.weightMm * ppm);
+    if (cmd.style === 'dashed') ctx.setLineDash([4, 2]);
+    else if (cmd.style === 'dotted') ctx.setLineDash([1.5, 1.5]);
+    const yPx = cmd.yMm * ppm;
+    ctx.beginPath();
+    ctx.moveTo((bleedMm + cmd.xMm) * ppm, yPx);
+    ctx.lineTo((bleedMm + cmd.xMm + cmd.widthMm) * ppm, yPx);
     ctx.stroke();
     ctx.restore();
   }

@@ -125,6 +125,8 @@ export type PrintPostDecoration = {
 export type PrintPostColumnRule = {
   /** 구분선 X 좌표 (mm, 회전 시 변환 원점 기준 로컬) */
   x: number;
+  /** 수평 구분선 끝 X 좌표 (mm, 각주 구분선용. omit-when-undefined) */
+  x2?: number;
   /** 구분선 상단 Y 좌표 (mm) */
   y1: number;
   /** 구분선 하단 Y 좌표 (mm) */
@@ -209,6 +211,11 @@ export type PrintPostData<T = FrameData | ImageData | TextFrameData | TableData 
    * `data.type === 'text-frame'`이고 2단 이상 + `columnRule.width > 0`일 때만 포함된다 (**omit-when-empty**).
    */
   columnRules?: PrintPostColumnRule[];
+
+  /**
+   * 각주 구분선(ruleAbove / continuationRuleAbove) 정보 (omit-when-empty).
+   */
+  footnoteRules?: PrintPostColumnRule[];
 
   /**
    * 테이블 보더 엣지 정보.

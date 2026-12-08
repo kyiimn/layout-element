@@ -143,6 +143,22 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   private _defaultMasterId?: string;
   /** 마스터 편집 뷰 전용 동적 변수 문맥 오버라이드 (직렬화 제외) */
   private _masterVariableContext?: PageVariableContext;
+  /** 장문 기능 문서 필드 (_engine 미생성 시 _rawData 폴백용) */
+  private _longDocData: Pick<
+    DocumentData,
+    | 'textAnchors'
+    | 'crossReferences'
+    | 'crossReferenceFormats'
+    | 'tocStyles'
+    | 'tocInstances'
+    | 'indexTopics'
+    | 'indexMarkers'
+    | 'indexOptions'
+    | 'footnotes'
+    | 'footnoteOptions'
+    | 'endnotes'
+    | 'endnoteOptions'
+  > = {};
 
   /** 스레드 체인 재배치 예약 소스(편집 프레임 id) 집합. 마이크로태스크에서 소비. */
   private _threadRelayoutSources: Set<string> | null = null;
@@ -329,6 +345,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       pages: this._collectPagesData(),
       stories: this._threads,
       ...(activeTableStories && activeTableStories.length > 0 && { tableStories: activeTableStories }),
+      ...this._longDocData,
       paragraphStyle: this._paragraphStyle,
       textStyle: this._textStyle,
       ...(this._styles !== undefined && this._styles.length > 0 && { styles: this._styles }),
@@ -1837,6 +1854,20 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       this._masters = data.masters;
       this._defaultMasterId = data.defaultMasterId;
       this._masterVariableContext = data._masterVariableContext;
+      this._longDocData = {
+        ...(data.textAnchors !== undefined && { textAnchors: data.textAnchors }),
+        ...(data.crossReferences !== undefined && { crossReferences: data.crossReferences }),
+        ...(data.crossReferenceFormats !== undefined && { crossReferenceFormats: data.crossReferenceFormats }),
+        ...(data.tocStyles !== undefined && { tocStyles: data.tocStyles }),
+        ...(data.tocInstances !== undefined && { tocInstances: data.tocInstances }),
+        ...(data.indexTopics !== undefined && { indexTopics: data.indexTopics }),
+        ...(data.indexMarkers !== undefined && { indexMarkers: data.indexMarkers }),
+        ...(data.indexOptions !== undefined && { indexOptions: data.indexOptions }),
+        ...(data.footnotes !== undefined && { footnotes: data.footnotes }),
+        ...(data.footnoteOptions !== undefined && { footnoteOptions: data.footnoteOptions }),
+        ...(data.endnotes !== undefined && { endnotes: data.endnotes }),
+        ...(data.endnoteOptions !== undefined && { endnoteOptions: data.endnoteOptions }),
+      };
       this._outputMode = data.outputMode;
       this._bleedTop = data.bleedTop !== undefined && data.bleedTop > 0 ? data.bleedTop : 0;
       this._bleedRight = data.bleedRight !== undefined && data.bleedRight > 0 ? data.bleedRight : 0;
@@ -2027,6 +2058,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       ...(this._defaultMasterId !== undefined && { defaultMasterId: this._defaultMasterId }),
       stories: this._threads,
       ...(this._tableStories !== undefined && this._tableStories.length > 0 && { tableStories: this._tableStories }),
+      ...this._longDocData,
       pages: this._collectPagesData(),
     }
   }

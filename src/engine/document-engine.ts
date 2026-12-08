@@ -14,7 +14,8 @@
  * @file src/engine/document-engine.ts
  */
 
-import { DocumentData, LockupData, PageData, FrameData, TableData, PageVariableContext, normalizeDocumentData } from "@/types";
+import { DocumentData, LockupData, PageData, FrameData, TableData, PageVariableContext, DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS, type NoteItemData, normalizeDocumentData } from "@/types";
+import { computeDocumentNoteNumbers } from "./note-numbering";
 import { ParagraphStyle, TextStyle } from "@/types";
 import type { AbsRect, FontLoaderEngine, ColorRegistryEngine } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
@@ -354,6 +355,61 @@ export class DocumentEngine {
     this._layoutThreads();
     this._layoutTableStories();
     this.resolveDocumentListCounters();
+    this._resolveFootnotes();
+  }
+
+  private _resolveFootnotes(): void {
+    const fns = this._data.footnotes ?? [];
+    const ens = this._data.endnotes ?? [];
+    const hasFnOpts = this._data.footnoteOptions !== undefined;
+    const hasEnOpts = this._data.endnoteOptions !== undefined;
+    if ((fns.length === 0 && ens.length === 0 && !hasFnOpts && !hasEnOpts) || this._pageEngines.length === 0) return;
+
+    const footnotesById = new Map<string, NoteItemData>();
+    for (const fn of fns) footnotesById.set(fn.id, fn);
+    const numbers = computeDocumentNoteNumbers(this._data, this);
+    const options = this._data.footnoteOptions ?? DEFAULT_FOOTNOTE_OPTIONS;
+    const endnoteOptions = this._data.endnoteOptions ?? DEFAULT_ENDNOTE_OPTIONS;
+
+    const nextFrameById = new Map<string, string>();
+    for (const s of this._data.stories ?? []) {
+      const fids = s.textFrameIds ?? [];
+      for (let i = 0; i < fids.length - 1; i++) {
+        nextFrameById.set(fids[i]!, fids[i + 1]!);
+      }
+    }
+
+    const storyCarryOverByNextFrame = new Map<string, import("./footnote-layout").FootnoteCarryOver>();
+
+    const visitFrames = (frames: readonly FrameEngine[]): void => {
+      for (const fe of frames) {
+        const ch = fe.contentElement;
+        if (ch instanceof TextFrameEngine) {
+          const carryIn = ch.id ? storyCarryOverByNextFrame.get(ch.id) : undefined;
+          ch.setFootnoteContext({
+            footnotesById,
+            noteNumbers: numbers.footnotes,
+            options,
+            endnoteOptions,
+            ...(carryIn !== undefined && { carryOverIn: carryIn }),
+          });
+          ch.layoutStructure();
+          ch.layoutText();
+          const lastArea = ch.footnoteAreaResults[ch.footnoteAreaResults.length - 1];
+          const nextFid = ch.id ? nextFrameById.get(ch.id) : undefined;
+          if (lastArea?.carryOverOut && nextFid) {
+            storyCarryOverByNextFrame.set(nextFid, lastArea.carryOverOut);
+          }
+        }
+        if (fe.childFrameEngines.length > 0) {
+          visitFrames(fe.childFrameEngines);
+        }
+      }
+    };
+
+    for (const pe of this._pageEngines) {
+      visitFrames(pe.childFrameEngines);
+    }
   }
 
   /** 다중 페이지 표 스레딩 배치 결과 (가장 최근 layout() 기준). */

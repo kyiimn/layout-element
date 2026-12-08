@@ -630,6 +630,8 @@ export class LayoutTextFrameElement extends HTMLElement {
       this._editController.postRender(needsFullRecreate, restyledSpans);
     }
 
+    this._renderFootnoteAreas();
+
     // 인터랙션 레이어 계약 — 렌더 후 컬럼 무전력화를 재보장한다. diff 경로는
     // 기존 컬럼을 재사용하므로 생성 시점 승계만으로는 불충분하고(connectedCallback
     // 시점엔 컬럼이 아직 없음), 렌더마다 동기화해야 히트가 레이어로 수렴한다.
@@ -643,6 +645,115 @@ export class LayoutTextFrameElement extends HTMLElement {
       bubbles: true,
       composed: true,
     }));
+  }
+
+  private _renderFootnoteAreas(): void {
+    const host = this.shadowRoot ?? this;
+    for (const old of Array.from(host.querySelectorAll(':scope > div[data-footnote-area]'))) {
+      old.remove();
+    }
+    const model = this._model;
+    const fnAreas = model?.footnoteAreaResults ?? [];
+    if (!model || fnAreas.length === 0) return;
+
+    const colWidths = model.columnWidths ?? [];
+    const gaps = model.gaps ?? [];
+    const totalFrameW = colWidths.reduce((a, b) => a + b, 0) + gaps.reduce((a, b) => a + b, 0);
+    const isSpanning = fnAreas.length === 1 && model.columnContents.length > 1;
+    const { textStyle: fnEffText } = model.resolveFootnoteEffectiveStyles();
+    const defaultFnFs = fnEffText.fontSize ?? Math.max(2.5, (model.effectiveTextStyle.fontSize ?? 4) * 0.8);
+    const defaultFnColor = fnEffText.color ?? '';
+    const colorRegistry = ColorRegistry.getInstance();
+    const resolveCssColor = (name: string): string => {
+      if (!name) return '#000000';
+      try {
+        return colorRegistry.getCSSColor(name);
+      } catch {
+        return name;
+      }
+    };
+    let colLeftMm = 0;
+
+    for (let c = 0; c < fnAreas.length; c++) {
+      const fnArea = fnAreas[c]!;
+      const colW = isSpanning ? totalFrameW : (colWidths[c] ?? 50);
+      if (fnArea.blocks.length > 0) {
+        const container = document.createElement('div');
+        container.dataset.footnoteArea = String(c);
+        container.style.position = 'absolute';
+        container.style.left = `${colLeftMm}mm`;
+        container.style.top = '0mm';
+        container.style.width = `${colW}mm`;
+        container.style.pointerEvents = 'none';
+
+        if (fnArea.rule.enabled) {
+          const ruleEl = document.createElement('div');
+          ruleEl.style.position = 'absolute';
+          ruleEl.style.left = `${fnArea.rule.leftIndentMm ?? 0}mm`;
+          ruleEl.style.top = `${fnArea.ruleY}mm`;
+          ruleEl.style.width = `${fnArea.rule.widthMm ?? colW}mm`;
+          ruleEl.style.borderTop = `${fnArea.rule.weightMm}mm ${fnArea.rule.style} ${resolveCssColor(fnArea.rule.color)}`;
+          container.appendChild(ruleEl);
+        }
+
+        for (const blk of fnArea.blocks) {
+          const blkEl = document.createElement('div');
+          blkEl.dataset.footnoteId = blk.footnoteId;
+          blkEl.style.position = 'absolute';
+          blkEl.style.left = '0mm';
+          blkEl.style.top = `${blk.yMm}mm`;
+          blkEl.style.width = `${colW}mm`;
+          blkEl.style.height = `${blk.heightMm}mm`;
+          blkEl.style.pointerEvents = 'auto';
+          blkEl.style.cursor = 'pointer';
+          blkEl.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            this.dispatchEvent(
+              new CustomEvent('footnote-click', {
+                bubbles: true,
+                composed: true,
+                detail: { footnoteId: blk.footnoteId },
+              }),
+            );
+          });
+
+          let lineY = 0;
+          for (const line of blk.lines) {
+            const lineH = line.lineHeight ?? 4;
+            const maxFs = line.maxFontSize ?? defaultFnFs;
+            let partStartMm = 0;
+            for (const part of line.parts) {
+              partStartMm += part.left;
+              const charOffsets = part.charOffsets;
+              for (let j = 0; j < part.content.length; j++) {
+                const ch = part.content[j];
+                if (!ch || ch === '\r' || ch === '\uFFFC') continue;
+                const ist = part.inlineStyles?.[j];
+                const chFs = ist?.fontSize ?? defaultFnFs;
+                const chX = partStartMm + (charOffsets?.[j] ?? 0);
+                const chTop = lineY + model._getCharVerticalOffset(maxFs, chFs, ist?.baselineShift ?? 0);
+                const span = document.createElement('span');
+                span.style.position = 'absolute';
+                span.style.left = `${chX}mm`;
+                span.style.top = `${chTop}mm`;
+                span.style.fontSize = `${chFs}mm`;
+                span.style.lineHeight = '1';
+                span.style.color = resolveCssColor(ist?.color ?? defaultFnColor);
+                if (ist?.fontWeight !== undefined) span.style.fontWeight = String(ist.fontWeight);
+                if (ist?.fontStyle !== undefined) span.style.fontStyle = ist.fontStyle;
+                span.textContent = ch;
+                blkEl.appendChild(span);
+              }
+              partStartMm += part.width;
+            }
+            lineY += lineH;
+          }
+          container.appendChild(blkEl);
+        }
+        host.appendChild(container);
+      }
+      colLeftMm += colW + (gaps[c] ?? 0);
+    }
   }
 
   private _renderCanvas(): void {

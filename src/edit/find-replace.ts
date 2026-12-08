@@ -1,12 +1,14 @@
 import type { ParagraphBlockStyle, TextHighlightItem, TextInlineData } from "@/types";
-import { isWordChar } from "@/constants";
+import { INLINE_MARKER_SENTINEL, isWordChar } from "@/constants";
 import { FrameEngine, StoryEngine, TableCellEngine, TextFrameEngine } from "@/engine";
 import type { DocumentEngine } from "@/engine";
 import {
   deleteTextFromInline,
   inlineToPlain,
+  insertAtomicTokenIntoContent,
   insertTextIntoInline,
   normalizeInlineContent,
+  runMapFromContent,
   spliceParagraphBlocks,
 } from "./run-map";
 import { threadtextFrameCoverageFromEngine } from "./thread-coverage";
@@ -146,7 +148,12 @@ const intersectsVariable = (
   end: number,
 ): boolean => {
   for (const entry of runMap) {
-    if (entry.variable !== undefined && start < entry.end && end > entry.start) {
+    const isProtectedToken =
+      entry.variable !== undefined ||
+      entry.footnoteId !== undefined ||
+      entry.endnoteId !== undefined ||
+      entry.crossReferenceId !== undefined;
+    if (isProtectedToken && start < entry.end && end > entry.start) {
       return true;
     }
   }
@@ -178,11 +185,26 @@ export const findTextMatchesInContent = (
 ): ContentTextMatch[] => {
   const { text, runMap } = inlineToPlain(content);
   const query = options.query;
-  if (query.length === 0 || query.length > text.length) return [];
+  if (query.length === 0) return [];
+
+  let searchText = text;
+  let origIndices: number[] | null = null;
+  if (text.includes(INLINE_MARKER_SENTINEL)) {
+    origIndices = [];
+    let stripped = "";
+    for (let i = 0; i < text.length; i++) {
+      if (text[i] === INLINE_MARKER_SENTINEL) continue;
+      stripped += text[i];
+      origIndices.push(i);
+    }
+    searchText = stripped;
+  }
+
+  if (query.length > searchText.length) return [];
 
   const matchCase = options.matchCase === true;
   const wholeWord = options.wholeWord === true;
-  const haystack = matchCase ? text : text.toLowerCase();
+  const haystack = matchCase ? searchText : searchText.toLowerCase();
   const needle = matchCase ? query : query.toLowerCase();
 
   const matches: ContentTextMatch[] = [];
@@ -191,8 +213,10 @@ export const findTextMatchesInContent = (
     const s = haystack.indexOf(needle, from);
     if (s < 0) break;
     const e = s + needle.length;
-    if (!intersectsVariable(runMap, s, e) && (!wholeWord || isWholeWordMatch(text, s, e))) {
-      matches.push({ start: s, end: e });
+    const origStart = origIndices ? origIndices[s]! : s;
+    const origEnd = origIndices ? origIndices[e - 1]! + 1 : e;
+    if (!intersectsVariable(runMap, origStart, origEnd) && (!wholeWord || isWholeWordMatch(searchText, s, e))) {
+      matches.push({ start: origStart, end: origEnd });
     }
     from = e;
   }
@@ -230,9 +254,40 @@ export const replaceTextInRange = (
   end: number,
   replacement: string,
 ): { content: string | (string | TextInlineData)[]; paragraphs: ParagraphBlockStyle[] | undefined } => {
-  const afterDelete = deleteTextFromInline(normalizeInlineContent(content), start, end - start);
-  const nextContent = insertTextIntoInline(afterDelete, start, replacement);
-  const nextParagraphs = spliceParagraphBlocks(paragraphs, plainBefore, start, end - start, replacement);
+  const normalized = normalizeInlineContent(content);
+  const runs = runMapFromContent(normalized);
+  const preservedSentinels = runs.filter(
+    (r) =>
+      r.start >= start &&
+      r.end <= end &&
+      (r.textAnchorId !== undefined || (r.indexMarkerIds !== undefined && r.indexMarkerIds.length > 0)),
+  );
+
+  const afterDelete = deleteTextFromInline(normalized, start, end - start);
+  let nextContent: (string | TextInlineData)[] = insertTextIntoInline(afterDelete, start, replacement);
+  let nextParagraphs = spliceParagraphBlocks(paragraphs, plainBefore, start, end - start, replacement);
+
+  if (preservedSentinels.length > 0) {
+    let cursor = start;
+    for (const s of preservedSentinels) {
+      nextContent = insertAtomicTokenIntoContent(nextContent, cursor, 0, INLINE_MARKER_SENTINEL, {
+        ...(s.textAnchorId !== undefined && { textAnchorId: s.textAnchorId }),
+        ...(s.indexMarkerIds !== undefined && { indexMarkerIds: s.indexMarkerIds }),
+        ...(s.characterStyleName !== undefined && { characterStyleName: s.characterStyleName }),
+        ...(s.style !== undefined && { style: s.style }),
+      });
+      cursor += INLINE_MARKER_SENTINEL.length;
+    }
+    if (nextParagraphs) {
+      nextParagraphs = spliceParagraphBlocks(
+        nextParagraphs,
+        plainBefore.slice(0, start) + replacement + plainBefore.slice(end),
+        start,
+        0,
+        INLINE_MARKER_SENTINEL.repeat(preservedSentinels.length),
+      );
+    }
+  }
   return { content: nextContent, paragraphs: nextParagraphs };
 };
 
@@ -392,7 +447,7 @@ export const collectDocumentTextMatches = (
         ...(story.id !== undefined && { storyId: story.id }),
         start: m.start,
         end: m.end,
-        text: plain.slice(m.start, m.end),
+        text: plain.slice(m.start, m.end).split(INLINE_MARKER_SENTINEL).join(""),
       });
     }
   }
@@ -416,7 +471,7 @@ export const collectDocumentTextMatches = (
           frameId,
           start: m.start,
           end: m.end,
-          text: plain.slice(m.start, m.end),
+          text: plain.slice(m.start, m.end).split(INLINE_MARKER_SENTINEL).join(""),
         });
       }
     }

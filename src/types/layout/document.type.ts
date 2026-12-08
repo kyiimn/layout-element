@@ -3,6 +3,22 @@ import { FrameData } from "./frame.type";
 import type { MasterPageData, PageVariableContext } from "./master-page.type";
 import { PageData, PageGuide } from "./page.type";
 import { StoryData, TableStoryData } from "./thread.type";
+import type {
+  CrossReferenceData,
+  CrossReferenceFormatData,
+  TextAnchorData,
+} from "./cross-reference.type";
+import type { TocInstanceData, TocStyleDefinition } from "./toc.type";
+import type {
+  IndexGenerateOptions,
+  IndexMarkerData,
+  IndexTopicData,
+} from "./index-entry.type";
+import type {
+  EndnoteOptions,
+  FootnoteOptions,
+  NoteItemData,
+} from "./note.type";
 
 /**
  * 프레임 lockup 레지스트리 엔트리.
@@ -239,6 +255,66 @@ export type DocumentData = {
    * omit-when-empty: 정의가 없으면 키를 방출하지 않는다 (기존 문서 byte-identity).
    */
   lists?: ListDefinition[];
+
+  /**
+   * 텍스트 앵커 레지스트리 (omit-when-empty).
+   */
+  textAnchors?: TextAnchorData[];
+
+  /**
+   * 사용자 정의 상호 참조 형식 레지스트리 (omit-when-empty).
+   */
+  crossReferenceFormats?: CrossReferenceFormatData[];
+
+  /**
+   * 상호 참조 인스턴스 레지스트리 (omit-when-empty).
+   */
+  crossReferences?: CrossReferenceData[];
+
+  /**
+   * 자동 목차 스타일 정의 레지스트리 (omit-when-empty).
+   */
+  tocStyles?: TocStyleDefinition[];
+
+  /**
+   * 생성된 목차 인스턴스 레지스트리 (omit-when-empty).
+   */
+  tocInstances?: TocInstanceData[];
+
+  /**
+   * 색인 토픽 레지스트리 (omit-when-empty).
+   */
+  indexTopics?: IndexTopicData[];
+
+  /**
+   * 색인 마커 레지스트리 (omit-when-empty).
+   */
+  indexMarkers?: IndexMarkerData[];
+
+  /**
+   * 색인 생성 옵션 (omit-when-undefined).
+   */
+  indexOptions?: IndexGenerateOptions;
+
+  /**
+   * 각주 본문 레지스트리 (omit-when-empty).
+   */
+  footnotes?: NoteItemData[];
+
+  /**
+   * 미주 본문 레지스트리 (omit-when-empty).
+   */
+  endnotes?: NoteItemData[];
+
+  /**
+   * 문서 전역 각주 옵션 (omit-when-undefined).
+   */
+  footnoteOptions?: FootnoteOptions;
+
+  /**
+   * 문서 전역 미주 옵션 (omit-when-undefined).
+   */
+  endnoteOptions?: EndnoteOptions;
 
   /**
    * @internal 런타임 전용 — 마스터 편집 뷰에서 변수 토큰(`pageNumber`, `pageCount`, `sectionName`)을
@@ -738,6 +814,61 @@ export function normalizeDocumentData(raw: DocumentData): Required<Pick<Document
   else delete base.colors;
   if (normalizedLists !== undefined) base.lists = normalizedLists;
   else delete base.lists;
+
+  if (Array.isArray(base.textAnchors) && base.textAnchors.length > 0) {
+    base.textAnchors = base.textAnchors;
+  } else {
+    delete base.textAnchors;
+  }
+  if (Array.isArray(base.crossReferenceFormats) && base.crossReferenceFormats.length > 0) {
+    base.crossReferenceFormats = base.crossReferenceFormats;
+  } else {
+    delete base.crossReferenceFormats;
+  }
+  if (Array.isArray(base.crossReferences) && base.crossReferences.length > 0) {
+    base.crossReferences = base.crossReferences;
+  } else {
+    delete base.crossReferences;
+  }
+  if (Array.isArray(base.tocStyles) && base.tocStyles.length > 0) {
+    base.tocStyles = base.tocStyles;
+  } else {
+    delete base.tocStyles;
+  }
+  if (Array.isArray(base.tocInstances) && base.tocInstances.length > 0) {
+    base.tocInstances = base.tocInstances;
+  } else {
+    delete base.tocInstances;
+  }
+  if (Array.isArray(base.indexTopics) && base.indexTopics.length > 0) {
+    base.indexTopics = base.indexTopics;
+  } else {
+    delete base.indexTopics;
+  }
+  if (Array.isArray(base.indexMarkers) && base.indexMarkers.length > 0) {
+    base.indexMarkers = base.indexMarkers;
+  } else {
+    delete base.indexMarkers;
+  }
+  if (base.indexOptions === undefined) {
+    delete base.indexOptions;
+  }
+  if (Array.isArray(base.footnotes) && base.footnotes.length > 0) {
+    base.footnotes = base.footnotes;
+  } else {
+    delete base.footnotes;
+  }
+  if (Array.isArray(base.endnotes) && base.endnotes.length > 0) {
+    base.endnotes = base.endnotes;
+  } else {
+    delete base.endnotes;
+  }
+  if (base.footnoteOptions === undefined) {
+    delete base.footnoteOptions;
+  }
+  if (base.endnoteOptions === undefined) {
+    delete base.endnoteOptions;
+  }
 
   const normalizedBleed = normalizeBleedQuad(base);
   if (normalizedBleed.bleedTop !== undefined) base.bleedTop = normalizedBleed.bleedTop;

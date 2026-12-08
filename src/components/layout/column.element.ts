@@ -468,43 +468,73 @@ export class LayoutColumnElement extends HTMLElement {
       for (const el of Array.from(partEl.querySelectorAll(':scope > div[data-var-key]'))) {
         el.remove();
       }
-      return;
-    }
+    } else {
+      const existingByKey = new Map<string, HTMLDivElement>();
+      for (const el of Array.from(partEl.children)) {
+        if (el instanceof HTMLDivElement && el.dataset.varKey !== undefined) {
+          existingByKey.set(el.dataset.varKey, el);
+        }
+      }
 
-    const existingByKey = new Map<string, HTMLDivElement>();
-    for (const el of Array.from(partEl.children)) {
-      if (el instanceof HTMLDivElement && el.dataset.varKey !== undefined) {
-        existingByKey.set(el.dataset.varKey, el);
+      const usedKeys = new Set<string>();
+      for (const rect of rects) {
+        const key = `${rect.kind}|${rect.x}|${rect.y}|${rect.width}|${rect.height}`;
+        usedKeys.add(key);
+        let varEl = existingByKey.get(key);
+        if (!varEl) {
+          varEl = document.createElement('div');
+          varEl.dataset.varKey = key;
+          varEl.style.position = 'absolute';
+          varEl.style.pointerEvents = 'none';
+          varEl.style.backgroundColor = VARIABLE_GUIDE_BG_COLOR;
+          varEl.style.borderBottom = `1px dashed ${VARIABLE_GUIDE_BORDER_COLOR}`;
+          varEl.style.boxSizing = 'border-box';
+          partEl.appendChild(varEl);
+        }
+        const needLeft = `${rect.x}mm`;
+        const needTop = `${rect.y}mm`;
+        const needWidth = `${rect.width}mm`;
+        const needHeight = `${rect.height}mm`;
+        if (varEl.style.left !== needLeft) varEl.style.left = needLeft;
+        if (varEl.style.top !== needTop) varEl.style.top = needTop;
+        if (varEl.style.width !== needWidth) varEl.style.width = needWidth;
+        if (varEl.style.height !== needHeight) varEl.style.height = needHeight;
+      }
+
+      for (const el of Array.from(partEl.querySelectorAll(':scope > div[data-var-key]'))) {
+        if (el instanceof HTMLDivElement && el.dataset.varKey !== undefined && !usedKeys.has(el.dataset.varKey)) {
+          el.remove();
+        }
       }
     }
 
-    const usedKeys = new Set<string>();
-    for (const rect of rects) {
-      const key = `${rect.kind}|${rect.x}|${rect.y}|${rect.width}|${rect.height}`;
-      usedKeys.add(key);
-      let varEl = existingByKey.get(key);
-      if (!varEl) {
-        varEl = document.createElement('div');
-        varEl.dataset.varKey = key;
-        varEl.style.position = 'absolute';
-        varEl.style.pointerEvents = 'none';
-        varEl.style.backgroundColor = VARIABLE_GUIDE_BG_COLOR;
-        varEl.style.borderBottom = `1px dashed ${VARIABLE_GUIDE_BORDER_COLOR}`;
-        varEl.style.boxSizing = 'border-box';
-        partEl.appendChild(varEl);
+    const markerRects = visibleGuide ? part.markerRects : undefined;
+    const usedMarkerKeys = new Set<string>();
+    if (markerRects && markerRects.length > 0) {
+      for (const mr of markerRects) {
+        const mKey = `${mr.kind}|${mr.x}|${mr.y}`;
+        usedMarkerKeys.add(mKey);
+        let mEl = Array.from(partEl.children).find(
+          (c): c is HTMLDivElement => c instanceof HTMLDivElement && c.dataset.markerKey === mKey,
+        );
+        if (!mEl) {
+          mEl = document.createElement('div');
+          mEl.dataset.markerKey = mKey;
+          mEl.style.position = 'absolute';
+          mEl.style.pointerEvents = 'none';
+          mEl.style.fontSize = '8px';
+          mEl.style.lineHeight = '1';
+          mEl.style.color = mr.kind === 'indexMarker' ? '#0284c7' : '#059669';
+          mEl.textContent = mr.kind === 'indexMarker' ? '^' : '⚓';
+          partEl.appendChild(mEl);
+        }
+        mEl.style.left = `${mr.x}mm`;
+        mEl.style.top = `${mr.y}mm`;
+        mEl.style.height = `${mr.height}mm`;
       }
-      const needLeft = `${rect.x}mm`;
-      const needTop = `${rect.y}mm`;
-      const needWidth = `${rect.width}mm`;
-      const needHeight = `${rect.height}mm`;
-      if (varEl.style.left !== needLeft) varEl.style.left = needLeft;
-      if (varEl.style.top !== needTop) varEl.style.top = needTop;
-      if (varEl.style.width !== needWidth) varEl.style.width = needWidth;
-      if (varEl.style.height !== needHeight) varEl.style.height = needHeight;
     }
-
-    for (const el of Array.from(partEl.querySelectorAll(':scope > div[data-var-key]'))) {
-      if (el instanceof HTMLDivElement && el.dataset.varKey !== undefined && !usedKeys.has(el.dataset.varKey)) {
+    for (const el of Array.from(partEl.querySelectorAll(':scope > div[data-marker-key]'))) {
+      if (el instanceof HTMLDivElement && el.dataset.markerKey !== undefined && !usedMarkerKeys.has(el.dataset.markerKey)) {
         el.remove();
       }
     }

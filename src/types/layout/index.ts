@@ -11,3 +11,7 @@ export * from "./text/text-inline.type";
 export * from "./text/text-line.type";
 export * from "./text.type";
 export * from "./thread.type";
+export * from "./cross-reference.type";
+export * from "./toc.type";
+export * from "./index-entry.type";
+export * from "./note.type";

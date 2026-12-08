@@ -31,6 +31,9 @@ export type TextInlineStyle = {
   /** 글자 크기 (mm) */
   fontSize?: number;
 
+  /** 베이스라인 수직 이동 (mm, 양수 = 위첨자 상승, 음수 = 아래첨자 하강) */
+  baselineShift?: number;
+
   /** 폰트 굵기 */
   fontWeight?: number;
 

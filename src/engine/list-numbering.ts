@@ -12,6 +12,7 @@ import {
   MAX_LIST_LEVEL,
 } from "../constants/defaults";
 import type { ListMarkerType, ListStyleConfig } from "../types/style/paragraph-style.type";
+import { toBijectiveAlpha, toRoman } from "./number-formatting";
 
 /** 문단 블록에 대해 해석된 목록 마커 결과 */
 export type ResolvedBlockListMarker = {
@@ -31,49 +32,6 @@ export type ListCounterState = {
 export type ComputeBlockListMarkersResult = {
   markers: (ResolvedBlockListMarker | undefined)[];
   finalNamedStates: Map<string, ListCounterState>;
-};
-
-const ROMAN_PAIRS: readonly [number, string][] = [
-  [1000, "m"],
-  [900, "cm"],
-  [500, "d"],
-  [400, "cd"],
-  [100, "c"],
-  [90, "xc"],
-  [50, "l"],
-  [40, "xl"],
-  [10, "x"],
-  [9, "ix"],
-  [5, "v"],
-  [4, "iv"],
-  [1, "i"],
-];
-
-const toBijectiveAlpha = (n: number, upper: boolean): string => {
-  if (n < 1 || !Number.isFinite(n)) return String(n);
-  let v = Math.floor(n);
-  let out = "";
-  const baseCode = upper ? 65 : 97;
-  while (v > 0) {
-    v -= 1;
-    out = String.fromCharCode(baseCode + (v % 26)) + out;
-    v = Math.floor(v / 26);
-  }
-  return out;
-};
-
-const toRoman = (n: number, upper: boolean): string => {
-  const v = Math.floor(n);
-  if (v < 1 || v > 3999 || !Number.isFinite(n)) return String(n);
-  let rem = v;
-  let out = "";
-  for (const [val, sym] of ROMAN_PAIRS) {
-    while (rem >= val) {
-      out += sym;
-      rem -= val;
-    }
-  }
-  return upper ? out.toUpperCase() : out;
 };
 
 /**

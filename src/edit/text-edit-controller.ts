@@ -22,6 +22,7 @@ import type { CursorPlacement } from "@/engine/types";
 import {
   RunEntry,
   RunMap,
+  isAtomicTokenRun,
   inlineToPlain,
   plainToInline,
   getStyleAtOffset,
@@ -1249,7 +1250,8 @@ export class TextEditController {
           break;
         }
         if (offset > 0) {
-          const varRun = this._runMap.find((e) => e.variable !== undefined && offset === e.end);
+          const prevRuns = this._runMap;
+          const varRun = prevRuns.find((e) => isAtomicTokenRun(e) && offset === e.end);
           const delStart = varRun ? varRun.start : offset - 1;
           const delLen = varRun ? varRun.end - varRun.start : 1;
           const plainBefore = model.plainText;
@@ -1259,6 +1261,7 @@ export class TextEditController {
           this._taResyncAfterWindowChange();
           this._cursorModel.offset = delStart;
           this._debouncedRender();
+          this._pruneOrphanedIfTokenRemoved(prevRuns, delStart, delStart + delLen);
         }
       }
       break;
@@ -1270,7 +1273,8 @@ export class TextEditController {
       if (activeSelection) {
         this._replaceSelection("");
       } else if (offset < content.length) {
-        const varRun = this._runMap.find((e) => e.variable !== undefined && offset === e.start);
+        const prevRuns = this._runMap;
+        const varRun = prevRuns.find((e) => isAtomicTokenRun(e) && offset === e.start);
         const delStart = offset;
         const delLen = varRun ? varRun.end - varRun.start : 1;
         const plainBefore = model.plainText;
@@ -1280,6 +1284,7 @@ export class TextEditController {
         this._taResyncAfterWindowChange();
         this._cursorModel.offset = delStart;
         this._debouncedRender();
+        this._pruneOrphanedIfTokenRemoved(prevRuns, delStart, delStart + delLen);
       }
       break;
     }
@@ -1437,6 +1442,7 @@ export class TextEditController {
 
     const { start, end } = selection.normalized();
     const plainBefore = model.plainText;
+    const prevRuns = this._runMap;
 
     model.textContent = deleteTextFromInline(model.textContent, start.textOffset, end.textOffset - start.textOffset);
     this._syncParagraphsOnSplice(model, plainBefore, start.textOffset, end.textOffset - start.textOffset);
@@ -1447,6 +1453,7 @@ export class TextEditController {
     // window 재동기 — model이 진실이고 textarea는 이 프레임 window의 뷰다.
     this._taResyncAfterWindowChange();
     this._debouncedRender();
+    this._pruneOrphanedIfTokenRemoved(prevRuns, start.textOffset, end.textOffset);
   }
 
   private _onPaste(event: ClipboardEvent): void {
@@ -2093,6 +2100,7 @@ export class TextEditController {
       const insertedCount = inserted.length;
       const newOffset = startOffset + insertedCount;
       const plainBefore = model.plainText;
+      const prevRuns = this._runMap;
 
       model.textContent = insertTextIntoInline(
         deleteTextFromInline(model.textContent, startOffset, deletedLen),
@@ -2123,6 +2131,9 @@ export class TextEditController {
         this._scheduleCursorSelectionUpdate();
       }
       this._debouncedRender();
+      if (deletedLen > 0) {
+        this._pruneOrphanedIfTokenRemoved(prevRuns, startOffset, startOffset + deletedLen);
+      }
       return;
     }
 
@@ -2166,6 +2177,7 @@ export class TextEditController {
     const newOffset = newOffsetWin + winStart;
     const spliceAt = newOffsetWin - insertedText.length + winStart;
     const plainBefore = model.plainText;
+    const prevRuns = this._runMap;
     model.textContent = insertTextIntoInline(
       deleteTextFromInline(model.textContent, spliceAt, deletedLen),
       spliceAt,
@@ -2174,6 +2186,9 @@ export class TextEditController {
     );
     this._syncParagraphsOnSplice(model, plainBefore, spliceAt, deletedLen, insertedText);
     this._runMap = runMapFromContent(model.textContent);
+    if (deletedLen > 0) {
+      this._pruneOrphanedIfTokenRemoved(prevRuns, spliceAt, spliceAt + deletedLen);
+    }
     this._cursorModel.offset = newOffset;
     this._pendingTypingBoundary = true;
     this._cursorModel.bias = this._typingBoundaryBias(newOffset);
@@ -2205,6 +2220,7 @@ export class TextEditController {
     const { start, end } = activeSelection.normalized();
     const deletedLen = end.textOffset - start.textOffset;
     const plainBefore = model.plainText;
+    const prevRuns = this._runMap;
 
     model.textContent = insertTextIntoInline(
       deleteTextFromInline(model.textContent, start.textOffset, deletedLen),
@@ -2212,6 +2228,7 @@ export class TextEditController {
       replacement,
     );
     this._syncParagraphsOnSplice(model, plainBefore, start.textOffset, deletedLen, replacement);
+    this._pruneOrphanedIfTokenRemoved(prevRuns, start.textOffset, end.textOffset);
     this._runMap = runMapFromContent(model.textContent);
     this._cursorModel.offset = start.textOffset + replacement.length;
     this._cursorModel.bias = 'start';
@@ -3641,7 +3658,24 @@ export class TextEditController {
    * controller.focus();
    */
   private _findVariableRunAt(offset: number): RunEntry | undefined {
-    return this._runMap.find((e) => e.variable !== undefined && offset > e.start && offset < e.end);
+    return this._runMap.find((e) => isAtomicTokenRun(e) && offset > e.start && offset < e.end);
+  }
+
+  private _pruneOrphanedIfTokenRemoved(prevRuns: RunMap, delStart: number, delEnd: number): void {
+    if (delStart >= delEnd) return;
+    const hadLongDocToken = prevRuns.some(
+      (r) =>
+        r.start < delEnd &&
+        r.end > delStart &&
+        (r.footnoteId !== undefined ||
+          r.endnoteId !== undefined ||
+          r.crossReferenceId !== undefined ||
+          (r.indexMarkerIds !== undefined && r.indexMarkerIds.length > 0) ||
+          r.textAnchorId !== undefined),
+    );
+    if (!hadLongDocToken) return;
+    this._textFrame.flushRender();
+    this._manager.pruneOrphanedLongDocEntries();
   }
 
   private _snapOffsetOutsideVariable(offset: number): number {
@@ -5128,7 +5162,7 @@ export class TextEditController {
 
     let allMatch = true;
     for (let i = start.textOffset; i < end.textOffset; i++) {
-      if (model.getEffectiveStyleAt(i)[field] !== value) { allMatch = false; break; }
+      if ((model.getEffectiveStyleAt(i) as TextInlineStyle)[field] !== value) { allMatch = false; break; }
     }
 
     if (allMatch) {
@@ -5138,7 +5172,7 @@ export class TextEditController {
         : field === "outline" ? 0
         : false) as NonNullable<TextInlineStyle[K]>;
       const hasBaseMatch = this._runMap.some(
-        (e) => e.end > start.textOffset && e.start < end.textOffset && this._resolveRunBaseStyle(model, plain, e)[field] === value,
+        (e) => e.end > start.textOffset && e.start < end.textOffset && (this._resolveRunBaseStyle(model, plain, e) as TextInlineStyle)[field] === value,
       );
       if (hasBaseMatch) {
         this._runMap = applyStyleToRange(this._runMap, start.textOffset, end.textOffset, { [field]: offValue } as Partial<TextInlineStyle>);

@@ -21,9 +21,9 @@ import type { StorySelectionState } from "@/types/edit";
 import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, MasterAutoOverrideRequest, MasterPrimaryActivateDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, PlaceGunTargetElement, PlaceGunContentPlan, PlaceGunPlaceResult, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail, ZIndexOrder, ZOrderChangeEventDetail, ZOrderChangeGroup, AlignCapability, AlignSelectedOptions, DistributeSelectedOptions, AlignChangeEventDetail, AlignFrameChangeItem } from "@/types/edit";
 import type { TextVariableKind } from "@/types/layout/master-page.type";
 import type { StoryData, TableStoryData, TableData, PageData } from "@/types";
-import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle } from "@/types";
-import { normalizeDocumentData, normalizePageGuides } from "@/types";
-import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove } from "@/engine";
+import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle, FrameData, TextInlineData, TextAnchorData, CrossReferenceData, CrossReferenceDestinationType, CrossReferenceFormatData, TocInstanceData, TocStyleDefinition, IndexGenerateOptions, IndexMarkerData, IndexPageRangeType, IndexTopicData, EndnoteOptions, FootnoteOptions, NoteItemData } from "@/types";
+import { DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS, normalizeDocumentData, normalizePageGuides } from "@/types";
+import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, generateOrUpdateToc, generateOrUpdateIndex, computeDocumentNoteNumbers, syncEndnoteStories } from "@/engine";
 import type { RepositionAnchor, SpanTransitionInput, AlignKind, DistributeKind, AlignReference, AlignStaticPolicy, AlignUnitInput, AlignRect } from "@/engine";
 import { collectFrameLocations } from "@/types/layout/lockup-data";
 import { genUUID } from "@/utils/gen-uuid";
@@ -32,9 +32,9 @@ import { mmToColumns, mmToColumnsCeil, snapMmToGrid } from "@/utils/static-grid-
 import type { FrameRole } from "@/types/layout";
 import { LayoutImageElement } from "@/components/layout/image.element";
 import { ImageEditController } from "./image-edit-controller";
-import { DEFAULT_SHORTCUT_METRIC_STEPS, PARAGRAPH_STYLE_FIELDS, TEXT_INLINE_STYLE_FIELDS, type ShortcutMetricSteps } from "@/constants";
+import { DEFAULT_SHORTCUT_METRIC_STEPS, INLINE_MARKER_SENTINEL, PARAGRAPH_STYLE_FIELDS, TEXT_INLINE_STYLE_FIELDS, type ShortcutMetricSteps } from "@/constants";
 import { normalizeParagraphBlocks, shouldClearParagraphFieldOverride } from "@/engine/style-resolver";
-import { resolveRunBaseStyleForOffset, resolveNextParagraphStyleName } from "./run-map";
+import { insertAtomicTokenIntoContent, resolveRunBaseStyleForOffset, resolveNextParagraphStyleName } from "./run-map";
 import { getMountedPages } from "./snap-context";
 
 const DEFAULT_TABLE_CONT_PAGE_WIDTH_MM = 210;
@@ -115,7 +115,8 @@ export type EditManagerEventType =
   | 'pageGuidesChange'
   | 'alignChange'
   | 'alignKeyObjectChange'
-  | 'layoutPreview';
+  | 'layoutPreview'
+  | 'documentMutation';
 
 /**
  * 드래그·리사이즈 중 실시간 기하 프리뷰 상세 (`layoutPreview` 이벤트).
@@ -6530,6 +6531,938 @@ export class EditManager {
     host.data = normalized;
     this._syncLockupSelectedAttribute();
     return true;
+  }
+
+  /**
+   * 문서 전체 데이터에 순수 변이를 적용하고 1회 커밋한다 (1 Undo 스냅샷).
+   */
+  protected _commitDocumentMutation(mutator: (doc: DocumentData) => DocumentData | null): boolean {
+    const host = this._resolveLockupCommitHost();
+    if (!host) return false;
+    const doc = this._readFullDocument(host);
+    if (!doc) return false;
+    const next = mutator(doc);
+    if (!next || next === doc) return false;
+    host.data = normalizeDocumentData(next);
+    const listeners = this._listeners.get('documentMutation');
+    if (listeners) {
+      for (const listener of listeners) {
+        try {
+          listener({ type: 'documentMutation' } as EditManagerEvent);
+        } catch {
+          // 리스너 오류 격리
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
+   * 본문에서 참조가 사라진 고아 각주·미주·색인마커·텍스트앵커·상호참조를
+   * 정리하고, 필요한 경우 각주/미주 번호 및 미주 스토리를 동기화한다.
+   */
+  pruneOrphanedLongDocEntries(): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const pruned = pruneOrphanedLongDocEntriesPure(doc);
+      if (pruned === doc) return null;
+      const host = this._resolveLockupCommitHost();
+      const renumbered = this._renumberAllNoteTokens(pruned, host?.engine ?? undefined);
+      return syncEndnoteStories(renumbered);
+    });
+  }
+
+  protected _insertInlineTokenInDocument(
+    doc: DocumentData,
+    frameId: string,
+    insertAt: number,
+    deleteLen: number,
+    displayStr: string,
+    tokenFields: Partial<Pick<TextInlineData, "variable" | "footnoteId" | "endnoteId" | "crossReferenceId" | "indexMarkerIds" | "textAnchorId" | "characterStyleName">>,
+  ): DocumentData {
+    const storyIdx = doc.stories?.findIndex((s) => s.textFrameIds?.includes(frameId)) ?? -1;
+    if (storyIdx >= 0 && doc.stories) {
+      const targetStory = doc.stories[storyIdx]!;
+      const nextContent = insertAtomicTokenIntoContent(targetStory.content, insertAt, deleteLen, displayStr, tokenFields);
+      const nextStories = [...doc.stories];
+      nextStories[storyIdx] = { ...targetStory, content: nextContent };
+      return { ...doc, stories: nextStories };
+    }
+
+    const updateFrames = (frames: FrameData[]): { changed: boolean; frames: FrameData[] } => {
+      let changed = false;
+      const nextFrames = frames.map((f) => {
+        if (Array.isArray(f.children)) {
+          const sub = updateFrames(f.children);
+          if (!sub.changed) return f;
+          changed = true;
+          return { ...f, children: sub.frames };
+        }
+        if (f.children && f.children.type === "text-frame" && f.children.id === frameId) {
+          changed = true;
+          return {
+            ...f,
+            children: {
+              ...f.children,
+              content: insertAtomicTokenIntoContent(f.children.content, insertAt, deleteLen, displayStr, tokenFields),
+            },
+          };
+        }
+        if (f.children && f.children.type === "table" && f.children.children) {
+          let tblChanged = false;
+          const nextRows = f.children.children.map((row) => {
+            if (!row.children) return row;
+            let rowChanged = false;
+            const nextCells = row.children.map((cell) => {
+              if (!cell.children) return cell;
+              const sub = updateFrames(cell.children);
+              if (!sub.changed) return cell;
+              rowChanged = true;
+              return { ...cell, children: sub.frames };
+            });
+            if (!rowChanged) return row;
+            tblChanged = true;
+            return { ...row, children: nextCells };
+          });
+          if (!tblChanged) return f;
+          changed = true;
+          return { ...f, children: { ...f.children, children: nextRows } };
+        }
+        return f;
+      });
+      return { changed, frames: changed ? nextFrames : frames };
+    };
+
+    const nextPages = doc.pages?.map((p) => {
+      if (!p.children) return p;
+      const res = updateFrames(p.children);
+      return res.changed ? { ...p, children: res.frames } : p;
+    });
+    const nextTableStories = doc.tableStories?.map((ts) => {
+      const tbl = ts.table;
+      if (!tbl?.children) return ts;
+      let tblChanged = false;
+      const nextRows = tbl.children.map((row) => {
+        if (!row.children) return row;
+        let rowChanged = false;
+        const nextCells = row.children.map((cell) => {
+          if (!cell.children) return cell;
+          const sub = updateFrames(cell.children);
+          if (!sub.changed) return cell;
+          rowChanged = true;
+          return { ...cell, children: sub.frames };
+        });
+        if (!rowChanged) return row;
+        tblChanged = true;
+        return { ...row, children: nextCells };
+      });
+      return tblChanged ? { ...ts, table: { ...tbl, children: nextRows } } : ts;
+    });
+    return {
+      ...doc,
+      ...(nextPages !== undefined && { pages: nextPages }),
+      ...(nextTableStories !== undefined && { tableStories: nextTableStories }),
+    };
+  }
+
+  /**
+   * 현재 포커스된 텍스트 프레임 커서 위치에 텍스트 앵커(`\uFFFC`)를 삽입한다 (1 Undo 스냅샷).
+   */
+  insertTextAnchor(name: string, target?: { frameId: string; offset: number }): TextAnchorData | null {
+    const frameId = target?.frameId ?? this.focusedTextFrame?.id;
+    if (!frameId) return null;
+    const offset = target?.offset ?? this._focusedController?.cursorOffset ?? 0;
+    const anchor: TextAnchorData = { id: `ta-${genUUID()}`, name };
+    const committed = this._commitDocumentMutation((doc) => {
+      const withToken = this._insertInlineTokenInDocument(doc, frameId, offset, 0, INLINE_MARKER_SENTINEL, {
+        textAnchorId: anchor.id,
+      });
+      return {
+        ...withToken,
+        textAnchors: [...(doc.textAnchors ?? []), anchor],
+      };
+    });
+    return committed ? anchor : null;
+  }
+
+  /**
+   * 현재 포커스된 텍스트 프레임 커서 위치에 상호 참조 필드를 삽입한다 (1 Undo 스냅샷).
+   */
+  insertCrossReference(params: {
+    destinationType: CrossReferenceDestinationType;
+    targetFrameId?: string;
+    targetStoryId?: string;
+    targetParagraphIndex?: number;
+    targetAnchorId?: string;
+    formatId: string;
+    characterStyleName?: string;
+    frameId?: string;
+    offset?: number;
+  }): CrossReferenceData | null {
+    const frameId = params.frameId ?? this.focusedTextFrame?.id;
+    if (!frameId) return null;
+    const offset = params.offset ?? this._focusedController?.cursorOffset ?? 0;
+    let created: CrossReferenceData | null = null;
+
+    const committed = this._commitDocumentMutation((doc) => {
+      const host = this._resolveLockupCommitHost();
+      const draft: CrossReferenceData = {
+        id: `xr-${genUUID()}`,
+        destinationType: params.destinationType,
+        ...(params.targetFrameId !== undefined && { targetFrameId: params.targetFrameId }),
+        ...(params.targetStoryId !== undefined && { targetStoryId: params.targetStoryId }),
+        ...(params.targetParagraphIndex !== undefined && { targetParagraphIndex: params.targetParagraphIndex }),
+        ...(params.targetAnchorId !== undefined && { targetAnchorId: params.targetAnchorId }),
+        formatId: params.formatId,
+        ...(params.characterStyleName !== undefined && { characterStyleName: params.characterStyleName }),
+        lastResolvedText: "",
+      };
+      const ev = evaluateCrossReference(doc, draft, host?.engine ?? undefined);
+      const displayStr = ev.text.length > 0 ? ev.text : "[미해결 참조]";
+      created = {
+        ...draft,
+        lastResolvedText: ev.text,
+        ...(ev.target?.pageNumber !== undefined && { lastResolvedPage: ev.target.pageNumber }),
+      };
+      let withToken = doc;
+      if (ev.runs.length > 1) {
+        let curOffset = offset;
+        for (const run of ev.runs) {
+          withToken = this._insertInlineTokenInDocument(withToken, frameId, curOffset, 0, run.content, {
+            crossReferenceId: created.id,
+            ...(run.characterStyleName !== undefined
+              ? { characterStyleName: run.characterStyleName }
+              : params.characterStyleName !== undefined
+                ? { characterStyleName: params.characterStyleName }
+                : {}),
+          });
+          curOffset += run.content.length;
+        }
+      } else {
+        const singleCharStyle = ev.runs[0]?.characterStyleName ?? params.characterStyleName;
+        withToken = this._insertInlineTokenInDocument(doc, frameId, offset, 0, displayStr, {
+          crossReferenceId: created.id,
+          ...(singleCharStyle !== undefined && { characterStyleName: singleCharStyle }),
+        });
+      }
+      return {
+        ...withToken,
+        crossReferences: [...(doc.crossReferences ?? []), created],
+      };
+    });
+
+    return committed ? created : null;
+  }
+
+  /**
+   * 문서 내 모든 상호 참조를 재평가·갱신한다 (1 Undo 스냅샷).
+   */
+  updateCrossReferences(): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const host = this._resolveLockupCommitHost();
+      const next = updateAllCrossReferencesPure(doc, host?.engine ?? undefined);
+      return next === doc ? null : next;
+    });
+  }
+
+  /**
+   * 사용자 정의 상호 참조 형식을 추가 또는 수정한다 (1 Undo 스냅샷).
+   */
+  upsertCrossReferenceFormat(format: CrossReferenceFormatData): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const existing = doc.crossReferenceFormats ?? [];
+      const idx = existing.findIndex((f) => f.id === format.id);
+      const nextFormats =
+        idx >= 0
+          ? existing.map((f, i) => (i === idx ? format : f))
+          : [...existing, format];
+      return { ...doc, crossReferenceFormats: nextFormats };
+    });
+  }
+
+  /**
+   * 사용자 정의 상호 참조 형식을 삭제한다 (1 Undo 스냅샷).
+   */
+  deleteCrossReferenceFormat(formatId: string): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const existing = doc.crossReferenceFormats;
+      if (!existing) return null;
+      const filtered = existing.filter((f) => f.id !== formatId);
+      if (filtered.length === existing.length) return null;
+      const next = { ...doc };
+      if (filtered.length > 0) next.crossReferenceFormats = filtered;
+      else delete next.crossReferenceFormats;
+      return next;
+    });
+  }
+
+  /**
+   * 상호 참조 인스턴스 및 본문 내 참조 토큰을 1 Undo 스냅샷으로 삭제한다.
+   */
+  deleteCrossReference(xrefId: string): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const existing = doc.crossReferences;
+      if (!existing) return null;
+      const nextRefs = existing.filter((x) => x.id !== xrefId);
+      if (nextRefs.length === existing.length) return null;
+
+      const stripXref = (c: string | (string | TextInlineData)[] | undefined) =>
+        Array.isArray(c) ? c.filter((i) => typeof i === "string" || i.crossReferenceId !== xrefId) : c;
+      const nextStories = doc.stories?.map((s) => (s.content !== undefined ? { ...s, content: stripXref(s.content)! } : s));
+      const stripFrames = (frames: FrameData[]): FrameData[] =>
+        frames.map((f) => {
+          if (Array.isArray(f.children)) return { ...f, children: stripFrames(f.children) };
+          if (f.children?.type === "text-frame" && f.children.content !== undefined) {
+            return { ...f, children: { ...f.children, content: stripXref(f.children.content)! } };
+          }
+          return f;
+        });
+      const nextPages = doc.pages?.map((p) => (p.children ? { ...p, children: stripFrames(p.children) } : p));
+      const next: DocumentData = {
+        ...doc,
+        ...(nextStories !== undefined && { stories: nextStories }),
+        ...(nextPages !== undefined && { pages: nextPages }),
+      };
+      if (nextRefs.length > 0) next.crossReferences = nextRefs;
+      else delete next.crossReferences;
+      return next;
+    });
+  }
+
+  /**
+   * 자동 목차를 생성하거나 기존 목차 인스턴스를 제자리 갱신한다 (1 Undo 스냅샷).
+   */
+  protected _ensureStoryHasTextFrame(
+    doc: DocumentData,
+    storyId: string,
+    preferPageIndex: "first" | "last",
+    framePrefix: string,
+  ): DocumentData {
+    const story = doc.stories?.find((s) => s.id === storyId);
+    if (!story || (story.textFrameIds?.length ?? 0) > 0) return doc;
+    const pages = doc.pages ?? [];
+    if (pages.length === 0) return doc;
+    const pageIdx = preferPageIndex === "first" ? 0 : pages.length - 1;
+    const targetPage = pages[pageIdx]!;
+    const padL = targetPage.paddingLeft ?? 15;
+    const padR = targetPage.paddingRight ?? 15;
+    const padT = targetPage.paddingTop ?? 15;
+    const padB = targetPage.paddingBottom ?? 15;
+    const tfId = `tf-${framePrefix}-${genUUID()}`;
+    const frameId = `f-${framePrefix}-${genUUID()}`;
+    const newFrame: FrameData = {
+      id: frameId,
+      type: "frame",
+      position: "absolute",
+      left: padL,
+      top: padT,
+      width: Math.max(40, targetPage.width - padL - padR),
+      height: Math.max(40, targetPage.height - padT - padB),
+      children: {
+        type: "text-frame",
+        id: tfId,
+        content: "",
+      },
+    };
+    const nextPages = pages.map((p, i) =>
+      i === pageIdx ? { ...p, children: [...(p.children ?? []), newFrame] } : p,
+    );
+    const nextStories = (doc.stories ?? []).map((s) =>
+      s.id === storyId ? { ...s, textFrameIds: [tfId] } : s,
+    );
+    return { ...doc, pages: nextPages, stories: nextStories };
+  }
+
+  generateToc(tocStyleId: string, targetFrameId?: string): TocInstanceData | null {
+    let createdOrUpdated: TocInstanceData | null = null;
+    const committed = this._commitDocumentMutation((doc) => {
+      const host = this._resolveLockupCommitHost();
+      const res = generateOrUpdateToc(doc, tocStyleId, targetFrameId, host?.engine ?? undefined);
+      if (!res) return null;
+      createdOrUpdated = res.tocInstance;
+      return this._ensureStoryHasTextFrame(res.doc, res.tocInstance.storyId, "first", "toc");
+    });
+    return committed ? createdOrUpdated : null;
+  }
+
+  /**
+   * 기존 목차 인스턴스(또는 문서 내 모든 목차)를 갱신한다 (1 Undo 스냅샷).
+   */
+  updateToc(tocStyleId?: string): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const host = this._resolveLockupCommitHost();
+      const instances = doc.tocInstances ?? [];
+      const targetIds = tocStyleId !== undefined
+        ? [tocStyleId]
+        : instances.map((i) => i.tocStyleId);
+      if (targetIds.length === 0) return null;
+
+      let working = doc;
+      let changed = false;
+      for (const sid of targetIds) {
+        const res = generateOrUpdateToc(working, sid, undefined, host?.engine ?? undefined);
+        if (res) {
+          working = res.createdStory?.id
+            ? this._ensureStoryHasTextFrame(res.doc, res.createdStory.id, "first", "toc")
+            : res.doc;
+          changed = true;
+        }
+      }
+      return changed ? working : null;
+    });
+  }
+
+  /**
+   * 목차 스타일 정의를 추가하거나 수정한다 (1 Undo 스냅샷).
+   */
+  upsertTocStyle(tocStyle: TocStyleDefinition): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const existing = doc.tocStyles ?? [];
+      const idx = existing.findIndex((s) => s.id === tocStyle.id);
+      const nextStyles =
+        idx >= 0
+          ? existing.map((s, i) => (i === idx ? tocStyle : s))
+          : [...existing, tocStyle];
+      return { ...doc, tocStyles: nextStyles };
+    });
+  }
+
+  /**
+   * 목차 스타일 정의를 삭제한다 (1 Undo 스냅샷).
+   */
+  deleteTocStyle(tocStyleId: string): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const existing = doc.tocStyles;
+      if (!existing) return null;
+      const filtered = existing.filter((s) => s.id !== tocStyleId);
+      if (filtered.length === existing.length) return null;
+      const next = { ...doc };
+      if (filtered.length > 0) next.tocStyles = filtered;
+      else delete next.tocStyles;
+      return next;
+    });
+  }
+
+  /**
+   * 색인 토픽을 추가하거나 수정한다 (1 Undo 스냅샷).
+   */
+  upsertIndexTopic(topic: IndexTopicData): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const existing = doc.indexTopics ?? [];
+      const idx = existing.findIndex((t) => t.id === topic.id);
+      const nextTopics =
+        idx >= 0 ? existing.map((t, i) => (i === idx ? topic : t)) : [...existing, topic];
+      return { ...doc, indexTopics: nextTopics };
+    });
+  }
+
+  /**
+   * 현재 포커스된 텍스트 프레임 커서 위치에 색인 마커(`\uFFFC`)를 삽입한다 (1 Undo 스냅샷).
+   */
+  insertIndexMarker(params: {
+    topicId: string;
+    pageRangeType?: IndexPageRangeType;
+    pageRangeStyleName?: string;
+    pageRangeCount?: number;
+    numberStyleOverride?: string;
+    frameId?: string;
+    offset?: number;
+  }): IndexMarkerData | null {
+    const frameId = params.frameId ?? this.focusedTextFrame?.id;
+    if (!frameId) return null;
+    const offset = params.offset ?? this._focusedController?.cursorOffset ?? 0;
+    const marker: IndexMarkerData = {
+      id: `im-${genUUID()}`,
+      topicId: params.topicId,
+      pageRangeType: params.pageRangeType ?? "currentPage",
+      ...(params.pageRangeStyleName !== undefined && { pageRangeStyleName: params.pageRangeStyleName }),
+      ...(params.pageRangeCount !== undefined && { pageRangeCount: params.pageRangeCount }),
+      ...(params.numberStyleOverride !== undefined && { numberStyleOverride: params.numberStyleOverride }),
+    };
+    const committed = this._commitDocumentMutation((doc) => {
+      const withToken = this._insertInlineTokenInDocument(doc, frameId, offset, 0, INLINE_MARKER_SENTINEL, {
+        indexMarkerIds: [marker.id],
+      });
+      return {
+        ...withToken,
+        indexMarkers: [...(doc.indexMarkers ?? []), marker],
+      };
+    });
+    return committed ? marker : null;
+  }
+
+  /**
+   * 색인 마커 속성을 갱신한다 (1 Undo 스냅샷).
+   */
+  updateIndexMarker(marker: IndexMarkerData): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const existing = doc.indexMarkers;
+      if (!existing) return null;
+      const idx = existing.findIndex((m) => m.id === marker.id);
+      if (idx < 0) return null;
+      const nextMarkers = existing.map((m, i) => (i === idx ? marker : m));
+      return { ...doc, indexMarkers: nextMarkers };
+    });
+  }
+
+  /**
+   * 색인 마커를 레지스트리와 본문에서 제거한다 (1 Undo 스냅샷).
+   */
+  deleteIndexMarker(markerId: string): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const existing = doc.indexMarkers;
+      if (!existing) return null;
+      const nextMarkers = existing.filter((m) => m.id !== markerId);
+      if (nextMarkers.length === existing.length) return null;
+
+      const stripMarker = (content: string | (string | TextInlineData)[] | undefined) => {
+        if (!Array.isArray(content)) return content;
+        const out: (string | TextInlineData)[] = [];
+        for (const item of content) {
+          if (typeof item === "string" || !item.indexMarkerIds) {
+            out.push(item);
+            continue;
+          }
+          const remaining = item.indexMarkerIds.filter((id) => id !== markerId);
+          if (remaining.length > 0) {
+            out.push({ ...item, indexMarkerIds: remaining });
+          } else if (item.textAnchorId !== undefined || item.content !== INLINE_MARKER_SENTINEL) {
+            const { indexMarkerIds: _omit, ...rest } = item;
+            out.push(rest);
+          }
+        }
+        return out;
+      };
+
+      const nextStories = doc.stories?.map((s) =>
+        s.content ? { ...s, content: stripMarker(s.content)! } : s,
+      );
+      const stripFrames = (frames: FrameData[]): FrameData[] =>
+        frames.map((f) => {
+          if (Array.isArray(f.children)) return { ...f, children: stripFrames(f.children) };
+          if (f.children?.type === "text-frame" && f.children.content) {
+            return { ...f, children: { ...f.children, content: stripMarker(f.children.content)! } };
+          }
+          return f;
+        });
+      const nextPages = doc.pages?.map((p) =>
+        p.children ? { ...p, children: stripFrames(p.children) } : p,
+      );
+
+      const next: DocumentData = {
+        ...doc,
+        ...(nextStories !== undefined && { stories: nextStories }),
+        ...(nextPages !== undefined && { pages: nextPages }),
+      };
+      if (nextMarkers.length > 0) next.indexMarkers = nextMarkers;
+      else delete next.indexMarkers;
+      return next;
+    });
+  }
+
+  /**
+   * 특정 색인 토픽에 연결된 모든 색인 마커를 1 Undo 스냅샷으로 일괄 삭제한다.
+   */
+  deleteIndexMarkersForTopic(topicId: string): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const existing = doc.indexMarkers;
+      if (!existing) return null;
+      const dropIds = new Set(existing.filter((m) => m.topicId === topicId).map((m) => m.id));
+      if (dropIds.size === 0) return null;
+      const nextMarkers = existing.filter((m) => !dropIds.has(m.id));
+
+      const stripMarkers = (content: string | (string | TextInlineData)[] | undefined) => {
+        if (!Array.isArray(content)) return content;
+        const out: (string | TextInlineData)[] = [];
+        for (const item of content) {
+          if (typeof item === "string" || !item.indexMarkerIds) {
+            out.push(item);
+            continue;
+          }
+          const remaining = item.indexMarkerIds.filter((id) => !dropIds.has(id));
+          if (remaining.length > 0) {
+            out.push({ ...item, indexMarkerIds: remaining });
+          } else if (item.textAnchorId !== undefined || item.content !== INLINE_MARKER_SENTINEL) {
+            const { indexMarkerIds: _omit, ...rest } = item;
+            out.push(rest);
+          }
+        }
+        return out;
+      };
+
+      const nextStories = doc.stories?.map((s) => (s.content ? { ...s, content: stripMarkers(s.content)! } : s));
+      const stripFrames = (frames: FrameData[]): FrameData[] =>
+        frames.map((f) => {
+          if (Array.isArray(f.children)) return { ...f, children: stripFrames(f.children) };
+          if (f.children?.type === "text-frame" && f.children.content) {
+            return { ...f, children: { ...f.children, content: stripMarkers(f.children.content)! } };
+          }
+          return f;
+        });
+      const nextPages = doc.pages?.map((p) => (p.children ? { ...p, children: stripFrames(p.children) } : p));
+      const next: DocumentData = {
+        ...doc,
+        ...(nextStories !== undefined && { stories: nextStories }),
+        ...(nextPages !== undefined && { pages: nextPages }),
+      };
+      if (nextMarkers.length > 0) next.indexMarkers = nextMarkers;
+      else delete next.indexMarkers;
+      return next;
+    });
+  }
+
+  /**
+   * 색인 스토리(`role: 'index'`)를 생성하거나 제자리 갱신한다 (1 Undo 스냅샷).
+   */
+  generateIndex(options: IndexGenerateOptions, targetFrameId?: string): StoryData | null {
+    let generatedStory: StoryData | null = null;
+    const committed = this._commitDocumentMutation((doc) => {
+      const host = this._resolveLockupCommitHost();
+      const res = generateOrUpdateIndex(doc, options, targetFrameId, host?.engine ?? undefined);
+      generatedStory = res.story;
+      return res.story.id
+        ? this._ensureStoryHasTextFrame(res.doc, res.story.id, "last", "index")
+        : res.doc;
+    });
+    return committed ? generatedStory : null;
+  }
+
+  /**
+   * 현재 포커스된 텍스트 프레임 커서 위치에 각주 참조 토큰과 각주 본문을 삽입한다 (1 Undo 스냅샷).
+   */
+  insertFootnote(
+    content: string | (string | TextInlineData)[] = "",
+    target?: { frameId: string; offset: number },
+  ): NoteItemData | null {
+    const frameId = target?.frameId ?? this.focusedTextFrame?.id;
+    if (!frameId) return null;
+    const offset = target?.offset ?? this._focusedController?.cursorOffset ?? 0;
+    const item: NoteItemData = { id: `fn-${genUUID()}`, content };
+
+    const committed = this._commitDocumentMutation((doc) => {
+      const withPlaceholder = this._insertInlineTokenInDocument(doc, frameId, offset, 0, "*", {
+        footnoteId: item.id,
+      });
+      const withNote: DocumentData = {
+        ...withPlaceholder,
+        footnotes: [...(doc.footnotes ?? []), item],
+      };
+      return this._renumberAllNoteTokens(withNote);
+    });
+
+    return committed ? item : null;
+  }
+
+  /**
+   * 현재 포커스된 텍스트 프레임 커서 위치에 미주 참조 토큰과 미주 본문을 삽입한다 (1 Undo 스냅샷).
+   */
+  insertEndnote(
+    content: string | (string | TextInlineData)[] = "",
+    target?: { frameId: string; offset: number },
+  ): NoteItemData | null {
+    const frameId = target?.frameId ?? this.focusedTextFrame?.id;
+    if (!frameId) return null;
+    const offset = target?.offset ?? this._focusedController?.cursorOffset ?? 0;
+    const item: NoteItemData = { id: `en-${genUUID()}`, content };
+
+    const committed = this._commitDocumentMutation((doc) => {
+      const withPlaceholder = this._insertInlineTokenInDocument(doc, frameId, offset, 0, "*", {
+        endnoteId: item.id,
+      });
+      const withNote: DocumentData = {
+        ...withPlaceholder,
+        endnotes: [...(doc.endnotes ?? []), item],
+      };
+      const updated = this._renumberAllNoteTokens(withNote);
+      const synced = syncEndnoteStories(updated);
+      let finalDoc = synced;
+      for (const s of synced.stories ?? []) {
+        if (s.role === "endnote" && s.id) {
+          finalDoc = this._ensureStoryHasTextFrame(finalDoc, s.id, "last", "endnote");
+        }
+      }
+      return finalDoc;
+    });
+
+    return committed ? item : null;
+  }
+
+  /**
+   * 각주 본문 내용을 수정한다 (1 Undo 스냅샷).
+   */
+  updateFootnoteContent(footnoteId: string, content: string | (string | TextInlineData)[]): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const fns = doc.footnotes ?? [];
+      if (!fns.some((f) => f.id === footnoteId)) return null;
+      return {
+        ...doc,
+        footnotes: fns.map((f) => (f.id === footnoteId ? { ...f, content } : f)),
+      };
+    });
+  }
+
+  /**
+   * 색인 토픽 업서트와 색인 마커 삽입을 단일 커밋(1 Undo 스냅샷)으로 처리한다.
+   */
+  upsertIndexTopicAndInsertMarker(
+    topic: IndexTopicData,
+    markerParams: {
+      pageRangeType: IndexPageRangeType;
+      pageRangeStyleName?: string;
+      pageRangeCount?: number;
+      numberStyleOverride?: string;
+      frameId?: string;
+      offset?: number;
+    },
+  ): IndexMarkerData | null {
+    const frameId = markerParams.frameId ?? this.focusedTextFrame?.id;
+    if (!frameId) return null;
+    const offset = markerParams.offset ?? this._focusedController?.cursorOffset ?? 0;
+    const marker: IndexMarkerData = {
+      id: `im-${genUUID()}`,
+      topicId: topic.id,
+      pageRangeType: markerParams.pageRangeType,
+      ...(markerParams.pageRangeStyleName !== undefined && { pageRangeStyleName: markerParams.pageRangeStyleName }),
+      ...(markerParams.pageRangeCount !== undefined && { pageRangeCount: markerParams.pageRangeCount }),
+      ...(markerParams.numberStyleOverride !== undefined && { numberStyleOverride: markerParams.numberStyleOverride }),
+    };
+
+    const committed = this._commitDocumentMutation((doc) => {
+      const existing = doc.indexTopics ?? [];
+      const idx = existing.findIndex((t) => t.id === topic.id);
+      const nextTopics = idx >= 0
+        ? existing.map((t, i) => (i === idx ? topic : t))
+        : [...existing, topic];
+      const withToken = this._insertInlineTokenInDocument(doc, frameId, offset, 0, INLINE_MARKER_SENTINEL, {
+        indexMarkerIds: [marker.id],
+      });
+      return {
+        ...withToken,
+        indexTopics: nextTopics,
+        indexMarkers: [...(doc.indexMarkers ?? []), marker],
+      };
+    });
+    return committed ? marker : null;
+  }
+
+  private _renumberAllNoteTokens(doc: DocumentData, documentEngine?: DocumentEngine): DocumentData {
+    const host = this._resolveLockupCommitHost();
+    const numbers = computeDocumentNoteNumbers(doc, documentEngine ?? host?.engine ?? undefined);
+    const mapContent = (c: string | (string | TextInlineData)[] | undefined) => {
+      if (!Array.isArray(c)) return c;
+      let changed = false;
+      const mapped = c.map((item) => {
+        if (typeof item === "string") return item;
+        if (item.footnoteId !== undefined) {
+          const nextText = numbers.footnotes.get(item.footnoteId)?.referenceText;
+          if (nextText !== undefined && nextText !== item.content) {
+            changed = true;
+            return { ...item, content: nextText };
+          }
+        }
+        if (item.endnoteId !== undefined) {
+          const nextText = numbers.endnotes.get(item.endnoteId)?.referenceText;
+          if (nextText !== undefined && nextText !== item.content) {
+            changed = true;
+            return { ...item, content: nextText };
+          }
+        }
+        return item;
+      });
+      return changed ? mapped : c;
+    };
+
+    const nextStories = doc.stories?.map((s) => {
+      if (s.content === undefined) return s;
+      const mc = mapContent(s.content)!;
+      return mc === s.content ? s : { ...s, content: mc };
+    });
+
+    const mapFrames = (frames: FrameData[]): FrameData[] =>
+      frames.map((f) => {
+        if (Array.isArray(f.children)) return { ...f, children: mapFrames(f.children) };
+        if (f.children?.type === "text-frame" && f.children.content !== undefined) {
+          const mc = mapContent(f.children.content)!;
+          return mc === f.children.content ? f : { ...f, children: { ...f.children, content: mc } };
+        }
+        if (f.children?.type === "table" && f.children.children) {
+          return {
+            ...f,
+            children: {
+              ...f.children,
+              children: f.children.children.map((row) => ({
+                ...row,
+                ...(row.children !== undefined && {
+                  children: row.children.map((cell) => ({
+                    ...cell,
+                    ...(cell.children !== undefined && { children: mapFrames(cell.children) }),
+                  })),
+                }),
+              })),
+            },
+          };
+        }
+        return f;
+      });
+
+    const nextPages = doc.pages?.map((p) =>
+      p.children ? { ...p, children: mapFrames(p.children) } : p,
+    );
+
+    return {
+      ...doc,
+      ...(nextStories !== undefined && { stories: nextStories }),
+      ...(nextPages !== undefined && { pages: nextPages }),
+    };
+  }
+
+  /**
+   * 각주 옵션을 갱신한다 (1 Undo 스냅샷).
+   */
+  updateFootnoteOptions(patch: Partial<FootnoteOptions>): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const nextOpts: FootnoteOptions = {
+        ...(doc.footnoteOptions ?? DEFAULT_FOOTNOTE_OPTIONS),
+        ...patch,
+      };
+      if (nextOpts.prefix === "") delete nextOpts.prefix;
+      if (nextOpts.suffix === "") delete nextOpts.suffix;
+      return this._renumberAllNoteTokens({ ...doc, footnoteOptions: nextOpts });
+    });
+  }
+
+  /**
+   * 미주 옵션을 갱신하고 미주 스토리를 동기화한다 (1 Undo 스냅샷).
+   */
+  updateEndnoteOptions(patch: Partial<EndnoteOptions>): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const nextOpts: EndnoteOptions = {
+        ...(doc.endnoteOptions ?? DEFAULT_ENDNOTE_OPTIONS),
+        ...patch,
+      };
+      if (nextOpts.prefix === "") delete nextOpts.prefix;
+      if (nextOpts.suffix === "") delete nextOpts.suffix;
+      return syncEndnoteStories(this._renumberAllNoteTokens({ ...doc, endnoteOptions: nextOpts }));
+    });
+  }
+
+  /**
+   * 문서 내 모든 각주를 미주로 일괄 변환한다 (1 Undo 스냅샷).
+   */
+  convertFootnotesToEndnotes(): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const fns = doc.footnotes ?? [];
+      if (fns.length === 0) return null;
+
+      const swapContent = (c: string | (string | TextInlineData)[] | undefined) => {
+        if (!Array.isArray(c)) return c;
+        return c.map((item) => {
+          if (typeof item === "string" || item.footnoteId === undefined) return item;
+          const { footnoteId, ...rest } = item;
+          return { ...rest, endnoteId: footnoteId };
+        });
+      };
+
+      const nextStories = doc.stories?.map((s) =>
+        s.content !== undefined ? { ...s, content: swapContent(s.content)! } : s,
+      );
+      const swapFrames = (frames: FrameData[]): FrameData[] =>
+        frames.map((f) => {
+          if (Array.isArray(f.children)) return { ...f, children: swapFrames(f.children) };
+          if (f.children?.type === "text-frame" && f.children.content !== undefined) {
+            return { ...f, children: { ...f.children, content: swapContent(f.children.content)! } };
+          }
+          if (f.children?.type === "table" && f.children.children) {
+            return {
+              ...f,
+              children: {
+                ...f.children,
+                children: f.children.children.map((row) => ({
+                  ...row,
+                  ...(row.children !== undefined && {
+                    children: row.children.map((cell) => ({
+                      ...cell,
+                      ...(cell.children !== undefined && { children: swapFrames(cell.children) }),
+                    })),
+                  }),
+                })),
+              },
+            };
+          }
+          return f;
+        });
+      const nextPages = doc.pages?.map((p) =>
+        p.children ? { ...p, children: swapFrames(p.children) } : p,
+      );
+
+      const nextDoc: DocumentData = {
+        ...doc,
+        endnotes: [...(doc.endnotes ?? []), ...fns],
+        ...(nextStories !== undefined && { stories: nextStories }),
+        ...(nextPages !== undefined && { pages: nextPages }),
+      };
+      delete nextDoc.footnotes;
+      return syncEndnoteStories(this._renumberAllNoteTokens(nextDoc));
+    });
+  }
+
+  /**
+   * 문서 내 모든 미주를 각주로 일괄 변환한다 (1 Undo 스냅샷).
+   */
+  convertEndnotesToFootnotes(): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const ens = doc.endnotes ?? [];
+      if (ens.length === 0) return null;
+
+      const swapContent = (c: string | (string | TextInlineData)[] | undefined) => {
+        if (!Array.isArray(c)) return c;
+        return c.map((item) => {
+          if (typeof item === "string" || item.endnoteId === undefined) return item;
+          const { endnoteId, ...rest } = item;
+          return { ...rest, footnoteId: endnoteId };
+        });
+      };
+
+      const nextStories = doc.stories?.map((s) =>
+        s.content !== undefined ? { ...s, content: swapContent(s.content)! } : s,
+      );
+      const swapFrames = (frames: FrameData[]): FrameData[] =>
+        frames.map((f) => {
+          if (Array.isArray(f.children)) return { ...f, children: swapFrames(f.children) };
+          if (f.children?.type === "text-frame" && f.children.content !== undefined) {
+            return { ...f, children: { ...f.children, content: swapContent(f.children.content)! } };
+          }
+          if (f.children?.type === "table" && f.children.children) {
+            return {
+              ...f,
+              children: {
+                ...f.children,
+                children: f.children.children.map((row) => ({
+                  ...row,
+                  ...(row.children !== undefined && {
+                    children: row.children.map((cell) => ({
+                      ...cell,
+                      ...(cell.children !== undefined && { children: swapFrames(cell.children) }),
+                    })),
+                  }),
+                })),
+              },
+            };
+          }
+          return f;
+        });
+      const nextPages = doc.pages?.map((p) =>
+        p.children ? { ...p, children: swapFrames(p.children) } : p,
+      );
+
+      const nextDoc: DocumentData = {
+        ...doc,
+        footnotes: [...(doc.footnotes ?? []), ...ens],
+        ...(nextStories !== undefined && { stories: nextStories }),
+        ...(nextPages !== undefined && { pages: nextPages }),
+      };
+      delete nextDoc.endnotes;
+      return syncEndnoteStories(this._renumberAllNoteTokens(nextDoc));
+    });
   }
 
   /**

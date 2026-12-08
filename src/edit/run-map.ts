@@ -21,9 +21,52 @@ export type RunEntry = {
   characterStyleName?: string;
   /** 동적 변수 토큰 종류. 지정된 런은 인접 런과 절대 병합하지 않으며 원자 토큰으로 동작한다. */
   variable?: TextVariableKind;
+  /** 각주 참조 토큰 ID (`DocumentData.footnotes[].id`). omit-when-undefined */
+  footnoteId?: string;
+  /** 미주 참조 토큰 ID (`DocumentData.endnotes[].id`). omit-when-undefined */
+  endnoteId?: string;
+  /** 상호 참조 필드 ID (`DocumentData.crossReferences[].id`). omit-when-undefined */
+  crossReferenceId?: string;
+  /** 색인 마커 ID 목록 (`DocumentData.indexMarkers[].id`). omit-when-empty */
+  indexMarkerIds?: string[];
+  /** 텍스트 앵커 ID (`DocumentData.textAnchors[].id`). omit-when-undefined */
+  textAnchorId?: string;
 };
 
 export type RunMap = RunEntry[];
+
+type AtomicTokenFields = Pick<
+  RunEntry,
+  "variable" | "footnoteId" | "endnoteId" | "crossReferenceId" | "indexMarkerIds" | "textAnchorId"
+>;
+
+/**
+ * 런 또는 인라인 아이템이 인접 런과 병합할 수 없는 원자 토큰인지 판정한다.
+ */
+export function isAtomicTokenRun(entry: AtomicTokenFields | undefined): boolean {
+  if (!entry) return false;
+  return (
+    entry.variable !== undefined ||
+    entry.footnoteId !== undefined ||
+    entry.endnoteId !== undefined ||
+    entry.crossReferenceId !== undefined ||
+    (entry.indexMarkerIds !== undefined && entry.indexMarkerIds.length > 0) ||
+    entry.textAnchorId !== undefined
+  );
+}
+
+function pickAtomicTokenFields(entry: AtomicTokenFields): AtomicTokenFields {
+  return {
+    ...(entry.variable !== undefined && { variable: entry.variable }),
+    ...(entry.footnoteId !== undefined && { footnoteId: entry.footnoteId }),
+    ...(entry.endnoteId !== undefined && { endnoteId: entry.endnoteId }),
+    ...(entry.crossReferenceId !== undefined && { crossReferenceId: entry.crossReferenceId }),
+    ...(entry.indexMarkerIds !== undefined && entry.indexMarkerIds.length > 0 && {
+      indexMarkerIds: [...entry.indexMarkerIds],
+    }),
+    ...(entry.textAnchorId !== undefined && { textAnchorId: entry.textAnchorId }),
+  };
+}
 
 export function plainToInline(text: string, runMap: RunMap): (string | TextInlineData)[] {
   if (runMap.length === 0) {
@@ -41,14 +84,18 @@ export function plainToInline(text: string, runMap: RunMap): (string | TextInlin
     if (entry.end > cursor) {
       const content = text.slice(cursor, entry.end);
       if (content.length > 0) {
-        if (entry.style === undefined && entry.characterStyleName === undefined && entry.variable === undefined) {
+        if (
+          entry.style === undefined &&
+          entry.characterStyleName === undefined &&
+          !isAtomicTokenRun(entry)
+        ) {
           result.push(content);
         } else {
           result.push({
             content,
             ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
             ...(entry.style !== undefined && { textInlineStyle: entry.style }),
-            ...(entry.variable !== undefined && { variable: entry.variable }),
+            ...pickAtomicTokenFields(entry),
           });
         }
       }
@@ -73,13 +120,13 @@ export function inlineToPlain(content: string | (string | TextInlineData)[]): { 
   for (const item of content) {
     const len = itemLength(item);
     const charName = itemCharacterStyleName(item);
-    const variable = itemVariable(item);
+    const atomic = typeof item === "string" ? {} : pickAtomicTokenFields(item);
     runMap.push({
       start: text.length,
       end: text.length + len,
       style: itemStyle(item),
       ...(charName !== undefined && { characterStyleName: charName }),
-      ...(variable !== undefined && { variable }),
+      ...atomic,
     });
     text += typeof item === "string" ? item : item.content;
   }
@@ -96,13 +143,13 @@ export function runMapFromContent(content: string | (string | TextInlineData)[])
   for (const item of content) {
     const len = itemLength(item);
     const charName = itemCharacterStyleName(item);
-    const variable = itemVariable(item);
+    const atomic = typeof item === "string" ? {} : pickAtomicTokenFields(item);
     runMap.push({
       start: offset,
       end: offset + len,
       style: itemStyle(item),
       ...(charName !== undefined && { characterStyleName: charName }),
-      ...(variable !== undefined && { variable }),
+      ...atomic,
     });
     offset += len;
   }
@@ -169,7 +216,7 @@ export function applyStyleToRange(
         end: start,
         style: entry.style,
         ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
-        ...(entry.variable !== undefined && { variable: entry.variable }),
+        ...pickAtomicTokenFields(entry),
       });
     }
 
@@ -183,7 +230,7 @@ export function applyStyleToRange(
       end: segEnd,
       style: mergedStyle && Object.keys(mergedStyle).length > 0 ? mergedStyle : undefined,
       ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
-      ...(entry.variable !== undefined && { variable: entry.variable }),
+      ...pickAtomicTokenFields(entry),
     });
 
     if (entry.end > end) {
@@ -192,7 +239,7 @@ export function applyStyleToRange(
         end: entry.end,
         style: entry.style,
         ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
-        ...(entry.variable !== undefined && { variable: entry.variable }),
+        ...pickAtomicTokenFields(entry),
       });
     }
   }
@@ -231,7 +278,7 @@ export function adjustStyleInRange(
         end: start,
         style: entry.style,
         ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
-        ...(entry.variable !== undefined && { variable: entry.variable }),
+        ...pickAtomicTokenFields(entry),
       });
     }
 
@@ -248,7 +295,7 @@ export function adjustStyleInRange(
       end: segEnd,
       style: mergedStyle && Object.keys(mergedStyle).length > 0 ? mergedStyle : undefined,
       ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
-      ...(entry.variable !== undefined && { variable: entry.variable }),
+      ...pickAtomicTokenFields(entry),
     });
 
     if (entry.end > end) {
@@ -257,7 +304,7 @@ export function adjustStyleInRange(
         end: entry.end,
         style: entry.style,
         ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
-        ...(entry.variable !== undefined && { variable: entry.variable }),
+        ...pickAtomicTokenFields(entry),
       });
     }
   }
@@ -275,8 +322,8 @@ export function mergeAdjacentSameStyle(runMap: RunMap): RunMap {
     if (
       prev &&
       prev.end === entry.start &&
-      prev.variable === undefined &&
-      entry.variable === undefined &&
+      !isAtomicTokenRun(prev) &&
+      !isAtomicTokenRun(entry) &&
       inlineStyleEqual(prev.style, entry.style) &&
       prev.characterStyleName === entry.characterStyleName
     ) {
@@ -342,8 +389,8 @@ export function normalizeRunMap(
     if (
       prev &&
       prev.end === entry.start &&
-      prev.variable === undefined &&
-      entry.variable === undefined &&
+      !isAtomicTokenRun(prev) &&
+      !isAtomicTokenRun(entry) &&
       inlineStyleEqual(prev.style, style) &&
       prev.characterStyleName === entry.characterStyleName
     ) {
@@ -354,7 +401,7 @@ export function normalizeRunMap(
         end: entry.end,
         style,
         ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
-        ...(entry.variable !== undefined && { variable: entry.variable }),
+        ...pickAtomicTokenFields(entry),
       });
     }
   }
@@ -441,6 +488,8 @@ export function stripRunFields(runMap: RunMap, fields: readonly string[]): RunMa
     if (
       prev &&
       prev.end === entry.start &&
+      !isAtomicTokenRun(prev) &&
+      !isAtomicTokenRun(entry) &&
       inlineStyleEqual(prev.style, cleanedStyle) &&
       prev.characterStyleName === entry.characterStyleName
     ) {
@@ -451,6 +500,7 @@ export function stripRunFields(runMap: RunMap, fields: readonly string[]): RunMa
         end: entry.end,
         style: cleanedStyle,
         ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+        ...pickAtomicTokenFields(entry),
       });
     }
   }
@@ -500,6 +550,7 @@ export function removeStyleFieldInRange(
         end: cutStart,
         style: entry.style,
         ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+        ...pickAtomicTokenFields(entry),
       });
     }
 
@@ -514,6 +565,8 @@ export function removeStyleFieldInRange(
     if (
       prev &&
       prev.end === cutStart &&
+      !isAtomicTokenRun(prev) &&
+      !isAtomicTokenRun(entry) &&
       inlineStyleEqual(prev.style, cleanedStyle) &&
       prev.characterStyleName === entry.characterStyleName
     ) {
@@ -524,6 +577,7 @@ export function removeStyleFieldInRange(
         end: cutEnd,
         style: cleanedStyle,
         ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+        ...pickAtomicTokenFields(entry),
       });
     }
 
@@ -533,6 +587,7 @@ export function removeStyleFieldInRange(
         end: entry.end,
         style: entry.style,
         ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+        ...pickAtomicTokenFields(entry),
       });
     }
   }
@@ -543,8 +598,8 @@ export function removeStyleFieldInRange(
     if (
       prev &&
       prev.end === entry.start &&
-      prev.variable === undefined &&
-      entry.variable === undefined &&
+      !isAtomicTokenRun(prev) &&
+      !isAtomicTokenRun(entry) &&
       inlineStyleEqual(prev.style, entry.style) &&
       prev.characterStyleName === entry.characterStyleName
     ) {
@@ -668,7 +723,8 @@ function spliceTextIntoRuns(
     while ((toDelete > 0 || (insertText !== undefined && !inserted)) && index < items.length) {
       const item = items[index];
       const len = itemLength(item);
-      if (offset > 0) {
+      const isAtomic = typeof item !== "string" && isAtomicTokenRun(item);
+      if (offset > 0 && !isAtomic) {
         result.push(sliceItem(item, 0, offset));
       }
       if (!inserted && insertText !== undefined && insertText.length > 0) {
@@ -684,7 +740,7 @@ function spliceTextIntoRuns(
       const take = Math.min(toDelete, len - offset);
       toDelete -= take;
       const tailStart = offset + take;
-      if (tailStart < len) {
+      if (tailStart < len && !isAtomic) {
         result.push(sliceItem(item, tailStart, len));
       }
       offset = 0;
@@ -710,20 +766,34 @@ function spliceTextIntoRuns(
     if (index < items.length) {
       const item = items[index];
       const len = itemLength(item);
-      if (remaining > 0) result.push(sliceItem(item, 0, remaining));
-      const style = insertStyle !== undefined
-        ? insertStyle
-        : remaining > 0 ? itemStyleAtStart(item, remaining) : itemStyleAtBoundary(items, index);
-      const charName = remaining > 0
-        ? itemCharacterStyleName(item)
-        : itemCharacterStyleAtBoundary(items, index);
-      result.push({
-        content: insertText,
-        ...(charName !== undefined && { characterStyleName: charName }),
-        ...(style !== undefined && { textInlineStyle: style }),
-      });
-      if (remaining < len) result.push(sliceItem(item, remaining, len));
-      index++;
+      const isAtomic = typeof item !== "string" && isAtomicTokenRun(item);
+      if (isAtomic && remaining > 0 && remaining < len) {
+        // 원자 토큰 내부에는 분할 삽입하지 않고 토큰 뒤로 붙인다
+        result.push(item);
+        const style = insertStyle !== undefined ? insertStyle : itemStyleAtStart(item, len);
+        const charName = itemCharacterStyleName(item);
+        result.push({
+          content: insertText,
+          ...(charName !== undefined && { characterStyleName: charName }),
+          ...(style !== undefined && { textInlineStyle: style }),
+        });
+        index++;
+      } else {
+        if (remaining > 0) result.push(sliceItem(item, 0, remaining));
+        const style = insertStyle !== undefined
+          ? insertStyle
+          : remaining > 0 ? itemStyleAtStart(item, remaining) : itemStyleAtBoundary(items, index);
+        const charName = remaining > 0
+          ? itemCharacterStyleName(item)
+          : itemCharacterStyleAtBoundary(items, index);
+        result.push({
+          content: insertText,
+          ...(charName !== undefined && { characterStyleName: charName }),
+          ...(style !== undefined && { textInlineStyle: style }),
+        });
+        if (remaining < len) result.push(sliceItem(item, remaining, len));
+        index++;
+      }
     } else {
       const style = insertStyle !== undefined ? insertStyle : boundaryRunStyle(items, index - 1);
       const charName = boundaryRunCharacterStyle(items, index - 1);
@@ -755,7 +825,7 @@ function sliceItem(item: string | TextInlineData, from: number, to: number): str
     content: item.content.slice(from, to),
     ...(item.characterStyleName !== undefined && { characterStyleName: item.characterStyleName }),
     ...(item.textInlineStyle !== undefined && { textInlineStyle: item.textInlineStyle }),
-    ...(item.variable !== undefined && { variable: item.variable }),
+    ...pickAtomicTokenFields(item),
   };
 }
 
@@ -767,11 +837,6 @@ function itemStyle(item: string | TextInlineData | undefined): TextInlineStyle |
 /** 인라인 아이템의 문자 스타일 이름을 반환한다 (문자열이면 undefined). */
 function itemCharacterStyleName(item: string | TextInlineData | undefined): string | undefined {
   return typeof item === "string" || item === undefined ? undefined : item.characterStyleName;
-}
-
-/** 인라인 아이템의 변수 토큰 종류를 반환한다 (문자열이면 undefined). */
-function itemVariable(item: string | TextInlineData | undefined): TextVariableKind | undefined {
-  return typeof item === "string" || item === undefined ? undefined : item.variable;
 }
 
 /**
@@ -841,7 +906,10 @@ function mergeInlineItems(items: (string | TextInlineData)[]): (string | TextInl
     // 셸 객체는 일반 문자열로 환원한다 — 저장 데이터에 스타일 없는 객체가
     // 문자 단위로 누적되는 것을 근원에서 차단한다.
     const item: string | TextInlineData =
-      typeof raw !== "string" && raw.textInlineStyle === undefined && raw.characterStyleName === undefined && raw.variable === undefined
+      typeof raw !== "string" &&
+      raw.textInlineStyle === undefined &&
+      raw.characterStyleName === undefined &&
+      !isAtomicTokenRun(raw)
         ? raw.content
         : raw;
     const prev = result[result.length - 1];
@@ -853,11 +921,9 @@ function mergeInlineItems(items: (string | TextInlineData)[]): (string | TextInl
     const curStyle = itemStyle(item);
     const prevChar = itemCharacterStyleName(prev);
     const curChar = itemCharacterStyleName(item);
-    const prevVar = itemVariable(prev);
-    const curVar = itemVariable(item);
     if (prev !== undefined &&
-        prevVar === undefined &&
-        curVar === undefined &&
+        !(typeof prev !== "string" && isAtomicTokenRun(prev)) &&
+        !(typeof item !== "string" && isAtomicTokenRun(item)) &&
         prevChar === curChar &&
         inlineStyleEqual(prevStyle, curStyle) &&
         typeof prev !== "string" && typeof item !== "string") {
@@ -871,7 +937,7 @@ function mergeInlineItems(items: (string | TextInlineData)[]): (string | TextInl
             content: item.content,
             ...(item.characterStyleName !== undefined && { characterStyleName: item.characterStyleName }),
             ...(item.textInlineStyle !== undefined && { textInlineStyle: item.textInlineStyle }),
-            ...(item.variable !== undefined && { variable: item.variable }),
+            ...pickAtomicTokenFields(item),
           },
     );
   }
@@ -944,7 +1010,7 @@ export function applyCharacterStyleNameToRange(
         end: start,
         style: entry.style,
         ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
-        ...(entry.variable !== undefined && { variable: entry.variable }),
+        ...pickAtomicTokenFields(entry),
       });
     }
     const segStart = Math.max(entry.start, start);
@@ -954,7 +1020,7 @@ export function applyCharacterStyleNameToRange(
       end: segEnd,
       style: entry.style,
       ...(charName !== undefined && { characterStyleName: charName }),
-      ...(entry.variable !== undefined && { variable: entry.variable }),
+      ...pickAtomicTokenFields(entry),
     });
     if (entry.end > end) {
       result.push({
@@ -962,7 +1028,7 @@ export function applyCharacterStyleNameToRange(
         end: entry.end,
         style: entry.style,
         ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
-        ...(entry.variable !== undefined && { variable: entry.variable }),
+        ...pickAtomicTokenFields(entry),
       });
     }
   }
@@ -971,7 +1037,7 @@ export function applyCharacterStyleNameToRange(
 
 /**
  * 런 맵의 `[start, end)` 구간에서 인라인 스타일 오버라이드(`entry.style`)만 제거한다.
- * 런의 `characterStyleName`과 `variable` 토큰은 그대로 보존한다.
+ * 런의 `characterStyleName`과 원자 토큰 필드는 그대로 보존한다.
  *
  * @param runMap - 대상 RunMap
  * @param start - 시작 텍스트 오프셋 (inclusive)
@@ -997,7 +1063,7 @@ export function clearInlineStyleOverridesInRange(
         end: start,
         style: entry.style,
         ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
-        ...(entry.variable !== undefined && { variable: entry.variable }),
+        ...pickAtomicTokenFields(entry),
       });
     }
     const segStart = Math.max(entry.start, start);
@@ -1007,7 +1073,7 @@ export function clearInlineStyleOverridesInRange(
       end: segEnd,
       style: {},
       ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
-      ...(entry.variable !== undefined && { variable: entry.variable }),
+      ...pickAtomicTokenFields(entry),
     });
     if (entry.end > end) {
       result.push({
@@ -1015,7 +1081,7 @@ export function clearInlineStyleOverridesInRange(
         end: entry.end,
         style: entry.style,
         ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
-        ...(entry.variable !== undefined && { variable: entry.variable }),
+        ...pickAtomicTokenFields(entry),
       });
     }
   }
@@ -1164,3 +1230,144 @@ export const resolveNextParagraphStyleName = (
   const targetExists = styles.some((s) => s.type !== "character" && s.name === def.nextStyle);
   return targetExists ? def.nextStyle : undefined;
 };
+
+/**
+ * 삭제 범위 `[delStart, delEnd)`가 원자 토큰 런과 1글자라도 겹치면 해당 원자 토큰 전체를
+ * 삭제 범위에 포함시킨 뒤, 제거된 원자 토큰 목록과 갱신된 RunMap을 반환한다.
+ */
+export function spliceRunMapWithRemovedTokens(
+  runMap: RunMap,
+  delStart: number,
+  delEnd: number,
+  insertLength: number,
+  insertStyle?: TextInlineStyle,
+  insertCharacterStyleName?: string,
+): { runMap: RunMap; removedTokens: RunEntry[]; adjustedDelStart: number; adjustedDelEnd: number } {
+  let adjustedDelStart = delStart;
+  let adjustedDelEnd = delEnd;
+  const removedTokens: RunEntry[] = [];
+
+  if (delStart < delEnd) {
+    for (const entry of runMap) {
+      if (isAtomicTokenRun(entry) && entry.start < delEnd && entry.end > delStart) {
+        if (entry.start < adjustedDelStart) adjustedDelStart = entry.start;
+        if (entry.end > adjustedDelEnd) adjustedDelEnd = entry.end;
+        removedTokens.push({ ...entry, ...pickAtomicTokenFields(entry) });
+      }
+    }
+  }
+
+  const deletedLen = adjustedDelEnd - adjustedDelStart;
+  const delta = insertLength - deletedLen;
+  const result: RunMap = [];
+
+  for (const entry of runMap) {
+    if (entry.end <= adjustedDelStart) {
+      result.push({ ...entry, ...pickAtomicTokenFields(entry) });
+      continue;
+    }
+    if (entry.start >= adjustedDelEnd) {
+      result.push({
+        start: entry.start + delta,
+        end: entry.end + delta,
+        style: entry.style,
+        ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+        ...pickAtomicTokenFields(entry),
+      });
+      continue;
+    }
+    if (entry.start < adjustedDelStart) {
+      result.push({
+        start: entry.start,
+        end: adjustedDelStart,
+        style: entry.style,
+        ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+        ...pickAtomicTokenFields(entry),
+      });
+    }
+    if (entry.end > adjustedDelEnd) {
+      result.push({
+        start: adjustedDelStart + insertLength,
+        end: entry.end + delta,
+        style: entry.style,
+        ...(entry.characterStyleName !== undefined && { characterStyleName: entry.characterStyleName }),
+        ...pickAtomicTokenFields(entry),
+      });
+    }
+  }
+
+  if (insertLength > 0) {
+    result.push({
+      start: adjustedDelStart,
+      end: adjustedDelStart + insertLength,
+      style: insertStyle,
+      ...(insertCharacterStyleName !== undefined && { characterStyleName: insertCharacterStyleName }),
+    });
+    result.sort((a, b) => a.start - b.start);
+  }
+
+  return {
+    runMap: mergeAdjacentSameStyle(result),
+    removedTokens,
+    adjustedDelStart,
+    adjustedDelEnd,
+  };
+}
+
+/**
+ * `spliceRunMapWithRemovedTokens`의 삭제 전용 래퍼.
+ */
+export function deleteRangeFromRunMap(
+  runMap: RunMap,
+  delStart: number,
+  delEnd: number,
+): { runMap: RunMap; removedTokens: RunEntry[]; adjustedDelStart: number; adjustedDelEnd: number } {
+  return spliceRunMapWithRemovedTokens(runMap, delStart, delEnd, 0);
+}
+
+/**
+ * 인라인 콘텐츠의 `[insertAt, insertAt + deleteLen)` 구간을 원자 토큰 런으로 교체·삽입한다.
+ */
+export function insertAtomicTokenIntoContent(
+  content: string | (string | TextInlineData)[] | undefined,
+  insertAt: number,
+  deleteLen: number,
+  displayStr: string,
+  tokenFields: AtomicTokenFields & { characterStyleName?: string; style?: TextInlineStyle },
+): (string | TextInlineData)[] {
+  const safeContent = content ?? "";
+  const baseContent =
+    deleteLen > 0
+      ? deleteTextFromInline(safeContent, insertAt, deleteLen)
+      : safeContent;
+  const insertedContent = insertTextIntoInline(baseContent, insertAt, displayStr);
+  const { text: nextPlain, runMap: nextRuns } = inlineToPlain(insertedContent);
+
+  const tokenEnd = insertAt + displayStr.length;
+  const markedRuns: RunMap = [];
+  for (const entry of nextRuns) {
+    if (entry.end <= insertAt || entry.start >= tokenEnd) {
+      markedRuns.push(entry);
+      continue;
+    }
+    if (entry.start < insertAt) {
+      markedRuns.push({ ...entry, end: insertAt, ...pickAtomicTokenFields(entry) });
+    }
+    markedRuns.push({
+      start: Math.max(entry.start, insertAt),
+      end: Math.min(entry.end, tokenEnd),
+      style: tokenFields.style ?? entry.style,
+      ...(tokenFields.characterStyleName !== undefined
+        ? { characterStyleName: tokenFields.characterStyleName }
+        : entry.characterStyleName !== undefined
+          ? { characterStyleName: entry.characterStyleName }
+          : {}),
+      ...pickAtomicTokenFields(tokenFields),
+    });
+    if (entry.end > tokenEnd) {
+      markedRuns.push({ ...entry, start: tokenEnd, ...pickAtomicTokenFields(entry) });
+    }
+  }
+
+  return plainToInline(nextPlain, markedRuns);
+}

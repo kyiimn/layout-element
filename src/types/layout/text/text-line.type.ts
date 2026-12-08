@@ -26,6 +26,17 @@ export type TextVariableRect = {
 };
 
 /**
+ * 0폭 인라인 마커(색인 마커 `^`, 텍스트 앵커 `⚓`) 위치 rect. 파트 로컬 mm 좌표.
+ * 가이드 표시(`visibleGuide === true`) 시 캔버스/DOM 편집기가 인디케이터를 그릴 때 소비한다.
+ */
+export type TextMarkerRect = {
+  kind: 'indexMarker' | 'textAnchor';
+  x: number;
+  y: number;
+  height: number;
+};
+
+/**
  * 장식선(밑줄/취소선) 구간 rect. 파트 로컬 mm 좌표.
  *
  * `_computeDecorations()` 후처리 패스가 같은 스타일(활성 필드 + 색상)의
@@ -183,6 +194,11 @@ export type TextPartData = {
    * `_computeVariableRects()` 후처리 패스가 채운다. 변수가 없는 파트는 `undefined`.
    */
   variableRects?: TextVariableRect[];
+
+  /**
+   * 0폭 인라인 마커(색인 마커/텍스트 앵커) 위치 rect 목록.
+   */
+  markerRects?: TextMarkerRect[];
 };
 
 export type TextLineData = {

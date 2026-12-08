@@ -13,7 +13,7 @@
  * @file src/engine/paragraph-canvas.ts
  */
 
-import { RIGHT_INDENT_TAB_CHAR } from "@/constants";
+import { INLINE_MARKER_SENTINEL, RIGHT_INDENT_TAB_CHAR } from "@/constants";
 import { computeStripRange, firstNonEmpty } from "./paragraph-text-utils";
 import { lineSpaceAfterMm } from "./style-resolver";
 import type { TextInlineStyle, TextLineData, TextVariableKind } from "@/types";
@@ -57,6 +57,8 @@ export type DrawCommand =
       fontSizeMm: number;
       /** 라인 최대 폰트 크기 (mm — 하단 앵커 vertical offset 산출용) */
       lineMaxFontSizeMm: number;
+      /** 베이스라인 수직 이동 (mm, 양수 = 위첨자, 음수 = 아래첨자) */
+      baselineShiftMm?: number;
       /** 페인트 시점 해석 스타일 참조 */
       runStyle: DrawRunStyleRef;
       /** 걸침 마킹 — 페인트가 컬럼 밖 돌출 위치를 그린다 */
@@ -85,6 +87,24 @@ export type DrawCommand =
       yMm: number;
       widthMm: number;
       heightMm: number;
+    }
+  | {
+      kind: 'marker';
+      /** 마커 종류 (색인 ^ 또는 텍스트 앵커 ⚓) */
+      markerKind: 'indexMarker' | 'textAnchor';
+      xMm: number;
+      yMm: number;
+      widthMm: number;
+      heightMm: number;
+    }
+  | {
+      kind: 'footnoteRule';
+      xMm: number;
+      yMm: number;
+      widthMm: number;
+      weightMm: number;
+      style: 'solid' | 'dashed' | 'dotted';
+      colorName: string;
     };
 
 /**
@@ -97,6 +117,10 @@ export type TextFrameDrawList = {
   decos: Extract<DrawCommand, { kind: 'deco' }>[];
   /** 동적 텍스트 변수 토큰 가이드 명령 (visibleGuide=true일 때만 페인트) */
   variables?: Extract<DrawCommand, { kind: 'variable' }>[];
+  /** 색인/텍스트 앵커 마커 가이드 명령 (visibleGuide=true일 때만 페인트) */
+  markers?: Extract<DrawCommand, { kind: 'marker' }>[];
+  /** 각주 구분선 명령 */
+  footnoteRules?: Extract<DrawCommand, { kind: 'footnoteRule' }>[];
   /**
    * 라인 단위 명령 경계 (⑧ 레버 2 — drawList diff 캐시의 재사용 인덱스).
    * 재래핑(라인 파문) 프레임의 라인 중 대다수(실측 99.2%)는 내용 불변 —
@@ -291,6 +315,7 @@ export function buildTextFrameDrawList(
   const chars: TextFrameDrawList['chars'] = [];
   const decos: TextFrameDrawList['decos'] = [];
   const variables: NonNullable<TextFrameDrawList['variables']> = [];
+  const markers: NonNullable<TextFrameDrawList['markers']> = [];
   const lineSpans: NonNullable<TextFrameDrawList['lineSpans']> = [];
   const columnContents = engine.columnContents;
   const columnWidths = engine.columnWidths;
@@ -421,7 +446,7 @@ export function buildTextFrameDrawList(
         for (let j = stripStart; j < stripEnd; j++) {
           const char = content[j];
           if (!char || char.length === 0) continue;
-          if (char === RIGHT_INDENT_TAB_CHAR) continue;
+          if (char === RIGHT_INDENT_TAB_CHAR || char === INLINE_MARKER_SENTINEL) continue;
           // 공백은 드로잉 생략 — 히트테스트/커서는 엔진 getOffsetFromPoint가
           // 좌표를 소유하므로 명령 목록에 넣지 않는다 (§4.1).
           if (char === ' ') continue;
@@ -443,6 +468,7 @@ export function buildTextFrameDrawList(
             widthMm: swidth,
             fontSizeMm: inlineStyle?.fontSize ?? engine.effectiveTextStyle.fontSize!,
             lineMaxFontSizeMm: lineMaxFs,
+            ...(inlineStyle?.baselineShift !== undefined && { baselineShiftMm: inlineStyle.baselineShift }),
             runStyle: { inlineStyle, textFrame: paragraphStyleRef },
             hangs: hangs?.[j],
           });
@@ -480,6 +506,16 @@ export function buildTextFrameDrawList(
             heightMm: varRect.height,
           });
         }
+        for (const mr of part.markerRects ?? []) {
+          markers.push({
+            kind: 'marker',
+            markerKind: mr.kind,
+            xMm: colLeftMm + decoStartMm + mr.x,
+            yMm: lineTopMm + mr.y,
+            widthMm: mr.height,
+            heightMm: mr.height,
+          });
+        }
         decoStartMm += part.width;
       }
 
@@ -488,5 +524,100 @@ export function buildTextFrameDrawList(
     }
   }
 
-  return variables.length > 0 ? { chars, decos, variables, lineSpans } : { chars, decos, lineSpans };
+  // 각주 영역 (구분선 + 각주 글자 + 장식선)
+  const footnoteRules: Extract<DrawCommand, { kind: 'footnoteRule' }>[] = [];
+  const fnAreas = engine.footnoteAreaResults;
+  if (fnAreas.length > 0) {
+    const fnStyles = engine.resolveFootnoteEffectiveStyles();
+    const fnStyleRef = {
+      textStyle: fnStyles.textStyle,
+      inheritStyle: paragraphStyleRef.inheritStyle,
+    };
+    const defaultFnFs = fnStyles.textStyle.fontSize ?? Math.max(2.5, (engine.effectiveTextStyle.fontSize ?? 4) * 0.8);
+    const defaultFnLg = fnStyles.paragraphStyle.lineGap ?? engine.effectiveParagraphStyle.lineGap ?? 1.25;
+    const isSpanning = fnAreas.length === 1 && engine.columnContents.length > 1;
+    const totalFrameW = columnWidths.reduce((a, b) => a + b, 0) + gaps.reduce((a, b) => a + b, 0);
+
+    let fnColLeftMm = 0;
+    for (let c = 0; c < fnAreas.length; c++) {
+      const fnArea = fnAreas[c]!;
+      const colW = isSpanning ? totalFrameW : (columnWidths[c] ?? 0);
+      if (fnArea.blocks.length > 0) {
+        if (fnArea.rule.enabled) {
+          footnoteRules.push({
+            kind: 'footnoteRule',
+            xMm: fnColLeftMm + (fnArea.rule.leftIndentMm ?? 0),
+            yMm: fnArea.ruleY,
+            widthMm: fnArea.rule.widthMm ?? colW,
+            weightMm: fnArea.rule.weightMm,
+            style: fnArea.rule.style,
+            colorName: fnArea.rule.color,
+          });
+        }
+        for (const blk of fnArea.blocks) {
+          let fnLineTopMm = blk.yMm;
+          for (const fnLine of blk.lines) {
+            const fnLineH = fnLine.lineHeight ?? defaultFnFs * defaultFnLg;
+            const fnMaxFs = fnLine.maxFontSize ?? defaultFnFs;
+            let fnPartStartMm = 0;
+            for (let pi = 0; pi < fnLine.parts.length; pi++) {
+              const part = fnLine.parts[pi]!;
+              if (part.content.length === 0) {
+                fnPartStartMm += part.left + part.width;
+                continue;
+              }
+              fnPartStartMm += part.left;
+              const partAbsLeftMm = fnPartStartMm;
+              const { stripStart, stripEnd } = computeStripRange(part, fnLine, pi);
+              for (let j = stripStart; j < stripEnd; j++) {
+                const ch = part.content[j];
+                if (!ch || ch === '\r' || ch === RIGHT_INDENT_TAB_CHAR || ch === INLINE_MARKER_SENTINEL || ch === ' ') continue;
+                const ist = part.inlineStyles?.[j];
+                const chFs = ist?.fontSize ?? defaultFnFs;
+                const k = j - stripStart;
+                const chX = part.charOffsets !== undefined && k < part.charOffsets.length ? (part.charOffsets[k] ?? 0) : 0;
+                const { swidth } = engine.getCharWidths(ch, { fontSize: chFs, ...ist });
+                chars.push({
+                  kind: 'char',
+                  char: ch,
+                  charOffsetMm: chX,
+                  lineLeftMm: fnColLeftMm + partAbsLeftMm,
+                  lineTopMm: fnLineTopMm,
+                  widthMm: swidth,
+                  fontSizeMm: chFs,
+                  lineMaxFontSizeMm: fnMaxFs,
+                  ...(ist?.baselineShift !== undefined && { baselineShiftMm: ist.baselineShift }),
+                  runStyle: { inlineStyle: ist, textFrame: fnStyleRef },
+                  hangs: undefined,
+                });
+              }
+              for (const deco of part.decorationRects ?? []) {
+                decos.push({
+                  kind: 'deco',
+                  decoKind: deco.kind,
+                  xMm: fnColLeftMm + partAbsLeftMm + deco.x,
+                  yMm: fnLineTopMm + deco.y,
+                  widthMm: deco.width,
+                  heightMm: deco.height,
+                  colorName: firstNonEmpty(deco.colorName, ''),
+                });
+              }
+              fnPartStartMm += part.width;
+            }
+            fnLineTopMm += fnLineH;
+          }
+        }
+      }
+      fnColLeftMm += colW + (gaps[c] ?? 0);
+    }
+  }
+
+  return {
+    chars,
+    decos,
+    ...(variables.length > 0 && { variables }),
+    ...(markers.length > 0 && { markers }),
+    ...(footnoteRules.length > 0 && { footnoteRules }),
+    lineSpans,
+  };
 }

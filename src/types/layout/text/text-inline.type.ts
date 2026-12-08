@@ -33,4 +33,19 @@ export type TextInlineData = {
    * 지정 시 엔진이 페이지 문맥(`PageVariableContext`) 값으로 치환하여 조판한다.
    */
   variable?: TextVariableKind;
+
+  /** 각주 참조 토큰 ID (`DocumentData.footnotes[].id`). omit-when-undefined */
+  footnoteId?: string;
+
+  /** 미주 참조 토큰 ID (`DocumentData.endnotes[].id`). omit-when-undefined */
+  endnoteId?: string;
+
+  /** 상호 참조 필드 ID (`DocumentData.crossReferences[].id`). omit-when-undefined */
+  crossReferenceId?: string;
+
+  /** 색인 마커 ID 목록 (`DocumentData.indexMarkers[].id`). omit-when-empty */
+  indexMarkerIds?: string[];
+
+  /** 텍스트 앵커 ID (`DocumentData.textAnchors[].id`). omit-when-undefined */
+  textAnchorId?: string;
 }

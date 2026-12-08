@@ -1,3 +1,27 @@
+import {
+  measureFootnoteWithEngine,
+  solveColumnWithFootnotes,
+  solveSpanningFootnotes,
+  type BodyLineMetrics,
+  type FootnoteAreaResult,
+  type FootnoteCarryOver,
+} from "./footnote-layout";
+import type { ResolvedNoteNumber } from "./note-numbering";
+import {
+  DEFAULT_ENDNOTE_OPTIONS,
+  type EndnoteOptions,
+  type FootnoteOptions,
+  type NoteItemData,
+} from "@/types/layout/note.type";
+
+export type TextFrameFootnoteContext = {
+  footnotesById: ReadonlyMap<string, NoteItemData>;
+  noteNumbers: ReadonlyMap<string, ResolvedNoteNumber>;
+  options: FootnoteOptions;
+  endnoteOptions?: EndnoteOptions;
+  carryOverIn?: FootnoteCarryOver;
+};
+
 /**
  * Node.js 호환 문단 레이아웃/텍스트 래핑 엔진.
  *
@@ -42,6 +66,7 @@ import {
   TEXT_INLINE_STYLE_FIELDS,
   BLOCK_PARAGRAPH_STYLE_FIELDS,
   RIGHT_INDENT_TAB_CHAR,
+  INLINE_MARKER_SENTINEL,
   DEFAULT_LIST_INDENT_MM,
   DEFAULT_LIST_GAP_MM,
   DEFAULT_LIST_MARKER_ALIGN,
@@ -71,6 +96,7 @@ import {
   TextDecorationRect,
   TextVariableKind,
   TextVariableRect,
+  TextMarkerRect,
   TextWrapParts,
   TextFrameData,
   TextFrameColumnRule,
@@ -284,6 +310,8 @@ export class TextFrameEngine {
   private _rawTextContent: string | (string | TextInlineData)[] = "";
   private _variableContext: PageVariableContext | undefined = undefined;
   private _hasVariableRects: boolean = false;
+  private _footnoteContext: TextFrameFootnoteContext | undefined;
+  private _footnoteAreaResults: FootnoteAreaResult[] = [];
 
   private _textStyle: TextStyle = {};
   private _paragraphStyle: ParagraphStyle = {};
@@ -790,7 +818,7 @@ export class TextFrameEngine {
     const fontSize = inlineStyle?.fontSize ?? this.effectiveTextStyle.fontSize!;
     const minWidthMm = (inlineStyle?.spaceRatio ?? this.spaceRatio) * fontSize;
 
-    if (char === RIGHT_INDENT_TAB_CHAR) {
+    if (char === RIGHT_INDENT_TAB_CHAR || char === INLINE_MARKER_SENTINEL) {
       return 0;
     }
 
@@ -1036,7 +1064,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * @throws 없음
    */
   private _charConsumedWidthMm(char: string, inlineStyle: TextInlineStyle | undefined): number {
-    if (char === RIGHT_INDENT_TAB_CHAR) return 0;
+    if (char === RIGHT_INDENT_TAB_CHAR || char === INLINE_MARKER_SENTINEL) return 0;
     const raw = this._charWidthMm(char, inlineStyle);
     const fontSize = inlineStyle?.fontSize ?? this.effectiveTextStyle.fontSize!;
     const lsMm = (inlineStyle?.letterSpacing ?? this.effectiveTextStyle.letterSpacing!) * fontSize;
@@ -1340,7 +1368,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
             const minWidthMm = (inlineStyle?.spaceRatio ?? baseSpaceRatio) * fontSize;
             if (ch === RIGHT_INDENT_TAB_CHAR && tabIdx === -1) tabIdx = i;
             let rawWidth: number;
-            if (ch === RIGHT_INDENT_TAB_CHAR) {
+            if (ch === RIGHT_INDENT_TAB_CHAR || ch === INLINE_MARKER_SENTINEL) {
               rawWidth = 0;
             } else if (ch === " ") {
               rawWidth = minWidthMm;
@@ -1367,7 +1395,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
               }
               rawWidth = cached > minWidthMm ? cached : minWidthMm;
             }
-            const swidth = ch === RIGHT_INDENT_TAB_CHAR ? 0 : rawWidth * wr + lsMm;
+            const swidth = (ch === RIGHT_INDENT_TAB_CHAR || ch === INLINE_MARKER_SENTINEL) ? 0 : rawWidth * wr + lsMm;
             charWidths[i] = swidth;
             totalWidth += swidth;
           }
@@ -2204,9 +2232,43 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       const characterStyleName = typeof c === "string" ? undefined : c.characterStyleName;
       const rawStyle = typeof c === "string" ? undefined : c.textInlineStyle;
       const variable = typeof c === "string" ? undefined : c.variable;
+      const footnoteId = typeof c === "string" ? undefined : c.footnoteId;
+      const endnoteId = typeof c === "string" ? undefined : c.endnoteId;
+      const crossReferenceId = typeof c === "string" ? undefined : c.crossReferenceId;
+      const indexMarkerIds = typeof c === "string" ? undefined : c.indexMarkerIds;
+      const textAnchorId = typeof c === "string" ? undefined : c.textAnchorId;
+      const isAtomic =
+        variable !== undefined ||
+        footnoteId !== undefined ||
+        endnoteId !== undefined ||
+        crossReferenceId !== undefined ||
+        (indexMarkerIds !== undefined && indexMarkerIds.length > 0) ||
+        textAnchorId !== undefined;
       const content = typeof c === "string" ? c : c.content;
-      if (variable !== undefined) curRun = null;
+      if (isAtomic) curRun = null;
       let style = resolveRunCharacterStyle(characterStyleName, rawStyle, styles, blockTextPatch);
+      if (
+        (footnoteId !== undefined || endnoteId !== undefined) &&
+        this._footnoteContext !== undefined
+      ) {
+        const noteOpts =
+          endnoteId !== undefined
+            ? (this._footnoteContext.endnoteOptions ?? DEFAULT_ENDNOTE_OPTIONS)
+            : this._footnoteContext.options;
+        const refCharName = noteOpts.referenceCharacterStyleName;
+        if (refCharName && !characterStyleName) {
+          style = resolveRunCharacterStyle(refCharName, rawStyle, styles, blockTextPatch);
+        }
+        const pos = noteOpts.referencePosition;
+        if (pos === "superscript" || pos === "subscript") {
+          const baseFs = style?.fontSize ?? this.effectiveTextStyle.fontSize ?? DEFAULT_FONT_SIZE;
+          style = {
+            ...(style ?? {}),
+            fontSize: baseFs * 0.583,
+            baselineShift: pos === "superscript" ? baseFs * 0.333 : -(baseFs * 0.16),
+          };
+        }
+      }
       for (const ch of content) {
         lastCh = ch;
         if (ch === "\n") {
@@ -2219,11 +2281,20 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           continue;
         }
         const prev = curLine[curLine.length - 1];
+        const prevIsAtomic =
+          prev !== undefined &&
+          (prev.variable !== undefined ||
+            prev.footnoteId !== undefined ||
+            prev.endnoteId !== undefined ||
+            prev.crossReferenceId !== undefined ||
+            (prev.indexMarkerIds !== undefined && prev.indexMarkerIds.length > 0) ||
+            prev.textAnchorId !== undefined);
         const canMerge =
+          !isAtomic &&
+          !prevIsAtomic &&
           curRun !== null &&
           prev === curRun &&
-          inlineStyleEqual(prev.textInlineStyle, style) &&
-          ((prev.variable === undefined && variable === undefined) || prev.variable === variable);
+          inlineStyleEqual(prev.textInlineStyle, style);
         if (canMerge) {
           prev.content += ch;
         } else {
@@ -2231,11 +2302,16 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
             content: ch,
             textInlineStyle: style,
             ...(variable !== undefined && { variable }),
+            ...(footnoteId !== undefined && { footnoteId }),
+            ...(endnoteId !== undefined && { endnoteId }),
+            ...(crossReferenceId !== undefined && { crossReferenceId }),
+            ...(indexMarkerIds !== undefined && indexMarkerIds.length > 0 && { indexMarkerIds }),
+            ...(textAnchorId !== undefined && { textAnchorId }),
           };
           curLine.push(curRun);
         }
       }
-      if (variable !== undefined) curRun = null;
+      if (isAtomic) curRun = null;
     }
     if (curLine.length > 0 || lastCh === "\n") this._contents.push(curLine);
 
@@ -3133,18 +3209,22 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    */
   private _computeVariableRects(): void {
     let hasAnyVar = false;
+    let hasAnyMarker = false;
     for (let b = 0; b < this._contents.length; b++) {
       const runs = this._contents[b];
       for (let r = 0; r < runs.length; r++) {
-        if (runs[r]?.variable !== undefined) {
-          hasAnyVar = true;
-          break;
+        const run = runs[r];
+        if (!run) continue;
+        if (run.variable !== undefined) hasAnyVar = true;
+        if ((run.indexMarkerIds !== undefined && run.indexMarkerIds.length > 0) || run.textAnchorId !== undefined) {
+          hasAnyMarker = true;
         }
+        if (hasAnyVar && hasAnyMarker) break;
       }
-      if (hasAnyVar) break;
+      if (hasAnyVar && hasAnyMarker) break;
     }
 
-    if (!hasAnyVar) {
+    if (!hasAnyVar && !hasAnyMarker) {
       if (this._hasVariableRects) {
         this._clearAllVariableRects();
         this._hasVariableRects = false;
@@ -3157,7 +3237,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     let runIdx = startPos?.runIdx ?? 0;
     let charIdx = startPos?.charIdx ?? 0;
 
-    const nextVar = (): TextVariableKind | undefined => {
+    const nextToken = (): { variable?: TextVariableKind; markerKind?: "indexMarker" | "textAnchor" } => {
       while (blockIdx < this._contents.length) {
         const runs = this._contents[blockIdx];
         if (runIdx >= runs.length) {
@@ -3172,11 +3252,17 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           charIdx = 0;
           continue;
         }
-        const v = run.variable;
+        const variable = run.variable;
+        const markerKind =
+          run.indexMarkerIds !== undefined && run.indexMarkerIds.length > 0
+            ? ("indexMarker" as const)
+            : run.textAnchorId !== undefined
+              ? ("textAnchor" as const)
+              : undefined;
         charIdx++;
-        return v;
+        return { variable, markerKind };
       }
-      return undefined;
+      return {};
     };
 
     const baseFontSizeMm = this.effectiveTextStyle.fontSize!;
@@ -3192,30 +3278,40 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
         for (let pi = 0; pi < line.parts.length; pi++) {
           const part = line.parts[pi];
           if (!part || part.content.length === 0) {
-            if (part) part.variableRects = undefined;
+            if (part) {
+              part.variableRects = undefined;
+              part.markerRects = undefined;
+            }
             continue;
           }
 
           let partHasVar = false;
+          let partHasMarker = false;
           const partVars: (TextVariableKind | undefined)[] = new Array(part.content.length);
+          const partMarkers: (("indexMarker" | "textAnchor") | undefined)[] = new Array(part.content.length);
           for (let j = 0; j < part.content.length; j++) {
-            const v = nextVar();
-            partVars[j] = v;
-            if (v !== undefined) partHasVar = true;
+            const tok = nextToken();
+            partVars[j] = tok.variable;
+            partMarkers[j] = tok.markerKind;
+            if (tok.variable !== undefined) partHasVar = true;
+            if (tok.markerKind !== undefined) partHasMarker = true;
           }
 
-          if (!partHasVar) {
+          if (!partHasVar && !partHasMarker) {
             part.variableRects = undefined;
+            part.markerRects = undefined;
             continue;
           }
 
           const { stripStart, stripEnd } = this._computeStripRange(part, line, pi);
           if (stripEnd <= stripStart) {
             part.variableRects = undefined;
+            part.markerRects = undefined;
             continue;
           }
 
           const rects: TextVariableRect[] = [];
+          const markerRects: TextMarkerRect[] = [];
           let activeKind: TextVariableKind | undefined = undefined;
           let startMm = 0;
           let endMm = 0;
@@ -3238,6 +3334,18 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
           for (let i = stripStart; i < stripEnd; i++) {
             const char = part.content[i]!;
+            const mKind = partMarkers[i];
+            if (mKind !== undefined) {
+              const inlineStyle = part.inlineStyles?.[i];
+              const fs = inlineStyle?.fontSize ?? baseFontSizeMm;
+              const charStartMm = this._charOffsetMmAt(part, i - stripStart, stripStart);
+              markerRects.push({
+                kind: mKind,
+                x: charStartMm,
+                y: Math.max(0, lineMaxFs - fs),
+                height: fs,
+              });
+            }
             const v = partVars[i];
             if (v === undefined || char === RIGHT_INDENT_TAB_CHAR || char === '\t') {
               flush();
@@ -3267,6 +3375,12 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           } else {
             part.variableRects = undefined;
           }
+          if (markerRects.length > 0) {
+            part.markerRects = markerRects;
+            anyRects = true;
+          } else {
+            part.markerRects = undefined;
+          }
         }
       }
     }
@@ -3274,7 +3388,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     this._hasVariableRects = anyRects;
   }
 
-  /** 모든 파트의 `variableRects`를 `undefined`로 클리어한다. */
+  /** 모든 파트의 `variableRects`와 `markerRects`를 `undefined`로 클리어한다. */
   private _clearAllVariableRects(): void {
     for (let c = 0; c < this._columnContents.length; c++) {
       const column = this._columnContents[c];
@@ -3283,7 +3397,10 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
         if (!line) continue;
         for (let pi = 0; pi < line.parts.length; pi++) {
           const part = line.parts[pi];
-          if (part) part.variableRects = undefined;
+          if (part) {
+            part.variableRects = undefined;
+            part.markerRects = undefined;
+          }
         }
       }
     }
@@ -3522,8 +3639,12 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * @param charFontSize - char의 폰트 크기 (mm)
    * @returns 라인 top 기준 수직 offset (mm, ≥ 0)
    */
-  public _getCharVerticalOffset(lineMaxFontSize: number, charFontSize: number): number {
-    return lineMaxFontSize - charFontSize;
+  public _getCharVerticalOffset(
+    lineMaxFontSize: number,
+    charFontSize: number,
+    baselineShiftMm = 0,
+  ): number {
+    return lineMaxFontSize - charFontSize - baselineShiftMm;
   }
 
   /**
@@ -3848,7 +3969,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
             // _charWidthMm 인라인: 런당 1회 조합 키, 글자별 단일 키 조회
             let rawCharWidth: number;
-            if (char === RIGHT_INDENT_TAB_CHAR) {
+            if (char === RIGHT_INDENT_TAB_CHAR || char === INLINE_MARKER_SENTINEL) {
               rawCharWidth = 0;
             } else if (char === " ") {
               rawCharWidth = minWidthMm;
@@ -3866,7 +3987,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
               }
               rawCharWidth = cached > minWidthMm ? cached : minWidthMm;
             }
-            const charWidth = char === RIGHT_INDENT_TAB_CHAR ? 0 : rawCharWidth * inlineWr + letterSpacingMm;
+            const charWidth = (char === RIGHT_INDENT_TAB_CHAR || char === INLINE_MARKER_SENTINEL) ? 0 : rawCharWidth * inlineWr + letterSpacingMm;
 
             const targetLine = columnContent[columnContent.length - 1];
             const targetPart = targetLine.parts[currentPartIdx];
@@ -4488,11 +4609,209 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       this._measuredContentHeightCache = null;
     }
     this._layoutTextIntoColumns();
+    if (this._footnoteContext !== undefined) {
+      this._solveFootnotesForColumns();
+    } else if (this._footnoteAreaResults.length > 0) {
+      this._footnoteAreaResults = [];
+    }
     this._dirty = false;
     // 레이아웃 확정 시점의 plainText와 일치하는 상태에서 walk 캐시(consumedNewline 포함)를
     // 고정해, 이후 textContent 변경(hasPendingChanges=true) 시 stale _columnContents와
     // 새 plainText가 혼용되지 않도록 한다.
     this._cursorLineWalk();
+  }
+
+  get footnoteAreaResults(): readonly FootnoteAreaResult[] {
+    return this._footnoteAreaResults;
+  }
+
+  public setFootnoteContext(ctx: TextFrameFootnoteContext | undefined): void {
+    this._footnoteContext = ctx;
+    this._parsedContentsCache = null;
+    this._layoutCache = null;
+  }
+
+  private _solveFootnotesForColumns(): void {
+    const ctx = this._footnoteContext;
+    if (!ctx) {
+      this._footnoteAreaResults = [];
+      return;
+    }
+
+    const startPos = this._contentFrom > 0 ? this._plainOffsetToContentsPos(this._contentFrom) : null;
+    let blockIdx = startPos?.blockIdx ?? 0;
+    let runIdx = startPos?.runIdx ?? 0;
+    let charIdx = startPos?.charIdx ?? 0;
+
+    const nextFootnoteId = (): string | undefined => {
+      while (blockIdx < this._contents.length) {
+        const runs = this._contents[blockIdx];
+        if (runIdx >= runs.length) {
+          blockIdx++;
+          runIdx = 0;
+          charIdx = 0;
+          continue;
+        }
+        const run = runs[runIdx];
+        if (charIdx >= run.content.length) {
+          runIdx++;
+          charIdx = 0;
+          continue;
+        }
+        const fid = run.footnoteId;
+        charIdx++;
+        return fid;
+      }
+      return undefined;
+    };
+
+    const baseLineH = this._lineHeight;
+    const colsMetrics: BodyLineMetrics[][] = [];
+    let anyFootnote = ctx.carryOverIn !== undefined;
+
+    for (let c = 0; c < this._columnContents.length; c++) {
+      const col = this._columnContents[c] ?? [];
+      const colMetrics: BodyLineMetrics[] = [];
+      let cumY = 0;
+      for (let li = 0; li < col.length; li++) {
+        const line = col[li]!;
+        const lh = line.lineHeight ?? baseLineH;
+        const sb = line.spaceBefore ?? 0;
+        const sa = line.spaceAfter ?? 0;
+        const bottomMm = cumY + sb + lh + sa;
+        cumY = bottomMm;
+
+        const fids: string[] = [];
+        for (const part of line.parts) {
+          for (let j = 0; j < part.content.length; j++) {
+            const fid = nextFootnoteId();
+            if (fid !== undefined && !fids.includes(fid)) {
+              fids.push(fid);
+              anyFootnote = true;
+            }
+          }
+        }
+        colMetrics.push({ lineIndex: li, bottomMm, footnoteIds: fids });
+      }
+      colsMetrics.push(colMetrics);
+    }
+
+    if (!anyFootnote) {
+      this._footnoteAreaResults = [];
+      return;
+    }
+
+    const colHeightMm = Math.max(0, this._inheritStyle?.parentHeight ?? 0);
+    const frameWidthMm = this.inheritStyle.parentWidth;
+    const colWidths = this._columnWidths;
+
+    const fnStyleName = ctx.options.footnoteParagraphStyleName;
+    const namedFnStyle = fnStyleName
+      ? this._namedStyles?.find((s) => s.name === fnStyleName)
+      : undefined;
+    const fnInheritText: TextStyle = {
+      ...this.effectiveTextStyle,
+      fontSize: Math.max(2.5, (this.effectiveTextStyle.fontSize ?? DEFAULT_FONT_SIZE) * 0.8),
+      ...(namedFnStyle?.textStyle ?? {}),
+    };
+    const fnInheritPara: ParagraphStyle = {
+      ...this.effectiveParagraphStyle,
+      ...(namedFnStyle?.paragraphStyle ?? {}),
+    };
+
+    const makeMeasurer = (widthMm: number, absLeftMm: number) => (footnoteId: string, fromLineIdx?: number) => {
+      const note = ctx.footnotesById.get(footnoteId) ?? { id: footnoteId, content: "" };
+      const numText = ctx.noteNumbers.get(footnoteId)?.noteText ?? "1";
+      const baseParams = {
+        note,
+        noteNumberText: numText,
+        options: ctx.options,
+        widthMm,
+        maxHeightMm: colHeightMm,
+        ...(fromLineIdx !== undefined && { fromLineIdx }),
+        inheritTextStyle: fnInheritText,
+        inheritParagraphStyle: fnInheritPara,
+        resources: this._resources,
+        ...(this._namedStyles !== undefined && { styles: this._namedStyles }),
+        overlayEngines: this._data.overlayEngines,
+        parentFrame: this._data.parentFrame,
+        absLeftMm,
+      };
+      const first = measureFootnoteWithEngine({
+        ...baseParams,
+        absTopMm: this._data.parentAbsRect.absTop,
+      });
+      if ((this._data.overlayEngines?.length ?? 0) === 0 || first.totalHeightMm <= 0) {
+        return first;
+      }
+      const bandAbsTop = this._data.parentAbsRect.absTop + Math.max(0, colHeightMm - first.totalHeightMm);
+      return measureFootnoteWithEngine({
+        ...baseParams,
+        absTopMm: bandAbsTop,
+      });
+    };
+
+    if (ctx.options.spanFootnotesAcrossColumns && this._columnContents.length > 1) {
+      const spanned = solveSpanningFootnotes({
+        columnHeightMm: colHeightMm,
+        columnsBodyLines: colsMetrics,
+        ...(ctx.carryOverIn !== undefined && { carryOverNote: ctx.carryOverIn }),
+        options: ctx.options,
+        measureFootnote: makeMeasurer(frameWidthMm, this._data.parentAbsRect.absLeft),
+      });
+      for (let c = 0; c < this._columnContents.length; c++) {
+        const keep = spanned.bodyLineCounts[c] ?? this._columnContents[c]!.length;
+        if (keep < this._columnContents[c]!.length) {
+          this._columnContents[c] = this._columnContents[c]!.slice(0, keep);
+          this._overflow += 1;
+        }
+      }
+      this._footnoteAreaResults = [spanned.footnoteResult];
+      return;
+    }
+
+    const results: FootnoteAreaResult[] = [];
+    let carry = ctx.carryOverIn;
+    let colLeftOffset = 0;
+    for (let c = 0; c < this._columnContents.length; c++) {
+      const colW = colWidths[c] ?? frameWidthMm;
+      const res = solveColumnWithFootnotes({
+        columnHeightMm: colHeightMm,
+        bodyLines: colsMetrics[c] ?? [],
+        ...(carry !== undefined && { carryOverNote: carry }),
+        options: ctx.options,
+        measureFootnote: makeMeasurer(colW, this._data.parentAbsRect.absLeft + colLeftOffset),
+      });
+      if (res.bodyLineCount < this._columnContents[c]!.length) {
+        this._columnContents[c] = this._columnContents[c]!.slice(0, res.bodyLineCount);
+        this._overflow += 1;
+      }
+      results.push(res);
+      carry = res.carryOverOut;
+      colLeftOffset += colW + (this._gaps[c] ?? 0);
+    }
+    this._footnoteAreaResults = results;
+  }
+
+  /**
+   * 각주 영역 렌더링(DOM/Canvas/Print)용 해석된 유효 각주 텍스트·문단 스타일을 반환한다.
+   */
+  public resolveFootnoteEffectiveStyles(): { textStyle: TextStyle; paragraphStyle: ParagraphStyle } {
+    const fnStyleName = this._footnoteContext?.options.footnoteParagraphStyleName;
+    const namedFnStyle = fnStyleName
+      ? this._namedStyles?.find((s) => s.name === fnStyleName)
+      : undefined;
+    return {
+      textStyle: {
+        ...this.effectiveTextStyle,
+        fontSize: Math.max(2.5, (this.effectiveTextStyle.fontSize ?? DEFAULT_FONT_SIZE) * 0.8),
+        ...(namedFnStyle?.textStyle ?? {}),
+      },
+      paragraphStyle: {
+        ...this.effectiveParagraphStyle,
+        ...(namedFnStyle?.paragraphStyle ?? {}),
+      },
+    };
   }
 
   /**
@@ -4829,7 +5148,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       style.webkitTextStroke = `${ol * fs}mm ${outlineCssColor}`;
     }
 
-    const topMm = this._getCharVerticalOffset(lmfs, fs);
+    const topMm = this._getCharVerticalOffset(lmfs, fs, inlineStyle?.baselineShift ?? 0);
     if (topMm !== 0) {
       style.position = 'relative';
       style.top = `${topMm}mm`;
@@ -4969,7 +5288,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       style.webkitTextStroke = `${ol * fs}mm ${outlineCssColor}`;
     }
 
-    const topMm = this._getCharVerticalOffset(lmfs, fs);
+    const topMm = this._getCharVerticalOffset(lmfs, fs, inlineStyle?.baselineShift ?? 0);
     if (topMm !== 0) {
       style.top = `${topMm}mm`;
     }
@@ -4990,7 +5309,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const lsEm = inlineStyle?.letterSpacing ?? this.effectiveTextStyle.letterSpacing!;
     const spaceRatio = inlineStyle?.spaceRatio ?? this.spaceRatio;
     let rawWidth: number;
-    if (char === RIGHT_INDENT_TAB_CHAR) {
+    if (char === RIGHT_INDENT_TAB_CHAR || char === INLINE_MARKER_SENTINEL) {
       rawWidth = 0;
       return { rawWidth, swidth: 0, widthRatio: wr };
     } else if (char === " ") {

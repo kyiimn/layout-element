@@ -13,7 +13,7 @@
  * @file src/engine/paragraph-print.ts
  */
 
-import { DEFAULT_FONT_STYLE, RIGHT_INDENT_TAB_CHAR } from "@/constants";
+import { DEFAULT_FONT_STYLE, INLINE_MARKER_SENTINEL, RIGHT_INDENT_TAB_CHAR } from "@/constants";
 import type {
   TextFrameData,
   PrintPostData,
@@ -164,7 +164,7 @@ export function buildTextFramePrintPostData(
         for (let j = stripStart; j < stripEnd; j++) {
           const char = content[j];
           if (!char || char.length === 0) continue;
-          if (char === RIGHT_INDENT_TAB_CHAR) continue;
+          if (char === RIGHT_INDENT_TAB_CHAR || char === INLINE_MARKER_SENTINEL) continue;
 
           const inlineStyle = inlineStyles?.[j];
 
@@ -227,7 +227,7 @@ export function buildTextFramePrintPostData(
             char,
             rect: printCharRectOf(
               charXMm,
-              lineTopMm + engine._getCharVerticalOffset(lineMaxFs, charFontSize),
+              lineTopMm + engine._getCharVerticalOffset(lineMaxFs, charFontSize, inlineStyle?.baselineShift ?? 0),
               charWidthMm,
               charFontSize,
               engine.absTransform,
@@ -328,12 +328,122 @@ export function buildTextFramePrintPostData(
     };
   });
 
+  const footnoteRules: PrintPostColumnRule[] = [];
+  const fnAreas = engine.footnoteAreaResults;
+  if (fnAreas.length > 0) {
+    const colWidths = engine.columnWidths;
+    const gaps = engine.gaps;
+    const { textStyle: fnEffText, paragraphStyle: fnEffPara } = engine.resolveFootnoteEffectiveStyles();
+    const defaultFnFs = fnEffText.fontSize ?? Math.max(2.5, (engine.effectiveTextStyle.fontSize ?? 4) * 0.8);
+    const defaultFnLg = fnEffPara.lineGap ?? engine.effectiveParagraphStyle.lineGap ?? 1.25;
+    const defaultFnColor = firstNonEmpty(fnEffText.color, textStyle?.color, inheritStyle?.color);
+    const defaultFnCmyk = defaultFnColor !== '' ? colorRegistry.get(defaultFnColor) : { c: 0, m: 0, y: 0, k: 255 };
+    const defaultFnFamilyName = fnEffText.fontFamily ?? textStyle?.fontFamily ?? inheritStyle?.fontFamily;
+    const defaultFnFamily = defaultFnFamilyName !== undefined ? fontLoader.getFontFamily(defaultFnFamilyName) : fontLoader.getFontFamily();
+    const defaultFnWeight = fnEffText.fontWeight ?? textStyle?.fontWeight ?? inheritStyle?.fontWeight ?? 400;
+    const defaultFnStyle = fnEffText.fontStyle ?? textStyle?.fontStyle ?? inheritStyle?.fontStyle ?? DEFAULT_FONT_STYLE;
+    const isSpanning = fnAreas.length === 1 && engine.columnContents.length > 1;
+
+    let fnColLeftMm = 0;
+    for (let c = 0; c < fnAreas.length; c++) {
+      const fnArea = fnAreas[c]!;
+      const colW = isSpanning ? parentWidthMm : (colWidths[c] ?? parentWidthMm);
+      if (fnArea.blocks.length > 0) {
+        if (fnArea.rule.enabled) {
+          const ruleX = absLeftMm + fnColLeftMm + (fnArea.rule.leftIndentMm ?? 0);
+          const ruleW = fnArea.rule.widthMm ?? colW;
+          const tr = printRectOf(ruleX, absTopMm + fnArea.ruleY, ruleW, 0, engine.absTransform);
+          footnoteRules.push({
+            x: tr.x,
+            x2: tr.x + tr.width,
+            y1: tr.y,
+            y2: tr.y,
+            width: fnArea.rule.weightMm,
+            color: colorRegistry.get(fnArea.rule.color),
+            style: fnArea.rule.style,
+          });
+        }
+        for (const blk of fnArea.blocks) {
+          let fnLineTopMm = absTopMm + blk.yMm;
+          for (const fnLine of blk.lines) {
+            const fnLineH = fnLine.lineHeight ?? defaultFnFs * defaultFnLg;
+            const fnMaxFs = fnLine.maxFontSize ?? defaultFnFs;
+            let fnPartStartMm = 0;
+            for (let pi = 0; pi < fnLine.parts.length; pi++) {
+              const part = fnLine.parts[pi]!;
+              if (part.content.length === 0) {
+                fnPartStartMm += part.left + part.width;
+                continue;
+              }
+              fnPartStartMm += part.left;
+              const partAbsLeft = absLeftMm + fnColLeftMm + fnPartStartMm;
+              const charOffsets = part.charOffsets;
+              const { stripStart, stripEnd } = computeStripRange(part, fnLine, pi);
+              for (let j = stripStart; j < stripEnd; j++) {
+                const ch = part.content[j];
+                if (!ch || ch === '\r' || ch === RIGHT_INDENT_TAB_CHAR || ch === INLINE_MARKER_SENTINEL) continue;
+                const ist = part.inlineStyles?.[j];
+                const chFs = ist?.fontSize ?? defaultFnFs;
+                const k = j - stripStart;
+                const chX = partAbsLeft + (charOffsets !== undefined && k < charOffsets.length ? (charOffsets[k] ?? 0) : 0);
+                const { swidth } = engine.getCharWidths(ch, { fontSize: chFs, ...ist });
+                const chColName = firstNonEmpty(ist?.color, defaultFnColor);
+                const chCmyk = chColName !== '' ? colorRegistry.get(chColName) : defaultFnCmyk;
+                const chOlColorName = firstNonEmpty(ist?.outlineColor, chColName);
+                const chOlCmyk = chOlColorName !== '' ? colorRegistry.get(chOlColorName) : chCmyk;
+                chars.push({
+                  char: ch,
+                  rect: printCharRectOf(
+                    chX,
+                    fnLineTopMm + engine._getCharVerticalOffset(fnMaxFs, chFs, ist?.baselineShift ?? 0),
+                    swidth,
+                    chFs,
+                    engine.absTransform,
+                  ),
+                  fontFamily: ist?.fontFamily ? fontLoader.getFontFamily(ist.fontFamily) : defaultFnFamily,
+                  fontSize: chFs,
+                  fontWeight: ist?.fontWeight ?? defaultFnWeight,
+                  fontStyle: ist?.fontStyle ?? defaultFnStyle,
+                  widthRatio: ist?.widthRatio ?? engine.widthRatio,
+                  letterSpacing: ist?.letterSpacing ?? fnEffText.letterSpacing ?? engine.effectiveTextStyle.letterSpacing!,
+                  spaceRatio: ist?.spaceRatio ?? fnEffText.spaceRatio ?? engine.spaceRatio,
+                  color: chCmyk,
+                  outline: (ist?.outline ?? 0) * chFs,
+                  outlineColor: chOlCmyk,
+                });
+              }
+              for (const deco of part.decorationRects ?? []) {
+                const decoColName = firstNonEmpty(deco.colorName, defaultFnColor);
+                const decoColor = decoColName !== '' ? colorRegistry.get(decoColName) : defaultFnCmyk;
+                decorations.push({
+                  kind: deco.kind,
+                  ...printCharRectOf(
+                    partAbsLeft + deco.x,
+                    fnLineTopMm + deco.y,
+                    deco.width,
+                    deco.height,
+                    engine.absTransform,
+                  ),
+                  color: decoColor,
+                });
+              }
+              fnPartStartMm += part.width;
+            }
+            fnLineTopMm += fnLineH;
+          }
+        }
+      }
+      fnColLeftMm += colW + (gaps[c] ?? 0);
+    }
+  }
+
   return [{
     data: textFrameData,
     rect: printRectOf(absLeftMm, absTopMm, parentWidthMm, parentHeightMm, engine.absTransform),
     chars,
     decorations,
     ...(columnRules.length > 0 ? { columnRules } : {}),
+    ...(footnoteRules.length > 0 ? { footnoteRules } : {}),
     ...(rotationFieldOf(engine.absTransform) ? { rotation: rotationFieldOf(engine.absTransform) } : {}),
   }];
 }
@@ -480,13 +590,29 @@ export function sliceInlineContent(
     const sliceEnd = Math.min(text.length, end - offset);
     const slice = text.slice(sliceStart, sliceEnd);
     if (slice.length > 0) {
-      if (typeof item === 'string' || (item.textInlineStyle === undefined && item.characterStyleName === undefined)) {
+      if (
+        typeof item === 'string' ||
+        (item.textInlineStyle === undefined &&
+          item.characterStyleName === undefined &&
+          item.variable === undefined &&
+          item.footnoteId === undefined &&
+          item.endnoteId === undefined &&
+          item.crossReferenceId === undefined &&
+          item.indexMarkerIds === undefined &&
+          item.textAnchorId === undefined)
+      ) {
         result.push(slice);
       } else {
         result.push({
           content: slice,
           ...(item.characterStyleName !== undefined && { characterStyleName: item.characterStyleName }),
           ...(item.textInlineStyle !== undefined && { textInlineStyle: item.textInlineStyle }),
+          ...(item.variable !== undefined && { variable: item.variable }),
+          ...(item.footnoteId !== undefined && { footnoteId: item.footnoteId }),
+          ...(item.endnoteId !== undefined && { endnoteId: item.endnoteId }),
+          ...(item.crossReferenceId !== undefined && { crossReferenceId: item.crossReferenceId }),
+          ...(item.indexMarkerIds !== undefined && { indexMarkerIds: item.indexMarkerIds }),
+          ...(item.textAnchorId !== undefined && { textAnchorId: item.textAnchorId }),
         });
       }
     }
