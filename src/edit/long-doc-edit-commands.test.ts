@@ -18,7 +18,7 @@ import { LayoutDocumentElement } from "@/components/layout/document.element";
 import { EditManager } from "./edit-manager";
 import { ColorRegistry } from "@/resource/color-registry";
 import { evaluateCrossReference, isTocOutOfDate, normalizeDocumentData } from "@/engine";
-import type { DocumentData } from "@/types";
+import type { DocumentData, ParagraphBlockStyle } from "@/types";
 
 const ensureJsdomShims = (): void => {
   if (!globalThis.CSS) {
@@ -191,6 +191,36 @@ describe("long-doc EditManager commands — 1 commit = 1 Undo snapshot (WU-NOTE/
     expect(canonical(docEl.data)).toBe(canonical(snapshotWithFootnote));
     expect(docEl.data.footnotes?.[0]?.id).toBe(fn?.id);
     expect(readTfContent(docEl.data).some((c) => typeof c !== "string" && c.footnoteId === fn?.id)).toBe(true);
+
+    docEl.remove();
+  });
+
+  it("WU-NOTE-3b: updateFootnoteContent applies paragraphs only when changed (omit-when-unchanged)", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = makeBaseDoc();
+    docEl.layout();
+
+    const manager = new EditManager(docEl);
+    const fn = manager.insertFootnote("각주 본문", { frameId: "tf-1", offset: 5 });
+    expect(fn).not.toBeNull();
+
+    // paragraphs 미전달 — 노트 기존 paragraphs 참조 유지
+    expect(manager.updateFootnoteContent(fn!.id, "수정된 각주 본문")).toBe(true);
+    const withoutParagraphs = docEl.data.footnotes?.find((f) => f.id === fn?.id);
+    expect(withoutParagraphs?.content).toBe("수정된 각주 본문");
+    expect(withoutParagraphs?.paragraphs).toBeUndefined();
+
+    // paragraphs 전달 — 참조 반영
+    const noteParagraphs = [{ styleName: "주석" }] as ParagraphBlockStyle[];
+    expect(manager.updateFootnoteContent(fn!.id, "문단 편집 본문", noteParagraphs)).toBe(true);
+    const withParagraphs = docEl.data.footnotes?.find((f) => f.id === fn?.id);
+    expect(withParagraphs?.content).toBe("문단 편집 본문");
+    expect(withParagraphs?.paragraphs).toBe(noteParagraphs);
+
+    // 동일 참조 재전달 — paragraphs 미반영
+    expect(manager.updateFootnoteContent(fn!.id, "다시 수정", noteParagraphs)).toBe(true);
+    expect(docEl.data.footnotes?.find((f) => f.id === fn?.id)?.paragraphs).toBe(noteParagraphs);
 
     docEl.remove();
   });

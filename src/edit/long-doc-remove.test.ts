@@ -4,7 +4,7 @@ import "@/components";
 import { LayoutDocumentElement } from "@/components/layout/document.element";
 import { EditManager } from "./edit-manager";
 import { ColorRegistry } from "@/resource/color-registry";
-import type { DocumentData, TextInlineData } from "@/types";
+import type { DocumentData, ParagraphBlockStyle, TextInlineData } from "@/types";
 
 const ensureJsdomShims = (): void => {
   if (!globalThis.CSS) {
@@ -280,6 +280,8 @@ describe("EditManager long-doc remove commands (token + registry in one commit)"
 
     const data = docEl.data;
     expect(data.endnotes?.[0]?.content).toBe("미주수정");
+    // paragraphs 미전달 — 노트 paragraphs 미반영(omit-when-unchanged)
+    expect(data.endnotes?.[0]?.paragraphs).toBeUndefined();
     const endnoteStory = data.stories?.find((s) => s.role === "endnote");
     const endnotePlain =
       typeof endnoteStory?.content === "string"
@@ -292,6 +294,17 @@ describe("EditManager long-doc remove commands (token + registry in one commit)"
     const tokensAfter = tokens(readTfContent(data), (item) => item.endnoteId);
     expect(tokensAfter[0]?.endnoteId).toBe(note.id);
     expect(tokensAfter[0]?.content).toBe("1");
+
+    // paragraphs 전달 — 참조 반영
+    const noteParagraphs = [{ styleName: "주석" }] as ParagraphBlockStyle[];
+    expect(manager.updateEndnoteContent(note.id, "미주문단수정", noteParagraphs)).toBe(true);
+    expect(docEl.data.endnotes?.[0]?.content).toBe("미주문단수정");
+    expect(docEl.data.endnotes?.[0]?.paragraphs).toBe(noteParagraphs);
+
+    // 동일 참조 재전달 — paragraphs 미반영
+    expect(manager.updateEndnoteContent(note.id, "미주다시수정", noteParagraphs)).toBe(true);
+    expect(docEl.data.endnotes?.[0]?.paragraphs).toBe(noteParagraphs);
+
     docEl.remove();
   });
 });

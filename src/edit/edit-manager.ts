@@ -35,6 +35,7 @@ import { ImageEditController } from "./image-edit-controller";
 import { DEFAULT_SHORTCUT_METRIC_STEPS, INLINE_MARKER_SENTINEL, PARAGRAPH_STYLE_FIELDS, TEXT_INLINE_STYLE_FIELDS, type ShortcutMetricSteps } from "@/constants";
 import { normalizeParagraphBlocks, shouldClearParagraphFieldOverride } from "@/engine/style-resolver";
 import { insertAtomicTokenIntoContent, resolveRunBaseStyleForOffset, resolveNextParagraphStyleName } from "./run-map";
+import { spliceNoteContent } from "./note-content-splice";
 import { getMountedPages } from "./snap-context";
 
 const DEFAULT_TABLE_CONT_PAGE_WIDTH_MM = 210;
@@ -120,7 +121,8 @@ export type EditManagerEventType =
   | 'alignChange'
   | 'alignKeyObjectChange'
   | 'layoutPreview'
-  | 'documentMutation';
+  | 'documentMutation'
+  | 'noteFocusChange';
 
 /**
  * 드래그·리사이즈 중 실시간 기하 프리뷰 상세 (`layoutPreview` 이벤트).
@@ -249,7 +251,18 @@ export interface EditManagerEvent {
   alignKeyObjectId?: string | null;
   /** 드래그·리사이즈 중 실시간 기하 프리뷰 (`layoutPreview` 이벤트에서만, null이면 프리뷰 종료) */
   layoutPreviewDetail?: LayoutPreviewDetail | null;
+  /** 각주 본문 편집 포커스 변경 (`noteFocusChange` 이벤트에서만, null이면 블러) */
+  noteFocusDetail?: { footnoteId: string | null };
 }
+
+/**
+ * 각주 본문 인컨텍스트 편집 포커스 상태 (`noteFocusDetail`, `focusedNote`).
+ */
+export type FocusedNoteState = {
+  footnoteId: string;
+  /** note 본문 오프셋(논리 단일 축 — 표시 컨텐츠 오프셋은 prefix 산술로 환산) */
+  noteOffset: number;
+};
 
 /**
  * 이미지 이동/크기 조절 이벤트 상세 정보.
@@ -325,6 +338,7 @@ export class EditManager {
   private _pageEl: EditManagerHost & HTMLElement;
   private _controllers: Set<TextEditController> = new Set();
   private _focusedController: TextEditController | null = null;
+  private _focusedNote: FocusedNoteState | null = null;
   private _lastFocusedFrame: LayoutFrameElement | null = null;
   private _listeners: Map<EditManagerEventType, Set<EditManagerEventListener>> = new Map();
   private _dispatching = false;
@@ -772,6 +786,7 @@ export class EditManager {
     this._blurFocusedTextFrame();
     this._focusedController = null;
     this._lastFocusedFrame = null;
+    this._focusedNote = null;
 
     this._isLayoutDragging = false;
     this._isLayoutResizing = false;
@@ -947,6 +962,7 @@ export class EditManager {
    */
   _requestFocus(controller: TextEditController): void {
     if (this._focusedController === controller) return;
+    if (this._focusedNote !== null) this.blurNote();
 
     const previousController = this._focusedController;
     const previousTextFrame = previousController?.['_textFrame'] as LayoutTextFrameElement | undefined;
@@ -3537,6 +3553,7 @@ export class EditManager {
     this._textEditMode = value;
     if (!value) {
       this._blurFocusedTextFrame();
+      this.blurNote();
       this._applyEditableTextToAllTextFrames();
     } else {
       // 대입 이후에 축소한다 — 이전 순서는 내부 focusTextFrame()이 모드 false를
@@ -7241,16 +7258,113 @@ export class EditManager {
 
   /**
    * 각주 본문 내용을 수정한다 (1 Undo 스냅샷).
+   * `paragraphs`가 전달되고 현재 노트의 `paragraphs`와 참조가 다를 때만 함께 반영한다
+   * (전달 없으면 기존 참조 유지 — omit-when-unchanged).
    */
-  updateFootnoteContent(footnoteId: string, content: string | (string | TextInlineData)[]): boolean {
+  updateFootnoteContent(
+    footnoteId: string,
+    content: string | (string | TextInlineData)[],
+    paragraphs?: ParagraphBlockStyle[],
+  ): boolean {
     return this._commitDocumentMutation((doc) => {
       const fns = doc.footnotes ?? [];
-      if (!fns.some((f) => f.id === footnoteId)) return null;
+      const target = fns.find((f) => f.id === footnoteId);
+      if (!target) return null;
+      const paragraphsChanged = paragraphs !== undefined && target.paragraphs !== paragraphs;
       return {
         ...doc,
-        footnotes: fns.map((f) => (f.id === footnoteId ? { ...f, content } : f)),
+        footnotes: fns.map((f) =>
+          f.id === footnoteId
+            ? { ...f, content, ...(paragraphsChanged && { paragraphs }) }
+            : f,
+        ),
       };
     });
+  }
+
+  /**
+   * 각주 본문 인컨텍스트 편집 포커스를 부여한다 (본문 텍스트 편집과 상호 배타).
+   */
+  focusNote(footnoteId: string, noteOffset: number): void {
+    if (this._focusedController !== null) this.blurTextFrame();
+    const next: FocusedNoteState = { footnoteId, noteOffset: Math.max(0, noteOffset) };
+    const prev = this._focusedNote;
+    this._focusedNote = next;
+    if (prev?.footnoteId !== next.footnoteId || prev?.noteOffset !== next.noteOffset) {
+      this._dispatchNoteFocus(footnoteId);
+    }
+  }
+
+  /** 각주 본문 편집 세션의 커서만 갱신한다 (이벤트 발행 없이). */
+  moveNoteCaret(noteOffset: number): void {
+    if (this._focusedNote === null) return;
+    this._focusedNote = {
+      footnoteId: this._focusedNote.footnoteId,
+      noteOffset: Math.max(0, noteOffset),
+    };
+  }
+
+  /** 각주 본문 편집 포커스를 해제한다. */
+  blurNote(): void {
+    if (this._focusedNote === null) return;
+    this._focusedNote = null;
+    this._dispatchNoteFocus(null);
+  }
+
+  /** 현재 각주 본문 편집 포커스 상태. 편집 중이 아니면 `null`. */
+  get focusedNote(): FocusedNoteState | null {
+    return this._focusedNote;
+  }
+
+  /** 각주 레지스트리에서 노트를 읽어 반환한다 (불변 스냅샷 — 런 보존 참조의 원본). */
+  readFootnote(footnoteId: string): NoteItemData | undefined {
+    const host = this._resolveLockupCommitHost();
+    if (host === null) return undefined;
+    const doc = this._readFullDocument(host);
+    if (doc === null) return undefined;
+    return (doc.footnotes ?? []).find((f) => f.id === footnoteId);
+  }
+
+  /**
+   * 각주 본문 인컨텍스트 편집 커밋 단일 경로 — `spliceNoteContent` + `updateFootnoteContent`.
+   * 무변경(`null` 스플라이스)은 커밋 없이 커서만 반영한다.
+   */
+  setNoteBodyText(bodyText: string, caretNoteOffset: number): boolean {
+    const focused = this._focusedNote;
+    if (focused === null) return false;
+    const note = this.readFootnote(focused.footnoteId);
+    if (note === undefined) return false;
+    this._focusedNote = {
+      footnoteId: focused.footnoteId,
+      noteOffset: Math.max(0, caretNoteOffset),
+    };
+    const spliced = spliceNoteContent(note, bodyText);
+    if (spliced === null) return false;
+    return this.updateFootnoteContent(focused.footnoteId, spliced.content, spliced.paragraphs);
+  }
+
+  private _dispatchNoteFocus(footnoteId: string | null): void {
+    if (this._dispatching) return;
+    const listeners = this._listeners.get('noteFocusChange');
+    if (!listeners || listeners.size === 0) return;
+    const event: EditManagerEvent = {
+      type: 'noteFocusChange',
+      textFrame: null as unknown as LayoutTextFrameElement,
+      controller: null,
+      noteFocusDetail: { footnoteId },
+    };
+    this._dispatching = true;
+    try {
+      for (const listener of listeners) {
+        try {
+          listener(event);
+        } catch (e) {
+          console.error(e);
+        }
+      }
+    } finally {
+      this._dispatching = false;
+    }
   }
 
   /**
@@ -7388,14 +7502,24 @@ export class EditManager {
 
   /**
    * 미주 본문 내용을 수정하고 미주 스토리를 동기화한다 (1 Undo 스냅샷).
+   * `paragraphs`가 전달되고 현재 노트의 `paragraphs`와 참조가 다를 때만 함께 반영한다
+   * (전달 없으면 기존 참조 유지 — omit-when-unchanged, 각주용과 동일 계약).
    */
-  updateEndnoteContent(endnoteId: string, content: string | (string | TextInlineData)[]): boolean {
+  updateEndnoteContent(
+    endnoteId: string,
+    content: string | (string | TextInlineData)[],
+    paragraphs?: ParagraphBlockStyle[],
+  ): boolean {
     return this._commitDocumentMutation((doc) => {
       const ens = doc.endnotes ?? [];
-      if (!ens.some((e) => e.id === endnoteId)) return null;
+      const target = ens.find((e) => e.id === endnoteId);
+      if (!target) return null;
+      const paragraphsChanged = paragraphs !== undefined && target.paragraphs !== paragraphs;
       const next = {
         ...doc,
-        endnotes: ens.map((e) => (e.id === endnoteId ? { ...e, content } : e)),
+        endnotes: ens.map((e) =>
+          e.id === endnoteId ? { ...e, content, ...(paragraphsChanged && { paragraphs }) } : e,
+        ),
       };
       const body: (string | TextInlineData)[] =
         typeof content === "string" ? (content.length > 0 ? [content] : []) : content;
