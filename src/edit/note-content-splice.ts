@@ -1,4 +1,4 @@
-import type { ParagraphBlockStyle, TextInlineData } from "@/types";
+import type { ParagraphBlockStyle, TextInlineData, TextInlineStyle } from "@/types";
 import {
   deleteTextFromInline,
   inlineToPlain,
@@ -15,9 +15,15 @@ export type NoteContentSpliceResult = {
   paragraphs?: ParagraphBlockStyle[];
 };
 
+export type NoteContentSpliceOptions = {
+  /** 삽입 텍스트에 적용할 런 스타일 — 노트 pending style 타이핑 커밋이 전달한다 (생략 시 직전 런 스타일 이어받기) */
+  insertStyle?: TextInlineStyle;
+};
+
 export const spliceNoteContent = (
   note: { content: string | (string | TextInlineData)[]; paragraphs?: ParagraphBlockStyle[] },
   nextText: string,
+  options?: NoteContentSpliceOptions,
 ): NoteContentSpliceResult | null => {
   const base = Array.isArray(note.content) ? note.content : [note.content];
   const { text: prevPlain } = inlineToPlain(base);
@@ -42,7 +48,7 @@ export const spliceNoteContent = (
     delLen > 0 ? deleteTextFromInline(base, delStart, delLen) : base;
   const nextContent =
     insertText.length > 0
-      ? insertTextIntoInline(afterDelete, delStart, insertText)
+      ? insertTextIntoInline(afterDelete, delStart, insertText, options?.insertStyle)
       : afterDelete;
 
   const paragraphsChanged =
