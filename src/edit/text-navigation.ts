@@ -5,8 +5,13 @@
  * Up/Down/Home/End)를 본문 그대로 이동한 파일이다. 컨트롤러 상태
  * (`_cursorModel`/`_mapper`/`_textFrame`/`_manager` 접근과 이동 후 갱신
  * 메서드)는 `NavContext` 인터페이스로 주입하며, bias 시맨틱(e13532a)·
- * phantom end placement·클램프/overflow 경계(`maxVisibleCursorOffset`)·
- * 키 시퀀스→caret px 좌표 계약은 1바이트도 변경하지 않는다.
+ * phantom end placement·클램프/overflow 경계(`maxVisibleCursorOffset`) 계약은
+ * 추출 시점과 동일하게 유지한다. 추출 후 계약 변경 이력:
+ * - ArrowLeft 라인 시작 주차 — ArrowRight의 atLastChar 주차와 대칭으로,
+ *   라인 시작(bias 'start')에서 Left가 이전 라인 끝(`getEndKeyOffset` 착지
+ *   offset)으로 주차하고 다음 Left에서 교차한다. 제자리 'end' 오염 금지
+ *   계약은 유지 — offset 0·스레드 프레임 첫 라인은 'start' 제자리
+ *   (verify-caret-parking [26]/[26b]).
  *
  * 컨트롤러는 dispatch(`_onKeydown`의 switch 라우팅)를 유지하고 각 케이스
  * 본문을 이 모듈의 함수에 위임한다 — 호출부 시그니처 불변.
@@ -58,14 +63,14 @@ export interface NavContext {
   computeVerticalOffset(direction: -1 | 1): number | null;
   /** 스레드 프레임 수직 경계 (ArrowDown — 다음 프레임 시작). */
   threadBoundaryDown(): number | null;
-  /** 스레드 프레임 수직 경계 (ArrowUp — 현재 프레임 시작). */
+  /** 스레드 프레임 수직 경계 (ArrowUp — 현재 프레임 시작). ArrowLeft 라인 시작 주차의 프레임 첫 라인 판정도 소유한다. */
   threadBoundaryUp(): number | null;
   /** 현재 프레임이 스레드 프레임인지 (수직 경계 이관 대상 판정). */
   readonly isThreadtextFrame: boolean;
   /** Ctrl+Home/End의 논리 라인 시작/끝 (전체 문서 라인 기준). */
   findLineStart(content: string, offset: number): number;
   findLineEnd(content: string, offset: number): number;
-  /** Shift+Home/End와 Home/End의 논리 라인 경계. */
+  /** Shift+Home/End와 Home/End의 논리 라인 경계 (ArrowLeft 라인 시작 주차의 이전 라인 End 착지 offset 산출에도 소비). */
   getLogicalLineStart(offset: number): number;
   getEndKeyOffset(offset: number): number;
   /** 이동 후 textarea 선택 동기화. */
@@ -85,9 +90,20 @@ export interface NavContext {
 /**
  * ArrowLeft 커서 이동 분기 — `_onKeydown`의 `case "ArrowLeft"` 본문.
  *
- * bias 기반 순수 머신: {X, 'end'}(라인 시작 주차=이전 라인 끝)에서 Left →
- * 이전 라인 마지막 문자 {X-1, 'start'}; {X, 'start'}에서 Left → {X-1, 'start'}
- * (X-1이 라인 끝 문자면 {X, 'end'} 주차).
+ * bias 기반 순수 머신 (ArrowRight와 대칭 — 라인 내 이동/경계 주차/교차가
+ * 양방향 순환한다):
+ * - {X, 'start'}에서 Left → {X-1, 'start'} (라인 내 이동).
+ * - {X, 'start'}에서 Left && X가 라인 시작 → 이전 라인 끝 주차
+ *   {P, 'end'} (P = 이전 라인의 End 착지 offset — 소프트 래핑은 경계,
+ *   \n 블록은 \n 위치. ArrowRight의 atLastChar 주차와 대칭).
+ * - 주차 {P, 'end'}에서 Left → 이전 라인 마지막 문자 {P-1, 'start'}.
+ *
+ * 주차 착지는 End 키가 만드는 상태와 동일하다 (offset도 `getEndKeyOffset`
+ * 단일 소스) — 렌더링(phantom end placement)·수직 이동(fromEndParked)·
+ * End 가드(제자리)·Home bias 'end' 분기가 기존 계약을 그대로 소비한다.
+ * 제자리 이동(offset 0, 스레드 프레임 첫 라인)은 'start'를 유지한다 —
+ * 제자리에 'end'를 얹으면 End 가드·수직 bias-carry가 오염된다
+ * (verify-caret-parking [26]/[26b]).
  *
  * @param ctx - 컨트롤러 상태·동작 주입 경계
  * @throws 없음
@@ -95,24 +111,36 @@ export interface NavContext {
 export function navigateArrowLeft(ctx: NavContext): void {
   const { hasShortcut, isShift, offset } = ctx;
   let targetLeft: number;
+  // 이전 라인 끝 주차 목표 — ArrowRight의 lineEndParkingConverted 대칭
+  // (함수 내 지역 판정 — 네비게이션 간 상태 플래그 아님). null이 아니면
+  // 스냅 통과 후 착지가 이 값과 같을 때 bias 'end'로 주차한다.
+  let parkTargetLeft: number | null = null;
   if (hasShortcut) {
     targetLeft = findWordStart(ctx.content, offset);
   } else if (isShift) {
     targetLeft = offset > 0 ? offset - 1 : offset;
   } else {
-    // bias 기반 순수 머신 (라인 시작 주차 → 이전 라인 끝 → 전진의 3단계를
-    // bias가 위치 값으로 소유한다 — 히스토리 플래그 없음):
-    // - {X, 'end'} (라인 시작 주차=이전 라인 끝)에서 Left → 이전 라인 마지막 문자 {X-1, 'start'}
-    //   (X가 라인 경계 = 이전 라인 끝+1이므로 X-1은 이전 라인의 마지막 가시 문자).
-    // - {X, 'start'}에서 Left → {X-1, 'start'}. 단, X-1이 라인 끝 문자면
-    //   그 문자의 우측이 라인 끝이므로 {X, 'end'}로 주차한다 (ArrowRight의
-    //   atLastChar와 대칭 — 라인 내 이동과 경계 주차가 양방향 순환).
     const lineBounds = ctx.mapper.findVisualLineBounds(offset);
     const atLineStart = lineBounds && offset === lineBounds.start;
     if (ctx.cursor.bias === 'end' && atLineStart) {
       targetLeft = offset > 0 ? offset - 1 : offset;
-    } else if (atLineStart) {
-      targetLeft = offset;
+    } else if (atLineStart && offset > 0) {
+      // 라인 시작 → 이전 라인 끝 주차 (첫 번째 누름). 주차 offset은 이전
+      // 라인의 End 착지 — 소프트 래핑(경계 = 현재 라인 논리 시작)·\n 블록
+      // (\n 위치)·trailing space 정규화를 getEndKeyOffset 단일 소스가 소유한다.
+      // 스레드 프레임 첫 라인(논리 시작 === 프레임 시작)은 coverage 내에 이전
+      // 라인이 없다 — 제자리를 유지하고 transferCursorAcrossThreadBoundary
+      // 이관이 소유한다. offset 0은 여기서 걸러진다 (제자리 'end' 오염 금지).
+      const lineStart = ctx.getLogicalLineStart(offset);
+      const frameFirstLineStart = ctx.isThreadtextFrame
+        ? (ctx.threadBoundaryUp() ?? 0)
+        : 0;
+      if (lineStart > frameFirstLineStart) {
+        parkTargetLeft = ctx.getEndKeyOffset(lineStart - 1);
+        targetLeft = parkTargetLeft;
+      } else {
+        targetLeft = offset;
+      }
     } else {
       targetLeft = offset > 0 ? offset - 1 : offset;
     }
@@ -131,13 +159,19 @@ export function navigateArrowLeft(ctx: NavContext): void {
     ctx.extendSelection(targetLeft);
   } else {
     ctx.releasePendingOnCursorMove();
-    // ArrowLeft bias: 라인 시작에서 제자리 이동이면 이전 라인 끝 주차('end'),
-    // 실제 이동이면 다음 글자 왼쪽('start').
     ctx.cursor.offset = targetLeft;
-    // ArrowLeft 착지는 항상 'start'다. 제자리 이동(offset 0 또는 bias 'start'의
-    // 라인 시작)까지 'end'로 만들면 End 가드가 제자리 no-op이 되고 수직 이동
-    // bias-carry까지 오염된다 (제자리에서 'end'가 유효한 경우는 없다).
-    ctx.cursor.bias = 'start';
+    // ArrowLeft 착지 bias: 이전 라인 끝 주차만 'end', 그 외 'start'. 주차
+    // 타당성은 구성이 보장한다 — parkTargetLeft는 getEndKeyOffset(이전 라인
+    // End 착지) 단일 소스라 End 키가 만드는 주차 상태와 동일하고, trailing
+    // space·선행 공백 정규화도 그 소스가 소유한다 (가시 끝과 비교하는 재판정은
+    // trailing space의 lastVisible 제외에서 오탐한다). 스냅(변수 토큰)이 목표를
+    // 옮겼으면(착지 !== 주차 목표) 'start'로 내려간다 — ArrowRight의 착지
+    // 재판정과 대칭. 제자리 이동(offset 0·프레임 첫 라인)은 주차가 아니므로
+    // 'start' 유지 — 제자리 'end'는 End 가드가 제자리 no-op이 되고 수직 이동
+    // bias-carry까지 오염된다 (verify-caret-parking [26]/[26b]).
+    ctx.cursor.bias = parkTargetLeft !== null && targetLeft === parkTargetLeft
+      ? 'end'
+      : 'start';
     ctx.cursor.selection = null;
     // 스레드 경계: 커서가 이 프레임 coverage를 벗어났으면 소유 프레임으로 이관.
     if (ctx.transferCursorAcrossThreadBoundary('left')) {

@@ -279,3 +279,229 @@ describe('Phase 3: Master Edit Interactions & Variable Context', () => {
     expect(tfEngine.drawList.variables).toBeUndefined();
   });
 });
+
+describe('ArrowLeft 라인 시작 주차 (ArrowRight atLastChar 주차와 대칭)', () => {
+  /** 가짜 엔진 라인 레인지 — startOffset(논리 시작)와 firstVisible/lastVisible(가시 범위). */
+  interface FakeLine { startOffset: number; firstVisible: number | null; lastVisible: number | null; }
+
+  /**
+   * navigateArrowLeft 단위 테스트 하네스 — 엔진 라인 소속 규칙
+   * (sourceOffset >= startOffset인 마지막 라인 소속, 빈 라인은 bounds null)과
+   * `_getLineEndSourceOffset`의 경계 규칙(\n 블록은 nextStart-1, 소프트 래핑은
+   * nextStart)을 미러한다. 실제 컨트롤러는 keydown마다 새 NavContext를
+   * 만들므로 press()도 매번 새 ctx를 만든다 (커서는 공유 참조).
+   *
+   * @param opts - 픽스처 (content·라인 레인지·커서·스레드 프레임 contentFrom·이관 결과)
+   * @returns press(Left 1회)·이관 호출 기록·커서 참조
+   */
+  const makeHarness = (opts: {
+    content: string;
+    lines: FakeLine[];
+    cursor: { offset: number; bias: 'start' | 'end'; selection: unknown };
+    threadContentFrom?: number;
+    transferResult?: boolean;
+  }) => {
+    const transfers: Array<'left' | 'right' | null> = [];
+    const lineIndexOf = (off: number): number => {
+      for (let i = opts.lines.length - 1; i >= 0; i--) {
+        if (off >= opts.lines[i].startOffset) return i;
+      }
+      return -1;
+    };
+    const lineEndOf = (idx: number): number => {
+      const next = opts.lines[idx + 1];
+      if (!next) return opts.content.length;
+      const nextStart = next.startOffset;
+      return opts.content[nextStart - 1] === '\n' ? nextStart - 1 : nextStart;
+    };
+    const from = opts.threadContentFrom;
+    const buildCtx = (): NavContext => ({
+      content: opts.content,
+      offset: opts.cursor.offset,
+      hasShortcut: false,
+      isShift: false,
+      cursor: opts.cursor,
+      mapper: {
+        findVisualLineBounds: (sourceOffset: number) => {
+          const idx = lineIndexOf(sourceOffset);
+          const line = idx >= 0 ? opts.lines[idx] : null;
+          if (!line || line.firstVisible === null || line.lastVisible === null) return null;
+          return { start: line.firstVisible, end: line.lastVisible + 1 };
+        },
+      } as unknown as TextEditCoordinateMapper,
+      isThreadtextFrame: from !== undefined,
+      cursorMaxOffset: () => null,
+      extendSelection: () => {},
+      releasePendingOnCursorMove: () => false,
+      transferCursorAcrossThreadBoundary: (dir) => {
+        transfers.push(dir);
+        return opts.transferResult ?? false;
+      },
+      extendSelectionAcrossThreadBoundary: () => false,
+      computeVerticalOffset: () => null,
+      threadBoundaryDown: () => null,
+      threadBoundaryUp: () => (from !== undefined && from > 0 ? from : null),
+      findLineStart: (content, offset) => content.lastIndexOf('\n', offset - 1) + 1,
+      findLineEnd: (content, offset) => {
+        const nl = content.indexOf('\n', offset);
+        return nl === -1 ? content.length : nl;
+      },
+      getLogicalLineStart: (off) => {
+        const idx = lineIndexOf(off);
+        return idx >= 0 ? opts.lines[idx].startOffset : off;
+      },
+      getEndKeyOffset: (off) => {
+        const idx = lineIndexOf(off);
+        return idx >= 0 ? lineEndOf(idx) : off;
+      },
+      syncTextareaSelection: () => {},
+      updateCursorPosition: () => {},
+      updateSelection: () => {},
+      emitStyleChange: () => {},
+      notifyCursorMove: () => {},
+    });
+    return {
+      cursor: opts.cursor,
+      transfers,
+      press: () => navigateArrowLeft(buildCtx()),
+    };
+  };
+
+  it('소프트 래핑 라인 시작에서 Left — 이전 라인 끝(경계)으로 주차 후 마지막 글자로 교차', () => {
+    // "abcdefghij": line0 = a..g(0~6), line1 = h..j(7~9) — 경계 7 공유
+    const h = makeHarness({
+      content: 'abcdefghij',
+      lines: [
+        { startOffset: 0, firstVisible: 0, lastVisible: 6 },
+        { startOffset: 7, firstVisible: 7, lastVisible: 9 },
+      ],
+      cursor: { offset: 7, bias: 'start', selection: null },
+    });
+
+    h.press();
+    expect(h.cursor.offset).toBe(7); // 주차 — 경계 offset 유지, bias 전환
+    expect(h.cursor.bias).toBe('end');
+
+    h.press();
+    expect(h.cursor.offset).toBe(6); // 교차 — 이전 라인 마지막 글자 'g'
+    expect(h.cursor.bias).toBe('start');
+  });
+
+  it('\\n 블록 라인 시작에서 Left — \\n 위치로 주차 후 이전 라인 마지막 글자로 교차', () => {
+    // "ABCDEFG\nXYZ": line0 = A..G(0~6)+\n(7), line1 = X..Z(8~10)
+    const h = makeHarness({
+      content: 'ABCDEFG\nXYZ',
+      lines: [
+        { startOffset: 0, firstVisible: 0, lastVisible: 6 },
+        { startOffset: 8, firstVisible: 8, lastVisible: 10 },
+      ],
+      cursor: { offset: 8, bias: 'start', selection: null },
+    });
+
+    h.press();
+    expect(h.cursor.offset).toBe(7); // 주차 — 이전 라인 End 착지(\n 위치)
+    expect(h.cursor.bias).toBe('end');
+
+    h.press();
+    expect(h.cursor.offset).toBe(6); // 교차 — 'G'
+    expect(h.cursor.bias).toBe('start');
+  });
+
+  it('offset 0에서 Left — 제자리, bias start 유지 (제자리 end 오염 금지)', () => {
+    const h = makeHarness({
+      content: 'abc',
+      lines: [{ startOffset: 0, firstVisible: 0, lastVisible: 2 }],
+      cursor: { offset: 0, bias: 'start', selection: null },
+    });
+
+    h.press();
+    expect(h.cursor.offset).toBe(0);
+    expect(h.cursor.bias).toBe('start');
+  });
+
+  it('스레드 프레임 첫 라인 시작에서 Left — 주차하지 않고 이관에 위임', () => {
+    // 프레임 coverage [5, 20) — 첫 라인 시작 5는 이전 라인이 없다
+    const h = makeHarness({
+      content: '0123456789abcdefghij',
+      lines: [{ startOffset: 5, firstVisible: 5, lastVisible: 12 }],
+      cursor: { offset: 5, bias: 'start', selection: null },
+      threadContentFrom: 5,
+      transferResult: true,
+    });
+
+    h.press();
+    expect(h.cursor.offset).toBe(5);
+    expect(h.cursor.bias).toBe('start');
+    expect(h.transfers).toEqual(['left']);
+  });
+
+  it('스레드 프레임 내부 라인 시작에서 Left — 프레임 안 이전 라인 끝으로 주차', () => {
+    // 프레임 coverage [5, 20): f-line0 = 5~12, f-line1 = 13~19
+    const h = makeHarness({
+      content: '0123456789abcdefghij',
+      lines: [
+        { startOffset: 5, firstVisible: 5, lastVisible: 12 },
+        { startOffset: 13, firstVisible: 13, lastVisible: 19 },
+      ],
+      cursor: { offset: 13, bias: 'start', selection: null },
+      threadContentFrom: 5,
+    });
+
+    h.press();
+    expect(h.cursor.offset).toBe(13); // 주차 — 경계 offset 유지
+    expect(h.cursor.bias).toBe('end');
+    expect(h.transfers).toEqual(['left']); // 이관 시도했으나 coverage 내부 → false
+
+    h.press();
+    expect(h.cursor.offset).toBe(12); // 교차 — f-line0 마지막 글자
+    expect(h.cursor.bias).toBe('start');
+  });
+
+  it('소프트 래핑 trailing space 라인에서 Left — 주차(경계 = End 착지 ≠ 가시 끝) 후 교차', () => {
+    // "XXXX YYYY": line0 = X×4(0~3) + trailing space(4, 가시 범위에서 제외 —
+    // visible end 4), line1 = Y×4(5~8), 경계 = 5. 주차 목표는 End 착지(5)라
+    // 가시 끝(4)과 다르다 — 가시 끝과 비교하는 재판정은 이 케이스에서 'start'로
+    // 강등되어 제자리 무한 no-op가 재현된다 (사용자 보고 결함).
+    const h = makeHarness({
+      content: 'XXXX YYYY',
+      lines: [
+        { startOffset: 0, firstVisible: 0, lastVisible: 3 },
+        { startOffset: 5, firstVisible: 5, lastVisible: 8 },
+      ],
+      cursor: { offset: 5, bias: 'start', selection: null },
+    });
+
+    h.press();
+    expect(h.cursor.offset).toBe(5); // 주차 — End 착지(경계), bias 'end'
+    expect(h.cursor.bias).toBe('end');
+
+    h.press();
+    expect(h.cursor.offset).toBe(4); // 교차 1 — trailing space 위치 (Right의 space 정차와 대칭)
+    expect(h.cursor.bias).toBe('start');
+
+    h.press();
+    expect(h.cursor.offset).toBe(3); // 교차 2 — 마지막 가시 글자 'X'
+    expect(h.cursor.bias).toBe('start');
+  });
+
+  it('\\n 블록 trailing space("ABC \\nXYZ") 라인에서 Left — \\n 위치로 주차', () => {
+    // endOfBlock 라인은 trailing space를 가시 범위에 유지하므로(lastVisible 3)
+    // 가시 끝(4) === \\n 위치 === End 착지 — 주차·교차 모두 정상.
+    const h = makeHarness({
+      content: 'ABC \nXYZ',
+      lines: [
+        { startOffset: 0, firstVisible: 0, lastVisible: 3 },
+        { startOffset: 5, firstVisible: 5, lastVisible: 7 },
+      ],
+      cursor: { offset: 5, bias: 'start', selection: null },
+    });
+
+    h.press();
+    expect(h.cursor.offset).toBe(4); // 주차 — \n 위치(End 착지)
+    expect(h.cursor.bias).toBe('end');
+
+    h.press();
+    expect(h.cursor.offset).toBe(3); // 교차 — trailing space
+    expect(h.cursor.bias).toBe('start');
+  });
+});
