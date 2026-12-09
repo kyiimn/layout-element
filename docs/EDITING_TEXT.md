@@ -1002,7 +1002,7 @@ flowchart TD
 
 | 키 | 보조키 | 동작 |
 |---|--------|------|
-| `ArrowLeft` | 없음 | 커서를 왼쪽으로 한 문자 이동. 시각적 라인 시작에 도달하면 2단계로 멈추고(sticking→crossed), 세 번째 누름에서 이전 라인 끝으로 이동 |
+| `ArrowLeft` | 없음 | 커서를 왼쪽으로 한 문자 이동. 시각적 라인 시작에서는 이전 라인 끝(End 착지 offset)으로 주차(bias 'end')하고, 다음 누름에서 이전 라인 마지막 글자로 교차한다 (ArrowRight의 라인 끝 2단계와 대칭). offset 0·스레드 프레임 첫 라인 시작에서는 제자리('start' 유지 — 이전 프레임 이관은 스레드 경계가 소유) |
 | `ArrowLeft` | `Shift` | 선택 영역을 왼쪽으로 한 문자 확장 |
 | `ArrowLeft` | `Ctrl`/`Cmd` | 이전 단어의 시작으로 이동 |
 | `ArrowLeft` | `Shift`+`Ctrl`/`Cmd` | 선택 영역을 이전 단어의 시작까지 확장 |
@@ -1267,16 +1267,17 @@ pending 스타일은 인라인 런으로 삽입되므로 `TextInlineStyle`의 14
         - **그 외**: `offset + 1`로 일반 이동, 착지가 라인 끝 경계면 `bias = 'end'`, 아니면 `'start'`.
      4. `findVisualLineBounds`가 `null`이면 `offset + 1`로 폴백.
 
-  - **ArrowLeft**:
-    1. `Ctrl`/`Cmd` + ArrowLeft: `_findWordStart()` 호출 (주차 없음).
-    2. `Shift` + ArrowLeft: `offset - 1`로 선택 확장 (bias-blind).
-    3. 보조키 없음:
-       - `findVisualLineBounds(offset)`로 현재 문자 기준 라인 경계 계산.
-       - `atLineStart = offset === lineBounds.start`
-       - **`bias === 'end'` + `atLineStart`**: `offset - 1`로 이동 (이전 라인 마지막 문자) — 라인 시작 주차에서의 두 번째 누름.
-       - **`atLineStart`** (bias 'start'에서 라인 시작에 도달): `offset` 유지, `bias = 'end'` 주차. 커서는 이전 라인 마지막 문자의 오른쪽에 그려짐 (첫 번째 누름).
-       - **그 외**: `offset - 1`로 일반 이동, `bias = 'start'` 유지.
-    3. `findVisualLineBounds`가 `null`이면 `offset - 1`로 폴백.
+   - **ArrowLeft**:
+     1. `Ctrl`/`Cmd` + ArrowLeft: `_findWordStart()` 호출 (주차 없음).
+     2. `Shift` + ArrowLeft: `offset - 1`로 선택 확장 (bias-blind).
+     3. 보조키 없음:
+        - `findVisualLineBounds(offset)`로 현재 문자 기준 라인 경계 계산.
+        - `atLineStart = offset === lineBounds.start`
+        - **`bias === 'end'` + `atLineStart`**: `offset - 1`로 이동 (이전 라인 마지막 문자) — 라인 시작 주차에서의 두 번째 누름.
+        - **`atLineStart` + `offset > 0`** (bias 'start'에서 라인 시작에 도달): 이전 라인 끝 주차 — 첫 번째 누름. 주차 offset은 이전 라인의 End 착지(`getEndKeyOffset(getLogicalLineStart(offset) - 1)`)다: 소프트 래핑은 현재 라인 논리 시작(경계, offset 유지), `\n` 블록은 `\n` 위치(offset − 1). 착지는 End 키가 만드는 상태와 동일하므로 렌더링·수직 이동(`fromEndParked`)·End 가드가 기존 계약을 그대로 소비하고, 커서는 이전 라인 마지막 가시 문자의 오른쪽(phantom end placement)에 그려진다. trailing space로 끝나는 소프트 래핑 라인에서 주차 offset(경계)는 가시 끝(`lastVisible + 1`)과 달라도 정상이다 — 공백은 `_cursorLineWalk`의 가시 범위에서 제외되지만 `getEndKeyOffset`의 정규화(trailing space placement)가 경계를 착지로 산출하므로, 주차 타당성은 가시 끝과의 기하 비교가 아니라 `getEndKeyOffset` 구성이 보장한다. 스냅(변수 토큰)이 주차 목표를 옮기면(착지 ≠ 주차 목표) `bias = 'start'`로 내려간다 (ArrowRight의 착지 재판정과 대칭).
+        - **제자리 유지 (주차하지 않음)**: offset 0과 스레드 프레임 첫 라인 시작(논리 시작 === `contentFrom`) — `bias = 'start'` 제자리. 스레드 프레임 첫 라인은 `transferCursorAcrossThreadBoundary('left')` 이관이 소유한다 (제자리에 'end'를 얹으면 End 가드·수직 bias-carry가 오염된다 — verify-caret-parking [26]/[26b]).
+        - **그 외**: `offset - 1`로 일반 이동, `bias = 'start'` 유지.
+     3. `findVisualLineBounds`가 `null`이면 `offset - 1`로 폴백.
 
   - **bias 상태에 따른 커서 시각적 위치** (`_updateCursorPosition()`에서 처리):
     - `bias === 'end'`: preferLineEnd 기본 조회(phantom end placement) 유지 — 라인 끝 문자의 오른쪽에 그려짐.
