@@ -416,7 +416,7 @@ The engine layer is designed for future **canvas rendering** — it must remain 
 - **opentype.js char width**: `_charWidthMm()` uses `glyph.advanceWidth / unitsPerEm * fontSize`. `minWidthMm = spaceRatio * fontSize` floor (per-run `spaceRatio` override honored, textFrame effective fallback). **cmap 미등록 한글 음절 폴백**: `_charWidthMmFromFont`는 `charToGlyphIndex()`가 0(`.notdef`)을 반환하는 한글 완성형 음절(U+AC00~U+D7A3)의 폭을 기준 글자 `가`의 advanceWidth로 대체한다 (완성형 위주 폰트의 미등록 음절 `.notdef` 반각 폭으로 인한 글자 겹침 방지. `가` 글리프가 없으면 기존 `minWidthMm` 폴백 유지). 검증: `scripts/verify-hangul-glyph-fallback.mjs`. `genCharStyle()` sets `width`/`maxWidth` in mm (per-run `letterSpacing`/`widthRatio`/`spaceRatio`/`fontSize` overrides honored), inner span uses `scale: ${widthRatio * 0.88} 1` for 장평 (per-run `widthRatio` via `genCharInnerStyle(inlineStyle)`).
 - **Infinite loop guard**: `_layoutTextIntoColumns()` force-places characters wider than any part width into the first part.
 - **`getFontFamily()` is dynamic**: Returns matching `FontFace.family` from registered fonts, not hardcoded.
-- **No tests exist**: No test infrastructure. Verify with `npm run build` and `npm run dev`.
+- **Tests**: vitest (`pnpm vitest run`) — colocated `*.test.ts(x)` suites cover engine/controller logic (Node/jsdom). Verify with `pnpm tsc --noEmit` + `pnpm vitest run`; browser-only behavior additionally via the `scripts/verify-*.mjs` harness.
 - **`noUnusedLocals`/`noUnusedParameters`**: Enabled in tsconfig — dead imports/params cause build errors.
 - **TypeScript 7 RC**: `noEmit: true` — `tsc` is type-check only, Vite handles compilation.
 - **Key-based span rendering**: `renderText()` uses `data-source-offset` as diff key. `data-offset` (rendered position) coexists for `EditCoordinateMapper`.
