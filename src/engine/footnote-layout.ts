@@ -692,6 +692,16 @@ export type FootnoteGlyph = {
 export type FootnoteGlyphBlock = {
   footnoteId: string;
   isContinuation: boolean;
+  /**
+   * 이 블록 최초 문자의 표시 컨텐츠 절대 오프셋.
+   *
+   * 첫 블록은 0(prefix 시작), 이월(carryOver) 블록은 앞 블록들의 표시 컨텐츠
+   * 문자 수 합이다. glyph `sourceOffset`(블록 로컬)과 합산하면 **엔진 체인**
+   * 표시 오프셋이 된다 — 타 프레임 체인 정렬은 편집 계층 체인 베이스 소관이다.
+   */
+  sourceOffsetBase: number;
+  /** 이 블록이 소유한 표시 컨텐츠 문자 수 (raw 파트 합산 — 스트립·0폭 슬롯 포함). 편집 계층 커버리지가 소비. */
+  chars: number;
   /** 블록 표면 상단/높이(mm) — 원본 `LaidOutFootnoteBlock`에서 전달 (textarea 배치 등 편집 계층 소비용). */
   yMm: number;
   heightMm: number;
@@ -734,6 +744,9 @@ export const buildFootnoteGlyphAreas = (engine: TextFrameEngine): FootnoteGlyphA
     ? (colWidths[0] ?? 0)
     : colWidths.reduce((a, b) => a + b, 0) + gaps.reduce((a, b) => a + b, 0);
 
+  // 노트별 이월 체인 base — 같은 노트의 블록 나열 순서(컬럼·프레임 경계 포함) = 표시 컨텐츠 순서.
+  // 컬럼 루프 밖에 두어 프레임 내 이월 체인(base 누적)이 컬럼 경계를 넘어 유지된다.
+  const blockBase = new Map<string, number>();
   for (let c = 0; c < fnAreas.length; c++) {
     const fnArea = fnAreas[c];
     const colW = isSpanning ? totalFrameW : (colWidths[c] ?? 0);
@@ -755,6 +768,7 @@ export const buildFootnoteGlyphAreas = (engine: TextFrameEngine): FootnoteGlyphA
     for (const blk of fnArea.blocks) {
       const glyphs: FootnoteGlyph[] = [];
       const decos: FootnoteGlyphRect[] = [];
+      // 블록 로컬 누적 — 절대 정렬은 이 블록의 첫 문자 절대 오프셋(sourceOffsetBase)으로 한다
       let displayAcc = 0;
       for (const fnLine of blk.lines) {
         const fnMaxFs = fnLine.maxFontSize ?? defaultFnFs;
@@ -802,14 +816,19 @@ export const buildFootnoteGlyphAreas = (engine: TextFrameEngine): FootnoteGlyphA
           fnPartStartMm += part.width;
         }
       }
+      // 이월 체인 — displayAcc(raw 파트 합산 — 스트립·0폭 문자 슬롯 포함)가 이 블록이
+      // 소유한 표시 컨텐츠 문자 수다. chars는 블록 데이터에 실려 편집 계층 커버리지가 재합산하지 않는다.
       blocks.push({
         footnoteId: blk.footnoteId,
         isContinuation: blk.isContinuation,
+        sourceOffsetBase: blockBase.get(blk.footnoteId) ?? 0,
+        chars: displayAcc,
         yMm: blk.yMm,
         heightMm: blk.heightMm,
         glyphs,
         decos,
       });
+      blockBase.set(blk.footnoteId, (blockBase.get(blk.footnoteId) ?? 0) + displayAcc);
     }
     areas.push({ isSpanning, colLeftMm, colWidthMm: colW, rule: ruleBlock, blocks });
     colLeftMm += colW + (gaps[c] ?? 0);
@@ -849,7 +868,7 @@ export type FootnoteCaretRect = {
   heightMm: number;
 };
 
-/** 특정 각주의 glyph을 표시 컨텐츠 오프셋 순으로 나열한다 (블록/컬럼 경계 무관). */
+/** 이월 체인을 **엔진 로컬** 표시 오프셋으로 정렬한 glyph 나열 — `sourceOffset = sourceOffsetBase(프레임 내 체인) + 블록 로컬`. */
 export const enumerateFootnoteGlyphs = (
   engine: TextFrameEngine,
   footnoteId: string,
@@ -858,7 +877,53 @@ export const enumerateFootnoteGlyphs = (
   for (const area of buildFootnoteGlyphAreas(engine)) {
     for (const blk of area.blocks) {
       if (blk.footnoteId !== footnoteId) continue;
-      for (const g of blk.glyphs) out.push(g);
+      for (const g of blk.glyphs) {
+        out.push({ ...g, sourceOffset: blk.sourceOffsetBase + g.sourceOffset });
+      }
+    }
+  }
+  return out;
+};
+
+/**
+ * 노트 블록의 엔진 체인 요약 — 이월 체인 편집 계층(커버리지·재호스트·히트 환산)의
+ * 단일 소스. 문자 수는 블록 데이터(`FootnoteGlyphBlock.chars` — buildFootnoteGlyphAreas
+ * 파트 합산), rect/기하는 glyph 블록에서 온다. 블록 순서 = 표시 컨텐츠 순서.
+ */
+export type FootnoteBlockInfo = {
+  /** 엔진 체인 로컬 표시 시작 오프셋 (buildFootnoteGlyphAreas sourceOffsetBase) */
+  localDisplayStart: number;
+  /** 표시 컨텐츠 문자 수 (raw 파트 합산) */
+  chars: number;
+  yMm: number;
+  heightMm: number;
+  /** 블록 glyph의 x 범위 (프레임 로컬 mm) */
+  minXmm: number;
+  maxXmm: number;
+};
+
+export const enumerateFootnoteBlocks = (
+  engine: TextFrameEngine,
+  footnoteId: string,
+): FootnoteBlockInfo[] => {
+  const out: FootnoteBlockInfo[] = [];
+  for (const area of buildFootnoteGlyphAreas(engine)) {
+    for (const blk of area.blocks) {
+      if (blk.footnoteId !== footnoteId) continue;
+      let minX = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      for (const g of blk.glyphs) {
+        minX = Math.min(minX, g.xMm);
+        maxX = Math.max(maxX, g.xMm + g.widthMm);
+      }
+      out.push({
+        localDisplayStart: blk.sourceOffsetBase,
+        chars: blk.chars,
+        yMm: blk.yMm,
+        heightMm: blk.heightMm,
+        minXmm: minX === Number.POSITIVE_INFINITY ? 0 : minX,
+        maxXmm: maxX === Number.NEGATIVE_INFINITY ? 0 : maxX,
+      });
     }
   }
   return out;
@@ -867,8 +932,10 @@ export const enumerateFootnoteGlyphs = (
 /**
  * 클릭 지점(mmX, mmY — 프레임 로컬)이 닿는 각주 블록과 문자 경계를 매핑한다.
  *
- * 라인 밴드(glyph y ~ y + lineMaxFontSize)에 닿는 glyph 중 문자 중점이 가장 가까운
- * 것을 찾고, 중점 좌/우로 커서를 문자 앞/뒤로 배치한다. 밴드가 닿지 않으면 수직
+ * displayOffset은 **엔진 체인(프레임 내 이월 포함) 로컬 표시 오프셋**이다 —
+ * 체인의 다른 프레임 누적 정렬은 편집 계층 체인 베이스 소관이다. 라인 밴드
+ * (glyph y ~ y + lineMaxFontSize)에 닿는 glyph 중 문자 중점이 가장 가까운 것을
+ * 찾고, 중점 좌/우로 커서를 문자 앞/뒤로 배치한다. 밴드가 닿지 않으면 수직
  * 최근접 glyph로 폴백한다. glyph이 없으면 undefined.
  */
 export const getFootnoteBlockHitFromPoint = (
@@ -900,9 +967,12 @@ export const getFootnoteBlockHitFromPoint = (
   if (bestGlyph === undefined || bestBlock === undefined) return undefined;
   return {
     footnoteId: bestBlock.footnoteId,
-    displayOffset: mmX < bestGlyph.xMm + bestGlyph.widthMm / 2
-      ? bestGlyph.sourceOffset
-      : bestGlyph.sourceOffset + 1,
+    // 엔진 체인 로컬 표시 오프셋 — 프레임 내 이월 base 합산 (타 프레임 정렬은 편집 계층 체인 베이스)
+    displayOffset: bestBlock.sourceOffsetBase + (
+      mmX < bestGlyph.xMm + bestGlyph.widthMm / 2
+        ? bestGlyph.sourceOffset
+        : bestGlyph.sourceOffset + 1
+    ),
     isContinuation: bestBlock.isContinuation,
   };
 };
@@ -927,27 +997,4 @@ export const getFootnoteCaretRect = (
   const last = glyphs[glyphs.length - 1];
   if (last === undefined) return undefined;
   return { xMm: last.xMm + last.widthMm, yMm: last.yMm, heightMm: last.lineMaxFontSizeMm };
-};
-
-/**
- * 각주 블록이 차지하는 표면 rect(프레임 로컬 mm)를 반환한다 — 편집 계층
- * textarea 배치 소비용. 컬럼 왼쪽 오프셋·폭은 glyph 산출의 `colLeftMm`/`colWidthMm`
- * 단일 소스를 소비한다(spanning 각주의 전체 프레임 폭 포함).
- */
-export const getFootnoteBlockRect = (
-  engine: TextFrameEngine,
-  footnoteId: string,
-): { leftMm: number; topMm: number; widthMm: number; heightMm: number } | undefined => {
-  for (const area of buildFootnoteGlyphAreas(engine)) {
-    for (const blk of area.blocks) {
-      if (blk.footnoteId !== footnoteId) continue;
-      return {
-        leftMm: area.colLeftMm,
-        topMm: blk.yMm,
-        widthMm: area.colWidthMm,
-        heightMm: Math.max(1, blk.heightMm),
-      };
-    }
-  }
-  return undefined;
 };

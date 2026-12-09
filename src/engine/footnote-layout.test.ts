@@ -15,7 +15,6 @@ import {
   footnoteNoteOffsetToDisplayOffset,
   footnotePrefixLength,
   getFootnoteBlockHitFromPoint,
-  getFootnoteBlockRect,
   getFootnoteCaretRect,
   measureFootnoteWithEngine,
   solveColumnWithFootnotes,
@@ -623,32 +622,5 @@ describe("footnote glyph strip/skip & split-block contracts (WU-A/B)", () => {
     expect(b.columns).toBe(a.columns);
     expect(a.print.includes("sourceOffset")).toBe(false);
     expect(a.columns.includes("sourceOffset")).toBe(false);
-  });
-
-  it("returns the spanning-aware surface rect consumed by the note textarea (WU-B 단일 소스)", () => {
-    // 2컬럼 프레임(spanFootnotesAcrossColumns 기본 ON) — 블록 rect 폭은 전체 프레임 폭
-    const spanning = buildEngine(["짧은 각주"], { columns: 2, frameHeightMm: 40 });
-    const spanningAreas = buildFootnoteGlyphAreas(spanning);
-    expect(spanningAreas[0]?.isSpanning).toBe(true);
-    const spanningGlyphs = enumerateFootnoteGlyphs(spanning, "fn-1");
-    const lastX =
-      spanningGlyphs[spanningGlyphs.length - 1]!.xMm + spanningGlyphs[spanningGlyphs.length - 1]!.widthMm;
-    const spanningFrameW =
-      spanning.columnWidths.reduce((a, b) => a + b, 0) + spanning.gaps.reduce((a, b) => a + b, 0);
-    const spanningRect = getFootnoteBlockRect(spanning, "fn-1");
-    expect(spanningRect).toBeDefined();
-    expect(spanningRect!.leftMm).toBe(spanningAreas[0]!.colLeftMm);
-    expect(spanningRect!.widthMm).toBe(spanningFrameW);
-    expect(lastX).toBeLessThanOrEqual(spanningRect!.leftMm + spanningRect!.widthMm);
-
-    // 단일 컬럼 — rect가 glyph 산출과 동일 단일 소스에서 나온다
-    const single = buildEngine(["짧은 각주"]);
-    const singleAreas = buildFootnoteGlyphAreas(single);
-    const singleRect = getFootnoteBlockRect(single, "fn-1");
-    expect(singleRect).toBeDefined();
-    expect(singleRect!.leftMm).toBe(singleAreas[0]!.colLeftMm);
-    expect(singleRect!.widthMm).toBe(single.columnWidths[0] ?? 0);
-    expect(singleRect!.heightMm).toBeGreaterThanOrEqual(1);
-    expect(getFootnoteBlockRect(single, "fn-missing")).toBeUndefined();
   });
 });
