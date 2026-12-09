@@ -62,12 +62,13 @@ export class LayoutCursorElement extends HTMLElement {
     if (!sheet || sheet.cssRules.length < 1) return;
 
     const rule = sheet.cssRules[0] as CSSStyleRule;
+    // 정수 픽셀 스냅 + 2px 폭 — 소수 좌표·서브픽셀 폭은 이동 시 잔상을 남긴다.
     Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(rule.style, {
       position: 'absolute',
       pointerEvents: 'none',
-      top: `${this._top}px`,
-      left: `${this._left}px`,
-      width: '1px',
+      top: `${Math.round(this._top)}px`,
+      left: `${Math.round(this._left)}px`,
+      width: '2px',
       height: `${this._height}px`,
     });
     rule.style.setProperty('background-color', 'currentColor');
