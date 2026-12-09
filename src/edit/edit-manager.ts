@@ -7,7 +7,8 @@ import { LayoutTableElement } from "@/components/layout/table.element";
 import type { EditManagerHost } from "./edit-manager-host";
 import type { TextEditController, CurrentStyle } from "./text-edit-controller";
 import type { TextInlineStyle, TextStyle, ParagraphStyle, NamedStyleDefinition } from "@/types/style";
-import { clearInlineStyleOverridesInRange, inlineToPlain, plainToInline, normalizeRunMap, resolvePatchAgainstInherit, stripRunFields, type NumericInlineMetricField, type RunMap } from "./run-map";
+import { clearInlineStyleOverridesInRange, inlineToPlain, plainToInline, normalizeRunMap, resolvePatchAgainstInherit, stripRunFields, applyStyleToRange, applyCharacterStyleNameToRange, adjustStyleInRange, removeStyleFieldInRange, getStyleAtOffset, type NumericInlineMetricField, type RunEntry, type RunMap } from "./run-map";
+import { enumerateFootnoteBlocks, footnotePrefixLength } from "@/engine/footnote-layout";
 import { InsertController } from "./insert-controller";
 import { LayoutEditController } from "./layout-edit-controller";
 import { LayoutSelectionController } from "./layout-selection-controller";
@@ -23,7 +24,7 @@ import type { TextVariableKind } from "@/types/layout/master-page.type";
 import type { StoryData, TableStoryData, TableData, PageData } from "@/types";
 import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle, FrameData, TextInlineData, TextAnchorData, CrossReferenceData, CrossReferenceDestinationType, CrossReferenceFormatData, TocInstanceData, TocStyleDefinition, IndexGenerateOptions, IndexMarkerData, IndexPageRangeType, IndexTopicData, EndnoteOptions, FootnoteOptions, NoteItemData } from "@/types";
 import { DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
-import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, generateOrUpdateToc, generateOrUpdateIndex, computeDocumentNoteNumbers, syncEndnoteStories, patchEndnoteStoryBody } from "@/engine";
+import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, generateOrUpdateToc, generateOrUpdateIndex, computeDocumentNoteNumbers, type DocumentNoteNumbers, syncEndnoteStories, patchEndnoteStoryBody } from "@/engine";
 import type { RepositionAnchor, SpanTransitionInput, AlignKind, DistributeKind, AlignReference, AlignStaticPolicy, AlignUnitInput, AlignRect } from "@/engine";
 import { collectFrameLocations } from "@/types/layout/lockup-data";
 import { genUUID } from "@/utils/gen-uuid";
@@ -32,10 +33,11 @@ import { mmToColumns, mmToColumnsCeil, snapMmToGrid } from "@/utils/static-grid-
 import type { FrameRole } from "@/types/layout";
 import { LayoutImageElement } from "@/components/layout/image.element";
 import { ImageEditController } from "./image-edit-controller";
-import { DEFAULT_SHORTCUT_METRIC_STEPS, INLINE_MARKER_SENTINEL, PARAGRAPH_STYLE_FIELDS, TEXT_INLINE_STYLE_FIELDS, type ShortcutMetricSteps } from "@/constants";
-import { normalizeParagraphBlocks, shouldClearParagraphFieldOverride } from "@/engine/style-resolver";
+import { DEFAULT_SHORTCUT_METRIC_STEPS, INLINE_MARKER_SENTINEL, PARAGRAPH_STYLE_FIELDS, SHORTCUT_BOLD_WEIGHT, SHORTCUT_MIN_FONT_SIZE, SHORTCUT_MIN_SPACE_RATIO, SHORTCUT_OUTLINE_THICKNESS, TEXT_INLINE_STYLE_FIELDS, type ShortcutMetricSteps } from "@/constants";
+import { normalizeParagraphBlocks, resolveRunBaseTextStyle, shouldClearParagraphFieldOverride } from "@/engine/style-resolver";
 import { insertAtomicTokenIntoContent, resolveRunBaseStyleForOffset, resolveNextParagraphStyleName } from "./run-map";
 import { spliceNoteContent } from "./note-content-splice";
+import { NoteTextController } from "./note-text-controller";
 import { getMountedPages } from "./snap-context";
 
 const DEFAULT_TABLE_CONT_PAGE_WIDTH_MM = 210;
@@ -262,6 +264,50 @@ export type FocusedNoteState = {
   footnoteId: string;
   /** note 본문 오프셋(논리 단일 축 — 표시 컨텐츠 오프셋은 prefix 산술로 환산) */
   noteOffset: number;
+  /** textarea 선택(논리) — 편집 표면에서 실제 드래그/캐럿 위치. 접힌 상태면 null */
+  selection: NoteSelectionRange | null;
+};
+
+/** note 본문(논리) 선택 구간. */
+export type NoteSelectionRange = { start: number; end: number };
+
+/**
+ * 한 note 본문의 블록 커버리지 — 이 월(carryOver) 블록이 소유하는 note-논리
+ * 구간과 렌더 프레임. 컬럼이월은 같은 프레임의 복수 블록, 프레임 체인 이월은
+ * 복수 프레임 블록으로 1 note가 복수 커버리지를 갖는다.
+ */
+export type NoteBlockCoverage = {
+  frameId: string | undefined;
+  frameElement: LayoutTextFrameElement;
+  /** note-논리 오프셋 시작 (포함) */
+  start: number;
+  /** note-논리 오프셋 끝 (미포함) */
+  end: number;
+  /** 이 블록의 엔진 체인 로컬 표시 시작 오프셋 */
+  localDisplayStart: number;
+  /** 이 블록의 표시 컨텐츠 문자 수 (스트립·0폭 슬롯 포함 — 파트 합산) */
+  displayChars: number;
+  /** 표면 rect/기하 (프레임 로컬 mm — textarea/선택 배치 소비) */
+  minXmm: number;
+  maxXmm: number;
+  yMm: number;
+  heightMm: number;
+};
+
+/**
+ * 노트 본문의 체인 엔트리 — 표시 흐름(스토리 스레드) 순서의 프레임 단위 요약.
+ * 마운트되지 않은(parked) 프레임도 체인 순서·문자 수 집계에 참여한다:
+ * 엔진은 park 후에도 유지되고 문자 수는 표시 오프셋 산출의 참이기 때문이다.
+ */
+type NoteChainFrameEntry = {
+  frameId: string;
+  /** 마운트된 프레임 요소. parked 프레임이면 `null` — 커버리지/호스팅에서 제외되고 머터리얼라이즈 대상이 된다 */
+  frameElement: LayoutTextFrameElement | null;
+  engine: TextFrameEngine;
+  /** 이 엔트리의 note 절대 표시 시작 (앞 엔트리 문자 수 합 — parked 포함) */
+  start: number;
+  /** 이 엔트리가 소유한 표시 컨텐츠 문자 수 (raw 파트 합산) */
+  chars: number;
 };
 
 /**
@@ -339,6 +385,9 @@ export class EditManager {
   private _controllers: Set<TextEditController> = new Set();
   private _focusedController: TextEditController | null = null;
   private _focusedNote: FocusedNoteState | null = null;
+  private _noteEditSession: NoteTextController | null = null;
+  /** note 편집 세션의 pending style — 이후 입력 노트 런의 삽입 스타일. 커서 이동·포커스 종료 시 해제 */
+  private _notePendingStyle: Partial<TextInlineStyle> | undefined = undefined;
   private _lastFocusedFrame: LayoutFrameElement | null = null;
   private _listeners: Map<EditManagerEventType, Set<EditManagerEventListener>> = new Map();
   private _dispatching = false;
@@ -1232,9 +1281,10 @@ export class EditManager {
 
   /**
    * 현재 커서 위치에서 유효한 스타일을 반환한다.
-   * 포커스된 단락이 없으면 `null`이다.
+   * note 편집 상태면 노트 커서의 표면 스타일, 포커스된 단락이 없으면 `null`이다.
    */
   get currentStyle(): CurrentStyle | null {
+    if (this._focusedNote !== null) return this._noteCurrentStyle();
     return this._focusedController?.currentStyle ?? null;
   }
 
@@ -1274,12 +1324,17 @@ export class EditManager {
    * 적용될 대기 스타일만 변경한다. 판정 기준과 발화 계약은
    * `TextEditController._togglePendingInlineStyle` 참조 — `styleChange`
    * 이벤트의 `pendingStyle` 페이로드로 호스트 툴바가 pending 상태를
-   * 표시한다. 포커스된 컨트롤러가 없으면 무음 무시한다.
+   * 표시한다. note 편집 상태면 노트 pending/런 토글로 라우팅된다.
+   * 포커스된 표면이 없으면 무음 무시한다.
    *
    * @param field - 토글할 필드명
    * @param value - 토글 ON 값
    */
   togglePendingInlineStyle<K extends keyof TextInlineStyle>(field: K, value: NonNullable<TextInlineStyle[K]>): void {
+    if (this._focusedNote !== null) {
+      this._toggleNoteOrPendingStyle(field, value);
+      return;
+    }
     this._focusedController?._togglePendingInlineStyle(field, value);
   }
 
@@ -1289,12 +1344,17 @@ export class EditManager {
    *
    * `pendingNextStyle ?? pendingBaseStyle`의 해당 필드값에 `delta`를 더해
    * pending을 재설정한다. selection 있으면 per-run 상대 증감 경로로 위임한다.
-   * 포커스된 컨트롤러가 없으면 무음 무시한다.
+   * note 편집 상태면 노트 pending/런 증감으로 라우팅된다. 포커스된 표면이
+   * 없으면 무음 무시한다.
    *
    * @param field - 증감할 수치형 필드 (`fontSize` | `letterSpacing` | `widthRatio` | `spaceRatio`)
    * @param delta - 증감량 (양수: 증가, 음수: 감소)
    */
   adjustPendingMetric(field: NumericInlineMetricField, delta: number): void {
+    if (this._focusedNote !== null) {
+      this._adjustNoteOrPendingMetric(field, delta);
+      return;
+    }
     this._focusedController?._adjustOrPendingMetric(field, delta);
   }
 
@@ -1317,6 +1377,13 @@ export class EditManager {
    * @returns 최소 1개 대상에 주입이 수행되었으면 `true`
    */
   applyTextStyle(textPatch: Partial<TextStyle> = {}, paragraphPatch: Partial<ParagraphStyle> = {}): boolean {
+    // note(각주/미주 본문) 편집 상태 분기 — 단일 진입점 확장 (계획 WU-F).
+    // 문단 필드는 note 경로에서 미지원(계획 P3-G2) — 런(인라인) patch만 적용한다.
+    // 선택 없는 커서 상태는 pending 보류(applyNoteInlineStyle) — 이후 입력에 적용된다.
+    if (this._focusedNote !== null) {
+      if (Object.keys(paragraphPatch).length > 0) return false;
+      return this.applyNoteInlineStyle(textPatch);
+    }
     if (this._focusedController) {
       this._focusedController._applyTextStyle(textPatch, paragraphPatch);
       // 스레드 교차 선택의 문단 스타일 의미론: paragraphPatch(문단 전용 필드)가
@@ -1342,28 +1409,6 @@ export class EditManager {
     return succeeded;
   }
 
-  /**
-   * 선택(또는 포커스)된 textFrame의 명명 스타일 참조를 기록/소거한다.
-   * 값 복사를 하지 않는다 — `TextFrameData.styleName`만 변경한다 (T2).
-   *
-   * 표적 규칙은 `applyTextStyle`과 동일하다:
-   * 1. 텍스트 편집 포커스가 있으면 포커스 프레임에만 적용.
-   * 2. 레이아웃 다중 선택이면 선택된 textFrame 전부에 적용.
-   * 3. 대상 textFrame이 없으면 `false` (무동작).
-   *
-   * 각 적용마다 `framePropertyChange { property: 'styleName' }`을 발화해
-   * 호스트 undo 스냅샷이 참조 변경 전 상태로 되돌릴 수 있게 한다.
-   *
-   * @param name - 스타일 이름. `null`이면 참조 소거(`[스타일없음]`).
-   * @returns 적용된 프레임이 하나라도 있으면 true
-   * @throws 없음 — 대상 없음은 false 반환
-   *
-   * @example
-   * ```ts
-   * manager.applyStyleName('본문');   // 참조 기록
-   * manager.applyStyleName(null);     // [스타일없음] — styleName 키 소거
-   * ```
-   */
   /**
    * 현재 편집 중인 문단 블록(또는 선택 블록들)의 목록 들여쓰기 깊이(`listStyle.level`)를 증감한다.
    */
@@ -1451,6 +1496,28 @@ export class EditManager {
     return succeeded;
   }
 
+  /**
+   * 선택(또는 포커스)된 textFrame의 명명 스타일 참조를 기록/소거한다.
+   * 값 복사를 하지 않는다 — `TextFrameData.styleName`만 변경한다 (T2).
+   *
+   * 표적 규칙은 `applyTextStyle`과 동일하다:
+   * 1. 텍스트 편집 포커스가 있으면 포커스 프레임에만 적용.
+   * 2. 레이아웃 다중 선택이면 선택된 textFrame 전부에 적용.
+   * 3. 대상 textFrame이 없으면 `false` (무동작).
+   *
+   * 각 적용마다 `framePropertyChange { property: 'styleName' }`을 발화해
+   * 호스트 undo 스냅샷이 참조 변경 전 상태로 되돌릴 수 있게 한다.
+   *
+   * @param name - 스타일 이름. `null`이면 참조 소거(`[스타일없음]`).
+   * @returns 적용된 프레임이 하나라도 있으면 true
+   * @throws 없음 — 대상 없음은 false 반환
+   *
+   * @example
+   * ```ts
+   * manager.applyStyleName('본문');   // 참조 기록
+   * manager.applyStyleName(null);     // [스타일없음] — styleName 키 소거
+   * ```
+   */
   applyStyleName(name: string | null): boolean {
     if (this._focusedController) {
       return this._focusedController._applyParagraphStyleName(name);
@@ -1474,6 +1541,7 @@ export class EditManager {
    * 선택 영역이 없거나 레이아웃 선택 모드이면 `false`를 반환한다 (no-op).
    */
   applyCharacterStyleName(name: string | null): boolean {
+    if (this._focusedNote !== null) return this.applyNoteCharacterStyleName(name);
     if (!this._focusedController) return false;
     return this._focusedController._applyCharacterStyleName(name);
   }
@@ -1632,12 +1700,18 @@ export class EditManager {
    *
    * 포커스된 컨트롤러에 위임한다. 기존 런/문단에는 즉시 적용하지 않고 보관하며,
    * 이후 타이핑/붙여넣기/IME 확정 텍스트가 이 스타일의 런으로 삽입된다.
-   * 커서 이동·selection 형성 시 해제된다.
+   * 커서 이동·selection 형성 시 해제된다. note 편집 상태면 노트 세션 pending으로
+   * 라우팅된다 (이후 타이핑이 `setNoteBodyText`의 삽입 런이 된다).
    *
    * @param style - 이후 입력에 적용할 인라인 스타일 (부분 객체). `undefined`면 해제
-   * @returns 설정 성공 여부 (포커스된 컨트롤러가 없으면 false)
+   * @returns 설정 성공 여부 (포커스된 표면이 없으면 false)
    */
   setPendingNextStyle(style: Partial<TextInlineStyle> | undefined): boolean {
+    if (this._focusedNote !== null) {
+      this._notePendingStyle = style;
+      this._notifyNoteStyleChange();
+      return true;
+    }
     if (!this._focusedController) return false;
     this._focusedController._setPendingNextStyle(style);
     return true;
@@ -1646,9 +1720,10 @@ export class EditManager {
   /**
    * 현재 대기 스타일을 반환한다.
    *
-   * @returns 포커스된 컨트롤러의 대기 스타일. 없으면 `undefined`
+   * @returns 포커스된 표면(노트 세션 또는 컨트롤러)의 대기 스타일. 없으면 `undefined`
    */
   get pendingNextStyle(): Partial<TextInlineStyle> | undefined {
+    if (this._focusedNote !== null) return this._notePendingStyle;
     return this._focusedController?.pendingNextStyle;
   }
 
@@ -1658,12 +1733,15 @@ export class EditManager {
    * 현재 커서 위치의 삽입점 유효 스타일(인라인 포함)로, 호스트가 pending을
    * **최초로 설정할 때** 이 값으로 시드해야 한다 — pending은 "이후 입력에
    * 적용될 전체 스타일"이므로 새로 설정하는 필드만 덮어쓰고 나머지는 현재
-   * 위치의 유효 스타일을 유지해야 타이핑 연속성이 보존된다. 복사본을
-   * 반환하므로 currentStyle 내부 객체의 참조 유출이 없다.
+   * 위치의 유효 스타일을 유지해야 타이핑 연속성이 보존된다. note 편집 상태는
+   * 노트 커서 위치 런의 삽입 스타일(각주/미주 유효 스타일 + 런 오버라이드)이
+   * 기저가 된다. 복사본을 반환하므로 currentStyle 내부 객체의 참조 유출이
+   * 없다.
    *
    * @returns pending 병합의 기저가 될 유효 스타일
    */
   get pendingBaseStyle(): Partial<TextInlineStyle> {
+    if (this._focusedNote !== null) return this._noteInsertionStyle(this._focusedNote.footnoteId, this._focusedNote.noteOffset);
     return this._focusedController?.pendingBaseStyle ?? {};
   }
 
@@ -7284,23 +7362,52 @@ export class EditManager {
 
   /**
    * 각주 본문 인컨텍스트 편집 포커스를 부여한다 (본문 텍스트 편집과 상호 배타).
+   *
+   * 블록 클릭 경로는 `hostElement`를 전달해 편집 세션(커밋 DOM)을 그 프레임에
+   * 개시한다 — 세션은 매니저가 단일 소유하며 커서가 다른 커버리지(컬럼/프레임
+   * 체인 이월 블록)로 넘어가면 컨트롤러가 재호스트한다. hostElement 없이의
+   * 포커스는 상태만 갱신한다 (커밋 DOM 개입 없음).
    */
-  focusNote(footnoteId: string, noteOffset: number): void {
+  focusNote(footnoteId: string, noteOffset: number, hostElement?: LayoutTextFrameElement): void {
     if (this._focusedController !== null) this.blurTextFrame();
-    const next: FocusedNoteState = { footnoteId, noteOffset: Math.max(0, noteOffset) };
+    const next: FocusedNoteState = { footnoteId, noteOffset: Math.max(0, noteOffset), selection: null };
     const prev = this._focusedNote;
     this._focusedNote = next;
+    this._notePendingStyle = undefined;
     if (prev?.footnoteId !== next.footnoteId || prev?.noteOffset !== next.noteOffset) {
       this._dispatchNoteFocus(footnoteId);
     }
+    this._notifyNoteStyleChange();
+    if (hostElement !== undefined && hostElement.isConnected) {
+      this._ensureNoteEditSession(footnoteId, hostElement);
+    }
   }
 
-  /** 각주 본문 편집 세션의 커서만 갱신한다 (이벤트 발행 없이). */
-  moveNoteCaret(noteOffset: number): void {
+  /** 노트 편집 세션을 보장하고 커밋 DOM을 호스트 요소에 개시한다. */
+  private _ensureNoteEditSession(footnoteId: string, hostElement: LayoutTextFrameElement): void {
+    if (this._noteEditSession !== null && this._noteEditSession.footnoteId !== footnoteId) {
+      this._destroyNoteEditSession();
+    }
+    if (this._noteEditSession === null) {
+      this._noteEditSession = new NoteTextController(this, footnoteId);
+    }
+    // 동일 호스트·동일 노트 재진입(블록 클릭 재초점)도 mountIn으로 돌려
+    // textarea 커서를 클릭 오프셋에 정렬하고 소유 커버리지 블록 위로 재배치한다.
+    this._noteEditSession.mountIn(hostElement);
+  }
+
+  /** 현재 노트 편집 세션 (커밋 DOM 단일 소유). 편집 중이 아니면 `null`. */
+  get noteEditSession(): NoteTextController | null {
+    return this._noteEditSession;
+  }
+
+  /** 각주 본문 편집 세션의 커서·선택을 갱신한다 (이벤트 발행 없이). */
+  moveNoteCaret(noteOffset: number, selection?: NoteSelectionRange | null): void {
     if (this._focusedNote === null) return;
     this._focusedNote = {
       footnoteId: this._focusedNote.footnoteId,
       noteOffset: Math.max(0, noteOffset),
+      selection: selection ?? null,
     };
   }
 
@@ -7308,12 +7415,170 @@ export class EditManager {
   blurNote(): void {
     if (this._focusedNote === null) return;
     this._focusedNote = null;
+    this._notePendingStyle = undefined;
+    this._destroyNoteEditSession();
     this._dispatchNoteFocus(null);
+  }
+
+  private _destroyNoteEditSession(): void {
+    this._noteEditSession?.destroy();
+    this._noteEditSession = null;
   }
 
   /** 현재 각주 본문 편집 포커스 상태. 편집 중이 아니면 `null`. */
   get focusedNote(): FocusedNoteState | null {
     return this._focusedNote;
+  }
+
+  /**
+   * 노트 본문의 엔진 체인 엔트리 — 표시 흐름(스레드) 순서의 단일 소스.
+   *
+   * 블록 커버리지·체인 베이스·머터리얼라이즈 판정이 모두 이 나열을 소비한다.
+   * 순서는 노트 토큰이 속한 스토리의 `textFrameIds` 순서다 — DOM 문서 순서와
+   * 스레드 순서는 독립적이므로(스레드는 임의 순서로 연결 가능) 커버리지 수집이
+   * 문서 순서를 가정하면 이월 노트의 구간 해석이 뒤집힌다. 마운트(가시)되지
+   * 않은 프레임도 엔진은 유지되므로(park 엔진 보존 계약) 엔진 스코프의 블록은
+   * 문자 수 집계에 포함되고, 커버리지(호스팅 가능 대상)만 마운트 프레임으로
+   * 한정한다. 스토리를 해석할 수 없으면(레거시 단일 페이지) 문서 순서로 폴백한다.
+   */
+  private _resolveNoteChainEntries(footnoteId: string): NoteChainFrameEntry[] {
+    const mounted = new Map<string, { el: LayoutTextFrameElement; engine: TextFrameEngine }>();
+    let anchorId: string = '';
+    for (const el of this._pageEl.querySelectorAll('x-layout-text-frame')) {
+      const frameElement = el as LayoutTextFrameElement;
+      const engine = frameElement.engine;
+      if (engine === undefined || engine.getFootnotePrefix(footnoteId) === undefined) continue;
+      const id = engine.id ?? '';
+      if (!mounted.has(id)) mounted.set(id, { el: frameElement, engine });
+      if (anchorId === '' && enumerateFootnoteBlocks(engine, footnoteId).length > 0) anchorId = id;
+    }
+    if (anchorId === '') return [];
+
+    type OrderedFrame = { id: string; el: LayoutTextFrameElement | null; engine: TextFrameEngine };
+    const ordered: OrderedFrame[] = [];
+    const storyEngine = this._storyEngine;
+    if (storyEngine !== undefined) {
+      const stories = storyEngine.data.stories ?? [];
+      const slot = findStoryFrameSlot(stories, anchorId);
+      if (slot !== null) {
+        const ids = (stories[slot.storyIndex]?.textFrameIds ?? []).filter(
+          (id) => storyEngine.findEngineById(id) instanceof TextFrameEngine,
+        );
+        for (const id of ids) {
+          const engine = storyEngine.findEngineById(id) as TextFrameEngine | undefined;
+          if (engine === undefined) continue;
+          const fromMount = mounted.get(id);
+          ordered.push({ id, el: fromMount?.el ?? null, engine: fromMount?.engine ?? engine });
+        }
+      }
+    }
+    if (ordered.length === 0) {
+      for (const [id, m] of mounted) ordered.push({ id, el: m.el, engine: m.engine });
+    }
+
+    const entries: NoteChainFrameEntry[] = [];
+    let chainBase = 0;
+    for (const frame of ordered) {
+      const blocks = enumerateFootnoteBlocks(frame.engine, footnoteId);
+      const chars = blocks.reduce((a, b) => a + b.chars, 0);
+      if (frame.el === null && blocks.length === 0) continue;
+      entries.push({ frameId: frame.id, frameElement: frame.el, engine: frame.engine, start: chainBase, chars });
+      chainBase += chars;
+    }
+    return entries;
+  }
+
+  /**
+   * 노트의 커서(논리) 소윅 표시 구간을 parked(미마운트) 프레임이 들고 있는 찾아 마운트한다.
+   *
+   * 커밋 DOM은 프레임의 shadow root가 필요하므로 세션은 parked 프레임을 호스트할
+   * 수 없다 — 커서가 이월 구간(체인 실구간)으로 넘어갔는데 그 프레임이 가시
+   * 마운트 밖이면 호스트의 `ensureTextFrameMounted` 계약(`_materializeTextFrame`)으로
+   * 마운트하고 세션이 재판정에서 그 프레임으로 재호스트한다. 가시 마운트의 마지막
+   * 블록 실구간 안의 커서는 이 경로가 발화하지 않는다(확장 꼬리 바인딩 유지),
+   * 오버셋 꼬리(전체 표시 컨텐츠 밖)는 소유 프레임이 없다(정의된 커버리지 상실 동작).
+   *
+   * @returns 마운트에 성공해 소유 프레임이 DOM에 등장했으면 `true`
+   */
+  _materializeOwnedNoteFrame(footnoteId: string): boolean {
+    const focused = this._focusedNote;
+    if (focused === null || focused.footnoteId !== footnoteId) return false;
+    const entries = this._resolveNoteChainEntries(footnoteId);
+    if (entries.length === 0) return false;
+    const prefix = entries[0]!.engine.getFootnotePrefix(footnoteId);
+    if (prefix === undefined) return false;
+    const caretDisplay = focused.noteOffset + footnotePrefixLength(prefix.noteNumberText, prefix.separator);
+    const mountedEntries = entries.filter((e) => e.frameElement !== null);
+    const lastMounted = mountedEntries[mountedEntries.length - 1];
+    if (lastMounted !== undefined && caretDisplay < lastMounted.start + lastMounted.chars) return false;
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i]!;
+      const end = entry.start + entry.chars;
+      const owns = caretDisplay >= entry.start && (caretDisplay < end || (caretDisplay === end && i === entries.length - 1));
+      if (owns && entry.frameElement === null) {
+        this._materializeTextFrame(entry.frameId);
+        const el = this._pageEl.querySelector('#' + CSS.escape(entry.frameId));
+        return el instanceof LayoutTextFrameElement;
+      }
+      if (owns) return false;
+    }
+    return false;
+  }
+
+  /**
+   * 한 note 본문의 블록 커버리지를 블록 단위로 수집한다.
+   *
+   * 각 블록의 엔진 체인(glyph sourceOffsetBase)과 이 블록 전의 체인 누적
+   * 표시 문자 수(체인 베이스 — 스토리 순서, parked 프레임 문자 수 포함)에서
+   * note-논리 구간을 환산한다. 첫 블록은 0에서 시작(표시 prefix 포함), 마지막
+   * 블록은 본문 끝으로 닫는다. 재호스트 판정 · 커서/textarea 배치 · 클릭 note
+   * 환산이 소비한다. 커버리지(호스팅 대상)는 마운트 프레임만이다 — parked
+   * 프레임의 소유 구간은 `_materializeOwnedNoteFrame`이 세션 진입에 해소한다.
+   */
+  getNoteBlockCoverages(footnoteId: string): NoteBlockCoverage[] {
+    const note = this.readFootnote(footnoteId);
+    if (note === undefined) return [];
+    const entries = this._resolveNoteChainEntries(footnoteId);
+    if (entries.length === 0) return [];
+    const prefix = entries[0]!.engine.getFootnotePrefix(footnoteId);
+    if (prefix === undefined) return [];
+    const bodyLength = inlineToPlain(note.content).text.length;
+    const prefixLen = footnotePrefixLength(prefix.noteNumberText, prefix.separator);
+
+    const coverages: NoteBlockCoverage[] = [];
+    for (const entry of entries) {
+      if (entry.frameElement === null) continue;
+      for (const blk of enumerateFootnoteBlocks(entry.engine, footnoteId)) {
+        if (blk.chars <= 0) continue;
+        const noteStart = Math.max(0, entry.start + blk.localDisplayStart - prefixLen);
+        if (coverages.length > 0) {
+          coverages[coverages.length - 1].end = noteStart;
+        }
+        coverages.push({
+          frameId: entry.frameId,
+          frameElement: entry.frameElement,
+          start: noteStart,
+          end: bodyLength,
+          localDisplayStart: blk.localDisplayStart,
+          displayChars: blk.chars,
+          minXmm: blk.minXmm,
+          maxXmm: blk.maxXmm,
+          yMm: blk.yMm,
+          heightMm: blk.heightMm,
+        });
+      }
+    }
+    return coverages;
+  }
+
+  /**
+   * 이 프레임의 노트 표시가 체인에서 시작하는 누적 표시 문자 수 — 체인(스토리)
+   * 순서상 자기 전 프레임 엔트리의 표시 시작. 클릭(엔진 체인 로컬) → note-논리
+   * 환산과 커서/선택의 로컬 역산이 소비한다.
+   */
+  getFootnoteChainDisplayBase(footnoteId: string, frameElement: LayoutTextFrameElement): number {
+    const entries = this._resolveNoteChainEntries(footnoteId);
+    return entries.find((e) => e.frameId === (frameElement.id ?? ''))?.start ?? 0;
   }
 
   /** 각주 레지스트리에서 노트를 읽어 반환한다 (불변 스냅샷 — 런 보존 참조의 원본). */
@@ -7326,8 +7591,27 @@ export class EditManager {
   }
 
   /**
+   * 문서의 각주/미주 실제 참조 번호 산출 결과를 읽어 반환한다 (읽기 전용 — 커밋·이벤트 없음, 문서를 바꾸지 않는다).
+   *
+   * `_renumberAllNoteTokens`이 본문 토큰에 커밋하는 단일 소스(`computeDocumentNoteNumbers`)를
+   * 동일 문서 컨텍스트(live 엔진 — 스레드 토큰의 실제 배치 페이지 색인 해석 포함)로 위임한다.
+   * 화면 본문 참조 · pdf-gen 출력과 동일 번호를 보장하는 소비 경로다 — 호스트 표면(미주 목록
+   * 마커 등)은 독자 번호 계산 없이 이 접근자만 소비한다. host·doc이 없으면 정의되지 않는다
+   * (컨텍스트 부재 — 소비자는 마커 폴백으로 처리).
+   */
+  getNoteReferenceNumbers(): DocumentNoteNumbers | undefined {
+    const host = this._resolveLockupCommitHost();
+    if (host === null) return undefined;
+    const doc = this._readFullDocument(host);
+    if (doc === null) return undefined;
+    return computeDocumentNoteNumbers(doc, host.engine);
+  }
+
+  /**
    * 각주 본문 인컨텍스트 편집 커밋 단일 경로 — `spliceNoteContent` + `updateFootnoteContent`.
-   * 무변경(`null` 스플라이스)은 커밋 없이 커서만 반영한다.
+   * 무변경(`null` 스플라이스)은 커밋 없이 커서만 반영한다. 노트 pending이 있으면
+   * 삽입 텍스트의 런이 pending 스타일로 삽입되고 pending은 유지된다(연속 타이핑).
+   * 커밋 후 노트 `styleChange`를 발행해 표면(리본)이 pending/커서 스타일을 따른다.
    */
   setNoteBodyText(bodyText: string, caretNoteOffset: number): boolean {
     const focused = this._focusedNote;
@@ -7337,10 +7621,329 @@ export class EditManager {
     this._focusedNote = {
       footnoteId: focused.footnoteId,
       noteOffset: Math.max(0, caretNoteOffset),
+      selection: null,
     };
-    const spliced = spliceNoteContent(note, bodyText);
+    const spliced = spliceNoteContent(note, bodyText, ...(this._notePendingStyle !== undefined ? [{ insertStyle: this._notePendingStyle }] : []));
     if (spliced === null) return false;
-    return this.updateFootnoteContent(focused.footnoteId, spliced.content, spliced.paragraphs);
+    const committed = this.updateFootnoteContent(focused.footnoteId, spliced.content, spliced.paragraphs);
+    this._notifyNoteStyleChange();
+    return committed;
+  }
+
+  /**
+   * note 본문 선택 구간(또는 커서)에 인라인 서식을 적용/보류한다 (1 Undo, 런 보존).
+   *
+   * selection 있음 → 선택 범위에 즉시 주입(`applyStyleToRange` 조합). selection
+   * 없음(커서) → **pending style로 보류**한다 — note 본문에는 body 경로의
+   * textFrame 캐스케이드 대상이 없고, 커서 상태 편집은 "이후 입력에 적용"이
+   * 의미론이다(pending 기계정비 — P3-G2 보류 분의 해소). 빈 patch는 무동작.
+   * 커밋은 `updateFootnoteContent` 경로만 사용한다.
+   */
+  applyNoteInlineStyle(textPatch: Partial<TextInlineStyle>): boolean {
+    const focused = this._focusedNote;
+    if (focused === null) return false;
+    if (Object.keys(textPatch).length === 0) return false;
+    const selection = focused.selection;
+    if (selection === null) {
+      this._notePendingStyle = { ...this._noteInsertionStyle(focused.footnoteId, focused.noteOffset), ...textPatch };
+      this._notifyNoteStyleChange();
+      return true;
+    }
+    const start = Math.max(0, Math.min(selection.start, selection.end));
+    const end = Math.max(selection.start, selection.end);
+    if (end <= start) return false;
+    const note = this.readFootnote(focused.footnoteId);
+    if (note === undefined) return false;
+    const { text, runMap } = inlineToPlain(note.content);
+    const nextRuns = applyStyleToRange(runMap, start, end, textPatch);
+    const committed = this.updateFootnoteContent(focused.footnoteId, plainToInline(text, nextRuns));
+    this._notifyNoteStyleChange();
+    return committed;
+  }
+
+  /** note 본문 선택 구간에 문자 스타일 이름을 적용/해제한다 (1 Undo, 런 보존 — 본문 경로도 커서 상태에서 selection 요구는 동일). */
+  applyNoteCharacterStyleName(name: string | null): boolean {
+    const focused = this._focusedNote;
+    if (focused === null) return false;
+    const selection = focused.selection;
+    if (selection === null) return false;
+    const start = Math.max(0, Math.min(selection.start, selection.end));
+    const end = Math.max(selection.start, selection.end);
+    if (end <= start) return false;
+    const note = this.readFootnote(focused.footnoteId);
+    if (note === undefined) return false;
+    const { text, runMap } = inlineToPlain(note.content);
+    const nextRuns = applyCharacterStyleNameToRange(runMap, start, end, name);
+    const committed = this.updateFootnoteContent(focused.footnoteId, plainToInline(text, nextRuns));
+    this._notifyNoteStyleChange();
+    return committed;
+  }
+
+  /**
+   * 한 엔진의 노트 유효 글자 스타일 — 노트 런 오버라이드의 기저. 노트 컨텍스트를
+   * 실제로 소유한(블록 보유) 마운트 엔진에서 산출한다; 없으면 빈 스타일.
+   */
+  private _noteFootnoteEffectiveText(footnoteId: string): TextStyle {
+    for (const entry of this._resolveNoteChainEntries(footnoteId)) {
+      if (entry.frameElement === null) continue;
+      return entry.engine.resolveFootnoteEffectiveStyles().textStyle;
+    }
+    return {};
+  }
+
+  /**
+   * 노트 커서 오프셋의 **삽입 스타일** — 이후 입력 런이 이어받는 스타일.
+   * 본문 경로와 동일 의미론: 직전 글자가 있으면 직전 글자 런, 없으면 커서 위치 런.
+   * 런 오버라이드는 각주/미주 유효 스타일 위에 병합한다.
+   */
+  private _noteRunStyleAt(footnoteId: string, noteOffset: number): { style: Partial<TextInlineStyle>; entry: RunEntry | undefined } {
+    const note = this.readFootnote(footnoteId);
+    if (note === undefined) return { style: {}, entry: undefined };
+    const { text, runMap } = inlineToPlain(note.content);
+    const prevIsChar = noteOffset > 0 && text[noteOffset - 1] !== "\n";
+    const probe = prevIsChar ? noteOffset - 1 : noteOffset;
+    const last = runMap[runMap.length - 1];
+    const entry = runMap.find((e) => e.start <= probe && probe < e.end)
+      ?? (last !== undefined && probe === last.end && probe > 0 ? last : undefined);
+    const charName = entry?.characterStyleName;
+    const effective = this._noteFootnoteEffectiveText(footnoteId);
+    const base = charName === undefined
+      ? effective
+      : resolveRunBaseTextStyle(effective, charName, this._storyEngine?.data.styles);
+    return { style: { ...base, ...entry?.style }, entry };
+  }
+
+  /** 노트 삽입 스타일 — `pendingBaseStyle`·pending 시드·커밋 병합의 단일 소스. */
+  private _noteInsertionStyle(footnoteId: string, noteOffset: number): Partial<TextInlineStyle> {
+    return { ...this._noteRunStyleAt(footnoteId, noteOffset).style };
+  }
+
+  /**
+   * 노트 커서/선택의 표면 스타일(`currentStyle` 페이로드) — body 컨트롤러와 동일
+   * CurrentShape. 커서 위치의 런 오버라이드·문자 스타일 이름과 커서 문단 블록의
+   * 문단 상태를 담는다(문단 필드는 표시 전용 — note 경로는 문단 주입 미지원).
+   */
+  private _noteCurrentStyle(): CurrentStyle | null {
+    const focused = this._focusedNote;
+    if (focused === null) return null;
+    const note = this.readFootnote(focused.footnoteId);
+    if (note === undefined) return null;
+    const { text } = inlineToPlain(note.content);
+    const caret = Math.min(focused.noteOffset, text.length);
+    const runAt = this._noteRunStyleAt(focused.footnoteId, caret);
+    const blockIdx = text.slice(0, caret).split("\n").length - 1;
+    const block = note.paragraphs?.[blockIdx];
+    return {
+      textStyle: runAt.style as TextStyle,
+      paragraphStyle: block?.paragraphStyle ?? {},
+      ...(block?.styleName !== undefined ? { paragraphStyleName: block.styleName, paragraphStyleNameMixed: false, paragraphStyleNameOverride: true } : { paragraphStyleName: null, paragraphStyleNameMixed: false, paragraphStyleNameOverride: false }),
+      ...(runAt.entry?.characterStyleName !== undefined
+        ? { characterStyleName: runAt.entry.characterStyleName, characterStyleNameMixed: false, characterStyleNameOverride: true }
+        : { characterStyleName: null, characterStyleNameMixed: false, characterStyleNameOverride: false }),
+    };
+  }
+
+  /** 노트 표면의 `styleChange` 발행 — pending/커서 스타일 페이로드는 `_dispatch`가 채운다. */
+  private _notifyNoteStyleChange(): void {
+    this._dispatch('styleChange', null);
+  }
+
+  /**
+   * 사용자 커서 이동·selection 형성에 따른 노트 pending 해제 — body의
+   * `_releasePendingOnCursorMove`와 동일 계약. 입력(타이핑) 유발 커서 이동은
+   * 세션이 입력 플래그로 걸러 이 경로로 오지 않는다 (연속 타이핑 pending 유지).
+   */
+  _releaseNotePending(): void {
+    if (this._focusedNote === null) return;
+    if (this._notePendingStyle === undefined) return;
+    this._notePendingStyle = undefined;
+    this._notifyNoteStyleChange();
+  }
+
+  /**
+   * 커서 상태의 노트 pending 증감 — body `_adjustPendingMetric`과 동일 계약
+   * (pending ?? 삽입점 유효 스타일 기저, 필드별 하한 클램프, 1e-9 정밀도).
+   */
+  private _adjustNotePendingMetric(field: NumericInlineMetricField, delta: number): void {
+    const focused = this._focusedNote;
+    if (focused === null) return;
+    const base = this._notePendingStyle ?? this._noteInsertionStyle(focused.footnoteId, focused.noteOffset);
+    const precision = 1_000_000_000;
+    const min = field === "fontSize" ? SHORTCUT_MIN_FONT_SIZE
+      : field === "spaceRatio" ? SHORTCUT_MIN_SPACE_RATIO
+      : Number.NEGATIVE_INFINITY;
+    const current = base[field] ?? 0;
+    const next = Math.max(min, Math.round((current + delta) * precision) / precision);
+    this._notePendingStyle = { ...base, [field]: next };
+    this._notifyNoteStyleChange();
+  }
+
+  /**
+   * 노트 커서 상태의 pending 토글 — body `_togglePendingInlineStyle`과 동일 계약.
+   * 판정 기저는 `pending ?? 삽입점 스타일`; 토글 값과 동일하면 pending에서 필드
+   * 제거(빈 pending은 해제), 아니면 주입. 발화는 노트 `styleChange`(pendingStyle 페이로드).
+   */
+  private _toggleNotePendingStyle<K extends keyof TextInlineStyle>(field: K, value: NonNullable<TextInlineStyle[K]>): void {
+    const focused = this._focusedNote;
+    if (focused === null) return;
+    const base = this._notePendingStyle ?? this._noteInsertionStyle(focused.footnoteId, focused.noteOffset);
+    if (base[field] === value) {
+      const next: Partial<TextInlineStyle> = { ...base };
+      delete (next as Record<string, unknown>)[field];
+      this._notePendingStyle = Object.keys(next).length > 0 ? next : undefined;
+    } else {
+      this._notePendingStyle = { ...base, [field]: value };
+    }
+    this._notifyNoteStyleChange();
+  }
+
+  /**
+   * 노트 selection 상태의 런 토글 커밋 — body `_toggleInlineStyle`과 동일 의미론.
+   * 전 구간이 토글 값이면 해제(기저가 토글 값을 갖는 런은 off 값 주입, 아니면
+   * 필드 제거), 아니면 값 주입. 커밋은 `updateFootnoteContent` 단일 경로.
+   */
+  private _toggleNoteSelectionStyle<K extends keyof TextInlineStyle>(field: K, value: NonNullable<TextInlineStyle[K]>): boolean {
+    const focused = this._focusedNote;
+    if (focused === null) return false;
+    const selection = focused.selection;
+    if (selection === null) return false;
+    const start = Math.max(0, Math.min(selection.start, selection.end));
+    const end = Math.max(selection.start, selection.end);
+    if (end <= start) return false;
+    const note = this.readFootnote(focused.footnoteId);
+    if (note === undefined) return false;
+    const { text, runMap } = inlineToPlain(note.content);
+    const fnEff = this._noteFootnoteEffectiveText(focused.footnoteId);
+    const effectiveAt = (offset: number): TextInlineStyle => {
+      const entry = getStyleAtOffset(runMap, offset);
+      return { ...fnEff, ...entry } as TextInlineStyle;
+    };
+    let allMatch = true;
+    for (let i = start; i < end; i++) {
+      if (effectiveAt(i)[field] !== value) { allMatch = false; break; }
+    }
+    let nextRuns: RunMap;
+    if (allMatch) {
+      const offValue = (field === "fontWeight" ? 400
+        : field === "fontStyle" ? "normal"
+        : field === "outline" ? 0
+        : false) as NonNullable<TextInlineStyle[K]>;
+      const hasBaseMatch = runMap.some(
+        (e) => e.end > start && e.start < end
+          && (resolveRunBaseTextStyle(fnEff, e.characterStyleName, this._storyEngine?.data.styles) as TextInlineStyle)[field] === value,
+      );
+      nextRuns = hasBaseMatch
+        ? applyStyleToRange(runMap, start, end, { [field]: offValue } as Partial<TextInlineStyle>)
+        : removeStyleFieldInRange(runMap, start, end, field);
+    } else {
+      nextRuns = applyStyleToRange(runMap, start, end, { [field]: value } as Partial<TextInlineStyle>);
+    }
+    const committed = this.updateFootnoteContent(focused.footnoteId, plainToInline(text, nextRuns));
+    this._notifyNoteStyleChange();
+    return committed;
+  }
+
+  /** 노트 라우터 — selection 있으면 런 토글 커밋, 커서면 pending 토글 (body 라우터와 동일 분기). */
+  private _toggleNoteOrPendingStyle<K extends keyof TextInlineStyle>(field: K, value: NonNullable<TextInlineStyle[K]>): void {
+    const focused = this._focusedNote;
+    if (focused === null) return;
+    if (focused.selection !== null && focused.selection.start < focused.selection.end) {
+      this._toggleNoteSelectionStyle(field, value);
+    } else {
+      this._toggleNotePendingStyle(field, value);
+    }
+  }
+
+  /** 노트 라우터 — selection 있으면 per-run 상대 증감 커밋, 커서면 pending 증감 (body 라우터와 동일 분기). */
+  private _adjustNoteOrPendingMetric(field: NumericInlineMetricField, delta: number): void {
+    const focused = this._focusedNote;
+    if (focused === null) return;
+    if (focused.selection !== null && focused.selection.start < focused.selection.end) {
+      this._adjustNoteSelectionMetric(field, delta);
+    } else {
+      this._adjustNotePendingMetric(field, delta);
+    }
+  }
+
+  /**
+   * 노트 selection 상태의 수치 필드 per-run 상대 증감 — body
+   * `_adjustSelectionMetric`과 동일 계약(`adjustStyleInRange` + 기저
+   * 각주/미주 유효 스타일 + 필드별 하한 클램프). 커밋은 `updateFootnoteContent`.
+   */
+  private _adjustNoteSelectionMetric(field: NumericInlineMetricField, delta: number): void {
+    const focused = this._focusedNote;
+    if (focused === null) return;
+    const selection = focused.selection;
+    if (selection === null) return;
+    const start = Math.max(0, Math.min(selection.start, selection.end));
+    const end = Math.max(selection.start, selection.end);
+    if (end <= start) return;
+    const note = this.readFootnote(focused.footnoteId);
+    if (note === undefined) return;
+    const { text, runMap } = inlineToPlain(note.content);
+    const fnEff = this._noteFootnoteEffectiveText(focused.footnoteId);
+    const precision = 1_000_000_000;
+    const min = field === "fontSize" ? SHORTCUT_MIN_FONT_SIZE
+      : field === "spaceRatio" ? SHORTCUT_MIN_SPACE_RATIO
+      : Number.NEGATIVE_INFINITY;
+    const nextRuns = adjustStyleInRange(
+      runMap,
+      start,
+      end,
+      fnEff,
+      field,
+      (current) => Math.max(min, Math.round(((current ?? 0) + delta) * precision) / precision),
+      (entry) => resolveRunBaseTextStyle(fnEff, entry.characterStyleName, this._storyEngine?.data.styles),
+    );
+    this.updateFootnoteContent(focused.footnoteId, plainToInline(text, nextRuns));
+    this._notifyNoteStyleChange();
+  }
+
+  /**
+   * 노트 textarea keydown의 타이핑 속성 단축키 라우터 — body
+   * `_tryHandleTextStyleShortcut`과 동일 키 계약(B/I/U/X/O 토글·크기/자간/장평/
+   * 공백비율 증감), note pending/런 경로로 위임. 리스트 들여쓰기 계열은 노트에
+   * 문단 시스템이 없으므로 제외다.
+   */
+  _tryHandleNoteTextStyleShortcut(event: KeyboardEvent): boolean {
+    if (!event.ctrlKey && !event.metaKey) return false;
+    const key = event.key.toLowerCase();
+    const alt = event.altKey;
+    const shift = event.shiftKey;
+    if (!alt && !shift) {
+      if (key === "b") { event.preventDefault(); event.stopPropagation(); this._toggleNoteOrPendingStyle("fontWeight", SHORTCUT_BOLD_WEIGHT); return true; }
+      if (key === "i") { event.preventDefault(); event.stopPropagation(); this._toggleNoteOrPendingStyle("fontStyle", "italic"); return true; }
+      if (key === "u") { event.preventDefault(); event.stopPropagation(); this._toggleNoteOrPendingStyle("underline", true); return true; }
+      return false;
+    }
+    if (!alt) {
+      // Ctrl/⌘+Shift — 취소선/외곽선 토글 (body 동일 — Shift 조합 무관 발화)
+      if (key === "x") { event.preventDefault(); event.stopPropagation(); this._toggleNoteOrPendingStyle("breakline", true); return true; }
+      if (key === "o") { event.preventDefault(); event.stopPropagation(); this._toggleNoteOrPendingStyle("outline", SHORTCUT_OUTLINE_THICKNESS); return true; }
+      // Ctrl/⌘+Shift+. / , — 글자 크기 (body 동일 키 계약 — Shift 조합에서
+      // event.key는 >/<가 되므로 event.code로 매칭한다; key '.' 주입은 실제 키보드에서 무발화)
+      if (event.shiftKey) {
+        switch (event.code) {
+          case "Period": event.preventDefault(); event.stopPropagation(); this._adjustNoteOrPendingMetric("fontSize", this.shortcutSteps.fontSize); return true;
+          case "Comma": event.preventDefault(); event.stopPropagation(); this._adjustNoteOrPendingMetric("fontSize", -this.shortcutSteps.fontSize); return true;
+        }
+      }
+      return false;
+    }
+    if (!shift) {
+      switch (event.code) {
+        case "BracketLeft": event.preventDefault(); event.stopPropagation(); this._adjustNoteOrPendingMetric("widthRatio", this.shortcutSteps.widthRatio); return true;
+        case "BracketRight": event.preventDefault(); event.stopPropagation(); this._adjustNoteOrPendingMetric("widthRatio", -this.shortcutSteps.widthRatio); return true;
+      }
+      return false;
+    }
+    switch (event.code) {
+      case "BracketLeft": event.preventDefault(); event.stopPropagation(); this._adjustNoteOrPendingMetric("letterSpacing", this.shortcutSteps.letterSpacing); return true;
+      case "BracketRight": event.preventDefault(); event.stopPropagation(); this._adjustNoteOrPendingMetric("letterSpacing", -this.shortcutSteps.letterSpacing); return true;
+      case "Comma": event.preventDefault(); event.stopPropagation(); this._adjustNoteOrPendingMetric("spaceRatio", this.shortcutSteps.spaceRatio); return true;
+      case "Period": event.preventDefault(); event.stopPropagation(); this._adjustNoteOrPendingMetric("spaceRatio", -this.shortcutSteps.spaceRatio); return true;
+    }
+    return false;
   }
 
   private _dispatchNoteFocus(footnoteId: string | null): void {
@@ -8711,9 +9314,16 @@ export class EditManager {
       previousTextFrame: previousTextFrame ?? undefined,
       previousController: previousController ?? undefined,
     };
-    if (type === 'styleChange' && controller) {
-      event.style = controller.currentStyle;
-      event.pendingStyle = controller.pendingNextStyle;
+    if (type === 'styleChange') {
+      if (controller) {
+        event.style = controller.currentStyle;
+        event.pendingStyle = controller.pendingNextStyle;
+      } else if (this._focusedNote !== null) {
+        // note 표면 — 커밋 DOM 컨트롤러가 없으므로 노트 삽입 스타일/pending으로 채운다
+        const noteStyle = this._noteCurrentStyle();
+        if (noteStyle !== null) event.style = noteStyle;
+        if (this._notePendingStyle !== undefined) event.pendingStyle = this._notePendingStyle;
+      }
     }
 
     this._dispatching = true;
