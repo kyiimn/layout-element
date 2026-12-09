@@ -1,3 +1,5 @@
+import type { TableRowHeightMode } from '../layout/table.type';
+
 /**
  * 삽입할 요소의 타입.
  * - `'frame'`: 빈 프레임 컨테이너
@@ -35,6 +37,14 @@ export interface InsertMode {
    * false면 빈 셀(children: [])로 생성.
    */
   tableFillCells?: boolean;
+  /**
+   * 테이블 생성 시 행 기본 높이 모드 (type === 'table'일 때만 사용).
+   * `'at-least'`면 모든 행이 최소 높이(`height`) 이상으로 셀 콘텐츠에 맞게
+   * 자동 확장된다(인디자인 "최소/At Least" 기본값). 생략 시 엔진 기본인
+   * 고정 높이(exact) 행이 생성된다 — 미전달 경로는 기존 데이터와
+   * byte-identical을 유지한다.
+   */
+  tableHeightMode?: TableRowHeightMode;
 }
 
 /**

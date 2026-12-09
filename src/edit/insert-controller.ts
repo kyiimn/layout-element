@@ -12,7 +12,7 @@ import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutFrameElement } from "@/components/layout/frame.element";
 import type { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
-import { FrameData, TableData, TableRowData, TableCellData } from "@/types";
+import { FrameData } from "@/types";
 import {
   encodeSpanInsert,
   resolveCrossPage,
@@ -33,6 +33,7 @@ import {
   type SnapRectMm,
 } from "./snap-engine";
 import { collectContainerSnapCandidates, getMountedPages, type ContainerSnapContext } from "./snap-context";
+import { buildTableData } from "./insert-table-data";
 
 /** 드래그-삽입을 통한 새 요소 생성을 관리하는 컨트롤러. */
 export class InsertController {
@@ -934,7 +935,7 @@ export class InsertController {
       const rows = mode.tableRows ?? 3;
       const cols = mode.tableCols ?? 3;
       const fillCells = mode.tableFillCells ?? true;
-      frameData.children = this._createTableData(rows, cols, fillCells);
+      frameData.children = buildTableData(rows, cols, fillCells, mode.tableHeightMode);
     }
     return frameData;
   }
@@ -1022,30 +1023,6 @@ export class InsertController {
   private _createElement(mode: InsertMode, container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement, left: number, top: number, width: number, height: number, zIndex: number): HTMLElement {
     const frameData = this._buildFrameTemplate(mode, left, top, width, height, zIndex);
     return container.appendChildData(frameData);
-  }
-
-  private _createTableData(rows: number, cols: number, fillCells: boolean): TableData {
-    const children: TableRowData[] = [];
-    for (let r = 0; r < rows; r++) {
-      const cells: TableCellData[] = [];
-      for (let c = 0; c < cols; c++) {
-        cells.push({
-          type: 'td',
-          children: fillCells
-            ? [{
-                type: 'frame',
-                left: 0, top: 0,
-                width: 1, height: 1,
-                position: 'static',
-                zIndex: 1,
-                children: { type: 'text-frame', content: '' },
-              }]
-            : [],
-        });
-      }
-      children.push({ type: 'tr', height: 5, children: cells });
-    }
-    return { type: 'table', children };
   }
 
   /** 직선 삽입용 풀-뷰포트 SVG 프리뷰를 생성한다. */

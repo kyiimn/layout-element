@@ -8,6 +8,7 @@ export * from "./run-map";
 export * from "./note-content-splice";
 export * from "./note-text-controller";
 export * from "./insert-controller";
+export * from "./insert-table-data";
 export * from "./layout-edit-controller";
 export * from "./layout-selection-controller";
 export * from "./image-edit-controller";
