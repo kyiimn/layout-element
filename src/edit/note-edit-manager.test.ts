@@ -13,6 +13,7 @@ import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { EditManager } from "./edit-manager";
 import { ColorRegistry } from "@/resource/color-registry";
 import type { DocumentData, ParagraphBlockStyle, TextInlineData } from "@/types";
+import { DEFAULT_FOOTNOTE_OPTIONS, DEFAULT_ENDNOTE_OPTIONS } from "@/types";
 
 const ensureJsdomShims = (): void => {
   if (!globalThis.CSS) {
@@ -137,12 +138,12 @@ describe("in-context note editing — EditManager state machine (WU-C)", () => {
     manager.addEventListener("documentMutation", mutationSpy);
 
     manager.focusNote(fn!.id, 0);
-    expect(manager.focusedNote).toEqual({ footnoteId: fn!.id, noteOffset: 0 });
+    expect(manager.focusedNote).toEqual({ footnoteId: fn!.id, noteOffset: 0, selection: null });
     expect(focusEvents).toEqual([fn!.id]);
 
-    // 커서 이동 — 상태 갱신, 이벤트 없음
-    manager.moveNoteCaret(3);
-    expect(manager.focusedNote).toEqual({ footnoteId: fn!.id, noteOffset: 3 });
+    // 커서 이동 — 선택 상태 갱신 포함, 이벤트 없음
+    manager.moveNoteCaret(3, null);
+    expect(manager.focusedNote).toEqual({ footnoteId: fn!.id, noteOffset: 3, selection: null });
     expect(focusEvents).toHaveLength(1);
 
     // 무변경 커밋 — 커밋 없이 커서만 반영
@@ -195,7 +196,7 @@ describe("in-context note editing — EditManager state machine (WU-C)", () => {
     expect(committedBold?.textInlineStyle).toBe(boldRef);
 
     // 커밋 후 커서 반영
-    expect(manager.focusedNote).toEqual({ footnoteId: fn!.id, noteOffset: 5 });
+    expect(manager.focusedNote).toEqual({ footnoteId: fn!.id, noteOffset: 5, selection: null });
 
     docEl.remove();
   });
@@ -253,7 +254,7 @@ describe("in-context note editing — EditManager state machine (WU-C)", () => {
     expect(manager.focusTextFrame(tf as LayoutTextFrameElement, { cursorOffset: 3 })).toBe(true);
     expect(manager.focusedTextFrame).not.toBeNull();
     manager.focusNote(fn!.id, 0);
-    expect(manager.focusedNote).toEqual({ footnoteId: fn!.id, noteOffset: 0 });
+    expect(manager.focusedNote).toEqual({ footnoteId: fn!.id, noteOffset: 0, selection: null });
     expect(manager.focusedTextFrame).toBeNull();
 
     // 역방향 — note 편집 중 focusTextFrame: note 포커스가 해제되고 텍스트 포커스만 남는다
@@ -284,7 +285,6 @@ describe("in-context note editing — EditManager state machine (WU-C)", () => {
     manager.focusNote(fn!.id, 1);
     manager.reset();
     expect(manager.focusedNote).toBeNull();
-    expect(manager.focusedNote).not.toEqual({ footnoteId: fn!.id, noteOffset: 1 });
 
     docEl.remove();
   });
@@ -298,6 +298,234 @@ describe("in-context note editing — EditManager state machine (WU-C)", () => {
     const fn = manager.insertFootnote("각주 본문", { frameId: "tf-1", offset: 3 });
     expect(manager.readFootnote(fn!.id)?.content).toBe("각주 본문");
     expect(manager.readFootnote("fn-missing")).toBeUndefined();
+    docEl.remove();
+  });
+
+  it("getNoteReferenceNumbers returns the engine numbering the body references commit (startAt·style·restart 반영)", () => {
+    ensureJsdomShims();
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = {
+      id: "doc-note-numbers",
+      width: 210,
+      height: 297,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: { lineGap: 1.25 },
+      textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+      colors: { K100: { c: 0, m: 0, y: 0, k: 255 } },
+      endnoteOptions: { ...DEFAULT_ENDNOTE_OPTIONS, numberingStyle: "koreanHangul", startAt: 3, restartEvery: "story" },
+      endnotes: [{ id: "en-1", content: "첫 미주" }, { id: "en-2", content: "둘째 미주" }],
+      stories: [
+        { id: "s1", textFrameIds: ["tf1"], content: ["본문1", { content: "1", endnoteId: "en-1" }] },
+        { id: "s2", textFrameIds: ["tf2"], content: ["본문2", { content: "1", endnoteId: "en-2" }] },
+      ],
+      pages: [
+        {
+          id: "page-1",
+          pageNumber: 1,
+          width: 210,
+          height: 297,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: {},
+          textStyle: {},
+          children: [
+            { id: "frame-1", type: "frame", position: "absolute", left: 15, top: 15, width: 120, height: 50, children: { type: "text-frame", id: "tf1" } },
+            { id: "frame-2", type: "frame", position: "absolute", left: 15, top: 200, width: 120, height: 50, children: { type: "text-frame", id: "tf2" } },
+          ],
+        },
+      ],
+    };
+    docEl.layout();
+    const manager = docEl.editManager;
+    const numbers = manager.getNoteReferenceNumbers();
+    expect(numbers).toBeDefined();
+    // 번호 스타일(koreanHangul)·시작 번호(startAt 3) — 행 순서 인덱스(1)가 아니라 엔진 산출이다
+    expect(numbers?.endnotes.get("en-1")?.referenceText).toBe("다");
+    expect(numbers?.footnotes.size).toBe(0);
+    // restartEvery 'story' — 두 번째 스토리 미주도 스토리 시작값에서 재시작한다
+    expect(numbers?.endnotes.get("en-2")?.referenceText).toBe("다");
+    // orderedEndnoteIds = 번호 발생 순서(문서 읽기 순서) — 목록 정렬의 엔진 소스다
+    expect(numbers?.orderedEndnoteIds).toEqual(["en-1", "en-2"]);
+    docEl.remove();
+  });
+
+  it("collects block coverages across a frame chain (WU-E)", () => {
+    ensureJsdomShims();
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    const noteText = "가나다라마바사아자차카타파하 ABCDEFGHIJKLMNOPQRSTUVWXYZ 1234567890 ".repeat(12);
+    docEl.data = {
+      id: "doc-note-chain",
+      width: 100,
+      height: 100,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: { lineGap: 1.25 },
+      textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+      footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS, allowSplitFootnotes: true, spanFootnotesAcrossColumns: false },
+      footnotes: [{ id: "fn-1", content: noteText }],
+      stories: [{ id: "s1", textFrameIds: ["tf1", "tf2"], content: ["본문", { content: "1", footnoteId: "fn-1" }] }],
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 100,
+          height: 100,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: {},
+          textStyle: {},
+          children: [
+            { id: "f1", type: "frame", position: "absolute", left: 0, top: 0, width: 80, height: 30, children: { type: "text-frame", id: "tf1" } },
+            { id: "f2", type: "frame", position: "absolute", left: 0, top: 40, width: 80, height: 40, children: { type: "text-frame", id: "tf2" } },
+          ],
+        },
+      ],
+    };
+    docEl.layout();
+    docEl.layout();
+    const manager = new EditManager(docEl);
+    const coverages = manager.getNoteBlockCoverages("fn-1");
+    expect(coverages.length).toBeGreaterThanOrEqual(2);
+    // 블록 슬라이스 계약 — note-논리 구간 단조·연속, 첫 블록은 0에서 시작
+    expect(coverages[0]?.start).toBe(0);
+    for (let i = 1; i < coverages.length; i++) {
+      expect(coverages[i]?.start).toBe(coverages[i - 1]?.end);
+      expect(coverages[i]?.start).toBeGreaterThan(coverages[i - 1]!.start);
+    }
+    // 마지막 커버리지는 본문 끝으로 닫힌다 (overflow 미배치 꼬리 포함)
+    const last = coverages[coverages.length - 1]!;
+    expect(last.end).toBe(noteText.length);
+    // 체인 베이스 — 후속 프레임의 엔진 로컬 시작은 0 (프레임 간 누적은 체인 베이스가 소유)
+    const tf1El = docEl.querySelector("#tf1") as LayoutTextFrameElement;
+    const tf2El = docEl.querySelector("#tf2") as LayoutTextFrameElement;
+    expect(manager.getFootnoteChainDisplayBase("fn-1", tf1El)).toBe(0);
+    expect(manager.getFootnoteChainDisplayBase("fn-1", tf2El)).toBe(coverages[0]!.displayChars);
+    docEl.remove();
+  });
+
+  it("orders note block coverages by the story chain, not DOM order (WU-M)", () => {
+    ensureJsdomShims();
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    const noteText = "가나다라마바사아자차카타파하 ABCDEFGHIJKLMNOPQRSTUVWXYZ 1234567890 ".repeat(12);
+    docEl.data = {
+      id: "doc-note-chain-order",
+      width: 100,
+      height: 100,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: { lineGap: 1.25 },
+      textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+      footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS, allowSplitFootnotes: true, spanFootnotesAcrossColumns: false },
+      footnotes: [{ id: "fn-1", content: noteText }],
+      // 체인 순서 = tf2 → tf1 (DOM 문서 순서 tf1 → tf2와 역순)
+      stories: [{ id: "s1", textFrameIds: ["tf2", "tf1"], content: ["본문", { content: "1", footnoteId: "fn-1" }] }],
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 100,
+          height: 100,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: {},
+          textStyle: {},
+          children: [
+            { id: "f1", type: "frame", position: "absolute", left: 0, top: 0, width: 80, height: 30, children: { type: "text-frame", id: "tf1" } },
+            { id: "f2", type: "frame", position: "absolute", left: 0, top: 40, width: 80, height: 40, children: { type: "text-frame", id: "tf2" } },
+          ],
+        },
+      ],
+    };
+    docEl.layout();
+    docEl.layout();
+    const manager = new EditManager(docEl);
+    const coverages = manager.getNoteBlockCoverages("fn-1");
+    expect(coverages.length).toBeGreaterThanOrEqual(2);
+    // 커버리지 순서 = 체인(스토리) 순서 — 첫 커버리지는 tf2(체인 선두), tf1은 이월 후속
+    expect(coverages[0]!.frameId).toBe("tf2");
+    expect(coverages[coverages.length - 1]!.frameId).toBe("tf1");
+    // 체인 베이스 — tf1의 표시 시작 = tf2 블록 문자 수 합(parked 여부와 무관)
+    const tf1El = docEl.querySelector("#tf1") as LayoutTextFrameElement;
+    const tf2Chars = coverages.filter((c) => c.frameId === "tf2").reduce((a, c) => a + c.displayChars, 0);
+    expect(manager.getFootnoteChainDisplayBase("fn-1", tf1El)).toBe(tf2Chars);
+    docEl.remove();
+  });
+
+  it("applies inline style to the note selection in one commit (WU-F)", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = makeBaseDoc();
+    docEl.layout();
+    const manager = new EditManager(docEl);
+    const fn = manager.insertFootnote("본문", { frameId: "tf-1", offset: 2 });
+    expect(fn).not.toBeNull();
+
+    const boldRef = { fontWeight: 700 };
+    manager.updateFootnoteContent(fn!.id, ["가", "중", { content: "볼드", textInlineStyle: boldRef }, "다"]);
+    manager.focusNote(fn!.id, 4);
+    manager.moveNoteCaret(4, { start: 1, end: 4 });
+    const mutationSpy = vi.fn();
+    manager.addEventListener("documentMutation", mutationSpy);
+
+    // 선택 [1, 4)에 굵게 — 단일 진입점(applyTextStyle)에서 note로 라우팅
+    expect(manager.applyTextStyle({ fontWeight: 700 })).toBe(true);
+    expect(mutationSpy).toHaveBeenCalledTimes(1);
+    const committed = docEl.data.footnotes?.find((f) => f.id === fn?.id);
+    const items = (committed?.content ?? []) as (string | TextInlineData)[];
+    // [1,4): "중" + "볼드"가 굵게, 앞 런("가")·뒤("다")는 불변
+    expect(items).toEqual([
+      "가",
+      { content: "중볼드", textInlineStyle: { fontWeight: 700 } },
+      "다",
+    ]);
+    // 런 보존 — 기존 진한 런의 내용이 선택 범위에 통합된다(applyStyleToRange 병합 계약)
+    const boldRun = (items.find((c): c is TextInlineData => typeof c !== "string") ?? null);
+    expect(boldRun?.content).toBe("중볼드");
+    expect(boldRun?.textInlineStyle).toEqual({ fontWeight: 700 });
+
+    // 커서 상태(선택 없음) — 커서 기반 적용은 pending으로 보류된다(이후 입력에 적용)
+    manager.moveNoteCaret(4, null);
+    expect(manager.applyNoteInlineStyle({ fontWeight: 700 })).toBe(true);
+    expect(manager.pendingNextStyle?.fontWeight).toBe(700);
+    // pending 타이핑 — 삽입 런이 pending 스타일로 커밋되고 pending은 유지된다
+    expect(manager.setNoteBodyText("가중볼드굵다", 5)).toBe(true);
+    const typed = (docEl.data.footnotes?.find((f) => f.id === fn?.id)?.content ?? []) as (string | TextInlineData)[];
+    const typedBold = typed.find((c): c is TextInlineData => typeof c === "string" ? false :
+      (c as TextInlineData).content === "굵" && (c as TextInlineData).textInlineStyle?.fontWeight === 700);
+    expect(typedBold).toBeDefined();
+    expect(manager.pendingNextStyle).toBeDefined();
+
+    // 문단 patch — note 경로 미지원(계획 명시)
+    expect(manager.applyTextStyle({}, { lineGap: 1.5 })).toBe(false);
+
+    docEl.remove();
+  });
+
+  it("applies and clears a character style name on the note selection (WU-F)", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = makeBaseDoc();
+    docEl.layout();
+    const manager = new EditManager(docEl);
+    const fn = manager.insertFootnote("각주 본문", { frameId: "tf-1", offset: 3 });
+    expect(fn).not.toBeNull();
+
+    manager.focusNote(fn!.id, 4);
+    manager.moveNoteCaret(4, { start: 0, end: 2 });
+    expect(manager.applyCharacterStyleName("인용")).toBe(true);
+    const committed = docEl.data.footnotes?.find((f) => f.id === fn?.id);
+    const first = (committed?.content ?? [])[0] as TextInlineData;
+    expect(first?.characterStyleName).toBe("인용");
+
+    // 해제 — null 적용
+    expect(manager.applyNoteCharacterStyleName(null)).toBe(true);
+    const cleared = docEl.data.footnotes?.find((f) => f.id === fn?.id);
+    expect(((cleared?.content ?? [])[0] as TextInlineData).characterStyleName).toBeUndefined();
+
     docEl.remove();
   });
 });
