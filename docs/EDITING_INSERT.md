@@ -14,7 +14,7 @@
 
 - **삽입 가능한 요소**: `frame`, `text`, `textFrame`, `image`, `table`
 - **배치 모드**: `absolute`(mm 좌표) 또는 `static`(컬럼/라인 그리드)
-- **테이블**: `type: 'table'` 시 `tableRows`/`tableCols`로 행/열 수 지정 (기본값 3×3), `tableFillCells`로 각 셀을 textFrame frame로 채울지 여부 지정 (기본값 `true`)
+- **테이블**: `type: 'table'` 시 `tableRows`/`tableCols`로 행/열 수 지정 (기본값 3×3), `tableFillCells`로 각 셀을 textFrame frame로 채울지 여부 지정 (기본값 `true`), `tableHeightMode`로 행 기본 높이 모드 지정 — `'at-least'`면 모든 행이 최소 높이(5mm) 이상으로 셀 콘텐츠에 맞게 자동 확장(인디자인 "최소/At Least" 기본값과 동일), 생략 시 고정 높이(exact)
 - **취소**: 드래그 중 `ESC` 키를 누르면 미리보기 사각형이 제거되고 `insertCancel` 이벤트가 발생한다.
 
 삽입 모드가 활성화되면 문서 요소의 커서가 `crosshair`로 바뀌고, 기존 레이아웃 선택은 자동으로 해제된다. 삽입 모드 중에는 레이아웃 선택과 드래그 이동이 동작하지 않아 삽입 동작과 충돌하지 않는다.
@@ -131,6 +131,7 @@ interface InsertMode {
 | `tableRows` | `number` | 테이블 행 수 (`type === 'table'`일 때만, 기본값 3) |
 | `tableCols` | `number` | 테이블 열 수 (`type === 'table'`일 때만, 기본값 3) |
 | `tableFillCells` | `boolean` | 각 셀을 textFrame frame로 채울지 여부 (`type === 'table'`일 때만, 기본값 `true`). `false`면 빈 셀(`children: []`)로 생성 |
+| `tableHeightMode` | `'exact' \| 'at-least'` | 행 기본 높이 모드 (`type === 'table'`일 때만). `'at-least'`면 모든 행에 `heightMode: 'at-least'` 기록 — 최소 높이(5mm) 이상으로 셀 콘텐츠에 맞게 자동 확장. 생략/`'exact'`면 키를 기록하지 않아 엔진 기본(고정) |
 
 `text`와 `textFrame`는 모두 `<x-layout-text-frame>`를 내부에 생성하지만, `text`는 `type: 'text'` 데이터로, `textFrame`는 `type: 'text-frame'` 데이터로 변환된다. `text` 타입은 `frame.element.ts`의 `data` 세터에서 `{ ...child, type: 'text-frame' }`로 변환되며, 이때 `column`/`gap`을 명시적으로 설정하지 않아 부모 모델에서 상속받는다. 실제 렌더링에서는 둘 다 단락 요소로 표시된다.
 
@@ -459,7 +460,7 @@ const frameData: FrameData = {
 | `text` | `{ type: 'text', content: '' }` | `<x-layout-text-frame>` (`type`을 `'text-frame'`으로 변환, `column`/`gap` 생략 → 부모 모델에서 상속) |
 | `textFrame` | `{ type: 'text-frame', content: '' }` | `<x-layout-text-frame>` (단락 데이터, `column`/`gap` 생략 → 부모 모델에서 상속) |
 | `image` | `{ type: 'image', x: 0, y: 0, width: 100, height: 100, dpi: 72, url: '' }` | `<x-layout-image>` (100×100px, 72dpi, 빈 url) |
-| `table` | `_createTableData(rows, cols, fillCells)` | `<x-layout-table>` (행 높이 5mm, 열 너비 자동 균등 분할). `tableFillCells !== false`(기본값)면 각 셀에 빈 textFrame frame, `false`면 빈 셀(`children: []`) |
+| `table` | `buildTableData(rows, cols, fillCells, tableHeightMode)` ([`insert-table-data.ts`](../../src/edit/insert-table-data.ts)) | `<x-layout-table>` (행 높이 5mm, 열 너비 자동 균등 분할). `tableFillCells !== false`(기본값)면 각 셀에 빈 textFrame frame, `false`면 빈 셀(`children: []`). `tableHeightMode: 'at-least'`면 모든 행이 자동 확장 기본(`heightMode: 'at-least'`), 생략 시 고정 |
 
 ### 6.2 `column`/`gap` 상속
 

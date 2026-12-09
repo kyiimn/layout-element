@@ -1216,16 +1216,18 @@ interface InsertMode {
   tableRows?: number;        // 기본값 3
   tableCols?: number;        // 기본값 3
   tableFillCells?: boolean;  // 기본값 true — false면 빈 셀(children: [])로 생성
+  tableHeightMode?: TableRowHeightMode; // 'at-least'면 모든 행이 자동 확장 기본 (생략 시 고정)
 }
 ```
 
 ### 15.2 테이블 생성 동작
 
 `InsertController._createElement`에서 `mode.type === 'table'`일 때:
-- `_createTableData(rows, cols, fillCells)`로 `TableData` 생성
+- `buildTableData(rows, cols, fillCells, heightMode?)`로 `TableData` 생성 — `src/edit/insert-table-data.ts` 단일 소스
 - `tableFillCells !== false`(기본값)이면 각 셀은 빈 frame(빈 textFrame 포함)를 자식으로 가짐
 - `tableFillCells === false`면 각 셀은 빈 셀(`children: []`)로 생성 — 사용자가 직접 셀에 요소를 삽입해야 함
 - 행 높이 기본값: 5mm
+- 행 높이 모드: `tableHeightMode: 'at-least'`일 때만 모든 행에 `heightMode: 'at-least'`(최소 높이 이상 자동 확장) 기록 — 미전달/'exact'는 키 미기록(고정 높이)
 - 열 너비: 자동 균등 분할 (생성 후 `colWidths`로 조정 가능)
 - frame의 `children`에 `TableData`를 설정
 
