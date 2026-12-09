@@ -10,7 +10,7 @@ import type { ParagraphBlockStyle } from "@/types/layout/text-frame.type";
 import { canonicalizeVariablePlaceholder } from "@/engine/master-resolver";
 import { TextEditCoordinateMapper } from "./text-edit-coordinate-mapper";
 import { EditManager } from "./edit-manager";
-import { DEFAULT_TEXT_ALIGN, Z_INDEX_TEXTAREA, SHORTCUT_BOLD_WEIGHT, SHORTCUT_OUTLINE_THICKNESS, SHORTCUT_MIN_FONT_SIZE, SHORTCUT_MIN_SPACE_RATIO, DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM, TEXT_INLINE_STYLE_FIELDS, BLOCK_PARAGRAPH_STYLE_FIELDS, PARAGRAPH_STYLE_FIELDS } from "@/constants";
+import { DEFAULT_TEXT_ALIGN, Z_INDEX_TEXTAREA, SHORTCUT_BOLD_WEIGHT, SHORTCUT_OUTLINE_THICKNESS, SHORTCUT_MIN_FONT_SIZE, SHORTCUT_MIN_SPACE_RATIO, DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM, TEXT_INLINE_STYLE_FIELDS, BLOCK_PARAGRAPH_STYLE_FIELDS, PARAGRAPH_STYLE_FIELDS, RIGHT_INDENT_TAB_CHAR } from "@/constants";
 import { firstNonEmpty, TextFrameEngine } from "@/engine/text-frame-engine";
 import {
   normalizeParagraphBlocks,
@@ -1355,9 +1355,9 @@ export class TextEditController {
         model.textContent = insertTextIntoInline(
           deleteTextFromInline(model.textContent, tabInsertAt, tabDeleteLen),
           tabInsertAt,
-          "\t",
+          RIGHT_INDENT_TAB_CHAR,
         );
-        this._syncParagraphsOnSplice(model, plainBefore, tabInsertAt, tabDeleteLen, "\t");
+        this._syncParagraphsOnSplice(model, plainBefore, tabInsertAt, tabDeleteLen, RIGHT_INDENT_TAB_CHAR);
         this._runMap = runMapFromContent(model.textContent);
         this._cursorModel.offset = tabInsertAt + 1;
         this._taResyncAfterWindowChange();
@@ -2836,7 +2836,7 @@ export class TextEditController {
       : null;
     const textAlign = this._textFrame.paragraphStyle?.textAlign || DEFAULT_TEXT_ALIGN;
     if ((textAlign === 'right' || textAlign === 'center')
-      || cursorLine?.parts.some((part) => part.content.includes("\t"))) return;
+      || cursorLine?.parts.some((part) => part.content.includes(RIGHT_INDENT_TAB_CHAR))) return;
 
     const newSpan = this._createOptimisticSpan(char, sourceOffset, optimisticStyle);
     const leftMm = this._computeTempSpanLeft(useSpan, usePlacement.atEndOfChar);

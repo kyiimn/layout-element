@@ -13,7 +13,7 @@
  * @file src/engine/paragraph-canvas.ts
  */
 
-import { INLINE_MARKER_SENTINEL, RIGHT_INDENT_TAB_CHAR } from "@/constants";
+import { INLINE_MARKER_SENTINEL, NORMAL_TAB_CHAR, RIGHT_INDENT_TAB_CHAR } from "@/constants";
 import { buildFootnoteGlyphAreas } from "./footnote-layout";
 import { computeStripRange, firstNonEmpty } from "./paragraph-text-utils";
 import { lineSpaceAfterMm } from "./style-resolver";
@@ -447,7 +447,7 @@ export function buildTextFrameDrawList(
         for (let j = stripStart; j < stripEnd; j++) {
           const char = content[j];
           if (!char || char.length === 0) continue;
-          if (char === RIGHT_INDENT_TAB_CHAR || char === INLINE_MARKER_SENTINEL) continue;
+          if (char === RIGHT_INDENT_TAB_CHAR || char === NORMAL_TAB_CHAR || char === INLINE_MARKER_SENTINEL) continue;
           // 공백은 드로잉 생략 — 히트테스트/커서는 엔진 getOffsetFromPoint가
           // 좌표를 소유하므로 명령 목록에 넣지 않는다 (§4.1).
           if (char === ' ') continue;

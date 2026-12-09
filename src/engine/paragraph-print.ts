@@ -13,7 +13,7 @@
  * @file src/engine/paragraph-print.ts
  */
 
-import { DEFAULT_FONT_STYLE, INLINE_MARKER_SENTINEL, RIGHT_INDENT_TAB_CHAR } from "@/constants";
+import { DEFAULT_FONT_STYLE, INLINE_MARKER_SENTINEL, NORMAL_TAB_CHAR, RIGHT_INDENT_TAB_CHAR } from "@/constants";
 import type {
   TextFrameData,
   TextStyle,
@@ -169,7 +169,7 @@ export function buildTextFramePrintPostData(
         for (let j = stripStart; j < stripEnd; j++) {
           const char = content[j];
           if (!char || char.length === 0) continue;
-          if (char === RIGHT_INDENT_TAB_CHAR || char === INLINE_MARKER_SENTINEL) continue;
+          if (char === RIGHT_INDENT_TAB_CHAR || char === NORMAL_TAB_CHAR || char === INLINE_MARKER_SENTINEL) continue;
 
           const inlineStyle = inlineStyles?.[j];
 

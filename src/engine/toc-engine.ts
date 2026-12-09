@@ -6,7 +6,7 @@
  * @file src/engine/toc-engine.ts
  */
 
-import { INLINE_MARKER_SENTINEL } from "../constants/defaults";
+import { INLINE_MARKER_SENTINEL, NORMAL_TAB_CHAR } from "../constants/defaults";
 import type {
   DocumentData,
   FrameData,
@@ -275,7 +275,7 @@ export const buildTocStoryPayload = (
       content.push("\n");
     }
     const pos = entry.mapping.pageNumberPosition ?? "after";
-    const between = entry.mapping.betweenEntryAndNumber ?? "\t";
+    const between = entry.mapping.betweenEntryAndNumber ?? NORMAL_TAB_CHAR;
     const betweenRun: TextInlineData | string | null =
       between.length > 0
         ? entry.mapping.betweenStyleName !== undefined
@@ -314,7 +314,7 @@ export const buildTocStoryPayload = (
       pageNumber: e.pageNumber,
       level: e.level,
       pos: e.mapping.pageNumberPosition ?? "after",
-      between: e.mapping.betweenEntryAndNumber ?? "\t",
+      between: e.mapping.betweenEntryAndNumber ?? NORMAL_TAB_CHAR,
       entryStyle: e.mapping.entryStyleName,
       pageNumStyle: e.mapping.pageNumberStyleName,
       betweenStyle: e.mapping.betweenStyleName,

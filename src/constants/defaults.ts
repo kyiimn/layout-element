@@ -133,6 +133,29 @@ export const DEFAULT_VERTICAL_ALIGN = 'top';
  */
 export const RIGHT_INDENT_TAB_CHAR = "\t";
 
+/**
+ * 일반 탭 문자 (`\uE000`, Private Use Area).
+ *
+ * InDesign의 "번호 + 탭 + 본문" 구분자(각주/미주/목차)와 동일한 의미론을 가지는
+ * 고정폭 구분 문자이다. `RIGHT_INDENT_TAB_CHAR`(우측 들여쓰기 탭, `\t`)와는
+ * 엄격히 구분된다:
+ *
+ * - **폭**: 공백과 동일한 고정폭(`spaceRatio × fontSize`)으로 조판되어
+ *   마커와 본문 사이에 간격을 만든다(폭 0이 아니다).
+ * - **정렬**: `RIGHT_INDENT_TAB_CHAR`와 달리 `_computeCharOffsets()`의
+ *   좌우 밀기 세그먼트 분할(`tabIdx`)을 유발하지 않는다 — 뒤 텍스트는
+ *   좌측 정렬을 유지한다.
+ * - **희소성**: 일반 본문에 등장하지 않는 비인쇄 마커이므로, 미주 스토리
+ *   역매핑(`endnote-sync.ts`의 `findSeparatorInBlock`)이 이 문자를 항목 경계
+ *   검출에 안전하게 사용할 수 있다(공백은 본문에 흔해 경계 오탐 발생).
+ * - **인쇄**: 글리프가 없으므로 print/canvas 경로에서 `RIGHT_INDENT_TAB_CHAR`와
+ *   동일하게 비인쇄 처리된다(간격은 조판 단계의 char 위치로 반영).
+ *
+ * 주의: `RIGHT_INDENT_TAB_CHAR`(`\t`)를 구분자로 사용하면 좌우 밀기가 발생하므로
+ * 각주/미주/목차 구분자의 기본값은 반드시 이 상수를 사용해야 한다.
+ */
+export const NORMAL_TAB_CHAR = "\uE000";
+
 /** 걸침표 기본값. false = OFF (기존 레이아웃과 byte-identical) */
 export const DEFAULT_HANGING_PUNCTUATION: boolean = false;
 

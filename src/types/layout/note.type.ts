@@ -1,3 +1,4 @@
+import { NORMAL_TAB_CHAR } from "@/constants";
 import type { FrameBorderStyle } from "./frame.type";
 import type { ParagraphBlockStyle } from "./text-frame.type";
 import type { TextInlineData } from "./text/text-inline.type";
@@ -42,7 +43,8 @@ export type FootnoteOptions = {
   referencePosition: NoteReferencePosition;
   referenceCharacterStyleName?: string;
   footnoteParagraphStyleName?: string;
-  separator: string; // 기본 '\t'
+  /** 번호와 본문 사이 구분 문자열. 기본 `NORMAL_TAB_CHAR`(일반 탭). `\t`(우측밀기 탭) 금지. */
+  separator: string;
   /** InDesign CC 2017+ 새 문서 기본(true): 다단 프레임의 각주를 전 컬럼 공유 대역으로 배치한다. */
   spanFootnotesAcrossColumns: boolean;
   minGapBeforeFirstFootnoteMm: number;
@@ -82,7 +84,7 @@ export const DEFAULT_FOOTNOTE_OPTIONS: FootnoteOptions = {
   restartEvery: "none",
   showPrefixSuffixIn: "none",
   referencePosition: "superscript",
-  separator: "\t",
+  separator: NORMAL_TAB_CHAR,
   spanFootnotesAcrossColumns: true,
   minGapBeforeFirstFootnoteMm: 2,
   spaceBetweenFootnotesMm: 1,
@@ -115,6 +117,6 @@ export const DEFAULT_ENDNOTE_OPTIONS: EndnoteOptions = {
   restartEvery: "continuous",
   showPrefixSuffixIn: "none",
   referencePosition: "superscript",
-  separator: "\t",
+  separator: NORMAL_TAB_CHAR,
   scope: "document",
 };

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { NORMAL_TAB_CHAR } from "@/constants";
 import type { DocumentData, NoteItemData, StoryData } from "@/types";
 import { applyEndnoteStoryTextToRegistry, syncEndnoteStories } from "./endnote-sync";
 
@@ -68,7 +69,7 @@ describe("endnote story typing persistence (WU-NOTE-3 회귀)", () => {
           id: "story-endnotes",
           role: "endnote",
           textFrameIds: ["tf-en"],
-          content: "미주\n1\t미주 1 본문 — 타이핑됨\n2\t",
+          content: `미주\n1${NORMAL_TAB_CHAR}미주 1 본문 — 타이핑됨\n2${NORMAL_TAB_CHAR}`,
         },
       ],
     );
@@ -87,7 +88,7 @@ describe("endnote story typing persistence (WU-NOTE-3 회귀)", () => {
       id: "story-endnotes",
       role: "endnote",
       textFrameIds: ["tf-en"],
-      content: ["미주\n", "1\t", "첫 미주 타이핑", "\n", "2\t", "기존", " 타이핑 연장"],
+      content: ["미주\n", `1${NORMAL_TAB_CHAR}`, "첫 미주 타이핑", "\n", `2${NORMAL_TAB_CHAR}`, "기존", " 타이핑 연장"],
     };
     const changed = applyEndnoteStoryTextToRegistry(doc, story);
     expect(changed).toBe(true);
@@ -121,7 +122,7 @@ describe("endnote story typing persistence (WU-NOTE-3 회귀)", () => {
       id: "story-endnotes",
       role: "endnote",
       textFrameIds: ["tf-en"],
-      content: ["미주\n", "1\t", "\n", "2\t", "둘째 미주"],
+      content: ["미주\n", `1${NORMAL_TAB_CHAR}`, "\n", `2${NORMAL_TAB_CHAR}`, "둘째 미주"],
     };
     applyEndnoteStoryTextToRegistry(doc, story);
     expect(doc.endnotes?.[0]?.content).toBe("");
@@ -157,7 +158,7 @@ describe("endnote story typing persistence (WU-NOTE-3 회귀)", () => {
         startAt: 1,
         restartEvery: "continuous",
         referencePosition: "superscript",
-        separator: "\t",
+        separator: NORMAL_TAB_CHAR,
         scope: "story",
       },
     };
@@ -170,7 +171,7 @@ describe("endnote story typing persistence (WU-NOTE-3 회귀)", () => {
     const cloned: DocumentData = JSON.parse(JSON.stringify(first));
     const clonedStory = cloned.stories?.find((s) => s.role === "endnote");
     if (clonedStory === undefined) throw new Error("endnote story missing");
-    clonedStory.content = ["미주\n", "1\t", "s1 미주 본문 타이핑"];
+    clonedStory.content = ["미주\n", `1${NORMAL_TAB_CHAR}`, "s1 미주 본문 타이핑"];
     const changed = applyEndnoteStoryTextToRegistry(cloned, clonedStory);
     expect(changed).toBe(true);
     expect(cloned.endnotes?.[0]?.content).toBe("s1 미주 본문 타이핑");

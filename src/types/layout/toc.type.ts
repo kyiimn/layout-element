@@ -15,7 +15,7 @@ export type TocEntryMapping = {
   pageNumberPosition?: TocPageNumberPosition;
   /** 페이지 번호 문자 스타일 이름 */
   pageNumberStyleName?: string;
-  /** 항목과 번호 사이 구분 문자열. 기본 '\t' */
+  /** 항목과 번호 사이 구분 문자열. 기본 `NORMAL_TAB_CHAR`(일반 탭). `\t`(우측밀기 탭) 금지. */
   betweenEntryAndNumber?: string;
   /** 구분 문자열에 적용할 문자 스타일 이름 */
   betweenStyleName?: string;

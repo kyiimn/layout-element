@@ -80,6 +80,7 @@ import {
   TEXT_INLINE_STYLE_FIELDS,
   BLOCK_PARAGRAPH_STYLE_FIELDS,
   RIGHT_INDENT_TAB_CHAR,
+  NORMAL_TAB_CHAR,
   INLINE_MARKER_SENTINEL,
   NOTE_REFERENCE_SIZE_RATIO,
   NOTE_REFERENCE_BASELINE_RATIO,
@@ -841,7 +842,7 @@ export class TextFrameEngine {
       return 0;
     }
 
-    if (char === " ") {
+    if (char === " " || char === NORMAL_TAB_CHAR) {
       return minWidthMm;
     }
 
@@ -1389,7 +1390,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
             let rawWidth: number;
             if (ch === RIGHT_INDENT_TAB_CHAR || ch === INLINE_MARKER_SENTINEL) {
               rawWidth = 0;
-            } else if (ch === " ") {
+            } else if (ch === " " || ch === NORMAL_TAB_CHAR) {
               rawWidth = minWidthMm;
             } else {
               const fontKey = (this._charFontName(inlineStyle) ?? "") + "|" + fontSize;
@@ -3123,7 +3124,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
           for (let i = stripStart; i < stripEnd; i++) {
             const char = part.content[i]!;
-            if (char === RIGHT_INDENT_TAB_CHAR || char === '\t') {
+            if (char === RIGHT_INDENT_TAB_CHAR) {
               flushTrack(runs.underline, 'underline');
               flushTrack(runs.breakline, 'breakline');
               continue;
@@ -3391,7 +3392,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
               });
             }
             const v = partVars[i];
-            if (v === undefined || char === RIGHT_INDENT_TAB_CHAR || char === '\t') {
+            if (v === undefined || char === RIGHT_INDENT_TAB_CHAR) {
               flush();
               continue;
             }
@@ -3613,7 +3614,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
         let rawWidth: number;
         if (char === RIGHT_INDENT_TAB_CHAR) {
           rawWidth = 0;
-        } else if (char === ' ') {
+        } else if (char === ' ' || char === NORMAL_TAB_CHAR) {
           rawWidth = minWidthMm;
         } else {
           let cached = fontWidthMap.get(char);
@@ -4015,7 +4016,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
             let rawCharWidth: number;
             if (char === RIGHT_INDENT_TAB_CHAR || char === INLINE_MARKER_SENTINEL) {
               rawCharWidth = 0;
-            } else if (char === " ") {
+            } else if (char === " " || char === NORMAL_TAB_CHAR) {
               rawCharWidth = minWidthMm;
             } else {
               let cached = fontWidthMap.get(char);
@@ -5341,7 +5342,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     let widthMm: number;
     if (char === RIGHT_INDENT_TAB_CHAR) {
       widthMm = 0;
-    } else if (char === " ") {
+    } else if (char === " " || char === NORMAL_TAB_CHAR) {
       widthMm = sr * fs * wr + lsMm;
     } else {
       const rawWidthMm = this._charWidthMm(char, inlineStyle);
@@ -5355,6 +5356,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       minWidth: char === RIGHT_INDENT_TAB_CHAR ? "0mm" : `${sr * fs}mm`,
       maxWidth: widthCss,
       textAlign: "center",
+      visibility: char === NORMAL_TAB_CHAR ? "hidden" : undefined,
     };
 
     if (ol > 0) {
@@ -5479,7 +5481,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     let widthMm: number;
     if (char === RIGHT_INDENT_TAB_CHAR) {
       widthMm = 0;
-    } else if (char === " ") {
+    } else if (char === " " || char === NORMAL_TAB_CHAR) {
       widthMm = sr * fs * wr + lsMm;
     } else {
       const rawWidthMm = this._charWidthMm(char, inlineStyle);
@@ -5493,7 +5495,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       maxWidth: widthCss,
       scale: `${wr * 0.88} 1`,
       transformOrigin: "0 center",
-      visibility: char === RIGHT_INDENT_TAB_CHAR ? "hidden" : undefined,
+      visibility: char === RIGHT_INDENT_TAB_CHAR || char === NORMAL_TAB_CHAR ? "hidden" : undefined,
     };
 
     const ol = inlineStyle?.outline ?? this.effectiveTextStyle.outline!;
@@ -5527,7 +5529,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     if (char === RIGHT_INDENT_TAB_CHAR || char === INLINE_MARKER_SENTINEL) {
       rawWidth = 0;
       return { rawWidth, swidth: 0, widthRatio: wr };
-    } else if (char === " ") {
+    } else if (char === " " || char === NORMAL_TAB_CHAR) {
       rawWidth = spaceRatio * fontSize;
     } else {
       rawWidth = this._charWidthMm(char, inlineStyle);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { INLINE_MARKER_SENTINEL } from "@/constants";
-import { DEFAULT_FOOTNOTE_OPTIONS, type DocumentData, type TextFrameData, type TextInlineData } from "@/types";
+import { INLINE_MARKER_SENTINEL, NORMAL_TAB_CHAR } from "@/constants";
+import { DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS, type DocumentData, type TextFrameData, type TextInlineData } from "@/types";
 import { ColorRegistryEngineImpl } from "./color-registry-engine";
 import { DocumentEngine } from "./document-engine";
 import { FontLoaderEngineImpl } from "./font-loader-engine";
@@ -371,15 +371,34 @@ describe("footnote glyph sourceOffset & caret mapping", () => {
   it("assigns monotonically increasing display-content offsets to glyphs", () => {
     const engine = buildSingleFootnoteEngine();
     const glyphs = enumerateFootnoteGlyphs(engine, "fn-1");
-    // 표시 컨텐츠: "1" + "\t"(구분자 슬롯) + "각주 설명 텍스트"(9자)
+    // 표시 컨텐츠: "1" + NORMAL_TAB_CHAR(구분자 슬롯) + "각주 설명 텍스트"(9자)
     expect(glyphs[0]).toMatchObject({ char: "1", sourceOffset: 0 });
     expect(glyphs).toHaveLength(10);
     for (let i = 1; i < glyphs.length; i++) {
       expect(glyphs[i]?.sourceOffset).toBeGreaterThan(glyphs[i - 1]!.sourceOffset);
     }
-    // 본문 첫 글자 '각'은 번호(1) + 구분자(\t) 슬롯 뒤의 절대 오프셋 2
+    // 본문 첫 글자 '각'은 번호(1) + 구분자(NORMAL_TAB_CHAR) 슬롯 뒤의 절대 오프셋 2
     const bodyStart = glyphs.find((g) => g.char === "각");
-    expect(bodyStart?.sourceOffset).toBe(footnotePrefixLength("1", "\t"));
+    expect(bodyStart?.sourceOffset).toBe(footnotePrefixLength("1", NORMAL_TAB_CHAR));
+  });
+
+  it("left-aligns the note body after the number+gap (NORMAL_TAB_CHAR, not right-indent tab)", () => {
+    const engine = buildSingleFootnoteEngine();
+    const glyphs = enumerateFootnoteGlyphs(engine, "fn-1");
+    const number = glyphs.find((g) => g.char === "1");
+    const bodyStart = glyphs.find((g) => g.char === "각");
+    expect(number).toBeDefined();
+    expect(bodyStart).toBeDefined();
+    // 번호와 고정폭 구분 간격 뒤에 좌측 정렬되어야 한다. 우측밀기(\t)였다면
+    // 본문이 파트 오른쪽 끝(80mm 근처)으로 밀려 큰 x를 가졌을 것이다.
+    expect(bodyStart!.xMm).toBeGreaterThan(number!.xMm + number!.widthMm);
+    expect(bodyStart!.xMm).toBeLessThan(40);
+  });
+
+  it("defaults the note separators to NORMAL_TAB_CHAR, never the right-indent tab", () => {
+    expect(DEFAULT_FOOTNOTE_OPTIONS.separator).toBe(NORMAL_TAB_CHAR);
+    expect(DEFAULT_ENDNOTE_OPTIONS.separator).toBe(NORMAL_TAB_CHAR);
+    expect(NORMAL_TAB_CHAR).not.toBe("\t");
   });
 
   it("round-trips display and note offsets through the prefix helpers", () => {

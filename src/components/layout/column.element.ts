@@ -1,6 +1,6 @@
 import { LayoutTextFrameElement } from "./text-frame.element";
 import { ColorRegistry } from "@/resource";
-import { VARIABLE_GUIDE_BG_COLOR, VARIABLE_GUIDE_BORDER_COLOR } from "@/constants/defaults";
+import { RIGHT_INDENT_TAB_CHAR, VARIABLE_GUIDE_BG_COLOR, VARIABLE_GUIDE_BORDER_COLOR } from "@/constants/defaults";
 import type { TextLineData, TextPartData } from "@/types/layout/text/text-line.type";
 import type { TextInlineStyle } from "@/types/style/text-inline-style.type";
 
@@ -1012,7 +1012,7 @@ export class LayoutColumnElement extends HTMLElement {
             partEl.insertBefore(charEl, nextRef);
           }
 
-          if (char === '\t') {
+          if (char === RIGHT_INDENT_TAB_CHAR) {
             this._applyTabGuideStyle(charEl);
           }
 

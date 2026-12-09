@@ -27,6 +27,7 @@ import {
   DEFAULT_FONT_SIZE,
   DEFAULT_LINE_GAP_MODE,
   INLINE_MARKER_SENTINEL,
+  NORMAL_TAB_CHAR,
   RIGHT_INDENT_TAB_CHAR,
 } from "@/constants";
 import { computeStripRange } from "./paragraph-text-utils";
@@ -1009,7 +1010,7 @@ const collectFootnoteGlyphAreasCore = (
           const { stripStart, stripEnd } = computeStripRange(part, fnLine, pi);
           for (let j = stripStart; j < stripEnd; j++) {
             const ch = part.content[j];
-            if (!ch || ch.length === 0 || ch === "\r" || ch === INLINE_MARKER_SENTINEL || ch === RIGHT_INDENT_TAB_CHAR) continue;
+            if (!ch || ch.length === 0 || ch === "\r" || ch === INLINE_MARKER_SENTINEL || ch === NORMAL_TAB_CHAR || ch === RIGHT_INDENT_TAB_CHAR) continue;
             const ist = part.inlineStyles?.[j];
             const chFs = ist?.fontSize ?? defaultFnFs;
             const k = j - stripStart;

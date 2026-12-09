@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { NORMAL_TAB_CHAR } from "@/constants";
 import type { DocumentData } from "@/types";
 import { ColorRegistryEngineImpl } from "./color-registry-engine";
 import { DocumentEngine } from "./document-engine";
@@ -53,7 +54,7 @@ const buildDocForToc = (): DocumentData => ({
           level: 1,
           entryStyleName: "TocEntry",
           pageNumberPosition: "after",
-          betweenEntryAndNumber: "\t",
+          betweenEntryAndNumber: NORMAL_TAB_CHAR,
           pageNumberStyleName: "TocPageNum",
         },
         {
@@ -157,7 +158,7 @@ describe("toc-engine", () => {
 
     const payload = buildTocStoryPayload(doc, doc.tocStyles![0]!, engine);
     expect(payload.content[0]).toBe("목차");
-    expect(payload.content).toContain("\t");
+    expect(payload.content).toContain(NORMAL_TAB_CHAR);
     expect(payload.content).toContain(" - ");
 
     const noneStyle: NonNullable<typeof doc.tocStyles>[number] = {
