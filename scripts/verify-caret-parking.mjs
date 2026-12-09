@@ -712,6 +712,159 @@ const r = await page.evaluate(async () => {
     await raf2();
   }
 
+  // ── 28. 라인 시작 ArrowLeft — 이전 라인 끝 주차·교차 (ArrowRight atLastChar 대칭) ──
+  // 결함: 라인 시작(bias 'start')에서 ArrowLeft가 제자리 no-op로 갇혀 이전
+  // 라인으로 올라가지 못했다 (오른쪽 방향만 경계 순환이 존재 — 사용자 보고).
+  // 수정: 라인 시작 Left는 이전 라인의 End 착지 offset으로 주차(bias 'end',
+  // 이전 라인 끝 phantom 렌더)하고 다음 Left에서 이전 라인 마지막 글자로
+  // 교차한다. 제자리 'end' 오염 금지([26]/[26b])·스레드 프레임 첫 라인 이관
+  // (verify-threading-browser 7b)은 유지.
+  {
+    const savedContent = p.data.content;
+    const savedColumn = p.column;
+    const nd = p.data;
+    nd.content = '가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허혀호가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허혀호';
+    p.data = nd;
+    p.column = 3;
+    paraFrame.height = 500;
+    p.renderMode = 'dom';
+    p.flushRender();
+    await raf2();
+    await raf2();
+    em.focusTextFrame(p);
+    const c = em.focusedController;
+    let mapper = c._mapper;
+    let model = p.model;
+    c._textarea.value = model.plainText;
+    const line1Start = mapper.getLineStartSourceOffset(0, 1);
+    const line0Top = mapper.getLineRect(0, 0)?.top;
+
+    c._cursorModel.offset = line1Start;
+    c._cursorModel.selection = null;
+    c._cursorModel.bias = 'start';
+    c._textarea.setSelectionRange(line1Start, line1Start);
+    c._updateCursorPosition();
+    c._textarea.focus();
+    c._textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+    await raf2();
+    const l1 = snap(c);
+    const l1bias = c._cursorModel.bias;
+    push('28. soft-wrap 라인 시작 Left 1회 — 이전 라인 끝 주차 (bias end, top=라인0)',
+      line1Start !== null && line1Start > 0 && l1.off === line1Start && l1bias === 'end'
+        && Math.abs(l1.top - (line0Top ?? -999)) < 2,
+      `off=${l1.off}, bias=${l1bias}, top=${l1.top}, line0Top=${line0Top}, line1Start=${line1Start}`);
+
+    c._textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+    await raf2();
+    const l2 = snap(c);
+    const l2bias = c._cursorModel.bias;
+    push('28b. soft-wrap 주차 Left 2회 — 이전 라인 마지막 글자로 교차 (bias start)',
+      l2.off === line1Start - 1 && l2bias === 'start' && Math.abs(l2.top - (line0Top ?? -999)) < 2,
+      `off=${l2.off}, bias=${l2bias}, top=${l2.top}`);
+
+    // \n 블록 경계 — 주차 offset은 \n 위치(이전 라인 End 착지)
+    model.textContent = 'AAAAAAAAAAAA\nBBBBBBBBBBBB';
+    p.flushRender();
+    await raf2();
+    await raf2();
+    mapper = c._mapper;
+    model = p.model;
+    c._textarea.value = model.plainText;
+    const nlTop = mapper.getLineRect(0, 0)?.top;
+    c._cursorModel.offset = 13;
+    c._cursorModel.selection = null;
+    c._cursorModel.bias = 'start';
+    c._textarea.setSelectionRange(13, 13);
+    c._updateCursorPosition();
+    c._textarea.focus();
+    c._textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+    await raf2();
+    const l3 = snap(c);
+    const l3bias = c._cursorModel.bias;
+    push('28c. \\n 블록 라인 시작 Left 1회 — \\n 위치 주차 (bias end, top=라인0)',
+      l3.off === 12 && l3bias === 'end' && Math.abs(l3.top - (nlTop ?? -999)) < 2,
+      `off=${l3.off}, bias=${l3bias}, top=${l3.top}, nlTop=${nlTop}`);
+
+    c._textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+    await raf2();
+    const l4 = snap(c);
+    const l4bias = c._cursorModel.bias;
+    push('28d. \\n 블록 주차 Left 2회 — 이전 라인 마지막 글자로 교차 (bias start)',
+      l4.off === 11 && l4bias === 'start' && Math.abs(l4.top - (nlTop ?? -999)) < 2,
+      `off=${l4.off}, bias=${l4bias}, top=${l4.top}`);
+
+    // ── 28e~28g. 소프트 래핑 trailing space 경계 — 주차 목표는 End 착지(경계),
+    // 가시 끝(lastVisible+1)과 다르다. 가시 끝과 비교하는 착지 재판정은 이
+    // 케이스에서 'start'로 강등되어 제자리 무한 no-op가 재현된다 (사용자 보고:
+    // 이전 라인 마지막이 스페이스면 Left 이동 불가). 결함 재현: 경계(37)에
+    // 공백을 타이핑해 trailing space 라인을 만든 뒤 라인 시작에서 Left.
+    model.textContent = '가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허혀호가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허혀호';
+    p.flushRender();
+    await raf2();
+    await raf2();
+    mapper = c._mapper;
+    model = p.model;
+    c._textarea.value = model.plainText;
+    const tsBoundary = mapper.getLineStartSourceOffset(0, 1);
+    c._cursorModel.offset = tsBoundary;
+    c._cursorModel.selection = null;
+    c._cursorModel.bias = 'start';
+    c._textarea.setSelectionRange(tsBoundary, tsBoundary);
+    c._textarea.focus();
+    // 경계에 공백 타이핑 — trailing space 라인 생성 (soft-wrap 경계는 라인 끝)
+    const v = c._textarea.value;
+    c._textarea.value = v.slice(0, tsBoundary) + ' ' + v.slice(tsBoundary);
+    c._textarea.setSelectionRange(tsBoundary + 1, tsBoundary + 1);
+    c._textarea.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: ' ', inputType: 'insertText' }));
+    await new Promise(r => setTimeout(r, 150));
+    await raf2();
+    await raf2();
+    mapper = c._mapper;
+    model = p.model;
+    c._textarea.value = model.plainText;
+    const tsLine1Start = mapper.getLineStartSourceOffset(0, 1);
+    const tsLine0Top = mapper.getLineRect(0, 0)?.top;
+    c._cursorModel.offset = tsLine1Start;
+    c._cursorModel.selection = null;
+    c._cursorModel.bias = 'start';
+    c._textarea.setSelectionRange(tsLine1Start, tsLine1Start);
+    c._updateCursorPosition();
+    c._textarea.focus();
+    c._textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+    await raf2();
+    const l5 = snap(c);
+    const l5bias = c._cursorModel.bias;
+    push('28e. trailing space 라인 시작 Left 1회 — 경계(End 착지 ≠ 가시 끝) 주차',
+      tsLine1Start !== null && l5.off === tsLine1Start && l5bias === 'end'
+        && Math.abs(l5.top - (tsLine0Top ?? -999)) < 2,
+      `off=${l5.off}, bias=${l5bias}, top=${l5.top}, tsLine0Top=${tsLine0Top}, tsLine1Start=${tsLine1Start}`);
+
+    c._textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+    await raf2();
+    const l6 = snap(c);
+    const l6bias = c._cursorModel.bias;
+    push('28f. trailing space 주차 Left 2회 — 공백 위치로 (Right의 space 정차와 대칭)',
+      l6.off === tsLine1Start - 1 && l6bias === 'start' && Math.abs(l6.top - (tsLine0Top ?? -999)) < 2,
+      `off=${l6.off}, bias=${l6bias}, top=${l6.top}`);
+
+    c._textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+    await raf2();
+    const l7 = snap(c);
+    const l7bias = c._cursorModel.bias;
+    push('28g. trailing space Left 3회 — 마지막 가시 글자로 교차',
+      l7.off === tsLine1Start - 2 && l7bias === 'start' && Math.abs(l7.top - (tsLine0Top ?? -999)) < 2,
+      `off=${l7.off}, bias=${l7bias}, top=${l7.top}`);
+
+    // 원복
+    const rd2 = p.data;
+    rd2.content = savedContent;
+    p.data = rd2;
+    p.column = savedColumn;
+    p.flushRender();
+    await raf2();
+    await raf2();
+  }
+
   if (em.focusedController) em.focusedController.blur();
   // ── 27. 선택 영역 대체 입력 — 커서 모델 선행 갱신 / textarea selection 동기화 ──
   {
