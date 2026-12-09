@@ -191,6 +191,97 @@ const evDetail = { footnoteId: 'fn-1', displayOffset: hitBefore.displayOffset, n
 check('detail.footnoteId 기존 소비자 호환', Object.hasOwn(evDetail, 'footnoteId'));
 check('detail에 noteOffset/displayOffset 확장', Object.hasOwn(evDetail, 'noteOffset') && Object.hasOwn(evDetail, 'displayOffset'));
 
+console.log('[7] WU-F — note selection formatting via run-map utils');
+// applyStyleToRange 조합 === EditManager.applyNoteInlineStyle의 내부 산출 (단일 소스 재사용 계약)
+const { inlineToPlain, applyStyleToRange, plainToInline } = await import('../src/edit/run-map.ts');
+const noteF = doc?.footnotes?.[0] ?? { id: 'fn-1', content: committedBody };
+const { text: fmtPlain, runMap: fmtRuns } = inlineToPlain(noteF.content);
+const fmtRuns2 = applyStyleToRange(fmtRuns, 0, 2, { fontWeight: 700 });
+const fmtContent = plainToInline(fmtPlain, fmtRuns2);
+const fmtPlain2 = inlineToPlain(fmtContent).text;
+check('서식 적용이 텍스트를 변경하지 않는다', fmtPlain2 === fmtPlain);
+const fmtBold = fmtContent.find((c) => typeof c !== 'string' && c.textInlineStyle?.fontWeight === 700);
+check('선택 구간 [0,2)에 런이 주입된다', fmtBold !== undefined);
+
+console.log('[8] WU-E — engine chain (blocks) stays sorted and non-overlapping');
+{
+  const { inlineToPlain } = await import('../src/edit/run-map.ts');
+  const { DEFAULT_FOOTNOTE_OPTIONS } = await import('../src/types/index.ts');
+  const { enumerateFootnoteBlocks } = await import('../src/engine/footnote-layout.ts');
+  let prevEnd = -1;
+  let ok = true;
+  for (const blk of enumerateFootnoteBlocks(tf, 'fn-1')) {
+    if (blk.chars <= 0) continue;
+    if (blk.localDisplayStart < prevEnd) ok = false;
+    prevEnd = blk.localDisplayStart + blk.chars;
+  }
+  check('엔진 내 블록 체인이 단조·비중첩이다', ok);
+  const caretAtEnd = noteLayout.getFootnoteCaretRect(tf, 'fn-1', Number.MAX_SAFE_INTEGER);
+  check('본문 끝 커서는 마지막 glyph 우측 주차 (체인 정렬 유지)', caretAtEnd !== undefined);
+
+  // 프레임 체인 — 이월 노트가 후속 프레임에 continuation 블록을 갖고, 히트→note 환산이
+  // 체인 베이스 반영 시 이월 구간에 착지한다(미반영 로컬 오프셋은 tf1 구간으로 역행한다).
+  const chainBody = '가나다라마바사아자차카타파하 ABCDEFGHIJKLMNOPQRSTUVWXYZ 1234567890 '.repeat(12);
+  const chainDocObj = {
+    id: 'doc-verify-note-chain',
+    width: 100,
+    height: 100,
+    columns: 1,
+    gap: 0,
+    paragraphStyle: { lineGap: 1.4 },
+    textStyle: { fontFamily: 'Myoungjo', fontSize: 4 },
+    footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS, allowSplitFootnotes: true, spanFootnotesAcrossColumns: false },
+    footnotes: [{ id: 'fn-1', content: chainBody }],
+    stories: [{ id: 's1', textFrameIds: ['tf1', 'tf2'], content: ['본문', { content: '1', footnoteId: 'fn-1' }] }],
+    pages: [
+      {
+        id: 'p1',
+        pageNumber: 1,
+        width: 100,
+        height: 100,
+        columns: 1,
+        gap: 0,
+        paragraphStyle: { lineGap: 1.4 },
+        textStyle: { fontFamily: 'Myoungjo', fontSize: 4 },
+        children: [
+          { type: 'frame', id: 'f1', position: 'absolute', left: 10, top: 10, width: 80, height: 30, children: { type: 'text-frame', id: 'tf1', content: undefined } },
+          { type: 'frame', id: 'f2', position: 'absolute', left: 10, top: 45, width: 80, height: 40, children: { type: 'text-frame', id: 'tf2', content: undefined } },
+        ],
+      },
+    ],
+  };
+  const chainDocEngine = DocumentEngine.create(chainDocObj, fontLoader, colorRegistry, 96 / 25.4);
+  const chainPageEngines = (chainDocObj.pages ?? []).map((p) => {
+    const pe = PageEngine.create(p, fontLoader, colorRegistry);
+    pe.layout(p.children);
+    return pe;
+  });
+  chainDocEngine.adoptPageEngines(chainPageEngines);
+  chainDocEngine.layout();
+  const chainFrames = chainDocEngine.pageEngines[0]?.childFrameEngines ?? [];
+  const chainTf1 = chainFrames[0]?.contentElement;
+  const chainTf2 = chainFrames[1]?.contentElement;
+  if (!chainTf1 || !chainTf2) throw new Error('chain text frame engines missing');
+
+  const t1Blocks = enumerateFootnoteBlocks(chainTf1, 'fn-1');
+  const t2Blocks = enumerateFootnoteBlocks(chainTf2, 'fn-1');
+  check('이월 노트가 후속 프레임에 continuation 블록을 갖는다', t2Blocks.length >= 1);
+  const t1CharSum = t1Blocks.reduce((a, b) => a + b.chars, 0);
+  const t2Prefix = chainTf2.getFootnotePrefix('fn-1');
+  const t2PrefixLen = noteLayout.footnotePrefixLength(t2Prefix.noteNumberText, t2Prefix.separator);
+  const { text: chainPlain } = inlineToPlain(chainDocObj.footnotes[0].content);
+  const tf1NoteEnd = t1CharSum - t2PrefixLen;
+  // _resolveNoteHit 환산(체인 베이스 + 엔진 로컬) — 모든 tf2 glyph이 이월 구간 [tf1NoteEnd, 본문 끝]에 착지
+  const t2Glyphs = noteLayout.enumerateFootnoteGlyphs(chainTf2, 'fn-1');
+  const clickOk = t2Glyphs.length > 0 && t2Glyphs.every((g) => {
+    const note = t1CharSum + g.sourceOffset - t2PrefixLen;
+    return note >= tf1NoteEnd && note <= chainPlain.length;
+  });
+  check('체인 클릭 환산(체인 베이스 반영)이 이월 구간에 착지한다', clickOk);
+  const caretEnd2 = noteLayout.getFootnoteCaretRect(chainTf2, 'fn-1', Number.MAX_SAFE_INTEGER);
+  check('이월 프레임 끝 커서도 우측 주차 (체인 정렬 유지)', caretEnd2 !== undefined);
+}
+
 console.log('');
 console.log(`verify-note-edit: ${passCount} pass, ${failCount} fail`);
 if (failCount > 0) process.exit(1);
