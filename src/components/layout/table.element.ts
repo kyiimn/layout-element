@@ -11,17 +11,22 @@ import {
   TableEngine,
   computeTargetMinRowHeight,
   inverseRotateDelta,
+  buildTableFootnoteGlyphAreas,
+  getTableFootnoteBlockHitFromPoint,
+  footnoteDisplayOffsetToNoteOffset,
   type BorderSegment,
   type FrameBuildContext,
 } from "@/engine";
-import { ColorRegistry } from "@/resource";
-import { Z_INDEX_TABLE_BORDER, Z_INDEX_TABLE_RESIZE, Z_INDEX_TABLE_SELECTION, MIN_TABLE_COL_WIDTH, MIN_TABLE_ROW_HEIGHT, DEFAULT_PPM } from "@/constants";
+import { ColorRegistry, FontLoader } from "@/resource";
+import { Z_INDEX_TABLE_BORDER, Z_INDEX_TABLE_RESIZE, Z_INDEX_TABLE_SELECTION, MIN_TABLE_COL_WIDTH, MIN_TABLE_ROW_HEIGHT, DEFAULT_PPM, DEFAULT_FONT_SIZE } from "@/constants";
 import {
   genUUID,
   ensureOverlaySvg,
   configureOverlaySvgBox,
   createSvgLine,
   strokeDasharrayForBorderStyle,
+  resolveCssColorName,
+  resolveTextFramePpm,
 } from "@/utils";
 import { EditManager } from "@/edit/edit-manager";
 import { TableKeyboardController } from "@/edit/table-keyboard-controller";
@@ -310,6 +315,164 @@ export class LayoutTableElement extends HTMLElement {
     for (const tr of this.items) {
       await tr.render();
     }
+    this._renderFootnoteAreas();
+  }
+
+  /**
+   * 프레임 하단 각주 스트림(플랜 rev2 WU-F5)을 화면에 표시한다.
+   *
+   * 엔진 글자 기하 단일 소스(`buildTableFootnoteGlyphAreas`)를 소비해 rule +
+   * glyph span을 프레임 콘텐츠 박스 기준으로 배치한다(텍스트 프레임 각주 렌더와
+   * 동일 형태). 콘텐츠 박스 원점 오프셋은 엔진 데이터
+   * (`tableFootnoteArea.frameContentOffsetMm`)로 단일 소스다. 스팬 클릭은 인컨텍스트
+   * 노트 편집에 진입한다(WU-F9 — `focusNote`); 세션 구성 불가(엔진/매니저·히트 부재)면
+   * `footnote-click`(composed) 폴백으로 다이얼로그 경로가 이어받는다.
+   */
+  private _renderFootnoteAreas(): void {
+    const host = this.shadowRoot ?? this;
+    for (const old of Array.from(host.querySelectorAll(':scope > div[data-table-footnote-area]'))) {
+      old.remove();
+    }
+    const engine = this._engine;
+    const areaData = engine?.tableFootnoteArea;
+    if (engine === undefined || areaData === undefined) return;
+    const areas = buildTableFootnoteGlyphAreas(engine);
+    if (areas.length === 0) return;
+    const padLeftMm = areaData.frameContentOffsetMm.left;
+    const padTopMm = areaData.frameContentOffsetMm.top;
+
+    const fnStyles = areaData.metricsEngine.resolveFootnoteEffectiveStyles();
+    const fnEffText = fnStyles.textStyle;
+    const defaultFs = fnEffText.fontSize ?? areaData.metricsEngine.effectiveTextStyle.fontSize ?? DEFAULT_FONT_SIZE;
+    const defaultColor = fnEffText.color ?? '';
+    const defaultWeight = fnEffText.fontWeight ?? 400;
+    const defaultStyle = fnEffText.fontStyle ?? '';
+    const defaultFamilyName = fnEffText.fontFamily ?? '';
+    const defaultFamily = defaultFamilyName !== '' ? FontLoader.getInstance().getFontFamily(defaultFamilyName) : '';
+    const defaultLetterSpacing = fnEffText.letterSpacing ?? 0;
+    const defaultWidthRatio = fnEffText.widthRatio ?? 1;
+
+    for (const gArea of areas) {
+      if (gArea.rule !== null) {
+        const ruleEl = document.createElement('div');
+        ruleEl.dataset.tableFootnoteArea = 'rule';
+        ruleEl.style.position = 'absolute';
+        ruleEl.style.left = `${padLeftMm + gArea.rule.xMm}mm`;
+        ruleEl.style.top = `${padTopMm + gArea.rule.yMm}mm`;
+        ruleEl.style.width = `${gArea.rule.widthMm}mm`;
+        ruleEl.style.borderTop = `${gArea.rule.weightMm}mm ${gArea.rule.style} ${resolveCssColorName(gArea.rule.colorName)}`;
+        ruleEl.style.pointerEvents = 'none';
+        host.appendChild(ruleEl);
+      }
+      for (const gBlock of gArea.blocks) {
+        const blkEl = document.createElement('div');
+        blkEl.dataset.tableFootnoteArea = gBlock.footnoteId;
+        blkEl.style.position = 'absolute';
+        blkEl.style.left = `${padLeftMm + gArea.colLeftMm}mm`;
+        blkEl.style.width = `${gArea.colWidthMm}mm`;
+        blkEl.style.height = `${Math.max(1, gBlock.glyphs.reduce((h, g) => Math.max(h, g.yMm + g.fontSizeMm), 0) - gBlock.yMm)}mm`;
+        blkEl.style.top = `${padTopMm + gBlock.yMm}mm`;
+        blkEl.style.pointerEvents = 'auto';
+        blkEl.style.cursor = 'pointer';
+        blkEl.addEventListener('click', (ev: MouseEvent) => {
+          ev.stopPropagation();
+          const engineNow = this._engine;
+          const manager = this.editManager;
+          const editMode = manager !== null && manager.textEditMode;
+          const hit = engineNow !== undefined && manager !== null
+            ? this._resolveNoteStreamHit(engineNow, manager, gBlock.footnoteId, ev)
+            : undefined;
+          if (!editMode || manager === null || hit === undefined) {
+            // 비-편집 모드 폴백(텍스트 프레임 밴드 콘텐츠와 동일 위계) — 다이얼로그
+            // 경로. hit이 확정되면 noteOffset을 함께 실어 호스트 재진입(히스토리 등)이
+            // 자본 없이 이어받을 수 있다(하위호환 확장 detail).
+            this.dispatchEvent(
+              new CustomEvent('footnote-click', {
+                bubbles: true,
+                composed: true,
+                detail: {
+                  footnoteId: gBlock.footnoteId,
+                  ...(hit !== undefined && {
+                    displayOffset: hit.displayOffset,
+                    noteOffset: hit.noteOffset,
+                  }),
+                },
+              }),
+            );
+            return;
+          }
+          manager.focusNote(gBlock.footnoteId, hit.noteOffset, this);
+        });
+        for (const glyph of gBlock.glyphs) {
+          const ist = glyph.inlineStyle;
+          const span = document.createElement('span');
+          span.style.position = 'absolute';
+          span.style.left = `${glyph.xMm}mm`;
+          span.style.top = `${glyph.yMm - gBlock.yMm}mm`;
+          const fs = ist?.fontSize ?? defaultFs;
+          span.style.fontSize = `${fs}mm`;
+          span.style.lineHeight = '1';
+          const colName = ist?.color ?? defaultColor;
+          span.style.color = resolveCssColorName(colName);
+          const familyName = ist?.fontFamily ?? defaultFamilyName;
+          const family = familyName !== '' ? FontLoader.getInstance().getFontFamily(familyName) : defaultFamily;
+          if (family !== '') span.style.fontFamily = family;
+          const weight = ist?.fontWeight ?? defaultWeight;
+          if (weight !== 400) span.style.fontWeight = String(weight);
+          const fontStyle = ist?.fontStyle ?? defaultStyle;
+          if (fontStyle !== '') span.style.fontStyle = fontStyle;
+          const letterSpacing = (ist?.letterSpacing ?? defaultLetterSpacing) * fs;
+          if (letterSpacing !== 0) {
+            span.style.letterSpacing = `${letterSpacing}mm`;
+            span.style.marginRight = `-${letterSpacing}mm`;
+          }
+          const widthRatio = ist?.widthRatio ?? defaultWidthRatio;
+          const spanInner = widthRatio !== 1
+            ? (() => {
+                const inner = document.createElement('span');
+                inner.style.display = 'inline-block';
+                inner.style.transformOrigin = 'left center';
+                inner.style.transform = `scaleX(${widthRatio * 0.88})`;
+                span.appendChild(inner);
+                return inner;
+              })()
+            : span;
+          spanInner.textContent = glyph.char;
+          blkEl.appendChild(span);
+        }
+        host.appendChild(blkEl);
+      }
+    }
+  }
+
+  /**
+   * 표 각주 스트림 블록 클릭 지점을 note-논리 오프셋으로 매핑한다 — 텍스트 프레임
+   * `_resolveNoteHit`와 동일 계약(히트 불일치·prefix 부재 폴백 undefined). 스트림
+   * glyph 좌표는 프레임 콘텐츠 박스 기준이라 엔진의 원점 오프셋으로 환산한다.
+   */
+  private _resolveNoteStreamHit(
+    engine: TableEngine,
+    manager: EditManager,
+    footnoteId: string,
+    ev: MouseEvent,
+  ): { displayOffset: number; noteOffset: number } | undefined {
+    const prefix = engine.tableFootnoteArea?.notePrefixes.get(footnoteId);
+    if (prefix === undefined) return undefined;
+    const offset = engine.tableFootnoteArea?.frameContentOffsetMm ?? { left: 0, top: 0 };
+    const rect = this.getBoundingClientRect();
+    const ppm = resolveTextFramePpm(this);
+    const scale = manager.scale || 1;
+    const mmX = Math.max(0, (ev.clientX - rect.left) / (scale * ppm) - offset.left);
+    const mmY = Math.max(0, (ev.clientY - rect.top) / (scale * ppm) - offset.top);
+    const hit = getTableFootnoteBlockHitFromPoint(engine, mmX, mmY);
+    if (hit === undefined || hit.footnoteId !== footnoteId) return undefined;
+    // hit.displayOffset은 이 조각 체인 로컬(0 기원) — 체인 앞 조각 블록의 문자 수
+    // (체인 베이스)를 더해 note 절대 표시 오프셋으로 맞춘다(연속 블록 클릭 공식).
+    const displayOffset = manager.getFootnoteChainDisplayBase(footnoteId, this) + hit.displayOffset;
+    return {
+      displayOffset,
+      noteOffset: footnoteDisplayOffsetToNoteOffset(displayOffset, prefix.noteNumberText, prefix.separator),
+    };
   }
 
   private _layoutStructure(): void {

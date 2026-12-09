@@ -16,13 +16,14 @@
 import { DEFAULT_FONT_STYLE, INLINE_MARKER_SENTINEL, RIGHT_INDENT_TAB_CHAR } from "@/constants";
 import type {
   TextFrameData,
+  TextStyle,
   PrintPostData,
   PrintPostDataChar,
   PrintPostDecoration,
   PrintPostColumnRule,
   TextInlineData,
 } from "@/types";
-import { buildFootnoteGlyphAreas } from "./footnote-layout";
+import { buildFootnoteGlyphAreas, type FootnoteGlyphArea } from "./footnote-layout";
 import { computeStripRange, firstNonEmpty } from "./paragraph-text-utils";
 import type { TextFrameEngine } from "./text-frame-engine";
 import type { AbsTransform } from "./affine-transform";
@@ -333,21 +334,88 @@ export function buildTextFramePrintPostData(
   });
 
   const footnoteRules: PrintPostColumnRule[] = [];
-  const glyphAreas = buildFootnoteGlyphAreas(engine);
-  const { textStyle: fnEffText } = engine.resolveFootnoteEffectiveStyles();
-  const defaultFnColor = firstNonEmpty(fnEffText.color, textStyle?.color, inheritStyle?.color);
+  const footprintParts = buildFootnotePrintParts({
+    glyphAreas: buildFootnoteGlyphAreas(engine),
+    absLeftMm,
+    absTopMm,
+    absTransform: engine.absTransform,
+    colorRegistry,
+    fontLoader,
+    fnEffText: engine.resolveFootnoteEffectiveStyles().textStyle,
+    fallbackTextStyle: textStyle,
+    fallbackInheritStyle: inheritStyle,
+    frameEffectiveText: engine.effectiveTextStyle,
+    widthRatio: engine.widthRatio,
+    spaceRatio: engine.spaceRatio,
+  });
+  chars.push(...footprintParts.chars);
+  decorations.push(...footprintParts.decorations);
+  footnoteRules.push(...footprintParts.rules);
+
+  return [{
+    data: textFrameData,
+    rect: printRectOf(absLeftMm, absTopMm, parentWidthMm, parentHeightMm, engine.absTransform),
+    chars,
+    decorations,
+    ...(columnRules.length > 0 ? { columnRules } : {}),
+    ...(footnoteRules.length > 0 ? { footnoteRules } : {}),
+    ...(rotationFieldOf(engine.absTransform) ? { rotation: rotationFieldOf(engine.absTransform) } : {}),
+  }];
+}
+
+/**
+ * 각주 영역 글자 기하(`FootnoteGlyphArea[]`)를 인쇄 parts(chars/decorations/rules)로
+ * 변환하는 공유 경로 — 텍스트 프레임(`buildTextFramePrintPostData`)과 표 스토리 조각
+ * 프레임 하단 스트림(`TableEngine.printPostData`)이 같은 변환을 공유한다(플랜 WU-F4).
+ * 기본 스타일 폴백 체인은 기존 텍스트 프레임 경로와 동일하다 — byte-identity 회귀
+ * 게이트는 기존 인쇄 스냅샷 테스트가 담당한다.
+ */
+export function buildFootnotePrintParts(args: {
+  glyphAreas: readonly FootnoteGlyphArea[];
+  absLeftMm: number;
+  absTopMm: number;
+  absTransform: AbsTransform | undefined;
+  colorRegistry: { get: (name: string) => { c: number; m: number; y: number; k: number } };
+  fontLoader: { getFontFamily: (name?: string) => string };
+  fnEffText: TextStyle;
+  fallbackTextStyle?: TextStyle;
+  fallbackInheritStyle?: TextStyle;
+  frameEffectiveText: TextStyle;
+  widthRatio: number;
+  spaceRatio: number;
+}): { chars: PrintPostDataChar[]; decorations: PrintPostDecoration[]; rules: PrintPostColumnRule[] } {
+  const parts: { chars: PrintPostDataChar[]; decorations: PrintPostDecoration[]; rules: PrintPostColumnRule[] } = {
+    chars: [],
+    decorations: [],
+    rules: [],
+  };
+  const {
+    glyphAreas,
+    absLeftMm,
+    absTopMm,
+    absTransform,
+    colorRegistry,
+    fontLoader,
+    fnEffText,
+    fallbackTextStyle,
+    fallbackInheritStyle,
+    frameEffectiveText,
+    widthRatio,
+    spaceRatio,
+  } = args;
+  const defaultFnColor = firstNonEmpty(fnEffText.color, fallbackTextStyle?.color, fallbackInheritStyle?.color);
   const defaultFnCmyk = defaultFnColor !== '' ? colorRegistry.get(defaultFnColor) : FALLBACK_BLACK_CMYK;
-  const defaultFnFamilyName = fnEffText.fontFamily ?? textStyle?.fontFamily ?? inheritStyle?.fontFamily;
+  const defaultFnFamilyName = fnEffText.fontFamily ?? fallbackTextStyle?.fontFamily ?? fallbackInheritStyle?.fontFamily;
   const defaultFnFamily = defaultFnFamilyName !== undefined ? fontLoader.getFontFamily(defaultFnFamilyName) : fontLoader.getFontFamily();
-  const defaultFnWeight = fnEffText.fontWeight ?? textStyle?.fontWeight ?? inheritStyle?.fontWeight ?? 400;
-  const defaultFnStyle = fnEffText.fontStyle ?? textStyle?.fontStyle ?? inheritStyle?.fontStyle ?? DEFAULT_FONT_STYLE;
+  const defaultFnWeight = fnEffText.fontWeight ?? fallbackTextStyle?.fontWeight ?? fallbackInheritStyle?.fontWeight ?? 400;
+  const defaultFnStyle = fnEffText.fontStyle ?? fallbackTextStyle?.fontStyle ?? fallbackInheritStyle?.fontStyle ?? DEFAULT_FONT_STYLE;
 
   for (const gArea of glyphAreas) {
     if (gArea.rule !== null) {
       const ruleX = absLeftMm + gArea.rule.xMm;
       const ruleW = gArea.rule.widthMm;
-      const tr = printRectOf(ruleX, absTopMm + gArea.rule.yMm, ruleW, 0, engine.absTransform);
-      footnoteRules.push({
+      const tr = printRectOf(ruleX, absTopMm + gArea.rule.yMm, ruleW, 0, absTransform);
+      parts.rules.push({
         x: tr.x,
         x2: tr.x + tr.width,
         y1: tr.y,
@@ -365,52 +433,43 @@ export function buildTextFramePrintPostData(
         const chCmyk = chColName !== '' ? colorRegistry.get(chColName) : defaultFnCmyk;
         const chOlColorName = firstNonEmpty(ist?.outlineColor, chColName);
         const chOlCmyk = chOlColorName !== '' ? colorRegistry.get(chOlColorName) : chCmyk;
-        chars.push({
+        parts.chars.push({
           char: glyph.char,
           rect: printCharRectOf(
             absLeftMm + glyph.xMm,
             absTopMm + glyph.yMm,
             glyph.widthMm,
             chFs,
-            engine.absTransform,
+            absTransform,
           ),
           fontFamily: ist?.fontFamily ? fontLoader.getFontFamily(ist.fontFamily) : defaultFnFamily,
           fontSize: chFs,
           fontWeight: ist?.fontWeight ?? defaultFnWeight,
           fontStyle: ist?.fontStyle ?? defaultFnStyle,
-          widthRatio: ist?.widthRatio ?? engine.widthRatio,
-          letterSpacing: ist?.letterSpacing ?? fnEffText.letterSpacing ?? engine.effectiveTextStyle.letterSpacing ?? 0,
-          spaceRatio: ist?.spaceRatio ?? fnEffText.spaceRatio ?? engine.spaceRatio,
+          widthRatio: ist?.widthRatio ?? widthRatio,
+          letterSpacing: ist?.letterSpacing ?? fnEffText.letterSpacing ?? frameEffectiveText.letterSpacing ?? 0,
+          spaceRatio: ist?.spaceRatio ?? fnEffText.spaceRatio ?? spaceRatio,
           color: chCmyk,
           outline: (ist?.outline ?? 0) * chFs,
           outlineColor: chOlCmyk,
         });
       }
       for (const deco of gBlock.decos) {
-        decorations.push({
+        parts.decorations.push({
           kind: deco.kind as PrintPostDecoration["kind"],
           ...printCharRectOf(
             absLeftMm + deco.xMm,
             absTopMm + deco.yMm,
             deco.widthMm,
             deco.heightMm,
-            engine.absTransform,
+            absTransform,
           ),
           color: deco.colorName !== '' ? colorRegistry.get(deco.colorName) : defaultFnCmyk,
         });
       }
     }
   }
-
-  return [{
-    data: textFrameData,
-    rect: printRectOf(absLeftMm, absTopMm, parentWidthMm, parentHeightMm, engine.absTransform),
-    chars,
-    decorations,
-    ...(columnRules.length > 0 ? { columnRules } : {}),
-    ...(footnoteRules.length > 0 ? { footnoteRules } : {}),
-    ...(rotationFieldOf(engine.absTransform) ? { rotation: rotationFieldOf(engine.absTransform) } : {}),
-  }];
+  return parts;
 }
 
 /**
@@ -462,7 +521,7 @@ function printRectOf(
  * rotationFieldDeg(frame.absTransform) === 45;         // 회전 존재 시 각도
  * ```
  */
-function rotationFieldOf(transform: AbsTransform | undefined): number | undefined {
+export function rotationFieldOf(transform: AbsTransform | undefined): number | undefined {
   if (!transform || isIdentityTransform(transform)) return undefined;
   const deg = effectiveRotationDeg(transform);
   return Math.abs(deg) < 1e-9 ? undefined : deg;

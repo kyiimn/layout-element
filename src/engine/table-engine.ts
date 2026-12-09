@@ -10,6 +10,11 @@
 import { resolveTableGrid, type CellPlacement, type GridResolution } from "./table-grid-resolver";
 import { TableBorderStore } from "./border-store";
 import { measureCellRequiredHeightMm, resolveAutoRowHeights, TABLE_LAYOUT_EPSILON } from "./table-row-measure";
+import {
+  buildTableFootnoteGlyphAreas,
+  type TableFootnoteAreaData,
+} from "./footnote-layout";
+import { buildFootnotePrintParts, rotationFieldOf } from "./paragraph-print";
 import { MIN_TABLE_ROW_HEIGHT } from "../constants";
 import type { TableData, TableRowData, TableCellData, TableRowHeightMode, TableRowBreakBefore, FrameData, PrintPostData, PrintPostBorderEdge, PrintPostDiagonal, TableBorders } from "@/types";
 import { FrameEngine, type FrameBuildContext } from "./frame-engine";
@@ -573,6 +578,17 @@ export class TableEngine {
     return this._parentFrame;
   }
 
+  /** 프레임 하단 각주 스트림 상태 — 표 스토리 조각에서 TableStoryEngine이 확정해 설치한다(WU-F2). */
+  private _tableFootnoteArea?: TableFootnoteAreaData;
+
+  get tableFootnoteArea(): TableFootnoteAreaData | undefined {
+    return this._tableFootnoteArea;
+  }
+
+  set tableFootnoteArea(value: TableFootnoteAreaData | undefined) {
+    this._tableFootnoteArea = value;
+  }
+
   /** 보더 면 저장소 (단일 진실 소스) */
   get borderStore(): TableBorderStore | null {
     return this._borderStore;
@@ -1133,6 +1149,42 @@ export class TableEngine {
           item.clipRect = frameClipRect;
         }
       }
+    }
+
+    // 프레임 하단 각주 스트림(WU-F2/F4) — 표준 text-frame 엔트리 1건으로 방출한다.
+    // 인쇄 좌표는 표 엔트리와 동일한 S→P 승품 변환(absTransformS)과 프레임 콘텐츠
+    // 박스 기준이며, pdf-gen의 text-frame 경로가 chars/decorations/footnoteRules를
+    // 소비한다. 각주가 없으면 엔트리를 방출하지 않는다(omit-when-empty, byte-identity).
+    const footnoteArea = this._tableFootnoteArea;
+    if (footnoteArea !== undefined && footnoteArea.result.blocks.length > 0) {
+      const contentAbs = this._parentFrame.contentAbsRect;
+      const parts = buildFootnotePrintParts({
+        glyphAreas: buildTableFootnoteGlyphAreas(this),
+        absLeftMm: contentAbs.absLeft,
+        absTopMm: contentAbs.absTop,
+        absTransform: tableTransform,
+        colorRegistry: footnoteArea.resources.colorRegistry,
+        fontLoader: footnoteArea.resources.fontLoader,
+        fnEffText: footnoteArea.metricsEngine.resolveFootnoteEffectiveStyles().textStyle,
+        frameEffectiveText: footnoteArea.metricsEngine.effectiveTextStyle,
+        widthRatio: footnoteArea.metricsEngine.widthRatio,
+        spaceRatio: footnoteArea.metricsEngine.spaceRatio,
+      });
+      const origin = tPoint(contentAbs.absLeft, contentAbs.absTop);
+      data.push({
+        data: {
+          type: "text-frame",
+          id: `fn-stream-${this._data.id ?? ''}`,
+          content: "",
+          column: 1,
+          gap: 0,
+        },
+        rect: { x: origin.x, y: origin.y, width: contentAbs.absWidth, height: contentAbs.absHeight },
+        ...(parts.chars.length > 0 ? { chars: parts.chars } : {}),
+        ...(parts.decorations.length > 0 ? { decorations: parts.decorations } : {}),
+        ...(parts.rules.length > 0 ? { footnoteRules: parts.rules } : {}),
+        ...(rotationFieldOf(tableTransform) !== undefined ? { rotation: tableRotation } : {}),
+      });
     }
 
     return data;

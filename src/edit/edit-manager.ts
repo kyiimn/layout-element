@@ -8,7 +8,7 @@ import type { EditManagerHost } from "./edit-manager-host";
 import type { TextEditController, CurrentStyle } from "./text-edit-controller";
 import type { TextInlineStyle, TextStyle, ParagraphStyle, NamedStyleDefinition } from "@/types/style";
 import { clearInlineStyleOverridesInRange, inlineToPlain, plainToInline, normalizeRunMap, resolvePatchAgainstInherit, stripRunFields, applyStyleToRange, applyCharacterStyleNameToRange, adjustStyleInRange, removeStyleFieldInRange, getStyleAtOffset, type NumericInlineMetricField, type RunEntry, type RunMap } from "./run-map";
-import { enumerateFootnoteBlocks, footnotePrefixLength } from "@/engine/footnote-layout";
+import { footnotePrefixLength, enumerateFootnoteBlocks, enumerateTableFootnoteBlocks, type FootnoteBlockInfo } from "@/engine/footnote-layout";
 import { InsertController } from "./insert-controller";
 import { LayoutEditController } from "./layout-edit-controller";
 import { LayoutSelectionController } from "./layout-selection-controller";
@@ -278,7 +278,17 @@ export type NoteSelectionRange = { start: number; end: number };
  */
 export type NoteBlockCoverage = {
   frameId: string | undefined;
-  frameElement: LayoutTextFrameElement;
+  frameElement: NoteEditHost;
+  /** 채널 — text(스토리 체인) | stream(조각 프레임 하단 스트림) — WU-F9 */
+  channel: NoteEditHostChannel;
+  /** 표시 prefix (noteNumberText+separator) — 채널별 단일 소스 */
+  prefix: { noteNumberText: string; separator: string };
+  /** 이 커버리지의 체인 베이스(표시 오프셋 — 앞 커버리지 문자 수 합) */
+  chainBase: number;
+  /** 텍스트 채널 엔진 — 스트림 채널이면 undefined */
+  textEngine: TextFrameEngine | undefined;
+  /** 스트림 채널 표 엔진 — 텍스트 채널이면 undefined */
+  tableEngine: TableEngine | undefined;
   /** note-논리 오프셋 시작 (포함) */
   start: number;
   /** note-논리 오프셋 끝 (미포함) */
@@ -295,15 +305,34 @@ export type NoteBlockCoverage = {
 };
 
 /**
- * 노트 본문의 체인 엔트리 — 표시 흐름(스토리 스레드) 순서의 프레임 단위 요약.
+ * 노트 편집 세션의 호스트 요소 — 텍스트 프레임(스토리 채널) 또는 표(조각 스트림 채널).
+ */
+export type NoteEditHost = LayoutTextFrameElement | LayoutTableElement;
+
+/**
+ * 노트 본문의 체인 엔트리 — 표시 흐름(스트림 조각·스토리 스레드) 순서의 프레임 단위 요약.
  * 마운트되지 않은(parked) 프레임도 체인 순서·문자 수 집계에 참여한다:
  * 엔진은 park 후에도 유지되고 문자 수는 표시 오프셋 산출의 참이기 때문이다.
  */
+/**
+ * 노트 체인 채널 — 텍스트 프레임 스토리 또는 표 스토리 조각 프레임 하단 스트림.
+ * 채널 상호 배타(한 각주의 참조는 단일 채널) — 스트림 블록이 존재하면 스트림만.
+ */
+export type NoteEditHostChannel = 'text' | 'stream';
+
 type NoteChainFrameEntry = {
   frameId: string;
   /** 마운트된 프레임 요소. parked 프레임이면 `null` — 커버리지/호스팅에서 제외되고 머터리얼라이즈 대상이 된다 */
-  frameElement: LayoutTextFrameElement | null;
-  engine: TextFrameEngine;
+  frameElement: LayoutTextFrameElement | LayoutTableElement | null;
+  /** 텍스트 채널 엔진 — 스트림 채널이면 undefined */
+  engine: TextFrameEngine | undefined;
+  /** 스트림 채널의 표 엔진 — 텍스트 채널이면 undefined */
+  tableEngine: TableEngine | undefined;
+  channel: NoteEditHostChannel;
+  /** 표시 prefix (noteNumberText+separator) — 채널별 단일 소스에서 수집 */
+  prefix: { noteNumberText: string; separator: string };
+  /** 이 엔트리의 블록 요약 (text: enumerateFootnoteBlocks, stream: enumerateTableFootnoteBlocks) */
+  blocks: FootnoteBlockInfo[];
   /** 이 엔트리의 note 절대 표시 시작 (앞 엔트리 문자 수 합 — parked 포함) */
   start: number;
   /** 이 엔트리가 소유한 표시 컨텐츠 문자 수 (raw 파트 합산) */
@@ -7368,7 +7397,7 @@ export class EditManager {
    * 체인 이월 블록)로 넘어가면 컨트롤러가 재호스트한다. hostElement 없이의
    * 포커스는 상태만 갱신한다 (커밋 DOM 개입 없음).
    */
-  focusNote(footnoteId: string, noteOffset: number, hostElement?: LayoutTextFrameElement): void {
+  focusNote(footnoteId: string, noteOffset: number, hostElement?: NoteEditHost): void {
     if (this._focusedController !== null) this.blurTextFrame();
     const next: FocusedNoteState = { footnoteId, noteOffset: Math.max(0, noteOffset), selection: null };
     const prev = this._focusedNote;
@@ -7384,7 +7413,7 @@ export class EditManager {
   }
 
   /** 노트 편집 세션을 보장하고 커밋 DOM을 호스트 요소에 개시한다. */
-  private _ensureNoteEditSession(footnoteId: string, hostElement: LayoutTextFrameElement): void {
+  private _ensureNoteEditSession(footnoteId: string, hostElement: NoteEditHost): void {
     if (this._noteEditSession !== null && this._noteEditSession.footnoteId !== footnoteId) {
       this._destroyNoteEditSession();
     }
@@ -7442,6 +7471,78 @@ export class EditManager {
    * 한정한다. 스토리를 해석할 수 없으면(레거시 단일 페이지) 문서 순서로 폴백한다.
    */
   private _resolveNoteChainEntries(footnoteId: string): NoteChainFrameEntry[] {
+    // 스트림 채널(플랜 WU-F9) — 표 스토리 조각 프레임의 하단 각주 스트림에 블록이
+    // 있으면 그 채널만 노트 체인이 된다(채널 상호 배타). 조각 프레임은 별도 park
+    // 대상이 아니지만 문서 레벨 페이지 가상화(마운트 매니저)로 조각 DOM이 언마운트될
+    // 수 있다 — 문자 수 집계는 엔진(`tableStoryResults` → 조각 표 엔진)으로 상시
+    // 완전하게 산출하고(텍스트 채널의 parked 프레임 엔진 문자 집계와 대등), 마운트
+    // 여부만 DOM에서 해석한다(커버리지는 마운트 호스트 한정 — 텍스트 채널과 동일 계약).
+    const streamEngine = this._storyEngine;
+    const storyResults = streamEngine?.tableStoryResults ?? [];
+    if (streamEngine !== undefined && storyResults.length > 0) {
+      const mountedByEngine = new Map<TableEngine, LayoutTableElement>();
+      for (const el of this._pageEl.querySelectorAll('x-layout-table')) {
+        const te = (el as LayoutTableElement).engine;
+        if (te !== undefined) mountedByEngine.set(te, el as LayoutTableElement);
+      }
+      const streamEntries: NoteChainFrameEntry[] = [];
+      let streamChainBase = 0;
+      for (const result of storyResults) {
+        for (const fragment of result.fragments) {
+          const frameId = result.frameIds[fragment.frameIndex];
+          if (frameId === undefined) continue;
+          const fe = streamEngine.findEngineById(frameId);
+          if (!(fe instanceof FrameEngine)) continue;
+          const tableEngine = fe.childEngines.find((e): e is TableEngine => e instanceof TableEngine);
+          if (tableEngine === undefined) continue;
+          const blocks = enumerateTableFootnoteBlocks(tableEngine, footnoteId);
+          if (blocks.length === 0) continue;
+          const prefix = tableEngine.tableFootnoteArea?.notePrefixes.get(footnoteId);
+          if (prefix === undefined) continue;
+          const chars = blocks.reduce((a: number, b: FootnoteBlockInfo) => a + b.chars, 0);
+          streamEntries.push({
+            frameId: tableEngine.data.id ?? frameId,
+            frameElement: mountedByEngine.get(tableEngine) ?? null,
+            engine: undefined,
+            tableEngine,
+            channel: 'stream',
+            prefix,
+            blocks,
+            start: streamChainBase,
+            chars,
+          });
+          streamChainBase += chars;
+        }
+      }
+      if (streamEntries.length > 0) return streamEntries;
+    }
+    // 폴백 — 문서 엔진을 해석할 수 없는 호스트(레거시 단일 페이지)에서 마운트 DOM을
+    // 직접 순회한다(기존 경로).
+    const streamEntries: NoteChainFrameEntry[] = [];
+    let streamChainBase = 0;
+    for (const el of this._pageEl.querySelectorAll('x-layout-table')) {
+      const tableElement = el as LayoutTableElement;
+      const tableEngine = tableElement.engine;
+      if (tableEngine === undefined) continue;
+      const blocks = enumerateTableFootnoteBlocks(tableEngine, footnoteId);
+      if (blocks.length === 0) continue;
+      const prefix = tableEngine.tableFootnoteArea?.notePrefixes.get(footnoteId);
+      if (prefix === undefined) continue;
+      const chars = blocks.reduce((a: number, b: FootnoteBlockInfo) => a + b.chars, 0);
+      streamEntries.push({
+        frameId: tableEngine.data.id ?? '',
+        frameElement: tableElement,
+        engine: undefined,
+        tableEngine,
+        channel: 'stream',
+        prefix,
+        blocks,
+        start: streamChainBase,
+        chars,
+      });
+      streamChainBase += chars;
+    }
+    if (streamEntries.length > 0) return streamEntries;
     const mounted = new Map<string, { el: LayoutTextFrameElement; engine: TextFrameEngine }>();
     let anchorId: string = '';
     for (const el of this._pageEl.querySelectorAll('x-layout-text-frame')) {
@@ -7476,13 +7577,26 @@ export class EditManager {
       for (const [id, m] of mounted) ordered.push({ id, el: m.el, engine: m.engine });
     }
 
+    const prefixOf = (engine: TextFrameEngine) => engine.getFootnotePrefix(footnoteId);
     const entries: NoteChainFrameEntry[] = [];
     let chainBase = 0;
     for (const frame of ordered) {
-      const blocks = enumerateFootnoteBlocks(frame.engine, footnoteId);
-      const chars = blocks.reduce((a, b) => a + b.chars, 0);
+      const blocks: FootnoteBlockInfo[] = enumerateFootnoteBlocks(frame.engine, footnoteId);
+      const chars = blocks.reduce((a: number, b: FootnoteBlockInfo) => a + b.chars, 0);
       if (frame.el === null && blocks.length === 0) continue;
-      entries.push({ frameId: frame.id, frameElement: frame.el, engine: frame.engine, start: chainBase, chars });
+      const prefix = prefixOf(frame.engine);
+      if (prefix === undefined) continue;
+      entries.push({
+        frameId: frame.id,
+        frameElement: frame.el,
+        engine: frame.engine,
+        tableEngine: undefined,
+        channel: 'text',
+        prefix,
+        blocks,
+        start: chainBase,
+        chars,
+      });
       chainBase += chars;
     }
     return entries;
@@ -7505,8 +7619,7 @@ export class EditManager {
     if (focused === null || focused.footnoteId !== footnoteId) return false;
     const entries = this._resolveNoteChainEntries(footnoteId);
     if (entries.length === 0) return false;
-    const prefix = entries[0]!.engine.getFootnotePrefix(footnoteId);
-    if (prefix === undefined) return false;
+    const prefix = entries[0]!.prefix;
     const caretDisplay = focused.noteOffset + footnotePrefixLength(prefix.noteNumberText, prefix.separator);
     const mountedEntries = entries.filter((e) => e.frameElement !== null);
     const lastMounted = mountedEntries[mountedEntries.length - 1];
@@ -7540,15 +7653,14 @@ export class EditManager {
     if (note === undefined) return [];
     const entries = this._resolveNoteChainEntries(footnoteId);
     if (entries.length === 0) return [];
-    const prefix = entries[0]!.engine.getFootnotePrefix(footnoteId);
-    if (prefix === undefined) return [];
+    const prefix = entries[0]!.prefix;
     const bodyLength = inlineToPlain(note.content).text.length;
     const prefixLen = footnotePrefixLength(prefix.noteNumberText, prefix.separator);
 
     const coverages: NoteBlockCoverage[] = [];
     for (const entry of entries) {
       if (entry.frameElement === null) continue;
-      for (const blk of enumerateFootnoteBlocks(entry.engine, footnoteId)) {
+      for (const blk of entry.blocks) {
         if (blk.chars <= 0) continue;
         const noteStart = Math.max(0, entry.start + blk.localDisplayStart - prefixLen);
         if (coverages.length > 0) {
@@ -7557,6 +7669,11 @@ export class EditManager {
         coverages.push({
           frameId: entry.frameId,
           frameElement: entry.frameElement,
+          channel: entry.channel,
+          prefix: entry.prefix,
+          chainBase: entry.start,
+          textEngine: entry.engine,
+          tableEngine: entry.tableEngine,
           start: noteStart,
           end: bodyLength,
           localDisplayStart: blk.localDisplayStart,
@@ -7576,7 +7693,7 @@ export class EditManager {
    * 순서상 자기 전 프레임 엔트리의 표시 시작. 클릭(엔진 체인 로컬) → note-논리
    * 환산과 커서/선택의 로컬 역산이 소비한다.
    */
-  getFootnoteChainDisplayBase(footnoteId: string, frameElement: LayoutTextFrameElement): number {
+  getFootnoteChainDisplayBase(footnoteId: string, frameElement: NoteEditHost): number {
     const entries = this._resolveNoteChainEntries(footnoteId);
     return entries.find((e) => e.frameId === (frameElement.id ?? ''))?.start ?? 0;
   }
@@ -7684,9 +7801,13 @@ export class EditManager {
    * 실제로 소유한(블록 보유) 마운트 엔진에서 산출한다; 없으면 빈 스타일.
    */
   private _noteFootnoteEffectiveText(footnoteId: string): TextStyle {
+    // 스트림 채널 — 스트림 메트릭 엔진의 유효 스타일(각주 문단 스타일 해석 포함)을 따른다.
     for (const entry of this._resolveNoteChainEntries(footnoteId)) {
       if (entry.frameElement === null) continue;
-      return entry.engine.resolveFootnoteEffectiveStyles().textStyle;
+      if (entry.channel === 'stream') {
+        return entry.tableEngine?.tableFootnoteArea?.metricsEngine.resolveFootnoteEffectiveStyles().textStyle ?? {};
+      }
+      return entry.engine!.resolveFootnoteEffectiveStyles().textStyle;
     }
     return {};
   }

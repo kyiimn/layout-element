@@ -2617,8 +2617,68 @@ bleed는 **레이아웃 좌표를 바꾸지 않는다.** 페이지 루트는 tri
   프레임 삭제·잘라내기·페이지 제거 커밋(`use-editor-clipboard`·
   `handleRemovePagesConfirm` — 플랜 WU-0.3)이 `EditManager.pruneOrphanedLongDocEntries()`
   를 호출한다(각각 1 사용자 액션 = 1 정리 = 1 undo 스냅샷).
-- **알려진 한계(표 셀 조각)**: 표 셀 안의 각주 밴드 렌더·셀 내 높이 제한은
-  동작하지만, 표 스토리 조각(`TableStoryEngine` 파티셔닝)의 측정에는 각주
-  문맥이 주입되지 않아 셀 본문이 각주에 밀리면 그 라인은 오버셋으로 남는다
-  (자동 이월 없음). 오버셋 검출은 기존 프리플라이트 `text-overset` 규칙이
-  담당하고, 조각 분배에 밴드를 반영하는 확장은 향후 과제로 남긴다.
+- **알려진 한계(표 셀 조각) — 해소·InDesign 네이티브 정합 (2026-12-09, 계획 rev2)**:
+  표 스토리 조각(`TableStoryEngine`)의 각주는 **조각 프레임 하단 스트림** 소유 모델이다
+  (InDesign CC 2019+ 패리티 — 표 각주는 표가 속한 텍스트 프레임 하단 스토리 스트림에
+  배치되고 넘칠 때 다음 프레임으로 계속; creativepro CC 2019 리뷰, Adobe helpx "Create
+  and manage footnotes" 확인 기록). 셀 하단 밴드 모델은 rev1 이행 사양으로 폐기되었고,
+  standalone(비-스토리) 표 프레임에만 유지된다(InDesign의 "표를 자체 프레임에 두는"
+  트릭 등가 — 셀-로컬 의미론).
+  구조: `layoutTableStories`의 5번째 선택 인자 `TableStoryFootnoteSupport`(각주 재료
+  묶음)를 `_resolveFootnotes` 말미 드라이버가 **1회 재실행**으로 전달하며, 이때 순차
+  파이프라인(`planFootnoteFragmentStreams`)이 (1) 프레임별 남은 행 블록을 예산에 배정하고,
+  (2) 배정 행을 유사-라인(bottomMm = 누적 행 하단, footnoteIds = 행 참조)으로
+  `solveStreamWithFootnotes` 큐 solver(WU-F8 — 단일 `solveColumnWithFootnotes`는 텍스트
+  프레임 전용으로 불변)에 넘겨 프레임 하단 스트림을 해석하며, (3) 스트림이 침식하면
+  `bodyMaxBottomMm` 기준 행 예산 축소로 블록 경계 스냅을 재시도한다(상한 3회).
+  블록 경계 스냅의 keepWithNext 반쪽 — 마지막 배정 블록이 keepWithNext면 다음 블록과
+  함께 다음 조각 프레임으로 승격한다(parallel 경로의 역추적 가드 `fi < length − 1`는
+  단일 프레임 예산 호출에서 항상 거짓이므로 순차 파이프라인은
+  `partitionTableRows({ keepWithNextPopback })` 선택 옵션으로 전달한다; 마지막
+  조각 프레임은 역추적하지 않는다, 기본값 경로 무변경).
+  스냅 예산은 해석 분기별로 다르다 — settled(블록 ≥ 1) 해석의 `bodyMaxBottomMm`은
+  프레임 하단 밴드 상한이라 **표 전체 하단(푸터 반복 행 포함)이 그 아래에 있어야
+  한다**(푸터 행이 밴드를 덮는 것을 방지 — 가산 상쇄 없는 예산화), trimmed(블록 0)
+  해석에서는 마지막 유지 행 하단이며 푸터는 그 아래 반복되므로 `+footerHeight`로
+  partition의 `-footerHeight` 차감을 상쇄해 유지 행 집합을 보존한다.
+  solver의 본문 행 pop은 반복 푸터 행도 pop할 수 있다 — pop된 푸터 행은 물리적으로
+  이동하지 않으므로 그 분량은 행 유지 예산으로 돌아가고, 참조는 구제 이월로 다음
+  조각 스트림에 이어진다.
+  하단 앵커 계약 — 마지막 스트림 블록의 하단은 프레임 콘텐츠 하단에 정확히 닿는다
+  (`bodyMaxBottomMm` = columnHeight − occupied, 이중 gap 여유 없음).
+  확정 스트림은 `TableEngine.tableFootnoteArea`로 설치되며 DOM(table.element)·인쇄
+  (`TableEngine.printPostData` — 표준 text-frame 엔트리 1건, `buildFootnotePrintParts`
+  공유 변환)·글자 기하(`buildTableFootnoteGlyphAreas`)가 소비한다. 밴드 좌표계(프레임
+  콘텐츠 박스)의 표 요소 내 원점은 `frameContentOffsetMm`(프레임 패딩 인셋)으로 함께
+  노출된다 — DOM 밴드·캐럿/선택 오버레이가 같은 오프셋을 공유한다. 조각 셀은
+  `suppressFootnoteArea` 문맥으로 참조 마커만 렌더한다(밴드 없음). 조각 간 carry는
+  큐 solver의 이월 목록(`carryOuts`)이 다음 조각 스트림에 직접 이어지고(`isContinuation` +
+  `continuationRuleAbove`; `carryOverOut`은 첫 이월의 호환 필드), solver가 이월 없이
+  버린 참조 행 각주(머리/바닥글 반복 행 등)는 **구제 이월**(rescue carry — 참조 순서 그대로
+  목록 병합)로 다음 프레임에 이어진다.
+  스토리 단위 placed-집합이 머리/바닥글 반복 행의 초과 배치를 막는다. 각주·미주 없는
+  문서는 지원 인자 없이 현행 경로 그대로(byte-identical — G4). 셀 참조 마커 문맥 주입은
+  무변경 경로에서 실행되지만 `suppressFootnoteArea`로 밴드를 두지 않아 측정은
+  마커 뷰만 보며, 'at-least' 행이 없는 측정 표는 문맥 주입 자체를 생략한다
+  (Pass 2 게이트 동일 조건). 각주 삭제 시 stale disarm된 조각 셀은 `_resolveFootnotes`가
+  즉시 plain relayout으로 커밋하고 조각 표의 스트림 상태는 해제된다.
+  검출: 최종 조각까지 회수되지 못한 분할 잔여는 `TableFragmentPartition.carryOverUnplaced`
+  로 노출되고 프리플라이트 `footnote-overset`이 검출한다(셀 밴드 검출 표면 유지).
+  NF6 해소(2026-12-09, WU-F8/F9): (a) 다중 carry — 스트림 큐 solver
+  (`solveStreamWithFootnotes`)가 직전 조각의 이월 각주 목록을 참조 순서로 큐에 채워
+  넣고 최초 미완 각주를 분할, 뒤따르는 각주 전체를 후속 이월(`FootnoteCarryOver[]`)
+  로 넘긴다(텍스트 프레임 단일 solver는 불변). 구제 이월도 다중 병합되며, 마지막
+  조각까지 회수되지 않은 잔여는 `carryOverUnplaced.footnoteIds`로 검출된다.
+  (b) row-span 블록 원자성은 본질적 제약으로 계약 고정(행 블록 경계 스냅).
+  (c) 인컨텍스트 편집 — 노트 세션의 호스트가 `NoteEditHost` 연합(텍스트 프레임|
+  표)으로 확장되어 조각 프레임 스트림 각주도 표 요소 shadow에서 캐럿/선택 오버레이
+  캐럿 편집이 동작한다(채널은 상호 배타 — 스트림 블록 존재 시 스트림 채널만).
+  커밋 경로(`setNoteBodyText` → spliceNoteContent)는 채널 무관 단일 경로.
+  스트림 블록 클릭 진입 계약 — LSC(`layout-selection-controller`) 캡처 라우팅은
+  `data-table-footnote-area` 표적 클릭을 소비하지 않고 통과시키며(텍스트 프레임
+  밴드의 `editController` 조기 return 선례), 블록 리스너가 히트(`getTableFootnoteBlockHitFromPoint`)
+  → 체인 베이스(`getFootnoteChainDisplayBase` — 연속 블록의 조각 로컬 오프셋을
+  note 절대 표시 오프셋으로 승산) → `focusNote`로 진입한다. 텍스트 프레임 밴드와
+  동일 게이트 — 편집 모드 밖 클릭은 `footnote-click`(다이얼로그 경로, hit 상세 포함)
+  폴백을 발행한다.
+  (d) `_columnBodyHeightMm` stash/restore는 측정 계약으로 유지된다.

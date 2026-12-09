@@ -27,10 +27,14 @@ import { TextFrameFootnoteContext } from "./text-frame-engine";
 import {
   TableStoryEngine,
   stripRowFragmentIds,
+  collectCellTextEngines,
+  type TableStoryFootnoteSupport,
   type TableStoryLayoutResult,
   type TableFragmentCellMapping,
   type TableFragmentFrameMeta,
 } from "./table-story-engine";
+import type { DocumentNoteNumbers } from "./note-numbering";
+import type { FootnoteOptions, EndnoteOptions } from "@/types";
 import { TableBorderStore } from "./border-store";
 import { collectAutoThreadChains } from "./auto-thread-splitter";
 import { PageEngine } from "./page-engine";
@@ -60,6 +64,11 @@ export type CrossPagePrintPlacement = {
   deltaXMm: number;
   deltaYMm: number;
 };
+
+/** content가 각주/미주 참조 토큰 런을 포함하는지 — 데이터 걷기와 엔진 내용 스캔이 공유한다. */
+const hasNoteTokens = (content: unknown): boolean =>
+  Array.isArray(content) &&
+  content.some((item) => typeof item !== "string" && (item.footnoteId !== undefined || item.endnoteId !== undefined));
 
 /**
  * 인쇄용 걸침 프레임 스니펫 (§12).
@@ -371,12 +380,17 @@ export class DocumentEngine {
   private _resolveFootnotes(): void {
     const previousArmedEngines = this._footnoteContextEngines;
     const armedEngines = new Set<TextFrameEngine>();
+    const fragmentCellEngines =
+      previousArmedEngines.size > 0 ? this._collectFragmentCellEngines() : new Set<TextFrameEngine>();
     const fns = this._data.footnotes ?? [];
     const ens = this._data.endnotes ?? [];
     const hasFnOpts = this._data.footnoteOptions !== undefined;
     const hasEnOpts = this._data.endnoteOptions !== undefined;
     if ((fns.length === 0 && ens.length === 0 && !hasFnOpts && !hasEnOpts) || this._pageEngines.length === 0) {
-      for (const eng of previousArmedEngines) eng.setFootnoteContext(undefined);
+      for (const eng of previousArmedEngines) {
+        eng.setFootnoteContext(undefined);
+        if (fragmentCellEngines.has(eng)) eng.layoutText();
+      }
       this._footnoteContextEngines = armedEngines;
       return;
     }
@@ -404,9 +418,6 @@ export class DocumentEngine {
     const storyByFrameId = new Map<string, StoryData>();
     const threadKeyByStoryId = new Map<string, string>();
     const affectedThreadKeys = new Set<string>();
-    const hasNoteTokens = (content: unknown): boolean =>
-      Array.isArray(content) &&
-      content.some((item) => typeof item !== "string" && (item.footnoteId !== undefined || item.endnoteId !== undefined));
     for (const s of this._data.stories ?? []) {
       if (s.role === "toc" || s.role === "index" || s.role === "endnote") continue;
       const key = StoryEngine.threadKeyOf(s);
@@ -533,7 +544,10 @@ export class DocumentEngine {
       eng.setFootnoteContext(makeContext());
     }
     for (const eng of previousArmedEngines) {
-      if (!armedEngines.has(eng)) eng.setFootnoteContext(undefined);
+      if (!armedEngines.has(eng)) {
+        eng.setFootnoteContext(undefined);
+        if (fragmentCellEngines.has(eng)) eng.layoutText();
+      }
     }
     this._footnoteContextEngines = armedEngines;
     const storyEnginesTouched = affectedThreadKeys.size > 0;
@@ -547,7 +561,105 @@ export class DocumentEngine {
     for (const eng of tableCellEngines) {
       eng.layoutText();
     }
+    this._rerunTableStoryFootnotes(footnotesById, numbers, options, endnoteOptions);
   }
+
+  /**
+   * 표 스토리 조각 프레임 하단 각주 스트림 드라이버 (플랜 rev2 WU-F2/F3).
+   *
+   * 조각 간 carry·밴드 소유권이 셀에서 프레임 스트림으로 이동했다 — carry는
+   * `TableStoryEngine`의 순차 파이프라인 내부에서 직접 이어지므로 드라이버의
+   * 재실행은 **1회**로 단순화되었다. 위 `_resolveFootnotes`의 문맥 주입 + 셀
+   * relayout(참조 마커 뷰) 다음에 `TableStoryFootnoteSupport`를 포함해
+   * `_layoutTableStories`를 재실행해 스트림이 확정된 조각 배분과 하단 밴드를
+   * 설치한다. footnotes가 없거나 표 셀에 토큰·잔존 상태가 전혀 없으면 no-op
+   * (무변경 경로 — G4). 잔여 미회수 carry는 `TableFragmentPartition.
+   * carryOverUnplaced`로 `tableStoryResults`에 노출되어 프리플라이트가 검출한다.
+   */
+  private _rerunTableStoryFootnotes(
+    footnotesById: ReadonlyMap<string, NoteItemData>,
+    numbers: DocumentNoteNumbers,
+    options: FootnoteOptions,
+    endnoteOptions: EndnoteOptions,
+  ): void {
+    const tableStories = this._data.tableStories;
+    if (!tableStories || tableStories.length === 0) return;
+    if (footnotesById.size === 0) return;
+    // 각주 인프라만 있고 표 셀에 토큰·잔존 상태가 전혀 없으면 스트림 해석과
+    // 수집 모두 변화가 없다 — 변화를 만들 수 없는 문서에 재조판 비용을 만들지
+    // 않는다. stale disarm은 `_resolveFootnotes`가 즉시 커밋하므로 이 생략이
+    // 미커밋 dirty를 남기지 않는다.
+    if (!this._fragmentCellFootnoteWorkExists()) return;
+    const support: TableStoryFootnoteSupport = {
+      footnotesById,
+      noteNumbers: numbers.footnotes,
+      endnoteNumbers: numbers.endnotes,
+      options,
+      endnoteOptions,
+    };
+    this._layoutTableStories(support);
+    // 스트림 모델에서 무장한 조각 셀 엔진을 추적 집합에 편입해 다음 resolve의
+    // stale-clear가 각주 삭제 시 컨텍스트를 해제할 수 있게 한다(미추적 시 잔존 누수).
+    this._eachFragmentCellTextEngine((_meta, _cellFrameId, eng) => {
+      this._footnoteContextEngines.add(eng);
+    });
+  }
+
+  /**
+   * 현재 조각(`fragmentFrameMap`)을 구성하는 조각 표의 모든 셀 텍스트 엔진과
+   * 소속 조각 메타를 함께 순회한다. stale 커밋·드라이버 재실행 판정이
+   * 같은 순회를 공유한다.
+   */
+  private _eachFragmentCellTextEngine(
+    cb: (meta: TableFragmentFrameMeta, cellFrameId: string | undefined, eng: TextFrameEngine) => void,
+  ): void {
+    const engine = this._tableStoryEngine;
+    if (engine === null) return;
+    for (const meta of engine.fragmentFrameMap.values()) {
+      const found = this.findEngineById(meta.frameId);
+      const fe = found instanceof FrameEngine ? found : undefined;
+      const te = fe?.childEngines.find((e): e is TableEngine => e instanceof TableEngine);
+      if (!te) continue;
+      for (const row of te.rowEngines) {
+        for (const cell of row.cellEngines) {
+          const cf = cell.frameEngine;
+          if (!cf) continue;
+          for (const eng of collectCellTextEngines(cf)) cb(meta, cf.data.id, eng);
+        }
+      }
+    }
+  }
+
+  /**
+   * 현재 조각 셀 텍스트 엔진 집합 — `_resolveFootnotes`의 stale disarm 커밋 대상 판정에 쓴다.
+   *
+   * 조각 셀은 relayout 이후 엔진 트리에서 소유 상태의 단일 커밋 지점이며,
+   * `extractData`/`printPostData`가 커밋 상태를 요구하므로 disarm 대상 조각 셀은
+   * resolve 내에서 즉시 plain relayout으로 커밋해야 한다(트리거가 다음 표 스토리
+   * 재조판에 달려 있으면 footnote 삭제 직후 dirty 잔존으로 예외가 된다).
+   */
+  private _collectFragmentCellEngines(): Set<TextFrameEngine> {
+    const engines = new Set<TextFrameEngine>();
+    this._eachFragmentCellTextEngine((_meta, _cellFrameId, eng) => engines.add(eng));
+    return engines;
+  }
+
+  /**
+   * 드라이버 재실행이 실제 변화를 만들 수 있는지 — 조각 셀에 각주 토큰(참조 마커·
+   * 스트림 발생)이나 잔존 각주 상태가 있어야 스트림 해석 재실행이 의미가 있다.
+   * 각주 인프라만 있고 표에 각주가 전혀 없는 문서는 전체 표 스토리 재조판 비용을
+   * 만들지 않게 한다.
+   */
+  private _fragmentCellFootnoteWorkExists(): boolean {
+    let work = false;
+    this._eachFragmentCellTextEngine((_meta, _cellFrameId, eng) => {
+      if (!work && (hasNoteTokens(eng.rawTextContent) || eng.footnoteAreaResults.length > 0)) {
+        work = true;
+      }
+    });
+    return work;
+  }
+
 
   /** 다중 페이지 표 스레딩 배치 결과 (가장 최근 layout() 기준). */
   get tableStoryResults(): readonly TableStoryLayoutResult[] {
@@ -1432,7 +1544,7 @@ export class DocumentEngine {
   /**
    * 다중 페이지 표 스레딩 체인을 순차 배치한다. `tableStories`가 없으면 no-op.
    */
-  private _layoutTableStories(): TableStoryLayoutResult[] {
+  private _layoutTableStories(footnotes?: TableStoryFootnoteSupport): TableStoryLayoutResult[] {
     const tableStories = this._data.tableStories;
     if (!tableStories || tableStories.length === 0) {
       this._tableStoryResults = [];
@@ -1477,6 +1589,7 @@ export class DocumentEngine {
         textStyle: this._data.textStyle,
         ...(this._data.styles !== undefined ? { styles: this._data.styles } : {}),
       },
+      footnotes,
     );
     return this._tableStoryResults;
   }
@@ -1521,7 +1634,13 @@ export class DocumentEngine {
     const nextStories = [...tableStories];
     nextStories[idx] = { ...story, table: nextMaster };
     this._data = { ...this._data, tableStories: nextStories };
-    return this._layoutTableStories();
+    // plain relayout — 각주 없는 문서(G4)의 기초 산출은 기존 경로 그대로다.
+    const plain = this._layoutTableStories();
+    // 조각 스트림 복구 — plain 기본 경로는 `tableFootnoteArea`를 해제한다. 각주 인프라가
+    // 있는 문서는 resolve가 스트림을 재해석·재설치한다(표준 layout() 흐름과 동일
+    // plain → resolve → support 재실행 패턴). 각주가 없으면 no-op이다.
+    this._resolveFootnotes();
+    return this._tableStoryResults.length > 0 ? this._tableStoryResults : plain;
   }
 
   /**

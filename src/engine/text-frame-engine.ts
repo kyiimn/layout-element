@@ -24,6 +24,12 @@ export type TextFrameFootnoteContext = {
   endnoteOptions?: EndnoteOptions;
   carryOverIn?: FootnoteCarryOver;
   /**
+   * 밴드 solve를 억제하고 참조 마커 뷰만 적용한다 — 표 스토리 조각 셀이 소비한다(WU-F1).
+   * 조각 프레임의 각주는 프레임 하단 스트림(`TableEngine.tableFootnoteArea`)이
+   * 단일 소유하며, 셀 밴드가 존재하지 않는다(InDesign 네이티브 정합 — ENGINE.md §29).
+   */
+  suppressFootnoteArea?: boolean;
+  /**
    * 같은 스토리 체인의 직전 프레임 엔진. StoryEngine이 체인 순서로 배치하므로
    * 이 프레임 배치 시점에는 직전 프레임의 각주 결과(분할 이월분)가 확정되어 있다.
    */
@@ -4679,6 +4685,19 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     if (a.options !== b.options || a.endnoteOptions !== b.endnoteOptions || a.carryFrom !== b.carryFrom) {
       return false;
     }
+    // carryOverIn은 배치 입력(분할 간주 잔여분)의 실제 변경이다 — 비교 대상에서 누락하면
+    // 다른 필드가 동일할 때 컨텍스트가 '동일'로 판정되어 캐리가 적용되지 않는다.
+    const aCarry = a.carryOverIn;
+    const bCarry = b.carryOverIn;
+    if ((aCarry === undefined) !== (bCarry === undefined)) return false;
+    if (aCarry !== undefined && bCarry !== undefined) {
+      if (aCarry.footnoteId !== bCarry.footnoteId || aCarry.fromLineIdx !== bCarry.fromLineIdx) {
+        return false;
+      }
+    }
+    // 밴드 억제 플래그도 배치 입력의 실제 변경이다 — 셀 밴드 → 프레임 스트림 전환에서
+    // 플래그가 비교에서 누락되면 잔존 밴드 캐시가 무효화되지 않는다(WU-F1).
+    if ((a.suppressFootnoteArea ?? false) !== (b.suppressFootnoteArea ?? false)) return false;
     if (a.footnotesById.size !== b.footnotesById.size || a.noteNumbers.size !== b.noteNumbers.size) {
       return false;
     }
@@ -4814,6 +4833,13 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   private _solveFootnotesForColumns(): void {
     const ctx = this._footnoteContext;
     if (!ctx) {
+      this._footnoteAreaResults = [];
+      return;
+    }
+    if (ctx.suppressFootnoteArea === true) {
+      // 참조 마커 뷰만 적용 — 프레임 스트림 소유 계약(WU-F1). 본문 높이 한계
+      // (`_columnBodyHeightMm`)을 건드리지 않는다: 밴드가 사라진 셀의 본문은
+      // 컬럼 전체를 다시 쓸 수 있어야 measureContentHeightMm 합성도 자연스럽다.
       this._footnoteAreaResults = [];
       return;
     }
@@ -5659,6 +5685,10 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       this._inheritStyle.parentHeight = UNBOUNDED_COLUMN_HEIGHT_MM;
       this._dirty = true;
     }
+    const prevBodyLimits = this._columnBodyHeightMm;
+    // 측정은 무한 컬럼이므로 이전 비측정 solve의 각주 본문 한계도 해제해야 한다 —
+    // 잔존 한계가 본문을 잘라 참조 라인을 가리면 밴드 미검출·합성 높이 오차가 된다.
+    this._columnBodyHeightMm = null;
     this._isMeasuringContentHeight = true;
     try {
       if (this._dirty || this._columnContents.length === 0) {
@@ -5735,6 +5765,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
         }
         this._dirty = true;
       }
+      this._columnBodyHeightMm = prevBodyLimits;
       if (overrideWidth || overrideMultiColWidth || overrideParentHeight) {
         this.layoutText();
       }

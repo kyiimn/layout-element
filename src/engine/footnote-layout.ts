@@ -417,9 +417,224 @@ export const solveColumnWithFootnotes = (input: FootnoteSolveInput): FootnoteAre
 };
 
 /**
- * `spanFootnotesAcrossColumns === true`일 때 프레임 내 모든 컬럼이 공유하는
- * 하단 각주 밴드 높이를 수렴시킨다.
+ * 표 스토리 조각 프레임 하단 스트림 전용 큐 solver (플랜 WU-F8 — NF6(a) 해소).
+ *
+ * `solveColumnWithFootnotes`의 단일 carry 계약(텍스트 프레임 전용 — 불변 유지)과
+ * 달리 이웃(solver)은 **다중 각주 큐**를 참조 순서로 채워 넣는다:
+ * 1. 직전 조각의 이월 각주(`carryOverNotes`)가 큐 선두이고, 본문 유사-라인의
+ *    참조 각주가 뒤를 잇는다(story placed-집합 필터는 caller 소관).
+ * 2. 큐를 하단 앵커(column bottom)에 차례로 배치하고, 잔여 공간에서 최초 미완
+ *    각주의 라인 접두를 배치하며(`allowSplitFootnotes`), 뒤따르는 각주 전체를
+ *    후속 이월(carryOuts)로 넘긴다.
+ * 3. 밴드가 큰 각주를 수용하지 못하면 **본문 행을 뒤에서 한 개씩 아껴 재시도**한다
+ *    (note-priority — InDesign 컬럼 각주와 동일 가치). 최후 본문 1행은 구조적
+ *    최소 유지 가드로 남는다(빈 표 조각 프레임 방지) — 가드 후에도 넘치면 잔여는
+ *    이월(carryOuts)로 체인된다.
+ *
+ * 본문 행은 원자 단위(반환이 없다)이므로 열 라인의 pop/분할과 달리 행 전체만
+ * 소비하며, `bodyLineCount`/`bodyMaxBottomMm`는 파이프라인의 블록 경계 스냅
+ * 예산(WU-F2)이 소비한다.
  */
+export const solveStreamWithFootnotes = (input: {
+  columnHeightMm: number;
+  /** 프레임에 배정된 본문 행 유사-라인(bottomMm = 누적 행 하단) */
+  bodyLines: readonly BodyLineMetrics[];
+  /** 직전 조각에서 이월된 각주 목록(참조 순서) */
+  carryOverNotes?: readonly FootnoteCarryOver[];
+  options: FootnoteOptions;
+  measureFootnote: (footnoteId: string, fromLineIdx?: number) => MeasuredFootnote;
+}): { result: FootnoteAreaResult; carryOuts: FootnoteCarryOver[] } => {
+  const { columnHeightMm, options, measureFootnote } = input;
+  const gapBeforeMm = options.minGapBeforeFirstFootnoteMm;
+  const gapBetweenMm = options.spaceBetweenFootnotesMm;
+  const EPS = 1e-6;
+
+  let activeLines = [...input.bodyLines];
+  let carryList = [...(input.carryOverNotes ?? [])];
+  const excluded = new Set<string>();
+
+  /** 현재 activeLines 기준 단일 배치 시뮬레이션 — 큐 점유(선배치) + 하단 앵커 좌표. */
+  const simulate = (lastActiveBottomMm: number): {
+    blocks: LaidOutFootnoteBlock[];
+    carryOuts: FootnoteCarryOver[];
+    placedTotalMm: number;
+    placedCount: number;
+    headroomMm: number;
+  } => {
+    const rule = carryList.length > 0 ? options.continuationRuleAbove : options.ruleAbove;
+    const ruleHeightMm = rule.enabled ? rule.weightMm + rule.offsetMm : 0;
+    const headroomMm = gapBeforeMm + ruleHeightMm;
+    // 본문 하단(마지막 행) 아래 잔여만 스트림이 점유한다 — 본문 축소(행 양보)는 solver가
+    // 큐 넘침 시 행을 한 개씩 아껴 수행하고, 블록 경계 스냅은 파이프라인이 수행한다.
+    const availableForNotes = Math.max(0, columnHeightMm - headroomMm - lastActiveBottomMm);
+
+    const seenCarry = new Set(carryList.map((c) => c.footnoteId));
+    const fnIds = collectOrderedUniqueFootnotes(activeLines, excluded).filter(
+      (fid) => !seenCarry.has(fid),
+    );
+    const queue: { footnoteId: string; fromLineIdx: number; isContinuation: boolean; fromLineBase: number }[] = [
+      ...carryList.map((c) => ({ footnoteId: c.footnoteId, fromLineIdx: c.fromLineIdx, isContinuation: true, fromLineBase: c.fromLineIdx })),
+      ...fnIds.map((fid) => ({ footnoteId: fid, fromLineIdx: 0, isContinuation: false, fromLineBase: 0 })),
+    ];
+
+    const blocks: LaidOutFootnoteBlock[] = [];
+    const carryOuts: FootnoteCarryOver[] = [];
+    let placedTotalMm = 0;
+    let placedCount = 0;
+    for (let q = 0; q < queue.length; q++) {
+      const item = queue[q]!;
+      const remaining = availableForNotes - placedTotalMm;
+      const measured = measureFootnote(item.footnoteId, item.fromLineIdx);
+      if (measured.lines.length === 0) continue;
+      let fitCount = 0;
+      let usedH = 0;
+      for (const lh of measured.lineHeightsMm) {
+        if (usedH + lh <= remaining + EPS) {
+          usedH += lh;
+          fitCount++;
+        } else {
+          break;
+        }
+      }
+      if (fitCount === measured.lines.length) {
+        const topY = placedTotalMm;
+        blocks.push({
+          footnoteId: item.footnoteId,
+          isContinuation: item.isContinuation,
+          yMm: topY,
+          heightMm: measured.totalHeightMm,
+          lines: measured.lines,
+        });
+        placedTotalMm += measured.totalHeightMm + gapBetweenMm;
+        placedCount++;
+        continue;
+      }
+      if (fitCount >= 1 && options.allowSplitFootnotes) {
+        // 부분 배치 — 잔여 라인과 뒤따르는 큐 항목 전체를 후속 이월로 넘긴다.
+        const usedLines = measured.lines.slice(0, fitCount);
+        let partialH = 0;
+        for (let k = 0; k < fitCount; k++) partialH += measured.lineHeightsMm[k] ?? 0;
+        blocks.push({
+          footnoteId: item.footnoteId,
+          isContinuation: item.isContinuation,
+          yMm: placedTotalMm,
+          heightMm: partialH,
+          lines: usedLines,
+        });
+        carryOuts.push({
+          footnoteId: item.footnoteId,
+          fromLineIdx: item.fromLineBase + fitCount,
+          rule: options.continuationRuleAbove,
+        });
+        for (let j = q + 1; j < queue.length; j++) {
+          carryOuts.push({
+            footnoteId: queue[j]!.footnoteId,
+            fromLineIdx: Math.max(0, queue[j]!.fromLineIdx),
+            rule: options.continuationRuleAbove,
+          });
+        }
+        placedTotalMm += partialH + gapBetweenMm;
+        placedCount++;
+        break;
+      }
+      // 하나도 못 들어감 — 이 항목부터 큐 잔여 전체를 후속 이월한다.
+      for (let j = q; j < queue.length; j++) {
+        carryOuts.push({
+          footnoteId: queue[j]!.footnoteId,
+          fromLineIdx: Math.max(0, queue[j]!.fromLineIdx),
+          rule: options.continuationRuleAbove,
+        });
+      }
+      break;
+    }
+    return { blocks, carryOuts, placedTotalMm, placedCount, headroomMm };
+  };
+
+  for (let iter = 0; iter <= input.bodyLines.length + carryList.length + 2; iter++) {
+    const lastActiveBottom = activeLines.length > 0 ? (activeLines[activeLines.length - 1]?.bottomMm ?? 0) : 0;
+    const sim = simulate(lastActiveBottom);
+    const queueEmpty = sim.blocks.length === 0 && sim.carryOuts.length === 0;
+    const placedNotesHeightMm = Math.max(0, sim.placedTotalMm - (sim.placedCount >= 1 ? gapBetweenMm : 0));
+    const areaHeightMm = sim.headroomMm + placedNotesHeightMm;
+    const settledWithQueue = sim.blocks.length > 0 || (queueEmpty && carryList.length > 0);
+
+    if (!settledWithQueue && queueEmpty && carryList.length === 0) {
+      // 배치할 각주가 없다 — 트림된 행 유지(컬럼 solver 경계 진동 이월 계약 동일).
+      const trimmed = activeLines.length !== input.bodyLines.length;
+      if (trimmed && activeLines.length > 0) {
+        const lastKept = activeLines[activeLines.length - 1];
+        return {
+          result: {
+            occupiedHeightMm: 0,
+            ruleY: columnHeightMm,
+            rule: options.ruleAbove,
+            blocks: [],
+            bodyMaxBottomMm: lastKept?.bottomMm ?? columnHeightMm,
+            bodyLineCount: activeLines.length,
+          },
+          carryOuts: [],
+        };
+      }
+      return {
+        result: {
+          occupiedHeightMm: 0,
+          ruleY: columnHeightMm,
+          rule: options.ruleAbove,
+          blocks: [],
+          bodyMaxBottomMm: columnHeightMm,
+          bodyLineCount: activeLines.length,
+        },
+        carryOuts: [],
+      };
+    }
+
+    // note-priority 본문 행 양보 — 큐가 넘치고 마지막 본문 1행이 남아 있으면
+    // 한 행 양보 후 재시도한다(구조적 가드: 1행은 유지 — 빈 표 조각 방지).
+    if (sim.carryOuts.length > 0 && activeLines.length > 1) {
+      const popped = activeLines[activeLines.length - 1];
+      if (popped !== undefined) {
+        for (const fid of popped.footnoteIds) excluded.add(fid);
+        activeLines = activeLines.slice(0, -1);
+        continue;
+      }
+    }
+
+    const rule = carryList.length > 0 ? options.continuationRuleAbove : options.ruleAbove;
+    // 하단 앵커: 마지막 각주의 하단을 컬럼 하단에 맞춘다(스트림은 본문 바로 아래 모드가 없다).
+    // 스트림 블록의 상대 y는 큐 배치(simulate)에서 누적되므로 노트 스팬 높이만큼만
+    // 아래로 당긴다 — 이중 차감하면 마지막 블록이 컬럼 하단을 gapBetweenMm만큼 넘는다.
+    const noteTopY = columnHeightMm - Math.max(0, placedNotesHeightMm);
+    const ruleY = noteTopY - (rule.enabled ? rule.offsetMm : 0);
+    for (const blk of sim.blocks) blk.yMm = noteTopY + blk.yMm;
+
+    return {
+      result: {
+        occupiedHeightMm: Math.max(0, areaHeightMm),
+        ruleY,
+        rule,
+        blocks: sim.blocks,
+        ...(sim.carryOuts.length > 0 ? { carryOverOut: sim.carryOuts[0] } : {}),
+        bodyMaxBottomMm: Math.min(columnHeightMm, Math.max(0, noteTopY - sim.headroomMm)),
+        bodyLineCount: activeLines.length,
+      },
+      carryOuts: sim.carryOuts,
+    };
+  }
+
+  // 반복 상한 — 현행 해석 고정(빈 밴드 + 전 잔여 이월).
+  return {
+    result: {
+      occupiedHeightMm: 0,
+      ruleY: columnHeightMm,
+      rule: options.continuationRuleAbove,
+      blocks: [],
+      carryOverOut: carryList[0],
+      bodyMaxBottomMm: columnHeightMm,
+      bodyLineCount: activeLines.length,
+    },
+    carryOuts: [...carryList],
+  };
+};
 export const solveSpanningFootnotes = (params: {
   columnHeightMm: number;
   columnsBodyLines: readonly (readonly BodyLineMetrics[])[];
@@ -725,33 +940,42 @@ export type FootnoteGlyphArea = {
 };
 
 /**
- * 각주 영역의 글자·장식 기하를 단일 소스로 산출한다. 인쇄(paragraph-print),
- * 캔버스(paragraph-canvas), DOM(text-frame.element)이 이 산출을 소비해
- * 세 경로의 좌표·순회 중복을 없앤다. 스타일 해석(CMYK/명령/span)은 각 소비자가
- * `inlineStyle` 해석으로 수행한다.
+ * 글자 기하 산출에 필요한 글자 메트릭 제공자 계약 — `TextFrameEngine`이 만족한다.
+ * 표 하단 스트림의 블록 렌더 서브 엔진도 글자 폭·세로 오프셋을 제공한다(WU-F4).
  */
-export const buildFootnoteGlyphAreas = (engine: TextFrameEngine): FootnoteGlyphArea[] => {
-  const fnAreas = engine.footnoteAreaResults;
-  if (fnAreas.length === 0) return [];
-  const colWidths = engine.columnWidths;
-  const gaps = engine.gaps;
-  const isSpanning = fnAreas.length === 1 && engine.columnContents.length > 1;
-  const { textStyle: fnEffText } = engine.resolveFootnoteEffectiveStyles();
-  const defaultFnFs = fnEffText.fontSize ?? engine.effectiveTextStyle.fontSize ?? DEFAULT_FONT_SIZE;
-  const areas: FootnoteGlyphArea[] = [];
-  let colLeftMm = 0;
-  const totalFrameW = engine.columnContents.length === 1
-    ? (colWidths[0] ?? 0)
-    : colWidths.reduce((a, b) => a + b, 0) + gaps.reduce((a, b) => a + b, 0);
+export type FootnoteGlyphMetrics = {
+  getCharWidths(char: string, inlineStyle?: TextInlineStyle): { swidth: number };
+  _getCharVerticalOffset(
+    lineMaxFontSizeMm: number,
+    fontSizeMm: number,
+    baselineShiftMm: number,
+  ): number;
+};
 
+/**
+ * 각주 영역의 글자·장식 기하를 산출하는 **공유 핵심부** — 텍스트 프레임
+ * (`buildFootnoteGlyphAreas`)과 표 하단 스트림(`buildTableFootnoteGlyphAreas`)이
+ * 같은 산출을 공유한다(플랜 WU-F4 — 복사 금지 단일 소스).
+ */
+const collectFootnoteGlyphAreasCore = (
+  metrics: FootnoteGlyphMetrics,
+  placements: readonly {
+    isSpanning: boolean;
+    colLeftMm: number;
+    colWidthMm: number;
+    fnResult: FootnoteAreaResult | null;
+  }[],
+  defaultFnFs: number,
+): FootnoteGlyphArea[] => {
+  const areas: FootnoteGlyphArea[] = [];
   // 노트별 이월 체인 base — 같은 노트의 블록 나열 순서(컬럼·프레임 경계 포함) = 표시 컨텐츠 순서.
-  // 컬럼 루프 밖에 두어 프레임 내 이월 체인(base 누적)이 컬럼 경계를 넘어 유지된다.
+  // 영역 루프 밖에 두어 이월 체인(base 누적)이 컬럼·프레임 경계를 넘어 유지된다.
   const blockBase = new Map<string, number>();
-  for (let c = 0; c < fnAreas.length; c++) {
-    const fnArea = fnAreas[c];
-    const colW = isSpanning ? totalFrameW : (colWidths[c] ?? 0);
+  for (const placement of placements) {
+    const fnArea = placement.fnResult;
+    const colW = placement.colWidthMm;
+    const colLeftMm = placement.colLeftMm;
     if (!fnArea || fnArea.blocks.length === 0) {
-      colLeftMm += colW + (gaps[c] ?? 0);
       continue;
     }
     const ruleBlock: FootnoteGlyphArea["rule"] = fnArea.rule.enabled
@@ -794,8 +1018,8 @@ export const buildFootnoteGlyphAreas = (engine: TextFrameEngine): FootnoteGlyphA
               char: ch,
               sourceOffset: displayAcc + j,
               xMm: partAbsLeft + chX,
-              yMm: blk.yMm + engine._getCharVerticalOffset(fnMaxFs, chFs, ist?.baselineShift ?? 0),
-              widthMm: engine.getCharWidths(ch, { fontSize: chFs, ...ist }).swidth,
+              yMm: blk.yMm + metrics._getCharVerticalOffset(fnMaxFs, chFs, ist?.baselineShift ?? 0),
+              widthMm: metrics.getCharWidths(ch, { fontSize: chFs, ...ist }).swidth,
               fontSizeMm: chFs,
               lineMaxFontSizeMm: fnMaxFs,
               baselineShiftMm: ist?.baselineShift,
@@ -830,10 +1054,86 @@ export const buildFootnoteGlyphAreas = (engine: TextFrameEngine): FootnoteGlyphA
       });
       blockBase.set(blk.footnoteId, (blockBase.get(blk.footnoteId) ?? 0) + displayAcc);
     }
-    areas.push({ isSpanning, colLeftMm, colWidthMm: colW, rule: ruleBlock, blocks });
-    colLeftMm += colW + (gaps[c] ?? 0);
+    areas.push({ isSpanning: placement.isSpanning, colLeftMm, colWidthMm: colW, rule: ruleBlock, blocks });
   }
   return areas;
+};
+
+/**
+ * 각주 영역의 글자·장식 기하를 단일 소스로 산출한다. 인쇄(paragraph-print),
+ * 캔버스(paragraph-canvas), DOM(text-frame.element)이 이 산출을 소비해
+ * 세 경로의 좌표·순회 중복을 없앤다. 스타일 해석(CMYK/명령/span)은 각 소비자가
+ * `inlineStyle` 해석으로 수행한다.
+ */
+export const buildFootnoteGlyphAreas = (engine: TextFrameEngine): FootnoteGlyphArea[] => {
+  const fnAreas = engine.footnoteAreaResults;
+  if (fnAreas.length === 0) return [];
+  const colWidths = engine.columnWidths;
+  const gaps = engine.gaps;
+  const isSpanning = fnAreas.length === 1 && engine.columnContents.length > 1;
+  const { textStyle: fnEffText } = engine.resolveFootnoteEffectiveStyles();
+  const defaultFnFs = fnEffText.fontSize ?? engine.effectiveTextStyle.fontSize ?? DEFAULT_FONT_SIZE;
+  const totalFrameW = engine.columnContents.length === 1
+    ? (colWidths[0] ?? 0)
+    : colWidths.reduce((a, b) => a + b, 0) + gaps.reduce((a, b) => a + b, 0);
+  let colLeftMm = 0;
+  const placements: {
+    isSpanning: boolean;
+    colLeftMm: number;
+    colWidthMm: number;
+    fnResult: FootnoteAreaResult | null;
+  }[] = [];
+  for (let c = 0; c < fnAreas.length; c++) {
+    const colW = isSpanning ? totalFrameW : (colWidths[c] ?? 0);
+    placements.push({ isSpanning, colLeftMm, colWidthMm: colW, fnResult: fnAreas[c] ?? null });
+    colLeftMm += colW + (gaps[c] ?? 0);
+  }
+  return collectFootnoteGlyphAreasCore(engine, placements, defaultFnFs);
+};
+
+/**
+ * 표 스토리 조각 프레임 하단 각주 스트림의 확정 상태(WU-F2).
+ * `TableEngine.tableFootnoteArea`로 설치되며 DOM·인쇄·글자 기하가 소비한다.
+ */
+export type TableFootnoteAreaData = {
+  /** 프레임 콘텐츠 박스 기준 solver 결과 — rule/ruleY/blocks/carryOverOut/occupiedHeightMm. */
+  result: FootnoteAreaResult;
+  /** 각주 기하·인쇄 변환에 쓰는 글자 메트릭 소스 엔진(레이아웃하지 않는다). */
+  metricsEngine: TextFrameEngine;
+  /** 밴드 폭 = 프레임 콘텐츠 폭(mm). */
+  frameContentWidthMm: number;
+  /**
+   * 밴드 좌표계(프레임 콘텐츠 박스) 원점의 표 요소 내 오프셋(mm) — 프레임 패딩 인셋.
+   * DOM 밴드·캐럿/선택 오버레이가 엔진 좌표를 화면에 두기 위해 공유한다(단일 소스 —
+   * DOM이 부모 프레임 패딩을 재구성하지 않는다).
+   */
+  frameContentOffsetMm: { left: number; top: number };
+  /** 각주 문단 스타일 기반 기본 글자 크기(mm) — 라인 `maxFontSize` 누락 시 폴백. */
+  defaultFontSizeMm: number;
+  /** 스트림 해석에 사용된 리소스(폰트/컬러 레지스트리) — 인쇄 변환 소비. */
+  resources: EngineResources;
+  /**
+   * noteId → 표시 prefix(noteNumberText+separator) — 스트림 노트 편집 계층이
+   * 표시↔본문 오프셋을 환산할 때 소비한다(텍스트 프레임 `getFootnotePrefix` 동형).
+   */
+  notePrefixes: ReadonlyMap<string, { noteNumberText: string; separator: string }>;
+};
+
+/**
+ * 표 스토리 조각 프레임 하단 각주 스트림(`TableEngine.tableFootnoteArea`)의
+ * 글자 기하 — 프레임 콘텐츠 박스 기준 단일 영역이다(WU-F4/F5).
+ */
+export const buildTableFootnoteGlyphAreas = (
+  engine: { tableFootnoteArea?: TableFootnoteAreaData },
+): FootnoteGlyphArea[] => {
+  const areaData = engine.tableFootnoteArea;
+  if (!areaData || areaData.result.blocks.length === 0) return [];
+  const metrics = areaData.metricsEngine;
+  return collectFootnoteGlyphAreasCore(
+    metrics,
+    [{ isSpanning: true, colLeftMm: 0, colWidthMm: areaData.frameContentWidthMm, fnResult: areaData.result }],
+    areaData.defaultFontSizeMm,
+  );
 };
 
 /** 표시 컨텐츠 선두의 번호 prefix(`noteNumberText + separator`) 길이. */
@@ -869,12 +1169,12 @@ export type FootnoteCaretRect = {
 };
 
 /** 이월 체인을 **엔진 로컬** 표시 오프셋으로 정렬한 glyph 나열 — `sourceOffset = sourceOffsetBase(프레임 내 체인) + 블록 로컬`. */
-export const enumerateFootnoteGlyphs = (
-  engine: TextFrameEngine,
+export const enumerateFootnoteGlyphsFromAreas = (
+  areas: readonly FootnoteGlyphArea[],
   footnoteId: string,
 ): FootnoteGlyph[] => {
   const out: FootnoteGlyph[] = [];
-  for (const area of buildFootnoteGlyphAreas(engine)) {
+  for (const area of areas) {
     for (const blk of area.blocks) {
       if (blk.footnoteId !== footnoteId) continue;
       for (const g of blk.glyphs) {
@@ -884,6 +1184,17 @@ export const enumerateFootnoteGlyphs = (
   }
   return out;
 };
+
+export const enumerateFootnoteGlyphs = (
+  engine: TextFrameEngine,
+  footnoteId: string,
+): FootnoteGlyph[] => enumerateFootnoteGlyphsFromAreas(buildFootnoteGlyphAreas(engine), footnoteId);
+
+/** 조각 프레임 하단 스트림의 glyph 나열 — 본문 편집 계층과 동일 계약(엔진 체인 로컬 오프셋). */
+export const enumerateTableFootnoteGlyphs = (
+  engine: { tableFootnoteArea?: TableFootnoteAreaData },
+  footnoteId: string,
+): FootnoteGlyph[] => enumerateFootnoteGlyphsFromAreas(buildTableFootnoteGlyphAreas(engine), footnoteId);
 
 /**
  * 노트 블록의 엔진 체인 요약 — 이월 체인 편집 계층(커버리지·재호스트·히트 환산)의
@@ -902,12 +1213,12 @@ export type FootnoteBlockInfo = {
   maxXmm: number;
 };
 
-export const enumerateFootnoteBlocks = (
-  engine: TextFrameEngine,
+export const enumerateFootnoteBlocksFromAreas = (
+  areas: readonly FootnoteGlyphArea[],
   footnoteId: string,
 ): FootnoteBlockInfo[] => {
   const out: FootnoteBlockInfo[] = [];
-  for (const area of buildFootnoteGlyphAreas(engine)) {
+  for (const area of areas) {
     for (const blk of area.blocks) {
       if (blk.footnoteId !== footnoteId) continue;
       let minX = Number.POSITIVE_INFINITY;
@@ -929,6 +1240,20 @@ export const enumerateFootnoteBlocks = (
   return out;
 };
 
+export const enumerateFootnoteBlocks = (
+  engine: TextFrameEngine,
+  footnoteId: string,
+): FootnoteBlockInfo[] => enumerateFootnoteBlocksFromAreas(buildFootnoteGlyphAreas(engine), footnoteId);
+
+/**
+ * 조각 프레임 하단 스트림의 블록 요약 — `enumerateFootnoteBlocks`와 동일 계약
+ * (sourceOffsetBase는 조각 체인 내 누적, 파이프라인 단건 영역이라 프레임 내 누적이다).
+ */
+export const enumerateTableFootnoteBlocks = (
+  engine: { tableFootnoteArea?: TableFootnoteAreaData },
+  footnoteId: string,
+): FootnoteBlockInfo[] => enumerateFootnoteBlocksFromAreas(buildTableFootnoteGlyphAreas(engine), footnoteId);
+
 /**
  * 클릭 지점(mmX, mmY — 프레임 로컬)이 닿는 각주 블록과 문자 경계를 매핑한다.
  *
@@ -938,15 +1263,15 @@ export const enumerateFootnoteBlocks = (
  * 찾고, 중점 좌/우로 커서를 문자 앞/뒤로 배치한다. 밴드가 닿지 않으면 수직
  * 최근접 glyph로 폴백한다. glyph이 없으면 undefined.
  */
-export const getFootnoteBlockHitFromPoint = (
-  engine: TextFrameEngine,
+export const getFootnoteBlockHitFromAreas = (
+  areas: readonly FootnoteGlyphArea[],
   mmX: number,
   mmY: number,
 ): FootnoteBlockHit | undefined => {
   let bestGlyph: FootnoteGlyph | undefined;
   let bestBlock: FootnoteGlyphBlock | undefined;
   let bestDist = Number.POSITIVE_INFINITY;
-  for (const area of buildFootnoteGlyphAreas(engine)) {
+  for (const area of areas) {
     for (const blk of area.blocks) {
       for (const g of blk.glyphs) {
         const center = g.yMm + g.lineMaxFontSizeMm / 2;
@@ -977,6 +1302,21 @@ export const getFootnoteBlockHitFromPoint = (
   };
 };
 
+export const getFootnoteBlockHitFromPoint = (
+  engine: TextFrameEngine,
+  mmX: number,
+  mmY: number,
+): FootnoteBlockHit | undefined =>
+  getFootnoteBlockHitFromAreas(buildFootnoteGlyphAreas(engine), mmX, mmY);
+
+/** 조각 프레임 하단 스트림의 클릭 히트 — 본문 히트와 동일 계약(조각 체인 로컬 오프셋). */
+export const getTableFootnoteBlockHitFromPoint = (
+  engine: { tableFootnoteArea?: TableFootnoteAreaData },
+  mmX: number,
+  mmY: number,
+): FootnoteBlockHit | undefined =>
+  getFootnoteBlockHitFromAreas(buildTableFootnoteGlyphAreas(engine), mmX, mmY);
+
 /**
  * 각주 본문 커서(표시 컨텐츠 절대 오프셋)의 배치 rect을 반환한다.
  *
@@ -984,12 +1324,12 @@ export const getFootnoteBlockHitFromPoint = (
  * 스너프), 글자가 더 없으면 마지막 glyph 우측 끝 — 메인 텍스트의 phantom end
  * 배치 규약과 동일하게 본문 끝에서 우측 주차한다.
  */
-export const getFootnoteCaretRect = (
-  engine: TextFrameEngine,
+export const getFootnoteCaretRectFromAreas = (
+  areas: readonly FootnoteGlyphArea[],
   footnoteId: string,
   displayOffset: number,
 ): FootnoteCaretRect | undefined => {
-  const glyphs = enumerateFootnoteGlyphs(engine, footnoteId);
+  const glyphs = enumerateFootnoteGlyphsFromAreas(areas, footnoteId);
   const next = glyphs.find((g) => g.sourceOffset >= displayOffset);
   if (next) {
     return { xMm: next.xMm, yMm: next.yMm, heightMm: next.lineMaxFontSizeMm };
@@ -998,3 +1338,18 @@ export const getFootnoteCaretRect = (
   if (last === undefined) return undefined;
   return { xMm: last.xMm + last.widthMm, yMm: last.yMm, heightMm: last.lineMaxFontSizeMm };
 };
+
+export const getFootnoteCaretRect = (
+  engine: TextFrameEngine,
+  footnoteId: string,
+  displayOffset: number,
+): FootnoteCaretRect | undefined =>
+  getFootnoteCaretRectFromAreas(buildFootnoteGlyphAreas(engine), footnoteId, displayOffset);
+
+/** 조각 프레임 하단 스트림의 커서 배치 rect — 본문 커서와 동일 계약. */
+export const getTableFootnoteCaretRect = (
+  engine: { tableFootnoteArea?: TableFootnoteAreaData },
+  footnoteId: string,
+  displayOffset: number,
+): FootnoteCaretRect | undefined =>
+  getFootnoteCaretRectFromAreas(buildTableFootnoteGlyphAreas(engine), footnoteId, displayOffset);

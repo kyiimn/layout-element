@@ -849,6 +849,13 @@ export class LayoutSelectionController {
     const path = event.composedPath();
     if (path.some((el) => el instanceof Element && el.closest('.parent-btn'))) return;
 
+    // 표 각주 스트림 블록 클릭 — 인컨텍스트 노트 편집 진입(WU-F9). 블록 자체
+    // 리스너가 focusNote/dialog 폴백을 소유하므로 프레임 선택 라우팅으로 소비하지
+    // 않는다(텍스트 프레임 밴드의 editController 조기 return과 동일 선례).
+    if (path.some((el) => el instanceof HTMLElement && el.dataset.tableFootnoteArea !== undefined)) {
+      return;
+    }
+
     const tableEl = path.find((el) => el instanceof LayoutTableElement) as LayoutTableElement | undefined;
     if (tableEl) {
       const kc = tableEl.keyboardController;

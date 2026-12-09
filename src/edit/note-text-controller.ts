@@ -2,12 +2,16 @@ import {
   enumerateFootnoteGlyphs,
   footnotePrefixLength,
   getFootnoteCaretRect,
+  enumerateTableFootnoteGlyphs,
+  getTableFootnoteCaretRect,
 } from "@/engine/footnote-layout";
 import { Z_INDEX_NOTE_CURSOR, Z_INDEX_TEXTAREA } from "@/constants/defaults";
 import { resolveCssColorName } from "@/utils";
 import { inlineToPlain } from "./run-map";
-import type { NoteBlockCoverage, EditManager } from "./edit-manager";
-import type { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
+import type { NoteBlockCoverage, EditManager, NoteEditHost } from "./edit-manager";
+
+/** 넓혀진 노트 편집 호스트 — 텍스트 프레임(스토리 채널) 또는 표(조각 스트림 채널). */
+type HostElement = NoteEditHost;
 
 /**
  * 노트 본문 인컨텍스트 편집 세션 — `EditManager` 단일 소유 (`_noteEditSession`).
@@ -25,7 +29,7 @@ export class NoteTextController {
   private readonly _manager: EditManager;
   private readonly _footnoteId: string;
 
-  private _hostFrame: LayoutTextFrameElement | null = null;
+  private _hostFrame: HostElement | null = null;
   private _textarea: HTMLTextAreaElement | null = null;
   private _caretEl: HTMLDivElement | null = null;
   private _selectionEls: HTMLDivElement[] = [];
@@ -108,12 +112,12 @@ export class NoteTextController {
   }
 
   /** 커밋 DOM이 현재 장착된 텍스처 프레임 요소. 미마운트면 `null`. */
-  get hostFrame(): LayoutTextFrameElement | null {
+  get hostFrame(): HostElement | null {
     return this._hostFrame;
   }
 
   /** 커밋 DOM을 텍스처 프레임 shadow root에 장착하고 커서(포커스 상태)를 배치한다. */
-  mountIn(hostFrame: LayoutTextFrameElement): void {
+  mountIn(hostFrame: HostElement): void {
     if (this._destroyed) return;
     if (this._hostFrame === hostFrame && this._textarea !== null && this._textarea.isConnected) {
       // 동일 호스트 재진입(같은 노트의 다른 컬럼 블록 클릭 재초점) — 커밋 DOM 재구축 없이
@@ -292,19 +296,30 @@ export class NoteTextController {
       this.mountIn(owned.frameElement);
       return;
     }
-    const engine = this._hostFrame?.engine;
     const textarea = this._textarea;
     const caretEl = this._caretEl;
-    if (engine === undefined || textarea === null || caretEl === null) return;
+    if (textarea === null || caretEl === null) return;
     const focused = this._manager.focusedNote;
     if (focused === null || focused.footnoteId !== this._footnoteId) return;
-    const prefix = engine.getFootnotePrefix(this._footnoteId);
-    if (prefix === undefined) return;
+    // 채널별 prefix·캐럿 기하 — 텍스트(스토리) 채널은 엔진 문맥, 스트림 채널은
+    // 조각 스트림의 notePrefixes/글자 기하를 소비한다(WU-F9).
+    const prefix = owned.prefix;
     const prefixLen = footnotePrefixLength(prefix.noteNumberText, prefix.separator);
-    const chainBase = this._manager.getFootnoteChainDisplayBase(this._footnoteId, owned.frameElement);
+    const chainBase = owned.chainBase;
     const localDisplay = focused.noteOffset + prefixLen - chainBase;
-    const caret = getFootnoteCaretRect(engine, this._footnoteId, localDisplay);
+    const caret = owned.channel === 'stream'
+      ? (owned.tableEngine === undefined
+          ? undefined
+          : getTableFootnoteCaretRect(owned.tableEngine, this._footnoteId, localDisplay))
+      : (owned.textEngine === undefined
+          ? undefined
+          : getFootnoteCaretRect(owned.textEngine, this._footnoteId, localDisplay));
     if (caret === undefined) return;
+    // 스트림 채널의 glyph 좌표는 프레임 콘텐츠 박스 기준 — 표 요소 내 원점 오프셋을 더한다.
+    // 오버레이 기하와 밴드 블록 렌더가 같은 오프셋을 공유해야 패딩 프레임에서 어긋나지 않는다.
+    const contentOffset = owned.channel === 'stream'
+      ? (owned.tableEngine?.tableFootnoteArea?.frameContentOffsetMm ?? { left: 0, top: 0 })
+      : { left: 0, top: 0 };
 
     // 캐럿 색상은 삽입점 유효 스타일의 색을 따른다(인디자인 캐럿 표준 — 본문 커서의
     // currentColor 규약과 동일 의미). 커밋 DOM은 프레임 shadow root 직속이라 CSS
@@ -314,15 +329,15 @@ export class NoteTextController {
     );
 
     const style = caretEl.style;
-    style.left = `${caret.xMm}mm`;
-    style.top = `${caret.yMm}mm`;
+    style.left = `${caret.xMm + contentOffset.left}mm`;
+    style.top = `${caret.yMm + contentOffset.top}mm`;
     style.height = `${caret.heightMm}mm`;
     style.display = "block";
 
     // textarea는 소유 커버리지 블록 위로 — 첫 블록 고정이 아니다 (분할 노트 G5)
     const taStyle = textarea.style;
-    taStyle.left = `${owned.minXmm}mm`;
-    taStyle.top = `${owned.yMm}mm`;
+    taStyle.left = `${owned.minXmm + contentOffset.left}mm`;
+    taStyle.top = `${owned.yMm + contentOffset.top}mm`;
     taStyle.width = `${Math.max(1, owned.maxXmm - owned.minXmm)}mm`;
     taStyle.height = `${Math.max(1, owned.heightMm)}mm`;
   }
@@ -331,32 +346,38 @@ export class NoteTextController {
   private _paintSelectionFromTextarea(): void {
     const textarea = this._textarea;
     if (textarea === null || this._hostFrame === null) return;
-    const engineHost = this._hostFrame.engine;
-    if (engineHost === undefined) return;
     const start = textarea.selectionStart;
     const end = textarea.selectionEnd;
     for (const sel of this._selectionEls) sel.remove();
     this._selectionEls = [];
     if (start >= end) return;
-    const prefix = engineHost.getFootnotePrefix(this._footnoteId);
-    if (prefix === undefined) return;
-    const prefixLen = footnotePrefixLength(prefix.noteNumberText, prefix.separator);
     const coverages = this._manager.getNoteBlockCoverages(this._footnoteId);
     if (coverages.length === 0) return;
+    const prefix = coverages[0]?.prefix;
+    if (prefix === undefined) return;
+    const prefixLen = footnotePrefixLength(prefix.noteNumberText, prefix.separator);
     const selFrom = start + prefixLen;
     const selTo = end + prefixLen;
     for (const entry of coverages) {
-      const engine = entry.frameElement.engine;
-      if (engine === undefined) continue;
-      const chainBase = this._manager.getFootnoteChainDisplayBase(this._footnoteId, entry.frameElement);
-      // 선택은 note 절대 표시 공간, glyph은 엔진 로컬 공간 — 체인 베이스로 같은 공간에 맞춰 컬립한다
+      const chainBase = entry.chainBase;
+      // 선택은 note 절대 표시 공간, glyph은 채널 로컬 공간 — 체인 베이스로 같은 공간에 맞춰 컬립한다
       const fromLocal = Math.max(selFrom - chainBase, entry.localDisplayStart);
       const toLocal = Math.min(selTo - chainBase, entry.localDisplayStart + entry.displayChars);
       if (fromLocal >= toLocal) continue;
-      const glyphs = enumerateFootnoteGlyphs(engine, this._footnoteId).filter(
+      const glyphList = entry.channel === 'stream'
+        ? (entry.tableEngine === undefined
+            ? []
+            : enumerateTableFootnoteGlyphs(entry.tableEngine, this._footnoteId))
+        : (entry.textEngine === undefined
+            ? []
+            : enumerateFootnoteGlyphs(entry.textEngine, this._footnoteId));
+      const glyphs = glyphList.filter(
         (g) => g.sourceOffset >= fromLocal && g.sourceOffset < toLocal,
       );
       if (glyphs.length === 0) continue;
+      const entryOffset = entry.channel === 'stream'
+        ? (entry.tableEngine?.tableFootnoteArea?.frameContentOffsetMm ?? { left: 0, top: 0 })
+        : { left: 0, top: 0 };
       const root = entry.frameElement.shadowRoot;
       if (root === null) continue;
       const bands: { yMm: number; heightMm: number; from: number; to: number }[] = [];
@@ -374,8 +395,8 @@ export class NoteTextController {
         el.dataset.footnoteSelection = this._footnoteId;
         const s = el.style;
         s.position = "absolute";
-        s.left = `${b.from}mm`;
-        s.top = `${b.yMm}mm`;
+        s.left = `${b.from + entryOffset.left}mm`;
+        s.top = `${b.yMm + entryOffset.top}mm`;
         s.width = `${Math.max(0, b.to - b.from)}mm`;
         s.height = `${b.heightMm}mm`;
         s.background = "rgba(13, 110, 253, 0.25)";
