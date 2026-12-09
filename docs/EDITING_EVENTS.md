@@ -1724,20 +1724,67 @@ Key Object 지정/해제 시 발생한다. payload는 `event.alignKeyObjectId: s
 `{ footnoteId }`를 전달한다. 호스트는 이 id로 각주 편집 다이얼로그를 연다.
 
 `textEditMode`에서는 다이얼로그 우회 대신 **인컨텍스트 편집**이 개입한다:
-`EditManager.focusNote(footnoteId, noteOffset)`이 note 세션(`NoteTextController` —
+`EditManager.focusNote(footnoteId, noteOffset, hostElement)`이 note 세션(`NoteTextController` —
 투명 textarea+커서 오버레이)을 열어 본문을 직접 편집한다(계획
 FOOTNOTE_IN_CONTEXT_EDITING). 이때 `footnote-click`은 발행되지 않는다. 비-편집
 모드는 기존 다이얼로그 경로를 유지하며, `footnote-click`의 detail은
 `(footnoteId, displayOffset, noteOffset)`으로 확장되어 호스트가 별도 진입점에
 재사용할 수 있다(하위호환 — 기존 `footnoteId` 소비자는 무영향).
+detail의 `displayOffset`은 **note 절대 표시 오프셋**이다 — 엔진 로컬(프레임 내
+이월) 히트 오프셋에 프레임 체인 베이스(`getFootnoteChainDisplayBase`)를 합산한
+값이며, `noteOffset = displayOffset − prefix 길이`. 분할 각주의 이월 프레임
+클릭도 이월 구간의 올바른 note 오프셋으로 매핑된다. 커밋 DOM의 커서 오버레이
+색상은 **삽입점 유효 스타일의 색을 따른다**(본문 커서 `currentColor` 규약의
+note 경로 — 커밋 DOM이 프레임 shadow root 직속이라 CSS 상속이 노트 런의 색을
+반영하지 못해 `resolveCssColorName`으로 명시 적용; 캐럿 이동·커밋마다 재판정).
 
 ## noteFocusChange (각주 본문 편집 포커스)
 
 `EditManager.focusNote`/`blurNote`가 발행한다. payload는
 `event.noteFocusDetail: { footnoteId: string | null }` — `null`이면 블러.
-각주 본문 인컨텍스트 편집 표면(`NoteTextController`)의 수명과 동기화된다.
-본문 텍스트 편집 포커스(`_requestFocus` → `focusChange`)와 **상호 배타**다 —
-포커스 진입 쪽이 상대를 먼저 해제한다. `EditManager.focusedNote`
-(`{ footnoteId, noteOffset }`, 편집 중이 아니면 `null`)가 단일 상태 소스고,
-`noteOffset`은 note 본문 논리 오프셋 단일 축이다(표시 컨텐츠 오프셋과의 환산은
-엔진 `getFootnotePrefix` + `footnoteDisplayOffsetToNoteOffset` 산술).
+각주 본문 인컨텍스트 편집 표면(`NoteTextController` — 투명 textarea+커서
+오버레이)의 수명과 동기화된다. 본문 텍스트 편집 포커스(`_requestFocus` →
+`focusChange`)와 **상호 배타**다 — 포커스 진입 쪽이 상대를 먼저 해제한다.
+
+**상태** — `EditManager.focusedNote = { footnoteId, noteOffset, selection }`.
+`noteOffset`은 note 본문 논리 오프셋 단일 축이고 `selection`은 textarea 선택
+(논리, 접히면 `null`)이다. 표시 오프셋과의 환산은 2층으로: 엔진 체인 로컬
+(`getFootnotePrefix` + `footnoteDisplayOffsetToNoteOffset` + 블록
+`sourceOffsetBase` — 프레임 내 이월), 프레임 간 누적 정렬은 체인 베이스
+(`getFootnoteChainDisplayBase`). 커밋 경로는
+`setNoteBodyText`(spliceNoteContent + updateFootnoteContent, 1 Undo) 단일 경로
+이고, 서식 적용은 `applyTextStyle`/`applyCharacterStyleName`의 note 분기
+(`applyNoteInlineStyle`/`applyNoteCharacterStyleName`)로 라우팅된다.
+
+**pending style (커서 상태의 이후 입력 서식)** — note 표면은 body 경로와 동일한
+pending 기계정비를 노트 분기로 라우팅한다: `setPendingNextStyle`/`pendingNextStyle`/
+`pendingBaseStyle`/`adjustPendingMetric`/`togglePendingInlineStyle`과
+`applyTextStyle`의 커서 상태 적용(선택 없음 → pending 시드·이후 입력에 적용) 및
+노트 textarea 단축키(B/I/U/X/O 토글·크기/자간/장평/공백비율 증감 — body 키 계약
+동일). pending은 커밋(`setNoteBodyText`) 삽입 런에 그대로 적용되며 연속 타이핑에
+유지된다. 해제 계약도 body와 동일: 사용자 커서 이동·selection 형성 시 해제
+(커밋 직후의 selectionchange 에코는 타이핑으로, 마운트·재호스트 동기화가 textarea에
+쓴 caret의 selectionchange 에코는 네비게이션으로 판정해 유지 — 재호스트로도
+연속 타이핑 pending은 소실되지 않는다), 포커스 종료 시 해제.
+표면(리본) 반영은 `styleChange` — `_dispatch`가 note 커밋 DOM 컨트롤러 없이도
+`event.style`(노트 삽입점 유효 스타일 + 런 오버라이드)·`event.pendingStyle`을
+채운다(호스트는 body와 동일 채택 계약 — `use-editor-selection-style`).
+
+**체인 순서·머터리얼라이즈** — 노트 커버리지 나열(`_resolveNoteChainEntries`)은
+DOM 문서 순서가 아니라 **노트 토큰 스토리의 `textFrameIds` 순서**(표시 흐름)를 따른다.
+thread 체인은 임의 순서로 연결 가능하므로 문서 순서 가정은 이월 노트의 구간 해석을
+뒤집는다. 커버리지(호스팅 대상)는 마운트 프레임만이다 — 커서의 소유 구간이
+parked(미마운트) 프레임이면 매니저가 호스트 `ensureTextFrameMounted` 계약
+(`_materializeTextFrame`)으로 그 프레임을 마운트하고 세션이 재판정에서 해당
+프레임으로 재호스트한다. parked 프레임의 엔진은 유지되므로(park 엔진 보존 계약) 체인
+문자 수 집계는 parked 프레임을 포함한다 — 표시 오프셋 산출의 참이다. 오버셋 꼬리
+(전체 표시 컨텐츠 밖 커서)는 소유 프레임이 없어 정의된 커버리지 상실 동작을 유지한다.
+
+**세션 소유권** — 편집 세션(커밋 DOM)은 매니저 단일 소유
+(`noteEditSession`): 블록 클릭 경로가 `focusNote(footnoteId, noteOffset,
+hostElement)`로 세션을 열면 컨트롤러가 커서의 소유 커버리지(분할 이월 블록)
+변경 시 textarea/커서를 다른 프레임 shadow root로 **재호스트**한다 — 재호스트는
+textarea 값·선택을 보존한다(selection 시작이 다른 커버리지로 넘어가는 역방향
+교차 확장 선택도 경계에서 소실되지 않는다). 요소는
+렌더 파이프라인에서 `noteEditSession.hostFrame === this`일 때만 세션 기하
+동기(resync)를 위임한다. `focusNote`(hostElement 없음)는 상태만 갱신한다.
