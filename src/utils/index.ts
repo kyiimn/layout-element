@@ -1,6 +1,7 @@
 export * from "./ai-processing-overlay";
 export * from "./append-byline";
 export * from "./clone-layout-data";
+export * from "./css-color";
 export * from "./gen-uuid";
 export * from "./guide-overlay";
 export * from "./host-transform";

@@ -1,6 +1,5 @@
 import { TextEditController } from "@/edit/text-edit-controller";
-import { NoteTextController } from "@/edit/note-text-controller";
-import { EditManager, type EditManagerEvent } from "@/edit/edit-manager";
+import { EditManager } from "@/edit/edit-manager";
 import { ColorRegistry, FontLoader } from "@/resource";
 import {
   buildFootnoteGlyphAreas,
@@ -9,7 +8,7 @@ import {
 } from "@/engine/footnote-layout";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 import { InheritStyle, TextFrameData, TextFrameColumnRule, TextFrameWrapMode, ParagraphStyle, RenderCompleteEventDetail, TextInlineData, TextStyle } from "@/types";
-import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay } from "@/utils";
+import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, resolveCssColorName } from "@/utils";
 import { DEFAULT_PARAGRAPH_RENDER_MODE, DEFAULT_CANVAS_DRAW_MODE, Z_INDEX_TEXTAREA } from "@/constants/defaults";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutColumnElement } from "./column.element";
@@ -70,7 +69,6 @@ export class LayoutTextFrameElement extends HTMLElement {
   private _editableText: boolean = false;
   private _editController: TextEditController | null = null;
   private _editManagerRef: EditManager | null = null;
-  private _noteSession: NoteTextController | null = null;
 
   private _savedCursorOffset: number | null = null;
   private _savedCursorBias: 'start' | 'end' = 'start';
@@ -102,7 +100,6 @@ export class LayoutTextFrameElement extends HTMLElement {
 
   connectedCallback() {
     this._editManagerRef = this.editManager;
-    this._editManagerRef?.addEventListener('noteFocusChange', this._handleNoteFocusChange);
     this._updateInteractionLayer();
     this.layout();
     createAiProcessingOverlay(this._shadowRoot);
@@ -163,10 +160,12 @@ export class LayoutTextFrameElement extends HTMLElement {
       this._editController.destroy();
       this._editController = null;
     }
-    this._editManagerRef?.removeEventListener('noteFocusChange', this._handleNoteFocusChange);
+    // 노트 편집 세션은 매니저 단일 소유 — 세션 호스트 프레임이 detach(park) 되면 편집을 종료한다.
+    const detachedManager = this._editManagerRef;
+    if (detachedManager !== null && detachedManager.noteEditSession?.hostFrame === this) {
+      detachedManager.blurNote();
+    }
     this._editManagerRef = null;
-    this._noteSession?.destroy();
-    this._noteSession = null;
     // 엔진을 부모 childEngines에서 splice하지 않는다 — frame.element.ts 참조.
     // PageEngine._buildTree()가 전체 트리를 재구축하므로 불필요하며,
     // 기존 엔진을 유지하는 편이 재사용 측면에서 더 효율적이다.
@@ -643,7 +642,9 @@ export class LayoutTextFrameElement extends HTMLElement {
     }
 
     this._renderFootnoteAreas();
-    this._noteSession?.resync();
+    if (this._isNoteSessionHost()) {
+      (this._editManagerRef ?? this.editManager)?.noteEditSession?.resync();
+    }
 
     // 인터랙션 레이어 계약 — 렌더 후 컬럼 무전력화를 재보장한다. diff 경로는
     // 기존 컬럼을 재사용하므로 생성 시점 승계만으로는 불충분하고(connectedCallback
@@ -680,15 +681,6 @@ export class LayoutTextFrameElement extends HTMLElement {
     const defaultFamily = defaultFamilyName !== '' ? FontLoader.getInstance().getFontFamily(defaultFamilyName) : '';
     const defaultLetterSpacing = fnEffText.letterSpacing ?? model.effectiveTextStyle.letterSpacing ?? 0;
     const defaultWidthRatio = fnEffText.widthRatio ?? model.effectiveTextStyle.widthRatio ?? 1;
-    const colorRegistry = ColorRegistry.getInstance();
-    const resolveCssColor = (name: string): string => {
-      if (!name) return '#000000';
-      try {
-        return colorRegistry.getCSSColor(name);
-      } catch {
-        return name;
-      }
-    };
 
     for (const gArea of glyphAreas) {
       if (gArea.rule !== null) {
@@ -698,7 +690,7 @@ export class LayoutTextFrameElement extends HTMLElement {
         ruleEl.style.left = `${gArea.rule.xMm}mm`;
         ruleEl.style.top = `${gArea.rule.yMm}mm`;
         ruleEl.style.width = `${gArea.rule.widthMm}mm`;
-        ruleEl.style.borderTop = `${gArea.rule.weightMm}mm ${gArea.rule.style} ${resolveCssColor(gArea.rule.colorName)}`;
+        ruleEl.style.borderTop = `${gArea.rule.weightMm}mm ${gArea.rule.style} ${resolveCssColorName(gArea.rule.colorName)}`;
         ruleEl.style.pointerEvents = 'none';
         host.appendChild(ruleEl);
       }
@@ -736,9 +728,7 @@ export class LayoutTextFrameElement extends HTMLElement {
             );
             return;
           }
-          manager.focusNote(gBlock.footnoteId, hit.noteOffset);
-          this._syncNoteSession(gBlock.footnoteId);
-          this._noteSession?.focus(hit.noteOffset);
+          manager.focusNote(gBlock.footnoteId, hit.noteOffset, this);
         });
         for (const glyph of gBlock.glyphs) {
           const ist = glyph.inlineStyle;
@@ -750,7 +740,7 @@ export class LayoutTextFrameElement extends HTMLElement {
           span.style.fontSize = `${fs}mm`;
           span.style.lineHeight = '1';
           const colName = ist?.color ?? defaultColor;
-          span.style.color = resolveCssColor(colName);
+          span.style.color = resolveCssColorName(colName);
           const familyName = ist?.fontFamily ?? defaultFamilyName;
           const family = familyName !== '' ? FontLoader.getInstance().getFontFamily(familyName) : defaultFamily;
           if (family !== '') span.style.fontFamily = family;
@@ -803,48 +793,26 @@ export class LayoutTextFrameElement extends HTMLElement {
     const mmX = (ev.clientX - rect.left) / (scale * ppm);
     const mmY = (ev.clientY - rect.top) / (scale * ppm);
     const hit = getFootnoteBlockHitFromPoint(engine, mmX, mmY);
-    const displayOffset = hit !== undefined && hit.footnoteId === footnoteId ? hit.displayOffset : 0;
+    // 엔진은 엔진 로컬(프레임 내 이월) 오프셋만 소유 — 프레임 체인의 누적(체인 베이스)은
+    // 편집 계층이 더해 note 절대 표시 오프셋으로 맞춘다. 미일치 폴백은 본문 선두(0)를 유지한다.
+    const displayOffset = hit !== undefined && hit.footnoteId === footnoteId
+      ? manager.getFootnoteChainDisplayBase(footnoteId, this) + hit.displayOffset
+      : 0;
     return {
       displayOffset,
       noteOffset: footnoteDisplayOffsetToNoteOffset(displayOffset, prefix.noteNumberText, prefix.separator),
     };
   }
 
-  /** 노트 편집 세션을 포커스 상태와 동기화한다 — 노트가 이 프레임에 없으면 세션을 닫는다. */
-  private _syncNoteSession(footnoteId: string | null): void {
-    if (footnoteId === null || !this._engineHasFootnoteBlock(footnoteId)) {
-      this._noteSession?.destroy();
-      this._noteSession = null;
-      return;
-    }
-    if (this._noteSession !== null && this._noteSession.footnoteId === footnoteId) return;
-    this._noteSession?.destroy();
-    const manager = this._editManagerRef ?? this.editManager;
-    this._noteSession = manager !== null ? new NoteTextController(manager, this, footnoteId) : null;
+  /**
+   * 이 프레임이 현재 노트 편집 세션의 커밋 DOM 호스트인지 — 재호스트 시세션은
+   * 매니저 단일 소유이므로 요소가 소유하지 않는다. 렌더 파이프라인이 이 판정으로
+   * 세션 기하 동기를 위임한다.
+   */
+  private _isNoteSessionHost(): boolean {
+    const session = (this._editManagerRef ?? this.editManager)?.noteEditSession;
+    return session !== null && session !== undefined && session.hostFrame === this;
   }
-
-  private _engineHasFootnoteBlock(footnoteId: string): boolean {
-    const engine = this._engine;
-    if (engine === undefined) return false;
-    return engine.footnoteAreaResults.some((fnArea) =>
-      (fnArea?.blocks ?? []).some((blk) => blk.footnoteId === footnoteId),
-    );
-  }
-
-  private readonly _handleNoteFocusChange = (ev: EditManagerEvent): void => {
-    const footnoteId = ev.noteFocusDetail?.footnoteId;
-    if (footnoteId === null || footnoteId === undefined) {
-      this._syncNoteSession(null);
-      return;
-    }
-    if (!this._engineHasFootnoteBlock(footnoteId)) return;
-    // 외부 진입(호스트·Tab 등) — 세션을 열고 textarea 포커스를 확정한다.
-    this._syncNoteSession(footnoteId);
-    const focused = (this._editManagerRef ?? this.editManager)?.focusedNote;
-    if (focused !== null && focused !== undefined && focused.footnoteId === footnoteId) {
-      this._noteSession?.focus(focused.noteOffset);
-    }
-  };
 
   private _renderCanvas(): void {
     const existing = this.querySelector('x-layout-canvas') as LayoutCanvasElement | null;
