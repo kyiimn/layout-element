@@ -23,6 +23,7 @@ import {
   createClickCounter,
   createCommitScheduler,
   findWordBoundaries,
+  normalizePastedText,
   parseStyleShortcut,
   type ClickCounter,
   type CommitScheduler,
@@ -1441,7 +1442,7 @@ export class TextEditController implements EditableTextSurface {
     const rawPastedText = event.clipboardData?.getData("text/plain") ?? "";
     if (rawPastedText.length === 0) return;
 
-    const pastedText = rawPastedText.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    const pastedText = normalizePastedText(rawPastedText);
 
     if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
 
