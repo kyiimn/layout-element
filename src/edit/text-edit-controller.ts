@@ -3,6 +3,7 @@ import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { TextInlineStyle, ParagraphStyle, TextStyle } from "@/types/style";
 import { CursorPosition } from "@/types/edit/cursor.type";
 import { SelectionRange } from "@/types/edit/selection.type";
+import { type CursorBias, type CursorModel, PendingStyleState, adjustMetricValue, findWordBoundaries } from "./core";
 import type { TextLineData } from "@/types/layout/text/text-line.type";
 import type { TextInlineData } from "@/types/layout/text/text-inline.type";
 import type { TextVariableKind } from "@/types/layout/master-page.type";
@@ -10,7 +11,7 @@ import type { ParagraphBlockStyle } from "@/types/layout/text-frame.type";
 import { canonicalizeVariablePlaceholder } from "@/engine/master-resolver";
 import { TextEditCoordinateMapper } from "./text-edit-coordinate-mapper";
 import { EditManager } from "./edit-manager";
-import { DEFAULT_TEXT_ALIGN, Z_INDEX_TEXTAREA, SHORTCUT_BOLD_WEIGHT, SHORTCUT_OUTLINE_THICKNESS, SHORTCUT_MIN_FONT_SIZE, SHORTCUT_MIN_SPACE_RATIO, DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM, TEXT_INLINE_STYLE_FIELDS, BLOCK_PARAGRAPH_STYLE_FIELDS, PARAGRAPH_STYLE_FIELDS, RIGHT_INDENT_TAB_CHAR } from "@/constants";
+import { DEFAULT_TEXT_ALIGN, Z_INDEX_TEXTAREA, SHORTCUT_BOLD_WEIGHT, SHORTCUT_OUTLINE_THICKNESS, DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM, TEXT_INLINE_STYLE_FIELDS, BLOCK_PARAGRAPH_STYLE_FIELDS, PARAGRAPH_STYLE_FIELDS, RIGHT_INDENT_TAB_CHAR } from "@/constants";
 import { firstNonEmpty, TextFrameEngine } from "@/engine/text-frame-engine";
 import {
   normalizeParagraphBlocks,
@@ -164,7 +165,7 @@ export class TextEditController {
   private _optimisticSpan: HTMLSpanElement | null = null;
   // optimistic span의 현재 폭(mm) — 후속 span 밀어내기/되돌림에 사용
   private _optimisticSpanWidthMm: number = 0;
-  private _lastStyleJson: string | null = null;
+  private _pendingState = new PendingStyleState();
   private _runMap: RunMap = [];
 
   private _selectionAnchor: number | null = null;
@@ -173,16 +174,6 @@ export class TextEditController {
   private _isFocused: boolean = false;
   private _pendingTextChangeOnBlur: boolean = false;
   private _mousemoveRafId: number | null = null;
-
-  /**
-   * 이후 입력에 적용될 대기 스타일 (pending style).
-   *
-   * 툴바에서 커서만 있는 상태(selection 없음)로 스타일을 변경하면 즉시 적용 대신
-   * 여기에 보관된다. 이후 타이핑/붙여넣기/IME 확정 텍스트가 이 스타일의 런으로
-   * 삽입된다 (`insertTextIntoInline`의 `insertStyle`). 삽입 후에도 유지되어
-   * 연속 타이핑까지 적용된다.
-   */
-  private _pendingNextStyle: Partial<TextInlineStyle> | undefined = undefined;
 
   /** 타이핑 커밋(postRender)에서 라인 끝 주차 bias를 확정하기 위한 대기 플래그. */
   private _pendingTypingBoundary: boolean = false;
@@ -979,7 +970,7 @@ export class TextEditController {
     if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
 
     const content = this._getPlainText();
-    const { start, end } = this._findWordBoundaries(content, sourceOffset);
+    const { start, end } = findWordBoundaries(content, sourceOffset);
     this._cursorModel.selection = SelectionRange.fromOffsets(start, end);
     this._cursorModel.offset = end;
     this._cursorModel.bias = 'start';
@@ -990,28 +981,6 @@ export class TextEditController {
     this._manager._notifySelectionStart(this);
     this._manager._notifySelectionEnd(this);
     this._manager._notifyCursorMove(this);
-  }
-
-  private _findWordBoundaries(content: string, offset: number): { start: number; end: number } {
-    const clamped = Math.max(0, Math.min(offset, content.length));
-
-    if (clamped < content.length && /\s/.test(content[clamped])) {
-      let end = clamped;
-      while (end < content.length && /\s/.test(content[end])) end++;
-      let start = clamped;
-      while (start > 0 && /\s/.test(content[start - 1])) start--;
-      return { start, end };
-    }
-
-    let start = clamped;
-    let end = clamped;
-    while (start > 0 && !this._isWordBoundary(content[start - 1])) start--;
-    while (end < content.length && !this._isWordBoundary(content[end])) end++;
-    return { start, end };
-  }
-
-  private _isWordBoundary(char: string): boolean {
-    return /\s/.test(char);
   }
 
   private _onFocus(): void {
@@ -1493,7 +1462,7 @@ export class TextEditController {
       deleteTextFromInline(model.textContent, adjusted.adjustedDelStart, adjusted.adjustedDelEnd - adjusted.adjustedDelStart),
       adjusted.adjustedDelStart,
       pastedText,
-      this._pendingNextStyle,
+      this._pendingState.value,
     );
     this._syncParagraphsOnSplice(model, plainBefore, adjusted.adjustedDelStart, adjusted.adjustedDelEnd - adjusted.adjustedDelStart, pastedText);
     this._runMap = runMapFromContent(model.textContent);
@@ -2114,7 +2083,7 @@ export class TextEditController {
         deleteTextFromInline(model.textContent, adjusted.adjustedDelStart, adjustLen),
         adjusted.adjustedDelStart,
         inserted,
-        this._pendingNextStyle,
+        this._pendingState.value,
       );
       this._syncParagraphsOnSplice(model, plainBefore, adjusted.adjustedDelStart, adjustLen, inserted);
       this._runMap = runMapFromContent(model.textContent);
@@ -2164,7 +2133,7 @@ export class TextEditController {
         const plainBefore = model.plainText;
         this._cursorModel.offset = spliceAtAbs + insertedRaw.length;
         this._cursorModel.bias = this._typingBoundaryBias(this._cursorModel.offset);
-        model.textContent = insertTextIntoInline(model.textContent, spliceAtAbs, insertedRaw, this._pendingNextStyle);
+        model.textContent = insertTextIntoInline(model.textContent, spliceAtAbs, insertedRaw, this._pendingState.value);
         this._syncParagraphsOnSplice(model, plainBefore, spliceAtAbs, 0, insertedRaw);
         this._runMap = runMapFromContent(model.textContent);
         this._debouncedRender();
@@ -2193,7 +2162,7 @@ export class TextEditController {
       deleteTextFromInline(model.textContent, adjusted.adjustedDelStart, adjustLen),
       adjusted.adjustedDelStart,
       insertedText,
-      this._pendingNextStyle,
+      this._pendingState.value,
     );
     this._syncParagraphsOnSplice(model, plainBefore, adjusted.adjustedDelStart, adjustLen, insertedText);
     this._runMap = runMapFromContent(model.textContent);
@@ -2332,7 +2301,7 @@ export class TextEditController {
         deleteTextFromInline(model.textContent, start, prevCompositionLen),
         start,
         data,
-        this._pendingNextStyle,
+        this._pendingState.value,
       );
       this._syncParagraphsOnSplice(model, plainBefore, start, prevCompositionLen, data);
       this._runMap = runMapFromContent(model.textContent);
@@ -2447,7 +2416,7 @@ export class TextEditController {
         deleteTextFromInline(model.textContent, absSpliceAt, absDeleteLen),
         absSpliceAt,
         absDiff.text,
-        this._pendingNextStyle,
+        this._pendingState.value,
       );
       this._syncParagraphsOnSplice(model, plainBefore, absSpliceAt, absDeleteLen, absDiff.text);
       this._runMap = runMapFromContent(model.textContent);
@@ -3755,10 +3724,7 @@ export class TextEditController {
    * @returns pending이 해제되었으면 true (호출자가 styleChange 재발화 판단용)
    */
   private _releasePendingOnCursorMove(): boolean {
-    if (this._pendingNextStyle === undefined) return false;
-    this._pendingNextStyle = undefined;
-    this._emitStyleChange();
-    return true;
+    return this._pendingState.release(() => this._emitStyleChange());
   }
 
   /**
@@ -3782,8 +3748,7 @@ export class TextEditController {
    * ```
    */
   private _releasePendingIfCursorMoved(targetOffset: number): boolean {
-    if (this._cursorModel.offset === targetOffset) return false;
-    return this._releasePendingOnCursorMove();
+    return this._pendingState.releaseIfCursorMoved(this._cursorModel.offset, targetOffset, () => this._emitStyleChange());
   }
 
   /**
@@ -3802,15 +3767,12 @@ export class TextEditController {
    * @returns void
    */
   _setPendingNextStyle(style: Partial<TextInlineStyle> | undefined): void {
-    this._pendingNextStyle = style;
-    if (style !== undefined) {
-      this._lastStyleJson = null;
-    }
+    this._pendingState.set(style);
   }
 
   /** 현재 대기 스타일. 없으면 `undefined`. */
   get pendingNextStyle(): Partial<TextInlineStyle> | undefined {
-    return this._pendingNextStyle;
+    return this._pendingState.value;
   }
 
   /**
@@ -3857,8 +3819,8 @@ export class TextEditController {
   private _emitStyleChange(): void {
     const current = this.currentStyle;
     const json = JSON.stringify(current);
-    if (json !== this._lastStyleJson) {
-      this._lastStyleJson = json;
+    if (json !== this._pendingState.lastStyleJson) {
+      this._pendingState.lastStyleJson = json;
       this._manager._notifyStyleChange(this);
     }
   }
@@ -4964,11 +4926,6 @@ export class TextEditController {
     const model = this._textFrame.model;
     if (!model) return;
 
-    const precision = 1_000_000_000;
-    const min = field === "fontSize" ? SHORTCUT_MIN_FONT_SIZE
-      : field === "spaceRatio" ? SHORTCUT_MIN_SPACE_RATIO
-      : Number.NEGATIVE_INFINITY;
-
     const plain = model.plainText;
     this._runMap = adjustStyleInRange(
       this._runMap,
@@ -4976,10 +4933,7 @@ export class TextEditController {
       end.textOffset,
       model.effectiveTextStyle,
       field,
-      (current) => {
-        const base = current ?? 0;
-        return Math.max(min, Math.round((base + delta) * precision) / precision);
-      },
+      (current) => adjustMetricValue(field, current ?? 0, delta),
       (entry) => this._resolveRunBaseStyle(model, plain, entry),
     );
     this._runMap = normalizeRunMap(this._runMap, model.effectiveTextStyle, (entry) =>
@@ -5040,18 +4994,13 @@ export class TextEditController {
    * @param delta - 증감량 (양수: 증가, 음수: 감소)
    */
   _adjustPendingMetric(field: NumericInlineMetricField, delta: number): void {
-    const base = this._pendingNextStyle ?? this.pendingBaseStyle;
-    const precision = 1_000_000_000;
-    const min = field === "fontSize" ? SHORTCUT_MIN_FONT_SIZE
-      : field === "spaceRatio" ? SHORTCUT_MIN_SPACE_RATIO
-      : Number.NEGATIVE_INFINITY;
-    const current = base[field] ?? 0;
-    const next = Math.max(min, Math.round((current + delta) * precision) / precision);
+    const base = this._pendingState.value ?? this.pendingBaseStyle;
+    const next = adjustMetricValue(field, base[field] ?? 0, delta);
     this._setPendingNextStyle({ ...base, [field]: next });
     this._emitStyleChange();
     // pending은 currentStyle에 반영되지 않는다 — 해제 시점 styleChange가
     // dedupe로 생략되지 않도록 기준값을 비운다.
-    if (this._pendingNextStyle !== undefined) this._lastStyleJson = null;
+    if (this._pendingState.value !== undefined) this._pendingState.lastStyleJson = null;
   }
 
   /**
@@ -5086,23 +5035,23 @@ export class TextEditController {
    * @param value - 토글 ON 값
    */
   _togglePendingInlineStyle<K extends keyof TextInlineStyle>(field: K, value: NonNullable<TextInlineStyle[K]>): void {
-    const base = this._pendingNextStyle ?? this.pendingBaseStyle;
+    const base = this._pendingState.value ?? this.pendingBaseStyle;
     if (base[field] === value) {
       // 유효 OFF → pending에서 해당 필드 제거. pending이 아예 없었던 경우
       // (커서 삽입점이 이미 ON)에는 pending을 만들지 않는다 — 제거할 게 없고,
       // "pending 없음 = 이후 입력이 유효 스타일 따름"이 이미 ON 아님을 의미한다.
-      if (this._pendingNextStyle !== undefined) {
-        const next = { ...this._pendingNextStyle };
+      if (this._pendingState.value !== undefined) {
+        const next = { ...this._pendingState.value };
         delete next[field];
         this._setPendingNextStyle(Object.keys(next).length > 0 ? next : undefined);
       }
       this._emitStyleChange();
-      if (this._pendingNextStyle !== undefined) this._lastStyleJson = null;
+      if (this._pendingState.value !== undefined) this._pendingState.lastStyleJson = null;
       return;
     }
     this._setPendingNextStyle({ ...base, [field]: value });
     this._emitStyleChange();
-    if (this._pendingNextStyle !== undefined) this._lastStyleJson = null;
+    if (this._pendingState.value !== undefined) this._pendingState.lastStyleJson = null;
   }
 
   /**
@@ -5174,35 +5123,4 @@ export class TextEditController {
     this._emitStyleChange();
     this._manager._notifyTextChange(this);
   }
-}
-
-/**
- * 커서가 라인 경계 offset 위에 있을 때 어느 쪽 라인 소속인지.
- *
- * 라인 끝과 다음 라인 시작이 같은 source offset을 공유하는 좌표계 함정에서
- * 소속을 결정한다 — `bias: 'end'`는 이전 라인 끝(phantom end placement,
- * atEndOfChar=true)으로 그려지고, `bias: 'start'`는 다음 라인 시작
- * (다음 첫 글자 왼쪽)으로 그려진다. 경계가 아닌 offset에서는 bias가
- * 렌더에 영향을 주지 않는다 (일반 placement가 채움).
- *
- * 기존 cross-state 플래그 머신(e13532a에서 삭제)을 대체한 규칙이며,
- * 현행 단일 소스다:
- * End 주차(라인 끝 소속) → 'end';
- * 라인 시작 주차 / Home 주차 / 타이핑·편집 후 → 'start'.
- */
-type CursorBias = 'start' | 'end';
-
-/**
- * 커서/선택의 내부 상태.
- *
- * `offset`은 story 절대 plain 오프셋 (스레드 프레임 포함 — mapper 통일 계약),
- * `bias`는 offset이 라인 경계에 있을 때 어느 쪽 소속인지를 위치 값 자체에
- * 담는다. 외부 경계(textarea setSelectionRange, SelectionRange/CursorPosition,
- * cursorMove payload, caretHint)에는 bias가 노출되지 않는다 — 이들에 bias를
- * 흘려보내면 React 레이어와 호스트 API가 깨진다.
- */
-interface CursorModel {
-  offset: number;
-  bias: CursorBias;
-  selection: SelectionRange | null;
 }
