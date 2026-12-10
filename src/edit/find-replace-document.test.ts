@@ -7,6 +7,7 @@ import {
   TextFrameEngine,
 } from "@/engine";
 import type { DocumentData, FrameData, MasterPageData, PageData, StoryData } from "@/types";
+import { DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
 import {
   collectDocumentTextMatches,
   findTextMatchesInContent,
@@ -310,5 +311,31 @@ describe("collectDocumentTextMatches (W-3)", () => {
     expect(covB).not.toBeNull();
     // 오버셋 매치는 마지막 프레임의 가시 커버리지 끝을 벗어난 오프셋에 있다.
     expect(only.start).toBeGreaterThanOrEqual(covB!.end);
+  });
+
+  it("7. 각주 본문: noteId + 커버리지 프레임 귀속", async () => {
+    const noteText = "apple pie apple";
+    const stories: StoryData[] = [
+      { id: "s1", textFrameIds: ["tf1"], content: ["본문 ", { content: "1", footnoteId: "fn-1" }] },
+    ];
+    const doc = baseDoc(
+      [makePage("p1", [makeTextFrame("f1", "tf1", "", { width: 80, height: 60 })])],
+      {
+        stories,
+        footnotes: [{ id: "fn-1", content: noteText }],
+        footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS, spanFootnotesAcrossColumns: false },
+      },
+    );
+    const engine = await buildDocEngine(doc);
+
+    const matches = collectDocumentTextMatches(engine, { query: "apple" });
+
+    expect(matches).toHaveLength(2);
+    expect(matches.every((m) => m.noteId === "fn-1")).toBe(true);
+    expect(matches.every((m) => m.frameId === "tf1")).toBe(true);
+    expect(matches.map((m) => [m.start, m.end, m.text])).toEqual([
+      [0, 5, "apple"],
+      [10, 15, "apple"],
+    ]);
   });
 });

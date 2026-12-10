@@ -12,6 +12,7 @@ import {
 import { transformMmRectCorners } from "@/utils";
 import type { AbsTransform, MmRect } from "@/engine";
 import type { DocumentData, FrameData, PageData, StoryData, TextHighlightItem } from "@/types";
+import { DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
 import { buildTextHighlightItems, collectDocumentTextMatches } from "./find-replace";
 
 const makePageData = (id: string, extra: Partial<PageData> = {}): PageData => ({
@@ -336,5 +337,34 @@ describe("find highlight overlay (W-5)", () => {
     expect(items[1]!.rects).toEqual(
       tfB.getSelectionRects(splitMatch!.start - tfB.contentFrom, splitMatch!.end - tfB.contentFrom),
     );
+  });
+
+  it("8. 각주 매치: 커버리지 글리프 기하로 mm rect 산출", async () => {
+    stubFontLoaderReady();
+    const noteText = "apple pie";
+    const stories: StoryData[] = [
+      { id: "s1", textFrameIds: ["tf1"], content: ["본문 ", { content: "1", footnoteId: "fn-1" }] },
+    ];
+    const engine = await buildDocEngine(
+      baseDoc(
+        [makePage("p1", [makeTextFrame("f1", "tf1", "", { width: 80, height: 60 })])],
+        {
+          stories,
+          footnotes: [{ id: "fn-1", content: noteText }],
+          footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS, spanFootnotesAcrossColumns: false },
+        },
+      ),
+    );
+    const matches = collectDocumentTextMatches(engine, { query: "apple" });
+    const items = buildTextHighlightItems(engine, matches, { activeIndex: 0 });
+
+    expect(matches).toHaveLength(1);
+    expect(matches[0]!.noteId).toBe("fn-1");
+    expect(items).toHaveLength(1);
+    expect(items[0]!.frameId).toBe("tf1");
+    expect(items[0]!.rects.length).toBeGreaterThan(0);
+    const r = items[0]!.rects[0]!;
+    expect(r.width).toBeGreaterThan(0);
+    expect(r.height).toBeGreaterThan(0);
   });
 });

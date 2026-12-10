@@ -1,7 +1,15 @@
 import type { ParagraphBlockStyle, TextHighlightItem, TextInlineData } from "@/types";
 import { INLINE_MARKER_SENTINEL, isWordChar } from "@/constants";
-import { FrameEngine, StoryEngine, TableCellEngine, TextFrameEngine } from "@/engine";
-import type { DocumentEngine } from "@/engine";
+import { FrameEngine, StoryEngine, TableCellEngine, TableEngine, TextFrameEngine } from "@/engine";
+import type { AbsTransform, DocumentEngine } from "@/engine";
+import {
+  enumerateFootnoteBlocks,
+  enumerateFootnoteGlyphs,
+  enumerateTableFootnoteBlocks,
+  enumerateTableFootnoteGlyphs,
+  footnotePrefixLength,
+  type FootnoteBlockInfo,
+} from "@/engine/footnote-layout";
 import {
   deleteTextFromInline,
   inlineToPlain,
@@ -302,7 +310,9 @@ export type DocumentTextMatch = {
   frameId: string;
   /** 스레드 소속 시 스토리 id, 단일 프레임이면 undefined. */
   storyId?: string;
-  /** 프레임 model plain 공간 오프셋 (스레드 = 스토리 절대). */
+  /** 각주 본문 소속 시 footnote id, 스토리·프레임 매치면 undefined. */
+  noteId?: string;
+  /** 프레임 model plain 공간 오프셋 (스레드 = 스토리 절대, 노트 = note 본문 절대). */
   start: number;
   end: number;
   /** 매치 원문 (컨텍스트/표시용). */
@@ -477,6 +487,27 @@ export const collectDocumentTextMatches = (
     }
   }
 
+  // 3) 각주 본문 — 문서 레지스트리 순으로 검색 후 커버리지 프레임에 귀속.
+  for (const note of documentEngine.data.footnotes ?? []) {
+    const contentMatches = findTextMatchesInContent(note.content, options);
+    if (contentMatches.length === 0) continue;
+    const plain = inlineToPlain(note.content).text;
+    const coverages = collectNoteCoverageEntries(documentEngine, note.id, plain.length);
+    for (const m of contentMatches) {
+      const cov = coverages.find((c) => m.start >= c.noteStart && m.start < c.noteEnd)
+        ?? coverages[coverages.length - 1];
+      if (cov === undefined) continue;
+      matches.push({
+        pageId: pageIdOfFrame(documentEngine, cov.frameId),
+        frameId: cov.frameId,
+        noteId: note.id,
+        start: m.start,
+        end: m.end,
+        text: plain.slice(m.start, m.end).split(INLINE_MARKER_SENTINEL).join(""),
+      });
+    }
+  }
+
   matches.sort((a, b) => {
     const ma = frameMeta.get(a.frameId);
     const mb = frameMeta.get(b.frameId);
@@ -490,6 +521,133 @@ export const collectDocumentTextMatches = (
   });
 
   return matches;
+};
+
+type NoteCoverageEntry = {
+  frameId: string;
+  channel: "text" | "stream";
+  engine: TextFrameEngine | TableEngine;
+  prefix: { noteNumberText: string; separator: string };
+  chainBase: number;
+  absLeft: number;
+  absTop: number;
+  absTransform: AbsTransform | undefined;
+  noteStart: number;
+  noteEnd: number;
+};
+
+const collectNoteCoverageEntries = (
+  documentEngine: DocumentEngine,
+  footnoteId: string,
+  bodyLength: number,
+): NoteCoverageEntry[] => {
+  type RawEntry = {
+    frameId: string;
+    channel: "text" | "stream";
+    engine: TextFrameEngine | TableEngine;
+    chainBase: number;
+    absLeft: number;
+    absTop: number;
+    absTransform: AbsTransform | undefined;
+    blocks: FootnoteBlockInfo[];
+    prefix: { noteNumberText: string; separator: string };
+  };
+
+  const entries: RawEntry[] = [];
+  let streamChainBase = 0;
+  for (const result of documentEngine.tableStoryResults ?? []) {
+    for (const fragment of result.fragments) {
+      const frameId = result.frameIds[fragment.frameIndex];
+      if (frameId === undefined) continue;
+      const fe = documentEngine.findEngineById(frameId);
+      if (!(fe instanceof FrameEngine)) continue;
+      const tableEngine = fe.childEngines.find((e): e is TableEngine => e instanceof TableEngine);
+      if (tableEngine === undefined) continue;
+      const blocks = enumerateTableFootnoteBlocks(tableEngine, footnoteId);
+      if (blocks.length === 0) continue;
+      const prefix = tableEngine.tableFootnoteArea?.notePrefixes.get(footnoteId);
+      if (prefix === undefined) continue;
+      const contentOffset = tableEngine.tableFootnoteArea?.frameContentOffsetMm ?? { left: 0, top: 0 };
+      entries.push({
+        frameId: tableEngine.data.id ?? frameId,
+        channel: "stream",
+        engine: tableEngine,
+        chainBase: streamChainBase,
+        absLeft: fe.absRect.absLeft + contentOffset.left,
+        absTop: fe.absRect.absTop + contentOffset.top,
+        absTransform: fe.absTransform,
+        blocks,
+        prefix,
+      });
+      streamChainBase += blocks.reduce((a, b) => a + b.chars, 0);
+    }
+  }
+
+  if (entries.length === 0) {
+    for (const story of StoryEngine.validate(documentEngine.data.stories)) {
+      const ids = (story.textFrameIds ?? []).filter(
+        (id) => documentEngine.findEngineById(id) instanceof TextFrameEngine,
+      );
+      const owns = ids.some((id) => {
+        const e = documentEngine.findEngineById(id);
+        return e instanceof TextFrameEngine && enumerateFootnoteBlocks(e, footnoteId).length > 0;
+      });
+      if (!owns) continue;
+      let chainBase = 0;
+      for (const id of ids) {
+        const engine = documentEngine.findEngineById(id);
+        if (!(engine instanceof TextFrameEngine)) continue;
+        const blocks = enumerateFootnoteBlocks(engine, footnoteId);
+        const prefix = engine.getFootnotePrefix(footnoteId);
+        if (prefix === undefined) continue;
+        entries.push({
+          frameId: id,
+          channel: "text",
+          engine,
+          chainBase,
+          absLeft: engine.data.parentAbsRect.absLeft,
+          absTop: engine.data.parentAbsRect.absTop,
+          absTransform: engine.absTransform,
+          blocks,
+          prefix,
+        });
+        chainBase += blocks.reduce((a, b) => a + b.chars, 0);
+      }
+      break;
+    }
+  }
+  if (entries.length === 0) return [];
+
+  const first = entries[0]!;
+  const prefixLen = footnotePrefixLength(first.prefix.noteNumberText, first.prefix.separator);
+  const out: NoteCoverageEntry[] = [];
+  for (const entry of entries) {
+    for (const blk of entry.blocks) {
+      if (blk.chars <= 0) continue;
+      const noteStart = Math.max(0, entry.chainBase + blk.localDisplayStart - prefixLen);
+      if (out.length > 0) out[out.length - 1]!.noteEnd = noteStart;
+      out.push({
+        frameId: entry.frameId,
+        channel: entry.channel,
+        engine: entry.engine,
+        prefix: entry.prefix,
+        chainBase: entry.chainBase,
+        absLeft: entry.absLeft,
+        absTop: entry.absTop,
+        absTransform: entry.absTransform,
+        noteStart,
+        noteEnd: bodyLength,
+      });
+    }
+  }
+  return out;
+};
+
+const pageIdOfFrame = (documentEngine: DocumentEngine, frameId: string): string => {
+  for (const page of documentEngine.pageEngines) {
+    if (page.findEngineById(frameId) !== undefined) return page.data.id ?? "";
+  }
+  return "";
 };
 
 /**
@@ -548,6 +706,54 @@ export const buildTextHighlightItems = (
   for (let i = 0; i < matches.length; i++) {
     const match = matches[i]!;
     const kind: TextHighlightItem["kind"] = i === options.activeIndex ? "find-active" : "find";
+
+    if (match.noteId !== undefined) {
+      const note = documentEngine.readFootnote(match.noteId);
+      if (note === undefined) continue;
+      const bodyLength = inlineToPlain(note.content).text.length;
+      const coverages = collectNoteCoverageEntries(documentEngine, match.noteId, bodyLength);
+      for (const cov of coverages) {
+        const prefixLen = footnotePrefixLength(cov.prefix.noteNumberText, cov.prefix.separator);
+        const fromDisplay = match.start + prefixLen - cov.chainBase;
+        const toDisplay = match.end + prefixLen - cov.chainBase;
+        const glyphs = cov.channel === "stream"
+          ? enumerateTableFootnoteGlyphs(cov.engine as TableEngine, match.noteId)
+          : enumerateFootnoteGlyphs(cov.engine as TextFrameEngine, match.noteId);
+        const inRange = glyphs.filter((g) => g.sourceOffset >= fromDisplay && g.sourceOffset < toDisplay);
+        if (inRange.length === 0) continue;
+
+        const rects: TextHighlightItem["rects"] = [];
+        let band: { yMm: number; heightMm: number; from: number; to: number } | null = null;
+        const flush = (b: { yMm: number; heightMm: number; from: number; to: number }): void => {
+          const width = b.to - b.from;
+          rects.push({
+            left: b.from + cov.absLeft,
+            right: b.from + cov.absLeft + width,
+            top: b.yMm + cov.absTop,
+            bottom: b.yMm + cov.absTop + b.heightMm,
+            width,
+            height: b.heightMm,
+          });
+        };
+        for (const g of inRange) {
+          if (band !== null && Math.abs(band.yMm - g.yMm) < 1e-6) {
+            band.to = g.xMm + g.widthMm;
+          } else {
+            if (band !== null) flush(band);
+            band = { yMm: g.yMm, heightMm: g.lineMaxFontSizeMm, from: g.xMm, to: g.xMm + g.widthMm };
+          }
+        }
+        if (band !== null) flush(band);
+
+        items.push({
+          frameId: cov.frameId,
+          kind,
+          rects,
+          ...(cov.absTransform !== undefined && { absTransform: cov.absTransform }),
+        });
+      }
+      continue;
+    }
 
     const chain = match.storyId !== undefined ? storyChains.get(match.storyId) : undefined;
     if (chain !== undefined) {
