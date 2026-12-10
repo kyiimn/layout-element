@@ -10,6 +10,7 @@ import { buildFootnoteGlyphAreas } from "@/engine/footnote-layout";
 import { DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
 import type { DocumentData, ParagraphBlockStyle, TextInlineData, TextInlineStyle } from "@/types";
 import type { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
+import type { LayoutCursorElement, LayoutSelectionElement } from "@/components/edit";
 
 const ensureJsdomShims = (): void => {
   if (!globalThis.CSS) {
@@ -207,8 +208,8 @@ describe("NoteTextController — 각주 본문 인컨텍스트 편집", () => {
     // textarea 값 = 본문 평문(런 이어붙임, 번호 prefix 제외)
     expect(textarea.value).toBe("가중볼드다");
     // 커서 오버레이가 표시된다
-    const caretEl = (tfEl.shadowRoot ?? tfEl).querySelector("div[data-footnote-caret='fn-1']") as HTMLElement;
-    expect(caretEl?.style.display).toBe("block");
+    const caretEl = (tfEl.shadowRoot ?? tfEl).querySelector("x-layout-cursor[data-footnote-caret='fn-1']") as LayoutCursorElement | null;
+    expect(caretEl?.visible).toBe(true);
     docEl.remove();
   });
 
@@ -228,18 +229,18 @@ describe("NoteTextController — 각주 본문 인컨텍스트 편집", () => {
     );
     block.dispatchEvent(new MouseEvent("click", { clientX, clientY, bubbles: true }));
     const textarea = findTextarea(tfEl);
-    const caretEl = (tfEl.shadowRoot ?? tfEl).querySelector("div[data-footnote-caret='fn-1']") as HTMLElement;
+    const caretEl = (tfEl.shadowRoot ?? tfEl).querySelector("x-layout-cursor[data-footnote-caret='fn-1']") as LayoutCursorElement;
 
     // 채색 런 내부 커서(볼|드 경계 — note offset 3) — 삽입점 런 색상을 따른다
     textarea.setSelectionRange(3, 3);
     textarea.dispatchEvent(new Event("selectionchange", { bubbles: true }));
     expect(manager.focusedNote?.noteOffset).toBe(3);
-    expect(caretEl.style.background).toBe(cssRgb(redHex));
+    expect(caretEl.style.color).toBe(cssRgb(redHex));
 
     // 색상 지정 없는 런의 커서 — 검정 폴백
     textarea.setSelectionRange(0, 0);
     textarea.dispatchEvent(new Event("selectionchange", { bubbles: true }));
-    expect(caretEl.style.background).toBe(cssRgb("#000000"));
+    expect(caretEl.style.color).toBe(cssRgb("#000000"));
     docEl.remove();
   });
 
@@ -395,11 +396,11 @@ describe("NoteTextController — 각주 본문 인컨텍스트 편집", () => {
     // 커밋 → 재래핑 → resync: 재레이아웃·재렌더 후 DOM caret 요소가 새 본문 끝(마지막 glyph 우측)에 재배치된다
     docEl.layout();
     tfEl.flushRender?.();
-    const caretEl = (tfEl.shadowRoot ?? tfEl).querySelector("div[data-footnote-caret='fn-1']") as HTMLElement;
+    const caretEl = (tfEl.shadowRoot ?? tfEl).querySelector("x-layout-cursor[data-footnote-caret='fn-1']") as LayoutCursorElement;
     const glyphs = buildFootnoteGlyphAreas(tfEl.engine);
     const fnGlyphs = glyphs.flatMap((area) => area.blocks).find((blk) => blk.footnoteId === "fn-1")?.glyphs ?? [];
     const lastGlyph = fnGlyphs[fnGlyphs.length - 1]!;
-    expect(caretEl?.style.left).toBe(`${lastGlyph.xMm + lastGlyph.widthMm}mm`);
+    expect(caretEl?.left).toBeCloseTo((lastGlyph.xMm + lastGlyph.widthMm) * ppm, 6);
     docEl.remove();
   });
 });
@@ -647,8 +648,8 @@ describe("NoteTextController — 분할 노트 재호스트 (WU-E)", () => {
 
     // 캐럿은 tf1 소유구간(offset 0) — 세션 재호스트 없이 양쪽 프레임에 모두 밴드
     expect(manager.noteEditSession?.hostFrame).toBe(tf1El);
-    const bands1 = [...((tf1El.shadowRoot ?? tf1El).querySelectorAll("div[data-footnote-selection='fn-1']"))] as HTMLElement[];
-    const bands2 = [...((tf2El.shadowRoot ?? tf2El).querySelectorAll("div[data-footnote-selection='fn-1']"))] as HTMLElement[];
+    const bands1 = [...((tf1El.shadowRoot ?? tf1El).querySelectorAll("x-layout-selection[data-footnote-selection='fn-1']"))] as LayoutSelectionElement[];
+    const bands2 = [...((tf2El.shadowRoot ?? tf2El).querySelectorAll("x-layout-selection[data-footnote-selection='fn-1']"))] as LayoutSelectionElement[];
     expect(bands1.length).toBeGreaterThan(0);
     expect(bands2.length).toBeGreaterThan(0);
 
@@ -667,15 +668,22 @@ describe("NoteTextController — 분할 노트 재호스트 (WU-E)", () => {
         run.to = Math.max(run.to, g.xMm + g.widthMm);
       }
     }
-    for (const band of bands2) {
-      const left = parseFloat(band.style.left);
-      const top = parseFloat(band.style.top);
-      const run = lineRuns.get(top);
-      expect(run).toBeDefined();
-      expect(left).toBeCloseTo(run!.from, 6);
-      expect(left + parseFloat(band.style.width)).toBeCloseTo(run!.to, 6);
+    const ppm2 = resolveTextFramePpm(tf2El);
+    const rangeDivs: HTMLDivElement[] = [];
+    for (const sel of bands2) {
+      rangeDivs.push(...([...sel.shadowRoot!.querySelectorAll("div")] as HTMLDivElement[]));
     }
-    expect(bands2.length).toBe(lineRuns.size);
+    for (const div of rangeDivs) {
+      const leftPx = parseFloat(div.style.left);
+      const topPx = parseFloat(div.style.top);
+      const widthPx = parseFloat(div.style.width);
+      const topMm = topPx / ppm2;
+      const run = [...lineRuns.entries()].find(([k]) => Math.abs(k - topMm) < 1e-6)?.[1];
+      expect(run).toBeDefined();
+      expect(leftPx / ppm2).toBeCloseTo(run!.from, 6);
+      expect((leftPx + widthPx) / ppm2).toBeCloseTo(run!.to, 6);
+    }
+    expect(rangeDivs.length).toBe(lineRuns.size);
     docEl.remove();
   });
 
@@ -702,7 +710,7 @@ describe("NoteTextController — 분할 노트 재호스트 (WU-E)", () => {
     expect(textarea2.selectionEnd).toBe(selEnd);
     // 보존된 선택의 밴드가 이월 프레임에 그려진다 (결함 상태 — 붕괴 시 0)
     const bands2 = [
-      ...((tf2El.shadowRoot ?? tf2El).querySelectorAll("div[data-footnote-selection='fn-1']")),
+      ...((tf2El.shadowRoot ?? tf2El).querySelectorAll("x-layout-selection[data-footnote-selection='fn-1']")),
     ] as HTMLElement[];
     expect(bands2.length).toBeGreaterThan(0);
     docEl.remove();

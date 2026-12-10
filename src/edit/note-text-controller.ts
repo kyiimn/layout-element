@@ -1,14 +1,36 @@
 import {
   enumerateFootnoteGlyphs,
   footnotePrefixLength,
+  getFootnoteBlockHitFromPoint,
   getFootnoteCaretRect,
   enumerateTableFootnoteGlyphs,
+  getTableFootnoteBlockHitFromPoint,
   getTableFootnoteCaretRect,
 } from "@/engine/footnote-layout";
 import { Z_INDEX_NOTE_CURSOR, Z_INDEX_TEXTAREA, CURSOR_WIDTH_PX } from "@/constants/defaults";
 import { resolveCssColorName } from "@/utils";
-import { inlineToPlain } from "./run-map";
+import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
+import { inlineToPlain, getBlockRangesFromPlain, getBlockIndexAtPlainOffset, getStyleAtOffset, runMapFromContent } from "./run-map";
+import { replaceTextInRange } from "./find-replace";
+import {
+  findWordBoundaries,
+  paintCursor,
+  type CommitReason,
+  type CursorBias,
+  type CursorRect,
+  type EditableTextSurface,
+  type LogicalLine,
+  type ParagraphStyleQueryResult,
+  type SelectionRect,
+  type StyleQueryResult,
+  type SurfaceHit,
+  type SurfaceHost,
+  type TextRange,
+  type ViewportPoint,
+} from "./core";
+import { LayoutCursorElement, LayoutSelectionElement } from "@/components";
 import type { NoteBlockCoverage, EditManager, NoteEditHost } from "./edit-manager";
+import type { ParagraphStyle, TextInlineStyle } from "@/types/style";
 
 /** 넓혀진 노트 편집 호스트 — 텍스트 프레임(스토리 채널) 또는 표(조각 스트림 채널). */
 type HostElement = NoteEditHost;
@@ -25,14 +47,14 @@ type HostElement = NoteEditHost;
  * 넘어가면 textarea·커서 오버레이를 그 커버리지의 텍스처 프레임 shadow root로
  * 이관한다(재호스트). 기하는 매 렌더 재산출을 소비만 한다(캐시 금지).
  */
-export class NoteTextController {
+export class NoteTextController implements EditableTextSurface {
   private readonly _manager: EditManager;
   private readonly _footnoteId: string;
 
   private _hostFrame: HostElement | null = null;
   private _textarea: HTMLTextAreaElement | null = null;
-  private _caretEl: HTMLDivElement | null = null;
-  private _selectionEls: HTMLDivElement[] = [];
+  private _caretEl: LayoutCursorElement | null = null;
+  private _selectionEls: LayoutSelectionElement[] = [];
   private _composing = false;
   /** 마지막 타이핑 커밋 직후의 textarea 선택 — 이후 selectionchange가 타이핑 에코인지 판정 */
   private _lastCommittedSelection: { start: number; end: number } | null = null;
@@ -115,6 +137,215 @@ export class NoteTextController {
   get hostFrame(): HostElement | null {
     return this._hostFrame;
   }
+
+  private _coverageForOffset(offset: number): NoteBlockCoverage | null {
+    const coverages = this._manager.getNoteBlockCoverages(this._footnoteId);
+    if (coverages.length === 0) return null;
+    const last = coverages[coverages.length - 1];
+    if (last === undefined) return null;
+    return (
+      coverages.find((c) => offset >= c.start && offset < c.end)
+      ?? (offset >= last.end ? last : null)
+    );
+  }
+
+  private _notePlainText(): string {
+    const note = this._manager.readFootnote(this._footnoteId);
+    return note === undefined ? "" : inlineToPlain(note.content).text;
+  }
+
+  get id(): string {
+    return this._footnoteId;
+  }
+
+  get length(): number {
+    return this._notePlainText().length;
+  }
+
+  getPlainText(start: number, end: number): string {
+    return this._notePlainText().slice(start, end);
+  }
+
+  replaceRange(start: number, end: number, text: string): void {
+    const note = this._manager.readFootnote(this._footnoteId);
+    if (note === undefined) return;
+    const plain = inlineToPlain(note.content).text;
+    const result = replaceTextInRange(note.content, note.paragraphs, plain, start, end, text);
+    this._manager.updateFootnoteContent(this._footnoteId, result.content, result.paragraphs);
+  }
+
+  getCursorRect(offset: number, _bias: CursorBias): CursorRect | null {
+    const coverage = this._coverageForOffset(offset);
+    if (coverage === null) return null;
+    const prefixLen = footnotePrefixLength(coverage.prefix.noteNumberText, coverage.prefix.separator);
+    const localDisplay = offset + prefixLen - coverage.chainBase;
+    const caret = coverage.channel === "stream"
+      ? (coverage.tableEngine === undefined
+          ? undefined
+          : getTableFootnoteCaretRect(coverage.tableEngine, this._footnoteId, localDisplay))
+      : (coverage.textEngine === undefined
+          ? undefined
+          : getFootnoteCaretRect(coverage.textEngine, this._footnoteId, localDisplay));
+    if (caret === undefined) return null;
+    const contentOffset = coverage.channel === "stream"
+      ? (coverage.tableEngine?.tableFootnoteArea?.frameContentOffsetMm ?? { left: 0, top: 0 })
+      : { left: 0, top: 0 };
+    const ppm = resolveTextFramePpm(coverage.frameElement);
+    return {
+      left: (caret.xMm + contentOffset.left) * ppm,
+      top: (caret.yMm + contentOffset.top) * ppm,
+      width: CURSOR_WIDTH_PX,
+      height: caret.heightMm * ppm,
+    };
+  }
+
+  hitTest(point: ViewportPoint): SurfaceHit | null {
+    const coverage = this._coverageForOffset(this._manager.focusedNote?.noteOffset ?? 0);
+    if (coverage === null) return null;
+    const ppm = resolveTextFramePpm(coverage.frameElement);
+    const frameRect = coverage.frameElement.getBoundingClientRect();
+    const mmX = (point.x - frameRect.left) / ppm;
+    const mmY = (point.y - frameRect.top) / ppm;
+    const hit = coverage.channel === "stream"
+      ? (coverage.tableEngine === undefined
+          ? undefined
+          : getTableFootnoteBlockHitFromPoint(coverage.tableEngine, mmX, mmY))
+      : (coverage.textEngine === undefined
+          ? undefined
+          : getFootnoteBlockHitFromPoint(coverage.textEngine, mmX, mmY));
+    if (hit === undefined) return null;
+    const prefixLen = footnotePrefixLength(coverage.prefix.noteNumberText, coverage.prefix.separator);
+    return { offset: Math.max(0, hit.displayOffset + coverage.chainBase - prefixLen) };
+  }
+
+  getLineAt(offset: number): LogicalLine | null {
+    const coverage = this._coverageForOffset(offset);
+    if (coverage === null) return null;
+    const prefixLen = footnotePrefixLength(coverage.prefix.noteNumberText, coverage.prefix.separator);
+    const localDisplay = offset + prefixLen - coverage.chainBase;
+    const glyphs = coverage.channel === "stream"
+      ? (coverage.tableEngine === undefined ? [] : enumerateTableFootnoteGlyphs(coverage.tableEngine, this._footnoteId))
+      : (coverage.textEngine === undefined ? [] : enumerateFootnoteGlyphs(coverage.textEngine, this._footnoteId));
+    const target = glyphs.find((g) => g.sourceOffset >= localDisplay) ?? glyphs[glyphs.length - 1];
+    if (target === undefined) return null;
+    let start = Number.POSITIVE_INFINITY;
+    let end = Number.NEGATIVE_INFINITY;
+    for (const g of glyphs) {
+      if (Math.abs(g.yMm - target.yMm) < 1e-6) {
+        start = Math.min(start, g.sourceOffset);
+        end = Math.max(end, g.sourceOffset + 1);
+      }
+    }
+    if (start === Number.POSITIVE_INFINITY) return null;
+    return {
+      start: Math.max(0, start + coverage.chainBase - prefixLen),
+      end: Math.max(0, end + coverage.chainBase - prefixLen),
+    };
+  }
+
+  getSelectionRects(start: number, end: number): SelectionRect[] {
+    if (start >= end) return [];
+    const coverages = this._manager.getNoteBlockCoverages(this._footnoteId);
+    if (coverages.length === 0) return [];
+    const prefix = coverages[0]?.prefix;
+    if (prefix === undefined) return [];
+    const prefixLen = footnotePrefixLength(prefix.noteNumberText, prefix.separator);
+    const selFrom = start + prefixLen;
+    const selTo = end + prefixLen;
+    const rects: SelectionRect[] = [];
+    for (const entry of coverages) {
+      const chainBase = entry.chainBase;
+      const fromLocal = Math.max(selFrom - chainBase, entry.localDisplayStart);
+      const toLocal = Math.min(selTo - chainBase, entry.localDisplayStart + entry.displayChars);
+      if (fromLocal >= toLocal) continue;
+      const glyphList = entry.channel === "stream"
+        ? (entry.tableEngine === undefined ? [] : enumerateTableFootnoteGlyphs(entry.tableEngine, this._footnoteId))
+        : (entry.textEngine === undefined ? [] : enumerateFootnoteGlyphs(entry.textEngine, this._footnoteId));
+      const glyphs = glyphList.filter((g) => g.sourceOffset >= fromLocal && g.sourceOffset < toLocal);
+      if (glyphs.length === 0) continue;
+      const entryOffset = entry.channel === "stream"
+        ? (entry.tableEngine?.tableFootnoteArea?.frameContentOffsetMm ?? { left: 0, top: 0 })
+        : { left: 0, top: 0 };
+      const ppm = resolveTextFramePpm(entry.frameElement);
+      let band: { yMm: number; heightMm: number; from: number; to: number } | null = null;
+      const flush = (b: { yMm: number; heightMm: number; from: number; to: number }): void => {
+        rects.push({
+          left: (b.from + entryOffset.left) * ppm,
+          top: (b.yMm + entryOffset.top) * ppm,
+          width: Math.max(0, (b.to - b.from) * ppm),
+          height: b.heightMm * ppm,
+        });
+      };
+      for (const g of glyphs) {
+        if (band !== null && Math.abs(band.yMm - g.yMm) < 1e-6) {
+          band.to = g.xMm + g.widthMm;
+        } else {
+          if (band !== null) flush(band);
+          band = { yMm: g.yMm, heightMm: g.lineMaxFontSizeMm, from: g.xMm, to: g.xMm + g.widthMm };
+        }
+      }
+      if (band !== null) flush(band);
+    }
+    return rects;
+  }
+
+  getHosts(): readonly SurfaceHost[] {
+    const hosts: SurfaceHost[] = [];
+    for (const c of this._manager.getNoteBlockCoverages(this._footnoteId)) {
+      if (c.frameId !== undefined) hosts.push({ id: c.frameId });
+    }
+    return hosts;
+  }
+
+  wordRangeAt(offset: number): TextRange | null {
+    const range = findWordBoundaries(this._notePlainText(), offset);
+    return range.start === range.end ? null : range;
+  }
+
+  paragraphRangeAt(offset: number): TextRange | null {
+    const plain = this._notePlainText();
+    const idx = getBlockIndexAtPlainOffset(plain, offset);
+    const range = getBlockRangesFromPlain(plain)[idx];
+    return range ? { start: range.start, end: range.end } : null;
+  }
+
+  getInsertionStyle(offset: number): Partial<TextInlineStyle> {
+    const note = this._manager.readFootnote(this._footnoteId);
+    if (note === undefined) return {};
+    const runMap = runMapFromContent(note.content);
+    const style = offset > 0 ? getStyleAtOffset(runMap, offset - 1) : getStyleAtOffset(runMap, offset);
+    return { ...(style ?? {}) };
+  }
+
+  getCommonStyle(start: number, _end: number): StyleQueryResult {
+    const note = this._manager.readFootnote(this._footnoteId);
+    if (note === undefined) return { textStyle: {} };
+    const runMap = runMapFromContent(note.content);
+    const style = getStyleAtOffset(runMap, start);
+    return { textStyle: { ...(style ?? {}) } };
+  }
+
+  getParagraphStyle(range: TextRange): ParagraphStyleQueryResult {
+    const note = this._manager.readFootnote(this._footnoteId);
+    if (note === undefined) return { paragraphStyle: {}, styleName: null };
+    const plain = inlineToPlain(note.content).text;
+    const idx = getBlockIndexAtPlainOffset(plain, range.start);
+    const block = note.paragraphs?.[idx];
+    return {
+      paragraphStyle: { ...(block?.paragraphStyle ?? {}) },
+      styleName: block?.styleName ?? null,
+    };
+  }
+
+  applyParagraphStyle(_range: TextRange, patch: Partial<ParagraphStyle>): void {
+    this._manager.applyNoteParagraphStyle(patch);
+  }
+
+  applyParagraphStyleName(_range: TextRange, name: string | null): void {
+    this._manager.applyNoteParagraphStyleName(name);
+  }
+
+  commit(_reason: CommitReason): void {}
 
   /** 커밋 DOM을 텍스처 프레임 shadow root에 장착하고 커서(포커스 상태)를 배치한다. */
   mountIn(hostFrame: HostElement): void {
@@ -240,15 +471,10 @@ export class NoteTextController {
     textarea.addEventListener("keydown", this._handleKeydown as EventListener);
     textarea.addEventListener("blur", this._handleBlur);
 
-    const caretEl = document.createElement("div");
+    const caretEl = document.createElement("x-layout-cursor") as LayoutCursorElement;
+    caretEl.visible = false;
+    caretEl.style.zIndex = String(Z_INDEX_NOTE_CURSOR);
     caretEl.dataset.footnoteCaret = this._footnoteId;
-    const cpStyle = caretEl.style;
-    cpStyle.position = "absolute";
-    cpStyle.width = `${CURSOR_WIDTH_PX}px`;
-    cpStyle.background = "#000000";
-    cpStyle.zIndex = String(Z_INDEX_NOTE_CURSOR);
-    cpStyle.pointerEvents = "none";
-    cpStyle.display = "none";
 
     root.appendChild(textarea);
     root.appendChild(caretEl);
@@ -300,38 +526,15 @@ export class NoteTextController {
     if (textarea === null || caretEl === null) return;
     const focused = this._manager.focusedNote;
     if (focused === null || focused.footnoteId !== this._footnoteId) return;
-    // 채널별 prefix·캐럿 기하 — 텍스트(스토리) 채널은 엔진 문맥, 스트림 채널은
-    // 조각 스트림의 notePrefixes/글자 기하를 소비한다(WU-F9).
-    const prefix = owned.prefix;
-    const prefixLen = footnotePrefixLength(prefix.noteNumberText, prefix.separator);
-    const chainBase = owned.chainBase;
-    const localDisplay = focused.noteOffset + prefixLen - chainBase;
-    const caret = owned.channel === 'stream'
-      ? (owned.tableEngine === undefined
-          ? undefined
-          : getTableFootnoteCaretRect(owned.tableEngine, this._footnoteId, localDisplay))
-      : (owned.textEngine === undefined
-          ? undefined
-          : getFootnoteCaretRect(owned.textEngine, this._footnoteId, localDisplay));
-    if (caret === undefined) return;
-    // 스트림 채널의 glyph 좌표는 프레임 콘텐츠 박스 기준 — 표 요소 내 원점 오프셋을 더한다.
-    // 오버레이 기하와 밴드 블록 렌더가 같은 오프셋을 공유해야 패딩 프레임에서 어긋나지 않는다.
-    const contentOffset = owned.channel === 'stream'
-      ? (owned.tableEngine?.tableFootnoteArea?.frameContentOffsetMm ?? { left: 0, top: 0 })
-      : { left: 0, top: 0 };
-
-    // 캐럿 색상은 삽입점 유효 스타일의 색을 따른다(인디자인 캐럿 표준 — 본문 커서의
-    // currentColor 규약과 동일 의미). 커밋 DOM은 프레임 shadow root 직속이라 CSS
-    // currentColor 상속이 노트 런의 색을 반영하지 못해 명시 적용한다.
-    caretEl.style.background = resolveCssColorName(
+    caretEl.style.color = resolveCssColorName(
       this._manager.currentStyle?.textStyle?.color ?? "",
     );
 
-    const style = caretEl.style;
-    style.left = `${caret.xMm + contentOffset.left}mm`;
-    style.top = `${caret.yMm + contentOffset.top}mm`;
-    style.height = `${caret.heightMm}mm`;
-    style.display = "block";
+    paintCursor(this, caretEl, focused.noteOffset, "start", true);
+
+    const contentOffset = owned.channel === 'stream'
+      ? (owned.tableEngine?.tableFootnoteArea?.frameContentOffsetMm ?? { left: 0, top: 0 })
+      : { left: 0, top: 0 };
 
     // textarea는 소유 커버리지 블록 위로 — 첫 블록 고정이 아니다 (분할 노트 G5)
     const taStyle = textarea.style;
@@ -389,21 +592,19 @@ export class NoteTextController {
           bands.push(band);
         }
       }
-      for (const b of bands) {
-        const el = document.createElement("div");
-        el.dataset.footnoteSelection = this._footnoteId;
-        const s = el.style;
-        s.position = "absolute";
-        s.left = `${b.from + entryOffset.left}mm`;
-        s.top = `${b.yMm + entryOffset.top}mm`;
-        s.width = `${Math.max(0, b.to - b.from)}mm`;
-        s.height = `${b.heightMm}mm`;
-        s.background = "rgba(13, 110, 253, 0.25)";
-        s.zIndex = String(Z_INDEX_NOTE_CURSOR);
-        s.pointerEvents = "none";
-        root.appendChild(el);
-        this._selectionEls.push(el);
-      }
+      const ppm = resolveTextFramePpm(entry.frameElement);
+      const ranges = bands.map((b) => ({
+        left: (b.from + entryOffset.left) * ppm,
+        top: (b.yMm + entryOffset.top) * ppm,
+        width: Math.max(0, (b.to - b.from) * ppm),
+        height: b.heightMm * ppm,
+      }));
+      const el = document.createElement("x-layout-selection") as LayoutSelectionElement;
+      el.style.zIndex = String(Z_INDEX_NOTE_CURSOR);
+      el.dataset.footnoteSelection = this._footnoteId;
+      el.setRanges(ranges);
+      root.appendChild(el);
+      this._selectionEls.push(el);
     }
   }
 }

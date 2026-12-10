@@ -3,7 +3,25 @@ import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { TextInlineStyle, ParagraphStyle, TextStyle } from "@/types/style";
 import { CursorPosition } from "@/types/edit/cursor.type";
 import { SelectionRange } from "@/types/edit/selection.type";
-import { type CursorBias, type CursorModel, PendingStyleState, adjustMetricValue, findWordBoundaries } from "./core";
+import {
+  type CommitReason,
+  type CursorBias,
+  type CursorModel,
+  type CursorRect,
+  type EditableTextSurface,
+  type LogicalLine,
+  type ParagraphStyleQueryResult,
+  type SelectionRect,
+  type StyleQueryResult,
+  type SurfaceHit,
+  type SurfaceHost,
+  type TextRange,
+  type ViewportPoint,
+  PendingStyleState,
+  adjustMetricValue,
+  applyParagraphBlockOverlay,
+  findWordBoundaries,
+} from "./core";
 import type { TextLineData } from "@/types/layout/text/text-line.type";
 import type { TextInlineData } from "@/types/layout/text/text-inline.type";
 import type { TextVariableKind } from "@/types/layout/master-page.type";
@@ -11,8 +29,9 @@ import type { ParagraphBlockStyle } from "@/types/layout/text-frame.type";
 import { canonicalizeVariablePlaceholder } from "@/engine/master-resolver";
 import { TextEditCoordinateMapper } from "./text-edit-coordinate-mapper";
 import { EditManager } from "./edit-manager";
-import { DEFAULT_TEXT_ALIGN, Z_INDEX_TEXTAREA, SHORTCUT_BOLD_WEIGHT, SHORTCUT_OUTLINE_THICKNESS, DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM, TEXT_INLINE_STYLE_FIELDS, BLOCK_PARAGRAPH_STYLE_FIELDS, PARAGRAPH_STYLE_FIELDS, RIGHT_INDENT_TAB_CHAR } from "@/constants";
+import { DEFAULT_TEXT_ALIGN, Z_INDEX_TEXTAREA, SHORTCUT_BOLD_WEIGHT, SHORTCUT_OUTLINE_THICKNESS, DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM, TEXT_INLINE_STYLE_FIELDS, BLOCK_PARAGRAPH_STYLE_FIELDS, PARAGRAPH_STYLE_FIELDS, RIGHT_INDENT_TAB_CHAR, CURSOR_WIDTH_PX } from "@/constants";
 import { firstNonEmpty, TextFrameEngine } from "@/engine/text-frame-engine";
+import { StoryEngine, findStoryFrameSlot, type DocumentEngine } from "@/engine";
 import {
   normalizeParagraphBlocks,
   resolveBlockBaseParagraphStyle,
@@ -103,7 +122,7 @@ export type CurrentStyle = {
  * 단락의 shadow root에 숨겨진 `<textarea>`, 커서 요소, 선택 영역 요소를 추가한다.
  * 렌더링된 문자 위치와 소스 텍스트 오프셋 간의 매핑은 `TextEditCoordinateMapper`가 담당한다.
  */
-export class TextEditController {
+export class TextEditController implements EditableTextSurface {
   private _textFrame: LayoutTextFrameElement;
   private _manager: EditManager;
   private _mapper: TextEditCoordinateMapper;
@@ -2042,6 +2061,194 @@ export class TextEditController {
     }
 
     return true;
+  }
+
+  // ═════════════════════════════════════════════════════════════════════
+  // EditableTextSurface — 본문 표면 어댑터 (NOTE_EDITING_SHARED_MECHANISM_PLAN §6 B-3)
+  //
+  // 논리 텍스트 = 스토리(스레드 프레임 포함) 또는 단일 프레임. 오프셋은 전부
+  // story 절대 plain 공간이다. 기하는 mapper·engine이 환산한 px를 소비한다.
+  // ═════════════════════════════════════════════════════════════════════
+
+  /** 문서 엔진 해석 — 문서 호스트까지 상향 순회 (EditManager._storyEngine 동형). */
+  private _surfaceDocumentEngine(): DocumentEngine | undefined {
+    let el: Element | null = this._textFrame;
+    while (el) {
+      const host = el as unknown as { isDocumentHost?: () => boolean; engine?: DocumentEngine };
+      if (host.isDocumentHost?.() === true) return host.engine;
+      el = el.parentElement;
+    }
+    return undefined;
+  }
+
+  /** 논리 텍스트(스토리) 컨텍스트 — story id·체인 프레임 id·전체 평문. */
+  private _surfaceStoryContext(): { storyId: string | null; frameIds: string[]; plainText: string } {
+    const frameId = this._textFrame.id ?? "";
+    const engine = this._surfaceDocumentEngine();
+    if (engine !== undefined) {
+      const stories = StoryEngine.validate(engine.data.stories);
+      const slot = findStoryFrameSlot(stories, frameId);
+      if (slot !== null) {
+        const story = stories[slot.storyIndex]!;
+        const frameIds = (story.textFrameIds ?? []).filter(
+          (id) => engine.findEngineById(id) instanceof TextFrameEngine,
+        );
+        const head = engine.findEngineById(frameIds[0] ?? frameId);
+        const plainText = head instanceof TextFrameEngine ? inlineToPlain(head.textContent).text : "";
+        return { storyId: story.id ?? null, frameIds, plainText };
+      }
+    }
+    const frameEngine = this._textFrame.engine;
+    const plainText = frameEngine !== undefined ? inlineToPlain(frameEngine.textContent).text : "";
+    return { storyId: null, frameIds: [frameId], plainText };
+  }
+
+  get id(): string {
+    return this._surfaceStoryContext().storyId ?? (this._textFrame.id ?? "");
+  }
+
+  get length(): number {
+    return this._surfaceStoryContext().plainText.length;
+  }
+
+  getPlainText(start: number, end: number): string {
+    return this._surfaceStoryContext().plainText.slice(start, end);
+  }
+
+  replaceRange(start: number, end: number, text: string, insertStyle?: Partial<TextInlineStyle>): void {
+    const model = this._textFrame.model;
+    if (!model) return;
+    const plainBefore = model.plainText;
+    model.textContent = insertTextIntoInline(
+      deleteTextFromInline(model.textContent, start, end - start),
+      start,
+      text,
+      insertStyle,
+    );
+    this._syncParagraphsOnSplice(model, plainBefore, start, end - start, text);
+    this._runMap = runMapFromContent(model.textContent);
+    this._cursorModel.offset = start + text.length;
+    this._cursorModel.bias = "start";
+    this._cursorModel.selection = null;
+    this._taResyncAfterWindowChange();
+    this._textFrame.flushRender();
+    this._updateCursorPosition();
+    this._updateSelection();
+    this._manager._notifyTextChange(this);
+  }
+
+  getCursorRect(offset: number, bias: CursorBias): CursorRect | null {
+    const placement = this._mapper.getCursorPlacement(offset, bias === "end");
+    if (!placement) return null;
+    const charRect = this._mapper.getCharRect(placement.sourceOffset);
+    if (!charRect) return null;
+    return {
+      left: charRect.left + (placement.atEndOfChar ? charRect.width : 0),
+      top: charRect.top,
+      width: CURSOR_WIDTH_PX,
+      height: charRect.height,
+    };
+  }
+
+  hitTest(point: ViewportPoint): SurfaceHit | null {
+    const offset = this.getOffsetFromPoint(point.x, point.y);
+    return offset !== null ? { offset } : null;
+  }
+
+  getLineAt(offset: number): LogicalLine | null {
+    const engine = this._textFrame.engine;
+    if (!engine) return null;
+    const contentFrom = engine.isThreadtextFrame ? engine.contentFrom : 0;
+    for (const column of engine.cursorLineRanges) {
+      for (const line of column) {
+        const start = line.startOffset + contentFrom;
+        const end = line.endOffset + contentFrom;
+        if (offset >= start && offset < end) return { start, end };
+      }
+    }
+    return null;
+  }
+
+  getSelectionRects(start: number, end: number): SelectionRect[] {
+    return this._mapper
+      .getTextRange(start, end)
+      .map((r) => ({ left: r.left, top: r.top, width: r.width, height: r.height }));
+  }
+
+  getHosts(): readonly SurfaceHost[] {
+    return this._surfaceStoryContext().frameIds.map((id) => ({ id }));
+  }
+
+  wordRangeAt(offset: number): TextRange | null {
+    const range = findWordBoundaries(this._surfaceStoryContext().plainText, offset);
+    return range.start === range.end ? null : range;
+  }
+
+  paragraphRangeAt(offset: number): TextRange | null {
+    const plain = this._surfaceStoryContext().plainText;
+    const idx = getBlockIndexAtPlainOffset(plain, offset);
+    const range = getBlockRangesFromPlain(plain)[idx];
+    return range ? { start: range.start, end: range.end } : null;
+  }
+
+  getInsertionStyle(offset: number): Partial<TextInlineStyle> {
+    const engine = this._textFrame.engine;
+    if (!engine) return {};
+    const effective = offset > 0 ? engine.getEffectiveStyleAt(offset - 1) : engine.getEffectiveStyleAt(offset);
+    return { ...effective };
+  }
+
+  getCommonStyle(start: number, end: number): StyleQueryResult {
+    const engine = this._textFrame.engine;
+    if (!engine) return { textStyle: {} };
+    return { textStyle: { ...engine.getCommonStyleInRange(start, end) } };
+  }
+
+  getParagraphStyle(range: TextRange): ParagraphStyleQueryResult {
+    const engine = this._textFrame.engine;
+    if (!engine) return { paragraphStyle: {}, styleName: null };
+    const pInfo = engine.getCommonBlockStyleNameInRange(range.start, range.end);
+    return {
+      paragraphStyle: engine.getCommonParagraphStyleInRange(range.start, range.end),
+      styleName: pInfo.name,
+    };
+  }
+
+  applyParagraphStyle(range: TextRange, patch: Partial<ParagraphStyle>): void {
+    this._applyParagraphPatch(range, (block) => Object.assign(block, patch));
+  }
+
+  applyParagraphStyleName(range: TextRange, name: string | null): void {
+    this._applyParagraphPatch(range, (block) => {
+      block.styleName = name ?? undefined;
+    });
+  }
+
+  commit(_reason: CommitReason): void {
+    this._commitPendingInput();
+  }
+
+  private _applyParagraphPatch(
+    range: TextRange,
+    overlay: (block: ParagraphBlockStyle) => void,
+  ): void {
+    const model = this._textFrame.model;
+    if (!model) return;
+    const plain = model.plainText;
+    const blockRanges = getBlockRangesFromPlain(plain);
+    const startBlock = getBlockIndexAtPlainOffset(plain, range.start);
+    const endBlock = getBlockIndexAtPlainOffset(plain, Math.max(range.start, range.end - 1));
+    const next = applyParagraphBlockOverlay(
+      model.paragraphs,
+      blockRanges.length,
+      startBlock,
+      endBlock,
+      overlay,
+    );
+    model.paragraphs = next;
+    this._textFrame.syncParagraphsFromModel(next);
+    this._textFrame.flushRender();
+    this._manager._notifyTextChange(this);
   }
 
   private _onInput(event: InputEvent): void {
