@@ -13,9 +13,13 @@ import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 import { inlineToPlain, getBlockRangesFromPlain, getBlockIndexAtPlainOffset, getStyleAtOffset, runMapFromContent } from "./run-map";
 import { replaceTextInRange } from "./find-replace";
 import {
+  beginComposition,
+  endComposition,
+  findOwningHost,
   findWordBoundaries,
   paintCursor,
   type CommitReason,
+  type CompositionState,
   type CursorBias,
   type CursorRect,
   type EditableTextSurface,
@@ -55,7 +59,7 @@ export class NoteTextController implements EditableTextSurface {
   private _textarea: HTMLTextAreaElement | null = null;
   private _caretEl: LayoutCursorElement | null = null;
   private _selectionEls: LayoutSelectionElement[] = [];
-  private _composing = false;
+  private _composition: CompositionState = { composing: false, startOffset: 0, data: "" };
   /** 마지막 타이핑 커밋 직후의 textarea 선택 — 이후 selectionchange가 타이핑 에코인지 판정 */
   private _lastCommittedSelection: { start: number; end: number } | null = null;
   /** 마지막 프로그램 동기화(mountIn·재호스트)가 textarea에 쓴 선택 — 그 에코는 네비게이션이다 */
@@ -75,7 +79,7 @@ export class NoteTextController implements EditableTextSurface {
   };
 
   private readonly _handleSelectionChange = (): void => {
-    if (this._composing) return;
+    if (this._composition.composing) return;
     const textarea = this._textarea;
     if (textarea === null) return;
     const start = textarea.selectionStart;
@@ -97,11 +101,11 @@ export class NoteTextController implements EditableTextSurface {
   };
 
   private readonly _handleCompositionStart = (): void => {
-    this._composing = true;
+    this._composition = beginComposition(this._manager.focusedNote?.noteOffset ?? 0);
   };
 
   private readonly _handleCompositionEnd = (): void => {
-    this._composing = false;
+    this._composition = endComposition(this._composition);
     this._handleInput();
   };
 
@@ -140,13 +144,8 @@ export class NoteTextController implements EditableTextSurface {
 
   private _coverageForOffset(offset: number): NoteBlockCoverage | null {
     const coverages = this._manager.getNoteBlockCoverages(this._footnoteId);
-    if (coverages.length === 0) return null;
-    const last = coverages[coverages.length - 1];
-    if (last === undefined) return null;
-    return (
-      coverages.find((c) => offset >= c.start && offset < c.end)
-      ?? (offset >= last.end ? last : null)
-    );
+    const spans = coverages.map((c) => ({ host: c, start: c.start, end: c.end }));
+    return findOwningHost(spans, offset)?.host ?? null;
   }
 
   private _notePlainText(): string {
@@ -394,14 +393,7 @@ export class NoteTextController implements EditableTextSurface {
   private _ownedCoverage(): NoteBlockCoverage | null {
     const focused = this._manager.focusedNote;
     if (focused === null || focused.footnoteId !== this._footnoteId) return null;
-    const coverages = this._manager.getNoteBlockCoverages(this._footnoteId);
-    if (coverages.length === 0) return null;
-    const last = coverages[coverages.length - 1];
-    if (last === undefined) return null;
-    return (
-      coverages.find((c) => focused.noteOffset >= c.start && focused.noteOffset < c.end)
-      ?? (focused.noteOffset >= last.end ? last : null)
-    );
+    return this._coverageForOffset(focused.noteOffset);
   }
 
   private _mountInOwnedFrame(): void {
@@ -508,7 +500,7 @@ export class NoteTextController implements EditableTextSurface {
   }
 
   private _commit(bodyText: string, caretNoteOffset: number): void {
-    if (this._composing) return;
+    if (this._composition.composing) return;
     this._manager.setNoteBodyText(bodyText, caretNoteOffset);
   }
 
