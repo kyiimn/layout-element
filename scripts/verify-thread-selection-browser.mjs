@@ -47,7 +47,7 @@
  * @file scripts/verify-thread-selection-browser.mjs
  */
 
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 import { spawn } from 'node:child_process';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -93,7 +93,7 @@ if (!baseUrl) {
   else { server.kill(); throw new Error(`vite dev server not ready on ${spawnedUrl}`); }
 }
 
-const browser = await chromium.launch();
+const browser = await launchBrowser();
 const page = await browser.newPage();
 page.on('pageerror', err => console.error('[pageerror]', err.message.slice(0, 300)));
 await page.goto(`${baseUrl}/${PAGE_PATH}?_=${Date.now()}`, { waitUntil: 'networkidle' });
@@ -783,8 +783,9 @@ await reloadFresh('v2-19');
         clientX: 0, clientY: 0,
       });
       // clientX/Y가 0이면 매핑 폴백(null) → 조기 반환하므로, 실제 워드 스캔은
-      // 커서 오프셋 경로로 직접 검증한다: _findWordBoundaries(story, clickOffset)
-      const boundaries = ctl._findWordBoundaries(ctl._textarea.value, clickOffset);
+      // 커서 오프셋 경로로 직접 검증한다: findWordBoundaries(story, clickOffset)
+      const { findWordBoundaries } = await import('/src/edit/core/keyboard-navigation');
+      const boundaries = findWordBoundaries(ctl._textarea.value, clickOffset);
       const story = ctl._textarea.value;
       const word = story.slice(boundaries.start, boundaries.end);
       // seam 인접 오프셋의 워드가 f1 커버리지로 넘어가지 않는지(띄어쓰기 분리) 확인 —
