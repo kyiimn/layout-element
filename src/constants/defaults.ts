@@ -278,6 +278,13 @@ export const Z_INDEX_TEXTAREA = 9999;
 export const Z_INDEX_NOTE_CURSOR = 9999;
 
 /**
+ * 편집 커서 폭(px) — 본문·각주 표면이 공유하는 단일 소스.
+ * `RULES.md` §2.6이 이 값을 기준으로 커서 너비 계약을 기술한다 (본문 2px 진실).
+ * 표면별로 다른 폭을 두지 않는다 — 각주 캐럿은 본문 커서와 같은 상수를 쓴다.
+ */
+export const CURSOR_WIDTH_PX = 2;
+
+/**
  * pixels-per-mm 기본 폴백값 (3.78 = 96dpi / 25.4mm).
  *
  * 페이지 엔진에 접근할 수 없는 경로(분리된 요소, 엔진 미주입)에서 mm→px

@@ -261,7 +261,7 @@ describe("NoteTextController — 각주 본문 인컨텍스트 편집", () => {
     ).find((c): c is TextInlineData => typeof c !== "string" && c.textInlineStyle !== undefined)?.textInlineStyle;
     const paragraphsBefore = docEl.data.footnotes?.[0]?.paragraphs;
     let mutations = 0;
-    manager.addEventListener("documentMutation", () => {
+    manager.addEventListener("textChange", () => {
       mutations += 1;
     });
 
@@ -292,7 +292,7 @@ describe("NoteTextController — 각주 본문 인컨텍스트 편집", () => {
     const textarea = findTextarea(tfEl);
 
     let mutations = 0;
-    manager.addEventListener("documentMutation", () => {
+    manager.addEventListener("textChange", () => {
       mutations += 1;
     });
     textarea.dispatchEvent(new Event("input", { bubbles: true }));
@@ -308,7 +308,7 @@ describe("NoteTextController — 각주 본문 인컨텍스트 편집", () => {
     const textarea = findTextarea(tfEl);
 
     let mutations = 0;
-    manager.addEventListener("documentMutation", () => {
+    manager.addEventListener("textChange", () => {
       mutations += 1;
     });
 

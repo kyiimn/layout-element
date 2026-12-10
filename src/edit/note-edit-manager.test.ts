@@ -10,9 +10,10 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import "@/components";
 import { LayoutDocumentElement } from "@/components/layout/document.element";
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
+import { LayoutFrameElement } from "@/components/layout/frame.element";
 import { EditManager } from "./edit-manager";
 import { ColorRegistry } from "@/resource/color-registry";
-import type { DocumentData, ParagraphBlockStyle, TextInlineData } from "@/types";
+import type { DocumentData, FrameData, ParagraphBlockStyle, TextFrameData, TextInlineData } from "@/types";
 import { DEFAULT_FOOTNOTE_OPTIONS, DEFAULT_ENDNOTE_OPTIONS } from "@/types";
 
 const ensureJsdomShims = (): void => {
@@ -180,12 +181,12 @@ describe("in-context note editing — EditManager state machine (WU-C)", () => {
     const boldRef = (stored[1] as TextInlineData).textInlineStyle;
 
     manager.focusNote(fn!.id, 4);
-    const mutationSpy = vi.fn();
-    manager.addEventListener("documentMutation", mutationSpy);
+    const textChangeSpy = vi.fn();
+    manager.addEventListener("textChange", textChangeSpy);
 
     // 본문 뒤에 타이핑 — 변경된 런만 스플라이스, 진한 런은 필드·스타일 원본 유지
     expect(manager.setNoteBodyText("가볼드다라", 5)).toBe(true);
-    expect(mutationSpy).toHaveBeenCalledTimes(1);
+    expect(textChangeSpy).toHaveBeenCalledTimes(1);
     const committed = docEl.data.footnotes?.find((f) => f.id === fn?.id);
     expect(committed?.content).toEqual([
       "가",
@@ -468,12 +469,12 @@ describe("in-context note editing — EditManager state machine (WU-C)", () => {
     manager.updateFootnoteContent(fn!.id, ["가", "중", { content: "볼드", textInlineStyle: boldRef }, "다"]);
     manager.focusNote(fn!.id, 4);
     manager.moveNoteCaret(4, { start: 1, end: 4 });
-    const mutationSpy = vi.fn();
-    manager.addEventListener("documentMutation", mutationSpy);
+    const textChangeSpy = vi.fn();
+    manager.addEventListener("textChange", textChangeSpy);
 
     // 선택 [1, 4)에 굵게 — 단일 진입점(applyTextStyle)에서 note로 라우팅
     expect(manager.applyTextStyle({ fontWeight: 700 })).toBe(true);
-    expect(mutationSpy).toHaveBeenCalledTimes(1);
+    expect(textChangeSpy).toHaveBeenCalledTimes(1);
     const committed = docEl.data.footnotes?.find((f) => f.id === fn?.id);
     const items = (committed?.content ?? []) as (string | TextInlineData)[];
     // [1,4): "중" + "볼드"가 굵게, 앞 런("가")·뒤("다")는 불변
@@ -499,8 +500,9 @@ describe("in-context note editing — EditManager state machine (WU-C)", () => {
     expect(typedBold).toBeDefined();
     expect(manager.pendingNextStyle).toBeDefined();
 
-    // 문단 patch — note 경로 미지원(계획 명시)
-    expect(manager.applyTextStyle({}, { lineGap: 1.5 })).toBe(false);
+    // 문단 patch — 각주 문단 블록에 적용 (B-4a)
+    expect(manager.applyTextStyle({}, { lineGap: 1.5 })).toBe(true);
+    expect(docEl.data.footnotes?.find((f) => f.id === fn?.id)?.paragraphs?.[0]?.paragraphStyle?.lineGap).toBe(1.5);
 
     docEl.remove();
   });
@@ -525,6 +527,77 @@ describe("in-context note editing — EditManager state machine (WU-C)", () => {
     expect(manager.applyNoteCharacterStyleName(null)).toBe(true);
     const cleared = docEl.data.footnotes?.find((f) => f.id === fn?.id);
     expect(((cleared?.content ?? [])[0] as TextInlineData).characterStyleName).toBeUndefined();
+
+    docEl.remove();
+  });
+
+  it("B-4a — note focus applies paragraph commands to the note, not the selected other frame", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    const doc = makeBaseDoc();
+    (doc.pages![0]!.children as FrameData[]).push({
+      id: "frame-2",
+      type: "frame",
+      position: "absolute",
+      left: 15,
+      top: 80,
+      width: 120,
+      height: 50,
+      children: { id: "tf-2", type: "text-frame", content: ["다른 프레임 본문"] },
+    });
+    const frame1 = doc.pages![0]!.children![0] as FrameData;
+    (frame1.children as TextFrameData).content = ["본문 ", { content: "1", footnoteId: "fn-1" }];
+    doc.footnotes = [{ id: "fn-1", content: ["각주 본문"] }];
+
+    docEl.data = doc;
+    docEl.layout();
+    docEl.layout();
+    const manager = docEl.editManager;
+    const frame2 = docEl.querySelector("#frame-2") as LayoutFrameElement;
+    const tf2 = docEl.querySelector("#tf-2") as LayoutTextFrameElement;
+    manager.selectLayout(frame2);
+    manager.focusNote("fn-1", 0);
+    expect(manager.focusedNote?.footnoteId).toBe("fn-1");
+
+    // 명명 문단 스타일 — 각주 본문 블록에 기록, 다른 프레임은 불변
+    expect(manager.applyStyleName("제목")).toBe(true);
+    expect(tf2.styleName).toBeUndefined();
+    expect(docEl.data.footnotes?.find((f) => f.id === "fn-1")?.paragraphs?.[0]?.styleName).toBe("제목");
+
+    // "적용 후 다음"은 본문 전용 — 여전히 거절
+    expect(manager.applyStyleNameThenNext("제목")).toBe(false);
+    expect(tf2.styleName).toBeUndefined();
+
+    // 문단 속성 — 각주 본문 블록에 기록, 다른 프레임은 불변
+    expect(manager.applyTextStyle({}, { textAlign: "right" })).toBe(true);
+    expect(tf2.styleName).toBeUndefined();
+    const paraNote = docEl.data.footnotes?.find((f) => f.id === "fn-1");
+    expect(paraNote?.paragraphs?.[0]?.paragraphStyle?.textAlign).toBe("right");
+
+    // 각주 본문 텍스트는 불변
+    expect(((paraNote?.content ?? []) as (string | TextInlineData)[]).join("")).toBe("각주 본문");
+
+    docEl.remove();
+  });
+
+  it("B-5 — captureEditingFocus/restoreEditingFocus round-trips the note surface", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = makeBaseDoc();
+    docEl.layout();
+    const manager = new EditManager(docEl);
+    const fn = manager.insertFootnote("각주 본문", { frameId: "tf-1", offset: 3 });
+    expect(fn).not.toBeNull();
+
+    // 각주 표면 라운드트립 (본문 표면 복귀는 layout-editor 통합 테스트가 소유)
+    manager.focusNote(fn!.id, 4);
+    const noteRef = manager.captureEditingFocus();
+    expect(noteRef).toMatchObject({ kind: "note", footnoteId: fn!.id, noteOffset: 4 });
+    manager.blurNote();
+    expect(manager.focusedNote).toBeNull();
+    manager.restoreEditingFocus(noteRef!);
+    expect(manager.focusedNote?.footnoteId).toBe(fn!.id);
+    expect(manager.focusedNote?.noteOffset).toBe(4);
 
     docEl.remove();
   });

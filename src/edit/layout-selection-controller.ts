@@ -5,6 +5,7 @@ import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { LayoutTableElement } from "@/components/layout/table.element";
 import { Z_INDEX_MARQUEE_RECT } from "@/constants";
+import { resolveNoteBandFromEvent } from "@/utils/note-band-routing";
 import { EditManager } from "./edit-manager";
 import { resolveProjectedHierarchyFromPath } from "./master-projected-hierarchy";
 import type { TableCellSelection, CellCoord } from "@/types";
@@ -142,6 +143,14 @@ export class LayoutSelectionController {
     if (manager.spacePressed) return;
     if (manager.textEditMode && manager.focusedTextFrame) return;
     if (event.button !== 0) return;
+
+    // A-4 — 텍스트 프레임 밴드 클릭은 표면 라우팅(밴드 포함 판정)이 소유한다 —
+    // 마키·본문 진입으로 소비하지 않는다(표 각주 스트림 블록의
+    // `data-table-footnote-area` 예외와 동일 선례).
+    const bandFrame = this._findTextFrameFromEvent(event);
+    if (bandFrame !== null && resolveNoteBandFromEvent(bandFrame, event, manager.scale || 1) !== undefined) {
+      return;
+    }
 
     // Ctrl+Shift+Click (또는 Cmd+Shift+Click): 마스터 투영 프레임 잠금 해제(Override) 요청
     if ((event.ctrlKey || event.metaKey) && event.shiftKey) {
@@ -856,6 +865,13 @@ export class LayoutSelectionController {
       return;
     }
 
+    // A-4 — 텍스트 프레임 밴드도 동일 선례 — 밴드 포함 판정(엔진 기하)으로
+    // 표면 라우팅이 소유하며, 프레임 선택·본문 진입으로 소비하지 않는다.
+    const bandClickFrame = this._findTextFrameFromEvent(event);
+    if (bandClickFrame !== null && resolveNoteBandFromEvent(bandClickFrame, event, manager.scale || 1) !== undefined) {
+      return;
+    }
+
     const tableEl = path.find((el) => el instanceof LayoutTableElement) as LayoutTableElement | undefined;
     if (tableEl) {
       const kc = tableEl.keyboardController;
@@ -1019,6 +1035,9 @@ export class LayoutSelectionController {
 
     const textFrame = this._findTextFrameFromEvent(event);
     if (!textFrame) return;
+
+    // A-4 — 밴드 dblclick도 표면 라우팅이 소유한다 — 본문 편집 진입으로 소비하지 않는다.
+    if (resolveNoteBandFromEvent(textFrame, event, manager.scale || 1) !== undefined) return;
 
     // 편집 컨트롤러가 존재하는 문단의 dblclick은 컨트롤러가 소유한다
     // (`TextEditController._onDoubleClick` — 워드 선택, 미포커스라도 자체

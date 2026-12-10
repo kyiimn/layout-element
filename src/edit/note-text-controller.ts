@@ -5,7 +5,7 @@ import {
   enumerateTableFootnoteGlyphs,
   getTableFootnoteCaretRect,
 } from "@/engine/footnote-layout";
-import { Z_INDEX_NOTE_CURSOR, Z_INDEX_TEXTAREA } from "@/constants/defaults";
+import { Z_INDEX_NOTE_CURSOR, Z_INDEX_TEXTAREA, CURSOR_WIDTH_PX } from "@/constants/defaults";
 import { resolveCssColorName } from "@/utils";
 import { inlineToPlain } from "./run-map";
 import type { NoteBlockCoverage, EditManager, NoteEditHost } from "./edit-manager";
@@ -179,10 +179,9 @@ export class NoteTextController {
     this._manager._materializeOwnedNoteFrame(this._footnoteId);
     const owned = this._ownedCoverage();
     if (owned === null) {
-      // 커버리지 상실(오버셋 꼬리 등) — 편집 DOM만 정리하고 세션은 유지한다(매니저 소유권)
-      this._teardownDom();
-      this._hostFrame = null;
-      this._lastCommittedSelection = null;
+      // 불변식 ND-1 — 세션 수명은 포커스가 결정한다. 재배치 중간의 일시적 커버리지
+      // 상실은 갱신 생략(DOM을 유지하고 다음 동기화에서 다시 그린다)이고, 해체는
+      // 포커스 상실·노트 삭제에서만 이루어진다(매니저 소유 — blurNote·삭제 경로).
       return;
     }
     if (this._hostFrame !== owned.frameElement) {
@@ -245,7 +244,7 @@ export class NoteTextController {
     caretEl.dataset.footnoteCaret = this._footnoteId;
     const cpStyle = caretEl.style;
     cpStyle.position = "absolute";
-    cpStyle.width = "1px";
+    cpStyle.width = `${CURSOR_WIDTH_PX}px`;
     cpStyle.background = "#000000";
     cpStyle.zIndex = String(Z_INDEX_NOTE_CURSOR);
     cpStyle.pointerEvents = "none";

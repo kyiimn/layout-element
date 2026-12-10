@@ -343,7 +343,7 @@ describe("fragment stream footnote in-context editing (WU-F9)", () => {
     expect(manager.noteEditSession).not.toBeNull();
 
     const mutationSpy = vi.fn();
-    manager.addEventListener("documentMutation", mutationSpy);
+    manager.addEventListener("textChange", mutationSpy);
     expect(manager.setNoteBodyText("각주 본문 한 줄과", 7)).toBe(true);
     expect(mutationSpy).toHaveBeenCalledTimes(1);
     const committed = docEl.data.footnotes?.find((f) => f.id === "fn-1");

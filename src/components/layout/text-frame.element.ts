@@ -5,7 +5,9 @@ import {
   buildFootnoteGlyphAreas,
   footnoteDisplayOffsetToNoteOffset,
   getFootnoteBlockHitFromPoint,
+  type FootnoteBandRoute,
 } from "@/engine/footnote-layout";
+import { resolveNoteBandFromEvent } from "@/utils/note-band-routing";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 import { InheritStyle, TextFrameData, TextFrameColumnRule, TextFrameWrapMode, ParagraphStyle, RenderCompleteEventDetail, TextInlineData, TextStyle } from "@/types";
 import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, resolveCssColorName } from "@/utils";
@@ -101,6 +103,7 @@ export class LayoutTextFrameElement extends HTMLElement {
   connectedCallback() {
     this._editManagerRef = this.editManager;
     this._updateInteractionLayer();
+    this._attachNoteBandRouting();
     this.layout();
     createAiProcessingOverlay(this._shadowRoot);
     if (this._editableText && !this._editController) {
@@ -695,6 +698,7 @@ export class LayoutTextFrameElement extends HTMLElement {
         host.appendChild(ruleEl);
       }
       for (const gBlock of gArea.blocks) {
+        // 표시 전용 블록 — 히트는 엔진 밴드 포함 판정 라우팅이 소유한다(A-4).
         const blkEl = document.createElement('div');
         blkEl.dataset.footnoteArea = String(gArea.colLeftMm);
         blkEl.dataset.footnoteId = gBlock.footnoteId;
@@ -703,33 +707,7 @@ export class LayoutTextFrameElement extends HTMLElement {
         blkEl.style.top = '0mm';
         blkEl.style.width = `${gArea.colWidthMm}mm`;
         blkEl.style.height = `${Math.max(1, gBlock.glyphs.reduce((h, g) => Math.max(h, g.yMm + g.fontSizeMm), 0))}mm`;
-        blkEl.style.pointerEvents = 'auto';
-        blkEl.style.cursor = 'pointer';
-        blkEl.addEventListener('click', (ev: MouseEvent) => {
-          ev.stopPropagation();
-          const manager = this._editManagerRef ?? this.editManager;
-          const hit = this._resolveNoteHit(gBlock.footnoteId, ev, manager);
-          const editMode = manager !== null && manager.textEditMode;
-          if (!editMode || hit === undefined) {
-            // 비-편집 모드 폴백(계획 G4) — 다이얼로그 경로 유지. detail은 noteOffset/displayOffset으로
-            // 확장되어 호스트가 별도 진입(히스토리 등)에 재사용할 수 있다(하위호환).
-            this.dispatchEvent(
-              new CustomEvent('footnote-click', {
-                bubbles: true,
-                composed: true,
-                detail: {
-                  footnoteId: gBlock.footnoteId,
-                  ...(hit !== undefined && {
-                    displayOffset: hit.displayOffset,
-                    noteOffset: hit.noteOffset,
-                  }),
-                },
-              }),
-            );
-            return;
-          }
-          manager.focusNote(gBlock.footnoteId, hit.noteOffset, this);
-        });
+        blkEl.style.pointerEvents = 'none';
         for (const glyph of gBlock.glyphs) {
           const ist = glyph.inlineStyle;
           const span = document.createElement('span');
@@ -813,6 +791,96 @@ export class LayoutTextFrameElement extends HTMLElement {
     const session = (this._editManagerRef ?? this.editManager)?.noteEditSession;
     return session !== null && session !== undefined && session.hostFrame === this;
   }
+
+  // ─── 각주 밴드 포인터 라우팅 (A-4 — 진입 라우팅 계약) ───────────────
+
+  private _bandRoutingAttached = false;
+  /** 실 mousedown 라우팅이 소유한 press 표식 — 실제 브라우저에서 preventDefault가
+   * click 생성 자체를 억제하므로(§5.0 실측), click 경로는 합성 이벤트 환경(jsdom)과
+   * click이 억제되지 않는 브라우저의 중복 소유 방지용이다. */
+  private _bandPressRouted = false;
+
+  private _attachNoteBandRouting(): void {
+    if (this._bandRoutingAttached) return;
+    this._bandRoutingAttached = true;
+    // 캡처 단계 — 세션 입력 요소·레이어·컨트롤러·LSC의 소유 판정보다 먼저
+    // 표면을 결정한다. 밴드 밖 좌표는 소비하지 않는다 — 본문 표면의 기존
+    // 소유 규율(LSC 진입·컨트롤러 커서)이 그대로 흘러야 한다(변경 0).
+    // shadowRoot 대상 — 블록·세션 DOM이 shadow 트리에 속하므로 jsdom의
+    // shadow 경로 전파에서도 capture 리스너가 확정히 도달한다(host capture는
+    // jsdom이 shadow 트리 경로를 재구성하지 않아 놓친다).
+    const root = this.shadowRoot ?? this;
+    root.addEventListener('mousedown', this._routeNoteBandPointer as EventListener, true);
+    root.addEventListener('click', this._routeNoteBandClick as EventListener, true);
+  }
+
+  /** 밴드 포함 판정(엔진 기하 단일 소스). 세션 입력 요소 클릭은 표면 내부 이벤트로 둔다. */
+  private _noteBandRouteFromEvent(ev: MouseEvent): FootnoteBandRoute | undefined {
+    if (ev.target instanceof HTMLElement && ev.target.dataset.footnoteEdit !== undefined) {
+      return undefined;
+    }
+    const manager = this._editManagerRef ?? this.editManager;
+    if (manager === null) return undefined;
+    return resolveNoteBandFromEvent(this, ev, manager.scale || 1);
+  }
+
+  private _dispatchNoteBandFallback(
+    footnoteId: string,
+    hit: { displayOffset: number; noteOffset: number } | undefined,
+  ): void {
+    this.dispatchEvent(
+      new CustomEvent('footnote-click', {
+        bubbles: true,
+        composed: true,
+        detail: {
+          footnoteId,
+          ...(hit !== undefined && { displayOffset: hit.displayOffset, noteOffset: hit.noteOffset }),
+        },
+      }),
+    );
+  }
+
+  private _routeNoteBandPointer = (ev: MouseEvent): void => {
+    this._bandPressRouted = false;
+    const route = this._noteBandRouteFromEvent(ev);
+    if (route === undefined) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    this._bandPressRouted = true;
+    const manager = this._editManagerRef ?? this.editManager;
+    if (manager === null) return;
+    const hit = this._resolveNoteHit(route.footnoteId, ev, manager);
+    if (!manager.textEditMode) {
+      // 비-편집 모드 폴백(G4) — 레이어의 mousedown preventDefault가 click 생성을
+      // 억제하므로(§5.0 실측 선례) 폴백 발행은 mousedown에서 수행한다.
+      this._dispatchNoteBandFallback(route.footnoteId, hit);
+      return;
+    }
+    // 포함 판정으로 표면 결정(라우팅 전용) — 오프셋 해석은 기존 최근접 구현을
+    // 재사용한다. 밴드 밖 본문 클릭의 오분류(B6)는 포함 판정이 봉쇄한다.
+    if (hit === undefined) return;
+    manager.focusNote(route.footnoteId, hit.noteOffset, this);
+  };
+
+  private _routeNoteBandClick = (ev: MouseEvent): void => {
+    const route = this._noteBandRouteFromEvent(ev);
+    if (route === undefined) return;
+    ev.stopPropagation();
+    if (this._bandPressRouted) {
+      this._bandPressRouted = false;
+      return;
+    }
+    const manager = this._editManagerRef ?? this.editManager;
+    if (manager === null) return;
+    const hit = this._resolveNoteHit(route.footnoteId, ev, manager);
+    if (manager.textEditMode) {
+      // jsdom 합성 시퀀스는 click만 제공한다 — 진입은 click에서도 성립한다.
+      if (hit === undefined) return;
+      manager.focusNote(route.footnoteId, hit.noteOffset, this);
+      return;
+    }
+    this._dispatchNoteBandFallback(route.footnoteId, hit);
+  };
 
   private _renderCanvas(): void {
     const existing = this.querySelector('x-layout-canvas') as LayoutCanvasElement | null;

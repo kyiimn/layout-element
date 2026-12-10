@@ -1,3 +1,5 @@
+import { CURSOR_WIDTH_PX } from "@/constants/defaults";
+
 /**
  * 편집 커서 요소. `<x-layout-cursor>` 커스텀 엘리먼트.
  *
@@ -68,7 +70,7 @@ export class LayoutCursorElement extends HTMLElement {
       pointerEvents: 'none',
       top: `${Math.round(this._top)}px`,
       left: `${Math.round(this._left)}px`,
-      width: '2px',
+      width: `${CURSOR_WIDTH_PX}px`,
       height: `${this._height}px`,
     });
     rule.style.setProperty('background-color', 'currentColor');
