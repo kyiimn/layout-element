@@ -8,7 +8,7 @@ import type { EditManagerHost } from "./edit-manager-host";
 import type { TextEditController, CurrentStyle } from "./text-edit-controller";
 import type { TextInlineStyle, TextStyle, ParagraphStyle, NamedStyleDefinition } from "@/types/style";
 import { clearInlineStyleOverridesInRange, inlineToPlain, plainToInline, normalizeRunMap, resolvePatchAgainstInherit, stripRunFields, applyStyleToRange, applyCharacterStyleNameToRange, adjustStyleInRange, removeStyleFieldInRange, getStyleAtOffset, getBlockRangeForOffsets, getBlockIndexAtPlainOffset, type NumericInlineMetricField, type RunEntry, type RunMap } from "./run-map";
-import { adjustMetricValue, applyParagraphBlockOverlay } from "./core";
+import { adjustMetricValue, applyParagraphBlockOverlay, PendingStyleState } from "./core";
 import { footnotePrefixLength, enumerateFootnoteBlocks, enumerateTableFootnoteBlocks, type FootnoteBlockInfo } from "@/engine/footnote-layout";
 import { InsertController } from "./insert-controller";
 import { LayoutEditController } from "./layout-edit-controller";
@@ -422,7 +422,7 @@ export class EditManager {
   private _focusedNote: FocusedNoteState | null = null;
   private _noteEditSession: NoteTextController | null = null;
   /** note 편집 세션의 pending style — 이후 입력 노트 런의 삽입 스타일. 커서 이동·포커스 종료 시 해제 */
-  private _notePendingStyle: Partial<TextInlineStyle> | undefined = undefined;
+  private _notePendingState = new PendingStyleState();
   private _lastFocusedFrame: LayoutFrameElement | null = null;
   private _listeners: Map<EditManagerEventType, Set<EditManagerEventListener>> = new Map();
   private _dispatching = false;
@@ -1746,7 +1746,7 @@ export class EditManager {
    */
   setPendingNextStyle(style: Partial<TextInlineStyle> | undefined): boolean {
     if (this._focusedNote !== null) {
-      this._notePendingStyle = style;
+      this._notePendingState.set(style);
       this._notifyNoteStyleChange();
       return true;
     }
@@ -1761,7 +1761,7 @@ export class EditManager {
    * @returns 포커스된 표면(노트 세션 또는 컨트롤러)의 대기 스타일. 없으면 `undefined`
    */
   get pendingNextStyle(): Partial<TextInlineStyle> | undefined {
-    if (this._focusedNote !== null) return this._notePendingStyle;
+    if (this._focusedNote !== null) return this._notePendingState.value;
     return this._focusedController?.pendingNextStyle;
   }
 
@@ -7428,7 +7428,7 @@ export class EditManager {
     const next: FocusedNoteState = { footnoteId, noteOffset: Math.max(0, noteOffset), selection: null };
     const prev = this._focusedNote;
     this._focusedNote = next;
-    this._notePendingStyle = undefined;
+    this._notePendingState.set(undefined);
     if (prev?.footnoteId !== next.footnoteId || prev?.noteOffset !== next.noteOffset) {
       this._dispatchNoteFocus(footnoteId);
     }
@@ -7470,7 +7470,7 @@ export class EditManager {
   blurNote(): void {
     if (this._focusedNote === null) return;
     this._focusedNote = null;
-    this._notePendingStyle = undefined;
+    this._notePendingState.set(undefined);
     this._destroyNoteEditSession();
     this._dispatchNoteFocus(null);
   }
@@ -7803,7 +7803,7 @@ export class EditManager {
       noteOffset: Math.max(0, caretNoteOffset),
       selection: null,
     };
-    const spliced = spliceNoteContent(note, bodyText, ...(this._notePendingStyle !== undefined ? [{ insertStyle: this._notePendingStyle }] : []));
+    const spliced = spliceNoteContent(note, bodyText, ...(this._notePendingState.value !== undefined ? [{ insertStyle: this._notePendingState.value }] : []));
     if (spliced === null) return false;
     const committed = this.updateFootnoteContent(focused.footnoteId, spliced.content, spliced.paragraphs);
     this._notifyNoteStyleChange();
@@ -7825,7 +7825,7 @@ export class EditManager {
     if (Object.keys(textPatch).length === 0) return false;
     const selection = focused.selection;
     if (selection === null) {
-      this._notePendingStyle = { ...this._noteInsertionStyle(focused.footnoteId, focused.noteOffset), ...textPatch };
+      this._notePendingState.set({ ...this._noteInsertionStyle(focused.footnoteId, focused.noteOffset), ...textPatch });
       this._notifyNoteStyleChange();
       return true;
     }
@@ -7993,8 +7993,8 @@ export class EditManager {
    */
   _releaseNotePending(): void {
     if (this._focusedNote === null) return;
-    if (this._notePendingStyle === undefined) return;
-    this._notePendingStyle = undefined;
+    if (this._notePendingState.value === undefined) return;
+    this._notePendingState.set(undefined);
     this._notifyNoteStyleChange();
   }
 
@@ -8005,9 +8005,9 @@ export class EditManager {
   private _adjustNotePendingMetric(field: NumericInlineMetricField, delta: number): void {
     const focused = this._focusedNote;
     if (focused === null) return;
-    const base = this._notePendingStyle ?? this._noteInsertionStyle(focused.footnoteId, focused.noteOffset);
+    const base = this._notePendingState.value ?? this._noteInsertionStyle(focused.footnoteId, focused.noteOffset);
     const next = adjustMetricValue(field, base[field] ?? 0, delta);
-    this._notePendingStyle = { ...base, [field]: next };
+    this._notePendingState.set({ ...base, [field]: next });
     this._notifyNoteStyleChange();
   }
 
@@ -8019,13 +8019,13 @@ export class EditManager {
   private _toggleNotePendingStyle<K extends keyof TextInlineStyle>(field: K, value: NonNullable<TextInlineStyle[K]>): void {
     const focused = this._focusedNote;
     if (focused === null) return;
-    const base = this._notePendingStyle ?? this._noteInsertionStyle(focused.footnoteId, focused.noteOffset);
+    const base = this._notePendingState.value ?? this._noteInsertionStyle(focused.footnoteId, focused.noteOffset);
     if (base[field] === value) {
       const next: Partial<TextInlineStyle> = { ...base };
       delete (next as Record<string, unknown>)[field];
-      this._notePendingStyle = Object.keys(next).length > 0 ? next : undefined;
+      this._notePendingState.set(Object.keys(next).length > 0 ? next : undefined);
     } else {
-      this._notePendingStyle = { ...base, [field]: value };
+      this._notePendingState.set({ ...base, [field]: value });
     }
     this._notifyNoteStyleChange();
   }
@@ -9555,7 +9555,7 @@ export class EditManager {
         // note 표면 — 커밋 DOM 컨트롤러가 없으므로 노트 삽입 스타일/pending으로 채운다
         const noteStyle = this._noteCurrentStyle();
         if (noteStyle !== null) event.style = noteStyle;
-        if (this._notePendingStyle !== undefined) event.pendingStyle = this._notePendingStyle;
+        if (this._notePendingState.value !== undefined) event.pendingStyle = this._notePendingState.value;
       }
     }
 
