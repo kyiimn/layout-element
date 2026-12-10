@@ -1,4 +1,9 @@
-import { SHORTCUT_MIN_FONT_SIZE, SHORTCUT_MIN_SPACE_RATIO } from "@/constants";
+import {
+  SHORTCUT_BOLD_WEIGHT,
+  SHORTCUT_MIN_FONT_SIZE,
+  SHORTCUT_MIN_SPACE_RATIO,
+  SHORTCUT_OUTLINE_THICKNESS,
+} from "@/constants";
 import type { NumericInlineMetricField } from "../run-map";
 
 /**
@@ -25,3 +30,52 @@ export const adjustMetricValue = (
   delta: number,
 ): number =>
   Math.max(metricMinValue(field), Math.round((current + delta) * METRIC_PRECISION) / METRIC_PRECISION);
+
+export type ShortcutSteps = {
+  fontSize: number;
+  widthRatio: number;
+  letterSpacing: number;
+  spaceRatio: number;
+};
+
+export type StyleShortcutCommand =
+  | { kind: "toggle"; field: "fontWeight"; value: number }
+  | { kind: "toggle"; field: "fontStyle"; value: "italic" }
+  | { kind: "toggle"; field: "underline"; value: true }
+  | { kind: "toggle"; field: "breakline"; value: true }
+  | { kind: "toggle"; field: "outline"; value: number }
+  | { kind: "adjust"; field: NumericInlineMetricField; delta: number };
+
+export const parseStyleShortcut = (
+  event: KeyboardEvent,
+  steps: ShortcutSteps,
+): StyleShortcutCommand | null => {
+  if (!event.ctrlKey && !event.metaKey) return null;
+  const key = event.key.toLowerCase();
+  const alt = event.altKey;
+  const shift = event.shiftKey;
+
+  if (!alt && !shift) {
+    if (key === "b") return { kind: "toggle", field: "fontWeight", value: SHORTCUT_BOLD_WEIGHT };
+    if (key === "i") return { kind: "toggle", field: "fontStyle", value: "italic" };
+    if (key === "u") return { kind: "toggle", field: "underline", value: true };
+    return null;
+  }
+  if (!alt) {
+    if (key === "x") return { kind: "toggle", field: "breakline", value: true };
+    if (key === "o") return { kind: "toggle", field: "outline", value: SHORTCUT_OUTLINE_THICKNESS };
+    if (event.code === "Period") return { kind: "adjust", field: "fontSize", delta: steps.fontSize };
+    if (event.code === "Comma") return { kind: "adjust", field: "fontSize", delta: -steps.fontSize };
+    return null;
+  }
+  if (!shift) {
+    if (event.code === "BracketLeft") return { kind: "adjust", field: "widthRatio", delta: steps.widthRatio };
+    if (event.code === "BracketRight") return { kind: "adjust", field: "widthRatio", delta: -steps.widthRatio };
+    return null;
+  }
+  if (event.code === "BracketLeft") return { kind: "adjust", field: "letterSpacing", delta: steps.letterSpacing };
+  if (event.code === "BracketRight") return { kind: "adjust", field: "letterSpacing", delta: -steps.letterSpacing };
+  if (event.code === "Comma") return { kind: "adjust", field: "spaceRatio", delta: steps.spaceRatio };
+  if (event.code === "Period") return { kind: "adjust", field: "spaceRatio", delta: -steps.spaceRatio };
+  return null;
+};

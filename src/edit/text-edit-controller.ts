@@ -21,6 +21,7 @@ import {
   adjustMetricValue,
   applyParagraphBlockOverlay,
   findWordBoundaries,
+  parseStyleShortcut,
 } from "./core";
 import type { TextLineData } from "@/types/layout/text/text-line.type";
 import type { TextInlineData } from "@/types/layout/text/text-inline.type";
@@ -29,7 +30,7 @@ import type { ParagraphBlockStyle } from "@/types/layout/text-frame.type";
 import { canonicalizeVariablePlaceholder } from "@/engine/master-resolver";
 import { TextEditCoordinateMapper } from "./text-edit-coordinate-mapper";
 import { EditManager } from "./edit-manager";
-import { DEFAULT_TEXT_ALIGN, Z_INDEX_TEXTAREA, SHORTCUT_BOLD_WEIGHT, SHORTCUT_OUTLINE_THICKNESS, DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM, TEXT_INLINE_STYLE_FIELDS, BLOCK_PARAGRAPH_STYLE_FIELDS, PARAGRAPH_STYLE_FIELDS, RIGHT_INDENT_TAB_CHAR, CURSOR_WIDTH_PX } from "@/constants";
+import { DEFAULT_TEXT_ALIGN, Z_INDEX_TEXTAREA, DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM, TEXT_INLINE_STYLE_FIELDS, BLOCK_PARAGRAPH_STYLE_FIELDS, PARAGRAPH_STYLE_FIELDS, RIGHT_INDENT_TAB_CHAR, CURSOR_WIDTH_PX } from "@/constants";
 import { firstNonEmpty, TextFrameEngine } from "@/engine/text-frame-engine";
 import { StoryEngine, findStoryFrameSlot, type DocumentEngine } from "@/engine";
 import {
@@ -4979,29 +4980,7 @@ export class TextEditController implements EditableTextSurface {
   _tryHandleTextStyleShortcut(event: KeyboardEvent): boolean {
     if (!event.ctrlKey && !event.metaKey) return false;
 
-    const key = event.key.toLowerCase();
-    const alt = event.altKey;
-    const shift = event.shiftKey;
-
-    if (!alt && !shift) {
-      if (key === "b") {
-        event.preventDefault();
-        event.stopPropagation();
-        this._toggleOrPendingStyle("fontWeight", SHORTCUT_BOLD_WEIGHT);
-        return true;
-      }
-      if (key === "i") {
-        event.preventDefault();
-        event.stopPropagation();
-        this._toggleOrPendingStyle("fontStyle", "italic");
-        return true;
-      }
-      if (key === "u") {
-        event.preventDefault();
-        event.stopPropagation();
-        this._toggleOrPendingStyle("underline", true);
-        return true;
-      }
+    if (!event.altKey && !event.shiftKey) {
       if (event.code === "BracketRight" && this._indentList(1)) {
         event.preventDefault();
         event.stopPropagation();
@@ -5012,85 +4991,25 @@ export class TextEditController implements EditableTextSurface {
         event.stopPropagation();
         return true;
       }
-      return false;
     }
 
-    if (!alt) {
-      // Ctrl/⌘+Shift — 취소선/외곽선 토글. 매칭 안 된 키(Ctrl+Shift+. / ,)는
-      // 아래 shift 블록의 글자 크기 switch로 흘려보낸다.
-      if (key === "x") {
-        event.preventDefault();
-        event.stopPropagation();
-        this._toggleOrPendingStyle("breakline", true);
+    const cmd = parseStyleShortcut(event, this._manager.shortcutSteps);
+    if (cmd === null) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    if (cmd.kind === "adjust") {
+      this._adjustOrPendingMetric(cmd.field, cmd.delta);
+      return true;
+    }
+    switch (cmd.field) {
+      case "fontWeight":
+      case "fontStyle":
+      case "underline":
+      case "breakline":
+      case "outline":
+        this._toggleOrPendingStyle(cmd.field, cmd.value);
         return true;
-      }
-      if (key === "o") {
-        event.preventDefault();
-        event.stopPropagation();
-        this._toggleOrPendingStyle("outline", SHORTCUT_OUTLINE_THICKNESS);
-        return true;
-      }
     }
-
-    if (alt) {
-      if (!shift) {
-        // Ctrl/⌘+Alt+[ / ] — 장평
-        switch (event.code) {
-          case "BracketLeft":
-            event.preventDefault();
-            event.stopPropagation();
-            this._adjustOrPendingMetric("widthRatio", this._manager.shortcutSteps.widthRatio);
-            return true;
-          case "BracketRight":
-            event.preventDefault();
-            event.stopPropagation();
-            this._adjustOrPendingMetric("widthRatio", -this._manager.shortcutSteps.widthRatio);
-            return true;
-        }
-        return false;
-      }
-      // Ctrl/⌘+Alt+Shift — 자간([/]) / 공백비율(,/.)
-      switch (event.code) {
-        case "BracketLeft":
-          event.preventDefault();
-          event.stopPropagation();
-          this._adjustOrPendingMetric("letterSpacing", this._manager.shortcutSteps.letterSpacing);
-          return true;
-        case "BracketRight":
-          event.preventDefault();
-          event.stopPropagation();
-          this._adjustOrPendingMetric("letterSpacing", -this._manager.shortcutSteps.letterSpacing);
-          return true;
-        case "Comma":
-          event.preventDefault();
-          event.stopPropagation();
-          this._adjustOrPendingMetric("spaceRatio", this._manager.shortcutSteps.spaceRatio);
-          return true;
-        case "Period":
-          event.preventDefault();
-          event.stopPropagation();
-          this._adjustOrPendingMetric("spaceRatio", -this._manager.shortcutSteps.spaceRatio);
-          return true;
-      }
-      return false;
-    }
-
-    if (shift) {
-      // Ctrl/⌘+Shift+. / , — 글자 크기
-      switch (event.code) {
-        case "Period":
-          event.preventDefault();
-          event.stopPropagation();
-          this._adjustOrPendingMetric("fontSize", this._manager.shortcutSteps.fontSize);
-          return true;
-        case "Comma":
-          event.preventDefault();
-          event.stopPropagation();
-          this._adjustOrPendingMetric("fontSize", -this._manager.shortcutSteps.fontSize);
-          return true;
-      }
-    }
-
     return false;
   }
 

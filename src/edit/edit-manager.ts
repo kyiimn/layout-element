@@ -8,7 +8,7 @@ import type { EditManagerHost } from "./edit-manager-host";
 import type { TextEditController, CurrentStyle } from "./text-edit-controller";
 import type { TextInlineStyle, TextStyle, ParagraphStyle, NamedStyleDefinition } from "@/types/style";
 import { clearInlineStyleOverridesInRange, inlineToPlain, plainToInline, normalizeRunMap, resolvePatchAgainstInherit, stripRunFields, applyStyleToRange, applyCharacterStyleNameToRange, adjustStyleInRange, removeStyleFieldInRange, getStyleAtOffset, getBlockRangeForOffsets, getBlockIndexAtPlainOffset, type NumericInlineMetricField, type RunEntry, type RunMap } from "./run-map";
-import { adjustMetricValue, applyParagraphBlockOverlay, PendingStyleState } from "./core";
+import { adjustMetricValue, applyParagraphBlockOverlay, parseStyleShortcut, PendingStyleState } from "./core";
 import { footnotePrefixLength, enumerateFootnoteBlocks, enumerateTableFootnoteBlocks, type FootnoteBlockInfo } from "@/engine/footnote-layout";
 import { InsertController } from "./insert-controller";
 import { LayoutEditController } from "./layout-edit-controller";
@@ -34,7 +34,7 @@ import { mmToColumns, mmToColumnsCeil, snapMmToGrid } from "@/utils/static-grid-
 import type { FrameRole } from "@/types/layout";
 import { LayoutImageElement } from "@/components/layout/image.element";
 import { ImageEditController } from "./image-edit-controller";
-import { DEFAULT_SHORTCUT_METRIC_STEPS, INLINE_MARKER_SENTINEL, PARAGRAPH_STYLE_FIELDS, SHORTCUT_BOLD_WEIGHT, SHORTCUT_OUTLINE_THICKNESS, TEXT_INLINE_STYLE_FIELDS, type ShortcutMetricSteps } from "@/constants";
+import { DEFAULT_SHORTCUT_METRIC_STEPS, INLINE_MARKER_SENTINEL, PARAGRAPH_STYLE_FIELDS, TEXT_INLINE_STYLE_FIELDS, type ShortcutMetricSteps } from "@/constants";
 import { normalizeParagraphBlocks, resolveRunBaseTextStyle, shouldClearParagraphFieldOverride } from "@/engine/style-resolver";
 import { insertAtomicTokenIntoContent, resolveRunBaseStyleForOffset, resolveNextParagraphStyleName } from "./run-map";
 import { spliceNoteContent } from "./note-content-splice";
@@ -8135,42 +8135,22 @@ export class EditManager {
    * 문단 시스템이 없으므로 제외다.
    */
   _tryHandleNoteTextStyleShortcut(event: KeyboardEvent): boolean {
-    if (!event.ctrlKey && !event.metaKey) return false;
-    const key = event.key.toLowerCase();
-    const alt = event.altKey;
-    const shift = event.shiftKey;
-    if (!alt && !shift) {
-      if (key === "b") { event.preventDefault(); event.stopPropagation(); this._toggleNoteOrPendingStyle("fontWeight", SHORTCUT_BOLD_WEIGHT); return true; }
-      if (key === "i") { event.preventDefault(); event.stopPropagation(); this._toggleNoteOrPendingStyle("fontStyle", "italic"); return true; }
-      if (key === "u") { event.preventDefault(); event.stopPropagation(); this._toggleNoteOrPendingStyle("underline", true); return true; }
-      return false;
+    const cmd = parseStyleShortcut(event, this.shortcutSteps);
+    if (cmd === null) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    if (cmd.kind === "adjust") {
+      this._adjustNoteOrPendingMetric(cmd.field, cmd.delta);
+      return true;
     }
-    if (!alt) {
-      // Ctrl/⌘+Shift — 취소선/외곽선 토글 (body 동일 — Shift 조합 무관 발화)
-      if (key === "x") { event.preventDefault(); event.stopPropagation(); this._toggleNoteOrPendingStyle("breakline", true); return true; }
-      if (key === "o") { event.preventDefault(); event.stopPropagation(); this._toggleNoteOrPendingStyle("outline", SHORTCUT_OUTLINE_THICKNESS); return true; }
-      // Ctrl/⌘+Shift+. / , — 글자 크기 (body 동일 키 계약 — Shift 조합에서
-      // event.key는 >/<가 되므로 event.code로 매칭한다; key '.' 주입은 실제 키보드에서 무발화)
-      if (event.shiftKey) {
-        switch (event.code) {
-          case "Period": event.preventDefault(); event.stopPropagation(); this._adjustNoteOrPendingMetric("fontSize", this.shortcutSteps.fontSize); return true;
-          case "Comma": event.preventDefault(); event.stopPropagation(); this._adjustNoteOrPendingMetric("fontSize", -this.shortcutSteps.fontSize); return true;
-        }
-      }
-      return false;
-    }
-    if (!shift) {
-      switch (event.code) {
-        case "BracketLeft": event.preventDefault(); event.stopPropagation(); this._adjustNoteOrPendingMetric("widthRatio", this.shortcutSteps.widthRatio); return true;
-        case "BracketRight": event.preventDefault(); event.stopPropagation(); this._adjustNoteOrPendingMetric("widthRatio", -this.shortcutSteps.widthRatio); return true;
-      }
-      return false;
-    }
-    switch (event.code) {
-      case "BracketLeft": event.preventDefault(); event.stopPropagation(); this._adjustNoteOrPendingMetric("letterSpacing", this.shortcutSteps.letterSpacing); return true;
-      case "BracketRight": event.preventDefault(); event.stopPropagation(); this._adjustNoteOrPendingMetric("letterSpacing", -this.shortcutSteps.letterSpacing); return true;
-      case "Comma": event.preventDefault(); event.stopPropagation(); this._adjustNoteOrPendingMetric("spaceRatio", this.shortcutSteps.spaceRatio); return true;
-      case "Period": event.preventDefault(); event.stopPropagation(); this._adjustNoteOrPendingMetric("spaceRatio", -this.shortcutSteps.spaceRatio); return true;
+    switch (cmd.field) {
+      case "fontWeight":
+      case "fontStyle":
+      case "underline":
+      case "breakline":
+      case "outline":
+        this._toggleNoteOrPendingStyle(cmd.field, cmd.value);
+        return true;
     }
     return false;
   }
