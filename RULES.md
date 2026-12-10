@@ -178,7 +178,7 @@ containerLineCount = floor(editableHeight / lineHeight) + 1
 
 ### 2.6 커서 너비
 
-- `<x-layout-cursor>`는 고정 1px 너비. 깜빡이지 않음. 2px 이상은 인접 문자와 겹쳐 보임.
+- 편집 커서 폭은 `CURSOR_WIDTH_PX`(본문 2px) 단일 상수다 — 본문(`<x-layout-cursor>`)과 각주 캐럿이 같은 값을 쓴다. 깜빡이지 않음. 표면별로 다른 폭을 두지 않는다.
 
 ### 2.7 Zero-height span 주의사항
 
@@ -274,6 +274,14 @@ containerLineCount = floor(editableHeight / lineHeight) + 1
   (widthRatio scale 등)을 적용하지 않는다 — 배치 좌표는 레이아웃 네이티브(b238066 계약:
   placement 좌표에 장평 보정 금지). DOMRect 기반 계산이 필요하면 mapper의 2단 변환
   (원점 차감 mm → mm×ppm) 계약을 따른다.
+- **각주 밴드 라우팅은 포함 판정 단일 소유 (A-4)**: 각주 밴드 클릭의 표면 결정은
+  엔진 포함 판정(`getFootnoteBandInclusion` — 라우팅 전용)이 소유한다. textFrame
+  요소의 shadowRoot 캡처 라우팅이 밴드면 note 표면(편집: 진입 / 비편집: `footnote-click`),
+  밖이면 본문 표면으로 나눈다. 최근접 판정(`getFootnoteBlockHitFromAreas`)은 커서
+  배치에만 쓰고 라우팅에 쓰지 않는다(밴드 밖 본문 클릭의 오분류 방지 — B6). LSC의
+  캡처 소비는 밴드로 판정되면 건너뛴다(표 각주 스트림 `data-table-footnote-area`
+  예외와 동일 선례). canvas 모드에서 각주용 DOM을 만들지 않는다 — 판정은 전부
+  엔진 기하다.
 
 ### 2.11 활성화/게이트 조건 변경 — 하위 분기는 활성화가 아니라 커밋 조건에 결합 (B-31)
 
@@ -289,6 +297,27 @@ containerLineCount = floor(editableHeight / lineHeight) + 1
 - **단일 소스는 `cloneFrameDataWithNewIds`(`src/utils/clone-layout-data.ts`)** — Alt+드래그 복제(`LayoutEditController._cloneFrameForAltDrag`)를 포함한 모든 프레임 복제 경로는 이 함수를 통과해야 한다. 자식 유니온(배열/단일 leaf)과 테이블 행·셀 재귀를 소유하며, 자식 타입 추가는 소진 검사(`never`)로 빌드 단계에서 차단된다.
 - **보존 계약**: id 외 필드(내용·기하·스타일·`contentUid`/`groupMember` 콘텐츠 메타데이터)는 그대로 복사한다. 복제본은 story에 자동 소속되지 않는다(스레드 소속은 `stories[].textFrameIds`가 소유). 원본 데이터는 변이하지 않는다.
 - 검증: `scripts/verify-alt-drag-clone.mjs` (35항목 — 데이터 계층 전 자손 재발급/구조 보존/원본 불변 + 실제 Alt+드래그 `document.data` id 유일 + data 라운드트립 + 테이블 + 다중 선택). 검출력: 루트 id만 교체하던 구 구현에서 8항목 FAIL.
+
+### 2.13 공유 편집 메커니즘 — 동시 수정 규율 (S-MECH)
+
+> 본문(일반 텍스트 프레임)과 각주 본문은 **같은 편집 메커니즘**(같은 진실의 위치·같은 입력 코어·같은 동기화)을 쓴다. 코어를 추출해 쓰면 버그도 함께 전달되므로, 어느 한쪽이 수정되었을 때 **함께 수정·검증**되어야 한다. (설계: `docs/NOTE_EDITING_SHARED_MECHANISM_IMPLEMENTATION_PLAN.md` §11)
+
+1. **공유 메커니즘 목록을 단일 소스로 유지한다.** 소비자(본문·각주)가 둘 이상인 메커니즘: 커서·선택 모델, 키보드 내비게이션, IME 조합, 클립보드, pending style, 서식 단축키, 문단 속성·명명 문단 스타일 명령, 커서·선택 표시, 히트→오프셋 판정, 논리 텍스트↔호스트 매핑(재호스트), 확정 타이밍, 인라인 콘텐츠 연산(`inlineToPlain`·`replaceTextInRange`·`spliceNoteContent`), 각주 글리프 기하(`buildFootnoteGlyphAreas`).
+2. **한쪽에서 찾은 결함은 공유 지점에서 고친다.** 원인이 공유 메커니즘에 있으면 코어(또는 공유 함수·상수)에서 고치고, 한쪽 어댑터·호스트에서 우회 분기를 추가하지 않는다.
+3. **고친 쪽과 짝이 되는 쪽을 같은 변경에서 확인한다.** 공유 메커니즘 수정은 양쪽 표면의 동일 시나리오를 실행하는 파리티 코퍼스(`src/edit/core/surface-parity.test.ts` — Phase B)를 갱신·통과시켜야 한다.
+4. **새 동작은 두 표면에 함께 추가한다.** 한쪽만 가능한 동작은 표면 고유 기능으로 분류하고 사유를 스펙에 적는다.
+5. **코드·어댑터·스펙을 같은 변경에서 맞춘다.** 동작·상수·계약 변경은 (a) 코어 (b) 양쪽 어댑터 (c) 스펙의 계약표를 한 변경에서 함께 갱신한다.
+6. **표면별 상수를 만들지 않는다.** 커서 폭(`CURSOR_WIDTH_PX`)·디바운스 시간·z-index·허용 오차는 공유 상수 하나만 쓴다.
+7. **엔진 소비자를 함께 검증한다.** `buildFootnoteGlyphAreas`·`footnote-layout.ts`·`paragraph-print.ts`처럼 화면과 pdf-gen이 같이 쓰는 엔진 함수를 수정하면 인쇄 동일성(§9.7 — 화면=인쇄=전체 재조판)을 같은 변경에서 통과시킨다.
+
+### 2.14 각주 본문 기록 — 엔진 단일 경로 (A-1)
+
+- **진실의 위치**: 각주 본문은 `DocumentEngine._data.footnotes`가 단일 소스다. `extractData`가 `_data`를 그대로 내보내므로 저장·undo 스냅샷·pdf-gen 입력이 같은 값을 본다.
+- **기록 경로**: 본문 변경은 `DocumentEngine.updateFootnoteBody(footnoteId, content, paragraphs?)`가 유일 경로다. 편집·다이얼로그·서식 적용이 모두 이 API를 쓴다(`EditManager.updateFootnoteContent`가 단일 집결점). 문서 전체 재주입(`host.data =`)은 하지 않는다.
+- **소유 체인 재배치**: 참조 토큰이 속한 스토리 체인(또는 표 스토리 조각)만 재배치한다(`_layoutThreads({forceThreadKeys})`·`_rerunTableStoryFootnotes` 재사용 — 새 배치 경로 금지). 무관 스토리·페이지의 배치는 호출되지 않는다.
+- **국소 재배치 ≡ 전체 재배치**: 각주 편집 후 `buildFootnoteGlyphAreas` 기하는 같은 데이터를 새 엔진에 전체 조판한 결과와 같아야 한다(§9.7). 어긋나면 `updateFootnoteBody`의 재배치 범위 산정이 틀린 것이다(화면만 고치지 않는다).
+- **엔진 밖 각주 본문 사본 금지**: 매니저·컨트롤러·호스트에 각주 본문의 드래프트(사본)를 두지 않는다. 읽기는 `DocumentEngine.readFootnote(footnoteId)`로 한다.
+- 검증: `src/engine/update-footnote-body.test.ts`(기록·체인 한정·이월·고아·국소≡전체·문단 omit-when-unchanged) + `src/engine/table-story-footnote.test.ts`(NF-update) + `scripts/verify-note-entry-browser.mjs`(CDP 신뢰 이벤트 진입·오분류 방지·타이핑 최신).
 
 ---
 
