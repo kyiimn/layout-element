@@ -203,8 +203,9 @@ export class NoteTextController implements EditableTextSurface {
     if (coverage === null) return null;
     const ppm = resolveTextFramePpm(coverage.frameElement);
     const frameRect = coverage.frameElement.getBoundingClientRect();
-    const mmX = (point.x - frameRect.left) / ppm;
-    const mmY = (point.y - frameRect.top) / ppm;
+    const scale = this._manager.scale || 1;
+    const mmX = (point.x - frameRect.left) / (scale * ppm);
+    const mmY = (point.y - frameRect.top) / (scale * ppm);
     const hit = coverage.channel === "stream"
       ? (coverage.tableEngine === undefined
           ? undefined
