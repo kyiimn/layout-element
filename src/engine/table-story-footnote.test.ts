@@ -270,6 +270,34 @@ describe('TableStory footnote frame stream (InDesign-native — plan rev2)', () 
     expect(withNote.tableStoryResults[0]?.fragments[0]?.carryOverUnplaced).toBeUndefined();
   });
 
+  it('NF-update — updateFootnoteBody records into the registry and re-runs only the owning stream (A-6)', async () => {
+    const tableWithRef: TableData = {
+      type: 'table',
+      id: 'tbl',
+      colWidths: [50, 50],
+      children: [
+        makeRow('r0', ['셀 본문 한 줄 ', { content: '1', footnoteId: 'fn-1' }, '\n둘째 줄'], 3, {
+          heightMode: 'at-least',
+        }),
+      ],
+    };
+
+    const engine = await buildDoc(
+      buildBaseDoc(['box-1'], [60], tableWithRef, {
+        footnotes: [{ id: 'fn-1', content: ['각주 본문 한 줄'] }],
+        footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS },
+      }),
+    );
+
+    expect(engine.updateFootnoteBody('fn-1', ['수정된 각주 본문'])).toBe(true);
+    expect(engine.extractData.footnotes?.[0]?.content).toEqual(['수정된 각주 본문']);
+
+    const stream = footnoteStreamOf(engine, 'box-1');
+    expect(stream.result.blocks.length).toBe(1);
+    expect(stream.result.blocks[0]?.footnoteId).toBe('fn-1');
+    expect(lineText(stream.result.blocks[0]?.lines[0] ?? { parts: [] })).toContain('수정된');
+  });
+
   it('NF2 — stream occupancy shrinks the frame budget and pushes body rows to the next fragment', async () => {
     const tableWith: TableData = {
       type: 'table',

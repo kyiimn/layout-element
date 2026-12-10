@@ -1319,6 +1319,44 @@ export const getFootnoteBlockHitFromPoint = (
 ): FootnoteBlockHit | undefined =>
   getFootnoteBlockHitFromAreas(buildFootnoteGlyphAreas(engine), mmX, mmY);
 
+/**
+ * 밴드 포함 판정 (라우팅 전용) — 프레임 로컬 (mmX, mmY)이 각주 밴드 사각
+ * (컬럼 x 범위 × 블록 y 범위) 안에 드는지를 판정한다.
+ *
+ * 최근접 판정(`getFootnoteBlockHitFromAreas`)과 **분리**된 계약이다 (계획 A-4/B6):
+ * 히트 라우팅은 포함 판정으로 표면을 결정하고, 포함된 블록의 오프셋 해석만
+ * 기존 최근접 구현을 재사용한다 — 밴드 밖 본문 클릭이 최근접 각주로 오분류되는
+ * 결함(B6)을 원천 봉쇄한다. 표시·입력·인쇄가 소비하는 좌표는 모두 엔진 기하
+ * (`buildFootnoteGlyphAreas`) 단일 소스다.
+ */
+export type FootnoteBandRoute = {
+  footnoteId: string;
+  blockTopMm: number;
+  blockBottomMm: number;
+};
+
+export const getFootnoteBandInclusion = (
+  engine: TextFrameEngine,
+  mmX: number,
+  mmY: number,
+): FootnoteBandRoute | undefined => {
+  const areas = buildFootnoteGlyphAreas(engine);
+  for (const area of areas) {
+    if (mmX < area.colLeftMm || mmX > area.colLeftMm + area.colWidthMm) continue;
+    for (const blk of area.blocks) {
+      if (blk.glyphs.length === 0) continue;
+      if (mmY >= blk.yMm && mmY <= blk.yMm + blk.heightMm) {
+        return {
+          footnoteId: blk.footnoteId,
+          blockTopMm: blk.yMm,
+          blockBottomMm: blk.yMm + blk.heightMm,
+        };
+      }
+    }
+  }
+  return undefined;
+};
+
 /** 조각 프레임 하단 스트림의 클릭 히트 — 본문 히트와 동일 계약(조각 체인 로컬 오프셋). */
 export const getTableFootnoteBlockHitFromPoint = (
   engine: { tableFootnoteArea?: TableFootnoteAreaData },

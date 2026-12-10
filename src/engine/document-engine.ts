@@ -18,7 +18,7 @@ import { DocumentData, LockupData, PageData, FrameData, TableData, PageVariableC
 import { normalizeDocumentData } from "./document-normalize";
 import { computeDocumentNoteNumbers } from "./note-numbering";
 import { applyEndnoteStoryTextToRegistry } from "./endnote-sync";
-import { ParagraphStyle, TextStyle } from "@/types";
+import { ParagraphBlockStyle, ParagraphStyle, TextStyle } from "@/types";
 import type { AbsRect, FontLoaderEngine, ColorRegistryEngine } from "./types";
 import { GridCalculatorEngine } from "./grid-calculator-engine";
 import type { StoryData } from "@/types";
@@ -591,6 +591,178 @@ export class DocumentEngine {
     this._eachFragmentCellTextEngine((_meta, _cellFrameId, eng) => {
       this._footnoteContextEngines.add(eng);
     });
+  }
+
+  /**
+   * 각주 본문을 엔진 데이터(`_data.footnotes`)에 직접 기록하고 소유 체인만 재배치한다
+   * (NOTE_EDITING_SHARED_MECHANISM_IMPLEMENTATION_PLAN.md A-1 — 각주 본문 기록의 유일한 엔진 경로).
+   *
+   * - **진실의 위치**: `_data.footnotes` 교체는 불변 교체다. `extractData`가 `_data`를
+   *   그대로 내보내므로 저장 데이터·undo 스냅샷·pdf-gen 입력이 즉시 같은 값을 본다.
+   *   (문서 전체 재주입 `host.data =` 없음 — 일반 텍스트 편집과 같은 비용 구조다.)
+   * - **재무장**: 각주 컨텍스트는 `footnotesById` 맵을 공유 참조로 쓰고 등가성 비교는
+   *   노트를 객체 참조로 비교한다 — 바뀐 노트만 새 객체로 넣은 **새 맵**을 만들고 소유
+   *   체인의 엔진에 `setFootnoteContext(새 컨텍스트)`로 다시 무장한다.
+   * - **소유 체인**: 참조 토큰(`footnoteId`)이 속한 스토리의 `textFrameIds` 순서(이월
+   *   순서), 표 채널은 해당 표 스토리 경로. 참조가 없는 노트(고아)는 기록만 하고 배치는
+   *   생략한다.
+   * - **재배치**: 기존 `_layoutThreads({ forceThreadKeys })`·`_rerunTableStoryFootnotes`를
+   *   재사용한다. 새 배치 경로를 만들지 않는다. `layoutTableStories`는 조각 맵을 전면
+   *   초기화하므로(`fragmentCellMap`/`fragmentFrameMap` clear) 표 채널은 전체 표 스토리
+   *   패스로 재실행한다.
+   * - **무장 대상 변화 없음**: 노트 추가·삭제·변환·옵션 변경은 `_resolveFootnotes` 경로가
+   *   유일 소유자다. 이 API는 무장 집합(`_footnoteContextEngines`)을 바꾸지 않는다.
+   * - **번호 재계산 없음**: 본문 변경은 번호를 바꾸지 않는다 — 컨텍스트 구성에 필요한
+   *   `noteNumbers`는 소유 체인이 있을 때만 `computeDocumentNoteNumbers`로 재산출한다
+   *   (같은 입력이므로 기존 값과 동일하다).
+   * - **동기 완결**: `setFootnoteContext`는 무장 엔진을 dirty로 세우고, 아래 재배치
+   *   경로(`layoutText` 등)가 그 즉시 커밋한다. 이 API가 반환하면 `extractData`·
+   *   `printPostData` 읽기 계약(`DirtyPendingError`)이 유효하다.
+   * - **DOM-free**: `src/engine/` 전용 — `scripts/verify-engine-node.mjs` 통과 유지.
+   *
+   * @param footnoteId - 본문을 바꿀 각주 id
+   * @param content - 새 본문 (문자열 또는 인라인 run 배열)
+   * @param paragraphs - 새 문단 블록 스타일. 전달되고 기존 참조와 같으면 생략
+   *   (`updateFootnoteContent`의 omit-when-unchanged 계약과 동일)
+   * @returns 기록 성공 여부. 노트가 없으면 false.
+   */
+  public updateFootnoteBody(
+    footnoteId: string,
+    content: NoteItemData["content"],
+    paragraphs?: ParagraphBlockStyle[],
+  ): boolean {
+    const fns = this._data.footnotes;
+    if (!fns || fns.length === 0) return false;
+    const target = fns.find((f) => f.id === footnoteId);
+    if (!target) return false;
+    const paragraphsChanged = paragraphs !== undefined && target.paragraphs !== paragraphs;
+
+    // 1. 기록 — 불변 교체 (`extractData`가 `_data`를 그대로 내보내므로 즉시 최신).
+    this._data = {
+      ...this._data,
+      footnotes: fns.map((f) =>
+        f.id === footnoteId
+          ? { ...f, content, ...(paragraphsChanged && { paragraphs }) }
+          : f,
+      ),
+    };
+
+    if (this._pageEngines.length === 0) return true;
+
+    // 2. 소유 체인 산정 — 참조 토큰(`footnoteId`)이 속한 채널만 찾는다.
+    const hasBodyToken = (contentCandidate: unknown): boolean =>
+      Array.isArray(contentCandidate) &&
+      contentCandidate.some(
+        (item) => typeof item !== "string" && item.footnoteId === footnoteId,
+      );
+
+    const storyByFrameId = new Map<string, StoryData>();
+    const affectedThreadKeys = new Set<string>();
+    for (const s of this._data.stories ?? []) {
+      if (s.role === "toc" || s.role === "index" || s.role === "endnote") continue;
+      for (const fid of s.textFrameIds ?? []) storyByFrameId.set(fid, s);
+      if (hasBodyToken(s.content)) affectedThreadKeys.add(StoryEngine.threadKeyOf(s));
+    }
+
+    // 스토리 소속이 아닌 토큰 엔진 — 독립 프레임 밴드·표 셀 밴드. 체인 엔진은
+    // 위 스토리 경로가 carryFrom 패리티로 무장하므로 건너뛴다.
+    const bodyEngines: TextFrameEngine[] = [];
+    this._visitTextFrameEngines((eng) => {
+      if (eng.id === undefined || eng.id === "") return;
+      if (storyByFrameId.has(eng.id)) return;
+      if (hasBodyToken(eng.rawTextContent)) bodyEngines.push(eng);
+    });
+
+    // 표 스트림 채널 — 조각 셀에 이 노트의 토큰이 있는 표 스토리가 있으면
+    // 스트림 드라이버를 재실행한다(조각 맵 전면 초기화 계약상 전체 패스).
+    let tableChannelNeeded = false;
+    for (const ts of this._data.tableStories ?? []) {
+      if (tableChannelNeeded) break;
+      for (const fid of ts.frameIds) {
+        const found = this.findEngineById(fid);
+        const fe = found instanceof FrameEngine ? found : undefined;
+        const tableEngine = fe?.childEngines.find(
+          (e): e is TableEngine => e instanceof TableEngine,
+        );
+        if (tableEngine === undefined) continue;
+        for (const row of tableEngine.rowEngines) {
+          if (tableChannelNeeded) break;
+          for (const cell of row.cellEngines) {
+            const cellFrame = cell.frameEngine;
+            if (cellFrame == null) continue;
+            const cellText = cellFrame.contentElement;
+            if (
+              cellText instanceof TextFrameEngine &&
+              hasBodyToken(cellText.rawTextContent)
+            ) {
+              tableChannelNeeded = true;
+              break;
+            }
+          }
+        }
+        if (tableChannelNeeded) break;
+      }
+    }
+    if (
+      affectedThreadKeys.size === 0 &&
+      bodyEngines.length === 0 &&
+      !tableChannelNeeded
+    ) {
+      // 고아 노트 — 참조 토큰이 없다. 기록만 하고 배치를 생략한다.
+      return true;
+    }
+
+    // 3. 재무장 — 소유 체인 밴드가 새 본문을 읽도록 엔진 컨텍스트를 교체한다.
+    const nextFootnotesById = new Map<string, NoteItemData>();
+    for (const fn of this._data.footnotes ?? []) nextFootnotesById.set(fn.id, fn);
+    const numbers = computeDocumentNoteNumbers(this._data, this);
+    const options = this._data.footnoteOptions ?? DEFAULT_FOOTNOTE_OPTIONS;
+    const endnoteOptions = this._data.endnoteOptions ?? DEFAULT_ENDNOTE_OPTIONS;
+    const makeBodyContext = (carryFrom?: TextFrameEngine): TextFrameFootnoteContext => ({
+      footnotesById: nextFootnotesById,
+      noteNumbers: numbers.footnotes,
+      endnoteNumbers: numbers.endnotes,
+      options,
+      endnoteOptions,
+      ...(carryFrom !== undefined && { carryFrom }),
+    });
+
+    for (const s of this._data.stories ?? []) {
+      if (s.role === "toc" || s.role === "index" || s.role === "endnote") continue;
+      if (!affectedThreadKeys.has(StoryEngine.threadKeyOf(s))) continue;
+      const engines: TextFrameEngine[] = [];
+      for (const fid of s.textFrameIds ?? []) {
+        const found = this.findEngineById(fid);
+        if (found instanceof TextFrameEngine) engines.push(found);
+      }
+      for (let i = 0; i < engines.length; i++) {
+        engines[i]!.setFootnoteContext(
+          makeBodyContext(i > 0 ? engines[i - 1] : undefined),
+        );
+      }
+    }
+    for (const eng of bodyEngines) eng.setFootnoteContext(makeBodyContext());
+
+    // 4. 재배치 — 소유 체인·밴드 엔진만. 순서는 `_resolveFootnotes`의 재배치 순서를
+    //   그대로 따른다(체인 → 밴드 엔진 → 표 스트림).
+    if (affectedThreadKeys.size > 0) {
+      this._layoutThreads({ forceThreadKeys: affectedThreadKeys });
+    }
+    for (const eng of bodyEngines) eng.layoutText();
+    if (tableChannelNeeded) {
+      this._rerunTableStoryFootnotes(nextFootnotesById, numbers, options, endnoteOptions);
+    }
+    return true;
+  }
+
+  /**
+   * 각주 레지스트리에서 노트 본문을 직독한다 (엔진 `_data` 단일 소스 — 불변 스냅샷,
+   * `updateFootnoteBody`가 기록한 값). `extractData`가 `_data`를 그대로 내보내므로
+   * 저장 데이터와 동일한 값을 본다. dirty 게이트·페이지 순회가 없다 — 편집 중이어도
+   * 항상 유효하다(매니저 `readFootnote`의 엔진 경로).
+   */
+  public readFootnote(footnoteId: string): NoteItemData | undefined {
+    return this._data.footnotes?.find((f) => f.id === footnoteId);
   }
 
   /**
