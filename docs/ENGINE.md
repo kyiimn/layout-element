@@ -2682,3 +2682,45 @@ bleed는 **레이아웃 좌표를 바꾸지 않는다.** 페이지 루트는 tri
   동일 게이트 — 편집 모드 밖 클릭은 `footnote-click`(다이얼로그 경로, hit 상세 포함)
   폴백을 발행한다.
   (d) `_columnBodyHeightMm` stash/restore는 측정 계약으로 유지된다.
+
+- **노트 번호 매김 소스 정합(2026-12-10, 결함 수정)**: `computeDocumentNoteNumbers`
+  (note-numbering.ts)의 occurrence 수집은 2-패스다. pass-1은 기존 `doc.pages`
+  데이터 걷기(전체-children 입력에서 전량 방문 — 출력 기존과 동일), pass-2는
+  `DocumentEngine.collectNoteScanSupplement` 엔진 보강(요소 경로 스냅숏처럼 중첩
+  frame children이 배제된 입력에서 pass-1이 발견하지 못한 스토리·standalone
+  프레임을 공급 — 결함: 통과된 번호 맵이 비어 영역 마커가 전부 "1" 폴백).
+  두 패스는 `visitedStories`·`visitedFrameIds`로 중복 방문이 차단되고, pass-2의
+  스토리 방문 순서는 프레임 `readingKey`(프레임 배열 레벨마다
+  `[top, left, 원본 children 인덱스]`, 표 레벨 `[rowIdx, cellIdx]` —
+  `collectTextFramesInReadingOrder`의 정렬 키와 동일 값 공간, 사전식 비교 ==
+  데이터 걷기 DFS 순서)의 프레임 최솟값 순서다. 이 공용 순회는
+  `scanStandaloneEngines`의 arm 스캔과 동일 범위이며 단일
+  `_visitTextFrameEngines` 헬퍼를 공유한다.
+- **커밋 시점 참조 뷰 재무장(2026-12-10, 결함 수정)**: 무장된 참조 뷰는 이전
+  resolve의 번호 맵을 소유한다 — 재번호 커밋(삭제·삽입·재정렬) 직후 요소
+  리콘사일(`LayoutTextFrameElement._layoutStructure`의 `existing.textContent`
+  트랜스플랜트 + `textContent` 세터의 `_applyFootnoteReferenceView`)가 커밋
+  컨텐츠에 **낡은 맵 뷰를 다시 적용**해 방금 커밋한 번호를 되돌린다(기존 결함
+  A의 빈 맵이 우연히 이 pollution을 마스킹했다). `_commitDocumentMutation`은
+  `host.data` 주입 전에 `DocumentEngine.syncNoteReferenceViews(`next`)`로 맵을
+  커밋 문서 기준으로 교체한다(각주/미주 인프라가 없는 문서 no-op, 맵 동등 시
+  `setFootnoteContext` 동등성 게이트가 재무장 생략).
+- **미주 미러 본문 귀속(2026-12-10, 결함 수정)**:
+  `mapEndnoteBlocksFromStory`의 블록 귀속은 **노트 본문(identity) 예약이 우선**
+  이다 — 헤드 후보로 절단된 본문이 레지스트리 `NoteItemData.content`와 정확히
+  일치하면(빈 본문 후보는 identity 신호가 아니므로 제외) 그 블록은 호수 밀림과
+  무관하게 그 노트에 귀속되고, 커서 순회는 타 노트 예약 블록을 claim 금지하며
+  흡수도 예약 블록에서 정지한다. 반환값은 이원화된다 — `null` = 대응 블록
+  없음(**레지스트리 보존** — 신규 노트의 방금 삽입된 본문을 소각하지 않는다),
+  `[]` = 빈 본문 블록(사용자의 본문 삭제, 소거 존중). `syncEndnoteStories`는
+  먼저 레지스트리 기준 재빌드를 비교하고(동일 → 미러 skip, 참조 유지), 상이한
+  경우(사용자 타이핑 divergence)에만 미러를 수행한다. `patchEndnoteStoryBody`의
+  대상 외 `null` 매핑 노트는 레지스트리 본문을 폴백으로 사용한다.
+  스레드 writeback(`applyEndnoteStoryTextToRegistry(this._data, thread, this)`)
+  은 엔진을 전달받아 요소 경로에서도 미러가 동작한다(기존: 번호 맵 공백으로
+  항상 skip).
+- **진단**: 토큰이 구동하는 각주 측정·prefix 경로에서 번호 맵 미스는 `?? "1"/빈
+  본문` 우아한 강등을 유지하되 `footnote-layout.ts`의
+  `warnUnresolvedNoteNumber`(id+site warn-once, `[note-numbering]` 태그)가
+  경고한다. 미참조 노트(레지스트리에 있고 본문 참조가 없는 항목)의 prefix 폴백은
+  정상 상태이므로 경고하지 않는다.

@@ -185,4 +185,48 @@ describe("note-numbering", () => {
     expect(substituted === stale).toBe(false);
     expect(substituted[1]).toEqual({ content: "1", footnoteId: "fn-1" });
   });
+
+  it("multi-story interleaved reading order is pinned (pass-1 무변경 보증)", () => {
+    const token = (id: string): NoteTokenRun => ({ content: "x", footnoteId: id });
+    const doc: DocumentData = {
+      width: 100,
+      height: 100,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: {},
+      textStyle: {},
+      footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS, restartEvery: "none" },
+      footnotes: [
+        { id: "fn-A1", content: "A1" },
+        { id: "fn-B1", content: "B1" },
+        { id: "fn-B2", content: "B2" },
+      ],
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 100,
+          height: 100,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: {},
+          textStyle: {},
+          children: [
+            frameWithTokens("fA", []),
+            frameWithTokens("fB", []),
+          ],
+        },
+      ],
+      stories: [
+        { id: "s2", textFrameIds: ["tf-fB"], content: ["B ", token("fn-B1"), " and ", token("fn-B2")] },
+        { id: "s1", textFrameIds: ["tf-fA"], content: ["A ", token("fn-A1")] },
+      ],
+    } satisfies DocumentData as DocumentData;
+    const engine = createAndLayoutDocEngine(doc);
+    const res = computeDocumentNoteNumbers(doc, engine);
+    expect(res.footnotes.get("fn-A1")?.formattedNumber).toBe("1");
+    expect(res.footnotes.get("fn-B1")?.formattedNumber).toBe("1");
+    expect(res.footnotes.get("fn-B2")?.formattedNumber).toBe("2");
+    expect(res.orderedFootnoteIds).toEqual(["fn-A1", "fn-B1", "fn-B2"]);
+  });
 });

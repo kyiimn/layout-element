@@ -6671,6 +6671,7 @@ export class EditManager {
     if (!doc) return false;
     const next = mutator(doc);
     if (!next || next === doc) return false;
+    host.engine?.syncNoteReferenceViews(next);
     host.data = normalizeDocumentData(next);
     const listeners = this._listeners.get('documentMutation');
     if (listeners) {
@@ -7705,6 +7706,15 @@ export class EditManager {
     const doc = this._readFullDocument(host);
     if (doc === null) return undefined;
     return (doc.footnotes ?? []).find((f) => f.id === footnoteId);
+  }
+
+  /** 미주 레지스트리에서 노트를 읽어 반환한다 (불변 스냅샷 — `readFootnote` 대칭). */
+  readEndnote(endnoteId: string): NoteItemData | undefined {
+    const host = this._resolveLockupCommitHost();
+    if (host === null) return undefined;
+    const doc = this._readFullDocument(host);
+    if (doc === null) return undefined;
+    return (doc.endnotes ?? []).find((e) => e.id === endnoteId);
   }
 
   /**

@@ -16,6 +16,11 @@ export type CollectedFrameTextFrame = {
   textFrame: TextFrameData;
 };
 
+/** content가 각주/미주 참조 토큰 런을 포함하는지 — 데이터 걷기와 엔진 내용 스캔이 공유한다. */
+export const hasNoteTokens = (content: unknown): boolean =>
+  Array.isArray(content) &&
+  content.some((item) => typeof item !== "string" && (item.footnoteId !== undefined || item.endnoteId !== undefined));
+
 /**
  * 인라인 콘텐츠를 `\n` 기준으로 문단 블록별 아이템 배열로 분할한다.
  */

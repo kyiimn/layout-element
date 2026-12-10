@@ -2,6 +2,7 @@ import {
   measureFootnoteWithEngine,
   solveColumnWithFootnotes,
   solveSpanningFootnotes,
+  warnUnresolvedNoteNumber,
   type BodyLineMetrics,
   type FootnoteAreaResult,
   type FootnoteCarryOver,
@@ -4972,8 +4973,12 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     fromLineIdx?: number,
     absTopMmOverride?: number,
   ): MeasuredFootnote {
-    const note = ctx.footnotesById.get(footnoteId) ?? { id: footnoteId, content: "" };
-    const numText = ctx.noteNumbers.get(footnoteId)?.noteText ?? "1";
+    const registeredNote = ctx.footnotesById.get(footnoteId);
+    const note = registeredNote ?? { id: footnoteId, content: "" };
+    const numberInfo = ctx.noteNumbers.get(footnoteId);
+    const numText = numberInfo?.noteText ?? "1";
+    if (registeredNote === undefined) warnUnresolvedNoteNumber(footnoteId, "measure-note");
+    if (numberInfo === undefined) warnUnresolvedNoteNumber(footnoteId, "measure-number");
     const { textStyle: fnInheritText, paragraphStyle: fnInheritPara } = this.resolveFootnoteEffectiveStyles();
     const baseParams = {
       note,
@@ -5033,8 +5038,10 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const ctx = this._footnoteContext;
     if (ctx === undefined) return undefined;
     if (ctx.footnotesById.size === 0) return undefined;
+    const numberInfo = ctx.noteNumbers.get(footnoteId);
+    if (numberInfo === undefined) warnUnresolvedNoteNumber(footnoteId, "prefix");
     return {
-      noteNumberText: ctx.noteNumbers.get(footnoteId)?.noteText ?? "1",
+      noteNumberText: numberInfo?.noteText ?? "1",
       separator: ctx.options.separator,
     };
   }

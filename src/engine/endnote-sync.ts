@@ -22,6 +22,7 @@ import {
 } from "../types";
 import { extractPlainParagraphText, splitInlineContentIntoBlocks } from "./document-walker";
 import { computeDocumentNoteNumbers, type DocumentNoteNumbers } from "./note-numbering";
+import type { DocumentEngine } from "./document-engine";
 
 /** 미주 스토리 id 접두 — scope 'document': `story-endnotes`, 'story': `story-endnotes-{sId}`. */
 export const ENDNOTE_STORY_ID_PREFIX = "story-endnotes";
@@ -105,14 +106,17 @@ const findSeparatorInBlock = (
  * `buildEndnoteStoryFromMapped`의 역함수.
  *
  * - 제목 블록: `options.title`이 있고 (평문 일치 또는 `titleStyleName` 일치) 건너뛴다.
- * - 새 항목 블록: `noteText + separator` 접두로 시작하면 소비한다. 스토리 접두가
- *   낡은 호수이면 **첫 separator까지 잘라** 흡수한다 — 역매핑은 접두 내용이 아닌
- *   separator 위치로 결정된다.
+ * - 블록 귀속은 **노트 본문(identity) 예약이 우선**이다 — 절단된 헤드 본문이
+ *   레지스트리 `NoteItemData.content`와 정확히 일치하면 그 블록은 호수 밀림과
+ *   무관하게 그 노트에 귀속된다(좌커 소진 시 `cursor`에 따름). 나머지 헤드는
+ *   `ids` 순서의 커서 순 회기로 귀속한다.
+ * - 반환값은 이원화된다: `null` = 대응 블록 없음(레지스트리 보존 — 신규 노트의
+ *   방금 삽입된 본문을 소각하지 않는다), `InlineItems[]` = 대응 블록의 본문(빈
+ *   본문 블록은 `[]` — 사용자의 본문 삭제, 소거 존중).
  * - 연속 블록: 레지스트리 본문의 `\n` 개수는 확정 연속 블록이다. 나머지 블록은
  *   *다음 항목의 접두 형태가 아니고* separator를 포함하지 않으면 추가 연속으로
- *   흡수한다(재매김 사이 타이핑된 새 문단). separator를 포함하는 미형 블록은 다음
- *   항목으로 넘긴다.
- * - 항목에 대응 블록이 없으면 빈 본문으로 매핑한다(레지스트리는 유지).
+ *   흡수한다(재매김 사이 타이핑된 새 문단). separator를 포함하는 미형 블록과
+ *   **타 노트가 예약한 블록**은 다음 항목으로 넘긴다.
  *
  * 제한: 미주 본문에 separator와 동일한 문자열이 중간에 들어온 블록은 다음 항목의
  * 접두와 구별할 수 없다(평문 평면 모델 한계). InDesign도 본문 텍스트로 항목 경계를
@@ -123,8 +127,9 @@ const mapEndnoteBlocksFromStory = (
   ids: readonly string[],
   noteNumbers: NoteNumbers,
   options: EndnoteOptions,
-): Map<string, InlineItems> => {
-  const mapped = new Map<string, InlineItems>();
+  endnoteById: ReadonlyMap<string, NoteItemData>,
+): Map<string, InlineItems | null> => {
+  const mapped = new Map<string, InlineItems | null>();
   const blocks = splitInlineContentIntoBlocks(story.content);
   let cursor = 0;
 
@@ -137,16 +142,61 @@ const mapEndnoteBlocksFromStory = (
     }
   }
 
+  const headCandidateOf = (block: InlineItems): InlineItems | undefined => {
+    const blockPlain = plainOfItems(block);
+    for (const id of ids) {
+      const freshPrefix = `${noteNumbers.get(id)?.noteText ?? ""}${options.separator}`;
+      if (freshPrefix.length > 0 && blockPlain.startsWith(freshPrefix)) {
+        return stripPlainPrefix(block, freshPrefix.length);
+      }
+    }
+    const sep = findSeparatorInBlock(block, options.separator);
+    if (sep !== null && sep.beforeLength > 0) {
+      return stripPlainPrefix(block, sep.prefixLen);
+    }
+    return undefined;
+  };
+
+  // identity 예약 — 절단 본문이 레지스트리 본문과 정확히 일치하는 헤드 블록을
+  // 그 노트에 귀속시킨다(호수 밀림에도 본문이 노트를 따라간다).
+  const reservedBlockById = new Map<string, { blockIdx: number; body: InlineItems }>();
+  const reservedIdByBlock = new Map<number, string>();
+  for (let bi = cursor; bi < blocks.length; bi++) {
+    const candidate = headCandidateOf(blocks[bi]!);
+    if (candidate === undefined) continue;
+    if (plainOfItems(candidate).length === 0) continue;
+    for (const id of ids) {
+      if (reservedBlockById.has(id)) continue;
+      const current = endnoteById.get(id)?.content;
+      if (current === undefined) continue;
+      const normalized: InlineItems = Array.isArray(current)
+        ? current
+        : current.length > 0
+          ? [current]
+          : [];
+      if (JSON.stringify(normalized) === JSON.stringify(candidate)) {
+        reservedBlockById.set(id, { blockIdx: bi, body: candidate });
+        reservedIdByBlock.set(bi, id);
+        break;
+      }
+    }
+  }
+
   for (let i = 0; i < ids.length; i++) {
     const id = ids[i]!;
-    const noteText = noteNumbers.get(id)?.noteText ?? "";
-    const freshPrefix = `${noteText}${options.separator}`;
+    const freshPrefix = `${noteNumbers.get(id)?.noteText ?? ""}${options.separator}`;
+    const reserved = reservedBlockById.get(id);
     let assigned: InlineItems | undefined;
 
-    if (cursor < blocks.length) {
+    if (reserved !== undefined) {
+      assigned = reserved.body;
+      cursor = Math.max(cursor, reserved.blockIdx + 1);
+    } else if (cursor >= blocks.length || reservedIdByBlock.get(cursor) !== undefined) {
+      assigned = undefined;
+    } else {
       const block = blocks[cursor]!;
       const blockPlain = plainOfItems(block);
-      if (blockPlain.startsWith(freshPrefix)) {
+      if (freshPrefix.length > 0 && blockPlain.startsWith(freshPrefix)) {
         assigned = stripPlainPrefix(block, freshPrefix.length);
         cursor++;
       } else {
@@ -159,15 +209,14 @@ const mapEndnoteBlocksFromStory = (
     }
 
     if (assigned === undefined) {
-      mapped.set(id, []);
+      mapped.set(id, null);
       continue;
     }
-    let continuationsTaken = 0;
+
     while (cursor < blocks.length) {
       const cont = blocks[cursor]!;
+      if (reservedIdByBlock.has(cursor)) break;
       const contPlain = plainOfItems(cont);
-      // 노트 사이 구조적 구분(`\n`)이 만드는 빈 블록은 연속 본문이 아니므로 건너뛴다.
-      // (본문 중간 공백 줄은 흡수 형태 `\n` 접두로 재조립되어 보존된다)
       if (contPlain.length === 0) {
         cursor++;
         continue;
@@ -176,14 +225,13 @@ const mapEndnoteBlocksFromStory = (
       const nextFreshPrefix = nextId !== undefined
         ? `${noteNumbers.get(nextId)?.noteText ?? ""}${options.separator}`
         : undefined;
-      const isNextNoteStart = nextFreshPrefix !== undefined && contPlain.startsWith(nextFreshPrefix);
+      const isNextNoteStart = nextFreshPrefix !== undefined && nextFreshPrefix.length > 0 && contPlain.startsWith(nextFreshPrefix);
       const looksLikePrefixedBlock = findSeparatorInBlock(cont, options.separator) !== null;
       if (isNextNoteStart || looksLikePrefixedBlock) {
         break;
       }
       assigned.push("\n", ...cont);
       cursor++;
-      continuationsTaken++;
     }
     mapped.set(id, assigned);
   }
@@ -265,23 +313,26 @@ const orderedIdsForStoryScope = (
 export const applyEndnoteStoryTextToRegistry = (
   doc: DocumentData,
   story: StoryData,
+  documentEngine?: DocumentEngine,
 ): boolean => {
   const options: EndnoteOptions = doc.endnoteOptions ?? DEFAULT_ENDNOTE_OPTIONS;
   const endnotes = doc.endnotes;
   if (!endnotes || endnotes.length === 0) return false;
-  const numbers = computeDocumentNoteNumbers(doc);
+  const numbers = computeDocumentNoteNumbers(doc, documentEngine);
   const ids = orderedIdsForStoryScope(story.id, numbers);
   if (ids.length === 0) return false;
 
   const endnoteById = new Map<string, NoteItemData>();
   for (const en of endnotes) endnoteById.set(en.id, en);
-  const mapped = mapEndnoteBlocksFromStory(story, ids, numbers.endnotes, options);
+  const mapped = mapEndnoteBlocksFromStory(story, ids, numbers.endnotes, options, endnoteById);
 
   let changed = false;
   for (const id of ids) {
     const item = endnoteById.get(id);
     if (!item) continue;
-    const next = mapped.get(id) ?? [];
+    const mappedValue = mapped.get(id);
+    if (mappedValue === undefined || mappedValue === null) continue;
+    const next = mappedValue;
     const current: InlineItems = Array.isArray(item.content)
       ? item.content
       : item.content.length > 0
@@ -307,7 +358,7 @@ export const applyEndnoteStoryTextToRegistry = (
  * 변경(항목 추가·삭제·호수 변동·옵션 반영)만 재조립한다. 미주가 없으면 기존 미주
  * 스토리를 제거(없으면 입력 그대로 반환 — byte-identical)한다.
  */
-export const syncEndnoteStories = (doc: DocumentData): DocumentData => {
+export const syncEndnoteStories = (doc: DocumentData, documentEngine?: DocumentEngine): DocumentData => {
   const options: EndnoteOptions = doc.endnoteOptions ?? DEFAULT_ENDNOTE_OPTIONS;
   const endnotes = doc.endnotes ?? [];
   const endnoteById = new Map<string, NoteItemData>();
@@ -316,7 +367,7 @@ export const syncEndnoteStories = (doc: DocumentData): DocumentData => {
   const nonEndnoteStories = (doc.stories ?? []).filter((s) => s.role !== "endnote");
   const existingEndnoteStories = (doc.stories ?? []).filter((s) => s.role === "endnote");
 
-  const numbers = computeDocumentNoteNumbers(doc);
+  const numbers = computeDocumentNoteNumbers(doc, documentEngine);
   if (endnotes.length === 0 || numbers.orderedEndnoteIds.length === 0) {
     if (existingEndnoteStories.length === 0) return doc;
     const { stories: _omitStories, ...restDoc } = doc;
@@ -345,10 +396,15 @@ export const syncEndnoteStories = (doc: DocumentData): DocumentData => {
   let changed = existingEndnoteStories.some((s) => s.id === undefined || !targetIds.has(s.id));
   const nextEndnoteStories: StoryData[] = targets.map(({ storyId, ids }) => {
     const existing = existingEndnoteStories.find((s) => s.id === storyId);
-    if (existing !== undefined) {
-      applyEndnoteStoryTextToRegistry(doc, existing);
+    let rebuilt = buildEndnoteStoryFromMapped(ids, endnoteById, numbers.endnotes, options);
+    if (
+      existing !== undefined &&
+      (JSON.stringify(existing.content) !== JSON.stringify(rebuilt.content) ||
+        JSON.stringify(existing.paragraphs) !== JSON.stringify(rebuilt.paragraphs))
+    ) {
+      applyEndnoteStoryTextToRegistry(doc, existing, documentEngine);
+      rebuilt = buildEndnoteStoryFromMapped(ids, endnoteById, numbers.endnotes, options);
     }
-    const rebuilt = buildEndnoteStoryFromMapped(ids, endnoteById, numbers.endnotes, options);
     if (
       existing !== undefined &&
       JSON.stringify(existing.content) === JSON.stringify(rebuilt.content) &&
@@ -401,19 +457,22 @@ export const patchEndnoteStoryBody = (
     if (s.role !== "endnote") return s;
     const ids = orderedIdsForStoryScope(s.id, numbers);
     if (!ids.includes(endnoteId)) return s;
-    const mapped = mapEndnoteBlocksFromStory(s, ids, numbers.endnotes, options);
+    const endnoteById = new Map<string, NoteItemData>();
+    for (const en of doc.endnotes ?? []) endnoteById.set(en.id, en);
+    const mapped = mapEndnoteBlocksFromStory(s, ids, numbers.endnotes, options, endnoteById);
     const bodyById = new Map<string, NoteItemData>();
     for (const id of ids) {
-      const body = id === endnoteId ? nextBody : (mapped.get(id) ?? []);
-      bodyById.set(id, {
-        id,
-        content:
-          body.length === 0
-            ? ""
-            : body.length === 1 && typeof body[0] === "string"
-              ? body[0]
-              : body,
-      });
+      const mappedValue = mapped.get(id);
+      let body: InlineItems;
+      if (id === endnoteId) {
+        body = nextBody;
+      } else if (mappedValue === undefined || mappedValue === null) {
+        const current = endnoteById.get(id)?.content;
+        body = typeof current === "string" ? (current.length > 0 ? [current] : []) : current ?? [];
+      } else {
+        body = mappedValue;
+      }
+      bodyById.set(id, { id, content: body.length === 0 ? "" : body.length === 1 && typeof body[0] === "string" ? body[0] : body });
     }
     const rebuilt = buildEndnoteStoryFromMapped(ids, bodyById, numbers.endnotes, options);
     if (

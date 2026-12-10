@@ -23,8 +23,8 @@ import {
   type TextInlineData,
 } from "../types";
 import { pageSpreadRowOf } from "./cross-page-geometry";
-import type { DocumentEngine } from "./document-engine";
-import { buildStoryByFrameId, collectTextFramesInReadingOrder, resolveStoryCharOffsetPageIndex } from "./document-walker";
+import type { DocumentEngine, NoteScanFrameEntry } from "./document-engine";
+import { buildStoryByFrameId, collectTextFramesInReadingOrder, hasNoteTokens, resolveStoryCharOffsetPageIndex } from "./document-walker";
 import {
   toBijectiveAlpha,
   toKoreanHangul,
@@ -91,6 +91,10 @@ type NoteTokenOccurrence = {
   storyId?: string;
 };
 
+type NoteScanVisit =
+  | { pageIdx: number; readingKey: readonly number[]; story: StoryData }
+  | { pageIdx: number; readingKey: readonly number[]; standalone: NoteScanFrameEntry };
+
 const scanTokensInContent = (
   content: string | (string | TextInlineData)[] | undefined,
   defaultPageIndex: number,
@@ -138,6 +142,13 @@ const scanTokensInContent = (
 /**
  * 문서 내 모든 각주 및 미주 참조 토큰을 실제 배치 페이지 순서(문서 읽기 순서)로
  * 순회해 번호 매김 맵을 계산한다.
+ *
+ * occurrence 수집은 2-패스다. pass-1은 `doc.pages` 데이터 걷기(기존 경로 —
+ * 프레임 children까지 보존된 전체 스냅숏에서 전량 방문), pass-2는 `documentEngine`
+ * 엔진 트리 보강(요소 경로 스냅숏처럼 중첩 frame children이 배제된 입력에서
+ * pass-1이 발견하지 못한 스토리·standalone 프레임을 공급한다). 두 패스는
+ * `visitedStories`·`visitedFrameIds`로 중복 방문이 차단되며, 완전 스냅숏 입력에서는
+ * pass-2가 구조적으로 공허(0건)라 출력이 기존과 동일하다.
  */
 export const computeDocumentNoteNumbers = (
   doc: DocumentData,
@@ -167,6 +178,7 @@ export const computeDocumentNoteNumbers = (
   const storyByFrameId = buildStoryByFrameId(doc, ["toc", "index", "endnote"]);
 
   const visitedStories = new Set<string>();
+  const visitedFrameIds = new Set<string>();
   const occurrences: NoteTokenOccurrence[] = [];
 
   for (let pIdx = 0; pIdx < pages.length; pIdx++) {
@@ -174,6 +186,7 @@ export const computeDocumentNoteNumbers = (
     const tfPairs = collectTextFramesInReadingOrder(page.children, { includeHidden: true, includeTables: true });
     let standaloneOrdinal = 0;
     for (const { textFrame } of tfPairs) {
+      if (textFrame.id) visitedFrameIds.add(textFrame.id);
       const story = textFrame.id ? storyByFrameId.get(textFrame.id) : undefined;
       if (story) {
         const sKey = StoryEngine.threadKeyOf(story);
@@ -184,6 +197,71 @@ export const computeDocumentNoteNumbers = (
         standaloneOrdinal++;
         const frameStoryKey = `frame:${textFrame.id ?? `${pIdx}-${standaloneOrdinal}`}`;
         scanTokensInContent(textFrame.content, pIdx, undefined, frameStoryKey, undefined, occurrences);
+      }
+    }
+  }
+
+  if (documentEngine !== undefined) {
+    const derivedStoryRoles = ["toc", "index", "endnote"];
+    const unvisitedTokenStories: StoryData[] = [];
+    const storyFrameIds = new Set<string>();
+    for (const s of doc.stories ?? []) {
+      if (s.role !== undefined && derivedStoryRoles.includes(s.role)) continue;
+      if (visitedStories.has(StoryEngine.threadKeyOf(s))) continue;
+      if (!hasNoteTokens(s.content)) continue;
+      unvisitedTokenStories.push(s);
+      for (const fid of s.textFrameIds ?? []) storyFrameIds.add(fid);
+    }
+
+    const supplement = documentEngine.collectNoteScanSupplement(storyFrameIds, visitedFrameIds);
+    const metaByFrameId = new Map<string, { pageIdx: number; readingKey: readonly number[] }>();
+    for (const entry of supplement) metaByFrameId.set(entry.frameId, entry);
+
+    const lexLess = (a: readonly number[], b: readonly number[]): boolean => {
+      const n = Math.min(a.length, b.length);
+      for (let i = 0; i < n; i++) {
+        const av = a[i] ?? 0;
+        const bv = b[i] ?? 0;
+        if (av !== bv) return av < bv;
+      }
+      return a.length < b.length;
+    };
+
+    type StoryVisit = { story: StoryData; pageIdx: number; readingKey: readonly number[] };
+    const storyVisits: StoryVisit[] = [];
+    for (const s of unvisitedTokenStories) {
+      let best: { pageIdx: number; readingKey: readonly number[] } | undefined;
+      for (const fid of s.textFrameIds ?? []) {
+        const meta = metaByFrameId.get(fid);
+        if (meta === undefined) continue;
+        if (best === undefined || meta.pageIdx < best.pageIdx) {
+          best = meta;
+        } else if (meta.pageIdx === best.pageIdx && lexLess(meta.readingKey, best.readingKey)) {
+          best = meta;
+        }
+      }
+      if (best === undefined) continue;
+      storyVisits.push({ story: s, pageIdx: best.pageIdx, readingKey: best.readingKey });
+    }
+    const standaloneVisits = supplement.filter((entry) => !storyByFrameId.has(entry.frameId));
+    const mergedVisits: NoteScanVisit[] = [
+      ...storyVisits.map(({ story, pageIdx, readingKey }) => ({ pageIdx, readingKey, story })),
+      ...standaloneVisits.map((standalone) => ({ pageIdx: standalone.pageIdx, readingKey: standalone.readingKey, standalone })),
+    ];
+    mergedVisits.sort((a, b) =>
+      a.pageIdx !== b.pageIdx ? a.pageIdx - b.pageIdx : (lexLess(a.readingKey, b.readingKey) ? -1 : (lexLess(b.readingKey, a.readingKey) ? 1 : 0)),
+    );
+    for (const visit of mergedVisits) {
+      if ("story" in visit) {
+        const sKey = StoryEngine.threadKeyOf(visit.story);
+        if (visitedStories.has(sKey)) continue;
+        visitedStories.add(sKey);
+        scanTokensInContent(visit.story.content, visit.pageIdx, visit.story, sKey, documentEngine, occurrences);
+      } else {
+        if (visitedFrameIds.has(visit.standalone.frameId)) continue;
+        visitedFrameIds.add(visit.standalone.frameId);
+        const frameStoryKey = `frame:${visit.standalone.frameId}`;
+        scanTokensInContent(visit.standalone.content, visit.pageIdx, undefined, frameStoryKey, undefined, occurrences);
       }
     }
   }

@@ -178,3 +178,65 @@ describe("endnote story typing persistence (WU-NOTE-3 회귀)", () => {
     expect(cloned.endnotes?.[1]?.content).toBe("");
   });
 });
+
+describe("note-body-preserving renumber (NOTE_NUMBERING_AND_ENDNOTE_CONTENT_SYNC 결함 회귀)", () => {
+  it("신규 미주를 기존 참조 앞에 삽입해도 기존 본문이 노트에 귀속 유지된다", () => {
+    const sep = NORMAL_TAB_CHAR;
+    const story: StoryData = {
+      id: "story-endnotes",
+      role: "endnote",
+      textFrameIds: ["tf-en"],
+      content: ["미주", "\n", `1${sep}`, "미주첫번째설명"],
+    };
+    const doc = docWithEndnotes(
+      [
+        { id: "en-1", content: "미주첫번째설명" },
+        { id: "en-2", content: "" },
+      ],
+      [story],
+    );
+    const body: (string | { content: string; endnoteId?: string })[] = [
+      { content: "1", endnoteId: "en-2" },
+      { content: "2", endnoteId: "en-1" },
+    ];
+    (doc.pages?.[0]?.children?.[0]?.children as { content: unknown }).content = ["본문", ...body];
+
+    const synced = syncEndnoteStories(doc);
+    const noteStory = synced.stories?.find((s) => s.role === "endnote");
+    expect(noteStory).toBeDefined();
+    const plain = plainOfStory(noteStory);
+    expect(plain).toContain("미주첫번째설명");
+    expect(doc.endnotes?.[0]?.content).toBe("미주첫번째설명");
+    expect(doc.endnotes?.[1]?.content).toBe("");
+  });
+
+  it("생성 직후(대응 블록 부재) 미주의 레지스트리 본문이 소각되지 않는다", () => {
+    const sep = NORMAL_TAB_CHAR;
+    const story: StoryData = {
+      id: "story-endnotes",
+      role: "endnote",
+      textFrameIds: ["tf-en"],
+      content: ["미주", "\n", `1${sep}`, "미주본문A"],
+    };
+    const doc = docWithEndnotes(
+      [
+        { id: "en-1", content: "미주본문A" },
+        { id: "en-2", content: "미주본문B" },
+      ],
+      [story],
+    );
+    const body: (string | { content: string; endnoteId?: string })[] = [
+      { content: "1", endnoteId: "en-1" },
+      "\n",
+      { content: "2", endnoteId: "en-2" },
+    ];
+    (doc.pages?.[0]?.children?.[0]?.children as { content: unknown }).content = ["본문", ...body];
+
+    const synced = syncEndnoteStories(doc);
+    const plain = plainOfStory(synced.stories?.find((s) => s.role === "endnote"));
+    expect(plain).toContain("미주본문A");
+    expect(plain).toContain("미주본문B");
+    expect(doc.endnotes?.[0]?.content).toBe("미주본문A");
+    expect(doc.endnotes?.[1]?.content).toBe("미주본문B");
+  });
+});

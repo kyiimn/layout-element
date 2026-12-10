@@ -36,6 +36,15 @@ import type { EngineResources } from "./types";
 /** 각주 측정 서브-인스턴스의 최소 프레임 높이 (mm) — `maxHeightMm`보다 작을 때의 조판 캔버스 하한. */
 const FOOTNOTE_MEASURE_MIN_HEIGHT_MM = 10;
 
+const warnedUnresolvedNoteNumbers = new Set<string>();
+
+export const warnUnresolvedNoteNumber = (footnoteId: string, site: string): void => {
+  const key = `${site}:${footnoteId}`;
+  if (warnedUnresolvedNoteNumbers.has(key)) return;
+  warnedUnresolvedNoteNumbers.add(key);
+  console.warn(`[note-numbering] note number map lacks "${footnoteId}" at ${site} — rendering without resolved number`);
+};
+
 export type FootnoteCarryOver = {
   footnoteId: string;
   fromLineIdx: number;

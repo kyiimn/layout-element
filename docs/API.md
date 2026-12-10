@@ -4744,6 +4744,7 @@ export const Z_INDEX_TEXT_HIGHLIGHT = 99985; // 찾기/바꾸기 텍스트 하�
 | `upsertIndexTopic(topic)` / `upsertIndexTopicAndInsertMarker(topic, marker)` / `insertIndexMarker(params)` / `updateIndexMarker(marker)` / `deleteIndexMarker(id)` / `deleteIndexMarkersForTopic(topicId)` | 색인 토픽·마커 |
 | `generateIndex(options, targetFrameId?)` | 색인 스토리 생성/갱신 |
 | `insertFootnote(content, target?)` / `insertEndnote(content, target?)` / `updateFootnoteContent(id, content)` | 각주·미주 삽입/편집 |
+| `readFootnote(footnoteId)` / `readEndnote(endnoteId)` | 레지스트리 노트 조회(불변 스냅숏 — `updateFootnoteContent`/`updateEndnoteContent`의 런 보존 원본) |
 | `updateFootnoteOptions(patch)` / `updateEndnoteOptions(patch)` | 문서 전역 각주·미주 옵션 |
 | `convertFootnotesToEndnotes()` / `convertEndnotesToFootnotes()` | 일괄 변환 |
 | `pruneOrphanedLongDocEntries()` | 토큰 삭제 후 고아 엔트리 원자 정리 |
@@ -4751,3 +4752,14 @@ export const Z_INDEX_TEXT_HIGHLIGHT = 99985; // 찾기/바꾸기 텍스트 하�
 InDesign 기본: 각주 번호는 **스토리마다 새로 시작**하며 각주는 **컬럼 하단**에
 붙는다(`placeEndOfStoryAtBottom`은 스토리 마지막 프레임만 본문 바로 아래로 올린다).
 각주 영역에 밀린 본문은 컬럼 높이 한계 재배치로 다음 컬럼·체인 프레임으로 이월된다.
+
+### Long Document 엔진 보조 API (DocumentEngine)
+
+| Member | 설명 |
+|---|---|
+| `collectNoteScanSupplement(storyFrameIds, visitedFrameIds): NoteScanFrameEntry[]` | `computeDocumentNoteNumbers`의 엔진 보강 스캔 소스 — 데이터 걷기(pass-1)가 발견하지 못한(중첩 frame children 배제 스냅숏) 프레임을 `frameId`·`pageIdx`·`readingKey`(데이터 걷기 정렬 키 경로)·`rawTextContent`로 공급. standalone 토큰 보유 프레임만 내용을 제공하고 스토리 프레임은 랭크 산출용으로만 공급된다. |
+| `syncNoteReferenceViews(next: DocumentData): void` | 커밋 직전 무장된 각주/미주 참조 뷰를 커밋 문서의 최신 번호로 재무장(`_commitDocumentMutation`이 호출 — 낡은 맵 뷰의 재적용으로 인한 재번호 되돌림 원천 차단). 각주/미주 인프라가 없는 문서는 no-op. |
+
+`readingKey`는 프레임 배열 레벨마다 `[top, left, 원본 children 인덱스]`, 표 레벨은
+`[rowIdx, cellIdx]`를 경로 순서로 이어붙인 값 공간으로, 사전식 비교가
+`collectTextFramesInReadingOrder`의 DFS 방문 순서와 동일함이 테스트로 고정되어 있다.

@@ -22,6 +22,7 @@ import { TextFrameEngine, type TextFrameFootnoteContext } from "./text-frame-eng
 import {
   measureFootnoteWithEngine,
   solveStreamWithFootnotes,
+  warnUnresolvedNoteNumber,
   type BodyLineMetrics,
   type FootnoteAreaResult,
   type FootnoteCarryOver,
@@ -477,8 +478,12 @@ const planFootnoteFragmentStreams = (params: {
       const cacheKey = `${footnoteId}@${fromLineIdx ?? 0}`;
       const cached = measureCache.get(cacheKey);
       if (cached !== undefined) return cached;
-      const note = support.footnotesById.get(footnoteId) ?? { id: footnoteId, content: "" };
-      const numText = support.noteNumbers.get(footnoteId)?.noteText ?? "1";
+      const registeredNote = support.footnotesById.get(footnoteId);
+      const note = registeredNote ?? { id: footnoteId, content: "" };
+      const numberInfo = support.noteNumbers.get(footnoteId);
+      const numText = numberInfo?.noteText ?? "1";
+      if (registeredNote === undefined) warnUnresolvedNoteNumber(footnoteId, "table-measure-note");
+      if (numberInfo === undefined) warnUnresolvedNoteNumber(footnoteId, "table-measure-number");
       const base = {
         note,
         noteNumberText: numText,

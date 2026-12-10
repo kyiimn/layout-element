@@ -14,7 +14,7 @@
  * @file src/engine/document-engine.ts
  */
 
-import { DocumentData, LockupData, PageData, FrameData, TableData, PageVariableContext, DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS, type NoteItemData } from "@/types";
+import { DocumentData, LockupData, PageData, FrameData, TableData, PageVariableContext, DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS, type NoteItemData, type TextInlineData } from "@/types";
 import { normalizeDocumentData } from "./document-normalize";
 import { computeDocumentNoteNumbers } from "./note-numbering";
 import { applyEndnoteStoryTextToRegistry } from "./endnote-sync";
@@ -53,6 +53,7 @@ import { filterOverlayCandidates, getOverlayWrapMode } from "./overlay-filter";
 import { FrameEngine, type CrossPageSpanOverride } from "./frame-engine";
 import { TransientOverlay } from "./transient-overlay";
 import { TextFrameEngine } from "./text-frame-engine";
+import { hasNoteTokens } from "./document-walker";
 import type { ImageEngine } from "./image-engine";
 import { TableEngine } from "./table-engine";
 import type { PrintPostData } from "@/types/print";
@@ -65,10 +66,12 @@ export type CrossPagePrintPlacement = {
   deltaYMm: number;
 };
 
-/** content가 각주/미주 참조 토큰 런을 포함하는지 — 데이터 걷기와 엔진 내용 스캔이 공유한다. */
-const hasNoteTokens = (content: unknown): boolean =>
-  Array.isArray(content) &&
-  content.some((item) => typeof item !== "string" && (item.footnoteId !== undefined || item.endnoteId !== undefined));
+export type NoteScanFrameEntry = {
+  frameId: string;
+  pageIdx: number;
+  readingKey: readonly number[];
+  content: string | (string | TextInlineData)[];
+};
 
 /**
  * 인쇄용 걸침 프레임 스니펫 (§12).
@@ -498,36 +501,21 @@ export class DocumentEngine {
     // 쓰는 엔진 내용 스캔(`hasNoteTokens(rawTextContent)`)을 일반 textFrame으로 확장해
     // page 엔진 트리를 직접 스캔한다. 스토리 소속 프레임은 story 경로가 carryFrom
     // 컨텍스트로 arm하므로 건너뛴다(중복 arm 금지).
-    const scanStandaloneEngines = (fe: FrameEngine): void => {
-      for (const eng of fe.childEngines) {
-        if (eng instanceof TextFrameEngine) {
-          if (
-            eng.id !== undefined &&
-            eng.id !== "" &&
-            !storyByFrameId.has(eng.id) &&
-            !standaloneEngineIds.includes(eng.id) &&
-            !tableCellEngineIds.includes(eng.id) &&
-            hasNoteTokens(eng.rawTextContent)
-          ) {
-            standaloneEngineIds.push(eng.id);
-          }
-        } else if (eng instanceof FrameEngine) {
-          scanStandaloneEngines(eng);
-        } else if (eng instanceof TableEngine) {
-          for (const row of eng.rowEngines) {
-            for (const cell of row.cellEngines) {
-              const cellFrame = cell.frameEngine;
-              if (cellFrame != null) scanStandaloneEngines(cellFrame);
-            }
-          }
+    const scanStandaloneEngines = (): void => {
+      this._visitTextFrameEngines((eng) => {
+        if (
+          eng.id !== undefined &&
+          eng.id !== "" &&
+          !storyByFrameId.has(eng.id) &&
+          !standaloneEngineIds.includes(eng.id) &&
+          !tableCellEngineIds.includes(eng.id) &&
+          hasNoteTokens(eng.rawTextContent)
+        ) {
+          standaloneEngineIds.push(eng.id);
         }
-      }
+      });
     };
-    for (const pe of this._pageEngines) {
-      for (const fe of pe.childFrameEngines) {
-        scanStandaloneEngines(fe);
-      }
-    }
+    scanStandaloneEngines();
 
     const standaloneEngines = standaloneEngineIds.map((fid) => engineOf(fid)).filter(
       (e): e is TextFrameEngine => e !== undefined,
@@ -658,6 +646,120 @@ export class DocumentEngine {
       }
     });
     return work;
+  }
+
+  /**
+   * page 엔진 트리를 DFS로 순회해 모든 텍스트프레임 엔진에 콜백을 수행한다.
+   *
+   * `readingKey`는 `collectTextFramesInReadingOrder`의 데이터 걷기 정렬 키 경로를
+   * 그대로 재현한다 — 프레임 배열 레벨마다 `[top, left, 원본 children 인덱스]`를,
+   * 표 레벨은 구조 순서인 `[rowIdx, cellIdx]`를 경로 순서로 이어붙인다. 따라서
+   * `readingKey` 사전식 비교 == 데이터 걷기의 DFS 방문 순서다(동일 좌표 타이를
+   * 원본 인덱스로 끊는 안정 정렬 규약 포함). 노트 번호 매김의 엔진 보강 스캔
+   * (`collectNoteScanSupplement`)과 `scanStandaloneEngines`의 arm 스캔이 이 단일
+   * 순회를 공유한다.
+   */
+  private _visitTextFrameEngines(
+    cb: (tf: TextFrameEngine, pageIdx: number, readingKey: readonly number[]) => void,
+  ): void {
+    for (let pIdx = 0; pIdx < this._pageEngines.length; pIdx++) {
+      const pe = this._pageEngines[pIdx];
+      if (pe === undefined) continue;
+      const rootFrames = pe.childFrameEngines;
+      for (let feIdx = 0; feIdx < rootFrames.length; feIdx++) {
+        const fe = rootFrames[feIdx];
+        if (fe === undefined) continue;
+        this._visitTextFrameEnginesWithin(fe, pIdx, [fe.top, fe.left, feIdx], cb);
+      }
+    }
+  }
+
+  private _visitTextFrameEnginesWithin(
+    fe: FrameEngine,
+    pageIdx: number,
+    readingKey: readonly number[],
+    cb: (tf: TextFrameEngine, pageIdx: number, readingKey: readonly number[]) => void,
+  ): void {
+    const children = fe.childEngines;
+    for (let idx = 0; idx < children.length; idx++) {
+      const eng = children[idx];
+      if (eng === undefined) continue;
+      if (eng instanceof TextFrameEngine) {
+        cb(eng, pageIdx, [...readingKey, idx]);
+      } else if (eng instanceof FrameEngine) {
+        this._visitTextFrameEnginesWithin(eng, pageIdx, [...readingKey, eng.top, eng.left, idx], cb);
+      } else if (eng instanceof TableEngine) {
+        for (let rowIdx = 0; rowIdx < eng.rowEngines.length; rowIdx++) {
+          const row = eng.rowEngines[rowIdx];
+          if (row === undefined) continue;
+          for (let cellIdx = 0; cellIdx < row.cellEngines.length; cellIdx++) {
+            const cell = row.cellEngines[cellIdx];
+            if (cell === undefined) continue;
+            const cellFrame = cell.frameEngine;
+            if (cellFrame == null) continue;
+            this._visitTextFrameEnginesWithin(
+              cellFrame,
+              pageIdx,
+              [...readingKey, rowIdx, cellIdx, cellFrame.top, cellFrame.left, 0],
+              cb,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * 노트 번호 매김의 엔진 보강 스캔 — 데이터 걷기(`computeDocumentNoteNumbers`
+   * pass-1)가 발견하지 못한 프레임을 엔진 트리에서 공급한다. `storyFrameIds`는
+   * 미방문 토큰 보유 스토리의 프레임 랭크 해석용 요청 집합, `visitedFrameIds`는
+   * pass-1이 이미 방문한 텍스트프레임 id다. standalone 토큰 보유 프레임은
+   * `rawTextContent`와 함께 공급되고, 스토리 소속 프레임은 랭크 산출용으로만
+   * 공급된다(내용은 `doc.stories`가 단일 소스다).
+   */
+  public collectNoteScanSupplement(
+    storyFrameIds: ReadonlySet<string>,
+    visitedFrameIds: ReadonlySet<string>,
+  ): NoteScanFrameEntry[] {
+    const out: NoteScanFrameEntry[] = [];
+    this._visitTextFrameEngines((tf, pageIdx, readingKey) => {
+      if (tf.id === undefined || tf.id === "") return;
+      if (visitedFrameIds.has(tf.id)) return;
+      const isStoryFrame = storyFrameIds.has(tf.id);
+      if (!isStoryFrame && !hasNoteTokens(tf.rawTextContent)) return;
+      out.push({ frameId: tf.id, pageIdx, readingKey, content: tf.rawTextContent });
+    });
+    return out;
+  }
+
+  /**
+   * 커밋 직전 문서(`next`)의 최신 각주/미주 번호로 무장된 참조 뷰를 재무장한다.
+   *
+   * 무장된 뷰는 이전 resolve의 번호 맵을 소유한다 — 커밋(재번호 포함) 직후
+   * 요소 리콘사일이 커밋 컨텐츠를 모델에 주입할 때 낡은 맵 뷰가 다시 적용되면
+   * 방금 커밋한 번호가 낡은 호수로 되돌려진다. 이 메서드가 커밋 시점에 맵을
+   * 커밋 문서 기준으로 교체해 그 되돌림을 원천 차단한다. 각주/미주 인프라가
+   * 없는 문서는 no-op이고, 맵 값이 동일하면 `setFootnoteContext`의 동등성
+   * 게이트가 재무장을 생략한다(무변경 커밋 비용 없음).
+   */
+  public syncNoteReferenceViews(next: DocumentData): void {
+    if (this._footnoteContextEngines.size === 0) return;
+    const fns = next.footnotes ?? [];
+    const ens = next.endnotes ?? [];
+    if (fns.length === 0 && ens.length === 0 && next.footnoteOptions === undefined && next.endnoteOptions === undefined) return;
+    const footnotesById = new Map<string, NoteItemData>();
+    for (const fn of fns) footnotesById.set(fn.id, fn);
+    const numbers = computeDocumentNoteNumbers(next, this);
+    const options = next.footnoteOptions ?? DEFAULT_FOOTNOTE_OPTIONS;
+    const endnoteOptions = next.endnoteOptions ?? DEFAULT_ENDNOTE_OPTIONS;
+    const makeContext = (): TextFrameFootnoteContext => ({
+      footnotesById,
+      noteNumbers: numbers.footnotes,
+      endnoteNumbers: numbers.endnotes,
+      options,
+      endnoteOptions,
+    });
+    for (const eng of this._footnoteContextEngines) eng.setFootnoteContext(makeContext());
   }
 
 
@@ -2244,7 +2346,7 @@ export class DocumentEngine {
       const newStory = sourcePe.textContent;
       thread.content = newStory;
       if (thread.role === 'endnote') {
-        applyEndnoteStoryTextToRegistry(this._data, thread);
+        applyEndnoteStoryTextToRegistry(this._data, thread, this);
       }
       const normParagraphs = normalizeParagraphBlocks(sourcePe.paragraphs);
       if (normParagraphs !== undefined) {
