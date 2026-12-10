@@ -15,7 +15,7 @@
  * npx tsx scripts/verify-span-bleed-edit-browser.mjs
  * ```
  */
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 import { spawn } from 'node:child_process';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -148,7 +148,7 @@ async function drag(page, x, y, dx, dy, steps = 8) {
 }
 
 try {
-  const browser = await chromium.launch();
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   const pageErrors = [];
   page.on('pageerror', err => { pageErrors.push(err.message); console.error('[pageerror]', err.message); });

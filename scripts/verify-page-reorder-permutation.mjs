@@ -4,7 +4,7 @@
 // 결함 재현(수정 전): appendChild(끝 이동) + 고정 스냅숏(`existingPages[i]`) skip은
 //   [A,B,C] → [B,A,C] 주입 시 DOM이 [C,B,A]로 수집됐다(자식이 밀렸는데 skip 오탐).
 // 수정: 앵커 기반 insertBefore 재배치 — 임의 순열에서 구조적으로 올바른 순서.
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -39,7 +39,7 @@ try {
   server = await spawnDevServer();
   await sleep(1200);
 
-  const browser = await chromium.launch();
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.goto(`http://localhost:${PORT}/examples/virtualization.html`);
   await sleep(800);

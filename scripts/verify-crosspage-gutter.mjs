@@ -23,7 +23,7 @@
  *
  * @file scripts/verify-crosspage-gutter.mjs
  */
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 import { spawn } from 'node:child_process';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -79,7 +79,7 @@ if (!baseUrl) {
   else { server.kill(); throw new Error(`vite dev server not ready on ${spawnedUrl}`); }
 }
 
-const browser = await chromium.launch();
+const browser = await launchBrowser();
 // 2행(펼침면) + 거터가 모두 뷰포트에 보이도록 충분히 큰 뷰포트.
 const page = await browser.newPage({ viewport: { width: 1200, height: 1600 } });
 const pageErrors = [];

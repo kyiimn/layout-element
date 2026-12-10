@@ -19,7 +19,7 @@
  * @file scripts/benchmark-browser.mjs
  */
 
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 import { spawn } from 'node:child_process';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -86,7 +86,7 @@ function printResult(label, s) {
 }
 
 try {
-  const browser = await chromium.launch();
+  const browser = await launchBrowser();
   const page = await browser.newPage();
 
   page.on('pageerror', (err) => console.error('PAGE ERROR:', err.message));

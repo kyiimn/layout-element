@@ -11,7 +11,7 @@
  * npx tsx scripts/verify-cross-page-overflow-indicator-browser.mjs
  * ```
  */
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 import { spawn } from 'node:child_process';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -60,7 +60,7 @@ const check = (name, ok, detail = '') => {
 const LONG = '가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허'.repeat(80);
 
 try {
-  const browser = await chromium.launch();
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   const pageErrors = [];
   page.on('pageerror', err => { pageErrors.push(err.message); console.error('[pageerror]', err.message); });

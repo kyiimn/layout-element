@@ -15,7 +15,7 @@
 import { spawn } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(__dirname, '..');
@@ -50,7 +50,7 @@ if (!baseUrl) {
   else { server.kill(); throw new Error('vite dev server not ready'); }
 }
 
-const browser = await chromium.launch();
+const browser = await launchBrowser();
 const page = await browser.newPage({ viewport: { width: 1800, height: 3200 } });
 page.on('pageerror', (err) => console.error('[pageerror]', err.message.slice(0, 300)));
 await page.goto(`${baseUrl}/${PAGE_PATH}?_=${Date.now()}`, { waitUntil: 'networkidle' });

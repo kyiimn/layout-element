@@ -19,7 +19,7 @@
  *
  * @file scripts/verify-cross-page-resize-collapse-overlap.mjs
  */
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 import { spawn } from 'node:child_process';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,7 +58,7 @@ if (!baseUrl) {
   }
 }
 
-const browser = await chromium.launch();
+const browser = await launchBrowser();
 const page = await browser.newPage({ viewport: { width: 1700, height: 1500 } });
 const pageErrors = [];
 page.on('pageerror', (err) => pageErrors.push(err.message));

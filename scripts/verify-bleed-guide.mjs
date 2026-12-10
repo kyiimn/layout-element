@@ -16,7 +16,7 @@
 import { spawn } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 import { normalizeDocumentData } from '../src/engine/document-normalize.ts';
 
 // ── M-3-1 단위 검증 (Node, 브라우저 불필요) ────────────────────────────────
@@ -87,7 +87,7 @@ if (!baseUrl) {
   else { server.kill(); throw new Error(`vite dev server not ready on ${spawnedUrl}`); }
 }
 
-const browser = await chromium.launch();
+const browser = await launchBrowser();
 const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
 const failures = [];
 let checks = 0;

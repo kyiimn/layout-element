@@ -18,7 +18,7 @@
  *    (별도 정렬 재계산 코드가 DOM/print 어느 쪽에도 없는지)
  */
 import { readFileSync } from 'node:fs';
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 import { spawn } from 'node:child_process';
 
 const BASE = 'http://localhost:5175';
@@ -68,7 +68,7 @@ sCheck('renderText의 offsetMm 소스 === 엔진 charOffsets', domOffsetSource);
 console.log(`\n정적 검증: ${staticPass} passed, ${staticFail} failed`);
 
 // ── 런타임 검증: DOM 좌표 === 엔진 charOffsets === printPostData ──
-const browser = await chromium.launch();
+const browser = await launchBrowser();
 const page = await browser.newPage();
 page.on('pageerror', err => console.error('[pageerror]', err.message));
 await page.setViewportSize({ width: 1400, height: 900 });

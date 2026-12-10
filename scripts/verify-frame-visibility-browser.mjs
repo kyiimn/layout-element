@@ -18,7 +18,7 @@
 import { spawn } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(__dirname, '..');
@@ -81,7 +81,7 @@ if (!baseUrl) {
   }
 }
 
-const browser = await chromium.launch();
+const browser = await launchBrowser();
 const page = await browser.newPage({ viewport: { width: 1700, height: 1100 } });
 const pageErrors = [];
 page.on('pageerror', (err) => pageErrors.push(err.message));

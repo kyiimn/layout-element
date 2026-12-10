@@ -56,7 +56,7 @@
  * npx tsx scripts/verify-cross-page-move-content.mjs
  * ```
  */
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 import { spawn } from 'node:child_process';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -339,7 +339,7 @@ function labelGrabPoint(page, id, docId = 'xcm-doc') {
 }
 
 try {
-  const browser = await chromium.launch();
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   const pageErrors = [];
   page.on('pageerror', err => { pageErrors.push(err.message); console.error('[pageerror]', err.message); });

@@ -12,7 +12,7 @@
 // 저장/재로드(JSON round-trip) → data 재주입 → layout() → 다시 읽기.
 // 두 시점 모두 문서 레벨 padding이 유지되고, 페이지 padding도 그대로여야 한다.
 
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 import { spawn } from 'node:child_process';
 
 const PORT = 5227;
@@ -64,7 +64,7 @@ const check = (name, ok, detail = '') => {
 try {
   server = await spawnDevServer();
 
-  browser = await chromium.launch();
+  browser = await launchBrowser();
   const page = await browser.newPage();
   await page.goto(`http://localhost:${PORT}/examples/virtualization.html`);
   // 요소 정의가 등록될 때까지 결정적으로 대기한다(고정 sleep 금지).

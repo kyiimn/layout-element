@@ -7,7 +7,7 @@
  * npx tsx scripts/verify-cross-page-multipage-edit-browser.mjs
  * ```
  */
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 import { spawn } from 'node:child_process';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -97,7 +97,7 @@ async function run(page, { spread, pageStart, pages, startPageIdx, endPageIdx })
 }
 
 try {
-  const browser = await chromium.launch();
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   page.on('pageerror', e => console.error('[pageerror]', e.message));
   await page.setViewportSize({ width: 1700, height: 1800 });

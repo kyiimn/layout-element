@@ -7,7 +7,7 @@
  *
  * 실행: npx tsx scripts/repro-crosspage-loss.mjs
  */
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 import { spawn } from 'node:child_process';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,7 +49,7 @@ if (!baseUrl) {
   else { server.kill(); throw new Error('vite dev server not ready'); }
 }
 
-const browser = await chromium.launch();
+const browser = await launchBrowser();
 const page = await browser.newPage({ viewport: { width: 1700, height: 1500 } });
 const pageErrors = [];
 page.on('pageerror', err => pageErrors.push(err.message));

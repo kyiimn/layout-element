@@ -5,7 +5,7 @@
 // 마운트 페이지로 축소 → 이후 data 재주입 시 park된 페이지가 데이터에서 소실된다.
 // (사용자 보고: 지면편집 사이드바 동기화 이탈 + 스프레드 변경 시 페이지 소실)
 // 수정: adoptPageEngines가 마운트 + park 페이지 엔진을 pageNumber 순서로 편입.
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -35,7 +35,7 @@ try {
   server = await spawnDevServer();
   await sleep(1200);
 
-  const browser = await chromium.launch();
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.goto(`http://localhost:${PORT}/examples/virtualization.html`);
   await sleep(800);

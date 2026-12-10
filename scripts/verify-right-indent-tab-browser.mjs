@@ -8,7 +8,7 @@
  * 좌표 검증은 DOM getBoundingClientRect(transform 반영) 대신
  * span의 dataset.charOffset + dataset.swidth (엔진 산출값)로 비교한다.
  */
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 import { spawn } from 'node:child_process';
 
 const BASE = 'http://localhost:5175';
@@ -19,7 +19,7 @@ if (!await probe(BASE)) {
   for (let i = 0; i < 60; i++) { if (await probe(BASE)) break; await new Promise(r => setTimeout(r, 500)); }
 }
 
-const browser = await chromium.launch();
+const browser = await launchBrowser();
 const page = await browser.newPage();
 page.on('pageerror', err => console.error('[pageerror]', err.message));
 await page.goto(`${BASE}/examples/bench.html?_=${Date.now()}`, { waitUntil: 'networkidle' });

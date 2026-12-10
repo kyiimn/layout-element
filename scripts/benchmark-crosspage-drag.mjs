@@ -19,7 +19,7 @@
  *
  * @file scripts/benchmark-crosspage-drag.mjs
  */
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 import { spawn } from 'node:child_process';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -53,7 +53,7 @@ if (!baseUrl) {
   if (!(await probe(baseUrl))) { server.kill(); throw new Error('vite not ready'); }
 }
 
-const browser = await chromium.launch();
+const browser = await launchBrowser();
 const page = await browser.newPage({ viewport: { width: 1800, height: 1500 } });
 const pageErrors = [];
 page.on('pageerror', (e) => pageErrors.push(e.message));

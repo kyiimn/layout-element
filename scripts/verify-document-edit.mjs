@@ -23,7 +23,7 @@
  *
  * @file scripts/verify-document-edit.mjs
  */
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 import { spawn } from 'node:child_process';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -85,7 +85,7 @@ if (!baseUrl) {
   }
 }
 
-const browser = await chromium.launch();
+const browser = await launchBrowser();
 // 뷰포트 높이: 문서가 페이지를 세로로 적재하므로 2페이지(2×686px+)가 모두
 // 보이도록 1500px로 확대한다 — 드롭 지점이 뷰포트 밖이면 elementsFromPoint가
 // 빈 스택을 반환해 테스트가 무효화된다.

@@ -4,11 +4,11 @@
  * 2. 비편집 모드에서 가이드 없음 (0폭)
  * 3. 기존 offset 매핑 무결성 (data-char-offset 미변경)
  */
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 
 const BASE = 'http://localhost:5175';
 
-const browser = await chromium.launch();
+const browser = await launchBrowser();
 const page = await browser.newPage();
 page.on('pageerror', err => console.error('[pageerror]', err.message));
 await page.setViewportSize({ width: 1400, height: 900 });

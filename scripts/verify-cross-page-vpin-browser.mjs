@@ -11,7 +11,7 @@
  * npx tsx scripts/verify-cross-page-vpin-browser.mjs
  * ```
  */
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 import { spawn } from 'node:child_process';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,7 +49,7 @@ function mkPage(pageNumber, children = []) {
 }
 
 try {
-  const browser = await chromium.launch();
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   page.on('pageerror', e => console.error('[pageerror]', e.message));
   await page.setViewportSize({ width: 1600, height: 1000 });

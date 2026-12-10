@@ -3,7 +3,7 @@
 // 결함 재현 (수정 전): pages [A(parked), B, C]에서 데이터 순서 [C, A, B] 주입
 // → mounted만 appendChild 재정렬되고 placeholder는 낡은 인덱스에 잔류
 // → _collectPagesData(DOM 순서)가 잘못된 순서를 엔진에 주입.
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -33,7 +33,7 @@ try {
   server = await spawnDevServer();
   await sleep(1200);
 
-  const browser = await chromium.launch();
+  const browser = await launchBrowser();
   const page = await browser.newPage();
   await page.goto(`http://localhost:${PORT}/examples/virtualization.html`);
   await sleep(800);

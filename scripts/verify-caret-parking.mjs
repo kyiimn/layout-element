@@ -43,7 +43,7 @@
  * npx tsx scripts/verify-caret-parking.mjs
  * ```
  */
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser-launch.mjs';
 import { spawn } from 'node:child_process';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -83,7 +83,7 @@ if (!BASE) {
   else { server.kill(); throw new Error(`vite dev server not ready on ${spawnedUrl}`); }
 }
 
-const browser = await chromium.launch();
+const browser = await launchBrowser();
 const page = await browser.newPage();
 page.on('pageerror', err => console.error('[pageerror]', err.message.slice(0, 300)));
 await page.goto(`${BASE}/examples/bench.html`, { waitUntil: 'networkidle' });
