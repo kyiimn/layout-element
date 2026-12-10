@@ -20,8 +20,12 @@ import {
   PendingStyleState,
   adjustMetricValue,
   applyParagraphBlockOverlay,
+  createClickCounter,
+  createCommitScheduler,
   findWordBoundaries,
   parseStyleShortcut,
+  type ClickCounter,
+  type CommitScheduler,
 } from "./core";
 import type { TextLineData } from "@/types/layout/text/text-line.type";
 import type { TextInlineData } from "@/types/layout/text/text-inline.type";
@@ -159,8 +163,7 @@ export class TextEditController implements EditableTextSurface {
   private _handleMouseUp: (event: MouseEvent) => void;
   private _handleDoubleClick: (event: MouseEvent) => void;
   private _handleVisibilityChange: () => void;
-  private _clickCount: number = 0;
-  private _clickTimer: ReturnType<typeof setTimeout> | null = null;
+  private _clickCounter: ClickCounter;
 
   private _isComposing: boolean = false;
   private _compositionStartOffset: number = 0;
@@ -180,7 +183,7 @@ export class TextEditController implements EditableTextSurface {
    */
   private _compositionOverlayEl: HTMLDivElement | null = null;
 
-  private _debounceTimer: number | null = null;
+  private _commitScheduler: CommitScheduler;
   private _wasFocused: boolean = false;
   private _optimisticSpan: HTMLSpanElement | null = null;
   // optimistic span의 현재 폭(mm) — 후속 span 밀어내기/되돌림에 사용
@@ -209,6 +212,8 @@ export class TextEditController implements EditableTextSurface {
     this._textFrame = textFrame;
     this._manager = manager;
     this._mapper = new TextEditCoordinateMapper(textFrame, manager);
+    this._commitScheduler = createCommitScheduler(() => this._commitPendingInput());
+    this._clickCounter = createClickCounter(300);
 
     this._textarea = this._createTextarea();
     this._cursorEl = document.createElement("x-layout-cursor") as LayoutCursorElement;
@@ -283,11 +288,7 @@ export class TextEditController implements EditableTextSurface {
 
       // 보류 입력 확정은 조합 여부와 무관하다 — composing 게이트 안에 두면 일반
       // 입력 중 hidden 전환에서 미커밋 dirty가 남아 extractData dirty 가드가 throw한다.
-      if (this._debounceTimer !== null) {
-        cancelAnimationFrame(this._debounceTimer);
-        this._debounceTimer = null;
-        this._commitPendingInput();
-      }
+      this._commitScheduler.flush();
     };
     document.addEventListener("visibilitychange", this._handleVisibilityChange);
 
@@ -461,10 +462,7 @@ export class TextEditController implements EditableTextSurface {
     document.removeEventListener("mouseup", this._handleMouseUp);
     document.removeEventListener("mousemove", this._handleMouseMove);
 
-    if (this._clickTimer !== null) {
-      clearTimeout(this._clickTimer);
-      this._clickTimer = null;
-    }
+    this._clickCounter.reset();
 
     this._textarea.removeEventListener("focus", this._handleFocus);
     this._textarea.removeEventListener("blur", this._handleBlur);
@@ -477,10 +475,7 @@ export class TextEditController implements EditableTextSurface {
     this._textarea.removeEventListener("compositioncancel", this._handleCompositionCancel);
     this._textarea.removeEventListener("paste", this._handlePaste as EventListener);
 
-    if (this._debounceTimer !== null) {
-      cancelAnimationFrame(this._debounceTimer);
-      this._debounceTimer = null;
-    }
+    this._commitScheduler.cancel();
 
     if (this._mousemoveRafId !== null) {
       cancelAnimationFrame(this._mousemoveRafId);
@@ -687,22 +682,11 @@ export class TextEditController implements EditableTextSurface {
       return;
     }
 
-    this._clickCount++;
-    if (this._clickTimer !== null) {
-      clearTimeout(this._clickTimer);
-    }
-    this._clickTimer = setTimeout(() => {
-      this._clickCount = 0;
-      this._clickTimer = null;
-    }, 300);
+    const clickCount = this._clickCounter.record();
 
-    if (this._clickCount >= 3) {
+    if (clickCount >= 3) {
       event.preventDefault();
-      this._clickCount = 0;
-      if (this._clickTimer !== null) {
-        clearTimeout(this._clickTimer);
-        this._clickTimer = null;
-      }
+      this._clickCounter.reset();
       this._onTripleClick(event);
       return;
     }
@@ -1038,11 +1022,7 @@ export class TextEditController implements EditableTextSurface {
 
     // 보류 입력 확정은 조합 여부와 무관하다. 커밋/알림은 정확히 한 경로만 수행해
     // blur → _releaseFocus 경로의 textChange 중복 발행을 막는다.
-    if (this._debounceTimer !== null) {
-      cancelAnimationFrame(this._debounceTimer);
-      this._debounceTimer = null;
-      this._commitPendingInput();
-    } else if (wasComposing) {
+    if (!this._commitScheduler.flush() && wasComposing) {
       this._textFrame.scheduleRender();
       this._manager._notifyTextChange(this);
     }
@@ -2432,13 +2412,9 @@ export class TextEditController implements EditableTextSurface {
     this._isComposing = true;
     this._compositionData = "";
 
-    if (this._debounceTimer !== null) {
-      cancelAnimationFrame(this._debounceTimer);
-      this._debounceTimer = null;
-      // 조합 시작 전 보류 변경분을 즉시 반영해 조합이 확정 렌더 상태에서 시작한다.
-      if (this._textFrame.model?.hasPendingChanges) {
-        this._textFrame.flushRender();
-      }
+    this._commitScheduler.cancel();
+    if (this._textFrame.model?.hasPendingChanges) {
+      this._textFrame.flushRender();
     }
 
     const model = this._textFrame.model;
@@ -2471,10 +2447,7 @@ export class TextEditController implements EditableTextSurface {
     this._cursorModel.selection = null;
     this._updateSelection();
 
-    if (this._debounceTimer !== null) {
-      cancelAnimationFrame(this._debounceTimer);
-      this._debounceTimer = null;
-    }
+    this._commitScheduler.cancel();
     this._wasFocused = false;
     // 조합 시작: selection 삭제로 엔진 텍스트가 변경된 경우만 렌더한다.
     // (커서 이동만의 조합 시작에서는 전체 renderText가 불필요하다)
@@ -2539,11 +2512,8 @@ export class TextEditController implements EditableTextSurface {
       this._cursorModel.offset = this._compositionStartOffset;
       this._cursorModel.bias = 'start';
       this._taResyncAfterWindowChange();
-      if (this._debounceTimer !== null) {
-        cancelAnimationFrame(this._debounceTimer);
-        this._debounceTimer = null;
-        this._wasFocused = false;
-      }
+      this._commitScheduler.cancel();
+      this._wasFocused = false;
       this._textFrame.flushRender();
       this._updateCursorPosition();
       this._manager._notifyTextChange(this);
@@ -2558,10 +2528,7 @@ export class TextEditController implements EditableTextSurface {
     this._isComposing = false;
     this._compositionData = "";
 
-    if (this._debounceTimer !== null) {
-      cancelAnimationFrame(this._debounceTimer);
-      this._debounceTimer = null;
-    }
+    this._commitScheduler.cancel();
 
     const model = this._textFrame.model;
     if (!model) return;
@@ -3390,10 +3357,6 @@ export class TextEditController implements EditableTextSurface {
   }
 
   private _debouncedRender(): void {
-    if (this._debounceTimer !== null) {
-      cancelAnimationFrame(this._debounceTimer);
-      this._debounceTimer = null;
-    }
     // 텍스트 변경 직후 _notifyTextChange가 동기 디스패치되고, 구독자(LayoutEditor의
     // 데이터 동기화 핸들러 등)가 즉시 element.data → engine.extractData를 읽는다.
     // textContent setter의 _dirty는 render()의 layoutText()에서만 커밋되므로,
@@ -3401,10 +3364,7 @@ export class TextEditController implements EditableTextSurface {
     // 따라서 커밋(render)과 이벤트 발행을 rAF 프레임에서 1회로 병합한다 —
     // 연속 타이핑 시 키 입력당 layoutText 전체 재배치가 프레임당 1회로 수렴하고,
     // 대기 구간의 시각 피드백은 optimistic span이 담당한다.
-    this._debounceTimer = requestAnimationFrame(() => {
-      this._debounceTimer = null;
-      this._commitPendingInput();
-    });
+    this._commitScheduler.schedule();
   }
 
   /**

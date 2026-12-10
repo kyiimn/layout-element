@@ -1,24 +1,26 @@
 export type CommitScheduler = {
   schedule(): void;
-  flush(): void;
+  flush(): boolean;
   cancel(): void;
 };
 
 export const createCommitScheduler = (commit: () => void): CommitScheduler => {
   let rafId: number | null = null;
   const schedule = (): void => {
-    if (rafId !== null) return;
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+    }
     rafId = requestAnimationFrame(() => {
       rafId = null;
       commit();
     });
   };
-  const flush = (): void => {
-    if (rafId !== null) {
-      cancelAnimationFrame(rafId);
-      rafId = null;
-    }
+  const flush = (): boolean => {
+    if (rafId === null) return false;
+    cancelAnimationFrame(rafId);
+    rafId = null;
     commit();
+    return true;
   };
   const cancel = (): void => {
     if (rafId !== null) {
