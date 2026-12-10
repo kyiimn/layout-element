@@ -6,6 +6,7 @@ import {
   enumerateTableFootnoteGlyphs,
   getTableFootnoteBlockHitFromPoint,
   getTableFootnoteCaretRect,
+  resolveNoteOffsetFromHit,
 } from "@/engine/footnote-layout";
 import { Z_INDEX_NOTE_CURSOR, Z_INDEX_TEXTAREA, CURSOR_WIDTH_PX } from "@/constants/defaults";
 import { resolveCssColorName } from "@/utils";
@@ -213,9 +214,8 @@ export class NoteTextController implements EditableTextSurface {
       : (coverage.textEngine === undefined
           ? undefined
           : getFootnoteBlockHitFromPoint(coverage.textEngine, mmX, mmY));
-    if (hit === undefined) return null;
-    const prefixLen = footnotePrefixLength(coverage.prefix.noteNumberText, coverage.prefix.separator);
-    return { offset: Math.max(0, hit.displayOffset + coverage.chainBase - prefixLen) };
+    const resolved = resolveNoteOffsetFromHit(hit, this._footnoteId, coverage.prefix, coverage.chainBase);
+    return resolved === undefined ? null : { offset: resolved.noteOffset };
   }
 
   getLineAt(offset: number): LogicalLine | null {

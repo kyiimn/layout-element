@@ -13,7 +13,7 @@ import {
   inverseRotateDelta,
   buildTableFootnoteGlyphAreas,
   getTableFootnoteBlockHitFromPoint,
-  footnoteDisplayOffsetToNoteOffset,
+  resolveNoteOffsetFromHit,
   type BorderSegment,
   type FrameBuildContext,
 } from "@/engine";
@@ -465,14 +465,12 @@ export class LayoutTableElement extends HTMLElement {
     const mmX = Math.max(0, (ev.clientX - rect.left) / (scale * ppm) - offset.left);
     const mmY = Math.max(0, (ev.clientY - rect.top) / (scale * ppm) - offset.top);
     const hit = getTableFootnoteBlockHitFromPoint(engine, mmX, mmY);
-    if (hit === undefined || hit.footnoteId !== footnoteId) return undefined;
-    // hit.displayOffset은 이 조각 체인 로컬(0 기원) — 체인 앞 조각 블록의 문자 수
-    // (체인 베이스)를 더해 note 절대 표시 오프셋으로 맞춘다(연속 블록 클릭 공식).
-    const displayOffset = manager.getFootnoteChainDisplayBase(footnoteId, this) + hit.displayOffset;
-    return {
-      displayOffset,
-      noteOffset: footnoteDisplayOffsetToNoteOffset(displayOffset, prefix.noteNumberText, prefix.separator),
-    };
+    return resolveNoteOffsetFromHit(
+      hit,
+      footnoteId,
+      prefix,
+      manager.getFootnoteChainDisplayBase(footnoteId, this),
+    );
   }
 
   private _layoutStructure(): void {

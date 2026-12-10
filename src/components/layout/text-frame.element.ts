@@ -3,8 +3,8 @@ import { EditManager } from "@/edit/edit-manager";
 import { ColorRegistry, FontLoader } from "@/resource";
 import {
   buildFootnoteGlyphAreas,
-  footnoteDisplayOffsetToNoteOffset,
   getFootnoteBlockHitFromPoint,
+  resolveNoteOffsetFromHit,
   type FootnoteBandRoute,
 } from "@/engine/footnote-layout";
 import { resolveNoteBandFromEvent } from "@/utils/note-band-routing";
@@ -771,15 +771,12 @@ export class LayoutTextFrameElement extends HTMLElement {
     const mmX = (ev.clientX - rect.left) / (scale * ppm);
     const mmY = (ev.clientY - rect.top) / (scale * ppm);
     const hit = getFootnoteBlockHitFromPoint(engine, mmX, mmY);
-    // 엔진은 엔진 로컬(프레임 내 이월) 오프셋만 소유 — 프레임 체인의 누적(체인 베이스)은
-    // 편집 계층이 더해 note 절대 표시 오프셋으로 맞춘다. 미일치 폴백은 본문 선두(0)를 유지한다.
-    const displayOffset = hit !== undefined && hit.footnoteId === footnoteId
-      ? manager.getFootnoteChainDisplayBase(footnoteId, this) + hit.displayOffset
-      : 0;
-    return {
-      displayOffset,
-      noteOffset: footnoteDisplayOffsetToNoteOffset(displayOffset, prefix.noteNumberText, prefix.separator),
-    };
+    return resolveNoteOffsetFromHit(
+      hit,
+      footnoteId,
+      prefix,
+      manager.getFootnoteChainDisplayBase(footnoteId, this),
+    ) ?? { displayOffset: 0, noteOffset: 0 };
   }
 
   /**

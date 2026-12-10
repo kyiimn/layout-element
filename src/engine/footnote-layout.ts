@@ -1171,6 +1171,21 @@ export type FootnoteBlockHit = {
   isContinuation: boolean;
 };
 
+/** 히트 → note 절대 표시/논리 오프셋 환산 (체인 베이스 + prefix 단일 소스). */
+export const resolveNoteOffsetFromHit = (
+  hit: FootnoteBlockHit | undefined,
+  footnoteId: string,
+  prefix: { noteNumberText: string; separator: string },
+  chainDisplayBase: number,
+): { displayOffset: number; noteOffset: number } | undefined => {
+  if (hit === undefined || hit.footnoteId !== footnoteId) return undefined;
+  const displayOffset = chainDisplayBase + hit.displayOffset;
+  return {
+    displayOffset,
+    noteOffset: footnoteDisplayOffsetToNoteOffset(displayOffset, prefix.noteNumberText, prefix.separator),
+  };
+};
+
 /** 커서 배치 rect (프레임 로컬 mm). */
 export type FootnoteCaretRect = {
   xMm: number;
