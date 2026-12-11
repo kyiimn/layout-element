@@ -2003,8 +2003,10 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   /**
    * 컬럼의 본문 높이(mm). 각주 영역이 본문 하단을 점유하면 컬럼별 높이 제한을
    * 반환하고, 미설정 시 프레임 높이를 그대로 반환한다 (기존 동작 byte-identical).
+   * 렌더 경로(paragraph-canvas·paragraph-print)가 수직 정렬의 기준 높이로 소비한다 —
+   * 배치와 같은 단일 소스를 렌더가 읽어 각주 밴드 위로 본문이 침범하지 않게 한다.
    */
-  private _bodyColumnHeightMm(columnIndex: number): number {
+  public _bodyColumnHeightMm(columnIndex: number): number {
     const limit = this._columnBodyHeightMm?.[columnIndex];
     if (limit !== undefined) return Math.max(0, limit);
     return this._inheritStyle?.parentHeight ?? 0;
@@ -2014,9 +2016,12 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * 배치 패스·라인 경계 walk이 공유하는 컬럼 배치 가능 높이.
    * `_layoutColumnsPass`의 라인 생성(`_createLineWithParts`)과
    * `_cursorLineWalk`의 isoverflow 판정이 이 단일 산식을 소비한다.
-   * 제한이 0(각주 영역이 컬럼 전체 점유)이면 어떤 라인도 배치할 수 없다.
+   * 제한이 0(각주 영역이 컬럼 전체 점유)이면 `Number.NEGATIVE_INFINITY`(어떤 라인도
+   * 배치 불가), 제한 미설정이고 부모 높이도 없으면 `Number.POSITIVE_INFINITY`
+   * (무제한 — 오버플로 없음). 렌더 경로(paragraph-canvas·paragraph-print)가
+   * 오버플로 경계로 소비해 배치와 같은 경계를 공유한다.
    */
-  private _effectiveColumnHeightMm(columnIndex: number): number {
+  public _effectiveColumnHeightMm(columnIndex: number): number {
     const limit = this._columnBodyHeightMm?.[columnIndex];
     if (limit !== undefined) {
       const h = Math.max(0, limit);

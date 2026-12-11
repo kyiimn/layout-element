@@ -2599,6 +2599,15 @@ bleed는 **레이아웃 좌표를 바꾸지 않는다.** 페이지 루트는 tri
 - **렌더 단일 소스**: 각주 글자·장식·구분선 기하는
   `buildFootnoteGlyphAreas`(footnote-layout.ts)가 산출하고 인쇄(paragraph-print)·
   캔버스(paragraph-canvas)·DOM(text-frame.element)이 소비한다.
+- **렌더 오버플로 경계 = 배치 경계 (2026-12-12, 결함 수정)**: 캔버스
+  `buildTextFrameDrawList`와 인쇄 `buildTextFramePrintPostData`는 각주 밴드로
+  축소된 **본문 높이 한계**를 엔진 단일 소스(`_effectiveColumnHeightMm`·
+  `_bodyColumnHeightMm` — 공개)로 소비한다. 이전에는 프레임 전체 높이
+  (`parentHeight`)로 오버플로 경계를 재산출해, 각주 밴드가 본문 하단을 점유한
+  상태에서 첫 오버플로 라인이 밴드 구간에 그려졌다(본문이 각주 영역 침범 —
+  화면·인쇄 동시). 한계 미설정(각주 없음)이면 기존 산식과 byte-identical.
+  검증: `footnote-layout.test.ts`(각주 + 본문 오버플로 → drawList·print 본문 글자
+  수 = `visibleChars` — 오버플로 라인 제외 단언).
 - **미주 본문 역영속(2026-12-08)**: `role: 'endnote'` 스토리는 사용자가 직접 타이핑하는
   편집 표면이다. `_writebackThreadStory`는 plain 커밋마다
   `applyEndnoteStoryTextToRegistry`(endnote-sync.ts)로 스토리 블록을

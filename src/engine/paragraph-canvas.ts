@@ -343,11 +343,11 @@ export function buildTextFrameDrawList(
     }
 
     const baseFontSizeMm = engine.fontSize;
-    const parentHeightMm = inheritStyle?.parentHeight ?? 0;
-    const effectiveColumnHeightMm = parentHeightMm > 0
-      ? parentHeightMm + (defaultLineHeightMm - baseFontSizeMm)
-      : 0;
-    const { alignOffsetMm, lineExtraGapMm } = engine._computeColumnVerticalLayoutMm(col, effectiveColumnHeightMm, baseFontSizeMm, parentHeightMm);
+    // 각주 밴드로 축소된 본문 높이 한계(단일 소스) — 배치(`_createLineWithParts`)와
+    // 같은 경계를 렌더가 소비해야 오버플로 본문이 각주 영역을 침범하지 않는다.
+    const effHeight = engine._effectiveColumnHeightMm(colIdx);
+    const effectiveColumnHeightMm = effHeight === Number.NEGATIVE_INFINITY ? 0 : effHeight;
+    const { alignOffsetMm, lineExtraGapMm } = engine._computeColumnVerticalLayoutMm(col, effectiveColumnHeightMm, baseFontSizeMm, engine._bodyColumnHeightMm(colIdx));
 
     let cumulativeTopMm = 0;
     let hasOverflowed = false;
@@ -361,7 +361,7 @@ export function buildTextFrameDrawList(
       const sa = lineSpaceAfterMm(lineData);
 
       if (hasOverflowed) break;
-      if (effectiveColumnHeightMm > 0 && cumulativeTopMm + sb + lineH > effectiveColumnHeightMm + 1e-6) {
+      if (cumulativeTopMm + sb + lineH > effHeight + 1e-6) {
         hasOverflowed = true;
         break;
       }

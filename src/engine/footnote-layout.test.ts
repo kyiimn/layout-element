@@ -6,6 +6,7 @@ import { DocumentEngine } from "./document-engine";
 import { FontLoaderEngineImpl } from "./font-loader-engine";
 import { PageEngine } from "./page-engine";
 import { buildTextFramePrintPostData } from "./paragraph-print";
+import { buildTextFrameDrawList } from "./paragraph-canvas";
 import { TextFrameEngine } from "./text-frame-engine";
 import type { FrameEngine } from "./frame-engine";
 import {
@@ -286,6 +287,101 @@ describe("footnote-layout", () => {
       const renderedChars = (textItem.chars ?? []).map((c) => c.char).join("");
       expect(renderedChars).toContain("각주 설명 텍스트");
     }
+  });
+
+  it("excludes overflowing body text from canvas drawList and print when a footnote band is present", () => {
+    const fl = FontLoaderEngineImpl.create();
+    const cr = ColorRegistryEngineImpl.create();
+    const ppm = 96 / 25.4;
+
+    // 각주 밴드가 본문 하단을 점유한 상태에서 본문이 오버플로 — 첫 오버플로 라인이
+    // 화면(canvas drawList)·인쇄(printPostData)에 누락되어야 한다(렌더가 각주 인식
+    // 본문 높이 한계를 배치와 같은 단일 소스로 소비).
+    const doc: DocumentData = {
+      id: "doc-fn-overflow",
+      width: 100,
+      height: 100,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: { lineGap: 1.4 },
+      textStyle: { fontSize: 4 },
+      footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS, spanFootnotesAcrossColumns: false },
+      footnotes: [{ id: "fn-1", content: ["각주 설명 텍스트"] }],
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 100,
+          height: 100,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: { lineGap: 1.4 },
+          textStyle: { fontSize: 4 },
+          children: [
+            {
+              type: "frame",
+              id: "f1",
+              position: "absolute",
+              left: 10,
+              top: 10,
+              width: 80,
+              height: 40,
+              children: {
+                type: "text-frame",
+                id: "tf1",
+                content: [
+                  "본문",
+                  { content: INLINE_MARKER_SENTINEL, footnoteId: "fn-1" },
+                  "본문".repeat(200),
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const docEngine = DocumentEngine.create(doc, fl, cr, ppm);
+    const pageEngines = (doc.pages ?? []).map((p) => {
+      const pe = PageEngine.create(p, fl, cr);
+      pe.layout(p.children);
+      return pe;
+    });
+    docEngine.adoptPageEngines(pageEngines);
+    docEngine.layout();
+    const frameEngine = docEngine.pageEngines[0]?.childFrameEngines[0];
+    const tfEngine = frameEngine?.contentElement;
+    expect(tfEngine).toBeInstanceOf(TextFrameEngine);
+    if (!(tfEngine instanceof TextFrameEngine)) return;
+
+    // 재현 전제: 각주 밴드가 존재하고 본문이 오버플로한다.
+    expect(tfEngine.footnoteAreaResults.length).toBeGreaterThan(0);
+    expect(tfEngine.overflow).toBeGreaterThan(0);
+
+    // 본문 글자("본"/"문")만 센다 — drawList는 각주 글리프도 포함하지만 그것은
+    // "각주 설명 텍스트"라 "본"/"문" 필터로 제외되고, 공백·센티널은 그려지지 않는다.
+    // visibleChars는 가시(오버플로 제외) 파트 content 길이 — 센티널 1자를 포함한다.
+    const visibleBody = tfEngine.visibleChars - 1;
+    const countBodyChars = (chars: ReadonlyArray<{ char: string }>): number =>
+      chars.reduce((n, c) => n + (c.char === "본" || c.char === "문" ? 1 : 0), 0);
+
+    const drawList = buildTextFrameDrawList(tfEngine);
+    expect(countBodyChars(drawList.chars)).toBe(visibleBody);
+
+    const tfData = frameEngine!.data.children as TextFrameData;
+    const printItems = buildTextFramePrintPostData(
+      tfEngine,
+      { get: () => ({ c: 0, m: 0, y: 0, k: 100 }) },
+      { getFontFamily: () => "sans-serif" },
+      tfData,
+      10,
+      10,
+      80,
+      40,
+    );
+    const textItem = printItems.find((item) => "chars" in item);
+    const printedChars = textItem && "chars" in textItem ? textItem.chars ?? [] : [];
+    expect(countBodyChars(printedChars)).toBe(visibleBody);
   });
 
   it("emits per-column push limits when the spanning trim oscillates", () => {

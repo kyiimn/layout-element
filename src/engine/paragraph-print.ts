@@ -76,12 +76,11 @@ export function buildTextFramePrintPostData(
     }
 
     const baseFontSizeMm = engine.fontSize;
-    const effectiveColumnHeightMm = parentHeightMm > 0
-      ? parentHeightMm + (defaultLineHeightMm - baseFontSizeMm)
-      : 0;
-
-    const columnHeightMm = parentHeightMm;
-    const { alignOffsetMm, lineExtraGapMm } = engine._computeColumnVerticalLayoutMm(col, effectiveColumnHeightMm, baseFontSizeMm, columnHeightMm);
+    // 각주 밴드로 축소된 본문 높이 한계(단일 소스) — 화면(canvas)과 같은 경계를
+    // 인쇄도 소비해야 출력 PDF에 오버플로 본문이 각주 영역 위로 겹치지 않는다.
+    const effHeight = engine._effectiveColumnHeightMm(colIdx);
+    const effectiveColumnHeightMm = effHeight === Number.NEGATIVE_INFINITY ? 0 : effHeight;
+    const { alignOffsetMm, lineExtraGapMm } = engine._computeColumnVerticalLayoutMm(col, effectiveColumnHeightMm, baseFontSizeMm, engine._bodyColumnHeightMm(colIdx));
 
     let cumulativeTopMm = 0;
     let hasOverflowed = false;
@@ -95,7 +94,7 @@ export function buildTextFramePrintPostData(
       const sa = lineSpaceAfterMm(lineData);
 
       if (hasOverflowed) break;
-      if (effectiveColumnHeightMm > 0 && cumulativeTopMm + sb + lineH > effectiveColumnHeightMm + 1e-6) {
+      if (cumulativeTopMm + sb + lineH > effHeight + 1e-6) {
         hasOverflowed = true;
         break;
       }
@@ -267,10 +266,9 @@ export function buildTextFramePrintPostData(
     }
 
     const baseFontSizeMm2 = engine.fontSize;
-    const effectiveColumnHeightMm2 = parentHeightMm > 0
-      ? parentHeightMm + (defaultLineHeightMm - baseFontSizeMm2)
-      : 0;
-    const { alignOffsetMm: alignOffsetMm2, lineExtraGapMm: lineExtraGapMm2 } = engine._computeColumnVerticalLayoutMm(col, effectiveColumnHeightMm2, baseFontSizeMm2, parentHeightMm);
+    const effHeight2 = engine._effectiveColumnHeightMm(colIdx);
+    const effectiveColumnHeightMm2 = effHeight2 === Number.NEGATIVE_INFINITY ? 0 : effHeight2;
+    const { alignOffsetMm: alignOffsetMm2, lineExtraGapMm: lineExtraGapMm2 } = engine._computeColumnVerticalLayoutMm(col, effectiveColumnHeightMm2, baseFontSizeMm2, engine._bodyColumnHeightMm(colIdx));
 
     let cumulativeTopMm = 0;
     for (let li = 0; li < col.length; li++) {
@@ -281,7 +279,7 @@ export function buildTextFramePrintPostData(
       const sa = lineSpaceAfterMm(lineData);
       // 글자 루프(:88-92)와 동일한 컬럼 오버플로 게이트 — 넘친 라인의 장식선까지
       // 인쇄하면 화면에 없는 밑줄/취소선이 출력된다.
-      if (effectiveColumnHeightMm2 > 0 && cumulativeTopMm + sb + lineH > effectiveColumnHeightMm2 + 1e-6) {
+      if (cumulativeTopMm + sb + lineH > effHeight2 + 1e-6) {
         break;
       }
       // deco.x는 파트 로컬 좌표 — part.left(갭) + part.width 누적으로 절대화한다.
