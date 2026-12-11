@@ -11,7 +11,7 @@ import {
 } from "@/engine";
 import { transformMmRectCorners } from "@/utils";
 import type { AbsTransform, MmRect } from "@/engine";
-import type { DocumentData, FrameData, PageData, StoryData, TextHighlightItem } from "@/types";
+import type { DocumentData, FrameData, PageData, StoryData, TextHighlightItem, TextInlineData } from "@/types";
 import { DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
 import { buildTextHighlightItems, collectDocumentTextMatches } from "./find-replace";
 
@@ -82,7 +82,7 @@ const stubFontLoaderReady = (): void => {
 const makeTextFrame = (
   frameId: string,
   tfId: string,
-  content: string,
+  content: string | (string | TextInlineData)[],
   opts: Partial<FrameData> = {},
 ): FrameData => ({
   type: "frame",
@@ -350,6 +350,31 @@ describe("find highlight overlay (W-5)", () => {
         [makePage("p1", [makeTextFrame("f1", "tf1", "", { width: 80, height: 60 })])],
         {
           stories,
+          footnotes: [{ id: "fn-1", content: noteText }],
+          footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS, spanFootnotesAcrossColumns: false },
+        },
+      ),
+    );
+    const matches = collectDocumentTextMatches(engine, { query: "apple" });
+    const items = buildTextHighlightItems(engine, matches, { activeIndex: 0 });
+
+    expect(matches).toHaveLength(1);
+    expect(matches[0]!.noteId).toBe("fn-1");
+    expect(items).toHaveLength(1);
+    expect(items[0]!.frameId).toBe("tf1");
+    expect(items[0]!.rects.length).toBeGreaterThan(0);
+    const r = items[0]!.rects[0]!;
+    expect(r.width).toBeGreaterThan(0);
+    expect(r.height).toBeGreaterThan(0);
+  });
+
+  it("9. 각주 매치: 단일(비스레드) 문단의 각주 밴드도 하이라이트 rect를 산출한다", async () => {
+    stubFontLoaderReady();
+    const noteText = "apple pie";
+    const engine = await buildDocEngine(
+      baseDoc(
+        [makePage("p1", [makeTextFrame("f1", "tf1", ["본문 ", { content: "1", footnoteId: "fn-1" }])])],
+        {
           footnotes: [{ id: "fn-1", content: noteText }],
           footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS, spanFootnotesAcrossColumns: false },
         },

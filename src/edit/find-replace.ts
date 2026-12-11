@@ -617,6 +617,35 @@ const collectNoteCoverageEntries = (
       break;
     }
   }
+  // 단일(비스레드) 문단 폴백 — 스토리에 없는 텍스트 프레임의 각주 밴드도 검색한다.
+  // 스토리·표 채널이 없으면 각주는 참조를 담은 단일 문단의 밴드에 조판된다
+  // (`EditManager._resolveNoteChainEntries`의 마운트 DOM 폴백과 동일 시나리오 —
+  // 레거시 단일 페이지 등). 이 폴백이 없으면 단일 문단의 각주가 검색·하이라이트·
+  // 치환에서 통째로 누락된다.
+  if (entries.length === 0) {
+    let chainBase = 0;
+    for (const pageEngine of documentEngine.pageEngines) {
+      for (const textFrame of pageEngine.collectVisibleTextFrameEngines()) {
+        const blocks = enumerateFootnoteBlocks(textFrame, footnoteId);
+        const prefix = textFrame.getFootnotePrefix(footnoteId);
+        if (prefix === undefined) continue;
+        const id = textFrame.id;
+        if (id === undefined) continue;
+        entries.push({
+          frameId: id,
+          channel: "text",
+          engine: textFrame,
+          chainBase,
+          absLeft: textFrame.data.parentAbsRect.absLeft,
+          absTop: textFrame.data.parentAbsRect.absTop,
+          absTransform: textFrame.absTransform,
+          blocks,
+          prefix,
+        });
+        chainBase += blocks.reduce((a, b) => a + b.chars, 0);
+      }
+    }
+  }
   if (entries.length === 0) return [];
 
   const first = entries[0]!;

@@ -6,7 +6,7 @@ import {
   PageEngine,
   TextFrameEngine,
 } from "@/engine";
-import type { DocumentData, FrameData, MasterPageData, PageData, StoryData } from "@/types";
+import type { DocumentData, FrameData, MasterPageData, PageData, StoryData, TextInlineData } from "@/types";
 import { DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
 import {
   collectDocumentTextMatches,
@@ -42,7 +42,7 @@ const makePage = (id: string, children: FrameData[] = [], extra: Partial<PageDat
 const makeTextFrame = (
   frameId: string,
   tfId: string,
-  content: string,
+  content: string | (string | TextInlineData)[],
   opts: Partial<FrameData> = {},
 ): FrameData => ({
   type: "frame",
@@ -336,6 +336,33 @@ describe("collectDocumentTextMatches (W-3)", () => {
     expect(matches.map((m) => [m.start, m.end, m.text])).toEqual([
       [0, 5, "apple"],
       [10, 15, "apple"],
+    ]);
+  });
+
+  it("8. 각주 본문: 단일(비스레드) 문단의 각주 밴드도 검색된다", async () => {
+    const noteText = "apple pie apple";
+    // stories 없음 — 각주 참조를 담은 단일 문단의 밴드에 조판된다(레거시 단일
+    // 페이지 등). collectNoteCoverageEntries의 단일 문단 폴백이 없으면 검색이
+    // 통째로 누락된다.
+    const doc = baseDoc(
+      [makePage("p1", [makeTextFrame("f1", "tf1", ["본문 ", { content: "1", footnoteId: "fn-1" }])])],
+      {
+        footnotes: [{ id: "fn-1", content: noteText }],
+        footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS, spanFootnotesAcrossColumns: false },
+      },
+    );
+    const engine = await buildDocEngine(doc);
+
+    const matches = collectDocumentTextMatches(engine, { query: "apple" });
+
+    expect(matches).toHaveLength(2);
+    expect(matches.every((m) => m.noteId === "fn-1")).toBe(true);
+    expect(matches.every((m) => m.frameId === "tf1")).toBe(true);
+    expect(matches.every((m) => m.pageId === "p1")).toBe(true);
+    expect(matches.every((m) => m.storyId === undefined)).toBe(true);
+    expect(matches.map((m) => [m.start, m.end])).toEqual([
+      [0, 5],
+      [10, 15],
     ]);
   });
 });
