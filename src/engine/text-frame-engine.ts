@@ -4750,8 +4750,17 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
   /**
    * 각주·미주 참조 토큰 런의 표시 문자열을 `noteNumbers`의 참조 문자열로 재조정한
-   * 레이아웃 뷰를 반환한다. 저장값이 이미 최신이면 입력 참조를 그대로 반환한다
-   * (무변경 — run 맵·평문 오프셋과의 정합 유지).
+   * 레이아웃 뷰를 반환한다. 저장값이 이미 최신이어 참조 번호 치환이 불필요해도,
+   * 참조 토큰이 있으면 **항상 새 배열 참조**를 돌려준다.
+   *
+   * 이유: 파싱 결과(`_parseContents`)는 참조 번호 치환뿐 아니라 각주/미주 옵션
+   * (`referencePosition`의 윗첨자·아래첨자, `referenceCharacterStyleName`)에도
+   * 의존하는데, 공유 파싱 캐시(`_PARSED_CONTENTS_BY_REF`)는 `_textContent` **참조만**
+   * 키로 삼는다. 컨텍스트 무장 전(`_layoutThreads`)에 파싱된 콘텐츠(윗첨자 미적용)가
+   * 이 참조 키로 남아 있으면, 무장 후 재파싱이 stale 히트해 윗첨자가 적용되지 않는다.
+   * 무장 시 참조를 새로 만들면 공유 캐시가 자연히 miss해 컨텍스트를 반영한 파싱이
+   * 수행된다. 참조 번호가 실제로 바뀌면 `substituteNoteReferences`가 이미 새 배열을
+   * 반환하므로 그대로 쓴다.
    */
   private _applyFootnoteReferenceView(content: string | (string | TextInlineData)[]): string | (string | TextInlineData)[] {
     const ctx = this._footnoteContext;
@@ -4761,10 +4770,11 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       (item) => typeof item !== "string" && (item.footnoteId !== undefined || item.endnoteId !== undefined),
     );
     if (!hasNoteTokens) return content;
-    return substituteNoteReferences(content, {
+    const substituted = substituteNoteReferences(content, {
       footnotes: ctx.noteNumbers,
       endnotes: ctx.endnoteNumbers ?? new Map<string, ResolvedNoteNumber>(),
     });
+    return substituted === content ? content.slice() : substituted;
   }
 
   private _collectBodyLineMetrics(): { colsMetrics: BodyLineMetrics[][]; anyFootnote: boolean } {

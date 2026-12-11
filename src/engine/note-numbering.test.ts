@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_FOOTNOTE_OPTIONS, type DocumentData, type TextInlineData } from "@/types";
+import { NOTE_REFERENCE_SIZE_RATIO, NOTE_REFERENCE_BASELINE_RATIO } from "@/constants";
 import { computeDocumentNoteNumbers, substituteNoteReferences } from "./note-numbering";
 import { ColorRegistryEngineImpl } from "./color-registry-engine";
 import { DocumentEngine } from "./document-engine";
 import { FontLoaderEngineImpl } from "./font-loader-engine";
 import { PageEngine } from "./page-engine";
+import { TextFrameEngine } from "./text-frame-engine";
 
 type RestartEvery = "none" | "page" | "spread" | "section";
 type NoteTokenRun = { content: string; footnoteId: string };
@@ -228,5 +230,45 @@ describe("note-numbering", () => {
     expect(res.footnotes.get("fn-B1")?.formattedNumber).toBe("1");
     expect(res.footnotes.get("fn-B2")?.formattedNumber).toBe("2");
     expect(res.orderedFootnoteIds).toEqual(["fn-A1", "fn-B1", "fn-B2"]);
+  });
+
+  it("applies the superscript reference style on the first layout (참조 마커 윗첨자 — 재배치 불필요)", () => {
+    // 참조 번호가 이미 최신이어 substituteNoteReferences가 no-op(입력 참조 반환)인
+    // 경우에도, 컨텍스트 무장 전 파싱이 공유 파싱 캐시에 stale 콘텐츠(윗첨자 미적용)를
+    // 남기면 첫 배치에서 윗첨자가 빠진다. 이 회귀는 단 1회 layout으로 윗첨자가
+    // 적용됨을 단언한다.
+    const baseFs = 4;
+    const doc: DocumentData = {
+      width: 100,
+      height: 100,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: { lineGap: 1 },
+      textStyle: { fontFamily: "sans-serif", fontSize: baseFs },
+      footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS, spanFootnotesAcrossColumns: false },
+      footnotes: [{ id: "fn-1", content: ["각주 본문"] }],
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 100,
+          height: 100,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: { lineGap: 1 },
+          textStyle: { fontFamily: "sans-serif", fontSize: baseFs },
+          children: [frameWithTokens("f1", ["본문", { content: "1", footnoteId: "fn-1" }])],
+        },
+      ],
+    };
+    const engine = createAndLayoutDocEngine(doc);
+    const tf = engine.findEngineById("tf-f1");
+    if (!(tf instanceof TextFrameEngine)) throw new Error("missing text frame engine");
+
+    const refStyle = tf.columnContents[0]?.[0]?.parts[0]?.inlineStyles?.find(
+      (s) => s?.baselineShift !== undefined,
+    );
+    expect(refStyle?.fontSize).toBeCloseTo(baseFs * NOTE_REFERENCE_SIZE_RATIO, 5);
+    expect(refStyle?.baselineShift).toBeCloseTo(baseFs * NOTE_REFERENCE_BASELINE_RATIO, 5);
   });
 });
