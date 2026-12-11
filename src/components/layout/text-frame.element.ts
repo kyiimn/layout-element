@@ -775,7 +775,7 @@ export class LayoutTextFrameElement extends HTMLElement {
       footnoteId,
       prefix,
       manager.getFootnoteChainDisplayBase(footnoteId, this),
-    ) ?? { displayOffset: 0, noteOffset: 0 };
+    );
   }
 
   /**

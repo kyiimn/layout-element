@@ -7377,7 +7377,7 @@ export class EditManager {
 
   /**
    * 각주 본문 내용을 수정한다 (A-1 엔진 기록 단일 경로 — 문서 재주입 없음).
-   * `paragraphs`가 전달되고 현재 노트의 `paragraphs`와 참조가 다을 때만 함께 반영한다
+   * `paragraphs`가 전달되고 현재 노트의 `paragraphs`와 참조가 다를 때만 함께 반영한다
    * (전달 없으면 기존 참조 유지 — omit-when-unchanged). 기록·소유 체인 재배치는
    * `DocumentEngine.updateFootnoteBody`가 동기 완결하므로 반환 직후 `extractData`
    * 읽기 계약이 유효하다. 성공 시 본문과 같은 `textChange`를 발행해 호스트의 기존

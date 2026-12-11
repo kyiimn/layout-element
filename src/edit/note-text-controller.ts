@@ -314,7 +314,7 @@ export class NoteTextController implements EditableTextSurface {
       offset: cursor.offset,
       hasShortcut: ev.ctrlKey || ev.metaKey,
       isShift: ev.shiftKey,
-      cursor: cursor as unknown as { offset: number; bias: 'start' | 'end'; selection: unknown },
+      cursor,
       mapper: { findVisualLineBounds: (o) => this.getLineAt(o) },
       isThreadtextFrame: false,
       cursorMaxOffset: () => null,
