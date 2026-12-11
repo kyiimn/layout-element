@@ -6,9 +6,9 @@ import { EditManager, type EditManagerEvent } from "./edit-manager";
 import { ColorRegistry } from "@/resource/color-registry";
 import { FontLoader } from "@/resource/font-loader";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
-import { buildFootnoteGlyphAreas, enumerateFootnoteEmptyLines } from "@/engine/footnote-layout";
+import { buildFootnoteGlyphAreas, enumerateFootnoteEmptyLines, footnotePrefixLength } from "@/engine/footnote-layout";
 import { DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
-import type { DocumentData, ParagraphBlockStyle, TextInlineData, TextInlineStyle, NoteItemData } from "@/types";
+import type { DocumentData, NamedStyleDefinition, ParagraphBlockStyle, TextInlineData, TextInlineStyle, NoteItemData } from "@/types";
 import type { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import type { LayoutCursorElement, LayoutSelectionElement } from "@/components/edit";
 import { pastePlainText } from "./core/clipboard";
@@ -80,6 +80,8 @@ const makeDoc = (
   boldStyle: TextInlineStyle,
   noteContent: NoteItemData["content"] = ["가", "중", { content: "볼드", textInlineStyle: boldStyle }, "다"],
   frameWidthMm = 80,
+  noteParagraphs: ParagraphBlockStyle[] = [{ styleName: "주석" }],
+  styles?: DocumentData["styles"],
 ): DocumentData => ({
   id: "doc-note-edit",
   width: 100,
@@ -88,11 +90,12 @@ const makeDoc = (
   gap: 0,
   paragraphStyle: { lineGap: 1.4 },
   textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+  ...(styles !== undefined && { styles }),
   footnotes: [
     {
       id: "fn-1",
       content: noteContent,
-      paragraphs: [{ styleName: "주석" }] as ParagraphBlockStyle[],
+      paragraphs: noteParagraphs,
     },
   ],
   pages: [
@@ -135,6 +138,8 @@ const setup = (
   noteRunStyle: TextInlineStyle = { fontWeight: 700 },
   noteContent: NoteItemData["content"] = ["가", "중", { content: "볼드", textInlineStyle: noteRunStyle }, "다"],
   frameWidthMm = 80,
+  noteParagraphs: ParagraphBlockStyle[] = [{ styleName: "주석" }],
+  styles?: DocumentData["styles"],
 ): {
   docEl: LayoutDocumentElement;
   manager: EditManager;
@@ -145,7 +150,7 @@ const setup = (
   ensureJsdomShims();
   const docEl = new LayoutDocumentElement();
   document.body.appendChild(docEl);
-  docEl.data = makeDoc(noteRunStyle, noteContent, frameWidthMm);
+  docEl.data = makeDoc(noteRunStyle, noteContent, frameWidthMm, noteParagraphs, styles);
   docEl.layout();
   // 2차 layout — 1차 layout 시점(_layoutStructure가 page 엔진 구축 전에 collect)에는
   // DocumentEngine._data의 frame children이 비축되어 각주 컨텍스트가 arm되지 않는다.
@@ -191,6 +196,12 @@ const cssRgb = (hex: string): string => {
 
 const findTextarea = (tfEl: TfElement): HTMLTextAreaElement =>
   (tfEl.shadowRoot ?? tfEl).querySelector("textarea[data-footnote-edit='fn-1']") as HTMLTextAreaElement;
+
+/** 노트 인라인 콘텐츠의 평문 — 런 이어붙임 */
+const notePlain = (content: NoteItemData["content"] | undefined): string =>
+  ((content as (string | TextInlineData)[] | undefined) ?? [])
+    .map((c) => (typeof c === "string" ? c : c.content))
+    .join("");
 
 describe("NoteTextController — 각주 본문 인컨텍스트 편집", () => {
   beforeEach(async () => {
@@ -514,6 +525,174 @@ describe("NoteTextController — 각주 본문 인컨텍스트 편집", () => {
     expect(rect).not.toBeNull();
     expect(rect!.top).toBeCloseTo(inserted.yMm * ppm, 6);
     docEl.remove();
+  });
+
+  it("parks the caret at the trailing empty line front after Enter at the last line's end", () => {
+    const { docEl, manager, tfEl, ppm } = setup({ fontWeight: 700 }, ["첫째줄\n둘째줄\n셋째줄"]);
+    manager.focusNote("fn-1", 11, tfEl as unknown as LayoutTextFrameElement);
+    const textarea = findTextarea(tfEl);
+    // 마지막 라인 끝 Enter — plain에 trailing \n가 생기고 커서는 문단 길이(빈 4번째 줄 앞)
+    textarea.value = "첫째줄\n둘째줄\n셋째줄\n";
+    textarea.setSelectionRange(12, 12);
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(manager.focusedNote?.noteOffset).toBe(12);
+
+    // 문장 끝 빈 줄(endOfText 라인)도 빈 라인 기록을 가진다 — 커서 주차 단일 소스
+    const empties = enumerateFootnoteEmptyLines(tfEl.engine, "fn-1");
+    expect(empties).toHaveLength(1);
+    // prefix("1"+구분자)=2 + plain("첫째줄\n둘째줄\n셋째줄\n")=12 → 빈 줄 시작 = 14
+    expect(empties[0]!.sourceOffset).toBe(14);
+    const rect = manager.noteEditSession!.getCursorRect(12, "start");
+    expect(rect).not.toBeNull();
+    expect(rect!.top).toBeCloseTo(empties[0]!.yMm * ppm, 6);
+    expect(rect!.left).toBeCloseTo(empties[0]!.xMm * ppm, 6);
+    // Enter 이전 라인(셋째줄의 마지막 glyph) 기하와 달라야 한다
+    const glyphs = (buildFootnoteGlyphAreas(tfEl.engine) as import("@/engine/footnote-layout").FootnoteGlyphArea[])
+      .flatMap((a) => a.blocks)
+      .filter((blk) => blk.footnoteId === "fn-1")
+      .flatMap((blk) => blk.glyphs);
+    const lastGlyphBefore = glyphs[glyphs.length - 1]!;
+    expect(rect!.top).not.toBeCloseTo(lastGlyphBefore.yMm * ppm, 6);
+    docEl.remove();
+  });
+
+  it("types at the trailing empty line front — insert lands where the caret shows", () => {
+    const { docEl, manager, tfEl, ppm } = setup({ fontWeight: 700 }, ["첫째줄\n둘째줄\n셋째줄\n"]);
+    manager.focusNote("fn-1", 12, tfEl as unknown as LayoutTextFrameElement);
+    // 타이핑 전 커서(빈 줄 앞, offset 12)가 빈 줄 기하에 주차되는지 — 결함 시 FAIL
+    const emptiesBefore = enumerateFootnoteEmptyLines(tfEl.engine, "fn-1");
+    expect(emptiesBefore).toHaveLength(1);
+    const beforeRect = manager.noteEditSession!.getCursorRect(12, "start");
+    expect(beforeRect).not.toBeNull();
+    expect(beforeRect!.top).toBeCloseTo(emptiesBefore[0]!.yMm * ppm, 6);
+    const textarea = findTextarea(tfEl);
+    // 빈 4번째 줄 앞(offset 12)에서 '가' 타이핑 — 네이티브 삽입 후 커서 13
+    textarea.value = "첫째줄\n둘째줄\n셋째줄\n가";
+    textarea.setSelectionRange(13, 13);
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(manager.focusedNote?.noteOffset).toBe(13);
+    const glyphs = (buildFootnoteGlyphAreas(tfEl.engine) as import("@/engine/footnote-layout").FootnoteGlyphArea[])
+      .flatMap((a) => a.blocks)
+      .filter((blk) => blk.footnoteId === "fn-1")
+      .flatMap((blk) => blk.glyphs);
+    const inserted = glyphs.find((g) => g.char === "가")!;
+    const rect = manager.noteEditSession!.getCursorRect(13, "start");
+    expect(rect).not.toBeNull();
+    // 커서(오른쪽 경계)가 삽입 글자 기하와 일치 — 보이는 곳 = 실제 삽입 위치
+    expect(rect!.top).toBeCloseTo(inserted.yMm * ppm, 6);
+    expect(rect!.left).toBeCloseTo((inserted.xMm + inserted.widthMm) * ppm, 6);
+    docEl.remove();
+  });
+
+  it("maps a click inside the trailing empty line to its row front", () => {
+    const { docEl, manager, tfEl, block, ppm } = setup({ fontWeight: 700 }, ["첫째줄\n둘째줄\n셋째줄\n"]);
+    const empty = enumerateFootnoteEmptyLines(tfEl.engine, "fn-1")[0]!;
+    expect(empty.sourceOffset).toBe(14);
+    const { clientX, clientY } = clickPx(manager, ppm, empty.xMm + 0.5, empty.yMm + empty.heightMm * 0.5);
+    block.dispatchEvent(new MouseEvent("click", { clientX, clientY, bubbles: true }));
+    expect(manager.focusedNote?.noteOffset).toBe(12);
+    docEl.remove();
+  });
+
+  const noteGlyphRows = (tfEl: TfElement): Array<Array<import("@/engine/footnote-layout").FootnoteGlyph>> => {
+    const glyphs = (buildFootnoteGlyphAreas(tfEl.engine) as import("@/engine/footnote-layout").FootnoteGlyphArea[])
+      .flatMap((a) => a.blocks)
+      .filter((blk) => blk.footnoteId === "fn-1")
+      .flatMap((blk) => blk.glyphs);
+    const rows: Array<Array<(typeof glyphs)[number]>> = [];
+    for (const g of glyphs.sort((a, b) => a.sourceOffset - b.sourceOffset)) {
+      const last = rows[rows.length - 1]?.[rows[rows.length - 1]!.length - 1];
+      if (last === undefined || Math.abs(last.yMm - g.yMm) > 1e-6) rows.push([g]);
+      else rows[rows.length - 1]!.push(g);
+    }
+    return rows;
+  };
+
+  it("parks the caret on the typed char's row at a soft-wrap boundary after commit (타이핑 경계 bias)", () => {
+    const { docEl, manager, tfEl, ppm } = setup({ fontWeight: 700 }, ["가나다라마바사아자차카타파하"], 25);
+    manager.focusNote("fn-1", 0, tfEl as unknown as LayoutTextFrameElement);
+    const prefix = footnotePrefixLength("1", DEFAULT_FOOTNOTE_OPTIONS.separator);
+    const rows = noteGlyphRows(tfEl);
+    expect(rows.length).toBe(2);
+    // 라인 경계 — 두 번째 행 첫 glyph의 note 오프셋(소프트랩: 개행 슬롯 없음)
+    const boundary = rows[1]![0]!.sourceOffset - prefix;
+    // 무변경 커밋(커밋 생략 — 커서만 반영)으로 커서를 경계에 놓는다: 소프트랩
+    // 경계는 이중 시각(이전 행 끝 ≠ 다음 행 앞)을 가진다.
+    const textarea = findTextarea(tfEl);
+    textarea.setSelectionRange(boundary, boundary);
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(manager.focusedNote?.noteOffset).toBe(boundary);
+    // 결함 상태에서는 'start' — 다음 행 앞(재래핑 직후 잉크는 이전 행)을 가리킨다
+    expect(manager.focusedNote?.bias).toBe("end");
+    const rect = manager.noteEditSession!.getCursorRect(boundary, manager.focusedNote!.bias);
+    expect(rect!.top).toBeCloseTo(rows[0]![rows[0]!.length - 1]!.yMm * ppm, 6);
+    // 이중 시각 유효성 — start 배치는 다른 행이다
+    const startRect = manager.noteEditSession!.getCursorRect(boundary, "start");
+    expect(startRect!.top).toBeCloseTo(rows[1]![0]!.yMm * ppm, 6);
+    expect(startRect!.top).not.toBeCloseTo(rect!.top, 6);
+    docEl.remove();
+  });
+
+  it("parks a wrapped line-end click on the clicked row and preserves it across re-entry", async () => {
+    const { docEl, manager, tfEl, block, ppm } = setup({ fontWeight: 700 }, ["가나다라마바사아자차카타파하"], 25);
+    const rows = noteGlyphRows(tfEl);
+    expect(rows.length).toBe(2);
+    const row1Last = rows[0]![rows[0]!.length - 1]!;
+    const point = clickPx(manager, ppm, row1Last.xMm + row1Last.widthMm * 0.75, row1Last.yMm + row1Last.lineMaxFontSizeMm / 2);
+    block.dispatchEvent(new MouseEvent("click", { clientX: point.clientX, clientY: point.clientY, bubbles: true }));
+    expect(manager.focusedNote?.bias).toBe("end");
+    const rect = manager.noteEditSession!.getCursorRect(manager.focusedNote!.noteOffset, manager.focusedNote!.bias);
+    expect(rect!.top).toBeCloseTo(row1Last.yMm * ppm, 6);
+    expect(rect!.left).toBeCloseTo((row1Last.xMm + row1Last.widthMm) * ppm, 6);
+    // 동일 클릭 재진입(mountIn 동기화) — bias가 'start'로 사라지면 결함(구 덮어쓰기 회귀)
+    await new Promise((r) => setTimeout(r, 330)); // 더블클릭 윈도우(300ms) 이후의 두 번의 독립 클릭
+    block.dispatchEvent(new MouseEvent("click", { clientX: point.clientX, clientY: point.clientY, bubbles: true }));
+    expect(manager.focusedNote?.bias).toBe("end");
+    docEl.remove();
+  });
+
+  it("syncs the textarea native selection with the drag-driven logical caret", () => {
+    const { docEl, manager, tfEl, ppm } = setup({ fontWeight: 700 }, ["가나다라마바사아자차카타파하"], 25);
+    manager.focusNote("fn-1", 0, tfEl as unknown as LayoutTextFrameElement);
+    const session = manager.noteEditSession!;
+    const prefix = footnotePrefixLength("1", DEFAULT_FOOTNOTE_OPTIONS.separator);
+    const rows = noteGlyphRows(tfEl);
+    const row2First = rows[1]![0]!;
+    // 드래그 앙커(오프셋 0) → 두 번째 행 첫 glyph 앞 경계로 mousemove
+    session.beginNoteDrag(false, null);
+    const move = clickPx(manager, ppm, row2First.xMm + row2First.widthMm * 0.25, row2First.yMm + row2First.lineMaxFontSizeMm / 2);
+    document.dispatchEvent(new MouseEvent("mousemove", { clientX: move.clientX, clientY: move.clientY, bubbles: true }));
+    const target = row2First.sourceOffset - prefix;
+    expect(manager.focusedNote?.noteOffset).toBe(target);
+    expect(manager.focusedNote?.selection).toEqual({ start: 0, end: target });
+    // 결함 상태에서는 textarea 네이티브 선택이 앙커(0)에 머문다 — 타이핑이 구 위치에 삽입된다
+    const textarea = findTextarea(tfEl);
+    expect(textarea.selectionStart).toBe(0);
+    expect(textarea.selectionEnd).toBe(target);
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    // 드래그 종료 행 소유권 확정 — 라인 경계는 이전 행 끝 주차
+    expect(manager.focusedNote?.bias).toBe("end");
+    docEl.remove();
+  });
+
+  it("keeps 'start' ownership for newline-slot, empty-row and past-end carets (무독성)", () => {
+    // 하드 개행 경계 — \n 슬롯 주차가 소유(bias 무영향)
+    const first = setup({ fontWeight: 700 }, ["첫째줄\n둘째줄\n셋째줄"]);
+    first.manager.focusNote(
+      "fn-1",
+      3,
+      first.tfEl as unknown as LayoutTextFrameElement,
+    );
+    expect(
+      first.manager.noteEditSession!.resolveNoteLineBoundaryBias(
+        first.manager.focusedNote!.noteOffset,
+      ),
+    ).toBe("start");
+    // 문장 끝(개행 없는 past-end) — 마지막 glyph 우측 주차(bias 무영향)
+    expect(
+      first.manager.noteEditSession!.resolveNoteLineBoundaryBias(11),
+    ).toBe("start");
+    first.docEl.remove();
   });
 
   it("dispatches footnote-click with display/note offsets as the non-edit-mode fallback (G4)", () => {
@@ -1292,6 +1471,196 @@ describe("NoteTextController — note pending style 표면 (WU-P)", () => {
     // 라인 — 셋째 라인은 note 논리 [4, 6)이다(개행 뒤 라인의 바른 경계)
     expect(session.getLineAt(4)).toEqual({ start: 4, end: 6 });
     expect(session.hitTest({ x: clientX, y: clientY })).toEqual({ offset: 4 });
+    docEl.remove();
+  });
+});
+
+describe("NoteTextController — 본문 계약 이식 (WU-1·2·3·4·5)", () => {
+  beforeEach(async () => {
+    ensureJsdomShims();
+    await ColorRegistry.getInstance().init({ K100: { c: 0, m: 0, y: 0, k: 255 } });
+  });
+
+  it("paints a 1px line per composed line instead of a selection band (WU-1)", () => {
+    const { docEl, manager, tfEl } = setup({ fontWeight: 700 }, ["가나다\n라마바"], 80);
+    manager.focusNote("fn-1", 0, tfEl as unknown as LayoutTextFrameElement);
+    const textarea = findTextarea(tfEl)!;
+    const root = tfEl.shadowRoot ?? tfEl;
+    expect(root.querySelectorAll("[data-footnote-composition='fn-1']").length).toBe(0);
+
+    textarea.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+    const update = new Event("compositionupdate", { bubbles: true }) as Event & { data?: string };
+    update.data = "가나다\n라";
+    textarea.dispatchEvent(update);
+
+    // 조합 범위가 두 라인(1행 "가나다", 2행 "라")에 걸친다 — 라인별 밑줄 1개
+    const underlines = [...root.querySelectorAll<HTMLElement>("div[data-footnote-composition='fn-1']")];
+    expect(underlines).toHaveLength(2);
+    for (const el of underlines) {
+      expect(el.tagName).toBe("DIV");
+      expect(el.style.height).toBe("1px");
+      expect(el.style.backgroundColor).toBe(cssRgb("#000000"));
+    }
+    // 선택 밴드가 아니다 — 조합과 선택의 시각 구분 계약
+    expect(root.querySelectorAll("x-layout-selection[data-footnote-composition='fn-1']").length).toBe(0);
+
+    textarea.dispatchEvent(new Event("compositionend", { bubbles: true }));
+    expect(root.querySelectorAll("[data-footnote-composition='fn-1']").length).toBe(0);
+    docEl.remove();
+  });
+
+  it("moves to the next paragraph style on Enter at a block end (WU-2)", () => {
+    const styles = [
+      { name: "제목", type: "paragraph", nextStyle: "본문" },
+      { name: "본문", type: "paragraph" },
+    ] as NamedStyleDefinition[];
+    const { docEl, manager, tfEl } = setup(
+      { fontWeight: 700 },
+      ["가나다"],
+      80,
+      [{ styleName: "제목" }],
+      styles,
+    );
+    manager.focusNote("fn-1", 3, tfEl as unknown as LayoutTextFrameElement);
+    const textarea = findTextarea(tfEl)!;
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+
+    const note = docEl.data.footnotes?.[0];
+    expect(notePlain(note?.content)).toBe("가나다\n");
+    expect(note?.paragraphs?.[0]?.styleName).toBe("제목");
+    expect(note?.paragraphs?.[1]?.styleName).toBe("본문");
+    expect(manager.focusedNote?.noteOffset).toBe(4);
+    expect(manager.focusedNote?.bias).toBe("start");
+    docEl.remove();
+  });
+
+  it("keeps the current block style on Enter mid-block (nextStyle 미적용)", () => {
+    const styles = [
+      { name: "제목", type: "paragraph", nextStyle: "본문" },
+      { name: "본문", type: "paragraph" },
+    ] as NamedStyleDefinition[];
+    const { docEl, manager, tfEl } = setup(
+      { fontWeight: 700 },
+      ["가나다"],
+      80,
+      [{ styleName: "제목" }],
+      styles,
+    );
+    manager.focusNote("fn-1", 1, tfEl as unknown as LayoutTextFrameElement);
+    const textarea = findTextarea(tfEl)!;
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+
+    const note = docEl.data.footnotes?.[0];
+    expect(notePlain(note?.content)).toBe("가\n나다");
+    expect(note?.paragraphs?.[1]?.styleName).toBe("제목");
+    docEl.remove();
+  });
+
+  it("deletes the selection and inserts the newline at its start on Enter (selection 계약)", () => {
+    const { docEl, manager, tfEl } = setup({ fontWeight: 700 }, ["가나다라"]);
+    manager.focusNote("fn-1", 1, tfEl as unknown as LayoutTextFrameElement);
+    manager.moveNoteCaret(3, { start: 1, end: 3 });
+    manager.noteEditSession?.resync();
+    const textarea = findTextarea(tfEl)!;
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+
+    expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe("가\n라");
+    expect(manager.focusedNote?.noteOffset).toBe(2);
+    expect(manager.focusedNote?.selection).toBeNull();
+    docEl.remove();
+  });
+
+  it("clears the list style on Enter in an empty list block instead of inserting a newline (WU-2)", () => {
+    const paragraphs: ParagraphBlockStyle[] = [
+      { styleName: "본문" },
+      { paragraphStyle: { listStyle: { type: "bullet", level: 0 } } },
+    ];
+    const { docEl, manager, tfEl } = setup({ fontWeight: 700 }, ["가\n"], 80, paragraphs);
+    manager.focusNote("fn-1", 2, tfEl as unknown as LayoutTextFrameElement);
+    const textarea = findTextarea(tfEl)!;
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+
+    const note = docEl.data.footnotes?.[0];
+    // 개행이 삽입되지 않는다 — 목록 탈출은 스타일 해제로 종료한다
+    expect(notePlain(note?.content)).toBe("가\n");
+    // 해제된 블록은 빈 엔트리로 정리된다(후행 빈 블록 pop)
+    expect(note?.paragraphs).toHaveLength(1);
+    expect(note?.paragraphs?.[0]?.styleName).toBe("본문");
+    docEl.remove();
+  });
+
+  it("places the caret on the new row front after Enter at a line end (WU-5)", () => {
+    const { docEl, manager, tfEl, ppm } = setup({ fontWeight: 700 }, ["첫째줄\n둘째줄\n셋째줄"]);
+    manager.focusNote("fn-1", 3, tfEl as unknown as LayoutTextFrameElement);
+    const textarea = findTextarea(tfEl)!;
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+
+    expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe("첫째줄\n\n둘째줄\n셋째줄");
+    expect(manager.focusedNote?.noteOffset).toBe(4);
+    expect(manager.focusedNote?.bias).toBe("start");
+    const empties = enumerateFootnoteEmptyLines(tfEl.engine, "fn-1");
+    expect(empties).toHaveLength(1);
+    const rect = manager.noteEditSession!.getCursorRect(4, "start");
+    expect(rect).not.toBeNull();
+    expect(rect!.top).toBeCloseTo(empties[0]!.yMm * ppm, 6);
+    docEl.remove();
+  });
+
+  it("keeps 'start' ownership when a native newline arrives through input (WU-5 안전망)", () => {
+    const { docEl, manager, tfEl } = setup({ fontWeight: 700 }, ["첫째줄\n둘째줄"]);
+    manager.focusNote("fn-1", 3, tfEl as unknown as LayoutTextFrameElement);
+    const textarea = findTextarea(tfEl)!;
+    textarea.value = "첫째줄\n\n둘째줄";
+    textarea.setSelectionRange(4, 4);
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+
+    expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe("첫째줄\n\n둘째줄");
+    expect(manager.focusedNote?.bias).toBe("start");
+    expect(manager.noteEditSession!.getCursorRect(4, "start")).not.toBeNull();
+    docEl.remove();
+  });
+
+  it("includes footnoteId in the note textChange payload (WU-3)", () => {
+    const { docEl, manager, tfEl } = setup();
+    manager.focusNote("fn-1", 0, tfEl as unknown as LayoutTextFrameElement);
+    const textarea = findTextarea(tfEl)!;
+    const events: EditManagerEvent[] = [];
+    manager.addEventListener("textChange", (ev) => events.push(ev));
+
+    textarea.value = `${textarea.value}라`;
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+
+    expect(events).toHaveLength(1);
+    expect(events[0]!.footnoteId).toBe("fn-1");
+    expect(events[0]!.controller).toBeNull();
+    docEl.remove();
+  });
+
+  it("emits cursorMove with footnoteId on note navigation, typing and click (WU-4)", () => {
+    const { docEl, manager, tfEl, block, ppm } = setup({ fontWeight: 700 }, ["첫째줄\n둘째줄\n셋째줄"]);
+    manager.focusNote("fn-1", 0, tfEl as unknown as LayoutTextFrameElement);
+    const textarea = findTextarea(tfEl)!;
+    const seen: EditManagerEvent[] = [];
+    manager.addEventListener("cursorMove", (ev) => seen.push(ev));
+
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((ev) => ev.footnoteId === "fn-1" && ev.controller === null)).toBe(true);
+
+    seen.length = 0;
+    textarea.value = `${textarea.value}가`;
+    textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen[0]!.footnoteId).toBe("fn-1");
+
+    seen.length = 0;
+    const first = bodyGlyph(tfEl, "첫");
+    const point = clickPx(manager, ppm, first.xMm + first.widthMm * 0.25, first.yMm + first.lineMaxFontSizeMm / 2);
+    block.dispatchEvent(new MouseEvent("click", { clientX: point.clientX, clientY: point.clientY, bubbles: true }));
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen[0]!.footnoteId).toBe("fn-1");
     docEl.remove();
   });
 });

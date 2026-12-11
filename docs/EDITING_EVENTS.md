@@ -335,11 +335,13 @@ manager.addEventListener('textChange', (event) => {
 |------|------|------|
 | `type` | `'textChange'` | 이벤트 타입 |
 | `textFrame` | `LayoutTextFrameElement` | 텍스트가 변경된 단락 |
-| `controller` | `TextEditController \| null` | 편집 컨트롤러. `TextEditController` 경로에서는 인스턴스, `notifyTextChange(textFrame)` public API 경로(PlaceGun 주입, AI fit 등)에서는 `null` |
+| `controller` | `TextEditController \| null` | 편집 컨트롤러. `TextEditController` 경로에서는 인스턴스, `notifyTextChange(textFrame)` public API 경로(PlaceGun 주입, AI fit 등)와 **각주 본문 편집**에서는 `null` |
+| `footnoteId` | `string \| undefined` | 각주 본문 편집(textChange)에서 대상 노트 id. 본문 이벤트에는 없다 |
 
 **발생 트리거**:
 - `TextEditController`에서 텍스트가 변경될 때 `EditManager._notifyTextChange(controller)` → `_dispatch('textChange', controller)`.
 - `TextEditController`를 거치지 않는 텍스트 변경 경로(PlaceGun 주입, AI fit 등)에서 `EditManager.notifyTextChange(textFrame)` 호출 시. 외부 코드가 텍스트를 직접 주입한 후 이 메서드를 호출해 `textChange` 구독자가 React state 등 외부 상태를 `element.data`와 동기화하도록 한다.
+- 각주 본문 편집(`NoteTextController` 커밋 → `updateFootnoteContent`) 시 `_dispatch('textChange', null, …, { footnoteId })` — `controller`는 `null`, `footnoteId`로 대상을 식별한다.
 
 ### 5.3 `styleChange`
 
@@ -423,6 +425,7 @@ manager.addEventListener('selectionEnd', (event) => {
 
 ```typescript
 manager.addEventListener('cursorMove', (event) => {
+  if (event.controller === null) return; // 각주 본문 커서(footnoteId 참조)
   console.log('커서 이동:', event.controller.cursorOffset);
   // 커서 위치 기반 UI 업데이트 (줄/열 표시, 스크롤 동기화 등)
 });
@@ -432,9 +435,10 @@ manager.addEventListener('cursorMove', (event) => {
 |------|------|------|
 | `type` | `'cursorMove'` | 이벤트 타입 |
 | `textFrame` | `LayoutTextFrameElement` | 단락 |
-| `controller` | `TextEditController` | 편집 컨트롤러 |
+| `controller` | `TextEditController \| null` | 편집 컨트롤러. 각주 본문 커서 이동에서는 `null` |
+| `footnoteId` | `string \| undefined` | 각주 본문 커서 이동에서 대상 노트 id |
 
-**발생 트리거**: `TextEditController`에서 커서 위치가 변경될 때 `EditManager._notifyCursorMove(controller)` → `_dispatch('cursorMove', controller)`.
+**발생 트리거**: `TextEditController`에서 커서 위치가 변경될 때 `EditManager._notifyCursorMove(controller)` → `_dispatch('cursorMove', controller)`. 각주 본문은 `EditManager._notifyNoteCursorMove(footnoteId)` → `_dispatch('cursorMove', null, …, { footnoteId })` — 입력 커밋·클릭·드래그 종료·화살표/Home/End·조합 update/cancel·Enter·붙여넣기에서 발생한다.
 
 **발생 패턴**: 키보드 연속 입력(예: 화살표 키 길게 누름) 중에는 매 KeyDown마다 `cursorMove`가 발생하며, 키를 놓을 때 마지막 KeyUp에서도 발생한다. 외부 UI 커서 위치 표시기가 화살표 키 연속 입력 중에도 갱신된다.
 
@@ -1264,11 +1268,11 @@ window capture 리스너가 click 소비 (stopPropagation + preventDefault)
 | 이벤트 | 카테고리 | payload 핵심 필드 | 발생 조건 |
 |--------|---------|-------------------|-----------|
 | `focusChange` | 텍스트 | `textFrame`, `controller`, `previousTextFrame?`, `previousController?` | 단락 포커스 이동 |
-| `textChange` | 텍스트 | `textFrame`, `controller` | 텍스트 내용 변경 |
+| `textChange` | 텍스트 | `textFrame`, `controller`, `footnoteId?`(각주) | 텍스트 내용 변경 |
 | `styleChange` | 텍스트 | `textFrame`, `controller` | 유효 스타일 변경 |
 | `selectionStart` | 텍스트 | `textFrame`, `controller` | 텍스트 선택 생성 (드래그 시작, 더블클릭, Ctrl+A, triple-click) |
 | `selectionEnd` | 텍스트 | `textFrame`, `controller` | 텍스트 선택 확정/제거 (드래그 종료, 더블클릭, Ctrl+A, triple-click, ESC 해제) |
-| `cursorMove` | 텍스트 | `textFrame`, `controller` | 커서 위치 변경 (모든 KeyDown + 마지막 KeyUp) |
+| `cursorMove` | 텍스트 | `textFrame`, `controller`, `footnoteId?`(각주) | 커서 위치 변경 (모든 KeyDown + 마지막 KeyUp) |
 | `layoutSelectionChange` | 레이아웃 | `selectedLayouts`, `previousLayouts` | frame 선택 변경 |
 | `layoutMove` | 레이아웃 | `layoutElement`, `previousLeft/Top`, `left/top`, `canceled`, `newContainer?`, `previousContainer?` | 드래그 이동 완료/취소 (reparent 모드 시 부모 정보 포함) |
 | `layoutResize` | 레이아웃 | `layoutElement`, `previous*`, `left/top/width/height`, `canceled` | 리사이즈 완료/취소 |

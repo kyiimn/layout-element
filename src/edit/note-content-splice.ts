@@ -1,5 +1,6 @@
 import type { ParagraphBlockStyle, TextInlineData, TextInlineStyle } from "@/types";
 import {
+  deleteRangeFromRunMap,
   deleteTextFromInline,
   inlineToPlain,
   insertTextIntoInline,
@@ -18,6 +19,12 @@ export type NoteContentSpliceResult = {
 export type NoteContentSpliceOptions = {
   /** 삽입 텍스트에 적용할 런 스타일 — 노트 pending style 타이핑 커밋이 전달한다 (생략 시 직전 런 스타일 이어받기) */
   insertStyle?: TextInlineStyle;
+  /**
+   * Enter 개행으로 새로 만들어지는 **첫** 블록에 적용할 문단 스타일 이름.
+   * 본문 `_syncParagraphsOnSplice`의 `options.nextStyleName`과 동일 계약 —
+   * `spliceParagraphBlocks`로 전달되어 `nextStyle` 체인 이동을 수행한다.
+   */
+  nextStyleName?: string;
 };
 
 export const spliceNoteContent = (
@@ -44,28 +51,48 @@ export const spliceNoteContent = (
   const delLen = prevPlain.length - prefix - suffix;
   const insertText = nextText.slice(prefix, nextText.length - suffix);
 
+  // 원자 토큰 확장 — 봉합 경계가 원자 토큰(변수·참조·앵커)을 관통하면 전체 토큰
+  // 범위로 확장한다. 본문 `deleteRangeFromRunMap`(`run-map.ts:1318-1324`)과 동일
+  // 계약: 부분 삭제가 토큰을 조각내어 orphan 런을 남기는 것을 금지한다.
+  // (deleteRangeFromRunMap은 runMap 기반의 경계 조정을 수행하며, 여기서는
+  // 조정된 plain-text 경계만 소비해 content 배열 splice에 적용한다.)
+  let adjDelStart = delStart;
+  let adjDelLen = delLen;
+  if (adjDelLen > 0) {
+    const { runMap: probeRuns } = inlineToPlain(base);
+    const { adjustedDelStart, adjustedDelEnd } = deleteRangeFromRunMap(
+      probeRuns,
+      adjDelStart,
+      adjDelStart + adjDelLen,
+    );
+    adjDelStart = adjustedDelStart;
+    adjDelLen = adjustedDelEnd - adjustedDelStart;
+  }
+
   const afterDelete =
-    delLen > 0 ? deleteTextFromInline(base, delStart, delLen) : base;
+    adjDelLen > 0 ? deleteTextFromInline(base, adjDelStart, adjDelLen) : base;
   const nextContent =
     insertText.length > 0
-      ? insertTextIntoInline(afterDelete, delStart, insertText, options?.insertStyle)
+      ? insertTextIntoInline(afterDelete, adjDelStart, insertText, options?.insertStyle)
       : afterDelete;
 
-  const paragraphsChanged =
-    countNewlines(prevPlain) !== countNewlines(nextText);
-  const nextParagraphs =
-    paragraphsChanged && note.paragraphs
-      ? spliceParagraphBlocks(note.paragraphs, prevPlain, delStart, delLen, insertText)
-      : note.paragraphs;
+  // 문단 정렬 — 본문 `_syncParagraphsOnSplice`(text-edit-controller.ts:3980-3993)과
+  // 동일 계약: spliceParagraphBlocks를 개행 수와 무관하게 항상 호출한다.
+  // 구 구현은 개행 수 게이트로 병합이 아니라 치환(개행 수 동일) 시 paragraphs
+  // 경계가 오프셋과 어긋나는 갭을 만들었다.
+  const nextParagraphs = note.paragraphs
+    ? spliceParagraphBlocks(
+        note.paragraphs,
+        prevPlain,
+        adjDelStart,
+        adjDelLen,
+        insertText,
+        options?.nextStyleName !== undefined ? { nextStyleName: options.nextStyleName } : undefined,
+      )
+    : note.paragraphs;
 
   return {
     content: nextContent,
     ...(nextParagraphs !== undefined && { paragraphs: nextParagraphs }),
   };
-};
-
-const countNewlines = (s: string): number => {
-  let n = 0;
-  for (const ch of s) if (ch === "\n") n++;
-  return n;
 };

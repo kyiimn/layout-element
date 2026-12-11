@@ -864,18 +864,25 @@ export class LayoutTextFrameElement extends HTMLElement {
     const route = this._noteBandRouteFromEvent(ev);
     if (route === undefined) return;
     ev.stopPropagation();
-    if (this._bandPressRouted) {
-      this._bandPressRouted = false;
-      return;
-    }
     const manager = this._editManagerRef ?? this.editManager;
     if (manager === null) return;
     const hit = this._resolveNoteHit(route.footnoteId, ev, manager);
     if (manager.textEditMode) {
       // jsdom 합성 시퀀스는 click만 제공한다 — 진입은 click에서도 성립한다.
       if (hit === undefined) return;
-      manager.focusNote(route.footnoteId, hit.noteOffset, this);
+      if (!manager.focusedNote || manager.focusedNote.footnoteId !== route.footnoteId) {
+        manager.focusNote(route.footnoteId, hit.noteOffset, this);
+      }
+      // 클릭 카운터(단어/문단 선택)는 mousedown 있으/무 관 없이 모든 routed click에서
+      // 실행되어야 한다 — 실브라우저 dblclick/tripleclick은 mousedown+click이
+      // 2~3회 반복이므로, _bandPressRouted가 handleNoteClick을 스킵하면
+      // 클릭 카운터가 무영향 상태로 남는다(더블클릭 선택 미작동 결함).
       manager.noteEditSession?.handleNoteClick();
+      return;
+    }
+    // mousedown(`_routeNoteBandPointer`)이 이미 폴백을 발행했으면 click에서 중복 발행 금지.
+    if (this._bandPressRouted) {
+      this._bandPressRouted = false;
       return;
     }
     this._dispatchNoteBandFallback(route.footnoteId, hit);

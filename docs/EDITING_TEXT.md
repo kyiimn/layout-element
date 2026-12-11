@@ -3347,6 +3347,19 @@ DOM 이벤트를 받아 코어 순수 함수를 호출하고, 엔진 기하를 p
   본문과의 시각 불일치를 금지한다. 빈 라인의 슬롯은 `emptyLines` 단일 소유(캐럿 = 빈
   라인 시작, §29 빈 라인 기하). 검증: `footnote-layout.test.ts`(개행 슬롯 bias 무관
   주차 — 무효화 시 FAIL) + `note-text-controller.test.ts`(라인 끝 주차 캐럿 렌더).
+- **각주 커서 행 소유권(타이핑 경계 bias — 본문 `_typingBoundaryBias` 각주판)**: 커밋·클릭·드래그 종료·조합·붙여넣기 직후(Enter 개행은 제외 — 아래 Enter 계약이 'start'를 소유) `resolveNoteLineBoundaryBias`가 커서 위치의 **이중 시각**(이전 행 끝 배치 ≠ 다음 행 앞 배치 — 소프트랩·재래핑 경계)을 판정하고 이전 행 끝 주차(bias `end`)를 채택한다 — 캐럿이 방금 입력한 글자의 잉크 행을 따른다(사용자 보고 "라인 앞/끝 타이핑 후 커서 점프" 결함 해소; 실측 — 클릭 후 캐럿 행1 → 타이핑 직후 잉크는 행1, 캐럿만 행2로 점프). 본문과의 차이: 각주 커밋은 동기 완결이라 판정이 1회로 본문 `postRender` 재확정과 동등하다. 개행 `\n` 슬롯·빈 줄·past-end 주차는 bias와 무관한 배치라 무영향(무독성). textarea는 **파생 상태**(논리→DOM 단방향 — 본문 `_taSetSelection` 동일 방향)가 되어 `_syncTextareaFromNote`의 무조건 커서 덮어쓰기(구 `moveNoteCaret(caret, null)` — 내비게이션 bias 소실·selection 소가)를 소거하고, 드래그 이동도 네이티브 선택을 논리 상태에 동기화한다(구 `textarea.selectionStart` 잔존 → 구 위치 삽입 결함). 검증: `note-text-controller.test.ts`(경계 bias·재클릭 보존·드래그 동기·무독성) + `scripts/verify-note-caret-boundary-browser.mjs`(수정 전 3·4b·5a·5b 검출력 FAIL).
+- **각주 문장 끝 빈 줄(endOfText 라인) 기록 — 마지막 라인 끝 엔터 커서**: 마지막 라인
+  끝 엔터가 만든 문장 끝 빈 줄은 밴드에 실제 라인 높이로 조판되지만 파트·`\n` 슬롯이
+  없다(endOfBlock=false) — `collectFootnoteGlyphAreasCore`는 표시 공간을 소모하지
+  않는 이 라인을 `emptyLines`에 기록해(표시 공간 `prefix + plain` 1:1 불변) 문단
+  길이 커서가 **그 빈 줄 시작에 주차**된다. 기록이 없으면 past-end 폴백(마지막 glyph
+  우측)이 커서를 엔터 이전 위치에 머물게 하고, 그 상태의 타이핑은 논리 위치(빈 줄
+  앞)에 삽입되어 캐럿과 화면이 어긋난다(사용자 보고 두 결함 — `ENGINE.md` §29의
+  2026-12-12 항목). 공백 전용 마지막 라인(표시 슬롯을 소모하는 라인)은 기록하지
+  않는다 — 그때 past-end 주차(마지막 glyph 우측)가 정확하다. 검증:
+  `footnote-layout.test.ts`(빈 줄 기록·past-end 캐럿·클릭·라인 목록 — 기록 제거 시
+  FAIL) + `note-text-controller.test.ts`(엔터 커밋·캐럿 주차·빈 줄 앞 타이핑·빈 줄
+  클릭).
 - **각주 포커스 전이(재포커스 지연)**: `NoteTextController._handleBlur`의 재포커스는
   **다음 매크로태스크(`setTimeout(0)`)**로 미룬다 — 같은 이벤트 루프에서 다른 텍스트
   프레임 클릭(`focusTextFrame` → `blurNote` → 세션 `destroy`)이 먼저 소멸 권한을 쓰면
@@ -3367,8 +3380,38 @@ DOM 이벤트를 받아 코어 순수 함수를 호출하고, 엔진 기하를 p
   텍스트 편집이다). 누락 시 각주 편집 중 Delete/Backspace(삭제 확인 다이얼로그)·
   도구 단축키(V/M/T/B 등)·Ctrl+C/X/V·Ctrl+[/]·Ctrl+G·PageUp/PageDown이 잘못
   발동한다(각주 textarea의 네이티브 입력·클립보드·내비게이션과 충돌).
-- **각주 한계(명시)**: 각주 표면의 `getCursorRect`는 bias를
-  `getFootnoteCaretRect(preferLineEnd)`로 전달해 라인 경계에서 이전 라인 끝에
-  주차한다(본문 §6 phantom end 규약과 동일 시각 — §15.3). 완전한 문단 파이프라인
-  (각주 내 목록·들여쓰기 전 경로)이 요구되면 §8.2("각주 밴드의 텍스트 프레임
-  승격")를 재평가한다.
+- **각주 Enter 계약 — nextStyle 체인·목록 탈출·새 라인 소유권 (`_handleEnter`)**: 각주
+  Enter는 keydown에서 가로채(네이티브 개행 차단) 본문 `_onKeydown` Enter case
+  (`text-edit-controller.ts:1273-1317`) 계약을 이식한다. (1) selection이 있으면 삭제 후
+  커서를 시작 위치로, (2) 캐럿이 **빈 블록**이고 그 블록에 `listStyle`이 있으면 목록
+  스타일을 해제하고 종료(개행 없음 — 목록 탈출), (3) 커서가 **블록 끝**이면
+  `DocumentData.styles`의 `nextStyle` 체인을 해석해(`_noteDocumentStyles` →
+  `resolveNextParagraphStyleName`) 새 블록의 스타일 이름으로 전달
+  (`setNoteBodyText(…, { nextStyleName })` → `spliceNoteContent` →
+  `spliceParagraphBlocks`), (4) 캐럿은 개행 뒤 **새 라인 소속('start')**이다. IME 조합
+  확정 Enter(`isComposing`/조합 중)는 가로채지 않는다(조합 머신 소유). 네이티브 개행이
+  input으로 도달하는 경로(Shift+Enter 등)는 `_handleInput`의 **개행 수 비교 안전망**이
+  boundary bias resolver를 우회하고 'start'를 유지한다 — 타이핑 전용 resolver를 개행
+  삽입에 적용하지 않는다. 검증: `note-text-controller.test.ts`(nextStyle 이동·블록 중간
+  복제·목록 탈출·새 행 앞 캐럿·안전망) + `note-content-splice.test.ts`(nextStyleName).
+- **각주 조합 밑줄 오버레이 (선택 밴드와 구분되는 IME 피드백 마커)**: 조합 중
+  `compositionupdate`는 조합 범위의 **라인별 글자 하단**(`yMm + fontSizeMm`)에 1px
+  밑줄(`<div data-footnote-composition>`, `Z_INDEX_NOTE_UNDERLINE`)을 그린다 — 선택
+  밴드(`x-layout-selection`)와 같은 도형을 쓰던 구 간이 구현을 폐기해 "선택"과 "조합"의
+  시각 혼동을 제거했다. 커버리지 오프셋 환산(prefix·chainBase·표 스트림 원점·ppm)은
+  선택 밴드와 **같은 슬라이스 헬퍼**(`_coveredGlyphSlices`)를 공유하고, 라인 그룹핑만
+  baseline 키 → 글자 하단으로 다르다. `compositionend`/`compositioncancel`/`destroy`가
+  전부 해제하며 DOM 오버레이 전용이라 인쇄(`printPostData`)에 영향이 없다. 검증:
+  `note-text-controller.test.ts`(멀티라인 조합 → 라인별 1px 밑줄·해제).
+- **각주 표면 이벤트 payload — `footnoteId`·`cursorMove`**: 노트 `textChange`는
+  `EditManagerEvent.footnoteId`를 포함한다(`controller`는 `null` — 본문은 기존대로
+  `controller`/`textFrame`으로 식별). 노트 커서 이동(입력 커밋·클릭·드래그 종료·화살표/
+  Home/End·조합 update/cancel·Enter·붙여넣기)은 `_notifyNoteCursorMove(footnoteId)`로
+  `cursorMove`를 발행한다 — 수직·Home/End는 코어가 이동만 수행하므로 표면이 발화하고,
+  좌우 화살표는 코어(`notifyCursorMove`)가 발화한다(본문 `_onKeydown` case 계약과 동일).
+  호스트 `cursorMove` 소비자(`layout-editor` 페이지 포커스·선택 스타일)는 `null`
+  controller에서 안전하다. 검증: `note-text-controller.test.ts`(textChange
+  `footnoteId`·내비게이션/타이핑/클릭 `cursorMove`).
+- **각주 한계(명시)**: 완전한 문단 파이프라인(각주 내 들여쓰기·여백 등 비목록 문단
+  속성의 시각 전 경로)이 요구되면 §8.2("각주 밴드의 텍스트 프레임 승격")를 재평가한다.
+  목록 탈출·nextStyle 체인은 위 Enter 계약이 담당한다.

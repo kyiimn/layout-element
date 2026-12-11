@@ -1106,6 +1106,9 @@ const collectFootnoteGlyphAreasCore = (
         const fnMaxFs = fnLine.maxFontSize ?? defaultFnFs;
         let fnPartStartMm = 0;
         const glyphsBefore = glyphs.length;
+        // 라인이 소모한 표시 슬롯 수 판정용 — trailing 빈 줄 판별의 근거
+        // (공백 전용 마지막 라인은 glyph 없어도 슬롯을 소모한다).
+        const displayAccBeforeLine = displayAcc;
         for (let pi = 0; pi < fnLine.parts.length; pi++) {
           const part = fnLine.parts[pi];
           if (!part || part.content.length === 0) {
@@ -1157,6 +1160,27 @@ const collectFootnoteGlyphAreasCore = (
             // 더하는 `sourceOffsetBase`와 동일하게 블록 base를 합산한다.
             sourceOffset: (blockBase.get(blk.footnoteId) ?? 0) + displayAcc,
             // hanging indent 시 빈 라인(개행 전용 라인)도 본문 라인과 같은 마커 폭에 정렬한다.
+            xMm: colLeftMm + blk.hangIndentMm,
+            yMm: blk.yMm + lineTopMm,
+            heightMm: fnLine.lineHeight ?? defaultFnFs,
+          });
+        }
+        // 문서 끝 trailing \n이 만든 마지막 빈 줄(endOfText 전용 빈 라인)을 기록한다.
+        // 이 라인은 밴드에 실제 라인 높이로 조판되지만(endOfText=true, endOfBlock=false,
+        // 표시 슬롯 소모 0), 위의 빈 라인 분기(endOfBlock 게이트)는 건너뛴다. 기록이
+        // 없으면 "마지막 라인 끝 Enter" 직후 커서(문단 길이 = 이 줄의 시작)가
+        // emptyLines 매치도 glyph 탐색도 실패해 past-end 폴백(마지막 glyph 우측)에
+        // 주차된다 — 커서가 Enter 이전 위치에 머무는 결함 + 그 상태 타이핑·클릭·라인
+        // 이동의 논리/가시 어긋남(verify-note-edit의 마지막 줄 결함). 라인이 표시 슬롯을
+        // 소모하면(공백 전용 라인 등) past-end가 이 라인의 시작이 아니므로 기록하지
+        // 않는다 — 그때의 past-end 주차(마지막 glyph 우측)는 정확하며 변경 금지.
+        if (
+          glyphs.length === glyphsBefore
+          && displayAcc === displayAccBeforeLine
+          && fnLine.endOfText === true
+        ) {
+          emptyLines.push({
+            sourceOffset: (blockBase.get(blk.footnoteId) ?? 0) + displayAcc,
             xMm: colLeftMm + blk.hangIndentMm,
             yMm: blk.yMm + lineTopMm,
             heightMm: fnLine.lineHeight ?? defaultFnFs,

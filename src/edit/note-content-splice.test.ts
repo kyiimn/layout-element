@@ -111,4 +111,15 @@ describe("spliceNoteContent", () => {
     expect(withoutParagraphs?.content).toEqual(["한 문단\n둘째"]);
     expect(withoutParagraphs?.paragraphs).toBeUndefined();
   });
+
+  it("applies the next paragraph style name to the first new block on Enter (nextStyleName)", () => {
+    const paragraphs = [{ styleName: "제목" }] as ParagraphBlockStyle[];
+
+    const spliced = spliceNoteContent({ content: "가나다", paragraphs }, "가나다\n", { nextStyleName: "본문" });
+    expect(spliced?.paragraphs?.map((p) => p.styleName)).toEqual(["제목", "본문"]);
+
+    // 옵션이 없으면 현행 계약 — 이전 블록 스타일 복제
+    const cloned = spliceNoteContent({ content: "가나다", paragraphs }, "가나다\n");
+    expect(cloned?.paragraphs?.map((p) => p.styleName)).toEqual(["제목", "제목"]);
+  });
 });

@@ -584,6 +584,48 @@ describe("footnote glyph sourceOffset & caret mapping", () => {
     });
   });
 
+  it("records the trailing endOfText empty line and parks the past-end caret at its front", () => {
+    // "첫째줄\n둘째줄\n셋째줄\n" — 마지막 라인 끝 Enter가 만든 문장 끝 빈 줄.
+    // 밴드는 이 줄을 실제 높이로 조판하지만 파트·\n 슬롯이 없다(endOfBlock=false).
+    // 기록이 없으면 문단 길이 커서(display 14)가 past-end 폴백(마지막 glyph 우측)으로
+    // 빠져 Enter 이전 위치에 머문다.
+    const engine = buildSingleFootnoteEngine("첫째줄\n둘째줄\n셋째줄\n");
+    const empties = enumerateFootnoteEmptyLines(engine, "fn-1");
+    expect(empties).toHaveLength(1);
+    // prefix("1"+구분자)=2 + plain("첫째줄\n둘째줄\n셋째줄\n")=12 → 빈 줄 시작 = 14
+    expect(empties[0]!.sourceOffset).toBe(14);
+
+    // 문단 길이 커서 → 빈 줄 위치(마지막 glyph 우측이 아니라 빈 줄 행 시작)
+    const glyphs = enumerateFootnoteGlyphs(engine, "fn-1");
+    const last = glyphs[glyphs.length - 1]!;
+    const caret = getFootnoteCaretRect(engine, "fn-1", 14);
+    expect(caret).toBeDefined();
+    expect(caret!.yMm).toBe(empties[0]!.yMm);
+    expect(caret!.yMm).not.toBe(last.yMm);
+    expect(caret!.xMm).toBe(empties[0]!.xMm);
+
+    // 빈 줄 행 클릭 → 빈 줄 시작 슬롯
+    const hit = getFootnoteBlockHitFromPoint(engine, empties[0]!.xMm + 1, empties[0]!.yMm + empties[0]!.heightMm / 2);
+    expect(hit).toMatchObject({ footnoteId: "fn-1", displayOffset: 14 });
+
+    // 라인 목록 — 문장 끝 빈 줄이 0폭 밴드로 참여한다(수직 이동이 건너뛰지 않는다)
+    const lines = enumerateFootnoteNoteLines(engine, "fn-1");
+    const lineRows = lines[lines.length - 1]!;
+    expect(lineRows).toMatchObject({ startDisplay: 14, pastLastDisplay: 14, empty: true });
+  });
+
+  it("keeps past-end parking at the last glyph when text has no trailing newline", () => {
+    // 실제 텍스트 끝(개행 없음)의 past-end 주차는 변경되지 않는다 — 빈 파트 라인이
+    // 아니므로 기록하지 않고 마지막 glyph 우측에 주차한다(기존 계약 유지).
+    const engine = buildSingleFootnoteEngine("첫째줄\n둘째줄\n셋째줄");
+    const empties = enumerateFootnoteEmptyLines(engine, "fn-1");
+    expect(empties).toHaveLength(0);
+    const glyphs = enumerateFootnoteGlyphs(engine, "fn-1");
+    const last = glyphs[glyphs.length - 1]!;
+    const caret = getFootnoteCaretRect(engine, "fn-1", 13);
+    expect(caret).toEqual({ xMm: last.xMm + last.widthMm, yMm: last.yMm, heightMm: last.lineMaxFontSizeMm });
+  });
+
   it("hangs wrapped and paragraph lines at the measured marker width (options.hangingIndent)", () => {
     // 40mm 프레임 + 긴 본문 → 첫 문단 래핑; 개행으로 둘째 문단 — 래핑 라인과
     // 문단 라인 모두 마커 너비(첫 본문 글자 좌측 x)에 정렬된다(InDesign 좌측

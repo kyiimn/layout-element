@@ -256,6 +256,11 @@ export interface EditManagerEvent {
   layoutPreviewDetail?: LayoutPreviewDetail | null;
   /** 각주 본문 편집 포커스 변경 (`noteFocusChange` 이벤트에서만, null이면 블러) */
   noteFocusDetail?: { footnoteId: string | null };
+  /**
+   * 각주 본문 표면에서 발생한 이벤트의 대상 노트 id (note `textChange`·`cursorMove`에서만).
+   * 본문(텍스트 프레임) 이벤트는 이 필드가 없고 `controller`/`textFrame`으로 대상을 식별한다.
+   */
+  footnoteId?: string;
 }
 
 /**
@@ -7395,7 +7400,7 @@ export class EditManager {
     if (!committed) return false;
     this._rerenderNoteChainHosts(footnoteId);
     this._noteEditSession?.resync();
-    if (notify) this._dispatch('textChange', null);
+    if (notify) this._dispatch('textChange', null, undefined, undefined, { footnoteId });
     return true;
   }
 
@@ -7819,7 +7824,11 @@ export class EditManager {
    * 삽입 텍스트의 런이 pending 스타일로 삽입되고 pending은 유지된다(연속 타이핑).
    * 커밋 후 노트 `styleChange`를 발행해 표면(리본)이 pending/커서 스타일을 따른다.
    */
-  setNoteBodyText(bodyText: string, caretNoteOffset: number): boolean {
+  setNoteBodyText(
+    bodyText: string,
+    caretNoteOffset: number,
+    options?: { nextStyleName?: string },
+  ): boolean {
     const focused = this._focusedNote;
     if (focused === null) return false;
     const note = this.readFootnote(focused.footnoteId);
@@ -7830,7 +7839,15 @@ export class EditManager {
       bias: 'start',
       selection: null,
     };
-    const spliced = spliceNoteContent(note, bodyText, ...(this._notePendingState.value !== undefined ? [{ insertStyle: this._notePendingState.value }] : []));
+    const spliceOptions = {
+      ...(this._notePendingState.value !== undefined ? { insertStyle: this._notePendingState.value } : {}),
+      ...(options?.nextStyleName !== undefined ? { nextStyleName: options.nextStyleName } : {}),
+    };
+    const spliced = spliceNoteContent(
+      note,
+      bodyText,
+      ...(Object.keys(spliceOptions).length > 0 ? [spliceOptions] : []),
+    );
     if (spliced === null) return false;
     const committed = this.updateFootnoteContent(focused.footnoteId, spliced.content, spliced.paragraphs);
     this._notifyNoteStyleChange();
@@ -8030,6 +8047,36 @@ export class EditManager {
   /** 노트 표면의 `styleChange` 발행 — pending/커서 스타일 페이로드는 `_dispatch`가 채운다. */
   _notifyNoteStyleChange(): void {
     this._dispatch('styleChange', null);
+  }
+
+  /**
+   * 노트 표면의 `cursorMove` 발행 — 본문 `_notifyCursorMove(controller)`의 각주 대응.
+   * 페이로드는 `null` controller + `footnoteId`다(호스트 cursorMove 소비자는 null-safe —
+   * `layout-editor`의 페이지 포커스·선택 스타일 동기화 경로가 `focusedController`/
+   * `focusedTextFrame` 부재를 이미 가드한다).
+   */
+  _notifyNoteCursorMove(footnoteId: string): void {
+    this._dispatch('cursorMove', null, undefined, undefined, { footnoteId });
+  }
+
+  /**
+   * 노트 문단 스타일 체인 해석용 문서 스타일 목록 — 각주 본문의 문단 스타일은
+   * 프레임 엔진 컨텍스트가 없으므로 `DocumentData.styles`를 직접 읽는다
+   * (본문 `_resolveDocumentStyles`의 각주 대응 — 각주 sub-engine은 문서 스타일을
+   * 모델에 갖지 않는다). 문서 엔진을 해석할 수 없으면 `undefined`.
+   */
+  _noteDocumentStyles(): readonly NamedStyleDefinition[] | undefined {
+    return this._storyEngine?.data.styles;
+  }
+
+  /**
+   * 조합 확정/취소의 무조건 textChange 보장 — 본문 `_onCompositionEnd:2562` /
+   * `_onCompositionCancel:2471-2472` 대응. update 경로가 이미 engine을 반영했으면
+   * splice diff가 null이어도 확정/취소 이벤트는 1회 보장한다(0회 결함 해소).
+   */
+  notifyNoteTextChange(): void {
+    const footnoteId = this._focusedNote?.footnoteId;
+    this._dispatch('textChange', null, undefined, undefined, footnoteId !== undefined ? { footnoteId } : undefined);
   }
 
   /**
@@ -9542,6 +9589,7 @@ export class EditManager {
     controller: TextEditController | null,
     previousTextFrame?: LayoutTextFrameElement | null,
     previousController?: TextEditController | null,
+    extras?: { footnoteId?: string },
   ): void {
     if (type === 'focusChange') {
       this._syncMountPins();
@@ -9557,6 +9605,7 @@ export class EditManager {
       controller,
       previousTextFrame: previousTextFrame ?? undefined,
       previousController: previousController ?? undefined,
+      ...(extras?.footnoteId !== undefined && { footnoteId: extras.footnoteId }),
     };
     if (type === 'styleChange') {
       if (controller) {

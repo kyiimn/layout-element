@@ -12,12 +12,20 @@ import {
   getTableFootnoteBlockHitFromPoint,
   getTableFootnoteCaretRect,
   resolveNoteOffsetFromHit,
+  type FootnoteGlyph,
 } from "@/engine/footnote-layout";
-import { Z_INDEX_NOTE_CURSOR, Z_INDEX_TEXTAREA, CURSOR_WIDTH_PX, TEXT_INLINE_STYLE_FIELDS } from "@/constants/defaults";
+import { Z_INDEX_NOTE_CURSOR, Z_INDEX_NOTE_UNDERLINE, Z_INDEX_TEXTAREA, CURSOR_WIDTH_PX, TEXT_INLINE_STYLE_FIELDS } from "@/constants/defaults";
 import { resolveCssColorName } from "@/utils";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 import { clientToFrameLocalMm } from "@/utils/note-band-routing";
-import { inlineToPlain, getBlockRangesFromPlain, getBlockIndexAtPlainOffset, getStyleAtOffset, runMapFromContent } from "./run-map";
+import {
+  inlineToPlain,
+  getBlockRangesFromPlain,
+  getBlockIndexAtPlainOffset,
+  getStyleAtOffset,
+  resolveNextParagraphStyleName,
+  runMapFromContent,
+} from "./run-map";
 import { replaceTextInRange } from "./find-replace";
 import {
   applyStyleShortcutCommand,
@@ -58,6 +66,15 @@ import type { NoteItemData, ParagraphBlockStyle } from "@/types";
 /** 넓혀진 노트 편집 호스트 — 텍스트 프레임(스토리 채널) 또는 표(조각 스트림 채널). */
 type HostElement = NoteEditHost;
 
+/** 커버리지별 glyph 슬라이스 — 선택 밴드·조합 밑줄 오버레이의 공유 입력. */
+type CoveredGlyphSlice = {
+  frameElement: HostElement;
+  glyphs: FootnoteGlyph[];
+  /** 프레임 로컬 mm 원점 보정 (스트림 채널은 표 요소 원점) */
+  offset: { left: number; top: number };
+  ppm: number;
+};
+
 /**
  * 노트 본문 인컨텍스트 편집 세션 — `EditManager` 단일 소유 (`_noteEditSession`).
  *
@@ -78,6 +95,7 @@ export class NoteTextController implements EditableTextSurface {
   private _textarea: HTMLTextAreaElement | null = null;
   private _caretEl: LayoutCursorElement | null = null;
   private _selectionEls: LayoutSelectionElement[] = [];
+  private _compositionEls: HTMLElement[] = [];
   private _composition: CompositionState = { composing: false, startOffset: 0, data: "" };
   /** 조합 시작 시점의 노트 본문 스냅샷 — 조합 취소의 원상 복원 소스 (조합 중 본문 미기록 계약). */
   private _compositionBeforeContent: NoteItemData["content"] | null = null;
@@ -87,10 +105,45 @@ export class NoteTextController implements EditableTextSurface {
   private _clickCounter: ClickCounter = createClickCounter(300);
   private _destroyed = false;
 
+  /**
+   * input 핸들러의 isComposing 가드 — 본문 `_onInput:2188`의
+   * `_isComposing || event.isComposing`과 동일 계약. IME 조합 중 트리거된
+   * input 이벤트를 무시합니다(브라우저에 따라 조합 중 input이 선행할 수 있음).
+   */
+  private readonly _handleInputWithEvent = (ev: Event): void => {
+    const composing = (ev as InputEvent).isComposing === true;
+    if (composing) return;
+    this._handleInput();
+  };
+
   private readonly _handleInput = (): void => {
     const textarea = this._textarea;
     if (textarea === null) return;
+    // 개행 수 비교로 Enter 바인딩을 판정한다 — Enter의 캐럿은 새 라인 소속('start')이라
+    // 타이핑 전용 boundary bias resolver를 적용하지 않는다(본문 Enter `:1309-1311` 대응).
+    // keydown Enter 인터셉트(`_handleKeydown`)가 1차 경로이고, 이것은 네이티브 개행
+    // (Shift+Enter·브라우저 조합 확정)이 input으로 도달하는 경우의 안전망이다.
+    const prevPlain = this._notePlainText();
     this._commit(textarea.value, textarea.selectionStart);
+    const focused = this._manager.focusedNote;
+    if (focused !== null && focused.footnoteId === this._footnoteId) {
+      const committedPlain = this._notePlainText();
+      const prevNl = (prevPlain.match(/\r\n|\r|\n/g) ?? []).length;
+      const newNl = (committedPlain.match(/\r\n|\r|\n/g) ?? []).length;
+      if (newNl > prevNl) {
+        this._manager.moveNoteCaret(focused.noteOffset, focused.selection, "start");
+      } else {
+        // 커밋이 갱신한 기하로 행 소유권 1회 확정(타이핑 경계 bias) — 캐럿이 방금
+        // 입력한 글자의 행을 따라간다(본문 `postRender` 재확정과 동등 — 각주 커밋은
+        // 동기 완결이라 1단계 판정이다).
+        this._manager.moveNoteCaret(
+          focused.noteOffset,
+          focused.selection,
+          this.resolveNoteLineBoundaryBias(focused.noteOffset),
+        );
+      }
+      this._manager._notifyNoteCursorMove(this._footnoteId);
+    }
     this._mountInOwnedFrame();
     this._updateOverlays();
   };
@@ -104,7 +157,9 @@ export class NoteTextController implements EditableTextSurface {
       start: Math.min(this._dragAnchor, hit.offset),
       end: Math.max(this._dragAnchor, hit.offset),
     });
-    this._mountInOwnedFrame();
+    // 네이티브 textarea 선택을 논리 커서/선택에 맞춘다 — 미동기화면 커밋이 구
+    // 선택 위치(textarea.selectionStart)에 삽입된다(드래그 후 타이핑 점프 결함).
+    this._syncTextareaFromNote();
     this._updateOverlays();
   };
 
@@ -112,6 +167,18 @@ export class NoteTextController implements EditableTextSurface {
     this._dragAnchor = null;
     document.removeEventListener("mousemove", this._handleDragMove);
     document.removeEventListener("mouseup", this._handleDragUp);
+    // 드래그 종료 커서도 행 소유권을 확정한다 — 선택 rect는 범위 기반이라 무영향,
+    // 캐럿만 라인 경계에서 이전 행 끝으로 주차된다.
+    const focused = this._manager.focusedNote;
+    if (focused !== null && focused.footnoteId === this._footnoteId) {
+      this._manager.moveNoteCaret(
+        focused.noteOffset,
+        focused.selection,
+        this.resolveNoteLineBoundaryBias(focused.noteOffset),
+      );
+      this._manager._notifyNoteCursorMove(this._footnoteId);
+      this._updateOverlays();
+    }
   };
 
   /** 밴드 라우팅(mousedown)이 위임 — 드래그 앵커를 설정하고 문서 mousemove/mouseup을 부착한다. */
@@ -152,6 +219,17 @@ export class NoteTextController implements EditableTextSurface {
       const word = this.wordRangeAt(offset);
       if (word !== null) this._manager.moveNoteCaret(word.end, { start: word.start, end: word.end });
     }
+    // 클릭 커서의 행 소유권 확정 — 이중 시각(소프트랩) 경계 클릭은 이전 행 끝에
+    // 주차된다(개행 슬롯·빈 줄 경계의 slot 주차가 소유하므로 무영향).
+    const clickFocused = this._manager.focusedNote;
+    if (clickFocused !== null && clickFocused.footnoteId === this._footnoteId) {
+      this._manager.moveNoteCaret(
+        clickFocused.noteOffset,
+        clickFocused.selection,
+        this.resolveNoteLineBoundaryBias(clickFocused.noteOffset),
+      );
+      this._manager._notifyNoteCursorMove(this._footnoteId);
+    }
     this._syncTextareaFromNote();
     this._updateOverlays();
   }
@@ -170,6 +248,10 @@ export class NoteTextController implements EditableTextSurface {
       this._manager.updateFootnoteContent(this._footnoteId, result.content, result.paragraphs, false);
       startOffset = focused.selection.start;
       this._manager.moveNoteCaret(startOffset, null);
+      // 본문 `_onCompositionStart:2384/2400` — engine만 갱신해도 textarea value와
+      // selection 오버레이가 stale로 남는다 — 즉시 재동기+재페인트(결함 P1-D11).
+      this._syncTextareaFromNote();
+      this._updateOverlays();
     }
     const afterNote = this._manager.readFootnote(this._footnoteId);
     this._compositionBeforeContent = afterNote?.content ?? null;
@@ -191,35 +273,66 @@ export class NoteTextController implements EditableTextSurface {
     const result = replaceTextInRange(note.content, note.paragraphs, plain, start, start + prevLen, data);
     this._manager.updateFootnoteContent(this._footnoteId, result.content, result.paragraphs, false);
     this._composition = updateComposition(this._composition, data);
-    this._manager.moveNoteCaret(start + data.length, null);
+    const compositionCaret = start + data.length;
+    this._manager.moveNoteCaret(compositionCaret, null, this.resolveNoteLineBoundaryBias(compositionCaret));
+    this._manager._notifyNoteCursorMove(this._footnoteId);
     this._mountInOwnedFrame();
     this._updateOverlays();
+    this._paintCompositionUnderline();
   };
 
   private readonly _handleCompositionEnd = (): void => {
     this._composition = endComposition(this._composition);
     this._compositionBeforeContent = null;
     this._compositionBeforeParagraphs = undefined;
-    // textarea.value가 최종 확정 텍스트를 보유한다 — 통지(textChange)는 이 확정에서 1회.
+    const textarea = this._textarea;
+    if (textarea === null) return;
+    // compositionupdate(notify=false)가 engine을 반영했으면 splice diff null. 본문
+    // :2562 무조건 1회 보장 — diff 여부를 _handleInput 직전에 확인, 없으면 1회 발행.
+    const diffExists = textarea.value !== this._notePlainText();
     this._handleInput();
+    this._clearCompositionUnderline();
+    if (!diffExists) this._manager.notifyNoteTextChange();
   };
 
   private readonly _handleCompositionCancel = (): void => {
+    const startOffset = this._composition.startOffset;
     this._composition = cancelComposition(this._composition);
-    // 조합 취소는 원상 복원 — 조합 중 본문에 반영했던 조합 텍스트를 조합 시작 스냅샷으로
-    // 되돌린다(본문 `_onCompositionCancel`의 revert와 같은 계약).
     if (this._compositionBeforeContent !== null) {
       this._manager.updateFootnoteContent(this._footnoteId, this._compositionBeforeContent, this._compositionBeforeParagraphs, false);
       this._compositionBeforeContent = null;
       this._compositionBeforeParagraphs = undefined;
     }
+    // 본문 `text-edit-controller.ts:2464` — caret을 조합 시점(startOffset)으로 복원.
+    this._manager.moveNoteCaret(startOffset, null);
     this._syncTextareaFromNote();
+    // 본문 `_onCompositionCancel:2471-2472` — revert를 호스트 undo/dirty에 기록.
+    this._clearCompositionUnderline();
+    this._manager.notifyNoteTextChange();
+    this._manager._notifyNoteCursorMove(this._footnoteId);
   };
 
   private readonly _handleKeydown = (ev: KeyboardEvent): void => {
+    // 조합 중 Escape — 취소 후 blur로 이행한다. 본문 `_onCompositionCancel`
+    // (`text-edit-controller.ts:1093-1097`)과 동일 계약. blurNote를 조합 중에
+    // 호출하면 update 경로가 이미 반영한 조합 텍스트가 textChange 없이 엔진에
+    // 남는다(textChange 0회 결함) — 취소가 원상 복원의 단일 소유다.
     if (ev.key === "Escape") {
       ev.stopPropagation();
+      if (this._composition.composing) {
+        this._handleCompositionCancel();
+        return;
+      }
       this._manager.blurNote();
+      return;
+    }
+    if (ev.key === "Enter") {
+      // IME 조합 확정 Enter는 네이티브(조합 머신) 소유다 — 가로채면 조합이 깨진다.
+      if (this._composition.composing || ev.isComposing === true) return;
+      if (ev.shiftKey) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      this._handleEnter();
       return;
     }
     const cmd = parseStyleShortcut(ev, this._manager.shortcutSteps);
@@ -235,6 +348,91 @@ export class NoteTextController implements EditableTextSurface {
       ev.stopPropagation();
     }
   };
+
+  /**
+   * Enter 개행 — 본문 `_onKeydown` Enter case(`text-edit-controller.ts:1273-1317`) 계약 이식.
+   *
+   * 1. selection이 있으면 삭제하고 커서를 시작 위치로 옮긴다(본문 replaceStart 계약).
+   * 2. 캐럿이 **빈 블록**(blockRange.start === end)이고 그 블록에 listStyle이 있으면
+   *    목록 스타일을 해제하고 종료한다(개행 삽입 없음 — 목록 탈출, 본문 `:1282-1287`).
+   * 3. 커서가 블록 끝이면 `nextStyle` 체인을 해석해 새 블록의 스타일 이름으로 전달한다
+   *    (본문 `_resolveNextStyleForEnter`·`spliceParagraphBlocks({nextStyleName})`).
+   * 4. 캐럿은 개행 뒤(`offset + 1`)이며 새 라인 소속('start')이다.
+   *
+   * @throws 없음 — 노트 미포커스·조합 중이면 무동작
+   */
+  private _handleEnter(): void {
+    const focused = this._manager.focusedNote;
+    if (focused === null || focused.footnoteId !== this._footnoteId) return;
+    if (this._composition.composing) return;
+    let note = this._manager.readFootnote(this._footnoteId);
+    if (note === undefined) return;
+
+    let offset = focused.noteOffset;
+    const selection = focused.selection;
+    if (selection !== null && selection !== undefined && selection.start < selection.end) {
+      const start = Math.max(0, Math.min(selection.start, selection.end));
+      const end = Math.max(selection.start, selection.end);
+      const plain = inlineToPlain(note.content).text;
+      const deleted = replaceTextInRange(note.content, note.paragraphs, plain, start, end, "");
+      // 개행 삽입 커밋이 textChange를 단일 발행한다 — 삭제는 무통지(본문 단일 splice 동등).
+      this._manager.updateFootnoteContent(this._footnoteId, deleted.content, deleted.paragraphs, false);
+      this._manager.moveNoteCaret(start, null, "start");
+      this._syncTextareaFromNote();
+      offset = start;
+      note = this._manager.readFootnote(this._footnoteId);
+      if (note === undefined) return;
+    }
+
+    const plainNow = inlineToPlain(note.content).text;
+    const blockRanges = getBlockRangesFromPlain(plainNow);
+    const blockIdx = getBlockIndexAtPlainOffset(plainNow, offset);
+    const blockRange = blockRanges[blockIdx];
+    const block = note.paragraphs?.[blockIdx];
+    if (
+      blockRange !== undefined
+      && blockRange.start === blockRange.end
+      && block?.paragraphStyle?.listStyle !== undefined
+    ) {
+      this._manager.applyNoteParagraphStyle(
+        { listStyle: undefined },
+        { start: blockRange.start, end: blockRange.start },
+      );
+      this._updateOverlays();
+      return;
+    }
+
+    const nextStyleName = this._resolveNoteNextStyleName(note, offset, blockIdx, blockRange?.end);
+    this._manager.setNoteBodyText(
+      `${plainNow.slice(0, offset)}\n${plainNow.slice(offset)}`,
+      offset + 1,
+      nextStyleName !== undefined ? { nextStyleName } : undefined,
+    );
+    this._mountInOwnedFrame();
+    this._updateOverlays();
+    this._manager._notifyNoteCursorMove(this._footnoteId);
+  }
+
+  /**
+   * Enter 시 다음 블록 문단 스타일 이름 — 본문 `_resolveNextStyleForEnter` 대응.
+   *
+   * 각주 본문은 엔진 모델이 아니라 `DocumentData.styles`에서 체인을 해석한다
+   * (`_noteDocumentStyles`). 커서가 블록 끝이 아니면 `undefined`(현행 블록 스타일 복제).
+   *
+   * @throws 없음
+   */
+  private _resolveNoteNextStyleName(
+    note: NoteItemData,
+    offset: number,
+    blockIdx: number,
+    blockEnd: number | undefined,
+  ): string | undefined {
+    // 본문 `:1291` 계약 — 커서가 블록 끝일 때만 nextStyle가 유효하다.
+    if (blockEnd === undefined || offset !== blockEnd) return undefined;
+    const currentStyleName = note.paragraphs?.[blockIdx]?.styleName;
+    if (currentStyleName === undefined) return undefined;
+    return resolveNextParagraphStyleName(this._manager._noteDocumentStyles(), currentStyleName);
+  }
 
   /** Ctrl/Cmd+A(전체선택)·C(복사)·X(잘라내기) — 본문 클립보드 코어와 같은 경로. */
   private _handleClipboardKey(ev: KeyboardEvent): boolean {
@@ -261,13 +459,14 @@ export class NoteTextController implements EditableTextSurface {
     if (key === "c") {
       ev.preventDefault();
       ev.stopPropagation();
-      copySelection(this, start, end);
+      copySelection(this, start, end, this._noteCopyFallback);
       return true;
     }
     if (key === "x") {
+      if (start >= end) return false;
       ev.preventDefault();
       ev.stopPropagation();
-      cutSelection(this, start, end);
+      cutSelection(this, start, end, this._noteCopyFallback);
       this._manager.moveNoteCaret(start, null);
       this._syncTextareaFromNote();
       this._updateOverlays();
@@ -275,6 +474,27 @@ export class NoteTextController implements EditableTextSurface {
     }
     return false;
   }
+
+  /**
+   * navigator.clipboard.writeText 실패 시의 execCommand 복사 폴백 — 본문
+   * `_copyWithFallback`과 동일 계약. textarea 값/선택 임시 치환 후
+   * `execCommand("copy")`를 호출하고 원상 복구한다. jsdom 미구현 환경의 TypeError를
+   * 방지하기 위해 `execCommand` 존재를 확인한다.
+   */
+  private readonly _noteCopyFallback = (text: string): void => {
+    const textarea = this._textarea;
+    if (textarea === null) return;
+    const saved = textarea.value;
+    const savedStart = textarea.selectionStart;
+    const savedEnd = textarea.selectionEnd;
+    textarea.value = text;
+    textarea.select();
+    if (typeof document.execCommand === "function") {
+      document.execCommand("copy");
+    }
+    textarea.value = saved;
+    textarea.setSelectionRange(savedStart, savedEnd);
+  };
 
   private readonly _handlePaste = (ev: ClipboardEvent): void => {
     ev.preventDefault();
@@ -288,7 +508,9 @@ export class NoteTextController implements EditableTextSurface {
     const end = sel !== null && sel !== undefined ? sel.end : focused.noteOffset;
     pastePlainText(this, start, end, raw, this._manager.pendingNextStyle);
     const normalizedLen = normalizePastedText(raw).length;
-    this._manager.moveNoteCaret(start + normalizedLen, null);
+    const pasteCaret = start + normalizedLen;
+    this._manager.moveNoteCaret(pasteCaret, null, this.resolveNoteLineBoundaryBias(pasteCaret));
+    this._manager._notifyNoteCursorMove(this._footnoteId);
     this._syncTextareaFromNote();
     this._updateOverlays();
   };
@@ -322,7 +544,14 @@ export class NoteTextController implements EditableTextSurface {
       cursorMaxOffset: () => null,
       extendSelection: (newOffset) => {
         const sel = cursor.selection;
-        const anchor = sel !== null && sel !== undefined ? sel.start : cursor.offset;
+        // anchor 보존 — 본문 `_extendSelection`(:1374, `selection.anchor`)과 동등:
+        // caret의 반대편 경계를 anchor로 채택한다 — caret이 sel.start 이하면
+        // anchor = sel.end, 이상이면 anchor = sel.start. sel이 없으면 현재 오프셋.
+        // (구 구현은 sel.start를 anchor로 항상 사용해 좌측 확장 시 anchor가
+        // head를 따라 크롤링했다 — 3회 Shift+←가 1만큼만 확장).
+        const anchor = sel !== null && sel !== undefined
+          ? (cursor.offset <= sel.start ? sel.end : sel.start)
+          : cursor.offset;
         cursor.offset = newOffset;
         cursor.bias = 'start';
         cursor.selection = { start: Math.min(anchor, newOffset), end: Math.max(anchor, newOffset) };
@@ -355,7 +584,7 @@ export class NoteTextController implements EditableTextSurface {
         this._paintSelection();
       },
       emitStyleChange: () => this._manager._notifyNoteStyleChange(),
-      notifyCursorMove: () => {},
+      notifyCursorMove: () => this._manager._notifyNoteCursorMove(this._footnoteId),
     };
 
     switch (key) {
@@ -383,6 +612,11 @@ export class NoteTextController implements EditableTextSurface {
     syncCursor();
     this._mountInOwnedFrame();
     this._updateOverlays();
+    // 수직·Home/End는 코어가 이동만 수행한다(본문 `_onKeydown` case 계약) —
+    // 좌우 화살표는 코어가 이미 `notifyCursorMove`를 발화한다.
+    if (key === "ArrowUp" || key === "ArrowDown" || key === "Home" || key === "End") {
+      this._manager._notifyNoteCursorMove(this._footnoteId);
+    }
     return true;
   }
 
@@ -456,13 +690,12 @@ export class NoteTextController implements EditableTextSurface {
   }
 
   private readonly _handleBlur = (): void => {
+    // 조합 중 blur — 본문 `_onBlur`(`text-edit-controller.ts:1008-1031`)과 동일:
+    // 조합을 완료(textChange 1회 보장)하고 커밋을 확정한다.
+    this._finalizeComposition();
     const focused = this._manager.focusedNote;
     if (this._destroyed || focused === null || focused.footnoteId !== this._footnoteId) return;
     if (this._textarea === null || !this._textarea.isConnected) return;
-    // 재포커스를 다음 매크로태스크로 미룬다 — 같은 이벤트 루프에서 다른 텍스트 프레임
-    // 클릭(focusTextFrame → blurNote → 세션 destroy)이 먼저 소멸 권한을 쓰면 `_destroyed`
-    // 가 참이 되어 재포커스를 건너뛴다(포커스 전이 허용). 렌더 재부착처럼 소멸 없이
-    // blur만 된 경우(노트 여전히 포커스)에만 복귀 focus해 편집을 유지한다.
     setTimeout(() => {
       if (this._destroyed) return;
       const stillFocused = this._manager.focusedNote;
@@ -471,6 +704,28 @@ export class NoteTextController implements EditableTextSurface {
       this._textarea.focus({ preventScroll: true });
     }, 0);
   };
+
+  /** 조합 중 visibilitychange — 본문 `:274-297`과 동일 계약: 조합을 완료 처리한다. */
+  private readonly _handleVisibility = (): void => {
+    if (this._destroyed || document.visibilityState !== "hidden") return;
+    this._finalizeComposition();
+  };
+
+  /**
+   * 조합 중 blur·visibilitychange 공통 확정 — 조합 텍스트를 textarea에 반영한 뒤
+   * `_handleCompositionEnd`로 엔진 커밋과 textChange 1회 보장을 수행한다(본문
+   * `_onBlur:1019-1023` — caret = startOffset + max(compositionLength, taComposed)).
+   */
+  private _finalizeComposition(): void {
+    if (!this._composition.composing) return;
+    const textarea = this._textarea;
+    if (textarea !== null) {
+      textarea.value = this._notePlainText().slice(0, this._composition.startOffset)
+        + this._composition.data
+        + this._notePlainText().slice(this._composition.startOffset + this._composition.data.length);
+    }
+    this._handleCompositionEnd();
+  }
 
   constructor(editManager: EditManager, footnoteId: string) {
     this._manager = editManager;
@@ -605,10 +860,18 @@ export class NoteTextController implements EditableTextSurface {
     }
     if (target === undefined) target = glyphs[glyphs.length - 1];
     if (target === undefined) return null;
+    // 라인 소속을 baseline 키(`yMm + fontSize + baselineShift`)로 판정한다 —
+    // yMm 직접 비교는 인라인 스타일(혼합 폰트 크기·첨자)을 가진 라인에서 서로
+    // 다른 yMm을 갖는 glyph들이 하나의 시각 라인으로 그룹화되지 않아 ArrowLeft/
+    // Home/End의 라인 경계 판정이 파편화된다. baseline 키는 같은 라인 내 모든
+    // glyph이 정확히 공유하는 값이며 캐럿 경계 판정과 동일 게이트(1e-6 mm)다.
+    const targetKey =
+      target.yMm + target.fontSizeMm + (target.baselineShiftMm ?? 0);
     let start = Number.POSITIVE_INFINITY;
     let end = Number.NEGATIVE_INFINITY;
     for (const g of glyphs) {
-      if (Math.abs(g.yMm - target.yMm) < 1e-6) {
+      const key = g.yMm + g.fontSizeMm + (g.baselineShiftMm ?? 0);
+      if (Math.abs(key - targetKey) < 1e-6) {
         start = Math.min(start, g.sourceOffset);
         end = Math.max(end, g.sourceOffset + 1);
       }
@@ -637,34 +900,15 @@ export class NoteTextController implements EditableTextSurface {
     start: number,
     end: number,
   ): Array<{ frameElement: HostElement; rects: SelectionRect[] }> {
-    const coverages = this._manager.getNoteBlockCoverages(this._footnoteId);
-    if (coverages.length === 0) return [];
-    const prefix = coverages[0]?.prefix;
-    if (prefix === undefined) return [];
-    const prefixLen = footnotePrefixLength(prefix.noteNumberText, prefix.separator);
-    const selFrom = start + prefixLen;
-    const selTo = end + prefixLen;
     const out: Array<{ frameElement: HostElement; rects: SelectionRect[] }> = [];
-    for (const entry of coverages) {
-      const chainBase = entry.chainBase;
-      const fromLocal = Math.max(selFrom - chainBase, entry.localDisplayStart);
-      const toLocal = Math.min(selTo - chainBase, entry.localDisplayStart + entry.displayChars);
-      if (fromLocal >= toLocal) continue;
-      const glyphList = entry.channel === "stream"
-        ? (entry.tableEngine === undefined ? [] : enumerateTableFootnoteGlyphs(entry.tableEngine, this._footnoteId))
-        : (entry.textEngine === undefined ? [] : enumerateFootnoteGlyphs(entry.textEngine, this._footnoteId));
-      const glyphs = glyphList.filter((g) => g.sourceOffset >= fromLocal && g.sourceOffset < toLocal);
-      if (glyphs.length === 0) continue;
-      const entryOffset = entry.channel === "stream"
-        ? (entry.tableEngine?.tableFootnoteArea?.frameContentOffsetMm ?? { left: 0, top: 0 })
-        : { left: 0, top: 0 };
-      const ppm = resolveTextFramePpm(entry.frameElement);
+    for (const slice of this._coveredGlyphSlices(start, end)) {
+      const { frameElement, glyphs, offset, ppm } = slice;
       const rects: SelectionRect[] = [];
       let band: { yMm: number; heightMm: number; from: number; to: number } | null = null;
       const flush = (b: { yMm: number; heightMm: number; from: number; to: number }): void => {
         rects.push({
-          left: (b.from + entryOffset.left) * ppm,
-          top: (b.yMm + entryOffset.top) * ppm,
+          left: (b.from + offset.left) * ppm,
+          top: (b.yMm + offset.top) * ppm,
           width: Math.max(0, (b.to - b.from) * ppm),
           height: b.heightMm * ppm,
         });
@@ -678,7 +922,44 @@ export class NoteTextController implements EditableTextSurface {
         }
       }
       if (band !== null) flush(band);
-      out.push({ frameElement: entry.frameElement, rects });
+      out.push({ frameElement, rects });
+    }
+    return out;
+  }
+
+  /**
+   * [start, end) 표시 범위에 속한 glyph들을 커버리지(이월 블록)별로 잘라 반환한다 —
+   * 선택 밴드·조합 밑줄이 공유하는 오프셋 환산(prefix·chainBase·표 스트림 원점·ppm)의
+   * 단일 소스다. 커버리지 밖 구간은 잘라내고, glyph가 없는 커버리지는 생략한다.
+   */
+  private _coveredGlyphSlices(start: number, end: number): CoveredGlyphSlice[] {
+    const coverages = this._manager.getNoteBlockCoverages(this._footnoteId);
+    if (coverages.length === 0) return [];
+    const prefix = coverages[0]?.prefix;
+    if (prefix === undefined) return [];
+    const prefixLen = footnotePrefixLength(prefix.noteNumberText, prefix.separator);
+    const fromAbsolute = start + prefixLen;
+    const toAbsolute = end + prefixLen;
+    const out: CoveredGlyphSlice[] = [];
+    for (const entry of coverages) {
+      const fromLocal = Math.max(fromAbsolute - entry.chainBase, entry.localDisplayStart);
+      const toLocal = Math.min(toAbsolute - entry.chainBase, entry.localDisplayStart + entry.displayChars);
+      if (fromLocal >= toLocal) continue;
+      const glyphList = entry.channel === "stream"
+        ? (entry.tableEngine === undefined ? [] : enumerateTableFootnoteGlyphs(entry.tableEngine, this._footnoteId))
+        : (entry.textEngine === undefined ? [] : enumerateFootnoteGlyphs(entry.textEngine, this._footnoteId));
+      const glyphs = glyphList.filter((g) => g.sourceOffset >= fromLocal && g.sourceOffset < toLocal);
+      if (glyphs.length === 0) continue;
+      out.push({
+        frameElement: entry.frameElement,
+        glyphs,
+        // 스트림 glyph는 프레임 콘텐츠 박스 기준(단일 소스)이라 표 요소 원점 오프셋
+        // (`frameContentOffsetMm`)을 더해야 프레임 로컬 px가 된다.
+        offset: entry.channel === "stream"
+          ? (entry.tableEngine?.tableFootnoteArea?.frameContentOffsetMm ?? { left: 0, top: 0 })
+          : { left: 0, top: 0 },
+        ppm: resolveTextFramePpm(entry.frameElement),
+      });
     }
     return out;
   }
@@ -800,6 +1081,12 @@ export class NoteTextController implements EditableTextSurface {
   resync(): void {
     if (this._destroyed) return;
     this._mountInOwnedFrame();
+    // 외부 engine 변경(undo/redo·찾기/바꾸기·updateFootnoteContent 등) 후 textarea
+    // value를 노트 현재 본문에 재동기한다 — 미동기하면 다음 키 입력이 stale
+    // textarea.value로 커밋해 engine 변경을 되돌린다(본문 `applyExternalContent`/
+    // `_taSetValue`(`text-edit-controller.ts:1966-1990`) 대응; undo·치환·resync
+    // 렌더 훅(`text-frame.element.ts:649`)의 공통 경유지).
+    this._syncTextareaFromNote();
     this._updateOverlays();
   }
 
@@ -844,8 +1131,9 @@ export class NoteTextController implements EditableTextSurface {
       document.removeEventListener("mouseup", this._handleDragUp);
       this._dragAnchor = null;
     }
+    document.removeEventListener("visibilitychange", this._handleVisibility);
     if (this._textarea !== null) {
-      this._textarea.removeEventListener("input", this._handleInput);
+      this._textarea.removeEventListener("input", this._handleInputWithEvent);
       this._textarea.removeEventListener("compositionstart", this._handleCompositionStart);
       this._textarea.removeEventListener("compositionupdate", this._handleCompositionUpdate as EventListener);
       this._textarea.removeEventListener("compositionend", this._handleCompositionEnd);
@@ -861,6 +1149,7 @@ export class NoteTextController implements EditableTextSurface {
     this._caretEl = null;
     for (const sel of this._selectionEls) sel.remove();
     this._selectionEls = [];
+    this._clearCompositionUnderline();
   }
 
   private _buildDom(): void {
@@ -886,7 +1175,7 @@ export class NoteTextController implements EditableTextSurface {
     taStyle.overflow = "hidden";
     textarea.setAttribute("tabindex", "-1");
     textarea.setAttribute("role", "textbox");
-    textarea.addEventListener("input", this._handleInput);
+    textarea.addEventListener("input", this._handleInputWithEvent);
     textarea.addEventListener("compositionstart", this._handleCompositionStart);
     textarea.addEventListener("compositionupdate", this._handleCompositionUpdate as EventListener);
     textarea.addEventListener("compositionend", this._handleCompositionEnd);
@@ -894,6 +1183,7 @@ export class NoteTextController implements EditableTextSurface {
     textarea.addEventListener("keydown", this._handleKeydown as EventListener);
     textarea.addEventListener("paste", this._handlePaste as EventListener);
     textarea.addEventListener("blur", this._handleBlur);
+    document.addEventListener("visibilitychange", this._handleVisibility);
 
     const caretEl = document.createElement("x-layout-cursor") as LayoutCursorElement;
     caretEl.visible = false;
@@ -921,15 +1211,48 @@ export class NoteTextController implements EditableTextSurface {
       const end = Math.max(0, Math.min(sel.end, textarea.value.length));
       textarea.setSelectionRange(start, end);
     } else {
-      const caret = Math.max(0, Math.min(focused?.noteOffset ?? 0, textarea.value.length));
+      const noteOffset = focused?.noteOffset ?? 0;
+      const caret = Math.max(0, Math.min(noteOffset, textarea.value.length));
       textarea.setSelectionRange(caret, caret);
-      this._manager.moveNoteCaret(caret, null);
+      // 논리 커서가 권위다 — textarea는 파생 상태(본문 `_taSetSelection` 동일
+      // 방향: 논리→DOM). 클램프가 실제로 바꾼 경우에만 상태에 반영하고 bias·
+      // selection은 보존한다(구 무조건 moveNoteCaret(caret, null)의 bias 소실·
+      // selection 소가 소거 — 내비게이션 bias 'end'가 여기서 지워지던 결함).
+      if (focused !== null && caret !== noteOffset) {
+        this._manager.moveNoteCaret(caret, focused.selection ?? null, focused.bias);
+      }
     }
   }
 
   private _commit(bodyText: string, caretNoteOffset: number): void {
     if (this._composition.composing) return;
     this._manager.setNoteBodyText(bodyText, caretNoteOffset);
+  }
+
+  /**
+   * ...(커밋·클릭·드래그 종료 직후 행 소유권 확정 — 이중 시각 경계는 이전 행
+   * 끝 주차, 하드 개행·빈 줄·past-end는 무영향.)
+   *
+   * @param offset - note 논리 오프셋(포커스 커서)
+   * @returns 확정된 bias — `end`이면 이전 행 끝 소유, `start`이면 다음 행 앞 소유
+   * @throws 없음 (기하 커버리지가 없는 일시 상태는 `start`로 수렴한다)
+   * @example
+   * ```ts
+   * // 소프트랩 경계(이전 행 "…카타W" 끝 ↔ 다음 행 "파…" 앞) — W 타이핑 직후
+   * controller.resolveNoteLineBoundaryBias(13); // 'end' — 캐럿이 W 우측(이전 행)
+   * // 행 중간(파와 하 사이 — 같은 행)
+   * controller.resolveNoteLineBoundaryBias(14); // 'start'
+   * ```
+   * @internal 표면 전용 — 매니저·호스트가 소비하지 않는다(편집 계층에서 각주
+   * 표면이 행 소유권 확정을 단일 소유한다).
+   */
+  resolveNoteLineBoundaryBias(offset: number): CursorBias {
+    const endRect = this.getCursorRect(offset, "end");
+    if (endRect === null) return "start";
+    const startRect = this.getCursorRect(offset, "start");
+    // 행 소속 비교 — 캐럿/라인 판정과 동일한 1e-6(mm) 소차 게이트를 px top에
+    // 확장해 쓴다(행 높이 > 0 이므로 다른 행 간 top 차는 절대 1e-6 px 이상이다).
+    return startRect !== null && Math.abs(endRect.top - startRect.top) > 1e-6 ? "end" : "start";
   }
 
   /** 커서(논리)를 소유 커버리지의 glyph 기하로 환산해 커서 요소를 배치한다. */
@@ -983,5 +1306,83 @@ export class NoteTextController implements EditableTextSurface {
       root.appendChild(el);
       this._selectionEls.push(el);
     }
+  }
+
+  /** 조합 중 시각 피드백 — 조합 범위의 라인별 하단에 1px 밑줄을 그린다(본문 `_renderCompositionOverlay` 대응, IME 피드백 마커). */
+  private _paintCompositionUnderline(): void {
+    for (const el of this._compositionEls) el.remove();
+    this._compositionEls = [];
+    if (this._hostFrame === null || !this._composition.composing) return;
+    const len = this._composition.data.length;
+    if (len === 0) return;
+    const focused = this._manager.focusedNote;
+    if (focused === null || focused.footnoteId !== this._footnoteId) return;
+    const start = this._composition.startOffset;
+    const color = resolveCssColorName(this.getInsertionStyle(start).color ?? "");
+    for (const entry of this._compositionUnderlineRects(start, start + len)) {
+      const root = entry.frameElement.shadowRoot;
+      if (root === null) continue;
+      for (const rect of entry.rects) {
+        const el = document.createElement("div");
+        el.style.position = "absolute";
+        el.style.zIndex = String(Z_INDEX_NOTE_UNDERLINE);
+        el.style.left = `${rect.left}px`;
+        el.style.top = `${rect.top}px`;
+        el.style.width = `${rect.width}px`;
+        el.style.height = "1px";
+        el.style.backgroundColor = color;
+        el.style.opacity = "0.7";
+        el.style.pointerEvents = "none";
+        el.dataset.footnoteComposition = this._footnoteId;
+        root.appendChild(el);
+        this._compositionEls.push(el);
+      }
+    }
+  }
+
+  /**
+   * 조합 범위의 라인별 밑줄 rect(px) — 커버리지(이월 블록)별로 glyph 기하를 소비한다.
+   *
+   * 선택 밴드(`_selectionRectsByCoverage`)와 달리 라인 박스가 아니라 **글자 하단**
+   * (`yMm + fontSizeMm`)에 1px 선을 둔다 — 선택 영역과 시각적으로 구분되는 IME
+   * 피드백 마커다. 오프셋 환산(prefix·chainBase·표 스트림 원점)은 선택 밴드와
+   * 동일 계약을 공유한다.
+   */
+  private _compositionUnderlineRects(
+    start: number,
+    end: number,
+  ): Array<{ frameElement: HostElement; rects: Array<{ left: number; top: number; width: number; height: number }> }> {
+    const out: Array<{ frameElement: HostElement; rects: Array<{ left: number; top: number; width: number; height: number }> }> = [];
+    for (const slice of this._coveredGlyphSlices(start, end)) {
+      const { frameElement, glyphs, offset, ppm } = slice;
+      // baseline 키로 라인을 묶어 라인별 하단 밑줄을 1개씩 그린다 — 혼합 폰트 크기·
+      // 첨자 라인에서도 글자 하단이 가장 낮은 값이 밑줄 위치가 된다.
+      const lines = new Map<string, { xMin: number; xMax: number; bottomMm: number }>();
+      for (const g of glyphs) {
+        const key = (g.yMm + g.fontSizeMm + (g.baselineShiftMm ?? 0)).toFixed(4);
+        const bottomMm = g.yMm + g.fontSizeMm;
+        const prev = lines.get(key);
+        if (prev === undefined) {
+          lines.set(key, { xMin: g.xMm, xMax: g.xMm + g.widthMm, bottomMm });
+          continue;
+        }
+        prev.xMin = Math.min(prev.xMin, g.xMm);
+        prev.xMax = Math.max(prev.xMax, g.xMm + g.widthMm);
+        prev.bottomMm = Math.max(prev.bottomMm, bottomMm);
+      }
+      const rects = [...lines.values()].map((line) => ({
+        left: (line.xMin + offset.left) * ppm,
+        top: (line.bottomMm + offset.top) * ppm,
+        width: Math.max(0, (line.xMax - line.xMin) * ppm),
+        height: 1,
+      }));
+      out.push({ frameElement, rects });
+    }
+    return out;
+  }
+
+  private _clearCompositionUnderline(): void {
+    for (const el of this._compositionEls) el.remove();
+    this._compositionEls = [];
   }
 }
