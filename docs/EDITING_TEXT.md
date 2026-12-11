@@ -3304,6 +3304,16 @@ DOM 이벤트를 받아 코어 순수 함수를 호출하고, 엔진 기하를 p
 - **textarea 계약**: `pointerEvents: none`·`opacity: 0`·1px·`tabindex: -1` — 본문
   `TextEditController._createTextarea`와 동일. 커서·선택은 `<x-layout-cursor>`/
   `<x-layout-selection>` + `focusedNote` 상태가 단일 소스로 그린다.
+- **textarea 캐럿 앵커 (네이티브 캐럿 스크롤 추적 — 본문과 같은 계약)**: 캐럿이
+  바뀔 때마다 `_paintCaret`이 커밋 textarea를 **커서 rect(엔진 기하 — `getCursorRect`
+  단일 소스)에 배치**한다(`paintCursor` 산출 rect 재사용). textarea를 프레임
+  좌상단 정적 위치에 두면 타이핑마다 브라우저가 포커스 캐럿(=textarea, 프레임
+  최상단)을 화면에 들여 **각주 캐럿이 화면 안이어도 뷰가 프레임 최상단으로
+  점프**한다 — 본문이 textarea를 캐럿으로 이동해 네이티브 캐럿 스크롤이 캐럿을
+  추적하는 것과 같은 메커니즘이다. rect가 없는 일시 상태는 기존 위치를
+  유지한다(ND-1 갱신 생략). 검증: `scripts/verify-note-entry-browser.mjs`
+  (프레임 최상단이 화면 밖인 상태에서 신뢰 키 이벤트 타이핑 — 스크롤 불변·캐럿
+  가시·textarea 앵커) + `note-text-controller.test.ts`(캐럿 이동 후 배치 갱신).
 - **커스텀 마우스**: 밴드 라우팅(`text-frame.element.ts` 캡처, A-4/§5.7)이
   `focusNote` 후 세션의 `beginNoteDrag`(드래그 앵커·Shift 확장·문서 mousemove/mouseup
   부착)와 `handleNoteClick`(클릭 카운트 → 단어/문단 선택)로 위임한다. 네이티브

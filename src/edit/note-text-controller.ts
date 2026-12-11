@@ -918,7 +918,21 @@ export class NoteTextController implements EditableTextSurface {
       this._manager.currentStyle?.textStyle?.color ?? "",
     );
 
-    paintCursor(this, caretEl, focused.noteOffset, focused.bias, true);
+    const rect = paintCursor(this, caretEl, focused.noteOffset, focused.bias, true);
+    // 커밋 textarea를 캐럿 rect에 배치 — 본문 표면과 같은 계약. 1px hidden
+    // textarea가 프레임 좌상단(정적 위치)에 머물면 타이핑마다 브라우저가 그
+    // textarea(=프레임 최상단)의 포커스 캐럿을 화면에 들여 뷰가 프레임 최상단으로
+    // 점프한다(각주 캐럿이 화면 안이어도). textarea가 캐럿에 있으면 브라우저의
+    // 네이티브 캐럿 스크롤이 본문과 동일하게 실제 캐럿을 추적한다.
+    this._positionTextareaAtCaret(rect);
+  }
+
+  /** 커밋 textarea를 커서 rect에 배치한다. rect 없는 일시 상태는 기존 위치를 유지한다(ND-1 갱신 생략). */
+  private _positionTextareaAtCaret(rect: CursorRect | null): void {
+    const textarea = this._textarea;
+    if (textarea === null || rect === null) return;
+    textarea.style.top = `${rect.top}px`;
+    textarea.style.left = `${rect.left}px`;
   }
 
   /** 포커스 선택(논리)을 커버리지별 glyph 기하 라인 밴드 rect로 환산해 오버레이를 그린다. */

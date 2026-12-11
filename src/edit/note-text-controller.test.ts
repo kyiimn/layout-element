@@ -262,6 +262,20 @@ describe("NoteTextController — 각주 본문 인컨텍스트 편집", () => {
     block.dispatchEvent(new MouseEvent("click", { clientX, clientY, bubbles: true }));
     const textarea = findTextarea(tfEl);
     expect(textarea.value).toBe("가중볼드다");
+    // 커밋 textarea가 커서 rect에 위치한다 — 본문 표면과 같은 네이티브 캐럿
+    // 스크롤 추적 계약. textarea가 프레임 좌상단 정적 위치에 머물면 타이핑마다
+    // 브라우저가 프레임 최상단을 화면에 들인다(스크롤 점프 결함).
+    const session = manager.noteEditSession;
+    expect(session).not.toBeNull();
+    const assertTextareaAtCaret = (): void => {
+      const focused = manager.focusedNote;
+      if (focused === null) throw new Error("note not focused");
+      const caret = session!.getCursorRect(focused.noteOffset, focused.bias);
+      expect(caret).not.toBeNull();
+      expect(textarea.style.top).toBe(`${caret!.top}px`);
+      expect(textarea.style.left).toBe(`${caret!.left}px`);
+    };
+    assertTextareaAtCaret();
 
     const boldBefore = (
       (docEl.data.footnotes?.[0]?.content ?? []) as (string | TextInlineData)[]
@@ -288,6 +302,9 @@ describe("NoteTextController — 각주 본문 인컨텍스트 편집", () => {
     expect(docEl.data.footnotes?.[0]?.paragraphs).toBe(paragraphsBefore);
     // 커밋당 커서 1회 재매핑 — 논리 오프셋이 커밋 caret을 따른다
     expect(manager.focusedNote?.noteOffset).toBe(5);
+    // 캐럿 이동 후 textarea도 새 캐럿 rect를 따른다 — 오프셋 5 rect와 오프셋 0 rect가
+    // 다른 좌표라 배치 갱신이 실제로 일어났음을 증명한다(고정 배치면 FAIL).
+    assertTextareaAtCaret();
     docEl.remove();
   });
 
