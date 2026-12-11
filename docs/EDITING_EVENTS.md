@@ -1723,6 +1723,12 @@ Key Object 지정/해제 시 발생한다. payload는 `event.alignKeyObjectId: s
 `<x-layout-text-frame>`의 각주 블록 클릭 시 `bubbles: composed` 커스텀 이벤트로
 `{ footnoteId }`를 전달한다. 호스트는 이 id로 각주 편집 다이얼로그를 연다.
 
+발행 조건은 **각주 밴드 포인터 라우팅 계약**(`EDITING_TEXT.md` §5.7, A-4)을 따른다:
+표시 요소가 아니라 엔진 기하의 포함 판정(`getFootnoteBandInclusion`)으로 밴드 소속을
+정하고, `LayoutSelectionController`의 캡처 라우팅은 밴드로 판정되면 소비를 건너뛴다
+(`data-table-footnote-area` 예외와 같은 규칙). canvas 렌더 모드에서 각주용 DOM 노드는
+만들지 않는다.
+
 `textEditMode`에서는 다이얼로그 우회 대신 **인컨텍스트 편집**이 개입한다:
 `EditManager.focusNote(footnoteId, noteOffset, hostElement)`이 note 세션(`NoteTextController` —
 투명 textarea+커서 오버레이)을 열어 본문을 직접 편집한다(계획

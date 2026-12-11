@@ -316,8 +316,11 @@ containerLineCount = floor(editableHeight / lineHeight) + 1
 - **기록 경로**: 본문 변경은 `DocumentEngine.updateFootnoteBody(footnoteId, content, paragraphs?)`가 유일 경로다. 편집·다이얼로그·서식 적용이 모두 이 API를 쓴다(`EditManager.updateFootnoteContent`가 단일 집결점). 문서 전체 재주입(`host.data =`)은 하지 않는다.
 - **소유 체인 재배치**: 참조 토큰이 속한 스토리 체인(또는 표 스토리 조각)만 재배치한다(`_layoutThreads({forceThreadKeys})`·`_rerunTableStoryFootnotes` 재사용 — 새 배치 경로 금지). 무관 스토리·페이지의 배치는 호출되지 않는다.
 - **국소 재배치 ≡ 전체 재배치**: 각주 편집 후 `buildFootnoteGlyphAreas` 기하는 같은 데이터를 새 엔진에 전체 조판한 결과와 같아야 한다(§9.7). 어긋나면 `updateFootnoteBody`의 재배치 범위 산정이 틀린 것이다(화면만 고치지 않는다).
+- **글리프 기하 라인 스택**: `collectFootnoteGlyphAreasCore`는 라인 누적 top(Σ 라인 `lineHeight`)을 glyph·장식 y에 더한다 — 래핑된 노트의 라인이 같은 y에 중첩되는 것을 금한다. 라인 소속 판정은 glyph baseline 키(`yMm + fontSizeMm + baselineShiftMm`, 같은 라인 내 상수)를 쓴다.
+- **커서 bias 주차**: `getFootnoteCaretRect`/`getTableFootnoteCaretRect`는 `preferLineEnd`를 받는다(본문 §6 phantom end 계약의 glyph 공간 해석). 라인 경계 offset에서 이전 라인 마지막 glyph 우측 주차, 라인 중간 offset은 불변. 각주 표면 `getCursorRect`는 `bias === "end"`를 전달한다. 표면별 캐럿 좌표 공식을 새로 만들지 않는다.
+- **drawList 캐시 무효화**: `TextFrameEngine.setFootnoteContext`는 컨텍스트 변경 시 `_drawListCache`를 무효화한다. drawList는 각주 글리프(`buildFootnoteGlyphAreas`)를 포함하지만 drawList 캐시 게이트(`_computeLayoutInputHash`)는 각주 본문을 키에 넣지 않으므로, 무효화를 빠뜨리면 각주 타이핑이 화면(canvas)에 반영되지 않는다.
 - **엔진 밖 각주 본문 사본 금지**: 매니저·컨트롤러·호스트에 각주 본문의 드래프트(사본)를 두지 않는다. 읽기는 `DocumentEngine.readFootnote(footnoteId)`로 한다.
-- 검증: `src/engine/update-footnote-body.test.ts`(기록·체인 한정·이월·고아·국소≡전체·문단 omit-when-unchanged) + `src/engine/table-story-footnote.test.ts`(NF-update) + `scripts/verify-note-entry-browser.mjs`(CDP 신뢰 이벤트 진입·오분류 방지·타이핑 최신).
+- 검증: `src/engine/update-footnote-body.test.ts`(기록·체인 한정·이월·고아·국소≡전체·문단 omit-when-unchanged) + `src/engine/table-story-footnote.test.ts`(NF-update) + `src/engine/footnote-layout.test.ts`(라인 스택·bias 주차) + `scripts/verify-note-entry-browser.mjs`(CDP 신뢰 이벤트 진입·오분류 방지·타이핑 최신).
 
 ---
 

@@ -2724,3 +2724,58 @@ bleed는 **레이아웃 좌표를 바꾸지 않는다.** 페이지 루트는 tri
   `warnUnresolvedNoteNumber`(id+site warn-once, `[note-numbering]` 태그)가
   경고한다. 미참조 노트(레지스트리에 있고 본문 참조가 없는 항목)의 prefix 폴백은
   정상 상태이므로 경고하지 않는다.
+- **각주 본문 기록 API — 소유 체인 재배치 (2026-12-10, NOTE_EDITING_SHARED_MECHANISM_PLAN §A-1)**:
+  `DocumentEngine.updateFootnoteBody(footnoteId, content, paragraphs?)`가 각주 본문을
+  기록하는 **유일한 엔진 경로**다. `this._data.footnotes`의 해당 노트를 불변 교체로
+  갱신하고(즉시 `extractData`·저장·undo 스냅샷·pdf-gen 입력이 새 값을 본다), 소유
+  체인(참조 토큰이 속한 스토리의 `textFrameIds` 순서 — 이월 순서)의 엔진에만
+  새 `footnotesById` 맵을 재무장한 뒤 `_layoutThreads({ forceThreadKeys })`로
+  재배치한다. 표 채널은 해당 표 스토리만 `_rerunTableStoryFootnotes`를 수행한다.
+  재무장은 기존 맵을 제자리에서 고치지 않고 **새 맵**을 만들어 `setFootnoteContext`의
+  동등성 비교가 변경을 감지하게 한다. 참조가 없는 고아 노트는 기록만 하고 배치를
+  생략하며, 존재하지 않는 노트는 `false`를 돌려준다. 번호 재계산은 하지 않는다
+  (본문 변경은 번호를 바꾸지 않으므로 `noteNumbers`를 그대로 쓴다). API는 DOM-free이며
+  `verify-engine-node.mjs` 통과를 유지한다. 단일 소스 규율(`RULES.md` §2.14): 매니저·
+  컨트롤러·호스트는 각주 본문 사본을 두지 않고 `readFootnote`/`updateFootnoteBody`로
+  읽고 쓴다.
+- **국소 재배치 ≡ 전체 재조립 불변식 (§9.7 엔진 절반)**: `updateFootnoteBody`의 체인 한정
+  재배치 결과(`footnoteAreaResults`의 각주 글리프·구분선 기하)는 같은 데이터를 새 엔진에
+  전체 `layout()`한 결과와 **같아야 한다**(mm 1e-9 허용 오차). 체인 한정이 `_resolveFootnotes`
+  전체와 다른 상태를 만들면 이 단언이 실패한다 — 원인은 A-1의 재배치 범위 산정이며, 화면만
+  고치지 않고 범위를 고친다. 검증: `src/engine/update-footnote-body.test.ts` (국소 ≡ 전체).
+- **각주 글리프 기하의 라인 스택 + 커서 bias 주차 (2026-12-11, NOTE_EDITING_SHARED_MECHANISM_PLAN §15.3 phantom end 해소)**:
+  `collectFootnoteGlyphAreasCore`는 블록의 라인을 순회하며 **라인 누적 top
+  (`lineTopMm` += 라인 `lineHeight`)** 를 glyph·장식 rect의 블록 로컬 y에 더한다 —
+  `measureFootnoteWithEngine`의 블록 높이 산출(Σ lineHeight)과 같은 라인 스택이다.
+  누락되면 래핑된 노트의 모든 라인이 같은 y에 중첩되어 밴드 렌더(캔버스·DOM·인쇄)·
+  캐럿·히트·선택이 라인을 구분하지 못한다(단일 소스 수정 — 모든 소비자가 함께 고쳐진다).
+  라인 소속은 각 glyph의 **baseline 키(`yMm + fontSizeMm + baselineShiftMm` — 같은 라인
+  내 정확히 상수)** 로 판정하고, `getFootnoteCaretRect`/`getTableFootnoteCaretRect`는
+  `preferLineEnd`(본문 §6 phantom end 계약의 glyph 공간 해석)를 받아 라인 경계 offset에서
+  이전 라인 마지막 glyph 우측에 주차한다(라인 중간 offset은 배치 불변 — 본문
+  `getCursorPlacement`와 동일 규칙). 각주 표면 `getCursorRect`는 `bias === "end"`를
+  `preferLineEnd`로 전달한다. 검증: `src/engine/footnote-layout.test.ts`(래핑 라인 스택·
+  라인 경계 주차 — 구현이 옳지 않으면 실패), `src/edit/note-text-controller.test.ts`
+  (표면 bias 배선). 인쇄 동일성: 화면·인쇄가 같은 엔진 산출을 소비하므로 동일 변경에서
+  함께 갱신된다(`apps/pdf-gen` `footnote-pdf.test.ts` 통과 유지).
+- **각주 표시 공간 = `prefix + plain` 1:1 (개행 노트 슬롯 — 2026-12-11)**:
+  `collectFootnoteGlyphAreasCore`의 블록 로컬 표시 오프셋 누적(`displayAcc`)은 라인
+  파트의 렌더 문자에 더해 **블록 경계의 소스 `\n` 1자 슬롯**을 계수한다
+  (`endOfBlock && !endOfText` 라인). 각주 본문의 `\n`은 렌더되지 않지만 소스는
+  소비하므로, 슬롯이 소거되면 표시 오프셋(`sourceOffset`·`chars`·히트
+  `displayOffset`·캐럿 조회)이 note 논리 오프셋에서 개행 수만큼 앞당겨진다 —
+  첫 개행 이후의 캐럿·클릭·라인·선택·체인 베이스 전반이 어긋난다. 슬롯 계수로
+  표시 공간 = `noteNumberText + separator + plain` 1:1이 닫힌다(단일 문단 노트는
+  슬롯 0 — byte-identical). 각주 표면은 `resolveNoteOffsetFromHit`·
+  `footnoteDisplayOffsetToNoteOffset`로 이 단일 공간을 소비한다. 검증:
+  `src/edit/note-text-controller.test.ts`(개행 노트 캐럿·클릭·라인 1:1 — 슬롯
+  소거 시 FAIL), `src/engine/footnote-layout.test.ts`(기존 라인 스택·경계 주차).
+- **각주 표면 Home/End의 시각 라인 경계 (2026-12-11)**: 각주 내비게이션
+  (`text-navigation.ts` `getLogicalLineStart`/`getEndKeyOffset`)은 glyph 그룹 라인
+  bounds(`NoteTextController.getLineAt`)를 블록 경계(`paragraphRangeAt`)로 클램프한
+  `[start, end)`를 소비한다 — 래핑 라인의 Home/End가 문단이 아닌 시각 라인 경계로
+  이동(본문 mapper 라인 walk와 동일 의미)하고, 빈 블록(엔터 전용 라인은 glyph이
+  없음)은 클램프 역전 시 블록 자기 경계로 수렴한다. 검증:
+  `src/edit/note-text-controller.test.ts`(래핑 Home/End·빈 블록 경계).
+- **각주 컨텍스트 변경 시 drawList 캐시 무효화 (2026-12-11, 결함 수정)**: `TextFrameEngine.setFootnoteContext`는 `_layoutCache`·`_prefixCache`·`_plainTextCache`·`_styleRuns`·`_blockRanges`·`_columnBodyHeightMm`와 함께 **`_drawListCache`를 무효화**해야 한다. drawList는 `paragraph-canvas.ts`가 `buildFootnoteGlyphAreas`로 각주 글리프를 `chars`에 포함하는데, drawList 캐시 게이트(`_computeLayoutInputHash`)는 각주 본문을 키에 넣지 않는다 — 각주 본문 타이핑(컨텍스트 변경)에도 해시가 불변해 stale 캐시 히트가 난다. 무효화를 빠뜨리면 각주 타이핑이 엔진 데이터(`footnoteAreaResults`·`extractData`)에는 반영되지만 화면(canvas drawList)은 이전 본문을 다시 그린다(사용자 보고 "타이핑이 다음 렌더에서만 반영"). 인쇄(`paragraph-print.ts` → `buildFootnotePrintParts`)는 캐시 없이 `buildFootnoteGlyphAreas`를 매번 재산출하므로 영향받지 않는다. 검증: `src/engine/update-footnote-body.test.ts`(drawList 캐시 무효화 회귀 — 무효화 제거 시 FAIL).
+- **각주 빈 라인(개행만 있는 라인) 기하 (2026-12-11, 결함 수정)**: 각주 본문의 빈 라인(`\n`만 있는 블록)은 glyph이 없으므로 기존 glyph 기반 소비자(캐럿·클릭·내비게이션)가 인식하지 못했다. `collectFootnoteGlyphAreasCore`는 이제 `FootnoteGlyphBlock.emptyLines`에 빈 라인의 **표시 오프셋(`\n` 슬롯 — 체인 로컬)·위치(`xMm`/`yMm`/`heightMm`)** 를 기록한다. 소비자: (a) `getFootnoteCaretRectFromAreas`는 display 오프셋이 빈 라인 슬롯과 일치하면 그 라인 시작(컬럼 왼쪽)에 캐럿을 배치(다음 라인으로 넘기지 않음), (b) `getFootnoteBlockHitFromAreas`는 클릭 y가 빈 라인의 `[top, top+height]`(±1e-6 mm)에 닿으면 그 `\n` 슬롯으로 매핑, (c) 각주 표면 `getLineAt`은 빈 라인을 0폭 논리 라인으로 돌려줘 위/아래 이동이 빈 라인을 건너뛰지 않는다. 인쇄는 빈 라인에 glyph가 없어 영향받지 않는다. 검증: `src/engine/footnote-layout.test.ts`(빈 라인 기록·캐럿·클릭), `src/edit/note-text-controller.test.ts`(빈 라인 위/아래 이동·캐럿 rect).

@@ -1599,6 +1599,28 @@ flowchart TD
     H --> I[drag 선택 준비]
 ```
 
+### 5.7 각주 밴드 포인터 라우팅 (A-4 — 포함 판정·LSC 예외·무-DOM)
+
+각주 본문 영역(밴드)으로의 포인터 진입은 **표시 요소가 아니라 엔진 기하 좌표**로
+판정한다. `canvas` 렌더 모드에서 각주용 DOM 노드를 만들지 않는다 — 각주 본문은
+canvas가 그리고, DOM 모드의 블록은 `pointer-events: none` 표시 전용이다.
+
+- **포함 판정 단일 소스**: `footnote-layout.ts`의 `getFootnoteBandInclusion(engine, mmX, mmY)`가
+  밴드 사각(컬럼 x 범위 × 블록 y 범위) 포함을 판정한다. DOM 변환(`resolveTextFramePpm`·
+  rect·scale)은 `utils/note-band-routing.ts`의 `resolveNoteBandFromEvent`가 단일 소스로
+  소유한다 — 텍스트 프레임 요소(라우팅)와 `LayoutSelectionController`(캡처 소비 예외)가
+  같은 변환·판정을 공유한다. 편집 계층은 판정용 mm를 따로 계산하지 않는다(엔진 우선).
+- **포함 판정과 최근접 판정 분리**: `getFootnoteBlockHitFromAreas`(최근접)는 **커서 배치용**
+  이며 라우팅에 쓰지 않는다(밴드 밖 본문 클릭을 각주로 오분류하는 B6 방지). 라우팅은
+  포함 판정으로 표면을 고르고, 포함된 블록에 한해 최근접 구현을 재사용해 오프셋을
+  정한다(거리 계산 복제 금지).
+- **LSC 소유권 통일**: `LayoutSelectionController`의 캡처 라우팅은 각주 밴드로 판정되면
+  소비를 건너뛴다. 표 스트림의 기존 예외(`data-table-footnote-area`)와 같은 규칙이다.
+- **세션 입력 요소 제외**: 편집 중 각주의 입력 요소(textarea) 클릭은 표면 내부 이벤트로
+  그대로 둔다(코어가 처리).
+- 편집 모드: 밴드 클릭 → 각주 표면 진입. 편집 모드 밖: `footnote-click` 발행(다이얼로그
+  폴백). 계약은 `docs/EDITING_EVENTS.md` `footnote-click`·`noteFocusChange` 절과 일치한다.
+
 ---
 
 ## 6. IME 조합 (한국어, 일본어, 중국어)
@@ -3219,3 +3241,114 @@ type TextHighlightItem = {
 - `docs/TEXT_ENGINE.md` — `TextFrameEngine`의 렌더링 파이프라인과 텍스트 래핑 상세 설명
 - `AGENTS.md` — 프로젝트 전체 아키텍처 개요
 - `RULES.md` — 코드 수정 규칙과 의도된 설계 결정
+
+---
+
+## 18. 공유 편집 코어와 표면 어댑터
+
+본문(일반 텍스트 프레임)과 각주 본문은 **같은 편집 메커니즘**을 쓴다. 이 섹션은
+`NOTE_EDITING_SHARED_MECHANISM_IMPLEMENTATION_PLAN.md`의 Phase B 산물이며,
+`RULES.md` §2.13(S-MECH)의 규율 대상이다. 코어를 추출해 쓰면 버그도 함께 전달되므로,
+어느 한쪽이 수정되면 **양쪽을 함께 수정·검증**해야 한다.
+
+### 18.1 표면 인터페이스 (`EditableTextSurface`)
+
+`src/edit/core/editable-text-surface.ts`의 `EditableTextSurface`는 코어가 논리 텍스트를
+바라보는 유일한 추상이다. 코어는 표면 고유 타입(`LayoutTextFrameElement`·`StoryEngine`·
+`footnoteId`·커버리지)을 참조하지 않는다(§9.4 정적 검사 단언). 기하는 전부 어댑터가
+엔진 mm를 px로 환산해 공급한다 — 코어는 mm를 계산하지 않는다.
+
+| 인터페이스 | 본문 표면 어댑터 | 각주 표면 어댑터 |
+| --- | --- | --- |
+| 진실의 위치 | `TextFrameEngine.textContent`(프레임 모델) | `DocumentEngine._data.footnotes`(문서 레지스트리) |
+| `id`/`length` | story id / 평문 길이 | footnote id / 본문 평문 길이 |
+| `replaceRange` | 모델 `textContent` 치환(토큰·문단 규칙 현행) | `spliceNoteContent` → `updateFootnoteBody`(A-1) |
+| `commit` | 체인 재배치 + `textChange` | 소유 체인 재배치(A-1) + `textChange` |
+| `getParagraphStyle`/`applyParagraphStyle`/`applyParagraphStyleName` | 텍스트 프레임 `paragraphs` | 각주 `paragraphs`(같은 `ParagraphBlockStyle` 타입) → A-1 기록 |
+
+### 18.2 코어 모듈 책임
+
+`src/edit/core/` 각 모듈은 **표면 고유 단어가 없는 순수 로직**이다. 어댑터(컨트롤러)가
+DOM 이벤트를 받아 코어 순수 함수를 호출하고, 엔진 기하를 px로 환산해 오버레이를 그린다.
+
+- `cursor-model.ts` — `CursorModel { offset, bias }` · 라인 경계 소속(bias) 의미론
+- `keyboard-navigation.ts` — 단어 경계(`isWordBoundary`·`findWordBoundaries`) 단일 소스
+- `ime-composition.ts` — 조합 상태 기계(`begin/update/endComposition`) 순수 상태
+- `clipboard.ts` — 평문 클립보드 단일 소스(`copyPlainText`·`copySelection`·`cutSelection`·`deleteSelection`·`pastePlainText` + CRLF 정규화 `normalizePastedText`). 본문·각주가 같은 경로를 쓴다(D6)
+- `pending-style.ts` — `PendingStyleState` — pending 보관·해제·커서 이동 시 해제 규칙
+- `style-shortcuts.ts` — 서식 단축키 파싱(`parseStyleShortcut`)·수치 증감(`adjustMetricValue`)
+- `paragraph-style.ts` — 문단 블록 오버레이(`applyParagraphBlockOverlay`) 순수 변환
+- `overlay-painter.ts` — 커서 오버레이 배치(`paintCursor`, 엔진 기하 px 소비)
+- `host-span-mapper.ts` — 논리 오프셋 → 호스트 소유 판정(`findOwningHost`)
+- `text-input.ts` — 확정 타이밍 스케줄러(`createCommitScheduler`)
+- `mouse-selection.ts` — 클릭 카운터(`createClickCounter`)
+
+### 18.3 세션 수명 불변식 ND-1
+
+세션 DOM(textarea·캐럿·선택)의 수명은 **포커스가 결정**한다. 생성은 표면 진입에서 1회,
+해체는 포커스 상실(또는 노트 삭제)에서 1회다. 재배치 중간에 커버리지를 일시적으로 구할
+수 없는 상태는 **갱신 생략**(DOM을 유지하고 다음 동기화에서 다시 그림)으로 처리하고,
+해체하지 않는다.
+
+### 18.4 확정(commit) 타이밍
+
+같은 프레임의 입력 이벤트는 1회로 병합하고, `compositionend`·포커스 상실·세션 종료는
+예약을 취소하고 즉시 확정한다. 두 표면이 같은 규칙을 쓴다(코어 `text-input.ts`).
+
+### 18.5 각주 표면의 커스텀 편집 환경 (네이티브 textarea 의존 제거)
+
+의뢰 조건("각주는 textarea로 하면 안 된다 — 텍스트프레임과 같은 편집 환경")에 따라,
+각주 표면(`NoteTextController`)은 **네이티브 textarea의 선택·내비게이션·마우스에
+의존하지 않는다.** textarea는 본문과 동일하게 **IME/입력 캡처 전용**이다.
+
+- **textarea 계약**: `pointerEvents: none`·`opacity: 0`·1px·`tabindex: -1` — 본문
+  `TextEditController._createTextarea`와 동일. 커서·선택은 `<x-layout-cursor>`/
+  `<x-layout-selection>` + `focusedNote` 상태가 단일 소스로 그린다.
+- **커스텀 마우스**: 밴드 라우팅(`text-frame.element.ts` 캡처, A-4/§5.7)이
+  `focusNote` 후 세션의 `beginNoteDrag`(드래그 앵커·Shift 확장·문서 mousemove/mouseup
+  부착)와 `handleNoteClick`(클릭 카운트 → 단어/문단 선택)로 위임한다. 네이티브
+  `selectionchange` 추적은 제거되었다.
+- **커스텀 내비게이션(bias 기반)**: ArrowLeft/Right(±1, Ctrl+단어)·Home/End(시각 라인
+  경계)·ArrowUp/Down(상하 라인)을 본문과 같은 `text-navigation.ts`로 처리한다.
+  `NavigationGeometry`(최소 기하 인터페이스 `findVisualLineBounds`)로 본문·각주가
+  공유하고, 각주 커서 상태(`FocusedNoteState`)에 `bias`('start'|'end')를 두어 라인
+  경계 주차(이전 라인 끝 주차)를 지원한다. 논리 라인 경계는 glyph 그룹
+  (`getLineAt` — 래핑 라인 경계)이 주고, 빈 블록(엔터 전용 라인은 glyph이 없다)은
+  블록 경계(`paragraphRangeAt`)로 클램프해 본문의 라인 walk와 동일 의미를 유지한다.
+  Ctrl+Home/End의 문단 경계는 `getBlockRangesFromPlain` 단일 소스다.
+- **표시↔note 오프셋 1:1 (개행 노트)**: 각주 표시 공간은 `prefix + plain`과
+  1:1이다 — 각주 본문의 `\n`은 렌더되지 않지만 표시 슬롯으로 계수된다
+  (`collectFootnoteGlyphAreasCore`의 블록 경계 `\n` 슬롯 — `ENGINE.md` § 29). 개행
+  노트의 캐럿·클릭·라인·선택 환산이 모두 이 단일 공간에서 note 논리 오프셋과
+  정확히 일치한다.
+- **각주 수직 이동(ArrowUp/Down)의 개행 경계**: `getLineAt`은 offset이 glyph 없는
+  `\n` 슬롯(표시 공간 갭)에 걸리면 **이전 glyph(그 슬롯이 종료하는 라인)**로
+  스냅한다 — `find(>=)`가 다음 라인 첫 글자로 넘기면 위/아래 이동이 라인 경계에서
+  멈춘다. 아래 라인 조회는 `getLineAt(line.end + 1)`로 `\n` 슬롯을 건너뛴다(스냅이
+  `line.end`를 이전 라인으로 되돌리므로). 검증: `note-text-controller.test.ts`
+  (3줄 각주 위/아래 왕복 + 양끝 제자리).
+- **각주 포커스 전이(재포커스 지연)**: `NoteTextController._handleBlur`의 재포커스는
+  **다음 매크로태스크(`setTimeout(0)`)**로 미룬다 — 같은 이벤트 루프에서 다른 텍스트
+  프레임 클릭(`focusTextFrame` → `blurNote` → 세션 `destroy`)이 먼저 소멸 권한을 쓰면
+  `_destroyed`가 참이 되어 재포커스를 건너뛴다(포커스 전이 허용). 렌더 재부착처럼
+  blur만 되고 노트가 여전히 포커스면 재포커스해 편집을 유지한다. 동기 재포커스는
+  클릭 경로의 `blurNote`보다 먼저 발화해 포커스 전이를 무력화한다(기존 결함). 검증:
+  `scripts/verify-note-entry-browser.mjs`(다른 프레임 클릭 → note blur + 본문 포커스).
+- **각주 IME 조합 표시(조합 텍스트의 노트 반영)**: 각주 표면은 `compositionupdate`에서
+  조합 텍스트를 `replaceTextInRange` → `updateFootnoteContent(notify=false)`로 **노트
+  본문에 즉시 반영**해 각주 밴드에 표시한다(본문 표면이 `model.textContent`에 조합
+  텍스트를 반영해 그리는 것과 같은 계약). 조합 확정(`compositionend`)에서 `textChange`
+  1회 발행, 조합 취소(`compositioncancel`)에서 조합 시작 스냅샷(`_compositionBeforeContent`)
+  으로 원상 복원한다. `notify=false`는 조합 중 `textChange`/undo 스냅샷을 방지한다.
+  검증: `surface-parity.test.ts`(조합 중 반영·후속 교체·취소 복원).
+- **호스트 키보드 단축키 가드(focusedNote)**: 편집기 호스트(`layout-editor`)의 키보드
+  단축키 가드(`use-editor-keyboard`·`use-page-focus`)는 `focusedTextFrame`과 함께
+  **`manager.focusedNote`를 텍스트 편집 상태로 취급**해야 한다(각주 본문 편집도
+  텍스트 편집이다). 누락 시 각주 편집 중 Delete/Backspace(삭제 확인 다이얼로그)·
+  도구 단축키(V/M/T/B 등)·Ctrl+C/X/V·Ctrl+[/]·Ctrl+G·PageUp/PageDown이 잘못
+  발동한다(각주 textarea의 네이티브 입력·클립보드·내비게이션과 충돌).
+- **각주 한계(명시)**: 각주 표면의 `getCursorRect`는 bias를
+  `getFootnoteCaretRect(preferLineEnd)`로 전달해 라인 경계에서 이전 라인 끝에
+  주차한다(본문 §6 phantom end 규약과 동일 시각 — §15.3). 완전한 문단 파이프라인
+  (각주 내 목록·들여쓰기 전 경로)이 요구되면 §8.2("각주 밴드의 텍스트 프레임
+  승격")를 재평가한다.

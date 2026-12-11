@@ -83,6 +83,8 @@ Before working on any feature, you **must** read the corresponding documentation
 | TextFrame text rendering | `docs/TEXT_ENGINE.md` | TextFrameEngine, text wrapping, column rendering, character layout, overlap avoidance, hanging punctuation (걸침표) |
 | Font & color management | `docs/RESOURCE.md` | FontLoader, ColorRegistry, CMYK/RGB conversion, font registration |
 | Text editing mode | `docs/EDITING_TEXT.md` | TextEditController, TextEditCoordinateMapper, EditManager text-mode API, cursor, selection, IME composition, keyboard shortcuts |
+| 공유 편집 코어·표면 어댑터 (본문·각주 공통) | `docs/EDITING_TEXT.md` § 18 + `RULES.md` § 2.13 | `src/edit/core/` — `EditableTextSurface`·커서 모델·키보드 내비게이션·IME·클립보드·pending style·서식 단축키·문단 스타일·오버레이 페인터. 공유 메커니즘은 한쪽이 수정되면 양쪽을 함께 수정·검증(S-MECH) |
+| Footnote layout (각주 조판·진입·글리프 기하) | `docs/ENGINE.md` § 29 + `RULES.md` § 2.14 | `footnote-layout.ts` — `buildFootnoteGlyphAreas`·`getFootnoteBandInclusion`·`getFootnoteCaretRect`·`resolveNoteOffsetFromHit`는 화면·인쇄·진입 라우팅의 단일 소스. 각주 본문 기록은 `DocumentEngine.updateFootnoteBody` 단일 경로 |
 | Layout editing mode | `docs/EDITING_LAYOUT.md` | LayoutEditController, `frame-geometry-strategy.ts` (`resolveAxisLock`/`computeMoveGeometry`/`computeResizeGeometry`), LayoutSelectionController, frame positioning, drag/resize single-rAF overlap pipeline (`startDragTracking({ externalRerender: true })` · `_syncGestureOverlapPreview`), selection |
 | Rulers, user guides & smart snap (눈금자·사용자 가이드선·스마트 가이드) | `docs/RULER_GUIDES_SMART_SNAP.md` | MUST LOAD before touching `PageGuide`/`PageData.guides`, `snap-engine.ts`/`snap-context.ts`, `snapRotatedAbsoluteResize`, `LayoutPageElement` `[data-user-guides]`/`[data-smart-guides]`, `EditManager` `smartGuidesEnabled`/`updatePageGuides`/`clearSmartGuides`/`dragPageSpanChange`/`pageGuidesChange`, or `@publix/layout-editor` ruler/guide UI (`RulerGuideEntry`, `z-100000`). 구 `docs/RULER_GUIDES_SMART_SNAP_SPEC.md`는 구현·검증 완료 후 이 문서로 통합·제거 (2026-11-26) |
 | Insert mode | `docs/EDITING_INSERT.md` | InsertController, insert mode activation, drag-to-insert, target container selection |
@@ -135,7 +137,7 @@ Before working on any feature, you **must** read the corresponding documentation
           <x-layout-frame>     ← Cell content (textFrame/image/nested-table wrapped in frame)
 
 Edit mode elements (in shadow DOM of <x-layout-text-frame>):
-  <x-layout-cursor>         ← 1px width cursor element
+  <x-layout-cursor>         ← CURSOR_WIDTH_PX (2px) width cursor element (shared with footnote caret)
   <x-layout-selection>      ← Selection highlight element
 ```
 
