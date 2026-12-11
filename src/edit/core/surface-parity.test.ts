@@ -1,13 +1,75 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi, afterEach } from "vitest";
 import "@/components";
+import { describe, expect, it, vi, afterEach } from "vitest";
 import { LayoutDocumentElement } from "@/components/layout/document.element";
 import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
 import { EditManager } from "../edit-manager";
-import type { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
+import { inlineToPlain } from "../run-map";
 import type { EditableTextSurface } from "./editable-text-surface";
 import type { DocumentData } from "@/types";
+import {
+  copySelection,
+  cutSelection,
+  deleteSelection,
+  pastePlainText,
+} from "./clipboard";
+import { CURSOR_WIDTH_PX } from "@/constants/defaults";
+
+/**
+ * 표면 파리티 코퍼스 (§9.2 — S-MECH 규율의 실행 장치).
+ *
+ * 같은 시나리오(행)를 본문·각주 픽스처 두 표면에 동일 실행·평가한다. 실행기는
+ * 항상 두 표면을 모두 순회하므로 어느 한 표면이 같은 시나리오를 만족하지
+ * 못하면(미구현·결과 불일치) 해당 행이 실패한다. 그룹별 최소 행 수 표가 함께
+ * 단언되어 코퍼스의 축소(행 삭제)를 막는다.
+ */
+
+/** 본문 픽스처가 포커스 기록에 소비하는 텍스트 프레임 요소형 — 표면 고유 단어를 코어 디렉터리에 두지 않는다(§9.4). */
+type FocusableTextFrame = Exclude<Parameters<EditManager["focusTextFrame"]>[0], string>;
+
+type ParityKind = "body" | "note";
+
+/** 행 실행에 필요한 표면 핸들 — 본문·각주가 같은 모양으로 공급된다. */
+type ParitySurface = {
+  readonly kind: ParityKind;
+  readonly surface: EditableTextSurface;
+  readonly manager: EditManager;
+  /** 커밋 DOM textarea(IME·입력 경로). */
+  readonly textarea: HTMLTextAreaElement;
+  /** 표면의 프레임 요소 — 수명(ND-1) 행이 현재 DOM의 textarea 동일성을 재질의한다. */
+  readonly frameEl: HTMLElement;
+  /** 엔진에 기록된 현재 논리 평문. */
+  readonly committedPlainText: () => string;
+};
+
+type ParityGroup =
+  | "cursor"
+  | "selection"
+  | "ime"
+  | "clipboard"
+  | "style"
+  | "display"
+  | "lifetime"
+  | "paragraph-style";
+
+type ParityRow = {
+  name: string;
+  group: ParityGroup;
+  run: (t: ParitySurface) => void;
+};
+
+/** §9.2 그룹별 최소 행 수 — 두 표면 모두에서 채워진다. */
+const GROUP_MIN_ROWS: readonly { group: ParityGroup; min: number }[] = [
+  { group: "cursor", min: 4 },
+  { group: "selection", min: 2 },
+  { group: "ime", min: 2 },
+  { group: "clipboard", min: 4 },
+  { group: "style", min: 1 },
+  { group: "display", min: 1 },
+  { group: "lifetime", min: 1 },
+  { group: "paragraph-style", min: 2 },
+];
 
 const ensureJsdomShims = (): void => {
   if (!globalThis.CSS) {
@@ -43,6 +105,7 @@ const ensureJsdomShims = (): void => {
   );
   const cr = ColorRegistry.getInstance();
   vi.spyOn(cr, "ready", "get").mockReturnValue(true);
+  cr.init({ K100: { c: 0, m: 0, y: 0, k: 255 } }).catch(() => {});
   const sheetStore = new WeakMap<HTMLStyleElement, CSSStyleSheet>();
   Object.defineProperty(HTMLStyleElement.prototype, "sheet", {
     configurable: true,
@@ -81,9 +144,27 @@ const ensureJsdomShims = (): void => {
       return s;
     },
   });
+  if (navigator.clipboard === undefined) {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (_text: string) => undefined },
+    });
+  }
 };
 
-const bodyFixture = (text: string): EditableTextSurface => {
+const findTextarea = (frameEl: HTMLElement, kind: ParityKind): HTMLTextAreaElement | null => {
+  // 프레임 고유 TextEditController textarea와 세션 textarea가 같은 shadow root에
+  // 존재할 수 있다 — dataset으로 각 표면의 것을 정확히 선택한다.
+  return kind === "note"
+    ? (frameEl.shadowRoot ?? frameEl).querySelector("textarea[data-footnote-edit]")
+    : (frameEl.shadowRoot ?? frameEl).querySelector("textarea:not([data-footnote-edit])");
+};
+
+function fail(reason: string): never {
+  throw new Error(reason);
+}
+
+function makeBodySurface(arg: { text: string }): ParitySurface {
   ensureJsdomShims();
   const docEl = new LayoutDocumentElement();
   document.body.appendChild(docEl);
@@ -114,7 +195,7 @@ const bodyFixture = (text: string): EditableTextSurface => {
             top: 0,
             width: 80,
             height: 60,
-            children: { type: "text-frame", id: "tf1", content: text },
+            children: { type: "text-frame", id: "tf1", content: arg.text },
           },
         ],
       },
@@ -122,13 +203,21 @@ const bodyFixture = (text: string): EditableTextSurface => {
   };
   docEl.data = docData;
   docEl.layout();
-  const manager = new EditManager(docEl);
-  const tfEl = docEl.querySelector("#tf1") as LayoutTextFrameElement;
+  const manager = docEl.editManager ?? new EditManager(docEl);
+  const tfEl = docEl.querySelector("#tf1") as FocusableTextFrame | null;
+  if (tfEl === null) throw new Error("body fixture frame missing");
   manager.focusTextFrame(tfEl, { cursorOffset: 0 });
-  return tfEl.editController as unknown as EditableTextSurface;
-};
+  return {
+    kind: "body",
+    surface: tfEl.editController as unknown as EditableTextSurface,
+    manager,
+    textarea: findTextarea(tfEl, "body") ?? fail("body fixture textarea missing"),
+    frameEl: tfEl,
+    committedPlainText: () => tfEl.model?.plainText ?? "",
+  };
+}
 
-const noteFixture = (noteText: string): EditableTextSurface => {
+function makeNoteSurface(arg: { text: string }): ParitySurface {
   ensureJsdomShims();
   const docEl = new LayoutDocumentElement();
   document.body.appendChild(docEl);
@@ -140,7 +229,7 @@ const noteFixture = (noteText: string): EditableTextSurface => {
     gap: 0,
     paragraphStyle: { lineGap: 1.4 },
     textStyle: { fontFamily: "sans-serif", fontSize: 4 },
-    footnotes: [{ id: "fn-1", content: noteText }],
+    footnotes: [{ id: "fn-1", content: arg.text }],
     stories: [{ id: "s1", textFrameIds: ["tf1"], content: ["본문", { content: "1", footnoteId: "fn-1" }] }],
     pages: [
       {
@@ -170,51 +259,352 @@ const noteFixture = (noteText: string): EditableTextSurface => {
   docEl.data = docData;
   docEl.layout();
   docEl.layout();
-  const manager = new EditManager(docEl);
+  const manager = docEl.editManager ?? new EditManager(docEl);
   manager.textEditMode = true;
-  const tfEl = docEl.querySelector("#tf1") as LayoutTextFrameElement;
+  const tfEl = docEl.querySelector("#tf1") as FocusableTextFrame | null;
+  if (tfEl === null) throw new Error("note fixture frame missing");
   tfEl.renderMode = "dom";
   tfEl.flushRender?.();
   manager.focusNote("fn-1", 0, tfEl);
-  return manager.noteEditSession as unknown as EditableTextSurface;
+  const session = manager.noteEditSession;
+  if (session === null) throw new Error("note fixture session missing");
+  return {
+    kind: "note",
+    surface: session as unknown as EditableTextSurface,
+    manager,
+    textarea: findTextarea(tfEl, "note") ?? fail("note fixture textarea missing"),
+    frameEl: tfEl,
+    committedPlainText: () => {
+      const note = manager.readFootnote("fn-1");
+      return note === undefined ? "" : inlineToPlain(note.content).text;
+    },
+  };
+}
+
+const composeData = (
+  textarea: HTMLTextAreaElement,
+  type: "compositionstart" | "compositionupdate" | "compositionend" | "compositioncancel",
+  data: string,
+): void => {
+  const evt = new Event(type, { bubbles: true }) as CompositionEvent;
+  Object.defineProperty(evt, "data", { value: data });
+  textarea.dispatchEvent(evt);
 };
+
+/** textarea에 평문 타이핑(offset 위치에 삽입 — 값 + caret + input 이벤트 + 확정). */
+const typeTextAt = (t: ParitySurface, offset: number, text: string): void => {
+  t.textarea.value = t.textarea.value.slice(0, offset) + text + t.textarea.value.slice(offset);
+  const caret = offset + text.length;
+  t.textarea.setSelectionRange(caret, caret);
+  t.textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  t.surface.commit("input");
+};
+
+const dispatchKey = (t: ParitySurface, key: string, init: KeyboardEventInit = {}): void => {
+  t.textarea.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
+};
+
+const currentTextarea = (t: ParitySurface): HTMLTextAreaElement =>
+  findTextarea(t.frameEl, t.kind) ?? fail("textarea lost");
+
+// ── 행 정의 ────────────────────────────────────────────────────────────────
+
+const PARITY_ROWS: readonly ParityRow[] = [
+  // ── 커서 ──
+  {
+    name: "getCursorRect가 공유 커서 폭(2px)으로 사각을 돌려준다",
+    group: "cursor",
+    run: (t) => {
+      const rect = t.surface.getCursorRect(1, "start");
+      expect(rect).not.toBeNull();
+      expect(rect!.width).toBe(CURSOR_WIDTH_PX);
+    },
+  },
+  {
+    name: "getLineAt가 오프셋을 포함하는 라인을 돌려준다",
+    group: "cursor",
+    run: (t) => {
+      const line = t.surface.getLineAt(1);
+      expect(line).not.toBeNull();
+      expect(line!.start).toBeLessThanOrEqual(1);
+      expect(line!.end).toBeGreaterThan(1);
+    },
+  },
+  {
+    name: "wordRangeAt·paragraphRangeAt가 단어·문단 경계를 동일하게 산정한다",
+    group: "cursor",
+    run: (t) => {
+      expect(t.surface.wordRangeAt(0)).toEqual({ start: 0, end: 5 });
+      expect(t.surface.wordRangeAt(8)).toEqual({ start: 6, end: 12 });
+      expect(t.surface.paragraphRangeAt(0)).toEqual({ start: 0, end: 19 });
+      expect(t.surface.paragraphRangeAt(14)).toEqual({ start: 0, end: 19 });
+    },
+  },
+  {
+    name: "hitTest가 캐럿 기하 근처 점을 같은 오프셋으로 배치한다",
+    group: "cursor",
+    run: (t) => {
+      // 엔진 기하 파생 점 — 오프셋 2 캐럿의 좌반점을 히트하면 2를 돌려준다.
+      const caret = t.surface.getCursorRect(2, "start");
+      expect(caret).not.toBeNull();
+      const hit = t.surface.hitTest({ x: caret!.left + caret!.width * 0.25, y: caret!.top + caret!.height / 2 });
+      expect(hit).not.toBeNull();
+      expect(Math.abs(hit!.offset - 2)).toBeLessThanOrEqual(1);
+    },
+  },
+
+  // ── 선택 ──
+  {
+    name: "getSelectionRects가 선택 범위의 사각을 계산한다",
+    group: "selection",
+    run: (t) => {
+      const rects = t.surface.getSelectionRects(1, 5);
+      expect(rects.length).toBeGreaterThan(0);
+      for (const r of rects) {
+        expect(Number.isFinite(r.left)).toBe(true);
+        expect(Number.isFinite(r.top)).toBe(true);
+        expect(r.width).toBeGreaterThanOrEqual(0);
+        expect(r.height).toBeGreaterThanOrEqual(0);
+      }
+    },
+  },
+  {
+    name: "Ctrl+A가 논리 텍스트 전체를 선택한다",
+    group: "selection",
+    run: (t) => {
+      dispatchKey(t, "a", { ctrlKey: true });
+      const sel =
+        t.kind === "body"
+          ? (() => {
+              const s = t.manager.selection?.normalized();
+              return s === undefined ? null : { start: s.start.textOffset, end: s.end.textOffset };
+            })()
+          : (t.manager.focusedNote?.selection ?? null);
+      expect(sel).toEqual({ start: 0, end: t.surface.length });
+    },
+  },
+
+  // ── IME ──
+  {
+    name: "조합이 끝나면 같은 최종 본문으로 확정한다",
+    group: "ime",
+    run: (t) => {
+      t.textarea.setSelectionRange(0, 0);
+      composeData(t.textarea, "compositionstart", "");
+      t.textarea.value = `ㅎ${t.textarea.value}`;
+      t.textarea.setSelectionRange(1, 1);
+      t.textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      t.textarea.value = `하${t.textarea.value.slice(1)}`;
+      composeData(t.textarea, "compositionupdate", "하");
+      composeData(t.textarea, "compositionend", "하");
+      t.surface.commit("composition");
+      expect(t.committedPlainText()).toBe("하apple banana cherry");
+    },
+  },
+  {
+    name: "조합 취소는 엔진 본문을 바꾸지 않는다",
+    group: "ime",
+    run: (t) => {
+      t.textarea.setSelectionRange(0, 0);
+      composeData(t.textarea, "compositionstart", "");
+      t.textarea.value = `ㅎ${t.textarea.value}`;
+      t.textarea.setSelectionRange(1, 1);
+      t.textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      composeData(t.textarea, "compositioncancel", "");
+      t.surface.commit("composition");
+      expect(t.committedPlainText()).toBe("apple banana cherry");
+    },
+  },
+  {
+    name: "조합 중 본문에 조합 텍스트가 반영되고 후속 update에서 교체된다",
+    group: "ime",
+    run: (t) => {
+      t.textarea.setSelectionRange(0, 0);
+      composeData(t.textarea, "compositionstart", "");
+      composeData(t.textarea, "compositionupdate", "하");
+      expect(t.committedPlainText()).toBe("하apple banana cherry");
+      // 후속 compositionupdate는 이전 조합 텍스트를 교체한다 (중복 삽입 없음).
+      composeData(t.textarea, "compositionupdate", "하늘");
+      expect(t.committedPlainText()).toBe("하늘apple banana cherry");
+      // 취소로 조합 시작 스냅샷으로 원상 복원.
+      composeData(t.textarea, "compositioncancel", "");
+      expect(t.committedPlainText()).toBe("apple banana cherry");
+    },
+  },
+
+  // ── 클립보드 ──
+  {
+    name: "id·length·getPlainText가 논리 텍스트를 동일하게 노출한다",
+    group: "clipboard",
+    run: (t) => {
+      expect(t.surface.length).toBe(19);
+      expect(t.surface.getPlainText(0, 5)).toBe("apple");
+      expect(t.surface.getPlainText(6, 12)).toBe("banana");
+    },
+  },
+  {
+    name: "replaceRange가 같은 치환 결과를 만든다",
+    group: "clipboard",
+    run: (t) => {
+      t.surface.replaceRange(0, 5, "orange");
+      expect(t.surface.getPlainText(0, 6)).toBe("orange");
+      expect(t.surface.length).toBe(20);
+      expect(t.committedPlainText()).toContain("orange");
+    },
+  },
+  {
+    name: "deleteSelection이 같은 범위를 동일하게 삭제한다",
+    group: "clipboard",
+    run: (t) => {
+      deleteSelection(t.surface, 6, 13);
+      expect(t.surface.getPlainText(0, t.surface.length)).toBe("apple cherry");
+    },
+  },
+  {
+    name: "cutSelection이 동일한 평문을 복사하고 같은 범위를 삭제한다",
+    group: "clipboard",
+    run: (t) => {
+      const copied: string[] = [];
+      const writeTextSpy = vi
+        .spyOn(navigator.clipboard, "writeText")
+        .mockImplementation(async (text: string) => { copied.push(text); });
+      cutSelection(t.surface, 6, 12);
+      expect(copied).toEqual(["banana"]);
+      expect(t.surface.getPlainText(0, t.surface.length)).toBe("apple  cherry");
+      writeTextSpy.mockRestore();
+    },
+  },
+  {
+    name: "pastePlainText가 CRLF를 LF로 정규화해 상호(본문↔각주) 붙여넣는다",
+    group: "clipboard",
+    run: (t) => {
+      pastePlainText(t.surface, 0, 0, "x\r\ny");
+      t.surface.commit("paste");
+      expect(t.surface.getPlainText(0, 3)).toBe("x\ny");
+    },
+  },
+  {
+    name: "pastePlainText가 insertStyle을 동일하게 적용한다",
+    group: "clipboard",
+    run: (t) => {
+      const len = t.surface.length;
+      pastePlainText(t.surface, 0, len, "orange", { fontWeight: 700 });
+      t.surface.commit("paste");
+      expect(t.surface.getPlainText(0, 6)).toBe("orange");
+      expect(t.surface.getCommonStyle(0, 6).textStyle.fontWeight).toBe(700);
+    },
+  },
+  {
+    name: "copySelection이 같은 평문을 복사한다",
+    group: "clipboard",
+    run: (t) => {
+      const copied: string[] = [];
+      const writeTextSpy = vi
+        .spyOn(navigator.clipboard, "writeText")
+        .mockImplementation(async (text: string) => { copied.push(text); });
+      copySelection(t.surface, 6, 12);
+      expect(copied).toEqual(["banana"]);
+      writeTextSpy.mockRestore();
+    },
+  },
+
+  // ── 서식 ──
+  {
+    name: "pending 시드가 타이핑 런에 적용되고 커서 이동(ArrowLeft)에서 해제된다",
+    group: "style",
+    run: (t) => {
+      t.manager.togglePendingInlineStyle("fontWeight", 700);
+      expect(t.manager.pendingNextStyle?.fontWeight).toBe(700);
+      typeTextAt(t, 0, "가");
+      expect(t.surface.getCommonStyle(0, 1).textStyle.fontWeight).toBe(700);
+      dispatchKey(t, "ArrowLeft");
+      expect(t.manager.pendingNextStyle).toBeUndefined();
+    },
+  },
+
+  // ── 표시 ──
+  {
+    name: "커서 폭·선택 사각 계산이 같은 상수·계약을 쓴다",
+    group: "display",
+    run: (t) => {
+      const rect = t.surface.getCursorRect(t.surface.length, "end");
+      expect(rect).not.toBeNull();
+      expect(rect!.width).toBe(CURSOR_WIDTH_PX);
+      expect(rect!.height).toBeGreaterThan(0);
+      const rects = t.surface.getSelectionRects(0, 3);
+      expect(rects.every((r) => r.height >= 0)).toBe(true);
+    },
+  },
+
+  // ── 수명 ──
+  {
+    name: "키 입력마다 입력 요소가 재생성되지 않는다(ND-1 — 요소 동일성)",
+    group: "lifetime",
+    run: (t) => {
+      const len = t.surface.length;
+      const before = t.textarea;
+      typeTextAt(t, len, "1");
+      typeTextAt(t, len + 1, "2");
+      expect(t.committedPlainText()).toContain("12");
+      expect(currentTextarea(t)).toBe(before);
+    },
+  },
+
+  // ── 문단 스타일 (B-4a) ──
+  {
+    name: "명명 문단 스타일 적용·조회·해제가 두 표면에서 동일하다",
+    group: "paragraph-style",
+    run: (t) => {
+      t.surface.applyParagraphStyleName({ start: 0, end: 6 }, "제목");
+      expect(t.surface.getParagraphStyle({ start: 0, end: 6 }).styleName).toBe("제목");
+      t.surface.applyParagraphStyleName({ start: 0, end: 6 }, null);
+      expect(t.surface.getParagraphStyle({ start: 0, end: 6 }).styleName).toBeNull();
+    },
+  },
+  {
+    name: "문단 속성 패치 적용·조회가 두 표면에서 동일하다",
+    group: "paragraph-style",
+    run: (t) => {
+      t.surface.applyParagraphStyle({ start: 0, end: 6 }, { textAlign: "right" });
+      expect(t.surface.getParagraphStyle({ start: 0, end: 6 }).paragraphStyle.textAlign).toBe("right");
+    },
+  },
+];
+
+const SURFACE_KINDS: readonly ParityKind[] = ["body", "note"];
+
+const makeSurface = (kind: ParityKind): ParitySurface =>
+  kind === "body"
+    ? makeBodySurface({ text: "apple banana cherry" })
+    : makeNoteSurface({ text: "apple banana cherry" });
 
 afterEach(() => {
   vi.restoreAllMocks();
   document.body.innerHTML = "";
 });
 
-describe("surface-parity (두 어댑터 데이터 메서드 일관성)", () => {
-  it("id/length/getPlainText가 논리 텍스트를 동일하게 노출한다", () => {
-    const body = bodyFixture("apple banana cherry");
-    const note = noteFixture("apple banana cherry");
-
-    expect(body.length).toBe(note.length);
-    expect(body.getPlainText(0, 5)).toBe("apple");
-    expect(note.getPlainText(0, 5)).toBe("apple");
-    expect(body.getPlainText(6, 12)).toBe("banana");
-    expect(note.getPlainText(6, 12)).toBe("banana");
+describe("surface-parity (두 표면 — 같은 시나리오, §9.2)", () => {
+  it("그룹별 최소 행 수와 두 표면·모든 행 커버리지를 충족한다", () => {
+    const counts = new Map<ParityGroup, number>();
+    for (const row of PARITY_ROWS) counts.set(row.group, (counts.get(row.group) ?? 0) + 1);
+    for (const { group, min } of GROUP_MIN_ROWS) {
+      expect(counts.get(group) ?? 0).toBeGreaterThanOrEqual(min);
+    }
+    expect(PARITY_ROWS.length).toBeGreaterThanOrEqual(GROUP_MIN_ROWS.reduce((a, b) => a + b.min, 0));
   });
 
-  it("wordRangeAt/paragraphRangeAt가 단어·문단 경계를 동일하게 산정한다", () => {
-    const body = bodyFixture("apple banana\ncherry");
-    const note = noteFixture("apple banana\ncherry");
-
-    expect(body.wordRangeAt(0)).toEqual(note.wordRangeAt(0));
-    expect(body.wordRangeAt(8)).toEqual(note.wordRangeAt(8));
-    expect(body.paragraphRangeAt(0)).toEqual(note.paragraphRangeAt(0));
-    expect(body.paragraphRangeAt(14)).toEqual(note.paragraphRangeAt(14));
-  });
-
-  it("replaceRange가 같은 치환 결과를 만든다", () => {
-    const body = bodyFixture("apple banana");
-    const note = noteFixture("apple banana");
-
-    body.replaceRange(0, 5, "orange");
-    note.replaceRange(0, 5, "orange");
-
-    expect(body.getPlainText(0, 6)).toBe("orange");
-    expect(note.getPlainText(0, 6)).toBe("orange");
-    expect(body.length).toBe(note.length);
-  });
+  for (const row of PARITY_ROWS) {
+    it(`${row.group} — ${row.name}`, () => {
+      for (const kind of SURFACE_KINDS) {
+        const t = makeSurface(kind);
+        try {
+          row.run(t);
+        } catch (err) {
+          const wrapped = new Error(`[${kind}] ${row.name}`);
+          (wrapped as { cause?: unknown }).cause = err;
+          throw wrapped;
+        }
+      }
+    });
+  }
 });

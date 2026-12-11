@@ -1,4 +1,4 @@
-import type { ParagraphBlockStyle, TextHighlightItem, TextInlineData } from "@/types";
+import type { ParagraphBlockStyle, TextHighlightItem, TextInlineData, TextInlineStyle } from "@/types";
 import { INLINE_MARKER_SENTINEL, isWordChar } from "@/constants";
 import { FrameEngine, StoryEngine, TableCellEngine, TableEngine, TextFrameEngine } from "@/engine";
 import type { AbsTransform, DocumentEngine } from "@/engine";
@@ -261,6 +261,7 @@ export const replaceTextInRange = (
   start: number,
   end: number,
   replacement: string,
+  insertStyle?: TextInlineStyle,
 ): { content: string | (string | TextInlineData)[]; paragraphs: ParagraphBlockStyle[] | undefined } => {
   const normalized = normalizeInlineContent(content);
   const runs = runMapFromContent(normalized);
@@ -272,7 +273,7 @@ export const replaceTextInRange = (
   );
 
   const afterDelete = deleteTextFromInline(normalized, start, end - start);
-  let nextContent: (string | TextInlineData)[] = insertTextIntoInline(afterDelete, start, replacement);
+  let nextContent: (string | TextInlineData)[] = insertTextIntoInline(afterDelete, start, replacement, insertStyle);
   let nextParagraphs = spliceParagraphBlocks(paragraphs, plainBefore, start, end - start, replacement);
 
   if (preservedSentinels.length > 0) {

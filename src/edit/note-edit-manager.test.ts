@@ -139,12 +139,12 @@ describe("in-context note editing — EditManager state machine (WU-C)", () => {
     manager.addEventListener("documentMutation", mutationSpy);
 
     manager.focusNote(fn!.id, 0);
-    expect(manager.focusedNote).toEqual({ footnoteId: fn!.id, noteOffset: 0, selection: null });
+    expect(manager.focusedNote).toEqual({ footnoteId: fn!.id, noteOffset: 0, bias: "start", selection: null });
     expect(focusEvents).toEqual([fn!.id]);
 
     // 커서 이동 — 선택 상태 갱신 포함, 이벤트 없음
     manager.moveNoteCaret(3, null);
-    expect(manager.focusedNote).toEqual({ footnoteId: fn!.id, noteOffset: 3, selection: null });
+    expect(manager.focusedNote).toEqual({ footnoteId: fn!.id, noteOffset: 3, bias: "start", selection: null });
     expect(focusEvents).toHaveLength(1);
 
     // 무변경 커밋 — 커밋 없이 커서만 반영
@@ -183,10 +183,15 @@ describe("in-context note editing — EditManager state machine (WU-C)", () => {
     manager.focusNote(fn!.id, 4);
     const textChangeSpy = vi.fn();
     manager.addEventListener("textChange", textChangeSpy);
+    // A-2 기록 경로 단일 — 본문 타이핑은 구조 변이 커밋(`documentMutation`, host.data
+    // 재주입)을 쓰지 않는다. 노트 추가·삭제·변환만 그 경로의 소유자다.
+    const documentMutationSpy = vi.fn();
+    manager.addEventListener("documentMutation", documentMutationSpy);
 
     // 본문 뒤에 타이핑 — 변경된 런만 스플라이스, 진한 런은 필드·스타일 원본 유지
     expect(manager.setNoteBodyText("가볼드다라", 5)).toBe(true);
     expect(textChangeSpy).toHaveBeenCalledTimes(1);
+    expect(documentMutationSpy).not.toHaveBeenCalled();
     const committed = docEl.data.footnotes?.find((f) => f.id === fn?.id);
     expect(committed?.content).toEqual([
       "가",
@@ -197,7 +202,7 @@ describe("in-context note editing — EditManager state machine (WU-C)", () => {
     expect(committedBold?.textInlineStyle).toBe(boldRef);
 
     // 커밋 후 커서 반영
-    expect(manager.focusedNote).toEqual({ footnoteId: fn!.id, noteOffset: 5, selection: null });
+    expect(manager.focusedNote).toEqual({ footnoteId: fn!.id, noteOffset: 5, bias: "start", selection: null });
 
     docEl.remove();
   });
@@ -255,7 +260,7 @@ describe("in-context note editing — EditManager state machine (WU-C)", () => {
     expect(manager.focusTextFrame(tf as LayoutTextFrameElement, { cursorOffset: 3 })).toBe(true);
     expect(manager.focusedTextFrame).not.toBeNull();
     manager.focusNote(fn!.id, 0);
-    expect(manager.focusedNote).toEqual({ footnoteId: fn!.id, noteOffset: 0, selection: null });
+    expect(manager.focusedNote).toEqual({ footnoteId: fn!.id, noteOffset: 0, bias: "start", selection: null });
     expect(manager.focusedTextFrame).toBeNull();
 
     // 역방향 — note 편집 중 focusTextFrame: note 포커스가 해제되고 텍스트 포커스만 남는다

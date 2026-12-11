@@ -19,3 +19,9 @@ export const endComposition = (state: CompositionState): CompositionState => ({
   ...state,
   composing: false,
 });
+
+export const cancelComposition = (state: CompositionState): CompositionState => ({
+  composing: false,
+  startOffset: state.startOffset,
+  data: "",
+});

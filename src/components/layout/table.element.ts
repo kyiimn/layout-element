@@ -28,6 +28,7 @@ import {
   resolveCssColorName,
   resolveTextFramePpm,
 } from "@/utils";
+import { clientToFrameLocalMm } from "@/utils/note-band-routing";
 import { EditManager } from "@/edit/edit-manager";
 import { TableKeyboardController } from "@/edit/table-keyboard-controller";
 import { TableStructureEditor } from "@/edit/table-structure-editor";
@@ -462,8 +463,9 @@ export class LayoutTableElement extends HTMLElement {
     const rect = this.getBoundingClientRect();
     const ppm = resolveTextFramePpm(this);
     const scale = manager.scale || 1;
-    const mmX = Math.max(0, (ev.clientX - rect.left) / (scale * ppm) - offset.left);
-    const mmY = Math.max(0, (ev.clientY - rect.top) / (scale * ppm) - offset.top);
+    const local = clientToFrameLocalMm(rect, ppm, scale, ev.clientX, ev.clientY);
+    const mmX = Math.max(0, local.mmX - offset.left);
+    const mmY = Math.max(0, local.mmY - offset.top);
     const hit = getTableFootnoteBlockHitFromPoint(engine, mmX, mmY);
     return resolveNoteOffsetFromHit(
       hit,

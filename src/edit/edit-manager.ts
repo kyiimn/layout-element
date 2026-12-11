@@ -8,7 +8,7 @@ import type { EditManagerHost } from "./edit-manager-host";
 import type { TextEditController, CurrentStyle } from "./text-edit-controller";
 import type { TextInlineStyle, TextStyle, ParagraphStyle, NamedStyleDefinition } from "@/types/style";
 import { clearInlineStyleOverridesInRange, inlineToPlain, plainToInline, normalizeRunMap, resolvePatchAgainstInherit, stripRunFields, applyStyleToRange, applyCharacterStyleNameToRange, adjustStyleInRange, removeStyleFieldInRange, getStyleAtOffset, getBlockRangeForOffsets, getBlockIndexAtPlainOffset, type NumericInlineMetricField, type RunEntry, type RunMap } from "./run-map";
-import { adjustMetricValue, applyParagraphBlockOverlay, parseStyleShortcut, PendingStyleState } from "./core";
+import { adjustMetricValue, applyParagraphBlockOverlay, findOwningHost, PendingStyleState } from "./core";
 import { footnotePrefixLength, enumerateFootnoteBlocks, enumerateTableFootnoteBlocks, type FootnoteBlockInfo } from "@/engine/footnote-layout";
 import { InsertController } from "./insert-controller";
 import { LayoutEditController } from "./layout-edit-controller";
@@ -265,6 +265,8 @@ export type FocusedNoteState = {
   footnoteId: string;
   /** note 본문 오프셋(논리 단일 축 — 표시 컨텐츠 오프셋은 prefix 산술로 환산) */
   noteOffset: number;
+  /** 라인 경계 offset의 소속(bias) — 본문 `CursorModel.bias`와 동일 의미론('end' = 이전 라인 끝 주차). */
+  bias: 'start' | 'end';
   /** textarea 선택(논리) — 편집 표면에서 실제 드래그/캐럿 위치. 접힌 상태면 null */
   selection: NoteSelectionRange | null;
 };
@@ -7385,6 +7387,7 @@ export class EditManager {
     footnoteId: string,
     content: string | (string | TextInlineData)[],
     paragraphs?: ParagraphBlockStyle[],
+    notify = true,
   ): boolean {
     const engine = this._storyEngine;
     if (engine === undefined) return false;
@@ -7392,7 +7395,7 @@ export class EditManager {
     if (!committed) return false;
     this._rerenderNoteChainHosts(footnoteId);
     this._noteEditSession?.resync();
-    this._dispatch('textChange', null);
+    if (notify) this._dispatch('textChange', null);
     return true;
   }
 
@@ -7425,7 +7428,7 @@ export class EditManager {
    */
   focusNote(footnoteId: string, noteOffset: number, hostElement?: NoteEditHost): void {
     if (this._focusedController !== null) this.blurTextFrame();
-    const next: FocusedNoteState = { footnoteId, noteOffset: Math.max(0, noteOffset), selection: null };
+    const next: FocusedNoteState = { footnoteId, noteOffset: Math.max(0, noteOffset), bias: 'start', selection: null };
     const prev = this._focusedNote;
     this._focusedNote = next;
     this._notePendingState.set(undefined);
@@ -7457,11 +7460,12 @@ export class EditManager {
   }
 
   /** 각주 본문 편집 세션의 커서·선택을 갱신한다 (이벤트 발행 없이). */
-  moveNoteCaret(noteOffset: number, selection?: NoteSelectionRange | null): void {
+  moveNoteCaret(noteOffset: number, selection?: NoteSelectionRange | null, bias: 'start' | 'end' = 'start'): void {
     if (this._focusedNote === null) return;
     this._focusedNote = {
       footnoteId: this._focusedNote.footnoteId,
       noteOffset: Math.max(0, noteOffset),
+      bias,
       selection: selection ?? null,
     };
   }
@@ -7501,13 +7505,35 @@ export class EditManager {
   /** 편집 포커스를 같은 표면·같은 위치로 복원한다 (B-5 — 본문·각주 모두). */
   restoreEditingFocus(ref: EditingFocusRef): void {
     if (ref.kind === "note") {
+      // 같은 표면·같은 위치 복귀 — 상태만이 아니라 커밋 DOM(세션)도 복원한다.
+      // 머터리얼라이즈 판정은 포커스 상태를 읽으므로 상태 복원이 선행한다;
+      // 소유 커버리지 프레임이 parked 상태면 먼저 머터리얼라이즈해 재마운트한다.
       this.focusNote(ref.footnoteId, ref.noteOffset);
+      this._materializeOwnedNoteFrame(ref.footnoteId);
+      const coverages = this.getNoteBlockCoverages(ref.footnoteId);
+      const spans = coverages.map((c) => ({ host: c, start: c.start, end: c.end }));
+      const owned = findOwningHost(spans, ref.noteOffset)?.host ?? null;
+      if (owned !== null) {
+        this._ensureNoteEditSession(ref.footnoteId, owned.frameElement);
+      }
       return;
     }
     this.focusTextFrame(ref.frameId, {
       cursorOffset: ref.offset,
       ...(ref.selection !== null && { selection: ref.selection }),
     });
+  }
+
+  /**
+   * 편집 포커스를 다음 매크로태스크에서 복원한다 (B-5 — 다이얼로그 닫힘 경로).
+   *
+   * 다이얼로그를 닫을 때 외부 포커스 관리자(FloatingFocusManager 등)가 동기적으로
+   * 포커스를 가져가므로, 같은 태스크에서 복원하면 그 returnFocus가 우리 복원을
+   * 덮어쓴다. 복원 시점을 코어가 소유해 호스트가 `setTimeout`으로 우회하지 않게
+   * 한다(NOTE_EDITING_SHARED_MECHANISM_PLAN §8.1).
+   */
+  restoreEditingFocusDeferred(ref: EditingFocusRef): void {
+    setTimeout(() => this.restoreEditingFocus(ref), 0);
   }
 
   /**
@@ -7801,6 +7827,7 @@ export class EditManager {
     this._focusedNote = {
       footnoteId: focused.footnoteId,
       noteOffset: Math.max(0, caretNoteOffset),
+      bias: 'start',
       selection: null,
     };
     const spliced = spliceNoteContent(note, bodyText, ...(this._notePendingState.value !== undefined ? [{ insertStyle: this._notePendingState.value }] : []));
@@ -7874,15 +7901,28 @@ export class EditManager {
     return { startBlock: b, endBlock: b, totalBlocks };
   }
 
+  /** 명시 평문 오프셋 범위의 문단 블록 범위 — 표면 `applyParagraphStyle(range, …)`의 단일 소스. */
+  private _noteParagraphBlockRangeFromOffsets(
+    text: string,
+    start: number,
+    end: number,
+  ): { startBlock: number; endBlock: number; totalBlocks: number } {
+    const totalBlocks = text.split("\n").length;
+    const { startBlock, endBlock } = getBlockRangeForOffsets(text, start, end);
+    return { startBlock, endBlock, totalBlocks };
+  }
+
   /** 각주 문단에 문단 속성 patch를 적용한다 (B-4a — D13 해소, A-1 기록). */
-  applyNoteParagraphStyle(patch: Partial<ParagraphStyle>): boolean {
+  applyNoteParagraphStyle(patch: Partial<ParagraphStyle>, range?: { start: number; end: number }): boolean {
     const focused = this._focusedNote;
     if (focused === null) return false;
     if (Object.keys(patch).length === 0) return false;
     const note = this.readFootnote(focused.footnoteId);
     if (note === undefined) return false;
     const { text } = inlineToPlain(note.content);
-    const { startBlock, endBlock, totalBlocks } = this._noteParagraphBlockRange(text, focused.selection, focused.noteOffset);
+    const { startBlock, endBlock, totalBlocks } = range !== undefined
+      ? this._noteParagraphBlockRangeFromOffsets(text, range.start, range.end)
+      : this._noteParagraphBlockRange(text, focused.selection, focused.noteOffset);
     const arr = applyParagraphBlockOverlay(note.paragraphs, totalBlocks, startBlock, endBlock, (cur) => {
       cur.paragraphStyle = { ...(cur.paragraphStyle ?? {}), ...patch };
     });
@@ -7894,13 +7934,15 @@ export class EditManager {
   }
 
   /** 각주 문단에 명명 문단 스타일을 적용/해제한다 (B-4a — D13 해소). */
-  applyNoteParagraphStyleName(name: string | null): boolean {
+  applyNoteParagraphStyleName(name: string | null, range?: { start: number; end: number }): boolean {
     const focused = this._focusedNote;
     if (focused === null) return false;
     const note = this.readFootnote(focused.footnoteId);
     if (note === undefined) return false;
     const { text } = inlineToPlain(note.content);
-    const { startBlock, endBlock, totalBlocks } = this._noteParagraphBlockRange(text, focused.selection, focused.noteOffset);
+    const { startBlock, endBlock, totalBlocks } = range !== undefined
+      ? this._noteParagraphBlockRangeFromOffsets(text, range.start, range.end)
+      : this._noteParagraphBlockRange(text, focused.selection, focused.noteOffset);
     const nextName = name ?? undefined;
     const arr = applyParagraphBlockOverlay(note.paragraphs, totalBlocks, startBlock, endBlock, (cur) => {
       if (nextName === undefined) delete cur.styleName;
@@ -7916,8 +7958,11 @@ export class EditManager {
   /**
    * 한 엔진의 노트 유효 글자 스타일 — 노트 런 오버라이드의 기저. 노트 컨텍스트를
    * 실제로 소유한(블록 보유) 마운트 엔진에서 산출한다; 없으면 빈 스타일.
+   * 각주 표면 스타일 조회(`getInsertionStyle`·`getCommonStyle`)가 본문 엔진
+   * 의미론(getEffectiveStyleAt·getCommonStyleInRange)과 패리티를 이루기 위해
+   * 같은 기저를 소비한다.
    */
-  private _noteFootnoteEffectiveText(footnoteId: string): TextStyle {
+  _noteFootnoteEffectiveText(footnoteId: string): TextStyle {
     // 스트림 채널 — 스트림 메트릭 엔진의 유효 스타일(각주 문단 스타일 해석 포함)을 따른다.
     for (const entry of this._resolveNoteChainEntries(footnoteId)) {
       if (entry.frameElement === null) continue;
@@ -7959,7 +8004,8 @@ export class EditManager {
   /**
    * 노트 커서/선택의 표면 스타일(`currentStyle` 페이로드) — body 컨트롤러와 동일
    * CurrentShape. 커서 위치의 런 오버라이드·문자 스타일 이름과 커서 문단 블록의
-   * 문단 상태를 담는다(문단 필드는 표시 전용 — note 경로는 문단 주입 미지원).
+   * 문단 상태를 담는다(B-4a — note 경로의 문단 속성·명명 문단 주입은
+   * `applyNoteParagraphStyle`·`applyNoteParagraphStyleName`이 소유).
    */
   private _noteCurrentStyle(): CurrentStyle | null {
     const focused = this._focusedNote;
@@ -7982,7 +8028,7 @@ export class EditManager {
   }
 
   /** 노트 표면의 `styleChange` 발행 — pending/커서 스타일 페이로드는 `_dispatch`가 채운다. */
-  private _notifyNoteStyleChange(): void {
+  _notifyNoteStyleChange(): void {
     this._dispatch('styleChange', null);
   }
 
@@ -8129,30 +8175,15 @@ export class EditManager {
   }
 
   /**
-   * 노트 textarea keydown의 타이핑 속성 단축키 라우터 — body
-   * `_tryHandleTextStyleShortcut`과 동일 키 계약(B/I/U/X/O 토글·크기/자간/장평/
-   * 공백비율 증감), note pending/런 경로로 위임. 리스트 들여쓰기 계열은 노트에
-   * 문단 시스템이 없으므로 제외다.
+   * 각주 표면의 서식 단축키 토글/증감 대상 — 코어 `applyStyleShortcutCommand`가
+   * 소비한다(D4 단일 소스). 본문 표면과 같은 코어 진입점을 쓰며, 리스트 들여쓰기
+   * 계열은 노트에 문단 시스템이 없으므로 파싱에서 제외된다.
    */
-  _tryHandleNoteTextStyleShortcut(event: KeyboardEvent): boolean {
-    const cmd = parseStyleShortcut(event, this.shortcutSteps);
-    if (cmd === null) return false;
-    event.preventDefault();
-    event.stopPropagation();
-    if (cmd.kind === "adjust") {
-      this._adjustNoteOrPendingMetric(cmd.field, cmd.delta);
-      return true;
-    }
-    switch (cmd.field) {
-      case "fontWeight":
-      case "fontStyle":
-      case "underline":
-      case "breakline":
-      case "outline":
-        this._toggleNoteOrPendingStyle(cmd.field, cmd.value);
-        return true;
-    }
-    return false;
+  get noteStyleShortcutTarget(): { toggle: <K extends keyof TextInlineStyle>(field: K, value: NonNullable<TextInlineStyle[K]>) => void; adjust: (field: NumericInlineMetricField, delta: number) => void } {
+    return {
+      toggle: (field, value) => this._toggleNoteOrPendingStyle(field, value),
+      adjust: (field, delta) => this._adjustNoteOrPendingMetric(field, delta),
+    };
   }
 
   private _dispatchNoteFocus(footnoteId: string | null): void {

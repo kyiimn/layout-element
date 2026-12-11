@@ -7,7 +7,7 @@ import {
   resolveNoteOffsetFromHit,
   type FootnoteBandRoute,
 } from "@/engine/footnote-layout";
-import { resolveNoteBandFromEvent } from "@/utils/note-band-routing";
+import { clientToFrameLocalMm, resolveNoteBandFromEvent } from "@/utils/note-band-routing";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 import { InheritStyle, TextFrameData, TextFrameColumnRule, TextFrameWrapMode, ParagraphStyle, RenderCompleteEventDetail, TextInlineData, TextStyle } from "@/types";
 import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, resolveCssColorName } from "@/utils";
@@ -768,8 +768,7 @@ export class LayoutTextFrameElement extends HTMLElement {
     const rect = this.getBoundingClientRect();
     const ppm = resolveTextFramePpm(this);
     const scale = manager.scale || 1;
-    const mmX = (ev.clientX - rect.left) / (scale * ppm);
-    const mmY = (ev.clientY - rect.top) / (scale * ppm);
+    const { mmX, mmY } = clientToFrameLocalMm(rect, ppm, scale, ev.clientX, ev.clientY);
     const hit = getFootnoteBlockHitFromPoint(engine, mmX, mmY);
     return resolveNoteOffsetFromHit(
       hit,
@@ -856,7 +855,9 @@ export class LayoutTextFrameElement extends HTMLElement {
     // 포함 판정으로 표면 결정(라우팅 전용) — 오프셋 해석은 기존 최근접 구현을
     // 재사용한다. 밴드 밖 본문 클릭의 오분류(B6)는 포함 판정이 봉쇄한다.
     if (hit === undefined) return;
+    const prevSelection = manager.focusedNote?.footnoteId === route.footnoteId ? manager.focusedNote.selection : null;
     manager.focusNote(route.footnoteId, hit.noteOffset, this);
+    manager.noteEditSession?.beginNoteDrag(ev.shiftKey, prevSelection);
   };
 
   private _routeNoteBandClick = (ev: MouseEvent): void => {
@@ -874,6 +875,7 @@ export class LayoutTextFrameElement extends HTMLElement {
       // jsdom 합성 시퀀스는 click만 제공한다 — 진입은 click에서도 성립한다.
       if (hit === undefined) return;
       manager.focusNote(route.footnoteId, hit.noteOffset, this);
+      manager.noteEditSession?.handleNoteClick();
       return;
     }
     this._dispatchNoteBandFallback(route.footnoteId, hit);

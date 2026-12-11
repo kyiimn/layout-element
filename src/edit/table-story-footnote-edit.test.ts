@@ -317,7 +317,7 @@ describe("fragment stream footnote in-context editing (WU-F9)", () => {
 
     // 세션이 표 요소를 호스트로 마운트된다(커밋 DOM — textarea가 표 shadow에 실린다).
     manager.focusNote("fn-1", 0, tableEl!);
-    expect(manager.focusedNote).toEqual({ footnoteId: "fn-1", noteOffset: 0, selection: null });
+    expect(manager.focusedNote).toEqual({ footnoteId: "fn-1", noteOffset: 0, bias: "start", selection: null });
     const session = manager.noteEditSession;
     expect(session).not.toBeNull();
     expect(session!.hostFrame).toBe(tableEl);

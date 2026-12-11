@@ -4,6 +4,7 @@ import {
   SHORTCUT_MIN_SPACE_RATIO,
   SHORTCUT_OUTLINE_THICKNESS,
 } from "@/constants";
+import type { TextInlineStyle } from "@/types/style";
 import type { NumericInlineMetricField } from "../run-map";
 
 /**
@@ -78,4 +79,44 @@ export const parseStyleShortcut = (
   if (event.code === "Comma") return { kind: "adjust", field: "spaceRatio", delta: steps.spaceRatio };
   if (event.code === "Period") return { kind: "adjust", field: "spaceRatio", delta: -steps.spaceRatio };
   return null;
+};
+
+/** 서식 단축키가 적용되는 대상(본문·각주 표면 어댑터). */
+export type StyleShortcutTarget = {
+  toggle<K extends keyof TextInlineStyle>(field: K, value: NonNullable<TextInlineStyle[K]>): void;
+  adjust(field: NumericInlineMetricField, delta: number): void;
+};
+
+/**
+ * 파싱된 단축키 명령을 대상의 toggle/adjust 경로로 전달한다(D4 단일 소스).
+ *
+ * toggle 필드별로 분기해 `cmd.value`를 각 필드 타입으로 좁힌다 — 본문·각주
+ * 어댑터가 각자 소유한 선택/커서(pending) 토글·증감을 공통 진입점으로 호출한다.
+ */
+export const applyStyleShortcutCommand = (
+  cmd: StyleShortcutCommand,
+  target: StyleShortcutTarget,
+): boolean => {
+  if (cmd.kind === "adjust") {
+    target.adjust(cmd.field, cmd.delta);
+    return true;
+  }
+  switch (cmd.field) {
+    case "fontWeight":
+      target.toggle("fontWeight", cmd.value);
+      return true;
+    case "fontStyle":
+      target.toggle("fontStyle", cmd.value);
+      return true;
+    case "underline":
+      target.toggle("underline", cmd.value);
+      return true;
+    case "breakline":
+      target.toggle("breakline", cmd.value);
+      return true;
+    case "outline":
+      target.toggle("outline", cmd.value);
+      return true;
+  }
+  return false;
 };

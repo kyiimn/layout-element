@@ -22,7 +22,18 @@
  * @file src/edit/text-navigation.ts
  */
 
-import type { TextEditCoordinateMapper } from "./text-edit-coordinate-mapper";
+/**
+ * 키 내비게이션이 소비하는 최소 기하 경계 — 논리 오프셋의 시각 라인 경계 조회.
+ *
+ * 본문은 `TextEditCoordinateMapper.findVisualLineBounds`(엔진 라인 walk + DOM
+ * span 캐시)가 구현하고, 각주 표면은 각주 글리프 기하(`getLineAt`)가 같은 계약을
+ * 구현한다. 전체 좌표 매퍼 대신 이 최소 인터페이스만 의존해 내비게이션을 양쪽
+ * 표면에서 재사용한다(NOTE_EDITING_SHARED_MECHANISM_PLAN §6 B-2 — D3).
+ */
+export interface NavigationGeometry {
+  /** offset이 속한 시각 라인의 `[start, end)` 평문 오프셋 경계. 없으면 null. */
+  findVisualLineBounds(sourceOffset: number): { start: number; end: number } | null;
+}
 
 /**
  * 키 네비게이션 모듈 함수가 소비하는 컨트롤러 상태·동작의 주입 경계.
@@ -43,8 +54,8 @@ export interface NavContext {
   readonly isShift: boolean;
   /** 현재 커서 모델 (offset/bias/selection — 직접 변형). */
   readonly cursor: { offset: number; bias: 'start' | 'end'; selection: unknown };
-  /** 좌표 매핑기 (라인 경계/placement 조회). */
-  readonly mapper: TextEditCoordinateMapper;
+  /** 좌표 매핑기 (라인 경계/placement 조회 — 최소 기하 경계). */
+  readonly mapper: NavigationGeometry;
   /** 오버플로(숨김) 라인 진입 금지 경계 (null = 클램프 없음 — 스레드 프레임). */
   cursorMaxOffset(): number | null;
   /** Shift 이동의 선택 확장 (anchor 유지, bias → 'start'). */

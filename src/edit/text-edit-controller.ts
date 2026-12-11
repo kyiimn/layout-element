@@ -20,10 +20,13 @@ import {
   PendingStyleState,
   adjustMetricValue,
   applyParagraphBlockOverlay,
+  applyStyleShortcutCommand,
+  copySelection,
   createClickCounter,
   createCommitScheduler,
+  cutSelection,
   findWordBoundaries,
-  normalizePastedText,
+  pastePlainText,
   parseStyleShortcut,
   type ClickCounter,
   type CommitScheduler,
@@ -1117,9 +1120,15 @@ export class TextEditController implements EditableTextSurface {
     if (hasShortcut && (event.key.toLowerCase() === "c" || (event.key.toLowerCase() === "x" && !event.shiftKey))) {
       event.preventDefault();
       event.stopPropagation();
-      this._copySelection();
-      if (event.key.toLowerCase() === "x") {
-        this._deleteSelection();
+      const selection = this._cursorModel.selection;
+      if (selection) {
+        const { start, end } = selection.normalized();
+        const onFail = (text: string): void => this._copyWithFallback(text);
+        if (event.key.toLowerCase() === "x") {
+          cutSelection(this, start.textOffset, end.textOffset, onFail);
+        } else {
+          copySelection(this, start.textOffset, end.textOffset, onFail);
+        }
       }
       return;
     }
@@ -1378,20 +1387,6 @@ export class TextEditController implements EditableTextSurface {
     }
   }
 
-  private _copySelection(): void {
-    const selection = this._cursorModel.selection;
-    if (!selection) return;
-
-    const { start, end } = selection.normalized();
-    const text = this._mapper.getTextContent(start.textOffset, end.textOffset);
-
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).catch(() => this._copyWithFallback(text));
-    } else {
-      this._copyWithFallback(text);
-    }
-  }
-
   private _copyWithFallback(text: string): void {
     // window 뷰 강등: 저장/복원은 "현재 window 로컬 값 + 로컬 selection"이다.
     const saved = this._textarea.value;
@@ -1404,34 +1399,6 @@ export class TextEditController implements EditableTextSurface {
     this._taSetSelectionWindow(savedStart, savedEnd);
   }
 
-  private _deleteSelection(): void {
-    const model = this._textFrame.model;
-    if (!model) return;
-
-    if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
-
-    const selection = this._cursorModel.selection;
-    if (!selection) return;
-
-    const { start, end } = selection.normalized();
-    const plainBefore = model.plainText;
-    const prevRuns = this._runMap;
-    // 원자 토큰(변수·각주·상호참조 등)이 삭제 범위와 1글자라도 겹치면 해당 토큰
-    // 전체를 삭제한다(플랜 WU-0.2 — deleteRangeFromRunMap 단일 소스 확장).
-    const adjusted = deleteRangeFromRunMap(prevRuns, start.textOffset, end.textOffset);
-
-    model.textContent = deleteTextFromInline(model.textContent, adjusted.adjustedDelStart, adjusted.adjustedDelEnd - adjusted.adjustedDelStart);
-    this._syncParagraphsOnSplice(model, plainBefore, adjusted.adjustedDelStart, adjusted.adjustedDelEnd - adjusted.adjustedDelStart);
-    this._runMap = runMapFromContent(model.textContent);
-    this._cursorModel.offset = adjusted.adjustedDelStart;
-    this._cursorModel.bias = 'start';
-    this._cursorModel.selection = null;
-    // window 재동기 — model이 진실이고 textarea는 이 프레임 window의 뷰다.
-    this._taResyncAfterWindowChange();
-    this._debouncedRender();
-    this._pruneOrphanedIfTokenRemoved(prevRuns, adjusted.adjustedDelStart, adjusted.adjustedDelEnd);
-  }
-
   private _onPaste(event: ClipboardEvent): void {
     event.preventDefault();
     if (this._isComposing) return;
@@ -1439,39 +1406,17 @@ export class TextEditController implements EditableTextSurface {
     const model = this._textFrame.model;
     if (!model) return;
 
+    if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
+
     const rawPastedText = event.clipboardData?.getData("text/plain") ?? "";
     if (rawPastedText.length === 0) return;
 
-    const pastedText = normalizePastedText(rawPastedText);
-
-    if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
-
-    // 절대 plain 진실은 model에서 읽는다 — textarea는 window 뷰다.
-    let startOffset = this._cursorModel.offset;
-    let endOffset = this._cursorModel.offset;
-
     const selection = this._cursorModel.selection;
-    if (selection) {
-      const { start, end } = selection.normalized();
-      startOffset = start.textOffset;
-      endOffset = end.textOffset;
-    }
+    const { start, end } = selection?.normalized() ?? { start: null, end: null };
+    const startOffset = start?.textOffset ?? this._cursorModel.offset;
+    const endOffset = end?.textOffset ?? this._cursorModel.offset;
 
-    const plainBefore = model.plainText;
-    const adjusted = deleteRangeFromRunMap(this._runMap, startOffset, endOffset);
-    model.textContent = insertTextIntoInline(
-      deleteTextFromInline(model.textContent, adjusted.adjustedDelStart, adjusted.adjustedDelEnd - adjusted.adjustedDelStart),
-      adjusted.adjustedDelStart,
-      pastedText,
-      this._pendingState.value,
-    );
-    this._syncParagraphsOnSplice(model, plainBefore, adjusted.adjustedDelStart, adjusted.adjustedDelEnd - adjusted.adjustedDelStart, pastedText);
-    this._runMap = runMapFromContent(model.textContent);
-    this._cursorModel.offset = adjusted.adjustedDelStart + pastedText.length;
-    this._cursorModel.bias = 'start';
-    this._cursorModel.selection = null;
-    this._taResyncAfterWindowChange();
-    this._debouncedRender();
+    pastePlainText(this, startOffset, endOffset, rawPastedText, this._pendingState.value);
   }
 
   private _selectAll(): void {
@@ -2101,21 +2046,25 @@ export class TextEditController implements EditableTextSurface {
     const model = this._textFrame.model;
     if (!model) return;
     const plainBefore = model.plainText;
+    const prevRuns = this._runMap;
+    // 원자 토큰(변수·각주·상호참조 등)이 삭제 범위와 겹치면 토큰 전체로 확장한다.
+    const adjusted = deleteRangeFromRunMap(prevRuns, start, end);
     model.textContent = insertTextIntoInline(
-      deleteTextFromInline(model.textContent, start, end - start),
-      start,
+      deleteTextFromInline(model.textContent, adjusted.adjustedDelStart, adjusted.adjustedDelEnd - adjusted.adjustedDelStart),
+      adjusted.adjustedDelStart,
       text,
       insertStyle,
     );
-    this._syncParagraphsOnSplice(model, plainBefore, start, end - start, text);
+    this._syncParagraphsOnSplice(model, plainBefore, adjusted.adjustedDelStart, adjusted.adjustedDelEnd - adjusted.adjustedDelStart, text);
     this._runMap = runMapFromContent(model.textContent);
-    this._cursorModel.offset = start + text.length;
+    this._cursorModel.offset = adjusted.adjustedDelStart + text.length;
     this._cursorModel.bias = "start";
     this._cursorModel.selection = null;
     this._taResyncAfterWindowChange();
     this._textFrame.flushRender();
     this._updateCursorPosition();
     this._updateSelection();
+    this._pruneOrphanedIfTokenRemoved(prevRuns, adjusted.adjustedDelStart, adjusted.adjustedDelEnd);
     this._manager._notifyTextChange(this);
   }
 
@@ -2197,7 +2146,9 @@ export class TextEditController implements EditableTextSurface {
   }
 
   applyParagraphStyle(range: TextRange, patch: Partial<ParagraphStyle>): void {
-    this._applyParagraphPatch(range, (block) => Object.assign(block, patch));
+    this._applyParagraphPatch(range, (block) => {
+      block.paragraphStyle = { ...(block.paragraphStyle ?? {}), ...patch };
+    });
   }
 
   applyParagraphStyleName(range: TextRange, name: string | null): void {
@@ -4958,20 +4909,10 @@ export class TextEditController implements EditableTextSurface {
     if (cmd === null) return false;
     event.preventDefault();
     event.stopPropagation();
-    if (cmd.kind === "adjust") {
-      this._adjustOrPendingMetric(cmd.field, cmd.delta);
-      return true;
-    }
-    switch (cmd.field) {
-      case "fontWeight":
-      case "fontStyle":
-      case "underline":
-      case "breakline":
-      case "outline":
-        this._toggleOrPendingStyle(cmd.field, cmd.value);
-        return true;
-    }
-    return false;
+    return applyStyleShortcutCommand(cmd, {
+      toggle: (field, value) => this._toggleOrPendingStyle(field, value),
+      adjust: (field, delta) => this._adjustOrPendingMetric(field, delta),
+    });
   }
 
   /**

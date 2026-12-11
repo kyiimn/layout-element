@@ -107,6 +107,20 @@ const setup = await page.evaluate(async () => {
               content: ['본문 ', { content: '1', footnoteId: 'fn-1' }, '\n둘째 줄\n셋째 줄'],
             },
           },
+          {
+            id: 'f2',
+            type: 'frame',
+            position: 'absolute',
+            left: 20,
+            top: 120,
+            width: 140,
+            height: 40,
+            children: {
+              id: 'tf-2',
+              type: 'text-frame',
+              content: '다른 프레임 본문입니다',
+            },
+          },
         ],
       },
     ],
@@ -195,6 +209,28 @@ if (bandPoint === null) {
   });
   check('타이핑 직후 extractData.footnotes가 최신', JSON.stringify(typed.note ?? '').includes('수'),
     `content=${JSON.stringify(typed.note)}`);
+
+  // 4) 각주 편집 중 다른 텍스트 프레임 클릭 → 포커스 전이 (note blur + 본문 포커스)
+  const body2Point = await page.evaluate(() => {
+    const tf2 = document.querySelector('#doc-note-entry x-layout-text-frame#tf-2');
+    if (!tf2) return null;
+    const rect = tf2.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  });
+  if (body2Point !== null) {
+    await page.mouse.click(body2Point.x, body2Point.y);
+    await page.waitForTimeout(300);
+    const transferred = await page.evaluate(() => {
+      const manager = document.querySelector('#doc-note-entry').editManager;
+      return {
+        focusedNote: manager.focusedNote?.footnoteId ?? null,
+        focusedTextFrame: manager.focusedTextFrame?.id ?? null,
+      };
+    });
+    check('각주 편집 중 다른 프레임 클릭 → note blur + 본문 포커스 전이',
+      transferred.focusedNote === null && transferred.focusedTextFrame === 'tf-2',
+      `focusedNote=${transferred.focusedNote} focusedTextFrame=${transferred.focusedTextFrame}`);
+  }
 }
 
 console.log(failures.length === 0 ? '\nALL PASS' : `\nFAILED: ${failures.join(', ')}`);
