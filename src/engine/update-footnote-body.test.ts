@@ -146,6 +146,22 @@ describe("DocumentEngine.updateFootnoteBody (A-1 엔진 기록)", () => {
     expect(frameB2.footnoteAreaResults[0]?.blocks ?? []).toHaveLength(0);
   });
 
+  it("invalidates the drawList cache so the canvas repaints the edited footnote body", () => {
+    const engine = createAndLayoutDocEngine(baseDoc());
+    const frameA = findTextFrameEngine(engine, "tfA");
+
+    // drawList는 각주 글리프를 chars에 포함한다(paragraph-canvas 단일 소스).
+    const beforeText = frameA.drawList.chars.map((c) => c.char).join("");
+    expect(beforeText).toContain("각주본문한줄");
+
+    expect(engine.updateFootnoteBody("fn-1", ["새각주본문"])).toBe(true);
+
+    // drawList 캐시가 컨텍스트 변경으로 무효화되지 않으면 이전 각주 본문이 남는다(회귀).
+    const afterText = frameA.drawList.chars.map((c) => c.char).join("");
+    expect(afterText).toContain("새각주본문");
+    expect(afterText).not.toContain("각주본문한줄");
+  });
+
   it("relays out only the owning chain (unrelated story frame layoutText is not called)", () => {
     const engine = createAndLayoutDocEngine(baseDoc());
     const frameA = findTextFrameEngine(engine, "tfA");
@@ -163,6 +179,52 @@ describe("DocumentEngine.updateFootnoteBody (A-1 엔진 기록)", () => {
 
     // 동기 완결 — 반환 직후 읽기 계약(DirtyPendingError)이 유효하다.
     expect(() => engine.extractData).not.toThrow();
+  });
+
+  it("cost is independent of document scale — 4x unrelated pages still relayout nothing outside the chain (§9.6)", () => {
+    const doc = baseDoc();
+    for (let i = 0; i < 4; i++) {
+      const pn = 3 + i;
+      const frameId = `fU${i}`;
+      const tfId = `tfU${i}`;
+      const storyId = `s-u${i}`;
+      doc.pages!.push({
+        id: `p${pn}`,
+        pageNumber: pn,
+        width: 100,
+        height: 100,
+        columns: 1,
+        gap: 0,
+        paragraphStyle: { lineGap: 1 },
+        textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+        children: [
+          {
+            type: "frame",
+            id: frameId,
+            position: "absolute",
+            left: 10,
+            top: 10,
+            width: 60,
+            height: 12,
+            children: { type: "text-frame", id: tfId, content: "" },
+          },
+        ],
+      });
+      doc.stories!.push({ id: storyId, textFrameIds: [tfId], content: [`무관 ${i}\n`] });
+    }
+
+    const engine = createAndLayoutDocEngine(doc);
+    const spies: ReturnType<typeof vi.spyOn>[] = [];
+    for (let i = 0; i < 4; i++) {
+      spies.push(vi.spyOn(findTextFrameEngine(engine, `tfU${i}`), "layoutText"));
+    }
+    for (const s of spies) s.mockClear();
+
+    expect(engine.updateFootnoteBody("fn-1", ["늘어난 각주 본문"])).toBe(true);
+
+    for (const s of spies) {
+      expect(s).not.toHaveBeenCalled();
+    }
   });
 
   it("grows the body so the carry-over continuation block moves to the next chain frame", () => {
@@ -236,6 +298,25 @@ describe("DocumentEngine.updateFootnoteBody (A-1 엔진 기록)", () => {
     const frameB2 = findTextFrameEngine(engine, "tfB");
     const full = JSON.stringify([frameA2.footnoteAreaResults, frameB2.footnoteAreaResults]);
     expect(full).toBe(local);
+  });
+
+  it("saved extractData rebuilt in a fresh engine reproduces the edited geometry (§9.7 ①≡③)", () => {
+    const engine = createAndLayoutDocEngine(baseDoc());
+
+    const longBody = Array.from({ length: 8 }, (_, i) => `저장 재조립 라인 ${i + 1}`).join("\n");
+    expect(engine.updateFootnoteBody("fn-1", [longBody])).toBe(true);
+
+    // ① 편집 엔진의 각주 글리프 기하(화면) — printPostData.footnoteRules의 단일 소스
+    const editedA = findTextFrameEngine(engine, "tfA").footnoteAreaResults;
+    const editedB = findTextFrameEngine(engine, "tfB").footnoteAreaResults;
+
+    // ③ 저장 데이터(extractData)를 새 엔진에 전체 조판
+    const saved = engine.extractData;
+    const fresh = createAndLayoutDocEngine(saved);
+    const freshA = findTextFrameEngine(fresh, "tfA").footnoteAreaResults;
+    const freshB = findTextFrameEngine(fresh, "tfB").footnoteAreaResults;
+
+    expect(JSON.stringify([freshA, freshB])).toBe(JSON.stringify([editedA, editedB]));
   });
 
   it("applies paragraphs omit-when-unchanged (same reference keeps value, omitted preserves)", () => {

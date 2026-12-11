@@ -112,6 +112,15 @@ export interface StoryLayoutResult {
      * 스레드만 선별해 강제한다. force보다 좁은 범위다.
      */
     forceThreadKeys?: ReadonlySet<string>;
+    /**
+     * 이 호출이 재배치할 스레드 키로 루프를 한정한다 (체인 한정 재배치 — 각주 본문
+     * 기록 경로). 소속 확정(`validate`)은 **전체** stories에서 수행한다 —
+     * first-claim-wins 판정이 배치 집합에 의존하면 결함 입력(프레임 이중 소속)의
+     * 결과가 바뀐다. 미선정 스레드는 배치도 스킵 판정도 하지 않는다 — 그 스레드의
+     * story 데이터·프레임 입력이 이 호출에서 바뀌지 않아야 하는 책임은 호출자에게
+     * 있다(레거시 토큰 소유 스토리 스캔이 그 조건을 보증한다).
+     */
+    onlyThreads?: ReadonlySet<string>;
   }
 
 /**
@@ -332,14 +341,26 @@ export class StoryEngine {
     const valid = StoryEngine.validate(stories);
     if (valid.length === 0) return [];
 
+    // 체인 한정 재배치(onlyThreads) — 소속 확정은 전체에서, 배치 루프와 배치
+    // 조회는 선정 스레드에서만 수행한다. 무관 스레드의 프레임 조회·스킵 게이트
+    // ·O(체인) step-1 비교는 문서 규모에 비례하므로(§9.6 문서 규모 독립성) 소유
+    // 체인 변경 경로에서 이들을 지불하지 않게 한다.
+    const onlyThreads = opts?.onlyThreads;
+    const selected = onlyThreads === undefined
+      ? valid
+      : valid.filter(
+          (thread) => onlyThreads.has(StoryEngine.threadKeyOf(thread)),
+        );
+    if (selected.length === 0) return [];
+
     // 배치 조회: 전 스레드 프레임 id를 한 번에 수집해 트리 1회 순회로 엔진 맵을
     // 얻는다. 미제공 시 기존 단건 경로로 폴백한다 (호환성 유지).
     const lookup = batchLookup
-      ? this._buildBatchLookup(valid, batchLookup)
+      ? this._buildBatchLookup(selected, batchLookup)
       : null;
 
     const results: StoryLayoutResult[] = [];
-    for (const thread of valid) {
+    for (const thread of selected) {
       const result = lookup
         ? this._layoutOneThread(thread, lookup, opts)
         : this._layoutOneThread(thread, findEngineById, opts);

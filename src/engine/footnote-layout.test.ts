@@ -11,6 +11,7 @@ import type { FrameEngine } from "./frame-engine";
 import {
   buildFootnoteGlyphAreas,
   enumerateFootnoteGlyphs,
+  enumerateFootnoteEmptyLines,
   footnoteDisplayOffsetToNoteOffset,
   footnoteNoteOffsetToDisplayOffset,
   footnotePrefixLength,
@@ -307,7 +308,11 @@ describe("footnote-layout", () => {
 });
 
 describe("footnote glyph sourceOffset & caret mapping", () => {
-  const buildSingleFootnoteEngine = (): TextFrameEngine => {
+  const buildSingleFootnoteEngine = (
+    content: string = "각주 설명 텍스트",
+    frameId: string = "f1",
+    frameWidthMm: number = 80,
+  ): TextFrameEngine => {
     const fl = FontLoaderEngineImpl.create();
     const cr = ColorRegistryEngineImpl.create();
     const ppm = 96 / 25.4;
@@ -320,7 +325,7 @@ describe("footnote glyph sourceOffset & caret mapping", () => {
       paragraphStyle: { lineGap: 1.4 },
       textStyle: { fontSize: 4 },
       footnotes: [
-        { id: "fn-1", content: ["각주 설명 텍스트"] },
+        { id: "fn-1", content: [content] },
       ],
       pages: [
         {
@@ -335,11 +340,11 @@ describe("footnote glyph sourceOffset & caret mapping", () => {
           children: [
             {
               type: "frame",
-              id: "f1",
+              id: frameId,
               position: "absolute",
               left: 10,
               top: 10,
-              width: 80,
+              width: frameWidthMm,
               height: 60,
               children: {
                 type: "text-frame",
@@ -438,6 +443,75 @@ describe("footnote glyph sourceOffset & caret mapping", () => {
     });
   });
 
+  const lineKey = (g: { yMm: number; fontSizeMm: number; baselineShiftMm?: number }): number =>
+    g.yMm + g.fontSizeMm + (g.baselineShiftMm ?? 0);
+
+  const distinctLineKeys = (glyphs: readonly { yMm: number; fontSizeMm: number; baselineShiftMm?: number }[]): number[] => {
+    const keys: number[] = [];
+    for (const g of glyphs) {
+      const k = lineKey(g);
+      if (!keys.some((e) => Math.abs(e - k) < 1e-6)) keys.push(k);
+    }
+    return keys;
+  };
+
+  it("wraps footnote glyphs onto per-line tops (multi-line block lines no longer superimpose)", () => {
+    // 44자 숫자 본문 — 좁은 프레임(40mm, fs 4)에서 2 라인으로 래핑된다.
+    const engine = buildSingleFootnoteEngine("01234567890123456789012345678901234567890123", "f1", 40);
+    const glyphs = enumerateFootnoteGlyphs(engine, "fn-1");
+    expect(glyphs.length).toBeGreaterThan(40);
+
+    const keys = distinctLineKeys(glyphs);
+    expect(keys).toHaveLength(2);
+
+    const line1 = glyphs.filter((g) => Math.abs(lineKey(g) - keys[0]!) < 1e-6);
+    const line2 = glyphs.filter((g) => Math.abs(lineKey(g) - keys[1]!) < 1e-6);
+    const minLine1Y = Math.min(...line1.map((g) => g.yMm));
+    const minLine2Y = Math.min(...line2.map((g) => g.yMm));
+    // 라인 2가 라인 1 아래 별도 top에 배치 — 라인블라인드(같은 y 중첩)가 아니다.
+    expect(minLine2Y).toBeGreaterThan(minLine1Y + 1e-6);
+
+    // 라인 2의 x 리셋 — 래핑이 실제로 일어났음(동일 줄 내 x 단조는 이미 단언되어 있음).
+    const line2First = line2.reduce((a, b) => Math.min(a, b.sourceOffset), Number.POSITIVE_INFINITY);
+    const line1First = line1.reduce((a, b) => Math.min(a, b.sourceOffset), Number.POSITIVE_INFINITY);
+    expect(line2First).toBeGreaterThan(line1First);
+  });
+
+  it("places caret at the previous line end on line-end boundaries with preferLineEnd (phantom end)", () => {
+    // 2 라인 노트 — 라인 경계 offset에서 bias('end') 주차와 라인 중간 offset 무변화 단언.
+    const engine = buildSingleFootnoteEngine("01234567890123456789012345678901234567890123", "f1", 40);
+    const glyphs = enumerateFootnoteGlyphs(engine, "fn-1");
+    const keys = distinctLineKeys(glyphs);
+    expect(keys.length).toBe(2);
+
+    // 라인 2 첫 glyph의 앞 경계 — 라인 1 마지막 glyph의 우측
+    const line2FirstIdx = glyphs.findIndex((g) => Math.abs(lineKey(g) - keys[1]!) < 1e-6);
+    const boundaryOffset = glyphs[line2FirstIdx]!.sourceOffset;
+    const prev = glyphs[line2FirstIdx - 1]!;
+    const next = glyphs[line2FirstIdx]!;
+
+    // bias 'end'(preferLineEnd) — 라인 1 마지막 glyph 우측 끝에 주차
+    const atEndBias = getFootnoteCaretRect(engine, "fn-1", boundaryOffset, true);
+    expect(atEndBias).toEqual({
+      xMm: prev.xMm + prev.widthMm,
+      yMm: prev.yMm,
+      heightMm: prev.lineMaxFontSizeMm,
+    });
+
+    // bias 'start'(기본) — 다음 라인 첫 glyph 좌측
+    const atStartBias = getFootnoteCaretRect(engine, "fn-1", boundaryOffset, false);
+    expect(atStartBias).toEqual({
+      xMm: next.xMm,
+      yMm: next.yMm,
+      heightMm: next.lineMaxFontSizeMm,
+    });
+
+    // 라인 중간 offset은 preferLineEnd가 배치를 바꾸지 않는다 (본문 getCursorPlacement 동일 규칙).
+    const midOffset = glyphs[3]!.sourceOffset;
+    expect(getFootnoteCaretRect(engine, "fn-1", midOffset, true))
+      .toEqual(getFootnoteCaretRect(engine, "fn-1", midOffset, false));
+  });
+
   it("maps click points to body boundaries and block identity", () => {
     const engine = buildSingleFootnoteEngine();
     const glyphs = enumerateFootnoteGlyphs(engine, "fn-1");
@@ -454,6 +528,26 @@ describe("footnote glyph sourceOffset & caret mapping", () => {
     // 본문 끝 오른쪽 클릭 → 마지막 문자 뒤 경계
     const farRight = getFootnoteBlockHitFromPoint(engine, last.xMm + last.widthMm + 5, bandY);
     expect(farRight?.displayOffset).toBe(last.sourceOffset + 1);
+  });
+
+  it("records empty lines and maps caret/click to their newline slot", () => {
+    const engine = buildSingleFootnoteEngine("첫째줄\n\n셋째줄");
+    const emptyLines = enumerateFootnoteEmptyLines(engine, "fn-1");
+    // "첫째줄\n\n셋째줄" — 빈 라인(두 번째 \n)이 1개 기록된다.
+    expect(emptyLines).toHaveLength(1);
+    const empty = emptyLines[0]!;
+    // prefix("1" + 구분자) = 2, "첫째줄" = 3, 첫 \n 슬롯 = 1 → 빈 라인 \n 슬롯 = 6
+    expect(empty.sourceOffset).toBe(6);
+
+    // 커서 — 빈 라인의 \n 슬롯(display 6)은 빈 라인 위치(y)로 배치된다(다음 라인으로 안 넘어감).
+    const caret = getFootnoteCaretRect(engine, "fn-1", empty.sourceOffset);
+    expect(caret).toBeDefined();
+    expect(caret!.yMm).toBe(empty.yMm);
+    expect(caret!.xMm).toBe(empty.xMm);
+
+    // 클릭 — 빈 라인의 y 범위 안 클릭은 빈 라인의 \n 슬롯으로 매핑된다.
+    const hit = getFootnoteBlockHitFromPoint(engine, empty.xMm + 1, empty.yMm + empty.heightMm / 2);
+    expect(hit).toMatchObject({ footnoteId: "fn-1", displayOffset: empty.sourceOffset, isContinuation: false });
   });
 });
 

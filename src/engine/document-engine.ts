@@ -111,6 +111,16 @@ export class DocumentEngine {
    * 참조 치환 뷰)를 해제해 각주 삭제 시 공간이 회수되게 한다.
    */
   private _footnoteContextEngines: Set<TextFrameEngine> = new Set();
+  /**
+   * 마지막 `_resolveFootnotes`가 산출한 노트 번호 캐시.
+   *
+   * `updateFootnoteBody`(본문 변경)는 번호를 바꾸지 않으므로(계획 A-1.6 — 번호
+   * 재계산 없음) 이 캐시를 재사용한다. 캐시는 번호를 바꿀 수 있는 경로(노트
+   * 추가·삭제·변환·스토리 변경)가 반드시 거치는 `_resolveFootnotes`에서 갱신·
+   * 소거되므로 항상 번호의 현재 값이다. 첫 resolve 전에는 누적(null)되며 그때는
+   * 폴백 산출한다.
+   */
+  private _noteNumbersCache: DocumentNoteNumbers | null = null;
   private _masterTableByStoryKey: Map<string, import("@/types").TableData> = new Map();
 
   /**
@@ -395,12 +405,14 @@ export class DocumentEngine {
         if (fragmentCellEngines.has(eng)) eng.layoutText();
       }
       this._footnoteContextEngines = armedEngines;
+      this._noteNumbersCache = null;
       return;
     }
 
     const footnotesById = new Map<string, NoteItemData>();
     for (const fn of fns) footnotesById.set(fn.id, fn);
     const numbers = computeDocumentNoteNumbers(this._data, this);
+    this._noteNumbersCache = numbers;
     const options = this._data.footnoteOptions ?? DEFAULT_FOOTNOTE_OPTIONS;
     const endnoteOptions = this._data.endnoteOptions ?? DEFAULT_ENDNOTE_OPTIONS;
 
@@ -612,9 +624,11 @@ export class DocumentEngine {
    *   패스로 재실행한다.
    * - **무장 대상 변화 없음**: 노트 추가·삭제·변환·옵션 변경은 `_resolveFootnotes` 경로가
    *   유일 소유자다. 이 API는 무장 집합(`_footnoteContextEngines`)을 바꾸지 않는다.
-   * - **번호 재계산 없음**: 본문 변경은 번호를 바꾸지 않는다 — 컨텍스트 구성에 필요한
-   *   `noteNumbers`는 소유 체인이 있을 때만 `computeDocumentNoteNumbers`로 재산출한다
-   *   (같은 입력이므로 기존 값과 동일하다).
+   * - **번호 재계산 없음**: 본문 변경은 번호를 바꾸지 않는다 — 컨텍스트 구성에
+   *   필요한 `noteNumbers`는 `_resolveFootnotes`가 산출한 캐시를 재사용한다.
+   *   캐시는 번호를 바꿀 수 있는 경로(노트 추가·삭제·변환)가 거치는 resolve에서
+   *   갱신되므로 항상 현재 번호이며, 키 입력에 문서 전체 번호 재산출
+   *   (O(문서))이 없다(§9.6 문서 규모 독립성).
    * - **동기 완결**: `setFootnoteContext`는 무장 엔진을 dirty로 세우고, 아래 재배치
    *   경로(`layoutText` 등)가 그 즉시 커밋한다. 이 API가 반환하면 `extractData`·
    *   `printPostData` 읽기 계약(`DirtyPendingError`)이 유효하다.
@@ -713,9 +727,11 @@ export class DocumentEngine {
     }
 
     // 3. 재무장 — 소유 체인 밴드가 새 본문을 읽도록 엔진 컨텍스트를 교체한다.
+    // 번호는 본문 변경이 바꾸지 않으므로(A-1.6 — 번호 재계산 없음) `_resolveFootnotes`
+    // 캐시를 재사용한다 — 키 입력당 문서 전체 번호 재산출(O(문서))을 제거한다(§9.6).
     const nextFootnotesById = new Map<string, NoteItemData>();
     for (const fn of this._data.footnotes ?? []) nextFootnotesById.set(fn.id, fn);
-    const numbers = computeDocumentNoteNumbers(this._data, this);
+    const numbers = this._noteNumbersCache ?? computeDocumentNoteNumbers(this._data, this);
     const options = this._data.footnoteOptions ?? DEFAULT_FOOTNOTE_OPTIONS;
     const endnoteOptions = this._data.endnoteOptions ?? DEFAULT_ENDNOTE_OPTIONS;
     const makeBodyContext = (carryFrom?: TextFrameEngine): TextFrameFootnoteContext => ({
@@ -746,13 +762,45 @@ export class DocumentEngine {
     // 4. 재배치 — 소유 체인·밴드 엔진만. 순서는 `_resolveFootnotes`의 재배치 순서를
     //   그대로 따른다(체인 → 밴드 엔진 → 표 스트림).
     if (affectedThreadKeys.size > 0) {
-      this._layoutThreads({ forceThreadKeys: affectedThreadKeys });
+      this._layoutFootnoteThreads(affectedThreadKeys);
     }
     for (const eng of bodyEngines) eng.layoutText();
     if (tableChannelNeeded) {
       this._rerunTableStoryFootnotes(nextFootnotesById, numbers, options, endnoteOptions);
     }
     return true;
+  }
+
+  /**
+   * 각주 본문 기록 경로의 체인 한정 재배치 — 소유 체인 스레드만 배치한다.
+   *
+   * `_layoutThreads`는 문서 전체 스레드를 루프하며 무관 스레드에도 스킵 게이트와
+   * O(체인) step-1 비교·배치 조회를 지불한다 — 문서 규모에 비례해 키 입력당
+   * 비용이 늘어난다(§9.6 문서 규모 독립성). 이 경로는 소유 체인 스레드만 배치
+   * 대상으로 한정한다(`onlyThreads`). 각주 본문 기록은 소유 체인 외 스토리의
+   * 데이터를 바꾸지 않으므로 그 체인의 배치·참조 신선화가 불필요하다는 사실이
+   * 이 한정의 근거다. 소속 확정(claim 판정)은 `StoryEngine.validate`가
+   * 전체 stories에서 수행해 first-claim-wins 의미가 보존된다.
+   *
+   * @param threadKeys - 재배치할 스레드 키(소유 체인) 집합
+   * @throws 없음
+   */
+  private _layoutFootnoteThreads(threadKeys: ReadonlySet<string>): void {
+    const stories = this._data.stories;
+    if (!stories || stories.length === 0 || this._pageEngines.length === 0) return;
+    if (!this._storyEngine) {
+      this._storyEngine = StoryEngine.create();
+    }
+    this._storyEngine.layoutThreads(
+      stories,
+      (id) => this.findEngineById(id),
+      (ids) => this.findEnginesByIds(ids),
+      {
+        forceThreadKeys: threadKeys,
+        onlyThreads: threadKeys,
+        skiptextFrameIds: this._collectHiddenTextFrameIds(),
+      },
+    );
   }
 
   /**

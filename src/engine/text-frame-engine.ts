@@ -4734,6 +4734,11 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     this._styleRuns = null;
     this._blockRanges = null;
     this._columnBodyHeightMm = null;
+    // drawList는 각주 글리프(buildFootnoteGlyphAreas)를 포함하는데, drawList 캐시
+    // 게이트(_computeLayoutInputHash)는 각주 본문을 키에 넣지 않으므로 컨텍스트가
+    // 바뀌어도 stale 히트가 된다. 컨텍스트 변경은 drawList 입력의 실질 변경이므로
+    // 캐시를 무효화한다 (아니면 각주 타이핑이 canvas에 반영되지 않는다).
+    this._drawListCache = null;
     if (ctx === undefined) {
       this._textContent = this._rawTextContent;
     } else {

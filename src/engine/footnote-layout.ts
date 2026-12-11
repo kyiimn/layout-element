@@ -932,6 +932,20 @@ export type FootnoteGlyphBlock = {
   heightMm: number;
   glyphs: FootnoteGlyph[];
   decos: FootnoteGlyphRect[];
+  /** 빈 라인(개행만 있는 라인 — glyph 없음)의 표시 오프셋·위치. 커서·클릭·내비게이션이 소비. */
+  emptyLines: FootnoteEmptyLine[];
+};
+
+/** 빈 라인(개행 \n만 있는 라인)의 표시 오프셋·기하. glyph가 없으므로 별도로 기록한다. */
+export type FootnoteEmptyLine = {
+  /** 빈 라인의 개행 \n 슬롯 표시 오프셋 (prefix 포함 — glyph `sourceOffset`와 같은 좌표계). */
+  sourceOffset: number;
+  /** 빈 라인 시작 x(mm) — 컬럼 왼쪽(`colLeftMm`). */
+  xMm: number;
+  /** 빈 라인 top(mm, 블록 로컬 — glyph `yMm`와 같은 좌표계). */
+  yMm: number;
+  /** 빈 라인 높이(mm). */
+  heightMm: number;
 };
 
 export type FootnoteGlyphArea = {
@@ -1002,11 +1016,18 @@ const collectFootnoteGlyphAreasCore = (
     for (const blk of fnArea.blocks) {
       const glyphs: FootnoteGlyph[] = [];
       const decos: FootnoteGlyphRect[] = [];
+      const emptyLines: FootnoteEmptyLine[] = [];
       // 블록 로컬 누적 — 절대 정렬은 이 블록의 첫 문자 절대 오프셋(sourceOffsetBase)으로 한다
       let displayAcc = 0;
+      // 라인 누적 top(블록 로컬) — 이전 라인들의 lineHeight 합. glyph·장식 rect의
+      // 블록 로컬 y에 더해진다. 누락되면 래핑된 노트의 모든 라인이 같은 y에 중첩되어
+      // (밴드 렌더·캐럿·히트·선택·인쇄의 공통 소스) 라인 구분이 소실된다. 측정
+      // (`measureFootnoteWithEngine`)의 블록 높이 산출과 동일한 라인 스택이다.
+      let lineTopMm = 0;
       for (const fnLine of blk.lines) {
         const fnMaxFs = fnLine.maxFontSize ?? defaultFnFs;
         let fnPartStartMm = 0;
+        const glyphsBefore = glyphs.length;
         for (let pi = 0; pi < fnLine.parts.length; pi++) {
           const part = fnLine.parts[pi];
           if (!part || part.content.length === 0) {
@@ -1028,7 +1049,7 @@ const collectFootnoteGlyphAreasCore = (
               char: ch,
               sourceOffset: displayAcc + j,
               xMm: partAbsLeft + chX,
-              yMm: blk.yMm + metrics._getCharVerticalOffset(fnMaxFs, chFs, ist?.baselineShift ?? 0),
+              yMm: blk.yMm + lineTopMm + metrics._getCharVerticalOffset(fnMaxFs, chFs, ist?.baselineShift ?? 0),
               widthMm: metrics.getCharWidths(ch, { fontSize: chFs, ...ist }).swidth,
               fontSizeMm: chFs,
               lineMaxFontSizeMm: fnMaxFs,
@@ -1040,7 +1061,7 @@ const collectFootnoteGlyphAreasCore = (
             decos.push({
               kind: deco.kind,
               xMm: partAbsLeft + deco.x,
-              yMm: blk.yMm + deco.y,
+              yMm: blk.yMm + lineTopMm + deco.y,
               widthMm: deco.width,
               heightMm: deco.height,
               colorName: deco.colorName ?? "",
@@ -1048,6 +1069,29 @@ const collectFootnoteGlyphAreasCore = (
           }
           displayAcc += part.content.length;
           fnPartStartMm += part.width;
+        }
+        // 빈 라인(개행만 있는 라인 — glyph 없음)을 기록한다. glyph가 없으면 커서·
+        // 클릭·내비게이션이 이 라인을 인식하지 못하므로, \n 슬롯의 표시 오프셋과 위치를
+        // 남긴다(비-빈 라인은 glyph가 그 자체로 위치를 제공하므로 기록하지 않는다).
+        if (glyphs.length === glyphsBefore && fnLine.endOfBlock === true && fnLine.endOfText !== true) {
+          emptyLines.push({
+            // 체인 로컬 표시 오프셋 — `enumerateFootnoteGlyphsFromAreas`가 glyph에
+            // 더하는 `sourceOffsetBase`와 동일하게 블록 base를 합산한다.
+            sourceOffset: (blockBase.get(blk.footnoteId) ?? 0) + displayAcc,
+            xMm: colLeftMm,
+            yMm: blk.yMm + lineTopMm,
+            heightMm: fnLine.lineHeight ?? defaultFnFs,
+          });
+        }
+        lineTopMm += fnLine.lineHeight ?? 0;
+        // 블록 경계 \n 슬롯 (\n 포함 노트의 표시 공간을 `prefix + plain` 1:1로 닫는다).
+        // 파트는 렌더 문자만 담아 \n를 소거하는데, 표시↔note 환산
+        // (`footnoteDisplayOffsetToNoteOffset` = display − prefix)은 그 슬롯을
+        // 전제한다. 소거하면 첫 \n 이후의 모든 소비자(히트·캐럿·라인·선택·차고)가
+        // 노트 논리 오프셋에서 \n 수만큼 앞당겨진다(endOfText 라인은 소스 \n가
+        // 이미 앞 라인의 경계 슬롯으로 계수되므로 슬롯을 더하지 않는다).
+        if (fnLine.endOfBlock === true && fnLine.endOfText !== true) {
+          displayAcc += 1;
         }
       }
       // 이월 체인 — displayAcc(raw 파트 합산 — 스트립·0폭 문자 슬롯 포함)가 이 블록이
@@ -1061,6 +1105,7 @@ const collectFootnoteGlyphAreasCore = (
         heightMm: blk.heightMm,
         glyphs,
         decos,
+        emptyLines,
       });
       blockBase.set(blk.footnoteId, (blockBase.get(blk.footnoteId) ?? 0) + displayAcc);
     }
@@ -1221,6 +1266,31 @@ export const enumerateTableFootnoteGlyphs = (
   footnoteId: string,
 ): FootnoteGlyph[] => enumerateFootnoteGlyphsFromAreas(buildTableFootnoteGlyphAreas(engine), footnoteId);
 
+/** 빈 라인(개행만 있는 라인) 나열 — `sourceOffset`은 이미 체인 로컬(블록 base 합산 완료). */
+export const enumerateFootnoteEmptyLinesFromAreas = (
+  areas: readonly FootnoteGlyphArea[],
+  footnoteId: string,
+): FootnoteEmptyLine[] => {
+  const out: FootnoteEmptyLine[] = [];
+  for (const area of areas) {
+    for (const blk of area.blocks) {
+      if (blk.footnoteId !== footnoteId) continue;
+      for (const empty of blk.emptyLines) out.push({ ...empty });
+    }
+  }
+  return out;
+};
+
+export const enumerateFootnoteEmptyLines = (
+  engine: TextFrameEngine,
+  footnoteId: string,
+): FootnoteEmptyLine[] => enumerateFootnoteEmptyLinesFromAreas(buildFootnoteGlyphAreas(engine), footnoteId);
+
+export const enumerateTableFootnoteEmptyLines = (
+  engine: { tableFootnoteArea?: TableFootnoteAreaData },
+  footnoteId: string,
+): FootnoteEmptyLine[] => enumerateFootnoteEmptyLinesFromAreas(buildTableFootnoteGlyphAreas(engine), footnoteId);
+
 /**
  * 노트 블록의 엔진 체인 요약 — 이월 체인 편집 계층(커버리지·재호스트·히트 환산)의
  * 단일 소스. 문자 수는 블록 데이터(`FootnoteGlyphBlock.chars` — buildFootnoteGlyphAreas
@@ -1293,6 +1363,23 @@ export const getFootnoteBlockHitFromAreas = (
   mmX: number,
   mmY: number,
 ): FootnoteBlockHit | undefined => {
+  // 빈 라인(개행만 있는 라인) 히트 — glyph가 없으므로 y 범위 판정으로 매핑한다.
+  // 클릭 y가 빈 라인의 [top, top+height]에 닿으면 그 라인의 \n 슬롯으로 배치한다.
+  for (const area of areas) {
+    for (const blk of area.blocks) {
+      for (const empty of blk.emptyLines) {
+        // ±1e-6 mm 허용 — 빈 라인 top 경계에서 좌표 환산 부동소수 오차로 범위 밖으로
+        // 밀리는 것을 방지한다(라인 높이 > 0 이므로 오차는 절대 1e-6 미만).
+        if (mmY >= empty.yMm - 1e-6 && mmY <= empty.yMm + empty.heightMm + 1e-6) {
+          return {
+            footnoteId: blk.footnoteId,
+            displayOffset: empty.sourceOffset,
+            isContinuation: blk.isContinuation,
+          };
+        }
+      }
+    }
+  }
   let bestGlyph: FootnoteGlyph | undefined;
   let bestBlock: FootnoteGlyphBlock | undefined;
   let bestDist = Number.POSITIVE_INFINITY;
@@ -1386,33 +1473,72 @@ export const getTableFootnoteBlockHitFromPoint = (
  * 정확히 닿는 glyph이 있으면 그 좌측 배치, 없으면 다음 glyph의 좌측(스트립·0폭 문자
  * 스너프), 글자가 더 없으면 마지막 glyph 우측 끝 — 메인 텍스트의 phantom end
  * 배치 규약과 동일하게 본문 끝에서 우측 주차한다.
+ *
+ * `preferLineEnd`(본문 §6 phantom end 계약의 glyph 공간 해석)에서는 display
+ * offset이 라인 끝 경계(다음 glyph이 새 라인에 속)일 때만 이전 라인 마지막
+ * glyph 우측에 주차한다 — `bias: 'end'` 주차(End·ArrowRight 라인 끝 주차)의
+ * 시각과 본문 커서를 일치시킨다. 라인 중간 offset은 이동시키지 않는다(클릭과
+ * 커서의 정합 — 본문 `getCursorPlacement`와 동일 규칙).
  */
 export const getFootnoteCaretRectFromAreas = (
   areas: readonly FootnoteGlyphArea[],
   footnoteId: string,
   displayOffset: number,
+  preferLineEnd = false,
 ): FootnoteCaretRect | undefined => {
-  const glyphs = enumerateFootnoteGlyphsFromAreas(areas, footnoteId);
-  const next = glyphs.find((g) => g.sourceOffset >= displayOffset);
-  if (next) {
-    return { xMm: next.xMm, yMm: next.yMm, heightMm: next.lineMaxFontSizeMm };
+  // 빈 라인(개행만 있는 라인) 커서 — glyph가 없으므로 기록된 빈 라인 위치로 배치한다.
+  // displayOffset이 빈 라인의 \n 슬롯과 일치하면 그 라인의 시작(컬럼 왼쪽)에 그린다.
+  for (const area of areas) {
+    for (const blk of area.blocks) {
+      const empty = blk.emptyLines.find((e) => e.sourceOffset === displayOffset);
+      if (empty !== undefined) {
+        return { xMm: empty.xMm, yMm: empty.yMm, heightMm: empty.heightMm };
+      }
+    }
   }
-  const last = glyphs[glyphs.length - 1];
-  if (last === undefined) return undefined;
-  return { xMm: last.xMm + last.widthMm, yMm: last.yMm, heightMm: last.lineMaxFontSizeMm };
+  const glyphs = enumerateFootnoteGlyphsFromAreas(areas, footnoteId);
+  let nextIdx = -1;
+  for (let i = 0; i < glyphs.length; i++) {
+    if (glyphs[i]!.sourceOffset >= displayOffset) {
+      nextIdx = i;
+      break;
+    }
+  }
+  if (nextIdx === -1) {
+    const last = glyphs[glyphs.length - 1];
+    if (last === undefined) return undefined;
+    return { xMm: last.xMm + last.widthMm, yMm: last.yMm, heightMm: last.lineMaxFontSizeMm };
+  }
+  // 라인 경계 판정 — 이전 glyph과 다음 glyph의 라인 소속 비교. baseline 키
+  // (y + fontSize + baselineShift = 블록 y + 라인 top + 라인 최대 폰트)는 같은
+  // 라인 내 모든 glyph이 정확히 공유하는 값이므로 부동소수 오차 허용(1e-6 mm)으로
+  // 비교한다. 라인 높이 > 0 이므로 다른 라인 간 키 차이는 절대 1e-6 미만이 아니다.
+  if (preferLineEnd && nextIdx > 0) {
+    const prev = glyphs[nextIdx - 1]!;
+    const next = glyphs[nextIdx]!;
+    const prevLineKey = prev.yMm + prev.fontSizeMm + (prev.baselineShiftMm ?? 0);
+    const nextLineKey = next.yMm + next.fontSizeMm + (next.baselineShiftMm ?? 0);
+    if (Math.abs(prevLineKey - nextLineKey) >= 1e-6) {
+      return { xMm: prev.xMm + prev.widthMm, yMm: prev.yMm, heightMm: prev.lineMaxFontSizeMm };
+    }
+  }
+  const next = glyphs[nextIdx]!;
+  return { xMm: next.xMm, yMm: next.yMm, heightMm: next.lineMaxFontSizeMm };
 };
 
 export const getFootnoteCaretRect = (
   engine: TextFrameEngine,
   footnoteId: string,
   displayOffset: number,
+  preferLineEnd = false,
 ): FootnoteCaretRect | undefined =>
-  getFootnoteCaretRectFromAreas(buildFootnoteGlyphAreas(engine), footnoteId, displayOffset);
+  getFootnoteCaretRectFromAreas(buildFootnoteGlyphAreas(engine), footnoteId, displayOffset, preferLineEnd);
 
 /** 조각 프레임 하단 스트림의 커서 배치 rect — 본문 커서와 동일 계약. */
 export const getTableFootnoteCaretRect = (
   engine: { tableFootnoteArea?: TableFootnoteAreaData },
   footnoteId: string,
   displayOffset: number,
+  preferLineEnd = false,
 ): FootnoteCaretRect | undefined =>
-  getFootnoteCaretRectFromAreas(buildTableFootnoteGlyphAreas(engine), footnoteId, displayOffset);
+  getFootnoteCaretRectFromAreas(buildTableFootnoteGlyphAreas(engine), footnoteId, displayOffset, preferLineEnd);
