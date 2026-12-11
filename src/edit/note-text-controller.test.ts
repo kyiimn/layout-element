@@ -6,7 +6,7 @@ import { EditManager, type EditManagerEvent } from "./edit-manager";
 import { ColorRegistry } from "@/resource/color-registry";
 import { FontLoader } from "@/resource/font-loader";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
-import { buildFootnoteGlyphAreas } from "@/engine/footnote-layout";
+import { buildFootnoteGlyphAreas, enumerateFootnoteEmptyLines } from "@/engine/footnote-layout";
 import { DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
 import type { DocumentData, ParagraphBlockStyle, TextInlineData, TextInlineStyle, NoteItemData } from "@/types";
 import type { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
@@ -420,6 +420,99 @@ describe("NoteTextController — 각주 본문 인컨텍스트 편집", () => {
 
     // 빈 라인(offset 4)의 커서 rect도 정의된다 (캐럿이 그려진다).
     expect(manager.noteEditSession?.getCursorRect(4, "start")).not.toBeNull();
+    docEl.remove();
+  });
+
+  it("draws a line-end parked caret on its own line regardless of bias (개행 슬롯 주차 — 본문 개행 경계 예외)", () => {
+    const { docEl, manager, tfEl, ppm } = setup({ fontWeight: 700 }, ["첫째줄\n셋째줄"]);
+    const glyphs = (buildFootnoteGlyphAreas(tfEl.engine) as import("@/engine/footnote-layout").FootnoteGlyphArea[])
+      .flatMap((a) => a.blocks)
+      .filter((blk) => blk.footnoteId === "fn-1")
+      .flatMap((blk) => blk.glyphs);
+    const line1Last = glyphs.find((g) => g.char === "줄")!;
+    manager.focusNote("fn-1", 3, tfEl as unknown as LayoutTextFrameElement);
+    const session = manager.noteEditSession;
+    expect(session).not.toBeNull();
+    const parkingOffset = Math.max(0, line1Last.sourceOffset + 1 - ("1".length + "\t".length));
+    expect(parkingOffset).toBe(3);
+
+    for (const bias of ["start", "end"] as const) {
+      const rect = session!.getCursorRect(parkingOffset, bias);
+      expect(rect).not.toBeNull();
+      expect(rect!.left).toBeCloseTo((line1Last.xMm + line1Last.widthMm) * ppm, 6);
+      expect(rect!.top).toBeCloseTo(line1Last.yMm * ppm, 6);
+    }
+    docEl.remove();
+  });
+
+  it("handles Enter mid-line against a following line — caret follows the split line start", () => {
+    const { docEl, manager, tfEl, block, ppm } = setup({ fontWeight: 700 }, ["첫째줄\n셋째줄"]);
+    const first = bodyGlyph(tfEl, "첫");
+    const { clientX, clientY } = clickPx(manager, ppm, first.xMm + first.widthMm * 0.25, first.yMm + first.lineMaxFontSizeMm / 2);
+    block.dispatchEvent(new MouseEvent("click", { clientX, clientY, bubbles: true }));
+    const textarea = findTextarea(tfEl);
+    expect(textarea).toBeTruthy();
+
+    textarea.value = "첫\n째줄\n셋째줄";
+    textarea.setSelectionRange(3, 3);
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+
+    expect(manager.focusedNote?.noteOffset).toBe(3);
+    const committed = (docEl.data.footnotes?.[0]?.content ?? []) as (string | { content: string })[];
+    expect(committed.map((c) => (typeof c === "string" ? c : c.content)).join("")).toBe("첫\n째줄\n셋째줄");
+    const glyphs = (buildFootnoteGlyphAreas(tfEl.engine) as import("@/engine/footnote-layout").FootnoteGlyphArea[])
+      .flatMap((a) => a.blocks)
+      .filter((blk) => blk.footnoteId === "fn-1")
+      .flatMap((blk) => blk.glyphs);
+    const splitFirst = glyphs.find((g) => g.char === "째")!;
+    const rect = manager.noteEditSession!.getCursorRect(3, "start");
+    expect(rect).not.toBeNull();
+    expect(rect!.top).toBeCloseTo(splitFirst.yMm * ppm, 6);
+    docEl.remove();
+  });
+
+  it("survives document relayout after an Enter-created empty line (커밋 본문 — 문서 재조판이 되돌리지 않는다)", () => {
+    const { docEl, manager, tfEl, ppm } = setup({ fontWeight: 700 }, ["첫째줄\n둘째줄\n셋째줄"]);
+    manager.focusNote("fn-1", 3, tfEl as unknown as LayoutTextFrameElement);
+    const textarea = findTextarea(tfEl);
+    textarea.value = "첫째줄\n\n둘째줄\n셋째줄";
+    textarea.setSelectionRange(4, 4);
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(manager.focusedNote?.noteOffset).toBe(4);
+
+    docEl.layout();
+    tfEl.flushRender?.();
+    const plain = (docEl.data.footnotes?.[0]?.content ?? []) as (string | { content: string })[];
+    expect(plain.map((c) => (typeof c === "string" ? c : c.content)).join("")).toBe("첫째줄\n\n둘째줄\n셋째줄");
+    const empties = enumerateFootnoteEmptyLines(tfEl.engine, "fn-1");
+    expect(empties).toHaveLength(1);
+    const rect = manager.noteEditSession!.getCursorRect(4, "start");
+    expect(rect).not.toBeNull();
+    expect(rect!.top).toBeCloseTo(empties[0]!.yMm * ppm, 6);
+    docEl.remove();
+  });
+
+  it("survives document relayout after typing at a line front (커밋 본문 — 문서 재조판이 되돌리지 않는다)", () => {
+    const { docEl, manager, tfEl, ppm } = setup({ fontWeight: 700 }, ["첫째줄\n둘째줄\n셋째줄"]);
+    manager.focusNote("fn-1", 4, tfEl as unknown as LayoutTextFrameElement);
+    const textarea = findTextarea(tfEl);
+    textarea.value = "첫째줄\n가둘째줄\n셋째줄";
+    textarea.setSelectionRange(5, 5);
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(manager.focusedNote?.noteOffset).toBe(5);
+
+    docEl.layout();
+    tfEl.flushRender?.();
+    const plain = (docEl.data.footnotes?.[0]?.content ?? []) as (string | { content: string })[];
+    expect(plain.map((c) => (typeof c === "string" ? c : c.content)).join("")).toBe("첫째줄\n가둘째줄\n셋째줄");
+    const glyphs = (buildFootnoteGlyphAreas(tfEl.engine) as import("@/engine/footnote-layout").FootnoteGlyphArea[])
+      .flatMap((a) => a.blocks)
+      .filter((blk) => blk.footnoteId === "fn-1")
+      .flatMap((blk) => blk.glyphs);
+    const inserted = glyphs.find((g) => g.char === "가")!;
+    const rect = manager.noteEditSession!.getCursorRect(5, "start");
+    expect(rect).not.toBeNull();
+    expect(rect!.top).toBeCloseTo(inserted.yMm * ppm, 6);
     docEl.remove();
   });
 

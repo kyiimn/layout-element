@@ -340,12 +340,37 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     this._measurePpm();
 
     const activeTableStories = this._engine ? this._engine.data.tableStories : this._tableStories;
+    // 장문 레지스트리(각주·미주·목차·색인·상호참조 등) — 엔진이 있으면 **엔진을
+    // 단일 소스로** 읽는다(`tableStories`와 동일 계약). 요소 스냅샷(`_longDocData`)
+    //은 엔진 미생성 폴백일 뿐이고, 노트 본문 커밋(`updateFootnoteContent` →
+    // `engine.updateFootnoteBody`)은 **엔진만** 갱신하므로 문서 재조판이 스냅샷을
+    // 그대로 퍼 올리면 커밋 본문이 revert된다 — 엔터 직후의 빈 라인·라인 앞
+    // 타이핑이 본문과 함께 유실되고 커서 슬롯도 소실된다(실측: docEl.layout 후
+    // content "첫째줄\n\n둘째줄" → "첫째줄\n둘째줄"). 커밋이 살아있는 문서
+    // 데이터는 엔진에서 와야 한다(AGENTS Engine-First).
+    const liveLongDoc: DocumentData = (this._engine !== undefined
+      ? this._engine.data
+      : this._longDocData) as DocumentData;
+    const longDocData = {
+      ...(liveLongDoc.textAnchors !== undefined && { textAnchors: liveLongDoc.textAnchors }),
+      ...(liveLongDoc.crossReferences !== undefined && { crossReferences: liveLongDoc.crossReferences }),
+      ...(liveLongDoc.crossReferenceFormats !== undefined && { crossReferenceFormats: liveLongDoc.crossReferenceFormats }),
+      ...(liveLongDoc.tocStyles !== undefined && { tocStyles: liveLongDoc.tocStyles }),
+      ...(liveLongDoc.tocInstances !== undefined && { tocInstances: liveLongDoc.tocInstances }),
+      ...(liveLongDoc.indexTopics !== undefined && { indexTopics: liveLongDoc.indexTopics }),
+      ...(liveLongDoc.indexMarkers !== undefined && { indexMarkers: liveLongDoc.indexMarkers }),
+      ...(liveLongDoc.indexOptions !== undefined && { indexOptions: liveLongDoc.indexOptions }),
+      ...(liveLongDoc.footnotes !== undefined && { footnotes: liveLongDoc.footnotes }),
+      ...(liveLongDoc.footnoteOptions !== undefined && { footnoteOptions: liveLongDoc.footnoteOptions }),
+      ...(liveLongDoc.endnotes !== undefined && { endnotes: liveLongDoc.endnotes }),
+      ...(liveLongDoc.endnoteOptions !== undefined && { endnoteOptions: liveLongDoc.endnoteOptions }),
+    };
     const docData = normalizeDocumentData({
       id: this.id || undefined,
       pages: this._collectPagesData(),
       stories: this._threads,
       ...(activeTableStories && activeTableStories.length > 0 && { tableStories: activeTableStories }),
-      ...this._longDocData,
+      ...longDocData,
       paragraphStyle: this._paragraphStyle,
       textStyle: this._textStyle,
       ...(this._styles !== undefined && this._styles.length > 0 && { styles: this._styles }),
@@ -2031,6 +2056,12 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   }
 
   _rawData() {
+    // 장문 레지스트리 — `_layoutStructure`와 동일 계약: 엔진이 있으면 엔진을
+    // 단일 소스로 읽고(커밋된 노트 본문이 살아있는 데이터는 엔진에만 있다),
+    // 엔진 미생성 시에만 요소 스냅샷 폴백을 쓴다.
+    const liveLongDoc: DocumentData = (this._engine !== undefined
+      ? this._engine.data
+      : this._longDocData) as DocumentData;
     return {
       id: this.id || undefined,
       width: this._width,
@@ -2058,7 +2089,18 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       ...(this._defaultMasterId !== undefined && { defaultMasterId: this._defaultMasterId }),
       stories: this._threads,
       ...(this._tableStories !== undefined && this._tableStories.length > 0 && { tableStories: this._tableStories }),
-      ...this._longDocData,
+      ...(liveLongDoc.textAnchors !== undefined && { textAnchors: liveLongDoc.textAnchors }),
+      ...(liveLongDoc.crossReferences !== undefined && { crossReferences: liveLongDoc.crossReferences }),
+      ...(liveLongDoc.crossReferenceFormats !== undefined && { crossReferenceFormats: liveLongDoc.crossReferenceFormats }),
+      ...(liveLongDoc.tocStyles !== undefined && { tocStyles: liveLongDoc.tocStyles }),
+      ...(liveLongDoc.tocInstances !== undefined && { tocInstances: liveLongDoc.tocInstances }),
+      ...(liveLongDoc.indexTopics !== undefined && { indexTopics: liveLongDoc.indexTopics }),
+      ...(liveLongDoc.indexMarkers !== undefined && { indexMarkers: liveLongDoc.indexMarkers }),
+      ...(liveLongDoc.indexOptions !== undefined && { indexOptions: liveLongDoc.indexOptions }),
+      ...(liveLongDoc.footnotes !== undefined && { footnotes: liveLongDoc.footnotes }),
+      ...(liveLongDoc.footnoteOptions !== undefined && { footnoteOptions: liveLongDoc.footnoteOptions }),
+      ...(liveLongDoc.endnotes !== undefined && { endnotes: liveLongDoc.endnotes }),
+      ...(liveLongDoc.endnoteOptions !== undefined && { endnoteOptions: liveLongDoc.endnoteOptions }),
       pages: this._collectPagesData(),
     }
   }

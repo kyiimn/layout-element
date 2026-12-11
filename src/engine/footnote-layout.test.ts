@@ -12,6 +12,7 @@ import {
   buildFootnoteGlyphAreas,
   enumerateFootnoteGlyphs,
   enumerateFootnoteEmptyLines,
+  enumerateFootnoteNoteLines,
   footnoteDisplayOffsetToNoteOffset,
   footnoteNoteOffsetToDisplayOffset,
   footnotePrefixLength,
@@ -28,6 +29,7 @@ const makeMeasured = (id: string, lineHeightsMm: number[]): MeasuredFootnote => 
   footnoteId: id,
   lines: lineHeightsMm.map((h) => ({ parts: [{ content: [id], left: 0, width: 40 }], lineHeight: h })),
   lineHeightsMm,
+  hangIndentMm: 0,
   totalHeightMm: lineHeightsMm.reduce((a, b) => a + b, 0),
 });
 
@@ -312,6 +314,7 @@ describe("footnote glyph sourceOffset & caret mapping", () => {
     content: string = "각주 설명 텍스트",
     frameId: string = "f1",
     frameWidthMm: number = 80,
+    footnoteOptionOverrides: Partial<typeof DEFAULT_FOOTNOTE_OPTIONS> = {},
   ): TextFrameEngine => {
     const fl = FontLoaderEngineImpl.create();
     const cr = ColorRegistryEngineImpl.create();
@@ -327,6 +330,9 @@ describe("footnote glyph sourceOffset & caret mapping", () => {
       footnotes: [
         { id: "fn-1", content: [content] },
       ],
+      ...(Object.keys(footnoteOptionOverrides).length > 0 && {
+        footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS, spanFootnotesAcrossColumns: false, ...footnoteOptionOverrides },
+      }),
       pages: [
         {
           id: "p1",
@@ -548,6 +554,86 @@ describe("footnote glyph sourceOffset & caret mapping", () => {
     // 클릭 — 빈 라인의 y 범위 안 클릭은 빈 라인의 \n 슬롯으로 매핑된다.
     const hit = getFootnoteBlockHitFromPoint(engine, empty.xMm + 1, empty.yMm + empty.heightMm / 2);
     expect(hit).toMatchObject({ footnoteId: "fn-1", displayOffset: empty.sourceOffset, isContinuation: false });
+  });
+
+  it("parks a newline-slot caret at its own line end regardless of bias (본문 개행 경계 예외)", () => {
+    // "첫째줄\n\n셋째줄" — 라인 1의 개행 슬롯(display 5) 커서. glyph 탐색이 슬롯을
+    // 모르면 이 커서가 개행을 건너 뛴 다음 glyph(셋@7 — 빈 라인 뒤) 좌측에 그려지고
+    // bias 'start'일 때 특히 라인 2 이상 아래로 빠진다(라인 끝 클릭 주차 → 엉뚱한
+    // 라인 렌더 결함). 본문 `getCursorPlacement` 개행 경계 예외와 동일하게 bias
+    // 무관 이전 라인 마지막 glyph 우측 주차여야 한다.
+    const engine = buildSingleFootnoteEngine("첫째줄\n\n셋째줄");
+    const glyphs = enumerateFootnoteGlyphs(engine, "fn-1");
+    const line1Last = glyphs.find((g) => g.char === "줄" && g.yMm < 52)!;
+    const newlineSlot = line1Last.sourceOffset + 1;
+    // 슬롯 뒤의 다음 glyph은 빈 라인을 건너뛴 셋째줄 첫 글자 — 결함의 재현 조건.
+    const nextVisible = glyphs.find((g) => g.sourceOffset > newlineSlot)!;
+    expect(nextVisible.sourceOffset).toBeGreaterThan(newlineSlot + 1);
+
+    const parked = {
+      xMm: line1Last.xMm + line1Last.widthMm,
+      yMm: line1Last.yMm,
+      heightMm: line1Last.lineMaxFontSizeMm,
+    };
+    expect(getFootnoteCaretRect(engine, "fn-1", newlineSlot, false)).toEqual(parked);
+    expect(getFootnoteCaretRect(engine, "fn-1", newlineSlot, true)).toEqual(parked);
+    expect(getFootnoteCaretRect(engine, "fn-1", newlineSlot, false)).not.toEqual({
+      xMm: nextVisible.xMm,
+      yMm: nextVisible.yMm,
+      heightMm: nextVisible.lineMaxFontSizeMm,
+    });
+  });
+
+  it("hangs wrapped and paragraph lines at the measured marker width (options.hangingIndent)", () => {
+    // 40mm 프레임 + 긴 본문 → 첫 문단 래핑; 개행으로 둘째 문단 — 래핑 라인과
+    // 문단 라인 모두 마커 너비(첫 본문 글자 좌측 x)에 정렬된다(InDesign 좌측
+    // 플러시 기본과의 차이는 본 옵션이 소유한다).
+    const engine = buildSingleFootnoteEngine("첫째줄이라길어서던져\n\n둘째줄이라길어서던져", "f1", 40, {
+      hangingIndent: true,
+    });
+    const glyphs = enumerateFootnoteGlyphs(engine, "fn-1");
+    const prefixLen = footnotePrefixLength("1", NORMAL_TAB_CHAR);
+    const markerWidthMm = glyphs.find((g) => g.sourceOffset === prefixLen)!.xMm; // 첫 본문 글자 = 마커 너비
+    expect(markerWidthMm).toBeGreaterThan(0);
+    // 모든 시각 라인: 마커 라인(첫 라인)은 넘버 뒤에서 시작, 이후 라인 전부 마커 폭.
+    const lines2 = enumerateFootnoteNoteLines(engine, "fn-1");
+    expect(lines2.length).toBeGreaterThanOrEqual(3);
+    for (let i = 1; i < lines2.length; i++) {
+      const ln = lines2[i]!;
+      const lineGlyphs = glyphs.filter((g) => g.sourceOffset >= ln.startDisplay && g.sourceOffset < ln.endDisplay);
+      if (lineGlyphs.length === 0) {
+        // 빈 라인 — 빈 라인 위치도 마커 폭으로 정렬된다.
+        const empty = enumerateFootnoteEmptyLines(engine, "fn-1").find((e) => e.sourceOffset === ln.startDisplay);
+        expect(empty?.xMm).toBeCloseTo(markerWidthMm, 5);
+        expect(getFootnoteCaretRect(engine, "fn-1", ln.startDisplay)!.xMm).toBeCloseTo(markerWidthMm, 5);
+        continue;
+      }
+      const first = lineGlyphs.reduce((a, b) => (a.sourceOffset <= b.sourceOffset ? a : b));
+      expect(first.xMm).toBeCloseTo(markerWidthMm, 5);
+    }
+  });
+
+  it("scales the hanging indent per-note with the marker digits (두 자리 번호 — InDesign 수동 레시피 한계 극복)", () => {
+    // startAt 10 — 두 자리 마커의 실측 너비만큼 hang이 넓어진다.
+    const one = buildSingleFootnoteEngine("첫째줄이라길어서던져\n\n둘째줄이라길어서던져", "f1", 40, { hangingIndent: true });
+    const ten = buildSingleFootnoteEngine("첫째줄이라길어서던져\n\n둘째줄이라길어서던져", "f2", 40, {
+      hangingIndent: true,
+      startAt: 10,
+    });
+    // startAt 10의 마커 "10"은 prefix 슬롯 3개 — 실측 폭이 넓어진다.
+    const sep = NORMAL_TAB_CHAR;
+    const wOne = enumerateFootnoteGlyphs(one, "fn-1").find((g) => g.sourceOffset === footnotePrefixLength("1", sep))!.xMm;
+    const wTen = enumerateFootnoteGlyphs(ten, "fn-1").find((g) => g.sourceOffset === footnotePrefixLength("10", sep))!.xMm;
+    expect(wTen).toBeGreaterThan(wOne);
+  });
+
+  it("keeps hanging indent off by default (좌측 플러시 — 기존 배치 무변경)", () => {
+    const engine = buildSingleFootnoteEngine("첫째줄이라길어서던져\n\n둘째줄이라길어서던져", "f1", 40);
+    const glyphs = enumerateFootnoteGlyphs(engine, "fn-1");
+    const lineGlyphs = glyphs.filter((g) => g.sourceOffset >= 2);
+    // OFF — 모든 라인 좌측(넘버 칼럼) 플러시: 라인2 계속 줄이 마커 아래로 돌아온다.
+    expect(glyphs.some((g) => g.yMm > glyphs[0]!.yMm + 0.1 && Math.abs(g.xMm) < 1e-6)).toBe(true);
+    void lineGlyphs;
   });
 });
 

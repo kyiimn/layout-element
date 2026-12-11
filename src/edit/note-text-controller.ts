@@ -4,9 +4,11 @@ import {
   getFootnoteBlockHitFromPoint,
   getFootnoteBandInclusion,
   getFootnoteCaretRect,
-  enumerateTableFootnoteGlyphs,
-  enumerateFootnoteEmptyLines,
+  enumerateFootnoteNoteLines,
   enumerateTableFootnoteEmptyLines,
+  enumerateFootnoteEmptyLines,
+  enumerateTableFootnoteGlyphs,
+  enumerateTableFootnoteNoteLines,
   getTableFootnoteBlockHitFromPoint,
   getTableFootnoteCaretRect,
   resolveNoteOffsetFromHit,
@@ -384,20 +386,49 @@ export class NoteTextController implements EditableTextSurface {
     return true;
   }
 
-  /** 수직 이동 목표 offset — 현재 라인의 상대 위치를 보존하며 위/아래 라인으로 이동. */
+  /** 수직 이동 목표 offset — 엔진 라인 밴드(빈 라인 포함)의 인접 인덱스 이동. 본문 carry 공식과 동일. */
   private _computeVerticalNoteOffset(offset: number, direction: -1 | 1): number | null {
-    const line = this.getLineAt(offset);
-    if (line === null) return null;
-    if (direction === -1) {
-      if (line.start === 0) return null;
-      const above = this.getLineAt(line.start - 1);
-      return above === null ? 0 : above.start + Math.min(offset - line.start, above.end - above.start);
+    // 이월 체인 커버리지의 라인을 본문 오프셋 공간으로 병합해 하나의 논리 라인
+    // 목록으로 잇는다(getLineAt glyph 탐색은 빈 라인을 건너뛰어 2줄 위/아래로
+    // 점프했다 — 개행 라인 사이 빈 라인·래핑 경계가 모두 결함이었다). 엔진
+    // `enumerateFootnoteNoteLines`가 라인 범위를 표시 공간 1:1로 분할하므로
+    // 인접 인덱스 이동이 곧 정확한 이동이다.
+    const coverages = this._manager.getNoteBlockCoverages(this._footnoteId);
+    if (coverages.length === 0) return null;
+    const prefix = coverages[0]?.prefix;
+    if (prefix === undefined) return null;
+    const prefixLen = footnotePrefixLength(prefix.noteNumberText, prefix.separator);
+    type VLine = { start: number; pastLast: number; end: number; empty: boolean };
+    const lines: VLine[] = [];
+    for (const cov of coverages) {
+      const covLines = cov.channel === "stream"
+        ? (cov.tableEngine === undefined ? [] : enumerateTableFootnoteNoteLines(cov.tableEngine, this._footnoteId))
+        : (cov.textEngine === undefined ? [] : enumerateFootnoteNoteLines(cov.textEngine, this._footnoteId));
+      for (const l of covLines) {
+        // 본문 오프셋 공간(≥0) — 첫 라인은 prefix glyph("1"+구분자)가 같은 라인에
+        // 병합되므로 startDisplay − prefix가 음수가 된다. 본문 carry 기준은 라인의
+        // 첫 본문 글자(offset 0)이므로 0으로 클램프한다(소유 범위 유지에는 무영향 —
+        // note 오프셋은 항상 ≥0).
+        lines.push({
+          start: Math.max(0, l.startDisplay - prefixLen + cov.chainBase),
+          pastLast: l.pastLastDisplay - prefixLen + cov.chainBase,
+          end: l.endDisplay - prefixLen + cov.chainBase,
+          empty: l.empty,
+        });
+      }
     }
-    if (line.end >= this.length) return null;
-    // 아래 라인은 `line.end`(개행 \n 슬롯)의 다음 글자에서 찾는다 — `getLineAt`의
-    // 경계 스냅이 `line.end`를 이전 라인으로 되돌리므로 +1로 슬롯을 건너뛴다.
-    const below = this.getLineAt(line.end + 1);
-    return below === null ? this.length : below.start + Math.min(offset - line.start, below.end - below.start);
+    if (lines.length === 0) return null;
+    // 소유 라인 — [start, end). 래핑 경계(offset == end == 다음 라인 start)는 다음 라인 소유(본문과 동일).
+    let curIdx = lines.findIndex((l) => offset >= l.start && offset < l.end);
+    if (curIdx === -1) {
+      // 본문 끝(마지막 개행 슬롯 뒤) — 마지막 라인 소유로 스냅(본문 텍스트 끝 계약).
+      curIdx = lines.length - 1;
+    }
+    const targetIdx = curIdx + direction;
+    if (targetIdx < 0 || targetIdx >= lines.length) return null;
+    const cur = lines[curIdx]!;
+    const target = lines[targetIdx]!;
+    return target.start + Math.min(offset - cur.start, target.pastLast - target.start);
   }
 
   /**

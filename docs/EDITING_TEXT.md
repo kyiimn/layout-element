@@ -3331,12 +3331,22 @@ DOM 이벤트를 받아 코어 순수 함수를 호출하고, 엔진 기하를 p
   (`collectFootnoteGlyphAreasCore`의 블록 경계 `\n` 슬롯 — `ENGINE.md` § 29). 개행
   노트의 캐럿·클릭·라인·선택 환산이 모두 이 단일 공간에서 note 논리 오프셋과
   정확히 일치한다.
-- **각주 수직 이동(ArrowUp/Down)의 개행 경계**: `getLineAt`은 offset이 glyph 없는
-  `\n` 슬롯(표시 공간 갭)에 걸리면 **이전 glyph(그 슬롯이 종료하는 라인)**로
-  스냅한다 — `find(>=)`가 다음 라인 첫 글자로 넘기면 위/아래 이동이 라인 경계에서
-  멈춘다. 아래 라인 조회는 `getLineAt(line.end + 1)`로 `\n` 슬롯을 건너뛴다(스냅이
-  `line.end`를 이전 라인으로 되돌리므로). 검증: `note-text-controller.test.ts`
-  (3줄 각주 위/아래 왕복 + 양끝 제자리).
+- **각주 수직 이동(ArrowUp/Down)의 라인 밴드 단일 소스**: `_computeVerticalNoteOffset`은
+  엔진 라인 밴드 목록(`enumerateFootnoteNoteLines`/`enumerateTableFootnoteNoteLines` —
+  `ENGINE.md` §29)의 **인접 인덱스 이동**이다. 목록은 glyph baseline 키 그룹과 빈 라인
+  0폭 밴드를 병합해 표시 공간(`prefix + plain` 1:1)을 연속 분할하므로 빈 라인·개행 경계를
+  건너뛰는 2줄 점프가 구조적으로 없다. 이월 체인 커버리지의 라인도 하나의 논리 목록으로
+  잇고(첫 라인의 prefix glyph 병합은 본문 공간 0 클램프), carry 공식은 본문과 동일하다
+  (`target.start + min(offset − lineStart, targetPastLast − targetStart)`).
+  `getLineAt`의 glyph 갭 스냅은 이동용이 아니라 Home/End(`_noteVisualLineBounds`)용으로만
+  유지된다. 검증: `note-text-controller.test.ts`(3줄 위/아래 왕복·빈 라인 경유·엔터 커서).
+- **각주 개행 슬롯 커서 주차(본문 개행 경계 예외)**: 커서의 표시 오프셋이 렌더 라인이
+  소유한 개행 `\n` 슬롯이면(라인 끝 클릭 주차·`\n` 직전 상태 — `ENGINE.md` §29
+  `newlineSlots`) 캐럿은 **bias와 무관하게 그 라인 마지막 glyph 우측**에 그려진다.
+  bias 'start'가 개행 뒤 다음 보이는 glyph(빈 라인을 건너면 두 줄 아래)로 빠지는
+  본문과의 시각 불일치를 금지한다. 빈 라인의 슬롯은 `emptyLines` 단일 소유(캐럿 = 빈
+  라인 시작, §29 빈 라인 기하). 검증: `footnote-layout.test.ts`(개행 슬롯 bias 무관
+  주차 — 무효화 시 FAIL) + `note-text-controller.test.ts`(라인 끝 주차 캐럿 렌더).
 - **각주 포커스 전이(재포커스 지연)**: `NoteTextController._handleBlur`의 재포커스는
   **다음 매크로태스크(`setTimeout(0)`)**로 미룬다 — 같은 이벤트 루프에서 다른 텍스트
   프레임 클릭(`focusTextFrame` → `blurNote` → 세션 `destroy`)이 먼저 소멸 권한을 쓰면

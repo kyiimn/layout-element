@@ -13,6 +13,7 @@ import type {
   NamedStyleDefinition,
   NoteItemData,
   NoteRuleOptions,
+  ParagraphBlockStyle,
   ParagraphStyle,
   TextInlineStyle,
   TextInlineData,
@@ -57,6 +58,8 @@ export type LaidOutFootnoteBlock = {
   yMm: number;
   heightMm: number;
   lines: TextLineData[];
+  /** hanging indent 폭(mm) — 0이면 미적용. 빈 라인(개행만 있는 라인) 위치 산출이 소비한다. */
+  hangIndentMm: number;
 };
 
 export type FootnoteAreaResult = {
@@ -82,6 +85,12 @@ export type MeasuredFootnote = {
   lines: TextLineData[];
   lineHeightsMm: number[];
   totalHeightMm: number;
+  /**
+   * 각주 본문 hanging indent 폭(mm) — `options.hangingIndent`가 마커 너비로
+   * 주입되면 마커 너비(첫 본문 글자 좌측 x), 아니면 0. 밴드 블록에 실려
+   * `collectFootnoteGlyphAreasCore`가 빈 라인(개행만 있는 라인) 위치에 소비한다.
+   */
+  hangIndentMm: number;
 };
 
 export type FootnoteSolveInput = {
@@ -104,6 +113,22 @@ const buildNoteDisplayContent = (
     return [prefix, note.content];
   }
   return [prefix, ...note.content];
+};
+
+/** 표시 콘텐츠의 문단 블록 수 — `\n` 경계마다 +1(각주 hanging indent의 블록별 주입용). */
+const countNoteBlocks = (content: string | (string | TextInlineData)[]): number => {
+  let newlines = 0;
+  const countIn = (text: string): void => {
+    for (const ch of text) {
+      if (ch === "\n") newlines++;
+    }
+  };
+  if (typeof content === "string") {
+    countIn(content);
+  } else {
+    for (const item of content) countIn(typeof item === "string" ? item : item.content);
+  }
+  return newlines + 1;
 };
 
 /**
@@ -164,34 +189,71 @@ export const measureFootnoteWithEngine = (params: {
       dummyPage,
     );
   }
-  const subEngine = TextFrameEngine.create({
-    id: `fn-${params.note.id}`,
-    content,
-    column: 1,
-    gap: 0,
-    paragraphStyle: params.inheritParagraphStyle,
-    textStyle: params.inheritTextStyle,
-    ...(params.note.paragraphs !== undefined && { paragraphs: params.note.paragraphs }),
-    ...(params.options.footnoteParagraphStyleName !== undefined && {
-      styleName: params.options.footnoteParagraphStyleName,
-    }),
-    ...(params.styles !== undefined && { styles: params.styles }),
-    inheritStyle: {
-      parentWidth: params.widthMm,
-      parentHeight: height,
-    },
-    overlayEngines: params.overlayEngines ?? [],
-    parentAbsRect: {
-      absLeft,
-      absTop,
-      absWidth: params.widthMm,
-      absHeight: height,
-    },
-    parentFrame,
-    resources: params.resources,
-  });
+  const buildEngine = (paragraphs?: ParagraphBlockStyle[]): TextFrameEngine => {
+    const engine = TextFrameEngine.create({
+      id: `fn-${params.note.id}`,
+      content,
+      column: 1,
+      gap: 0,
+      paragraphStyle: params.inheritParagraphStyle,
+      textStyle: params.inheritTextStyle,
+      ...(paragraphs !== undefined ? { paragraphs } : (params.note.paragraphs !== undefined && { paragraphs: params.note.paragraphs })),
+      ...(params.options.footnoteParagraphStyleName !== undefined && {
+        styleName: params.options.footnoteParagraphStyleName,
+      }),
+      ...(params.styles !== undefined && { styles: params.styles }),
+      inheritStyle: {
+        parentWidth: params.widthMm,
+        parentHeight: height,
+      },
+      overlayEngines: params.overlayEngines ?? [],
+      parentAbsRect: {
+        absLeft,
+        absTop,
+        absWidth: params.widthMm,
+        absHeight: height,
+      },
+      parentFrame,
+      resources: params.resources,
+    });
+    return engine;
+  };
+  let subEngine = buildEngine();
   subEngine.layoutStructure();
   subEngine.layoutText();
+
+  // hanging indent 2-pass — 1차 레이아웃으로 마커 너비(첫 본문 글자 좌측 x)를
+  // 엔진 기하에서 실측한 뒤(두 자리 번호·구분자 자동 대응 — InDesign의 수동 indent
+  // 레시피 한계를 넘는다), 2차 엔진에 블록별 문단 속성으로 주입한다. 주입 규칙:
+  // 각 블록 leftIndent = 유효값 + 마커 폭, 첫 블록 firstLineIndent = 유효값 − 마커
+  // 폭(마커 라인은 원점 유지), 이후 블록 firstLineIndent = leftIndent(엔터 문단의
+  // 모든 라인도 마커 폭에 정렬). 조판만 바뀌고 표시 공간(prefix + plain 1:1)은
+  // 불변 — 히트·캐럿·인쇄가 같은 엔진 산출을 소비한다(pdf-gen 동일 출력).
+  let hangIndentMm = 0;
+  if (params.options.hangingIndent === true) {
+    const prefixSlots = footnotePrefixLength(params.noteNumberText, params.options.separator);
+    const firstBodyRect = subEngine.getCharRect(prefixSlots);
+    hangIndentMm = firstBodyRect !== null ? Math.max(0, firstBodyRect.left - absLeft) : 0;
+    if (hangIndentMm > 0 && firstBodyRect !== null) {
+      const blockCount = countNoteBlocks(content);
+      const hangParagraphs: ParagraphBlockStyle[] = Array.from({ length: blockCount }, (_, blockIndex) => {
+        const eff = subEngine.getBlockEffectiveParagraphStyle(blockIndex);
+        const leftIndent = (eff.leftIndent ?? 0) + hangIndentMm;
+        // 블록 0: 마커 라인이 원점(0)에 남도록 first에서 마커 폭을 차감한다.
+        // 이후 블록: 모든 라인(첫 줄 포함)이 마커 폭에 정렬 — 라인 x = left + first이므로 first는 0.
+        const firstLineIndent = blockIndex === 0 ? (eff.firstLineIndent ?? 0) - hangIndentMm : 0;
+        return {
+          paragraphStyle: {
+            leftIndent,
+            firstLineIndent,
+          },
+        };
+      });
+      subEngine = buildEngine(hangParagraphs);
+      subEngine.layoutStructure();
+      subEngine.layoutText();
+    }
+  }
 
   const allLines = subEngine.columnContents[0] ?? [];
   const startIdx = Math.max(0, params.fromLineIdx ?? 0);
@@ -214,6 +276,7 @@ export const measureFootnoteWithEngine = (params: {
     lines,
     lineHeightsMm,
     totalHeightMm,
+    hangIndentMm,
   };
 };
 
@@ -317,6 +380,7 @@ export const solveColumnWithFootnotes = (input: FootnoteSolveInput): FootnoteAre
           yMm: cursorY,
           heightMm: item.measured.totalHeightMm,
           lines: item.measured.lines,
+          hangIndentMm: item.measured.hangIndentMm,
         });
         cursorY += item.measured.totalHeightMm + gapBetweenMm;
       }
@@ -375,6 +439,7 @@ export const solveColumnWithFootnotes = (input: FootnoteSolveInput): FootnoteAre
               yMm: cursorY,
               heightMm: prev.measured.totalHeightMm,
               lines: prev.measured.lines,
+              hangIndentMm: prev.measured.hangIndentMm,
             });
             cursorY += prev.measured.totalHeightMm + gapBetweenMm;
           }
@@ -384,6 +449,7 @@ export const solveColumnWithFootnotes = (input: FootnoteSolveInput): FootnoteAre
             yMm: cursorY,
             heightMm: usedH,
             lines: lastItem.measured.lines.slice(0, fitCount),
+            hangIndentMm: lastItem.measured.hangIndentMm,
           });
           const baseOffset = lastItem.isContinuation && carryOverNote ? carryOverNote.fromLineIdx : 0;
           return {
@@ -514,6 +580,7 @@ export const solveStreamWithFootnotes = (input: {
           yMm: topY,
           heightMm: measured.totalHeightMm,
           lines: measured.lines,
+          hangIndentMm: measured.hangIndentMm,
         });
         placedTotalMm += measured.totalHeightMm + gapBetweenMm;
         placedCount++;
@@ -530,6 +597,7 @@ export const solveStreamWithFootnotes = (input: {
           yMm: placedTotalMm,
           heightMm: partialH,
           lines: usedLines,
+          hangIndentMm: measured.hangIndentMm,
         });
         carryOuts.push({
           footnoteId: item.footnoteId,
@@ -798,6 +866,7 @@ export const solveSpanningFootnotes = (params: {
               yMm: cursorY,
               heightMm: prev.measured.totalHeightMm,
               lines: prev.measured.lines,
+              hangIndentMm: prev.measured.hangIndentMm,
             });
             cursorY += prev.measured.totalHeightMm + gapBetweenMm;
           }
@@ -807,6 +876,7 @@ export const solveSpanningFootnotes = (params: {
             yMm: cursorY,
             heightMm: usedH,
             lines: lastItem.measured.lines.slice(0, fitCount),
+            hangIndentMm: lastItem.measured.hangIndentMm,
           });
           const baseOffset = lastItem.isContinuation && carryOverNote ? carryOverNote.fromLineIdx : 0;
           return {
@@ -850,6 +920,7 @@ export const solveSpanningFootnotes = (params: {
           yMm: cursorY,
           heightMm: item.measured.totalHeightMm,
           lines: item.measured.lines,
+          hangIndentMm: item.measured.hangIndentMm,
         };
         cursorY += item.measured.totalHeightMm + gapBetweenMm;
         return blk;
@@ -934,6 +1005,12 @@ export type FootnoteGlyphBlock = {
   decos: FootnoteGlyphRect[];
   /** 빈 라인(개행만 있는 라인 — glyph 없음)의 표시 오프셋·위치. 커서·클릭·내비게이션이 소비. */
   emptyLines: FootnoteEmptyLine[];
+  /**
+   * 렌더 라인(빈 라인 제외)이 소유한 개행 슬롯의 체인 로컬 표시 오프셋 — 라인 순서.
+   * 커서 주차가 소비한다: 표시 오프셋이 이 슬롯이면 본문 `getCursorPlacement`의
+   * 개행 경계 예외와 동일하게 bias 무관 이전 라인 끝에 주차한다.
+   */
+  newlineSlots: number[];
 };
 
 /** 빈 라인(개행 \n만 있는 라인)의 표시 오프셋·기하. glyph가 없으므로 별도로 기록한다. */
@@ -1017,6 +1094,7 @@ const collectFootnoteGlyphAreasCore = (
       const glyphs: FootnoteGlyph[] = [];
       const decos: FootnoteGlyphRect[] = [];
       const emptyLines: FootnoteEmptyLine[] = [];
+      const newlineSlots: number[] = [];
       // 블록 로컬 누적 — 절대 정렬은 이 블록의 첫 문자 절대 오프셋(sourceOffsetBase)으로 한다
       let displayAcc = 0;
       // 라인 누적 top(블록 로컬) — 이전 라인들의 lineHeight 합. glyph·장식 rect의
@@ -1078,7 +1156,8 @@ const collectFootnoteGlyphAreasCore = (
             // 체인 로컬 표시 오프셋 — `enumerateFootnoteGlyphsFromAreas`가 glyph에
             // 더하는 `sourceOffsetBase`와 동일하게 블록 base를 합산한다.
             sourceOffset: (blockBase.get(blk.footnoteId) ?? 0) + displayAcc,
-            xMm: colLeftMm,
+            // hanging indent 시 빈 라인(개행 전용 라인)도 본문 라인과 같은 마커 폭에 정렬한다.
+            xMm: colLeftMm + blk.hangIndentMm,
             yMm: blk.yMm + lineTopMm,
             heightMm: fnLine.lineHeight ?? defaultFnFs,
           });
@@ -1091,6 +1170,11 @@ const collectFootnoteGlyphAreasCore = (
         // 노트 논리 오프셋에서 \n 수만큼 앞당겨진다(endOfText 라인은 소스 \n가
         // 이미 앞 라인의 경계 슬롯으로 계수되므로 슬롯을 더하지 않는다).
         if (fnLine.endOfBlock === true && fnLine.endOfText !== true) {
+          // 렌더 라인(빈 라인 제외)의 개행 슬롯 — 커서 주차 소비(caret \n 예외).
+          // 빈 라인의 슬롯은 emptyLines.sourceOffset이 단일 소유한다(주차 = 빈 라인 시작).
+          if (glyphs.length > glyphsBefore) {
+            newlineSlots.push((blockBase.get(blk.footnoteId) ?? 0) + displayAcc);
+          }
           displayAcc += 1;
         }
       }
@@ -1106,6 +1190,7 @@ const collectFootnoteGlyphAreasCore = (
         glyphs,
         decos,
         emptyLines,
+        newlineSlots,
       });
       blockBase.set(blk.footnoteId, (blockBase.get(blk.footnoteId) ?? 0) + displayAcc);
     }
@@ -1509,6 +1594,29 @@ export const getFootnoteCaretRectFromAreas = (
     if (last === undefined) return undefined;
     return { xMm: last.xMm + last.widthMm, yMm: last.yMm, heightMm: last.lineMaxFontSizeMm };
   }
+  // 개행 슬롯 주차 — 본문 `getCursorPlacement`의 개행 경계 예외와 동일 계약.
+  // 표시 오프셋이 이 라인의 개행(\n) 슬롯이면 bias와 무관하게 이전 라인 마지막
+  // glyph 우측에 주차한다. glyph 탐색이 슬롯을 모르므로(렌더 문자만 glyph화)
+  // 이 규칙이 없으면 라인 끝 주차 커서가 개행 뒤 "다음 보이는 glyph" 좌측으로
+  // 빠지고, 그 next가 빈 라인을 건너면 두 줄 아래 — 클릭 라인 끝 주차 커서가
+  // 엉뚱한 라인에 그려지는 결함(실측: display 5가 셋째줄 좌측)이 된다.
+  if (nextIdx > 0) {
+    let isNewlineSlot = false;
+    for (const area of areas) {
+      for (const blk of area.blocks) {
+        if (blk.footnoteId !== footnoteId) continue;
+        if (blk.newlineSlots.includes(displayOffset)) {
+          isNewlineSlot = true;
+          break;
+        }
+      }
+      if (isNewlineSlot) break;
+    }
+    if (isNewlineSlot) {
+      const prev = glyphs[nextIdx - 1]!;
+      return { xMm: prev.xMm + prev.widthMm, yMm: prev.yMm, heightMm: prev.lineMaxFontSizeMm };
+    }
+  }
   // 라인 경계 판정 — 이전 glyph과 다음 glyph의 라인 소속 비교. baseline 키
   // (y + fontSize + baselineShift = 블록 y + 라인 top + 라인 최대 폰트)는 같은
   // 라인 내 모든 glyph이 정확히 공유하는 값이므로 부동소수 오차 허용(1e-6 mm)으로
@@ -1542,3 +1650,118 @@ export const getTableFootnoteCaretRect = (
   preferLineEnd = false,
 ): FootnoteCaretRect | undefined =>
   getFootnoteCaretRectFromAreas(buildTableFootnoteGlyphAreas(engine), footnoteId, displayOffset, preferLineEnd);
+
+/**
+ * 각주 시각 라인 밴드(빈 라인 포함) — 수직 이동의 단일 소스.
+ *
+ * glyph은 렌더 문자만 담으므로 라인화는 baseline 키(캐럿 경계 판정과 동일
+ * `y + fontSize + baselineShift`, 1e-6 mm)로 그룹핑하고, 빈 라인은 기록된
+ * 자기 개행 슬롯을 하나의 0폭 밴드로 병합한다. 라인 범위는 표시 공간
+ * `prefix + plain` 1:1을 연속으로 분할한다 — 개행 슬롯을 소유한 라인은
+ * `[firstSrc, pastLast+1)`, 래핑(소프트 래핑, 개행 없음) 라인은
+ * `[firstSrc, 다음 라인 첫 슬롯)`이다. 수직 이동이 이 목록의 인접 인덱스로
+ * 이동하면 빈 라인을 건너뛰는 2줄 점프가 구조적으로 불가능하다.
+ */
+export type FootnoteNoteLine = {
+  /** 라인의 첫 표시 슬롯(체인 로컬) — 첫 glyph 또는 빈 라인의 개행 슬롯. */
+  startDisplay: number;
+  /** 마지막 배치 glyph + 1. 빈 라인은 startDisplay와 같다 — 클릭 공백 주차·carry 상한. */
+  pastLastDisplay: number;
+  /** 배타적 경계 — 개행 슬롯 소유 시 pastLast+1, 아니면 다음 라인 첫 슬롯. */
+  endDisplay: number;
+  /** 밴드 상단(mm, 블록 로컬 좌표계 — glyph `yMm`와 동일). */
+  yTopMm: number;
+  /** 밴드 하단(mm) — 다음 라인 상단 또는 블록 하단. */
+  yBottomMm: number;
+  maxFs: number;
+  /** 빈 라인(개행만 있는 라인) 여부. */
+  empty: boolean;
+};
+
+const enumFootnoteNoteLinesFromAreas = (
+  areas: readonly FootnoteGlyphArea[],
+  footnoteId: string,
+): FootnoteNoteLine[] => {
+  type Entity = {
+    start: number;
+    pastLast: number;
+    end: number;
+    yTop: number;
+    yBottom: number;
+    maxFs: number;
+    empty: boolean;
+  };
+  const entities: Entity[] = [];
+  const lineKey = (g: FootnoteGlyph): number => g.yMm + g.fontSizeMm + (g.baselineShiftMm ?? 0);
+  for (const area of areas) {
+    for (const blk of area.blocks) {
+      if (blk.footnoteId !== footnoteId) continue;
+      const base = blk.sourceOffsetBase;
+      let group: FootnoteGlyph[] = [];
+      const groupTopMm = (): number => {
+        const first = group[0]!;
+        return lineKey(first) - first.lineMaxFontSizeMm;
+      };
+      const flush = (): void => {
+        if (group.length === 0) return;
+        const pastLast = base + group[group.length - 1]!.sourceOffset + 1;
+        const ownsNewline = blk.newlineSlots.includes(pastLast);
+        entities.push({
+          start: base + group[0]!.sourceOffset,
+          pastLast,
+          end: ownsNewline ? pastLast + 1 : pastLast,
+          yTop: groupTopMm(),
+          yBottom: 0,
+          maxFs: group[0]!.lineMaxFontSizeMm,
+          empty: false,
+        });
+        group = [];
+      };
+      for (const g of blk.glyphs) {
+        if (group.length > 0 && Math.abs(lineKey(g) - lineKey(group[group.length - 1]!)) > 1e-6) {
+          flush();
+        }
+        group.push(g);
+      }
+      flush();
+      for (const empty of blk.emptyLines) {
+        entities.push({
+          start: empty.sourceOffset,
+          pastLast: empty.sourceOffset,
+          end: empty.sourceOffset + 1,
+          yTop: empty.yMm,
+          yBottom: empty.yMm + empty.heightMm,
+          maxFs: empty.heightMm,
+          empty: true,
+        });
+      }
+    }
+  }
+  entities.sort((a, b) => a.start - b.start);
+  // 밴드 하단 — 다음 entity 상단(스택 타일링), 마지막은 자기 상단+maxFs.
+  for (let i = 0; i < entities.length; i++) {
+    const e = entities[i]!;
+    const next = entities[i + 1];
+    if (!e.empty && next !== undefined) e.yBottom = next.yTop;
+    else if (!e.empty) e.yBottom = e.yTop + e.maxFs;
+  }
+  return entities.map((e) => ({
+    startDisplay: e.start,
+    pastLastDisplay: e.pastLast,
+    endDisplay: e.end,
+    yTopMm: e.yTop,
+    yBottomMm: e.yBottom,
+    maxFs: e.maxFs,
+    empty: e.empty,
+  }));
+};
+
+export const enumerateFootnoteNoteLines = (
+  engine: TextFrameEngine,
+  footnoteId: string,
+): FootnoteNoteLine[] => enumFootnoteNoteLinesFromAreas(buildFootnoteGlyphAreas(engine), footnoteId);
+
+export const enumerateTableFootnoteNoteLines = (
+  engine: { tableFootnoteArea?: TableFootnoteAreaData },
+  footnoteId: string,
+): FootnoteNoteLine[] => enumFootnoteNoteLinesFromAreas(buildTableFootnoteGlyphAreas(engine), footnoteId);

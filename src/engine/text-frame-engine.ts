@@ -1756,6 +1756,20 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     return resolved;
   }
 
+  /**
+   * 문단 인덱스의 유효 문단 속성(상속·명명 스타일·블록 주입 병합 단일 소스)을
+   * 반환한다. 각주 hanging indent(`measureFootnoteWithEngine` 2-pass)가 마커
+   * 폭을 블록별 유효 들여쓰기에 합산할 때 소비한다 — 명명 문단 스타일의
+   * 들여쓰기와 조합되어야 마커 폭 자동 맞춤이 이중 적용되지 않는다.
+   *
+   * @param blockIndex - 문단 블록 인덱스(`\n` 경계 순서)
+   * @returns 유효 `ParagraphStyle`
+   * @throws 없음
+   */
+  public getBlockEffectiveParagraphStyle(blockIndex: number): ParagraphStyle {
+    return this._getBlockParagraphStyle(blockIndex);
+  }
+
   private _getBlockBaseFontSize(blockIdx?: number): number {
     if (!this._paragraphs || blockIdx === undefined) return this.effectiveTextStyle.fontSize!;
     return resolveBlockTextStylePatch(this._paragraphs[blockIdx], this._namedStyles)?.fontSize

@@ -43,6 +43,13 @@ export type FootnoteOptions = {
   referencePosition: NoteReferencePosition;
   referenceCharacterStyleName?: string;
   footnoteParagraphStyleName?: string;
+  /**
+   * 각주 본문 hanging indent — 엔진이 마커(참조 번호+구분자) 너비만큼 들여쓰기를
+   * 자동 주입한다. 래핑 라인과 엔터로 개행된 문단의 모든 라인(마커가 놓인 각주
+   * 첫 라인은 제외)이 마커 너비에 정렬된다. 기본 false(InDesign 기본 = 마커 폭
+   * 자동 들여쓰기 없음 — 좌측 플러시, hanging look은 문단 스타일 레시피).
+   */
+  hangingIndent?: boolean;
   /** 번호와 본문 사이 구분 문자열. 기본 `NORMAL_TAB_CHAR`(일반 탭). `\t`(우측밀기 탭) 금지. */
   separator: string;
   /** InDesign CC 2017+ 새 문서 기본(true): 다단 프레임의 각주를 전 컬럼 공유 대역으로 배치한다. */
