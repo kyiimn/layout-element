@@ -3,11 +3,9 @@ import { EditManager } from "@/edit/edit-manager";
 import { ColorRegistry, FontLoader } from "@/resource";
 import {
   buildFootnoteGlyphAreas,
-  getFootnoteBlockHitFromPoint,
-  resolveNoteOffsetFromHit,
   type FootnoteBandRoute,
 } from "@/engine/footnote-layout";
-import { clientToFrameLocalMm, resolveNoteBandFromEvent } from "@/utils/note-band-routing";
+import { resolveNoteBandFromEvent, resolveNoteHitFromClientPoint } from "@/utils/note-band-routing";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 import { InheritStyle, TextFrameData, TextFrameColumnRule, TextFrameWrapMode, ParagraphStyle, RenderCompleteEventDetail, TextInlineData, TextStyle } from "@/types";
 import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, resolveCssColorName } from "@/utils";
@@ -756,7 +754,7 @@ export class LayoutTextFrameElement extends HTMLElement {
    * (rect, scale, ppm)를 거쳐 프레임 로컬 mm로 축소되고, 엔진 glyph 사각 단일
    * 소스(`getFootnoteBlockHitFromPoint`)로 해석된다. 매핑 실패는 undefined.
    */
-  private _resolveNoteHit(
+  private _resolveNotePointerHit(
     footnoteId: string,
     ev: MouseEvent,
     manager: EditManager | null,
@@ -765,17 +763,18 @@ export class LayoutTextFrameElement extends HTMLElement {
     if (engine === undefined || manager === null) return undefined;
     const prefix = engine.getFootnotePrefix(footnoteId);
     if (prefix === undefined) return undefined;
-    const rect = this.getBoundingClientRect();
-    const ppm = resolveTextFramePpm(this);
-    const scale = manager.scale || 1;
-    const { mmX, mmY } = clientToFrameLocalMm(rect, ppm, scale, ev.clientX, ev.clientY);
-    const hit = getFootnoteBlockHitFromPoint(engine, mmX, mmY);
-    return resolveNoteOffsetFromHit(
-      hit,
+    return resolveNoteHitFromClientPoint({
+      rect: this.getBoundingClientRect(),
+      ppm: resolveTextFramePpm(this),
+      scale: manager.scale || 1,
+      clientX: ev.clientX,
+      clientY: ev.clientY,
       footnoteId,
       prefix,
-      manager.getFootnoteChainDisplayBase(footnoteId, this),
-    );
+      chainDisplayBase: manager.getFootnoteChainDisplayBase(footnoteId, this),
+      channel: "text",
+      textEngine: engine,
+    });
   }
 
   /**
@@ -845,7 +844,7 @@ export class LayoutTextFrameElement extends HTMLElement {
     this._bandPressRouted = true;
     const manager = this._editManagerRef ?? this.editManager;
     if (manager === null) return;
-    const hit = this._resolveNoteHit(route.footnoteId, ev, manager);
+    const hit = this._resolveNotePointerHit(route.footnoteId, ev, manager);
     if (!manager.textEditMode) {
       // 비-편집 모드 폴백(G4) — 레이어의 mousedown preventDefault가 click 생성을
       // 억제하므로(§5.0 실측 선례) 폴백 발행은 mousedown에서 수행한다.
@@ -866,7 +865,7 @@ export class LayoutTextFrameElement extends HTMLElement {
     ev.stopPropagation();
     const manager = this._editManagerRef ?? this.editManager;
     if (manager === null) return;
-    const hit = this._resolveNoteHit(route.footnoteId, ev, manager);
+    const hit = this._resolveNotePointerHit(route.footnoteId, ev, manager);
     if (manager.textEditMode) {
       // jsdom 합성 시퀀스는 click만 제공한다 — 진입은 click에서도 성립한다.
       if (hit === undefined) return;

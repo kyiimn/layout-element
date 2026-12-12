@@ -495,7 +495,7 @@ describe("in-context note editing — EditManager state machine (WU-C)", () => {
 
     // 커서 상태(선택 없음) — 커서 기반 적용은 pending으로 보류된다(이후 입력에 적용)
     manager.moveNoteCaret(4, null);
-    expect(manager.applyNoteInlineStyle({ fontWeight: 700 })).toBe(true);
+    expect(manager.applyTextStyle({ fontWeight: 700 })).toBe(true);
     expect(manager.pendingNextStyle?.fontWeight).toBe(700);
     // pending 타이핑 — 삽입 런이 pending 스타일로 커밋되고 pending은 유지된다
     expect(manager.setNoteBodyText("가중볼드굵다", 5)).toBe(true);

@@ -8,12 +8,7 @@ import { EditManager } from "../edit-manager";
 import { inlineToPlain } from "../run-map";
 import type { EditableTextSurface } from "./editable-text-surface";
 import type { DocumentData } from "@/types";
-import {
-  copySelection,
-  cutSelection,
-  deleteSelection,
-  pastePlainText,
-} from "./clipboard";
+import { copySelection, cutSelection, pastePlainText } from "./clipboard";
 import { CURSOR_WIDTH_PX } from "@/constants/defaults";
 
 /**
@@ -56,18 +51,20 @@ type ParityGroup =
 type ParityRow = {
   name: string;
   group: ParityGroup;
-  run: (t: ParitySurface) => void;
+  /** 행 전용 픽스처 텍스트(생략 시 기본 "apple banana cherry"). */
+  text?: string;
+  run: (t: ParitySurface) => void | Promise<void>;
 };
 
 /** §9.2 그룹별 최소 행 수 — 두 표면 모두에서 채워진다. */
 const GROUP_MIN_ROWS: readonly { group: ParityGroup; min: number }[] = [
-  { group: "cursor", min: 4 },
-  { group: "selection", min: 2 },
+  { group: "cursor", min: 8 },
+  { group: "selection", min: 6 },
   { group: "ime", min: 2 },
   { group: "clipboard", min: 4 },
-  { group: "style", min: 1 },
+  { group: "style", min: 3 },
   { group: "display", min: 1 },
-  { group: "lifetime", min: 1 },
+  { group: "lifetime", min: 2 },
   { group: "paragraph-style", min: 2 },
 ];
 
@@ -307,6 +304,47 @@ const dispatchKey = (t: ParitySurface, key: string, init: KeyboardEventInit = {}
 const currentTextarea = (t: ParitySurface): HTMLTextAreaElement =>
   findTextarea(t.frameEl, t.kind) ?? fail("textarea lost");
 
+const currentOffset = (t: ParitySurface): number => {
+  if (t.kind === "note") return t.manager.focusedNote?.noteOffset ?? -1;
+  return t.manager.cursorOffset ?? -1;
+};
+
+const currentSelection = (t: ParitySurface): { start: number; end: number } | null => {
+  if (t.kind === "note") return t.manager.focusedNote?.selection ?? null;
+  const selection = t.manager.selection?.normalized();
+  return selection === undefined
+    ? null
+    : { start: selection.start.textOffset, end: selection.end.textOffset };
+};
+
+/** 표면 API가 돌려주는 캐럿 rect 중심으로 실제 mousedown/mousemove/mouseup 드래그를 만든다. */
+const dragSelect = async (t: ParitySurface, from: number, to: number): Promise<void> => {
+  const fromRect = t.surface.getCursorRect(from, "start");
+  const toRect = t.surface.getCursorRect(to, "start");
+  if (fromRect === null || toRect === null) fail("drag rect missing");
+  const fromPoint = { x: fromRect.left + fromRect.width / 2, y: fromRect.top + fromRect.height / 2 };
+  const toPoint = { x: toRect.left + toRect.width / 2, y: toRect.top + toRect.height / 2 };
+  if (t.kind === "note") {
+    t.manager.moveNoteCaret(from, null, "start");
+    t.manager.noteEditSession?.beginNoteDrag(false, null);
+    document.dispatchEvent(new MouseEvent("mousemove", { clientX: toPoint.x, clientY: toPoint.y, bubbles: true }));
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    return;
+  }
+  const interactionLayer = t.frameEl.shadowRoot?.querySelector("[data-interaction-layer]");
+  const target = interactionLayer ?? t.frameEl;
+  target.dispatchEvent(new MouseEvent("mousedown", {
+    button: 0,
+    clientX: fromPoint.x,
+    clientY: fromPoint.y,
+    bubbles: true,
+    cancelable: true,
+  }));
+  document.dispatchEvent(new MouseEvent("mousemove", { clientX: toPoint.x, clientY: toPoint.y, bubbles: true }));
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+};
+
 // ── 행 정의 ────────────────────────────────────────────────────────────────
 
 const PARITY_ROWS: readonly ParityRow[] = [
@@ -353,6 +391,53 @@ const PARITY_ROWS: readonly ParityRow[] = [
     },
   },
 
+  {
+    name: "ArrowLeft/Right가 오프셋을 1씩 이동한다",
+    group: "cursor",
+    text: "abcdef",
+    run: (t) => {
+      dispatchKey(t, "ArrowRight");
+      expect(currentOffset(t)).toBe(1);
+      dispatchKey(t, "ArrowLeft");
+      expect(currentOffset(t)).toBe(0);
+    },
+  },
+  {
+    name: "Home/End가 시각 라인 경계로 이동한다",
+    group: "cursor",
+    text: "abcdef",
+    run: (t) => {
+      dispatchKey(t, "ArrowRight");
+      dispatchKey(t, "ArrowRight");
+      dispatchKey(t, "End");
+      expect(currentOffset(t)).toBe(6);
+      dispatchKey(t, "Home");
+      expect(currentOffset(t)).toBe(0);
+    },
+  },
+  {
+    name: "Ctrl+화살표가 단어 경계로 이동한다",
+    group: "cursor",
+    text: "alpha beta gamma",
+    run: (t) => {
+      dispatchKey(t, "ArrowRight", { ctrlKey: true });
+      expect(currentOffset(t)).toBeGreaterThan(0);
+      expect(currentOffset(t)).toBeLessThan(7);
+    },
+  },
+  {
+    name: "ArrowDown/Up이 세로로 이동하고 같은 열로 복귀한다",
+    group: "cursor",
+    text: "aaaa\nbbbb\ncccc",
+    run: (t) => {
+      dispatchKey(t, "ArrowDown");
+      const down = currentOffset(t);
+      expect(down).toBeGreaterThan(0);
+      dispatchKey(t, "ArrowUp");
+      expect(currentOffset(t)).toBe(0);
+    },
+  },
+
   // ── 선택 ──
   {
     name: "getSelectionRects가 선택 범위의 사각을 계산한다",
@@ -384,6 +469,66 @@ const PARITY_ROWS: readonly ParityRow[] = [
     },
   },
 
+  {
+    name: "Shift+ArrowRight가 선택을 한 글자 확장한다",
+    group: "selection",
+    text: "abcdef",
+    run: (t) => {
+      dispatchKey(t, "ArrowRight", { shiftKey: true });
+      expect(currentSelection(t)).toEqual({ start: 0, end: 1 });
+    },
+  },
+  {
+    name: "Shift+End가 라인 끝까지 선택한다",
+    group: "selection",
+    text: "abcdef",
+    run: (t) => {
+      dispatchKey(t, "End", { shiftKey: true });
+      expect(currentSelection(t)).toEqual({ start: 0, end: 6 });
+    },
+  },
+  {
+    name: "드래그가 시작·끝 오프셋 범위를 선택한다",
+    group: "selection",
+    text: "abcdef",
+    run: async (t) => {
+      await dragSelect(t, 1, 4);
+      expect(currentSelection(t)).toEqual({ start: 1, end: 4 });
+    },
+  },
+  {
+    name: "더블클릭 단어 범위가 선택 사각을 만든다",
+    group: "selection",
+    text: "alpha beta",
+    run: (t) => {
+      const range = t.surface.wordRangeAt(2);
+      expect(range).toEqual({ start: 0, end: 5 });
+      const rects = t.surface.getSelectionRects(range!.start, range!.end);
+      expect(rects.length).toBeGreaterThan(0);
+    },
+  },
+  {
+    name: "트리플클릭 문단 범위가 문단 경계를 덮는다",
+    group: "selection",
+    text: "aa\nbb\ncc",
+    run: (t) => {
+      const range = t.surface.paragraphRangeAt(4);
+      expect(range).not.toBeNull();
+      expect(range!.start).toBeLessThanOrEqual(4);
+      expect(range!.end).toBeGreaterThanOrEqual(4);
+    },
+  },
+  {
+    name: "Shift+Down이 개행 경계를 넘어 선택을 확장한다",
+    group: "selection",
+    text: "aa\nbb\ncc",
+    run: (t) => {
+      dispatchKey(t, "ArrowDown", { shiftKey: true });
+      const sel = currentSelection(t);
+      expect(sel).not.toBeNull();
+      expect(sel!.end).toBeGreaterThan(sel!.start);
+    },
+  },
   // ── IME ──
   {
     name: "조합이 끝나면 같은 최종 본문으로 확정한다",
@@ -453,10 +598,10 @@ const PARITY_ROWS: readonly ParityRow[] = [
     },
   },
   {
-    name: "deleteSelection이 같은 범위를 동일하게 삭제한다",
+    name: "같은 범위 삭제가 같은 결과를 만든다",
     group: "clipboard",
     run: (t) => {
-      deleteSelection(t.surface, 6, 13);
+      t.surface.replaceRange(6, 13, "");
       expect(t.surface.getPlainText(0, t.surface.length)).toBe("apple cherry");
     },
   },
@@ -522,6 +667,29 @@ const PARITY_ROWS: readonly ParityRow[] = [
     },
   },
 
+  {
+    name: "Ctrl+B가 선택 런의 굵기를 토글한다",
+    group: "style",
+    text: "abcd",
+    run: (t) => {
+      dispatchKey(t, "a", { ctrlKey: true });
+      dispatchKey(t, "b", { ctrlKey: true });
+      const weight = t.surface.getCommonStyle(0, 4).textStyle.fontWeight;
+      expect(weight).toBeGreaterThanOrEqual(700);
+    },
+  },
+  {
+    name: "Ctrl+Shift+Period가 선택 런의 글자 크기를 키운다",
+    group: "style",
+    text: "abcd",
+    run: (t) => {
+      dispatchKey(t, "a", { ctrlKey: true });
+      const before = t.surface.getCommonStyle(0, 4).textStyle.fontSize ?? 0;
+      dispatchKey(t, "Period", { ctrlKey: true, shiftKey: true, code: "Period" });
+      const after = t.surface.getCommonStyle(0, 4).textStyle.fontSize ?? 0;
+      expect(after).toBeGreaterThan(before);
+    },
+  },
   // ── 표시 ──
   {
     name: "커서 폭·선택 사각 계산이 같은 상수·계약을 쓴다",
@@ -550,6 +718,20 @@ const PARITY_ROWS: readonly ParityRow[] = [
     },
   },
 
+  {
+    name: "blur가 데이터를 잃지 않고 표면을 정리한다",
+    group: "lifetime",
+    text: "abcdef",
+    run: (t) => {
+      typeTextAt(t, 0, "x");
+      const before = t.textarea;
+      if (t.kind === "note") t.manager.blurNote();
+      else t.manager.blurTextFrame();
+      expect(t.committedPlainText()).toContain("x");
+      if (t.kind === "note") expect(t.manager.noteEditSession).toBeNull();
+      else expect(currentTextarea(t)).toBe(before);
+    },
+  },
   // ── 문단 스타일 (B-4a) ──
   {
     name: "명명 문단 스타일 적용·조회·해제가 두 표면에서 동일하다",
@@ -573,10 +755,8 @@ const PARITY_ROWS: readonly ParityRow[] = [
 
 const SURFACE_KINDS: readonly ParityKind[] = ["body", "note"];
 
-const makeSurface = (kind: ParityKind): ParitySurface =>
-  kind === "body"
-    ? makeBodySurface({ text: "apple banana cherry" })
-    : makeNoteSurface({ text: "apple banana cherry" });
+const makeSurface = (kind: ParityKind, text = "apple banana cherry"): ParitySurface =>
+  kind === "body" ? makeBodySurface({ text }) : makeNoteSurface({ text });
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -594,11 +774,11 @@ describe("surface-parity (두 표면 — 같은 시나리오, §9.2)", () => {
   });
 
   for (const row of PARITY_ROWS) {
-    it(`${row.group} — ${row.name}`, () => {
+    it(`${row.group} — ${row.name}`, async () => {
       for (const kind of SURFACE_KINDS) {
-        const t = makeSurface(kind);
+        const t = makeSurface(kind, row.text);
         try {
-          row.run(t);
+          await row.run(t);
         } catch (err) {
           const wrapped = new Error(`[${kind}] ${row.name}`);
           (wrapped as { cause?: unknown }).cause = err;

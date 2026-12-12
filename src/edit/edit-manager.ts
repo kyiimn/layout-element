@@ -8,7 +8,8 @@ import type { EditManagerHost } from "./edit-manager-host";
 import type { TextEditController, CurrentStyle } from "./text-edit-controller";
 import type { TextInlineStyle, TextStyle, ParagraphStyle, NamedStyleDefinition } from "@/types/style";
 import { clearInlineStyleOverridesInRange, inlineToPlain, plainToInline, normalizeRunMap, resolvePatchAgainstInherit, stripRunFields, applyStyleToRange, applyCharacterStyleNameToRange, adjustStyleInRange, removeStyleFieldInRange, getStyleAtOffset, getBlockRangeForOffsets, getBlockIndexAtPlainOffset, type NumericInlineMetricField, type RunEntry, type RunMap } from "./run-map";
-import { adjustMetricValue, applyParagraphBlockOverlay, findOwningHost, PendingStyleState } from "./core";
+import { adjustMetricValue, applyParagraphBlockOverlay, findOwningHost, type PendingStyleTarget } from "./core";
+import { NotePendingStyle } from "./note";
 import { footnotePrefixLength, enumerateFootnoteBlocks, enumerateTableFootnoteBlocks, type FootnoteBlockInfo } from "@/engine/footnote-layout";
 import { InsertController } from "./insert-controller";
 import { LayoutEditController } from "./layout-edit-controller";
@@ -428,8 +429,16 @@ export class EditManager {
   private _focusedController: TextEditController | null = null;
   private _focusedNote: FocusedNoteState | null = null;
   private _noteEditSession: NoteTextController | null = null;
-  /** note 편집 세션의 pending style — 이후 입력 노트 런의 삽입 스타일. 커서 이동·포커스 종료 시 해제 */
-  private _notePendingState = new PendingStyleState();
+  /** 각주 표면 pending 스타일 — 본문 컨트롤러와 같은 `PendingStyleTarget` 계약. */
+  private readonly _notePending = new NotePendingStyle({
+    getBaseStyle: () => {
+      const focused = this._focusedNote;
+      return focused === null
+        ? {}
+        : { ...this._noteInsertionStyle(focused.footnoteId, focused.noteOffset) };
+    },
+    notifyStyleChange: () => this._notifyNoteStyleChange(),
+  });
   private _lastFocusedFrame: LayoutFrameElement | null = null;
   private _listeners: Map<EditManagerEventType, Set<EditManagerEventListener>> = new Map();
   private _dispatching = false;
@@ -1422,7 +1431,7 @@ export class EditManager {
     // note(각주/미주 본문) 편집 상태 분기 — 단일 진입점 확장.
     // 문단 patch는 각주 문단 블록에 적용(B-4a), 런(인라인) patch는 선택/커서 상태로 라우팅.
     if (this._focusedNote !== null) {
-      const textApplied = Object.keys(textPatch).length > 0 ? this.applyNoteInlineStyle(textPatch) : false;
+      const textApplied = Object.keys(textPatch).length > 0 ? this._applyNoteInlineStyle(textPatch) : false;
       const paragraphApplied = Object.keys(paragraphPatch).length > 0 ? this.applyNoteParagraphStyle(paragraphPatch) : false;
       return textApplied || paragraphApplied;
     }
@@ -1752,14 +1761,22 @@ export class EditManager {
    * @returns 설정 성공 여부 (포커스된 표면이 없으면 false)
    */
   setPendingNextStyle(style: Partial<TextInlineStyle> | undefined): boolean {
-    if (this._focusedNote !== null) {
-      this._notePendingState.set(style);
-      this._notifyNoteStyleChange();
-      return true;
-    }
-    if (!this._focusedController) return false;
-    this._focusedController._setPendingNextStyle(style);
+    const target = this._activePendingTarget();
+    if (target === null) return false;
+    target.setPendingNextStyle(style);
+    if (this._focusedNote !== null) this._notifyNoteStyleChange();
     return true;
+  }
+
+  /**
+   * 포커스 표면의 pending 스타일 대상 — 매니저가 표면 분기를 한 곳으로 모은다.
+   *
+   * @returns 각주/본문 표면의 `PendingStyleTarget`, 포커스가 없으면 null
+   * @throws 없음
+   */
+  private _activePendingTarget(): PendingStyleTarget | null {
+    if (this._focusedNote !== null) return this._notePending;
+    return this._focusedController;
   }
 
   /**
@@ -1768,8 +1785,7 @@ export class EditManager {
    * @returns 포커스된 표면(노트 세션 또는 컨트롤러)의 대기 스타일. 없으면 `undefined`
    */
   get pendingNextStyle(): Partial<TextInlineStyle> | undefined {
-    if (this._focusedNote !== null) return this._notePendingState.value;
-    return this._focusedController?.pendingNextStyle;
+    return this._activePendingTarget()?.pendingNextStyle;
   }
 
   /**
@@ -1786,8 +1802,7 @@ export class EditManager {
    * @returns pending 병합의 기저가 될 유효 스타일
    */
   get pendingBaseStyle(): Partial<TextInlineStyle> {
-    if (this._focusedNote !== null) return this._noteInsertionStyle(this._focusedNote.footnoteId, this._focusedNote.noteOffset);
-    return this._focusedController?.pendingBaseStyle ?? {};
+    return this._activePendingTarget()?.pendingBaseStyle ?? {};
   }
 
   /**
@@ -7436,7 +7451,7 @@ export class EditManager {
     const next: FocusedNoteState = { footnoteId, noteOffset: Math.max(0, noteOffset), bias: 'start', selection: null };
     const prev = this._focusedNote;
     this._focusedNote = next;
-    this._notePendingState.set(undefined);
+    this._notePending.setPendingNextStyle(undefined);
     if (prev?.footnoteId !== next.footnoteId || prev?.noteOffset !== next.noteOffset) {
       this._dispatchNoteFocus(footnoteId);
     }
@@ -7479,7 +7494,7 @@ export class EditManager {
   blurNote(): void {
     if (this._focusedNote === null) return;
     this._focusedNote = null;
-    this._notePendingState.set(undefined);
+    this._notePending.setPendingNextStyle(undefined);
     this._destroyNoteEditSession();
     this._dispatchNoteFocus(null);
   }
@@ -7840,7 +7855,7 @@ export class EditManager {
       selection: null,
     };
     const spliceOptions = {
-      ...(this._notePendingState.value !== undefined ? { insertStyle: this._notePendingState.value } : {}),
+      ...(this._notePending.pendingNextStyle !== undefined ? { insertStyle: this._notePending.pendingNextStyle } : {}),
       ...(options?.nextStyleName !== undefined ? { nextStyleName: options.nextStyleName } : {}),
     };
     const spliced = spliceNoteContent(
@@ -7863,13 +7878,13 @@ export class EditManager {
    * 의미론이다(pending 기계정비 — P3-G2 보류 분의 해소). 빈 patch는 무동작.
    * 커밋은 `updateFootnoteContent` 경로만 사용한다.
    */
-  applyNoteInlineStyle(textPatch: Partial<TextInlineStyle>): boolean {
+  private _applyNoteInlineStyle(textPatch: Partial<TextInlineStyle>): boolean {
     const focused = this._focusedNote;
     if (focused === null) return false;
     if (Object.keys(textPatch).length === 0) return false;
     const selection = focused.selection;
     if (selection === null) {
-      this._notePendingState.set({ ...this._noteInsertionStyle(focused.footnoteId, focused.noteOffset), ...textPatch });
+      this._notePending.setPendingNextStyle({ ...this._notePending.pendingBaseStyle, ...textPatch });
       this._notifyNoteStyleChange();
       return true;
     }
@@ -8086,9 +8101,7 @@ export class EditManager {
    */
   _releaseNotePending(): void {
     if (this._focusedNote === null) return;
-    if (this._notePendingState.value === undefined) return;
-    this._notePendingState.set(undefined);
-    this._notifyNoteStyleChange();
+    this._notePending.releasePending();
   }
 
   /**
@@ -8096,12 +8109,8 @@ export class EditManager {
    * (pending ?? 삽입점 유효 스타일 기저, 필드별 하한 클램프, 1e-9 정밀도).
    */
   private _adjustNotePendingMetric(field: NumericInlineMetricField, delta: number): void {
-    const focused = this._focusedNote;
-    if (focused === null) return;
-    const base = this._notePendingState.value ?? this._noteInsertionStyle(focused.footnoteId, focused.noteOffset);
-    const next = adjustMetricValue(field, base[field] ?? 0, delta);
-    this._notePendingState.set({ ...base, [field]: next });
-    this._notifyNoteStyleChange();
+    if (this._focusedNote === null) return;
+    this._notePending.adjustPendingMetric(field, delta);
   }
 
   /**
@@ -8110,17 +8119,8 @@ export class EditManager {
    * 제거(빈 pending은 해제), 아니면 주입. 발화는 노트 `styleChange`(pendingStyle 페이로드).
    */
   private _toggleNotePendingStyle<K extends keyof TextInlineStyle>(field: K, value: NonNullable<TextInlineStyle[K]>): void {
-    const focused = this._focusedNote;
-    if (focused === null) return;
-    const base = this._notePendingState.value ?? this._noteInsertionStyle(focused.footnoteId, focused.noteOffset);
-    if (base[field] === value) {
-      const next: Partial<TextInlineStyle> = { ...base };
-      delete (next as Record<string, unknown>)[field];
-      this._notePendingState.set(Object.keys(next).length > 0 ? next : undefined);
-    } else {
-      this._notePendingState.set({ ...base, [field]: value });
-    }
-    this._notifyNoteStyleChange();
+    if (this._focusedNote === null) return;
+    this._notePending.togglePendingMetric(field, value);
   }
 
   /**
@@ -8330,6 +8330,9 @@ export class EditManager {
       };
       if (nextOpts.prefix === "") delete nextOpts.prefix;
       if (nextOpts.suffix === "") delete nextOpts.suffix;
+      // 기본값(false)은 저장하지 않는다 — hangingIndent는 `=== true`만 유효하므로
+      // 명시적 false를 직렬화하면 문서 JSON에 무의미한 기본 필드가 남는다.
+      if (nextOpts.hangingIndent !== true) delete nextOpts.hangingIndent;
       return this._renumberAllNoteTokens({ ...doc, footnoteOptions: nextOpts });
     });
   }
@@ -9615,7 +9618,7 @@ export class EditManager {
         // note 표면 — 커밋 DOM 컨트롤러가 없으므로 노트 삽입 스타일/pending으로 채운다
         const noteStyle = this._noteCurrentStyle();
         if (noteStyle !== null) event.style = noteStyle;
-        if (this._notePendingState.value !== undefined) event.pendingStyle = this._notePendingState.value;
+        if (this._notePending.pendingNextStyle !== undefined) event.pendingStyle = this._notePending.pendingNextStyle;
       }
     }
 

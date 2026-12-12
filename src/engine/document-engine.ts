@@ -74,6 +74,41 @@ export type NoteScanFrameEntry = {
 };
 
 /**
+ * 노트 본문 기록(`updateFootnoteBody`)이 소유 채널만 재배치하도록 `_resolveFootnotes`가
+ * 산출하는 참조 소유권 인덱스.
+ *
+ * 키 입력 1회마다 문서 전체(`stories`·페이지 트리·`tableStories`)를 다시 걷지 않기
+ * 위한 것이다. 노트 참조 토큰의 토폴로지를 바꾸는 경로(노트 추가·삭제·변환·스토리
+ * 변경)는 모두 `_resolveFootnotes`를 거치므로 그 결과가 단일 소스이며, 본문 기록은
+ * 토폴로지를 바꾸지 않는다.
+ */
+type FootnoteOwners = {
+  /** 토큰을 포함한 스토리의 thread key. */
+  threadKeys: Set<string>;
+  /** 토큰을 포함한 독립(비스토리) 텍스트 프레임 id. */
+  frameIds: Set<string>;
+  /** 토큰을 포함한 셀을 가진 표 스토리 key. */
+  tableStoryKeys: Set<string>;
+};
+
+/**
+ * 인라인 콘텐츠에서 노트 참조 id를 수집한다.
+ *
+ * @param content - 문자열 또는 인라인 run 배열
+ * @param out - 수집 대상 집합(중복은 Set이 흡수)
+ * @returns 없음 — `out`을 제자리에서 채운다
+ * @throws 없음
+ */
+const collectNoteTokenIds = (content: unknown, out: Set<string>): void => {
+  if (!Array.isArray(content)) return;
+  for (const item of content) {
+    if (typeof item === "string") continue;
+    if (item.footnoteId !== undefined && item.footnoteId !== "") out.add(item.footnoteId);
+    if (item.endnoteId !== undefined && item.endnoteId !== "") out.add(item.endnoteId);
+  }
+};
+
+/**
  * 인쇄용 걸침 프레임 스니펫 (§12).
  *
  * `items`는 소유 면 로컬(mm) 좌표의 일반 `printPostData`이고, 각 면은
@@ -121,6 +156,19 @@ export class DocumentEngine {
    * 폴백 산출한다.
    */
   private _noteNumbersCache: DocumentNoteNumbers | null = null;
+  /**
+   * 마지막 `_resolveFootnotes`가 산출한 노트 참조 소유권 인덱스. `updateFootnoteBody`가
+   * 문서 전체 스캔 없이 소유 채널만 재배치하는 근거다(§9.6 문서 규모 독립성).
+   */
+  private _footnoteOwners: Map<string, FootnoteOwners> | null = null;
+  /** 마지막 resolve의 노트 레지스트리 — 문맥이 공유하는 라이브 맵(본문 기록 시 제자리 갱신). */
+  private _footnoteById: Map<string, NoteItemData> | null = null;
+  /** 노트 본문 기록 세대 — 공유 라이브 맵 변이를 컨텍스트 비교에서 드러낸다. */
+  private _footnoteBodyRevision = 0;
+  /** thread key → 소유 스토리. 본문 기록 재무장이 전체 `stories` 순회 없이 대상을 찾는다. */
+  private _storyByThreadKey: Map<string, StoryData> | null = null;
+  /** 텍스트 프레임 id → 엔진. 본문 기록 재배치가 `findEngineById` 전 트리 탐색을 지불하지 않는다. */
+  private _textFrameEngineById: Map<string, TextFrameEngine> | null = null;
   private _masterTableByStoryKey: Map<string, import("@/types").TableData> = new Map();
 
   /**
@@ -406,6 +454,10 @@ export class DocumentEngine {
       }
       this._footnoteContextEngines = armedEngines;
       this._noteNumbersCache = null;
+      this._footnoteOwners = null;
+      this._footnoteById = null;
+      this._storyByThreadKey = null;
+      this._textFrameEngineById = null;
       return;
     }
 
@@ -427,12 +479,24 @@ export class DocumentEngine {
       endnoteNumbers: numbers.endnotes,
       options,
       endnoteOptions,
+      bodyRevision: this._footnoteBodyRevision,
       ...(carryFrom !== undefined && { carryFrom }),
     });
 
     const storyByFrameId = new Map<string, StoryData>();
     const threadKeyByStoryId = new Map<string, string>();
     const affectedThreadKeys = new Set<string>();
+    const footnoteOwners = new Map<string, FootnoteOwners>();
+    const storyByThreadKey = new Map<string, StoryData>();
+    const textFrameEngineById = new Map<string, TextFrameEngine>();
+    const ownerOf = (noteId: string): FootnoteOwners => {
+      let owners = footnoteOwners.get(noteId);
+      if (owners === undefined) {
+        owners = { threadKeys: new Set(), frameIds: new Set(), tableStoryKeys: new Set() };
+        footnoteOwners.set(noteId, owners);
+      }
+      return owners;
+    };
     for (const s of this._data.stories ?? []) {
       if (s.role === "toc" || s.role === "index" || s.role === "endnote") continue;
       const key = StoryEngine.threadKeyOf(s);
@@ -440,6 +504,10 @@ export class DocumentEngine {
       if (hasNoteTokens(s.content)) {
         affectedThreadKeys.add(key);
         threadKeyByStoryId.set(key, key);
+        storyByThreadKey.set(key, s);
+        const ids = new Set<string>();
+        collectNoteTokenIds(s.content, ids);
+        for (const id of ids) ownerOf(id).threadKeys.add(key);
       }
     }
 
@@ -472,6 +540,11 @@ export class DocumentEngine {
           if (ch.id !== undefined && storyByFrameId.has(ch.id)) continue;
           if (hasNoteTokens(ch.content)) {
             (tableStoryMode ? tableCellEngineIds : standaloneEngineIds).push(ch.id ?? "");
+            if (ch.id !== undefined && ch.id !== "") {
+              const ids = new Set<string>();
+              collectNoteTokenIds(ch.content, ids);
+              for (const id of ids) ownerOf(id).frameIds.add(ch.id);
+            }
           }
           continue;
         }
@@ -489,6 +562,7 @@ export class DocumentEngine {
       visitFrameData(page.children ?? [], false);
     }
     for (const ts of this._data.tableStories ?? []) {
+      const tableStoryKey = ts.id ?? ts.frameIds[0] ?? "";
       for (const fid of ts.frameIds) {
         const found = this.findEngineById(fid);
         const fe = found instanceof FrameEngine ? found : undefined;
@@ -501,6 +575,11 @@ export class DocumentEngine {
             const cellText = cellFrame.contentElement;
             if (cellText instanceof TextFrameEngine && hasNoteTokens(cellText.rawTextContent)) {
               tableCellEngineIds.push(cellText.id ?? "");
+              const ids = new Set<string>();
+              collectNoteTokenIds(cellText.rawTextContent, ids);
+              for (const id of ids) {
+                if (tableStoryKey !== "") ownerOf(id).tableStoryKeys.add(tableStoryKey);
+              }
             }
           }
         }
@@ -515,6 +594,7 @@ export class DocumentEngine {
     // 컨텍스트로 arm하므로 건너뛴다(중복 arm 금지).
     const scanStandaloneEngines = (): void => {
       this._visitTextFrameEngines((eng) => {
+        if (eng.id !== undefined && eng.id !== "") textFrameEngineById.set(eng.id, eng);
         if (
           eng.id !== undefined &&
           eng.id !== "" &&
@@ -524,6 +604,9 @@ export class DocumentEngine {
           hasNoteTokens(eng.rawTextContent)
         ) {
           standaloneEngineIds.push(eng.id);
+          const ids = new Set<string>();
+          collectNoteTokenIds(eng.rawTextContent, ids);
+          for (const id of ids) ownerOf(id).frameIds.add(eng.id);
         }
       });
     };
@@ -550,6 +633,10 @@ export class DocumentEngine {
       }
     }
     this._footnoteContextEngines = armedEngines;
+    this._footnoteOwners = footnoteOwners;
+    this._footnoteById = footnotesById;
+    this._storyByThreadKey = storyByThreadKey;
+    this._textFrameEngineById = textFrameEngineById;
     const storyEnginesTouched = affectedThreadKeys.size > 0;
 
     if (storyEnginesTouched) {
@@ -647,74 +734,85 @@ export class DocumentEngine {
   ): boolean {
     const fns = this._data.footnotes;
     if (!fns || fns.length === 0) return false;
-    const target = fns.find((f) => f.id === footnoteId);
+    const target = this._footnoteById?.get(footnoteId) ?? fns.find((f) => f.id === footnoteId);
     if (!target) return false;
     const paragraphsChanged = paragraphs !== undefined && target.paragraphs !== paragraphs;
+    const nextTarget: NoteItemData = {
+      ...target,
+      content,
+      ...(paragraphsChanged && { paragraphs }),
+    };
 
     // 1. 기록 — 불변 교체 (`extractData`가 `_data`를 그대로 내보내므로 즉시 최신).
     this._data = {
       ...this._data,
-      footnotes: fns.map((f) =>
-        f.id === footnoteId
-          ? { ...f, content, ...(paragraphsChanged && { paragraphs }) }
-          : f,
-      ),
+      footnotes: fns.map((f) => (f.id === footnoteId ? nextTarget : f)),
     };
+    // 문맥이 공유하는 라이브 레지스트리도 같은 값으로 맞춘다 — 무장 엔진이 다음
+    // 레이아웃에서 새 본문을 읽는다(새 맵 할당으로 인한 O(노트 수) 복사를 피한다).
+    this._footnoteById?.set(footnoteId, nextTarget);
 
     if (this._pageEngines.length === 0) return true;
 
-    // 2. 소유 체인 산정 — 참조 토큰(`footnoteId`)이 속한 채널만 찾는다.
-    const hasBodyToken = (contentCandidate: unknown): boolean =>
-      Array.isArray(contentCandidate) &&
-      contentCandidate.some(
-        (item) => typeof item !== "string" && item.footnoteId === footnoteId,
-      );
-
-    const storyByFrameId = new Map<string, StoryData>();
-    const affectedThreadKeys = new Set<string>();
-    for (const s of this._data.stories ?? []) {
-      if (s.role === "toc" || s.role === "index" || s.role === "endnote") continue;
-      for (const fid of s.textFrameIds ?? []) storyByFrameId.set(fid, s);
-      if (hasBodyToken(s.content)) affectedThreadKeys.add(StoryEngine.threadKeyOf(s));
-    }
-
-    // 스토리 소속이 아닌 토큰 엔진 — 독립 프레임 밴드·표 셀 밴드. 체인 엔진은
-    // 위 스토리 경로가 carryFrom 패리티로 무장하므로 건너뛴다.
-    const bodyEngines: TextFrameEngine[] = [];
-    this._visitTextFrameEngines((eng) => {
-      if (eng.id === undefined || eng.id === "") return;
-      if (storyByFrameId.has(eng.id)) return;
-      if (hasBodyToken(eng.rawTextContent)) bodyEngines.push(eng);
-    });
-
-    // 표 스트림 채널 — 조각 셀에 이 노트의 토큰이 있는 표 스토리가 있으면
-    // 스트림 드라이버를 재실행한다(조각 맵 전면 초기화 계약상 전체 패스).
-    let tableChannelNeeded = false;
-    for (const ts of this._data.tableStories ?? []) {
-      if (tableChannelNeeded) break;
-      for (const fid of ts.frameIds) {
-        const found = this.findEngineById(fid);
-        const fe = found instanceof FrameEngine ? found : undefined;
-        const tableEngine = fe?.childEngines.find(
-          (e): e is TableEngine => e instanceof TableEngine,
+    // 2. 소유 채널 산정 — 인덱스가 있으면 소유자만 조회하고, 없으면(첫 resolve 전)
+    //    기존 전수 스캔으로 폴백한다.
+    const owners = this._footnoteOwners?.get(footnoteId);
+    const engineById = this._textFrameEngineById;
+    const storyByThreadKey = this._storyByThreadKey;
+    let affectedThreadKeys: Set<string>;
+    let bodyEngines: TextFrameEngine[];
+    let tableChannelNeeded: boolean;
+    if (owners !== undefined && engineById !== null && storyByThreadKey !== null) {
+      affectedThreadKeys = owners.threadKeys;
+      bodyEngines = [...owners.frameIds]
+        .map((fid) => engineById.get(fid))
+        .filter((e): e is TextFrameEngine => e !== undefined);
+      tableChannelNeeded = owners.tableStoryKeys.size > 0;
+    } else {
+      const hasBodyToken = (contentCandidate: unknown): boolean =>
+        Array.isArray(contentCandidate) &&
+        contentCandidate.some(
+          (item) => typeof item !== "string" && item.footnoteId === footnoteId,
         );
-        if (tableEngine === undefined) continue;
-        for (const row of tableEngine.rowEngines) {
-          if (tableChannelNeeded) break;
-          for (const cell of row.cellEngines) {
-            const cellFrame = cell.frameEngine;
-            if (cellFrame == null) continue;
-            const cellText = cellFrame.contentElement;
-            if (
-              cellText instanceof TextFrameEngine &&
-              hasBodyToken(cellText.rawTextContent)
-            ) {
-              tableChannelNeeded = true;
-              break;
+      const storyByFrameId = new Map<string, StoryData>();
+      affectedThreadKeys = new Set<string>();
+      for (const s of this._data.stories ?? []) {
+        if (s.role === "toc" || s.role === "index" || s.role === "endnote") continue;
+        for (const fid of s.textFrameIds ?? []) storyByFrameId.set(fid, s);
+        if (hasBodyToken(s.content)) affectedThreadKeys.add(StoryEngine.threadKeyOf(s));
+      }
+      bodyEngines = [];
+      this._visitTextFrameEngines((eng) => {
+        if (eng.id === undefined || eng.id === "") return;
+        if (storyByFrameId.has(eng.id)) return;
+        if (hasBodyToken(eng.rawTextContent)) bodyEngines.push(eng);
+      });
+      tableChannelNeeded = false;
+      for (const ts of this._data.tableStories ?? []) {
+        if (tableChannelNeeded) break;
+        for (const fid of ts.frameIds) {
+          const found = this.findEngineById(fid);
+          const fe = found instanceof FrameEngine ? found : undefined;
+          const tableEngine = fe?.childEngines.find(
+            (e): e is TableEngine => e instanceof TableEngine,
+          );
+          if (tableEngine === undefined) continue;
+          for (const row of tableEngine.rowEngines) {
+            if (tableChannelNeeded) break;
+            for (const cell of row.cellEngines) {
+              const cellFrame = cell.frameEngine;
+              if (cellFrame == null) continue;
+              const cellText = cellFrame.contentElement;
+              if (
+                cellText instanceof TextFrameEngine &&
+                hasBodyToken(cellText.rawTextContent)
+              ) {
+                tableChannelNeeded = true;
+                break;
+              }
             }
           }
         }
-        if (tableChannelNeeded) break;
       }
     }
     if (
@@ -729,26 +827,34 @@ export class DocumentEngine {
     // 3. 재무장 — 소유 체인 밴드가 새 본문을 읽도록 엔진 컨텍스트를 교체한다.
     // 번호는 본문 변경이 바꾸지 않으므로(A-1.6 — 번호 재계산 없음) `_resolveFootnotes`
     // 캐시를 재사용한다 — 키 입력당 문서 전체 번호 재산출(O(문서))을 제거한다(§9.6).
-    const nextFootnotesById = new Map<string, NoteItemData>();
-    for (const fn of this._data.footnotes ?? []) nextFootnotesById.set(fn.id, fn);
+    const footnotesById =
+      this._footnoteById ?? new Map<string, NoteItemData>(
+        (this._data.footnotes ?? []).map((fn) => [fn.id, fn] as const),
+      );
     const numbers = this._noteNumbersCache ?? computeDocumentNoteNumbers(this._data, this);
     const options = this._data.footnoteOptions ?? DEFAULT_FOOTNOTE_OPTIONS;
     const endnoteOptions = this._data.endnoteOptions ?? DEFAULT_ENDNOTE_OPTIONS;
+    this._footnoteBodyRevision += 1;
     const makeBodyContext = (carryFrom?: TextFrameEngine): TextFrameFootnoteContext => ({
-      footnotesById: nextFootnotesById,
+      footnotesById,
       noteNumbers: numbers.footnotes,
       endnoteNumbers: numbers.endnotes,
       options,
       endnoteOptions,
+      bodyRevision: this._footnoteBodyRevision,
       ...(carryFrom !== undefined && { carryFrom }),
     });
 
-    for (const s of this._data.stories ?? []) {
-      if (s.role === "toc" || s.role === "index" || s.role === "endnote") continue;
-      if (!affectedThreadKeys.has(StoryEngine.threadKeyOf(s))) continue;
+    const affectedStories: StoryData[] =
+      storyByThreadKey !== null
+        ? [...affectedThreadKeys]
+            .map((key) => storyByThreadKey.get(key))
+            .filter((s): s is StoryData => s !== undefined)
+        : (this._data.stories ?? []).filter((s) => affectedThreadKeys.has(StoryEngine.threadKeyOf(s)));
+    for (const s of affectedStories) {
       const engines: TextFrameEngine[] = [];
       for (const fid of s.textFrameIds ?? []) {
-        const found = this.findEngineById(fid);
+        const found = engineById?.get(fid) ?? this.findEngineById(fid);
         if (found instanceof TextFrameEngine) engines.push(found);
       }
       for (let i = 0; i < engines.length; i++) {
@@ -766,7 +872,7 @@ export class DocumentEngine {
     }
     for (const eng of bodyEngines) eng.layoutText();
     if (tableChannelNeeded) {
-      this._rerunTableStoryFootnotes(nextFootnotesById, numbers, options, endnoteOptions);
+      this._rerunTableStoryFootnotes(footnotesById, numbers, options, endnoteOptions);
     }
     return true;
   }
@@ -791,10 +897,11 @@ export class DocumentEngine {
     if (!this._storyEngine) {
       this._storyEngine = StoryEngine.create();
     }
+    const engineById = this._textFrameEngineById;
     this._storyEngine.layoutThreads(
       stories,
-      (id) => this.findEngineById(id),
-      (ids) => this.findEnginesByIds(ids),
+      (id) => engineById?.get(id) ?? this.findEngineById(id),
+      undefined,
       {
         forceThreadKeys: threadKeys,
         onlyThreads: threadKeys,

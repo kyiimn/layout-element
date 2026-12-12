@@ -3271,17 +3271,33 @@ type TextHighlightItem = {
 `src/edit/core/` 각 모듈은 **표면 고유 단어가 없는 순수 로직**이다. 어댑터(컨트롤러)가
 DOM 이벤트를 받아 코어 순수 함수를 호출하고, 엔진 기하를 px로 환산해 오버레이를 그린다.
 
+`src/edit/core/`는 **두 표면 이상이 실제로 소비하는 순수 로직**만 둔다. 단일 표면 전용
+모듈은 그 표면 옆에 둔다 — "공유 코어"라는 이름 아래 단일 소비자를 숨기지 않는다.
+각주 표면(`NoteTextController`)은 이벤트·세션 수명·오버레이 배치만 소유하고,
+표면 조회(`note-text-surface`)·내비게이션(`note-navigation`)·포인터(`note-pointer`)·
+IME(`note-composition`)·pending(`note-pending-style`)은 `src/edit/note/` 모듈이 소유한다.
+
 - `cursor-model.ts` — `CursorModel { offset, bias }` · 라인 경계 소속(bias) 의미론
-- `keyboard-navigation.ts` — 단어 경계(`isWordBoundary`·`findWordBoundaries`) 단일 소스
-- `ime-composition.ts` — 조합 상태 기계(`begin/update/endComposition`) 순수 상태
-- `clipboard.ts` — 평문 클립보드 단일 소스(`copyPlainText`·`copySelection`·`cutSelection`·`deleteSelection`·`pastePlainText` + CRLF 정규화 `normalizePastedText`). 본문·각주가 같은 경로를 쓴다(D6)
+- `editable-text-surface.ts` — 코어가 논리 텍스트를 바라보는 유일한 추상
+- `keyboard-navigation.ts` — 공백 단어 경계(`findWordBoundaries`) 단일 소스
+- `clipboard.ts` — 평문 클립보드 단일 소스(`copySelection`·`cutSelection`·`pastePlainText` + CRLF 정규화 `normalizePastedText`). 본문·각주가 같은 경로를 쓴다(D6)
 - `pending-style.ts` — `PendingStyleState` — pending 보관·해제·커서 이동 시 해제 규칙
 - `style-shortcuts.ts` — 서식 단축키 파싱(`parseStyleShortcut`)·수치 증감(`adjustMetricValue`)
 - `paragraph-style.ts` — 문단 블록 오버레이(`applyParagraphBlockOverlay`) 순수 변환
-- `overlay-painter.ts` — 커서 오버레이 배치(`paintCursor`, 엔진 기하 px 소비)
-- `host-span-mapper.ts` — 논리 오프셋 → 호스트 소유 판정(`findOwningHost`)
-- `text-input.ts` — 확정 타이밍 스케줄러(`createCommitScheduler`)
+- `host-span-mapper.ts` — 논리 오프셋 → 호스트 소유 판정(`findOwningHost`). 매니저·각주 표면이 함께 쓴다
 - `mouse-selection.ts` — 클릭 카운터(`createClickCounter`)
+
+표면 전용 모듈:
+
+- `src/edit/note/note-text-surface.ts` — 각주 `EditableTextSurface` 어댑터(평문·커서·히트·선택·줄·스타일 조회)
+- `src/edit/note/note-navigation.ts` — 각주 커서 내비게이션(본문 코어 NavContext 소비)
+- `src/edit/note/note-pointer.ts` — 드래그·다중 클릭 선택
+- `src/edit/note/note-composition.ts` — IME 조합 수명·조합 밑줄
+- `src/edit/note/note-pending-style.ts` — 각주 pending 스타일(`PendingStyleTarget` 구현)
+- `src/edit/note/ime-composition.ts` — 조합 상태 기계(`begin/update/endComposition`)
+- `src/edit/note/overlay-painter.ts` — 커서 오버레이 배치(`paintCursor`)
+- `src/edit/note/composition-underline.ts` — 조합 밑줄 rect/DOM 페인터
+- `src/edit/commit-scheduler.ts` — 확정 타이밍 스케줄러(`createCommitScheduler`) — 본문 표면
 
 ### 18.3 세션 수명 불변식 ND-1
 
@@ -3293,7 +3309,7 @@ DOM 이벤트를 받아 코어 순수 함수를 호출하고, 엔진 기하를 p
 ### 18.4 확정(commit) 타이밍
 
 같은 프레임의 입력 이벤트는 1회로 병합하고, `compositionend`·포커스 상실·세션 종료는
-예약을 취소하고 즉시 확정한다. 두 표면이 같은 규칙을 쓴다(코어 `text-input.ts`).
+예약을 취소하고 즉시 확정한다. 두 표면이 같은 규칙을 쓴다(본문 `commit-scheduler.ts`, 각주는 A-2 동기 완결).
 
 ### 18.5 각주 표면의 커스텀 편집 환경 (네이티브 textarea 의존 제거)
 
@@ -3347,7 +3363,7 @@ DOM 이벤트를 받아 코어 순수 함수를 호출하고, 엔진 기하를 p
   본문과의 시각 불일치를 금지한다. 빈 라인의 슬롯은 `emptyLines` 단일 소유(캐럿 = 빈
   라인 시작, §29 빈 라인 기하). 검증: `footnote-layout.test.ts`(개행 슬롯 bias 무관
   주차 — 무효화 시 FAIL) + `note-text-controller.test.ts`(라인 끝 주차 캐럿 렌더).
-- **각주 커서 행 소유권(타이핑 경계 bias — 본문 `_typingBoundaryBias` 각주판)**: 커밋·클릭·드래그 종료·조합·붙여넣기 직후(Enter 개행은 제외 — 아래 Enter 계약이 'start'를 소유) `resolveNoteLineBoundaryBias`가 커서 위치의 **이중 시각**(이전 행 끝 배치 ≠ 다음 행 앞 배치 — 소프트랩·재래핑 경계)을 판정하고 이전 행 끝 주차(bias `end`)를 채택한다 — 캐럿이 방금 입력한 글자의 잉크 행을 따른다(사용자 보고 "라인 앞/끝 타이핑 후 커서 점프" 결함 해소; 실측 — 클릭 후 캐럿 행1 → 타이핑 직후 잉크는 행1, 캐럿만 행2로 점프). 본문과의 차이: 각주 커밋은 동기 완결이라 판정이 1회로 본문 `postRender` 재확정과 동등하다. 개행 `\n` 슬롯·빈 줄·past-end 주차는 bias와 무관한 배치라 무영향(무독성). textarea는 **파생 상태**(논리→DOM 단방향 — 본문 `_taSetSelection` 동일 방향)가 되어 `_syncTextareaFromNote`의 무조건 커서 덮어쓰기(구 `moveNoteCaret(caret, null)` — 내비게이션 bias 소실·selection 소가)를 소거하고, 드래그 이동도 네이티브 선택을 논리 상태에 동기화한다(구 `textarea.selectionStart` 잔존 → 구 위치 삽입 결함). 검증: `note-text-controller.test.ts`(경계 bias·재클릭 보존·드래그 동기·무독성) + `scripts/verify-note-caret-boundary-browser.mjs`(수정 전 3·4b·5a·5b 검출력 FAIL).
+- **각주 커서 행 소유권(타이핑 경계 bias — 본문 `_typingBoundaryBias` 각주판)**: 커밋·클릭·드래그 종료·조합·붙여넣기 직후(Enter 개행은 제외 — 아래 Enter 계약이 'start'를 소유) 엔진 `resolveFootnoteTypingBias`(컨트롤러 `_typingBoundaryBias`가 위임)가 커서 위치의 **이중 시각**(이전 행 끝 배치 ≠ 다음 행 앞 배치 — 소프트랩·재래핑 경계)을 판정하고 이전 행 끝 주차(bias `end`)를 채택한다 — 캐럿이 방금 입력한 글자의 잉크 행을 따른다(사용자 보고 "라인 앞/끝 타이핑 후 커서 점프" 결함 해소; 실측 — 클릭 후 캐럿 행1 → 타이핑 직후 잉크는 행1, 캐럿만 행2로 점프). 본문과의 차이: 각주 커밋은 동기 완결이라 판정이 1회로 본문 `postRender` 재확정과 동등하다. 개행 `\n` 슬롯·빈 줄·past-end 주차는 bias와 무관한 배치라 무영향(무독성). textarea는 **파생 상태**(논리→DOM 단방향 — 본문 `_taSetSelection` 동일 방향)가 되어 `_syncTextareaFromNote`의 무조건 커서 덮어쓰기(구 `moveNoteCaret(caret, null)` — 내비게이션 bias 소실·selection 소가)를 소거하고, 드래그 이동도 네이티브 선택을 논리 상태에 동기화한다(구 `textarea.selectionStart` 잔존 → 구 위치 삽입 결함). 검증: `note-text-controller.test.ts`(경계 bias·재클릭 보존·드래그 동기·무독성) + `scripts/verify-note-caret-boundary-browser.mjs`(수정 전 3·4b·5a·5b 검출력 FAIL).
 - **각주 문장 끝 빈 줄(endOfText 라인) 기록 — 마지막 라인 끝 엔터 커서**: 마지막 라인
   끝 엔터가 만든 문장 끝 빈 줄은 밴드에 실제 라인 높이로 조판되지만 파트·`\n` 슬롯이
   없다(endOfBlock=false) — `collectFootnoteGlyphAreasCore`는 표시 공간을 소모하지

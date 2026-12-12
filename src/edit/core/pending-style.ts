@@ -1,4 +1,5 @@
 import type { TextInlineStyle } from "@/types";
+import type { NumericInlineMetricField } from "../run-map";
 
 /**
  * 커서 상태 대기(pending) 스타일 상태 머신 (NOTE_EDITING_SHARED_MECHANISM_PLAN §6 B-2).
@@ -56,3 +57,22 @@ export class PendingStyleState {
     return this.release(onRelease);
   }
 }
+
+/**
+ * 두 표면(본문 컨트롤러·각주 세션)이 공유하는 pending 스타일 표면 계약.
+ *
+ * 매니저는 포커스 표면을 하나의 `PendingStyleTarget`으로 조회해 동일한
+ * 설정·해제·증감·토글 경로를 쓴다 — 표면별 분기를 매니저 곳곳에 두지 않는다.
+ */
+export type PendingStyleTarget = {
+  readonly pendingNextStyle: Partial<TextInlineStyle> | undefined;
+  readonly pendingBaseStyle: Partial<TextInlineStyle>;
+  setPendingNextStyle(style: Partial<TextInlineStyle> | undefined): void;
+  /** pending을 해제했으면 true. */
+  releasePending(): boolean;
+  adjustPendingMetric(field: NumericInlineMetricField, delta: number): void;
+  togglePendingMetric<K extends keyof TextInlineStyle>(
+    field: K,
+    value: NonNullable<TextInlineStyle[K]>,
+  ): void;
+};

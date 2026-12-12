@@ -12,8 +12,6 @@ import {
   computeTargetMinRowHeight,
   inverseRotateDelta,
   buildTableFootnoteGlyphAreas,
-  getTableFootnoteBlockHitFromPoint,
-  resolveNoteOffsetFromHit,
   type BorderSegment,
   type FrameBuildContext,
 } from "@/engine";
@@ -28,7 +26,7 @@ import {
   resolveCssColorName,
   resolveTextFramePpm,
 } from "@/utils";
-import { clientToFrameLocalMm } from "@/utils/note-band-routing";
+import { resolveNoteHitFromClientPoint } from "@/utils/note-band-routing";
 import { EditManager } from "@/edit/edit-manager";
 import { TableKeyboardController } from "@/edit/table-keyboard-controller";
 import { TableStructureEditor } from "@/edit/table-structure-editor";
@@ -381,7 +379,7 @@ export class LayoutTableElement extends HTMLElement {
           const manager = this.editManager;
           const editMode = manager !== null && manager.textEditMode;
           const hit = engineNow !== undefined && manager !== null
-            ? this._resolveNoteStreamHit(engineNow, manager, gBlock.footnoteId, ev)
+            ? this._resolveNoteStreamPointerHit(engineNow, manager, gBlock.footnoteId, ev)
             : undefined;
           if (!editMode || manager === null || hit === undefined) {
             // 비-편집 모드 폴백(텍스트 프레임 밴드 콘텐츠와 동일 위계) — 다이얼로그
@@ -448,10 +446,10 @@ export class LayoutTableElement extends HTMLElement {
 
   /**
    * 표 각주 스트림 블록 클릭 지점을 note-논리 오프셋으로 매핑한다 — 텍스트 프레임
-   * `_resolveNoteHit`와 동일 계약(히트 불일치·prefix 부재 폴백 undefined). 스트림
+   * 텍스트 프레임 포인터 히트와 동일 계약(히트 불일치·prefix 부재 폴백 undefined). 스트림
    * glyph 좌표는 프레임 콘텐츠 박스 기준이라 엔진의 원점 오프셋으로 환산한다.
    */
-  private _resolveNoteStreamHit(
+  private _resolveNoteStreamPointerHit(
     engine: TableEngine,
     manager: EditManager,
     footnoteId: string,
@@ -459,20 +457,19 @@ export class LayoutTableElement extends HTMLElement {
   ): { displayOffset: number; noteOffset: number } | undefined {
     const prefix = engine.tableFootnoteArea?.notePrefixes.get(footnoteId);
     if (prefix === undefined) return undefined;
-    const offset = engine.tableFootnoteArea?.frameContentOffsetMm ?? { left: 0, top: 0 };
-    const rect = this.getBoundingClientRect();
-    const ppm = resolveTextFramePpm(this);
-    const scale = manager.scale || 1;
-    const local = clientToFrameLocalMm(rect, ppm, scale, ev.clientX, ev.clientY);
-    const mmX = Math.max(0, local.mmX - offset.left);
-    const mmY = Math.max(0, local.mmY - offset.top);
-    const hit = getTableFootnoteBlockHitFromPoint(engine, mmX, mmY);
-    return resolveNoteOffsetFromHit(
-      hit,
+    return resolveNoteHitFromClientPoint({
+      rect: this.getBoundingClientRect(),
+      ppm: resolveTextFramePpm(this),
+      scale: manager.scale || 1,
+      clientX: ev.clientX,
+      clientY: ev.clientY,
       footnoteId,
       prefix,
-      manager.getFootnoteChainDisplayBase(footnoteId, this),
-    );
+      chainDisplayBase: manager.getFootnoteChainDisplayBase(footnoteId, this),
+      channel: "stream",
+      tableEngine: engine,
+      originMm: engine.tableFootnoteArea?.frameContentOffsetMm ?? { left: 0, top: 0 },
+    });
   }
 
   private _layoutStructure(): void {

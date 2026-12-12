@@ -1764,7 +1764,7 @@ note 경로 — 커밋 DOM이 프레임 shadow root 직속이라 CSS 상속이 �
 (`getFootnoteChainDisplayBase`). 커밋 경로는
 `setNoteBodyText`(spliceNoteContent + updateFootnoteContent, 1 Undo) 단일 경로
 이고, 서식 적용은 `applyTextStyle`/`applyCharacterStyleName`의 note 분기
-(`applyNoteInlineStyle`/`applyNoteCharacterStyleName`)로 라우팅된다.
+(`_applyNoteInlineStyle`/`applyNoteCharacterStyleName`)로 라우팅된다.
 
 **pending style (커서 상태의 이후 입력 서식)** — note 표면은 body 경로와 동일한
 pending 기계정비를 노트 분기로 라우팅한다: `setPendingNextStyle`/`pendingNextStyle`/

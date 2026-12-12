@@ -91,6 +91,7 @@ export const DEFAULT_FOOTNOTE_OPTIONS: FootnoteOptions = {
   restartEvery: "none",
   showPrefixSuffixIn: "none",
   referencePosition: "superscript",
+  hangingIndent: false,
   separator: NORMAL_TAB_CHAR,
   spanFootnotesAcrossColumns: true,
   minGapBeforeFirstFootnoteMm: 2,

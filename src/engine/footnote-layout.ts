@@ -1401,6 +1401,153 @@ export const enumerateTableFootnoteEmptyLines = (
 ): FootnoteEmptyLine[] => enumerateFootnoteEmptyLinesFromAreas(buildTableFootnoteGlyphAreas(engine), footnoteId);
 
 /**
+ * 같은 시각 라인에 속한 glyph의 baseline 키(`yMm + fontSizeMm + baselineShiftMm`).
+ *
+ * @param glyph - 각주 글리프
+ * @returns 라인 식별용 baseline 위치(mm)
+ * @throws 없음
+ */
+const footnoteBaselineKey = (glyph: FootnoteGlyph): number =>
+  glyph.yMm + glyph.fontSizeMm + (glyph.baselineShiftMm ?? 0);
+
+/** 각주 글리프 라인 — 시각 라인 하나의 x 범위와 세로 기하(mm). */
+export type FootnoteGlyphLine = {
+  /** 라인 첫 glyph의 표시 오프셋 */
+  from: number;
+  /** 라인 마지막 glyph 다음 표시 오프셋 */
+  to: number;
+  /** 라인 좌측 x(mm) */
+  fromMm: number;
+  /** 라인 우측 x(mm) */
+  toMm: number;
+  /** 라인 상단(mm) */
+  topMm: number;
+  /** 라인 높이(mm) — 그 라인의 최대 글자 크기 */
+  heightMm: number;
+  /** 라인 최하단(mm) — 밑줄 위치 */
+  bottomMm: number;
+};
+
+/**
+ * 각주 글리프를 시각 라인 단위로 묶는다.
+ *
+ * `topMm` 그룹핑은 정확히 같은 `yMm`을 공유하는 glyph만 합친다 — 같은 라인에서도
+ * 첨자·혼합 폰트 크기는 `yMm`이 다르므로 선택 하이라이트는 그대로 두고, baseline이
+ * 같은 라인 판정이 필요한 곳(내비게이션·조합 밑줄)은 별도 헬퍼를 쓴다.
+ *
+ * @param glyphs - 엔진 체인 로컬 표시 오프셋을 가진 glyph 나열(읽기 순서)
+ * @returns 라인별 밴드(x는 mm, `bottomMm`은 글자 하단)
+ * @throws 없음
+ */
+export const groupFootnoteGlyphsIntoLines = (
+  glyphs: readonly FootnoteGlyph[],
+): FootnoteGlyphLine[] => {
+  const lines: FootnoteGlyphLine[] = [];
+  for (const glyph of glyphs) {
+    const last = lines[lines.length - 1];
+    if (last !== undefined && Math.abs(last.topMm - glyph.yMm) < 1e-6) {
+      last.to = Math.max(last.to, glyph.sourceOffset + 1);
+      last.fromMm = Math.min(last.fromMm, glyph.xMm);
+      last.toMm = Math.max(last.toMm, glyph.xMm + glyph.widthMm);
+      last.heightMm = Math.max(last.heightMm, glyph.lineMaxFontSizeMm);
+      last.bottomMm = Math.max(last.bottomMm, glyph.yMm + glyph.fontSizeMm);
+      continue;
+    }
+    lines.push({
+      from: glyph.sourceOffset,
+      to: glyph.sourceOffset + 1,
+      fromMm: glyph.xMm,
+      toMm: glyph.xMm + glyph.widthMm,
+      topMm: glyph.yMm,
+      heightMm: glyph.lineMaxFontSizeMm,
+      bottomMm: glyph.yMm + glyph.fontSizeMm,
+    });
+  }
+  return lines;
+};
+
+/** 각주 시각 라인 경계 — 표시 오프셋(체인 로컬) 기준. */
+export type FootnoteLineBounds = { start: number; end: number };
+
+/**
+ * 표시 오프셋이 속한 시각 라인의 경계를 baseline 기준으로 산출한다.
+ *
+ * 개행 `\n` 슬롯(글리프 없는 1칸 갭)에 걸린 오프셋은 그 슬롯을 종료하는 이전 라인에
+ * 속한다 — 다음 라인 첫 글자로 넘기면 위/아래 이동이 라인 경계에서 실패한다.
+ *
+ * @param glyphs - 엔진 체인 로컬 표시 오프셋을 가진 glyph 나열(읽기 순서)
+ * @param emptyLineOffsets - glyph가 없는 빈 라인(개행 전용)의 표시 오프셋
+ * @param displayOffset - 판정할 표시 오프셋(체인 로컬)
+ * @returns 라인 경계(표시 오프셋) 또는 글리프·빈 라인이 없으면 null
+ * @throws 없음
+ */
+export const resolveFootnoteLineBounds = (
+  glyphs: readonly FootnoteGlyph[],
+  emptyLineOffsets: readonly number[],
+  displayOffset: number,
+): FootnoteLineBounds | null => {
+  if (emptyLineOffsets.includes(displayOffset)) {
+    return { start: displayOffset, end: displayOffset };
+  }
+  let target: FootnoteGlyph | undefined;
+  for (const glyph of glyphs) {
+    if (glyph.sourceOffset >= displayOffset) {
+      target = glyph;
+      break;
+    }
+  }
+  if (target !== undefined && target.sourceOffset > displayOffset && displayOffset > 0) {
+    const idx = glyphs.indexOf(target);
+    target = idx > 0 ? glyphs[idx - 1] : target;
+  }
+  if (target === undefined) target = glyphs[glyphs.length - 1];
+  if (target === undefined) return null;
+
+  const targetKey = footnoteBaselineKey(target);
+  let start = Number.POSITIVE_INFINITY;
+  let end = Number.NEGATIVE_INFINITY;
+  for (const glyph of glyphs) {
+    if (Math.abs(footnoteBaselineKey(glyph) - targetKey) < 1e-6) {
+      start = Math.min(start, glyph.sourceOffset);
+      end = Math.max(end, glyph.sourceOffset + 1);
+    }
+  }
+  if (start === Number.POSITIVE_INFINITY) return null;
+  return { start, end };
+};
+
+/**
+ * 조합 밑줄용 라인 밴드 — baseline이 같은 glyph를 묶어 최좌·최우 x와 최하단을 낸다.
+ *
+ * @param glyphs - 엔진 체인 로컬 표시 오프셋을 가진 glyph 나열(읽기 순서)
+ * @returns baseline 라인별 밴드(mm)
+ * @throws 없음
+ */
+export const groupFootnoteGlyphsIntoUnderlineBands = (
+  glyphs: readonly FootnoteGlyph[],
+): Array<{ leftMm: number; rightMm: number; bottomMm: number }> => {
+  const byLine = new Map<string, { leftMm: number; rightMm: number; bottomMm: number }>();
+  for (const glyph of glyphs) {
+    const key = footnoteBaselineKey(glyph).toFixed(4);
+    const bottomMm = glyph.yMm + glyph.fontSizeMm;
+    const prev = byLine.get(key);
+    if (prev === undefined) {
+      byLine.set(key, {
+        leftMm: glyph.xMm,
+        rightMm: glyph.xMm + glyph.widthMm,
+        bottomMm,
+      });
+      continue;
+    }
+    prev.leftMm = Math.min(prev.leftMm, glyph.xMm);
+    prev.rightMm = Math.max(prev.rightMm, glyph.xMm + glyph.widthMm);
+    prev.bottomMm = Math.max(prev.bottomMm, bottomMm);
+  }
+  return [...byLine.values()];
+};
+
+
+/**
  * 노트 블록의 엔진 체인 요약 — 이월 체인 편집 계층(커버리지·재호스트·히트 환산)의
  * 단일 소스. 문자 수는 블록 데이터(`FootnoteGlyphBlock.chars` — buildFootnoteGlyphAreas
  * 파트 합산), rect/기하는 glyph 블록에서 온다. 블록 순서 = 표시 컨텐츠 순서.
@@ -1665,6 +1812,78 @@ export const getFootnoteCaretRect = (
   preferLineEnd = false,
 ): FootnoteCaretRect | undefined =>
   getFootnoteCaretRectFromAreas(buildFootnoteGlyphAreas(engine), footnoteId, displayOffset, preferLineEnd);
+
+/**
+ * 타이핑 경계 bias — 표시 오프셋이 소프트랩 라인 경계에 있으면 `end`(이전 라인 끝),
+ * 아니면 `start`. 본문 표면의 `_typingBoundaryBias`(getCursorPlacement preferLineEnd)
+ * 와 동일 의미론을 각주 글리프 기하에서 판정한다.
+ *
+ * @param areas - 각주 글리프 영역
+ * @param footnoteId - 노트 id
+ * @param displayOffset - 판정할 표시 오프셋(체인 로컬)
+ * @returns `end`면 이전 라인 끝 소유, `start`면 다음 라인 앞 소유
+ * @throws 없음
+ */
+export const resolveFootnoteTypingBiasFromAreas = (
+  areas: readonly FootnoteGlyphArea[],
+  footnoteId: string,
+  displayOffset: number,
+): "start" | "end" => {
+  if (displayOffset <= 0) return "start";
+  for (const area of areas) {
+    for (const blk of area.blocks) {
+      if (blk.footnoteId !== footnoteId) continue;
+      if (blk.emptyLines.some((e) => e.sourceOffset === displayOffset)) return "start";
+      if (blk.newlineSlots.includes(displayOffset)) return "start";
+    }
+  }
+  const glyphs = enumerateFootnoteGlyphsFromAreas(areas, footnoteId);
+  let nextIdx = -1;
+  for (let i = 0; i < glyphs.length; i++) {
+    if (glyphs[i]!.sourceOffset >= displayOffset) {
+      nextIdx = i;
+      break;
+    }
+  }
+  if (nextIdx <= 0) return "start";
+  const prev = glyphs[nextIdx - 1]!;
+  const next = glyphs[nextIdx]!;
+  const prevLineKey = prev.yMm + prev.fontSizeMm + (prev.baselineShiftMm ?? 0);
+  const nextLineKey = next.yMm + next.fontSizeMm + (next.baselineShiftMm ?? 0);
+  return Math.abs(prevLineKey - nextLineKey) > 1e-6 ? "end" : "start";
+};
+
+/**
+ * 텍스트 프레임 각주 본문의 타이핑 경계 bias.
+ *
+ * @param engine - 각주를 소유한 텍스트 프레임 엔진
+ * @param footnoteId - 노트 id
+ * @param displayOffset - 표시 오프셋(체인 로컬)
+ * @returns `end` 또는 `start`
+ * @throws 없음
+ */
+export const resolveFootnoteTypingBias = (
+  engine: TextFrameEngine,
+  footnoteId: string,
+  displayOffset: number,
+): "start" | "end" =>
+  resolveFootnoteTypingBiasFromAreas(buildFootnoteGlyphAreas(engine), footnoteId, displayOffset);
+
+/**
+ * 표 하단 스트림 각주 본문의 타이핑 경계 bias.
+ *
+ * @param engine - 표 각주 영역을 가진 엔진
+ * @param footnoteId - 노트 id
+ * @param displayOffset - 표시 오프셋(체인 로컬)
+ * @returns `end` 또는 `start`
+ * @throws 없음
+ */
+export const resolveTableFootnoteTypingBias = (
+  engine: { tableFootnoteArea?: TableFootnoteAreaData },
+  footnoteId: string,
+  displayOffset: number,
+): "start" | "end" =>
+  resolveFootnoteTypingBiasFromAreas(buildTableFootnoteGlyphAreas(engine), footnoteId, displayOffset);
 
 /** 조각 프레임 하단 스트림의 커서 배치 rect — 본문 커서와 동일 계약. */
 export const getTableFootnoteCaretRect = (

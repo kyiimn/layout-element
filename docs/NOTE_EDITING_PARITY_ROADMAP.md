@@ -1,5 +1,11 @@
 # NOTE_EDITING_PARITY_ROADMAP — 각주 편집 표면 남은 계약 차이 구현 설계
 
+> **구현 현행(2026-12-12 이후):** 아래 원문은 설계 이력이다. 실제 구현은 `NoteTextController`를
+> `src/edit/note/note-text-surface.ts`(표면 조회)·`note-navigation.ts`·`note-pointer.ts`·
+> `note-composition.ts`·`note-pending-style.ts` 위의 얇은 이벤트/세션 어댑터로 재구성했고,
+> `resolveNoteLineBoundaryBias`는 엔진 `resolveFootnoteTypingBias`로 대체·삭제했다.
+> 코어 단일 소비자 모듈도 표면별 `src/edit/note/`·`commit-scheduler.ts`로 재배치했다.
+
 > **대상**: 그린필드 에이전트 (즉시 착수 가능하도록 구체적 구현 지시 포함)
 > **범위**: 배치 1~3(14건 결함 + 인접 갭 9건)에서 해소되지 않은 남은 계약 차이 + 잔여 증상
 > **참조**: `EDITING_TEXT.md § 18` 공유 편집 코어·표면 어댑터, `RULES.md § 2.13` S-MECH

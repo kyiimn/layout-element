@@ -7,7 +7,7 @@ export const normalizePastedText = (text: string): string => text.replace(/\r\n?
  * 클립보드에 평문을 쓴다. `writeText` 불가 환경은 `onFail`로 강등한다(최선 노력 복사).
  * `onFail`은 표면이 소유한 대체 경로(예: execCommand 폴백)를 제공할 때만 쓴다.
  */
-export const copyPlainText = (text: string, onFail?: (text: string) => void): void => {
+const copyPlainText = (text: string, onFail?: (text: string) => void): void => {
   if (navigator.clipboard?.writeText) {
     navigator.clipboard.writeText(text).catch(() => onFail?.(text));
   } else {
@@ -34,15 +34,6 @@ export const cutSelection = (
   onFail?: (text: string) => void,
 ): void => {
   copySelection(surface, start, end, onFail);
-  surface.replaceRange(start, end, "");
-};
-
-/** [start, end)를 삭제한다. */
-export const deleteSelection = (
-  surface: EditableTextSurface,
-  start: number,
-  end: number,
-): void => {
   surface.replaceRange(start, end, "");
 };
 

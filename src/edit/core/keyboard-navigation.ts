@@ -6,7 +6,7 @@
  */
 
 /** 공백이 단어 경계인지. */
-export const isWordBoundary = (char: string): boolean => /\s/.test(char);
+const isWordBoundary = (char: string): boolean => /\s/.test(char);
 
 /** offset이 속한 단어의 `[start, end)` 범위를 반환한다. */
 export const findWordBoundaries = (content: string, offset: number): { start: number; end: number } => {

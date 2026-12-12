@@ -23,6 +23,12 @@ export type TextFrameFootnoteContext = {
   endnoteNumbers?: ReadonlyMap<string, ResolvedNoteNumber>;
   options: FootnoteOptions;
   endnoteOptions?: EndnoteOptions;
+  /**
+   * 노트 본문 기록 세대. `footnotesById`를 라이브 맵으로 공유하는 경로에서 본문이
+   * 바뀐 사실을 O(1)로 비교하기 위한 값이다 — 맵 항목 동일성 비교만으로는 공유 맵
+   * 변이가 드러나지 않아 drawList 캐시가 stale 히트한다.
+   */
+  bodyRevision?: number;
   carryOverIn?: FootnoteCarryOver;
   /**
    * 밴드 solve를 억제하고 참조 마커 뷰만 적용한다 — 표 스토리 조각 셀이 소비한다(WU-F1).
@@ -4706,6 +4712,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     if (a.options !== b.options || a.endnoteOptions !== b.endnoteOptions || a.carryFrom !== b.carryFrom) {
       return false;
     }
+    if ((a.bodyRevision ?? 0) !== (b.bodyRevision ?? 0)) return false;
     // carryOverIn은 배치 입력(분할 간주 잔여분)의 실제 변경이다 — 비교 대상에서 누락하면
     // 다른 필드가 동일할 때 컨텍스트가 '동일'로 판정되어 캐리가 적용되지 않는다.
     const aCarry = a.carryOverIn;

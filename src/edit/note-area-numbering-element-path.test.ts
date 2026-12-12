@@ -218,6 +218,21 @@ describe("note area numbering parity — element path vs commit path", () => {
     expect(Object.values(engineArea)[0]).toContain("1");
     docEl.remove();
   });
+
+  it("omits the default hangingIndent=false from serialized options and persists true", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = storyDoc();
+    docEl.layout();
+    const manager = new EditManager(docEl);
+
+    expect(manager.updateFootnoteOptions({ hangingIndent: false })).toBe(true);
+    expect((docEl.data as DocumentData).footnoteOptions?.hangingIndent).toBeUndefined();
+
+    expect(manager.updateFootnoteOptions({ hangingIndent: true })).toBe(true);
+    expect((docEl.data as DocumentData).footnoteOptions?.hangingIndent).toBe(true);
+    docEl.remove();
+  });
 });
 
 describe("endnote content sync — creation sequence preserves note bodies", () => {

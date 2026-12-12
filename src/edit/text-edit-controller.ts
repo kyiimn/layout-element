@@ -18,19 +18,19 @@ import {
   type TextRange,
   type ViewportPoint,
   PendingStyleState,
+  type PendingStyleTarget,
   adjustMetricValue,
   applyParagraphBlockOverlay,
   applyStyleShortcutCommand,
   copySelection,
   createClickCounter,
-  createCommitScheduler,
   cutSelection,
   findWordBoundaries,
   pastePlainText,
   parseStyleShortcut,
   type ClickCounter,
-  type CommitScheduler,
 } from "./core";
+import { createCommitScheduler, type CommitScheduler } from "./commit-scheduler";
 import type { TextLineData } from "@/types/layout/text/text-line.type";
 import type { TextInlineData } from "@/types/layout/text/text-inline.type";
 import type { TextVariableKind } from "@/types/layout/master-page.type";
@@ -131,7 +131,7 @@ export type CurrentStyle = {
  * 단락의 shadow root에 숨겨진 `<textarea>`, 커서 요소, 선택 영역 요소를 추가한다.
  * 렌더링된 문자 위치와 소스 텍스트 오프셋 간의 매핑은 `TextEditCoordinateMapper`가 담당한다.
  */
-export class TextEditController implements EditableTextSurface {
+export class TextEditController implements EditableTextSurface, PendingStyleTarget {
   private _textFrame: LayoutTextFrameElement;
   private _manager: EditManager;
   private _mapper: TextEditCoordinateMapper;
@@ -3888,6 +3888,29 @@ export class TextEditController implements EditableTextSurface {
    */
   _setPendingNextStyle(style: Partial<TextInlineStyle> | undefined): void {
     this._pendingState.set(style);
+  }
+
+  /** 표면 공통 pending 계약 — 매니저가 포커스 표면을 추상화해 호출한다. */
+  setPendingNextStyle(style: Partial<TextInlineStyle> | undefined): void {
+    this._setPendingNextStyle(style);
+  }
+
+  /** 표면 공통 pending 해제 계약. pending이 있었으면 true. */
+  releasePending(): boolean {
+    return this._releasePendingOnCursorMove();
+  }
+
+  /** 표면 공통 pending 수치 증감 계약. */
+  adjustPendingMetric(field: NumericInlineMetricField, delta: number): void {
+    this._adjustPendingMetric(field, delta);
+  }
+
+  /** 표면 공통 pending 토글 계약. */
+  togglePendingMetric<K extends keyof TextInlineStyle>(
+    field: K,
+    value: NonNullable<TextInlineStyle[K]>,
+  ): void {
+    this._togglePendingInlineStyle(field, value);
   }
 
   /** 현재 대기 스타일. 없으면 `undefined`. */

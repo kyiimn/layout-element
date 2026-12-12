@@ -16,10 +16,10 @@ import type { NumericInlineMetricField } from "../run-map";
  * `widthRatio`/`letterSpacing` 상한은 엔진이 이미 감당하므로 두지 않는다.
  */
 
-export const METRIC_PRECISION = 1_000_000_000;
+const METRIC_PRECISION = 1_000_000_000;
 
 /** 수치형 필드의 하한 클램프 값. */
-export const metricMinValue = (field: NumericInlineMetricField): number =>
+const metricMinValue = (field: NumericInlineMetricField): number =>
   field === "fontSize" ? SHORTCUT_MIN_FONT_SIZE
     : field === "spaceRatio" ? SHORTCUT_MIN_SPACE_RATIO
     : Number.NEGATIVE_INFINITY;

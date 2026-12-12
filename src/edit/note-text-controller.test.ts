@@ -6,7 +6,7 @@ import { EditManager, type EditManagerEvent } from "./edit-manager";
 import { ColorRegistry } from "@/resource/color-registry";
 import { FontLoader } from "@/resource/font-loader";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
-import { buildFootnoteGlyphAreas, enumerateFootnoteEmptyLines, footnotePrefixLength } from "@/engine/footnote-layout";
+import { buildFootnoteGlyphAreas, enumerateFootnoteEmptyLines, footnotePrefixLength, resolveFootnoteTypingBias } from "@/engine/footnote-layout";
 import { DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
 import type { DocumentData, NamedStyleDefinition, ParagraphBlockStyle, TextInlineData, TextInlineStyle, NoteItemData } from "@/types";
 import type { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
@@ -179,7 +179,7 @@ const bodyGlyph = (tfEl: TfElement, charName: string) => {
   return glyph!;
 };
 
-/** glyph 좌표 → 프레임 로컬 px 클릭 좌표 역산(_resolveNoteHit과 동일 환산) */
+/** glyph 좌표 → 프레임 로컬 px 클릭 좌표 역산(요소 포인터 히트와 동일 환산) */
 const clickPx = (manager: EditManager, ppm: number, mmX: number, mmY: number): { clientX: number; clientY: number } => ({
   clientX: mmX * manager.scale * ppm,
   clientY: mmY * manager.scale * ppm,
@@ -584,6 +584,25 @@ describe("NoteTextController — 각주 본문 인컨텍스트 편집", () => {
     docEl.remove();
   });
 
+  it("handles Backspace/Delete in the controller and keeps the textarea value in sync", () => {
+    const { docEl, manager, tfEl } = setup({}, ["abcd"]);
+    manager.focusNote("fn-1", 2, tfEl as unknown as LayoutTextFrameElement);
+    const textarea = findTextarea(tfEl);
+    textarea.setSelectionRange(2, 2);
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }));
+    expect(notePlain(manager.readFootnote("fn-1")?.content)).toBe("acd");
+    expect(manager.focusedNote?.noteOffset).toBe(1);
+    expect(textarea.value).toBe("acd");
+
+    manager.moveNoteCaret(1, { start: 1, end: 2 });
+    textarea.setSelectionRange(1, 2);
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true }));
+    expect(notePlain(manager.readFootnote("fn-1")?.content)).toBe("ad");
+    expect(manager.focusedNote?.noteOffset).toBe(1);
+    expect(textarea.value).toBe("ad");
+    docEl.remove();
+  });
+
   it("maps a click inside the trailing empty line to its row front", () => {
     const { docEl, manager, tfEl, block, ppm } = setup({ fontWeight: 700 }, ["첫째줄\n둘째줄\n셋째줄\n"]);
     const empty = enumerateFootnoteEmptyLines(tfEl.engine, "fn-1")[0]!;
@@ -683,15 +702,13 @@ describe("NoteTextController — 각주 본문 인컨텍스트 편집", () => {
       3,
       first.tfEl as unknown as LayoutTextFrameElement,
     );
+    const prefix = footnotePrefixLength("1", DEFAULT_FOOTNOTE_OPTIONS.separator);
+    const tfEngine = (first.tfEl as unknown as { engine: Parameters<typeof resolveFootnoteTypingBias>[0] }).engine;
     expect(
-      first.manager.noteEditSession!.resolveNoteLineBoundaryBias(
-        first.manager.focusedNote!.noteOffset,
-      ),
+      resolveFootnoteTypingBias(tfEngine, "fn-1", first.manager.focusedNote!.noteOffset + prefix),
     ).toBe("start");
     // 문장 끝(개행 없는 past-end) — 마지막 glyph 우측 주차(bias 무영향)
-    expect(
-      first.manager.noteEditSession!.resolveNoteLineBoundaryBias(11),
-    ).toBe("start");
+    expect(resolveFootnoteTypingBias(tfEngine, "fn-1", 11 + prefix)).toBe("start");
     first.docEl.remove();
   });
 

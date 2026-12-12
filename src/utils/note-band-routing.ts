@@ -1,4 +1,11 @@
-import { getFootnoteBandInclusion, type FootnoteBandRoute } from "@/engine/footnote-layout";
+import {
+  getFootnoteBandInclusion,
+  getFootnoteBlockHitFromPoint,
+  getTableFootnoteBlockHitFromPoint,
+  resolveNoteOffsetFromHit,
+  type FootnoteBandRoute,
+  type TableFootnoteAreaData,
+} from "@/engine/footnote-layout";
 import { resolveTextFramePpm } from "./resolve-paragraph-ppm";
 
 /**
@@ -47,3 +54,49 @@ export const resolveNoteBandFromEvent = (
 };
 
 type TextFrameEngineLike = Parameters<typeof getFootnoteBandInclusion>[0];
+
+/** 각주 히트 해석 입력 — 텍스트 프레임 채널과 표 스트림 채널이 같은 식을 공유한다. */
+export type NoteHitResolutionInput = {
+  rect: { left: number; top: number };
+  ppm: number;
+  scale: number;
+  clientX: number;
+  clientY: number;
+  footnoteId: string;
+  prefix: { noteNumberText: string; separator: string };
+  chainDisplayBase: number;
+} & (
+  | { channel: "text"; textEngine: Parameters<typeof getFootnoteBlockHitFromPoint>[0] }
+  | {
+      channel: "stream";
+      tableEngine: { tableFootnoteArea?: TableFootnoteAreaData };
+      /** 표 스트림 glyph 원점 보정(mm) — 글리프가 프레임 콘텐츠 박스 기준이므로 차감한다. */
+      originMm: { left: number; top: number };
+    }
+);
+
+/**
+ * 클라이언트 포인터 → 각주 note 오프셋 해석의 단일 소스.
+ *
+ * 진입 라우팅(텍스트 프레임·표 요소)과 표면 `hitTest`가 같은 변환·히트·오프셋
+ * 환산을 공유한다. 표 스트림 채널은 프레임 콘텐츠 박스 원점을 차감한 뒤 0으로
+ * 클램프한다 — 클램프가 없으면 패딩 인셋 안쪽 클릭이 음수 mm로 흘러 히트가
+ * 어긋난다.
+ *
+ * @param input - 채널별 엔진·원점과 클라이언트 좌표
+ * @returns 해석된 표시/본문 오프셋, 히트 불일치·prefix 부재면 undefined
+ * @throws 없음
+ */
+export const resolveNoteHitFromClientPoint = (
+  input: NoteHitResolutionInput,
+): { displayOffset: number; noteOffset: number } | undefined => {
+  const local = clientToFrameLocalMm(input.rect, input.ppm, input.scale, input.clientX, input.clientY);
+  const hit = input.channel === "text"
+    ? getFootnoteBlockHitFromPoint(input.textEngine, local.mmX, local.mmY)
+    : getTableFootnoteBlockHitFromPoint(
+        input.tableEngine,
+        Math.max(0, local.mmX - input.originMm.left),
+        Math.max(0, local.mmY - input.originMm.top),
+      );
+  return resolveNoteOffsetFromHit(hit, input.footnoteId, input.prefix, input.chainDisplayBase);
+};
