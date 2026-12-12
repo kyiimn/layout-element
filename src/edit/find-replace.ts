@@ -8,6 +8,7 @@ import {
   enumerateTableFootnoteBlocks,
   enumerateTableFootnoteGlyphs,
   footnotePrefixLength,
+  groupFootnoteGlyphsIntoLines,
   type FootnoteBlockInfo,
 } from "@/engine/footnote-layout";
 import {
@@ -752,28 +753,17 @@ export const buildTextHighlightItems = (
         const inRange = glyphs.filter((g) => g.sourceOffset >= fromDisplay && g.sourceOffset < toDisplay);
         if (inRange.length === 0) continue;
 
-        const rects: TextHighlightItem["rects"] = [];
-        let band: { yMm: number; heightMm: number; from: number; to: number } | null = null;
-        const flush = (b: { yMm: number; heightMm: number; from: number; to: number }): void => {
-          const width = b.to - b.from;
-          rects.push({
-            left: b.from + cov.absLeft,
-            right: b.from + cov.absLeft + width,
-            top: b.yMm + cov.absTop,
-            bottom: b.yMm + cov.absTop + b.heightMm,
+        const rects: TextHighlightItem["rects"] = groupFootnoteGlyphsIntoLines(inRange).map((line) => {
+          const width = line.toMm - line.fromMm;
+          return {
+            left: line.fromMm + cov.absLeft,
+            right: line.fromMm + cov.absLeft + width,
+            top: line.topMm + cov.absTop,
+            bottom: line.topMm + cov.absTop + line.heightMm,
             width,
-            height: b.heightMm,
-          });
-        };
-        for (const g of inRange) {
-          if (band !== null && Math.abs(band.yMm - g.yMm) < 1e-6) {
-            band.to = g.xMm + g.widthMm;
-          } else {
-            if (band !== null) flush(band);
-            band = { yMm: g.yMm, heightMm: g.lineMaxFontSizeMm, from: g.xMm, to: g.xMm + g.widthMm };
-          }
-        }
-        if (band !== null) flush(band);
+            height: line.heightMm,
+          };
+        });
 
         items.push({
           frameId: cov.frameId,
