@@ -724,6 +724,58 @@ export const solveStreamWithFootnotes = (input: {
     carryOuts: [...carryList],
   };
 };
+/**
+ * 공유(스팬) 각주 밴드에서 본문 줄을 읽기 순서 기준으로 트리밍한다.
+ *
+ * 본문은 컬럼 0 → 1 → … 순으로 흐른다. 밴드가 커져 본문이 줄어들 때 잘려나가는
+ * 줄은 "각 컬럼의 하단"이 아니라 **읽기 순서의 끝**(마지막 컬럼의 하단부터)이어야
+ * 한다. 컬럼별 독립 트리밍은 컬럼 0 하단(읽기 순서상 앞쪽)의 각주 참조를 먼저
+ * 잘라 이월 순서를 뒤집는다.
+ *
+ * @param activePerCol - 컬럼별 본문 줄(`bottomMm`은 컬럼 내 누적 y)
+ * @param effectiveBottom - 밴드를 뺀 컬럼 본문 하단 한계(mm). 음수면 전 줄이 잘린다.
+ * @returns 읽기 순서 기준으로 트리밍된 컬럼별 줄 목록
+ *
+ * @example
+ * // 컬럼 0 하단(참조 1)과 컬럼 1 상단(참조 2)이 있을 때, 밴드가 커지면
+ * // 읽기 순서상 뒤쪽인 컬럼 1의 참조 2부터 잘려야 참조 1이 유지된다.
+ * // 컬럼 0 하단 bottomMm(105) > effectiveBottom(94.75)이어도 읽기 순서상 앞쪽이므로 유지된다.
+ * trimBodyLinesInReadingOrder(
+ *   [[{ lineIndex: 20, bottomMm: 105, footnoteIds: ['fn-1'] }],
+ *    [{ lineIndex: 5, bottomMm: 30, footnoteIds: ['fn-2'] }]],
+ *   94.75,
+ * );
+ * // → [[{ ... 'fn-1' }], []]  (fn-1 참조는 유지, fn-2 참조는 잘림)
+ */
+const trimBodyLinesInReadingOrder = (
+  activePerCol: readonly (readonly BodyLineMetrics[])[],
+  effectiveBottom: number,
+): BodyLineMetrics[][] => {
+  // 컬럼을 읽기 순서로 펼치며 컬럼 경계를 넘는 누적 하단(mm)을 추적한다.
+  const flat: { colIdx: number; line: BodyLineMetrics; cumBottomMm: number }[] = [];
+  let cumMm = 0;
+  for (let c = 0; c < activePerCol.length; c++) {
+    const col = activePerCol[c];
+    let prevBottom = 0;
+    for (const line of col) {
+      const heightMm = Math.max(0, line.bottomMm - prevBottom);
+      prevBottom = line.bottomMm;
+      cumMm += heightMm;
+      flat.push({ colIdx: c, line, cumBottomMm: cumMm });
+    }
+  }
+  // 본문 용량(mm) = 컬럼 수 × 컬럼 본문 하단 한계. 이 용량을 넘는 줄(읽기 순서 끝)은
+  // 잘려나가 후속 컬럼/프레임으로 이월된다.
+  const capacityMm = activePerCol.length * effectiveBottom;
+  const kept: BodyLineMetrics[][] = activePerCol.map(() => []);
+  for (const item of flat) {
+    if (item.cumBottomMm <= capacityMm + 1e-6) {
+      kept[item.colIdx]!.push(item.line);
+    }
+  }
+  return kept;
+};
+
 export const solveSpanningFootnotes = (params: {
   columnHeightMm: number;
   columnsBodyLines: readonly (readonly BodyLineMetrics[])[];
@@ -751,6 +803,9 @@ export const solveSpanningFootnotes = (params: {
   const gapBetweenMm = options.spaceBetweenFootnotesMm;
 
   let activePerCol = columnsBodyLines.map((col) => [...col]);
+  // 직전 반복의 유효 본문 하단 — 밴드가 비워진(경계 진동) 경우에도 공유 밴드 하단을
+  // 전 컬럼에 균일 적용하기 위해 추적한다(스팬 밴드는 컬럼별로 달라지지 않는다).
+  let lastEffectiveBottom = columnHeightMm;
 
   for (let iter = 0; iter < MAX_SPANNING_FOOTNOTE_PASSES; iter++) {
     const allOrderedIds: string[] = [];
@@ -784,11 +839,7 @@ export const solveSpanningFootnotes = (params: {
           },
         };
       }
-      const pushedPerCol = activePerCol.map((col, c) => {
-        if (col.length === (columnsBodyLines[c] ?? []).length) return columnHeightMm;
-        const lastKept = col[col.length - 1];
-        return lastKept !== undefined ? lastKept.bottomMm : columnHeightMm;
-      });
+      const pushedPerCol = columnsBodyLines.map(() => lastEffectiveBottom);
       return {
         sharedBandHeightMm: 0,
         bodyLineCounts: activePerCol.map((c) => c.length),
@@ -826,6 +877,7 @@ export const solveSpanningFootnotes = (params: {
     const totalNotes = notesSum + interGap;
     const sharedBandHeightMm = ruleHeightMm + gapBeforeMm + totalNotes;
     const effectiveBottom = columnHeightMm - sharedBandHeightMm;
+    lastEffectiveBottom = effectiveBottom;
 
     const maxLastBottom = Math.max(0, ...activePerCol.map((col) => col[col.length - 1]?.bottomMm ?? 0));
 
@@ -863,9 +915,7 @@ export const solveSpanningFootnotes = (params: {
           const finalTotalNotes = prevNotesHeight + usedH;
           const finalFnHeight = ruleHeightMm + gapBeforeMm + finalTotalNotes;
           const finalBandBottom = columnHeightMm - finalFnHeight;
-          const keptPerCol = activePerCol.map((col) =>
-            col.filter((l) => l.bottomMm <= finalBandBottom + 1e-6),
-          );
+          const keptPerCol = trimBodyLinesInReadingOrder(activePerCol, finalBandBottom);
           const firstKeptBottom =
             minFirstBottom > finalBandBottom ? minFirstBottom + ruleHeightMm + gapBeforeMm : undefined;
           let cursorY = anchorAtBodyBottom
@@ -914,9 +964,7 @@ export const solveSpanningFootnotes = (params: {
       }
     }
 
-    const trimmedPerCol = activePerCol.map((col) =>
-      col.filter((l) => l.bottomMm <= effectiveBottom + 1e-6),
-    );
+    const trimmedPerCol = trimBodyLinesInReadingOrder(activePerCol, effectiveBottom);
     const changed = trimmedPerCol.some((col, idx) => {
       const prevCol = activePerCol[idx];
       return prevCol !== undefined && col.length !== prevCol.length;

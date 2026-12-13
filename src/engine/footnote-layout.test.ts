@@ -184,14 +184,15 @@ describe("footnote-layout", () => {
       { lineIndex: 1, bottomMm: 25, footnoteIds: [] },
     ];
     // H = 40. fn-1(5) + fn-2(5) + gapBetween(1) + rule(1.25) + gapBefore(2) = 14.25
-    // effectiveBottom = 25.75 -> col1 loses line 1 (bottom 35), col2 keeps both (bottom 25 <= 25.75)!
+    // effectiveBottom = 25.75 — 읽기 순서 트리밍은 컬럼 경계를 넘어 뒤에서부터 잘라,
+    // col1은 두 줄 모두 유지하고 col2의 마지막 줄(bottom 60 > 2×25.75)만 잘린다.
     const spanned = solveSpanningFootnotes({
       columnHeightMm: 40,
       columnsBodyLines: [col1, col2],
       options: { ...DEFAULT_FOOTNOTE_OPTIONS, spanFootnotesAcrossColumns: true },
       measureFootnote: (id) => makeMeasured(id, [5]),
     });
-    expect(spanned.bodyLineCounts).toEqual([1, 2]);
+    expect(spanned.bodyLineCounts).toEqual([2, 1]);
     expect(spanned.footnoteResult.blocks.map((b) => b.footnoteId)).toEqual(["fn-1", "fn-2"]);
   });
 
@@ -393,7 +394,7 @@ describe("footnote-layout", () => {
     expect(maxSelBottom).toBeLessThanOrEqual(bandTopAbs + 1e-6);
   });
 
-  it("emits per-column push limits when the spanning trim oscillates", () => {
+  it("keeps the earlier footnote and drops the later one when the spanning band overflows", () => {
     const bodyLines0: BodyLineMetrics[] = [
       { lineIndex: 0, bottomMm: 10, footnoteIds: [] },
       { lineIndex: 1, bottomMm: 25, footnoteIds: ["fn-1"] },
@@ -402,15 +403,17 @@ describe("footnote-layout", () => {
       { lineIndex: 0, bottomMm: 10, footnoteIds: [] },
       { lineIndex: 1, bottomMm: 25, footnoteIds: ["fn-2"] },
     ];
+    // 밴드가 두 각주(8.25)를 못 담으면 읽기 순서의 뒤쪽(fn-2)이 먼저 잘린다.
+    // fn-1만 남으면 밴드 5.25, effectiveBottom = 24.75 — fn-1이 배치된다.
     const res = solveSpanningFootnotes({
       columnHeightMm: 30,
       columnsBodyLines: [bodyLines0, bodyLines1],
       options: { ...DEFAULT_FOOTNOTE_OPTIONS, allowSplitFootnotes: false },
       measureFootnote: (id) => makeMeasured(id, [2]),
     });
-    expect(res.pushedBodyLimitsMm).toEqual([10, 10]);
-    expect(res.footnoteResult.blocks).toHaveLength(0);
-    expect(res.footnoteResult.bodyMaxBottomMm).toBe(10);
+    expect(res.pushedBodyLimitsMm).toBeUndefined();
+    expect(res.footnoteResult.blocks.map((b) => b.footnoteId)).toEqual(["fn-1"]);
+    expect(res.footnoteResult.bodyMaxBottomMm).toBe(24.75);
   });
 });
 
