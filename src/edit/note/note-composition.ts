@@ -1,22 +1,17 @@
 import { inlineToPlain } from "../run-map";
 import { replaceTextInRange } from "../find-replace";
-import {
-  beginComposition,
-  cancelComposition,
-  endComposition,
-  updateComposition,
-  type CompositionState,
-} from "./ime-composition";
 import { createCompositionUnderlinePainter, type CompositionUnderlinePainter } from "./composition-underline";
 import type { NoteTextSurface } from "./note-text-surface";
 import type { EditManager } from "../edit-manager";
-import type { CursorBias } from "../core";
+import type { CursorBias, TextInputSession } from "../core";
 import type { NoteItemData, ParagraphBlockStyle } from "@/types";
 
-/** 각주 IME 조합 상태 머신이 컨트롤러에서 요구하는 훅. */
+/** 각주 IME 조합이 컨트롤러에서 요구하는 훅 — 조합 상태는 공유 세션이 소유한다. */
 export type NoteCompositionDeps = {
   manager: EditManager;
   footnoteId: string;
+  /** 조합 상태 + textarea 소유권/보류 정책을 소유하는 공유 입력 세션. */
+  session: TextInputSession;
   plainText: () => string;
   textarea: () => HTMLTextAreaElement | null;
   typingBoundaryBias: (offset: number) => CursorBias;
@@ -32,17 +27,22 @@ export type NoteCompositionDeps = {
 /**
  * 각주 IME 조합 수명 — 시작·갱신·확정·취소와 조합 밑줄 오버레이를 소유한다.
  *
+ * 조합 **상태**는 공유 `TextInputSession`이 소유한다(S-MECH — 본문 표면과 같은
+ * 세션). 이 컨트롤러는 각주 표면 고유의 기록·커밋·밑줄·정리를 수행하고, 조합
+ * 종료·취소마다 세션의 보류 큐를 어댑터 계약 순서에 맞춰 비운다:
+ * - 확정: 엔진 커밋·diff 이후 `flush("composition-end")`(§4.5)
+ * - 취소: 엔진 원상 복원 이후 `flush("composition-cancel")`
+ *
  * 조합 중에는 엔진 기록만 하고 `textChange`는 확정/취소가 1회 발행한다(본문 표면과
  * 동일 계약). 취소는 조합 시작 스냅샷으로 원상 복원한다.
  */
 export class NoteCompositionController {
-  private _state: CompositionState = { composing: false, startOffset: 0, data: "" };
   private _beforeContent: NoteItemData["content"] | null = null;
   private _beforeParagraphs: ParagraphBlockStyle[] | undefined = undefined;
   private readonly _underline: CompositionUnderlinePainter;
 
   /**
-   * @param deps - 매니저·커밋·오버레이 콜백
+   * @param deps - 세션·매니저·커밋·오버레이 콜백
    * @param surface - 조합 밑줄이 소비할 glyph 기하 표면
    * @throws 없음
    */
@@ -53,42 +53,45 @@ export class NoteCompositionController {
     this._underline = createCompositionUnderlinePainter(surface);
   }
 
-  /** 조합 중인가. */
+  /** 조합 중인가 — 공유 세션의 상태를 위임한다. */
   get isComposing(): boolean {
-    return this._state.composing;
+    return this._deps.session.isComposing;
   }
 
-  /** 조합 시작 note 오프셋. */
+  /** 조합 시작 note 오프셋 — 공유 세션의 상태를 위임한다. */
   get startOffset(): number {
-    return this._state.startOffset;
+    return this._deps.session.compositionStartOffset;
   }
 
-  /** 현재 조합 데이터 길이. */
+  /** 현재 조합 데이터 길이 — 공유 세션의 상태를 위임한다. */
   get dataLength(): number {
-    return this._state.data.length;
+    return this._deps.session.compositionData.length;
   }
 
   /** 조합 시작 — 선택 구간은 조합 텍스트로 대체된다. */
   start(): void {
-    const { manager, footnoteId } = this._deps;
+    const { manager, footnoteId, session } = this._deps;
     const focused = manager.focusedNote;
     if (focused === null || focused.footnoteId !== footnoteId) return;
     const note = manager.readFootnote(footnoteId);
     if (note === undefined) return;
     let startOffset = focused.noteOffset;
+    // 조합 시작 스냅샷은 선택 삭제 **이전** 내용이어야 한다 — 취소(compositioncancel)가
+    // 조합 텍스트뿐 아니라 선택까지 복원하게 한다. 선택 삭제 후 스냅샷을 남기면 취소가
+    // 선택 구간을 영구 삭제한다(선택 위 조합 → 취소 시 선택 소실 결함).
+    this._beforeContent = note.content;
+    this._beforeParagraphs = note.paragraphs;
     if (focused.selection !== null && focused.selection !== undefined) {
       const plain = inlineToPlain(note.content).text;
       const result = replaceTextInRange(note.content, note.paragraphs, plain, focused.selection.start, focused.selection.end, "");
       manager.updateFootnoteContent(footnoteId, result.content, result.paragraphs, false);
       startOffset = focused.selection.start;
       manager.moveNoteCaret(startOffset, null);
+      // 조합 시작 전 — 세션이 아직 조합 중이 아니므로 즉시 동기가 허용된다.
       this._deps.syncTextareaFromNote();
       this._deps.updateOverlays();
     }
-    const afterNote = manager.readFootnote(footnoteId);
-    this._beforeContent = afterNote?.content ?? null;
-    this._beforeParagraphs = afterNote?.paragraphs;
-    this._state = beginComposition(startOffset);
+    session.beginComposition(startOffset);
   }
 
   /**
@@ -96,18 +99,24 @@ export class NoteCompositionController {
    * @throws 없음
    */
   update(ev: CompositionEvent): void {
-    if (!this._state.composing) return;
-    const { manager, footnoteId } = this._deps;
+    const { session, manager, footnoteId } = this._deps;
+    if (!session.isComposing) return;
     const data = ev.data ?? "";
-    const start = this._state.startOffset;
-    const prevLen = this._state.data.length;
+    const start = session.compositionStartOffset;
+    const prevLen = session.compositionData.length;
     const note = manager.readFootnote(footnoteId);
     if (note === undefined) return;
     const plain = inlineToPlain(note.content).text;
     const result = replaceTextInRange(note.content, note.paragraphs, plain, start, start + prevLen, data);
-    manager.updateFootnoteContent(footnoteId, result.content, result.paragraphs, false);
-    this._state = updateComposition(this._state, data);
+    // 순서 계약(§5 WU-1.4.3): 세션 조합 데이터 → 논리 커서 → 엔진 기록.
+    // updateFootnoteContent가 갱신 전 커서로 동기 sync하는 일은 세션 보류가
+    // 막으며, 논리 상태는 기록에 앞서 정확해야 한다.
+    session.updateComposition(data);
     const compositionCaret = start + data.length;
+    manager.moveNoteCaret(compositionCaret, null);
+    manager.updateFootnoteContent(footnoteId, result.content, result.paragraphs, false);
+    // 배치(엔진 기록)가 반영된 뒤 행 소유권 bias를 재확정한다 — 갱신 전 기하의
+    // bias로 커서 주차하면 조합 끝이 줄 경계일 때 캐럿 행이 어긋난다.
     manager.moveNoteCaret(compositionCaret, null, this._deps.typingBoundaryBias(compositionCaret));
     manager._notifyNoteCursorMove(footnoteId);
     this._deps.mountInOwnedFrame();
@@ -115,57 +124,78 @@ export class NoteCompositionController {
     this.paintUnderline();
   }
 
-  /** 조합 확정 — 엔진 커밋과 `textChange` 1회를 보장한다. */
+  /**
+   * 조합 확정 — 엔진 커밋과 `textChange` 1회를 보장하고 세션 보류 큐를 비운다.
+   *
+   * @throws 없음
+   */
   end(): void {
-    this._state = endComposition(this._state);
+    const { session } = this._deps;
+    session.endComposition();
     this._beforeContent = null;
     this._beforeParagraphs = undefined;
     const textarea = this._deps.textarea();
-    if (textarea === null) return;
+    if (textarea === null) {
+      session.flush("composition-end");
+      return;
+    }
     const diffExists = textarea.value !== this._deps.plainText();
     this._deps.commitInput();
     this._underline.clear();
     if (!diffExists) this._deps.notifyTextChange();
+    // 어댑터 계약 순서 — window diff(엔진 커밋) 이후에 보류 textarea sync 1회.
+    session.flush("composition-end");
   }
 
-  /** 조합 취소 — 시작 스냅샷으로 원상 복원하고 `textChange` 1회를 발행한다. */
+  /**
+   * 조합 취소 — 시작 스냅샷으로 원상 복원하고 `textChange` 1회를 발행한다.
+   *
+   * @throws 없음
+   */
   cancel(): void {
-    const { manager, footnoteId } = this._deps;
-    const startOffset = this._state.startOffset;
-    this._state = cancelComposition(this._state);
+    const { manager, footnoteId, session } = this._deps;
+    const startOffset = session.compositionStartOffset;
+    session.cancelComposition();
     if (this._beforeContent !== null) {
       manager.updateFootnoteContent(footnoteId, this._beforeContent, this._beforeParagraphs, false);
       this._beforeContent = null;
       this._beforeParagraphs = undefined;
     }
     manager.moveNoteCaret(startOffset, null);
+    // 엔진 복원 이후 즉시 동기 — 세션이 이미 취소 상태이므로 직접 쓰기가 허용된다(§4.5).
     this._deps.syncTextareaFromNote();
     this._underline.clear();
     this._deps.notifyTextChange();
     manager._notifyNoteCursorMove(footnoteId);
+    session.flush("composition-cancel");
   }
 
   /** blur·visibilitychange 공통 확정 — textarea에 조합 텍스트를 반영한 뒤 확정한다. */
   finalize(): void {
-    if (!this._state.composing) return;
+    const { session } = this._deps;
+    if (!session.isComposing) return;
     const textarea = this._deps.textarea();
     if (textarea !== null) {
+      // 의도적 예외(§4.5): blur/visibility에서는 조합 종료를 위해 네이티브 IME가
+      // 소유한 textarea value를 직접 쓴다 — flush는 `end()`가 마친다.
       const plain = this._deps.plainText();
-      textarea.value = plain.slice(0, this._state.startOffset)
-        + this._state.data
-        + plain.slice(this._state.startOffset + this._state.data.length);
+      const startOffset = session.compositionStartOffset;
+      textarea.value = plain.slice(0, startOffset)
+        + session.compositionData
+        + plain.slice(startOffset + session.compositionData.length);
     }
     this.end();
   }
 
   /** 조합 범위의 라인별 1px 밑줄을 다시 그린다. */
   paintUnderline(): void {
-    if (!this._deps.hasHost() || !this._state.composing || this._state.data.length === 0) {
+    const { session } = this._deps;
+    if (!this._deps.hasHost() || !session.isComposing || session.compositionData.length === 0) {
       this._underline.clear();
       return;
     }
-    const start = this._state.startOffset;
-    this._underline.paint(this._deps.footnoteId, start, this._state.data.length, this._deps.insertionColor(start));
+    const start = session.compositionStartOffset;
+    this._underline.paint(this._deps.footnoteId, start, session.compositionData.length, this._deps.insertionColor(start));
   }
 
   /** 조합 밑줄을 제거한다. */

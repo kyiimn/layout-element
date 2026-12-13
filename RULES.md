@@ -302,13 +302,14 @@ containerLineCount = floor(editableHeight / lineHeight) + 1
 
 > 본문(일반 텍스트 프레임)과 각주 본문은 **같은 편집 메커니즘**(같은 진실의 위치·같은 입력 코어·같은 동기화)을 쓴다. 코어를 추출해 쓰면 버그도 함께 전달되므로, 어느 한쪽이 수정되었을 때 **함께 수정·검증**되어야 한다. (설계: `docs/NOTE_EDITING_SHARED_MECHANISM_IMPLEMENTATION_PLAN.md` §11)
 
-1. **공유 메커니즘 목록을 단일 소스로 유지한다.** 소비자(본문·각주)가 둘 이상인 메커니즘: 커서·선택 모델, 키보드 내비게이션, IME 조합, 클립보드, pending style, 서식 단축키, 문단 속성·명명 문단 스타일 명령, 커서·선택 표시, 히트→오프셋 판정, 논리 텍스트↔호스트 매핑(재호스트), 확정 타이밍, 인라인 콘텐츠 연산(`inlineToPlain`·`replaceTextInRange`·`spliceNoteContent`), 각주 글리프 기하(`buildFootnoteGlyphAreas`).
+1. **공유 메커니즘 목록을 단일 소스로 유지한다.** 소비자(본문·각주)가 둘 이상인 메커니즘: 커서·선택 모델, 키보드 내비게이션, IME 조합, **IME 조합·textarea 소유권·보류 sync(`src/edit/core/text-input-session.ts` — §18.6)**, **keydown 라우터·조합 키 정책·수명 훅(`src/edit/core/key-policy.ts`·`key-router.ts` — §18.7)**, 클립보드, pending style, 서식 단축키, 문단 속성·명명 문단 스타일 명령, 커서·선택 표시, 히트→오프셋 판정, 논리 텍스트↔호스트 매핑(재호스트), 확정 타이밍, 인라인 콘텐츠 연산(`inlineToPlain`·`replaceTextInRange`·`spliceNoteContent`), 각주 글리프 기하(`buildFootnoteGlyphAreas`).
 2. **한쪽에서 찾은 결함은 공유 지점에서 고친다.** 원인이 공유 메커니즘에 있으면 코어(또는 공유 함수·상수)에서 고치고, 한쪽 어댑터·호스트에서 우회 분기를 추가하지 않는다.
 3. **고친 쪽과 짝이 되는 쪽을 같은 변경에서 확인한다.** 공유 메커니즘 수정은 양쪽 표면의 동일 시나리오를 실행하는 파리티 코퍼스(`src/edit/core/surface-parity.test.ts` — Phase B)를 갱신·통과시켜야 한다.
 4. **새 동작은 두 표면에 함께 추가한다.** 한쪽만 가능한 동작은 표면 고유 기능으로 분류하고 사유를 스펙에 적는다.
 5. **코드·어댑터·스펙을 같은 변경에서 맞춘다.** 동작·상수·계약 변경은 (a) 코어 (b) 양쪽 어댑터 (c) 스펙의 계약표를 한 변경에서 함께 갱신한다.
 6. **표면별 상수를 만들지 않는다.** 커서 폭(`CURSOR_WIDTH_PX`)·디바운스 시간·z-index·허용 오차는 공유 상수 하나만 쓴다.
 7. **엔진 소비자를 함께 검증한다.** `buildFootnoteGlyphAreas`·`footnote-layout.ts`·`paragraph-print.ts`처럼 화면과 pdf-gen이 같이 쓰는 엔진 함수를 수정하면 인쇄 동일성(§9.7 — 화면=인쇄=전체 재조판)을 같은 변경에서 통과시킨다.
+8. **코어 세션 밖에서 조합 중 textarea를 쓰지 않는다.** 조합(`TextInputSession.isComposing`) 중 네이티브 IME가 textarea의 value/selection을 소유한다 — 외부 sync·재호스트·사용자 주입은 공유 세션(`syncTextarea`/`moveHost`/`canApplyExternalContent`)을 거쳐야 하고, raw 조합 상태 필드(`_isComposing`·`_compositionStartOffset`·`_compositionData`)를 컨트롤러에 재도입하지 않는다(`src/edit/text-input-ownership.test.ts` 정적 검사 + `surface-parity.test.ts` IME 소유권 행). **keydown/keyup 판정도 코어가 소유한다** — 표면 컨트롤러에 `event.key === "..."` 분기·`case "Arrow..."`·직접 `isComposing`/input 가드·blur/visibility 접착을 두지 않고 `routeEditableKeyDown`·`consumeCompositionKey`·`guardCompositionInput`·`finalizeOnBlur`/`finalizeOnVisibilityHidden`을 소비한다(§18.7).
 
 ### 2.14 각주 본문 기록 — 엔진 단일 경로 (A-1)
 

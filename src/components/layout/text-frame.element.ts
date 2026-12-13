@@ -807,6 +807,7 @@ export class LayoutTextFrameElement extends HTMLElement {
     const root = this.shadowRoot ?? this;
     root.addEventListener('mousedown', this._routeNoteBandPointer as EventListener, true);
     root.addEventListener('click', this._routeNoteBandClick as EventListener, true);
+    root.addEventListener('dblclick', this._routeNoteBandDblclick as EventListener, true);
   }
 
   /** 밴드 포함 판정(엔진 기하 단일 소스). 세션 입력 요소 클릭은 표면 내부 이벤트로 둔다. */
@@ -859,6 +860,18 @@ export class LayoutTextFrameElement extends HTMLElement {
     manager.noteEditSession?.beginNoteDrag(ev.shiftKey, prevSelection);
   };
 
+  /**
+   * 각주 밴드 dblclick 흡수 — 각주 단어/문단 선택은 클릭 카운터(click 경로)가
+   * 소유하므로, 본문 `_onDoubleClick`(인터랙션 레이어)으로 새어 들어가 본문 텍스트에
+   * 단어 선택이 일어나는 결함을 막는다. 밴드 밖 좌표는 흡수하지 않는다.
+   */
+  private _routeNoteBandDblclick = (ev: MouseEvent): void => {
+    const route = this._noteBandRouteFromEvent(ev);
+    if (route === undefined) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+  };
+
   private _routeNoteBandClick = (ev: MouseEvent): void => {
     const route = this._noteBandRouteFromEvent(ev);
     if (route === undefined) return;
@@ -876,7 +889,10 @@ export class LayoutTextFrameElement extends HTMLElement {
       // 실행되어야 한다 — 실브라우저 dblclick/tripleclick은 mousedown+click이
       // 2~3회 반복이므로, _bandPressRouted가 handleNoteClick을 스킵하면
       // 클릭 카운터가 무영향 상태로 남는다(더블클릭 선택 미작동 결함).
-      manager.noteEditSession?.handleNoteClick();
+      // 좌표를 전달한다 — 위치 무관 시간 창만 보던 카운터는 커서 조정을 위한
+      // 재클릭(다른 위치, 창 내)을 더블클릭으로 오인해 무공백 한글 문단 전체
+      // 선택·캐럿 문단 끝 점프를 만들었다(사용자 보고 — 실측 재현).
+      manager.noteEditSession?.handleNoteClick(ev.clientX, ev.clientY);
       return;
     }
     // mousedown(`_routeNoteBandPointer`)이 이미 폴백을 발행했으면 click에서 중복 발행 금지.

@@ -13,6 +13,7 @@ import {
 } from "../text-navigation";
 import type { EditManager, NoteSelectionRange } from "../edit-manager";
 import type { NoteTextSurface } from "./note-text-surface";
+import type { EditableKeyEvent } from "../core";
 
 /** 각주 내비게이션이 컨트롤러에서 요구하는 콜백·표면 계약. */
 export type NoteNavigationDeps = {
@@ -21,7 +22,6 @@ export type NoteNavigationDeps = {
   surface: Pick<NoteTextSurface, "getLineAt" | "paragraphRangeAt" | "length">;
   plainText: () => string;
   mountInOwnedFrame: () => void;
-  updateOverlays: () => void;
   syncTextareaFromNote: () => void;
   paintCaret: () => void;
   paintSelection: () => void;
@@ -101,7 +101,7 @@ const computeVerticalNoteOffset = (
  * @returns 내비게이션 키를 소비했으면 true
  * @throws 없음
  */
-export const handleNoteNavigation = (deps: NoteNavigationDeps, ev: KeyboardEvent): boolean => {
+export const handleNoteNavigation = (deps: NoteNavigationDeps, ev: EditableKeyEvent): boolean => {
   const focused = deps.manager.focusedNote;
   if (focused === null || focused.footnoteId !== deps.footnoteId) return false;
   const key = ev.key;
@@ -121,8 +121,8 @@ export const handleNoteNavigation = (deps: NoteNavigationDeps, ev: KeyboardEvent
   const ctx: NavContext = {
     content: deps.plainText(),
     offset: cursor.offset,
-    hasShortcut: ev.ctrlKey || ev.metaKey,
-    isShift: ev.shiftKey,
+    hasShortcut: ev.ctrlKey === true || ev.metaKey === true,
+    isShift: ev.shiftKey === true,
     cursor,
     mapper: { findVisualLineBounds: (o) => deps.surface.getLineAt(o) },
     isThreadtextFrame: false,
@@ -189,11 +189,9 @@ export const handleNoteNavigation = (deps: NoteNavigationDeps, ev: KeyboardEvent
     default:
       return false;
   }
-  syncCursor();
+  // 이동 후 갱신(textarea 동기·커서/선택 배치·스타일·cursorMove)은 공유 코어
+  // `finishNavigation`이 단일 소유한다. 각주 표면은 커버리지 재호스트(재료화+이관)
+  // 만 남긴다 — 멀티 커버리지/가상화 고유 표면 책임.
   deps.mountInOwnedFrame();
-  deps.updateOverlays();
-  if (key === "ArrowUp" || key === "ArrowDown" || key === "Home" || key === "End") {
-    deps.manager._notifyNoteCursorMove(deps.footnoteId);
-  }
   return true;
 };

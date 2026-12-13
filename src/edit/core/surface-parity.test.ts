@@ -60,13 +60,26 @@ type ParityRow = {
 const GROUP_MIN_ROWS: readonly { group: ParityGroup; min: number }[] = [
   { group: "cursor", min: 8 },
   { group: "selection", min: 6 },
-  { group: "ime", min: 2 },
+  { group: "ime", min: 5 },
   { group: "clipboard", min: 4 },
   { group: "style", min: 3 },
   { group: "display", min: 1 },
-  { group: "lifetime", min: 2 },
+  { group: "lifetime", min: 3 },
   { group: "paragraph-style", min: 2 },
 ];
+
+/**
+ * 외부 sync 트리거 — 소유권 행이 소비하는 표면별 진입점.
+ * 본문은 렌 후 window sync(`postRender`), 각주는 외부 재동기(`resync`)가
+ * 같은 "조합 중 textarea 무변경" 계약 위에서 만난다(계획 §5 WU-3.1).
+ */
+const triggerExternalSync = (t: ParitySurface): void => {
+  if (t.kind === "body") {
+    (t.surface as unknown as { postRender: (fullRebuild?: boolean) => void }).postRender(false);
+  } else {
+    (t.surface as unknown as { resync: () => void }).resync();
+  }
+};
 
 const ensureJsdomShims = (): void => {
   if (!globalThis.CSS) {
@@ -576,6 +589,46 @@ const PARITY_ROWS: readonly ParityRow[] = [
       expect(t.committedPlainText()).toBe("apple banana cherry");
     },
   },
+  {
+    name: "조합 중 외부 sync는 textarea value/selection을 바꾸지 않는다",
+    group: "ime",
+    run: (t) => {
+      t.textarea.setSelectionRange(0, 0);
+      composeData(t.textarea, "compositionstart", "");
+      t.textarea.value = `하${t.textarea.value}`;
+      t.textarea.setSelectionRange(1, 1);
+      composeData(t.textarea, "compositionupdate", "하");
+      const valueDuring = t.textarea.value;
+      const selDuring = t.textarea.selectionStart;
+      const setSel = vi.spyOn(t.textarea, "setSelectionRange");
+      triggerExternalSync(t);
+      expect(t.textarea.value).toBe(valueDuring);
+      expect(t.textarea.selectionStart).toBe(selDuring);
+      expect(t.textarea.selectionEnd).toBe(selDuring);
+      expect(setSel).not.toHaveBeenCalled();
+      setSel.mockRestore();
+      composeData(t.textarea, "compositioncancel", "");
+    },
+  },
+  {
+    name: "조합 종료 후 보류 sync가 1회 반영된다",
+    group: "ime",
+    run: (t) => {
+      t.textarea.setSelectionRange(0, 0);
+      composeData(t.textarea, "compositionstart", "");
+      t.textarea.value = `하${t.textarea.value}`;
+      t.textarea.setSelectionRange(1, 1);
+      composeData(t.textarea, "compositionupdate", "하");
+      triggerExternalSync(t);
+      // 네이티브 확정 — 조합 종료로 보류분이 최종 상태에 정착한다.
+      composeData(t.textarea, "compositionend", "하");
+      t.surface.commit("composition");
+      expect(t.committedPlainText()).toBe("하apple banana cherry");
+      expect(t.textarea.value).toBe("하apple banana cherry");
+      expect(t.textarea.selectionStart).toBe(1);
+      expect(t.textarea.selectionEnd).toBe(1);
+    },
+  },
 
   // ── 클립보드 ──
   {
@@ -715,6 +768,32 @@ const PARITY_ROWS: readonly ParityRow[] = [
       typeTextAt(t, len + 1, "2");
       expect(t.committedPlainText()).toContain("12");
       expect(currentTextarea(t)).toBe(before);
+    },
+  },
+  {
+    name: "조합 중 host 이동·재구축은 보류되고 종료 후 같은 입력 요소로 정착한다",
+    group: "lifetime",
+    run: (t) => {
+      const before = t.textarea;
+      t.textarea.setSelectionRange(0, 0);
+      composeData(t.textarea, "compositionstart", "");
+      t.textarea.value = `하${t.textarea.value}`;
+      t.textarea.setSelectionRange(1, 1);
+      composeData(t.textarea, "compositionupdate", "하");
+      // 표면별 host 갱신 진입 — 각주 mountIn(재호스트), 본문 postRender(window 재동기).
+      // 조합 중에는 세션이 보류해 입력 요소·value 동일성이 유지된다.
+      if (t.kind === "note") {
+        (t.surface as unknown as { mountIn: (hostFrame: HTMLElement) => void })
+          .mountIn(t.frameEl);
+      } else {
+        triggerExternalSync(t);
+      }
+      expect(t.textarea).toBe(before);
+      expect(t.textarea.value).toBe("하apple banana cherry");
+      composeData(t.textarea, "compositioncancel", "");
+      // 종료 후 — 같은 입력 요소로 정착(재구축 없음).
+      expect(currentTextarea(t)).toBe(before);
+      expect(currentTextarea(t).value).toBe("apple banana cherry");
     },
   },
 

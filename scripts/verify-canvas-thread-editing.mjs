@@ -149,8 +149,8 @@ const result = await page.evaluate(async () => {
   ta.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, isComposing: true, data: '가' }));
   await sleep(400);
   const overlay = f2.shadowRoot.querySelector('div[data-composition-overlay]');
-  const compLen = ctl2._compositionData.length;
-  const compStartStory = ctl2._compositionStartOffset;
+  const compLen = ctl2._textInput.compositionData.length;
+  const compStartStory = ctl2._textInput.compositionStartOffset;
   // 기대값: 조합 첫 글자의 story 절대 오프셋 rect → 문단 로컬 px 변환.
   // mapper.getCharRect는 story 절대를 소비하고 문단 로컬 px를 반환한다 (def-1
   // 수정 후 동일 공식). deco는 overlay(문단 shadow root 절대)에 배치되므로

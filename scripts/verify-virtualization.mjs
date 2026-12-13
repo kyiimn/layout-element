@@ -501,7 +501,7 @@ const r = await page.evaluate(async () => {
     const k5StartLocal = k5Start - winStartK5;
     for (const data of growSeqs) {
       const curV = taK.value;
-      const prevLen = ctrl._compositionData?.length ?? 0;
+      const prevLen = ctrl._textInput.compositionData?.length ?? 0;
       taK.value = curV.slice(0, k5StartLocal) + data + curV.slice(k5StartLocal + prevLen);
       taK.setSelectionRange(k5StartLocal + data.length, k5StartLocal + data.length);
       taK.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data }));
@@ -513,7 +513,7 @@ const r = await page.evaluate(async () => {
         offset: ctrl._cursorModel.offset,
         x: cEl ? cEl.left : null,
         placementNull: ctrl._mapper.getCursorPlacement(ctrl._cursorModel.offset, true) === null,
-        composing: ctrl._isComposing,
+        composing: ctrl._textInput.isComposing,
       });
     }
     // 커밋
@@ -524,7 +524,7 @@ const r = await page.evaluate(async () => {
     const tcNow = engFrame1().textContent;
     return {
       track, k5Start,
-      composing: ctrl._isComposing,
+      composing: ctrl._textInput.isComposing,
       storyLen: Array.isArray(tcNow) ? tcNow.map(x => typeof x === 'string' ? x.length : (x.content?.length ?? 0)).reduce((a, b) => a + b, 0) : tcNow.length,
       tcHead: (Array.isArray(tcNow) ? JSON.stringify(tcNow).slice(0, 3) + '...' + tcNow.length : String(tcNow).slice(0, 50)),
       focusedId: focusedAfter?.id ?? null,
@@ -627,7 +627,7 @@ const r = await page.evaluate(async () => {
     const sL6 = start6 - ws6;
     const track6 = [];
     for (const data of k6Seqs) {
-      const prevLen = ctrl6._compositionData?.length ?? 0;
+      const prevLen = ctrl6._textInput.compositionData?.length ?? 0;
       ta6.value = ta6.value.slice(0, sL6) + data + ta6.value.slice(sL6 + prevLen);
       ta6.setSelectionRange(sL6 + data.length, sL6 + data.length);
       ta6.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data }));
@@ -646,7 +646,7 @@ const r = await page.evaluate(async () => {
       committedLen: committed6.length,
       insertedExact: committed6 === base6,
       cursor: ctrl6._cursorModel.offset,
-      composingCleared: !ctrl6._isComposing,
+      composingCleared: !ctrl6._textInput.isComposing,
     };
   })();
   const k6Verdict = {
@@ -714,13 +714,13 @@ const r = await page.evaluate(async () => {
     let trackCompLen = 0;
     for (const s of K7_ACC.match(/.{2}/g)) {
       acc += s;
-      const prevLen = ctrl7._compositionData?.length ?? 0;
+      const prevLen = ctrl7._textInput.compositionData?.length ?? 0;
       ta7.value = ta7.value.slice(0, startL7) + acc + ta7.value.slice(startL7 + prevLen);
       ta7.setSelectionRange(startL7 + acc.length, startL7 + acc.length);
       ta7.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: acc }));
       ta7.dispatchEvent(new InputEvent('input', { bubbles: true, data: acc, isComposing: true }));
       await sleep(60);
-      trackCompLen = ctrl7._compositionData?.length ?? 0;
+      trackCompLen = ctrl7._textInput.compositionData?.length ?? 0;
     }
     // compositionend(조합 확정) — 커서가 조합 끝(startAbs7 + 8)을 유지하는가
     ta7.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: K7_ACC }));
@@ -751,7 +751,7 @@ const r = await page.evaluate(async () => {
       preTail: prePlain7?.slice?.(-10) ?? '',
       focusedId: emK7.focusedTextFrame?.id ?? null,
       offsetAfter: ctrl7._cursorModel.offset,
-      composingCleared: !ctrl7._isComposing,
+      composingCleared: !ctrl7._textInput.isComposing,
     };
   })();
   const k7Verdict = {
@@ -838,7 +838,7 @@ const r = await page.evaluate(async () => {
       storyIntact: postStory8 === base8,
       postTail: postStory8.slice(startAbs8 - 4, startAbs8 + K8_ACC.length + 2),
       offsetAfter: ctrl8._cursorModel.offset,
-      composingCleared: !ctrl8._isComposing,
+      composingCleared: !ctrl8._textInput.isComposing,
     };
   })();
   const k8Verdict = {
@@ -922,7 +922,7 @@ const r = await page.evaluate(async () => {
         && postStory9.slice(0, 8) === preHeadHead9(),
       seamTail: postStory9.slice(insertAt - 2, insertAt + 8),
       cursorAfter: ctrl9b._cursorModel.offset,
-      composingCleared: !ctrl9b._isComposing,
+      composingCleared: !ctrl9b._textInput.isComposing,
     };
     function preHeadHead9() {
       return kStory.slice(0, 8);

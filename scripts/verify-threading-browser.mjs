@@ -374,7 +374,7 @@ const r = await page.evaluate(`
       ta3.dispatchEvent(new InputEvent('input', { bubbles: true, data: 'ㅎ', isComposing: true }));
       await waitRaF();
       const composingState = {
-        isComposing: controller3._isComposing === true,
+        isComposing: controller3._textInput.isComposing === true,
         storyUnchangedDuringCompose: plainOf(engine.data.stories[0].content) === beforeStory
           || plainOf(engine.data.stories[0].content).length >= beforeStory.length,
       };
@@ -392,7 +392,7 @@ const r = await page.evaluate(`
         composingState,
         storyGrewAfterCommit: storyAfter.length >= beforeStory.length,
         committedInStory: storyAfter.includes('한'),
-        commitIsComposingFalse: controller3._isComposing === false,
+        commitIsComposingFalse: controller3._textInput.isComposing === false,
         seamAfterCommit: f2DomAfter.length > 0 && storyAfter[f2After.contentFrom] === f2DomAfter[0],
         chainOk: f2After.contentFrom === engine.findEngineById(headId3).overflowContentFrom,
       };
@@ -652,13 +652,13 @@ console.log('\n[5] 타이핑 스트레스 — flush 통합·재진입 차단 (P1
 console.log('\n[6] IME 조합 × 스레드 flush (P2-12)');
 {
   if (r.ime) {
-    check('조합 중 _isComposing 유지 (flush가 조합 상태 훼손 안 함)',
+    check('조합 중 세션 isComposing 유지 (flush가 조합 상태 훼손 안 함)',
       r.ime.composingState.isComposing,
       `isComposing=${r.ime.composingState.isComposing}`);
     check('조합 커밋 후 story에 반영 (한글 커밋 전파)',
       r.ime.storyGrewAfterCommit && r.ime.committedInStory,
       `grew=${r.ime.storyGrewAfterCommit} '한' in story=${r.ime.committedInStory}`);
-    check('커밋 후 조합 종료 (_isComposing false)',
+    check('커밋 후 조합 종료 (세션 isComposing false)',
       r.ime.commitIsComposingFalse);
     check('커밋 후 체인 seam 정합 유지',
       r.ime.seamAfterCommit && r.ime.chainOk,

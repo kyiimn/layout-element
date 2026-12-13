@@ -24,11 +24,22 @@ import {
   applyStyleShortcutCommand,
   copySelection,
   createClickCounter,
+  createTextInputSession,
   cutSelection,
+  finalizeOnBlur,
+  finalizeOnVisibilityHidden,
   findWordBoundaries,
+  guardCompositionInput,
+  isCursorNavigationKey,
+  routeEditableKeyDown,
   pastePlainText,
   parseStyleShortcut,
   type ClickCounter,
+  type EditableClipboardAction,
+  type EditableDeleteKey,
+  type EditableKeyEvent,
+  type EditableNavigationKey,
+  type KeyRouting,
 } from "./core";
 import { createCommitScheduler, type CommitScheduler } from "./commit-scheduler";
 import type { TextLineData } from "@/types/layout/text/text-line.type";
@@ -169,14 +180,13 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   private _handleVisibilityChange: () => void;
   private _clickCounter: ClickCounter;
 
-  private _isComposing: boolean = false;
-  private _compositionStartOffset: number = 0;
-
+  /** 공유 입력 세션 — 조합 상태 + textarea 소유권/보류 정책의 단일 소스(본문·각주 공통). */
+  private readonly _textInput = createTextInputSession();
+  /** 공유 keydown 라우터 훅 묶음 — 판정·순서는 코어, 실행은 이 컨트롤러가 소유한다. */
+  private readonly _keyRouting: KeyRouting;
   private _compositionSession: number = 0;
   private _compositionBeforeContent: string = "";
   private _compositionBeforeParagraphs: ParagraphBlockStyle[] | undefined = undefined;
-  /** 조합 중인 텍스트 (마지막 compositionupdate의 event.data) */
-  private _compositionData: string = "";
   /** postRender에서 조합 범위 span에 밑줄을 적용했는지 추적 */
   private _compositionUnderlineApplied: boolean = false;
   /**
@@ -218,6 +228,25 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     this._mapper = new TextEditCoordinateMapper(textFrame, manager);
     this._commitScheduler = createCommitScheduler(() => this._commitPendingInput());
     this._clickCounter = createClickCounter(300);
+    this._keyRouting = {
+      session: this._textInput,
+      onEscape: (event) => this._handleEscapeKey(event),
+      onCompositionCancel: (event) => {
+        event.preventDefault();
+        this._onCompositionCancel();
+      },
+      parkCompositionSelection: (offset, event) => {
+        event.preventDefault();
+        const localParkOffset = offset - this._taWindowStart();
+        this._taSetSelectionWindow(localParkOffset, localParkOffset);
+      },
+      clipboard: (action, event) => this._handleClipboardAction(action, event),
+      styleShortcut: (event) => this._hasEditableModel() && this._tryHandleTextStyleShortcut(event),
+      navigate: (key, event) => this._handleNavigationKey(key, event),
+      deleteKey: (key, event) => this._handleDeleteKey(key, event),
+      enter: (event) => this._handleEnterKey(event),
+      tab: (event) => this._handleTabKey(event),
+    };
 
     this._textarea = this._createTextarea();
     this._cursorEl = document.createElement("x-layout-cursor") as LayoutCursorElement;
@@ -273,26 +302,24 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
 
     this._handleVisibilityChange = () => {
       if (!document.hidden) return;
-      const wasComposing = this._isComposing;
-      // 조합 길이는 클리어 **이전**에 캡처한다 — _resetCompositionState가 비운다.
-      const compositionLength = this._compositionData.length;
-      this._resetCompositionState();
-
-      if (wasComposing) {
-        const model = this._textFrame.model;
-        if (model) {
-          const winStart = this._taWindowStart();
-          const taComposed = this._textarea.value.length
-            - this._compositionBeforeContent.slice(winStart, this._taWindowEnd()).length;
-          this._cursorModel.offset = this._compositionStartOffset + Math.max(compositionLength, taComposed);
-          this._cursorModel.bias = 'start';
-          this._textFrame.scheduleRender();
-        }
-      }
-
-      // 보류 입력 확정은 조합 여부와 무관하다 — composing 게이트 안에 두면 일반
-      // 입력 중 hidden 전환에서 미커밋 dirty가 남아 extractData dirty 가드가 throw한다.
-      this._commitScheduler.flush();
+      // 수명 접착 순서(조합 종료 → 커밋 → flush)는 공유 key-policy가 소유한다.
+      // 보류 입력 확정은 조합 여부와 무관하다 — 일반 입력 중 hidden 전환에서
+      // 미커밋 dirty가 남으면 extractData dirty 가드가 throw한다.
+      finalizeOnVisibilityHidden(this._textInput, {
+        onCompositionPending: (compositionLength) => {
+          this._resetCompositionState();
+          const model = this._textFrame.model;
+          if (model) {
+            const winStart = this._taWindowStart();
+            const taComposed = this._textarea.value.length
+              - this._compositionBeforeContent.slice(winStart, this._taWindowEnd()).length;
+            this._cursorModel.offset = this._textInput.compositionStartOffset + Math.max(compositionLength, taComposed);
+            this._cursorModel.bias = 'start';
+            this._textFrame.scheduleRender();
+          }
+        },
+        onCommit: () => this._commitScheduler.flush(),
+      });
     };
     document.addEventListener("visibilitychange", this._handleVisibilityChange);
 
@@ -532,11 +559,13 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     this._optimisticSpan = null;
     const model = this._textFrame.model;
     if (model) {
-      if (!this._isComposing) {
+      this._textInput.syncTextarea(() => {
         // plainText는 캐시 getter이므로 inlineToPlain 대신 사용해도 O(N) 순회가 아니다.
         // 런 맵이 정규화(normalizeNow)된 상태에서는 모델과 textarea가 일치하는 것이
         // 정상 경로이므로, 값이 다를 때만 전체 runMap 재구축이 실행된다.
         // ⑥ window 계약: 비교는 model의 window 슬라이스와 textarea로 한다.
+        // 조합 중에는 세션이 최신 작업으로 보류한다 — compositionend의 window
+        // diff가 textarea를 읽은 뒤 flush("composition-end")로 1회 실행된다.
         const modelText = model.plainText;
         const winStart = this._taWindowStart();
         const winEnd = this._taWindowEnd();
@@ -548,7 +577,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
           this._runMap = modelRunMap;
         }
         this._syncTextareaSelection();
-      }
+      });
     }
 
     // 커서/선택 배치(getBoundingClientRect)는 재적용 span 수에 따라 갈린다.
@@ -575,7 +604,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       this._updateSelection();
     }
 
-    if (this._isComposing) {
+    if (!this._textInput.canWriteTextarea) {
       if (this._domEditing) {
         this._applyCompositionUnderline();
       } else {
@@ -686,7 +715,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       return;
     }
 
-    const clickCount = this._clickCounter.record();
+    const clickCount = this._clickCounter.record(event.clientX, event.clientY);
 
     if (clickCount >= 3) {
       event.preventDefault();
@@ -919,7 +948,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
    * @throws 없음
    */
   private _mapCrossThreadFocus(): number | null {
-    if (this._isComposing) return null;
+    if (!this._textInput.canWriteTextarea) return null;
     const model = this._textFrame.model;
     if (!model?.isThreadtextFrame) return null;
     const textFrameId = this._textFrame.id ?? '';
@@ -1006,36 +1035,31 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   }
 
   private _onBlur(): void {
-    const wasComposing = this._isComposing;
-    // 조합 길이는 클리어 **이전**에 캡처한다 — _resetCompositionState가 비운다.
-    const compositionLength = this._compositionData.length;
     this._isFocused = false;
     this._wasFocused = false;
-    this._resetCompositionState();
-
-    if (wasComposing) {
-      const model = this._textFrame.model;
-      if (model) {
-        const winStart = this._taWindowStart();
-        const taComposed = this._textarea.value.length
-          - this._compositionBeforeContent.slice(winStart, this._taWindowEnd()).length;
-        this._cursorModel.offset = this._compositionStartOffset + Math.max(compositionLength, taComposed);
-        this._cursorModel.bias = 'start';
-      }
-    }
-
-    // 보류 입력 확정은 조합 여부와 무관하다. 커밋/알림은 정확히 한 경로만 수행해
-    // blur → _releaseFocus 경로의 textChange 중복 발행을 막는다.
-    if (!this._commitScheduler.flush() && wasComposing) {
-      this._textFrame.scheduleRender();
-      this._manager._notifyTextChange(this);
-    }
-
+    // 수명 접착 순서(조합 종료 → 커밋 → 미확정 조합 통지 → flush)는 공유
+    // key-policy가 소유한다. 커밋/알림은 정확히 한 경로만 수행해 blur →
+    // _releaseFocus 경로의 textChange 중복 발행을 막는다.
+    finalizeOnBlur(this._textInput, {
+      onCompositionPending: (compositionLength) => {
+        this._resetCompositionState();
+        const model = this._textFrame.model;
+        if (model) {
+          const winStart = this._taWindowStart();
+          const taComposed = this._textarea.value.length
+            - this._compositionBeforeContent.slice(winStart, this._taWindowEnd()).length;
+          this._cursorModel.offset = this._textInput.compositionStartOffset + Math.max(compositionLength, taComposed);
+          this._cursorModel.bias = 'start';
+        }
+      },
+      onCommit: () => this._commitScheduler.flush(),
+      onNotifyTextChange: () => {
+        this._textFrame.scheduleRender();
+        this._manager._notifyTextChange(this);
+      },
+    });
     this.normalizeNow();
     this._cursorEl.visible = false;
-    // 렌더 모드 = 편집 표면 계약(§28.1): 표면은 포커스와 무관하게 renderMode를
-    // 따른다 — blur 시에도 canvas 문단은 canvas에 머무르고 dom 문단은 DOM에
-    // 머무른다. 하이브리드 canvas 복귀 렌더 예약은 소거된다.
   }
 
   /**
@@ -1049,16 +1073,16 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
    * @param isCursorKey - 커서 키 여부 (cursorMove 발화 조건 — 커서 키 경로는 항상 true)
    * @returns 네비게이션 컨텍스트
    */
-  private _navContext(event: KeyboardEvent, isCursorKey: boolean, isShiftOverride?: boolean): NavContext {
+  private _navContext(event: EditableKeyEvent, isCursorKey: boolean, isShiftOverride?: boolean): NavContext {
     return {
       // 절대 plain — 네비게이션 오프셋 계약은 story 절대 좌표계다 (textarea가
       // window 뷰로 강등된 이후에도 동일 — model이 단일 소스).
       content: this._getPlainText(),
       offset: this._cursorModel.offset,
-      hasShortcut: event.ctrlKey || event.metaKey,
+      hasShortcut: event.ctrlKey === true || event.metaKey === true,
       // 키 hold 교정 값 우선 — repeat keydown의 shiftKey=false 재평가 결함
       // 방어(사용자 실측: hold 중 경계 이관 후 선택 해제). 미교정이면 원값.
-      isShift: isShiftOverride ?? event.shiftKey,
+      isShift: isShiftOverride ?? event.shiftKey === true,
       cursor: this._cursorModel,
       mapper: this._mapper,
       isThreadtextFrame: this._textFrame.model?.isThreadtextFrame ?? false,
@@ -1090,174 +1114,116 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   }
 
   private _onKeydown(event: KeyboardEvent): void {
-    if (this._isComposing) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        this._onCompositionCancel();
-      } else if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) {
-        event.preventDefault();
-        this._taSetSelectionWindow(this._compositionStartOffset - this._taWindowStart(), this._compositionStartOffset - this._taWindowStart());
-      }
-      return;
+    // 조합·클립보드·서식·Escape·내비게이션·삭제·Enter·Tab 판정과 순서는
+    // 공유 라우터가 소유한다(표면 keydown 스위치 0건 — §14 WU-K2).
+    routeEditableKeyDown(this._keyRouting, event);
+  }
+
+  /** Escape — 선택 해제 또는 텍스트 편집 blur. */
+  private _handleEscapeKey(event: EditableKeyEvent): void {
+    if (!this._hasEditableModel()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (this._cursorModel.selection) {
+      this._clearSelection();
+    } else {
+      this._manager.blurTextFrame();
     }
-    const model = this._textFrame.model;
-    if (!model) return;
+  }
 
-    if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
-
-    const content = this._getPlainText();
-    const offset = this._cursorModel.offset;
-    const hasShortcut = event.ctrlKey || event.metaKey;
-
-    if (hasShortcut && event.key.toLowerCase() === "a") {
+  /** Ctrl/Cmd+A/C/X — 전체선택·복사·잘라내기. */
+  private _handleClipboardAction(action: EditableClipboardAction, event: EditableKeyEvent): void {
+    if (action === "selectAll") {
+      if (!this._hasEditableModel()) return;
       event.preventDefault();
       event.stopPropagation();
       this._selectAll();
       this._manager._notifyCursorMove(this);
       return;
     }
-
-    if (hasShortcut && (event.key.toLowerCase() === "c" || (event.key.toLowerCase() === "x" && !event.shiftKey))) {
-      event.preventDefault();
-      event.stopPropagation();
-      const selection = this._cursorModel.selection;
-      if (selection) {
-        const { start, end } = selection.normalized();
-        const onFail = (text: string): void => this._copyWithFallback(text);
-        if (event.key.toLowerCase() === "x") {
-          cutSelection(this, start.textOffset, end.textOffset, onFail);
-        } else {
-          copySelection(this, start.textOffset, end.textOffset, onFail);
-        }
-      }
-      return;
+    event.preventDefault();
+    event.stopPropagation();
+    const selection = this._cursorModel.selection;
+    if (!selection) return;
+    const { start, end } = selection.normalized();
+    const onFail = (text: string): void => this._copyWithFallback(text);
+    if (action === "cut") {
+      cutSelection(this, start.textOffset, end.textOffset, onFail);
+    } else {
+      copySelection(this, start.textOffset, end.textOffset, onFail);
     }
+  }
 
-    if (this._tryHandleTextStyleShortcut(event)) {
-      return;
-    }
-
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      if (this._cursorModel.selection) {
-        this._clearSelection();
-      } else {
-        this._manager.blurTextFrame();
-      }
-      return;
-    }
-
-    const isCursorKey = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key);
-    const isShiftCorrection = event.repeat && isCursorKey && !event.shiftKey
+  /** 화살표·Home/End 내비게이션 — 공유 코어 `text-navigation` 소비. */
+  private _handleNavigationKey(key: EditableNavigationKey, event: EditableKeyEvent): void {
+    // PageUp/Down는 본문 미처리 — 네이티브 위임(원 switch default 동등).
+    if (key === "pageUp" || key === "pageDown") return;
+    if (!this._hasEditableModel()) return;
+    const isShift = event.shiftKey === true;
+    const isShiftCorrection = event.repeat === true && !isShift
       ? this._manager._heldKeyIsShiftExtending(event.key)
       : false;
-    const isShift = isShiftCorrection ? true : event.shiftKey;
+    const shiftOverride = isShiftCorrection ? true : undefined;
+    event.preventDefault();
     this._transferKey = event.key;
+    // 이동 후 갱신(textarea 동기·커서/선택 배치·스타일·cursorMove)은 공유 코어
+    // `finishNavigation`이 단일 소유한다 — 표면 중복 갱신은 코어 계약 누락을
+    // 가리므로 두지 않는다(§14 WU-K2/K0).
+    switch (key) {
+      case "left":
+        navigateArrowLeft(this._navContext(event, true, shiftOverride));
+        break;
+      case "right":
+        navigateArrowRight(this._navContext(event, true, shiftOverride));
+        break;
+      case "up":
+      case "down":
+        navigateVertical(this._navContext(event, true, shiftOverride), key === "up" ? -1 : 1);
+        break;
+      case "home":
+        navigateHome(this._navContext(event, true, shiftOverride));
+        break;
+      case "end":
+        navigateEnd(this._navContext(event, true, shiftOverride));
+        break;
+      default:
+        break;
+    }
+  }
 
-    switch (event.key) {
-      case "ArrowLeft": {
-      event.preventDefault();
-      navigateArrowLeft(this._navContext(event, isCursorKey, isShiftCorrection ? true : undefined));
-      break;
+  /** Backspace/Delete — 선택 삭제 또는 방향별 한 글자 삭제. */
+  private _handleDeleteKey(key: EditableDeleteKey, event: EditableKeyEvent): boolean {
+    const model = this._textFrame.model;
+    if (!model) return false;
+    if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return false;
+    event.preventDefault();
+    const offset = this._cursorModel.offset;
+    this._cursorModel.bias = 'start';
+    if (this._cursorModel.selection) {
+      this._replaceSelection("");
+      return true;
     }
-    case "ArrowRight": {
-      event.preventDefault();
-      navigateArrowRight(this._navContext(event, isCursorKey, isShiftCorrection ? true : undefined));
-      break;
-    }
-    case "ArrowUp":
-    case "ArrowDown": {
-      event.preventDefault();
-      const direction = event.key === "ArrowUp" ? -1 : 1;
-      const transferred = navigateVertical(this._navContext(event, isCursorKey, isShiftCorrection ? true : undefined), direction);
-      if (transferred) {
-        break;
-      }
-      this._syncTextareaSelection();
-      this._updateCursorPosition();
-      this._updateSelection();
-      if (!isShift) {
-        this._emitStyleChange();
-      }
-      if (isCursorKey) {
-        this._manager._notifyCursorMove(this);
-      }
-      break;
-    }
-    case "Home": {
-      event.preventDefault();
-      const earlyExit = navigateHome(this._navContext(event, isCursorKey, isShiftCorrection ? true : undefined));
-      if (earlyExit) {
-        break;
-      }
-      this._syncTextareaSelection();
-      this._updateCursorPosition();
-      this._updateSelection();
-      if (!isShift) { this._emitStyleChange(); }
-      if (isCursorKey) { this._manager._notifyCursorMove(this); }
-      break;
-    }
-    case "End": {
-      event.preventDefault();
-      navigateEnd(this._navContext(event, isCursorKey, isShiftCorrection ? true : undefined));
-      this._syncTextareaSelection();
-      this._updateCursorPosition();
-      this._updateSelection();
-      if (!isShift) { this._emitStyleChange(); }
-      if (isCursorKey) { this._manager._notifyCursorMove(this); }
-      break;
-    }
-      case "Backspace": {
-      event.preventDefault();
-      this._cursorModel.bias = 'start';
-      const activeSelection = this._cursorModel.selection;
-      if (activeSelection) {
-        this._replaceSelection("");
-      } else {
-        const plain = model.plainText;
-        const blockRanges = getBlockRangesFromPlain(plain);
-        const curBlockIdx = getBlockIndexAtPlainOffset(plain, offset);
-        const curBlockRange = blockRanges[curBlockIdx];
-        const curBlockLs = this._getResolvedBlockListStyle(model, curBlockIdx);
-        if (curBlockRange && offset === curBlockRange.start && curBlockLs !== undefined) {
-          if ((curBlockLs.level ?? 0) > 0) {
-            this._setBlockListStyle(curBlockIdx, {
-              ...curBlockLs,
-              level: normalizeListLevel((curBlockLs.level ?? 0) - 1),
-            });
-          } else {
-            this._clearBlockListStyle(curBlockIdx);
-          }
-          break;
+    if (key === "backspace") {
+      const plain = model.plainText;
+      const blockRanges = getBlockRangesFromPlain(plain);
+      const curBlockIdx = getBlockIndexAtPlainOffset(plain, offset);
+      const curBlockRange = blockRanges[curBlockIdx];
+      const curBlockLs = this._getResolvedBlockListStyle(model, curBlockIdx);
+      if (curBlockRange && offset === curBlockRange.start && curBlockLs !== undefined) {
+        if ((curBlockLs.level ?? 0) > 0) {
+          this._setBlockListStyle(curBlockIdx, {
+            ...curBlockLs,
+            level: normalizeListLevel((curBlockLs.level ?? 0) - 1),
+          });
+        } else {
+          this._clearBlockListStyle(curBlockIdx);
         }
-        if (offset > 0) {
-          const prevRuns = this._runMap;
-          const varRun = prevRuns.find((e) => isAtomicTokenRun(e) && offset === e.end);
-          const delStart = varRun ? varRun.start : offset - 1;
-          const delLen = varRun ? varRun.end - varRun.start : 1;
-          const plainBefore = model.plainText;
-          model.textContent = deleteTextFromInline(model.textContent, delStart, delLen);
-          this._syncParagraphsOnSplice(model, plainBefore, delStart, delLen);
-          this._runMap = runMapFromContent(model.textContent);
-          this._taResyncAfterWindowChange();
-          this._cursorModel.offset = delStart;
-          this._debouncedRender();
-          this._pruneOrphanedIfTokenRemoved(prevRuns, delStart, delStart + delLen);
-        }
+        return true;
       }
-      break;
-    }
-    case "Delete": {
-      event.preventDefault();
-      this._cursorModel.bias = 'start';
-      const activeSelection = this._cursorModel.selection;
-      if (activeSelection) {
-        this._replaceSelection("");
-      } else if (offset < content.length) {
+      if (offset > 0) {
         const prevRuns = this._runMap;
-        const varRun = prevRuns.find((e) => isAtomicTokenRun(e) && offset === e.start);
-        const delStart = offset;
+        const varRun = prevRuns.find((e) => isAtomicTokenRun(e) && offset === e.end);
+        const delStart = varRun ? varRun.start : offset - 1;
         const delLen = varRun ? varRun.end - varRun.start : 1;
         const plainBefore = model.plainText;
         model.textContent = deleteTextFromInline(model.textContent, delStart, delLen);
@@ -1268,27 +1234,49 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         this._debouncedRender();
         this._pruneOrphanedIfTokenRemoved(prevRuns, delStart, delStart + delLen);
       }
-      break;
+      return true;
     }
-  case "Enter": {
-        event.preventDefault();
-        this._cursorModel.bias = 'start';
-        const activeSelection = this._cursorModel.selection;
-        if (!activeSelection) {
-          const plain = model.plainText;
-          const blockRanges = getBlockRangesFromPlain(plain);
-          const curBlockIdx = getBlockIndexAtPlainOffset(plain, offset);
-          const curBlockRange = blockRanges[curBlockIdx];
-          const curBlockLs = this._getResolvedBlockListStyle(model, curBlockIdx);
-          if (curBlockRange && curBlockRange.start === curBlockRange.end && curBlockLs !== undefined) {
-            this._clearBlockListStyle(curBlockIdx);
-            break;
-          }
-        }
-        const { start, end } = activeSelection?.normalized() ?? { start: null, end: null };
-        const replaceStart = start?.textOffset ?? offset;
-        const replaceEnd = end?.textOffset ?? offset;
+    const content = this._getPlainText();
+    if (offset < content.length) {
+      const prevRuns = this._runMap;
+      const varRun = prevRuns.find((e) => isAtomicTokenRun(e) && offset === e.start);
+      const delStart = offset;
+      const delLen = varRun ? varRun.end - varRun.start : 1;
+      const plainBefore = model.plainText;
+      model.textContent = deleteTextFromInline(model.textContent, delStart, delLen);
+      this._syncParagraphsOnSplice(model, plainBefore, delStart, delLen);
+      this._runMap = runMapFromContent(model.textContent);
+      this._taResyncAfterWindowChange();
+      this._cursorModel.offset = delStart;
+      this._debouncedRender();
+      this._pruneOrphanedIfTokenRemoved(prevRuns, delStart, delStart + delLen);
+    }
+    return true;
+  }
 
+  /** Enter — 개행 삽입·목록 탈출·nextStyle 체인(본문 계약). */
+  private _handleEnterKey(event: EditableKeyEvent): boolean {
+    const model = this._textFrame.model;
+    if (!model) return false;
+    if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return false;
+    event.preventDefault();
+    const offset = this._cursorModel.offset;
+    this._cursorModel.bias = 'start';
+    const activeSelection = this._cursorModel.selection;
+    if (!activeSelection) {
+      const plain = model.plainText;
+      const blockRanges = getBlockRangesFromPlain(plain);
+      const curBlockIdx = getBlockIndexAtPlainOffset(plain, offset);
+      const curBlockRange = blockRanges[curBlockIdx];
+      const curBlockLs = this._getResolvedBlockListStyle(model, curBlockIdx);
+      if (curBlockRange && curBlockRange.start === curBlockRange.end && curBlockLs !== undefined) {
+        this._clearBlockListStyle(curBlockIdx);
+        return true;
+      }
+    }
+    const { start, end } = activeSelection?.normalized() ?? { start: null, end: null };
+    const replaceStart = start?.textOffset ?? offset;
+    const replaceEnd = end?.textOffset ?? offset;
     const deleteLen = replaceEnd - replaceStart;
     const plainBefore = model.plainText;
     const nextStyleName = this._resolveNextStyleForEnter(model, plainBefore, replaceStart, replaceEnd);
@@ -1309,45 +1297,48 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     this._cursorModel.offset = replaceStart + 1;
     this._taResyncAfterWindowChange();
     this._cursorModel.selection = null;
-    if (nextStyleName !== undefined) {
-      this._emitStyleChange();
-    }
+    if (nextStyleName !== undefined) this._emitStyleChange();
     this._debouncedRender();
-    break;
+    return true;
   }
-    case "Tab": {
-        // Shift+Tab: Right Indent Tab 삽입. InDesign과 동일한 단축키.
-        // 일반 Tab: 단락 간 포커스 이동(document capture handler와 동일 동작).
-        event.preventDefault();
-        event.stopPropagation();
-        this._cursorModel.bias = 'start';
-        if (!event.shiftKey) {
-          this._manager.navigateByTab(false);
-          break;
-        }
-        const tabSelection = this._cursorModel.selection;
-        const { start: tStart, end: tEnd } = tabSelection?.normalized() ?? { start: null, end: null };
-        const tabInsertAt = tStart?.textOffset ?? offset;
-        const tabDeleteLen = (tEnd?.textOffset ?? offset) - tabInsertAt;
-        const plainBefore = model.plainText;
 
-        model.textContent = insertTextIntoInline(
-          deleteTextFromInline(model.textContent, tabInsertAt, tabDeleteLen),
-          tabInsertAt,
-          RIGHT_INDENT_TAB_CHAR,
-        );
-        this._syncParagraphsOnSplice(model, plainBefore, tabInsertAt, tabDeleteLen, RIGHT_INDENT_TAB_CHAR);
-        this._runMap = runMapFromContent(model.textContent);
-        this._cursorModel.offset = tabInsertAt + 1;
-        this._taResyncAfterWindowChange();
-        this._cursorModel.selection = null;
-        this._debouncedRender();
-        break;
-      }
-      default:
-        // Other keys are handled by input/composition handlers
-        break;
+  /** Tab — 단락 포커스 이동(비-Shift) 또는 Right Indent Tab 삽입(Shift). */
+  private _handleTabKey(event: EditableKeyEvent): boolean {
+    const model = this._textFrame.model;
+    if (!model) return false;
+    if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    this._cursorModel.bias = 'start';
+    if (event.shiftKey !== true) {
+      this._manager.navigateByTab(false);
+      return true;
     }
+    const offset = this._cursorModel.offset;
+    const tabSelection = this._cursorModel.selection;
+    const { start: tStart, end: tEnd } = tabSelection?.normalized() ?? { start: null, end: null };
+    const tabInsertAt = tStart?.textOffset ?? offset;
+    const tabDeleteLen = (tEnd?.textOffset ?? offset) - tabInsertAt;
+    const plainBefore = model.plainText;
+    model.textContent = insertTextIntoInline(
+      deleteTextFromInline(model.textContent, tabInsertAt, tabDeleteLen),
+      tabInsertAt,
+      RIGHT_INDENT_TAB_CHAR,
+    );
+    this._syncParagraphsOnSplice(model, plainBefore, tabInsertAt, tabDeleteLen, RIGHT_INDENT_TAB_CHAR);
+    this._runMap = runMapFromContent(model.textContent);
+    this._cursorModel.offset = tabInsertAt + 1;
+    this._taResyncAfterWindowChange();
+    this._cursorModel.selection = null;
+    this._debouncedRender();
+    return true;
+  }
+
+  /** 편집 가능 모델 존재 — 원 `_onKeydown` 선두 가드와 동일 계약. */
+  private _hasEditableModel(): boolean {
+    const model = this._textFrame.model;
+    return model !== undefined && model !== null
+      && (typeof model.textContent === "string" || Array.isArray(model.textContent));
   }
 
   /**
@@ -1362,8 +1353,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
    * @param event - keyup 키보드 이벤트
    */
   private _onKeyup(event: KeyboardEvent): void {
-    const isCursorKey = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key);
-    if (isCursorKey) {
+    if (isCursorNavigationKey(event.key)) {
       this._manager._notifyCursorMove(this);
     }
   }
@@ -1401,7 +1391,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
 
   private _onPaste(event: ClipboardEvent): void {
     event.preventDefault();
-    if (this._isComposing) return;
+    if (!this._textInput.canWriteTextarea) return;
 
     const model = this._textFrame.model;
     if (!model) return;
@@ -1470,7 +1460,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   ): boolean {
     const model = this._textFrame.model;
     if (!model?.isThreadtextFrame) return false;
-    if (this._isComposing) return false;
+    if (!this._textInput.canWriteTextarea) return false;
     return this._manager.transferCursorToOwningThreadtextFrame(
       this._cursorModel.offset,
       approachDirection,
@@ -1496,7 +1486,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   ): boolean {
     const model = this._textFrame.model;
     if (!model?.isThreadtextFrame) return false;
-    if (this._isComposing) return false;
+    if (!this._textInput.canWriteTextarea) return false;
     // 키 hold 방어 — 이관 시점의 키 컨텍스트를 기록해 이후 repeat keydown의
     // shiftKey 재평가 결함을 교정할 수 있게 한다.
     this._manager.recordTransferKeyContext(this._transferKey, true);
@@ -1964,7 +1954,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
    * ```
    */
   applyExternalContent(content: string | (string | TextInlineData)[]): boolean {
-    if (this._isComposing) return false;
+    if (!this._textInput.canApplyExternalContent) return false;
 
     const model = this._textFrame.model;
     if (!model) return false;
@@ -1973,9 +1963,14 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
 
     const { text, runMap } = inlineToPlain(model.textContent);
     this._runMap = runMap;
-    // window 뷰 재동기 — undo/redo 주입도 이 프레임 window만 textarea에 반영한다.
-    this._taSetValue(text);
-    this._taSetSelection();
+    // textarea 기록도 세션 정책을 따른다 — 조합 중에는 어차피 반환되지만,
+    // 세션이 확정 직후(보류 flush 전)에 재호출되어도 네이티브 소유 textarea를
+    // 덮지 않도록 보류 경로로 둔다(AC-BODY-3).
+    this._textInput.syncTextarea(() => {
+      // window 뷰 재동기 — undo/redo 주입도 이 프레임 window만 textarea에 반영한다.
+      this._taSetValue(text);
+      this._taSetSelection();
+    });
     const plainLength = text.length;
     const sel = this._cursorModel.selection;
     if (sel) {
@@ -2185,7 +2180,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   }
 
   private _onInput(event: InputEvent): void {
-    if (this._isComposing || event.isComposing) return;
+    if (guardCompositionInput(this._textInput, event)) return;
 
     const model = this._textFrame.model;
     if (!model) return;
@@ -2361,8 +2356,6 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
 
   private _onCompositionStart(): void {
     this._compositionSession++;
-    this._isComposing = true;
-    this._compositionData = "";
 
     this._commitScheduler.cancel();
     if (this._textFrame.model?.hasPendingChanges) {
@@ -2371,6 +2364,17 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
 
     const model = this._textFrame.model;
 
+    // 조합 시작 스냅샷은 선택 삭제 **이전** 내용이어야 한다 — 취소(compositioncancel)가
+    // 조합 텍스트뿐 아니라 선택 구간까지 복원하게 한다(각주 §14.11과 동일 결함 — S-MECH).
+    if (model) {
+      this._compositionBeforeContent = this._getPlainText();
+      this._compositionBeforeParagraphs = model.paragraphs;
+    } else {
+      this._compositionBeforeContent = "";
+      this._compositionBeforeParagraphs = undefined;
+    }
+
+    let startOffset: number;
     if (this._cursorModel.selection) {
       const normalized = this._cursorModel.selection.normalized();
 
@@ -2379,23 +2383,21 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         const adjusted = deleteRangeFromRunMap(this._runMap, normalized.start.textOffset, normalized.end.textOffset);
         model.textContent = deleteTextFromInline(model.textContent, adjusted.adjustedDelStart, adjusted.adjustedDelEnd - adjusted.adjustedDelStart);
         this._syncParagraphsOnSplice(model, plainBefore, adjusted.adjustedDelStart, adjusted.adjustedDelEnd - adjusted.adjustedDelStart);
-        this._compositionStartOffset = adjusted.adjustedDelStart;
         this._runMap = runMapFromContent(model.textContent);
+        // 조합 시작 전 — 세션이 아직 조합 중이 아니므로 어댑터 직접 쓰기가
+        // 허용된다(§4.3 — 네이티브 IME가 소유권을 가져가기 전).
         this._taResyncAfterWindowChange();
+        startOffset = adjusted.adjustedDelStart;
       } else {
-        this._compositionStartOffset = normalized.start.textOffset;
+        startOffset = normalized.start.textOffset;
       }
     } else {
-      this._compositionStartOffset = this._cursorModel.offset;
+      startOffset = this._cursorModel.offset;
     }
 
-    if (model) {
-      this._compositionBeforeContent = this._getPlainText();
-      this._compositionBeforeParagraphs = model.paragraphs;
-    } else {
-      this._compositionBeforeContent = "";
-      this._compositionBeforeParagraphs = undefined;
-    }
+    // 조합 소유권 이전 — 선택 삭제·스냅샷 확정 후 세션이 시작 상태를 소유한다
+    // (보류 큐가 남아 있으면 먼저 비운다).
+    this._textInput.beginComposition(startOffset);
     this._cursorModel.selection = null;
     this._updateSelection();
 
@@ -2410,13 +2412,13 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   }
 
   private _onCompositionUpdate(event: CompositionEvent): void {
-    if (!this._isComposing) return;
+    if (this._textInput.canWriteTextarea) return;
 
     const model = this._textFrame.model;
     if (model) {
-      const start = this._compositionStartOffset;
+      const start = this._textInput.compositionStartOffset;
       const data = event.data ?? "";
-      const prevCompositionLen = this._compositionData.length;
+      const prevCompositionLen = this._textInput.compositionData.length;
       // 엔진 데이터는 매 음절 즉시 갱신하고, 표시도 즉시 디바운스 렌더로 커밋한다.
       // 조합 중 표시는 항상 엔진 렌더 경로다 — 조합 텍스트가 model.textContent에
       // 반영되어 있으므로 디바운스 렌더(rAF 프레임당 1회 병합)가 엔진 layoutText
@@ -2438,7 +2440,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       );
       this._syncParagraphsOnSplice(model, plainBefore, start, prevCompositionLen, data);
       this._runMap = runMapFromContent(model.textContent);
-      this._compositionData = data;
+      this._textInput.updateComposition(data);
       this._cursorModel.offset = start + data.length;
       this._cursorModel.bias = 'start';
 
@@ -2451,8 +2453,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   }
 
   private _onCompositionCancel(): void {
-    this._isComposing = false;
-    this._compositionData = "";
+    this._textInput.cancelComposition();
 
     const model = this._textFrame.model;
     if (model) {
@@ -2461,7 +2462,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         model.paragraphs = this._compositionBeforeParagraphs;
         this._textFrame.paragraphs = this._compositionBeforeParagraphs;
       }
-      this._cursorModel.offset = this._compositionStartOffset;
+      this._cursorModel.offset = this._textInput.compositionStartOffset;
       this._cursorModel.bias = 'start';
       this._taResyncAfterWindowChange();
       this._commitScheduler.cancel();
@@ -2471,14 +2472,15 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       this._manager._notifyTextChange(this);
       this._manager._notifyCursorMove(this);
     }
+    // 원상 복원이 마친 뒤 보류 textarea sync 1회 정착(§4.5 취소 순서 계약).
+    this._textInput.flush("composition-cancel");
   }
 
   private _onCompositionEnd(_event: CompositionEvent): void {
-    // update 경로가 기록한 조합 길이 — 아래에서 _compositionData 클리어 전에
-    // 캡처한다 (커서 계산의 이중 소스 중 하나 — 하단 주석 참조).
-    const compositionEndLength = this._compositionData.length;
-    this._isComposing = false;
-    this._compositionData = "";
+    // update 경로가 기록한 조합 길이 — 세션 해제 **이전**에 캡처한다
+    // (커서 계산의 이중 소스 중 하나 — 하단 주석 참조).
+    const compositionEndLength = this._textInput.compositionData.length;
+    this._textInput.endComposition();
 
     this._commitScheduler.cancel();
 
@@ -2486,7 +2488,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     if (!model) return;
     if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
 
-    const startOffset = this._compositionStartOffset;
+    const startOffset = this._textInput.compositionStartOffset;
 
     // 조합 diff는 window 로컬 공간 단일 소스다 (⑥): 조합 음절마다
     // `_onCompositionUpdate`가 model.textContent를 이미 반영하므로, 커밋 시점의
@@ -2523,7 +2525,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     // 확정 문자열 앞에 삽입**되며, 그 상태의 체인 재배치가 커서를 다음
     // 프레임으로 이관시킨다 (사용자 보고 "조합 중 기호키 → 커서가 다음
     // 스레드로 넘어감"). 조합 길이의 진단 소스는 update 경로
-    // (_onCompositionUpdate가 매 음절 _compositionData에 기록하고 커서를
+    // (_onCompositionUpdate가 매 음절 세션 compositionData에 기록하고 커서를
     // start + data.length로 세팅)다 — ta 기반 composedLength는 ta가 model보다
     // 앞선 케이스(브라우저가 최종 치환을 먼저 반영)에서만 크고, ta가 window
     // 밖 성장을 소유하지 못하는 결함 케이스에서는 작다 — max가 양방향에서
@@ -2576,23 +2578,25 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         this._transferCursorAcrossThreadBoundary();
       });
     }
+    // window diff가 textarea를 읽고 엔진 커밋이 마친 뒤 보류 sync 1회
+    // (§4.5 — flush가 diff보다 먼저면 조합 중복 삽입이 재발한다).
+    this._textInput.flush("composition-end");
   }
 
   private _resetCompositionState(): void {
-    this._isComposing = false;
-    this._compositionData = "";
+    this._textInput.cancelComposition();
   }
 
   /**
-   * 조합 범위 [_compositionStartOffset, start + _compositionData.length)의
-   * 엔진 렌더링 span에 밑줄 스타일을 적용한다.
+ * 조합 범위 [세션 compositionStartOffset, start + 세션 compositionData 길이)의
+ * 엔진 렌더링 span에 밑줄 스타일을 적용한다.
    *
    * 조합 중인 텍스트가 model.textContent에 반영되어 엔진이 렌더링하므로,
    * 별도의 임시 span 없이 렌더링된 span에 스타일만 적용한다.
    */
   private _applyCompositionUnderline(): void {
-    const start = this._compositionStartOffset;
-    const len = this._compositionData.length;
+    const start = this._textInput.compositionStartOffset;
+    const len = this._textInput.compositionData.length;
     if (len === 0) return;
 
     const model = this._textFrame.model;
@@ -2712,8 +2716,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const overlay = this._compositionOverlayEl;
     if (!overlay) return;
 
-    const start = this._compositionStartOffset;
-    const len = this._compositionData.length;
+  const start = this._textInput.compositionStartOffset;
+  const len = this._textInput.compositionData.length;
     const engine = this._textFrame.engine;
     if (!engine || len === 0) {
       overlay.replaceChildren();
@@ -3525,8 +3529,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     // 마지막 위치 — 마지막 visible 글자의 atEndOfChar 주차 — 로 폴백한다.
     // 커밋 시 체인 재배치 + 프레임 이관이 커서를 정착시킨다
     // (`_commitPendingInput` → `_transferCursorAcrossThreadBoundary`).
-    if (this._isComposing && this._compositionStartOffset > 0) {
-      const grewBeyondStart = offset > this._compositionStartOffset;
+    if (!this._textInput.canWriteTextarea && this._textInput.compositionStartOffset > 0) {
+      const grewBeyondStart = offset > this._textInput.compositionStartOffset;
       if (grewBeyondStart) {
         const model = this._textFrame.model;
         const contentFrom = model?.contentFrom ?? 0;
@@ -3554,8 +3558,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         }
       }
       const startPlacement =
-        this._mapper.getCursorPlacement(this._compositionStartOffset, true) ??
-        this._mapper.getCursorPlacement(this._compositionStartOffset);
+        this._mapper.getCursorPlacement(this._textInput.compositionStartOffset, true) ??
+        this._mapper.getCursorPlacement(this._textInput.compositionStartOffset);
       if (startPlacement) {
         const startRect = this._mapper.getCharRect(startPlacement.sourceOffset);
         if (startRect) {
@@ -4912,7 +4916,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
    * @param event - textarea의 keydown 이벤트
    * @returns 단축키를 소비했으면 `true`, 아니면 `false`
    */
-  _tryHandleTextStyleShortcut(event: KeyboardEvent): boolean {
+  _tryHandleTextStyleShortcut(event: EditableKeyEvent): boolean {
     if (!event.ctrlKey && !event.metaKey) return false;
 
     if (!event.altKey && !event.shiftKey) {

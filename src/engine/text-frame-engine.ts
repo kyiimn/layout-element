@@ -6896,14 +6896,30 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       const column = this._columnContents[c];
       const columnLeftMm = this.columnLeftOffset(c);
       const { alignOffsetMm, lineExtraGapMm } = this._columnVerticalLayoutMmAt(column, c, baseFontSizeMm);
+      const effectiveColumnHeight = this._effectiveColumnHeightMm(c);
 
+      let hasOverflowed = false;
       let cumulativeTopMm = 0;
       for (let li = 0; li < column.length; li++) {
         const line = column[li]!;
         const sb = line?.spaceBefore ?? 0;
         const sa = lineSpaceAfterMm(line);
-        const lineTopMm = this._data.parentAbsRect.absTop + alignOffsetMm + cumulativeTopMm + sb + li * lineExtraGapMm;
         const lineH = line?.lineHeight ?? this._lineHeight;
+        // 오버플로 라인(각주 밴드 아래·가시 영역 밖)은 selection mask에서 제외한다 —
+        // visibleChars·_cursorLineWalk와 동일한 경계. plain offset은 숨김 라인도
+        // source offset 공간에 존재하므로 계속 전진해야 한다.
+        const isOverflow: boolean = hasOverflowed
+          || (effectiveColumnHeight !== Number.POSITIVE_INFINITY
+            && cumulativeTopMm + sb + lineH > effectiveColumnHeight + 1e-6);
+        hasOverflowed = hasOverflowed || isOverflow;
+        if (isOverflow) {
+          for (let p = 0; p < line.parts.length; p++) {
+            offset += line.parts[p].content.length;
+          }
+          cumulativeTopMm += sb + lineH + sa;
+          continue;
+        }
+        const lineTopMm = this._data.parentAbsRect.absTop + alignOffsetMm + cumulativeTopMm + sb + li * lineExtraGapMm;
         const lineMaxFs = line?.maxFontSize ?? baseFontSizeMm;
 
         let partStartMm = 0;

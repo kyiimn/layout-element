@@ -75,10 +75,10 @@ const r = await page.evaluate(async () => {
   // 조합 '하늘' — '자' 뒤
   ta.focus();
   ta.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
-  const start = controller._compositionStartOffset;
+  const start = controller._textInput.compositionStartOffset;
   for (const syl of ['ㅎ', '하', '한', '한ㄴ', '하늘']) {
     const cur = ta.value;
-    const prev = controller._compositionData?.length ?? 0;
+    const prev = controller._textInput.compositionData?.length ?? 0;
     ta.value = cur.slice(0, start) + syl + cur.slice(start + prev);
     ta.setSelectionRange(start + syl.length, start + syl.length);
     ta.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: syl }));

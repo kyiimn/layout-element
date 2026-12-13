@@ -382,6 +382,15 @@ describe("footnote-layout", () => {
     const textItem = printItems.find((item) => "chars" in item);
     const printedChars = textItem && "chars" in textItem ? textItem.chars ?? [] : [];
     expect(countBodyChars(printedChars)).toBe(visibleBody);
+
+    // selection rect도 가시 영역(각주 밴드 위)까지만 뻗어야 한다 — 오버플로 라인이
+    // selection mask에 포함되면 각주 영역을 침범한다(사용자 보고 — selection mask
+    // 침범). 오버플로 라인은 visibleChars·drawList·print와 동일 경계로 제외된다.
+    const selRects = tfEngine.getSelectionRects(0, tfEngine.totalChars);
+    const bandTopAbs = tfEngine.data.parentAbsRect.absTop
+      + (tfEngine.footnoteAreaResults[0]?.bodyMaxBottomMm ?? 0);
+    const maxSelBottom = selRects.length > 0 ? Math.max(...selRects.map((r) => r.bottom)) : 0;
+    expect(maxSelBottom).toBeLessThanOrEqual(bandTopAbs + 1e-6);
   });
 
   it("emits per-column push limits when the spanning trim oscillates", () => {

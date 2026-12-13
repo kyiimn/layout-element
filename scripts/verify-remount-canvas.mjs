@@ -289,20 +289,20 @@ const resultB = await page.evaluate(async () => {
   // 글자 하단 고정 규칙, DOM deco와 동일 시각 위치). 단위 혼용 결함(실측:
   // decoTop 3.76px vs 하단 기대 14.88px)의 회귀 방어로 deco top과 조합 글자
   // rect.bottom의 관계를 직접 단언한다.
-  const compLen = controller._compositionData.length;
-  const lastCompOffset = controller._compositionStartOffset + compLen0 - 1;
+  const compLen = controller._textInput.compositionData.length;
+  const lastCompOffset = controller._textInput.compositionStartOffset + compLen0 - 1;
   const charRectBottom = controller._mapper.getCharRect(lastCompOffset)?.bottom ?? null;
   const decoTop = overlay?.firstElementChild ? parseFloat(overlay.firstElementChild.style.top) : null;
   const ppm = p1.engine.ppm ?? 3.78;
   // deco x 정렬 — 조합 글자 rect.left와 deco left가 일치해야 한다 (x 원점 결함
   // 회귀 방어: 구 구현은 parentAbsLeft가 빠져 앞글자 위치에 밑줄이 그려졌다 —
   // 실측: 조합 '한' x=21.44mm인데 deco x=11.44mm(3글자 좌측 밀림)).
-  const firstCompOffset = controller._compositionStartOffset;
+  const firstCompOffset = controller._textInput.compositionStartOffset;
   const charRectLeft = controller._mapper.getCharRect(firstCompOffset)?.left ?? null;
   const decoLeft = overlay?.firstElementChild ? parseFloat(overlay.firstElementChild.style.left) : null;
   const mapperPpm = controller._mapper.getFirstColumnRect() ? ppm : ppm;
   out.composing = {
-    isComposing: controller._isComposing,
+    isComposing: controller._textInput.isComposing,
     composedInEngine: p1.engine.plainText.includes('한'),
     overlayExists: !!overlay,
     overlayDecoCount: overlay ? overlay.children.length : 0,
@@ -322,7 +322,7 @@ const resultB = await page.evaluate(async () => {
   controller._onCompositionCancel();
   await sleep(200);
   out.cancelled = {
-    isComposing: controller._isComposing,
+    isComposing: controller._textInput.isComposing,
     engineRestored: !p1.engine.plainText.includes('한'),
     overlayGone: !p1.shadowRoot.querySelector('div[data-composition-overlay]')?.children.length,
     textareaRestored: controller._textarea.value === before.slice(0, 5) + 'X' + before.slice(5),

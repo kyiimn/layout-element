@@ -6,6 +6,7 @@ import {
 } from "@/constants";
 import type { TextInlineStyle } from "@/types/style";
 import type { NumericInlineMetricField } from "../run-map";
+import type { EditableKeyEvent } from "./key-policy";
 
 /**
  * 서식 수치 증감의 단일 소스 (NOTE_EDITING_SHARED_MECHANISM_PLAN §6 B-2 — D4).
@@ -48,7 +49,7 @@ export type StyleShortcutCommand =
   | { kind: "adjust"; field: NumericInlineMetricField; delta: number };
 
 export const parseStyleShortcut = (
-  event: KeyboardEvent,
+  event: EditableKeyEvent,
   steps: ShortcutSteps,
 ): StyleShortcutCommand | null => {
   if (!event.ctrlKey && !event.metaKey) return null;

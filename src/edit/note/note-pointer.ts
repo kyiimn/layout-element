@@ -82,13 +82,19 @@ export class NotePointerController {
     document.addEventListener("mouseup", this._handleDragUp);
   }
 
-  /** 밴드 라우팅(click) — 클릭 카운트에 따른 단어·문단 선택과 행 소유권 확정. */
-  handleClick(): void {
+  /**
+   * 밴드 라우팅(click) — 클릭 카운트에 따른 단어·문단 선택과 행 소유권 확정.
+   *
+   * @param x - 클라이언트 좌표 X(다중 클릭 위치 판정 — 결여 시 창 전용 판정)
+   * @param y - 클라이언트 좌표 Y
+   * @throws 없음
+   */
+  handleClick(x?: number, y?: number): void {
     if (this._wasDragged) {
       this._wasDragged = false;
       return;
     }
-    const count = this._clickCounter.record();
+    const count = this._clickCounter.record(x, y);
     const focused = this._deps.manager.focusedNote;
     if (focused === null || focused.footnoteId !== this._deps.footnoteId) return;
     const offset = focused.noteOffset;

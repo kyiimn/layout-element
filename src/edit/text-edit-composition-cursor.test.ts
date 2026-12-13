@@ -4,6 +4,7 @@ import "@/components";
 import { LayoutDocumentElement } from "@/components/layout/document.element";
 import { FontLoader } from "@/resource/font-loader";
 import { EditManager } from "./edit-manager";
+import { SelectionRange } from "@/types/edit/selection.type";
 import type { DocumentData } from "@/types";
 
 const ensureJsdomShims = (): void => {
@@ -252,5 +253,88 @@ describe("TextEditController: Hangul IME composition at non-last paragraph ends"
     commitPending();
     expect(cursorEl.top).toBeCloseTo(p1Top, 2);
     expect(model.plainText).toBe("abcx\ndef\nghiㅎ");
+  });
+});
+
+describe("TextEditController — 조합 중 textarea 소유권 (공유 세션)", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+    vi.restoreAllMocks();
+  });
+
+  const sessionOf = (controller: unknown): { isComposing: boolean } =>
+    (controller as unknown as { _textInput: { isComposing: boolean } })._textInput;
+
+  it("defers postRender window sync and rejects external content during composition, syncing once after compositionend (AC-BODY-3)", () => {
+    const { manager, tfEl, controller, textarea } = setupEditor("abc");
+    manager.focusTextFrame(tfEl as never, { cursorOffset: 3 });
+
+    dispatchComposition(textarea, "compositionstart", "");
+    textarea.value = "abc가";
+    dispatchComposition(textarea, "compositionupdate", "가");
+    expect(sessionOf(controller).isComposing).toBe(true);
+    expect((controller as unknown as { _textInput: { compositionData: string } })._textInput.compositionData).toBe("가");
+
+    // 조합 중 — postRender의 window sync는 세션 보류로 textarea를 쓰지 않는다
+    const setSel = vi.spyOn(textarea, "setSelectionRange");
+    (controller as unknown as { postRender: (fullRebuild?: boolean) => void }).postRender(false);
+    expect(textarea.value).toBe("abc가"); // textarea 불변 — 네이티브 IME 소유
+    expect(setSel).not.toHaveBeenCalled();
+
+    // 조합 중 — 사용자 주입은 거부 계약(canApplyExternalContent = false)
+    const applied = (controller as unknown as {
+      applyExternalContent: (content: string) => boolean;
+    }).applyExternalContent("외부주입");
+    expect(applied).toBe(false);
+    expect(textarea.value).toBe("abc가");
+    expect(setSel).not.toHaveBeenCalled();
+
+    // 조합 종료 — window diff 후 세션 flush, 이후 postRenderer sync는 즉시 복귀
+    textarea.value = "abc가";
+    textarea.setSelectionRange(4, 4);
+    dispatchComposition(textarea, "compositionend", "가");
+    expect(sessionOf(controller).isComposing).toBe(false);
+    setSel.mockClear();
+    (controller as unknown as { postRender: (fullRebuild?: boolean) => void }).postRender(false);
+    expect(textarea.value).toBe("abc가");
+    expect(setSel).toHaveBeenCalled();
+    setSel.mockRestore();
+  });
+  it("parks textarea selection at the composition start on cursor keys (AC-K-1)", () => {
+    const { manager, tfEl, controller, textarea } = setupEditor("abc");
+    manager.focusTextFrame(tfEl as never, { cursorOffset: 3 });
+
+    dispatchComposition(textarea, "compositionstart", "");
+    textarea.value = "abc가";
+    dispatchComposition(textarea, "compositionupdate", "가");
+    const offsetBefore = (controller as unknown as { cursorOffset: number }).cursorOffset;
+
+    const arrow = new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true });
+    textarea.dispatchEvent(arrow);
+    expect(arrow.defaultPrevented).toBe(true);
+    expect(textarea.selectionStart).toBe(3);
+    expect(textarea.selectionEnd).toBe(3);
+    expect((controller as unknown as { cursorOffset: number }).cursorOffset).toBe(offsetBefore);
+    expect(sessionOf(controller).isComposing).toBe(true);
+
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    textarea.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(true);
+    expect(sessionOf(controller).isComposing).toBe(false);
+  });
+
+  it("선택 위 조합 취소가 선택 구간을 복원한다(S-MECH — 각주와 동일 결함)", () => {
+    const { manager, tfEl, model, textarea } = setupEditor("가나다라마바사");
+    manager.focusTextFrame(tfEl as never, { selection: SelectionRange.fromOffsets(1, 4) });
+
+    dispatchComposition(textarea, "compositionstart", "");
+    textarea.value = "가ㄴ마바사";
+    dispatchComposition(textarea, "compositionupdate", "ㄴ");
+    // 선택 구간 "나다라"가 조합으로 대체된다(임시)
+    expect(model.plainText).toBe("가ㄴ마바사");
+
+    textarea.dispatchEvent(new Event("compositioncancel", { bubbles: true }));
+    // 취소가 선택 구간까지 복원해야 한다
+    expect(model.plainText).toBe("가나다라마바사");
   });
 });

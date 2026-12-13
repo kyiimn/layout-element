@@ -282,6 +282,80 @@ check('6. 라인 끝 조합 커밋 — 커서가 조합 글자 뒤에 정착', m
   && m.off === taOffset + 1 && m.value?.includes('첫째줄가') === true,
   `off=${m.off} value=${JSON.stringify(m.value)}`);
 
+// 7. focusNote → 호스트 프레임 선택(프레임선택 계약 — bug#3)
+await makeDoc('alpha beta gamma', 160);
+await page.evaluate(() => {
+  const docEl = window.__probeDoc;
+  const tf = docEl.querySelector('x-layout-text-frame');
+  docEl.editManager.focusNote('fn-1', 0, tf);
+});
+await sleep(150);
+{
+  const sel = await page.evaluate(() => {
+    const docEl = window.__probeDoc;
+    const tf = docEl.querySelector('x-layout-text-frame');
+    const parent = tf.parentElement;
+    return {
+      selected: docEl.editManager.selectedLayouts.map((e) => e.id),
+      frameSelected: parent.hasAttribute('selected'),
+      textFocused: parent.hasAttribute('text-focused'),
+    };
+  });
+  check('7. focusNote → 호스트 프레임 선택(selected + text-focused)',
+    sel.selected.length === 1 && sel.frameSelected && sel.textFocused, JSON.stringify(sel));
+}
+
+// 8. 각주 더블클릭 → 각주 단어 선택(본문 미선택 — bug#2)
+m = await caretMap();
+{
+  const alphaMidX = (m.points[2].l + m.points[3].l) / 2;
+  const alphaY = m.points[2].t + 1;
+  await page.mouse.dblclick(m.scalePx.left + alphaMidX, m.scalePx.top + alphaY);
+  await sleep(300);
+  const after = await page.evaluate(() => {
+    const docEl = window.__probeDoc;
+    const manager = docEl.editManager;
+    const bodySel = manager.selection ? manager.selection.normalized() : null;
+    return {
+      noteSel: manager.focusedNote?.selection ?? null,
+      bodySel: bodySel ? { start: bodySel.start.textOffset, end: bodySel.end.textOffset } : null,
+    };
+  });
+  check('8. 각주 더블클릭 → 각주 단어("alpha") 선택·본문 미선택',
+    after.noteSel !== null && after.noteSel.start === 0 && after.noteSel.end === 5 && after.bodySel === null,
+    JSON.stringify(after));
+}
+
+// 9. 라인 텍스트 뒤 빈공간 클릭 → 그 라인 끝(\n 슬롯)에 커서 (bug#1)
+await makeDoc('짧은\n아주아주아주긴줄입니다', 160);
+m = await caretMap();
+{
+  const line1Top = m.points[0].t;
+  const line1LastCaret = m.points[2];
+  const emptyX = line1LastCaret.l + 80;
+  await clickFramePx(emptyX, line1Top + 1);
+  m = await caretMap();
+  check('9. 라인 텍스트 뒤 빈공간 클릭 → 그 라인 끝(\n 슬롯) 커서', m.off === 2, `off=${m.off}`);
+}
+
+// 10. 긴 래핑 라인 아래 짧은 라인 뒤 빈공간 클릭 → 그 라인 끝 (bug#1 — 인접 라인 빨려들기)
+// 거리 공식이 수직(라인 판정)을 수평(글자 판정)보다 충분히 우선시키지 않으면, 짧은
+// 라인 뒤 빈공간 클릭이 x가 가까운 인접 긴 라인의 glyph로 빨려 들어가 offset 0에 착지한다.
+await makeDoc('가나다라마바사아자차카타파하'.repeat(5) + '\nㅁㄴㅇ\nㅁㄴㅇ', 40);
+m = await caretMap();
+{
+  const firstLineLen = 70; // 14자 × 5
+  const secondLineStart = firstLineLen + 1;
+  const secondLineEnd = secondLineStart + 3; // \n 슬롯
+  const secondLineTop = m.points[secondLineStart].t;
+  const secondLineLastCaret = m.points[secondLineEnd];
+  const emptyX = secondLineLastCaret.l + 40;
+  await clickFramePx(emptyX, secondLineTop + 1);
+  m = await caretMap();
+  check('10. 긴 래핑 라인 아래 짧은 라인 뒤 빈공간 클릭 → 그 라인 끝 커서',
+    m.off === secondLineEnd, `off=${m.off} expected=${secondLineEnd}`);
+}
+
 console.log(failures.length === 0 ? `\nALL PASS` : `\nFAILED: ${failures.join(', ')}`);
 await browser.close();
 if (server) server.kill();

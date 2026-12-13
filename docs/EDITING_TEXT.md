@@ -3281,6 +3281,10 @@ IME(`note-composition`)·pending(`note-pending-style`)은 `src/edit/note/` 모�
 - `editable-text-surface.ts` — 코어가 논리 텍스트를 바라보는 유일한 추상
 - `keyboard-navigation.ts` — 공백 단어 경계(`findWordBoundaries`) 단일 소스
 - `clipboard.ts` — 평문 클립보드 단일 소스(`copySelection`·`cutSelection`·`pastePlainText` + CRLF 정규화 `normalizePastedText`). 본문·각주가 같은 경로를 쓴다(D6)
+- `ime-composition.ts` — 조합 상태 기계(`begin/update/end/cancelComposition`) — 본문·각주가 같은 상태를 쓴다(§18.6)
+- `text-input-session.ts` — `TextInputSession` — 조합 상태 + textarea 소유권/보류 sync 정책의 단일 소스(§18.6)
+- `key-policy.ts` — 조합 중 키 판정(`consumeCompositionKey`)·input 조합 가드(`guardCompositionInput`)·blur/visibility 수명 훅(`finalizeOnBlur`/`finalizeOnVisibilityHidden`)(§18.7)
+- `key-router.ts` — 표면 keydown 라우터(`routeEditableKeyDown`)·키 의미 매핑(`EditableNavigationKey`/`EditableClipboardAction`/`EditableDeleteKey`)·keyup 커서 키 판정(`isCursorNavigationKey`)(§18.7)
 - `pending-style.ts` — `PendingStyleState` — pending 보관·해제·커서 이동 시 해제 규칙
 - `style-shortcuts.ts` — 서식 단축키 파싱(`parseStyleShortcut`)·수치 증감(`adjustMetricValue`)
 - `paragraph-style.ts` — 문단 블록 오버레이(`applyParagraphBlockOverlay`) 순수 변환
@@ -3292,9 +3296,8 @@ IME(`note-composition`)·pending(`note-pending-style`)은 `src/edit/note/` 모�
 - `src/edit/note/note-text-surface.ts` — 각주 `EditableTextSurface` 어댑터(평문·커서·히트·선택·줄·스타일 조회)
 - `src/edit/note/note-navigation.ts` — 각주 커서 내비게이션(본문 코어 NavContext 소비)
 - `src/edit/note/note-pointer.ts` — 드래그·다중 클릭 선택
-- `src/edit/note/note-composition.ts` — IME 조합 수명·조합 밑줄
+- `src/edit/note/note-composition.ts` — IME 조합 수명·조합 밑줄(조합 **상태**는 코어 세션 위임 — §18.6)
 - `src/edit/note/note-pending-style.ts` — 각주 pending 스타일(`PendingStyleTarget` 구현)
-- `src/edit/note/ime-composition.ts` — 조합 상태 기계(`begin/update/endComposition`)
 - `src/edit/note/overlay-painter.ts` — 커서 오버레이 배치(`paintCursor`)
 - `src/edit/note/composition-underline.ts` — 조합 밑줄 rect/DOM 페인터
 - `src/edit/commit-scheduler.ts` — 확정 타이밍 스케줄러(`createCommitScheduler`) — 본문 표면
@@ -3342,6 +3345,15 @@ IME(`note-composition`)·pending(`note-pending-style`)은 `src/edit/note/` 모�
   (`getLineAt` — 래핑 라인 경계)이 주고, 빈 블록(엔터 전용 라인은 glyph이 없다)은
   블록 경계(`paragraphRangeAt`)로 클램프해 본문의 라인 walk와 동일 의미를 유지한다.
   Ctrl+Home/End의 문단 경계는 `getBlockRangesFromPlain` 단일 소스다.
+- **내비게이션 후 textarea 동기(IME 조합 앵커 계약)**: 화살표·수직·Home/End 이동은
+  논리 캐럿 갱신 뒤 **textarea 네이티브 선택을 반드시 동기화**한다 — 공유 코어
+  `text-navigation.ts`의 단일 헬퍼 `finishNavigation`이 6개 내비게이션 함수 전 경로
+  (Shift 선택 확장·Ctrl 이동 포함)에서 `syncTextareaSelection`·커서/선택 배치·통지를
+  수행한다. 누락 시 논리 캐럿만 이동하고 textarea 선택이 이전 위치에 남아, 그 상태로
+  시작된 IME 조합이 이전 캐럿 위치에 앵커되어 **확정 시 입력이 "다른 위치에
+  쓰인다"**(사용자 보고 — 각주 ArrowUp/Home/End 이동 후 타이핑 실측 재현). 클릭·드래그·
+  타이핑 경로는 각각 `mountIn` 동일 호스트 동기·드래그 동기로 이미 계약을 만족한다
+  (§18.6 흐름과 상호 보완).
 - **표시↔note 오프셋 1:1 (개행 노트)**: 각주 표시 공간은 `prefix + plain`과
   1:1이다 — 각주 본문의 `\n`은 렌더되지 않지만 표시 슬롯으로 계수된다
   (`collectFootnoteGlyphAreasCore`의 블록 경계 `\n` 슬롯 — `ENGINE.md` § 29). 개행
@@ -3431,3 +3443,121 @@ IME(`note-composition`)·pending(`note-pending-style`)은 `src/edit/note/` 모�
 - **각주 한계(명시)**: 완전한 문단 파이프라인(각주 내 들여쓰기·여백 등 비목록 문단
   속성의 시각 전 경로)이 요구되면 §8.2("각주 밴드의 텍스트 프레임 승격")를 재평가한다.
   목록 탈출·nextStyle 체인은 위 Enter 계약이 담당한다.
+### 18.6 textarea 소유권·조합 세션 (본문·각주 공통 — 공유 입력 세션)
+
+본문·각주 두 표면은 **같은 `TextInputSession`**(`src/edit/core/text-input-session.ts`)을
+소비한다. 조합 **상태**(조합 중·시작 오프셋·조합 데이터)와 **textarea 소유권·타이밍
+정책**(언제 textarea를 써도 되는가)과 **보류 큐**(조합 중 외부 sync/재호스트의 최신 1개
+보류)의 유일한 소유자다. 코어는 DOM 요소·기하 단위·표면 고유 타입을 모른다 — 콜백만
+받는다(`core-purity.test.ts` DOM 전역 검사).
+
+```ts
+const session = createTextInputSession();
+session.isComposing;              // 조합 중 여부
+session.compositionStartOffset;   // 조합 시작 논리 오프셋
+session.compositionData;          // 현재 조합 데이터
+session.canWriteTextarea;         // !isComposing — 외부 value/selection 쓰기 허용
+session.canApplyExternalContent;  // !isComposing — 사용자 주입 허용(본문 applyExternalContent)
+
+session.beginComposition(startOffset); // 보류 큐가 남으면 먼저 flush("manual")
+session.updateComposition(data);
+session.endComposition();   // 상태만 해제 — flush는 어댑터가 명시 호출
+session.cancelComposition(); // 상태만 해제 — flush는 어댑터가 명시 호출
+session.syncTextarea(task);  // 조합 중이면 최신 task 보류, 아니면 즉시 실행 → "deferred"|"ran"
+session.moveHost(task);      // 재호스트도 같은 정책(최신 1개 보류)
+session.flush(reason);       // host → sync 순서 고정, 실행 전 큐 비움(재진입 방지)
+```
+
+| 상황 | textarea value/selection | host 이동 | 코어 API |
+| --- | --- | --- | --- |
+| 조합 중 (`isComposing=true`) | **쓰지 않는다**(네이티브 IME 소유) | 보류 | `syncTextarea`/`moveHost` → "deferred" |
+| 조합 종료/취소 직후 | 어댑터가 엔진/모델을 확정한 뒤 1회 | 보류분 1회 | `endComposition`/`cancelComposition` → `flush` |
+| 외부 사용자 주입(undo·`data` setter) | 조합 중이면 거부(본문) 또는 보류(각주 resync) | — | `canApplyExternalContent` / `syncTextarea` |
+| 일반 입력·붙여넣기·삭제(조합 아님) | 어댑터가 직접 쓴다(owner) | 즉시 | 직접(또는 `syncTextarea`) |
+| blur·visibilitychange | 조합을 종료 처리한 뒤 1회 sync | — | `cancelComposition`/`endComposition` → `flush` |
+
+**어댑터 계약 순서(정확성 요구)**:
+
+- 본문 `compositionend`는 **window diff가 textarea를 읽은 뒤** `flush("composition-end")`
+  를 호출한다 — diff보다 flush가 먼저면 diff가 모델 값으로 덮인 textarea를 읽어 조합
+  텍스트를 중복 삽입한다(구 결함 재발). `postRender`의 window sync는 `syncTextarea`
+  로 보류되고 그 flush로 1회 실행된다.
+- 각주 `cancel`은 **엔진 원상 복원 이후** `flush("composition-cancel")`을 호출한다 —
+  복원 전 flush면 취소 전 텍스트가 textarea에 남는다.
+- 조합 시작 스냅샷은 **선택 삭제 이전** 내용이어야 한다 — 취소(`compositioncancel`)가
+  조합 텍스트뿐 아니라 선택 구간까지 복원하게 한다. 삭제-후 스냅샷은 취소가 선택을
+  영구 삭제한다(각주·본문 공통 — §14.11). 스냅샷 데이터(본문 `textContent`/각주
+  `content`)와 삭제·커밋 메커니즘(본문 `deleteTextFromInline`+window diff / 각주
+  `replaceTextInRange`+`updateFootnoteContent`)은 표면 고유라 코어로 승격하지 않고,
+  "스냅샷은 삭제 이전"이라는 정책 계약만 공유한다(S-MECH).
+- `NoteCompositionController.finalize`(blur/visibility)는 조합을 끝내기 위해 textarea
+  value를 **의도적으로** 쓰는 예외다 — flush는 `end()`가 마친다.
+- 조합 중 키 정책은 공유 코어가 판정한다 — §18.7의 `consumeCompositionKey`(Escape 취소·
+  커서 키 selection 조합 시작 주차·나머지 키 네이티브 위임)와 `COMPOSITION_CURSOR_KEYS`
+  상수를 표면별 사본 없이 쓴다(클립보드·서식·삭제·내비게이션 누수 금지).
+- 커밋 타이밍은 통합하지 않는다 — 본문 rAF 병합(`commit-scheduler.ts`)·각주 동기
+  완결(A-2)은 표면 고유 계약이며, windowed textarea·window diff·전체-value 등
+  데이터 구조 차이도 표면 고유다(§18.4).
+
+**배경 결함(이 설계의 목적)**: 각주 표면이 조합 중에도 `resync()`(`_mountInOwnedFrame`
++ `_syncTextareaFromNote`)을 무조건 실행해 textarea의 value/selection을 덮어썼다 —
+한국어 IME로 빠르게 타이핑하면 조합 글자가 중복되고 재래핑·커서 점프가 뒤따랐다
+(`verify-note-ime-browser.mjs` 수정 전 — 조합 중 sync 6회·"하나다다나하" 중복 재현).
+본문의 `_isComposing` 정책이 각 표면이 각자 구현하면 같은 누락이 반복되므로, 정책을
+코어 세션으로 올리고 양쪽이 소비한다(S-MECH — RULES.md §2.13).
+
+검증: `text-input-session.test.ts`(단위 계약) · `text-input-ownership.test.ts`(정적
+소유권 — 외부 sync 진입점 우회 금지·raw 상태 필드 0건) · `surface-parity.test.ts`
+(IME 소유권·수명 행 — 두 표면) · `verify-note-ime-browser.mjs`(CDP 실사 IME — 중복
+없음·개행 불변·캐럿 정착) + `verify-ime.mjs`(본문 25항목).
+
+### 18.7 공유 keydown 라우터·조합 키 정책·수명 훅 (본문 구현 승격 — Phase K)
+
+키 입력의 **판정·순서**는 코어 두 모듈이 단일 소유한다. 본문(`TextEditController`)과
+각주(`NoteTextController`)는 표면별 keydown 스위치를 두지 않고 같은 라우터를 소비하며,
+표면 고유 기록·기하 이동만 훅으로 공급한다(계획 §14 — 본문 구현을 표준으로 승격).
+
+- `src/edit/core/key-policy.ts`
+  - `consumeCompositionKey(session, event)` — 조합 중 판정 표:
+
+    | 입력 | 판정 |
+    | --- | --- |
+    | 조합 아님(세션·이벤트 모두 false) | 미소비 — 라우터 계속 |
+    | `Escape` | 소비 + 취소(`cancel`) |
+    | `COMPOSITION_CURSOR_KEYS`(화살표·Home/End·PageUp/Down) | 소비 + 주차(`parkOffset = compositionStartOffset`) |
+    | 그 외(Enter·문자·삭제·Tab) | 소비(삼킴) — 네이티브 조합 위임 |
+
+  - `guardCompositionInput(session, event)` — input 핸들러 가드(세션 조합 또는
+    `event.isComposing` → 무시).
+  - `finalizeOnBlur(session, hooks)` / `finalizeOnVisibilityHidden(session, hooks)` —
+    수명 접착 순서 고정: **조합 종료 처리(`onCompositionPending`) → 커밋(`onCommit`) →
+    (미확정 조합) `textChange` 통지(`onNotifyTextChange`) → 보류 flush**. 표면 고유
+    조합 종료(본문 오프셋 보정·각주 `finalize`)·커밋(본문 rAF 스케줄러·각주 A-2)은 훅.
+- `src/edit/core/key-router.ts`
+  - `routeEditableKeyDown(routing, event)` — 순서 계약:
+    **조합 머리 → 클립보드 → 서식 단축키 → Escape → 내비게이션 → 삭제 → Enter → Tab**.
+    키 리터럴 판정은 이 모듈에만 있다(컨트롤러 `_onKeydown`/`_handleKeydown`은 라우터
+    1줄 + 훅 조립).
+  - 의미 키: `EditableNavigationKey`(left/right/up/down/home/end/pageUp/pageDown),
+    `EditableClipboardAction`(selectAll/copy/cut), `EditableDeleteKey`(backspace/delete).
+  - `CURSOR_NAVIGATION_KEYS`/`isCursorNavigationKey` — keyup `cursorMove` 발화 판정.
+
+**표면 훅 계약**(판정·순서는 코어, 실행은 표면):
+
+| 훅 | 본문 | 각주 |
+| --- | --- | --- |
+| `onEscape` | 선택 해제 또는 `blurTextFrame` | `blurNote` |
+| `onCompositionCancel` / `parkCompositionSelection` | 조합 취소 / window 로컬 selection 주차 | 조합 취소 / textarea selection 주차 |
+| `clipboard` | 전체선택·복사·잘라내기(본문 선택) | 노트 선택·클립보드 폴백 |
+| `styleShortcut` | 본문 서식 단축키·목록 들여쓰기 | 코어 파서 → 노트 서식 대상 |
+| `navigate` | `text-navigation` 기하 이동 | `note-navigation` 기하 이동 |
+| `deleteKey`/`enter`/`tab` | 본문 토큰·문단 기록 / 개행·nextStyle / Right Indent Tab | 노트 엔진 기록(A-1) / 개행·nextStyle / (없음 — 네이티브 Tab) |
+
+**금지**: 표면 컨트롤러에 `event.key === "..."` 분기·`case "Arrow..."`·직접
+`isComposing` 판정을 두지 않는다. 조합 중 textarea 소유권은 §18.6 세션 단일 소스다.
+
+검증: `key-policy.test.ts`(판정 표·수명 순서) · `key-router.test.ts`(순서·의미 매핑) ·
+`text-input-ownership.test.ts`(표면 key 리터럴 0건·수명 훅 소비·코어 표면 의미론 0건) ·
+`surface-parity.test.ts`(두 표면 IME 소유권·수명) + `verify-ime.mjs`(본문 25) ·
+`verify-note-navigation-anchor.mjs`(수직·Home/End 이동 × textarea 동기 — 2표면 52항목,
+동기 제거 시 FAIL) · `verify-note-ime-browser.mjs`(각주 25).

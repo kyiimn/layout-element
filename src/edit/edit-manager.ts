@@ -4106,7 +4106,30 @@ export class EditManager {
     if (!textFrame) return;
     const parentFrame = textFrame.parentElement;
     if (!(parentFrame instanceof LayoutFrameElement)) return;
+    this._selectFrameElement(parentFrame);
+  }
 
+  /**
+   * 각주 편집 진입 시 호스트 프레임을 선택한다 — 본문 `_requestFocus`의
+   * `_selectFrameForTextFrame`과 동일한 프레임 선택 계약(프레임 선택 + `text-focused`).
+   *
+   * @param hostElement - 노트 커밋 호스트(텍스트 프레임 또는 표)
+   * @throws 없음
+   */
+  private _selectFrameForNoteHost(hostElement: NoteEditHost | null): void {
+    if (!hostElement) return;
+    const parentFrame = hostElement.parentElement;
+    if (!(parentFrame instanceof LayoutFrameElement)) return;
+    this._selectFrameElement(parentFrame);
+  }
+
+  /**
+   * 프레임 요소를 단일 선택하고 `text-focused`를 표시한다 — 텍스트·각주 편집 공통.
+   *
+   * @param parentFrame - 단일 선택할 프레임 요소
+   * @throws 없음
+   */
+  private _selectFrameElement(parentFrame: LayoutFrameElement): void {
     const previousLayouts = [...this._selectedLayouts];
     const isAlreadySelected = this._selectedLayouts.length === 1 && this._selectedLayouts[0] === parentFrame;
 
@@ -7457,6 +7480,7 @@ export class EditManager {
     }
     this._notifyNoteStyleChange();
     if (hostElement !== undefined && hostElement.isConnected) {
+      this._selectFrameForNoteHost(hostElement);
       this._ensureNoteEditSession(footnoteId, hostElement);
     }
   }

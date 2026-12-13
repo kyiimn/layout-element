@@ -27,6 +27,15 @@ import {
   type SurfaceHost,
   type TextRange,
   type ViewportPoint,
+  createTextInputSession,
+  finalizeOnBlur,
+  finalizeOnVisibilityHidden,
+  guardCompositionInput,
+  routeEditableKeyDown,
+  type EditableClipboardAction,
+  type EditableDeleteKey,
+  type EditableKeyEvent,
+  type KeyRouting,
 } from "./core";
 import {
   paintCursor,
@@ -62,6 +71,10 @@ export class NoteTextController implements EditableTextSurface {
   private readonly _surface: NoteTextSurface;
   private readonly _ime: NoteCompositionController;
   private readonly _pointer: NotePointerController;
+  /** 공유 입력 세션 — 조합 중 textarea 소유권·보류 sync를 단일 소스로 소유한다. */
+  private readonly _textInput = createTextInputSession();
+  /** 공유 keydown 라우터 훅 묶음 — 판정·순서는 코어, 실행은 각주 표면이 소유한다. */
+  private readonly _keyRouting: KeyRouting;
 
   private _hostFrame: HostElement | null = null;
   private _textarea: HTMLTextAreaElement | null = null;
@@ -70,13 +83,12 @@ export class NoteTextController implements EditableTextSurface {
   private _destroyed = false;
 
   /**
-   * input 핸들러의 isComposing 가드 — 본문 `_onInput:2188`의
-   * `_isComposing || event.isComposing`과 동일 계약. IME 조합 중 트리거된
-   * input 이벤트를 무시합니다(브라우저에 따라 조합 중 input이 선행할 수 있음).
+   * input 핸들러의 isComposing 가드 — 본문 `_onInput`(`:2188`)의 동일 계약.
+   * IME 조합 중 트리거된 input 이벤트를 무시합니다(브라우저에 따라 조합 중
+   * input이 선행할 수 있음). 조합 판정은 공유 세션 단일 소스다.
    */
   private readonly _handleInputWithEvent = (ev: Event): void => {
-    const composing = (ev as InputEvent).isComposing === true;
-    if (composing) return;
+    if (guardCompositionInput(this._textInput, ev as InputEvent)) return;
     this._handleInput();
   };
 
@@ -114,12 +126,20 @@ export class NoteTextController implements EditableTextSurface {
 
   /** 밴드 라우팅(mousedown)이 위임 — 드래그 앵커를 설정하고 문서 리스너를 부착한다. */
   beginNoteDrag(shift: boolean, prevSelection: { start: number; end: number } | null): void {
+    if (!this._textInput.canWriteTextarea) return;
     this._pointer.beginDrag(shift, prevSelection);
   }
 
-  /** 밴드 라우팅(click)이 위임 — 클릭 카운트에 따른 단어·문단 선택. */
-  handleNoteClick(): void {
-    this._pointer.handleClick();
+  /**
+   * 밴드 라우팅(click)이 위임 — 클릭 카운트에 따른 단어·문단 선택.
+   *
+   * @param x - 클라이언트 좌표 X(다중 클릭 위치 판정 — 결여 시 창 전용 판정)
+   * @param y - 클라이언트 좌표 Y
+   * @throws 없음
+   */
+  handleNoteClick(x?: number, y?: number): void {
+    if (!this._textInput.canWriteTextarea) return;
+    this._pointer.handleClick(x, y);
   }
 
   private readonly _handleCompositionStart = (): void => {
@@ -139,41 +159,7 @@ export class NoteTextController implements EditableTextSurface {
   };
 
   private readonly _handleKeydown = (ev: KeyboardEvent): void => {
-    // 조합 중 Escape — 취소 후 blur로 이행한다. 본문 `_onCompositionCancel`
-    // (`text-edit-controller.ts:1093-1097`)과 동일 계약. blurNote를 조합 중에
-    // 호출하면 update 경로가 이미 반영한 조합 텍스트가 textChange 없이 엔진에
-    // 남는다(textChange 0회 결함) — 취소가 원상 복원의 단일 소유다.
-    if (ev.key === "Escape") {
-      ev.stopPropagation();
-      if (this._ime.isComposing) {
-        this._handleCompositionCancel();
-        return;
-      }
-      this._manager.blurNote();
-      return;
-    }
-    if (ev.key === "Enter") {
-      // IME 조합 확정 Enter는 네이티브(조합 머신) 소유다 — 가로채면 조합이 깨진다.
-      if (this._ime.isComposing || ev.isComposing === true) return;
-      if (ev.shiftKey) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      this._handleEnter();
-      return;
-    }
-    const cmd = parseStyleShortcut(ev, this._manager.shortcutSteps);
-    if (cmd !== null) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      applyStyleShortcutCommand(cmd, this._manager.noteStyleShortcutTarget);
-      return;
-    }
-    if (this._handleClipboardKey(ev)) return;
-    if (this._handleDeleteKey(ev)) return;
-    if (this._navigate(ev)) {
-      ev.preventDefault();
-      ev.stopPropagation();
-    }
+    routeEditableKeyDown(this._keyRouting, ev);
   };
 
   /**
@@ -184,13 +170,13 @@ export class NoteTextController implements EditableTextSurface {
    * 선택이 있으면 선택을 삭제하고, 없으면 커서 앞(Backspace)/뒤(Delete) 한 글자를
    * 삭제한다. 기록은 `updateFootnoteContent`(textChange 1회) 단일 경로를 쓴다.
    *
+   * @param key - 삭제 의미 키(`backspace` = 커서 앞, `delete` = 커서 뒤)
    * @param ev - textarea keydown 이벤트
    * @returns 삭제를 소비했으면 true
    * @throws 없음 — 노트 미포커스·조합 중·경계면 false
    */
-  private _handleDeleteKey(ev: KeyboardEvent): boolean {
-    if (ev.key !== "Backspace" && ev.key !== "Delete") return false;
-    if (this._ime.isComposing || ev.isComposing === true) return false;
+  private _handleDeleteKey(key: EditableDeleteKey, ev: EditableKeyEvent): boolean {
+    if (guardCompositionInput(this._textInput, ev)) return false;
     const focused = this._manager.focusedNote;
     if (focused === null || focused.footnoteId !== this._footnoteId) return false;
     const note = this._manager.readFootnote(this._footnoteId);
@@ -202,7 +188,7 @@ export class NoteTextController implements EditableTextSurface {
     if (selection !== null && selection !== undefined && selection.start < selection.end) {
       start = Math.max(0, Math.min(selection.start, selection.end));
       end = Math.min(plain.length, Math.max(selection.start, selection.end));
-    } else if (ev.key === "Backspace") {
+    } else if (key === "backspace") {
       if (focused.noteOffset <= 0) return false;
       start = focused.noteOffset - 1;
       end = focused.noteOffset;
@@ -239,7 +225,7 @@ export class NoteTextController implements EditableTextSurface {
   private _handleEnter(): void {
     const focused = this._manager.focusedNote;
     if (focused === null || focused.footnoteId !== this._footnoteId) return;
-    if (this._ime.isComposing) return;
+    if (!this._textInput.canWriteTextarea) return;
     let note = this._manager.readFootnote(this._footnoteId);
     if (note === undefined) return;
 
@@ -309,45 +295,53 @@ export class NoteTextController implements EditableTextSurface {
     return resolveNextParagraphStyleName(this._manager._noteDocumentStyles(), currentStyleName);
   }
 
-  /** Ctrl/Cmd+A(전체선택)·C(복사)·X(잘라내기) — 본문 클립보드 코어와 같은 경로. */
-  private _handleClipboardKey(ev: KeyboardEvent): boolean {
-    const hasShortcut = ev.ctrlKey || ev.metaKey;
-    if (!hasShortcut) return false;
+  /** Ctrl/Cmd+A/C/X — 전체선택·복사·잘라내기(본문 클립보드 코어와 같은 경로). */
+  private _handleClipboardAction(action: EditableClipboardAction, ev: EditableKeyEvent): void {
+    ev.preventDefault();
+    ev.stopPropagation();
     const focused = this._manager.focusedNote;
-    if (focused === null || focused.footnoteId !== this._footnoteId) return false;
-    const key = ev.key.toLowerCase();
+    if (focused === null || focused.footnoteId !== this._footnoteId) return;
 
-    if (key === "a") {
-      ev.preventDefault();
-      ev.stopPropagation();
+    if (action === "selectAll") {
       const length = this.length;
       this._manager.moveNoteCaret(length, { start: 0, end: length });
       this._syncTextareaFromNote();
       this._updateOverlays();
-      return true;
+      return;
     }
 
     const sel = focused.selection;
     const start = sel !== null && sel !== undefined ? sel.start : focused.noteOffset;
     const end = sel !== null && sel !== undefined ? sel.end : focused.noteOffset;
 
-    if (key === "c") {
-      ev.preventDefault();
-      ev.stopPropagation();
+    if (action === "copy") {
       copySelection(this, start, end, this._noteCopyFallback);
-      return true;
+      return;
     }
-    if (key === "x") {
-      if (start >= end) return false;
-      ev.preventDefault();
-      ev.stopPropagation();
-      cutSelection(this, start, end, this._noteCopyFallback);
-      this._manager.moveNoteCaret(start, null);
-      this._syncTextareaFromNote();
-      this._updateOverlays();
-      return true;
-    }
-    return false;
+    if (start >= end) return;
+    cutSelection(this, start, end, this._noteCopyFallback);
+    this._manager.moveNoteCaret(start, null);
+    this._syncTextareaFromNote();
+    this._updateOverlays();
+  }
+
+  /** Enter keydown 훅 — Shift+Enter는 네이티브 개행(input 안전망)에 맡긴다. */
+  private _handleEnterKey(ev: EditableKeyEvent): boolean {
+    if (ev.shiftKey === true) return false;
+    ev.preventDefault();
+    ev.stopPropagation();
+    this._handleEnter();
+    return true;
+  }
+
+  /** 서식 단축키 훅 — 코어 파서·명령 적용. */
+  private _handleStyleShortcut(ev: EditableKeyEvent): boolean {
+    const cmd = parseStyleShortcut(ev, this._manager.shortcutSteps);
+    if (cmd === null) return false;
+    ev.preventDefault();
+    ev.stopPropagation();
+    applyStyleShortcutCommand(cmd, this._manager.noteStyleShortcutTarget);
+    return true;
   }
 
   /**
@@ -373,7 +367,7 @@ export class NoteTextController implements EditableTextSurface {
 
   private readonly _handlePaste = (ev: ClipboardEvent): void => {
     ev.preventDefault();
-    if (this._ime.isComposing) return;
+    if (!this._textInput.canWriteTextarea) return;
     const focused = this._manager.focusedNote;
     if (focused === null || focused.footnoteId !== this._footnoteId) return;
     const raw = ev.clipboardData?.getData("text/plain") ?? "";
@@ -391,7 +385,7 @@ export class NoteTextController implements EditableTextSurface {
   };
 
   /** 커스텀 커서 내비게이션 — 본문 `text-navigation.ts`와 같은 bias 기반 경로(D3). */
-  private _navigate(ev: KeyboardEvent): boolean {
+  private _navigate(ev: EditableKeyEvent): boolean {
     return handleNoteNavigation(
       {
         manager: this._manager,
@@ -399,7 +393,6 @@ export class NoteTextController implements EditableTextSurface {
         surface: this._surface,
         plainText: () => this._notePlainText(),
         mountInOwnedFrame: () => this._mountInOwnedFrame(),
-        updateOverlays: () => this._updateOverlays(),
         syncTextareaFromNote: () => this._syncTextareaFromNote(),
         paintCaret: () => this._paintCaret(),
         paintSelection: () => this._paintSelection(),
@@ -409,9 +402,12 @@ export class NoteTextController implements EditableTextSurface {
   }
 
   private readonly _handleBlur = (): void => {
-    // 조합 중 blur — 본문 `_onBlur`(`text-edit-controller.ts:1008-1031`)과 동일:
-    // 조합을 완료(textChange 1회 보장)하고 커밋을 확정한다.
-    this._finalizeComposition();
+    // 조합 중 blur — 조합 완료(textChange 1회 보장)와 flush 순서는 공유 key-policy가
+    // 소유하고, 각주는 조합 종료(finalize) 훅만 제공한다.
+    finalizeOnBlur(this._textInput, {
+      onCompositionPending: () => this._finalizeComposition(),
+      onCommit: () => false,
+    });
     const focused = this._manager.focusedNote;
     if (this._destroyed || focused === null || focused.footnoteId !== this._footnoteId) return;
     if (this._textarea === null || !this._textarea.isConnected) return;
@@ -424,10 +420,13 @@ export class NoteTextController implements EditableTextSurface {
     }, 0);
   };
 
-  /** 조합 중 visibilitychange — 본문 `:274-297`과 동일 계약: 조합을 완료 처리한다. */
+  /** 조합 중 visibilitychange — 공유 수명 훅으로 조합을 완료 처리한다. */
   private readonly _handleVisibility = (): void => {
     if (this._destroyed || document.visibilityState !== "hidden") return;
-    this._finalizeComposition();
+    finalizeOnVisibilityHidden(this._textInput, {
+      onCompositionPending: () => this._finalizeComposition(),
+      onCommit: () => false,
+    });
   };
 
   /**
@@ -452,6 +451,7 @@ export class NoteTextController implements EditableTextSurface {
       {
         manager: editManager,
         footnoteId,
+        session: this._textInput,
         plainText: () => this._notePlainText(),
         textarea: () => this._textarea,
         typingBoundaryBias: (offset) => this._surface.typingBoundaryBias(offset),
@@ -475,6 +475,33 @@ export class NoteTextController implements EditableTextSurface {
       syncTextareaFromNote: () => this._syncTextareaFromNote(),
       updateOverlays: () => this._updateOverlays(),
     });
+    this._keyRouting = {
+      session: this._textInput,
+      onEscape: (event) => {
+        event.stopPropagation();
+        this._manager.blurNote();
+      },
+      onCompositionCancel: (event) => {
+        event.stopPropagation();
+        this._handleCompositionCancel();
+      },
+      parkCompositionSelection: (offset, event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this._textarea?.setSelectionRange(offset, offset);
+      },
+      clipboard: (action, event) => this._handleClipboardAction(action, event),
+      styleShortcut: (event) => this._handleStyleShortcut(event),
+      navigate: (key, event) => {
+        if (key === "pageUp" || key === "pageDown") return;
+        if (this._navigate(event)) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      },
+      deleteKey: (key, event) => this._handleDeleteKey(key, event),
+      enter: (event) => this._handleEnterKey(event),
+    };
   }
 
   get footnoteId(): string {
@@ -571,9 +598,22 @@ export class NoteTextController implements EditableTextSurface {
    */
   commit(_reason: CommitReason): void {}
 
-  /** 커밋 DOM을 텍스처 프레임 shadow root에 장착하고 커서(포커스 상태)를 배치한다. */
+  /**
+   * 커밋 DOM을 텍스처 프레임 shadow root에 장착하고 커서(포커스 상태)를 배치한다.
+   * 재호스트는 공유 입력 세션의 `moveHost` 정책을 따른다 — 조합 중이면 최신
+   * 작업으로 보류하고 조합 종료 후 `flush`로 1회 이관한다(본문
+   * `_transferCursorAcrossThreadBoundary` 선례 — 네이티브 IME 소유 DOM 재구축 금지).
+   */
   mountIn(hostFrame: HostElement): void {
     if (this._destroyed) return;
+    this._textInput.moveHost(() => this._mountInNow(hostFrame));
+  }
+
+  /**
+   * @param hostFrame - 커밋 DOM을 장착할 텍스처 프레임
+   * @throws 없음
+   */
+  private _mountInNow(hostFrame: HostElement): void {
     if (this._hostFrame === hostFrame && this._textarea !== null && this._textarea.isConnected) {
       // 동일 호스트 재진입(같은 노트의 다른 컬럼 블록 클릭 재초점) — 커밋 DOM 재구축 없이
       // textarea 커서를 매니저 상태(클릭 오프셋)에 정렬하고 소유 커버리지 블록 위로 재배치한다.
@@ -595,16 +635,20 @@ export class NoteTextController implements EditableTextSurface {
   /**
    * 렌더 파이프라인(커밋 → 재래핑 → 렌더) 후 기하를 재산출해 오버레이를 재배치한다.
    * 커서의 소유 커버리지가 현재 호스트 프레임 밖이면 재호스트한다.
+   *
+   * 재동기는 공유 입력 세션의 소유권 정책을 따른다 — 조합 중에는 textarea
+   * value/selection 쓰기와 재호스트가 최신 작업으로 보류되고, 조합 종료 직후
+   * `flush("composition-end"|"composition-cancel")`로 한 번 실행된다.
    */
   resync(): void {
     if (this._destroyed) return;
-    this._mountInOwnedFrame();
+    this._textInput.moveHost(() => this._mountInOwnedFrame());
     // 외부 engine 변경(undo/redo·찾기/바꾸기·updateFootnoteContent 등) 후 textarea
     // value를 노트 현재 본문에 재동기한다 — 미동기하면 다음 키 입력이 stale
     // textarea.value로 커밋해 engine 변경을 되돌린다(본문 `applyExternalContent`/
     // `_taSetValue`(`text-edit-controller.ts:1966-1990`) 대응; undo·치환·resync
     // 렌더 훅(`text-frame.element.ts:649`)의 공통 경유지).
-    this._syncTextareaFromNote();
+    this._textInput.syncTextarea(() => this._syncTextareaFromNote());
     this._updateOverlays();
   }
 
@@ -740,7 +784,7 @@ export class NoteTextController implements EditableTextSurface {
   }
 
   private _commit(bodyText: string, caretNoteOffset: number): void {
-    if (this._ime.isComposing) return;
+    if (!this._textInput.canWriteTextarea) return;
     this._manager.setNoteBodyText(bodyText, caretNoteOffset);
   }
 

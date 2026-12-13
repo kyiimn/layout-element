@@ -1647,8 +1647,13 @@ export const getFootnoteBlockHitFromAreas = (
         const dy = Math.max(0, Math.abs(mmY - center) - bandHalf);
         const mid = g.xMm + g.widthMm / 2;
         const dx = Math.max(0, Math.abs(mmX - mid) - g.widthMm / 2);
-        // 수직 밴드 이탈을 수평 이탈보다 우선 퇴화시킨다 — 잘못된 라인보다 옆 문자가 낫다
-        const dist = dy * (g.lineMaxFontSizeMm + 1) + dx;
+        // 라인 판정(dy)이 수평 판정(dx)을 **항상** 지배한다(사전식 (dy, dx)).
+        // 단일 스칼라 `dy*(fs+1)+dx`는 짧은 라인 뒤 빈공간 클릭에서 인접한 긴
+        // 라인의 glyph에 빨려 들어간다 — 같은 라인(dy=0)의 glyph라도 짧은 라인이라
+        // x가 클릭 x에서 멀면, x가 가까운 인접 라인 glyph(dy>0)에 진다. 수직 거리를
+        // 열 폭 상한보다 크게 가중해 "잘못된 라인보다 옆 문자가 낫다"를 유지하면서도
+        // 빈공간 클릭이 클릭한 라인의 끝으로 수렴하게 한다.
+        const dist = dy * 1e6 + dx;
         if (dist < bestDist) {
           bestDist = dist;
           bestGlyph = g;

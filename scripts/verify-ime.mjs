@@ -172,10 +172,10 @@ const r = await page.evaluate(async () => {
 
   const compose = async (jamos, withInput = true) => {
     ta.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
-    const start = controller._compositionStartOffset;
+    const start = controller._textInput.compositionStartOffset;
     for (const syl of jamos) {
       const cur = ta.value;
-      const prev = controller._compositionData?.length ?? 0;
+      const prev = controller._textInput.compositionData?.length ?? 0;
       ta.value = cur.slice(0, start) + syl + cur.slice(start + prev);
       ta.setSelectionRange(start + syl.length, start + syl.length);
       ta.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: syl }));
@@ -211,7 +211,7 @@ const r = await page.evaluate(async () => {
     hasOptimisticSpan: !!(controller._optimisticSpan && controller._optimisticSpan.parentNode),
     optimisticText: controller._optimisticSpan?.textContent ?? null,
     cursorOffset: controller._cursorModel.offset,
-    composingFlag: controller._isComposing,
+    composingFlag: controller._textInput.isComposing,
   };
   await commitCompose('한');
   const _d1 = domText(), _e1 = engineText();

@@ -231,6 +231,17 @@ describe("NoteTextController — 각주 본문 인컨텍스트 편집", () => {
     docEl.remove();
   });
 
+  it("focusNote가 호스트 프레임을 선택한다(프레임선택 계약)", () => {
+    const { docEl, manager, tfEl } = setup();
+    manager.focusNote("fn-1", 0, tfEl as unknown as LayoutTextFrameElement);
+    const parent = tfEl.parentElement;
+    expect(parent).not.toBeNull();
+    expect(manager.selectedLayouts).toEqual([parent]);
+    expect(parent?.hasAttribute("selected")).toBe(true);
+    expect(parent?.hasAttribute("text-focused")).toBe(true);
+    docEl.remove();
+  });
+
   it("paints the caret with the insertion-point run color (인디자인 캐럿 표준)", async () => {
     await ColorRegistry.getInstance().init({
       K100: { c: 0, m: 0, y: 0, k: 255 },
@@ -1433,6 +1444,32 @@ describe("NoteTextController — note pending style 표면 (WU-P)", () => {
     docEl.remove();
   });
 
+  it("Home/End 이동 후 textarea selection이 논리 커서와 동기된다(IME 조합 앵커 방어)", () => {
+    // 수직 이동(§13.3)과 동일 결함군 — Home/End가 논리 캐럿만 옮기고 textarea
+    // selection을 남기면 이후 IME 조합이 이전 textarea 위치에 앵커되어 타이핑이
+    // 엉뚱한 곳에 기록된다(사용자 보고). 본문 표면은 자체 동기로 이를 가렸고,
+    // 키보드 코어 통합(§14) 후 각주 표면이 동기를 잃었다 — 코어(navigateHome/End)
+    // 단일 소스가 해소한다.
+    const { docEl, manager, tfEl } = setup({ fontWeight: 700 }, ["첫째\n둘째\n셋째"], 80);
+    manager.focusNote("fn-1", 4, tfEl as unknown as LayoutTextFrameElement);
+    const textarea = findTextarea(tfEl)!;
+    const before = manager.focusedNote?.noteOffset ?? -1;
+
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }));
+    const afterEnd = manager.focusedNote?.noteOffset ?? -1;
+    expect(afterEnd).not.toBe(before);
+    expect(textarea.selectionStart).toBe(afterEnd);
+    expect(textarea.selectionEnd).toBe(afterEnd);
+
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }));
+    const afterHome = manager.focusedNote?.noteOffset ?? -1;
+    expect(afterHome).not.toBe(afterEnd);
+    expect(textarea.selectionStart).toBe(afterHome);
+    expect(textarea.selectionEnd).toBe(afterHome);
+
+    docEl.remove();
+  });
+
   it("Home/End가 빈 블록(엔터 전용 라인)에서 블록 경계를 유지한다(래핑 클램프 역전 방어)", () => {
     const { docEl, manager, tfEl } = setup({ fontWeight: 700 }, ["첫째\n\n셋째"], 80);
     manager.focusNote("fn-1", 3, tfEl as unknown as LayoutTextFrameElement);
@@ -1678,6 +1715,131 @@ describe("NoteTextController — 본문 계약 이식 (WU-1·2·3·4·5)", () =>
     block.dispatchEvent(new MouseEvent("click", { clientX: point.clientX, clientY: point.clientY, bubbles: true }));
     expect(seen.length).toBeGreaterThan(0);
     expect(seen[0]!.footnoteId).toBe("fn-1");
+    docEl.remove();
+  });
+});
+
+describe("NoteTextController — 조합 중 textarea 소유권 (공유 세션)", () => {
+  beforeEach(async () => {
+    ensureJsdomShims();
+    await ColorRegistry.getInstance().init({ K100: { c: 0, m: 0, y: 0, k: 255 } });
+  });
+
+  /** 조합 이벤트 1음절을 dispatch한다 — data를 실은 compositionupdate. */
+  const composeSyllable = (textarea: HTMLTextAreaElement, data: string): void => {
+    const update = new Event("compositionupdate", { bubbles: true }) as Event & { data?: string };
+    update.data = data;
+    textarea.dispatchEvent(update);
+  };
+
+  it("resync during composition does not write the textarea value or selection (AC-NOTE-2)", () => {
+    const { docEl, manager, tfEl } = setup({ fontWeight: 700 }, ["첫째줄\n둘째줄\n셋째줄"]);
+    manager.focusNote("fn-1", 1, tfEl as unknown as LayoutTextFrameElement);
+    const textarea = findTextarea(tfEl)!;
+    const valueBefore = textarea.value;
+    const setSel = vi.spyOn(textarea, "setSelectionRange");
+
+    textarea.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+    composeSyllable(textarea, "하");
+    // 엔진 기록(조합 반영)은 일어난다 — textarea 소유권(쓰기)만 보류된다.
+    expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe("첫하째줄\n둘째줄\n셋째줄");
+    // 조합 중 resync — textarea value/selection 무변경
+    manager.noteEditSession!.resync();
+    manager.updateFootnoteContent("fn-1", ["첫하째줄\n둘째줄\n셋째줄"], undefined, false);
+    expect(textarea.value).toBe(valueBefore);
+    expect(setSel).not.toHaveBeenCalled();
+
+    // 조합 종료 — 보류된 sync가 최종 값·선택에 1회 반영된다
+    setSel.mockClear();
+    textarea.value = "첫하째줄\n둘째줄\n셋째줄";
+    textarea.setSelectionRange(2, 2);
+    textarea.dispatchEvent(new Event("compositionend", { bubbles: true }));
+    expect(textarea.value).toBe("첫하째줄\n둘째줄\n셋째줄");
+    expect(textarea.selectionStart).toBe(2);
+    expect(textarea.selectionEnd).toBe(2);
+    expect(manager.focusedNote?.noteOffset).toBe(2);
+    setSel.mockRestore();
+    docEl.remove();
+  });
+
+  it("swallows composition keys except escape and cursor parking (WU-1.5)", () => {
+    const { docEl, manager, tfEl } = setup({ fontWeight: 700 }, ["첫째줄\n둘째줄\n셋째줄"]);
+    manager.focusNote("fn-1", 4, tfEl as unknown as LayoutTextFrameElement);
+    const textarea = findTextarea(tfEl)!;
+    textarea.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+    composeSyllable(textarea, "가");
+    // 조합 갱신의 논리 커서 — start + data.length
+    expect(manager.focusedNote?.noteOffset).toBe(5);
+    const noteDuring = "첫째줄\n가둘째줄\n셋째줄";
+    expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe(noteDuring);
+
+    // 화살표 — preventDefault + selection 조합 시작 주차, 논리 커서 불변
+    const arrow = new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true });
+    textarea.dispatchEvent(arrow);
+    expect(arrow.defaultPrevented).toBe(true);
+    expect(manager.focusedNote?.noteOffset).toBe(5);
+
+    // 단축키·삭제·개행 — 네이티브 조합에 맡긴다(누수 금지)
+    const shortcuts: KeyboardEvent[] = [];
+    for (const init of [
+      { key: "b", ctrlKey: true },
+      { key: "Backspace" },
+      { key: "Enter", cancelable: true },
+      { key: "d", ctrlKey: true },
+    ] as const) {
+      const ev = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+      textarea.dispatchEvent(ev);
+      shortcuts.push(ev);
+    }
+    expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe(noteDuring);
+    expect(manager.focusedNote?.noteOffset).toBe(5);
+    // Backspace·Enter는 조합 분기에서 소비되지 않는다(네이티브 조합 소유 — preventDefault 없음)
+    expect(shortcuts[1]!.defaultPrevented).toBe(false);
+    expect(shortcuts[2]!.defaultPrevented).toBe(false);
+
+    textarea.value = noteDuring;
+    textarea.setSelectionRange(5, 5);
+    textarea.dispatchEvent(new Event("compositionend", { bubbles: true }));
+    expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe(noteDuring);
+    expect(manager.focusedNote?.noteOffset).toBe(5);
+    docEl.remove();
+  });
+
+  it("cancel during composition restores the engine snapshot and flushes pending sync (WU-1.5)", () => {
+    const { docEl, manager, tfEl } = setup({ fontWeight: 700 }, ["첫째줄\n둘째줄\n셋째줄"]);
+    manager.focusNote("fn-1", 4, tfEl as unknown as LayoutTextFrameElement);
+    const textarea = findTextarea(tfEl)!;
+    const valueBefore = textarea.value;
+    textarea.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+    composeSyllable(textarea, "가");
+    expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe("첫째줄\n가둘째줄\n셋째줄");
+
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    textarea.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(false); // 취소는 네이티브 기본 동작을 가로채지 않는다
+    // 원상 복원 + 보류 sync flush
+    expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe("첫째줄\n둘째줄\n셋째줄");
+    expect(textarea.value).toBe(valueBefore);
+    expect(manager.focusedNote?.noteOffset).toBe(4);
+    const root = tfEl.shadowRoot ?? tfEl;
+    expect(root.querySelectorAll("[data-footnote-composition='fn-1']").length).toBe(0);
+    docEl.remove();
+  });
+
+  it("선택 위 조합 취소가 선택 구간을 복원한다(선택 소실 결함 방어)", () => {
+    const { docEl, manager, tfEl } = setup({ fontWeight: 700 }, ["가나다라마바사"]);
+    manager.focusNote("fn-1", 0, tfEl as unknown as LayoutTextFrameElement);
+    manager.moveNoteCaret(4, { start: 1, end: 4 }); // "나다라" 선택
+    const textarea = findTextarea(tfEl)!;
+
+    textarea.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+    composeSyllable(textarea, "ㄴ");
+    // 선택 구간이 조합으로 대체된다(임시)
+    expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe("가ㄴ마바사");
+
+    textarea.dispatchEvent(new Event("compositioncancel", { bubbles: true }));
+    // 취소가 선택 구간까지 복원해야 한다(선택 삭제 후 스냅샷은 선택을 영구 삭제)
+    expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe("가나다라마바사");
     docEl.remove();
   });
 });

@@ -99,6 +99,26 @@ export interface NavContext {
 }
 
 /**
+ * 이동 후 공통 갱신 — textarea 동기·커서/선택 배치·스타일 통지·cursorMove를
+ * 단일 소스로 수행한다. 모든 내비게이션 함수(화살표·수직·Home/End)가 같은
+ * 순서로 이 헬퍼를 호출해 표면별 누락(§13.3 수직 이동·Home/End 동기 누락)을
+ * 구조적으로 막는다. 스레드 경계 이관은 이 헬퍼가 아닌 이관 경로가 소유한다
+ * (이관은 새 textarea를 재호스트·동기하므로 이 컨트롤러는 blur 상태가 된다).
+ *
+ * @param ctx - 컨트롤러 상태·동작 주입 경계
+ * @throws 없음 — 주입 훅이 던진 오류는 상위로 전파된다
+ */
+const finishNavigation = (ctx: NavContext): void => {
+  ctx.syncTextareaSelection();
+  ctx.updateCursorPosition();
+  ctx.updateSelection();
+  if (!ctx.isShift) {
+    ctx.emitStyleChange();
+  }
+  ctx.notifyCursorMove();
+};
+
+/**
  * ArrowLeft 커서 이동 분기 — `_onKeydown`의 `case "ArrowLeft"` 본문.
  *
  * bias 기반 순수 머신 (ArrowRight와 대칭 — 라인 내 이동/경계 주차/교차가
@@ -190,13 +210,7 @@ export function navigateArrowLeft(ctx: NavContext): void {
       return;
     }
   }
-  ctx.syncTextareaSelection();
-  ctx.updateCursorPosition();
-  ctx.updateSelection();
-  if (!isShift) {
-    ctx.emitStyleChange();
-  }
-  ctx.notifyCursorMove();
+  finishNavigation(ctx);
 }
 
 /**
@@ -278,13 +292,7 @@ export function navigateArrowRight(ctx: NavContext): void {
       return;
     }
   }
-  ctx.syncTextareaSelection();
-  ctx.updateCursorPosition();
-  ctx.updateSelection();
-  if (!isShift) {
-    ctx.emitStyleChange();
-  }
-  ctx.notifyCursorMove();
+  finishNavigation(ctx);
 }
 
 /**
@@ -332,7 +340,7 @@ export function navigateVertical(ctx: NavContext, direction: -1 | 1): boolean {
         return true;
       }
       ctx.extendSelection(offset);
-      ctx.notifyCursorMove();
+      finishNavigation(ctx);
       return true;
     }
     // newOffset === null(프레임 첫/마지막 라인)이면 위 블록이 경계 확장 또는
@@ -371,6 +379,7 @@ export function navigateVertical(ctx: NavContext, direction: -1 | 1): boolean {
       return true;
     }
   }
+  finishNavigation(ctx);
   return false;
 }
 
@@ -421,6 +430,7 @@ export function navigateHome(ctx: NavContext): boolean {
     ctx.cursor.selection = null;
     ctx.cursor.bias = 'start';
   }
+  finishNavigation(ctx);
   return false;
 }
 
@@ -478,6 +488,7 @@ export function navigateEnd(ctx: NavContext): void {
     ctx.cursor.selection = null;
     ctx.cursor.bias = 'end';
   }
+  finishNavigation(ctx);
 }
 
 /**

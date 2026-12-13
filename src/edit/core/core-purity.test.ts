@@ -18,6 +18,10 @@ const SURFACE_SPECIFIC_WORD = /LayoutTextFrameElement|StoryEngine|footnoteId|cov
 /** mm·ppm 기하 단위 식별자 — 코어는 px 기하만 소비한다(§9.4 mm 계산 금지). */
 const MM_UNIT = /\bppm\b|\bmm\b/;
 
+/** DOM 전역 식별자 — 코어 세션은 DOM 요소를 받지 않고 콜백만 받는다(계획 §5 WU-1.2). */
+const DOM_GLOBAL =
+  /\b(document|window|HTMLElement|HTMLTextAreaElement|queryBoundingClientRect|getBoundingClientRect)\b/;
+
 /** 주석·문자열 바깥의 코드만 남긴다 — 계약 설명 주석은 침입이 아니다. */
 const stripComments = (text: string): string =>
   text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
@@ -46,5 +50,13 @@ describe("core purity (§9.4 정적 검사)", () => {
       const hit = MM_UNIT.exec(code);
       expect(hit === null, `${file}: 기하 단위 "${hit?.[0]}" 발견 — 코어는 어댑터가 환산한 px만 소비한다`).toBe(true);
     }
+  });
+
+  it("입력 세션 파일에 DOM 전역이 없다(콜백만 받는다)", () => {
+    const file = listCoreSources().find((f) => f.endsWith("text-input-session.ts"));
+    expect(file, "text-input-session.ts가 코어에 존재한다").toBeDefined();
+    const code = stripComments(readFileSync(file!, "utf8"));
+    const hit = DOM_GLOBAL.exec(code);
+    expect(hit === null, `${file}: DOM 전역 "${hit?.[0]}" 발견 — 세션은 DOM 요소 대신 콜백만 받는다`).toBe(true);
   });
 });
