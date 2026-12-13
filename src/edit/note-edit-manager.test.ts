@@ -531,6 +531,7 @@ describe("in-context note editing — EditManager state machine (WU-C)", () => {
     // 해제 — null 적용
     expect(manager.applyNoteCharacterStyleName(null)).toBe(true);
     const cleared = docEl.data.footnotes?.find((f) => f.id === fn?.id);
+    expect(typeof cleared?.content?.[0]).toBe("string");
     expect(((cleared?.content ?? [])[0] as TextInlineData).characterStyleName).toBeUndefined();
 
     docEl.remove();
@@ -550,7 +551,8 @@ describe("in-context note editing — EditManager state machine (WU-C)", () => {
       height: 50,
       children: { id: "tf-2", type: "text-frame", content: ["다른 프레임 본문"] },
     });
-    const frame1 = doc.pages![0]!.children![0] as FrameData;
+    const frame1 = doc.pages?.[0]?.children?.[0] as FrameData | undefined;
+    if (frame1 === undefined) throw new Error("frame1 missing");
     (frame1.children as TextFrameData).content = ["본문 ", { content: "1", footnoteId: "fn-1" }];
     doc.footnotes = [{ id: "fn-1", content: ["각주 본문"] }];
 
@@ -569,9 +571,10 @@ describe("in-context note editing — EditManager state machine (WU-C)", () => {
     expect(tf2.styleName).toBeUndefined();
     expect(docEl.data.footnotes?.find((f) => f.id === "fn-1")?.paragraphs?.[0]?.styleName).toBe("제목");
 
-    // "적용 후 다음"은 본문 전용 — 여전히 거절
-    expect(manager.applyStyleNameThenNext("제목")).toBe(false);
+    // "적용 후 다음" — 각주 문단 블록에도 적용되며 다른 프레임은 불변
+    expect(manager.applyStyleNameThenNext("제목")).toBe(true);
     expect(tf2.styleName).toBeUndefined();
+    expect(docEl.data.footnotes?.find((f) => f.id === "fn-1")?.paragraphs?.[0]?.styleName).toBe("제목");
 
     // 문단 속성 — 각주 본문 블록에 기록, 다른 프레임은 불변
     expect(manager.applyTextStyle({}, { textAlign: "right" })).toBe(true);
@@ -603,6 +606,164 @@ describe("in-context note editing — EditManager state machine (WU-C)", () => {
     manager.restoreEditingFocus(noteRef!);
     expect(manager.focusedNote?.footnoteId).toBe(fn!.id);
     expect(manager.focusedNote?.noteOffset).toBe(4);
+
+    docEl.remove();
+  });
+
+  it("C2/C3/M6 — note selection currentStyle, reset() session cleanup, extractStyleOverrideForRedefine isolation, and list/override routing", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    const doc = makeBaseDoc();
+    doc.styles = [
+      { name: "본문", type: "paragraph", paragraphStyle: { textAlign: "left" }, textStyle: { fontSize: 10 } },
+      { name: "목록", type: "paragraph", paragraphStyle: { listStyle: { type: "bullet", level: 0 } }, textStyle: { fontSize: 10 } },
+    ];
+    const frame1 = doc.pages?.[0]?.children?.[0] as FrameData | undefined;
+    if (frame1 === undefined) throw new Error("frame1 missing");
+    (frame1.children as TextFrameData).styleName = "본문";
+    (frame1.children as TextFrameData).paragraphStyle = { spaceAfter: 5 };
+    (frame1.children as TextFrameData).content = ["본문 ", { content: "1", footnoteId: "fn-1" }];
+    doc.footnotes = [
+      {
+        id: "fn-1",
+        content: [{ content: "첫째", textInlineStyle: { fontWeight: 700 } }, { content: "둘째", textInlineStyle: { fontWeight: 400 } }],
+        paragraphs: [{ styleName: "목록", paragraphStyle: { textAlign: "right" } }],
+      },
+    ];
+    docEl.data = doc;
+    docEl.layout();
+    docEl.layout();
+
+    const manager = new EditManager(docEl);
+    const tf1 = docEl.querySelector("#tf-1") as LayoutTextFrameElement;
+    manager.focusNote("fn-1", 0, tf1);
+
+    // C2: 비접힘 선택 시 fontWeight 혼합으로 생략되고, 문단 스타일은 유효 스타일+오버라이드를 반영한다.
+    manager.moveNoteCaret(4, { start: 0, end: 4 });
+    const selStyle = manager.currentStyle;
+    expect(selStyle?.textStyle.fontWeight).toBeUndefined();
+    expect(selStyle?.paragraphStyleName).toBe("목록");
+    expect(selStyle?.paragraphStyleNameOverride).toBe(true);
+    expect(selStyle?.paragraphStyle.textAlign).toBe("right");
+
+    // C3: extractStyleOverrideForRedefine은 호스트 프레임(본문/lineHeight=1.8)이 아니라 노트의 오버라이드를 추출한다.
+    const redefine = manager.extractStyleOverrideForRedefine("paragraph");
+    expect(redefine?.styleName).toBe("목록");
+    expect(redefine?.paragraphStylePatch).toEqual({ textAlign: "right" });
+
+    // M6: indentList / clearParagraphStyleOverrides / clearCharacterStyleOverrides 각주 라우팅
+    expect(manager.indentList(1)).toBe(true);
+    expect(docEl.data.footnotes?.[0]?.paragraphs?.[0]?.paragraphStyle?.listStyle?.level).toBe(1);
+    expect(manager.clearCharacterStyleOverrides()).toBe(true);
+    expect(manager.clearParagraphStyleOverrides()).toBe(true);
+    expect(docEl.data.footnotes?.[0]?.paragraphs?.[0]?.paragraphStyle).toBeUndefined();
+
+    // C3: reset()은 noteEditSession을 누수 없이 정리하고 noteFocusChange(null)을 발행한다.
+    const noteFocusEvents: (string | null)[] = [];
+    manager.addEventListener("noteFocusChange", (e) => noteFocusEvents.push(e.footnoteId ?? null));
+    expect(manager.noteEditSession).not.toBeNull();
+    manager.reset();
+    expect(manager.focusedNote).toBeNull();
+    expect(manager.noteEditSession).toBeNull();
+    expect(noteFocusEvents).toContain(null);
+
+    docEl.remove();
+  });
+
+  it("각주 포커스 상태에서 Tab 이동 시 첫 프레임(0번)이 아니라 호스트 프레임 다음 프레임으로 이동한다", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = {
+      id: "doc-note-tab",
+      width: 210,
+      height: 297,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: {},
+      textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+      footnotes: [{ id: "fn-1", content: "각주" }],
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 210,
+          height: 297,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: {},
+          textStyle: {},
+          children: [
+            { id: "f1", type: "frame", position: "absolute", left: 10, top: 10, width: 80, height: 30, children: { type: "text-frame", id: "tf-1", content: "첫째" } },
+            { id: "f2", type: "frame", position: "absolute", left: 10, top: 50, width: 80, height: 60, children: { type: "text-frame", id: "tf-2", content: ["둘째", { content: "1", footnoteId: "fn-1" }] } },
+            { id: "f3", type: "frame", position: "absolute", left: 10, top: 120, width: 80, height: 30, children: { type: "text-frame", id: "tf-3", content: "셋째" } },
+          ],
+        },
+      ],
+    };
+    docEl.layout();
+    docEl.layout();
+
+    const manager = docEl.editManager;
+    manager.textEditMode = true;
+    const tf2 = docEl.querySelector("#tf-2") as LayoutTextFrameElement;
+    manager.focusNote("fn-1", 0, tf2);
+
+    expect(manager.navigateByTab(false)).toBe(true);
+    expect(manager.focusedNote).toBeNull();
+    expect(manager.focusedTextFrame?.id).toBe("tf-3");
+
+    docEl.remove();
+  });
+
+  it("hiding the host frame blurs active noteEditSession and clears focusedNote", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = makeBaseDoc();
+    docEl.layout();
+    const manager = docEl.editManager;
+    manager.textEditMode = true;
+    const fn = manager.insertFootnote("각주 본문", { frameId: "tf-1", offset: 3 });
+    expect(fn).not.toBeNull();
+    const tf1 = docEl.querySelector("#tf-1") as LayoutTextFrameElement;
+    const hostFrame = tf1.parentElement as import("@/components").LayoutFrameElement;
+    if (fn) {
+      manager.focusNote(fn.id, 1, tf1);
+    }
+    expect(manager.focusedNote).not.toBeNull();
+    expect(manager.noteEditSession).not.toBeNull();
+
+    manager.setFrameVisibility([hostFrame.id], false);
+    expect(manager.focusedNote).toBeNull();
+    expect(manager.noteEditSession).toBeNull();
+
+    docEl.remove();
+  });
+
+  it("accumulates pending inline styles at cursor and preserves selection/bias in captureEditingFocus", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = makeBaseDoc();
+    docEl.layout();
+    const manager = docEl.editManager;
+    manager.textEditMode = true;
+    const fn = manager.insertFootnote("각주 본문", { frameId: "tf-1", offset: 3 });
+    expect(fn).not.toBeNull();
+    const tf1 = docEl.querySelector("#tf-1") as LayoutTextFrameElement;
+    if (fn) {
+      manager.focusNote(fn.id, 1, tf1);
+      manager.applyInlineStyle({ fontWeight: 700 });
+      manager.applyInlineStyle({ fontStyle: "italic" });
+      expect(manager.pendingNextStyle?.fontWeight).toBe(700);
+      expect(manager.pendingNextStyle?.fontStyle).toBe("italic");
+
+      manager.moveNoteCaret(3, { start: 1, end: 3 }, "end");
+      const snap = manager.captureEditingFocus();
+      expect(snap?.kind).toBe("note");
+      manager.blurNote();
+      if (snap) manager.restoreEditingFocus(snap);
+      expect(manager.focusedNote?.selection).toEqual({ start: 1, end: 3 });
+      expect(manager.focusedNote?.bias).toBe("end");
+    }
 
     docEl.remove();
   });

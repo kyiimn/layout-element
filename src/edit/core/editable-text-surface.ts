@@ -4,8 +4,8 @@ import type { CursorBias } from "./cursor-model";
 /**
  * 공유 편집 코어의 표면 추상 (NOTE_EDITING_SHARED_MECHANISM_IMPLEMENTATION_PLAN.md §6 B-1).
  *
- * 코어는 편집 대상 논리 텍스트를 이 인터페이스로만 본다. 본문(스토리)과 각주
- * (노트 본문) 어댑터가 각각 구현한다. 코어는 **표면 고유 타입·식별자·커버리지
+ * 코어는 편집 대상 논리 텍스트를 이 인터페이스로만 본다. 본문(스토리)과 보조
+ * 텍스트 어댑터가 각각 구현한다. 코어는 **표면 고유 타입·식별자·분할 영역
  * 개념을 참조하지 않는다**(§9.4 정적 검사 단언). 기하는 전부 어댑터가 환산한
  * 좌표(px)를 소비하고, 좌표·경계의 단일 소스는 각 어댑터가 소유한다.
  */
@@ -43,8 +43,8 @@ export type ParagraphStyleQueryResult = {
 /** 확정(commit) 사유 — 확정 타이밍 규칙의 입력. */
 export type CommitReason = 'input' | 'composition' | 'paste' | 'blur' | 'destroy';
 
-export interface EditableTextSurface {
-  /** 논리 텍스트 식별자 (본문: story id / 각주: footnote id). */
+export type EditableTextSurface = {
+  /** 논리 텍스트 식별자 (본문: story id / 보조: item id). */
   readonly id: string;
   /** 논리 텍스트 총 길이. */
   readonly length: number;

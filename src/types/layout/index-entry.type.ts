@@ -52,8 +52,8 @@ export type IndexGenerateOptions = {
   crossRefStyleName?: string;
   crossRefTopicStyleName?: string;
   separators?: {
-    followingTopic?: string;      // 기본 ', '
-    betweenPageNumbers?: string;  // 기본 ', '
+    followingTopic?: string;      // 기본 '  ' (공백 2칸)
+    betweenPageNumbers?: string;  // 기본 ',\u2002' (쉼표 + EN 공백)
     betweenEntries?: string;      // 기본 '; ' (Run-in)
     pageRange?: string;           // 기본 '–'
     beforeCrossRef?: string;      // 기본 '. '

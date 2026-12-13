@@ -13,7 +13,11 @@ import {
 } from "../text-navigation";
 import type { EditManager, NoteSelectionRange } from "../edit-manager";
 import type { NoteTextSurface } from "./note-text-surface";
-import type { EditableKeyEvent } from "../core";
+import {
+  resolveShiftClickAnchor,
+  type EditableKeyEvent,
+  type EditableNavigationKey,
+} from "../core";
 
 /** 각주 내비게이션이 컨트롤러에서 요구하는 콜백·표면 계약. */
 export type NoteNavigationDeps = {
@@ -88,8 +92,9 @@ const computeVerticalNoteOffset = (
   if (curIdx === -1) curIdx = lines.length - 1;
   const targetIdx = curIdx + direction;
   if (targetIdx < 0 || targetIdx >= lines.length) return null;
-  const cur = lines[curIdx]!;
-  const target = lines[targetIdx]!;
+  const cur = lines[curIdx];
+  const target = lines[targetIdx];
+  if (cur === undefined || target === undefined) return null;
   return target.start + Math.min(offset - cur.start, target.pastLast - target.start);
 };
 
@@ -101,13 +106,13 @@ const computeVerticalNoteOffset = (
  * @returns 내비게이션 키를 소비했으면 true
  * @throws 없음
  */
-export const handleNoteNavigation = (deps: NoteNavigationDeps, ev: EditableKeyEvent): boolean => {
+export const handleNoteNavigation = (
+  deps: NoteNavigationDeps,
+  key: EditableNavigationKey,
+  ev: EditableKeyEvent,
+): boolean => {
   const focused = deps.manager.focusedNote;
   if (focused === null || focused.footnoteId !== deps.footnoteId) return false;
-  const key = ev.key;
-  if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "ArrowUp" && key !== "ArrowDown" && key !== "Home" && key !== "End") {
-    return false;
-  }
 
   const cursor: { offset: number; bias: "start" | "end"; selection: NoteSelectionRange | null } = {
     offset: focused.noteOffset,
@@ -129,9 +134,11 @@ export const handleNoteNavigation = (deps: NoteNavigationDeps, ev: EditableKeyEv
     cursorMaxOffset: () => null,
     extendSelection: (newOffset) => {
       const sel = cursor.selection;
-      const anchor = sel !== null && sel !== undefined
-        ? (cursor.offset <= sel.start ? sel.end : sel.start)
-        : cursor.offset;
+      const anchor = resolveShiftClickAnchor(
+        sel ?? null,
+        sel !== null && sel !== undefined ? (cursor.offset <= sel.start ? sel.end : sel.start) : null,
+        cursor.offset,
+      );
       cursor.offset = newOffset;
       cursor.bias = "start";
       cursor.selection = { start: Math.min(anchor, newOffset), end: Math.max(anchor, newOffset) };
@@ -168,25 +175,26 @@ export const handleNoteNavigation = (deps: NoteNavigationDeps, ev: EditableKeyEv
   };
 
   switch (key) {
-    case "ArrowLeft":
+    case "left":
       navigateArrowLeft(ctx);
       break;
-    case "ArrowRight":
+    case "right":
       navigateArrowRight(ctx);
       break;
-    case "ArrowUp":
+    case "up":
       navigateVertical(ctx, -1);
       break;
-    case "ArrowDown":
+    case "down":
       navigateVertical(ctx, 1);
       break;
-    case "Home":
+    case "home":
       navigateHome(ctx);
       break;
-    case "End":
+    case "end":
       navigateEnd(ctx);
       break;
-    default:
+    case "pageUp":
+    case "pageDown":
       return false;
   }
   // 이동 후 갱신(textarea 동기·커서/선택 배치·스타일·cursorMove)은 공유 코어

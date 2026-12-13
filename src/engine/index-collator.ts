@@ -48,12 +48,12 @@ export const resolveIndexSectionHeading = (rawText: string): string => {
       "ㄺ": "ㄹ", "ㄻ": "ㄹ", "ㄼ": "ㄹ", "ㄽ": "ㄹ", "ㄾ": "ㄹ",
       "ㄿ": "ㄹ", "ㅀ": "ㄹ", "ㅃ": "ㅂ", "ㅄ": "ㅂ", "ㅆ": "ㅅ", "ㅉ": "ㅈ",
     };
-    const ch = trimmed[0]!;
+    const ch = trimmed.charAt(0);
     return map[ch] ?? ch;
   }
   // 영문 A-Z / a-z
   if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) {
-    return trimmed[0]!.toUpperCase();
+    return trimmed.charAt(0).toUpperCase();
   }
   // 숫자 0-9
   if (code >= 48 && code <= 57) {
@@ -62,14 +62,18 @@ export const resolveIndexSectionHeading = (rawText: string): string => {
   return "기호";
 };
 
+const ALPHA_SECTION_BASE_RANK = 2 + KOREAN_INDEX_SECTIONS.length;
+const OTHER_SECTION_RANK = 100;
+const MAX_INDEX_TOPIC_DEPTH = 4;
+
 const getSectionRank = (section: string): number => {
   if (section === "기호") return 0;
   if (section === "숫자") return 1;
   const koIdx = (KOREAN_INDEX_SECTIONS as readonly string[]).indexOf(section);
   if (koIdx >= 0) return 2 + koIdx;
   const enIdx = (ALPHA_INDEX_SECTIONS as readonly string[]).indexOf(section);
-  if (enIdx >= 0) return 20 + enIdx;
-  return 100;
+  if (enIdx >= 0) return ALPHA_SECTION_BASE_RANK + enIdx;
+  return OTHER_SECTION_RANK;
 };
 
 /**
@@ -87,7 +91,7 @@ export const compareIndexStrings = (a: string, b: string): number => {
  * `sortBy ?? levels` 우선 규칙으로 두 토픽의 계층 정렬 순서를 비교한다.
  */
 export const compareIndexTopics = (a: IndexTopicData, b: IndexTopicData): number => {
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < MAX_INDEX_TOPIC_DEPTH; i++) {
     const rawSortA = a.sortBy?.[i]?.trim() ?? "";
     const rawSortB = b.sortBy?.[i]?.trim() ?? "";
     const keyA = rawSortA.length > 0 ? rawSortA : (a.levels[i] ?? "").trim();

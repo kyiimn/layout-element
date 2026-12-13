@@ -8309,7 +8309,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const runs = this._styleRuns ?? (this._styleRuns = this._buildStyleRuns());
 
     let first = true;
-    const common: Partial<Record<string, string | number | boolean | undefined>> = {};
+    const common: Partial<Record<string, string | number | boolean>> = {};
 
     for (const run of runs) {
       if (run.end <= startOffset) continue;
@@ -8317,9 +8317,10 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
       const eff = this.getEffectiveStyleAt(Math.max(run.start, startOffset));
       for (const field of INLINE_FIELDS) {
+        const val = eff[field];
         if (first) {
-          common[field] = eff[field];
-        } else if (common[field] !== undefined && common[field] !== eff[field]) {
+          if (val !== undefined) common[field] = val;
+        } else if (common[field] !== val) {
           delete common[field];
         }
       }

@@ -75,18 +75,23 @@ const sortTocNodesRecursive = (nodes: TocSortNode[]): TocSortNode[] => {
   const result: TocSortNode[] = [];
   let i = 0;
   while (i < sortedChildren.length) {
-    const cur = sortedChildren[i]!;
+    const cur = sortedChildren[i];
+    if (cur === undefined) break;
     if (!cur.entry.mapping.sortAlphabetically) {
       result.push(cur);
       i++;
       continue;
     }
     let j = i + 1;
-    while (
-      j < sortedChildren.length &&
-      sortedChildren[j]!.entry.level === cur.entry.level &&
-      sortedChildren[j]!.entry.mapping.sortAlphabetically === true
-    ) {
+    while (j < sortedChildren.length) {
+      const nextNode = sortedChildren[j];
+      if (
+        nextNode === undefined ||
+        nextNode.entry.level !== cur.entry.level ||
+        nextNode.entry.mapping.sortAlphabetically !== true
+      ) {
+        break;
+      }
       j++;
     }
     const slice = sortedChildren.slice(i, j).sort((a, b) => KO_COLLATOR.compare(a.entry.text, b.entry.text));
@@ -102,13 +107,16 @@ const sortTocEntriesHierarchically = (entries: CollectedTocEntry[]): CollectedTo
 
   for (const entry of entries) {
     const node: TocSortNode = { entry, children: [] };
-    while (stack.length > 0 && stack[stack.length - 1]!.entry.level >= entry.level) {
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1];
+      if (top === undefined || top.entry.level < entry.level) break;
       stack.pop();
     }
-    if (stack.length === 0) {
+    const parent = stack[stack.length - 1];
+    if (parent === undefined) {
       roots.push(node);
     } else {
-      stack[stack.length - 1]!.children.push(node);
+      parent.children.push(node);
     }
     stack.push(node);
   }
@@ -168,7 +176,7 @@ export const collectTocEntries = (
       page: PageData;
       frameStyleName: string | undefined;
       frameId: string | undefined;
-      storyId: string | undefined;
+      storyId?: string;
       resolvePlacement: (blockIdx: number) => { pageIndex: number; pageNumber: string };
     },
   ): void => {
@@ -182,18 +190,20 @@ export const collectTocEntries = (
     });
 
     for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+      const block = blocks[bIdx];
+      if (block === undefined) continue;
       const effStyleName = effectiveStyleNameOf(bIdx);
       if (!effStyleName) continue;
       const mapping = mappingByStyle.get(effStyleName);
       if (!mapping) continue;
 
-      const plain = extractPlainParagraphText(blocks[bIdx]!).trim();
+      const plain = extractPlainParagraphText(block).trim();
       if (plain.length === 0) continue;
 
       const paraNum = includeListNumbering ? (markers[bIdx]?.text ?? "") : "";
       const text = paraNum.length > 0 ? `${paraNum} ${plain}` : plain;
       const placement = ctx.resolvePlacement(bIdx);
-      const anchorId = findExistingAnchorInBlock(blocks[bIdx]!);
+      const anchorId = findExistingAnchorInBlock(block);
 
       collected.push({
         text,
@@ -210,7 +220,8 @@ export const collectTocEntries = (
   };
 
   for (let pageIdx = 0; pageIdx < pages.length; pageIdx++) {
-    const page = pages[pageIdx]!;
+    const page = pages[pageIdx];
+    if (page === undefined) continue;
     const framePairs = collectTextFramesInReadingOrder(page.children, { includeHidden, includeTables: true });
 
     for (const { textFrame } of framePairs) {
@@ -241,7 +252,6 @@ export const collectTocEntries = (
         page,
         frameStyleName: textFrame.styleName,
         frameId: tfId,
-        storyId: undefined,
         resolvePlacement: () => ({ pageIndex: pageIdx, pageNumber: pageNumberOf(pageIdx) }),
       });
     }
@@ -270,7 +280,8 @@ export const buildTocStoryPayload = (
   }
 
   for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i]!;
+    const entry = entries[i];
+    if (entry === undefined) continue;
     if (content.length > 0) {
       content.push("\n");
     }
@@ -352,11 +363,13 @@ const prependAnchorToParagraphContent = (
   const blocks = splitInlineContentIntoBlocks(content);
   const next: (string | TextInlineData)[] = [];
   for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    if (block === undefined) continue;
     if (i > 0) next.push("\n");
     if (i === paragraphIndex) {
       next.push({ content: INLINE_MARKER_SENTINEL, textAnchorId: anchorId });
     }
-    next.push(...blocks[i]!);
+    next.push(...block);
   }
   return next;
 };
@@ -476,17 +489,16 @@ export const generateOrUpdateToc = (
   }
 
   const existingStoryIds = new Set((workingDoc.stories ?? []).map((st) => st.id));
-  const replaceResurrection = existingInstance !== undefined;
-  let storyId = replaceResurrection
-    ? existingInstance!.storyId
+  let storyId = existingInstance !== undefined
+    ? existingInstance.storyId
     : `story-toc-${fnv1aHex(`${tocStyleId}:${payload.sourceHash}`)}`;
   let serial = 1;
   while (existingStoryIds.has(storyId)) {
     storyId = `story-toc-${fnv1aHex(`${tocStyleId}:${payload.sourceHash}:${serial}`)}`;
     serial++;
   }
-  const instanceId = replaceResurrection
-    ? existingInstance!.id
+  const instanceId = existingInstance !== undefined
+    ? existingInstance.id
     : `toc-${fnv1aHex(`${tocStyleId}:${storyId}`)}`;
   const createdStory: StoryData = {
     id: storyId,
@@ -501,8 +513,8 @@ export const generateOrUpdateToc = (
     storyId,
     sourceHash: payload.sourceHash,
   };
-  const nextInstances = replaceResurrection
-    ? (workingDoc.tocInstances ?? []).map((inst) => (inst.id === existingInstance!.id ? tocInstance : inst))
+  const nextInstances = existingInstance !== undefined
+    ? (workingDoc.tocInstances ?? []).map((inst) => (inst.id === existingInstance.id ? tocInstance : inst))
     : [...(workingDoc.tocInstances ?? []), tocInstance];
 
   return {

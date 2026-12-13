@@ -137,7 +137,8 @@ const mapEndnoteBlocksFromStory = (
     const titleByStyle =
       options.titleStyleName !== undefined &&
       story.paragraphs?.[0]?.styleName === options.titleStyleName;
-    if (titleByStyle || plainOfItems(blocks[0]!) === options.title) {
+    const firstBlock = blocks[0];
+    if (titleByStyle || (firstBlock !== undefined && plainOfItems(firstBlock) === options.title)) {
       cursor = 1;
     }
   }
@@ -162,7 +163,9 @@ const mapEndnoteBlocksFromStory = (
   const reservedBlockById = new Map<string, { blockIdx: number; body: InlineItems }>();
   const reservedIdByBlock = new Map<number, string>();
   for (let bi = cursor; bi < blocks.length; bi++) {
-    const candidate = headCandidateOf(blocks[bi]!);
+    const block = blocks[bi];
+    if (block === undefined) continue;
+    const candidate = headCandidateOf(block);
     if (candidate === undefined) continue;
     if (plainOfItems(candidate).length === 0) continue;
     for (const id of ids) {
@@ -183,7 +186,8 @@ const mapEndnoteBlocksFromStory = (
   }
 
   for (let i = 0; i < ids.length; i++) {
-    const id = ids[i]!;
+    const id = ids[i];
+    if (id === undefined) continue;
     const freshPrefix = `${noteNumbers.get(id)?.noteText ?? ""}${options.separator}`;
     const reserved = reservedBlockById.get(id);
     let assigned: InlineItems | undefined;
@@ -194,16 +198,18 @@ const mapEndnoteBlocksFromStory = (
     } else if (cursor >= blocks.length || reservedIdByBlock.get(cursor) !== undefined) {
       assigned = undefined;
     } else {
-      const block = blocks[cursor]!;
-      const blockPlain = plainOfItems(block);
-      if (freshPrefix.length > 0 && blockPlain.startsWith(freshPrefix)) {
-        assigned = stripPlainPrefix(block, freshPrefix.length);
-        cursor++;
-      } else {
-        const sep = findSeparatorInBlock(block, options.separator);
-        if (sep !== null && sep.beforeLength > 0) {
-          assigned = stripPlainPrefix(block, sep.prefixLen);
+      const block = blocks[cursor];
+      if (block !== undefined) {
+        const blockPlain = plainOfItems(block);
+        if (freshPrefix.length > 0 && blockPlain.startsWith(freshPrefix)) {
+          assigned = stripPlainPrefix(block, freshPrefix.length);
           cursor++;
+        } else {
+          const sep = findSeparatorInBlock(block, options.separator);
+          if (sep !== null && sep.beforeLength > 0) {
+            assigned = stripPlainPrefix(block, sep.prefixLen);
+            cursor++;
+          }
         }
       }
     }
@@ -214,8 +220,8 @@ const mapEndnoteBlocksFromStory = (
     }
 
     while (cursor < blocks.length) {
-      const cont = blocks[cursor]!;
-      if (reservedIdByBlock.has(cursor)) break;
+      const cont = blocks[cursor];
+      if (cont === undefined || reservedIdByBlock.has(cursor)) break;
       const contPlain = plainOfItems(cont);
       if (contPlain.length === 0) {
         cursor++;
@@ -446,8 +452,9 @@ export const patchEndnoteStoryBody = (
   doc: DocumentData,
   endnoteId: string,
   nextBody: InlineItems,
+  documentEngine?: DocumentEngine,
 ): DocumentData | null => {
-  const numbers = computeDocumentNoteNumbers(doc);
+  const numbers = computeDocumentNoteNumbers(doc, documentEngine);
   const numInfo = numbers.endnotes.get(endnoteId);
   if (!numInfo) return null;
   const options: EndnoteOptions = doc.endnoteOptions ?? DEFAULT_ENDNOTE_OPTIONS;

@@ -5,19 +5,27 @@ import {
   buildFootnoteGlyphAreas,
   type FootnoteBandRoute,
 } from "@/engine/footnote-layout";
-import { resolveNoteBandFromEvent, resolveNoteHitFromClientPoint } from "@/utils/note-band-routing";
+import {
+  resolveNoteBandFromEvent,
+  resolveNoteHitFromClientPoint,
+  resyncNoteSessionIfHost,
+  routeNoteBandClick,
+  routeNoteBandDblClick,
+  routeNoteBandMouseDown,
+} from "@/utils/note-band-routing";
+import { renderFootnoteAreasToDom } from "@/utils/note-band-dom";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 import { InheritStyle, TextFrameData, TextFrameColumnRule, TextFrameWrapMode, ParagraphStyle, RenderCompleteEventDetail, TextInlineData, TextStyle } from "@/types";
-import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay, resolveCssColorName } from "@/utils";
+import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay } from "@/utils";
 import { DEFAULT_PARAGRAPH_RENDER_MODE, DEFAULT_CANVAS_DRAW_MODE, Z_INDEX_TEXTAREA } from "@/constants/defaults";
 import { LayoutFrameElement } from "./frame.element";
 import { LayoutColumnElement } from "./column.element";
 import { LayoutCanvasElement } from "./canvas.element";
-
-const HOST_STYLE_ID = '__layout_host_style__';
 import { LayoutPageElement } from "./page.element";
 import { TextFrameEngine, transformShallowEqual, foldNamedStyle, inheritStyleFieldsEqual, normalizeColumnRule, columnRulesEqual } from "@/engine";
 import type { TextFrameEngineData } from "@/engine";
+
+const HOST_STYLE_ID = '__layout_host_style__';
 
 /**
  * 다중 컬럼 텍스트 영역 요소. `<x-layout-text-frame>` 커스텀 엘리먼트.
@@ -413,33 +421,36 @@ export class LayoutTextFrameElement extends HTMLElement {
     }
     // 인터랙션 레이어 계약(EDITING_TEXT.md §5.0): 렌더 서피스는 표시
     // 전용 — 히트는 shadow root의 레이어가 단일 소유한다 (레이어는 상시 활성).
-    const slottedRule = Array.from(styleEl!.sheet!.cssRules).find(
-      (r) => r instanceof CSSStyleRule && r.selectorText === '::slotted(x-layout-column)',
-    ) as CSSStyleRule | undefined;
-    if (!slottedRule) {
-      styleEl!.sheet!.insertRule('::slotted(x-layout-column) { pointer-events: none; }', 1);
-    }
-    const hostRule = styleEl!.sheet!.cssRules[0] as CSSStyleRule;
-    Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(
-      hostRule.style,
-      {
-        // color ''(상속)이면 color를 설정하지 않는다 — 부모의 color가 상속된다.
-        color: color ? colorRegistry.getCSSColor(color) : undefined,
-        fontFamily: fontFamily !== undefined ? fontLoader.getFontFamily(fontFamily) : undefined,
-        fontStyle,
-        fontWeight: fontWeight ? String(fontWeight) : undefined,
-        fontSize: `${fontSize}mm`,
-        height: `${this.absHeight}mm`,
-        left: `${this.relLeft}mm`,
-        top: `${paddingTop}mm`,
-        width: `${this.absWidth}mm`,
-        zIndex: `${this.zIndex}`,
-        overflow: hangOn ? 'visible' : 'hidden',
-        boxShadow: this._hasOverflow
-          ? 'inset 0 -8px 0 0 #ff0000'
-          : '',
+    const sheet = styleEl?.sheet;
+    if (sheet) {
+      const slottedRule = Array.from(sheet.cssRules).find(
+        (r) => r instanceof CSSStyleRule && r.selectorText === '::slotted(x-layout-column)',
+      ) as CSSStyleRule | undefined;
+      if (!slottedRule) {
+        sheet.insertRule('::slotted(x-layout-column) { pointer-events: none; }', 1);
       }
-    );
+      const hostRule = sheet.cssRules[0] as CSSStyleRule;
+      Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(
+        hostRule.style,
+        {
+          // color ''(상속)이면 color를 설정하지 않는다 — 부모의 color가 상속된다.
+          color: color ? colorRegistry.getCSSColor(color) : '',
+          fontFamily: fontFamily !== undefined ? fontLoader.getFontFamily(fontFamily) : '',
+          fontStyle,
+          fontWeight: fontWeight ? String(fontWeight) : '',
+          fontSize: `${fontSize}mm`,
+          height: `${this.absHeight}mm`,
+          left: `${this.relLeft}mm`,
+          top: `${paddingTop}mm`,
+          width: `${this.absWidth}mm`,
+          zIndex: `${this.zIndex}`,
+          overflow: hangOn ? 'visible' : 'hidden',
+          boxShadow: this._hasOverflow
+            ? 'inset 0 -8px 0 0 #ff0000'
+            : '',
+        }
+      );
+    }
 
     this._renderColumnRules();
   }
@@ -590,6 +601,7 @@ export class LayoutTextFrameElement extends HTMLElement {
     // DOM 전용 메커니즘(optimistic span·조합 temp span)을 건너뛴다.
     if (this.renderMode === 'canvas') {
       this._renderCanvas();
+      resyncNoteSessionIfHost(this, this._editManagerRef ?? this.editManager);
       this.dispatchEvent(new CustomEvent('render-complete', {
         detail: renderStats,
         bubbles: true,
@@ -643,9 +655,7 @@ export class LayoutTextFrameElement extends HTMLElement {
     }
 
     this._renderFootnoteAreas();
-    if (this._isNoteSessionHost()) {
-      (this._editManagerRef ?? this.editManager)?.noteEditSession?.resync();
-    }
+    resyncNoteSessionIfHost(this, this._editManagerRef ?? this.editManager);
 
     // 인터랙션 레이어 계약 — 렌더 후 컬럼 무전력화를 재보장한다. diff 경로는
     // 기존 컬럼을 재사용하므로 생성 시점 승계만으로는 불충분하고(connectedCallback
@@ -664,87 +674,25 @@ export class LayoutTextFrameElement extends HTMLElement {
 
   private _renderFootnoteAreas(): void {
     const host = this.shadowRoot ?? this;
-    for (const old of Array.from(host.querySelectorAll(':scope > div[data-footnote-area]'))) {
-      old.remove();
-    }
     const model = this._model;
-    if (!model) return;
-    const glyphAreas = buildFootnoteGlyphAreas(model);
-    if (glyphAreas.length === 0) return;
-
-    const fnStyles = model.resolveFootnoteEffectiveStyles();
-    const fnEffText = fnStyles.textStyle;
-    const defaultFs = fnEffText.fontSize ?? model.effectiveTextStyle.fontSize ?? 4;
-    const defaultColor = fnEffText.color ?? '';
-    const defaultWeight = fnEffText.fontWeight ?? model.effectiveTextStyle.fontWeight ?? 400;
-    const defaultStyle = fnEffText.fontStyle ?? model.effectiveTextStyle.fontStyle ?? '';
-    const defaultFamilyName = fnEffText.fontFamily ?? model.effectiveTextStyle.fontFamily ?? '';
-    const defaultFamily = defaultFamilyName !== '' ? FontLoader.getInstance().getFontFamily(defaultFamilyName) : '';
-    const defaultLetterSpacing = fnEffText.letterSpacing ?? model.effectiveTextStyle.letterSpacing ?? 0;
-    const defaultWidthRatio = fnEffText.widthRatio ?? model.effectiveTextStyle.widthRatio ?? 1;
-
-    for (const gArea of glyphAreas) {
-      if (gArea.rule !== null) {
-        const ruleEl = document.createElement('div');
-        ruleEl.dataset.footnoteArea = `rule-${gArea.colLeftMm}`;
-        ruleEl.style.position = 'absolute';
-        ruleEl.style.left = `${gArea.rule.xMm}mm`;
-        ruleEl.style.top = `${gArea.rule.yMm}mm`;
-        ruleEl.style.width = `${gArea.rule.widthMm}mm`;
-        ruleEl.style.borderTop = `${gArea.rule.weightMm}mm ${gArea.rule.style} ${resolveCssColorName(gArea.rule.colorName)}`;
-        ruleEl.style.pointerEvents = 'none';
-        host.appendChild(ruleEl);
-      }
-      for (const gBlock of gArea.blocks) {
-        // 표시 전용 블록 — 히트는 엔진 밴드 포함 판정 라우팅이 소유한다(A-4).
-        const blkEl = document.createElement('div');
-        blkEl.dataset.footnoteArea = String(gArea.colLeftMm);
-        blkEl.dataset.footnoteId = gBlock.footnoteId;
-        blkEl.style.position = 'absolute';
-        blkEl.style.left = '0mm';
-        blkEl.style.top = '0mm';
-        blkEl.style.width = `${gArea.colWidthMm}mm`;
-        blkEl.style.height = `${Math.max(1, gBlock.glyphs.reduce((h, g) => Math.max(h, g.yMm + g.fontSizeMm), 0))}mm`;
-        blkEl.style.pointerEvents = 'none';
-        for (const glyph of gBlock.glyphs) {
-          const ist = glyph.inlineStyle;
-          const span = document.createElement('span');
-          span.style.position = 'absolute';
-          span.style.left = `${glyph.xMm}mm`;
-          span.style.top = `${glyph.yMm}mm`;
-          const fs = ist?.fontSize ?? defaultFs;
-          span.style.fontSize = `${fs}mm`;
-          span.style.lineHeight = '1';
-          const colName = ist?.color ?? defaultColor;
-          span.style.color = resolveCssColorName(colName);
-          const familyName = ist?.fontFamily ?? defaultFamilyName;
-          const family = familyName !== '' ? FontLoader.getInstance().getFontFamily(familyName) : defaultFamily;
-          if (family !== '') span.style.fontFamily = family;
-          const weight = ist?.fontWeight ?? defaultWeight;
-          if (weight !== 400) span.style.fontWeight = String(weight);
-          const fontStyle = ist?.fontStyle ?? defaultStyle;
-          if (fontStyle !== '') span.style.fontStyle = fontStyle;
-          const letterSpacing = (ist?.letterSpacing ?? defaultLetterSpacing) * fs;
-          if (letterSpacing !== 0) {
-            span.style.letterSpacing = `${letterSpacing}mm`;
-            span.style.marginRight = `-${letterSpacing}mm`;
-          }
-          const spanInner = ((ist?.widthRatio ?? defaultWidthRatio) !== 1)
-            ? (() => {
-                const inner = document.createElement('span');
-                inner.style.display = 'inline-block';
-                inner.style.transformOrigin = 'left center';
-                inner.style.transform = `scaleX(${(ist?.widthRatio ?? defaultWidthRatio) * 0.88})`;
-                span.appendChild(inner);
-                return inner;
-              })()
-            : span;
-          spanInner.textContent = glyph.char;
-          blkEl.appendChild(span);
-        }
-        host.appendChild(blkEl);
-      }
+    if (!model) {
+      renderFootnoteAreasToDom({
+        host,
+        areas: [],
+        fnEffText: {},
+        datasetAttr: "footnoteArea",
+      });
+      return;
     }
+    const glyphAreas = buildFootnoteGlyphAreas(model);
+    const fnStyles = model.resolveFootnoteEffectiveStyles();
+    renderFootnoteAreasToDom({
+      host,
+      areas: glyphAreas,
+      fnEffText: fnStyles.textStyle,
+      fallbackTextStyle: model.effectiveTextStyle,
+      datasetAttr: "footnoteArea",
+    });
   }
 
   /**
@@ -775,16 +723,6 @@ export class LayoutTextFrameElement extends HTMLElement {
       channel: "text",
       textEngine: engine,
     });
-  }
-
-  /**
-   * 이 프레임이 현재 노트 편집 세션의 커밋 DOM 호스트인지 — 재호스트 시세션은
-   * 매니저 단일 소유이므로 요소가 소유하지 않는다. 렌더 파이프라인이 이 판정으로
-   * 세션 기하 동기를 위임한다.
-   */
-  private _isNoteSessionHost(): boolean {
-    const session = (this._editManagerRef ?? this.editManager)?.noteEditSession;
-    return session !== null && session !== undefined && session.hostFrame === this;
   }
 
   // ─── 각주 밴드 포인터 라우팅 (A-4 — 진입 라우팅 계약) ───────────────
@@ -820,44 +758,14 @@ export class LayoutTextFrameElement extends HTMLElement {
     return resolveNoteBandFromEvent(this, ev, manager.scale || 1);
   }
 
-  private _dispatchNoteBandFallback(
-    footnoteId: string,
-    hit: { displayOffset: number; noteOffset: number } | undefined,
-  ): void {
-    this.dispatchEvent(
-      new CustomEvent('footnote-click', {
-        bubbles: true,
-        composed: true,
-        detail: {
-          footnoteId,
-          ...(hit !== undefined && { displayOffset: hit.displayOffset, noteOffset: hit.noteOffset }),
-        },
-      }),
-    );
-  }
-
   private _routeNoteBandPointer = (ev: MouseEvent): void => {
     this._bandPressRouted = false;
     const route = this._noteBandRouteFromEvent(ev);
     if (route === undefined) return;
-    ev.preventDefault();
-    ev.stopPropagation();
-    this._bandPressRouted = true;
     const manager = this._editManagerRef ?? this.editManager;
     if (manager === null) return;
     const hit = this._resolveNotePointerHit(route.footnoteId, ev, manager);
-    if (!manager.textEditMode) {
-      // 비-편집 모드 폴백(G4) — 레이어의 mousedown preventDefault가 click 생성을
-      // 억제하므로(§5.0 실측 선례) 폴백 발행은 mousedown에서 수행한다.
-      this._dispatchNoteBandFallback(route.footnoteId, hit);
-      return;
-    }
-    // 포함 판정으로 표면 결정(라우팅 전용) — 오프셋 해석은 기존 최근접 구현을
-    // 재사용한다. 밴드 밖 본문 클릭의 오분류(B6)는 포함 판정이 봉쇄한다.
-    if (hit === undefined) return;
-    const prevSelection = manager.focusedNote?.footnoteId === route.footnoteId ? manager.focusedNote.selection : null;
-    manager.focusNote(route.footnoteId, hit.noteOffset, this);
-    manager.noteEditSession?.beginNoteDrag(ev.shiftKey, prevSelection);
+    this._bandPressRouted = routeNoteBandMouseDown(this, manager, route.footnoteId, hit, ev);
   };
 
   /**
@@ -868,39 +776,18 @@ export class LayoutTextFrameElement extends HTMLElement {
   private _routeNoteBandDblclick = (ev: MouseEvent): void => {
     const route = this._noteBandRouteFromEvent(ev);
     if (route === undefined) return;
-    ev.preventDefault();
-    ev.stopPropagation();
+    routeNoteBandDblClick(ev);
   };
 
   private _routeNoteBandClick = (ev: MouseEvent): void => {
     const route = this._noteBandRouteFromEvent(ev);
     if (route === undefined) return;
-    ev.stopPropagation();
     const manager = this._editManagerRef ?? this.editManager;
     if (manager === null) return;
     const hit = this._resolveNotePointerHit(route.footnoteId, ev, manager);
-    if (manager.textEditMode) {
-      // jsdom 합성 시퀀스는 click만 제공한다 — 진입은 click에서도 성립한다.
-      if (hit === undefined) return;
-      if (!manager.focusedNote || manager.focusedNote.footnoteId !== route.footnoteId) {
-        manager.focusNote(route.footnoteId, hit.noteOffset, this);
-      }
-      // 클릭 카운터(단어/문단 선택)는 mousedown 있으/무 관 없이 모든 routed click에서
-      // 실행되어야 한다 — 실브라우저 dblclick/tripleclick은 mousedown+click이
-      // 2~3회 반복이므로, _bandPressRouted가 handleNoteClick을 스킵하면
-      // 클릭 카운터가 무영향 상태로 남는다(더블클릭 선택 미작동 결함).
-      // 좌표를 전달한다 — 위치 무관 시간 창만 보던 카운터는 커서 조정을 위한
-      // 재클릭(다른 위치, 창 내)을 더블클릭으로 오인해 무공백 한글 문단 전체
-      // 선택·캐럿 문단 끝 점프를 만들었다(사용자 보고 — 실측 재현).
-      manager.noteEditSession?.handleNoteClick(ev.clientX, ev.clientY);
-      return;
-    }
-    // mousedown(`_routeNoteBandPointer`)이 이미 폴백을 발행했으면 click에서 중복 발행 금지.
-    if (this._bandPressRouted) {
-      this._bandPressRouted = false;
-      return;
-    }
-    this._dispatchNoteBandFallback(route.footnoteId, hit);
+    const wasFallback = this._bandPressRouted;
+    this._bandPressRouted = false;
+    routeNoteBandClick(this, manager, route.footnoteId, hit, ev, wasFallback);
   };
 
   private _renderCanvas(): void {
@@ -1189,10 +1076,10 @@ export class LayoutTextFrameElement extends HTMLElement {
     const paragraphs = this._model?.paragraphs ?? this._paragraphs;
     return {
       id: this.id,
-      column: this._column,
+      ...(this._column !== undefined && { column: this._column }),
       content: this.content,
       ...(paragraphs !== undefined && { paragraphs }),
-      gap: this._gap,
+      ...(this._gap !== undefined && { gap: this._gap }),
       ...(this._columnRule !== undefined && { columnRule: this._columnRule }),
       ...(this._styleName !== undefined && { styleName: this._styleName }),
       paragraphStyle: this._paragraphStyle,

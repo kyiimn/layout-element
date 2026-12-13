@@ -1,23 +1,27 @@
-import { Z_INDEX_NOTE_CURSOR, Z_INDEX_TEXTAREA } from "@/constants/defaults";
+import { RIGHT_INDENT_TAB_CHAR, Z_INDEX_NOTE_CURSOR } from "@/constants";
 import { resolveCssColorName } from "@/utils";
 import {
+  deleteRangeFromRunMap,
   inlineToPlain,
   getBlockRangesFromPlain,
   getBlockIndexAtPlainOffset,
   resolveNextParagraphStyleName,
+  runMapFromContent,
 } from "./run-map";
+import { createHiddenEditTextarea, copyTextWithExecCommandFallback, createNavigatorClipboardWriter } from "./hidden-textarea";
 import { replaceTextInRange } from "./find-replace";
 import {
   applyStyleShortcutCommand,
-  copySelection,
-  cutSelection,
+  executeClipboardAction,
   findOwningHost,
-  normalizePastedText,
   parseStyleShortcut,
   pastePlainText,
+  resolveBackspaceListStylePatch,
+  resolveEffectiveBlockListStyle,
   type CommitReason,
   type CursorBias,
   type CursorRect,
+  type EditableNavigationKey,
   type EditableTextSurface,
   type LogicalLine,
   type ParagraphStyleQueryResult,
@@ -31,6 +35,7 @@ import {
   finalizeOnBlur,
   finalizeOnVisibilityHidden,
   guardCompositionInput,
+  isCursorNavigationKey,
   routeEditableKeyDown,
   type EditableClipboardAction,
   type EditableDeleteKey,
@@ -118,16 +123,18 @@ export class NoteTextController implements EditableTextSurface {
           this._typingBoundaryBias(focused.noteOffset),
         );
       }
-      this._manager._notifyNoteCursorMove(this._footnoteId);
     }
-    this._mountInOwnedFrame();
-    this._updateOverlays();
+    this._syncAfterNoteEdit({ mount: true, notifyStyle: false });
   };
 
   /** 밴드 라우팅(mousedown)이 위임 — 드래그 앵커를 설정하고 문서 리스너를 부착한다. */
-  beginNoteDrag(shift: boolean, prevSelection: { start: number; end: number } | null): void {
+  beginNoteDrag(
+    shift: boolean,
+    prevSelection: { start: number; end: number } | null,
+    prevOffset?: number | null,
+  ): void {
     if (!this._textInput.canWriteTextarea) return;
-    this._pointer.beginDrag(shift, prevSelection);
+    this._pointer.beginDrag(shift, prevSelection, prevOffset);
   }
 
   /**
@@ -162,6 +169,12 @@ export class NoteTextController implements EditableTextSurface {
     routeEditableKeyDown(this._keyRouting, ev);
   };
 
+  private readonly _handleKeyup = (ev: KeyboardEvent): void => {
+    if (isCursorNavigationKey(ev.key)) {
+      this._manager._notifyNoteCursorMove(this._footnoteId);
+    }
+  };
+
   /**
    * Backspace/Delete — 본문 `_onKeydown` 삭제 case(`text-edit-controller.ts:1210-1271`)와
    * 동일하게 컨트롤러가 직접 처리한다. 네이티브 textarea 삭제에 위임하면 논리 커서와
@@ -176,7 +189,6 @@ export class NoteTextController implements EditableTextSurface {
    * @throws 없음 — 노트 미포커스·조합 중·경계면 false
    */
   private _handleDeleteKey(key: EditableDeleteKey, ev: EditableKeyEvent): boolean {
-    if (guardCompositionInput(this._textInput, ev)) return false;
     const focused = this._manager.focusedNote;
     if (focused === null || focused.footnoteId !== this._footnoteId) return false;
     const note = this._manager.readFootnote(this._footnoteId);
@@ -189,24 +201,65 @@ export class NoteTextController implements EditableTextSurface {
       start = Math.max(0, Math.min(selection.start, selection.end));
       end = Math.min(plain.length, Math.max(selection.start, selection.end));
     } else if (key === "backspace") {
-      if (focused.noteOffset <= 0) return false;
+      const blockRanges = getBlockRangesFromPlain(plain);
+      const curBlockIdx = getBlockIndexAtPlainOffset(plain, focused.noteOffset);
+      const curBlockRange = blockRanges[curBlockIdx];
+      const { paragraphStyle: fnEffPara } = this._manager._noteFootnoteEffectiveStyles(this._footnoteId);
+      const styles = this._manager._noteDocumentStyles();
+      const curBlock = note.paragraphs?.[curBlockIdx];
+      const curBlockLs = resolveEffectiveBlockListStyle(fnEffPara, curBlock, styles);
+      const listPatch = curBlockRange !== undefined && focused.noteOffset === curBlockRange.start
+        ? resolveBackspaceListStylePatch(curBlockLs)
+        : null;
+      if (listPatch !== null && curBlockRange !== undefined) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const finalPatch = listPatch.action === "clear"
+          ? { listStyle: { type: "none" } as const }
+          : { listStyle: listPatch.listStyle };
+        this._manager.applyNoteParagraphStyle(
+          finalPatch,
+          { start: curBlockRange.start, end: curBlockRange.start },
+        );
+        this._syncAfterNoteEdit({ mount: true, notifyStyle: true });
+        return true;
+      }
+      if (focused.noteOffset <= 0) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        return true;
+      }
       start = focused.noteOffset - 1;
       end = focused.noteOffset;
     } else {
-      if (focused.noteOffset >= plain.length) return false;
+      if (focused.noteOffset >= plain.length) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        return true;
+      }
       start = focused.noteOffset;
       end = focused.noteOffset + 1;
     }
-    if (start >= end) return false;
+    if (start >= end) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      return true;
+    }
     ev.preventDefault();
     ev.stopPropagation();
-    const result = replaceTextInRange(note.content, note.paragraphs, plain, start, end, "");
-    this._manager.updateFootnoteContent(this._footnoteId, result.content, result.paragraphs);
-    this._manager.moveNoteCaret(start, null, "start");
-    this._syncTextareaFromNote();
-    this._mountInOwnedFrame();
-    this._updateOverlays();
-    this._manager._notifyNoteCursorMove(this._footnoteId);
+    const prevRuns = runMapFromContent(note.content);
+    const { adjustedDelStart, adjustedDelEnd } = deleteRangeFromRunMap(prevRuns, start, end);
+    const result = replaceTextInRange(
+      note.content,
+      note.paragraphs,
+      plain,
+      adjustedDelStart,
+      adjustedDelEnd,
+      "",
+    );
+    this._manager.updateFootnoteContent(this._footnoteId, result.content, result.paragraphs ?? [], false);
+    this._manager.moveNoteCaret(adjustedDelStart, null, "start");
+    this._syncAfterNoteEdit({ mount: true, notifyStyle: true, notifyText: true });
     return true;
   }
 
@@ -226,52 +279,51 @@ export class NoteTextController implements EditableTextSurface {
     const focused = this._manager.focusedNote;
     if (focused === null || focused.footnoteId !== this._footnoteId) return;
     if (!this._textInput.canWriteTextarea) return;
-    let note = this._manager.readFootnote(this._footnoteId);
+    const note = this._manager.readFootnote(this._footnoteId);
     if (note === undefined) return;
 
-    let offset = focused.noteOffset;
+    const plainBefore = inlineToPlain(note.content).text;
     const selection = focused.selection;
-    if (selection !== null && selection !== undefined && selection.start < selection.end) {
-      const start = Math.max(0, Math.min(selection.start, selection.end));
-      const end = Math.max(selection.start, selection.end);
-      const plain = inlineToPlain(note.content).text;
-      const deleted = replaceTextInRange(note.content, note.paragraphs, plain, start, end, "");
-      // 개행 삽입 커밋이 textChange를 단일 발행한다 — 삭제는 무통지(본문 단일 splice 동등).
-      this._manager.updateFootnoteContent(this._footnoteId, deleted.content, deleted.paragraphs, false);
-      this._manager.moveNoteCaret(start, null, "start");
-      this._syncTextareaFromNote();
-      offset = start;
-      note = this._manager.readFootnote(this._footnoteId);
-      if (note === undefined) return;
+    const hasSelection = selection !== null && selection !== undefined && selection.start < selection.end;
+    const replaceStart = hasSelection ? Math.max(0, Math.min(selection.start, selection.end)) : focused.noteOffset;
+    const replaceEnd = hasSelection ? Math.min(plainBefore.length, Math.max(selection.start, selection.end)) : focused.noteOffset;
+
+    const blockRanges = getBlockRangesFromPlain(plainBefore);
+    if (!hasSelection) {
+      const blockIdx = getBlockIndexAtPlainOffset(plainBefore, replaceStart);
+      const blockRange = blockRanges[blockIdx];
+      const block = note.paragraphs?.[blockIdx];
+      const { paragraphStyle: fnEffPara } = this._manager._noteFootnoteEffectiveStyles(this._footnoteId);
+      const styles = this._manager._noteDocumentStyles();
+      const resolvedLs = resolveEffectiveBlockListStyle(fnEffPara, block, styles);
+      if (
+        blockRange !== undefined
+        && blockRange.start === blockRange.end
+        && resolvedLs !== undefined
+      ) {
+        this._manager.applyNoteParagraphStyle(
+          { listStyle: { type: "none" } },
+          { start: blockRange.start, end: blockRange.start },
+        );
+        this._syncAfterNoteEdit({ mount: true, notifyStyle: true });
+        return;
+      }
     }
 
-    const plainNow = inlineToPlain(note.content).text;
-    const blockRanges = getBlockRangesFromPlain(plainNow);
-    const blockIdx = getBlockIndexAtPlainOffset(plainNow, offset);
-    const blockRange = blockRanges[blockIdx];
-    const block = note.paragraphs?.[blockIdx];
-    if (
-      blockRange !== undefined
-      && blockRange.start === blockRange.end
-      && block?.paragraphStyle?.listStyle !== undefined
-    ) {
-      this._manager.applyNoteParagraphStyle(
-        { listStyle: undefined },
-        { start: blockRange.start, end: blockRange.start },
-      );
-      this._updateOverlays();
-      return;
-    }
-
-    const nextStyleName = this._resolveNoteNextStyleName(note, offset, blockIdx, blockRange?.end);
+    const startBlockIdx = getBlockIndexAtPlainOffset(plainBefore, replaceStart);
+    const endBlockIdx = getBlockIndexAtPlainOffset(plainBefore, replaceEnd);
+    const nextStyleName = this._resolveNoteNextStyleName(
+      note,
+      replaceEnd,
+      startBlockIdx,
+      blockRanges[endBlockIdx]?.end,
+    );
     this._manager.setNoteBodyText(
-      `${plainNow.slice(0, offset)}\n${plainNow.slice(offset)}`,
-      offset + 1,
+      `${plainBefore.slice(0, replaceStart)}\n${plainBefore.slice(replaceEnd)}`,
+      replaceStart + 1,
       nextStyleName !== undefined ? { nextStyleName } : undefined,
     );
-    this._mountInOwnedFrame();
-    this._updateOverlays();
-    this._manager._notifyNoteCursorMove(this._footnoteId);
+    this._syncAfterNoteEdit({ mount: true, notifyStyle: false });
   }
 
   /**
@@ -302,35 +354,55 @@ export class NoteTextController implements EditableTextSurface {
     const focused = this._manager.focusedNote;
     if (focused === null || focused.footnoteId !== this._footnoteId) return;
 
-    if (action === "selectAll") {
-      const length = this.length;
-      this._manager.moveNoteCaret(length, { start: 0, end: length });
-      this._syncTextareaFromNote();
-      this._updateOverlays();
-      return;
-    }
-
     const sel = focused.selection;
     const start = sel !== null && sel !== undefined ? sel.start : focused.noteOffset;
     const end = sel !== null && sel !== undefined ? sel.end : focused.noteOffset;
 
-    if (action === "copy") {
-      copySelection(this, start, end, this._noteCopyFallback);
-      return;
+    if (action === "cut" && start < end) {
+      this._manager.moveNoteCaret(start, null);
     }
-    if (start >= end) return;
-    cutSelection(this, start, end, this._noteCopyFallback);
-    this._manager.moveNoteCaret(start, null);
-    this._syncTextareaFromNote();
-    this._updateOverlays();
+    executeClipboardAction(
+      this,
+      action,
+      start,
+      end,
+      () => {
+        const length = this.length;
+        this._manager.moveNoteCaret(length, { start: 0, end: length });
+        this._manager._notifyNoteSelectionStart(this._footnoteId);
+        this._manager._notifyNoteSelectionEnd(this._footnoteId);
+        this._syncAfterNoteEdit({ mount: false, notifyStyle: true });
+      },
+      this._noteCopyFallback,
+      createNavigatorClipboardWriter(),
+    );
   }
 
-  /** Enter keydown 훅 — Shift+Enter는 네이티브 개행(input 안전망)에 맡긴다. */
+  /** Enter / Shift+Enter keydown 훅 — 본문과 동일하게 개행·목록 탈출·nextStyle을 단일 처리한다. */
   private _handleEnterKey(ev: EditableKeyEvent): boolean {
-    if (ev.shiftKey === true) return false;
+    const focused = this._manager.focusedNote;
+    if (focused === null || focused.footnoteId !== this._footnoteId || !this._textInput.canWriteTextarea) {
+      return false;
+    }
     ev.preventDefault();
     ev.stopPropagation();
     this._handleEnter();
+    return true;
+  }
+
+  private _handleTabKey(ev: EditableKeyEvent): boolean {
+    const focused = this._manager.focusedNote;
+    if (focused === null || focused.footnoteId !== this._footnoteId) return false;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (ev.shiftKey !== true) {
+      this._manager.navigateByTab(false);
+      return true;
+    }
+    const sel = focused.selection;
+    const start = sel !== null && sel !== undefined && sel.start < sel.end ? sel.start : focused.noteOffset;
+    const end = sel !== null && sel !== undefined && sel.start < sel.end ? sel.end : focused.noteOffset;
+    this.replaceRange(start, end, RIGHT_INDENT_TAB_CHAR, this._manager.pendingNextStyle);
     return true;
   }
 
@@ -338,9 +410,10 @@ export class NoteTextController implements EditableTextSurface {
   private _handleStyleShortcut(ev: EditableKeyEvent): boolean {
     const cmd = parseStyleShortcut(ev, this._manager.shortcutSteps);
     if (cmd === null) return false;
+    const applied = applyStyleShortcutCommand(cmd, this._manager.noteStyleShortcutTarget);
+    if (!applied) return false;
     ev.preventDefault();
     ev.stopPropagation();
-    applyStyleShortcutCommand(cmd, this._manager.noteStyleShortcutTarget);
     return true;
   }
 
@@ -353,16 +426,7 @@ export class NoteTextController implements EditableTextSurface {
   private readonly _noteCopyFallback = (text: string): void => {
     const textarea = this._textarea;
     if (textarea === null) return;
-    const saved = textarea.value;
-    const savedStart = textarea.selectionStart;
-    const savedEnd = textarea.selectionEnd;
-    textarea.value = text;
-    textarea.select();
-    if (typeof document.execCommand === "function") {
-      document.execCommand("copy");
-    }
-    textarea.value = saved;
-    textarea.setSelectionRange(savedStart, savedEnd);
+    copyTextWithExecCommandFallback(textarea, text);
   };
 
   private readonly _handlePaste = (ev: ClipboardEvent): void => {
@@ -376,16 +440,26 @@ export class NoteTextController implements EditableTextSurface {
     const start = sel !== null && sel !== undefined ? sel.start : focused.noteOffset;
     const end = sel !== null && sel !== undefined ? sel.end : focused.noteOffset;
     pastePlainText(this, start, end, raw, this._manager.pendingNextStyle);
-    const normalizedLen = normalizePastedText(raw).length;
-    const pasteCaret = start + normalizedLen;
-    this._manager.moveNoteCaret(pasteCaret, null, this._typingBoundaryBias(pasteCaret));
-    this._manager._notifyNoteCursorMove(this._footnoteId);
-    this._syncTextareaFromNote();
-    this._updateOverlays();
   };
 
+  /** 편집·선택 변경 후 textarea, 프레임 마운트, 오버레이, 커서/스타일 이벤트를 일관 동기화한다. */
+  private _syncAfterNoteEdit(options: { mount: boolean; notifyStyle: boolean; notifyText?: boolean }): void {
+    this._syncTextareaFromNote();
+    if (options.mount) {
+      this._mountInOwnedFrame();
+    }
+    this._updateOverlays();
+    if (options.notifyStyle) {
+      this._manager._notifyNoteStyleChange();
+    }
+    if (options.notifyText) {
+      this._manager.notifyNoteTextChange();
+    }
+    this._manager._notifyNoteCursorMove(this._footnoteId);
+  }
+
   /** 커스텀 커서 내비게이션 — 본문 `text-navigation.ts`와 같은 bias 기반 경로(D3). */
-  private _navigate(ev: EditableKeyEvent): boolean {
+  private _navigate(key: EditableNavigationKey, ev: EditableKeyEvent): boolean {
     return handleNoteNavigation(
       {
         manager: this._manager,
@@ -397,6 +471,7 @@ export class NoteTextController implements EditableTextSurface {
         paintCaret: () => this._paintCaret(),
         paintSelection: () => this._paintSelection(),
       },
+      key,
       ev,
     );
   }
@@ -408,16 +483,9 @@ export class NoteTextController implements EditableTextSurface {
       onCompositionPending: () => this._finalizeComposition(),
       onCommit: () => false,
     });
-    const focused = this._manager.focusedNote;
-    if (this._destroyed || focused === null || focused.footnoteId !== this._footnoteId) return;
-    if (this._textarea === null || !this._textarea.isConnected) return;
-    setTimeout(() => {
-      if (this._destroyed) return;
-      const stillFocused = this._manager.focusedNote;
-      if (stillFocused === null || stillFocused.footnoteId !== this._footnoteId) return;
-      if (this._textarea === null || !this._textarea.isConnected) return;
-      this._textarea.focus({ preventScroll: true });
-    }, 0);
+    if (this._caretEl !== null) {
+      this._caretEl.visible = false;
+    }
   };
 
   /** 조합 중 visibilitychange — 공유 수명 훅으로 조합을 완료 처리한다. */
@@ -462,6 +530,7 @@ export class NoteTextController implements EditableTextSurface {
         notifyTextChange: () => this._manager.notifyNoteTextChange(),
         hasHost: () => this._hostFrame !== null,
         insertionColor: (offset) => resolveCssColorName(this.getInsertionStyle(offset).color ?? ""),
+        pendingStyle: () => this._manager.pendingNextStyle,
       },
       this._surface,
     );
@@ -478,10 +547,19 @@ export class NoteTextController implements EditableTextSurface {
     this._keyRouting = {
       session: this._textInput,
       onEscape: (event) => {
+        event.preventDefault();
         event.stopPropagation();
+        const focused = this._manager.focusedNote;
+        if (focused !== null && focused.footnoteId === this._footnoteId && focused.selection !== null) {
+          this._manager.moveNoteCaret(focused.noteOffset, null, focused.bias);
+          this._manager._notifyNoteSelectionEnd(this._footnoteId);
+          this._syncAfterNoteEdit({ mount: false, notifyStyle: true });
+          return;
+        }
         this._manager.blurNote();
       },
       onCompositionCancel: (event) => {
+        event.preventDefault();
         event.stopPropagation();
         this._handleCompositionCancel();
       },
@@ -493,17 +571,18 @@ export class NoteTextController implements EditableTextSurface {
       clipboard: (action, event) => this._handleClipboardAction(action, event),
       styleShortcut: (event) => this._handleStyleShortcut(event),
       navigate: (key, event) => {
-        if (key === "pageUp" || key === "pageDown") return;
-        if (this._navigate(event)) {
+        if (this._navigate(key, event)) {
           event.preventDefault();
           event.stopPropagation();
         }
       },
       deleteKey: (key, event) => this._handleDeleteKey(key, event),
       enter: (event) => this._handleEnterKey(event),
+      tab: (event) => this._handleTabKey(event),
     };
   }
 
+  /** 이 컨트롤러가 편집 중인 각주 ID. */
   get footnoteId(): string {
     return this._footnoteId;
   }
@@ -513,77 +592,104 @@ export class NoteTextController implements EditableTextSurface {
     return this._hostFrame;
   }
 
+  /** 오프셋을 소유하는 각주 블록 커버리지를 조회한다. */
   private _coverageForOffset(offset: number): NoteBlockCoverage | null {
     const coverages = this._manager.getNoteBlockCoverages(this._footnoteId);
     const spans = coverages.map((c) => ({ host: c, start: c.start, end: c.end }));
     return findOwningHost(spans, offset)?.host ?? null;
   }
 
+  /** 현재 각주 본문의 평문을 반환한다. */
   private _notePlainText(): string {
     const note = this._manager.readFootnote(this._footnoteId);
     return note === undefined ? "" : inlineToPlain(note.content).text;
   }
 
+  /** @inheritdoc */
   get id(): string {
     return this._footnoteId;
   }
 
+  /** @inheritdoc */
   get length(): number {
     return this._surface.length;
   }
 
+  /** @inheritdoc */
   getPlainText(start: number, end: number): string {
     return this._surface.getPlainText(start, end);
   }
 
+  /** 지정 범위의 텍스트를 치환하고 캐럿·오버레이·이벤트를 본문과 동일 계약으로 동기화한다. */
   replaceRange(start: number, end: number, text: string, insertStyle?: Partial<TextInlineStyle>): void {
+    const note = this._manager.readFootnote(this._footnoteId);
+    let adjStart = start;
+    if (note !== undefined && start < end) {
+      adjStart = deleteRangeFromRunMap(runMapFromContent(note.content), start, end).adjustedDelStart;
+    }
     this._surface.replaceRange(start, end, text, insertStyle);
+    const nextCaret = adjStart + text.length;
+    const bias = text.includes("\n") ? "start" : this._typingBoundaryBias(nextCaret);
+    this._manager.moveNoteCaret(nextCaret, null, bias);
+    this._syncAfterNoteEdit({ mount: true, notifyStyle: true, notifyText: true });
   }
 
+  /** @inheritdoc */
   getCursorRect(offset: number, bias: CursorBias): CursorRect | null {
     return this._surface.getCursorRect(offset, bias);
   }
 
+  /** @inheritdoc */
   hitTest(point: ViewportPoint): SurfaceHit | null {
     return this._surface.hitTest(point);
   }
 
+  /** @inheritdoc */
   getLineAt(offset: number): LogicalLine | null {
     return this._surface.getLineAt(offset);
   }
 
+  /** @inheritdoc */
   getSelectionRects(start: number, end: number): SelectionRect[] {
     return this._surface.getSelectionRects(start, end);
   }
 
+  /** @inheritdoc */
   getHosts(): readonly SurfaceHost[] {
     return this._surface.getHosts();
   }
 
+  /** @inheritdoc */
   wordRangeAt(offset: number): TextRange | null {
     return this._surface.wordRangeAt(offset);
   }
 
+  /** @inheritdoc */
   paragraphRangeAt(offset: number): TextRange | null {
     return this._surface.paragraphRangeAt(offset);
   }
 
+  /** @inheritdoc */
   getInsertionStyle(offset: number): Partial<TextInlineStyle> {
     return this._surface.getInsertionStyle(offset);
   }
 
+  /** @inheritdoc */
   getCommonStyle(start: number, end: number): StyleQueryResult {
     return this._surface.getCommonStyle(start, end);
   }
 
+  /** @inheritdoc */
   getParagraphStyle(range: TextRange): ParagraphStyleQueryResult {
     return this._surface.getParagraphStyle(range);
   }
 
+  /** @inheritdoc */
   applyParagraphStyle(range: TextRange, patch: Partial<ParagraphStyle>): void {
     this._surface.applyParagraphStyle(range, patch);
   }
 
+  /** @inheritdoc */
   applyParagraphStyleName(range: TextRange, name: string | null): void {
     this._surface.applyParagraphStyleName(range, name);
   }
@@ -658,9 +764,16 @@ export class NoteTextController implements EditableTextSurface {
     this._paintSelection();
   }
 
+  private _destroying = false;
+
   destroy(): void {
     this._pointer.detach();
     if (this._destroyed) return;
+    this._destroying = true;
+    finalizeOnBlur(this._textInput, {
+      onCompositionPending: () => this._finalizeComposition(),
+      onCommit: () => false,
+    });
     this._destroyed = true;
     this._teardownDom();
   }
@@ -673,6 +786,7 @@ export class NoteTextController implements EditableTextSurface {
   }
 
   private _mountInOwnedFrame(): void {
+    if (this._destroyed || this._destroying) return;
     // 실구간 밖 커서의 parked 소유 프레임을 먼저 머터리얼라이즈한다 — 확장 꼬리
     // 커버리지(마지막 가시 블록이 본문 끝까지 닫힘)가 재판정 전에 소유 프레임을 가린다
     this._manager._materializeOwnedNoteFrame(this._footnoteId);
@@ -698,6 +812,7 @@ export class NoteTextController implements EditableTextSurface {
       this._textarea.removeEventListener("compositionend", this._handleCompositionEnd);
       this._textarea.removeEventListener("compositioncancel", this._handleCompositionCancel);
       this._textarea.removeEventListener("keydown", this._handleKeydown as EventListener);
+      this._textarea.removeEventListener("keyup", this._handleKeyup);
       this._textarea.removeEventListener("paste", this._handlePaste as EventListener);
       this._textarea.removeEventListener("blur", this._handleBlur);
       this._textarea.blur();
@@ -716,30 +831,18 @@ export class NoteTextController implements EditableTextSurface {
     const root = this._hostFrame.shadowRoot;
     if (root === null) return;
 
-    const textarea = document.createElement("textarea");
-    textarea.dataset.footnoteEdit = this._footnoteId;
-    textarea.spellcheck = false;
-    textarea.rows = 1;
-    const taStyle = textarea.style;
-    taStyle.position = "absolute";
-    taStyle.zIndex = String(Z_INDEX_TEXTAREA);
-    taStyle.opacity = "0";
-    taStyle.width = "1px";
-    taStyle.height = "1px";
-    taStyle.pointerEvents = "none";
-    taStyle.border = "none";
-    taStyle.padding = "0";
-    taStyle.margin = "0";
-    taStyle.resize = "none";
-    taStyle.overflow = "hidden";
-    textarea.setAttribute("tabindex", "-1");
-    textarea.setAttribute("role", "textbox");
+    const textarea = createHiddenEditTextarea({
+      spellcheck: false,
+      rows: 1,
+      footnoteId: this._footnoteId,
+    });
     textarea.addEventListener("input", this._handleInputWithEvent);
     textarea.addEventListener("compositionstart", this._handleCompositionStart);
     textarea.addEventListener("compositionupdate", this._handleCompositionUpdate as EventListener);
     textarea.addEventListener("compositionend", this._handleCompositionEnd);
     textarea.addEventListener("compositioncancel", this._handleCompositionCancel);
     textarea.addEventListener("keydown", this._handleKeydown as EventListener);
+    textarea.addEventListener("keyup", this._handleKeyup);
     textarea.addEventListener("paste", this._handlePaste as EventListener);
     textarea.addEventListener("blur", this._handleBlur);
     document.addEventListener("visibilitychange", this._handleVisibility);
@@ -755,6 +858,7 @@ export class NoteTextController implements EditableTextSurface {
     this._caretEl = caretEl;
   }
 
+  /** 논리 각주 본문·커서·선택을 숨은 textarea에 동기화한다. */
   private _syncTextareaFromNote(): void {
     const textarea = this._textarea;
     if (textarea === null) return;
@@ -783,6 +887,7 @@ export class NoteTextController implements EditableTextSurface {
     }
   }
 
+  /** 조합/입력 결과를 EditManager 단일 경로로 커밋한다. */
   private _commit(bodyText: string, caretNoteOffset: number): void {
     if (!this._textInput.canWriteTextarea) return;
     this._manager.setNoteBodyText(bodyText, caretNoteOffset);

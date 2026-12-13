@@ -33,7 +33,7 @@ export const spliceNoteContent = (
   options?: NoteContentSpliceOptions,
 ): NoteContentSpliceResult | null => {
   const base = Array.isArray(note.content) ? note.content : [note.content];
-  const { text: prevPlain } = inlineToPlain(base);
+  const { text: prevPlain, runMap: probeRuns } = inlineToPlain(base);
   if (prevPlain === nextText) return null;
 
   // 첫/마지막 공통 접두·접미 산출 (로컬 순수 로직 — O(n))
@@ -59,7 +59,6 @@ export const spliceNoteContent = (
   let adjDelStart = delStart;
   let adjDelLen = delLen;
   if (adjDelLen > 0) {
-    const { runMap: probeRuns } = inlineToPlain(base);
     const { adjustedDelStart, adjustedDelEnd } = deleteRangeFromRunMap(
       probeRuns,
       adjDelStart,

@@ -13,7 +13,7 @@
  * @file src/engine/paragraph-canvas.ts
  */
 
-import { INLINE_MARKER_SENTINEL, NORMAL_TAB_CHAR, RIGHT_INDENT_TAB_CHAR } from "@/constants";
+import { DEFAULT_FONT_SIZE, INLINE_MARKER_SENTINEL, NORMAL_TAB_CHAR, RIGHT_INDENT_TAB_CHAR } from "@/constants";
 import { buildFootnoteGlyphAreas } from "./footnote-layout";
 import { computeStripRange, firstNonEmpty } from "./paragraph-text-utils";
 import { lineSpaceAfterMm } from "./style-resolver";
@@ -63,7 +63,7 @@ export type DrawCommand =
       /** 페인트 시점 해석 스타일 참조 */
       runStyle: DrawRunStyleRef;
       /** 걸침 마킹 — 페인트가 컬럼 밖 돌출 위치를 그린다 */
-      hangs: 'start' | 'end' | undefined;
+      hangs?: 'start' | 'end';
     }
   | {
       kind: 'deco';
@@ -198,12 +198,12 @@ const inlineStyleEquals = (
   );
 };
 
-function lineEquals(
+const lineEquals = (
   prev: TextLineData,
   next: TextLineData,
   prevTop: number,
   nextTop: number,
-): boolean {
+): boolean => {
   if (prevTop !== nextTop) return false;
   if (prev.parts.length !== next.parts.length) return false;
   if ((prev.lineHeight ?? -1) !== (next.lineHeight ?? -1)) return false;
@@ -374,16 +374,19 @@ export function buildTextFrameDrawList(
       // 스팬 조회도 (컬럼, 라인 인덱스) 기준이고, lineTop이 다르면(라인 수 변화로
       // cumulativeTop이 이동) 판정 실패 — 재구성.
       const prevSpan = prevSpans.get(colIdx * 10000 + li);
-      if (prevSpan && lineEquals(prevSpan.lineData, lineData, prevSpan.lineTopMm, lineTopMm)) {
+      const prev = previous;
+      if (prev !== null && prev !== undefined && prevSpan && lineEquals(prevSpan.lineData, lineData, prevSpan.lineTopMm, lineTopMm)) {
         // 라인 내용 불변 — 명령 객체 공유 (slice 복사, 객체 할당 없음)
         const reuseStart = chars.length;
         const reuseDecoStart = decos.length;
         const reuseVarStart = variables.length;
         for (let ci = prevSpan.start; ci < prevSpan.end; ci++) {
-          chars.push(previous!.chars[ci]);
+          const ch = prev.chars[ci];
+          if (ch !== undefined) chars.push(ch);
         }
         for (let di = prevSpan.decoStart; di < prevSpan.decoEnd; di++) {
-          decos.push(previous!.decos[di]);
+          const deco = prev.decos[di];
+          if (deco !== undefined) decos.push(deco);
         }
         if (previous?.variables && prevSpan.varStart !== undefined && prevSpan.varEnd !== undefined) {
           for (let vi = prevSpan.varStart; vi < prevSpan.varEnd; vi++) {
@@ -406,10 +409,11 @@ export function buildTextFrameDrawList(
       if (lineData.firstOfBlock === true && lineData.listMarker !== undefined) {
         const marker = lineData.listMarker;
         const mStyle = marker.style;
-        const mFontSize = mStyle.fontSize ?? engine.effectiveTextStyle.fontSize!;
+        const mFontSize = mStyle.fontSize ?? engine.effectiveTextStyle.fontSize ?? DEFAULT_FONT_SIZE;
         let markerCursorMm = 0;
         for (let mi = 0; mi < marker.text.length; mi++) {
-          const ch = marker.text[mi]!;
+          const ch = marker.text[mi];
+          if (ch === undefined) continue;
           const chW = marker.charWidths[mi] ?? engine.getCharWidths(ch, mStyle).swidth;
           if (ch.length > 0 && ch !== ' ') {
             chars.push({
@@ -422,7 +426,6 @@ export function buildTextFrameDrawList(
               fontSizeMm: mFontSize,
               lineMaxFontSizeMm: lineMaxFs,
               runStyle: { inlineStyle: mStyle, textFrame: paragraphStyleRef },
-              hangs: undefined,
             });
           }
           markerCursorMm += chW;
@@ -459,6 +462,7 @@ export function buildTextFrameDrawList(
 
           const inlineStyle = inlineStyles?.[j];
           const { swidth } = engine.getCharWidths(char, inlineStyle);
+          const hangVal = hangs?.[j];
 
           chars.push({
             kind: 'char',
@@ -467,11 +471,11 @@ export function buildTextFrameDrawList(
             lineLeftMm: colLeftMm + partAbsLeftMm,
             lineTopMm,
             widthMm: swidth,
-            fontSizeMm: inlineStyle?.fontSize ?? engine.effectiveTextStyle.fontSize!,
+            fontSizeMm: inlineStyle?.fontSize ?? engine.effectiveTextStyle.fontSize ?? DEFAULT_FONT_SIZE,
             lineMaxFontSizeMm: lineMaxFs,
             ...(inlineStyle?.baselineShift !== undefined && { baselineShiftMm: inlineStyle.baselineShift }),
             runStyle: { inlineStyle, textFrame: paragraphStyleRef },
-            hangs: hangs?.[j],
+            ...(hangVal !== undefined && { hangs: hangVal }),
           });
         }
         partStartMm += part.width;
@@ -527,6 +531,12 @@ export function buildTextFrameDrawList(
 
   const footnoteRules: Extract<DrawCommand, { kind: 'footnoteRule' }>[] = [];
   const glyphAreas = buildFootnoteGlyphAreas(engine);
+  const fnParagraphStyleRef = glyphAreas.length > 0
+    ? {
+        textStyle: engine.resolveFootnoteEffectiveStyles().textStyle,
+        inheritStyle: engine.inheritStyle,
+      }
+    : paragraphStyleRef;
   for (const gArea of glyphAreas) {
     if (gArea.rule !== null) {
       footnoteRules.push({
@@ -553,8 +563,7 @@ export function buildTextFrameDrawList(
           fontSizeMm: glyph.fontSizeMm,
           lineMaxFontSizeMm: glyph.lineMaxFontSizeMm,
           ...(glyph.baselineShiftMm !== undefined && { baselineShiftMm: glyph.baselineShiftMm }),
-          runStyle: { inlineStyle: ist, textFrame: paragraphStyleRef },
-          hangs: undefined,
+          runStyle: { inlineStyle: ist, textFrame: fnParagraphStyleRef },
         });
       }
       for (const deco of gBlock.decos) {

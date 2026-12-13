@@ -22,6 +22,7 @@ import {
   collectTextFramesInReadingOrder,
   resolveStoryBlockPageIndex,
   splitInlineContentIntoBlocks,
+  walkInlineContentWithBlockIndex,
 } from "./document-walker";
 import {
   ALPHA_INDEX_SECTIONS,
@@ -30,6 +31,15 @@ import {
   resolveIndexSectionHeading,
 } from "./index-collator";
 import { resolvePageEffectiveNumbers } from "./page-order";
+
+/** 다중 레벨 토픽 키 구분자. */
+const LEVEL_KEY_SEPARATOR = "\0";
+/** 합성 상위 토픽 ID 접두사. */
+const SYNTH_TOPIC_ID_PREFIX = "__synth_";
+/** 기본 색인 스토리 ID. */
+const INDEX_STORY_ID = "story-index";
+/** 기호/숫자 기본 색인 섹션 머리말. */
+const INDEX_BASE_SECTIONS: readonly string[] = ["기호", "숫자"];
 
 export type PageRangeSegment = {
   startPageIdx: number;
@@ -66,6 +76,8 @@ const DEFAULT_INDEX_FOLLOWING_TOPIC = "  ";
 const DEFAULT_INDEX_BETWEEN_PAGE_NUMBERS = ",\u2002";
 const DEFAULT_INDEX_BETWEEN_ENTRIES = "; ";
 const DEFAULT_INDEX_PAGE_RANGE = "–";
+const DEFAULT_INDEX_BEFORE_CROSS_REF = ". ";
+const DEFAULT_INDEX_ENTRY_END = "";
 
 /**
  * 동일 토픽의 페이지 범위 구간들을 중복 제거 및 연속 병합한다.
@@ -85,7 +97,7 @@ export const mergePageRanges = (
       return {
         startNum: Math.min(s, e),
         endNum: Math.max(s, e),
-        styleOverride: seg.styleOverride,
+        ...(seg.styleOverride !== undefined && { styleOverride: seg.styleOverride }),
       };
     })
     .sort((a, b) => (a.startNum !== b.startNum ? a.startNum - b.startNum : a.endNum - b.endNum));
@@ -113,25 +125,14 @@ export const mergePageRanges = (
 const collectMarkerBlockHits = (
   content: string | (string | TextInlineData)[] | undefined,
 ): { markerId: string; blockIdx: number }[] => {
-  if (!Array.isArray(content)) return [];
   const hits: { markerId: string; blockIdx: number }[] = [];
-  let blockIdx = 0;
-  for (const item of content) {
-    if (typeof item === "string") {
-      for (let i = 0; i < item.length; i++) {
-        if (item[i] === "\n") blockIdx++;
-      }
-      continue;
-    }
+  walkInlineContentWithBlockIndex(content, (item, blockIdx) => {
     if (item.indexMarkerIds) {
       for (const markerId of item.indexMarkerIds) {
         hits.push({ markerId, blockIdx });
       }
     }
-    for (let i = 0; i < item.content.length; i++) {
-      if (item.content[i] === "\n") blockIdx++;
-    }
-  }
+  });
   return hits;
 };
 
@@ -219,7 +220,8 @@ const collectAllMarkerRefs = (
   const refs: CollectedMarkerRef[] = [];
 
   for (let pIdx = 0; pIdx < pages.length; pIdx++) {
-    const page = pages[pIdx]!;
+    const page = pages[pIdx];
+    if (page === undefined) continue;
     const framePairs = collectTextFramesInReadingOrder(page.children, { includeHidden: false, includeTables: true });
     for (const { textFrame: ch } of framePairs) {
       const tfId = ch.id;
@@ -318,8 +320,8 @@ export const buildIndexStoryPayload = (
     betweenPageNumbers: options.separators?.betweenPageNumbers ?? DEFAULT_INDEX_BETWEEN_PAGE_NUMBERS,
     betweenEntries: options.separators?.betweenEntries ?? DEFAULT_INDEX_BETWEEN_ENTRIES,
     pageRange: options.separators?.pageRange ?? DEFAULT_INDEX_PAGE_RANGE,
-    beforeCrossRef: options.separators?.beforeCrossRef ?? ". ",
-    entryEnd: options.separators?.entryEnd ?? "",
+    beforeCrossRef: options.separators?.beforeCrossRef ?? DEFAULT_INDEX_BEFORE_CROSS_REF,
+    entryEnd: options.separators?.entryEnd ?? DEFAULT_INDEX_ENTRY_END,
   };
 
   const activeTopics = topics.filter(
@@ -327,32 +329,31 @@ export const buildIndexStoryPayload = (
   );
   const byLevelKey = new Map<string, IndexTopicData>();
   for (const t of activeTopics) {
-    const clean = t.levels.filter((lv): lv is string => lv !== undefined && lv.length > 0);
-    byLevelKey.set(clean.join("\0"), t);
+    const clean = t.levels.filter((lv): lv is string => typeof lv === "string" && lv.length > 0);
+    byLevelKey.set(clean.join(LEVEL_KEY_SEPARATOR), t);
   }
   for (const t of activeTopics) {
-    const clean = t.levels.filter((lv): lv is string => lv !== undefined && lv.length > 0);
+    const clean = t.levels.filter((lv): lv is string => typeof lv === "string" && lv.length > 0);
     for (let depth = 1; depth < clean.length; depth++) {
       const prefix = clean.slice(0, depth);
-      const pKey = prefix.join("\0");
-      if (!byLevelKey.has(pKey)) {
-        const tuple: [string, string?, string?, string?] = [
-          prefix[0]!,
-          prefix[1],
-          prefix[2],
-          prefix[3],
-        ];
+      const pKey = prefix.join(LEVEL_KEY_SEPARATOR);
+      const head = prefix[0];
+      if (!byLevelKey.has(pKey) && head !== undefined) {
+        const tuple: [string, string?, string?, string?] = [head];
+        if (prefix[1] !== undefined) tuple.push(prefix[1]);
+        if (prefix[2] !== undefined) tuple.push(prefix[2]);
+        if (prefix[3] !== undefined) tuple.push(prefix[3]);
         const synthSortBy: [string?, string?, string?, string?] | undefined =
           t.sortBy !== undefined
-            ? [
-                t.sortBy[0],
-                depth > 1 ? t.sortBy[1] : undefined,
-                depth > 2 ? t.sortBy[2] : undefined,
-                undefined,
-              ]
+            ? (() => {
+                const tup: [string?, string?, string?, string?] = [t.sortBy[0]];
+                if (depth > 1 && t.sortBy[1] !== undefined) tup[1] = t.sortBy[1];
+                if (depth > 2 && t.sortBy[2] !== undefined) tup[2] = t.sortBy[2];
+                return tup;
+              })()
             : undefined;
         byLevelKey.set(pKey, {
-          id: `__synth_${pKey}`,
+          id: `${SYNTH_TOPIC_ID_PREFIX}${pKey}`,
           levels: tuple,
           ...(synthSortBy !== undefined && { sortBy: synthSortBy }),
         });
@@ -441,7 +442,7 @@ export const buildIndexStoryPayload = (
 
   const orderedSections: string[] =
     options.includeSectionHeadings && options.includeEmptySections === true
-      ? ["기호", "숫자", ...KOREAN_INDEX_SECTIONS, ...ALPHA_INDEX_SECTIONS]
+      ? [...INDEX_BASE_SECTIONS, ...KOREAN_INDEX_SECTIONS, ...ALPHA_INDEX_SECTIONS]
       : [...topicsBySection.keys()];
 
   for (const section of orderedSections) {
@@ -451,14 +452,16 @@ export const buildIndexStoryPayload = (
     const secTopics = topicsBySection.get(section) ?? [];
     let i = 0;
     while (i < secTopics.length) {
-      const topic = secTopics[i]!;
+      const topic = secTopics[i];
+      if (topic === undefined) break;
       const lv1 = topic.levels[0];
       if (options.format === "run-in") {
         const l1Key = lv1;
         const runs: (string | TextInlineData)[] = [];
         let first = true;
-        while (i < secTopics.length && secTopics[i]!.levels[0] === l1Key) {
-          const cur = secTopics[i]!;
+        while (i < secTopics.length) {
+          const cur = secTopics[i];
+          if (cur === undefined || cur.levels[0] !== l1Key) break;
           const depth = cur.levels[3] ? 3 : cur.levels[2] ? 2 : cur.levels[1] ? 1 : 0;
           const label = cur.levels[depth] ?? cur.levels[0];
           if (!first) runs.push(seps.betweenEntries);
@@ -491,8 +494,8 @@ export const generateOrUpdateIndex = (
   const payload = buildIndexStoryPayload(doc, options, documentEngine);
   const existingIdx = (doc.stories ?? []).findIndex((s) => s.role === "index");
 
-  if (existingIdx >= 0 && doc.stories) {
-    const existing = doc.stories[existingIdx]!;
+  const existing = existingIdx >= 0 ? doc.stories?.[existingIdx] : undefined;
+  if (existing !== undefined && doc.stories) {
     const updated: StoryData = {
       ...existing,
       role: "index",
@@ -508,7 +511,7 @@ export const generateOrUpdateIndex = (
   }
 
   const story: StoryData = {
-    id: "story-index",
+    id: INDEX_STORY_ID,
     role: "index",
     textFrameIds: targetFrameId ? [targetFrameId] : [],
     content: payload.content,

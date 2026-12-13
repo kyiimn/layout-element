@@ -4,7 +4,7 @@ import { createCompositionUnderlinePainter, type CompositionUnderlinePainter } f
 import type { NoteTextSurface } from "./note-text-surface";
 import type { EditManager } from "../edit-manager";
 import type { CursorBias, TextInputSession } from "../core";
-import type { NoteItemData, ParagraphBlockStyle } from "@/types";
+import type { NoteItemData, ParagraphBlockStyle, TextInlineStyle } from "@/types";
 
 /** 각주 IME 조합이 컨트롤러에서 요구하는 훅 — 조합 상태는 공유 세션이 소유한다. */
 export type NoteCompositionDeps = {
@@ -22,6 +22,7 @@ export type NoteCompositionDeps = {
   notifyTextChange: () => void;
   hasHost: () => boolean;
   insertionColor: (offset: number) => string;
+  pendingStyle?: () => Partial<TextInlineStyle> | undefined;
 };
 
 /**
@@ -84,7 +85,7 @@ export class NoteCompositionController {
     if (focused.selection !== null && focused.selection !== undefined) {
       const plain = inlineToPlain(note.content).text;
       const result = replaceTextInRange(note.content, note.paragraphs, plain, focused.selection.start, focused.selection.end, "");
-      manager.updateFootnoteContent(footnoteId, result.content, result.paragraphs, false);
+      manager.updateFootnoteContent(footnoteId, result.content, result.paragraphs ?? [], false);
       startOffset = focused.selection.start;
       manager.moveNoteCaret(startOffset, null);
       // 조합 시작 전 — 세션이 아직 조합 중이 아니므로 즉시 동기가 허용된다.
@@ -107,17 +108,26 @@ export class NoteCompositionController {
     const note = manager.readFootnote(footnoteId);
     if (note === undefined) return;
     const plain = inlineToPlain(note.content).text;
-    const result = replaceTextInRange(note.content, note.paragraphs, plain, start, start + prevLen, data);
+    const result = replaceTextInRange(
+      note.content,
+      note.paragraphs,
+      plain,
+      start,
+      start + prevLen,
+      data,
+      this._deps.pendingStyle?.(),
+    );
     // 순서 계약(§5 WU-1.4.3): 세션 조합 데이터 → 논리 커서 → 엔진 기록.
     // updateFootnoteContent가 갱신 전 커서로 동기 sync하는 일은 세션 보류가
     // 막으며, 논리 상태는 기록에 앞서 정확해야 한다.
     session.updateComposition(data);
     const compositionCaret = start + data.length;
     manager.moveNoteCaret(compositionCaret, null);
-    manager.updateFootnoteContent(footnoteId, result.content, result.paragraphs, false);
+    manager.updateFootnoteContent(footnoteId, result.content, result.paragraphs ?? [], false);
     // 배치(엔진 기록)가 반영된 뒤 행 소유권 bias를 재확정한다 — 갱신 전 기하의
     // bias로 커서 주차하면 조합 끝이 줄 경계일 때 캐럿 행이 어긋난다.
     manager.moveNoteCaret(compositionCaret, null, this._deps.typingBoundaryBias(compositionCaret));
+    manager._notifyNoteStyleChange();
     manager._notifyNoteCursorMove(footnoteId);
     this._deps.mountInOwnedFrame();
     this._deps.updateOverlays();
@@ -136,6 +146,7 @@ export class NoteCompositionController {
     this._beforeParagraphs = undefined;
     const textarea = this._deps.textarea();
     if (textarea === null) {
+      this._underline.clear();
       session.flush("composition-end");
       return;
     }
@@ -143,6 +154,7 @@ export class NoteCompositionController {
     this._deps.commitInput();
     this._underline.clear();
     if (!diffExists) this._deps.notifyTextChange();
+    this._deps.manager._notifyNoteStyleChange();
     // 어댑터 계약 순서 — window diff(엔진 커밋) 이후에 보류 textarea sync 1회.
     session.flush("composition-end");
   }
@@ -157,7 +169,7 @@ export class NoteCompositionController {
     const startOffset = session.compositionStartOffset;
     session.cancelComposition();
     if (this._beforeContent !== null) {
-      manager.updateFootnoteContent(footnoteId, this._beforeContent, this._beforeParagraphs, false);
+      manager.updateFootnoteContent(footnoteId, this._beforeContent, this._beforeParagraphs ?? [], false);
       this._beforeContent = null;
       this._beforeParagraphs = undefined;
     }
@@ -180,9 +192,11 @@ export class NoteCompositionController {
       // 소유한 textarea value를 직접 쓴다 — flush는 `end()`가 마친다.
       const plain = this._deps.plainText();
       const startOffset = session.compositionStartOffset;
+      const caretOffset = startOffset + session.compositionData.length;
       textarea.value = plain.slice(0, startOffset)
         + session.compositionData
         + plain.slice(startOffset + session.compositionData.length);
+      textarea.setSelectionRange(caretOffset, caretOffset);
     }
     this.end();
   }

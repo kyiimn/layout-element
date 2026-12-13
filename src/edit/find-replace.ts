@@ -222,8 +222,8 @@ export const findTextMatchesInContent = (
     const s = haystack.indexOf(needle, from);
     if (s < 0) break;
     const e = s + needle.length;
-    const origStart = origIndices ? origIndices[s]! : s;
-    const origEnd = origIndices ? origIndices[e - 1]! + 1 : e;
+    const origStart = origIndices ? (origIndices[s] ?? s) : s;
+    const origEnd = origIndices ? ((origIndices[e - 1] ?? e - 1) + 1) : e;
     if (!intersectsVariable(runMap, origStart, origEnd) && (!wholeWord || isWholeWordMatch(searchText, s, e))) {
       matches.push({ start: origStart, end: origEnd });
     }
@@ -336,10 +336,10 @@ export type DocumentTextMatch = {
  * @throws 없음
  */
 const anyAncestorFrame = (
-  textFrame: TextFrameEngine,
+  engine: TextFrameEngine | FrameEngine,
   predicate: (frame: FrameEngine) => boolean,
 ): boolean => {
-  let frame: FrameEngine | undefined = textFrame.data.parentFrame;
+  let frame: FrameEngine | undefined = engine instanceof FrameEngine ? engine : engine.data.parentFrame;
   while (frame) {
     if (predicate(frame)) return true;
     const parent = frame.parent;
@@ -355,16 +355,16 @@ const anyAncestorFrame = (
 };
 
 /** 조상 프레임 체인(자신 포함)에 `visible === false` 프레임이 있는지 판정한다. */
-const isFrameOrAncestorHidden = (textFrame: TextFrameEngine): boolean =>
-  anyAncestorFrame(textFrame, (frame) => frame.visible === false);
+const isFrameOrAncestorHidden = (engine: TextFrameEngine | FrameEngine): boolean =>
+  anyAncestorFrame(engine, (frame) => frame.visible === false);
 
 /** 조상 프레임 체인(자신 포함)에 `lock === true` 프레임이 있는지 판정한다. */
-const isFrameOrAncestorLocked = (textFrame: TextFrameEngine): boolean =>
-  anyAncestorFrame(textFrame, (frame) => frame.data.lock === true);
+const isFrameOrAncestorLocked = (engine: TextFrameEngine | FrameEngine): boolean =>
+  anyAncestorFrame(engine, (frame) => frame.data.lock === true);
 
 /** 조상 프레임 체인(자신 포함)에 미오버라이드 투영 마스터 프레임이 있는지 판정한다. */
-const isFrameOrAncestorProjected = (textFrame: TextFrameEngine): boolean =>
-  anyAncestorFrame(textFrame, (frame) => frame.isMasterProjected);
+const isFrameOrAncestorProjected = (engine: TextFrameEngine | FrameEngine): boolean =>
+  anyAncestorFrame(engine, (frame) => frame.isMasterProjected);
 
 /**
  * 문서 전체 검색 (§2.3 순회·범위 정책 적용). 결과 순서:
@@ -403,6 +403,20 @@ export const collectDocumentTextMatches = (
     for (let frameIndex = 0; frameIndex < frames.length; frameIndex++) {
       const id = frames[frameIndex].id;
       if (id !== undefined) frameMeta.set(id, { pageId, pageIndex, frameIndex });
+    }
+    let tableIndex = frames.length;
+    for (const result of documentEngine.tableStoryResults ?? []) {
+      for (const fragment of result.fragments) {
+        const hostId = result.frameIds[fragment.frameIndex];
+        if (hostId === undefined || pageEngine.findEngineById(hostId) === undefined) continue;
+        const fe = documentEngine.findEngineById(hostId);
+        if (!(fe instanceof FrameEngine)) continue;
+        const tableEngine = fe.childEngines.find((e): e is TableEngine => e instanceof TableEngine);
+        const tid = tableEngine?.data.id ?? hostId;
+        if (!frameMeta.has(tid)) {
+          frameMeta.set(tid, { pageId, pageIndex, frameIndex: tableIndex++ });
+        }
+      }
     }
   }
 
@@ -499,6 +513,14 @@ export const collectDocumentTextMatches = (
       const cov = coverages.find((c) => m.start >= c.noteStart && m.start < c.noteEnd)
         ?? coverages[coverages.length - 1];
       if (cov === undefined) continue;
+      const gateEngine = cov.engine instanceof TextFrameEngine
+        ? cov.engine
+        : (documentEngine.findEngineById(cov.frameId) instanceof FrameEngine
+          ? (documentEngine.findEngineById(cov.frameId) as FrameEngine)
+          : undefined);
+      if (gateEngine !== undefined && (isFrameOrAncestorProjected(gateEngine) || isFrameOrAncestorLocked(gateEngine))) {
+        continue;
+      }
       matches.push({
         pageId: pageIdOfFrame(documentEngine, cov.frameId),
         frameId: cov.frameId,
@@ -533,7 +555,7 @@ type NoteCoverageEntry = {
   chainBase: number;
   absLeft: number;
   absTop: number;
-  absTransform: AbsTransform | undefined;
+  absTransform?: AbsTransform;
   noteStart: number;
   noteEnd: number;
 };
@@ -550,7 +572,7 @@ const collectNoteCoverageEntries = (
     chainBase: number;
     absLeft: number;
     absTop: number;
-    absTransform: AbsTransform | undefined;
+    absTransform?: AbsTransform;
     blocks: FootnoteBlockInfo[];
     prefix: { noteNumberText: string; separator: string };
   };
@@ -577,7 +599,7 @@ const collectNoteCoverageEntries = (
         chainBase: streamChainBase,
         absLeft: fe.absRect.absLeft + contentOffset.left,
         absTop: fe.absRect.absTop + contentOffset.top,
-        absTransform: fe.absTransform,
+        ...(fe.absTransform !== undefined && { absTransform: fe.absTransform }),
         blocks,
         prefix,
       });
@@ -639,7 +661,7 @@ const collectNoteCoverageEntries = (
           chainBase,
           absLeft: textFrame.data.parentAbsRect.absLeft,
           absTop: textFrame.data.parentAbsRect.absTop,
-          absTransform: textFrame.absTransform,
+          ...(textFrame.absTransform !== undefined && { absTransform: textFrame.absTransform }),
           blocks,
           prefix,
         });
@@ -649,14 +671,16 @@ const collectNoteCoverageEntries = (
   }
   if (entries.length === 0) return [];
 
-  const first = entries[0]!;
+  const first = entries[0];
+  if (first === undefined) return [];
   const prefixLen = footnotePrefixLength(first.prefix.noteNumberText, first.prefix.separator);
   const out: NoteCoverageEntry[] = [];
   for (const entry of entries) {
     for (const blk of entry.blocks) {
       if (blk.chars <= 0) continue;
       const noteStart = Math.max(0, entry.chainBase + blk.localDisplayStart - prefixLen);
-      if (out.length > 0) out[out.length - 1]!.noteEnd = noteStart;
+      const prev = out[out.length - 1];
+      if (prev !== undefined) prev.noteEnd = noteStart;
       out.push({
         frameId: entry.frameId,
         channel: entry.channel,
@@ -665,7 +689,7 @@ const collectNoteCoverageEntries = (
         chainBase: entry.chainBase,
         absLeft: entry.absLeft,
         absTop: entry.absTop,
-        absTransform: entry.absTransform,
+        ...(entry.absTransform !== undefined && { absTransform: entry.absTransform }),
         noteStart,
         noteEnd: bodyLength,
       });
@@ -735,7 +759,8 @@ export const buildTextHighlightItems = (
   };
 
   for (let i = 0; i < matches.length; i++) {
-    const match = matches[i]!;
+    const match = matches[i];
+    if (match === undefined) continue;
     const kind: TextHighlightItem["kind"] = i === options.activeIndex ? "find-active" : "find";
 
     if (match.noteId !== undefined) {
@@ -743,7 +768,10 @@ export const buildTextHighlightItems = (
       if (note === undefined) continue;
       const bodyLength = inlineToPlain(note.content).text.length;
       const coverages = collectNoteCoverageEntries(documentEngine, match.noteId, bodyLength);
+      const seenFrameIds = new Set<string>();
       for (const cov of coverages) {
+        if (seenFrameIds.has(cov.frameId)) continue;
+        seenFrameIds.add(cov.frameId);
         const prefixLen = footnotePrefixLength(cov.prefix.noteNumberText, cov.prefix.separator);
         const fromDisplay = match.start + prefixLen - cov.chainBase;
         const toDisplay = match.end + prefixLen - cov.chainBase;

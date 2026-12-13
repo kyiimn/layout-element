@@ -366,9 +366,9 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       ...(liveLongDoc.endnoteOptions !== undefined && { endnoteOptions: liveLongDoc.endnoteOptions }),
     };
     const docData = normalizeDocumentData({
-      id: this.id || undefined,
+      ...(this.id && { id: this.id }),
       pages: this._collectPagesData(),
-      stories: this._threads,
+      ...(this._threads !== undefined && { stories: this._threads }),
       ...(activeTableStories && activeTableStories.length > 0 && { tableStories: activeTableStories }),
       ...longDocData,
       paragraphStyle: this._paragraphStyle,
@@ -1902,14 +1902,14 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       const normalized = normalizeDocumentData(data);
       const docData: DocumentData = {
         ...normalized,
-        id: this.id || undefined,
+        ...(this.id && { id: this.id }),
         pageStart: this._pageStart,
         spreadPages: this._spreadPages,
         width: this._width,
         height: this._height,
         columns: this._columns,
         gap: this._gap,
-        stories: this._threads,
+        ...(this._threads !== undefined && { stories: this._threads }),
         ...(this._tableStories !== undefined && this._tableStories.length > 0 && { tableStories: this._tableStories }),
         paragraphStyle: this._paragraphStyle,
         textStyle: this._textStyle,
@@ -2063,7 +2063,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       ? this._engine.data
       : this._longDocData) as DocumentData;
     return {
-      id: this.id || undefined,
+      ...(this.id && { id: this.id }),
       width: this._width,
       height: this._height,
       columns: this._columns,
@@ -2087,7 +2087,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       ...(this._lists !== undefined && this._lists.length > 0 && { lists: this._lists }),
       ...(this._masters && this._masters.length > 0 && { masters: this._masters }),
       ...(this._defaultMasterId !== undefined && { defaultMasterId: this._defaultMasterId }),
-      stories: this._threads,
+      ...(this._threads !== undefined && { stories: this._threads }),
       ...(this._tableStories !== undefined && this._tableStories.length > 0 && { tableStories: this._tableStories }),
       ...(liveLongDoc.textAnchors !== undefined && { textAnchors: liveLongDoc.textAnchors }),
       ...(liveLongDoc.crossReferences !== undefined && { crossReferences: liveLongDoc.crossReferences }),

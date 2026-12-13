@@ -3,6 +3,9 @@ export type ClickCounter = {
   reset(): void;
 };
 
+/** 동일 클릭 다중 판정의 시간 창(ms). */
+export const MULTI_CLICK_INTERVAL_MS = 300;
+
 /** 동일 클릭 다중 판정의 위치 허용 오차(px) — 네이티브 dblclick의 표적 일치 관행과 동일 수준. */
 export const CLICK_POSITION_TOLERANCE_PX = 12;
 
@@ -28,7 +31,7 @@ export const CLICK_POSITION_TOLERANCE_PX = 12;
  * counter.record(300, 50); // 1 — 다른 위치
  * ```
  */
-export const createClickCounter = (timeoutMs: number): ClickCounter => {
+export const createClickCounter = (timeoutMs: number = MULTI_CLICK_INTERVAL_MS): ClickCounter => {
   let count = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let lastX: number | null = null;
@@ -67,4 +70,85 @@ export const createClickCounter = (timeoutMs: number): ClickCounter => {
     }
   };
   return { record, reset };
+};
+
+/**
+ * Shift+Click 확장 선택의 고정 앵커 오프셋을 계산한다.
+ * 기존 선택이 있으면 이전 커서가 선택 시작 이하일 때 끝점을, 아니면 시작점을 앵커로 삼고,
+ * 선택이 없으면 이전 커서 오프셋 또는 폴백 오프셋을 사용한다.
+ *
+ * @param prevSelection - 클릭 전 선택 범위
+ * @param prevOffset - 클릭 전 커서 오프셋
+ * @param fallbackOffset - 이전 오프셋이 없을 때의 폴백 오프셋
+ * @returns 앵커 오프셋
+ * @throws 없음
+ */
+export const resolveShiftClickAnchor = (
+  prevSelection: { start: number; end: number } | null | undefined,
+  prevOffset: number | null | undefined,
+  fallbackOffset: number,
+): number => {
+  if (prevSelection !== null && prevSelection !== undefined) {
+    return prevOffset !== undefined && prevOffset !== null && prevOffset <= prevSelection.start
+      ? prevSelection.end
+      : prevSelection.start;
+  }
+  return prevOffset ?? fallbackOffset;
+};
+
+export type PointerDragBatcher = {
+  schedule(x: number, y: number): void;
+  flush(): void;
+  cancel(): void;
+};
+
+/**
+ * 마우스 드래그 중 `mousemove` 좌표를 원시 수치(`x`, `y`)로만 보관해 rAF 당 1회 플러시한다.
+ * `MouseEvent` 참조를 보관하지 않으므로 이벤트 객체 수명·메모리 누수를 방지한다.
+ *
+ * @param onFlush - rAF 또는 `mouseup` 플러시 시 최신 `(x, y)`로 호출되는 콜백
+ * @returns 드래그 배처
+ * @throws 없음
+ */
+export const createPointerDragBatcher = (
+  onFlush: (x: number, y: number) => void,
+): PointerDragBatcher => {
+  let pendingX: number | null = null;
+  let pendingY: number | null = null;
+  let rafId: number | null = null;
+
+  const flush = (): void => {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    if (pendingX === null || pendingY === null) return;
+    const x = pendingX;
+    const y = pendingY;
+    pendingX = null;
+    pendingY = null;
+    onFlush(x, y);
+  };
+
+  const schedule = (x: number, y: number): void => {
+    pendingX = x;
+    pendingY = y;
+    if (rafId === null) {
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        flush();
+      });
+    }
+  };
+
+  const cancel = (): void => {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    pendingX = null;
+    pendingY = null;
+  };
+
+  return { schedule, flush, cancel };
 };

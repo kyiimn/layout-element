@@ -8,6 +8,10 @@
  * @file src/engine/footnote-layout.ts
  */
 
+const MAX_SPANNING_FOOTNOTE_PASSES = 32;
+const LINE_DOMINANCE_VERTICAL_WEIGHT = 1e6;
+const FOOTNOTE_LINE_KEY_EPSILON_MM = 1e-6;
+
 import type {
   FootnoteOptions,
   NamedStyleDefinition,
@@ -366,7 +370,8 @@ export const solveColumnWithFootnotes = (input: FootnoteSolveInput): FootnoteAre
     const totalNotesMm = notesSumMm + interGapMm;
     const totalFnHeightMm = ruleHeightMm + gapBeforeMm + totalNotesMm;
     const effectiveBodyBottom = columnHeightMm - totalFnHeightMm;
-    const lastActiveBottom = activeLines.length > 0 ? activeLines[activeLines.length - 1]!.bottomMm : 0;
+    const lastActiveLine = activeLines[activeLines.length - 1];
+    const lastActiveBottom = lastActiveLine !== undefined ? lastActiveLine.bottomMm : 0;
 
     if (lastActiveBottom <= effectiveBodyBottom + 1e-6) {
       const anchorCursorY = lastActiveBottom + ruleHeightMm + gapBeforeMm;
@@ -399,15 +404,16 @@ export const solveColumnWithFootnotes = (input: FootnoteSolveInput): FootnoteAre
     if (options.allowSplitFootnotes && measuredList.length > 0) {
       const fittingLines = activeLines.filter((l) => l.bottomMm <= effectiveBodyBottom + 1e-6);
       const candidateBodyLines = fittingLines.length > 0 ? fittingLines : activeLines;
+      const lastCandidateLine = candidateBodyLines[candidateBodyLines.length - 1];
       const candidateBodyBottom =
-        candidateBodyLines.length > 0 ? candidateBodyLines[candidateBodyLines.length - 1]!.bottomMm : 0;
+        lastCandidateLine !== undefined ? lastCandidateLine.bottomMm : 0;
       const candidateFnIds = collectOrderedUniqueFootnotes(candidateBodyLines, excludedIds);
       const allCandidatePresent =
         candidateFnIds.length === fnIds.length ||
         (carryOverNote !== undefined && candidateFnIds.length === 0 && measuredList.length === 1);
 
-      if (allCandidatePresent) {
-        const lastItem = measuredList[measuredList.length - 1]!;
+      const lastItem = measuredList[measuredList.length - 1];
+      if (allCandidatePresent && lastItem !== undefined) {
         const prevItems = measuredList.slice(0, -1);
         const prevNotesHeight =
           prevItems.reduce((a, m) => a + m.measured.totalHeightMm, 0) +
@@ -472,8 +478,8 @@ export const solveColumnWithFootnotes = (input: FootnoteSolveInput): FootnoteAre
     const nextLines = activeLines.filter((l) => l.bottomMm <= effectiveBodyBottom + 1e-6);
 
     if (nextLines.length === activeLines.length) {
-      if (activeLines.length === 0) break;
-      const popped = activeLines[activeLines.length - 1]!;
+      const popped = activeLines[activeLines.length - 1];
+      if (popped === undefined) break;
       for (const fid of popped.footnoteIds) excludedIds.add(fid);
       activeLines = activeLines.slice(0, -1);
       continue;
@@ -558,7 +564,8 @@ export const solveStreamWithFootnotes = (input: {
     let placedTotalMm = 0;
     let placedCount = 0;
     for (let q = 0; q < queue.length; q++) {
-      const item = queue[q]!;
+      const item = queue[q];
+      if (item === undefined) continue;
       const remaining = availableForNotes - placedTotalMm;
       const measured = measureFootnote(item.footnoteId, item.fromLineIdx);
       if (measured.lines.length === 0) continue;
@@ -605,9 +612,11 @@ export const solveStreamWithFootnotes = (input: {
           rule: options.continuationRuleAbove,
         });
         for (let j = q + 1; j < queue.length; j++) {
+          const queued = queue[j];
+          if (queued === undefined) continue;
           carryOuts.push({
-            footnoteId: queue[j]!.footnoteId,
-            fromLineIdx: Math.max(0, queue[j]!.fromLineIdx),
+            footnoteId: queued.footnoteId,
+            fromLineIdx: Math.max(0, queued.fromLineIdx),
             rule: options.continuationRuleAbove,
           });
         }
@@ -617,9 +626,11 @@ export const solveStreamWithFootnotes = (input: {
       }
       // 하나도 못 들어감 — 이 항목부터 큐 잔여 전체를 후속 이월한다.
       for (let j = q; j < queue.length; j++) {
+        const queued = queue[j];
+        if (queued === undefined) continue;
         carryOuts.push({
-          footnoteId: queue[j]!.footnoteId,
-          fromLineIdx: Math.max(0, queue[j]!.fromLineIdx),
+          footnoteId: queued.footnoteId,
+          fromLineIdx: Math.max(0, queued.fromLineIdx),
           rule: options.continuationRuleAbove,
         });
       }
@@ -706,7 +717,7 @@ export const solveStreamWithFootnotes = (input: {
       ruleY: columnHeightMm,
       rule: options.continuationRuleAbove,
       blocks: [],
-      carryOverOut: carryList[0],
+      ...(carryList[0] !== undefined && { carryOverOut: carryList[0] }),
       bodyMaxBottomMm: columnHeightMm,
       bodyLineCount: activeLines.length,
     },
@@ -741,7 +752,7 @@ export const solveSpanningFootnotes = (params: {
 
   let activePerCol = columnsBodyLines.map((col) => [...col]);
 
-  for (let iter = 0; iter < 32; iter++) {
+  for (let iter = 0; iter < MAX_SPANNING_FOOTNOTE_PASSES; iter++) {
     const allOrderedIds: string[] = [];
     const seen = new Set<string>();
     for (const col of activePerCol) {
@@ -825,16 +836,19 @@ export const solveSpanningFootnotes = (params: {
       effectiveBottom < maxLastBottom - 1e-6
     ) {
       const minFirstBottom = Math.min(
-        ...activePerCol.map((col) => (col.length > 0 ? col[0]!.bottomMm : 0)),
+        ...activePerCol.map((col) => {
+          const first = col[0];
+          return first !== undefined ? first.bottomMm : 0;
+        }),
       );
       const availForNotes = columnHeightMm - minFirstBottom - ruleHeightMm - gapBeforeMm;
       const prevItems = measuredList.slice(0, -1);
-      const lastItem = measuredList[measuredList.length - 1]!;
+      const lastItem = measuredList[measuredList.length - 1];
       const prevNotesHeight =
         prevItems.reduce((acc, m) => acc + m.measured.totalHeightMm, 0) +
         gapBetweenMm * prevItems.length;
       const remainingForLast = availForNotes - prevNotesHeight;
-      if (remainingForLast > 0) {
+      if (lastItem !== undefined && remainingForLast > 0) {
         let fitCount = 0;
         let usedH = 0;
         for (const h of lastItem.measured.lineHeightsMm) {
@@ -903,7 +917,10 @@ export const solveSpanningFootnotes = (params: {
     const trimmedPerCol = activePerCol.map((col) =>
       col.filter((l) => l.bottomMm <= effectiveBottom + 1e-6),
     );
-    const changed = trimmedPerCol.some((col, idx) => col.length !== activePerCol[idx]!.length);
+    const changed = trimmedPerCol.some((col, idx) => {
+      const prevCol = activePerCol[idx];
+      return prevCol !== undefined && col.length !== prevCol.length;
+    });
     activePerCol = trimmedPerCol;
 
     if (!changed) {
@@ -1624,9 +1641,9 @@ export const getFootnoteBlockHitFromAreas = (
   for (const area of areas) {
     for (const blk of area.blocks) {
       for (const empty of blk.emptyLines) {
-        // ±1e-6 mm 허용 — 빈 라인 top 경계에서 좌표 환산 부동소수 오차로 범위 밖으로
-        // 밀리는 것을 방지한다(라인 높이 > 0 이므로 오차는 절대 1e-6 미만).
-        if (mmY >= empty.yMm - 1e-6 && mmY <= empty.yMm + empty.heightMm + 1e-6) {
+        // ±FOOTNOTE_LINE_KEY_EPSILON_MM 허용 — 빈 라인 top 경계에서 좌표 환산 부동소수 오차로 범위 밖으로
+        // 밀리는 것을 방지한다(라인 높이 > 0 이므로 오차는 절대 FOOTNOTE_LINE_KEY_EPSILON_MM 미만).
+        if (mmY >= empty.yMm - FOOTNOTE_LINE_KEY_EPSILON_MM && mmY <= empty.yMm + empty.heightMm + FOOTNOTE_LINE_KEY_EPSILON_MM) {
           return {
             footnoteId: blk.footnoteId,
             displayOffset: empty.sourceOffset,
@@ -1653,7 +1670,7 @@ export const getFootnoteBlockHitFromAreas = (
         // x가 클릭 x에서 멀면, x가 가까운 인접 라인 glyph(dy>0)에 진다. 수직 거리를
         // 열 폭 상한보다 크게 가중해 "잘못된 라인보다 옆 문자가 낫다"를 유지하면서도
         // 빈공간 클릭이 클릭한 라인의 끝으로 수렴하게 한다.
-        const dist = dy * 1e6 + dx;
+        const dist = dy * LINE_DOMINANCE_VERTICAL_WEIGHT + dx;
         if (dist < bestDist) {
           bestDist = dist;
           bestGlyph = g;
@@ -1698,16 +1715,15 @@ export type FootnoteBandRoute = {
   blockBottomMm: number;
 };
 
-export const getFootnoteBandInclusion = (
-  engine: TextFrameEngine,
+const getFootnoteBandInclusionFromAreas = (
+  areas: readonly FootnoteGlyphArea[],
   mmX: number,
   mmY: number,
 ): FootnoteBandRoute | undefined => {
-  const areas = buildFootnoteGlyphAreas(engine);
   for (const area of areas) {
     if (mmX < area.colLeftMm || mmX > area.colLeftMm + area.colWidthMm) continue;
     for (const blk of area.blocks) {
-      if (blk.glyphs.length === 0) continue;
+      if (blk.glyphs.length === 0 && blk.emptyLines.length === 0) continue;
       if (mmY >= blk.yMm && mmY <= blk.yMm + blk.heightMm) {
         return {
           footnoteId: blk.footnoteId,
@@ -1719,6 +1735,26 @@ export const getFootnoteBandInclusion = (
   }
   return undefined;
 };
+
+export const getFootnoteBandInclusion = (
+  engine: TextFrameEngine,
+  mmX: number,
+  mmY: number,
+): FootnoteBandRoute | undefined =>
+  getFootnoteBandInclusionFromAreas(buildFootnoteGlyphAreas(engine), mmX, mmY);
+
+/**
+ * 조각 프레임 하단 표 스트림 각주 밴드 포함 판정 (라우팅/surface hitTest 전용).
+ *
+ * `mmX`, `mmY`는 표 스트림 각주 영역 원점(`tableFootnoteArea.frameContentOffsetMm`)을
+ * 차감한 로컬 mm 좌표다.
+ */
+export const getTableFootnoteBandInclusion = (
+  engine: { tableFootnoteArea?: TableFootnoteAreaData },
+  mmX: number,
+  mmY: number,
+): FootnoteBandRoute | undefined =>
+  getFootnoteBandInclusionFromAreas(buildTableFootnoteGlyphAreas(engine), mmX, mmY);
 
 /** 조각 프레임 하단 스트림의 클릭 히트 — 본문 히트와 동일 계약(조각 체인 로컬 오프셋). */
 export const getTableFootnoteBlockHitFromPoint = (
@@ -1760,7 +1796,8 @@ export const getFootnoteCaretRectFromAreas = (
   const glyphs = enumerateFootnoteGlyphsFromAreas(areas, footnoteId);
   let nextIdx = -1;
   for (let i = 0; i < glyphs.length; i++) {
-    if (glyphs[i]!.sourceOffset >= displayOffset) {
+    const g = glyphs[i];
+    if (g !== undefined && g.sourceOffset >= displayOffset) {
       nextIdx = i;
       break;
     }
@@ -1789,24 +1826,29 @@ export const getFootnoteCaretRectFromAreas = (
       if (isNewlineSlot) break;
     }
     if (isNewlineSlot) {
-      const prev = glyphs[nextIdx - 1]!;
-      return { xMm: prev.xMm + prev.widthMm, yMm: prev.yMm, heightMm: prev.lineMaxFontSizeMm };
+      const prev = glyphs[nextIdx - 1];
+      if (prev !== undefined) {
+        return { xMm: prev.xMm + prev.widthMm, yMm: prev.yMm, heightMm: prev.lineMaxFontSizeMm };
+      }
     }
   }
   // 라인 경계 판정 — 이전 glyph과 다음 glyph의 라인 소속 비교. baseline 키
   // (y + fontSize + baselineShift = 블록 y + 라인 top + 라인 최대 폰트)는 같은
-  // 라인 내 모든 glyph이 정확히 공유하는 값이므로 부동소수 오차 허용(1e-6 mm)으로
-  // 비교한다. 라인 높이 > 0 이므로 다른 라인 간 키 차이는 절대 1e-6 미만이 아니다.
+  // 라인 내 모든 glyph이 정확히 공유하는 값이므로 부동소수 오차 허용(FOOTNOTE_LINE_KEY_EPSILON_MM)으로
+  // 비교한다. 라인 높이 > 0 이므로 다른 라인 간 키 차이는 절대 FOOTNOTE_LINE_KEY_EPSILON_MM 미만이 아니다.
   if (preferLineEnd && nextIdx > 0) {
-    const prev = glyphs[nextIdx - 1]!;
-    const next = glyphs[nextIdx]!;
-    const prevLineKey = prev.yMm + prev.fontSizeMm + (prev.baselineShiftMm ?? 0);
-    const nextLineKey = next.yMm + next.fontSizeMm + (next.baselineShiftMm ?? 0);
-    if (Math.abs(prevLineKey - nextLineKey) >= 1e-6) {
-      return { xMm: prev.xMm + prev.widthMm, yMm: prev.yMm, heightMm: prev.lineMaxFontSizeMm };
+    const prev = glyphs[nextIdx - 1];
+    const next = glyphs[nextIdx];
+    if (prev !== undefined && next !== undefined) {
+      const prevLineKey = prev.yMm + prev.fontSizeMm + (prev.baselineShiftMm ?? 0);
+      const nextLineKey = next.yMm + next.fontSizeMm + (next.baselineShiftMm ?? 0);
+      if (Math.abs(prevLineKey - nextLineKey) >= FOOTNOTE_LINE_KEY_EPSILON_MM) {
+        return { xMm: prev.xMm + prev.widthMm, yMm: prev.yMm, heightMm: prev.lineMaxFontSizeMm };
+      }
     }
   }
-  const next = glyphs[nextIdx]!;
+  const next = glyphs[nextIdx];
+  if (next === undefined) return undefined;
   return { xMm: next.xMm, yMm: next.yMm, heightMm: next.lineMaxFontSizeMm };
 };
 
@@ -1845,17 +1887,19 @@ export const resolveFootnoteTypingBiasFromAreas = (
   const glyphs = enumerateFootnoteGlyphsFromAreas(areas, footnoteId);
   let nextIdx = -1;
   for (let i = 0; i < glyphs.length; i++) {
-    if (glyphs[i]!.sourceOffset >= displayOffset) {
+    const g = glyphs[i];
+    if (g !== undefined && g.sourceOffset >= displayOffset) {
       nextIdx = i;
       break;
     }
   }
   if (nextIdx <= 0) return "start";
-  const prev = glyphs[nextIdx - 1]!;
-  const next = glyphs[nextIdx]!;
+  const prev = glyphs[nextIdx - 1];
+  const next = glyphs[nextIdx];
+  if (prev === undefined || next === undefined) return "start";
   const prevLineKey = prev.yMm + prev.fontSizeMm + (prev.baselineShiftMm ?? 0);
   const nextLineKey = next.yMm + next.fontSizeMm + (next.baselineShiftMm ?? 0);
-  return Math.abs(prevLineKey - nextLineKey) > 1e-6 ? "end" : "start";
+  return Math.abs(prevLineKey - nextLineKey) >= FOOTNOTE_LINE_KEY_EPSILON_MM ? "end" : "start";
 };
 
 /**
@@ -1947,26 +1991,30 @@ const enumFootnoteNoteLinesFromAreas = (
       const base = blk.sourceOffsetBase;
       let group: FootnoteGlyph[] = [];
       const groupTopMm = (): number => {
-        const first = group[0]!;
+        const first = group[0];
+        if (first === undefined) return 0;
         return lineKey(first) - first.lineMaxFontSizeMm;
       };
       const flush = (): void => {
-        if (group.length === 0) return;
-        const pastLast = base + group[group.length - 1]!.sourceOffset + 1;
+        const first = group[0];
+        const last = group[group.length - 1];
+        if (first === undefined || last === undefined) return;
+        const pastLast = base + last.sourceOffset + 1;
         const ownsNewline = blk.newlineSlots.includes(pastLast);
         entities.push({
-          start: base + group[0]!.sourceOffset,
+          start: base + first.sourceOffset,
           pastLast,
           end: ownsNewline ? pastLast + 1 : pastLast,
           yTop: groupTopMm(),
           yBottom: 0,
-          maxFs: group[0]!.lineMaxFontSizeMm,
+          maxFs: first.lineMaxFontSizeMm,
           empty: false,
         });
         group = [];
       };
       for (const g of blk.glyphs) {
-        if (group.length > 0 && Math.abs(lineKey(g) - lineKey(group[group.length - 1]!)) > 1e-6) {
+        const prev = group[group.length - 1];
+        if (prev !== undefined && Math.abs(lineKey(g) - lineKey(prev)) > FOOTNOTE_LINE_KEY_EPSILON_MM) {
           flush();
         }
         group.push(g);
@@ -1988,7 +2036,8 @@ const enumFootnoteNoteLinesFromAreas = (
   entities.sort((a, b) => a.start - b.start);
   // 밴드 하단 — 다음 entity 상단(스택 타일링), 마지막은 자기 상단+maxFs.
   for (let i = 0; i < entities.length; i++) {
-    const e = entities[i]!;
+    const e = entities[i];
+    if (e === undefined) continue;
     const next = entities[i + 1];
     if (!e.empty && next !== undefined) e.yBottom = next.yTop;
     else if (!e.empty) e.yBottom = e.yTop + e.maxFs;

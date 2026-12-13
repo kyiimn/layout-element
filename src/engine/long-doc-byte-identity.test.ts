@@ -98,7 +98,9 @@ describe("long-doc serialization byte-identity", () => {
       pageStart: normalized.pageStart,
       spreadPages: normalized.spreadPages,
     }));
-    const pageKeys = Object.keys(normalized.pages![0]!);
+    const firstPage = normalized.pages?.[0];
+    expect(firstPage).toBeDefined();
+    const pageKeys = firstPage ? Object.keys(firstPage) : [];
     expect(pageKeys.some((k) =>
       [
         "footnotes", "endnotes", "footnoteOptions", "endnoteOptions",

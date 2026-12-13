@@ -13,7 +13,16 @@
  * @file src/engine/paragraph-print.ts
  */
 
-import { DEFAULT_FONT_STYLE, INLINE_MARKER_SENTINEL, NORMAL_TAB_CHAR, RIGHT_INDENT_TAB_CHAR } from "@/constants";
+import {
+  DEFAULT_FONT_SIZE,
+  DEFAULT_FONT_STYLE,
+  DEFAULT_FONT_WEIGHT,
+  DEFAULT_LETTER_SPACING,
+  DEFAULT_OUTLINE,
+  INLINE_MARKER_SENTINEL,
+  NORMAL_TAB_CHAR,
+  RIGHT_INDENT_TAB_CHAR,
+} from "@/constants";
 import type {
   TextFrameData,
   TextStyle,
@@ -32,6 +41,10 @@ import { lineSpaceAfterMm } from "./style-resolver";
 
 /** K100 블랙 CMYK 폴백 — 색 이름이 비었을 때 ColorRegistry 폴백과 동일한 값. */
 const FALLBACK_BLACK_CMYK: { c: number; m: number; y: number; k: number } = { c: 0, m: 0, y: 0, k: 255 };
+/** 컬럼 오버플로 경계 비교 부동소수점 허용 오차 (mm). */
+const OVERFLOW_EPSILON_MM = 1e-6;
+/** 회전 각도 0 판정 허용 오차 (deg). */
+const ROTATION_EPSILON_DEG = 1e-9;
 
 /**
  * TextFrameEngine의 printPostData를 생성한다.
@@ -94,7 +107,7 @@ export function buildTextFramePrintPostData(
       const sa = lineSpaceAfterMm(lineData);
 
       if (hasOverflowed) break;
-      if (cumulativeTopMm + sb + lineH > effHeight + 1e-6) {
+      if (cumulativeTopMm + sb + lineH > effHeight + OVERFLOW_EPSILON_MM) {
         hasOverflowed = true;
         break;
       }
@@ -108,21 +121,22 @@ export function buildTextFramePrintPostData(
         const mFontFamily = mFontFamilyName !== undefined
           ? fontLoader.getFontFamily(mFontFamilyName)
           : fontLoader.getFontFamily();
-        const mFontSize = mStyle.fontSize ?? engine.effectiveTextStyle.fontSize!;
-        const mFontWeight = mStyle.fontWeight ?? textStyle?.fontWeight ?? inheritStyle?.fontWeight ?? 400;
+        const mFontSize = mStyle.fontSize ?? engine.effectiveTextStyle.fontSize ?? DEFAULT_FONT_SIZE;
+        const mFontWeight = mStyle.fontWeight ?? textStyle?.fontWeight ?? inheritStyle?.fontWeight ?? DEFAULT_FONT_WEIGHT;
         const mFontStyle = mStyle.fontStyle ?? textStyle?.fontStyle ?? inheritStyle?.fontStyle ?? DEFAULT_FONT_STYLE;
         const mColorName = firstNonEmpty(mStyle.color, textStyle?.color, inheritStyle?.color);
         const mCmyk = mColorName !== '' ? colorRegistry.get(mColorName) : FALLBACK_BLACK_CMYK;
         const mWr = mStyle.widthRatio ?? engine.widthRatio;
-        const mLs = mStyle.letterSpacing ?? engine.effectiveTextStyle.letterSpacing!;
+        const mLs = mStyle.letterSpacing ?? engine.effectiveTextStyle.letterSpacing ?? DEFAULT_LETTER_SPACING;
         const mSr = mStyle.spaceRatio ?? engine.spaceRatio;
-        const mOutline = mStyle.outline ?? textStyle?.outline ?? inheritStyle?.outline ?? 0;
+        const mOutline = mStyle.outline ?? textStyle?.outline ?? inheritStyle?.outline ?? DEFAULT_OUTLINE;
         const mOutlineColorName = firstNonEmpty(mStyle.outlineColor, textStyle?.outlineColor, inheritStyle?.outlineColor, mColorName);
         const mOutlineCmyk = mOutlineColorName !== '' ? colorRegistry.get(mOutlineColorName) : FALLBACK_BLACK_CMYK;
 
         let markerCursorMm = 0;
         for (let mi = 0; mi < marker.text.length; mi++) {
-          const ch = marker.text[mi]!;
+          const ch = marker.text[mi];
+          if (ch === undefined) continue;
           const chW = marker.charWidths[mi] ?? engine.getCharWidths(ch, mStyle).swidth;
           if (ch.length > 0 && ch !== ' ') {
             chars.push({
@@ -184,7 +198,8 @@ export function buildTextFramePrintPostData(
           const widthRatio = inlineStyle?.widthRatio
             ?? engine.widthRatio;
           const letterSpacing = inlineStyle?.letterSpacing
-            ?? engine.effectiveTextStyle.letterSpacing!;
+            ?? engine.effectiveTextStyle.letterSpacing
+            ?? DEFAULT_LETTER_SPACING;
           const spaceRatio = inlineStyle?.spaceRatio
             ?? engine.spaceRatio;
 
@@ -195,11 +210,12 @@ export function buildTextFramePrintPostData(
             ? fontLoader.getFontFamily(charFontFamilyName)
             : fontLoader.getFontFamily();
           const charFontSize = inlineStyle?.fontSize
-            ?? engine.effectiveTextStyle.fontSize!;
+            ?? engine.effectiveTextStyle.fontSize
+            ?? DEFAULT_FONT_SIZE;
           const charFontWeight = inlineStyle?.fontWeight
             ?? textStyle?.fontWeight
             ?? inheritStyle?.fontWeight
-            ?? 400;
+            ?? DEFAULT_FONT_WEIGHT;
           const charFontStyle = inlineStyle?.fontStyle
             ?? textStyle?.fontStyle
             ?? inheritStyle?.fontStyle
@@ -216,7 +232,7 @@ export function buildTextFramePrintPostData(
           const outlineEm = inlineStyle?.outline
             ?? textStyle?.outline
             ?? inheritStyle?.outline
-            ?? 0;
+            ?? DEFAULT_OUTLINE;
           const outlineColorName = firstNonEmpty(
             inlineStyle?.outlineColor,
             textStyle?.outlineColor,
@@ -279,7 +295,7 @@ export function buildTextFramePrintPostData(
       const sa = lineSpaceAfterMm(lineData);
       // 글자 루프(:88-92)와 동일한 컬럼 오버플로 게이트 — 넘친 라인의 장식선까지
       // 인쇄하면 화면에 없는 밑줄/취소선이 출력된다.
-      if (cumulativeTopMm + sb + lineH > effHeight2 + 1e-6) {
+      if (cumulativeTopMm + sb + lineH > effHeight2 + OVERFLOW_EPSILON_MM) {
         break;
       }
       // deco.x는 파트 로컬 좌표 — part.left(갭) + part.width 누적으로 절대화한다.
@@ -491,13 +507,13 @@ export function buildFootnotePrintParts(args: {
  * printRectOf(10, 20, 50, 30, frame.absTransform);
  * ```
  */
-function printRectOf(
+const printRectOf = (
   x: number,
   y: number,
   width: number,
   height: number,
   transform: AbsTransform | undefined,
-): { x: number; y: number; width: number; height: number } {
+): { x: number; y: number; width: number; height: number } => {
   if (!transform || isIdentityTransform(transform)) {
     return { x, y, width, height };
   }
@@ -522,7 +538,7 @@ function printRectOf(
 export function rotationFieldOf(transform: AbsTransform | undefined): number | undefined {
   if (!transform || isIdentityTransform(transform)) return undefined;
   const deg = effectiveRotationDeg(transform);
-  return Math.abs(deg) < 1e-9 ? undefined : deg;
+  return Math.abs(deg) < ROTATION_EPSILON_DEG ? undefined : deg;
 }
 
 /**
@@ -545,13 +561,13 @@ export function rotationFieldOf(transform: AbsTransform | undefined): number | u
  * printCharRectOf(charXMm, lineTopMm, swidth, fs, engine.absTransform);
  * ```
  */
-function printCharRectOf(
+const printCharRectOf = (
   x: number,
   y: number,
   width: number,
   height: number,
   transform: AbsTransform | undefined,
-): { x: number; y: number; width: number; height: number } {
+): { x: number; y: number; width: number; height: number } => {
   if (!transform || isIdentityTransform(transform)) {
     return { x, y, width, height };
   }
@@ -571,9 +587,9 @@ function printCharRectOf(
  * isIdentityTransform({ a: 1, b: 0, c: 0, d: 1, e: 10, f: 5 }); // true
  * ```
  */
-function isIdentityTransform(t: AbsTransform, epsilon: number = 1e-9): boolean {
+const isIdentityTransform = (t: AbsTransform, epsilon: number = ROTATION_EPSILON_DEG): boolean => {
   return Math.abs(t.b) <= epsilon && Math.abs(t.c) <= epsilon;
-}
+};
 
 /**
  * inline 콘텐츠를 plain 오프셋 범위로 슬라이싱한다 (런 경계 보존).

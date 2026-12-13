@@ -1,5 +1,6 @@
 import type { TextInlineStyle } from "@/types";
 import type { NumericInlineMetricField } from "../run-map";
+import { adjustMetricValue } from "./style-shortcuts";
 
 /**
  * 커서 상태 대기(pending) 스타일 상태 머신 (NOTE_EDITING_SHARED_MECHANISM_PLAN §6 B-2).
@@ -29,6 +30,32 @@ export class PendingStyleState {
     this._lastStyleJson = json;
   }
 
+  /**
+   * 직렬화된 `currentStyle`이 직전 발행과 다를 때만 `emit()`을 호출한다.
+   * 본문과 각주 표면이 동일한 styleChange dedupe 계약을 공유한다.
+   *
+   * @param currentStyle - 현재 커서/선택의 유효 스타일
+   * @param emit - 실제 styleChange 발행 콜백
+   * @returns 변경이 감지되어 발행했으면 `true`
+   * @throws 없음
+   */
+  emitStyleChangeIfChanged(currentStyle: unknown, emit: () => void): boolean {
+    const json = JSON.stringify(currentStyle);
+    if (json === this._lastStyleJson) return false;
+    this._lastStyleJson = json;
+    emit();
+    return true;
+  }
+
+  /**
+   * styleChange dedupe 기준을 초기화한다 (포커스 전환·blur 시).
+   *
+   * @throws 없음
+   */
+  resetLastStyleJson(): void {
+    this._lastStyleJson = null;
+  }
+
   /** 대기 스타일 설정. `undefined` 전달 시 해제 (styleChange는 발화하지 않는다). */
   set(style: Partial<TextInlineStyle> | undefined): void {
     this._value = style;
@@ -55,6 +82,47 @@ export class PendingStyleState {
   releaseIfCursorMoved(prevOffset: number, targetOffset: number, onRelease: () => void): boolean {
     if (prevOffset === targetOffset) return false;
     return this.release(onRelease);
+  }
+
+  /**
+   * 커서 상태에서 수치형 인라인 스타일 필드를 pending으로 증감한다.
+   * 본문과 각주 표면이 동일한 타이핑 속성 증감·클램프·dedupe 리셋 계약을 공유한다.
+   */
+  adjustMetric(
+    field: NumericInlineMetricField,
+    delta: number,
+    baseStyle: Partial<TextInlineStyle>,
+    onEmitStyleChange: () => void,
+  ): void {
+    const base = this._value ?? baseStyle;
+    const next = adjustMetricValue(field, base[field] ?? 0, delta);
+    this.set({ ...base, [field]: next });
+    if (this._value !== undefined) this._lastStyleJson = null;
+    onEmitStyleChange();
+  }
+
+  /**
+   * 커서 상태에서 인라인 스타일 필드를 pending으로 토글한다.
+   * 본문과 각주 표면이 동일한 유효 스타일 기저 판정·제거·dedupe 리셋 계약을 공유한다.
+   */
+  toggleMetric<K extends keyof TextInlineStyle>(
+    field: K,
+    value: NonNullable<TextInlineStyle[K]>,
+    baseStyle: Partial<TextInlineStyle>,
+    onEmitStyleChange: () => void,
+  ): void {
+    const base = this._value ?? baseStyle;
+    if (base[field] === value) {
+      if (this._value !== undefined) {
+        const next = { ...this._value };
+        delete next[field];
+        this.set(Object.keys(next).length > 0 ? next : undefined);
+      }
+    } else {
+      this.set({ ...base, [field]: value });
+    }
+    if (this._value !== undefined) this._lastStyleJson = null;
+    onEmitStyleChange();
   }
 }
 

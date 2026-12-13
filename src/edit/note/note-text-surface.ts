@@ -1,4 +1,4 @@
-import { CURSOR_WIDTH_PX, TEXT_INLINE_STYLE_FIELDS } from "@/constants/defaults";
+import { CURSOR_WIDTH_PX } from "@/constants/defaults";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 import { clientToFrameLocalMm, resolveNoteHitFromClientPoint } from "@/utils/note-band-routing";
 import {
@@ -9,6 +9,7 @@ import {
   footnotePrefixLength,
   getFootnoteBandInclusion,
   getFootnoteCaretRect,
+  getTableFootnoteBandInclusion,
   getTableFootnoteCaretRect,
   groupFootnoteGlyphsIntoLines,
   resolveFootnoteLineBounds,
@@ -31,13 +32,19 @@ import {
   type ViewportPoint,
 } from "../core";
 import {
+  deleteRangeFromRunMap,
   getBlockIndexAtPlainOffset,
   getBlockRangesFromPlain,
-  getStyleAtOffset,
   inlineToPlain,
   runMapFromContent,
 } from "../run-map";
 import { replaceTextInRange } from "../find-replace";
+import {
+  queryNoteCommonStyle,
+  queryNoteParagraphStyle,
+  queryNoteRunStyleAt,
+  type NoteStyleQueryContext,
+} from "./note-style-query";
 import type { ParagraphStyle, TextInlineStyle } from "@/types/style";
 import type { EditManager, NoteBlockCoverage, NoteEditHost } from "../edit-manager";
 
@@ -143,6 +150,18 @@ export const createNoteTextSurface = (deps: NoteTextSurfaceDeps): NoteTextSurfac
           : resolveFootnoteTypingBias(coverage.textEngine, footnoteId, localDisplay));
   };
 
+  const buildStyleQueryContext = (): NoteStyleQueryContext | null => {
+    const note = manager.readFootnote(footnoteId);
+    if (note === undefined) return null;
+    const { textStyle, paragraphStyle } = manager._noteFootnoteEffectiveStyles(footnoteId);
+    return {
+      note,
+      effectiveTextStyle: textStyle,
+      effectiveParagraphStyle: paragraphStyle,
+      documentStyles: manager._noteDocumentStyles(),
+    };
+  };
+
   return {
     get id(): string {
       return footnoteId;
@@ -157,8 +176,16 @@ export const createNoteTextSurface = (deps: NoteTextSurfaceDeps): NoteTextSurfac
       const note = manager.readFootnote(footnoteId);
       if (note === undefined) return;
       const plain = inlineToPlain(note.content).text;
-      const result = replaceTextInRange(note.content, note.paragraphs, plain, start, end, text, insertStyle);
-      manager.updateFootnoteContent(footnoteId, result.content, result.paragraphs);
+      let adjStart = start;
+      let adjEnd = end;
+      if (adjStart < adjEnd) {
+        const prevRuns = runMapFromContent(note.content);
+        const { adjustedDelStart, adjustedDelEnd } = deleteRangeFromRunMap(prevRuns, adjStart, adjEnd);
+        adjStart = adjustedDelStart;
+        adjEnd = adjustedDelEnd;
+      }
+      const result = replaceTextInRange(note.content, note.paragraphs, plain, adjStart, adjEnd, text, insertStyle);
+      manager.updateFootnoteContent(footnoteId, result.content, result.paragraphs ?? [], false);
     },
     getCursorRect(offset: number, bias: CursorBias): CursorRect | null {
       const coverage = deps.coverageForOffset(offset);
@@ -191,8 +218,14 @@ export const createNoteTextSurface = (deps: NoteTextSurfaceDeps): NoteTextSurfac
         const frameRect = coverage.frameElement.getBoundingClientRect();
         const scale = manager.scale || 1;
         const { mmX, mmY } = clientToFrameLocalMm(frameRect, ppm, scale, point.x, point.y);
+        const streamOrigin = coverage.tableEngine?.tableFootnoteArea?.frameContentOffsetMm ?? { left: 0, top: 0 };
         const inBand = coverage.channel === "stream"
-          ? true
+          ? coverage.tableEngine !== undefined
+              && getTableFootnoteBandInclusion(
+                coverage.tableEngine,
+                mmX - streamOrigin.left,
+                mmY - streamOrigin.top,
+              )?.footnoteId === footnoteId
           : coverage.textEngine !== undefined
               && getFootnoteBandInclusion(coverage.textEngine, mmX, mmY)?.footnoteId === footnoteId;
         if (!inBand) continue;
@@ -281,47 +314,16 @@ export const createNoteTextSurface = (deps: NoteTextSurfaceDeps): NoteTextSurfac
       return range ? { start: range.start, end: range.end } : null;
     },
     getInsertionStyle(offset: number): Partial<TextInlineStyle> {
-      const note = manager.readFootnote(footnoteId);
-      if (note === undefined) return {};
-      const base = manager._noteFootnoteEffectiveText(footnoteId);
-      const runMap = runMapFromContent(note.content);
-      const style = offset > 0 ? getStyleAtOffset(runMap, offset - 1) : getStyleAtOffset(runMap, offset);
-      return { ...base, ...(style ?? {}) };
+      const ctx = buildStyleQueryContext();
+      return ctx === null ? {} : queryNoteRunStyleAt(ctx, offset).style;
     },
     getCommonStyle(start: number, end: number): StyleQueryResult {
-      const note = manager.readFootnote(footnoteId);
-      if (note === undefined) return { textStyle: {} };
-      const base = manager._noteFootnoteEffectiveText(footnoteId);
-      if (end <= start) return { textStyle: { ...base } };
-      const runMap = runMapFromContent(note.content);
-      const common: Partial<Record<string, string | number | boolean | undefined>> = {};
-      let first = true;
-      for (const entry of runMap) {
-        if (entry.end <= start) continue;
-        if (entry.start >= end) break;
-        const eff: Partial<TextInlineStyle> = { ...base, ...(entry.style ?? {}) };
-        for (const field of TEXT_INLINE_STYLE_FIELDS) {
-          if (first) {
-            common[field] = eff[field];
-          } else if (common[field] !== undefined && common[field] !== eff[field]) {
-            delete common[field];
-          }
-        }
-        first = false;
-      }
-      if (first) return { textStyle: { ...base } };
-      return { textStyle: { ...common } as Partial<TextInlineStyle> };
+      const ctx = buildStyleQueryContext();
+      return ctx === null ? { textStyle: {} } : queryNoteCommonStyle(ctx, start, end);
     },
     getParagraphStyle(range: TextRange): ParagraphStyleQueryResult {
-      const note = manager.readFootnote(footnoteId);
-      if (note === undefined) return { paragraphStyle: {}, styleName: null };
-      const plain = inlineToPlain(note.content).text;
-      const idx = getBlockIndexAtPlainOffset(plain, range.start);
-      const block = note.paragraphs?.[idx];
-      return {
-        paragraphStyle: { ...(block?.paragraphStyle ?? {}) },
-        styleName: block?.styleName ?? null,
-      };
+      const ctx = buildStyleQueryContext();
+      return ctx === null ? { paragraphStyle: {}, styleName: null } : queryNoteParagraphStyle(ctx, range);
     },
     applyParagraphStyle(range: TextRange, patch: Partial<ParagraphStyle>): void {
       manager.applyNoteParagraphStyle(patch, range);

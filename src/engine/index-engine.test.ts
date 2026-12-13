@@ -44,7 +44,7 @@ describe("index-collator & index-engine", () => {
       eff,
     );
     expect(withOverride).toEqual([
-      { startNum: 1, endNum: 1, text: "1", styleOverride: undefined },
+      { startNum: 1, endNum: 1, text: "1" },
       { startNum: 2, endNum: 2, text: "2", styleOverride: "BoldNum" },
     ]);
   });
@@ -314,54 +314,55 @@ describe("index-collator & index-engine", () => {
     expect(plain).toContain("\nZ");
     expect(plain).not.toContain("사용안함");
   });
-describe("index missing cross-ref target", () => {
-  it("omits dangling cross-references instead of printing raw topic ids", () => {
-    const doc: DocumentData = {
-      width: 100,
-      height: 100,
-      columns: 1,
-      gap: 0,
-      paragraphStyle: {},
-      textStyle: {},
-      indexTopics: [
-        { id: "tp-1", levels: ["항목"], crossRefs: [{ type: "see", targetTopicId: "tp-deleted" }] },
-        { id: "__synthetic__", levels: ["대상 항목"] },
-      ],
-      indexMarkers: [{ id: "m-1", topicId: "tp-1", pageRangeType: "currentPage" }],
-      pages: [
-        {
-          id: "p1",
-          pageNumber: 1,
-          width: 100,
-          height: 100,
-          columns: 1,
-          gap: 0,
-          paragraphStyle: {},
-          textStyle: {},
-          children: [
-            {
-              type: "frame",
-              id: "f1",
-              position: "absolute",
-              left: 10,
-              top: 10,
-              width: 80,
-              height: 80,
-              children: {
-                type: "text-frame",
-                id: "tf1",
-                content: ["본문", { content: INLINE_MARKER_SENTINEL, indexMarkerIds: ["m-1"] }],
-              },
-            },
-          ],
-        },
-      ],
-    };
 
-    const payload = buildIndexStoryPayload(doc, { title: "색인", format: "nested", includeSectionHeadings: false });
-    const text = payload.content.map((c) => (typeof c === "string" ? c : c.content)).join("");
-    expect(text).toContain("항목");
-    expect(text).not.toContain("tp-deleted");
+  describe("index missing cross-ref target", () => {
+    it("omits dangling cross-references instead of printing raw topic ids", () => {
+      const doc: DocumentData = {
+        width: 100,
+        height: 100,
+        columns: 1,
+        gap: 0,
+        paragraphStyle: {},
+        textStyle: {},
+        indexTopics: [
+          { id: "tp-1", levels: ["항목"], crossRefs: [{ type: "see", targetTopicId: "tp-deleted" }] },
+          { id: "__synthetic__", levels: ["대상 항목"] },
+        ],
+        indexMarkers: [{ id: "m-1", topicId: "tp-1", pageRangeType: "currentPage" }],
+        pages: [
+          {
+            id: "p1",
+            pageNumber: 1,
+            width: 100,
+            height: 100,
+            columns: 1,
+            gap: 0,
+            paragraphStyle: {},
+            textStyle: {},
+            children: [
+              {
+                type: "frame",
+                id: "f1",
+                position: "absolute",
+                left: 10,
+                top: 10,
+                width: 80,
+                height: 80,
+                children: {
+                  type: "text-frame",
+                  id: "tf1",
+                  content: ["본문", { content: INLINE_MARKER_SENTINEL, indexMarkerIds: ["m-1"] }],
+                },
+              },
+            ],
+          },
+        ],
+      };
+
+      const payload = buildIndexStoryPayload(doc, { title: "색인", format: "nested", includeSectionHeadings: false });
+      const text = payload.content.map((c) => (typeof c === "string" ? c : c.content)).join("");
+      expect(text).toContain("항목");
+      expect(text).not.toContain("tp-deleted");
+    });
   });
-});
 });

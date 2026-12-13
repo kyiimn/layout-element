@@ -182,7 +182,8 @@ export const computeDocumentNoteNumbers = (
   const occurrences: NoteTokenOccurrence[] = [];
 
   for (let pIdx = 0; pIdx < pages.length; pIdx++) {
-    const page = pages[pIdx]!;
+    const page = pages[pIdx];
+    if (page === undefined) continue;
     const tfPairs = collectTextFramesInReadingOrder(page.children, { includeHidden: true, includeTables: true });
     let standaloneOrdinal = 0;
     for (const { textFrame } of tfPairs) {

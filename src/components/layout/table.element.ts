@@ -15,18 +15,25 @@ import {
   type BorderSegment,
   type FrameBuildContext,
 } from "@/engine";
-import { ColorRegistry, FontLoader } from "@/resource";
-import { Z_INDEX_TABLE_BORDER, Z_INDEX_TABLE_RESIZE, Z_INDEX_TABLE_SELECTION, MIN_TABLE_COL_WIDTH, MIN_TABLE_ROW_HEIGHT, DEFAULT_PPM, DEFAULT_FONT_SIZE } from "@/constants";
+import { ColorRegistry } from "@/resource";
+import { Z_INDEX_TABLE_BORDER, Z_INDEX_TABLE_RESIZE, Z_INDEX_TABLE_SELECTION, MIN_TABLE_COL_WIDTH, MIN_TABLE_ROW_HEIGHT, DEFAULT_PPM } from "@/constants";
 import {
   genUUID,
   ensureOverlaySvg,
   configureOverlaySvgBox,
   createSvgLine,
   strokeDasharrayForBorderStyle,
-  resolveCssColorName,
   resolveTextFramePpm,
 } from "@/utils";
-import { resolveNoteHitFromClientPoint } from "@/utils/note-band-routing";
+import {
+  dispatchFootnoteClickFallback,
+  resolveNoteHitFromClientPoint,
+  resyncNoteSessionIfHost,
+  routeNoteBandClick,
+  routeNoteBandDblClick,
+  routeNoteBandMouseDown,
+} from "@/utils/note-band-routing";
+import { renderFootnoteAreasToDom } from "@/utils/note-band-dom";
 import { EditManager } from "@/edit/edit-manager";
 import { TableKeyboardController } from "@/edit/table-keyboard-controller";
 import { TableStructureEditor } from "@/edit/table-structure-editor";
@@ -36,7 +43,7 @@ import { LayoutTableRowElement } from "./tr.element";
 import { LayoutTableCellElement } from "./td.element";
 import { TableCellEngine } from "@/engine";
 
-interface TableResizeState {
+type TableResizeState = {
   isResizing: boolean;
   handle: string | null;
   moved: boolean;
@@ -48,7 +55,7 @@ interface TableResizeState {
   lastClientX: number;
   lastClientY: number;
   rafId: number | null;
-}
+};
 
 const HIT_WIDTH = 8;
 const HOST_STYLE_ID = '__layout_host_style__';
@@ -113,6 +120,9 @@ export class LayoutTableElement extends HTMLElement {
     const editManager = this.editManager;
     if (editManager) {
       editManager.removeEventListener('modeChange', this._onModeChange);
+      if (editManager.noteEditSession?.hostFrame === this) {
+        editManager.blurNote();
+      }
     }
     this._deactivateKeyboardEditing();
     this._deactivateTableEditing();
@@ -210,8 +220,8 @@ export class LayoutTableElement extends HTMLElement {
         const rowData = rowsData[i];
         const rowId = rowData.id;
 
-        if (rowId && existingById.has(rowId)) {
-          const existingEl = existingById.get(rowId)!;
+        const existingEl = rowId ? existingById.get(rowId) : undefined;
+        if (rowId && existingEl !== undefined) {
           usedIds.add(rowId);
           existingEl.data = rowData;
           if (existingEl !== this.children[i]) {
@@ -315,6 +325,7 @@ export class LayoutTableElement extends HTMLElement {
       await tr.render();
     }
     this._renderFootnoteAreas();
+    resyncNoteSessionIfHost(this, this.editManager);
   }
 
   /**
@@ -329,119 +340,59 @@ export class LayoutTableElement extends HTMLElement {
    */
   private _renderFootnoteAreas(): void {
     const host = this.shadowRoot ?? this;
-    for (const old of Array.from(host.querySelectorAll(':scope > div[data-table-footnote-area]'))) {
-      old.remove();
-    }
     const engine = this._engine;
     const areaData = engine?.tableFootnoteArea;
-    if (engine === undefined || areaData === undefined) return;
+    if (engine === undefined || areaData === undefined) {
+      renderFootnoteAreasToDom({
+        host,
+        areas: [],
+        fnEffText: {},
+        datasetAttr: "tableFootnoteArea",
+      });
+      return;
+    }
     const areas = buildTableFootnoteGlyphAreas(engine);
-    if (areas.length === 0) return;
-    const padLeftMm = areaData.frameContentOffsetMm.left;
-    const padTopMm = areaData.frameContentOffsetMm.top;
-
     const fnStyles = areaData.metricsEngine.resolveFootnoteEffectiveStyles();
-    const fnEffText = fnStyles.textStyle;
-    const defaultFs = fnEffText.fontSize ?? areaData.metricsEngine.effectiveTextStyle.fontSize ?? DEFAULT_FONT_SIZE;
-    const defaultColor = fnEffText.color ?? '';
-    const defaultWeight = fnEffText.fontWeight ?? 400;
-    const defaultStyle = fnEffText.fontStyle ?? '';
-    const defaultFamilyName = fnEffText.fontFamily ?? '';
-    const defaultFamily = defaultFamilyName !== '' ? FontLoader.getInstance().getFontFamily(defaultFamilyName) : '';
-    const defaultLetterSpacing = fnEffText.letterSpacing ?? 0;
-    const defaultWidthRatio = fnEffText.widthRatio ?? 1;
-
-    for (const gArea of areas) {
-      if (gArea.rule !== null) {
-        const ruleEl = document.createElement('div');
-        ruleEl.dataset.tableFootnoteArea = 'rule';
-        ruleEl.style.position = 'absolute';
-        ruleEl.style.left = `${padLeftMm + gArea.rule.xMm}mm`;
-        ruleEl.style.top = `${padTopMm + gArea.rule.yMm}mm`;
-        ruleEl.style.width = `${gArea.rule.widthMm}mm`;
-        ruleEl.style.borderTop = `${gArea.rule.weightMm}mm ${gArea.rule.style} ${resolveCssColorName(gArea.rule.colorName)}`;
-        ruleEl.style.pointerEvents = 'none';
-        host.appendChild(ruleEl);
-      }
-      for (const gBlock of gArea.blocks) {
-        const blkEl = document.createElement('div');
-        blkEl.dataset.tableFootnoteArea = gBlock.footnoteId;
-        blkEl.style.position = 'absolute';
-        blkEl.style.left = `${padLeftMm + gArea.colLeftMm}mm`;
-        blkEl.style.width = `${gArea.colWidthMm}mm`;
-        blkEl.style.height = `${Math.max(1, gBlock.glyphs.reduce((h, g) => Math.max(h, g.yMm + g.fontSizeMm), 0) - gBlock.yMm)}mm`;
-        blkEl.style.top = `${padTopMm + gBlock.yMm}mm`;
-        blkEl.style.pointerEvents = 'auto';
-        blkEl.style.cursor = 'pointer';
-        blkEl.addEventListener('click', (ev: MouseEvent) => {
-          ev.stopPropagation();
+    renderFootnoteAreasToDom({
+      host,
+      areas,
+      fnEffText: fnStyles.textStyle,
+      fallbackTextStyle: areaData.metricsEngine.effectiveTextStyle,
+      datasetAttr: "tableFootnoteArea",
+      originMm: areaData.frameContentOffsetMm,
+      glyphTopRelativeToBlock: true,
+      blockInteractive: true,
+      onBlockCreated: (blkEl, footnoteId) => {
+        let streamPressFallback = false;
+        blkEl.addEventListener('mousedown', (ev: MouseEvent) => {
           const engineNow = this._engine;
           const manager = this.editManager;
-          const editMode = manager !== null && manager.textEditMode;
-          const hit = engineNow !== undefined && manager !== null
-            ? this._resolveNoteStreamPointerHit(engineNow, manager, gBlock.footnoteId, ev)
+          if (manager === null) return;
+          const hit = engineNow !== undefined
+            ? this._resolveNoteStreamPointerHit(engineNow, manager, footnoteId, ev)
             : undefined;
-          if (!editMode || manager === null || hit === undefined) {
-            // 비-편집 모드 폴백(텍스트 프레임 밴드 콘텐츠와 동일 위계) — 다이얼로그
-            // 경로. hit이 확정되면 noteOffset을 함께 실어 호스트 재진입(히스토리 등)이
-            // 자본 없이 이어받을 수 있다(하위호환 확장 detail).
-            this.dispatchEvent(
-              new CustomEvent('footnote-click', {
-                bubbles: true,
-                composed: true,
-                detail: {
-                  footnoteId: gBlock.footnoteId,
-                  ...(hit !== undefined && {
-                    displayOffset: hit.displayOffset,
-                    noteOffset: hit.noteOffset,
-                  }),
-                },
-              }),
-            );
+          streamPressFallback = routeNoteBandMouseDown(this, manager, footnoteId, hit, ev);
+        });
+        blkEl.addEventListener('dblclick', (ev: MouseEvent) => {
+          routeNoteBandDblClick(ev);
+        });
+        blkEl.addEventListener('click', (ev: MouseEvent) => {
+          const engineNow = this._engine;
+          const manager = this.editManager;
+          if (manager === null) {
+            ev.stopPropagation();
+            dispatchFootnoteClickFallback(this, footnoteId, undefined);
             return;
           }
-          manager.focusNote(gBlock.footnoteId, hit.noteOffset, this);
+          const hit = engineNow !== undefined
+            ? this._resolveNoteStreamPointerHit(engineNow, manager, footnoteId, ev)
+            : undefined;
+          const wasFallback = streamPressFallback;
+          streamPressFallback = false;
+          routeNoteBandClick(this, manager, footnoteId, hit, ev, wasFallback);
         });
-        for (const glyph of gBlock.glyphs) {
-          const ist = glyph.inlineStyle;
-          const span = document.createElement('span');
-          span.style.position = 'absolute';
-          span.style.left = `${glyph.xMm}mm`;
-          span.style.top = `${glyph.yMm - gBlock.yMm}mm`;
-          const fs = ist?.fontSize ?? defaultFs;
-          span.style.fontSize = `${fs}mm`;
-          span.style.lineHeight = '1';
-          const colName = ist?.color ?? defaultColor;
-          span.style.color = resolveCssColorName(colName);
-          const familyName = ist?.fontFamily ?? defaultFamilyName;
-          const family = familyName !== '' ? FontLoader.getInstance().getFontFamily(familyName) : defaultFamily;
-          if (family !== '') span.style.fontFamily = family;
-          const weight = ist?.fontWeight ?? defaultWeight;
-          if (weight !== 400) span.style.fontWeight = String(weight);
-          const fontStyle = ist?.fontStyle ?? defaultStyle;
-          if (fontStyle !== '') span.style.fontStyle = fontStyle;
-          const letterSpacing = (ist?.letterSpacing ?? defaultLetterSpacing) * fs;
-          if (letterSpacing !== 0) {
-            span.style.letterSpacing = `${letterSpacing}mm`;
-            span.style.marginRight = `-${letterSpacing}mm`;
-          }
-          const widthRatio = ist?.widthRatio ?? defaultWidthRatio;
-          const spanInner = widthRatio !== 1
-            ? (() => {
-                const inner = document.createElement('span');
-                inner.style.display = 'inline-block';
-                inner.style.transformOrigin = 'left center';
-                inner.style.transform = `scaleX(${widthRatio * 0.88})`;
-                span.appendChild(inner);
-                return inner;
-              })()
-            : span;
-          spanInner.textContent = glyph.char;
-          blkEl.appendChild(span);
-        }
-        host.appendChild(blkEl);
-      }
-    }
+      },
+    });
   }
 
   /**
@@ -497,9 +448,9 @@ export class LayoutTableElement extends HTMLElement {
 
     const tableData: TableData = {
       type: 'table',
-      id: this.id || undefined,
-      colWidths: this._colWidths,
-      borders: this._borders,
+      ...(this.id ? { id: this.id } : {}),
+      ...(this._colWidths !== undefined && { colWidths: this._colWidths }),
+      ...(this._borders !== undefined && { borders: this._borders }),
       ...(this._rowSizing === 'natural' ? { rowSizing: 'natural' as const } : {}),
       ...(this._headerRowCount && this._headerRowCount > 0 ? { headerRowCount: this._headerRowCount } : {}),
       ...(this._footerRowCount && this._footerRowCount > 0 ? { footerRowCount: this._footerRowCount } : {}),
@@ -644,7 +595,8 @@ export class LayoutTableElement extends HTMLElement {
   private _renderBorderLayer(svg: SVGSVGElement, segments: BorderSegment[]): void {
     const ppm = this._getPpm();
     const colorRegistry = ColorRegistry.getInstance();
-    const grid = this._gridResolution!;
+    const grid = this._gridResolution;
+    if (!grid) return;
     const rowCount = grid.rowCount;
     const colCount = grid.colCount;
     const totalWidthPx = grid.colWidths.reduce((a, b) => a + b, 0) * ppm;
@@ -942,9 +894,11 @@ export class LayoutTableElement extends HTMLElement {
     // 리사이즈하고, 두 표 모두 _resizeState에 진입해 경쟁 상태가 발생한다.
     if (!this._resizeHandleEls.includes(handleEl as HTMLDivElement)) return;
 
-    const handle = handleEl.getAttribute('data-handle')!;
+    const handle = handleEl.getAttribute('data-handle');
+    if (handle === null) return;
 
-    const grid = this._gridResolution!;
+    const grid = this._gridResolution;
+    if (!grid) return;
     this._resizeState = {
       isResizing: true,
       handle,
@@ -984,7 +938,8 @@ export class LayoutTableElement extends HTMLElement {
     this._resizeState.rafId = requestAnimationFrame(() => {
       if (!this._resizeState) return;
       this._resizeState.rafId = null;
-      const handle = this._resizeState.handle!;
+      const handle = this._resizeState.handle;
+      if (!handle) return;
       // B-7(리뷰): 화면 델타 변환은 manager의 ppm·scale 기반을 쓴다(줌 정합).
       // manager 부재 폴백의 페이지 ppm은 scale 미반영이나 scale=1에서 동일값이다.
       const em = this.editManager;
@@ -1099,9 +1054,9 @@ export class LayoutTableElement extends HTMLElement {
     }
     const state = this._resizeState;
     this._resizeState = null;
-    if (state.handle!.startsWith('v-')) {
+    if (state.handle?.startsWith('v-')) {
       this._colWidths = state.startColWidths;
-    } else if (state.handle!.startsWith('h-')) {
+    } else if (state.handle?.startsWith('h-')) {
       const trEls = this.items;
       for (let i = 0; i < state.startConfiguredRowHeights.length; i++) {
         if (trEls[i]) trEls[i].height = state.startConfiguredRowHeights[i];

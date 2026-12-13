@@ -153,14 +153,20 @@ export class TableCellEngine {
   get cellBackgroundColor(): string | undefined { return this._cellData?.backgroundColor; }
   set cellBackgroundColor(value: string | undefined) {
     if (this._cellData?.backgroundColor === value) return;
-    this._cellData = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }), backgroundColor: value };
+    const next = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }) };
+    if (value !== undefined) next.backgroundColor = value;
+    else delete next.backgroundColor;
+    this._cellData = next;
     this._dirty = true;
   }
 
   get cellBackgroundOpacity(): number | undefined { return this._cellData?.backgroundOpacity; }
   set cellBackgroundOpacity(value: number | undefined) {
     if (this._cellData?.backgroundOpacity === value) return;
-    this._cellData = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }), backgroundOpacity: value };
+    const next = { ...(this._cellData ?? { type: 'td' as const, children: [] as FrameData[] }) };
+    if (value !== undefined) next.backgroundOpacity = value;
+    else delete next.backgroundOpacity;
+    this._cellData = next;
     this._dirty = true;
   }
 
@@ -600,7 +606,10 @@ export class TableEngine {
 
   set colWidths(value: number | number[] | undefined) {
     if (this._data.colWidths === value) return;
-    this._data = { ...this._data, colWidths: value };
+    const next = { ...this._data };
+    if (value !== undefined) next.colWidths = value;
+    else delete next.colWidths;
+    this._data = next;
     this._dirty = true;
   }
 
@@ -610,7 +619,10 @@ export class TableEngine {
 
   set borders(value: TableBorders | undefined) {
     if (this._data.borders === value) return;
-    this._data = { ...this._data, borders: value };
+    const next = { ...this._data };
+    if (value !== undefined) next.borders = value;
+    else delete next.borders;
+    this._data = next;
     this._dirty = true;
   }
 
@@ -991,9 +1003,9 @@ export class TableEngine {
         width: parentAbsRect.absWidth,
         height: this.isNaturalSizing ? this.totalHeightMm : parentAbsRect.absHeight,
       },
-      borderEdges: borderEdges.length > 0 ? borderEdges : undefined,
-      tableRowCount: this._gridResolution?.rowCount,
-      tableColCount: this._gridResolution?.colCount,
+      ...(borderEdges.length > 0 && { borderEdges }),
+      ...(this._gridResolution?.rowCount !== undefined && { tableRowCount: this._gridResolution.rowCount }),
+      ...(this._gridResolution?.colCount !== undefined && { tableColCount: this._gridResolution.colCount }),
       ...(tableRotation !== undefined && Math.abs(tableRotation) >= 1e-9
         ? { rotation: tableRotation }
         : {}),
@@ -1079,11 +1091,12 @@ export class TableEngine {
         }
 
         const cellOrigin = tPoint(cellAbsRect.absLeft, cellAbsRect.absTop);
+        const resolvedBg = cellData?.backgroundColor && colorRegistry
+          ? colorRegistry.get(cellData.backgroundColor)
+          : undefined;
         data.push({
-          backgroundColor: cellData?.backgroundColor && colorRegistry
-            ? colorRegistry.get(cellData.backgroundColor)
-            : undefined,
-          backgroundOpacity: cellData?.backgroundOpacity,
+          ...(resolvedBg !== undefined && { backgroundColor: resolvedBg }),
+          ...(cellData?.backgroundOpacity !== undefined && { backgroundOpacity: cellData.backgroundOpacity }),
           data: cellData ?? { type: 'td', children: [] },
           rect: {
             x: cellOrigin.x,
@@ -1091,7 +1104,7 @@ export class TableEngine {
             width: cellAbsRect.absWidth,
             height: cellAbsRect.absHeight,
           },
-          diagonals: diagonals.length > 0 ? diagonals : undefined,
+          ...(diagonals.length > 0 && { diagonals }),
           ...(tableRotation !== undefined && Math.abs(tableRotation) >= 1e-9
             ? { rotation: tableRotation }
             : {}),

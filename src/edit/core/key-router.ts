@@ -78,7 +78,7 @@ const NAVIGATION_KEYS: Readonly<Record<string, EditableNavigationKey>> = {
  * @throws 없음
  */
 const resolveClipboardAction = (event: EditableKeyEvent): EditableClipboardAction | null => {
-  if (event.ctrlKey !== true && event.metaKey !== true) return null;
+  if ((event.ctrlKey !== true && event.metaKey !== true) || event.altKey === true) return null;
   const key = event.key.toLowerCase();
   if (key === "a") return "selectAll";
   if (key === "c") return "copy";

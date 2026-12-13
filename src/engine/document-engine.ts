@@ -429,6 +429,11 @@ export class DocumentEngine {
    * 구축되어 있다(자체 layout 또는 `adoptPageEngines`). stories가 없으면 no-op.
    */
   layout(): void {
+    // 직전 레이아웃의 stale `_footnoteContext`가 1차 스레드 패스에 남아
+    // 신규 삽입 각주에서 허위 미해결 경고를 내는 것을 방지한다.
+    for (const eng of this._footnoteContextEngines) {
+      eng.setFootnoteContext(undefined);
+    }
     this._resolveMasterPages();
     this._ensureAutoThreads();
     this._resolveCrossPage();
@@ -521,8 +526,10 @@ export class DocumentEngine {
       }
       if (engines.length === 0) continue;
       for (let i = 0; i < engines.length; i++) {
-        armedEngines.add(engines[i]!);
-        engines[i]!.setFootnoteContext(makeContext(i > 0 ? engines[i - 1] : undefined));
+        const eng = engines[i];
+        if (eng === undefined) continue;
+        armedEngines.add(eng);
+        eng.setFootnoteContext(makeContext(i > 0 ? engines[i - 1] : undefined));
       }
     }
 
@@ -737,11 +744,18 @@ export class DocumentEngine {
     const target = this._footnoteById?.get(footnoteId) ?? fns.find((f) => f.id === footnoteId);
     if (!target) return false;
     const paragraphsChanged = paragraphs !== undefined && target.paragraphs !== paragraphs;
+    const nextParagraphs = paragraphsChanged
+      ? (paragraphs.length > 0 ? paragraphs : undefined)
+      : target.paragraphs;
     const nextTarget: NoteItemData = {
       ...target,
       content,
-      ...(paragraphsChanged && { paragraphs }),
     };
+    if (nextParagraphs !== undefined) {
+      nextTarget.paragraphs = nextParagraphs;
+    } else {
+      delete nextTarget.paragraphs;
+    }
 
     // 1. 기록 — 불변 교체 (`extractData`가 `_data`를 그대로 내보내므로 즉시 최신).
     this._data = {
@@ -858,7 +872,9 @@ export class DocumentEngine {
         if (found instanceof TextFrameEngine) engines.push(found);
       }
       for (let i = 0; i < engines.length; i++) {
-        engines[i]!.setFootnoteContext(
+        const eng = engines[i];
+        if (eng === undefined) continue;
+        eng.setFootnoteContext(
           makeBodyContext(i > 0 ? engines[i - 1] : undefined),
         );
       }
@@ -2561,7 +2577,9 @@ export class DocumentEngine {
           }
         }
       }
-      for (const tf of pageFrames[pi]!) {
+      const framesOnPage = pageFrames[pi];
+      if (!framesOnPage) continue;
+      for (const tf of framesOnPage) {
         const storyInfo = tf.id ? storyByFrameId.get(tf.id) : undefined;
         if (storyInfo) {
           if (processedStories.has(storyInfo.key)) continue;

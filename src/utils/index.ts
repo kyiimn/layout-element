@@ -9,6 +9,8 @@ export * from "./lockup-box";
 export * from "./lockup-delta";
 export * from "./measure-ppm";
 export * from "./mm-rect-transform";
+export * from "./note-band-dom";
+export * from "./note-band-routing";
 export * from "./resolve-paragraph-ppm";
 export * from "./page-mount-manager";
 export * from "./progressive-layout";

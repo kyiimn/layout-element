@@ -13,14 +13,16 @@ import { join } from "node:path";
  */
 
 /** 표면 고유 단어 — 코어 소스에 없어야 한다(§9.4 표적 목록). */
-const SURFACE_SPECIFIC_WORD = /LayoutTextFrameElement|StoryEngine|footnoteId|coverage|TextFrameEngine/;
+const SURFACE_SPECIFIC_WORD =
+  /LayoutTextFrameElement|StoryEngine|TableEngine|EditManager|NoteTextController|TextEditController|footnoteId|endnoteId|coverage|TextFrameEngine/;
+const FORBIDDEN_CORE_IMPORT = /from\s+["'](\.\.\/note|@\/components)/;
 
 /** mm·ppm 기하 단위 식별자 — 코어는 px 기하만 소비한다(§9.4 mm 계산 금지). */
 const MM_UNIT = /\bppm\b|\bmm\b/;
 
 /** DOM 전역 식별자 — 코어 세션은 DOM 요소를 받지 않고 콜백만 받는다(계획 §5 WU-1.2). */
 const DOM_GLOBAL =
-  /\b(document|window|HTMLElement|HTMLTextAreaElement|queryBoundingClientRect|getBoundingClientRect)\b/;
+  /\b(document|window|navigator|HTMLElement|HTMLTextAreaElement|queryBoundingClientRect|getBoundingClientRect)\b/;
 
 /** 주석·문자열 바깥의 코드만 남긴다 — 계약 설명 주석은 침입이 아니다. */
 const stripComments = (text: string): string =>
@@ -41,6 +43,8 @@ describe("core purity (§9.4 정적 검사)", () => {
       const text = readFileSync(file, "utf8");
       const hit = SURFACE_SPECIFIC_WORD.exec(text);
       expect(hit === null, `${file}: 표면 고유 단어 "${hit?.[0]}" 발견`).toBe(true);
+      const importHit = FORBIDDEN_CORE_IMPORT.exec(text);
+      expect(importHit === null, `${file}: 금지된 표면 import "${importHit?.[0]}" 발견`).toBe(true);
     }
   });
 
@@ -52,11 +56,13 @@ describe("core purity (§9.4 정적 검사)", () => {
     }
   });
 
-  it("입력 세션 파일에 DOM 전역이 없다(콜백만 받는다)", () => {
-    const file = listCoreSources().find((f) => f.endsWith("text-input-session.ts"));
-    expect(file, "text-input-session.ts가 코어에 존재한다").toBeDefined();
-    const code = stripComments(readFileSync(file!, "utf8"));
-    const hit = DOM_GLOBAL.exec(code);
-    expect(hit === null, `${file}: DOM 전역 "${hit?.[0]}" 발견 — 세션은 DOM 요소 대신 콜백만 받는다`).toBe(true);
+  it("코어 소스 모듈에 DOM 전역이 없다(콜백만 받는다)", () => {
+    const files = listCoreSources();
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      const code = stripComments(readFileSync(file, "utf8"));
+      const hit = DOM_GLOBAL.exec(code);
+      expect(hit === null, `${file}: DOM 전역 "${hit?.[0]}" 발견 — 코어는 DOM 요소 대신 콜백만 받는다`).toBe(true);
+    }
   });
 });

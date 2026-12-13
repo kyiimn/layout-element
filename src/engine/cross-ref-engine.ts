@@ -28,6 +28,7 @@ import {
   extractPlainParagraphText,
   resolveStoryBlockPageIndex,
   splitInlineContentIntoBlocks,
+  walkInlineContentWithBlockIndex,
 } from "./document-walker";
 import { computeBlockListMarkersWithState } from "./list-numbering";
 import { resolvePageEffectiveNumbers, resolvePageEffectiveSections } from "./page-order";
@@ -64,7 +65,8 @@ const findTextFrameInFrames = (
 
 const findPageIndexForFrameId = (pages: readonly PageData[], frameId: string): number => {
   for (let i = 0; i < pages.length; i++) {
-    if (findTextFrameInFrames(pages[i]!.children, frameId) !== undefined) {
+    const page = pages[i];
+    if (page !== undefined && findTextFrameInFrames(page.children, frameId) !== undefined) {
       return i;
     }
   }
@@ -120,9 +122,10 @@ export const resolveParagraphLocationInDocument = (
     content = story.content;
     paragraphs = story.paragraphs;
     candidateFrameIds = story.textFrameIds ?? [];
-    if (candidateFrameIds.length > 0) {
+    const firstFrameId = candidateFrameIds[0];
+    if (firstFrameId !== undefined) {
       for (const p of pages) {
-        const tf = findTextFrameInFrames(p.children, candidateFrameIds[0]!);
+        const tf = findTextFrameInFrames(p.children, firstFrameId);
         if (tf) {
           resolvedFrameStyleName = tf.styleName;
           break;
@@ -182,7 +185,8 @@ export const resolveParagraphLocationInDocument = (
   const pageNumber = String(effectiveNumbers[pageIndex] ?? pageIndex + 1);
   const sectionName = effectiveSections[pageIndex] ?? "";
   const paraNum = markers[paragraphIndex] ?? "";
-  const paraText = extractPlainParagraphText(blocks[paragraphIndex]!, {
+  const targetBlock = blocks[paragraphIndex] ?? [];
+  const paraText = extractPlainParagraphText(targetBlock, {
     pageNumber,
     pageCount: String(pages.length),
     sectionName,
@@ -206,23 +210,15 @@ const findAnchorParagraphIndex = (
   content: string | (string | TextInlineData)[] | undefined,
   anchorId: string,
 ): number => {
-  if (!Array.isArray(content)) return -1;
-  let blockIdx = 0;
-  for (const item of content) {
-    if (typeof item === "string") {
-      for (let i = 0; i < item.length; i++) {
-        if (item[i] === "\n") blockIdx++;
-      }
-      continue;
-    }
+  let found = -1;
+  walkInlineContentWithBlockIndex(content, (item, blockIdx) => {
     if (item.textAnchorId === anchorId) {
-      return blockIdx;
+      found = blockIdx;
+      return true;
     }
-    for (let i = 0; i < item.content.length; i++) {
-      if (item.content[i] === "\n") blockIdx++;
-    }
-  }
-  return -1;
+    return false;
+  });
+  return found;
 };
 
 const findAnchorInFrames = (
@@ -377,14 +373,15 @@ export const evaluateCrossReference = (
 const updateCrossRefTokensInContent = (
   content: string | (string | TextInlineData)[] | undefined,
   resolvedById: ReadonlyMap<string, EvaluatedCrossReference>,
-): { changed: boolean; content: string | (string | TextInlineData)[] | undefined } => {
-  if (!Array.isArray(content)) return { changed: false, content };
+): { changed: false } | { changed: true; content: (string | TextInlineData)[] } => {
+  if (!Array.isArray(content)) return { changed: false };
   let changed = false;
   const next: (string | TextInlineData)[] = [];
   let i = 0;
 
   while (i < content.length) {
-    const item = content[i]!;
+    const item = content[i];
+    if (item === undefined) break;
     if (typeof item === "string" || item.crossReferenceId === undefined) {
       next.push(item);
       i++;
@@ -394,8 +391,8 @@ const updateCrossRefTokensInContent = (
     const xrefId = item.crossReferenceId;
     let j = i + 1;
     while (j < content.length) {
-      const follow = content[j]!;
-      if (typeof follow !== "string" && follow.crossReferenceId === xrefId) {
+      const follow = content[j];
+      if (follow !== undefined && typeof follow !== "string" && follow.crossReferenceId === xrefId) {
         j++;
       } else {
         break;
@@ -404,7 +401,7 @@ const updateCrossRefTokensInContent = (
 
     const ev = resolvedById.get(xrefId);
     if (!ev || ev.status === "unresolved") {
-      for (let k = i; k < j; k++) next.push(content[k]!);
+      next.push(...content.slice(i, j));
       i = j;
       continue;
     }
@@ -428,7 +425,7 @@ const updateCrossRefTokensInContent = (
       });
 
     if (exactMatch) {
-      for (let k = i; k < j; k++) next.push(content[k]!);
+      next.push(...content.slice(i, j));
     } else {
       changed = true;
       for (const er of expectedRuns) next.push(er);
@@ -436,14 +433,14 @@ const updateCrossRefTokensInContent = (
     i = j;
   }
 
-  return { changed, content: changed ? next : content };
+  return changed ? { changed: true, content: next } : { changed: false };
 };
 
 const updateCrossRefTokensInFrames = (
   frames: readonly FrameData[] | undefined,
   resolvedById: ReadonlyMap<string, EvaluatedCrossReference>,
-): { changed: boolean; frames: FrameData[] | undefined } => {
-  if (!frames) return { changed: false, frames: undefined };
+): { changed: false } | { changed: true; frames: FrameData[] } => {
+  if (!frames) return { changed: false };
   let changed = false;
   const nextFrames = frames.map((frame) => {
     const ch = frame.children;
@@ -452,13 +449,13 @@ const updateCrossRefTokensInFrames = (
       const sub = updateCrossRefTokensInFrames(ch, resolvedById);
       if (!sub.changed) return frame;
       changed = true;
-      return { ...frame, children: sub.frames! };
+      return { ...frame, children: sub.frames };
     }
     if (ch.type === "text-frame") {
       const res = updateCrossRefTokensInContent(ch.content, resolvedById);
       if (!res.changed) return frame;
       changed = true;
-      return { ...frame, children: { ...ch, content: res.content! } };
+      return { ...frame, children: { ...ch, content: res.content } };
     }
     if (ch.type === "table" && ch.children) {
       let tableChanged = false;
@@ -469,7 +466,7 @@ const updateCrossRefTokensInFrames = (
           const sub = updateCrossRefTokensInFrames(cell.children, resolvedById);
           if (!sub.changed) return cell;
           rowChanged = true;
-          return { ...cell, children: sub.frames! };
+          return { ...cell, children: sub.frames };
         });
         if (!rowChanged) return row;
         tableChanged = true;
@@ -481,7 +478,7 @@ const updateCrossRefTokensInFrames = (
     }
     return frame;
   });
-  return { changed, frames: changed ? nextFrames : (frames as FrameData[]) };
+  return changed ? { changed: true, frames: nextFrames } : { changed: false };
 };
 
 /**
@@ -520,28 +517,28 @@ export const updateAllCrossReferences = (
     const res = updateCrossRefTokensInFrames(page.children, resolvedById);
     if (!res.changed) return page;
     anyContentChanged = true;
-    return { ...page, children: res.frames! };
+    return { ...page, children: res.frames };
   });
 
   const nextStories = doc.stories?.map((story) => {
     const res = updateCrossRefTokensInContent(story.content, resolvedById);
     if (!res.changed) return story;
     anyContentChanged = true;
-    return { ...story, content: res.content! };
+    return { ...story, content: res.content };
   });
 
   const nextFootnotes = doc.footnotes?.map((fn) => {
     const res = updateCrossRefTokensInContent(fn.content, resolvedById);
     if (!res.changed) return fn;
     anyContentChanged = true;
-    return { ...fn, content: res.content! };
+    return { ...fn, content: res.content };
   });
 
   const nextEndnotes = doc.endnotes?.map((en) => {
     const res = updateCrossRefTokensInContent(en.content, resolvedById);
     if (!res.changed) return en;
     anyContentChanged = true;
-    return { ...en, content: res.content! };
+    return { ...en, content: res.content };
   });
 
   const nextTableStories = doc.tableStories?.map((ts) => {
@@ -554,7 +551,7 @@ export const updateAllCrossReferences = (
         const sub = updateCrossRefTokensInFrames(cell.children, resolvedById);
         if (!sub.changed) return cell;
         rowChanged = true;
-        return { ...cell, children: sub.frames! };
+        return { ...cell, children: sub.frames };
       });
       if (!rowChanged) return row;
       tableChanged = true;
@@ -611,7 +608,8 @@ export const collectCrossReferenceParagraphTargets = (
   const targets: CrossRefParagraphTarget[] = [];
 
   for (let pIdx = 0; pIdx < pages.length; pIdx++) {
-    const page = pages[pIdx]!;
+    const page = pages[pIdx];
+    if (page === undefined) continue;
     const pairs = collectTextFramesInReadingOrder(page.children, { includeHidden: true, includeTables: true });
     for (const { textFrame } of pairs) {
       const story = textFrame.id ? storyByFrameId.get(textFrame.id) : undefined;
@@ -629,11 +627,13 @@ export const collectCrossReferenceParagraphTargets = (
           page.paragraphStyle,
         );
         for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+          const block = blocks[bIdx];
+          if (block === undefined) continue;
           const blockPage = resolveStoryBlockPageIndex(engine, story, bIdx, false);
           const actualPageIdx = blockPage >= 0 ? blockPage : pIdx;
           const pageNumber = String(effectiveNumbers[actualPageIdx] ?? actualPageIdx + 1);
           const sectionName = effectiveSections[actualPageIdx] ?? "";
-          const plain = extractPlainParagraphText(blocks[bIdx]!, {
+          const plain = extractPlainParagraphText(block, {
             pageNumber,
             pageCount: String(pages.length),
             sectionName,
@@ -666,7 +666,9 @@ export const collectCrossReferenceParagraphTargets = (
       const pageNumber = String(effectiveNumbers[pIdx] ?? pIdx + 1);
       const sectionName = effectiveSections[pIdx] ?? "";
       for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
-        const plain = extractPlainParagraphText(blocks[bIdx]!, {
+        const block = blocks[bIdx];
+        if (block === undefined) continue;
+        const plain = extractPlainParagraphText(block, {
           pageNumber,
           pageCount: String(pages.length),
           sectionName,

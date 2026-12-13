@@ -1,5 +1,4 @@
-import type { CursorBias } from "../core/cursor-model";
-import type { CursorRect, EditableTextSurface } from "../core/editable-text-surface";
+import type { CursorBias, CursorRect, EditableTextSurface } from "../core";
 
 export type CursorOverlay = {
   top: number;

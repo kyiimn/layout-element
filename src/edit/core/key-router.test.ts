@@ -152,7 +152,7 @@ describe("routeEditableKeyDown (keydown 라우터 — 본문 스위치 승격)",
 
   it("Tab 훅이 없으면 미소비(네이티브 위임)", () => {
     const { routing } = makeRouting();
-    const noTab: KeyRouting = { ...routing, tab: undefined };
+    const { tab: _omitted, ...noTab } = routing;
     expect(routeEditableKeyDown(noTab, makeEvent({ key: "Tab" }))).toBe(false);
   });
 

@@ -1,6 +1,5 @@
 import {
   PendingStyleState,
-  adjustMetricValue,
   type PendingStyleTarget,
 } from "../core";
 import type { NumericInlineMetricField } from "../run-map";
@@ -62,11 +61,7 @@ export class NotePendingStyle implements PendingStyleTarget {
    * @throws 없음
    */
   adjustPendingMetric(field: NumericInlineMetricField, delta: number): void {
-    const base = this._state.value ?? this.pendingBaseStyle;
-    const next = adjustMetricValue(field, base[field] ?? 0, delta);
-    this._state.set({ ...base, [field]: next });
-    this._deps.notifyStyleChange();
-    if (this._state.value !== undefined) this._state.lastStyleJson = null;
+    this._state.adjustMetric(field, delta, this.pendingBaseStyle, () => this._deps.notifyStyleChange());
   }
 
   /**
@@ -78,17 +73,27 @@ export class NotePendingStyle implements PendingStyleTarget {
     field: K,
     value: NonNullable<TextInlineStyle[K]>,
   ): void {
-    const base = this._state.value ?? this.pendingBaseStyle;
-    if (base[field] === value) {
-      if (this._state.value !== undefined) {
-        const next = { ...this._state.value };
-        delete next[field];
-        this._state.set(Object.keys(next).length > 0 ? next : undefined);
-      }
-    } else {
-      this._state.set({ ...base, [field]: value });
-    }
-    this._deps.notifyStyleChange();
-    if (this._state.value !== undefined) this._state.lastStyleJson = null;
+    this._state.toggleMetric(field, value, this.pendingBaseStyle, () => this._deps.notifyStyleChange());
+  }
+
+  /**
+   * 직전 발행 스타일과 다를 때만 `emit()`을 호출한다 (본문과 동일 dedupe).
+   *
+   * @param currentStyle - 현재 각주 유효 스타일
+   * @param emit - 실제 styleChange 발행 콜백
+   * @returns 발행했으면 `true`
+   * @throws 없음
+   */
+  emitStyleChangeIfChanged(currentStyle: unknown, emit: () => void): boolean {
+    return this._state.emitStyleChangeIfChanged(currentStyle, emit);
+  }
+
+  /**
+   * styleChange dedupe 기준을 초기화한다.
+   *
+   * @throws 없음
+   */
+  resetLastStyleJson(): void {
+    this._state.resetLastStyleJson();
   }
 }

@@ -25,7 +25,14 @@ const metricMinValue = (field: NumericInlineMetricField): number =>
     : field === "spaceRatio" ? SHORTCUT_MIN_SPACE_RATIO
     : Number.NEGATIVE_INFINITY;
 
-/** 현재 값에 `delta`를 더하고 하한 클램프 + 1e-9 반올림한 다음 값을 반환한다. */
+/**
+ * 현재 값에 `delta`를 더하고 하한 클램프 + 1e-9 반올림한 다음 값을 반환한다.
+ *
+ * @param field - 수치형 인라인 스타일 필드
+ * @param current - 현재 스타일 수치
+ * @param delta - 증감량
+ * @returns 하한 클램프 및 반올림된 다음 수치
+ */
 export const adjustMetricValue = (
   field: NumericInlineMetricField,
   current: number,
@@ -46,8 +53,16 @@ export type StyleShortcutCommand =
   | { kind: "toggle"; field: "underline"; value: true }
   | { kind: "toggle"; field: "breakline"; value: true }
   | { kind: "toggle"; field: "outline"; value: number }
-  | { kind: "adjust"; field: NumericInlineMetricField; delta: number };
+  | { kind: "adjust"; field: NumericInlineMetricField; delta: number }
+  | { kind: "indentList"; delta: 1 | -1 };
 
+/**
+ * 키보드 이벤트를 서식/목록 들여쓰기 단축키 명령으로 파싱한다.
+ *
+ * @param event - 구조적 키보드 이벤트
+ * @param steps - 필드별 증감 스텝
+ * @returns 매칭된 단축키 명령, 해당 없으면 null
+ */
 export const parseStyleShortcut = (
   event: EditableKeyEvent,
   steps: ShortcutSteps,
@@ -58,6 +73,8 @@ export const parseStyleShortcut = (
   const shift = event.shiftKey;
 
   if (!alt && !shift) {
+    if (event.code === "BracketRight") return { kind: "indentList", delta: 1 };
+    if (event.code === "BracketLeft") return { kind: "indentList", delta: -1 };
     if (key === "b") return { kind: "toggle", field: "fontWeight", value: SHORTCUT_BOLD_WEIGHT };
     if (key === "i") return { kind: "toggle", field: "fontStyle", value: "italic" };
     if (key === "u") return { kind: "toggle", field: "underline", value: true };
@@ -86,18 +103,26 @@ export const parseStyleShortcut = (
 export type StyleShortcutTarget = {
   toggle<K extends keyof TextInlineStyle>(field: K, value: NonNullable<TextInlineStyle[K]>): void;
   adjust(field: NumericInlineMetricField, delta: number): void;
+  indentList?: (delta: 1 | -1) => boolean;
 };
 
 /**
- * 파싱된 단축키 명령을 대상의 toggle/adjust 경로로 전달한다(D4 단일 소스).
+ * 파싱된 단축키 명령을 대상의 toggle/adjust/indentList 경로로 전달한다(D4 단일 소스).
  *
  * toggle 필드별로 분기해 `cmd.value`를 각 필드 타입으로 좁힌다 — 본문·각주
  * 어댑터가 각자 소유한 선택/커서(pending) 토글·증감을 공통 진입점으로 호출한다.
+ *
+ * @param cmd - `parseStyleShortcut`이 반환한 단축키 명령
+ * @param target - 본문·각주 표면 어댑터
+ * @returns 명령이 실제로 적용되었으면 true
  */
 export const applyStyleShortcutCommand = (
   cmd: StyleShortcutCommand,
   target: StyleShortcutTarget,
 ): boolean => {
+  if (cmd.kind === "indentList") {
+    return target.indentList?.(cmd.delta) ?? false;
+  }
   if (cmd.kind === "adjust") {
     target.adjust(cmd.field, cmd.delta);
     return true;

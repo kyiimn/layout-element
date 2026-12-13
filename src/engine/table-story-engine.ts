@@ -466,7 +466,8 @@ const planFootnoteFragmentStreams = (params: {
   const placedFootnoteIds = new Set<string>();
 
   for (let i = 0; i < frames.length; i++) {
-    const fe = frames[i]!;
+    const fe = frames[i];
+    if (fe === undefined) continue;
     const content = fe.contentAbsRect;
     const frameRowHeights = perFrameRowHeights[i] ?? resolvedRowHeights;
     const footerHeight = sumMasterRows(footerStart, frameRowHeights);
@@ -604,7 +605,8 @@ const planFootnoteFragmentStreams = (params: {
       const pseudoLines: BodyLineMetrics[] = [];
       let cumBottom = 0;
       for (let li = 0; li < rows.length; li++) {
-        const mr = rows[li]!;
+        const mr = rows[li];
+        if (mr === undefined) continue;
         const h = frameRowHeights[mr] ?? 0;
         pseudoLines.push({
           lineIndex: li,

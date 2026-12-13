@@ -7,9 +7,21 @@ import { LayoutTableElement } from "@/components/layout/table.element";
 import type { EditManagerHost } from "./edit-manager-host";
 import type { TextEditController, CurrentStyle } from "./text-edit-controller";
 import type { TextInlineStyle, TextStyle, ParagraphStyle, NamedStyleDefinition } from "@/types/style";
-import { clearInlineStyleOverridesInRange, inlineToPlain, plainToInline, normalizeRunMap, resolvePatchAgainstInherit, stripRunFields, applyStyleToRange, applyCharacterStyleNameToRange, adjustStyleInRange, removeStyleFieldInRange, getStyleAtOffset, getBlockRangeForOffsets, getBlockIndexAtPlainOffset, type NumericInlineMetricField, type RunEntry, type RunMap } from "./run-map";
-import { adjustMetricValue, applyParagraphBlockOverlay, findOwningHost, type PendingStyleTarget } from "./core";
-import { NotePendingStyle } from "./note";
+import { clearInlineStyleOverridesInRange, inlineToPlain, plainToInline, normalizeRunMap, resolvePatchAgainstInherit, stripRunFields, applyStyleToRange, applyCharacterStyleNameToRange, adjustMetricInRunMap, toggleStyleInRunMap, getBlockRangeForOffsets, getBlockIndexAtPlainOffset, type NumericInlineMetricField, type RunEntry, type RunMap } from "./run-map";
+import {
+  adjustMetricValue,
+  applyParagraphBlockOverlay,
+  applyStyleNameThenNextToBlocks,
+  extractStyleOverridePayload,
+  findOwningHost,
+  indentListInBlocks,
+  resolveClearCharacterStyleOverrideRange,
+  resolveClearParagraphOverrideInlineRange,
+  resolveTargetBlockRange,
+  type CursorBias,
+  type PendingStyleTarget,
+} from "./core";
+import { NotePendingStyle, queryNoteCurrentStyle, queryNoteRunStyleAt } from "./note";
 import { footnotePrefixLength, enumerateFootnoteBlocks, enumerateTableFootnoteBlocks, type FootnoteBlockInfo } from "@/engine/footnote-layout";
 import { InsertController } from "./insert-controller";
 import { LayoutEditController } from "./layout-edit-controller";
@@ -35,8 +47,8 @@ import { mmToColumns, mmToColumnsCeil, snapMmToGrid } from "@/utils/static-grid-
 import type { FrameRole } from "@/types/layout";
 import { LayoutImageElement } from "@/components/layout/image.element";
 import { ImageEditController } from "./image-edit-controller";
-import { DEFAULT_SHORTCUT_METRIC_STEPS, INLINE_MARKER_SENTINEL, PARAGRAPH_STYLE_FIELDS, TEXT_INLINE_STYLE_FIELDS, type ShortcutMetricSteps } from "@/constants";
-import { normalizeParagraphBlocks, resolveRunBaseTextStyle, shouldClearParagraphFieldOverride } from "@/engine/style-resolver";
+import { BLOCK_PARAGRAPH_STYLE_FIELDS, DEFAULT_SHORTCUT_METRIC_STEPS, INLINE_MARKER_SENTINEL, PARAGRAPH_STYLE_FIELDS, TEXT_INLINE_STYLE_FIELDS, type ShortcutMetricSteps } from "@/constants";
+import { normalizeParagraphBlocks, resolveBlockBaseParagraphStyle, shouldClearParagraphFieldOverride } from "@/engine/style-resolver";
 import { insertAtomicTokenIntoContent, resolveRunBaseStyleForOffset, resolveNextParagraphStyleName } from "./run-map";
 import { spliceNoteContent } from "./note-content-splice";
 import { NoteTextController } from "./note-text-controller";
@@ -80,9 +92,9 @@ type LockupCommitHost = HTMLElement & {
  * frame/td/page/document 요소를 모두 수용한다. `LayoutElement` 공용체를
  * 건드리지 않고 이 파일의 순회 함수 시그니처만 넓힌다.
  */
-interface FlattenContainer {
+type FlattenContainer = {
   readonly items: { readonly zIndex: number; readonly localName: string }[];
-}
+};
 
 /**
  * 글로벌 편집 관리 이벤트 타입.
@@ -90,6 +102,9 @@ interface FlattenContainer {
 const UNRESOLVED_CROSS_REFERENCE_TEXT = "[미해결 참조]";
 const AUTO_STORY_FRAME_FALLBACK_PADDING_MM = 15;
 const AUTO_STORY_FRAME_MIN_SIZE_MM = 40;
+const SHIFT_EXTEND_TRANSFER_WINDOW_MS = 200;
+const PAGE_GUTTER_TOLERANCE_PX = 2;
+const REPARENT_DELTA_EPSILON_MM = 1e-4;
 
 export type EditManagerEventType =
   | 'focusChange'
@@ -144,7 +159,7 @@ export type LayoutPreviewDetail = {
 /**
  * 글로벌 편집 관리 이벤트.
  */
-export interface EditManagerEvent {
+export type EditManagerEvent = {
   /** 이벤트 타입 */
   type: EditManagerEventType;
   /** 이벤트가 발생한 단락 요소 (포커스된 단락) */
@@ -283,7 +298,7 @@ export type NoteSelectionRange = { start: number; end: number };
 /** 편집 포커스 스냅샷 — 본문 또는 각주 표면 (B-5). */
 export type EditingFocusRef =
   | { kind: "text"; frameId: string; offset: number; selection: SelectionRange | null }
-  | { kind: "note"; footnoteId: string; noteOffset: number };
+  | { kind: "note"; footnoteId: string; noteOffset: number; selection: NoteSelectionRange | null; bias: CursorBias };
 
 /**
  * 한 note 본문의 블록 커버리지 — 이 월(carryOver) 블록이 소유하는 note-논리
@@ -356,7 +371,7 @@ type NoteChainFrameEntry = {
 /**
  * 이미지 이동/크기 조절 이벤트 상세 정보.
  */
-export interface ImageMoveResizeEventDetail {
+export type ImageMoveResizeEventDetail = {
   /** 이동/크기 조절된 이미지 요소 */
   image: LayoutImageElement;
   /** 변경 전 x (mm) */
@@ -440,6 +455,7 @@ export class EditManager {
     notifyStyleChange: () => this._notifyNoteStyleChange(),
   });
   private _lastFocusedFrame: LayoutFrameElement | null = null;
+  private _restoreFocusTimerId: ReturnType<typeof setTimeout> | null = null;
   private _listeners: Map<EditManagerEventType, Set<EditManagerEventListener>> = new Map();
   private _dispatching = false;
   private _selectedLayouts: LayoutElement[] = [];
@@ -520,7 +536,7 @@ export class EditManager {
   _heldKeyIsShiftExtending(key: string): boolean {
     const ctx = this._lastTransferKeyContext;
     if (!ctx) return false;
-    if (Date.now() - ctx.time > 200) return false;
+    if (Date.now() - ctx.time > SHIFT_EXTEND_TRANSFER_WINDOW_MS) return false;
     return ctx.key === key && ctx.shift;
   }
   /** mask 재동기 rAF 병합 핸들 */
@@ -625,7 +641,7 @@ export class EditManager {
       const gutterPages = pageRects
         .filter(({ rect: r }) => clientY >= r.top && clientY <= r.bottom)
         .sort((a, b) => a.rect.left - b.rect.left);
-      const tolMm = this.screenDeltaToMm(2);
+      const tolMm = this.screenDeltaToMm(PAGE_GUTTER_TOLERANCE_PX);
       for (let i = 0; i + 1 < gutterPages.length; i++) {
         const { page: leftPage, rect: leftRect } = gutterPages[i];
         const { page: rightPage, rect: rightRect } = gutterPages[i + 1];
@@ -883,10 +899,14 @@ export class EditManager {
     this._alignKeyObjectId = null;
     this._syncAlignKeyObjectAttribute();
 
+    if (this._restoreFocusTimerId !== null) {
+      clearTimeout(this._restoreFocusTimerId);
+      this._restoreFocusTimerId = null;
+    }
     this._blurFocusedTextFrame();
     this._focusedController = null;
     this._lastFocusedFrame = null;
-    this._focusedNote = null;
+    this.blurNote();
 
     this._isLayoutDragging = false;
     this._isLayoutResizing = false;
@@ -1284,10 +1304,12 @@ export class EditManager {
    * 이벤트 리스너를 등록한다.
    */
   addEventListener(type: EditManagerEventType, listener: EditManagerEventListener): void {
-    if (!this._listeners.has(type)) {
-      this._listeners.set(type, new Set());
+    let set = this._listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this._listeners.set(type, set);
     }
-    this._listeners.get(type)!.add(listener);
+    set.add(listener);
   }
 
   /**
@@ -1347,6 +1369,10 @@ export class EditManager {
    * @param style - 적용할 인라인 스타일 (부분 객체)
    */
   applyInlineStyle(style: Partial<TextInlineStyle>): void {
+    if (this._focusedNote !== null) {
+      this._applyNoteInlineStyle(style);
+      return;
+    }
     this._focusedController?._applyInlineStyle(style);
   }
 
@@ -1365,6 +1391,10 @@ export class EditManager {
    * @param value - 적용할 값
    */
   toggleInlineStyle<K extends keyof TextInlineStyle>(field: K, value: NonNullable<TextInlineStyle[K]>): void {
+    if (this._focusedNote !== null) {
+      this._toggleNoteSelectionStyle(field, value);
+      return;
+    }
     this._focusedController?._toggleInlineStyle(field, value);
   }
 
@@ -1464,6 +1494,7 @@ export class EditManager {
    * 현재 편집 중인 문단 블록(또는 선택 블록들)의 목록 들여쓰기 깊이(`listStyle.level`)를 증감한다.
    */
   public indentList(delta: 1 | -1): boolean {
+    if (this._focusedNote !== null) return this._indentNoteList(delta);
     if (this._focusedController) {
       return this._focusedController._indentList(delta);
     }
@@ -1503,7 +1534,7 @@ export class EditManager {
    * 선택된 문단 블록(또는 프레임 전체 블록)에 `name`을 시작으로 `nextStyle` 체인을 순차 일괄 적용한다.
    */
   public applyStyleNameThenNext(name: string): boolean {
-    if (this._focusedNote !== null) return false;
+    if (this._focusedNote !== null) return this._applyNoteStyleNameThenNext(name);
     if (this._focusedController) {
       return this._focusedController._applyParagraphStyleNameThenNext(name);
     }
@@ -1528,7 +1559,7 @@ export class EditManager {
       }
       const oldStyleName = target.styleName;
       if (oldStyleName !== undefined) {
-        target.styleName = undefined;
+        delete target.styleName;
       }
       const normalized = normalizeParagraphBlocks(arr);
       model.paragraphs = normalized;
@@ -1604,7 +1635,7 @@ export class EditManager {
    * `styleName`, `characterStyleName`, `variable`은 보존한다.
    */
   clearParagraphStyleOverrides(): boolean {
-    if (this._focusedNote !== null) return false;
+    if (this._focusedNote !== null) return this._clearNoteParagraphStyleOverrides();
     if (this._focusedController) {
       return this._focusedController._clearParagraphStyleOverrides();
     }
@@ -1645,6 +1676,7 @@ export class EditManager {
    * `characterStyleName`은 보존한다.
    */
   clearCharacterStyleOverrides(): boolean {
+    if (this._focusedNote !== null) return this._clearNoteCharacterStyleOverrides();
     if (!this._focusedController) return false;
     return this._focusedController._clearCharacterStyleOverrides();
   }
@@ -1653,6 +1685,9 @@ export class EditManager {
    * 현재 선택(또는 포커스)된 대상의 로컬 오버라이드를 추출하여 스타일 재정의 페이로드를 반환한다.
    */
   extractStyleOverrideForRedefine(targetType: 'paragraph' | 'character'): RedefineStylePayload | null {
+    if (this._focusedNote !== null) {
+      return this._extractNoteStyleOverrideForRedefine(targetType);
+    }
     if (this._focusedController) {
       return this._focusedController._extractStyleOverrideForRedefine(targetType);
     }
@@ -1929,12 +1964,14 @@ export class EditManager {
           if (nextBlk.paragraphStyle && explicitParaKeys.length > 0) {
             const ps = { ...nextBlk.paragraphStyle };
             for (const k of explicitParaKeys) delete (ps as Record<string, unknown>)[k];
-            nextBlk.paragraphStyle = Object.keys(ps).length > 0 ? ps : undefined;
+            if (Object.keys(ps).length > 0) nextBlk.paragraphStyle = ps;
+            else delete nextBlk.paragraphStyle;
           }
           if (nextBlk.textStyle && explicitTextKeys.length > 0) {
             const ts = { ...nextBlk.textStyle };
             for (const k of explicitTextKeys) delete (ts as Record<string, unknown>)[k];
-            nextBlk.textStyle = Object.keys(ts).length > 0 ? ts : undefined;
+            if (Object.keys(ts).length > 0) nextBlk.textStyle = ts;
+            else delete nextBlk.textStyle;
           }
           return nextBlk;
         });
@@ -2053,6 +2090,9 @@ export class EditManager {
     }
     if (!controller) return false;
 
+    if (this._focusedNote !== null) {
+      this.blurNote();
+    }
     controller.focus();
 
     if (resolvedOptions?.selection) {
@@ -2936,7 +2976,8 @@ export class EditManager {
     const stories = engine.data.stories ?? [];
     const slot = findStoryFrameSlot(stories, frameId);
     if (slot === null) return null;
-    const story = stories[slot.storyIndex]!;
+    const story = stories[slot.storyIndex];
+    if (story === undefined) return null;
     const ids = story.textFrameIds ?? [];
     // 삭제된 프레임(stale id)을 제외한다 — 엔진이 해석하는 프레임만으로 체인
     // 판정해야 마지막 프레임 삭제 후 실질 tail이 된 프레임의 오버셋이 누락되지
@@ -2949,8 +2990,8 @@ export class EditManager {
     return {
       storyId: story.id ?? ids.join('\u0000'),
       index,
-      prevId: index > 0 ? resolvableIds[index - 1]! : null,
-      nextId: index < resolvableIds.length - 1 ? resolvableIds[index + 1]! : null,
+      prevId: index > 0 ? (resolvableIds[index - 1] ?? null) : null,
+      nextId: index < resolvableIds.length - 1 ? (resolvableIds[index + 1] ?? null) : null,
       isHead: index === 0,
       isTail,
       isOverset: pe instanceof TextFrameEngine && isTail && pe.overflowContentFrom >= 0,
@@ -3008,8 +3049,8 @@ export class EditManager {
       this._dispatchThreadChange({
         kind: 'reject',
         reason,
-        sourceId: sourceId || undefined,
-        targetId: targetId || undefined,
+        ...(sourceId ? { sourceId } : {}),
+        ...(targetId ? { targetId } : {}),
       });
       return false;
     };
@@ -3166,7 +3207,8 @@ export class EditManager {
     if (!targetFrameId && options?.findEmptyFrame) {
       // 인디자인 방식: 오버플로 분할은 현재 페이지 및 이후 페이지에서만 빈 프레임을 탐색한다(이전 페이지 역행 금지).
       for (let pIdx = sourcePageIndex; pIdx < pages.length; pIdx++) {
-        const pageData = pages[pIdx]!;
+        const pageData = pages[pIdx];
+        if (!pageData) continue;
         for (const childData of pageData.children ?? []) {
           const cid = childData.id;
           if (!cid || cid === sourceId) continue;
@@ -3250,20 +3292,21 @@ export class EditManager {
       targetFrameId = newFrameId;
     }
 
-    if (newPage) {
+    if (newPage && targetFrameId !== undefined) {
       const existingStory = existingStories.find((s) => s.frameIds.includes(sourceId));
+      const resolvedTargetFrameId = targetFrameId;
       const nextStories: TableStoryData[] = existingStory
         ? existingStories.map((s) => {
             if (s.id !== existingStory.id) return s;
             const ids = [...s.frameIds];
-            ids.splice(ids.indexOf(sourceId) + 1, 0, targetFrameId!);
+            ids.splice(ids.indexOf(sourceId) + 1, 0, resolvedTargetFrameId);
             return { ...s, frameIds: ids };
           })
         : [
             ...existingStories,
             {
               id: `table-story-${sourceId}`,
-              frameIds: [sourceId, targetFrameId],
+              frameIds: [sourceId, resolvedTargetFrameId],
             },
           ];
       const nextPages = [...(prevDocData.pages ?? [])];
@@ -3690,7 +3733,11 @@ export class EditManager {
     }
     this._textEditMode = value;
     if (!value) {
-      this._blurFocusedTextFrame();
+      if (this._restoreFocusTimerId !== null) {
+      clearTimeout(this._restoreFocusTimerId);
+      this._restoreFocusTimerId = null;
+    }
+    this._blurFocusedTextFrame();
       this.blurNote();
       this._applyEditableTextToAllTextFrames();
     } else {
@@ -4037,6 +4084,7 @@ export class EditManager {
 
     const focusedTextFrame = this._focusedController?.['_textFrame'] as LayoutTextFrameElement | undefined;
     if (focusedTextFrame && inSubtree(focusedTextFrame)) this.blurTextFrame();
+    if (this._noteEditSession?.hostFrame && inSubtree(this._noteEditSession.hostFrame)) this.blurNote();
     if (this._focusedImage && inSubtree(this._focusedImage)) this.blurImage();
     // `_pruneUnselectableSelections`는 포커스된 프레임을 보존하므로, 숨김 대상은
     // `_lastFocusedFrame` 폴백까지 끊은 뒤 명시적으로 프룬한다 (§4.4 1/2).
@@ -6622,7 +6670,8 @@ export class EditManager {
     const host = this._resolveLockupCommitHost();
     if (!host) return false;
 
-    const first = members[0]!;
+    const first = members[0];
+    if (first === undefined) return false;
     if (first.position === target) return true;
     if (!members.every(member => member.parentModel)) return false;
 
@@ -6646,7 +6695,8 @@ export class EditManager {
         });
       }
     } else {
-      const model = first.parentModel!;
+      const model = first.parentModel;
+      if (model === undefined) return false;
       const origin = model.columnCoords[0];
       if (!origin) return false;
       const minLeft = Math.min(...members.map(member => member.left));
@@ -6750,7 +6800,7 @@ export class EditManager {
       if (pruned === doc) return null;
       const host = this._resolveLockupCommitHost();
       const renumbered = this._renumberAllNoteTokens(pruned, host?.engine ?? undefined);
-      return syncEndnoteStories(renumbered);
+      return syncEndnoteStories(renumbered, this._storyEngine);
     });
   }
 
@@ -6764,7 +6814,8 @@ export class EditManager {
   ): DocumentData {
     const storyIdx = doc.stories?.findIndex((s) => s.textFrameIds?.includes(frameId)) ?? -1;
     if (storyIdx >= 0 && doc.stories) {
-      const targetStory = doc.stories[storyIdx]!;
+      const targetStory = doc.stories[storyIdx];
+      if (targetStory === undefined) return doc;
       const nextContent = insertAtomicTokenIntoContent(targetStory.content, insertAt, deleteLen, displayStr, tokenFields);
       const nextStories = [...doc.stories];
       nextStories[storyIdx] = { ...targetStory, content: nextContent };
@@ -7146,7 +7197,8 @@ export class EditManager {
     const pages = doc.pages ?? [];
     if (pages.length === 0) return doc;
     const pageIdx = preferPageIndex === "first" ? 0 : pages.length - 1;
-    const targetPage = pages[pageIdx]!;
+    const targetPage = pages[pageIdx];
+    if (targetPage === undefined) return doc;
     const padL = targetPage.paddingLeft ?? AUTO_STORY_FRAME_FALLBACK_PADDING_MM;
     const padR = targetPage.paddingRight ?? AUTO_STORY_FRAME_FALLBACK_PADDING_MM;
     const padT = targetPage.paddingTop ?? AUTO_STORY_FRAME_FALLBACK_PADDING_MM;
@@ -7405,14 +7457,7 @@ export class EditManager {
         endnotes: [...(doc.endnotes ?? []), item],
       };
       const updated = this._renumberAllNoteTokens(withNote);
-      const synced = syncEndnoteStories(updated);
-      let finalDoc = synced;
-      for (const s of synced.stories ?? []) {
-        if (s.role === "endnote" && s.id) {
-          finalDoc = this._ensureStoryHasTextFrame(finalDoc, s.id, "last", "endnote");
-        }
-      }
-      return finalDoc;
+      return this._ensureEndnoteStoriesHaveTextFrames(syncEndnoteStories(updated, this._storyEngine));
     });
 
     return committed ? item : null;
@@ -7470,12 +7515,16 @@ export class EditManager {
    * 포커스는 상태만 갱신한다 (커밋 DOM 개입 없음).
    */
   focusNote(footnoteId: string, noteOffset: number, hostElement?: NoteEditHost): void {
+    this._flushProgressiveDisplay();
     if (this._focusedController !== null) this.blurTextFrame();
     const next: FocusedNoteState = { footnoteId, noteOffset: Math.max(0, noteOffset), bias: 'start', selection: null };
     const prev = this._focusedNote;
     this._focusedNote = next;
-    this._notePending.setPendingNextStyle(undefined);
     if (prev?.footnoteId !== next.footnoteId || prev?.noteOffset !== next.noteOffset) {
+      this._notePending.setPendingNextStyle(undefined);
+    }
+    if (prev?.footnoteId !== next.footnoteId) {
+      this._notePending.resetLastStyleJson();
       this._dispatchNoteFocus(footnoteId);
     }
     this._notifyNoteStyleChange();
@@ -7517,8 +7566,13 @@ export class EditManager {
   /** 각주 본문 편집 포커스를 해제한다. */
   blurNote(): void {
     if (this._focusedNote === null) return;
+    const hostParent = this._noteEditSession?.hostFrame?.parentElement;
+    if (hostParent instanceof LayoutFrameElement) {
+      hostParent.removeAttribute('text-focused');
+    }
     this._focusedNote = null;
     this._notePending.setPendingNextStyle(undefined);
+    this._notePending.resetLastStyleJson();
     this._destroyNoteEditSession();
     this._dispatchNoteFocus(null);
   }
@@ -7536,7 +7590,13 @@ export class EditManager {
   /** 현재 편집 포커스(본문 또는 각주)의 스냅샷을 반환한다. 편집 중이 아니면 null. */
   captureEditingFocus(): EditingFocusRef | null {
     if (this._focusedNote !== null) {
-      return { kind: "note", footnoteId: this._focusedNote.footnoteId, noteOffset: this._focusedNote.noteOffset };
+      return {
+        kind: "note",
+        footnoteId: this._focusedNote.footnoteId,
+        noteOffset: this._focusedNote.noteOffset,
+        selection: this._focusedNote.selection,
+        bias: this._focusedNote.bias,
+      };
     }
     const textFrame = this.focusedTextFrame;
     const cursorOffset = this.cursorOffset;
@@ -7553,6 +7613,9 @@ export class EditManager {
       // 머터리얼라이즈 판정은 포커스 상태를 읽으므로 상태 복원이 선행한다;
       // 소유 커버리지 프레임이 parked 상태면 먼저 머터리얼라이즈해 재마운트한다.
       this.focusNote(ref.footnoteId, ref.noteOffset);
+      if (ref.selection !== null || ref.bias !== "start") {
+        this.moveNoteCaret(ref.noteOffset, ref.selection, ref.bias);
+      }
       this._materializeOwnedNoteFrame(ref.footnoteId);
       const coverages = this.getNoteBlockCoverages(ref.footnoteId);
       const spans = coverages.map((c) => ({ host: c, start: c.start, end: c.end }));
@@ -7577,7 +7640,13 @@ export class EditManager {
    * 한다(NOTE_EDITING_SHARED_MECHANISM_PLAN §8.1).
    */
   restoreEditingFocusDeferred(ref: EditingFocusRef): void {
-    setTimeout(() => this.restoreEditingFocus(ref), 0);
+    if (this._restoreFocusTimerId !== null) {
+      clearTimeout(this._restoreFocusTimerId);
+    }
+    this._restoreFocusTimerId = setTimeout(() => {
+      this._restoreFocusTimerId = null;
+      this.restoreEditingFocus(ref);
+    }, 0);
   }
 
   /**
@@ -7740,13 +7809,16 @@ export class EditManager {
     if (focused === null || focused.footnoteId !== footnoteId) return false;
     const entries = this._resolveNoteChainEntries(footnoteId);
     if (entries.length === 0) return false;
-    const prefix = entries[0]!.prefix;
+    const firstEntry = entries[0];
+    if (firstEntry === undefined) return false;
+    const prefix = firstEntry.prefix;
     const caretDisplay = focused.noteOffset + footnotePrefixLength(prefix.noteNumberText, prefix.separator);
     const mountedEntries = entries.filter((e) => e.frameElement !== null);
     const lastMounted = mountedEntries[mountedEntries.length - 1];
     if (lastMounted !== undefined && caretDisplay < lastMounted.start + lastMounted.chars) return false;
     for (let i = entries.length - 1; i >= 0; i--) {
-      const entry = entries[i]!;
+      const entry = entries[i];
+      if (entry === undefined) continue;
       const end = entry.start + entry.chars;
       const owns = caretDisplay >= entry.start && (caretDisplay < end || (caretDisplay === end && i === entries.length - 1));
       if (owns && entry.frameElement === null) {
@@ -7773,8 +7845,9 @@ export class EditManager {
     const note = this.readFootnote(footnoteId);
     if (note === undefined) return [];
     const entries = this._resolveNoteChainEntries(footnoteId);
-    if (entries.length === 0) return [];
-    const prefix = entries[0]!.prefix;
+    const firstEntry = entries[0];
+    if (firstEntry === undefined) return [];
+    const prefix = firstEntry.prefix;
     const bodyLength = inlineToPlain(note.content).text.length;
     const prefixLen = footnotePrefixLength(prefix.noteNumberText, prefix.separator);
 
@@ -7888,7 +7961,7 @@ export class EditManager {
       ...(Object.keys(spliceOptions).length > 0 ? [spliceOptions] : []),
     );
     if (spliced === null) return false;
-    const committed = this.updateFootnoteContent(focused.footnoteId, spliced.content, spliced.paragraphs);
+    const committed = this.updateFootnoteContent(focused.footnoteId, spliced.content, spliced.paragraphs ?? []);
     this._notifyNoteStyleChange();
     return committed;
   }
@@ -7907,18 +7980,26 @@ export class EditManager {
     if (focused === null) return false;
     if (Object.keys(textPatch).length === 0) return false;
     const selection = focused.selection;
-    if (selection === null) {
-      this._notePending.setPendingNextStyle({ ...this._notePending.pendingBaseStyle, ...textPatch });
+    if (selection === null || selection.start >= selection.end) {
+      this._notePending.setPendingNextStyle({
+        ...(this._notePending.pendingNextStyle ?? this._notePending.pendingBaseStyle),
+        ...textPatch,
+      });
       this._notifyNoteStyleChange();
       return true;
     }
     const start = Math.max(0, Math.min(selection.start, selection.end));
     const end = Math.max(selection.start, selection.end);
-    if (end <= start) return false;
     const note = this.readFootnote(focused.footnoteId);
     if (note === undefined) return false;
     const { text, runMap } = inlineToPlain(note.content);
-    const nextRuns = applyStyleToRange(runMap, start, end, textPatch);
+    const fnEff = this._noteFootnoteEffectiveText(focused.footnoteId) as TextStyle;
+    const styles = this._storyEngine?.data.styles;
+    const nextRuns = normalizeRunMap(
+      applyStyleToRange(runMap, start, end, textPatch),
+      fnEff,
+      (e) => resolveRunBaseStyleForOffset(fnEff, note.paragraphs, styles, text, e),
+    );
     const committed = this.updateFootnoteContent(focused.footnoteId, plainToInline(text, nextRuns));
     this._notifyNoteStyleChange();
     return committed;
@@ -7979,12 +8060,24 @@ export class EditManager {
     const { startBlock, endBlock, totalBlocks } = range !== undefined
       ? this._noteParagraphBlockRangeFromOffsets(text, range.start, range.end)
       : this._noteParagraphBlockRange(text, focused.selection, focused.noteOffset);
+    const { paragraphStyle: fnEffPara } = this._noteFootnoteEffectiveStyles(focused.footnoteId);
+    const styles = this._storyEngine?.data.styles;
     const arr = applyParagraphBlockOverlay(note.paragraphs, totalBlocks, startBlock, endBlock, (cur) => {
-      cur.paragraphStyle = { ...(cur.paragraphStyle ?? {}), ...patch };
+      const basePs = resolveBlockBaseParagraphStyle(fnEffPara, cur.styleName, styles);
+      const nextBlockPs: Partial<ParagraphStyle> = { ...(cur.paragraphStyle ?? {}) };
+      for (const field of BLOCK_PARAGRAPH_STYLE_FIELDS) {
+        if (!Object.prototype.hasOwnProperty.call(patch, field)) continue;
+        const v = patch[field];
+        if (shouldClearParagraphFieldOverride(field, v, basePs[field])) {
+          delete (nextBlockPs as Record<string, unknown>)[field];
+        } else {
+          (nextBlockPs as Record<string, unknown>)[field] = v;
+        }
+      }
+      cur.paragraphStyle = nextBlockPs;
     });
     const normalized = normalizeParagraphBlocks(arr);
-    const nextParagraphs = normalized ?? (note.paragraphs !== undefined ? [] : undefined);
-    const committed = this.updateFootnoteContent(focused.footnoteId, note.content, nextParagraphs);
+    const committed = this.updateFootnoteContent(focused.footnoteId, note.content, normalized ?? []);
     if (committed) this._notifyNoteStyleChange();
     return committed;
   }
@@ -8005,29 +8098,29 @@ export class EditManager {
       else cur.styleName = nextName;
     });
     const normalized = normalizeParagraphBlocks(arr);
-    const nextParagraphs = normalized ?? (note.paragraphs !== undefined ? [] : undefined);
-    const committed = this.updateFootnoteContent(focused.footnoteId, note.content, nextParagraphs);
+    const committed = this.updateFootnoteContent(focused.footnoteId, note.content, normalized ?? []);
     if (committed) this._notifyNoteStyleChange();
     return committed;
   }
 
-  /**
-   * 한 엔진의 노트 유효 글자 스타일 — 노트 런 오버라이드의 기저. 노트 컨텍스트를
-   * 실제로 소유한(블록 보유) 마운트 엔진에서 산출한다; 없으면 빈 스타일.
-   * 각주 표면 스타일 조회(`getInsertionStyle`·`getCommonStyle`)가 본문 엔진
-   * 의미론(getEffectiveStyleAt·getCommonStyleInRange)과 패리티를 이루기 위해
-   * 같은 기저를 소비한다.
-   */
-  _noteFootnoteEffectiveText(footnoteId: string): TextStyle {
-    // 스트림 채널 — 스트림 메트릭 엔진의 유효 스타일(각주 문단 스타일 해석 포함)을 따른다.
+  /** 각주/미주 유효 텍스트·문단 스타일(상속 포함)을 마운트된 소유 엔진에서 산출한다. */
+  _noteFootnoteEffectiveStyles(footnoteId: string): { textStyle: TextStyle; paragraphStyle: ParagraphStyle } {
     for (const entry of this._resolveNoteChainEntries(footnoteId)) {
       if (entry.frameElement === null) continue;
       if (entry.channel === 'stream') {
-        return entry.tableEngine?.tableFootnoteArea?.metricsEngine.resolveFootnoteEffectiveStyles().textStyle ?? {};
+        return entry.tableEngine?.tableFootnoteArea?.metricsEngine.resolveFootnoteEffectiveStyles()
+          ?? { textStyle: {}, paragraphStyle: {} };
       }
-      return entry.engine!.resolveFootnoteEffectiveStyles().textStyle;
+      if (entry.engine) return entry.engine.resolveFootnoteEffectiveStyles();
     }
-    return {};
+    return { textStyle: {}, paragraphStyle: {} };
+  }
+
+  /**
+   * 한 엔진의 노트 유효 글자 스타일 — 노트 런 오버라이드의 기저.
+   */
+  _noteFootnoteEffectiveText(footnoteId: string): TextStyle {
+    return this._noteFootnoteEffectiveStyles(footnoteId).textStyle;
   }
 
   /**
@@ -8038,18 +8131,16 @@ export class EditManager {
   private _noteRunStyleAt(footnoteId: string, noteOffset: number): { style: Partial<TextInlineStyle>; entry: RunEntry | undefined } {
     const note = this.readFootnote(footnoteId);
     if (note === undefined) return { style: {}, entry: undefined };
-    const { text, runMap } = inlineToPlain(note.content);
-    const prevIsChar = noteOffset > 0 && text[noteOffset - 1] !== "\n";
-    const probe = prevIsChar ? noteOffset - 1 : noteOffset;
-    const last = runMap[runMap.length - 1];
-    const entry = runMap.find((e) => e.start <= probe && probe < e.end)
-      ?? (last !== undefined && probe === last.end && probe > 0 ? last : undefined);
-    const charName = entry?.characterStyleName;
-    const effective = this._noteFootnoteEffectiveText(footnoteId);
-    const base = charName === undefined
-      ? effective
-      : resolveRunBaseTextStyle(effective, charName, this._storyEngine?.data.styles);
-    return { style: { ...base, ...entry?.style }, entry };
+    const { textStyle, paragraphStyle } = this._noteFootnoteEffectiveStyles(footnoteId);
+    return queryNoteRunStyleAt(
+      {
+        note,
+        effectiveTextStyle: textStyle,
+        effectiveParagraphStyle: paragraphStyle,
+        documentStyles: this._storyEngine?.data.styles,
+      },
+      noteOffset,
+    );
   }
 
   /** 노트 삽입 스타일 — `pendingBaseStyle`·pending 시드·커밋 병합의 단일 소스. */
@@ -8068,24 +8159,147 @@ export class EditManager {
     if (focused === null) return null;
     const note = this.readFootnote(focused.footnoteId);
     if (note === undefined) return null;
-    const { text } = inlineToPlain(note.content);
-    const caret = Math.min(focused.noteOffset, text.length);
-    const runAt = this._noteRunStyleAt(focused.footnoteId, caret);
-    const blockIdx = text.slice(0, caret).split("\n").length - 1;
-    const block = note.paragraphs?.[blockIdx];
-    return {
-      textStyle: runAt.style as TextStyle,
-      paragraphStyle: block?.paragraphStyle ?? {},
-      ...(block?.styleName !== undefined ? { paragraphStyleName: block.styleName, paragraphStyleNameMixed: false, paragraphStyleNameOverride: true } : { paragraphStyleName: null, paragraphStyleNameMixed: false, paragraphStyleNameOverride: false }),
-      ...(runAt.entry?.characterStyleName !== undefined
-        ? { characterStyleName: runAt.entry.characterStyleName, characterStyleNameMixed: false, characterStyleNameOverride: true }
-        : { characterStyleName: null, characterStyleNameMixed: false, characterStyleNameOverride: false }),
-    };
+    const { textStyle, paragraphStyle } = this._noteFootnoteEffectiveStyles(focused.footnoteId);
+    return queryNoteCurrentStyle(
+      {
+        note,
+        effectiveTextStyle: textStyle,
+        effectiveParagraphStyle: paragraphStyle,
+        documentStyles: this._storyEngine?.data.styles,
+      },
+      focused.noteOffset,
+      focused.selection,
+    );
   }
 
-  /** 노트 표면의 `styleChange` 발행 — pending/커서 스타일 페이로드는 `_dispatch`가 채운다. */
+  private _indentNoteList(delta: 1 | -1): boolean {
+    const focused = this._focusedNote;
+    if (focused === null) return false;
+    const note = this.readFootnote(focused.footnoteId);
+    if (note === undefined) return false;
+    const { text } = inlineToPlain(note.content);
+    const { startBlock, endBlock, totalBlocks } = this._noteParagraphBlockRange(text, focused.selection, focused.noteOffset);
+    const { paragraphStyle: fnEffPara } = this._noteFootnoteEffectiveStyles(focused.footnoteId);
+    const styles = this._storyEngine?.data.styles;
+    const arr = applyParagraphBlockOverlay(note.paragraphs, totalBlocks, startBlock, endBlock, () => {});
+    const changed = indentListInBlocks(arr, startBlock, endBlock, delta, fnEffPara, styles);
+    if (!changed) return false;
+    const normalized = normalizeParagraphBlocks(arr);
+    const committed = this.updateFootnoteContent(focused.footnoteId, note.content, normalized ?? []);
+    if (committed) this._notifyNoteStyleChange();
+    return committed;
+  }
+
+  private _applyNoteStyleNameThenNext(name: string): boolean {
+    const focused = this._focusedNote;
+    if (focused === null) return false;
+    const note = this.readFootnote(focused.footnoteId);
+    if (note === undefined) return false;
+    const { text } = inlineToPlain(note.content);
+    const { startBlock, endBlock, totalBlocks } = resolveTargetBlockRange(
+      text,
+      focused.noteOffset,
+      focused.selection,
+    );
+    const styles = this._storyEngine?.data.styles;
+    const arr = applyStyleNameThenNextToBlocks(
+      note.paragraphs,
+      totalBlocks,
+      startBlock,
+      endBlock,
+      name,
+      styles,
+    );
+    const normalized = normalizeParagraphBlocks(arr);
+    const committed = this.updateFootnoteContent(focused.footnoteId, note.content, normalized ?? []);
+    if (committed) this._notifyNoteStyleChange();
+    return committed;
+  }
+
+  private _clearNoteParagraphStyleOverrides(): boolean {
+    const focused = this._focusedNote;
+    if (focused === null) return false;
+    const note = this.readFootnote(focused.footnoteId);
+    if (note === undefined) return false;
+    const { text, runMap } = inlineToPlain(note.content);
+    const { startBlock, endBlock, totalBlocks } = this._noteParagraphBlockRange(text, focused.selection, focused.noteOffset);
+    const arr = applyParagraphBlockOverlay(note.paragraphs, totalBlocks, startBlock, endBlock, (cur) => {
+      delete cur.paragraphStyle;
+      delete cur.textStyle;
+    });
+    const { start, end } = resolveClearParagraphOverrideInlineRange(
+      text,
+      startBlock,
+      endBlock,
+      focused.selection,
+    );
+    const nextRuns = end > start ? clearInlineStyleOverridesInRange(runMap, start, end) : runMap;
+    const normalized = normalizeParagraphBlocks(arr);
+    const committed = this.updateFootnoteContent(focused.footnoteId, plainToInline(text, nextRuns), normalized ?? []);
+    if (committed) this._notifyNoteStyleChange();
+    return committed;
+  }
+
+  private _clearNoteCharacterStyleOverrides(): boolean {
+    const focused = this._focusedNote;
+    if (focused === null) return false;
+    const note = this.readFootnote(focused.footnoteId);
+    if (note === undefined) return false;
+    const { text, runMap } = inlineToPlain(note.content);
+    if (text.length === 0) return false;
+    const range = resolveClearCharacterStyleOverrideRange(
+      text,
+      runMap,
+      focused.noteOffset,
+      focused.selection,
+    );
+    if (range === null) return false;
+    const nextRuns = clearInlineStyleOverridesInRange(runMap, range.start, range.end);
+    const committed = this.updateFootnoteContent(focused.footnoteId, plainToInline(text, nextRuns));
+    if (committed) this._notifyNoteStyleChange();
+    return committed;
+  }
+
+  private _extractNoteStyleOverrideForRedefine(targetType: 'paragraph' | 'character'): RedefineStylePayload | null {
+    const focused = this._focusedNote;
+    if (focused === null) return null;
+    const note = this.readFootnote(focused.footnoteId);
+    if (note === undefined) return null;
+    const cur = this._noteCurrentStyle();
+    if (cur === null) return null;
+    const { text, runMap } = inlineToPlain(note.content);
+    const { startBlock } = this._noteParagraphBlockRange(text, focused.selection, focused.noteOffset);
+    return extractStyleOverridePayload({
+      targetType,
+      styleName: targetType === 'character' ? cur.characterStyleName : cur.paragraphStyleName,
+      mixed: targetType === 'character' ? cur.characterStyleNameMixed : cur.paragraphStyleNameMixed,
+      override: targetType === 'character' ? cur.characterStyleNameOverride : cur.paragraphStyleNameOverride,
+      plain: text,
+      runMap,
+      offset: focused.noteOffset,
+      selection: focused.selection,
+      block: note.paragraphs?.[startBlock],
+      startBlock,
+    });
+  }
+
+  /** 노트 표면의 `styleChange` 발행 — 직전 발행 스타일과 동일하면 생략한다(본문과 동일 dedupe). */
   _notifyNoteStyleChange(): void {
-    this._dispatch('styleChange', null);
+    const focused = this._focusedNote;
+    if (focused === null) return;
+    this._notePending.emitStyleChangeIfChanged(this._noteCurrentStyle(), () => {
+      this._dispatch('styleChange', null, undefined, undefined, { footnoteId: focused.footnoteId });
+    });
+  }
+
+  /** 노트 선택 시작 이벤트 발행 — 본문 `_notifySelectionStart` 대응. */
+  _notifyNoteSelectionStart(footnoteId: string): void {
+    this._dispatch('selectionStart', null, undefined, undefined, { footnoteId });
+  }
+
+  /** 노트 선택 종료 이벤트 발행 — 본문 `_notifySelectionEnd` 대응. */
+  _notifyNoteSelectionEnd(footnoteId: string): void {
+    this._dispatch('selectionEnd', null, undefined, undefined, { footnoteId });
   }
 
   /**
@@ -8163,31 +8377,22 @@ export class EditManager {
     const note = this.readFootnote(focused.footnoteId);
     if (note === undefined) return false;
     const { text, runMap } = inlineToPlain(note.content);
-    const fnEff = this._noteFootnoteEffectiveText(focused.footnoteId);
-    const effectiveAt = (offset: number): TextInlineStyle => {
-      const entry = getStyleAtOffset(runMap, offset);
-      return { ...fnEff, ...entry } as TextInlineStyle;
-    };
-    let allMatch = true;
-    for (let i = start; i < end; i++) {
-      if (effectiveAt(i)[field] !== value) { allMatch = false; break; }
-    }
-    let nextRuns: RunMap;
-    if (allMatch) {
-      const offValue = (field === "fontWeight" ? 400
-        : field === "fontStyle" ? "normal"
-        : field === "outline" ? 0
-        : false) as NonNullable<TextInlineStyle[K]>;
-      const hasBaseMatch = runMap.some(
-        (e) => e.end > start && e.start < end
-          && (resolveRunBaseTextStyle(fnEff, e.characterStyleName, this._storyEngine?.data.styles) as TextInlineStyle)[field] === value,
-      );
-      nextRuns = hasBaseMatch
-        ? applyStyleToRange(runMap, start, end, { [field]: offValue } as Partial<TextInlineStyle>)
-        : removeStyleFieldInRange(runMap, start, end, field);
-    } else {
-      nextRuns = applyStyleToRange(runMap, start, end, { [field]: value } as Partial<TextInlineStyle>);
-    }
+    const fnEff = this._noteFootnoteEffectiveText(focused.footnoteId) as TextStyle;
+    const styles = this._storyEngine?.data.styles;
+    const nextRuns = toggleStyleInRunMap({
+      runMap,
+      start,
+      end,
+      field,
+      value,
+      effectiveStyle: fnEff,
+      getEffectiveStyleAt: (offset) => {
+        const entry = runMap.find((e) => e.start <= offset && offset < e.end);
+        if (entry === undefined) return fnEff;
+        return { ...resolveRunBaseStyleForOffset(fnEff, note.paragraphs, styles, text, entry), ...entry.style };
+      },
+      resolveRunBaseStyle: (e) => resolveRunBaseStyleForOffset(fnEff, note.paragraphs, styles, text, e),
+    });
     const committed = this.updateFootnoteContent(focused.footnoteId, plainToInline(text, nextRuns));
     this._notifyNoteStyleChange();
     return committed;
@@ -8231,16 +8436,17 @@ export class EditManager {
     const note = this.readFootnote(focused.footnoteId);
     if (note === undefined) return;
     const { text, runMap } = inlineToPlain(note.content);
-    const fnEff = this._noteFootnoteEffectiveText(focused.footnoteId);
-    const nextRuns = adjustStyleInRange(
+    const fnEff = this._noteFootnoteEffectiveText(focused.footnoteId) as TextStyle;
+    const styles = this._storyEngine?.data.styles;
+    const nextRuns = adjustMetricInRunMap({
       runMap,
       start,
       end,
-      fnEff,
       field,
-      (current) => adjustMetricValue(field, current ?? 0, delta),
-      (entry) => resolveRunBaseTextStyle(fnEff, entry.characterStyleName, this._storyEngine?.data.styles),
-    );
+      effectiveStyle: fnEff,
+      adjustValue: (current) => adjustMetricValue(field, current ?? 0, delta),
+      resolveRunBaseStyle: (entry) => resolveRunBaseStyleForOffset(fnEff, note.paragraphs, styles, text, entry),
+    });
     this.updateFootnoteContent(focused.footnoteId, plainToInline(text, nextRuns));
     this._notifyNoteStyleChange();
   }
@@ -8248,12 +8454,17 @@ export class EditManager {
   /**
    * 각주 표면의 서식 단축키 토글/증감 대상 — 코어 `applyStyleShortcutCommand`가
    * 소비한다(D4 단일 소스). 본문 표면과 같은 코어 진입점을 쓰며, 리스트 들여쓰기
-   * 계열은 노트에 문단 시스템이 없으므로 파싱에서 제외된다.
+   * 계열은 `EditManager.indentList`가 각주 문단 블록으로 라우팅한다.
    */
-  get noteStyleShortcutTarget(): { toggle: <K extends keyof TextInlineStyle>(field: K, value: NonNullable<TextInlineStyle[K]>) => void; adjust: (field: NumericInlineMetricField, delta: number) => void } {
+  get noteStyleShortcutTarget(): {
+    toggle: <K extends keyof TextInlineStyle>(field: K, value: NonNullable<TextInlineStyle[K]>) => void;
+    adjust: (field: NumericInlineMetricField, delta: number) => void;
+    indentList: (delta: 1 | -1) => boolean;
+  } {
     return {
       toggle: (field, value) => this._toggleNoteOrPendingStyle(field, value),
       adjust: (field, delta) => this._adjustNoteOrPendingMetric(field, delta),
+      indentList: (delta) => this.indentList(delta),
     };
   }
 
@@ -8372,8 +8583,20 @@ export class EditManager {
       };
       if (nextOpts.prefix === "") delete nextOpts.prefix;
       if (nextOpts.suffix === "") delete nextOpts.suffix;
-      return syncEndnoteStories(this._renumberAllNoteTokens({ ...doc, endnoteOptions: nextOpts }));
+      return this._ensureEndnoteStoriesHaveTextFrames(
+        syncEndnoteStories(this._renumberAllNoteTokens({ ...doc, endnoteOptions: nextOpts }), this._storyEngine),
+      );
     });
+  }
+
+  private _ensureEndnoteStoriesHaveTextFrames(doc: DocumentData): DocumentData {
+    let finalDoc = doc;
+    for (const s of doc.stories ?? []) {
+      if (s.role === "endnote" && s.id) {
+        finalDoc = this._ensureStoryHasTextFrame(finalDoc, s.id, "last", "endnote");
+      }
+    }
+    return finalDoc;
   }
 
   /**
@@ -8417,7 +8640,7 @@ export class EditManager {
       if (nextEndnotes.length > 0) withRegistry.endnotes = nextEndnotes;
       else delete withRegistry.endnotes;
       const renumbered = this._renumberAllNoteTokens(withRegistry);
-      return syncEndnoteStories(renumbered);
+      return syncEndnoteStories(renumbered, this._storyEngine);
     });
   }
 
@@ -8444,8 +8667,8 @@ export class EditManager {
       };
       const body: (string | TextInlineData)[] =
         typeof content === "string" ? (content.length > 0 ? [content] : []) : content;
-      const patched = patchEndnoteStoryBody(next, endnoteId, body);
-      return syncEndnoteStories(this._renumberAllNoteTokens(patched ?? next));
+      const patched = patchEndnoteStoryBody(next, endnoteId, body, this._storyEngine);
+      return syncEndnoteStories(this._renumberAllNoteTokens(patched ?? next), this._storyEngine);
     });
   }
 
@@ -8453,6 +8676,7 @@ export class EditManager {
    * 문서 내 모든 각주를 미주로 일괄 변환한다 (1 Undo 스냅샷).
    */
   convertFootnotesToEndnotes(): boolean {
+    if (this._focusedNote !== null) this.blurNote();
     return this._commitDocumentMutation((doc) => {
       const fns = doc.footnotes ?? [];
       if (fns.length === 0) return null;
@@ -8468,7 +8692,9 @@ export class EditManager {
         endnotes: [...(doc.endnotes ?? []), ...fns],
       };
       delete nextDoc.footnotes;
-      return syncEndnoteStories(this._renumberAllNoteTokens(nextDoc));
+      return this._ensureEndnoteStoriesHaveTextFrames(
+        syncEndnoteStories(this._renumberAllNoteTokens(nextDoc), this._storyEngine),
+      );
     });
   }
 
@@ -8489,7 +8715,7 @@ export class EditManager {
         footnotes: [...(doc.footnotes ?? []), ...ens],
       };
       delete nextDoc.endnotes;
-      return syncEndnoteStories(this._renumberAllNoteTokens(nextDoc));
+      return syncEndnoteStories(this._renumberAllNoteTokens(nextDoc), this._storyEngine);
     });
   }
 
@@ -8867,8 +9093,9 @@ export class EditManager {
    * @throws 없음
    */
   private _targetsShareContainer(targets: readonly LayoutFrameElement[]): boolean {
-    if (targets.length === 0) return false;
-    const firstParent = targets[0]!.parentElement;
+    const first = targets[0];
+    if (first === undefined) return false;
+    const firstParent = first.parentElement;
     if (targets.every(t => t.parentElement === firstParent)) return true;
     if (!targets.every(t => t.parentElement instanceof LayoutPageElement)) return false;
     return this._pagesShareRow(targets);
@@ -8887,8 +9114,9 @@ export class EditManager {
    * @throws 없음
    */
   private _targetsAreAlignCompatible(targets: readonly LayoutFrameElement[]): boolean {
-    if (targets.length === 0) return false;
-    const firstParent = targets[0]!.parentElement;
+    const first = targets[0];
+    if (first === undefined) return false;
+    const firstParent = first.parentElement;
     if (targets.every(t => t.parentElement === firstParent)) return true;
     return targets.every(t => t.parentElement instanceof LayoutPageElement);
   }
@@ -9118,9 +9346,10 @@ export class EditManager {
    * @throws 없음
    */
   private _containerRefRect(targets: readonly LayoutFrameElement[], reference: AlignReference): AlignRect | null {
-    if (targets.length === 0) return null;
+    const first = targets[0];
+    if (first === undefined) return null;
     if (reference === 'margin' || reference === 'page') {
-      const owner = this._unitOwnerRects(targets[0]!);
+      const owner = this._unitOwnerRects(first);
       return reference === 'margin' ? (owner.ownerMarginRect ?? null) : (owner.ownerPageRect ?? null);
     }
     return null;
@@ -9143,7 +9372,7 @@ export class EditManager {
     for (const unit of units) {
       const delta = deltaByUnit.get(unit.unitId);
       if (!delta) continue;
-      if (Math.abs(delta.dx) <= 1e-4) continue;
+      if (Math.abs(delta.dx) <= REPARENT_DELTA_EPSILON_MM) continue;
       for (const memberId of unit.memberIds) {
         const frame = this._resolveLayoutElement(memberId);
         if (!(frame instanceof LayoutFrameElement)) continue;
@@ -9630,8 +9859,8 @@ export class EditManager {
       type,
       textFrame: controller ? controller['_textFrame'] as LayoutTextFrameElement : null as unknown as LayoutTextFrameElement,
       controller,
-      previousTextFrame: previousTextFrame ?? undefined,
-      previousController: previousController ?? undefined,
+      ...(previousTextFrame !== undefined && { previousTextFrame }),
+      ...(previousController !== undefined && { previousController }),
       ...(extras?.footnoteId !== undefined && { footnoteId: extras.footnoteId }),
     };
     if (type === 'styleChange') {
@@ -10093,7 +10322,11 @@ export class EditManager {
     }
 
     if (isTextMode) {
-      const current = this.focusedTextFrame;
+      const noteHost = this._focusedNote !== null
+        ? (this.getNoteBlockCoverages(this._focusedNote.footnoteId)[0]?.frameElement ?? null)
+        : null;
+      const current = this.focusedTextFrame
+        ?? (noteHost instanceof LayoutTextFrameElement ? noteHost : null);
       if (current) {
         const td = current.closest('x-layout-td') as LayoutTableCellElement | null;
         if (td) {
@@ -10112,7 +10345,18 @@ export class EditManager {
       );
       if (candidates.length === 0) return false;
 
-      const currentIdx = current ? candidates.indexOf(current) : -1;
+      let currentIdx = current ? candidates.indexOf(current) : -1;
+      if (currentIdx < 0 && noteHost !== null) {
+        // 표 스트림 각주에 포커스가 있는 경우, 표 요소 이후(또는 이전)의 텍스트 프레임으로 이어간다.
+        const pos = candidates.findIndex(
+          (tf) => (noteHost.compareDocumentPosition(tf) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+        );
+        if (!shiftKey) {
+          currentIdx = pos >= 0 ? pos - 1 : candidates.length - 1;
+        } else {
+          currentIdx = pos >= 0 ? pos : 0;
+        }
+      }
 
       const nextIdx = shiftKey
         ? (currentIdx <= 0 ? candidates.length - 1 : currentIdx - 1)
@@ -10191,7 +10435,9 @@ export class EditManager {
         return true;
       }
       // Tab은 항상 단일 선택 — _setMultiSelect(true) 호출 없이 selectLayout만 호출.
-      this.selectLayout(nextUnit.elements[0]!);
+      const firstElement = nextUnit.elements[0];
+      if (firstElement === undefined) return false;
+      this.selectLayout(firstElement);
       return true;
     }
   }
@@ -10433,11 +10679,13 @@ export class EditManager {
    * @returns 셀 라벨 문자열
    */
   private _coordToLabel(row: number, col: number): string {
+    const ASCII_UPPER_A_CODE = 65;
+    const ALPHABET_RADIX = 26;
     let label = '';
     let n = row;
     do {
-      label = String.fromCharCode(65 + (n % 26)) + label;
-      n = Math.floor(n / 26) - 1;
+      label = String.fromCharCode(ASCII_UPPER_A_CODE + (n % ALPHABET_RADIX)) + label;
+      n = Math.floor(n / ALPHABET_RADIX) - 1;
     } while (n >= 0);
     return `${label}${col + 1}`;
   }

@@ -2,6 +2,9 @@ import { Z_INDEX_NOTE_UNDERLINE } from "@/constants/defaults";
 import { groupFootnoteGlyphsIntoUnderlineBands } from "@/engine/footnote-layout";
 import type { NoteTextSurface } from "./note-text-surface";
 
+const COMPOSITION_UNDERLINE_OPACITY = "0.7";
+const COMPOSITION_UNDERLINE_HEIGHT_PX = "1px";
+
 /** 조합 밑줄 페인터 — IME 조합 범위의 라인별 1px 하단선을 표면 기하에서 그린다. */
 export type CompositionUnderlinePainter = {
   /**
@@ -45,9 +48,9 @@ export const createCompositionUnderlinePainter = (
         el.style.left = `${(line.leftMm + offset.left) * ppm}px`;
         el.style.top = `${(line.bottomMm + offset.top) * ppm}px`;
         el.style.width = `${Math.max(0, (line.rightMm - line.leftMm) * ppm)}px`;
-        el.style.height = "1px";
+        el.style.height = COMPOSITION_UNDERLINE_HEIGHT_PX;
         el.style.backgroundColor = color;
-        el.style.opacity = "0.7";
+        el.style.opacity = COMPOSITION_UNDERLINE_OPACITY;
         el.style.pointerEvents = "none";
         el.dataset.footnoteComposition = footnoteId;
         root.appendChild(el);

@@ -25,7 +25,7 @@ export type CursorBias = 'start' | 'end';
  * cursorMove payload, caretHint)에는 bias가 노출되지 않는다 — 이들에 bias를
  * 흘려보내면 React 레이어와 호스트 API가 깨진다.
  */
-export interface CursorModel {
+export type CursorModel = {
   offset: number;
   bias: CursorBias;
   selection: SelectionRange | null;

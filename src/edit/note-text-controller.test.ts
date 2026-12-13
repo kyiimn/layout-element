@@ -11,7 +11,8 @@ import { DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
 import type { DocumentData, NamedStyleDefinition, ParagraphBlockStyle, TextInlineData, TextInlineStyle, NoteItemData } from "@/types";
 import type { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import type { LayoutCursorElement, LayoutSelectionElement } from "@/components/edit";
-import { pastePlainText } from "./core/clipboard";
+import { pastePlainText } from "./core";
+import { createNoteTextSurface } from "./note";
 
 const ensureJsdomShims = (): void => {
   if (!globalThis.CSS) {
@@ -681,7 +682,7 @@ describe("NoteTextController — 각주 본문 인컨텍스트 편집", () => {
     docEl.remove();
   });
 
-  it("syncs the textarea native selection with the drag-driven logical caret", () => {
+  it("syncs the textarea native selection with the drag-driven logical caret", async () => {
     const { docEl, manager, tfEl, ppm } = setup({ fontWeight: 700 }, ["가나다라마바사아자차카타파하"], 25);
     manager.focusNote("fn-1", 0, tfEl as unknown as LayoutTextFrameElement);
     const session = manager.noteEditSession!;
@@ -692,6 +693,7 @@ describe("NoteTextController — 각주 본문 인컨텍스트 편집", () => {
     session.beginNoteDrag(false, null);
     const move = clickPx(manager, ppm, row2First.xMm + row2First.widthMm * 0.25, row2First.yMm + row2First.lineMaxFontSizeMm / 2);
     document.dispatchEvent(new MouseEvent("mousemove", { clientX: move.clientX, clientY: move.clientY, bubbles: true }));
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     const target = row2First.sourceOffset - prefix;
     expect(manager.focusedNote?.noteOffset).toBe(target);
     expect(manager.focusedNote?.selection).toEqual({ start: 0, end: target });
@@ -1816,7 +1818,7 @@ describe("NoteTextController — 조합 중 textarea 소유권 (공유 세션)",
 
     const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
     textarea.dispatchEvent(escape);
-    expect(escape.defaultPrevented).toBe(false); // 취소는 네이티브 기본 동작을 가로채지 않는다
+    expect(escape.defaultPrevented).toBe(true); // 본문과 동일하게 취소 키의 기본 동작을 소비한다
     // 원상 복원 + 보류 sync flush
     expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe("첫째줄\n둘째줄\n셋째줄");
     expect(textarea.value).toBe(valueBefore);
@@ -1840,6 +1842,340 @@ describe("NoteTextController — 조합 중 textarea 소유권 (공유 세션)",
     textarea.dispatchEvent(new Event("compositioncancel", { bubbles: true }));
     // 취소가 선택 구간까지 복원해야 한다(선택 삭제 후 스냅샷은 선택을 영구 삭제)
     expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe("가나다라마바사");
+    docEl.remove();
+  });
+
+  it("M4 — 중간 위치 조합 중 destroy()(blurNote) 시 커서가 끝으로 점프하지 않고 조합 텍스트가 커밋된다", () => {
+    const { docEl, manager, tfEl } = setup({}, ["가나다라"]);
+    manager.focusNote("fn-1", 2, tfEl as unknown as LayoutTextFrameElement);
+    const textarea = findTextarea(tfEl)!;
+
+    textarea.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+    composeSyllable(textarea, "한");
+    expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe("가나한다라");
+
+    // 조합 미확정 상태에서 blurNote() (destroy) 호출
+    manager.blurNote();
+    expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe("가나한다라");
+    docEl.remove();
+  });
+
+  it("M5 — styleName으로 listStyle을 상속한 각주 문단에서 Backspace 시 listStyle type:none으로 해제된다", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = {
+      width: 210,
+      height: 297,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: {},
+      textStyle: {},
+      styles: [
+        { name: "목록", type: "paragraph", paragraphStyle: { listStyle: { type: "bullet", level: 0 } } },
+      ],
+      footnotes: [{ id: "fn-1", content: "항목1", paragraphs: [{ styleName: "목록" }] }],
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 210,
+          height: 297,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: {},
+          textStyle: {},
+          children: [
+            {
+              id: "f1",
+              type: "frame",
+              position: "absolute",
+              left: 10,
+              top: 10,
+              width: 100,
+              height: 150,
+              children: {
+                id: "tf1",
+                type: "text-frame",
+                content: ["본문", { content: "1", footnoteId: "fn-1" }],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    docEl.layout();
+    docEl.layout();
+    const manager = new EditManager(docEl);
+    manager.textEditMode = true;
+    const tfEl = docEl.querySelector("#tf1") as LayoutTextFrameElement;
+    manager.focusNote("fn-1", 0, tfEl);
+    const textarea = findTextarea(tfEl as unknown as Parameters<typeof findTextarea>[0]);
+    expect(textarea).not.toBeNull();
+    textarea?.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }));
+    expect(docEl.data.footnotes?.[0]?.paragraphs?.[0]?.paragraphStyle?.listStyle).toEqual({ type: "none" });
+    docEl.remove();
+  });
+
+  it("표 스트림 NoteTextSurface.hitTest는 밴드 위쪽(음수 로컬 Y) 좌표를 0으로 클램프해 오판정하지 않는다", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    const tableData = {
+      id: "tbl-1",
+      type: "table" as const,
+      colWidths: [100],
+      children: [
+        {
+          type: "tr" as const,
+          id: "r1",
+          height: 20,
+          children: [
+            {
+              type: "td" as const,
+              id: "c1",
+              children: [
+                {
+                  id: "cf1",
+                  type: "frame" as const,
+                  position: "static" as const,
+                  left: 0,
+                  top: 0,
+                  width: 100,
+                  height: 20,
+                  children: {
+                    id: "ctf1",
+                    type: "text-frame" as const,
+                    content: ["셀", { content: "1", footnoteId: "fn-1" }],
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    docEl.data = {
+      width: 210,
+      height: 297,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: {},
+      textStyle: {},
+      footnotes: [{ id: "fn-1", content: "표각주" }],
+      footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS },
+      tableStories: [{ id: "ts-1", frameIds: ["f1"], table: tableData }],
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 210,
+          height: 297,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: {},
+          textStyle: {},
+          children: [
+            {
+              id: "f1",
+              type: "frame",
+              position: "absolute",
+              left: 10,
+              top: 10,
+              width: 100,
+              height: 48,
+              children: tableData,
+            },
+          ],
+        },
+      ],
+    };
+    docEl.layout();
+    docEl.layout();
+    const manager = new EditManager(docEl);
+    manager.textEditMode = true;
+    const coverages = manager.getNoteBlockCoverages("fn-1");
+    expect(coverages.length).toBeGreaterThan(0);
+    const streamCov = coverages[0];
+    if (streamCov === undefined) throw new Error("stream coverage missing");
+    const surface = createNoteTextSurface({
+      manager,
+      footnoteId: "fn-1",
+      coverageForOffset: () => streamCov,
+      plainText: () => "표각주",
+    });
+    const caretRect = surface.getCursorRect(0, "start");
+    expect(caretRect).not.toBeNull();
+    if (caretRect === null) throw new Error("caretRect missing");
+    expect(caretRect.top).toBeGreaterThan(2);
+    // 밴드 내부 좌표는 히트되고, 밴드 위쪽(음수/상단 셀 영역)은 null이어야 한다.
+    expect(surface.hitTest({ x: caretRect.left + 2, y: caretRect.top + caretRect.height / 2 })).not.toBeNull();
+    expect(surface.hitTest({ x: caretRect.left + 2, y: 1 })).toBeNull();
+    docEl.remove();
+  });
+
+  it("Ctrl+A/Backspace/Delete/Shift+Tab/Paste 시 selection·styleChange·preventDefault 계약이 유지된다", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = {
+      width: 210,
+      height: 297,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: {},
+      textStyle: {},
+      footnotes: [{ id: "fn-1", content: "가나다" }],
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 210,
+          height: 297,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: {},
+          textStyle: {},
+          children: [
+            {
+              id: "f1",
+              type: "frame",
+              position: "absolute",
+              left: 10,
+              top: 10,
+              width: 100,
+              height: 150,
+              children: {
+                id: "tf1",
+                type: "text-frame",
+                content: ["본문", { content: "1", footnoteId: "fn-1" }],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    docEl.layout();
+    docEl.layout();
+    const manager = new EditManager(docEl);
+    manager.textEditMode = true;
+    const events: string[] = [];
+    manager.addEventListener("selectionStart", () => events.push("selectionStart"));
+    manager.addEventListener("selectionEnd", () => events.push("selectionEnd"));
+    manager.addEventListener("styleChange", () => events.push("styleChange"));
+    const tfEl = docEl.querySelector("#tf1") as LayoutTextFrameElement;
+    manager.focusNote("fn-1", 0, tfEl);
+    const textarea = findTextarea(tfEl as unknown as Parameters<typeof findTextarea>[0]);
+    expect(textarea).not.toBeNull();
+
+    // Backspace at offset 0: preventDefault 호출
+    const bsAtZero = new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true });
+    textarea?.dispatchEvent(bsAtZero);
+    expect(bsAtZero.defaultPrevented).toBe(true);
+
+    // Ctrl+A: selectionStart, selectionEnd, styleChange 발행
+    events.length = 0;
+    textarea?.dispatchEvent(new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true, cancelable: true }));
+    expect(events).toContain("selectionStart");
+    expect(events).toContain("selectionEnd");
+    expect(events).toContain("styleChange");
+
+    // Shift+Tab: styleChange 발행
+    events.length = 0;
+    textarea?.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+    expect(events).toContain("styleChange");
+
+    // Delete at end: preventDefault 호출
+    const endOffset = (docEl.data.footnotes?.[0]?.content as string).length;
+    manager.moveNoteCaret(endOffset, null);
+    const delAtEnd = new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true });
+    textarea?.dispatchEvent(delAtEnd);
+    expect(delAtEnd.defaultPrevented).toBe(true);
+
+    // Escape with active selection: clears selection and keeps focus; second Escape blurs
+    manager.moveNoteCaret(0, { start: 0, end: 2 });
+    const escClear = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    textarea?.dispatchEvent(escClear);
+    expect(escClear.defaultPrevented).toBe(true);
+    expect(manager.focusedNote?.footnoteId).toBe("fn-1");
+    expect(manager.focusedNote?.selection).toBeNull();
+
+    // beginNoteDrag with prevOffset and no prior selection preserves prevOffset anchor
+    manager.moveNoteCaret(1, null);
+    manager.noteEditSession?.beginNoteDrag(true, null, 0);
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    expect(manager.focusedNote?.selection).toEqual({ start: 0, end: 1 });
+
+    // Clear selection first, then Escape blurs
+    manager.moveNoteCaret(1, null);
+    const escBlur = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    textarea?.dispatchEvent(escBlur);
+    expect(escBlur.defaultPrevented).toBe(true);
+    expect(manager.focusedNote).toBeNull();
+
+    docEl.remove();
+  });
+
+  it("deletes atomic tokens atomically on Backspace/Delete and resyncs table stream note session on render", async () => {
+    const { docEl, manager, tfEl } = setup({}, ["A", { content: "123", variable: "pageNumber" }, "B"]);
+    manager.focusNote("fn-1", 4, tfEl as unknown as LayoutTextFrameElement);
+    const textarea = findTextarea(tfEl);
+    expect(textarea).not.toBeNull();
+    // Backspace at offset 4 (end of atomic token "123") deletes entire token "123"
+    textarea?.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }));
+    expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe("AB");
+
+    // Table stream footnote host resyncs active noteEditSession on table.render()
+    const tableHost = document.createElement("x-layout-table") as HTMLElement & {
+      editManager: EditManager | null;
+      render: () => Promise<void>;
+    };
+    document.body.appendChild(tableHost);
+    const resyncSpy = vi.fn();
+    Object.defineProperty(tableHost, "editManager", {
+      configurable: true,
+      get: () => ({
+        noteEditSession: { hostFrame: tableHost, resync: resyncSpy },
+        removeEventListener: vi.fn(),
+        blurNote: vi.fn(),
+      }),
+    });
+    await tableHost.render();
+    expect(resyncSpy).toHaveBeenCalledTimes(1);
+
+    tableHost.remove();
+    docEl.remove();
+  });
+
+  it("clears note.paragraphs when Backspace collapses styled blocks and computes exact caret/event order in replaceRange", () => {
+    const { docEl, manager, tfEl } = setup({}, ["A\n", { content: "123", variable: "pageNumber" }, "B"]);
+    manager.focusNote("fn-1", 2, tfEl as unknown as LayoutTextFrameElement);
+    expect(manager.applyNoteParagraphStyle({ textAlign: "center" })).toBe(true);
+    expect(docEl.data.footnotes?.[0]?.paragraphs?.length).toBe(2);
+
+    const textarea = findTextarea(tfEl);
+    expect(textarea).not.toBeNull();
+    // Backspace deletes '\n' at offset 2, collapsing to single empty-style block? Wait: block 0 has textAlign:center, so test block 1 styled & block 0 empty:
+    manager.updateFootnoteContent("fn-1", ["A\nB"], [{}, { paragraphStyle: { textAlign: "center" } }]);
+    manager.moveNoteCaret(2, null);
+    textarea?.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }));
+    expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe("AB");
+    expect(docEl.data.footnotes?.[0]?.paragraphs).toBeUndefined();
+
+    // replaceRange across atomic token boundary computes adjusted caret and emits styleChange -> textChange -> cursorMove after caret update
+    manager.updateFootnoteContent("fn-1", ["A", { content: "123", variable: "pageNumber" }, "B"], []);
+    manager.moveNoteCaret(0, null);
+    const events: string[] = [];
+    let offsetAtTextChange: number | undefined;
+    manager.addEventListener("styleChange", () => events.push("styleChange"));
+    manager.addEventListener("textChange", () => {
+      events.push("textChange");
+      offsetAtTextChange = manager.focusedNote?.noteOffset;
+    });
+    manager.addEventListener("cursorMove", () => events.push("cursorMove"));
+    manager.noteEditSession?.replaceRange(2, 5, "X");
+    expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe("AX");
+    expect(manager.focusedNote?.noteOffset).toBe(2);
+    expect(offsetAtTextChange).toBe(2);
+    expect(events).toEqual(["textChange", "cursorMove"]);
+
     docEl.remove();
   });
 });

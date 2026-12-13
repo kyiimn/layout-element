@@ -497,7 +497,27 @@ export function normalizeDocumentData(raw: DocumentData): Required<Pick<Document
   for (const listKey of ["textAnchors", "crossReferenceFormats", "crossReferences", "tocStyles", "tocInstances", "indexTopics", "indexMarkers", "footnotes", "endnotes"] as const) {
     const list = base[listKey];
     if (Array.isArray(list) && list.length > 0) {
-      (base as Record<string, unknown>)[listKey] = list;
+      if (listKey === "indexTopics") {
+        (base as Record<string, unknown>)[listKey] = (list as NonNullable<DocumentData["indexTopics"]>).map((topic) => {
+          const cleanLevels = topic.levels.filter((lv): lv is string => typeof lv === "string" && lv.length > 0);
+          const levels = (cleanLevels.length > 0 ? cleanLevels : [topic.levels[0] ?? ""]) as [string, string?, string?, string?];
+          const next = { ...topic, levels };
+          if (topic.sortBy !== undefined) {
+            const cleanSort = topic.sortBy.map((s) => (typeof s === "string" && s.length > 0 ? s : undefined));
+            while (cleanSort.length > 0 && cleanSort[cleanSort.length - 1] === undefined) {
+              cleanSort.pop();
+            }
+            if (cleanSort.length > 0) {
+              next.sortBy = cleanSort as [string?, string?, string?, string?];
+            } else {
+              delete next.sortBy;
+            }
+          }
+          return next;
+        });
+      } else {
+        (base as Record<string, unknown>)[listKey] = list;
+      }
     } else {
       delete base[listKey];
     }
@@ -506,6 +526,18 @@ export function normalizeDocumentData(raw: DocumentData): Required<Pick<Document
     const opt = base[optKey];
     if (opt === undefined) {
       delete base[optKey];
+      continue;
+    }
+    if (optKey === "footnoteOptions" || optKey === "endnoteOptions") {
+      const cleaned = { ...opt } as Record<string, unknown>;
+      if (cleaned.prefix === "") delete cleaned.prefix;
+      if (cleaned.suffix === "") delete cleaned.suffix;
+      if (optKey === "footnoteOptions" && cleaned.hangingIndent !== true) delete cleaned.hangingIndent;
+      if (Object.keys(cleaned).length === 0) {
+        delete base[optKey];
+      } else {
+        (base as Record<string, unknown>)[optKey] = cleaned;
+      }
     }
   }
 

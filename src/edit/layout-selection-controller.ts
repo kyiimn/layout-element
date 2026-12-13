@@ -10,10 +10,12 @@ import { EditManager } from "./edit-manager";
 import { resolveProjectedHierarchyFromPath } from "./master-projected-hierarchy";
 import type { TableCellSelection, CellCoord } from "@/types";
 
+const CELL_DRAG_THRESHOLD_PX = 3;
+
 /**
  * 마키(고무줄) 선택 중 상태.
  */
-interface MarqueeState {
+type MarqueeState = {
   /** 마키 시작 시점의 마우스 clientX. */
   startX: number;
   /** 마키 시작 시점의 마우스 clientY. */
@@ -29,8 +31,8 @@ interface MarqueeState {
   /** rAF ID. 중복 스케줄링 방지. */
   rafId: number | null;
   /** 드래그 중 하이라이트된 프레임 목록 (DOM 속성만 조작, EditManager state 미반영). */
-  highlightedFramees: Set<LayoutFrameElement>;
-}
+  highlightedFrames: Set<LayoutFrameElement>;
+};
 
 /**
  * 레이아웃 선택 컨트롤러.
@@ -376,7 +378,7 @@ export class LayoutSelectionController {
       lastX: event.clientX,
       lastY: event.clientY,
       rafId: null,
-      highlightedFramees: new Set(),
+      highlightedFrames: new Set(),
     };
 
     window.addEventListener('pointermove', this._onMarqueeMouseMove, true);
@@ -393,7 +395,7 @@ export class LayoutSelectionController {
     const dx = event.clientX - startX;
     const dy = event.clientY - startY;
     if (!this._cellDrag.moved) {
-      if (Math.abs(dx) <= 3 && Math.abs(dy) <= 3) return;
+      if (Math.abs(dx) <= CELL_DRAG_THRESHOLD_PX && Math.abs(dy) <= CELL_DRAG_THRESHOLD_PX) return;
       this._cellDrag.moved = true;
     }
 
@@ -471,7 +473,7 @@ export class LayoutSelectionController {
     if (!marquee.active) {
       const dx = event.clientX - marquee.startX;
       const dy = event.clientY - marquee.startY;
-      if (Math.abs(dx) <= 3 && Math.abs(dy) <= 3) return;
+      if (Math.abs(dx) <= CELL_DRAG_THRESHOLD_PX && Math.abs(dy) <= CELL_DRAG_THRESHOLD_PX) return;
       marquee.active = true;
       marquee.rectEl = this._createMarqueeRect();
       this._manager._suppressLayoutClick();
@@ -642,7 +644,7 @@ export class LayoutSelectionController {
       desired.add(frame);
     }
 
-    const prev = marquee.highlightedFramees;
+    const prev = marquee.highlightedFrames;
     for (const frame of prev) {
       if (!desired.has(frame)) {
         frame.removeAttribute('selected');
@@ -651,7 +653,7 @@ export class LayoutSelectionController {
     for (const frame of desired) {
       frame.setAttribute('selected', '');
     }
-    marquee.highlightedFramees = desired;
+    marquee.highlightedFrames = desired;
   }
 
   /**
@@ -667,10 +669,10 @@ export class LayoutSelectionController {
     const candidates = this._findIntersectingFramees(marqueeRect);
 
     const manager = this._manager;
-    for (const frame of marquee.highlightedFramees) {
+    for (const frame of marquee.highlightedFrames) {
       frame.removeAttribute('selected');
     }
-    marquee.highlightedFramees.clear();
+    marquee.highlightedFrames.clear();
 
     const expanded = this._expandLockupMembers(candidates);
     if (!additive) {
@@ -724,7 +726,7 @@ export class LayoutSelectionController {
       if (this._marquee.rafId !== null) {
         cancelAnimationFrame(this._marquee.rafId);
       }
-      for (const frame of this._marquee.highlightedFramees) {
+      for (const frame of this._marquee.highlightedFrames) {
         frame.removeAttribute('selected');
       }
       this._removeMarqueeRect(this._marquee);

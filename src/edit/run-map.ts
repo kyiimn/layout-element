@@ -1369,3 +1369,71 @@ export function insertAtomicTokenIntoContent(
 
   return plainToInline(nextPlain, markedRuns);
 }
+
+/**
+ * 선택 범위 `[start, end)`의 인라인 스타일 필드를 토글하고 정규화한 RunMap을 반환한다.
+ * 본문(`TextEditController._toggleInlineStyle`)과 각주(`EditManager._toggleNoteSelectionStyle`)가
+ * 동일한 토글·기저 복귀·정규화 계약을 공유한다.
+ */
+export const toggleStyleInRunMap = <K extends keyof TextInlineStyle>(params: {
+  runMap: RunMap;
+  start: number;
+  end: number;
+  field: K;
+  value: NonNullable<TextInlineStyle[K]>;
+  effectiveStyle: TextInlineStyle;
+  getEffectiveStyleAt: (offset: number) => Partial<TextInlineStyle>;
+  resolveRunBaseStyle: (entry: RunEntry) => Partial<TextInlineStyle>;
+}): RunMap => {
+  const { runMap, start, end, field, value, effectiveStyle, getEffectiveStyleAt, resolveRunBaseStyle } = params;
+  let allMatch = true;
+  for (let i = start; i < end; i++) {
+    if (getEffectiveStyleAt(i)[field] !== value) {
+      allMatch = false;
+      break;
+    }
+  }
+  let nextRuns: RunMap;
+  if (allMatch) {
+    const offValue = (field === "fontWeight" ? 400
+      : field === "fontStyle" ? "normal"
+      : field === "outline" ? 0
+      : false) as NonNullable<TextInlineStyle[K]>;
+    const hasBaseMatch = runMap.some(
+      (e) => e.end > start && e.start < end && resolveRunBaseStyle(e)[field] === value,
+    );
+    nextRuns = hasBaseMatch
+      ? applyStyleToRange(runMap, start, end, { [field]: offValue } as Partial<TextInlineStyle>)
+      : removeStyleFieldInRange(runMap, start, end, field);
+  } else {
+    nextRuns = applyStyleToRange(runMap, start, end, { [field]: value } as Partial<TextInlineStyle>);
+  }
+  return normalizeRunMap(nextRuns, effectiveStyle, resolveRunBaseStyle);
+};
+
+/**
+ * 선택 범위 `[start, end)`의 수치형 인라인 스타일 필드를 per-run 상대 증감하고 정규화한 RunMap을 반환한다.
+ * 본문(`TextEditController._adjustSelectionMetric`)과 각주(`EditManager._adjustNoteSelectionMetric`)가
+ * 동일한 증감·정규화 계약을 공유한다.
+ */
+export const adjustMetricInRunMap = (params: {
+  runMap: RunMap;
+  start: number;
+  end: number;
+  field: NumericInlineMetricField;
+  effectiveStyle: TextInlineStyle;
+  adjustValue: (current: number | undefined) => number;
+  resolveRunBaseStyle: (entry: RunEntry) => Partial<TextInlineStyle>;
+}): RunMap => {
+  const { runMap, start, end, field, effectiveStyle, adjustValue, resolveRunBaseStyle } = params;
+  const nextRuns = adjustStyleInRange(
+    runMap,
+    start,
+    end,
+    effectiveStyle,
+    field,
+    adjustValue,
+    resolveRunBaseStyle,
+  );
+  return normalizeRunMap(nextRuns, effectiveStyle, resolveRunBaseStyle);
+};

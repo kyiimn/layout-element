@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -70,7 +70,16 @@ describe("text-input ownership (정적 소유권 — 외부 sync 진입점)", ()
 
 
   it("양 표면에 key 리터럴 분기가 없다 — 판정은 key-router 1곳(AC-K-2)", () => {
-    for (const file of ["text-edit-controller.ts", "note-text-controller.ts"]) {
+    const noteFiles = [
+      "note-text-controller.ts",
+      join("note", "note-navigation.ts"),
+      join("note", "note-composition.ts"),
+      join("note", "note-pointer.ts"),
+      join("note", "note-text-surface.ts"),
+      join("note", "note-pending-style.ts"),
+      join("note", "note-style-query.ts"),
+    ];
+    for (const file of ["text-edit-controller.ts", ...noteFiles]) {
       const code = readEditSource(file);
       const comparison = /\.key\s*(?:===|!==)/.exec(code);
       expect(comparison === null, `${file}: key 비교 분기 "${comparison?.[0]}" 발견`).toBe(true);
@@ -82,9 +91,18 @@ describe("text-input ownership (정적 소유권 — 외부 sync 진입점)", ()
   it("input·blur·visibility 조합 접착은 코어 수명 훅만 소비한다(AC-K-3)", () => {
     const body = readEditSource("text-edit-controller.ts");
     const note = readEditSource("note-text-controller.ts");
-    for (const [file, code] of [["text-edit-controller.ts", body], ["note-text-controller.ts", note]]) {
+    for (const [file, code] of [
+      ["text-edit-controller.ts", body],
+      ["note-text-controller.ts", note],
+      [join("note", "note-pointer.ts"), readEditSource(join("note", "note-pointer.ts"))],
+      [join("note", "note-text-surface.ts"), readEditSource(join("note", "note-text-surface.ts"))],
+    ]) {
       expect(code.includes("isComposing"), `${file}: 직접 isComposing 판정 발견`).toBe(false);
     }
+    expect(
+      /(?:ev|event)\.isComposing\b/.test(readEditSource(join("note", "note-composition.ts"))),
+      "note/note-composition.ts: raw event.isComposing 판정 발견",
+    ).toBe(false);
     expect(body).toContain("guardCompositionInput(");
     expect(note).toContain("guardCompositionInput(");
     expect(body).toContain("finalizeOnBlur(");
@@ -93,9 +111,9 @@ describe("text-input ownership (정적 소유권 — 외부 sync 진입점)", ()
     expect(note).toContain("finalizeOnVisibilityHidden(");
   });
 
-  it("코어 key-policy/key-router에 표면 고유 의미론이 없다(AC-K-4)", () => {
+  it("코어 key-policy/key-router/style-shortcuts에 표면 고유 의미론이 없다(AC-K-4)", () => {
     const surfaceSemantics = /nextStyle|splice|footnote|coverage|insertTextIntoInline|paragraph|\bmm\b|\bppm\b/i;
-    for (const file of [join("core", "key-policy.ts"), join("core", "key-router.ts")]) {
+    for (const file of [join("core", "key-policy.ts"), join("core", "key-router.ts"), join("core", "style-shortcuts.ts")]) {
       const code = stripComments(readFileSync(join(EDIT_DIR, file), "utf8"));
       const hit = surfaceSemantics.exec(code);
       expect(hit === null, `${file}: 표면 고유 의미론 "${hit?.[0]}" 발견`).toBe(true);
@@ -112,21 +130,25 @@ describe("text-input ownership (정적 소유권 — 외부 sync 진입점)", ()
     const note = readEditSource("note-text-controller.ts");
     expect(body).toContain("createTextInputSession()");
     expect(note).toContain("createTextInputSession()");
-    // `createTextInputSession` 소비자는 본문·각주 두 컨트롤러뿐이다.
-    const consumers = ["text-edit-controller.ts", "note-text-controller.ts"];
-    for (const file of [
-      "note/note-composition.ts",
-      "note/note-text-surface.ts",
-      "note/note-navigation.ts",
-      "note/note-pointer.ts",
-      "note/note-pending-style.ts",
-    ]) {
-      const code = stripComments(readFileSync(join(EDIT_DIR, file), "utf8"));
-      expect(
-        code.includes("createTextInputSession"),
-        `${file}에는 세션 factory 소비가 없다(컨트롤러만 구성한다)`,
-      ).toBe(false);
-    }
-    expect(consumers).toHaveLength(2);
+    // `createTextInputSession` 소비자는 본문·각주 두 컨트롤러뿐이다 (동적 전수 스캔).
+    const collectTsFiles = (dir: string, prefix = ""): string[] => {
+      const results: string[] = [];
+      for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry);
+        const rel = prefix ? `${prefix}/${entry}` : entry;
+        if (statSync(full).isDirectory()) {
+          results.push(...collectTsFiles(full, rel));
+        } else if (entry.endsWith(".ts") && !entry.endsWith(".test.ts")) {
+          results.push(rel);
+        }
+      }
+      return results;
+    };
+    const callers = collectTsFiles(EDIT_DIR).filter((rel) => {
+      if (rel === "core/text-input-session.ts") return false;
+      const code = readEditSource(rel);
+      return /\bcreateTextInputSession\s*\(/.test(code);
+    });
+    expect(callers.sort()).toEqual(["note-text-controller.ts", "text-edit-controller.ts"]);
   });
 });

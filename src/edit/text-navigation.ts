@@ -22,6 +22,8 @@
  * @file src/edit/text-navigation.ts
  */
 
+import { findWordStart, findWordEnd } from "./core";
+
 /**
  * 키 내비게이션이 소비하는 최소 기하 경계 — 논리 오프셋의 시각 라인 경계 조회.
  *
@@ -30,7 +32,7 @@
  * 구현한다. 전체 좌표 매퍼 대신 이 최소 인터페이스만 의존해 내비게이션을 양쪽
  * 표면에서 재사용한다(NOTE_EDITING_SHARED_MECHANISM_PLAN §6 B-2 — D3).
  */
-export interface NavigationGeometry {
+export type NavigationGeometry = {
   /** offset이 속한 시각 라인의 `[start, end)` 평문 오프셋 경계. 없으면 null. */
   findVisualLineBounds(sourceOffset: number): { start: number; end: number } | null;
 }
@@ -43,7 +45,7 @@ export interface NavigationGeometry {
  * 최소 집합만 노출한다. bias 시맨틱은 `cursor`의 `bias` 필드가 소유한다
  * (RULES.md §2.4 — bias는 위치 값의 소속 소유권).
  */
-export interface NavContext {
+export type NavContext = {
   /** textarea plain 콘텐츠 (이동 경계 계산 기준). */
   readonly content: string;
   /** 현재 커서 source offset. */
@@ -139,7 +141,7 @@ const finishNavigation = (ctx: NavContext): void => {
  * @param ctx - 컨트롤러 상태·동작 주입 경계
  * @throws 없음
  */
-export function navigateArrowLeft(ctx: NavContext): void {
+export const navigateArrowLeft = (ctx: NavContext): void => {
   const { hasShortcut, isShift, offset } = ctx;
   let targetLeft: number;
   // 이전 라인 끝 주차 목표 — ArrowRight의 lineEndParkingConverted 대칭
@@ -224,7 +226,7 @@ export function navigateArrowLeft(ctx: NavContext): void {
  * @param ctx - 컨트롤러 상태·동작 주입 경계
  * @throws 없음
  */
-export function navigateArrowRight(ctx: NavContext): void {
+export const navigateArrowRight = (ctx: NavContext): void => {
   const { hasShortcut, isShift, offset, content } = ctx;
   let targetRight: number;
   // 소속 전환 마킹 — 착지 bias 재계산이 targetRight-1(이전 라인 말미)을 참조해
@@ -308,7 +310,7 @@ export function navigateArrowRight(ctx: NavContext): void {
  * @returns 스레드 경계 이관으로 갱신이 종료됐으면 true (호출자는 공통 갱신 생략)
  * @throws 없음
  */
-export function navigateVertical(ctx: NavContext, direction: -1 | 1): boolean {
+export const navigateVertical = (ctx: NavContext, direction: -1 | 1): boolean => {
   const { isShift, offset } = ctx;
   let newOffset = ctx.computeVerticalOffset(direction);
   // 아래 방향만 클램프 — 위 방향은 오버플로 영역으로 진입하지 않는다.
@@ -394,7 +396,7 @@ export function navigateVertical(ctx: NavContext, direction: -1 | 1): boolean {
  * @returns 이동이 없어 조기 종료했으면 true (호출자는 공통 갱신 생략)
  * @throws 없음
  */
-export function navigateHome(ctx: NavContext): boolean {
+export const navigateHome = (ctx: NavContext): boolean => {
   const { hasShortcut, isShift, offset, content } = ctx;
   if (hasShortcut) {
     const lineStart = ctx.findLineStart(content, offset);
@@ -444,7 +446,7 @@ export function navigateHome(ctx: NavContext): boolean {
  * @param ctx - 컨트롤러 상태·동작 주입 경계
  * @throws 없음
  */
-export function navigateEnd(ctx: NavContext): void {
+export const navigateEnd = (ctx: NavContext): void => {
   const { hasShortcut, isShift, offset } = ctx;
   if (hasShortcut) {
     let lineEnd = ctx.findLineEnd(ctx.content, offset);
@@ -489,46 +491,4 @@ export function navigateEnd(ctx: NavContext): void {
     ctx.cursor.bias = 'end';
   }
   finishNavigation(ctx);
-}
-
-/**
- * Ctrl+ArrowLeft: 이전 단어의 시작 위치로 이동.
- * `_onKeydown`에서 `this._findWordStart`로 소비하던 본문의 모듈 이동판.
- *
- * @param content - textarea plain 콘텐츠
- * @param offset - 현재 커서 offset
- * @returns 이전 단어 시작 offset
- * @throws 없음
- */
-export function findWordStart(content: string, offset: number): number {
-  if (offset <= 0) return 0;
-  let pos = offset;
-  while (pos > 0 && /\s/.test(content[pos - 1])) {
-    pos--;
-  }
-  while (pos > 0 && !/\s/.test(content[pos - 1])) {
-    pos--;
-  }
-  return pos;
-}
-
-/**
- * Ctrl+ArrowRight: 다음 단어의 시작 위치로 이동.
- * `_onKeydown`에서 `this._findWordEnd`로 소비하던 본문의 모듈 이동판.
- *
- * @param content - textarea plain 콘텐츠
- * @param offset - 현재 커서 offset
- * @returns 다음 단어 시작 offset
- * @throws 없음
- */
-export function findWordEnd(content: string, offset: number): number {
-  if (offset >= content.length) return content.length;
-  let pos = offset;
-  while (pos < content.length && !/\s/.test(content[pos])) {
-    pos++;
-  }
-  while (pos < content.length && /\s/.test(content[pos])) {
-    pos++;
-  }
-  return pos;
-}
+};

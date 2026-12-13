@@ -100,3 +100,115 @@ export const resolveNoteHitFromClientPoint = (
       );
   return resolveNoteOffsetFromHit(hit, input.footnoteId, input.prefix, input.chainDisplayBase);
 };
+
+/**
+ * 각주 밴드 포인터 라우팅(mousedown/dblclick/click)에 필요한 최소 호스트·매니저 계약.
+ *
+ * @property textEditMode - 텍스트 편집 모드 활성 여부
+ * @property focusedNote - 현재 포커스된 각주 상태
+ * @property noteEditSession - 현재 활성 각주 편집 세션
+ * @property focusNote - 각주 편집 포커스 진입 메서드
+ */
+export type NoteBandRoutingManager<THost extends HTMLElement = HTMLElement> = {
+  readonly textEditMode: boolean;
+  readonly focusedNote: {
+    readonly footnoteId: string;
+    readonly noteOffset: number;
+    readonly selection: { start: number; end: number } | null;
+  } | null;
+  readonly noteEditSession: {
+    beginNoteDrag(
+      shift: boolean,
+      prevSelection: { start: number; end: number } | null,
+      prevOffset?: number | null,
+    ): void;
+    handleNoteClick(x?: number, y?: number): void;
+  } | null;
+  focusNote(footnoteId: string, noteOffset: number, hostElement: NoInfer<THost>): void;
+};
+
+/** 비-편집 모드 또는 히트 미스 시의 `footnote-click` 커스텀 이벤트 발행 단일 소스. */
+export const dispatchFootnoteClickFallback = (
+  host: HTMLElement,
+  footnoteId: string,
+  hit: { displayOffset: number; noteOffset: number } | undefined,
+): void => {
+  host.dispatchEvent(
+    new CustomEvent("footnote-click", {
+      bubbles: true,
+      composed: true,
+      detail: {
+        footnoteId,
+        ...(hit !== undefined && { displayOffset: hit.displayOffset, noteOffset: hit.noteOffset }),
+      },
+    }),
+  );
+};
+
+/**
+ * 각주 밴드 mousedown 공통 라우터 — 텍스트 프레임 밴드와 표 스트림 밴드가 공유한다.
+ * @returns 비-편집 모드에서 폴백을 발행했으면 true
+ */
+export const routeNoteBandMouseDown = <THost extends HTMLElement>(
+  host: THost,
+  manager: NoteBandRoutingManager<THost>,
+  footnoteId: string,
+  hit: { displayOffset: number; noteOffset: number } | undefined,
+  ev: MouseEvent,
+): boolean => {
+  ev.preventDefault();
+  ev.stopPropagation();
+  if (!manager.textEditMode) {
+    dispatchFootnoteClickFallback(host, footnoteId, hit);
+    return true;
+  }
+  if (hit === undefined) return false;
+  const sameNote = manager.focusedNote?.footnoteId === footnoteId;
+  const prevSelection = sameNote ? (manager.focusedNote?.selection ?? null) : null;
+  const prevOffset = sameNote ? (manager.focusedNote?.noteOffset ?? null) : null;
+  manager.focusNote(footnoteId, hit.noteOffset, host);
+  manager.noteEditSession?.beginNoteDrag(ev.shiftKey, prevSelection, prevOffset);
+  return false;
+};
+
+/** 각주 밴드 dblclick 공통 흡수기 — 본문/표 상위 요소로 새어나가지 않도록 차단한다. */
+export const routeNoteBandDblClick = (ev: MouseEvent): void => {
+  ev.preventDefault();
+  ev.stopPropagation();
+};
+
+/** 각주 밴드 click 공통 라우터 — jsdom 합성 click 진입 및 다중 클릭 선택을 공유 처리한다. */
+export const routeNoteBandClick = <THost extends HTMLElement>(
+  host: THost,
+  manager: NoteBandRoutingManager<THost>,
+  footnoteId: string,
+  hit: { displayOffset: number; noteOffset: number } | undefined,
+  ev: MouseEvent,
+  pressFallbackDispatched: boolean,
+): void => {
+  ev.stopPropagation();
+  if (manager.textEditMode) {
+    if (hit === undefined) return;
+    if (!manager.focusedNote || manager.focusedNote.footnoteId !== footnoteId) {
+      manager.focusNote(footnoteId, hit.noteOffset, host);
+    }
+    manager.noteEditSession?.handleNoteClick(ev.clientX, ev.clientY);
+    return;
+  }
+  if (pressFallbackDispatched) return;
+  dispatchFootnoteClickFallback(host, footnoteId, hit);
+};
+
+/**
+ * 각주 세션의 호스트 요소가 재렌더된 직후 활성 세션을 DOM과 재동기화한다.
+ * 텍스트 프레임과 표 스트림 각주 호스트가 동일한 resync 계약을 공유한다.
+ */
+export const resyncNoteSessionIfHost = <THost extends HTMLElement>(
+  host: THost,
+  manager: { noteEditSession?: { hostFrame?: unknown; resync(): void } | null } | null | undefined,
+): void => {
+  const session = manager?.noteEditSession;
+  if (session !== null && session !== undefined && session.hostFrame === host) {
+    session.resync();
+  }
+};

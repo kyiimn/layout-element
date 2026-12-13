@@ -16,6 +16,30 @@ export type CollectedFrameTextFrame = {
   textFrame: TextFrameData;
 };
 
+/**
+ * 인라인 콘텐츠를 순회하며 각 `TextInlineData` 아이템이 속한 문단 블록 인덱스(`\n` 누적)를 콜백으로 전달한다.
+ * 콜백이 `true`를 반환하면 순회를 조기 종료한다.
+ */
+export const walkInlineContentWithBlockIndex = (
+  content: string | (string | TextInlineData)[] | undefined,
+  visitor: (item: TextInlineData, blockIdx: number) => boolean | void,
+): void => {
+  if (!Array.isArray(content)) return;
+  let blockIdx = 0;
+  for (const item of content) {
+    if (typeof item === "string") {
+      for (let i = 0; i < item.length; i++) {
+        if (item[i] === "\n") blockIdx++;
+      }
+      continue;
+    }
+    if (visitor(item, blockIdx) === true) return;
+    for (let i = 0; i < item.content.length; i++) {
+      if (item.content[i] === "\n") blockIdx++;
+    }
+  }
+};
+
 /** content가 각주/미주 참조 토큰 런을 포함하는지 — 데이터 걷기와 엔진 내용 스캔이 공유한다. */
 export const hasNoteTokens = (content: unknown): boolean =>
   Array.isArray(content) &&
@@ -35,18 +59,22 @@ export const splitInlineContentIntoBlocks = (
     const str = typeof item === "string" ? item : item.content;
     if (!str.includes("\n")) {
       if (str.length > 0) {
-        blocks[blocks.length - 1]!.push(item);
+        const lastBlock = blocks[blocks.length - 1];
+        if (lastBlock !== undefined) lastBlock.push(item);
       }
       continue;
     }
     const parts = str.split("\n");
     for (let i = 0; i < parts.length; i++) {
-      const part = parts[i]!;
-      if (part.length > 0) {
-        if (typeof item === "string") {
-          blocks[blocks.length - 1]!.push(part);
-        } else {
-          blocks[blocks.length - 1]!.push({ ...item, content: part });
+      const part = parts[i];
+      if (part !== undefined && part.length > 0) {
+        const lastBlock = blocks[blocks.length - 1];
+        if (lastBlock !== undefined) {
+          if (typeof item === "string") {
+            lastBlock.push(part);
+          } else {
+            lastBlock.push({ ...item, content: part });
+          }
         }
       }
       if (i < parts.length - 1) {

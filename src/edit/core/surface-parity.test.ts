@@ -170,11 +170,11 @@ const findTextarea = (frameEl: HTMLElement, kind: ParityKind): HTMLTextAreaEleme
     : (frameEl.shadowRoot ?? frameEl).querySelector("textarea:not([data-footnote-edit])");
 };
 
-function fail(reason: string): never {
+const fail = (reason: string): never => {
   throw new Error(reason);
-}
+};
 
-function makeBodySurface(arg: { text: string }): ParitySurface {
+const makeBodySurface = (arg: { text: string }): ParitySurface => {
   ensureJsdomShims();
   const docEl = new LayoutDocumentElement();
   document.body.appendChild(docEl);
@@ -227,7 +227,7 @@ function makeBodySurface(arg: { text: string }): ParitySurface {
   };
 }
 
-function makeNoteSurface(arg: { text: string }): ParitySurface {
+const makeNoteSurface = (arg: { text: string }): ParitySurface => {
   ensureJsdomShims();
   const docEl = new LayoutDocumentElement();
   document.body.appendChild(docEl);
@@ -260,7 +260,7 @@ function makeNoteSurface(arg: { text: string }): ParitySurface {
             top: 5,
             width: 80,
             height: 60,
-            children: { type: "text-frame", id: "tf1", content: undefined },
+            children: { type: "text-frame", id: "tf1" },
           },
         ],
       },
@@ -334,18 +334,12 @@ const currentSelection = (t: ParitySurface): { start: number; end: number } | nu
 const dragSelect = async (t: ParitySurface, from: number, to: number): Promise<void> => {
   const fromRect = t.surface.getCursorRect(from, "start");
   const toRect = t.surface.getCursorRect(to, "start");
-  if (fromRect === null || toRect === null) fail("drag rect missing");
+  if (fromRect === null || toRect === null) throw new Error("drag rect missing");
   const fromPoint = { x: fromRect.left + fromRect.width / 2, y: fromRect.top + fromRect.height / 2 };
   const toPoint = { x: toRect.left + toRect.width / 2, y: toRect.top + toRect.height / 2 };
-  if (t.kind === "note") {
-    t.manager.moveNoteCaret(from, null, "start");
-    t.manager.noteEditSession?.beginNoteDrag(false, null);
-    document.dispatchEvent(new MouseEvent("mousemove", { clientX: toPoint.x, clientY: toPoint.y, bubbles: true }));
-    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-    return;
-  }
-  const interactionLayer = t.frameEl.shadowRoot?.querySelector("[data-interaction-layer]");
-  const target = interactionLayer ?? t.frameEl;
+  const target = t.kind === "note"
+    ? (t.frameEl.shadowRoot?.querySelector("[data-footnote-id]") ?? t.frameEl)
+    : (t.frameEl.shadowRoot?.querySelector("[data-interaction-layer]") ?? t.frameEl);
   target.dispatchEvent(new MouseEvent("mousedown", {
     button: 0,
     clientX: fromPoint.x,
@@ -354,7 +348,7 @@ const dragSelect = async (t: ParitySurface, from: number, to: number): Promise<v
     cancelable: true,
   }));
   document.dispatchEvent(new MouseEvent("mousemove", { clientX: toPoint.x, clientY: toPoint.y, bubbles: true }));
-  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  // mouseup은 대기 중인 rAF 드래그를 두 표면 모두에서 즉시 플러시한다.
   document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
 };
 
@@ -368,7 +362,8 @@ const PARITY_ROWS: readonly ParityRow[] = [
     run: (t) => {
       const rect = t.surface.getCursorRect(1, "start");
       expect(rect).not.toBeNull();
-      expect(rect!.width).toBe(CURSOR_WIDTH_PX);
+      if (!rect) return;
+      expect(rect.width).toBe(CURSOR_WIDTH_PX);
     },
   },
   {
@@ -377,8 +372,9 @@ const PARITY_ROWS: readonly ParityRow[] = [
     run: (t) => {
       const line = t.surface.getLineAt(1);
       expect(line).not.toBeNull();
-      expect(line!.start).toBeLessThanOrEqual(1);
-      expect(line!.end).toBeGreaterThan(1);
+      if (!line) return;
+      expect(line.start).toBeLessThanOrEqual(1);
+      expect(line.end).toBeGreaterThan(1);
     },
   },
   {
@@ -398,9 +394,11 @@ const PARITY_ROWS: readonly ParityRow[] = [
       // 엔진 기하 파생 점 — 오프셋 2 캐럿의 좌반점을 히트하면 2를 돌려준다.
       const caret = t.surface.getCursorRect(2, "start");
       expect(caret).not.toBeNull();
-      const hit = t.surface.hitTest({ x: caret!.left + caret!.width * 0.25, y: caret!.top + caret!.height / 2 });
+      if (!caret) return;
+      const hit = t.surface.hitTest({ x: caret.left + caret.width * 0.25, y: caret.top + caret.height / 2 });
       expect(hit).not.toBeNull();
-      expect(Math.abs(hit!.offset - 2)).toBeLessThanOrEqual(1);
+      if (!hit) return;
+      expect(hit.offset).toBe(2);
     },
   },
 
@@ -434,8 +432,8 @@ const PARITY_ROWS: readonly ParityRow[] = [
     text: "alpha beta gamma",
     run: (t) => {
       dispatchKey(t, "ArrowRight", { ctrlKey: true });
-      expect(currentOffset(t)).toBeGreaterThan(0);
-      expect(currentOffset(t)).toBeLessThan(7);
+      const afterFirst = currentOffset(t);
+      expect(afterFirst === 5 || afterFirst === 6).toBe(true);
     },
   },
   {
@@ -443,11 +441,14 @@ const PARITY_ROWS: readonly ParityRow[] = [
     group: "cursor",
     text: "aaaa\nbbbb\ncccc",
     run: (t) => {
+      dispatchKey(t, "ArrowRight");
+      dispatchKey(t, "ArrowRight");
+      expect(currentOffset(t)).toBe(2);
       dispatchKey(t, "ArrowDown");
       const down = currentOffset(t);
-      expect(down).toBeGreaterThan(0);
+      expect(down).toBe(7);
       dispatchKey(t, "ArrowUp");
-      expect(currentOffset(t)).toBe(0);
+      expect(currentOffset(t)).toBe(2);
     },
   },
 
@@ -516,7 +517,8 @@ const PARITY_ROWS: readonly ParityRow[] = [
     run: (t) => {
       const range = t.surface.wordRangeAt(2);
       expect(range).toEqual({ start: 0, end: 5 });
-      const rects = t.surface.getSelectionRects(range!.start, range!.end);
+      if (!range) return;
+      const rects = t.surface.getSelectionRects(range.start, range.end);
       expect(rects.length).toBeGreaterThan(0);
     },
   },
@@ -527,8 +529,9 @@ const PARITY_ROWS: readonly ParityRow[] = [
     run: (t) => {
       const range = t.surface.paragraphRangeAt(4);
       expect(range).not.toBeNull();
-      expect(range!.start).toBeLessThanOrEqual(4);
-      expect(range!.end).toBeGreaterThanOrEqual(4);
+      if (!range) return;
+      expect(range.start).toBe(3);
+      expect(range.end).toBe(5);
     },
   },
   {
@@ -539,7 +542,9 @@ const PARITY_ROWS: readonly ParityRow[] = [
       dispatchKey(t, "ArrowDown", { shiftKey: true });
       const sel = currentSelection(t);
       expect(sel).not.toBeNull();
-      expect(sel!.end).toBeGreaterThan(sel!.start);
+      if (!sel) return;
+      expect(sel.start).toBe(0);
+      expect(sel.end).toBeGreaterThanOrEqual(3);
     },
   },
   // ── IME ──
@@ -666,7 +671,7 @@ const PARITY_ROWS: readonly ParityRow[] = [
       const writeTextSpy = vi
         .spyOn(navigator.clipboard, "writeText")
         .mockImplementation(async (text: string) => { copied.push(text); });
-      cutSelection(t.surface, 6, 12);
+      cutSelection(t.surface, 6, 12, undefined, (text) => navigator.clipboard.writeText(text));
       expect(copied).toEqual(["banana"]);
       expect(t.surface.getPlainText(0, t.surface.length)).toBe("apple  cherry");
       writeTextSpy.mockRestore();
@@ -700,7 +705,7 @@ const PARITY_ROWS: readonly ParityRow[] = [
       const writeTextSpy = vi
         .spyOn(navigator.clipboard, "writeText")
         .mockImplementation(async (text: string) => { copied.push(text); });
-      copySelection(t.surface, 6, 12);
+      copySelection(t.surface, 6, 12, undefined, (text) => navigator.clipboard.writeText(text));
       expect(copied).toEqual(["banana"]);
       writeTextSpy.mockRestore();
     },
@@ -750,8 +755,9 @@ const PARITY_ROWS: readonly ParityRow[] = [
     run: (t) => {
       const rect = t.surface.getCursorRect(t.surface.length, "end");
       expect(rect).not.toBeNull();
-      expect(rect!.width).toBe(CURSOR_WIDTH_PX);
-      expect(rect!.height).toBeGreaterThan(0);
+      if (!rect) return;
+      expect(rect.width).toBe(CURSOR_WIDTH_PX);
+      expect(rect.height).toBeGreaterThan(0);
       const rects = t.surface.getSelectionRects(0, 3);
       expect(rects.every((r) => r.height >= 0)).toBe(true);
     },
@@ -830,6 +836,438 @@ const PARITY_ROWS: readonly ParityRow[] = [
       expect(t.surface.getParagraphStyle({ start: 0, end: 6 }).paragraphStyle.textAlign).toBe("right");
     },
   },
+  // ── 통합 후속 검증 (keyup · Tab · pending/selection 스타일 단축키) ──
+  {
+    name: "ArrowRight keyup 시 cursorMove 이벤트가 두 표면에서 동일하게 발행된다",
+    group: "cursor",
+    run: (t) => {
+      const listener = vi.fn();
+      t.manager.addEventListener("cursorMove", listener);
+      t.textarea.dispatchEvent(new KeyboardEvent("keyup", { key: "ArrowRight", bubbles: true }));
+      expect(listener).toHaveBeenCalledTimes(1);
+    },
+  },
+  {
+    name: "Shift+Tab 시 pendingNextStyle을 유지해 right-indent tab을 삽입하고 cursorMove를 발행하며, 일반 Tab은 소비된다",
+    group: "cursor",
+    run: (t) => {
+      const cursorListener = vi.fn();
+      t.manager.addEventListener("cursorMove", cursorListener);
+      t.manager.togglePendingInlineStyle("underline", true);
+      const shiftTabEv = new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true });
+      t.textarea.dispatchEvent(shiftTabEv);
+      expect(shiftTabEv.defaultPrevented).toBe(true);
+      expect(t.committedPlainText()).toContain("\t");
+      expect(t.surface.getCommonStyle(0, 1).textStyle.underline).toBe(true);
+      expect(cursorListener).toHaveBeenCalledTimes(1);
+
+      const tabEv = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+      t.textarea.dispatchEvent(tabEv);
+      expect(tabEv.defaultPrevented).toBe(true);
+    },
+  },
+  {
+    name: "Shift+Enter가 빈 목록 블록에서 개행 대신 listStyle을 해제한다",
+    group: "paragraph-style",
+    text: "ab",
+    run: (t) => {
+      dispatchKey(t, "End");
+      dispatchKey(t, "Enter");
+      t.surface.applyParagraphStyle({ start: 3, end: 3 }, { listStyle: { type: "bullet", level: 0 } });
+      expect(t.surface.getParagraphStyle({ start: 3, end: 3 }).paragraphStyle.listStyle?.type).toBe("bullet");
+      dispatchKey(t, "Enter", { shiftKey: true });
+      expect(t.surface.getParagraphStyle({ start: 3, end: 3 }).paragraphStyle.listStyle).toBeUndefined();
+      expect(t.committedPlainText()).toBe("ab\n");
+    },
+  },
+  {
+    name: "목록 블록 시작에서 Backspace 시 level을 1단계 줄이고 0이면 listStyle을 해제한다",
+    group: "paragraph-style",
+    text: "item",
+    run: (t) => {
+      t.surface.applyParagraphStyle({ start: 0, end: 4 }, { listStyle: { type: "bullet", level: 1 } });
+      dispatchKey(t, "Home");
+      dispatchKey(t, "Backspace");
+      expect(t.surface.getParagraphStyle({ start: 0, end: 4 }).paragraphStyle.listStyle?.level).toBe(0);
+      dispatchKey(t, "Backspace");
+      expect(t.surface.getParagraphStyle({ start: 0, end: 4 }).paragraphStyle.listStyle).toBeUndefined();
+      expect(t.committedPlainText()).toBe("item");
+    },
+  },
+  {
+    name: "Ctrl+A 전체선택 시 두 표면에서 cursorMove 이벤트가 발행된다",
+    group: "cursor",
+    text: "abcd",
+    run: (t) => {
+      const listener = vi.fn();
+      t.manager.addEventListener("cursorMove", listener);
+      dispatchKey(t, "a", { ctrlKey: true });
+      expect(listener).toHaveBeenCalledTimes(1);
+    },
+  },
+  {
+    name: "EditManager.applyInlineStyle·toggleInlineStyle이 두 표면의 선택 범위에 동일하게 적용된다",
+    group: "style",
+    text: "abcd",
+    run: (t) => {
+      dispatchKey(t, "a", { ctrlKey: true });
+      t.manager.applyInlineStyle({ underline: true });
+      expect(t.surface.getCommonStyle(0, 4).textStyle.underline).toBe(true);
+      t.manager.toggleInlineStyle("underline", true);
+      expect(t.surface.getCommonStyle(0, 4).textStyle.underline).not.toBe(true);
+    },
+  },
+  {
+    name: "커서 상태에서 pending 스타일 토글·메트릭 증감이 두 표면에서 동일하게 동작한다",
+    group: "style",
+    run: (t) => {
+      t.manager.togglePendingInlineStyle("underline", true);
+      expect(t.manager.pendingNextStyle?.underline).toBe(true);
+      t.manager.togglePendingInlineStyle("underline", true);
+      expect(t.manager.pendingNextStyle?.underline).toBeUndefined();
+      dispatchKey(t, "Period", { ctrlKey: true, shiftKey: true, code: "Period" });
+      expect(t.manager.pendingNextStyle?.fontSize).toBeGreaterThan(0);
+    },
+  },
+  {
+    name: "선택 범위에서 인라인 스타일 토글·왕복 해제가 두 표면에서 동일하게 동작한다",
+    group: "style",
+    text: "abcd",
+    run: (t) => {
+      dispatchKey(t, "a", { ctrlKey: true });
+      dispatchKey(t, "u", { ctrlKey: true });
+      expect(t.surface.getCommonStyle(0, 4).textStyle.underline).toBe(true);
+      dispatchKey(t, "u", { ctrlKey: true });
+      expect(t.surface.getCommonStyle(0, 4).textStyle.underline).not.toBe(true);
+    },
+  },
+  {
+    name: "Ctrl+] / Ctrl+[ 단축키로 목록 들여쓰기/내어쓰기가 두 표면에서 동일하게 동작한다",
+    group: "paragraph-style",
+    text: "item",
+    run: (t) => {
+      t.surface.applyParagraphStyle({ start: 0, end: 4 }, { listStyle: { type: "bullet", level: 0 } });
+      dispatchKey(t, "]", { ctrlKey: true, code: "BracketRight" });
+      expect(t.surface.getParagraphStyle({ start: 0, end: 4 }).paragraphStyle.listStyle?.level).toBe(1);
+      dispatchKey(t, "[", { ctrlKey: true, code: "BracketLeft" });
+      expect(t.surface.getParagraphStyle({ start: 0, end: 4 }).paragraphStyle.listStyle?.level).toBe(0);
+    },
+  },
+  {
+    name: "Ctrl+X 잘라내기 시 선택 텍스트가 삭제되고 cursorMove가 발행된다",
+    group: "clipboard",
+    text: "abcd",
+    run: (t) => {
+      const listener = vi.fn();
+      t.manager.addEventListener("cursorMove", listener);
+      dispatchKey(t, "a", { ctrlKey: true });
+      listener.mockClear();
+      dispatchKey(t, "x", { ctrlKey: true });
+      expect(t.committedPlainText()).toBe("");
+      expect(listener).toHaveBeenCalledTimes(1);
+    },
+  },
+  {
+    name: "paste ClipboardEvent 시 두 표면에서 정규화된 텍스트가 삽입되고 커서가 이동한다",
+    group: "clipboard",
+    text: "ad",
+    run: (t) => {
+      dispatchKey(t, "Home");
+      dispatchKey(t, "ArrowRight");
+      const pasteEv = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
+      Object.defineProperty(pasteEv, "clipboardData", {
+        value: { getData: () => "b\r\nc" },
+      });
+      t.textarea.dispatchEvent(pasteEv);
+      expect(t.committedPlainText()).toBe("ab\ncd");
+      expect(t.textarea.selectionStart).toBe(4);
+    },
+  },
+  {
+    group: "cursor",
+    name: "Escape — 선택 활성 시 선택만 해제(포커스 유지), 선택 없으면 blur",
+    text: "alpha beta",
+    run: (t) => {
+      dispatchKey(t, "a", { ctrlKey: true });
+      expect(currentSelection(t)).toEqual({ start: 0, end: 10 });
+      dispatchKey(t, "Escape");
+      expect(currentSelection(t)).toBeNull();
+      expect(currentOffset(t)).toBeGreaterThanOrEqual(0);
+      dispatchKey(t, "Escape");
+      expect(currentOffset(t)).toBe(-1);
+    },
+  },
+  {
+    group: "selection",
+    name: "Shift+Click — 기존 선택 없이 클릭해도 이전 오프셋에서 확장 선택된다",
+    text: "alpha beta",
+    run: (t) => {
+      const targetRect = t.surface.getCursorRect(5, "start");
+      if (targetRect === null) throw new Error("target rect missing");
+      const targetPoint = {
+        x: targetRect.left + targetRect.width / 2,
+        y: targetRect.top + targetRect.height / 2,
+      };
+      const targetEl = t.kind === "note"
+        ? (t.frameEl.shadowRoot?.querySelector("[data-footnote-id]") ?? t.frameEl)
+        : (t.frameEl.shadowRoot?.querySelector("[data-interaction-layer]") ?? t.frameEl);
+      targetEl.dispatchEvent(new MouseEvent("mousedown", {
+        button: 0,
+        shiftKey: true,
+        clientX: targetPoint.x,
+        clientY: targetPoint.y,
+        bubbles: true,
+        cancelable: true,
+      }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      const sel = currentSelection(t);
+      expect(sel).not.toBeNull();
+      expect(sel?.start).toBe(0);
+      expect(sel?.end).toBeGreaterThan(0);
+    },
+  },
+  {
+    name: "textarea DOM blur 시 커서 오버레이(visible)가 두 표면 모두 숨겨진다",
+    group: "lifetime",
+    run: (t) => {
+      t.textarea.dispatchEvent(new FocusEvent("blur"));
+      const cursorEl = t.frameEl.shadowRoot?.querySelector("x-layout-cursor") as { visible?: boolean } | null;
+      expect(cursorEl?.visible).toBe(false);
+    },
+  },
+  {
+    name: "Ctrl+X(cut) 후 논리 선택과 textarea 선택이 모두 해제된다",
+    group: "clipboard",
+    text: "alpha beta",
+    run: async (t) => {
+      await dragSelect(t, 0, 5);
+      dispatchKey(t, "x", { ctrlKey: true });
+      expect(t.committedPlainText()).toBe(" beta");
+      expect(currentSelection(t)).toBeNull();
+      const ta = currentTextarea(t);
+      expect(ta.selectionStart).toBe(ta.selectionEnd);
+    },
+  },
+  {
+    name: "선택 없이 clearCharacterStyleOverrides 호출 시 인접 동일 런의 오버라이드가 함께 지워진다",
+    group: "paragraph-style",
+    text: "alpha beta",
+    run: async (t) => {
+      await dragSelect(t, 0, 5);
+      t.manager.applyInlineStyle({ underline: true });
+      // 커서를 인덱스 3(선택 해제)으로 이동
+      if (t.kind === "note") t.manager.moveNoteCaret(3, null);
+      else t.manager.focusTextFrame(t.frameEl as never, { cursorOffset: 3 });
+      expect(t.manager.clearCharacterStyleOverrides()).toBe(true);
+      if (t.kind === "note") t.manager.moveNoteCaret(1, null);
+      else t.manager.focusTextFrame(t.frameEl as never, { cursorOffset: 1 });
+      expect(t.manager.currentStyle?.textStyle?.underline).not.toBe(true);
+    },
+  },
+  {
+    name: "선택 상태에서 clearParagraphStyleOverrides 호출 시 선택 구간 외 인라인 오버라이드는 유지된다",
+    group: "paragraph-style",
+    text: "alpha beta",
+    run: async (t) => {
+      await dragSelect(t, 6, 9);
+      t.manager.applyInlineStyle({ underline: true });
+      await dragSelect(t, 0, 5);
+      expect(t.manager.clearParagraphStyleOverrides()).toBe(true);
+      expect(t.surface.getCommonStyle(6, 9).textStyle.underline).toBe(true);
+    },
+  },
+  {
+    name: "선택 없이 applyStyleNameThenNext 호출 시 현재 문단 블록에만 스타일이 적용된다",
+    group: "paragraph-style",
+    text: "first\nsecond",
+    run: (t) => {
+      const docEl = document.querySelector("x-layout-document") as { engine?: { data: { styles?: unknown[] } } | null } | null;
+      const engine = docEl?.engine;
+      if (engine !== null && engine !== undefined) {
+        engine.data.styles = [
+          { name: "제목", type: "paragraph", nextStyle: "본문", paragraphStyle: { textAlign: "center" } },
+          { name: "본문", type: "paragraph", paragraphStyle: { textAlign: "left" } },
+        ];
+      }
+      if (t.kind === "note") t.manager.moveNoteCaret(2, null);
+      else t.manager.focusTextFrame(t.frameEl as never, { cursorOffset: 2 });
+      expect(t.manager.applyStyleNameThenNext("제목")).toBe(true);
+      expect(t.surface.getParagraphStyle({ start: 0, end: 5 }).styleName).toBe("제목");
+      expect(t.surface.getParagraphStyle({ start: 6, end: 12 }).styleName).not.toBe("본문");
+    },
+  },
+  {
+    name: "선택·편집 이벤트(selectionStart/selectionEnd/styleChange/cursorMove)가 두 표면에서 동일하게 발행된다",
+    group: "cursor",
+    text: "alpha beta",
+    run: async (t) => {
+      const order: string[] = [];
+      const selStart = vi.fn(() => { order.push("selectionStart"); });
+      const selEnd = vi.fn(() => { order.push("selectionEnd"); });
+      const styleChg = vi.fn(() => { order.push("styleChange"); });
+      const cursorMv = vi.fn(() => { order.push("cursorMove"); });
+      t.manager.addEventListener("selectionStart", selStart);
+      t.manager.addEventListener("selectionEnd", selEnd);
+      t.manager.addEventListener("styleChange", styleChg);
+      t.manager.addEventListener("cursorMove", cursorMv);
+
+      // Ctrl+A
+      dispatchKey(t, "a", { ctrlKey: true });
+      expect(selStart).toHaveBeenCalledTimes(1);
+      expect(selEnd).toHaveBeenCalledTimes(1);
+      expect(cursorMv).toHaveBeenCalledTimes(1);
+      expect(order).toEqual(["selectionStart", "selectionEnd", "styleChange", "cursorMove"]);
+
+      // Escape (clear selection)
+      order.length = 0;
+      selStart.mockClear();
+      selEnd.mockClear();
+      styleChg.mockClear();
+      cursorMv.mockClear();
+      dispatchKey(t, "Escape");
+      expect(selEnd).toHaveBeenCalledTimes(1);
+      expect(styleChg).toHaveBeenCalledTimes(1);
+      expect(cursorMv).toHaveBeenCalledTimes(1);
+      expect(order).toEqual(["selectionEnd", "styleChange", "cursorMove"]);
+
+      // dragSelect
+      styleChg.mockClear();
+      cursorMv.mockClear();
+      await dragSelect(t, 0, 5);
+      expect(styleChg).toHaveBeenCalled();
+      expect(cursorMv).toHaveBeenCalled();
+
+      // Ctrl+X
+      styleChg.mockClear();
+      cursorMv.mockClear();
+      dispatchKey(t, "x", { ctrlKey: true });
+      expect(styleChg).toHaveBeenCalledTimes(1);
+      expect(cursorMv).toHaveBeenCalledTimes(1);
+
+      // paste (스타일 동일 시 styleChange dedupe, pending 설정 시 styleChange 발행)
+      styleChg.mockClear();
+      cursorMv.mockClear();
+      const plainPasteEv = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
+      Object.defineProperty(plainPasteEv, "clipboardData", { value: { getData: () => "x" } });
+      t.textarea.dispatchEvent(plainPasteEv);
+      expect(styleChg).toHaveBeenCalledTimes(0);
+      expect(cursorMv).toHaveBeenCalledTimes(1);
+
+      t.manager.togglePendingInlineStyle("underline", true);
+      styleChg.mockClear();
+      cursorMv.mockClear();
+      const pasteEv = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
+      Object.defineProperty(pasteEv, "clipboardData", { value: { getData: () => "hi" } });
+      t.textarea.dispatchEvent(pasteEv);
+      expect(styleChg).toHaveBeenCalledTimes(1);
+      expect(cursorMv).toHaveBeenCalledTimes(1);
+    },
+  },
+  {
+    name: "더블클릭(단어)·트리플클릭(문단) 선택과 이벤트가 두 표면에서 동일하다",
+    group: "selection",
+    text: "alpha beta\ngamma",
+    run: (t) => {
+      const targetRect = t.surface.getCursorRect(2, "start");
+      if (targetRect === null) throw new Error("target rect missing");
+      const x = targetRect.left + targetRect.width / 2;
+      const y = targetRect.top + targetRect.height / 2;
+      const targetEl = t.kind === "note"
+        ? (t.frameEl.shadowRoot?.querySelector("[data-footnote-id]") ?? t.frameEl)
+        : (t.frameEl.shadowRoot?.querySelector("[data-interaction-layer]") ?? t.frameEl);
+
+      const selStart = vi.fn();
+      const selEnd = vi.fn();
+      const styleChg = vi.fn();
+      const cursorMv = vi.fn();
+      t.manager.addEventListener("selectionStart", selStart);
+      t.manager.addEventListener("selectionEnd", selEnd);
+      t.manager.addEventListener("styleChange", styleChg);
+      t.manager.addEventListener("cursorMove", cursorMv);
+
+      // 1st + 2nd click -> word selection (both surfaces use ClickCounter on click)
+      targetEl.dispatchEvent(new MouseEvent("mousedown", { button: 0, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      targetEl.dispatchEvent(new MouseEvent("click", { button: 0, clientX: x, clientY: y, bubbles: true }));
+      selStart.mockClear();
+      selEnd.mockClear();
+      styleChg.mockClear();
+      cursorMv.mockClear();
+      targetEl.dispatchEvent(new MouseEvent("mousedown", { button: 0, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      targetEl.dispatchEvent(new MouseEvent("click", { button: 0, clientX: x, clientY: y, bubbles: true }));
+      expect(currentSelection(t)).toEqual({ start: 0, end: 5 });
+      expect(selStart).toHaveBeenCalledTimes(1);
+      expect(selEnd).toHaveBeenCalledTimes(1);
+      expect(cursorMv).toHaveBeenCalledTimes(1);
+
+      // 3rd click -> paragraph selection (ClickCounter reaches 3 on both surfaces)
+      selStart.mockClear();
+      selEnd.mockClear();
+      styleChg.mockClear();
+      cursorMv.mockClear();
+      targetEl.dispatchEvent(new MouseEvent("mousedown", { button: 0, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      targetEl.dispatchEvent(new MouseEvent("click", { button: 0, clientX: x, clientY: y, bubbles: true }));
+      expect(currentSelection(t)).toEqual({ start: 0, end: 10 });
+      expect(selStart).toHaveBeenCalledTimes(1);
+      expect(selEnd).toHaveBeenCalledTimes(1);
+      expect(cursorMv).toHaveBeenCalledTimes(1);
+    },
+  },
+  {
+    name: "문자 스타일 이름 적용·재정의 페이로드 추출이 두 표면에서 동일하다",
+    group: "style",
+    text: "alpha",
+    run: (t) => {
+      const docEl = document.querySelector("x-layout-document") as { engine?: { data: { styles?: unknown[] } } | null } | null;
+      const engine = docEl?.engine;
+      if (engine !== null && engine !== undefined) {
+        engine.data.styles = [
+          { name: "강조", type: "character", textStyle: { italic: true } },
+        ];
+      }
+      // applyCharacterStyleName + extractStyleOverrideForRedefine
+      dispatchKey(t, "a", { ctrlKey: true });
+      t.manager.applyInlineStyle({ fontWeight: 700 });
+      expect(t.manager.applyCharacterStyleName("강조")).toBe(true);
+      const override = t.manager.extractStyleOverrideForRedefine("character");
+      expect(override?.textStylePatch.fontWeight).toBe(700);
+      expect(override?.textStylePatch.fontStyle).toBeUndefined();
+    },
+  },
+  {
+    name: "visibilitychange(hidden) 시 진행 중인 IME 조합이 확정되고 데이터가 보존된다",
+    group: "ime",
+    text: "ab",
+    run: (t) => {
+      dispatchKey(t, "End");
+      t.textarea.setSelectionRange(2, 2);
+      composeData(t.textarea, "compositionstart", "");
+      t.textarea.value = `${t.textarea.value}가`;
+      t.textarea.setSelectionRange(3, 3);
+      composeData(t.textarea, "compositionupdate", "가");
+      Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      expect(t.committedPlainText()).toBe("ab가");
+    },
+  },
+  {
+    name: "선택 영역 위에서 compositioncancel 시 원문이 복원되고 선택은 해제된다",
+    group: "ime",
+    text: "alpha",
+    run: async (t) => {
+      await dragSelect(t, 1, 4);
+      composeData(t.textarea, "compositionstart", "");
+      t.textarea.value = "a가a";
+      t.textarea.setSelectionRange(2, 2);
+      composeData(t.textarea, "compositionupdate", "가");
+      composeData(t.textarea, "compositioncancel", "");
+      expect(t.committedPlainText()).toBe("alpha");
+      expect(currentSelection(t)).toBeNull();
+    },
+  },
 ];
 
 const SURFACE_KINDS: readonly ParityKind[] = ["body", "note"];
@@ -855,6 +1293,7 @@ describe("surface-parity (두 표면 — 같은 시나리오, §9.2)", () => {
   for (const row of PARITY_ROWS) {
     it(`${row.group} — ${row.name}`, async () => {
       for (const kind of SURFACE_KINDS) {
+        document.body.innerHTML = "";
         const t = makeSurface(kind, row.text);
         try {
           await row.run(t);

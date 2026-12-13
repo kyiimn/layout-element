@@ -177,7 +177,7 @@ describe("long-doc EditManager commands — 1 commit = 1 Undo snapshot (WU-NOTE/
     expect(manager.updateFootnoteContent(fn!.id, "수정된 각주 본문")).toBe(true);
     expect(docEl.data.footnotes?.find((f) => f.id === fn?.id)?.content).toBe("수정된 각주 본문");
 
-    // 3) 미주 변환 — 본문 토큰 교환 + 레지스트리 이전이 한 커밋.
+    // 3) 미주 변환 — 본문 토큰 교환 + 레지스트리 이전 + 미주 스토리 텍스트 프레임 생성이 한 커밋.
     expect(manager.convertFootnotesToEndnotes()).toBe(true);
     const converted = docEl.data;
     expect(converted.footnotes ?? []).toHaveLength(0);
@@ -185,6 +185,15 @@ describe("long-doc EditManager commands — 1 commit = 1 Undo snapshot (WU-NOTE/
     expect(
       readTfContent(converted).some((c) => typeof c !== "string" && c.endnoteId === fn?.id),
     ).toBe(true);
+    const endnoteStories = (converted.stories ?? []).filter((s) => s.role === "endnote");
+    expect(endnoteStories.length).toBeGreaterThan(0);
+    expect(endnoteStories.every((s) => (s.textFrameIds ?? []).length > 0)).toBe(true);
+
+    // 3b) scope를 'story'로 변경 시 새 스토리별 미주 프레임도 자동 생성된다.
+    expect(manager.updateEndnoteOptions({ scope: "story" })).toBe(true);
+    const storyScopedEndnotes = (docEl.data.stories ?? []).filter((s) => s.role === "endnote");
+    expect(storyScopedEndnotes.length).toBeGreaterThan(0);
+    expect(storyScopedEndnotes.every((s) => (s.textFrameIds ?? []).length > 0)).toBe(true);
 
     // 4) Undo — 각주로 완전히 복원된다 (토큰·레지스트리·본문·호수).
     restore(docEl, snapshotWithFootnote);

@@ -19,18 +19,28 @@ import {
   type ViewportPoint,
   PendingStyleState,
   type PendingStyleTarget,
+  MULTI_CLICK_INTERVAL_MS,
   adjustMetricValue,
   applyParagraphBlockOverlay,
+  applyStyleNameThenNextToBlocks,
   applyStyleShortcutCommand,
-  copySelection,
+  computeClearedBlockListStylePatch,
   createClickCounter,
+  createPointerDragBatcher,
   createTextInputSession,
-  cutSelection,
+  executeClipboardAction,
+  extractStyleOverridePayload,
   finalizeOnBlur,
   finalizeOnVisibilityHidden,
   findWordBoundaries,
   guardCompositionInput,
+  indentListInBlocks,
   isCursorNavigationKey,
+  resolveBackspaceListStylePatch,
+  resolveClearCharacterStyleOverrideRange,
+  resolveClearParagraphOverrideInlineRange,
+  resolveEffectiveBlockListStyle,
+  resolveShiftClickAnchor,
   routeEditableKeyDown,
   pastePlainText,
   parseStyleShortcut,
@@ -40,8 +50,14 @@ import {
   type EditableKeyEvent,
   type EditableNavigationKey,
   type KeyRouting,
+  type PointerDragBatcher,
 } from "./core";
 import { createCommitScheduler, type CommitScheduler } from "./commit-scheduler";
+import {
+  createHiddenEditTextarea,
+  copyTextWithExecCommandFallback,
+  createNavigatorClipboardWriter,
+} from "./hidden-textarea";
 import type { TextLineData } from "@/types/layout/text/text-line.type";
 import type { TextInlineData } from "@/types/layout/text/text-inline.type";
 import type { TextVariableKind } from "@/types/layout/master-page.type";
@@ -49,7 +65,7 @@ import type { ParagraphBlockStyle } from "@/types/layout/text-frame.type";
 import { canonicalizeVariablePlaceholder } from "@/engine/master-resolver";
 import { TextEditCoordinateMapper } from "./text-edit-coordinate-mapper";
 import { EditManager } from "./edit-manager";
-import { DEFAULT_TEXT_ALIGN, Z_INDEX_TEXTAREA, DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM, TEXT_INLINE_STYLE_FIELDS, BLOCK_PARAGRAPH_STYLE_FIELDS, PARAGRAPH_STYLE_FIELDS, RIGHT_INDENT_TAB_CHAR, CURSOR_WIDTH_PX } from "@/constants";
+import { DEFAULT_TEXT_ALIGN, DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM, TEXT_INLINE_STYLE_FIELDS, BLOCK_PARAGRAPH_STYLE_FIELDS, PARAGRAPH_STYLE_FIELDS, RIGHT_INDENT_TAB_CHAR, CURSOR_WIDTH_PX } from "@/constants";
 import { firstNonEmpty, TextFrameEngine } from "@/engine/text-frame-engine";
 import { StoryEngine, findStoryFrameSlot, type DocumentEngine } from "@/engine";
 import {
@@ -80,11 +96,11 @@ import {
   normalizeInlineContent,
   resolvePatchAgainstInherit,
   stripRunFields,
-  removeStyleFieldInRange,
   insertTextIntoInline,
   deleteTextFromInline,
   runMapFromContent,
-  adjustStyleInRange,
+  adjustMetricInRunMap,
+  toggleStyleInRunMap,
   resolveRunBaseStyleForOffset,
   resolveNextParagraphStyleName,
   NumericInlineMetricField,
@@ -101,6 +117,8 @@ import { normalizeListLevel } from "@/engine/list-numbering";
  * 지연 배치가 프레임당 총 비용이 더 낮다 (실측 기준).
  */
 const POST_RENDER_DEFER_THRESHOLD = 8;
+const DOUBLE_CLICK_COUNT = 2;
+const TRIPLE_CLICK_COUNT = 3;
 
 /**
  * 폴백 클릭 rect 판정의 외곽 허용치(px). 클릭 좌표는 Chromium이 정수로
@@ -179,6 +197,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   private _handleDoubleClick: (event: MouseEvent) => void;
   private _handleVisibilityChange: () => void;
   private _clickCounter: ClickCounter;
+  private _handledDoubleClickInClick: boolean = false;
 
   /** 공유 입력 세션 — 조합 상태 + textarea 소유권/보류 정책의 단일 소스(본문·각주 공통). */
   private readonly _textInput = createTextInputSession();
@@ -210,15 +229,15 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   private _wasDragged: boolean = false;
   private _isFocused: boolean = false;
   private _pendingTextChangeOnBlur: boolean = false;
-  private _mousemoveRafId: number | null = null;
+  private readonly _dragBatcher: PointerDragBatcher = createPointerDragBatcher((x, y) => {
+    this._flushMouseDragSelection(x, y);
+  });
 
   /** 타이핑 커밋(postRender)에서 라인 끝 주차 bias를 확정하기 위한 대기 플래그. */
   private _pendingTypingBoundary: boolean = false;
 
   /** postRender의 커서/선택 배치 지연 rAF 핸들 (강제 리플로우 회피). */
   private _cursorSelectionRafId: number | null = null;
-  private _lastMouseX: number = 0;
-  private _lastMouseY: number = 0;
   /** 직전 커서 키 keydown의 event.key — 이관 시점 키 컨텍스트 기록용. */
   private _transferKey: string = '';
 
@@ -227,12 +246,13 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     this._manager = manager;
     this._mapper = new TextEditCoordinateMapper(textFrame, manager);
     this._commitScheduler = createCommitScheduler(() => this._commitPendingInput());
-    this._clickCounter = createClickCounter(300);
+    this._clickCounter = createClickCounter(MULTI_CLICK_INTERVAL_MS);
     this._keyRouting = {
       session: this._textInput,
       onEscape: (event) => this._handleEscapeKey(event),
       onCompositionCancel: (event) => {
         event.preventDefault();
+        event.stopPropagation();
         this._onCompositionCancel();
       },
       parkCompositionSelection: (offset, event) => {
@@ -306,18 +326,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       // 보류 입력 확정은 조합 여부와 무관하다 — 일반 입력 중 hidden 전환에서
       // 미커밋 dirty가 남으면 extractData dirty 가드가 throw한다.
       finalizeOnVisibilityHidden(this._textInput, {
-        onCompositionPending: (compositionLength) => {
-          this._resetCompositionState();
-          const model = this._textFrame.model;
-          if (model) {
-            const winStart = this._taWindowStart();
-            const taComposed = this._textarea.value.length
-              - this._compositionBeforeContent.slice(winStart, this._taWindowEnd()).length;
-            this._cursorModel.offset = this._textInput.compositionStartOffset + Math.max(compositionLength, taComposed);
-            this._cursorModel.bias = 'start';
-            this._textFrame.scheduleRender();
-          }
-        },
+        onCompositionPending: (compositionLength) => this._applyPendingCompositionOnFinalize(compositionLength, true),
         onCommit: () => this._commitScheduler.flush(),
       });
     };
@@ -508,10 +517,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
 
     this._commitScheduler.cancel();
 
-    if (this._mousemoveRafId !== null) {
-      cancelAnimationFrame(this._mousemoveRafId);
-      this._mousemoveRafId = null;
-    }
+    this._dragBatcher.cancel();
 
     if (this._cursorSelectionRafId !== null) {
       cancelAnimationFrame(this._cursorSelectionRafId);
@@ -691,22 +697,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   }
 
   private _createTextarea(): HTMLTextAreaElement {
-    const textarea = document.createElement("textarea");
-    textarea.style.position = "absolute";
-    textarea.style.opacity = "0";
-    textarea.style.width = "1px";
-    textarea.style.height = "1px";
-    textarea.style.pointerEvents = "none";
-    textarea.style.border = "none";
-    textarea.style.padding = "0";
-    textarea.style.margin = "0";
-    textarea.style.resize = "none";
-    textarea.style.overflow = "hidden";
-    textarea.style.zIndex = String(Z_INDEX_TEXTAREA);
-    textarea.setAttribute("tabindex", "-1");
-    textarea.setAttribute("role", "textbox");
-    textarea.setAttribute("aria-label", "텍스트 편집 영역");
-    return textarea;
+    return createHiddenEditTextarea();
   }
 
   private _onClick(event: MouseEvent): void {
@@ -717,10 +708,16 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
 
     const clickCount = this._clickCounter.record(event.clientX, event.clientY);
 
-    if (clickCount >= 3) {
+    if (clickCount >= TRIPLE_CLICK_COUNT) {
       event.preventDefault();
       this._clickCounter.reset();
       this._onTripleClick(event);
+      return;
+    }
+
+    if (clickCount === DOUBLE_CLICK_COUNT) {
+      this._handledDoubleClickInClick = true;
+      this._onDoubleClick(event);
       return;
     }
 
@@ -765,6 +762,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       this._updateCursorPosition();
       this._updateSelection();
       this.focus();
+      this._emitStyleChange();
+      this._manager._notifyCursorMove(this);
       return;
     }
 
@@ -780,7 +779,26 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     if (this._textFrame.model?.isThreadtextFrame && this._manager._resolveThreadFocusRedirect(this._textFrame)) {
       return;
     }
-    this._selectAll();
+    const sourceOffset = this._getSourceOffsetFromEvent(event) ?? this._cursorModel.offset;
+    const range = this.paragraphRangeAt(sourceOffset);
+    if (range === null) {
+      this._selectAll();
+      return;
+    }
+    this._cursorModel.selection = new SelectionRange(
+      { textOffset: range.start },
+      { textOffset: range.end },
+    );
+    this._cursorModel.offset = range.end;
+    this._cursorModel.bias = "start";
+    this._syncTextareaSelection();
+    this.focus();
+    this._updateCursorPosition();
+    this._updateSelection();
+    this._manager._notifySelectionStart(this);
+    this._manager._notifySelectionEnd(this);
+    this._emitStyleChange();
+    this._manager._notifyCursorMove(this);
   }
 
   private _getSourceOffsetFromEvent(event: MouseEvent): number | null {
@@ -796,6 +814,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     if (event.button !== 0) return;
 
     this._wasDragged = false;
+    this._handledDoubleClickInClick = false;
 
     const sourceOffset = this._getSourceOffsetFromEvent(event);
     event.preventDefault();
@@ -823,8 +842,6 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
             this._cursorModel.selection = null;
           }
           this._isMouseDown = true;
-          this._lastMouseX = event.clientX;
-          this._lastMouseY = event.clientY;
           this._selectionAnchor = targetOffset;
           this._syncTextareaSelection();
           this.focus();
@@ -839,9 +856,14 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     }
 
     this._isMouseDown = true;
-    this._lastMouseX = event.clientX;
-    this._lastMouseY = event.clientY;
     if (event.shiftKey) {
+      this._selectionAnchor = resolveShiftClickAnchor(
+        this._cursorModel.selection
+          ? { start: this._cursorModel.selection.anchor.textOffset, end: this._cursorModel.selection.focus.textOffset }
+          : null,
+        this._selectionAnchor,
+        this._cursorModel.offset,
+      );
       this._extendSelection(sourceOffset);
       this._syncTextareaSelection();
       this.focus();
@@ -860,54 +882,51 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     this.focus();
     this._updateCursorPosition();
     this._updateSelection();
-    this._emitStyleChange();
-    this._manager._notifyCursorMove(this);
     document.addEventListener("mousemove", this._handleMouseMove);
   }
 
   private _onMouseMove(event: MouseEvent): void {
     if (!this._isMouseDown) return;
-    this._lastMouseX = event.clientX;
-    this._lastMouseY = event.clientY;
-    if (this._mousemoveRafId !== null) return;
 
     if (!this._wasDragged) {
       this._wasDragged = true;
       this._manager._notifySelectionStart(this);
     }
 
-    this._mousemoveRafId = requestAnimationFrame(() => {
-      this._mousemoveRafId = null;
-      if (!this._isMouseDown) return;
+    this._dragBatcher.schedule(event.clientX, event.clientY);
+  }
 
-      const result = this._mapper.getNearestOffsetFromPoint(this._lastMouseX, this._lastMouseY);
-      let focusOffset: number | null = null;
-      if (result !== null && this._isOwnTextFramePoint(this._lastMouseX, this._lastMouseY)) {
-        focusOffset = result.textOffset;
-      } else if (this._textFrame.model?.isThreadtextFrame) {
-        // 자기 문단 밖 좌표 — 스레드 프레임만 체인 폴백으로 확장한다.
-        // 엔진 getOffsetFromPoint의 nearest 폴백이 문단 밖에서도 non-null을
-        // 반환하므로(라인 끝 클램프) "result === null" 트리거는 발화하지
-        // 않는다 — rect 게이트가 외부 프레임 좌표를 걸러낸다 (실측: 게이트
-        // 없으면 frame1 드래그가 frame2 위에서 garbage nearest로 수렴).
-        focusOffset = this._mapCrossThreadFocus();
-      } else {
-        focusOffset = result ? result.textOffset : null;
-      }
-      if (focusOffset === null) return;
+  /** 보류 중인 드래그 좌표를 선택 범위로 반영한다(rAF 콜백·mouseup 플러시 공용). */
+  private _flushMouseDragSelection(x: number, y: number): void {
+    if (!this._isMouseDown) return;
 
-      const anchor = this._selectionAnchor ?? this._cursorModel.offset;
-      this._cursorModel.selection = SelectionRange.fromOffsets(anchor, focusOffset);
-      this._cursorModel.offset = focusOffset;
-      this._cursorModel.bias = 'start';
-      this._syncTextareaSelection();
-      this._updateCursorPosition();
-      this._updateSelection();
-      // 의도적으로 이벤트를 발생시키지 않는다.
-      // 드래그 중 매 프레임 이벤트를 발생시키면 성능 부하가 크다.
-      // selectionStart(드래그 시작)와 selectionEnd(마우스 업) 사이의
-      // 변경은 통지하지 않고, selectionEnd에서 최종 선택 영역을 전달한다.
-    });
+    const result = this._mapper.getNearestOffsetFromPoint(x, y);
+    let focusOffset: number | null = null;
+    if (result !== null && this._isOwnTextFramePoint(x, y)) {
+      focusOffset = result.textOffset;
+    } else if (this._textFrame.model?.isThreadtextFrame) {
+      // 자기 문단 밖 좌표 — 스레드 프레임만 체인 폴백으로 확장한다.
+      // 엔진 getOffsetFromPoint의 nearest 폴백이 문단 밖에서도 non-null을
+      // 반환하므로(라인 끝 클램프) "result === null" 트리거는 발화하지
+      // 않는다 — rect 게이트가 외부 프레임 좌표를 걸러낸다 (실측: 게이트
+      // 없으면 frame1 드래그가 frame2 위에서 garbage nearest로 수렴).
+      focusOffset = this._mapCrossThreadFocus(x, y);
+    } else {
+      focusOffset = result ? result.textOffset : null;
+    }
+    if (focusOffset === null) return;
+
+    const anchor = this._selectionAnchor ?? this._cursorModel.offset;
+    this._cursorModel.selection = SelectionRange.fromOffsets(anchor, focusOffset);
+    this._cursorModel.offset = focusOffset;
+    this._cursorModel.bias = 'start';
+    this._syncTextareaSelection();
+    this._updateCursorPosition();
+    this._updateSelection();
+    // 의도적으로 이벤트를 발생시키지 않는다.
+    // 드래그 중 매 프레임 이벤트를 발생시키면 성능 부하가 크다.
+    // selectionStart(드래그 시작)와 selectionEnd(마우스 업) 사이의
+    // 변경은 통지하지 않고, selectionEnd에서 최종 선택 영역을 전달한다.
   }
 
   /**
@@ -947,7 +966,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
    * @returns story 절대 focus 오프셋. 폴백 불가면 null.
    * @throws 없음
    */
-  private _mapCrossThreadFocus(): number | null {
+  private _mapCrossThreadFocus(x: number, y: number): number | null {
     if (!this._textInput.canWriteTextarea) return null;
     const model = this._textFrame.model;
     if (!model?.isThreadtextFrame) return null;
@@ -955,18 +974,15 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const threadId = this._manager.threadSelection?.threadId
       ?? this._manager.findThreadIdByTextFrame(textFrameId);
     if (!threadId) return null;
-    const hit = this._manager.mapPointToThreadOffset(threadId, this._lastMouseX, this._lastMouseY);
+    const hit = this._manager.mapPointToThreadOffset(threadId, x, y);
     return hit ? hit.textOffset : null;
   }
 
   private _onMouseUp(_event: MouseEvent): void {
     if (!this._isMouseDown) return;
+    this._dragBatcher.flush();
     this._isMouseDown = false;
     this._selectionAnchor = null;
-    if (this._mousemoveRafId !== null) {
-      cancelAnimationFrame(this._mousemoveRafId);
-      this._mousemoveRafId = null;
-    }
     document.removeEventListener("mousemove", this._handleMouseMove);
 
     // 텍스트 드래그 선택이 있었으면 후속 click 이벤트가 LayoutSelectionController
@@ -978,7 +994,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       this._manager._suppressLayoutClick();
     }
 
-    if (this._cursorModel.selection) {
+    if (this._wasDragged && this._cursorModel.selection) {
       this._manager._notifySelectionEnd(this);
       this._emitStyleChange();
       this._manager._notifyCursorMove(this);
@@ -987,6 +1003,10 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
 
   private _onDoubleClick(event: MouseEvent): void {
     event.preventDefault();
+    if (this._handledDoubleClickInClick && event.type === "dblclick") {
+      this._handledDoubleClickInClick = false;
+      return;
+    }
 
     let sourceOffset = this._getSourceOffsetFromEvent(event);
     // 인터랙션 레이어 경로(span 부재) 또는 빈공간 더블클릭 — 매핑을 엔진
@@ -1008,6 +1028,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
 
     const content = this._getPlainText();
     const { start, end } = findWordBoundaries(content, sourceOffset);
+    if (end <= start) return;
     this._cursorModel.selection = SelectionRange.fromOffsets(start, end);
     this._cursorModel.offset = end;
     this._cursorModel.bias = 'start';
@@ -1017,6 +1038,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     this._updateSelection();
     this._manager._notifySelectionStart(this);
     this._manager._notifySelectionEnd(this);
+    this._emitStyleChange();
     this._manager._notifyCursorMove(this);
   }
 
@@ -1034,6 +1056,20 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     this.normalizeNow();
   }
 
+  private _applyPendingCompositionOnFinalize(compositionLength: number, scheduleRender: boolean): void {
+    this._resetCompositionState();
+    const model = this._textFrame.model;
+    if (!model) return;
+    const winStart = this._taWindowStart();
+    const taComposed = this._textarea.value.length
+      - this._compositionBeforeContent.slice(winStart, this._taWindowEnd()).length;
+    this._cursorModel.offset = this._textInput.compositionStartOffset + Math.max(compositionLength, taComposed);
+    this._cursorModel.bias = 'start';
+    if (scheduleRender) {
+      this._textFrame.scheduleRender();
+    }
+  }
+
   private _onBlur(): void {
     this._isFocused = false;
     this._wasFocused = false;
@@ -1041,17 +1077,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     // key-policy가 소유한다. 커밋/알림은 정확히 한 경로만 수행해 blur →
     // _releaseFocus 경로의 textChange 중복 발행을 막는다.
     finalizeOnBlur(this._textInput, {
-      onCompositionPending: (compositionLength) => {
-        this._resetCompositionState();
-        const model = this._textFrame.model;
-        if (model) {
-          const winStart = this._taWindowStart();
-          const taComposed = this._textarea.value.length
-            - this._compositionBeforeContent.slice(winStart, this._taWindowEnd()).length;
-          this._cursorModel.offset = this._textInput.compositionStartOffset + Math.max(compositionLength, taComposed);
-          this._cursorModel.bias = 'start';
-        }
-      },
+      onCompositionPending: (compositionLength) => this._applyPendingCompositionOnFinalize(compositionLength, false),
       onCommit: () => this._commitScheduler.flush(),
       onNotifyTextChange: () => {
         this._textFrame.scheduleRender();
@@ -1133,25 +1159,25 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
 
   /** Ctrl/Cmd+A/C/X — 전체선택·복사·잘라내기. */
   private _handleClipboardAction(action: EditableClipboardAction, event: EditableKeyEvent): void {
-    if (action === "selectAll") {
-      if (!this._hasEditableModel()) return;
-      event.preventDefault();
-      event.stopPropagation();
-      this._selectAll();
-      this._manager._notifyCursorMove(this);
-      return;
-    }
+    if (action === "selectAll" && !this._hasEditableModel()) return;
     event.preventDefault();
     event.stopPropagation();
     const selection = this._cursorModel.selection;
-    if (!selection) return;
-    const { start, end } = selection.normalized();
-    const onFail = (text: string): void => this._copyWithFallback(text);
-    if (action === "cut") {
-      cutSelection(this, start.textOffset, end.textOffset, onFail);
-    } else {
-      copySelection(this, start.textOffset, end.textOffset, onFail);
-    }
+    if (action !== "selectAll" && !selection) return;
+    const normalized = selection?.normalized();
+    const start = normalized?.start.textOffset ?? 0;
+    const end = normalized?.end.textOffset ?? 0;
+    executeClipboardAction(
+      this,
+      action,
+      start,
+      end,
+      () => {
+        this._selectAll();
+      },
+      (text) => this._copyWithFallback(text),
+      createNavigatorClipboardWriter(),
+    );
   }
 
   /** 화살표·Home/End 내비게이션 — 공유 코어 `text-navigation` 소비. */
@@ -1209,12 +1235,12 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       const curBlockIdx = getBlockIndexAtPlainOffset(plain, offset);
       const curBlockRange = blockRanges[curBlockIdx];
       const curBlockLs = this._getResolvedBlockListStyle(model, curBlockIdx);
-      if (curBlockRange && offset === curBlockRange.start && curBlockLs !== undefined) {
-        if ((curBlockLs.level ?? 0) > 0) {
-          this._setBlockListStyle(curBlockIdx, {
-            ...curBlockLs,
-            level: normalizeListLevel((curBlockLs.level ?? 0) - 1),
-          });
+      const listPatch = curBlockRange && offset === curBlockRange.start
+        ? resolveBackspaceListStylePatch(curBlockLs)
+        : null;
+      if (listPatch !== null) {
+        if (listPatch.action === "outdent") {
+          this._setBlockListStyle(curBlockIdx, listPatch.listStyle);
         } else {
           this._clearBlockListStyle(curBlockIdx);
         }
@@ -1232,6 +1258,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         this._taResyncAfterWindowChange();
         this._cursorModel.offset = delStart;
         this._debouncedRender();
+        this._emitStyleChange();
         this._pruneOrphanedIfTokenRemoved(prevRuns, delStart, delStart + delLen);
       }
       return true;
@@ -1249,6 +1276,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       this._taResyncAfterWindowChange();
       this._cursorModel.offset = delStart;
       this._debouncedRender();
+      this._emitStyleChange();
       this._pruneOrphanedIfTokenRemoved(prevRuns, delStart, delStart + delLen);
     }
     return true;
@@ -1284,6 +1312,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       deleteTextFromInline(model.textContent, replaceStart, deleteLen),
       replaceStart,
       "\n",
+      this._pendingState.value,
     );
     this._syncParagraphsOnSplice(
       model,
@@ -1324,6 +1353,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       deleteTextFromInline(model.textContent, tabInsertAt, tabDeleteLen),
       tabInsertAt,
       RIGHT_INDENT_TAB_CHAR,
+      this._pendingState.value,
     );
     this._syncParagraphsOnSplice(model, plainBefore, tabInsertAt, tabDeleteLen, RIGHT_INDENT_TAB_CHAR);
     this._runMap = runMapFromContent(model.textContent);
@@ -1331,6 +1361,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     this._taResyncAfterWindowChange();
     this._cursorModel.selection = null;
     this._debouncedRender();
+    this._emitStyleChange();
+    this._manager._notifyCursorMove(this);
     return true;
   }
 
@@ -1361,7 +1393,13 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   private _extendSelection(newOffset: number): void {
     this._releasePendingOnCursorMove();
     const current = this._cursorModel;
-    const anchor = current.selection?.anchor.textOffset ?? current.offset;
+    const anchor = resolveShiftClickAnchor(
+      current.selection
+        ? { start: current.selection.anchor.textOffset, end: current.selection.focus.textOffset }
+        : null,
+      this._selectionAnchor,
+      current.offset,
+    );
     current.selection = SelectionRange.fromOffsets(anchor, newOffset);
     current.offset = newOffset;
     // Shift 이동은 bias-blind (라인 경계 소속은 확정되지 않음 — selection이 활성인 동안 렌더가 숨는다).
@@ -1369,24 +1407,20 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   }
 
   private _syncTextareaSelection(): void {
-    const sel = this._cursorModel.selection;
-    if (sel) {
-      this._taSetSelection();
-    } else {
-      this._taSetSelection();
-    }
+    this._taSetSelection();
   }
 
   private _copyWithFallback(text: string): void {
     // window 뷰 강등: 저장/복원은 "현재 window 로컬 값 + 로컬 selection"이다.
-    const saved = this._textarea.value;
-    const savedStart = this._taReadSelection().start - this._taWindowStart();
-    const savedEnd = this._taReadSelection().end - this._taWindowStart();
-    this._taSetWindowText(text);
-    this._textarea.select();
-    document.execCommand("copy");
-    this._taSetWindowText(saved);
-    this._taSetSelectionWindow(savedStart, savedEnd);
+    copyTextWithExecCommandFallback(this._textarea, text, {
+      readSelection: () => {
+        const sel = this._taReadSelection();
+        const winStart = this._taWindowStart();
+        return { start: sel.start - winStart, end: sel.end - winStart };
+      },
+      setValue: (value) => this._taSetWindowText(value),
+      restoreSelection: (start, end) => this._taSetSelectionWindow(start, end),
+    });
   }
 
   private _onPaste(event: ClipboardEvent): void {
@@ -1425,6 +1459,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     this._updateSelection();
     this._manager._notifySelectionStart(this);
     this._manager._notifySelectionEnd(this);
+    this._emitStyleChange();
+    this._manager._notifyCursorMove(this);
   }
 
   _clearSelection(): void {
@@ -1437,6 +1473,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     if (hadSelection) {
       this._manager._notifySelectionEnd(this);
     }
+    this._emitStyleChange();
+    this._manager._notifyCursorMove(this);
   }
 
   /**
@@ -2011,13 +2049,15 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       const stories = StoryEngine.validate(engine.data.stories);
       const slot = findStoryFrameSlot(stories, frameId);
       if (slot !== null) {
-        const story = stories[slot.storyIndex]!;
-        const frameIds = (story.textFrameIds ?? []).filter(
-          (id) => engine.findEngineById(id) instanceof TextFrameEngine,
-        );
-        const head = engine.findEngineById(frameIds[0] ?? frameId);
-        const plainText = head instanceof TextFrameEngine ? inlineToPlain(head.textContent).text : "";
-        return { storyId: story.id ?? null, frameIds, plainText };
+        const story = stories[slot.storyIndex];
+        if (story !== undefined) {
+          const frameIds = (story.textFrameIds ?? []).filter(
+            (id) => engine.findEngineById(id) instanceof TextFrameEngine,
+          );
+          const head = engine.findEngineById(frameIds[0] ?? frameId);
+          const plainText = head instanceof TextFrameEngine ? inlineToPlain(head.textContent).text : "";
+          return { storyId: story.id ?? null, frameIds, plainText };
+        }
       }
     }
     const frameEngine = this._textFrame.engine;
@@ -2060,7 +2100,9 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     this._updateCursorPosition();
     this._updateSelection();
     this._pruneOrphanedIfTokenRemoved(prevRuns, adjusted.adjustedDelStart, adjusted.adjustedDelEnd);
+    this._emitStyleChange();
     this._manager._notifyTextChange(this);
+    this._manager._notifyCursorMove(this);
   }
 
   getCursorRect(offset: number, bias: CursorBias): CursorRect | null {
@@ -2148,7 +2190,11 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
 
   applyParagraphStyleName(range: TextRange, name: string | null): void {
     this._applyParagraphPatch(range, (block) => {
-      block.styleName = name ?? undefined;
+      if (name === null) {
+        delete block.styleName;
+      } else {
+        block.styleName = name;
+      }
     });
   }
 
@@ -2166,16 +2212,19 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const blockRanges = getBlockRangesFromPlain(plain);
     const startBlock = getBlockIndexAtPlainOffset(plain, range.start);
     const endBlock = getBlockIndexAtPlainOffset(plain, Math.max(range.start, range.end - 1));
-    const next = applyParagraphBlockOverlay(
-      model.paragraphs,
-      blockRanges.length,
-      startBlock,
-      endBlock,
-      overlay,
+    const next = normalizeParagraphBlocks(
+      applyParagraphBlockOverlay(
+        model.paragraphs,
+        blockRanges.length,
+        startBlock,
+        endBlock,
+        overlay,
+      ),
     );
     model.paragraphs = next;
     this._textFrame.syncParagraphsFromModel(next);
     this._textFrame.flushRender();
+    this._emitStyleChange();
     this._manager._notifyTextChange(this);
   }
 
@@ -2243,6 +2292,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         this._scheduleCursorSelectionUpdate();
       }
       this._debouncedRender();
+      this._emitStyleChange();
       if (adjustLen > 0) {
         this._pruneOrphanedIfTokenRemoved(prevRuns, adjusted.adjustedDelStart, adjusted.adjustedDelEnd);
       }
@@ -2348,10 +2398,11 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     this._runMap = runMapFromContent(model.textContent);
     this._cursorModel.offset = adjusted.adjustedDelStart + replacement.length;
     this._cursorModel.bias = 'start';
-    this._taResyncAfterWindowChange();
     this._cursorModel.selection = null;
+    this._taResyncAfterWindowChange();
 
     this._debouncedRender();
+    this._emitStyleChange();
   }
 
   private _onCompositionStart(): void {
@@ -2616,7 +2667,9 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       if (!col.shadowRoot) continue;
       const spans = col.shadowRoot.querySelectorAll<HTMLSpanElement>('span[data-source-offset]');
       for (const span of spans) {
-        const offset = parseInt(span.dataset.sourceOffset!, 10);
+        const rawOffset = span.dataset.sourceOffset;
+        if (rawOffset === undefined) continue;
+        const offset = parseInt(rawOffset, 10);
         if (offset >= localStart && offset < localStart + len) {
           if (span.dataset.temporary === 'true') continue;
           // 조합 경로 — forceUnderline=true로 IME 피드백 마커를 강제 활성한다.
@@ -3127,8 +3180,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     // 없어도 문단 effective 장식은 적용된다(확정 렌더 폴백과 동일).
     if (model) {
       const eff = model.effectiveTextStyle;
-      const ulOn = (inlineStyle?.underline ?? eff.underline!) === true;
-      const blOn = (inlineStyle?.breakline ?? eff.breakline!) === true;
+      const ulOn = (inlineStyle?.underline ?? eff.underline) === true;
+      const blOn = (inlineStyle?.breakline ?? eff.breakline) === true;
       if (ulOn || blOn) {
         this._applyOptimisticDecorations(span, lineMaxFs, inlineStyle);
       }
@@ -3213,7 +3266,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const model = this._textFrame.model;
     if (!model) return;
     const eff = model.effectiveTextStyle;
-    const fs = inlineStyle?.fontSize ?? eff.fontSize!;
+    const fs = inlineStyle?.fontSize ?? eff.fontSize ?? lineMaxFontSize;
     const thickness = Math.max(fs * DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM);
 
     const kinds: Array<{ kind: 'underline' | 'breakline'; on: boolean; colorName?: string; y: number }> = [
@@ -3222,7 +3275,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         // 조합 경로(forceUnderline=true)는 IME 피드백 마커로 런 설정과 무관하게
         // 항상 그린다 — canvas 경로 getCompositionMarkerRects의 강제 활성과 동일
         // 표면 무관 계약 (§6.2). 런 장식 경로(기본 false)는 런 설정을 따른다.
-        on: forceUnderline || (inlineStyle?.underline ?? eff.underline!) === true,
+        on: forceUnderline || (inlineStyle?.underline ?? eff.underline) === true,
         // 엔진 _computeDecorations와 동일 폴백 체인 (런 장식색상 → 문단 장식색상 →
         // 런 글자색상 → 문단 글자색상). firstNonEmpty 단일 소스 — ''도 "값 없음"으로 skip.
         colorName: firstNonEmpty(inlineStyle?.underlineColor, eff.underlineColor, inlineStyle?.color, eff.color),
@@ -3230,7 +3283,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       },
       {
         kind: 'breakline',
-        on: (inlineStyle?.breakline ?? eff.breakline!) === true,
+        on: (inlineStyle?.breakline ?? eff.breakline) === true,
         colorName: firstNonEmpty(inlineStyle?.breaklineColor, eff.breaklineColor, inlineStyle?.color, eff.color),
         y: lineMaxFontSize / 2 - thickness / 2,
       },
@@ -3964,12 +4017,9 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
    * 현재 커서 위치의 스타일이 이전과 다를 때만 styleChange 이벤트를 발생시킨다.
    */
   private _emitStyleChange(): void {
-    const current = this.currentStyle;
-    const json = JSON.stringify(current);
-    if (json !== this._pendingState.lastStyleJson) {
-      this._pendingState.lastStyleJson = json;
+    this._pendingState.emitStyleChangeIfChanged(this.currentStyle, () => {
       this._manager._notifyStyleChange(this);
-    }
+    });
   }
 
   /**
@@ -4116,13 +4166,15 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     }
 
     const { startBlock, endBlock } = this._resolveSelectedBlockRange(plain);
-    const arr = this._promoteFrameStyleToBlocks(model.paragraphs, totalBlocks);
-
-    let currName = startStyleName;
-    for (let b = startBlock; b <= endBlock; b++) {
-      arr[b] = { styleName: currName };
-      currName = resolveNextParagraphStyleName(styles, currName) ?? currName;
-    }
+    const promoted = this._promoteFrameStyleToBlocks(model.paragraphs, totalBlocks);
+    const arr = applyStyleNameThenNextToBlocks(
+      promoted,
+      totalBlocks,
+      startBlock,
+      endBlock,
+      startStyleName,
+      styles,
+    );
 
     const normalized = normalizeParagraphBlocks(arr);
     model.paragraphs = normalized;
@@ -4201,13 +4253,15 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
           return { startBlock: b, endBlock: b };
         })();
 
-    const blockRanges = getBlockRangesFromPlain(plain);
-    const rangeStart = hasSelection
-      ? normSel.start.textOffset
-      : (blockRanges[startBlock]?.start ?? 0);
-    const rangeEnd = hasSelection
-      ? normSel.end.textOffset
-      : (blockRanges[endBlock]?.end ?? plain.length);
+    const selRange = hasSelection
+      ? { start: normSel.start.textOffset, end: normSel.end.textOffset }
+      : null;
+    const { start: rangeStart, end: rangeEnd } = resolveClearParagraphOverrideInlineRange(
+      plain,
+      startBlock,
+      endBlock,
+      selRange,
+    );
 
     const existing = model.paragraphs ?? [];
     const frameStyleName = this._textFrame.styleName;
@@ -4276,36 +4330,13 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const offset = this._cursorModel.offset;
     const sel = this._cursorModel.selection;
     const normSel = sel?.normalized();
-    const hasSelection = normSel !== undefined && normSel.start.textOffset < normSel.end.textOffset;
+    const selRange = normSel !== undefined && normSel.start.textOffset < normSel.end.textOffset
+      ? { start: normSel.start.textOffset, end: normSel.end.textOffset }
+      : null;
+    const range = resolveClearCharacterStyleOverrideRange(plain, this._runMap, offset, selRange);
+    if (range === null) return false;
 
-    let rangeStart = 0;
-    let rangeEnd = 0;
-    if (hasSelection) {
-      rangeStart = normSel.start.textOffset;
-      rangeEnd = normSel.end.textOffset;
-    } else if (offset > 0 && plain[offset - 1] !== "\n") {
-      const targetIdx = this._runMap.findIndex((e) => e.start <= offset - 1 && offset - 1 < e.end);
-      if (targetIdx >= 0) {
-        const targetEntry = this._runMap[targetIdx]!;
-        rangeStart = targetEntry.start;
-        rangeEnd = targetEntry.end;
-        if (targetEntry.characterStyleName !== undefined) {
-          for (let i = targetIdx - 1; i >= 0; i--) {
-            const prev = this._runMap[i]!;
-            if (prev.end !== rangeStart || prev.characterStyleName !== targetEntry.characterStyleName) break;
-            rangeStart = prev.start;
-          }
-          for (let i = targetIdx + 1; i < this._runMap.length; i++) {
-            const next = this._runMap[i]!;
-            if (next.start !== rangeEnd || next.characterStyleName !== targetEntry.characterStyleName) break;
-            rangeEnd = next.end;
-          }
-        }
-      }
-    }
-    if (rangeEnd <= rangeStart) return false;
-
-    this._runMap = clearInlineStyleOverridesInRange(this._runMap, rangeStart, rangeEnd);
+    this._runMap = clearInlineStyleOverridesInRange(this._runMap, range.start, range.end);
     model.textContent = plainToInline(plain, this._runMap);
     this._textFrame.flushRender();
 
@@ -4333,90 +4364,39 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const model = this._textFrame.model;
     if (!model) return null;
     const cur = this.currentStyle;
-
-    if (targetType === "character") {
-      const styleName = cur.characterStyleName;
-      if (!styleName || cur.characterStyleNameMixed || !cur.characterStyleNameOverride) {
-        return null;
-      }
-      const sel = this._cursorModel.selection?.normalized();
-      const hasSel = sel !== undefined && sel.start.textOffset < sel.end.textOffset;
-      const start = hasSel ? sel.start.textOffset : Math.max(0, this._cursorModel.offset - 1);
-      const end = hasSel ? sel.end.textOffset : Math.min(this._getPlainText().length, start + 1);
-      const matchingEntries = this._runMap.filter((entry) => entry.end > start && entry.start < end);
-      const textStylePatch: Partial<TextStyle> = {};
-      if (matchingEntries.length > 0) {
-        const firstStyle = matchingEntries[0]!.style ?? {};
-        for (const [key, val] of Object.entries(firstStyle)) {
-          if (val === undefined) continue;
-          const allMatch = matchingEntries.every(
-            (e) => (e.style as Record<string, unknown> | undefined)?.[key] === val,
-          );
-          if (allMatch) {
-            (textStylePatch as Record<string, unknown>)[key] = val;
-          }
-        }
-      }
-      return {
-        targetType: "character",
-        styleName,
-        textStylePatch,
-        paragraphStylePatch: {},
-      };
-    }
-
-    const styleName = cur.paragraphStyleName;
-    if (!styleName || cur.paragraphStyleNameMixed || !cur.paragraphStyleNameOverride) {
-      return null;
-    }
-
     const plain = this._getPlainText();
-    const sel = this._cursorModel.selection?.normalized();
-    const hasSel = sel !== undefined && sel.start.textOffset < sel.end.textOffset;
-    const startBlock = hasSel
-      ? getBlockRangeForOffsets(plain, sel.start.textOffset, sel.end.textOffset).startBlock
+    const norm = this._cursorModel.selection?.normalized();
+    const selRange = norm !== undefined && norm.start.textOffset < norm.end.textOffset
+      ? { start: norm.start.textOffset, end: norm.end.textOffset }
+      : null;
+    const startBlock = selRange !== null
+      ? getBlockRangeForOffsets(plain, selRange.start, selRange.end).startBlock
       : getBlockIndexAtPlainOffset(plain, this._cursorModel.offset);
-
-    const block = model.paragraphs?.[startBlock];
-    const textStylePatch: Partial<TextStyle> = {
-      ...(this._textFrame.textStyle ?? {}),
-      ...(block?.textStyle ?? {}),
-    };
-    const paragraphStylePatch: Partial<ParagraphStyle> = {
-      ...(this._textFrame.paragraphStyle ?? {}),
-      ...(block?.paragraphStyle ?? {}),
-    };
-
-    const blockRange = getBlockRangesFromPlain(plain)[startBlock];
-    if (blockRange) {
-      for (const entry of this._runMap) {
-        if (entry.end <= blockRange.start || entry.start >= blockRange.end) continue;
-        if (entry.characterStyleName === undefined && entry.style && Object.keys(entry.style).length > 0) {
-          Object.assign(textStylePatch, entry.style);
-        }
-      }
-    }
-
-    return {
-      targetType: "paragraph",
-      styleName,
-      textStylePatch,
-      paragraphStylePatch,
-    };
+    return extractStyleOverridePayload({
+      targetType,
+      styleName: targetType === "character" ? cur.characterStyleName : cur.paragraphStyleName,
+      mixed: targetType === "character" ? cur.characterStyleNameMixed : cur.paragraphStyleNameMixed,
+      override: targetType === "character" ? cur.characterStyleNameOverride : cur.paragraphStyleNameOverride,
+      plain,
+      runMap: this._runMap,
+      offset: this._cursorModel.offset,
+      selection: selRange,
+      baseTextStyle: this._textFrame.textStyle ?? {},
+      baseParagraphStyle: this._textFrame.paragraphStyle ?? {},
+      block: model.paragraphs?.[startBlock],
+      startBlock,
+    });
   }
 
   private _getResolvedBlockListStyle(
     model: NonNullable<typeof this._textFrame.model>,
     blockIdx: number,
   ): ParagraphStyle["listStyle"] {
-    const blk = model.paragraphs?.[blockIdx];
-    const basePs = resolveBlockBaseParagraphStyle(
+    return resolveEffectiveBlockListStyle(
       model.effectiveParagraphStyle,
-      blk?.styleName,
+      model.paragraphs?.[blockIdx],
       model.data.styles,
     );
-    const resolved = blk?.paragraphStyle?.listStyle ?? basePs.listStyle;
-    return resolved?.type === 'none' ? undefined : resolved;
   }
 
   private _cloneParagraphBlocks(
@@ -4455,7 +4435,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       return;
     }
     const arr = this._cloneParagraphBlocks(model, totalBlocks);
-    const curBlk = arr[blockIdx]!;
+    const curBlk = arr[blockIdx];
+    if (curBlk === undefined) return;
     const basePs = resolveBlockBaseParagraphStyle(model.effectiveParagraphStyle, curBlk.styleName, model.data.styles);
     const nextBlockPs: Partial<ParagraphStyle> = { ...curBlk.paragraphStyle };
     if (areParagraphFieldValuesEqual("listStyle", nextListStyle, basePs.listStyle)) {
@@ -4473,12 +4454,20 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const plain = model.plainText;
     const totalBlocks = plain.split("\n").length;
     if (totalBlocks === 1 && (!model.paragraphs || model.paragraphs.length === 0)) {
-      const inheritLs = model.inheritStyle?.listStyle;
-      this._applyTextStyle({}, {
-        listStyle: inheritLs !== undefined && inheritLs.type !== 'none'
-          ? { type: 'none' }
-          : undefined,
-      });
+      const baseLs = resolveBlockBaseParagraphStyle(
+        model.effectiveParagraphStyle,
+        model.data.styleName,
+        model.data.styles,
+      ).listStyle;
+      if (baseLs !== undefined && baseLs.type !== 'none') {
+        this._applyTextStyle({}, { listStyle: { type: 'none' } });
+      } else if (model.paragraphStyle?.listStyle !== undefined) {
+        const nextPs = { ...model.paragraphStyle };
+        delete nextPs.listStyle;
+        this._textFrame.paragraphStyle = nextPs;
+        this._debouncedRender();
+        this._emitStyleChange();
+      }
       return;
     }
 
@@ -4489,8 +4478,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     if (frameListStyle !== undefined) {
       for (let i = 0; i < totalBlocks; i++) {
         if (i === blockIdx) continue;
-        const blk = arr[i]!;
-        if (blk.paragraphStyle?.listStyle === undefined) {
+        const blk = arr[i];
+        if (blk !== undefined && blk.paragraphStyle?.listStyle === undefined) {
           arr[i] = {
             ...blk,
             paragraphStyle: { ...blk.paragraphStyle, listStyle: { ...frameListStyle } },
@@ -4502,15 +4491,13 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       this._textFrame.paragraphStyle = nextFramePs as ParagraphStyle;
     }
 
-    const curBlk = arr[blockIdx]!;
-    const basePs = resolveBlockBaseParagraphStyle(model.effectiveParagraphStyle, curBlk.styleName, model.data.styles);
-    const nextBlockPs: Partial<ParagraphStyle> = { ...curBlk.paragraphStyle };
-    if (basePs.listStyle !== undefined && basePs.listStyle.type !== 'none') {
-      nextBlockPs.listStyle = { type: 'none' };
-      arr[blockIdx] = { ...curBlk, paragraphStyle: nextBlockPs };
-    } else if (curBlk.paragraphStyle?.listStyle !== undefined) {
-      delete nextBlockPs.listStyle;
-      arr[blockIdx] = { ...curBlk, paragraphStyle: nextBlockPs };
+    const curBlk = arr[blockIdx];
+    if (curBlk !== undefined) {
+      const basePs = resolveBlockBaseParagraphStyle(model.effectiveParagraphStyle, curBlk.styleName, model.data.styles);
+      arr[blockIdx] = {
+        ...curBlk,
+        paragraphStyle: computeClearedBlockListStylePatch(basePs, curBlk.paragraphStyle),
+      };
     }
 
     this._commitParagraphBlocks(model, arr);
@@ -4543,25 +4530,14 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     }
 
     const arr = this._cloneParagraphBlocks(model, totalBlocks);
-
-    let changed = false;
-    for (let b = startBlock; b <= endBlock; b++) {
-      const curLs = this._getResolvedBlockListStyle(model, b);
-      if (!curLs) continue;
-      const nextLevel = normalizeListLevel((curLs.level ?? 0) + delta);
-      if (nextLevel === (curLs.level ?? 0)) continue;
-      const curBlk = arr[b]!;
-      const basePs = resolveBlockBaseParagraphStyle(model.effectiveParagraphStyle, curBlk.styleName, model.data.styles);
-      const nextBlockPs: Partial<ParagraphStyle> = { ...curBlk.paragraphStyle };
-      const nextLs = { ...curLs, level: nextLevel };
-      if (areParagraphFieldValuesEqual("listStyle", nextLs, basePs.listStyle)) {
-        delete nextBlockPs.listStyle;
-      } else {
-        nextBlockPs.listStyle = nextLs;
-      }
-      arr[b] = { ...curBlk, paragraphStyle: nextBlockPs };
-      changed = true;
-    }
+    const changed = indentListInBlocks(
+      arr,
+      startBlock,
+      endBlock,
+      delta,
+      model.effectiveParagraphStyle,
+      model.data.styles,
+    );
 
     if (!changed) return false;
     this._commitParagraphBlocks(model, arr);
@@ -4638,8 +4614,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
           }
           this._textFrame.paragraphStyle = nextParagraphStyle as ParagraphStyle;
         }
-      } else if (hasTextFramePatch || revertTextFrameFields.length > 0) {
-        const { start, end } = savedSelection!.normalized();
+      } else if ((hasTextFramePatch || revertTextFrameFields.length > 0) && savedSelection !== null) {
+        const { start, end } = savedSelection.normalized();
         const { startBlock, endBlock } = getBlockRangeForOffsets(plain, start.textOffset, end.textOffset);
         const arr: ParagraphBlockStyle[] = [];
         const existing = model.paragraphs ?? [];
@@ -4670,8 +4646,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
           (inlinePatch as Record<string, unknown>)[field] = textPatch[field as keyof TextStyle];
         }
       }
-      if (Object.keys(inlinePatch).length > 0) {
-        const { start, end } = savedSelection!.normalized();
+      if (Object.keys(inlinePatch).length > 0 && savedSelection !== null) {
+        const { start, end } = savedSelection.normalized();
         this._runMap = applyStyleToRange(this._runMap, start.textOffset, end.textOffset, inlinePatch);
         for (const entry of this._runMap) {
           if (!entry.style) continue;
@@ -4917,29 +4893,17 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
    * @returns 단축키를 소비했으면 `true`, 아니면 `false`
    */
   _tryHandleTextStyleShortcut(event: EditableKeyEvent): boolean {
-    if (!event.ctrlKey && !event.metaKey) return false;
-
-    if (!event.altKey && !event.shiftKey) {
-      if (event.code === "BracketRight" && this._indentList(1)) {
-        event.preventDefault();
-        event.stopPropagation();
-        return true;
-      }
-      if (event.code === "BracketLeft" && this._indentList(-1)) {
-        event.preventDefault();
-        event.stopPropagation();
-        return true;
-      }
-    }
-
     const cmd = parseStyleShortcut(event, this._manager.shortcutSteps);
     if (cmd === null) return false;
-    event.preventDefault();
-    event.stopPropagation();
-    return applyStyleShortcutCommand(cmd, {
+    const applied = applyStyleShortcutCommand(cmd, {
       toggle: (field, value) => this._toggleOrPendingStyle(field, value),
       adjust: (field, delta) => this._adjustOrPendingMetric(field, delta),
+      indentList: (delta) => this._indentList(delta),
     });
+    if (!applied) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
   }
 
   /**
@@ -4982,18 +4946,15 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     if (!model) return;
 
     const plain = model.plainText;
-    this._runMap = adjustStyleInRange(
-      this._runMap,
-      start.textOffset,
-      end.textOffset,
-      model.effectiveTextStyle,
+    this._runMap = adjustMetricInRunMap({
+      runMap: this._runMap,
+      start: start.textOffset,
+      end: end.textOffset,
       field,
-      (current) => adjustMetricValue(field, current ?? 0, delta),
-      (entry) => this._resolveRunBaseStyle(model, plain, entry),
-    );
-    this._runMap = normalizeRunMap(this._runMap, model.effectiveTextStyle, (entry) =>
-      this._resolveRunBaseStyle(model, plain, entry),
-    );
+      effectiveStyle: model.effectiveTextStyle,
+      adjustValue: (current) => adjustMetricValue(field, current ?? 0, delta),
+      resolveRunBaseStyle: (entry) => this._resolveRunBaseStyle(model, plain, entry),
+    });
 
     const plainText = this._getPlainText();
     model.textContent = plainToInline(plainText, this._runMap);
@@ -5049,13 +5010,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
    * @param delta - 증감량 (양수: 증가, 음수: 감소)
    */
   _adjustPendingMetric(field: NumericInlineMetricField, delta: number): void {
-    const base = this._pendingState.value ?? this.pendingBaseStyle;
-    const next = adjustMetricValue(field, base[field] ?? 0, delta);
-    this._setPendingNextStyle({ ...base, [field]: next });
-    this._emitStyleChange();
-    // pending은 currentStyle에 반영되지 않는다 — 해제 시점 styleChange가
-    // dedupe로 생략되지 않도록 기준값을 비운다.
-    if (this._pendingState.value !== undefined) this._pendingState.lastStyleJson = null;
+    this._pendingState.adjustMetric(field, delta, this.pendingBaseStyle, () => this._emitStyleChange());
   }
 
   /**
@@ -5090,23 +5045,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
    * @param value - 토글 ON 값
    */
   _togglePendingInlineStyle<K extends keyof TextInlineStyle>(field: K, value: NonNullable<TextInlineStyle[K]>): void {
-    const base = this._pendingState.value ?? this.pendingBaseStyle;
-    if (base[field] === value) {
-      // 유효 OFF → pending에서 해당 필드 제거. pending이 아예 없었던 경우
-      // (커서 삽입점이 이미 ON)에는 pending을 만들지 않는다 — 제거할 게 없고,
-      // "pending 없음 = 이후 입력이 유효 스타일 따름"이 이미 ON 아님을 의미한다.
-      if (this._pendingState.value !== undefined) {
-        const next = { ...this._pendingState.value };
-        delete next[field];
-        this._setPendingNextStyle(Object.keys(next).length > 0 ? next : undefined);
-      }
-      this._emitStyleChange();
-      if (this._pendingState.value !== undefined) this._pendingState.lastStyleJson = null;
-      return;
-    }
-    this._setPendingNextStyle({ ...base, [field]: value });
-    this._emitStyleChange();
-    if (this._pendingState.value !== undefined) this._pendingState.lastStyleJson = null;
+    this._pendingState.toggleMetric(field, value, this.pendingBaseStyle, () => this._emitStyleChange());
   }
 
   /**
@@ -5144,33 +5083,17 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const { start, end } = sel.normalized();
     if (start.textOffset >= end.textOffset) return;
 
-    let allMatch = true;
-    for (let i = start.textOffset; i < end.textOffset; i++) {
-      if ((model.getEffectiveStyleAt(i) as TextInlineStyle)[field] !== value) { allMatch = false; break; }
-    }
-
-    if (allMatch) {
-      const plain = model.plainText;
-      const offValue = (field === "fontWeight" ? 400
-        : field === "fontStyle" ? "normal"
-        : field === "outline" ? 0
-        : false) as NonNullable<TextInlineStyle[K]>;
-      const hasBaseMatch = this._runMap.some(
-        (e) => e.end > start.textOffset && e.start < end.textOffset && (this._resolveRunBaseStyle(model, plain, e) as TextInlineStyle)[field] === value,
-      );
-      if (hasBaseMatch) {
-        this._runMap = applyStyleToRange(this._runMap, start.textOffset, end.textOffset, { [field]: offValue } as Partial<TextInlineStyle>);
-      } else {
-        this._runMap = removeStyleFieldInRange(this._runMap, start.textOffset, end.textOffset, field);
-      }
-    } else {
-      this._runMap = applyStyleToRange(this._runMap, start.textOffset, end.textOffset, { [field]: value } as Partial<TextInlineStyle>);
-    }
-
     const plain = model.plainText;
-    this._runMap = normalizeRunMap(this._runMap, model.effectiveTextStyle, (entry) =>
-      this._resolveRunBaseStyle(model, plain, entry),
-    );
+    this._runMap = toggleStyleInRunMap({
+      runMap: this._runMap,
+      start: start.textOffset,
+      end: end.textOffset,
+      field,
+      value,
+      effectiveStyle: model.effectiveTextStyle,
+      getEffectiveStyleAt: (offset) => model.getEffectiveStyleAt(offset),
+      resolveRunBaseStyle: (entry) => this._resolveRunBaseStyle(model, plain, entry),
+    });
 
     const plainText = this._getPlainText();
     model.textContent = plainToInline(plainText, this._runMap);
