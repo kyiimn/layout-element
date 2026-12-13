@@ -5,7 +5,6 @@ import {
   inlineToPlain,
   getBlockRangesFromPlain,
   getBlockIndexAtPlainOffset,
-  resolveNextParagraphStyleName,
   runMapFromContent,
 } from "./run-map";
 import { createHiddenEditTextarea, copyTextWithExecCommandFallback, createNavigatorClipboardWriter } from "./hidden-textarea";
@@ -18,6 +17,7 @@ import {
   pastePlainText,
   resolveBackspaceListStylePatch,
   resolveEffectiveBlockListStyle,
+  resolveEnterAction,
   type CommitReason,
   type CursorBias,
   type CursorRect,
@@ -53,7 +53,6 @@ import {
 import { LayoutCursorElement, LayoutSelectionElement } from "@/components";
 import type { NoteBlockCoverage, EditManager, NoteEditHost } from "./edit-manager";
 import type { ParagraphStyle, TextInlineStyle } from "@/types/style";
-import type { NoteItemData } from "@/types";
 
 /** 넓혀진 노트 편집 호스트 — 텍스트 프레임(스토리 채널) 또는 표(조각 스트림 채널). */
 type HostElement = NoteEditHost;
@@ -147,6 +146,16 @@ export class NoteTextController implements EditableTextSurface {
   handleNoteClick(x?: number, y?: number): void {
     if (!this._textInput.canWriteTextarea) return;
     this._pointer.handleClick(x, y);
+  }
+
+  /**
+   * 밴드 라우팅(dblclick)이 위임 — 네이티브 dblclick 시 단어 선택.
+   *
+   * @throws 없음
+   */
+  handleNoteDoubleClick(): void {
+    if (!this._textInput.canWriteTextarea) return;
+    this._pointer.handleDoubleClick();
   }
 
   private readonly _handleCompositionStart = (): void => {
@@ -258,6 +267,7 @@ export class NoteTextController implements EditableTextSurface {
       "",
     );
     this._manager.updateFootnoteContent(this._footnoteId, result.content, result.paragraphs ?? [], false);
+    this._manager._pruneOrphanedNoteTokens(prevRuns, adjustedDelStart, adjustedDelEnd);
     this._manager.moveNoteCaret(adjustedDelStart, null, "start");
     this._syncAfterNoteEdit({ mount: true, notifyStyle: true, notifyText: true });
     return true;
@@ -284,67 +294,34 @@ export class NoteTextController implements EditableTextSurface {
 
     const plainBefore = inlineToPlain(note.content).text;
     const selection = focused.selection;
-    const hasSelection = selection !== null && selection !== undefined && selection.start < selection.end;
-    const replaceStart = hasSelection ? Math.max(0, Math.min(selection.start, selection.end)) : focused.noteOffset;
-    const replaceEnd = hasSelection ? Math.min(plainBefore.length, Math.max(selection.start, selection.end)) : focused.noteOffset;
-
-    const blockRanges = getBlockRangesFromPlain(plainBefore);
-    if (!hasSelection) {
-      const blockIdx = getBlockIndexAtPlainOffset(plainBefore, replaceStart);
-      const blockRange = blockRanges[blockIdx];
-      const block = note.paragraphs?.[blockIdx];
-      const { paragraphStyle: fnEffPara } = this._manager._noteFootnoteEffectiveStyles(this._footnoteId);
-      const styles = this._manager._noteDocumentStyles();
-      const resolvedLs = resolveEffectiveBlockListStyle(fnEffPara, block, styles);
-      if (
-        blockRange !== undefined
-        && blockRange.start === blockRange.end
-        && resolvedLs !== undefined
-      ) {
-        this._manager.applyNoteParagraphStyle(
-          { listStyle: { type: "none" } },
-          { start: blockRange.start, end: blockRange.start },
-        );
-        this._syncAfterNoteEdit({ mount: true, notifyStyle: true });
-        return;
-      }
+    const normalizedSel = selection !== null && selection !== undefined && selection.start < selection.end
+      ? { start: selection.start, end: selection.end }
+      : null;
+    const { paragraphStyle: fnEffPara } = this._manager._noteFootnoteEffectiveStyles(this._footnoteId);
+    const styles = this._manager._noteDocumentStyles();
+    const enterAction = resolveEnterAction({
+      plain: plainBefore,
+      offset: focused.noteOffset,
+      selection: normalizedSel,
+      blocks: note.paragraphs,
+      effectiveParagraphStyle: fnEffPara,
+      styles,
+    });
+    if (enterAction.kind === "exitList") {
+      this._manager.applyNoteParagraphStyle(
+        { listStyle: { type: "none" } },
+        { start: enterAction.blockStart, end: enterAction.blockStart },
+      );
+      this._syncAfterNoteEdit({ mount: true, notifyStyle: true });
+      return;
     }
-
-    const startBlockIdx = getBlockIndexAtPlainOffset(plainBefore, replaceStart);
-    const endBlockIdx = getBlockIndexAtPlainOffset(plainBefore, replaceEnd);
-    const nextStyleName = this._resolveNoteNextStyleName(
-      note,
-      replaceEnd,
-      startBlockIdx,
-      blockRanges[endBlockIdx]?.end,
-    );
+    const { replaceStart, replaceEnd, nextStyleName } = enterAction;
     this._manager.setNoteBodyText(
       `${plainBefore.slice(0, replaceStart)}\n${plainBefore.slice(replaceEnd)}`,
       replaceStart + 1,
       nextStyleName !== undefined ? { nextStyleName } : undefined,
     );
     this._syncAfterNoteEdit({ mount: true, notifyStyle: false });
-  }
-
-  /**
-   * Enter 시 다음 블록 문단 스타일 이름 — 본문 `_resolveNextStyleForEnter` 대응.
-   *
-   * 각주 본문은 엔진 모델이 아니라 `DocumentData.styles`에서 체인을 해석한다
-   * (`_noteDocumentStyles`). 커서가 블록 끝이 아니면 `undefined`(현행 블록 스타일 복제).
-   *
-   * @throws 없음
-   */
-  private _resolveNoteNextStyleName(
-    note: NoteItemData,
-    offset: number,
-    blockIdx: number,
-    blockEnd: number | undefined,
-  ): string | undefined {
-    // 본문 `:1291` 계약 — 커서가 블록 끝일 때만 nextStyle가 유효하다.
-    if (blockEnd === undefined || offset !== blockEnd) return undefined;
-    const currentStyleName = note.paragraphs?.[blockIdx]?.styleName;
-    if (currentStyleName === undefined) return undefined;
-    return resolveNextParagraphStyleName(this._manager._noteDocumentStyles(), currentStyleName);
   }
 
   /** Ctrl/Cmd+A/C/X — 전체선택·복사·잘라내기(본문 클립보드 코어와 같은 경로). */
@@ -358,9 +335,6 @@ export class NoteTextController implements EditableTextSurface {
     const start = sel !== null && sel !== undefined ? sel.start : focused.noteOffset;
     const end = sel !== null && sel !== undefined ? sel.end : focused.noteOffset;
 
-    if (action === "cut" && start < end) {
-      this._manager.moveNoteCaret(start, null);
-    }
     executeClipboardAction(
       this,
       action,
@@ -442,6 +416,11 @@ export class NoteTextController implements EditableTextSurface {
     pastePlainText(this, start, end, raw, this._manager.pendingNextStyle);
   };
 
+  /** 외부(EditManager 등)에서 노트 본문을 갱신한 뒤 textarea·오버레이·이벤트를 동기화한다. */
+  syncAfterExternalEdit(notifyText = false): void {
+    this._syncAfterNoteEdit({ mount: true, notifyStyle: true, notifyText });
+  }
+
   /** 편집·선택 변경 후 textarea, 프레임 마운트, 오버레이, 커서/스타일 이벤트를 일관 동기화한다. */
   private _syncAfterNoteEdit(options: { mount: boolean; notifyStyle: boolean; notifyText?: boolean }): void {
     this._syncTextareaFromNote();
@@ -475,6 +454,16 @@ export class NoteTextController implements EditableTextSurface {
       ev,
     );
   }
+
+  private readonly _handleFocus = (): void => {
+    const focused = this._manager.focusedNote;
+    if (focused === null || focused.footnoteId !== this._footnoteId) return;
+    const hasSelection = focused.selection !== null && focused.selection.start < focused.selection.end;
+    if (this._caretEl !== null) {
+      this._caretEl.visible = !hasSelection;
+    }
+    this._paintCaret();
+  };
 
   private readonly _handleBlur = (): void => {
     // 조합 중 blur — 조합 완료(textChange 1회 보장)와 flush 순서는 공유 key-policy가
@@ -814,6 +803,7 @@ export class NoteTextController implements EditableTextSurface {
       this._textarea.removeEventListener("keydown", this._handleKeydown as EventListener);
       this._textarea.removeEventListener("keyup", this._handleKeyup);
       this._textarea.removeEventListener("paste", this._handlePaste as EventListener);
+      this._textarea.removeEventListener("focus", this._handleFocus);
       this._textarea.removeEventListener("blur", this._handleBlur);
       this._textarea.blur();
       this._textarea.remove();
@@ -844,6 +834,7 @@ export class NoteTextController implements EditableTextSurface {
     textarea.addEventListener("keydown", this._handleKeydown as EventListener);
     textarea.addEventListener("keyup", this._handleKeyup);
     textarea.addEventListener("paste", this._handlePaste as EventListener);
+    textarea.addEventListener("focus", this._handleFocus);
     textarea.addEventListener("blur", this._handleBlur);
     document.addEventListener("visibilitychange", this._handleVisibility);
 

@@ -182,20 +182,26 @@ export class NoteCompositionController {
     session.flush("composition-cancel");
   }
 
-  /** blur·visibilitychange 공통 확정 — textarea에 조합 텍스트를 반영한 뒤 확정한다. */
+  /** blur·visibilitychange 공통 확정 — 미커밋 textarea 내용을 보존한 채 확정한다. */
   finalize(): void {
     const { session } = this._deps;
     if (!session.isComposing) return;
     const textarea = this._deps.textarea();
     if (textarea !== null) {
       // 의도적 예외(§4.5): blur/visibility에서는 조합 종료를 위해 네이티브 IME가
-      // 소유한 textarea value를 직접 쓴다 — flush는 `end()`가 마친다.
-      const plain = this._deps.plainText();
+      // 소유한 textarea.value를 보존하고, 합성 테스트 등 미갱신 시에만 보정한다.
+      const beforePlain = this._beforeContent !== null ? inlineToPlain(this._beforeContent).text : null;
       const startOffset = session.compositionStartOffset;
-      const caretOffset = startOffset + session.compositionData.length;
-      textarea.value = plain.slice(0, startOffset)
-        + session.compositionData
-        + plain.slice(startOffset + session.compositionData.length);
+      const taComposed = beforePlain !== null
+        ? Math.max(0, textarea.value.length - beforePlain.length)
+        : session.compositionData.length;
+      const resolvedLen = Math.max(session.compositionData.length, taComposed);
+      if (beforePlain !== null && textarea.value === beforePlain && session.compositionData.length > 0) {
+        textarea.value = beforePlain.slice(0, startOffset)
+          + session.compositionData
+          + beforePlain.slice(startOffset);
+      }
+      const caretOffset = Math.min(textarea.value.length, startOffset + resolvedLen);
       textarea.setSelectionRange(caretOffset, caretOffset);
     }
     this.end();

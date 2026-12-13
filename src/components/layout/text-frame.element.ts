@@ -776,7 +776,9 @@ export class LayoutTextFrameElement extends HTMLElement {
   private _routeNoteBandDblclick = (ev: MouseEvent): void => {
     const route = this._noteBandRouteFromEvent(ev);
     if (route === undefined) return;
-    routeNoteBandDblClick(ev);
+    const manager = this._editManagerRef ?? this.editManager;
+    const hit = manager !== null ? this._resolveNotePointerHit(route.footnoteId, ev, manager) : undefined;
+    routeNoteBandDblClick(ev, this, manager ?? undefined, route.footnoteId, hit);
   };
 
   private _routeNoteBandClick = (ev: MouseEvent): void => {

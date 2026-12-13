@@ -1,5 +1,7 @@
 import {
+  DOUBLE_CLICK_COUNT,
   MULTI_CLICK_INTERVAL_MS,
+  TRIPLE_CLICK_COUNT,
   createClickCounter,
   createPointerDragBatcher,
   resolveShiftClickAnchor,
@@ -9,9 +11,6 @@ import {
   type SurfaceHit,
 } from "../core";
 import type { EditManager } from "../edit-manager";
-
-const TRIPLE_CLICK_COUNT = 3;
-const DOUBLE_CLICK_COUNT = 2;
 
 /** 각주 포인터(드래그·다중 클릭) 처리가 표면에서 요구하는 훅. */
 export type NotePointerDeps = {
@@ -33,6 +32,7 @@ export type NotePointerDeps = {
 export class NotePointerController {
   private _dragAnchor: number | null = null;
   private _wasDragged = false;
+  private _handledDoubleClickInClick = false;
   private _dragStarted = false;
   private readonly _dragBatcher: PointerDragBatcher;
   private readonly _clickCounter: ClickCounter = createClickCounter(MULTI_CLICK_INTERVAL_MS);
@@ -42,7 +42,10 @@ export class NotePointerController {
    * @throws 없음
    */
   constructor(private readonly _deps: NotePointerDeps) {
-    this._dragBatcher = createPointerDragBatcher((x, y) => this._flushDragMoveAt(x, y));
+    this._dragBatcher = createPointerDragBatcher(
+      (x, y) => this._flushDragMoveAt(x, y),
+      { scheduleFrame: (cb) => requestAnimationFrame(cb), cancelFrame: (id) => cancelAnimationFrame(id) },
+    );
   }
 
   private _flushDragMoveAt(x: number, y: number): void {
@@ -52,14 +55,19 @@ export class NotePointerController {
     if (hit.offset !== this._dragAnchor) {
       if (!this._dragStarted) {
         this._dragStarted = true;
+        this._deps.manager._releaseNotePending();
         this._deps.manager._notifyNoteSelectionStart(this._deps.footnoteId);
       }
       this._wasDragged = true;
     }
-    this._deps.manager.moveNoteCaret(hit.offset, {
-      start: Math.min(this._dragAnchor, hit.offset),
-      end: Math.max(this._dragAnchor, hit.offset),
-    });
+    const selection =
+      this._dragAnchor === hit.offset
+        ? null
+        : {
+            start: Math.min(this._dragAnchor, hit.offset),
+            end: Math.max(this._dragAnchor, hit.offset),
+          };
+    this._deps.manager.moveNoteCaret(hit.offset, selection);
     this._deps.syncTextareaFromNote();
     this._deps.updateOverlays();
   }
@@ -117,12 +125,22 @@ export class NotePointerController {
     if (shift && (prevSelection !== null && prevSelection !== undefined || (prevOffset !== undefined && prevOffset !== null))) {
       this._deps.manager._releaseNotePending();
       const target = focused.noteOffset;
-      this._deps.manager._notifyNoteSelectionStart(this._deps.footnoteId);
-      this._deps.manager.moveNoteCaret(target, {
-        start: Math.min(anchor, target),
-        end: Math.max(anchor, target),
-      });
-      this._deps.manager._notifyNoteSelectionEnd(this._deps.footnoteId);
+      const selection =
+        anchor === target
+          ? null
+          : {
+              start: Math.min(anchor, target),
+              end: Math.max(anchor, target),
+            };
+      if (selection !== null) {
+        this._deps.manager._notifyNoteSelectionStart(this._deps.footnoteId);
+      }
+      this._deps.manager.moveNoteCaret(target, selection);
+      if (selection !== null) {
+        this._deps.manager._notifyNoteSelectionEnd(this._deps.footnoteId);
+      }
+      this._deps.manager._notifyNoteStyleChange();
+      this._deps.manager._notifyNoteCursorMove(this._deps.footnoteId);
       this._deps.syncTextareaFromNote();
       this._deps.updateOverlays();
     }
@@ -150,6 +168,7 @@ export class NotePointerController {
       this._clickCounter.reset();
       const para = this._deps.paragraphRangeAt(offset);
       if (para !== null) {
+        this._deps.manager._releaseNotePending();
         this._deps.manager._notifyNoteSelectionStart(this._deps.footnoteId);
         this._deps.manager.moveNoteCaret(para.end, { start: para.start, end: para.end });
         this._deps.manager._notifyNoteSelectionEnd(this._deps.footnoteId);
@@ -157,6 +176,8 @@ export class NotePointerController {
     } else if (count === DOUBLE_CLICK_COUNT) {
       const word = this._deps.wordRangeAt(offset);
       if (word !== null) {
+        this._handledDoubleClickInClick = true;
+        this._deps.manager._releaseNotePending();
         this._deps.manager._notifyNoteSelectionStart(this._deps.footnoteId);
         this._deps.manager.moveNoteCaret(word.end, { start: word.start, end: word.end });
         this._deps.manager._notifyNoteSelectionEnd(this._deps.footnoteId);
@@ -172,6 +193,34 @@ export class NotePointerController {
       this._deps.manager._notifyNoteStyleChange();
       this._deps.manager._notifyNoteCursorMove(this._deps.footnoteId);
     }
+    this._deps.syncTextareaFromNote();
+    this._deps.updateOverlays();
+  }
+
+  /**
+   * 네이티브 dblclick 이벤트 진입 — `click` 경로에서 이미 처리된 경우 중복을 건너뛴다.
+   *
+   * @throws 없음
+   */
+  handleDoubleClick(): void {
+    if (this._handledDoubleClickInClick) {
+      this._handledDoubleClickInClick = false;
+      return;
+    }
+    const focused = this._deps.manager.focusedNote;
+    if (focused === null || focused.footnoteId !== this._deps.footnoteId) return;
+    const word = this._deps.wordRangeAt(focused.noteOffset);
+    if (word === null || word.end <= word.start) return;
+    this._deps.manager._releaseNotePending();
+    this._deps.manager._notifyNoteSelectionStart(this._deps.footnoteId);
+    this._deps.manager.moveNoteCaret(
+      word.end,
+      { start: word.start, end: word.end },
+      this._deps.typingBoundaryBias(word.end),
+    );
+    this._deps.manager._notifyNoteSelectionEnd(this._deps.footnoteId);
+    this._deps.manager._notifyNoteStyleChange();
+    this._deps.manager._notifyNoteCursorMove(this._deps.footnoteId);
     this._deps.syncTextareaFromNote();
     this._deps.updateOverlays();
   }

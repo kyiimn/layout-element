@@ -2,9 +2,8 @@ import type { FootnoteGlyphArea } from "@/engine/footnote-layout";
 import type { TextStyle } from "@/types/style";
 import { FontLoader } from "@/resource";
 import { resolveCssColorName } from "@/utils";
-import { DEFAULT_FONT_SIZE } from "@/constants/defaults";
+import { DEFAULT_FONT_SIZE, DEFAULT_FONT_WEIGHT } from "@/constants/defaults";
 
-const DEFAULT_FONT_WEIGHT = 400;
 const GLYPH_WIDTH_RATIO_SCALE = 0.88;
 const MIN_BLOCK_HEIGHT_MM = 1;
 const ZERO_MM = "0mm";
@@ -72,7 +71,7 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
   const defaultFamilyName = fnEffText.fontFamily ?? fallbackTextStyle?.fontFamily ?? "";
   const defaultFamily = defaultFamilyName !== "" ? FontLoader.getInstance().getFontFamily(defaultFamilyName) : "";
   const defaultLetterSpacing = fnEffText.letterSpacing ?? fallbackTextStyle?.letterSpacing ?? 0;
-  const defaultWidthRatio = fnEffText.widthRatio ?? fallbackTextStyle?.widthRatio ?? 1;
+  const defaultWidthRatio = fnEffText.widthRatio ?? fallbackTextStyle?.widthRatio ?? NORMAL_WIDTH_RATIO;
 
   for (const gArea of areas) {
     if (gArea.rule !== null) {
@@ -112,11 +111,23 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
       }
       onBlockCreated?.(blkEl, gBlock.footnoteId);
 
+      for (const deco of gBlock.decos) {
+        const decoEl = document.createElement("div");
+        decoEl.style.position = "absolute";
+        decoEl.style.left = `${glyphTopRelativeToBlock ? deco.xMm - gArea.colLeftMm : deco.xMm}mm`;
+        decoEl.style.top = `${glyphTopRelativeToBlock ? deco.yMm - gBlock.yMm : deco.yMm}mm`;
+        decoEl.style.width = `${deco.widthMm}mm`;
+        decoEl.style.height = `${deco.heightMm}mm`;
+        decoEl.style.backgroundColor = resolveCssColorName(deco.colorName);
+        decoEl.style.pointerEvents = "none";
+        blkEl.appendChild(decoEl);
+      }
+
       for (const glyph of gBlock.glyphs) {
         const ist = glyph.inlineStyle;
         const span = document.createElement("span");
         span.style.position = "absolute";
-        span.style.left = `${glyph.xMm}mm`;
+        span.style.left = `${glyphTopRelativeToBlock ? glyph.xMm - gArea.colLeftMm : glyph.xMm}mm`;
         span.style.top = `${glyphTopRelativeToBlock ? glyph.yMm - gBlock.yMm : glyph.yMm}mm`;
         const fs = ist?.fontSize ?? defaultFs;
         span.style.fontSize = `${fs}mm`;

@@ -5,6 +5,10 @@ export type ClickCounter = {
 
 /** 동일 클릭 다중 판정의 시간 창(ms). */
 export const MULTI_CLICK_INTERVAL_MS = 300;
+/** 더블클릭 카운트. */
+export const DOUBLE_CLICK_COUNT = 2;
+/** 트리플클릭 카운트. */
+export const TRIPLE_CLICK_COUNT = 3;
 
 /** 동일 클릭 다중 판정의 위치 허용 오차(px) — 네이티브 dblclick의 표적 일치 관행과 동일 수준. */
 export const CLICK_POSITION_TOLERANCE_PX = 12;
@@ -102,16 +106,28 @@ export type PointerDragBatcher = {
   cancel(): void;
 };
 
+export type FrameScheduler = {
+  scheduleFrame: (cb: () => void) => number;
+  cancelFrame: (id: number) => void;
+};
+
+const DEFAULT_FRAME_SCHEDULER: FrameScheduler = {
+  scheduleFrame: (cb) => setTimeout(cb, 0) as unknown as number,
+  cancelFrame: (id) => clearTimeout(id),
+};
+
 /**
- * 마우스 드래그 중 `mousemove` 좌표를 원시 수치(`x`, `y`)로만 보관해 rAF 당 1회 플러시한다.
+ * 마우스 드래그 중 `mousemove` 좌표를 원시 수치(`x`, `y`)로만 보관해 프레임 당 1회 플러시한다.
  * `MouseEvent` 참조를 보관하지 않으므로 이벤트 객체 수명·메모리 누수를 방지한다.
  *
- * @param onFlush - rAF 또는 `mouseup` 플러시 시 최신 `(x, y)`로 호출되는 콜백
+ * @param onFlush - 프레임 또는 `mouseup` 플러시 시 최신 `(x, y)`로 호출되는 콜백
+ * @param scheduler - 프레임 예약/취소 어댑터 (호스트에서 rAF 주입, 미지정 시 타이머 폴백)
  * @returns 드래그 배처
  * @throws 없음
  */
 export const createPointerDragBatcher = (
   onFlush: (x: number, y: number) => void,
+  scheduler: FrameScheduler = DEFAULT_FRAME_SCHEDULER,
 ): PointerDragBatcher => {
   let pendingX: number | null = null;
   let pendingY: number | null = null;
@@ -119,7 +135,7 @@ export const createPointerDragBatcher = (
 
   const flush = (): void => {
     if (rafId !== null) {
-      cancelAnimationFrame(rafId);
+      scheduler.cancelFrame(rafId);
       rafId = null;
     }
     if (pendingX === null || pendingY === null) return;
@@ -134,7 +150,7 @@ export const createPointerDragBatcher = (
     pendingX = x;
     pendingY = y;
     if (rafId === null) {
-      rafId = requestAnimationFrame(() => {
+      rafId = scheduler.scheduleFrame(() => {
         rafId = null;
         flush();
       });
@@ -143,7 +159,7 @@ export const createPointerDragBatcher = (
 
   const cancel = (): void => {
     if (rafId !== null) {
-      cancelAnimationFrame(rafId);
+      scheduler.cancelFrame(rafId);
       rafId = null;
     }
     pendingX = null;

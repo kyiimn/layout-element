@@ -4,10 +4,12 @@ import type {
   ParagraphStyle,
   TextStyle,
 } from "@/types";
+import { BLOCK_PARAGRAPH_STYLE_FIELDS } from "@/constants/defaults";
 import { normalizeListLevel } from "@/engine/list-numbering";
 import {
   areParagraphFieldValuesEqual,
   resolveBlockBaseParagraphStyle,
+  shouldClearParagraphFieldOverride,
 } from "@/engine/style-resolver";
 import {
   getBlockIndexAtPlainOffset,
@@ -348,4 +350,96 @@ export const extractStyleOverridePayload = (params: {
     }
   }
   return { targetType: "paragraph", styleName, textStylePatch, paragraphStylePatch };
+};
+
+/**
+ * 문단 블록에 문단 스타일 patch를 오버레이하며, 상속된 기본 스타일과 동일한 필드는 오버라이드에서 제거한다.
+ * 본문 표면과 각주 표면이 공유한다.
+ *
+ * @param block - 대상 문단 블록
+ * @param patch - 적용할 문단 스타일 패치
+ * @param effectiveParagraphStyle - 프레임/각주의 유효 문단 스타일
+ * @param styles - 문서 명명 스타일 목록
+ */
+export const applyParagraphStyleOverridePatch = (
+  block: ParagraphBlockStyle,
+  patch: Partial<ParagraphStyle>,
+  effectiveParagraphStyle: ParagraphStyle,
+  styles: readonly NamedStyleDefinition[] | undefined,
+): void => {
+  const basePs = resolveBlockBaseParagraphStyle(effectiveParagraphStyle, block.styleName, styles);
+  const nextBlockPs: Partial<ParagraphStyle> = { ...(block.paragraphStyle ?? {}) };
+  for (const field of BLOCK_PARAGRAPH_STYLE_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(patch, field)) continue;
+    const value = patch[field];
+    if (shouldClearParagraphFieldOverride(field, value, basePs[field])) {
+      delete (nextBlockPs as Record<string, unknown>)[field];
+    } else {
+      (nextBlockPs as Record<string, unknown>)[field] = value;
+    }
+  }
+  block.paragraphStyle = nextBlockPs;
+};
+
+/**
+ * Enter 키 처리 결과 — 빈 목록 블록 탈출 또는 개행 삽입(`nextStyleName` 포함).
+ */
+export type EnterActionResolution =
+  | { kind: "exitList"; blockIndex: number; blockStart: number }
+  | {
+      kind: "insertNewline";
+      replaceStart: number;
+      replaceEnd: number;
+      nextStyleName: string | undefined;
+    };
+
+/**
+ * Enter 키 입력 시 빈 목록 블록 탈출 여부와 다음 블록의 `nextStyleName`을 해석한다.
+ * 본문과 각주 어댑터가 공유한다.
+ *
+ * @param params - 평문, 선택 범위, 커서 오프셋, 문단 블록, 유효 스타일, 문서 스타일 맵
+ * @returns 목록 탈출 또는 개행 삽입 액션
+ */
+export const resolveEnterAction = (params: {
+  plain: string;
+  offset: number;
+  selection: { start: number; end: number } | null;
+  blocks: readonly ParagraphBlockStyle[] | undefined;
+  effectiveParagraphStyle: ParagraphStyle;
+  styles: readonly NamedStyleDefinition[] | undefined;
+  fallbackStyleName?: string;
+}): EnterActionResolution => {
+  const { plain, offset, selection, blocks, effectiveParagraphStyle, styles, fallbackStyleName } = params;
+  const hasSelection = selection !== null && selection.start < selection.end;
+  const replaceStart = hasSelection ? Math.max(0, Math.min(selection.start, selection.end)) : offset;
+  const replaceEnd = hasSelection ? Math.min(plain.length, Math.max(selection.start, selection.end)) : offset;
+  const blockRanges = getBlockRangesFromPlain(plain);
+
+  if (!hasSelection) {
+    const blockIdx = getBlockIndexAtPlainOffset(plain, replaceStart);
+    const blockRange = blockRanges[blockIdx];
+    const block = blocks?.[blockIdx];
+    const resolvedLs = resolveEffectiveBlockListStyle(effectiveParagraphStyle, block, styles);
+    if (blockRange !== undefined && blockRange.start === blockRange.end && resolvedLs !== undefined) {
+      return { kind: "exitList", blockIndex: blockIdx, blockStart: blockRange.start };
+    }
+  }
+
+  const endBlockIdx = getBlockIndexAtPlainOffset(plain, replaceEnd);
+  const blockEnd = blockRanges[endBlockIdx]?.end;
+  let nextStyleName: string | undefined;
+  if (blockEnd !== undefined && replaceEnd === blockEnd) {
+    const startBlockIdx = getBlockIndexAtPlainOffset(plain, replaceStart);
+    const currentStyleName = blocks?.[startBlockIdx]?.styleName ?? fallbackStyleName;
+    if (currentStyleName !== undefined) {
+      nextStyleName = resolveNextParagraphStyleName(styles, currentStyleName);
+    }
+  }
+
+  return {
+    kind: "insertNewline",
+    replaceStart,
+    replaceEnd,
+    nextStyleName,
+  };
 };

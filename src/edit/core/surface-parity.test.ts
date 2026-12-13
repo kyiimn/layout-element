@@ -433,7 +433,7 @@ const PARITY_ROWS: readonly ParityRow[] = [
     run: (t) => {
       dispatchKey(t, "ArrowRight", { ctrlKey: true });
       const afterFirst = currentOffset(t);
-      expect(afterFirst === 5 || afterFirst === 6).toBe(true);
+      expect(afterFirst).toBe(6);
     },
   },
   {
@@ -544,7 +544,7 @@ const PARITY_ROWS: readonly ParityRow[] = [
       expect(sel).not.toBeNull();
       if (!sel) return;
       expect(sel.start).toBe(0);
-      expect(sel.end).toBeGreaterThanOrEqual(3);
+      expect(sel.end).toBe(3);
     },
   },
   // ── IME ──
@@ -992,7 +992,7 @@ const PARITY_ROWS: readonly ParityRow[] = [
       expect(currentSelection(t)).toEqual({ start: 0, end: 10 });
       dispatchKey(t, "Escape");
       expect(currentSelection(t)).toBeNull();
-      expect(currentOffset(t)).toBeGreaterThanOrEqual(0);
+      expect(currentOffset(t)).toBe(10);
       dispatchKey(t, "Escape");
       expect(currentOffset(t)).toBe(-1);
     },
@@ -1247,10 +1247,20 @@ const PARITY_ROWS: readonly ParityRow[] = [
       t.textarea.value = `${t.textarea.value}가`;
       t.textarea.setSelectionRange(3, 3);
       composeData(t.textarea, "compositionupdate", "가");
-      Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
-      document.dispatchEvent(new Event("visibilitychange"));
-      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
-      expect(t.committedPlainText()).toBe("ab가");
+      let textChangeCount = 0;
+      const onTextChange = (): void => {
+        textChangeCount += 1;
+      };
+      t.manager.addEventListener("textChange", onTextChange);
+      try {
+        Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+        Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+        expect(t.committedPlainText()).toBe("ab가");
+        expect(textChangeCount).toBeGreaterThanOrEqual(1);
+      } finally {
+        t.manager.removeEventListener("textChange", onTextChange);
+      }
     },
   },
   {
@@ -1266,6 +1276,263 @@ const PARITY_ROWS: readonly ParityRow[] = [
       composeData(t.textarea, "compositioncancel", "");
       expect(t.committedPlainText()).toBe("alpha");
       expect(currentSelection(t)).toBeNull();
+    },
+  },
+  {
+    name: "Shift+Arrow로 앵커까지 되돌리면 선택이 null로 접히고 pending 스타일이 해제된다",
+    group: "selection",
+    text: "alpha",
+    run: (t) => {
+      t.manager.togglePendingInlineStyle("underline", true);
+      expect(t.manager.pendingNextStyle?.underline).toBe(true);
+      dispatchKey(t, "ArrowRight", { shiftKey: true });
+      expect(currentSelection(t)).toEqual({ start: 0, end: 1 });
+      expect(t.manager.pendingNextStyle?.underline).toBeUndefined();
+      dispatchKey(t, "ArrowLeft", { shiftKey: true });
+      expect(currentSelection(t)).toBeNull();
+    },
+  },
+  {
+    name: "상속 없는 목록 블록에서 Backspace/Enter 해제 시 type:'none' 잔여가 남지 않는다",
+    group: "paragraph-style",
+    text: "alpha",
+    run: (t) => {
+      t.manager.applyTextStyle({}, { listStyle: { type: "bullet", level: 0 } });
+      expect(t.manager.currentStyle?.paragraphStyle?.listStyle?.type).toBe("bullet");
+      dispatchKey(t, "Backspace");
+      expect(t.manager.currentStyle?.paragraphStyle?.listStyle).toBeUndefined();
+      if (t.kind === "note") {
+        const fn = t.manager.readFootnote(t.manager.focusedNote?.footnoteId ?? "");
+        expect(fn?.paragraphs?.[0]?.paragraphStyle?.listStyle).toBeUndefined();
+      }
+    },
+  },
+  {
+    name: "captureEditingFocus/restoreEditingFocus 왕복 시 선택과 bias가 보존된다",
+    group: "lifetime",
+    text: "alpha beta",
+    run: async (t) => {
+      await dragSelect(t, 2, 7);
+      const snap = t.manager.captureEditingFocus();
+      expect(snap).not.toBeNull();
+      if (snap === null) return;
+      if (t.kind === "note") t.manager.blurNote();
+      else t.manager.blurTextFrame();
+      t.manager.restoreEditingFocus(snap);
+      expect(currentSelection(t)).toEqual({ start: 2, end: 7 });
+    },
+  },
+  {
+    name: "EditableTextSurface.applyParagraphStyle: 상속된 기본값과 동일한 필드는 오버라이드에서 제거된다",
+    group: "style",
+    text: "alpha",
+    run: (t) => {
+      const inheritedLineGap = t.surface.getParagraphStyle({ start: 0, end: 5 }).paragraphStyle.lineGap;
+      expect(inheritedLineGap).toBeDefined();
+      t.surface.applyParagraphStyle({ start: 0, end: 5 }, { lineGap: 3 });
+      expect(t.surface.getParagraphStyle({ start: 0, end: 5 }).paragraphStyle.lineGap).toBe(3);
+      t.surface.applyParagraphStyle({ start: 0, end: 5 }, { lineGap: inheritedLineGap });
+      if (t.kind === "note") {
+        const fn = t.manager.readFootnote(t.manager.focusedNote?.footnoteId ?? "");
+        expect(fn?.paragraphs?.[0]?.paragraphStyle?.lineGap).toBeUndefined();
+      } else {
+        expect(t.manager.focusedTextFrame?.paragraphs?.[0]?.paragraphStyle?.lineGap).toBeUndefined();
+      }
+    },
+  },
+  {
+    name: "EditableTextSurface.replaceRange: 개행 삽입 시 bias는 start, 일반 문자 삽입 시 boundary bias와 일치한다",
+    group: "cursor",
+    text: "alpha",
+    run: (t) => {
+      t.surface.replaceRange(2, 2, "\n");
+      expect(currentOffset(t)).toBe(3);
+      expect(t.manager.captureEditingFocus()?.bias).toBe("start");
+      t.surface.replaceRange(0, 1, "B");
+      expect(currentOffset(t)).toBe(1);
+    },
+  },
+  {
+    name: "EditableTextSurface.getInsertionStyle: 개행 직후 문단 시작 오프셋은 이전 문단 끝 스타일을 상속하지 않는다",
+    group: "style",
+    text: "first\nsecond",
+    run: async (t) => {
+      await dragSelect(t, 0, 5);
+      t.manager.applyInlineStyle({ fontWeight: 700 });
+      expect(t.surface.getInsertionStyle(6).fontWeight).not.toBe(700);
+    },
+  },
+  {
+    name: "captureEditingFocus/restoreEditingFocus 왕복 시 접힌 커서의 bias('end')도 보존된다",
+    group: "lifetime",
+    text: "alpha beta",
+    run: (t) => {
+      if (t.kind === "note") t.manager.moveNoteCaret(5, null, "end");
+      else if (t.manager.focusedTextFrame !== null) {
+        t.manager.focusTextFrame(t.manager.focusedTextFrame, { cursorOffset: 5, cursorBias: "end" });
+      }
+      const snap = t.manager.captureEditingFocus();
+      expect(snap).not.toBeNull();
+      if (snap === null) return;
+      if (t.kind === "note") t.manager.blurNote();
+      else t.manager.blurTextFrame();
+      t.manager.restoreEditingFocus(snap);
+      expect(currentOffset(t)).toBe(5);
+      if (t.kind === "note") expect(t.manager.focusedNote?.bias).toBe("end");
+      else expect(t.manager.focusedController?.cursorBias).toBe("end");
+    },
+  },
+  {
+    name: "applyInlineStyle: 기본값과 동일한 인라인 스타일 적용 시 중복 런 오버라이드가 정규화된다",
+    group: "style",
+    text: "alpha beta",
+    run: async (t) => {
+      await dragSelect(t, 0, 5);
+      t.manager.applyInlineStyle({ fontWeight: 700 });
+      const baseWeight = t.surface.getInsertionStyle(0).fontWeight === 700 ? 400 : undefined;
+      t.manager.applyInlineStyle({ fontWeight: baseWeight ?? 400 });
+      if (t.kind === "note") {
+        const fn = t.manager.readFootnote(t.manager.focusedNote?.footnoteId ?? "");
+        const hasOverride = Array.isArray(fn?.content) && fn.content.some((item) => typeof item !== "string");
+        expect(hasOverride).toBe(false);
+      } else {
+        const raw = t.manager.focusedTextFrame?.model?.textContent;
+        const hasOverride = Array.isArray(raw) && raw.some((item) => typeof item !== "string");
+        expect(hasOverride).toBe(false);
+      }
+    },
+  },
+  {
+    name: "Backspace/Delete — 문자 삭제 시 본문 갱신 및 cursorMove 이벤트를 발행한다",
+    group: "cursor",
+    text: "abcd",
+    run: (t) => {
+      let cursorMoves = 0;
+      const listener = (): void => { cursorMoves++; };
+      t.manager.addEventListener("cursorMove", listener);
+      try {
+        dispatchKey(t, "ArrowRight");
+        dispatchKey(t, "ArrowRight");
+        const beforeMoves = cursorMoves;
+        dispatchKey(t, "Backspace");
+        expect(t.committedPlainText()).toBe("acd");
+        expect(currentOffset(t)).toBe(1);
+        expect(cursorMoves).toBeGreaterThan(beforeMoves);
+
+        const beforeDelMoves = cursorMoves;
+        dispatchKey(t, "Delete");
+        expect(t.committedPlainText()).toBe("ad");
+        expect(currentOffset(t)).toBe(1);
+        expect(cursorMoves).toBeGreaterThan(beforeDelMoves);
+      } finally {
+        t.manager.removeEventListener("cursorMove", listener);
+      }
+    },
+  },
+  {
+    name: "IME 조합 중 blur 시 미커밋 textarea 내용을 유실 없이 확정한다",
+    group: "ime",
+    text: "ab",
+    run: (t) => {
+      dispatchKey(t, "ArrowRight");
+      composeData(t.textarea, "compositionstart", "");
+      composeData(t.textarea, "compositionupdate", "한");
+      t.textarea.value = "a한글b";
+      t.textarea.setSelectionRange(3, 3);
+      composeData(t.textarea, "compositionupdate", "한글");
+      t.textarea.dispatchEvent(new Event("blur"));
+      expect(t.committedPlainText()).toBe("a한글b");
+    },
+  },
+  {
+    name: "insertTextVariable — 본문·각주 모두 원자 변수 토큰을 삽입하고 Arrow 좌우 이동이 토큰을 건너뛴다",
+    group: "cursor",
+    text: "ab",
+    run: (t) => {
+      const getOffset = (): number =>
+        t.manager.focusedNote !== null ? t.manager.focusedNote.noteOffset : (t.manager.cursorOffset ?? 0);
+      dispatchKey(t, "ArrowRight");
+      const beforeOffset = getOffset();
+      const inserted = t.manager.insertTextVariable("pageNumber");
+      expect(inserted).toBe(true);
+      const afterInsertPlain = t.committedPlainText();
+      expect(afterInsertPlain.length).toBeGreaterThan(2);
+      const afterInsertOffset = getOffset();
+      const tokenLen = afterInsertOffset - beforeOffset;
+      expect(tokenLen).toBeGreaterThanOrEqual(1);
+      // ArrowLeft 1회로 원자 변수 토큰 시작점으로 스냅되어야 한다(토큰 내부로 진입 불가).
+      dispatchKey(t, "ArrowLeft");
+      expect(getOffset()).toBe(beforeOffset);
+      // ArrowRight 1회로 원자 변수 토큰 끝으로 스냅되어야 한다.
+      dispatchKey(t, "ArrowRight");
+      expect(getOffset()).toBe(afterInsertOffset);
+    },
+  },
+  {
+    name: "프로그램적 blur(blurTextFrame/blurNote) 시 진행 중인 IME 조합이 유실 없이 확정된다",
+    group: "ime",
+    text: "ab",
+    run: (t) => {
+      dispatchKey(t, "ArrowRight");
+      composeData(t.textarea, "compositionstart", "");
+      composeData(t.textarea, "compositionupdate", "가");
+      t.textarea.value = "a가나b";
+      t.textarea.setSelectionRange(3, 3);
+      composeData(t.textarea, "compositionupdate", "가나");
+      if (t.manager.focusedNote !== null) {
+        t.manager.blurNote();
+      } else {
+        t.manager.blurTextFrame();
+      }
+      expect(t.committedPlainText()).toBe("a가나b");
+    },
+  },
+  {
+    name: "extractStyleOverrideForRedefine('paragraph')가 문단 오버라이드 페이로드를 추출한다",
+    group: "style",
+    text: "alpha",
+    run: (t) => {
+      const docEl = document.querySelector("x-layout-document") as { engine?: { data: { styles?: unknown[] } } | null } | null;
+      const engine = docEl?.engine;
+      if (engine !== null && engine !== undefined) {
+        engine.data.styles = [
+          { name: "본문", type: "paragraph", paragraphStyle: { textAlign: "left" }, textStyle: { fontSize: 10 } },
+        ];
+      }
+      t.surface.applyParagraphStyleName({ start: 0, end: 5 }, "본문");
+      t.manager.applyTextStyle({}, { textAlign: "center" });
+      const override = t.manager.extractStyleOverrideForRedefine("paragraph");
+      expect(override?.targetType).toBe("paragraph");
+      expect(override?.styleName).toBe("본문");
+      expect(override?.paragraphStylePatch.textAlign).toBe("center");
+    },
+  },
+  {
+    name: "Enter 시 선택 영역 대체 및 문단 끝 nextStyleName 체인이 두 표면에서 동일하다",
+    group: "paragraph-style",
+    text: "hello world",
+    run: (t) => {
+      const docEl = document.querySelector("x-layout-document") as { engine?: { data: { styles?: unknown[] } } | null } | null;
+      const engine = docEl?.engine;
+      if (engine !== null && engine !== undefined) {
+        engine.data.styles = [
+          { name: "제목", type: "paragraph", nextStyle: "본문", paragraphStyle: {} },
+          { name: "본문", type: "paragraph", paragraphStyle: {} },
+        ];
+      }
+      t.surface.applyParagraphStyleName({ start: 0, end: 5 }, "제목");
+      dispatchKey(t, "End");
+      dispatchKey(t, "Enter");
+      (t.frameEl as { flushRender?: () => void }).flushRender?.();
+      expect(t.committedPlainText()).toBe("hello world\n");
+      expect(t.manager.currentStyle?.paragraphStyleName).toBe("본문");
+      // 선택 상태에서 Enter 시 선택 삭제 + 개행
+      dispatchKey(t, "ArrowUp");
+      dispatchKey(t, "Home");
+      for (let i = 0; i < 5; i += 1) dispatchKey(t, "ArrowRight", { shiftKey: true });
+      dispatchKey(t, "Enter");
+      (t.frameEl as { flushRender?: () => void }).flushRender?.();
+      expect(t.committedPlainText()).toBe("\n world\n");
     },
   },
 ];

@@ -13,6 +13,7 @@ import {
 } from "../text-navigation";
 import type { EditManager, NoteSelectionRange } from "../edit-manager";
 import type { NoteTextSurface } from "./note-text-surface";
+import { isAtomicTokenRun, runMapFromContent } from "../run-map";
 import {
   resolveShiftClickAnchor,
   type EditableKeyEvent,
@@ -133,15 +134,14 @@ export const handleNoteNavigation = (
     isThreadtextFrame: false,
     cursorMaxOffset: () => null,
     extendSelection: (newOffset) => {
+      ctx.releasePendingOnCursorMove();
       const sel = cursor.selection;
-      const anchor = resolveShiftClickAnchor(
-        sel ?? null,
-        sel !== null && sel !== undefined ? (cursor.offset <= sel.start ? sel.end : sel.start) : null,
-        cursor.offset,
-      );
+      const anchor = resolveShiftClickAnchor(sel ?? null, cursor.offset, cursor.offset);
       cursor.offset = newOffset;
       cursor.bias = "start";
-      cursor.selection = { start: Math.min(anchor, newOffset), end: Math.max(anchor, newOffset) };
+      cursor.selection = anchor === newOffset
+        ? null
+        : { start: Math.min(anchor, newOffset), end: Math.max(anchor, newOffset) };
       syncCursor();
     },
     releasePendingOnCursorMove: () => {
@@ -172,7 +172,51 @@ export const handleNoteNavigation = (
     },
     emitStyleChange: () => deps.manager._notifyNoteStyleChange(),
     notifyCursorMove: () => deps.manager._notifyNoteCursorMove(deps.footnoteId),
+    snapVariableOffset: (targetOffset, direction) => {
+      const note = deps.manager.readFootnote(deps.footnoteId);
+      if (note === undefined) return targetOffset;
+      const runMap = runMapFromContent(note.content);
+      const varRun = runMap.find((e) => isAtomicTokenRun(e) && targetOffset > e.start && targetOffset < e.end);
+      if (!varRun) return targetOffset;
+      return direction === "left" ? varRun.start : varRun.end;
+    },
   };
+
+  const hasActiveSelection = focused.selection !== null && focused.selection.start < focused.selection.end;
+  if (ev.shiftKey !== true && !hasActiveSelection) {
+    const hasModifier = ev.ctrlKey === true || ev.metaKey === true || ev.altKey === true;
+    if (!hasModifier) {
+      if (
+        key === "left" &&
+        focused.noteOffset === 0 &&
+        focused.bias === "start" &&
+        deps.manager.navigateToAdjacentFootnote(deps.footnoteId, -1)
+      ) {
+        return true;
+      }
+      if (
+        key === "right" &&
+        focused.noteOffset >= deps.surface.length &&
+        deps.manager.navigateToAdjacentFootnote(deps.footnoteId, 1)
+      ) {
+        return true;
+      }
+      if (
+        key === "up" &&
+        computeVerticalNoteOffset(deps, focused.noteOffset, -1) === null &&
+        deps.manager.navigateToAdjacentFootnote(deps.footnoteId, -1)
+      ) {
+        return true;
+      }
+      if (
+        key === "down" &&
+        computeVerticalNoteOffset(deps, focused.noteOffset, 1) === null &&
+        deps.manager.navigateToAdjacentFootnote(deps.footnoteId, 1)
+      ) {
+        return true;
+      }
+    }
+  }
 
   switch (key) {
     case "left":

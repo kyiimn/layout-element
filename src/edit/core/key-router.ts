@@ -149,8 +149,7 @@ export const routeEditableKeyDown = (
 
   const deletion = resolveDeleteKey(event);
   if (deletion !== null) {
-    routing.deleteKey(deletion, event);
-    return true;
+    return routing.deleteKey(deletion, event);
   }
 
   if (event.key === "Enter") return routing.enter(event);

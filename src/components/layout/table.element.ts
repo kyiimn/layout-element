@@ -374,7 +374,12 @@ export class LayoutTableElement extends HTMLElement {
           streamPressFallback = routeNoteBandMouseDown(this, manager, footnoteId, hit, ev);
         });
         blkEl.addEventListener('dblclick', (ev: MouseEvent) => {
-          routeNoteBandDblClick(ev);
+          const engineNow = this._engine;
+          const manager = this.editManager;
+          const hit = engineNow !== undefined && manager !== null
+            ? this._resolveNoteStreamPointerHit(engineNow, manager, footnoteId, ev)
+            : undefined;
+          routeNoteBandDblClick(ev, this, manager ?? undefined, footnoteId, hit);
         });
         blkEl.addEventListener('click', (ev: MouseEvent) => {
           const engineNow = this._engine;

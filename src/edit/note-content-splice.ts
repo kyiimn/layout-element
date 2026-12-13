@@ -25,6 +25,11 @@ export type NoteContentSpliceOptions = {
    * `spliceParagraphBlocks`로 전달되어 `nextStyle` 체인 이동을 수행한다.
    */
   nextStyleName?: string;
+  /**
+   * 삽입 전 커서 오프셋. 동일 문자 연속 구간(예: `"aa"` 앞 `0`에 `"a"` 삽입)에서
+   * 탐욕적 접두가 커서 뒤로 넘어가는 것을 막고 커서 위치에서 정확히 분할한다.
+   */
+  cursorOffset?: number;
 };
 
 export const spliceNoteContent = (
@@ -46,6 +51,25 @@ export const spliceNoteContent = (
     suffix < maxSuffix &&
     prevPlain[prevPlain.length - 1 - suffix] === nextText[nextText.length - 1 - suffix]
   ) suffix++;
+
+  if (
+    options?.cursorOffset !== undefined
+    && prevPlain.length - prefix - suffix === 0
+    && prefix > options.cursorOffset
+  ) {
+    const nextPrefix = Math.max(0, Math.min(options.cursorOffset, maxPrefix));
+    let nextSuffix = 0;
+    const nextMaxSuffix = Math.min(prevPlain.length - nextPrefix, nextText.length - nextPrefix);
+    while (
+      nextSuffix < nextMaxSuffix &&
+      prevPlain[prevPlain.length - 1 - nextSuffix] === nextText[nextText.length - 1 - nextSuffix]
+    ) nextSuffix++;
+    // 커서 위치에서 순수 삽입으로 성립할 때만(동일 문자 연속 구간) 재앵커한다.
+    if (prevPlain.length - nextPrefix - nextSuffix === 0) {
+      prefix = nextPrefix;
+      suffix = nextSuffix;
+    }
+  }
 
   const delStart = prefix;
   const delLen = prevPlain.length - prefix - suffix;

@@ -177,7 +177,8 @@ const bodyGlyph = (tfEl: TfElement, charName: string) => {
     ?.glyphs ?? [];
   const glyph = glyphs.find((g) => g.char === charName);
   expect(glyph).toBeDefined();
-  return glyph!;
+  if (glyph === undefined) throw new Error(`glyph not found: ${charName}`);
+  return glyph;
 };
 
 /** glyph 좌표 → 프레임 로컬 px 클릭 좌표 역산(요소 포인터 히트와 동일 환산) */
@@ -290,13 +291,15 @@ describe("NoteTextController — 각주 본문 인컨텍스트 편집", () => {
     // 브라우저가 프레임 최상단을 화면에 들인다(스크롤 점프 결함).
     const session = manager.noteEditSession;
     expect(session).not.toBeNull();
+    if (session === null) throw new Error("noteEditSession not found");
     const assertTextareaAtCaret = (): void => {
       const focused = manager.focusedNote;
       if (focused === null) throw new Error("note not focused");
-      const caret = session!.getCursorRect(focused.noteOffset, focused.bias);
+      const caret = session.getCursorRect(focused.noteOffset, focused.bias);
       expect(caret).not.toBeNull();
-      expect(textarea.style.top).toBe(`${caret!.top}px`);
-      expect(textarea.style.left).toBe(`${caret!.left}px`);
+      if (caret === null) throw new Error("caret rect not found");
+      expect(textarea.style.top).toBe(`${caret.top}px`);
+      expect(textarea.style.left).toBe(`${caret.left}px`);
     };
     assertTextareaAtCaret();
 
@@ -2175,6 +2178,179 @@ describe("NoteTextController — 조합 중 textarea 소유권 (공유 세션)",
     expect(manager.focusedNote?.noteOffset).toBe(2);
     expect(offsetAtTextChange).toBe(2);
     expect(events).toEqual(["textChange", "cursorMove"]);
+
+    docEl.remove();
+  });
+
+  it("navigates across adjacent footnote items with arrow keys at item boundaries", () => {
+    const docEl = document.createElement("x-layout-document") as LayoutDocumentElement;
+    docEl.style.width = "100mm";
+    docEl.style.height = "120mm";
+    document.body.appendChild(docEl);
+    const data: DocumentData = {
+      id: "doc-fn-nav-items",
+      width: 100,
+      height: 120,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: { lineGap: 1.25 },
+      textStyle: { fontFamily: "sans-serif", fontSize: 3.5 },
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 100,
+          height: 120,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: { lineGap: 1.25 },
+          textStyle: { fontFamily: "sans-serif", fontSize: 3.5 },
+          children: [
+            {
+              type: "frame",
+              id: "f1",
+              position: "absolute",
+              left: 5,
+              top: 5,
+              width: 90,
+              height: 100,
+              children: {
+                type: "text-frame",
+                id: "tf1",
+                content: [
+                  "Body1",
+                  { content: "1", footnoteId: "fn-1" },
+                  " Body2",
+                  { content: "2", footnoteId: "fn-2" },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+      footnotes: [
+        { id: "fn-1", content: ["Alpha"] },
+        { id: "fn-2", content: ["Beta"] },
+      ],
+      footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS },
+    };
+    docEl.data = data;
+    docEl.layout();
+    const manager = docEl.editManager;
+    const tfEl = docEl.querySelector("#tf1") as unknown as LayoutTextFrameElement;
+    expect(tfEl).not.toBeNull();
+
+    // Start at end of fn-1 (offset 5) -> ArrowRight moves to fn-2 offset 0
+    manager.focusNote("fn-1", 5, tfEl);
+    const getTa = (): HTMLTextAreaElement | null => tfEl.shadowRoot?.querySelector("textarea") ?? null;
+    getTa()?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    expect(manager.focusedNote?.footnoteId).toBe("fn-2");
+    expect(manager.focusedNote?.noteOffset).toBe(0);
+
+    // ArrowLeft at fn-2 offset 0 moves back to fn-1 end (offset 5)
+    getTa()?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
+    expect(manager.focusedNote?.footnoteId).toBe("fn-1");
+    expect(manager.focusedNote?.noteOffset).toBe(5);
+
+    // ArrowDown on fn-1 last line moves to fn-2 offset 0
+    getTa()?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    expect(manager.focusedNote?.footnoteId).toBe("fn-2");
+    expect(manager.focusedNote?.noteOffset).toBe(0);
+
+    // ArrowUp on fn-2 first line moves back to fn-1 end (offset 5)
+    getTa()?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+    expect(manager.focusedNote?.footnoteId).toBe("fn-1");
+    expect(manager.focusedNote?.noteOffset).toBe(5);
+
+    // Active backward selection [0..3] at offset 0 on fn-2 should collapse selection, NOT jump to fn-1
+    manager.focusNote("fn-2", 0, tfEl);
+    manager.moveNoteCaret(0, { start: 0, end: 3 }, "start");
+    getTa()?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
+    expect(manager.focusedNote?.footnoteId).toBe("fn-2");
+    expect(manager.focusedNote?.selection).toBeNull();
+
+    docEl.remove();
+  });
+
+  it("commits pending IME composition text when blurNote() is called", () => {
+    const { docEl, manager, tfEl } = setup({}, ["가"]);
+    manager.focusNote("fn-1", 1, tfEl as unknown as LayoutTextFrameElement);
+    const textarea = findTextarea(tfEl);
+    expect(textarea).not.toBeNull();
+    if (!textarea) return;
+
+    const events: EditManagerEvent[] = [];
+    manager.addEventListener("textChange", (ev) => events.push(ev));
+
+    textarea.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+    textarea.value = "가나";
+    textarea.setSelectionRange(2, 2);
+    textarea.dispatchEvent(new CompositionEvent("compositionupdate", { data: "나" }));
+
+    manager.blurNote();
+    expect(manager.focusedNote).toBeNull();
+    expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe("가나");
+    expect(events.some((e) => e.footnoteId === "fn-1")).toBe(true);
+    docEl.remove();
+  });
+
+  it("does not jump to adjacent footnote when modifier keys (Ctrl/Meta/Alt) are held on ArrowUp/ArrowDown", () => {
+    const { docEl, manager, tfEl } = setup({}, ["첫째각주", "둘째각주"]);
+    const getTa = (): HTMLTextAreaElement | null => findTextarea(tfEl);
+    manager.focusNote("fn-2", 0, tfEl as unknown as LayoutTextFrameElement);
+
+    getTa()?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", ctrlKey: true, bubbles: true, cancelable: true }));
+    expect(manager.focusedNote?.footnoteId).toBe("fn-2");
+
+    getTa()?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, bubbles: true, cancelable: true }));
+    expect(manager.focusedNote?.footnoteId).toBe("fn-2");
+
+    manager.focusNote("fn-1", 4, tfEl as unknown as LayoutTextFrameElement);
+    getTa()?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", metaKey: true, bubbles: true, cancelable: true }));
+    expect(manager.focusedNote?.footnoteId).toBe("fn-1");
+
+    docEl.remove();
+  });
+
+  it("collapses zero-length Shift+Click selection to null and releases pendingNextStyle on double-click", () => {
+    const { docEl, manager, tfEl, block, ppm } = setup({}, ["hello world"]);
+    const g = bodyGlyph(tfEl, "e");
+    const { clientX, clientY } = clickPx(
+      manager,
+      ppm,
+      g.xMm + g.widthMm * 0.5,
+      g.yMm + g.lineMaxFontSizeMm / 2,
+    );
+    manager.focusNote("fn-1", 2, tfEl as unknown as LayoutTextFrameElement);
+
+    // Shift+Click at the same offset (2) -> selection must be null, not { start: 2, end: 2 }
+    block.dispatchEvent(new MouseEvent("mousedown", { clientX, clientY, shiftKey: true, bubbles: true }));
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    expect(manager.focusedNote?.selection).toBeNull();
+
+    // Pending style set at offset 2 should be released on double-click word selection
+    manager.applyTextStyle({ fontWeight: 700 });
+    expect(manager.pendingNextStyle).toBeDefined();
+    block.dispatchEvent(new MouseEvent("click", { clientX, clientY, bubbles: true }));
+    block.dispatchEvent(new MouseEvent("click", { clientX, clientY, bubbles: true }));
+    expect(manager.focusedNote?.selection).toEqual({ start: 0, end: 5 });
+    expect(manager.pendingNextStyle).toBeUndefined();
+
+    docEl.remove();
+  });
+
+  it("selects word on native dblclick without preceding double click and preserves selection on no-op setNoteBodyText", () => {
+    const { docEl, manager, tfEl, block, ppm } = setup({}, ["hello world"]);
+    const g = bodyGlyph(tfEl, "e");
+    const { clientX, clientY } = clickPx(
+      manager,
+      ppm,
+      g.xMm + g.widthMm * 0.5,
+      g.yMm + g.lineMaxFontSizeMm / 2,
+    );
+    manager.focusNote("fn-1", 2, tfEl as unknown as LayoutTextFrameElement);
+    block.dispatchEvent(new MouseEvent("dblclick", { clientX, clientY, bubbles: true, cancelable: true }));
+    expect(manager.focusedNote?.selection).toEqual({ start: 0, end: 5 });
 
     docEl.remove();
   });

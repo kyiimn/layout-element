@@ -696,7 +696,7 @@ export class LayoutCanvasElement extends HTMLElement {
     ctx.fillRect(xPx, yPx, wPx, hPx);
     ctx.strokeStyle = VARIABLE_GUIDE_BORDER_COLOR;
     ctx.lineWidth = Math.max(1, 0.25 * ppm);
-    ctx.setLineDash([Math.max(2, 0.8 * ppm), Math.max(2, 0.6 * ppm)]);
+    ctx.setLineDash?.([Math.max(2, 0.8 * ppm), Math.max(2, 0.6 * ppm)]);
     const lineY = yPx + hPx;
     ctx.beginPath();
     ctx.moveTo(xPx, lineY);

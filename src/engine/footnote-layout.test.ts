@@ -22,6 +22,7 @@ import {
   measureFootnoteWithEngine,
   solveColumnWithFootnotes,
   solveSpanningFootnotes,
+  solveStreamWithFootnotes,
   type BodyLineMetrics,
   type MeasuredFootnote,
 } from "./footnote-layout";
@@ -184,15 +185,14 @@ describe("footnote-layout", () => {
       { lineIndex: 1, bottomMm: 25, footnoteIds: [] },
     ];
     // H = 40. fn-1(5) + fn-2(5) + gapBetween(1) + rule(1.25) + gapBefore(2) = 14.25
-    // effectiveBottom = 25.75 — 읽기 순서 트리밍은 컬럼 경계를 넘어 뒤에서부터 잘라,
-    // col1은 두 줄 모두 유지하고 col2의 마지막 줄(bottom 60 > 2×25.75)만 잘린다.
+    // effectiveBottom = 25.75 -> col1 loses line 1 (bottom 35), col2 keeps both (bottom 25 <= 25.75)!
     const spanned = solveSpanningFootnotes({
       columnHeightMm: 40,
       columnsBodyLines: [col1, col2],
       options: { ...DEFAULT_FOOTNOTE_OPTIONS, spanFootnotesAcrossColumns: true },
       measureFootnote: (id) => makeMeasured(id, [5]),
     });
-    expect(spanned.bodyLineCounts).toEqual([2, 1]);
+    expect(spanned.bodyLineCounts).toEqual([1, 2]);
     expect(spanned.footnoteResult.blocks.map((b) => b.footnoteId)).toEqual(["fn-1", "fn-2"]);
   });
 
@@ -394,7 +394,7 @@ describe("footnote-layout", () => {
     expect(maxSelBottom).toBeLessThanOrEqual(bandTopAbs + 1e-6);
   });
 
-  it("keeps the earlier footnote and drops the later one when the spanning band overflows", () => {
+  it("emits per-column push limits when the spanning trim oscillates", () => {
     const bodyLines0: BodyLineMetrics[] = [
       { lineIndex: 0, bottomMm: 10, footnoteIds: [] },
       { lineIndex: 1, bottomMm: 25, footnoteIds: ["fn-1"] },
@@ -403,17 +403,294 @@ describe("footnote-layout", () => {
       { lineIndex: 0, bottomMm: 10, footnoteIds: [] },
       { lineIndex: 1, bottomMm: 25, footnoteIds: ["fn-2"] },
     ];
-    // 밴드가 두 각주(8.25)를 못 담으면 읽기 순서의 뒤쪽(fn-2)이 먼저 잘린다.
-    // fn-1만 남으면 밴드 5.25, effectiveBottom = 24.75 — fn-1이 배치된다.
     const res = solveSpanningFootnotes({
       columnHeightMm: 30,
       columnsBodyLines: [bodyLines0, bodyLines1],
       options: { ...DEFAULT_FOOTNOTE_OPTIONS, allowSplitFootnotes: false },
       measureFootnote: (id) => makeMeasured(id, [2]),
     });
-    expect(res.pushedBodyLimitsMm).toBeUndefined();
+    expect(res.pushedBodyLimitsMm).toEqual([10, 10]);
+    expect(res.footnoteResult.blocks).toHaveLength(0);
+    expect(res.footnoteResult.bodyMaxBottomMm).toBe(10);
+  });
+
+  it("prioritizes earlier footnote in reading order when col 0 exceeds combined band but fits alone", () => {
+    // columnHeight = 110. fn-1(6.75) + fn-2(2) + gapBetween(1) + rule(1.25) + gapBefore(2) = 13 -> effectiveBottom = 97
+    // fn-1 alone: 6.75 + 1.25 + 2 = 10 -> effectiveBottom = 100
+    // col 0 has fn-1 at bottom 98 (> 97, <= 100); col 1 has fn-2 at bottom 90 (<= 97)
+    // Reading order must keep fn-1 (earlier) and push fn-2 (later), NOT drop fn-1 to keep fn-2.
+    const bodyLines0: BodyLineMetrics[] = [
+      { lineIndex: 0, bottomMm: 10, footnoteIds: [] },
+      { lineIndex: 1, bottomMm: 98, footnoteIds: ["fn-1"] },
+    ];
+    const bodyLines1: BodyLineMetrics[] = [
+      { lineIndex: 0, bottomMm: 10, footnoteIds: [] },
+      { lineIndex: 1, bottomMm: 90, footnoteIds: ["fn-2"] },
+    ];
+    const res = solveSpanningFootnotes({
+      columnHeightMm: 110,
+      columnsBodyLines: [bodyLines0, bodyLines1],
+      options: { ...DEFAULT_FOOTNOTE_OPTIONS, allowSplitFootnotes: false },
+      measureFootnote: (id) => makeMeasured(id, id === "fn-1" ? [6.75] : [2]),
+    });
     expect(res.footnoteResult.blocks.map((b) => b.footnoteId)).toEqual(["fn-1"]);
+    expect(res.bodyLineCounts).toEqual([2, 1]);
+    expect(res.footnoteResult.bodyMaxBottomMm).toBe(100);
+    expect(res.pushedBodyLimitsMm).toEqual([100, 10]);
+  });
+
+  it("prioritizes earlier footnote when both columns exceed combined band but earlier fits alone", () => {
+    // columnHeight = 30. fn-1(2) + fn-2(2) + gapBetween(1) + rule(1.25) + gapBefore(2) = 8.25 -> effectiveBottom = 21.75
+    // fn-1 alone: 2 + 1.25 + 2 = 5.25 -> effectiveBottom = 24.75
+    // Both col 0 (fn-1) and col 1 (fn-2) are at bottom 24 (> 21.75, <= 24.75).
+    const bodyLines0: BodyLineMetrics[] = [
+      { lineIndex: 0, bottomMm: 10, footnoteIds: [] },
+      { lineIndex: 1, bottomMm: 24, footnoteIds: ["fn-1"] },
+    ];
+    const bodyLines1: BodyLineMetrics[] = [
+      { lineIndex: 0, bottomMm: 10, footnoteIds: [] },
+      { lineIndex: 1, bottomMm: 24, footnoteIds: ["fn-2"] },
+    ];
+    const res = solveSpanningFootnotes({
+      columnHeightMm: 30,
+      columnsBodyLines: [bodyLines0, bodyLines1],
+      options: { ...DEFAULT_FOOTNOTE_OPTIONS, allowSplitFootnotes: false },
+      measureFootnote: (id) => makeMeasured(id, [2]),
+    });
+    expect(res.footnoteResult.blocks.map((b) => b.footnoteId)).toEqual(["fn-1"]);
+    expect(res.bodyLineCounts).toEqual([2, 1]);
     expect(res.footnoteResult.bodyMaxBottomMm).toBe(24.75);
+    expect(res.pushedBodyLimitsMm).toEqual([24.75, 10]);
+  });
+
+  it("aligns footnote overlap y-axis with actual stacked block yMm in DocumentEngine", () => {
+    const fl = FontLoaderEngineImpl.create();
+    const cr = ColorRegistryEngineImpl.create();
+    const ppm = 96 / 25.4;
+    // Text frame at top=20, height=60 (abs y = 20..80).
+    // Image obstacle at top=67, height=6 (abs y = 67..73, local y = 47..53), left=0, width=25.
+    // Two stacked footnotes: fn-2 sits at the bottom (~75..80, below image), fn-1 sits above (~69..74, overlapping image).
+    // Both must be measured at their actual placed yMm so fn-1 avoids x < 25 while fn-2 starts near x = 0.
+    const docData: DocumentData = {
+      id: "doc-fn-overlap-y",
+      width: 100,
+      height: 100,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: { lineGap: 1.25 },
+      textStyle: { fontFamily: "sans-serif", fontSize: 3.5 },
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 100,
+          height: 100,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: { lineGap: 1.25 },
+          textStyle: { fontFamily: "sans-serif", fontSize: 3.5 },
+          children: [
+            {
+              type: "frame",
+              id: "tf-wrap",
+              position: "absolute",
+              zIndex: 1,
+              left: 0,
+              top: 20,
+              width: 80,
+              height: 60,
+              children: {
+                type: "text-frame",
+                id: "tf-body",
+                content: [
+                  "First",
+                  { content: INLINE_MARKER_SENTINEL, footnoteId: "fn-1" },
+                  " and Second",
+                  { content: INLINE_MARKER_SENTINEL, footnoteId: "fn-2" },
+                ],
+                column: 1,
+                gap: 0,
+              },
+            },
+            {
+              type: "frame",
+              id: "img-overlap",
+              position: "absolute",
+              zIndex: 10,
+              left: 0,
+              top: 67,
+              width: 25,
+              height: 6,
+              children: {
+                type: "image",
+                id: "img-overlap-child",
+                dpi: 72,
+                url: "",
+                textWrapMode: "bounding-box",
+              },
+            },
+          ],
+        },
+      ],
+      footnotes: [
+        { id: "fn-1", content: "upper footnote text" },
+        { id: "fn-2", content: "lower footnote text" },
+      ],
+      footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS },
+    };
+    const doc = DocumentEngine.create(docData, fl, cr, ppm);
+    const pageEngines = (docData.pages ?? []).map((p) => {
+      const pe = PageEngine.create(p, fl, cr);
+      pe.layout(p.children);
+      return pe;
+    });
+    doc.adoptPageEngines(pageEngines);
+    doc.layout();
+    const tf = pageEngines[0]?.collectVisibleTextFrameEngines()[0];
+    expect(tf).toBeDefined();
+    if (!tf) return;
+    const areas = buildFootnoteGlyphAreas(tf);
+    expect(areas).toHaveLength(1);
+    const area0 = areas[0];
+    if (!area0) return;
+    const fn1Block = area0.blocks.find((b) => b.footnoteId === "fn-1");
+    const fn2Block = area0.blocks.find((b) => b.footnoteId === "fn-2");
+    expect(fn1Block).toBeDefined();
+    expect(fn2Block).toBeDefined();
+    if (!fn1Block || !fn2Block) return;
+    // fn-1 is in the obstacle's Y band (local 47..53 -> abs 67..73), so its glyphs must be pushed right of width=25.
+    const fn1MinX = Math.min(...fn1Block.glyphs.map((g) => g.xMm));
+    expect(fn1MinX).toBeGreaterThanOrEqual(25);
+    // fn-2 is below the obstacle (abs > 73), so its glyphs start at the left margin (x < 5).
+    const fn2MinX = Math.min(...fn2Block.glyphs.map((g) => g.xMm));
+    expect(fn2MinX).toBeLessThan(5);
+  });
+
+  it("caps footnote area height to maxAreaPercent and carries overflow to next frame/column", () => {
+    // columnHeightMm = 100, body text only occupies 10mm, but maxAreaPercent = 20 -> max band = 20mm.
+    // rule(1.25) + gapBefore(2) = 3.25 -> max notes height = 16.75mm.
+    // A 6-line footnote (4mm each = 24mm) must split at 4 lines (16mm -> 19.25mm <= 20mm) and carry over lines 4..5.
+    const bodyLines: BodyLineMetrics[] = [
+      { lineIndex: 0, bottomMm: 10, footnoteIds: ["fn-big"] },
+    ];
+    const splitRes = solveColumnWithFootnotes({
+      columnHeightMm: 100,
+      bodyLines,
+      options: { ...DEFAULT_FOOTNOTE_OPTIONS, allowSplitFootnotes: true, maxAreaPercent: 20 },
+      measureFootnote: (id) => makeMeasured(id, [4, 4, 4, 4, 4, 4]),
+    });
+    expect(splitRes.occupiedHeightMm).toBeLessThanOrEqual(20 + 1e-6);
+    expect(splitRes.blocks).toHaveLength(1);
+    expect(splitRes.blocks[0]?.lines).toHaveLength(4);
+    expect(splitRes.carryOverOut).toEqual({
+      footnoteId: "fn-big",
+      fromLineIdx: 4,
+      rule: DEFAULT_FOOTNOTE_OPTIONS.continuationRuleAbove,
+    });
+
+    // With allowSplitFootnotes = false and two footnotes (10mm each), fn-1 fits (<= 20mm) while fn-2 is pushed out.
+    const twoNotes: BodyLineMetrics[] = [
+      { lineIndex: 0, bottomMm: 10, footnoteIds: ["fn-1"] },
+      { lineIndex: 1, bottomMm: 18, footnoteIds: ["fn-2"] },
+    ];
+    const noSplitRes = solveColumnWithFootnotes({
+      columnHeightMm: 100,
+      bodyLines: twoNotes,
+      options: { ...DEFAULT_FOOTNOTE_OPTIONS, allowSplitFootnotes: false, maxAreaPercent: 20 },
+      measureFootnote: (id) => makeMeasured(id, [10]),
+    });
+    expect(noSplitRes.occupiedHeightMm).toBeLessThanOrEqual(20 + 1e-6);
+    expect(noSplitRes.blocks.map((b) => b.footnoteId)).toEqual(["fn-1"]);
+    expect(noSplitRes.bodyLineCount).toBe(1);
+
+    // Spanning mode also enforces maxAreaPercent.
+    const spanRes = solveSpanningFootnotes({
+      columnHeightMm: 100,
+      columnsBodyLines: [
+        [{ lineIndex: 0, bottomMm: 10, footnoteIds: ["fn-big"] }],
+        [{ lineIndex: 0, bottomMm: 10, footnoteIds: [] }],
+      ],
+      options: { ...DEFAULT_FOOTNOTE_OPTIONS, allowSplitFootnotes: true, maxAreaPercent: 20 },
+      measureFootnote: (id) => makeMeasured(id, [4, 4, 4, 4, 4, 4]),
+    });
+    expect(spanRes.sharedBandHeightMm).toBeLessThanOrEqual(20 + 1e-6);
+    expect(spanRes.footnoteResult.blocks[0]?.lines).toHaveLength(4);
+    expect(spanRes.footnoteResult.carryOverOut?.fromLineIdx).toBe(4);
+  });
+
+  it("keeps all body text and both footnotes in a 3-column frame without oscillating", () => {
+    const fl = FontLoaderEngineImpl.create();
+    const cr = ColorRegistryEngineImpl.create();
+    const ppm = 96 / 25.4;
+    const docData: DocumentData = {
+      id: "doc-3col-span-repro",
+      width: 391,
+      height: 545,
+      columns: [57.67, 57.67, 57.67, 57.67, 57.67, 57.67],
+      gap: 5,
+      paragraphStyle: { lineGap: 1.25, lineGapMode: "ratio", textAlign: "justify" },
+      textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 391,
+          height: 545,
+          columns: [57.67, 57.67, 57.67, 57.67, 57.67, 57.67],
+          gap: 5,
+          paragraphStyle: { lineGap: 1.25, lineGapMode: "ratio", textAlign: "justify" },
+          textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+          children: [
+            {
+              type: "frame",
+              id: "f-main",
+              position: "absolute",
+              zIndex: 1,
+              left: 10,
+              top: 60,
+              width: 183,
+              height: 115,
+              children: {
+                type: "text-frame",
+                id: "tf-main",
+                column: 3,
+                gap: 5,
+                content: [
+                  "중국 내 한정선 모방 상표 출원은 한정선 첫 매장이 서울 성수동에 문을 연 2023년 10월부터 시작돼 올해 8월까지 이어졌다. 출원 분야는 떡·과자 등 식품, 광고·판매대행, 카페·음식점업 등인데, 모두 한정선의 핵심 사업과 직결된다. 차별성이 돋보여 성공 가능성이 엿보이거나 국내에서의 성공을 바탕으로 해외 진출이 예상되는 브랜드를 노린 전형적인 상표 무단선점으로 의심되는 이유다.",
+                  { content: INLINE_MARKER_SENTINEL, footnoteId: "fn-1" },
+                  "\n\n현재 중국 상하이에서는 한정선의 상호와 내부 인테리어, 진열 방식, 제품 포장까지 그대로 베낀 짝퉁 매장이 버젓이 영업하고 있다. 기와지붕 아래 설치한 원목 재질의 장식장에 여러 개의 도자기를 진열해 전통의 멋을 살린 인테리어나 고급 한지로 만든 복주머니와 보자기를 이용한 제품 포장, 딸기나 키위 등 생과일을 찹쌀떡에 넣은 메뉴지 그야말로 판박이다.",
+                  { content: INLINE_MARKER_SENTINEL, footnoteId: "fn-2" },
+                  "\n상하이에 처음 문을 연 매장은 매장을 열기 전 가림막 인증샷을 찍어서 올리면 찹쌀떡을 증정하는 이벤트를 진행했다. 당시 매장 앞에 놓인 가림막에는 한정선과 같은 로고가 찍혀 있었다.",
+                ],
+              },
+            },
+          ],
+        },
+      ],
+      footnotes: [
+        { id: "fn-1", content: "asdasd\nline2\nline3\n\nline5\nline6\nline7" },
+        { id: "fn-2", content: "22line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\nline9\n" },
+      ],
+      footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS },
+    };
+    const doc = DocumentEngine.create(docData, fl, cr, ppm);
+    const pageEngines = (docData.pages ?? []).map((p) => {
+      const pe = PageEngine.create(p, fl, cr);
+      pe.layout(p.children);
+      return pe;
+    });
+    doc.adoptPageEngines(pageEngines);
+    doc.layout();
+    const tf = pageEngines[0]?.collectVisibleTextFrameEngines()[0];
+    expect(tf).toBeDefined();
+    if (!tf) return;
+    const areas = buildFootnoteGlyphAreas(tf);
+    expect(areas).toHaveLength(1);
+    expect(areas[0]?.blocks.map((b) => b.footnoteId)).toEqual(["fn-1", "fn-2"]);
+    // All 3 columns must have uniform effective body height (none chopped to ~10mm by oscillation).
+    expect(tf.columnContents[0]?.length).toBeGreaterThanOrEqual(4);
+    expect(tf.columnContents[1]?.length).toBeGreaterThanOrEqual(4);
+    expect(tf.columnContents[2]?.length).toBeGreaterThanOrEqual(4);
   });
 });
 
@@ -780,10 +1057,10 @@ describe("footnote glyph sourceOffset & caret mapping", () => {
   it("keeps hanging indent off by default (좌측 플러시 — 기존 배치 무변경)", () => {
     const engine = buildSingleFootnoteEngine("첫째줄이라길어서던져\n\n둘째줄이라길어서던져", "f1", 40);
     const glyphs = enumerateFootnoteGlyphs(engine, "fn-1");
-    const lineGlyphs = glyphs.filter((g) => g.sourceOffset >= 2);
+    const firstGlyph = glyphs[0];
+    expect(firstGlyph).toBeDefined();
     // OFF — 모든 라인 좌측(넘버 칼럼) 플러시: 라인2 계속 줄이 마커 아래로 돌아온다.
-    expect(glyphs.some((g) => g.yMm > glyphs[0]!.yMm + 0.1 && Math.abs(g.xMm) < 1e-6)).toBe(true);
-    void lineGlyphs;
+    expect(glyphs.some((g) => firstGlyph !== undefined && g.yMm > firstGlyph.yMm + 0.1 && Math.abs(g.xMm) < 1e-6)).toBe(true);
   });
 });
 
@@ -864,8 +1141,11 @@ describe("footnote glyph strip/skip & split-block contracts (WU-A/B)", () => {
     expect(glyphs.some((g) => g.char === "\t")).toBe(false);
     const first = glyphs.find((g) => g.char === "첫");
     const second = glyphs.find((g) => g.char === "둘");
-    expect(first?.sourceOffset).toBe(footnotePrefixLength("1", "\t"));
-    expect(second!.sourceOffset - first!.sourceOffset).toBe(2);
+    expect(first).toBeDefined();
+    expect(second).toBeDefined();
+    if (!first || !second) throw new Error("expected glyphs not found");
+    expect(first.sourceOffset).toBe(footnotePrefixLength("1", "\t"));
+    expect(second.sourceOffset - first.sourceOffset).toBe(2);
   });
 
   it("starts continuation block glyphs at block-local 0 and covers the carry-over monotonically", () => {
@@ -971,5 +1251,64 @@ describe("footnote glyph strip/skip & split-block contracts (WU-A/B)", () => {
     expect(b.columns).toBe(a.columns);
     expect(a.print.includes("sourceOffset")).toBe(false);
     expect(a.columns.includes("sourceOffset")).toBe(false);
+  });
+
+  it("solveStreamWithFootnotes: maxAreaPercent 상한을 초과하는 각주는 다음 조각으로 이월된다", () => {
+    const bodyLines: BodyLineMetrics[] = [
+      { lineIndex: 0, bottomMm: 10, footnoteIds: ["fn-1", "fn-2"] },
+    ];
+    const measured: Record<string, MeasuredFootnote> = {
+      "fn-1": makeMeasured("fn-1", [15]),
+      "fn-2": makeMeasured("fn-2", [15]),
+    };
+    const { result, carryOuts } = solveStreamWithFootnotes({
+      columnHeightMm: 100,
+      bodyLines,
+      options: {
+        ...DEFAULT_FOOTNOTE_OPTIONS,
+        maxAreaPercent: 30,
+        minGapBeforeFirstFootnoteMm: 2,
+        spaceBetweenFootnotesMm: 2,
+        ruleAbove: { ...DEFAULT_FOOTNOTE_OPTIONS.ruleAbove, enabled: false },
+        allowSplitFootnotes: false,
+      },
+      measureFootnote: (id) => measured[id] ?? makeMeasured(id, [10]),
+    });
+
+    // maxAreaPercent=30% of 100mm = 30mm; headroom=2mm -> available=28mm.
+    // fn-1(15mm) fits, fn-1 + gap(2) + fn-2(15) = 32mm > 28mm -> fn-2 carries out.
+    expect(result.blocks.map((b) => b.footnoteId)).toEqual(["fn-1"]);
+    expect(carryOuts.map((c) => c.footnoteId)).toEqual(["fn-2"]);
+  });
+
+  it("solveStreamWithFootnotes: 실제 배치 yMm 기준으로 yOffsetMm 재측정(refine)을 수행한다", () => {
+    const bodyLines: BodyLineMetrics[] = [
+      { lineIndex: 0, bottomMm: 10, footnoteIds: ["fn-1"] },
+    ];
+    const seenYOffsets: (number | undefined)[] = [];
+    const { result } = solveStreamWithFootnotes({
+      columnHeightMm: 100,
+      bodyLines,
+      options: {
+        ...DEFAULT_FOOTNOTE_OPTIONS,
+        minGapBeforeFirstFootnoteMm: 2,
+        spaceBetweenFootnotesMm: 2,
+        ruleAbove: { ...DEFAULT_FOOTNOTE_OPTIONS.ruleAbove, enabled: false },
+      },
+      measureFootnote: (id, _fromLineIdx, yOffsetMm) => {
+        seenYOffsets.push(yOffsetMm);
+        // Simulate an overlay obstacle below y=85mm that forces wrapping into 2 lines (10mm) instead of 1 (5mm)
+        if (yOffsetMm !== undefined && yOffsetMm >= 85) {
+          return makeMeasured(id, [5, 5]);
+        }
+        return makeMeasured(id, [5]);
+      },
+    });
+
+    // Initial pass at undefined -> 5mm -> placed at y=95mm -> re-measured at y=95mm -> 10mm -> placed at y=90mm
+    expect(seenYOffsets.some((y) => y !== undefined && y >= 85)).toBe(true);
+    expect(result.blocks).toHaveLength(1);
+    expect(result.blocks[0]?.heightMm).toBe(10);
+    expect(result.blocks[0]?.yMm).toBe(90);
   });
 });

@@ -22,7 +22,7 @@ const MM_UNIT = /\bppm\b|\bmm\b/;
 
 /** DOM 전역 식별자 — 코어 세션은 DOM 요소를 받지 않고 콜백만 받는다(계획 §5 WU-1.2). */
 const DOM_GLOBAL =
-  /\b(document|window|navigator|HTMLElement|HTMLTextAreaElement|queryBoundingClientRect|getBoundingClientRect)\b/;
+  /\b(document|window|navigator|HTMLElement|HTMLTextAreaElement|queryBoundingClientRect|getBoundingClientRect|requestAnimationFrame|cancelAnimationFrame)\b/;
 
 /** 주석·문자열 바깥의 코드만 남긴다 — 계약 설명 주석은 침입이 아니다. */
 const stripComments = (text: string): string =>

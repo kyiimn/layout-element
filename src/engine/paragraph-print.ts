@@ -421,7 +421,7 @@ export function buildFootnotePrintParts(args: {
   const defaultFnCmyk = defaultFnColor !== '' ? colorRegistry.get(defaultFnColor) : FALLBACK_BLACK_CMYK;
   const defaultFnFamilyName = fnEffText.fontFamily ?? fallbackTextStyle?.fontFamily ?? fallbackInheritStyle?.fontFamily;
   const defaultFnFamily = defaultFnFamilyName !== undefined ? fontLoader.getFontFamily(defaultFnFamilyName) : fontLoader.getFontFamily();
-  const defaultFnWeight = fnEffText.fontWeight ?? fallbackTextStyle?.fontWeight ?? fallbackInheritStyle?.fontWeight ?? 400;
+  const defaultFnWeight = fnEffText.fontWeight ?? fallbackTextStyle?.fontWeight ?? fallbackInheritStyle?.fontWeight ?? DEFAULT_FONT_WEIGHT;
   const defaultFnStyle = fnEffText.fontStyle ?? fallbackTextStyle?.fontStyle ?? fallbackInheritStyle?.fontStyle ?? DEFAULT_FONT_STYLE;
 
   for (const gArea of glyphAreas) {
@@ -605,11 +605,11 @@ const isIdentityTransform = (t: AbsTransform, epsilon: number = ROTATION_EPSILON
  * @returns 슬라이스된 콘텐츠 배열. 빈 범위면 빈 배열.
  * @throws 없음
  */
-export function sliceInlineContent(
+export const sliceInlineContent = (
   content: string | (string | TextInlineData)[] | undefined,
   start: number,
   end: number,
-): (string | TextInlineData)[] {
+): (string | TextInlineData)[] => {
   if (content === undefined) return [];
   const raw: (string | TextInlineData)[] = typeof content === 'string'
     ? [content]

@@ -59,6 +59,13 @@ export type FootnoteOptions = {
   /** true면 스토리 마지막 프레임의 각주를 본문 바로 아래로 올린다. false(기본)면 컬럼 하단에 붙는다. */
   placeEndOfStoryAtBottom: boolean;
   allowSplitFootnotes: boolean;
+  /**
+   * 각주 영역이 텍스트 프레임(또는 컬럼) 전체 높이에서 차지할 수 있는 최대 비율(%).
+   * 미설정 또는 100 이상이면 비율 상한 없이 본문·각주 수렴 한계까지 허용한다(omit-when-default).
+   * 예: `30`이면 각주 영역 전체 높이가 `columnHeightMm * 0.30`을 넘을 수 없으며,
+   * 초과 시 분할 또는 다음 컬럼/프레임으로 이월된다.
+   */
+  maxAreaPercent?: number;
   ruleAbove: NoteRuleOptions;
   continuationRuleAbove: NoteRuleOptions;
 };

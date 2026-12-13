@@ -144,5 +144,4 @@ export const applyStyleShortcutCommand = (
       target.toggle("outline", cmd.value);
       return true;
   }
-  return false;
 };

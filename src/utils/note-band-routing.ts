@@ -123,6 +123,7 @@ export type NoteBandRoutingManager<THost extends HTMLElement = HTMLElement> = {
       prevOffset?: number | null,
     ): void;
     handleNoteClick(x?: number, y?: number): void;
+    handleNoteDoubleClick?(): void;
   } | null;
   focusNote(footnoteId: string, noteOffset: number, hostElement: NoInfer<THost>): void;
 };
@@ -171,10 +172,28 @@ export const routeNoteBandMouseDown = <THost extends HTMLElement>(
   return false;
 };
 
-/** 각주 밴드 dblclick 공통 흡수기 — 본문/표 상위 요소로 새어나가지 않도록 차단한다. */
-export const routeNoteBandDblClick = (ev: MouseEvent): void => {
+/** 각주 밴드 dblclick 공통 라우터 — 본문/표 상위 요소로 새어나가지 않도록 차단하고 네이티브 dblclick 단어 선택을 연결한다. */
+export const routeNoteBandDblClick = <THost extends HTMLElement>(
+  ev: MouseEvent,
+  host?: THost,
+  manager?: NoteBandRoutingManager<THost>,
+  footnoteId?: string,
+  hit?: { displayOffset: number; noteOffset: number },
+): void => {
   ev.preventDefault();
   ev.stopPropagation();
+  if (
+    manager !== undefined
+    && manager.textEditMode
+    && host !== undefined
+    && footnoteId !== undefined
+    && hit !== undefined
+  ) {
+    if (!manager.focusedNote || manager.focusedNote.footnoteId !== footnoteId) {
+      manager.focusNote(footnoteId, hit.noteOffset, host);
+    }
+    manager.noteEditSession?.handleNoteDoubleClick?.();
+  }
 };
 
 /** 각주 밴드 click 공통 라우터 — jsdom 합성 click 진입 및 다중 클릭 선택을 공유 처리한다. */

@@ -122,4 +122,14 @@ describe("spliceNoteContent", () => {
     const cloned = spliceNoteContent({ content: "가나다", paragraphs }, "가나다\n");
     expect(cloned?.paragraphs?.map((p) => p.styleName)).toEqual(["제목", "제목"]);
   });
+
+  it("splits identical-character runs at cursorOffset instead of greedy prefix", () => {
+    const content = [{ content: "a", textInlineStyle: { fontWeight: 700 } }, "a"];
+    const spliced = spliceNoteContent({ content }, "aaa", { cursorOffset: 0 });
+    expect(spliced?.content).toEqual([
+      "a",
+      { content: "a", textInlineStyle: { fontWeight: 700 } },
+      "a",
+    ]);
+  });
 });

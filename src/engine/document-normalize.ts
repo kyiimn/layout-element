@@ -26,6 +26,8 @@ import {
 } from "@/types";
 import { collectFrameLocations, normalizeLockupRegistry, rewritePages } from "@/types/layout/lockup-data";
 
+const MAX_AREA_PERCENT_UNLIMITED = 100;
+
 /**
  * 명명 스타일 레지스트리 입력을 정규화한다 (omit-when-empty + name 중복 치유).
  *
@@ -37,7 +39,7 @@ import { collectFrameLocations, normalizeLockupRegistry, rewritePages } from "@/
  * @returns name이 유일하게 정규화된 스타일 배열, 입력이 비어 있으면 undefined
  * @throws 없음 — 잘못된 엔트리는 폐기로 치유한다
  */
-function normalizeNamedStyles(raw: unknown): NamedStyles | undefined {
+const normalizeNamedStyles = (raw: unknown): NamedStyles | undefined => {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
 
   const seen = new Set<string>();
@@ -88,7 +90,7 @@ function normalizeNamedStyles(raw: unknown): NamedStyles | undefined {
 /**
  * 문서 레벨 명명 목록 정의(`DocumentData.lists`)를 정규화한다 (omit-when-empty + name 중복 치유).
  */
-function normalizeListDefinitions(raw: unknown): ListDefinition[] | undefined {
+const normalizeListDefinitions = (raw: unknown): ListDefinition[] | undefined => {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
 
   const seen = new Set<string>();
@@ -121,7 +123,7 @@ function normalizeListDefinitions(raw: unknown): ListDefinition[] | undefined {
  * @returns 비어 있지 않은 색상셋, 입력이 비어 있으면 undefined
  * @throws 없음 — 순수 패스스루/소거
  */
-function normalizeColorSet(raw: unknown): CMYKColorSet | undefined {
+const normalizeColorSet = (raw: unknown): CMYKColorSet | undefined => {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
   if (Object.keys(raw).length === 0) return undefined;
   return raw as CMYKColorSet;
@@ -138,9 +140,9 @@ function normalizeColorSet(raw: unknown): CMYKColorSet | undefined {
  * @returns bleed > 0인 필드만 남긴 부분 객체, 전부 무효면 빈 객체
  * @throws 없음 — 순수 소거/클램프
  */
-function normalizeBleedQuad(
+const normalizeBleedQuad = (
   raw: { bleedTop?: number; bleedRight?: number; bleedBottom?: number; bleedLeft?: number },
-): Pick<PageData, 'bleedTop' | 'bleedRight' | 'bleedBottom' | 'bleedLeft'> {
+): Pick<PageData, 'bleedTop' | 'bleedRight' | 'bleedBottom' | 'bleedLeft'> => {
   const positive = (v: number | undefined): number | undefined =>
     typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined;
   const bleedTop = positive(raw.bleedTop);
@@ -162,7 +164,7 @@ function normalizeBleedQuad(
  * @returns 유효한 모드, 무효/미지정이면 undefined (기본 `'pages'` 폴백)
  * @throws 없음 — 무효값은 소거로 치유
  */
-function normalizeOutputMode(raw: unknown): 'pages' | 'spreads' | undefined {
+const normalizeOutputMode = (raw: unknown): 'pages' | 'spreads' | undefined => {
   if (raw === 'pages' || raw === 'spreads') return raw;
   if (raw !== undefined) {
     console.warn(`[output-mode] invalid outputMode ${JSON.stringify(raw)} — discarded (default 'pages')`);
@@ -170,10 +172,10 @@ function normalizeOutputMode(raw: unknown): 'pages' | 'spreads' | undefined {
   return undefined;
 }
 
-function normalizeMasterFrameTree(
+const normalizeMasterFrameTree = (
   children: FrameData[] | undefined,
   seenPrimary?: Set<'text' | 'image'>,
-): FrameData[] | undefined {
+): FrameData[] | undefined => {
   if (!Array.isArray(children) || children.length === 0) return children;
   let changed = false;
   const result: FrameData[] = [];
@@ -224,11 +226,11 @@ function normalizeMasterFrameTree(
   return changed ? result : children;
 }
 
-function normalizePageMasterFields(
+const normalizePageMasterFields = (
   page: PageData,
   validMasterIds: ReadonlySet<string>,
   dedupePrimaryFlow = false,
-): PageData {
+): PageData => {
   const hasMasterKey =
     'masterId' in page ||
     'marginOverridden' in page ||
@@ -333,7 +335,7 @@ export const normalizePageGuides = (raw: unknown): PageGuide[] | undefined => {
   return result.length > 0 ? result : undefined;
 };
 
-function normalizeMasters(raw: unknown): MasterPageData[] | undefined {
+const normalizeMasters = (raw: unknown): MasterPageData[] | undefined => {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
 
   const seenIds = new Set<string>();
@@ -450,7 +452,7 @@ function normalizeMasters(raw: unknown): MasterPageData[] | undefined {
  * // → { pages: [{ width: 257, ... }] }
  * ```
  */
-export function normalizeDocumentData(raw: DocumentData): Required<Pick<DocumentData, "pages">> & DocumentData {
+export const normalizeDocumentData = (raw: DocumentData): Required<Pick<DocumentData, "pages">> & DocumentData => {
   const base: Required<Pick<DocumentData, "pages">> & DocumentData = raw.pages !== undefined
     ? { ...raw, pages: raw.pages, pageStart: raw.pageStart ?? 'right', spreadPages: raw.spreadPages ?? 1 }
     : (() => {
@@ -466,10 +468,10 @@ export function normalizeDocumentData(raw: DocumentData): Required<Pick<Document
           pages: [{
             width: legacy.width ?? 0,
             height: legacy.height ?? 0,
-            paddingTop: raw.paddingTop,
-            paddingRight: raw.paddingRight,
-            paddingBottom: raw.paddingBottom,
-            paddingLeft: raw.paddingLeft,
+            ...(raw.paddingTop !== undefined && { paddingTop: raw.paddingTop }),
+            ...(raw.paddingRight !== undefined && { paddingRight: raw.paddingRight }),
+            ...(raw.paddingBottom !== undefined && { paddingBottom: raw.paddingBottom }),
+            ...(raw.paddingLeft !== undefined && { paddingLeft: raw.paddingLeft }),
             columns: legacy.columns ?? 1,
             gap: legacy.gap ?? 0,
             paragraphStyle: raw.paragraphStyle ?? {},
@@ -533,6 +535,15 @@ export function normalizeDocumentData(raw: DocumentData): Required<Pick<Document
       if (cleaned.prefix === "") delete cleaned.prefix;
       if (cleaned.suffix === "") delete cleaned.suffix;
       if (optKey === "footnoteOptions" && cleaned.hangingIndent !== true) delete cleaned.hangingIndent;
+      if (
+        optKey === "footnoteOptions" &&
+        (typeof cleaned.maxAreaPercent !== "number" ||
+          !Number.isFinite(cleaned.maxAreaPercent) ||
+          cleaned.maxAreaPercent <= 0 ||
+          cleaned.maxAreaPercent >= MAX_AREA_PERCENT_UNLIMITED)
+      ) {
+        delete cleaned.maxAreaPercent;
+      }
       if (Object.keys(cleaned).length === 0) {
         delete base[optKey];
       } else {
@@ -633,6 +644,6 @@ export function normalizeDocumentData(raw: DocumentData): Required<Pick<Document
  * @param raw - 판정 대상 문서 데이터
  * @returns 레거시 형태이면 true
  */
-export function isLegacyDocumentData(raw: DocumentData): boolean {
+export const isLegacyDocumentData = (raw: DocumentData): boolean => {
   return raw.pages === undefined && raw.children !== undefined;
 }

@@ -255,7 +255,7 @@ export const columnRulesEqual = (
 };
 
 /** 엔진 생성 옵션. */
-export interface TextFrameEngineData {
+export type TextFrameEngineData = {
   id?: string;
   zIndex?: number;
   content: string | (string | TextInlineData)[];
@@ -376,12 +376,12 @@ export class TextFrameEngine {
    */
   private columnLeftOffset(idx: number): number {
     if (idx >= 0 && idx < this._columnLeftOffsets.length) {
-      return this._columnLeftOffsets[idx]!;
+      return this._columnLeftOffsets[idx] ?? 0;
     }
     let sum = 0;
     for (let i = 0; i < idx && i < this._columnWidths.length; i++) {
-      sum += this._columnWidths[i]!;
-      if (i < this._gaps.length) sum += this._gaps[i]!;
+      sum += this._columnWidths[i] ?? 0;
+      if (i < this._gaps.length) sum += this._gaps[i] ?? 0;
     }
     return sum;
   }
@@ -4896,12 +4896,21 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const makeMeasurer = (widthMm: number, absLeftMm: number) => (
       footnoteId: string,
       fromLineIdx?: number,
+      yOffsetMm?: number,
     ): MeasuredFootnote => {
-      const key = `${footnoteId}@${fromLineIdx ?? 0}@${Math.round(widthMm * 1000)}`;
+      const hasOverlay = (this._data.overlayEngines?.length ?? 0) > 0;
+      const yKey = hasOverlay && yOffsetMm !== undefined ? `@y${Math.round(yOffsetMm * 1000)}` : "";
+      const key = `${footnoteId}@${fromLineIdx ?? 0}@${Math.round(widthMm * 1000)}${yKey}`;
       const cached = measure.get(key);
       if (cached !== undefined) return cached;
+      if (hasOverlay && yOffsetMm !== undefined) {
+        const bandAbsTop = this._data.parentAbsRect.absTop + yOffsetMm;
+        const measured = this._measureFootnoteAt(widthMm, colHeightMm, absLeftMm, ctx, footnoteId, fromLineIdx, bandAbsTop);
+        measure.set(key, measured);
+        return measured;
+      }
       const first = this._measureFootnoteAt(widthMm, colHeightMm, absLeftMm, ctx, footnoteId, fromLineIdx);
-      if ((this._data.overlayEngines?.length ?? 0) === 0 || first.totalHeightMm <= 0) {
+      if (!hasOverlay || first.totalHeightMm <= 0) {
         measure.set(key, first);
         return first;
       }
@@ -4955,6 +4964,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           options: ctx.options,
           measureFootnote: makeMeasurer(frameWidthMm, this._data.parentAbsRect.absLeft),
           anchorToBody,
+          allowColumnReflow: true,
         });
         results.push(solved.footnoteResult);
         spannedPushedLimits = solved.pushedBodyLimitsMm;

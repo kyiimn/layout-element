@@ -13,7 +13,7 @@ import { adjustMetricValue } from "./style-shortcuts";
  * 기준은 무의미하므로 리셋이 안전하다.
  */
 export class PendingStyleState {
-  private _value: Partial<TextInlineStyle> | undefined = undefined;
+  private _value: Partial<TextInlineStyle> | undefined;
   private _lastStyleJson: string | null = null;
 
   /** 현재 대기 스타일. 없으면 `undefined`. */
@@ -97,7 +97,6 @@ export class PendingStyleState {
     const base = this._value ?? baseStyle;
     const next = adjustMetricValue(field, base[field] ?? 0, delta);
     this.set({ ...base, [field]: next });
-    if (this._value !== undefined) this._lastStyleJson = null;
     onEmitStyleChange();
   }
 
@@ -121,7 +120,6 @@ export class PendingStyleState {
     } else {
       this.set({ ...base, [field]: value });
     }
-    if (this._value !== undefined) this._lastStyleJson = null;
     onEmitStyleChange();
   }
 }

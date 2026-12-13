@@ -936,6 +936,12 @@ export class DocumentEngine {
     return this._data.footnotes?.find((f) => f.id === footnoteId);
   }
 
+  /** 문서 전체 읽기 순서로 각주 ID 목록을 반환한다. */
+  public getFootnoteIdsInReadingOrder(): string[] {
+    const numbers = this._noteNumbersCache ?? computeDocumentNoteNumbers(this._data, this);
+    return Array.from(numbers.footnotes.keys());
+  }
+
   /**
    * 현재 조각(`fragmentFrameMap`)을 구성하는 조각 표의 모든 셀 텍스트 엔진과
    * 소속 조각 메타를 함께 순회한다. stale 커밋·드라이버 재실행 판정이
@@ -1893,7 +1899,8 @@ export class DocumentEngine {
     for (const entry of table.values()) entryByPageIndex.set(entry.pageIndex, entry);
     const snippets = new Map<FrameEngine, CrossPagePrintSnippet>();
     for (let pageIndex = 0; pageIndex < this._pageEngines.length; pageIndex++) {
-      const pageEngine = this._pageEngines[pageIndex]!;
+      const pageEngine = this._pageEngines[pageIndex];
+      if (!pageEngine) continue;
       for (const entry of pageEngine.crossPageInbound) {
         const frame = entry.sourceFrameEngine;
         const span = frame.crossPageSpan;

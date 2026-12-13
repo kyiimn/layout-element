@@ -13,6 +13,8 @@ import type {
   TextInlineData,
 } from "@/types";
 import { DEFAULT_FONT_SIZE } from "@/constants";
+
+const MEASURE_FRAME_MAX_HEIGHT_MM = 10_000;
 import type { EngineResources } from "./types";
 import type { CellPlacement } from "./table-grid-resolver";
 import type { TableBorderStore } from "./border-store";
@@ -475,8 +477,10 @@ const planFootnoteFragmentStreams = (params: {
     const contentWidthMm = Math.max(1, content.absWidth);
 
     const measureCache = new Map<string, MeasuredFootnote>();
-    const measureFn = (footnoteId: string, fromLineIdx?: number): MeasuredFootnote => {
-      const cacheKey = `${footnoteId}@${fromLineIdx ?? 0}`;
+    const measureFn = (footnoteId: string, fromLineIdx?: number, yOffsetMm?: number): MeasuredFootnote => {
+      const hasOverlay = fe.overlayElements.length > 0;
+      const yKey = hasOverlay && yOffsetMm !== undefined ? `@y${Math.round(yOffsetMm * 1000)}` : "";
+      const cacheKey = `${footnoteId}@${fromLineIdx ?? 0}${yKey}`;
       const cached = measureCache.get(cacheKey);
       if (cached !== undefined) return cached;
       const registeredNote = support.footnotesById.get(footnoteId);
@@ -500,9 +504,14 @@ const planFootnoteFragmentStreams = (params: {
         parentFrame: fe,
         absLeftMm: content.absLeft,
       };
+      if (hasOverlay && yOffsetMm !== undefined) {
+        const measured = measureFootnoteWithEngine({ ...base, absTopMm: content.absTop + yOffsetMm });
+        measureCache.set(cacheKey, measured);
+        return measured;
+      }
       const first = measureFootnoteWithEngine({ ...base, absTopMm: content.absTop });
       let measured = first;
-      if (base.overlayEngines.length > 0 && first.totalHeightMm > 0) {
+      if (hasOverlay && first.totalHeightMm > 0) {
         // 밴드 하단 재측정 refine — 텍스트 프레임 makeMeasurer와 동일(오버랩 회피 정밀화).
         const bandAbsTop = content.absTop + Math.max(0, columnHeightMm - first.totalHeightMm);
         measured = measureFootnoteWithEngine({ ...base, absTopMm: bandAbsTop });
@@ -892,7 +901,6 @@ export class TableStoryEngine {
         ...masterTable,
         rowSizing: 'natural',
       };
-      const MEASURE_FRAME_MAX_HEIGHT_MM = 10_000;
       const measureFrameData: FrameData = {
         type: 'frame',
         position: 'absolute',
