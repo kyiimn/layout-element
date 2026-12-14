@@ -15,6 +15,7 @@
  */
 
 import type { ListStyleConfig, NamedStyleDefinition, ParagraphBlockStyle, TextInlineData } from "@/types";
+import { hasAtomicTokenFields } from "@/types";
 import { resolveBlockTextStylePatch, resolveRunCharacterStyle } from "./style-resolver";
 
 export const _TEXT_DIGEST_BY_REF = new WeakMap<
@@ -42,6 +43,21 @@ const pushInlineStyleSeg = (segs: string[], s: TextInlineData["textInlineStyle"]
   );
 };
 
+const pushAtomicTokenSeg = (segs: string[], b: TextInlineData): void => {
+  if (!hasAtomicTokenFields(b)) return;
+  segs.push(
+    "tok:" +
+      JSON.stringify({
+        v: b.variable,
+        fn: b.footnoteId,
+        en: b.endnoteId,
+        xr: b.crossReferenceId,
+        im: b.indexMarkerIds,
+        ta: b.textAnchorId,
+      }),
+  );
+};
+
 /**
  * 인라인 콘텐츠 배열을 해시용 텍스트 직렬화 segs로 구성한다.
  */
@@ -59,6 +75,7 @@ export const textContentSegs = (
       } else {
         segs.push(block.content);
         pushInlineStyleSeg(segs, block.textInlineStyle);
+        pushAtomicTokenSeg(segs, block);
       }
     }
     return segs;
@@ -85,6 +102,7 @@ export const textContentSegs = (
         pushInlineStyleSeg(segs, resolved);
       }
     }
+    if (typeof block !== "string") pushAtomicTokenSeg(segs, block);
   }
   return segs;
 }
@@ -163,6 +181,7 @@ export const computePrefixHashKey = (m: {
       const end = Math.min(consumed + blockLen, m.caretOffset);
       const slice = content.slice(0, end - consumed);
       parts.push(slice);
+      if (typeof block !== "string") pushAtomicTokenSeg(parts, block);
       if (typeof block !== "string" || m.styles || m.paragraphs) {
         const charName = typeof block === "string" ? undefined : block.characterStyleName;
         const rawStyle = typeof block === "string" ? undefined : block.textInlineStyle;

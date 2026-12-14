@@ -27,7 +27,14 @@ import type { DrawCommand, TextFrameDrawList } from "@/engine/paragraph-canvas";
 import type { TextStyle, InheritStyle } from "@/types";
 import { FontLoader } from "@/resource/font-loader";
 import { ColorRegistry } from "@/resource/color-registry";
-import { DEFAULT_CANVAS_DRAW_MODE, DEFAULT_PPM, VARIABLE_GUIDE_BG_COLOR, VARIABLE_GUIDE_BORDER_COLOR } from "@/constants/defaults";
+import {
+  CROSS_REFERENCE_GUIDE_BG_COLOR,
+  CROSS_REFERENCE_GUIDE_BORDER_COLOR,
+  DEFAULT_CANVAS_DRAW_MODE,
+  DEFAULT_PPM,
+  VARIABLE_GUIDE_BG_COLOR,
+  VARIABLE_GUIDE_BORDER_COLOR,
+} from "@/constants/defaults";
 
 const HOST_STYLE_ID = '__layout_canvas_style__';
 
@@ -476,7 +483,12 @@ export class LayoutCanvasElement extends HTMLElement {
 
     if (visibleGuide && drawList.variables && drawList.variables.length > 0) {
       for (const cmd of drawList.variables) {
-        this._paintVariableGuide(ctx, cmd, ppm, bleedMm);
+        this._paintSpanGuide(ctx, cmd, ppm, bleedMm, VARIABLE_GUIDE_BG_COLOR, VARIABLE_GUIDE_BORDER_COLOR);
+      }
+    }
+    if (visibleGuide && drawList.crossReferences && drawList.crossReferences.length > 0) {
+      for (const cmd of drawList.crossReferences) {
+        this._paintSpanGuide(ctx, cmd, ppm, bleedMm, CROSS_REFERENCE_GUIDE_BG_COLOR, CROSS_REFERENCE_GUIDE_BORDER_COLOR);
       }
     }
     if (visibleGuide && drawList.markers && drawList.markers.length > 0) {
@@ -680,21 +692,23 @@ export class LayoutCanvasElement extends HTMLElement {
     ctx.restore();
   }
 
-  /** 동적 텍스트 변수 토큰 가이드(배경 틴트 + 점선 밑줄)를 그린다. */
-  private _paintVariableGuide(
+  /** 스팬 토큰 가이드(배경 틴트 + 점선 밑줄 — 동적 변수·상호 참조 공용)를 그린다. */
+  private _paintSpanGuide(
     ctx: CanvasRenderingContext2D,
-    cmd: Extract<DrawCommand, { kind: 'variable' }>,
+    cmd: Extract<DrawCommand, { kind: 'variable' | 'crossReference' }>,
     ppm: number,
     bleedMm: number,
+    bgColor: string,
+    borderColor: string,
   ): void {
     const xPx = (bleedMm + cmd.xMm) * ppm;
     const yPx = cmd.yMm * ppm;
     const wPx = cmd.widthMm * ppm;
     const hPx = cmd.heightMm * ppm;
     ctx.save();
-    ctx.fillStyle = VARIABLE_GUIDE_BG_COLOR;
+    ctx.fillStyle = bgColor;
     ctx.fillRect(xPx, yPx, wPx, hPx);
-    ctx.strokeStyle = VARIABLE_GUIDE_BORDER_COLOR;
+    ctx.strokeStyle = borderColor;
     ctx.lineWidth = Math.max(1, 0.25 * ppm);
     ctx.setLineDash?.([Math.max(2, 0.8 * ppm), Math.max(2, 0.6 * ppm)]);
     const lineY = yPx + hPx;

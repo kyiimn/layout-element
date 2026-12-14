@@ -123,6 +123,7 @@ import {
   TextVariableKind,
   TextVariableRect,
   TextMarkerRect,
+  TextCrossReferenceRect,
   TextWrapParts,
   TextFrameData,
   TextFrameColumnRule,
@@ -3283,6 +3284,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   private _computeVariableRects(): void {
     let hasAnyVar = false;
     let hasAnyMarker = false;
+    let hasAnyCrossRef = false;
     for (let b = 0; b < this._contents.length; b++) {
       const runs = this._contents[b];
       for (let r = 0; r < runs.length; r++) {
@@ -3292,12 +3294,13 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
         if ((run.indexMarkerIds !== undefined && run.indexMarkerIds.length > 0) || run.textAnchorId !== undefined) {
           hasAnyMarker = true;
         }
-        if (hasAnyVar && hasAnyMarker) break;
+        if (run.crossReferenceId !== undefined) hasAnyCrossRef = true;
+        if (hasAnyVar && hasAnyMarker && hasAnyCrossRef) break;
       }
-      if (hasAnyVar && hasAnyMarker) break;
+      if (hasAnyVar && hasAnyMarker && hasAnyCrossRef) break;
     }
 
-    if (!hasAnyVar && !hasAnyMarker) {
+    if (!hasAnyVar && !hasAnyMarker && !hasAnyCrossRef) {
       if (this._hasVariableRects) {
         this._clearAllVariableRects();
         this._hasVariableRects = false;
@@ -3310,7 +3313,11 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     let runIdx = startPos?.runIdx ?? 0;
     let charIdx = startPos?.charIdx ?? 0;
 
-    const nextToken = (): { variable?: TextVariableKind; markerKind?: "indexMarker" | "textAnchor" } => {
+    const nextToken = (): {
+      variable?: TextVariableKind;
+      markerKind?: "indexMarker" | "textAnchor";
+      crossRefId?: string;
+    } => {
       while (blockIdx < this._contents.length) {
         const runs = this._contents[blockIdx];
         if (runIdx >= runs.length) {
@@ -3332,8 +3339,9 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
             : run.textAnchorId !== undefined
               ? ("textAnchor" as const)
               : undefined;
+        const crossRefId = run.crossReferenceId;
         charIdx++;
-        return { variable, markerKind };
+        return { variable, markerKind, crossRefId };
       }
       return {};
     };
@@ -3354,25 +3362,31 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
             if (part) {
               part.variableRects = undefined;
               part.markerRects = undefined;
+              part.crossReferenceRects = undefined;
             }
             continue;
           }
 
           let partHasVar = false;
           let partHasMarker = false;
+          let partHasCrossRef = false;
           const partVars: (TextVariableKind | undefined)[] = new Array(part.content.length);
           const partMarkers: (("indexMarker" | "textAnchor") | undefined)[] = new Array(part.content.length);
+          const partCrossRefs: (string | undefined)[] = new Array(part.content.length);
           for (let j = 0; j < part.content.length; j++) {
             const tok = nextToken();
             partVars[j] = tok.variable;
             partMarkers[j] = tok.markerKind;
+            partCrossRefs[j] = tok.crossRefId;
             if (tok.variable !== undefined) partHasVar = true;
             if (tok.markerKind !== undefined) partHasMarker = true;
+            if (tok.crossRefId !== undefined) partHasCrossRef = true;
           }
 
-          if (!partHasVar && !partHasMarker) {
+          if (!partHasVar && !partHasMarker && !partHasCrossRef) {
             part.variableRects = undefined;
             part.markerRects = undefined;
+            part.crossReferenceRects = undefined;
             continue;
           }
 
@@ -3380,15 +3394,21 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           if (stripEnd <= stripStart) {
             part.variableRects = undefined;
             part.markerRects = undefined;
+            part.crossReferenceRects = undefined;
             continue;
           }
 
           const rects: TextVariableRect[] = [];
           const markerRects: TextMarkerRect[] = [];
+          const crossRefRects: TextCrossReferenceRect[] = [];
           let activeKind: TextVariableKind | undefined = undefined;
           let startMm = 0;
           let endMm = 0;
           let maxCharFs = 0;
+          let activeCrossRefId: string | undefined = undefined;
+          let crStartMm = 0;
+          let crEndMm = 0;
+          let crMaxFs = 0;
 
           const flush = (): void => {
             if (activeKind === undefined) return;
@@ -3405,6 +3425,20 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
             activeKind = undefined;
           };
 
+          const flushCrossRef = (): void => {
+            if (activeCrossRefId === undefined) return;
+            const width = crEndMm - crStartMm;
+            if (width > 0) {
+              crossRefRects.push({
+                x: crStartMm,
+                y: Math.max(0, lineMaxFs - crMaxFs),
+                width,
+                height: crMaxFs,
+              });
+            }
+            activeCrossRefId = undefined;
+          };
+
           for (let i = stripStart; i < stripEnd; i++) {
             const char = part.content[i]!;
             const mKind = partMarkers[i];
@@ -3418,6 +3452,25 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
                 y: Math.max(0, lineMaxFs - fs),
                 height: fs,
               });
+            }
+            const crId = partCrossRefs[i];
+            if (crId !== undefined) {
+              const inlineStyle = part.inlineStyles?.[i];
+              const fs = inlineStyle?.fontSize ?? baseFontSizeMm;
+              const charStartMm = this._charOffsetMmAt(part, i - stripStart, stripStart);
+              const charEndMm = charStartMm + this._charSwidthAt(part, i, inlineStyle);
+              if (activeCrossRefId === crId) {
+                crEndMm = charEndMm;
+                if (fs > crMaxFs) crMaxFs = fs;
+              } else {
+                flushCrossRef();
+                activeCrossRefId = crId;
+                crStartMm = charStartMm;
+                crEndMm = charEndMm;
+                crMaxFs = fs;
+              }
+            } else {
+              flushCrossRef();
             }
             const v = partVars[i];
             if (v === undefined || char === RIGHT_INDENT_TAB_CHAR) {
@@ -3441,6 +3494,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
             }
           }
           flush();
+          flushCrossRef();
 
           if (rects.length > 0) {
             part.variableRects = rects;
@@ -3454,6 +3508,12 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           } else {
             part.markerRects = undefined;
           }
+          if (crossRefRects.length > 0) {
+            part.crossReferenceRects = crossRefRects;
+            anyRects = true;
+          } else {
+            part.crossReferenceRects = undefined;
+          }
         }
       }
     }
@@ -3461,7 +3521,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     this._hasVariableRects = anyRects;
   }
 
-  /** 모든 파트의 `variableRects`와 `markerRects`를 `undefined`로 클리어한다. */
+  /** 모든 파트의 `variableRects`, `markerRects`, `crossReferenceRects`를 `undefined`로 클리어한다. */
   private _clearAllVariableRects(): void {
     for (let c = 0; c < this._columnContents.length; c++) {
       const column = this._columnContents[c];
@@ -3473,6 +3533,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
           if (part) {
             part.variableRects = undefined;
             part.markerRects = undefined;
+            part.crossReferenceRects = undefined;
           }
         }
       }

@@ -1,7 +1,13 @@
 import { LayoutTextFrameElement } from "./text-frame.element";
 import { areStructuredValuesEqual } from "@/engine/style-resolver";
 import { ColorRegistry } from "@/resource";
-import { RIGHT_INDENT_TAB_CHAR, VARIABLE_GUIDE_BG_COLOR, VARIABLE_GUIDE_BORDER_COLOR } from "@/constants/defaults";
+import {
+  CROSS_REFERENCE_GUIDE_BG_COLOR,
+  CROSS_REFERENCE_GUIDE_BORDER_COLOR,
+  RIGHT_INDENT_TAB_CHAR,
+  VARIABLE_GUIDE_BG_COLOR,
+  VARIABLE_GUIDE_BORDER_COLOR,
+} from "@/constants/defaults";
 import type { TextLineData, TextPartData } from "@/types/layout/text/text-line.type";
 import type { TextInlineStyle } from "@/types/style/text-inline-style.type";
 
@@ -465,54 +471,77 @@ export class LayoutColumnElement extends HTMLElement {
   }
 
   /**
-   * 동적 텍스트 변수 토큰 가이드를 DOM `div[data-var-key]`로 렌더링한다.
+   * 스팬 가이드(`div[data-var-key]` / `div[data-xref-key]`) DOM 요소를 동기화한다.
+   */
+  private _syncSpanGuideRects<T extends { x: number; y: number; width: number; height: number }>(
+    partEl: HTMLDivElement,
+    rects: T[] | undefined,
+    datasetProp: 'varKey' | 'xrefKey',
+    attrName: 'data-var-key' | 'data-xref-key',
+    bgColor: string,
+    borderColor: string,
+    keyOf: (rect: T) => string,
+  ): void {
+    if (!rects || rects.length === 0) {
+      for (const el of Array.from(partEl.querySelectorAll(`:scope > div[${attrName}]`))) {
+        el.remove();
+      }
+      return;
+    }
+
+    const existingByKey = new Map<string, HTMLDivElement>();
+    for (const el of Array.from(partEl.children)) {
+      if (el instanceof HTMLDivElement && el.dataset[datasetProp] !== undefined) {
+        existingByKey.set(el.dataset[datasetProp], el);
+      }
+    }
+
+    const usedKeys = new Set<string>();
+    for (const rect of rects) {
+      const key = keyOf(rect);
+      usedKeys.add(key);
+      let guideEl = existingByKey.get(key);
+      if (!guideEl) {
+        guideEl = document.createElement('div');
+        guideEl.dataset[datasetProp] = key;
+        guideEl.style.position = 'absolute';
+        guideEl.style.pointerEvents = 'none';
+        guideEl.style.backgroundColor = bgColor;
+        guideEl.style.borderBottom = `1px dashed ${borderColor}`;
+        guideEl.style.boxSizing = 'border-box';
+        partEl.appendChild(guideEl);
+      }
+      const needLeft = `${rect.x}mm`;
+      const needTop = `${rect.y}mm`;
+      const needWidth = `${rect.width}mm`;
+      const needHeight = `${rect.height}mm`;
+      if (guideEl.style.left !== needLeft) guideEl.style.left = needLeft;
+      if (guideEl.style.top !== needTop) guideEl.style.top = needTop;
+      if (guideEl.style.width !== needWidth) guideEl.style.width = needWidth;
+      if (guideEl.style.height !== needHeight) guideEl.style.height = needHeight;
+    }
+
+    for (const el of Array.from(partEl.querySelectorAll(`:scope > div[${attrName}]`))) {
+      if (el instanceof HTMLDivElement && el.dataset[datasetProp] !== undefined && !usedKeys.has(el.dataset[datasetProp])) {
+        el.remove();
+      }
+    }
+  }
+
+  /**
+   * 동적 텍스트 변수·마커·상호 참조 토큰 가이드를 DOM 요소로 렌더링한다.
    * `visibleGuide`가 false이면 기존 가이드 요소를 모두 제거한다.
    */
   private _renderVariableRects(partEl: HTMLDivElement, part: TextPartData, visibleGuide: boolean): void {
-    const rects = visibleGuide ? part.variableRects : undefined;
-    if (!rects || rects.length === 0) {
-      for (const el of Array.from(partEl.querySelectorAll(':scope > div[data-var-key]'))) {
-        el.remove();
-      }
-    } else {
-      const existingByKey = new Map<string, HTMLDivElement>();
-      for (const el of Array.from(partEl.children)) {
-        if (el instanceof HTMLDivElement && el.dataset.varKey !== undefined) {
-          existingByKey.set(el.dataset.varKey, el);
-        }
-      }
-
-      const usedKeys = new Set<string>();
-      for (const rect of rects) {
-        const key = `${rect.kind}|${rect.x}|${rect.y}|${rect.width}|${rect.height}`;
-        usedKeys.add(key);
-        let varEl = existingByKey.get(key);
-        if (!varEl) {
-          varEl = document.createElement('div');
-          varEl.dataset.varKey = key;
-          varEl.style.position = 'absolute';
-          varEl.style.pointerEvents = 'none';
-          varEl.style.backgroundColor = VARIABLE_GUIDE_BG_COLOR;
-          varEl.style.borderBottom = `1px dashed ${VARIABLE_GUIDE_BORDER_COLOR}`;
-          varEl.style.boxSizing = 'border-box';
-          partEl.appendChild(varEl);
-        }
-        const needLeft = `${rect.x}mm`;
-        const needTop = `${rect.y}mm`;
-        const needWidth = `${rect.width}mm`;
-        const needHeight = `${rect.height}mm`;
-        if (varEl.style.left !== needLeft) varEl.style.left = needLeft;
-        if (varEl.style.top !== needTop) varEl.style.top = needTop;
-        if (varEl.style.width !== needWidth) varEl.style.width = needWidth;
-        if (varEl.style.height !== needHeight) varEl.style.height = needHeight;
-      }
-
-      for (const el of Array.from(partEl.querySelectorAll(':scope > div[data-var-key]'))) {
-        if (el instanceof HTMLDivElement && el.dataset.varKey !== undefined && !usedKeys.has(el.dataset.varKey)) {
-          el.remove();
-        }
-      }
-    }
+    this._syncSpanGuideRects(
+      partEl,
+      visibleGuide ? part.variableRects : undefined,
+      'varKey',
+      'data-var-key',
+      VARIABLE_GUIDE_BG_COLOR,
+      VARIABLE_GUIDE_BORDER_COLOR,
+      (rect) => `${rect.kind}|${rect.x}|${rect.y}|${rect.width}|${rect.height}`,
+    );
 
     const markerRects = visibleGuide ? part.markerRects : undefined;
     const usedMarkerKeys = new Set<string>();
@@ -544,6 +573,16 @@ export class LayoutColumnElement extends HTMLElement {
         el.remove();
       }
     }
+
+    this._syncSpanGuideRects(
+      partEl,
+      visibleGuide ? part.crossReferenceRects : undefined,
+      'xrefKey',
+      'data-xref-key',
+      CROSS_REFERENCE_GUIDE_BG_COLOR,
+      CROSS_REFERENCE_GUIDE_BORDER_COLOR,
+      (xr) => `${xr.x}|${xr.y}|${xr.width}|${xr.height}`,
+    );
   }
 
   /**

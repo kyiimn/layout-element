@@ -438,6 +438,10 @@ export const MARGIN_GUIDE_BORDER = '1px dashed #d946ef';
 export const VARIABLE_GUIDE_BG_COLOR = 'rgba(99, 102, 241, 0.12)';
 /** 동적 텍스트 변수 토큰 가이드 하단 점선 색상 (가이드 ON 시 캔버스/DOM 공용). */
 export const VARIABLE_GUIDE_BORDER_COLOR = 'rgba(99, 102, 241, 0.75)';
+/** 상호 참조 필드 토큰 가이드 배경색 (가이드 ON 시 캔버스/DOM 공용). */
+export const CROSS_REFERENCE_GUIDE_BG_COLOR = 'rgba(217, 119, 6, 0.14)';
+/** 상호 참조 필드 토큰 가이드 하단 점선 색상 (가이드 ON 시 캔버스/DOM 공용). */
+export const CROSS_REFERENCE_GUIDE_BORDER_COLOR = 'rgba(217, 119, 6, 0.8)';
 
 /** 스프레드 backdrop 컨테이너 식별 속성 (문서 요소 shadow root 전용). */
 export const SPREAD_BACKDROP_ATTR = 'data-spread-backdrops';

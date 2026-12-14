@@ -90,6 +90,15 @@ export type DrawCommand =
       heightMm: number;
     }
   | {
+      kind: 'crossReference';
+      /** 문단 프레임 로컬 기준 좌측 x (mm) */
+      xMm: number;
+      /** 문단 프레임 로컬 기준 상단 y (mm) */
+      yMm: number;
+      widthMm: number;
+      heightMm: number;
+    }
+  | {
       kind: 'marker';
       /** 마커 종류 (색인 ^ 또는 텍스트 앵커 ⚓) */
       markerKind: 'indexMarker' | 'textAnchor';
@@ -118,6 +127,8 @@ export type TextFrameDrawList = {
   decos: Extract<DrawCommand, { kind: 'deco' }>[];
   /** 동적 텍스트 변수 토큰 가이드 명령 (visibleGuide=true일 때만 페인트) */
   variables?: Extract<DrawCommand, { kind: 'variable' }>[];
+  /** 상호 참조 필드 토큰 가이드 명령 (visibleGuide=true일 때만 페인트) */
+  crossReferences?: Extract<DrawCommand, { kind: 'crossReference' }>[];
   /** 색인/텍스트 앵커 마커 가이드 명령 (visibleGuide=true일 때만 페인트) */
   markers?: Extract<DrawCommand, { kind: 'marker' }>[];
   /** 각주 구분선 명령 */
@@ -149,6 +160,12 @@ export type LineSpan = {
   /** variables 배열 내 시작/끝 (end 배타) */
   varStart?: number;
   varEnd?: number;
+  /** crossReferences 배열 내 시작/끝 (end 배타) */
+  xrefStart?: number;
+  xrefEnd?: number;
+  /** markers 배열 내 시작/끝 (end 배타) */
+  markerStart?: number;
+  markerEnd?: number;
   /** 라인 상단 절대 mm (라인 소속 판정 — cumulativeTop 변화 감지) */
   lineTopMm: number;
   /** 이 스팬이 산출된 라인 데이터 (동등 판정 소스 — live 참조) */
@@ -287,6 +304,31 @@ const lineEquals = (
         }
       }
     }
+    if (a.crossReferenceRects === undefined !== (b.crossReferenceRects === undefined)) return false;
+    if (a.crossReferenceRects && b.crossReferenceRects) {
+      if (a.crossReferenceRects !== b.crossReferenceRects) {
+        if (a.crossReferenceRects.length !== b.crossReferenceRects.length) return false;
+        for (let j = 0; j < a.crossReferenceRects.length; j++) {
+          const xa = a.crossReferenceRects[j];
+          const xb = b.crossReferenceRects[j];
+          if (xa === xb) continue;
+          if (xa?.x !== xb?.x || xa?.y !== xb?.y
+            || xa?.width !== xb?.width || xa?.height !== xb?.height) return false;
+        }
+      }
+    }
+    if (a.markerRects === undefined !== (b.markerRects === undefined)) return false;
+    if (a.markerRects && b.markerRects) {
+      if (a.markerRects !== b.markerRects) {
+        if (a.markerRects.length !== b.markerRects.length) return false;
+        for (let j = 0; j < a.markerRects.length; j++) {
+          const ma = a.markerRects[j];
+          const mb = b.markerRects[j];
+          if (ma === mb) continue;
+          if (ma?.kind !== mb?.kind || ma?.x !== mb?.x || ma?.y !== mb?.y || ma?.height !== mb?.height) return false;
+        }
+      }
+    }
   }
   return true;
 }
@@ -316,6 +358,7 @@ export function buildTextFrameDrawList(
   const chars: TextFrameDrawList['chars'] = [];
   const decos: TextFrameDrawList['decos'] = [];
   const variables: NonNullable<TextFrameDrawList['variables']> = [];
+  const crossReferences: NonNullable<TextFrameDrawList['crossReferences']> = [];
   const markers: NonNullable<TextFrameDrawList['markers']> = [];
   const lineSpans: NonNullable<TextFrameDrawList['lineSpans']> = [];
   const columnContents = engine.columnContents;
@@ -380,6 +423,8 @@ export function buildTextFrameDrawList(
         const reuseStart = chars.length;
         const reuseDecoStart = decos.length;
         const reuseVarStart = variables.length;
+        const reuseXrefStart = crossReferences.length;
+        const reuseMarkerStart = markers.length;
         for (let ci = prevSpan.start; ci < prevSpan.end; ci++) {
           const ch = prev.chars[ci];
           if (ch !== undefined) chars.push(ch);
@@ -390,7 +435,20 @@ export function buildTextFrameDrawList(
         }
         if (previous?.variables && prevSpan.varStart !== undefined && prevSpan.varEnd !== undefined) {
           for (let vi = prevSpan.varStart; vi < prevSpan.varEnd; vi++) {
-            variables.push(previous.variables[vi]);
+            const v = previous.variables[vi];
+            if (v !== undefined) variables.push(v);
+          }
+        }
+        if (previous?.crossReferences && prevSpan.xrefStart !== undefined && prevSpan.xrefEnd !== undefined) {
+          for (let xi = prevSpan.xrefStart; xi < prevSpan.xrefEnd; xi++) {
+            const xr = previous.crossReferences[xi];
+            if (xr !== undefined) crossReferences.push(xr);
+          }
+        }
+        if (previous?.markers && prevSpan.markerStart !== undefined && prevSpan.markerEnd !== undefined) {
+          for (let mi = prevSpan.markerStart; mi < prevSpan.markerEnd; mi++) {
+            const mr = previous.markers[mi];
+            if (mr !== undefined) markers.push(mr);
           }
         }
         // 스팬 경계는 **새 chars/decos 배열의 인덱스**로 기록한다 — 이전
@@ -398,13 +456,15 @@ export function buildTextFrameDrawList(
         // 이후 스팬의 [start, end)가 어긋나 paint slice가 다른 라인의 명령을
         // 그리는 **라인 겹침**이 발생한다 (실측: Shift+Tab 후 6컬럼 문단의
         // 라인 438 중 193 명령↔라인 데이터 어긋남).
-        lineSpans.push({ colIdx, lineIdx: li, start: reuseStart, end: chars.length, decoStart: reuseDecoStart, decoEnd: decos.length, varStart: reuseVarStart, varEnd: variables.length, lineTopMm, lineData });
+        lineSpans.push({ colIdx, lineIdx: li, start: reuseStart, end: chars.length, decoStart: reuseDecoStart, decoEnd: decos.length, varStart: reuseVarStart, varEnd: variables.length, xrefStart: reuseXrefStart, xrefEnd: crossReferences.length, markerStart: reuseMarkerStart, markerEnd: markers.length, lineTopMm, lineData });
         cumulativeTopMm += sb + lineH + sa;
         continue;
       }
       const spanCharsStart = chars.length;
       const spanDecosStart = decos.length;
       const spanVarsStart = variables.length;
+      const spanXrefsStart = crossReferences.length;
+      const spanMarkersStart = markers.length;
 
       if (lineData.firstOfBlock === true && lineData.listMarker !== undefined) {
         const marker = lineData.listMarker;
@@ -511,6 +571,15 @@ export function buildTextFrameDrawList(
             heightMm: varRect.height,
           });
         }
+        for (const xr of part.crossReferenceRects ?? []) {
+          crossReferences.push({
+            kind: 'crossReference',
+            xMm: colLeftMm + decoStartMm + xr.x,
+            yMm: lineTopMm + xr.y,
+            widthMm: xr.width,
+            heightMm: xr.height,
+          });
+        }
         for (const mr of part.markerRects ?? []) {
           markers.push({
             kind: 'marker',
@@ -524,7 +593,7 @@ export function buildTextFrameDrawList(
         decoStartMm += part.width;
       }
 
-      lineSpans.push({ colIdx, lineIdx: li, start: spanCharsStart, end: chars.length, decoStart: spanDecosStart, decoEnd: decos.length, varStart: spanVarsStart, varEnd: variables.length, lineTopMm, lineData });
+      lineSpans.push({ colIdx, lineIdx: li, start: spanCharsStart, end: chars.length, decoStart: spanDecosStart, decoEnd: decos.length, varStart: spanVarsStart, varEnd: variables.length, xrefStart: spanXrefsStart, xrefEnd: crossReferences.length, markerStart: spanMarkersStart, markerEnd: markers.length, lineTopMm, lineData });
       cumulativeTopMm += sb + lineH + sa;
     }
   }
@@ -584,6 +653,7 @@ export function buildTextFrameDrawList(
     chars,
     decos,
     ...(variables.length > 0 && { variables }),
+    ...(crossReferences.length > 0 && { crossReferences }),
     ...(markers.length > 0 && { markers }),
     ...(footnoteRules.length > 0 && { footnoteRules }),
     lineSpans,
