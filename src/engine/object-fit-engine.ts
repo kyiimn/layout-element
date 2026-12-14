@@ -12,7 +12,7 @@ import type { ImageObjectFit } from "@/types";
 /**
  * object-fit 계산 결과 rect (mm 단위, 표시 영역 내 상대 좌표).
  */
-export interface ObjectFitRect {
+export type ObjectFitRect = {
   /** 표시 영역 내 X 오프셋 (mm). 음수면 왼쪽으로 치워져 크롭됨. */
   x: number;
   /** 표시 영역 내 Y 오프셋 (mm). 음수면 위쪽으로 치워져 크롭됨. */
@@ -21,12 +21,12 @@ export interface ObjectFitRect {
   width: number;
   /** 표시 높이 (mm). 표시 영역보다 크면 초과분 크롭됨. */
   height: number;
-}
+};
 
 /**
  * object-fit 계산 입력.
  */
-export interface ObjectFitInput {
+export type ObjectFitInput = {
   /** objectFit 프리셋 */
   fit: ImageObjectFit;
   /** 원본 이미지 너비 (mm) */
@@ -37,7 +37,7 @@ export interface ObjectFitInput {
   frameWidth: number;
   /** 표시 영역 높이 (mm) — frame contentAbsRect height */
   frameHeight: number;
-}
+};
 
 /**
  * objectFit 프리셋을 표시 위치/크기(mm)로 변환한다.

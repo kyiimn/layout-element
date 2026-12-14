@@ -10,20 +10,20 @@ import {
 import { ColorRegistry, FontLoader } from '@/resource';
 import { CMYKColorSet, Font } from '@/types';
 
-export interface LayoutContextValue {
+export type LayoutContextValue = {
   ready: boolean;
   error: Error | null;
   colorRegistry: ColorRegistry;
   fontLoader: FontLoader;
-}
+};
 
 export const LayoutContext = createContext<LayoutContextValue | null>(null);
 
-export interface LayoutProviderProps {
+export type LayoutProviderProps = {
   colorSet?: CMYKColorSet;
   fonts?: Font[];
   children: ReactNode;
-}
+};
 
 export function LayoutProvider(props: LayoutProviderProps): ReactElement {
   const { colorSet, fonts, children } = props;

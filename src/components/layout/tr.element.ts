@@ -6,7 +6,7 @@ import { LayoutTableCellElement } from "./td.element";
 
 const HOST_STYLE_ID = '__layout_host_style__';
 
-function indexToColumnLabel(index: number): string {
+const indexToColumnLabel = (index: number): string => {
   let label = '';
   let n = index;
   do {
@@ -14,7 +14,7 @@ function indexToColumnLabel(index: number): string {
     n = Math.floor(n / 26) - 1;
   } while (n >= 0);
   return label;
-}
+};
 
 /**
  * 테이블 행 요소. `<x-layout-tr>` 커스텀 엘리먼트.
@@ -224,7 +224,8 @@ export class LayoutTableRowElement extends HTMLElement {
       }
     }
 
-    const hostRule = styleEl!.sheet!.cssRules[0] as CSSStyleRule;
+    if (!styleEl?.sheet) throw new Error("stylesheet is not initialized");
+    const hostRule = styleEl.sheet.cssRules[0] as CSSStyleRule;
     Object.assign<CSSStyleDeclaration, Partial<CSSStyleDeclaration>>(
       hostRule.style,
       {

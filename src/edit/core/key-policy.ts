@@ -75,7 +75,11 @@ export const consumeCompositionKey = (
     return { consumed: true, cancel: true, parkOffset: null };
   }
   if (COMPOSITION_CURSOR_KEYS.includes(event.key)) {
-    return { consumed: true, cancel: false, parkOffset: session.compositionStartOffset };
+    return {
+      consumed: true,
+      cancel: false,
+      parkOffset: session.isComposing ? session.compositionStartOffset : null,
+    };
   }
   return { consumed: true, cancel: false, parkOffset: null };
 };

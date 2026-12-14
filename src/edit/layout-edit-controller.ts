@@ -24,6 +24,9 @@ import {
 import type { ActiveSmartGuide } from "./snap-engine";
 import { collectContainerSnapCandidates, getMountedPages, type ContainerSnapContext } from "./snap-context";
 import { computeLineEndpointGeometry, computeMoveGeometry, computeResizeGeometry, isLineEndpointHandle, resolveAxisLock, type AnyResizeHandle, type ResizeHandle } from "./frame-geometry-strategy";
+import { createLogger } from "@/utils/logger";
+
+const logger = createLogger("LayoutEditController");
 
 /**
  * Alt+드래그 복제 데이터에서 lockup 소속 정보를 재귀적으로 제거한다.
@@ -75,7 +78,7 @@ type GestureOverlapSyncOptions = {
  * `LayoutEditController`는 각 frame의 드래그 상태를 `Map<LayoutFrameElement, FrameDragState>`로 관리한다.
  * frame 인스턴스 자체는 드래그 상태를 보관하지 않는다 (이관 전 frame.element.ts의 private 필드를 대체).
  */
-interface FrameDragState {
+type FrameDragState = {
   /** 현재 드래그 중인지 여부 */
   isDragging: boolean;
   /** 드래그 임계값(3px)을 넘어 실제로 이동이 발생했는지 여부. 클릭과 드래그를 구분한다 */
@@ -162,14 +165,14 @@ interface FrameDragState {
   spanStartRect: { left: number; top: number; width: number; height: number } | null;
   /** 드래그 시작 시점의 커밋된 스팬 오버라이드 — ESC 취소 시 이 값(스팬이면 그 기하, 비스팬이면 null)으로 복원. */
   spanStartOverride: CrossPageSpanOverride | null;
-}
+};
 
 /**
  * 리사이즈 중 frame별 상태를 보관하는 인터페이스.
  *
  * `LayoutEditController`는 각 frame의 리사이즈 상태를 `Map<LayoutFrameElement, FrameResizeState>`로 관리한다.
  */
-interface FrameResizeState {
+type FrameResizeState = {
   /** 현재 리사이즈 중인지 여부 */
   isResizing: boolean;
   /** 리사이즈 핸들 방향. null이면 비활성. 코너 핸들(nw/ne/sw/se)은 absolute frame만, start/end는 선 프레임만 지원. */
@@ -206,14 +209,14 @@ interface FrameResizeState {
   lineAnchorPoint?: LinePointMm;
   /** 리사이즈 시작 시점의 걸침 렌더 오버라이드 — 취소·단일 면 복귀 시 원복 기준. */
   spanStartOverride: CrossPageSpanOverride | null;
-}
+};
 
 /**
  * `FrameDragState`의 기본값으로 채워진 인스턴스를 생성한다.
  *
  * @returns 모든 필드가 초기화된 `FrameDragState`
  */
-function createDragState(): FrameDragState {
+const createDragState = (): FrameDragState => {
   return {
     isDragging: false,
     dragMoved: false,
@@ -238,14 +241,14 @@ function createDragState(): FrameDragState {
     spanStartRect: null,
     spanStartOverride: null,
   };
-}
+};
 
 /**
  * `FrameResizeState`의 기본값으로 채워진 인스턴스를 생성한다.
  *
  * @returns 모든 필드가 초기화된 `FrameResizeState`
  */
-function createResizeState(): FrameResizeState {
+const createResizeState = (): FrameResizeState => {
   return {
     isResizing: false,
     handle: null,
@@ -262,7 +265,7 @@ function createResizeState(): FrameResizeState {
     shiftKey: false,
     spanStartOverride: null,
   };
-}
+};
 
 /**
  * lockup 드래그 컨텍스트 — 앵커와 멤버 시작 위치.
@@ -271,7 +274,7 @@ function createResizeState(): FrameResizeState {
  * (`_lockupDragUnits`)이 같은 형태를 공유한다. 이동은 항상 유니온 앵커 1회
  * 스냅 + 전 멤버 동일 델타 + 유니온 클램프로 수행된다.
  */
-interface LockupDragContext {
+type LockupDragContext = {
   /** lockup id */
   uid: string;
   /** 유니온 스냅 기준이 되는 드래그 앵커 프레임 */
@@ -282,7 +285,7 @@ interface LockupDragContext {
   startPositions: Map<LayoutFrameElement, { left: number; top: number }>;
   /** 드래그 시작 시점의 lockup 유니온 화면 상자 (viewport px) */
   unionStartRect: { left: number; top: number; width: number; height: number } | null;
-}
+};
 
 /**
  * 레이아웃 편집 컨트롤러.
@@ -857,14 +860,19 @@ export class LayoutEditController {
     // Ctrl/Meta가 눌려있으면 multi-select 모드로 호출하여 추가한다.
     // ("Ctrl+클릭으로 미선택 frame를 다중 선택에 추가")
     const wasSelected = frame.hasAttribute('selected');
-    const lockupMembers = lockup ? manager.getLockupMembers(lockup.uid) : [];
-    state.lockupUid = lockupMembers.length >= 2 ? lockup!.uid : undefined;
+    const lockupUid = lockup?.uid;
+    const lockupMembers = lockupUid !== undefined ? manager.getLockupMembers(lockupUid) : [];
+    if (lockupUid !== undefined && lockupMembers.length >= 2) {
+      state.lockupUid = lockupUid;
+    } else {
+      delete state.lockupUid;
+    }
     const lockupSelectionChanged = lockupMembers.length >= 2
       && !lockupMembers.every(member => member.hasAttribute('selected'));
-    if (lockupSelectionChanged) {
+    if (lockupSelectionChanged && lockupUid !== undefined) {
       // Ctrl/Meta(reparent 모드 포함)에서도 lockup은 단일 멤버가 아니라 전체
       // 유닛으로 선택해야 상대 간격이 유지된다. additive면 기존 선택에 추가한다.
-      manager.selectLockup(lockup!.uid, additive);
+      manager.selectLockup(lockupUid, additive);
     } else if (!wasSelected) {
       manager._setMultiSelect(additive);
       manager.selectLayout(frame);
@@ -2076,7 +2084,7 @@ export class LayoutEditController {
       docHost.engine?.ensureCommitted();
       docData = docHost.engine?.extractData ?? null;
     } catch (error) {
-      console.error('[layout-element] lockup reparent 문서 스냅샷 실패', error);
+      logger.error('lockup reparent 문서 스냅샷 실패', error);
     }
     if (!docData) return 'rejected';
 
@@ -2250,7 +2258,7 @@ export class LayoutEditController {
     try {
       this._finalizeDrop(frame, event, dragTargets, deltaX, deltaY, isTopLevel);
     } catch (error) {
-      console.error('[layout-element] 드롭 처리 중 오류:', error);
+      logger.error('드롭 처리 중 오류:', error);
       this._clearSpanInline(frame);
       this._applySpanContentPreview(frame, state.spanStartOverride);
       this._applyTransientSizePreview(frame, null);
@@ -4422,7 +4430,7 @@ export class LayoutEditController {
     try {
       frameData = frame.data;
     } catch (error) {
-      console.error('[layout-element] reparent 중단: frame 데이터 추출 거부(pending 변경 미커밋) — 원 페이지 유지', error);
+      logger.error('reparent 중단: frame 데이터 추출 거부(pending 변경 미커밋) — 원 페이지 유지', error);
       return null;
     }
     // 롤백 스냅숏 — 이 시점의 프레임 상태에서 top-level 필드만 이후 변형된다.
@@ -4571,7 +4579,7 @@ export class LayoutEditController {
         newImgEngine?.setRgbaIfAbsent(preservedRgba);
       }
     } catch (error) {
-      console.error('[layout-element] reparent 실패 — 원 컨테이너·원 위치로 롤백:', error);
+      logger.error('reparent 실패 — 원 컨테이너·원 위치로 롤백:', error);
       if (removed && previousContainer) {
         rollbackData.position = state.originalPosition;
         rollbackData.left = state.originalLeft;
@@ -4583,7 +4591,7 @@ export class LayoutEditController {
         try {
           restoredFrame = previousContainer.appendChildData(rollbackData) as LayoutFrameElement;
         } catch (rollbackError) {
-          console.error('[layout-element] reparent 롤백 실패 — 프레임 복원 불가:', rollbackError);
+          logger.error('reparent 롤백 실패 — 프레임 복원 불가:', rollbackError);
         }
         if (restoredFrame) {
           // 롤백 복원 frame에도 동일 전파(B-15).

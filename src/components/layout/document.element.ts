@@ -634,17 +634,20 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     const numberById = new Map<string, number>();
     const idByNumber = new Map<number, string>();
     for (let i = 0; i < pageEngines.length; i++) {
-      const id = pageEngines[i]!.data.id;
+      const pe = pageEngines[i];
+      const n = effective[i];
+      if (pe === undefined || n === undefined) continue;
+      const id = pe.data.id;
       if (!id) continue;
-      const n = effective[i]!;
       numberById.set(id, n);
       idByNumber.set(n, id);
     }
     // ownerPageNumber -> 이 스팬이 걸친 면 번호 집합
     const involvedByOwner = new Map<number, Set<number>>();
     for (let i = 0; i < pageEngines.length; i++) {
-      const pe = pageEngines[i]!;
-      const n = effective[i]!;
+      const pe = pageEngines[i];
+      const n = effective[i];
+      if (pe === undefined || n === undefined) continue;
       for (const entry of pe.crossPageInbound) {
         const set = involvedByOwner.get(entry.ownerPageNumber) ?? new Set<number>();
         set.add(n);
@@ -959,7 +962,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       entries.map(e => ({ id: e.id, ...(e.pageNumber !== undefined && { pageNumber: e.pageNumber }) })),
     );
     const indexed = entries.map((e, originalIndex) => ({ e, originalIndex }));
-    indexed.sort((a, b) => (effective[a.originalIndex]! - effective[b.originalIndex]!) || (a.originalIndex - b.originalIndex));
+    indexed.sort((a, b) => ((effective[a.originalIndex] ?? 0) - (effective[b.originalIndex] ?? 0)) || (a.originalIndex - b.originalIndex));
 
     const pageWidthOf = (en: CollectedPageEntry): number => {
       if (en.parked) {
@@ -980,10 +983,10 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       return this.querySelector<HTMLElement>(`div[${PARKED_PAGE_ATTR}="${CSS.escape(en.id)}"]`) ?? en.element;
     };
 
-    interface Slot { en: CollectedPageEntry; slot: number; pitch: number; height: number; }
+    type Slot = { en: CollectedPageEntry; slot: number; pitch: number; height: number; };
     const slots: Slot[] = indexed.map(({ e, originalIndex }) => ({
       en: e,
-      slot: effective[originalIndex]!,
+      slot: effective[originalIndex] ?? 0,
       pitch: Math.max(docWidth, pageWidthOf(e)),
       height: pageHeightOf(e),
     }));
@@ -1003,7 +1006,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     const rowOfSlot = (slot: number): number => Math.floor((lead + slot - 1) / spread);
     const posOfSlot = (slot: number): number => (lead + slot - 1) % spread;
 
-    interface Row { top: number; height: number; }
+    type Row = { top: number; height: number; };
     const rows = new Map<number, Row>();
     for (const s of slots) {
       const row = rowOfSlot(s.slot);
@@ -1080,8 +1083,11 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         bleedBottom,
         bleedLeft,
       });
+      const rowInfo = rows.get(row);
+      const rowTop = rowInfo?.top ?? 0;
       for (const s of rowSlots) {
-        placed.push({ ...s.en, left: colStarts[gridColOf(s)]! + docBleedLeft, top: rows.get(row)!.top + docBleedTop });
+        const colLeft = colStarts[gridColOf(s)] ?? 0;
+        placed.push({ ...s.en, left: colLeft + docBleedLeft, top: rowTop + docBleedTop });
       }
     }
 
@@ -1320,8 +1326,11 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     });
 
     for (let i = 0; i < ids.length - 1; i++) {
-      const fromFrame = resolveContainerFrame(ids[i]!);
-      const toFrame = resolveContainerFrame(ids[i + 1]!);
+      const fromId = ids[i];
+      const toId = ids[i + 1];
+      if (fromId === undefined || toId === undefined) continue;
+      const fromFrame = resolveContainerFrame(fromId);
+      const toFrame = resolveContainerFrame(toId);
       if (fromFrame === null || toFrame === null) continue;
       const fromPage = this._threadPageOf(fromFrame);
       const toPage = this._threadPageOf(toFrame);

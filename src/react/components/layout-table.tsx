@@ -3,12 +3,12 @@ import { LayoutTableElement } from '@/components';
 import type { TableData } from '@/types';
 import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
-export interface LayoutTableProps {
+export type LayoutTableProps = {
   data: TableData;
   colWidths?: number | number[];
   inheritStyle?: Record<string, unknown>;
   children?: React.ReactNode;
-}
+};
 
 export const LayoutTable = forwardRef<LayoutTableElement, LayoutTableProps>(
   function LayoutTable({ data, colWidths, inheritStyle, children }, ref) {

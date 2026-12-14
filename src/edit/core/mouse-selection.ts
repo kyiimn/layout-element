@@ -111,9 +111,26 @@ export type FrameScheduler = {
   cancelFrame: (id: number) => void;
 };
 
+const _fallbackTimers = new Map<number, ReturnType<typeof setTimeout>>();
+let _nextFallbackTimerId = 1;
+
 const DEFAULT_FRAME_SCHEDULER: FrameScheduler = {
-  scheduleFrame: (cb) => setTimeout(cb, 0) as unknown as number,
-  cancelFrame: (id) => clearTimeout(id),
+  scheduleFrame: (cb) => {
+    const id = _nextFallbackTimerId++;
+    const handle = setTimeout(() => {
+      _fallbackTimers.delete(id);
+      cb();
+    }, 0);
+    _fallbackTimers.set(id, handle);
+    return id;
+  },
+  cancelFrame: (id) => {
+    const handle = _fallbackTimers.get(id);
+    if (handle !== undefined) {
+      clearTimeout(handle);
+      _fallbackTimers.delete(id);
+    }
+  },
 };
 
 /**

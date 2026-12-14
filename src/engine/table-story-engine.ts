@@ -13,14 +13,13 @@ import type {
   TextInlineData,
 } from "@/types";
 import { DEFAULT_FONT_SIZE } from "@/constants";
-
-const MEASURE_FRAME_MAX_HEIGHT_MM = 10_000;
 import type { EngineResources } from "./types";
 import type { CellPlacement } from "./table-grid-resolver";
 import type { TableBorderStore } from "./border-store";
 import { FrameEngine, type FrameBuildContext } from "./frame-engine";
 import { TableEngine } from "./table-engine";
 import { TextFrameEngine, type TextFrameFootnoteContext } from "./text-frame-engine";
+import { resolveFootnoteEffectiveStylesFromBase } from "./style-resolver";
 import {
   measureFootnoteWithEngine,
   solveStreamWithFootnotes,
@@ -32,6 +31,8 @@ import {
   type TableFootnoteAreaData,
 } from "./footnote-layout";
 import type { ResolvedNoteNumber } from "./note-numbering";
+
+const MEASURE_FRAME_MAX_HEIGHT_MM = 10_000;
 
 export type TableFragmentPartition = {
   /** 체인 내 프레임 인덱스 (0-based) */
@@ -452,12 +453,13 @@ const planFootnoteFragmentStreams = (params: {
     return sum;
   };
 
-  // 각주 문단 스타일 해석 — 텍스트 프레임 resolveFootnoteEffectiveStyles와 동일 병합(주입 → 명명 스타일).
-  const namedFn = support.options.footnoteParagraphStyleName !== undefined && docStyle.styles !== undefined
-    ? docStyle.styles.find((s) => s.name === support.options.footnoteParagraphStyleName)
-    : undefined;
-  const fnInheritText: TextStyle = { ...docStyle.textStyle, ...(namedFn?.textStyle ?? {}) };
-  const fnInheritPara: ParagraphStyle = { ...docStyle.paragraphStyle, ...(namedFn?.paragraphStyle ?? {}) };
+  // 각주 문단 스타일 해석 — TextFrameEngine.resolveFootnoteEffectiveStyles와 단일 헬퍼 공유.
+  const { textStyle: fnInheritText, paragraphStyle: fnInheritPara } = resolveFootnoteEffectiveStylesFromBase(
+    docStyle.textStyle,
+    docStyle.paragraphStyle,
+    support.options.footnoteParagraphStyleName,
+    docStyle.styles,
+  );
   const fnDefaultFs = fnInheritText.fontSize ?? DEFAULT_FONT_SIZE;
   const fnStyles = docStyle.styles;
 

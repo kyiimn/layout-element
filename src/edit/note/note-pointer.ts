@@ -34,6 +34,7 @@ export class NotePointerController {
   private _dragAnchor: number | null = null;
   private _wasDragged = false;
   private _handledDoubleClickInClick = false;
+  private _handledShiftInDrag = false;
   private _dragStarted = false;
   private readonly _dragBatcher: PointerDragBatcher;
   private readonly _clickCounter: ClickCounter = createClickCounter(MULTI_CLICK_INTERVAL_MS);
@@ -125,7 +126,10 @@ export class NotePointerController {
     this._dragAnchor = anchor;
     this._wasDragged = false;
     this._dragStarted = false;
+    this._handledDoubleClickInClick = false;
+    this._handledShiftInDrag = false;
     if (shift && (prevSelection !== null && prevSelection !== undefined || (prevOffset !== undefined && prevOffset !== null))) {
+      this._handledShiftInDrag = true;
       this._deps.manager._releaseNotePending();
       const target = focused.noteOffset;
       const selection =
@@ -158,11 +162,18 @@ export class NotePointerController {
    * @param y - 클라이언트 좌표 Y
    * @throws 없음
    */
-  handleClick(x?: number, y?: number): void {
+  handleClick(x?: number, y?: number, shiftKey?: boolean): void {
     if (this._wasDragged) {
       this._wasDragged = false;
+      this._handledShiftInDrag = false;
       return;
     }
+    if (this._handledShiftInDrag && shiftKey === true) {
+      this._handledShiftInDrag = false;
+      return;
+    }
+    this._handledShiftInDrag = false;
+    if (shiftKey === true) return;
     const count = this._clickCounter.record(x, y);
     const focused = this._deps.manager.focusedNote;
     if (focused === null || focused.footnoteId !== this._deps.footnoteId) return;
@@ -233,6 +244,9 @@ export class NotePointerController {
     this._dragBatcher.cancel();
     this._dragAnchor = null;
     this._dragStarted = false;
+    this._wasDragged = false;
+    this._handledDoubleClickInClick = false;
+    this._handledShiftInDrag = false;
     document.removeEventListener("mousemove", this._handleDragMove);
     document.removeEventListener("mouseup", this._handleDragUp);
   }

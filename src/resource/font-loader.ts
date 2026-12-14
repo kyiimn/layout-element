@@ -1,6 +1,9 @@
 import { Font } from "@/types";
 import { getOpenType, type OpenTypeModule } from "@/engine/font-loader-engine";
 import type { Font as ParsedFont } from "opentype.js";
+import { createLogger } from "@/utils/logger";
+
+const logger = createLogger("FontLoader");
 
 /**
  * 폰트 로드 함수 타입.
@@ -145,7 +148,7 @@ export class FontLoader {
 
       return this._fontFaces;
     } catch (e) {
-      console.error(e);
+      logger.error("FontLoader load failed", e);
       throw e;
     }
   }
@@ -172,7 +175,7 @@ export class FontLoader {
     try {
       opentype = await getOpenType();
     } catch (e) {
-      console.warn('opentype.js load failed — font metrics unavailable', e);
+      logger.warn('opentype.js load failed — font metrics unavailable', e);
       return;
     }
 
@@ -194,7 +197,7 @@ export class FontLoader {
         const parsed = opentype.parse(buffer);
         this._parsedFonts.set(f.family, parsed);
       } catch (e) {
-        console.warn(`font parse failed for "${f.family}"`, e);
+        logger.warn(`font parse failed for "${f.family}"`, e);
       }
     }
   }

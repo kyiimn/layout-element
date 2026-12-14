@@ -75,7 +75,11 @@ const computeVerticalNoteOffset = (
   const prefixLen = footnotePrefixLength(prefix.noteNumberText, prefix.separator);
   type VLine = { start: number; pastLast: number; end: number; empty: boolean };
   const lines: VLine[] = [];
+  const seenEngines = new Set<object>();
   for (const cov of coverages) {
+    const engineKey = cov.channel === "stream" ? cov.tableEngine : cov.textEngine;
+    if (engineKey === undefined || seenEngines.has(engineKey)) continue;
+    seenEngines.add(engineKey);
     const covLines = cov.channel === "stream"
       ? (cov.tableEngine === undefined ? [] : enumerateTableFootnoteNoteLines(cov.tableEngine, deps.footnoteId))
       : (cov.textEngine === undefined ? [] : enumerateFootnoteNoteLines(cov.textEngine, deps.footnoteId));
@@ -132,11 +136,15 @@ export const handleNoteNavigation = (
     cursor,
     mapper: { findVisualLineBounds: (o) => deps.surface.getLineAt(o) },
     isThreadtextFrame: false,
+    // 각주 오버셋 꼬리 커서 계약(Appendix C D5 §6.2): 표시 컨텐츠 밖 past-end 진입 허용(표면 고유 동작).
     cursorMaxOffset: () => null,
     extendSelection: (newOffset) => {
       ctx.releasePendingOnCursorMove();
-      const sel = cursor.selection;
-      const anchor = resolveShiftClickAnchor(sel ?? null, cursor.offset, cursor.offset);
+      const rawSel = cursor.selection;
+      const sel = rawSel === null
+        ? null
+        : { start: Math.min(rawSel.start, rawSel.end), end: Math.max(rawSel.start, rawSel.end) };
+      const anchor = resolveShiftClickAnchor(sel, cursor.offset, cursor.offset);
       cursor.offset = newOffset;
       cursor.bias = "start";
       cursor.selection = anchor === newOffset
@@ -182,7 +190,7 @@ export const handleNoteNavigation = (
     },
   };
 
-  const hasActiveSelection = focused.selection !== null && focused.selection.start < focused.selection.end;
+  const hasActiveSelection = focused.selection !== null && focused.selection.start !== focused.selection.end;
   const canNavigateAdjacent = ev.shiftKey !== true && !hasActiveSelection
     && ev.ctrlKey !== true && ev.metaKey !== true && ev.altKey !== true;
   const precomputedVerticalOffset = canNavigateAdjacent

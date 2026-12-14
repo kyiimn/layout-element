@@ -8,10 +8,6 @@
  * @file src/engine/footnote-layout.ts
  */
 
-const MAX_SPANNING_FOOTNOTE_PASSES = 32;
-const LINE_DOMINANCE_VERTICAL_WEIGHT = 1e6;
-const FOOTNOTE_LINE_KEY_EPSILON_MM = 1e-6;
-
 import type {
   FootnoteOptions,
   NamedStyleDefinition,
@@ -25,8 +21,6 @@ import type {
   TextStyle,
 } from "../types";
 import { createLogger } from "../utils/logger";
-
-const noteNumberingLogger = createLogger("note-numbering");
 import { FrameEngine } from "./frame-engine";
 import { PageEngine } from "./page-engine";
 import { TextFrameEngine } from "./text-frame-engine";
@@ -40,6 +34,12 @@ import {
 } from "@/constants";
 import { computeStripRange } from "./paragraph-text-utils";
 import type { EngineResources } from "./types";
+
+const MAX_SPANNING_FOOTNOTE_PASSES = 32;
+const LINE_DOMINANCE_VERTICAL_WEIGHT = 1e6;
+const FOOTNOTE_LINE_KEY_EPSILON_MM = 1e-6;
+const FOOTNOTE_UNDERLINE_KEY_DECIMALS = 4;
+const noteNumberingLogger = createLogger("note-numbering");
 
 /** 각주 측정 서브-인스턴스의 최소 프레임 높이 (mm) — `maxHeightMm`보다 작을 때의 조판 캔버스 하한. */
 const FOOTNOTE_MEASURE_MIN_HEIGHT_MM = 10;
@@ -249,8 +249,11 @@ export const measureFootnoteWithEngine = (params: {
         // 블록 0: 마커 라인이 원점(0)에 남도록 first에서 마커 폭을 차감한다.
         // 이후 블록: 모든 라인(첫 줄 포함)이 마커 폭에 정렬 — 라인 x = left + first이므로 first는 0.
         const firstLineIndent = blockIndex === 0 ? (eff.firstLineIndent ?? 0) - hangIndentMm : 0;
+        const origBlock = params.note.paragraphs?.[blockIndex];
         return {
+          ...(origBlock ?? {}),
           paragraphStyle: {
+            ...(origBlock?.paragraphStyle ?? {}),
             leftIndent,
             firstLineIndent,
           },
@@ -1362,8 +1365,8 @@ export type FootnoteGlyph = {
   widthMm: number;
   fontSizeMm: number;
   lineMaxFontSizeMm: number;
-  baselineShiftMm: number | undefined;
-  inlineStyle: TextInlineStyle | undefined;
+  baselineShiftMm?: number;
+  inlineStyle?: TextInlineStyle;
 };
 
 export type FootnoteGlyphBlock = {
@@ -1515,8 +1518,8 @@ const collectFootnoteGlyphAreasCore = (
               widthMm: metrics.getCharWidths(ch, { fontSize: chFs, ...ist }).swidth,
               fontSizeMm: chFs,
               lineMaxFontSizeMm: fnMaxFs,
-              baselineShiftMm: ist?.baselineShift,
-              inlineStyle: ist,
+              ...(ist?.baselineShift !== undefined && { baselineShiftMm: ist.baselineShift }),
+              ...(ist !== undefined && { inlineStyle: ist }),
             });
           }
           for (const deco of part.decorationRects ?? []) {
@@ -1909,7 +1912,7 @@ export const groupFootnoteGlyphsIntoUnderlineBands = (
 ): Array<{ leftMm: number; rightMm: number; bottomMm: number }> => {
   const byLine = new Map<string, { leftMm: number; rightMm: number; bottomMm: number }>();
   for (const glyph of glyphs) {
-    const key = footnoteBaselineKey(glyph).toFixed(4);
+    const key = footnoteBaselineKey(glyph).toFixed(FOOTNOTE_UNDERLINE_KEY_DECIMALS);
     const bottomMm = glyph.yMm + glyph.fontSizeMm;
     const prev = byLine.get(key);
     if (prev === undefined) {

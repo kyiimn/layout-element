@@ -15,6 +15,7 @@
  */
 
 import { DocumentData, LockupData, PageData, FrameData, TableData, PageVariableContext, DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS, type NoteItemData, type TextInlineData } from "@/types";
+import { createLogger } from "@/utils/logger";
 import { normalizeDocumentData } from "./document-normalize";
 import { computeDocumentNoteNumbers } from "./note-numbering";
 import { applyEndnoteStoryTextToRegistry } from "./endnote-sync";
@@ -58,6 +59,8 @@ import type { ImageEngine } from "./image-engine";
 import { TableEngine } from "./table-engine";
 import type { PrintPostData } from "@/types/print";
 import { createDirtyError } from "./types";
+
+const logger = createLogger("DocumentEngine");
 
 /** 인쇄 스니펫의 면별 배치 (delta = 소유 면 로컬 → 대상 면 로컬). */
 export type CrossPagePrintPlacement = {
@@ -329,7 +332,7 @@ export class DocumentEngine {
       this.ensureCommitted();
       pages = this._pageEngines.map(pageEngine => pageEngine.extractData);
     } catch (error) {
-      console.warn('[lockup] engine lockup validation failed', error);
+      logger.warn('[lockup] engine lockup validation failed', error);
     }
     if (pages.length === 0) {
       next.lockups = lockups;
@@ -578,7 +581,7 @@ export class DocumentEngine {
         for (const row of tableEngine.rowEngines) {
           for (const cell of row.cellEngines) {
             const cellFrame = cell.frameEngine;
-            if (cellFrame == null) continue;
+            if (cellFrame === undefined || cellFrame === null) continue;
             const cellText = cellFrame.contentElement;
             if (cellText instanceof TextFrameEngine && hasNoteTokens(cellText.rawTextContent)) {
               tableCellEngineIds.push(cellText.id ?? "");
@@ -815,7 +818,7 @@ export class DocumentEngine {
             if (tableChannelNeeded) break;
             for (const cell of row.cellEngines) {
               const cellFrame = cell.frameEngine;
-              if (cellFrame == null) continue;
+              if (cellFrame === undefined || cellFrame === null) continue;
               const cellText = cellFrame.contentElement;
               if (
                 cellText instanceof TextFrameEngine &&
@@ -1045,7 +1048,7 @@ export class DocumentEngine {
             const cell = row.cellEngines[cellIdx];
             if (cell === undefined) continue;
             const cellFrame = cell.frameEngine;
-            if (cellFrame == null) continue;
+            if (cellFrame === undefined || cellFrame === null) continue;
             this._visitTextFrameEnginesWithin(
               cellFrame,
               pageIdx,
@@ -1709,7 +1712,7 @@ export class DocumentEngine {
     const { crossPage: _removed, ...rest } = frame.data;
     const id = frame.data.id ?? '(no id)';
     frame.data = rest;
-    console.warn(`[cross-page] crossPage descriptor erased (${reason}) — frame ${id}`);
+    logger.warn(`[cross-page] crossPage descriptor erased (${reason}) — frame ${id}`);
   }
 
   /** 해석 결과를 관여 면별 유입 레지스트리에 등록한다(§4.3). */

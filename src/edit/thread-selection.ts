@@ -29,12 +29,12 @@ import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
  * `textOffset`은 story 절대 평문 오프셋(coverage 클램프 적용),
  * `textFrameId`는 히트한 프레임 문단 id다.
  */
-export interface ThreadtextFrameHit {
+export type ThreadtextFrameHit = {
   /** story 절대 평문 오프셋 (coverage 클램프 적용) */
   textOffset: number;
   /** 히트한 프레임 문단 id */
   textFrameId: string;
-}
+};
 
 /**
  * 지정한 id의 문단 엔진이 소속 스레드를 조회한다.
@@ -210,9 +210,9 @@ export function mapPointToThreadtextFrames(
  * @returns 커버리지 `{ start, end }`. 비스레드/빈 구간이면 null.
  * @throws 없음
  */
-function _textFrameCoverage(paraEngine: TextFrameEngine): { start: number; end: number } | null {
+const _textFrameCoverage = (paraEngine: TextFrameEngine): { start: number; end: number } | null => {
   return threadtextFrameCoverageFromEngine(paraEngine);
-}
+};
 
 /**
  * story 절대 오프셋을 스레드 체인의 visible 커버리지 합집합으로 클램프한다.

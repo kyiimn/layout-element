@@ -93,7 +93,7 @@ export class NotePendingStyle implements PendingStyleTarget {
    *
    * @throws 없음
    */
-  resetLastStyleJson(): void {
-    this._state.resetLastStyleJson();
+  resetLastStyleSnapshot(): void {
+    this._state.resetLastStyleSnapshot();
   }
 }

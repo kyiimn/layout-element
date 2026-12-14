@@ -1,4 +1,4 @@
-import { deleteRangeFromRunMap, inlineToPlain, runMapFromContent } from "../run-map";
+import { deleteRangeFromRunMap, inlineToPlain, runMapFromContent, type RunEntry } from "../run-map";
 import { replaceTextInRange } from "../find-replace";
 import { createCompositionUnderlinePainter, type CompositionUnderlinePainter } from "./composition-underline";
 import type { NoteTextSurface } from "./note-text-surface";
@@ -39,7 +39,8 @@ export type NoteCompositionDeps = {
  */
 export class NoteCompositionController {
   private _beforeContent: NoteItemData["content"] | null = null;
-  private _beforeParagraphs: ParagraphBlockStyle[] | undefined = undefined;
+  private _beforeParagraphs: ParagraphBlockStyle[] | undefined;
+  private _pendingPrune: { prevRuns: RunEntry[]; delStart: number; delEnd: number } | null = null;
   private readonly _underline: CompositionUnderlinePainter;
 
   /**
@@ -84,20 +85,31 @@ export class NoteCompositionController {
     this._beforeParagraphs = note.paragraphs;
     if (focused.selection !== null && focused.selection !== undefined) {
       const plain = inlineToPlain(note.content).text;
-      const prevRuns = runMapFromContent(note.content);
-      const { adjustedDelStart, adjustedDelEnd } = deleteRangeFromRunMap(
-        prevRuns,
-        focused.selection.start,
-        focused.selection.end,
-      );
-      const result = replaceTextInRange(note.content, note.paragraphs, plain, adjustedDelStart, adjustedDelEnd, "");
-      manager.updateFootnoteContent(footnoteId, result.content, result.paragraphs ?? [], false);
-      manager._pruneOrphanedNoteTokens(prevRuns, adjustedDelStart, adjustedDelEnd);
-      startOffset = adjustedDelStart;
-      manager.moveNoteCaret(startOffset, null);
-      // 조합 시작 전 — 세션이 아직 조합 중이 아니므로 즉시 동기가 허용된다.
-      this._deps.syncTextareaFromNote();
-      this._deps.updateOverlays();
+      const selStart = Math.max(0, Math.min(focused.selection.start, focused.selection.end, plain.length));
+      const selEnd = Math.max(0, Math.min(Math.max(focused.selection.start, focused.selection.end), plain.length));
+      if (selStart < selEnd) {
+        const prevRuns = runMapFromContent(note.content);
+        const { adjustedDelStart, adjustedDelEnd } = deleteRangeFromRunMap(
+          prevRuns,
+          selStart,
+          selEnd,
+        );
+        const result = replaceTextInRange(note.content, note.paragraphs, plain, adjustedDelStart, adjustedDelEnd, "");
+        manager.updateFootnoteContent(
+          footnoteId,
+          result.content,
+          result.paragraphs ?? (note.paragraphs !== undefined ? [] : undefined),
+          false,
+        );
+        this._pendingPrune = adjustedDelStart < adjustedDelEnd
+          ? { prevRuns, delStart: adjustedDelStart, delEnd: adjustedDelEnd }
+          : null;
+        startOffset = adjustedDelStart;
+        manager.moveNoteCaret(startOffset, null);
+        // 조합 시작 전 — 세션이 아직 조합 중이 아니므로 즉시 동기가 허용된다.
+        this._deps.syncTextareaFromNote();
+        this._deps.updateOverlays();
+      }
     }
     session.beginComposition(startOffset);
   }
@@ -130,7 +142,12 @@ export class NoteCompositionController {
     session.updateComposition(data);
     const compositionCaret = start + data.length;
     manager.moveNoteCaret(compositionCaret, null);
-    manager.updateFootnoteContent(footnoteId, result.content, result.paragraphs ?? [], false);
+    manager.updateFootnoteContent(
+      footnoteId,
+      result.content,
+      result.paragraphs ?? (note.paragraphs !== undefined ? [] : undefined),
+      false,
+    );
     // 배치(엔진 기록)가 반영된 뒤 행 소유권 bias를 재확정한다 — 갱신 전 기하의
     // bias로 커서 주차하면 조합 끝이 줄 경계일 때 캐럿 행이 어긋난다.
     manager.moveNoteCaret(compositionCaret, null, this._deps.typingBoundaryBias(compositionCaret));
@@ -147,21 +164,25 @@ export class NoteCompositionController {
    * @throws 없음
    */
   end(): void {
-    const { session } = this._deps;
+    const { session, manager } = this._deps;
     session.endComposition();
     this._beforeContent = null;
     this._beforeParagraphs = undefined;
+    const pendingPrune = this._pendingPrune;
+    this._pendingPrune = null;
     const textarea = this._deps.textarea();
-    if (textarea === null) {
-      this._underline.clear();
-      session.flush("composition-end");
-      return;
+    if (textarea !== null) {
+      const diffExists = textarea.value !== this._deps.plainText();
+      this._deps.commitInput();
+      if (pendingPrune !== null) {
+        manager._pruneOrphanedNoteTokens(pendingPrune.prevRuns, pendingPrune.delStart, pendingPrune.delEnd);
+      }
+      if (!diffExists) this._deps.notifyTextChange();
+      manager._notifyNoteStyleChange();
+    } else if (pendingPrune !== null) {
+      manager._pruneOrphanedNoteTokens(pendingPrune.prevRuns, pendingPrune.delStart, pendingPrune.delEnd);
     }
-    const diffExists = textarea.value !== this._deps.plainText();
-    this._deps.commitInput();
     this._underline.clear();
-    if (!diffExists) this._deps.notifyTextChange();
-    this._deps.manager._notifyNoteStyleChange();
     // 어댑터 계약 순서 — window diff(엔진 커밋) 이후에 보류 textarea sync 1회.
     session.flush("composition-end");
   }
@@ -174,9 +195,15 @@ export class NoteCompositionController {
   cancel(): void {
     const { manager, footnoteId, session } = this._deps;
     const startOffset = session.compositionStartOffset;
+    this._pendingPrune = null;
     session.cancelComposition();
     if (this._beforeContent !== null) {
-      manager.updateFootnoteContent(footnoteId, this._beforeContent, this._beforeParagraphs ?? [], false);
+      manager.updateFootnoteContent(
+        footnoteId,
+        this._beforeContent,
+        this._beforeParagraphs ?? [],
+        false,
+      );
       this._beforeContent = null;
       this._beforeParagraphs = undefined;
     }

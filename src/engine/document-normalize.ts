@@ -25,6 +25,9 @@ import {
   type PageGuide,
 } from "@/types";
 import { collectFrameLocations, normalizeLockupRegistry, rewritePages } from "@/types/layout/lockup-data";
+import { createLogger } from "@/utils/logger";
+
+const logger = createLogger("DocumentNormalize");
 
 const MAX_AREA_PERCENT_UNLIMITED = 100;
 
@@ -56,7 +59,7 @@ const normalizeNamedStyles = (raw: unknown): NamedStyles | undefined => {
     if (rawEntry.type === "character") {
       effectiveType = "character";
     } else if (rawEntry.type !== undefined && rawEntry.type !== "paragraph") {
-      console.warn(`[named-style] invalid style type "${String(rawEntry.type)}" for "${name}" — treating as "paragraph"`);
+      logger.warn(`[named-style] invalid style type "${String(rawEntry.type)}" for "${name}" — treating as "paragraph"`);
       const copy = { ...normalizedEntry };
       delete copy.type;
       normalizedEntry = copy;
@@ -64,7 +67,7 @@ const normalizeNamedStyles = (raw: unknown): NamedStyles | undefined => {
 
     const key = `${effectiveType}\0${name}`;
     if (seen.has(key)) {
-      console.warn(`[named-style] duplicate ${effectiveType} style name "${name}" — keeping first occurrence`);
+      logger.warn(`[named-style] duplicate ${effectiveType} style name "${name}" — keeping first occurrence`);
       continue;
     }
     seen.add(key);
@@ -167,7 +170,7 @@ const normalizeBleedQuad = (
 const normalizeOutputMode = (raw: unknown): 'pages' | 'spreads' | undefined => {
   if (raw === 'pages' || raw === 'spreads') return raw;
   if (raw !== undefined) {
-    console.warn(`[output-mode] invalid outputMode ${JSON.stringify(raw)} — discarded (default 'pages')`);
+    logger.warn(`[output-mode] invalid outputMode ${JSON.stringify(raw)} — discarded (default 'pages')`);
   }
   return undefined;
 }
@@ -201,7 +204,7 @@ const normalizeMasterFrameTree = (
         delete ensureCloned().primaryFlow;
       } else if (seenPrimary) {
         if (seenPrimary.has(pf)) {
-          console.warn(`[master-page] duplicate primaryFlow "${pf}" on frame "${frame.id ?? ''}" — cleared`);
+          logger.warn(`[master-page] duplicate primaryFlow "${pf}" on frame "${frame.id ?? ''}" — cleared`);
           delete ensureCloned().primaryFlow;
         } else {
           seenPrimary.add(pf);
@@ -393,7 +396,7 @@ const normalizeMasters = (raw: unknown): MasterPageData[] | undefined => {
   for (const master of validMasters) {
     if (master.basedOnMasterId === undefined) continue;
     if (master.basedOnMasterId === master.id || !byId.has(master.basedOnMasterId)) {
-      console.warn(`[master-page] circular or invalid basedOnMasterId "${master.basedOnMasterId}" on master "${master.id}" — cleared`);
+      logger.warn(`[master-page] circular or invalid basedOnMasterId "${master.basedOnMasterId}" on master "${master.id}" — cleared`);
       delete master.basedOnMasterId;
       continue;
     }
@@ -402,7 +405,7 @@ const normalizeMasters = (raw: unknown): MasterPageData[] | undefined => {
     let currId: string | undefined = master.basedOnMasterId;
     while (currId !== undefined) {
       if (visited.has(currId)) {
-        console.warn(`[master-page] circular or invalid basedOnMasterId "${master.basedOnMasterId}" on master "${master.id}" — cleared`);
+        logger.warn(`[master-page] circular or invalid basedOnMasterId "${master.basedOnMasterId}" on master "${master.id}" — cleared`);
         delete master.basedOnMasterId;
         break;
       }
@@ -625,7 +628,7 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
 
   const { lockups, rewrittenFrames, discarded } = normalizeLockupRegistry(rawLockups, pages);
   if (discarded > 0) {
-    console.warn(`[lockup] dropped ${discarded} invalid lockup ${discarded === 1 ? 'entry' : 'entries'}`);
+    logger.warn(`[lockup] dropped ${discarded} invalid lockup ${discarded === 1 ? 'entry' : 'entries'}`);
   }
 
   const nextPages = rewritePages(pages, rewrittenFrames);

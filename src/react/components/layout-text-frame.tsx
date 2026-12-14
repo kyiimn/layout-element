@@ -3,14 +3,14 @@ import { LayoutTextFrameElement } from '@/components';
 import type { TextFrameData, RenderCompleteEventDetail } from '@/types';
 import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
-export interface LayoutTextFrameProps {
+export type LayoutTextFrameProps = {
   data: TextFrameData;
   editableText?: boolean;
   aiProcessing?: boolean;
   onRenderError?: (event: CustomEvent) => void;
   onRenderComplete?: (detail: RenderCompleteEventDetail) => void;
   children?: ReactNode;
-}
+};
 
 export const LayoutTextFrame = forwardRef<LayoutTextFrameElement, LayoutTextFrameProps>(
   function LayoutTextFrame({ data, editableText, aiProcessing, onRenderError, onRenderComplete, children }, ref) {

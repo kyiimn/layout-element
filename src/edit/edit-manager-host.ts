@@ -31,7 +31,7 @@ import type { DocumentEngine, PageEngine } from "@/engine";
  * `EditManagerHost & HTMLElement` 조합으로 소비한다 (호출부가 HTMLElement
  * 기능을 함께 쓴다 — place-gun의 커서 복원 등).
  */
-export interface EditManagerHost {
+export type EditManagerHost = {
   /** 스코프 DOM 순회 — 편집 대상 탐색 (호스트 하위 트리) */
   querySelectorAll<E extends Element>(selectors: string): NodeListOf<E>;
   /** 스코프 DOM 단건 조회 — id 타깃 해석 (CSS.escape('#id') 경로) */
@@ -79,4 +79,4 @@ export interface EditManagerHost {
    * 스레드 연결선 오버레이를 갱신한다 (문서·페이지 호스트 공통).
    */
   refreshThreadConnectors?(): void;
-}
+};

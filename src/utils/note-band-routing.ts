@@ -122,7 +122,7 @@ export type NoteBandRoutingManager<THost extends HTMLElement = HTMLElement> = {
       prevSelection: { start: number; end: number } | null,
       prevOffset?: number | null,
     ): void;
-    handleNoteClick(x?: number, y?: number): void;
+    handleNoteClick(x?: number, y?: number, shiftKey?: boolean): void;
     handleNoteDoubleClick?(): void;
   } | null;
   focusNote(footnoteId: string, noteOffset: number, hostElement: NoInfer<THost>): void;
@@ -157,6 +157,7 @@ export const routeNoteBandMouseDown = <THost extends HTMLElement>(
   hit: { displayOffset: number; noteOffset: number } | undefined,
   ev: MouseEvent,
 ): boolean => {
+  if (ev.button !== 0) return false;
   ev.preventDefault();
   ev.stopPropagation();
   if (!manager.textEditMode) {
@@ -211,7 +212,7 @@ export const routeNoteBandClick = <THost extends HTMLElement>(
     if (!manager.focusedNote || manager.focusedNote.footnoteId !== footnoteId) {
       manager.focusNote(footnoteId, hit.noteOffset, host);
     }
-    manager.noteEditSession?.handleNoteClick(ev.clientX, ev.clientY);
+    manager.noteEditSession?.handleNoteClick(ev.clientX, ev.clientY, ev.shiftKey);
     return;
   }
   if (pressFallbackDispatched) return;

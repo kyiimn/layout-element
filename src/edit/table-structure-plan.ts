@@ -10,14 +10,14 @@
 import type { TableCellData, TableRowData } from '@/types';
 
 /** 논리 그리드 좌표가 가리키는 실제 td 위치. */
-export interface LogicalCellPosition {
+export type LogicalCellPosition = {
   /** 행 인덱스 */
   trIndex: number;
   /** 해당 행 `children` 내 td 인덱스 */
   tdIndex: number;
   /** td의 논리 열 시작 (0-based) */
   logicalCol: number;
-}
+};
 
 /**
  * 논리 좌표에 놓인 실제 td를 찾는다 (rowspan으로 덮인 좌표는 원점 td).
@@ -36,12 +36,16 @@ export function findPhysicalCell(
 ): LogicalCellPosition | null {
   const occupied: boolean[][] = rows.map(() => []);
   for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    if (row === undefined) continue;
+    const occupiedRow = occupied[r];
     let logicalCol = 0;
-    for (let c = 0; c < rows[r]!.children.length; c++) {
-      const td = rows[r]!.children[c]!;
+    for (let c = 0; c < row.children.length; c++) {
+      const td = row.children[c];
+      if (td === undefined) continue;
       const cs = td.colspan ?? 1;
       const rs = td.rowspan ?? 1;
-      while (occupied[r]![logicalCol]) logicalCol++;
+      while (occupiedRow?.[logicalCol]) logicalCol++;
       if (coord.row >= r && coord.row < r + rs && coord.col >= logicalCol && coord.col < logicalCol + cs) {
         return { trIndex: r, tdIndex: c, logicalCol };
       }
@@ -72,11 +76,16 @@ export function computeLogicalColumns(rows: readonly TableRowData[]): number[][]
   const occupied: boolean[][] = rows.map(() => []);
   const positions: number[][] = rows.map(() => []);
   for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    const occupiedRow = occupied[r];
+    const posRow = positions[r];
+    if (row === undefined || posRow === undefined) continue;
     let logicalCol = 0;
-    for (let c = 0; c < rows[r]!.children.length; c++) {
-      const td = rows[r]!.children[c]!;
-      while (occupied[r]![logicalCol]) logicalCol++;
-      positions[r]![c] = logicalCol;
+    for (let c = 0; c < row.children.length; c++) {
+      const td = row.children[c];
+      if (td === undefined) continue;
+      while (occupiedRow?.[logicalCol]) logicalCol++;
+      posRow[c] = logicalCol;
       const cs = td.colspan ?? 1;
       const rs = td.rowspan ?? 1;
       for (let dr = 0; dr < rs; dr++) {
@@ -143,7 +152,7 @@ export function planColumnDelete(
     let logicalCol = 0;
     const newChildren: TableCellData[] = [];
     for (const td of tr.children) {
-      while (logicalCol < colCount && rowspanRemaining[logicalCol]! > 0) logicalCol++;
+      while (logicalCol < colCount && (rowspanRemaining[logicalCol] ?? 0) > 0) logicalCol++;
       const cs = td.colspan ?? 1;
       const rs = td.rowspan ?? 1;
       if (logicalCol <= colIndex && logicalCol + cs > colIndex) {
@@ -157,14 +166,15 @@ export function planColumnDelete(
         for (let dc = 0; dc < cs; dc++) {
           const col = logicalCol + dc;
           if (col < rowspanRemaining.length) {
-            rowspanRemaining[col] = Math.max(rowspanRemaining[col]!, rs);
+            rowspanRemaining[col] = Math.max(rowspanRemaining[col] ?? 0, rs);
           }
         }
       }
       logicalCol += cs;
     }
     for (let c = 0; c < rowspanRemaining.length; c++) {
-      if (rowspanRemaining[c]! > 0) rowspanRemaining[c]!--;
+      const rem = rowspanRemaining[c] ?? 0;
+      if (rem > 0) rowspanRemaining[c] = rem - 1;
     }
     tr.children = newChildren;
   }

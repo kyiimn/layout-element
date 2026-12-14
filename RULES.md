@@ -197,7 +197,7 @@ containerLineCount = floor(editableHeight / lineHeight) + 1
 5. 클릭으로 커서 배치 (공백 위, 줄 끝 빈 공간)
 6. IME 조합 (한국어 입력)
 
-회귀의 가장 흔은 원인: **공백 문자의 zero-height span**을 일반 문자와 동일하게 처리.
+회귀의 가장 흔한 원인: **공백 문자의 zero-height span**을 일반 문자와 동일하게 처리.
 
 ### 2.9 커서 경계 수정 — 덮붙이기 패치 방지 (2026-09-16 감사)
 

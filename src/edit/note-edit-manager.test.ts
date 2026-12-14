@@ -767,4 +767,52 @@ describe("in-context note editing — EditManager state machine (WU-C)", () => {
 
     docEl.remove();
   });
+
+  it("restoreEditingFocus emits styleChange once with restored selection and selects host frame", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = makeBaseDoc();
+    docEl.layout();
+    const manager = docEl.editManager;
+    manager.textEditMode = true;
+    const fn = manager.insertFootnote("각주 본문", { frameId: "tf-1", offset: 3 });
+    expect(fn).not.toBeNull();
+    const tf1 = docEl.querySelector("#tf-1") as LayoutTextFrameElement;
+    const hostFrame = tf1.parentElement as import("@/components").LayoutFrameElement;
+    if (fn) {
+      manager.focusNote(fn.id, 1, tf1);
+      manager.moveNoteCaret(3, { start: 1, end: 3 }, "end");
+      const snap = manager.captureEditingFocus();
+      expect(snap).not.toBeNull();
+      manager.blurNote();
+      (manager as unknown as { _selectedLayouts: unknown[] })._selectedLayouts = [];
+      hostFrame.removeAttribute("selected");
+
+      const styleChanges: unknown[] = [];
+      manager.addEventListener("styleChange", (ev) => styleChanges.push(ev));
+      if (snap) manager.restoreEditingFocus(snap);
+      expect(styleChanges).toHaveLength(1);
+      expect(manager.focusedNote?.selection).toEqual({ start: 1, end: 3 });
+      expect(hostFrame.hasAttribute("selected")).toBe(true);
+    }
+    docEl.remove();
+  });
+
+  it("updateEndnoteContent omits empty paragraphs instead of persisting paragraphs: []", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = makeBaseDoc();
+    docEl.layout();
+    const manager = docEl.editManager;
+    const en = manager.insertEndnote("미주 본문", { frameId: "tf-1", offset: 2 });
+    expect(en).not.toBeNull();
+    if (en) {
+      expect(manager.updateEndnoteContent(en.id, "수정됨", [])).toBe(true);
+      const updated = docEl.data.endnotes?.find((item) => item.id === en.id);
+      expect(updated?.content).toBe("수정됨");
+      expect(updated?.paragraphs).toBeUndefined();
+      expect(Object.prototype.hasOwnProperty.call(updated ?? {}, "paragraphs")).toBe(false);
+    }
+    docEl.remove();
+  });
 });

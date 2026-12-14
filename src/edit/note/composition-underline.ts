@@ -1,8 +1,9 @@
-import { Z_INDEX_NOTE_UNDERLINE } from "@/constants/defaults";
+import {
+  COMPOSITION_UNDERLINE_HEIGHT_PX,
+  COMPOSITION_UNDERLINE_OPACITY,
+  Z_INDEX_NOTE_UNDERLINE,
+} from "@/constants/defaults";
 import type { NoteTextSurface } from "./note-text-surface";
-
-const COMPOSITION_UNDERLINE_OPACITY = "0.7";
-const COMPOSITION_UNDERLINE_HEIGHT_PX = "1px";
 
 /** 조합 밑줄 페인터 — IME 조합 범위의 라인별 1px 하단선을 표면 기하에서 그린다. */
 export type CompositionUnderlinePainter = {

@@ -17,9 +17,9 @@ import type { FontLoaderEngine, ParsedFont } from "./types";
  * opentype.js 모듈의 최소 인터페이스.
  * `opentype.parse(buffer)` → `Font` 객체.
  */
-export interface OpenTypeModule {
+export type OpenTypeModule = {
   parse(buffer: ArrayBuffer | Uint8Array): ParsedFont;
-}
+};
 
 /**
  * opentype.js 모듈 로딩 (지연 로드).

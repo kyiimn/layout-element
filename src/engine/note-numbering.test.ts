@@ -95,7 +95,7 @@ const createAndLayoutDocEngine = (doc: DocumentData): DocumentEngine => {
   return engine;
 };
 
-function buildThreadedDoc(restartEvery: RestartEvery, numberingStyle: "arabic" | "symbols" = "arabic"): DocumentData {
+const buildThreadedDoc = (restartEvery: RestartEvery, numberingStyle: "arabic" | "symbols" = "arabic"): DocumentData => {
   const token = (id: string): NoteTokenRun => ({ content: "x", footnoteId: id });
   const page = (
     id: string,

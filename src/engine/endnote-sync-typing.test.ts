@@ -265,4 +265,30 @@ describe("note-body-preserving renumber (NOTE_NUMBERING_AND_ENDNOTE_CONTENT_SYNC
     const resynced = syncEndnoteStories(reorderedDoc);
     expect(resynced).toBe(reorderedDoc);
   });
+
+  it("다문단 미주 내부의 빈 문단(\\n\\n)이 역매핑 및 재동기화에서 보존된다", () => {
+    const sep = NORMAL_TAB_CHAR;
+    const doc = docWithEndnotes([
+      { id: "en-1", content: "첫 문단\n\n둘째 문단" },
+      { id: "en-2", content: "다음 미주" },
+    ]);
+    const synced = syncEndnoteStories(doc);
+    const story = endnoteStoryOf(synced);
+    expect(story).toBeDefined();
+    if (!story) return;
+
+    const changed = applyEndnoteStoryTextToRegistry(synced, {
+      ...story,
+      content: ["미주\n", `1${sep}첫 문단`, "\n", "\n", "둘째 문단", "\n", `2${sep}다음 미주`],
+    });
+    expect(changed).toBe(false);
+    expect(synced.endnotes?.[0]?.content).toBe("첫 문단\n\n둘째 문단");
+
+    const afterMutate = applyEndnoteStoryTextToRegistry(synced, {
+      ...story,
+      content: ["미주\n", `1${sep}첫 문단`, "\n", "\n", "수정된 둘째 문단", "\n", `2${sep}다음 미주`],
+    });
+    expect(afterMutate).toBe(true);
+    expect(synced.endnotes?.[0]?.content).toBe("첫 문단\n\n수정된 둘째 문단");
+  });
 });

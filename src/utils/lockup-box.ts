@@ -13,12 +13,12 @@ import { rotationAboutCenterTransform, composeTransform, rotatedAabb, translatio
 import { readHostTranslate } from "./host-transform";
 
 /** 부모 로컬 사각형 (px). */
-export interface LockupBoxRect {
+export type LockupBoxRect = {
   left: number;
   top: number;
   width: number;
   height: number;
-}
+};
 
 /**
  * 멤버 엔진의 부모 로컬 기하로 회전 AABB를 계산한다 (부모 로컬 mm).

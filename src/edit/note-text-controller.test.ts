@@ -8,6 +8,7 @@ import { FontLoader } from "@/resource/font-loader";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 import { buildFootnoteGlyphAreas, enumerateFootnoteEmptyLines, footnotePrefixLength, resolveFootnoteTypingBias } from "@/engine/footnote-layout";
 import { DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
+import { SelectionRange } from "@/types/edit";
 import type { DocumentData, NamedStyleDefinition, ParagraphBlockStyle, TextInlineData, TextInlineStyle, NoteItemData } from "@/types";
 import type { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import type { LayoutCursorElement, LayoutSelectionElement } from "@/components/edit";
@@ -2418,6 +2419,10 @@ describe("NoteTextController — 조합 중 textarea 소유권 (공유 세션)",
     textarea?.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
 
     expect(manager.readFootnote("fn-1")?.content).toEqual(["see  end"]);
+    // 조합 시작 시점에는 취소 가능성을 위해 고아 정리를 지연한다.
+    expect(pruneSpy).not.toHaveBeenCalled();
+
+    textarea?.dispatchEvent(new CompositionEvent("compositionend", { data: "" }));
     expect(pruneSpy).toHaveBeenCalledWith(expect.any(Array), 4, 7);
 
     docEl.remove();
@@ -2571,6 +2576,306 @@ describe("NoteTextController — 조합 중 textarea 소유권 (공유 세션)",
     expect(model.plainText).toBe("조합중텍스트");
     controller._textInput!.endComposition();
     manager.blurTextFrame();
+    docEl.remove();
+  });
+
+  it("역방향 선택(start > end) 상태에서 각주 IME compositionstart가 선택 구간을 중복 없이 삭제한다", () => {
+    const { docEl, manager, tfEl } = setup({ fontWeight: 400 }, ["가나다라마"]);
+    manager.focusNote("fn-1", 1, tfEl as unknown as LayoutTextFrameElement);
+    manager.moveNoteCaret(1, { start: 3, end: 1 }, "start");
+    const textarea = findTextarea(tfEl)!;
+    textarea.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+    expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe("가라마");
+    expect(manager.focusedNote?.noteOffset).toBe(1);
+    expect(manager.focusedNote?.selection).toBeNull();
+    docEl.remove();
+  });
+
+  it("setNoteBodyText가 변경 없는 no-op일 때 focusedNote 선택/커서 상태를 덮어쓰지 않는다", () => {
+    const { docEl, manager, tfEl } = setup({ fontWeight: 400 }, ["가나다"]);
+    manager.focusNote("fn-1", 1, tfEl as unknown as LayoutTextFrameElement);
+    manager.moveNoteCaret(2, { start: 0, end: 2 }, "end");
+    const applied = manager.setNoteBodyText("가나다", 0);
+    expect(applied).toBe(false);
+    expect(manager.focusedNote?.noteOffset).toBe(2);
+    expect(manager.focusedNote?.bias).toBe("end");
+    expect(manager.focusedNote?.selection).toEqual({ start: 0, end: 2 });
+    docEl.remove();
+  });
+
+  it("Enter 키가 부분 선택된 장문 원자 토큰을 확장 삭제한다(각주·본문 공통)", () => {
+    const { docEl, manager, tfEl } = setup({ fontWeight: 400 }, [""]);
+    docEl.data = {
+      ...docEl.data,
+      footnotes: [
+        { id: "fn-1", content: ["앞", { content: "REF", crossReferenceId: "xr-1" }, "뒤"] },
+      ],
+      crossReferences: [
+        { id: "xr-1", destinationType: "textAnchor", targetAnchorId: "a-1", formatId: "fmt-1", lastResolvedText: "REF" },
+      ],
+    };
+    docEl.layout();
+    manager.focusNote("fn-1", 1, tfEl as unknown as LayoutTextFrameElement);
+    manager.moveNoteCaret(2, { start: 0, end: 2 }, "start");
+    const textarea = findTextarea(tfEl)!;
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe("\n뒤");
+    expect(manager.focusedNote?.noteOffset).toBe(1);
+
+    // 본문 프레임 동일 동작 확인
+    manager.blurNote();
+    docEl.remove();
+    const bodySetup = setup({ fontWeight: 400 }, []);
+    const pages = bodySetup.docEl.data.pages!;
+    const page0 = pages[0]!;
+    const frame0 = page0.children![0]!;
+    const tf0 = frame0.children as { type: "text-frame"; id: string; content: unknown };
+    bodySetup.docEl.data = {
+      ...bodySetup.docEl.data,
+      crossReferences: [
+        { id: "xr-body", destinationType: "textAnchor", targetAnchorId: "a-1", formatId: "fmt-1", lastResolvedText: "REF" },
+      ],
+      pages: [
+        {
+          ...page0,
+          children: [
+            {
+              ...frame0,
+              children: { ...tf0, content: ["앞", { content: "REF", crossReferenceId: "xr-body" }, "뒤"] },
+            },
+          ],
+        },
+        ...pages.slice(1),
+      ],
+    };
+    bodySetup.docEl.layout();
+    const bodyTf = bodySetup.docEl.querySelector("x-layout-text-frame") as LayoutTextFrameElement;
+    bodySetup.manager.focusTextFrame(bodyTf, { cursorOffset: 2 });
+    const bodyCtrl = (bodyTf as unknown as { _editController?: { setSelection: (r: SelectionRange) => void } })._editController!;
+    bodyCtrl.setSelection(SelectionRange.fromOffsets(0, 2));
+    const bodyTa = (bodyTf.shadowRoot ?? bodyTf).querySelector("textarea:not([data-footnote-edit])") as HTMLTextAreaElement;
+    bodyTa.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect((bodyTf as unknown as { model: { plainText: string } }).model.plainText).toBe("\n뒤");
+    bodySetup.manager.blurTextFrame();
+    bodySetup.docEl.remove();
+  });
+
+  it("평문이 동일한 선택 치환 Enter(\\n\\n에서 [0,1] 선택)에서도 선택 해제·캐럿 이동·nextStyle이 적용된다", () => {
+    const { docEl, manager, tfEl } = setup({ fontWeight: 400 }, ["\n\n"]);
+    docEl.data = {
+      ...docEl.data,
+      footnotes: [{ id: "fn-1", content: "\n\n" }],
+      styles: [
+        { name: "각주제목", nextStyle: "각주본문", paragraphStyle: { spaceAfter: 2 } },
+        { name: "각주본문", paragraphStyle: { spaceAfter: 0 } },
+      ],
+      footnoteOptions: {
+        ...DEFAULT_FOOTNOTE_OPTIONS,
+        footnoteParagraphStyleName: "각주제목",
+      },
+    };
+    docEl.layout();
+    docEl.layout();
+    manager.focusNote("fn-1", 1, tfEl as unknown as LayoutTextFrameElement);
+    manager.moveNoteCaret(1, { start: 0, end: 1 }, "start");
+    const textarea = findTextarea(tfEl)!;
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(manager.focusedNote?.selection).toBeNull();
+    expect(manager.focusedNote?.noteOffset).toBe(1);
+    expect(docEl.data.footnotes?.[0]?.paragraphs?.[1]?.styleName).toBe("각주본문");
+    docEl.remove();
+  });
+
+  it("NoteTextController.replaceRange가 역방향 범위(start > end)에서도 정규화·고아 토큰 정리를 수행한다", () => {
+    const { docEl, manager, tfEl } = setup({ fontWeight: 400 }, ["앞 REF 뒤"]);
+    docEl.data = {
+      ...docEl.data,
+      footnotes: [
+        { id: "fn-1", content: ["앞 ", { content: "REF", crossReferenceId: "xr-rev" }, " 뒤"] },
+      ],
+      crossReferences: [
+        { id: "xr-rev", destinationType: "textAnchor", targetAnchorId: "a-1", formatId: "fmt-1", lastResolvedText: "REF" },
+      ],
+    };
+    docEl.layout();
+    docEl.layout();
+    manager.focusNote("fn-1", 0, tfEl as unknown as LayoutTextFrameElement);
+    manager.noteEditSession?.replaceRange(5, 2, "X");
+    expect(docEl.data.crossReferences ?? []).toEqual([]);
+    expect(manager.focusedNote?.noteOffset).toBe(3);
+    docEl.remove();
+  });
+
+  it("queryNoteCurrentStyle이 역방향 선택(start > end)을 collapsed가 아닌 범위 선택으로 조회한다", () => {
+    const { docEl, manager, tfEl } = setup({ fontWeight: 400 }, ["가나다"]);
+    docEl.data = {
+      ...docEl.data,
+      footnotes: [
+        {
+          id: "fn-1",
+          content: [
+            { content: "가", textInlineStyle: { fontWeight: 700 } },
+            { content: "나", textInlineStyle: { fontWeight: 400 } },
+          ],
+        },
+      ],
+    };
+    docEl.layout();
+    docEl.layout();
+    manager.focusNote("fn-1", 0, tfEl as unknown as LayoutTextFrameElement);
+    manager.moveNoteCaret(0, { start: 2, end: 0 }, "start");
+    expect(manager.currentStyle?.textStyle?.fontWeight).toBeUndefined();
+    docEl.remove();
+  });
+
+  it("동일 문자 반복 구간 선택([1,4)) 위 타이핑 시 replaceRange를 전달해 선택 밖 인접 런을 보존한다", () => {
+    const { docEl, manager, tfEl } = setup({ fontWeight: 400 }, ["aaaaa"]);
+    docEl.data = {
+      ...docEl.data,
+      footnotes: [
+        {
+          id: "fn-1",
+          content: [
+            { content: "a", textInlineStyle: { fontStyle: "italic" } },
+            "aaa",
+            { content: "a", textInlineStyle: { fontWeight: 700 } },
+          ],
+        },
+      ],
+    };
+    docEl.layout();
+    docEl.layout();
+    manager.focusNote("fn-1", 1, tfEl as unknown as LayoutTextFrameElement);
+    manager.moveNoteCaret(1, { start: 1, end: 4 }, "start");
+    const textarea = findTextarea(tfEl)!;
+    textarea.value = "aaa";
+    textarea.selectionStart = 2;
+    textarea.selectionEnd = 2;
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(docEl.data.footnotes?.[0]?.content).toEqual([
+      { content: "aa", textInlineStyle: { fontStyle: "italic" } },
+      { content: "a", textInlineStyle: { fontWeight: 700 } },
+    ]);
+    expect(manager.focusedNote?.noteOffset).toBe(2);
+    expect(manager.focusedNote?.selection).toBeNull();
+    docEl.remove();
+  });
+
+  it("IME 조합 밑줄 색상은 underlineColor가 설정된 경우 color보다 underlineColor를 우선한다", async () => {
+    await ColorRegistry.getInstance().init({
+      K100: { c: 0, m: 0, y: 0, k: 255 },
+      Red: { c: 14, m: 100, y: 82, k: 5 },
+    });
+    const redCss = ColorRegistry.getInstance().getCSSColor("Red");
+    const probe = document.createElement("div");
+    probe.style.backgroundColor = redCss;
+    const { docEl, manager, tfEl } = setup({ fontWeight: 400 }, ["가나다"]);
+    docEl.data = {
+      ...docEl.data,
+      footnotes: [
+        {
+          id: "fn-1",
+          content: [{ content: "가나다", textInlineStyle: { color: "K100", underlineColor: "Red" } }],
+        },
+      ],
+    };
+    docEl.layout();
+    manager.focusNote("fn-1", 1, tfEl as unknown as LayoutTextFrameElement);
+    const textarea = findTextarea(tfEl)!;
+    textarea.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+    composeSyllable(textarea, "라");
+    const root = tfEl.shadowRoot ?? tfEl;
+    const underlines = root.querySelectorAll<HTMLElement>("[data-footnote-composition='fn-1']");
+    expect(underlines.length).toBeGreaterThan(0);
+    expect(underlines[0]?.style.backgroundColor).toBe(probe.style.backgroundColor);
+    expect(underlines[0]?.style.backgroundColor).not.toBe("rgb(0, 0, 0)");
+    textarea.dispatchEvent(new Event("compositionend", { bubbles: true }));
+    docEl.remove();
+  });
+
+  it("선택된 원자 토큰(텍스트 변수) 위에서 IME 조합 시작 후 취소해도 토큰이 복원된다", () => {
+    const { docEl, manager, tfEl } = setup({}, ["앞"]);
+    docEl.data = {
+      ...docEl.data,
+      footnotes: [
+        {
+          id: "fn-1",
+          content: ["앞", { content: "1", footnoteId: "fn-2" }, "뒤"],
+        },
+        {
+          id: "fn-2",
+          content: "중첩 각주",
+        },
+      ],
+    };
+    docEl.layout();
+    manager.focusNote("fn-1", 1, tfEl as unknown as LayoutTextFrameElement);
+    manager.moveNoteCaret(2, { start: 1, end: 2 }, "start");
+    const textarea = findTextarea(tfEl)!;
+
+    textarea.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+    expect(docEl.data.footnotes?.some((f) => f.id === "fn-2")).toBe(true);
+    textarea.dispatchEvent(new CompositionEvent("compositioncancel", { data: "" }));
+    expect(docEl.data.footnotes?.some((f) => f.id === "fn-2")).toBe(true);
+    expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe("앞1뒤");
+    docEl.remove();
+  });
+
+  it("다단 각주(spanFootnotesAcrossColumns: false)에서 ArrowDown/ArrowUp이 단별 라인을 중복 수집하지 않는다", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    const fnText = Array.from({ length: 12 }, (_, i) => `라인${i + 1}`).join("\n");
+    docEl.data = {
+      width: 210,
+      height: 297,
+      columns: 2,
+      gap: 5,
+      paragraphStyle: {},
+      textStyle: {},
+      footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS, spanFootnotesAcrossColumns: false },
+      footnotes: [{ id: "fn-1", content: fnText }],
+      pages: [
+        {
+          id: "p1",
+          width: 210,
+          height: 297,
+          columns: 2,
+          gap: 5,
+          paragraphStyle: {},
+          textStyle: {},
+          children: [
+            {
+              id: "f1",
+              type: "frame",
+              position: "absolute",
+              left: 10,
+              top: 10,
+              width: 190,
+              height: 40,
+              children: {
+                type: "text-frame",
+                id: "tf1",
+                column: 2,
+                gap: 5,
+                content: ["본문", { content: "1", footnoteId: "fn-1" }],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    docEl.layout();
+    const manager = docEl.editManager;
+    const tfEl = docEl.querySelector("#tf1") as unknown as LayoutTextFrameElement;
+    manager.focusNote("fn-1", 0, tfEl);
+    const textarea = findTextarea(tfEl as unknown as Parameters<typeof findTextarea>[0])!;
+    // 마지막 줄로 이동 후 ArrowDown 시 0번 줄로 되돌아가지 않고 멈춰야 한다
+    const coverages = manager.getNoteBlockCoverages("fn-1");
+    expect(coverages.length).toBeGreaterThanOrEqual(1);
+    for (let i = 0; i < 30; i++) {
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    }
+    expect(manager.focusedNote?.noteOffset).toBeGreaterThan(0);
     docEl.remove();
   });
 });

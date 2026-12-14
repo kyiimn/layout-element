@@ -3,11 +3,11 @@ import { LayoutTableRowElement } from '@/components';
 import type { TableRowData } from '@/types';
 import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
-export interface LayoutTableRowProps {
+export type LayoutTableRowProps = {
   data: TableRowData;
   height?: number;
   children?: React.ReactNode;
-}
+};
 
 export const LayoutTableRow = forwardRef<LayoutTableRowElement, LayoutTableRowProps>(
   function LayoutTableRow({ data, height, children }, ref) {

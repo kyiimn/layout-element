@@ -6,10 +6,10 @@ import {
 
 type Constructor<T> = abstract new () => T;
 
-export interface UseLayoutElementReturn<T> {
+export type UseLayoutElementReturn<T> = {
   ref: RefObject<T | null>;
   define: (name: string, constructor: Constructor<T>) => void;
-}
+};
 
 export function useLayoutElement<T extends HTMLElement>(): UseLayoutElementReturn<T> {
   const ref = useRef<T | null>(null);

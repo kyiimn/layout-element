@@ -36,7 +36,7 @@ import { PageEngine, generateEngineId } from "./page-engine";
 import { DEFAULT_BORDER_STYLE, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MASTER_OVERLAY_BASE, Z_INDEX_MASTER_OVERLAY_MAX } from "@/constants";
 import { valueEqual } from "@/utils/value-equal";
 import { isNodeJs, decodeBase64ImageToRgbaSync } from "./image-decoder";
-import { foldNamedStyle, inheritStyleFieldsEqual } from "./style-resolver";
+import { foldNamedStyle, inheritStyleFieldsEqual, areStructuredValuesEqual } from "./style-resolver";
 import {
   composeTransform,
   rotationAboutCenterTransform,
@@ -291,11 +291,11 @@ export class FrameEngine {
       // 모서리 둥글기는 형제 텍스트의 오버랩 회피 기하(현)를 바꾼다. 텍스트 재조판은
       // overlayHashKey의 `,cr:` 키로 즉시 반영되지만, 형제 overlayElements 캐시
       // (형제 generation 합계)와의 일관성·미래 방어를 위해 self generation도 무효화한다.
-      JSON.stringify(old.borderRadius) !== JSON.stringify(normalizeBorderRadius(d.borderRadius)) ||
+      !areStructuredValuesEqual(old.borderRadius, normalizeBorderRadius(d.borderRadius)) ||
       // shape(타원/선)은 borderRadius와 동일하게 형제 텍스트 회피 기하와 내부 텍스트 라인
       // 인셋을 바꾸므로 self generation 무효화가 필요하다 (동일 계약).
       (old.shape ?? 'rect') !== (d.shape ?? 'rect') ||
-      JSON.stringify(old.lineStyle) !== JSON.stringify(normalizeLineStyle(d.lineStyle));
+      !areStructuredValuesEqual(old.lineStyle, normalizeLineStyle(d.lineStyle));
     // omit-when-zero 규약 (docs/ENGINE.md § 13.6): 회전 0은 필드 소거로
     // 정규화한다 — `rotation: 0`이 data round-trip에 영구 고착되는 것을 방지.
     // `undefined` 주입도 소거한다 — `{ rotation: undefined }` 스프레드는
@@ -841,7 +841,7 @@ export class FrameEngine {
   set borderRadius(v: FrameBorderRadius | undefined) {
     const normalized = normalizeBorderRadius(v);
     const prev = this._data.borderRadius;
-    if (JSON.stringify(prev) === JSON.stringify(normalized)) return;
+    if (areStructuredValuesEqual(prev, normalized)) return;
     if (normalized === undefined) {
       const { borderRadius: _omitted, ...rest } = this._data;
       this._data = rest;
@@ -945,7 +945,7 @@ export class FrameEngine {
           })()
         : { ...this._data, lineStyle: v },
     );
-    if (JSON.stringify(this._data.lineStyle) === JSON.stringify(next.lineStyle)) return;
+    if (areStructuredValuesEqual(this._data.lineStyle, next.lineStyle)) return;
     this._data = next;
     this._generation++;
     this._dirty = true;
@@ -1473,7 +1473,7 @@ export class FrameEngine {
     // span 경로가 오버랩을 담당하므로 배제한다. 커서만 타 면에 올라간 프레임은 컨트롤러가
     // `reparentOutside`로 배제하므로 여기까지 오면 엔진 위치가 실제로 클램프된 상태다.
     const isTransientConsumer = this._transientConsumerOverlays !== null
-      && this._data.crossPage == null
+      && (this._data.crossPage === undefined || this._data.crossPage === null)
       && this._crossPageSpan === null;
     const rawSiblingFramees = (isSpanReverse || isTransientConsumer) ? [] : this._parent.childFrameEngines;
     const foreignFramees = isSpanReverse
@@ -3039,13 +3039,13 @@ export class FrameEngine {
  *   단락 `_layoutCache` / 이미지 `rgbaData`를 재사용한다.
  * - newEnginesCreated: 새 엔진이 생성되었는지 여부 (PageEngine._syncEngineIdsToDom 스킵 판단)
  */
-export interface FrameBuildContext {
+export type FrameBuildContext = {
   prevContentEnginesByFrameId: Map<string, (ImageEngine | TextFrameEngine | TableEngine)[]>;
   prevCellFrameEnginesById: Map<string, FrameEngine>;
   newEnginesCreated: boolean;
-}
+};
 /** 걸침 오버라이드 동등 비교 (수치 허용오차 1e-6). `totalColumns`는 그리드 구성 입력이므로 비교에 포함한다. */
-function spanOverrideEqual(a: CrossPageSpanOverride | null, b: CrossPageSpanOverride | null): boolean {
+const spanOverrideEqual = (a: CrossPageSpanOverride | null, b: CrossPageSpanOverride | null): boolean => {
   if (a === b) return true;
   if (!a || !b) return false;
   return a.spanWidthMm === b.spanWidthMm
@@ -3057,7 +3057,7 @@ function spanOverrideEqual(a: CrossPageSpanOverride | null, b: CrossPageSpanOver
     && a.totalColumns === b.totalColumns;
 }
 
-function widthsEqual(a: number[] | undefined, b: number[] | undefined): boolean {
+const widthsEqual = (a: number[] | undefined, b: number[] | undefined): boolean => {
   if (a === b) return true;
   if (!a || !b) return false;
   if (a.length !== b.length) return false;

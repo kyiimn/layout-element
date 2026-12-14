@@ -36,7 +36,7 @@ import type { AbsRect } from "./types";
  * const p = applyTransform(T, 5, 3); // S 좌표 (5,3)의 P 좌표
  * ```
  */
-export interface AbsTransform {
+export type AbsTransform = {
   /** 선형부 [0][0] = cos(θ) */
   a: number;
   /** 선형부 [1][0] = sin(θ) */
@@ -49,13 +49,13 @@ export interface AbsTransform {
   e: number;
   /** 병진 Y (mm) */
   f: number;
-}
+};
 
 /** 점 (mm 단위 2D). `applyTransform`의 반환 타입. */
-export interface AbsTransformPoint {
+export type AbsTransformPoint = {
   x: number;
   y: number;
-}
+};
 
 /**
  * 항등 변환 (S === P).

@@ -173,7 +173,7 @@ export const queryNoteCurrentStyle = (
     };
   };
 
-  if (selection !== null && selection.start < selection.end) {
+  if (selection !== null && selection.start !== selection.end) {
     const start = Math.max(0, Math.min(selection.start, selection.end));
     const end = Math.min(text.length, Math.max(selection.start, selection.end));
     const commonText = queryNoteCommonStyle(ctx, start, end).textStyle;

@@ -32,7 +32,7 @@ export type ThreadtextFrameBatchLookup = (
 /**
  * 스레드 프레임 순차 배치 결과.
  */
-export interface StoryLayoutResult {
+export type StoryLayoutResult = {
   /** 스레드 id */
   threadId?: string;
   /** 배치 완료된 프레임 문단 id 목록 */
@@ -58,7 +58,7 @@ export interface StoryLayoutResult {
    * `ensureThreadtextFramesFresh` 경로가 방어한다).
    */
   preservedtextFrameIds?: string[];
-}
+};
 
   /**
    * 스레드별 커밋 기록 (범위-증명용).
@@ -68,15 +68,15 @@ export interface StoryLayoutResult {
    * 마지막 프레임은 항상 배치하므로 (tail·overset 엣지 소거) 기록에 tail이
    * 별도로 필요 없다.
    */
-  interface StoryCommitRecord {
+  type StoryCommitRecord = {
     /** 커밋 시점 프레임별 contentFrom (체인 순서) */
     contentFrom: number[];
-  }
+  };
 
   /**
    * 스레드 배치 옵션 (범위-증명 demand).
    */
-  export interface StoryLayoutOptions {
+  export type StoryLayoutOptions = {
     /**
      * 스레드 키 → 편집 시작 오프셋(Ps, story plain 공간).
      * 생략된 스레드는 0(전체 배치, 기존 동작).
@@ -121,7 +121,7 @@ export interface StoryLayoutResult {
      * 있다(레거시 토큰 소유 스토리 스캔이 그 조건을 보증한다).
      */
     onlyThreads?: ReadonlySet<string>;
-  }
+  };
 
 /**
  * 스레딩 오케스트레이터. `create()` 팩토리로만 생성한다.

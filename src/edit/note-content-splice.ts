@@ -32,6 +32,11 @@ export type NoteContentSpliceOptions = {
    * 탐욕적 접두가 커서 뒤로 넘어가는 것을 막고 커서 위치에서 정확히 분할한다.
    */
   cursorOffset?: number;
+  /**
+   * 명시적 치환 범위(선택 영역 치환). 지정 시 `prevPlain === nextText`여도
+   * 조기 종료하지 않고 해당 범위를 삭제·삽입해 문단 스타일·런 경계를 갱신한다.
+   */
+  replaceRange?: { start: number; end: number };
 };
 
 export const spliceNoteContent = (
@@ -41,41 +46,55 @@ export const spliceNoteContent = (
 ): NoteContentSpliceResult | null => {
   const base = Array.isArray(note.content) ? note.content : [note.content];
   const { text: prevPlain, runMap: probeRuns } = inlineToPlain(base);
-  if (prevPlain === nextText) return null;
+  const explicitRange = options?.replaceRange;
+  if (prevPlain === nextText && explicitRange === undefined) return null;
 
-  // 첫/마지막 공통 접두·접미 산출 (로컬 순수 로직 — O(n))
-  let prefix = 0;
-  const maxPrefix = Math.min(prevPlain.length, nextText.length);
-  while (prefix < maxPrefix && prevPlain[prefix] === nextText[prefix]) prefix++;
-  let suffix = 0;
-  const maxSuffix = Math.min(prevPlain.length - prefix, nextText.length - prefix);
-  while (
-    suffix < maxSuffix &&
-    prevPlain[prevPlain.length - 1 - suffix] === nextText[nextText.length - 1 - suffix]
-  ) suffix++;
+  let delStart: number;
+  let delLen: number;
+  let insertText: string;
 
-  if (
-    options?.cursorOffset !== undefined
-    && prevPlain.length - prefix - suffix === 0
-    && prefix > options.cursorOffset
-  ) {
-    const nextPrefix = Math.max(0, Math.min(options.cursorOffset, maxPrefix));
-    let nextSuffix = 0;
-    const nextMaxSuffix = Math.min(prevPlain.length - nextPrefix, nextText.length - nextPrefix);
+  if (explicitRange !== undefined) {
+    const normStart = Math.max(0, Math.min(explicitRange.start, explicitRange.end, prevPlain.length));
+    const normEnd = Math.max(normStart, Math.min(Math.max(explicitRange.start, explicitRange.end), prevPlain.length));
+    const suffixLen = prevPlain.length - normEnd;
+    delStart = normStart;
+    delLen = normEnd - normStart;
+    insertText = nextText.slice(normStart, Math.max(normStart, nextText.length - suffixLen));
+  } else {
+    // 첫/마지막 공통 접두·접미 산출 (로컬 순수 로직 — O(n))
+    let prefix = 0;
+    const maxPrefix = Math.min(prevPlain.length, nextText.length);
+    while (prefix < maxPrefix && prevPlain[prefix] === nextText[prefix]) prefix++;
+    let suffix = 0;
+    const maxSuffix = Math.min(prevPlain.length - prefix, nextText.length - prefix);
     while (
-      nextSuffix < nextMaxSuffix &&
-      prevPlain[prevPlain.length - 1 - nextSuffix] === nextText[nextText.length - 1 - nextSuffix]
-    ) nextSuffix++;
-    // 커서 위치에서 순수 삽입으로 성립할 때만(동일 문자 연속 구간) 재앵커한다.
-    if (prevPlain.length - nextPrefix - nextSuffix === 0) {
-      prefix = nextPrefix;
-      suffix = nextSuffix;
-    }
-  }
+      suffix < maxSuffix &&
+      prevPlain[prevPlain.length - 1 - suffix] === nextText[nextText.length - 1 - suffix]
+    ) suffix++;
 
-  const delStart = prefix;
-  const delLen = prevPlain.length - prefix - suffix;
-  const insertText = nextText.slice(prefix, nextText.length - suffix);
+    if (
+      options?.cursorOffset !== undefined
+      && prevPlain.length - prefix - suffix === 0
+      && prefix > options.cursorOffset
+    ) {
+      const nextPrefix = Math.max(0, Math.min(options.cursorOffset, maxPrefix));
+      let nextSuffix = 0;
+      const nextMaxSuffix = Math.min(prevPlain.length - nextPrefix, nextText.length - nextPrefix);
+      while (
+        nextSuffix < nextMaxSuffix &&
+        prevPlain[prevPlain.length - 1 - nextSuffix] === nextText[nextText.length - 1 - nextSuffix]
+      ) nextSuffix++;
+      // 커서 위치에서 순수 삽입으로 성립할 때만(동일 문자 연속 구간) 재앵커한다.
+      if (prevPlain.length - nextPrefix - nextSuffix === 0) {
+        prefix = nextPrefix;
+        suffix = nextSuffix;
+      }
+    }
+
+    delStart = prefix;
+    delLen = prevPlain.length - prefix - suffix;
+    insertText = nextText.slice(prefix, nextText.length - suffix);
+  }
 
   // 원자 토큰 확장 — 봉합 경계가 원자 토큰(변수·참조·앵커)을 관통하면 전체 토큰
   // 범위로 확장한다. 본문 `deleteRangeFromRunMap`(`run-map.ts:1318-1324`)과 동일

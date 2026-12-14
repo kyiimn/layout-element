@@ -65,25 +65,25 @@ export type CrossPageInboundEntry = {
   sourceFrameEngine: FrameEngine;
 };
 
-function clamp(v: number, min: number, max: number): number {
+const clamp = (v: number, min: number, max: number): number => {
   return Math.min(Math.max(v, min), max);
-}
+};
 
-function pageEntryOf(table: Map<number, RowPageEntry>, pages: ReadonlyArray<PageData>, pageIndex: number): RowPageEntry | null {
+const pageEntryOf = (table: Map<number, RowPageEntry>, pages: ReadonlyArray<PageData>, pageIndex: number): RowPageEntry | null => {
   const pageData = pages[pageIndex];
   if (!pageData) return null;
   const number = pageData.pageNumber ?? [...table.values()].find(e => e.pageIndex === pageIndex)?.pageNumber;
   if (number === undefined) return null;
   return table.get(number) ?? null;
-}
+};
 
-function staticVerticalMm(frameData: FrameData, gc: RowPageEntry['gridCalculator']): { top: number; height: number } {
+const staticVerticalMm = (frameData: FrameData, gc: RowPageEntry['gridCalculator']): { top: number; height: number } => {
   const top = frameData.top * gc.lineHeight;
   const raw = frameData.height * gc.lineHeight - (gc.lineHeight - gc.fontSize);
   const contentHeight = gc.contentHeight;
   const height = contentHeight > 0 ? Math.min(raw, contentHeight - top) : raw;
   return { top, height: Math.max(0, height) };
-}
+};
 
 /**
  * 선언 기하의 렌더 사각형 (편집 프리뷰 폴백용 뷰 — R1·B-35).

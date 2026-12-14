@@ -277,11 +277,17 @@ export const computeMoveGeometry = (input: MoveComputeInput): MoveComputeResult 
   // static frame 렌더링 원칙: 프레임 높이 N라인 = (N-1)*lineHeight + fontSize.
   const maxTop = Math.max(0, Math.floor((editableTextHeight - fontSize) / lineHeight) - height + 1);
 
+  const firstCol = columnCoords[0];
+  if (firstCol === undefined) {
+    return { left: 0, top: 0, nextLockAxis, clearGuides: false, guides: null };
+  }
+
   if (!snapEnabled) {
     // 스냅 비활성화: 컬럼/라인을 정수로 반올림하되 자유 배치
     const avgColWidth = parentModel.editableWidth / parentModel.columnCount;
-    const freeLeft = Math.max(0, Math.min(columnCount - width, Math.round((newLeftMm - columnCoords[0]!.x1) / avgColWidth)));
-    const freeTop = Math.max(0, Math.min(maxTop, Math.round((newTopMm - columnCoords[freeLeft]!.y1) / lineHeight)));
+    const freeLeft = Math.max(0, Math.min(columnCount - width, Math.round((newLeftMm - firstCol.x1) / avgColWidth)));
+    const freeColY1 = columnCoords[freeLeft]?.y1 ?? firstCol.y1;
+    const freeTop = Math.max(0, Math.min(maxTop, Math.round((newTopMm - freeColY1) / lineHeight)));
     return { left: freeLeft, top: freeTop, nextLockAxis, clearGuides: false, guides: null };
   }
 
@@ -289,7 +295,9 @@ export const computeMoveGeometry = (input: MoveComputeInput): MoveComputeResult 
   let newLeft = 0;
   let minDist = Infinity;
   for (let i = 0; i <= columnCount - width; i++) {
-    const dist = Math.abs(newLeftMm - columnCoords[i]!.x1);
+    const col = columnCoords[i];
+    if (col === undefined) continue;
+    const dist = Math.abs(newLeftMm - col.x1);
     if (dist < minDist) {
       minDist = dist;
       newLeft = i;
@@ -298,7 +306,8 @@ export const computeMoveGeometry = (input: MoveComputeInput): MoveComputeResult 
   newLeft = Math.max(0, Math.min(columnCount - width, newLeft));
 
   // 세로 라인 스냅 및 클램핑
-  const newTop = Math.max(0, Math.min(maxTop, Math.round((newTopMm - columnCoords[newLeft]!.y1) / lineHeight)));
+  const targetColY1 = columnCoords[newLeft]?.y1 ?? firstCol.y1;
+  const newTop = Math.max(0, Math.min(maxTop, Math.round((newTopMm - targetColY1) / lineHeight)));
 
   return { left: newLeft, top: newTop, nextLockAxis, clearGuides: false, guides: null };
 };

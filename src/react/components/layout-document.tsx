@@ -3,14 +3,14 @@ import { LayoutDocumentElement } from '@/components';
 import type { DocumentData, ParagraphStyle, TextStyle } from '@/types';
 import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
-export interface LayoutDocumentProps {
+export type LayoutDocumentProps = {
   data?: DocumentData;
   paragraphStyle?: ParagraphStyle;
   textStyle?: TextStyle;
   visibleGuide?: boolean;
   bleedGuideVisible?: boolean;
   children?: ReactNode;
-}
+};
 
 export const LayoutDocument = forwardRef<LayoutDocumentElement, LayoutDocumentProps>(
   function LayoutDocument({

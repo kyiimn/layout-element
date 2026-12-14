@@ -86,6 +86,12 @@ export type NoteTextSurface = EditableTextSurface & {
   coveredGlyphSlices(start: number, end: number): CoveredGlyphSlice[];
   typingBoundaryBias(offset: number): CursorBias;
   hitTestClamped(point: ViewportPoint): SurfaceHit | null;
+  replaceRangeResolved(
+    start: number,
+    end: number,
+    text: string,
+    insertStyle?: Partial<TextInlineStyle>,
+  ): { adjStart: number; committed: boolean };
 };
 
 /**
@@ -273,6 +279,39 @@ export const createNoteTextSurface = (deps: NoteTextSurfaceDeps): NoteTextSurfac
     return resolveCoverageHit(best.coverage, best.frameRect, best.ppm, scale, point);
   };
 
+  const replaceRangeResolved = (
+    start: number,
+    end: number,
+    text: string,
+    insertStyle?: Partial<TextInlineStyle>,
+  ): { adjStart: number; committed: boolean } => {
+    const normStart = Math.min(start, end);
+    const normEnd = Math.max(start, end);
+    const note = manager.readFootnote(footnoteId);
+    if (note === undefined) return { adjStart: normStart, committed: false };
+    const plain = inlineToPlain(note.content).text;
+    let adjStart = normStart;
+    let adjEnd = normEnd;
+    let prevRuns: ReturnType<typeof runMapFromContent> | null = null;
+    if (adjStart < adjEnd) {
+      prevRuns = runMapFromContent(note.content);
+      const { adjustedDelStart, adjustedDelEnd } = deleteRangeFromRunMap(prevRuns, adjStart, adjEnd);
+      adjStart = adjustedDelStart;
+      adjEnd = adjustedDelEnd;
+    }
+    const result = replaceTextInRange(note.content, note.paragraphs, plain, adjStart, adjEnd, text, insertStyle);
+    const committed = manager.updateFootnoteContent(
+      footnoteId,
+      result.content,
+      result.paragraphs ?? (note.paragraphs !== undefined ? [] : undefined),
+      false,
+    );
+    if (committed && prevRuns !== null) {
+      manager._pruneOrphanedNoteTokens(prevRuns, adjStart, adjEnd);
+    }
+    return { adjStart, committed };
+  };
+
   return {
     get id(): string {
       return footnoteId;
@@ -284,20 +323,9 @@ export const createNoteTextSurface = (deps: NoteTextSurfaceDeps): NoteTextSurfac
       return deps.plainText().slice(start, end);
     },
     replaceRange(start: number, end: number, text: string, insertStyle?: Partial<TextInlineStyle>): void {
-      const note = manager.readFootnote(footnoteId);
-      if (note === undefined) return;
-      const plain = inlineToPlain(note.content).text;
-      let adjStart = start;
-      let adjEnd = end;
-      if (adjStart < adjEnd) {
-        const prevRuns = runMapFromContent(note.content);
-        const { adjustedDelStart, adjustedDelEnd } = deleteRangeFromRunMap(prevRuns, adjStart, adjEnd);
-        adjStart = adjustedDelStart;
-        adjEnd = adjustedDelEnd;
-      }
-      const result = replaceTextInRange(note.content, note.paragraphs, plain, adjStart, adjEnd, text, insertStyle);
-      manager.updateFootnoteContent(footnoteId, result.content, result.paragraphs ?? [], false);
+      replaceRangeResolved(start, end, text, insertStyle);
     },
+    replaceRangeResolved,
     getCursorRect(offset: number, bias: CursorBias): CursorRect | null {
       const coverage = deps.coverageForOffset(offset);
       if (coverage === null) return null;

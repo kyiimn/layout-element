@@ -7,7 +7,7 @@ import { PageData } from "@/types";
  * @param topic - 기사 주제 키워드
  * @returns 기사 본문 (약 2330자)
  */
-function newsBody(topic: string): string {
+const newsBody = (topic: string): string => {
   const sentences = [
     `${topic} 논의가 활발하다. 관계 부처와 시장 참여자들이 실무 협의를 진행하고 있다.`,
     '이번 조치는 관련 시장의 구조를 실질적으로 개선할 것으로 전망된다. 현장 반응도 주목된다.',
@@ -19,7 +19,7 @@ function newsBody(topic: string): string {
     '다음 분기 중 시행 계획이 조정될 가능성도 있다. 후속 발표가 이어질 전망이다.',
   ];
   return sentences.join(' ').repeat(6);
-}
+};
 
 const thread1Story = newsBody('스레딩');
 const thread2Story = newsBody('정책');

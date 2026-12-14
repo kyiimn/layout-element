@@ -3,7 +3,7 @@ import { LayoutPageElement } from '@/components';
 import type { PageData, ParagraphStyle, TextStyle } from '@/types';
 import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
-export interface LayoutPageProps {
+export type LayoutPageProps = {
   data?: PageData;
   width?: number;
   height?: number;
@@ -20,7 +20,7 @@ export interface LayoutPageProps {
   /** Called whenever innerWidth or innerHeight changes (derived from width/height minus padding) */
   onInnerSizeChange?: (innerWidth: number, innerHeight: number) => void;
   children?: ReactNode;
-}
+};
 
 export const LayoutPage = forwardRef<LayoutPageElement, LayoutPageProps>(
   function LayoutPage({

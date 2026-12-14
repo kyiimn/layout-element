@@ -3,7 +3,7 @@ import { LayoutTableCellElement } from '@/components';
 import type { TableCellData } from '@/types';
 import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
-export interface LayoutTableCellProps {
+export type LayoutTableCellProps = {
   data: TableCellData;
   colspan?: number;
   rowspan?: number;
@@ -14,7 +14,7 @@ export interface LayoutTableCellProps {
   paddingBottom?: number;
   paddingLeft?: number;
   children?: React.ReactNode;
-}
+};
 
 export const LayoutTableCell = forwardRef<LayoutTableCellElement, LayoutTableCellProps>(
   function LayoutTableCell({

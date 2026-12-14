@@ -6,13 +6,13 @@
 
 import type { RgbaData } from "./image-engine";
 
-interface PngJsModule {
+type PngJsModule = {
   PNG: {
     sync: {
       read(input: Buffer): { data: Buffer; width: number; height: number };
     };
   };
-}
+};
 
 let _pngjs: PngJsModule | null = null;
 let _syncRequireTried = false;
@@ -35,11 +35,11 @@ export function parseDataUri(url: string): { mime: string; base64: string } | nu
   return { mime, base64 };
 }
 
-function decodeBase64ToBuffer(base64: string): Buffer {
+const decodeBase64ToBuffer = (base64: string): Buffer => {
   return Buffer.from(base64, 'base64');
-}
+};
 
-function tryGetPngJsSync(): PngJsModule | null {
+const tryGetPngJsSync = (): PngJsModule | null => {
   if (_pngjs) return _pngjs;
   if (_syncRequireTried) return null;
   _syncRequireTried = true;
@@ -55,9 +55,9 @@ function tryGetPngJsSync(): PngJsModule | null {
   } catch {
     return null;
   }
-}
+};
 
-async function ensurePngJsAsync(): Promise<PngJsModule | null> {
+const ensurePngJsAsync = async (): Promise<PngJsModule | null> => {
   if (_pngjs) return _pngjs;
   if (!isNodeJs()) return null;
 
@@ -90,7 +90,7 @@ async function ensurePngJsAsync(): Promise<PngJsModule | null> {
   } catch {
     return null;
   }
-}
+};
 
 export async function prepareImageDecoder(): Promise<boolean> {
   const mod = await ensurePngJsAsync();

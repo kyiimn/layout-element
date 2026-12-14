@@ -123,9 +123,9 @@ export function clampStaticToContainer(
  * @returns 단일 컬럼 폭 (mm)
  * @throws 없음
  */
-function columnWidthMm(model: { editableWidth: number; columnCount: number }): number {
+const columnWidthMm = (model: { editableWidth: number; columnCount: number }): number => {
   return model.editableWidth / model.columnCount;
-}
+};
 
 /**
  * absolute mm 좌표를 static 그리드의 가장 가까운 컬럼/라인 인덱스로 스냅한다.

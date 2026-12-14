@@ -50,9 +50,9 @@ export type BorderSegment = {
  * @param b - 두 번째 면
  * @returns 모든 필드가 같으면 `true`
  */
-function faceEqual(a: BorderFace, b: BorderFace): boolean {
+const faceEqual = (a: BorderFace, b: BorderFace): boolean => {
   return a.width === b.width && a.color === b.color && a.style === b.style;
-}
+};
 
 /**
  * 테이블 보더 면 저장소.

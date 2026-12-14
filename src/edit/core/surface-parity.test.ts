@@ -547,6 +547,96 @@ const PARITY_ROWS: readonly ParityRow[] = [
       expect(sel.end).toBe(3);
     },
   },
+  {
+    name: "동일 글자 내 미세 드래그(focusOffset === anchor) 시 선택을 만들지 않고 커서를 유지한다",
+    group: "selection",
+    text: "alpha",
+    run: async (t) => {
+      const selEnd = vi.fn();
+      const selStart = vi.fn();
+      t.manager.addEventListener("selectionStart", selStart);
+      t.manager.addEventListener("selectionEnd", selEnd);
+      try {
+        await dragSelect(t, 2, 2);
+        expect(currentSelection(t)).toBeNull();
+        expect(currentOffset(t)).toBe(2);
+        expect(selStart).not.toHaveBeenCalled();
+        expect(selEnd).not.toHaveBeenCalled();
+      } finally {
+        t.manager.removeEventListener("selectionStart", selStart);
+        t.manager.removeEventListener("selectionEnd", selEnd);
+      }
+    },
+  },
+  {
+    name: "역방향 드래그 후 Shift+ArrowLeft·Shift+Click이 원래 앵커를 유지하고 selection 이벤트를 발행한다",
+    group: "selection",
+    text: "abcdef",
+    run: async (t) => {
+      await dragSelect(t, 5, 2);
+      expect(currentSelection(t)).toEqual({ start: 2, end: 5 });
+      dispatchKey(t, "ArrowLeft", { shiftKey: true });
+      expect(currentSelection(t)).toEqual({ start: 1, end: 5 });
+
+      const selStart = vi.fn();
+      const selEnd = vi.fn();
+      t.manager.addEventListener("selectionStart", selStart);
+      t.manager.addEventListener("selectionEnd", selEnd);
+      try {
+        const targetRect = t.surface.getCursorRect(0, "start");
+        if (targetRect === null) throw new Error("shift-click rect missing");
+        const target = t.kind === "note"
+          ? (t.frameEl.shadowRoot?.querySelector("[data-footnote-id]") ?? t.frameEl)
+          : (t.frameEl.shadowRoot?.querySelector("[data-interaction-layer]") ?? t.frameEl);
+        target.dispatchEvent(new MouseEvent("mousedown", {
+          button: 0,
+          shiftKey: true,
+          clientX: targetRect.left + targetRect.width / 2,
+          clientY: targetRect.top + targetRect.height / 2,
+          bubbles: true,
+          cancelable: true,
+        }));
+        document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+        target.dispatchEvent(new MouseEvent("click", {
+          button: 0,
+          shiftKey: true,
+          clientX: targetRect.left + targetRect.width / 2,
+          clientY: targetRect.top + targetRect.height / 2,
+          bubbles: true,
+          cancelable: true,
+        }));
+        expect(currentSelection(t)).toEqual({ start: 0, end: 5 });
+        expect(selStart).toHaveBeenCalledTimes(1);
+        expect(selEnd).toHaveBeenCalledTimes(1);
+      } finally {
+        t.manager.removeEventListener("selectionStart", selStart);
+        t.manager.removeEventListener("selectionEnd", selEnd);
+      }
+    },
+  },
+  {
+    name: "우클릭(button === 2) mousedown은 선택·커서를 변경하지 않는다",
+    group: "selection",
+    text: "abcdef",
+    run: (t) => {
+      dispatchKey(t, "ArrowRight");
+      expect(currentOffset(t)).toBe(1);
+      const rect = t.surface.getCursorRect(4, "start");
+      if (rect === null) throw new Error("right-click rect missing");
+      const target = t.kind === "note"
+        ? (t.frameEl.shadowRoot?.querySelector("[data-footnote-id]") ?? t.frameEl)
+        : (t.frameEl.shadowRoot?.querySelector("[data-interaction-layer]") ?? t.frameEl);
+      target.dispatchEvent(new MouseEvent("mousedown", {
+        button: 2,
+        clientX: rect.left + rect.width / 2,
+        clientY: rect.top + rect.height / 2,
+        bubbles: true,
+        cancelable: true,
+      }));
+      expect(currentOffset(t)).toBe(1);
+      expect(currentSelection(t)).toBeNull();
+    },
+  },
   // ── IME ──
   {
     name: "조합이 끝나면 같은 최종 본문으로 확정한다",
@@ -995,6 +1085,11 @@ const PARITY_ROWS: readonly ParityRow[] = [
       expect(currentOffset(t)).toBe(10);
       dispatchKey(t, "Escape");
       expect(currentOffset(t)).toBe(-1);
+      if (t.kind === "note") {
+        expect(t.manager.focusedNote).toBeNull();
+      } else {
+        expect(t.manager.focusedTextFrame).toBeNull();
+      }
     },
   },
   {
@@ -1131,9 +1226,13 @@ const PARITY_ROWS: readonly ParityRow[] = [
       expect(order).toEqual(["selectionEnd", "styleChange", "cursorMove"]);
 
       // dragSelect
+      selStart.mockClear();
+      selEnd.mockClear();
       styleChg.mockClear();
       cursorMv.mockClear();
       await dragSelect(t, 0, 5);
+      expect(selStart).toHaveBeenCalledTimes(1);
+      expect(selEnd).toHaveBeenCalledTimes(1);
       expect(styleChg).toHaveBeenCalled();
       expect(cursorMv).toHaveBeenCalled();
 
@@ -1255,10 +1354,10 @@ const PARITY_ROWS: readonly ParityRow[] = [
       try {
         Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
         document.dispatchEvent(new Event("visibilitychange"));
-        Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
         expect(t.committedPlainText()).toBe("ab가");
         expect(textChangeCount).toBeGreaterThanOrEqual(1);
       } finally {
+        Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
         t.manager.removeEventListener("textChange", onTextChange);
       }
     },

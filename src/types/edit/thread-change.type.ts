@@ -64,7 +64,7 @@ export type ThreadRejectReason =
  * });
  * ```
  */
-export interface ThreadChangeEventDetail {
+export type ThreadChangeEventDetail = {
   /** 변경 종류 */
   kind: ThreadChangeKind;
   /** 변경된(또는 생성된) 스토리 id. `reject`면 undefined */
@@ -77,7 +77,7 @@ export interface ThreadChangeEventDetail {
   targetId?: string;
   /** 거절 사유 (`kind === 'reject'`일 때만) */
   reason?: string;
-}
+};
 
 /**
  * 프레임의 스레드 상태 조회 결과 (`EditManager.getThreadState`).
@@ -86,7 +86,7 @@ export interface ThreadChangeEventDetail {
  * 단일 소스다. 1프레임 스토리(`totalFrames === 1`)는 시각화·연산상
  * 무소속처럼 취급하되 데이터상 클레임은 유지된다 (자동 분할 재클레임 방지).
  */
-export interface ThreadFrameState {
+export type ThreadFrameState = {
   /** 소속 스토리 id (id 없는 스토리는 프레임 id 결합 폴백) */
   storyId: string;
   /** 체인 내 0-based 인덱스 */
@@ -103,4 +103,4 @@ export interface ThreadFrameState {
   isOverset: boolean;
   /** 체인 프레임 수 */
   totalFrames: number;
-}
+};

@@ -55,14 +55,14 @@ const unmappedCharCache = new Map<string, boolean>();
 /** 파싱 폰트 객체 → 안정적 캐시 키. WeakMap으로 객체 수명에 추종한다. */
 const parsedFontIds = new WeakMap<object, number>();
 let parsedFontIdSeq = 0;
-function fontIdOf(parsedFont: object): number {
+const fontIdOf = (parsedFont: object): number => {
   let id = parsedFontIds.get(parsedFont);
   if (id === undefined) {
     id = parsedFontIdSeq++;
     parsedFontIds.set(parsedFont, id);
   }
   return id;
-}
+};
 
 /**
  * 가변 폰트(wght variation 축) 여부 — synthetic bold 판정에 소비한다.
@@ -72,14 +72,14 @@ function fontIdOf(parsedFont: object): number {
  * @param parsedFont - 파싱된 폰트
  * @returns wght 축 보유 여부
  */
-function hasWeightAxis(parsedFont: NonNullable<ReturnType<FontLoader['getParsedFont']>>): boolean {
+const hasWeightAxis = (parsedFont: NonNullable<ReturnType<FontLoader['getParsedFont']>>): boolean => {
   try {
     const fvar = (parsedFont as unknown as { tables?: { fvar?: { axes?: { tag?: string }[] } } }).tables?.fvar;
     return !!fvar?.axes?.some(a => a.tag === 'wght');
   } catch {
     return false;
   }
-}
+};
 
 /**
  * synthetic bold 획 확장 두께(px) — 6단계(400~900) 선형 곡선.
@@ -94,12 +94,12 @@ function hasWeightAxis(parsedFont: NonNullable<ReturnType<FontLoader['getParsedF
  * @param isVariableFont - 파싱 폰트가 wght 축을 보유하는지 (variation이 굵기 소유)
  * @returns 획 확장 두께(px). 400 또는 가변 폰트면 0
  */
-function syntheticBoldThicknessPx(weight: number, fontSizePx: number, isVariableFont: boolean): number {
+const syntheticBoldThicknessPx = (weight: number, fontSizePx: number, isVariableFont: boolean): number => {
   if (isVariableFont) return 0;
   const w = Math.max(400, Math.min(900, weight));
   if (w <= 400) return 0;
   return (fontSizePx / 30) * ((w - 400) / 300);
-}
+};
 
 /**
  * opentype 글리프 경로를 unitsPerEm 좌표계 Path2D로 변환해 캐시한다.
@@ -122,11 +122,11 @@ function syntheticBoldThicknessPx(weight: number, fontSizePx: number, isVariable
  * @param weight - 요청 fontWeight (가변 폰트의 wght 축 값 — 정적 폰트는 무시)
  * @returns 캐시된 Path2D. 경로 없는 글리프(빈 명령)면 null
  */
-function glyphPathOf(
+const glyphPathOf = (
   parsedFont: NonNullable<ReturnType<FontLoader['getParsedFont']>>,
   char: string,
   weight: number,
-): Path2D | null {
+): Path2D | null => {
   const key = `${fontIdOf(parsedFont)}|${char}|${weight}`;
   const cached = glyphPathCache.get(key);
   if (cached !== undefined) return cached;
@@ -159,7 +159,7 @@ function glyphPathOf(
   }
   glyphPathCache.set(key, result);
   return result;
-}
+};
 
 /**
  * cmap 미등록 글자 판정 (엔진 `_isUnmappedHangulSyllable`과 동일 판정을
@@ -171,7 +171,7 @@ function glyphPathOf(
  * @param char - 글자
  * @returns 미등록 글자 여부
  */
-function isUnmappedChar(parsedFont: NonNullable<ReturnType<FontLoader['getParsedFont']>>, char: string): boolean {
+const isUnmappedChar = (parsedFont: NonNullable<ReturnType<FontLoader['getParsedFont']>>, char: string): boolean => {
   const key = `${fontIdOf(parsedFont)}|${char}`;
   const cached = unmappedCharCache.get(key);
   if (cached !== undefined) return cached;
@@ -187,7 +187,7 @@ function isUnmappedChar(parsedFont: NonNullable<ReturnType<FontLoader['getParsed
   }
   unmappedCharCache.set(key, result);
   return result;
-}
+};
 
 export class LayoutCanvasElement extends HTMLElement {
   private _shadowRoot: ShadowRoot;
@@ -313,7 +313,7 @@ export class LayoutCanvasElement extends HTMLElement {
   }
 
   private _applyHostStyle(): void {
-    const key = JSON.stringify({ w: this.parentElement?.clientWidth ?? 0, pe: this._pointerEvents });
+    const key = `${this.parentElement?.clientWidth ?? 0}|${this._pointerEvents}`;
     if (this._styleEl.dataset.key === key && this._styleEl.sheet && this._styleEl.sheet.cssRules.length > 0) {
       return;
     }
@@ -870,12 +870,12 @@ export class LayoutCanvasElement extends HTMLElement {
  * @returns 등록된 FontFace 패밀리명
  * @throws 없음 — 로더 미준비면 빈 문자열 (paint가 sans-serif로 폴백)
  */
-function fontLoaderGetFamily(fontName?: string): string {
+const fontLoaderGetFamily = (fontName?: string): string => {
   try {
     return FontLoader.getInstance().getFontFamily(fontName || undefined);
   } catch {
     return fontName || '';
   }
-}
+};
 
 customElements.define('x-layout-canvas', LayoutCanvasElement);

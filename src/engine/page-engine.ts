@@ -28,7 +28,7 @@ import { TableEngine, TableCellEngine } from "./table-engine";
 import { prepareImageDecoder } from "./image-decoder";
 import { computeLineHeightMm, resolveLineGap } from "./line-height";
 import { filterOverlayCandidates } from "./overlay-filter";
-import { foldNamedStyle, resolveNamedStyle } from "./style-resolver";
+import { foldNamedStyle, resolveNamedStyle, areStructuredValuesEqual } from "./style-resolver";
 import { DEFAULT_LINE_GAP_MODE, DEFAULT_FONT_SIZE } from "@/constants";
 
 let _engineIdCounter = 0;
@@ -38,18 +38,18 @@ let _engineIdCounter = 0;
  * `lib.dom.d.ts`의 `Crypto` 타입에 대한 의존성을 제거하여
  * 엔진이 DOM lib 없이도 타입 체크가 가능하도록 한다.
  */
-interface CryptoUuid {
+type CryptoUuid = {
   randomUUID(): string;
-}
+};
 
-function generateEngineId(): string {
+const generateEngineId = (): string => {
   _engineIdCounter++;
   const cryptoApi = (typeof globalThis !== 'undefined' && (globalThis as { crypto?: CryptoUuid }).crypto);
   if (cryptoApi && typeof cryptoApi.randomUUID === 'function') {
     return cryptoApi.randomUUID();
   }
   return 'eng-' + Date.now().toString(36) + '-' + _engineIdCounter.toString(36);
-}
+};
 
 export { generateEngineId };
 
@@ -134,7 +134,6 @@ export class PageEngine {
 
   /** 런타임 투영된 마스터 프레임 데이터 목록 (extractData에서는 제외됨) */
   private _masterProjectedData: FrameData[] = [];
-  private _masterProjectedSig: string = '';
 
   /** 페이지별 동적 텍스트 변수 문맥 */
   private _variableContext: PageVariableContext | undefined = undefined;
@@ -259,8 +258,7 @@ export class PageEngine {
     projectedFrames: FrameData[],
     variableContext: PageVariableContext,
   ): boolean {
-    const nextSig = projectedFrames.length === 0 ? '' : JSON.stringify(projectedFrames);
-    const projChanged = nextSig !== this._masterProjectedSig;
+    const projChanged = !areStructuredValuesEqual(this._masterProjectedData, projectedFrames);
     const prevCtx = this._variableContext;
     const ctxChanged =
       prevCtx?.pageNumber !== variableContext.pageNumber ||
@@ -271,7 +269,6 @@ export class PageEngine {
 
     if (projChanged) {
       this._masterProjectedData = projectedFrames;
-      this._masterProjectedSig = nextSig;
       this._dirty = true;
     }
 
@@ -604,7 +601,7 @@ export class PageEngine {
    * FrameEngineParent 인터페이스를 구현.
    */
   findFrameEngineById(id: string): FrameEngine | undefined {
-    return this._childFrameEngines.find(e => e.data != null && e.data.id === id);
+    return this._childFrameEngines.find(e => e.data !== undefined && e.data !== null && e.data.id === id);
   }
 
   /**
@@ -1605,11 +1602,11 @@ export class PageEngine {
  * @returns 없음
  * @throws 없음
  */
-function _collectHiddenTextFrameIdsInFramees(
+const _collectHiddenTextFrameIdsInFramees = (
   frameEngines: FrameEngine[],
   ancestorHidden: boolean,
   out: Set<string>,
-): void {
+): void => {
   for (const be of frameEngines) {
     const hidden = ancestorHidden || be.visible === false;
     if (hidden) {
@@ -1629,7 +1626,7 @@ function _collectHiddenTextFrameIdsInFramees(
     const childFramees = be.childFrameEngines;
     if (childFramees.length > 0) _collectHiddenTextFrameIdsInFramees(childFramees, hidden, out);
   }
-}
+};
 
 /**
  * 프레임 엔진 배열에서 ID가 일치하는 엔진을 재귀적으로 검색한다.
@@ -1641,10 +1638,10 @@ function _collectHiddenTextFrameIdsInFramees(
  * @param id - 검색할 엔진 ID
  * @returns 일치하는 엔진 또는 undefined
  */
-function _findEngineByIdInFramees(
+const _findEngineByIdInFramees = (
   frameEngines: FrameEngine[],
   id: string,
-): FrameEngine | TextFrameEngine | ImageEngine | TableEngine | undefined {
+): FrameEngine | TextFrameEngine | ImageEngine | TableEngine | undefined => {
   for (const be of frameEngines) {
     if (be.data.id === id) return be;
 
@@ -1675,7 +1672,7 @@ function _findEngineByIdInFramees(
     }
   }
   return undefined;
-}
+};
 
 /**
  * 프레임 엔진 배열을 단일 순회하며 요청된 모든 id의 엔진을 수집한다.
@@ -1688,11 +1685,11 @@ function _findEngineByIdInFramees(
  * @param ids - 수집 대상 엔진 id 집합
  * @param out - 수집 결과 맵 (id → 엔진, in-place 갱신)
  */
-function _collectEnginesByIdsInFramees(
+const _collectEnginesByIdsInFramees = (
   frameEngines: FrameEngine[],
   ids: ReadonlySet<string>,
   out: Map<string, FrameEngine | TextFrameEngine | ImageEngine | TableEngine>,
-): void {
+): void => {
   for (const be of frameEngines) {
     if (out.size === ids.size) return;
     const frameId = be.data.id;
@@ -1727,12 +1724,12 @@ function _collectEnginesByIdsInFramees(
       }
     }
   }
-}
+};
 
-function _collectVisibleTextFrameEnginesInFrames(
+const _collectVisibleTextFrameEnginesInFrames = (
   frameEngines: FrameEngine[],
   out: TextFrameEngine[],
-): void {
+): void => {
   for (const be of frameEngines) {
     if (be.data.visible === false) continue;
     for (const ce of be.childEngines) {
@@ -1757,7 +1754,7 @@ function _collectVisibleTextFrameEnginesInFrames(
       }
     }
   }
-}
+};
 
 /**
  * 프레임 엔진 트리에서 특정 역할(`role`)을 가진 모든 프레임 엔진을 수집한다.
@@ -1766,10 +1763,10 @@ function _collectVisibleTextFrameEnginesInFrames(
  * @param role - 검색할 프레임 역할
  * @returns 일치하는 프레임 엔진 배열
  */
-function _findFrameEnginesByRoleInFramees(
+const _findFrameEnginesByRoleInFramees = (
   frameEngines: FrameEngine[],
   role: FrameRole,
-): FrameEngine[] {
+): FrameEngine[] => {
   const results: FrameEngine[] = [];
   for (const be of frameEngines) {
     if (be.role === role) results.push(be);
@@ -1793,4 +1790,4 @@ function _findFrameEnginesByRoleInFramees(
     }
   }
   return results;
-}
+};

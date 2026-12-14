@@ -135,14 +135,25 @@ export const computeClearedBlockListStylePatch = (
  * @param selection - 정규화된 선택 범위 (없거나 접혀 있으면 null)
  * @returns 시작/끝 블록 인덱스와 전체 블록 수
  */
+const normalizePlainSelection = (
+  selection: { start: number; end: number } | null,
+): { start: number; end: number } | null => {
+  if (selection === null || selection.start === selection.end) return null;
+  return {
+    start: Math.min(selection.start, selection.end),
+    end: Math.max(selection.start, selection.end),
+  };
+};
+
 export const resolveTargetBlockRange = (
   plain: string,
   offset: number,
   selection: { start: number; end: number } | null,
 ): { startBlock: number; endBlock: number; totalBlocks: number } => {
   const totalBlocks = plain.split("\n").length;
-  if (selection !== null && selection.start < selection.end) {
-    return { ...getBlockRangeForOffsets(plain, selection.start, selection.end), totalBlocks };
+  const norm = normalizePlainSelection(selection);
+  if (norm !== null) {
+    return { ...getBlockRangeForOffsets(plain, norm.start, norm.end), totalBlocks };
   }
   const b = getBlockIndexAtPlainOffset(plain, offset);
   return { startBlock: b, endBlock: b, totalBlocks };
@@ -238,8 +249,9 @@ export const resolveClearCharacterStyleOverrideRange = (
   offset: number,
   selection: { start: number; end: number } | null,
 ): { start: number; end: number } | null => {
-  if (selection !== null && selection.start < selection.end) {
-    return { start: selection.start, end: selection.end };
+  const norm = normalizePlainSelection(selection);
+  if (norm !== null) {
+    return norm;
   }
   if (offset <= 0 || plain[offset - 1] === "\n") return null;
   const targetIdx = runMap.findIndex((e) => e.start <= offset - 1 && offset - 1 < e.end);
@@ -279,8 +291,9 @@ export const resolveClearParagraphOverrideInlineRange = (
   endBlock: number,
   selection: { start: number; end: number } | null,
 ): { start: number; end: number } => {
-  if (selection !== null && selection.start < selection.end) {
-    return { start: selection.start, end: selection.end };
+  const norm = normalizePlainSelection(selection);
+  if (norm !== null) {
+    return norm;
   }
   const blockRanges = getBlockRangesFromPlain(plain);
   return {
@@ -318,9 +331,9 @@ export const extractStyleOverridePayload = (params: {
   if (!styleName || mixed || !override) return null;
 
   if (params.targetType === "character") {
-    const hasSel = selection !== null && selection.start < selection.end;
-    const start = hasSel ? selection.start : Math.max(0, offset - 1);
-    const end = hasSel ? selection.end : Math.min(plain.length, start + 1);
+    const norm = normalizePlainSelection(selection);
+    const start = norm !== null ? norm.start : Math.max(0, offset - 1);
+    const end = norm !== null ? norm.end : Math.min(plain.length, start + 1);
     const matchingEntries = runMap.filter((entry) => entry.end > start && entry.start < end);
     const textStylePatch: Partial<TextStyle> = {};
     if (matchingEntries.length > 0) {
@@ -413,9 +426,10 @@ export const resolveEnterAction = (params: {
   fallbackStyleName?: string;
 }): EnterActionResolution => {
   const { plain, offset, selection, blocks, effectiveParagraphStyle, styles, fallbackStyleName } = params;
-  const hasSelection = selection !== null && selection.start < selection.end;
-  const replaceStart = hasSelection ? Math.max(0, Math.min(selection.start, selection.end)) : offset;
-  const replaceEnd = hasSelection ? Math.min(plain.length, Math.max(selection.start, selection.end)) : offset;
+  const norm = normalizePlainSelection(selection);
+  const hasSelection = norm !== null;
+  const replaceStart = norm !== null ? Math.max(0, norm.start) : offset;
+  const replaceEnd = norm !== null ? Math.min(plain.length, norm.end) : offset;
   const blockRanges = getBlockRangesFromPlain(plain);
 
   if (!hasSelection) {

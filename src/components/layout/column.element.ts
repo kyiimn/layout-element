@@ -1,4 +1,5 @@
 import { LayoutTextFrameElement } from "./text-frame.element";
+import { areStructuredValuesEqual } from "@/engine/style-resolver";
 import { ColorRegistry } from "@/resource";
 import { RIGHT_INDENT_TAB_CHAR, VARIABLE_GUIDE_BG_COLOR, VARIABLE_GUIDE_BORDER_COLOR } from "@/constants/defaults";
 import type { TextLineData, TextPartData } from "@/types/layout/text/text-line.type";
@@ -95,7 +96,7 @@ const _isNonDestructiveInlineDelta = (prevKey: string, nextKey: string): boolean
 export class LayoutColumnElement extends HTMLElement {
   private _index?: number;
   private _shadowRoot: ShadowRoot;
-  private _cachedColStyleKey: string = '';
+  private _cachedColStyle: Record<string, unknown> | null = null;
 
   /**
    * 히트 불가 여부 — 인터랙션 레이어 계약(EDITING_TEXT.md §5.0)에서
@@ -115,7 +116,7 @@ export class LayoutColumnElement extends HTMLElement {
   }
 
   connectedCallback() {
-    this._cachedColStyleKey = '';
+    this._cachedColStyle = null;
     this.renderText();
   }
 
@@ -808,10 +809,9 @@ export class LayoutColumnElement extends HTMLElement {
       styleEl.id = HOST_STYLE_ID;
       this._shadowRoot.appendChild(styleEl);
     }
-    const colStyleKey = JSON.stringify(colStyle);
     const rulesInvalidated = styleEl.sheet && styleEl.sheet.cssRules.length === 0;
-    if (styleEl.sheet && (colStyleKey !== this._cachedColStyleKey || rulesInvalidated)) {
-      this._cachedColStyleKey = colStyleKey;
+    if (styleEl.sheet && (!areStructuredValuesEqual(colStyle, this._cachedColStyle) || rulesInvalidated)) {
+      this._cachedColStyle = { ...colStyle };
       while (styleEl.sheet.cssRules.length > 0) {
         styleEl.sheet.deleteRule(0);
       }
@@ -1165,7 +1165,7 @@ export class LayoutColumnElement extends HTMLElement {
   set pointerEventsNone(value: boolean) {
     if (this._pointerEventsNone === value) return;
     this._pointerEventsNone = value;
-    this._cachedColStyleKey = '';
+    this._cachedColStyle = null;
     // 스타일 재생성이 다음 renderText에서 일어나지만, 토글 즉시 반영이 필요한
     // 경우를 위해 연결 상태에서 직접 재적용한다.
     const styleEl = this._shadowRoot?.querySelector<HTMLStyleElement>(`style#${HOST_STYLE_ID}`);

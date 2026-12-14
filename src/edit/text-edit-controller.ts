@@ -1,4 +1,5 @@
 import { LayoutCursorElement, LayoutSelectionElement } from "@/components";
+import { areStructuredValuesEqual } from "@/engine";
 import { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import { TextInlineStyle, ParagraphStyle, TextStyle } from "@/types/style";
 import { CursorPosition } from "@/types/edit/cursor.type";
@@ -199,6 +200,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   private _handleVisibilityChange: () => void;
   private _clickCounter: ClickCounter;
   private _handledDoubleClickInClick: boolean = false;
+  private _handledShiftOnMouseDown: boolean = false;
 
   /** 공유 입력 세션 — 조합 상태 + textarea 소유권/보류 정책의 단일 소스(본문·각주 공통). */
   private readonly _textInput = createTextInputSession();
@@ -206,7 +208,9 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   private readonly _keyRouting: KeyRouting;
   private _compositionSession: number = 0;
   private _compositionBeforeContent: string = "";
+  private _compositionBeforeInlineContent: string | (string | TextInlineData)[] = "";
   private _compositionBeforeParagraphs: ParagraphBlockStyle[] | undefined = undefined;
+  private _compositionPendingPrune: { prevRuns: RunEntry[]; delStart: number; delEnd: number } | null = null;
   /** postRender에서 조합 범위 span에 밑줄을 적용했는지 추적 */
   private _compositionUnderlineApplied: boolean = false;
   /**
@@ -482,11 +486,13 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   computeSelectionCommonStyle(startOffset: number, endOffset: number): CurrentStyle {
     const engine = this._textFrame.engine;
     if (!engine) return { textStyle: {}, paragraphStyle: {} };
-    const pInfo = engine.getCommonBlockStyleNameInRange(startOffset, endOffset);
-    const cInfo = engine.getCommonCharacterStyleNameInRange(startOffset, endOffset);
+    const lo = Math.min(startOffset, endOffset);
+    const hi = Math.max(startOffset, endOffset);
+    const pInfo = engine.getCommonBlockStyleNameInRange(lo, hi);
+    const cInfo = engine.getCommonCharacterStyleNameInRange(lo, hi);
     return {
-      textStyle: engine.getCommonStyleInRange(startOffset, endOffset),
-      paragraphStyle: engine.getCommonParagraphStyleInRange(startOffset, endOffset),
+      textStyle: engine.getCommonStyleInRange(lo, hi),
+      paragraphStyle: engine.getCommonParagraphStyleInRange(lo, hi),
       paragraphStyleName: pInfo.name,
       paragraphStyleNameMixed: pInfo.mixed,
       paragraphStyleNameOverride: pInfo.hasOverride,
@@ -713,10 +719,15 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   private _onClick(event: MouseEvent): void {
     if (this._wasDragged) {
       this._wasDragged = false;
+      this._handledShiftOnMouseDown = false;
+      return;
+    }
+    if (this._handledShiftOnMouseDown) {
+      this._handledShiftOnMouseDown = false;
       return;
     }
 
-    const clickCount = this._clickCounter.record(event.clientX, event.clientY);
+    const clickCount = event.shiftKey ? 1 : this._clickCounter.record(event.clientX, event.clientY);
 
     if (clickCount >= TRIPLE_CLICK_COUNT) {
       event.preventDefault();
@@ -829,6 +840,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
 
     this._wasDragged = false;
     this._handledDoubleClickInClick = false;
+    this._handledShiftOnMouseDown = false;
 
     const sourceOffset = this._getSourceOffsetFromEvent(event);
     event.preventDefault();
@@ -848,19 +860,27 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
           const nearest = this._mapper.getNearestOffsetFromPoint(event.clientX, event.clientY);
           const targetOffset = nearest ? nearest.textOffset : 0;
           if (event.shiftKey) {
+            this._handledShiftOnMouseDown = true;
             this._extendSelection(targetOffset);
+            this._selectionAnchor = this._cursorModel.selection
+              ? this._cursorModel.selection.anchor.textOffset
+              : targetOffset;
           } else {
             this._releasePendingIfCursorMoved(targetOffset);
             this._cursorModel.offset = targetOffset;
             this._cursorModel.bias = 'start';
             this._cursorModel.selection = null;
+            this._selectionAnchor = targetOffset;
           }
           this._isMouseDown = true;
-          this._selectionAnchor = targetOffset;
           this._syncTextareaSelection();
           this.focus();
           this._updateCursorPosition();
           this._updateSelection();
+          if (event.shiftKey && this._cursorModel.selection !== null) {
+            this._manager._notifySelectionStart(this);
+            this._manager._notifySelectionEnd(this);
+          }
           this._emitStyleChange();
           this._manager._notifyCursorMove(this);
           document.addEventListener("mousemove", this._handleMouseMove);
@@ -871,18 +891,19 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
 
     this._isMouseDown = true;
     if (event.shiftKey) {
-      this._selectionAnchor = resolveShiftClickAnchor(
-        this._cursorModel.selection
-          ? { start: this._cursorModel.selection.anchor.textOffset, end: this._cursorModel.selection.focus.textOffset }
-          : null,
-        this._selectionAnchor,
-        this._cursorModel.offset,
-      );
+      this._handledShiftOnMouseDown = true;
       this._extendSelection(sourceOffset);
+      this._selectionAnchor = this._cursorModel.selection
+        ? this._cursorModel.selection.anchor.textOffset
+        : sourceOffset;
       this._syncTextareaSelection();
       this.focus();
       this._updateCursorPosition();
       this._updateSelection();
+      if (this._cursorModel.selection !== null) {
+        this._manager._notifySelectionStart(this);
+        this._manager._notifySelectionEnd(this);
+      }
       this._emitStyleChange();
       this._manager._notifyCursorMove(this);
       document.addEventListener("mousemove", this._handleMouseMove);
@@ -1079,8 +1100,16 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     this.normalizeNow();
   }
 
+  private _flushCompositionPendingPrune(): void {
+    const pending = this._compositionPendingPrune;
+    if (pending === null) return;
+    this._compositionPendingPrune = null;
+    this._pruneOrphanedIfTokenRemoved(pending.prevRuns, pending.delStart, pending.delEnd);
+  }
+
   private _applyPendingCompositionOnFinalize(compositionLength: number, scheduleRender: boolean): void {
     this._resetCompositionState();
+    this._flushCompositionPendingPrune();
     const model = this._textFrame.model;
     if (!model) return;
     const winStart = this._taWindowStart();
@@ -1332,7 +1361,12 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       this._manager._notifyCursorMove(this);
       return true;
     }
-    const { replaceStart, replaceEnd, nextStyleName } = enterAction;
+    let { replaceStart, replaceEnd, nextStyleName } = enterAction;
+    if (normalizedSel !== null) {
+      const { adjustedDelStart, adjustedDelEnd } = deleteRangeFromRunMap(this._runMap, replaceStart, replaceEnd);
+      replaceStart = adjustedDelStart;
+      replaceEnd = adjustedDelEnd;
+    }
     const deleteLen = replaceEnd - replaceStart;
     const prevRuns = deleteLen > 0 ? this._runMap : null;
     model.textContent = insertTextIntoInline(
@@ -1410,11 +1444,12 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   private _extendSelection(newOffset: number): void {
     this._releasePendingOnCursorMove();
     const current = this._cursorModel;
+    const prevNorm = current.selection?.normalized() ?? null;
     const anchor = resolveShiftClickAnchor(
-      current.selection
-        ? { start: current.selection.anchor.textOffset, end: current.selection.focus.textOffset }
+      prevNorm
+        ? { start: prevNorm.start.textOffset, end: prevNorm.end.textOffset }
         : null,
-      this._selectionAnchor,
+      this._selectionAnchor ?? current.offset,
       current.offset,
     );
     current.selection = anchor === newOffset ? null : SelectionRange.fromOffsets(anchor, newOffset);
@@ -2465,9 +2500,11 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     // 조합 텍스트뿐 아니라 선택 구간까지 복원하게 한다(각주 §14.11과 동일 결함 — S-MECH).
     if (model) {
       this._compositionBeforeContent = this._getPlainText();
+      this._compositionBeforeInlineContent = model.textContent;
       this._compositionBeforeParagraphs = model.paragraphs;
     } else {
       this._compositionBeforeContent = "";
+      this._compositionBeforeInlineContent = "";
       this._compositionBeforeParagraphs = undefined;
     }
 
@@ -2482,7 +2519,9 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         model.textContent = deleteTextFromInline(model.textContent, adjusted.adjustedDelStart, adjusted.adjustedDelEnd - adjusted.adjustedDelStart);
         this._syncParagraphsOnSplice(model, plainBefore, adjusted.adjustedDelStart, adjusted.adjustedDelEnd - adjusted.adjustedDelStart);
         this._runMap = runMapFromContent(model.textContent);
-        this._pruneOrphanedIfTokenRemoved(prevRuns, adjusted.adjustedDelStart, adjusted.adjustedDelEnd);
+        this._compositionPendingPrune = adjusted.adjustedDelStart < adjusted.adjustedDelEnd
+          ? { prevRuns, delStart: adjusted.adjustedDelStart, delEnd: adjusted.adjustedDelEnd }
+          : null;
         // 조합 시작 전 — 세션이 아직 조합 중이 아니므로 어댑터 직접 쓰기가
         // 허용된다(§4.3 — 네이티브 IME가 소유권을 가져가기 전).
         this._taResyncAfterWindowChange();
@@ -2553,10 +2592,13 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
 
   private _onCompositionCancel(): void {
     this._textInput.cancelComposition();
+    this._compositionPendingPrune = null;
+    this._commitScheduler.cancel();
 
     const model = this._textFrame.model;
     if (model) {
-      model.textContent = plainToInline(this._compositionBeforeContent, this._runMap);
+      model.textContent = this._compositionBeforeInlineContent;
+      this._runMap = runMapFromContent(model.textContent);
       if (model.paragraphs !== this._compositionBeforeParagraphs) {
         model.paragraphs = this._compositionBeforeParagraphs;
         this._textFrame.paragraphs = this._compositionBeforeParagraphs;
@@ -2564,14 +2606,13 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       this._cursorModel.offset = this._textInput.compositionStartOffset;
       this._cursorModel.bias = 'start';
       this._taResyncAfterWindowChange();
-      this._finalizeInputOnBlur(false);
-    this._commitScheduler.cancel();
       this._wasFocused = false;
       this._textFrame.flushRender();
       this._updateCursorPosition();
       this._manager._notifyTextChange(this);
       this._manager._notifyCursorMove(this);
     }
+    this.normalizeNow();
     // 원상 복원이 마친 뒤 보류 textarea sync 1회 정착(§4.5 취소 순서 계약).
     this._textInput.flush("composition-cancel");
   }
@@ -2581,13 +2622,19 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     // (커서 계산의 이중 소스 중 하나 — 하단 주석 참조).
     const compositionEndLength = this._textInput.compositionData.length;
     this._textInput.endComposition();
-
-    this._finalizeInputOnBlur(false);
     this._commitScheduler.cancel();
 
     const model = this._textFrame.model;
-    if (!model) return;
-    if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
+    if (!model) {
+      this._flushCompositionPendingPrune();
+      this._textInput.flush("composition-end");
+      return;
+    }
+    if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) {
+      this._flushCompositionPendingPrune();
+      this._textInput.flush("composition-end");
+      return;
+    }
 
     const startOffset = this._textInput.compositionStartOffset;
 
@@ -2656,6 +2703,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     this._cursorModel.bias = 'start';
 
     model.caretHint = this._cursorModel.offset;
+    this._flushCompositionPendingPrune();
     this._taResyncAfterWindowChange();
     this._textFrame.flushRender();
     this._clearCompositionUnderline();
@@ -2664,6 +2712,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     this._emitStyleChange();
     this._manager._notifyTextChange(this);
     this._manager._notifyCursorMove(this);
+    this.normalizeNow();
     // 조합 커밋의 체인 재배치 후 이관 검사 (결정 실측, 2026-10-03): 이관 검사는
     // `_commitPendingInput`(input 경로)에만 존재했다 — 조합 커밋(이 경로)은
     // flushRender + notify 후 이관 검사를 발화하지 않아, 조합만으로 f1이
@@ -4822,15 +4871,15 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const savedSelection = this._cursorModel.selection;
 
     const plain = model.plainText;
-    const beforeMap = JSON.stringify(this._runMap);
+    const beforeMap = this._runMap;
     this._runMap = normalizeRunMap(this._runMap, model.effectiveTextStyle, (entry) =>
       this._resolveRunBaseStyle(model, plain, entry),
     );
-    const mapChanged = JSON.stringify(this._runMap) !== beforeMap;
+    const mapChanged = !areStructuredValuesEqual(this._runMap, beforeMap);
 
-    const beforeContent = JSON.stringify(model.textContent);
+    const beforeContent = model.textContent;
     const normalizedContent = normalizeInlineContent(model.textContent);
-    const contentChanged = JSON.stringify(normalizedContent) !== beforeContent;
+    const contentChanged = !areStructuredValuesEqual(normalizedContent, beforeContent);
 
     if (!mapChanged && !contentChanged) return;
 

@@ -5,11 +5,10 @@
  * 클릭 위치에 커서가 설정되는지 검증한다 (더블클릭 진입 불필요 계약).
  *
  * 검증 항목:
- * 1. 클릭 전 미포커스 전제
- * 2. 단일 클릭 → 즉시 포커스 이동 (EditManager.focusedTextFrame)
- * 3. 부모 frame `text-focused` 속성 설정 (선택/라벨 시각 상태)
- * 4. 커서가 유효 source offset에 설정 (0..plainText.length)
- * 5. 다른 textFrame 클릭 → 포커스 이동 + 이전 포커스 해제
+ * 1–5. 첫 문단 히트, 클릭 전 미포커스, 단일 클릭 후 포커스 이동,
+ *      부모 frame `text-focused` 설정, 유효 커서 offset (0..plainText.length)
+ * 6–8. 추가한 두 번째 문단 클릭 → 정확한 포커스 이동, 이전 `text-focused` 해제,
+ *      새 `text-focused` 설정
  *
  * 입력 수단: CDP 신뢰 이벤트(page.mouse.*) — 인터랙션 레이어(EDITING_TEXT.md §5.0)
  * 계약 하의 실제 사용자 경로다. 합성 dispatchEvent(span 직접 타깃)는 레이어 계약
@@ -25,7 +24,7 @@
  *
  * @example
  * ```bash
- * npx tsx scripts/verify-text-click-focus.mjs   # ALL PASS (서버 없으면 자동 기동)
+ * node scripts/verify-text-click-focus.mjs   # ALL PASS (8항목, 서버 없으면 자동 기동)
  * ```
  *
  * @file scripts/verify-text-click-focus.mjs
@@ -91,9 +90,12 @@ const check = (name, ok, detail = '') => {
  * 엔진 절대 mm 환산이 취약하므로, 문단 rect 자체의 보이는 영역을 사용한다.
  * 교차 영역이 없으면 null(문단이 뷰포트 밖).
  */
-async function visibleTextFramePoint(pSelector) {
-  return await page.evaluate((sel) => {
-    const p = document.querySelector(sel) ?? window.bench.getParaFrame().querySelector('x-layout-text-frame');
+async function visibleTextFramePoint(textFrameId = null) {
+  return await page.evaluate((id) => {
+    const p = id === null
+      ? window.bench.getParaFrame().querySelector('x-layout-text-frame')
+      : document.getElementById(id);
+    if (!p) return null;
     const pr = p.getBoundingClientRect();
     const vx0 = Math.max(pr.left, 0);
     const vx1 = Math.min(pr.right, window.innerWidth);
@@ -105,8 +107,9 @@ async function visibleTextFramePoint(pSelector) {
     return {
       x: vx0 + (vx1 - vx0) / 2,
       y: Math.min(vy0 + 20, vy1 - 20),
+      paraId: p.id,
     };
-  }, pSelector);
+  }, textFrameId);
 }
 
 // 1) 텍스트편집모드 진입 (포커스 없음 상태) + 대상 문단을 뷰포트 안으로
@@ -128,21 +131,7 @@ await page.evaluate(async () => {
 });
 
 // 클릭 지점 산출 — 문단 rect의 뷰포트 교차 영역 상단 중앙
-const clickPoint = await page.evaluate(() => {
-  const p = window.bench.getParaFrame().querySelector('x-layout-text-frame');
-  const pr = p.getBoundingClientRect();
-  const vx0 = Math.max(pr.left, 0);
-  const vx1 = Math.min(pr.right, window.innerWidth);
-  const vy0 = Math.max(pr.top, 0);
-  const vy1 = Math.min(pr.bottom, window.innerHeight);
-  if (vx1 - vx0 < 40 || vy1 - vy0 < 40) return null;
-  return {
-    x: vx0 + (vx1 - vx0) / 2,
-    y: Math.min(vy0 + 20, vy1 - 20),
-    textLen: p.engine.plainText.length,
-    paraId: p.id,
-  };
-});
+const clickPoint = await visibleTextFramePoint();
 if (!clickPoint) throw new Error('target textFrame is not visible in viewport');
 
 // 히트 사전 검증 — 클릭 지점이 문단 계층(호스트 포함)에 속하는지
@@ -197,45 +186,50 @@ check('커서 offset 설정됨 (문단 내 유효 위치)', afterState.cursorOff
   && afterState.cursorOffset >= 0 && afterState.cursorOffset <= afterState.plainLen,
   `cursorOffset=${afterState.cursorOffset}, plainLen=${afterState.plainLen}`);
 
-// 4) 다른 textFrame로 포커스 이동도 즉시 동작하는지 (2개 문단이 있으면)
-const second = await page.evaluate(async () => {
-  const em = window.bench.getEditManager();
-  const textFrames = Array.from(document.querySelectorAll('x-layout-page x-layout-text-frame'));
-  if (textFrames.length < 2) return { skipped: true };
-  const p1 = textFrames[1];
-  const pr = p1.getBoundingClientRect();
-  const vx0 = Math.max(pr.left, 0);
-  const vx1 = Math.min(pr.right, window.innerWidth);
-  const vy0 = Math.max(pr.top, 0);
-  const vy1 = Math.min(pr.bottom, window.innerHeight);
-  if (vx1 - vx0 < 40 || vy1 - vy0 < 40) return { skipped: true };
-  return {
-    skipped: false,
-    x: vx0 + (vx1 - vx0) / 2,
-    y: Math.min(vy0 + 20, vy1 - 20),
-    p1Id: p1.id,
-  };
-});
+// 4) 단일 문단 bench에서도 실제 두 번째 문단을 추가해 포커스 이관 검증
+const secondId = 'verify-click-focus-second-text';
+await page.evaluate(async (id) => {
+  const { bench } = window;
+  const firstFrame = bench.getParaFrame();
+  const first = firstFrame.querySelector('x-layout-text-frame');
+  const frameData = firstFrame.data;
+  await bench.page.appendChildData({
+    ...frameData,
+    id: 'verify-click-focus-second-frame',
+    // 큰 첫 문단 위에 놓아 두 번째 문단의 히트 영역을 확보한다.
+    position: 'absolute', left: 20, top: 40, width: 100, height: 40,
+    zIndex: frameData.zIndex + 1,
+    children: { ...first.data, id, column: 1, gap: 0, content: ['두 번째 문단'] },
+  });
+  const second = document.getElementById(id);
+  if (!second) throw new Error('second textFrame fixture was not mounted');
+  second.editableText = true;
+  second.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  if (bench.getEditManager().focusedTextFrame !== first
+      || !firstFrame.hasAttribute('text-focused') || second.parentElement.hasAttribute('text-focused')) {
+    throw new Error('expected only the first textFrame to be focused before the handoff click');
+  }
+}, secondId);
 
-if (second.skipped) {
-  console.log('SKIP  두번째 textFrame 클릭 테스트 (textFrame 1개뿐)');
-} else {
-  await page.mouse.click(second.x, second.y);
-  await page.waitForTimeout(300);
-  const secondState = await page.evaluate((p1Id) => {
-    const em = window.bench.getEditManager();
-    const p1 = document.getElementById(p1Id);
-    const p0 = window.bench.getParaFrame().querySelector('x-layout-text-frame');
-    return {
-      focusedP1: em.focusedTextFrame === p1,
-      p0Released: !p0.parentElement.hasAttribute('text-focused'),
-      p1Focused: p1.parentElement.hasAttribute('text-focused'),
-    };
-  }, second.p1Id);
-  check('다른 textFrame 클릭 → 포커스 이동', secondState.focusedP1, `focusedP1=${secondState.focusedP1}`);
-  check('이전 textFrame text-focused 해제', secondState.p0Released, `p0Released=${secondState.p0Released}`);
-  check('새 textFrame text-focused 설정', secondState.p1Focused, `p1Focused=${secondState.p1Focused}`);
-}
+const secondPoint = await visibleTextFramePoint(secondId);
+if (!secondPoint) throw new Error('second textFrame is not visible in viewport');
+await page.mouse.click(secondPoint.x, secondPoint.y);
+const handoff = await page.waitForFunction(({ firstId, secondId }) => {
+  const first = document.getElementById(firstId);
+  const second = document.getElementById(secondId);
+  if (!first?.parentElement || !second?.parentElement) return false;
+  const focused = window.bench.getEditManager().focusedTextFrame;
+  const focusedSecond = focused === second;
+  const firstReleased = focused !== first && !first.parentElement.hasAttribute('text-focused');
+  const secondTextFocused = second.parentElement.hasAttribute('text-focused');
+  return focusedSecond && firstReleased && secondTextFocused
+    && { focusedSecond, firstReleased, secondTextFocused };
+}, { firstId: clickPoint.paraId, secondId }, { timeout: 5_000 });
+const secondState = await handoff.jsonValue();
+await handoff.dispose();
+check('다른 textFrame 클릭 → 포커스 이동', secondState.focusedSecond);
+check('이전 textFrame text-focused 해제', secondState.firstReleased);
+check('새 textFrame text-focused 설정', secondState.secondTextFocused);
 
 console.log(failures.length === 0 ? '\nALL PASS' : `\nFAILED: ${failures.join(', ')}`);
 await browser.close();

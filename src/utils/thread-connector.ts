@@ -9,10 +9,10 @@
  */
 
 /** 2D 점 (페이지 로컬 px). */
-export interface ConnectorPoint {
+export type ConnectorPoint = {
   x: number;
   y: number;
-}
+};
 
 /**
  * 광선(anchor + t·direction)과 페이지 사각형 `[0,width]×[0,height]`의 교점을

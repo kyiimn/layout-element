@@ -17,14 +17,14 @@ const WHEEL_SCALE_FACTOR = 1.1;
  * @param value - 이미지 getter 값
  * @returns undefined가 0으로 대체된 값
  */
-function num(value: number | undefined): number {
+const num = (value: number | undefined): number => {
   return value ?? 0;
-}
+};
 
 /**
  * 이미지 드래그(위치 이동) 세션 상태.
  */
-interface ImageDragState {
+type ImageDragState = {
   /** 드래그 시작 시점 마우스 clientX/Y */
   startMouseX: number;
   startMouseY: number;
@@ -38,7 +38,7 @@ interface ImageDragState {
   rafId: number | null;
   /** 드래그 중 단락 재렌더링 배치 추적 대상 부모 프레임 */
   parentFrame: LayoutImageElement["parentElement"];
-}
+};
 
 /**
  * 이미지 편집 컨트롤러.

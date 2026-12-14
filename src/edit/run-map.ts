@@ -333,7 +333,7 @@ export function mergeAdjacentSameStyle(runMap: RunMap): RunMap {
   return result;
 }
 
-function inlineStyleEqual(a: TextInlineStyle | undefined, b: TextInlineStyle | undefined): boolean {
+const inlineStyleEqual = (a: TextInlineStyle | undefined, b: TextInlineStyle | undefined): boolean => {
   if (a === b) return true;
   if (!a || !b) return false;
   return (
@@ -352,7 +352,7 @@ function inlineStyleEqual(a: TextInlineStyle | undefined, b: TextInlineStyle | u
     a.breaklineColor === b.breaklineColor &&
     a.outlineColor === b.outlineColor
   );
-}
+};
 
 /**
  * 런 맵을 문단 기본 스타일 기준으로 정규화한다.
@@ -412,10 +412,10 @@ export function normalizeRunMap(
  * 런에 정의된 모든 필드가 문단 기본과 같으면 `true`. 런에 정의되지 않은
  * 필드(undefined)는 문단 기본을 따르는 것이므로 비교에서 제외한다.
  */
-function inlineStyleMatchesTextFrame(
+const inlineStyleMatchesTextFrame = (
   style: TextInlineStyle,
   paragraphTextStyle: TextStyle,
-): boolean {
+): boolean => {
   if (style.fontFamily !== undefined && style.fontFamily !== paragraphTextStyle.fontFamily) return false;
   if (style.fontSize !== undefined && style.fontSize !== paragraphTextStyle.fontSize) return false;
   if (style.fontWeight !== undefined && style.fontWeight !== paragraphTextStyle.fontWeight) return false;
@@ -431,7 +431,7 @@ function inlineStyleMatchesTextFrame(
   if (style.breaklineColor !== undefined && style.breaklineColor !== paragraphTextStyle.breaklineColor) return false;
   if (style.outlineColor !== undefined && style.outlineColor !== paragraphTextStyle.outlineColor) return false;
   return true;
-}
+};
 
 /**
  * patch를 상속 스타일 기준으로 해석한다 — 상속 회귀(inherit revert) 규칙.
@@ -690,13 +690,13 @@ export function deleteTextFromInline(
  * @returns 편집 반영된 새 콘텐츠 배열
  * @throws `at`/`deleteCount`가 평문 범위를 벗어나면 Error
  */
-function spliceTextIntoRuns(
+const spliceTextIntoRuns = (
   items: readonly (string | TextInlineData)[],
   at: number,
   deleteCount: number,
   insertText: string | undefined,
   insertStyle: TextInlineStyle | undefined,
-): (string | TextInlineData)[] {
+): (string | TextInlineData)[] => {
   let remaining = at;
   let index = 0;
   while (index < items.length) {
@@ -809,15 +809,15 @@ function spliceTextIntoRuns(
   }
 
   return mergeInlineItems(result);
-}
+};
 
 /** 아이템의 평문 길이를 반환한다. */
-function itemLength(item: string | TextInlineData): number {
+const itemLength = (item: string | TextInlineData): number => {
   return typeof item === "string" ? item.length : item.content.length;
-}
+};
 
 /** 아이템의 [from, to) 부분 문자열을 같은 타입으로 잘라낸다. */
-function sliceItem(item: string | TextInlineData, from: number, to: number): string | TextInlineData {
+const sliceItem = (item: string | TextInlineData, from: number, to: number): string | TextInlineData => {
   if (typeof item === "string") return item.slice(from, to);
   return {
     content: item.content.slice(from, to),
@@ -825,17 +825,17 @@ function sliceItem(item: string | TextInlineData, from: number, to: number): str
     ...(item.textInlineStyle !== undefined && { textInlineStyle: item.textInlineStyle }),
     ...pickAtomicTokenFields(item),
   };
-}
+};
 
 /** 인라인 아이템의 스타일을 반환한다 (문자열이면 undefined). */
-function itemStyle(item: string | TextInlineData | undefined): TextInlineStyle | undefined {
+const itemStyle = (item: string | TextInlineData | undefined): TextInlineStyle | undefined => {
   return typeof item === "string" || item === undefined ? undefined : item.textInlineStyle;
-}
+};
 
 /** 인라인 아이템의 문자 스타일 이름을 반환한다 (문자열이면 undefined). */
-function itemCharacterStyleName(item: string | TextInlineData | undefined): string | undefined {
+const itemCharacterStyleName = (item: string | TextInlineData | undefined): string | undefined => {
   return typeof item === "string" || item === undefined ? undefined : item.characterStyleName;
-}
+};
 
 /**
  * 삽입점이 아이템 중간에 걸친 경우 삽입 텍스트의 스타일을 결정한다.
@@ -843,47 +843,47 @@ function itemCharacterStyleName(item: string | TextInlineData | undefined): stri
  * 걸친 아이템의 스타일을 이어받는다 — 타이핑 연속성(직전 글자와 같은 런에
  * 이어짐)과 런 분할 최소화를 위한 규칙이다.
  */
-function itemStyleAtStart(
+const itemStyleAtStart = (
   item: string | TextInlineData,
   _offsetInItem: number
-): TextInlineStyle | undefined {
+): TextInlineStyle | undefined => {
   return itemStyle(item);
-}
+};
 
 /**
  * 삽입점이 아이템 경계(삭제 없음)인 경우 삽입 텍스트의 스타일을 결정한다.
  *
  * 직전 아이템의 스타일을 이어받는다 — 커서 앞 글자와 동일 스타일 연속성.
  */
-function itemStyleAtBoundary(
+const itemStyleAtBoundary = (
   items: readonly (string | TextInlineData)[],
   boundaryIndex: number,
-): TextInlineStyle | undefined {
+): TextInlineStyle | undefined => {
   return itemStyle(boundaryIndex > 0 ? items[boundaryIndex - 1] : undefined);
-}
+};
 
-function itemCharacterStyleAtBoundary(
+const itemCharacterStyleAtBoundary = (
   items: readonly (string | TextInlineData)[],
   boundaryIndex: number,
-): string | undefined {
+): string | undefined => {
   return itemCharacterStyleName(boundaryIndex > 0 ? items[boundaryIndex - 1] : undefined);
-}
+};
 
-function boundaryRunStyle(
+const boundaryRunStyle = (
   items: readonly (string | TextInlineData)[],
   prevIndex: number,
-): TextInlineStyle | undefined {
+): TextInlineStyle | undefined => {
   if (prevIndex < 0) return undefined;
   return itemStyle(items[prevIndex]);
-}
+};
 
-function boundaryRunCharacterStyle(
+const boundaryRunCharacterStyle = (
   items: readonly (string | TextInlineData)[],
   prevIndex: number,
-): string | undefined {
+): string | undefined => {
   if (prevIndex < 0) return undefined;
   return itemCharacterStyleName(items[prevIndex]);
-}
+};
 
 /**
  * 인라인 아이템 배열을 정규화한다 — 빈 아이템 제거 + 셸 객체 문자열 환원 + 인접 동일 스타일 병합.
@@ -896,7 +896,7 @@ function boundaryRunCharacterStyle(
  * @param items - 정규화할 인라인 아이템 배열 (변경하지 않음)
  * @returns 정규화된 새 아이템 배열
  */
-function mergeInlineItems(items: (string | TextInlineData)[]): (string | TextInlineData)[] {
+const mergeInlineItems = (items: (string | TextInlineData)[]): (string | TextInlineData)[] => {
   const result: (string | TextInlineData)[] = [];
   for (const raw of items) {
     const hasContent = typeof raw === "string" ? raw.length > 0 : raw.content.length > 0;
@@ -940,7 +940,7 @@ function mergeInlineItems(items: (string | TextInlineData)[]): (string | TextInl
     );
   }
   return result;
-}
+};
 
 /**
  * 저장된 인라인 콘텐츠를 정규화한다 — 셸 객체 문자열 환원 + 인접 문자열 병합
@@ -974,14 +974,14 @@ export function normalizeInlineContent(
 }
 
 /** 인라인 콘텐츠를 얕게 복제한다 (no-op 편집용). */
-function cloneInlineContent(content: string | (string | TextInlineData)[]): (string | TextInlineData)[] {
+const cloneInlineContent = (content: string | (string | TextInlineData)[]): (string | TextInlineData)[] => {
   if (typeof content === "string") return [content];
   const result: (string | TextInlineData)[] = [];
   for (const item of content) {
     result.push(typeof item === "string" ? item : { ...item });
   }
   return result;
-}
+};
 
 /**
  * 런 맵의 `[start, end)` 구간에 문자 스타일 이름(`characterStyleName`)을 설정/해제한다.

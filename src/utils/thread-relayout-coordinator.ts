@@ -19,16 +19,19 @@
 import type { DocumentEngine } from "@/engine";
 import { TextFrameEngine as PEClass } from "@/engine";
 import type { LayoutTextFrameElement } from "@/components";
+import { createLogger } from "@/utils/logger";
+
+const logger = createLogger("ThreadRelayout");
 
 /** flush 실행 컨텍스트 — 요소별로 달라지는 2개 소스만 주입한다. */
-export interface StoryRelayoutContext {
+export type StoryRelayoutContext = {
   /** 스레드 소유 엔진 (document 엔진 또는 독립 루트의 위임 엔진) */
   engine: DocumentEngine | undefined;
   /** 포커스 문단 id getter (pinned 전달용). 없으면 undefined */
   focusedTextFrameId: string | undefined;
   /** 문서/페이지 요소 스코프의 전체 문단 순회 */
   queryTextFrames(): Iterable<LayoutTextFrameElement>;
-}
+};
 
 /** flush 종료 시 영향 프레임 dirty 소진 검사를 수행할지 (기본 false). */
 export const THREAD_RELAYOUT_ASSERT = (() => {
@@ -127,8 +130,8 @@ export function flushThreadRelayout(
     for (const textFrameId of affectedtextFrames) {
       const pe = pendingLookup.get(textFrameId);
       if (pe instanceof PEClass && pe.hasPendingChanges) {
-        console.error(
-          `[layout-element] thread relayout incomplete: frame ${textFrameId} still has pending changes after flush`,
+        logger.error(
+          `thread relayout incomplete: frame ${textFrameId} still has pending changes after flush`,
         );
       }
     }
@@ -210,10 +213,10 @@ export function hasUnsyncedThreadtextFrames(ctx: StoryRelayoutContext): boolean 
  * @param ctx - 문단 스코프 (document 또는 page 요소)
  * @returns id → 문단 요소 맵
  */
-function buildDomTextFrameMap(ctx: StoryRelayoutContext): Map<string, LayoutTextFrameElement> {
+const buildDomTextFrameMap = (ctx: StoryRelayoutContext): Map<string, LayoutTextFrameElement> => {
   const map = new Map<string, LayoutTextFrameElement>();
   for (const p of ctx.queryTextFrames()) {
     if (p.id) map.set(p.id, p);
   }
   return map;
-}
+};

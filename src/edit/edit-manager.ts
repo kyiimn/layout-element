@@ -29,8 +29,6 @@ import { LayoutEditController } from "./layout-edit-controller";
 import { LayoutSelectionController } from "./layout-selection-controller";
 import { PlaceGunController } from "./place-gun-controller";
 import { createLogger } from "@/utils/logger";
-
-const editManagerLogger = createLogger("EditManager");
 import { ThreadLinkController } from "./thread-link-controller";
 import { threadtextFrameCoverage, filterTopLevelLayouts, findStoryByTextFrameId, resolveThreadFocusTarget } from "./edit-manager-introspect";
 import { clipRangeTotextFrame, computeThreadSelectionMaskRects, clampOffsetToThreadChain, findThreadByTextFrameId, mapPointToThreadtextFrames, type ThreadtextFrameHit } from "./thread-selection";
@@ -52,12 +50,14 @@ import type { FrameRole } from "@/types/layout";
 import { LayoutImageElement } from "@/components/layout/image.element";
 import { ImageEditController } from "./image-edit-controller";
 import { DEFAULT_SHORTCUT_METRIC_STEPS, INLINE_MARKER_SENTINEL, PARAGRAPH_STYLE_FIELDS, TEXT_INLINE_STYLE_FIELDS, type ShortcutMetricSteps } from "@/constants";
-import { normalizeParagraphBlocks, shouldClearParagraphFieldOverride } from "@/engine/style-resolver";
+import { normalizeParagraphBlocks, shouldClearParagraphFieldOverride, areStructuredValuesEqual } from "@/engine/style-resolver";
 import { canonicalizeVariablePlaceholder } from "@/engine/master-resolver";
 import { deleteRangeFromRunMap, insertAtomicTokenIntoContent, isLongDocTokenRun, resolveRunBaseStyleForOffset, spliceParagraphBlocks } from "./run-map";
 import { spliceNoteContent } from "./note-content-splice";
 import { NoteTextController } from "./note-text-controller";
 import { getMountedPages } from "./snap-context";
+
+const editManagerLogger = createLogger("EditManager");
 
 const DEFAULT_TABLE_CONT_PAGE_WIDTH_MM = 210;
 const DEFAULT_TABLE_CONT_PAGE_HEIGHT_MM = 297;
@@ -1409,7 +1409,7 @@ export class EditManager {
     const displayStr = ctxVal && ctxVal.length > 0 ? ctxVal : canonicalizeVariablePlaceholder(kind);
     const { text: plain, runMap } = inlineToPlain(note.content);
     const sel = focused.selection;
-    const hasSel = sel !== null && sel.start < sel.end;
+    const hasSel = sel !== null && sel.start !== sel.end;
     const rawInsertAt = hasSel ? Math.max(0, Math.min(sel.start, sel.end)) : focused.noteOffset;
     const insertAt = Math.max(0, Math.min(rawInsertAt, plain.length));
     const deleteLen = hasSel ? Math.min(plain.length, Math.max(sel.start, sel.end)) - insertAt : 0;
@@ -1818,7 +1818,7 @@ export class EditManager {
     const textFrameIds = thread?.textFrameIds ?? [];
 
     const model = (controller as unknown as { _textFrame: LayoutTextFrameElement })._textFrame.model;
-    const isMultiBlock = model != null && (model.plainText.includes('\n') || (model.paragraphs?.length ?? 0) > 0);
+    const isMultiBlock = model !== undefined && model !== null && (model.plainText.includes('\n') || (model.paragraphs?.length ?? 0) > 0);
     // 다중 블록 스레드에서는 블록별 문단 속성이 StoryData.paragraphs 단일 소스에 저장되므로
     // verticalAlign(프레임 박스 전용)만 타 프레임에 전파한다.
     const siblingPatch: Partial<ParagraphStyle> = isMultiBlock
@@ -6817,10 +6817,12 @@ export class EditManager {
     if (!doc) return false;
     if (!doc.lockups || doc.lockups.length === 0) return false;
     const normalized = normalizeDocumentData(doc);
-    if (JSON.stringify(doc.lockups) === JSON.stringify(normalized.lockups ?? [])) return false;
-    host.data = normalized;
-    this._syncLockupSelectedAttribute();
-    return true;
+    if (!areStructuredValuesEqual(doc.lockups, normalized.lockups ?? [])) {
+      host.data = normalized;
+      this._syncLockupSelectedAttribute();
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -7572,17 +7574,27 @@ export class EditManager {
    * 체인 이월 블록)로 넘어가면 컨트롤러가 재호스트한다. hostElement 없이의
    * 포커스는 상태만 갱신한다 (커밋 DOM 개입 없음).
    */
-  focusNote(footnoteId: string, noteOffset: number, hostElement?: NoteEditHost): void {
+  focusNote(
+    footnoteId: string,
+    noteOffset: number,
+    hostElement?: NoteEditHost,
+    options?: { selection?: NoteSelectionRange | null; bias?: CursorBias },
+  ): void {
     this._flushProgressiveDisplay();
     if (this._focusedController !== null) this.blurTextFrame();
-    const next: FocusedNoteState = { footnoteId, noteOffset: Math.max(0, noteOffset), bias: 'start', selection: null };
+    const next: FocusedNoteState = {
+      footnoteId,
+      noteOffset: Math.max(0, noteOffset),
+      bias: options?.bias ?? 'start',
+      selection: options?.selection ?? null,
+    };
     const prev = this._focusedNote;
     this._focusedNote = next;
     if (prev?.footnoteId !== next.footnoteId || prev?.noteOffset !== next.noteOffset) {
       this._notePending.setPendingNextStyle(undefined);
     }
     if (prev?.footnoteId !== next.footnoteId) {
-      this._notePending.resetLastStyleJson();
+      this._notePending.resetLastStyleSnapshot();
       this._dispatchNoteFocus(footnoteId);
     }
     this._notifyNoteStyleChange();
@@ -7709,7 +7721,7 @@ export class EditManager {
     this._destroyNoteEditSession();
     this._focusedNote = null;
     this._notePending.setPendingNextStyle(undefined);
-    this._notePending.resetLastStyleJson();
+    this._notePending.resetLastStyleSnapshot();
     this._dispatchNoteFocus(null);
   }
 
@@ -7755,15 +7767,16 @@ export class EditManager {
       // 같은 표면·같은 위치 복귀 — 상태만이 아니라 커밋 DOM(세션)도 복원한다.
       // 머터리얼라이즈 판정은 포커스 상태를 읽으므로 상태 복원이 선행한다;
       // 소유 커버리지 프레임이 parked 상태면 먼저 머터리얼라이즈해 재마운트한다.
-      this.focusNote(ref.footnoteId, ref.noteOffset);
-      if (ref.selection !== null || ref.bias !== "start") {
-        this.moveNoteCaret(ref.noteOffset, ref.selection, ref.bias);
-      }
+      this.focusNote(ref.footnoteId, ref.noteOffset, undefined, {
+        selection: ref.selection,
+        bias: ref.bias,
+      });
       this._materializeOwnedNoteFrame(ref.footnoteId);
       const coverages = this.getNoteBlockCoverages(ref.footnoteId);
       const spans = coverages.map((c) => ({ host: c, start: c.start, end: c.end }));
       const owned = findOwningHost(spans, ref.noteOffset)?.host ?? null;
       if (owned !== null) {
+        this._selectFrameForNoteHost(owned.frameElement);
         this._ensureNoteEditSession(ref.footnoteId, owned.frameElement);
       }
       return;
@@ -8089,22 +8102,17 @@ export class EditManager {
   setNoteBodyText(
     bodyText: string,
     caretNoteOffset: number,
-    options?: { nextStyleName?: string },
+    options?: { nextStyleName?: string; replaceRange?: { start: number; end: number } },
   ): boolean {
     const focused = this._focusedNote;
     if (focused === null) return false;
     const note = this.readFootnote(focused.footnoteId);
     if (note === undefined) return false;
-    this._focusedNote = {
-      footnoteId: focused.footnoteId,
-      noteOffset: Math.max(0, caretNoteOffset),
-      bias: 'start',
-      selection: null,
-    };
     const spliceOptions = {
       cursorOffset: focused.noteOffset,
       ...(this._notePending.pendingNextStyle !== undefined ? { insertStyle: this._notePending.pendingNextStyle } : {}),
       ...(options?.nextStyleName !== undefined ? { nextStyleName: options.nextStyleName } : {}),
+      ...(options?.replaceRange !== undefined ? { replaceRange: options.replaceRange } : {}),
     };
     const spliced = spliceNoteContent(
       note,
@@ -8112,6 +8120,12 @@ export class EditManager {
       spliceOptions,
     );
     if (spliced === null) return false;
+    this._focusedNote = {
+      footnoteId: focused.footnoteId,
+      noteOffset: Math.max(0, caretNoteOffset),
+      bias: 'start',
+      selection: null,
+    };
     const committed = this.updateFootnoteContent(focused.footnoteId, spliced.content, spliced.paragraphs ?? []);
     if (committed && spliced.deletedRange !== undefined) {
       this._pruneOrphanedNoteTokens(
@@ -8152,7 +8166,7 @@ export class EditManager {
     if (focused === null) return false;
     if (Object.keys(textPatch).length === 0) return false;
     const selection = focused.selection;
-    if (selection === null || selection.start >= selection.end) {
+    if (selection === null || selection.start === selection.end) {
       this._notePending.setPendingNextStyle({
         ...(this._notePending.pendingNextStyle ?? this._notePending.pendingBaseStyle),
         ...textPatch,
@@ -8249,15 +8263,24 @@ export class EditManager {
     return committed;
   }
 
-  /** 각주/미주 유효 텍스트·문단 스타일(상속 포함)을 마운트된 소유 엔진에서 산출한다. */
+  /** 각주/미주 유효 텍스트·문단 스타일(상속 포함)을 소유 엔진(마운트 우선, 미마운트 폴백)에서 산출한다. */
   _noteFootnoteEffectiveStyles(footnoteId: string): { textStyle: TextStyle; paragraphStyle: ParagraphStyle } {
-    for (const entry of this._resolveNoteChainEntries(footnoteId)) {
-      if (entry.frameElement === null) continue;
+    const entries = this._resolveNoteChainEntries(footnoteId);
+    const resolveFromEntry = (entry: (typeof entries)[number]): { textStyle: TextStyle; paragraphStyle: ParagraphStyle } | null => {
       if (entry.channel === 'stream') {
-        return entry.tableEngine?.tableFootnoteArea?.metricsEngine.resolveFootnoteEffectiveStyles()
-          ?? { textStyle: {}, paragraphStyle: {} };
+        const metrics = entry.tableEngine?.tableFootnoteArea?.metricsEngine;
+        return metrics !== undefined ? metrics.resolveFootnoteEffectiveStyles() : null;
       }
-      if (entry.engine) return entry.engine.resolveFootnoteEffectiveStyles();
+      return entry.engine !== undefined ? entry.engine.resolveFootnoteEffectiveStyles() : null;
+    };
+    for (const entry of entries) {
+      if (entry.frameElement === null) continue;
+      const resolved = resolveFromEntry(entry);
+      if (resolved !== null) return resolved;
+    }
+    for (const entry of entries) {
+      const resolved = resolveFromEntry(entry);
+      if (resolved !== null) return resolved;
     }
     return { textStyle: {}, paragraphStyle: {} };
   }
@@ -8558,7 +8581,7 @@ export class EditManager {
   private _toggleNoteOrPendingStyle<K extends keyof TextInlineStyle>(field: K, value: NonNullable<TextInlineStyle[K]>): void {
     const focused = this._focusedNote;
     if (focused === null) return;
-    if (focused.selection !== null && focused.selection.start < focused.selection.end) {
+    if (focused.selection !== null && focused.selection.start !== focused.selection.end) {
       this._toggleNoteSelectionStyle(field, value);
     } else {
       this._toggleNotePendingStyle(field, value);
@@ -8569,7 +8592,7 @@ export class EditManager {
   private _adjustNoteOrPendingMetric(field: NumericInlineMetricField, delta: number): void {
     const focused = this._focusedNote;
     if (focused === null) return;
-    if (focused.selection !== null && focused.selection.start < focused.selection.end) {
+    if (focused.selection !== null && focused.selection.start !== focused.selection.end) {
       this._adjustNoteSelectionMetric(field, delta);
     } else {
       this._adjustNotePendingMetric(field, delta);
@@ -8827,12 +8850,19 @@ export class EditManager {
       const ens = doc.endnotes ?? [];
       const target = ens.find((e) => e.id === endnoteId);
       if (!target) return null;
-      const paragraphsChanged = paragraphs !== undefined && target.paragraphs !== paragraphs;
+      const nextParagraphs = paragraphs !== undefined && paragraphs.length > 0 ? paragraphs : undefined;
+      const paragraphsChanged = paragraphs !== undefined && target.paragraphs !== nextParagraphs;
       const next = {
         ...doc,
-        endnotes: ens.map((e) =>
-          e.id === endnoteId ? { ...e, content, ...(paragraphsChanged && { paragraphs }) } : e,
-        ),
+        endnotes: ens.map((e) => {
+          if (e.id !== endnoteId) return e;
+          const updated: NoteItemData = { ...e, content };
+          if (paragraphsChanged) {
+            if (nextParagraphs !== undefined) updated.paragraphs = nextParagraphs;
+            else delete updated.paragraphs;
+          }
+          return updated;
+        }),
       };
       const body: (string | TextInlineData)[] =
         typeof content === "string" ? (content.length > 0 ? [content] : []) : content;

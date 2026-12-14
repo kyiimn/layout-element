@@ -1311,4 +1311,45 @@ describe("footnote glyph strip/skip & split-block contracts (WU-A/B)", () => {
     expect(result.blocks[0]?.heightMm).toBe(10);
     expect(result.blocks[0]?.yMm).toBe(90);
   });
+
+  it("hangingIndent 2패스에서도 각주 블록별 styleName·paragraphStyle(textAlign 등)을 보존한다", () => {
+    const measured = measureFootnoteWithEngine({
+      note: {
+        id: "fn-hang-style",
+        content: ["첫 줄\n둘째 문단"],
+        paragraphs: [
+          { styleName: "FnBlockStyle" },
+          { textStyle: { fontSize: 6 } },
+        ],
+      },
+      noteNumberText: "1",
+      widthMm: 80,
+      maxHeightMm: 100,
+      options: {
+        ...DEFAULT_FOOTNOTE_OPTIONS,
+        hangingIndent: true,
+      },
+      inheritTextStyle: { fontFamily: "sans-serif", fontSize: 3.5 },
+      inheritParagraphStyle: { lineGap: 1.25 },
+      resources: {
+        fontLoader: FontLoaderEngineImpl.create(),
+        colorRegistry: ColorRegistryEngineImpl.create(),
+        ppm: 96 / 25.4,
+      },
+      styles: [
+        {
+          name: "FnBlockStyle",
+          paragraphStyle: { lineGap: 3 },
+        },
+      ],
+    });
+
+    expect(measured.lines.length).toBe(2);
+    // 블록 0의 styleName("FnBlockStyle", lineGap: 3)이 2패스에서도 유지되어야 한다 (3.5 * 3 = 10.5mm).
+    const firstLineH = measured.lineHeightsMm[0] ?? 0;
+    const secondLineH = measured.lineHeightsMm[1] ?? 0;
+    expect(firstLineH).toBeCloseTo(10.5, 3);
+    // 블록 1의 textStyle(fontSize: 6)이 2패스에서도 유지되어야 한다 (6 * 1.25 = 7.5mm).
+    expect(secondLineH).toBeCloseTo(7.5, 3);
+  });
 });

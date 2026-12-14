@@ -10,6 +10,7 @@ import {
 } from "./footnote-layout";
 import type { ResolvedNoteNumber } from "./note-numbering";
 import { substituteNoteReferences } from "./note-numbering";
+import { areStructuredValuesEqual, resolveFootnoteEffectiveStylesFromBase } from "./style-resolver";
 import {
   DEFAULT_ENDNOTE_OPTIONS,
   type EndnoteOptions,
@@ -63,6 +64,7 @@ import {
   DEFAULT_HANGING_PUNCTUATION,
   DEFAULT_LEFT_INDENT,
   DEFAULT_LETTER_SPACING,
+  DEFAULT_LINE_GAP,
   DEFAULT_LINE_GAP_MODE,
   DEFAULT_RIGHT_INDENT,
   DEFAULT_SPACE_AFTER,
@@ -2075,7 +2077,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const spaceBeforeMm = isFirstOfBlock && !isFirstLineInColumn ? Math.max(0, effPs.spaceBefore ?? 0) : 0;
     const lineTopMm = this._data.parentAbsRect.absTop + alignOffsetMm + cumulativeTopMm + spaceBeforeMm;
     const lineWidthMm = this._columnWidths[columnIndex];
-    const lineGap = effPs.lineGap!;
+    const lineGap = effPs.lineGap ?? DEFAULT_LINE_GAP;
     const lineGapMode = effPs.lineGapMode ?? DEFAULT_LINE_GAP_MODE;
     const lineHeightMm = computeLineHeightMm(lineGap, lineGapMode, pendingMaxFontSizeMm);
 
@@ -3042,7 +3044,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     for (const column of this._columnContents) {
       for (const line of column) {
         const effPs = this._getBlockParagraphStyle(line.blockIndex);
-        const lineGap = effPs.lineGap!;
+        const lineGap = effPs.lineGap ?? DEFAULT_LINE_GAP;
         const lineGapMode = effPs.lineGapMode ?? DEFAULT_LINE_GAP_MODE;
         const maxFs = this._computeLineMaxFontSize(line);
         line.maxFontSize = maxFs;
@@ -3561,7 +3563,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     if (line && line.lineHeight === undefined) {
       const effPs = this._getBlockParagraphStyle(line.blockIndex);
       const maxFs = this._computeLineMaxFontSize(line);
-      const lineGap = effPs.lineGap!;
+      const lineGap = effPs.lineGap ?? DEFAULT_LINE_GAP;
       const lineGapMode = effPs.lineGapMode ?? DEFAULT_LINE_GAP_MODE;
       line.maxFontSize = maxFs;
       line.lineHeight = computeLineHeightMm(lineGap, lineGapMode, maxFs);
@@ -4989,9 +4991,10 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
       // 스팬 수렴은 전 컬럼이 동일 밴드 하단을 공유한다(InDesign 스팬 계약) — 단일
       // 결과를 복제하고, 경계 진동 이월이 확정되면 컬럼별 푸시 한계를 적용한다.
+      const firstResultBottom = results[0]?.bodyMaxBottomMm;
       const nextLimits = spanned
         ? (spannedPushedLimits ??
-          Array.from({ length: this._columnContents.length }, () => results[0]!.bodyMaxBottomMm))
+          Array.from({ length: this._columnContents.length }, () => firstResultBottom ?? 0))
         : results.map((res) => res.bodyMaxBottomMm);
       const signature = nextLimits.map((v) => Math.round(v * 1e6) / 1e6).join(",");
       const revisited = seenLimits.get(signature);
@@ -5064,20 +5067,12 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    * InDesign 표준처럼 각주 본문은 지정 문단 스타일이 없으면 본문 스타일을 그대로 상속한다 (기본 축소 없음).
    */
   public resolveFootnoteEffectiveStyles(): { textStyle: TextStyle; paragraphStyle: ParagraphStyle } {
-    const fnStyleName = this._footnoteContext?.options.footnoteParagraphStyleName;
-    const namedFnStyle = fnStyleName
-      ? this._namedStyles?.find((s) => s.name === fnStyleName)
-      : undefined;
-    return {
-      textStyle: {
-        ...this.effectiveTextStyle,
-        ...(namedFnStyle?.textStyle ?? {}),
-      },
-      paragraphStyle: {
-        ...this.effectiveParagraphStyle,
-        ...(namedFnStyle?.paragraphStyle ?? {}),
-      },
-    };
+    return resolveFootnoteEffectiveStylesFromBase(
+      this.effectiveTextStyle,
+      this.effectiveParagraphStyle,
+      this._footnoteContext?.options.footnoteParagraphStyleName,
+      this._namedStyles,
+    );
   }
 
   /**
@@ -7425,7 +7420,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       this._paragraphs !== undefined &&
       normalized !== undefined &&
       this._paragraphs.length === normalized.length &&
-      JSON.stringify(this._paragraphs) === JSON.stringify(normalized)
+      areStructuredValuesEqual(this._paragraphs, normalized)
     ) {
       return;
     }
@@ -8152,13 +8147,15 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   }
 
   public getBlockIndicesInRange(startOffset: number, endOffset: number): { startBlock: number; endBlock: number } {
-    if (startOffset >= endOffset) {
+    if (startOffset === endOffset) {
       const b = this.getBlockIndexAt(startOffset);
       return { startBlock: b, endBlock: b };
     }
+    const lo = Math.min(startOffset, endOffset);
+    const hi = Math.max(startOffset, endOffset);
     return {
-      startBlock: this.getBlockIndexAt(startOffset),
-      endBlock: this.getBlockIndexAt(endOffset - 1),
+      startBlock: this.getBlockIndexAt(lo),
+      endBlock: this.getBlockIndexAt(hi - 1),
     };
   }
 
@@ -8212,14 +8209,16 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     startOffset: number,
     endOffset: number,
   ): { name: string | null; mixed: boolean; hasOverride: boolean } {
-    if (endOffset <= startOffset) return { name: null, mixed: false, hasOverride: false };
+    const lo = Math.min(startOffset, endOffset);
+    const hi = Math.max(startOffset, endOffset);
+    if (hi <= lo) return { name: null, mixed: false, hasOverride: false };
     const runs = this._styleRuns ?? (this._styleRuns = this._buildStyleRuns());
     let firstSeen = false;
     let firstName: string | null = null;
     let hasOverride = false;
     for (const run of runs) {
-      if (run.end <= startOffset) continue;
-      if (run.start >= endOffset) break;
+      if (run.end <= lo) continue;
+      if (run.start >= hi) break;
       const name = run.characterStyleName ?? null;
       if (!firstSeen) {
         firstSeen = true;

@@ -1,37 +1,30 @@
 import type { TextInlineStyle } from "@/types";
 import type { NumericInlineMetricField } from "../run-map";
 import { adjustMetricValue } from "./style-shortcuts";
+import { areStructuredValuesEqual } from "@/engine/style-resolver";
 
 /**
  * 커서 상태 대기(pending) 스타일 상태 머신 (NOTE_EDITING_SHARED_MECHANISM_PLAN §6 B-2).
  *
  * 본문·각주 표면이 공유하는 "다음 입력에 적용될 스타일"의 보관·해제 규칙이다.
- * 값(`value`)과 styleChange dedupe 기준(`lastStyleJson`)을 함께 소유한다 —
- * `set`이 lastStyleJson을 리셋하는 이유는, pending 해제 시 `_emitStyleChange`가
+ * 값(`value`)과 styleChange dedupe 기준(`_lastStyleSnapshot`)을 함께 소유한다 —
+ * `set`이 `_lastStyleSnapshot`을 리셋하는 이유는, pending 해제 시 `_emitStyleChange`가
  * 커서 위치 유효 스타일을 이전과 비교할 때 pending 설정 전 값과 동일하면 이벤트가
  * 생략(dedupe)되는 것을 막기 위함이다. pending이 있는 동안 currentStyle 비교
  * 기준은 무의미하므로 리셋이 안전하다.
  */
 export class PendingStyleState {
   private _value: Partial<TextInlineStyle> | undefined;
-  private _lastStyleJson: string | null = null;
+  private _lastStyleSnapshot: unknown;
+  private _hasLastStyleSnapshot = false;
 
   /** 현재 대기 스타일. 없으면 `undefined`. */
   get value(): Partial<TextInlineStyle> | undefined {
     return this._value;
   }
 
-  /** styleChange dedupe 기준 JSON (컨트롤러의 `_emitStyleChange`가 소비). */
-  get lastStyleJson(): string | null {
-    return this._lastStyleJson;
-  }
-
-  set lastStyleJson(json: string | null) {
-    this._lastStyleJson = json;
-  }
-
   /**
-   * 직렬화된 `currentStyle`이 직전 발행과 다를 때만 `emit()`을 호출한다.
+   * 스냅샷 기준 `currentStyle`이 직전 발행과 다를 때만 `emit()`을 호출한다.
    * 본문과 각주 표면이 동일한 styleChange dedupe 계약을 공유한다.
    *
    * @param currentStyle - 현재 커서/선택의 유효 스타일
@@ -40,9 +33,11 @@ export class PendingStyleState {
    * @throws 없음
    */
   emitStyleChangeIfChanged(currentStyle: unknown, emit: () => void): boolean {
-    const json = JSON.stringify(currentStyle);
-    if (json === this._lastStyleJson) return false;
-    this._lastStyleJson = json;
+    if (this._hasLastStyleSnapshot && areStructuredValuesEqual(this._lastStyleSnapshot, currentStyle)) {
+      return false;
+    }
+    this._lastStyleSnapshot = currentStyle;
+    this._hasLastStyleSnapshot = true;
     emit();
     return true;
   }
@@ -52,15 +47,16 @@ export class PendingStyleState {
    *
    * @throws 없음
    */
-  resetLastStyleJson(): void {
-    this._lastStyleJson = null;
+  resetLastStyleSnapshot(): void {
+    this._lastStyleSnapshot = undefined;
+    this._hasLastStyleSnapshot = false;
   }
 
   /** 대기 스타일 설정. `undefined` 전달 시 해제 (styleChange는 발화하지 않는다). */
   set(style: Partial<TextInlineStyle> | undefined): void {
     this._value = style;
     if (style !== undefined) {
-      this._lastStyleJson = null;
+      this.resetLastStyleSnapshot();
     }
   }
 

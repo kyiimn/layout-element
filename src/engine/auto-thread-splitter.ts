@@ -37,12 +37,12 @@ import { TableEngine } from "./table-engine";
  *
  * `collectAutoThreadChains` 내부에서만 소비되는 중간 구조다.
  */
-interface BodytextFrameRef {
+type BodytextFrameRef = {
   /** 프레임 문단 id (프레임 엔진의 id — 없으면 수집 단계에서 제외) */
   id: string;
   /** 그룹핑 키 — body 프레임의 contentUid(기사 UID) 우선, 없으면 소속 group-article 프레임 id */
   groupKey: string;
-}
+};
 
 /**
  * 프레임 엔진 트리에서 body 프레임(프레임 소유 후보)를 선순회하며 수집한다.
@@ -56,12 +56,12 @@ interface BodytextFrameRef {
  * @param out - 수집 결과 누적 버퍼 (변이 대상 — 재귀 공유)
  * @param visited - 방문한 group-article 프레임 집합 (같은 프레임 재방문 방지)
  */
-function collectBodyFramees(
+const collectBodyFramees = (
   frame: FrameEngine,
   ownerGroupArticleId: string | undefined,
   out: BodytextFrameRef[],
   visited: Set<FrameEngine>,
-): void {
+): void => {
   const isGroupArticle = frame.role === 'group-article';
   const groupArticleId = isGroupArticle ? frame.data.id : ownerGroupArticleId;
 
@@ -90,7 +90,7 @@ function collectBodyFramees(
       }
     }
   }
-}
+};
 
 /**
  * 프레임가 소유한 첫 번째 TextFrameEngine을 찾는다 (트리 선순회).
@@ -98,7 +98,7 @@ function collectBodyFramees(
  * @param frame - 검색 대상 프레임
  * @returns 첫 번째 문단 엔진. 없으면 undefined.
  */
-function findFirstTextFrameEngine(frame: FrameEngine): TextFrameEngine | undefined {
+const findFirstTextFrameEngine = (frame: FrameEngine): TextFrameEngine | undefined => {
   for (const child of frame.childEngines) {
     if (child instanceof TextFrameEngine) return child;
   }
@@ -118,7 +118,7 @@ function findFirstTextFrameEngine(frame: FrameEngine): TextFrameEngine | undefin
     }
   }
   return undefined;
-}
+};
 
 /**
  * group-article 프레임들을 문서 트리에서 선순회 수집한다.
@@ -126,9 +126,9 @@ function findFirstTextFrameEngine(frame: FrameEngine): TextFrameEngine | undefin
  * @param page - 페이지 엔진
  * @returns group-article 프레임 배열 (문서 순서)
  */
-function collectGroupArticles(page: PageEngine): FrameEngine[] {
+const collectGroupArticles = (page: PageEngine): FrameEngine[] => {
   return page.findFrameEnginesByRole('group-article');
-}
+};
 
 /**
  * 엔진 트리에서 기사별 자동 스레드 체인을 수집한다.
@@ -260,10 +260,10 @@ export function collectAutoThreadChains(
  * @param id - 문단 id
  * @returns 일치하는 문단 엔진. 없으면 undefined.
  */
-function findTextFrameIn(pages: readonly PageEngine[], id: string): TextFrameEngine | undefined {
+const findTextFrameIn = (pages: readonly PageEngine[], id: string): TextFrameEngine | undefined => {
   for (const page of pages) {
     const found = page.findEngineById(id);
     if (found instanceof TextFrameEngine) return found;
   }
   return undefined;
-}
+};

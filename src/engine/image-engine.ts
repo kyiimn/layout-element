@@ -17,11 +17,11 @@ import { computeTextWrapSizeMm, clampAbsRectToContent, computeTransformedImageTe
 import { hasNonZeroCornerRadius } from "./corner-radius";
 import { computeObjectFit } from "./object-fit-engine";
 
-export interface RgbaData {
+export type RgbaData = {
   data: Uint8Array;
   width: number;
   height: number;
-}
+};
 
 /**
  * 행별 opaque 컬럼 bitmap을 빌드한다.
@@ -32,7 +32,7 @@ export interface RgbaData {
  * @param rgba - 원본 RGBA 데이터
  * @returns 행별 비트맵 배열
  */
-function buildOpaqueRowBitmap(rgba: RgbaData): Uint8Array[] {
+const buildOpaqueRowBitmap = (rgba: RgbaData): Uint8Array[] => {
   const { data, width, height } = rgba;
   const bytesPerRow = Math.ceil(width / 8);
   const result: Uint8Array[] = new Array(height);
@@ -50,7 +50,7 @@ function buildOpaqueRowBitmap(rgba: RgbaData): Uint8Array[] {
   }
 
   return result;
-}
+};
 
 export class ImageEngine {
   private _data: ImageEngineData;

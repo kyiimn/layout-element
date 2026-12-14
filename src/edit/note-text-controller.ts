@@ -50,6 +50,7 @@ import {
 } from "./note";
 import { LayoutCursorElement, LayoutSelectionElement } from "@/components";
 import type { NoteBlockCoverage, EditManager, NoteEditHost } from "./edit-manager";
+import type { NoteContentSpliceOptions } from "./note-content-splice";
 import type { ParagraphStyle, TextInlineStyle } from "@/types/style";
 
 /** 넓혀진 노트 편집 호스트 — 텍스트 프레임(스토리 채널) 또는 표(조각 스트림 채널). */
@@ -102,22 +103,33 @@ export class NoteTextController implements EditableTextSurface {
     // keydown Enter 인터셉트(`_handleKeydown`)가 1차 경로이고, 이것은 네이티브 개행
     // (Shift+Enter·브라우저 조합 확정)이 input으로 도달하는 경우의 안전망이다.
     const prevPlain = this._notePlainText();
-    this._commit(textarea.value, textarea.selectionStart);
+    const prevSel = this._normalizeNoteSelection(
+      this._manager.focusedNote?.selection,
+      prevPlain.length,
+    );
+    const caretOffset = textarea.selectionStart;
+    this._commit(
+      textarea.value,
+      caretOffset,
+      ...(prevSel !== null ? [{ replaceRange: prevSel }] : []),
+    );
     const focused = this._manager.focusedNote;
     if (focused !== null && focused.footnoteId === this._footnoteId) {
       const committedPlain = this._notePlainText();
       const prevNl = (prevPlain.match(/\r\n|\r|\n/g) ?? []).length;
       const newNl = (committedPlain.match(/\r\n|\r|\n/g) ?? []).length;
+      const nextOffset = committedPlain !== prevPlain ? focused.noteOffset : Math.max(0, caretOffset);
+      const nextSelection = committedPlain !== prevPlain ? focused.selection : null;
       if (newNl > prevNl) {
-        this._manager.moveNoteCaret(focused.noteOffset, focused.selection, "start");
+        this._manager.moveNoteCaret(nextOffset, nextSelection, "start");
       } else {
         // 커밋이 갱신한 기하로 행 소유권 1회 확정(타이핑 경계 bias) — 캐럿이 방금
         // 입력한 글자의 행을 따라간다(본문 `postRender` 재확정과 동등 — 각주 커밋은
         // 동기 완결이라 1단계 판정이다).
         this._manager.moveNoteCaret(
-          focused.noteOffset,
-          focused.selection,
-          this._typingBoundaryBias(focused.noteOffset),
+          nextOffset,
+          nextSelection,
+          this._typingBoundaryBias(nextOffset),
         );
       }
     }
@@ -141,9 +153,9 @@ export class NoteTextController implements EditableTextSurface {
    * @param y - 클라이언트 좌표 Y
    * @throws 없음
    */
-  handleNoteClick(x?: number, y?: number): void {
+  handleNoteClick(x?: number, y?: number, shiftKey?: boolean): void {
     if (!this._textInput.canWriteTextarea) return;
-    this._pointer.handleClick(x, y);
+    this._pointer.handleClick(x, y, shiftKey);
   }
 
   /**
@@ -254,7 +266,13 @@ export class NoteTextController implements EditableTextSurface {
       adjustedDelEnd,
       "",
     );
-    this._manager.updateFootnoteContent(this._footnoteId, result.content, result.paragraphs ?? [], false);
+    const committed = this._manager.updateFootnoteContent(
+      this._footnoteId,
+      result.content,
+      result.paragraphs ?? (note.paragraphs !== undefined ? [] : undefined),
+      false,
+    );
+    if (!committed) return true;
     this._manager._pruneOrphanedNoteTokens(prevRuns, adjustedDelStart, adjustedDelEnd);
     this._manager.moveNoteCaret(adjustedDelStart, null, "start");
     this._syncAfterNoteEdit({ mount: true, notifyStyle: true, notifyText: true });
@@ -302,11 +320,20 @@ export class NoteTextController implements EditableTextSurface {
       this._syncAfterNoteEdit({ mount: true, notifyStyle: true });
       return;
     }
-    const { replaceStart, replaceEnd, nextStyleName } = enterAction;
+    let { replaceStart, replaceEnd, nextStyleName } = enterAction;
+    if (normalizedSel !== null) {
+      const prevRuns = runMapFromContent(note.content);
+      const { adjustedDelStart, adjustedDelEnd } = deleteRangeFromRunMap(prevRuns, replaceStart, replaceEnd);
+      replaceStart = adjustedDelStart;
+      replaceEnd = adjustedDelEnd;
+    }
     this._manager.setNoteBodyText(
       `${plainBefore.slice(0, replaceStart)}\n${plainBefore.slice(replaceEnd)}`,
       replaceStart + 1,
-      nextStyleName !== undefined ? { nextStyleName } : undefined,
+      {
+        ...(nextStyleName !== undefined && { nextStyleName }),
+        ...(normalizedSel !== null && { replaceRange: { start: replaceStart, end: replaceEnd } }),
+      },
     );
     this._syncAfterNoteEdit({ mount: true, notifyStyle: false });
   }
@@ -505,7 +532,10 @@ export class NoteTextController implements EditableTextSurface {
         commitInput: () => this._handleInput(),
         notifyTextChange: () => this._manager.notifyNoteTextChange(),
         hasHost: () => this._hostFrame !== null,
-        insertionColor: (offset) => resolveCssColorName(this.getInsertionStyle(offset).color ?? ""),
+        insertionColor: (offset) => {
+          const style = this.getInsertionStyle(offset);
+          return resolveCssColorName(style.underlineColor ?? style.color ?? "");
+        },
         pendingStyle: () => this._manager.pendingNextStyle,
       },
       this._surface,
@@ -599,17 +629,8 @@ export class NoteTextController implements EditableTextSurface {
 
   /** 지정 범위의 텍스트를 치환하고 캐럿·오버레이·이벤트를 본문과 동일 계약으로 동기화한다. */
   replaceRange(start: number, end: number, text: string, insertStyle?: Partial<TextInlineStyle>): void {
-    const note = this._manager.readFootnote(this._footnoteId);
-    let adjStart = start;
-    if (note !== undefined && start < end) {
-      const prevRuns = runMapFromContent(note.content);
-      const { adjustedDelStart, adjustedDelEnd } = deleteRangeFromRunMap(prevRuns, start, end);
-      adjStart = adjustedDelStart;
-      this._surface.replaceRange(start, end, text, insertStyle);
-      this._manager._pruneOrphanedNoteTokens(prevRuns, adjustedDelStart, adjustedDelEnd);
-    } else {
-      this._surface.replaceRange(start, end, text, insertStyle);
-    }
+    const { adjStart, committed } = this._surface.replaceRangeResolved(start, end, text, insertStyle);
+    if (!committed) return;
     const nextCaret = adjStart + text.length;
     const bias = text.includes("\n") ? "start" : this._typingBoundaryBias(nextCaret);
     this._manager.moveNoteCaret(nextCaret, null, bias);
@@ -872,9 +893,13 @@ export class NoteTextController implements EditableTextSurface {
   }
 
   /** 조합/입력 결과를 EditManager 단일 경로로 커밋한다. */
-  private _commit(bodyText: string, caretNoteOffset: number): void {
+  private _commit(
+    bodyText: string,
+    caretNoteOffset: number,
+    options?: NoteContentSpliceOptions,
+  ): void {
     if (!this._textInput.canWriteTextarea) return;
-    this._manager.setNoteBodyText(bodyText, caretNoteOffset);
+    this._manager.setNoteBodyText(bodyText, caretNoteOffset, options);
   }
 
   /**

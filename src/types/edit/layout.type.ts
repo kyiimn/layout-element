@@ -24,10 +24,10 @@ export type LayoutEditType = 'move' | 'reparent';
  * `true`는 `{ type: 'move' }`와 동일하며, 하위 호환성을 보장한다.
  * `false`는 편집 모드 비활성화.
  */
-export interface LayoutEditModeConfig {
+export type LayoutEditModeConfig = {
   /** 편집 동작 타입 */
   type: LayoutEditType;
-}
+};
 
 /**
  * `layoutEditMode` setter 입력 타입.
@@ -45,7 +45,7 @@ export type LayoutEditModeInput = boolean | LayoutEditModeConfig;
  * 네 모드(text/layout/image/insert)는 동시에 하나만 활성화될 수 있으며,
  * 나머지는 항상 비활성화 상태이다.
  */
-export interface EditModeState {
+export type EditModeState = {
   /** 텍스트 편집 모드 활성 여부 */
   textEditMode: boolean;
   /** 레이아웃 편집 모드 활성 여부 */
@@ -56,7 +56,7 @@ export interface EditModeState {
   imageEditMode: boolean;
   /** 삽입 모드. `null`이면 비활성화 */
   insertMode: InsertMode | null;
-}
+};
 
 /**
  * 레이아웃 요소 추가 이벤트 상세 정보.
@@ -64,14 +64,14 @@ export interface EditModeState {
  * `layoutAdd` 이벤트는 레이아웃 요소(frame, textFrame, image)가 DOM에 추가될 때 발생한다.
  * 삽입 모드, reparent, 프로그래밍 방식(`appendChildData`) 모두 포함한다.
  */
-export interface LayoutAddEventDetail {
+export type LayoutAddEventDetail = {
   /** 추가된 요소 (LayoutFrameElement | LayoutTextFrameElement | LayoutImageElement) */
   element: HTMLElement;
   /** 추가된 요소의 부모 컨테이너 (LayoutPageElement | LayoutFrameElement) */
   container: HTMLElement;
   /** 추가 방식 */
   source: 'insert' | 'reparent' | 'programmatic';
-}
+};
 
 /**
  * 레이아웃 요소 제거 이벤트 상세 정보.
@@ -79,14 +79,14 @@ export interface LayoutAddEventDetail {
  * `layoutRemove` 이벤트는 레이아웃 요소(frame, textFrame, image)가 DOM에서 제거될 때 발생한다.
  * reparent 시 이전 컨테이너에서 제거되는 경우와 프로그래밍 방식 제거 모두 포함한다.
  */
-export interface LayoutRemoveEventDetail {
+export type LayoutRemoveEventDetail = {
   /** 제거된 요소 (LayoutFrameElement | LayoutTextFrameElement | LayoutImageElement) */
   element: HTMLElement;
   /** 제거되기 전 부모 컨테이너 (LayoutPageElement | LayoutFrameElement) */
   previousContainer: HTMLElement;
   /** 제거 방식 */
   source: 'reparent' | 'programmatic';
-}
+};
 
 /**
  * Frame 속성 변경 이벤트에서 변경된 속성을 식별하는 타입.
@@ -112,7 +112,7 @@ export type FramePropertyName = 'role' | 'contentUid' | 'groupMember' | 'priorit
  * });
  * ```
  */
-export interface ContextMenuEventDetail {
+export type ContextMenuEventDetail = {
   /** 우클릭이 발생한 요소 (frame 또는 document). `null`이면 빈 공간 우클릭 */
   element: LayoutFrameElement | LayoutPageElement | LayoutTableCellElement | null;
   /** 뷰포트 기준 마우스 X 좌표 (clientX) */
@@ -129,28 +129,28 @@ export interface ContextMenuEventDetail {
   allowMasterOverride?: boolean;
   /** 마스터 투영 프레임 우클릭 시 대상 페이지 ID */
   pageId?: string;
-}
+};
 
 /**
  * Place Gun / 호스트 자동 Override 요청 상세 정보.
  */
-export interface MasterAutoOverrideRequest {
+export type MasterAutoOverrideRequest = {
   pageId: string;
   rootMasterOriginId: string;
   targetMasterOriginId: string;
-}
+};
 
 /**
  * Primary Text/Image Frame 클릭·더블클릭 활성화 요청 상세 정보.
  */
-export interface MasterPrimaryActivateDetail {
+export type MasterPrimaryActivateDetail = {
   pageId: string;
   rootMasterOriginId: string;
   targetMasterOriginId: string;
   kind: 'text' | 'image';
   clientX: number;
   clientY: number;
-}
+};
 
 /**
  * Frame 속성 변경 이벤트 상세 정보.
@@ -167,7 +167,7 @@ export interface MasterPrimaryActivateDetail {
  * });
  * ```
  */
-export interface FramePropertyChangeEventDetail {
+export type FramePropertyChangeEventDetail = {
   /** 속성이 변경된 frame 요소 */
   frame: HTMLElement;
   /** 변경된 속성명 */
@@ -176,7 +176,7 @@ export interface FramePropertyChangeEventDetail {
   oldValue: FrameRole | FrameBorderRadius | FrameLineStyle | string[] | number | string | boolean | undefined;
   /** 변경 후 값 */
   newValue: FrameRole | FrameBorderRadius | FrameLineStyle | string[] | number | string | boolean | undefined;
-}
+};
 
 /**
  * 이미지 속성 변경 이벤트에서 변경된 속성을 식별하는 타입.
@@ -201,7 +201,7 @@ export type ImagePropertyName = 'x' | 'y' | 'width' | 'height' | 'objectFit' | '
  * });
  * ```
  */
-export interface ImagePropertyChangeEventDetail {
+export type ImagePropertyChangeEventDetail = {
   /** 속성이 변경된 이미지 요소 */
   image: LayoutImageElement;
   /** 변경된 속성명 */
@@ -217,7 +217,7 @@ export interface ImagePropertyChangeEventDetail {
    * - `'programmatic'`: 프로그래밍 방식 setter 호출
    */
   source: 'drag' | 'wheel' | 'programmatic';
-}
+};
 
 /**
  * lockup 변경 이벤트 상세 정보.

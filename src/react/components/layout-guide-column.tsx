@@ -3,12 +3,12 @@ import { LayoutGuideColumnElement } from '@/components';
 import type { GridRect } from '@/engine';
 import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
-export interface LayoutGuideColumnProps {
+export type LayoutGuideColumnProps = {
   rect?: GridRect;
   visible?: boolean;
   fontSize?: number;
   lineHeight?: number;
-}
+};
 
 export const LayoutGuideColumn = forwardRef<LayoutGuideColumnElement, LayoutGuideColumnProps>(
   function LayoutGuideColumn({ rect, visible, fontSize, lineHeight }, ref) {

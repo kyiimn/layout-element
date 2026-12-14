@@ -63,7 +63,7 @@ export type { CursorPosition } from "@/types";
  * 절대 좌표 기반 사각형 (mm).
  * 엔진이 계산한 지면 기준 절대 위치와 크기.
  */
-export interface AbsRect {
+export type AbsRect = {
   /** 지면 좌상단 기준 절대 X (mm) */
   absLeft: number;
   /** 지면 좌상단 기준 절대 Y (mm) */
@@ -72,20 +72,20 @@ export interface AbsRect {
   absWidth: number;
   /** 지면 좌상단 기준 절대 하단 Y (mm) */
   absHeight: number;
-}
+};
 
 /**
  * mm 단위 사각형 (left/right/top/bottom 표현).
  * 오버랩 판정 등 내부 연산에 사용.
  */
-export interface MmRect {
+export type MmRect = {
   left: number;
   right: number;
   top: number;
   bottom: number;
   width: number;
   height: number;
-}
+};
 
 /**
  * 좌상단 원점 + 크기(mm)로 MmRect(모서리 표현)를 구성한다.
@@ -143,12 +143,12 @@ export function absRectToMmRect(absRect: AbsRect): MmRect {
  * GridCalculatorEngine이 각 컬럼의 경계를 계산한 결과.
  * @/core의 `Rect`와 동일 구조이나 엔진 계층에서 독립적으로 정의.
  */
-export interface GridRect {
+export type GridRect = {
   x1: number;
   y1: number;
   x2: number;
   y2: number;
-}
+};
 
 // ─────────────────────────────────────────────────────────────
 // 오버랩 타입
@@ -158,16 +158,16 @@ export interface GridRect {
 export type TextWrapDirection = "NONE" | "COVERS" | "PART";
 
 /** 오버랩 판정 결과 */
-export interface TextWrapResult {
+export type TextWrapResult = {
   direction: TextWrapDirection;
   parts: TextWrapParts[];
-}
+};
 
 /**
  * 오버랩 판정 입력.
  * `LayoutFrameElement` 대신 순수 데이터를 받는다.
  */
-export interface TextWrapInput {
+export type TextWrapInput = {
   /** 오버랩 요소의 절대 사각형 */
   absRect: AbsRect;
   /** 오버랩 처리 모드 */
@@ -190,10 +190,10 @@ export interface TextWrapInput {
   image?: ImageEngineRef | null;
   /** 콘텐츠 타입 ('image' | 'text-frame' | 'table' | null) */
   contentType: FrameContentType;
-}
+};
 
 /** 이미지 엔진 참조 (순환 참조 방지를 위한 최소 인터페이스) */
-export interface ImageEngineRef {
+export type ImageEngineRef = {
   /** 디코딩된 RGBA 데이터 (없으면 null — 아직 로드 안 됨) */
   rgbaData: { data: Uint8Array; width: number; height: number } | null;
   /** rgbaData 설정 시 증가하는 모노토닉 버전 — 픽셀 내용 변경을 캐시 해시에 반영한다. */
@@ -236,7 +236,7 @@ export interface ImageEngineRef {
   readonly flipY?: boolean;
   /** 이미지 콘텐츠 개별 회전 각도 (도, `[-180, 180)`, 기본 0). */
   readonly rotation?: number;
-}
+};
 
 /**
  * 오버랩 판정이 소비하는 이미지 참조 — `ImageEngineRef`(픽셀 접근)에
@@ -256,7 +256,7 @@ export interface ImageOverlapSource extends ImageEngineRef {
 export type FrameContentType = "image" | "text-frame" | "table" | null;
 
 /** FrameEngine이 부모로 참조하는 최소 인터페이스. */
-export interface FrameEngineParent {
+export type FrameEngineParent = {
   gridCalculator: GridCalculatorEngine | null;
   absRect: AbsRect;
   /**
@@ -295,7 +295,7 @@ export interface FrameEngineParent {
   paddingTop: number;
   /** Generation counter — child FrameEngine uses this to detect parent changes for cache invalidation. */
   readonly generation: number;
-}
+};
 
 // ─────────────────────────────────────────────────────────────
 // 리소스 엔진 인터페이스
@@ -309,7 +309,7 @@ export interface FrameEngineParent {
  * 브라우저의 `FontLoader` 싱글톤이 내부적으로 이 인터페이스를 구현한
  * 엔진을 소유하고 메트릭 조회를 위임한다.
  */
-export interface FontLoaderEngine {
+export type FontLoaderEngine = {
   /** 초기화 완료 여부 */
   readonly ready: boolean;
   /**
@@ -330,7 +330,7 @@ export interface FontLoaderEngine {
    * @returns FontFace.family에 해당하는 문자열
    */
   getFontFamily(fontName?: string): string;
-}
+};
 
 /**
  * opentype.js 파싱 결과 타입 (최소 인터페이스).
@@ -342,7 +342,7 @@ export interface FontLoaderEngine {
  * Path(`commands: M/L/Q/C/Z`)를 반환한다. `xScale`/`yScale` 옵션으로 스케일을
  * 고정해 unitsPerEm 좌표계 경로를 얻을 수 있다 (글리프당 Path2D 캐시의 근거).
  */
-export interface ParsedFont {
+export type ParsedFont = {
   /** 폰트의 units per em */
   unitsPerEm: number;
   /** 폰트 ascent (opentype hhea 테이블, unitsPerEm 스케일 — 옵셔널: 미제공 폰트는 0.8 근사 폴백) */
@@ -361,7 +361,7 @@ export interface ParsedFont {
    * @returns glyph id. cmap 매핑이 없으면 0
    */
   charToGlyphIndex(char: string): number;
-}
+};
 
 /**
  * Node.js 호환 색상 레지스트리 인터페이스.
@@ -369,7 +369,7 @@ export interface ParsedFont {
  * `fetch()`나 `document.styleSheets`를 사용하지 않고,
  * 주입된 `CMYKColorSet`으로 CMYK→RGB 변환만 수행한다.
  */
-export interface ColorRegistryEngine {
+export type ColorRegistryEngine = {
   /** 초기화 완료 여부 */
   readonly ready: boolean;
   /**
@@ -395,20 +395,20 @@ export interface ColorRegistryEngine {
    * @returns 00~FF hex 문자열
    */
   getOpacityHex(opacity: number): string;
-}
+};
 
 /**
  * 엔진이 필요로 하는 리소스 번들.
  * PageEngine 생성 시 주입되어 하위 엔진으로 전파된다.
  */
-export interface EngineResources {
+export type EngineResources = {
   /** pixels-per-mm. 외부 주입 (Locked Decision 1) */
   ppm: number;
   /** Node 호환 폰트 로더 */
   fontLoader: FontLoaderEngine;
   /** Node 호환 색상 레지스트리 */
   colorRegistry: ColorRegistryEngine;
-}
+};
 
 // ─────────────────────────────────────────────────────────────
 // 커서 배치 타입
@@ -421,12 +421,12 @@ export interface EngineResources {
  * 편집 계층(`@/edit/text-edit-coordinate-mapper.ts`)이 소비한다.
  * 엔진이 편집 계층에 타입 의존성을 갖지 않도록 이 파일에 원본을 정의한다.
  */
-export interface CursorPlacement {
+export type CursorPlacement = {
   /** 커서가 참조할 가시 문자의 source offset */
   sourceOffset: number;
   /** true면 커서를 문자의 우측 끝에 배치, false면 좌측에 배치 */
   atEndOfChar: boolean;
-}
+};
 
 /**
  * 라인별 source offset 경계 — 커서 내비게이션의 라인 경계 단일 소스.
@@ -435,7 +435,7 @@ export interface CursorPlacement {
  * (`@/edit/text-edit-coordinate-mapper.ts`)이 라인 소속 판정·내비게이션
  * 목적으로 소비한다. 오프셋은 프레임 로컬(비-스레드 문단은 story 절대와 동일).
  */
-export interface CursorLineRange {
+export type CursorLineRange = {
   /** 라인의 시작 source offset (선행 공백 포함) */
   startOffset: number;
   /**
@@ -454,7 +454,7 @@ export interface CursorLineRange {
   endOfBlock: boolean;
   /** 레이아웃 시점에 이 라인이 실제로 `\n` 문자를 소비했는지 여부 */
   consumedNewline?: boolean;
-}
+};
 
 // ─────────────────────────────────────────────────────────────
 // 엔진 옵션 타입
@@ -465,7 +465,7 @@ export interface CursorLineRange {
  * 기존 `GridCalculatorOptions`에서 `element` 참조를 제거하고
  * `isFrame` 불리언으로 대체한 순수 데이터 형태.
  */
-export interface GridCalculatorEngineOptions {
+export type GridCalculatorEngineOptions = {
   /** 컨테이너 너비 (mm) */
   width: number;
   /** 컨테이너 높이 (mm) */
@@ -492,7 +492,7 @@ export interface GridCalculatorEngineOptions {
    * 프레임인 경우 첫/마지막 컬럼 너비에서 패딩을 차감한다.
    */
   isFrame: boolean;
-}
+};
 
 /**
  * ImageEngine 옵션.
@@ -501,7 +501,7 @@ export interface GridCalculatorEngineOptions {
  * `id`와 `zIndex`는 엔진 필드(`ImageEngine._id`/`_zIndex`)로 관리되며,
  * 이 인터페이스에는 포함되지 않는다. 엔진 생성 후 `id`/`zIndex` setter로 설정한다.
  */
-export interface ImageEngineData {
+export type ImageEngineData = {
   /** 엔진 트리 내 식별자 (선택). DOM 동기화 시 사용. */
   id?: string;
   /** 이미지 URL (엔진은 로드하지 않음, 참조용) */
@@ -532,36 +532,36 @@ export interface ImageEngineData {
   flipY?: boolean;
   /** 이미지 콘텐츠 개별 회전 각도 (도) */
   rotation?: number;
-}
+};
 
 // ─────────────────────────────────────────────────────────────
 // 레이아웃 결과 타입
 // ─────────────────────────────────────────────────────────────
 
 /** 이미지 레이아웃 결과 */
-export interface ImageLayoutResult {
+export type ImageLayoutResult = {
   /** 크롭/표시 영역 (mm) */
   cropRectMm: AbsRect;
   /** 디스플레이 영역 (mm) */
   displayRectMm: AbsRect;
-}
+};
 
 /** 프레임 레이아웃 결과 */
-export interface FrameLayoutResult {
+export type FrameLayoutResult = {
   /** 프레임 절대 사각형 */
   absRect: AbsRect;
   /** 자식 레이아웃 결과 (재귀) */
   children: LayoutResult[];
-}
+};
 
 /** 테이블 레이아웃 결과 */
-export interface TableLayoutResult {
+export type TableLayoutResult = {
   /** 그리드 해석 결과 */
   gridResolution: GridResolution;
-}
+};
 
 /** 문단 레이아웃 결과 */
-export interface TextFrameLayoutResult {
+export type TextFrameLayoutResult = {
   /** 컬럼별 줄 데이터 */
   columnContents: TextLineData[][];
   /** 오버플로우 문자 수 */
@@ -572,7 +572,7 @@ export interface TextFrameLayoutResult {
   gaps: number[];
   /** 줄 높이 (mm) */
   lineHeight: number;
-}
+};
 
 /** 모든 레이아웃 결과의 유니언 */
 export type LayoutResult =

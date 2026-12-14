@@ -4,7 +4,7 @@ import { InheritStyle, FrameData, TextFrameData, TextData, ImageData, TableData,
 import type { PrimaryFlowKind } from "@/types/layout/master-page.type";
 import { genUUID, applyHostTransform, hostRotationDeg, snapMmToGrid, mmToColumns, ensureOverlaySvg, configureOverlaySvgBox, createSvgRect } from "@/utils";
 import { updateLockupBoxOverlay } from "@/utils/lockup-box";
-import { checkTextWrapMm, normalizeBorderRadius, toCssBorderRadiusMm, hasNonZeroCornerRadius, resolveEffectiveCornerRadii, normalizeFrameShape, normalizeLineStyle, resolveLineStyle, computeLineDashArray, computeDoubleLineMetrics, computeArrowheadGeometry, computeTrimmedLineSegmentMm } from "@/engine";
+import { checkTextWrapMm, normalizeBorderRadius, toCssBorderRadiusMm, hasNonZeroCornerRadius, resolveEffectiveCornerRadii, normalizeFrameShape, normalizeLineStyle, resolveLineStyle, computeLineDashArray, computeDoubleLineMetrics, computeArrowheadGeometry, computeTrimmedLineSegmentMm, areStructuredValuesEqual } from "@/engine";
 import { EditManager } from "@/edit/edit-manager";
 import { LayoutPageElement } from "./page.element";
 import { LayoutImageElement } from "./image.element";
@@ -2178,7 +2178,7 @@ export class LayoutFrameElement extends HTMLElement {
    */
   set borderRadius(v: FrameBorderRadius | undefined) {
     const normalized = normalizeBorderRadius(v);
-    if (JSON.stringify(this._borderRadius) === JSON.stringify(normalized)) return;
+    if (areStructuredValuesEqual(this._borderRadius, normalized)) return;
     const oldValue = this._borderRadius;
     this._borderRadius = normalized;
     this._syncEngineFrameData();
@@ -2250,7 +2250,7 @@ export class LayoutFrameElement extends HTMLElement {
 
   set lineStyle(v: FrameLineStyle | undefined) {
     const normalized = this._shape === 'line' ? normalizeLineStyle(v) : undefined;
-    if (JSON.stringify(this._lineStyle) === JSON.stringify(normalized)) return;
+    if (areStructuredValuesEqual(this._lineStyle, normalized)) return;
     const oldValue = this._lineStyle;
     this._lineStyle = normalized;
     if (this._shape === 'line') {

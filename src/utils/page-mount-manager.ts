@@ -22,7 +22,7 @@ export const MOUNT_CHANGE_EVENT = 'mountchange';
 /**
  * `PageMountManager` 생성 옵션.
  */
-export interface PageMountManagerOptions {
+export type PageMountManagerOptions = {
   /**
    * 가상화를 적용할 루트 요소. 페이지 요소면 최상위 `x-layout-frame`가,
    * 문서 요소면 `x-layout-page`가 마운트 단위이다.
@@ -55,7 +55,7 @@ export interface PageMountManagerOptions {
    * 페이지 언마운트(보관) 직후 호출된다.
    */
   onUnmount?: (id: string) => void;
-}
+};
 
 /**
  * DOM 가상화 마운트 매니저.

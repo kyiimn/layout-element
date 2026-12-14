@@ -298,23 +298,28 @@ const mapEndnoteBlocksFromStory = (
       const cont = blocks[cursor];
       if (cont === undefined || reservedIdByBlock.has(cursor)) break;
       const contPlain = plainOfItems(cont);
-      if (contPlain.length === 0) {
-        cursor++;
-        continue;
-      }
       const nextId = i + 1 < ids.length ? ids[i + 1] : undefined;
       const nextFreshPrefix = nextId !== undefined
         ? `${noteNumbers.get(nextId)?.noteText ?? ""}${options.separator}`
         : undefined;
       const isNextNoteStart = nextFreshPrefix !== undefined && nextFreshPrefix.length > 0 && contPlain.startsWith(nextFreshPrefix);
-      const looksLikePrefixedBlock = findSeparatorInBlock(cont, options.separator) !== null;
+      const looksLikePrefixedBlock = contPlain.length > 0 && findSeparatorInBlock(cont, options.separator) !== null;
       if (isNextNoteStart || looksLikePrefixedBlock) {
         break;
       }
       assigned.push("\n", ...cont);
       cursor++;
     }
-    mapped.set(id, assigned);
+    const coalesced: InlineItems = [];
+    for (const part of assigned) {
+      const prev = coalesced[coalesced.length - 1];
+      if (typeof part === "string" && typeof prev === "string") {
+        coalesced[coalesced.length - 1] = `${prev}${part}`;
+      } else {
+        coalesced.push(part);
+      }
+    }
+    mapped.set(id, coalesced);
   }
   return mapped;
 };

@@ -102,10 +102,10 @@ export function hostRotationDeg(transform: AbsTransform | null | undefined): num
 }
 
 /** 컨테이너 엔진 duck-type — `absTransformS`/`absRect` 소유 (Frame·TableCell·Page 공통). */
-interface ContainerTransformSource {
+type ContainerTransformSource = {
   absTransformS: AbsTransform;
   absRect: { absLeft: number; absTop: number };
-}
+};
 
 /**
  * 화면 좌표를 컨테이너 **콘텐츠 영역** mm 좌표로 매핑한다

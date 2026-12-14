@@ -22,7 +22,7 @@ export type InsertPosition = 'absolute' | 'static';
  * 삽입 모드 설정.
  * 삽입 모드가 활성화되면 마우스 드래그로 새 요소를 그려서 삽입할 수 있다.
  */
-export interface InsertMode {
+export type InsertMode = {
   /** 삽입할 요소 타입 */
   type: InsertType;
   /** 배치 모드 */
@@ -45,12 +45,12 @@ export interface InsertMode {
    * byte-identical을 유지한다.
    */
   tableHeightMode?: TableRowHeightMode;
-}
+};
 
 /**
  * 삽입 완료 이벤트의 상세 정보.
  */
-export interface InsertEventDetail {
+export type InsertEventDetail = {
   /** 삽입된 요소의 타입 */
   type: InsertType;
   /** 삽입된 요소의 배치 모드 */
@@ -71,4 +71,4 @@ export interface InsertEventDetail {
   zIndex: number;
   /** ESC로 취소되었는지 여부 */
   canceled: boolean;
-}
+};

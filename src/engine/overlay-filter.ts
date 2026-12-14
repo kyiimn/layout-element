@@ -30,17 +30,17 @@ import type { AbsRect, FrameContentType } from "./types";
 import type { FrameShape } from "@/types";
 
 /** textWrapMode가 'none'인 콘텐츠 엔진을 식별하기 위한 최소 구조. */
-interface WrapModeCarrier {
+type WrapModeCarrier = {
   textWrapMode?: "contour" | "bounding-box" | "none";
-}
+};
 
 /** 오버랩 후보의 textWrapMode 판정에 필요한 최소 멤버 (`FrameEngine`·`TransientOverlay` 공통). */
-export interface WrapModeCandidate {
+export type WrapModeCandidate = {
   readonly shape?: FrameShape;
   readonly contentType: FrameContentType;
   readonly contentElement: unknown;
   readonly childEngines: readonly unknown[];
-}
+};
 
 /**
  * 후보의 유효 textWrapMode를 결정한다 (단일 소스).
@@ -130,7 +130,7 @@ export interface OverlayCandidate extends WrapModeCandidate {
 /**
  * 오버랩 소비자(문단을 감싸는 프레임)가 필터에 필요한 최소 멤버.
  */
-export interface OverlayConsumer {
+export type OverlayConsumer = {
   /** 런타임 투영된 마스터 프레임 여부 */
   readonly isMasterProjected?: boolean;
   readonly renderZIndex: number;
@@ -142,7 +142,7 @@ export interface OverlayConsumer {
    */
   readonly lockupOrderKey?: LockupOrderKey | null;
   rotatedAabbOf(): AbsRect;
-}
+};
 
 /**
  * 오버랩 위/아래 판정 — z-게이트 단일 소스.

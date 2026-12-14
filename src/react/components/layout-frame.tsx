@@ -3,7 +3,7 @@ import { LayoutFrameElement } from '@/components';
 import type { FrameData, FramePosition, FrameBorderStyle, FrameRole } from '@/types';
 import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
-export interface LayoutFrameProps {
+export type LayoutFrameProps = {
   data: FrameData;
   left?: number;
   top?: number;
@@ -32,7 +32,7 @@ export interface LayoutFrameProps {
   /** 표시 여부. 미지정 시 미변경 (undefined = 간섭 없음). */
   visible?: boolean;
   children?: ReactNode;
-}
+};
 
 export const LayoutFrame = forwardRef<LayoutFrameElement, LayoutFrameProps>(
   function LayoutFrame({

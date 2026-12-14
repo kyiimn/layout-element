@@ -79,12 +79,12 @@ export type ThreadEditResult = ThreadEditSuccess | ThreadEditFailure;
 /**
  * 스토리 내 프레임 위치.
  */
-export interface StoryFrameSlot {
+export type StoryFrameSlot = {
   /** `stories` 배열 인덱스 */
   storyIndex: number;
   /** 해당 스토리 `textFrameIds` 배열 인덱스 */
   frameIndex: number;
-}
+};
 
 /**
  * 스토리 id가 자동 체인 접두사인지 판정한다.
@@ -160,10 +160,10 @@ export function collectStoryFrameIds(stories: readonly StoryData[]): Set<string>
  * @returns id가 보장된 스토리. 교체가 필요 없으면 동일 참조.
  * @throws 없음
  */
-function normalizeStoryId(story: StoryData): StoryData {
+const normalizeStoryId = (story: StoryData): StoryData => {
   if (story.id !== undefined && !isAutoThreadId(story.id)) return story;
   return { ...story, id: createManualThreadId() };
-}
+};
 
 /**
  * 스토리 `textFrameIds`에서 엔진이 해석할 수 없는 id(삭제된 프레임)를 제거한다.
@@ -176,10 +176,10 @@ function normalizeStoryId(story: StoryData): StoryData {
  * @returns 정리된 스토리. 제거할 stale id가 없으면 동일 참조.
  * @throws 없음
  */
-function pruneUnresolvableFrames(
+const pruneUnresolvableFrames = (
   story: StoryData,
   resolvableIds: ReadonlySet<string>,
-): StoryData {
+): StoryData => {
   const ids = story.textFrameIds ?? [];
   let changed = false;
   const kept: string[] = [];
@@ -189,7 +189,7 @@ function pruneUnresolvableFrames(
   }
   if (!changed) return story;
   return { ...story, textFrameIds: kept };
-}
+};
 
 /**
  * 소스 스토리에 대상 프레임을 삽입한다 (link 연산).

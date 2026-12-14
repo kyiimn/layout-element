@@ -45,11 +45,11 @@ const pushInlineStyleSeg = (segs: string[], s: TextInlineData["textInlineStyle"]
 /**
  * 인라인 콘텐츠 배열을 해시용 텍스트 직렬화 segs로 구성한다.
  */
-export function textContentSegs(
+export const textContentSegs = (
   tc: readonly (string | TextInlineData)[],
   styles?: readonly NamedStyleDefinition[],
   paragraphs?: readonly ParagraphBlockStyle[],
-): string[] {
+): string[] => {
   const segs: string[] = [];
   if (!styles && !paragraphs) {
     // 레거시 fast-path (CS-4 / PB-4: byte-identical)
@@ -99,7 +99,7 @@ export function textContentSegs(
  * @returns 프리픽스 해시 문자열 (`parts.join("|")` 결과)
  * @throws 없음
  */
-export function computePrefixHashKey(m: {
+export const computePrefixHashKey = (m: {
   caretOffset: number;
   plainText: string;
   textContent: string | (string | TextInlineData)[];
@@ -146,7 +146,7 @@ export function computePrefixHashKey(m: {
    * `cornerRadiusKey`와 상호 배타(빈 문자열/undefined면 해시에 추가하지 않는다).
    */
   shapeKey?: string;
-}): string {
+}): string => {
   const parts: string[] = [];
   const prefixText = m.plainText.slice(0, m.caretOffset);
   parts.push("pt:" + prefixText);

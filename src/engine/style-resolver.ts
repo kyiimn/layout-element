@@ -506,3 +506,28 @@ export const intersectCommonParagraphStyle = (
   }
   return common as Partial<ParagraphStyle>;
 };
+
+/**
+ * 기본 텍스트·문단 스타일에 각주용 명명 문단 스타일을 병합한 유효 각주 스타일을 반환한다.
+ * `TextFrameEngine`과 `TableStoryEngine`이 단일 소스로 공유한다.
+ */
+export const resolveFootnoteEffectiveStylesFromBase = (
+  baseTextStyle: TextStyle,
+  baseParagraphStyle: ParagraphStyle,
+  footnoteParagraphStyleName: string | undefined,
+  namedStyles: readonly NamedStyleDefinition[] | undefined,
+): { textStyle: TextStyle; paragraphStyle: ParagraphStyle } => {
+  const namedFnStyle = footnoteParagraphStyleName
+    ? namedStyles?.find((s) => s.name === footnoteParagraphStyleName)
+    : undefined;
+  return {
+    textStyle: {
+      ...baseTextStyle,
+      ...(namedFnStyle?.textStyle ?? {}),
+    },
+    paragraphStyle: {
+      ...baseParagraphStyle,
+      ...(namedFnStyle?.paragraphStyle ?? {}),
+    },
+  };
+};

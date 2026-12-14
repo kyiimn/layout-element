@@ -13,6 +13,9 @@
  */
 
 import type { PageData } from "@/types";
+import { createLogger } from "@/utils/logger";
+
+const logger = createLogger("Bleed");
 
 /** bleed 필드만 읽는 소스 — `PageData` 전체 없이 유효 bleed를 해석할 수 있는 최소 형. */
 export type BleedSource = Pick<PageData, 'bleedTop' | 'bleedRight' | 'bleedBottom' | 'bleedLeft'>;
@@ -64,8 +67,8 @@ export const resolveEffectiveBleed = (
       if (edge === 'right' && right > 0) { right = 0; clampedAny = true; }
     }
     if (clampedAny) {
-      console.warn(
-        '[bleed] spreads mode clamps inner-edge bleed to 0 (fold, not cut) — non-zero value ignored',
+      logger.warn(
+        'spreads mode clamps inner-edge bleed to 0 (fold, not cut) — non-zero value ignored',
       );
     }
   }

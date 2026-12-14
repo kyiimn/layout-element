@@ -1,5 +1,8 @@
 import { CMYKColor, CMYKColorSet, ColorMap } from "@/types";
 import { cmykToRgb, opacityToHex, rgbToHex } from "@/engine/color-conversion";
+import { createLogger } from "@/utils/logger";
+
+const logger = createLogger("ColorRegistry");
 
 /**
  * 색상 데이터 로드 함수 타입.
@@ -118,7 +121,7 @@ export class ColorRegistry {
 
       return this.colorMap;
     } catch (e) {
-      console.error(e);
+      logger.error("ColorRegistry load failed", e);
       throw e;
     }
   }

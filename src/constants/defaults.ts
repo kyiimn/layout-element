@@ -284,6 +284,10 @@ export const Z_INDEX_NOTE_CURSOR = 9999;
  */
 export const Z_INDEX_NOTE_UNDERLINE = 9995;
 
+/** 각주 본문 조합(IME) 밑줄 오버레이 투명도 및 높이(px) */
+export const COMPOSITION_UNDERLINE_OPACITY = "0.7";
+export const COMPOSITION_UNDERLINE_HEIGHT_PX = "1px";
+
 /**
  * 편집 커서 폭(px) — 본문·각주 표면이 공유하는 단일 소스.
  * `RULES.md` §2.6이 이 값을 기준으로 커서 너비 계약을 기술한다 (본문 2px 진실).

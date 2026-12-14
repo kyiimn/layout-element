@@ -3,7 +3,7 @@ import { LayoutImageElement } from '@/components';
 import type { ImageData, TextWrapMode } from '@/types';
 import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
-export interface LayoutImageProps {
+export type LayoutImageProps = {
   data: ImageData;
   x?: number;
   y?: number;
@@ -18,7 +18,7 @@ export interface LayoutImageProps {
   flipY?: boolean;
   rotation?: number;
   aiProcessing?: boolean;
-}
+};
 
 export const LayoutImage = forwardRef<LayoutImageElement, LayoutImageProps>(
   function LayoutImage({ data, x, y, width, height, dpi, url, zIndex, textWrapOffset, textWrapMode, flipX, flipY, rotation, aiProcessing }, ref) {

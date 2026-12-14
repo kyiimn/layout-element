@@ -12,9 +12,9 @@
 import { DEFAULT_PPM } from "@/constants/defaults";
 
 /** `_findPageElement` 최소 계약 — engine.ppm만 소비한다. */
-interface PpmPageElement {
+type PpmPageElement = {
   engine?: { ppm: number } | null;
-}
+};
 
 /**
  * 문단 요소가 속한 페이지의 ppm을 조회한다.

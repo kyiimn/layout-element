@@ -32,14 +32,14 @@
  */
 
 /** 문서 요소의 progressive 옵션 해석 결과. */
-export interface ProgressiveLayoutResolvedOptions {
+export type ProgressiveLayoutResolvedOptions = {
   /** 시분할 활성 여부 (`progressive: false` → 스케줄링 없음, 동기 경로 유지) */
   readonly enabled: boolean;
   /** 청크 사이 양복 지연 (setTimeout 지연 ms). 0이면 다음 태스크 즉시. */
   readonly chunkDelayMs: number;
   /** 한 청크의 동기 작업 예산 (ms). 초과 시 다음 태스크로 양보. */
   readonly chunkBudgetMs: number;
-}
+};
 
 /** 기본 청크 예산 — 60fps 프레임의 절반 (타이핑 커밋과 겹쳐도 롱태스크 회피). */
 export const PROGRESSIVE_CHUNK_BUDGET_MS = 8;
