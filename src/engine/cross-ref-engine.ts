@@ -1183,6 +1183,26 @@ export const findTextAnchorLocation = (
   );
 };
 
+/** 문서에서 상호 참조 토큰(`crossReferenceId`)의 본문 위치(스토리 또는 독립 프레임 + 평문 오프셋)를 찾는다. */
+export const findCrossReferenceSourceLocation = (
+  doc: DocumentData,
+  xrefId: string,
+): CrossReferenceTargetLocation | undefined => {
+  const token: CrossReferenceHighlightToken = { type: "reference", id: xrefId };
+  for (const story of doc.stories ?? []) {
+    if (story.role !== undefined && ["toc", "index", "endnote"].includes(story.role)) continue;
+    const range = tokenRangeInContent(story.content, token);
+    if (range !== null) return { storyId: story.id, storyOffset: range.start };
+  }
+  const storyByFrameId = buildStoryByFrameId(doc);
+  return findStandaloneTextFrameMatch(doc, ({ frame, textFrame }) => {
+    if (textFrame.id !== undefined && storyByFrameId.has(textFrame.id)) return undefined;
+    const range = tokenRangeInContent(textFrame.content, token);
+    const frameId = textFrame.id ?? frame.id;
+    return range !== null && frameId !== undefined ? { frameId, storyOffset: range.start } : undefined;
+  });
+};
+
 /**
  * 상호 참조가 가리키는 대상(문단 또는 텍스트 앵커)의 본문 평문 오프셋 위치를 해석한다.
  *

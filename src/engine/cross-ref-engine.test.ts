@@ -11,6 +11,7 @@ import {
   convertCrossReferenceToTextInDocument,
   evaluateCrossReference,
   findCrossReferenceTargetLocation,
+  findCrossReferenceSourceLocation,
   findTextAnchorLocation,
   resolveCrossReferenceIdAtOffset,
   resolveParagraphLocationInDocument,
@@ -451,6 +452,22 @@ describe("cross-ref-engine", () => {
 
     expect(findTextAnchorLocation(doc, "ta-sec")).toEqual({ storyId: "s1", storyOffset: 15 });
     expect(findTextAnchorLocation(doc, "ta-nonexistent")).toBeUndefined();
+  });
+
+  it("resolves the source location of a cross-reference token (not the target)", () => {
+    const doc = buildDocWithThreadedHeading();
+    const engine = createAndLayoutDocEngine(doc);
+
+    // 소스: tf-ref(비스레드 프레임)의 "자세한 내용은 " 뒤 offset 8에 참조 토큰.
+    const sourceLoc = findCrossReferenceSourceLocation(doc, "xr-1");
+    expect(sourceLoc).toEqual({ frameId: "tf-ref", storyOffset: 8 });
+
+    // 대상: story s1 문단3(다른 위치) — 소스와 분리되어야 한다.
+    const targetLoc = findCrossReferenceTargetLocation(doc, doc.crossReferences![0]!, engine);
+    expect(targetLoc).toEqual({ storyId: "s1", storyOffset: 15 });
+    expect(sourceLoc).not.toEqual(targetLoc);
+
+    expect(findCrossReferenceSourceLocation(doc, "xr-nonexistent")).toBeUndefined();
   });
 
   it("resolves a crossReferenceId from a body plain offset and highlights reference/anchor tokens", () => {

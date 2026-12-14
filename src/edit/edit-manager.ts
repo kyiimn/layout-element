@@ -40,7 +40,7 @@ import type { TextVariableKind } from "@/types/layout/master-page.type";
 import type { StoryData, TableStoryData, TableData, PageData } from "@/types";
 import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle, FrameData, TextInlineData, TextAnchorData, CrossReferenceData, CrossReferenceDestinationType, CrossReferenceFormatData, TocInstanceData, TocStyleDefinition, IndexGenerateOptions, IndexMarkerData, IndexPageRangeType, IndexTopicData, EndnoteOptions, FootnoteOptions, NoteItemData, TextHighlightItem } from "@/types";
 import { DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
-import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, convertCrossReferenceToTextInDocument, generateOrUpdateToc, generateOrUpdateIndex,   computeDocumentNoteNumbers, type DocumentNoteNumbers,   syncEndnoteStories, patchEndnoteStoryBody, findNoteReferenceLocation, resolveEndnoteIdAtStoryOffset, collectReferencedNoteIds, collectCrossReferenceHighlightItems, findCrossReferenceTargetLocation, findTextAnchorLocation, resolveCrossReferenceRangeAtOffset, type CrossReferenceHighlightToken } from "@/engine";
+import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, convertCrossReferenceToTextInDocument, generateOrUpdateToc, generateOrUpdateIndex,   computeDocumentNoteNumbers, type DocumentNoteNumbers,   syncEndnoteStories, patchEndnoteStoryBody, findNoteReferenceLocation, resolveEndnoteIdAtStoryOffset, collectReferencedNoteIds, collectCrossReferenceHighlightItems, findCrossReferenceTargetLocation, findCrossReferenceSourceLocation, findTextAnchorLocation, resolveCrossReferenceRangeAtOffset, type CrossReferenceHighlightToken } from "@/engine";
 import type { RepositionAnchor, SpanTransitionInput, AlignKind, DistributeKind, AlignReference, AlignStaticPolicy, AlignUnitInput, AlignRect } from "@/engine";
 import { collectFrameLocations } from "@/types/layout/lockup-data";
 import { genUUID } from "@/utils/gen-uuid";
@@ -7856,6 +7856,17 @@ export class EditManager {
     const doc = this._readFullDocument(host);
     if (doc === null) return false;
     const loc = findNoteReferenceLocation(doc, noteId);
+    if (loc === undefined) return false;
+    return this._focusBodyLocation(loc);
+  }
+
+  /** 상호 참조 토큰이 삽입된 본문 위치(소스)로 포커스를 이동하고 화면 밖이면 스크롤한다. */
+  focusCrossReferenceSource(xrefId: string): boolean {
+    const host = this._resolveLockupCommitHost();
+    if (host === null) return false;
+    const doc = this._readFullDocument(host);
+    if (doc === null) return false;
+    const loc = findCrossReferenceSourceLocation(doc, xrefId);
     if (loc === undefined) return false;
     return this._focusBodyLocation(loc);
   }
