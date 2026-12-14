@@ -3250,7 +3250,6 @@ type TextHighlightItem = {
 ## 18. 공유 편집 코어와 표면 어댑터
 
 본문(일반 텍스트 프레임)과 각주 본문은 **같은 편집 메커니즘**을 쓴다. 이 섹션은
-`NOTE_EDITING_SHARED_MECHANISM_IMPLEMENTATION_PLAN.md`의 Phase B 산물이며,
 `RULES.md` §2.13(S-MECH)의 규율 대상이다. 코어를 추출해 쓰면 버그도 함께 전달되므로,
 어느 한쪽이 수정되면 **양쪽을 함께 수정·검증**해야 한다.
 

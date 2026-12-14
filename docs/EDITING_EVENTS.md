@@ -1740,8 +1740,7 @@ Key Object 지정/해제 시 발생한다. payload는 `event.alignKeyObjectId: s
 
 `textEditMode`에서 각주 밴드 싱글클릭은 **인컨텍스트 편집**으로 진입한다:
 `EditManager.focusNote(footnoteId, noteOffset, hostElement)`이 note 세션(`NoteTextController` —
-투명 textarea+커서 오버레이)을 열어 본문을 직접 편집한다(계획
-FOOTNOTE_IN_CONTEXT_EDITING). `focusNote`는 비-텍스트편집 모드에서도
+투명 textarea+커서 오버레이)을 열어 본문을 직접 편집한다. `focusNote`는 비-텍스트편집 모드에서도
 `textEditMode = true`를 자동 활성화한다(`focusTextFrame` 계약 미러 — 호스트 툴바가
 `modeChange`를 따라 텍스트 편집 모드로 동기화된다).
 

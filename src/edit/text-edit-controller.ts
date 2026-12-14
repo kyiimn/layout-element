@@ -2078,7 +2078,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   }
 
   // ═════════════════════════════════════════════════════════════════════
-  // EditableTextSurface — 본문 표면 어댑터 (NOTE_EDITING_SHARED_MECHANISM_PLAN §6 B-3)
+  // EditableTextSurface — 본문 표면 어댑터
   //
   // 논리 텍스트 = 스토리(스레드 프레임 포함) 또는 단일 프레임. 오프셋은 전부
   // story 절대 plain 공간이다. 기하는 mapper·engine이 환산한 px를 소비한다.

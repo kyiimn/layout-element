@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 /**
- * 코어 순수성 정적 검사 (§9.4 — NOTE_EDITING_SHARED_MECHANISM_PLAN).
+ * 코어 순수성 정적 검사.
  *
  * `src/edit/core/`는 본문·각주 두 표면이 공유하는 입력 코어다 — 표면 고유
  * 개념(프레임 요소·엔진 타입·각주 식별자·커버리지)에 결합되면 코어가 어댑터별

@@ -179,7 +179,7 @@ describe("endnote story typing persistence (WU-NOTE-3 회귀)", () => {
   });
 });
 
-describe("note-body-preserving renumber (NOTE_NUMBERING_AND_ENDNOTE_CONTENT_SYNC 결함 회귀)", () => {
+describe("note-body-preserving renumber (결함 회귀)", () => {
   it("신규 미주를 기존 참조 앞에 삽입해도 기존 본문이 노트에 귀속 유지된다", () => {
     const sep = NORMAL_TAB_CHAR;
     const story: StoryData = {

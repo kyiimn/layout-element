@@ -7,7 +7,7 @@ import { PageEngine } from "./page-engine";
 import { TextFrameEngine } from "./text-frame-engine";
 
 /**
- * A-1 엔진 수용 테스트 (NOTE_EDITING_SHARED_MECHANISM_IMPLEMENTATION_PLAN.md §9.3).
+ * A-1 엔진 수용 테스트.
  *
  * 각주 본문 기록 API `updateFootnoteBody`가 다음을 증명한다:
  * 1. 기록 직후 `extractData.footnotes`가 새 본문(항상 최신) — 문서 재주입 없음

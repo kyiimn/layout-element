@@ -2,7 +2,7 @@ import type { ParagraphStyle, TextInlineStyle } from "@/types";
 import type { CursorBias } from "./cursor-model";
 
 /**
- * 공유 편집 코어의 표면 추상 (NOTE_EDITING_SHARED_MECHANISM_IMPLEMENTATION_PLAN.md §6 B-1).
+ * 공유 편집 코어의 표면 추상.
  *
  * 코어는 편집 대상 논리 텍스트를 이 인터페이스로만 본다. 본문(스토리)과 보조
  * 텍스트 어댑터가 각각 구현한다. 코어는 **표면 고유 타입·식별자·분할 영역

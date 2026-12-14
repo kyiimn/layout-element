@@ -4,7 +4,7 @@ import { adjustMetricValue } from "./style-shortcuts";
 import { areStructuredValuesEqual } from "@/engine/style-resolver";
 
 /**
- * 커서 상태 대기(pending) 스타일 상태 머신 (NOTE_EDITING_SHARED_MECHANISM_PLAN §6 B-2).
+ * 커서 상태 대기(pending) 스타일 상태 머신.
  *
  * 본문·각주 표면이 공유하는 "다음 입력에 적용될 스타일"의 보관·해제 규칙이다.
  * 값(`value`)과 styleChange dedupe 기준(`_lastStyleSnapshot`)을 함께 소유한다 —

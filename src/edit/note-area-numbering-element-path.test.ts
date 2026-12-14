@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * 각주/미주 결함 회귀 — 노트 번호 매김 소스 정합 + 미주 본문 동기화
- * (NOTE_NUMBERING_AND_ENDNOTE_CONTENT_SYNC_DEFECT_FIX_IMPLEMENTATION_PLAN.md §3.7).
+ * (결함 A/B — 번호 매김 소스 정합·미주 본문 동기화 — 재현 회귀 고정).
  *
  * 요소 경로(DOM 문서 스냅숏 — 중첩 frame children 배제)와 커밋 경로(전체 스냅숏)가
  * `computeDocumentNoteNumbers` 동일 출력을 내는지, 그리고 미주 생성 시퀀스가

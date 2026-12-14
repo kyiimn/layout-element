@@ -1,6 +1,5 @@
 /**
- * 각주 본문 타이핑 비용 벤치마크 (Node, DOM-free) — NOTE_EDITING_SHARED_MECHANISM
- * 구현 계획 §9.6 성능 수용(문서 규모 독립성)의 실측 장치.
+ * 각주 본문 타이핑 비용 벤치마크 (Node, DOM-free) — 성능 수용(문서 규모 독립성)의 실측 장치.
  *
  * 측정 대상: `DocumentEngine.updateFootnoteBody` 1회(키 입력 1당)의 동기 비용.
  * 계획의 목표 동작은 "키 입력당 비용 = 소유 체인만"이다 — 무관 스토리·무관 페이지를

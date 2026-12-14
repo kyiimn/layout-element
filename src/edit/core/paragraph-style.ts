@@ -23,7 +23,7 @@ import {
 } from "../run-map";
 
 /**
- * 문단 스타일 명령의 순수 블록 조작 (NOTE_EDITING_SHARED_MECHANISM_PLAN §6 B-2 — D13).
+ * 문단 스타일 명령의 순수 블록 조작.
  *
  * 본문·각주 표면이 공유하는 "문단 블록 배열에 [startBlock..endBlock] 오버레이를
  * 적용"하는 단일 소스다. 문단 경계 산정(`getBlockRangeForOffsets`·`getBlockIndexAtPlainOffset`)

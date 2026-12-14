@@ -704,7 +704,7 @@ export class DocumentEngine {
 
   /**
    * 각주 본문을 엔진 데이터(`_data.footnotes`)에 직접 기록하고 소유 체인만 재배치한다
-   * (NOTE_EDITING_SHARED_MECHANISM_IMPLEMENTATION_PLAN.md A-1 — 각주 본문 기록의 유일한 엔진 경로).
+   * (각주 본문 기록의 유일한 엔진 경로).
    *
    * - **진실의 위치**: `_data.footnotes` 교체는 불변 교체다. `extractData`가 `_data`를
    *   그대로 내보내므로 저장 데이터·undo 스냅샷·pdf-gen 입력이 즉시 같은 값을 본다.

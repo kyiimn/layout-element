@@ -2733,7 +2733,7 @@ bleed는 **레이아웃 좌표를 바꾸지 않는다.** 페이지 루트는 tri
   `warnUnresolvedNoteNumber`(id+site warn-once, `[note-numbering]` 태그)가
   경고한다. 미참조 노트(레지스트리에 있고 본문 참조가 없는 항목)의 prefix 폴백은
   정상 상태이므로 경고하지 않는다.
-- **각주 본문 기록 API — 소유 체인 재배치 (2026-12-10, NOTE_EDITING_SHARED_MECHANISM_PLAN §A-1)**:
+- **각주 본문 기록 API — 소유 체인 재배치**:
   `DocumentEngine.updateFootnoteBody(footnoteId, content, paragraphs?)`가 각주 본문을
   기록하는 **유일한 엔진 경로**다. `this._data.footnotes`의 해당 노트를 불변 교체로
   갱신하고(즉시 `extractData`·저장·undo 스냅샷·pdf-gen 입력이 새 값을 본다), 소유
@@ -2752,7 +2752,7 @@ bleed는 **레이아웃 좌표를 바꾸지 않는다.** 페이지 루트는 tri
   전체 `layout()`한 결과와 **같아야 한다**(mm 1e-9 허용 오차). 체인 한정이 `_resolveFootnotes`
   전체와 다른 상태를 만들면 이 단언이 실패한다 — 원인은 A-1의 재배치 범위 산정이며, 화면만
   고치지 않고 범위를 고친다. 검증: `src/engine/update-footnote-body.test.ts` (국소 ≡ 전체).
-- **각주 글리프 기하의 라인 스택 + 커서 bias 주차 (2026-12-11, NOTE_EDITING_SHARED_MECHANISM_PLAN §15.3 phantom end 해소)**:
+- **각주 글리프 기하의 라인 스택 + 커서 bias 주차 (phantom end 해소)**:
   `collectFootnoteGlyphAreasCore`는 블록의 라인을 순회하며 **라인 누적 top
   (`lineTopMm` += 라인 `lineHeight`)** 를 glyph·장식 rect의 블록 로컬 y에 더한다 —
   `measureFootnoteWithEngine`의 블록 높이 산출(Σ lineHeight)과 같은 라인 스택이다.

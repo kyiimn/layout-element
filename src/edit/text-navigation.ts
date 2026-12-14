@@ -30,7 +30,7 @@ import { findWordStart, findWordEnd } from "./core";
  * 본문은 `TextEditCoordinateMapper.findVisualLineBounds`(엔진 라인 walk + DOM
  * span 캐시)가 구현하고, 각주 표면은 각주 글리프 기하(`getLineAt`)가 같은 계약을
  * 구현한다. 전체 좌표 매퍼 대신 이 최소 인터페이스만 의존해 내비게이션을 양쪽
- * 표면에서 재사용한다(NOTE_EDITING_SHARED_MECHANISM_PLAN §6 B-2 — D3).
+ * 표면에서 재사용한다.
  */
 export type NavigationGeometry = {
   /** offset이 속한 시각 라인의 `[start, end)` 평문 오프셋 경계. 없으면 null. */

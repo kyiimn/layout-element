@@ -7959,7 +7959,7 @@ export class EditManager {
    * 다이얼로그를 닫을 때 외부 포커스 관리자(FloatingFocusManager 등)가 동기적으로
    * 포커스를 가져가므로, 같은 태스크에서 복원하면 그 returnFocus가 우리 복원을
    * 덮어쓴다. 복원 시점을 코어가 소유해 호스트가 `setTimeout`으로 우회하지 않게
-   * 한다(NOTE_EDITING_SHARED_MECHANISM_PLAN §8.1).
+   * 한다.
    */
   restoreEditingFocusDeferred(ref: EditingFocusRef): void {
     if (this._restoreFocusTimerId !== null) {

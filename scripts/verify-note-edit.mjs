@@ -1,8 +1,7 @@
 /**
  * 각주 본문 인컨텍스트 편집 전 경로 정합성 검증 (Node, DOM-free).
  *
- * 계획 FOOTNOTE_IN_CONTEXT_EDITING_IMPLEMENTATION_PLAN.md의 WU-A/B/C 엔진
- * 경로를 단일 시나리오로 통합 회귀한다. DOM 클릭 좌표는 프레임 로컬 mm로
+ * 각주 인컨텍스트 편집의 WU-A/B/C 엔진 경로를 단일 시나리오로 통합 회귀한다. DOM 클릭 좌표는 프레임 로컬 mm로
  * 환산된 상태를 가정한다(실제 px→mm 환산은 text-edit-coordinate-mapper와
  * 동일 규약 — jsdom 테스트가 관할).
  *

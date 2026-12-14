@@ -9,7 +9,7 @@ import type { NumericInlineMetricField } from "../run-map";
 import type { EditableKeyEvent } from "./key-policy";
 
 /**
- * 서식 수치 증감의 단일 소스 (NOTE_EDITING_SHARED_MECHANISM_PLAN §6 B-2 — D4).
+ * 서식 수치 증감의 단일 소스.
  *
  * 본문·각주 표면이 공유하는 "수치형 인라인 필드 상대 증감" 공식이다. 부동소수점
  * 오차 누적을 막기 위해 결과를 1e-9 정밀도로 반올림하고, 엔진 폭 계산이 음수가
