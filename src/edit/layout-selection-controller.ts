@@ -1126,11 +1126,14 @@ export class LayoutSelectionController {
 
     const element = frame ?? docElement ?? null;
 
+    const footnoteId = this._resolveNoteFootnoteId(event);
+
     manager._dispatchContextMenu({
       element,
       mouseX: event.clientX,
       mouseY: event.clientY,
       selectedLayouts: [...manager.selectedLayouts],
+      ...(footnoteId !== undefined && { footnoteId }),
       ...(hierarchy && {
         masterOriginId: hierarchy.targetMasterOriginId,
         rootMasterOriginId: hierarchy.rootMasterOriginId,
@@ -1138,5 +1141,22 @@ export class LayoutSelectionController {
         pageId: hierarchy.pageId,
       }),
     });
+  }
+
+  // 텍스트프레임 각주 밴드는 pointer-events: none(표시 전용)이라 DOM 타깃이 아니므로
+  // 엔진 기하 포함 판정으로 footnoteId를 해석한다(밴드 라우팅 A-4와 동일). 표 밴드는
+  // blockInteractive(pointer-events: auto)라 composed path의 data-table-footnote-area로 판정한다.
+  private _resolveNoteFootnoteId(event: MouseEvent): string | undefined {
+    const manager = this._manager;
+    const textFrame = this._findTextFrameFromEvent(event);
+    if (textFrame !== null) {
+      return resolveNoteBandFromEvent(textFrame, event, manager.scale || 1)?.footnoteId;
+    }
+    for (const el of event.composedPath()) {
+      if (!(el instanceof HTMLElement)) continue;
+      const footnoteId = el.dataset.tableFootnoteArea;
+      if (footnoteId !== undefined) return footnoteId;
+    }
+    return undefined;
   }
 }

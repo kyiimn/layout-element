@@ -129,6 +129,8 @@ export type ContextMenuEventDetail = {
   allowMasterOverride?: boolean;
   /** 마스터 투영 프레임 우클릭 시 대상 페이지 ID */
   pageId?: string;
+  /** 각주/미주 밴드 우클릭 시 대상 노트 ID (본문 마커 이동 액션용) */
+  footnoteId?: string;
 };
 
 /**

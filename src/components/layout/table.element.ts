@@ -26,7 +26,6 @@ import {
   resolveTextFramePpm,
 } from "@/utils";
 import {
-  dispatchFootnoteClickFallback,
   resolveNoteHitFromClientPoint,
   resyncNoteSessionIfHost,
   routeNoteBandClick,
@@ -335,8 +334,8 @@ export class LayoutTableElement extends HTMLElement {
    * glyph span을 프레임 콘텐츠 박스 기준으로 배치한다(텍스트 프레임 각주 렌더와
    * 동일 형태). 콘텐츠 박스 원점 오프셋은 엔진 데이터
    * (`tableFootnoteArea.frameContentOffsetMm`)로 단일 소스다. 스팬 클릭은 인컨텍스트
-   * 노트 편집에 진입한다(WU-F9 — `focusNote`); 세션 구성 불가(엔진/매니저·히트 부재)면
-   * `footnote-click`(composed) 폴백으로 다이얼로그 경로가 이어받는다.
+   * 노트 편집에 진입한다(WU-F9 — `focusNote`); 우클릭은 일반 프레임 컨텍스트 메뉴에
+   * "본문으로 이동"을 통합한다(`contextMenu` detail의 `footnoteId`).
    */
   private _renderFootnoteAreas(): void {
     const host = this.shadowRoot ?? this;
@@ -363,7 +362,6 @@ export class LayoutTableElement extends HTMLElement {
       glyphTopRelativeToBlock: true,
       blockInteractive: true,
       onBlockCreated: (blkEl, footnoteId) => {
-        let streamPressFallback = false;
         blkEl.addEventListener('mousedown', (ev: MouseEvent) => {
           const engineNow = this._engine;
           const manager = this.editManager;
@@ -371,7 +369,7 @@ export class LayoutTableElement extends HTMLElement {
           const hit = engineNow !== undefined
             ? this._resolveNoteStreamPointerHit(engineNow, manager, footnoteId, ev)
             : undefined;
-          streamPressFallback = routeNoteBandMouseDown(this, manager, footnoteId, hit, ev);
+          routeNoteBandMouseDown(this, manager, footnoteId, hit, ev);
         });
         blkEl.addEventListener('dblclick', (ev: MouseEvent) => {
           const engineNow = this._engine;
@@ -386,15 +384,12 @@ export class LayoutTableElement extends HTMLElement {
           const manager = this.editManager;
           if (manager === null) {
             ev.stopPropagation();
-            dispatchFootnoteClickFallback(this, footnoteId, undefined);
             return;
           }
           const hit = engineNow !== undefined
             ? this._resolveNoteStreamPointerHit(engineNow, manager, footnoteId, ev)
             : undefined;
-          const wasFallback = streamPressFallback;
-          streamPressFallback = false;
-          routeNoteBandClick(this, manager, footnoteId, hit, ev, wasFallback);
+          routeNoteBandClick(this, manager, footnoteId, hit, ev);
         });
       },
     });

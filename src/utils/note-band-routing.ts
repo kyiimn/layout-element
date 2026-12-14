@@ -128,27 +128,9 @@ export type NoteBandRoutingManager<THost extends HTMLElement = HTMLElement> = {
   focusNote(footnoteId: string, noteOffset: number, hostElement: NoInfer<THost>): void;
 };
 
-/** 비-편집 모드 또는 히트 미스 시의 `footnote-click` 커스텀 이벤트 발행 단일 소스. */
-export const dispatchFootnoteClickFallback = (
-  host: HTMLElement,
-  footnoteId: string,
-  hit: { displayOffset: number; noteOffset: number } | undefined,
-): void => {
-  host.dispatchEvent(
-    new CustomEvent("footnote-click", {
-      bubbles: true,
-      composed: true,
-      detail: {
-        footnoteId,
-        ...(hit !== undefined && { displayOffset: hit.displayOffset, noteOffset: hit.noteOffset }),
-      },
-    }),
-  );
-};
-
 /**
  * 각주 밴드 mousedown 공통 라우터 — 텍스트 프레임 밴드와 표 스트림 밴드가 공유한다.
- * @returns 비-편집 모드에서 폴백을 발행했으면 true
+ * 비-편집 모드에서는 아무 동작도 하지 않는다(더블클릭 진입 계약).
  */
 export const routeNoteBandMouseDown = <THost extends HTMLElement>(
   host: THost,
@@ -156,24 +138,20 @@ export const routeNoteBandMouseDown = <THost extends HTMLElement>(
   footnoteId: string,
   hit: { displayOffset: number; noteOffset: number } | undefined,
   ev: MouseEvent,
-): boolean => {
-  if (ev.button !== 0) return false;
+): void => {
+  if (ev.button !== 0) return;
   ev.preventDefault();
   ev.stopPropagation();
-  if (!manager.textEditMode) {
-    dispatchFootnoteClickFallback(host, footnoteId, hit);
-    return true;
-  }
-  if (hit === undefined) return false;
+  if (!manager.textEditMode) return;
+  if (hit === undefined) return;
   const sameNote = manager.focusedNote?.footnoteId === footnoteId;
   const prevSelection = sameNote ? (manager.focusedNote?.selection ?? null) : null;
   const prevOffset = sameNote ? (manager.focusedNote?.noteOffset ?? null) : null;
   manager.focusNote(footnoteId, hit.noteOffset, host);
   manager.noteEditSession?.beginNoteDrag(ev.shiftKey, prevSelection, prevOffset);
-  return false;
 };
 
-/** 각주 밴드 dblclick 공통 라우터 — 본문/표 상위 요소로 새어나가지 않도록 차단하고 네이티브 dblclick 단어 선택을 연결한다. */
+/** 각주 밴드 dblclick 공통 라우터 — 비편집 모드는 편집 진입(본문 텍스트프레임과 동일), 편집 모드는 단어 선택. */
 export const routeNoteBandDblClick = <THost extends HTMLElement>(
   ev: MouseEvent,
   host?: THost,
@@ -183,18 +161,15 @@ export const routeNoteBandDblClick = <THost extends HTMLElement>(
 ): void => {
   ev.preventDefault();
   ev.stopPropagation();
-  if (
-    manager !== undefined
-    && manager.textEditMode
-    && host !== undefined
-    && footnoteId !== undefined
-    && hit !== undefined
-  ) {
-    if (!manager.focusedNote || manager.focusedNote.footnoteId !== footnoteId) {
-      manager.focusNote(footnoteId, hit.noteOffset, host);
-    }
-    manager.noteEditSession?.handleNoteDoubleClick?.();
+  if (manager === undefined || host === undefined || footnoteId === undefined || hit === undefined) return;
+  if (!manager.textEditMode) {
+    manager.focusNote(footnoteId, hit.noteOffset, host);
+    return;
   }
+  if (!manager.focusedNote || manager.focusedNote.footnoteId !== footnoteId) {
+    manager.focusNote(footnoteId, hit.noteOffset, host);
+  }
+  manager.noteEditSession?.handleNoteDoubleClick?.();
 };
 
 /** 각주 밴드 click 공통 라우터 — jsdom 합성 click 진입 및 다중 클릭 선택을 공유 처리한다. */
@@ -204,19 +179,14 @@ export const routeNoteBandClick = <THost extends HTMLElement>(
   footnoteId: string,
   hit: { displayOffset: number; noteOffset: number } | undefined,
   ev: MouseEvent,
-  pressFallbackDispatched: boolean,
 ): void => {
   ev.stopPropagation();
-  if (manager.textEditMode) {
-    if (hit === undefined) return;
-    if (!manager.focusedNote || manager.focusedNote.footnoteId !== footnoteId) {
-      manager.focusNote(footnoteId, hit.noteOffset, host);
-    }
-    manager.noteEditSession?.handleNoteClick(ev.clientX, ev.clientY, ev.shiftKey);
-    return;
+  if (!manager.textEditMode) return;
+  if (hit === undefined) return;
+  if (!manager.focusedNote || manager.focusedNote.footnoteId !== footnoteId) {
+    manager.focusNote(footnoteId, hit.noteOffset, host);
   }
-  if (pressFallbackDispatched) return;
-  dispatchFootnoteClickFallback(host, footnoteId, hit);
+  manager.noteEditSession?.handleNoteClick(ev.clientX, ev.clientY, ev.shiftKey);
 };
 
 /**

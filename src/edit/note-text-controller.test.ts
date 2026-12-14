@@ -729,7 +729,7 @@ describe("NoteTextController — 각주 본문 인컨텍스트 편집", () => {
     first.docEl.remove();
   });
 
-  it("dispatches footnote-click with display/note offsets as the non-edit-mode fallback (G4)", () => {
+  it("does nothing on non-edit-mode single click and enters editing on double-click", () => {
     const { docEl, manager, tfEl, block, ppm } = setup();
     manager.textEditMode = false;
     const first = bodyGlyph(tfEl, "가");
@@ -746,13 +746,33 @@ describe("NoteTextController — 각주 본문 인컨텍스트 편집", () => {
     tfEl.addEventListener("footnote-click", listener);
     block.dispatchEvent(new MouseEvent("click", { clientX, clientY, bubbles: true }));
 
-    // 기존 소비자 계약 유지(footnoteId) + 확장 필드(표시·본문 오프셋)
-    expect(detail).toMatchObject({
-      footnoteId: "fn-1",
-      displayOffset: 2,
-      noteOffset: 0,
-    });
+    expect(detail).toBeUndefined();
     expect(manager.focusedNote).toBeNull();
+
+    block.dispatchEvent(new MouseEvent("dblclick", { clientX, clientY, bubbles: true }));
+    expect(manager.focusedNote?.footnoteId).toBe("fn-1");
+    expect(manager.textEditMode).toBe(true);
+    docEl.remove();
+  });
+
+  it("includes footnoteId in the contextMenu event when right-clicking the note band", () => {
+    const { docEl, manager, tfEl, block, ppm } = setup();
+    const glyph = bodyGlyph(tfEl, "가");
+    const { clientX, clientY } = clickPx(
+      manager,
+      ppm,
+      glyph.xMm + glyph.widthMm / 2,
+      glyph.yMm + glyph.lineMaxFontSizeMm / 2,
+    );
+
+    let detail: { footnoteId?: string } | undefined;
+    manager.addEventListener("contextMenu", (ev) => {
+      detail = (ev as { contextMenuDetail?: { footnoteId?: string } }).contextMenuDetail;
+    });
+
+    block.dispatchEvent(new MouseEvent("contextmenu", { clientX, clientY, bubbles: true, composed: true }));
+
+    expect(detail?.footnoteId).toBe("fn-1");
     docEl.remove();
   });
 
@@ -2243,7 +2263,8 @@ describe("NoteTextController — 조합 중 textarea 소유권 (공유 세션)",
 
     // Start at end of fn-1 (offset 5) -> ArrowRight moves to fn-2 offset 0
     manager.focusNote("fn-1", 5, tfEl);
-    const getTa = (): HTMLTextAreaElement | null => tfEl.shadowRoot?.querySelector("textarea") ?? null;
+    const getTa = (): HTMLTextAreaElement | null =>
+      tfEl.shadowRoot?.querySelector("textarea[data-footnote-edit]") ?? null;
     getTa()?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
     expect(manager.focusedNote?.footnoteId).toBe("fn-2");
     expect(manager.focusedNote?.noteOffset).toBe(0);

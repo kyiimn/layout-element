@@ -380,8 +380,6 @@ describe("fragment stream footnote in-context editing (WU-F9)", () => {
     const base = manager2.getFootnoteChainDisplayBase("fn-1", secondEl!);
     expect(base).toBeGreaterThan(0);
 
-    // 인컨텍스트 진입은 편집 모드에서만 — 본문 밴드 클릭 계약과 동일 게이트라
-    // 비-편집 모드 클릭은 다이얼로그(footnote-click) 폴백을 소유한다.
     manager2.textEditMode = true;
     const glyphs = enumerateTableFootnoteGlyphs(secondEngine!, "fn-1");
     const target = glyphs[Math.floor(glyphs.length / 2)]!;
@@ -390,13 +388,8 @@ describe("fragment stream footnote in-context editing (WU-F9)", () => {
     const offset = secondEngine!.tableFootnoteArea!.frameContentOffsetMm;
     const clientX = (offset.left + target.xMm + target.widthMm / 2) * scale * ppm;
     const clientY = (offset.top + target.yMm + target.lineMaxFontSizeMm / 2) * scale * ppm;
-    const fallbackSpy = vi.fn();
-    secondEl!.addEventListener('footnote-click', fallbackSpy);
     const ev = new MouseEvent("click", { bubbles: true, composed: true, clientX, clientY });
     blockEl!.dispatchEvent(ev);
-    // LSC 캡처 소비(프레임 선택 라우팅)가 클릭을 먹으면 세션 진입이 실행되지 않는다 —
-    // 폴백 이벤트가 0이어야 블록 리스너가 실제로 소유했다는 뜻이다.
-    expect(fallbackSpy).not.toHaveBeenCalled();
 
     const focused = manager2.focusedNote;
     expect(focused?.footnoteId).toBe("fn-1");

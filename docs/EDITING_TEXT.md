@@ -1618,8 +1618,11 @@ canvas가 그리고, DOM 모드의 블록은 `pointer-events: none` 표시 전�
   소비를 건너뛴다. 표 스트림의 기존 예외(`data-table-footnote-area`)와 같은 규칙이다.
 - **세션 입력 요소 제외**: 편집 중 각주의 입력 요소(textarea) 클릭은 표면 내부 이벤트로
   그대로 둔다(코어가 처리).
-- 편집 모드: 밴드 클릭 → 각주 표면 진입. 편집 모드 밖: `footnote-click` 발행(다이얼로그
-  폴백). 계약은 `docs/EDITING_EVENTS.md` `footnote-click`·`noteFocusChange` 절과 일치한다.
+- 편집 모드: 밴드 싱글클릭 → 각주 표면 진입. 편집 모드 밖: 싱글클릭 무반응,
+  더블클릭 → 편집 모드 진입(본문 텍스트프레임 더블클릭과 동일). 우클릭 →
+  일반 프레임 컨텍스트 메뉴에 "본문으로 이동" 통합(`contextMenu` detail에
+  `footnoteId` 추가). 계약은 `docs/EDITING_EVENTS.md` "각주 밴드 우클릭"·
+  `noteFocusChange` 절과 일치한다.
 
 ---
 

@@ -728,10 +728,6 @@ export class LayoutTextFrameElement extends HTMLElement {
   // ─── 각주 밴드 포인터 라우팅 (A-4 — 진입 라우팅 계약) ───────────────
 
   private _bandRoutingAttached = false;
-  /** 실 mousedown 라우팅이 소유한 press 표식 — 실제 브라우저에서 preventDefault가
-   * click 생성 자체를 억제하므로(§5.0 실측), click 경로는 합성 이벤트 환경(jsdom)과
-   * click이 억제되지 않는 브라우저의 중복 소유 방지용이다. */
-  private _bandPressRouted = false;
 
   private _attachNoteBandRouting(): void {
     if (this._bandRoutingAttached) return;
@@ -759,13 +755,12 @@ export class LayoutTextFrameElement extends HTMLElement {
   }
 
   private _routeNoteBandPointer = (ev: MouseEvent): void => {
-    this._bandPressRouted = false;
     const route = this._noteBandRouteFromEvent(ev);
     if (route === undefined) return;
     const manager = this._editManagerRef ?? this.editManager;
     if (manager === null) return;
     const hit = this._resolveNotePointerHit(route.footnoteId, ev, manager);
-    this._bandPressRouted = routeNoteBandMouseDown(this, manager, route.footnoteId, hit, ev);
+    routeNoteBandMouseDown(this, manager, route.footnoteId, hit, ev);
   };
 
   /**
@@ -787,9 +782,7 @@ export class LayoutTextFrameElement extends HTMLElement {
     const manager = this._editManagerRef ?? this.editManager;
     if (manager === null) return;
     const hit = this._resolveNotePointerHit(route.footnoteId, ev, manager);
-    const wasFallback = this._bandPressRouted;
-    this._bandPressRouted = false;
-    routeNoteBandClick(this, manager, route.footnoteId, hit, ev, wasFallback);
+    routeNoteBandClick(this, manager, route.footnoteId, hit, ev);
   };
 
   private _renderCanvas(): void {

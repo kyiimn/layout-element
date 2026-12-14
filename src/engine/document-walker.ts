@@ -241,3 +241,49 @@ export const resolveStoryCharOffsetPageIndex = (
   }
   return lastValidPage;
 };
+
+/** 본문 텍스트에서 각주/미주 참조 토큰을 찾은 위치. `storyOffset`은 편집 평문 오프셋(스토리 절대)이다. */
+export type NoteReferenceLocation = {
+  storyId?: string;
+  frameId?: string;
+  storyOffset: number;
+};
+
+const scanContentForNoteOffset = (
+  content: string | (string | TextInlineData)[] | undefined,
+  noteId: string,
+): number | undefined => {
+  if (!Array.isArray(content)) return undefined;
+  let offset = 0;
+  for (const item of content) {
+    if (typeof item === "string") {
+      offset += item.length;
+      continue;
+    }
+    if (item.footnoteId === noteId || item.endnoteId === noteId) return offset;
+    offset += item.content.length;
+  }
+  return undefined;
+};
+
+/** 문서에서 각주/미주 참조 토큰의 본문 위치(스토리 또는 독립 프레임 + 평문 오프셋)를 찾는다. */
+export const findNoteReferenceLocation = (
+  doc: DocumentData,
+  noteId: string,
+): NoteReferenceLocation | undefined => {
+  for (const story of doc.stories ?? []) {
+    if (story.role !== undefined && ["toc", "index", "endnote"].includes(story.role)) continue;
+    const offset = scanContentForNoteOffset(story.content, noteId);
+    if (offset !== undefined) return { storyId: story.id, storyOffset: offset };
+  }
+  for (const page of doc.pages ?? []) {
+    for (const { textFrame } of collectTextFramesInReadingOrder(page.children, {
+      includeHidden: true,
+      includeTables: true,
+    })) {
+      const offset = scanContentForNoteOffset(textFrame.content, noteId);
+      if (offset !== undefined) return { frameId: textFrame.id, storyOffset: offset };
+    }
+  }
+  return undefined;
+};

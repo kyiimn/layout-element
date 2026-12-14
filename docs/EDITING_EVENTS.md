@@ -1722,31 +1722,34 @@ Key Object 지정/해제 시 발생한다. payload는 `event.alignKeyObjectId: s
 호스트는 `textChange` debounce가 대기 중이면 먼저 flush한 뒤 이 이벤트로
 동기화한다(`layout-editor.tsx` handleMutation).
 
-## footnote-click (DOM 각주 영역 클릭)
+## 각주 밴드 우클릭 (본문으로 이동 컨텍스트 메뉴)
 
-`<x-layout-text-frame>`의 각주 블록 클릭 시 `bubbles: composed` 커스텀 이벤트로
-`{ footnoteId }`를 전달한다. 호스트는 이 id로 각주 편집 다이얼로그를 연다.
+`<x-layout-text-frame>`·`<x-layout-table>`의 각주 밴드 우클릭은 일반 프레임
+컨텍스트 메뉴를 그대로 열고, `contextMenu` 이벤트 detail에 `footnoteId`를 추가한다.
+`LayoutSelectionController._onContextMenu`가 노트 id를 해석한다: 텍스트프레임 밴드는
+`pointer-events: none`(표시 전용)이므로 **엔진 기하 포함 판정(`resolveNoteBandFromEvent`)**
+으로, 표 밴드는 composed path의 `data-table-footnote-area`로 판정한다.
+호스트(`use-editor-context-menu`)는 `footnoteId`가 있으면 메뉴 상단에
+**"본문으로 이동"** 항목을 추가하고, 선택 시 `EditManager.focusNoteReferenceInBody(noteId)`로
+본문의 해당 각주/미주 마커로 포커스를 옮긴다. 대상이 화면 밖이면 `scrollIntoView`
+(`block: 'nearest'`)로 함께 스크롤해 노출한다.
 
-발행 조건은 **각주 밴드 포인터 라우팅 계약**(`EDITING_TEXT.md` §5.7, A-4)을 따른다:
-표시 요소가 아니라 엔진 기하의 포함 판정(`getFootnoteBandInclusion`)으로 밴드 소속을
-정하고, `LayoutSelectionController`의 캡처 라우팅은 밴드로 판정되면 소비를 건너뛴다
-(`data-table-footnote-area` 예외와 같은 규칙). canvas 렌더 모드에서 각주용 DOM 노드는
-만들지 않는다.
+## 각주 밴드 포인터 진입 (싱글클릭·더블클릭)
 
-`textEditMode`에서는 다이얼로그 우회 대신 **인컨텍스트 편집**이 개입한다:
+`textEditMode`에서 각주 밴드 싱글클릭은 **인컨텍스트 편집**으로 진입한다:
 `EditManager.focusNote(footnoteId, noteOffset, hostElement)`이 note 세션(`NoteTextController` —
 투명 textarea+커서 오버레이)을 열어 본문을 직접 편집한다(계획
-FOOTNOTE_IN_CONTEXT_EDITING). 이때 `footnote-click`은 발행되지 않는다. 비-편집
-모드는 기존 다이얼로그 경로를 유지하며, `footnote-click`의 detail은
-`(footnoteId, displayOffset, noteOffset)`으로 확장되어 호스트가 별도 진입점에
-재사용할 수 있다(하위호환 — 기존 `footnoteId` 소비자는 무영향).
-detail의 `displayOffset`은 **note 절대 표시 오프셋**이다 — 엔진 로컬(프레임 내
-이월) 히트 오프셋에 프레임 체인 베이스(`getFootnoteChainDisplayBase`)를 합산한
-값이며, `noteOffset = displayOffset − prefix 길이`. 분할 각주의 이월 프레임
-클릭도 이월 구간의 올바른 note 오프셋으로 매핑된다. 커밋 DOM의 커서 오버레이
-색상은 **삽입점 유효 스타일의 색을 따른다**(본문 커서 `currentColor` 규약의
-note 경로 — 커밋 DOM이 프레임 shadow root 직속이라 CSS 상속이 노트 런의 색을
-반영하지 못해 `resolveCssColorName`으로 명시 적용; 캐럿 이동·커밋마다 재판정).
+FOOTNOTE_IN_CONTEXT_EDITING). `focusNote`는 비-텍스트편집 모드에서도
+`textEditMode = true`를 자동 활성화한다(`focusTextFrame` 계약 미러 — 호스트 툴바가
+`modeChange`를 따라 텍스트 편집 모드로 동기화된다).
+
+비-`textEditMode`에서는 **싱글클릭은 무반응**(이벤트 발행 없음)이고,
+**더블클릭이 본문 텍스트프레임 비편집 더블클릭과 동일하게 편집 모드로 진입**한다
+(`focusNote` + 클릭 지점 캐럿 — 단어 선택 없음). 편집 모드의 더블클릭은 기존대로
+단어 선택을 수행한다. 커밋 DOM의 커서 오버레이 색상은 **삽입점 유효 스타일의 색을
+따른다**(본문 커서 `currentColor` 규약의 note 경로 — 커밋 DOM이 프레임 shadow root
+직속이라 CSS 상속이 노트 런의 색을 반영하지 못해 `resolveCssColorName`으로 명시 적용;
+캐럿 이동·커밋마다 재판정).
 
 ## noteFocusChange (각주 본문 편집 포커스)
 

@@ -40,7 +40,7 @@ import type { TextVariableKind } from "@/types/layout/master-page.type";
 import type { StoryData, TableStoryData, TableData, PageData } from "@/types";
 import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle, FrameData, TextInlineData, TextAnchorData, CrossReferenceData, CrossReferenceDestinationType, CrossReferenceFormatData, TocInstanceData, TocStyleDefinition, IndexGenerateOptions, IndexMarkerData, IndexPageRangeType, IndexTopicData, EndnoteOptions, FootnoteOptions, NoteItemData } from "@/types";
 import { DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
-import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, generateOrUpdateToc, generateOrUpdateIndex, computeDocumentNoteNumbers, type DocumentNoteNumbers, syncEndnoteStories, patchEndnoteStoryBody } from "@/engine";
+import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, generateOrUpdateToc, generateOrUpdateIndex,   computeDocumentNoteNumbers, type DocumentNoteNumbers, syncEndnoteStories, patchEndnoteStoryBody, findNoteReferenceLocation } from "@/engine";
 import type { RepositionAnchor, SpanTransitionInput, AlignKind, DistributeKind, AlignReference, AlignStaticPolicy, AlignUnitInput, AlignRect } from "@/engine";
 import { collectFrameLocations } from "@/types/layout/lockup-data";
 import { genUUID } from "@/utils/gen-uuid";
@@ -7581,6 +7581,8 @@ export class EditManager {
     options?: { selection?: NoteSelectionRange | null; bias?: CursorBias },
   ): void {
     this._flushProgressiveDisplay();
+    // focusTextFrame과 동일하게 비편집 모드 진입도 텍스트 편집 모드를 자동 활성화한다.
+    if (!this._textEditMode) this.textEditMode = true;
     if (this._focusedController !== null) this.blurTextFrame();
     const next: FocusedNoteState = {
       footnoteId,
@@ -7734,6 +7736,56 @@ export class EditManager {
   /** 현재 각주 본문 편집 포커스 상태. 편집 중이 아니면 `null`. */
   get focusedNote(): FocusedNoteState | null {
     return this._focusedNote;
+  }
+
+  /** 각주 영역(밴드)의 편집 세션을 프로그램적으로 개시한다 (호스트 요소 해석 포함). */
+  focusNoteInArea(footnoteId: string, noteOffset = 0): boolean {
+    this.focusNote(footnoteId, noteOffset, undefined);
+    this._materializeOwnedNoteFrame(footnoteId);
+    const coverages = this.getNoteBlockCoverages(footnoteId);
+    const spans = coverages.map((c) => ({ host: c, start: c.start, end: c.end }));
+    const owned = findOwningHost(spans, noteOffset)?.host ?? null;
+    if (owned === null) return false;
+    this._selectFrameForNoteHost(owned.frameElement);
+    this._ensureNoteEditSession(footnoteId, owned.frameElement);
+    owned.frameElement.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+    return true;
+  }
+
+  /** 본문의 각주/미주 참조 토큰 위치로 포커스를 옮긴다 (각주 영역 → 본문 마커 이동). */
+  focusNoteReferenceInBody(noteId: string): boolean {
+    const host = this._resolveLockupCommitHost();
+    if (host === null) return false;
+    const doc = this._readFullDocument(host);
+    if (doc === null) return false;
+    const loc = findNoteReferenceLocation(doc, noteId);
+    if (loc === undefined) return false;
+
+    let frameId: string | undefined;
+    if (loc.storyId !== undefined) {
+      const story = (doc.stories ?? []).find((s) => s.id === loc.storyId);
+      const ids = story?.textFrameIds ?? [];
+      let owningId: string | undefined;
+      for (const id of ids) {
+        const cov = this._threadtextFrameCoverage(id);
+        if (cov !== null && loc.storyOffset >= cov.start && loc.storyOffset <= cov.end) {
+          owningId = id;
+          break;
+        }
+      }
+      frameId = owningId ?? ids[0];
+    } else {
+      frameId = loc.frameId;
+    }
+    if (frameId === undefined) return false;
+
+    const textFrame = this._materializeTextFrame(frameId);
+    if (textFrame === null) return false;
+    const ok = this.focusTextFrame(textFrame, { cursorOffset: loc.storyOffset });
+    if (ok) {
+      textFrame.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+    }
+    return ok;
   }
 
   /** 현재 편집 포커스(본문 또는 각주)의 스냅샷을 반환한다. 편집 중이 아니면 null. */
