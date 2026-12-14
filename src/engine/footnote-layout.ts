@@ -2152,8 +2152,11 @@ export const getFootnoteCaretRectFromAreas = (
 ): FootnoteCaretRect | undefined => {
   // 빈 라인(개행만 있는 라인) 커서 — glyph가 없으므로 기록된 빈 라인 위치로 배치한다.
   // displayOffset이 빈 라인의 \n 슬롯과 일치하면 그 라인의 시작(컬럼 왼쪽)에 그린다.
+  // 표시 오프셋은 각주별로 0에서 시작하므로 같은 영역의 다른 각주 빈 줄과 값이 겹칠 수 있다 —
+  // 이 각주의 블록만 조회한다(검증: footnote-layout.test.ts · table-story-footnote.test.ts NF-caret).
   for (const area of areas) {
     for (const blk of area.blocks) {
+      if (blk.footnoteId !== footnoteId) continue;
       const empty = blk.emptyLines.find((e) => e.sourceOffset === displayOffset);
       if (empty !== undefined) {
         return { xMm: empty.xMm, yMm: empty.yMm, heightMm: empty.heightMm };

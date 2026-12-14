@@ -764,6 +764,70 @@ describe("footnote glyph sourceOffset & caret mapping", () => {
     return tfEngine;
   };
 
+  const buildTwoFootnoteEngine = (firstContent: string, secondContent: string): TextFrameEngine => {
+    const fl = FontLoaderEngineImpl.create();
+    const cr = ColorRegistryEngineImpl.create();
+    const ppm = 96 / 25.4;
+    const doc: DocumentData = {
+      id: "doc-fn-glyph-pair",
+      width: 100,
+      height: 100,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: { lineGap: 1.4 },
+      textStyle: { fontSize: 4 },
+      footnotes: [
+        { id: "fn-1", content: [firstContent] },
+        { id: "fn-2", content: [secondContent] },
+      ],
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 100,
+          height: 100,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: { lineGap: 1.4 },
+          textStyle: { fontSize: 4 },
+          children: [
+            {
+              type: "frame",
+              id: "f1",
+              position: "absolute",
+              left: 10,
+              top: 10,
+              width: 80,
+              height: 60,
+              children: {
+                type: "text-frame",
+                id: "tf1",
+                content: [
+                  "본문",
+                  { content: INLINE_MARKER_SENTINEL, footnoteId: "fn-1" },
+                  "텍스트",
+                  { content: INLINE_MARKER_SENTINEL, footnoteId: "fn-2" },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const docEngine = DocumentEngine.create(doc, fl, cr, ppm);
+    const pageEngines = (doc.pages ?? []).map((p) => {
+      const pe = PageEngine.create(p, fl, cr);
+      pe.layout(p.children);
+      return pe;
+    });
+    docEngine.adoptPageEngines(pageEngines);
+    docEngine.layout();
+    const frameEngine = docEngine.pageEngines[0]?.childFrameEngines[0];
+    const tfEngine = frameEngine?.contentElement;
+    if (!(tfEngine instanceof TextFrameEngine)) throw new Error("text frame engine missing");
+    return tfEngine;
+  };
+
   it("assigns monotonically increasing display-content offsets to glyphs", () => {
     const engine = buildSingleFootnoteEngine();
     const glyphs = enumerateFootnoteGlyphs(engine, "fn-1");
@@ -1009,6 +1073,39 @@ describe("footnote glyph sourceOffset & caret mapping", () => {
     const last = glyphs[glyphs.length - 1]!;
     const caret = getFootnoteCaretRect(engine, "fn-1", 13);
     expect(caret).toEqual({ xMm: last.xMm + last.widthMm, yMm: last.yMm, heightMm: last.lineMaxFontSizeMm });
+  });
+
+  it("does not park a caret on another footnote's empty line at the same display offset", () => {
+    // 각주 표시 오프셋은 각주마다 0에서 시작한다 — fn-2의 빈 줄(display 6)과 fn-1 본문 오프셋(display 6)이 같다.
+    const engine = buildTwoFootnoteEngine("가나다라마바사아자차카타파하", "첫째줄\n\n셋째줄");
+    const fn2Empty = enumerateFootnoteEmptyLines(engine, "fn-2")[0];
+    const own = enumerateFootnoteGlyphs(engine, "fn-1").find((g) => g.sourceOffset === fn2Empty?.sourceOffset);
+    expect(own).toBeDefined();
+    expect(enumerateFootnoteEmptyLines(engine, "fn-1")).toHaveLength(0);
+
+    expect(getFootnoteCaretRect(engine, "fn-1", fn2Empty!.sourceOffset))
+      .toEqual({ xMm: own!.xMm, yMm: own!.yMm, heightMm: own!.lineMaxFontSizeMm });
+  });
+
+  it("does not park a caret on another footnote's trailing-Enter empty line (both biases)", () => {
+    const engine = buildTwoFootnoteEngine("가나다라마바사\n", "가나다라마바사아자차카타파하");
+    const fn1Empty = enumerateFootnoteEmptyLines(engine, "fn-1")[0];
+    const own = enumerateFootnoteGlyphs(engine, "fn-2").find((g) => g.sourceOffset === fn1Empty?.sourceOffset);
+    expect(own).toBeDefined();
+    expect(enumerateFootnoteEmptyLines(engine, "fn-2")).toHaveLength(0);
+
+    const ownRect = { xMm: own!.xMm, yMm: own!.yMm, heightMm: own!.lineMaxFontSizeMm };
+    expect(getFootnoteCaretRect(engine, "fn-2", fn1Empty!.sourceOffset, false)).toEqual(ownRect);
+    expect(getFootnoteCaretRect(engine, "fn-2", fn1Empty!.sourceOffset, true)).toEqual(ownRect);
+  });
+
+  it("still parks a caret on the queried footnote's own empty line beside another footnote", () => {
+    const engine = buildTwoFootnoteEngine("가나다라마바사아자차카타파하", "첫째줄\n\n셋째줄");
+    const empty = enumerateFootnoteEmptyLines(engine, "fn-2")[0];
+    expect(empty).toBeDefined();
+
+    expect(getFootnoteCaretRect(engine, "fn-2", empty!.sourceOffset))
+      .toEqual({ xMm: empty!.xMm, yMm: empty!.yMm, heightMm: empty!.heightMm });
   });
 
   it("hangs wrapped and paragraph lines at the measured marker width (options.hangingIndent)", () => {

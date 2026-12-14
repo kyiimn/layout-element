@@ -10,6 +10,11 @@ import { FrameEngine } from './frame-engine';
 import { TableEngine } from './table-engine';
 import { TextFrameEngine } from './text-frame-engine';
 import { collectCellTextEngines, type TableStoryLayoutResult } from './table-story-engine';
+import {
+  enumerateTableFootnoteEmptyLines,
+  enumerateTableFootnoteGlyphs,
+  getTableFootnoteCaretRect,
+} from './footnote-layout';
 import type { PrintPostData } from '@/types';
 import {
   DEFAULT_FOOTNOTE_OPTIONS,
@@ -583,6 +588,41 @@ describe('TableStory footnote frame stream (InDesign-native — plan rev2)', () 
     for (const fragment of engine.tableStoryResults[0]?.fragments ?? []) {
       expect(fragment.carryOverUnplaced).toBeUndefined();
     }
+  });
+
+  it('NF-caret — a stream caret never parks on another footnote\'s empty line at the same display offset', async () => {
+    const table: TableData = {
+      type: 'table',
+      id: 'tbl',
+      colWidths: [50, 50],
+      children: [
+        makeRow('r0', ['가나다 ', { content: '1', footnoteId: 'fn-1' }], 10),
+        makeRow('r1', ['라마바 ', { content: '2', footnoteId: 'fn-2' }], 10),
+      ],
+    };
+
+    const engine = await buildDoc(
+      buildBaseDoc(['box-1'], [60], table, {
+        footnotes: [
+          { id: 'fn-1', content: ['첫째줄', '\n', '\n셋째줄'] },
+          { id: 'fn-2', content: ['가나다라마바사아자차카타파하'] },
+        ],
+        footnoteOptions: { ...DEFAULT_FOOTNOTE_OPTIONS },
+      }),
+    );
+    const streamTable = fragmentTable(engine, 'box-1');
+    expect(footnoteStreamOf(engine, 'box-1').result.blocks.map((b) => b.footnoteId)).toEqual(['fn-1', 'fn-2']);
+
+    const fn1Empty = enumerateTableFootnoteEmptyLines(streamTable, 'fn-1')[0];
+    const own = enumerateTableFootnoteGlyphs(streamTable, 'fn-2').find(
+      (g) => fn1Empty !== undefined && g.sourceOffset === fn1Empty.sourceOffset,
+    );
+    expect(fn1Empty).toBeDefined();
+    expect(own).toBeDefined();
+    if (!fn1Empty || !own) return;
+
+    expect(getTableFootnoteCaretRect(streamTable, 'fn-2', fn1Empty.sourceOffset))
+      .toEqual({ xMm: own.xMm, yMm: own.yMm, heightMm: own.lineMaxFontSizeMm });
   });
 
   it('NF2 — keepWithNext trailing block pops to the next fragment when the stream erodes the budget', async () => {
