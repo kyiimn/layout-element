@@ -456,7 +456,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       );
       const sortedEntries = entries
         .map((e, i) => ({ e, i }))
-        .sort((a, b) => (effective[a.i]! - effective[b.i]!) || (a.i - b.i))
+        .sort((a, b) => ((effective[a.i] ?? 0) - (effective[b.i] ?? 0)) || (a.i - b.i))
         .map(x => x.e);
       this._engine?.adoptPageEngines(
         sortedEntries.map(e => e.element.engine).filter((e): e is PageEngine => e !== undefined),

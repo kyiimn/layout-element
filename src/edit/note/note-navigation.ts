@@ -183,38 +183,45 @@ export const handleNoteNavigation = (
   };
 
   const hasActiveSelection = focused.selection !== null && focused.selection.start < focused.selection.end;
-  if (ev.shiftKey !== true && !hasActiveSelection) {
-    const hasModifier = ev.ctrlKey === true || ev.metaKey === true || ev.altKey === true;
-    if (!hasModifier) {
-      if (
-        key === "left" &&
-        focused.noteOffset === 0 &&
-        focused.bias === "start" &&
-        deps.manager.navigateToAdjacentFootnote(deps.footnoteId, -1)
-      ) {
-        return true;
-      }
-      if (
-        key === "right" &&
-        focused.noteOffset >= deps.surface.length &&
-        deps.manager.navigateToAdjacentFootnote(deps.footnoteId, 1)
-      ) {
-        return true;
-      }
-      if (
-        key === "up" &&
-        computeVerticalNoteOffset(deps, focused.noteOffset, -1) === null &&
-        deps.manager.navigateToAdjacentFootnote(deps.footnoteId, -1)
-      ) {
-        return true;
-      }
-      if (
-        key === "down" &&
-        computeVerticalNoteOffset(deps, focused.noteOffset, 1) === null &&
-        deps.manager.navigateToAdjacentFootnote(deps.footnoteId, 1)
-      ) {
-        return true;
-      }
+  const canNavigateAdjacent = ev.shiftKey !== true && !hasActiveSelection
+    && ev.ctrlKey !== true && ev.metaKey !== true && ev.altKey !== true;
+  const precomputedVerticalOffset = canNavigateAdjacent
+    ? (key === "up"
+        ? computeVerticalNoteOffset(deps, focused.noteOffset, -1)
+        : key === "down"
+          ? computeVerticalNoteOffset(deps, focused.noteOffset, 1)
+          : undefined)
+    : undefined;
+
+  if (canNavigateAdjacent) {
+    if (
+      key === "left" &&
+      focused.noteOffset === 0 &&
+      focused.bias === "start" &&
+      deps.manager.navigateToAdjacentFootnote(deps.footnoteId, -1)
+    ) {
+      return true;
+    }
+    if (
+      key === "right" &&
+      focused.noteOffset >= deps.surface.length &&
+      deps.manager.navigateToAdjacentFootnote(deps.footnoteId, 1)
+    ) {
+      return true;
+    }
+    if (
+      key === "up" &&
+      precomputedVerticalOffset === null &&
+      deps.manager.navigateToAdjacentFootnote(deps.footnoteId, -1)
+    ) {
+      return true;
+    }
+    if (
+      key === "down" &&
+      precomputedVerticalOffset === null &&
+      deps.manager.navigateToAdjacentFootnote(deps.footnoteId, 1)
+    ) {
+      return true;
     }
   }
 
@@ -226,10 +233,18 @@ export const handleNoteNavigation = (
       navigateArrowRight(ctx);
       break;
     case "up":
-      navigateVertical(ctx, -1);
+      if (precomputedVerticalOffset !== undefined) {
+        navigateVertical({ ...ctx, computeVerticalOffset: () => precomputedVerticalOffset }, -1);
+      } else {
+        navigateVertical(ctx, -1);
+      }
       break;
     case "down":
-      navigateVertical(ctx, 1);
+      if (precomputedVerticalOffset !== undefined) {
+        navigateVertical({ ...ctx, computeVerticalOffset: () => precomputedVerticalOffset }, 1);
+      } else {
+        navigateVertical(ctx, 1);
+      }
       break;
     case "home":
       navigateHome(ctx);

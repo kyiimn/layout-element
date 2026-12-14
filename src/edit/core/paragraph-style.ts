@@ -1,4 +1,5 @@
 import type {
+  ListStyleConfig,
   NamedStyleDefinition,
   ParagraphBlockStyle,
   ParagraphStyle,
@@ -12,11 +13,13 @@ import {
   shouldClearParagraphFieldOverride,
 } from "@/engine/style-resolver";
 import {
+  deleteRangeFromRunMap,
   getBlockIndexAtPlainOffset,
   getBlockRangeForOffsets,
   getBlockRangesFromPlain,
   resolveNextParagraphStyleName,
   type RunEntry,
+  type RunMap,
 } from "../run-map";
 
 /**
@@ -442,4 +445,64 @@ export const resolveEnterAction = (params: {
     replaceEnd,
     nextStyleName,
   };
+};
+
+/**
+ * Backspace / Delete 키 처리 결과 — 본문·각주 컨트롤러가 공유하는 삭제 대상 해석.
+ */
+export type DeleteKeyAction =
+  | { kind: "selection"; start: number; end: number }
+  | { kind: "listPatch"; blockIndex: number; blockStart: number; patch: BackspaceListStyleAction }
+  | { kind: "noop" }
+  | { kind: "range"; start: number; end: number };
+
+/**
+ * Backspace / Delete 키 입력 시 선택 삭제, 빈 블록 앞 목록 해제/내어쓰기,
+ * 원자 토큰 경계 확장 삭제 중 어느 동작을 수행할지 해석한다.
+ */
+export const resolveDeleteKeyAction = (params: {
+  key: "backspace" | "delete";
+  plain: string;
+  offset: number;
+  selection: { start: number; end: number } | null;
+  prevRuns: RunMap;
+  resolveBlockListStyle: (blockIndex: number) => ListStyleConfig | undefined;
+}): DeleteKeyAction => {
+  const { key, plain, offset, selection, prevRuns, resolveBlockListStyle } = params;
+  if (selection !== null && selection.start !== selection.end) {
+    const start = Math.max(0, Math.min(selection.start, selection.end));
+    const end = Math.min(plain.length, Math.max(selection.start, selection.end));
+    if (start < end) {
+      return { kind: "selection", start, end };
+    }
+  }
+
+  if (key === "backspace") {
+    const blockRanges = getBlockRangesFromPlain(plain);
+    const curBlockIdx = getBlockIndexAtPlainOffset(plain, offset);
+    const curBlockRange = blockRanges[curBlockIdx];
+    const curBlockLs = resolveBlockListStyle(curBlockIdx);
+    const listPatch =
+      curBlockRange !== undefined && offset === curBlockRange.start
+        ? resolveBackspaceListStylePatch(curBlockLs)
+        : null;
+    if (listPatch !== null && curBlockRange !== undefined) {
+      return { kind: "listPatch", blockIndex: curBlockIdx, blockStart: curBlockRange.start, patch: listPatch };
+    }
+    if (offset <= 0) {
+      return { kind: "noop" };
+    }
+    const { adjustedDelStart, adjustedDelEnd } = deleteRangeFromRunMap(prevRuns, offset - 1, offset);
+    return adjustedDelStart < adjustedDelEnd
+      ? { kind: "range", start: adjustedDelStart, end: adjustedDelEnd }
+      : { kind: "noop" };
+  }
+
+  if (offset >= plain.length) {
+    return { kind: "noop" };
+  }
+  const { adjustedDelStart, adjustedDelEnd } = deleteRangeFromRunMap(prevRuns, offset, offset + 1);
+  return adjustedDelStart < adjustedDelEnd
+    ? { kind: "range", start: adjustedDelStart, end: adjustedDelEnd }
+    : { kind: "noop" };
 };

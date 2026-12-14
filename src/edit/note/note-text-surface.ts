@@ -12,6 +12,7 @@ import {
   getTableFootnoteBandInclusion,
   getTableFootnoteCaretRect,
   groupFootnoteGlyphsIntoLines,
+  groupFootnoteGlyphsIntoUnderlineBands,
   resolveFootnoteLineBounds,
   resolveFootnoteTypingBias,
   resolveTableFootnoteTypingBias,
@@ -57,6 +58,13 @@ export type CoveredGlyphSlice = {
   ppm: number;
 };
 
+/** 조합 밑줄 한 줄의 px 좌표 (프레임 로컬). */
+export type UnderlineRect = {
+  left: number;
+  top: number;
+  width: number;
+};
+
 /** 표면 어댑터가 매니저·세션에서 요구하는 최소 조회 훅. */
 export type NoteTextSurfaceDeps = {
   manager: EditManager;
@@ -71,8 +79,13 @@ export type NoteTextSurface = EditableTextSurface & {
     start: number,
     end: number,
   ): Array<{ frameElement: NoteEditHost; rects: SelectionRect[] }>;
+  compositionUnderlineRectsByCoverage(
+    start: number,
+    end: number,
+  ): Array<{ frameElement: NoteEditHost; rects: UnderlineRect[] }>;
   coveredGlyphSlices(start: number, end: number): CoveredGlyphSlice[];
   typingBoundaryBias(offset: number): CursorBias;
+  hitTestClamped(point: ViewportPoint): SurfaceHit | null;
 };
 
 /**
@@ -136,6 +149,22 @@ export const createNoteTextSurface = (deps: NoteTextSurfaceDeps): NoteTextSurfac
     return out;
   };
 
+  const compositionUnderlineRectsByCoverage = (
+    start: number,
+    end: number,
+  ): Array<{ frameElement: NoteEditHost; rects: UnderlineRect[] }> => {
+    const out: Array<{ frameElement: NoteEditHost; rects: UnderlineRect[] }> = [];
+    for (const { frameElement, glyphs, offset, ppm } of coveredGlyphSlices(start, end)) {
+      const rects: UnderlineRect[] = groupFootnoteGlyphsIntoUnderlineBands(glyphs).map((line) => ({
+        left: (line.leftMm + offset.left) * ppm,
+        top: (line.bottomMm + offset.top) * ppm,
+        width: Math.max(0, (line.rightMm - line.leftMm) * ppm),
+      }));
+      out.push({ frameElement, rects });
+    }
+    return out;
+  };
+
   const typingBoundaryBias = (offset: number): CursorBias => {
     const coverage = deps.coverageForOffset(offset);
     if (coverage === null) return "start";
@@ -160,6 +189,88 @@ export const createNoteTextSurface = (deps: NoteTextSurfaceDeps): NoteTextSurfac
       effectiveParagraphStyle: paragraphStyle,
       documentStyles: manager._noteDocumentStyles(),
     };
+  };
+
+  const resolveCoverageHit = (
+    coverage: NoteBlockCoverage,
+    frameRect: DOMRect,
+    ppm: number,
+    scale: number,
+    point: ViewportPoint,
+  ): SurfaceHit | null => {
+    const resolved = coverage.channel === "stream"
+      ? (coverage.tableEngine === undefined
+          ? undefined
+          : resolveNoteHitFromClientPoint({
+              rect: frameRect,
+              ppm,
+              scale,
+              clientX: point.x,
+              clientY: point.y,
+              footnoteId,
+              prefix: coverage.prefix,
+              chainDisplayBase: coverage.chainBase,
+              channel: "stream",
+              tableEngine: coverage.tableEngine,
+              originMm: coverage.tableEngine.tableFootnoteArea?.frameContentOffsetMm ?? { left: 0, top: 0 },
+            }))
+      : (coverage.textEngine === undefined
+          ? undefined
+          : resolveNoteHitFromClientPoint({
+              rect: frameRect,
+              ppm,
+              scale,
+              clientX: point.x,
+              clientY: point.y,
+              footnoteId,
+              prefix: coverage.prefix,
+              chainDisplayBase: coverage.chainBase,
+              channel: "text",
+              textEngine: coverage.textEngine,
+            }));
+    return resolved !== undefined ? { offset: resolved.noteOffset } : null;
+  };
+
+  const hitTestExact = (point: ViewportPoint): SurfaceHit | null => {
+    for (const coverage of manager.getNoteBlockCoverages(footnoteId)) {
+      const ppm = resolveTextFramePpm(coverage.frameElement);
+      const frameRect = coverage.frameElement.getBoundingClientRect();
+      const scale = manager.scale || 1;
+      const { mmX, mmY } = clientToFrameLocalMm(frameRect, ppm, scale, point.x, point.y);
+      const streamOrigin = coverage.tableEngine?.tableFootnoteArea?.frameContentOffsetMm ?? { left: 0, top: 0 };
+      const inBand = coverage.channel === "stream"
+        ? coverage.tableEngine !== undefined
+            && getTableFootnoteBandInclusion(
+              coverage.tableEngine,
+              mmX - streamOrigin.left,
+              mmY - streamOrigin.top,
+            )?.footnoteId === footnoteId
+        : coverage.textEngine !== undefined
+            && getFootnoteBandInclusion(coverage.textEngine, mmX, mmY)?.footnoteId === footnoteId;
+      if (!inBand) continue;
+      const hit = resolveCoverageHit(coverage, frameRect, ppm, scale, point);
+      if (hit !== null) return hit;
+    }
+    return null;
+  };
+
+  const hitTestClamped = (point: ViewportPoint): SurfaceHit | null => {
+    const exact = hitTestExact(point);
+    if (exact !== null) return exact;
+    const scale = manager.scale || 1;
+    let best: { coverage: NoteBlockCoverage; frameRect: DOMRect; ppm: number; dist: number } | null = null;
+    for (const coverage of manager.getNoteBlockCoverages(footnoteId)) {
+      const frameRect = coverage.frameElement.getBoundingClientRect();
+      const ppm = resolveTextFramePpm(coverage.frameElement);
+      const dy = point.y < frameRect.top ? frameRect.top - point.y : point.y > frameRect.bottom ? point.y - frameRect.bottom : 0;
+      const dx = point.x < frameRect.left ? frameRect.left - point.x : point.x > frameRect.right ? point.x - frameRect.right : 0;
+      const dist = dy * dy + dx * dx;
+      if (best === null || dist < best.dist) {
+        best = { coverage, frameRect, ppm, dist };
+      }
+    }
+    if (best === null) return null;
+    return resolveCoverageHit(best.coverage, best.frameRect, best.ppm, scale, point);
   };
 
   return {
@@ -212,57 +323,7 @@ export const createNoteTextSurface = (deps: NoteTextSurfaceDeps): NoteTextSurfac
         height: caret.heightMm * ppm,
       };
     },
-    hitTest(point: ViewportPoint): SurfaceHit | null {
-      for (const coverage of manager.getNoteBlockCoverages(footnoteId)) {
-        const ppm = resolveTextFramePpm(coverage.frameElement);
-        const frameRect = coverage.frameElement.getBoundingClientRect();
-        const scale = manager.scale || 1;
-        const { mmX, mmY } = clientToFrameLocalMm(frameRect, ppm, scale, point.x, point.y);
-        const streamOrigin = coverage.tableEngine?.tableFootnoteArea?.frameContentOffsetMm ?? { left: 0, top: 0 };
-        const inBand = coverage.channel === "stream"
-          ? coverage.tableEngine !== undefined
-              && getTableFootnoteBandInclusion(
-                coverage.tableEngine,
-                mmX - streamOrigin.left,
-                mmY - streamOrigin.top,
-              )?.footnoteId === footnoteId
-          : coverage.textEngine !== undefined
-              && getFootnoteBandInclusion(coverage.textEngine, mmX, mmY)?.footnoteId === footnoteId;
-        if (!inBand) continue;
-        const resolved = coverage.channel === "stream"
-          ? (coverage.tableEngine === undefined
-              ? undefined
-              : resolveNoteHitFromClientPoint({
-                  rect: frameRect,
-                  ppm,
-                  scale,
-                  clientX: point.x,
-                  clientY: point.y,
-                  footnoteId,
-                  prefix: coverage.prefix,
-                  chainDisplayBase: coverage.chainBase,
-                  channel: "stream",
-                  tableEngine: coverage.tableEngine,
-                  originMm: coverage.tableEngine.tableFootnoteArea?.frameContentOffsetMm ?? { left: 0, top: 0 },
-                }))
-          : (coverage.textEngine === undefined
-              ? undefined
-              : resolveNoteHitFromClientPoint({
-                  rect: frameRect,
-                  ppm,
-                  scale,
-                  clientX: point.x,
-                  clientY: point.y,
-                  footnoteId,
-                  prefix: coverage.prefix,
-                  chainDisplayBase: coverage.chainBase,
-                  channel: "text",
-                  textEngine: coverage.textEngine,
-                }));
-        if (resolved !== undefined) return { offset: resolved.noteOffset };
-      }
-      return null;
-    },
+    hitTest: hitTestExact,
     getLineAt(offset: number): LogicalLine | null {
       const coverage = deps.coverageForOffset(offset);
       if (coverage === null) return null;
@@ -333,7 +394,9 @@ export const createNoteTextSurface = (deps: NoteTextSurfaceDeps): NoteTextSurfac
     },
     commit(_reason): void {},
     selectionRectsByCoverage,
+    compositionUnderlineRectsByCoverage,
     coveredGlyphSlices,
     typingBoundaryBias,
+    hitTestClamped,
   };
 };

@@ -53,7 +53,7 @@ export function isAtomicTokenRun(entry: AtomicTokenFields | undefined): boolean 
   return hasAtomicTokenFields(entry);
 }
 
-function pickAtomicTokenFields(entry: AtomicTokenFields): AtomicTokenFields {
+const pickAtomicTokenFields = (entry: AtomicTokenFields): AtomicTokenFields => {
   return {
     ...(entry.variable !== undefined && { variable: entry.variable }),
     ...(entry.footnoteId !== undefined && { footnoteId: entry.footnoteId }),

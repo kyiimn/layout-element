@@ -2354,4 +2354,223 @@ describe("NoteTextController — 조합 중 textarea 소유권 (공유 세션)",
 
     docEl.remove();
   });
+
+  it("hides note caret when selection is non-collapsed and shows it when collapsed (S-MECH)", () => {
+    const { docEl, manager, tfEl, block, ppm } = setup({}, ["hello world"]);
+    const g = bodyGlyph(tfEl, "e");
+    const { clientX, clientY } = clickPx(
+      manager,
+      ppm,
+      g.xMm + g.widthMm * 0.5,
+      g.yMm + g.lineMaxFontSizeMm / 2,
+    );
+    manager.focusNote("fn-1", 2, tfEl as unknown as LayoutTextFrameElement);
+
+    const caretEl = (tfEl.shadowRoot ?? tfEl).querySelector("x-layout-cursor[data-footnote-caret='fn-1']") as LayoutCursorElement | null;
+    expect(caretEl).not.toBeNull();
+    expect(caretEl?.visible).toBe(true);
+
+    // Selecting "hello" via dblclick must hide the caret, matching TextEditController
+    block.dispatchEvent(new MouseEvent("dblclick", { clientX, clientY, bubbles: true, cancelable: true }));
+    expect(manager.focusedNote?.selection).toEqual({ start: 0, end: 5 });
+    expect(caretEl?.visible).toBe(false);
+
+    // Collapsing selection via ArrowRight must show the caret again
+    const textarea = (tfEl.shadowRoot ?? tfEl).querySelector("textarea[data-footnote-edit='fn-1']") as HTMLTextAreaElement | null;
+    expect(textarea).not.toBeNull();
+    textarea?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    expect(manager.focusedNote?.selection).toBeNull();
+    expect(caretEl?.visible).toBe(true);
+
+    docEl.remove();
+  });
+
+  it("prunes orphaned atomic tokens when replaceRange overwrites a selection", () => {
+    const { docEl, manager, tfEl } = setup({}, [
+      "see ",
+      { content: "1", crossReferenceId: "xr-1" },
+      " end",
+    ]);
+    const pruneSpy = vi.spyOn(manager, "_pruneOrphanedNoteTokens");
+    manager.focusNote("fn-1", 0, tfEl as unknown as LayoutTextFrameElement);
+    const ctrl = manager.noteEditSession;
+    expect(ctrl).not.toBeNull();
+    ctrl?.replaceRange(4, 5, "X");
+    expect(pruneSpy).toHaveBeenCalledTimes(1);
+    expect(pruneSpy.mock.calls[0]?.[1]).toBe(4);
+    expect(pruneSpy.mock.calls[0]?.[2]).toBe(5);
+
+    docEl.remove();
+  });
+
+  it("expands atomic tokens and prunes orphans on IME compositionstart over selection", () => {
+    const { docEl, manager, tfEl } = setup({}, [
+      "see ",
+      { content: "123", crossReferenceId: "xr-1" },
+      " end",
+    ]);
+    const pruneSpy = vi.spyOn(manager, "_pruneOrphanedNoteTokens");
+    manager.focusNote("fn-1", 5, tfEl as unknown as LayoutTextFrameElement);
+    manager.moveNoteCaret(6, { start: 5, end: 6 });
+
+    const textarea = (tfEl.shadowRoot ?? tfEl).querySelector("textarea[data-footnote-edit='fn-1']") as HTMLTextAreaElement | null;
+    expect(textarea).not.toBeNull();
+    textarea?.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+
+    expect(manager.readFootnote("fn-1")?.content).toEqual(["see  end"]);
+    expect(pruneSpy).toHaveBeenCalledWith(expect.any(Array), 4, 7);
+
+    docEl.remove();
+  });
+
+  it("preserves structurally identical listStyle across blocks in note paragraph style query", () => {
+    const { docEl, manager, tfEl } = setup({}, "first\nsecond");
+    manager.updateFootnoteContent("fn-1", "first\nsecond", [
+      { paragraphStyle: { listStyle: { type: "bullet", level: 1 } } },
+      { paragraphStyle: { listStyle: { level: 1, type: "bullet" } } },
+    ], false);
+    manager.focusNote("fn-1", 0, tfEl as unknown as LayoutTextFrameElement);
+    manager.moveNoteCaret(10, { start: 0, end: 10 });
+    const ctrl = manager.noteEditSession;
+    expect(ctrl).not.toBeNull();
+    const para = ctrl?.getParagraphStyle({ start: 0, end: 10 });
+    expect(para?.paragraphStyle.listStyle).toEqual({ type: "bullet", level: 1 });
+
+    docEl.remove();
+  });
+
+  it("shows overflow red bottom indicator when trailing newline overflows footnote-aware body height", () => {
+    ensureJsdomShims();
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    // Frame height is 30mm, footnote takes ~8-10mm at the bottom, and 5 lines ending in '\n'
+    // overflow the footnote-aware body height even though model.overflow (char count) is 0.
+    docEl.data = {
+      id: "doc-overflow-trailing-nl",
+      width: 100,
+      height: 100,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: { lineGap: 1.4 },
+      textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+      footnotes: [{ id: "fn-1", content: "각주 내용" }],
+      footnoteOptions: DEFAULT_FOOTNOTE_OPTIONS,
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 100,
+          height: 100,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: { lineGap: 1.4 },
+          textStyle: { fontFamily: "sans-serif", fontSize: 4 },
+          children: [
+            {
+              type: "frame",
+              id: "f1",
+              position: "absolute",
+              left: 5,
+              top: 5,
+              width: 80,
+              height: 28,
+              children: {
+                id: "tf1",
+                type: "text-frame",
+                content: [
+                  "L1\nL2\nL3\n",
+                  { content: "1", footnoteId: "fn-1" },
+                  "\n",
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    docEl.layout();
+    docEl.layout();
+    const tfEl = docEl.querySelector("#tf1") as TfElement & { _hasOverflow?: boolean };
+    tfEl.renderMode = "dom";
+    tfEl.flushRender?.();
+    const hostRule = tfEl.shadowRoot?.querySelector("style")?.sheet?.cssRules[0] as CSSStyleRule | undefined;
+    expect(tfEl._hasOverflow).toBe(true);
+    expect(hostRule?.style.boxShadow).toContain("#ff0000");
+    docEl.remove();
+  });
+
+  it("각주 Enter 시 footnoteParagraphStyleName의 nextStyle 체인을 fallbackStyleName으로 이어받는다", () => {
+    const { docEl, manager, tfEl } = setup({ fontWeight: 400 }, ["첫 문단"]);
+    docEl.data = {
+      ...docEl.data,
+      footnotes: [{ id: "fn-1", content: "첫 문단" }],
+      styles: [
+        { name: "각주제목", nextStyle: "각주본문", paragraphStyle: { spaceAfter: 2 } },
+        { name: "각주본문", paragraphStyle: { spaceAfter: 0 } },
+      ],
+      footnoteOptions: {
+        ...DEFAULT_FOOTNOTE_OPTIONS,
+        footnoteParagraphStyleName: "각주제목",
+      },
+    };
+    docEl.layout();
+    docEl.layout();
+    manager.focusNote("fn-1", 4, tfEl as unknown as LayoutTextFrameElement);
+    const textarea = findTextarea(tfEl)!;
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(docEl.data.footnotes?.[0]?.paragraphs?.map((p) => p.styleName)).toEqual([undefined, "각주본문"]);
+    docEl.remove();
+  });
+
+  it("각주 선택이 장문 토큰을 포함할 때 Enter로 대체하면 고아 레지스트리 엔트리를 정리한다", () => {
+    const { docEl, manager, tfEl } = setup(
+      { fontWeight: 400 },
+      ["앞 1쪽 뒤"],
+    );
+    docEl.data = {
+      ...docEl.data,
+      footnotes: [
+        { id: "fn-1", content: ["앞 ", { content: "1쪽", crossReferenceId: "xref-1" }, " 뒤"] },
+      ],
+      crossReferences: [
+        { id: "xref-1", destinationType: "textAnchor", targetAnchorId: "anc-1", formatId: "fmt-1", lastResolvedText: "1쪽" },
+      ],
+    };
+    docEl.layout();
+    docEl.layout();
+    manager.focusNote("fn-1", 0, tfEl as unknown as LayoutTextFrameElement);
+    manager.moveNoteCaret(6, { start: 1, end: 5 }, "start");
+    const textarea = findTextarea(tfEl)!;
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(docEl.data.crossReferences ?? []).toEqual([]);
+    docEl.remove();
+  });
+
+  it("역방향 선택(start > end)에서도 Backspace가 선택 범위를 정상 삭제한다", () => {
+    const { docEl, manager, tfEl } = setup({ fontWeight: 400 }, ["가나다라마"]);
+    manager.focusNote("fn-1", 1, tfEl as unknown as LayoutTextFrameElement);
+    manager.moveNoteCaret(1, { start: 3, end: 1 }, "start");
+    const textarea = findTextarea(tfEl)!;
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true }));
+    expect(notePlain(docEl.data.footnotes?.[0]?.content)).toBe("가라마");
+    docEl.remove();
+  });
+
+  it("본문 IME 조합 중 LayoutTextFrameElement.data setter가 model.textContent를 덮어쓰지 않는다", () => {
+    const { docEl, manager, tfEl } = setup({ fontWeight: 400 }, ["각주"]);
+    manager.focusTextFrame(tfEl as unknown as LayoutTextFrameElement, { cursorOffset: 2 });
+    const controller = (tfEl as unknown as { _editController?: { _textInput?: { beginComposition: () => void; endComposition: () => void } } })._editController!;
+    const prevData = (tfEl as unknown as { data: Record<string, unknown> }).data;
+    const model = (tfEl as unknown as { model: { textContent: unknown; plainText: string } }).model;
+    controller._textInput!.beginComposition();
+    model.textContent = "조합중텍스트";
+    (tfEl as unknown as { data: Record<string, unknown> }).data = {
+      ...prevData,
+      content: "외부구버전텍스트",
+    };
+    expect(model.plainText).toBe("조합중텍스트");
+    controller._textInput!.endComposition();
+    manager.blurTextFrame();
+    docEl.remove();
+  });
 });

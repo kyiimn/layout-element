@@ -22,6 +22,7 @@ import {
 } from "../types";
 import { extractPlainParagraphText, splitInlineContentIntoBlocks } from "./document-walker";
 import { computeDocumentNoteNumbers, type DocumentNoteNumbers } from "./note-numbering";
+import { areStructuredValuesEqual } from "./style-resolver";
 import type { DocumentEngine } from "./document-engine";
 
 /** 미주 스토리 id 접두 — scope 'document': `story-endnotes`, 'story': `story-endnotes-{sId}`. */
@@ -29,6 +30,80 @@ export const ENDNOTE_STORY_ID_PREFIX = "story-endnotes";
 
 type NoteNumbers = DocumentNoteNumbers["endnotes"];
 type InlineItems = (string | TextInlineData)[];
+
+const areShallowRecordsEqual = (
+  a: Record<string, unknown> | undefined,
+  b: Record<string, unknown> | undefined,
+): boolean => {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  const keysA = Object.keys(a).filter((k) => a[k] !== undefined);
+  const keysB = Object.keys(b).filter((k) => b[k] !== undefined);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+};
+
+const areStringArraysEqual = (
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean => {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return a === undefined && b === undefined;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+};
+
+const areInlineItemsEqual = (a: InlineItems, b: InlineItems): boolean => {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const itemA = a[i];
+    const itemB = b[i];
+    if (typeof itemA === "string" || typeof itemB === "string") {
+      if (itemA !== itemB) return false;
+      continue;
+    }
+    if (itemA === undefined || itemB === undefined) return false;
+    if (
+      itemA.content !== itemB.content ||
+      itemA.characterStyleName !== itemB.characterStyleName ||
+      itemA.variable !== itemB.variable ||
+      itemA.textAnchorId !== itemB.textAnchorId ||
+      itemA.crossReferenceId !== itemB.crossReferenceId ||
+      !areStringArraysEqual(itemA.indexMarkerIds, itemB.indexMarkerIds) ||
+      itemA.footnoteId !== itemB.footnoteId ||
+      itemA.endnoteId !== itemB.endnoteId ||
+      !areShallowRecordsEqual(
+        itemA.textInlineStyle as Record<string, unknown> | undefined,
+        itemB.textInlineStyle as Record<string, unknown> | undefined,
+      )
+    ) {
+      return false;
+    }
+  }
+  return true;
+};
+
+const areStoryContentsEqual = (
+  a: string | InlineItems | undefined,
+  b: string | InlineItems | undefined,
+): boolean => {
+  if (a === undefined || b === undefined) return a === b;
+  if (typeof a === "string" && typeof b === "string") return a === b;
+  const itemsA: InlineItems = typeof a === "string" ? (a.length > 0 ? [a] : []) : a;
+  const itemsB: InlineItems = typeof b === "string" ? (b.length > 0 ? [b] : []) : b;
+  return areInlineItemsEqual(itemsA, itemsB);
+};
+
+const areParagraphBlocksEqual = (
+  a: readonly ParagraphBlockStyle[] | undefined,
+  b: readonly ParagraphBlockStyle[] | undefined,
+): boolean => areStructuredValuesEqual(a, b);
 
 const countNewlinesInPlain = (plain: string): number => {
   let count = 0;
@@ -177,7 +252,7 @@ const mapEndnoteBlocksFromStory = (
         : current.length > 0
           ? [current]
           : [];
-      if (JSON.stringify(normalized) === JSON.stringify(candidate)) {
+      if (areInlineItemsEqual(normalized, candidate)) {
         reservedBlockById.set(id, { blockIdx: bi, body: candidate });
         reservedIdByBlock.set(bi, id);
         break;
@@ -351,7 +426,7 @@ export const applyEndnoteStoryTextToRegistry = (
       }
       continue;
     }
-    if (JSON.stringify(next) === JSON.stringify(current)) continue;
+    if (areInlineItemsEqual(next, current)) continue;
     item.content = next.length === 1 && typeof next[0] === "string" ? next[0] : next;
     changed = true;
   }
@@ -405,16 +480,16 @@ export const syncEndnoteStories = (doc: DocumentData, documentEngine?: DocumentE
     let rebuilt = buildEndnoteStoryFromMapped(ids, endnoteById, numbers.endnotes, options);
     if (
       existing !== undefined &&
-      (JSON.stringify(existing.content) !== JSON.stringify(rebuilt.content) ||
-        JSON.stringify(existing.paragraphs) !== JSON.stringify(rebuilt.paragraphs))
+      (!areStoryContentsEqual(existing.content, rebuilt.content) ||
+        !areParagraphBlocksEqual(existing.paragraphs, rebuilt.paragraphs))
     ) {
       applyEndnoteStoryTextToRegistry(doc, existing, documentEngine);
       rebuilt = buildEndnoteStoryFromMapped(ids, endnoteById, numbers.endnotes, options);
     }
     if (
       existing !== undefined &&
-      JSON.stringify(existing.content) === JSON.stringify(rebuilt.content) &&
-      JSON.stringify(existing.paragraphs) === JSON.stringify(rebuilt.paragraphs)
+      areStoryContentsEqual(existing.content, rebuilt.content) &&
+      areParagraphBlocksEqual(existing.paragraphs, rebuilt.paragraphs)
     ) {
       return existing;
     }
@@ -483,8 +558,8 @@ export const patchEndnoteStoryBody = (
     }
     const rebuilt = buildEndnoteStoryFromMapped(ids, bodyById, numbers.endnotes, options);
     if (
-      JSON.stringify(rebuilt.content) === JSON.stringify(s.content) &&
-      JSON.stringify(rebuilt.paragraphs) === JSON.stringify(s.paragraphs)
+      areStoryContentsEqual(rebuilt.content, s.content) &&
+      areParagraphBlocksEqual(rebuilt.paragraphs, s.paragraphs)
     ) {
       return s;
     }

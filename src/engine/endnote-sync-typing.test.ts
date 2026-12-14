@@ -239,4 +239,30 @@ describe("note-body-preserving renumber (NOTE_NUMBERING_AND_ENDNOTE_CONTENT_SYNC
     expect(doc.endnotes?.[0]?.content).toBe("미주본문A");
     expect(doc.endnotes?.[1]?.content).toBe("미주본문B");
   });
+
+  it("객체 키 순서가 다른 스타일이 있어도 동일 내용이면 스토리를 재작성하지 않는다", () => {
+    const sep = NORMAL_TAB_CHAR;
+    const baseDoc = docWithEndnotes([{ id: "en-1", content: [{ content: "본문", textInlineStyle: { fontWeight: 700, fontStyle: "italic" } }] }]);
+    const firstSync = syncEndnoteStories(baseDoc);
+    const story = firstSync.stories?.find((s) => s.role === "endnote");
+    expect(story).toBeDefined();
+    if (!story) return;
+
+    // 키 순서를 뒤집은 동일 스타일로 교체
+    const reorderedStory: StoryData = {
+      ...story,
+      content: [
+        "미주",
+        "\n",
+        `1${sep}`,
+        { content: "본문", textInlineStyle: { fontStyle: "italic", fontWeight: 700 } },
+      ],
+    };
+    const reorderedDoc: DocumentData = {
+      ...firstSync,
+      stories: (firstSync.stories ?? []).map((s) => (s.role === "endnote" ? reorderedStory : s)),
+    };
+    const resynced = syncEndnoteStories(reorderedDoc);
+    expect(resynced).toBe(reorderedDoc);
+  });
 });

@@ -1,5 +1,9 @@
-import { BLOCK_PARAGRAPH_STYLE_FIELDS, TEXT_INLINE_STYLE_FIELDS } from "@/constants/defaults";
-import { isParagraphBlockStyleEmpty, resolveBlockBaseParagraphStyle } from "@/engine/style-resolver";
+import { TEXT_INLINE_STYLE_FIELDS } from "@/constants/defaults";
+import {
+  intersectCommonParagraphStyle,
+  isParagraphBlockStyleEmpty,
+  resolveBlockBaseParagraphStyle,
+} from "@/engine/style-resolver";
 import type { NamedStyleDefinition, NoteItemData, ParagraphStyle, TextInlineStyle, TextStyle } from "@/types";
 import type { ParagraphStyleQueryResult, StyleQueryResult, TextRange } from "../core";
 import {
@@ -111,30 +115,18 @@ export const queryNoteParagraphStyle = (
     );
     return { ...basePs, ...(blk?.paragraphStyle ?? {}) };
   };
-  const firstPs = getEffectiveBlockPara(startBlock);
   const firstStyleName = ctx.note.paragraphs?.[startBlock]?.styleName ?? null;
   if (startBlock === endBlock) {
-    return { paragraphStyle: firstPs, styleName: firstStyleName };
+    return { paragraphStyle: getEffectiveBlockPara(startBlock), styleName: firstStyleName };
   }
-  const common: Partial<Record<string, unknown>> = {};
-  for (const field of BLOCK_PARAGRAPH_STYLE_FIELDS) {
-    common[field] = firstPs[field];
-  }
-  common.verticalAlign = firstPs.verticalAlign;
+  const styles: ParagraphStyle[] = [getEffectiveBlockPara(startBlock)];
   let sameName = true;
   for (let b = startBlock + 1; b <= endBlock; b++) {
     if ((ctx.note.paragraphs?.[b]?.styleName ?? null) !== firstStyleName) sameName = false;
-    const ps = getEffectiveBlockPara(b);
-    for (const key of Object.keys(common)) {
-      const a = common[key];
-      const bv = ps[key as keyof ParagraphStyle];
-      if (key === "hangingPunctuation" ? JSON.stringify(a) !== JSON.stringify(bv) : a !== bv) {
-        delete common[key];
-      }
-    }
+    styles.push(getEffectiveBlockPara(b));
   }
   return {
-    paragraphStyle: common as Partial<ParagraphStyle>,
+    paragraphStyle: intersectCommonParagraphStyle(styles),
     styleName: sameName ? firstStyleName : null,
   };
 };

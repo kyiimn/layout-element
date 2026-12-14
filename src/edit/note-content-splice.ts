@@ -1,4 +1,5 @@
 import type { ParagraphBlockStyle, TextInlineData, TextInlineStyle } from "@/types";
+import type { RunMap } from "./run-map";
 import {
   deleteRangeFromRunMap,
   deleteTextFromInline,
@@ -14,6 +15,7 @@ import {
 export type NoteContentSpliceResult = {
   content: string | (string | TextInlineData)[];
   paragraphs?: ParagraphBlockStyle[];
+  deletedRange?: { prevRuns: RunMap; start: number; end: number };
 };
 
 export type NoteContentSpliceOptions = {
@@ -103,19 +105,23 @@ export const spliceNoteContent = (
   // 동일 계약: spliceParagraphBlocks를 개행 수와 무관하게 항상 호출한다.
   // 구 구현은 개행 수 게이트로 병합이 아니라 치환(개행 수 동일) 시 paragraphs
   // 경계가 오프셋과 어긋나는 갭을 만들었다.
-  const nextParagraphs = note.paragraphs
-    ? spliceParagraphBlocks(
-        note.paragraphs,
-        prevPlain,
-        adjDelStart,
-        adjDelLen,
-        insertText,
-        options?.nextStyleName !== undefined ? { nextStyleName: options.nextStyleName } : undefined,
-      )
-    : note.paragraphs;
+  const nextParagraphs =
+    note.paragraphs !== undefined || options?.nextStyleName !== undefined
+      ? spliceParagraphBlocks(
+          note.paragraphs ?? [],
+          prevPlain,
+          adjDelStart,
+          adjDelLen,
+          insertText,
+          options?.nextStyleName !== undefined ? { nextStyleName: options.nextStyleName } : undefined,
+        )
+      : note.paragraphs;
 
   return {
     content: nextContent,
     ...(nextParagraphs !== undefined && { paragraphs: nextParagraphs }),
+    ...(adjDelLen > 0 && {
+      deletedRange: { prevRuns: probeRuns, start: adjDelStart, end: adjDelStart + adjDelLen },
+    }),
   };
 };

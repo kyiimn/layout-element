@@ -3,8 +3,6 @@ import { resolveCssColorName } from "@/utils";
 import {
   deleteRangeFromRunMap,
   inlineToPlain,
-  getBlockRangesFromPlain,
-  getBlockIndexAtPlainOffset,
   runMapFromContent,
 } from "./run-map";
 import { createHiddenEditTextarea, copyTextWithExecCommandFallback, createNavigatorClipboardWriter } from "./hidden-textarea";
@@ -15,7 +13,7 @@ import {
   findOwningHost,
   parseStyleShortcut,
   pastePlainText,
-  resolveBackspaceListStylePatch,
+  resolveDeleteKeyAction,
   resolveEffectiveBlockListStyle,
   resolveEnterAction,
   type CommitReason,
@@ -184,10 +182,20 @@ export class NoteTextController implements EditableTextSurface {
     }
   };
 
+  private _normalizeNoteSelection(
+    selection: { start: number; end: number } | null | undefined,
+    maxLen?: number,
+  ): { start: number; end: number } | null {
+    if (selection === null || selection === undefined || selection.start === selection.end) return null;
+    const rawStart = Math.min(selection.start, selection.end);
+    const rawEnd = Math.max(selection.start, selection.end);
+    const start = Math.max(0, rawStart);
+    const end = maxLen !== undefined ? Math.min(maxLen, rawEnd) : rawEnd;
+    return start < end ? { start, end } : null;
+  }
+
   /**
-   * Backspace/Delete — 본문 `_onKeydown` 삭제 case(`text-edit-controller.ts:1210-1271`)와
-   * 동일하게 컨트롤러가 직접 처리한다. 네이티브 textarea 삭제에 위임하면 논리 커서와
-   * textarea 값이 갈라져 다음 입력이 구 위치에 삽입되는 결함이 생긴다.
+   * Backspace/Delete — 본문 `_handleDeleteKey`와 공유 `resolveDeleteKeyAction`을 사용한다.
    *
    * 선택이 있으면 선택을 삭제하고, 없으면 커서 앞(Backspace)/뒤(Delete) 한 글자를
    * 삭제한다. 기록은 `updateFootnoteContent`(textChange 1회) 단일 경로를 쓴다.
@@ -203,61 +211,41 @@ export class NoteTextController implements EditableTextSurface {
     const note = this._manager.readFootnote(this._footnoteId);
     if (note === undefined) return false;
     const plain = inlineToPlain(note.content).text;
-    const selection = focused.selection;
-    let start: number;
-    let end: number;
-    if (selection !== null && selection !== undefined && selection.start < selection.end) {
-      start = Math.max(0, Math.min(selection.start, selection.end));
-      end = Math.min(plain.length, Math.max(selection.start, selection.end));
-    } else if (key === "backspace") {
-      const blockRanges = getBlockRangesFromPlain(plain);
-      const curBlockIdx = getBlockIndexAtPlainOffset(plain, focused.noteOffset);
-      const curBlockRange = blockRanges[curBlockIdx];
-      const { paragraphStyle: fnEffPara } = this._manager._noteFootnoteEffectiveStyles(this._footnoteId);
-      const styles = this._manager._noteDocumentStyles();
-      const curBlock = note.paragraphs?.[curBlockIdx];
-      const curBlockLs = resolveEffectiveBlockListStyle(fnEffPara, curBlock, styles);
-      const listPatch = curBlockRange !== undefined && focused.noteOffset === curBlockRange.start
-        ? resolveBackspaceListStylePatch(curBlockLs)
-        : null;
-      if (listPatch !== null && curBlockRange !== undefined) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        const finalPatch = listPatch.action === "clear"
-          ? { listStyle: { type: "none" } as const }
-          : { listStyle: listPatch.listStyle };
-        this._manager.applyNoteParagraphStyle(
-          finalPatch,
-          { start: curBlockRange.start, end: curBlockRange.start },
-        );
-        this._syncAfterNoteEdit({ mount: true, notifyStyle: true });
-        return true;
-      }
-      if (focused.noteOffset <= 0) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        return true;
-      }
-      start = focused.noteOffset - 1;
-      end = focused.noteOffset;
-    } else {
-      if (focused.noteOffset >= plain.length) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        return true;
-      }
-      start = focused.noteOffset;
-      end = focused.noteOffset + 1;
-    }
-    if (start >= end) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      return true;
-    }
+    const prevRuns = runMapFromContent(note.content);
+    const normalizedSel = this._normalizeNoteSelection(focused.selection, plain.length);
+    const { paragraphStyle: fnEffPara } = this._manager._noteFootnoteEffectiveStyles(this._footnoteId);
+    const styles = this._manager._noteDocumentStyles();
+    const action = resolveDeleteKeyAction({
+      key,
+      plain,
+      offset: focused.noteOffset,
+      selection: normalizedSel,
+      prevRuns,
+      resolveBlockListStyle: (blockIdx) =>
+        resolveEffectiveBlockListStyle(fnEffPara, note.paragraphs?.[blockIdx], styles),
+    });
+
     ev.preventDefault();
     ev.stopPropagation();
-    const prevRuns = runMapFromContent(note.content);
-    const { adjustedDelStart, adjustedDelEnd } = deleteRangeFromRunMap(prevRuns, start, end);
+
+    if (action.kind === "noop") return true;
+    if (action.kind === "listPatch") {
+      const finalPatch = action.patch.action === "clear"
+        ? { listStyle: { type: "none" } as const }
+        : { listStyle: action.patch.listStyle };
+      this._manager.applyNoteParagraphStyle(
+        finalPatch,
+        { start: action.blockStart, end: action.blockStart },
+      );
+      this._syncAfterNoteEdit({ mount: true, notifyStyle: true });
+      return true;
+    }
+
+    const { adjustedDelStart, adjustedDelEnd } = action.kind === "selection"
+      ? deleteRangeFromRunMap(prevRuns, action.start, action.end)
+      : { adjustedDelStart: action.start, adjustedDelEnd: action.end };
+    if (adjustedDelStart >= adjustedDelEnd) return true;
+
     const result = replaceTextInRange(
       note.content,
       note.paragraphs,
@@ -293,12 +281,10 @@ export class NoteTextController implements EditableTextSurface {
     if (note === undefined) return;
 
     const plainBefore = inlineToPlain(note.content).text;
-    const selection = focused.selection;
-    const normalizedSel = selection !== null && selection !== undefined && selection.start < selection.end
-      ? { start: selection.start, end: selection.end }
-      : null;
+    const normalizedSel = this._normalizeNoteSelection(focused.selection, plainBefore.length);
     const { paragraphStyle: fnEffPara } = this._manager._noteFootnoteEffectiveStyles(this._footnoteId);
     const styles = this._manager._noteDocumentStyles();
+    const fallbackStyleName = this._manager._noteFallbackParagraphStyleName(this._footnoteId);
     const enterAction = resolveEnterAction({
       plain: plainBefore,
       offset: focused.noteOffset,
@@ -306,6 +292,7 @@ export class NoteTextController implements EditableTextSurface {
       blocks: note.paragraphs,
       effectiveParagraphStyle: fnEffPara,
       styles,
+      ...(fallbackStyleName !== undefined && { fallbackStyleName }),
     });
     if (enterAction.kind === "exitList") {
       this._manager.applyNoteParagraphStyle(
@@ -331,9 +318,9 @@ export class NoteTextController implements EditableTextSurface {
     const focused = this._manager.focusedNote;
     if (focused === null || focused.footnoteId !== this._footnoteId) return;
 
-    const sel = focused.selection;
-    const start = sel !== null && sel !== undefined ? sel.start : focused.noteOffset;
-    const end = sel !== null && sel !== undefined ? sel.end : focused.noteOffset;
+    const sel = this._normalizeNoteSelection(focused.selection);
+    const start = sel !== null ? sel.start : focused.noteOffset;
+    const end = sel !== null ? sel.end : focused.noteOffset;
 
     executeClipboardAction(
       this,
@@ -373,9 +360,9 @@ export class NoteTextController implements EditableTextSurface {
       this._manager.navigateByTab(false);
       return true;
     }
-    const sel = focused.selection;
-    const start = sel !== null && sel !== undefined && sel.start < sel.end ? sel.start : focused.noteOffset;
-    const end = sel !== null && sel !== undefined && sel.start < sel.end ? sel.end : focused.noteOffset;
+    const sel = this._normalizeNoteSelection(focused.selection);
+    const start = sel !== null ? sel.start : focused.noteOffset;
+    const end = sel !== null ? sel.end : focused.noteOffset;
     this.replaceRange(start, end, RIGHT_INDENT_TAB_CHAR, this._manager.pendingNextStyle);
     return true;
   }
@@ -410,9 +397,9 @@ export class NoteTextController implements EditableTextSurface {
     if (focused === null || focused.footnoteId !== this._footnoteId) return;
     const raw = ev.clipboardData?.getData("text/plain") ?? "";
     if (raw.length === 0) return;
-    const sel = focused.selection;
-    const start = sel !== null && sel !== undefined ? sel.start : focused.noteOffset;
-    const end = sel !== null && sel !== undefined ? sel.end : focused.noteOffset;
+    const sel = this._normalizeNoteSelection(focused.selection);
+    const start = sel !== null ? sel.start : focused.noteOffset;
+    const end = sel !== null ? sel.end : focused.noteOffset;
     pastePlainText(this, start, end, raw, this._manager.pendingNextStyle);
   };
 
@@ -458,7 +445,7 @@ export class NoteTextController implements EditableTextSurface {
   private readonly _handleFocus = (): void => {
     const focused = this._manager.focusedNote;
     if (focused === null || focused.footnoteId !== this._footnoteId) return;
-    const hasSelection = focused.selection !== null && focused.selection.start < focused.selection.end;
+    const hasSelection = this._normalizeNoteSelection(focused.selection) !== null;
     if (this._caretEl !== null) {
       this._caretEl.visible = !hasSelection;
     }
@@ -527,6 +514,7 @@ export class NoteTextController implements EditableTextSurface {
       manager: editManager,
       footnoteId,
       hitTest: (point) => this._surface.hitTest(point),
+      hitTestClamped: (point) => this._surface.hitTestClamped(point),
       typingBoundaryBias: (offset) => this._surface.typingBoundaryBias(offset),
       wordRangeAt: (offset) => this._surface.wordRangeAt(offset),
       paragraphRangeAt: (offset) => this._surface.paragraphRangeAt(offset),
@@ -560,10 +548,10 @@ export class NoteTextController implements EditableTextSurface {
       clipboard: (action, event) => this._handleClipboardAction(action, event),
       styleShortcut: (event) => this._handleStyleShortcut(event),
       navigate: (key, event) => {
-        if (this._navigate(key, event)) {
-          event.preventDefault();
-          event.stopPropagation();
-        }
+        if (!this._navigate(key, event)) return false;
+        event.preventDefault();
+        event.stopPropagation();
+        return true;
       },
       deleteKey: (key, event) => this._handleDeleteKey(key, event),
       enter: (event) => this._handleEnterKey(event),
@@ -614,9 +602,14 @@ export class NoteTextController implements EditableTextSurface {
     const note = this._manager.readFootnote(this._footnoteId);
     let adjStart = start;
     if (note !== undefined && start < end) {
-      adjStart = deleteRangeFromRunMap(runMapFromContent(note.content), start, end).adjustedDelStart;
+      const prevRuns = runMapFromContent(note.content);
+      const { adjustedDelStart, adjustedDelEnd } = deleteRangeFromRunMap(prevRuns, start, end);
+      adjStart = adjustedDelStart;
+      this._surface.replaceRange(start, end, text, insertStyle);
+      this._manager._pruneOrphanedNoteTokens(prevRuns, adjustedDelStart, adjustedDelEnd);
+    } else {
+      this._surface.replaceRange(start, end, text, insertStyle);
     }
-    this._surface.replaceRange(start, end, text, insertStyle);
     const nextCaret = adjStart + text.length;
     const bias = text.includes("\n") ? "start" : this._typingBoundaryBias(nextCaret);
     this._manager.moveNoteCaret(nextCaret, null, bias);
@@ -913,7 +906,8 @@ export class NoteTextController implements EditableTextSurface {
       this._manager.currentStyle?.textStyle?.color ?? "",
     );
 
-    const rect = paintCursor(this, caretEl, focused.noteOffset, focused.bias, true);
+    const hasSelection = this._normalizeNoteSelection(focused.selection) !== null;
+    const rect = paintCursor(this, caretEl, focused.noteOffset, focused.bias, !hasSelection);
     // 커밋 textarea를 캐럿 rect에 배치 — 본문 표면과 같은 계약. 1px hidden
     // textarea가 프레임 좌상단(정적 위치)에 머물면 타이핑마다 브라우저가 그
     // textarea(=프레임 최상단)의 포커스 캐럿을 화면에 들여 뷰가 프레임 최상단으로
@@ -933,10 +927,10 @@ export class NoteTextController implements EditableTextSurface {
   /** 포커스 선택(논리)을 커버리지별 glyph 기하 라인 밴드 rect로 환산해 오버레이를 그린다. */
   private _paintSelection(): void {
     if (this._hostFrame === null) return;
-    const sel = this._manager.focusedNote?.selection;
+    const sel = this._normalizeNoteSelection(this._manager.focusedNote?.selection);
     for (const s of this._selectionEls) s.remove();
     this._selectionEls = [];
-    if (sel === null || sel === undefined || sel.start >= sel.end) return;
+    if (sel === null) return;
     for (const entry of this._surface.selectionRectsByCoverage(sel.start, sel.end)) {
       const root = entry.frameElement.shadowRoot;
       if (root === null) continue;

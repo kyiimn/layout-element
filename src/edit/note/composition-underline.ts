@@ -1,5 +1,4 @@
 import { Z_INDEX_NOTE_UNDERLINE } from "@/constants/defaults";
-import { groupFootnoteGlyphsIntoUnderlineBands } from "@/engine/footnote-layout";
 import type { NoteTextSurface } from "./note-text-surface";
 
 const COMPOSITION_UNDERLINE_OPACITY = "0.7";
@@ -38,16 +37,16 @@ export const createCompositionUnderlinePainter = (
 
   const paint = (footnoteId: string, start: number, length: number, color: string): void => {
     clear();
-    for (const { frameElement, glyphs, offset, ppm } of surface.coveredGlyphSlices(start, start + length)) {
+    for (const { frameElement, rects } of surface.compositionUnderlineRectsByCoverage(start, start + length)) {
       const root = frameElement.shadowRoot;
       if (root === null) continue;
-      for (const line of groupFootnoteGlyphsIntoUnderlineBands(glyphs)) {
+      for (const rect of rects) {
         const el = document.createElement("div");
         el.style.position = "absolute";
         el.style.zIndex = String(Z_INDEX_NOTE_UNDERLINE);
-        el.style.left = `${(line.leftMm + offset.left) * ppm}px`;
-        el.style.top = `${(line.bottomMm + offset.top) * ppm}px`;
-        el.style.width = `${Math.max(0, (line.rightMm - line.leftMm) * ppm)}px`;
+        el.style.left = `${rect.left}px`;
+        el.style.top = `${rect.top}px`;
+        el.style.width = `${rect.width}px`;
         el.style.height = COMPOSITION_UNDERLINE_HEIGHT_PX;
         el.style.backgroundColor = color;
         el.style.opacity = COMPOSITION_UNDERLINE_OPACITY;

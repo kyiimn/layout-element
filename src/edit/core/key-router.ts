@@ -38,8 +38,8 @@ export type KeyRouting = {
   clipboard(action: EditableClipboardAction, event: EditableKeyEvent): void;
   /** 서식 단축키 — 소비했으면 true(훅이 preventDefault/stopPropagation 수행). */
   styleShortcut(event: EditableKeyEvent): boolean;
-  /** 커서 내비게이션 — 표면 기하 이동. */
-  navigate(key: EditableNavigationKey, event: EditableKeyEvent): void;
+  /** 커서 내비게이션 — 소비했으면 true, 미처리(PageUp/Down 등)면 false. */
+  navigate(key: EditableNavigationKey, event: EditableKeyEvent): boolean;
   /** Backspace/Delete — 소비했으면 true. */
   deleteKey(key: EditableDeleteKey, event: EditableKeyEvent): boolean;
   /** Enter — 소비했으면 true(표면이 개행·다음 스타일 기록). */
@@ -143,8 +143,7 @@ export const routeEditableKeyDown = (
 
   const navigation = NAVIGATION_KEYS[event.key];
   if (navigation !== undefined) {
-    routing.navigate(navigation, event);
-    return true;
+    return routing.navigate(navigation, event);
   }
 
   const deletion = resolveDeleteKey(event);

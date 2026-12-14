@@ -1,4 +1,4 @@
-import { inlineToPlain } from "../run-map";
+import { deleteRangeFromRunMap, inlineToPlain, runMapFromContent } from "../run-map";
 import { replaceTextInRange } from "../find-replace";
 import { createCompositionUnderlinePainter, type CompositionUnderlinePainter } from "./composition-underline";
 import type { NoteTextSurface } from "./note-text-surface";
@@ -84,9 +84,16 @@ export class NoteCompositionController {
     this._beforeParagraphs = note.paragraphs;
     if (focused.selection !== null && focused.selection !== undefined) {
       const plain = inlineToPlain(note.content).text;
-      const result = replaceTextInRange(note.content, note.paragraphs, plain, focused.selection.start, focused.selection.end, "");
+      const prevRuns = runMapFromContent(note.content);
+      const { adjustedDelStart, adjustedDelEnd } = deleteRangeFromRunMap(
+        prevRuns,
+        focused.selection.start,
+        focused.selection.end,
+      );
+      const result = replaceTextInRange(note.content, note.paragraphs, plain, adjustedDelStart, adjustedDelEnd, "");
       manager.updateFootnoteContent(footnoteId, result.content, result.paragraphs ?? [], false);
-      startOffset = focused.selection.start;
+      manager._pruneOrphanedNoteTokens(prevRuns, adjustedDelStart, adjustedDelEnd);
+      startOffset = adjustedDelStart;
       manager.moveNoteCaret(startOffset, null);
       // 조합 시작 전 — 세션이 아직 조합 중이 아니므로 즉시 동기가 허용된다.
       this._deps.syncTextareaFromNote();

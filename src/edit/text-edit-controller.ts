@@ -39,9 +39,9 @@ import {
   guardCompositionInput,
   indentListInBlocks,
   isCursorNavigationKey,
-  resolveBackspaceListStylePatch,
   resolveClearCharacterStyleOverrideRange,
   resolveClearParagraphOverrideInlineRange,
+  resolveDeleteKeyAction,
   resolveEffectiveBlockListStyle,
   resolveEnterAction,
   resolveShiftClickAnchor,
@@ -1201,10 +1201,10 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   }
 
   /** 화살표·Home/End 내비게이션 — 공유 코어 `text-navigation` 소비. */
-  private _handleNavigationKey(key: EditableNavigationKey, event: EditableKeyEvent): void {
+  private _handleNavigationKey(key: EditableNavigationKey, event: EditableKeyEvent): boolean {
     // PageUp/Down는 본문 미처리 — 네이티브 위임(원 switch default 동등).
-    if (key === "pageUp" || key === "pageDown") return;
-    if (!this._hasEditableModel()) return;
+    if (key === "pageUp" || key === "pageDown") return false;
+    if (!this._hasEditableModel()) return false;
     const isShift = event.shiftKey === true;
     const isShiftCorrection = event.repeat === true && !isShift
       ? this._manager._heldKeyIsShiftExtending(event.key)
@@ -1233,8 +1233,9 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         navigateEnd(this._navContext(event, true, shiftOverride));
         break;
       default:
-        break;
+        return false;
     }
+    return true;
   }
 
   /** Backspace/Delete — 선택 삭제 또는 방향별 한 글자 삭제. */
@@ -1246,64 +1247,49 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     event.stopPropagation?.();
     const offset = this._cursorModel.offset;
     this._cursorModel.bias = 'start';
-    if (this._cursorModel.selection) {
+    const plainBefore = model.plainText;
+    const prevRuns = this._runMap;
+    const activeSelection = this._cursorModel.selection;
+    const { start: selStart, end: selEnd } = activeSelection?.normalized() ?? { start: null, end: null };
+    const normalizedSel = selStart !== null && selEnd !== null
+      ? { start: selStart.textOffset, end: selEnd.textOffset }
+      : null;
+    const action = resolveDeleteKeyAction({
+      key,
+      plain: plainBefore,
+      offset,
+      selection: normalizedSel,
+      prevRuns,
+      resolveBlockListStyle: (blockIdx) => this._getResolvedBlockListStyle(model, blockIdx),
+    });
+
+    if (action.kind === "noop") return true;
+    if (action.kind === "selection") {
       this._replaceSelection("");
       this._manager._notifyCursorMove(this);
       return true;
     }
-    if (key === "backspace") {
-      const plain = model.plainText;
-      const blockRanges = getBlockRangesFromPlain(plain);
-      const curBlockIdx = getBlockIndexAtPlainOffset(plain, offset);
-      const curBlockRange = blockRanges[curBlockIdx];
-      const curBlockLs = this._getResolvedBlockListStyle(model, curBlockIdx);
-      const listPatch = curBlockRange && offset === curBlockRange.start
-        ? resolveBackspaceListStylePatch(curBlockLs)
-        : null;
-      if (listPatch !== null) {
-        if (listPatch.action === "outdent") {
-          this._setBlockListStyle(curBlockIdx, listPatch.listStyle);
-        } else {
-          this._clearBlockListStyle(curBlockIdx);
-        }
-        this._manager._notifyCursorMove(this);
-        return true;
+    if (action.kind === "listPatch") {
+      if (action.patch.action === "outdent") {
+        this._setBlockListStyle(action.blockIndex, action.patch.listStyle);
+      } else {
+        this._clearBlockListStyle(action.blockIndex);
       }
-      if (offset > 0) {
-        const prevRuns = this._runMap;
-        const varRun = prevRuns.find((e) => isAtomicTokenRun(e) && offset === e.end);
-        const delStart = varRun ? varRun.start : offset - 1;
-        const delLen = varRun ? varRun.end - varRun.start : 1;
-        const plainBefore = model.plainText;
-        model.textContent = deleteTextFromInline(model.textContent, delStart, delLen);
-        this._syncParagraphsOnSplice(model, plainBefore, delStart, delLen);
-        this._runMap = runMapFromContent(model.textContent);
-        this._taResyncAfterWindowChange();
-        this._cursorModel.offset = delStart;
-        this._debouncedRender();
-        this._emitStyleChange();
-        this._manager._notifyCursorMove(this);
-        this._pruneOrphanedIfTokenRemoved(prevRuns, delStart, delStart + delLen);
-      }
+      this._manager._notifyCursorMove(this);
       return true;
     }
-    const content = this._getPlainText();
-    if (offset < content.length) {
-      const prevRuns = this._runMap;
-      const varRun = prevRuns.find((e) => isAtomicTokenRun(e) && offset === e.start);
-      const delStart = offset;
-      const delLen = varRun ? varRun.end - varRun.start : 1;
-      const plainBefore = model.plainText;
-      model.textContent = deleteTextFromInline(model.textContent, delStart, delLen);
-      this._syncParagraphsOnSplice(model, plainBefore, delStart, delLen);
-      this._runMap = runMapFromContent(model.textContent);
-      this._taResyncAfterWindowChange();
-      this._cursorModel.offset = delStart;
-      this._debouncedRender();
-      this._emitStyleChange();
-      this._manager._notifyCursorMove(this);
-      this._pruneOrphanedIfTokenRemoved(prevRuns, delStart, delStart + delLen);
-    }
+
+    const delStart = action.start;
+    const delLen = action.end - action.start;
+    model.textContent = deleteTextFromInline(model.textContent, delStart, delLen);
+    this._syncParagraphsOnSplice(model, plainBefore, delStart, delLen);
+    this._runMap = runMapFromContent(model.textContent);
+    this._taResyncAfterWindowChange();
+    this._cursorModel.offset = delStart;
+    this._debouncedRender();
+    this._emitStyleChange();
+    this._manager._notifyCursorMove(this);
+    this._pruneOrphanedIfTokenRemoved(prevRuns, delStart, delStart + delLen);
     return true;
   }
 
@@ -1337,6 +1323,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     }
     const { replaceStart, replaceEnd, nextStyleName } = enterAction;
     const deleteLen = replaceEnd - replaceStart;
+    const prevRuns = deleteLen > 0 ? this._runMap : null;
     model.textContent = insertTextIntoInline(
       deleteTextFromInline(model.textContent, replaceStart, deleteLen),
       replaceStart,
@@ -1357,6 +1344,9 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     this._cursorModel.selection = null;
     if (nextStyleName !== undefined) this._emitStyleChange();
     this._manager._notifyCursorMove(this);
+    if (prevRuns !== null) {
+      this._pruneOrphanedIfTokenRemoved(prevRuns, replaceStart, replaceEnd);
+    }
     this._debouncedRender();
     return true;
   }
@@ -1377,22 +1367,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const tabSelection = this._cursorModel.selection;
     const { start: tStart, end: tEnd } = tabSelection?.normalized() ?? { start: null, end: null };
     const tabInsertAt = tStart?.textOffset ?? offset;
-    const tabDeleteLen = (tEnd?.textOffset ?? offset) - tabInsertAt;
-    const plainBefore = model.plainText;
-    model.textContent = insertTextIntoInline(
-      deleteTextFromInline(model.textContent, tabInsertAt, tabDeleteLen),
-      tabInsertAt,
-      RIGHT_INDENT_TAB_CHAR,
-      this._pendingState.value,
-    );
-    this._syncParagraphsOnSplice(model, plainBefore, tabInsertAt, tabDeleteLen, RIGHT_INDENT_TAB_CHAR);
-    this._runMap = runMapFromContent(model.textContent);
-    this._cursorModel.offset = tabInsertAt + 1;
-    this._taResyncAfterWindowChange();
-    this._cursorModel.selection = null;
-    this._debouncedRender();
-    this._emitStyleChange();
-    this._manager._notifyCursorMove(this);
+    const tabDeleteEnd = tEnd?.textOffset ?? offset;
+    this.replaceRange(tabInsertAt, tabDeleteEnd, RIGHT_INDENT_TAB_CHAR, this._pendingState.value);
     return true;
   }
 
@@ -2490,10 +2466,12 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
 
       if (model) {
         const plainBefore = model.plainText;
-        const adjusted = deleteRangeFromRunMap(this._runMap, normalized.start.textOffset, normalized.end.textOffset);
+        const prevRuns = this._runMap;
+        const adjusted = deleteRangeFromRunMap(prevRuns, normalized.start.textOffset, normalized.end.textOffset);
         model.textContent = deleteTextFromInline(model.textContent, adjusted.adjustedDelStart, adjusted.adjustedDelEnd - adjusted.adjustedDelStart);
         this._syncParagraphsOnSplice(model, plainBefore, adjusted.adjustedDelStart, adjusted.adjustedDelEnd - adjusted.adjustedDelStart);
         this._runMap = runMapFromContent(model.textContent);
+        this._pruneOrphanedIfTokenRemoved(prevRuns, adjusted.adjustedDelStart, adjusted.adjustedDelEnd);
         // 조합 시작 전 — 세션이 아직 조합 중이 아니므로 어댑터 직접 쓰기가
         // 허용된다(§4.3 — 네이티브 IME가 소유권을 가져가기 전).
         this._taResyncAfterWindowChange();

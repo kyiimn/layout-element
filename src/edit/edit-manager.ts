@@ -28,6 +28,9 @@ import { InsertController } from "./insert-controller";
 import { LayoutEditController } from "./layout-edit-controller";
 import { LayoutSelectionController } from "./layout-selection-controller";
 import { PlaceGunController } from "./place-gun-controller";
+import { createLogger } from "@/utils/logger";
+
+const editManagerLogger = createLogger("EditManager");
 import { ThreadLinkController } from "./thread-link-controller";
 import { threadtextFrameCoverage, filterTopLevelLayouts, findStoryByTextFrameId, resolveThreadFocusTarget } from "./edit-manager-introspect";
 import { clipRangeTotextFrame, computeThreadSelectionMaskRects, clampOffsetToThreadChain, findThreadByTextFrameId, mapPointToThreadtextFrames, type ThreadtextFrameHit } from "./thread-selection";
@@ -799,7 +802,7 @@ export class EditManager {
             mode,
           });
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -820,7 +823,7 @@ export class EditManager {
           pageIds,
         });
       } catch (e) {
-        console.error(e);
+        editManagerLogger.error(e);
       }
     }
   }
@@ -839,7 +842,7 @@ export class EditManager {
           guides,
         });
       } catch (e) {
-        console.error(e);
+        editManagerLogger.error(e);
       }
     }
   }
@@ -1263,7 +1266,7 @@ export class EditManager {
         try {
           listener(event);
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -5404,7 +5407,7 @@ export class EditManager {
             controller: null,
           });
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -5432,7 +5435,7 @@ export class EditManager {
             controller: null,
           });
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -5898,7 +5901,7 @@ export class EditManager {
             previousContainer,
           });
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -5947,7 +5950,7 @@ export class EditManager {
             canceled,
           });
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -5969,7 +5972,7 @@ export class EditManager {
           layoutPreviewDetail: detail,
         });
       } catch (e) {
-        console.error(e);
+        editManagerLogger.error(e);
       }
     }
   }
@@ -6011,7 +6014,7 @@ export class EditManager {
             },
           });
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -6053,7 +6056,7 @@ export class EditManager {
             },
           });
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -6083,7 +6086,7 @@ export class EditManager {
             imagePropertyDetail: detail,
           });
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -6114,7 +6117,7 @@ export class EditManager {
             threadChangeDetail: detail,
           });
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -6162,7 +6165,7 @@ export class EditManager {
             layoutAddDetail: detail,
           });
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -6191,7 +6194,7 @@ export class EditManager {
             layoutRemoveDetail: detail,
           });
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -6838,7 +6841,7 @@ export class EditManager {
         try {
           listener({ type: 'documentMutation' } as EditManagerEvent);
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     }
@@ -8110,6 +8113,13 @@ export class EditManager {
     );
     if (spliced === null) return false;
     const committed = this.updateFootnoteContent(focused.footnoteId, spliced.content, spliced.paragraphs ?? []);
+    if (committed && spliced.deletedRange !== undefined) {
+      this._pruneOrphanedNoteTokens(
+        spliced.deletedRange.prevRuns,
+        spliced.deletedRange.start,
+        spliced.deletedRange.end,
+      );
+    }
     this._notifyNoteStyleChange();
     return committed;
   }
@@ -8250,6 +8260,16 @@ export class EditManager {
       if (entry.engine) return entry.engine.resolveFootnoteEffectiveStyles();
     }
     return { textStyle: {}, paragraphStyle: {} };
+  }
+
+  /** 각주/미주 옵션에 지정된 기본 문단 스타일 이름(`footnoteParagraphStyleName` / `endnoteParagraphStyleName`). */
+  _noteFallbackParagraphStyleName(footnoteId: string): string | undefined {
+    const doc = this._storyEngine?.data;
+    if (doc === undefined) return undefined;
+    if (doc.endnotes?.some((e) => e.id === footnoteId)) {
+      return doc.endnoteOptions?.endnoteParagraphStyleName;
+    }
+    return doc.footnoteOptions?.footnoteParagraphStyleName;
   }
 
   /**
@@ -8620,7 +8640,7 @@ export class EditManager {
         try {
           listener(event);
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -8891,7 +8911,7 @@ export class EditManager {
             lockupDetail: detail,
           });
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -8922,7 +8942,7 @@ export class EditManager {
             zOrderDetail: detail,
           });
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -8950,7 +8970,7 @@ export class EditManager {
       host.engine.ensureCommitted();
       return host.engine.extractData;
     } catch (error) {
-      console.error('[layout-element] 문서 스냅샷 추출 실패', error);
+      editManagerLogger.error('[layout-element] 문서 스냅샷 추출 실패', error);
       return null;
     }
   }
@@ -8993,7 +9013,7 @@ export class EditManager {
             framePropertyDetail: detail,
           });
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -9798,7 +9818,7 @@ export class EditManager {
             alignDetail: detail,
           });
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -9827,7 +9847,7 @@ export class EditManager {
             alignKeyObjectId: this._alignKeyObjectId,
           });
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -9856,7 +9876,7 @@ export class EditManager {
             previousLayouts,
           });
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -9900,7 +9920,7 @@ export class EditManager {
           masterOverrideDetail: detail,
         });
       } catch (e) {
-        console.error(e);
+        editManagerLogger.error(e);
       }
     }
   }
@@ -9917,7 +9937,7 @@ export class EditManager {
           masterPrimaryActivateDetail: detail,
         });
       } catch (e) {
-        console.error(e);
+        editManagerLogger.error(e);
       }
     }
   }
@@ -9944,7 +9964,7 @@ export class EditManager {
             contextMenuDetail: detail,
           });
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -9978,7 +9998,7 @@ export class EditManager {
             cellSelectionDetail: detail,
           });
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -10030,7 +10050,7 @@ export class EditManager {
         try {
           listener(event);
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -10331,7 +10351,7 @@ export class EditManager {
             placeGunDetail: detail,
           });
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -10365,7 +10385,7 @@ export class EditManager {
             placeGunBeforeDetail: detail,
           });
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {
@@ -10400,7 +10420,7 @@ export class EditManager {
             placeGunAfterDetail: detail,
           });
         } catch (e) {
-          console.error(e);
+          editManagerLogger.error(e);
         }
       }
     } finally {

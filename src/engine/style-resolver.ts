@@ -4,8 +4,12 @@ import type { TextStyle } from "../types/style/text-style.type";
 import type { TextInlineStyle } from "../types";
 import type { InheritStyle } from "../types/style/inherit-style.type";
 import type { ParagraphBlockStyle } from "../types/layout/text-frame.type";
+import { BLOCK_PARAGRAPH_STYLE_FIELDS } from "../constants/defaults";
 import { resolveLineGap } from "./line-height";
 import { normalizeListLevel } from "./list-numbering";
+import { createLogger } from "../utils/logger";
+
+const namedStyleLogger = createLogger("named-style");
 
 /**
  * 명명 스타일 해석 결과 — basedOn 체인까지 펴서 병합한 부분 스타일.
@@ -85,14 +89,14 @@ export const resolveNamedStyle = (
 
   while (cur) {
     if (seen.has(cur.name)) {
-      console.warn(`[named-style] basedOn cycle detected at "${cur.name}" — stopping chain`);
+      namedStyleLogger.warn(`basedOn cycle detected at "${cur.name}" — stopping chain`);
       break;
     }
     seen.add(cur.name);
     chain.push(cur);
 
     if (chain.length >= MAX_BASED_ON_DEPTH) {
-      console.warn(`[named-style] basedOn depth exceeded ${MAX_BASED_ON_DEPTH} — truncating chain`);
+      namedStyleLogger.warn(`basedOn depth exceeded ${MAX_BASED_ON_DEPTH} — truncating chain`);
       break;
     }
 
@@ -100,7 +104,7 @@ export const resolveNamedStyle = (
     if (parentName === undefined) break;
     const parent = index.get(parentName);
     if (!parent) {
-      console.warn(`[named-style] basedOn target "${parentName}" not found — stopping chain`);
+      namedStyleLogger.warn(`basedOn target "${parentName}" not found — stopping chain`);
       break;
     }
     cur = parent;
@@ -446,3 +450,59 @@ export const normalizeParagraphBlocks = (
 export const lineSpaceAfterMm = (
   line: { endOfBlock?: boolean; clampTruncated?: boolean; spaceAfter?: number } | undefined,
 ): number => (line?.endOfBlock && !line?.clampTruncated ? (line.spaceAfter ?? 0) : 0);
+
+/**
+ * 객체 키 순서에 무관한 구조적 동등성 비교 (`undefined` 프로퍼티는 미정의로 취급).
+ */
+export const areStructuredValuesEqual = (a: unknown, b: unknown): boolean => {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!areStructuredValuesEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (typeof a === "object" && typeof b === "object") {
+    const recA = a as Record<string, unknown>;
+    const recB = b as Record<string, unknown>;
+    const keysA = Object.keys(recA).filter((k) => recA[k] !== undefined);
+    const keysB = Object.keys(recB).filter((k) => recB[k] !== undefined);
+    if (keysA.length !== keysB.length) return false;
+    for (const key of keysA) {
+      if (!Object.prototype.hasOwnProperty.call(recB, key)) return false;
+      if (!areStructuredValuesEqual(recA[key], recB[key])) return false;
+    }
+    return true;
+  }
+  return false;
+};
+
+/**
+ * 여러 문단 블록의 유효 `ParagraphStyle`에서 공통 필드(혼합되지 않은 필드)만 교집합으로 반환한다.
+ */
+export const intersectCommonParagraphStyle = (
+  styles: readonly ParagraphStyle[],
+): Partial<ParagraphStyle> => {
+  const first = styles[0];
+  if (first === undefined) return {};
+  if (styles.length === 1) return { ...first };
+  const common: Record<string, unknown> = {};
+  for (const field of BLOCK_PARAGRAPH_STYLE_FIELDS) {
+    common[field] = first[field];
+  }
+  common.verticalAlign = first.verticalAlign;
+  for (let i = 1; i < styles.length; i++) {
+    const ps = styles[i];
+    if (ps === undefined) continue;
+    for (const key of Object.keys(common)) {
+      const a = common[key];
+      const bv = ps[key as keyof ParagraphStyle];
+      if (!areStructuredValuesEqual(a, bv)) {
+        delete common[key];
+      }
+    }
+  }
+  return common as Partial<ParagraphStyle>;
+};

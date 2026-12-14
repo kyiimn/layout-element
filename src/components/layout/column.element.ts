@@ -20,7 +20,7 @@ const HOST_STYLE_ID = '__layout_host_style__';
  * _inlineStyleKey(undefined);                      // → ""
  * ```
  */
-function _inlineStyleKey(style: TextInlineStyle | undefined): string {
+const _inlineStyleKey = (style: TextInlineStyle | undefined): string => {
   if (!style) return '';
   const parts: string[] = [];
   if (style.fontFamily !== undefined) parts.push(`fontFamily=${style.fontFamily}`);
@@ -49,7 +49,7 @@ function _inlineStyleKey(style: TextInlineStyle | undefined): string {
  * @param style - 직렬화할 인라인 스타일 (선택)
  * @returns 치수 영향 필드 키. fontWeight 등만 변경 시 기존 키와 동일
  */
-function _dimensionKey(style: TextInlineStyle | undefined): string {
+const _dimensionKey = (style: TextInlineStyle | undefined): string => {
   if (!style) return '';
   const parts: string[] = [];
   if (style.fontFamily !== undefined) parts.push(`fontFamily=${style.fontFamily}`);
@@ -76,7 +76,7 @@ function _dimensionKey(style: TextInlineStyle | undefined): string {
  * _isNonDestructiveInlineDelta('fontWeight=400', 'fontWeight=700');        // → true (값 변경)
  * ```
  */
-function _isNonDestructiveInlineDelta(prevKey: string, nextKey: string): boolean {
+const _isNonDestructiveInlineDelta = (prevKey: string, nextKey: string): boolean => {
   if (prevKey === '') return true;
   const prevFields = new Set(prevKey.split('|').map(f => f.split('=')[0]));
   const nextFields = new Set(nextKey.split('|').map(f => f.split('=')[0]));
@@ -109,7 +109,8 @@ export class LayoutColumnElement extends HTMLElement {
   constructor() {
     super();
 
-    this._index = this.getAttribute("index") ? parseInt(this.getAttribute("index")!, 10) : undefined;
+    const indexAttr = this.getAttribute("index");
+    this._index = indexAttr !== null ? parseInt(indexAttr, 10) : undefined;
     this._shadowRoot = this.attachShadow({ mode: "open" });
   }
 
@@ -133,8 +134,12 @@ export class LayoutColumnElement extends HTMLElement {
   private _computePerfSourceOffsets(): { renderedOffset: number; sourceOffset: number } {
     let renderedOffset = 0;
     let sourceOffset = 0;
-    const model = this.model!;
-    for (let c = 0; c < this._index!; c++) {
+    const model = this.model;
+    const colIndex = this._index;
+    if (!model || colIndex === undefined) {
+      return { renderedOffset, sourceOffset };
+    }
+    for (let c = 0; c < colIndex; c++) {
       const colLines = model.columnContents[c] || [];
       for (const line of colLines) {
         for (let p = 0; p < line.parts.length; p++) {

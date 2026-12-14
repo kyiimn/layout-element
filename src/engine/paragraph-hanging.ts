@@ -26,10 +26,10 @@ import {
 import type { ParagraphStyle, TextInlineStyle, TextLineData } from "@/types";
 
 /** 걸침 히트테스트 확장 폭 엔트리. */
-export interface HangExtent {
+export type HangExtent = {
   left: number;
   right: number;
-}
+};
 
 /**
  * 걸침 패스 컨텍스트 — TextFrameEngine 상태의 파라미터 주입.
@@ -37,7 +37,7 @@ export interface HangExtent {
  * `applyHangingPass`/`computeHangExtents`가 `this._*` 접근 대신 소비하는
  * 최소 필드 집합이다 (본문의 실제 사용을 전수 확인해 확정).
  */
-export interface HangPassContext {
+export type HangPassContext = {
   /** 걸침표 방향별 설정 원값 (effective 체인 결과). */
   hangingPunctuation: ParagraphStyle["hangingPunctuation"];
   /** 컬럼별 라인 데이터 (엔진 `_columnContents`). */
@@ -53,7 +53,7 @@ export interface HangPassContext {
    * `computeHangExtents`가 돌출 폭을 측정할 때 소비한다.
    */
   measureChar: (char: string, inlineStyle?: TextInlineStyle) => number;
-}
+};
 
 /**
  * 걸침표(hanging punctuation) 방향별 설정을 정규화한다.

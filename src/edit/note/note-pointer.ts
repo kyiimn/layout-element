@@ -17,6 +17,7 @@ export type NotePointerDeps = {
   manager: EditManager;
   footnoteId: string;
   hitTest(point: { x: number; y: number }): SurfaceHit | null;
+  hitTestClamped?(point: { x: number; y: number }): SurfaceHit | null;
   typingBoundaryBias(offset: number): CursorBias;
   wordRangeAt(offset: number): { start: number; end: number } | null;
   paragraphRangeAt(offset: number): { start: number; end: number } | null;
@@ -50,7 +51,9 @@ export class NotePointerController {
 
   private _flushDragMoveAt(x: number, y: number): void {
     if (this._dragAnchor === null) return;
-    const hit = this._deps.hitTest({ x, y });
+    const hit = this._deps.hitTestClamped
+      ? this._deps.hitTestClamped({ x, y })
+      : this._deps.hitTest({ x, y });
     if (hit === null) return;
     if (hit.offset !== this._dragAnchor) {
       if (!this._dragStarted) {

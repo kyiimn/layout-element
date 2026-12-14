@@ -958,11 +958,8 @@ export class LayoutTextFrameElement extends HTMLElement {
 
     const columnContents = model.columnContents;
     const columnCount = columnContents.length;
-    const parentHeight = this.absHeight;
     const baseLineHeight = model.baseLineHeight;
     const lastColumnIdx = columnCount - 1;
-
-    const effectiveColumnHeight = parentHeight + (baseLineHeight - model.fontSize);
 
     let placedLines = 0;
     let overflowLines = 0;
@@ -971,13 +968,16 @@ export class LayoutTextFrameElement extends HTMLElement {
 
     for (let c = 0; c < columnCount; c++) {
       const lines = columnContents[c] || [];
+      const effectiveColumnHeight = model._effectiveColumnHeightMm(c);
       let accumulatedHeightMm = 0;
       let hasOverflowed = false;
 
       for (let i = 0; i < lines.length; i++) {
-        const lineH = lines[i]?.lineHeight ?? baseLineHeight;
+        const line = lines[i];
+        const lineH = line?.lineHeight ?? baseLineHeight;
+        const spaceBefore = line?.spaceBefore ?? 0;
         const isOverflowLine = hasOverflowed
-          || (effectiveColumnHeight > 0 && accumulatedHeightMm + lineH > effectiveColumnHeight + 1e-6);
+          || (effectiveColumnHeight > 0 && accumulatedHeightMm + spaceBefore + lineH > effectiveColumnHeight + 1e-6);
 
         if (isOverflowLine) {
           hasOverflowed = true;
@@ -985,7 +985,8 @@ export class LayoutTextFrameElement extends HTMLElement {
             overflowLines++;
           }
         } else {
-          accumulatedHeightMm += lineH;
+          const spaceAfter = line?.endOfBlock && !line?.clampTruncated ? (line.spaceAfter ?? 0) : 0;
+          accumulatedHeightMm += spaceBefore + lineH + spaceAfter;
           placedLines++;
         }
       }
@@ -1025,17 +1026,14 @@ export class LayoutTextFrameElement extends HTMLElement {
       const controller = this._editController;
       if (isEditingThis && controller) {
         const applied = controller.applyExternalContent(data.content);
-        if (!applied) {
-          // IME 조합 중 — applyExternalContent가 content를 적용하지 못했다.
-          // model에 직접 반영하여 content가 손실되지 않도록 한다.
-          this._model.textContent = data.content;
-        }
         editingPath = true;
-        this._model.paragraphs = data.paragraphs;
-        if (data.paragraphStyle !== undefined) {
-          this._model.paragraphStyle = data.paragraphStyle;
-        } else if (this._model.effectiveParagraphStyle.listStyle !== undefined) {
-          this._model.paragraphStyle = {};
+        if (applied) {
+          this._model.paragraphs = data.paragraphs;
+          if (data.paragraphStyle !== undefined) {
+            this._model.paragraphStyle = data.paragraphStyle;
+          } else if (this._model.effectiveParagraphStyle.listStyle !== undefined) {
+            this._model.paragraphStyle = {};
+          }
         }
       } else if (!isEditingThis && !this._model.isThreadtextFrame) {
         this._model.textContent = data.content;

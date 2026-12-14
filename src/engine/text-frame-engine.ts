@@ -85,7 +85,6 @@ import {
   isWordChar,
   isAlnumCode,
   TEXT_INLINE_STYLE_FIELDS,
-  BLOCK_PARAGRAPH_STYLE_FIELDS,
   RIGHT_INDENT_TAB_CHAR,
   NORMAL_TAB_CHAR,
   INLINE_MARKER_SENTINEL,
@@ -136,6 +135,7 @@ import {
   normalizeParagraphBlocks,
   isParagraphBlockStyleEmpty,
   lineSpaceAfterMm,
+  intersectCommonParagraphStyle,
 } from "./style-resolver";
 import type { FrameEngine } from "./frame-engine";
 import type { AbsTransform } from "./affine-transform";
@@ -8168,24 +8168,11 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 
   public getCommonParagraphStyleInRange(startOffset: number, endOffset: number): Partial<ParagraphStyle> {
     const { startBlock, endBlock } = this.getBlockIndicesInRange(startOffset, endOffset);
-    const first = this._getBlockParagraphStyle(startBlock);
-    if (startBlock === endBlock) return { ...first };
-    const common: Record<string, unknown> = {};
-    for (const field of BLOCK_PARAGRAPH_STYLE_FIELDS) {
-      common[field] = first[field];
+    const styles: ParagraphStyle[] = [];
+    for (let b = startBlock; b <= endBlock; b++) {
+      styles.push(this._getBlockParagraphStyle(b));
     }
-    common.verticalAlign = first.verticalAlign;
-    for (let b = startBlock + 1; b <= endBlock; b++) {
-      const ps = this._getBlockParagraphStyle(b);
-      for (const key of Object.keys(common)) {
-        const a = common[key];
-        const bv = ps[key as keyof ParagraphStyle];
-        if (key === "hangingPunctuation" ? JSON.stringify(a) !== JSON.stringify(bv) : a !== bv) {
-          delete common[key];
-        }
-      }
-    }
-    return common as Partial<ParagraphStyle>;
+    return intersectCommonParagraphStyle(styles);
   }
 
   public getCommonBlockStyleNameInRange(

@@ -29,7 +29,7 @@ type Logged = {
 };
 
 /** 순서 검증용 라우팅 — 각 훅 호출을 로그로 남긴다. */
-const makeRouting = (options: { styleConsumes?: boolean } = {}): Logged => {
+const makeRouting = (options: { styleConsumes?: boolean; navigateConsumes?: boolean } = {}): Logged => {
   const log: string[] = [];
   const routing: KeyRouting = {
     session: createTextInputSession(),
@@ -41,7 +41,10 @@ const makeRouting = (options: { styleConsumes?: boolean } = {}): Logged => {
       log.push("style");
       return options.styleConsumes === true;
     },
-    navigate: (key: EditableNavigationKey) => log.push(`navigate:${key}`),
+    navigate: (key: EditableNavigationKey) => {
+      log.push(`navigate:${key}`);
+      return options.navigateConsumes ?? true;
+    },
     deleteKey: (key: EditableDeleteKey) => {
       log.push(`delete:${key}`);
       return true;
@@ -128,6 +131,12 @@ describe("routeEditableKeyDown (keydown 라우터 — 본문 스위치 승격)",
       expect(routeEditableKeyDown(routing, makeEvent({ key })), `key=${key}`).toBe(true);
       expect(log, `key=${key}`).toEqual(["style", `navigate:${semantic}`]);
     }
+  });
+
+  it("내비게이션 훅이 false를 반환하면(PageUp/Down 등) routeEditableKeyDown도 false를 반환한다", () => {
+    const { routing, log } = makeRouting({ navigateConsumes: false });
+    expect(routeEditableKeyDown(routing, makeEvent({ key: "PageDown" }))).toBe(false);
+    expect(log).toEqual(["style", "navigate:pageDown"]);
   });
 
   it("Backspace/Delete — 의미 키로 매핑해 삭제 훅에 위임한다", () => {

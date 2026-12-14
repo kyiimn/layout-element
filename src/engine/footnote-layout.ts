@@ -24,6 +24,9 @@ import type {
   TextLineData,
   TextStyle,
 } from "../types";
+import { createLogger } from "../utils/logger";
+
+const noteNumberingLogger = createLogger("note-numbering");
 import { FrameEngine } from "./frame-engine";
 import { PageEngine } from "./page-engine";
 import { TextFrameEngine } from "./text-frame-engine";
@@ -47,7 +50,7 @@ export const warnUnresolvedNoteNumber = (footnoteId: string, site: string): void
   const key = `${site}:${footnoteId}`;
   if (warnedUnresolvedNoteNumbers.has(key)) return;
   warnedUnresolvedNoteNumbers.add(key);
-  console.warn(`[note-numbering] note number map lacks "${footnoteId}" at ${site} — rendering without resolved number`);
+  noteNumberingLogger.warn(`note number map lacks "${footnoteId}" at ${site} — rendering without resolved number`);
 };
 
 export type FootnoteCarryOver = {
