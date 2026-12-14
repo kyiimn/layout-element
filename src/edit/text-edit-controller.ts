@@ -902,12 +902,6 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
 
   private _onMouseMove(event: MouseEvent): void {
     if (!this._isMouseDown) return;
-
-    if (!this._wasDragged) {
-      this._wasDragged = true;
-      this._manager._notifySelectionStart(this);
-    }
-
     this._dragBatcher.schedule(event.clientX, event.clientY);
   }
 
@@ -932,6 +926,23 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     if (focusOffset === null) return;
 
     const anchor = this._selectionAnchor ?? this._cursorModel.offset;
+    // 같은 글자 내 이동(빈 선택)은 선택을 만들지 않는다 — _updateSelection이
+    // 빈 선택에도 커서를 숨기므로, 미세한 마우스 이동이 있는 클릭이 "커서 소실"로
+    // 이어졌다 (각주 NotePointerController의 offset 기반 dead zone과 동일 의미론).
+    if (focusOffset === anchor) {
+      this._cursorModel.selection = null;
+      this._cursorModel.offset = focusOffset;
+      this._cursorModel.bias = 'start';
+      this._syncTextareaSelection();
+      this._updateCursorPosition();
+      this._updateSelection();
+      return;
+    }
+
+    if (!this._wasDragged) {
+      this._wasDragged = true;
+      this._manager._notifySelectionStart(this);
+    }
     this._cursorModel.selection = SelectionRange.fromOffsets(anchor, focusOffset);
     this._cursorModel.offset = focusOffset;
     this._cursorModel.bias = 'start';
