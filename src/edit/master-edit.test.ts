@@ -282,7 +282,7 @@ describe('Phase 3: Master Edit Interactions & Variable Context', () => {
 
 describe('ArrowLeft 라인 시작 주차 (ArrowRight atLastChar 주차와 대칭)', () => {
   /** 가짜 엔진 라인 레인지 — startOffset(논리 시작)와 firstVisible/lastVisible(가시 범위). */
-  interface FakeLine { startOffset: number; firstVisible: number | null; lastVisible: number | null; }
+  type FakeLine = { startOffset: number; firstVisible: number | null; lastVisible: number | null; };
 
   /**
    * navigateArrowLeft 단위 테스트 하네스 — 엔진 라인 소속 규칙
