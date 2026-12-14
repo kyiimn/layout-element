@@ -1,4 +1,4 @@
-import { deleteRangeFromRunMap, inlineToPlain, runMapFromContent, type RunEntry } from "../run-map";
+import { deleteRangeFromRunMap, inlineToPlain, runMapFromContent, snapOffsetOutsideAtomicToken, type RunEntry } from "../run-map";
 import { replaceTextInRange } from "../find-replace";
 import { createCompositionUnderlinePainter, type CompositionUnderlinePainter } from "./composition-underline";
 import type { NoteTextSurface } from "./note-text-surface";
@@ -109,6 +109,18 @@ export class NoteCompositionController {
         // 조합 시작 전 — 세션이 아직 조합 중이 아니므로 즉시 동기가 허용된다.
         this._deps.syncTextareaFromNote();
         this._deps.updateOverlays();
+      } else {
+        const snapped = snapOffsetOutsideAtomicToken(runMapFromContent(note.content), startOffset);
+        if (snapped !== startOffset) {
+          startOffset = snapped;
+          manager.moveNoteCaret(startOffset, null);
+        }
+      }
+    } else {
+      const snapped = snapOffsetOutsideAtomicToken(runMapFromContent(note.content), startOffset);
+      if (snapped !== startOffset) {
+        startOffset = snapped;
+        manager.moveNoteCaret(startOffset, null);
       }
     }
     session.beginComposition(startOffset);

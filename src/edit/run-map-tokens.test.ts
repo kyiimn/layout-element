@@ -3,12 +3,16 @@ import { INLINE_MARKER_SENTINEL } from "@/constants";
 import type { TextInlineData } from "@/types";
 import {
   deleteRangeFromRunMap,
+  expandRangeOutsideAtomicTokens,
   inlineToPlain,
+  insertTextIntoInline,
   isAtomicTokenRun,
+  isOffsetInsideAtomicToken,
   mergeAdjacentSameStyle,
   normalizeInlineContent,
   plainToInline,
   runMapFromContent,
+  snapOffsetOutsideAtomicToken,
   spliceRunMapWithRemovedTokens,
 } from "./run-map";
 import { findTextMatchesInContent } from "./find-replace";
@@ -154,5 +158,54 @@ describe("run-map atomic tokens & 0-width sentinels", () => {
     ];
     const matches = findTextMatchesInContent(content, { query: "HelloWorld" });
     expect(matches).toEqual([{ start: 0, end: 11 }]);
+  });
+});
+
+describe("atomic token snap / expand / block", () => {
+  // "See " [0,4) · "(12쪽)" [4,9) · " end" [9,13)
+  const content: (string | TextInlineData)[] = [
+    "See ",
+    { content: "(12쪽)", crossReferenceId: "xr-1" },
+    " end",
+  ];
+  const runMap = runMapFromContent(content);
+
+  it("snapOffsetOutsideAtomicToken snaps interior offsets to the boundary", () => {
+    expect(snapOffsetOutsideAtomicToken(runMap, 0)).toBe(0);
+    expect(snapOffsetOutsideAtomicToken(runMap, 4)).toBe(4);
+    expect(snapOffsetOutsideAtomicToken(runMap, 5)).toBe(4);
+    expect(snapOffsetOutsideAtomicToken(runMap, 6)).toBe(4);
+    expect(snapOffsetOutsideAtomicToken(runMap, 7)).toBe(9);
+    expect(snapOffsetOutsideAtomicToken(runMap, 8)).toBe(9);
+    expect(snapOffsetOutsideAtomicToken(runMap, 9)).toBe(9);
+    expect(snapOffsetOutsideAtomicToken(runMap, 10)).toBe(10);
+    expect(snapOffsetOutsideAtomicToken(runMap, 6, "left")).toBe(4);
+    expect(snapOffsetOutsideAtomicToken(runMap, 6, "right")).toBe(9);
+    expect(snapOffsetOutsideAtomicToken(runMap, 6, "nearest")).toBe(4);
+  });
+
+  it("isOffsetInsideAtomicToken detects only interior offsets", () => {
+    expect(isOffsetInsideAtomicToken(runMap, 4)).toBe(false);
+    expect(isOffsetInsideAtomicToken(runMap, 5)).toBe(true);
+    expect(isOffsetInsideAtomicToken(runMap, 8)).toBe(true);
+    expect(isOffsetInsideAtomicToken(runMap, 9)).toBe(false);
+    expect(isOffsetInsideAtomicToken(runMap, 12)).toBe(false);
+  });
+
+  it("expandRangeOutsideAtomicTokens expands partial selections to the whole token", () => {
+    expect(expandRangeOutsideAtomicTokens(runMap, 0, 4)).toEqual({ start: 0, end: 4 });
+    expect(expandRangeOutsideAtomicTokens(runMap, 5, 9)).toEqual({ start: 4, end: 9 });
+    expect(expandRangeOutsideAtomicTokens(runMap, 0, 6)).toEqual({ start: 0, end: 9 });
+    expect(expandRangeOutsideAtomicTokens(runMap, 5, 7)).toEqual({ start: 4, end: 9 });
+    expect(expandRangeOutsideAtomicTokens(runMap, 9, 12)).toEqual({ start: 9, end: 12 });
+  });
+
+  it("insertTextIntoInline no-ops on interior atomic token insertion and inserts at the boundary", () => {
+    expect(insertTextIntoInline(content, 6, "X")).toEqual(content);
+    expect(insertTextIntoInline(content, 4, "X")).toEqual([
+      "See X",
+      { content: "(12쪽)", crossReferenceId: "xr-1" },
+      " end",
+    ]);
   });
 });

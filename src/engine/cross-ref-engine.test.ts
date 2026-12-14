@@ -7,6 +7,7 @@ import { FontLoaderEngineImpl } from "./font-loader-engine";
 import { PageEngine } from "./page-engine";
 import {
   collectCrossReferenceLinkRects,
+  convertCrossReferenceToTextInDocument,
   evaluateCrossReference,
   resolveParagraphLocationInDocument,
   updateAllCrossReferences,
@@ -292,5 +293,138 @@ describe("cross-ref-engine", () => {
     expect(links[0]?.sourcePageIndex).toBe(0);
     expect(links[0]?.targetPageIndex).toBe(0);
     expect(links[0]?.rects.length).toBeGreaterThan(0);
+  });
+
+  it("converts a cross-reference to plain text and removes the registry entry", () => {
+    const doc = buildDocWithThreadedHeading();
+    const res = convertCrossReferenceToTextInDocument(doc, "xr-1");
+    expect(res.changed).toBe(true);
+    if (!res.changed) return;
+    const converted = res.doc;
+
+    expect(converted.crossReferences).toBeUndefined();
+
+    const tfRef = converted.pages![0]!.children?.[1]!.children as {
+      content: (string | { content: string; crossReferenceId?: string })[];
+    };
+    expect(tfRef.content).toEqual(["자세한 내용은 OLD 참조"]);
+
+    // 변환 후에는 더 이상 갱신 대상이 아니다 (레지스트리 부재 → updateAllCrossReferences no-op).
+    const engine = createAndLayoutDocEngine(converted);
+    const updated = updateAllCrossReferences(converted, engine);
+    const tfRefUpdated = updated.pages![0]!.children?.[1]!.children as {
+      content: (string | { content: string; crossReferenceId?: string })[];
+    };
+    expect(tfRefUpdated.content).toEqual(["자세한 내용은 OLD 참조"]);
+  });
+
+  it("returns changed:false when the cross-reference does not exist", () => {
+    const doc = buildDocWithThreadedHeading();
+    expect(convertCrossReferenceToTextInDocument(doc, "xr-nonexistent").changed).toBe(false);
+  });
+
+  it("evaluates per-building-block characterStyleName into styled runs", () => {
+    const doc = buildDocWithThreadedHeading();
+    const engine = createAndLayoutDocEngine(doc);
+    const styledDoc: DocumentData = {
+      ...doc,
+      crossReferenceFormats: [
+        {
+          id: "fmt-styled",
+          name: "스타일 형식",
+          buildingBlocks: [{ type: "pageNum", characterStyleName: "강조" }],
+        },
+      ],
+    };
+    const ev = evaluateCrossReference(
+      styledDoc,
+      {
+        id: "xr-styled",
+        destinationType: "paragraph",
+        targetStoryId: "s1",
+        targetParagraphIndex: 3,
+        formatId: "fmt-styled",
+        lastResolvedText: "",
+      },
+      engine,
+    );
+    expect(ev.runs).toHaveLength(1);
+    expect(ev.runs[0]?.content).toBe("2");
+    expect(ev.runs[0]?.characterStyleName).toBe("강조");
+  });
+
+  it("preserves building-block characterStyleName in printPostData before and after convertCrossReferenceToTextInDocument", async () => {
+    const base = buildDocWithThreadedHeading();
+    const styledDoc: DocumentData = {
+      ...base,
+      styles: [
+        {
+          name: "강조",
+          type: "character",
+          textStyle: { fontWeight: 700, color: "C100" },
+        },
+      ],
+      crossReferenceFormats: [
+        {
+          id: "fmt-mixed",
+          name: "혼합",
+          buildingBlocks: [
+            { type: "text", value: "p." },
+            { type: "pageNum", characterStyleName: "강조" },
+          ],
+        },
+      ],
+      crossReferences: [
+        {
+          id: "xr-1",
+          destinationType: "paragraph",
+          targetStoryId: "s1",
+          targetParagraphIndex: 3,
+          formatId: "fmt-mixed",
+          lastResolvedText: "OLD",
+        },
+      ],
+    };
+
+    const font = FontLoaderEngineImpl.create();
+    await font.init([{ family: "sans-serif", ttfFilename: "", base64Data: "" }]);
+    const color = ColorRegistryEngineImpl.create();
+    color.init({ K100: { c: 0, m: 0, y: 0, k: 255 }, C100: { c: 255, m: 0, y: 0, k: 0 } });
+
+    const layoutDoc = createAndLayoutDocEngine(styledDoc);
+    const updatedDoc = updateAllCrossReferences(styledDoc, layoutDoc);
+
+    const collectRefFrameChars = (d: DocumentData) => {
+      const eng = DocumentEngine.create(d, font, color, 96 / 25.4);
+      const pages = (d.pages ?? []).map((p) => {
+        const pe = PageEngine.create(p, font, color, 96 / 25.4);
+        pe.layout(p.children ?? []);
+        return pe;
+      });
+      eng.adoptPageEngines(pages);
+      eng.layout();
+      const refPost = pages[0]!.printPostData.find(
+        (item) => item.data.type === "text-frame" && item.data.id === "tf-ref",
+      );
+      return (refPost?.chars ?? []).map((c) => ({
+        char: c.char,
+        fontWeight: c.fontWeight,
+        color: c.color,
+      }));
+    };
+
+    const beforeChars = collectRefFrameChars(updatedDoc);
+    const pageDigit = beforeChars.find((c) => c.char === "2");
+    expect(pageDigit?.fontWeight).toBe(700);
+    expect(pageDigit?.color).toEqual({ c: 255, m: 0, y: 0, k: 0 });
+    const prefixDot = beforeChars.find((c) => c.char === ".");
+    expect(prefixDot?.fontWeight).not.toBe(700);
+
+    const conv = convertCrossReferenceToTextInDocument(updatedDoc, "xr-1");
+    expect(conv.changed).toBe(true);
+    if (!conv.changed) return;
+
+    const afterChars = collectRefFrameChars(conv.doc);
+    expect(afterChars).toEqual(beforeChars);
   });
 });

@@ -13,7 +13,7 @@ import {
 } from "../text-navigation";
 import type { EditManager, NoteSelectionRange } from "../edit-manager";
 import type { NoteTextSurface } from "./note-text-surface";
-import { isAtomicTokenRun, runMapFromContent } from "../run-map";
+import { runMapFromContent, snapOffsetOutsideAtomicToken } from "../run-map";
 import {
   resolveShiftClickAnchor,
   type EditableKeyEvent,
@@ -184,9 +184,7 @@ export const handleNoteNavigation = (
       const note = deps.manager.readFootnote(deps.footnoteId);
       if (note === undefined) return targetOffset;
       const runMap = runMapFromContent(note.content);
-      const varRun = runMap.find((e) => isAtomicTokenRun(e) && targetOffset > e.start && targetOffset < e.end);
-      if (!varRun) return targetOffset;
-      return direction === "left" ? varRun.start : varRun.end;
+      return snapOffsetOutsideAtomicToken(runMap, targetOffset, direction);
     },
   };
 

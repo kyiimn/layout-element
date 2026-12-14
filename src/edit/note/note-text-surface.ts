@@ -38,6 +38,7 @@ import {
   getBlockRangesFromPlain,
   inlineToPlain,
   runMapFromContent,
+  snapOffsetOutsideAtomicToken,
 } from "../run-map";
 import { replaceTextInRange } from "../find-replace";
 import {
@@ -234,7 +235,12 @@ export const createNoteTextSurface = (deps: NoteTextSurfaceDeps): NoteTextSurfac
               channel: "text",
               textEngine: coverage.textEngine,
             }));
-    return resolved !== undefined ? { offset: resolved.noteOffset } : null;
+    if (resolved === undefined) return null;
+    const note = manager.readFootnote(footnoteId);
+    const offset = note !== undefined
+      ? snapOffsetOutsideAtomicToken(runMapFromContent(note.content), resolved.noteOffset, "nearest")
+      : resolved.noteOffset;
+    return { offset };
   };
 
   const hitTestExact = (point: ViewportPoint): SurfaceHit | null => {

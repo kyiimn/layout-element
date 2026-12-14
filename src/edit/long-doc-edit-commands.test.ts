@@ -302,6 +302,47 @@ describe("long-doc EditManager commands — 1 commit = 1 Undo snapshot (WU-NOTE/
     docEl.remove();
   });
 
+  it("WU-XREF-4: convertCrossReferenceToText strips token + registry in one commit and undo restores", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = makeBaseDoc();
+    docEl.layout();
+
+    const manager = new EditManager(docEl);
+
+    const anchor = manager.insertTextAnchor("A1", { frameId: "tf-1", offset: 0 });
+    expect(anchor).not.toBeNull();
+    const xref = manager.insertCrossReference({
+      destinationType: "textAnchor",
+      targetAnchorId: anchor!.id,
+      formatId: "preset-page-num",
+      frameId: "tf-1",
+      offset: 5,
+    });
+    expect(xref).not.toBeNull();
+    const snapshotWithRefs = snapOf(docEl);
+    expect(docEl.data.crossReferences?.some((x) => x.id === xref?.id)).toBe(true);
+
+    let mutationCount = 0;
+    manager.addEventListener("documentMutation", () => {
+      mutationCount += 1;
+    });
+    expect(manager.convertCrossReferenceToText(xref!.id)).toBe(true);
+    expect(mutationCount).toBe(1);
+
+    const converted = docEl.data;
+    expect(converted.crossReferences ?? []).toHaveLength(0);
+    expect(readTfContent(converted).some(tokenWhere((t) => t.crossReferenceId === xref?.id))).toBe(false);
+
+    // Undo — 라이브 상호 참조(토큰 + 레지스트리)로 복원된다.
+    restore(docEl, snapshotWithRefs);
+    expect(canonical(docEl.data)).toBe(canonical(snapshotWithRefs));
+    expect(docEl.data.crossReferences?.some((x) => x.id === xref?.id)).toBe(true);
+    expect(readTfContent(docEl.data).some(tokenWhere((t) => t.crossReferenceId === xref?.id))).toBe(true);
+
+    docEl.remove();
+  });
+
   it("WU-TOC-3: TOC generate commits story + instance + auto text anchors atomically; in-place update renews one story; undo removes all", () => {
     const docEl = new LayoutDocumentElement();
     document.body.appendChild(docEl);

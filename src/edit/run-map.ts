@@ -53,6 +53,66 @@ export function isAtomicTokenRun(entry: AtomicTokenFields | undefined): boolean 
   return hasAtomicTokenFields(entry);
 }
 
+/**
+ * 평문 오프셋이 원자 토큰 런 내부(`start < offset < end`)인지 판정한다.
+ *
+ * @param runMap - 평문 오프셋 기준 런 목록
+ * @param offset - 판정할 평문 오프셋
+ * @returns 원자 토큰 내부면 `true`
+ */
+export function isOffsetInsideAtomicToken(runMap: readonly RunEntry[], offset: number): boolean {
+  return runMap.some((e) => isAtomicTokenRun(e) && offset > e.start && offset < e.end);
+}
+
+/**
+ * 원자 토큰 런 내부의 평문 오프셋을 경계 밖으로 스냅한다.
+ *
+ * `bias === 'left'` → 토큰 시작, `'right'` → 토큰 끝, `'nearest'` → 가까운 쪽 경계.
+ * 원자 토큰 내부가 아니면 `offset`을 그대로 반환한다.
+ *
+ * @param runMap - 평문 오프셋 기준 런 목록
+ * @param offset - 스냅할 평문 오프셋
+ * @param bias - 스냅 방향 (`nearest` | `left` | `right`)
+ * @returns 스냅된 평문 오프셋
+ */
+export function snapOffsetOutsideAtomicToken(
+  runMap: readonly RunEntry[],
+  offset: number,
+  bias: 'nearest' | 'left' | 'right' = 'nearest',
+): number {
+  const entry = runMap.find((e) => isAtomicTokenRun(e) && offset > e.start && offset < e.end);
+  if (!entry) return offset;
+  if (bias === 'left') return entry.start;
+  if (bias === 'right') return entry.end;
+  return offset - entry.start <= entry.end - offset ? entry.start : entry.end;
+}
+
+/**
+ * 선택 범위 `[start, end)`가 원자 토큰 내부에서 시작하거나 끝나면 토큰 전체로 확장한다.
+ *
+ * 드래그 선택이 원자 토큰을 반쪽만 선택하는 것을 방지한다. 시작점은 토큰 `start`,
+ * 끝점은 토큰 `end`로 확장하며, 경계에 정확히 놓인 지점은 확장하지 않는다.
+ *
+ * @param runMap - 평문 오프셋 기준 런 목록
+ * @param start - 선택 시작 평문 오프셋 (포함)
+ * @param end - 선택 끝 평문 오프셋 (미포함)
+ * @returns 확장된 `{ start, end }`
+ */
+export function expandRangeOutsideAtomicTokens(
+  runMap: readonly RunEntry[],
+  start: number,
+  end: number,
+): { start: number; end: number } {
+  let s = Math.min(start, end);
+  let e = Math.max(start, end);
+  for (const entry of runMap) {
+    if (!isAtomicTokenRun(entry)) continue;
+    if (s > entry.start && s < entry.end) s = entry.start;
+    if (e > entry.start && e < entry.end) e = entry.end;
+  }
+  return { start: s, end: e };
+}
+
 const pickAtomicTokenFields = (entry: AtomicTokenFields): AtomicTokenFields => {
   return {
     ...(entry.variable !== undefined && { variable: entry.variable }),
@@ -766,16 +826,9 @@ const spliceTextIntoRuns = (
       const len = itemLength(item);
       const isAtomic = typeof item !== "string" && isAtomicTokenRun(item);
       if (isAtomic && remaining > 0 && remaining < len) {
-        // 원자 토큰 내부에는 분할 삽입하지 않고 토큰 뒤로 붙인다
-        result.push(item);
-        const style = insertStyle !== undefined ? insertStyle : itemStyleAtStart(item, len);
-        const charName = itemCharacterStyleName(item);
-        result.push({
-          content: insertText,
-          ...(charName !== undefined && { characterStyleName: charName }),
-          ...(style !== undefined && { textInlineStyle: style }),
-        });
-        index++;
+        // 원자 토큰 내부 삽입은 차단(no-op)한다 — 커서가 원자 토큰 내부에 놓이지
+        // 않도록 스냅이 선행하지만, 직접 호출 방어 시에도 토큰 뒤로 몰래 붙이지 않는다.
+        return [...items];
       } else {
         if (remaining > 0) result.push(sliceItem(item, 0, remaining));
         const style = insertStyle !== undefined

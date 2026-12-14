@@ -40,7 +40,7 @@ import type { TextVariableKind } from "@/types/layout/master-page.type";
 import type { StoryData, TableStoryData, TableData, PageData } from "@/types";
 import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle, FrameData, TextInlineData, TextAnchorData, CrossReferenceData, CrossReferenceDestinationType, CrossReferenceFormatData, TocInstanceData, TocStyleDefinition, IndexGenerateOptions, IndexMarkerData, IndexPageRangeType, IndexTopicData, EndnoteOptions, FootnoteOptions, NoteItemData } from "@/types";
 import { DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
-import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, generateOrUpdateToc, generateOrUpdateIndex,   computeDocumentNoteNumbers, type DocumentNoteNumbers, syncEndnoteStories, patchEndnoteStoryBody, findNoteReferenceLocation, resolveEndnoteIdAtStoryOffset, collectReferencedNoteIds } from "@/engine";
+import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, convertCrossReferenceToTextInDocument, generateOrUpdateToc, generateOrUpdateIndex,   computeDocumentNoteNumbers, type DocumentNoteNumbers, syncEndnoteStories, patchEndnoteStoryBody, findNoteReferenceLocation, resolveEndnoteIdAtStoryOffset, collectReferencedNoteIds } from "@/engine";
 import type { RepositionAnchor, SpanTransitionInput, AlignKind, DistributeKind, AlignReference, AlignStaticPolicy, AlignUnitInput, AlignRect } from "@/engine";
 import { collectFrameLocations } from "@/types/layout/lockup-data";
 import { genUUID } from "@/utils/gen-uuid";
@@ -53,7 +53,7 @@ import { ImageEditController } from "./image-edit-controller";
 import { DEFAULT_SHORTCUT_METRIC_STEPS, INLINE_MARKER_SENTINEL, PARAGRAPH_STYLE_FIELDS, TEXT_INLINE_STYLE_FIELDS, type ShortcutMetricSteps } from "@/constants";
 import { normalizeParagraphBlocks, shouldClearParagraphFieldOverride, areStructuredValuesEqual } from "@/engine/style-resolver";
 import { canonicalizeVariablePlaceholder } from "@/engine/master-resolver";
-import { deleteRangeFromRunMap, insertAtomicTokenIntoContent, isLongDocTokenRun, resolveRunBaseStyleForOffset, spliceParagraphBlocks } from "./run-map";
+import { deleteRangeFromRunMap, expandRangeOutsideAtomicTokens, insertAtomicTokenIntoContent, isLongDocTokenRun, resolveRunBaseStyleForOffset, runMapFromContent, snapOffsetOutsideAtomicToken, spliceParagraphBlocks } from "./run-map";
 import { spliceNoteContent } from "./note-content-splice";
 import { NoteTextController } from "./note-text-controller";
 import { getMountedPages } from "./snap-context";
@@ -7061,6 +7061,19 @@ export class EditManager {
   }
 
   /**
+   * 상호 참조를 일반 텍스트로 변환한다 (Convert to Text — 1 Undo 스냅샷).
+   *
+   * @param xrefId - 일반 텍스트로 변환할 상호 참조 ID
+   * @returns 변환이 커밋되면 true, 대상이 없으면 false
+   */
+  convertCrossReferenceToText(xrefId: string): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const res = convertCrossReferenceToTextInDocument(doc, xrefId);
+      return res.changed ? res.doc : null;
+    });
+  }
+
+  /**
    * 사용자 정의 상호 참조 형식을 추가 또는 수정한다 (1 Undo 스냅샷).
    */
   upsertCrossReferenceFormat(format: CrossReferenceFormatData): boolean {
@@ -7586,11 +7599,21 @@ export class EditManager {
     // focusTextFrame과 동일하게 비편집 모드 진입도 텍스트 편집 모드를 자동 활성화한다.
     if (!this._textEditMode) this.textEditMode = true;
     if (this._focusedController !== null) this.blurTextFrame();
+    const clamped = Math.max(0, noteOffset);
+    const note = this.readFootnote(footnoteId);
+    const noteRunMap = note !== undefined ? runMapFromContent(note.content) : null;
+    const snappedOffset = noteRunMap !== null
+      ? snapOffsetOutsideAtomicToken(noteRunMap, clamped, 'nearest')
+      : clamped;
+    const rawSelection = options?.selection ?? null;
+    const snappedSelection = rawSelection !== null && noteRunMap !== null
+      ? expandRangeOutsideAtomicTokens(noteRunMap, rawSelection.start, rawSelection.end)
+      : rawSelection;
     const next: FocusedNoteState = {
       footnoteId,
-      noteOffset: Math.max(0, noteOffset),
+      noteOffset: snappedOffset,
       bias: options?.bias ?? 'start',
-      selection: options?.selection ?? null,
+      selection: snappedSelection,
     };
     const prev = this._focusedNote;
     this._focusedNote = next;

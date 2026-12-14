@@ -87,6 +87,9 @@ import {
   insertAtomicTokenIntoContent,
   isAtomicTokenRun,
   isLongDocTokenRun,
+  isOffsetInsideAtomicToken,
+  snapOffsetOutsideAtomicToken,
+  expandRangeOutsideAtomicTokens,
   inlineToPlain,
   plainToInline,
   getStyleAtOffset,
@@ -760,7 +763,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         if (content !== undefined) {
           // 빈 공간 클릭 시 가장 가까운 텍스트 위치 찾기
           const nearest = this._mapper.getNearestOffsetFromPoint(event.clientX, event.clientY);
-          const targetOffset = nearest ? nearest.textOffset : 0;
+          const targetOffset = snapOffsetOutsideAtomicToken(this._runMap, nearest ? nearest.textOffset : 0, 'nearest');
           if (event.shiftKey) {
             this._extendSelection(targetOffset);
           } else {
@@ -834,7 +837,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     // 매핑(getNearestOffsetFromPoint) 단일 경로다. 구 span 직독 경로는
     // 레이어 상시화 소거(2026-09-16)로 제거되었다.
     const nearest = this._mapper.getNearestOffsetFromPoint(event.clientX, event.clientY);
-    return nearest ? nearest.textOffset : null;
+    if (!nearest) return null;
+    return snapOffsetOutsideAtomicToken(this._runMap, nearest.textOffset, 'nearest');
   }
 
   private _onMouseDown(event: MouseEvent): void {
@@ -860,7 +864,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         const content = this._textFrame.model?.textContent;
         if (content !== undefined) {
           const nearest = this._mapper.getNearestOffsetFromPoint(event.clientX, event.clientY);
-          const targetOffset = nearest ? nearest.textOffset : 0;
+          const targetOffset = snapOffsetOutsideAtomicToken(this._runMap, nearest ? nearest.textOffset : 0, 'nearest');
           if (event.shiftKey) {
             this._handledShiftOnMouseDown = true;
             this._extendSelection(targetOffset);
@@ -966,8 +970,17 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       this._wasDragged = true;
       this._manager._notifySelectionStart(this);
     }
-    this._cursorModel.selection = SelectionRange.fromOffsets(anchor, focusOffset);
-    this._cursorModel.offset = focusOffset;
+    // 원자 토큰 부분 선택 방지 — 드래그 범위를 토큰 전체로 확장하고 방향을 보존한다.
+    const forward = anchor <= focusOffset;
+    const expanded = expandRangeOutsideAtomicTokens(
+      this._runMap,
+      forward ? anchor : focusOffset,
+      forward ? focusOffset : anchor,
+    );
+    const expandedAnchor = forward ? expanded.start : expanded.end;
+    const expandedFocus = forward ? expanded.end : expanded.start;
+    this._cursorModel.selection = SelectionRange.fromOffsets(expandedAnchor, expandedFocus);
+    this._cursorModel.offset = expandedFocus;
     this._cursorModel.bias = 'start';
     this._syncTextareaSelection();
     this._updateCursorPosition();
@@ -1054,13 +1067,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       return;
     }
 
-    let sourceOffset = this._getSourceOffsetFromEvent(event);
-    // 인터랙션 레이어 경로(span 부재) 또는 빈공간 더블클릭 — 매핑을 엔진
-    // 쿼리로 폴백한다. 미포커스 진입 시퀀스에서도 워드 선택이 성립한다.
-    if (sourceOffset === null) {
-      const nearest = this._mapper.getNearestOffsetFromPoint(event.clientX, event.clientY);
-      sourceOffset = nearest ? nearest.textOffset : null;
-    }
+    const nearest = this._mapper.getNearestOffsetFromPoint(event.clientX, event.clientY);
+    let sourceOffset: number | null = nearest ? nearest.textOffset : null;
     if (sourceOffset === null) {
       if (this._textFrame.model?.isThreadtextFrame) {
         this._manager._resolveThreadFocusRedirect(this._textFrame);
@@ -1073,7 +1081,13 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     if (typeof model.textContent !== "string" && !Array.isArray(model.textContent)) return;
 
     const content = this._getPlainText();
-    const { start, end } = findWordBoundaries(content, sourceOffset);
+    const insideToken = this._runMap.find(
+      (e) => isAtomicTokenRun(e) && sourceOffset > e.start && sourceOffset < e.end,
+    );
+    const rawWord = insideToken
+      ? { start: insideToken.start, end: insideToken.end }
+      : findWordBoundaries(content, sourceOffset);
+    const { start, end } = expandRangeOutsideAtomicTokens(this._runMap, rawWord.start, rawWord.end);
     if (end <= start) return;
     this._cursorModel.selection = SelectionRange.fromOffsets(start, end);
     this._cursorModel.offset = end;
@@ -1193,11 +1207,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
       notifyCursorMove: () => {
         if (isCursorKey) this._manager._notifyCursorMove(this);
       },
-      snapVariableOffset: (targetOffset, direction) => {
-        const varRun = this._findVariableRunAt(targetOffset);
-        if (!varRun) return targetOffset;
-        return direction === 'left' ? varRun.start : varRun.end;
-      },
+      snapVariableOffset: (targetOffset, direction) =>
+        snapOffsetOutsideAtomicToken(this._runMap, targetOffset, direction),
     };
   }
 
@@ -2346,6 +2357,19 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const model = this._textFrame.model;
     if (!model) return;
 
+    // 원자 토큰 내부 커서 방어 — 커서를 경계로 스냅하고 입력을 차단(no-op)한다.
+    // 클릭·setCursor·방향키가 모두 스냅하므로 정상 흐름에서는 도달하지 않는다.
+    if (isOffsetInsideAtomicToken(this._runMap, this._cursorModel.offset)) {
+      this._cursorModel.offset = snapOffsetOutsideAtomicToken(
+        this._runMap,
+        this._cursorModel.offset,
+        'nearest',
+      );
+      this._taSetValue();
+      this._taSetSelection();
+      return;
+    }
+
     // ⑥ window 계약: 사용자 입력 diff는 window 로컬 공간에서 계산한 뒤 절대로
     // 환산한다. before/after 양변 모두 window 슬라이스여야 동형 diff다.
     const winStart = this._taWindowStart();
@@ -2561,7 +2585,9 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
         startOffset = normalized.start.textOffset;
       }
     } else {
-      startOffset = this._cursorModel.offset;
+      const snapped = snapOffsetOutsideAtomicToken(this._runMap, this._cursorModel.offset);
+      this._cursorModel.offset = snapped;
+      startOffset = snapped;
     }
 
     // 조합 소유권 이전 — 선택 삭제·스냅샷 확정 후 세션이 시작 상태를 소유한다
@@ -3937,20 +3963,6 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     return result ? result.textOffset : null;
   }
 
-  /**
-   * 외부에서 커서 위치를 설정할 때 사용한다.
-   * @param position - 커서 위치. textOffset은 0 이상 model.textContent.length 이하로 클램핑된다.
-   * @throws - model이 없으면 아무 동작도 하지 않음
-   * @returns - 없음 (void)
-   *
-   * @example
-   * controller.setCursor({ textOffset: 5 });
-   * controller.focus();
-   */
-  private _findVariableRunAt(offset: number): RunEntry | undefined {
-    return this._runMap.find((e) => isAtomicTokenRun(e) && offset > e.start && offset < e.end);
-  }
-
   private _pruneOrphanedIfTokenRemoved(prevRuns: RunMap, delStart: number, delEnd: number): void {
     if (delStart >= delEnd) return;
     const hadLongDocToken = prevRuns.some(
@@ -3962,9 +3974,7 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
   }
 
   private _snapOffsetOutsideVariable(offset: number): number {
-    const varRun = this._findVariableRunAt(offset);
-    if (!varRun) return offset;
-    return offset - varRun.start <= varRun.end - offset ? varRun.start : varRun.end;
+    return snapOffsetOutsideAtomicToken(this._runMap, offset, 'nearest');
   }
 
   /** @internal `EditManager.insertTextVariable` 위임 진입점 */
@@ -3998,6 +4008,17 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     return true;
   }
 
+  /**
+   * 외부에서 커서 위치를 설정할 때 사용한다. 원자 토큰 내부 오프셋은 경계로 스냅된다.
+   *
+   * @param position - 커서 위치. textOffset은 0 이상 model.textContent.length 이하로 클램핑된다.
+   * @param bias - 라인 경계 소속 방향 (`start` | `end`)
+   * @returns 없음 (void)
+   *
+   * @example
+   * controller.setCursor({ textOffset: 5 });
+   * controller.focus();
+   */
   setCursor(position: CursorPosition, bias: import("./core").CursorBias = 'start'): void {
     const textContent = this._textFrame.model?.textContent;
     let maxOffset = 0;

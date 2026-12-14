@@ -3,7 +3,9 @@ import { resolveCssColorName } from "@/utils";
 import {
   deleteRangeFromRunMap,
   inlineToPlain,
+  isOffsetInsideAtomicToken,
   runMapFromContent,
+  snapOffsetOutsideAtomicToken,
 } from "./run-map";
 import { createHiddenEditTextarea, copyTextWithExecCommandFallback, createNavigatorClipboardWriter } from "./hidden-textarea";
 import { replaceTextInRange } from "./find-replace";
@@ -107,6 +109,19 @@ export class NoteTextController implements EditableTextSurface {
       this._manager.focusedNote?.selection,
       prevPlain.length,
     );
+    const focusedNow = this._manager.focusedNote;
+    if (prevSel === null && focusedNow !== null && focusedNow.footnoteId === this._footnoteId) {
+      const note = this._manager.readFootnote(this._footnoteId);
+      if (note !== undefined) {
+        const runMap = runMapFromContent(note.content);
+        if (isOffsetInsideAtomicToken(runMap, focusedNow.noteOffset)) {
+          const snapped = snapOffsetOutsideAtomicToken(runMap, focusedNow.noteOffset);
+          this._manager.moveNoteCaret(snapped, null);
+          this._syncAfterNoteEdit({ mount: false, notifyStyle: false });
+          return;
+        }
+      }
+    }
     const caretOffset = textarea.selectionStart;
     this._commit(
       textarea.value,

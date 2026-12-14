@@ -11,6 +11,7 @@ import {
   type SurfaceHit,
 } from "../core";
 import type { EditManager } from "../edit-manager";
+import { expandRangeOutsideAtomicTokens, runMapFromContent } from "../run-map";
 
 /** 각주 포인터(드래그·다중 클릭) 처리가 표면에서 요구하는 훅. */
 export type NotePointerDeps = {
@@ -67,13 +68,31 @@ export class NotePointerController {
     const selection =
       this._dragAnchor === hit.offset
         ? null
-        : {
-            start: Math.min(this._dragAnchor, hit.offset),
-            end: Math.max(this._dragAnchor, hit.offset),
-          };
-    this._deps.manager.moveNoteCaret(hit.offset, selection);
+        : this._expandNoteSelection(this._dragAnchor, hit.offset);
+    const focusOffset = selection === null
+      ? hit.offset
+      : hit.offset >= this._dragAnchor
+        ? selection.end
+        : selection.start;
+    this._deps.manager.moveNoteCaret(focusOffset, selection);
     this._deps.syncTextareaFromNote();
     this._deps.updateOverlays();
+  }
+
+  /**
+   * 드래그 선택 범위를 원자 토큰 경계로 확장한다 — 본문 드래그와 동일한 S-MECH 규칙.
+   *
+   * @param a - 드래그 앵커 오프셋
+   * @param b - 드래그 포커스 오프셋
+   * @returns 확장된 `{ start, end }` (정규화된 범위)
+   */
+  private _expandNoteSelection(a: number, b: number): { start: number; end: number } {
+    const note = this._deps.manager.readFootnote(this._deps.footnoteId);
+    if (note === undefined) {
+      return { start: Math.min(a, b), end: Math.max(a, b) };
+    }
+    const runMap = runMapFromContent(note.content);
+    return expandRangeOutsideAtomicTokens(runMap, Math.min(a, b), Math.max(a, b));
   }
 
   private readonly _handleDragMove = (ev: MouseEvent): void => {
@@ -135,14 +154,16 @@ export class NotePointerController {
       const selection =
         anchor === target
           ? null
-          : {
-              start: Math.min(anchor, target),
-              end: Math.max(anchor, target),
-            };
+          : this._expandNoteSelection(anchor, target);
+      const focusTarget = selection === null
+        ? target
+        : target >= anchor
+          ? selection.end
+          : selection.start;
       if (selection !== null) {
         this._deps.manager._notifyNoteSelectionStart(this._deps.footnoteId);
       }
-      this._deps.manager.moveNoteCaret(target, selection);
+      this._deps.manager.moveNoteCaret(focusTarget, selection);
       if (selection !== null) {
         this._deps.manager._notifyNoteSelectionEnd(this._deps.footnoteId);
       }
@@ -188,13 +209,16 @@ export class NotePointerController {
         this._deps.manager._notifyNoteSelectionEnd(this._deps.footnoteId);
       }
     } else if (count === DOUBLE_CLICK_COUNT) {
-      const word = this._deps.wordRangeAt(offset);
-      if (word !== null) {
-        this._handledDoubleClickInClick = true;
-        this._deps.manager._releaseNotePending();
-        this._deps.manager._notifyNoteSelectionStart(this._deps.footnoteId);
-        this._deps.manager.moveNoteCaret(word.end, { start: word.start, end: word.end });
-        this._deps.manager._notifyNoteSelectionEnd(this._deps.footnoteId);
+      const rawWord = this._deps.wordRangeAt(offset);
+      if (rawWord !== null) {
+        const word = this._expandNoteSelection(rawWord.start, rawWord.end);
+        if (word.end > word.start) {
+          this._handledDoubleClickInClick = true;
+          this._deps.manager._releaseNotePending();
+          this._deps.manager._notifyNoteSelectionStart(this._deps.footnoteId);
+          this._deps.manager.moveNoteCaret(word.end, { start: word.start, end: word.end });
+          this._deps.manager._notifyNoteSelectionEnd(this._deps.footnoteId);
+        }
       }
     }
     const clickFocused = this._deps.manager.focusedNote;
@@ -223,8 +247,10 @@ export class NotePointerController {
     }
     const focused = this._deps.manager.focusedNote;
     if (focused === null || focused.footnoteId !== this._deps.footnoteId) return;
-    const word = this._deps.wordRangeAt(focused.noteOffset);
-    if (word === null || word.end <= word.start) return;
+    const rawWord = this._deps.wordRangeAt(focused.noteOffset);
+    if (rawWord === null) return;
+    const word = this._expandNoteSelection(rawWord.start, rawWord.end);
+    if (word.end <= word.start) return;
     this._deps.manager._releaseNotePending();
     this._deps.manager._notifyNoteSelectionStart(this._deps.footnoteId);
     this._deps.manager.moveNoteCaret(

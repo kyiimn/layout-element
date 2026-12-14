@@ -436,9 +436,13 @@ const updateCrossRefTokensInContent = (
   return changed ? { changed: true, content: next } : { changed: false };
 };
 
-const updateCrossRefTokensInFrames = (
+type ContentMapper = (
+  content: string | (string | TextInlineData)[] | undefined,
+) => { changed: false } | { changed: true; content: (string | TextInlineData)[] };
+
+const mapFramesContent = (
   frames: readonly FrameData[] | undefined,
-  resolvedById: ReadonlyMap<string, EvaluatedCrossReference>,
+  mapContent: ContentMapper,
 ): { changed: false } | { changed: true; frames: FrameData[] } => {
   if (!frames) return { changed: false };
   let changed = false;
@@ -446,13 +450,13 @@ const updateCrossRefTokensInFrames = (
     const ch = frame.children;
     if (!ch) return frame;
     if (Array.isArray(ch)) {
-      const sub = updateCrossRefTokensInFrames(ch, resolvedById);
+      const sub = mapFramesContent(ch, mapContent);
       if (!sub.changed) return frame;
       changed = true;
       return { ...frame, children: sub.frames };
     }
     if (ch.type === "text-frame") {
-      const res = updateCrossRefTokensInContent(ch.content, resolvedById);
+      const res = mapContent(ch.content);
       if (!res.changed) return frame;
       changed = true;
       return { ...frame, children: { ...ch, content: res.content } };
@@ -463,7 +467,7 @@ const updateCrossRefTokensInFrames = (
         if (!row.children) return row;
         let rowChanged = false;
         const nextCells = row.children.map((cell) => {
-          const sub = updateCrossRefTokensInFrames(cell.children, resolvedById);
+          const sub = mapFramesContent(cell.children, mapContent);
           if (!sub.changed) return cell;
           rowChanged = true;
           return { ...cell, children: sub.frames };
@@ -479,6 +483,78 @@ const updateCrossRefTokensInFrames = (
     return frame;
   });
   return changed ? { changed: true, frames: nextFrames } : { changed: false };
+};
+
+const mapDocumentContents = (
+  doc: DocumentData,
+  mapContent: ContentMapper,
+): {
+  changed: boolean;
+  pages?: DocumentData["pages"];
+  stories?: DocumentData["stories"];
+  footnotes?: DocumentData["footnotes"];
+  endnotes?: DocumentData["endnotes"];
+  tableStories?: DocumentData["tableStories"];
+} => {
+  let changed = false;
+
+  const pages = doc.pages?.map((page) => {
+    const res = mapFramesContent(page.children, mapContent);
+    if (!res.changed) return page;
+    changed = true;
+    return { ...page, children: res.frames };
+  });
+
+  const stories = doc.stories?.map((story) => {
+    const res = mapContent(story.content);
+    if (!res.changed) return story;
+    changed = true;
+    return { ...story, content: res.content };
+  });
+
+  const footnotes = doc.footnotes?.map((fn) => {
+    const res = mapContent(fn.content);
+    if (!res.changed) return fn;
+    changed = true;
+    return { ...fn, content: res.content };
+  });
+
+  const endnotes = doc.endnotes?.map((en) => {
+    const res = mapContent(en.content);
+    if (!res.changed) return en;
+    changed = true;
+    return { ...en, content: res.content };
+  });
+
+  const tableStories = doc.tableStories?.map((ts) => {
+    const tbl = ts.table;
+    if (!tbl || !tbl.children) return ts;
+    let tableChanged = false;
+    const nextRows = tbl.children.map((row) => {
+      let rowChanged = false;
+      const nextCells = row.children.map((cell) => {
+        const sub = mapFramesContent(cell.children, mapContent);
+        if (!sub.changed) return cell;
+        rowChanged = true;
+        return { ...cell, children: sub.frames };
+      });
+      if (!rowChanged) return row;
+      tableChanged = true;
+      return { ...row, children: nextCells };
+    });
+    if (!tableChanged) return ts;
+    changed = true;
+    return { ...ts, table: { ...tbl, children: nextRows } };
+  });
+
+  return {
+    changed,
+    ...(pages !== undefined && { pages }),
+    ...(stories !== undefined && { stories }),
+    ...(footnotes !== undefined && { footnotes }),
+    ...(endnotes !== undefined && { endnotes }),
+    ...(tableStories !== undefined && { tableStories }),
+  };
 };
 
 /**
@@ -512,67 +588,95 @@ export const updateAllCrossReferences = (
     };
   });
 
-  let anyContentChanged = false;
-  const nextPages = doc.pages?.map((page) => {
-    const res = updateCrossRefTokensInFrames(page.children, resolvedById);
-    if (!res.changed) return page;
-    anyContentChanged = true;
-    return { ...page, children: res.frames };
-  });
+  const mapped = mapDocumentContents(doc, (content) => updateCrossRefTokensInContent(content, resolvedById));
 
-  const nextStories = doc.stories?.map((story) => {
-    const res = updateCrossRefTokensInContent(story.content, resolvedById);
-    if (!res.changed) return story;
-    anyContentChanged = true;
-    return { ...story, content: res.content };
-  });
-
-  const nextFootnotes = doc.footnotes?.map((fn) => {
-    const res = updateCrossRefTokensInContent(fn.content, resolvedById);
-    if (!res.changed) return fn;
-    anyContentChanged = true;
-    return { ...fn, content: res.content };
-  });
-
-  const nextEndnotes = doc.endnotes?.map((en) => {
-    const res = updateCrossRefTokensInContent(en.content, resolvedById);
-    if (!res.changed) return en;
-    anyContentChanged = true;
-    return { ...en, content: res.content };
-  });
-
-  const nextTableStories = doc.tableStories?.map((ts) => {
-    const tbl = ts.table;
-    if (!tbl || !tbl.children) return ts;
-    let tableChanged = false;
-    const nextRows = tbl.children.map((row) => {
-      let rowChanged = false;
-      const nextCells = row.children.map((cell) => {
-        const sub = updateCrossRefTokensInFrames(cell.children, resolvedById);
-        if (!sub.changed) return cell;
-        rowChanged = true;
-        return { ...cell, children: sub.frames };
-      });
-      if (!rowChanged) return row;
-      tableChanged = true;
-      return { ...row, children: nextCells };
-    });
-    if (!tableChanged) return ts;
-    anyContentChanged = true;
-    return { ...ts, table: { ...tbl, children: nextRows } };
-  });
-
-  if (!anyRefMetaChanged && !anyContentChanged) return doc;
+  if (!anyRefMetaChanged && !mapped.changed) return doc;
 
   return {
     ...doc,
     crossReferences: nextRefs,
-    ...(nextPages !== undefined && { pages: nextPages }),
-    ...(nextStories !== undefined && { stories: nextStories }),
-    ...(nextFootnotes !== undefined && { footnotes: nextFootnotes }),
-    ...(nextEndnotes !== undefined && { endnotes: nextEndnotes }),
-    ...(nextTableStories !== undefined && { tableStories: nextTableStories }),
+    ...(mapped.pages !== undefined && { pages: mapped.pages }),
+    ...(mapped.stories !== undefined && { stories: mapped.stories }),
+    ...(mapped.footnotes !== undefined && { footnotes: mapped.footnotes }),
+    ...(mapped.endnotes !== undefined && { endnotes: mapped.endnotes }),
+    ...(mapped.tableStories !== undefined && { tableStories: mapped.tableStories }),
   };
+};
+
+const stripCrossRefTokensInContent = (
+  content: string | (string | TextInlineData)[] | undefined,
+  xrefId: string,
+): { changed: false } | { changed: true; content: (string | TextInlineData)[] } => {
+  if (!Array.isArray(content)) return { changed: false };
+  let changed = false;
+  const next: (string | TextInlineData)[] = [];
+  for (const item of content) {
+    if (typeof item === "string" || item.crossReferenceId !== xrefId) {
+      next.push(item);
+      continue;
+    }
+    changed = true;
+    const { crossReferenceId: _omit, ...rest } = item;
+    if (rest.characterStyleName === undefined && rest.textInlineStyle === undefined) {
+      next.push(rest.content);
+    } else {
+      next.push(rest);
+    }
+  }
+  if (!changed) return { changed: false };
+  const merged: (string | TextInlineData)[] = [];
+  for (const item of next) {
+    const prev = merged[merged.length - 1];
+    if (prev !== undefined && typeof prev === "string" && typeof item === "string") {
+      merged[merged.length - 1] = prev + item;
+    } else {
+      merged.push(item);
+    }
+  }
+  return { changed: true, content: merged };
+};
+
+/**
+ * 상호 참조를 일반 텍스트로 변환한다 (Convert to Text).
+ *
+ * 본문/스토리/각주/미주/표 스토리의 모든 `TextInlineData` 중
+ * `crossReferenceId === xrefId`인 런에서 `crossReferenceId` 필드만 제거하고
+ * 해석된 텍스트·문자 스타일·인라인 스타일을 보존한다. 다른 필드가 없는 순수
+ * 문자열 런은 일반 문자열로 단순화한다. `doc.crossReferences`에서 해당 항목을
+ * 제거하며, 남은 항목이 없으면 키를 생략한다(omit-when-empty).
+ *
+ * @param doc - 변환할 문서 (변경하지 않음)
+ * @param xrefId - 일반 텍스트로 변환할 상호 참조 ID
+ * @returns 변환 반영 여부와 새 문서
+ * @throws 없음
+ */
+export const convertCrossReferenceToTextInDocument = (
+  doc: DocumentData,
+  xrefId: string,
+): { changed: false } | { changed: true; doc: DocumentData } => {
+  const mapped = mapDocumentContents(doc, (content) => stripCrossRefTokensInContent(content, xrefId));
+
+  const nextRefs = doc.crossReferences?.filter((x) => x.id !== xrefId);
+  const registryChanged =
+    doc.crossReferences !== undefined &&
+    nextRefs !== undefined &&
+    nextRefs.length !== doc.crossReferences.length;
+
+  if (!mapped.changed && !registryChanged) return { changed: false };
+
+  const next: DocumentData = {
+    ...doc,
+    ...(mapped.pages !== undefined && { pages: mapped.pages }),
+    ...(mapped.stories !== undefined && { stories: mapped.stories }),
+    ...(mapped.footnotes !== undefined && { footnotes: mapped.footnotes }),
+    ...(mapped.endnotes !== undefined && { endnotes: mapped.endnotes }),
+    ...(mapped.tableStories !== undefined && { tableStories: mapped.tableStories }),
+  };
+  if (nextRefs !== undefined) {
+    if (nextRefs.length > 0) next.crossReferences = nextRefs;
+    else delete next.crossReferences;
+  }
+  return { changed: true, doc: next };
 };
 
 export type CrossRefParagraphTarget = {
