@@ -103,6 +103,8 @@ import {
   stripRunFields,
   insertTextIntoInline,
   deleteTextFromInline,
+  deleteTextExcludingNoteTokens,
+  excludeNoteTokenText,
   runMapFromContent,
   adjustMetricInRunMap,
   toggleStyleInRunMap,
@@ -2129,7 +2131,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
 
   /** @inheritdoc */
   getPlainText(start: number, end: number): string {
-    return this._surfaceStoryContext().plainText.slice(start, end);
+    const ctx = this._surfaceStoryContext();
+    return excludeNoteTokenText(ctx.plainText, this._runMap, start, end);
   }
 
   /** @inheritdoc */
@@ -2161,6 +2164,34 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     this._emitStyleChange();
     this._manager._notifyTextChange(this);
     this._manager._notifyCursorMove(this);
+  }
+
+  /** @inheritdoc */
+  cutRange(start: number, end: number): string {
+    if (start >= end) return "";
+    const model = this._textFrame.model;
+    if (!model) return "";
+    const ctx = this._surfaceStoryContext();
+    const text = excludeNoteTokenText(ctx.plainText, this._runMap, start, end);
+    if (text.length === 0) return "";
+
+    const plainBefore = model.plainText;
+    const prevRuns = this._runMap;
+    model.textContent = deleteTextExcludingNoteTokens(model.textContent, prevRuns, start, end);
+    this._syncParagraphsOnSplice(model, plainBefore, start, end - start, "");
+    this._runMap = runMapFromContent(model.textContent);
+    this._cursorModel.offset = start;
+    this._cursorModel.bias = "start";
+    this._cursorModel.selection = null;
+    this._taResyncAfterWindowChange();
+    this._textFrame.flushRender();
+    this._updateCursorPosition();
+    this._updateSelection();
+    this._pruneOrphanedIfTokenRemoved(prevRuns, start, end);
+    this._emitStyleChange();
+    this._manager._notifyTextChange(this);
+    this._manager._notifyCursorMove(this);
+    return text;
   }
 
   /** @inheritdoc */

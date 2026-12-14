@@ -40,12 +40,13 @@ import type { TextVariableKind } from "@/types/layout/master-page.type";
 import type { StoryData, TableStoryData, TableData, PageData } from "@/types";
 import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle, FrameData, TextInlineData, TextAnchorData, CrossReferenceData, CrossReferenceDestinationType, CrossReferenceFormatData, TocInstanceData, TocStyleDefinition, IndexGenerateOptions, IndexMarkerData, IndexPageRangeType, IndexTopicData, EndnoteOptions, FootnoteOptions, NoteItemData } from "@/types";
 import { DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
-import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, generateOrUpdateToc, generateOrUpdateIndex,   computeDocumentNoteNumbers, type DocumentNoteNumbers, syncEndnoteStories, patchEndnoteStoryBody, findNoteReferenceLocation } from "@/engine";
+import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, generateOrUpdateToc, generateOrUpdateIndex,   computeDocumentNoteNumbers, type DocumentNoteNumbers, syncEndnoteStories, patchEndnoteStoryBody, findNoteReferenceLocation, resolveEndnoteIdAtStoryOffset, collectReferencedNoteIds } from "@/engine";
 import type { RepositionAnchor, SpanTransitionInput, AlignKind, DistributeKind, AlignReference, AlignStaticPolicy, AlignUnitInput, AlignRect } from "@/engine";
 import { collectFrameLocations } from "@/types/layout/lockup-data";
 import { genUUID } from "@/utils/gen-uuid";
 import { clampLockupDelta } from "@/utils/lockup-delta";
 import { mmToColumns, mmToColumnsCeil, snapMmToGrid } from "@/utils/static-grid-containment";
+import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
 import type { FrameRole } from "@/types/layout";
 import { LayoutImageElement } from "@/components/layout/image.element";
 import { ImageEditController } from "./image-edit-controller";
@@ -503,6 +504,7 @@ export class EditManager {
   private _placeGunItems: PlaceGunItem[] = [];
   private _placeGunPaused: boolean = false;
   private _placeGunController: PlaceGunController | null = null;
+  private _pendingNoteEntries: { footnotes: NoteItemData[]; endnotes: NoteItemData[] } | null = null;
   private _masterAutoOverrideHandler: ((req: MasterAutoOverrideRequest) => LayoutFrameElement | null) | null = null;
 
   /** 스레드 교차 선택 파생 상태 (단일 소스는 포커스 컨트롤러 SelectionRange — RULES §1.10) */
@@ -7788,6 +7790,117 @@ export class EditManager {
     return ok;
   }
 
+  /** 미주 스토리에서 뷰포트 클릭 지점이 속한 미주 id를 해석한다 (본문 마커 이동 우클릭 감지). */
+  resolveEndnoteIdAtPoint(
+    textFrame: LayoutTextFrameElement,
+    clientX: number,
+    clientY: number,
+  ): string | undefined {
+    const textFrameId = textFrame.id;
+    if (textFrameId === undefined) return undefined;
+    const story = findStoryByTextFrameId(this._storyEngine, textFrameId);
+    if (story === null || story.role !== "endnote" || story.id === undefined) return undefined;
+
+    const host = this._resolveLockupCommitHost();
+    if (host === null) return undefined;
+    const doc = this._readFullDocument(host);
+    if (doc === null) return undefined;
+
+    const engine = textFrame.engine;
+    if (engine === undefined) return undefined;
+    const rect = textFrame.getBoundingClientRect();
+    const ppm = resolveTextFramePpm(textFrame);
+    const scale = this.scale || 1;
+    const absRect = engine.data.parentAbsRect;
+    const xMm = (clientX - rect.left) / (scale * ppm) + absRect.absLeft;
+    const yMm = (clientY - rect.top) / (scale * ppm) + absRect.absTop;
+    const hit = engine.getOffsetFromPoint(xMm, yMm);
+    if (hit === null) return undefined;
+
+    return resolveEndnoteIdAtStoryOffset(doc, story.id, hit.textOffset + engine.contentFrom, this._storyEngine);
+  }
+
+  /** 프레임 서브트리가 참조하는 각주/미주 본문을 레지스트리에서 수집한다 (프레임 복사용). */
+  collectReferencedNotes(
+    frames: readonly FrameData[],
+  ): { footnotes: NoteItemData[]; endnotes: NoteItemData[] } {
+    const ids = collectReferencedNoteIds(frames);
+    const footnotes: NoteItemData[] = [];
+    for (const id of ids.footnoteIds) {
+      const note = this.readFootnote(id);
+      if (note !== undefined) footnotes.push(note);
+    }
+    const endnotes: NoteItemData[] = [];
+    for (const id of ids.endnoteIds) {
+      const note = this.readEndnote(id);
+      if (note !== undefined) endnotes.push(note);
+    }
+    return { footnotes, endnotes };
+  }
+
+  /** 붙여넣은 프레임의 각주/미주 레지스트리 엔트리를 문서에 추가한다 (1 Undo — 번호 재매김·미주 스토리 동기화 포함). */
+  addDuplicatedNotes(footnotes: readonly NoteItemData[], endnotes: readonly NoteItemData[]): boolean {
+    if (footnotes.length === 0 && endnotes.length === 0) return false;
+    return this._commitDocumentMutation((doc) => {
+      let next = doc;
+      if (footnotes.length > 0) {
+        next = { ...next, footnotes: [...(next.footnotes ?? []), ...footnotes] };
+      }
+      if (endnotes.length > 0) {
+        next = { ...next, endnotes: [...(next.endnotes ?? []), ...endnotes] };
+      }
+      next = this._renumberAllNoteTokens(next);
+      if (endnotes.length > 0) {
+        next = this._ensureEndnoteStoriesHaveTextFrames(syncEndnoteStories(next, this._storyEngine));
+      }
+      return next;
+    });
+  }
+
+  /** 붙여넣기 복제 노트를 배치 전 대기열에 보관한다 — 배치 취소 시 고아가 남지 않도록 지연 커밋한다. */
+  setPendingNoteEntries(footnotes: readonly NoteItemData[], endnotes: readonly NoteItemData[]): void {
+    if (footnotes.length === 0 && endnotes.length === 0) {
+      this._pendingNoteEntries = null;
+      return;
+    }
+    this._pendingNoteEntries = { footnotes: [...footnotes], endnotes: [...endnotes] };
+  }
+
+  /** 프레임 배치 직후 해당 프레임이 참조하는 보류 복제 노트만 문서에 반영한다 (Place Gun 배치 훅 — 부분 취소 시 고아 방지). */
+  flushPendingNoteEntries(placedFrames?: FrameData | readonly FrameData[]): void {
+    if (this._pendingNoteEntries === null) return;
+    if (placedFrames === undefined) {
+      const { footnotes, endnotes } = this._pendingNoteEntries;
+      this._pendingNoteEntries = null;
+      this.addDuplicatedNotes(footnotes, endnotes);
+      return;
+    }
+
+    const frames = Array.isArray(placedFrames) ? placedFrames : [placedFrames];
+    const refs = collectReferencedNoteIds(frames);
+    const fnSet = new Set(refs.footnoteIds);
+    const enSet = new Set(refs.endnoteIds);
+
+    const commitFootnotes: NoteItemData[] = [];
+    const remainFootnotes: NoteItemData[] = [];
+    for (const fn of this._pendingNoteEntries.footnotes) {
+      (fnSet.has(fn.id) ? commitFootnotes : remainFootnotes).push(fn);
+    }
+
+    const commitEndnotes: NoteItemData[] = [];
+    const remainEndnotes: NoteItemData[] = [];
+    for (const en of this._pendingNoteEntries.endnotes) {
+      (enSet.has(en.id) ? commitEndnotes : remainEndnotes).push(en);
+    }
+
+    this._pendingNoteEntries =
+      remainFootnotes.length === 0 && remainEndnotes.length === 0
+        ? null
+        : { footnotes: remainFootnotes, endnotes: remainEndnotes };
+
+    this.addDuplicatedNotes(commitFootnotes, commitEndnotes);
+  }
+
   /** 현재 편집 포커스(본문 또는 각주)의 스냅샷을 반환한다. 편집 중이 아니면 null. */
   captureEditingFocus(): EditingFocusRef | null {
     if (this._focusedNote !== null) {
@@ -10203,6 +10316,11 @@ export class EditManager {
    * ```
    */
   loadPlaceGun(items: readonly PlaceGunItem[]): void {
+    this._pendingNoteEntries = null;
+    if (items.length === 0) {
+      this.unloadPlaceGun();
+      return;
+    }
     this._placeGunItems = [...items];
     this._placeGunPaused = false;
     this._syncPlaceGunController();
@@ -10215,6 +10333,7 @@ export class EditManager {
    * 일시정지 상태도 해제되고 PlaceGunController가 제거된다.
    */
   unloadPlaceGun(): void {
+    this._pendingNoteEntries = null;
     if (this._placeGunItems.length === 0 && !this._placeGunPaused && !this._placeGunController) return;
     this._placeGunItems = [];
     this._placeGunPaused = false;
@@ -10233,6 +10352,9 @@ export class EditManager {
       throw new RangeError(`EditManager.removePlaceGunItem: index ${index}가 범위를 벗어났습니다 (길이: ${this._placeGunItems.length}).`);
     }
     this._placeGunItems.splice(index, 1);
+    if (this._placeGunItems.length === 0) {
+      this._pendingNoteEntries = null;
+    }
     this._syncPlaceGunController();
     this._dispatchPlaceGunChange();
   }

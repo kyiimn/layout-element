@@ -325,6 +325,11 @@ export const createNoteTextSurface = (deps: NoteTextSurfaceDeps): NoteTextSurfac
     replaceRange(start: number, end: number, text: string, insertStyle?: Partial<TextInlineStyle>): void {
       replaceRangeResolved(start, end, text, insertStyle);
     },
+    cutRange(start: number, end: number): string {
+      const text = deps.plainText().slice(start, end);
+      replaceRangeResolved(start, end, "");
+      return text;
+    },
     replaceRangeResolved,
     getCursorRect(offset: number, bias: CursorBias): CursorRect | null {
       const coverage = deps.coverageForOffset(offset);

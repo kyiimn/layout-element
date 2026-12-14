@@ -609,6 +609,7 @@ export class PlaceGunController {
         zIndex,
       };
       const newFrameEl = plan.container.appendChildData(newFrameData) as LayoutFrameElement;
+      this._manager.flushPendingNoteEntries(newFrameData);
       const createdFrameIds = newFrameEl instanceof LayoutFrameElement && newFrameEl.id !== '' ? [newFrameEl.id] : [];
       return {
         placed: true, kind, subType: item.subType, mode: 'element',

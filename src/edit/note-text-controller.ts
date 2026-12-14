@@ -638,6 +638,13 @@ export class NoteTextController implements EditableTextSurface {
   }
 
   /** @inheritdoc */
+  cutRange(start: number, end: number): string {
+    const text = this.getPlainText(start, end);
+    this.replaceRange(start, end, "");
+    return text;
+  }
+
+  /** @inheritdoc */
   getCursorRect(offset: number, bias: CursorBias): CursorRect | null {
     return this._surface.getCursorRect(offset, bias);
   }

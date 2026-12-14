@@ -70,18 +70,31 @@ const scanFrames = (frames: readonly FrameData[] | undefined, refs: ReferencedIn
   }
 };
 
+const createEmptyReferencedInlineIds = (): ReferencedInlineIds => ({
+  footnoteIds: new Set<string>(),
+  endnoteIds: new Set<string>(),
+  indexMarkerIds: new Set<string>(),
+  textAnchorIds: new Set<string>(),
+  crossReferenceIds: new Set<string>(),
+});
+
+/**
+ * 프레임 서브트리(중첩 프레임·표 셀 포함)에서 참조 중인 인라인 토큰 ID 집합을 수집한다.
+ */
+export const collectReferencedInlineIdsFromFrames = (
+  frames: readonly FrameData[] | undefined,
+): ReferencedInlineIds => {
+  const refs = createEmptyReferencedInlineIds();
+  scanFrames(frames, refs);
+  return refs;
+};
+
 /**
  * 문서 전체(페이지 프레임·스토리·표·각주/미주 본문)에서 실제로 참조 중인
  * 인라인 토큰 ID 집합을 수집한다.
  */
 export const collectReferencedInlineIds = (doc: LongDocCleanupDocument): ReferencedInlineIds => {
-  const refs: ReferencedInlineIds = {
-    footnoteIds: new Set<string>(),
-    endnoteIds: new Set<string>(),
-    indexMarkerIds: new Set<string>(),
-    textAnchorIds: new Set<string>(),
-    crossReferenceIds: new Set<string>(),
-  };
+  const refs = createEmptyReferencedInlineIds();
 
   if (doc.pages) {
     for (const page of doc.pages) {

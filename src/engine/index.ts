@@ -67,3 +67,4 @@ export * from "./index-engine";
 export * from "./note-numbering";
 export * from "./footnote-layout";
 export * from "./endnote-sync";
+export * from "./note-reference-remap";

@@ -38,7 +38,7 @@ export const copySelection = (
   copyPlainText(surface.getPlainText(start, end), onFail, writeText);
 };
 
-/** [start, end)를 복사 후 삭제한다(잘라내기). */
+/** [start, end)를 복사 후 삭제한다(잘라내기) — 각주/미주 참조 토큰은 보존한다. */
 export const cutSelection = (
   surface: EditableTextSurface,
   start: number,
@@ -46,8 +46,11 @@ export const cutSelection = (
   onFail?: (text: string) => void,
   writeText?: (text: string) => Promise<void>,
 ): void => {
-  copySelection(surface, start, end, onFail, writeText);
-  surface.replaceRange(start, end, "");
+  if (start >= end) return;
+  const cutText = surface.cutRange(start, end);
+  if (cutText.length > 0) {
+    copyPlainText(cutText, onFail, writeText);
+  }
 };
 
 /** 평문을 CRLF 정규화해 [start, end)를 치환한다. `insertStyle`은 삽입 런에 적용된다. */

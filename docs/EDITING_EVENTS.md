@@ -1722,13 +1722,15 @@ Key Object 지정/해제 시 발생한다. payload는 `event.alignKeyObjectId: s
 호스트는 `textChange` debounce가 대기 중이면 먼저 flush한 뒤 이 이벤트로
 동기화한다(`layout-editor.tsx` handleMutation).
 
-## 각주 밴드 우클릭 (본문으로 이동 컨텍스트 메뉴)
+## 각주/미주 영역 우클릭 (본문으로 이동 컨텍스트 메뉴)
 
-`<x-layout-text-frame>`·`<x-layout-table>`의 각주 밴드 우클릭은 일반 프레임
-컨텍스트 메뉴를 그대로 열고, `contextMenu` 이벤트 detail에 `footnoteId`를 추가한다.
-`LayoutSelectionController._onContextMenu`가 노트 id를 해석한다: 텍스트프레임 밴드는
-`pointer-events: none`(표시 전용)이므로 **엔진 기하 포함 판정(`resolveNoteBandFromEvent`)**
-으로, 표 밴드는 composed path의 `data-table-footnote-area`로 판정한다.
+`<x-layout-text-frame>`·`<x-layout-table>`의 각주 밴드와 **미주 스토리** 우클릭은
+일반 프레임 컨텍스트 메뉴를 그대로 열고, `contextMenu` 이벤트 detail에 `footnoteId`를
+추가한다(미주 id도 같은 필드에 담긴다). `LayoutSelectionController._onContextMenu`가
+노트 id를 해석한다: 텍스트프레임 각주 밴드는 `pointer-events: none`(표시 전용)이므로
+**엔진 기하 포함 판정(`resolveNoteBandFromEvent`)**, 미주 스토리는 **클릭 지점
+히트테스트(`resolveEndnoteIdAtPoint` → `resolveEndnoteIdAtStoryOffset`)**,
+표 각주 밴드는 composed path의 `data-table-footnote-area`로 판정한다.
 호스트(`use-editor-context-menu`)는 `footnoteId`가 있으면 메뉴 상단에
 **"본문으로 이동"** 항목을 추가하고, 선택 시 `EditManager.focusNoteReferenceInBody(noteId)`로
 본문의 해당 각주/미주 마커로 포커스를 옮긴다. 대상이 화면 밖이면 `scrollIntoView`

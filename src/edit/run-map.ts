@@ -1437,3 +1437,52 @@ export const adjustMetricInRunMap = (params: {
   );
   return normalizeRunMap(nextRuns, effectiveStyle, resolveRunBaseStyle);
 };
+
+/** `[start, end)`에서 각주/미주 참조 토큰 런을 제외한 평문을 반환한다 (텍스트 복사용). */
+export function excludeNoteTokenText(
+  plainText: string,
+  runMap: RunMap,
+  start: number,
+  end: number,
+): string {
+  let out = "";
+  for (const entry of runMap) {
+    if (entry.end <= start || entry.start >= end) continue;
+    if (entry.footnoteId !== undefined || entry.endnoteId !== undefined) continue;
+    const s = Math.max(entry.start, start);
+    const e = Math.min(entry.end, end);
+    if (e > s) out += plainText.slice(s, e);
+  }
+  return out;
+}
+
+/** `[start, end)`의 각주/미주 참조 토큰을 보존한 채 나머지 평문을 삭제한다 (텍스트 잘라내기용). */
+export function deleteTextExcludingNoteTokens(
+  content: string | (string | TextInlineData)[],
+  runMap: RunMap,
+  start: number,
+  end: number,
+): (string | TextInlineData)[] {
+  const noteRuns: { start: number; end: number }[] = [];
+  for (const entry of runMap) {
+    if (entry.end <= start || entry.start >= end) continue;
+    if (entry.footnoteId !== undefined || entry.endnoteId !== undefined) {
+      noteRuns.push({ start: entry.start, end: entry.end });
+    }
+  }
+  if (noteRuns.length === 0) return deleteTextFromInline(content, start, end - start);
+
+  let result = cloneInlineContent(content);
+  let cursor = end;
+  for (let i = noteRuns.length - 1; i >= 0; i--) {
+    const run = noteRuns[i];
+    if (run !== undefined && run.end < cursor) {
+      result = deleteTextFromInline(result, run.end, cursor - run.end);
+    }
+    cursor = run !== undefined ? run.start : cursor;
+  }
+  if (cursor > start) {
+    result = deleteTextFromInline(result, start, cursor - start);
+  }
+  return result;
+}

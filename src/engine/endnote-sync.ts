@@ -574,3 +574,72 @@ export const patchEndnoteStoryBody = (
   if (!changed) return null;
   return { ...doc, stories: nextStories };
 };
+
+/**
+ * 미주 스토리에서 특정 평문 오프셋(`storyOffset`)이 속한 미주 id를 해석한다.
+ *
+ * 미주 스토리 본문은 레지스트리(`endnotes`)와 달리 `endnoteId` 토큰 없이
+ * `noteText + separator` 접두로 항목을 구분한다. 블록을 순회하며 다음 항목 접두가
+ * 등장하면 커서를 전진시키고, 오프셋이 속한 블록의 id를 반환한다(제목 블록은 스킵).
+ * 본문 마커 이동(각주 영역/미주 목록 → 본문)의 우클릭 감지 단일 소스다.
+ *
+ * @param doc - 대상 문서 (미주 레지스트리·옵션 소유)
+ * @param storyId - 미주 스토리 id
+ * @param storyOffset - 스토리 절대 평문 오프셋
+ * @param documentEngine - 배치 페이지 해석용 엔진 (번호 매김에 사용)
+ * @returns 오프셋이 속한 미주 id. 미주 범위 밖·미주 없음이면 `undefined`
+ */
+export const resolveEndnoteIdAtStoryOffset = (
+  doc: DocumentData,
+  storyId: string,
+  storyOffset: number,
+  documentEngine?: DocumentEngine,
+): string | undefined => {
+  const story = (doc.stories ?? []).find((s) => s.id === storyId);
+  if (story === undefined || story.role !== "endnote") return undefined;
+  const options: EndnoteOptions = doc.endnoteOptions ?? DEFAULT_ENDNOTE_OPTIONS;
+  const numbers = computeDocumentNoteNumbers(doc, documentEngine);
+  const ids = orderedIdsForStoryScope(story.id, numbers);
+  if (ids.length === 0) return undefined;
+
+  const blocks = splitInlineContentIntoBlocks(story.content);
+  let idCursor = 0;
+  let blockIdx = 0;
+  let offset = 0;
+
+  if (options.title.length > 0 && blocks.length > 0) {
+    const titleByStyle =
+      options.titleStyleName !== undefined &&
+      story.paragraphs?.[0]?.styleName === options.titleStyleName;
+    const firstBlock = blocks[0];
+    if (titleByStyle || (firstBlock !== undefined && plainOfItems(firstBlock) === options.title)) {
+      offset += plainOfItems(firstBlock).length + 1;
+      blockIdx = 1;
+    }
+  }
+
+  while (blockIdx < blocks.length && idCursor < ids.length) {
+    const block = blocks[blockIdx];
+    if (block === undefined) break;
+    const blockPlain = plainOfItems(block);
+    const blockStart = offset;
+    const blockEnd = offset + blockPlain.length;
+
+    if (idCursor + 1 < ids.length) {
+      const nextId = ids[idCursor + 1];
+      const nextPrefix = `${numbers.endnotes.get(nextId ?? "")?.noteText ?? ""}${options.separator}`;
+      if (nextPrefix.length > 0 && blockPlain.startsWith(nextPrefix)) {
+        idCursor++;
+      }
+    }
+
+    if (storyOffset >= blockStart && storyOffset <= blockEnd) {
+      return ids[idCursor];
+    }
+
+    offset = blockEnd + 1;
+    blockIdx++;
+  }
+
+  return undefined;
+};

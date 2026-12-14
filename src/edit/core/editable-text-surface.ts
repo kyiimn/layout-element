@@ -53,6 +53,8 @@ export type EditableTextSurface = {
   getPlainText(start: number, end: number): string;
   /** 범위를 치환한다. 엔진 기록은 어댑터가 소유한다. */
   replaceRange(start: number, end: number, text: string, insertStyle?: Partial<TextInlineStyle>): void;
+  /** `[start, end)`를 잘라낸다 — 각주/미주 참조 토큰은 보존하고, 잘라낸 평문을 반환한다. */
+  cutRange(start: number, end: number): string;
 
   /** 커서 사각 — 논리 오프셋 → 뷰포트. */
   getCursorRect(offset: number, bias: CursorBias): CursorRect | null;
