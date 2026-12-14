@@ -7251,26 +7251,16 @@ export class EditManager {
   /**
    * 텍스트 앵커를 레지스트리와 본문에서 제거한다 (1 Undo 스냅샷).
    *
-   * 이 앵커를 가리키던 `crossReferences`(destinationType === 'textAnchor')는 삭제 전에
-   * 일반 텍스트로 변환한다 — 라이브 링크를 해제하고 해석된 텍스트를 그 자리에 얼려둔다.
-   * 변환은 기존 `convertCrossReferenceToTextInDocument`를 재사용하므로 삭제 후
-   * unresolved 참조가 남지 않는다.
+   * InDesign 표준: 앵커 삭제 시 이를 가리키던 `crossReferences`는 유지(unresolved)한다.
+   * `pruneOrphanedLongDocEntries`와 동일 계약이므로 추가 정리 금지.
    */
   deleteTextAnchor(anchorId: string): boolean {
     return this._commitDocumentMutation((doc) => {
       const existing = doc.textAnchors;
       if (!existing || !existing.some((a) => a.id === anchorId)) return null;
 
-      let next = doc;
-      for (const xref of doc.crossReferences ?? []) {
-        if (xref.destinationType === "textAnchor" && xref.targetAnchorId === anchorId) {
-          const converted = convertCrossReferenceToTextInDocument(next, xref.id);
-          if (converted.changed) next = converted.doc;
-        }
-      }
-
-      const nextAnchors = (next.textAnchors ?? []).filter((a) => a.id !== anchorId);
-      next = this._mapInlineItemsInDocument(next, (item) => {
+      const nextAnchors = (doc.textAnchors ?? []).filter((a) => a.id !== anchorId);
+      const next = this._mapInlineItemsInDocument(doc, (item) => {
         if (typeof item === "string" || item.textAnchorId !== anchorId) return item;
         if (
           item.content !== INLINE_MARKER_SENTINEL ||
