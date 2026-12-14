@@ -474,4 +474,70 @@ describe("cross-ref-engine", () => {
     expect(anchorItems[0]?.rects.length).toBeGreaterThan(0);
     expect(anchorItems[0]?.rects[0]!.width).toBeGreaterThan(0);
   });
+
+  it("highlights the entire paragraph (not a point sliver) for a text anchor hover", () => {
+    const doc = buildDocWithThreadedHeading();
+    const engine = createAndLayoutDocEngine(doc);
+
+    const anchorItems = collectCrossReferenceHighlightItems(doc, engine, { type: "anchor", id: "ta-sec" });
+    expect(anchorItems.length).toBeGreaterThan(0);
+
+    const totalWidth = anchorItems.flatMap((i) => i.rects).reduce((sum, r) => sum + r.width, 0);
+    // 앵커가 속한 문단("심화 조판: 세부 규칙") 전체 폭 — 0폭 센티넬 슬리버(0.5mm)가 아니라 실문단 폭.
+    expect(totalWidth).toBeGreaterThan(1);
+  });
+
+  it("highlights the paragraph of a non-threaded text anchor", () => {
+    const doc: DocumentData = {
+      width: 100,
+      height: 100,
+      columns: 1,
+      gap: 0,
+      paragraphStyle: { lineGap: 1.25 },
+      textStyle: { fontFamily: "sans-serif", fontSize: 5 },
+      pages: [
+        {
+          id: "p1",
+          pageNumber: 1,
+          width: 100,
+          height: 100,
+          columns: 1,
+          gap: 0,
+          paragraphStyle: {},
+          textStyle: {},
+          children: [
+            {
+              type: "frame",
+              id: "f1",
+              position: "absolute",
+              left: 10,
+              top: 10,
+              width: 60,
+              height: 20,
+              children: {
+                type: "text-frame",
+                id: "tf1",
+                content: [
+                  "첫 문단\n",
+                  { content: INLINE_MARKER_SENTINEL, textAnchorId: "ta-1" },
+                  "둘째 문단",
+                ],
+              },
+            },
+          ],
+        },
+      ],
+      textAnchors: [{ id: "ta-1", name: "둘째" }],
+    };
+
+    const engine = createAndLayoutDocEngine(doc);
+    const items = collectCrossReferenceHighlightItems(doc, engine, { type: "anchor", id: "ta-1" });
+    expect(items.length).toBeGreaterThan(0);
+    const rects = items.flatMap((i) => i.rects);
+    const totalWidth = rects.reduce((s, r) => s + r.width, 0);
+    expect(totalWidth).toBeGreaterThan(1);
+    // 첫 문단("첫 문단", top=10)은 제외되고 둘째 문단(top > 10)만 하이라이트된다.
+    expect(rects).toHaveLength(1);
+    expect(rects[0]!.top).toBeGreaterThan(10);
+  });
 });

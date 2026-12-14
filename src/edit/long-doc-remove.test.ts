@@ -174,7 +174,7 @@ describe("EditManager long-doc remove commands (token + registry in one commit)"
     docEl.remove();
   });
 
-  it("deleteTextAnchor drops the anchor and keeps pointing crossReferences unresolved", () => {
+  it("deleteTextAnchor converts pointing crossReferences to plain text and drops the anchor", () => {
     const docEl = new LayoutDocumentElement();
     document.body.appendChild(docEl);
     docEl.data = makeBaseDoc();
@@ -205,8 +205,12 @@ describe("EditManager long-doc remove commands (token + registry in one commit)"
 
     const data = docEl.data;
     expect(data.textAnchors).toBeUndefined();
-    expect(data.crossReferences).toHaveLength(1);
+    expect(data.crossReferences).toBeUndefined();
     expect(tokens(readTfContent(data), (item) => item.textAnchorId)).toHaveLength(0);
+    expect(tokens(readTfContent(data), (item) => item.crossReferenceId)).toHaveLength(0);
+    // 변환된 참조의 해석 텍스트는 평문으로 본문에 보존된다.
+    const plainAfter = readTfContent(data).map((c) => (typeof c === "string" ? c : c.content)).join("");
+    expect(plainAfter.length).toBeGreaterThan(0);
     docEl.remove();
   });
 

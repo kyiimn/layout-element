@@ -7194,10 +7194,20 @@ export class EditManager {
       return { ...ts, table: { ...tbl, children: nextRows } };
     });
 
+    const mapNotes = (notes: NoteItemData[] | undefined): NoteItemData[] | undefined =>
+      notes?.map((note) => {
+        const mapped = mapContent(note.content);
+        return mapped === undefined || mapped === note.content ? note : { ...note, content: mapped };
+      });
+    const nextFootnotes = mapNotes(doc.footnotes);
+    const nextEndnotes = mapNotes(doc.endnotes);
+
     const next: DocumentData = {
       ...doc,
       ...(nextStories !== undefined && { stories: nextStories }),
       ...(nextPages !== undefined && { pages: nextPages }),
+      ...(nextFootnotes !== undefined && { footnotes: nextFootnotes }),
+      ...(nextEndnotes !== undefined && { endnotes: nextEndnotes }),
     };
     if (tableStoriesChanged && nextTableStories !== undefined) {
       next.tableStories = nextTableStories;
@@ -7241,18 +7251,40 @@ export class EditManager {
   /**
    * 텍스트 앵커를 레지스트리와 본문에서 제거한다 (1 Undo 스냅샷).
    *
-   * 이 앵커를 가리키던 `crossReferences`는 유지(unresolved)한다 — InDesign 표준이며
-   * `pruneOrphanedLongDocEntries`의 `textAnchors`/`crossReferences` 계약과 동일하다.
+   * 이 앵커를 가리키던 `crossReferences`(destinationType === 'textAnchor')는 삭제 전에
+   * 일반 텍스트로 변환한다 — 라이브 링크를 해제하고 해석된 텍스트를 그 자리에 얼려둔다.
+   * 변환은 기존 `convertCrossReferenceToTextInDocument`를 재사용하므로 삭제 후
+   * unresolved 참조가 남지 않는다.
    */
   deleteTextAnchor(anchorId: string): boolean {
     return this._commitDocumentMutation((doc) => {
       const existing = doc.textAnchors;
-      if (!existing) return null;
-      const nextAnchors = existing.filter((a) => a.id !== anchorId);
-      if (nextAnchors.length === existing.length) return null;
-      const next = this._mapInlineItemsInDocument(doc, (item) =>
-        typeof item === "string" || item.textAnchorId !== anchorId ? item : false,
-      );
+      if (!existing || !existing.some((a) => a.id === anchorId)) return null;
+
+      let next = doc;
+      for (const xref of doc.crossReferences ?? []) {
+        if (xref.destinationType === "textAnchor" && xref.targetAnchorId === anchorId) {
+          const converted = convertCrossReferenceToTextInDocument(next, xref.id);
+          if (converted.changed) next = converted.doc;
+        }
+      }
+
+      const nextAnchors = (next.textAnchors ?? []).filter((a) => a.id !== anchorId);
+      next = this._mapInlineItemsInDocument(next, (item) => {
+        if (typeof item === "string" || item.textAnchorId !== anchorId) return item;
+        if (
+          item.content !== INLINE_MARKER_SENTINEL ||
+          item.indexMarkerIds !== undefined ||
+          item.footnoteId !== undefined ||
+          item.endnoteId !== undefined ||
+          item.crossReferenceId !== undefined ||
+          item.variable !== undefined
+        ) {
+          const { textAnchorId: _removed, ...rest } = item;
+          return rest;
+        }
+        return false;
+      });
       if (nextAnchors.length > 0) next.textAnchors = nextAnchors;
       else delete next.textAnchors;
       return next;
