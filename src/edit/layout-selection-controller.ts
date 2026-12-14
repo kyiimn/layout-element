@@ -1127,6 +1127,7 @@ export class LayoutSelectionController {
     const element = frame ?? docElement ?? null;
 
     const footnoteId = this._resolveNoteFootnoteId(event);
+    const crossReferenceId = footnoteId === undefined ? this._resolveCrossReferenceId(event) : undefined;
 
     manager._dispatchContextMenu({
       element,
@@ -1134,6 +1135,7 @@ export class LayoutSelectionController {
       mouseY: event.clientY,
       selectedLayouts: [...manager.selectedLayouts],
       ...(footnoteId !== undefined && { footnoteId }),
+      ...(crossReferenceId !== undefined && { crossReferenceId }),
       ...(hierarchy && {
         masterOriginId: hierarchy.targetMasterOriginId,
         rootMasterOriginId: hierarchy.rootMasterOriginId,
@@ -1159,6 +1161,16 @@ export class LayoutSelectionController {
       if (!(el instanceof HTMLElement)) continue;
       const footnoteId = el.dataset.tableFootnoteArea;
       if (footnoteId !== undefined) return footnoteId;
+    }
+    return undefined;
+  }
+
+  /** 본문 텍스트 프레임(표 셀 내부 포함) 내 우클릭 지점이 속한 상호 참조 id를 해석한다 (참조블럭 대상 이동 감지). */
+  private _resolveCrossReferenceId(event: MouseEvent): string | undefined {
+    for (const el of event.composedPath()) {
+      if (el instanceof LayoutTextFrameElement) {
+        return this._manager.resolveCrossReferenceIdAtPoint(el, event.clientX, event.clientY);
+      }
     }
     return undefined;
   }

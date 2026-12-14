@@ -28,6 +28,8 @@ import { updateLockupBoxOverlay } from "@/utils/lockup-box";
 const TEXT_HIGHLIGHT_FIND_FILL = "rgba(250, 204, 21, 0.32)";
 /** 찾기/바꾸기 활성 매치 하이라이트 채우기 (반투명 주황 계열). */
 const TEXT_HIGHLIGHT_ACTIVE_FILL = "rgba(251, 146, 60, 0.48)";
+/** 상호 참조 패널 hover 하이라이트 채우기 (반투명 파랑 계열 — 찾기/바꾸기와 시각 구분). */
+const TEXT_HIGHLIGHT_CROSS_REF_FILL = "rgba(59, 130, 246, 0.30)";
 
 const isIdentityAbsTransform = (t: AbsTransform | undefined): boolean =>
   t === undefined ||
@@ -216,6 +218,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
 
   /** 찾기/바꾸기 텍스트 하이라이트 오버레이 (페이지 로컬 SVG, pointer-events: none). */
   private _textHighlightLayerEl: SVGSVGElement | null = null;
+  private _textHighlightItems: TextHighlightItem[] = [];
 
   /**
    * 페이지 구조 변경 플래그 — 문서 `layout()`의 페이지 루프 게이트가 소비한다.
@@ -2237,7 +2240,27 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
    * 코너 변환해 축정렬이면 `<rect>`, 그렇지 않으면 `<polygon>`으로 그린다.
    */
   set textHighlights(items: readonly TextHighlightItem[] | null) {
-    const list = items ?? [];
+    this._textHighlightItems = items ? [...items] : [];
+    this._renderTextHighlights();
+  }
+
+  /**
+   * 지정한 `kind` 집합에 해당하는 하이라이트만 교체하고 다른 `kind`의 하이라이트는 보존한다.
+   * 찾기/바꾸기(`find`, `find-active`)와 상호 참조(`cross-ref`)가 서로를 덮어쓰지 않도록 사용한다.
+   */
+  replaceTextHighlights(
+    kinds: readonly TextHighlightItem["kind"][],
+    items: readonly TextHighlightItem[] | null,
+  ): void {
+    const kindSet = new Set(kinds);
+    const preserved = this._textHighlightItems.filter((item) => !kindSet.has(item.kind));
+    const next = items && items.length > 0 ? [...preserved, ...items] : preserved;
+    this._textHighlightItems = next;
+    this._renderTextHighlights();
+  }
+
+  private _renderTextHighlights(): void {
+    const list = this._textHighlightItems;
     if (list.length === 0 || this._width <= 0 || this._height <= 0) {
       if (this._textHighlightLayerEl) {
         this._textHighlightLayerEl.remove();
@@ -2255,7 +2278,11 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
 
     for (const item of list) {
       const fill =
-        item.kind === "find-active" ? TEXT_HIGHLIGHT_ACTIVE_FILL : TEXT_HIGHLIGHT_FIND_FILL;
+        item.kind === "find-active"
+          ? TEXT_HIGHLIGHT_ACTIVE_FILL
+          : item.kind === "cross-ref"
+            ? TEXT_HIGHLIGHT_CROSS_REF_FILL
+            : TEXT_HIGHLIGHT_FIND_FILL;
       const axisAligned = isIdentityAbsTransform(item.absTransform);
 
       for (const rect of item.rects) {
@@ -2287,7 +2314,7 @@ export class LayoutPageElement extends HTMLElement implements EditManagerHost {
         : kind === 'smart'
           ? this._smartGuideLayerEl
           : this._textHighlightLayerEl;
-    if (existing !== null && existing.isConnected) {
+    if (existing !== null && (existing.isConnected || existing.parentNode === this._shadowRoot)) {
       return existing;
     }
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');

@@ -12,8 +12,8 @@ export type TextHighlightItem = {
   /** 하이라이트가 속한 textFrame 엔진 id (참조 식별용, 디버깅 컨텍스트로 유지). */
   frameId: string;
 
-  /** 하이라이트 종류 — `spell`은 철자교정 후속을 위한 확장 슬롯(스타일만 정의). */
-  kind: "find" | "find-active" | "spell";
+  /** 하이라이트 종류 — `spell`은 철자교정 후속을 위한 확장 슬롯(스타일만 정의). `cross-ref`는 상호 참조 패널 hover 하이라이트. */
+  kind: "find" | "find-active" | "spell" | "cross-ref";
 
   /** `getSelectionRects` 출력 (지면 절대 skeleton mm). */
   rects: MmRect[];

@@ -6,9 +6,13 @@ import { DocumentEngine } from "./document-engine";
 import { FontLoaderEngineImpl } from "./font-loader-engine";
 import { PageEngine } from "./page-engine";
 import {
+  collectCrossReferenceHighlightItems,
   collectCrossReferenceLinkRects,
   convertCrossReferenceToTextInDocument,
   evaluateCrossReference,
+  findCrossReferenceTargetLocation,
+  findTextAnchorLocation,
+  resolveCrossReferenceIdAtOffset,
   resolveParagraphLocationInDocument,
   updateAllCrossReferences,
 } from "./cross-ref-engine";
@@ -426,5 +430,48 @@ describe("cross-ref-engine", () => {
 
     const afterChars = collectRefFrameChars(conv.doc);
     expect(afterChars).toEqual(beforeChars);
+  });
+
+  it("resolves target location to story-absolute offset for paragraph and anchor destinations", () => {
+    const doc = buildDocWithThreadedHeading();
+    const engine = createAndLayoutDocEngine(doc);
+
+    const paraLoc = findCrossReferenceTargetLocation(doc, doc.crossReferences![0]!, engine);
+    expect(paraLoc).toEqual({ storyId: "s1", storyOffset: 15 });
+
+    const anchorXref = {
+      id: "xr-anchor",
+      destinationType: "textAnchor" as const,
+      targetAnchorId: "ta-sec",
+      formatId: "preset-full-para",
+      lastResolvedText: "x",
+    };
+    const anchorLoc = findCrossReferenceTargetLocation(doc, anchorXref, engine);
+    expect(anchorLoc).toEqual({ storyId: "s1", storyOffset: 15 });
+
+    expect(findTextAnchorLocation(doc, "ta-sec")).toEqual({ storyId: "s1", storyOffset: 15 });
+    expect(findTextAnchorLocation(doc, "ta-nonexistent")).toBeUndefined();
+  });
+
+  it("resolves a crossReferenceId from a body plain offset and highlights reference/anchor tokens", () => {
+    const doc = buildDocWithThreadedHeading();
+    const engine = createAndLayoutDocEngine(doc);
+
+    const refContent = ["자세한 내용은 ", { content: "OLD", crossReferenceId: "xr-1" }, " 참조"];
+    expect(resolveCrossReferenceIdAtOffset(refContent, 8)).toBe("xr-1");
+    expect(resolveCrossReferenceIdAtOffset(refContent, 0)).toBeUndefined();
+    expect(resolveCrossReferenceIdAtOffset(refContent, 11)).toBeUndefined();
+
+    const refItems = collectCrossReferenceHighlightItems(doc, engine, { type: "reference", id: "xr-1" });
+    expect(refItems.length).toBe(1);
+    expect(refItems[0]?.kind).toBe("cross-ref");
+    expect(refItems[0]?.frameId).toBe("tf-ref");
+    expect(refItems[0]?.rects.length).toBeGreaterThan(0);
+    expect(refItems[0]?.rects[0]!.width).toBeGreaterThan(0);
+
+    const anchorItems = collectCrossReferenceHighlightItems(doc, engine, { type: "anchor", id: "ta-sec" });
+    expect(anchorItems.length).toBeGreaterThan(0);
+    expect(anchorItems[0]?.rects.length).toBeGreaterThan(0);
+    expect(anchorItems[0]?.rects[0]!.width).toBeGreaterThan(0);
   });
 });

@@ -392,4 +392,40 @@ describe("find highlight overlay (W-5)", () => {
     expect(r.width).toBeGreaterThan(0);
     expect(r.height).toBeGreaterThan(0);
   });
+
+  it("10. replaceTextHighlights는 다른 kind(find vs cross-ref)의 하이라이트를 덮어쓰지 않고 보존한다", () => {
+    stubFontLoaderReady();
+    const pageEl = makeStandalonePage();
+
+    const findItem: TextHighlightItem = {
+      frameId: "tf1",
+      kind: "find-active",
+      rects: [{ left: 10, top: 10, width: 20, height: 5, right: 30, bottom: 15 }],
+    };
+    const xrefItem: TextHighlightItem = {
+      frameId: "tf1",
+      kind: "cross-ref",
+      rects: [{ left: 40, top: 20, width: 15, height: 5, right: 55, bottom: 25 }],
+    };
+
+    pageEl.replaceTextHighlights(["find", "find-active"], [findItem]);
+    pageEl.replaceTextHighlights(["cross-ref"], [xrefItem]);
+
+    const layer = pageEl.shadowRoot!.querySelector("svg[data-text-highlights]");
+    expect(layer).not.toBeNull();
+    expect(layer!.querySelectorAll('rect[data-kind="find-active"]')).toHaveLength(1);
+    expect(layer!.querySelectorAll('rect[data-kind="cross-ref"]')).toHaveLength(1);
+
+    // cross-ref 해제 시 find-active는 유지된다
+    pageEl.replaceTextHighlights(["cross-ref"], null);
+    const layerAfterClear = pageEl.shadowRoot!.querySelector("svg[data-text-highlights]");
+    expect(layerAfterClear).not.toBeNull();
+    expect(layerAfterClear!.querySelectorAll('rect[data-kind="find-active"]')).toHaveLength(1);
+    expect(layerAfterClear!.querySelectorAll('rect[data-kind="cross-ref"]')).toHaveLength(0);
+
+    // find 해제 시 레이어가 깔끔히 제거된다
+    pageEl.replaceTextHighlights(["find", "find-active"], null);
+    expect(pageEl.shadowRoot!.querySelector("svg[data-text-highlights]")).toBeNull();
+    pageEl.remove();
+  });
 });

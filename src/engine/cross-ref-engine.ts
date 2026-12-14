@@ -17,6 +17,7 @@ import {
   type ParagraphBlockStyle,
   type StoryData,
   type TextFrameData,
+  type TextHighlightItem,
   type TextInlineData,
 } from "../types";
 import type { DocumentEngine } from "./document-engine";
@@ -802,9 +803,13 @@ export type CrossRefLinkRect = {
   targetPageIndex: number;
 };
 
+export type CrossReferenceHighlightToken =
+  | { type: "reference"; id: string }
+  | { type: "anchor"; id: string };
+
 const tokenRangeInContent = (
   content: string | (string | TextInlineData)[] | undefined,
-  xrefId: string,
+  token: CrossReferenceHighlightToken,
 ): { start: number; end: number } | null => {
   if (!Array.isArray(content)) return null;
   let start = -1;
@@ -812,7 +817,12 @@ const tokenRangeInContent = (
   let offset = 0;
   for (const item of content) {
     const len = typeof item === "string" ? item.length : item.content.length;
-    if (typeof item !== "string" && item.crossReferenceId === xrefId) {
+    const matches =
+      typeof item !== "string" &&
+      (token.type === "reference"
+        ? item.crossReferenceId === token.id
+        : item.textAnchorId === token.id);
+    if (matches) {
       if (start < 0) start = offset;
       end = offset + len;
     }
@@ -820,6 +830,74 @@ const tokenRangeInContent = (
   }
   if (start < 0) return null;
   return { start, end };
+};
+
+/** 토큰 히트 — 프레임 로컬 오프셋과 소유 텍스트 프레임 엔진. */
+type TokenRangeHit = {
+  fe: TextFrameEngine;
+  localStart: number;
+  localEnd: number;
+  pageIndex: number;
+};
+
+const collectTokenRangeHits = (
+  doc: DocumentData,
+  engine: DocumentEngine,
+  token: CrossReferenceHighlightToken,
+): TokenRangeHit[] => {
+  const hits: TokenRangeHit[] = [];
+  const storyByFrameId = buildStoryByFrameId(doc);
+  const pageEngines = engine.pageEngines;
+
+  const textFrameEngineAt = (pageIdx: number, frameId: string): TextFrameEngine | undefined => {
+    const found = pageEngines[pageIdx]?.findEngineById(frameId);
+    const fe = found instanceof FrameEngine ? found.contentElement : found;
+    return fe instanceof TextFrameEngine ? fe : undefined;
+  };
+
+  for (let pageIdx = 0; pageIdx < (doc.pages ?? []).length; pageIdx++) {
+    const page = doc.pages?.[pageIdx];
+    if (!page?.children) continue;
+    for (const { frame, textFrame } of collectTextFramesInReadingOrder(page.children, {
+      includeHidden: false,
+      includeTables: true,
+    })) {
+      if (textFrame.id !== undefined && storyByFrameId.has(textFrame.id)) continue;
+      const lookupId = frame.id ?? textFrame.id;
+      if (lookupId === undefined) continue;
+      const range = tokenRangeInContent(textFrame.content, token);
+      if (range === null) continue;
+      const fe = textFrameEngineAt(pageIdx, lookupId);
+      if (fe) hits.push({ fe, localStart: range.start, localEnd: range.end, pageIndex: pageIdx });
+    }
+  }
+
+  for (const story of doc.stories ?? []) {
+    const range = tokenRangeInContent(story.content, token);
+    if (range === null) continue;
+    for (const fid of story.textFrameIds ?? []) {
+      let pageIdx = -1;
+      let fe: TextFrameEngine | undefined;
+      for (let p = 0; p < pageEngines.length; p++) {
+        const candidate = textFrameEngineAt(p, fid);
+        if (candidate) {
+          pageIdx = p;
+          fe = candidate;
+          break;
+        }
+      }
+      if (!fe || pageIdx < 0) continue;
+      const from = fe.contentFrom;
+      const tail = fe.overflowContentFrom;
+      const to = tail === undefined || tail < 0 ? Number.POSITIVE_INFINITY : tail;
+      const localStart = Math.max(range.start, from);
+      const localEnd = Math.min(range.end, to);
+      if (localStart >= localEnd) continue;
+      hits.push({ fe, localStart: localStart - from, localEnd: localEnd - from, pageIndex: pageIdx });
+    }
+  }
+
+  return hits;
 };
 
 /**
@@ -838,100 +916,236 @@ export const collectCrossReferenceLinkRects = (
 ): CrossRefLinkRect[] => {
   const xrefs = doc.crossReferences;
   if (!xrefs || xrefs.length === 0) return [];
-  const storyByFrameId = buildStoryByFrameId(doc);
-  const pageEngines = engine.pageEngines;
-
   const out: CrossRefLinkRect[] = [];
   for (const xref of xrefs) {
     const ev = evaluateCrossReference(doc, xref, engine);
     if (ev.status === "unresolved" || !ev.target) continue;
-    const rects: { absLeft: number; absTop: number; absWidth: number; absHeight: number }[] = [];
-    let foundPageIdx = -1;
-
-    const textFrameEngineAt = (pageIdx: number, frameId: string): TextFrameEngine | undefined => {
-      const found = pageEngines[pageIdx]?.findEngineById(frameId);
-      const fe = found instanceof FrameEngine ? found.contentElement : found;
-      return fe instanceof TextFrameEngine ? fe : undefined;
-    };
-
-    const pushRects = (fe: TextFrameEngine, localStart: number, localEnd: number): void => {
-      for (const rect of fe.getSelectionRects(localStart, localEnd)) {
-        rects.push({ absLeft: rect.left, absTop: rect.top, absWidth: rect.width, absHeight: rect.height });
-      }
-    };
-
-    // 1) 비스레드 텍스트 프레임·표 셀의 로컬 content (스레드 프레임은 아래 스토리 스캔이 처리)
-    const visitFrames = (frames: readonly FrameData[]): void => {
-      for (const frame of frames) {
-        const ch = frame.children;
-        if (!ch) continue;
-        if (Array.isArray(ch)) {
-          visitFrames(ch);
-          continue;
-        }
-        if (ch.type === "text-frame") {
-          if (ch.id !== undefined && storyByFrameId.has(ch.id)) continue;
-          if (frame.id === undefined) continue;
-          const range = tokenRangeInContent(ch.content, xref.id);
-          if (range === null) continue;
-          const fe = textFrameEngineAt(foundPageIdx, frame.id);
-          if (fe) pushRects(fe, range.start, range.end);
-          continue;
-        }
-        if (ch.type === "table") {
-          for (const row of ch.children ?? []) {
-            for (const cell of row.children ?? []) {
-              if (Array.isArray(cell.children)) visitFrames(cell.children);
-            }
-          }
-        }
-      }
-    };
-
-    const pages = doc.pages ?? [];
-    for (let pageIdx = 0; pageIdx < pages.length; pageIdx++) {
-      const page = pages[pageIdx];
-      if (!page?.children) continue;
-      foundPageIdx = pageIdx;
-      rects.length = 0;
-      visitFrames(page.children);
-      if (rects.length > 0) break;
+    const hits = collectTokenRangeHits(doc, engine, { type: "reference", id: xref.id });
+    if (hits.length === 0) continue;
+    const rectsByPage = new Map<number, CrossRefLinkRect["rects"]>();
+    for (const hit of hits) {
+      const hitRects = hit.fe.getSelectionRects(hit.localStart, hit.localEnd).map((r) => ({
+        absLeft: r.left,
+        absTop: r.top,
+        absWidth: r.width,
+        absHeight: r.height,
+      }));
+      if (hitRects.length === 0) continue;
+      const existing = rectsByPage.get(hit.pageIndex);
+      if (existing === undefined) rectsByPage.set(hit.pageIndex, hitRects);
+      else existing.push(...hitRects);
     }
-
-    // 2) 스레드 스토리 content — 스토리 절대 오프셋을 표시 프레임의 로컬 오프셋으로 매핑
-    if (rects.length === 0) {
-      for (const story of doc.stories ?? []) {
-        const range = tokenRangeInContent(story.content, xref.id);
-        if (range === null) continue;
-        for (const fid of story.textFrameIds ?? []) {
-          let framePageIdx = -1;
-          let fe: TextFrameEngine | undefined;
-          for (let p = 0; p < pageEngines.length; p++) {
-            const candidate = textFrameEngineAt(p, fid);
-            if (candidate) {
-              framePageIdx = p;
-              fe = candidate;
-              break;
-            }
-          }
-          if (!fe || framePageIdx < 0) continue;
-          const from = fe.contentFrom;
-          const tail = fe.overflowContentFrom;
-          const to = tail === undefined || tail < 0 ? Number.POSITIVE_INFINITY : tail;
-          const localStart = Math.max(range.start, from);
-          const localEnd = Math.min(range.end, to);
-          if (localStart >= localEnd) continue;
-          foundPageIdx = framePageIdx;
-          pushRects(fe, localStart - from, localEnd - from);
-          break;
-        }
-        if (rects.length > 0) break;
-      }
-    }
-
-    if (rects.length > 0) {
-      out.push({ sourcePageIndex: foundPageIdx, rects, targetPageIndex: ev.target.pageIndex });
+    for (const [sourcePageIndex, rects] of rectsByPage) {
+      out.push({ sourcePageIndex, rects, targetPageIndex: ev.target.pageIndex });
     }
   }
   return out;
 };
+
+const MIN_ANCHOR_HIGHLIGHT_WIDTH_MM = 0.5;
+
+/**
+ * 상호 참조 패널 hover 하이라이트용 토큰 rect를 엔진 단일 소스로 산출한다.
+ *
+ * 참조(`crossReferenceId`) 또는 텍스트 앵커(`textAnchorId`) 토큰이 본문에 배치된
+ * 모든 rect를 `TextHighlightItem`으로 반환한다. 회전 컨텍스트는 `absTransform`으로
+ * 보존한다(페이지 오버레이가 코너 변환). 배치되지 않은(오버셋 등) 범위는 제외한다.
+ */
+export const collectCrossReferenceHighlightItems = (
+  doc: DocumentData,
+  engine: DocumentEngine,
+  token: CrossReferenceHighlightToken,
+): TextHighlightItem[] => {
+  const items: TextHighlightItem[] = [];
+  for (const hit of collectTokenRangeHits(doc, engine, token)) {
+    const frameId = hit.fe.id;
+    if (frameId === undefined) continue;
+    let rects = hit.fe.getSelectionRects(hit.localStart, hit.localEnd);
+    if (rects.length === 0) continue;
+    if (token.type === "anchor") {
+      rects = rects.map((r) =>
+        r.width >= MIN_ANCHOR_HIGHLIGHT_WIDTH_MM
+          ? r
+          : {
+              ...r,
+              width: MIN_ANCHOR_HIGHLIGHT_WIDTH_MM,
+              right: r.left + MIN_ANCHOR_HIGHLIGHT_WIDTH_MM,
+            },
+      );
+    }
+    items.push({
+      frameId,
+      kind: "cross-ref",
+      rects,
+      ...(hit.fe.absTransform !== undefined && { absTransform: hit.fe.absTransform }),
+    });
+  }
+  return items;
+};
+
+/** 문단 인덱스가 가리키는 블록의 시작 평문 오프셋 (스토리/프레임 로컬). */
+const findParagraphStartOffsetInContent = (
+  content: string | (string | TextInlineData)[] | undefined,
+  paragraphIndex: number,
+): number | undefined => {
+  if (content === undefined) return undefined;
+  if (paragraphIndex <= 0) return 0;
+  const items = typeof content === "string" ? [content] : content;
+  let offset = 0;
+  let block = 0;
+  for (const item of items) {
+    const str = typeof item === "string" ? item : item.content;
+    for (let i = 0; i < str.length; i++) {
+      if (str[i] === "\n") {
+        block++;
+        if (block === paragraphIndex) return offset + i + 1;
+      }
+    }
+    offset += str.length;
+  }
+  return undefined;
+};
+
+const scanContentForAnchorOffset = (
+  content: string | (string | TextInlineData)[] | undefined,
+  anchorId: string,
+): number | undefined => {
+  if (!Array.isArray(content)) return undefined;
+  let offset = 0;
+  for (const item of content) {
+    if (typeof item === "string") {
+      offset += item.length;
+      continue;
+    }
+    if (item.textAnchorId === anchorId) return offset;
+    offset += item.content.length;
+  }
+  return undefined;
+};
+
+export type CrossReferenceTargetLocation = {
+  storyId?: string;
+  frameId?: string;
+  storyOffset: number;
+};
+
+const findStandaloneTextFrameMatch = <T>(
+  doc: DocumentData,
+  visit: (textFrame: TextFrameData) => T | undefined,
+): T | undefined => {
+  for (const page of doc.pages ?? []) {
+    for (const { textFrame } of collectTextFramesInReadingOrder(page.children, {
+      includeHidden: true,
+      includeTables: true,
+    })) {
+      const hit = visit(textFrame);
+      if (hit !== undefined) return hit;
+    }
+  }
+  return undefined;
+};
+
+/** 문서에서 텍스트 앵커 토큰의 본문 위치(스토리 또는 독립 프레임 + 평문 오프셋)를 찾는다. */
+export const findTextAnchorLocation = (
+  doc: DocumentData,
+  anchorId: string,
+): CrossReferenceTargetLocation | undefined => {
+  for (const story of doc.stories ?? []) {
+    if (story.role !== undefined && ["toc", "index", "endnote"].includes(story.role)) continue;
+    const offset = scanContentForAnchorOffset(story.content, anchorId);
+    if (offset !== undefined) return { storyId: story.id, storyOffset: offset };
+  }
+  const storyByFrameId = buildStoryByFrameId(doc);
+  return findStandaloneTextFrameMatch(doc, (textFrame) => {
+    if (textFrame.id !== undefined && storyByFrameId.has(textFrame.id)) return undefined;
+    const offset = scanContentForAnchorOffset(textFrame.content, anchorId);
+    return offset !== undefined ? { frameId: textFrame.id, storyOffset: offset } : undefined;
+  });
+};
+
+/**
+ * 상호 참조가 가리키는 대상(문단 또는 텍스트 앵커)의 본문 평문 오프셋 위치를 해석한다.
+ *
+ * `storyOffset`은 편집 평문 오프셋(스토리 절대 또는 독립 프레임 로컬)이며
+ * `focusTextFrame({ cursorOffset })`와 동일 좌표계다. 문단 대상은 문단 시작 오프셋,
+ * 앵커 대상은 앵커 토큰 오프셋이다.
+ */
+export const findCrossReferenceTargetLocation = (
+  doc: DocumentData,
+  xref: CrossReferenceData,
+  engine?: DocumentEngine,
+): CrossReferenceTargetLocation | undefined => {
+  if (xref.destinationType === "textAnchor") {
+    const anchorId = xref.targetAnchorId;
+    if (anchorId === undefined) return undefined;
+    return findTextAnchorLocation(doc, anchorId);
+  }
+
+  const loc = resolveParagraphLocationInDocument(
+    doc,
+    engine,
+    xref.targetFrameId,
+    xref.targetStoryId,
+    xref.targetParagraphIndex ?? 0,
+  );
+  if (loc === undefined) return undefined;
+
+  let content: string | (string | TextInlineData)[] | undefined;
+  if (loc.storyId !== undefined) {
+    content = (doc.stories ?? []).find((s) => s.id === loc.storyId)?.content;
+  } else if (loc.frameId !== undefined) {
+    const targetFrameId = loc.frameId;
+    content = findStandaloneTextFrameMatch(doc, (textFrame) =>
+      textFrame.id === targetFrameId ? textFrame.content : undefined,
+    );
+  }
+
+  const storyOffset = findParagraphStartOffsetInContent(content, loc.paragraphIndex);
+  if (storyOffset === undefined) return undefined;
+  return {
+    ...(loc.storyId !== undefined && { storyId: loc.storyId }),
+    ...(loc.frameId !== undefined && { frameId: loc.frameId }),
+    storyOffset,
+  };
+};
+
+/** 평문 오프셋이 속한 상호 참조 토큰의 id와 전체 범위를 해석한다. */
+export const resolveCrossReferenceRangeAtOffset = (
+  content: string | (string | TextInlineData)[] | undefined,
+  offset: number,
+): { id: string; start: number; end: number } | undefined => {
+  if (!Array.isArray(content)) return undefined;
+  let cur = 0;
+  let activeId: string | undefined;
+  let activeStart = -1;
+  let activeEnd = -1;
+  let matched = false;
+  for (const item of content) {
+    const len = typeof item === "string" ? item.length : item.content.length;
+    const itemId = typeof item !== "string" ? item.crossReferenceId : undefined;
+    if (itemId !== undefined && itemId === activeId) {
+      activeEnd = cur + len;
+    } else {
+      if (matched && activeId !== undefined) {
+        return { id: activeId, start: activeStart, end: activeEnd };
+      }
+      activeId = itemId;
+      activeStart = cur;
+      activeEnd = cur + len;
+    }
+    if (activeId !== undefined && offset >= cur && offset < cur + len) {
+      matched = true;
+    }
+    cur += len;
+  }
+  if (matched && activeId !== undefined) {
+    return { id: activeId, start: activeStart, end: activeEnd };
+  }
+  return undefined;
+};
+
+/** 평문 오프셋이 속한 상호 참조 토큰의 id를 해석한다 (본문 참조블럭 우클릭 감지). */
+export const resolveCrossReferenceIdAtOffset = (
+  content: string | (string | TextInlineData)[] | undefined,
+  offset: number,
+): string | undefined => resolveCrossReferenceRangeAtOffset(content, offset)?.id;

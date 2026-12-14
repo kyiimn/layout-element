@@ -38,9 +38,9 @@ import type { StorySelectionState } from "@/types/edit";
 import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, MasterAutoOverrideRequest, MasterPrimaryActivateDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, PlaceGunTargetElement, PlaceGunContentPlan, PlaceGunPlaceResult, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail, ZIndexOrder, ZOrderChangeEventDetail, ZOrderChangeGroup, AlignCapability, AlignSelectedOptions, DistributeSelectedOptions, AlignChangeEventDetail, AlignFrameChangeItem } from "@/types/edit";
 import type { TextVariableKind } from "@/types/layout/master-page.type";
 import type { StoryData, TableStoryData, TableData, PageData } from "@/types";
-import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle, FrameData, TextInlineData, TextAnchorData, CrossReferenceData, CrossReferenceDestinationType, CrossReferenceFormatData, TocInstanceData, TocStyleDefinition, IndexGenerateOptions, IndexMarkerData, IndexPageRangeType, IndexTopicData, EndnoteOptions, FootnoteOptions, NoteItemData } from "@/types";
+import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle, FrameData, TextInlineData, TextAnchorData, CrossReferenceData, CrossReferenceDestinationType, CrossReferenceFormatData, TocInstanceData, TocStyleDefinition, IndexGenerateOptions, IndexMarkerData, IndexPageRangeType, IndexTopicData, EndnoteOptions, FootnoteOptions, NoteItemData, TextHighlightItem } from "@/types";
 import { DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
-import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, convertCrossReferenceToTextInDocument, generateOrUpdateToc, generateOrUpdateIndex,   computeDocumentNoteNumbers, type DocumentNoteNumbers, syncEndnoteStories, patchEndnoteStoryBody, findNoteReferenceLocation, resolveEndnoteIdAtStoryOffset, collectReferencedNoteIds } from "@/engine";
+import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, convertCrossReferenceToTextInDocument, generateOrUpdateToc, generateOrUpdateIndex,   computeDocumentNoteNumbers, type DocumentNoteNumbers,   syncEndnoteStories, patchEndnoteStoryBody, findNoteReferenceLocation, resolveEndnoteIdAtStoryOffset, collectReferencedNoteIds, collectCrossReferenceHighlightItems, findCrossReferenceTargetLocation, findTextAnchorLocation, resolveCrossReferenceRangeAtOffset, type CrossReferenceHighlightToken } from "@/engine";
 import type { RepositionAnchor, SpanTransitionInput, AlignKind, DistributeKind, AlignReference, AlignStaticPolicy, AlignUnitInput, AlignRect } from "@/engine";
 import { collectFrameLocations } from "@/types/layout/lockup-data";
 import { genUUID } from "@/utils/gen-uuid";
@@ -52,6 +52,7 @@ import { LayoutImageElement } from "@/components/layout/image.element";
 import { ImageEditController } from "./image-edit-controller";
 import { DEFAULT_SHORTCUT_METRIC_STEPS, INLINE_MARKER_SENTINEL, PARAGRAPH_STYLE_FIELDS, TEXT_INLINE_STYLE_FIELDS, type ShortcutMetricSteps } from "@/constants";
 import { normalizeParagraphBlocks, shouldClearParagraphFieldOverride, areStructuredValuesEqual } from "@/engine/style-resolver";
+import { applyTransform, inverseTransform } from "@/engine/affine-transform";
 import { canonicalizeVariablePlaceholder } from "@/engine/master-resolver";
 import { deleteRangeFromRunMap, expandRangeOutsideAtomicTokens, insertAtomicTokenIntoContent, isLongDocTokenRun, resolveRunBaseStyleForOffset, runMapFromContent, snapOffsetOutsideAtomicToken, spliceParagraphBlocks } from "./run-map";
 import { spliceNoteContent } from "./note-content-splice";
@@ -7777,28 +7778,31 @@ export class EditManager {
     return true;
   }
 
-  /** 본문의 각주/미주 참조 토큰 위치로 포커스를 옮긴다 (각주 영역 → 본문 마커 이동). */
-  focusNoteReferenceInBody(noteId: string): boolean {
+  /** 대상 위치(스토리/프레임 + 평문 오프셋)의 소유 프레임으로 포커스를 이관하고 화면 밖이면 스크롤한다. */
+  private _focusBodyLocation(loc: { storyId?: string; frameId?: string; storyOffset: number }): boolean {
     const host = this._resolveLockupCommitHost();
     if (host === null) return false;
     const doc = this._readFullDocument(host);
     if (doc === null) return false;
-    const loc = findNoteReferenceLocation(doc, noteId);
-    if (loc === undefined) return false;
 
     let frameId: string | undefined;
     if (loc.storyId !== undefined) {
       const story = (doc.stories ?? []).find((s) => s.id === loc.storyId);
       const ids = story?.textFrameIds ?? [];
       let owningId: string | undefined;
+      let boundaryFallbackId: string | undefined;
       for (const id of ids) {
         const cov = this._threadtextFrameCoverage(id);
-        if (cov !== null && loc.storyOffset >= cov.start && loc.storyOffset <= cov.end) {
+        if (cov === null) continue;
+        if (loc.storyOffset >= cov.start && loc.storyOffset < cov.end) {
           owningId = id;
           break;
         }
+        if (loc.storyOffset === cov.end) {
+          boundaryFallbackId = id;
+        }
       }
-      frameId = owningId ?? ids[0];
+      frameId = owningId ?? boundaryFallbackId ?? ids[0];
     } else {
       frameId = loc.frameId;
     }
@@ -7811,6 +7815,163 @@ export class EditManager {
       textFrame.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
     }
     return ok;
+  }
+
+  /** 본문의 각주/미주 참조 토큰 위치로 포커스를 옮긴다 (각주 영역 → 본문 마커 이동). */
+  focusNoteReferenceInBody(noteId: string): boolean {
+    const host = this._resolveLockupCommitHost();
+    if (host === null) return false;
+    const doc = this._readFullDocument(host);
+    if (doc === null) return false;
+    const loc = findNoteReferenceLocation(doc, noteId);
+    if (loc === undefined) return false;
+    return this._focusBodyLocation(loc);
+  }
+
+  /** 상호 참조가 가리키는 대상(문단 또는 앵커) 위치로 포커스를 이동하고 화면 밖이면 스크롤한다. */
+  focusCrossReferenceTarget(xrefId: string): boolean {
+    const host = this._resolveLockupCommitHost();
+    if (host === null) return false;
+    const doc = this._readFullDocument(host);
+    if (doc === null) return false;
+    const xref = (doc.crossReferences ?? []).find((x) => x.id === xrefId);
+    if (xref === undefined) return false;
+    const loc = findCrossReferenceTargetLocation(doc, xref, this._storyEngine);
+    if (loc === undefined) return false;
+    return this._focusBodyLocation(loc);
+  }
+
+  /** 텍스트 앵커 토큰 위치로 포커스를 이동하고 화면 밖이면 스크롤한다. */
+  focusTextAnchorInBody(anchorId: string): boolean {
+    const host = this._resolveLockupCommitHost();
+    if (host === null) return false;
+    const doc = this._readFullDocument(host);
+    if (doc === null) return false;
+    const loc = findTextAnchorLocation(doc, anchorId);
+    if (loc === undefined) return false;
+    return this._focusBodyLocation(loc);
+  }
+
+  /** 뷰포트 좌표를 텍스트 프레임의 스켈레톤 mm 좌표 및 스토리/로컬 평문 오프셋으로 변환한다 (회전 프레임 역변환·Shadow DOM 경계 포함). */
+  private _resolveStoryPointAtOffset(
+    textFrame: LayoutTextFrameElement,
+    clientX: number,
+    clientY: number,
+  ): { sMm: { x: number; y: number }; storyOffset: number } | undefined {
+    const engine = textFrame.engine;
+    if (engine === undefined) return undefined;
+    const rect = textFrame.getBoundingClientRect();
+    const ppm = resolveTextFramePpm(textFrame);
+    const scale = this.scale || 1;
+    const absRect = engine.data.parentAbsRect;
+    const ownTransform = engine.absTransform;
+    const rotated = ownTransform !== undefined
+      && (Math.abs(ownTransform.b) > 1e-9 || Math.abs(ownTransform.c) > 1e-9);
+    let sMm: { x: number; y: number };
+    if (rotated && ownTransform !== undefined) {
+      let pageEl: LayoutPageElement | null = null;
+      let cur: Node | null = textFrame;
+      while (cur !== null) {
+        if (cur instanceof LayoutPageElement) {
+          pageEl = cur;
+          break;
+        }
+        cur = cur.parentNode ?? (cur instanceof ShadowRoot ? cur.host : null);
+      }
+      if (pageEl === null && this._pageEl instanceof LayoutPageElement) {
+        pageEl = this._pageEl;
+      }
+      const pageRect = pageEl?.getBoundingClientRect();
+      const pMmX = pageRect !== undefined
+        ? (clientX - pageRect.left) / (scale * ppm)
+        : (clientX - rect.left) / (scale * ppm) + absRect.absLeft;
+      const pMmY = pageRect !== undefined
+        ? (clientY - pageRect.top) / (scale * ppm)
+        : (clientY - rect.top) / (scale * ppm) + absRect.absTop;
+      sMm = applyTransform(inverseTransform(ownTransform), pMmX, pMmY);
+    } else {
+      sMm = {
+        x: (clientX - rect.left) / (scale * ppm) + absRect.absLeft,
+        y: (clientY - rect.top) / (scale * ppm) + absRect.absTop,
+      };
+    }
+    const hit = engine.getOffsetFromPoint(sMm.x, sMm.y);
+    if (hit === null) return undefined;
+    return { sMm, storyOffset: hit.textOffset + engine.contentFrom };
+  }
+
+  /** 본문 텍스트 프레임의 뷰포트 클릭 지점이 속한 상호 참조 id를 해석한다 (참조블럭 우클릭 감지). */
+  resolveCrossReferenceIdAtPoint(
+    textFrame: LayoutTextFrameElement,
+    clientX: number,
+    clientY: number,
+  ): string | undefined {
+    const engine = textFrame.engine;
+    const textFrameId = textFrame.id;
+    if (engine === undefined || textFrameId === undefined) return undefined;
+    const resolved = this._resolveStoryPointAtOffset(textFrame, clientX, clientY);
+    if (resolved === undefined) return undefined;
+
+    const story = findStoryByTextFrameId(this._storyEngine, textFrameId);
+    const content = story !== null ? story.content : textFrame.data.content;
+    const matched = resolveCrossReferenceRangeAtOffset(content, resolved.storyOffset);
+    if (matched === undefined) return undefined;
+
+    const from = engine.contentFrom;
+    const localStart = Math.max(0, matched.start - from);
+    const localEnd = Math.max(localStart, matched.end - from);
+    const rects = engine.getSelectionRects(localStart, localEnd);
+    const { x, y } = resolved.sMm;
+    const HIT_TOLERANCE_MM = 0.5;
+    const hitsTokenRect = rects.some(
+      (r) =>
+        x >= r.left - HIT_TOLERANCE_MM &&
+        x <= r.right + HIT_TOLERANCE_MM &&
+        y >= r.top - HIT_TOLERANCE_MM &&
+        y <= r.bottom + HIT_TOLERANCE_MM,
+    );
+    return hitsTokenRect ? matched.id : undefined;
+  }
+
+  /** 상호 참조 패널 hover 하이라이트를 마운트된 페이지에 적용하거나(null) 해제한다. */
+  setCrossReferenceHighlight(token: CrossReferenceHighlightToken | null): void {
+    const engine = this._storyEngine;
+    const pages = getMountedPages(this._pageEl);
+    if (engine === undefined || token === null) {
+      for (const page of pages) {
+        page.replaceTextHighlights(["cross-ref"], null);
+      }
+      return;
+    }
+    const host = this._resolveLockupCommitHost();
+    const doc = host !== null ? this._readFullDocument(host) : null;
+    if (doc === null) {
+      for (const page of pages) {
+        page.replaceTextHighlights(["cross-ref"], null);
+      }
+      return;
+    }
+
+    const items = collectCrossReferenceHighlightItems(doc, engine, token);
+    const itemsByPage = new Map<string, TextHighlightItem[]>();
+    for (const item of items) {
+      let pageId: string | undefined;
+      for (const pe of engine.pageEngines) {
+        if (pe.findEngineById(item.frameId) !== undefined) {
+          pageId = pe.data.id ?? undefined;
+          break;
+        }
+      }
+      if (pageId === undefined) continue;
+      const list = itemsByPage.get(pageId);
+      if (list === undefined) itemsByPage.set(pageId, [item]);
+      else list.push(item);
+    }
+
+    for (const page of pages) {
+      const pageItems = itemsByPage.get(page.id);
+      page.replaceTextHighlights(["cross-ref"], pageItems ?? null);
+    }
   }
 
   /** 미주 스토리에서 뷰포트 클릭 지점이 속한 미주 id를 해석한다 (본문 마커 이동 우클릭 감지). */
@@ -7829,18 +7990,10 @@ export class EditManager {
     const doc = this._readFullDocument(host);
     if (doc === null) return undefined;
 
-    const engine = textFrame.engine;
-    if (engine === undefined) return undefined;
-    const rect = textFrame.getBoundingClientRect();
-    const ppm = resolveTextFramePpm(textFrame);
-    const scale = this.scale || 1;
-    const absRect = engine.data.parentAbsRect;
-    const xMm = (clientX - rect.left) / (scale * ppm) + absRect.absLeft;
-    const yMm = (clientY - rect.top) / (scale * ppm) + absRect.absTop;
-    const hit = engine.getOffsetFromPoint(xMm, yMm);
-    if (hit === null) return undefined;
+    const resolved = this._resolveStoryPointAtOffset(textFrame, clientX, clientY);
+    if (resolved === undefined) return undefined;
 
-    return resolveEndnoteIdAtStoryOffset(doc, story.id, hit.textOffset + engine.contentFrom, this._storyEngine);
+    return resolveEndnoteIdAtStoryOffset(doc, story.id, resolved.storyOffset, this._storyEngine);
   }
 
   /** 프레임 서브트리가 참조하는 각주/미주 본문을 레지스트리에서 수집한다 (프레임 복사용). */

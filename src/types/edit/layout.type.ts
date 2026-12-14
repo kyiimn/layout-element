@@ -131,6 +131,8 @@ export type ContextMenuEventDetail = {
   pageId?: string;
   /** 각주/미주 밴드 우클릭 시 대상 노트 ID (본문 마커 이동 액션용) */
   footnoteId?: string;
+  /** 본문 상호 참조 블록 우클릭 시 대상 참조 ID (대상 이동 액션용) */
+  crossReferenceId?: string;
 };
 
 /**
