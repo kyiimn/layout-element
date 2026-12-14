@@ -31,9 +31,8 @@ import {
   splitInlineContentIntoBlocks,
   walkInlineContentWithBlockIndex,
 } from "./document-walker";
-import { computeBlockListMarkersWithState } from "./list-numbering";
 import { resolvePageEffectiveNumbers, resolvePageEffectiveSections } from "./page-order";
-import { resolveBlockBaseParagraphStyle } from "./style-resolver";
+import { resolveParagraphListMarkerTexts } from "./paragraph-list-marker";
 
 export type ResolvedParagraphLocation = {
   pageIndex: number;
@@ -72,26 +71,6 @@ const findPageIndexForFrameId = (pages: readonly PageData[], frameId: string): n
     }
   }
   return -1;
-};
-
-const resolveParagraphListMarkers = (
-  doc: DocumentData,
-  paragraphs: readonly ParagraphBlockStyle[] | undefined,
-  blockCount: number,
-  frameStyleName: string | undefined,
-  pageParagraphStyle: PageData["paragraphStyle"] | undefined,
-): string[] => {
-  const basePara = { ...doc.paragraphStyle, ...pageParagraphStyle };
-  const { markers } = computeBlockListMarkersWithState(blockCount, (idx) => {
-    const blk = paragraphs?.[idx];
-    const resolvedBase = resolveBlockBaseParagraphStyle(
-      basePara,
-      blk?.styleName ?? frameStyleName,
-      doc.styles,
-    );
-    return blk?.paragraphStyle?.listStyle ?? resolvedBase.listStyle;
-  });
-  return markers.map((m) => m?.text ?? "");
 };
 
 /**
@@ -175,13 +154,15 @@ export const resolveParagraphLocationInDocument = (
     pages.map((p, i) => ({ id: p.id ?? `page-${i}`, ...(p.sectionName !== undefined && { sectionName: p.sectionName }) })),
   );
 
-  const markers = resolveParagraphListMarkers(
-    doc,
+  const markerPage = pages[pageIndex];
+  const markers = resolveParagraphListMarkerTexts(blocks.length, {
+    baseParagraphStyle: { ...doc.paragraphStyle, ...(markerPage?.paragraphStyle ?? {}) },
+    docStyleName: doc.styleName,
+    pageStyleName: markerPage?.styleName,
+    frameStyleName: resolvedFrameStyleName,
     paragraphs,
-    blocks.length,
-    resolvedFrameStyleName,
-    pages[pageIndex]?.paragraphStyle,
-  );
+    styles: doc.styles,
+  });
 
   const pageNumber = String(effectiveNumbers[pageIndex] ?? pageIndex + 1);
   const sectionName = effectiveSections[pageIndex] ?? "";
@@ -724,13 +705,14 @@ export const collectCrossReferenceParagraphTargets = (
         visitedStories.add(sKey);
 
         const blocks = splitInlineContentIntoBlocks(story.content);
-        const markers = resolveParagraphListMarkers(
-          doc,
-          story.paragraphs,
-          blocks.length,
-          textFrame.styleName,
-          page.paragraphStyle,
-        );
+        const markers = resolveParagraphListMarkerTexts(blocks.length, {
+          baseParagraphStyle: { ...doc.paragraphStyle, ...(page.paragraphStyle ?? {}) },
+          docStyleName: doc.styleName,
+          pageStyleName: page.styleName,
+          frameStyleName: textFrame.styleName,
+          paragraphs: story.paragraphs,
+          styles: doc.styles,
+        });
         for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
           const block = blocks[bIdx];
           if (block === undefined) continue;
@@ -761,13 +743,14 @@ export const collectCrossReferenceParagraphTargets = (
       }
 
       const blocks = splitInlineContentIntoBlocks(textFrame.content);
-      const markers = resolveParagraphListMarkers(
-        doc,
-        textFrame.paragraphs,
-        blocks.length,
-        textFrame.styleName,
-        page.paragraphStyle,
-      );
+      const markers = resolveParagraphListMarkerTexts(blocks.length, {
+        baseParagraphStyle: { ...doc.paragraphStyle, ...(page.paragraphStyle ?? {}) },
+        docStyleName: doc.styleName,
+        pageStyleName: page.styleName,
+        frameStyleName: textFrame.styleName,
+        paragraphs: textFrame.paragraphs,
+        styles: doc.styles,
+      });
       const pageNumber = String(effectiveNumbers[pIdx] ?? pIdx + 1);
       const sectionName = effectiveSections[pIdx] ?? "";
       for (let bIdx = 0; bIdx < blocks.length; bIdx++) {

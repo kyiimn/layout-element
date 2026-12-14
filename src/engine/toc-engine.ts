@@ -27,9 +27,8 @@ import {
   extractPlainParagraphText,
   splitInlineContentIntoBlocks,
 } from "./document-walker";
-import { computeBlockListMarkersWithState } from "./list-numbering";
 import { resolvePageEffectiveNumbers } from "./page-order";
-import { resolveBlockBaseParagraphStyle } from "./style-resolver";
+import { resolveParagraphListMarkerTexts } from "./paragraph-list-marker";
 
 export type CollectedTocEntry = {
   text: string;
@@ -181,12 +180,15 @@ export const collectTocEntries = (
     },
   ): void => {
     const blocks = splitInlineContentIntoBlocks(source.content);
-    const basePara = { ...doc.paragraphStyle, ...ctx.page.paragraphStyle };
     const effectiveStyleNameOf = (idx: number): string | undefined =>
       source.paragraphs?.[idx]?.styleName ?? ctx.frameStyleName ?? ctx.page.styleName ?? doc.styleName;
-    const { markers } = computeBlockListMarkersWithState(blocks.length, (idx) => {
-      const resolved = resolveBlockBaseParagraphStyle(basePara, effectiveStyleNameOf(idx), doc.styles);
-      return source.paragraphs?.[idx]?.paragraphStyle?.listStyle ?? resolved.listStyle;
+    const markers = resolveParagraphListMarkerTexts(blocks.length, {
+      baseParagraphStyle: { ...doc.paragraphStyle, ...ctx.page.paragraphStyle },
+      docStyleName: doc.styleName,
+      pageStyleName: ctx.page.styleName,
+      frameStyleName: ctx.frameStyleName,
+      paragraphs: source.paragraphs,
+      styles: doc.styles,
     });
 
     for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
@@ -200,7 +202,7 @@ export const collectTocEntries = (
       const plain = extractPlainParagraphText(block).trim();
       if (plain.length === 0) continue;
 
-      const paraNum = includeListNumbering ? (markers[bIdx]?.text ?? "") : "";
+      const paraNum = includeListNumbering ? (markers[bIdx] ?? "") : "";
       const text = paraNum.length > 0 ? `${paraNum} ${plain}` : plain;
       const placement = ctx.resolvePlacement(bIdx);
       const anchorId = findExistingAnchorInBlock(block);

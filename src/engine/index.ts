@@ -58,6 +58,7 @@ export * from "./master-resolver";
 export * from "./master-ops";
 export * from "./spread-facing";
 export * from "./number-formatting";
+export * from "./paragraph-list-marker";
 export * from "./document-cleanup";
 export * from "./document-walker";
 export * from "./cross-ref-engine";
