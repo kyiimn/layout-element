@@ -24,7 +24,7 @@ import {
 } from "../types";
 import { pageSpreadRowOf } from "./cross-page-geometry";
 import type { DocumentEngine, NoteScanFrameEntry } from "./document-engine";
-import { buildStoryByFrameId, collectTextFramesInReadingOrder, hasNoteTokens, resolveStoryCharOffsetPageIndex } from "./document-walker";
+import { buildStoryByFrameId, collectTextFramesInReadingOrder, hasNoteTokens, resolveStoryCharOffsetLocation } from "./document-walker";
 import {
   toBijectiveAlpha,
   toKoreanHangul,
@@ -83,10 +83,28 @@ const applyPrefixSuffix = (
   return active ? `${p}${numStr}${s}` : numStr;
 };
 
+const DERIVED_STORY_ROLES: readonly NonNullable<StoryData["role"]>[] = ["toc", "index", "endnote"];
+const FRAME_STORY_KEY_PREFIX = "frame:";
+const GLOBAL_GROUP_KEY = "global";
+
+const READING_KEY_COORD_EPSILON = 1e-6;
+
+const compareReadingKeys = (a: readonly number[], b: readonly number[]): number => {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    const av = a[i] ?? 0;
+    const bv = b[i] ?? 0;
+    if (Math.abs(av - bv) > READING_KEY_COORD_EPSILON) return av - bv;
+  }
+  return a.length - b.length;
+};
+
 type NoteTokenOccurrence = {
   id: string;
   kind: "footnote" | "endnote";
   pageIndex: number;
+  readingKey: readonly number[];
+  tokenOrder: number;
   storyKey: string;
   storyId?: string;
 };
@@ -98,9 +116,12 @@ type NoteScanVisit =
 const scanTokensInContent = (
   content: string | (string | TextInlineData)[] | undefined,
   defaultPageIndex: number,
+  defaultReadingKey: readonly number[],
+  frameId: string | undefined,
   story: StoryData | undefined,
   storyKey: string,
   documentEngine: DocumentEngine | undefined,
+  frameReadingKeyMap: ReadonlyMap<string, readonly number[]> | undefined,
   out: NoteTokenOccurrence[],
 ): void => {
   if (!Array.isArray(content)) return;
@@ -110,18 +131,25 @@ const scanTokensInContent = (
       plainOffset += item.length;
       continue;
     }
-    const resolvedPageIndex =
-      story && documentEngine
-        ? (() => {
-            const p = resolveStoryCharOffsetPageIndex(documentEngine, story, plainOffset);
-            return p >= 0 ? p : defaultPageIndex;
-          })()
-        : defaultPageIndex;
+    let resolvedPageIndex = defaultPageIndex;
+    let resolvedFrameId = frameId;
+    if (story && documentEngine) {
+      const loc = resolveStoryCharOffsetLocation(documentEngine, story, plainOffset);
+      if (loc.pageIndex >= 0) {
+        resolvedPageIndex = loc.pageIndex;
+        resolvedFrameId = loc.frameId;
+      }
+    }
+    const resolvedReadingKey =
+      (resolvedFrameId !== undefined ? frameReadingKeyMap?.get(resolvedFrameId) : undefined) ??
+      defaultReadingKey;
     if (item.footnoteId !== undefined) {
       out.push({
         id: item.footnoteId,
         kind: "footnote",
         pageIndex: resolvedPageIndex,
+        readingKey: resolvedReadingKey,
+        tokenOrder: out.length,
         storyKey,
         ...(story?.id !== undefined && { storyId: story.id }),
       });
@@ -131,6 +159,8 @@ const scanTokensInContent = (
         id: item.endnoteId,
         kind: "endnote",
         pageIndex: resolvedPageIndex,
+        readingKey: resolvedReadingKey,
+        tokenOrder: out.length,
         storyKey,
         ...(story?.id !== undefined && { storyId: story.id }),
       });
@@ -175,7 +205,8 @@ export const computeDocumentNoteNumbers = (
     }
   }
 
-  const storyByFrameId = buildStoryByFrameId(doc, ["toc", "index", "endnote"]);
+  const storyByFrameId = buildStoryByFrameId(doc, DERIVED_STORY_ROLES);
+  const frameReadingKeyMap = documentEngine?.collectFrameReadingKeyMap();
 
   const visitedStories = new Set<string>();
   const visitedFrameIds = new Set<string>();
@@ -186,28 +217,36 @@ export const computeDocumentNoteNumbers = (
     if (page === undefined) continue;
     const tfPairs = collectTextFramesInReadingOrder(page.children, { includeHidden: true, includeTables: true });
     let standaloneOrdinal = 0;
-    for (const { textFrame } of tfPairs) {
-      if (textFrame.id) visitedFrameIds.add(textFrame.id);
-      const story = textFrame.id ? storyByFrameId.get(textFrame.id) : undefined;
+    for (let tfIdx = 0; tfIdx < tfPairs.length; tfIdx++) {
+      const pair = tfPairs[tfIdx];
+      if (pair === undefined) continue;
+      const { frame, textFrame } = pair;
+      const frameId = textFrame.id !== undefined && textFrame.id !== "" ? textFrame.id : undefined;
+      if (frameId !== undefined) visitedFrameIds.add(frameId);
+      const story = frameId !== undefined ? storyByFrameId.get(frameId) : undefined;
+      // frameReadingKeyMap이 있으면 좌표 스케일([top, left, ...])로 폴백 키를 맞춰 id 없는 프레임과의 혼용 역전을 방지한다.
+      const fallbackReadingKey =
+        frameReadingKeyMap !== undefined
+          ? [frame.top ?? 0, frame.left ?? 0, tfIdx, 0]
+          : [tfIdx];
       if (story) {
         const sKey = StoryEngine.threadKeyOf(story);
         if (visitedStories.has(sKey)) continue;
         visitedStories.add(sKey);
-        scanTokensInContent(story.content, pIdx, story, sKey, documentEngine, occurrences);
+        scanTokensInContent(story.content, pIdx, fallbackReadingKey, frameId, story, sKey, documentEngine, frameReadingKeyMap, occurrences);
       } else {
         standaloneOrdinal++;
-        const frameStoryKey = `frame:${textFrame.id ?? `${pIdx}-${standaloneOrdinal}`}`;
-        scanTokensInContent(textFrame.content, pIdx, undefined, frameStoryKey, undefined, occurrences);
+        const frameStoryKey = `${FRAME_STORY_KEY_PREFIX}${frameId ?? `${pIdx}-${standaloneOrdinal}`}`;
+        scanTokensInContent(textFrame.content, pIdx, fallbackReadingKey, frameId, undefined, frameStoryKey, undefined, frameReadingKeyMap, occurrences);
       }
     }
   }
 
   if (documentEngine !== undefined) {
-    const derivedStoryRoles = ["toc", "index", "endnote"];
     const unvisitedTokenStories: StoryData[] = [];
     const storyFrameIds = new Set<string>();
     for (const s of doc.stories ?? []) {
-      if (s.role !== undefined && derivedStoryRoles.includes(s.role)) continue;
+      if (s.role !== undefined && DERIVED_STORY_ROLES.includes(s.role)) continue;
       if (visitedStories.has(StoryEngine.threadKeyOf(s))) continue;
       if (!hasNoteTokens(s.content)) continue;
       unvisitedTokenStories.push(s);
@@ -218,16 +257,6 @@ export const computeDocumentNoteNumbers = (
     const metaByFrameId = new Map<string, { pageIdx: number; readingKey: readonly number[] }>();
     for (const entry of supplement) metaByFrameId.set(entry.frameId, entry);
 
-    const lexLess = (a: readonly number[], b: readonly number[]): boolean => {
-      const n = Math.min(a.length, b.length);
-      for (let i = 0; i < n; i++) {
-        const av = a[i] ?? 0;
-        const bv = b[i] ?? 0;
-        if (av !== bv) return av < bv;
-      }
-      return a.length < b.length;
-    };
-
     type StoryVisit = { story: StoryData; pageIdx: number; readingKey: readonly number[] };
     const storyVisits: StoryVisit[] = [];
     for (const s of unvisitedTokenStories) {
@@ -237,7 +266,7 @@ export const computeDocumentNoteNumbers = (
         if (meta === undefined) continue;
         if (best === undefined || meta.pageIdx < best.pageIdx) {
           best = meta;
-        } else if (meta.pageIdx === best.pageIdx && lexLess(meta.readingKey, best.readingKey)) {
+        } else if (meta.pageIdx === best.pageIdx && compareReadingKeys(meta.readingKey, best.readingKey) < 0) {
           best = meta;
         }
       }
@@ -250,26 +279,28 @@ export const computeDocumentNoteNumbers = (
       ...standaloneVisits.map((standalone) => ({ pageIdx: standalone.pageIdx, readingKey: standalone.readingKey, standalone })),
     ];
     mergedVisits.sort((a, b) =>
-      a.pageIdx !== b.pageIdx ? a.pageIdx - b.pageIdx : (lexLess(a.readingKey, b.readingKey) ? -1 : (lexLess(b.readingKey, a.readingKey) ? 1 : 0)),
+      a.pageIdx !== b.pageIdx ? a.pageIdx - b.pageIdx : compareReadingKeys(a.readingKey, b.readingKey),
     );
     for (const visit of mergedVisits) {
       if ("story" in visit) {
         const sKey = StoryEngine.threadKeyOf(visit.story);
         if (visitedStories.has(sKey)) continue;
         visitedStories.add(sKey);
-        scanTokensInContent(visit.story.content, visit.pageIdx, visit.story, sKey, documentEngine, occurrences);
+        scanTokensInContent(visit.story.content, visit.pageIdx, visit.readingKey, undefined, visit.story, sKey, documentEngine, frameReadingKeyMap, occurrences);
       } else {
         if (visitedFrameIds.has(visit.standalone.frameId)) continue;
         visitedFrameIds.add(visit.standalone.frameId);
-        const frameStoryKey = `frame:${visit.standalone.frameId}`;
-        scanTokensInContent(visit.standalone.content, visit.pageIdx, undefined, frameStoryKey, undefined, occurrences);
+        const frameStoryKey = `${FRAME_STORY_KEY_PREFIX}${visit.standalone.frameId}`;
+        scanTokensInContent(visit.standalone.content, visit.pageIdx, visit.readingKey, visit.standalone.frameId, undefined, frameStoryKey, undefined, frameReadingKeyMap, occurrences);
       }
     }
   }
 
   occurrences.sort((a, b) => {
     if (a.pageIndex !== b.pageIndex) return a.pageIndex - b.pageIndex;
-    return 0;
+    const keyCmp = compareReadingKeys(a.readingKey, b.readingKey);
+    if (keyCmp !== 0) return keyCmp;
+    return a.tokenOrder - b.tokenOrder;
   });
 
   const footnotes = new Map<string, ResolvedNoteNumber>();
@@ -277,34 +308,42 @@ export const computeDocumentNoteNumbers = (
   const orderedFootnoteIds: string[] = [];
   const orderedEndnoteIds: string[] = [];
 
-  let fnCounter = Math.max(1, fnOpts.startAt);
-  let lastFnStoryKey: string | null = null;
-  let lastFnGroupKey: string | number | null = null;
+  const fnStartAt = Math.max(1, Math.floor(fnOpts.startAt));
+  const enStartAt = Math.max(1, Math.floor(enOpts.startAt));
 
-  let enCounter = Math.max(1, enOpts.startAt);
-  let lastEnStoryKey: string | null = null;
+  const fnCounterByStory = new Map<string, number>();
+  const fnGroupKeyByStory = new Map<string, string | number>();
+
+  const enCounterByStory = new Map<string, number>();
+  let enCounter = enStartAt;
 
   for (const occ of occurrences) {
     if (occ.kind === "footnote") {
       if (footnotes.has(occ.id)) continue;
-      if (lastFnStoryKey !== null && occ.storyKey !== lastFnStoryKey) {
-        fnCounter = Math.max(1, fnOpts.startAt);
-      }
-      lastFnStoryKey = occ.storyKey;
 
-      let groupKey: string | number = "global";
+      let groupKey: string | number = GLOBAL_GROUP_KEY;
       if (fnOpts.restartEvery === "page") groupKey = occ.pageIndex;
       else if (fnOpts.restartEvery === "spread") {
         groupKey = spreadRowByPageIndex.get(occ.pageIndex) ?? occ.pageIndex;
       } else if (fnOpts.restartEvery === "section") {
         groupKey = sections[occ.pageIndex] ?? "";
       }
-      if (fnOpts.restartEvery !== "none" && lastFnGroupKey !== null && groupKey !== lastFnGroupKey) {
-        fnCounter = Math.max(1, fnOpts.startAt);
-      }
-      lastFnGroupKey = groupKey;
 
-      const idx = fnCounter++;
+      const existingCounter = fnCounterByStory.get(occ.storyKey);
+      let fnCounter: number;
+      if (existingCounter === undefined) {
+        fnCounter = fnStartAt;
+      } else {
+        const prevGroup = fnGroupKeyByStory.get(occ.storyKey);
+        fnCounter =
+          fnOpts.restartEvery !== "none" && prevGroup !== undefined && groupKey !== prevGroup
+            ? fnStartAt
+            : existingCounter;
+      }
+      fnGroupKeyByStory.set(occ.storyKey, groupKey);
+      fnCounterByStory.set(occ.storyKey, fnCounter + 1);
+
+      const idx = fnCounter;
       const formattedNumber = formatNoteNumber(idx, fnOpts.numberingStyle);
       footnotes.set(occ.id, {
         index: idx,
@@ -317,12 +356,15 @@ export const computeDocumentNoteNumbers = (
       orderedFootnoteIds.push(occ.id);
     } else {
       if (endnotes.has(occ.id)) continue;
-      if (enOpts.restartEvery === "story" && lastEnStoryKey !== null && occ.storyKey !== lastEnStoryKey) {
-        enCounter = Math.max(1, enOpts.startAt);
-      }
-      lastEnStoryKey = occ.storyKey;
 
-      const idx = enCounter++;
+      let idx: number;
+      if (enOpts.restartEvery === "story") {
+        const existingCounter = enCounterByStory.get(occ.storyKey);
+        idx = existingCounter === undefined ? enStartAt : existingCounter;
+        enCounterByStory.set(occ.storyKey, idx + 1);
+      } else {
+        idx = enCounter++;
+      }
       const formattedNumber = formatNoteNumber(idx, enOpts.numberingStyle);
       endnotes.set(occ.id, {
         index: idx,

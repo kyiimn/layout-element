@@ -1062,6 +1062,18 @@ export class DocumentEngine {
   }
 
   /**
+   * 노트 번호 매김의 동일 페이지 내 읽기 순서 정렬용 프레임 `readingKey` 맵을 반환한다.
+   */
+  public collectFrameReadingKeyMap(): Map<string, readonly number[]> {
+    const map = new Map<string, readonly number[]>();
+    this._visitTextFrameEngines((tf, _pageIdx, readingKey) => {
+      if (tf.id === undefined || tf.id === "") return;
+      map.set(tf.id, readingKey);
+    });
+    return map;
+  }
+
+  /**
    * 노트 번호 매김의 엔진 보강 스캔 — 데이터 걷기(`computeDocumentNoteNumbers`
    * pass-1)가 발견하지 못한 프레임을 엔진 트리에서 공급한다. `storyFrameIds`는
    * 미방문 토큰 보유 스토리의 프레임 랭크 해석용 요청 집합, `visitedFrameIds`는

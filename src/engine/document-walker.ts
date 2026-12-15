@@ -211,6 +211,47 @@ export const resolveStoryBlockPageIndex = (
   return matched;
 };
 
+/** 스레드 스토리 내 평문 오프셋의 배치 위치(페이지 인덱스 + 프레임 ID). */
+export type StoryCharOffsetLocation = {
+  pageIndex: number;
+  frameId?: string;
+};
+
+/**
+ * 스레드 스토리 내 평문 문자 오프셋(`charOffset`)이 배치된 페이지와 프레임 ID를 반환한다.
+ */
+export const resolveStoryCharOffsetLocation = (
+  documentEngine: DocumentEngine | undefined,
+  story: StoryData,
+  charOffset: number,
+): StoryCharOffsetLocation => {
+  if (!documentEngine || !story.textFrameIds || story.textFrameIds.length === 0) {
+    return { pageIndex: -1 };
+  }
+  const pageEngines = documentEngine.pageEngines;
+  let lastValid: StoryCharOffsetLocation = { pageIndex: -1 };
+
+  for (const fid of story.textFrameIds) {
+    for (let pIdx = 0; pIdx < pageEngines.length; pIdx++) {
+      const fe = pageEngines[pIdx]?.findEngineById(fid) as EngineTextFrameLike | undefined;
+      if (!fe) continue;
+      const from = fe.contentFrom ?? 0;
+      // overflowContentFrom === -1은 tail 없음(체인 마지막·소진)이므로
+      // 프레임 창문을 story 끝까지 열어둔다 (undefined와 동일 개방 계약).
+      const tail = fe.overflowContentFrom;
+      const to = tail === undefined || tail < 0 ? Number.POSITIVE_INFINITY : tail;
+      if (lastValid.pageIndex === -1 || to > from) {
+        lastValid = { pageIndex: pIdx, frameId: fid };
+      }
+      if (charOffset >= from && charOffset < to) {
+        return { pageIndex: pIdx, frameId: fid };
+      }
+      break;
+    }
+  }
+  return lastValid;
+};
+
 /**
  * 스레드 스토리 내 평문 문자 오프셋(`charOffset`)이 배치된 페이지 인덱스를 반환한다.
  */
@@ -218,29 +259,7 @@ export const resolveStoryCharOffsetPageIndex = (
   documentEngine: DocumentEngine | undefined,
   story: StoryData,
   charOffset: number,
-): number => {
-  if (!documentEngine || !story.textFrameIds || story.textFrameIds.length === 0) return -1;
-  const pageEngines = documentEngine.pageEngines;
-  let lastValidPage = -1;
-
-  for (const fid of story.textFrameIds) {
-    for (let pIdx = 0; pIdx < pageEngines.length; pIdx++) {
-      const fe = pageEngines[pIdx]?.findEngineById(fid) as EngineTextFrameLike | undefined;
-      if (!fe) continue;
-      lastValidPage = pIdx;
-      const from = fe.contentFrom ?? 0;
-      // overflowContentFrom === -1은 tail 없음(체인 마지막·소진)이므로
-      // 프레임 창문을 story 끝까지 열어둔다 (undefined와 동일 개방 계약).
-      const tail = fe.overflowContentFrom;
-      const to = tail === undefined || tail < 0 ? Number.POSITIVE_INFINITY : tail;
-      if (charOffset >= from && charOffset < to) {
-        return pIdx;
-      }
-      break;
-    }
-  }
-  return lastValidPage;
-};
+): number => resolveStoryCharOffsetLocation(documentEngine, story, charOffset).pageIndex;
 
 /** 본문 텍스트에서 각주/미주 참조 토큰을 찾은 위치. `storyOffset`은 편집 평문 오프셋(스토리 절대)이다. */
 export type NoteReferenceLocation = {
