@@ -3,6 +3,7 @@ import { arrowPoints, resolveThreadConnectorChain } from "@/utils/thread-connect
 import { DocumentData, PageData, ParagraphStyle, TextStyle, StoryData, TableStoryData, TableData, NamedStyles, CMYKColorSet, ListDefinition } from "@/types";
 import { normalizeDocumentData } from "@/engine";
 import type { MasterPageData, PageVariableContext } from "@/types";
+import type { DataRecord } from "@/types/layout/data-merge.type";
 import { LayoutPageElement, FontLoaderSingletonAdapter, ColorRegistrySingletonAdapter } from "./page.element";
 import { LayoutTextFrameElement } from "./text-frame.element";
 import type { LayoutFrameElement } from "./frame.element";
@@ -143,6 +144,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
   private _defaultMasterId?: string;
   /** 마스터 편집 뷰 전용 동적 변수 문맥 오버라이드 (직렬화 제외) */
   private _masterVariableContext?: PageVariableContext;
+  private _dataRecordContext?: DataRecord;
   /** 장문 기능 문서 필드 (_engine 미생성 시 _rawData 폴백용) */
   private _longDocData: Pick<
     DocumentData,
@@ -238,6 +240,17 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    * @returns DocumentEngine 인스턴스. 연결 전이면 undefined.
    */
   get engine(): DocumentEngine | undefined { return this._engine; }
+
+  /** Transient data-merge preview record; not part of document data. */
+  get dataRecordContext(): DataRecord | undefined { return this._dataRecordContext; }
+  set dataRecordContext(record: DataRecord | undefined) {
+    this._dataRecordContext = record;
+    if (this._engine) {
+      this._engine.dataRecordContext = record;
+      this.layout();
+      void this.render();
+    }
+  }
 
   /** 측정된 pixels-per-mm (표시 전용) */
   get ppm(): number { return this._ppm; }
@@ -406,12 +419,14 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         this._ppm,
       );
       this._engine.masterVariableContext = this._masterVariableContext;
+      this._engine.dataRecordContext = this._dataRecordContext;
       this._engine.crossPageSpan = this._crossPageSpan;
       this._engine.viewGutterEnabled = true;
     } else {
       const existingLockups = this._engine.lockups;
       this._engine.data = docData;
       this._engine.masterVariableContext = this._masterVariableContext;
+      this._engine.dataRecordContext = this._dataRecordContext;
       this._engine.ppm = this._ppm;
       // 페이지 엔진은 아직 이번 사이클에 편입되기 전이므로 검증하지 않고 보존만 한다.
       // 검증은 `layout()`에서 `adoptPageEngines` 이후에 수행한다 — stale

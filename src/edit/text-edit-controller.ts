@@ -4008,6 +4008,35 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     return true;
   }
 
+  /** @internal `EditManager.insertDataField` 위임 진입점 */
+  _insertDataField(fieldName: string): boolean {
+    const model = this._textFrame.model;
+    if (!model) return false;
+
+    const displayStr = fieldName;
+    const activeSelection = this._cursorModel.selection;
+    const { start, end } = activeSelection?.normalized() ?? { start: null, end: null };
+    const insertAt = start?.textOffset ?? this._snapOffsetOutsideVariable(this._cursorModel.offset);
+    const deleteLen = end && start ? end.textOffset - start.textOffset : 0;
+    const plainBefore = model.plainText;
+
+    model.textContent = insertAtomicTokenIntoContent(model.textContent, insertAt, deleteLen, displayStr, {
+      variable: 'dataField',
+      dataFieldName: fieldName,
+    });
+    this._syncParagraphsOnSplice(model, plainBefore, insertAt, deleteLen, displayStr);
+    this._runMap = runMapFromContent(model.textContent);
+    this._cursorModel.selection = null;
+    this._cursorModel.offset = insertAt + displayStr.length;
+    this._cursorModel.bias = 'start';
+    this._taResyncAfterWindowChange();
+    this._textFrame.flushRender();
+    this._updateCursorPosition();
+    this._updateSelection();
+    this._manager._notifyTextChange(this);
+    return true;
+  }
+
   /**
    * 외부에서 커서 위치를 설정할 때 사용한다. 원자 토큰 내부 오프셋은 경계로 스냅된다.
    *

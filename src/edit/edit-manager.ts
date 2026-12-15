@@ -37,6 +37,7 @@ import { SelectionRange } from "@/types/edit";
 import type { StorySelectionState } from "@/types/edit";
 import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, MasterAutoOverrideRequest, MasterPrimaryActivateDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, PlaceGunTargetElement, PlaceGunContentPlan, PlaceGunPlaceResult, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail, ZIndexOrder, ZOrderChangeEventDetail, ZOrderChangeGroup, AlignCapability, AlignSelectedOptions, DistributeSelectedOptions, AlignChangeEventDetail, AlignFrameChangeItem } from "@/types/edit";
 import type { PageVariableContext, TextVariableKind } from "@/types/layout/master-page.type";
+import type { DataRecord } from "@/types/layout/data-merge.type";
 import type { AtomicInlineTokenFields, StoryData, TableStoryData, TableData, PageData } from "@/types";
 import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle, FrameData, TextInlineData, TextAnchorData, CrossReferenceData, CrossReferenceDestinationType, CrossReferenceFormatData, TocInstanceData, TocStyleDefinition, IndexGenerateOptions, IndexKoreanSortMode, IndexMarkerData, IndexPageRangeType, IndexTopicData, EndnoteOptions, FootnoteOptions, NoteItemData, TextHighlightItem } from "@/types";
 import { DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
@@ -1417,6 +1418,24 @@ export class EditManager {
     }
     if (!this._focusedController) return false;
     return this._focusedController._insertTextVariable(kind);
+  }
+
+  insertDataField(fieldName: string): boolean {
+    if (this._focusedNote !== null) return false;
+    if (!this._focusedController) return false;
+    return this._focusedController._insertDataField(fieldName);
+  }
+
+  setDataRecordContext(record: DataRecord | undefined): void {
+    let el: Element | null = this._pageEl;
+    while (el) {
+      const host = el as Partial<EditManagerHost>;
+      if (host.isDocumentHost?.() === true) {
+        (host as { dataRecordContext: DataRecord | undefined }).dataRecordContext = record;
+        return;
+      }
+      el = el.parentElement;
+    }
   }
 
   private _insertNoteTextVariable(kind: TextVariableKind): boolean {
