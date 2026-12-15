@@ -1420,18 +1420,39 @@ export class EditManager {
     return this._focusedController._insertTextVariable(kind);
   }
 
+  /**
+   * 현재 포커스된 텍스트 프레임의 커서 위치(또는 선택 범위를 대체하며)에 데이터 병합 필드
+   * 토큰(`variable: 'dataField'`)을 삽입한다.
+   *
+   * 미리보기 중이면 활성 레코드의 값이, 아니면 `«필드명»` 자리표시자가 표시된다. 저장되는
+   * 원본은 항상 정규 플레이스홀더다.
+   *
+   * @param fieldName - 데이터 병합 필드명 (빈 문자열이면 삽입하지 않는다)
+   * @returns 삽입 성공 여부. 각주 편집 중이거나 포커스된 텍스트 프레임이 없으면 `false`
+   * @throws 없음
+   */
   insertDataField(fieldName: string): boolean {
     if (this._focusedNote !== null) return false;
     if (!this._focusedController) return false;
     return this._focusedController._insertDataField(fieldName);
   }
 
+  /**
+   * 데이터 병합 미리보기용 활성 레코드를 문서 호스트에 주입하고 전체 재조판을 요청한다.
+   *
+   * `undefined`를 전달하면 미리보기를 해제해 모든 데이터 필드가 자리표시자로 복원된다.
+   * 독립 페이지 구성(문서 호스트 없음)에서는 아무 작업도 하지 않는다.
+   *
+   * @param record - 주입할 활성 레코드. `undefined`면 해제
+   * @returns 없음
+   * @throws 없음
+   */
   setDataRecordContext(record: DataRecord | undefined): void {
     let el: Element | null = this._pageEl;
     while (el) {
       const host = el as Partial<EditManagerHost>;
       if (host.isDocumentHost?.() === true) {
-        (host as { dataRecordContext: DataRecord | undefined }).dataRecordContext = record;
+        host.dataRecordContext = record;
         return;
       }
       el = el.parentElement;

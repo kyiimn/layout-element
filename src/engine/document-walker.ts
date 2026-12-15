@@ -46,6 +46,44 @@ export const hasNoteTokens = (content: unknown): boolean =>
   content.some((item) => typeof item !== "string" && (item.footnoteId !== undefined || item.endnoteId !== undefined));
 
 /**
+ * 인라인 아이템 하나를 `\n` 기준 문단 블록 단위로 순회한다.
+ *
+ * - `\n`이 없으면 비어 있지 않을 때 `onSegment(item)`을 1회 호출한다(블록 경계 없음).
+ * - `\n`이 있으면 각 비어 있지 않은 부분을 `onSegment(part)`로 호출하고, 부분 사이마다
+ *   `onBlockBoundary()`를 호출한다. `part`는 string이면 그 부분 문자열, `TextInlineData`면
+ *   `content`만 해당 부분으로 바꾼 새 객체(스타일 보존)다.
+ *
+ * 이 헬퍼는 `splitInlineContentIntoBlocks`(본 파일)와 데이터 병합의 빈 줄 제거 블록 분할
+ * (`data-merge.ts`의 `buildMergeBlocks`)이 공유하는 **단일 `\n` 분할 규칙**이다. 문단 블록
+ * 분할 규칙을 별도로 새로 작성하지 않는다 — 한쪽 규칙이 바뀌면 양쪽이 함께 바뀐다.
+ *
+ * @param item - 분해할 인라인 아이템 (변경하지 않음)
+ * @param onSegment - 비어 있지 않은 부분 방문 콜백
+ * @param onBlockBoundary - 부분 사이의 문단 블록 경계 콜백
+ * @returns 없음
+ * @throws 없음
+ */
+export const forEachInlineBlockSegment = (
+  item: string | TextInlineData,
+  onSegment: (segment: string | TextInlineData) => void,
+  onBlockBoundary: () => void,
+): void => {
+  const str = typeof item === "string" ? item : item.content;
+  if (!str.includes("\n")) {
+    if (str.length > 0) onSegment(item);
+    return;
+  }
+  const parts = str.split("\n");
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (part !== undefined && part.length > 0) {
+      onSegment(typeof item === "string" ? part : { ...item, content: part });
+    }
+    if (i < parts.length - 1) onBlockBoundary();
+  }
+};
+
+/**
  * 인라인 콘텐츠를 `\n` 기준으로 문단 블록별 아이템 배열로 분할한다.
  */
 export const splitInlineContentIntoBlocks = (
@@ -56,31 +94,14 @@ export const splitInlineContentIntoBlocks = (
   const blocks: (string | TextInlineData)[][] = [[]];
 
   for (const item of items) {
-    const str = typeof item === "string" ? item : item.content;
-    if (!str.includes("\n")) {
-      if (str.length > 0) {
+    forEachInlineBlockSegment(
+      item,
+      (segment) => {
         const lastBlock = blocks[blocks.length - 1];
-        if (lastBlock !== undefined) lastBlock.push(item);
-      }
-      continue;
-    }
-    const parts = str.split("\n");
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i];
-      if (part !== undefined && part.length > 0) {
-        const lastBlock = blocks[blocks.length - 1];
-        if (lastBlock !== undefined) {
-          if (typeof item === "string") {
-            lastBlock.push(part);
-          } else {
-            lastBlock.push({ ...item, content: part });
-          }
-        }
-      }
-      if (i < parts.length - 1) {
-        blocks.push([]);
-      }
-    }
+        if (lastBlock !== undefined) lastBlock.push(segment);
+      },
+      () => blocks.push([]),
+    );
   }
   return blocks;
 };

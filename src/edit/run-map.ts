@@ -1,5 +1,6 @@
 import type { AtomicInlineTokenFields, NamedStyleDefinition, ParagraphBlockStyle, TextInlineStyle, TextInlineData, TextStyle, TextVariableKind } from "@/types";
 import { hasAtomicTokenFields, hasLongDocTokenFields } from "@/types";
+import { INLINE_MARKER_SENTINEL } from "@/constants";
 import {
   cleanParagraphBlockStyle,
   normalizeParagraphBlocks,
@@ -1381,6 +1382,14 @@ export function deleteRangeFromRunMap(
 
 /**
  * 인라인 콘텐츠의 `[insertAt, insertAt + deleteLen)` 구간을 원자 토큰 런으로 교체·삽입한다.
+ *
+ * @param content - 원본 인라인 콘텐츠 (변경하지 않음)
+ * @param insertAt - 삽입 위치 (평문 오프셋)
+ * @param deleteLen - 삽입 위치에서 먼저 삭제할 문자 수
+ * @param displayStr - 토큰의 표시 문자열. 빈 문자열은 보이지 않는 토큰을 뜻하므로 0폭 센티널로 삽입한다
+ * @param tokenFields - 토큰에 기록할 원자 필드와 스타일
+ * @returns 삽입 반영된 새 콘텐츠 배열
+ * @throws `insertAt`/`deleteLen`이 평문 범위를 벗어나면 Error
  */
 export function insertAtomicTokenIntoContent(
   content: string | (string | TextInlineData)[] | undefined,
@@ -1394,10 +1403,12 @@ export function insertAtomicTokenIntoContent(
     deleteLen > 0
       ? deleteTextFromInline(safeContent, insertAt, deleteLen)
       : safeContent;
-  const insertedContent = insertTextIntoInline(baseContent, insertAt, displayStr);
+  const tokenText = displayStr.length > 0 ? displayStr : INLINE_MARKER_SENTINEL;
+
+  const insertedContent = insertTextIntoInline(baseContent, insertAt, tokenText);
   const { text: nextPlain, runMap: nextRuns } = inlineToPlain(insertedContent);
 
-  const tokenEnd = insertAt + displayStr.length;
+  const tokenEnd = insertAt + tokenText.length;
   const markedRuns: RunMap = [];
   for (const entry of nextRuns) {
     if (entry.end <= insertAt || entry.start >= tokenEnd) {

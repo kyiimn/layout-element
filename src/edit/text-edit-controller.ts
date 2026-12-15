@@ -67,7 +67,12 @@ import type { TextLineData } from "@/types/layout/text/text-line.type";
 import type { TextInlineData } from "@/types/layout/text/text-inline.type";
 import type { PageVariableContext, TextVariableKind } from "@/types/layout/master-page.type";
 import type { ParagraphBlockStyle } from "@/types/layout/text-frame.type";
-import { canonicalizeVariablePlaceholder, resolveVariableContextValue } from "@/engine/master-resolver";
+import {
+  canonicalizeVariablePlaceholder,
+  resolveVariableContextValue,
+  resolveVariableTokenDisplay,
+  type VariableToken,
+} from "@/engine/master-resolver";
 import { TextEditCoordinateMapper } from "./text-edit-coordinate-mapper";
 import { EditManager } from "./edit-manager";
 import { DEFAULT_TEXT_ALIGN, DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM, TEXT_INLINE_STYLE_FIELDS, PARAGRAPH_STYLE_FIELDS, RIGHT_INDENT_TAB_CHAR, CURSOR_WIDTH_PX } from "@/constants";
@@ -3977,53 +3982,63 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     return snapOffsetOutsideAtomicToken(this._runMap, offset, 'nearest');
   }
 
-  /** @internal `EditManager.insertTextVariable` 위임 진입점 */
+  /**
+   * @internal `EditManager.insertTextVariable` 위임 진입점
+   *
+   * @param kind - 삽입할 변수 토큰 종류
+   * @returns 삽입 성공 여부 (텍스트 모델이 없으면 `false`)
+   * @throws 없음
+   */
   _insertTextVariable(kind: TextVariableKind): boolean {
-    const model = this._textFrame.model;
-    if (!model) return false;
-
     const pageEl = this._textFrame.closest('x-layout-page') as { engine?: { variableContext?: PageVariableContext } } | null;
     const ctxVal = resolveVariableContextValue(pageEl?.engine?.variableContext, kind);
     const displayStr = ctxVal && ctxVal.length > 0 ? ctxVal : canonicalizeVariablePlaceholder(kind);
-
-    const activeSelection = this._cursorModel.selection;
-    const { start, end } = activeSelection?.normalized() ?? { start: null, end: null };
-    const insertAt = start?.textOffset ?? this._snapOffsetOutsideVariable(this._cursorModel.offset);
-    const deleteLen = end && start ? end.textOffset - start.textOffset : 0;
-    const plainBefore = model.plainText;
-
-    model.textContent = insertAtomicTokenIntoContent(model.textContent, insertAt, deleteLen, displayStr, {
-      variable: kind,
-    });
-    this._syncParagraphsOnSplice(model, plainBefore, insertAt, deleteLen, displayStr);
-    this._runMap = runMapFromContent(model.textContent);
-    this._cursorModel.selection = null;
-    this._cursorModel.offset = insertAt + displayStr.length;
-    this._cursorModel.bias = 'start';
-    this._taResyncAfterWindowChange();
-    this._textFrame.flushRender();
-    this._updateCursorPosition();
-    this._updateSelection();
-    this._manager._notifyTextChange(this);
-    return true;
+    return this._insertInlineToken(displayStr, { variable: kind });
   }
 
-  /** @internal `EditManager.insertDataField` 위임 진입점 */
+  /**
+   * @internal `EditManager.insertDataField` 위임 진입점
+   *
+   * 표시 문자열은 엔진 치환 규칙(`resolveVariableTokenDisplay`)을 따른다 — 미리보기 중이면
+   * 활성 레코드의 값(빈 값은 0폭 센티넬), 아니면 `«필드명»` 자리표시자다.
+   *
+   * @param fieldName - 데이터 병합 필드명 (빈 문자열이면 삽입하지 않는다)
+   * @returns 삽입 성공 여부
+   * @throws 없음
+   */
   _insertDataField(fieldName: string): boolean {
+    if (!fieldName) return false;
+    const token: VariableToken = {
+      content: canonicalizeVariablePlaceholder('dataField', fieldName),
+      variable: 'dataField',
+      dataFieldName: fieldName,
+    };
+    const pageEl = this._textFrame.closest('x-layout-page') as { engine?: { variableContext?: PageVariableContext } } | null;
+    return this._insertInlineToken(resolveVariableTokenDisplay(token, pageEl?.engine?.variableContext), token);
+  }
+
+  /**
+   * 원자 토큰을 현재 커서(또는 선택 영역을 대체하며)에 삽입한다 — 변수·데이터 필드 삽입의 공통 절차.
+   *
+   * @param displayStr - 화면에 표시될 토큰 문자열 (삽입 직후 커서는 그 길이만큼 뒤로 놓인다)
+   * @param tokenFields - 토큰에 기록할 원자 필드 (`variable` + 선택적 `dataFieldName`)
+   * @returns 삽입 성공 여부 (텍스트 모델이 없으면 `false`)
+   * @throws 없음
+   */
+  private _insertInlineToken(
+    displayStr: string,
+    tokenFields: { variable: TextVariableKind; dataFieldName?: string },
+  ): boolean {
     const model = this._textFrame.model;
     if (!model) return false;
 
-    const displayStr = fieldName;
     const activeSelection = this._cursorModel.selection;
     const { start, end } = activeSelection?.normalized() ?? { start: null, end: null };
     const insertAt = start?.textOffset ?? this._snapOffsetOutsideVariable(this._cursorModel.offset);
     const deleteLen = end && start ? end.textOffset - start.textOffset : 0;
     const plainBefore = model.plainText;
 
-    model.textContent = insertAtomicTokenIntoContent(model.textContent, insertAt, deleteLen, displayStr, {
-      variable: 'dataField',
-      dataFieldName: fieldName,
-    });
+    model.textContent = insertAtomicTokenIntoContent(model.textContent, insertAt, deleteLen, displayStr, tokenFields);
     this._syncParagraphsOnSplice(model, plainBefore, insertAt, deleteLen, displayStr);
     this._runMap = runMapFromContent(model.textContent);
     this._cursorModel.selection = null;

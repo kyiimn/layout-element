@@ -14,6 +14,7 @@ import { cloneFrameDataWithNewIds } from "@/utils/clone-layout-data";
 import { genUUID } from "@/utils/gen-uuid";
 import { normalizeParagraphBlocks } from "./style-resolver";
 import { collectEffectiveMasterFramesForSlot, resolvePageSlotPosMap } from "./master-resolver";
+import { forEachInlineBlockSegment } from "./document-walker";
 
 /**
  * 두 데이터 병합 레코드의 얕은 동등 판정 (변경감지 전용).
@@ -91,30 +92,17 @@ const buildMergeBlocks = (
       continue;
     }
 
-    const str = typeof orig === 'string' ? orig : orig.content;
-    if (!str.includes('\n')) {
-      if (str.length > 0) {
+    // 비-dataField 항목은 `substituteDataFieldRuns`가 참조를 그대로 반환하므로 `sub === orig`다.
+    // 문단 블록 구조는 원본의 `\n`에서 오므로 `orig`를 공유 분할 헬퍼로 분해한다
+    // (`document-walker.ts`의 `splitInlineContentIntoBlocks`와 동일 규칙 — 분할 규칙 비중복).
+    forEachInlineBlockSegment(
+      orig,
+      (segment) => {
         const current = blocks[blocks.length - 1];
-        if (current !== undefined && isNonEmptyInlineItem(sub)) {
-          current.runs.push(sub);
-        }
-      }
-      continue;
-    }
-
-    const parts = str.split('\n');
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i];
-      if (part !== undefined && part.length > 0) {
-        const current = blocks[blocks.length - 1];
-        if (current !== undefined) {
-          current.runs.push(typeof orig === 'string' ? part : { ...orig, content: part });
-        }
-      }
-      if (i < parts.length - 1) {
-        blocks.push({ hadDataField: false, runs: [] });
-      }
-    }
+        if (current !== undefined) current.runs.push(segment);
+      },
+      () => blocks.push({ hadDataField: false, runs: [] }),
+    );
   }
 
   return blocks;

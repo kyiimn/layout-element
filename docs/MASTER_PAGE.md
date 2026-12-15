@@ -153,6 +153,7 @@ stateDiagram-v2
 
 - **타입 (`src/types/layout/data-merge.type.ts`)**: `DataRecord = Record<string, string>`, `DataMergeOptions` (`recordsPerPage?: 'single' | number`, `tileColumns?`, `tileSpacing?`, `removeBlankLines?`).
 - **라이브 미리보기 (`DocumentEngine.dataRecordContext`)**: `_resolveMasterPages()`가 마스터 편집 뷰(`_masterVariableContext` 설정)가 아닐 때 `varCtx.dataRecord`를 주입하여 `resolveContentVariables`로 치환한다.
+- **빈 값 · 원본 정규화**: 치환 결과가 빈 문자열인 변수 토큰(빈 데이터 필드, 빈 섹션명)은 0폭 센티넬(`INLINE_MARKER_SENTINEL`)로 방출된다 — 화면·PDF에는 아무것도 그리지 않으면서 편집 파이프라인(`run-map`)에서 일반 원자 토큰처럼 보존된다(빈 문자열 런은 다음 입력·삭제·정규화에서 소실된다). `TextFrameEngine`은 `textContent` setter와 `data` setter에서 변수 토큰의 원본 `content`를 `canonicalizeVariableRuns`로 정규 플레이스홀더(`#`·`##`·`§`·`«필드명»`)로 정규화한다. 편집 레이어가 미리보기 값이 섞인 콘텐츠를 기록해도 원본은 항상 복원 가능하며, 미리보기 해제 시 자리표시자로 표시된다.
 - **일괄 병합 (`mergeDocumentData(template, records, options)`)**:
   - `recordsPerPage: 'single'`(기본): 레코드당 템플릿 전체 페이지를 복제하고 `cloneFrameDataWithNewIds(frame, remap)`으로 모든 ID를 재발급·리매핑한다.
   - `recordsPerPage: number`: 단일 페이지 템플릿을 `tileColumns × tileRows` 그리드 래퍼 프레임으로 배치한 타일 페이지를 생성한다.
@@ -236,7 +237,9 @@ stateDiagram-v2
    - `_masterId`, `_overriddenMasterFrameIds`, `_detachedMasterFrameIds`, `_sectionName`, `_marginOverridden` 필드를 `set data`, `_layoutStructure()`, `_rawData()`에서 모두 보존(`omit-when-*`).
    - `_collectChildrenData()`: `data-master-projected` 속성이 있는 DOM 자식은 **무조건 스킵**.
    - `_syncMasterProjectedDom()`: `PageEngine.masterProjectedEngines`와 DOM `x-layout-frame[data-master-projected="true"]`를 ID 기준으로 reconcile.
-   - **여백 점선 가이드(`_renderMarginGuide`)**: `paddingTop/Right/Bottom/Left` 안쪽 경계에 `[data-margin-guide]`(`MARGIN_GUIDE_BORDER = '1px dashed #d946ef'`)를 렌더링하고 `visibleGuide === false` 또는 4면 여백 0이면 제거한다. Shadow DOM `@media print`에서 `[data-margin-guide]`, `[data-bleed-trim]`, `[data-bleed-box]`를 모두 `display: none !important` 처리한다.
+    - **여백 점선 가이드(`_renderMarginGuide`)**: `paddingTop/Right/Bottom/Left` 안쪽 경계에 `[data-margin-guide]`(`MARGIN_GUIDE_BORDER = '1px dashed #d946ef'`)를 렌더링하고 `visibleGuide === false` 또는 4면 여백 0이면 제거한다. Shadow DOM `@media print`에서 `[data-margin-guide]`, `[data-bleed-trim]`, `[data-bleed-box]`를 모두 `display: none !important` 처리한다.
+3. **`LayoutDocumentElement`**:
+    - 접근자 `dataRecordContext: DataRecord | undefined`: 데이터 병합 미리보기용 활성 레코드(트랜지언트 — 문서 데이터에 저장되지 않는다). 설정 시 `DocumentEngine.dataRecordContext`에 전달하고 재조판·재렌더하며, `undefined`면 자리표시자로 복원한다. 이전 값과 같으면(`dataRecordsEqual`) 재조판하지 않는다.
 
 ### 6.2 텍스트 변수 토큰 원자 편집 (`run-map.ts`, `text-edit-controller.ts`, `text-navigation.ts`)
 
@@ -247,11 +250,13 @@ stateDiagram-v2
   - `Backspace`/`Delete`가 변수 토큰 경계에 닿으면 토큰 전체(`[entry.start, entry.end]`)를 원자 삭제한다.
   - 변수 토큰 경계에서 일반 텍스트 입력 시 새 문자는 `variable: undefined` 일반 런으로 삽입된다(토큰 오염 방지).
 - `EditManager.insertTextVariable(kind: TextVariableKind): boolean` — 현재 포커스된 `TextEditController`에 변수 토큰을 삽입한다.
+- `EditManager.insertDataField(fieldName: string): boolean` — 데이터 병합 필드 토큰(`variable: 'dataField'` + `dataFieldName`)을 삽입한다. 표시 문자열은 `resolveVariableTokenDisplay`(엔진 `master-resolver.ts` — 화면 치환과 동일 규칙: 레코드 값 / 빈 값 → 0폭 센티넬 / 레코드 없음 → `«필드명»`)의 단일 소스를 따르므로 삽입 직후 커서 오프셋이 화면 텍스트와 일치한다. 각주 편집 중이거나 포커스된 본문이 없으면 `false`.
 
 ### 6.3 잠금 해제 · Place Gun 자동 Override · Primary Flow (`edit-manager.ts`, `layout-selection-controller.ts`, `place-gun-controller.ts`)
 
 1. **`EditManager` API 및 이벤트**:
-   - `insertTextVariable(kind)`
+    - `insertTextVariable(kind)`
+    - `setDataRecordContext(record: DataRecord | undefined)`: 문서 호스트의 `dataRecordContext`에 미리보기 레코드를 주입(`undefined`면 해제)한다. 독립 페이지 구성(문서 호스트 없음)에서는 아무 작업도 하지 않는다.
    - `setMasterAutoOverrideHandler(handler | null)`: 호스트가 동기적으로 `overrideMasterFrameOnPage` + `element.data` 갱신을 수행해 실체화된 `LayoutFrameElement`를 반환하는 콜백(미등록 시 내부 `DocumentHost` 폴백 지원).
    - 이벤트 `masterOverrideRequest`: `masterOverrideDetail: { pageId, masterOriginId }` (`Ctrl/Cmd + Shift + Click` 시 발화, `allowMasterOverride === false` 경로면 차단).
    - 이벤트 `masterPrimaryActivateRequest`: `masterPrimaryActivateDetail: { pageId, rootMasterOriginId, targetMasterOriginId, kind: 'text' | 'image', clientX, clientY }` (텍스트 모드 클릭 또는 선택 모드 더블클릭 시 발화).

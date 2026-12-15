@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DocumentData, MasterPageData, PageData, TextInlineData } from '@/types';
+import { INLINE_MARKER_SENTINEL } from '@/constants';
 import { normalizeDocumentData } from '@/engine';
 import { DocumentEngine } from '@/engine/document-engine';
 import { PageEngine } from '@/engine/page-engine';
@@ -104,7 +105,7 @@ describe('resolveContentVariables — dataField 라이브 해석', () => {
     expect(resolved[0]).toMatchObject({ content: '«Company»', variable: 'dataField' });
   });
 
-  it('레코드에 필드가 없으면 빈 문자열로 치환한다', () => {
+  it('레코드에 필드가 없으면 보이지 않는 0폭 센티넬로 치환한다', () => {
     const content: (string | TextInlineData)[] = [makeDataFieldRun('Missing')];
     const resolved = resolveContentVariables(content, {
       pageNumber: '1',
@@ -113,7 +114,7 @@ describe('resolveContentVariables — dataField 라이브 해석', () => {
       dataRecord: {},
     }) as (string | TextInlineData)[];
 
-    expect(resolved[0]).toMatchObject({ content: '', variable: 'dataField' });
+    expect(resolved[0]).toMatchObject({ content: INLINE_MARKER_SENTINEL, variable: 'dataField' });
   });
 
   it('dataField 미사용 콘텐츠는 dataRecord가 있어도 변하지 않는다 (byte-identity)', () => {

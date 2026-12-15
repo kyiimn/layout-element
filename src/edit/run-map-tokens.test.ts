@@ -6,6 +6,7 @@ import {
   expandRangeOutsideAtomicTokens,
   inlineToPlain,
   insertTextIntoInline,
+  insertAtomicTokenIntoContent,
   isAtomicTokenRun,
   isOffsetInsideAtomicToken,
   mergeAdjacentSameStyle,
@@ -25,6 +26,19 @@ import {
 } from "@/engine";
 
 describe("run-map atomic tokens & 0-width sentinels", () => {
+  it("inserts an empty-display atomic token as a 0-width sentinel that survives typing", () => {
+    const inserted = insertAtomicTokenIntoContent("To: !", 4, 0, "", {
+      variable: "dataField",
+      dataFieldName: "Phone",
+    });
+
+    expect(inserted).toEqual(["To: ", { content: INLINE_MARKER_SENTINEL, variable: "dataField", dataFieldName: "Phone" }, "!"]);
+
+    const typed = insertTextIntoInline(inserted, 0, "X");
+    expect(typed).toEqual(["XTo: ", { content: INLINE_MARKER_SENTINEL, variable: "dataField", dataFieldName: "Phone" }, "!"]);
+    expect(runMapFromContent(typed).filter(isAtomicTokenRun)).toHaveLength(1);
+  });
+
   it("prevents merging adjacent runs when either side is an atomic token", () => {
     const merged = mergeAdjacentSameStyle([
       { start: 0, end: 3, style: undefined },

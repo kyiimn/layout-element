@@ -9,7 +9,7 @@ import { LayoutTextFrameElement } from "./text-frame.element";
 import type { LayoutFrameElement } from "./frame.element";
 import { EditManager } from "@/edit/edit-manager";
 import type { EditManagerHost } from "@/edit/edit-manager-host";
-import { DocumentEngine, PageEngine, FrameEngine, TableEngine, pairGutterMm, resolvePageEffectiveNumbers } from "@/engine";
+import { DocumentEngine, PageEngine, FrameEngine, TableEngine, pairGutterMm, resolvePageEffectiveNumbers, dataRecordsEqual } from "@/engine";
 import type { FontLoaderEngine, ColorRegistryEngine } from "@/engine";
 import { collectStoryFrameIds } from "@/engine";
 import { FontLoader } from "@/resource/font-loader";
@@ -241,9 +241,18 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
    */
   get engine(): DocumentEngine | undefined { return this._engine; }
 
-  /** Transient data-merge preview record; not part of document data. */
+  /**
+   * 데이터 병합 미리보기용 활성 레코드 (트랜지언트 — 문서 데이터에 저장되지 않는다).
+   *
+   * 설정되면 엔진에 전달한 뒤 재조판·재렌더해 모든 데이터 필드가 이 레코드의 값으로
+   * 표시되고, `undefined`면 자리표시자(`«필드명»`)로 복원된다. 이전 값과 같으면 재조판하지 않는다.
+   *
+   * @param record - 활성 레코드. `undefined`면 미리보기 해제
+   * @returns 현재 설정된 활성 레코드 (없으면 `undefined`)
+   */
   get dataRecordContext(): DataRecord | undefined { return this._dataRecordContext; }
   set dataRecordContext(record: DataRecord | undefined) {
+    if (dataRecordsEqual(this._dataRecordContext, record)) return;
     this._dataRecordContext = record;
     if (this._engine) {
       this._engine.dataRecordContext = record;

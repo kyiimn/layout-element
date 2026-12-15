@@ -22,6 +22,7 @@
  */
 
 import type { DocumentEngine, PageEngine } from "@/engine";
+import type { DataRecord } from "@/types/layout/data-merge.type";
 
 /**
  * EditManager가 호스트 요소에 요구하는 표면 (page/document 공통).
@@ -79,4 +80,8 @@ export type EditManagerHost = {
    * 스레드 연결선 오버레이를 갱신한다 (문서·페이지 호스트 공통).
    */
   refreshThreadConnectors?(): void;
+  /**
+   * 데이터 병합 미리보기용 활성 레코드 (문서 호스트 전용, 트랜지언트).
+   */
+  dataRecordContext?: DataRecord;
 };

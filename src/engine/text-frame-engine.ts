@@ -104,7 +104,7 @@ import {
   type ResolvedBlockListMarker,
 } from "./list-numbering";
 import { computeLineHeightMm, resolveLineGap } from "./line-height";
-import { resolveContentVariables, canonicalizeVariablePlaceholder } from "./master-resolver";
+import { resolveContentVariables, canonicalizeVariableRuns } from "./master-resolver";
 import { dataRecordsEqual } from "./data-merge";
 import { valueEqual } from "@/utils/value-equal";
 import {
@@ -7109,7 +7109,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     this._invalidateListMarkerCaches();
     this._rawTextContent = this._isThreadtextFrame && options.content === ''
       ? this._rawTextContent
-      : options.content;
+      : canonicalizeVariableRuns(options.content);
     this._textContent = resolveContentVariables(this._rawTextContent, this._variableContext) ?? this._rawTextContent;
     this._plainTextCache = null;
     this._styleRuns = null;
@@ -7195,10 +7195,15 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   /**
    * 텍스트 콘텐츠를 설정한다.
    *
-   * @param value - 새 텍스트 콘텐츠.
+   * 변수 토큰의 `content`는 문맥에서 유도되는 표시 값이므로 정규 플레이스홀더로 정규화한 뒤
+   * 원본에 남긴다 — 편집 레이어가 미리보기 값이 섞인 콘텐츠를 기록해도 원본은 항상 복원 가능하다.
+   *
+   * @param value - 새 텍스트 콘텐츠
+   * @returns 없음
+   * @throws 없음
    */
   public set textContent(value: string | (string | TextInlineData)[]) {
-    this._rawTextContent = value;
+    this._rawTextContent = canonicalizeVariableRuns(value);
     const noteViewed = this._applyFootnoteReferenceView(value);
     this._textContent = resolveContentVariables(noteViewed, this._variableContext) ?? noteViewed;
     this._plainTextCache = null;
@@ -8408,23 +8413,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       }
     }
     const rawContent = this._rawTextContent;
-    const content = (() => {
-      if (!Array.isArray(rawContent)) return rawContent;
-      let hasVar = false;
-      for (const item of rawContent) {
-        if (typeof item === 'object' && item !== null && item.variable !== undefined) {
-          hasVar = true;
-          break;
-        }
-      }
-      if (!hasVar) return rawContent;
-      return rawContent.map((item) => {
-        if (typeof item === 'object' && item !== null && item.variable !== undefined) {
-          return { ...item, content: canonicalizeVariablePlaceholder(item.variable, item.dataFieldName) };
-        }
-        return item;
-      });
-    })();
+    const content = canonicalizeVariableRuns(rawContent);
     const isThreadtextFrame = this._isThreadtextFrame && this._contentFrom > 0;
     const normalizedParagraphs = normalizeParagraphBlocks(this._paragraphs);
     return {
