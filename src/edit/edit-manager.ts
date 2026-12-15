@@ -36,8 +36,8 @@ import type { LayoutSelectionElement } from "@/components/edit/selection.element
 import { SelectionRange } from "@/types/edit";
 import type { StorySelectionState } from "@/types/edit";
 import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, MasterAutoOverrideRequest, MasterPrimaryActivateDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, PlaceGunTargetElement, PlaceGunContentPlan, PlaceGunPlaceResult, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail, ZIndexOrder, ZOrderChangeEventDetail, ZOrderChangeGroup, AlignCapability, AlignSelectedOptions, DistributeSelectedOptions, AlignChangeEventDetail, AlignFrameChangeItem } from "@/types/edit";
-import type { TextVariableKind } from "@/types/layout/master-page.type";
-import type { StoryData, TableStoryData, TableData, PageData } from "@/types";
+import type { PageVariableContext, TextVariableKind } from "@/types/layout/master-page.type";
+import type { AtomicInlineTokenFields, StoryData, TableStoryData, TableData, PageData } from "@/types";
 import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle, FrameData, TextInlineData, TextAnchorData, CrossReferenceData, CrossReferenceDestinationType, CrossReferenceFormatData, TocInstanceData, TocStyleDefinition, IndexGenerateOptions, IndexKoreanSortMode, IndexMarkerData, IndexPageRangeType, IndexTopicData, EndnoteOptions, FootnoteOptions, NoteItemData, TextHighlightItem } from "@/types";
 import { DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
 import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, convertCrossReferenceToTextInDocument, generateOrUpdateToc, generateOrUpdateIndex,   computeDocumentNoteNumbers, type DocumentNoteNumbers,   syncEndnoteStories, patchEndnoteStoryBody, findNoteReferenceLocation, resolveEndnoteIdAtStoryOffset, collectReferencedNoteIds, collectCrossReferenceHighlightItems, findCrossReferenceTargetLocation, findCrossReferenceSourceLocation, findTextAnchorLocation, resolveCrossReferenceRangeAtOffset, resolveIndexMarkerLocation, resolveIndexMarkerPageTexts, resolveIndexMarkerStatuses, capitalizeIndexTopicLevels, mergeIndexTopics, findIndexOccurrences, type CrossReferenceHighlightToken, type IndexCapitalizeScope, type IndexMarkerStatus } from "@/engine";
@@ -53,7 +53,7 @@ import { ImageEditController } from "./image-edit-controller";
 import { DEFAULT_SHORTCUT_METRIC_STEPS, INLINE_MARKER_SENTINEL, PARAGRAPH_STYLE_FIELDS, TEXT_INLINE_STYLE_FIELDS, type ShortcutMetricSteps } from "@/constants";
 import { normalizeParagraphBlocks, shouldClearParagraphFieldOverride, areStructuredValuesEqual } from "@/engine/style-resolver";
 import { applyTransform, inverseTransform } from "@/engine/affine-transform";
-import { canonicalizeVariablePlaceholder } from "@/engine/master-resolver";
+import { canonicalizeVariablePlaceholder, resolveVariableContextValue } from "@/engine/master-resolver";
 import { deleteRangeFromRunMap, expandRangeOutsideAtomicTokens, insertAtomicTokenIntoContent, isLongDocTokenRun, resolveRunBaseStyleForOffset, runMapFromContent, snapOffsetOutsideAtomicToken, spliceParagraphBlocks } from "./run-map";
 import { spliceNoteContent } from "./note-content-splice";
 import { NoteTextController } from "./note-text-controller";
@@ -1425,8 +1425,8 @@ export class EditManager {
     const note = this.readFootnote(focused.footnoteId);
     if (note === undefined) return false;
     const covs = this.getNoteBlockCoverages(focused.footnoteId);
-    const ownerPage = covs[0]?.frameElement?.closest("x-layout-page") as { engine?: { variableContext?: Record<TextVariableKind, string> } } | null;
-    const ctxVal = ownerPage?.engine?.variableContext?.[kind];
+    const ownerPage = covs[0]?.frameElement?.closest("x-layout-page") as { engine?: { variableContext?: PageVariableContext } } | null;
+    const ctxVal = resolveVariableContextValue(ownerPage?.engine?.variableContext, kind);
     const displayStr = ctxVal && ctxVal.length > 0 ? ctxVal : canonicalizeVariablePlaceholder(kind);
     const { text: plain, runMap } = inlineToPlain(note.content);
     const sel = focused.selection;
@@ -6891,7 +6891,7 @@ export class EditManager {
     insertAt: number,
     deleteLen: number,
     displayStr: string,
-    tokenFields: Partial<Pick<TextInlineData, "variable" | "footnoteId" | "endnoteId" | "crossReferenceId" | "indexMarkerIds" | "textAnchorId" | "characterStyleName">>,
+    tokenFields: Partial<AtomicInlineTokenFields & Pick<TextInlineData, "characterStyleName">>,
   ): DocumentData {
     const storyIdx = doc.stories?.findIndex((s) => s.textFrameIds?.includes(frameId)) ?? -1;
     if (storyIdx >= 0 && doc.stories) {

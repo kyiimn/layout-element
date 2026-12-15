@@ -14,7 +14,7 @@
  * @file src/engine/document-engine.ts
  */
 
-import { DocumentData, LockupData, PageData, FrameData, TableData, PageVariableContext, DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS, type NoteItemData, type TextInlineData } from "@/types";
+import { DocumentData, LockupData, PageData, FrameData, TableData, PageVariableContext, DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS, type NoteItemData, type TextInlineData, type DataRecord } from "@/types";
 import { createLogger } from "@/utils/logger";
 import { normalizeDocumentData } from "./document-normalize";
 import { computeDocumentNoteNumbers } from "./note-numbering";
@@ -138,6 +138,9 @@ export class DocumentEngine {
   private _colorRegistry: ColorRegistryEngine;
   private _pageEngines: PageEngine[] = [];
   private _masterVariableContext: PageVariableContext | undefined = undefined;
+
+  /** 데이터 병합 활성 레코드 (런타임 전용, 직렬화 금지). */
+  private _dataRecordContext: DataRecord | undefined = undefined;
   private _hasNamedListSeedsActive = false;
   private _lastListCounterChangedIds: Set<string> = new Set();
   private _storyEngine: StoryEngine | null = null;
@@ -280,6 +283,11 @@ export class DocumentEngine {
   /** 마스터 편집 뷰 전용 동적 변수 문맥 오버라이드 설정 */
   set masterVariableContext(ctx: PageVariableContext | undefined) {
     this._masterVariableContext = ctx;
+  }
+
+  /** 데이터 병합 활성 레코드 설정 (런타임 전용 — 미리 보기/단일 레코드 채우기). */
+  set dataRecordContext(record: DataRecord | undefined) {
+    this._dataRecordContext = record;
   }
 
   get data(): DocumentData {
@@ -1174,6 +1182,9 @@ export class DocumentEngine {
         pageCount: String(this._pageEngines.length),
         sectionName: effectiveSections[i] ?? '',
       };
+      if (overrideCtx === undefined && this._dataRecordContext !== undefined) {
+        varCtx.dataRecord = this._dataRecordContext;
+      }
       if (pe.setMasterContext(projected, varCtx)) {
         pe.layout();
       }

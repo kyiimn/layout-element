@@ -73,9 +73,9 @@ stateDiagram-v2
 
 ### 2.1 `master-page.type.ts`
 
-- **`TextVariableKind`**: `'pageNumber' | 'pageCount' | 'sectionName'`
+- **`TextVariableKind`**: `'pageNumber' | 'pageCount' | 'sectionName' | 'dataField'`
 - **`PrimaryFlowKind`**: `'text' | 'image'`
-- **`PageVariableContext`**: `{ pageNumber: string; pageCount: string; sectionName: string }`
+- **`PageVariableContext`**: `{ pageNumber: string; pageCount: string; sectionName: string; dataRecord?: DataRecord }` — `dataRecord`는 데이터 병합(Data Merge) 활성 레코드(런타임 전용, `omit-when-undefined`, 직렬화 금지)
 - **`MasterPageData`**:
   - `id: string`, `prefix: string`, `name: string`
   - `basedOnMasterId?: string` (다단계 마스터 상속 체인, `omit-when-undefined`)
@@ -85,6 +85,7 @@ stateDiagram-v2
 ### 2.2 `text/text-inline.type.ts`
 
 - `TextInlineData.variable?: TextVariableKind` — 지정 시 엔진이 `PageVariableContext` 값으로 치환하여 조판한다 (`omit-when-undefined`).
+- `TextInlineData.dataFieldName?: string` — `variable === 'dataField'`일 때의 필드명(열 이름). `extractData`가 `content`를 캐노니컬라이즈로 덮어써도 필드 정체성을 보존한다 (`omit-when-undefined`).
 
 ### 2.3 `frame.type.ts`
 
@@ -130,9 +131,10 @@ stateDiagram-v2
 - `projectMasterFramesForPage({ pageId, masterId, overriddenMasterFrameIds, detachedMasterFrameIds, slotPos, masters })`:
   - 페이지의 `overriddenMasterFrameIds`와 `detachedMasterFrameIds`를 모두 제외한 뒤, 결정론적 ID(`masterproj:${pageId}:${originId}`)와 `lock: true`, `_masterProjected: true`, `masterOriginId`를 부여해 깊은 복제한다.
   - 조상이 `allowMasterOverride === false`이면 자식 프레임에도 전파한다.
-- `resolveContentVariables(content, ctx)` / `canonicalizeVariablePlaceholder(kind)`:
+- `resolveContentVariables(content, ctx)` / `canonicalizeVariablePlaceholder(kind, fieldName?)`:
   - `variable` 런이 하나도 없으면 **원본 배열 참조를 그대로 반환**(`WeakMap` 캐시 100% 보존).
-  - 저장/추출 시에는 `'pageNumber' → '#'`, `'pageCount' → '##'`, `'sectionName' → '§'` 플레이스홀더로 정규화한다.
+  - 저장/추출 시에는 `'pageNumber' → '#'`, `'pageCount' → '##'`, `'sectionName' → '§'`, `'dataField' → '«필드명»'` 플레이스홀더로 정규화한다.
+  - `variable === 'dataField'` 런은 `ctx.dataRecord[dataFieldName]`으로 치환한다. 활성 레코드가 없으면(`ctx.dataRecord === undefined`) 자리표시자를 유지하고, 레코드에 필드가 없으면 빈 문자열로 치환한다.
 - `collectDescendantMasterIds(masters, rootMasterId)` / `resolvePageSlotPosMap(doc)` / `resolvePageSlotPos(doc, pageId)`:
   - `buildRowTable` 기반으로 각 일반 페이지의 스프레드 슬롯 인덱스(`pos`)를 계산한다.
 

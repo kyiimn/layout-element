@@ -1,5 +1,6 @@
 import type { LockupData } from "./document.type";
 import type { PageData } from "./page.type";
+import type { DataRecord } from "./data-merge.type";
 
 /**
  * 동적 텍스트 변수 토큰 종류.
@@ -7,8 +8,9 @@ import type { PageData } from "./page.type";
  * - `'pageNumber'`: 현재 페이지의 유효 면 번호 (`resolvePageEffectiveNumbers` 산출값, 마스터 편집 뷰에서는 마스터 `prefix`)
  * - `'pageCount'`: 문서 전체 페이지 수 (`DocumentData.pages.length`)
  * - `'sectionName'`: 현재 페이지의 유효 섹션/장 이름 (`resolvePageEffectiveSections` 산출값)
+ * - `'dataField'`: 데이터 병합 필드 토큰 (`TextInlineData.dataFieldName`이 가리키는 레코드 필드 값)
  */
-export type TextVariableKind = 'pageNumber' | 'pageCount' | 'sectionName';
+export type TextVariableKind = 'pageNumber' | 'pageCount' | 'sectionName' | 'dataField';
 
 /**
  * 마스터 슬롯 내 주 콘텐츠 흐름 프레임 종류.
@@ -29,6 +31,12 @@ export type PageVariableContext = {
   pageCount: string;
   /** 현재 페이지의 유효 섹션 이름 (없으면 빈 문자열 '', 마스터 편집 모드 시 '[섹션이름]') */
   sectionName: string;
+  /**
+   * 현재 페이지에 바인딩된 데이터 병합 레코드. omit-when-undefined.
+   * 지정 시 `variable: 'dataField'` 런을 이 레코드 값으로 치환한다.
+   * 지정되지 않으면(`undefined`) 데이터 필드 런은 자리표시자 상태를 유지한다.
+   */
+  dataRecord?: DataRecord;
 };
 
 /**

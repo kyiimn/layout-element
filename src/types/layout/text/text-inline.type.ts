@@ -34,6 +34,13 @@ export type TextInlineData = {
    */
   variable?: TextVariableKind;
 
+  /**
+   * 데이터 병합 필드명 (열 이름). `variable === 'dataField'`일 때만 의미를 가진다.
+   * omit-when-undefined. `content`는 표시용 자리표시자로만 쓰이고,
+   * 필드의 정체성은 이 필드가 보존한다 (extractData의 캐노니컬라이즈가 content를 덮어써도 유지).
+   */
+  dataFieldName?: string;
+
   /** 각주 참조 토큰 ID (`DocumentData.footnotes[].id`). omit-when-undefined */
   footnoteId?: string;
 
@@ -53,7 +60,7 @@ export type TextInlineData = {
 /** 인라인 원자 토큰 판정의 대상 필드 (`TextInlineData`와 `RunEntry`의 공통 부분 집합). */
 export type AtomicInlineTokenFields = Pick<
   TextInlineData,
-  "variable" | "footnoteId" | "endnoteId" | "crossReferenceId" | "indexMarkerIds" | "textAnchorId"
+  "variable" | "dataFieldName" | "footnoteId" | "endnoteId" | "crossReferenceId" | "indexMarkerIds" | "textAnchorId"
 >;
 
 /**

@@ -22,6 +22,8 @@ export type RunEntry = {
   characterStyleName?: string;
   /** 동적 변수 토큰 종류. 지정된 런은 인접 런과 절대 병합하지 않으며 원자 토큰으로 동작한다. */
   variable?: TextVariableKind;
+  /** 데이터 병합 필드명 (`variable === 'dataField'`일 때). omit-when-undefined */
+  dataFieldName?: string;
   /** 각주 참조 토큰 ID (`DocumentData.footnotes[].id`). omit-when-undefined */
   footnoteId?: string;
   /** 미주 참조 토큰 ID (`DocumentData.endnotes[].id`). omit-when-undefined */
@@ -116,6 +118,7 @@ export function expandRangeOutsideAtomicTokens(
 const pickAtomicTokenFields = (entry: AtomicTokenFields): AtomicTokenFields => {
   return {
     ...(entry.variable !== undefined && { variable: entry.variable }),
+    ...(entry.dataFieldName !== undefined && { dataFieldName: entry.dataFieldName }),
     ...(entry.footnoteId !== undefined && { footnoteId: entry.footnoteId }),
     ...(entry.endnoteId !== undefined && { endnoteId: entry.endnoteId }),
     ...(entry.crossReferenceId !== undefined && { crossReferenceId: entry.crossReferenceId }),

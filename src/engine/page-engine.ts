@@ -29,6 +29,7 @@ import { prepareImageDecoder } from "./image-decoder";
 import { computeLineHeightMm, resolveLineGap } from "./line-height";
 import { filterOverlayCandidates } from "./overlay-filter";
 import { foldNamedStyle, resolveNamedStyle, areStructuredValuesEqual } from "./style-resolver";
+import { dataRecordsEqual } from "./data-merge";
 import { DEFAULT_LINE_GAP_MODE, DEFAULT_FONT_SIZE } from "@/constants";
 
 let _engineIdCounter = 0;
@@ -263,7 +264,8 @@ export class PageEngine {
     const ctxChanged =
       prevCtx?.pageNumber !== variableContext.pageNumber ||
       prevCtx?.pageCount !== variableContext.pageCount ||
-      prevCtx?.sectionName !== variableContext.sectionName;
+      prevCtx?.sectionName !== variableContext.sectionName ||
+      !dataRecordsEqual(prevCtx?.dataRecord, variableContext.dataRecord);
 
     if (!projChanged && !ctxChanged) return false;
 

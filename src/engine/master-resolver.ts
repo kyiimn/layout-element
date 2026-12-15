@@ -191,6 +191,12 @@ export const resolveContentVariables = (
     if (typeof item !== 'object' || item === null || item.variable === undefined) {
       return item;
     }
+    if (item.variable === 'dataField') {
+      // 활성 레코드가 없으면 자리표시자를 유지한다 (InDesign 미리보기 OFF와 동일).
+      const record = ctx.dataRecord;
+      if (record === undefined) return item;
+      return { ...item, content: record[item.dataFieldName ?? ''] ?? '' };
+    }
     const resolved =
       item.variable === 'pageNumber'
         ? ctx.pageNumber
@@ -204,11 +210,17 @@ export const resolveContentVariables = (
   });
 };
 
+const DATA_FIELD_PLACEHOLDER_OPEN = '«';
+const DATA_FIELD_PLACEHOLDER_CLOSE = '»';
+
 /**
  * 변수 토큰 종류별 저장용 플레이스홀더 문자열을 반환한다.
  * 페이지 번호가 바뀌어도 직렬화된 원본 `TextFrameData`가 불필요하게 흔들리지 않도록 한다.
  */
-export const canonicalizeVariablePlaceholder = (kind: TextVariableKind): string => {
+export const canonicalizeVariablePlaceholder = (
+  kind: TextVariableKind,
+  fieldName?: string,
+): string => {
   switch (kind) {
     case 'pageNumber':
       return '#';
@@ -216,6 +228,30 @@ export const canonicalizeVariablePlaceholder = (kind: TextVariableKind): string 
       return '##';
     case 'sectionName':
       return '§';
+    case 'dataField':
+      return fieldName ? `${DATA_FIELD_PLACEHOLDER_OPEN}${fieldName}${DATA_FIELD_PLACEHOLDER_CLOSE}` : '';
+  }
+};
+
+/**
+ * `PageVariableContext`에서 토큰 종류별 표시 값을 추출한다.
+ * `'dataField'`는 편집 레이어 `insertTextVariable` 경로에서 지원하지 않으므로 `undefined`를 반환한다
+ * (데이터 필드 삽입은 호스트가 별도 API로 제공).
+ */
+export const resolveVariableContextValue = (
+  ctx: PageVariableContext | undefined,
+  kind: TextVariableKind,
+): string | undefined => {
+  if (ctx === undefined) return undefined;
+  switch (kind) {
+    case 'pageNumber':
+      return ctx.pageNumber;
+    case 'pageCount':
+      return ctx.pageCount;
+    case 'sectionName':
+      return ctx.sectionName;
+    case 'dataField':
+      return undefined;
   }
 };
 

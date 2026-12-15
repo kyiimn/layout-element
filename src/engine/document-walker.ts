@@ -7,7 +7,7 @@
  */
 
 import { INLINE_MARKER_SENTINEL } from "../constants/defaults";
-import type { DocumentData, FrameData, StoryData, TextFrameData, TextInlineData } from "../types";
+import type { DocumentData, FrameData, StoryData, TextFrameData, TextInlineData, PageVariableContext } from "../types";
 import type { DocumentEngine } from "./document-engine";
 import { resolveContentVariables } from "./master-resolver";
 
@@ -91,7 +91,7 @@ export const splitInlineContentIntoBlocks = (
  */
 export const extractPlainParagraphText = (
   items: readonly (string | TextInlineData)[],
-  variableCtx?: { pageNumber: string; pageCount: string; sectionName: string },
+  variableCtx?: PageVariableContext,
 ): string => {
   const resolved = variableCtx ? resolveContentVariables(items as (string | TextInlineData)[], variableCtx) : items;
   const arr = Array.isArray(resolved) ? resolved : items;

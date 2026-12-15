@@ -73,6 +73,7 @@ const areInlineItemsEqual = (a: InlineItems, b: InlineItems): boolean => {
       itemA.content !== itemB.content ||
       itemA.characterStyleName !== itemB.characterStyleName ||
       itemA.variable !== itemB.variable ||
+      itemA.dataFieldName !== itemB.dataFieldName ||
       itemA.textAnchorId !== itemB.textAnchorId ||
       itemA.crossReferenceId !== itemB.crossReferenceId ||
       !areStringArraysEqual(itemA.indexMarkerIds, itemB.indexMarkerIds) ||

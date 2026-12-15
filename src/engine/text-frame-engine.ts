@@ -105,6 +105,7 @@ import {
 } from "./list-numbering";
 import { computeLineHeightMm, resolveLineGap } from "./line-height";
 import { resolveContentVariables, canonicalizeVariablePlaceholder } from "./master-resolver";
+import { dataRecordsEqual } from "./data-merge";
 import { valueEqual } from "@/utils/value-equal";
 import {
   hasAtomicTokenFields,
@@ -2320,6 +2321,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       const characterStyleName = typeof c === "string" ? undefined : c.characterStyleName;
       const rawStyle = typeof c === "string" ? undefined : c.textInlineStyle;
       const variable = typeof c === "string" ? undefined : c.variable;
+      const dataFieldName = typeof c === "string" ? undefined : c.dataFieldName;
       const footnoteId = typeof c === "string" ? undefined : c.footnoteId;
       const endnoteId = typeof c === "string" ? undefined : c.endnoteId;
       const crossReferenceId = typeof c === "string" ? undefined : c.crossReferenceId;
@@ -2379,6 +2381,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
             content: ch,
             textInlineStyle: style,
             ...(variable !== undefined && { variable }),
+            ...(dataFieldName !== undefined && { dataFieldName }),
             ...(footnoteId !== undefined && { footnoteId }),
             ...(endnoteId !== undefined && { endnoteId }),
             ...(crossReferenceId !== undefined && { crossReferenceId }),
@@ -7224,7 +7227,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     if (
       prev?.pageNumber === ctx?.pageNumber &&
       prev?.pageCount === ctx?.pageCount &&
-      prev?.sectionName === ctx?.sectionName
+      prev?.sectionName === ctx?.sectionName &&
+      dataRecordsEqual(prev?.dataRecord, ctx?.dataRecord)
     ) {
       return false;
     }
@@ -8416,7 +8420,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
       if (!hasVar) return rawContent;
       return rawContent.map((item) => {
         if (typeof item === 'object' && item !== null && item.variable !== undefined) {
-          return { ...item, content: canonicalizeVariablePlaceholder(item.variable) };
+          return { ...item, content: canonicalizeVariablePlaceholder(item.variable, item.dataFieldName) };
         }
         return item;
       });

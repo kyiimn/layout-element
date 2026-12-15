@@ -65,9 +65,9 @@ import {
 } from "./hidden-textarea";
 import type { TextLineData } from "@/types/layout/text/text-line.type";
 import type { TextInlineData } from "@/types/layout/text/text-inline.type";
-import type { TextVariableKind } from "@/types/layout/master-page.type";
+import type { PageVariableContext, TextVariableKind } from "@/types/layout/master-page.type";
 import type { ParagraphBlockStyle } from "@/types/layout/text-frame.type";
-import { canonicalizeVariablePlaceholder } from "@/engine/master-resolver";
+import { canonicalizeVariablePlaceholder, resolveVariableContextValue } from "@/engine/master-resolver";
 import { TextEditCoordinateMapper } from "./text-edit-coordinate-mapper";
 import { EditManager } from "./edit-manager";
 import { DEFAULT_TEXT_ALIGN, DECORATION_THICKNESS_RATIO, DECORATION_MIN_THICKNESS_MM, TEXT_INLINE_STYLE_FIELDS, PARAGRAPH_STYLE_FIELDS, RIGHT_INDENT_TAB_CHAR, CURSOR_WIDTH_PX } from "@/constants";
@@ -3982,8 +3982,8 @@ export class TextEditController implements EditableTextSurface, PendingStyleTarg
     const model = this._textFrame.model;
     if (!model) return false;
 
-    const pageEl = this._textFrame.closest('x-layout-page') as { engine?: { variableContext?: Record<TextVariableKind, string> } } | null;
-    const ctxVal = pageEl?.engine?.variableContext?.[kind];
+    const pageEl = this._textFrame.closest('x-layout-page') as { engine?: { variableContext?: PageVariableContext } } | null;
+    const ctxVal = resolveVariableContextValue(pageEl?.engine?.variableContext, kind);
     const displayStr = ctxVal && ctxVal.length > 0 ? ctxVal : canonicalizeVariablePlaceholder(kind);
 
     const activeSelection = this._cursorModel.selection;
