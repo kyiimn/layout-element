@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { DocumentData, PageData, TextInlineData } from '@/types';
+import type { DocumentData, MasterPageData, PageData, TextInlineData } from '@/types';
 import { normalizeDocumentData } from '@/engine';
 import { DocumentEngine } from '@/engine/document-engine';
 import { PageEngine } from '@/engine/page-engine';
@@ -14,6 +14,7 @@ import {
   mergeDocumentData,
   resolveRecordContent,
 } from './data-merge';
+import { detectOversetText } from './overset-report';
 
 const makeDataFieldRun = (fieldName: string): TextInlineData => ({
   content: `«${fieldName}»`,
@@ -267,15 +268,35 @@ describe('mergeDocumentData — recordsPerPage: single', () => {
     expect(merged.pages).toEqual([]);
   });
 
-  it('다중 페이지 템플릿은 명시적 에러를 throw한다', () => {
+  it('다중 페이지 템플릿은 레코드당 전체 페이지를 복제한다', () => {
     const template = makeDoc(makePage('p1'));
     template.pages = [makePage('p1'), makePage('p2')];
-    expect(() => mergeDocumentData(template, [{ Company: 'A' }])).toThrow(/single-page/);
+    const merged = mergeDocumentData(template, [{ Company: 'A' }, { Company: 'B' }]);
+    expect(merged.pages).toHaveLength(4);
   });
 
-  it('recordsPerPage: number는 v1 범위 외 에러를 throw한다', () => {
+  it('recordsPerPage: number는 그리드 타일 페이지를 생성한다', () => {
     const template = makeTemplate();
-    expect(() => mergeDocumentData(template, [{ Company: 'A' }], { recordsPerPage: 2 })).toThrow(/not supported/);
+    const merged = mergeDocumentData(
+      template,
+      [{ Company: 'A' }, { Company: 'B' }, { Company: 'C' }, { Company: 'D' }],
+      { recordsPerPage: 4, tileColumns: 2, tileSpacing: 3 },
+    );
+    expect(merged.pages).toHaveLength(1);
+    const page = merged.pages![0]!;
+    expect(page.children).toHaveLength(4);
+    // 2열 × 2행 그리드, 타일 크기 = 템플릿 페이지 크기(210×297), 간격 3mm
+    expect(page.width).toBe(2 * 210 + 3);
+    expect(page.height).toBe(2 * 297 + 3);
+    expect(page.children![0]).toMatchObject({ position: 'absolute', left: 0, top: 0 });
+    expect(page.children![1]).toMatchObject({ position: 'absolute', left: 213, top: 0 });
+    expect(page.children![2]).toMatchObject({ position: 'absolute', left: 0, top: 300 });
+  });
+
+  it('recordsPerPage: number에 다중 페이지 템플릿을 넣으면 에러를 throw한다', () => {
+    const template = makeDoc(makePage('p1'));
+    template.pages = [makePage('p1'), makePage('p2')];
+    expect(() => mergeDocumentData(template, [{ Company: 'A' }], { recordsPerPage: 2 })).toThrow(/single-page/);
   });
 });
 
@@ -482,7 +503,10 @@ describe('DocumentEngine.dataRecordContext — 라이브 해석', () => {
 
     expect(merged.pages).toHaveLength(2);
     expect(merged.lockups).toBeUndefined();
-    expect(merged.stories).toBeUndefined();
+    expect(merged.stories).toHaveLength(2);
+    const story0 = merged.stories![0]!;
+    expect(story0.id).not.toBe('st-1');
+    expect(story0.textFrameIds).not.toEqual(['tf-1']);
 
     const p0 = merged.pages![0]!;
     const p1 = merged.pages![1]!;
@@ -602,5 +626,310 @@ describe('DocumentEngine.dataRecordContext — 라이브 해석', () => {
       { styleName: 'BodyStyle' },
       { styleName: 'BodyStyle' },
     ]);
+  });
+});
+
+describe('mergeDocumentData — 마스터 슬롯 dataField 베이킹', () => {
+  it('마스터 프레임의 dataField를 페이지에 베이킹하고 masterId를 제거한다', () => {
+    const master: MasterPageData = {
+      id: 'm1',
+      prefix: 'A',
+      name: '마스터',
+      pages: [
+        makePage('ms1', [
+          {
+            id: 'mf1',
+            type: 'frame',
+            position: 'absolute',
+            left: 10,
+            top: 10,
+            width: 150,
+            height: 20,
+            masterLayer: 'underlay',
+            children: makeTextFrameContent([makeDataFieldRun('Company')]),
+          },
+        ]),
+      ],
+    };
+
+    const page = makePage('p1');
+    page.masterId = 'm1';
+    const doc: DocumentData = { ...makeDoc(page), masters: [master] };
+
+    const merged = mergeDocumentData(doc, [{ Company: 'Adobe' }]);
+    const p0 = merged.pages![0]!;
+
+    expect(p0.masterId).toBeUndefined();
+    expect(p0.children).toHaveLength(1);
+
+    const baked = p0.children![0]!;
+    expect(baked.id).not.toBe('mf1');
+    expect(baked.masterLayer).toBeUndefined();
+
+    const textFrame = Array.isArray(baked.children) ? null : baked.children;
+    if (!textFrame || textFrame.type !== 'text-frame' || !Array.isArray(textFrame.content)) {
+      throw new Error('expected baked text-frame');
+    }
+    const run = textFrame.content.find((item) => typeof item !== 'string') as TextInlineData;
+    expect(run.content).toBe('Adobe');
+    expect(run.variable).toBeUndefined();
+    expect(run.dataFieldName).toBeUndefined();
+  });
+});
+
+describe('detectOversetText — 오버셋 리포트', () => {
+  it('넘치는 텍스트 프레임을 보고한다', async () => {
+    const font = FontLoaderEngineImpl.create();
+    await font.init([{ family: 'sans-serif', ttfFilename: '', base64Data: '' }]);
+    const color = ColorRegistryEngineImpl.create();
+    color.init({});
+
+    const page = makePage('p1', [
+      {
+        id: 'f-1',
+        type: 'frame',
+        position: 'absolute',
+        left: 0,
+        top: 0,
+        width: 50,
+        height: 8,
+        children: {
+          type: 'text-frame',
+          id: 'tf-over',
+          content: ['이것은 매우 긴 본문 텍스트로, 프레임 높이를 크게 초과합니다.'],
+          column: [50],
+          gap: [],
+          paragraphStyle: {},
+          textStyle: {},
+        },
+      },
+    ]);
+
+    const report = detectOversetText(makeDoc(page), font, color, 96 / 25.4);
+    expect(report.total).toBeGreaterThan(0);
+    expect(report.frames[0]?.overflowLines).toBeGreaterThan(0);
+  });
+
+  it('넘치지 않으면 빈 리포트를 반환한다', async () => {
+    const font = FontLoaderEngineImpl.create();
+    await font.init([{ family: 'sans-serif', ttfFilename: '', base64Data: '' }]);
+    const color = ColorRegistryEngineImpl.create();
+    color.init({});
+
+    const page = makePage('p1', [
+      {
+        id: 'f-1',
+        type: 'frame',
+        position: 'absolute',
+        left: 0,
+        top: 0,
+        width: 200,
+        height: 40,
+        children: makeTextFrameContent(['짧은 텍스트']),
+      },
+    ]);
+
+    const report = detectOversetText(makeDoc(page), font, color, 96 / 25.4);
+    expect(report.total).toBe(0);
+  });
+});
+
+describe('스레드 리매핑 · 마스터 베이킹 억제 · 타일링 메타 정리 검증', () => {
+  it('스토리 content의 dataField를 구체화하고 textFrameIds를 레코드별 신규 ID로 리매핑하며 빈 paragraphs를 제거한다', () => {
+    const p1 = makePage('p1', [
+      {
+        id: 'f-1',
+        type: 'frame',
+        position: 'absolute',
+        left: 0,
+        top: 0,
+        width: 100,
+        height: 40,
+        children: { ...makeTextFrameContent([]), id: 'tf-a' },
+      },
+    ]);
+    const p2 = makePage('p2', [
+      {
+        id: 'f-2',
+        type: 'frame',
+        position: 'absolute',
+        left: 0,
+        top: 0,
+        width: 100,
+        height: 40,
+        children: { ...makeTextFrameContent([]), id: 'tf-b' },
+      },
+    ]);
+    const doc: DocumentData = {
+      ...makeDoc(p1),
+      pages: [p1, p2],
+      stories: [
+        {
+          id: 'st-1',
+          textFrameIds: ['tf-a', 'tf-b'],
+          content: [makeDataFieldRun('Body')],
+          paragraphs: [{ styleName: 'OptionalStyle' }],
+        },
+      ],
+    };
+
+    const merged = mergeDocumentData(doc, [{ Body: '' }, { Body: '둘째 레코드' }], {
+      removeBlankLines: true,
+    });
+
+    expect(merged.pages).toHaveLength(4);
+    expect(merged.stories).toHaveLength(2);
+
+    const st0 = merged.stories![0]!;
+    const st1 = merged.stories![1]!;
+    expect(st0.id).not.toBe('st-1');
+    expect(st0.id).not.toBe(st1.id);
+    expect(st0.content).toEqual([]);
+    expect(st0.paragraphs).toBeUndefined();
+    expect(st1.content).toEqual([{ content: '둘째 레코드' }]);
+
+    const p0TfId = (merged.pages![0]!.children![0]!.children as { id: string }).id;
+    const p1TfId = (merged.pages![1]!.children![0]!.children as { id: string }).id;
+    expect(st0.textFrameIds).toEqual([p0TfId, p1TfId]);
+    expect(p0TfId).not.toBe('tf-a');
+    expect(p1TfId).not.toBe('tf-b');
+  });
+
+  it('마스터 베이킹 시 overriddenMasterFrameIds/detachedMasterFrameIds를 억제하고 underlay → own → overlay 순서를 유지한다', () => {
+    const doc: DocumentData = {
+      ...makeDoc({
+        ...makePage('p1', [
+          {
+            id: 'own-1',
+            type: 'frame',
+            position: 'absolute',
+            left: 0,
+            top: 0,
+            width: 50,
+            height: 20,
+            children: makeTextFrameContent(['OWN']),
+          },
+        ]),
+        masterId: 'm-1',
+        overriddenMasterFrameIds: ['m-suppressed-ovr'],
+        detachedMasterFrameIds: ['m-suppressed-det'],
+      }),
+      masters: [
+        {
+          id: 'm-1',
+          prefix: 'A',
+          name: 'Master',
+          pages: [
+            makePage('mp-1', [
+              {
+                id: 'm-under',
+                type: 'frame',
+                position: 'absolute',
+                left: 0,
+                top: 0,
+                width: 50,
+                height: 20,
+                masterLayer: 'underlay',
+                children: makeTextFrameContent([makeDataFieldRun('Under')]),
+              },
+              {
+                id: 'm-suppressed-ovr',
+                type: 'frame',
+                position: 'absolute',
+                left: 0,
+                top: 0,
+                width: 50,
+                height: 20,
+                children: makeTextFrameContent(['SKIP_OVR']),
+              },
+              {
+                id: 'm-suppressed-det',
+                type: 'frame',
+                position: 'absolute',
+                left: 0,
+                top: 0,
+                width: 50,
+                height: 20,
+                children: makeTextFrameContent(['SKIP_DET']),
+              },
+              {
+                id: 'm-over',
+                type: 'frame',
+                position: 'absolute',
+                left: 0,
+                top: 0,
+                width: 50,
+                height: 20,
+                masterLayer: 'overlay',
+                children: makeTextFrameContent([makeDataFieldRun('Over')]),
+              },
+            ]),
+          ],
+        },
+      ],
+    };
+
+    const merged = mergeDocumentData(doc, [{ Under: 'U1', Over: 'O1' }]);
+    const children = merged.pages![0]!.children!;
+    expect(children).toHaveLength(3);
+    expect((children[0]!.children as { content: unknown }).content).toEqual([{ content: 'U1' }]);
+    expect((children[1]!.children as { content: unknown }).content).toEqual(['OWN']);
+    expect((children[2]!.children as { content: unknown }).content).toEqual([{ content: 'O1' }]);
+    expect(children[0]!.masterLayer).toBeUndefined();
+    expect(children[2]!.masterLayer).toBeUndefined();
+  });
+
+  it('타일링 모드에서도 masterId·overriddenMasterFrameIds·detachedMasterFrameIds·marginOverridden을 제거한다', () => {
+    const doc: DocumentData = {
+      ...makeDoc({
+        ...makePage('p1', []),
+        masterId: 'm-1',
+        overriddenMasterFrameIds: ['x'],
+        detachedMasterFrameIds: ['y'],
+        marginOverridden: true,
+      }),
+      masters: [
+        {
+          id: 'm-1',
+          prefix: 'A',
+          name: 'M',
+          pages: [
+            makePage('mp-1', [
+              {
+                id: 'm-f',
+                type: 'frame',
+                position: 'absolute',
+                left: 0,
+                top: 0,
+                width: 40,
+                height: 20,
+                children: makeTextFrameContent([makeDataFieldRun('Name')]),
+              },
+            ]),
+          ],
+        },
+      ],
+    };
+
+    const merged = mergeDocumentData(doc, [{ Name: 'A' }, { Name: 'B' }], { recordsPerPage: 2 });
+    const outPage = merged.pages![0]!;
+    expect(outPage.masterId).toBeUndefined();
+    expect(outPage.overriddenMasterFrameIds).toBeUndefined();
+    expect(outPage.detachedMasterFrameIds).toBeUndefined();
+    expect(outPage.marginOverridden).toBeUndefined();
+    expect(outPage.children).toHaveLength(2);
+  });
+
+  it('잘못된 tileColumns · tileSpacing · 빈 pages 입력 시 명시적 에러를 throw한다', () => {
+    const doc = makeDoc(makePage('p1', []));
+    expect(() =>
+      mergeDocumentData(doc, [{ A: '1' }], { recordsPerPage: 2, tileColumns: 0 }),
+    ).toThrow();
+    expect(() =>
+      mergeDocumentData(doc, [{ A: '1' }], { recordsPerPage: 2, tileSpacing: -1 }),
+    ).toThrow();
+    expect(() =>
+      mergeDocumentData({ ...doc, pages: [] }, [{ A: '1' }], { recordsPerPage: 'single' }),
+    ).toThrow();
   });
 });

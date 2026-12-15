@@ -148,6 +148,18 @@ stateDiagram-v2
    - **단방향 회피 규칙**: 투영 마스터 프레임(`consumer.isMasterProjected === true`)은 일반 페이지 프레임을 회피하지 않으며, 일반 페이지 프레임은 투영 마스터 프레임(underlay/overlay 무관)을 항상 회피한다.
 3. **`TextFrameEngine`**:
    - `updateVariableContext(ctx)`: 문맥 값이 변경되었고 `_rawTextContent`에 실제 `variable` 런이 존재할 때만 `_textContent` 갱신 및 캐시 무효화(`variable` 미사용 문단은 캐시 무효화 0회).
+
+### 3.4 데이터 병합 엔진 (`src/engine/data-merge.ts`, `src/engine/overset-report.ts`)
+
+- **타입 (`src/types/layout/data-merge.type.ts`)**: `DataRecord = Record<string, string>`, `DataMergeOptions` (`recordsPerPage?: 'single' | number`, `tileColumns?`, `tileSpacing?`, `removeBlankLines?`).
+- **라이브 미리보기 (`DocumentEngine.dataRecordContext`)**: `_resolveMasterPages()`가 마스터 편집 뷰(`_masterVariableContext` 설정)가 아닐 때 `varCtx.dataRecord`를 주입하여 `resolveContentVariables`로 치환한다.
+- **일괄 병합 (`mergeDocumentData(template, records, options)`)**:
+  - `recordsPerPage: 'single'`(기본): 레코드당 템플릿 전체 페이지를 복제하고 `cloneFrameDataWithNewIds(frame, remap)`으로 모든 ID를 재발급·리매핑한다.
+  - `recordsPerPage: number`: 단일 페이지 템플릿을 `tileColumns × tileRows` 그리드 래퍼 프레임으로 배치한 타일 페이지를 생성한다.
+  - **마스터 베이킹**: `collectEffectiveMasterFramesForSlot` + `resolvePageSlotPosMap`으로 유효 마스터 프레임을 산출(`overriddenMasterFrameIds`/`detachedMasterFrameIds` 억제)하여 `dataField` 구체화·마스터 마커 재귀 제거 후 페이지 `children`(`underlay` → `own` → `overlay`)에 베이킹하고 `masterId`/오버라이드/디태치/페이지번호/가이드/스토리 메타를 정리(`stripPageMergeMeta`)한다.
+  - **빈 줄 제거 · 문단 스타일 정합**: `removeBlankLines`는 원본에서 `dataField`를 포함했으나 치환 후 비어 있는 블록만 제거하며(원래 빈 줄·다중 줄 필드 값 보존), `remapParagraphBlocks`가 `TextFrameData.paragraphs`·`StoryData.paragraphs` 인덱스를 재정렬한다.
+  - **스레드 병합 (`cloneStoriesForRecord`)**: 레코드별 `StoryData.id` 재발급, `textFrameIds` 리매핑, `story.content` 구체화를 수행한다.
+- **오버셋 리포트 (`detectOversetText(doc, fontLoader, colorRegistry, ppm?)`)**: 실제 조판 후 `TextFrameEngine.overflow > 0`인 가시 프레임을 집계해 `{ total, frames }`를 반환한다(`visible === false` 프레임 제외).
 4. **`PageEngine`**:
    - `setMasterContext(projectedFrames, variableContext)`: 투영 데이터 및 변수 문맥을 갱신하고 `_buildTree([..._masterProjectedData, ...childrenData])`로 단일 트리를 구성한다.
    - `extractData`: `!e.isMasterProjected`인 프레임만 방출.
@@ -283,6 +295,7 @@ stateDiagram-v2
   - `src/engine/__tests__/master-page.test.ts` — 다단계 상속, `resolvePageEffectiveSections`, 동적 변수 조판, `WeakMap` 캐시 무변경, `printPostData` 3그룹 정렬, Wave 2 `allowMasterOverride`/`primaryFlow`/`detachedMasterFrameIds` 정규화, 마스터 편집 뷰(`pageStart: 'left'`)
   - `src/engine/__tests__/spread-facing.test.ts` — `resolveFacingSide`(단면/2면/3면/4면), 1↔2+ 무손실 왕복, `syncDocumentSpreadMargins`(삽입/삭제/재정렬/면번호/1면 마스터/로컬 `marginOverridden`), `applyPageSpecToPages`/`applyPageSpecToMaster`, `resolveInsertedPageSlotPos`, Byte-Identity
   - `src/edit/master-edit.test.ts` — 변수 토큰 원자 삭제/커서 스냅, `PlaceGunController` 자동 Override & Primary 빈 영역 배치, `allowMasterOverride: false` 거부
+  - `src/types/layout/data-merge.type.test.ts` · `src/engine/master-resolver.test.ts` · `src/engine/document-engine.test.ts` · `src/engine/data-merge.test.ts` — 데이터 병합 토큰·라이브 미리보기·빈 줄 제거·`paragraphs` 재정렬·다중 페이지/타일링/마스터 베이킹/스레드 리매핑·오버셋 리포트·Byte-Identity
 - `packages/layout-editor`:
   - `src/components/page/master-edit-ops.test.ts`, `place-gun-master.test.ts`, `src/components/dialog/page-add-dialog.test.tsx`, `master-page-dialog.test.tsx`, `src/lib/editor-commands.test.ts`
 - `apps/pdf-gen`:

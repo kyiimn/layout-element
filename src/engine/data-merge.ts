@@ -2,8 +2,10 @@ import type { DataMergeOptions, DataRecord } from "@/types/layout/data-merge.typ
 import type {
   DocumentData,
   FrameData,
+  MasterPageData,
   PageData,
   ParagraphBlockStyle,
+  StoryData,
   TableData,
   TextInlineData,
   TextFrameData,
@@ -11,6 +13,7 @@ import type {
 import { cloneFrameDataWithNewIds } from "@/utils/clone-layout-data";
 import { genUUID } from "@/utils/gen-uuid";
 import { normalizeParagraphBlocks } from "./style-resolver";
+import { collectEffectiveMasterFramesForSlot, resolvePageSlotPosMap } from "./master-resolver";
 
 /**
  * 두 데이터 병합 레코드의 얕은 동등 판정 (변경감지 전용).
@@ -180,6 +183,26 @@ export const removeBlankLines = (
   return kept;
 };
 
+const resolveTextContent = (
+  content: (string | TextInlineData)[],
+  paragraphs: ParagraphBlockStyle[] | undefined,
+  record: DataRecord,
+  options?: { removeBlankLines?: boolean },
+): { content: (string | TextInlineData)[]; paragraphs?: ParagraphBlockStyle[] } => {
+  const substituted = substituteDataFieldRuns(content, record);
+  const resolvedContent = options?.removeBlankLines
+    ? removeBlankLines(content, substituted)
+    : substituted;
+  const resolvedParagraphs =
+    paragraphs !== undefined
+      ? remapParagraphBlocks(content, substituted, paragraphs, Boolean(options?.removeBlankLines))
+      : undefined;
+  return {
+    content: resolvedContent,
+    ...(resolvedParagraphs !== undefined && { paragraphs: resolvedParagraphs }),
+  };
+};
+
 const resolveFrameTreeContent = (
   frame: FrameData,
   record: DataRecord,
@@ -197,34 +220,23 @@ const resolveFrameTreeContent = (
 
   if (children.type === 'text-frame') {
     const textFrame: TextFrameData = children;
-    if (textFrame.content === undefined) return frame;
+    if (textFrame.content === undefined || !Array.isArray(textFrame.content)) return frame;
 
-    if (Array.isArray(textFrame.content)) {
-      const substituted = substituteDataFieldRuns(textFrame.content, record);
-      const resolvedContent = options?.removeBlankLines
-        ? removeBlankLines(textFrame.content, substituted)
-        : substituted;
-      const { paragraphs: origParagraphs, ...restTf } = textFrame;
-      const remappedParagraphs =
-        origParagraphs !== undefined
-          ? remapParagraphBlocks(
-              textFrame.content,
-              substituted,
-              origParagraphs,
-              Boolean(options?.removeBlankLines),
-            )
-          : undefined;
-      return {
-        ...frame,
-        children: {
-          ...restTf,
-          content: resolvedContent,
-          ...(remappedParagraphs !== undefined && { paragraphs: remappedParagraphs }),
-        },
-      };
-    }
-
-    return frame;
+    const { content: resolvedContent, paragraphs: resolvedParagraphs } = resolveTextContent(
+      textFrame.content,
+      textFrame.paragraphs,
+      record,
+      options,
+    );
+    const { content: _content, paragraphs: _paragraphs, ...restTf } = textFrame;
+    return {
+      ...frame,
+      children: {
+        ...restTf,
+        content: resolvedContent,
+        ...(resolvedParagraphs !== undefined && { paragraphs: resolvedParagraphs }),
+      },
+    };
   }
 
   if (children.type === 'table') {
@@ -281,12 +293,219 @@ const stripLockupIdsFromFrame = (frame: FrameData): FrameData => {
   return rest;
 };
 
+const stripMasterMarkers = (frame: FrameData): FrameData => {
+  const {
+    masterLayer: _masterLayer,
+    masterOriginId: _masterOriginId,
+    _masterProjected: _projected,
+    allowMasterOverride: _allowMasterOverride,
+    primaryFlow: _primaryFlow,
+    ...rest
+  } = frame;
+  const children = rest.children;
+  if (children === undefined) return rest;
+
+  if (Array.isArray(children)) {
+    return {
+      ...rest,
+      children: children.map(stripMasterMarkers),
+    };
+  }
+
+  if (children.type === 'table' && children.children !== undefined) {
+    return {
+      ...rest,
+      children: {
+        ...children,
+        children: children.children.map((row) => ({
+          ...row,
+          children: row.children.map((cell) => ({
+            ...cell,
+            children: cell.children.map(stripMasterMarkers),
+          })),
+        })),
+      },
+    };
+  }
+
+  return rest;
+};
+
+const stripPageMergeMeta = (
+  sourcePage: PageData,
+): Omit<
+  PageData,
+  | 'pageNumber'
+  | 'stories'
+  | 'guides'
+  | 'masterId'
+  | 'overriddenMasterFrameIds'
+  | 'detachedMasterFrameIds'
+  | 'marginOverridden'
+> => {
+  const {
+    pageNumber: _pageNumber,
+    stories: _pageStories,
+    guides: _pageGuides,
+    masterId: _masterId,
+    overriddenMasterFrameIds: _overridden,
+    detachedMasterFrameIds: _detached,
+    marginOverridden: _marginOverridden,
+    ...restPage
+  } = sourcePage;
+  return restPage;
+};
+
+const resolvePageContentForRecord = (
+  sourcePage: PageData,
+  record: DataRecord,
+  slotPos: number,
+  masters: readonly MasterPageData[],
+  remap: Map<string, string>,
+  options?: DataMergeOptions,
+): FrameData[] => {
+  const ownChildren = (sourcePage.children ?? []).map((frame) =>
+    resolveFrameTreeContent(frame, record, options),
+  );
+
+  if (sourcePage.masterId === undefined || masters.length === 0) {
+    return ownChildren.map((frame) => stripLockupIdsFromFrame(cloneFrameDataWithNewIds(frame, remap)));
+  }
+
+  const effective = collectEffectiveMasterFramesForSlot(masters, sourcePage.masterId, slotPos);
+  const suppressed = new Set([
+    ...(sourcePage.overriddenMasterFrameIds ?? []),
+    ...(sourcePage.detachedMasterFrameIds ?? []),
+  ]);
+  const surviving =
+    suppressed.size > 0 ? effective.filter((f) => !f.id || !suppressed.has(f.id)) : effective;
+
+  const underlay: FrameData[] = [];
+  const overlay: FrameData[] = [];
+  for (const masterFrame of surviving) {
+    const resolved = resolveFrameTreeContent(masterFrame, record, options);
+    const baked = stripMasterMarkers(stripLockupIdsFromFrame(cloneFrameDataWithNewIds(resolved, remap)));
+    if (masterFrame.masterLayer === 'overlay') overlay.push(baked);
+    else underlay.push(baked);
+  }
+
+  return [
+    ...underlay,
+    ...ownChildren.map((frame) => stripLockupIdsFromFrame(cloneFrameDataWithNewIds(frame, remap))),
+    ...overlay,
+  ];
+};
+
+const clonePageForRecord = (
+  sourcePage: PageData,
+  record: DataRecord,
+  slotPos: number,
+  masters: readonly MasterPageData[],
+  remap: Map<string, string>,
+  options?: DataMergeOptions,
+): PageData => {
+  const restPage = stripPageMergeMeta(sourcePage);
+  const sourceGuides = sourcePage.guides;
+  return {
+    ...restPage,
+    id: genUUID(),
+    ...(sourceGuides !== undefined && { guides: sourceGuides.map((g) => ({ ...g, id: genUUID() })) }),
+    children: resolvePageContentForRecord(sourcePage, record, slotPos, masters, remap, options),
+  };
+};
+
+const cloneStoriesForRecord = (
+  stories: readonly StoryData[],
+  record: DataRecord,
+  remap: Map<string, string>,
+  options?: DataMergeOptions,
+): StoryData[] =>
+  stories.map((story) => {
+    const { paragraphs: _origParagraphs, ...restStory } = story;
+    const cloned: StoryData = { ...restStory, id: genUUID() };
+
+    if (Array.isArray(story.content)) {
+      const { content, paragraphs } = resolveTextContent(story.content, story.paragraphs, record, options);
+      cloned.content = content;
+      if (paragraphs !== undefined) {
+        cloned.paragraphs = paragraphs;
+      }
+    } else if (_origParagraphs !== undefined) {
+      cloned.paragraphs = _origParagraphs;
+    }
+
+    if (story.textFrameIds !== undefined) {
+      cloned.textFrameIds = story.textFrameIds.map((id) => remap.get(id) ?? id);
+    }
+
+    return cloned;
+  });
+
+const buildTiledPages = (
+  sourcePage: PageData,
+  records: DataRecord[],
+  recordsPerPage: number,
+  slotPos: number,
+  masters: readonly MasterPageData[],
+  templateStories: readonly StoryData[],
+  options: DataMergeOptions,
+): { pages: PageData[]; stories: StoryData[] } => {
+  const tileColumns = options.tileColumns ?? Math.ceil(Math.sqrt(recordsPerPage));
+  if (!Number.isInteger(tileColumns) || tileColumns < 1) {
+    throw new Error('mergeDocumentData: tileColumns must be a positive integer');
+  }
+  const spacing = options.tileSpacing ?? 0;
+  if (!Number.isFinite(spacing) || spacing < 0) {
+    throw new Error('mergeDocumentData: tileSpacing must be a non-negative finite number');
+  }
+
+  const tileRows = Math.ceil(recordsPerPage / tileColumns);
+  const tileWidth = sourcePage.width;
+  const tileHeight = sourcePage.height;
+  const pageWidth = tileColumns * tileWidth + (tileColumns - 1) * spacing;
+  const pageHeight = tileRows * tileHeight + (tileRows - 1) * spacing;
+
+  const restSourcePage = stripPageMergeMeta(sourcePage);
+  const pages: PageData[] = [];
+  const stories: StoryData[] = [];
+
+  for (let start = 0; start < records.length; start += recordsPerPage) {
+    const chunk = records.slice(start, start + recordsPerPage);
+    const tiles: FrameData[] = chunk.map((record, i) => {
+      const remap = new Map<string, string>();
+      const col = i % tileColumns;
+      const row = Math.floor(i / tileColumns);
+      stories.push(...cloneStoriesForRecord(templateStories, record, remap, options));
+      return {
+        type: 'frame',
+        id: genUUID(),
+        position: 'absolute',
+        left: col * (tileWidth + spacing),
+        top: row * (tileHeight + spacing),
+        width: tileWidth,
+        height: tileHeight,
+        children: resolvePageContentForRecord(sourcePage, record, slotPos, masters, remap, options),
+      };
+    });
+    pages.push({
+      ...restSourcePage,
+      id: genUUID(),
+      width: pageWidth,
+      height: pageHeight,
+      children: tiles,
+    });
+  }
+
+  return { pages, stories };
+};
+
 /**
  * 템플릿 문서를 레코드 배열로 병합해 새 문서를 생성한다 (InDesign "데이터 병합" 대응).
  *
- * v1은 `recordsPerPage: 'single'`(레코드 1건 = 페이지 1장)만 지원하며, 템플릿은 단일
- * 페이지 문서여야 한다. 각 레코드마다 템플릿 페이지를 복제(id 재발급)하고 `dataField`
- * 토큰을 구체화한다. `recordsPerPage: number`(라벨 타일링)은 v1 범위 외다.
+ * - `recordsPerPage: 'single'` (기본): 레코드 1건 = 템플릿 전체 페이지 1벌. 각 레코드마다
+ *   템플릿의 모든 페이지를 복제(id 재발급)하고 `dataField` 토큰을 구체화한다.
+ * - `recordsPerPage: number N`: 레코드 1건 = 타일 1개. 템플릿(단일 페이지) 콘텐츠를
+ *   `tileColumns × tileRows` 그리드로 배치해 페이지당 최대 N개 타일을 생성한다.
  */
 export const mergeDocumentData = (
   template: DocumentData,
@@ -294,36 +513,50 @@ export const mergeDocumentData = (
   options?: DataMergeOptions,
 ): DocumentData => {
   const recordsPerPage = options?.recordsPerPage ?? 'single';
-  if (recordsPerPage !== 'single') {
-    throw new Error('mergeDocumentData: recordsPerPage !== "single" is not supported (v1)');
-  }
-
   const templatePages = template.pages ?? [];
-  if (templatePages.length !== 1) {
-    throw new Error('mergeDocumentData: template must be a single-page document (v1)');
-  }
-
+  const masters = template.masters ?? [];
+  const templateStories = template.stories ?? [];
+  const slotMap = resolvePageSlotPosMap(template);
   const { lockups: _docLockups, stories: _docStories, tableStories: _docTableStories, ...restDoc } = template;
+
   if (records.length === 0) {
     return { ...restDoc, pages: [] };
   }
 
-  const sourcePage = templatePages[0];
-  const { pageNumber: _pageNumber, stories: _pageStories, guides: sourceGuides, ...restPage } = sourcePage;
+  if (templatePages.length === 0) {
+    throw new Error('mergeDocumentData: template must have at least 1 page');
+  }
 
-  const mergedPages: PageData[] = records.map((record) => {
-    const resolvedChildren = (sourcePage.children ?? []).map((frame) =>
-      resolveFrameTreeContent(frame, record, options),
-    );
+  if (recordsPerPage === 'single') {
+    const pages: PageData[] = [];
+    const stories: StoryData[] = [];
+    for (const record of records) {
+      const remap = new Map<string, string>();
+      for (const sourcePage of templatePages) {
+        const slotPos = slotMap.get(sourcePage.id ?? '') ?? 0;
+        pages.push(clonePageForRecord(sourcePage, record, slotPos, masters, remap, options));
+      }
+      stories.push(...cloneStoriesForRecord(templateStories, record, remap, options));
+    }
     return {
-      ...restPage,
-      id: genUUID(),
-      ...(sourceGuides !== undefined && {
-        guides: sourceGuides.map((g) => ({ ...g, id: genUUID() })),
-      }),
-      children: resolvedChildren.map((frame) => stripLockupIdsFromFrame(cloneFrameDataWithNewIds(frame))),
+      ...restDoc,
+      pages,
+      ...(stories.length > 0 && { stories }),
     };
-  });
+  }
 
-  return { ...restDoc, pages: mergedPages };
+  if (templatePages.length !== 1) {
+    throw new Error('mergeDocumentData: recordsPerPage as a number requires a single-page template');
+  }
+  if (!Number.isInteger(recordsPerPage) || recordsPerPage < 1) {
+    throw new Error('mergeDocumentData: recordsPerPage must be a positive integer');
+  }
+  const sourcePage = templatePages[0];
+  const slotPos = slotMap.get(sourcePage.id ?? '') ?? 0;
+  const tiled = buildTiledPages(sourcePage, records, recordsPerPage, slotPos, masters, templateStories, options ?? {});
+  return {
+    ...restDoc,
+    pages: tiled.pages,
+    ...(tiled.stories.length > 0 && { stories: tiled.stories }),
+  };
 };

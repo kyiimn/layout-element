@@ -24,7 +24,12 @@ import { genUUID } from "./gen-uuid";
  * 필드(내용·기하·스타일·contentUid/groupMember 등 콘텐츠 메타데이터)는
  * 그대로 보존하고, 원본 데이터는 변이하지 않는다.
  *
+ * 선택적 `remap` 맵을 전달하면 각 노드의 `기존 id → 새 id` 매핑을 기록한다.
+ * 스레딩(`StoryData.textFrameIds`)처럼 복제본의 id를 외부 레지스트리와 다시
+ * 연결해야 할 때 사용한다. `remap`을 생략한 기존 호출부는 동작이 변하지 않는다.
+ *
  * @param data - 복제할 프레임 데이터 (`extractData` 결과)
+ * @param remap - `기존 id → 새 id` 매핑 기록용 맵 (선택)
  * @returns 루트와 모든 자손에 새 id가 발급된 깊은 복제본
  * @throws 없음 — 지원하지 않는 자식 타입은 컴파일 타임에 배제된다
  *
@@ -34,16 +39,18 @@ import { genUUID } from "./gen-uuid";
  * parent.appendChildData(newData);
  * ```
  */
-export const cloneFrameDataWithNewIds = (data: FrameData): FrameData => {
+export const cloneFrameDataWithNewIds = (data: FrameData, remap?: Map<string, string>): FrameData => {
+  const newId = genUUID();
+  if (data.id !== undefined) remap?.set(data.id, newId);
   const children = data.children;
   return {
     ...data,
-    id: genUUID(),
+    id: newId,
     ...(children !== undefined
       ? {
           children: Array.isArray(children)
-            ? children.map(cloneFrameDataWithNewIds)
-            : cloneLeafDataWithNewIds(children),
+            ? children.map((child) => cloneFrameDataWithNewIds(child, remap))
+            : cloneLeafDataWithNewIds(children, remap),
         }
       : {}),
   };
@@ -53,19 +60,24 @@ export const cloneFrameDataWithNewIds = (data: FrameData): FrameData => {
  * 중첩 프레임이 아닌 자식(문단/텍스트/이미지/테이블)을 새 id로 복제한다.
  *
  * @param data - 자식 데이터
+ * @param remap - `기존 id → 새 id` 매핑 기록용 맵 (선택)
  * @returns 새 id가 발급된 복제본
  * @throws 없음
  */
 const cloneLeafDataWithNewIds = (
   data: TextFrameData | TextData | ImageData | TableData,
+  remap?: Map<string, string>,
 ): TextFrameData | TextData | ImageData | TableData => {
   switch (data.type) {
     case "table":
-      return cloneTableDataWithNewIds(data);
+      return cloneTableDataWithNewIds(data, remap);
     case "text-frame":
     case "text":
-    case "image":
-      return { ...data, id: genUUID() };
+    case "image": {
+      const newId = genUUID();
+      if (data.id !== undefined) remap?.set(data.id, newId);
+      return { ...data, id: newId };
+    }
     default:
       return assertNeverChildData(data);
   }
@@ -75,42 +87,57 @@ const cloneLeafDataWithNewIds = (
  * 테이블 데이터를 새 id로 복제한다 (행·셀·셀 내부 프레임 포함).
  *
  * @param data - 테이블 데이터
+ * @param remap - `기존 id → 새 id` 매핑 기록용 맵 (선택)
  * @returns 새 id가 발급된 복제본
  * @throws 없음
  */
-const cloneTableDataWithNewIds = (data: TableData): TableData => ({
-  ...data,
-  id: genUUID(),
-  ...(data.children !== undefined
-    ? { children: data.children.map(cloneTableRowWithNewIds) }
-    : {}),
-});
+const cloneTableDataWithNewIds = (data: TableData, remap?: Map<string, string>): TableData => {
+  const newId = genUUID();
+  if (data.id !== undefined) remap?.set(data.id, newId);
+  return {
+    ...data,
+    id: newId,
+    ...(data.children !== undefined
+      ? { children: data.children.map((row) => cloneTableRowWithNewIds(row, remap)) }
+      : {}),
+  };
+};
 
 /**
  * 테이블 행 데이터를 새 id로 복제한다.
  *
  * @param data - 행 데이터
+ * @param remap - `기존 id → 새 id` 매핑 기록용 맵 (선택)
  * @returns 새 id가 발급된 복제본
  * @throws 없음
  */
-const cloneTableRowWithNewIds = (data: TableRowData): TableRowData => ({
-  ...data,
-  id: genUUID(),
-  children: data.children.map(cloneTableCellWithNewIds),
-});
+const cloneTableRowWithNewIds = (data: TableRowData, remap?: Map<string, string>): TableRowData => {
+  const newId = genUUID();
+  if (data.id !== undefined) remap?.set(data.id, newId);
+  return {
+    ...data,
+    id: newId,
+    children: data.children.map((cell) => cloneTableCellWithNewIds(cell, remap)),
+  };
+};
 
 /**
  * 테이블 셀 데이터를 새 id로 복제한다 (셀 내부 프레임 서브트리 포함).
  *
  * @param data - 셀 데이터
+ * @param remap - `기존 id → 새 id` 매핑 기록용 맵 (선택)
  * @returns 새 id가 발급된 복제본
  * @throws 없음
  */
-const cloneTableCellWithNewIds = (data: TableCellData): TableCellData => ({
-  ...data,
-  id: genUUID(),
-  children: data.children.map(cloneFrameDataWithNewIds),
-});
+const cloneTableCellWithNewIds = (data: TableCellData, remap?: Map<string, string>): TableCellData => {
+  const newId = genUUID();
+  if (data.id !== undefined) remap?.set(data.id, newId);
+  return {
+    ...data,
+    id: newId,
+    children: data.children.map((frame) => cloneFrameDataWithNewIds(frame, remap)),
+  };
+};
 
 /**
  * 자식 데이터 유니온의 컴파일 타임 소진 검사.

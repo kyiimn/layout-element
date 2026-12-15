@@ -16,13 +16,19 @@ export type DataRecord = Record<string, string>;
 /**
  * 데이터 병합 옵션.
  *
- * - `recordsPerPage: 'single'` (기본) — 레코드 1건당 페이지 1장 (폼레터/메일머지)
- * - `recordsPerPage: number` — 페이지당 N건 (라벨/카드 타일링, v1 범위 외)
+ * - `recordsPerPage: 'single'` (기본) — 레코드 1건당 템플릿 전체 페이지 1벌 (폼레터/메일머지)
+ * - `recordsPerPage: number` — 페이지당 N건 (라벨/카드 타일링)
  * - `removeBlankLines` — 빈 필드로만 이루어진 줄 제거 (InDesign "Remove Blank Lines For Empty Fields")
+ * - `tileColumns` — 타일링 시 페이지당 타일 열 수 (기본 `ceil(sqrt(N))`)
+ * - `tileSpacing` — 타일 사이 간격 (mm, 기본 0)
  */
 export type DataMergeOptions = {
-  /** 'single' = 레코드당 1페이지. number N = 페이지당 N레코드. 기본 'single'. */
+  /** 'single' = 레코드당 템플릿 전체 페이지 1벌. number N = 페이지당 N레코드. 기본 'single'. */
   recordsPerPage?: 'single' | number;
   /** 빈 필드만으로 구성된 줄 제거. 기본 false. */
   removeBlankLines?: boolean;
+  /** 타일링(`recordsPerPage: number`) 시 페이지당 타일 열 수. 기본 `ceil(sqrt(N))`. */
+  tileColumns?: number;
+  /** 타일 사이 간격 (mm). 기본 0. */
+  tileSpacing?: number;
 };
