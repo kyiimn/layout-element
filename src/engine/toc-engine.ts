@@ -49,16 +49,9 @@ export type BuiltTocPayload = {
   sourceHash: string;
 };
 
-const KO_COLLATOR = new Intl.Collator("ko-KR");
+import { fnv1aHex } from "./id-hash";
 
-const fnv1aHex = (input: string): string => {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
-};
+const KO_COLLATOR = new Intl.Collator("ko-KR");
 
 type TocSortNode = {
   entry: CollectedTocEntry;

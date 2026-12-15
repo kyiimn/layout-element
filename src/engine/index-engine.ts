@@ -11,6 +11,7 @@ import type {
   IndexCrossRefType,
   IndexGenerateOptions,
   IndexMarkerData,
+  IndexTopicCrossRef,
   IndexTopicData,
   ParagraphBlockStyle,
   StoryData,
@@ -27,10 +28,13 @@ import {
 import {
   ALPHA_INDEX_SECTIONS,
   KOREAN_INDEX_SECTIONS,
+  KOREAN_INDEX_SYLLABLE_SECTIONS,
+  compareIndexStrings,
   compareIndexTopics,
   resolveIndexSectionHeading,
 } from "./index-collator";
-import { resolvePageEffectiveNumbers } from "./page-order";
+import { fnv1aHex } from "./id-hash";
+import { resolvePageEffectiveNumbers, resolvePageEffectiveSections } from "./page-order";
 
 /** 다중 레벨 토픽 키 구분자. */
 const LEVEL_KEY_SEPARATOR = "\0";
@@ -65,6 +69,14 @@ const CROSS_REF_LABELS: Record<IndexCrossRefType, string> = {
   seeAlso: "함께 보기: ",
   seeHerein: "이 항목 참고: ",
   seeAlsoHerein: "이 항목 함께 보기: ",
+  seeAlsoAuto: "참고: ",
+  custom: "",
+};
+
+const resolveCrossRefLabel = (cr: IndexTopicCrossRef, hasContent: boolean): string => {
+  if (cr.type === "custom") return cr.label ?? "";
+  if (cr.type === "seeAlsoAuto") return hasContent ? "함께 보기: " : "참고: ";
+  return CROSS_REF_LABELS[cr.type];
 };
 
 /**
@@ -156,6 +168,7 @@ const computeMarkerEndPage = (
   blockIdx: number,
   blockStyleNames: readonly (string | undefined)[],
   lastPageIdx: number,
+  effectiveSections: readonly string[],
   resolveBlockPage: (bIdx: number) => number,
 ): number => {
   const lastBlockIdx = Math.max(0, blockStyleNames.length - 1);
@@ -200,16 +213,32 @@ const computeMarkerEndPage = (
       return Math.max(startPageIdx, resolveBlockPage(lastBlockIdx));
     case "toEndOfDocument":
       return lastPageIdx;
+    case "toEndOfSection": {
+      const startSection = effectiveSections[startPageIdx] ?? "";
+      let endPage = startPageIdx;
+      for (let p = startPageIdx; p <= lastPageIdx; p++) {
+        if ((effectiveSections[p] ?? "") === startSection) endPage = p;
+        else break;
+      }
+      return endPage;
+    }
   }
 };
 
 const collectAllMarkerRefs = (
   doc: DocumentData,
   documentEngine?: DocumentEngine,
+  includeHidden = false,
 ): CollectedMarkerRef[] => {
   const pages = doc.pages ?? [];
   if (pages.length === 0 || !doc.indexMarkers || doc.indexMarkers.length === 0) return [];
   const lastPageIdx = pages.length - 1;
+  const effectiveSections = resolvePageEffectiveSections(
+    pages.map((p, i) => ({
+      id: p.id ?? `page-${i}`,
+      ...(p.sectionName !== undefined && { sectionName: p.sectionName }),
+    })),
+  );
 
   const markerById = new Map<string, IndexMarkerData>();
   for (const m of doc.indexMarkers) markerById.set(m.id, m);
@@ -222,7 +251,7 @@ const collectAllMarkerRefs = (
   for (let pIdx = 0; pIdx < pages.length; pIdx++) {
     const page = pages[pIdx];
     if (page === undefined) continue;
-    const framePairs = collectTextFramesInReadingOrder(page.children, { includeHidden: false, includeTables: true });
+    const framePairs = collectTextFramesInReadingOrder(page.children, { includeHidden, includeTables: true });
     for (const { textFrame: ch } of framePairs) {
       const tfId = ch.id;
       const story = tfId ? storyByFrameId.get(tfId) : undefined;
@@ -256,6 +285,7 @@ const collectAllMarkerRefs = (
             hit.blockIdx,
             styleNames,
             lastPageIdx,
+            effectiveSections,
             (bIdx) => resolveBlockPage(bIdx, true),
           );
           refs.push({ marker, startPageIdx, endPageIdx });
@@ -280,6 +310,7 @@ const collectAllMarkerRefs = (
           hit.blockIdx,
           styleNames,
           lastPageIdx,
+          effectiveSections,
           () => pIdx,
         );
         refs.push({ marker, startPageIdx: pIdx, endPageIdx });
@@ -288,6 +319,32 @@ const collectAllMarkerRefs = (
   }
 
   return refs;
+};
+
+/**
+ * 마커 id → 유효 페이지 번호 텍스트("N" 또는 "N–M") 맵을 계산한다.
+ * `suppressPageNumber` 마커는 빈 문자열. 숨김 프레임 마커도 포함해 해석한다(패널 표시용).
+ */
+export const resolveIndexMarkerPageTexts = (
+  doc: DocumentData,
+  documentEngine?: DocumentEngine,
+): Map<string, string> => {
+  const pages = doc.pages ?? [];
+  const effectiveNumbers = resolvePageEffectiveNumbers(
+    pages.map((p, i) => ({ id: p.id ?? `page-${i}`, ...(p.pageNumber !== undefined && { pageNumber: p.pageNumber }) })),
+  );
+  const refs = collectAllMarkerRefs(doc, documentEngine, true);
+  const map = new Map<string, string>();
+  for (const r of refs) {
+    if (r.marker.pageRangeType === "suppressPageNumber") {
+      map.set(r.marker.id, "");
+      continue;
+    }
+    const s = effectiveNumbers[r.startPageIdx] ?? r.startPageIdx + 1;
+    const e = effectiveNumbers[r.endPageIdx] ?? r.endPageIdx + 1;
+    map.set(r.marker.id, s === e ? String(s) : `${s}${DEFAULT_INDEX_PAGE_RANGE}${e}`);
+  }
+  return map;
 };
 
 /**
@@ -304,7 +361,7 @@ export const buildIndexStoryPayload = (
     pages.map((p, i) => ({ id: p.id ?? `page-${i}`, ...(p.pageNumber !== undefined && { pageNumber: p.pageNumber }) })),
   );
 
-  const refs = collectAllMarkerRefs(doc, documentEngine);
+  const refs = collectAllMarkerRefs(doc, documentEngine, options.includeHiddenEntries === true);
   const refsByTopic = new Map<string, CollectedMarkerRef[]>();
   for (const r of refs) {
     const list = refsByTopic.get(r.marker.topicId) ?? [];
@@ -327,6 +384,19 @@ export const buildIndexStoryPayload = (
   const activeTopics = topics.filter(
     (t) => (refsByTopic.get(t.id)?.length ?? 0) > 0 || (t.crossRefs?.length ?? 0) > 0,
   );
+  const subentryTopicIds = new Set<string>();
+  for (const parent of activeTopics) {
+    const parentLevels = parent.levels.filter((lv): lv is string => typeof lv === "string" && lv.length > 0);
+    if (parentLevels.length === 0) continue;
+    for (const child of activeTopics) {
+      if (child.id === parent.id) continue;
+      const childLevels = child.levels.filter((lv): lv is string => typeof lv === "string" && lv.length > 0);
+      if (childLevels.length > parentLevels.length && parentLevels.every((lv, i) => childLevels[i] === lv)) {
+        subentryTopicIds.add(parent.id);
+        break;
+      }
+    }
+  }
   const byLevelKey = new Map<string, IndexTopicData>();
   for (const t of activeTopics) {
     const clean = t.levels.filter((lv): lv is string => typeof lv === "string" && lv.length > 0);
@@ -361,7 +431,8 @@ export const buildIndexStoryPayload = (
     }
   }
 
-  const sortedTopics = [...byLevelKey.values()].sort(compareIndexTopics);
+  const sortMode = doc.indexSortMode ?? "consonant";
+  const sortedTopics = [...byLevelKey.values()].sort((a, b) => compareIndexTopics(a, b, sortMode));
   const content: (string | TextInlineData)[] = [];
   const paragraphs: ParagraphBlockStyle[] = [];
 
@@ -405,9 +476,10 @@ export const buildIndexStoryPayload = (
 
     if (topic.crossRefs && topic.crossRefs.length > 0) {
       runs.push(seps.beforeCrossRef);
+      const hasContent = formattedPages.length > 0 || subentryTopicIds.has(topic.id);
       topic.crossRefs.forEach((cr, i) => {
         if (i > 0) runs.push(seps.betweenEntries);
-        const prefix = CROSS_REF_LABELS[cr.type];
+        const prefix = resolveCrossRefLabel(cr, hasContent);
         const targetTopic = topicById.get(cr.targetTopicId);
         const targetLabel = targetTopic?.levels.filter(Boolean).join(": ");
         runs.push(
@@ -434,15 +506,23 @@ export const buildIndexStoryPayload = (
   const topicsBySection = new Map<string, IndexTopicData[]>();
   for (const t of sortedTopics) {
     const rawSort = t.sortBy?.[0]?.trim() ?? "";
-    const secKey = resolveIndexSectionHeading(rawSort.length > 0 ? rawSort : t.levels[0]);
+    const secKey = resolveIndexSectionHeading(rawSort.length > 0 ? rawSort : t.levels[0], sortMode);
     const arr = topicsBySection.get(secKey);
     if (arr) arr.push(t);
     else topicsBySection.set(secKey, [t]);
   }
 
+  const baseSectionList =
+    sortMode === "consonantPlusVowel" ? KOREAN_INDEX_SYLLABLE_SECTIONS : KOREAN_INDEX_SECTIONS;
+  const koSectionKeys = new Set<string>(baseSectionList);
+  for (const s of topicsBySection.keys()) {
+    if (s === "기호" || s === "숫자" || (ALPHA_INDEX_SECTIONS as readonly string[]).includes(s)) continue;
+    koSectionKeys.add(s);
+  }
+  const koOrdered = [...koSectionKeys].sort((a, b) => compareIndexStrings(a, b, sortMode));
   const orderedSections: string[] =
     options.includeSectionHeadings && options.includeEmptySections === true
-      ? [...INDEX_BASE_SECTIONS, ...KOREAN_INDEX_SECTIONS, ...ALPHA_INDEX_SECTIONS]
+      ? [...INDEX_BASE_SECTIONS, ...koOrdered, ...ALPHA_INDEX_SECTIONS]
       : [...topicsBySection.keys()];
 
   for (const section of orderedSections) {
@@ -482,8 +562,23 @@ export const buildIndexStoryPayload = (
   return { content, paragraphs };
 };
 
+const resolveNewIndexStoryId = (doc: DocumentData, options: IndexGenerateOptions): string => {
+  if (options.replaceExisting !== false) return INDEX_STORY_ID;
+  const existingIds = new Set(
+    (doc.stories ?? []).map((s) => s.id).filter((id): id is string => typeof id === "string"),
+  );
+  let storyId = `story-index-${fnv1aHex(options.title)}`;
+  let serial = 1;
+  while (existingIds.has(storyId)) {
+    storyId = `story-index-${fnv1aHex(`${options.title}:${serial}`)}`;
+    serial++;
+  }
+  return storyId;
+};
+
 /**
  * 색인 스토리(`role: 'index'`)를 생성하거나 기존 색인 스토리를 제자리 갱신한다.
+ * `replaceExisting === false`면 기존 색인 스토리와 무관하게 신규 스토리를 생성한다.
  */
 export const generateOrUpdateIndex = (
   doc: DocumentData,
@@ -492,7 +587,8 @@ export const generateOrUpdateIndex = (
   documentEngine?: DocumentEngine,
 ): { doc: DocumentData; story: StoryData } => {
   const payload = buildIndexStoryPayload(doc, options, documentEngine);
-  const existingIdx = (doc.stories ?? []).findIndex((s) => s.role === "index");
+  const replaceExisting = options.replaceExisting !== false;
+  const existingIdx = replaceExisting ? (doc.stories ?? []).findIndex((s) => s.role === "index") : -1;
 
   const existing = existingIdx >= 0 ? doc.stories?.[existingIdx] : undefined;
   if (existing !== undefined && doc.stories) {
@@ -511,7 +607,7 @@ export const generateOrUpdateIndex = (
   }
 
   const story: StoryData = {
-    id: INDEX_STORY_ID,
+    id: resolveNewIndexStoryId(doc, options),
     role: "index",
     textFrameIds: targetFrameId ? [targetFrameId] : [],
     content: payload.content,

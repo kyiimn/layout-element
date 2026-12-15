@@ -154,6 +154,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
     | 'indexTopics'
     | 'indexMarkers'
     | 'indexOptions'
+    | 'indexSortMode'
     | 'footnotes'
     | 'footnoteOptions'
     | 'endnotes'
@@ -360,6 +361,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       ...(liveLongDoc.indexTopics !== undefined && { indexTopics: liveLongDoc.indexTopics }),
       ...(liveLongDoc.indexMarkers !== undefined && { indexMarkers: liveLongDoc.indexMarkers }),
       ...(liveLongDoc.indexOptions !== undefined && { indexOptions: liveLongDoc.indexOptions }),
+      ...(liveLongDoc.indexSortMode !== undefined && { indexSortMode: liveLongDoc.indexSortMode }),
       ...(liveLongDoc.footnotes !== undefined && { footnotes: liveLongDoc.footnotes }),
       ...(liveLongDoc.footnoteOptions !== undefined && { footnoteOptions: liveLongDoc.footnoteOptions }),
       ...(liveLongDoc.endnotes !== undefined && { endnotes: liveLongDoc.endnotes }),
@@ -1897,6 +1899,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
         ...(data.indexTopics !== undefined && { indexTopics: data.indexTopics }),
         ...(data.indexMarkers !== undefined && { indexMarkers: data.indexMarkers }),
         ...(data.indexOptions !== undefined && { indexOptions: data.indexOptions }),
+        ...(data.indexSortMode !== undefined && { indexSortMode: data.indexSortMode }),
         ...(data.footnotes !== undefined && { footnotes: data.footnotes }),
         ...(data.footnoteOptions !== undefined && { footnoteOptions: data.footnoteOptions }),
         ...(data.endnotes !== undefined && { endnotes: data.endnotes }),
@@ -2106,6 +2109,7 @@ export class LayoutDocumentElement extends HTMLElement implements EditManagerHos
       ...(liveLongDoc.indexTopics !== undefined && { indexTopics: liveLongDoc.indexTopics }),
       ...(liveLongDoc.indexMarkers !== undefined && { indexMarkers: liveLongDoc.indexMarkers }),
       ...(liveLongDoc.indexOptions !== undefined && { indexOptions: liveLongDoc.indexOptions }),
+      ...(liveLongDoc.indexSortMode !== undefined && { indexSortMode: liveLongDoc.indexSortMode }),
       ...(liveLongDoc.footnotes !== undefined && { footnotes: liveLongDoc.footnotes }),
       ...(liveLongDoc.footnoteOptions !== undefined && { footnoteOptions: liveLongDoc.footnoteOptions }),
       ...(liveLongDoc.endnotes !== undefined && { endnotes: liveLongDoc.endnotes }),

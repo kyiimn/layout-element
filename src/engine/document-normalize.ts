@@ -527,10 +527,27 @@ export const normalizeDocumentData = (raw: DocumentData): Required<Pick<Document
       delete base[listKey];
     }
   }
+  if (base.indexSortMode === "consonant") {
+    delete base.indexSortMode;
+  }
   for (const optKey of ["indexOptions", "footnoteOptions", "endnoteOptions"] as const) {
     const opt = base[optKey];
     if (opt === undefined) {
       delete base[optKey];
+      continue;
+    }
+    if (optKey === "indexOptions") {
+      const cleaned = { ...opt } as Record<string, unknown>;
+      if (cleaned.replaceExisting === true) delete cleaned.replaceExisting;
+      if (cleaned.includeHiddenEntries === false) delete cleaned.includeHiddenEntries;
+      if (Array.isArray(cleaned.levelStyleNames) && cleaned.levelStyleNames.every((v) => v === undefined)) {
+        delete cleaned.levelStyleNames;
+      }
+      if (Object.keys(cleaned).length === 0) {
+        delete base[optKey];
+      } else {
+        (base as Record<string, unknown>)[optKey] = cleaned;
+      }
       continue;
     }
     if (optKey === "footnoteOptions" || optKey === "endnoteOptions") {

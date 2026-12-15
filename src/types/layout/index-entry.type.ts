@@ -8,16 +8,28 @@ export type IndexPageRangeType =
   | "toNextUseOfStyle"
   | "toEndOfStory"
   | "toEndOfDocument"
+  | "toEndOfSection"
   | "forNextParagraphs"
   | "forNextPages"
   | "suppressPageNumber";
 
-export type IndexCrossRefType = "see" | "seeAlso" | "seeHerein" | "seeAlsoHerein";
+export type IndexCrossRefType =
+  | "see"
+  | "seeAlso"
+  | "seeHerein"
+  | "seeAlsoHerein"
+  | "seeAlsoAuto"
+  | "custom";
 
 export type IndexTopicCrossRef = {
   type: IndexCrossRefType;
   targetTopicId: string;
+  /** type === 'custom'일 때 사용자 정의 문구. omit-when-undefined */
+  label?: string;
 };
+
+/** 한글 색인 정렬/섹션 모드. 'consonant'(자음순 ㄱ..ㅎ) / 'consonantPlusVowel'(자음+모음순 가..하). */
+export type IndexKoreanSortMode = "consonant" | "consonantPlusVowel";
 
 export type IndexTopicData = {
   id: string;
@@ -51,6 +63,10 @@ export type IndexGenerateOptions = {
   pageNumberStyleName?: string;
   crossRefStyleName?: string;
   crossRefTopicStyleName?: string;
+  /** 기존 색인 스토리를 제자리 갱신할지(false면 신규 스토리 생성). 기본 true. omit-when-default */
+  replaceExisting?: boolean;
+  /** 숨김 프레임(visible: false)의 마커 포함 여부. 기본 false. omit-when-default */
+  includeHiddenEntries?: boolean;
   separators?: {
     followingTopic?: string;      // 기본 '  ' (공백 2칸)
     betweenPageNumbers?: string;  // 기본 ',\u2002' (쉼표 + EN 공백)

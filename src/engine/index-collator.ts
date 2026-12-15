@@ -6,7 +6,7 @@
  * @file src/engine/index-collator.ts
  */
 
-import type { IndexTopicData } from "../types";
+import type { IndexKoreanSortMode, IndexTopicData } from "../types";
 
 const CHOSEONG_TO_SECTION = [
   "ㄱ", "ㄱ", "ㄴ", "ㄷ", "ㄷ", "ㄹ", "ㅁ", "ㅂ", "ㅂ", "ㅅ",
@@ -22,18 +22,41 @@ export const ALPHA_INDEX_SECTIONS = [
   "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
 ] as const;
 
+/** 자음+모음순(가나다순) 섹션의 대표 기본 음절(초성+ㅏ). */
+export const KOREAN_INDEX_SYLLABLE_SECTIONS = [
+  "가", "나", "다", "라", "마", "바", "사", "아", "자", "차", "카", "타", "파", "하",
+] as const;
+
 const INDEX_COLLATOR = new Intl.Collator("ko-KR", { sensitivity: "base", numeric: true });
 
+const toChoseongSection = (section: string): string => {
+  if (section === "기호" || section === "숫자") return section;
+  const code = section.charCodeAt(0);
+  if (code >= 0xac00 && code <= 0xd7a3) {
+    const choseongIdx = Math.floor((code - 0xac00) / 588);
+    return CHOSEONG_TO_SECTION[choseongIdx] ?? "기호";
+  }
+  return section;
+};
+
 /**
- * 색인 문자열의 첫 글자를 기준으로 섹션 헤딩(`ㄱ..ㅎ`, `A..Z`, `숫자`, `기호`)을 판별한다.
+ * 색인 문자열의 첫 글자를 기준으로 섹션 헤딩을 판별한다.
+ * `consonant`(기본)는 초성 14자음(`ㄱ..ㅎ`), `consonantPlusVowel`은 완성형 한글에서
+ * 종성을 제거한 초성+중성 대표 음절(`가`, `고`...)을 반환한다. 영문/숫자/기호 규칙은 동일.
  */
-export const resolveIndexSectionHeading = (rawText: string): string => {
+export const resolveIndexSectionHeading = (
+  rawText: string,
+  mode: IndexKoreanSortMode = "consonant",
+): string => {
   const trimmed = rawText.trim();
   if (trimmed.length === 0) return "기호";
   const code = trimmed.charCodeAt(0);
 
   // 완성형 한글 (가..힣)
   if (code >= 0xac00 && code <= 0xd7a3) {
+    if (mode === "consonantPlusVowel") {
+      return String.fromCharCode(0xac00 + Math.floor((code - 0xac00) / 28) * 28);
+    }
     const choseongIdx = Math.floor((code - 0xac00) / 588);
     return CHOSEONG_TO_SECTION[choseongIdx] ?? "기호";
   }
@@ -77,11 +100,17 @@ const getSectionRank = (section: string): number => {
 };
 
 /**
- * 두 색인 문자열을 `기호 < 숫자 < ㄱ..ㅎ < A..Z` 순서와 `ko-KR` 콜레이터로 비교한다.
+ * 두 색인 문자열을 `기호 < 숫자 < 한글 < A..Z` 대분류 순위와 `ko-KR` 콜레이터로 비교한다.
+ * `consonant` 모드는 초성(ㄱ..ㅎ) 기준 세분 순위로 비교하고, `consonantPlusVowel` 모드는
+ * 초성+중성 음절 헤딩을 초성으로 정규화해 동일한 대분류 순위를 유지한 뒤 비교한다.
  */
-export const compareIndexStrings = (a: string, b: string): number => {
-  const secA = resolveIndexSectionHeading(a);
-  const secB = resolveIndexSectionHeading(b);
+export const compareIndexStrings = (
+  a: string,
+  b: string,
+  mode: IndexKoreanSortMode = "consonant",
+): number => {
+  const secA = toChoseongSection(resolveIndexSectionHeading(a, mode));
+  const secB = toChoseongSection(resolveIndexSectionHeading(b, mode));
   const rankDiff = getSectionRank(secA) - getSectionRank(secB);
   if (rankDiff !== 0) return rankDiff;
   return INDEX_COLLATOR.compare(a, b);
@@ -90,7 +119,11 @@ export const compareIndexStrings = (a: string, b: string): number => {
 /**
  * `sortBy ?? levels` 우선 규칙으로 두 토픽의 계층 정렬 순서를 비교한다.
  */
-export const compareIndexTopics = (a: IndexTopicData, b: IndexTopicData): number => {
+export const compareIndexTopics = (
+  a: IndexTopicData,
+  b: IndexTopicData,
+  mode: IndexKoreanSortMode = "consonant",
+): number => {
   for (let i = 0; i < MAX_INDEX_TOPIC_DEPTH; i++) {
     const rawSortA = a.sortBy?.[i]?.trim() ?? "";
     const rawSortB = b.sortBy?.[i]?.trim() ?? "";
@@ -99,7 +132,7 @@ export const compareIndexTopics = (a: IndexTopicData, b: IndexTopicData): number
     if (keyA === "" && keyB === "") return 0;
     if (keyA === "") return -1;
     if (keyB === "") return 1;
-    const cmp = compareIndexStrings(keyA, keyB);
+    const cmp = compareIndexStrings(keyA, keyB, mode);
     if (cmp !== 0) return cmp;
   }
   return 0;

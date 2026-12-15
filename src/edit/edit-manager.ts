@@ -38,9 +38,9 @@ import type { StorySelectionState } from "@/types/edit";
 import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, MasterAutoOverrideRequest, MasterPrimaryActivateDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, PlaceGunTargetElement, PlaceGunContentPlan, PlaceGunPlaceResult, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail, ZIndexOrder, ZOrderChangeEventDetail, ZOrderChangeGroup, AlignCapability, AlignSelectedOptions, DistributeSelectedOptions, AlignChangeEventDetail, AlignFrameChangeItem } from "@/types/edit";
 import type { TextVariableKind } from "@/types/layout/master-page.type";
 import type { StoryData, TableStoryData, TableData, PageData } from "@/types";
-import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle, FrameData, TextInlineData, TextAnchorData, CrossReferenceData, CrossReferenceDestinationType, CrossReferenceFormatData, TocInstanceData, TocStyleDefinition, IndexGenerateOptions, IndexMarkerData, IndexPageRangeType, IndexTopicData, EndnoteOptions, FootnoteOptions, NoteItemData, TextHighlightItem } from "@/types";
+import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle, FrameData, TextInlineData, TextAnchorData, CrossReferenceData, CrossReferenceDestinationType, CrossReferenceFormatData, TocInstanceData, TocStyleDefinition, IndexGenerateOptions, IndexKoreanSortMode, IndexMarkerData, IndexPageRangeType, IndexTopicData, EndnoteOptions, FootnoteOptions, NoteItemData, TextHighlightItem } from "@/types";
 import { DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
-import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, convertCrossReferenceToTextInDocument, generateOrUpdateToc, generateOrUpdateIndex,   computeDocumentNoteNumbers, type DocumentNoteNumbers,   syncEndnoteStories, patchEndnoteStoryBody, findNoteReferenceLocation, resolveEndnoteIdAtStoryOffset, collectReferencedNoteIds, collectCrossReferenceHighlightItems, findCrossReferenceTargetLocation, findCrossReferenceSourceLocation, findTextAnchorLocation, resolveCrossReferenceRangeAtOffset, type CrossReferenceHighlightToken } from "@/engine";
+import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, convertCrossReferenceToTextInDocument, generateOrUpdateToc, generateOrUpdateIndex,   computeDocumentNoteNumbers, type DocumentNoteNumbers,   syncEndnoteStories, patchEndnoteStoryBody, findNoteReferenceLocation, resolveEndnoteIdAtStoryOffset, collectReferencedNoteIds, collectCrossReferenceHighlightItems, findCrossReferenceTargetLocation, findCrossReferenceSourceLocation, findTextAnchorLocation, resolveCrossReferenceRangeAtOffset, resolveIndexMarkerLocation, resolveIndexMarkerPageTexts, resolveIndexMarkerStatuses, capitalizeIndexTopicLevels, mergeIndexTopics, findIndexOccurrences, type CrossReferenceHighlightToken, type IndexCapitalizeScope, type IndexMarkerStatus } from "@/engine";
 import type { RepositionAnchor, SpanTransitionInput, AlignKind, DistributeKind, AlignReference, AlignStaticPolicy, AlignUnitInput, AlignRect } from "@/engine";
 import { collectFrameLocations } from "@/types/layout/lockup-data";
 import { genUUID } from "@/utils/gen-uuid";
@@ -1364,6 +1364,24 @@ export class EditManager {
    */
   get selection(): SelectionRange | null {
     return this._focusedController?.selection ?? null;
+  }
+
+  /**
+   * 현재 선택 영역의 평문 텍스트를 반환한다. 선택이 없거나 빈 선택이면 빈 문자열.
+   * 0폭 색인 마커 센티널은 제외한다.
+   */
+  get focusedSelectionText(): string {
+    if (this._focusedNote !== null) return "";
+    const sel = this.selection;
+    if (sel === null) return "";
+    const { start, end } = sel.normalized();
+    if (start.textOffset === end.textOffset) return "";
+    const plain = this.focusedTextFrame?.engine?.plainText ?? "";
+    return plain
+      .slice(start.textOffset, end.textOffset)
+      .split(INLINE_MARKER_SENTINEL)
+      .join("")
+      .trim();
   }
 
   /**
@@ -7506,6 +7524,253 @@ export class EditManager {
         : res.doc;
     });
     return committed ? generatedStory : null;
+  }
+
+  /**
+   * 색인 마커의 본문 위치로 포커스를 이동하고 화면 밖이면 스크롤한다.
+   */
+  goToIndexMarker(markerId: string): boolean {
+    const host = this._resolveLockupCommitHost();
+    if (host === null) return false;
+    const doc = this._readFullDocument(host);
+    if (doc === null) return false;
+    const loc = resolveIndexMarkerLocation(doc, markerId);
+    if (loc === undefined) return false;
+    return this._focusBodyLocation(loc);
+  }
+
+  /**
+   * 라이브 `DocumentEngine`을 반영해 마커별 유효 페이지 번호 텍스트("N" 또는 "N–M")를 계산한다.
+   */
+  resolveIndexMarkerPageTexts(doc?: DocumentData): Map<string, string> {
+    const host = this._resolveLockupCommitHost();
+    const targetDoc = doc ?? (host ? this._readFullDocument(host) : null);
+    if (targetDoc === null) return new Map();
+    return resolveIndexMarkerPageTexts(targetDoc, host?.engine ?? undefined);
+  }
+
+  /**
+   * 라이브 `DocumentEngine`을 반영해 문서 내 모든 색인 마커의 상태(`HL`/`PN`/`PB`/`master`/`missing`/`ok`)를 일괄 판정한다.
+   */
+  resolveIndexMarkerStatuses(doc?: DocumentData): Map<string, IndexMarkerStatus> {
+    const host = this._resolveLockupCommitHost();
+    const targetDoc = doc ?? (host ? this._readFullDocument(host) : null);
+    if (targetDoc === null) return new Map();
+    return resolveIndexMarkerStatuses(targetDoc, host?.engine ?? undefined);
+  }
+
+  /**
+   * 색인 토픽과 그 마커·본문 토큰·이 토픽을 가리키는 상호참조를 1 Undo 스냅샷으로 삭제한다.
+   */
+  deleteIndexTopic(topicId: string): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const existing = doc.indexTopics;
+      if (!existing || !existing.some((t) => t.id === topicId)) return null;
+
+      const dropIds = new Set(
+        (doc.indexMarkers ?? []).filter((m) => m.topicId === topicId).map((m) => m.id),
+      );
+      const nextMarkers = (doc.indexMarkers ?? []).filter((m) => !dropIds.has(m.id));
+
+      let next: DocumentData = { ...doc };
+      if (dropIds.size > 0) {
+        next = this._dropIndexMarkerTokensInDocument(next, dropIds);
+      }
+
+      const nextTopics = existing
+        .filter((t) => t.id !== topicId)
+        .map((t) => {
+          if (t.crossRefs === undefined) return t;
+          const filtered = t.crossRefs.filter((cr) => cr.targetTopicId !== topicId);
+          if (filtered.length === t.crossRefs.length) return t;
+          if (filtered.length === 0) {
+            const { crossRefs: _omit, ...rest } = t;
+            return rest;
+          }
+          return { ...t, crossRefs: filtered };
+        });
+
+      if (nextTopics.length > 0) next.indexTopics = nextTopics;
+      else delete next.indexTopics;
+      if (nextMarkers.length > 0) next.indexMarkers = nextMarkers;
+      else delete next.indexMarkers;
+      return next;
+    });
+  }
+
+  /**
+   * 색인 토픽을 복제한다 (새 id, 동일 levels·sortBy·crossRefs). 1 Undo 스냅샷.
+   */
+  duplicateIndexTopic(topicId: string): IndexTopicData | null {
+    let duplicated: IndexTopicData | null = null;
+    const committed = this._commitDocumentMutation((doc) => {
+      const existing = doc.indexTopics;
+      if (!existing) return null;
+      const source = existing.find((t) => t.id === topicId);
+      if (!source) return null;
+      const copy: IndexTopicData = {
+        ...source,
+        id: `it-${genUUID()}`,
+        levels: [...source.levels] as [string, string?, string?, string?],
+        ...(source.sortBy !== undefined && { sortBy: [...source.sortBy] as [string?, string?, string?, string?] }),
+        ...(source.crossRefs !== undefined && { crossRefs: source.crossRefs.map((cr) => ({ ...cr })) }),
+      };
+      duplicated = copy;
+      return { ...doc, indexTopics: [...existing, copy] };
+    });
+    return committed ? duplicated : null;
+  }
+
+  /**
+   * 본문 참조·상호참조가 전혀 없는 미사용 색인 토픽을 제거한다 (1 Undo 스냅샷).
+   */
+  removeUnusedIndexTopics(): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const existing = doc.indexTopics;
+      if (!existing) return null;
+
+      const referencedTopicIds = new Set<string>();
+      for (const m of doc.indexMarkers ?? []) referencedTopicIds.add(m.topicId);
+      for (const t of existing) {
+        if (t.crossRefs !== undefined && t.crossRefs.length > 0) {
+          referencedTopicIds.add(t.id);
+          for (const cr of t.crossRefs) referencedTopicIds.add(cr.targetTopicId);
+        }
+      }
+
+      const nextTopics = existing.filter((t) => referencedTopicIds.has(t.id));
+      if (nextTopics.length === existing.length) return null;
+      if (nextTopics.length > 0) return { ...doc, indexTopics: nextTopics };
+      const next: DocumentData = { ...doc };
+      delete next.indexTopics;
+      return next;
+    });
+  }
+
+  /**
+   * 색인 한글 정렬 모드를 설정한다 (1 Undo 스냅샷). 기본값 'consonant'는 omit-when-default로 키를 생략한다.
+   */
+  setIndexSortMode(mode: IndexKoreanSortMode): boolean {
+    return this._commitDocumentMutation((doc) => {
+      if ((doc.indexSortMode ?? "consonant") === mode) return null;
+      const next: DocumentData = { ...doc };
+      if (mode === "consonant") delete next.indexSortMode;
+      else next.indexSortMode = mode;
+      return next;
+    });
+  }
+
+  /**
+   * 색인 토픽에 대문자화(첫 영문자)를 범위별로 적용한다 (1 Undo 스냅샷).
+   */
+  capitalizeIndexTopics(scope: IndexCapitalizeScope, topicId?: string): boolean {
+    return this._commitDocumentMutation((doc) => {
+      const existing = doc.indexTopics;
+      if (!existing || existing.length === 0) return null;
+      const nextTopics = capitalizeIndexTopicLevels(existing, scope, topicId);
+      const changed = nextTopics.some((nt, i) => {
+        const prev = existing[i];
+        if (prev === undefined) return true;
+        const levelsChanged = nt.levels.some((lv, li) => lv !== prev.levels[li]);
+        const sortChanged =
+          (nt.sortBy?.some((s, si) => s !== prev.sortBy?.[si]) ?? false) ||
+          (prev.sortBy !== undefined && nt.sortBy === undefined);
+        return levelsChanged || sortChanged;
+      });
+      if (!changed) return null;
+      return { ...doc, indexTopics: nextTopics };
+    });
+  }
+
+  /**
+   * 가져온 색인 토픽 목록을 병합한다 (1 Undo 스냅샷). 동일 `levels` 토픽은 재사용한다.
+   */
+  importIndexTopics(imported: IndexTopicData[]): boolean {
+    return this._commitDocumentMutation((doc) => {
+      if (imported.length === 0) return null;
+      const res = mergeIndexTopics(doc, imported);
+      return res.added > 0 ? res.doc : null;
+    });
+  }
+
+  /**
+   * 본문에서 선택 텍스트의 모든 출현에 동일 토픽 마커를 1 커밋으로 삽입한다.
+   * 동일 프레임/스토리 내 뒤쪽 오프셋부터 역순 삽입해 오프셋 밀림을 방지한다.
+   */
+  addIndexMarkersForAllOccurrences(
+    topicId: string,
+    searchText: string,
+    options: { wholeWord?: boolean; caseSensitive?: boolean } = {},
+  ): number {
+    const host = this._resolveLockupCommitHost();
+    if (host === null) return 0;
+    const doc = this._readFullDocument(host);
+    if (doc === null) return 0;
+    const occurrences = findIndexOccurrences(doc, searchText, options);
+    if (occurrences.length === 0) return 0;
+
+    // 뒤쪽 오프셋부터 삽입해 앞쪽 마커 삽입으로 인한 +1 오프셋 밀림을 방지한다.
+    const sortedDescending = [...occurrences].sort((a, b) => b.offset - a.offset);
+    let created = 0;
+    this._commitDocumentMutation((d) => {
+      let next = d;
+      const addedMarkers: IndexMarkerData[] = [];
+      for (const occ of sortedDescending) {
+        const marker: IndexMarkerData = {
+          id: `im-${genUUID()}`,
+          topicId,
+          pageRangeType: "currentPage",
+        };
+        next = this._insertInlineTokenInDocument(next, occ.frameId, occ.offset, 0, INLINE_MARKER_SENTINEL, {
+          indexMarkerIds: [marker.id],
+        });
+        addedMarkers.push(marker);
+        created++;
+      }
+      return { ...next, indexMarkers: [...(next.indexMarkers ?? []), ...addedMarkers] };
+    });
+    return created;
+  }
+
+  /**
+   * 색인 토픽 업서트와 선택 텍스트 모든 출현 마커 삽입을 1 Undo 스냅샷으로 원자 실행한다.
+   */
+  upsertIndexTopicAndInsertMarkersForAllOccurrences(
+    topic: IndexTopicData,
+    searchText: string,
+    options: { wholeWord?: boolean; caseSensitive?: boolean } = {},
+  ): number {
+    const host = this._resolveLockupCommitHost();
+    if (host === null) return 0;
+    const doc = this._readFullDocument(host);
+    if (doc === null) return 0;
+    const occurrences = findIndexOccurrences(doc, searchText, options);
+    if (occurrences.length === 0) return 0;
+
+    const sortedDescending = [...occurrences].sort((a, b) => b.offset - a.offset);
+    let created = 0;
+    this._commitDocumentMutation((d) => {
+      const existing = d.indexTopics ?? [];
+      const idx = existing.findIndex((t) => t.id === topic.id);
+      const nextTopics =
+        idx >= 0 ? existing.map((t, i) => (i === idx ? topic : t)) : [...existing, topic];
+      let next: DocumentData = { ...d, indexTopics: nextTopics };
+      const addedMarkers: IndexMarkerData[] = [];
+      for (const occ of sortedDescending) {
+        const marker: IndexMarkerData = {
+          id: `im-${genUUID()}`,
+          topicId: topic.id,
+          pageRangeType: "currentPage",
+        };
+        next = this._insertInlineTokenInDocument(next, occ.frameId, occ.offset, 0, INLINE_MARKER_SENTINEL, {
+          indexMarkerIds: [marker.id],
+        });
+        addedMarkers.push(marker);
+        created++;
+      }
+      return { ...next, indexMarkers: [...(next.indexMarkers ?? []), ...addedMarkers] };
+    });
+    return created;
   }
 
   /**

@@ -11,6 +11,7 @@ import type {
 import type { TocInstanceData, TocStyleDefinition } from "./toc.type";
 import type {
   IndexGenerateOptions,
+  IndexKoreanSortMode,
   IndexMarkerData,
   IndexTopicData,
 } from "./index-entry.type";
@@ -295,6 +296,11 @@ export type DocumentData = {
    * 색인 생성 옵션 (omit-when-undefined).
    */
   indexOptions?: IndexGenerateOptions;
+
+  /**
+   * 색인 한글 정렬/섹션 모드(패널 + 생성 색인 공통). 기본 'consonant'(자음순 ㄱ..ㅎ). omit-when-default.
+   */
+  indexSortMode?: IndexKoreanSortMode;
 
   /**
    * 각주 본문 레지스트리 (omit-when-empty).
