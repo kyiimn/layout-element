@@ -332,6 +332,7 @@ export class LayoutColumnElement extends HTMLElement {
       charEl.dataset.swidth = String(swidth);
       charEl.dataset.lineMaxFs = String(lineMaxFontSize);
       charEl.dataset.dimKey = _dimensionKey(inlineStyle);
+      this._syncMissingGlyphFlag(charEl, char, inlineStyle);
       return;
     }
 
@@ -351,6 +352,7 @@ export class LayoutColumnElement extends HTMLElement {
       const { rawWidth, swidth } = this.model!.getCharWidths(char, inlineStyle);
       charEl.dataset.owidth = String(rawWidth);
       charEl.dataset.swidth = String(swidth);
+      this._syncMissingGlyphFlag(charEl, char, inlineStyle);
       return;
     }
 
@@ -403,8 +405,22 @@ export class LayoutColumnElement extends HTMLElement {
     charEl.dataset.owidth = String(rawWidth);
     charEl.dataset.swidth = String(swidth);
 
+    this._syncMissingGlyphFlag(charEl, char, inlineStyle);
+
     // 인라인 스타일: 문단 기본 대비 오버라이드 필드만 span에 직접 적용
     this._applyInlineOverrides(charEl, inlineStyle);
+  }
+
+  /**
+   * 엔진 `isMissingGlyph` 판정을 `data-missing-glyph` dataset에 동기화한다.
+   * `_applySpanStyle` 전 모드(full/inline-only/position-only)가 공유한다.
+   */
+  private _syncMissingGlyphFlag(charEl: HTMLSpanElement, char: string, inlineStyle: TextInlineStyle | undefined): void {
+    if (this.model!.isMissingGlyph(char, inlineStyle)) {
+      charEl.dataset.missingGlyph = "true";
+    } else {
+      delete charEl.dataset.missingGlyph;
+    }
   }
 
   /**

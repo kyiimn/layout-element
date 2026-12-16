@@ -116,7 +116,7 @@
 | 값     | 원본 폰트 메트릭 폭 (mm, 장평 미적용)                        |
 | 호출자 | 직접: `_charWidthMm`(:651, :658), `_computeCharOffsets`(:1135), `_computePendingMaxFontSize`(:2500), `_layoutColumnsPass`(:2815). 간접: `genCharStyle`/`getCharWidths`는 `_charWidthMm` 경유 |
 
-레이아웃 핫 루프(`_layoutTextIntoColumns` → `_layoutColumnsPass`)에서 매 글자마다 `FontLoader.getParsedFont()` + `parsedFont.charToGlyph()`가 재호출되는 것을 방지. **2단 캐시** `_charWidthByFontCache`(`:345`, `Map<fontFamily|fontSize, Map<char, widthMm>>`)가 이 LRU 앞에 놓여 조합 키 문자열 생성과 LRU 해시 조회를 핫 루프에서 우회한다(§2.11-B, §3 미문서 최적화 참조). 장평(`widthRatio`)은 키에 포함되지 않는다 (장평 곱셈은 호출자에서 적용하므로 동일 문자/폰트/크기는 장평이 바뀌어도 캐시 적중). `minWidthMm = spaceRatio × fontSize` 하한값은 반환 시점에 적용되어 캐시에 저장되지 않는다.
+레이아웃 핫 루프(`_layoutTextIntoColumns` → `_layoutColumnsPass`)에서 매 글자마다 `FontLoader.getParsedFont()` + `parsedFont.charToGlyph()`가 재호출되는 것을 방지. **2단 캐시** `_charWidthByFontCache`(`:345`, `Map<fontFamily|fontSize, Map<char, widthMm>>`)가 이 LRU 앞에 놓여 조합 키 문자열 생성과 LRU 해시 조회를 핫 루프에서 우회한다(§2.11-B, §3 미문서 최적화 참조). 장평(`widthRatio`)은 키에 포함되지 않는다 (장평 곱셈은 호출자에서 적용하므로 동일 문자/폰트/크기는 장평이 바뀌어도 캐시 적중). 실측 폭은 캐시값을 그대로 반환하며, `minWidthMm = spaceRatio × fontSize`는 공백 폭과 메트릭 조회 실패(`null`) 시 폴백에만 사용한다.
 
 #### 캐시 무효화 시나리오
 

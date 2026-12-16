@@ -4257,7 +4257,8 @@ doc.data = exampleData;
 | `render-error` | 단락 오버플로우 시 (스레드 체인은 tail 프레임에서만) | `<x-layout-text-frame>` | `{ id, type: 'text-overflow', overflow: number }` |
 | `render-error` | 그리드 해석 경고 발생 시 | `<x-layout-table>` | `{ type: 'table-grid', warnings: string[] }` |
 | `render-error` | 이미지 로드/그리기 실패 시 | `<x-layout-image>` | `{ id, type: 'image-load-failed' \| 'image-draw-failed', message }` |
-| `render-complete` | 문단 `render()` 완료 후 항상 (canvas/DOM 모드 무관) | `<x-layout-text-frame>` | `RenderCompleteEventDetail` (`{ id, placed, overflow, columnCount, ... }`) |
+| `render-complete` | 문단 `render()` 완료 후 항상 (canvas/DOM 모드 무관) | `<x-layout-text-frame>` | `RenderCompleteEventDetail` (`{ id, placed, overflow, columnCount, missingGlyphs, ... }`) |
+| `missing-glyph` | 미등록 글리프가 하나 이상일 때 (render-complete 이전) | `<x-layout-text-frame>` | `MissingGlyphEventDetail` (`{ type: 'missing-glyph', id, missingGlyphs }`) |
 | EditManager `focusChange` | 포커스 변경 | `EditManager` | `{ textFrame, controller, previousTextFrame, previousController }` |
 | EditManager `textChange` | 텍스트 변경 | `EditManager` | `{ textFrame, controller }` |
 | EditManager `styleChange` | 스타일 변경 | `EditManager` | `{ textFrame, controller, style: CurrentStyle, pendingStyle? }` — `style`은 커서 위치의 최종 스타일 또는 selection 공통값(상이 필드 생략), `pendingStyle`은 pending 토글 발화 시 |

@@ -95,6 +95,7 @@ import {
   DEFAULT_LIST_INDENT_MM,
   DEFAULT_LIST_GAP_MM,
   DEFAULT_LIST_MARKER_ALIGN,
+  MISSING_GLYPH_HIGHLIGHT_COLOR,
 } from "@/constants";
 import {
   areListCounterSeedMapsEqual,
@@ -131,6 +132,7 @@ import {
   FrameBorderStyle,
   PrintPostData,
   ResolvedCornerRadii,
+  MissingGlyphInfo,
 } from "@/types";
 import {
   resolveBlockParagraphStyle,
@@ -153,7 +155,6 @@ import {
   MmRect,
   mmRectFromOriginSize,
   TextFrameWrapMode,
-  ParsedFont,
   createDirtyError,
   createNoParentError,
 } from "./types";
@@ -184,6 +185,12 @@ export { buildTextFramePrintPostData, sliceInlineContent };
  * 병합 후 모드별 기본값을 단일 소스(resolveLineGap)로 보정한다.
  * @throws 없음
  */
+/**
+ * 미등록 글리프 판정에서 제외하는 비가시 문자 — 제어(Cc)·서식(Cf: ZWJ/ZWNJ 등)·
+ * 이형 선택자(VS1~16). 폰트가 cmap에 두지 않는 게 정상이라 누락으로 보고하지 않는다.
+ */
+const NON_VISIBLE_CHAR_PATTERN = /^[\p{Cc}\p{Cf}\uFE00-\uFE0F]$/u;
+
 const DEFAULT_PARAGRAPH_STYLE_NO_LINE_GAP: ParagraphStyle = {
   lineGap: undefined as unknown as number,
   lineGapMode: DEFAULT_LINE_GAP_MODE,
@@ -301,19 +308,6 @@ export type TextFrameEngineData = {
 }
 
 /**
- * 한글 완성형 음절 유니코드 범위 시작 (U+AC00, '가').
- */
-const HANGUL_SYLLABLE_START = 0xac00;
-/**
- * 한글 완성형 음절 유니코드 범위 끝 (U+D7A3, '힣').
- */
-const HANGUL_SYLLABLE_END = 0xd7a3;
-/**
- * 폴백 폭의 기준 글자. 한글 음절의 대표 폭으로 '가'(U+AC00)를 사용한다.
- */
-const HANGUL_FALLBACK_REFERENCE_CHAR = "가";
-
-/**
  * 텍스트 래핑과 다중 컬럼 렌더링을 수행하는 엔진.
  *
  * `TextFrameEngineData`를 받아 텍스트를 래핑하여 `TextLineData[][]`(컬럼별 줄 데이터)로 변환한다.
@@ -343,6 +337,10 @@ export class TextFrameEngine {
   private _footnoteAreaResults: FootnoteAreaResult[] = [];
   /** 각 컬럼의 본문 높이 한계(mm). null이면 제한 없음(기존 동작). 각주 영역이 본문 하단을 점유할 때 배치 패스에 반영된다. */
   private _columnBodyHeightMm: number[] | null = null;
+  /** 미등록 글리프 판정 캐시 — `${char}|${fontName}` → `charToGlyphIndex(char) === 0`. */
+  private _missingGlyphDetectCache: Map<string, boolean> = new Map();
+  /** 미등록 글리프 목록 lazy 캐시 — `missingGlyphs` getter가 산출, 배치 무효화 시 소거. */
+  private _missingGlyphsCache: MissingGlyphInfo[] | null = null;
 
   private _textStyle: TextStyle = {};
   private _paragraphStyle: ParagraphStyle = {};
@@ -838,7 +836,9 @@ export class TextFrameEngine {
    * **장평(`widthRatio`) 처리**: 호출자가 `rawWidth × widthRatio`로 장평을 반영한다.
    * 런 오버라이드가 있으면 per-run `widthRatio`를 사용한다.
    *
-   * **최소 폭(`minWidthMm`)**: 결함 글리프 방어. `spaceRatio × fontSize`를 바닥값으로 사용한다.
+   * **폴백 폭(`minWidthMm`)**: 공백은 `spaceRatio × fontSize`를 사용하고, 폰트/글리프
+   * 메트릭을 조회하지 못한 경우에만 같은 값을 폴백으로 사용한다. 실측된 글리프 폭은
+   * 하한으로 덮지 않는다(`i`/`.` 등 좁은 글자의 실제 advance 폭 보존).
    * 런 오버라이드가 있으면 per-run `spaceRatio`를 사용한다.
    *
    * @param char - 측정할 문자
@@ -861,13 +861,13 @@ export class TextFrameEngine {
     const cacheKey = `${char}|${fontName}|${fontSize}`;
     const cached = this._charWidthCache.get(cacheKey);
     if (cached !== undefined) {
-      return Math.max(cached, minWidthMm);
+      return cached;
     }
 
     const fontWidth = this._charWidthMmFromFont(char, inlineStyle, fontSize);
     if (fontWidth !== null) {
       this._charWidthCache.set(cacheKey, fontWidth);
-      return Math.max(fontWidth, minWidthMm);
+      return fontWidth;
     }
 
     return minWidthMm;
@@ -875,85 +875,117 @@ export class TextFrameEngine {
 
   /**
    * 폰트 메트릭 기반 문자 폭 측정.
- *
- * `FontLoaderEngine`에서 파싱된 폰트 객체에서 `charToGlyph(char)`로
- * 글리프를 조회하고, `glyph.advanceWidth / unitsPerEm * fontSize`로 mm 폭을 계산한다.
- * **장평(`widthRatio`) 곱셈은 호출자에서 적용**한다.
- *
- * **한글 음절 `.notdef` 폴백**: 폰트가 KS X 1001 완성형 위주로 제작되어
- * 현대 한글 11,172자 중 일부(`핳` 등)가 cmap에 등록되어 있지 않은 경우가 있다.
- * opentype.js `charToGlyph()`는 cmap에 없는 문자에 대해 null을 반환하지 않고
- * `.notdef`(gid 0) 글리프를 반환하는데, 이 글리프의 `advanceWidth`는 반각
- * (이 폰트 기준 0.5em)이라 정상 측정값처럼 보이지만 실제 브라우저 렌더링은
- * 폴백 폰트의 풀폭 글리프로 표시된다. 측정 폭과 표시 폭이 어긋나면 글자
- * 겹침/줄바꿈 오류가 발생한다. 이에 cmap 조회(`charToGlyphIndex`)에서
- * gid 0이 반환된 한글 음절은 기준 글자 '가'의 실측 폭으로 대체한다.
- * 폰트에 '가'조차 없는 경우(한글 미지원 폰트) 폴백을 포기하고 기존
- * `minWidthMm` 경로로 되돌린다.
- *
- * @example
- * // KMIBMyoungjo 폰트 (unitsPerEm=1000, '가' advanceWidth=920)
- * // - '하' (cmap 등록): 920/1000*4 = 3.68mm 반환
- * // - '핳' (cmap 미등록 → .notdef 폭 0.5em): '가' 폭 0.92em 대체 → 3.68mm 반환
- * // - 'A'   (cmap 등록): 자체 폭 0.768em → 3.072mm 반환 (폴백 미적용)
- * // - '가' 없는 폰트 + '핳': null 반환 → 호출자의 minWidthMm 사용
- *
- * @param char - 측정할 문자
- * @param inlineStyle - 인라인 스타일 오버라이드
- * @param fontSize - 폰트 크기 (mm 단위)
- * @returns 문자 폭 (mm, 장평 미적용). 폰트/글리프 조회 실패 시 `null`
- */
-private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefined, fontSize: number): number | null {
-  const fontLoader = this._resources.fontLoader;
-  const fontName = this._charFontName(inlineStyle);
-  const parsedFont = fontLoader.getParsedFont(fontName);
-  if (!parsedFont) return null;
-
-  // cmap 미등록 한글 음절 → 기준 글자 '가'의 폭으로 폴백
-  if (this._isUnmappedHangulSyllable(char, parsedFont)) {
-    return this._hangulFallbackWidthMm(parsedFont, fontSize);
-  }
-
-  const glyph = parsedFont.charToGlyph(char);
-  if (!glyph || glyph.advanceWidth === undefined || glyph.advanceWidth === null) {
-    return null;
-  }
-
-    return (glyph.advanceWidth / parsedFont.unitsPerEm) * fontSize;
-  }
-
-  /**
-   * 문자가 한글 완성형 음절(U+AC00~U+D7A3)이면서 폰트 cmap에 매핑되지 않아
-   * `.notdef`(gid 0)로 반환되는지 판정한다.
    *
-   * @param char - 판정할 문자
-   * @param parsedFont - 조회할 폰트 객체
-   * @returns 폴백 대상이면 `true`
-   */
-  private _isUnmappedHangulSyllable(char: string, parsedFont: ParsedFont): boolean {
-    const codePoint = char.codePointAt(0);
-    if (codePoint === undefined) return false;
-    if (codePoint < HANGUL_SYLLABLE_START || codePoint > HANGUL_SYLLABLE_END) return false;
-    return parsedFont.charToGlyphIndex(char) === 0;
-  }
-
-  /**
-   * 한글 음절 폴백 폭. 기준 글자 '가'의 advanceWidth를 fontSize에 스케일링한다.
+   * `FontLoaderEngine`에서 파싱된 폰트 객체에서 `charToGlyph(char)`로
+   * 글리프를 조회하고, `glyph.advanceWidth / unitsPerEm * fontSize`로 mm 폭을 계산한다.
+   * **장평(`widthRatio`) 곱셈은 호출자에서 적용**한다.
    *
-   * @example
-   * // KMIBMyoungjo (unitsPerEm=1000, 가 advanceWidth=920), fontSize=4mm
-   * // _hangulFallbackWidthMm(font, 4) → 920/1000*4 = 3.68 (mm)
+   * cmap 미등록 문자(`charToGlyphIndex === 0`)는 별도의 대표 글리프로
+   * 대체하지 않고, 폰트가 선언한 `.notdef` 글리프의 advance 폭을 그대로
+   * 사용한다. `.notdef`의 advance가 0/비정상인 경우에만 `null`을 반환해
+   * 호출자가 `minWidthMm` 폴백을 쓰게 한다. 일반 글리프의 0 advance
+   * (결합 문자 등)는 유효하므로 0을 유지한다.
    *
-   * @param parsedFont - 기준 폭을 측정할 폰트 객체
+   * @param char - 측정할 문자
+   * @param inlineStyle - 인라인 스타일 오버라이드
    * @param fontSize - 폰트 크기 (mm 단위)
-   * @returns '가'의 폭 (mm). '가' 글리프가 없으면 `null` (호출자가 minWidthMm로 폴백)
+   * @returns 문자 폭 (mm, 장평 미적용). 폰트/글리프 조회 실패 시 `null`
    */
-  private _hangulFallbackWidthMm(parsedFont: ParsedFont, fontSize: number): number | null {
-    const referenceGlyph = parsedFont.charToGlyph(HANGUL_FALLBACK_REFERENCE_CHAR);
-    if (!referenceGlyph || referenceGlyph.advanceWidth === undefined || referenceGlyph.advanceWidth === null) {
+  private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefined, fontSize: number): number | null {
+    const fontLoader = this._resources.fontLoader;
+    const fontName = this._charFontName(inlineStyle);
+    const parsedFont = fontLoader.getParsedFont(fontName);
+    if (!parsedFont) return null;
+
+    const glyph = parsedFont.charToGlyph(char);
+    if (!glyph || glyph.advanceWidth === undefined || glyph.advanceWidth === null) {
       return null;
     }
-    return (referenceGlyph.advanceWidth / parsedFont.unitsPerEm) * fontSize;
+
+    const width = (glyph.advanceWidth / parsedFont.unitsPerEm) * fontSize;
+    if (width <= 0 && this.isMissingGlyph(char, inlineStyle)) {
+      return null;
+    }
+    return width;
+  }
+
+  /**
+   * 문자가 현재 요청 폰트의 cmap에 매핑되지 않은 미등록 글리프인지 판정한다.
+   *
+   * `charToGlyphIndex(char) === 0`(`.notdef`) 판정의 단일 소스로, 폭 측정과
+   * 렌더(DOM/canvas 하이라이트), `missingGlyphs` 목록, Preflight가 함께 소비한다.
+   * 공백/탭/마커 sentinel과 폰트 자체 미등록(`getParsedFont === null`)은
+   * 미등록 글리프로 취급하지 않는다 (폰트 누락은 별도 `text-missing-font` 영역).
+   *
+   * @param char - 판정할 문자
+   * @param inlineStyle - 인라인 스타일 오버라이드
+   * @returns 미등록 글리프면 `true`
+   */
+  public isMissingGlyph(char: string, inlineStyle?: TextInlineStyle): boolean {
+    if (char === " " || char === NORMAL_TAB_CHAR || char === RIGHT_INDENT_TAB_CHAR || char === INLINE_MARKER_SENTINEL) {
+      return false;
+    }
+    if (NON_VISIBLE_CHAR_PATTERN.test(char)) {
+      return false;
+    }
+    // 조회는 undefined(= FontLoader 첫 폰트 폴백)를 그대로 넘기고, 캐시 키에만 ""를 쓴다.
+    const fontName = this._charFontName(inlineStyle);
+    const cacheKey = `${char}|${fontName ?? ""}`;
+    const cached = this._missingGlyphDetectCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+
+    let parsedFont: ReturnType<typeof this._resources.fontLoader.getParsedFont> = null;
+    try {
+      parsedFont = this._resources.fontLoader.getParsedFont(fontName);
+    } catch {
+      parsedFont = null;
+    }
+    // 폰트 미로드/미등록은 확정 답이 아니므로 캐시하지 않는다 (로드 후 재판정).
+    if (!parsedFont || typeof parsedFont.charToGlyphIndex !== "function") {
+      return false;
+    }
+    const missing = parsedFont.charToGlyphIndex(char) === 0;
+    this._missingGlyphDetectCache.set(cacheKey, missing);
+    return missing;
+  }
+
+  /** 폰트 지정이 없을 때 FontLoader가 실제로 쓰는 첫 폰트 family (로더 미준비 시 ""). */
+  private _defaultFontFamily(): string {
+    try {
+      return this._resources.fontLoader.getFontFamily();
+    } catch {
+      return "";
+    }
+  }
+
+  /** 미등록 글리프 목록 항목 1건을 만든다 (본문/마커/각주 스캔 공용). */
+  private _buildMissingGlyphInfo(
+    char: string,
+    inlineStyle: TextInlineStyle | undefined,
+    position: Omit<MissingGlyphInfo, "char" | "codePoint" | "fontFamily">,
+  ): MissingGlyphInfo {
+    return {
+      char,
+      codePoint: char.codePointAt(0) ?? 0,
+      fontFamily: this._charFontName(inlineStyle) ?? this._defaultFontFamily(),
+      ...position,
+    };
+  }
+
+  /** 문자열의 미등록 글리프를 순서대로 `result`에 추가한다. */
+  private _scanMissingGlyphs(
+    result: MissingGlyphInfo[],
+    chars: readonly string[],
+    styleAt: (index: number) => TextInlineStyle | undefined,
+    position: (index: number) => Omit<MissingGlyphInfo, "char" | "codePoint" | "fontFamily">,
+  ): void {
+    // 파트 content는 글자 단위 배열(서로게이트 쌍은 한 원소) — 원소 인덱스가 inlineStyles 인덱스.
+    for (let index = 0; index < chars.length; index++) {
+      const ch = chars[index] ?? "";
+      const style = styleAt(index);
+      if (!this.isMissingGlyph(ch, style)) continue;
+      result.push(this._buildMissingGlyphInfo(ch, style, position(index)));
+    }
   }
 
   /** 마지막 줄의 모든 파트가 비어 있으면 해당 줄을 제거한다. */
@@ -1421,10 +1453,10 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
                   charWidthCache.set(ch + "|" + fontKey, fontWidth);
                   cached = fontWidth;
                 } else {
-                  cached = 0;
+                  cached = minWidthMm;
                 }
               }
-              rawWidth = cached > minWidthMm ? cached : minWidthMm;
+              rawWidth = cached;
             }
             const swidth = (ch === RIGHT_INDENT_TAB_CHAR || ch === INLINE_MARKER_SENTINEL) ? 0 : rawWidth * wr + lsMm;
             charWidths[i] = swidth;
@@ -2522,6 +2554,11 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     // 교정 전후 배치를 구분하지 못한다 — clamp가 만든 배치는 명시 무효화.
     if (pendingClamp) this._drawListCache = null;
 
+    // 배치가 columnContents/footnoteAreaResults를 확정했다 — 미등록 목록 캐시 소거.
+    // 판정 캐시도 함께 비워 폰트 로드/교체 이후의 stale 판정을 막는다(배치당 고유 글자 수만큼만 재계산).
+    this._missingGlyphsCache = null;
+    this._missingGlyphDetectCache.clear();
+
     this._layoutCache = {
       hash: baseHash,
       columnContents: this._columnContents,
@@ -2560,6 +2597,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
    */
   private _refreshInlineStylesOnly(): void {
     this._parseContents();
+    // 인라인 fontFamily 변경이 글자의 미등록 여부를 바꿀 수 있다 — 목록 캐시 소거.
+    this._missingGlyphsCache = null;
 
     let blockIdx = 0;
     let runIdx = 0;
@@ -3011,6 +3050,7 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     this._previousLineCount = this._columnContents.reduce((sum, col) => sum + col.length, 0);
     this._previousOverflow = this._overflow;
 
+    this._missingGlyphsCache = null;
     const fullHash = this._computeLayoutInputHash();
     this._layoutCache = {
       hash: fullHash,
@@ -3717,10 +3757,10 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
               this._charWidthCache.set(char + '|' + fontKey, fontWidth);
               cached = fontWidth;
             } else {
-              cached = 0;
+              cached = minWidthMm;
             }
           }
-          rawWidth = cached > minWidthMm ? cached : minWidthMm;
+          rawWidth = cached;
         }
         widthMm += rawWidth * runWr + letterSpacingMm;
         if (widthMm >= widthBudgetMm) return maxFs;
@@ -4119,10 +4159,10 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
                   charWidthCache.set(char + "|" + fontKey, fontWidth);
                   cached = fontWidth;
                 } else {
-                  cached = 0;
+                  cached = minWidthMm;
                 }
               }
-              rawCharWidth = cached > minWidthMm ? cached : minWidthMm;
+              rawCharWidth = cached;
             }
             const charWidth = (char === RIGHT_INDENT_TAB_CHAR || char === INLINE_MARKER_SENTINEL) ? 0 : rawCharWidth * inlineWr + letterSpacingMm;
 
@@ -4769,6 +4809,88 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     return this._footnoteAreaResults[this._footnoteAreaResults.length - 1]?.carryOverOut;
   }
 
+  /**
+   * 이 프레임에 배치된 미등록 글리프 목록.
+   *
+   * 본문·목록 마커·각주(텍스트 프레임 각주 영역)를 결정론적 순서로 스캔한
+   * 발생 목록을 반환한다. 판정은 `isMissingGlyph` 단일 소스며, 텍스트 데이터
+   * (Unicode)는 변경하지 않는다. DOM 하이라이트·`missing-glyph` 이벤트·Preflight가
+   * 이 목록(또는 같은 판정)을 소비한다.
+   */
+  public get missingGlyphs(): readonly MissingGlyphInfo[] {
+    if (this._missingGlyphsCache === null) {
+      this._missingGlyphsCache = this._collectMissingGlyphs();
+    }
+    return this._missingGlyphsCache;
+  }
+
+  private _collectMissingGlyphs(): MissingGlyphInfo[] {
+    const result: MissingGlyphInfo[] = [];
+
+    for (let c = 0; c < this._columnContents.length; c++) {
+      const column = this._columnContents[c];
+      if (!column) continue;
+      for (let li = 0; li < column.length; li++) {
+        const line = column[li];
+        if (!line) continue;
+
+        if (line.firstOfBlock === true && line.listMarker !== undefined) {
+          const marker = line.listMarker;
+          this._scanMissingGlyphs(
+            result,
+            Array.from(marker.text),
+            () => marker.style,
+            (mi) => ({ region: "list-marker", columnIndex: c, lineIndex: li, partIndex: -1, charIndex: mi }),
+          );
+        }
+
+        for (let pi = 0; pi < line.parts.length; pi++) {
+          const part = line.parts[pi];
+          if (!part) continue;
+          this._scanMissingGlyphs(
+            result,
+            part.content,
+            (j) => part.inlineStyles?.[j],
+            (j) => ({ region: "body", columnIndex: c, lineIndex: li, partIndex: pi, charIndex: j }),
+          );
+        }
+      }
+    }
+
+    for (let c = 0; c < this._footnoteAreaResults.length; c++) {
+      const fnArea = this._footnoteAreaResults[c];
+      if (!fnArea) continue;
+      for (let bi = 0; bi < fnArea.blocks.length; bi++) {
+        const blk = fnArea.blocks[bi];
+        if (!blk) continue;
+        for (let li = 0; li < blk.lines.length; li++) {
+          const line = blk.lines[li];
+          if (!line) continue;
+          for (let pi = 0; pi < line.parts.length; pi++) {
+            const part = line.parts[pi];
+            if (!part) continue;
+            this._scanMissingGlyphs(
+              result,
+              part.content,
+              (j) => part.inlineStyles?.[j],
+              (j) => ({
+                region: "footnote",
+                columnIndex: c,
+                lineIndex: li,
+                partIndex: pi,
+                charIndex: j,
+                footnoteId: blk.footnoteId,
+                blockIndex: bi,
+              }),
+            );
+          }
+        }
+      }
+    }
+
+    return result;
+  }
+
   private _footnoteContextEquals(
     a: TextFrameFootnoteContext | undefined,
     b: TextFrameFootnoteContext | undefined,
@@ -5240,6 +5362,8 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     this._cursorLineWalkCache = null;
     this._drawListCache = null;
     this._measuredContentHeightCache = null;
+    this._missingGlyphsCache = null;
+    this._missingGlyphDetectCache.clear();
     this._invalidateListMarkerCaches();
   }
 
@@ -5456,24 +5580,15 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     if (cached) return cached;
 
     const lsMm = lsEm * fs;
-    let widthMm: number;
-    if (char === RIGHT_INDENT_TAB_CHAR) {
-      widthMm = 0;
-    } else if (char === " " || char === NORMAL_TAB_CHAR) {
-      widthMm = sr * fs * wr + lsMm;
-    } else {
-      const rawWidthMm = this._charWidthMm(char, inlineStyle);
-      widthMm = rawWidthMm * wr + lsMm;
-    }
-
-    const widthCss = `${widthMm}mm`;
+    const { width, minWidth, missingBackground } = this._charBoxCss(char, inlineStyle, wr, lsMm, sr, fs);
     const style: Partial<CSSStyleDeclaration> = {
       display: "inline-block",
-      width: widthCss,
-      minWidth: char === RIGHT_INDENT_TAB_CHAR ? "0mm" : `${sr * fs}mm`,
-      maxWidth: widthCss,
+      width,
+      minWidth,
+      maxWidth: width,
       textAlign: "center",
       visibility: char === NORMAL_TAB_CHAR ? "hidden" : undefined,
+      ...missingBackground,
     };
 
     if (ol > 0) {
@@ -5491,6 +5606,40 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     this._charOuterStyleCache.set(cacheKey, style);
     return style;
   };
+
+  /**
+   * 글자 span의 박스 폭 CSS(`width`/`minWidth`)와 미등록 하이라이트 배경을 산출한다.
+   *
+   * `genCharStyle`/`genCharStyleFlat` 공용. 공백/탭의 `minWidth`는 `spaceRatio × fontSize`,
+   * 우측 탭은 0, 일반 문자는 측정 폭(`width`)과 동일하다(좁은 글자 보존 — 하한 클램프 없음).
+   * 미등록 글리프는 `.notdef` 폭 셀에 하이라이트 배경만 얹고 글리프는 숨기지 않는다.
+   */
+  private _charBoxCss(
+    char: string,
+    inlineStyle: TextInlineStyle | undefined,
+    wr: number,
+    lsMm: number,
+    sr: number,
+    fs: number,
+  ): { width: string; minWidth: string; missingBackground: Partial<CSSStyleDeclaration> } {
+    let widthMm: number;
+    if (char === RIGHT_INDENT_TAB_CHAR) {
+      widthMm = 0;
+    } else if (char === " " || char === NORMAL_TAB_CHAR) {
+      widthMm = sr * fs * wr + lsMm;
+    } else {
+      widthMm = this._charWidthMm(char, inlineStyle) * wr + lsMm;
+    }
+    const width = `${widthMm}mm`;
+    let minWidth = width;
+    if (char === RIGHT_INDENT_TAB_CHAR) minWidth = "0mm";
+    else if (char === " " || char === NORMAL_TAB_CHAR) minWidth = `${sr * fs}mm`;
+    return {
+      width,
+      minWidth,
+      missingBackground: this.isMissingGlyph(char, inlineStyle) ? { backgroundColor: MISSING_GLYPH_HIGHLIGHT_COLOR } : {},
+    };
+  }
 
   /** `genCharStyleFlatCss`의 직렬화 캐시 (LRU — 글자×스타일 조합 수준, 문단 수백 개에서 5,000 엔트리면 충분). */
   private _charFlatStyleTextCache: _LRU<string, string> = new _LRU(5000);
@@ -5595,24 +5744,16 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
     const fs = inlineStyle?.fontSize ?? this.effectiveTextStyle.fontSize!;
     const lmfs = lineMaxFontSize ?? fs;
     const lsMm = lsEm * fs;
-    let widthMm: number;
-    if (char === RIGHT_INDENT_TAB_CHAR) {
-      widthMm = 0;
-    } else if (char === " " || char === NORMAL_TAB_CHAR) {
-      widthMm = sr * fs * wr + lsMm;
-    } else {
-      const rawWidthMm = this._charWidthMm(char, inlineStyle);
-      widthMm = rawWidthMm * wr + lsMm;
-    }
-    const widthCss = `${widthMm}mm`;
+    const { width, minWidth, missingBackground } = this._charBoxCss(char, inlineStyle, wr, lsMm, sr, fs);
     const style: Partial<CSSStyleDeclaration> = {
       display: "inline-block",
-      width: widthCss,
-      minWidth: char === RIGHT_INDENT_TAB_CHAR ? "0mm" : `${sr * fs}mm`,
-      maxWidth: widthCss,
+      width,
+      minWidth,
+      maxWidth: width,
       scale: `${wr * 0.88} 1`,
       transformOrigin: "0 center",
       visibility: char === RIGHT_INDENT_TAB_CHAR || char === NORMAL_TAB_CHAR ? "hidden" : undefined,
+      ...missingBackground,
     };
 
     const ol = inlineStyle?.outline ?? this.effectiveTextStyle.outline!;

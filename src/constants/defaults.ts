@@ -454,6 +454,8 @@ export const BLEED_GUIDE_BOX_BORDER = '1px solid #e11d48';
 export const MARGIN_GUIDE_BORDER = '1px dashed #d946ef';
 /** 동적 텍스트 변수 토큰 가이드 배경색 (가이드 ON 시 캔버스/DOM 공용). */
 export const VARIABLE_GUIDE_BG_COLOR = 'rgba(99, 102, 241, 0.12)';
+/** 미등록 글리프 표시 배경색 (InDesign missing glyph 하이라이트 대응 — DOM/canvas 공용). */
+export const MISSING_GLYPH_HIGHLIGHT_COLOR = 'rgba(255, 0, 128, 0.28)';
 /** 동적 텍스트 변수 토큰 가이드 하단 점선 색상 (가이드 ON 시 캔버스/DOM 공용). */
 export const VARIABLE_GUIDE_BORDER_COLOR = 'rgba(99, 102, 241, 0.75)';
 /** 상호 참조 필드 토큰 가이드 배경색 (가이드 ON 시 캔버스/DOM 공용). */

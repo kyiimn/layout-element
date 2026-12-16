@@ -110,7 +110,7 @@ sequenceDiagram
     P->>P: dispatchEvent('render-complete', _computeRenderStats())
 ```
 
-`render-complete` 이벤트는 `postRender()` 이후에 디스패치된다. 페이로드는 `RenderCompleteEventDetail` 타입이며, 배치된 글자/라인 수(`placed.chars`, `placed.lines`), 오버플로우 여부 및 통계(`overflow.hasOverflow`, `overflow.chars`, `overflow.lines`), 컬럼 수(`columnCount`)를 포함한다. 오버플로우 발생 시에는 `render-complete` 이전에 `render-error` 이벤트가 먼저 디스패치된다.
+`render-complete` 이벤트는 `postRender()` 이후에 디스패치된다. 페이로드는 `RenderCompleteEventDetail` 타입이며, 배치된 글자/라인 수(`placed.chars`, `placed.lines`), 오버플로우 여부 및 통계(`overflow.hasOverflow`, `overflow.chars`, `overflow.lines`), 컬럼 수(`columnCount`), 미등록 글리프 목록(`missingGlyphs`)을 포함한다. 오버플로우 발생 시에는 `render-complete` 이전에 `render-error` 이벤트가 먼저 디스패치되고, 미등록 글리프가 하나 이상일 때는 `missing-glyph` 이벤트가 `render-complete` 이전에 디스패치된다.
 
 ### 1.5 현재 지원 범위
 

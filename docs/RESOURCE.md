@@ -202,7 +202,7 @@ FontLoader.resetLoader();
 
 - **정적 import**: `opentype.js`는 번들에 포함되어 항상 사용 가능하다. IIFE 빌드에 포함되며, React ESM 빌드에도 포함된다.
 - **파싱**: `_parseFonts()`가 `base64Data`가 있는 폰트를 `opentype.parse()`로 파싱하여 `Map<family, ParsedFont>`에 캐싱한다. `ttfFilename` 경로의 폰트도 fetch 후 파싱한다.
-- **조회**: `getParsedFont(fontName?)`이 파싱된 폰트 객체를 반환한다. 파싱 실패/해당 폰트 누락 시 `null`을 반환하며, 호출자(`TextFrameEngine._charWidthMmFromFont`)는 `minWidthMm` 바닥값으로 폴백한다. (외부 API가 아닌 내부용 메서드)
+- **조회**: `getParsedFont(fontName?)`이 파싱된 폰트 객체를 반환한다. 파싱 실패/해당 폰트 누락 시 `null`을 반환하며, 호출자(`TextFrameEngine._charWidthMmFromFont`)는 `minWidthMm` 폴백값으로 폴백한다. (외부 API가 아닌 내부용 메서드)
 - **패키지 의존**: `opentype.js`는 `peerDependencies`로 선언되어 있다. 사용처 프로젝트에서 반드시 설치해야 한다.
 
 ---

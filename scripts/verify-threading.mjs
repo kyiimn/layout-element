@@ -717,9 +717,13 @@ console.log('\n[14] printPostData 패리티 — threaded 프레임');
   check('head print 첫 글자 === story[0]',
     headPrint.chars[0].char === storyText[0],
     `"${headPrint.chars[0].char}" vs "${storyText[0]}"`);
+  // seam이 줄 머리 공백에 걸리면 print는 줄 머리 공백을 strip하므로(아래 '기대 스트림' 규칙과 동일)
+  // 기대 첫 글자는 contentFrom 이후 첫 비공백 글자다 — 글자 폭(미등록 글리프 .notdef 폭 등)에 따라
+  // 줄바꿈 위치가 바뀌어도 어설션이 레이아웃 우연에 의존하지 않게 한다.
+  const seamExpected = storyText.slice(next.contentFrom).trimStart()[0];
   check('next print 첫 글자 === story[head.tail] (seam print 판)',
-    nextPrint.chars[0].char === storyText[next.contentFrom],
-    `"${nextPrint.chars[0].char}" vs story[${next.contentFrom}]="${storyText[next.contentFrom]}"`);
+    nextPrint.chars[0].char === seamExpected,
+    `"${nextPrint.chars[0].char}" vs expected="${seamExpected}" (story[${next.contentFrom}]="${storyText[next.contentFrom]}")`);
 
   // 2. 각 char rect는 프레임 parent 프레임 contentAbsRect 내부 (mm 범위)
   //    buildThreadedDoc의 프레임: left=10, top=10/20, width=237, height=8라인.

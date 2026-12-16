@@ -1,3 +1,5 @@
+import type { MissingGlyphInfo } from "./missing-glyph.type";
+
 /**
  * `LayoutTextFrameElement`의 `render-complete` 커스텀 이벤트 페이로드.
  *
@@ -68,4 +70,12 @@ export type RenderCompleteEventDetail = {
    * `TextLayoutEngine.columnCount`와 동일하다.
    */
   columnCount: number;
+
+  /**
+   * 이 프레임에 배치된 미등록 글리프 목록.
+   *
+   * `TextFrameEngine.missingGlyphs`와 동일한 배열이다. 없으면 빈 배열이며,
+   * `missing-glyph` 커스텀 이벤트와 함께 Preflight/호스트가 소비할 수 있다.
+   */
+  missingGlyphs: readonly MissingGlyphInfo[];
 };

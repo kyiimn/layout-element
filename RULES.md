@@ -9,15 +9,15 @@
 ### 1.1 `_charWidthMm()` 측정 방식
 
 - **반드시 `glyph.advanceWidth / unitsPerEm * fontSize`를 사용할 것.** `actualBoundingBoxLeft + actualBoundingBoxRight`는 잉크 영역만 측정하여 좁은 문자(i, l, j)와 공백의 폭을 과소측정한다.
-- **`minWidthMm = spaceRatio * fontSize` 하한 클램프.** 0폭 문자가 렌더링되는 것을 방지한다.
+- **실측 advance width는 하한 클램프하지 말 것.** `i`/`l`/`.` 등 좁은 글자는 폰트가 지정한 실제 advance 폭을 사용한다. `minWidthMm = spaceRatio * fontSize`는 공백 폭과 폰트/글리프 메트릭 조회 실패 시 폴백에만 사용한다.
 - **`rawWidth * widthRatio`를 곱하지 말 것.** `maxWidthMm = widthRatio * fontSize` 상한 클램프가 장평 비율을 반영한다. 이중 적용 방지.
-- **cmap 미등록 한글 음절은 `가` 폭 폴백.** opentype.js `charToGlyph()`는 cmap에 없는 문자에 `.notdef`(반각 폭)를 반환하므로, `charToGlyphIndex() === 0`인 한글 완성형 음절(U+AC00~U+D7A3)은 기준 글자 `가`(U+AC00)의 `advanceWidth`로 대체한다. 이 폴백을 제거하면 미등록 음절(`핳` 등)이 반각으로 측정되어 화면 표시(풀폭 폴백 폰트)와 어긋나고 글자 겹침이 재발한다. `가` 글리프가 없는 폰트는 기존 `minWidthMm` 경로 유지. 검증: `scripts/verify-hangul-glyph-fallback.mjs`.
+- **미등록 글리프는 대표 글자로 치환하지 말 것 (폴백 폰트 없음).** `charToGlyphIndex(char) === 0`인 문자는 폰트 `.notdef` 글리프의 `advanceWidth`로 조판한다 — `'가'` 등 다른 글자의 폭/글리프로 대체하면 화면·폭·인쇄가 어긋난다. `.notdef` advance가 0/비정상인 경우에만 `minWidthMm` 폴백. 미등록 판정은 `isMissingGlyph` 단일 소스, 목록은 `TextFrameEngine.missingGlyphs`(본문·목록 마커·각주), 이벤트는 `missing-glyph`(bubbles/composed) + `render-complete.detail.missingGlyphs`. DOM/fillText는 시스템 폴백 글리프를 표시하되 폭은 `.notdef`, canvas glyph는 `.notdef` 경로 + 분홍 하이라이트. 검증: `scripts/verify-missing-glyph.mjs`.
 
 ### 1.2 `genCharStyle()` 스타일 생성
 
 - **`maxWidth`는 `${widthRatio}em`, `scale: ${widthRatio * 0.88} 1` 함께 사용.** `maxWidth`는 레이아웃 프레임 너비 제한, `scale`은 글자 모양 축소. 둘 다 함께 사용해야 장평 적용.
 - **`scale` 제거 금지.** 글자 모양이 축소되지 않아 장평 효과가 사라진다.
-- **`minWidth` 유지:** 공백/전각 `0.5em`, 반각 `0.35em`. `fontSize`에만 비례, `widthRatio` 영향 없음.
+- **`minWidth`:** 공백/탭은 `spaceRatio × fontSize`, 일반 문자는 측정된 `width`와 동일(하한 클램프 없음). 일반 문자에 `0.5em` 하한을 다시 넣지 말 것.
 
 ### 1.3 `_layoutTextIntoColumns()` 무한 루프 방지
 

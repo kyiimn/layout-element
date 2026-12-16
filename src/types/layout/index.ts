@@ -7,6 +7,7 @@ export * from "./guide-column.type";
 export * from "./image.type";
 export * from "./text-frame.type";
 export * from "./render-complete-event.type";
+export * from "./missing-glyph.type";
 export * from "./table.type";
 export * from "./text/text-inline.type";
 export * from "./text/text-line.type";

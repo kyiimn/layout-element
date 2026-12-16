@@ -32,6 +32,7 @@ import {
   CROSS_REFERENCE_GUIDE_BORDER_COLOR,
   DEFAULT_CANVAS_DRAW_MODE,
   DEFAULT_PPM,
+  MISSING_GLYPH_HIGHLIGHT_COLOR,
   VARIABLE_GUIDE_BG_COLOR,
   VARIABLE_GUIDE_BORDER_COLOR,
 } from "@/constants/defaults";
@@ -55,9 +56,6 @@ const GLYPH_PATH_CACHE_CAPACITY = 8000;
 
 /** 글리프 Path2D 캐시 — `(fontId|char)` 키, unitsPerEm 좌표계 경로. */
 const glyphPathCache = new Map<string, Path2D | null>();
-
-/** cmap 미등록 글자 판정 캐시 — `(fontId|char)` → gid 0 여부. */
-const unmappedCharCache = new Map<string, boolean>();
 
 /** 파싱 폰트 객체 → 안정적 캐시 키. WeakMap으로 객체 수명에 추종한다. */
 const parsedFontIds = new WeakMap<object, number>();
@@ -165,34 +163,6 @@ const glyphPathOf = (
     if (!oldest.done) glyphPathCache.delete(oldest.value);
   }
   glyphPathCache.set(key, result);
-  return result;
-};
-
-/**
- * cmap 미등록 글자 판정 (엔진 `_isUnmappedHangulSyllable`과 동일 판정을
- * 페인트 측에서 수행 — 결과만 캐시한다). 미등록이면 `.notdef`(사각형 프레임
- * 글리프) 대신 기준 글자 `가` 글리프로 그린다 — 엔진 폭 폴백(`가` 폭 대체)
- * 과 화면 기하의 정합 계약.
- *
- * @param parsedFont - 파싱된 폰트
- * @param char - 글자
- * @returns 미등록 글자 여부
- */
-const isUnmappedChar = (parsedFont: NonNullable<ReturnType<FontLoader['getParsedFont']>>, char: string): boolean => {
-  const key = `${fontIdOf(parsedFont)}|${char}`;
-  const cached = unmappedCharCache.get(key);
-  if (cached !== undefined) return cached;
-  let result = false;
-  try {
-    result = parsedFont.charToGlyphIndex(char) === 0;
-  } catch {
-    result = false;
-  }
-  if (unmappedCharCache.size >= GLYPH_PATH_CACHE_CAPACITY) {
-    const oldest = unmappedCharCache.keys().next();
-    if (!oldest.done) unmappedCharCache.delete(oldest.value);
-  }
-  unmappedCharCache.set(key, result);
   return result;
 };
 
@@ -512,17 +482,37 @@ export class LayoutCanvasElement extends HTMLElement {
   }
 
   /**
-   * glyph 모드: opentype.js 글리프 경로(Path2D)로 글자를 fill한다
-   * (TEXT_ENGINE.md §28.2 (구 TEXT_ENGINE.md §28.2 (구 TEXT_ENGINE.md §28.2 (구 CANVAS_RENDERING.md §4.1) B안))).
+   * 미등록 글리프(`engine.isMissingGlyph`) 셀에 분홍 하이라이트를 깐다 (글리프 뒤).
+   * glyph/fillText 두 모드가 공유하며, 판정은 엔진 단일 소스를 따른다.
+   */
+  private _paintMissingGlyphHighlight(
+    ctx: CanvasRenderingContext2D,
+    cmd: Extract<DrawCommand, { kind: 'char' }>,
+    engine: TextFrameEngine,
+    ppm: number,
+    bleedMm: number,
+  ): void {
+    const inline = cmd.runStyle.inlineStyle;
+    if (!engine.isMissingGlyph(cmd.char, inline)) return;
+    const xPx = (bleedMm + cmd.lineLeftMm + cmd.charOffsetMm) * ppm;
+    const topPx = (cmd.lineTopMm + engine._getCharVerticalOffset(cmd.lineMaxFontSizeMm, cmd.fontSizeMm, cmd.baselineShiftMm ?? 0)) * ppm;
+    const wPx = cmd.widthMm * ppm;
+    const hPx = cmd.fontSizeMm * ppm;
+    ctx.save();
+    ctx.fillStyle = MISSING_GLYPH_HIGHLIGHT_COLOR;
+    ctx.fillRect(xPx, topPx, wPx, hPx);
+    ctx.restore();
+  }
+
+  /**
+   * glyph 모드: opentype.js 글리프 경로(Path2D)로 글자를 fill한다.
    *
    * - 경로는 **unitsPerEm 좌표계**로 글리프당 1개 캐시(glyphPathOf) — 페인트가
    *   `ctx.scale(fontSizePx / unitsPerEm)`으로 변환한다. 배치(advanceWidth)와
    *   래스터화(글리프 윤곽)가 동일 폰트 소스에서 나온다.
-   * - 장평은 fillText 경로와 동일 계수 `scale(wr × 0.88)` — DOM span transform
-   *   재현.
-   * - cmap 미등록 글자(gid 0)는 엔진 폭 폴백(`가` 폭 대체)과의 기하 정합을 위해
-   *   기준 글자 `가` 글리프로 그린다 — `.notdef` 사각 프레임가 화면에 그려지는
-   *   것을 방지한다.
+   * - 장평은 fillText 경로와 동일 계수 `scale(wr × 0.88)` — DOM span transform 재현.
+   * - cmap 미등록 글자(gid 0)는 대표 글자로 치환하지 않고 폰트 `.notdef`
+   *   경로를 그린다. 미등록 글자에는 분홍 배경 하이라이트를 함께 그린다.
    * - 파싱 폰트 부재/경로 없음/폰트 로더 미준비면 fillText로 폴백한다 —
    *   브라우저 시스템 폴백 글리프가 그 책임을 이어받는다.
    */
@@ -562,11 +552,7 @@ export class LayoutCanvasElement extends HTMLElement {
     const fontWeight = inline?.fontWeight ?? ts.fontWeight ?? inherit.fontWeight ?? 400;
     const fontStyle = inline?.fontStyle ?? ts.fontStyle ?? inherit.fontStyle ?? 'normal';
 
-    const path = parsedFont
-      ? (isUnmappedChar(parsedFont, cmd.char)
-        ? glyphPathOf(parsedFont, '가', fontWeight)
-        : glyphPathOf(parsedFont, cmd.char, fontWeight))
-      : null;
+    const path = parsedFont ? glyphPathOf(parsedFont, cmd.char, fontWeight) : null;
 
     if (!path || !parsedFont) {
       // 폴백: 파싱 폰트/경로 부재 글자만 브라우저 래스터라이저로 그린다 —
@@ -574,6 +560,8 @@ export class LayoutCanvasElement extends HTMLElement {
       this._paintChar(ctx, cmd, engine, colorRegistry, ppm, bleedMm);
       return;
     }
+
+    this._paintMissingGlyphHighlight(ctx, cmd, engine, ppm, bleedMm);
 
     const unitsPerEm = parsedFont.unitsPerEm > 0 ? parsedFont.unitsPerEm : 1000;
     const fontSizePx = fontSizeMm * ppm;
@@ -659,6 +647,8 @@ export class LayoutCanvasElement extends HTMLElement {
 
     const wr = inline?.widthRatio ?? engine.widthRatio;
     const ol = (inline?.outline ?? ts.outline ?? inherit.outline ?? 0) * fontSizeMm;
+
+    this._paintMissingGlyphHighlight(ctx, cmd, engine, ppm, bleedMm);
 
     ctx.save();
     ctx.font = `${fontStyle} ${fontWeight} ${fontSizePx}px ${family}`;

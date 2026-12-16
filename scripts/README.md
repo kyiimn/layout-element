@@ -21,7 +21,7 @@
 | `verify-text-decoration.mjs` | 정합성 (엔진) | 텍스트 장식 `underline`/`breakline`/`outline` — 장식선 rect 산출(구간 병합·듀얼 트랙)/색상 폴백/캐시 무효화/printPostData decorations+chars.outline/화면-인쇄 패리티/스타일 조회/런 맵 병합/OFF 기준선 | ALL PASS |
 | `verify-style-revert.mjs` | 정합성 (스타일) | 인라인 회귀 주입 범위 (selection/캐스케이드 통일) | ALL PASS (서버 없으면 자동 기동) |
 | `verify-pending-style.mjs` | 정합성 (스타일) | pending style 라이프사이클 — blur 재포커스 유지(핵심)/커서 이동·selection 해제/타이핑·paste 적용/연속 타이핑 유지 | ALL PASS (서버 없으면 자동 기동) |
-| `verify-hangul-glyph-fallback.mjs` | 정합성 (엔진) | cmap 미등록 한글 음절 폭 폴백 (`가` 폭 대체) | ALL PASS |
+| `verify-missing-glyph.mjs` | 정합성 (엔진) | 미등록 글리프 처리(폴백 폰트 없음) — `.notdef` 폭/판정/목록/하이라이트/인쇄 패리티 | ALL PASS |
 | `verify-hanging-punctuation.mjs` | 정합성 (엔진) | 걸침표(행말/행두) — OFF 기준선 byte 동일/금칙 대체 배치/trailing run/justify/getCharRect/print 패리티/히트테스트/엣지 게이트/블록 경계/prefix 캐시/API | ALL PASS |
 | `verify-line-gap-mode.mjs` | 정합성 (엔진) | 행간 고정값 모드 (`lineGapMode` ratio/fixed/fixed-min) — 기본값 byte 동일/fixed 균일 라인+absHeight/fixed-min 스케일업/오버랩 근사 방향/오버플로우↔absHeight/verticalAlign/해시 충돌(lgm:·lg:)/개별 setter/GC 정합/두 층위/flipLayout/prefix 캐시/extractData | ALL PASS |
 | `verify-hanging-punctuation-browser.mjs` | 정합성 (브라우저) | 걸침표 ON 실제 화면 페인트 — 파트 밖 span rect/overflow 해제/원상 복구 | ALL PASS |
@@ -552,20 +552,25 @@ npx tsx scripts/verify-engine-node.mjs
 npx tsx scripts/verify-virtualization.mjs   # 85항목 ALL PASS (서버 없으면 자동 기동 — 포트 5203)
 ```
 
-### `verify-hangul-glyph-fallback.mjs` — cmap 미등록 한글 음절 폭 폴백
+### `verify-missing-glyph.mjs` — 미등록 글리프 처리 (폴백 폰트 없음)
 
-**목적**: 완성형 위주 한글 폰트(KMIBMyoungjo 등)에 cmap이 등록되지 않은 음절(`핳` 등)의 측정 폭이 `.notdef` 반각 폭이 아닌 **기준 글자 `가`의 실측 폭**으로 대체되는지. 폴백이 없으면 측정 폭(반각)과 브라우저 표시 폭(폴백 폰트 풀폭)이 어긋나 글자 겹침/줄바꿈 오류가 발생한다.
+**목적**: cmap 미등록 문자(`charToGlyphIndex === 0`)를 대표 글자(구 `'가'` 폴백)로
+치환하지 않고 폰트 `.notdef` 글리프의 advance 폭으로 조판하는지, 그리고 미등록
+판정·목록·하이라이트·인쇄 패리티가 단일 소스로 동작하는지 검증한다. DOM/fillText는
+시스템 폴백 글리프를 표시하되 폭은 `.notdef`, canvas glyph는 `.notdef` 경로 + 분홍
+하이라이트를 그린다.
 
-**검증 항목** (25항목):
-1. 미등록 음절 폭 === `가` 폭 (폴백 작동 + `.notdef` 폭이 아님 증명)
-2. cmap 등록 음절은 자체 메트릭 유지 (폴백이 등록 글리프를 덮어쓰지 않음)
-3. 비한글/한글 자모(U+3131, 범위 밖)는 폴백 미적용
-4. 파이프라인 전체: `핳` 포함 텍스트 배치 geometry === `가` 치환 텍스트 배치 (byte 동일), justify charOffsets 균등 간격, `getCharRect` 폭 동일
-5. `가` 글리프가 없는 폰트(스텁) → 폴백 포기, `minWidthMm` 회귀 방어
+**검증 항목** (38항목):
+1. 폭 측정 — 미등록(한글/비한글)은 `.notdef` 폭, 등록 글리프·좁은 라틴·공백은 자체 폭 (0.5em 하한 미적용)
+2. `isMissingGlyph` — 공백/탭/마커/폰트 누락 제외 판정
+3. `.notdef` advance 0 폰트 → `minWidthMm` 폴백 (미등록 전용 방어)
+4. `missingGlyphs` — 본문/목록 마커/각주 영역·인덱스·fontFamily
+5. `genCharStyle`/`genCharStyleFlat` — 미등록 배경색, 등록 무배경
+6. 인쇄 패리티 — printPostData 글자 폭 === `getCharWidths().swidth` (단일 소스)
 
 **실행**:
 ```bash
-npx tsx scripts/verify-hangul-glyph-fallback.mjs   # 25항목 ALL PASS
+npx tsx scripts/verify-missing-glyph.mjs   # 38항목 ALL PASS
 ```
 
 ### `verify-hanging-punctuation.mjs` — 걸침표 엔진 전 파이프라인 (엔진)

@@ -379,13 +379,13 @@ private _charWidthMm(char: string, inlineStyle?: TextInlineStyle): number {
   const cacheKey = `${char}|${fontName}|${fontSize}`;
   const cached = this._charWidthCache.get(cacheKey);
   if (cached !== undefined) {
-    return Math.max(cached, minWidthMm);
+    return cached;
   }
 
   const fontWidth = this._charWidthMmFromFont(char, inlineStyle, fontSize);
   if (fontWidth !== null) {
     this._charWidthCache.set(cacheKey, fontWidth);
-    return Math.max(fontWidth, minWidthMm);
+    return fontWidth;
   }
 
   return minWidthMm;
@@ -397,17 +397,17 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
   const parsedFont = fontLoader.getParsedFont(fontName);
   if (!parsedFont) return null;
 
-  // cmap 미등록 한글 음절 → 기준 글자 '가'의 폭으로 폴백 (§6.4)
-  if (this._isUnmappedHangulSyllable(char, parsedFont)) {
-    return this._hangulFallbackWidthMm(parsedFont, fontSize);
-  }
-
   const glyph = parsedFont.charToGlyph(char);
   if (!glyph || glyph.advanceWidth === undefined || glyph.advanceWidth === null) {
     return null;
   }
 
-  return (glyph.advanceWidth / parsedFont.unitsPerEm) * fontSize;
+  const width = (glyph.advanceWidth / parsedFont.unitsPerEm) * fontSize;
+  // 미등록(.notdef) 글리프의 advance가 0/비정상인 경우에만 폴백 — 일반 글리프의 0 advance(결합 문자)는 유효하다.
+  if (width <= 0 && this.isMissingGlyph(char, inlineStyle)) {
+    return null;
+  }
+  return width;
 }
 ```
 
@@ -416,34 +416,44 @@ private _charWidthMmFromFont(char: string, inlineStyle: TextInlineStyle | undefi
 - `glyph.advanceWidth / unitsPerEm * fontSize`로 mm 폭을 직접 계산한다. ppm 변환을 거치지 않으므로 환경(브라우저 엔진/OS/DPI)에 완전히 무관하며, 같은 TTF 파일을 사용하는 한 클라이언트 ↔ 서버 간 동일한 결과를 보장한다.
 - **장평(`widthRatio`) 처리**: `_charWidthMm`은 **원본 폭(장평 미적용)**을 반환. 장평 곱셈은 호출자(`_layoutTextIntoColumns` 줄바꿈 계산, `genCharStyle` DOM `width`)에서 각각 적용한다. DOM은 외부 span에 `width`로 정확히 고정하고 내부 span에 `scale`로 glyph 축소를 적용하여 측정값과 렌더링을 결정론적으로 일치시킨다 — 마지막 글자가 틀을 넘어가는 현상을 방지한다.
 - **`Math.round()`를 사용하지 않는다.** 부동소수점 정밀도를 보존하여 서로 다른 scale에서 동일한 줄바꿈 결과를 보장한다.
-- **최소 폭(`minWidthMm`)**: 결함 글리프(0폭/비정상적 narrow) 방어. `spaceRatio × fontSize`를 바닥값으로 사용한다.
+- **실측 글리프 폭 무보정**: 폰트에서 측정된 `advanceWidth`는 하한 클램프 없이 그대로 사용한다 — `i`/`l`/`.`/`,`/좁은 숫자·기호의 실제 advance가 보존된다. `spaceRatio × fontSize`(`minWidthMm`)는 공백 폭과 폰트/글리프 메트릭 조회 실패 시의 폴백에만 사용한다.
 - **공백 처리**: 공백은 폰트 메트릭 조회 없이 `spaceRatio * fontSize`로 고정한다.
 - **LRU 폭 캐시**: `_charWidthMm()`은 `_charWidthCache`(`LRU<string, number>`, 용량 5000)로 폰트 메트릭 결과를 캐싱한다. 키는 `${char}|${fontName}|${fontSize}`. 장평(`widthRatio`)은 키에 포함되지 않는다 (장평 곱셈은 호출자에서 적용하므로 동일 문자/폰트/크기는 장평이 바뀌어도 캐시 적중). 자세한 내용은 `docs/PERFORMANCE.md` 참조.
 
 ### 6.3 폰트 파싱 실패 시 폴백
 
-- 폰트 파싱에 실패했거나 특정 글리프를 찾을 수 없는 경우 `_charWidthMmFromFont`가 `null`을 반환하고 `_charWidthMm`은 `minWidthMm` 바닥값을 사용한다.
+- 폰트 파싱에 실패했거나 특정 글리프를 찾을 수 없는 경우 `_charWidthMmFromFont`가 `null`을 반환하고 `_charWidthMm`은 `minWidthMm`(=`spaceRatio × fontSize`)을 폴백값으로 사용한다.
 - `FontLoader._parsed === false`이면 이후 모든 폰트 조회 시도가 즉시 `null`을 반환하여 불필요한 오버헤드를 방지한다.
 - **`base64Data`가 없는 폰트**: `ttfFilename` 경로의 폰트는 별도 fetch가 필요하므로 파싱 캐시에서 누락될 수 있다. `base64Data`가 우선되므로 대부분의 케이스가 커버된다.
 
-### 6.4 cmap 미등록 한글 음절 폴백 (`.notdef` 폭 대체)
+### 6.4 미등록 글리프 처리 (폴백 폰트 없음)
 
-KS X 1001 완성형 위주로 제작된 한글 폰트는 현대 한글 11,172자(U+AC00~U+D7A3) 중 완성형 2,350자만 cmap에 등록한 경우가 있다 (예제 폰트 KMIBMyoungjo: 2,722자 등록, 8,450자 미등록). 이때 발생하는 문제:
+완성형 위주 한글 폰트는 현대 한글 11,172자(U+AC00~U+D7A3) 중 일부(`핳` 등)를
+cmap에 등록하지 않는다. opentype.js `charToGlyph()`는 cmap에 없는 문자에 `.notdef`
+(gid 0) 글리프를 반환한다. **폴백 폰트를 사용하지 않으므로**, 미등록 문자는 대표
+글자(구 `'가'` 폴백)로 치환하지 않고 다음 규칙을 따른다:
 
-1. opentype.js `charToGlyph()`는 cmap에 없는 문자에 `null`을 반환하지 않고 **`.notdef`(gid 0) 글리프**를 반환한다.
-2. `.notdef`의 `advanceWidth`는 반각 수준(이 폰트 기준 0.5em)이라 **정상 측정값으로 보이지만** 실제 브라우저는 폴백 폰트의 풀폭 글리프로 렌더링한다.
-3. 결과: `핳` 같은 미등록 음절이 `하`와 같은 폭으로 화면에 표시되는데 측정 폭은 반각 → 글자 겹침, 줄바꿈 위치 오류, `printPostData` 좌표 불일치가 발생한다. `minWidthMm` 바닥값(0.5em)도 `.notdef` 폭과 우연히 같아 이 방어로는 잡히지 않는다.
+- **폭**: `charToGlyph(char)`의 `.notdef` `advanceWidth / unitsPerEm * fontSize`를
+  그대로 사용한다 — 줄바꿈·charOffsets·printPostData가 결정론적으로 `.notdef` 폭
+  기준으로 계산된다. `.notdef` advance가 0/비정상인 경우에만 `minWidthMm` 폴백
+  (일반 글리프의 0 advance(결합 문자)는 유지).
+- **판정 단일 소스**: `isMissingGlyph(char, inlineStyle)` = `charToGlyphIndex(char) === 0`.
+  공백/탭/마커 sentinel, 비가시 문자(제어 Cc·서식 Cf(ZWJ/ZWNJ)·이형 선택자), 폰트 자체
+  미등록(`getParsedFont === null`)은 미등록 글리프로 취급하지 않는다. 폰트 조회는 요청
+  family 그대로(미지정이면 FontLoader 첫 폰트) 수행하며, 판정은 `${char}|${fontName}`
+  캐시로 페인트 비용을 억제한다 — 폰트 미로드 상태의 결과는 캐시하지 않고, 배치
+  (`layoutText`)·`resetIncrementalState` 시 캐시를 비운다. `missingGlyphs`의
+  `fontFamily`는 미지정 시 로더 기본 폰트로 해석된다.
+- **렌더**: DOM/fillText는 원본 문자를 렌더링해 브라우저 시스템 폴백 글리프를
+  표시하되(폭은 `.notdef`), canvas glyph 모드는 `.notdef` 경로를 그린다. 두 경로 모두
+  미등록 글자에 분홍 배경(`MISSING_GLYPH_HIGHLIGHT_COLOR`)을 그린다.
+- **목록/이벤트**: `TextFrameEngine.missingGlyphs`(본문·목록 마커·각주 발생 목록)와
+  `missing-glyph` 커스텀 이벤트(`render-complete` payload에도 `missingGlyphs` 포함)로
+  노출한다. Preflight가 이 단일 소스를 소비한다.
 
-**폴백 규칙** (`_charWidthMmFromFont` → `_isUnmappedHangulSyllable` / `_hangulFallbackWidthMm`):
-
-- **대상**: 문자가 한글 완성형 음절 범위(U+AC00~U+D7A3)이고 `charToGlyphIndex()`가 0을 반환하는 문자만.
-- **폭**: 기준 글자 **`가`(U+AC00)의 advanceWidth**를 `fontSize`에 스케일링한 값 (폴백 폰트가 한글 음절을 풀폭으로 표시하는 것과 정합).
-- **예외**: 폰트에 `가` 글리프 자체가 없으면(한글 미지원 폰트) 폴백을 포기하고 기존 `minWidthMm` 경로로 되돌린다.
-- **비적용**: 비한글 문자, 한글 자모(U+3131~), cmap에 등록된 음절(폭이 특이해도 자체 메트릭 존중 — 글리프가 있으므로 렌더링도 해당 폰트 글리프로 됨).
-
-폴백 폭도 일반 측정값과 동일하게 `_charWidthCache`에 캐싱되므로 성능 비용은 최초 조회 1회뿐이다.
-
-**검증**: `npx tsx scripts/verify-hangul-glyph-fallback.mjs` (25항목 — 폭 측정/파이프라인 배치 동일성/한글 미지원 폰트 회귀 방어).
+**검증**: `npx tsx scripts/verify-missing-glyph.mjs` (38항목 — 실제 폰트 기반 폭 측정/판정/목록/하이라이트/인쇄 패리티)
++ vitest(`engine/missing-glyph.test.ts`, `components/layout/missing-glyph-element.test.ts`,
+`apps/pdf-gen/.../missing-glyph.test.ts`).
 
 ---
 
@@ -499,7 +509,7 @@ const letterSpacingMm = letterSpacingEm * runFontSize;
 
 `letterSpacing`은 em 단위로 지정되며, 실제 mm 폭은 `letterSpacing * fontSize`로 계산된다 (mm 단위).
 각 문자 폭에 `letterSpacingMm`를 더해 파트 가용 폭(mm)과 비교한다. `widthRatio`는 문자 원본 폭에
-곱하고, `spaceRatio`는 공백 폭(`spaceRatio × fontSize`)과 결함 글리프 최소 폭 바닥값으로 쓰인다.
+곱하고, `spaceRatio`는 공백 폭(`spaceRatio × fontSize`)과 폰트 메트릭 조회 실패 시 폴백 폭으로 쓰인다.
 
 세 필드는 모두 `TextInlineStyle`로 **런 단위 오버라이드 가능**하다. 미정의 시 문단 effective
 값(`TextStyle` → `InheritStyle` → 기본값)을 따른다. 배치(`_layoutColumnsPass`,
@@ -1158,8 +1168,8 @@ CSS `transform: scale(s)`가 적용된 환경에서 `getBoundingClientRect()`는
 | `_createLineWithParts(...)` | 라인 rect(mm) 구성 + 오버랩 감지 + 파트/데이터 생성 (DOM-free — 라인 요소는 `LayoutColumnElement`가 생성) |
 | `_computeFreeRegions(lineWidth, textWrapParts)` | 오버랩 영역의 여집합으로 자유 영역 계산 (`paragraph-overlap.ts` 위임) |
 | `_detectTextWrapWithCache(lineRectMm)` | 오버랩 요소와의 겹침 계산. COVER/PART 판정. `_overlayRectsMm` 캐시 사용 |
-| `_charWidthMm(char, inlineStyle?)` | 폰트 메트릭(`glyph.advanceWidth / unitsPerEm * fontSize`)으로 문자 폭을 mm로 직접 계산. `minWidthMm` 바닥값 적용. `Math.round()` 없음 |
-| `_charWidthMmFromFont(char, inlineStyle?, fontSize)` | `FontLoader.getParsedFont()`로 폰트 객체 조회 후 글리프 advance width 계산. 폰트/글리프 누락 시 `null`. cmap 미등록 한글 음절은 `가` 기준 폭 폴백 (§6.4) |
+| `_charWidthMm(char, inlineStyle?)` | 폰트 메트릭(`glyph.advanceWidth / unitsPerEm * fontSize`)으로 문자 폭을 mm로 직접 계산. 실측 폭 무보정(하한 클램프 없음), 폰트 조회 실패 시에만 `minWidthMm` 폴백. `Math.round()` 없음 |
+| `_charWidthMmFromFont(char, inlineStyle?, fontSize)` | `FontLoader.getParsedFont()`로 폰트 객체 조회 후 글리프 advance width 계산. 폰트/글리프 누락 시 `null`. cmap 미등록 문자는 `.notdef` advance 폭, 0/비정상 시에만 `null` 폴백 (§6.4) |
 | `_charConsumedWidthMm(char, inlineStyle?)` | 배치 소비 폭 (raw × per-run widthRatio + per-run letterSpacing, 탭 0) — 게이트 판정과 배치의 부동소수점 일치 보장 |
 | `_removeTrailingEmptyLine(columnContent)` | 빈 파트만 있는 마지막 줄 제거 |
 | `_applyHangingPunctuation()` | 걸침표(행말/행두) 후처리. 금칙 패스 직전에 실행되며, 교정한 페어 키 집합을 반환한다 (§23 참조). 본체는 `src/engine/paragraph-hanging.ts`의 `applyHangingPass` 모듈 함수 |
@@ -1461,7 +1471,7 @@ overlay = overlay.filter(i => {
 - `textWrapMode`가 `'frame'`인 이미지는 캔버스 픽셀 검사를 수행하지 않고 기하학적 rect 기준으로 오버랩을 판정한다. `textWrapOffset`은 적용되지만 투명 영역도 텍스트를 차단한다. `'none'`인 이미지는 `overlayElements`에서 제외되어 오버랩 회피가 전혀 수행되지 않는다.
 - 텍스트 오버플로우는 마지막 컬럼에서 `_overflow`로 집계되며 `render-error` 이벤트로 통지된다. 오버플로우된 라인은 `renderText()`에서 `display: none` 처리되며 part/span DOM 노드 생성을 생략하여 시각적으로 숨김과 동시에 DOM 노드 수를 줄인다. `_createLineWithParts()`가 overflow를 반환한 경우에도 라인 데이터를 `columnContent`에 포함시켜, `_computeRenderStats()`가 라인 기반 오버플로우를 감지할 수 있도록 한다. 이는 텍스트 끝의 `\n`으로 인해 발생하는 빈 라인 오버플로우도 감지하기 위함이다.
 - 오버플로우 발생 시 `LayoutTextFrameElement`의 `:host`에 하단 8px 빨간 inset shadow(`inset 0 -8px 0 0 #ff0000`)가 자동 적용되어 사용자에게 오버플로우를 시각적으로 알린다. 오버플로우가 해제되면 shadow도 자동 제거된다.
-- 폰트 메트릭 테이블에서 직접 읽은 advance width를 사용하므로 브라우저 렌더링 파이프라인 차이에서 오는 불일치가 발생하지 않는다. 폰트 파싱에 실패하면 `minWidthMm` 바닥값으로 폴백한다.
+- 폰트 메트릭 테이블에서 직접 읽은 advance width를 사용하므로 브라우저 렌더링 파이프라인 차이에서 오는 불일치가 발생하지 않는다. 폰트 파싱에 실패하면 `minWidthMm` 폴백값을 사용한다.
 - `LayoutTextFrameElement.render()` 완료 후 항상 `render-complete` 커스텀 이벤트가 디스패치된다. 오버플로우 발생 여부와 무관하게 렌더링 결과를 통지하며, 페이로드는 `RenderCompleteEventDetail` 타입을 따른다. 배치된 글자/라인 수(`placed.chars`, `placed.lines`), 오버플로우 여부 및 통계(`overflow.hasOverflow`, `overflow.chars`, `overflow.lines`), 컬럼 수(`columnCount`)를 포함한다. `render-error`와 독립적으로 동작하며 기존 이벤트에 영향을 주지 않는다.
 
 ---
@@ -1660,7 +1670,7 @@ flowchart TD
 
     subgraph WidthCache["글자 폭 LRU 캐시"]
         W1["_charWidthMm(char) 호출"] -->|"key `${char}|${fontName}|${fontSize}`"| W2{"_charWidthCache.get()"}
-        W2 -->|"히트"| W3["Math.max(cached, minWidthMm) 반환"]
+        W2 -->|"히트"| W3["cached 그대로 반환"]
         W2 -->|"미스"| W4["_charWidthMmFromFont() → opentype.js"]
         W4 -->|"_charWidthCache.set()"| W5["다음 호출 시 캐시 히트"]
         W5 --> W2

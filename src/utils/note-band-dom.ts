@@ -2,7 +2,7 @@ import type { FootnoteGlyphArea } from "@/engine/footnote-layout";
 import type { TextStyle } from "@/types/style";
 import { FontLoader } from "@/resource";
 import { resolveCssColorName } from "@/utils";
-import { DEFAULT_FONT_SIZE, DEFAULT_FONT_WEIGHT } from "@/constants/defaults";
+import { DEFAULT_FONT_SIZE, DEFAULT_FONT_WEIGHT, MISSING_GLYPH_HIGHLIGHT_COLOR } from "@/constants/defaults";
 
 const GLYPH_WIDTH_RATIO_SCALE = 0.88;
 const MIN_BLOCK_HEIGHT_MM = 1;
@@ -157,6 +157,10 @@ export const renderFootnoteAreasToDom = (options: FootnoteAreasDomOptions): void
               return inner;
             })()
           : span;
+        if (glyph.missing) {
+          span.style.backgroundColor = MISSING_GLYPH_HIGHLIGHT_COLOR;
+          span.dataset.missingGlyph = "true";
+        }
         spanInner.textContent = glyph.char;
         blkEl.appendChild(span);
       }

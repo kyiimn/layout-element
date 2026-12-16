@@ -1367,6 +1367,8 @@ export type FootnoteGlyph = {
   lineMaxFontSizeMm: number;
   baselineShiftMm?: number;
   inlineStyle?: TextInlineStyle;
+  /** 요청 폰트에 미등록인 글리프 여부 — DOM 렌더 하이라이트·Preflight가 소비한다. */
+  missing?: boolean;
 };
 
 export type FootnoteGlyphBlock = {
@@ -1435,6 +1437,7 @@ export type FootnoteGlyphMetrics = {
     fontSizeMm: number,
     baselineShiftMm: number,
   ): number;
+  isMissingGlyph(char: string, inlineStyle?: TextInlineStyle): boolean;
 };
 
 /**
@@ -1508,6 +1511,7 @@ const collectFootnoteGlyphAreasCore = (
             if (!ch || ch.length === 0 || ch === "\r" || ch === INLINE_MARKER_SENTINEL || ch === NORMAL_TAB_CHAR || ch === RIGHT_INDENT_TAB_CHAR) continue;
             const ist = part.inlineStyles?.[j];
             const chFs = ist?.fontSize ?? defaultFnFs;
+            const glyphStyle = { fontSize: chFs, ...ist };
             const k = j - stripStart;
             const chX = charOffsets !== undefined && k < charOffsets.length ? (charOffsets[k] ?? 0) : 0;
             glyphs.push({
@@ -1515,9 +1519,10 @@ const collectFootnoteGlyphAreasCore = (
               sourceOffset: displayAcc + j,
               xMm: partAbsLeft + chX,
               yMm: blk.yMm + lineTopMm + metrics._getCharVerticalOffset(fnMaxFs, chFs, ist?.baselineShift ?? 0),
-              widthMm: metrics.getCharWidths(ch, { fontSize: chFs, ...ist }).swidth,
+              widthMm: metrics.getCharWidths(ch, glyphStyle).swidth,
               fontSizeMm: chFs,
               lineMaxFontSizeMm: fnMaxFs,
+              missing: metrics.isMissingGlyph(ch, glyphStyle),
               ...(ist?.baselineShift !== undefined && { baselineShiftMm: ist.baselineShift }),
               ...(ist !== undefined && { inlineStyle: ist }),
             });

@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, type ReactNode } from 'react';
 import { LayoutTextFrameElement } from '@/components';
-import type { TextFrameData, RenderCompleteEventDetail } from '@/types';
+import type { TextFrameData, RenderCompleteEventDetail, MissingGlyphEventDetail } from '@/types';
 import { useLayoutElement, useLayoutElementProps } from '@/react/hooks';
 
 export type LayoutTextFrameProps = {
@@ -9,11 +9,12 @@ export type LayoutTextFrameProps = {
   aiProcessing?: boolean;
   onRenderError?: (event: CustomEvent) => void;
   onRenderComplete?: (detail: RenderCompleteEventDetail) => void;
+  onMissingGlyph?: (detail: MissingGlyphEventDetail) => void;
   children?: ReactNode;
 };
 
 export const LayoutTextFrame = forwardRef<LayoutTextFrameElement, LayoutTextFrameProps>(
-  function LayoutTextFrame({ data, editableText, aiProcessing, onRenderError, onRenderComplete, children }, ref) {
+  function LayoutTextFrame({ data, editableText, aiProcessing, onRenderError, onRenderComplete, onMissingGlyph, children }, ref) {
     const { ref: innerRef, define } = useLayoutElement<LayoutTextFrameElement>();
 
     useEffect(() => {
@@ -42,6 +43,15 @@ export const LayoutTextFrame = forwardRef<LayoutTextFrameElement, LayoutTextFram
       element.addEventListener('render-complete', handler);
       return () => element.removeEventListener('render-complete', handler);
     }, [innerRef, onRenderComplete]);
+
+    useEffect(() => {
+      const element = innerRef.current;
+      if (!element || !onMissingGlyph) return;
+
+      const handler = (event: Event) => onMissingGlyph((event as CustomEvent).detail as MissingGlyphEventDetail);
+      element.addEventListener('missing-glyph', handler);
+      return () => element.removeEventListener('missing-glyph', handler);
+    }, [innerRef, onMissingGlyph]);
 
     useEffect(() => {
       if (typeof ref === 'function') {

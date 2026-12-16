@@ -1,66 +1,8 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import '@/components';
 import { LayoutDocumentElement } from '@/components/layout/document.element';
-import { FontLoader } from '@/resource/font-loader';
-
-const ensureDomShims = (): void => {
-  if (!globalThis.CSS) {
-    globalThis.CSS = { escape: (s: string) => s } as typeof CSS;
-  }
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
-    clearRect: () => {},
-    fillRect: () => {},
-    strokeRect: () => {},
-    fillText: () => {},
-    strokeText: () => {},
-    measureText: () => ({ width: 10 }),
-    save: () => {},
-    restore: () => {},
-    translate: () => {},
-    scale: () => {},
-    rotate: () => {},
-    beginPath: () => {},
-    moveTo: () => {},
-    lineTo: () => {},
-    stroke: () => {},
-    fill: () => {},
-    clip: () => {},
-    rect: () => {},
-    setTransform: () => {},
-  } as unknown as CanvasRenderingContext2D);
-  const fl = FontLoader.getInstance();
-  vi.spyOn(fl, 'ready', 'get').mockReturnValue(true);
-  vi.spyOn(fl, 'getParsedFont').mockReturnValue(null);
-  vi.spyOn(fl, 'getFontFamily').mockReturnValue('sans-serif');
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
-    () => new DOMRect(0, 0, 400, 600),
-  );
-  const sheetStore = new WeakMap<HTMLStyleElement, CSSStyleSheet>();
-  Object.defineProperty(HTMLStyleElement.prototype, 'sheet', {
-    configurable: true,
-    get(this: HTMLStyleElement) {
-      let s = sheetStore.get(this);
-      if (!s) {
-        const rules: { cssText: string; style: Record<string, string> & { setProperty: (k: string, v: string) => void; removeProperty: (k: string) => string } }[] = [];
-        s = {
-          cssRules: rules as unknown as CSSRuleList,
-          insertRule: (rule: string, index = rules.length) => {
-            const styleObj = new Proxy(
-              { setProperty: () => {}, removeProperty: () => '' } as unknown as Record<string, string> & { setProperty: (k: string, v: string) => void; removeProperty: (k: string) => string },
-              { set: (target, prop, value) => { target[String(prop)] = String(value); return true; } },
-            );
-            rules.splice(index, 0, { cssText: rule, style: styleObj });
-            return index;
-          },
-          deleteRule: (index: number) => { rules.splice(index, 1); },
-        } as unknown as CSSStyleSheet;
-        sheetStore.set(this, s);
-      }
-      return s;
-    },
-  });
-};
+import { ensureDomShims } from './dom-test-shims';
 
 describe('Phase 3: DOM listMarker rendering & overflow offset invariance', () => {
   it('renders data-list-marker spans and skips overflow lines without corrupting source offsets', () => {

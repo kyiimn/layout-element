@@ -372,6 +372,7 @@ import type { LayoutTextFrameProps } from 'layout-element/react';
 | `editableText` | `boolean` | — | 선택 | 텍스트 편집 활성화. |
 | `aiProcessing` | `boolean` | — | 선택 | AI 처리 중 오버레이 토글. `true` 시 반투명 오버레이 + shimmer/spinner 애니메이션. `pointer-events: auto`로 마우스 이벤트 차단. `data`에 포함되지 않는 휘발성 속성. |
 | `onRenderError` | `(event: CustomEvent) => void` | — | 선택 | 오버플로우 등 render-error 핸들러. |
+| `onMissingGlyph` | `(detail: MissingGlyphEventDetail) => void` | — | 선택 | 미등록 글리프 발생 시 `missing-glyph` 이벤트 핸들러. |
 | `children` | `ReactNode` | — | 선택 | 자식. |
 
 #### 동기화 동작

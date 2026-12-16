@@ -15,7 +15,7 @@ import {
 } from "@/utils/note-band-routing";
 import { renderFootnoteAreasToDom } from "@/utils/note-band-dom";
 import { resolveTextFramePpm } from "@/utils/resolve-paragraph-ppm";
-import { InheritStyle, TextFrameData, TextFrameColumnRule, TextFrameWrapMode, ParagraphStyle, RenderCompleteEventDetail, TextInlineData, TextStyle } from "@/types";
+import { InheritStyle, TextFrameData, TextFrameColumnRule, TextFrameWrapMode, ParagraphStyle, RenderCompleteEventDetail, MissingGlyphInfo, MissingGlyphEventDetail, TextInlineData, TextStyle } from "@/types";
 import { genUUID, valueEqual, createAiProcessingOverlay, setAiProcessingActive, isAiProcessingActive, removeAiProcessingOverlay } from "@/utils";
 import { DEFAULT_PARAGRAPH_RENDER_MODE, DEFAULT_CANVAS_DRAW_MODE, Z_INDEX_TEXTAREA } from "@/constants/defaults";
 import { LayoutFrameElement } from "./frame.element";
@@ -159,6 +159,9 @@ export class LayoutTextFrameElement extends HTMLElement {
    * @returns TextFrameEngine 인스턴스. 연결 전이면 undefined.
    */
   get engine(): TextFrameEngine | undefined { return this._engine; }
+
+  /** 이 문단에 배치된 미등록 글리프 목록 (엔진 단일 소스 위임). */
+  get missingGlyphs(): readonly MissingGlyphInfo[] { return this._model?.missingGlyphs ?? []; }
 
   disconnectedCallback() {
     removeAiProcessingOverlay(this._shadowRoot);
@@ -594,6 +597,20 @@ export class LayoutTextFrameElement extends HTMLElement {
       this.dispatchEvent(event);
     }
 
+    const missingGlyphs = renderStats.missingGlyphs;
+    if (missingGlyphs.length > 0) {
+      const detail: MissingGlyphEventDetail = {
+        type: 'missing-glyph',
+        id: this.id,
+        missingGlyphs,
+      };
+      this.dispatchEvent(new CustomEvent('missing-glyph', {
+        detail,
+        bubbles: true,
+        composed: true,
+      }));
+    }
+
     const overflowAfter = this._model.overflow;
 
     // 렌더 모드 = 편집 표면 계약(§28.1): renderMode가 표면을 결정한다 —
@@ -946,6 +963,7 @@ export class LayoutTextFrameElement extends HTMLElement {
         placed: { chars: 0, lines: 0 },
         overflow: { hasOverflow: false, chars: 0, lines: 0 },
         columnCount: 0,
+        missingGlyphs: [],
       };
     }
 
@@ -995,6 +1013,7 @@ export class LayoutTextFrameElement extends HTMLElement {
         lines: overflowLines,
       },
       columnCount,
+      missingGlyphs: model.missingGlyphs,
     };
   }
 
