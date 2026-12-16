@@ -1,5 +1,6 @@
 import type { TextStyle, ParagraphStyle } from "../style";
 import type { FrameData, FrameRole } from "../layout/frame.type";
+import type { IndexGenerateOptions } from "../layout/index-entry.type";
 import type { LayoutFrameElement } from "@/components/layout/frame.element";
 import type { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import type { LayoutPageElement } from "@/components/layout/page.element";
@@ -12,7 +13,7 @@ import type { LayoutTableCellElement } from "@/components/layout/td.element";
  * - `'image'`: 이미지. 클릭 위치의 image 요소에 이미지 URL을 주입한다.
  * - `'element'`: 요소 패턴. 클릭 위치에 FrameData 트리를 주입한다.
  * - `'style'`: 스타일 패턴. 클릭한 textFrame에 텍스트/문단 스타일을 주입한다.
- * - `'story'`: 파생 스토리(목차). 배치 커밋 시점에 목차를 (재)생성한다.
+ * - `'story'`: 파생 스토리(목차·색인). 배치 커밋 시점에 목차/색인을 (재)생성한다.
  *
  * @readonly
  */
@@ -27,10 +28,11 @@ export type PlaceGunContentType = 'text' | 'image' | 'element' | 'style' | 'stor
  * - `'element'`: 요소 패턴. `contentType === 'element'`와 함께 사용.
  * - `'style'`: 스타일 패턴. `contentType === 'style'`와 함께 사용.
  * - `'toc'`: 목차 스토리. `contentType === 'story'`와 함께 사용.
+ * - `'index'`: 색인 스토리. `contentType === 'story'`와 함께 사용.
  *
  * @readonly
  */
-export type PlaceGunSubType = 'article' | 'image' | 'ad' | 'element' | 'style' | 'toc';
+export type PlaceGunSubType = 'article' | 'image' | 'ad' | 'element' | 'style' | 'toc' | 'index';
 
 /**
  * 기사 컨텐츠의 본문 데이터.
@@ -96,10 +98,24 @@ export type StylePatternContent = {
 /**
  * 파생 스토리(목차) Place Gun 배치 콘텐츠. 배치 커밋 시점에 목차를 (재)생성한다.
  */
-export type StoryPlaceContent = {
+export type TocStoryPlaceContent = {
   role: "toc";
   tocStyleId: string;
 };
+
+/**
+ * 파생 스토리(색인) Place Gun 배치 콘텐츠. 배치 커밋 시점에 색인을 (재)생성한다.
+ * 옵션은 배치 시점까지 item에 스냅샷으로 보관한다.
+ */
+export type IndexStoryPlaceContent = {
+  role: "index";
+  options: IndexGenerateOptions;
+};
+
+/**
+ * 파생 스토리(목차·색인) Place Gun 배치 콘텐츠.
+ */
+export type StoryPlaceContent = TocStoryPlaceContent | IndexStoryPlaceContent;
 
 /**
  * Place Gun에 장전된 단일 컨텐츠 항목.
@@ -324,7 +340,7 @@ export type PlaceGunContentPlan =
       message: string;
     };
 
-/** `_placeTocStory`가 소비하는 목차 스토리 배치 계획. */
+/** `_placeTocStory`/`_placeIndexStory`가 소비하는 파생 스토리 배치 계획. */
 export type PlaceGunTocStoryPlan =
   | { mode: "story"; container: LayoutPageElement; pointMm?: { x: number; y: number } }
   | { mode: "story-bind"; frame: LayoutFrameElement; textFrame: LayoutTextFrameElement };

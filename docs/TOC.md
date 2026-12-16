@@ -453,9 +453,11 @@ _placeTocStory(plan, content): string[]  // 생성 프레임 id 배열
 
 ```ts
 export type PlaceGunContentType = 'text' | 'image' | 'element' | 'style' | 'story';
-export type PlaceGunSubType = 'article' | 'image' | 'ad' | 'element' | 'style' | 'toc';
+export type PlaceGunSubType = 'article' | 'image' | 'ad' | 'element' | 'style' | 'toc' | 'index';
 
-export type StoryPlaceContent = { role: "toc"; tocStyleId: string };
+export type StoryPlaceContent =
+  | { role: "toc"; tocStyleId: string }
+  | { role: "index"; options: IndexGenerateOptions };
 ```
 
 `PlaceGunPlaceMode`에 `"story" | "story-bind"`, `PlaceGunContentPlan`에 story 2형(`container` / `frame`+`textFrame`),
@@ -557,11 +559,11 @@ export type TocStyleFormProps = {
 
 `TocDialog` 확인 로직:
 ```ts
-const target = resolveTocPlacedTargetFrameId(pageData, editManager?.focusedTextFrame?.id);
+const target = resolvePlacedTargetFrameId(pageData, editManager?.focusedTextFrame?.id);
 editManager?.saveTocStyleAndGenerateToc({ id: selectedStyleId, ...draft }, target,
   { placement: target !== undefined ? "auto" : "place-gun" });
 ```
-- `resolveTocPlacedTargetFrameId`: 포커스 프레임이 **비어 있고 스토리 미할당**일 때만 배치 대상 — 본문 프레임이
+- `resolvePlacedTargetFrameId`: 포커스 프레임이 **비어 있고 스토리 미할당**일 때만 배치 대상 — 본문 프레임이
   목차 스토리에 흡수되지 않게 하는 게이트. 그 외엔 `undefined`(Place Gun 배치).
 - "확인"은 스타일 저장 + 생성을 1회 커밋으로 수행한다.
 

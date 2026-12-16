@@ -984,4 +984,153 @@ describe("long-doc EditManager commands — 1 commit = 1 Undo snapshot (WU-NOTE/
 
     docEl.remove();
   });
+
+  it("WU-IDX-PLACEGUN: generateIndex place-gun loads an options snapshot with no commit, then story/story-bind placement commits 1 Undo", () => {
+    const base = makeBaseDoc();
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = {
+      ...base,
+      pages: [
+        {
+          ...base.pages![0]!,
+          children: [
+            ...base.pages![0]!.children!,
+            {
+              id: "frame-empty",
+              type: "frame",
+              position: "absolute",
+              left: 15,
+              top: 80,
+              width: 100,
+              height: 40,
+              children: { id: "tf-empty", type: "text-frame", content: "" },
+            },
+          ],
+        },
+      ],
+    };
+    docEl.layout();
+
+    const manager = new EditManager(docEl);
+    const options = { title: "색인", format: "nested" as const, includeSectionHeadings: true };
+    const beforePlaceGun = snapOf(docEl);
+    let mutations = 0;
+    manager.addEventListener("documentMutation" as EditManagerEventType, () => {
+      mutations++;
+    });
+
+    // 배치 대기 — null + 커밋 없음 + 문서 무변경 + Place Gun story/index 항목 장전.
+    expect(manager.generateIndex(options, undefined, { placement: "place-gun" })).toBeNull();
+    expect(mutations).toBe(0);
+    expect(canonical(docEl.data)).toBe(canonical(beforePlaceGun));
+    expect(docEl.data.stories ?? []).toHaveLength(0);
+    expect(manager.needsIndexPlacement(options)).toBe(true);
+    expect(manager.placeGunItems).toHaveLength(1);
+    const item = manager.placeGunItems[0]!;
+    expect(item.contentType).toBe("story");
+    expect(item.subType).toBe("index");
+    expect(item.content).toEqual({ role: "index", options });
+
+    // 이미 장전된 상태에서 동일 옵션 재호출 — null + 커밋 없음 + 1건 유지.
+    expect(manager.generateIndex(options, undefined, { placement: "place-gun" })).toBeNull();
+    expect(mutations).toBe(0);
+    expect(manager.placeGunItems).toHaveLength(1);
+
+    // 이미 장전된 상태에서 옵션을 변경해 재호출 — 장전된 항목의 옵션 스냅샷이 최신으로 갱신된다.
+    const updatedOptions = { title: "찾아보기", format: "run-in" as const, includeSectionHeadings: false };
+    expect(manager.generateIndex(updatedOptions, undefined, { placement: "place-gun" })).toBeNull();
+    expect(mutations).toBe(0);
+    expect(manager.placeGunItems).toHaveLength(1);
+    expect(manager.placeGunItems[0]?.title).toBe("색인: 찾아보기");
+    expect(manager.placeGunItems[0]?.content).toEqual({ role: "index", options: updatedOptions });
+
+    // 원래 옵션으로 되돌려 이후 단언과 일치시킨다.
+    expect(manager.generateIndex(options, undefined, { placement: "place-gun" })).toBeNull();
+    expect(manager.placeGunItems[0]?.content).toEqual({ role: "index", options });
+
+    // 잘못된 색인 옵션 스냅샷은 배치 계획 단계에서 거부.
+    expect(
+      manager.planPlaceGunItem("page-1", {
+        ...item,
+        content: { role: "index", options: { title: "색인" } } as never,
+      }),
+    ).toMatchObject({ ok: false, reason: "unsupported-content" });
+
+    // 비어있지 않은 프레임에 색인 배치 시도 시 Index 전용 메시지로 거부.
+    const bodyFrameId = base.pages?.[0]?.children?.[0]?.id;
+    if (bodyFrameId === undefined) throw new Error("expected body frame in base doc");
+    expect(manager.planPlaceGunItem(bodyFrameId, item)).toMatchObject({
+      ok: false,
+      reason: "unsupported-target",
+      message: expect.stringContaining("Index story requires an empty, unassigned text frame"),
+    });
+
+    // 빈 미할당 프레임에 story-bind — 1 커밋, 생성 프레임 없음.
+    const bindRes = manager.placeGunItem("frame-empty", item);
+    expect(bindRes.placed).toBe(true);
+    expect(bindRes.mode).toBe("story-bind");
+    expect(bindRes.createdFrameIds).toHaveLength(0);
+    expect(mutations).toBe(1);
+    expect(
+      docEl.data.stories?.some((s) => s.role === "index" && s.textFrameIds?.includes("tf-empty")),
+    ).toBe(true);
+    expect(manager.needsIndexPlacement(options)).toBe(false);
+
+    // 기존 색인이 있는 상태에서 placement: "place-gun" + replaceExisting !== false → 장전 없이 제자리 갱신.
+    manager.unloadPlaceGun();
+    const inPlaceStory = manager.generateIndex(
+      { title: "갱신된 색인", format: "run-in", includeSectionHeadings: false },
+      undefined,
+      { placement: "place-gun" },
+    );
+    expect(inPlaceStory).not.toBeNull();
+    expect(manager.placeGunItems).toHaveLength(0);
+    expect(docEl.data.stories?.filter((s) => s.role === "index")).toHaveLength(1);
+    expect(docEl.data.indexOptions?.title).toBe("갱신된 색인");
+
+    // replaceExisting: false + placement: "place-gun" → 기존 색인이 있어도 Place Gun 장전 → 2번째 색인 스토리 생성.
+    const secondOptions = {
+      title: "별도 색인",
+      format: "nested" as const,
+      includeSectionHeadings: true,
+      replaceExisting: false,
+    };
+    expect(manager.generateIndex(secondOptions, undefined, { placement: "place-gun" })).toBeNull();
+    expect(manager.placeGunItems).toHaveLength(1);
+    const secondPlaceRes = manager.placeGunItem("page-1", manager.placeGunItems[0]!);
+    expect(secondPlaceRes.placed).toBe(true);
+    expect(docEl.data.stories?.filter((s) => s.role === "index")).toHaveLength(2);
+
+    // Undo 복원 후 페이지 배치 — 클릭점이 없는 headless 배치는 페이지 여백 rect.
+    restore(docEl, beforePlaceGun);
+    expect(canonical(docEl.data)).toBe(canonical(beforePlaceGun));
+    mutations = 0;
+    const pageRes = manager.placeGunItem("page-1", item);
+    expect(pageRes.placed).toBe(true);
+    expect(pageRes.mode).toBe("story");
+    expect(pageRes.createdFrameIds).toHaveLength(1);
+    expect(mutations).toBe(1);
+    const indexStory = docEl.data.stories?.find((s) => s.role === "index");
+    expect(indexStory).toBeDefined();
+    expect(indexStory?.textFrameIds?.length).toBe(1);
+    expect(
+      docEl.data.pages?.[0]?.children?.some(
+        (f) =>
+          f.id === pageRes.createdFrameIds[0]
+          && f.children !== undefined
+          && !Array.isArray(f.children)
+          && f.children.type === "text-frame"
+          && f.children.id === indexStory?.textFrameIds?.[0],
+      ),
+    ).toBe(true);
+
+    // 기존 색인 교체 모드에서는 다른 빈 프레임에 story-bind 거부.
+    expect(manager.planPlaceGunItem("frame-empty", item)).toMatchObject({
+      ok: false,
+      reason: "unsupported-target",
+    });
+
+    docEl.remove();
+  });
 });

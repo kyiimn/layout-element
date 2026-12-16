@@ -576,6 +576,15 @@ const resolveNewIndexStoryId = (doc: DocumentData, options: IndexGenerateOptions
   return storyId;
 };
 
+/** Place Gun 배치가 필요한지(신규 색인 스토리가 생성되는지) 판정한다. */
+export const needsIndexPlacement = (
+  doc: DocumentData,
+  options: Pick<IndexGenerateOptions, "replaceExisting">,
+): boolean => {
+  if (options.replaceExisting === false) return true;
+  return !(doc.stories ?? []).some((s) => s.role === "index");
+};
+
 /**
  * 색인 스토리(`role: 'index'`)를 생성하거나 기존 색인 스토리를 제자리 갱신한다.
  * `replaceExisting === false`면 기존 색인 스토리와 무관하게 신규 스토리를 생성한다.

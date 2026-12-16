@@ -220,10 +220,28 @@ export class PlaceGunController {
         }
         return null;
       case 'story':
-        if (content.role !== 'toc' || !isString(content.tocStyleId) || content.tocStyleId.length === 0) {
-          return 'story content requires role "toc" and a non-empty tocStyleId';
+        if (content.role === 'toc') {
+          if (!isString(content.tocStyleId) || content.tocStyleId.length === 0) {
+            return 'toc story content requires a non-empty tocStyleId';
+          }
+          return null;
         }
-        return null;
+        if (content.role === 'index') {
+          const options = content.options;
+          if (
+            !isRecord(options)
+            || !isString(options.title)
+            || (options.format !== 'nested' && options.format !== 'run-in')
+            || typeof options.includeSectionHeadings !== 'boolean'
+          ) {
+            return 'index story content requires options with title/format/includeSectionHeadings';
+          }
+          if (options.replaceExisting !== undefined && typeof options.replaceExisting !== 'boolean') {
+            return 'index story options.replaceExisting must be a boolean';
+          }
+          return null;
+        }
+        return 'story content requires role "toc" or "index"';
       default:
         return null;
     }
@@ -549,15 +567,28 @@ export class PlaceGunController {
         .join('')
         .trim().length === 0;
       const assigned = this._manager.getStories().some((s) => s.textFrameIds?.includes(textFrame.id));
+      const content = item.content as StoryPlaceContent;
       if (!isEmpty || assigned) {
-        return { ok: false, reason: 'unsupported-target', message: `TOC story requires an empty, unassigned text frame: ${target.id}` };
-      }
-      const tocStyleId = (item.content as StoryPlaceContent).tocStyleId;
-      if (!this._manager.needsTocPlacement(tocStyleId)) {
+        const roleLabel = content.role === 'index' ? 'Index' : 'TOC';
         return {
           ok: false,
           reason: 'unsupported-target',
-          message: `TOC style "${tocStyleId}" already has an active instance; binding another frame is not allowed`,
+          message: `${roleLabel} story requires an empty, unassigned text frame: ${target.id}`,
+        };
+      }
+      if (content.role === 'toc') {
+        if (!this._manager.needsTocPlacement(content.tocStyleId)) {
+          return {
+            ok: false,
+            reason: 'unsupported-target',
+            message: `TOC style "${content.tocStyleId}" already has an active instance; binding another frame is not allowed`,
+          };
+        }
+      } else if (!this._manager.needsIndexPlacement(content.options)) {
+        return {
+          ok: false,
+          reason: 'unsupported-target',
+          message: `Index "${content.options.title}" already exists; binding another frame is not allowed`,
         };
       }
       return { ok: true, kind: 'story', mode: 'story-bind', frame: target, textFrame };
@@ -712,7 +743,11 @@ export class PlaceGunController {
         plan.mode === 'story-bind'
           ? { mode: 'story-bind', frame: plan.frame, textFrame: plan.textFrame }
           : { mode: 'story', container: plan.container, ...(pointMm !== undefined && { pointMm }) };
-      const { committed, createdFrameIds } = this._manager._placeTocStory(storyPlan, item.content as StoryPlaceContent);
+      const storyContent = item.content as StoryPlaceContent;
+      const { committed, createdFrameIds } =
+        storyContent.role === 'toc'
+          ? this._manager._placeTocStory(storyPlan, storyContent)
+          : this._manager._placeIndexStory(storyPlan, storyContent);
       if (!committed) return this._unsupportedResult(kind, item);
       return {
         placed: true, kind, subType: item.subType, mode: plan.mode,

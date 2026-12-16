@@ -6,7 +6,7 @@ import { DocumentEngine } from "./document-engine";
 import { FontLoaderEngineImpl } from "./font-loader-engine";
 import { PageEngine } from "./page-engine";
 import { compareIndexStrings, compareIndexTopics, resolveIndexSectionHeading } from "./index-collator";
-import { buildIndexStoryPayload, generateOrUpdateIndex, mergePageRanges, resolveIndexMarkerPageTexts } from "./index-engine";
+import { buildIndexStoryPayload, generateOrUpdateIndex, mergePageRanges, needsIndexPlacement, resolveIndexMarkerPageTexts } from "./index-engine";
 
 describe("index-collator & index-engine", () => {
   it("resolves Korean initial consonant, English, number, and symbol sections", () => {
@@ -527,6 +527,9 @@ describe("index-collator & index-engine", () => {
       pages: [],
     };
 
+    expect(needsIndexPlacement(base, {})).toBe(true);
+    expect(needsIndexPlacement(base, { replaceExisting: false })).toBe(true);
+
     const first = generateOrUpdateIndex(base, {
       title: "색인",
       format: "nested",
@@ -535,6 +538,8 @@ describe("index-collator & index-engine", () => {
     });
     const firstIndex = (first.doc.stories ?? []).filter((s) => s.role === "index");
     expect(firstIndex).toHaveLength(1);
+    expect(needsIndexPlacement(first.doc, {})).toBe(false);
+    expect(needsIndexPlacement(first.doc, { replaceExisting: false })).toBe(true);
 
     const second = generateOrUpdateIndex(first.doc, {
       title: "색인",

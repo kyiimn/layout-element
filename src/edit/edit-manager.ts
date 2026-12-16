@@ -35,13 +35,13 @@ import { clipRangeTotextFrame, computeThreadSelectionMaskRects, clampOffsetToThr
 import type { LayoutSelectionElement } from "@/components/edit/selection.element";
 import { SelectionRange } from "@/types/edit";
 import type { StorySelectionState } from "@/types/edit";
-import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, MasterAutoOverrideRequest, MasterPrimaryActivateDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, PlaceGunTargetElement, PlaceGunContentPlan, PlaceGunPlaceResult, PlaceGunTocStoryPlan, StoryPlaceContent, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail, ZIndexOrder, ZOrderChangeEventDetail, ZOrderChangeGroup, AlignCapability, AlignSelectedOptions, DistributeSelectedOptions, AlignChangeEventDetail, AlignFrameChangeItem } from "@/types/edit";
+import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, MasterAutoOverrideRequest, MasterPrimaryActivateDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, PlaceGunTargetElement, PlaceGunContentPlan, PlaceGunPlaceResult, PlaceGunTocStoryPlan, StoryPlaceContent, TocStoryPlaceContent, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail, ZIndexOrder, ZOrderChangeEventDetail, ZOrderChangeGroup, AlignCapability, AlignSelectedOptions, DistributeSelectedOptions, AlignChangeEventDetail, AlignFrameChangeItem } from "@/types/edit";
 import type { PageVariableContext, TextVariableKind } from "@/types/layout/master-page.type";
 import type { DataRecord } from "@/types/layout/data-merge.type";
 import type { AtomicInlineTokenFields, StoryData, TableStoryData, TableData, PageData } from "@/types";
-import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle, FrameData, TextInlineData, TextAnchorData, CrossReferenceData, CrossReferenceDestinationType, CrossReferenceFormatData, TocInstanceData, TocStyleDefinition, TocGenerateOptions, IndexGenerateOptions, IndexKoreanSortMode, IndexMarkerData, IndexPageRangeType, IndexTopicData, EndnoteOptions, FootnoteOptions, NoteItemData, TextHighlightItem } from "@/types";
+import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle, FrameData, TextInlineData, TextAnchorData, CrossReferenceData, CrossReferenceDestinationType, CrossReferenceFormatData, TocInstanceData, TocStyleDefinition, TocGenerateOptions, IndexGenerateOptions, IndexGenerateCallOptions, IndexStoryPlaceContent, IndexKoreanSortMode, IndexMarkerData, IndexPageRangeType, IndexTopicData, EndnoteOptions, FootnoteOptions, NoteItemData, TextHighlightItem } from "@/types";
 import { DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
-import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, convertCrossReferenceToTextInDocument, generateOrUpdateToc, refreshTocInstances, needsTocPlacement, canonicalizeTocStyle, upsertTocStylePure, generateOrUpdateIndex,   computeDocumentNoteNumbers, type DocumentNoteNumbers,   syncEndnoteStories, patchEndnoteStoryBody, findNoteReferenceLocation, resolveEndnoteIdAtStoryOffset, collectReferencedNoteIds, collectCrossReferenceHighlightItems, findCrossReferenceTargetLocation, findCrossReferenceSourceLocation, findTextAnchorLocation, resolveCrossReferenceRangeAtOffset, resolveIndexMarkerLocation, resolveIndexMarkerPageTexts, resolveIndexMarkerStatuses, capitalizeIndexTopicLevels, mergeIndexTopics, findIndexOccurrences, type CrossReferenceHighlightToken, type IndexCapitalizeScope, type IndexMarkerStatus } from "@/engine";
+import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, convertCrossReferenceToTextInDocument, generateOrUpdateToc, refreshTocInstances, needsTocPlacement, canonicalizeTocStyle, upsertTocStylePure, generateOrUpdateIndex, needsIndexPlacement,   computeDocumentNoteNumbers, type DocumentNoteNumbers,   syncEndnoteStories, patchEndnoteStoryBody, findNoteReferenceLocation, resolveEndnoteIdAtStoryOffset, collectReferencedNoteIds, collectCrossReferenceHighlightItems, findCrossReferenceTargetLocation, findCrossReferenceSourceLocation, findTextAnchorLocation, resolveCrossReferenceRangeAtOffset, resolveIndexMarkerLocation, resolveIndexMarkerPageTexts, resolveIndexMarkerStatuses, capitalizeIndexTopicLevels, mergeIndexTopics, findIndexOccurrences, type CrossReferenceHighlightToken, type IndexCapitalizeScope, type IndexMarkerStatus } from "@/engine";
 import type { RepositionAnchor, SpanTransitionInput, AlignKind, DistributeKind, AlignReference, AlignStaticPolicy, AlignUnitInput, AlignRect } from "@/engine";
 import { collectFrameLocations } from "@/types/layout/lockup-data";
 import { genUUID } from "@/utils/gen-uuid";
@@ -7426,7 +7426,10 @@ export class EditManager {
       const current = this._readFullDocument(host);
       if (current !== null && current !== undefined && needsTocPlacement(current, tocStyleId)) {
         const alreadyLoaded = this.placeGunItems.some(
-          (i) => i.contentType === "story" && (i.content as StoryPlaceContent).tocStyleId === tocStyleId,
+          (i) =>
+            i.contentType === "story"
+            && (i.content as StoryPlaceContent).role === "toc"
+            && (i.content as TocStoryPlaceContent).tocStyleId === tocStyleId,
         );
         if (!alreadyLoaded) {
           const style = current.tocStyles?.find((s) => s.id === tocStyleId);
@@ -7483,7 +7486,10 @@ export class EditManager {
         }));
         if (!committed) return null;
         const alreadyLoaded = this.placeGunItems.some(
-          (i) => i.contentType === "story" && (i.content as StoryPlaceContent).tocStyleId === canonical.id,
+          (i) =>
+            i.contentType === "story"
+            && (i.content as StoryPlaceContent).role === "toc"
+            && (i.content as TocStoryPlaceContent).tocStyleId === canonical.id,
         );
         if (!alreadyLoaded) {
           this.loadPlaceGun([
@@ -7557,12 +7563,15 @@ export class EditManager {
     return needsTocPlacement(doc, tocStyleId);
   }
 
-  /**
-   * Place Gun `story` 항목 배치: 1 커밋 = 1 Undo.
-   */
-  _placeTocStory(
+  private _placeDerivedStory(
     plan: PlaceGunTocStoryPlan,
-    content: StoryPlaceContent,
+    prefix: "toc" | "index",
+    shouldCreateFrame: (doc: DocumentData) => boolean,
+    applyStory: (
+      doc: DocumentData,
+      targetFrameId: string | undefined,
+      engine: DocumentEngine | undefined,
+    ) => DocumentData | null,
   ): { committed: boolean; createdFrameIds: string[] } {
     const created: string[] = [];
     const committed = this._commitDocumentMutation((doc) => {
@@ -7571,14 +7580,14 @@ export class EditManager {
       let targetFrameId: string | undefined;
       if (plan.mode === "story-bind") {
         targetFrameId = plan.textFrame.id;
-      } else if (!needsTocPlacement(working, content.tocStyleId)) {
+      } else if (!shouldCreateFrame(working)) {
         targetFrameId = undefined;
       } else {
         const containerId = plan.container.id;
         const targetPage = (working.pages ?? []).find((p) => p.id === containerId);
         if (targetPage === undefined) return null;
-        const tfId = `tf-toc-${genUUID()}`;
-        const frameId = `f-toc-${genUUID()}`;
+        const tfId = `tf-${prefix}-${genUUID()}`;
+        const frameId = `f-${prefix}-${genUUID()}`;
         const newFrame =
           plan.pointMm === undefined
             ? buildAutoStoryFrame(targetPage, tfId, frameId)
@@ -7592,10 +7601,42 @@ export class EditManager {
         targetFrameId = tfId;
         created.push(frameId);
       }
-      const res = generateOrUpdateToc(working, content.tocStyleId, targetFrameId, host?.engine ?? undefined);
-      return res === null ? null : res.doc;
+      return applyStory(working, targetFrameId, host?.engine ?? undefined);
     });
     return { committed, createdFrameIds: committed ? created : [] };
+  }
+
+  /**
+   * Place Gun `story` 목차 항목 배치: 1 커밋 = 1 Undo.
+   */
+  _placeTocStory(
+    plan: PlaceGunTocStoryPlan,
+    content: TocStoryPlaceContent,
+  ): { committed: boolean; createdFrameIds: string[] } {
+    return this._placeDerivedStory(
+      plan,
+      "toc",
+      (doc) => needsTocPlacement(doc, content.tocStyleId),
+      (doc, targetFrameId, engine) => {
+        const res = generateOrUpdateToc(doc, content.tocStyleId, targetFrameId, engine);
+        return res === null ? null : res.doc;
+      },
+    );
+  }
+
+  /**
+   * Place Gun `story` 색인 항목 배치: 1 커밋 = 1 Undo.
+   */
+  _placeIndexStory(
+    plan: PlaceGunTocStoryPlan,
+    content: IndexStoryPlaceContent,
+  ): { committed: boolean; createdFrameIds: string[] } {
+    return this._placeDerivedStory(
+      plan,
+      "index",
+      (doc) => needsIndexPlacement(doc, content.options),
+      (doc, targetFrameId, engine) => generateOrUpdateIndex(doc, content.options, targetFrameId, engine).doc,
+    );
   }
 
   /**
@@ -7712,8 +7753,39 @@ export class EditManager {
 
   /**
    * 색인 스토리(`role: 'index'`)를 생성하거나 제자리 갱신한다 (1 Undo 스냅샷).
+   * `placement: "place-gun"`이고 대상 프레임이 없으며 신규 색인이 필요하면 Place Gun을 장전하고 `null`을 반환한다.
    */
-  generateIndex(options: IndexGenerateOptions, targetFrameId?: string): StoryData | null {
+  generateIndex(
+    options: IndexGenerateOptions,
+    targetFrameId?: string,
+    generateOptions?: IndexGenerateCallOptions,
+  ): StoryData | null {
+    const placement = generateOptions?.placement ?? "auto";
+    const host = this._resolveLockupCommitHost();
+    if (placement === "place-gun" && targetFrameId === undefined && host) {
+      const current = this._readFullDocument(host);
+      if (current !== null && current !== undefined && needsIndexPlacement(current, options)) {
+        const nextItem: PlaceGunItem = {
+          contentType: "story",
+          subType: "index",
+          title: `색인: ${options.title}`,
+          sourceId: `index:${options.title}`,
+          content: { role: "index", options },
+        };
+        const existingIdx = this.placeGunItems.findIndex(
+          (i) => i.contentType === "story" && (i.content as StoryPlaceContent).role === "index",
+        );
+        if (existingIdx >= 0) {
+          this.loadPlaceGun(
+            this.placeGunItems.map((item, idx) => (idx === existingIdx ? nextItem : item)),
+          );
+        } else {
+          this.loadPlaceGun([nextItem]);
+        }
+        return null;
+      }
+    }
+
     let generatedStory: StoryData | null = null;
     const committed = this._commitDocumentMutation((doc) => {
       const host = this._resolveLockupCommitHost();
@@ -7724,6 +7796,16 @@ export class EditManager {
         : res.doc;
     });
     return committed ? generatedStory : null;
+  }
+
+  /**
+   * 색인 스토리가 Place Gun 배치를 필요로 하는지(신규 생성 여부) 판정한다.
+   */
+  needsIndexPlacement(options: IndexGenerateOptions): boolean {
+    const host = this._resolveLockupCommitHost();
+    const doc = host ? this._readFullDocument(host) : null;
+    if (doc === null || doc === undefined) return false;
+    return needsIndexPlacement(doc, options);
   }
 
   /**

@@ -52,6 +52,9 @@ export type IndexMarkerData = {
   numberStyleOverride?: string;
 };
 
+/** `EditManager.generateIndex`의 배치 옵션. */
+export type IndexGenerateCallOptions = { placement?: "auto" | "place-gun" };
+
 export type IndexGenerateOptions = {
   title: string;
   titleStyleName?: string;

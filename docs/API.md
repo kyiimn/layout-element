@@ -3896,7 +3896,7 @@ type LayoutElement = LayoutFrameElement | LayoutTableCellElement;
 
 ```ts
 type PlaceGunContentType = 'text' | 'image' | 'element' | 'style' | 'story';
-type PlaceGunSubType = 'article' | 'image' | 'ad' | 'element' | 'style' | 'toc';
+type PlaceGunSubType = 'article' | 'image' | 'ad' | 'element' | 'style' | 'toc' | 'index';
 
 type ArticleContent = {
   uid: string;       // 기사 고유 식별자
@@ -3929,10 +3929,15 @@ type StylePatternContent = {
   paragraphStyle: Partial<ParagraphStyle>;      // 주입 시 paragraphStyle 덮어쓰기
 };
 
-type StoryPlaceContent = {
-  role: 'toc';     // 파생 스토리 종류 (목차)
-  tocStyleId: string; // 배치 커밋 시점에 (재)생성할 TOC 스타일 id
-};
+type StoryPlaceContent =
+  | {
+      role: 'toc';       // 파생 스토리 종류 (목차)
+      tocStyleId: string; // 배치 커밋 시점에 (재)생성할 TOC 스타일 id
+    }
+  | {
+      role: 'index';              // 파생 스토리 종류 (색인)
+      options: IndexGenerateOptions; // 배치 시점까지 item에 스냅샷으로 보관
+    };
 
 type PlaceGunItem = {
   contentType: PlaceGunContentType;
@@ -4748,7 +4753,8 @@ export const Z_INDEX_TEXT_HIGHLIGHT = 99985; // 찾기/바꾸기 텍스트 하�
 | `updateToc(tocStyleId?)` | 인스턴스 단위 갱신 — `tocStyleId` 지정 시 그 스타일의 모든 인스턴스, 미지정 시 모든 인스턴스 (`replaceExisting`과 무관) |
 | `upsertTocStyle(style)` / `deleteTocStyle(id)` | TOC 스타일 정의 (삭제 시 인스턴스·스토리·북마크 스냅샷 유지 — InDesign) |
 | `upsertIndexTopic(topic)` / `upsertIndexTopicAndInsertMarker(topic, marker)` / `insertIndexMarker(params)` / `updateIndexMarker(marker)` / `deleteIndexMarker(id)` / `deleteIndexMarkersForTopic(topicId)` | 색인 토픽·마커 |
-| `generateIndex(options, targetFrameId?)` | 색인 스토리 생성/갱신 |
+| `generateIndex(options, targetFrameId?, generateOptions?)` | 색인 스토리 생성/갱신. `generateOptions.placement: "place-gun"`이고 `targetFrameId` 미지정 + 신규 색인 필요(`needsIndexPlacement`) 시 Place Gun(`story`/`subType: "index"`)을 장전하고 `null` 반환. 기존 색인 교체(`replaceExisting !== false` + 기존 `role: "index"` 스토리) 시 장전 없이 제자리 갱신 |
+| `needsIndexPlacement(options)` | 색인 스토리가 Place Gun 배치를 필요로 하는지(신규 생성 여부: `replaceExisting === false` 또는 기존 `role: "index"` 스토리 없음) 판정 |
 | `insertFootnote(content, target?)` / `insertEndnote(content, target?)` / `updateFootnoteContent(id, content)` | 각주·미주 삽입/편집 |
 | `readFootnote(footnoteId)` / `readEndnote(endnoteId)` | 레지스트리 노트 조회(불변 스냅숏 — `updateFootnoteContent`/`updateEndnoteContent`의 런 보존 원본) |
 | `updateFootnoteOptions(patch)` / `updateEndnoteOptions(patch)` | 문서 전역 각주·미주 옵션 |
