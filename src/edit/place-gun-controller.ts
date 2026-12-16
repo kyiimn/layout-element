@@ -7,17 +7,20 @@ import { LayoutPageElement } from "@/components/layout/page.element";
 import { LayoutTableCellElement } from "@/components/layout/td.element";
 import { staticGridContains, clampStaticToContainer, clampAbsoluteToContainer, appendBylineToBody, snapMmToGrid, screenPointToContainerMm } from "@/utils";
 import { DEFAULT_IMAGE_DPI, Z_INDEX_INSERT_PREVIEW, Z_INDEX_ROLE_AD, Z_INDEX_ROLE_HEADER, Z_INDEX_MAX_LAYOUT } from "@/constants";
+import { extractPlainParagraphText, splitInlineContentIntoBlocks } from "@/engine";
 import type {
   PlaceGunItem,
   ArticleContent,
   ImageContent,
   ElementPatternContent,
   StylePatternContent,
+  StoryPlaceContent,
   PlaceGunTargetElement,
   PlaceGunContentPlan,
   PlaceGunPlaceMode,
   PlaceGunPlaceResult,
   PlaceGunPlanTarget,
+  PlaceGunTocStoryPlan,
 } from "@/types/edit";
 import type { FrameData, FrameRole } from "@/types/layout/frame.type";
 
@@ -136,6 +139,8 @@ export class PlaceGunController {
         return this._planElement(target, item, ignoreProjectedLock);
       case 'style':
         return this._planStyle(target, ignoreProjectedLock);
+      case 'story':
+        return this._planStory(target, item, ignoreProjectedLock);
       case 'text':
         return this._planArticle(target, ignoreProjectedLock);
       case 'image': {
@@ -212,6 +217,11 @@ export class PlaceGunController {
       case 'style':
         if (!isRecord(content.textStyle) || !isRecord(content.paragraphStyle)) {
           return 'style content requires textStyle/paragraphStyle objects';
+        }
+        return null;
+      case 'story':
+        if (content.role !== 'toc' || !isString(content.tocStyleId) || content.tocStyleId.length === 0) {
+          return 'story content requires role "toc" and a non-empty tocStyleId';
         }
         return null;
       default:
@@ -509,6 +519,53 @@ export class PlaceGunController {
   }
 
   /**
+   * 파생 스토리(목차) 배치 계획.
+   *
+   * 페이지 클릭은 새 프레임 생성(story), 프레임 클릭은 비어 있고 스토리 미할당인
+   * textFrame에 바인딩(story-bind)한다.
+   *
+   * @param target - 대상 요소 (page 또는 frame)
+   * @returns 계획. story / story-bind
+   * @throws 없음 — 실패는 `ok: false` 사유로 반환한다
+   */
+  private _planStory(
+    target: PlaceGunTargetElement,
+    item: PlaceGunItem,
+    ignoreProjectedLock = false,
+  ): PlaceGunContentPlan {
+    if (target instanceof LayoutPageElement) {
+      return { ok: true, kind: 'story', mode: 'story', container: target };
+    }
+    if (target instanceof LayoutFrameElement) {
+      const targetError = this._frameAvailabilityError(target, ignoreProjectedLock);
+      if (targetError !== null) return targetError;
+      const textFrame = this._findTextFrameInFrame(target);
+      if (textFrame === null) {
+        return { ok: false, reason: 'no-content-element', message: `Frame has no text frame: ${target.id}` };
+      }
+      const blocks = splitInlineContentIntoBlocks(textFrame.data.content);
+      const isEmpty = blocks
+        .map((b) => extractPlainParagraphText(b).trim())
+        .join('')
+        .trim().length === 0;
+      const assigned = this._manager.getStories().some((s) => s.textFrameIds?.includes(textFrame.id));
+      if (!isEmpty || assigned) {
+        return { ok: false, reason: 'unsupported-target', message: `TOC story requires an empty, unassigned text frame: ${target.id}` };
+      }
+      const tocStyleId = (item.content as StoryPlaceContent).tocStyleId;
+      if (!this._manager.needsTocPlacement(tocStyleId)) {
+        return {
+          ok: false,
+          reason: 'unsupported-target',
+          message: `TOC style "${tocStyleId}" already has an active instance; binding another frame is not allowed`,
+        };
+      }
+      return { ok: true, kind: 'story', mode: 'story-bind', frame: target, textFrame };
+    }
+    return { ok: false, reason: 'unsupported-target', message: 'Story placement requires a page or frame target' };
+  }
+
+  /**
    * element 패턴 배치 계획 — item content의 frameData를 컨테이너에 clamp.
    *
    * 위치는 item content에서 온다 (클릭 경로가 패치 / headless는 패턴 저장 위치).
@@ -587,11 +644,16 @@ export class PlaceGunController {
    * }
    * ```
    */
-  placeItem(target: PlaceGunTargetElement, item: PlaceGunItem): PlaceGunPlaceResult {
+  placeItem(
+    target: PlaceGunTargetElement,
+    item: PlaceGunItem,
+    options?: { pointMm?: { x: number; y: number } },
+  ): PlaceGunPlaceResult {
     const kind: PlaceGunPlaceResult['kind'] =
       item.contentType === 'text' ? 'text'
       : item.contentType === 'image' ? 'image'
       : item.contentType === 'element' ? 'element'
+      : item.contentType === 'story' ? 'story'
       : 'style';
 
     const plan = this.planItem(target, item);
@@ -641,6 +703,23 @@ export class PlaceGunController {
           .filter((id) => id !== ''),
         createdFrameIds: [],
         missingRoles: plan.missingRoles,
+      };
+    }
+
+    if (plan.kind === 'story') {
+      const pointMm = options?.pointMm;
+      const storyPlan: PlaceGunTocStoryPlan =
+        plan.mode === 'story-bind'
+          ? { mode: 'story-bind', frame: plan.frame, textFrame: plan.textFrame }
+          : { mode: 'story', container: plan.container, ...(pointMm !== undefined && { pointMm }) };
+      const { committed, createdFrameIds } = this._manager._placeTocStory(storyPlan, item.content as StoryPlaceContent);
+      if (!committed) return this._unsupportedResult(kind, item);
+      return {
+        placed: true, kind, subType: item.subType, mode: plan.mode,
+        sourceId: item.sourceId,
+        affectedFrameIds: plan.mode === 'story-bind' && plan.frame.id !== '' ? [plan.frame.id] : [],
+        createdFrameIds,
+        missingRoles: [],
       };
     }
 
@@ -860,14 +939,14 @@ export class PlaceGunController {
   }
 
   /**
-   * document 빈 공간의 mousedown 이벤트를 처리하여 element 패턴 항목을 주입한다.
+   * document 빈 공간의 mousedown 이벤트를 처리하여 element 패턴 또는 story(목차) 항목을 배치한다.
    *
-   * element 항목만 처리하며, 다른 contentType은 무시한다.
+   * 두 항목만 처리하며, 다른 contentType은 무시한다.
    * 배치 성공 후에만 큐 항목을 소비한다 — 실패 시 항목은 큐에 남는다.
    *
    * @param doc - mousedown이 발생한 document 요소
    * @param event - mousedown 이벤트
-   * @returns 주입 성공 여부
+   * @returns 배치 성공 여부
    */
   handleDocumentMouseDown(doc: LayoutPageElement, event: MouseEvent): boolean {
     if (event.button !== 0) return false;
@@ -878,7 +957,7 @@ export class PlaceGunController {
     const nextItem = manager.placeGunItems[0];
     if (!nextItem) return false;
 
-    if (nextItem.contentType !== 'element') {
+    if (nextItem.contentType !== 'element' && nextItem.contentType !== 'story') {
       if (nextItem.contentType === 'text' || nextItem.contentType === 'image') {
         const primaryCandidate = this._findEmptyPrimaryFrameOnPage(doc, nextItem.contentType);
         if (primaryCandidate) {
@@ -899,7 +978,7 @@ export class PlaceGunController {
     const item = nextItem;
     let placedSuccess = false;
     try {
-      const { result, container } = this._placeElementFromEvent(item, event);
+      const { result, container } = this._placeFromDocumentClick(item, doc, event);
 
       if (!result.placed || container === null) {
         manager._suppressLayoutClick();
@@ -917,6 +996,22 @@ export class PlaceGunController {
     } finally {
       manager._dispatchPlaceGunAfter(item, doc, placedSuccess);
     }
+  }
+
+  /** story(목차)는 클릭점에, element 패턴은 컨테이너 탐색 결과에 배치한다. */
+  private _placeFromDocumentClick(
+    item: PlaceGunItem,
+    doc: LayoutPageElement,
+    event: MouseEvent,
+  ): {
+    result: PlaceGunPlaceResult;
+    container: LayoutPageElement | LayoutFrameElement | LayoutTableCellElement | null;
+  } {
+    if (item.contentType === 'story') {
+      const { left, top } = this._screenToContainerMm(event.clientX, event.clientY, doc);
+      return { result: this.placeItem(doc, item, { pointMm: { x: left, y: top } }), container: doc };
+    }
+    return this._placeElementFromEvent(item, event);
   }
 
   /**
@@ -942,6 +1037,7 @@ export class PlaceGunController {
       const hierarchy = resolveProjectedHierarchyFromElement(targetFrame);
       if (
         nextItem.contentType === 'element'
+        || nextItem.contentType === 'story'
         || !hierarchy
         || !hierarchy.allowOverride
       ) {

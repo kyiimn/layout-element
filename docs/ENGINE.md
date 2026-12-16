@@ -2793,3 +2793,59 @@ bleed는 **레이아웃 좌표를 바꾸지 않는다.** 페이지 루트는 tri
   문장 끝 trailing `\n`은 엔진 조판에서 **endOfBlock=false, endOfText=true인 빈 라인**(파트 0, 표시 슬롯 소모 0)을 만들고 밴드는 그 높이를 배려하지만, 기존 빈 라인 기록 게이트(`endOfBlock === true && endOfText !== true`)가 이 라인을 놓쳤다. 기록이 없으면 "마지막 라인 끝 엔터" 직후 문단 길이 커서가 emptyLines 매치도 glyph 탐색도 실패해 past-end 폴백(마지막 glyph 우측)으로 엔터 이전 위치에 머무르고(사용자 보고 "라인끝 엔터 커서 미이동"), 그 상태의 타이핑은 논리 위치(빈 줄 앞)에 삽입되어 캐럿과 화면이 어긋난다(사용자 보고 "라인 앞 타이핑이 엉뚱한 곳에 입력"). `collectFootnoteGlyphAreasCore`는 이제 이 라인을 `FootnoteGlyphBlock.emptyLines`에 기록한다(체인 로컬 시작 오프셋 = 이전 라인 `\n` 슬롯 + 1 — 표시 공간 `prefix + plain` 1:1 불변, 슬롯 계수 변경 없음). 표시 슬롯을 소모하는 라인(공백 전용 등)은 여전히 기록하지 않는다 — 그때 past-end 주차(마지막 glyph 우측)가 정확하다. 소비자(캐럿·클릭·`getLineAt`·라인 밴드 목록)는 기존 빈 라인 경로를 그대로 소비 — 코드 변경은 기록 한 곳. 인쇄는 glyph를 소비하므로 영향 없음. 검증: `src/engine/footnote-layout.test.ts`(빈 줄 기록·past-end 캐럿·클릭·라인 목록 — 기록 제거 시 FAIL), `src/edit/note-text-controller.test.ts`(마지막 라인 끝 엔터 커밋·캐럿 주차, 빈 줄 앞 타이핑, 빈 줄 클릭 — 결함 코드에서 FAIL).
 - **각주 레지스트리 — 문서 재조판의 엔진 단일 소스 (2026-12-11, 결함 수정)**: `LayoutDocumentElement._layoutStructure`는 장문 레지스트리(`footnotes`/`endnotes`/`tocStyles`/`indexTopics`/`textAnchors`/`crossReferences`/`crossReferenceFormats`/`tocInstances`/`indexMarkers` + 옵션 3종)를 **엔진이 존재하면 `engine.data`에서** 읽고, 엔진 미생성 시에만 요소 스냅샷(`_longDocData`)을 읽는다(`tableStories`의 기존 engine-first 계약과 동일). 노트 본문 커밋(`updateFootnoteContent` → `engine.updateFootnoteBody`)은 엔진만 갱신하므로, 문서 재조판이 요소 스냅샷을 퍼 올리면 커밋 본문이 revert되어 엔터 직후 빈 라인·라인 앞 타이핑이 커밋과 함께 유실되었다(실측: layout 후 `"첫째줄\n\n둘째줄"` → `"첫째줄\n둘째줄"` — 커서 슬롯 소실로 "커서가 엔터 전 위치에 머무름"). 검증: `src/edit/note-text-controller.test.ts`(엔터 빈 라인·라인 앞 타이핑 × docEl.layout 생존 — 스냅샷 읽기 복원 시 FAIL).
 - **각주 캐럿 빈 줄 조회의 각주 범위 한정 (2026-12-14, 결함 수정)**: 각주 표시 오프셋(`sourceOffset`·`emptyLines`·`newlineSlots`)은 **각주별로 0에서 시작**한다(`collectFootnoteGlyphAreasCore`의 `blockBase`가 footnoteId 키 — 첫 블록 base 0). 같은 텍스트 프레임·표 스트림 밴드의 각주들은 표시 오프셋 공간이 겹치는데, `getFootnoteCaretRectFromAreas`의 빈 라인 조회만 전 블록을 순회해 각주 ID를 걸러내지 않았다(개행 슬롯·타이핑 bias 조회는 걸러냈다). 다른 각주의 빈 줄(빈 문단 `\n\n`·끝 Enter가 만든 문장 끝 빈 줄)의 표시 오프셋이 현재 커서의 표시 오프셋과 같으면 그 빈 줄 위치가 캐럿 rect로 반환되었다 — 논리 오프셋·내비게이션·입력은 각주 범위 조회를 쓰므로 정상이고 **캐럿(과 그 rect를 따라가는 textarea 앵커)만 다른 각주의 줄에 그려지는** 결함(사용자 보고 "키보드 이동 중 다른 라인에 커서가 그려지고 실제로는 이동하지 않음"). 빈 라인 조회는 이제 `blk.footnoteId === footnoteId` 블록으로 한정한다(텍스트 프레임·표 스트림이 쓰는 공유 코어 한 곳). 인쇄는 캐럿 함수를 소비하지 않아 영향이 없다. 검증: `src/engine/footnote-layout.test.ts`(타 각주 빈 줄·끝 Enter 충돌 시 자기 glyph 위치 — 한정 제거 시 FAIL; 자기 빈 줄 주차 유지), `src/engine/table-story-footnote.test.ts` NF-caret(표 스트림 — 한정 제거 시 FAIL).
+
+### § 29.1 자동 목차(TOC) — 2026-12-16
+
+- **스냅샷 단일 소스 및 북마크 기본값 비대칭**: 생성·갱신 시 `TocInstanceData.generatedEntries`
+  (`text`·`level`·`pageIndex`·`textRange`)를 기록한다. PDF 북마크(`/Outlines` — `resolveTocOutlineNodes`가
+  스냅샷 우선·레거시 재수집 폴백으로 제공)와 항목 하이퍼링크(`/Link /GoTo`)는 화면 목차 텍스트와
+  **같은 스냅샷**을 읽는다 — 내보내기 시점 재수집 불일치(C-14)를 없앤다.
+  게이트 `isTocPdfInteractive`(`src/types/layout/toc.type.ts`)는 신규/레거시 비대칭 계약을 가진다:
+  스냅샷(`generatedEntries !== undefined`, 빈 배열 포함)이 있으면 `TocInstanceData.bookmarks`
+  (기본값 `true`, 명시적 `false`일 때만 비활성)를 따르며 스타일 삭제 후에도 유지된다(U-3);
+  반면 스냅샷이 없는 레거시 인스턴스(`generatedEntries === undefined`)는 스타일의 명시적
+  `createPdfBookmarks === true`일 때만 활성된다.
+- **갱신 판정(`isTocOutOfDate`)**: `isTocOutOfDate`는 `generatedEntries`를 읽지 않고, 현재 문서로
+  `buildTocStoryPayload(toTocSourceScope(doc, engine), style)`를 재계산한 뒤 산출된
+  `sourceHash`를 `instance.sourceHash`와 비교한다.
+- **인스턴스 갱신 · 정규화 · 배치 판정**:
+  - `refreshTocInstances(doc, instanceIds, engine?)`: 지정된 인스턴스들을 `replaceExisting`과 무관하게
+    제자리 재생성한다(`updateToc(tocStyleId?)`의 단일 소스).
+  - `canonicalizeTocStyle(style)`: 레거시 필드(`entryStyleName`·`includeListNumbering`)를 제거하고
+    기본값(`replaceExisting: true`, `includeHidden: false`, `numberedParagraphs: "includeFullParagraph"`,
+    `createTextAnchors: false`, `createPdfBookmarks: true`, `runIn: false`, `includeBookDocuments: false`)을
+    omit해 저장·직렬화 byte-identity를 유지한다.
+  - `needsTocPlacement(doc, tocStyleId)`: 스타일이 존재하고(`replaceExisting === false`이거나
+    기존 `tocInstances`에 해당 `tocStyleId`가 없을 때) `true`를 반환한다.
+  - `saveTocStyleAndGenerateToc(style, targetFrameId?, { placement: "place-gun" })` 2단계 동작:
+    `targetFrameId`가 없고 `needsTocPlacement`가 `true`이면 (1단계) 정규화된 스타일만 1 커밋으로
+    upsert한 뒤 Place Gun에 `contentType: "story"` 항목을 장전하고 `null`을 반환한다; (2단계) 사용자가
+    페이지나 빈 미할당 프레임에 Place Gun을 배치할 때(`_placeTocStory`) 스토리·프레임·인스턴스를 1 커밋으로
+    생성한다.
+- **구분자 프리셋**: `TOC_SEPARATOR_PRESETS`(`src/constants/defaults.ts`)가 `NORMAL_TAB_CHAR`(`^t`),
+  `RIGHT_INDENT_TAB_CHAR`(`^y`), `EM_SPACE_CHAR`(`\u2003`, `^m`), `EN_SPACE_CHAR`(`\u2002`, `^n`),
+  `NON_BREAKING_SPACE_CHAR`(`\u00A0`, `^s`) 5종을 정의한다.
+- **소스 범위(scope)**: 수집은 `collectTocEntries(scope, tocStyle)`로 소스 문서
+  배열(`TocSourceScope`)을 받는다(단일 문서는 `toTocSourceScope(doc, engine)`).
+  각 항목은 `documentIndex`로 태깅된다 — 북 확장(§9)의 심. 자동 텍스트 앵커(`createTextAnchors`)는
+  현재 문서(`documentIndex === 0`) 항목에 대해서만 생성한다.
+- **파생 스토리 제외**: `buildStoryByFrameId(doc, ["toc","index","endnote"])` —
+  목차·색인·미주 스토리는 수집에서 제외한다(C-13).
+- **번호 문단 3분기**: `numberedParagraphs`(`includeFullParagraph`/`includeNumbersOnly`/
+  `excludeNumbers`) → `resolveTocEntryText`가 항목 텍스트를 해석. 레거시
+  `includeListNumbering` 읽기는 `resolveTocNumberedParagraphs` 단일 소스.
+- **Entry Style [Same Style]**: `entryStyle: { type: "sameAsSource" }`는 원본 문단
+  스타일 이름을 그대로 적용(`resolveTocEntryStyle` 단일 소스). 레거시
+  `entryStyleName` 읽기만 유지(쓰기 금지).
+- **Run-in**: `runIn: true`는 제목 뒤 `\n` 개행 후 모든 항목을 한 문단으로 이어 쓴다(`; ` 구분자).
+  문단 스타일은 첫 항목의 Entry Style(U-1).
+- **링크 rect 단일 경로**: `collectTocEntryLinkRects`가 스냅샷 `textRange`를
+  `collectRangeHits` + `collectHitRectGroups`(cross-ref-engine 공용)로 프레임 로컬
+  rect로 변환한다. 프레임 전체 rect 근사 금지. 갱신 없이 목차 텍스트를 수동 편집해
+  스냅샷 구간이 현재 스토리 평문과 어긋난 항목(`storyPlainText.slice(start, end) !== text`)은
+  잘못된 위치의 링크 대신 내보내지 않는다 — 목차를 갱신하면 다시 일치한다.
+- **텍스트 앵커**: `attachTextAnchorsForToc(doc, entries, documentIndex)`는 소스 범위에서
+  `documentIndex`가 일치하는 항목의 원본 문단에만 `ta-toc-*` 앵커를 삽입한다(북 확장 §9의 심).
+- **해시 안정**: `sourceHash` 시드는 레거시 키·값을 유지하고 비기본값 신규 필드만
+  추가 키로 기록한다(`JSON.stringify`의 `undefined` 속성 생략에 의존) — 업그레이드
+  후에도 기존 인스턴스의 해시가 변하지 않아 오탐 out-of-date를 막는다.

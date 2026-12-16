@@ -12,10 +12,11 @@ import type { LayoutTableCellElement } from "@/components/layout/td.element";
  * - `'image'`: 이미지. 클릭 위치의 image 요소에 이미지 URL을 주입한다.
  * - `'element'`: 요소 패턴. 클릭 위치에 FrameData 트리를 주입한다.
  * - `'style'`: 스타일 패턴. 클릭한 textFrame에 텍스트/문단 스타일을 주입한다.
+ * - `'story'`: 파생 스토리(목차). 배치 커밋 시점에 목차를 (재)생성한다.
  *
  * @readonly
  */
-export type PlaceGunContentType = 'text' | 'image' | 'element' | 'style';
+export type PlaceGunContentType = 'text' | 'image' | 'element' | 'style' | 'story';
 
 /**
  * Place Gun 항목의 세부 종류. 이미지/광고의 URL 패턴을 결정한다.
@@ -25,10 +26,11 @@ export type PlaceGunContentType = 'text' | 'image' | 'element' | 'style';
  * - `'ad'`: 광고. `contentType === 'image'`와 함께 사용.
  * - `'element'`: 요소 패턴. `contentType === 'element'`와 함께 사용.
  * - `'style'`: 스타일 패턴. `contentType === 'style'`와 함께 사용.
+ * - `'toc'`: 목차 스토리. `contentType === 'story'`와 함께 사용.
  *
  * @readonly
  */
-export type PlaceGunSubType = 'article' | 'image' | 'ad' | 'element' | 'style';
+export type PlaceGunSubType = 'article' | 'image' | 'ad' | 'element' | 'style' | 'toc';
 
 /**
  * 기사 컨텐츠의 본문 데이터.
@@ -92,6 +94,14 @@ export type StylePatternContent = {
 };
 
 /**
+ * 파생 스토리(목차) Place Gun 배치 콘텐츠. 배치 커밋 시점에 목차를 (재)생성한다.
+ */
+export type StoryPlaceContent = {
+  role: "toc";
+  tocStyleId: string;
+};
+
+/**
  * Place Gun에 장전된 단일 컨텐츠 항목.
  *
  * InDesign의 Place Gun 개념을 차용하여, 메모리에 순차적으로 장전된
@@ -133,7 +143,7 @@ export type PlaceGunItem = {
    * - `contentType === 'element'`: {@link ElementPatternContent} (uid, frameData, position).
    * - `contentType === 'style'`: {@link StylePatternContent} (uid, textStyle, paragraphStyle).
    */
-  content: ArticleContent | ImageContent | ElementPatternContent | StylePatternContent;
+  content: ArticleContent | ImageContent | ElementPatternContent | StylePatternContent | StoryPlaceContent;
 };
 
 /**
@@ -222,6 +232,8 @@ export type PlaceGunPlaceMode =
   | "ad-fallback"
   | "style"
   | "element"
+  | "story"
+  | "story-bind"
   | "unsupported";
 
 /**
@@ -304,11 +316,18 @@ export type PlaceGunContentPlan =
       rect: { left: number; top: number; width: number; height: number };
       position: "static" | "absolute";
     }
+  | { ok: true; kind: "story"; mode: "story"; container: LayoutPageElement }
+  | { ok: true; kind: "story"; mode: "story-bind"; frame: LayoutFrameElement; textFrame: LayoutTextFrameElement }
   | {
       ok: false;
       reason: PlaceGunPlanFailureReason;
       message: string;
     };
+
+/** `_placeTocStory`가 소비하는 목차 스토리 배치 계획. */
+export type PlaceGunTocStoryPlan =
+  | { mode: "story"; container: LayoutPageElement; pointMm?: { x: number; y: number } }
+  | { mode: "story-bind"; frame: LayoutFrameElement; textFrame: LayoutTextFrameElement };
 
 /**
  * `placeItem` 결과 — 실제 주입/생성 후 반환한다.
@@ -319,7 +338,7 @@ export type PlaceGunPlaceResult = {
   /** 주입/생성 성공 여부. */
   placed: boolean;
   /** 배치한 컨텐츠 kind. */
-  kind: "text" | "image" | "element" | "style";
+  kind: "text" | "image" | "element" | "style" | "story";
   /** 원본 항목의 subType. */
   subType: PlaceGunSubType;
   /** 판정된 배치 모드. 실패 시 `'unsupported'`. */

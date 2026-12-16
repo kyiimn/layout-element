@@ -35,13 +35,13 @@ import { clipRangeTotextFrame, computeThreadSelectionMaskRects, clampOffsetToThr
 import type { LayoutSelectionElement } from "@/components/edit/selection.element";
 import { SelectionRange } from "@/types/edit";
 import type { StorySelectionState } from "@/types/edit";
-import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, MasterAutoOverrideRequest, MasterPrimaryActivateDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, PlaceGunTargetElement, PlaceGunContentPlan, PlaceGunPlaceResult, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail, ZIndexOrder, ZOrderChangeEventDetail, ZOrderChangeGroup, AlignCapability, AlignSelectedOptions, DistributeSelectedOptions, AlignChangeEventDetail, AlignFrameChangeItem } from "@/types/edit";
+import type { InsertMode, InsertEventDetail, InsertPosition, LayoutEditType, LayoutEditModeInput, LayoutAddEventDetail, LayoutRemoveEventDetail, EditModeState, FramePropertyChangeEventDetail, ContextMenuEventDetail, MasterAutoOverrideRequest, MasterPrimaryActivateDetail, PlaceGunItem, PlaceGunChangeEventDetail, PlaceGunBeforeEventDetail, PlaceGunAfterEventDetail, PlaceGunTargetElement, PlaceGunContentPlan, PlaceGunPlaceResult, PlaceGunTocStoryPlan, StoryPlaceContent, TableCellSelectionChangeDetail, TableCellSelection, ImagePropertyChangeEventDetail, ThreadChangeEventDetail, ThreadRejectReason, ThreadTarget, ThreadFrameState, LockupChangeEventDetail, ZIndexOrder, ZOrderChangeEventDetail, ZOrderChangeGroup, AlignCapability, AlignSelectedOptions, DistributeSelectedOptions, AlignChangeEventDetail, AlignFrameChangeItem } from "@/types/edit";
 import type { PageVariableContext, TextVariableKind } from "@/types/layout/master-page.type";
 import type { DataRecord } from "@/types/layout/data-merge.type";
 import type { AtomicInlineTokenFields, StoryData, TableStoryData, TableData, PageData } from "@/types";
-import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle, FrameData, TextInlineData, TextAnchorData, CrossReferenceData, CrossReferenceDestinationType, CrossReferenceFormatData, TocInstanceData, TocStyleDefinition, IndexGenerateOptions, IndexKoreanSortMode, IndexMarkerData, IndexPageRangeType, IndexTopicData, EndnoteOptions, FootnoteOptions, NoteItemData, TextHighlightItem } from "@/types";
+import type { DocumentData, LockupData, LockupValidationResult, FramePosition, PageGuide, ParagraphBlockStyle, FrameData, TextInlineData, TextAnchorData, CrossReferenceData, CrossReferenceDestinationType, CrossReferenceFormatData, TocInstanceData, TocStyleDefinition, TocGenerateOptions, IndexGenerateOptions, IndexKoreanSortMode, IndexMarkerData, IndexPageRangeType, IndexTopicData, EndnoteOptions, FootnoteOptions, NoteItemData, TextHighlightItem } from "@/types";
 import { DEFAULT_ENDNOTE_OPTIONS, DEFAULT_FOOTNOTE_OPTIONS } from "@/types";
-import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, convertCrossReferenceToTextInDocument, generateOrUpdateToc, generateOrUpdateIndex,   computeDocumentNoteNumbers, type DocumentNoteNumbers,   syncEndnoteStories, patchEndnoteStoryBody, findNoteReferenceLocation, resolveEndnoteIdAtStoryOffset, collectReferencedNoteIds, collectCrossReferenceHighlightItems, findCrossReferenceTargetLocation, findCrossReferenceSourceLocation, findTextAnchorLocation, resolveCrossReferenceRangeAtOffset, resolveIndexMarkerLocation, resolveIndexMarkerPageTexts, resolveIndexMarkerStatuses, capitalizeIndexTopicLevels, mergeIndexTopics, findIndexOccurrences, type CrossReferenceHighlightToken, type IndexCapitalizeScope, type IndexMarkerStatus } from "@/engine";
+import { buildCrossPageTransitionDocument, buildDisbandLockupDocument, buildLockupDocument, buildLockupPositionDocument, buildNormalizeZOrderDocument, buildRepositionDocument, buildZOrderDocument, validateLockupCreation as validateLockupCreationInDocument, buildAlignDocument, buildDistributeDocument, computeAlignDeltas, computeDistributeDeltas, computeFrameLocalVisualAabb, computeOwnerBoxes, snapAndClampStaticLockup, buildRowTable, groupFramesIntoAlignUnits, planAlignMemberMove, normalizeDocumentData, normalizePageGuides, pruneOrphanedLongDocEntries as pruneOrphanedLongDocEntriesPure, evaluateCrossReference, updateAllCrossReferences as updateAllCrossReferencesPure, convertCrossReferenceToTextInDocument, generateOrUpdateToc, refreshTocInstances, needsTocPlacement, canonicalizeTocStyle, upsertTocStylePure, generateOrUpdateIndex,   computeDocumentNoteNumbers, type DocumentNoteNumbers,   syncEndnoteStories, patchEndnoteStoryBody, findNoteReferenceLocation, resolveEndnoteIdAtStoryOffset, collectReferencedNoteIds, collectCrossReferenceHighlightItems, findCrossReferenceTargetLocation, findCrossReferenceSourceLocation, findTextAnchorLocation, resolveCrossReferenceRangeAtOffset, resolveIndexMarkerLocation, resolveIndexMarkerPageTexts, resolveIndexMarkerStatuses, capitalizeIndexTopicLevels, mergeIndexTopics, findIndexOccurrences, type CrossReferenceHighlightToken, type IndexCapitalizeScope, type IndexMarkerStatus } from "@/engine";
 import type { RepositionAnchor, SpanTransitionInput, AlignKind, DistributeKind, AlignReference, AlignStaticPolicy, AlignUnitInput, AlignRect } from "@/engine";
 import { collectFrameLocations } from "@/types/layout/lockup-data";
 import { genUUID } from "@/utils/gen-uuid";
@@ -113,6 +113,58 @@ const AUTO_STORY_FRAME_MIN_SIZE_MM = 40;
 const SHIFT_EXTEND_TRANSFER_WINDOW_MS = 200;
 const PAGE_GUTTER_TOLERANCE_PX = 2;
 const REPARENT_DELTA_EPSILON_MM = 1e-4;
+
+/** 파생 스토리(목차) 자동 프레임을 페이지 여백에 맞춰 만든다(단일 소스 — `_ensureStoryHasTextFrame`과 공유). */
+const buildAutoStoryFrame = (
+  page: PageData,
+  tfId: string,
+  frameId: string,
+  rectOverride?: { left: number; top: number; width: number; height: number },
+): FrameData => {
+  const padL = page.paddingLeft ?? AUTO_STORY_FRAME_FALLBACK_PADDING_MM;
+  const padR = page.paddingRight ?? AUTO_STORY_FRAME_FALLBACK_PADDING_MM;
+  const padT = page.paddingTop ?? AUTO_STORY_FRAME_FALLBACK_PADDING_MM;
+  const padB = page.paddingBottom ?? AUTO_STORY_FRAME_FALLBACK_PADDING_MM;
+  const rect = rectOverride ?? {
+    left: padL,
+    top: padT,
+    width: Math.max(AUTO_STORY_FRAME_MIN_SIZE_MM, page.width - padL - padR),
+    height: Math.max(AUTO_STORY_FRAME_MIN_SIZE_MM, page.height - padT - padB),
+  };
+  return {
+    id: frameId,
+    type: "frame",
+    position: "absolute",
+    left: rect.left,
+    top: rect.top,
+    width: rect.width,
+    height: rect.height,
+    children: {
+      type: "text-frame",
+      id: tfId,
+      content: "",
+    },
+  };
+};
+
+/** Place Gun 클릭점에서 페이지 여백까지 이어지는 목차 프레임 — 클릭점은 최소 크기가 들어가도록 클램프한다. */
+const buildTocStoryFrameAtPoint = (
+  page: PageData,
+  tfId: string,
+  frameId: string,
+  pointMm: { x: number; y: number },
+): FrameData => {
+  const padR = page.paddingRight ?? AUTO_STORY_FRAME_FALLBACK_PADDING_MM;
+  const padB = page.paddingBottom ?? AUTO_STORY_FRAME_FALLBACK_PADDING_MM;
+  const left = Math.min(Math.max(pointMm.x, 0), Math.max(0, page.width - AUTO_STORY_FRAME_MIN_SIZE_MM));
+  const top = Math.min(Math.max(pointMm.y, 0), Math.max(0, page.height - AUTO_STORY_FRAME_MIN_SIZE_MM));
+  return buildAutoStoryFrame(page, tfId, frameId, {
+    left,
+    top,
+    width: Math.max(AUTO_STORY_FRAME_MIN_SIZE_MM, page.width - left - padR),
+    height: Math.max(AUTO_STORY_FRAME_MIN_SIZE_MM, page.height - top - padB),
+  });
+};
 
 export type EditManagerEventType =
   | 'focusChange'
@@ -7355,26 +7407,9 @@ export class EditManager {
     const pageIdx = preferPageIndex === "first" ? 0 : pages.length - 1;
     const targetPage = pages[pageIdx];
     if (targetPage === undefined) return doc;
-    const padL = targetPage.paddingLeft ?? AUTO_STORY_FRAME_FALLBACK_PADDING_MM;
-    const padR = targetPage.paddingRight ?? AUTO_STORY_FRAME_FALLBACK_PADDING_MM;
-    const padT = targetPage.paddingTop ?? AUTO_STORY_FRAME_FALLBACK_PADDING_MM;
-    const padB = targetPage.paddingBottom ?? AUTO_STORY_FRAME_FALLBACK_PADDING_MM;
     const tfId = `tf-${framePrefix}-${genUUID()}`;
     const frameId = `f-${framePrefix}-${genUUID()}`;
-    const newFrame: FrameData = {
-      id: frameId,
-      type: "frame",
-      position: "absolute",
-      left: padL,
-      top: padT,
-      width: Math.max(AUTO_STORY_FRAME_MIN_SIZE_MM, targetPage.width - padL - padR),
-      height: Math.max(AUTO_STORY_FRAME_MIN_SIZE_MM, targetPage.height - padT - padB),
-      children: {
-        type: "text-frame",
-        id: tfId,
-        content: "",
-      },
-    };
+    const newFrame = buildAutoStoryFrame(targetPage, tfId, frameId);
     const nextPages = pages.map((p, i) =>
       i === pageIdx ? { ...p, children: [...(p.children ?? []), newFrame] } : p,
     );
@@ -7384,7 +7419,31 @@ export class EditManager {
     return { ...doc, pages: nextPages, stories: nextStories };
   }
 
-  generateToc(tocStyleId: string, targetFrameId?: string): TocInstanceData | null {
+  generateToc(tocStyleId: string, targetFrameId?: string, options?: TocGenerateOptions): TocInstanceData | null {
+    const placement = options?.placement ?? "auto";
+    const host = this._resolveLockupCommitHost();
+    if (placement === "place-gun" && targetFrameId === undefined && host) {
+      const current = this._readFullDocument(host);
+      if (current !== null && current !== undefined && needsTocPlacement(current, tocStyleId)) {
+        const alreadyLoaded = this.placeGunItems.some(
+          (i) => i.contentType === "story" && (i.content as StoryPlaceContent).tocStyleId === tocStyleId,
+        );
+        if (!alreadyLoaded) {
+          const style = current.tocStyles?.find((s) => s.id === tocStyleId);
+          this.loadPlaceGun([
+            {
+              contentType: "story",
+              subType: "toc",
+              title: `목차: ${style?.name ?? tocStyleId}`,
+              sourceId: tocStyleId,
+              content: { role: "toc", tocStyleId },
+            },
+          ]);
+        }
+        return null;
+      }
+    }
+
     let createdOrUpdated: TocInstanceData | null = null;
     const committed = this._commitDocumentMutation((doc) => {
       const host = this._resolveLockupCommitHost();
@@ -7397,29 +7456,84 @@ export class EditManager {
   }
 
   /**
+   * 목차 스타일 upsert + 생성/갱신을 1 커밋(1 Undo)으로 수행한다.
+   * `placement: "place-gun"`이고 대상 프레임이 없으면 스타일만 저장하고 Place Gun을 장전한다.
+   */
+  saveTocStyleAndGenerateToc(
+    tocStyle: TocStyleDefinition,
+    targetFrameId?: string,
+    options?: TocGenerateOptions,
+  ): TocInstanceData | null {
+    const placement = options?.placement ?? "auto";
+    const canonical = canonicalizeTocStyle(tocStyle);
+    if (placement === "place-gun" && targetFrameId === undefined) {
+      const host = this._resolveLockupCommitHost();
+      const current = host ? this._readFullDocument(host) : null;
+      const willPlace =
+        current !== null &&
+        current !== undefined &&
+        needsTocPlacement(
+          { ...current, tocStyles: upsertTocStylePure(current.tocStyles ?? [], canonical) },
+          canonical.id,
+        );
+      if (willPlace) {
+        const committed = this._commitDocumentMutation((doc) => ({
+          ...doc,
+          tocStyles: upsertTocStylePure(doc.tocStyles ?? [], canonical),
+        }));
+        if (!committed) return null;
+        const alreadyLoaded = this.placeGunItems.some(
+          (i) => i.contentType === "story" && (i.content as StoryPlaceContent).tocStyleId === canonical.id,
+        );
+        if (!alreadyLoaded) {
+          this.loadPlaceGun([
+            {
+              contentType: "story",
+              subType: "toc",
+              title: `목차: ${canonical.name}`,
+              sourceId: canonical.id,
+              content: { role: "toc", tocStyleId: canonical.id },
+            },
+          ]);
+        }
+        return null;
+      }
+    }
+
+    let createdOrUpdated: TocInstanceData | null = null;
+    const committed = this._commitDocumentMutation((doc) => {
+      const docWithStyle: DocumentData = { ...doc, tocStyles: upsertTocStylePure(doc.tocStyles ?? [], canonical) };
+      const host = this._resolveLockupCommitHost();
+      const res = generateOrUpdateToc(docWithStyle, canonical.id, targetFrameId, host?.engine ?? undefined);
+      if (res === null) return null;
+      createdOrUpdated = res.tocInstance;
+      if (res.createdStory !== undefined && (res.createdStory.textFrameIds?.length ?? 0) === 0) {
+        return this._ensureStoryHasTextFrame(res.doc, res.tocInstance.storyId, "first", "toc");
+      }
+      return res.doc;
+    });
+    return committed ? createdOrUpdated : null;
+  }
+
+  /**
    * 기존 목차 인스턴스(또는 문서 내 모든 목차)를 갱신한다 (1 Undo 스냅샷).
    */
   updateToc(tocStyleId?: string): boolean {
     return this._commitDocumentMutation((doc) => {
       const host = this._resolveLockupCommitHost();
-      const instances = doc.tocInstances ?? [];
-      const targetIds = tocStyleId !== undefined
-        ? [tocStyleId]
-        : instances.map((i) => i.tocStyleId);
-      if (targetIds.length === 0) return null;
-
-      let working = doc;
-      let changed = false;
-      for (const sid of targetIds) {
-        const res = generateOrUpdateToc(working, sid, undefined, host?.engine ?? undefined);
-        if (res) {
-          working = res.createdStory?.id
-            ? this._ensureStoryHasTextFrame(res.doc, res.createdStory.id, "first", "toc")
-            : res.doc;
-          changed = true;
+      const ids = (doc.tocInstances ?? [])
+        .filter((i) => tocStyleId === undefined || i.tocStyleId === tocStyleId)
+        .map((i) => i.id);
+      const res = refreshTocInstances(doc, ids, host?.engine ?? undefined);
+      if (res === null) return null;
+      let next = res.doc;
+      for (const inst of res.doc.tocInstances ?? []) {
+        const story = next.stories?.find((s) => s.id === inst.storyId);
+        if (story !== undefined && (story.textFrameIds?.length ?? 0) === 0) {
+          next = this._ensureStoryHasTextFrame(next, inst.storyId, "first", "toc");
         }
       }
-      return changed ? working : null;
+      return next;
     });
   }
 
@@ -7428,14 +7542,60 @@ export class EditManager {
    */
   upsertTocStyle(tocStyle: TocStyleDefinition): boolean {
     return this._commitDocumentMutation((doc) => {
-      const existing = doc.tocStyles ?? [];
-      const idx = existing.findIndex((s) => s.id === tocStyle.id);
-      const nextStyles =
-        idx >= 0
-          ? existing.map((s, i) => (i === idx ? tocStyle : s))
-          : [...existing, tocStyle];
-      return { ...doc, tocStyles: nextStyles };
+      const canonical = canonicalizeTocStyle(tocStyle);
+      return { ...doc, tocStyles: upsertTocStylePure(doc.tocStyles ?? [], canonical) };
     });
+  }
+
+  /**
+   * 목차 스타일이 Place Gun 배치를 필요로 하는지(미배치이거나 replaceExisting=false) 판정한다.
+   */
+  needsTocPlacement(tocStyleId: string): boolean {
+    const host = this._resolveLockupCommitHost();
+    const doc = host ? this._readFullDocument(host) : null;
+    if (doc === null || doc === undefined) return false;
+    return needsTocPlacement(doc, tocStyleId);
+  }
+
+  /**
+   * Place Gun `story` 항목 배치: 1 커밋 = 1 Undo.
+   */
+  _placeTocStory(
+    plan: PlaceGunTocStoryPlan,
+    content: StoryPlaceContent,
+  ): { committed: boolean; createdFrameIds: string[] } {
+    const created: string[] = [];
+    const committed = this._commitDocumentMutation((doc) => {
+      const host = this._resolveLockupCommitHost();
+      let working = doc;
+      let targetFrameId: string | undefined;
+      if (plan.mode === "story-bind") {
+        targetFrameId = plan.textFrame.id;
+      } else if (!needsTocPlacement(working, content.tocStyleId)) {
+        targetFrameId = undefined;
+      } else {
+        const containerId = plan.container.id;
+        const targetPage = (working.pages ?? []).find((p) => p.id === containerId);
+        if (targetPage === undefined) return null;
+        const tfId = `tf-toc-${genUUID()}`;
+        const frameId = `f-toc-${genUUID()}`;
+        const newFrame =
+          plan.pointMm === undefined
+            ? buildAutoStoryFrame(targetPage, tfId, frameId)
+            : buildTocStoryFrameAtPoint(targetPage, tfId, frameId, plan.pointMm);
+        working = {
+          ...working,
+          pages: (working.pages ?? []).map((p) =>
+            p.id === containerId ? { ...p, children: [...(p.children ?? []), newFrame] } : p,
+          ),
+        };
+        targetFrameId = tfId;
+        created.push(frameId);
+      }
+      const res = generateOrUpdateToc(working, content.tocStyleId, targetFrameId, host?.engine ?? undefined);
+      return res === null ? null : res.doc;
+    });
+    return { committed, createdFrameIds: committed ? created : [] };
   }
 
   /**
@@ -10989,12 +11149,17 @@ export class EditManager {
    * }
    * ```
    */
-  placeGunItem(targetId: string, item: PlaceGunItem): PlaceGunPlaceResult {
+  placeGunItem(
+    targetId: string,
+    item: PlaceGunItem,
+    options?: { pointMm?: { x: number; y: number } },
+  ): PlaceGunPlaceResult {
     const kind: PlaceGunPlaceResult['kind'] =
       item.contentType === 'text' ? 'text'
         : item.contentType === 'image' ? 'image'
           : item.contentType === 'element' ? 'element'
-            : 'style';
+            : item.contentType === 'story' ? 'story'
+              : 'style';
 
     const target = this._resolvePlaceGunTarget(targetId);
     if (target === null) {
@@ -11006,7 +11171,7 @@ export class EditManager {
     if (!this._placeGunController) {
       this._placeGunController = new PlaceGunController(this);
     }
-    return this._placeGunController.placeItem(target, item);
+    return this._placeGunController.placeItem(target, item, options);
   }
 
   /**

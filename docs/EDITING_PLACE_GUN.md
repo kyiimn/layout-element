@@ -12,14 +12,15 @@
 
 Place Gun은 InDesign의 "Place Gun" 개념을 차용한 기능으로, 여러 컨텐츠 항목을 메모리에 장전(Load)한 뒤 문서 표면에서 클릭할 때마다 장전된 순서대로 하나씩 배치한다.
 
-- **장전 가능한 컨텐츠**: `text`(단락), `image`(이미지), `element`(요소 패턴), `style`(스타일 패턴)
-- **배치 방식**: 단일 클릭(드래그 아님). 클릭 위치에 이미 매칭되는 요소가 있으면 그 요소에 데이터를 주입한다. element 항목은 새 frame를 생성하여 주입한다.
+- **장전 가능한 컨텐츠**: `text`(단락), `image`(이미지), `element`(요소 패턴), `style`(스타일 패턴), `story`(목차 스토리)
+- **배치 방식**: 단일 클릭(드래그 아님). 클릭 위치에 이미 매칭되는 요소가 있으면 그 요소에 데이터를 주입한다. element·story 항목은 새 frame를 생성하여 주입한다.
 - **매칭 규칙**: 클릭 위치의 frame 자식이 항목 contentType과 일치해야 함
   - `text` 항목 → frame의 `contentType`이 `'text-frame'`인 자식 textFrame
   - `image` 항목 → frame의 `contentType`이 `'image'`인 자식 image
   - `element` 항목 → 클릭한 frame의 부모에 새 frame 생성하여 주입 (기존 요소 매칭 없음)
   - `style` 항목 → 클릭한 frame 내의 textFrame에 스타일 주입
-- **비매칭 시 no-op**: 매칭되는 요소가 없으면 항목을 소비하지 않고 아무 동작도 하지 않는다 (element 항목은 매칭 없이 항상 새 frame를 생성하므로 제외)
+  - `story` 항목 → 페이지 클릭이면 클릭점에 새 frame 생성, 비어 있고 스토리 미할당인 textFrame 클릭이면 그 textFrame에 목차 스토리 연결 (§4.7)
+- **비매칭 시 no-op**: 매칭되는 요소가 없으면 항목을 소비하지 않고 아무 동작도 하지 않는다 (element·story 항목은 매칭 없이 새 frame를 생성하므로 제외)
 - **일시정지**: 장전된 항목이 있어도 배치를 일시정지할 수 있음
 - **순서 변경**: 외부 UI에서 리스트 재정렬 (EditManager API로 반영)
 - **취소**: 항목 삭제, 전체 비우기
@@ -126,13 +127,13 @@ manager.setPlaceGunPaused(false);  // 재개 — 커서 copy, 클릭 배치 활�
 ### 3.1 `PlaceGunContentType`
 
 ```typescript
-export type PlaceGunContentType = 'text' | 'image' | 'element' | 'style';
+export type PlaceGunContentType = 'text' | 'image' | 'element' | 'style' | 'story';
 ```
 
 ### 3.2 `PlaceGunSubType`
 
 ```typescript
-export type PlaceGunSubType = 'article' | 'image' | 'ad' | 'element' | 'style';
+export type PlaceGunSubType = 'article' | 'image' | 'ad' | 'element' | 'style' | 'toc';
 ```
 
 이미지/광고의 URL 패턴을 결정한다.
@@ -157,7 +158,7 @@ export type ImageContent = {
 };
 ```
 
-`contentType === 'text'`인 항목의 `content`는 `ArticleContent`, `contentType === 'image'`인 항목의 `content`는 `ImageContent`, `contentType === 'element'`인 항목의 `content`는 `ElementPatternContent`, `contentType === 'style'`인 항목의 `content`는 `StylePatternContent`이다.
+`contentType === 'text'`인 항목의 `content`는 `ArticleContent`, `contentType === 'image'`인 항목의 `content`는 `ImageContent`, `contentType === 'element'`인 항목의 `content`는 `ElementPatternContent`, `contentType === 'style'`인 항목의 `content`는 `StylePatternContent`, `contentType === 'story'`인 항목의 `content`는 `StoryPlaceContent`(`{ role: 'toc', tocStyleId }`)이다.
 
 ### 3.4 `PlaceGunItem`
 
@@ -173,11 +174,11 @@ export type PlaceGunItem = {
 
 | 필드 | 타입 | 설명 |
 |------|------|------|
-| `contentType` | `'text' \| 'image' \| 'element' \| 'style'` | 컨텐츠 종류 (배치 매칭용) |
-| `subType` | `'article' \| 'image' \| 'ad'` | 세부 종류 (URL 패턴 결정용) |
+| `contentType` | `'text' \| 'image' \| 'element' \| 'style' \| 'story'` | 컨텐츠 종류 (배치 매칭용) |
+| `subType` | `'article' \| 'image' \| 'ad' \| 'element' \| 'style' \| 'toc'` | 세부 종류 |
 | `title` | `string` | 패널 표시용 제목 |
 | `sourceId` | `string` | 원본 컨텐츠 고유 식별자 |
-| `content` | `ArticleContent \| ImageContent` | 본문 데이터 객체 |
+| `content` | `ArticleContent \| ImageContent \| ElementPatternContent \| StylePatternContent \| StoryPlaceContent` | 본문 데이터 객체 |
 
 ### 3.5 `PlaceGunChangeEventDetail`
 
@@ -378,6 +379,20 @@ Place Gun이 활성 상태이고 다음으로 쏠 항목의 `contentType === 'el
 
 스타일 패턴 항목(`contentType === 'style'`)은 클릭한 frame 내의 첫 번째 textFrame를 찾아 `StylePatternContent`의 `textStyle`/`paragraphStyle`을 기존 스타일에 덮어쓴다. `textFrame.data` setter로 갱신 후 `markStructureChangedAndRender()`로 재렌더링한다. 이후 `EditManager.notifyTextChange(textFrame)`로 `textChange` 이벤트를 발생시켜 호스트가 `pageData` 동기화와 undo/redo 히스토리 push를 수행하도록 한다.
 
+### 4.7 목차 스토리(story) 배치
+
+목차 스토리 항목(`contentType === 'story'`, `subType === 'toc'`)은 `StoryPlaceContent`의 `tocStyleId`가 가리키는 TOC 스타일로 목차를 **배치 커밋 시점에** (재)생성한다. 항목은 `EditManager.generateToc`/`saveTocStyleAndGenerateToc`의 `placement: "place-gun"`이 배치 대상 프레임 없이 호출될 때 장전되며, 항목 `title`은 `목차: {스타일 이름}`이다.
+
+| 배치 대상 | 계획 모드 | 동작 |
+|-----------|----------|------|
+| 페이지 빈 영역 클릭 | `story` | 클릭점(`_screenToContainerMm`)에서 페이지 여백까지 이어지는 frame을 생성하고 목차 스토리를 연결한다. 클릭점은 최소 크기(`AUTO_STORY_FRAME_MIN_SIZE_MM`)가 들어가도록 클램프된다. |
+| 비어 있고 스토리 미할당인 textFrame 클릭 | `story-bind` | 그 textFrame에 목차 스토리를 연결한다. 내용이 있거나 다른 스토리에 할당된 textFrame, 잠긴 frame은 `unsupported-target`이다. |
+
+- 배치는 `EditManager._placeTocStory`가 **1 커밋(1 Undo)**으로 수행한다. 스타일이 존재하지 않으면 커밋하지 않고 `placed: false`를 반환한다.
+- `replaceExisting === true` 스타일의 인스턴스가 이미 배치되어 있으면 새 배치 대신 제자리 갱신한다. `story-bind`는 이 경우 거부된다.
+- Headless `placeGunItem(pageId, storyItem)`은 클릭점이 없으므로 페이지 여백 기본 rect(`_ensureStoryHasTextFrame`와 같은 `buildAutoStoryFrame`)로 배치한다.
+- `story` 항목은 element 패턴과 같은 클릭 경로를 공유하지만 드래그 크기 지정과 미리보기는 지원하지 않는다(클릭만).
+
 ---
 
 ## 5. 커서 변경
@@ -398,8 +413,8 @@ Place Gun이 활성 상태면 이 컨트롤러가 속한 `EditManager`가 관리
 
 | 파일 | 역할 |
 |------|------|
-| `src/edit/edit-manager.ts` | `EditManager`: Place Gun 상태(`_placeGunItems`, `_placeGunPaused`), 공개 API(`loadPlaceGun`, `unloadPlaceGun`, `removePlaceGunItem`, `reorderPlaceGunItems`, `setPlaceGunPaused`), headless API(`planPlaceGunItem`, `placeGunItem`, `_resolvePlaceGunTarget`), `_consumePlaceGunItem`, `_syncPlaceGunController`, `_dispatchPlaceGunChange` |
-| `src/edit/place-gun-controller.ts` | `PlaceGunController`: headless API(`planItem`/`placeItem`), 계획 헬퍼(`_planArticle`/`_planImageOrAd`/`_planStyle`/`_planElement`, `_validateContent`, `_frameAvailabilityError`), 계획 기반 주입(`_applyTextPlan`/`_applyImagePlan`/`_applyStyleToTextFrame`, `_addGroupMember`, `_applyImageToElement`), `handleFrameMouseDown`/`handleDocumentMouseDown` (클릭 경로, `_placeElementFromEvent` 공유), 위치 패치(`_patchElementItemPosition`), `layoutAdd` 발행(`_dispatchLayoutAddForCreated`), 커서 변경, element 패턴 미리보기(`_onMouseMove`/`_createPreview`/`_updatePreview`/`_removePreview`) |
+| `src/edit/edit-manager.ts` | `EditManager`: Place Gun 상태(`_placeGunItems`, `_placeGunPaused`), 공개 API(`loadPlaceGun`, `unloadPlaceGun`, `removePlaceGunItem`, `reorderPlaceGunItems`, `setPlaceGunPaused`), headless API(`planPlaceGunItem`, `placeGunItem`, `_resolvePlaceGunTarget`), 목차 스토리 배치 커밋(`_placeTocStory`), `_consumePlaceGunItem`, `_syncPlaceGunController`, `_dispatchPlaceGunChange` |
+| `src/edit/place-gun-controller.ts` | `PlaceGunController`: headless API(`planItem`/`placeItem`), 계획 헬퍼(`_planArticle`/`_planImageOrAd`/`_planStyle`/`_planElement`/`_planStory`, `_validateContent`, `_frameAvailabilityError`), 계획 기반 주입(`_applyTextPlan`/`_applyImagePlan`/`_applyStyleToTextFrame`, `_addGroupMember`, `_applyImageToElement`), `handleFrameMouseDown`/`handleDocumentMouseDown` (클릭 경로, `_placeFromDocumentClick` 공유), 위치 패치(`_patchElementItemPosition`), `layoutAdd` 발행(`_dispatchLayoutAddForCreated`), 커서 변경, element 패턴 미리보기(`_onMouseMove`/`_createPreview`/`_updatePreview`/`_removePreview`) |
 | `src/components/layout/frame.element.ts` | `LayoutFrameElement`: `_onPlaceGunMouseDown` mousedown 리스너, `placeGunActive` 시 `EditManager.handlePlaceGunMouseDown` 위임 |
 | `src/types/edit/place-gun.type.ts` | `PlaceGunContentType`, `PlaceGunItem`, `PlaceGunChangeEventDetail` 타입 정의 |
 
@@ -408,12 +423,12 @@ Place Gun이 활성 상태면 이 컨트롤러가 속한 `EditManager`가 관리
 ## 8. 주의사항
 
 - **드래그 아님**: Place Gun은 단일 클릭으로 배치한다. 드래그(영역 그리기)는 `InsertController`의 역할이다.
-- **새 요소 생성 안 함**: 클릭 위치에 매칭되는 기존 textFrame/image 요소가 있으면 그 요소에 데이터를 주입한다. 매칭되는 요소가 없으면 항목을 소비하지 않고 no-op로 종료한다. 새 프레임/요소를 생성하지 않는다.
+- **새 요소 생성 안 함**: 클릭 위치에 매칭되는 기존 textFrame/image 요소가 있으면 그 요소에 데이터를 주입한다. 매칭되는 요소가 없으면 항목을 소비하지 않고 no-op로 종료한다. 새 프레임/요소를 생성하지 않는다 (element·story 항목은 새 frame을 생성하므로 제외).
 - **매칭 규칙**: text 항목은 `contentType === 'text-frame'`인 frame의 textFrame 자식에만 매칭되고, image 항목은 `contentType === 'image'`인 frame의 image 자식에만 매칭된다. 빈 frame(`contentType === null`)에는 매칭되지 않는다.
 - **항목 소비는 매칭 시에만**: 매칭되는 요소를 찾은 후에만 `_consumePlaceGunItem()`이 호출된다. 매칭 실패 시 항목은 리스트에 그대로 남는다.
 - **컨트롤러 자동 관리**: `loadPlaceGun`/`unloadPlaceGun`/`setPlaceGunPaused`가 자동으로 `PlaceGunController`를 attach/detach한다. 직접 `attach()`/`detach()`를 호출할 필요가 없다.
 - **클릭 억제**: 배치 후 `manager._suppressLayoutClick()`을 호출하여 후속 클릭이 빈 공간 클릭으로 처리되어 선택이 해제되는 것을 방지한다.
-- **element 패턴 미리보기**: Place Gun 활성 상태에서 다음 항목이 `contentType === 'element'`일 때만 마우스 커서를 따라 점선 프레임가 표시된다. text/image/style 항목일 때는 preview가 표시되지 않는다. 일시정지(`placeGunPaused === true`) 시에는 `placeGunActive === false`가 되어 preview도 제거된다.
+- **element 패턴 미리보기**: Place Gun 활성 상태에서 다음 항목이 `contentType === 'element'`일 때만 마우스 커서를 따라 점선 프레임가 표시된다. text/image/style/story 항목일 때는 preview가 표시되지 않는다. 일시정지(`placeGunPaused === true`) 시에는 `placeGunActive === false`가 되어 preview도 제거된다.
 
 ---
 
@@ -421,7 +436,7 @@ Place Gun이 활성 상태면 이 컨트롤러가 속한 `EditManager`가 관리
 
 마우스 이벤트 없이 **프레임/페이지 id + `PlaceGunItem`** 만으로 배치 계획을 계산하고 실행한다. 공개 진입점은 `EditManager`의 `planPlaceGunItem`/`placeGunItem`이고, resolve된 대상 요소를 직접 다루는 하위 API는 `PlaceGunController`의 `planItem`/`placeItem`이다. 클릭 경로(`handleFrameMouseDown`/`handleDocumentMouseDown`)도 내부적으로 같은 API를 경유하므로 role 판정·clamp·주입 동작은 클릭 배치와 동일하다.
 
-기존 클릭 배치는 마우스 이벤트에 결합되어 있어 외부 에이전트가 role 규칙을 복제해야 했고 사전 검증이 불가능했다. 이 API는 배치를 **계획(plan, 문서 무변경)** 과 **실행(place)** 으로 분리하고, 컨텐츠 5타입(article/image/ad/element/style)을 모두 지원한다. 클릭 경로는 대상 탐색·좌표 계산만 소유하고, role/컨테이너 판정·clamp·주입은 엔진 API가 단일 소스로 수행한다.
+기존 클릭 배치는 마우스 이벤트에 결합되어 있어 외부 에이전트가 role 규칙을 복제해야 했고 사전 검증이 불가능했다. 이 API는 배치를 **계획(plan, 문서 무변경)** 과 **실행(place)** 으로 분리하고, 컨텐츠 6타입(article/image/ad/element/style/toc)을 모두 지원한다. 클릭 경로는 대상 탐색·좌표 계산만 소유하고, role/컨테이너 판정·clamp·주입은 엔진 API가 단일 소스로 수행한다.
 
 **범위 밖**: MCP 도구(Phase B, `docs/layout-agent-mcp.md` §4.2), Place Gun 큐 관리 API 변경, 광고 Pane·패턴 UI.
 
@@ -430,9 +445,9 @@ Place Gun이 활성 상태면 이 컨트롤러가 속한 `EditManager`가 관리
 | 메서드 | 시그니처 | 목적 |
 |--------|----------|------|
 | `EditManager.planPlaceGunItem` | `planPlaceGunItem(targetId: string, item: PlaceGunItem): PlaceGunContentPlan` | `targetId`를 문서에서 resolve한 뒤 배치 계획을 계산한다. 문서를 변경하지 않는다. |
-| `EditManager.placeGunItem` | `placeGunItem(targetId: string, item: PlaceGunItem): PlaceGunPlaceResult` | `targetId`에 계획대로 즉시 주입/생성하고 결과를 반환한다. 큐·커서·Place Gun 이벤트는 건드리지 않는다. |
+| `EditManager.placeGunItem` | `placeGunItem(targetId: string, item: PlaceGunItem, options?: { pointMm?: { x: number; y: number } }): PlaceGunPlaceResult` | `targetId`에 계획대로 즉시 주입/생성하고 결과를 반환한다. 큐·커서·Place Gun 이벤트는 건드리지 않는다. `story` 항목에 `options.pointMm`(페이지 mm 좌표)을 주면 클릭 경로와 같은 클릭점 rect로 배치한다. |
 | `PlaceGunController.planItem` | `planItem(target: PlaceGunTargetElement, item: PlaceGunItem): PlaceGunContentPlan` | 이미 resolve된 대상 요소로 계획을 계산한다. 테이블 셀이나 클릭 경로가 사용한다. |
-| `PlaceGunController.placeItem` | `placeItem(target: PlaceGunTargetElement, item: PlaceGunItem): PlaceGunPlaceResult` | 이미 resolve된 대상 요소에 실제 주입/생성을 수행한다. |
+| `PlaceGunController.placeItem` | `placeItem(target: PlaceGunTargetElement, item: PlaceGunItem, options?: { pointMm?: { x: number; y: number } }): PlaceGunPlaceResult` | 이미 resolve된 대상 요소에 실제 주입/생성을 수행한다. |
 
 ```ts
 type PlaceGunTargetElement =
@@ -452,6 +467,7 @@ type PlaceGunTargetElement =
 | `image` (image/ad) | O, role 3-case 주입 | X, `unsupported-target` | X, `unsupported-target` |
 | `element` (패턴) | O, frame을 컨테이너로 사용 | O, 컨테이너로 프레임 생성 | O, 컨테이너로 프레임 생성 |
 | `style` | O, textFrame 스타일 주입 | X, `unsupported-target` | X, `unsupported-target` |
+| `story` (toc) | O, 빈·미할당 textFrame에 바인딩(`story-bind`) | O, 클릭 점에 새 프레임 생성(`story`) | X, `unsupported-target` |
 
 - `text`/`image`/`style`은 대상이 `LayoutFrameElement`여야 한다. 페이지나 셀에 호출하면 `ok: false, reason: 'unsupported-target'`이 된다.
 - `element`는 frame/page/table cell 모두 컨테이너가 될 수 있다. frame 대상일 때만 `lock`/`visible` 검사가 적용된다.
@@ -485,8 +501,8 @@ type PlaceGunTargetElement =
 
 | reason | 의미 |
 |--------|------|
-| `'unsupported-content'` | `contentType`이 `text`/`image`/`element`/`style`이 아니거나, content 형태가 계약과 다르다 (예: `frameData` 없는 element, `body` 없는 article). JS/MCP 입력 방어. |
-| `'unsupported-target'` | resolve된 요소가 contentType 요구와 맞지 않는다 (예: 페이지에 `text` 주입, 비-frame 자식 프레임에 `element` 생성, 내용 있는 static 셀). |
+| `'unsupported-content'` | `contentType`이 `text`/`image`/`element`/`style`/`story`이 아니거나, content 형태가 계약과 다르다 (예: `frameData` 없는 element, `body` 없는 article, 비어 있는 `tocStyleId`를 가진 story). JS/MCP 입력 방어. |
+| `'unsupported-target'` | resolve된 요소가 contentType 요구와 맞지 않는다 (예: 페이지에 `text` 주입, 비-frame 자식 프레임에 `element` 생성, 내용 있는 static 셀, 내용이 있거나 스토리에 할당된 textFrame에 `story` 바인딩). |
 | `'unknown-target'` | `targetId` resolve에 실패했다. **`EditManager.planPlaceGunItem` 경로에서만 발생**한다 (컨트롤러는 요소를 직접 받는다). |
 | `'no-content-element'` | 대상 안에 주입 가능한 textFrame/image 요소가 없다. group 모드에서 주입 가능한 role이 하나도 없을 때도 이 사유다. |
 | `'locked'` | 대상 frame, group 프레임, 또는 **조상 frame 체인** 중 하나의 `lock === true`다. group 자손이 잠겨 있으면 그 role은 대상에서 제외되고 `missingRoles`에 남는다. |

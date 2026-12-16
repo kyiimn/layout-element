@@ -156,6 +156,24 @@ export const RIGHT_INDENT_TAB_CHAR = "\t";
  */
 export const NORMAL_TAB_CHAR = "\uE000";
 
+/** InDesign 특수문자 공백 (구분자 프리셋). 폭은 폰트 글리프 기준(§10 리더 후속과 독립). */
+export const EM_SPACE_CHAR = "\u2003";
+export const EN_SPACE_CHAR = "\u2002";
+export const NON_BREAKING_SPACE_CHAR = "\u00A0";
+
+/** 목차 "항목과 번호 사이" 특수문자 프리셋 (InDesign 팝업 대응). 순서 = UI 노출 순서. */
+export const TOC_SEPARATOR_PRESETS: readonly {
+  id: "tab" | "rightIndentTab" | "emSpace" | "enSpace" | "nonBreakingSpace";
+  char: string;
+  inDesignCode: string; // UI 표시 코드(InDesign 메타문자)
+}[] = [
+  { id: "tab", char: NORMAL_TAB_CHAR, inDesignCode: "^t" },
+  { id: "rightIndentTab", char: RIGHT_INDENT_TAB_CHAR, inDesignCode: "^y" },
+  { id: "emSpace", char: EM_SPACE_CHAR, inDesignCode: "^m" },
+  { id: "enSpace", char: EN_SPACE_CHAR, inDesignCode: "^n" },
+  { id: "nonBreakingSpace", char: NON_BREAKING_SPACE_CHAR, inDesignCode: "^s" },
+];
+
 /** 걸침표 기본값. false = OFF (기존 레이아웃과 byte-identical) */
 export const DEFAULT_HANGING_PUNCTUATION: boolean = false;
 

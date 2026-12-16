@@ -2127,7 +2127,7 @@ class EditManager {
   reorderPlaceGunItems(from: number, to: number): void;
   setPlaceGunPaused(paused: boolean): void;
   planPlaceGunItem(targetId: string, item: PlaceGunItem): PlaceGunContentPlan;
-  placeGunItem(targetId: string, item: PlaceGunItem): PlaceGunPlaceResult;
+  placeGunItem(targetId: string, item: PlaceGunItem, options?: { pointMm?: { x: number; y: number } }): PlaceGunPlaceResult;
 
   // 상태 조회
   get focusedTextFrame: LayoutTextFrameElement | null;
@@ -2180,18 +2180,18 @@ class EditManager {
 
 ```ts
 planPlaceGunItem(targetId: string, item: PlaceGunItem): PlaceGunContentPlan;
-placeGunItem(targetId: string, item: PlaceGunItem): PlaceGunPlaceResult;
+placeGunItem(targetId: string, item: PlaceGunItem, options?: { pointMm?: { x: number; y: number } }): PlaceGunPlaceResult;
 ```
 
 마우스 이벤트 없이 프레임/페이지 id와 `PlaceGunItem`만으로 배치 계획을 계산(`planPlaceGunItem`)하거나 실제 주입/생성(`placeGunItem`)한다. 클릭 배치와 동일한 role 판정·clamp·주입 경로를 사용한다.
 
-- `PlaceGunContentPlan`: `{ ok: true, kind: 'text' | 'image' | 'style' | 'element', ... }` 또는 `{ ok: false, reason: PlaceGunPlanFailureReason, message: string }`.
+- `PlaceGunContentPlan`: `{ ok: true, kind: 'text' | 'image' | 'style' | 'element' | 'story', ... }` 또는 `{ ok: false, reason: PlaceGunPlanFailureReason, message: string }`.
 - `PlaceGunPlaceResult`: `{ placed, kind, subType, mode, sourceId, affectedFrameIds, createdFrameIds, missingRoles }`.
 
 - **`planPlaceGunItem`**: 문서를 변경하지 않는다. `targetId`를 `x-layout-frame`/`x-layout-page` id로 resolve한 뒤 `PlaceGunContentPlan`을 반환한다. resolve 실패는 `{ ok: false, reason: 'unknown-target', message }`이다.
 - **`placeGunItem`**: `PlaceGunPlaceResult`를 반환한다. target resolve 실패 또는 계획/주입 실패 시 `{ placed: false, mode: 'unsupported' }`이며 문서는 변경되지 않는다.
 - **UI 상태 비침범**: 두 메서드 모두 큐를 소비하지 않고, 커서를 바꾸지 않으며, `placeGunBefore`/`placeGunAfter`/`layoutAdd`를 발행하지 않고, 클릭을 억제하지 않는다. 내부 컨트롤러는 필요 시 지연 생성되지만 `attach()`는 호출하지 않는다. 실제 주입으로 발생하는 `textChange`/`framePropertyChange`는 그대로 발생한다.
-- **대상 제한**: `targetId`는 frame/page id만 받는다. 독립 페이지 호스트에서는 호스트 페이지의 자기 id도 resolve된다. 테이블 셀은 id가 없어 `PlaceGunController.planItem`/`placeItem`에 요소를 직접 넘겨야 한다. `text`/`image`/`style`은 frame 대상만 유효하고(페이지/셀은 `unsupported-target`), `element`는 frame/page/cell 모두 가능하다. `element`의 frame 컨테이너는 비어 있거나 frame 자식만 가져야 하며, `text-frame`/`image`/`table` 자식 프레임과 내용 있는 static 셀은 `unsupported-target`이다. **잠김/숨김은 대상과 조상 frame 체인 전체에 전파**되므로 잠긴 컨테이너의 자식을 직접 타깃팅해도 `locked`/`hidden`이다.
+- **대상 제한**: `targetId`는 frame/page id만 받는다. 독립 페이지 호스트에서는 호스트 페이지의 자기 id도 resolve된다. 테이블 셀은 id가 없어 `PlaceGunController.planItem`/`placeItem`에 요소를 직접 넘겨야 한다. `text`/`image`/`style`은 frame 대상만 유효하고(페이지/셀은 `unsupported-target`), `element`는 frame/page/cell 모두 가능하다. `story`(목차)는 page(클릭 점 새 프레임)와 frame(빈·미할당 textFrame 바인딩)만 유효하고 셀은 `unsupported-target`이다. `element`의 frame 컨테이너는 비어 있거나 frame 자식만 가져야 하며, `text-frame`/`image`/`table` 자식 프레임과 내용 있는 static 셀은 `unsupported-target`이다. **잠김/숨김은 대상과 조상 frame 체인 전체에 전파**되므로 잠긴 컨테이너의 자식을 직접 타깃팅해도 `locked`/`hidden`이다.
 - **content 검증**: content 형태가 계약과 다르면(예: `frameData` 없는 element, `body` 없는 article) 주입 전에 `{ ok: false, reason: 'unsupported-content' }`로 거부한다. JS/MCP 입력에서도 throw하지 않는다.
 - **`affectedFrameIds`**: 계획의 주입 대상(`plan.targets`)에서 직접 산출한다. `sourceId`와 `content.uid`가 달라도 실제 주입된 프레임 id가 반환되고, id가 없는(raw DOM) 프레임은 제외된다.
 - **부분 주입**: `article-group`/`image-group`에서 일부 role만 가능하면 가능한 role만 주입하고 `missingRoles`에 누락 role을 담아 `placed: true`를 반환한다.
@@ -3895,8 +3895,8 @@ type LayoutElement = LayoutFrameElement | LayoutTableCellElement;
 #### `PlaceGunItem` / `PlaceGunChangeEventDetail`
 
 ```ts
-type PlaceGunContentType = 'text' | 'image' | 'element' | 'style';
-type PlaceGunSubType = 'article' | 'image' | 'ad' | 'element' | 'style';
+type PlaceGunContentType = 'text' | 'image' | 'element' | 'style' | 'story';
+type PlaceGunSubType = 'article' | 'image' | 'ad' | 'element' | 'style' | 'toc';
 
 type ArticleContent = {
   uid: string;       // 기사 고유 식별자
@@ -3929,12 +3929,17 @@ type StylePatternContent = {
   paragraphStyle: Partial<ParagraphStyle>;      // 주입 시 paragraphStyle 덮어쓰기
 };
 
+type StoryPlaceContent = {
+  role: 'toc';     // 파생 스토리 종류 (목차)
+  tocStyleId: string; // 배치 커밋 시점에 (재)생성할 TOC 스타일 id
+};
+
 type PlaceGunItem = {
   contentType: PlaceGunContentType;
   subType: PlaceGunSubType;        // URL 패턴 결정용
   title: string;                    // 패널 표시용 제목
   sourceId: string;                 // 원본 컨텐츠 고유 식별자
-  content: ArticleContent | ImageContent | ElementPatternContent | StylePatternContent;
+  content: ArticleContent | ImageContent | ElementPatternContent | StylePatternContent | StoryPlaceContent;
 };
 
 type PlaceGunChangeEventDetail = {
@@ -4739,8 +4744,9 @@ export const Z_INDEX_TEXT_HIGHLIGHT = 99985; // 찾기/바꾸기 텍스트 하�
 | `insertCrossReference(params)` | 상호 참조 필드 삽입 (마지막 해석 텍스트로 즉시 치환) |
 | `updateCrossReferences()` | 전체 상호 참조 재평가·갱신 |
 | `upsertCrossReferenceFormat(format)` / `deleteCrossReferenceFormat(id)` / `deleteCrossReference(id)` | 형식 레지스트리·인스턴스 관리 |
-| `generateToc(tocStyleId, targetFrameId?)` / `updateToc(tocStyleId?)` | 목차 생성(Place Gun 대신 지정 프레임 또는 기본 프레임 배치)/제자리 갱신 |
-| `upsertTocStyle(style)` / `deleteTocStyle(id)` | TOC 스타일 정의 |
+| `generateToc(tocStyleId, targetFrameId?, options?)` / `saveTocStyleAndGenerateToc(style, targetFrameId?, options?)` | 목차 생성/원자 upsert+generate. `options.placement: "place-gun"`이고 `targetFrameId` 미지정 + 배치 필요(`needsTocPlacement`) 시 Place Gun(`story`)을 장전하고 `null` 반환(save 계열은 1단계에서 스타일만 1 커밋 저장 후 Place Gun 장전, 2단계 배치 시 인스턴스·스토리 커밋) |
+| `updateToc(tocStyleId?)` | 인스턴스 단위 갱신 — `tocStyleId` 지정 시 그 스타일의 모든 인스턴스, 미지정 시 모든 인스턴스 (`replaceExisting`과 무관) |
+| `upsertTocStyle(style)` / `deleteTocStyle(id)` | TOC 스타일 정의 (삭제 시 인스턴스·스토리·북마크 스냅샷 유지 — InDesign) |
 | `upsertIndexTopic(topic)` / `upsertIndexTopicAndInsertMarker(topic, marker)` / `insertIndexMarker(params)` / `updateIndexMarker(marker)` / `deleteIndexMarker(id)` / `deleteIndexMarkersForTopic(topicId)` | 색인 토픽·마커 |
 | `generateIndex(options, targetFrameId?)` | 색인 스토리 생성/갱신 |
 | `insertFootnote(content, target?)` / `insertEndnote(content, target?)` / `updateFootnoteContent(id, content)` | 각주·미주 삽입/편집 |

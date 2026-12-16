@@ -15,10 +15,14 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import "@/components";
 import { LayoutDocumentElement } from "@/components/layout/document.element";
-import { EditManager } from "./edit-manager";
+import { LayoutFrameElement } from "@/components/layout/frame.element";
+import { LayoutPageElement } from "@/components/layout/page.element";
+import { EditManager, type EditManagerEventType } from "./edit-manager";
 import { ColorRegistry } from "@/resource/color-registry";
-import { evaluateCrossReference, isTocOutOfDate, normalizeDocumentData } from "@/engine";
-import type { DocumentData, ParagraphBlockStyle } from "@/types";
+import { collectTocEntryLinkRects, evaluateCrossReference, isTocOutOfDate, normalizeDocumentData } from "@/engine";
+import { ColorRegistryEngineImpl, DocumentEngine, FontLoaderEngineImpl, PageEngine } from "@/engine";
+import { screenPointToContainerMm } from "@/utils";
+import type { DocumentData, ParagraphBlockStyle, PlaceGunItem } from "@/types";
 
 const ensureJsdomShims = (): void => {
   if (!globalThis.CSS) {
@@ -144,6 +148,20 @@ const restore = (docEl: LayoutDocumentElement, snapshot: DocumentData): void => 
 };
 
 const canonical = (doc: DocumentData): string => JSON.stringify(normalizeDocumentData(doc));
+
+const buildStandaloneEngine = (doc: DocumentData): DocumentEngine => {
+  const fontLoader = FontLoaderEngineImpl.create();
+  const colorRegistry = ColorRegistryEngineImpl.create();
+  const engine = DocumentEngine.create(doc, fontLoader, colorRegistry);
+  const pageEngines = (doc.pages ?? []).map((page) => {
+    const pageEngine = PageEngine.create(page, fontLoader, colorRegistry);
+    pageEngine.layout(page.children);
+    return pageEngine;
+  });
+  engine.adoptPageEngines(pageEngines);
+  engine.layout();
+  return engine;
+};
 
 describe("long-doc EditManager commands — 1 commit = 1 Undo snapshot (WU-NOTE/XREF/TOC/IDX-3)", () => {
   beforeEach(async () => {
@@ -406,6 +424,499 @@ describe("long-doc EditManager commands — 1 commit = 1 Undo snapshot (WU-NOTE/
     expect((docEl.data.stories ?? []).filter((s) => s.role === "toc")).toHaveLength(0);
     expect(docEl.data.textAnchors ?? []).toHaveLength(0);
     expect(canonical(docEl.data)).toBe(canonical(baseline));
+
+    docEl.remove();
+  });
+
+  it("WU-TOC-14a: updateToc refreshes a replaceExisting=false instance in place (C-1)", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = makeBaseDoc();
+    docEl.layout();
+
+    const manager = new EditManager(docEl);
+    expect(
+      manager.upsertTocStyle({
+        id: "toc-rf",
+        name: "다중 목차",
+        title: "목차",
+        replaceExisting: false,
+        entries: [{ sourceStyleName: "H1", level: 1 }],
+      }),
+    ).toBe(true);
+    expect(manager.generateToc("toc-rf")).not.toBeNull();
+    const afterGen = docEl.data;
+    const storyCount = afterGen.stories?.filter((s) => s.role === "toc").length ?? 0;
+    const instanceCount = afterGen.tocInstances?.length ?? 0;
+    expect(instanceCount).toBe(1);
+
+    expect(manager.updateToc("toc-rf")).toBe(true);
+    const afterUpdate = docEl.data;
+    expect(afterUpdate.stories?.filter((s) => s.role === "toc")).toHaveLength(storyCount);
+    expect(afterUpdate.tocInstances).toHaveLength(instanceCount);
+
+    docEl.remove();
+  });
+
+  it("WU-TOC-14b: saveTocStyleAndGenerateToc upserts style + generates in one snapshot", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = makeBaseDoc();
+    docEl.layout();
+
+    const manager = new EditManager(docEl);
+    const undoStack: DocumentData[] = [];
+    let preMutation = snapOf(docEl);
+    let mutationCount = 0;
+    manager.addEventListener("documentMutation" as EditManagerEventType, () => {
+      mutationCount++;
+      undoStack.push(preMutation);
+      preMutation = snapOf(docEl);
+    });
+
+    const baseline = snapOf(docEl);
+    const inst = manager.saveTocStyleAndGenerateToc({
+      id: "toc-2",
+      name: "목차",
+      title: "목차",
+      entries: [{ sourceStyleName: "H1", level: 1 }],
+    });
+    expect(inst).not.toBeNull();
+    expect(mutationCount).toBe(1);
+    expect(docEl.data.tocStyles?.some((s) => s.id === "toc-2")).toBe(true);
+    expect(docEl.data.tocInstances?.some((i) => i.tocStyleId === "toc-2")).toBe(true);
+    expect(docEl.data.stories?.some((s) => s.role === "toc")).toBe(true);
+
+    // 1 Undo 스냅샷 복원 — 스타일·스토리·인스턴스 모두 원복.
+    restore(docEl, undoStack.pop()!);
+    expect(canonical(docEl.data)).toBe(canonical(baseline));
+    expect(docEl.data.tocStyles ?? []).toHaveLength(0);
+    expect(docEl.data.tocInstances ?? []).toHaveLength(0);
+
+    docEl.remove();
+  });
+
+  it("WU-TOC-14c: generateToc place-gun loads a story item with no commit; already-loaded is no-op; already-placed commits in place", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = makeBaseDoc();
+    docEl.layout();
+
+    const manager = new EditManager(docEl);
+    expect(
+      manager.upsertTocStyle({
+        id: "toc-1",
+        name: "목차",
+        title: "목차",
+        entries: [{ sourceStyleName: "H1", level: 1 }],
+      }),
+    ).toBe(true);
+
+    const beforePlaceGun = snapOf(docEl);
+    let mutations = 0;
+    manager.addEventListener("documentMutation" as EditManagerEventType, () => {
+      mutations++;
+    });
+
+    // 배치 대기 — null + 커밋 없음 + 문서 무변경 + 자동 프레임 없음 + Place Gun story 항목 장전.
+    expect(manager.generateToc("toc-1", undefined, { placement: "place-gun" })).toBeNull();
+    expect(mutations).toBe(0);
+    expect(canonical(docEl.data)).toBe(canonical(beforePlaceGun));
+    expect(docEl.data.stories ?? []).toHaveLength(0);
+    expect(manager.placeGunItems).toHaveLength(1);
+    expect(manager.placeGunItems[0]?.contentType).toBe("story");
+    expect((manager.placeGunItems[0]?.content as { role: string; tocStyleId: string }).tocStyleId).toBe("toc-1");
+
+    // 이미 장전된 상태에서 재호출 — null no-op (자동 프레임 생성·커밋 없음).
+    expect(manager.generateToc("toc-1", undefined, { placement: "place-gun" })).toBeNull();
+    expect(mutations).toBe(0);
+    expect(canonical(docEl.data)).toBe(canonical(beforePlaceGun));
+    expect(docEl.data.stories ?? []).toHaveLength(0);
+    expect(manager.placeGunItems).toHaveLength(1);
+
+    // 이미 배치된 인스턴스 존재 → 커밋 경로(비배치 보류 없음).
+    manager.loadPlaceGun([]);
+    expect(manager.generateToc("toc-1")).not.toBeNull();
+    expect(manager.generateToc("toc-1", undefined, { placement: "place-gun" })).not.toBeNull();
+
+    docEl.remove();
+  });
+
+  it("WU-TOC-PLACEGUN: headless Place Gun story placement, clamp, story-bind, guards, and 1-commit undo", () => {
+    const base = makeBaseDoc();
+    const docWithFrames: DocumentData = {
+      ...base,
+      pages: [
+        {
+          ...base.pages![0]!,
+          paddingLeft: 12,
+          paddingTop: 14,
+          paddingRight: 16,
+          paddingBottom: 18,
+          children: [
+            ...base.pages![0]!.children!,
+            {
+              id: "frame-empty",
+              type: "frame",
+              position: "absolute",
+              left: 15,
+              top: 80,
+              width: 100,
+              height: 40,
+              children: { id: "tf-empty", type: "text-frame", content: "" },
+            },
+            {
+              id: "frame-locked",
+              type: "frame",
+              position: "absolute",
+              left: 15,
+              top: 130,
+              width: 100,
+              height: 40,
+              lock: true,
+              children: { id: "tf-locked", type: "text-frame", content: "" },
+            },
+            {
+              id: "frame-assigned",
+              type: "frame",
+              position: "absolute",
+              left: 15,
+              top: 180,
+              width: 100,
+              height: 40,
+              children: { id: "tf-assigned", type: "text-frame", content: "" },
+            },
+          ],
+        },
+      ],
+      stories: [
+        {
+          id: "story-existing",
+          role: "body",
+          content: "",
+          textFrameIds: ["tf-assigned"],
+        },
+      ],
+    };
+
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = docWithFrames;
+    docEl.layout();
+
+    const manager = new EditManager(docEl);
+    expect(
+      manager.upsertTocStyle({
+        id: "toc-pg",
+        name: "목차",
+        title: "목차",
+        entries: [{ sourceStyleName: "H1", level: 1 }],
+      }),
+    ).toBe(true);
+    expect(
+      manager.upsertTocStyle({
+        id: "toc-rf-pg",
+        name: "다중 목차",
+        title: "목차",
+        replaceExisting: false,
+        entries: [{ sourceStyleName: "H1", level: 1 }],
+      }),
+    ).toBe(true);
+
+    const makeStoryItem = (tocStyleId: string) => ({
+      contentType: "story" as const,
+      subType: "toc" as const,
+      title: "목차",
+      sourceId: tocStyleId,
+      content: { role: "toc" as const, tocStyleId },
+    });
+
+    // 1) _validateContent 가드: 빈 tocStyleId 거부
+    const invalidContentPlan = manager.planPlaceGunItem("page-1", makeStoryItem(""));
+    expect(invalidContentPlan).toMatchObject({ ok: false, reason: "unsupported-content" });
+
+    // 2) 비어있지 않은 프레임 / 이미 스토리에 할당된 프레임 / 잠긴 프레임 거부
+    expect(manager.planPlaceGunItem("frame-1", makeStoryItem("toc-pg"))).toMatchObject({
+      ok: false,
+      reason: "unsupported-target",
+    });
+    expect(manager.placeGunItem("frame-1", makeStoryItem("toc-pg")).placed).toBe(false);
+
+    expect(manager.planPlaceGunItem("frame-assigned", makeStoryItem("toc-pg"))).toMatchObject({
+      ok: false,
+      reason: "unsupported-target",
+    });
+    expect(manager.planPlaceGunItem("frame-locked", makeStoryItem("toc-pg"))).toMatchObject({
+      ok: false,
+      reason: "locked",
+    });
+
+    // 3) 알 수 없는 tocStyleId → committed: false → placed: false & 문서 무변경
+    const beforeInvalid = snapOf(docEl);
+    const badRes = manager.placeGunItem("page-1", makeStoryItem("missing-style"));
+    expect(badRes.placed).toBe(false);
+    expect(canonical(docEl.data)).toBe(canonical(beforeInvalid));
+
+    // 4) pointMm 생략 시 페이지 여백 rect(buildAutoStoryFrame) 사용 + 1 Undo 스냅샷
+    const undoStack: DocumentData[] = [];
+    let pre = snapOf(docEl);
+    let mutations = 0;
+    manager.addEventListener("documentMutation" as EditManagerEventType, () => {
+      mutations++;
+      undoStack.push(pre);
+      pre = snapOf(docEl);
+    });
+
+    const baselineDefault = snapOf(docEl);
+    const defaultRes = manager.placeGunItem("page-1", makeStoryItem("toc-pg"));
+    expect(defaultRes.placed).toBe(true);
+    expect(defaultRes.kind).toBe("story");
+    expect(defaultRes.mode).toBe("story");
+    expect(defaultRes.createdFrameIds).toHaveLength(1);
+    expect(mutations).toBe(1);
+    const createdDefaultFrame = docEl.data.pages?.[0]?.children?.find(
+      (f) => f.id === defaultRes.createdFrameIds[0],
+    );
+    expect(createdDefaultFrame).toBeDefined();
+    expect(createdDefaultFrame!.left).toBe(12);
+    expect(createdDefaultFrame!.top).toBe(14);
+    expect(createdDefaultFrame!.width).toBe(182);
+    expect(createdDefaultFrame!.height).toBe(265);
+
+    // 5) replaceExisting=true 인스턴스가 이미 있으면 빈 프레임에 story-bind 거부 (Finding 4)
+    expect(manager.planPlaceGunItem("frame-empty", makeStoryItem("toc-pg"))).toMatchObject({
+      ok: false,
+      reason: "unsupported-target",
+    });
+    expect(manager.placeGunItem("frame-empty", makeStoryItem("toc-pg")).placed).toBe(false);
+
+    // 1 Undo 복원 → baselineDefault
+    restore(docEl, undoStack.pop()!);
+    expect(canonical(docEl.data)).toBe(canonical(baselineDefault));
+
+    // 6) pointMm 클램프 검증 (x: -10 → 0, y: 290 → 297 - AUTO_STORY_FRAME_MIN_SIZE_MM(40) = 257)
+    const clampedRes = manager.placeGunItem("page-1", makeStoryItem("toc-rf-pg"), {
+      pointMm: { x: -10, y: 290 },
+    });
+    expect(clampedRes.placed).toBe(true);
+    expect(clampedRes.createdFrameIds).toHaveLength(1);
+    const clampedFrame = docEl.data.pages?.[0]?.children?.find(
+      (f) => f.id === clampedRes.createdFrameIds[0],
+    );
+    expect(clampedFrame).toBeDefined();
+    expect(clampedFrame!.left).toBe(0);
+    expect(clampedFrame!.top).toBe(257);
+    expect(clampedFrame!.width).toBe(194);
+    expect(clampedFrame!.height).toBe(40);
+
+    // 7) 빈 미할당 프레임에 story-bind
+    const bindRes = manager.placeGunItem("frame-empty", makeStoryItem("toc-rf-pg"));
+    expect(bindRes.placed).toBe(true);
+    expect(bindRes.mode).toBe("story-bind");
+    expect(bindRes.createdFrameIds).toHaveLength(0);
+    expect(
+      docEl.data.stories?.some((s) => s.role === "toc" && s.textFrameIds?.includes("tf-empty")),
+    ).toBe(true);
+
+    docEl.remove();
+  });
+
+  it("TOC entry link rects match the exported story text after the document round trip", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = makeBaseDoc();
+    docEl.layout();
+
+    const manager = new EditManager(docEl);
+    expect(
+      manager.upsertTocStyle({
+        id: "toc-rt",
+        name: "목차",
+        title: "목차",
+        entries: [{ sourceStyleName: "H1", level: 1, betweenEntryAndNumber: "\t" }],
+      }),
+    ).toBe(true);
+    expect(manager.generateToc("toc-rt")).not.toBeNull();
+
+    const exported = docEl.data;
+    const links = collectTocEntryLinkRects(exported, buildStandaloneEngine(exported));
+    expect(links).toHaveLength(2);
+    expect(links.map((link) => link.targetPageIndex)).toEqual([0, 0]);
+    expect(links.every((link) => link.rects.length > 0)).toBe(true);
+
+    docEl.remove();
+  });
+
+  it("WU-TOC-PLACEGUN-CLICK: page/frame click paths place the story item and consume the queue only on success", () => {
+    const base = makeBaseDoc();
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = {
+      ...base,
+      pages: [
+        {
+          ...base.pages![0]!,
+          children: [
+            ...base.pages![0]!.children!,
+            {
+              id: "frame-empty",
+              type: "frame",
+              position: "absolute",
+              left: 15,
+              top: 80,
+              width: 100,
+              height: 40,
+              children: { id: "tf-empty", type: "text-frame", content: "" },
+            },
+          ],
+        },
+      ],
+    };
+    docEl.layout();
+
+    const manager = new EditManager(docEl);
+    expect(
+      manager.upsertTocStyle({
+        id: "toc-pg",
+        name: "목차",
+        title: "목차",
+        entries: [{ sourceStyleName: "H1", level: 1 }],
+      }),
+    ).toBe(true);
+    expect(
+      manager.upsertTocStyle({
+        id: "toc-rf",
+        name: "다중 목차",
+        title: "목차",
+        replaceExisting: false,
+        entries: [{ sourceStyleName: "H1", level: 1 }],
+      }),
+    ).toBe(true);
+
+    const makeStoryItem = (tocStyleId: string): PlaceGunItem => ({
+      contentType: "story",
+      subType: "toc",
+      title: "목차",
+      sourceId: tocStyleId,
+      content: { role: "toc", tocStyleId },
+    });
+    const pageEl = docEl.querySelector("x-layout-page");
+    const frameEl = docEl.querySelector("#frame-empty");
+    expect(pageEl).toBeInstanceOf(LayoutPageElement);
+    expect(frameEl).toBeInstanceOf(LayoutFrameElement);
+    const page = pageEl as LayoutPageElement;
+    const frame = frameEl as LayoutFrameElement;
+
+    const events: string[] = [];
+    for (const type of ["placeGunBefore", "placeGunAfter", "layoutAdd"] as const) {
+      manager.addEventListener(type, () => events.push(type));
+    }
+
+    // 실패 경로: 배치에 실패한 항목은 큐에 남고 문서를 바꾸지 않는다.
+    manager.loadPlaceGun([makeStoryItem("missing-style")]);
+    const beforeFailedClick = snapOf(docEl);
+    expect(
+      manager.handlePlaceGunDocumentMouseDown(page, new MouseEvent("mousedown", { button: 0, bubbles: true })),
+    ).toBe(false);
+    expect(manager.placeGunItems).toHaveLength(1);
+    expect(canonical(docEl.data)).toBe(canonical(beforeFailedClick));
+    expect(events).toEqual(["placeGunBefore", "placeGunAfter"]);
+
+    // 페이지 클릭: 클릭점에서 페이지 여백까지인 프레임에 목차 스토리가 1 커밋으로 배치된다.
+    events.length = 0;
+    manager.loadPlaceGun([makeStoryItem("toc-pg")]);
+    const click = new MouseEvent("mousedown", { button: 0, clientX: 40, clientY: 60, bubbles: true, cancelable: true });
+    expect(manager.handlePlaceGunDocumentMouseDown(page, click)).toBe(true);
+    expect(click.defaultPrevented).toBe(true);
+    expect(events).toEqual(["placeGunBefore", "layoutAdd", "placeGunAfter"]);
+    expect(manager.placeGunItems).toHaveLength(0);
+    const instance = docEl.data.tocInstances?.find((i) => i.tocStyleId === "toc-pg");
+    const tocStory = docEl.data.stories?.find((s) => s.id === instance?.storyId);
+    const createdFrame = docEl.data.pages?.[0]?.children?.find(
+      (f) =>
+        f.children !== undefined &&
+        !Array.isArray(f.children) &&
+        f.children.type === "text-frame" &&
+        f.children.id !== undefined &&
+        tocStory?.textFrameIds?.includes(f.children.id),
+    );
+    expect(createdFrame).toBeDefined();
+    const clickMm = screenPointToContainerMm(page, 40, 60, (px) => manager.screenPxToMm(px), 0, 0);
+    expect(createdFrame!.left).toBeCloseTo(clickMm.left, 5);
+    expect(createdFrame!.top).toBeCloseTo(clickMm.top, 5);
+
+    // 프레임 클릭: 비어 있고 스토리 미할당인 textFrame에 목차 스토리가 연결된다(story-bind).
+    manager.loadPlaceGun([makeStoryItem("toc-rf")]);
+    expect(manager.handlePlaceGunMouseDown(frame, new MouseEvent("mousedown", { button: 0, bubbles: true }))).toBe(true);
+    expect(manager.placeGunItems).toHaveLength(0);
+    expect(
+      docEl.data.stories?.some((s) => s.role === "toc" && s.textFrameIds?.includes("tf-empty")),
+    ).toBe(true);
+
+    docEl.remove();
+  });
+
+  it("WU-TOC-UPDATE-ALL: updateToc() without arg refreshes all instances and ensures missing text frames", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = makeBaseDoc();
+    docEl.layout();
+
+    const manager = new EditManager(docEl);
+    expect(
+      manager.upsertTocStyle({
+        id: "toc-a",
+        name: "목차 A",
+        title: "목차 A",
+        entries: [{ sourceStyleName: "H1", level: 1 }],
+      }),
+    ).toBe(true);
+    expect(
+      manager.upsertTocStyle({
+        id: "toc-b",
+        name: "목차 B",
+        title: "목차 B",
+        entries: [{ sourceStyleName: "H1", level: 1 }],
+      }),
+    ).toBe(true);
+    expect(manager.generateToc("toc-a")).not.toBeNull();
+    expect(manager.generateToc("toc-b")).not.toBeNull();
+
+    // toc-b 스토리의 textFrameIds를 비우고 원본 제목을 변경한 뒤 인자 없는 updateToc() 실행
+    const instB = docEl.data.tocInstances!.find((i) => i.tocStyleId === "toc-b")!;
+    const modified: DocumentData = {
+      ...docEl.data,
+      stories: (docEl.data.stories ?? []).map((s) =>
+        s.id === instB.storyId ? { ...s, textFrameIds: [] } : s,
+      ),
+      pages: (docEl.data.pages ?? []).map((p, idx) =>
+        idx === 0
+          ? {
+              ...p,
+              children: (p.children ?? []).map((f) =>
+                f.id === "frame-1"
+                  ? { ...f, children: { id: "tf-1", type: "text-frame", styleName: "H1", content: ["변경된 제목\n본문"] } }
+                  : f,
+              ),
+            }
+          : p,
+      ),
+    };
+    docEl.data = modified;
+    docEl.layout();
+
+    let mutations = 0;
+    manager.addEventListener("documentMutation" as EditManagerEventType, () => {
+      mutations++;
+    });
+
+    expect(manager.updateToc()).toBe(true);
+    expect(mutations).toBe(1);
+    for (const inst of docEl.data.tocInstances ?? []) {
+      expect(isTocOutOfDate(docEl.data, inst)).toBe(false);
+      const story = docEl.data.stories?.find((s) => s.id === inst.storyId);
+      expect((story?.textFrameIds ?? []).length).toBeGreaterThan(0);
+    }
 
     docEl.remove();
   });

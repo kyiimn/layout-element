@@ -815,8 +815,8 @@ const tokenRangeInContent = (
   return { start, end };
 };
 
-/** 토큰 히트 — 프레임 로컬 오프셋과 소유 텍스트 프레임 엔진. */
-type TokenRangeHit = {
+/** 토큰 히트 — 프레임 로컬 오프셋과 소유 텍스트 프레임 엔진. (목차·상호 참조 링크 rect 공용) */
+export type TokenRangeHit = {
   fe: TextFrameEngine;
   localStart: number;
   localEnd: number;
@@ -834,8 +834,8 @@ const resolveTextFrameEngineAtPage = (
   return fe instanceof TextFrameEngine ? fe : undefined;
 };
 
-/** 명시적 스토리/프레임 절대 범위 [start, end)를 소유 텍스트 프레임의 로컬 히트로 매핑한다. */
-const collectRangeHits = (
+/** 명시적 스토리/프레임 절대 범위 [start, end)를 소유 텍스트 프레임의 로컬 히트로 매핑한다. (목차·상호 참조 링크 rect 공용) */
+export const collectRangeHits = (
   doc: DocumentData,
   engine: DocumentEngine,
   storyId: string | undefined,
@@ -930,6 +930,26 @@ const collectTokenRangeHits = (
   return hits;
 };
 
+/** 프레임 로컬 히트를 페이지별 절대 rect 그룹으로 모은다 (목차·상호 참조 링크 rect 공용). */
+export const collectHitRectGroups = (
+  hits: readonly TokenRangeHit[],
+): Map<number, CrossRefLinkRect["rects"]> => {
+  const rectsByPage = new Map<number, CrossRefLinkRect["rects"]>();
+  for (const hit of hits) {
+    const hitRects = hit.fe.getSelectionRects(hit.localStart, hit.localEnd).map((r) => ({
+      absLeft: r.left,
+      absTop: r.top,
+      absWidth: r.width,
+      absHeight: r.height,
+    }));
+    if (hitRects.length === 0) continue;
+    const existing = rectsByPage.get(hit.pageIndex);
+    if (existing === undefined) rectsByPage.set(hit.pageIndex, hitRects);
+    else existing.push(...hitRects);
+  }
+  return rectsByPage;
+};
+
 /**
  * 상호 참조 런의 실제 배치 rect(토큰 구간)와 대상 페이지를 엔진 단일 소스로 산출한다.
  * pdf-gen의 /GoTo 링크 어노테이션이 이 산출을 소비한다 (프레임 전체 rect 근사 제거).
@@ -952,20 +972,7 @@ export const collectCrossReferenceLinkRects = (
     if (ev.status === "unresolved" || !ev.target) continue;
     const hits = collectTokenRangeHits(doc, engine, { type: "reference", id: xref.id });
     if (hits.length === 0) continue;
-    const rectsByPage = new Map<number, CrossRefLinkRect["rects"]>();
-    for (const hit of hits) {
-      const hitRects = hit.fe.getSelectionRects(hit.localStart, hit.localEnd).map((r) => ({
-        absLeft: r.left,
-        absTop: r.top,
-        absWidth: r.width,
-        absHeight: r.height,
-      }));
-      if (hitRects.length === 0) continue;
-      const existing = rectsByPage.get(hit.pageIndex);
-      if (existing === undefined) rectsByPage.set(hit.pageIndex, hitRects);
-      else existing.push(...hitRects);
-    }
-    for (const [sourcePageIndex, rects] of rectsByPage) {
+    for (const [sourcePageIndex, rects] of collectHitRectGroups(hits)) {
       out.push({ sourcePageIndex, rects, targetPageIndex: ev.target.pageIndex });
     }
   }
