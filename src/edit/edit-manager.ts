@@ -7419,30 +7419,33 @@ export class EditManager {
     return { ...doc, pages: nextPages, stories: nextStories };
   }
 
+  private _loadTocPlaceGun(tocStyleId: string, styleName?: string, tocStyle?: TocStyleDefinition): void {
+    const alreadyLoaded = this.placeGunItems.some(
+      (i) =>
+        i.contentType === "story"
+        && (i.content as StoryPlaceContent).role === "toc"
+        && (i.content as TocStoryPlaceContent).tocStyleId === tocStyleId,
+    );
+    if (alreadyLoaded) return;
+    this.loadPlaceGun([
+      {
+        contentType: "story",
+        subType: "toc",
+        title: `목차: ${styleName ?? tocStyleId}`,
+        sourceId: tocStyleId,
+        content: { role: "toc", tocStyleId, ...(tocStyle !== undefined && { tocStyle }) },
+      },
+    ]);
+  }
+
   generateToc(tocStyleId: string, targetFrameId?: string, options?: TocGenerateOptions): TocInstanceData | null {
     const placement = options?.placement ?? "auto";
     const host = this._resolveLockupCommitHost();
     if (placement === "place-gun" && targetFrameId === undefined && host) {
       const current = this._readFullDocument(host);
       if (current !== null && current !== undefined && needsTocPlacement(current, tocStyleId)) {
-        const alreadyLoaded = this.placeGunItems.some(
-          (i) =>
-            i.contentType === "story"
-            && (i.content as StoryPlaceContent).role === "toc"
-            && (i.content as TocStoryPlaceContent).tocStyleId === tocStyleId,
-        );
-        if (!alreadyLoaded) {
-          const style = current.tocStyles?.find((s) => s.id === tocStyleId);
-          this.loadPlaceGun([
-            {
-              contentType: "story",
-              subType: "toc",
-              title: `목차: ${style?.name ?? tocStyleId}`,
-              sourceId: tocStyleId,
-              content: { role: "toc", tocStyleId },
-            },
-          ]);
-        }
+        const style = current.tocStyles?.find((s) => s.id === tocStyleId);
+        this._loadTocPlaceGun(tocStyleId, style?.name);
         return null;
       }
     }
@@ -7480,28 +7483,7 @@ export class EditManager {
           canonical.id,
         );
       if (willPlace) {
-        const committed = this._commitDocumentMutation((doc) => ({
-          ...doc,
-          tocStyles: upsertTocStylePure(doc.tocStyles ?? [], canonical),
-        }));
-        if (!committed) return null;
-        const alreadyLoaded = this.placeGunItems.some(
-          (i) =>
-            i.contentType === "story"
-            && (i.content as StoryPlaceContent).role === "toc"
-            && (i.content as TocStoryPlaceContent).tocStyleId === canonical.id,
-        );
-        if (!alreadyLoaded) {
-          this.loadPlaceGun([
-            {
-              contentType: "story",
-              subType: "toc",
-              title: `목차: ${canonical.name}`,
-              sourceId: canonical.id,
-              content: { role: "toc", tocStyleId: canonical.id },
-            },
-          ]);
-        }
+        this._loadTocPlaceGun(canonical.id, canonical.name, canonical);
         return null;
       }
     }
@@ -7533,7 +7515,9 @@ export class EditManager {
       const res = refreshTocInstances(doc, ids, host?.engine ?? undefined);
       if (res === null) return null;
       let next = res.doc;
+      const targetIdSet = new Set(ids);
       for (const inst of res.doc.tocInstances ?? []) {
+        if (!targetIdSet.has(inst.id)) continue;
         const story = next.stories?.find((s) => s.id === inst.storyId);
         if (story !== undefined && (story.textFrameIds?.length ?? 0) === 0) {
           next = this._ensureStoryHasTextFrame(next, inst.storyId, "first", "toc");
@@ -7613,12 +7597,16 @@ export class EditManager {
     plan: PlaceGunTocStoryPlan,
     content: TocStoryPlaceContent,
   ): { committed: boolean; createdFrameIds: string[] } {
+    const withPendingStyle = (doc: DocumentData): DocumentData =>
+      content.tocStyle !== undefined
+        ? { ...doc, tocStyles: upsertTocStylePure(doc.tocStyles ?? [], canonicalizeTocStyle(content.tocStyle)) }
+        : doc;
     return this._placeDerivedStory(
       plan,
       "toc",
-      (doc) => needsTocPlacement(doc, content.tocStyleId),
+      (doc) => needsTocPlacement(withPendingStyle(doc), content.tocStyleId),
       (doc, targetFrameId, engine) => {
-        const res = generateOrUpdateToc(doc, content.tocStyleId, targetFrameId, engine);
+        const res = generateOrUpdateToc(withPendingStyle(doc), content.tocStyleId, targetFrameId, engine);
         return res === null ? null : res.doc;
       },
     );

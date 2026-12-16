@@ -156,7 +156,7 @@ export const RIGHT_INDENT_TAB_CHAR = "\t";
  */
 export const NORMAL_TAB_CHAR = "\uE000";
 
-/** InDesign 특수문자 공백 (구분자 프리셋). 폭은 폰트 글리프 기준(§10 리더 후속과 독립). */
+/** InDesign 특수문자 공백 (구분자 프리셋). 폭은 폰트 글리프 기준(리더 기능과 독립). */
 export const EM_SPACE_CHAR = "\u2003";
 export const EN_SPACE_CHAR = "\u2002";
 export const NON_BREAKING_SPACE_CHAR = "\u00A0";

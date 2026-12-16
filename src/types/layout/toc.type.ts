@@ -33,7 +33,7 @@ export type TocEntryMapping = {
   pageNumberPosition?: TocPageNumberPosition;
   /** 페이지 번호 문자 스타일 이름 */
   pageNumberStyleName?: string;
-  /** 항목과 번호 사이 구분 문자열. 기본 `NORMAL_TAB_CHAR`. 특수문자는 §4.5. */
+  /** 항목과 번호 사이 구분 문자열. 기본 `NORMAL_TAB_CHAR` (프리셋은 `TOC_SEPARATOR_PRESETS` 참조). */
   betweenEntryAndNumber?: string;
   /** 구분 문자열에 적용할 문자 스타일 이름 */
   betweenStyleName?: string;
@@ -71,7 +71,7 @@ export type TocStyleDefinition = {
 export type TocGeneratedEntry = {
   text: string;
   level: number;
-  /** 원본 문단의 배치 페이지 인덱스(문서 배열 기준 0-based). 북 확장 시 결합 오프셋을 더한다(§9). */
+  /** 원본 문단의 배치 페이지 인덱스(문서 배열 기준 0-based). 북 확장 시 결합 오프셋을 더한다. */
   pageIndex: number;
   /** 목차 스토리 content 평문 기준 항목 텍스트 구간 [start, end) (하이퍼링크 rect용). */
   textRange: { start: number; end: number };
@@ -82,7 +82,7 @@ export type TocInstanceData = {
   tocStyleId: string;
   storyId: string;
   sourceHash: string;
-  /** omit-when-empty. 생성·갱신 시 기록(레거시 인스턴스에는 없음 — pdf-gen이 폴백, §4.7). */
+  /** omit-when-empty. 생성·갱신 시 기록(레거시 인스턴스에는 없음 — pdf-gen이 재수집 폴백). */
   generatedEntries?: TocGeneratedEntry[];
   /** omit-when-default(true). 생성·갱신 시 `style.createPdfBookmarks !== false`를 기록 — 스타일 삭제 후에도 북마크/하이퍼링크 생성 의도가 유지된다(U-3). */
   bookmarks?: boolean;

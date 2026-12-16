@@ -1,6 +1,7 @@
 import type { TextStyle, ParagraphStyle } from "../style";
 import type { FrameData, FrameRole } from "../layout/frame.type";
 import type { IndexGenerateOptions } from "../layout/index-entry.type";
+import type { TocStyleDefinition } from "../layout/toc.type";
 import type { LayoutFrameElement } from "@/components/layout/frame.element";
 import type { LayoutTextFrameElement } from "@/components/layout/text-frame.element";
 import type { LayoutPageElement } from "@/components/layout/page.element";
@@ -101,6 +102,8 @@ export type StylePatternContent = {
 export type TocStoryPlaceContent = {
   role: "toc";
   tocStyleId: string;
+  /** `saveTocStyleAndGenerateToc` Place Gun 대기 시 배치 시점까지 스타일을 스냅샷으로 보관(1 커밋 = 1 Undo). */
+  tocStyle?: TocStyleDefinition;
 };
 
 /**
@@ -144,7 +147,7 @@ export type StoryPlaceContent = TocStoryPlaceContent | IndexStoryPlaceContent;
  * ```
  */
 export type PlaceGunItem = {
-  /** 컨텐츠 종류 (text 또는 image). */
+  /** 컨텐츠 종류 (text, image, element, style, story). */
   contentType: PlaceGunContentType;
   /** 세부 종류. URL 패턴 결정에 사용. */
   subType: PlaceGunSubType;
@@ -158,6 +161,7 @@ export type PlaceGunItem = {
    * - `contentType === 'image'`: {@link ImageContent} (uid, caption).
    * - `contentType === 'element'`: {@link ElementPatternContent} (uid, frameData, position).
    * - `contentType === 'style'`: {@link StylePatternContent} (uid, textStyle, paragraphStyle).
+   * - `contentType === 'story'`: {@link StoryPlaceContent} (role, tocStyleId / indexId).
    */
   content: ArticleContent | ImageContent | ElementPatternContent | StylePatternContent | StoryPlaceContent;
 };
@@ -255,7 +259,7 @@ export type PlaceGunPlaceMode =
 /**
  * 계획 실패 사유.
  *
- * - `'unsupported-content'`: text/image/element/style 외 contentType
+ * - `'unsupported-content'`: text/image/element/style/story 외 contentType
  * - `'unsupported-target'`: resolve된 요소가 contentType 요구와 불일치
  * - `'unknown-target'`: targetId resolve 실패
  * - `'no-content-element'`: 대상에 주입 가능한 textFrame/image 요소가 없음
@@ -363,7 +367,7 @@ export type PlaceGunPlaceResult = {
   sourceId: string;
   /** 주입으로 갱신된 기존 프레임 id (contentUid가 기록된 프레임). */
   affectedFrameIds: string[];
-  /** element 패턴으로 새로 생성된 프레임 id. */
+  /** element 패턴 또는 story 배치로 새로 생성된 프레임 id. */
   createdFrameIds: string[];
   /** plan에서 계산된 missingRoles 사본. */
   missingRoles: FrameRole[];

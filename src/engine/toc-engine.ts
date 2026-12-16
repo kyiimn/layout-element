@@ -365,6 +365,7 @@ export const buildTocStoryPayload = (
     if (entries.length > 0 && content.length > 0) push("\n");
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i];
+      if (entry === undefined) continue;
       if (i > 0) push(RUN_IN_ENTRY_SEPARATOR);
       emitEntry(entry);
     }
@@ -768,9 +769,9 @@ export const canonicalizeTocStyle = (style: TocStyleDefinition): TocStyleDefinit
         sourceStyleName: e.sourceStyleName,
         level: e.level,
         ...(entryStyle !== undefined && { entryStyle }),
-        ...(e.pageNumberPosition !== undefined && { pageNumberPosition: e.pageNumberPosition }),
+        ...(e.pageNumberPosition !== undefined && e.pageNumberPosition !== "after" && { pageNumberPosition: e.pageNumberPosition }),
         ...(e.pageNumberStyleName !== undefined && { pageNumberStyleName: e.pageNumberStyleName }),
-        ...(e.betweenEntryAndNumber !== undefined && { betweenEntryAndNumber: e.betweenEntryAndNumber }),
+        ...(e.betweenEntryAndNumber !== undefined && e.betweenEntryAndNumber !== NORMAL_TAB_CHAR && { betweenEntryAndNumber: e.betweenEntryAndNumber }),
         ...(e.betweenStyleName !== undefined && { betweenStyleName: e.betweenStyleName }),
         ...(e.sortAlphabetically === true && { sortAlphabetically: true }),
       };

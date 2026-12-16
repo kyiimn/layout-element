@@ -542,6 +542,50 @@ describe("long-doc EditManager commands — 1 commit = 1 Undo snapshot (WU-NOTE/
     docEl.remove();
   });
 
+  it("WU-TOC-14d: saveTocStyleAndGenerateToc place-gun defers style commit until placement (1 commit = 1 Undo)", () => {
+    const docEl = new LayoutDocumentElement();
+    document.body.appendChild(docEl);
+    docEl.data = makeBaseDoc();
+    docEl.layout();
+
+    const manager = new EditManager(docEl);
+    const baseline = snapOf(docEl);
+    let mutations = 0;
+    manager.addEventListener("documentMutation" as EditManagerEventType, () => {
+      mutations++;
+    });
+
+    const style = {
+      id: "toc-pg",
+      name: "목차 PG",
+      title: "목차",
+      entries: [{ sourceStyleName: "H1", level: 1 }],
+    };
+
+    // 장전 시점에는 커밋 없음 (취소 시 잔여 스타일 없음).
+    expect(manager.saveTocStyleAndGenerateToc(style, undefined, { placement: "place-gun" })).toBeNull();
+    expect(mutations).toBe(0);
+    expect(docEl.data.tocStyles ?? []).toHaveLength(0);
+    expect(manager.placeGunItems).toHaveLength(1);
+
+    // 배치 시점에 스타일 저장 + 프레임/스토리/인스턴스 생성이 단일 커밋(1 Undo)으로 수행됨.
+    const pageId = docEl.data.pages?.[0]?.id ?? "p1";
+    const loadedItem = manager.placeGunItems[0];
+    expect(loadedItem).toBeDefined();
+    if (!loadedItem) return;
+    const placeRes = manager.placeGunItem(pageId, loadedItem);
+    expect(placeRes.placed).toBe(true);
+    expect(mutations).toBe(1);
+    expect(docEl.data.tocStyles?.some((s) => s.id === "toc-pg")).toBe(true);
+    expect(docEl.data.tocInstances?.some((i) => i.tocStyleId === "toc-pg")).toBe(true);
+
+    restore(docEl, baseline);
+    expect(docEl.data.tocStyles ?? []).toHaveLength(0);
+    expect(docEl.data.tocInstances ?? []).toHaveLength(0);
+
+    docEl.remove();
+  });
+
   it("WU-TOC-PLACEGUN: headless Place Gun story placement, clamp, story-bind, guards, and 1-commit undo", () => {
     const base = makeBaseDoc();
     const docWithFrames: DocumentData = {
